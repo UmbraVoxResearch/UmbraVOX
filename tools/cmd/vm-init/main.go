@@ -17,13 +17,18 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"syscall"
+	"time"
 )
 
 const (
@@ -44,7 +49,7 @@ func main() {
 	mode := os.Args[1]
 
 	setupEnvironment()
-	for _, setup := range []func() error{setupCabalConfig, mountSource, mountOutput, mountCache, copySourceToWorkspace, linkBuildCache} {
+	for _, setup := range []func() error{setupCabalConfig, mountSource, mountOutput, mountCache, copySourceToWorkspace, linkBuildCache, syncCSourceFlags} {
 		if err := setup(); err != nil {
 			fmt.Fprintf(os.Stderr, "vm-init setup: %v\n", err)
 			os.Exit(1)
@@ -201,6 +206,88 @@ func linkBuildCache() error {
 			return err
 		}
 	}
+	return nil
+}
+
+// cFlagFields lists the cabal stanzas that change how every C or assembly
+// source of the package is compiled or linked.
+var cFlagFields = []string{
+	"cc-options", "cpp-options", "c-sources", "asm-sources", "include-dirs",
+	"extra-libraries", "extra-bundled-libraries", "ld-options", "pkgconfig-depends",
+}
+
+var cabalFieldRe = regexp.MustCompile(`^\s*[A-Za-z][A-Za-z0-9-]*:`)
+
+// cFlagHash hashes the flag-bearing stanzas of a .cabal file together with
+// their continuation lines, so any change to how C sources are built changes
+// the hash while unrelated edits (module lists, dependency bounds) do not.
+func cFlagHash(cabal []byte) string {
+	h := sha256.New()
+	contIndent := -1
+	for _, line := range strings.Split(string(cabal), "\n") {
+		indent := len(line) - len(strings.TrimLeft(line, " \t"))
+		if contIndent >= 0 {
+			if indent > contIndent && !cabalFieldRe.MatchString(line) {
+				h.Write([]byte(line))
+				h.Write([]byte("\n"))
+				continue
+			}
+			contIndent = -1
+		}
+		trimmed := strings.TrimSpace(line)
+		for _, f := range cFlagFields {
+			if strings.HasPrefix(trimmed, f+":") {
+				h.Write([]byte(line))
+				h.Write([]byte("\n"))
+				contIndent = indent
+				break
+			}
+		}
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// syncCSourceFlags works around a GHC driver limitation that kept the
+// pre-M40.46 objects (compiled with global -mavx -mavx2, hence SIGILL on
+// AVX-less CPUs) alive in the persistent /cache/dist-newstyle after the
+// cc-options were fixed: GHC's recompilation check for C and assembly sources
+// compares mtimes only, so editing cc-options never rebuilds them until
+// something else touches the sources.  When the hash of the cabal flag stanzas
+// differs from the one recorded on the cache disk, every C source and header
+// under csrc/ is touched so GHC recompiles them with the current flags.
+func syncCSourceFlags() error {
+	cabal, err := os.ReadFile(filepath.Join(workDir, "UmbraVox.cabal"))
+	if err != nil {
+		return nil // not a cabal checkout; nothing to sync
+	}
+	sum := cFlagHash(cabal)
+	hashPath := filepath.Join(cacheDir, "umbravox-cflags.sha256")
+	prev, _ := os.ReadFile(hashPath)
+	if strings.TrimSpace(string(prev)) == sum {
+		return nil
+	}
+	now := time.Now()
+	touched := 0
+	err = filepath.WalkDir(filepath.Join(workDir, "csrc"), func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		switch filepath.Ext(path) {
+		case ".c", ".h", ".S":
+			if err := os.Chtimes(path, now, now); err != nil {
+				return err
+			}
+			touched++
+		}
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("touch csrc: %w", err)
+	}
+	if err := os.WriteFile(hashPath, []byte(sum+"\n"), 0644); err != nil {
+		return fmt.Errorf("record cflags hash: %w", err)
+	}
+	fmt.Printf("vm-init: C build flags changed; touched %d csrc sources to force recompilation\n", touched)
 	return nil
 }
 

@@ -42,7 +42,10 @@ func TestBoot_DispatchQEMU(t *testing.T) {
 	msg := err.Error()
 	if !strings.Contains(msg, "QEMU") &&
 		!strings.Contains(msg, "qemu") &&
-		!strings.Contains(msg, "/dev/kvm") {
+		!strings.Contains(msg, "/dev/kvm") &&
+		// QEMU present and KVM usable: preflight passes and exec fails with
+		// the canceled context, which equally proves QEMU was selected.
+		!strings.Contains(msg, "context canceled") {
 		t.Errorf("expected QEMU-related error, got: %v", err)
 	}
 }

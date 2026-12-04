@@ -24,6 +24,7 @@ var testSuites = map[string]string{
 	"core-chat":    "core-chat",
 	"core-tui":     "core-tui",
 	"core-tools":   "core-tools",
+	"secure-mvp":   "secure-mvp",
 	"tcp":          "tcp",
 	"fault":        "fault",
 	"recovery":     "recovery",
@@ -81,7 +82,7 @@ func runBuild(args []string) int {
 		// the generated code matches the specifications.
 		cmd = `set -euo pipefail
 cabal run codegen
-cabal build all --enable-tests 2>&1 | tail -20
+cabal build all --enable-tests 2>&1 | tee /output/cabal-build.log | tail -40
 mkdir -p /output/runtime/bin /output/runtime/lib
 BIN=$(cabal list-bin exe:umbravox)
 test -f "$BIN"
@@ -303,7 +304,7 @@ func runFstarEval(args []string) int {
 // runAll handles: uv (no args) — build + test + check
 func runAll() int {
 	// Build + test in VM
-	cmd := `cabal build all --enable-tests 2>&1 | tail -20 && \
+	cmd := `cabal build all --enable-tests 2>&1 | tee /output/cabal-build.log | tail -40 && \
 cabal test umbravox-test --test-options='required' 2>&1`
 	if code := execInVM(cmd, qemu.ProfileDev, 60*time.Minute); code != 0 {
 		return code

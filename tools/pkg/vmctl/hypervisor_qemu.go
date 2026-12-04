@@ -29,9 +29,16 @@ func (h *QEMUHypervisor) Boot(ctx context.Context, spec *VMSpec, tmpDir string) 
 	res := ResolveResources(spec.Resources)
 
 	// Assemble QEMU argument list.
+	// CPU model: "host", not "max".  With KVM (including nested KVM, where
+	// the build host is itself a QEMU guest) "-cpu max" advertises vector
+	// extensions that the underlying hardware cannot execute; verified crypto
+	// libraries (HACL*) select them via CPUID at runtime and die with SIGILL
+	// (observed: every HMAC-SHA-512 FFI call).  "-cpu host" exposes only the
+	// features the real CPU supports, which is the configuration the produced
+	// binaries must run under anyway.
 	args := []string{
 		"-machine", "q35,accel=kvm",
-		"-cpu", "max",
+		"-cpu", "host",
 		"-m", strconv.Itoa(res.MemoryMB),
 		"-smp", strconv.Itoa(res.Cores),
 	}

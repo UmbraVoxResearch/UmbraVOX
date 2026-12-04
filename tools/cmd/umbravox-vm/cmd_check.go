@@ -16,7 +16,8 @@ import (
 )
 
 // runCheck handles: uv check [GATE] [--fix] [--direct]
-// Gates: lint, format, license, complexity
+// Gates: lint, format, license, complexity, isa-baseline, generated-headers,
+// generated-drift, assurance, pre-release, sbom
 // No arg = run all gates.
 // --direct is accepted as a no-op: check already runs on the host.
 func runCheck(args []string) int {
@@ -43,6 +44,8 @@ func runCheck(args []string) int {
 			return checkLicense(fix)
 		case "complexity":
 			return checkComplexity()
+		case "isa-baseline":
+			return checkISABaseline()
 		case "generated-headers":
 			return checkGeneratedHeaders()
 		case "generated-drift":
@@ -54,7 +57,7 @@ func runCheck(args []string) int {
 		case "sbom":
 			return checkSBOM()
 		default:
-			fmt.Fprintf(os.Stderr, "Unknown check gate: %s\nAvailable: lint, format, license, complexity, generated-headers, generated-drift, assurance, pre-release, sbom\n", gate)
+			fmt.Fprintf(os.Stderr, "Unknown check gate: %s\nAvailable: lint, format, license, complexity, isa-baseline, generated-headers, generated-drift, assurance, pre-release, sbom\n", gate)
 			return 2
 		}
 	}
@@ -71,6 +74,9 @@ func runCheck(args []string) int {
 		code = c
 	}
 	if c := checkComplexity(); c != 0 {
+		code = c
+	}
+	if c := checkISABaseline(); c != 0 {
 		code = c
 	}
 	if c := checkGeneratedHeaders(); c != 0 {
@@ -237,6 +243,21 @@ func checkLicense(fix bool) int {
 		return 1
 	}
 	log.OK(tag, "License: passed")
+	return 0
+}
+
+// checkISABaseline runs the M40.47 instruction-set baseline gate inside the
+// dev VM: every built object is scanned for VEX-encoded (AVX) instructions,
+// which may exist only in the translation units reached through EverCrypt's
+// runtime cpuid gate.  The gate fails closed when no build objects exist.
+func checkISABaseline() int {
+	log.Info(tag, "Checking ISA baseline (AVX confined to runtime-gated units)...")
+	cmd := "bash scripts/check-isa-baseline.sh 2>&1"
+	if code := execInVM(cmd, qemu.ProfileDev, 20*time.Minute); code != 0 {
+		log.Fail(tag, "ISA baseline check failed")
+		return code
+	}
+	log.OK(tag, "ISA baseline OK")
 	return 0
 }
 

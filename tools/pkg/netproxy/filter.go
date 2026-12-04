@@ -249,11 +249,23 @@ func (f *Filter) handleConn(guest net.Conn) {
 		return // deny all
 	}
 
-	sni, peeked, err := peekSNI(guest)
-	if err != nil {
+	// Peek the first bytes to distinguish an HTTP CONNECT proxy request
+	// from a raw TLS stream.  Nix/curl use HTTPS_PROXY and therefore speak
+	// CONNECT; other clients may pass raw TLS with an SNI hostname.
+	buf := make([]byte, 4096)
+	n, err := guest.Read(buf)
+	if err != nil && n == 0 {
 		return
 	}
-	guest = peeked
+	head := buf[:n]
+	guest = &replayConn{Conn: guest, r: io.MultiReader(bytes.NewReader(head), guest)}
+
+	if isConnectRequest(head) {
+		f.handleConnect(guest, head)
+		return
+	}
+
+	sni := extractSNI(head)
 
 	// Pick destination: SNI match first, fall back to first entry.
 	dest := f.Allowed[0]
@@ -279,6 +291,77 @@ func (f *Filter) handleConn(guest net.Conn) {
 	defer upstream.Close()
 
 	// Bidirectional proxy
+	done := make(chan struct{}, 2)
+	go func() { io.Copy(upstream, guest); done <- struct{}{} }()
+	go func() { io.Copy(guest, upstream); done <- struct{}{} }()
+	<-done
+}
+
+// isConnectRequest reports whether the first bytes are an HTTP CONNECT.
+func isConnectRequest(head []byte) bool {
+	return len(head) >= 8 && string(head[:8]) == "CONNECT "
+}
+
+// handleConnect serves an HTTP CONNECT request.  Only allowlisted
+// host:port pairs are permitted; everything else is denied.
+func (f *Filter) handleConnect(guest net.Conn, first []byte) {
+	request := append([]byte(nil), first...)
+	// Read until the end of the request headers (bounded).
+	for !bytes.Contains(request, []byte("\r\n\r\n")) {
+		if len(request) > 16*1024 {
+			return
+		}
+		tmp := make([]byte, 2048)
+		n, err := guest.Read(tmp)
+		if err != nil {
+			return
+		}
+		request = append(request, tmp[:n]...)
+	}
+
+	line, _, ok := strings.Cut(string(request), "\r\n")
+	if !ok {
+		return
+	}
+	fields := strings.Fields(line)
+	if len(fields) < 2 || fields[0] != "CONNECT" {
+		return
+	}
+	host, port, err := net.SplitHostPort(fields[1])
+	if err != nil {
+		return
+	}
+	// Normalise the default HTTPS port.
+	if port == "" {
+		port = "443"
+	}
+	allowed := false
+	for _, e := range f.Allowed {
+		if e.Host == host && e.Port == port {
+			allowed = true
+			break
+		}
+	}
+	if !allowed {
+		fmt.Fprintf(os.Stderr, "netproxy: denied CONNECT %s:%s\n", host, port)
+		io.WriteString(guest, "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")
+		return
+	}
+
+	dial := net.Dial
+	if f.DialFn != nil {
+		dial = f.DialFn
+	}
+	upstream, err := dial("tcp", net.JoinHostPort(host, port))
+	if err != nil {
+		return
+	}
+	defer upstream.Close()
+	if _, err := io.WriteString(guest, "HTTP/1.1 200 Connection Established\r\n\r\n"); err != nil {
+		return
+	}
+	fmt.Fprintf(os.Stderr, "netproxy: CONNECT %s:%s allowed\n", host, port)
+
 	done := make(chan struct{}, 2)
 	go func() { io.Copy(upstream, guest); done <- struct{}{} }()
 	go func() { io.Copy(guest, upstream); done <- struct{}{} }()

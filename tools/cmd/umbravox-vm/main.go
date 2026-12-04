@@ -10,7 +10,7 @@
 //	umbravox-vm dev [--gui]          interactive VM dev shell
 //	umbravox-vm verify               F* formal verification
 //	umbravox-vm verify vectors       F* test vector evaluation (M18.2.3)
-//	umbravox-vm check [GATE]         static quality gates (lint,format,license,complexity,generated-headers,assurance,pre-release)
+//	umbravox-vm check [GATE]         static quality gates (lint,format,license,complexity,isa-baseline,generated-headers,assurance,pre-release)
 //	umbravox-vm coverage [FLAGS]     HPC coverage report
 //	umbravox-vm release [PLATFORM]   build release artifacts
 //	umbravox-vm vm <action>          VM infrastructure management
@@ -91,10 +91,11 @@ Commands:
   run gui             QEMU VM with VGA display
   run headless        Serial console, daemon mode
   test [SUITE] [--direct]  Run test suite (default: required fast gate; --direct disabled)
+                        secure-mvp runs the fail-closed MVP capability gate
   dev [--gui]         Interactive VM development shell
   verify              F* formal verification (17 modules)
   verify vectors      F* test vector evaluation (M18.2.3)
-  check [GATE]        Static quality gates (lint, format, license, complexity, generated-headers, assurance, pre-release)
+  check [GATE]        Static quality gates (lint, format, license, complexity, isa-baseline, generated-headers, assurance, pre-release)
   coverage [FLAGS]    HPC coverage report (--check, --mcdc)
   release [PLATFORM]  BLOCKED: candidate release gates not implemented
   vm <action>         VM infrastructure (build-image, smoke, signal)
@@ -108,7 +109,7 @@ Commands:
 
 Test suites:
   core, core-crypto, core-network, core-chat, core-tui, core-tools,
-  tcp, fault, recovery, tui-sim, integrity, mdns, deferred,
+  tcp, fault, recovery, tui-sim, integrity, mdns, secure-mvp, deferred,
   differential, soak (ephemeral/e2e BLOCKED)
 
 VM actions:

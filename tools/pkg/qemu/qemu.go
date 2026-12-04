@@ -97,7 +97,7 @@ func DefaultConfig() Config {
 	cores, mem := ScaleToHost(ProfileDev)
 	return Config{
 		Machine:  "q35,accel=kvm",
-		CPUModel: "max",
+		CPUModel: "host", // see vmctl.QEMUHypervisor.Boot: "-cpu max" SIGILLs under nested KVM
 		MemoryMB: mem,
 		SMP:      cores,
 		NetArgs:  "-nic none",
@@ -110,7 +110,7 @@ func ProfileConfig(p VMProfile) Config {
 	cores, mem := ScaleToHost(p)
 	return Config{
 		Machine:  "q35,accel=kvm",
-		CPUModel: "max",
+		CPUModel: "host", // see vmctl.QEMUHypervisor.Boot: "-cpu max" SIGILLs under nested KVM
 		MemoryMB: mem,
 		SMP:      cores,
 		NetArgs:  "-nic none",

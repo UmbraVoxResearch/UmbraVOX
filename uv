@@ -14,7 +14,13 @@ case "${1-}:${2-}" in
     ;;
 esac
 BIN="$REPO/build/tools/umbravox-vm"
-mkdir -p "$REPO/build/tools" "$REPO/build/go/mod" "$REPO/build/go/cache" "$REPO/build/go/tmp"
+mkdir -p "$REPO/build/tools" "$REPO/build/tools/bin" "$REPO/build/go/mod" "$REPO/build/go/cache" "$REPO/build/go/tmp"
+# Project-local host tool prefix (genext2fs etc.). Keeps the host store clean.
+case ":$PATH:" in
+  *":$REPO/build/tools/bin:"*) ;;
+  *) PATH="$REPO/build/tools/bin:$PATH" ;;
+esac
+export PATH
 TMP_BIN=$(mktemp "$REPO/build/tools/umbravox-vm.XXXXXXXX")
 trap 'rm -f "$TMP_BIN"' EXIT
 ( cd "$REPO/tools" && \

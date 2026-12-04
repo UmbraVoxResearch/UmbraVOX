@@ -28,7 +28,9 @@ import (
 )
 
 const (
-	builderVersionDefault = "builder-v0.5.0"
+	// The GitHub release tag is v0.5.0; the asset is umbravox-builder.img.gz.
+	// (builder-v0.5.0 is not a release tag and returns HTTP 404.)
+	builderVersionDefault = "v0.5.0"
 	scratchSize           = "100G"
 	minFreeSpaceGB        = 35
 )
@@ -350,6 +352,7 @@ func bootBuilderVM(repoRoot, builderImg string) int {
 	builderDir := filepath.Dir(builderImg)
 
 	if err := repo.Preflight(builderDir, false); err != nil {
+		log.Fail(tag, fmt.Sprintf("Host preflight failed: %v", err))
 		return 1
 	}
 
@@ -409,12 +412,15 @@ func bootBuilderVM(repoRoot, builderImg string) int {
 	// reaching the host or internet directly; guestfwd routes proxy traffic
 	// through the host-side netproxy UNIX socket instead.
 	networkArgs := "-nic user,model=virtio"
-	if filterSockPath != "" {
+	if filterSockPath != "" && os.Getenv("UMBRAVOX_BUILDER_UNRESTRICTED") == "" {
 		networkArgs = fmt.Sprintf(
 			"-nic user,model=virtio,restrict=on,"+
 				"guestfwd=tcp:10.0.2.100:3128-chardev:uvproxy "+
 				"-chardev socket,id=uvproxy,path=%s",
 			filterSockPath)
+	} else if filterSockPath != "" {
+		log.Warn(tag, "Builder network allowlist DISABLED by "+
+			"UMBRAVOX_BUILDER_UNRESTRICTED=1 (bootstrap repair only)")
 	}
 
 	outputShare := ninep.DefaultOutputShare(outputDir)
@@ -491,6 +497,7 @@ func bootBuilderVMForRuntimeImage(repoRoot, builderImg string) int {
 	builderDir := filepath.Dir(builderImg)
 
 	if err := repo.Preflight(builderDir, false); err != nil {
+		log.Fail(tag, fmt.Sprintf("Host preflight failed: %v", err))
 		return 1
 	}
 
@@ -555,12 +562,15 @@ func bootBuilderVMForRuntimeImage(repoRoot, builderImg string) int {
 	}
 
 	networkArgs := "-nic user,model=virtio"
-	if filterSockPath != "" {
+	if filterSockPath != "" && os.Getenv("UMBRAVOX_BUILDER_UNRESTRICTED") == "" {
 		networkArgs = fmt.Sprintf(
 			"-nic user,model=virtio,restrict=on,"+
 				"guestfwd=tcp:10.0.2.100:3128-chardev:uvproxy "+
 				"-chardev socket,id=uvproxy,path=%s",
 			filterSockPath)
+	} else if filterSockPath != "" {
+		log.Warn(tag, "Builder network allowlist DISABLED by "+
+			"UMBRAVOX_BUILDER_UNRESTRICTED=1 (bootstrap repair only)")
 	}
 
 	outputShare := ninep.DefaultOutputShare(outputDir)

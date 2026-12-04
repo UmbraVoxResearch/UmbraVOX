@@ -49,6 +49,10 @@ let
     nix.settings = {
       experimental-features = [ "nix-command" "flakes" ];
       sandbox = true;
+      # Route daemon-side fetches through the host-side allowlist proxy.
+      # The proxy speaks HTTP CONNECT; TLS is end-to-end, so certificate
+      # validation and package signatures are unchanged.
+      proxy = "http://10.0.2.100:3128";
     };
 
     environment.systemPackages = with pkgs; [
@@ -74,6 +78,12 @@ let
       environment = {
         HOME = "/root";
         NIX_PATH = "nixpkgs=${pkgs.path}";
+        HTTPS_PROXY = "http://10.0.2.100:3128";
+        HTTP_PROXY = "http://10.0.2.100:3128";
+        https_proxy = "http://10.0.2.100:3128";
+        http_proxy = "http://10.0.2.100:3128";
+        NO_PROXY = "localhost,127.0.0.1";
+        no_proxy = "localhost,127.0.0.1";
       };
       serviceConfig = {
         Type = "oneshot";
@@ -135,18 +145,13 @@ let
           echo "[BUILDER] Running nix build .#vm-image ..."
           export TMPDIR=/nix-scratch/tmp
           set +e
-          # The builder VM has no network during eval (SNI allowlist permits only
-          # cache.nixos.org, and that is unreachable here too).  Flake input
-          # resolution ignores NIX_PATH, so .#vm-image would try to fetch the
-          # nixpkgs source tarball from github and fail offline.  Override the
-          # nixpkgs input to the local store path the builder was realised from
-          # (${pkgs.path} is interpolated here, making it a runtime dependency of
-          # the builder image and thus guaranteed present in this store).  It is
-          # the same nixpkgs rev that flake.lock pins, so evaluation is identical.
+          # The flake lock pins nixpkgs; the host-side allowlist proxy
+          # permits github.com and cache.nixos.org so the locked source and
+          # binary closure can be fetched.  Nix verifies the locked rev and
+          # narHash, and package signatures are checked as usual.
           nix build \
               --option build-dir /nix-scratch/tmp \
               --option sandbox-build-dir /build \
-              --override-input nixpkgs ${pkgs.path} \
               -L .#vm-image \
               -o /nix-scratch/workspace/result 2>&1
           BUILD_STATUS=$?

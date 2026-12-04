@@ -38,6 +38,13 @@ func ReadHostMemoryMB() int {
 // ResolveResources fills in zero-valued fields in r based on host resources.
 // If Fraction is zero it defaults to 50 (percent). Cores and MemoryMB are
 // clamped to MinCores/MinMemMB floors (which themselves default to 1/256).
+//
+// The UMBRAVOX_VM_MEM_MB and UMBRAVOX_VM_CORES environment variables, when
+// set to positive integers, override the resolved guest memory and core
+// counts (floors still apply).  They let an operator right-size the guest on
+// a host that also runs other resident workloads: a guest sized at a fixed
+// fraction of MemTotal can starve the host until the OOM killer takes QEMU,
+// losing the whole build.  The per-run override keeps vm-defs portable.
 func ResolveResources(r Resources) Resources {
 	frac := r.Fraction
 	if frac <= 0 {
@@ -57,6 +64,13 @@ func ResolveResources(r Resources) Resources {
 	}
 	if out.MemoryMB <= 0 {
 		out.MemoryMB = hostMem * frac / 100
+	}
+
+	if v, err := strconv.Atoi(os.Getenv("UMBRAVOX_VM_CORES")); err == nil && v > 0 {
+		out.Cores = v
+	}
+	if v, err := strconv.Atoi(os.Getenv("UMBRAVOX_VM_MEM_MB")); err == nil && v > 0 {
+		out.MemoryMB = v
 	}
 
 	// Apply caller-specified floors (with sane absolute minimums).

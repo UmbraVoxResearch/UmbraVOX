@@ -25,6 +25,24 @@ func runRelease(args []string) int {
 		return 0
 	}
 
+	// The secure-mvp release command is intentionally fail-closed: it can
+	// only ever exit non-zero until every required gate exists and passes
+	// for the exact candidate digest.  It is never a skip or a warning.
+	if args[0] == "secure-mvp" {
+		log.Fail(tag, "BLOCKED: secure-mvp release gate is not satisfiable")
+		fmt.Println("Required before a production MVP candidate can be released:")
+		fmt.Println("  1. D06-B: all twelve charter primitives complete the five-stage")
+		fmt.Println("     extraction chain (F* pure spec, Low* equivalence/CT,")
+		fmt.Println("     KaRaMeL extraction, CryptoGen FFI, independent expert review).")
+		fmt.Println("  2. ./uv test secure-mvp passes for the exact candidate digest.")
+		fmt.Println("  3. ./uv check passes (lint, format, license, complexity,")
+		fmt.Println("     generated headers/drift, assurance, pre-release).")
+		fmt.Println("  4. AT-01..AT-16 adversarial integration evidence exists with no skips.")
+		fmt.Println("  5. Two independent clean builds and a signed manifest/SBOM/NOTICE.")
+		fmt.Println("  6. Independent review closure and owner exact-digest acceptance (AT-12).")
+		return 1
+	}
+
 	if args[0] != "--smoke" && args[0] != "--compliance" {
 		log.Fail(tag, "BLOCKED: application release packaging requires candidate-bound security and assurance gates")
 		return 1
