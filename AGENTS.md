@@ -282,6 +282,14 @@ UMBRAVOX_NIX_REQUIRE_CONFIG=1
 
 Hard guard: remote-builder variables are rejected in local-only mode.
 
+**Bootstrap-only override (owner decision 2026-12-04: keep, documented).**
+`UMBRAVOX_BUILDER_UNRESTRICTED=1` disables the builder VM's network
+allowlist when a bootstrap cannot be satisfied through the proxy (for
+example a cache mirror outside the GitHub/nixpkgs allowlist).  Every use is
+logged with a warning.  It must never be set for a release or image build
+that produces a candidate, and the restricted path without it remains an
+open verification item (see `doc/recovery/MVP-IMPLEMENTATION-STATUS.md`).
+
 ## Languages (strict)
 
 - **Haskell**: all application code, crypto, protocol, TUI, bridge plugins

@@ -322,6 +322,43 @@ No entry is assurance by itself; the release gate is
   functions above; the assurance matrix is reported stale against the
   latest crypto change and `build/sbom.cdx.json` has not been generated
   (`./uv sbom`) — both open.
+- **M40.64 — complexity debt reduced (owner direction 2026-12-04:
+  application code now, crypto-critical after T09):** refactored under the
+  ceiling: `RuntimeCommand.runRuntimeCommand` (32 → dispatcher plus 28
+  top-level handlers), `Render.renderInputRow` (22), `Render.render` (10),
+  `Render.renderContactCell` (9), `Input.parseMouseCSI` (9),
+  `Input.handlePaneClick` (9), `DHT.Lookup.lookupLoop` (9), `umbravox
+  Main.runUi` (14), `primality-certificate main` (13) and six test
+  functions (9 each).  **Verified (dev VM, 2026-12-04):** `./uv build` with
+  no compiler warning or error; `check-complexity` reports exactly the four
+  deferred functions (`ratchetDecrypt` 14, `signalRatchetDecrypt` 12,
+  `decodeInvitation` 14, `CryptoGen.cConstants` 9 — the last is generator
+  code and is handled with the next generator change plus a drift check);
+  `tui-render`, `tui-input`, `tui-types`, `tui-sim-dialogs`,
+  `tui-sim-workflows`, `tui-sim-focus`, `tui-sim-settings-edge`, `dht`,
+  `dht-record`, `dht-transport`, `dht-adversarial`, `dht-service`,
+  `chat-api`, `regression-net`, `build-profile`, `mvp-gate` pass.
+  `tui-sim-invitation` fails with the T09 GCM message as before;
+  `tui-sim-message-flow` and `sender-keys-edge` fail silently — the former
+  sends through `ratchetEncrypt` and is classified T09 from that call path
+  (not observed directly), the latter was already in the cascade.
+- **Tool caveats found while refactoring:** the metric counts `if`/`case`
+  words inside comments, and an independent line replica flags
+  `Input.handleChat` (43) and `placeInputCursorIfNeeded` (10), which the
+  tool does not report — the function-boundary heuristic in
+  `Tools.Complexity` needs review before the gate is treated as complete.
+- **T09 evidence added:** the build host's vCPU (Xeon E5620) exposes `aes`,
+  `pclmulqdq` and `sse4_2` but no `avx`/`avx2`/`movbe`.  An AES-NI-only
+  GCM tier would therefore run the full suite here; the Vale tier still
+  needs an AVX + MOVBE machine.
+- **`UmbraVOX-approved-MVP-full-repo.tar.gz` removed:** the snapshot is
+  byte-identical to the tree of commit `3a95edf3` (16,665 files identical
+  to the worktree, 179 differ only through later edits and match that commit
+  exactly, nothing in the snapshot is missing from the tree and nothing
+  tracked in that commit is missing from the snapshot), so it is redundant
+  with history.
+- `UMBRAVOX_BUILDER_UNRESTRICTED` stays as a documented, logged,
+  bootstrap-only override (owner decision 2026-12-04; AGENTS.md).
 
 ### MVP-GRP-01/02 — group state machine and SenderKeys binding
 - `src/UmbraVox/Protocol/Group.hs` (new): random 32-byte `GroupId`, strictly
