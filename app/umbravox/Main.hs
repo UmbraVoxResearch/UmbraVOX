@@ -260,6 +260,37 @@ runUi flags = do
     -- when the user enabled it (UMBRAVOX_DHT=1).  A DHT start failure is
     -- reported and the preference cleared; it never blocks the session.
     -- The rendezvous presence timer is a no-op without a configured target.
+    startUiDiscovery cfg st
+    -- Ask user about persistence mode before attempting DB download
+    putStrLn ""
+    putStrLn "  UmbraVOX - Post-Quantum Encrypted Messaging"
+    putStrLn ""
+    putStrLn $ "  Build profile: " ++ buildProfileName
+    resolveStorageMode cfg
+    printActivePlugins cfg
+    loadPersistedUiSettings cfg st
+    -- M17.5.4: warn when ephemeral mode is active and swap is detected
+    isEphemeral <- readIORef (cfgEphemeral cfg)
+    when isEphemeral $ do
+        hasSwap <- swapIsActive
+        when hasSwap $ do
+            let warn = "WARNING: Swap is active \x2014 ephemeral keys may be written to disk"
+            writeIORef (asStatusMsg st) warn
+            putStrLn $ "  " ++ warn
+    _ <- installHandler sigWINCH (Catch $ getTermSize >>= writeIORef (asTermSize st)) Nothing
+    let restoreTerminal = do
+            hSetEcho stdin True
+            hSetBuffering stdin LineBuffering
+            -- Show cursor
+            putStr "\ESC[?25h"
+            -- Disable SGR mouse reporting (both normal and extended)
+            putStr "\ESC[?1000l\ESC[?1006l"
+            hFlush stdout
+    withRawMode (clearScreen >> render st >> eventLoop st) `finally` restoreTerminal
+
+-- | Start opt-in discovery services: DHT participation and presence sync.
+startUiDiscovery :: AppConfig -> AppState -> IO ()
+startUiDiscovery cfg st =
     when buildSupportsDiscovery $ do
         dhtOn <- readIORef (cfgDHTEnabled cfg)
         when dhtOn $ do
@@ -270,11 +301,11 @@ runUi flags = do
                     writeIORef (cfgDHTEnabled cfg) False
                 Right () -> putStrLn "  Network: DHT participation enabled"
         startPresenceSync st
-    -- Ask user about persistence mode before attempting DB download
-    putStrLn ""
-    putStrLn "  UmbraVOX - Post-Quantum Encrypted Messaging"
-    putStrLn ""
-    putStrLn $ "  Build profile: " ++ buildProfileName
+
+-- | Resolve the persistent-storage preference, prompting the user when no
+-- persisted preference exists.
+resolveStorageMode :: AppConfig -> IO ()
+resolveStorageMode cfg =
     if not buildSupportsPersistentStorage
         then putStrLn "  Storage: ephemeral mode (compile-time locked)"
         else do
@@ -300,11 +331,16 @@ runUi flags = do
                             nRestored <- applyPersistenceAnswer cfg answer
                             dbEnabled <- readIORef (cfgDBEnabled cfg)
                             if dbEnabled
-                                then putStrLn $ "  Storage: persistent mode (" ++ show nRestored ++ " conversations restored)"
+                                then putStrLn $ "  Storage: persistent mode ("
+                                    ++ show nRestored ++ " conversations restored)"
                                 else putStrLn "  Storage: ephemeral mode (DB unavailable)"
                         else do
                             _ <- applyPersistenceAnswer cfg answer
                             putStrLn "  Storage: ephemeral mode"
+
+-- | Print the active plugins from the runtime plugin registry.
+printActivePlugins :: AppConfig -> IO ()
+printActivePlugins cfg = do
     -- Print active plugins from the runtime plugin registry
     pluginReg <- readIORef (cfgPluginRegistry cfg)
     let activePluginIds =
@@ -315,6 +351,10 @@ runUi flags = do
     if null activePlugins
         then putStrLn "  Plugins: none active (ephemeral mode)"
         else putStrLn $ "  Plugins: " ++ intercalate ", " activePlugins
+
+-- | Load persisted UI settings from the database when one is available.
+loadPersistedUiSettings :: AppConfig -> AppState -> IO ()
+loadPersistedUiSettings cfg st = do
     -- Load persisted UI settings if DB is available
     mDb <- readIORef (cfgAnthonyDB cfg)
     case mDb of
@@ -324,21 +364,3 @@ runUi flags = do
                 Just "off" -> writeIORef (asRichText st) False
                 _          -> pure ()
         Nothing -> pure ()
-    -- M17.5.4: warn when ephemeral mode is active and swap is detected
-    isEphemeral <- readIORef (cfgEphemeral cfg)
-    when isEphemeral $ do
-        hasSwap <- swapIsActive
-        when hasSwap $ do
-            let warn = "WARNING: Swap is active \x2014 ephemeral keys may be written to disk"
-            writeIORef (asStatusMsg st) warn
-            putStrLn $ "  " ++ warn
-    _ <- installHandler sigWINCH (Catch $ getTermSize >>= writeIORef (asTermSize st)) Nothing
-    let restoreTerminal = do
-            hSetEcho stdin True
-            hSetBuffering stdin LineBuffering
-            -- Show cursor
-            putStr "\ESC[?25h"
-            -- Disable SGR mouse reporting (both normal and extended)
-            putStr "\ESC[?1000l\ESC[?1006l"
-            hFlush stdout
-    withRawMode (clearScreen >> render st >> eventLoop st) `finally` restoreTerminal

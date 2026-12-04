@@ -141,265 +141,359 @@ menuPrefsCommands =
 (!!?) (x:_) 0 = Just x
 (!!?) (_:xs) n = (!!?) xs (n - 1)
 
+-- | Dispatch a runtime command to its top-level handler.
 runRuntimeCommand :: AppState -> RuntimeCommand -> IO ()
-runRuntimeCommand st cmd =
-    case cmd of
-        CmdOpenNewConversation ->
-            applyRuntimeEvents st [EventSetDialog (Just DlgNewConn)]
-        CmdOpenBrowse          ->
-            applyRuntimeEvents st [EventResetBrowse, EventSetDialog (Just DlgBrowse)]
-        CmdOpenVerify          ->
-            applyRuntimeEvents st [EventSetDialog (Just DlgVerify)]
-        CmdShowHelp            ->
-            applyRuntimeEvents st [EventSetDialog (Just DlgHelp)]
-        CmdShowAbout           ->
-            applyRuntimeEvents st [EventSetDialog (Just DlgAbout)]
-        CmdOpenSettings        -> do
-            refreshPackagedPluginCatalog (asConfig st)
-            refreshTransportProviderCatalog (asConfig st)
-            applyRuntimeEvents st [EventSetDialogTab 0, EventSetDialog (Just DlgSettings)]
-        CmdOpenKeys            -> do
-            mIk <- readIORef (cfgIdentity (asConfig st))
-            case mIk of
-                Nothing -> do
-                    ik <- genIdentity
-                    writeIORef (cfgIdentity (asConfig st)) (Just ik)
-                Just _  -> pure ()
-            applyRuntimeEvents st [EventSetDialog (Just DlgKeys)]
-        CmdRenameContact       -> renameContact st
-        CmdToggleRichText      -> do
-            enabled <- readIORef (asRichText st)
-            let newEnabled = not enabled
-            writeIORef (asRichText st) newEnabled
-            mDb <- readIORef (cfgAnthonyDB (asConfig st))
-            case mDb of
-                Just db -> saveSetting db "rich_text" (if newEnabled then "on" else "off")
-                Nothing -> pure ()
-            setStatus st (if newEnabled then "Rich text enabled" else "Rich text disabled")
-        CmdInsertBold          -> do
-            mSel <- readIORef (asSelectionStart st)
-            case mSel of
-                Just _ -> wrapSelectionMarkers st "**" "**"
-                Nothing -> openFormatPrompt st "Bold text" (\val -> wrapSnippet st ("**" ++ val ++ "**"))
-        CmdInsertItalic        -> do
-            mSel <- readIORef (asSelectionStart st)
-            case mSel of
-                Just _ -> wrapSelectionMarkers st "*" "*"
-                Nothing -> openFormatPrompt st "Italic text" (\val -> wrapSnippet st ("*" ++ val ++ "*"))
-        CmdInsertColor         -> do
-            mSel <- readIORef (asSelectionStart st)
-            case mSel of
-                Just _ -> openFormatPrompt st "Color for selection (example: red)" $
-                    \colorName ->
-                        if null colorName
-                            then setStatus st "Color insert requires a color name"
-                            else wrapSelectionMarkersColor st colorName
-                Nothing -> openFormatPrompt st "Color|text (example: red|warning)" $
-                    \val -> case break (== '|') val of
-                        ([], _) -> setStatus st "Color insert expects color|text"
-                        (_, []) -> setStatus st "Color insert expects color|text"
-                        (colorName, _:txt) ->
-                            wrapSnippet st ("<font color=\"" ++ colorName ++ "\">" ++ txt ++ "</font>")
-        CmdInsertLink          -> do
-            buf    <- readIORef (asInputBuf st)
-            cursor <- readIORef (asInputCursor st)
-            mSel   <- readIORef (asSelectionStart st)
-            let selText = case mSel of
-                    Just selStart ->
-                        let lo = min selStart cursor
-                            hi = max selStart cursor
-                        in take (hi - lo) (drop lo buf)
-                    Nothing -> ""
-            writeIORef (asLinkText st) selText
-            writeIORef (asLinkUrl st) ""
-            writeIORef (asLinkFocus st) (if null selText then 0 else 1)
-            writeIORef (asDialogMode st) (Just DlgInsertLink)
-            writeIORef (asDialogScroll st) 0
-        CmdInsertEmoji         -> do
-            writeIORef (asEmojiSearch st) ""
-            writeIORef (asEmojiCategory st) 0
-            writeIORef (asEmojiPage st) 0
-            applyRuntimeEvents st [EventSetDialog (Just DlgEmojiPicker)]
-        CmdSendCurrentMessage  -> sendCurrentMessage st
-        CmdClearInput          ->
-            applyRuntimeEvents st [EventSetInput "", EventSetStatus "Input cleared"]
-        CmdSetListenPort p     -> applyListenPort st p
-        CmdStartListener p     -> startListenerOnPort st p "dialog"
-        CmdConnectPeer h mPort -> connectToPeer st h mPort
-        CmdConnectGroup peers  -> connectGroupTargets st peers
-        CmdSetDisplayName val  -> applyDisplayName st val
-        CmdSetDBPath val       -> applyDBPath st val
-        CmdSetRetentionDays n  -> applyRetentionDays st n
-        CmdSetDebugLogPath val -> applyDebugLogPath st val
-        CmdClearSelectedHistory -> clearSelectedHistoryConfirmed st
-        CmdToggleMDNS          -> toggleMDNSSetting st
-        CmdTogglePEX           ->
-            if not (pluginEnabled PluginPeerExchange)
-                then applyRuntimeEvents st [EventSetStatus (pluginUnavailableStatus PluginPeerExchange)]
-                else toggleSettingWithStatus st "settings.pex" (cfgPEXEnabled (asConfig st))
-                    "Peer exchange enabled"
-                    "Peer exchange disabled"
-        CmdTogglePersistentStorage ->
-            if not (pluginEnabled PluginPersistentStorage)
-                then applyRuntimeEvents st [EventSetStatus (pluginUnavailableStatus PluginPersistentStorage)]
-                else togglePersistentStorage st
-        CmdToggleAutoSave      ->
-            if not (pluginEnabled PluginPersistentStorage)
-                then applyRuntimeEvents st [EventSetStatus (pluginUnavailableStatus PluginPersistentStorage)]
-                else toggleSettingWithStatus st "settings.auto_save" (cfgAutoSaveMessages (asConfig st))
-                    "Auto-save messages enabled"
-                    "Auto-save messages disabled"
-        CmdToggleDebugLogging  ->
-            if not (pluginEnabled PluginRuntimeLogging)
-                then applyRuntimeEvents st [EventSetStatus (pluginUnavailableStatus PluginRuntimeLogging)]
-                else toggleSettingWithStatus st "settings.debug_logging" (cfgDebugLogging (asConfig st))
-                    "Runtime debug logging enabled"
-                    "Runtime debug logging disabled"
-        CmdCycleConnectionMode ->
-            cycleConnectionMode st
-        CmdTogglePlugin pid    -> do
-            reg <- readIORef (cfgPluginRegistry (asConfig st))
-            if Registry.pluginEnabled pid reg
-                then do
-                    modifyIORef' (cfgPluginRegistry (asConfig st)) (disablePlugin pid)
-                    applyRuntimeEvents st [EventSetStatus ("Plugin disabled: " ++ pid)]
-                else
-                    case resolveEnable pid reg of
-                        Left err ->
-                            applyRuntimeEvents st [EventSetStatus ("Plugin error: " ++ err)]
-                        Right toEnable -> do
-                            let newIds = filter (\p -> not (Registry.pluginEnabled p reg)) (nub toEnable)
-                            modifyIORef' (cfgPluginRegistry (asConfig st))
-                                (\r -> foldr enablePlugin r toEnable)
-                            let msg = if null newIds || newIds == [pid]
-                                    then "Plugin enabled: " ++ pid
-                                    else "Plugin enabled: " ++ pid ++ " (+ " ++
-                                         show (length newIds - 1) ++ " deps)"
-                            applyRuntimeEvents st [EventSetStatus msg]
-        CmdExportChat
-            | pluginEnabled PluginChatTransfer -> startExport st
-            | otherwise -> applyRuntimeEvents st [EventSetStatus (pluginUnavailableStatus PluginChatTransfer)]
-        CmdImportChat
-            | pluginEnabled PluginChatTransfer -> startImport st
-            | otherwise -> applyRuntimeEvents st [EventSetStatus (pluginUnavailableStatus PluginChatTransfer)]
-        CmdOpenRegenKey        -> openRegenKeyDialog st
-        CmdOpenExportWarn      ->
-            writeIORef (asRegenCheckbox st) False >>
-            writeIORef (asDialogMode st) (Just DlgExportWarn) >>
-            writeIORef (asDialogScroll st) 0
-        CmdOpenImportKey       -> do
-            writeIORef (asDialogBuf st) ""
-            writeIORef (asDialogMode st) (Just DlgKeys)
-            writeIORef (asDialogScroll st) 0
-        CmdToggleKeyInfo       -> do
-            shown <- readIORef (asShowIdentity st)
-            let newShown = not shown
-            writeIORef (asShowIdentity st) newShown
-            setStatus st (if newShown then "Key info shown" else "Key info hidden")
-        CmdAddContact          -> do
-            writeIORef (asDialogBuf st) ""
-            writeIORef (asDialogMode st) (Just (DlgPrompt
-                "Add contact: invitation URI (umbravox://invite#...)" $ \val ->
-                    addContactFromInvitation st val))
-        CmdVerifyContact       -> do
-            writeIORef (asDialogBuf st) ""
-            writeIORef (asDialogMode st) (Just (DlgPrompt
-                "Verify contact: paste the full fingerprint to confirm" $ \val ->
-                    verifyContactByFingerprint st val))
-        CmdRemoveContact       -> do
-            writeIORef (asDialogBuf st) ""
-            writeIORef (asDialogMode st) (Just (DlgPrompt
-                "Remove contact: paste the full fingerprint" $ \val ->
-                    removeContactByFingerprint st val))
-        CmdCreateInvitation     -> do
-            writeIORef (asDialogBuf st) ""
-            writeIORef (asDialogMode st) (Just (DlgPrompt
-                "Create invitation: contact full fingerprint (64 hex)" $ \val ->
-                    createInvitationFor st val))
-        CmdCreateGroup         -> do
-            writeIORef (asDialogBuf st) ""
-            writeIORef (asDialogMode st) (Just (DlgPrompt
-                "Create group: contact fingerprints (comma-separated, empty = all verified)" $
-                    \val -> createGroupFromPrompt st val))
-        CmdInviteGroupMember   -> do
-            writeIORef (asDialogBuf st) ""
-            writeIORef (asDialogMode st) (Just (DlgPrompt
-                "Invite to group: groupIdHex,fingerprint" $ \val ->
-                    case parseGroupTarget val of
-                        Nothing -> setStatus st "Expected groupIdHex,fingerprint"
-                        Just (gid, fp) -> do
-                            r <- inviteMember (asConfig st) gid fp
-                            setStatus st (either (\e -> "Invite failed: " ++ show e)
-                                (\gs -> "Invited; epoch " ++ show (groupStateEpoch gs)) r)))
-        CmdRemoveGroupMember   -> do
-            writeIORef (asDialogBuf st) ""
-            writeIORef (asDialogMode st) (Just (DlgPrompt
-                "Remove from group: groupIdHex,fingerprint" $ \val ->
-                    case parseGroupTarget val of
-                        Nothing -> setStatus st "Expected groupIdHex,fingerprint"
-                        Just (gid, fp) -> do
-                            r <- removeMember (asConfig st) gid fp
-                            setStatus st (either (\e -> "Remove failed: " ++ show e)
-                                (\gs -> "Removed; epoch " ++ show (groupStateEpoch gs)) r)))
-        CmdRekeyGroup          -> do
-            writeIORef (asDialogBuf st) ""
-            writeIORef (asDialogMode st) (Just (DlgPrompt
-                "Rekey group: groupIdHex" $ \val ->
-                    case parseGroupId val of
-                        Nothing -> setStatus st "Expected a 64-hex group id"
-                        Just gid -> do
-                            r <- rekeyGroup (asConfig st) gid
-                            setStatus st (either (\e -> "Rekey failed: " ++ show e)
-                                (\gs -> "Rekeyed; epoch " ++ show (groupStateEpoch gs)) r)))
-        CmdNewBridgeChat       ->
-            applyRuntimeEvents st [EventSetDialog (Just DlgBridgeSelect)]
-        CmdExchangePeers       -> do
-            connMode <- readIORef (cfgConnectionMode (asConfig st))
-            if connMode /= Swing
-                then applyRuntimeEvents st [EventSetStatus "Manual PEX exchange requires Swing mode"]
-                else do
-                    pexOn <- readIORef (cfgPEXEnabled (asConfig st))
-                    if not pexOn
-                        then do
-                            writeIORef (cfgPEXEnabled (asConfig st)) True
-                            applyRuntimeEvents st [EventSetStatus "PEX enabled; exchange initiated"]
-                        else applyRuntimeEvents st [EventSetStatus "PEX exchange initiated"]
-        CmdToggleDiscoverySource srcIx -> do
-            let sources = [minBound .. maxBound] :: [DiscoverySource]
-            if srcIx >= 0 && srcIx < length sources
-                then do
-                    let src = sources !! srcIx
-                        cfg = asConfig st
-                    currentlyEnabled <- Set.member src <$> readIORef (cfgDiscoverySources cfg)
-                    if src == DiscDHT
-                        then
-                            -- MVP-NET-DHT: the DHT source toggle runs the
-                            -- Noise IK node (listener, transport, maintenance).
-                            if currentlyEnabled
-                                then do
-                                    stopDHTParticipation st
-                                    applyRuntimeEvents st [EventSetStatus "DiscDHT disabled"]
-                                else do
-                                    -- MVP-NET-DHT: starts the Noise IK node with the
-                                    -- presence announce hook installed.
-                                    port <- readIORef (cfgDHTPort cfg)
-                                    r <- startDHTParticipation st
-                                    case r of
-                                        Left e -> applyRuntimeEvents st
-                                            [EventSetStatus ("DiscDHT start failed: " ++ e)]
-                                        Right () -> applyRuntimeEvents st [EventSetStatus
-                                                ("DiscDHT enabled on port " ++ show port)]
-                        else do
-                            modifyIORef' (cfgDiscoverySources cfg) $ \s ->
-                                if Set.member src s then Set.delete src s else Set.insert src s
-                            newSet <- readIORef (cfgDiscoverySources cfg)
-                            let enabled = Set.member src newSet
-                                label = show src
-                            applyRuntimeEvents st
-                                [EventSetStatus (label ++ if enabled then " enabled" else " disabled")]
-                else pure ()
-        CmdQuit                -> quitApp st
+runRuntimeCommand st cmd = case cmd of
+    CmdOpenNewConversation -> applyRuntimeEvents st [EventSetDialog (Just DlgNewConn)]
+    CmdOpenBrowse          -> applyRuntimeEvents st [EventResetBrowse, EventSetDialog (Just DlgBrowse)]
+    CmdOpenVerify          -> applyRuntimeEvents st [EventSetDialog (Just DlgVerify)]
+    CmdShowHelp            -> applyRuntimeEvents st [EventSetDialog (Just DlgHelp)]
+    CmdShowAbout           -> applyRuntimeEvents st [EventSetDialog (Just DlgAbout)]
+    CmdOpenSettings        -> openSettingsDialog st
+    CmdOpenKeys            -> openKeysDialog st
+    CmdRenameContact       -> renameContact st
+    CmdToggleRichText      -> toggleRichTextSetting st
+    CmdInsertBold          -> insertBoldMarker st
+    CmdInsertItalic        -> insertItalicMarker st
+    CmdInsertColor         -> insertColorMarker st
+    CmdInsertLink          -> openLinkDialog st
+    CmdInsertEmoji         -> openEmojiPickerDialog st
+    CmdSendCurrentMessage  -> sendCurrentMessage st
+    CmdClearInput          ->
+        applyRuntimeEvents st [EventSetInput "", EventSetStatus "Input cleared"]
+    CmdSetListenPort p     -> applyListenPort st p
+    CmdStartListener p     -> startListenerOnPort st p "dialog"
+    CmdConnectPeer h mPort -> connectToPeer st h mPort
+    CmdConnectGroup peers  -> connectGroupTargets st peers
+    CmdSetDisplayName val  -> applyDisplayName st val
+    CmdSetDBPath val       -> applyDBPath st val
+    CmdSetRetentionDays n  -> applyRetentionDays st n
+    CmdSetDebugLogPath val -> applyDebugLogPath st val
+    CmdClearSelectedHistory -> clearSelectedHistoryConfirmed st
+    CmdToggleMDNS          -> toggleMDNSSetting st
+    CmdTogglePEX           -> togglePeerExchange st
+    CmdTogglePersistentStorage -> togglePersistentStorageSetting st
+    CmdToggleAutoSave      -> toggleAutoSaveSetting st
+    CmdToggleDebugLogging  -> toggleDebugLoggingSetting st
+    CmdCycleConnectionMode -> cycleConnectionMode st
+    CmdTogglePlugin pid    -> togglePluginById st pid
+    CmdExportChat          -> exportChatWhenAvailable st
+    CmdImportChat          -> runChatImport st
+    CmdOpenRegenKey        -> openRegenKeyDialog st
+    CmdOpenExportWarn      -> openExportWarnDialog st
+    CmdOpenImportKey       -> openImportKeyDialog st
+    CmdToggleKeyInfo       -> toggleKeyInfoDisplay st
+    CmdAddContact          -> promptAddContact st
+    CmdVerifyContact       -> promptVerifyContact st
+    CmdRemoveContact       -> promptRemoveContact st
+    CmdCreateInvitation    -> promptCreateInvitation st
+    CmdCreateGroup         -> promptCreateGroup st
+    CmdInviteGroupMember   -> promptInviteGroupMember st
+    CmdRemoveGroupMember   -> promptRemoveGroupMember st
+    CmdRekeyGroup          -> promptRekeyGroup st
+    CmdNewBridgeChat       -> applyRuntimeEvents st [EventSetDialog (Just DlgBridgeSelect)]
+    CmdExchangePeers       -> runManualPeerExchange st
+    CmdToggleDiscoverySource srcIx -> toggleDiscoverySourceByIndex st srcIx
+    CmdQuit                -> quitApp st
 
+-- | Refresh the plugin and transport catalogs, then open the settings dialog.
+openSettingsDialog :: AppState -> IO ()
+openSettingsDialog st = do
+    refreshPackagedPluginCatalog (asConfig st)
+    refreshTransportProviderCatalog (asConfig st)
+    applyRuntimeEvents st [EventSetDialogTab 0, EventSetDialog (Just DlgSettings)]
+
+-- | Generate an identity key pair on demand and open the keys dialog.
+openKeysDialog :: AppState -> IO ()
+openKeysDialog st = do
+    mIk <- readIORef (cfgIdentity (asConfig st))
+    case mIk of
+        Nothing -> do
+            ik <- genIdentity
+            writeIORef (cfgIdentity (asConfig st)) (Just ik)
+        Just _  -> pure ()
+    applyRuntimeEvents st [EventSetDialog (Just DlgKeys)]
+
+-- | Toggle rich-text rendering and persist the new preference.
+toggleRichTextSetting :: AppState -> IO ()
+toggleRichTextSetting st = do
+    enabled <- readIORef (asRichText st)
+    let newEnabled = not enabled
+    writeIORef (asRichText st) newEnabled
+    mDb <- readIORef (cfgAnthonyDB (asConfig st))
+    case mDb of
+        Just db -> saveSetting db "rich_text" (if newEnabled then "on" else "off")
+        Nothing -> pure ()
+    setStatus st (if newEnabled then "Rich text enabled" else "Rich text disabled")
+
+-- | Insert bold markers around the selection or via a formatting prompt.
+insertBoldMarker :: AppState -> IO ()
+insertBoldMarker st = do
+    mSel <- readIORef (asSelectionStart st)
+    case mSel of
+        Just _ -> wrapSelectionMarkers st "**" "**"
+        Nothing -> openFormatPrompt st "Bold text" (\val -> wrapSnippet st ("**" ++ val ++ "**"))
+
+-- | Insert italic markers around the selection or via a formatting prompt.
+insertItalicMarker :: AppState -> IO ()
+insertItalicMarker st = do
+    mSel <- readIORef (asSelectionStart st)
+    case mSel of
+        Just _ -> wrapSelectionMarkers st "*" "*"
+        Nothing -> openFormatPrompt st "Italic text" (\val -> wrapSnippet st ("*" ++ val ++ "*"))
+
+-- | Insert a colour tag around the selection or via a colour prompt.
+insertColorMarker :: AppState -> IO ()
+insertColorMarker st = do
+    mSel <- readIORef (asSelectionStart st)
+    case mSel of
+        Just _ -> openFormatPrompt st "Color for selection (example: red)" $
+            \colorName ->
+                if null colorName
+                    then setStatus st "Color insert requires a color name"
+                    else wrapSelectionMarkersColor st colorName
+        Nothing -> openFormatPrompt st "Color|text (example: red|warning)" $
+            \val -> case break (== '|') val of
+                ([], _) -> setStatus st "Color insert expects color|text"
+                (_, []) -> setStatus st "Color insert expects color|text"
+                (colorName, _:txt) ->
+                    wrapSnippet st ("<font color=\"" ++ colorName ++ "\">" ++ txt ++ "</font>")
+
+-- | Seed the insert-link dialog with the current selection.
+openLinkDialog :: AppState -> IO ()
+openLinkDialog st = do
+    buf    <- readIORef (asInputBuf st)
+    cursor <- readIORef (asInputCursor st)
+    mSel   <- readIORef (asSelectionStart st)
+    let selText = case mSel of
+            Just selStart ->
+                let lo = min selStart cursor
+                    hi = max selStart cursor
+                in take (hi - lo) (drop lo buf)
+            Nothing -> ""
+    writeIORef (asLinkText st) selText
+    writeIORef (asLinkUrl st) ""
+    writeIORef (asLinkFocus st) (if null selText then 0 else 1)
+    writeIORef (asDialogMode st) (Just DlgInsertLink)
+    writeIORef (asDialogScroll st) 0
+
+-- | Reset the emoji picker state and open the picker dialog.
+openEmojiPickerDialog :: AppState -> IO ()
+openEmojiPickerDialog st = do
+    writeIORef (asEmojiSearch st) ""
+    writeIORef (asEmojiCategory st) 0
+    writeIORef (asEmojiPage st) 0
+    applyRuntimeEvents st [EventSetDialog (Just DlgEmojiPicker)]
+
+-- | Toggle peer exchange, reporting when the plugin is unavailable.
+togglePeerExchange :: AppState -> IO ()
+togglePeerExchange st =
+    if not (pluginEnabled PluginPeerExchange)
+        then applyRuntimeEvents st [EventSetStatus (pluginUnavailableStatus PluginPeerExchange)]
+        else toggleSettingWithStatus st "settings.pex" (cfgPEXEnabled (asConfig st))
+            "Peer exchange enabled"
+            "Peer exchange disabled"
+
+-- | Toggle persistent storage, reporting when the plugin is unavailable.
+togglePersistentStorageSetting :: AppState -> IO ()
+togglePersistentStorageSetting st =
+    if not (pluginEnabled PluginPersistentStorage)
+        then applyRuntimeEvents st [EventSetStatus (pluginUnavailableStatus PluginPersistentStorage)]
+        else togglePersistentStorage st
+
+-- | Toggle auto-save, reporting when the plugin is unavailable.
+toggleAutoSaveSetting :: AppState -> IO ()
+toggleAutoSaveSetting st =
+    if not (pluginEnabled PluginPersistentStorage)
+        then applyRuntimeEvents st [EventSetStatus (pluginUnavailableStatus PluginPersistentStorage)]
+        else toggleSettingWithStatus st "settings.auto_save" (cfgAutoSaveMessages (asConfig st))
+            "Auto-save messages enabled"
+            "Auto-save messages disabled"
+
+-- | Toggle runtime debug logging, reporting when the plugin is unavailable.
+toggleDebugLoggingSetting :: AppState -> IO ()
+toggleDebugLoggingSetting st =
+    if not (pluginEnabled PluginRuntimeLogging)
+        then applyRuntimeEvents st [EventSetStatus (pluginUnavailableStatus PluginRuntimeLogging)]
+        else toggleSettingWithStatus st "settings.debug_logging" (cfgDebugLogging (asConfig st))
+            "Runtime debug logging enabled"
+            "Runtime debug logging disabled"
+
+-- | Enable or disable a plugin, resolving its dependencies when enabling.
+togglePluginById :: AppState -> String -> IO ()
+togglePluginById st pid = do
+    reg <- readIORef (cfgPluginRegistry (asConfig st))
+    if Registry.pluginEnabled pid reg
+        then do
+            modifyIORef' (cfgPluginRegistry (asConfig st)) (disablePlugin pid)
+            applyRuntimeEvents st [EventSetStatus ("Plugin disabled: " ++ pid)]
+        else
+            case resolveEnable pid reg of
+                Left err ->
+                    applyRuntimeEvents st [EventSetStatus ("Plugin error: " ++ err)]
+                Right toEnable -> do
+                    let newIds = filter (\p -> not (Registry.pluginEnabled p reg)) (nub toEnable)
+                    modifyIORef' (cfgPluginRegistry (asConfig st))
+                        (\r -> foldr enablePlugin r toEnable)
+                    let msg = if null newIds || newIds == [pid]
+                            then "Plugin enabled: " ++ pid
+                            else "Plugin enabled: " ++ pid ++ " (+ " ++
+                                 show (length newIds - 1) ++ " deps)"
+                    applyRuntimeEvents st [EventSetStatus msg]
+
+-- | Export the chat when the chat-transfer plugin is available.
+exportChatWhenAvailable :: AppState -> IO ()
+exportChatWhenAvailable st
+    | pluginEnabled PluginChatTransfer = startExport st
+    | otherwise = applyRuntimeEvents st [EventSetStatus (pluginUnavailableStatus PluginChatTransfer)]
+
+-- | Import a chat when the chat-transfer plugin is available.
+runChatImport :: AppState -> IO ()
+runChatImport st
+    | pluginEnabled PluginChatTransfer = startImport st
+    | otherwise = applyRuntimeEvents st [EventSetStatus (pluginUnavailableStatus PluginChatTransfer)]
+
+-- | Reset the export warning checkbox state and open the dialog.
+openExportWarnDialog :: AppState -> IO ()
+openExportWarnDialog st = do
+    writeIORef (asRegenCheckbox st) False
+    writeIORef (asDialogMode st) (Just DlgExportWarn)
+    writeIORef (asDialogScroll st) 0
+
+-- | Clear the dialog buffer and open the import-key dialog.
+openImportKeyDialog :: AppState -> IO ()
+openImportKeyDialog st = do
+    writeIORef (asDialogBuf st) ""
+    writeIORef (asDialogMode st) (Just DlgKeys)
+    writeIORef (asDialogScroll st) 0
+
+-- | Toggle the identity key info display.
+toggleKeyInfoDisplay :: AppState -> IO ()
+toggleKeyInfoDisplay st = do
+    shown <- readIORef (asShowIdentity st)
+    let newShown = not shown
+    writeIORef (asShowIdentity st) newShown
+    setStatus st (if newShown then "Key info shown" else "Key info hidden")
+
+-- | Prompt for an invitation URI and add the contact it contains.
+promptAddContact :: AppState -> IO ()
+promptAddContact st =
+    openFormatPrompt st "Add contact: invitation URI (umbravox://invite#...)" $
+        \val -> addContactFromInvitation st val
+
+-- | Prompt for a full fingerprint and mark that contact verified.
+promptVerifyContact :: AppState -> IO ()
+promptVerifyContact st =
+    openFormatPrompt st "Verify contact: paste the full fingerprint to confirm" $
+        \val -> verifyContactByFingerprint st val
+
+-- | Prompt for a full fingerprint and remove that contact.
+promptRemoveContact :: AppState -> IO ()
+promptRemoveContact st =
+    openFormatPrompt st "Remove contact: paste the full fingerprint" $
+        \val -> removeContactByFingerprint st val
+
+-- | Prompt for a contact fingerprint and create an invitation for it.
+promptCreateInvitation :: AppState -> IO ()
+promptCreateInvitation st =
+    openFormatPrompt st "Create invitation: contact full fingerprint (64 hex)" $
+        \val -> createInvitationFor st val
+
+-- | Prompt for member fingerprints and create a group from them.
+promptCreateGroup :: AppState -> IO ()
+promptCreateGroup st =
+    openFormatPrompt st "Create group: contact fingerprints (comma-separated, empty = all verified)" $
+        \val -> createGroupFromPrompt st val
+
+-- | Prompt for a group id and member fingerprint, then invite that member.
+promptInviteGroupMember :: AppState -> IO ()
+promptInviteGroupMember st =
+    openFormatPrompt st "Invite to group: groupIdHex,fingerprint" $ \val ->
+        case parseGroupTarget val of
+            Nothing -> setStatus st "Expected groupIdHex,fingerprint"
+            Just (gid, fp) -> do
+                r <- inviteMember (asConfig st) gid fp
+                setStatus st (either (\e -> "Invite failed: " ++ show e)
+                    (\gs -> "Invited; epoch " ++ show (groupStateEpoch gs)) r)
+
+-- | Prompt for a group id and member fingerprint, then remove that member.
+promptRemoveGroupMember :: AppState -> IO ()
+promptRemoveGroupMember st =
+    openFormatPrompt st "Remove from group: groupIdHex,fingerprint" $ \val ->
+        case parseGroupTarget val of
+            Nothing -> setStatus st "Expected groupIdHex,fingerprint"
+            Just (gid, fp) -> do
+                r <- removeMember (asConfig st) gid fp
+                setStatus st (either (\e -> "Remove failed: " ++ show e)
+                    (\gs -> "Removed; epoch " ++ show (groupStateEpoch gs)) r)
+
+-- | Prompt for a group id and rekey that group.
+promptRekeyGroup :: AppState -> IO ()
+promptRekeyGroup st =
+    openFormatPrompt st "Rekey group: groupIdHex" $ \val ->
+        case parseGroupId val of
+            Nothing -> setStatus st "Expected a 64-hex group id"
+            Just gid -> do
+                r <- rekeyGroup (asConfig st) gid
+                setStatus st (either (\e -> "Rekey failed: " ++ show e)
+                    (\gs -> "Rekeyed; epoch " ++ show (groupStateEpoch gs)) r)
+
+-- | Initiate a manual peer exchange, enabling PEX when it is off.
+runManualPeerExchange :: AppState -> IO ()
+runManualPeerExchange st = do
+    connMode <- readIORef (cfgConnectionMode (asConfig st))
+    if connMode /= Swing
+        then applyRuntimeEvents st [EventSetStatus "Manual PEX exchange requires Swing mode"]
+        else do
+            pexOn <- readIORef (cfgPEXEnabled (asConfig st))
+            if not pexOn
+                then do
+                    writeIORef (cfgPEXEnabled (asConfig st)) True
+                    applyRuntimeEvents st [EventSetStatus "PEX enabled; exchange initiated"]
+                else applyRuntimeEvents st [EventSetStatus "PEX exchange initiated"]
+
+-- | Toggle the discovery source at the given index in the bounded source list.
+toggleDiscoverySourceByIndex :: AppState -> Int -> IO ()
+toggleDiscoverySourceByIndex st srcIx = do
+    let sources = [minBound .. maxBound] :: [DiscoverySource]
+    if srcIx >= 0 && srcIx < length sources
+        then toggleDiscoverySource st (sources !! srcIx)
+        else pure ()
+
+-- | Toggle one discovery source: the DHT entry starts or stops node
+-- participation, every other entry flips its stored preference.
+toggleDiscoverySource :: AppState -> DiscoverySource -> IO ()
+toggleDiscoverySource st src = do
+    let cfg = asConfig st
+    currentlyEnabled <- Set.member src <$> readIORef (cfgDiscoverySources cfg)
+    if src == DiscDHT
+        then
+            -- MVP-NET-DHT: the DHT source toggle runs the
+            -- Noise IK node (listener, transport, maintenance).
+            if currentlyEnabled
+                then do
+                    stopDHTParticipation st
+                    applyRuntimeEvents st [EventSetStatus "DiscDHT disabled"]
+                else do
+                    -- MVP-NET-DHT: starts the Noise IK node with the
+                    -- presence announce hook installed.
+                    port <- readIORef (cfgDHTPort cfg)
+                    r <- startDHTParticipation st
+                    case r of
+                        Left e -> applyRuntimeEvents st
+                            [EventSetStatus ("DiscDHT start failed: " ++ e)]
+                        Right () -> applyRuntimeEvents st [EventSetStatus
+                                ("DiscDHT enabled on port " ++ show port)]
+        else do
+            modifyIORef' (cfgDiscoverySources cfg) $ \s ->
+                if Set.member src s then Set.delete src s else Set.insert src s
+            newSet <- readIORef (cfgDiscoverySources cfg)
+            let enabled = Set.member src newSet
+                label = show src
+            applyRuntimeEvents st
+                [EventSetStatus (label ++ if enabled then " enabled" else " disabled")]
+
+-- | Open a single-line prompt dialog with an empty input buffer.
 openFormatPrompt :: AppState -> String -> (String -> IO ()) -> IO ()
 openFormatPrompt st title cb = do
     writeIORef (asDialogBuf st) ""

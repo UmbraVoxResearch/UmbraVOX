@@ -227,17 +227,22 @@ testSM005DRMissingRatchetStep = do
                                                     -- bobSt0 directly with msg2's header.
                                                     -- The DH ratchet in msg2 references a new epoch.
                                                     -- Bob must still handle the epoch jump.
-                                                    dec2 <- ratchetDecrypt bobSt1 h2 c2 t2
-                                                    ok1 <- case dec2 of
-                                                        Right (Just (_, pt2)) ->
-                                                            assertEq "SM-005 msg2 from epoch-1 decrypts"
-                                                                (strToBS "sm005-msg2-epoch1") pt2
-                                                        _ -> do
-                                                            putStrLn "  FAIL: SM-005 msg2 decrypt failed"
-                                                            pure False
-                                                    pure ok1
+                                                    bobReceivesEpoch1Msg2 bobSt1 h2 c2 t2
                                         _ -> putStrLn "  FAIL: SM-005 Alice decrypt of Bob reply" >> pure False
                         _ -> putStrLn "  FAIL: SM-005 Bob initial decrypt failed" >> pure False
+
+-- | Bob, holding @bobSt1@ (the state after the epoch-0 message), receives msg2
+-- from the new epoch first and must still decrypt it.
+bobReceivesEpoch1Msg2 :: RatchetState -> RatchetHeader -> ByteString -> ByteString -> IO Bool
+bobReceivesEpoch1Msg2 bobSt1 h2 c2 t2 = do
+    dec2 <- ratchetDecrypt bobSt1 h2 c2 t2
+    case dec2 of
+        Right (Just (_, pt2)) ->
+            assertEq "SM-005 msg2 from epoch-1 decrypts"
+                (strToBS "sm005-msg2-epoch1") pt2
+        _ -> do
+            putStrLn "  FAIL: SM-005 msg2 decrypt failed"
+            pure False
 
 ------------------------------------------------------------------------
 -- SM-006: Sender Keys state divergence (INFO — SenderKeys is a stub).

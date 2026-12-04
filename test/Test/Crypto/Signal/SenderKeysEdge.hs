@@ -7,6 +7,7 @@ import qualified Data.ByteString as BS
 import Data.Word (Word32, Word64)
 
 import Test.Util
+import Data.Maybe (listToMaybe)
 import UmbraVox.Crypto.Signal.SenderKeys
     ( createSenderKeyDistribution
     , processSenderKeyDistribution
@@ -74,6 +75,21 @@ decryptThread st0 msgs0 nowSecs = go st0 msgs0 []
         case res of
             Left _          -> pure Nothing
             Right (st', pt) -> go st' ms (pt : acc)
+
+-- | Decrypts @msg@ with @recv@ and asserts that it is rejected: the message
+-- comes from the other sender's chain, which shares the sender ID but not the
+-- chain key.  @okLabel@ names the passing assertion; @failLabel@ is printed
+-- after "  FAIL: " when decryption unexpectedly succeeds.
+assertRejectsOtherChain :: String -> String -> Word64 -> SenderKeyState -> SenderKeyMessage
+                        -> IO Bool
+assertRejectsOtherChain okLabel failLabel nowSecs recv msg = do
+    res <- decryptSenderKey recv msg nowSecs
+    case res of
+        Left _ ->
+            assertEq okLabel True True
+        Right _ -> do
+            putStrLn ("  FAIL: " ++ failLabel)
+            pure False
 
 ------------------------------------------------------------------------
 -- Test 1: Member addition
@@ -292,7 +308,9 @@ testSkippedKeyEviction = do
     -- (257 entries).  That exceeds the cap of 256, so the oldest entry
     -- (iteration 0) is evicted.
     let msg257 = last msgs
-        msg0   = head msgs
+        -- Fail loud on an impossible empty list instead of a partial head.
+        msg0   = maybe (error "test: expected at least one sender-key message") id
+                    (listToMaybe msgs)
     res257 <- decryptSenderKey bobSt0 msg257 (fromIntegral nowSecs)
     (bobSt257, _) <- case res257 of
         Left err -> fail ("testSkippedKeyEviction: decrypt msg257 failed: " ++ show err)
@@ -380,22 +398,14 @@ testDuplicateSenderId = do
             assertEq "duplicate-sender-id: recvB decrypts msgB" plaintext pt
 
     -- recvA cannot decrypt msgB (different chain key despite same sender ID).
-    decAB <- decryptSenderKey recvA msgB (fromIntegral nowSecs)
-    r3 <- case decAB of
-        Left _ ->
-            assertEq "duplicate-sender-id: recvA rejects msgB" True True
-        Right _ -> do
-            putStrLn "  FAIL: duplicate-sender-id: recvA decrypted msgB (should fail)"
-            pure False
+    r3 <- assertRejectsOtherChain "duplicate-sender-id: recvA rejects msgB"
+            "duplicate-sender-id: recvA decrypted msgB (should fail)"
+            (fromIntegral nowSecs) recvA msgB
 
     -- recvB cannot decrypt msgA.
-    decBA <- decryptSenderKey recvB msgA (fromIntegral nowSecs)
-    r4 <- case decBA of
-        Left _ ->
-            assertEq "duplicate-sender-id: recvB rejects msgA" True True
-        Right _ -> do
-            putStrLn "  FAIL: duplicate-sender-id: recvB decrypted msgA (should fail)"
-            pure False
+    r4 <- assertRejectsOtherChain "duplicate-sender-id: recvB rejects msgA"
+            "duplicate-sender-id: recvB decrypted msgA (should fail)"
+            (fromIntegral nowSecs) recvB msgA
 
     -- The two messages are distinct (different ciphertexts from different chains).
     r5 <- assertEq "duplicate-sender-id: msgA and msgB ciphertexts differ"

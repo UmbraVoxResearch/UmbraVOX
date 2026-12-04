@@ -28,7 +28,7 @@ import UmbraVox.Crypto.Poly1305 (poly1305)
 import UmbraVox.Crypto.SHA256 (sha256)
 import UmbraVox.Crypto.SHA512 (sha512)
 import UmbraVox.Crypto.Signal.DoubleRatchet
-    ( RatchetHeader(..), maxTotalSkipped
+    ( RatchetError, RatchetHeader(..), RatchetState, maxTotalSkipped
     , ratchetInitAlice, ratchetInitBob
     , ratchetEncrypt, ratchetDecrypt
     )
@@ -461,6 +461,22 @@ testPL006X3DHSharedSecretAgreement = do
                                True ok3res
                     pure (ok1 && ok2 && ok3)
 
+-- | Advances Alice's ratchet @n@ steps with 0x00 plaintexts, then encrypts one
+-- final 0x99 message and returns that last 'ratchetEncrypt' result.
+sendManyAndGetLast :: RatchetState -> Int
+                   -> IO (Either RatchetError (RatchetState, RatchetHeader, ByteString, ByteString))
+sendManyAndGetLast s 0 =
+    ratchetEncrypt s (BS.singleton 0x99) >>=
+    \r -> case r of
+        Left e  -> pure (Left e)
+        Right v -> pure (Right v)
+sendManyAndGetLast s n = do
+    r <- ratchetEncrypt s (BS.singleton 0x00)
+    case r of
+        Left e      -> pure (Left e)
+        Right (s',_,_,_) ->
+            sendManyAndGetLast s' (n - 1 :: Int)
+
 ------------------------------------------------------------------------
 -- PL-008: Out-of-window replay — skipped key eviction at counter 1000 behind
 --
@@ -519,18 +535,6 @@ testPL008SkippedKeyEviction = do
                             -- Produce a message 1002 steps ahead of Alice's initial state.
                             -- Bob has rsRecvN=1 (received msg N=0); the far message needs
                             -- rhMsgN=1002 so the skip gap is 1002-1=1001 > maxSkip=1000.
-                            let sendManyAndGetLast s 0 =
-                                    ratchetEncrypt s (BS.singleton 0x99) >>=
-                                    \r -> case r of
-                                        Left e  -> pure (Left e)
-                                        Right v -> pure (Right v)
-                                sendManyAndGetLast s n = do
-                                    r <- ratchetEncrypt s (BS.singleton 0x00)
-                                    case r of
-                                        Left e      -> pure (Left e)
-                                        Right (s',_,_,_) ->
-                                            sendManyAndGetLast s' (n - 1 :: Int)
-
                             mFar <- sendManyAndGetLast aliceSt0 1002
                             case mFar of
                                 Left _ -> do

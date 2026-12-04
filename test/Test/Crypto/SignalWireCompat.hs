@@ -298,9 +298,7 @@ testMultiMessageRatchet = do
                                 Left err -> putStrLn ("  FAIL: multi enc3: " ++ show err) >> pure False
                                 Right w3 -> do
                                     -- Verify all wire messages are different
-                                    ok0 <- if w1 /= w2 && w2 /= w3 && w1 /= w3
-                                           then putStrLn "  PASS: all 3 wire messages are distinct" >> pure True
-                                           else putStrLn "  FAIL: wire messages not all distinct" >> pure False
+                                    ok0 <- assertDistinctWire w1 w2 w3
                                     -- Bob decrypts all 3 in order
                                     d1 <- recvBridgeMessage bobSession w1
                                     case d1 of
@@ -319,3 +317,10 @@ testMultiMessageRatchet = do
                                                         Right pt3 -> do
                                                             ok3 <- assertEq "Multi-msg wire-compat msg3" msg3 pt3
                                                             pure (ok0 && ok1 && ok2 && ok3)
+
+-- | Asserts that the three ratcheted wire messages are pairwise distinct.
+assertDistinctWire :: ByteString -> ByteString -> ByteString -> IO Bool
+assertDistinctWire w1 w2 w3 =
+    if w1 /= w2 && w2 /= w3 && w1 /= w3
+        then putStrLn "  PASS: all 3 wire messages are distinct" >> pure True
+        else putStrLn "  FAIL: wire messages not all distinct" >> pure False

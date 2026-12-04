@@ -45,7 +45,7 @@ import UmbraVox.Crypto.MLKEM
     )
 import UmbraVox.Crypto.SecureBytes (toByteString)
 import UmbraVox.Crypto.Signal.DoubleRatchet
-    ( RatchetHeader(..)
+    ( RatchetHeader(..), RatchetState
     , ratchetInitAlice, ratchetInitBob
     , ratchetEncrypt, ratchetDecrypt
     )
@@ -231,6 +231,35 @@ testSC015VRFInfo = do
     putStrLn "        This test will be updated when a real VRF implementation is added"
     pure True
 
+-- | Bob decrypts msg1, msg2 and msg3 in order from @bobSt0@, asserting each
+-- plaintext round-trips; the result is the final assertion (msg3), or False
+-- on any decrypt failure.
+bobDecryptsThree :: RatchetState
+                 -> (RatchetHeader, ByteString, ByteString)
+                 -> (RatchetHeader, ByteString, ByteString)
+                 -> (RatchetHeader, ByteString, ByteString)
+                 -> IO Bool
+bobDecryptsThree bobSt0 (hdr1, ct1, tag1) (hdr2, ct2, tag2) (hdr3, ct3, tag3) = do
+    dec1 <- ratchetDecrypt bobSt0 hdr1 ct1 tag1
+    case dec1 of
+        Right (Just (bobSt1, pt1)) -> do
+            _ <- assertEq "SC-016 DR chain: msg1 round-trip"
+                          (BS.singleton 0xAA) pt1
+            -- Decrypt msg2 then msg3 in order
+            dec2 <- ratchetDecrypt bobSt1 hdr2 ct2 tag2
+            case dec2 of
+                Right (Just (bobSt2, pt2)) -> do
+                    _ <- assertEq "SC-016 DR chain: msg2 round-trip"
+                                  (BS.singleton 0xBB) pt2
+                    dec3 <- ratchetDecrypt bobSt2 hdr3 ct3 tag3
+                    case dec3 of
+                        Right (Just (_, pt3)) ->
+                            assertEq "SC-016 DR chain: msg3 round-trip"
+                                     (BS.singleton 0xCC) pt3
+                        _ -> putStrLn "  FAIL: SC-016 msg3 decrypt" >> pure False
+                _ -> putStrLn "  FAIL: SC-016 msg2 decrypt" >> pure False
+        _ -> putStrLn "  FAIL: SC-016 msg1 decrypt" >> pure False
+
 ------------------------------------------------------------------------
 -- SC-016: Double Ratchet chain key derivation functional check
 --
@@ -294,25 +323,8 @@ testSC016DoubleRatchetChainKeyDerivation = do
                                                True (ct1 /= ct3)
 
                                     -- (b) Round-trip: Bob decrypts msg1
-                                    dec1 <- ratchetDecrypt bobSt0 hdr1 ct1 tag1
-                                    ok4 <- case dec1 of
-                                        Right (Just (bobSt1, pt1)) -> do
-                                            _ <- assertEq "SC-016 DR chain: msg1 round-trip"
-                                                     (BS.singleton 0xAA) pt1
-                                            -- Decrypt msg2 then msg3 in order
-                                            dec2 <- ratchetDecrypt bobSt1 hdr2 ct2 tag2
-                                            case dec2 of
-                                                Right (Just (bobSt2, pt2)) -> do
-                                                    _ <- assertEq "SC-016 DR chain: msg2 round-trip"
-                                                              (BS.singleton 0xBB) pt2
-                                                    dec3 <- ratchetDecrypt bobSt2 hdr3 ct3 tag3
-                                                    case dec3 of
-                                                        Right (Just (_, pt3)) ->
-                                                            assertEq "SC-016 DR chain: msg3 round-trip"
-                                                                (BS.singleton 0xCC) pt3
-                                                        _ -> putStrLn "  FAIL: SC-016 msg3 decrypt" >> pure False
-                                                _ -> putStrLn "  FAIL: SC-016 msg2 decrypt" >> pure False
-                                        _ -> putStrLn "  FAIL: SC-016 msg1 decrypt" >> pure False
+                                    ok4 <- bobDecryptsThree bobSt0 (hdr1, ct1, tag1)
+                                            (hdr2, ct2, tag2) (hdr3, ct3, tag3)
 
                                     -- (c) Counters are 0, 1, 2
                                     ok5 <- assertEq "SC-016 DR chain: hdr1.msgN = 0" 0 (rhMsgN hdr1)

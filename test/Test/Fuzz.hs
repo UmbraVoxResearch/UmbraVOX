@@ -27,7 +27,7 @@ import UmbraVox.Crypto.HKDF (hkdf)
 import UmbraVox.Crypto.Poly1305 (poly1305)
 import UmbraVox.Crypto.SecureBytes (toByteString)
 import UmbraVox.Crypto.Signal.DoubleRatchet
-    (ratchetInitAlice, ratchetInitBob, ratchetEncrypt, ratchetDecrypt)
+    (RatchetState, ratchetInitAlice, ratchetInitBob, ratchetEncrypt, ratchetDecrypt)
 import UmbraVox.Crypto.Signal.X3DH
     (generateKeyPair, generateIdentityKey, signPreKey,
      KeyPair(..), IdentityKey(..))
@@ -272,34 +272,41 @@ fuzzDoubleRatchet = checkPropertyIO "Double Ratchet: encrypt/decrypt round-trip"
                     Just alice0 -> do
                         bob0 <- ratchetInitBob sharedSecret bobSPKSecret
                         -- Encrypt and decrypt 3 messages
-                        e1 <- ratchetEncrypt alice0 msg1
-                        case e1 of
-                            Left _ -> pure False
-                            Right (alice1, h1, ct1, tag1) -> do
-                                r1 <- ratchetDecrypt bob0 h1 ct1 tag1
-                                case r1 of
-                                    Left _ -> pure False
-                                    Right Nothing -> pure False
-                                    Right (Just (bob1, pt1)) -> do
-                                        e2 <- ratchetEncrypt alice1 msg2
-                                        case e2 of
-                                            Left _ -> pure False
-                                            Right (alice2, h2, ct2, tag2) -> do
-                                                r2 <- ratchetDecrypt bob1 h2 ct2 tag2
-                                                case r2 of
-                                                    Left _ -> pure False
-                                                    Right Nothing -> pure False
-                                                    Right (Just (bob2, pt2)) -> do
-                                                        e3 <- ratchetEncrypt alice2 msg3
-                                                        case e3 of
-                                                            Left _ -> pure False
-                                                            Right (_alice3, h3, ct3, tag3) -> do
-                                                                r3 <- ratchetDecrypt bob2 h3 ct3 tag3
-                                                                case r3 of
-                                                                    Left _ -> pure False
-                                                                    Right Nothing -> pure False
-                                                                    Right (Just (_, pt3)) ->
-                                                                        pure (pt1 == msg1 && pt2 == msg2 && pt3 == msg3)
+                        doubleRatchetRoundTrip3 alice0 bob0 msg1 msg2 msg3
+
+-- | Encrypts three messages from Alice's ratchet state and decrypts each with
+-- Bob's, in order; True only when every plaintext round-trips.
+doubleRatchetRoundTrip3 :: RatchetState -> RatchetState -> ByteString -> ByteString
+                       -> ByteString -> IO Bool
+doubleRatchetRoundTrip3 alice0 bob0 msg1 msg2 msg3 = do
+    e1 <- ratchetEncrypt alice0 msg1
+    case e1 of
+        Left _ -> pure False
+        Right (alice1, h1, ct1, tag1) -> do
+            r1 <- ratchetDecrypt bob0 h1 ct1 tag1
+            case r1 of
+                Left _ -> pure False
+                Right Nothing -> pure False
+                Right (Just (bob1, pt1)) -> do
+                    e2 <- ratchetEncrypt alice1 msg2
+                    case e2 of
+                        Left _ -> pure False
+                        Right (alice2, h2, ct2, tag2) -> do
+                            r2 <- ratchetDecrypt bob1 h2 ct2 tag2
+                            case r2 of
+                                Left _ -> pure False
+                                Right Nothing -> pure False
+                                Right (Just (bob2, pt2)) -> do
+                                    e3 <- ratchetEncrypt alice2 msg3
+                                    case e3 of
+                                        Left _ -> pure False
+                                        Right (_alice3, h3, ct3, tag3) -> do
+                                            r3 <- ratchetDecrypt bob2 h3 ct3 tag3
+                                            case r3 of
+                                                Left _ -> pure False
+                                                Right Nothing -> pure False
+                                                Right (Just (_, pt3)) ->
+                                                    pure (pt1 == msg1 && pt2 == msg2 && pt3 == msg3)
 
 ------------------------------------------------------------------------
 -- 14. PQXDH fuzz: random keys -> initiate + respond -> same secret

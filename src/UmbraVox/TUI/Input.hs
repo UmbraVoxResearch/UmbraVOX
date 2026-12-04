@@ -220,25 +220,29 @@ parseMouseCSI raw =
                     case (reads bS :: [(Int, String)],
                           reads xS :: [(Int, String)],
                           reads yS :: [(Int, String)]) of
-                        ([(b, "")], [(x, "")], [(y, "")]) ->
-                            let button = b .&. 3
-                                isWheel = (b .&. 64) /= 0
-                                isMotion = (b .&. 32) /= 0
-                                wheelUp = isWheel && button == 0
-                                wheelDown = isWheel && button == 1
-                            in if isWheel && term == 'M' && wheelUp
-                                then KeyMouseScrollUp y x
-                            else if isWheel && term == 'M' && wheelDown
-                                then KeyMouseScrollDown y x
-                            else if term == 'M' && isMotion && button == 0
-                                then KeyMouseDrag y x
-                            else if term == 'm' && button == 3
-                                then KeyMouseRelease y x
-                            else if term == 'M' && button == 0 && not isWheel && not isMotion
-                                then KeyMouseLeft y x
-                                else KeyIgnored
+                        ([(b, "")], [(x, "")], [(y, "")]) -> mouseEventFromButton term b x y
                         _ -> KeyUnknown
                 _ -> KeyUnknown
+
+-- | Mouse event for a terminator byte with its decoded button, column and row numbers.
+mouseEventFromButton :: Char -> Int -> Int -> Int -> InputEvent
+mouseEventFromButton term b x y =
+    let button = b .&. 3
+        isWheel = (b .&. 64) /= 0
+        isMotion = (b .&. 32) /= 0
+        wheelUp = isWheel && button == 0
+        wheelDown = isWheel && button == 1
+    in if isWheel && term == 'M' && wheelUp
+        then KeyMouseScrollUp y x
+        else if isWheel && term == 'M' && wheelDown
+            then KeyMouseScrollDown y x
+            else if term == 'M' && isMotion && button == 0
+                then KeyMouseDrag y x
+                else if term == 'm' && button == 3
+                    then KeyMouseRelease y x
+                    else if term == 'M' && button == 0 && not isWheel && not isMotion
+                        then KeyMouseLeft y x
+                        else KeyIgnored
 
 -- Main event loop ---------------------------------------------------------
 uiTickMicros :: Int
@@ -769,45 +773,53 @@ handleDropdownClick st lay tab row col = do
 handlePaneClick :: AppState -> Layout -> Int -> Int -> IO ()
 handlePaneClick st lay row col = do
     richEnabled <- readIORef (asRichText st)
+    let (_, toolbarRow0, _, _) = Layout.inputToolbarBounds lay
+    case gridRegionAt lay Nothing row col of
+        Just RegionContacts -> handleContactsRegionClick st lay row col
+        Just RegionActions -> pure ()  -- actions area is now blank
+        Just RegionChat -> handleChatRegionClick st lay richEnabled row col toolbarRow0
+        _ -> pure ()
+
+-- | Handle a click inside the contacts region: toolbar buttons, a contact row or the identity panel.
+handleContactsRegionClick :: AppState -> Layout -> Int -> Int -> IO ()
+handleContactsRegionClick st lay row col = do
+    lay' <- readIORef (asLayout st)
     let (contactsRow0, contactsCol0, contactsW, contactsH) = Layout.contactsPaneBounds lay
-        (toolbarRow0, _, _, _) = Layout.inputToolbarBounds lay
         contactsBottom = contactsRow0 + contactsH - 1
         identSepRow = contactsBottom + 1
         contentBottom = contactsRow0 + lChatH lay - 1
         leftContentEnd = contactsCol0 + contactsW - 1
-    case gridRegionAt lay Nothing row col of
-        Just RegionContacts -> do
-            lay' <- readIORef (asLayout st)
-            let innerW = lLeftW lay' - 2
-                tbRows = contactsToolbarTotalRows innerW
-                tbStart = contactsRow0 + max 0 (contactsH - tbRows)
-            if col <= leftContentEnd && row >= tbStart && row < contactsRow0 + contactsH
-                then handleContactsToolbarClick st lay' row col
-                else if col <= leftContentEnd && row < tbStart
-                then selectContactByRow st (row - contactsRow0)
-                else if col <= leftContentEnd && row > identSepRow && row <= contentBottom
-                    then writeIORef (asFocus st) IdentityPane
-                    else pure ()
-        Just RegionActions -> pure ()  -- actions area is now blank
-        Just RegionChat -> do
-            writeIORef (asFocus st) ChatPane
-            if row == toolbarRow0
-                then handleToolbarClick st lay richEnabled col
-                else do
-                    -- Check if click is on the bottom border Send/Clear buttons
-                    let (inputRow0, _, _, inputH) = Layout.inputEntryBounds lay
-                        rw = lRightW lay
-                        bottomRow = inputRow0 + inputH  -- the box bottom border row
-                        -- Buttons: " [Send] [Clear] " on the right side of bottom border
-                        btns :: String
-                        btns = " [Send] [Clear] "
-                        btnsStart = lLeftW lay + rw - length btns
-                    if row == bottomRow && col >= btnsStart && col < btnsStart + 7
-                        then runRuntimeCommand st CmdSendCurrentMessage
-                        else if row == bottomRow && col >= btnsStart + 8 && col < btnsStart + 15
-                        then runRuntimeCommand st CmdClearInput
-                        else placeInputCursorIfNeeded st lay row col
-        _ -> pure ()
+        innerW = lLeftW lay' - 2
+        tbRows = contactsToolbarTotalRows innerW
+        tbStart = contactsRow0 + max 0 (contactsH - tbRows)
+    if col <= leftContentEnd && row >= tbStart && row < contactsRow0 + contactsH
+        then handleContactsToolbarClick st lay' row col
+        else if col <= leftContentEnd && row < tbStart
+        then selectContactByRow st (row - contactsRow0)
+        else if col <= leftContentEnd && row > identSepRow && row <= contentBottom
+            then writeIORef (asFocus st) IdentityPane
+            else pure ()
+
+-- | Handle a click inside the chat region: editor toolbar, Send/Clear buttons or cursor placement.
+handleChatRegionClick :: AppState -> Layout -> Bool -> Int -> Int -> Int -> IO ()
+handleChatRegionClick st lay richEnabled row col toolbarRow0 = do
+    writeIORef (asFocus st) ChatPane
+    if row == toolbarRow0
+        then handleToolbarClick st lay richEnabled col
+        else do
+            -- Check if click is on the bottom border Send/Clear buttons
+            let (inputRow0, _, _, inputH) = Layout.inputEntryBounds lay
+                rw = lRightW lay
+                bottomRow = inputRow0 + inputH  -- the box bottom border row
+                -- Buttons: " [Send] [Clear] " on the right side of bottom border
+                btns :: String
+                btns = " [Send] [Clear] "
+                btnsStart = lLeftW lay + rw - length btns
+            if row == bottomRow && col >= btnsStart && col < btnsStart + 7
+                then runRuntimeCommand st CmdSendCurrentMessage
+                else if row == bottomRow && col >= btnsStart + 8 && col < btnsStart + 15
+                then runRuntimeCommand st CmdClearInput
+                else placeInputCursorIfNeeded st lay row col
 
 -- | Handle clicks on the contacts toolbar ([ Browse ] [ Verify ]).
 -- The toolbar is in the left pane's first input-area row.

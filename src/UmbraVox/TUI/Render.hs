@@ -25,7 +25,7 @@ import UmbraVox.TUI.InputBuffer
     , computeInputBufferLayout, visibleInputLines, visibleInputStart, cursorScreenOffset
     , clampInputScroll, iblShowScrollbar, iblContentW, iblMaxScroll, iblWrapped )
 import UmbraVox.TUI.RichText
-    ( computeRichInputLayout, richVisibleLines, richCursorScreenOffset
+    ( RichChar, computeRichInputLayout, richVisibleLines, richCursorScreenOffset
     , richShowScrollbar, richContentW, richMaxScroll
     , renderRichCharsPaddedSel, renderMarkdownLinePadded
     )
@@ -160,30 +160,38 @@ renderContactCell lay entries sel focus cScroll row = do
         total = length entries
         idx = row + cScroll
     let showScrollbar = total > contactsH
-        scrollbarChar =
-            let trackH = max 1 contactsH
-                thumbSz = max 1 (trackH * contactsH `div` max 1 total)
-                maxOff = max 0 (total - contactsH)
-                thumbPos = if maxOff == 0 then 0 else cScroll * (trackH - thumbSz) `div` max 1 maxOff
-            in if row >= thumbPos && row < thumbPos + thumbSz then '\x2588' else '\x2502'
-    if idx >= 0 && idx < length entries then do
-        let (_, si) = entries !! idx
-        tag <- statusTag <$> readIORef (siStatus si)
-        pending <- queueSize (siOutboundQueue si)
-        let pfx = sessionPrefix (siCrypto si)
-            mk = if idx == sel then " \x25B8 " else "   "
-            qTag = if pending > 0 then " (" ++ show pending ++ "q)" else ""
-            sbW = if showScrollbar then 1 else 0
-            nameW = max 0 (lw - 2 - displayWidth mk - displayWidth tag - displayWidth qTag - sbW)
-            cell = mk ++ padR nameW (pfx ++ siPeerName si) ++ qTag ++ tag
-        when (idx == sel) $ if focus == ContactPane then bold >> setFg 34 else bold
-        putStr cell
-        resetSGR
-        when showScrollbar $ csi "2m" >> setFg 37 >> putChar scrollbarChar >> resetSGR
-    else do
-        let fillW = lw - (if showScrollbar then 3 else 2)
-        putStr (replicate fillW ' ')
-        when showScrollbar $ csi "2m" >> setFg 37 >> putChar scrollbarChar >> resetSGR
+        scrollbarChar = contactScrollbarChar contactsH total cScroll row
+    if idx >= 0 && idx < length entries
+        then renderContactEntry lw idx sel focus showScrollbar scrollbarChar (entries !! idx)
+        else do
+            let fillW = lw - (if showScrollbar then 3 else 2)
+            putStr (replicate fillW ' ')
+            when showScrollbar $ csi "2m" >> setFg 37 >> putChar scrollbarChar >> resetSGR
+
+-- | Scrollbar character for one visible row of the contacts list.
+contactScrollbarChar :: Int -> Int -> Int -> Int -> Char
+contactScrollbarChar contactsH total cScroll row =
+    let trackH = max 1 contactsH
+        thumbSz = max 1 (trackH * contactsH `div` max 1 total)
+        maxOff = max 0 (total - contactsH)
+        thumbPos = if maxOff == 0 then 0 else cScroll * (trackH - thumbSz) `div` max 1 maxOff
+    in if row >= thumbPos && row < thumbPos + thumbSz then '\x2588' else '\x2502'
+
+-- | Draw one contact list entry: status tag, selection marker, pending count and scrollbar.
+renderContactEntry :: Int -> Int -> Int -> Pane -> Bool -> Char -> (SessionId, SessionInfo) -> IO ()
+renderContactEntry lw idx sel focus showScrollbar scrollbarChar (_, si) = do
+    tag <- statusTag <$> readIORef (siStatus si)
+    pending <- queueSize (siOutboundQueue si)
+    let pfx = sessionPrefix (siCrypto si)
+        mk = if idx == sel then " \x25B8 " else "   "
+        qTag = if pending > 0 then " (" ++ show pending ++ "q)" else ""
+        sbW = if showScrollbar then 1 else 0
+        nameW = max 0 (lw - 2 - displayWidth mk - displayWidth tag - displayWidth qTag - sbW)
+        cell = mk ++ padR nameW (pfx ++ siPeerName si) ++ qTag ++ tag
+    when (idx == sel) $ if focus == ContactPane then bold >> setFg 34 else bold
+    putStr cell
+    resetSGR
+    when showScrollbar $ csi "2m" >> setFg 37 >> putChar scrollbarChar >> resetSGR
 
 -- | Build the lines for the inline identity panel given an optional IdentityKey.
 -- Returns exactly 'identityH - 1' content lines (the separator row is drawn separately).
@@ -446,31 +454,31 @@ renderInputRow lay grid focus richEnabled buf inputCursor inputScroll mSelStart 
         richTotalLines = rightEntryRows + richMaxScroll richLayout
         mCursor = cursorScreenOffset inputLayout inputOff inputCursor
         richCursor = richCursorScreenOffset richLayout richOff inputCursor
-        inputScrollbarChar lineIx =
-            let trackH = max 1 rightEntryRows
-                thumbSz = max 1 (trackH * rightEntryRows `div` max 1 totalLines)
-                offFromTop = max 0 (iblMaxScroll inputLayout - inputOff)
-                thumbPos = if iblMaxScroll inputLayout == 0 then 0
-                    else offFromTop * (trackH - thumbSz) `div` max 1 (iblMaxScroll inputLayout)
-            in if lineIx >= thumbPos && lineIx < thumbPos + thumbSz then '\x2588' else '\x2502'
-        richScrollbarChar lineIx =
-            let trackH = max 1 rightEntryRows
-                thumbSz = max 1 (trackH * rightEntryRows `div` max 1 richTotalLines)
-                offFromTop = max 0 (richMaxScroll richLayout - richOff)
-                thumbPos = if richMaxScroll richLayout == 0 then 0
-                    else offFromTop * (trackH - thumbSz) `div` max 1 (richMaxScroll richLayout)
-            in if lineIx >= thumbPos && lineIx < thumbPos + thumbSz then '\x2588' else '\x2502'
+        inputScrollbarChar = entryScrollbarGlyph rightEntryRows totalLines (iblMaxScroll inputLayout) inputOff
+        richScrollbarChar = entryScrollbarGlyph rightEntryRows richTotalLines (richMaxScroll richLayout) richOff
         -- Selection range in raw buffer indices [selLo, selHi)
-        (mSelLo, mSelHi) = case mSelStart of
-            Nothing -> (Nothing, Nothing)
-            Just selStart ->
-                let lo = min selStart inputCursor
-                    hi = max selStart inputCursor
-                in if lo == hi then (Nothing, Nothing) else (Just lo, Just hi)
+        (mSelLo, mSelHi) = selectionRange inputCursor mSelStart
         -- Visible wrapped lines for plain-text selection highlighting
         visibleWrappedLines =
             let start = visibleInputStart inputLayout inputOff
             in take rightEntryRows (drop start (iblWrapped inputLayout))
+        entry = InputEntryState
+            { ieFocus = focus
+            , ieRichEnabled = richEnabled
+            , ieRichW = richW
+            , ieContentW = contentW
+            , ieSelLo = mSelLo
+            , ieSelHi = mSelHi
+            , ieRichCursor = richCursor
+            , ieCursor = mCursor
+            , ieVisibleRich = visibleRich
+            , ieVisibleInput = visibleInput
+            , ieVisibleWrapped = visibleWrappedLines
+            , ieShowRichScrollbar = showRichScrollbar
+            , ieShowScrollbar = showScrollbar
+            , ieRichScrollbar = richScrollbarChar
+            , ieInputScrollbar = inputScrollbarChar
+            }
     forM_ [0..inputRows-1] $ \i -> do
         let inputRow = inputTop + i
         goto inputRow 1
@@ -480,64 +488,137 @@ renderInputRow lay grid focus richEnabled buf inputCursor inputScroll mSelStart 
         setFg 35; putStr "\x2502"; resetSGR
         -- Right pane
         if i == toolbarRow
-            then do
-                if richEnabled
-                    then renderEditorToolbar bodyW richEnabled
-                    else putStr (replicate bodyW ' ')
-                setFg 35 >> putStr "\x2502" >> resetSGR
+            then renderInputToolbarLine bodyW richEnabled
         else if i == boxTopRow
-            then do
-                setFg 35
-                if rw >= 2
-                    then putStr $ "\x256D" ++ replicate (rw - 2) '\x2500' ++ "\x256E"
-                    else putStr (replicate rw '\x2500')
-                resetSGR
+            then renderInputTopBorder rw
         else if i >= rightEntryStart && i < rightEntryStart + rightEntryRows
-            then do
-                let lineIx = i - rightEntryStart
-                if richEnabled
-                    then do
-                        let chars = if lineIx < length visibleRich then visibleRich !! lineIx else []
-                            cursorCol = case richCursor of
-                                Just (cursorRow, cursorCol')
-                                    | focus == ChatPane && cursorRow == lineIx -> Just cursorCol'
-                                _ -> Nothing
-                        when (focus == ChatPane) (bold >> setFg 34)
-                        renderRichCharsPaddedSel richW cursorCol mSelLo mSelHi chars
-                        resetSGR
-                        when showRichScrollbar $ csi "2m" >> setFg 37 >> putChar (richScrollbarChar lineIx) >> resetSGR
-                    else if focus == ChatPane
-                        then do
-                            bold; setFg 34
-                            let line = if lineIx < length visibleInput then visibleInput !! lineIx else ""
-                                wline = if lineIx < length visibleWrappedLines
-                                    then Just (visibleWrappedLines !! lineIx)
-                                    else Nothing
-                                lineStart = maybe 0 wilStart wline
-                            case mCursor of
-                                Just (cursorRow, cursorCol)
-                                    | cursorRow == lineIx ->
-                                        renderPlainLineSel contentW line cursorCol lineStart mSelLo mSelHi
-                                _ -> renderPlainLineSel contentW line (-1) lineStart mSelLo mSelHi
-                            resetSGR
-                            when showScrollbar $ csi "2m" >> setFg 37 >> putChar (inputScrollbarChar lineIx) >> resetSGR
-                        else do
-                            let line = if lineIx < length visibleInput then visibleInput !! lineIx else ""
-                            putStr (padR contentW line)
-                            when showScrollbar $ csi "2m" >> setFg 37 >> putChar (inputScrollbarChar lineIx) >> resetSGR
-                setFg 35 >> putStr "\x2502" >> resetSGR
-            else if i == rightEntryStart + rightEntryRows
-                then do
-                    -- Bottom border with [Send] [Clear] buttons on the right
-                    setFg 35
-                    let btns = " [Send] [Clear] "
-                        btnsW = length btns
-                        dashW = max 0 (rw - 2 - btnsW)
-                    if rw >= 2
-                        then putStr $ "\x2570" ++ replicate dashW '\x2500' ++ btns ++ "\x256F"
-                        else putStr (replicate rw '\x2500')
-                    resetSGR
+            then renderInputEntryLine entry (i - rightEntryStart)
+        else if i == rightEntryStart + rightEntryRows
+            then renderInputBottomBorder rw
             else putStr (replicate bodyW ' ')
+
+-- | Scrollbar character for one visible line of the text-entry box.
+entryScrollbarGlyph :: Int -> Int -> Int -> Int -> Int -> Char
+entryScrollbarGlyph entryRows totalLines maxScroll offset lineIx =
+    let trackH = max 1 entryRows
+        thumbSz = max 1 (trackH * entryRows `div` max 1 totalLines)
+        offFromTop = max 0 (maxScroll - offset)
+        thumbPos = if maxScroll == 0 then 0
+            else offFromTop * (trackH - thumbSz) `div` max 1 maxScroll
+    in if lineIx >= thumbPos && lineIx < thumbPos + thumbSz then '\x2588' else '\x2502'
+
+-- | Selection range in raw buffer indices [lo, hi); both ends are 'Nothing' when the range is empty.
+selectionRange :: Int -> Maybe Int -> (Maybe Int, Maybe Int)
+selectionRange inputCursor mSelStart =
+    case mSelStart of
+        Nothing -> (Nothing, Nothing)
+        Just selStart ->
+            let lo = min selStart inputCursor
+                hi = max selStart inputCursor
+            in if lo == hi then (Nothing, Nothing) else (Just lo, Just hi)
+
+-- | Derived per-render state shared by the text-entry row renderers.
+data InputEntryState = InputEntryState
+    { ieFocus :: Pane
+    , ieRichEnabled :: Bool
+    , ieRichW :: Int
+    , ieContentW :: Int
+    , ieSelLo :: Maybe Int
+    , ieSelHi :: Maybe Int
+    , ieRichCursor :: Maybe (Int, Int)
+    , ieCursor :: Maybe (Int, Int)
+    , ieVisibleRich :: [[RichChar]]
+    , ieVisibleInput :: [String]
+    , ieVisibleWrapped :: [WrappedInputLine]
+    , ieShowRichScrollbar :: Bool
+    , ieShowScrollbar :: Bool
+    , ieRichScrollbar :: Int -> Char
+    , ieInputScrollbar :: Int -> Char
+    }
+
+-- | Toolbar row of the text-entry box (rich-text buttons or blank), then the right border.
+renderInputToolbarLine :: Int -> Bool -> IO ()
+renderInputToolbarLine bodyW richEnabled = do
+    if richEnabled
+        then renderEditorToolbar bodyW richEnabled
+        else putStr (replicate bodyW ' ')
+    setFg 35 >> putStr "\x2502" >> resetSGR
+
+-- | Top border of the text-entry box (rounded top corners).
+renderInputTopBorder :: Int -> IO ()
+renderInputTopBorder rw = do
+    setFg 35
+    if rw >= 2
+        then putStr $ "\x256D" ++ replicate (rw - 2) '\x2500' ++ "\x256E"
+        else putStr (replicate rw '\x2500')
+    resetSGR
+
+-- | One text-entry content line (rich or plain), then the right border.
+renderInputEntryLine :: InputEntryState -> Int -> IO ()
+renderInputEntryLine entry lineIx = do
+    if ieRichEnabled entry
+        then renderRichEntryLine entry lineIx
+        else if ieFocus entry == ChatPane
+            then renderPlainEntryLineFocused entry lineIx
+            else renderPlainEntryLine entry lineIx
+    setFg 35 >> putStr "\x2502" >> resetSGR
+
+-- | One rich-text content line with its optional cursor, selection highlight and scrollbar.
+renderRichEntryLine :: InputEntryState -> Int -> IO ()
+renderRichEntryLine entry lineIx = do
+    let focus = ieFocus entry
+        visibleRich = ieVisibleRich entry
+        chars = if lineIx < length visibleRich then visibleRich !! lineIx else []
+        cursorCol = case ieRichCursor entry of
+            Just (cursorRow, cursorCol')
+                | focus == ChatPane && cursorRow == lineIx -> Just cursorCol'
+            _ -> Nothing
+    when (focus == ChatPane) (bold >> setFg 34)
+    renderRichCharsPaddedSel (ieRichW entry) cursorCol (ieSelLo entry) (ieSelHi entry) chars
+    resetSGR
+    when (ieShowRichScrollbar entry) $
+        csi "2m" >> setFg 37 >> putChar (ieRichScrollbar entry lineIx) >> resetSGR
+
+-- | One plain-text content line while the chat pane has focus (cursor block and selection).
+renderPlainEntryLineFocused :: InputEntryState -> Int -> IO ()
+renderPlainEntryLineFocused entry lineIx = do
+    bold; setFg 34
+    let visibleInput = ieVisibleInput entry
+        line = if lineIx < length visibleInput then visibleInput !! lineIx else ""
+        wline = if lineIx < length (ieVisibleWrapped entry)
+            then Just (ieVisibleWrapped entry !! lineIx)
+            else Nothing
+        lineStart = maybe 0 wilStart wline
+        plainLine cursorCol =
+            renderPlainLineSel (ieContentW entry) line cursorCol lineStart (ieSelLo entry) (ieSelHi entry)
+    case ieCursor entry of
+        Just (cursorRow, cursorCol)
+            | cursorRow == lineIx -> plainLine cursorCol
+        _ -> plainLine (-1)
+    resetSGR
+    when (ieShowScrollbar entry) $
+        csi "2m" >> setFg 37 >> putChar (ieInputScrollbar entry lineIx) >> resetSGR
+
+-- | One plain-text content line without a cursor (chat pane unfocused).
+renderPlainEntryLine :: InputEntryState -> Int -> IO ()
+renderPlainEntryLine entry lineIx = do
+    let visibleInput = ieVisibleInput entry
+        line = if lineIx < length visibleInput then visibleInput !! lineIx else ""
+    putStr (padR (ieContentW entry) line)
+    when (ieShowScrollbar entry) $
+        csi "2m" >> setFg 37 >> putChar (ieInputScrollbar entry lineIx) >> resetSGR
+
+-- | Bottom border of the text-entry box with the [Send] [Clear] buttons at its right end.
+renderInputBottomBorder :: Int -> IO ()
+renderInputBottomBorder rw = do
+    setFg 35
+    let btns = " [Send] [Clear] "
+        btnsW = length btns
+        dashW = max 0 (rw - 2 - btnsW)
+    if rw >= 2
+        then putStr $ "\x2570" ++ replicate dashW '\x2500' ++ btns ++ "\x256F"
+        else putStr (replicate rw '\x2500')
+    resetSGR
 
 -- | Render the editor toolbar content (without the trailing border character).
 -- 'bodyW' is the available width for toolbar text, excluding the right border.
@@ -717,33 +798,7 @@ render st = do
         mIk <- readIORef (cfgIdentity (asConfig st))
         regenCb <- readIORef (asRegenCheckbox st)
         dlgScroll <- readIORef (asDialogScroll st)
-        dialogToken <- case dlg of
-            Just DlgHelp -> pure helpOverlayLines
-            Just DlgAbout -> pure aboutOverlayLines
-            Just DlgSettings -> settingsOverlayLines st
-            Just DlgVerify -> verifyOverlayLines st
-            Just DlgNewConn -> pure newConnOverlayLines
-            Just DlgKeys -> keysOverlayLines st
-            Just DlgBrowse -> browseOverlayLines st
-            Just DlgRegenKey -> regenKeyOverlayLines regenCb
-            Just DlgExportWarn -> pure (exportWarnOverlayLines regenCb)
-            Just DlgExportKeys -> exportKeysOverlayLines st
-            Just DlgInvitation -> invitationOverlayLines st
-            Just DlgInsertLink -> do
-                txt   <- readIORef (asLinkText st)
-                url   <- readIORef (asLinkUrl st)
-                lf    <- readIORef (asLinkFocus st)
-                pure (insertLinkOverlayLines txt url lf)
-            Just DlgEmojiPicker -> do
-                q    <- readIORef (asEmojiSearch st)
-                cat  <- readIORef (asEmojiCategory st)
-                page <- readIORef (asEmojiPage st)
-                pure (emojiPickerOverlayLines q cat page)
-            Just DlgBridgeSelect -> pure bridgeSelectOverlayLines
-            Just DlgBridgeAuth -> pure bridgeAuthOverlayLines
-            Just DlgBridgeContacts -> pure bridgeContactsOverlayLines
-            Just (DlgPrompt title _) -> pure (promptOverlayLines title dlgBuf)
-            Nothing -> pure []
+        dialogToken <- dialogTokenLines st dlgBuf regenCb dlg
         let entries = Map.toList sessions
             chatH' = lChatH lay
             contactsH = max 1 (chatH' - lIdentityH lay)
@@ -755,9 +810,7 @@ render st = do
             selSi = if sel' >= 0 && sel' < nSessions
                     then Map.lookup (fst (entries !! sel')) sessions else Nothing
             identityToken = maybe "nokey" (\ik -> show (ikX25519Public ik)) mIk
-        chatTotal <- case selSi of
-            Just si -> length <$> readIORef (siHistory si)
-            Nothing -> pure 0
+        chatTotal <- selectedHistoryCount selSi
         let chatMaxScroll = max 0 (chatTotal - chatH')
             scroll' = clampInt 0 chatMaxScroll scroll
         when (sel' /= sel) $
@@ -767,9 +820,7 @@ render st = do
         when (scroll' /= scroll) $
             writeIORef (asChatScroll st) scroll'
         sessionTokens <- mapM sessionRenderToken entries
-        selectedToken <- case selSi of
-            Nothing -> pure "none"
-            Just si -> selectedSessionRenderToken si
+        selectedToken <- selectedSessionToken selSi
         let leftToken =
                 show (rows, cols, focus, sel', cScroll', maybe False (const True) mIk, regenCb,
                       sessionTokens, showIdentity)
@@ -813,35 +864,90 @@ render st = do
                         renderPaneRowRight lay grid selSi richEnabled focus scroll' row
                     renderInputRow lay grid focus richEnabled buf inputCursor inputScroll mSelStart
             -- Dropdown menu (rendered on top of content)
-            case mOpen of
-                Just tab -> renderDropdown lay tab menuIdx
-                Nothing  -> pure ()
+            renderOpenDropdown lay mOpen menuIdx
             -- Overlays
-            case dlg of
-                Just DlgHelp     -> renderHelpOverlay lay dlgScroll
-                Just DlgAbout    -> renderAboutOverlay lay dlgScroll
-                Just DlgKeys     -> renderKeysOverlay lay st dlgScroll
-                Just DlgSettings -> renderSettingsOverlay lay st dlgScroll
-                Just DlgNewConn  -> renderNewConnOverlay lay dlgScroll
-                Just DlgVerify   -> renderVerifyOverlay lay st dlgScroll
-                Just DlgBrowse   -> renderBrowseOverlay lay st dlgScroll
-                Just DlgRegenKey -> renderRegenKeyOverlay lay st dlgScroll
-                Just DlgExportWarn -> showWarningOverlay lay "Export Warning" (exportWarnOverlayLines regenCb)
-                Just DlgExportKeys -> do
-                    lns <- exportKeysOverlayLines st
-                    showOverlay lay "Export Identity Keys" lns
-                Just DlgInvitation -> do
-                    lns <- invitationOverlayLines st
-                    showOverlay lay "Create Invitation" lns
-                Just DlgInsertLink   -> renderInsertLinkOverlay lay st dlgScroll
-                Just DlgEmojiPicker  -> renderEmojiPickerOverlay lay st dlgScroll
-                Just DlgBridgeSelect   -> renderBridgeSelectOverlay lay dlgScroll
-                Just DlgBridgeAuth     -> renderBridgeAuthOverlay lay dlgScroll
-                Just DlgBridgeContacts -> renderBridgeContactsOverlay lay dlgScroll
-                Just (DlgPrompt title _) ->
-                    renderPromptOverlay lay title dlgBuf dlgScroll
-                Nothing -> pure ()
+            renderOpenDialog st lay dlgBuf dlgScroll regenCb dlg
             hFlush stdout
+
+-- | Overlay lines of the open dialog, used to build the chrome change token.
+dialogTokenLines :: AppState -> String -> Bool -> Maybe DialogMode -> IO [String]
+dialogTokenLines st dlgBuf regenCb dlg =
+    case dlg of
+        Just DlgHelp -> pure helpOverlayLines
+        Just DlgAbout -> pure aboutOverlayLines
+        Just DlgSettings -> settingsOverlayLines st
+        Just DlgVerify -> verifyOverlayLines st
+        Just DlgNewConn -> pure newConnOverlayLines
+        Just DlgKeys -> keysOverlayLines st
+        Just DlgBrowse -> browseOverlayLines st
+        Just DlgRegenKey -> regenKeyOverlayLines regenCb
+        Just DlgExportWarn -> pure (exportWarnOverlayLines regenCb)
+        Just DlgExportKeys -> exportKeysOverlayLines st
+        Just DlgInvitation -> invitationOverlayLines st
+        Just DlgInsertLink -> do
+            txt   <- readIORef (asLinkText st)
+            url   <- readIORef (asLinkUrl st)
+            lf    <- readIORef (asLinkFocus st)
+            pure (insertLinkOverlayLines txt url lf)
+        Just DlgEmojiPicker -> do
+            q    <- readIORef (asEmojiSearch st)
+            cat  <- readIORef (asEmojiCategory st)
+            page <- readIORef (asEmojiPage st)
+            pure (emojiPickerOverlayLines q cat page)
+        Just DlgBridgeSelect -> pure bridgeSelectOverlayLines
+        Just DlgBridgeAuth -> pure bridgeAuthOverlayLines
+        Just DlgBridgeContacts -> pure bridgeContactsOverlayLines
+        Just (DlgPrompt title _) -> pure (promptOverlayLines title dlgBuf)
+        Nothing -> pure []
+
+-- | History line count of the selected session, 0 when no session is selected.
+selectedHistoryCount :: Maybe SessionInfo -> IO Int
+selectedHistoryCount selSi =
+    case selSi of
+        Just si -> length <$> readIORef (siHistory si)
+        Nothing -> pure 0
+
+-- | Render token of the selected session, "none" when no session is selected.
+selectedSessionToken :: Maybe SessionInfo -> IO String
+selectedSessionToken selSi =
+    case selSi of
+        Nothing -> pure "none"
+        Just si -> selectedSessionRenderToken si
+
+-- | Draw the open dropdown menu on top of the frame.
+renderOpenDropdown :: Layout -> Maybe MenuTab -> Int -> IO ()
+renderOpenDropdown lay mOpen menuIdx =
+    case mOpen of
+        Just tab -> renderDropdown lay tab menuIdx
+        Nothing  -> pure ()
+
+-- | Draw the open dialog overlay on top of the frame.
+renderOpenDialog :: AppState -> Layout -> String -> Int -> Bool -> Maybe DialogMode -> IO ()
+renderOpenDialog st lay dlgBuf dlgScroll regenCb dlg =
+    case dlg of
+        Just DlgHelp     -> renderHelpOverlay lay dlgScroll
+        Just DlgAbout    -> renderAboutOverlay lay dlgScroll
+        Just DlgKeys     -> renderKeysOverlay lay st dlgScroll
+        Just DlgSettings -> renderSettingsOverlay lay st dlgScroll
+        Just DlgNewConn  -> renderNewConnOverlay lay dlgScroll
+        Just DlgVerify   -> renderVerifyOverlay lay st dlgScroll
+        Just DlgBrowse   -> renderBrowseOverlay lay st dlgScroll
+        Just DlgRegenKey -> renderRegenKeyOverlay lay st dlgScroll
+        Just DlgExportWarn -> showWarningOverlay lay "Export Warning" (exportWarnOverlayLines regenCb)
+        Just DlgExportKeys -> do
+            lns <- exportKeysOverlayLines st
+            showOverlay lay "Export Identity Keys" lns
+        Just DlgInvitation -> do
+            lns <- invitationOverlayLines st
+            showOverlay lay "Create Invitation" lns
+        Just DlgInsertLink   -> renderInsertLinkOverlay lay st dlgScroll
+        Just DlgEmojiPicker  -> renderEmojiPickerOverlay lay st dlgScroll
+        Just DlgBridgeSelect   -> renderBridgeSelectOverlay lay dlgScroll
+        Just DlgBridgeAuth     -> renderBridgeAuthOverlay lay dlgScroll
+        Just DlgBridgeContacts -> renderBridgeContactsOverlay lay dlgScroll
+        Just (DlgPrompt title _) ->
+            renderPromptOverlay lay title dlgBuf dlgScroll
+        Nothing -> pure ()
 
 sessionRenderToken :: (SessionId, SessionInfo) -> IO String
 sessionRenderToken (sid, si) = do

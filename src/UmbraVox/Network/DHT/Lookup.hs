@@ -101,42 +101,60 @@ lookupLoop selfId cfg sendRPC target shortlistRef queriedRef = go
         if null toQuery || kClosestAllQueried k queried shortlist
             then return ()
             else do
-                -- Mark as queried before sending
-                let newQueried = foldr
-                        (\n s -> Set.insert (nodeIdBytes (dhtNodeId n)) s)
-                        queried toQuery
-                writeIORef queriedRef newQueried
-
-                -- Record the closest distance before this round
-                let closestBefore = case shortlist of
-                        []    -> Nothing
-                        (n:_) -> Just (xorDistance (dhtNodeId n) target)
-
-                -- Send queries in parallel using forkIO + MVar
-                results <- queryParallel sendRPC selfId target toQuery
-
-                -- Merge results into shortlist
-                let newNodes = concatMap extractNodes results
-                modifyIORef' shortlistRef $ \sl ->
-                    dedup (sortByDistance target (sl ++ newNodes))
-
-                -- Check if we found a strictly closer node
-                shortlist' <- readIORef shortlistRef
-                let closestAfter = case shortlist' of
-                        []    -> Nothing
-                        (n:_) -> Just (xorDistance (dhtNodeId n) target)
-
-                let improved = case (closestBefore, closestAfter) of
-                        (Nothing, _)       -> True
-                        (_, Nothing)       -> False
-                        (Just cb, Just ca) -> ca < cb
-
-                -- Continue if we improved or there are still unqueried
-                -- nodes within the k closest
-                queried' <- readIORef queriedRef
-                if improved || not (kClosestAllQueried k queried' shortlist')
+                again <- lookupRound selfId cfg sendRPC target shortlistRef queriedRef
+                    shortlist queried toQuery
+                if again
                     then go
                     else return ()
+
+-- | Run one lookup round: mark the round's candidates queried, send the
+-- parallel queries, merge the replies and report whether to continue.
+lookupRound
+    :: NodeId
+    -> DHTConfig
+    -> SendRPC
+    -> NodeId
+    -> IORef [DHTNode]
+    -> IORef (Set.Set ByteString)
+    -> [DHTNode]             -- ^ shortlist at the start of the round
+    -> Set.Set ByteString    -- ^ queried set at the start of the round
+    -> [DHTNode]             -- ^ candidates queried this round
+    -> IO Bool
+lookupRound selfId cfg sendRPC target shortlistRef queriedRef shortlist queried toQuery = do
+    -- Mark as queried before sending
+    let newQueried = foldr
+            (\n s -> Set.insert (nodeIdBytes (dhtNodeId n)) s)
+            queried toQuery
+    writeIORef queriedRef newQueried
+
+    -- Record the closest distance before this round
+    let closestBefore = case shortlist of
+            []    -> Nothing
+            (n:_) -> Just (xorDistance (dhtNodeId n) target)
+
+    -- Send queries in parallel using forkIO + MVar
+    results <- queryParallel sendRPC selfId target toQuery
+
+    -- Merge results into shortlist
+    let newNodes = concatMap extractNodes results
+    modifyIORef' shortlistRef $ \sl ->
+        dedup (sortByDistance target (sl ++ newNodes))
+
+    -- Check if we found a strictly closer node
+    shortlist' <- readIORef shortlistRef
+    let closestAfter = case shortlist' of
+            []    -> Nothing
+            (n:_) -> Just (xorDistance (dhtNodeId n) target)
+
+    let improved = case (closestBefore, closestAfter) of
+            (Nothing, _)       -> True
+            (_, Nothing)       -> False
+            (Just cb, Just ca) -> ca < cb
+
+    -- Continue if we improved or there are still unqueried
+    -- nodes within the k closest
+    queried' <- readIORef queriedRef
+    return (improved || not (kClosestAllQueried (dhtK cfg) queried' shortlist'))
 
 ------------------------------------------------------------------------
 -- Iterative FIND_VALUE
