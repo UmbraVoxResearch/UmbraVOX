@@ -1,4 +1,6 @@
 -- SPDX-License-Identifier: Apache-2.0
+-- Test-only oracle/attack-input use of WARNING-annotated reference primitives; not production.
+{-# OPTIONS_GHC -Wno-deprecations #-}
 -- | X3DH test suite: key generation, SPK signing, key agreement with/without OPK,
 -- property tests for agreement consistency, and signature rejection.
 module Test.Crypto.Signal.X3DH (runTests) where

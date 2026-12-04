@@ -1,4 +1,6 @@
 -- SPDX-License-Identifier: Apache-2.0
+-- Test-only oracle/attack-input use of WARNING-annotated reference primitives; not production.
+{-# OPTIONS_GHC -Wno-deprecations #-}
 -- | DO-178C DAL A — MC/DC test suite for compound guards in crypto modules.
 --
 -- Each test targets a specific row in doc/MCDC-TABLES.md that was not covered

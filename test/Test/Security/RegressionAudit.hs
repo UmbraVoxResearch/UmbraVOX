@@ -18,7 +18,7 @@ import qualified Data.ByteString as BS
 import Data.Word (Word64, Word8)
 import qualified Data.Sequence as Seq
 import Control.Concurrent (forkIO, newEmptyMVar, putMVar, takeMVar)
-import Control.Concurrent.STM (TVar, newTVarIO, atomically, readTVar, modifyTVar')
+import Control.Concurrent.STM (newTVarIO, atomically, readTVar, modifyTVar')
 import System.Directory (doesFileExist)
 import Data.List (isInfixOf)
 

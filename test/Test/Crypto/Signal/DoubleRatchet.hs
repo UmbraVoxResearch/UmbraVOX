@@ -1,4 +1,6 @@
 -- SPDX-License-Identifier: Apache-2.0
+-- Test-only oracle/attack-input use of WARNING-annotated reference primitives; not production.
+{-# OPTIONS_GHC -Wno-deprecations #-}
 -- | Double Ratchet test suite: init + encrypt/decrypt, bidirectional,
 -- out-of-order, property tests, and tamper rejection.
 module Test.Crypto.Signal.DoubleRatchet (runTests) where

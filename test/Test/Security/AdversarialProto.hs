@@ -1,4 +1,6 @@
 -- SPDX-License-Identifier: Apache-2.0
+-- Test-only oracle/attack-input use of WARNING-annotated reference primitives; not production.
+{-# OPTIONS_GHC -Wno-deprecations #-}
 -- | Adversarial protocol-level tests: replay, forgery, and delivery attacks.
 --
 -- Tests simulate a network-level adversary who can replay messages,
@@ -19,10 +21,10 @@ import Test.Util (assertEq)
 
 import UmbraVox.Crypto.Ed25519 (ed25519Sign)
 import UmbraVox.Crypto.MLKEM
-    ( MLKEMEncapKey(..), MLKEMCiphertext(..)
-    , mlkemKeyGen, mlkemEncaps
+    ( MLKEMEncapKey(..)
+    , mlkemKeyGen
     )
-import UmbraVox.Crypto.SecureBytes (fromByteString, toByteString)
+import UmbraVox.Crypto.SecureBytes (toByteString)
 import UmbraVox.Crypto.Signal.PQXDH
     ( PQPreKeyBundle(..), PQXDHResult(..)
     , pqxdhInitiate, pqxdhRespond

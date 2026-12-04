@@ -1,4 +1,6 @@
 -- SPDX-License-Identifier: Apache-2.0
+-- Test-only oracle/attack-input use of WARNING-annotated reference primitives; not production.
+{-# OPTIONS_GHC -Wno-deprecations #-}
 -- | Side-channel attack tests for M11 audit scope.
 --
 -- __Design rationale__
@@ -42,7 +44,6 @@ import UmbraVox.Crypto.ConstantTime (constantEq)
 import UmbraVox.Crypto.Curve25519 (x25519, x25519Basepoint)
 import UmbraVox.Crypto.Ed25519 (ed25519Sign, ed25519Verify, ed25519PublicKey)
 import UmbraVox.Crypto.GCM (gcmEncrypt, gcmDecrypt)
-import UmbraVox.Crypto.Ed25519 (ed25519Sign)
 import UmbraVox.Crypto.MLKEM
     ( MLKEMEncapKey(..), MLKEMCiphertext(..)
     , mlkemKeyGen, mlkemEncaps, mlkemDecaps

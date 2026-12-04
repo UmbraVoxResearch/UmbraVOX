@@ -1,4 +1,6 @@
 -- SPDX-License-Identifier: Apache-2.0
+-- Test-only oracle/attack-input use of WARNING-annotated reference primitives; not production.
+{-# OPTIONS_GHC -Wno-deprecations #-}
 -- | Cross-validation tests: verify different implementations produce
 -- consistent output, round-trip properties hold, and serialization
 -- is lossless.
@@ -6,7 +8,6 @@ module Test.Equivalence (runTests) where
 
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
-import Data.Maybe (fromJust)
 import Data.Word (Word32)
 import Data.Bits (shiftR, (.&.))
 
@@ -127,7 +128,9 @@ testNoiseRoundTrip = do
         (\g -> let (encKey, g1) = nextBytes 32 g
                    (msg, _)    = nextBytesRange 1 256 g1
                    sendState   = NoiseState encKey encKey 0 0 (BS.replicate 32 0)
-                   Just (_st', ct)  = noiseEncrypt sendState msg
+                   (_st', ct)  = case noiseEncrypt sendState msg of
+                       Just r  -> r
+                       Nothing -> error "test: noiseEncrypt expected to succeed"
                    recvState   = NoiseState encKey encKey 0 0 (BS.replicate 32 0)
                in case noiseDecrypt recvState ct of
                    Just (_, pt) -> pt == msg
@@ -137,7 +140,9 @@ testNoiseRoundTrip = do
                    (encKey2, g2) = nextBytes 32 g1
                    (msg, _)     = nextBytesRange 1 64 g2
                    sendSt = NoiseState encKey1 encKey1 0 0 (BS.replicate 32 0)
-                   Just (_, ct) = noiseEncrypt sendSt msg
+                   (_, ct) = case noiseEncrypt sendSt msg of
+                       Just r  -> r
+                       Nothing -> error "test: noiseEncrypt expected to succeed"
                    recvSt = NoiseState encKey2 encKey2 0 0 (BS.replicate 32 0)
                in case noiseDecrypt recvSt ct of
                    Nothing -> True

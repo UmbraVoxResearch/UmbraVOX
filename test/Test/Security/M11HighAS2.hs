@@ -1,4 +1,6 @@
 -- SPDX-License-Identifier: Apache-2.0
+-- Test-only oracle/attack-input use of WARNING-annotated reference primitives; not production.
+{-# OPTIONS_GHC -Wno-deprecations #-}
 -- | M11 High-priority asymmetric, key management, and implementation bug tests — batch 2.
 --
 -- Covers the remaining High-priority AS-*, KM-*, and IB-* items from the

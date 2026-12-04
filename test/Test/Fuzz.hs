@@ -1,4 +1,6 @@
 -- SPDX-License-Identifier: Apache-2.0
+-- Test-only oracle/attack-input use of WARNING-annotated reference primitives; not production.
+{-# OPTIONS_GHC -Wno-deprecations #-}
 -- | Comprehensive fuzz testing for all crypto primitives.
 --
 -- Each fuzz target runs 1000 iterations with deterministic PRNG inputs,

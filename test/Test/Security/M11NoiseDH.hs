@@ -1,4 +1,6 @@
 -- SPDX-License-Identifier: Apache-2.0
+-- Test-only oracle/attack-input use of WARNING-annotated reference primitives; not production.
+{-# OPTIONS_GHC -Wno-deprecations #-}
 -- | Noise IK DH-leg test vectors and negative tests — M10.1.9 / M10.1.10.
 --
 -- These tests operate directly on the Noise IK key-derivation chain,
@@ -24,7 +26,6 @@ module Test.Security.M11NoiseDH (runTests) where
 
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
-import Data.Maybe (fromJust)
 
 import Test.Util (assertEq, hexDecode)
 import UmbraVox.Crypto.Curve25519 (x25519, x25519Basepoint)
@@ -260,7 +261,7 @@ testDH001FourLegsDistinct = do
             then putStrLn "  PASS: DH-001 all four DH outputs are distinct" >> pure True
             else do
               let dupes = [ label | (label, a, b) <- pairs, a == b ]
-              putStrLn $ "  FAIL: DH-001 duplicate DH outputs: " ++ show dupes
+              putStrLn $ "  FAIL: DH-001 duplicate DH outputs: " ++ show (dupes :: [String])
               pure False
 
 ------------------------------------------------------------------------
@@ -341,7 +342,9 @@ testDH003EncryptDecryptRoundTrip = do
                   , nsHandshakeHash = h5R
                   }
               msg = BS.pack [0x68, 0x65, 0x6c, 0x6c, 0x6f]  -- "hello"
-              Just (_, ct) = noiseEncrypt iState msg
+              ct = case noiseEncrypt iState msg of
+                  Nothing -> error "test: DH-003 initiator noiseEncrypt expected to succeed"
+                  Just (_, c) -> c
           case noiseDecrypt rState ct of
             Nothing ->
                 putStrLn "  FAIL: DH-003 responder could not decrypt initiator ciphertext" >> pure False
@@ -467,7 +470,9 @@ testDH005ZeroEEDecryptionFails = do
                   , nsHandshakeHash = h5R
                   }
               msg = BS.pack [0x74, 0x65, 0x73, 0x74]  -- "test"
-              Just (_, ct) = noiseEncrypt iState msg
+              ct = case noiseEncrypt iState msg of
+                  Nothing -> error "test: DH-005 initiator noiseEncrypt expected to succeed"
+                  Just (_, c) -> c
           case noiseDecrypt rState ct of
             Nothing ->
                 putStrLn "  PASS: DH-005 zero ee -> decryption correctly fails" >> pure True
@@ -601,7 +606,9 @@ testDH007WrongResponderEphemeralFails = do
                   , nsHandshakeHash = h5R
                   }
               msg = BS.pack [0x70, 0x72, 0x6f, 0x62, 0x65]  -- "probe"
-              Just (_, ct) = noiseEncrypt iState msg
+              ct = case noiseEncrypt iState msg of
+                  Nothing -> error "test: DH-007 initiator noiseEncrypt expected to succeed"
+                  Just (_, c) -> c
           case noiseDecrypt rState ct of
             Nothing ->
                 putStrLn "  PASS: DH-007 wrong responder ephemeral -> decryption fails" >> pure True

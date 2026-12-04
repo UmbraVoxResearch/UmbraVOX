@@ -1,4 +1,6 @@
 -- SPDX-License-Identifier: Apache-2.0
+-- Test-only oracle/attack-input use of WARNING-annotated reference primitives; not production.
+{-# OPTIONS_GHC -Wno-deprecations #-}
 -- | Tests for 'UmbraVox.Crypto.RatchetPersist' (M15.1).
 module Test.Crypto.RatchetPersist (runTests) where
 

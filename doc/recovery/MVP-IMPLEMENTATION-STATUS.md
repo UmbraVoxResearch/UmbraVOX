@@ -270,6 +270,58 @@ No entry is assurance by itself; the release gate is
   `signal-compat` and `signal-wire-compat` still fail silently after their
   KDF / bridge-session phases: they are in the T09 cascade (unchanged by
   this fix; they do not touch the WebSocket client).
+- **Finding (M40.62, committed crypto artifacts were not what the VM
+  built):** `codegen --check` reported every one of the 19
+  `csrc/generated/*.c` files and `Generated/FFI/HKDF.hs` stale: CryptoGen
+  had changed (production header replacing the "differential oracle only"
+  disclaimer; regenerated chacha20, ed25519extended, mlkem768, x25519, vrf)
+  but the artifacts on disk were never regenerated, while `./uv build`
+  regenerates them inside the VM before every compile.  The binaries under
+  test therefore came from artifacts that differed from the committed tree
+  (candidate/evidence integrity).  **Fix:** regenerated in the dev VM and
+  copied back (57 files written; 20 tracked files changed).  **Verified
+  (dev VM, 2026-12-04):** the generator is idempotent (two runs
+  byte-identical) and `codegen --check` is clean; `./uv build` has no
+  compiler warning or error; `differential`, `hkdf`, `random`,
+  `fuzz-inputs`, `bridge-signal-registration`, `signal-session` pass;
+  `check-isa-baseline.sh` OK over 425 objects.
+- **Finding (M40.63, the complexity gate could not pass and never
+  measured anything):** `./uv check complexity` ran `cabal run
+  check-complexity` with no arguments, which printed the usage line and
+  exited 1.  **Fix:** the no-argument form scans `src`, `app`, `test` and
+  `scripts` against the ceiling of 8 and exits non-zero on any violation.
+  **Measured:** 19 functions in 16 files exceed the ceiling (dev VM):
+  `RuntimeCommand.runRuntimeCommand` 32, `Render.renderInputRow` 22,
+  `DoubleRatchet.ratchetDecrypt` 14, `Identity.Pin.decodeInvitation` 14,
+  `Signal.Compat.signalRatchetDecrypt` 12, `Render.render` 10,
+  `DHT.Lookup.lookupLoop` 9, `Input.parseMouseCSI` 9,
+  `Input.handlePaneClick` 9, `Render.renderContactCell` 9,
+  `CryptoGen.cConstants` 9, `umbravox Main.runUi` 14,
+  `primality-certificate main` 13, and six test functions at 9
+  (`SenderKeysEdge.testDuplicateSenderId`,
+  `SignalWireCompat.testMultiMessageRatchet`, `Fuzz.fuzzDoubleRatchet`,
+  `M11High.testPL008SkippedKeyEviction`,
+  `M11HighSC2.testSC016DoubleRatchetChainKeyDerivation`,
+  `M11HighSMFSIA.testSM005DRMissingRatchetStep`).  `recvWSMessageWithin`
+  (new in M40.61, 16) was split into `readFrame`, `readFrameLength`,
+  `readPayload` and `handleOpcode`.  The other 19 are open work (below):
+  the ratchet decryptors are crypto-critical and their suites are red on
+  this host (T09), so they cannot be refactored safely here.
+- **Zero-warning re-baseline:** the wide recompilation triggered by the
+  regenerated `FFI/HKDF.hs` exposed 533 latent warnings in 41 test modules
+  that no earlier build had recompiled; the earlier zero-warning claim
+  covered only recompiled modules.  Fixed statically (file-level
+  `-Wno-deprecations` for test-only oracle use, unused imports/binds,
+  partial patterns made explicit, overflowed literals written with their
+  wrapped `Word32` values, type-defaults annotated, two redundant
+  patterns).  **Verified:** `./uv build` reports no compiler warning or
+  error with all 176 test modules recompiled.
+- **`./uv check` state on this tree:** lint, format, license,
+  generated-headers and ISA baseline PASS; generated-drift is clean after
+  M40.62; complexity is now a real measurement and is RED with the 19
+  functions above; the assurance matrix is reported stale against the
+  latest crypto change and `build/sbom.cdx.json` has not been generated
+  (`./uv sbom`) — both open.
 
 ### MVP-GRP-01/02 — group state machine and SenderKeys binding
 - `src/UmbraVox/Protocol/Group.hs` (new): random 32-byte `GroupId`, strictly

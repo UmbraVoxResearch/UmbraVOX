@@ -113,12 +113,12 @@ propOutputLen :: PRNG -> Bool
 propOutputLen g =
     let (g1, g2) = splitPRNG g
         (ikm, _) = nextBytesRange 1 64 g1
-        (w, g3) = nextWord32 g2
-        len = fromIntegral (w `mod` 256) :: Int  -- [0..255]
+        (w, _) = nextWord32 g2
+        len = fromIntegral (w `mod'` 256) :: Int  -- [0..255]
         prk = hkdfSHA256Extract BS.empty ikm
     in BS.length (hkdfSHA256Expand prk BS.empty len) == len
   where
-    mod = Prelude.mod
+    mod' = Prelude.mod
 
 propDeterminism :: PRNG -> Bool
 propDeterminism g =

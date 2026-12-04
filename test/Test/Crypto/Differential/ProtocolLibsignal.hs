@@ -1,5 +1,7 @@
 {-# LANGUAGE OverloadedStrings #-}
 -- SPDX-License-Identifier: Apache-2.0
+-- Test-only oracle/attack-input use of WARNING-annotated reference primitives; not production.
+{-# OPTIONS_GHC -Wno-deprecations #-}
 -- | Protocol-level differential testing against libsignal traces.
 --
 -- This module tests UmbraVOX's Signal protocol implementation against
@@ -507,7 +509,7 @@ testRatchetSignalCompatMultiMessage = do
         Just alice0 -> do
             bob0 <- signalRatchetInitBob ss bobSPKSec
             let messages = [ strToBS ("Message " ++ show n) | n <- [1..5 :: Int] ]
-            go alice0 bob0 messages 1
+            go alice0 bob0 messages (1 :: Integer)
   where
     go _ _ [] _ = return True
     go alice bob (msg:msgs) n = do

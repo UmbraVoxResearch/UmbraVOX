@@ -1,4 +1,6 @@
 -- SPDX-License-Identifier: Apache-2.0
+-- Test-only oracle/attack-input use of WARNING-annotated reference primitives; not production.
+{-# OPTIONS_GHC -Wno-deprecations #-}
 -- | M11 High-priority Forward Secrecy and Metadata/Traffic Analysis tests.
 --
 -- Covers Forward Secrecy (FS-001..FS-005) and Metadata/Traffic (MT-001..MT-005)
@@ -14,17 +16,16 @@ import Data.Word (Word32)
 import Test.Util (assertEq, nextBytes, mkPRNG)
 
 import UmbraVox.Crypto.Curve25519 (x25519Basepoint, x25519)
-import UmbraVox.Crypto.HKDF (hkdfExtract, hkdfExpand, hkdfSHA256Extract)
 import UmbraVox.Crypto.HMAC (hmacSHA256)
 import UmbraVox.Crypto.Signal.DoubleRatchet
-    ( RatchetState(..), RatchetHeader(..), RatchetError(..)
+    ( RatchetState(..), RatchetHeader(..)
     , ratchetInitAlice, ratchetInitBob
     , ratchetEncrypt, ratchetDecrypt
     )
 import UmbraVox.Crypto.Signal.X3DH
     ( IdentityKey(..), KeyPair(..), PreKeyBundle(..), X3DHResult(..)
     , generateIdentityKey, generateKeyPair, signPreKey
-    , x3dhInitiate, x3dhRespond
+    , x3dhInitiate
     )
 import UmbraVox.Crypto.StealthAddress
     ( deriveStealthAddress, generateStealthKeys

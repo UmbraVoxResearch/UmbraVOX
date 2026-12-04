@@ -1,4 +1,6 @@
 -- SPDX-License-Identifier: Apache-2.0
+-- Test-only oracle/attack-input use of WARNING-annotated reference primitives; not production.
+{-# OPTIONS_GHC -Wno-deprecations #-}
 -- | End-to-end integration tests: PQXDH + Double Ratchet message flow,
 -- out-of-order delivery, key exhaustion, and stealth address integration.
 module Test.Integration (runTests) where

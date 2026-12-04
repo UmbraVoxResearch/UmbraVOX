@@ -1,4 +1,6 @@
 -- SPDX-License-Identifier: Apache-2.0
+-- Test-only oracle/attack-input use of WARNING-annotated reference primitives; not production.
+{-# OPTIONS_GHC -Wno-deprecations #-}
 -- | Security invariant tests: constant-time comparison, nonce uniqueness,
 -- forward secrecy, key independence, implicit rejection, tag tampering,
 -- stealth unlinkability, CSPRNG non-determinism, fork safety, Poly1305 key reuse.

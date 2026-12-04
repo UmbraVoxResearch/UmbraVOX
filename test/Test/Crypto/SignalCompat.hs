@@ -1,4 +1,6 @@
 -- SPDX-License-Identifier: Apache-2.0
+-- Test-only oracle/attack-input use of WARNING-annotated reference primitives; not production.
+{-# OPTIONS_GHC -Wno-deprecations #-}
 -- | Signal-compatible crypto layer round-trip tests (M19.1.3, M19.1.4).
 --
 -- Tests:
@@ -23,7 +25,6 @@ import Test.Util
 import UmbraVox.Crypto.Curve25519 (x25519, x25519Basepoint)
 import UmbraVox.Crypto.Signal.Compat
     ( SignalRatchetState(..)
-    , SignalRatchetHeader(..)
     , signalKdfRK
     , signalKdfCK
     , signalDeriveSecret

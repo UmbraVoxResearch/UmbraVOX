@@ -317,6 +317,13 @@ testPortValid =
         7853
         (safeReadPort "7853")
 
+-- | First entry of 'defaultPorts' (the safeReadPort fallback).  The list is
+-- non-empty by construction; the empty case is unreachable and fails loud.
+firstDefaultPort :: Int
+firstDefaultPort = case defaultPorts of
+    (p : _) -> p
+    []      -> error "test: defaultPorts expected to be non-empty"
+
 -- | M10.4.14: A string with trailing non-numeric characters must fall back
 -- to the default port.  Before the fix, "reads" was not used and trailing
 -- garbage was silently ignored, enabling port injection.
@@ -326,7 +333,7 @@ testPortTrailingChars =
     -- to the default port.  reads "80abc" produces [(80,"abc")] in Haskell
     -- which does NOT match [(p,"")] so safeReadPort falls back correctly.
     assertEq "M10.4.14 safeReadPort: \"80abc\" -> default port (trailing chars rejected)"
-        (head defaultPorts)
+        firstDefaultPort
         (safeReadPort "80abc")
 
 -- | M10.4.14: An empty string must fall back to the default port without
@@ -334,7 +341,7 @@ testPortTrailingChars =
 testPortEmpty :: IO Bool
 testPortEmpty =
     assertEq "M10.4.14 safeReadPort: empty string -> default port"
-        (head defaultPorts)
+        firstDefaultPort
         (safeReadPort "")
 
 -- | M10.4.14: A number outside the valid TCP port range (1–65535) is

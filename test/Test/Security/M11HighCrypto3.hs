@@ -1,4 +1,6 @@
 -- SPDX-License-Identifier: Apache-2.0
+-- Test-only oracle/attack-input use of WARNING-annotated reference primitives; not production.
+{-# OPTIONS_GHC -Wno-deprecations #-}
 -- | M11 High-priority crypto/asymmetric tests — batch 3.
 --
 -- Each test carries a standard Finding/Vulnerability/Fix/Verified comment
@@ -768,8 +770,10 @@ testAS022BIP39ChecksumBypass = do
     ok3 <- assertEq "AS-022 BIP39 word list: all words non-empty"
                True (all (not . null) wl)
     -- The canonical first word is "abandon"
-    ok4 <- assertEq "AS-022 BIP39 word list: first word is \"abandon\""
-               "abandon" (head wl)
+    ok4 <- case wl of
+        (w0 : _) ->
+            assertEq "AS-022 BIP39 word list: first word is \"abandon\"" "abandon" w0
+        [] -> error "test: AS-022 BIP39 word list expected to be non-empty"
     pure (ok1 && ok2 && ok3 && ok4)
 
 ------------------------------------------------------------------------

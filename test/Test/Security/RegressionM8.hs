@@ -1,4 +1,6 @@
 -- SPDX-License-Identifier: Apache-2.0
+-- Test-only oracle/attack-input use of WARNING-annotated reference primitives; not production.
+{-# OPTIONS_GHC -Wno-deprecations #-}
 -- | Security regression tests for M8 audit findings.
 --
 -- Every finding from the M8 security audit round has at least one test here
@@ -128,7 +130,9 @@ testM811SendCounterExhaustionErrors = do
         bobSPK        = BS.replicate 32 0xBB
         aliceDHSecret = BS.replicate 32 0xCC
     mBaseState <- ratchetInitAlice sharedSecret bobSPK aliceDHSecret
-    let Just baseState = mBaseState
+    let baseState = case mBaseState of
+            Just st -> st
+            Nothing -> error "test: ratchetInitAlice expected to succeed"
         exhaustedState = baseState { rsSendN = (0xFFFFFFFE :: Word32) }
     result <- ratchetEncrypt exhaustedState (BS.pack [1, 2, 3])
     case result of
@@ -211,7 +215,8 @@ containsDangerousSQLLocal s =
     containsWord' _ [] = False
     containsWord' w str
         | take (length w) str == w = True
-        | otherwise                = containsWord' w (tail str)
+        -- str is non-empty here (the [] clause above matched first).
+        | otherwise                = containsWord' w (drop 1 str)
     isInfixOf' needle haystack =
         any (isPrefixOf' needle) (tails' haystack)
     isPrefixOf' [] _            = True

@@ -1,4 +1,6 @@
 -- SPDX-License-Identifier: Apache-2.0
+-- Test-only oracle/attack-input use of WARNING-annotated reference primitives; not production.
+{-# OPTIONS_GHC -Wno-deprecations #-}
 -- | M11 High-priority attack tests — batch 1.
 --
 -- Covers items from the SC (side-channel functional), PL (protocol), SY
@@ -9,12 +11,12 @@
 module Test.Security.M11High (runTests) where
 
 import Control.Exception (SomeException, evaluate, try)
-import Data.Bits (xor, (.&.), (.|.))
+import Data.Bits ((.&.), (.|.))
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
 import Data.Word (Word32)
 
-import Test.Util (assertEq, hexDecode, hexEncode, mkPRNG, nextBytes, strToBS)
+import Test.Util (assertEq, hexDecode, hexEncode, strToBS)
 
 import UmbraVox.Crypto.Ed25519
     ( ed25519PublicKey, ed25519Sign, ed25519Verify, groupL, decodeLE, encodeLEn )
@@ -25,9 +27,8 @@ import UmbraVox.Crypto.Keccak (sha3_256)
 import UmbraVox.Crypto.Poly1305 (poly1305)
 import UmbraVox.Crypto.SHA256 (sha256)
 import UmbraVox.Crypto.SHA512 (sha512)
-import UmbraVox.Crypto.SecureBytes (toByteString)
 import UmbraVox.Crypto.Signal.DoubleRatchet
-    ( RatchetState(..), RatchetHeader(..), RatchetError(..), maxTotalSkipped
+    ( RatchetHeader(..), maxTotalSkipped
     , ratchetInitAlice, ratchetInitBob
     , ratchetEncrypt, ratchetDecrypt
     )

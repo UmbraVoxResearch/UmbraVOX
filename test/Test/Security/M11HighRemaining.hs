@@ -1,4 +1,6 @@
 -- SPDX-License-Identifier: Apache-2.0
+-- Test-only oracle/attack-input use of WARNING-annotated reference primitives; not production.
+{-# OPTIONS_GHC -Wno-deprecations #-}
 -- | M11 High-priority remaining attack tests — final batch.
 --
 -- Covers High-priority items from the M11 attack plan that were not
@@ -29,20 +31,20 @@ import UmbraVox.Crypto.GCM (gcmEncrypt, gcmDecrypt)
 import UmbraVox.Crypto.HKDF (hkdfSHA256Extract, hkdfSHA256Expand)
 import UmbraVox.Crypto.HMAC (hmacSHA256)
 import UmbraVox.Crypto.MLKEM
-    ( MLKEMEncapKey(..), MLKEMCiphertext(..)
-    , mlkemKeyGen, mlkemEncaps, mlkemDecaps
+    ( MLKEMEncapKey(..)
+    , mlkemKeyGen, mlkemEncaps
     )
 import UmbraVox.Crypto.Random (chacha20Encrypt)
 import UmbraVox.Crypto.SecureBytes (toByteString)
 import UmbraVox.Crypto.Signal.DoubleRatchet
-    ( RatchetState(..), RatchetHeader(..), RatchetError(..)
+    ( RatchetState(..), RatchetHeader(..)
     , ratchetInitAlice, ratchetInitBob
     , ratchetEncrypt, ratchetDecrypt
     )
 import UmbraVox.Crypto.Signal.X3DH
     ( IdentityKey(..), KeyPair(..), PreKeyBundle(..), X3DHResult(..)
     , generateIdentityKey, generateKeyPair, signPreKey
-    , x3dhInitiate, x3dhRespond
+    , x3dhInitiate
     )
 import UmbraVox.Crypto.StealthAddress
     ( generateStealthKeys, deriveStealthAddress, scanForPayment
@@ -1067,7 +1069,7 @@ testKM017SkippedKeyLRUEviction = do
                     enc1 <- ratchetEncrypt st1 (strToBS "msg1")
                     case enc1 of
                         Left _ -> putStrLn "  FAIL: KM-017 enc1 failed" >> pure False
-                        Right (st2, h1, c1, t1) -> do
+                        Right (st2, _h1, _c1, _t1) -> do
                             enc2 <- ratchetEncrypt st2 (strToBS "msg2")
                             case enc2 of
                                 Left _ -> putStrLn "  FAIL: KM-017 enc2 failed" >> pure False
@@ -1081,7 +1083,7 @@ testKM017SkippedKeyLRUEviction = do
                                             -- Bob can now decrypt the skipped messages
                                             dec0 <- ratchetDecrypt bobSt1 h0 c0 t0
                                             ok3 <- case dec0 of
-                                                Right (Just (bobSt2, pt0)) ->
+                                                Right (Just (_bobSt2, pt0)) ->
                                                     assertEq "KM-017 skipped msg0 decrypts from cache"
                                                         (strToBS "msg0") pt0
                                                 _ -> do
@@ -1320,7 +1322,7 @@ testSM007X3DHCleanStateOnSPKFailure = do
 
             -- (c) Same ekSec on both calls — ephemeral key is the same
             mGoodR2 <- x3dhInitiate aliceIK goodBundle ekSec
-            case mGoodR2 of
+            _ <- case mGoodR2 of
                 Nothing -> do
                     putStrLn "  FAIL: SM-007 second valid call returned Nothing"
                     pure False

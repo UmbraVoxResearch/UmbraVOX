@@ -169,7 +169,8 @@ containsDangerousSQL s =
     containsWord _ [] = False
     containsWord w str
         | take (length w) str == w = True
-        | otherwise                = containsWord w (tail str)
+        -- str is non-empty here (the [] clause above matched first).
+        | otherwise                = containsWord w (drop 1 str)
 
 ------------------------------------------------------------------------
 -- 4. Ratchet counter near max (M9.4)

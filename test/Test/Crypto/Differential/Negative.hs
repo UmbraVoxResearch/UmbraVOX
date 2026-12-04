@@ -1,4 +1,6 @@
 -- SPDX-License-Identifier: Apache-2.0
+-- Test-only oracle/attack-input use of WARNING-annotated reference primitives; not production.
+{-# OPTIONS_GHC -Wno-deprecations #-}
 {-# LANGUAGE OverloadedStrings #-}
 -- | Negative / fail-closed differential tests.
 --
@@ -16,7 +18,6 @@ module Test.Crypto.Differential.Negative
 import qualified Data.ByteString as BS
 import Data.ByteString (ByteString)
 import Data.Char (digitToInt, isHexDigit)
-import Data.Word (Word8)
 import Data.Bits (xor)
 import Control.Exception (SomeException, try, evaluate)
 
@@ -25,17 +26,14 @@ import qualified UmbraVox.Crypto.Curve25519 as X25519
 import qualified UmbraVox.Crypto.GCM as GCM
 import qualified UmbraVox.Crypto.ChaChaPoly as ChaChaPoly
 import UmbraVox.Crypto.MLKEM
-    ( MLKEMEncapKey(..), MLKEMDecapKey(..), MLKEMCiphertext(..)
-    , mlkemKeyGen, mlkemEncaps, mlkemDecaps
+    ( MLKEMCiphertext(..), mlkemKeyGen, mlkemEncaps, mlkemDecaps
     )
 import UmbraVox.Crypto.Signal.X3DH
     ( KeyPair(..), IdentityKey(..), PreKeyBundle(..), X3DHResult(..)
     , generateKeyPair, generateIdentityKey, signPreKey, x3dhInitiate
     )
-import UmbraVox.Crypto.SecureBytes (toByteString)
 import UmbraVox.Crypto.Signal.DoubleRatchet
-    ( RatchetState(..), RatchetHeader(..), RatchetError(..)
-    , ratchetInitAlice, ratchetInitBob, ratchetEncrypt, ratchetDecrypt
+    ( ratchetInitAlice, ratchetInitBob, ratchetEncrypt, ratchetDecrypt
     )
 
 -- | Run all negative tests.
@@ -64,18 +62,18 @@ hexToBS (a:b:rest)
     | otherwise = hexToBS rest
 
 mustReject :: String -> String -> Maybe a -> IO Bool
-mustReject suite name Nothing = do
+mustReject _suite name Nothing = do
     putStrLn $ "  PASS: " ++ name ++ " (rejected)"
     return True
-mustReject suite name (Just _) = do
+mustReject _suite name (Just _) = do
     putStrLn $ "  FAIL: " ++ name ++ " (accepted — should have rejected!)"
     return False
 
 mustRejectBool :: String -> String -> Bool -> IO Bool
-mustRejectBool suite name False = do
+mustRejectBool _suite name False = do
     putStrLn $ "  PASS: " ++ name ++ " (rejected)"
     return True
-mustRejectBool suite name True = do
+mustRejectBool _suite name True = do
     putStrLn $ "  FAIL: " ++ name ++ " (accepted — should have rejected!)"
     return False
 

@@ -1,4 +1,6 @@
 -- SPDX-License-Identifier: Apache-2.0
+-- Test-only oracle/attack-input use of WARNING-annotated reference primitives; not production.
+{-# OPTIONS_GHC -Wno-deprecations #-}
 -- | Chat session test suite.
 --
 -- Tests initChatSession, sendChatMessage/recvChatMessage round-trip,
@@ -37,7 +39,9 @@ mkSessionPair g0 = do
         (bobDHSec,     _)  = nextBytes 32 g2
         -- x25519 returns Maybe ByteString; the basepoint is non-degenerate so
         -- the result is always Just for non-zero secrets.
-        Just bobDHPub = x25519 bobDHSec x25519Basepoint
+        bobDHPub = case x25519 bobDHSec x25519Basepoint of
+            Just pub -> pub
+            Nothing  -> error "test: expected Just from x25519 of the basepoint with a non-zero secret"
     mAlice <- initChatSession sharedSecret aliceDHSec bobDHPub
     let alice = case mAlice of
                     Just s  -> s

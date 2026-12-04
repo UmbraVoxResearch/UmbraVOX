@@ -1,4 +1,6 @@
 -- SPDX-License-Identifier: Apache-2.0
+-- Test-only oracle/attack-input use of WARNING-annotated reference primitives; not production.
+{-# OPTIONS_GHC -Wno-deprecations #-}
 -- | Noise_IK handshake test suite.
 --
 -- Tests handshake via loopback transport, encrypt/decrypt round-trip,
@@ -8,7 +10,6 @@ module Test.Network.Noise (runTests) where
 import Control.Concurrent (forkIO)
 import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
 import qualified Data.ByteString as BS
-import Data.Maybe (fromJust)
 import Test.Util
 import UmbraVox.Crypto.Curve25519 (x25519, x25519Basepoint)
 import UmbraVox.Network.Noise
@@ -59,7 +60,9 @@ testHandshakeRoundTrip = do
         (Just iSt, Just (rSt, _peerKey)) -> do
             -- Encrypt with initiator, decrypt with responder
             let msg = strToBS "Hello Noise!"
-                Just (_iSt', ct) = noiseEncrypt iSt msg
+                (_iSt', ct) = case noiseEncrypt iSt msg of
+                    Just r  -> r
+                    Nothing -> error "test: noiseEncrypt expected to succeed"
             case noiseDecrypt rSt ct of
                 Nothing -> do
                     putStrLn "  FAIL: handshake round-trip (decrypt failed)"
@@ -88,7 +91,9 @@ testEncryptDecryptRoundTrip = checkPropertyIO
                 , nsRecvN         = 0
                 , nsHandshakeHash = BS.replicate 32 0
                 }
-            Just (_, ct) = noiseEncrypt senderSt payload
+            (_, ct) = case noiseEncrypt senderSt payload of
+                Just r  -> r
+                Nothing -> error "test: noiseEncrypt expected to succeed"
         pure $ case noiseDecrypt receiverSt ct of
             Nothing     -> False
             Just (_, pt) -> pt == payload
@@ -114,7 +119,9 @@ testWrongKeyFails = do
             , nsHandshakeHash = BS.replicate 32 0
             }
         msg = strToBS "secret message"
-        Just (_, ct) = noiseEncrypt senderSt msg
+        (_, ct) = case noiseEncrypt senderSt msg of
+            Just r  -> r
+            Nothing -> error "test: noiseEncrypt expected to succeed"
         rejected = case noiseDecrypt badReceiverSt ct of
             Nothing -> True
             Just _  -> False

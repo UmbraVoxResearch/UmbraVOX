@@ -24,7 +24,7 @@ import UmbraVox.Crypto.Signal.X3DH
     , x3dhInitiate, x3dhRespond
     )
 import UmbraVox.Crypto.Signal.DoubleRatchet
-    ( RatchetState(..), RatchetHeader(..)
+    ( RatchetState(..)
     , ratchetInitAlice, ratchetInitBob, ratchetEncrypt, ratchetDecrypt
     )
 

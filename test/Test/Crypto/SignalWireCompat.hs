@@ -1,4 +1,6 @@
 -- SPDX-License-Identifier: Apache-2.0
+-- Test-only oracle/attack-input use of WARNING-annotated reference primitives; not production.
+{-# OPTIONS_GHC -Wno-deprecations #-}
 -- | Signal wire-compatibility test cases (M19.4.4).
 --
 -- Verifies that the Signal bridge can produce wire-compatible messages

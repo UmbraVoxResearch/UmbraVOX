@@ -1,4 +1,6 @@
 -- SPDX-License-Identifier: Apache-2.0
+-- Test-only oracle/attack-input use of WARNING-annotated reference primitives; not production.
+{-# OPTIONS_GHC -Wno-deprecations #-}
 -- | M11 Medium-priority attack tests.
 --
 -- Covers all Medium items across the 12 attack categories:
@@ -14,38 +16,28 @@ import Control.Exception (SomeException, evaluate, try)
 import Data.Bits (xor, shiftL)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
-import qualified Data.ByteString.Char8 as C8
 import Data.List (nub)
 import Data.Word (Word8)
 
-import Test.Util (assertEq, hexDecode, strToBS, mkPRNG, nextBytes, checkProperty)
+import Test.Util (assertEq, strToBS)
 
 import UmbraVox.Crypto.AES (aesEncrypt, aesDecrypt)
 import UmbraVox.Crypto.BIP39 (generatePassphrase)
-import UmbraVox.Crypto.Export (encryptExport, decryptExport)
+import UmbraVox.Crypto.Export (encryptExport)
 import UmbraVox.Crypto.GCM (gcmEncrypt, gcmDecrypt)
 import UmbraVox.Crypto.HKDF
-    ( hkdfExtract, hkdfExpand, hkdfSHA256Extract, hkdfSHA256Expand, hkdfSHA256 )
+    ( hkdfExpand, hkdfSHA256Extract, hkdfSHA256Expand, hkdfSHA256 )
 import UmbraVox.Crypto.HMAC (hmacSHA256)
 import UmbraVox.Crypto.Keccak (sha3_256, shake128, shake256)
 import UmbraVox.Crypto.MLKEM
-    ( MLKEMEncapKey(..), MLKEMCiphertext(..)
+    ( MLKEMEncapKey(..)
     , mlkemKeyGen, mlkemEncaps, mlkemDecaps
     )
 import UmbraVox.Crypto.SHA256 (sha256)
-import UmbraVox.Crypto.SHA512 (sha512)
-import UmbraVox.Crypto.SecureBytes (toByteString)
-import UmbraVox.Crypto.Signal.DoubleRatchet
-    ( RatchetState(..), RatchetError(..)
-    , ratchetInitAlice, ratchetInitBob, ratchetEncrypt, ratchetDecrypt
-    , maxTotalSkipped
-    )
-import UmbraVox.Crypto.Signal.X3DH
-    ( IdentityKey(..), KeyPair(..)
-    , generateKeyPair, generateIdentityKey
-    )
+import UmbraVox.Crypto.Signal.DoubleRatchet (RatchetState(..), ratchetInitAlice, maxTotalSkipped)
+import UmbraVox.Crypto.Signal.X3DH (KeyPair(..), generateKeyPair)
 import UmbraVox.Protocol.Encoding (safeReadPort)
-import UmbraVox.Storage.Encryption (testStorageKey, encryptField, decryptField)
+import UmbraVox.Storage.Encryption (testStorageKey, encryptField)
 
 ------------------------------------------------------------------------
 -- Top-level runner
@@ -128,17 +120,17 @@ runTests = do
 -- Shared fixtures
 ------------------------------------------------------------------------
 
-aesKey32 :: ByteString
-aesKey32 = BS.replicate 32 0x42
+_aesKey32 :: ByteString
+_aesKey32 = BS.replicate 32 0x42
 
 aesBlock16 :: ByteString
 aesBlock16 = BS.replicate 16 0xAB
 
-gcmKey, gcmNonce, gcmAAD, gcmPt :: ByteString
+gcmKey, gcmNonce, gcmAAD, _gcmPt :: ByteString
 gcmKey   = BS.replicate 32 0x11
 gcmNonce = BS.replicate 12 0x22
 gcmAAD   = strToBS "aad"
-gcmPt    = strToBS "hello medium tests"
+_gcmPt    = strToBS "hello medium tests"
 
 ------------------------------------------------------------------------
 -- CAT-1: SIDE-CHANNEL — Medium items
@@ -392,7 +384,7 @@ testKM018SkippedKeyInsertionOrder = do
     -- We verify the ratchet state tracks rsSkipSeq and that the maxTotalSkipped limit
     -- is enforced (verified by ratchetDecrypt not growing the cache unboundedly).
     let bobSecret = BS.replicate 32 0x10
-        aliceSecret = BS.replicate 32 0x20
+        _aliceSecret = BS.replicate 32 0x20
     bobKP   <- generateKeyPair bobSecret
     let rootKey = BS.replicate 32 0x30
         chainKey = BS.replicate 32 0x40

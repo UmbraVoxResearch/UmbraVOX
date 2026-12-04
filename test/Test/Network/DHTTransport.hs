@@ -8,7 +8,6 @@ module Test.Network.DHTTransport (runTests) where
 
 import Control.Concurrent (forkIO)
 import Control.Exception (SomeException, try)
-import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
 import System.Timeout (timeout)
 

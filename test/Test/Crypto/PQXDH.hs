@@ -1,4 +1,6 @@
 -- SPDX-License-Identifier: Apache-2.0
+-- Test-only oracle/attack-input use of WARNING-annotated reference primitives; not production.
+{-# OPTIONS_GHC -Wno-deprecations #-}
 -- | PQXDH test suite.
 --
 -- Tests that pqxdhInitiate + pqxdhRespond produce the same shared secret,
@@ -18,7 +20,7 @@ import UmbraVox.Crypto.Signal.X3DH
     ( generateKeyPair, generateIdentityKey, signPreKey
     , IdentityKey(..), KeyPair(..)
     )
-import UmbraVox.Crypto.MLKEM (mlkemKeyGen, MLKEMEncapKey(..), MLKEMCiphertext)
+import UmbraVox.Crypto.MLKEM (mlkemKeyGen, MLKEMEncapKey(..))
 
 runTests :: IO Bool
 runTests = do

@@ -1,4 +1,6 @@
 -- SPDX-License-Identifier: Apache-2.0
+-- Test-only oracle/attack-input use of WARNING-annotated reference primitives; not production.
+{-# OPTIONS_GHC -Wno-deprecations #-}
 -- | Invalid-input (negative) tests for core cryptographic primitives.
 --
 -- Each test submits an out-of-spec or degenerate input and asserts that

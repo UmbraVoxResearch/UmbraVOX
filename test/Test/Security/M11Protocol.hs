@@ -1,4 +1,6 @@
 -- SPDX-License-Identifier: Apache-2.0
+-- Test-only oracle/attack-input use of WARNING-annotated reference primitives; not production.
+{-# OPTIONS_GHC -Wno-deprecations #-}
 -- | Protocol-level attack tests (M11 audit scope).
 --
 -- Each test targets a specific protocol-layer attack vector and is keyed
@@ -41,14 +43,11 @@ import UmbraVox.Chat.Wire (decodeWire, headerSize, tagSize)
 import UmbraVox.Crypto.Curve25519 (x25519, x25519Basepoint)
 import UmbraVox.Crypto.Ed25519 (ed25519PublicKey)
 import UmbraVox.Crypto.Ed25519 (ed25519Sign)
-import UmbraVox.Crypto.MLKEM
-    ( MLKEMEncapKey(..), MLKEMDecapKey(..)
-    , mlkemKeyGen
-    )
+import UmbraVox.Crypto.MLKEM (MLKEMEncapKey(..), mlkemKeyGen)
 import UmbraVox.Crypto.Random (randomBytes)
 import UmbraVox.Crypto.SecureBytes (toByteString)
 import UmbraVox.Crypto.Signal.DoubleRatchet
-    ( RatchetState(..), RatchetHeader(..)
+    ( RatchetState(..)
     , ratchetInitAlice, ratchetInitBob
     , ratchetEncrypt, ratchetDecrypt
     )

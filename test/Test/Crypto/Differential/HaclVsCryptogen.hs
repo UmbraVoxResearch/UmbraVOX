@@ -1,4 +1,6 @@
 -- SPDX-License-Identifier: Apache-2.0
+-- Test-only oracle/attack-input use of WARNING-annotated reference primitives; not production.
+{-# OPTIONS_GHC -Wno-deprecations #-}
 {-# LANGUAGE OverloadedStrings #-}
 -- | HACL* vs CryptoGen differential test.
 --
@@ -50,7 +52,7 @@ import Control.Monad (forM, when)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as C8
 import Data.ByteString (ByteString)
-import Data.Char (digitToInt, isHexDigit, toLower)
+import Data.Char (digitToInt, isHexDigit)
 import Data.List (isPrefixOf, tails, stripPrefix)
 import Data.Maybe (mapMaybe)
 import Data.Word (Word32)
@@ -174,8 +176,11 @@ jsonField key json =
 
 -- | Extract all string values for a repeated field from a JSON array of objects.
 -- Returns the list of values found (in order).
-jsonFields :: String -> String -> [String]
-jsonFields key json =
+--
+-- Currently unused by the suite (underscore-prefixed so -Wunused-top-binds
+-- stays quiet); retained as the string-valued sibling of extractIntField.
+_jsonFields :: String -> String -> [String]
+_jsonFields key json =
     let needle = "\"" ++ key ++ "\":"
         go []     = []
         go (x:xs)
@@ -215,7 +220,10 @@ splitOn :: Char -> String -> [String]
 splitOn _ [] = [""]
 splitOn c (x:xs)
     | x == c    = "" : splitOn c xs
-    | otherwise = let (y:ys) = splitOn c xs in (x:y) : ys
+    | otherwise =
+        case splitOn c xs of
+            (y:ys) -> (x:y) : ys
+            []     -> error "test: expected at least one segment from splitOn on a non-empty string"
 
 -- ---------------------------------------------------------------------------
 -- SHA-256 (M13.15.8)
@@ -486,7 +494,8 @@ testFuzzDiff = do
     r1 <- fuzzPrimitive "SHA-256"  100 0xdeadbeef   fuzzSHA256
     r2 <- fuzzPrimitive "SHA-512"  100 0xcafebabe    fuzzSHA512
     r3 <- fuzzPrimitive "SHA3-256" 100 0xfeedface    fuzzSHA3_256
-    r4 <- fuzzPrimitive "Poly1305" 100 0xbadc0ffee   fuzzPoly1305
+    -- 0xADC0FFEE is the Word32 the out-of-range seed 0xbadc0ffee was truncated to.
+    r4 <- fuzzPrimitive "Poly1305" 100 (0xADC0FFEE :: Word32) fuzzPoly1305
     r5 <- fuzzPrimitive "HMAC256"  100 0xdeadcafe    fuzzHMAC256
     r6 <- fuzzPrimitive "HKDF256"  100 0xabcdef01    fuzzHKDF256
     r7 <- fuzzPrimitive "ChaCha20" 100 0x12345678    fuzzChaCha20
@@ -508,9 +517,10 @@ fuzzPrimitive name iters seed0 fn = go iters seed0
                 putStrLn $ "  FAIL: fuzz/" ++ name ++ " divergence at seed=" ++ show s
                 return False
 
--- | LCG step: Knuth multiplier.
+-- | LCG step: Knuth multiplier.  The constants are the low 32 bits of the
+-- 64-bit values 6364136223846793005 and 1442695040888963407.
 lcg :: Word32 -> Word32
-lcg s = s * 6364136223846793005 + 1442695040888963407
+lcg s = s * (0x4C957F2D :: Word32) + (0xF767814F :: Word32)
 
 -- | Generate a deterministic ByteString of @len@ bytes from @seed@.
 genBytes :: Word32 -> Int -> ByteString

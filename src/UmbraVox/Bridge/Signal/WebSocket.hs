@@ -331,84 +331,96 @@ recvWSMessageWithin boundUs conn = do
             case mSock of
                 Nothing -> pure (Left (WSClosed "no socket"))
                 Just sock
-                    | boundUs <= 0 -> readFrame sock
-                    | otherwise -> do
-                        mResult <- boundedRead sock boundUs (readFrame sock)
-                        case mResult of
-                            Nothing -> do
-                                writeIORef (wscState conn) ConnDisconnected
-                                pure (Left (WSTimeout
-                                    ("no WebSocket message within " ++ show boundUs ++ " us")))
-                            Just result -> pure result
+                    | boundUs <= 0 -> readFrame conn sock
+                    | otherwise -> boundedResult conn sock boundUs (readFrame conn sock)
         _ -> pure (Left (WSClosed "connection not in Connected state"))
-  where
-    readFrame sock = do
-        -- Read the 2-byte WebSocket header
-        hdrBytes <- recvExactB conn sock 2
-        if BS.length hdrBytes < 2
-            then pure (Left (WSClosed "connection closed during frame header"))
-            else do
-                let byte0 = BS.index hdrBytes 0
-                    byte1 = BS.index hdrBytes 1
-                    _fin    = byte0 .&. 0x80 /= 0
-                    opcode = byte0 .&. 0x0F
-                    masked = byte1 .&. 0x80 /= 0
-                    len7   = byte1 .&. 0x7F
-                -- Read extended length if needed
-                lenResult <-
-                    if len7 < 126
-                        then pure (Right (fromIntegral len7 :: Int))
-                        else if len7 == 126
-                            then exactOrClosed "frame length" 2 (recvExactB conn sock 2)
-                                (\ext -> fromIntegral (decodeWord16BE ext))
-                            else exactOrClosed "frame length" 8 (recvExactB conn sock 8)
-                                (\ext -> fromIntegral (decodeWord64BE ext))
-                case lenResult >>= limitLength of
-                    Left err -> pure (Left err)
-                    Right payloadLen -> do
-                        -- Read mask key if present
-                        maskKey <- if masked then recvExactB conn sock 4 else pure BS.empty
-                        if masked && BS.length maskKey < 4
-                            then pure (Left (WSClosed "connection closed during frame mask"))
-                            else do
-                                -- Read payload
-                                rawPayload <- recvExactB conn sock payloadLen
-                                if BS.length rawPayload < payloadLen
-                                    then pure (Left (WSClosed "connection closed mid-frame"))
-                                    else do
-                                        let payload = if masked
-                                                then applyMask maskKey rawPayload
-                                                else rawPayload
-                                        -- Handle control frames
-                                        case opcode of
-                                            op | op == opPing -> do
-                                                -- Reply with pong
-                                                pongMask <- randomBytes 4
-                                                let pongFrame = buildFrame True opPong pongMask payload
-                                                _ <- safeSend sock pongFrame
-                                                readFrame sock  -- continue reading
-                                            op | op == opClose -> do
-                                                writeIORef (wscState conn) ConnDisconnected
-                                                pure (Left (WSClosed "server sent close frame"))
-                                            op | op == opPong ->
-                                                readFrame sock  -- ignore pongs, continue
-                                            _ ->
-                                                -- Data frame (binary or text) -- parse as Signal message
-                                                pure (decodeWSMessage payload)
 
-    -- A short read of a fixed-width field means the peer went away.
-    exactOrClosed what n act decode = do
-        bytes <- act
-        pure (if BS.length bytes < n
-                then Left (WSClosed ("connection closed during " ++ what))
-                else Right (decode bytes))
+-- | Run a frame read under a bound; on expiry the connection is dead.
+boundedResult :: SignalWSConnection -> Socket -> Int
+              -> IO (Either WSError WSMessage) -> IO (Either WSError WSMessage)
+boundedResult conn sock boundUs act = do
+    mResult <- boundedRead sock boundUs act
+    case mResult of
+        Nothing -> do
+            writeIORef (wscState conn) ConnDisconnected
+            pure (Left (WSTimeout ("no WebSocket message within " ++ show boundUs ++ " us")))
+        Just result -> pure result
 
-    -- A declared length beyond any legitimate Signal frame is a malformed
-    -- frame, never an allocation request.
-    limitLength n
-        | n < 0 || n > maxWSFrameBytes =
-            Left (WSParseError ("frame payload length out of range: " ++ show n))
-        | otherwise = Right n
+-- | Read one frame: header, extended length, mask key and payload.
+readFrame :: SignalWSConnection -> Socket -> IO (Either WSError WSMessage)
+readFrame conn sock = do
+    hdrBytes <- recvExactB conn sock 2
+    if BS.length hdrBytes < 2
+        then pure (Left (WSClosed "connection closed during frame header"))
+        else do
+            let byte0 = BS.index hdrBytes 0
+                byte1 = BS.index hdrBytes 1
+                opcode = byte0 .&. 0x0F
+                masked = byte1 .&. 0x80 /= 0
+                len7   = byte1 .&. 0x7F
+            lenResult <- readFrameLength conn sock len7
+            case lenResult >>= limitLength of
+                Left err -> pure (Left err)
+                Right payloadLen -> readPayload conn sock opcode masked payloadLen
+
+-- | Decode the payload length field (7, 16 or 64 bits).
+readFrameLength :: SignalWSConnection -> Socket -> Word8 -> IO (Either WSError Int)
+readFrameLength conn sock len7
+    | len7 < 126 = pure (Right (fromIntegral len7 :: Int))
+    | len7 == 126 = exactOrClosed "frame length" 2 (recvExactB conn sock 2)
+                        (\ext -> fromIntegral (decodeWord16BE ext))
+    | otherwise = exactOrClosed "frame length" 8 (recvExactB conn sock 8)
+                        (\ext -> fromIntegral (decodeWord64BE ext))
+
+-- | Read the (optional) mask key and the payload, then dispatch on opcode.
+readPayload :: SignalWSConnection -> Socket -> Word8 -> Bool -> Int
+            -> IO (Either WSError WSMessage)
+readPayload conn sock opcode masked payloadLen = do
+    maskKey <- if masked then recvExactB conn sock 4 else pure BS.empty
+    if masked && BS.length maskKey < 4
+        then pure (Left (WSClosed "connection closed during frame mask"))
+        else do
+            rawPayload <- recvExactB conn sock payloadLen
+            if BS.length rawPayload < payloadLen
+                then pure (Left (WSClosed "connection closed mid-frame"))
+                else handleOpcode conn sock opcode (unmask masked maskKey rawPayload)
+
+-- | Server frames are not masked (RFC 6455); a masked one is still accepted.
+unmask :: Bool -> ByteString -> ByteString -> ByteString
+unmask masked maskKey raw = if masked then applyMask maskKey raw else raw
+
+-- | Control frames are consumed here; data frames become messages.
+handleOpcode :: SignalWSConnection -> Socket -> Word8 -> ByteString
+             -> IO (Either WSError WSMessage)
+handleOpcode conn sock opcode payload
+    | opcode == opPing = do
+        -- Reply with pong, then continue reading.
+        pongMask <- randomBytes 4
+        _ <- safeSend sock (buildFrame True opPong pongMask payload)
+        readFrame conn sock
+    | opcode == opClose = do
+        writeIORef (wscState conn) ConnDisconnected
+        pure (Left (WSClosed "server sent close frame"))
+    | opcode == opPong =
+        readFrame conn sock  -- ignore pongs, continue
+    | otherwise = pure (decodeWSMessage payload)
+
+-- | A declared length beyond any legitimate Signal frame is a malformed
+-- frame, never an allocation request.
+limitLength :: Int -> Either WSError Int
+limitLength n
+    | n < 0 || n > maxWSFrameBytes =
+        Left (WSParseError ("frame payload length out of range: " ++ show n))
+    | otherwise = Right n
+
+-- | A short read of a fixed-width field means the peer went away.
+exactOrClosed :: String -> Int -> IO ByteString -> (ByteString -> Int)
+              -> IO (Either WSError Int)
+exactOrClosed what n act decode = do
+    bytes <- act
+    pure (if BS.length bytes < n
+            then Left (WSClosed ("connection closed during " ++ what))
+            else Right (decode bytes))
 
 -- | Quick health-check: is the connection alive?
 wsHealthCheck :: SignalWSConnection -> IO Bool

@@ -1,4 +1,6 @@
 -- SPDX-License-Identifier: Apache-2.0
+-- Test-only oracle/attack-input use of WARNING-annotated reference primitives; not production.
+{-# OPTIONS_GHC -Wno-deprecations #-}
 -- | M11 High-priority protocol attack tests — batch 2.
 --
 -- Covers deeper protocol-layer findings from the PL category, exercising
@@ -9,20 +11,15 @@
 -- Every test carries the standard Finding/Vulnerability/Fix/Verified block.
 module Test.Security.M11HighProto (runTests) where
 
-import Control.Exception (SomeException, try, evaluate)
+import Control.Exception (SomeException, try)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
-import Data.IORef (newIORef, readIORef, writeIORef)
-import Data.Maybe (fromJust)
 
 import Test.Util (assertEq, strToBS)
 
 import UmbraVox.Crypto.Curve25519 (x25519, x25519Basepoint)
-import UmbraVox.Crypto.HKDF (hkdfSHA256Extract, hkdfSHA256Expand)
-import UmbraVox.Crypto.SecureBytes (toByteString)
 import UmbraVox.Crypto.Signal.DoubleRatchet
-    ( RatchetState(..), RatchetHeader(..), RatchetError(..)
-    , ratchetInitAlice, ratchetInitBob
+    ( ratchetInitAlice, ratchetInitBob
     , ratchetEncrypt, ratchetDecrypt
     )
 import UmbraVox.Crypto.Signal.X3DH
@@ -30,12 +27,8 @@ import UmbraVox.Crypto.Signal.X3DH
     , generateIdentityKey, generateKeyPair, signPreKey
     , x3dhInitiate, x3dhRespond
     )
-import UmbraVox.Network.Noise.Handshake
-    ( noiseHandshakeInitiator, noiseHandshakeResponder
-    , initHash, initCK, mixHash, hkdfCK, splitKeys
-    )
+import UmbraVox.Network.Noise.Handshake (noiseHandshakeResponder)
 import UmbraVox.Network.Noise (NoiseState(..), noiseEncrypt, noiseDecrypt)
-import UmbraVox.Network.Noise.State (prologue, protocolName)
 import UmbraVox.Network.PeerExchange
     ( PeerInfo(..), encodePeerList, decodePeerList )
 import UmbraVox.Network.Transport.Loopback (newLoopbackPair)
@@ -94,14 +87,14 @@ mustX25519Base sec = case x25519 sec x25519Basepoint of
 -- | Send a 4-byte length-prefixed frame over a transport.
 sendFrame :: AnyTransport -> ByteString -> IO ()
 sendFrame t payload = do
-    let len = fromIntegral (BS.length payload) :: Int
+    let len = BS.length payload :: Int
     anySend t (putWord32BE (fromIntegral len))
     anySend t payload
 
 -- | Receive a 4-byte length-prefixed frame. Returns Nothing if the
 -- length prefix cannot be read or the payload is short.
-recvFrame :: AnyTransport -> IO (Maybe ByteString)
-recvFrame t = do
+_recvFrame :: AnyTransport -> IO (Maybe ByteString)
+_recvFrame t = do
     hdr <- anyRecv t 4
     if BS.length hdr < 4
         then pure Nothing
@@ -369,7 +362,7 @@ testPL014PEXHostileIPsFiltered = do
     -- (a) encodePeerList should exclude all indirect (PEX-received) peers
     let encoded = encodePeerList hostilePeers
         -- The encoded list has a 2-byte count prefix.  Count should be 0.
-        decodedBack = decodePeerList (BS.drop 0 encoded)  -- full encoded
+        _decodedBack = decodePeerList (BS.drop 0 encoded)  -- full encoded
     ok1 <- assertEq "PL-014 hostile PEX peers: re-encoding excludes all (1-hop)"
                0 (fromIntegral (BS.index encoded 0) * 256 + fromIntegral (BS.index encoded 1) :: Int)
 
@@ -528,8 +521,12 @@ testPL017SessionFixation = do
         plaintext = strToBS "session fixation test"
 
     -- (a) Encrypt two messages; counters must differ (counter advances)
-    let Just (st1, ctAndTag1) = noiseEncrypt st0 plaintext
-        Just (st2, ctAndTag2) = noiseEncrypt st1 plaintext
+    let (st1, ctAndTag1) = case noiseEncrypt st0 plaintext of
+            Nothing -> error "test: PL-017 noiseEncrypt of msg1 from st0 expected to succeed"
+            Just r1 -> r1
+        (st2, ctAndTag2) = case noiseEncrypt st1 plaintext of
+            Nothing -> error "test: PL-017 noiseEncrypt of msg2 from st1 expected to succeed"
+            Just r2 -> r2
     ok1 <- assertEq "PL-017 counter advanced: nsSendN after msg1 is 1"
                1 (nsSendN st1)
     ok2 <- assertEq "PL-017 counter advanced: nsSendN after msg2 is 2"
@@ -541,8 +538,12 @@ testPL017SessionFixation = do
     -- (b) Reusing st0 (counter=0) twice produces identical ciphertexts
     -- (showing what would happen if the counter were reset — this IS a bug
     -- scenario we're confirming is prevented by the monotonic counter)
-    let Just (_, ct_reuse1) = noiseEncrypt st0 plaintext
-        Just (_, ct_reuse2) = noiseEncrypt st0 plaintext
+    let (_, ct_reuse1) = case noiseEncrypt st0 plaintext of
+            Nothing -> error "test: PL-017 noiseEncrypt of reused st0 (1st) expected to succeed"
+            Just r1 -> r1
+        (_, ct_reuse2) = case noiseEncrypt st0 plaintext of
+            Nothing -> error "test: PL-017 noiseEncrypt of reused st0 (2nd) expected to succeed"
+            Just r2 -> r2
     ok4 <- assertEq "PL-017 reused-state (counter=0) produces same ciphertext (nonce collision risk)"
                True (ct_reuse1 == ct_reuse2)
 
@@ -621,7 +622,7 @@ testPL018HalfOpenHandshake = do
     -- (b) Fresh transport pair after the half-open: confirms no global state leak
     ok2 <- do
         (loopA, loopB) <- newLoopbackPair "pl018-b"
-        let tA = AnyTransport loopA
+        let _tA = AnyTransport loopA
             tB = AnyTransport loopB
         -- This time send nothing at all — responder should return Nothing on short read
         result <- try (noiseHandshakeResponder rStaticSec rStaticPub tB)

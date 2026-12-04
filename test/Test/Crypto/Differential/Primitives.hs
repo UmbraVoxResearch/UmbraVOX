@@ -1,4 +1,6 @@
 -- SPDX-License-Identifier: Apache-2.0
+-- Test-only oracle/attack-input use of WARNING-annotated reference primitives; not production.
+{-# OPTIONS_GHC -Wno-deprecations #-}
 {-# LANGUAGE OverloadedStrings #-}
 -- | Differential testing against official RFC/NIST test vectors.
 --
@@ -17,7 +19,7 @@ import Control.Monad (forM)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as C8
 import Data.ByteString (ByteString)
-import Data.Word (Word8, Word32)
+import Data.Word (Word32)
 import Data.Char (digitToInt, isHexDigit)
 import Numeric (showHex)
 
@@ -102,7 +104,7 @@ bsToHex = concatMap (\w -> let h = showHex w "" in if length h == 1 then '0':h e
 
 -- | Compare and report
 check :: String -> String -> ByteString -> ByteString -> IO Bool
-check suite vid expected actual =
+check _suite vid expected actual =
     if expected == actual then do
         putStrLn $ "  PASS: " ++ vid
         return True
@@ -386,7 +388,7 @@ testMLKEMVectors = do
     unwrapCT (MLKEMCiphertext bs) = bs
 
     sizeCheck :: String -> String -> Int -> Int -> IO Bool
-    sizeCheck suite name expected actual =
+    sizeCheck _suite name expected actual =
         if expected == actual
         then do putStrLn $ "  PASS: " ++ name ++ " (" ++ show actual ++ " bytes)"
                 return True
@@ -612,8 +614,10 @@ testFFIFuzz = do
             -- SHA3-256
             ffiK256 <- FFIKeccak.sha3_256 input
             let hsK256 = Keccak.sha3_256 input
+            -- Word32 step: the low 32 bits of the 64-bit LCG constants
+            -- 6364136223846793005 and 1442695040888963407.
             if hs256 == ffi256 && hs512 == ffi512 && hsK256 == ffiK256
-                then go (n - 1) (seed * 6364136223846793005 + 1442695040888963407)
+                then go (n - 1) (seed * (0x4C957F2D :: Word32) + (0xF767814F :: Word32))
                 else do
                     putStrLn $ "  FAIL: FFI fuzz divergence at seed=" ++ show seed
                     return False

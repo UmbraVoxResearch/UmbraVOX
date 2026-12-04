@@ -1,4 +1,6 @@
 -- SPDX-License-Identifier: Apache-2.0
+-- Test-only oracle/attack-input use of WARNING-annotated reference primitives; not production.
+{-# OPTIONS_GHC -Wno-deprecations #-}
 -- | PQXDH post-quantum edge-case test suite.
 --
 -- Covers: OPK full integration, hybrid-binding isolation, ML-KEM all-zero
