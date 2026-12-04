@@ -16,7 +16,8 @@ import (
 // runRelease handles: uv release [PLATFORM...] [--smoke TARGET] [--compliance]
 func runRelease(args []string) int {
 	if len(args) == 0 {
-		fmt.Println("Usage: ./uv release <platform> [platform...]")
+		fmt.Println("BLOCKED: candidate application release packaging not implemented")
+		fmt.Println("Legacy diagnostic flags only:")
 		fmt.Println("Platforms: linux, windows, macos, bsd, freedos, source,")
 		fmt.Println("           freebsd, openbsd, netbsd, illumos, arm64, appimage, all")
 		fmt.Println("Flags:     --smoke <platform>  Run release smoke test")
@@ -24,6 +25,10 @@ func runRelease(args []string) int {
 		return 0
 	}
 
+	if args[0] != "--smoke" && args[0] != "--compliance" {
+		log.Fail(tag, "BLOCKED: application release packaging requires candidate-bound security and assurance gates")
+		return 1
+	}
 	repoRoot, err := repo.Root()
 	if err != nil {
 		log.Fail(tag, err.Error())
@@ -32,22 +37,27 @@ func runRelease(args []string) int {
 
 	// Handle flags
 	for i := 0; i < len(args); i++ {
-		if args[i] == "--smoke" && i+1 < len(args) {
+		if args[i] == "--smoke" && len(args) == 2 && i == 0 {
 			return releaseSmoke(repoRoot, args[i+1])
 		}
-		if args[i] == "--compliance" {
+		if args[i] == "--compliance" && len(args) == 1 {
 			return releaseCompliance(repoRoot)
 		}
 	}
 
+	return 2
+}
+
+// Legacy research packaging, not called by the recovery CLI.
+func runReleaseLegacy(repoRoot string, args []string) int {
 	// Map platforms to release-package.sh arguments
 	platformMap := map[string]string{
-		"linux":   "linux",
-		"windows": "windows-cli",
-		"macos":   "macos-terminal",
-		"bsd":     "bsd-terminal",
-		"freedos": "freedos",
-		"source":  "source",
+		"linux":    "linux",
+		"windows":  "windows-cli",
+		"macos":    "macos-terminal",
+		"bsd":      "bsd-terminal",
+		"freedos":  "freedos",
+		"source":   "source",
 		"appimage": "appimage",
 	}
 

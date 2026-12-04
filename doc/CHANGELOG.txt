@@ -1,3 +1,19 @@
+Owner-approved recovery planning update (2026-12-03; UNRELEASED)
+- Record D01–D11; require decentralized DHT and private rendezvous, group text, durable identity and full 12-primitive extraction before production MVP.
+- Add authoritative crypto/network/group work orders, technical decisions, release gates and post-MVP continuation/backlog snapshot.
+- Planning only; prior infrastructure corrections retained; no new runtime or proof validation, no release authorization.
+
+Usable MVP planning refinement (unreleased, research only)
+- Document required discovery, recommended Internet reachability and protected durable identity/contact UX.
+- Add owner decision register, source-specific discovery findings, extended work orders and acceptance matrix.
+- No discovery, storage, protocol or cryptographic runtime remediation in this planning refinement.
+
+Recovery pass 2 (unreleased, research only)
+- Fail-closed guest setup and runtime promotion, checkout lock and fresh outputs.
+- Block misleading ephemeral/E2E/deferred and legacy release/reproducibility gates.
+- Preserve user data in cleanup; prevent policy-bypassing runtime port forwarding.
+- See doc/recovery/SECOND-PASS.md for exact scope and verification limitations.
+
 # Changelog
 
 All notable changes to UmbraVOX are documented in this file.
@@ -5,6 +21,13 @@ All notable changes to UmbraVOX are documented in this file.
 The format is based on Keep a Changelog 1.1.0 and this project aims to follow Semantic Versioning.
 
 ## [Unreleased]
+
+#### Recovery baseline (not released or independently validated)
+- Secure MVP scope, threat/assurance boundary, recovery handoff and Lean pilot.
+- Required guest status, pipefail, missing-gate handling and bootstrap refresh.
+- Hosted bootstrap CI, blocked full VM lanes pending provisioning, research-only draft publishing.
+- Runtime version aligned with cabal 0.7.0; no production claim.
+
 
 ### v0.7.0 — HACL* verified C integration, Coq proofs complete, SBOM, Kyber768 differential oracle, Wycheproof vectors
 

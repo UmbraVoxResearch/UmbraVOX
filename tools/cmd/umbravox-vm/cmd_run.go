@@ -5,7 +5,6 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 
 	"github.com/UmbraVoxResearch/UmbraVOX/tools/pkg/disk"
@@ -35,10 +34,11 @@ func runRun(args []string) int {
 		case "headless":
 			mode = "headless"
 		case "--port":
-			if i+1 < len(args) {
-				port = args[i+1]
-				i++
-			}
+			log.Fail(tag, "Port forwarding blocked: current VM policy does not authorize it")
+			return 2
+		default:
+			log.Fail(tag, "Unknown run option: "+args[i])
+			return 2
 		}
 	}
 
@@ -91,18 +91,9 @@ func runRunQEMUInner(useGUI bool, port string) int {
 	// 2. Check / auto-build QEMU runtime image
 	runtimeImageDir := filepath.Join(repoRoot, "build", "vm", "runtime-qemu-image")
 	if _, err := os.Stat(runtimeImageDir); err != nil {
-		log.Info(tag, "QEMU runtime image not found; building from nix/vm-runtime.nix...")
-		nixBuild := exec.Command("nix-build",
-			filepath.Join(repoRoot, "nix", "vm-runtime.nix"),
-			"-A", "qemu",
-			"-o", runtimeImageDir,
-		)
-		nixBuild.Stdout = os.Stderr
-		nixBuild.Stderr = os.Stderr
-		if err := nixBuild.Run(); err != nil {
-			log.Fail(tag, fmt.Sprintf("Failed to build QEMU runtime image: %v", err))
-			return 1
-		}
+		log.Fail(tag, "QEMU runtime image missing; run ./uv vm build-runtime-image first.")
+		return 1
+
 	}
 
 	// 3. Create app disk from build/runtime/
@@ -134,7 +125,10 @@ func runRunQEMUInner(useGUI bool, port string) int {
 
 	// 5. Resolve network from policy file
 	outputDir := filepath.Join(repoRoot, "build", "vm-output")
-	os.MkdirAll(outputDir, 0o755) //nolint:errcheck
+	if err := freshVMOutput(outputDir); err != nil {
+		log.Fail(tag, err.Error())
+		return 1
+	}
 
 	policyFile := filepath.Join(repoRoot, "conf/vm-network-policy.conf")
 	policy, err := netpol.ParseFile(policyFile)
@@ -148,9 +142,9 @@ func runRunQEMUInner(useGUI bool, port string) int {
 		return 1
 	}
 
-	// Optionally forward a host port when policy provides no networking.
-	if port != "" && netArgs == "-nic none" {
-		netArgs = fmt.Sprintf("-nic user,model=virtio,hostfwd=tcp::%s-:%s", port, port)
+	if port != "" {
+		log.Fail(tag, "Port forwarding blocked by policy")
+		return 2
 	}
 
 	// 6. Build output share for guest-written results
@@ -198,6 +192,7 @@ func runRunQEMUInner(useGUI bool, port string) int {
 	if useGUI {
 		displayLabel = "GUI (QEMU VGA window)"
 	}
+	log.Warn(tag, "Research runtime only; not a secure MVP or sensitive-use release")
 	log.Info(tag, fmt.Sprintf("VM: %d cores, %dMB RAM | %s (runtime image, vmctl)", res.Cores, res.MemoryMB, displayLabel))
 	fmt.Fprintln(os.Stderr)
 

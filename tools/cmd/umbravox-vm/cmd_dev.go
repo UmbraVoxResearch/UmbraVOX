@@ -83,7 +83,7 @@ func runDev(args []string) int {
 
 	// Output dir (9p share).
 	outputDir := filepath.Join(repoRoot, "build", "vm-output")
-	if err := os.MkdirAll(outputDir, 0o755); err != nil {
+	if err := freshVMOutput(outputDir); err != nil {
 		log.Fail(tag, fmt.Sprintf("Failed to create output dir: %v", err))
 		return 1
 	}

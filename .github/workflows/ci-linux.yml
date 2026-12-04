@@ -1,38 +1,32 @@
-name: CI (PR/Push)
-
+name: CI (hosted bootstrap only)
 on:
   push:
     branches: [main]
   pull_request:
     branches: [main]
-
+permissions:
+  contents: read
 jobs:
-  gate:
-    name: PR/Push gate
-    runs-on: self-hosted
-    timeout-minutes: 30
-    env:
-      FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "1"
+  bootstrap:
+    name: Bootstrap source tests (not application assurance)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4
-
-      - name: Lint, format, license, complexity, headers, assurance
-        run: ./uv check
-
-      - name: Core logic, crypto, protocol, chat
-        run: ./uv test
-
-      - name: SHA-256 test vector validation
-        run: ./uv test integrity
-
-      - name: Generated C vs libsodium/HACL* oracle
-        run: ./uv test differential
-
-      - name: HACL* vs CryptoGen + fiat-crypto vs CryptoGen differential
-        run: ./uv test differential-hacl-vs-cryptogen && ./uv test differential-fiat-vs-cryptogen
-
-      - name: F* admit count, assume inventory, assurance matrix (32 specs)
-        run: ./uv check pre-release
-
-      - name: Security audit (regression, negative, boundary, adversarial-proto, constant-time, key-lifecycle)
-        run: ./uv test audit
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
+        with:
+          go-version-file: tools/go.mod
+          cache: false
+      - name: Bootstrap and orchestration tests
+        env:
+          GOTOOLCHAIN: local
+          GOMODCACHE: ${{ github.workspace }}/build/go/mod
+          GOCACHE: ${{ github.workspace }}/build/go/cache
+        run: |
+          go version
+          bash -n uv scripts/pre-release-check.sh
+          ./uv help
+          (cd tools && go test ./...)
+          (cd tools/pkg/vmctl && go test ./...)

@@ -1,5 +1,7 @@
 # Milestone Documentation Index
 
+> **Status:** Existing technical/historical material retained. Owner-approved recovery scope/release sequencing in SECURE-MVP.md and recovery/OWNER-DECISIONS.md takes precedence. D06-B requires full extraction before production MVP; no interim production provider. DHT and groups required, continued charter after MVP. Verify current status from candidate evidence.
+
 Per-milestone documentation requirements (M26.3). Each section lists what was
 implemented, where the code lives, where the tests are, relevant design docs,
 and security audit findings.

@@ -4,8 +4,21 @@ Instructions for AI agents working on UmbraVOX. All build, test, and
 verification MUST happen inside NixOS VMs. The host system's nix store
 should never be touched by compilation.
 
-For CI environments without KVM, `--direct` runs on the host via nix-shell.
-This is the secondary path — always prefer VM-based execution.
+**Recovery precedence:** read [doc/SECURE-MVP.md](doc/SECURE-MVP.md) first.
+Read [owner decisions](doc/recovery/OWNER-DECISIONS.md), [usable MVP design](doc/recovery/USABLE-MVP.md)
+and [work orders and acceptance](doc/recovery/EXECUTION-AND-ACCEPTANCE.md).
+D01–D11 are APPROVED: independent decentralized DHT plus optional private
+rendezvous/project service, encrypted persistent identity/contacts, live direct
+and group text, full twelve-primitive charter extraction before production MVP.
+Read [crypto extraction](doc/recovery/CRYPTO-EXTRACTION.md), [network/group](doc/recovery/NETWORK-AND-GROUP.md)
+and [continuation](doc/recovery/POST-MVP.md). No interim production crypto.
+Technical decisions T01–T08 require evidence and review; existing primitive/spec/proof
+approval rules remain. Discovery never authenticates identity. Do not enable unsafe
+legacy paths. Continue all original goals after MVP; retain active/deferred history.
+Direct host build/test and explicit host image builds are disabled. Hosted
+bootstrap-only Go tests are permitted; native macOS/Windows lanes are
+informational research lanes, not application release evidence. No skipped
+required gate is a pass. Do not run simultaneous VM jobs in one checkout.
 
 ## MANDATORY: Use the Build System
 
@@ -36,7 +49,7 @@ only surface when users try to build.
 
 The **only** tools needed on the host:
 - **qemu** (`qemu-system-x86_64` with KVM support)
-- **nix** or **bash** (either works; `./uv` is a bash script)
+- **bash**, Go 1.26, qemu-img, genext2fs and tar (`./uv` bootstraps Go tooling)
 - **curl** (for downloading the seed VM image on first run)
 
 No GHC, cabal, GCC, or other toolchain required. Everything compiles
@@ -65,7 +78,7 @@ The nix shells set this automatically.
 On first `./uv vm build-image`:
 1. Downloads pre-built builder VM image from GitHub release (~300MB)
    + SHA-256 sidecar verification
-2. If download fails: falls back to local nix-build (~3GB host writes)
+2. If download fails: stop and provision a verified builder image; no implicit host Nix
 3. Boots the builder VM, which downloads packages from cache.nixos.org
    and builds the full dev VM image natively (mke2fs -d, no cptofs/LKL)
 4. Extracts compressed result via 9p share, decompresses on host
@@ -136,8 +149,8 @@ agents MUST use `./uv build` (or the VM exec path), never direct
 **All nix-build operations happen inside the builder VM, not on the host.**
 
 This includes building VM images, runtime images, and any nix derivation.
-The only exception is `--on-host` which is an explicit opt-in for developers
-who understand the tradeoff.
+The legacy `--on-host` option is disabled during recovery. Hosted seed-image
+factory is a temporary quarantined research exception, not release assurance.
 
 ```bash
 # CORRECT — builds inside the builder VM
@@ -147,7 +160,7 @@ who understand the tradeoff.
 # WRONG — touches the host nix store
 nix-build nix/vm-image.nix       # ← NEVER DO THIS
 nix-build nix/vm-runtime.nix     # ← NEVER DO THIS
-nix-shell --run "..."            # ← NEVER DO THIS (except nix-shell shell.nix for Go tools)
+nix-shell --run "..."            # ← NEVER DO THIS
 ```
 
 The builder VM has nix daemon + network + scratch disk. It downloads from
@@ -166,7 +179,7 @@ Three VM tiers, each built by the builder VM. All images derive from a
 
 | VM | NixOS Tier | Size | Built by | Used by |
 |----|------------|------|----------|---------|
-| **Builder** | Tier 3 (Builder) | ~3GB | Downloaded or `nix-build nix/vm-builder.nix` (host, one-time) | `./uv vm build-image`, `./uv vm build-runtime-image` |
+| **Builder** | Tier 3 (Builder) | ~3GB | Downloaded verified seed image | `./uv vm build-image`, `./uv vm build-runtime-image` |
 | **Dev** | Tier 4 (Dev) | ~26GB | Builder VM | `./uv build`, `./uv test`, `./uv verify`, `./uv dev` |
 | **Runtime** | Tier 1 (Base) | ~1.6GB | Builder VM | `./uv run` (lightweight QEMU: TUI, GUI, headless) |
 

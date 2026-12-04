@@ -1,4 +1,10 @@
 UmbraVOX Deferred Items
+
+Owner-approved 2026-12-03: original entries retained as history; any item
+applicable to approved MVP is active/release-blocking for planning even if
+historical mark [!] remains (notably M17.x identity restart regression).
+See SECURE-MVP.md, recovery/POST-MVP.md and recovery/BACKLOG-SNAPSHOT.tsv.
+Reconcile each item, do not abandon deferred goals after MVP.
 ========================
 Items moved here from TODO.txt because they are blocked on external
 dependencies, require hardware not currently available, or are

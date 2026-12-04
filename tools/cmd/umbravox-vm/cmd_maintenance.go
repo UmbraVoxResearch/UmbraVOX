@@ -13,70 +13,35 @@ import (
 
 // runClean handles: uv clean [--all] [--nix-gc]
 func runClean(args []string) int {
-	all := false
-	nixGC := false
 	for _, a := range args {
-		switch a {
-		case "--all":
-			all = true
-		case "--nix-gc":
-			nixGC = true
+		if a != "--all" {
+			log.Fail(tag, "Unsupported clean option: "+a)
+			return 2
 		}
 	}
-
-	repoRoot, err := repo.Root()
+	root, err := repo.Root()
 	if err != nil {
 		log.Fail(tag, err.Error())
 		return 1
 	}
-
-	// Clean build artifacts
-	// Go module cache has read-only files — make writable before deleting
-	goModCache := filepath.Join(repoRoot, "build", "go", "mod")
-	exec.Command("chmod", "-R", "u+w", goModCache).Run()
-
-	for _, dir := range []string{"dist-newstyle", "build"} {
-		p := filepath.Join(repoRoot, dir)
-		if err := os.RemoveAll(p); err != nil {
-			log.Warn(tag, fmt.Sprintf("Failed to remove %s: %v", dir, err))
+	// Do not delete user data. --all is build-only, including downloaded images.
+	dirs := []string{"dist-newstyle", "build/tools", "build/go", "build/runtime", "build/vm-output", "build/vm-output-history"}
+	if len(args) > 0 {
+		dirs = []string{"dist-newstyle", "build"}
+	}
+	mod := filepath.Join(root, "build/go/mod")
+	if _, err := os.Stat(mod); err == nil {
+		if err := exec.Command("chmod", "-R", "u+w", mod).Run(); err != nil {
+			log.Fail(tag, err.Error())
+			return 1
 		}
 	}
-
-	// Clean .tix files
-	findCmd := exec.Command("find", repoRoot, "-name", "*.tix", "-delete")
-	findCmd.Run()
-
-	// Run cabal clean
-	cabalCmd := exec.Command("cabal", "clean")
-	cabalCmd.Dir = repoRoot
-	cabalCmd.Run()
-
-	log.OK(tag, "Build artifacts cleaned.")
-
-	if all {
-		dbDir := filepath.Join(repoRoot, ".umbravox-data")
-		if err := os.RemoveAll(dbDir); err != nil {
-			log.Warn(tag, fmt.Sprintf("Failed to remove .umbravox-data: %v", err))
-		}
-		log.OK(tag, "Database and tools cleaned.")
-	}
-
-	if nixGC {
-		log.Info(tag, "Running nix garbage collection...")
-		gcCmd := exec.Command("nix-collect-garbage", "-d")
-		gcCmd.Stdout = os.Stdout
-		gcCmd.Stderr = os.Stderr
-		if err := gcCmd.Run(); err != nil {
-			log.Warn(tag, fmt.Sprintf("nix-collect-garbage failed: %v", err))
-		} else {
-			log.OK(tag, "Nix store garbage collected.")
+	for _, d := range dirs {
+		if err := os.RemoveAll(filepath.Join(root, d)); err != nil {
+			log.Fail(tag, fmt.Sprintf("clean %s: %v", d, err))
+			return 1
 		}
 	}
-
-	if !all && !nixGC {
-		fmt.Println("VM images kept. Use './uv vm clean-image' to remove them.")
-		fmt.Println("Nix store kept. Use './uv clean --nix-gc' to garbage collect.")
-	}
-
+	log.OK(tag, "Build artifacts cleaned; user data preserved")
 	return 0
 }

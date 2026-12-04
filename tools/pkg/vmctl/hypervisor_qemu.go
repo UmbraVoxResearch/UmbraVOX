@@ -113,22 +113,25 @@ func (h *QEMUHypervisor) Boot(ctx context.Context, spec *VMSpec, tmpDir string) 
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 
+	if err := ClearGuestStatus(spec.StatusFile); err != nil {
+		return nil, err
+	}
 	runErr := cmd.Run()
 
 	result := &Result{}
 
-	// If a StatusFile is configured, read the guest exit code from it.
+	// Required guest evidence takes precedence over a clean shutdown alone.
 	if spec.StatusFile != "" {
-		result.StatusFile = spec.StatusFile
-		data, err := os.ReadFile(spec.StatusFile)
-		if err == nil {
-			code, parseErr := strconv.Atoi(strings.TrimSpace(string(data)))
-			if parseErr == nil {
-				result.ExitCode = code
-				return result, nil
-			}
+		code, err := ReadGuestStatus(ctx, spec.StatusFile, runErr)
+		if err != nil {
+			return nil, err
 		}
-		// StatusFile missing or unparsable: fall through to process exit code.
+		result.StatusFile = spec.StatusFile
+		result.ExitCode = code
+		return result, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 
 	if runErr != nil {

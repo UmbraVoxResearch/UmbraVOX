@@ -1,0 +1,49 @@
+# Full charter continuation — mandatory after production MVP
+
+Owner instruction D11 (2026-12-03): after the MVP is fully production-ready, continue development and preserve every original goal. MVP is not final charter or end of development. Original PROJECT-CHARTER.md, IMPLEMENTATION-PLAN.md, TODO.txt, TODO-DEFERRED.txt, MILESTONE-DOCS.md, CHANGELOG.txt, architecture, DHT and encrypted envelope designs, plugin and platform docs remain in tree. Retain all prior tasks and completed history; reconcile stale claims with evidence rather than deleting. No new owner approval needed to plan ongoing work; consequential design choices follow review/approval register.
+
+## Release sequence (milestone IDs, not SemVer promises)
+
+| Phase | Scope and dependencies | Exit |
+|---|---|---|
+| R0 | MVP-01a foundation, decision/trace baseline | trusted runner and source inventory |
+| R1 | controlled engineering alpha, real discovery/group/identity journeys using isolated research lanes | functional lab tests, never sensitive use |
+| R2 | full twelve-primitive five-stage extraction, relevant extra primitives and protocol assurance | proof-to-runtime and independent specialist evidence; R1/R2 overlap |
+| R3 | approved usable production MVP, all AT-01–16, independent audit and exact release authorization | installable Linux x86-64 client plus deployable services; documented limits |
+| R4a | security maintenance immediately; identity backup/export, optional encrypted history and offline/asynchronous delivery only after threat review; recover deferred storage and M41 tasks | independently reviewed lifecycle/migration, new privacy controls, tests |
+| R4b | advanced network/privacy: DHT hardening/optimization, stealth addresses/VRF presence, Dandelion++/routing/PEX, relays, censorship/metadata research, NAT coverage and resilience | reviewed threat claims, real network tests; preserve decentralization and private scope |
+| R4c | interoperability/extension: Signal bridge and other planned transports/plugins, isolation/capabilities, attachment/media possibilities if owner approves; do not assume interoperability from algorithm names | actual end-to-end compatibility and isolation review; only intended features |
+| R4d | multi-platform/UX: Linux architectures, macOS/Windows and BSD/illumos/OmniOS/SmartOS/OpenIndiana targets, WASM and original exploratory OS targets per original platform docs, terminal accessibility, distribution/update/reproducibility and performance | per-target native evidence, support tier and threat-boundary review |
+| R5 | complete charter outstanding protocol F*/Coq assumptions/refinement, system-level Lean where useful, independent proofs/code/supply-chain review, full operational and life-critical suitability/safety case | explicit separate authorization, no unsafe life-critical claim until evidence |
+| R6 | ongoing security, vulnerability response, dependency/proof tool upgrades, protocol research, PQ ratcheting evolution, performance, usability, reproducible release cadence | continuous regression and assurance maintenance; no final stop |
+
+R4a–d can parallelize and may start charter-neutral design before R3 if not delaying critical work. Ship incrementally after independently reviewed feature-specific gates; no requirement to wait for all R4 work to deliver a safe improvement. R3 already requires full primitive extraction; do not postpone this to R5. R5 covers remaining full-charter properties, supported platform and life-critical analysis beyond the bounded MVP, not relaxation of in-scope R3 obligations. Exact versioning T08 reconciles old v0.7/1.x/2.0 targets with actual compatibility; use milestone IDs until release review.
+
+## Backlog preservation and dependency map
+
+| Original goal/source | MVP disposition | Continuation |
+|---|---|---|
+| M31–39/M35/M36A–D/M37/M42–43, charter proof and extraction | all 12, active crypto/protocol assurance, drift and oracle isolation mandatory | close remaining full-charter protocol/assumption/CT/refinement evidence, maintain toolchain and proof ledger R5/R6 |
+| M40 security findings, audits, M44 runner | all applicable issues mandatory; excluded unreachable paths tracked, no blanket deferral | close residual excluded findings before activating affected features, complete infrastructure and independent review R4–R6 |
+| DHT-NETWORK-PLAN M24, DHT/Presence/Stealth/VRF | safe decentralized DHT and privacy constraints mandatory; advanced routing as separately scoped | complete remaining network plan, PEX/Dandelion++/advanced privacy after review R4b |
+| M17.x persistent identity and M41 export | restart persistence mandatory; portable export deferred | encrypted backup/export/import, recovery/migration and additional KDF proof if required R4a |
+| TODO-DEFERRED M1.1/message persistence, RatchetPersist, encrypted envelope design | memory-only live messages, no session persistence | explicitly opt-in encrypted history/asynchronous delivery, rollback/replay/crash-safe recovery R4a |
+| SenderKeys/group and messaging | live verified group mandatory | improved group lifecycle/scale and advanced PQ/group protocols R4/R6 |
+| M19/M26 Signal bridge, other transports/PLUGIN-AUTHORING | excluded from initial release | capability isolation, interop tests, service compatibility and approved plugins R4c |
+| platform-compatibility, release lanes, original runtime goals | Linux x86-64 first | all original target review, native packaging and accessibility R4d |
+| charter life-critical mission | not claimed by MVP | separate hazard/safety/availability/operational assurance case and qualified review R5 |
+| all remaining TODO/TODO-DEFERRED and historical milestones | retained with unchanged status unless new evidence | inventory every item, assign phase/owner/dependencies and disposition; no lost goal R4–R6 |
+
+## Backlog governance (applies now and after MVP)
+
+At R0, ingest every existing active/deferred item into traceability register (can reference original file/line and qualified ID; do not rewrite/delete history). `BACKLOG-SNAPSHOT.tsv` captures source lines/check states for reconciliation; duplicate IDs qualified by file/section, e.g. DHT-NET:M24.4 vs CI:M24.4, M41 export vs M41 TinyCore, and M40.42 ratchet vs M40.42 Dandelion. It is a snapshot with provisional routing suggestions, not a reviewed classification or a change to status. Each item gets stable qualified ID, original text/status, requirement and work order, phase, dependencies, reason for any deferral, owner/skill, next review/trigger, acceptance evidence, and review. Any MVP-applicable item marked deferred in historic list (notably M17.x) is promoted for planning and cannot be hidden by old [!] mark. No silent permanent deferral: owner reviews changed/dropped goals explicitly. Preserve previous DONE marks as historical evidence until revalidated; if inconsistent reopen with explanation rather than claim current completion.
+
+Before R3, publish post-MVP prioritized next-cycle backlog and support/vulnerability process; no product release before handoff exists. Immediately after R3: protect release with maintenance branch and signed patches, open next development milestone, pick highest-risk/most useful R4 tasks and revisit all deferred items, run baseline security regression. At every milestone review backlog and charter trace, update roadmap, measure actual build and runtime performance, update docs and evidence. For each new feature, repeat threat modeling, formal/provenance requirements, code review, adversarial integration, independent review as applicable and candidate-bound release. No unreviewed third-party crypto in later releases. Preserve open research and original life-critical goal without claiming certification from an audit alone.
+
+## Handoff checklist
+
+- [ ] Original charter and all active/deferred source items retained and qualified in trace ledger.
+- [ ] Each deferred goal has phase, reactivation trigger and responsible role; any proposal to abandon goes to owner.
+- [ ] R3 security/support branch and next development milestone established with reproducible evidence and release process.
+- [ ] Independent review, vulnerability intake, patch/update/revocation, service operations and incident response maintained.
+- [ ] Full charter assurance matrix and safety/operational research updated continuously; no hidden trust assumptions or misleading claims.

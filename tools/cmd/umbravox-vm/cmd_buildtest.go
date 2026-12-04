@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -29,18 +30,29 @@ var testSuites = map[string]string{
 	"tui-sim":      "tui-sim",
 	"integrity":    "integrity",
 	"mdns":         "mdns",
-	"deferred":     "deferred",
-	"differential": "differential",
-	"soak":         "soak",
+
+	"differential":                   "differential",
+	"differential-kyber":             "differential-kyber",
+	"regression":                     "regression",
+	"regression-m7":                  "regression-m7",
+	"regression-m8":                  "regression-m8",
+	"regression-net":                 "regression-net",
+	"soak":                           "soak",
+	"audit":                          "audit",
+	"differential-oracle":            "differential-oracle",
+	"differential-hacl-vs-cryptogen": "differential-hacl-vs-cryptogen",
+	"differential-fiat-vs-cryptogen": "differential-fiat-vs-cryptogen",
+	"adversarial":                    "adversarial",
+	"wycheproof":                     "wycheproof",
+	"vectors-mlkem-kat":              "vectors-mlkem-kat",
 }
 
 // runBuild handles: uv build [--docs] [--direct]
 // Codegen always runs before build to ensure generated files match specs.
-// --direct bypasses the VM and runs via nix-shell on the host (for CI).
+// Legacy --direct is rejected during recovery.
 func runBuild(args []string) int {
 	docs := false
 	direct := false
-	bypassInteractive := false
 	for _, a := range args {
 		switch a {
 		case "--docs":
@@ -49,33 +61,15 @@ func runBuild(args []string) int {
 			direct = true
 		case "--direct-bypass-interactive":
 			direct = true
-			bypassInteractive = true
+		default:
+			log.Fail(tag, "Unknown build option: "+a)
+			return 2
 		}
 	}
 
 	if direct {
-		if !confirmDirect("build", bypassInteractive) {
-			return 1
-		}
-		repoRoot, err := repo.Root()
-		if err != nil {
-			log.Fail(tag, err.Error())
-			return 1
-		}
-		shellNix := filepath.Join(repoRoot, "shell.nix")
-		innerCmd := "cabal run codegen && cabal build all --enable-tests"
-		cmd := exec.Command("nix-shell", shellNix, "--pure", "--run", innerCmd)
-		cmd.Dir = repoRoot
-		cmd.Stdout = os.Stdout
-		cmd.Stderr = os.Stderr
-		if err := cmd.Run(); err != nil {
-			if exitErr, ok := err.(*exec.ExitError); ok {
-				return exitErr.ExitCode()
-			}
-			log.Fail(tag, fmt.Sprintf("nix-shell: %v", err))
-			return 1
-		}
-		return 0
+		log.Fail(tag, "Direct host build/test disabled; use the VM path.")
+		return 2
 	}
 
 	var cmd string
@@ -85,59 +79,66 @@ func runBuild(args []string) int {
 		// Always run codegen before build to ensure generated C/Haskell/FFI
 		// files are in sync with .spec sources. This provides assurance that
 		// the generated code matches the specifications.
-		cmd = `cabal run codegen && cabal build all --enable-tests 2>&1 | tail -20 && \
-  echo "=== Extracting runtime bundle ===" && \
-  mkdir -p /output/runtime/bin /output/runtime/lib && \
-  BIN=$(cabal list-bin exe:umbravox 2>/dev/null) && \
-  if [ -n "$BIN" ] && [ -f "$BIN" ]; then \
-    cp "$BIN" /output/runtime/bin/umbravox && \
-    chmod +x /output/runtime/bin/umbravox && \
-    INTERP=$(patchelf --print-interpreter "$BIN" 2>/dev/null) && \
-    [ -n "$INTERP" ] && cp "$INTERP" /output/runtime/lib/ ; \
-    ldd "$BIN" 2>/dev/null | awk '/=>/ && !/not found/ {print $3}' | while read lib; do \
-      [ -f "$lib" ] && cp "$lib" /output/runtime/lib/ ; \
-    done ; \
-    strip /output/runtime/bin/umbravox 2>/dev/null ; \
-    patchelf --set-interpreter /app/lib/ld-linux-x86-64.so.2 /output/runtime/bin/umbravox && \
-    patchelf --set-rpath /app/lib /output/runtime/bin/umbravox && \
-    echo "Runtime bundle extracted: $(ls /output/runtime/bin/ /output/runtime/lib/ | wc -l) files" ; \
-  else \
-    echo "WARNING: could not extract runtime bundle (binary not found)" ; \
-  fi`
+		cmd = `set -euo pipefail
+cabal run codegen
+cabal build all --enable-tests 2>&1 | tail -20
+mkdir -p /output/runtime/bin /output/runtime/lib
+BIN=$(cabal list-bin exe:umbravox)
+test -f "$BIN"
+cp "$BIN" /output/runtime/bin/umbravox
+chmod +x /output/runtime/bin/umbravox
+INTERP=$(patchelf --print-interpreter "$BIN")
+test -f "$INTERP"
+cp "$INTERP" /output/runtime/lib/
+test -f /output/runtime/lib/ld-linux-x86-64.so.2
+ldd "$BIN" > /output/runtime/ldd.txt
+if grep -q 'not found' /output/runtime/ldd.txt; then exit 1; fi
+awk '/=>/ {print $3}' /output/runtime/ldd.txt | while read -r lib; do
+  test -f "$lib"
+  cp "$lib" /output/runtime/lib/
+done
+strip /output/runtime/bin/umbravox
+patchelf --set-interpreter /app/lib/ld-linux-x86-64.so.2 /output/runtime/bin/umbravox
+patchelf --set-rpath /app/lib /output/runtime/bin/umbravox`
 	}
-
+	var runtimeDst string
+	if !docs {
+		root, err := repo.Root()
+		if err != nil {
+			log.Fail(tag, err.Error())
+			return 1
+		}
+		runtimeDst = filepath.Join(root, "build", "runtime")
+		if err := os.RemoveAll(runtimeDst); err != nil {
+			log.Fail(tag, err.Error())
+			return 1
+		}
+	}
 	code := execInVM(cmd, qemu.ProfileDev, 45*time.Minute)
 	if code == 0 && !docs {
-		// Move runtime bundle from VM output to build/runtime/
-		repoRoot, err := repo.Root()
-		if err == nil {
-			runtimeSrc := filepath.Join(repoRoot, "build", "vm-output", "runtime")
-			runtimeDst := filepath.Join(repoRoot, "build", "runtime")
-			if fi, err := os.Stat(runtimeSrc); err == nil && fi.IsDir() {
-				os.RemoveAll(runtimeDst)
-				os.Rename(runtimeSrc, runtimeDst)
-				// Ensure execute permission (9p share may strip it)
-				binPath := filepath.Join(runtimeDst, "bin", "umbravox")
-				os.Chmod(binPath, 0o755)
-				log.Info(tag, "Runtime bundle saved to build/runtime/")
-			}
+		runtimeSrc := filepath.Join(filepath.Dir(runtimeDst), "vm-output", "runtime")
+		if err := publishRuntime(runtimeSrc, runtimeDst); err != nil {
+			log.Fail(tag, err.Error())
+			return 1
 		}
+		log.Info(tag, "Runtime bundle saved to build/runtime/ (research only)")
 	}
 	return code
 }
 
 // runTest handles: uv test [SUITE] [--list] [--direct]
-// --direct bypasses the VM and runs via nix-shell on the host (for CI).
+// Legacy --direct is rejected during recovery.
 func runTest(args []string) int {
 	if len(args) > 0 && (args[0] == "--list" || args[0] == "-l") {
 		fmt.Println("Available test suites:")
-		for name := range testSuites {
+		for _, name := range sortedSuites() {
 			fmt.Printf("  %s\n", name)
 		}
-		fmt.Println("  all        (every suite sequentially)")
-		fmt.Println("  ephemeral  (builds fresh image, tests, discards)")
-		fmt.Println("  e2e              (end-to-end: build, test, check, runtime, SBOM)")
-		fmt.Println("  e2e --bootstrap  (cold start: clean, build image, then full e2e)")
+		fmt.Println("  all        (registered development suites; not exhaustive)")
+		fmt.Println("  deferred   (BLOCKED: empty suite)")
+		fmt.Println("  ephemeral  (BLOCKED: clean isolated test not implemented)")
+		fmt.Println("  e2e              (BLOCKED: installed-peer integration not implemented)")
+		fmt.Println("  e2e --bootstrap  (BLOCKED)")
 		fmt.Println("\nUsage: ./uv test [SUITE]")
 		fmt.Println("No suite argument runs the required fast gate.")
 		return 0
@@ -145,7 +146,6 @@ func runTest(args []string) int {
 
 	// Check for --direct anywhere in args; collect remaining args without it.
 	direct := false
-	bypassInteractive := false
 	var filtered []string
 	for _, a := range args {
 		switch a {
@@ -153,7 +153,6 @@ func runTest(args []string) int {
 			direct = true
 		case "--direct-bypass-interactive":
 			direct = true
-			bypassInteractive = true
 		default:
 			filtered = append(filtered, a)
 		}
@@ -161,28 +160,8 @@ func runTest(args []string) int {
 	args = filtered
 
 	if direct {
-		if !confirmDirect("test", bypassInteractive) {
-			return 1
-		}
-		repoRoot, err := repo.Root()
-		if err != nil {
-			log.Fail(tag, err.Error())
-			return 1
-		}
-		shellNix := filepath.Join(repoRoot, "shell.nix")
-		innerCmd := "cabal build all --enable-tests && cabal test umbravox-test --test-options='required'"
-		cmd := exec.Command("nix-shell", shellNix, "--pure", "--run", innerCmd)
-		cmd.Dir = repoRoot
-		cmd.Stdout = os.Stdout
-		cmd.Stderr = os.Stderr
-		if err := cmd.Run(); err != nil {
-			if exitErr, ok := err.(*exec.ExitError); ok {
-				return exitErr.ExitCode()
-			}
-			log.Fail(tag, fmt.Sprintf("nix-shell: %v", err))
-			return 1
-		}
-		return 0
+		log.Fail(tag, "Direct host build/test disabled; use the VM path.")
+		return 2
 	}
 
 	if len(args) == 0 {
@@ -193,6 +172,14 @@ func runTest(args []string) int {
 
 	suite := args[0]
 
+	if suite != "e2e" && len(args) != 1 {
+		log.Fail(tag, "Unexpected test arguments")
+		return 2
+	}
+	if suite == "deferred" {
+		log.Fail(tag, "BLOCKED: deferred suite is empty")
+		return 1
+	}
 	if suite == "ephemeral" {
 		return runTestEphemeral()
 	}
@@ -222,22 +209,29 @@ func runTest(args []string) int {
 
 // runTestEphemeral builds a fresh VM image in a temp dir, runs tests, and discards.
 func runTestEphemeral() int {
-	cmd := `nix build .#vm-image -o /tmp/ephemeral-image 2>&1 && \
-qemu-img create -f qcow2 -b /tmp/ephemeral-image/nixos.img -F raw /tmp/ephemeral-overlay.qcow2 && \
-echo "Ephemeral image built; running tests..." && \
-cabal build all --enable-tests && cabal test umbravox-test --test-options='required' 2>&1`
-	return execInVM(cmd, qemu.ProfileBuild, 60*time.Minute)
+	log.Fail(tag, "BLOCKED: true isolated clean-cache testing not implemented")
+	return 1
+}
+
+func sortedSuites() []string {
+	names := make([]string, 0, len(testSuites))
+	for name := range testSuites {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
 }
 
 // runTestAll runs every named test suite sequentially in a single VM session.
 // This ensures complete coverage of all test paths.
 func runTestAll() int {
-	log.Info(tag, "Running all test suites sequentially...")
+	log.Info(tag, "Running registered development suites (not complete release coverage)...")
 
 	// Build once, then run each suite
 	var parts []string
 	parts = append(parts, "cabal build all --enable-tests")
-	for name, opts := range testSuites {
+	for _, name := range sortedSuites() {
+		opts := testSuites[name]
 		parts = append(parts, fmt.Sprintf(
 			"echo '=== Suite: %s ===' && cabal test umbravox-test --test-options='%s' 2>&1",
 			name, opts))

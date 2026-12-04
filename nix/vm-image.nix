@@ -113,7 +113,7 @@ let
         '';
         StandardOutput = "journal+console";
         StandardError = "journal+console";
-        TimeoutStartSec = "3600";
+        TimeoutStartSec = "infinity"; # host orchestration owns exec deadlines; interactive sessions are open-ended
       };
     };
 

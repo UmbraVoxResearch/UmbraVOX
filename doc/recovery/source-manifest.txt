@@ -1,0 +1,11 @@
+1c6b45c239941631b798b6fb0ef6b98cc45ea07287518fc20b15e87e5c4327e3  UmbraVOX-main.zip
+cc5d0bd9b82ea8ee7c55b4f7c0ce70cdec4f5e5cc2aca19440cc119920c22bea  Pasted text(20261203-223343).txt
+go version go1.23.2 linux/amd64
+qemu-system-x86_64 unavailable
+nix unavailable
+ghc unavailable
+cabal unavailable
+lean unavailable
+lake unavailable
+fstar.exe unavailable
+coqc unavailable

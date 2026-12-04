@@ -90,7 +90,7 @@ func runCheck(args []string) int {
 		code = c
 	}
 	if code == 0 {
-		log.OK(tag, "All quality gates passed.")
+		log.Info(tag, "Development diagnostics completed; report-only and missing optional checks are not release evidence.")
 	}
 	return code
 }
@@ -551,6 +551,12 @@ func checkSBOM() int {
 // checkPreRelease runs all pre-release assurance gates (Go port of
 // scripts/pre-release-check.sh). Invoke with: ./uv check pre-release
 func checkPreRelease() int {
+	log.Fail(tag, "BLOCKED: candidate-bound assurance and isolated signing not implemented; see doc/SECURE-MVP.md")
+	return 1
+}
+
+// Historical diagnostics only; not a production gate.
+func checkPreReleaseLegacy() int {
 	repoRoot, err := repo.Root()
 	if err != nil {
 		log.Fail(tag, err.Error())
@@ -573,7 +579,7 @@ func checkPreRelease() int {
 		results = append(results, result{label: label, code: code, info: note})
 		if code == 0 {
 			pass++
-		} else if code > 0 { // code < 0 means skip
+		} else { // A skipped required gate is a failure.
 			fail++
 		}
 	}
@@ -588,7 +594,12 @@ func checkPreRelease() int {
 			return -1, "skip (fstar dir not found)"
 		}
 		cmd := exec.Command("grep", "-RIn", `\badmit\b\|admit()`, "--include=*.fst", "-r", fstarDir)
-		out, _ := cmd.Output()
+		out, err := cmd.Output()
+		if err != nil {
+			if e, ok := err.(*exec.ExitError); !ok || e.ExitCode() != 1 {
+				return 1, fmt.Sprintf("grep failed: %v", err)
+			}
+		}
 		count := 0
 		for _, line := range splitLines(string(out)) {
 			if line == "" {
@@ -613,7 +624,12 @@ func checkPreRelease() int {
 			return -1, "skip (fstar dir not found)"
 		}
 		cmd := exec.Command("grep", "-RIn", "^assume val", "-r", fstarDir)
-		out, _ := cmd.Output()
+		out, err := cmd.Output()
+		if err != nil {
+			if e, ok := err.(*exec.ExitError); !ok || e.ExitCode() != 1 {
+				return 1, fmt.Sprintf("grep failed: %v", err)
+			}
+		}
 		lines := splitLines(strings.TrimRight(string(out), "\n"))
 		for _, l := range lines {
 			if l != "" {
@@ -631,7 +647,11 @@ func checkPreRelease() int {
 			// sort for determinism
 			sortStrings(inventoryLines)
 			inventoryPath := filepath.Join(proofLogsDir, "assume-val-inventory.txt")
-			_ = os.WriteFile(inventoryPath, []byte(strings.Join(inventoryLines, "\n")+"\n"), 0o644)
+			if err := os.WriteFile(inventoryPath, []byte(strings.Join(inventoryLines, "\n")+"\n"), 0o644); err != nil {
+				return 1, err.Error()
+			}
+		} else {
+			return 1, "proof logs directory missing"
 		}
 		return 0, fmt.Sprintf("%d assume val declarations", assumeCount)
 	})
@@ -740,7 +760,12 @@ func checkPreRelease() int {
 			return 1, "gpg not installed — required for release signing"
 		}
 		cmd := exec.Command("gpg", "--list-secret-keys", "--keyid-format", "LONG")
-		out, _ := cmd.Output()
+		out, err := cmd.Output()
+		if err != nil {
+			if e, ok := err.(*exec.ExitError); !ok || e.ExitCode() != 1 {
+				return 1, fmt.Sprintf("grep failed: %v", err)
+			}
+		}
 		count := 0
 		for _, line := range splitLines(string(out)) {
 			if strings.HasPrefix(line, "sec") {
@@ -770,6 +795,9 @@ func checkPreRelease() int {
 
 	// 11. SBOM validation
 	runGate("[11/11] SBOM validation", func() (int, string) {
+		if _, err := os.Stat(filepath.Join(repoRoot, "build", "sbom.cdx.json")); err != nil {
+			return 1, "required SBOM missing"
+		}
 		code := checkSBOM()
 		if code == 0 {
 			return 0, ""
@@ -786,7 +814,7 @@ func checkPreRelease() int {
 			if r.info != "" {
 				suffix = " (" + r.info + ")"
 			}
-			log.Info(tag, fmt.Sprintf("%s: SKIP%s", r.label, suffix))
+			log.Fail(tag, fmt.Sprintf("%s: BLOCKED (required)%s", r.label, suffix))
 		case r.code == 0:
 			suffix := ""
 			if r.info != "" {

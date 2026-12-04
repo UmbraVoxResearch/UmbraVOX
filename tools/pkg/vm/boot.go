@@ -13,15 +13,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
-	"strconv"
-	"strings"
 	"time"
 
 	"github.com/UmbraVoxResearch/UmbraVOX/tools/pkg/disk"
 	"github.com/UmbraVoxResearch/UmbraVOX/tools/pkg/log"
 	"github.com/UmbraVoxResearch/UmbraVOX/tools/pkg/ninep"
 	"github.com/UmbraVoxResearch/UmbraVOX/tools/pkg/qemu"
+	"github.com/UmbraVoxResearch/vmctl"
 )
 
 const tag = "VM"
@@ -162,8 +160,10 @@ func Boot(cfg BootConfig) (*BootResult, error) {
 	// Boot QEMU
 	args := qcfg.Args()
 	var cmd *exec.Cmd
+	ctx := context.Background()
 	if cfg.Timeout > 0 {
-		ctx, cancel := context.WithTimeout(context.Background(), cfg.Timeout)
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, cfg.Timeout)
 		defer cancel()
 		cmd = exec.CommandContext(ctx, "qemu-system-x86_64", args...)
 	} else {
@@ -176,6 +176,16 @@ func Boot(cfg BootConfig) (*BootResult, error) {
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 
+	statusPath := ""
+	if cfg.StatusFile != "" {
+		if cfg.OutputDir == "" {
+			return nil, fmt.Errorf("status file requires output directory")
+		}
+		statusPath = filepath.Join(cfg.OutputDir, cfg.StatusFile)
+		if err := vmctl.ClearGuestStatus(statusPath); err != nil {
+			return nil, err
+		}
+	}
 	qemuErr := cmd.Run()
 	result := &BootResult{}
 
@@ -187,19 +197,12 @@ func Boot(cfg BootConfig) (*BootResult, error) {
 		}
 	}
 
-	// Read guest exit status from status file
-	if cfg.StatusFile != "" && cfg.OutputDir != "" {
-		statusPath := filepath.Join(cfg.OutputDir, cfg.StatusFile)
-		data, err := os.ReadFile(statusPath)
-		if err == nil {
-			raw := strings.TrimSpace(strings.SplitN(string(data), "\n", 2)[0])
-			if matched, _ := regexp.MatchString(`^[0-9]+$`, raw); matched {
-				status, _ := strconv.Atoi(raw)
-				result.ExitCode = status
-				return result, nil
-			}
+	if statusPath != "" {
+		code, err := vmctl.ReadGuestStatus(ctx, statusPath, qemuErr)
+		if err != nil {
+			return nil, err
 		}
-		result.ExitCode = result.QEMUExitCode
+		result.ExitCode = code
 	} else {
 		result.ExitCode = result.QEMUExitCode
 	}

@@ -1,15 +1,26 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
-# UmbraVOX build system bootstrap.
-# Compiles the Go orchestration binary on first use, then execs it.
+# Build orchestration bootstrap from current source; Go cache makes no-op builds cheap.
 set -euo pipefail
 REPO="$(cd "$(dirname "$0")" && pwd)"
+# Serialize stateful commands for this checkout, including bootstrap and cleanup.
+# Read-only introspection is allowed inside legacy infrastructure diagnostics.
+case "${1-}:${2-}" in
+  help:*|-h:*|--help:*|test:--list|test:-l|vm:info) ;;
+  *)
+    command -v flock >/dev/null || { echo 'uv: flock required for stateful commands' >&2; exit 1; }
+    exec 9<"$REPO"
+    flock -n 9 || { echo 'uv: another stateful command holds this checkout lock' >&2; exit 1; }
+    ;;
+esac
 BIN="$REPO/build/tools/umbravox-vm"
-if [ ! -f "$BIN" ]; then
-    echo "[uv] Building umbravox-vm tool..."
-    mkdir -p "$REPO/build/tools" "$REPO/build/go/mod" "$REPO/build/go/cache"
-    ( cd "$REPO/tools" && \
-      GOMODCACHE="$REPO/build/go/mod" GOCACHE="$REPO/build/go/cache" \
-      go build -trimpath -ldflags="-s -w" -o "$BIN" ./cmd/umbravox-vm/ )
-fi
+mkdir -p "$REPO/build/tools" "$REPO/build/go/mod" "$REPO/build/go/cache" "$REPO/build/go/tmp"
+TMP_BIN=$(mktemp "$REPO/build/tools/umbravox-vm.XXXXXXXX")
+trap 'rm -f "$TMP_BIN"' EXIT
+( cd "$REPO/tools" && \
+  GOTOOLCHAIN=local GOPROXY=off GOSUMDB=off GOWORK=off GOFLAGS= GOMODCACHE="$REPO/build/go/mod" GOCACHE="$REPO/build/go/cache" \
+  GOTMPDIR="$REPO/build/go/tmp" go build -trimpath -ldflags="-s -w" -o "$TMP_BIN" ./cmd/umbravox-vm/ )
+chmod 755 "$TMP_BIN"
+mv -f "$TMP_BIN" "$BIN"
+trap - EXIT
 exec "$BIN" "$@"

@@ -1,5 +1,11 @@
 # UmbraVOX Project Charter
 
+> **Owner-approved 2026-12-03:** [SECURE-MVP.md](SECURE-MVP.md) governs
+> the first production milestone; D06-B requires all twelve five-stage
+> extraction chains before MVP. No interim third-party production exception.
+> Research-only interim experiments described below are not release paths.
+> [POST-MVP.md](recovery/POST-MVP.md) preserves the full mission beyond MVP.
+
 ## Mission
 
 Build a post-quantum encrypted messaging system for life-critical use, with
@@ -73,7 +79,7 @@ CryptoGen oracle file (`csrc/generated/<prim>.c`) to the extracted file
 
 | Library | Location | Role |
 |---------|----------|------|
-| HACL* | `csrc/hacl/` → will move to `contrib/hacl-oracle/` | Formally verified C from F*/Low*. Used as INTERIM production while our own extraction pipeline is being built; becomes differential oracle once our extracted C exists. |
+| HACL* | `csrc/hacl/` → will move to `contrib/hacl-oracle/` | Formally verified C from F*/Low*. Research/differential oracle only; any historical interim integration is not a production release path. |
 | fiat-crypto | `csrc/fiat/` → will move to `contrib/fiat-oracle/` | Coq-extracted field arithmetic. Used as differential oracle for X25519/Ed25519 field operations. |
 | PQClean, pq-crystals | oracle VMs in `contrib/` | Differential oracles for ML-KEM-768. Never in `c-sources`. |
 | CryptoGen output | `csrc/generated/` | Algorithm reference, never production after extraction completes. |
@@ -117,6 +123,8 @@ output equivalence on the tested inputs; it does NOT prove timing safety.
 ## Scope
 
 ### Cryptographic Primitives
+
+Twelve entries below. Historical M36B numbering differs from current TODO; use the canonical mapping in [CRYPTO-EXTRACTION.md](recovery/CRYPTO-EXTRACTION.md).
 
 | Primitive | Standard | Phase |
 |-----------|----------|-------|
@@ -227,7 +235,9 @@ output equivalence on the tested inputs; it does NOT prove timing safety.
 
 ## Roadmap
 
-### Phase 1 — Documentation Truthfulness and HACL* Interim (immediate)
+### Historical Phase 1 — Documentation Truthfulness and HACL* research integration
+
+Owner D06-B supersedes any interim production wording below. Oracle-only research targets may use these integrations; no release path until full extraction.
 
 Goals:
 - Fix ASSURANCE-MATRIX.md Axiom counts to match actual Coq proofs.
@@ -305,7 +315,7 @@ Goals:
 ### Phase 6 — Full Assurance Certification
 
 Goals:
-- All 11 cryptographic primitives in `csrc/extracted/`.
+- All twelve cryptographic primitives in `csrc/extracted/` (HMAC and HKDF counted separately), required already at production MVP; all additional production cryptography has equivalent reviewed provenance.
 - All protocol F* specs with 0 active assume vals.
 - Complete 3-way differential testing for all primitives.
 - Independent external expert review of every proof chain.
@@ -315,6 +325,8 @@ Goals:
 ---
 
 ## Versioning
+
+Historical version targets below are retained for traceability, not authorized releases. Research milestones only until all D06-B and MVP acceptance gates pass; exact SemVer T08. R0–R6 in POST-MVP.md govern sequencing.
 
 | Version | Focus |
 |---------|-------|

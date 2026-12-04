@@ -1,0 +1,129 @@
+## 1. Where we are (measured 2026-12-03)
+
+> **Status:** HISTORICAL recovery analysis / proposal (retained for findings and task detail). Binding owner-approved scope and sequencing: ../SECURE-MVP.md, OWNER-DECISIONS.md, EXECUTION-AND-ACCEPTANCE.md, CRYPTO-EXTRACTION.md, NETWORK-AND-GROUP.md, POST-MVP.md. Any interim-provider, direct-only, DHT/group-deferred, ephemeral-identity or stop-at-MVP proposal is superseded. Historical tests/claims are not current evidence.
+
+| axis       | state                                                                                                       |
+|------------|-------------------------------------------------------------------------------------------------------------|
+| version    | cabal `0.7.0` unreleased; `Version.hs` still `v0.6.3` (drift)                                               |
+| backlog    | 131 pending / 20 in progress / 315 done in TODO; 50 deferred                                                |
+| Coq        | 19 files, 613 Qed, 0 Admitted — solid                                                                       |
+| F\*        | 32 specs, 25 active `assume val` (20 discharged in Coq), **2/9 PASS in VM**, cache/infra partial            |
+| extraction | Phase 1 done; Phases 3–6 not started (M36A in progress, M37.1–5 done, M37.6/7 open)                         |
+| security   | 1 CRITICAL open (blocked on M24.4), 5 HIGH unaddressed, clusters 1–2 safe to land; M41 not started          |
+| infra      | **no images built on this host**; host has no nix / no `genext2fs`; `./uv` host paths assume nix (12 leaks) |
+---
+
+## 2. The ordering principle
+
+**Fix the instrument before measuring with it.** Every gate in security, assurance, and release is `./uv something`. AGENTS.md itself warns that the wrapper can exit 0 when the inner `cabal` failed. If you start the M36B extraction work — the long pole — on an instrument like that, you'll either chase phantom failures or, worse, ship a false PASS on a proof artifact. Track A is small relative to the mission (A1–A2 ≈ S+M) and pays for itself on every subsequent gate.
+
+**Start the long pole immediately, in the background.** F\* stabilization (C0) and karamel (C1) are environment work with uncertain duration; they gate everything in Track C. Begin them the moment A2 lands and let them run while Track B proceeds.
+
+**Don't fix the same thing twice.** Three M40 HIGH findings (ML-KEM CT select, reference SHA-512/Keccak on secrets, FFI link-probe shims) are *closed by* the extracted C in C4/C6. Don't hand-patch them in Haskell first; cross-reference.
+
+**Releases cut on green gates, not dates.** Dates below are ordering.
+
+---
+
+## 3. The roadmap
+
+```
+            Stage 1        Stage 2        Stage 3        Stage 4        Stage 5
+            v0.7.0         v0.8.0         v0.9.0         v0.10.0        v1.0.0
+A  infra    ████▓▓
+B  security    ██████████████▓▓
+C  assurance  ░░████████████████████████████████████████████████████████▓▓
+D  release       ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░███████████████
+               █ = active   ░ = background/waiting on prereq   ▓ = gate/review
+```
+
+### Stage 1 — v0.7.0: *"An environment you can trust, and the findings that were safe to fix"*
+
+**Track A — Infrastructure (M44).** Your ruling applied: nix stays in guests; the host never invokes it.
+
+| phase | what                                                                                                                                                                                                                                                                                                               | size |
+|-------|--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|------|
+| A1    | Close the 12 host-nix leaks: `cmd_run.go` auto-`nix-build` (contradicts the repo's own rule), builder fallback + `--on-host`, `nix-prefetch-url` → run inside builder guest, `clean --nix-gc`, `repo.go` interactive nix-shell prompt, script tests                                                                | S    |
+| A2    | Theseus runner discipline: **serial sentinel is the verdict** (exit `0/1/3/4/5`), log-scan = FAIL even if the sentinel is lost; Go ext4 writer replaces `genext2fs` (already vendored); snapshot store + `--ephemeral`; KVM by capability not group; strict vm-defs (refuse unknown keys); `./uv env check/status` | M    |
+| A3    | **Pinned builder image**: Debian `.deb` rows + sha256'd nix tarball, `dpkg-deb -x`, no root, `vm image build/verify --reproduce` (exit 5 on disagreement); release factory switches to it                                                                                                                          | M–L  |
+| A4    | Remove `--direct`/`DirectHypervisor`/`shell*.nix`/`flake.*`; Linux CI → VM path (GitHub Linux runners have KVM — verify with `env check`); macOS CI → ghcup, labelled *informational*                                                                                                                              | S–M  |
+**Track B1 — safe-to-land security (no prerequisites):** M40 Cluster 1 (skipped-key FS + persistence, M40.32a–e), M40.33f, **M41 identity export v2**, and the ~15 standalone MEDIUM/LOW FFI/wire/hygiene fixes (M40.12–27, 37–44) — FFI ones **fixed in CryptoGen, never in generated C**. Size: M.
+
+**Track C0 — start F\* stabilization** (F\* cache in the dev image, 120-min budget, 32-spec run reproducible in-VM). Size: M, duration uncertain — this is the project's **#1 risk**.
+
+**Track D1:** `Version.hs` ↔ cabal agreement; CHANGELOG `[Unreleased]` → `0.7.0`.
+
+**Gate:** `./uv build && ./uv test && ./uv check` green *through the new exit-code contract* on a host with no nix; `vm image verify builder --reproduce` → `REBUILD AGREE`; clusters 1–2 closed with regression tests; M41 round-trip green. **Not claimed:** any new verified primitive, any DHT fix.
+
+### Stage 2 — v0.8.0: *"Security closure"*
+
+| item  | what                                                                                                                                                                                                                                                   | size   |
+|-------|--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|--------|
+| B2    | CSPRNG contract (blocking first seed, `getrandom`/`getentropy`, `pthread_atfork` reseed); Argon2id export KDF (pull M20.4.5 forward — use a reviewed implementation, don't hand-roll). The CT HIGH items are *deferred to C4/C6* and cross-referenced. | M      |
+| B3    | **M24.4 authenticated transport dispatch** — thread Noise `iStaticPub` onto the session object. One focused change that unblocks six DHT findings: M40.4b → 4c → 10 → 34 → 11 → 41b.                                                                   | M–L    |
+| B4    | Re-run an independent M40-style panel (11 domains) against the result; every new finding gets Finding/Vulnerability/Fix/Verified; deferrals get owner + expiry.                                                                                        | M      |
+| C1–C2 | karamel pinned & building in-VM (M36A); ML-KEM F\* NTT verified (M37.6/7).                                                                                                                                                                             | S–M, M |
+**Gate:** M40 list empty or every deferral signed off with an expiry; DHT regression tests green; CSPRNG closed; second-panel report filed.
+
+### Stage 3 — v0.9.0: *"Extraction: the simple nine"*
+
+| item | what                                                                                                                                                                                                                                                                                                        | size   |
+|------|-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|--------|
+| C3   | `Spec.IntBridge` (`FStar.UInt32.t ↔ Lib.IntTypes.uint32`) — the bridge every Low\* file uses                                                                                                                                                                                                                | S      |
+| C4   | **Nine primitives, one at a time, SHA-256 first as the pattern-setter:** Low\* + equivalence proof → karamel → `csrc/extracted/` → three-way differential (extracted / CryptoGen / HACL\*–fiat) → move the old C to `contrib/` oracle → switch `c-sources` → expert gate (M35A/B/C) → ASSURANCE-MATRIX row. | **XL** |
+| C5   | Differential suite wired as a named `./uv test` level; ML-KEM CryptoGen regeneration (M38.5, M39.3).                                                                                                                                                                                                        | S      |
+**My recommendation on reviews:** the charter's Stage 5 is an *external* dependency. Don't let nine primitives pile up — review in batches of 2–3 starting with SHA-256, so the review of the pattern happens before eight copies of it exist.
+
+**Gate:** 9/12 primitives complete charter stages 1–5 with sign-off; differential is a release gate; HACL\*/fiat production copies are oracles only.
+
+### Stage 4 — v0.10.0: *"Extraction: the hard three, and full validation"* — **the charter line**
+
+| item | what                                                                                                                                 | size   |
+|------|--------------------------------------------------------------------------------------------------------------------------------------|--------|
+| C6   | AES-256-GCM (Vale evaluation → Low\*), VRF (composes Ed25519 + SHA-512 Low\*), ML-KEM-768 (needs C2)                                 | **XL** |
+| C7   | Phase 6: assume-count = the 12 genuine cryptographic assumptions; 0 `admit()`; 0 `Admitted`; axiom registry and MC/DC tables current | M      |
+**Gate:** every production crypto byte traces to a proof; `c-sources` contains only extracted files. Keep writing down that differential testing proves output equivalence, **not** timing safety — CT claims come from the Low\* type invariants and the `ct-branches` gate.
+
+### Stage 5 — v1.0.0: *"Completion"*
+
+Independent audit of proofs **and** code · repo-owned native macOS/Windows lanes (M3.1.3.b/4.b) · release reproducibility manifest (`--reproduce` digests, DDC residual stated honestly: a VM moves the trust boundary, it doesn't close Thompson's regress) · SBOM/NOTICE cover extracted C and vendored karamel · docs currency pass · README security notice re-evaluated, not silently removed. Size: L, mostly external.
+
+**Gate:** audit with no open HIGH; all six definition-of-done items ticked with evidence links.
+
+### Optional — Track E: nix-free dev toolchain (M44 Phase 5)
+
+**My recommendation: don't, unless triggered.** Replace the 26 GB NixOS dev image with Debian + sha256-pinned upstream tarballs (GHC bindist, F\*, Z3, Coq, karamel from vendored source) only when (a) builder-VM upkeep exceeds ~a quarter per release, or (b) a release needs a third-party *dev-image* rebuild claim the NixOS path can't meet. The theseus **discipline** (pinned, overlay, verdict, reproduce) is what matters; nix-in-guest is fine. Prerequisite if you do it: C0 done, so the exact F\*/Coq/karamel versions are known.
+
+---
+
+## 4. Risks, and what would change the plan
+
+| risk                                      | severity | mitigation in this plan                                                                                                   |
+|-------------------------------------------|----------|---------------------------------------------------------------------------------------------------------------------------|
+| F\* environment stays unstable (2/9 PASS) | **High** | C0 is first in Track C, runs in background from Stage 1; nothing in M36B starts until a 32-spec run is reproducible in-VM |
+| karamel ↔ F\* version mismatch            | Medium   | C1 pinned *after* C0's versions are known; pin both together                                                              |
+| Low\* proof effort is the long pole       | **High** | start early; one primitive at a time; SHA-256 sets the pattern; batch reviews                                             |
+| Builder image trust root                  | Medium   | A3 gives third-party reproducibility without nix                                                                          |
+| GitHub runner KVM unavailable             | Low      | `env check` refuses by name; TCG budget from a measured number, never guessed                                             |
+| Scope creep from 50 deferred items        | Medium   | roadmap rule: deferred stays deferred unless a release gate needs it                                                      |
+| Single-maintainer bus factor              | Medium   | this roadmap + the mirror in TODO.txt *is* the handoff; docs currency is a release item (D6)                              |
+**What would reorder this:** a new CRITICAL in B4 jumps the queue; a C0 finding that F\* can't be made reproducible in the NixOS image triggers Track E early; an external reviewer available sooner pulls C4 reviews forward.
+
+---
+
+## 5. Judgment calls you may want to overrule
+
+1. **Delete `--direct` rather than port it.** A second execution path is a second place for the exit-code contract to drift. GitHub Linux runners have KVM; macOS never will, so that lane becomes honestly *informational*.
+2. **Keep the NixOS dev image.** Going nix-free is a multi-week detour with fragile version parity, for a benefit (smaller image, no builder VM) that isn't on the charter's path.
+3. **M24.4 (transport auth) before the DHT findings it blocks.** Six findings, one prerequisite — highest leverage in Track B.
+4. **Hand CT HIGH findings to the extraction track.** Patching ML-KEM's constant-time select in Haskell and *then* replacing it with extracted C is double work on a primitive that needs approval to touch anyway.
+5. **Cut v0.7.0 early with a deliberately small claim.** The `[Unreleased]` CHANGELOG is already large; shipping it as "environment + safe fixes" creates the clean baseline everything else is measured against.
+
+---
+
+## 6. This week
+
+1. **Baseline:** `./uv vm build-image` on this nix-free host (download path needs no nix) → confirm `./uv build` runs and record the real exit-code behavior. *(Multi-GB, long — I didn't start it unprompted.)*
+2. **A1** — the surgical Go edits. Small, testable with `go test ./...` in `tools/`, no image rebuild.
+3. **A2.2** — the sentinel/exit-code contract. This is the one change that makes every later "verified" mean something.
+4. **C0** — kick off F\* stabilization in the dev VM as soon as the baseline exists.

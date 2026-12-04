@@ -39,19 +39,25 @@ func FetchFile(url, dest, expected string) error {
 		return fmt.Errorf("download %s: got HTML response (asset likely missing)", url)
 	}
 
-	tmp := dest + ".tmp"
-	f, err := os.Create(tmp)
+	f, err := os.CreateTemp(filepath.Dir(dest), ".download-*")
 	if err != nil {
 		return fmt.Errorf("create temp file: %w", err)
 	}
+	tmp := f.Name()
 	defer func() { os.Remove(tmp) }()
 
 	h := sha256.New()
 	w := io.MultiWriter(f, h)
 
-	if _, err := io.Copy(w, io.LimitReader(resp.Body, 10*1024*1024*1024)); err != nil {
+	const maxSize int64 = 10 * 1024 * 1024 * 1024
+	n, err := io.Copy(w, io.LimitReader(resp.Body, maxSize+1))
+	if err != nil {
 		f.Close()
 		return fmt.Errorf("write %s: %w", tmp, err)
+	}
+	if n > maxSize {
+		_ = f.Close()
+		return fmt.Errorf("download exceeds size limit")
 	}
 	if err := f.Close(); err != nil {
 		return fmt.Errorf("close %s: %w", tmp, err)

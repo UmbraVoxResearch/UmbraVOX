@@ -1,0 +1,5 @@
+name = "UmbraVOXModels"
+version = "0.1.0"
+defaultTargets = ["UmbraVOX"]
+[[lean_lib]]
+name = "UmbraVOX"

@@ -38,6 +38,13 @@ func CreateSourceDisk(repoRoot, tmpDir, initScript, execCmd string) (string, err
 	tarCreate := exec.Command("tar",
 		"-C", repoRoot,
 		"--exclude=.git",
+		"--exclude=.umbravox-data",
+		"--exclude=.claude",
+		"--exclude=.codex",
+		"--exclude=tools/bin/vm-init",
+		"--exclude=.vm-source-ready",
+		"--exclude=.vm-exec-cmd",
+		"--exclude=.vm-init.sh",
 		"--exclude=dist-newstyle",
 		"--exclude=build",
 		"--exclude=result",
@@ -54,25 +61,36 @@ func CreateSourceDisk(repoRoot, tmpDir, initScript, execCmd string) (string, err
 		return "", fmt.Errorf("tar create start: %w", err)
 	}
 	if err := tarExtract.Start(); err != nil {
+		_ = tarCreate.Process.Kill()
+		_ = tarCreate.Wait()
 		return "", fmt.Errorf("tar extract start: %w", err)
 	}
-	if err := tarCreate.Wait(); err != nil {
-		return "", fmt.Errorf("tar create: %w", err)
+	extractErr := tarExtract.Wait()
+	_ = pipe.Close()
+	if extractErr != nil {
+		_ = tarCreate.Process.Kill()
 	}
-	if err := tarExtract.Wait(); err != nil {
-		return "", fmt.Errorf("tar extract: %w", err)
+	createErr := tarCreate.Wait()
+	if createErr != nil {
+		return "", fmt.Errorf("tar create: %w", createErr)
+	}
+	if extractErr != nil {
+		return "", fmt.Errorf("tar extract: %w", extractErr)
 	}
 
 	// Cross-compile vm-init binary for the guest (static, linux/amd64).
-	// Falls back gracefully -- the init script contains a shell fallback.
+	// A failed build must not fall back to stale guest code.
 	binDir := filepath.Join(srcDir, "tools", "bin")
-	if err := os.MkdirAll(binDir, 0o755); err == nil {
-		toolsDir := filepath.Join(repoRoot, "tools")
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		return "", err
+	}
+	{
+		toolsDir := filepath.Join(srcDir, "tools")
 		goBuild := exec.Command("go", "build", "-trimpath", "-ldflags=-s -w", "-o", filepath.Join(binDir, "vm-init"), "./cmd/vm-init")
 		goBuild.Dir = toolsDir
-		goBuild.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS=linux", "GOARCH=amd64")
+		goBuild.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS=linux", "GOARCH=amd64", "GOTOOLCHAIN=local", "GOPROXY=off", "GOSUMDB=off", "GOWORK=off", "GOFLAGS=")
 		if out, err := goBuild.CombinedOutput(); err != nil {
-			fmt.Fprintf(os.Stderr, "[uv] WARNING: vm-init cross-compile failed; using shell fallback\n%s\n", out)
+			return "", fmt.Errorf("vm-init cross-compile failed: %w\n%s", err, out)
 		}
 	}
 
@@ -95,6 +113,7 @@ func CreateSourceDisk(repoRoot, tmpDir, initScript, execCmd string) (string, err
 	// Build ext2 image via vmctl
 	dm := &vmctl.DiskManager{}
 	if err := dm.CreateSourceDisk(srcDir, diskPath, sizeBlocks); err != nil {
+		_ = os.Remove(diskPath)
 		return "", err
 	}
 

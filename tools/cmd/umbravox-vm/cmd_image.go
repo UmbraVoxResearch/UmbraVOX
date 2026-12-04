@@ -5,6 +5,7 @@ import (
 	"bufio"
 	"compress/gzip"
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -112,7 +113,8 @@ func vmBuildImage(args []string) int {
 	}
 
 	if onHost {
-		return vmBuildImageOnHost(repoRoot)
+		log.Fail(tag, "Host Nix build disabled; use the guest builder.")
+		return 2
 	}
 
 	// ── Preflight: disk space check ───────────────────────────────
@@ -172,7 +174,8 @@ func vmBuildRuntimeImage(args []string) int {
 	}
 
 	if onHost {
-		return vmBuildRuntimeImageOnHost(repoRoot)
+		log.Fail(tag, "Host Nix build disabled; use the guest builder.")
+		return 2
 	}
 
 	// ── Preflight: disk space check ───────────────────────────────
@@ -244,9 +247,9 @@ func downloadOrBuildBuilder(repoRoot, builderDir, builderImg string) int {
 
 // builderDisks holds the disk and overlay paths created for a builder VM boot.
 type builderDisks struct {
-	srcDisk    string
+	srcDisk     string
 	scratchDisk string
-	overlay    *disk.Overlay
+	overlay     *disk.Overlay
 }
 
 // prepareBuilderDisks creates the source disk, scratch disk, and COW overlay
@@ -471,7 +474,6 @@ func bootBuilderVM(repoRoot, builderImg string) int {
 	return 0
 }
 
-
 // bootBuilderVMForRuntimeImage boots the builder VM to build the runtime image
 // (nix/vm-runtime.nix -A qemu) in a host-isolated environment.
 //
@@ -656,7 +658,16 @@ func ensureBuilderImage(repoRoot, builderDir, builderImg string) int {
 		log.Warn(tag, "Failed to read hash file")
 		return fallbackLocalBuild(repoRoot, builderDir)
 	}
-	expectedHash := strings.Fields(strings.TrimSpace(string(hashData)))[0]
+	fields := strings.Fields(string(hashData))
+	if len(fields) == 0 || len(fields[0]) != 64 {
+		log.Fail(tag, "Malformed builder SHA-256 sidecar")
+		return 1
+	}
+	expectedHash := fields[0]
+	if _, err := hex.DecodeString(expectedHash); err != nil {
+		log.Fail(tag, "Malformed builder SHA-256 sidecar")
+		return 1
+	}
 
 	// Download compressed image
 	imgURL := builderBaseURL + "/umbravox-builder.img.gz"
@@ -682,33 +693,8 @@ func ensureBuilderImage(repoRoot, builderDir, builderImg string) int {
 }
 
 func fallbackLocalBuild(repoRoot, builderDir string) int {
-	log.Info(tag, "Falling back to local nix-build (writes ~3GB to host /nix/store)...")
-	outPath := filepath.Join(builderDir, "result")
-	os.RemoveAll(outPath)
-	cmd := exec.Command("nix-build",
-		filepath.Join(repoRoot, "nix", "vm-builder.nix"),
-		"-o", outPath)
-	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
-	if err := cmd.Run(); err != nil {
-		log.Fail(tag, fmt.Sprintf("Local builder build failed: %v", err))
-		return 1
-	}
-	// Symlink result/nixos.img to expected path
-	srcImg := filepath.Join(outPath, "nixos.img")
-	dstImg := filepath.Join(builderDir, "nixos.img")
-	if _, err := os.Stat(srcImg); err == nil {
-		if err := os.Remove(dstImg); err != nil && !os.IsNotExist(err) {
-			log.Fail(tag, fmt.Sprintf("Failed to remove existing symlink: %v", err))
-			return 1
-		}
-		if err := os.Symlink(srcImg, dstImg); err != nil {
-			log.Fail(tag, fmt.Sprintf("Failed to create symlink: %v", err))
-			return 1
-		}
-	}
-	log.OK(tag, "Builder image built locally.")
-	return 0
+	log.Fail(tag, "Builder image unavailable; implicit host Nix fallback disabled. Provision a verified builder image or repair the download.")
+	return 1
 }
 
 // createBuilderSourceDisk creates a source disk including .git for flake eval.
@@ -731,6 +717,9 @@ func createBuilderSourceDisk(repoRoot, tmpDir string) (string, error) {
 	tarCreate := exec.Command("tar",
 		"-C", repoRoot,
 		"--exclude=dist-newstyle",
+		"--exclude=.umbravox-data",
+		"--exclude=.claude",
+		"--exclude=.codex",
 		"--exclude=build",
 		"--exclude=result",
 		"-cf", "-", ".")
@@ -769,24 +758,28 @@ func decompressGzip(src, dst string) error {
 		return err
 	}
 	defer in.Close()
-
 	gz, err := gzip.NewReader(in)
 	if err != nil {
 		return err
 	}
 	defer gz.Close()
-
-	out, err := os.Create(dst)
+	out, err := os.CreateTemp(filepath.Dir(dst), ".image-*")
 	if err != nil {
 		return err
 	}
+	tmp := out.Name()
+	defer os.Remove(tmp)
 	defer out.Close()
-
 	if _, err := io.Copy(out, gz); err != nil {
-		os.Remove(dst)
 		return err
 	}
-	return nil
+	if err := out.Sync(); err != nil {
+		return err
+	}
+	if err := out.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp, dst)
 }
 
 func vmCleanImage() int {

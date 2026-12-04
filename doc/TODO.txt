@@ -1,4 +1,14 @@
 UmbraVOX Active TODO
+
+Recovery priority: doc/SECURE-MVP.md and doc/recovery/EXECUTION-AND-ACCEPTANCE.md
+(core MVP-00–11 plus MVP-ID, MVP-NET, MVP-GRP and MVP-CR gates).
+Owner D01–D11 approved; follow T01–T08 technical decision register. DHT, groups,
+encrypted durable identity and all twelve extraction chains mandatory for MVP.
+DHT-NET:M24.4 is distinct from CI:M24.4. Continue all original goals after MVP
+per doc/recovery/POST-MVP.md; preserve every active/deferred item.
+Existing IDs and history
+remain; no completion status changed by the unvalidated recovery update.
+
 ====================
 Purpose: active work only.
 - Completed items → CHANGELOG.txt

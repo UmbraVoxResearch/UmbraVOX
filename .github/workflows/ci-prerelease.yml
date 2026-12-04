@@ -3,15 +3,23 @@ name: CI (Pre-release)
 on:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   prerelease:
     name: Pre-release exhaustive validation
-    runs-on: self-hosted
+    runs-on: ubuntu-24.04
     timeout-minutes: 120
     env:
       FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "1"
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4
+
+      - name: Required VM provisioning (currently blocked)
+        run: |
+          echo "MVP-01: provision a pinned, disposable VM runner and image before enabling this lane." >&2
+          exit 1
 
       # --- PR/Push baseline ---
 
@@ -96,9 +104,6 @@ jobs:
 
       - name: ARM64 platform smoke
         run: ./uv vm smoke arm64
-
-      - name: Host build path regression
-        run: ./uv test --direct
 
       - name: Build all 12 platform artifacts
         run: ./uv release all

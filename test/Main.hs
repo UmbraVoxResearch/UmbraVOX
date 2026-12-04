@@ -282,7 +282,13 @@ runSuiteArg suiteArg =
             ]
         "unicode" -> runSuiteGroup "UmbraVox Unicode Exhaustive Suite"
             [Suite "unicode" Unicode.runTests]
-        "deferred" -> runSuiteGroup "UmbraVox Deferred Suite (empty)" deferredSuites
+        "deferred" -> putStrLn "BLOCKED: deferred suite is empty" >> pure False
+        "differential-kyber" -> runSuiteGroup "Kyber Differential Suite"
+            [Suite "differential-kyber" DiffKyber.kyberDifferentialTests]
+        "differential-hacl-vs-cryptogen" -> runSuiteGroup "HACL Differential Suite"
+            [Suite "differential-hacl-vs-cryptogen" DiffHacl.haclVsCryptogenTests]
+        "differential-fiat-vs-cryptogen" -> runSuiteGroup "Fiat Differential Suite"
+            [Suite "differential-fiat-vs-cryptogen" DiffFiat.fiatVsCryptogenTests]
         "all" -> runSuiteGroup "UmbraVox Full Test Matrix"
             (requiredSuites ++ tuiSimSuites ++ integritySuites ++ soakSuites ++ deferredSuites)
         _ ->
@@ -295,6 +301,7 @@ runSuiteArg suiteArg =
                     pure False
 
 runSuiteGroup :: String -> [Suite] -> IO Bool
+runSuiteGroup _ [] = putStrLn "BLOCKED: empty test suite" >> pure False
 runSuiteGroup title suites = do
     putStrLn title
     putStrLn (replicate (length title) '=')

@@ -87,14 +87,12 @@ func prepareVMDisks(repoRoot, cmd string) (srcDisk, overlayPath, cacheDisk, outp
 
 	// Output directory (9p share)
 	outputDir = filepath.Join(repoRoot, "build", "vm-output")
-	if mkErr := os.MkdirAll(outputDir, 0o755); mkErr != nil {
+	if mkErr := freshVMOutput(outputDir); mkErr != nil {
 		os.Remove(srcDisk)
 		overlay.Remove()
 		err = fmt.Errorf("failed to create output dir: %w", mkErr)
 		return
 	}
-	vmStatusFile := filepath.Join(outputDir, "vm-exec-status")
-	os.Remove(vmStatusFile)
 
 	cleanup = func() {
 		os.Remove(srcDisk)
@@ -172,6 +170,10 @@ func execInVM(cmd string, profile qemu.VMProfile, timeout time.Duration) int {
 		return 1
 	} else if def != nil {
 		hypervisor = def.Hypervisor
+		if hypervisor != vmctl.HypervisorQEMU {
+			log.Fail(tag, "dev execution requires QEMU; unsupported hypervisor in vm-def")
+			return 1
+		}
 		resources = def.Resources
 		noReboot = def.NoReboot
 		// Use the YAML timeout only when the caller did not specify one.
@@ -232,179 +234,14 @@ func execInVM(cmd string, profile qemu.VMProfile, timeout time.Duration) int {
 	return result.ExitCode
 }
 
-// generateInitScript produces the in-guest init script content.
-// If the cross-compiled vm-init binary is present on the source disk,
-// the script delegates to it; otherwise it falls back to the full
-// shell-based implementation.
+// generateInitScript delegates to the freshly cross-compiled guest init.
+// No shell fallback is accepted.
 func generateInitScript(mode, cmd string) string {
-	var b strings.Builder
-
-	b.WriteString(`#!/usr/bin/env bash
+	return `#!/usr/bin/env bash
 set -euo pipefail
-
-export HOME=/root
 export PATH="/run/current-system/sw/bin:/run/current-system/sw/sbin:$PATH"
-
-# Mount source disk early so we can check for the Go binary.
 mkdir -p /mnt/src
-if ! mountpoint -q /mnt/src 2>/dev/null; then
-    mount -o ro /dev/vdb /mnt/src 2>/dev/null || true
-fi
-
-# Prefer the cross-compiled Go binary when available.
-if [ -x /mnt/src/tools/bin/vm-init ]; then
-    exec /mnt/src/tools/bin/vm-init "` + mode + `"
-fi
-
-# --- fallback: inline shell implementation ---
-
-# Offline cabal config
-mkdir -p /root/.cabal
-cat > /root/.cabal/config << 'CABALEOF'
-offline: True
-nix: False
-CABALEOF
-
-# Mount shared output directory (host <-> guest via 9p)
-mkdir -p /output
-mount -t 9p -o trans=virtio,version=9p2000.L output /output 2>/dev/null || true
-
-# Mount persistent build cache (vdc)
-mkdir -p /cache
-if [ -b /dev/vdc ]; then
-    if ! blkid /dev/vdc >/dev/null 2>&1; then
-        mkfs.ext4 -q /dev/vdc
-    fi
-    mount /dev/vdc /cache 2>/dev/null || true
-    mkdir -p /cache/dist-newstyle /cache/.cabal-store
-fi
-
-# Copy to writable workspace
-if [ ! -f /work/umbravox/.vm-source-ready ]; then
-    mkdir -p /work/umbravox
-    cp -a /mnt/src/. /work/umbravox/
-    touch /work/umbravox/.vm-source-ready
-fi
-
-# Link build cache
-if [ -d /cache/dist-newstyle ]; then
-    rm -rf /work/umbravox/dist-newstyle
-    ln -s /cache/dist-newstyle /work/umbravox/dist-newstyle
-fi
-if [ -d /cache/.cabal-store ]; then
-    mkdir -p /root/.cabal
-    ln -sf /cache/.cabal-store /root/.cabal/store
-fi
-
-cd /work/umbravox
-export UMBRAVOX_ROOT=/work/umbravox
-export UMBRAVOX_VM=1
-export PATH="/work/umbravox/scripts:$PATH"
-unset LD_LIBRARY_PATH 2>/dev/null || true
-
-# Set FSTAR_HOME
-FSTAR_EXE_PATH=$(command -v fstar.exe 2>/dev/null || true)
-if [ -n "$FSTAR_EXE_PATH" ]; then
-    FSTAR_REAL=$(readlink -f "$FSTAR_EXE_PATH")
-    export FSTAR_HOME=$(dirname "$(dirname "$FSTAR_REAL")")
-fi
-
-# Set COQPATH
-if [ -d /run/current-system/sw/lib/coq ]; then
-    COQPATH_DIRS=""
-    for d in /run/current-system/sw/lib/coq/*/user-contrib; do
-        [ -d "$d" ] && COQPATH_DIRS="$COQPATH_DIRS:$d"
-    done
-    [ -n "$COQPATH_DIRS" ] && export COQPATH="${COQPATH_DIRS#:}"
-fi
-`)
-
-	switch {
-	case mode == "interactive" || mode == "gui":
-		b.WriteString(`
-echo ""
-echo -e "\033[35m  ╦ ╦╔╦╗╔╗ ╦═╗╔═╗╦  ╦╔═╗═╗ ╦\033[0m"
-echo -e "\033[35m  ║ ║║║║╠╩╗╠╦╝╠═╣╚╗╔╝║ ║╔╩╦╝\033[0m"
-echo -e "\033[35m  ╚═╝╩ ╩╚═╝╩╚═╩ ╩ ╚╝ ╚═╝╩ ╚═\033[0m"
-echo -e "\033[33m  Post-Quantum Encrypted Messaging\033[0m"
-echo ""
-echo -e "  \033[1;32m[ VM DEVELOPMENT SHELL ]\033[0m  \033[90m(NixOS QEMU Guest)\033[0m"
-echo ""
-echo "  Source: /work/umbravox"
-echo "  Kernel: $(uname -r)"
-echo "  GHC:    $(ghc --numeric-version 2>/dev/null || echo N/A)"
-echo "  Cabal:  $(cabal --numeric-version 2>/dev/null || echo N/A)"
-echo "  F*:     $(fstar.exe --version 2>/dev/null | head -1 | sed 's/F\* //' || echo N/A)"
-echo "  Z3:     $(z3 --version 2>/dev/null | sed 's/Z3 version //' || echo N/A)"
-echo ""
-echo "  Commands:"
-echo "    cabal build all                Build everything"
-echo "    cabal test umbravox-test       Run tests"
-echo "    exit / Ctrl-D                  Shut down VM"
-echo ""
-`)
-		if mode == "gui" {
-			b.WriteString(`cat > /etc/profile.d/umbravox-dev.sh << 'PROFILEEOF'
-export HOME=/root
-export UMBRAVOX_ROOT=/work/umbravox
-export PATH="/work/umbravox/scripts:/run/current-system/sw/bin:/run/current-system/sw/sbin:$PATH"
-unset LD_LIBRARY_PATH 2>/dev/null || true
-cd /work/umbravox 2>/dev/null || true
-PROFILEEOF
-echo "  GUI mode: log in on the VGA console (root, no password)."
-echo ""
-`)
-		} else {
-			b.WriteString("exec /bin/bash --login\n")
-		}
-
-	default: // exec mode
-		b.WriteString(`
-VM_EXEC_CMD="$(cat /mnt/src/.vm-exec-cmd 2>/dev/null || true)"
-echo ""
-echo "========================================"
-echo "  UmbraVOX VM: $VM_EXEC_CMD"
-echo "========================================"
-echo ""
-
-set +e
-# eval is intentional: the command originates from the host CLI (not guest
-# input) and may contain shell features like pipes and redirects.  The VM
-# is sandboxed by QEMU with no network access, so this does not expand
-# the trust boundary.
-#
-# Tee the full output to the output share.  The serial console is fed through
-# systemd's journal, which rate-limits under burst and silently DROPS lines
-# (e.g. a wall of GHC diagnostics), so a failure's real error can vanish from
-# the console log.  The /output/vm-exec.log copy is written straight to the 9p
-# share, so it is complete and rate-limit-immune (host: build/vm-output/vm-exec.log).
-# pipefail + PIPESTATUS preserves the command's exit status across the pipe.
-set -o pipefail
-if [ -d /output ]; then
-    eval "$VM_EXEC_CMD" 2>&1 | tee /output/vm-exec.log
-else
-    eval "$VM_EXEC_CMD"
-fi
-STATUS=${PIPESTATUS[0]}
-set +o pipefail
-set -e
-
-if [ -d /output ]; then
-    printf "%s\n" "$STATUS" > /output/vm-exec-status 2>/dev/null || true
-    sync 2>/dev/null || true
-fi
-
-echo ""
-if [ $STATUS -eq 0 ]; then
-    echo "VM_RESULT=PASS"
-else
-    echo "VM_RESULT=FAIL (exit $STATUS)"
-fi
-
-systemctl poweroff || true
-exit $STATUS
-`)
-	}
-
-	return b.String()
+if ! mountpoint -q /mnt/src; then mount -o ro /dev/vdb /mnt/src; fi
+exec /mnt/src/tools/bin/vm-init "` + mode + `"
+`
 }

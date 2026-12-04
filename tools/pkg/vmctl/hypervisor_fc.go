@@ -11,7 +11,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"time"
 )
@@ -125,22 +124,25 @@ func (h *FirecrackerHypervisor) Boot(ctx context.Context, spec *VMSpec, tmpDir s
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 
+	if err := ClearGuestStatus(spec.StatusFile); err != nil {
+		return nil, err
+	}
 	runErr := cmd.Run()
 
 	result := &Result{}
 
-	// If a StatusFile is configured, read the guest exit code from it.
+	// Required guest evidence takes precedence over a clean shutdown alone.
 	if spec.StatusFile != "" {
-		result.StatusFile = spec.StatusFile
-		data, readErr := os.ReadFile(spec.StatusFile)
-		if readErr == nil {
-			code, parseErr := strconv.Atoi(strings.TrimSpace(string(data)))
-			if parseErr == nil {
-				result.ExitCode = code
-				return result, nil
-			}
+		code, err := ReadGuestStatus(ctx, spec.StatusFile, runErr)
+		if err != nil {
+			return nil, err
 		}
-		// StatusFile missing or unparsable: fall through to process exit code.
+		result.StatusFile = spec.StatusFile
+		result.ExitCode = code
+		return result, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 
 	if runErr != nil {
@@ -263,9 +265,9 @@ func (h *FirecrackerHypervisor) resolveRootfs(src, tmpDir string) (path string, 
 // the firecracker package which imports vmctl). ---
 
 type fcConfig struct {
-	BootSource        fcBootSource       `json:"boot-source"`
-	Drives            []fcDrive          `json:"drives"`
-	MachineConfig     fcMachineConfig    `json:"machine-config"`
+	BootSource        fcBootSource         `json:"boot-source"`
+	Drives            []fcDrive            `json:"drives"`
+	MachineConfig     fcMachineConfig      `json:"machine-config"`
 	NetworkInterfaces []fcNetworkInterface `json:"network-interfaces,omitempty"`
 }
 

@@ -1,5 +1,7 @@
 # UmbraVOX Implementation Plan
 
+> **Status:** Existing technical/historical material retained. Owner-approved recovery scope/release sequencing in SECURE-MVP.md and recovery/OWNER-DECISIONS.md takes precedence. D06-B requires full extraction before production MVP; no interim production provider. DHT and groups required, continued charter after MVP. Verify current status from candidate evidence.
+
 This document turns the current highest-value backlog into a concrete
 execution plan. It is intentionally narrow: the goal is to close the
 largest user-visible gaps first, then tighten assurance and docs so the

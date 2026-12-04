@@ -15,6 +15,20 @@ Post-quantum encrypted peer-to-peer messaging.
 > jurisdiction. Users are responsible for compliance with all applicable
 > laws and regulations.
 
+## Development recovery
+
+The [secure MVP execution baseline](doc/SECURE-MVP.md) governs the current
+recovery branch. It does not replace the final charter or establish readiness.
+Research preview only; do not deploy for sensitive use.
+The owner-approved production MVP requires decentralized DHT and optional private
+rendezvous, persistent verified identities/contacts, direct and group live text,
+and full charter cryptographic extraction. No interim production crypto; discovery
+initially off, no mandatory central service. Development continues after MVP; see
+[full continuation roadmap](doc/recovery/POST-MVP.md). For implementation scope,
+see [product design](doc/recovery/USABLE-MVP.md), [owner choices](doc/recovery/OWNER-DECISIONS.md)
+and [work orders](doc/recovery/EXECUTION-AND-ACCEPTANCE.md). These are requirements,
+not claims that the present executable implements them.
+
 ## Getting Started
 
 ```bash

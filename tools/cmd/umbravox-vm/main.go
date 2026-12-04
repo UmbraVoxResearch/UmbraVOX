@@ -85,23 +85,23 @@ Usage: ./uv <command> [args]
 
 Commands:
   (no args)           Build + test + check (fast gate)
-  build [--docs] [--direct]  Build library and executables in VM (--docs: cabal haddock; --direct: host/CI via nix-shell)
+  build [--docs] [--direct]  Build library and executables in VM (--docs: cabal haddock; --direct disabled)
   run                 Build and launch UmbraVOX (default: tui, lightweight QEMU)
   run tui             Serial console in terminal (no GUI window)
   run gui             QEMU VM with VGA display
   run headless        Serial console, daemon mode
-  test [SUITE] [--direct]  Run test suite (default: required fast gate; --direct: host/CI via nix-shell)
+  test [SUITE] [--direct]  Run test suite (default: required fast gate; --direct disabled)
   dev [--gui]         Interactive VM development shell
   verify              F* formal verification (17 modules)
   verify vectors      F* test vector evaluation (M18.2.3)
   check [GATE]        Static quality gates (lint, format, license, complexity, generated-headers, assurance, pre-release)
   coverage [FLAGS]    HPC coverage report (--check, --mcdc)
-  release [PLATFORM]  Build release artifacts
+  release [PLATFORM]  BLOCKED: candidate release gates not implemented
   vm <action>         VM infrastructure (build-image, smoke, signal)
   build-runtime-image  Build lightweight runtime VM image (QEMU)
   evidence [FLAGS]    Evidence & assurance bundles (--fast, --full)
   fuzz [MODE]         Fuzzing (differential, afl)
-  clean [--all|--nix-gc] Remove build artifacts (--nix-gc frees /nix/store)
+  clean [--all]        Remove build artifacts (all includes VM images; preserves user data)
   sbom                Generate CycloneDX 1.5 SBOM (build/sbom.cdx.json)
   exec -- <cmd>       Run arbitrary command in VM (power user)
   help                Show this help
@@ -109,10 +109,10 @@ Commands:
 Test suites:
   core, core-crypto, core-network, core-chat, core-tui, core-tools,
   tcp, fault, recovery, tui-sim, integrity, mdns, deferred,
-  differential, soak, ephemeral
+  differential, soak (ephemeral/e2e BLOCKED)
 
 VM actions:
-  build-image [--on-host]    Build NixOS VM image
+  build-image               Build NixOS VM image (host build disabled)
   clean-image                Remove cached VM image
   smoke [TARGET]             Platform smoke test (freebsd, openbsd, netbsd, illumos, dragonfly, tinycore, arm64, release)
   signal build-jar|update|test|run|health  Signal Server VM

@@ -1,7 +1,19 @@
 # UmbraVOX Active Documentation
 
 This `doc/` tree is the fresh active documentation set for the current
-messaging MVP.
+messaging application. The owner-approved MVP and full continuation roadmap govern
+current work; older design and milestone docs preserve technical context, not
+release authorization.
+
+## Governing recovery plan
+
+- [SECURE-MVP.md](SECURE-MVP.md) — approved first production release scope and critical path
+- [Owner decisions](recovery/OWNER-DECISIONS.md) — D01–D11 and technical decision register
+- [Work orders and acceptance](recovery/EXECUTION-AND-ACCEPTANCE.md) — mandatory evidence gates
+- [Crypto extraction](recovery/CRYPTO-EXTRACTION.md) — full twelve-primitive proof-to-runtime chain
+- [Network and group engineering](recovery/NETWORK-AND-GROUP.md) — DHT, private services, groups
+- [Post-MVP continuation](recovery/POST-MVP.md) — preserve all original goals and deferred work
+- [Agent handoff](recovery/agent-prompt.md)
 
 ## Active Docs
 
@@ -13,7 +25,7 @@ messaging MVP.
 - [CRYPTO-SAFETY.md](CRYPTO-SAFETY.md) — nonce constructions, HKDF domain-separation strings, CT gap, and differential testing limitations
 - [VERIFIED-C.md](VERIFIED-C.md) — verified C architecture: interim vs target production, oracle coverage, linkage gap, assurance grades
 - [DHT-NETWORK-PLAN.md](DHT-NETWORK-PLAN.md) — DHT network design and implementation plan
-- [IMPLEMENTATION-PLAN.md](IMPLEMENTATION-PLAN.md) — current execution plan for the next implementation slice
+- [IMPLEMENTATION-PLAN.md](IMPLEMENTATION-PLAN.md) — historical implementation slice; superseded for priorities by SECURE-MVP.md
 - [ENCRYPTED-ENVELOPE-DESIGN.md](ENCRYPTED-ENVELOPE-DESIGN.md) — encrypted envelope and stealth addressing design
 - [VM-DEVELOPMENT.md](VM-DEVELOPMENT.md) — VM-first development guide and troubleshooting
 - [VM-ISOLATION.md](VM-ISOLATION.md) — VM isolation audit

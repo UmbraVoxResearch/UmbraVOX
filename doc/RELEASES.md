@@ -1,5 +1,7 @@
 # UmbraVOX Releases
 
+> **Status:** Existing technical/historical material retained. Owner-approved recovery scope/release sequencing in SECURE-MVP.md and recovery/OWNER-DECISIONS.md takes precedence. D06-B requires full extraction before production MVP; no interim production provider. DHT and groups required, continued charter after MVP. Verify current status from candidate evidence.
+
 UmbraVOX now defines explicit release targets instead of treating
 `dist-newstyle/.../umbravox` as a portable deliverable.
 

@@ -1,14 +1,8 @@
 name: Build and publish builder VM image
 
-# Rebuild builder image only when builder config changes on main.
+# Manual seed-image bootstrap only; not production assurance.
 on:
-  push:
-    branches: [main]
-    paths:
-      - 'nix/vm-builder.nix'
-      - 'nix/vm-base.nix'
-      - 'flake.lock'
-      - '.github/workflows/builder-image.yml'
+  workflow_dispatch:
 
 jobs:
   build-builder:

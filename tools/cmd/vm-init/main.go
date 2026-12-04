@@ -44,12 +44,12 @@ func main() {
 	mode := os.Args[1]
 
 	setupEnvironment()
-	setupCabalConfig()
-	mountSource()
-	mountOutput()
-	mountCache()
-	copySourceToWorkspace()
-	linkBuildCache()
+	for _, setup := range []func() error{setupCabalConfig, mountSource, mountOutput, mountCache, copySourceToWorkspace, linkBuildCache} {
+		if err := setup(); err != nil {
+			fmt.Fprintf(os.Stderr, "vm-init setup: %v\n", err)
+			os.Exit(1)
+		}
+	}
 
 	if err := os.Chdir(workDir); err != nil {
 		fmt.Fprintf(os.Stderr, "vm-init: chdir %s: %v\n", workDir, err)
@@ -108,71 +108,100 @@ func setPkgConfigPath() {
 }
 
 // setupCabalConfig writes an offline cabal configuration.
-func setupCabalConfig() {
+func setupCabalConfig() error {
 	dir := "/root/.cabal"
-	os.MkdirAll(dir, 0o755)
-	os.WriteFile(filepath.Join(dir, "config"), []byte("offline: True\nnix: False\n"), 0o644)
-}
-
-// mountSource mounts the read-only source disk at /mnt/src.
-func mountSource() {
-	os.MkdirAll(srcMount, 0o755)
-	if isMountpoint(srcMount) {
-		return
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		return err
 	}
-	run("mount", "-o", "ro", srcDevice, srcMount)
+	return os.WriteFile(filepath.Join(dir, "config"), []byte("offline: True\nnix: False\n"), 0644)
 }
 
-// mountOutput mounts the 9p output share at /output.
-func mountOutput() {
-	os.MkdirAll(outputDir, 0o755)
-	run("mount", "-t", "9p", "-o", "trans=virtio,version=9p2000.L", "output", outputDir)
+func mountSource() error {
+	if err := os.MkdirAll(srcMount, 0755); err != nil {
+		return err
+	}
+	if !isMountpoint(srcMount) {
+		if err := exec.Command("mount", "-o", "ro", srcDevice, srcMount).Run(); err != nil {
+			return fmt.Errorf("mount source: %w", err)
+		}
+	}
+	if !isMountpoint(srcMount) {
+		return fmt.Errorf("source not mounted")
+	}
+	return nil
 }
 
-// mountCache mounts the persistent build cache disk, formatting it if needed.
-func mountCache() {
-	os.MkdirAll(cacheDir, 0o755)
+func mountOutput() error {
+	if err := os.MkdirAll(outputDir, 0755); err != nil {
+		return err
+	}
+	if !isMountpoint(outputDir) {
+		if err := exec.Command("mount", "-t", "9p", "-o", "trans=virtio,version=9p2000.L", "output", outputDir).Run(); err != nil {
+			return fmt.Errorf("mount output: %w", err)
+		}
+	}
+	if !isMountpoint(outputDir) {
+		return fmt.Errorf("output not mounted")
+	}
+	return nil
+}
+
+func mountCache() error {
+	if err := os.MkdirAll(cacheDir, 0755); err != nil {
+		return err
+	}
 	if !blockDeviceExists(cacheDevice) {
-		return
+		return fmt.Errorf("cache device missing")
 	}
-	// Format if no filesystem signature is found.
-	if err := exec.Command("blkid", cacheDevice).Run(); err != nil {
-		run("mkfs.ext4", "-q", cacheDevice)
+	if !isMountpoint(cacheDir) {
+		if err := exec.Command("blkid", "-p", cacheDevice).Run(); err != nil {
+			// blkid exit 2 means no recognizable signature. Other errors are fatal.
+			if e, ok := err.(*exec.ExitError); !ok || e.ExitCode() != 2 {
+				return fmt.Errorf("probe cache: %w", err)
+			}
+			if err := exec.Command("mkfs.ext4", "-q", cacheDevice).Run(); err != nil {
+				return fmt.Errorf("format cache: %w", err)
+			}
+		}
+		if err := exec.Command("mount", cacheDevice, cacheDir).Run(); err != nil {
+			return fmt.Errorf("mount cache: %w", err)
+		}
 	}
-	run("mount", cacheDevice, cacheDir)
-	os.MkdirAll(filepath.Join(cacheDir, "dist-newstyle"), 0o755)
-	os.MkdirAll(filepath.Join(cacheDir, ".cabal-store"), 0o755)
+	if !isMountpoint(cacheDir) {
+		return fmt.Errorf("cache not mounted")
+	}
+	for _, name := range []string{"dist-newstyle", ".cabal-store"} {
+		if err := os.MkdirAll(filepath.Join(cacheDir, name), 0755); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
-// copySourceToWorkspace copies the source tree to a writable location.
-func copySourceToWorkspace() {
-	readyFile := filepath.Join(workDir, ".vm-source-ready")
-	if _, err := os.Stat(readyFile); err == nil {
-		return // already copied
+func copySourceToWorkspace() error {
+	// A fresh overlay must not inherit a prior source-ready marker or workspace.
+	if err := os.RemoveAll(workDir); err != nil {
+		return err
 	}
-	os.MkdirAll(workDir, 0o755)
-	// Use cp -a --sparse=never for faithful copy including symlinks and
-	// permissions.  --sparse=never ensures files are fully materialized even
-	// when the source ext2 disk contains sparse inodes (genext2fs quirk),
-	// preventing zero-byte reads of files that have the correct size in ls.
+	if err := os.MkdirAll(workDir, 0755); err != nil {
+		return err
+	}
 	if err := exec.Command("cp", "-a", "--sparse=never", srcMount+"/.", workDir+"/").Run(); err != nil {
-		// Fallback: try without --sparse=never (BSD cp / non-GNU platforms).
-		exec.Command("cp", "-a", srcMount+"/.", workDir+"/").Run()
+		return fmt.Errorf("copy source: %w", err)
 	}
-	os.WriteFile(readyFile, nil, 0o644)
+	return nil
 }
 
-// linkBuildCache symlinks dist-newstyle and cabal store into the cache disk.
-func linkBuildCache() {
-	if fi, err := os.Stat(filepath.Join(cacheDir, "dist-newstyle")); err == nil && fi.IsDir() {
-		os.RemoveAll(filepath.Join(workDir, "dist-newstyle"))
-		os.Symlink(filepath.Join(cacheDir, "dist-newstyle"), filepath.Join(workDir, "dist-newstyle"))
+func linkBuildCache() error {
+	for _, pair := range [][2]string{{filepath.Join(cacheDir, "dist-newstyle"), filepath.Join(workDir, "dist-newstyle")}, {filepath.Join(cacheDir, ".cabal-store"), "/root/.cabal/store"}} {
+		if err := os.RemoveAll(pair[1]); err != nil {
+			return err
+		}
+		if err := os.Symlink(pair[0], pair[1]); err != nil {
+			return err
+		}
 	}
-	if fi, err := os.Stat(filepath.Join(cacheDir, ".cabal-store")); err == nil && fi.IsDir() {
-		os.MkdirAll("/root/.cabal", 0o755)
-		os.Remove("/root/.cabal/store")
-		os.Symlink(filepath.Join(cacheDir, ".cabal-store"), "/root/.cabal/store")
-	}
+	return nil
 }
 
 // setProjectEnv sets UmbraVOX-specific environment variables.
@@ -227,6 +256,10 @@ func runExec() int {
 		return 1
 	}
 	cmdStr := strings.TrimSpace(string(cmdBytes))
+	if cmdStr == "" {
+		fmt.Fprintln(os.Stderr, "vm-init: empty command")
+		return 1
+	}
 
 	fmt.Println()
 	fmt.Println("========================================")
@@ -245,18 +278,16 @@ func runExec() int {
 	// error can vanish from the console log.  The /output/vm-exec.log copy is
 	// written straight to the 9p share and is therefore complete and
 	// rate-limit-immune; the host picks it up at build/vm-output/vm-exec.log.
-	var outW io.Writer = os.Stdout
-	var errW io.Writer = os.Stderr
 	logPath := filepath.Join(outputDir, "vm-exec.log")
-	if logFile, logErr := os.Create(logPath); logErr == nil {
-		defer logFile.Close()
-		outW = io.MultiWriter(os.Stdout, logFile)
-		errW = io.MultiWriter(os.Stderr, logFile)
-	} else {
-		fmt.Fprintf(os.Stderr, "vm-init: cannot create %s: %v (console-only logging)\n", logPath, logErr)
+	logFile, err := os.OpenFile(logPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "vm-init: cannot create log: %v\n", err)
+		return 1
 	}
+	outW := io.MultiWriter(os.Stdout, logFile)
+	errW := io.MultiWriter(os.Stderr, logFile)
 
-	cmd := exec.Command("/bin/bash", "-c", cmdStr)
+	cmd := exec.Command("/bin/bash", "-o", "pipefail", "-c", cmdStr)
 	cmd.Stdin = os.Stdin
 	cmd.Stdout = outW
 	cmd.Stderr = errW
@@ -266,17 +297,37 @@ func runExec() int {
 	if err := cmd.Run(); err != nil {
 		if exitErr, ok := err.(*exec.ExitError); ok {
 			status = exitErr.ExitCode()
+			if status < 0 {
+				status = 1
+			}
 		} else {
 			status = 1
 		}
 	}
 
-	// Write exit status to output share.
-	statusStr := fmt.Sprintf("%d\n", status)
-	if err := os.WriteFile(filepath.Join(outputDir, "vm-exec-status"), []byte(statusStr), 0o644); err != nil {
-		fmt.Fprintf(os.Stderr, "vm-init: failed to write vm-exec-status: %v\n", err)
+	if err := logFile.Sync(); err != nil {
+		status = 1
 	}
-	exec.Command("sync").Run()
+	if err := logFile.Close(); err != nil {
+		status = 1
+	}
+	// Write exit status to output share. Publish only after completed logging.
+	statusStr := fmt.Sprintf("%d\n", status)
+	statusPath := filepath.Join(outputDir, "vm-exec-status")
+	tmpPath := statusPath + ".tmp"
+	if err := os.WriteFile(tmpPath, []byte(statusStr), 0600); err != nil {
+		fmt.Fprintf(os.Stderr, "vm-init: failed to write vm-exec-status: %v\n", err)
+		status = 1
+	} else if err := os.Rename(tmpPath, statusPath); err != nil {
+		status = 1
+	}
+	if status != 0 {
+		_ = os.Remove(tmpPath)
+	}
+	if err := exec.Command("sync").Run(); err != nil {
+		_ = os.Remove(filepath.Join(outputDir, "vm-exec-status"))
+		status = 1
+	}
 
 	fmt.Println()
 	if status == 0 {
