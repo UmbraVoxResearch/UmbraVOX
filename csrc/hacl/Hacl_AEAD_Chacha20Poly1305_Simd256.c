@@ -23,6 +23,9 @@
  */
 
 
+/* UmbraVox (M40.47): AVX2 translation unit — see umbravox_avx2_begin.h. */
+#include "umbravox_avx2_begin.h"
+
 #include "Hacl_AEAD_Chacha20Poly1305_Simd256.h"
 
 #include "Hacl_Chacha20_Vec256.h"
@@ -1155,3 +1158,6 @@ Hacl_AEAD_Chacha20Poly1305_Simd256_decrypt(
   return 1U;
 }
 
+
+/* UmbraVox (M40.47): end of AVX2 translation unit. */
+#include "umbravox_avx2_end.h"

@@ -47,9 +47,21 @@
  * nonce, aad, nor plaintext/ciphertext input buffers are mutated by EverCrypt.
  */
 
+#include "EverCrypt_AutoConfig2.h"
 #include "EverCrypt_Chacha20Poly1305.h"
 #include <stdint.h>
 #include <stddef.h>
+
+/* EverCrypt's capability flags (cpu_has_avx2, cpu_has_sse, ...) default to
+ * false and are only populated by EverCrypt_AutoConfig2_init(), which runs the
+ * cpuid/XCR0 probes.  Without this call the dispatch below always selects the
+ * scalar fallback even on SIMD-capable CPUs (the flags are process-global, so
+ * an earlier AES-GCM call happened to initialise them — never rely on that).
+ * The probe is idempotent and cheap; same pattern as bridge_aesgcm.c. */
+static void umbravox_chacha20poly1305_ensure_cpu_probe(void)
+{
+    EverCrypt_AutoConfig2_init();
+}
 
 int
 umbravox_chacha20poly1305_link_probe(void)
@@ -67,6 +79,7 @@ umbravox_chacha20poly1305_encrypt(
     uint8_t *tag_out
 )
 {
+    umbravox_chacha20poly1305_ensure_cpu_probe();
     EverCrypt_Chacha20Poly1305_aead_encrypt(
         (uint8_t *)(uintptr_t) key,
         (uint8_t *)(uintptr_t) nonce,
@@ -87,6 +100,7 @@ umbravox_chacha20poly1305_decrypt(
     uint8_t *plain_out
 )
 {
+    umbravox_chacha20poly1305_ensure_cpu_probe();
     return EverCrypt_Chacha20Poly1305_aead_decrypt(
         (uint8_t *)(uintptr_t) key,
         (uint8_t *)(uintptr_t) nonce,

@@ -23,6 +23,9 @@
  */
 
 
+/* UmbraVox (M40.47): AVX2 translation unit — see umbravox_avx2_begin.h. */
+#include "umbravox_avx2_begin.h"
+
 #include "internal/Hacl_MAC_Poly1305_Simd256.h"
 
 #include "Hacl_Streaming_Types.h"
@@ -2146,3 +2149,6 @@ Hacl_MAC_Poly1305_Simd256_mac(
   Hacl_MAC_Poly1305_Simd256_poly1305_finish(output, key, ctx);
 }
 
+
+/* UmbraVox (M40.47): end of AVX2 translation unit. */
+#include "umbravox_avx2_end.h"

@@ -22,6 +22,35 @@ HACL* is developed by Microsoft Research and Inria. It is NOT our code.
 - License: MIT / Apache-2.0
 - Formal basis: F* + Low* specifications extracted via KaRaMeL by the HACL* team
 
+## Local modifications to vendored sources (M40.47)
+
+The vendored algorithm sources are upstream HACL* except for the following
+UmbraVox-local, build-related edits. Every one of them is a one-line include
+and is recorded here so a vendor refresh can re-apply them:
+
+| File | Change | Why |
+|---|---|---|
+| `Hacl_Chacha20_Vec256.c` | `#include "umbravox_avx2_begin.h"` first, `umbravox_avx2_end.h` last | TU uses AVX2 intrinsics; ISA enabled per translation unit |
+| `Hacl_AEAD_Chacha20Poly1305_Simd256.c` | same | same |
+| `Hacl_MAC_Poly1305_Simd256.c` | same | same |
+| `config.h` | project-owned config (`HACL_CAN_COMPILE_VALE/VEC128/VEC256`) | EverCrypt dispatch build flags |
+
+Background: with `-mavx -mavx2` in the package-wide cabal `cc-options`, GCC
+auto-vectorized unrelated scalar C (HMAC, SHA-2, HKDF, the fiat bridges), so the
+binary required AVX and crashed with SIGILL on any AVX-less CPU (the faulting
+instruction was the VEX `vpxor %xmm0,%xmm0,%xmm0` that GCC emitted as the
+first instruction of `Hacl_HMAC_compute_sha2_512`). cabal has no per-file
+cc-options, so the global flags now describe the x86-64 SSE4.2 baseline and
+only the three AVX2 translation units opt in through the project-owned
+`umbravox_avx2_begin.h` / `umbravox_avx2_end.h` pair (`#pragma GCC
+push_options` + `target("avx2,avx,bmi,bmi2")`). Execution of those units is
+reachable only through EverCrypt's runtime `has_vec256()` gate (AVX2 + OSXSAVE
++ XCR0.YMM). `bridge_chacha20poly1305.c` (project-owned) additionally calls
+`EverCrypt_AutoConfig2_init()` before dispatch so the gate is actually armed.
+
+The `bridge_*.c` files, `config.h`, `evercrypt_targetconfig.h` and the
+`umbravox_avx2_*.h` headers are UmbraVox-owned, not vendored.
+
 ## Primitives covered (interim production)
 
 The following primitives use HACL* C as interim production, wired through CryptoGen FFI:
