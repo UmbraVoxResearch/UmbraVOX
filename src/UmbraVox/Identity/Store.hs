@@ -1,0 +1,642 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- | Encrypted durable identity and verified-contact store (MVP-ID-02).
+--
+-- This is the single canonical at-rest identity/contact repository.  It
+-- replaces the placeholder @Chat.Contacts@ model and the legacy identity
+-- export/wrapping paths, which are not used by the production profile.
+--
+-- == On-disk format
+--
+-- > "UVSTORE1" (8)  magic
+-- > version    (1)  = 1
+-- > salt       (32) per-install random salt
+-- > nonce      (12) fresh per save
+-- > ciphertext (n)  AES-256-GCM over the versioned payload
+-- > tag        (16)
+--
+-- The additional authenticated data is @magic <> version@.  The payload
+-- contains the long-term identity keys and the verified-contact list.
+--
+-- == Key derivation
+--
+-- The wrapping key is HKDF-SHA256(salt, passphrase, info) with a
+-- per-install random salt stored beside the ciphertext.  A wrong
+-- passphrase fails the GCM tag check; there is no plaintext marker.
+--
+-- == Durability and permissions
+--
+-- Writes are atomic: temp file in the same directory, @fsync@, @rename@.
+-- The store directory is created @0700@ and the store file @0600@.  No
+-- secret, contact or identity material is ever written in plaintext.
+--
+-- == Limits
+--
+-- Store size is bounded (@storeMaxSize@), contacts are bounded
+-- (@storeMaxContacts@), names and endpoints are bounded, and every parser
+-- rejects trailing or malformed data.
+module UmbraVox.Identity.Store
+    ( -- * Types
+      StoredContact(..)
+    , IdentityStore
+    , StoreError(..)
+      -- * Bounds
+    , storeMaxSize
+    , storeMaxContacts
+      -- * Lifecycle
+    , createIdentityStore
+    , unlockIdentityStore
+    , identityStoreIdentity
+    , identityStoreFingerprint
+    , identityStoreContacts
+    , identityStorePath
+      -- * Contact management
+    , identityStoreAddContact
+    , identityStoreRemoveContact
+    , identityStoreMarkVerified
+    , lookupContact
+      -- * Identity binding
+    , identityStoreVerifyIdentity
+      -- * Encoding helpers (exported for tests)
+    , encodeStorePayload
+    , decodeStorePayload
+    , deriveStoreKey
+    ) where
+
+import Control.Exception (IOException, try)
+import Data.ByteString (ByteString)
+import qualified Data.ByteString as BS
+import qualified Data.ByteString.Char8 as C8
+import Data.IORef (IORef, newIORef, readIORef, writeIORef)
+import Data.Word (Word8, Word16)
+import System.Directory
+    ( createDirectoryIfMissing, doesDirectoryExist, doesFileExist
+    , renameFile )
+import System.FilePath (takeDirectory)
+import System.IO (hFlush, openBinaryTempFile)
+import System.Posix.Files
+    ( ownerReadMode, ownerWriteMode, ownerModes, setFileMode
+    , unionFileModes )
+import System.Posix.IO (closeFd, handleToFd)
+import System.Posix.Unistd (fileSynchronise)
+
+import qualified UmbraVox.Crypto.Generated.FFI.GCM as GCMFFI
+import qualified UmbraVox.Crypto.Generated.FFI.HKDF as HKDFFFI
+import UmbraVox.Crypto.Random (randomBytes)
+import UmbraVox.Crypto.SecureBytes (SecureBytes, toByteString)
+import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..), generateIdentityKey)
+import UmbraVox.Identity.Pin
+    ( Fingerprint(..), InvEndpoint(..), fingerprintFromBytes
+    , fingerprintsEqual, identityFingerprint, sanitizeDisplayName )
+
+------------------------------------------------------------------------
+-- Errors
+------------------------------------------------------------------------
+
+-- | Fail-closed store errors.
+data StoreError
+    = StoreNotFound
+      -- ^ The store file does not exist.
+    | StoreCorrupted !String
+      -- ^ Malformed, truncated, oversized or otherwise invalid data.
+    | StoreWrongPassphrase
+      -- ^ AEAD authentication failed.
+    | StoreUnsupportedVersion !Word8
+      -- ^ Unknown envelope or payload version.
+    | StoreTooLarge
+      -- ^ Input or decoded payload exceeds a bound.
+    | StoreWriteFailed !String
+      -- ^ Atomic write failed; the previous file is preserved.
+    | StoreIdentityMismatch
+      -- ^ Stored identity does not match the pinned identity.
+    | StoreInvalidContact !String
+      -- ^ Contact failed validation.
+    | StoreDuplicateContact
+      -- ^ Contact fingerprint already present.
+    deriving stock (Eq, Show)
+
+------------------------------------------------------------------------
+-- Types and bounds
+------------------------------------------------------------------------
+
+-- | A verified (or pending) contact entry.
+data StoredContact = StoredContact
+    { scFingerprint   :: !Fingerprint
+    , scEd25519Public :: !ByteString
+    , scX25519Public  :: !ByteString
+    , scName          :: !(Maybe String)
+    , scVerified      :: !Bool
+    , scEndpoints     :: ![InvEndpoint]
+    , scCapability    :: !ByteString
+      -- ^ Presence-slot capability granted to this contact by our
+      -- invitation (32 bytes, 'UmbraVox.Identity.Pin.deriveInvitationCapability'
+      -- or received in theirs); empty when none was exchanged.
+    } deriving stock (Eq, Show)
+
+-- | In-memory handle to an unlocked store.  The passphrase stays in a
+-- pinned, zeroed-on-free buffer and is used only to re-encrypt on save.
+data IdentityStore = IdentityStore
+    { isPath       :: !FilePath
+    , isPassphrase :: !SecureBytes
+    , isIdentity   :: !IdentityKey
+    , isContacts   :: !(IORef [StoredContact])
+    , isSalt       :: !ByteString
+    }
+
+-- | Display only; never prints secrets.
+instance Show IdentityStore where
+    show s = "IdentityStore {path = " ++ show (isPath s) ++ ", <redacted>}"
+
+-- | Maximum store file size in bytes.
+storeMaxSize :: Int
+storeMaxSize = 65536
+
+-- | Maximum number of contacts.
+storeMaxContacts :: Int
+storeMaxContacts = 256
+
+storeMagic :: ByteString
+storeMagic = "UVSTORE1"
+
+storeVersion :: Word8
+storeVersion = 1
+
+payloadVersion :: Word8
+payloadVersion = 2
+
+-- | Version 1 payloads carry no contact capabilities; every contact decodes
+-- with an empty 'scCapability'.  Version 2 appends @capLen(1) || capability@
+-- to each contact (MVP-NET-DHT presence slots, invitation v2).
+legacyPayloadVersion :: Word8
+legacyPayloadVersion = 1
+
+-- | Length of a contact capability when present.
+capabilityLen :: Int
+capabilityLen = 32
+
+nonceLen, tagLen, saltLen, keyLen, nameMaxLen, endpointMaxCount :: Int
+nonceLen = 12
+tagLen = 16
+saltLen = 32
+keyLen = 32
+nameMaxLen = 64
+endpointMaxCount = 8
+
+------------------------------------------------------------------------
+-- Key derivation
+------------------------------------------------------------------------
+
+-- | Derive the 32-byte wrapping key from a passphrase and salt.
+--
+-- HKDF-SHA256 Extract-then-Expand with a fixed domain-separation info
+-- string.  The salt is per-install random (@saltLen@ bytes).
+deriveStoreKey :: ByteString -> ByteString -> IO ByteString
+deriveStoreKey salt passphrase
+    | BS.length salt /= saltLen =
+        ioError (userError "deriveStoreKey: salt must be 32 bytes")
+    | otherwise = do
+        prk <- HKDFFFI.hkdfSHA256Extract salt passphrase
+        HKDFFFI.hkdfSHA256Expand prk (C8.pack "UmbraVox_IdentityStore_v1") keyLen
+
+------------------------------------------------------------------------
+-- Payload encoding
+------------------------------------------------------------------------
+
+-- | Encode the plaintext payload: identity keys plus contacts.
+--
+-- Returns 'Nothing' when the contact count exceeds @storeMaxContacts@ or a
+-- contact cannot be encoded; the caller must refuse to write such a store.
+encodeStorePayload :: IdentityKey -> [StoredContact] -> IO (Maybe ByteString)
+encodeStorePayload identity contacts
+    | length contacts > storeMaxContacts = pure Nothing
+    | otherwise = do
+        econtacts <- traverse encodeContact contacts
+        edSecret <- toByteString (ikEd25519Secret identity)
+        xSecret <- toByteString (ikX25519Secret identity)
+        pure $ case sequence econtacts of
+            Nothing -> Nothing
+            Just parts -> Just $
+                BS.singleton payloadVersion
+                    <> edSecret
+                    <> ikEd25519Public identity
+                    <> xSecret
+                    <> ikX25519Public identity
+                    <> word16 (fromIntegral (length contacts))
+                    <> BS.concat parts
+  where
+    word16 :: Word16 -> ByteString
+    word16 w = BS.pack [fromIntegral (w `div` 256), fromIntegral (w `mod` 256)]
+
+encodeContact :: StoredContact -> IO (Maybe ByteString)
+encodeContact c = do
+    eeps <- traverse (pure . encodeEndpoint) (scEndpoints c)
+    pure $ case sequence eeps of
+        Nothing -> Nothing
+        Just eps -> case scName c of
+            Just n | sanitizeDisplayName n /= Just n -> Nothing
+            _ | not (BS.null (scCapability c)
+                     || BS.length (scCapability c) == capabilityLen) -> Nothing
+            _ -> Just $
+                let Fingerprint fp = scFingerprint c
+                    namePart = case scName c of
+                        Nothing -> BS.singleton 0
+                        Just n -> let b = C8.pack n
+                                  in BS.singleton (fromIntegral (BS.length b)) <> b
+                in fp
+                    <> scEd25519Public c
+                    <> scX25519Public c
+                    <> namePart
+                    <> BS.singleton (if scVerified c then 1 else 0)
+                    <> BS.singleton (fromIntegral (length (scEndpoints c)))
+                    <> BS.concat eps
+                    <> BS.singleton (fromIntegral (BS.length (scCapability c)))
+                    <> scCapability c
+
+encodeEndpoint :: InvEndpoint -> Maybe ByteString
+encodeEndpoint (InvEndpoint host port)
+    | null host || length host > 255 = Nothing
+    | port < 1 || port > 65535 = Nothing
+    | otherwise =
+        let b = C8.pack host
+        in Just (BS.singleton (fromIntegral (BS.length b)) <> b
+            <> BS.pack [fromIntegral (port `div` 256), fromIntegral (port `mod` 256)])
+
+-- | Strictly decode a payload.  Returns 'Nothing' on any malformed input,
+-- including a contact fingerprint that does not match its keys.
+decodeStorePayload :: ByteString -> IO (Maybe (IdentityKey, [StoredContact]))
+decodeStorePayload bs
+    | BS.null bs = pure Nothing
+    | BS.head bs /= payloadVersion && BS.head bs /= legacyPayloadVersion = pure Nothing
+    | BS.length bs < 1 + 128 + 2 = pure Nothing
+    | otherwise = do
+        let version = BS.head bs
+            afterVersion = BS.drop 1 bs
+            edSecret = BS.take 32 afterVersion
+            edPub = BS.take 32 (BS.drop 32 afterVersion)
+            xSecret = BS.take 32 (BS.drop 64 afterVersion)
+            xPub = BS.take 32 (BS.drop 96 afterVersion)
+            afterKeys = BS.drop 128 afterVersion
+            count = fromIntegral (BS.index afterKeys 0) * 256
+                  + fromIntegral (BS.index afterKeys 1) :: Int
+        if count > storeMaxContacts
+            then pure Nothing
+            else do
+                identity <- generateIdentityKey edSecret xSecret
+                if edPub /= ikEd25519Public identity || xPub /= ikX25519Public identity
+                    then pure Nothing
+                    else case decodeContacts version count (BS.drop 2 afterKeys) of
+                        Nothing -> pure Nothing
+                        Just (contacts, rest)
+                            | not (BS.null rest) -> pure Nothing
+                            | otherwise -> do
+                                ok <- contactsConsistent contacts
+                                pure (if ok then Just (identity, contacts) else Nothing)
+
+-- | Every stored contact fingerprint must match its own public keys.
+contactsConsistent :: [StoredContact] -> IO Bool
+contactsConsistent = go
+  where
+    go [] = pure True
+    go (c:rest) = do
+        mfp <- identityFingerprint (scEd25519Public c) (scX25519Public c)
+        case mfp of
+            Nothing -> pure False
+            Just fp
+                | fingerprintsEqual fp (scFingerprint c) -> go rest
+                | otherwise -> pure False
+
+decodeContacts :: Word8 -> Int -> ByteString -> Maybe ([StoredContact], ByteString)
+decodeContacts _ 0 bs = Just ([], bs)
+decodeContacts version n bs
+    | n < 0 = Nothing
+    | BS.length bs < 32 + 32 + 32 + 1 + 1 + 1 = Nothing
+    | otherwise = do
+        fp <- fingerprintFromBytes (BS.take 32 bs)
+        let edPub = BS.take 32 (BS.drop 32 bs)
+            xPub = BS.take 32 (BS.drop 64 bs)
+            afterKeys = BS.drop 96 bs
+            nameLen = fromIntegral (BS.index afterKeys 0) :: Int
+        if nameLen > nameMaxLen
+            then Nothing
+            else do
+                let rawName = C8.unpack (BS.take nameLen (BS.drop 1 afterKeys))
+                name <- if nameLen == 0
+                    then Just Nothing
+                    else Just (sanitizeDisplayName rawName)
+                let afterName = BS.drop (1 + nameLen) afterKeys
+                if BS.length afterName < 2
+                    then Nothing
+                    else do
+                        let verified = BS.index afterName 0 == 1
+                            epCount = fromIntegral (BS.index afterName 1) :: Int
+                        if epCount > endpointMaxCount
+                            then Nothing
+                            else do
+                                (eps, rest) <- decodeEndpoints epCount (BS.drop 2 afterName)
+                                (capability, afterCap) <- decodeCapability version rest
+                                (more, remaining) <- decodeContacts version (n - 1) afterCap
+                                Just (StoredContact
+                                    { scFingerprint = fp
+                                    , scEd25519Public = edPub
+                                    , scX25519Public = xPub
+                                    , scName = name
+                                    , scVerified = verified
+                                    , scEndpoints = eps
+                                    , scCapability = capability
+                                    } : more, remaining)
+
+-- | Decode the per-contact capability.  Version 1 payloads carry none;
+-- | version 2 carries @capLen(1) || capability@ with capLen 0 or 32.
+decodeCapability :: Word8 -> ByteString -> Maybe (ByteString, ByteString)
+decodeCapability version bs
+    | version == legacyPayloadVersion = Just (BS.empty, bs)
+    | BS.null bs = Nothing
+    | otherwise =
+        let len = fromIntegral (BS.head bs) :: Int
+        in if len /= 0 && len /= capabilityLen
+            then Nothing
+            else if BS.length bs < 1 + len
+                then Nothing
+                else Just (BS.take len (BS.drop 1 bs), BS.drop (1 + len) bs)
+
+decodeEndpoints :: Int -> ByteString -> Maybe ([InvEndpoint], ByteString)
+decodeEndpoints 0 bs = Just ([], bs)
+decodeEndpoints n bs
+    | n < 0 = Nothing
+    | BS.null bs = Nothing
+    | otherwise =
+        let hl = fromIntegral (BS.head bs) :: Int
+        in if hl == 0 || hl > 255 || BS.length bs < 1 + hl + 2
+            then Nothing
+            else
+                let host = C8.unpack (BS.take hl (BS.drop 1 bs))
+                    port = fromIntegral (BS.index bs (1 + hl)) * 256
+                         + fromIntegral (BS.index bs (2 + hl)) :: Int
+                in if port < 1 || port > 65535
+                    then Nothing
+                    else case decodeEndpoints (n - 1) (BS.drop (3 + hl) bs) of
+                        Nothing -> Nothing
+                        Just (rest, remaining) ->
+                            Just (InvEndpoint host (fromIntegral port) : rest, remaining)
+
+------------------------------------------------------------------------
+-- Lifecycle
+------------------------------------------------------------------------
+
+-- | Create a new encrypted store for @identity@.
+--
+-- Fails closed if the file already exists (no silent overwrite).
+createIdentityStore
+    :: FilePath
+    -> SecureBytes       -- ^ passphrase
+    -> IdentityKey
+    -> IO (Either StoreError IdentityStore)
+createIdentityStore path passphrase identity = do
+    exists <- doesFileExist path
+    if exists
+        then pure (Left (StoreWriteFailed "store already exists"))
+        else do
+            salt <- randomBytes saltLen
+            contactsRef <- newIORef []
+            let store = IdentityStore
+                    { isPath = path
+                    , isPassphrase = passphrase
+                    , isIdentity = identity
+                    , isContacts = contactsRef
+                    , isSalt = salt
+                    }
+            res <- writeStore store
+            pure (either Left (const (Right store)) res)
+
+-- | Unlock an existing store with a passphrase.
+unlockIdentityStore
+    :: FilePath
+    -> SecureBytes
+    -> IO (Either StoreError IdentityStore)
+unlockIdentityStore path passphrase = do
+    exists <- doesFileExist path
+    if not exists
+        then pure (Left StoreNotFound)
+        else do
+            eraw <- try (BS.readFile path) :: IO (Either IOException ByteString)
+            case eraw of
+                Left _ -> pure (Left (StoreCorrupted "unreadable file"))
+                Right raw -> do
+                    eparsed <- parseEnvelope raw
+                    case eparsed of
+                        Left e -> pure (Left e)
+                        Right (salt, nonce, ct, tag) -> do
+                            pw <- toByteString passphrase
+                            key <- deriveStoreKey salt pw
+                            mpt <- GCMFFI.gcmDecrypt key nonce (storeMagic <> BS.singleton storeVersion) ct tag
+                            case mpt of
+                                Nothing -> pure (Left StoreWrongPassphrase)
+                                Just plaintext -> do
+                                    mdecoded <- decodeStorePayload plaintext
+                                    case mdecoded of
+                                        Nothing -> pure (Left (StoreCorrupted "malformed payload"))
+                                        Just (identity, contacts) -> do
+                                            ref <- newIORef contacts
+                                            pure (Right IdentityStore
+                                                { isPath = path
+                                                , isPassphrase = passphrase
+                                                , isIdentity = identity
+                                                , isContacts = ref
+                                                , isSalt = salt
+                                                })
+
+-- | Parse the outer envelope.  Strict on magic, version, size and lengths.
+parseEnvelope :: ByteString -> IO (Either StoreError (ByteString, ByteString, ByteString, ByteString))
+parseEnvelope raw
+    | BS.length raw > storeMaxSize = pure (Left StoreTooLarge)
+    | BS.length raw < 8 + 1 + saltLen + nonceLen + tagLen =
+        pure (Left (StoreCorrupted "truncated envelope"))
+    | BS.take 8 raw /= storeMagic = pure (Left (StoreCorrupted "bad magic"))
+    | otherwise = do
+        let version = BS.index raw 8
+        if version /= storeVersion
+            then pure (Left (StoreUnsupportedVersion version))
+            else do
+                let salt = BS.take saltLen (BS.drop 9 raw)
+                    nonce = BS.take nonceLen (BS.drop (9 + saltLen) raw)
+                    body = BS.drop (9 + saltLen + nonceLen) raw
+                    ct = BS.take (BS.length body - tagLen) body
+                    tag = BS.drop (BS.length body - tagLen) body
+                if BS.length ct <= 0 || BS.length tag /= tagLen
+                    then pure (Left (StoreCorrupted "invalid envelope lengths"))
+                    else pure (Right (salt, nonce, ct, tag))
+
+-- | The stored identity.
+identityStoreIdentity :: IdentityStore -> IdentityKey
+identityStoreIdentity = isIdentity
+
+-- | Full fingerprint of the stored identity.
+identityStoreFingerprint :: IdentityStore -> IO (Maybe Fingerprint)
+identityStoreFingerprint store =
+    identityFingerprint (ikEd25519Public (isIdentity store)) (ikX25519Public (isIdentity store))
+
+-- | Current contacts.
+identityStoreContacts :: IdentityStore -> IO [StoredContact]
+identityStoreContacts store = readIORef (isContacts store)
+
+-- | Store path (public metadata only).
+identityStorePath :: IdentityStore -> FilePath
+identityStorePath = isPath
+
+------------------------------------------------------------------------
+-- Contact management
+------------------------------------------------------------------------
+
+-- | Validate and add a contact.  Duplicate fingerprints are rejected.
+identityStoreAddContact :: IdentityStore -> StoredContact -> IO (Either StoreError ())
+identityStoreAddContact store contact = do
+    v <- validateContact contact
+    case v of
+        Left e -> pure (Left e)
+        Right () -> do
+            contacts <- readIORef (isContacts store)
+            if any ((== scFingerprint contact) . scFingerprint) contacts
+                then pure (Left StoreDuplicateContact)
+                else if length contacts >= storeMaxContacts
+                    then pure (Left StoreTooLarge)
+                    else do
+                        writeIORef (isContacts store) (contact : contacts)
+                        writeStore store
+
+-- | Remove a contact by fingerprint.
+identityStoreRemoveContact :: IdentityStore -> Fingerprint -> IO (Either StoreError ())
+identityStoreRemoveContact store fp = do
+    contacts <- readIORef (isContacts store)
+    let remaining = filter ((/= fp) . scFingerprint) contacts
+    if length remaining == length contacts
+        then pure (Left (StoreInvalidContact "contact not found"))
+        else do
+            writeIORef (isContacts store) remaining
+            writeStore store
+
+-- | Mark a contact verified or unverified.
+identityStoreMarkVerified :: IdentityStore -> Fingerprint -> Bool -> IO (Either StoreError ())
+identityStoreMarkVerified store fp verified = do
+    contacts <- readIORef (isContacts store)
+    case lookupContact fp contacts of
+        Nothing -> pure (Left (StoreInvalidContact "contact not found"))
+        Just c -> do
+            let updated = c { scVerified = verified }
+                remaining = filter ((/= fp) . scFingerprint) contacts
+            writeIORef (isContacts store) (updated : remaining)
+            writeStore store
+
+lookupContact :: Fingerprint -> [StoredContact] -> Maybe StoredContact
+lookupContact fp = foldr (\c acc -> if scFingerprint c == fp then Just c else acc) Nothing
+
+-- | Verify that the stored identity matches the pinned public keys.
+--
+-- This is the hard-fail check used at startup and before every session:
+-- an identity change is never silently accepted.  Comparison is
+-- constant time.
+identityStoreVerifyIdentity
+    :: IdentityStore
+    -> ByteString      -- ^ expected Ed25519 public key (32 bytes)
+    -> ByteString      -- ^ expected X25519 public key (32 bytes)
+    -> IO (Either StoreError Fingerprint)
+identityStoreVerifyIdentity store expectedEd expectedX = do
+    mfp <- identityFingerprint expectedEd expectedX
+    case mfp of
+        Nothing -> pure (Left (StoreInvalidContact "malformed pinned identity"))
+        Just fp -> do
+            mStored <- identityStoreFingerprint store
+            pure $ case mStored of
+                Nothing -> Left StoreIdentityMismatch
+                Just stored
+                    | fingerprintsEqual stored fp -> Right fp
+                    | otherwise -> Left StoreIdentityMismatch
+
+------------------------------------------------------------------------
+-- Validation
+------------------------------------------------------------------------
+
+validateContact :: StoredContact -> IO (Either StoreError ())
+validateContact c
+    | BS.length (scEd25519Public c) /= 32 =
+        pure (Left (StoreInvalidContact "Ed25519 public key must be 32 bytes"))
+    | BS.length (scX25519Public c) /= 32 =
+        pure (Left (StoreInvalidContact "X25519 public key must be 32 bytes"))
+    | length (scEndpoints c) > endpointMaxCount =
+        pure (Left (StoreInvalidContact "too many endpoints"))
+    | not (BS.null (scCapability c)) && BS.length (scCapability c) /= capabilityLen =
+        pure (Left (StoreInvalidContact "capability must be 32 bytes"))
+    | otherwise = do
+        mfp <- identityFingerprint (scEd25519Public c) (scX25519Public c)
+        case mfp of
+            Nothing -> pure (Left (StoreInvalidContact "malformed contact keys"))
+            Just fp
+                | not (fingerprintsEqual fp (scFingerprint c)) ->
+                    pure (Left (StoreInvalidContact "fingerprint does not match keys"))
+                | otherwise -> case scName c of
+                    Just n | sanitizeDisplayName n /= Just n ->
+                        pure (Left (StoreInvalidContact "invalid display name"))
+                    _ -> case traverse validateEndpoint (scEndpoints c) of
+                        Left e -> pure (Left e)
+                        Right _ -> pure (Right ())
+  where
+    validateEndpoint (InvEndpoint host port)
+        | null host || length host > 255 =
+            Left (StoreInvalidContact "invalid endpoint host")
+        | port < 1 || port > 65535 =
+            Left (StoreInvalidContact "invalid endpoint port")
+        | otherwise = Right ()
+
+------------------------------------------------------------------------
+-- Atomic write
+------------------------------------------------------------------------
+
+-- | Encrypt and atomically write the store.
+--
+-- The previous file is preserved on any failure.  A fresh random nonce is
+-- used for every save, so a nonce is never reused with the same key.
+writeStore :: IdentityStore -> IO (Either StoreError ())
+writeStore store = do
+    contacts <- readIORef (isContacts store)
+    mpayload <- encodeStorePayload (isIdentity store) contacts
+    case mpayload of
+        Nothing -> pure (Left StoreTooLarge)
+        Just payload
+            | BS.length payload > storeMaxSize -> pure (Left StoreTooLarge)
+            | otherwise -> do
+                pw <- toByteString (isPassphrase store)
+                key <- deriveStoreKey (isSalt store) pw
+                nonce <- randomBytes nonceLen
+                res <- try (GCMFFI.gcmEncrypt key nonce (storeMagic <> BS.singleton storeVersion) payload)
+                    :: IO (Either IOException (ByteString, ByteString))
+                case res of
+                    Left e -> pure (Left (StoreWriteFailed (show e)))
+                    Right (ct, tag) -> do
+                        let blob = storeMagic
+                                <> BS.singleton storeVersion
+                                <> isSalt store
+                                <> nonce
+                                <> ct
+                                <> tag
+                        er <- try (atomicWrite (isPath store) blob) :: IO (Either IOException ())
+                        pure (either (Left . StoreWriteFailed . show) (const (Right ())) er)
+
+-- | Write @bytes@ to @path@ atomically with @0600@ permissions.
+--
+-- The parent directory is created @0700@ only when it did not exist, so an
+-- existing user directory is never re-permissioned.
+atomicWrite :: FilePath -> ByteString -> IO ()
+atomicWrite path bytes = do
+    let dir = takeDirectory path
+    existed <- doesDirectoryExist dir
+    if existed
+        then pure ()
+        else do
+            createDirectoryIfMissing True dir
+            setFileMode dir ownerModes
+    (tmpPath, h) <- openBinaryTempFile dir "identity-store.tmp"
+    BS.hPut h bytes
+    hFlush h
+    fd <- handleToFd h
+    fileSynchronise fd
+    closeFd fd
+    setFileMode tmpPath (ownerReadMode `unionFileModes` ownerWriteMode)
+    renameFile tmpPath path

@@ -7,7 +7,8 @@ module UmbraVox.TUI.Menu
 import Data.IORef (readIORef, writeIORef, modifyIORef')
 import UmbraVox.TUI.Types
 import UmbraVox.TUI.Actions (setStatus)
-import UmbraVox.TUI.RuntimeCommand (commandForMenuItem, runRuntimeCommand, RuntimeCommand(CmdOpenNewConversation, CmdQuit))
+import UmbraVox.TUI.RuntimeCommand
+    ( commandForMenuItem, runRuntimeCommand, RuntimeCommand(CmdOpenNewConversation, CmdQuit) )
 
 -- Menu handling -----------------------------------------------------------
 

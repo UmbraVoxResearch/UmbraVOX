@@ -10,6 +10,7 @@ module UmbraVox.Network.Transport
   , accept
   , closeListener
   , connect
+  , connectWithTimeoutUs
   , connectTryPorts
   , connectTryPortsWithProgress
   , send
@@ -59,7 +60,13 @@ listen port = do
         closeListener listener
         pure transport
 
+-- | Bind a listener on @port@.  Fails closed for a port outside 1..65535
+-- (M40.60: 'getAddrInfo' accepted "99999" and the socket layer silently
+-- bound the wrapped port, so a misconfigured port never failed).
 listenOn :: Int -> IO TCPListener
+listenOn port
+    | port < 1 || port > 65535 =
+        ioError (userError ("unable to bind tcp listener: port out of range: " ++ show port))
 listenOn port = do
     let hints = NS.defaultHints
           { NS.addrFlags      = [NS.AI_PASSIVE]

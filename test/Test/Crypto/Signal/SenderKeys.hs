@@ -86,7 +86,8 @@ runTests = do
                                                     ok4 <- testNotSender recvSt plaintext
                                                     pure ok4
                                                 Right _ -> do
-                                                    putStrLn "  FAIL: forged message was accepted (signature not enforced)"
+                                                    putStrLn ("  FAIL: forged message was accepted (signature not enfor"
+                                                            <> "ced)")
                                                     pure False
 
 -- | Test 4: Receiver-side state cannot encrypt (NotSender).

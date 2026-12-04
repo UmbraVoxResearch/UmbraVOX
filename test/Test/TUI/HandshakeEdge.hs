@@ -6,24 +6,27 @@ module Test.TUI.HandshakeEdge (runTests) where
 
 import Control.Concurrent (forkIO)
 import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
-import Control.Exception (SomeException, try, evaluate)
+import Control.Exception (SomeException, evaluate, fromException, try)
 import Data.Bits (shiftL)
+import Data.List (isInfixOf)
 import Data.Word (Word32)
 import qualified Data.ByteString as BS
+import System.IO.Error (ioeGetErrorString, isUserError)
 import System.Timeout (timeout)
 
-import Test.Util (PRNG, mkPRNG, nextBytes, nextWord32)
+import Test.Util (PRNG, assertEq, mkPRNG, nextBytes, nextWord32)
 import UmbraVox.Chat.Session (ChatSession)
 import UmbraVox.Crypto.MLKEM (MLKEMEncapKey(..))
 import UmbraVox.Crypto.Signal.PQXDH (PQPreKeyBundle(..))
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..), KeyPair(..), generateIdentityKey)
+import UmbraVox.Identity.Pin (identityFingerprint)
 import UmbraVox.Network.Transport.Loopback (newLoopbackPair)
-import UmbraVox.Network.TransportClass (AnyTransport(..), anySend, anyRecv)
+import UmbraVox.Network.TransportClass (AnyTransport(..), anyClose, anySend, anyRecv)
 import UmbraVox.Protocol.CBOR (encodeMessage)
 import UmbraVox.TUI.Handshake
     ( serializeBundle, deserializeBundle, recvBundle, putW32BE
     , genIdentity, genSignedPreKey, genPQPreKey
-    , handshakeInitiator, handshakeResponder )
+    , handshakeInitiator, handshakeInitiatorPinned, handshakeResponder )
 
 runTests :: IO Bool
 runTests = do
@@ -40,6 +43,7 @@ runTests = do
         , propDeserializeRandomNeverCrashes
         , testRecvBundleHugeLengthPrefix
         , testTwoSimultaneousHandshakes
+        , testInitiatorPinMismatchAborts
         ]
     pure (and results)
 
@@ -328,6 +332,67 @@ testTwoSimultaneousHandshakes = do
                     ++ " (hs1=" ++ showOutcome hs1ok
                     ++ ", hs2=" ++ showOutcome hs2ok ++ ")"
             pure True
+
+testInitiatorPinMismatchAborts :: IO Bool
+testInitiatorPinMismatchAborts = do
+    aliceIK   <- genIdentity
+    bobIK     <- genIdentity
+    malloryIK <- genIdentity
+    mBob <- identityFingerprint (ikEd25519Public bobIK) (ikX25519Public bobIK)
+    mMal <- identityFingerprint (ikEd25519Public malloryIK) (ikX25519Public malloryIK)
+    case (mBob, mMal) of
+        (Just bobFp, Just malFp) -> do
+            -- Negative: the responder is Bob but the initiator pins Mallory.
+            (a1, b1) <- newLoopbackPair "pin-mismatch"
+            let tA1 = AnyTransport a1
+                tB1 = AnyTransport b1
+            _ <- forkIO $ do
+                _ <- try (handshakeResponder tB1 bobIK (\_ -> pure True))
+                        :: IO (Either SomeException ChatSession)
+                pure ()
+            rNeg <- withTimeout (try (handshakeInitiatorPinned tA1 aliceIK (Just malFp))
+                    :: IO (Either SomeException ChatSession))
+            anyClose tA1
+            neg <- case rNeg of
+                Nothing -> do
+                    putStrLn "  FAIL: pinned initiator did not return"
+                    pure False
+                Just (Left e) -> assertEq "pin mismatch aborts before any key exchange"
+                    True (isPinMismatch e)
+                Just (Right _) -> do
+                    putStrLn "  FAIL: pinned initiator completed with the wrong identity"
+                    pure False
+            -- Positive: the contact's own fingerprint completes the handshake.
+            (a2, b2) <- newLoopbackPair "pin-match"
+            let tA2 = AnyTransport a2
+                tB2 = AnyTransport b2
+            doneR <- newEmptyMVar
+            _ <- forkIO $ do
+                r <- try (handshakeResponder tB2 bobIK (\_ -> pure True))
+                        :: IO (Either SomeException ChatSession)
+                putMVar doneR r
+            rPos <- withTimeout $ do
+                ri <- try (handshakeInitiatorPinned tA2 aliceIK (Just bobFp))
+                        :: IO (Either SomeException ChatSession)
+                rr <- takeMVar doneR
+                pure (ri, rr)
+            pos <- case rPos of
+                Nothing -> do
+                    putStrLn "  FAIL: pinned handshake timed out"
+                    pure False
+                Just (ri, rr) -> assertEq "correct pin completes both sides"
+                    True (isRight ri && isRight rr)
+            pure (neg && pos)
+        _ -> do
+            putStrLn "  FAIL: identity fingerprint computation failed"
+            pure False
+
+-- | The initiator's own abort, not some transport or crypto failure.
+isPinMismatch :: SomeException -> Bool
+isPinMismatch e = case fromException e of
+    Just ioErr | isUserError ioErr ->
+        "does not match the pinned contact" `isInfixOf` ioeGetErrorString ioErr
+    _ -> False
 
 ------------------------------------------------------------------------
 -- Local helpers

@@ -57,8 +57,12 @@ menuTabItems MenuHelp     = ["Help", "About"]
 menuTabItems MenuPrefs
     = ["Settings", "Toggle Rich Text"]
     ++ (if pluginEnabled PluginChatTransfer then ["Export Chat", "Import Chat"] else [])
-    ++ ["New Bridge Chat"]
-menuTabItems MenuIdentity = ["Regenerate Key", "Export Keys", "Import Keys", "Toggle Key Info"]
+    ++ [ "New Bridge Chat", "Create Group", "Invite To Group"
+       , "Remove From Group", "Rekey Group" ]
+menuTabItems MenuIdentity =
+    [ "Regenerate Key", "Export Keys", "Import Keys", "Toggle Key Info"
+    , "Add Contact", "Verify Contact", "Remove Contact", "Create Invitation"
+    ]
 menuTabItems MenuQuit     = ["Quit"]
 
 -- | Full application state: domain state wrapped in 'CoreState' plus
@@ -115,6 +119,9 @@ data AppState = AppState
       -- ^ Active search filter text in the emoji picker dialog.
     , asEmojiCategory :: !(IORef Int)
       -- ^ Current category index in the emoji picker dialog (0-based).
+    , asInvitationURI :: !(IORef String)
+      -- ^ Shareable invitation v2 URI shown by 'DlgInvitation' (MVP-ID-01 /
+      --   MVP-NET-DHT); empty until the user creates one.
     }
 
 -- | Accessor: domain configuration, delegating to 'asCoreState'.
@@ -129,7 +136,7 @@ asRunning = csRunning . asCoreState
 
 data DialogMode = DlgHelp | DlgAbout | DlgSettings | DlgVerify | DlgNewConn
     | DlgKeys | DlgBrowse | DlgRegenKey | DlgExportWarn | DlgExportKeys
-    | DlgInsertLink | DlgEmojiPicker
+    | DlgInsertLink | DlgEmojiPicker | DlgInvitation
     | DlgBridgeSelect | DlgBridgeAuth | DlgBridgeContacts
     | DlgPrompt String (String -> IO ())
 
@@ -146,6 +153,7 @@ instance Eq DialogMode where
     DlgExportKeys == DlgExportKeys = True
     DlgInsertLink  == DlgInsertLink  = True
     DlgEmojiPicker == DlgEmojiPicker = True
+    DlgInvitation  == DlgInvitation  = True
     DlgBridgeSelect   == DlgBridgeSelect   = True
     DlgBridgeAuth     == DlgBridgeAuth     = True
     DlgBridgeContacts == DlgBridgeContacts = True
@@ -165,6 +173,7 @@ instance Show DialogMode where
     show DlgExportKeys   = "DlgExportKeys"
     show DlgInsertLink   = "DlgInsertLink"
     show DlgEmojiPicker  = "DlgEmojiPicker"
+    show DlgInvitation   = "DlgInvitation"
     show DlgBridgeSelect   = "DlgBridgeSelect"
     show DlgBridgeAuth     = "DlgBridgeAuth"
     show DlgBridgeContacts = "DlgBridgeContacts"

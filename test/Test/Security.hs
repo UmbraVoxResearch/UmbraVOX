@@ -174,12 +174,15 @@ testForwardSecrecy = do
                                             -- Alice decrypts (DH ratchet: new keys derived)
                                             dec2 <- ratchetDecrypt alice1 hdr2 ct2 tag2
                                             case dec2 of
-                                                Left e -> putStrLn ("  FAIL: fwd secrecy dec2: " ++ show e) >> pure False
-                                                Right Nothing -> putStrLn "  FAIL: fwd secrecy dec2: Nothing" >> pure False
+                                                Left e ->
+                                                    putStrLn ("  FAIL: fwd secrecy dec2: " ++ show e) >> pure False
+                                                Right Nothing ->
+                                                    putStrLn "  FAIL: fwd secrecy dec2: Nothing" >> pure False
                                                 Right (Just (alice2, _pt2)) -> do
                                                     newSendChain <- toByteString (rsSendChain alice2)
                                                     let keysChanged = oldSendChain /= newSendChain
-                                                    assertEq "forward secrecy: chain key changes after DH ratchet" True keysChanged
+                                                    assertEq "forward secrecy: chain key changes after DH ratchet"
+                                                        True keysChanged
 
 ------------------------------------------------------------------------
 -- 5. Key independence: two sessions with different seeds produce

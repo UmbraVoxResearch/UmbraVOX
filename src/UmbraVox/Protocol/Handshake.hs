@@ -1,6 +1,7 @@
 -- SPDX-License-Identifier: Apache-2.0
 module UmbraVox.Protocol.Handshake
     ( handshakeInitiator, handshakeResponder
+    , handshakeInitiatorPinned
     , genIdentity, genSignedPreKey, genPQPreKey
     , serializeBundle, deserializeBundle
     , recvBundle, recvInitialMessage
@@ -19,11 +20,12 @@ import Data.Time.Format (formatTime, defaultTimeLocale)
 import Control.Monad (unless)
 import UmbraVox.Chat.Session (ChatSession, initChatSession, initChatSessionBob)
 import UmbraVox.Crypto.ConstantTime (constantEq)
-import UmbraVox.Crypto.MLKEM (mlkemKeyGen,
-    MLKEMEncapKey(..), MLKEMDecapKey(..), MLKEMCiphertext(..))
+import UmbraVox.Crypto.MLKEM (MLKEMEncapKey(..), MLKEMDecapKey(..), MLKEMCiphertext(..))
+import qualified UmbraVox.Crypto.Generated.FFI.MLKEM768 as MLKEMFFI
 import UmbraVox.Crypto.Random (randomBytes)
 import UmbraVox.Crypto.Signal.PQXDH
     (PQPreKeyBundle(..), PQXDHResult(..), pqxdhInitiate, pqxdhRespond)
+import UmbraVox.Identity.Pin (Fingerprint, fingerprintsEqual, identityFingerprint)
 import UmbraVox.Crypto.ChaChaPoly (chachaPolyEncrypt, chachaPolyDecrypt)
 import UmbraVox.Crypto.SecureBytes (toByteString)
 import qualified UmbraVox.Crypto.Generated.FFI.HMAC as HMACFFI
@@ -79,9 +81,17 @@ genSignedPreKey ik = do
     sig <- signPreKey ik (kpPublic spk)
     pure (spk, sig)
 
+-- | Generate an ML-KEM-768 prekey pair through the generated FFI seam
+-- (@FFI.MLKEM768@), never the reference module directly.
+--
+-- M40.49: the FFI bridge currently delegates to the Haskell reference (the
+-- generated C is a link-probe-only oracle; see csrc/generated/mlkem768.c), so
+-- this is NOT yet constant-time.  Routing every production call through the
+-- seam is what lets the M36B.12 extraction replace one module; see
+-- MVP-CR-03 / D06-B.
 genPQPreKey :: IO (MLKEMEncapKey, MLKEMDecapKey)
 genPQPreKey = do
-    d <- randomBytes 32; z <- randomBytes 32; pure $! mlkemKeyGen d z
+    d <- randomBytes 32; z <- randomBytes 32; MLKEMFFI.mlkemKeyGen d z
 
 -- Prekey bundle wire format -----------------------------------------------
 -- Layout (byte offsets):
@@ -162,8 +172,35 @@ maxInitialMessageSize = 2048
 
 -- PQXDH Handshake ---------------------------------------------------------
 handshakeInitiator :: AnyTransport -> IdentityKey -> IO ChatSession
-handshakeInitiator t aliceIK = do
+handshakeInitiator t aliceIK = handshakeInitiatorPinned t aliceIK Nothing
+
+-- | 'handshakeInitiator' bound to an expected responder identity.
+--
+-- When connecting to a pinned contact (an endpoint learned from a presence
+-- record or an invitation is only a hint), the responder's identity in the
+-- prekey bundle must match the contact's full fingerprint before anything
+-- is sent; a mismatch aborts the handshake fail-closed, so a substituted
+-- endpoint can never silently present a different identity.  'Nothing'
+-- keeps the unpinned behaviour (the bundle is still checked for internal
+-- consistency by 'pqxdhInitiate').
+handshakeInitiatorPinned :: AnyTransport -> IdentityKey -> Maybe Fingerprint
+                         -> IO ChatSession
+handshakeInitiatorPinned t aliceIK mPinned = do
     bundle <- recvBundle t
+    case mPinned of
+        Nothing -> pure ()
+        Just expected -> do
+            mfp <- identityFingerprint (pqpkbIdentityEd25519 bundle)
+                    (pqpkbIdentityKey bundle)
+            case mfp of
+                Just fp | fingerprintsEqual fp expected -> pure ()
+                _ -> fail "PQXDH: responder identity does not match the pinned contact"
+    handshakeInitiatorWithBundle t aliceIK bundle
+
+-- | Initiator handshake after the bundle has been received and pinned.
+handshakeInitiatorWithBundle :: AnyTransport -> IdentityKey -> PQPreKeyBundle
+                             -> IO ChatSession
+handshakeInitiatorWithBundle t aliceIK bundle = do
     ekRand <- randomBytes 32; mlkemRand <- randomBytes 32
     mResult <- pqxdhInitiate aliceIK bundle ekRand mlkemRand
     result <- case mResult of

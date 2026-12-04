@@ -28,7 +28,9 @@ import qualified Data.ByteString.Char8 as BS8
 import Data.Char (digitToInt, intToDigit, isHexDigit)
 import Data.IORef (IORef, newIORef, atomicModifyIORef')
 import System.IO (Handle, hFlush, hPutStrLn, hClose, hSetBinaryMode, hSetBuffering, BufferMode(..))
-import System.Process (CreateProcess(..), StdStream(..), ProcessHandle, createProcess, proc, terminateProcess, waitForProcess)
+import System.Process
+    ( CreateProcess(..), StdStream(..), ProcessHandle, createProcess, proc
+    , terminateProcess, waitForProcess )
 
 import UmbraVox.Network.ProviderCatalog
     ( TransportProviderId(..)
@@ -313,6 +315,7 @@ fromHex hex
     | otherwise = Just (BS.pack (decodeHexPairs hex))
   where
     decodeHexPairs [] = []
+    decodeHexPairs [_] = []
     decodeHexPairs (hi:lo:rest) =
         (fromIntegral (digitToInt hi) * 16 + fromIntegral (digitToInt lo))
             : decodeHexPairs rest

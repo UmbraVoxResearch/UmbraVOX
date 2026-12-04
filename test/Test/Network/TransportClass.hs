@@ -102,7 +102,8 @@ testUnsupportedProviderFailsClosed :: IO Bool
 testUnsupportedProviderFailsClosed = do
     result <- try (connectWithProviderTryPorts ProviderSignal "127.0.0.1" [7853]) :: IO (Either IOError AnyTransport)
     case result of
-        Left err -> assertEq "unsupported provider runtime failure mentions provider" True ("ProviderSignal" `isInfixOf` show err)
+        Left err -> assertEq "unsupported provider runtime failure mentions provider"
+            True ("ProviderSignal" `isInfixOf` show err)
         Right _ -> assertEq "unsupported provider runtime should fail" True False
 
 testUnsupportedProviderFailureMatrix :: IO Bool

@@ -82,7 +82,8 @@ testInitAndSingleMessage = do
                     decResult <- ratchetDecrypt bob header ct tag
                     case decResult of
                         Left err        -> putStrLn ("  FAIL: ratchetDecrypt: " ++ show err) >> pure False
-                        Right Nothing   -> putStrLn "  FAIL: Init + single message A->B (decryption failed)" >> pure False
+                        Right Nothing   ->
+                            putStrLn "  FAIL: Init + single message A->B (decryption failed)" >> pure False
                         Right (Just (_, pt)) -> assertEq "Init + single message A->B" msg pt
 
 ------------------------------------------------------------------------
@@ -120,13 +121,16 @@ testMultipleMessagesOneDirection = do
                                             dr2 <- ratchetDecrypt bob1 h2 ct2 tag2
                                             case dr2 of
                                                 Left e -> putStrLn ("  FAIL: dec msg2: " ++ show e) >> pure False
-                                                Right Nothing -> putStrLn "  FAIL: Multi A->B msg2 decrypt" >> pure False
+                                                Right Nothing ->
+                                                    putStrLn "  FAIL: Multi A->B msg2 decrypt" >> pure False
                                                 Right (Just (bob2, pt2)) -> do
                                                     ok2 <- assertEq "Multi A->B msg2" msg2 pt2
                                                     dr3 <- ratchetDecrypt bob2 h3 ct3 tag3
                                                     case dr3 of
-                                                        Left e -> putStrLn ("  FAIL: dec msg3: " ++ show e) >> pure False
-                                                        Right Nothing -> putStrLn "  FAIL: Multi A->B msg3 decrypt" >> pure False
+                                                        Left e ->
+                                                            putStrLn ("  FAIL: dec msg3: " ++ show e) >> pure False
+                                                        Right Nothing ->
+                                                            putStrLn "  FAIL: Multi A->B msg3 decrypt" >> pure False
                                                         Right (Just (_, pt3)) -> do
                                                             ok3 <- assertEq "Multi A->B msg3" msg3 pt3
                                                             pure (ok1 && ok2 && ok3)
@@ -207,8 +211,10 @@ testOutOfOrder = do
                                                     ok2 <- assertEq "OOO msg2 (delivered second)" msg2 pt2
                                                     r1 <- ratchetDecrypt bob2 h1 ct1 tag1
                                                     case r1 of
-                                                        Left e -> putStrLn ("  FAIL: OOO dec1: " ++ show e) >> pure False
-                                                        Right Nothing -> putStrLn "  FAIL: OOO msg1 decrypt" >> pure False
+                                                        Left e ->
+                                                            putStrLn ("  FAIL: OOO dec1: " ++ show e) >> pure False
+                                                        Right Nothing ->
+                                                            putStrLn "  FAIL: OOO msg1 decrypt" >> pure False
                                                         Right (Just (_, pt1)) -> do
                                                             ok1 <- assertEq "OOO msg1 (delivered third)" msg1 pt1
                                                             pure (ok3 && ok2 && ok1)

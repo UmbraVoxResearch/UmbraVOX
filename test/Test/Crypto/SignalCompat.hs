@@ -352,13 +352,16 @@ testRatchetMultiMessage = do
                                             d2 <- signalRatchetDecrypt bob1 h2 ct2 tag2
                                             case d2 of
                                                 Left err -> putStrLn ("  FAIL: multi dec2: " ++ err) >> pure False
-                                                Right Nothing -> putStrLn "  FAIL: multi msg2 decrypt Nothing" >> pure False
+                                                Right Nothing ->
+                                                    putStrLn "  FAIL: multi msg2 decrypt Nothing" >> pure False
                                                 Right (Just (bob2, pt2)) -> do
                                                     ok2 <- assertEq "Multi-msg A->B msg2" msg2 pt2
                                                     d3 <- signalRatchetDecrypt bob2 h3 ct3 tag3
                                                     case d3 of
-                                                        Left err -> putStrLn ("  FAIL: multi dec3: " ++ err) >> pure False
-                                                        Right Nothing -> putStrLn "  FAIL: multi msg3 decrypt Nothing" >> pure False
+                                                        Left err ->
+                                                            putStrLn ("  FAIL: multi dec3: " ++ err) >> pure False
+                                                        Right Nothing ->
+                                                            putStrLn "  FAIL: multi msg3 decrypt Nothing" >> pure False
                                                         Right (Just (_, pt3)) -> do
                                                             ok3 <- assertEq "Multi-msg A->B msg3" msg3 pt3
                                                             pure (ok1 && ok2 && ok3)

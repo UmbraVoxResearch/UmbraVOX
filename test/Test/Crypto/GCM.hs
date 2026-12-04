@@ -35,9 +35,11 @@ testTC16Enc :: IO Bool
 testTC16Enc = do
     let key = hexDecode "feffe9928665731c6d6a8f9467308308feffe9928665731c6d6a8f9467308308"
         nonce = hexDecode "cafebabefacedbaddecaf888"
-        pt = hexDecode "d9313225f88406e5a55909c5aff5269a86a7a9531534f7da2e4c303d8a318a721c3c0c95956809532fcf0e2449a6b525b16aedf5aa0de657ba637b391aafd255"
+        pt = hexDecode ("d9313225f88406e5a55909c5aff5269a86a7a9531534f7da2e4c303d8a318a721c3c0c95956809532fcf0e2449a6b5"
+                <> "25b16aedf5aa0de657ba637b391aafd255")
         (ct, tag) = gcmEncrypt key nonce BS.empty pt
-        ctOk = hexEncode ct == "522dc1f099567d07f47f37a32a84427d643a8cdcbfe5c0c97598a2bd2555d1aa8cb08e48590dbb3da7b08b1056828838c5f61e6393ba7a0abcc9f662898015ad"
+        ctOk = hexEncode ct == ("522dc1f099567d07f47f37a32a84427d643a8cdcbfe5c0c97598a2bd2555d1aa8cb08e48590dbb3da7b08b"
+                <> "1056828838c5f61e6393ba7a0abcc9f662898015ad")
         tagOk = hexEncode tag == "b094dac5d93471bdec1a502270e3cc6c"
     assertEq "NIST TC16 encrypt" True (ctOk && tagOk)
 
@@ -46,9 +48,11 @@ testTC16Dec :: IO Bool
 testTC16Dec = do
     let key = hexDecode "feffe9928665731c6d6a8f9467308308feffe9928665731c6d6a8f9467308308"
         nonce = hexDecode "cafebabefacedbaddecaf888"
-        ct = hexDecode "522dc1f099567d07f47f37a32a84427d643a8cdcbfe5c0c97598a2bd2555d1aa8cb08e48590dbb3da7b08b1056828838c5f61e6393ba7a0abcc9f662898015ad"
+        ct = hexDecode ("522dc1f099567d07f47f37a32a84427d643a8cdcbfe5c0c97598a2bd2555d1aa8cb08e48590dbb3da7b08b10568288"
+                <> "38c5f61e6393ba7a0abcc9f662898015ad")
         tag = hexDecode "b094dac5d93471bdec1a502270e3cc6c"
-        expected = "d9313225f88406e5a55909c5aff5269a86a7a9531534f7da2e4c303d8a318a721c3c0c95956809532fcf0e2449a6b525b16aedf5aa0de657ba637b391aafd255"
+        expected = ("d9313225f88406e5a55909c5aff5269a86a7a9531534f7da2e4c303d8a318a721c3c0c95956809532fcf0e2449a6b525b1"
+                <> "6aedf5aa0de657ba637b391aafd255")
     case gcmDecrypt key nonce BS.empty ct tag of
         Just pt -> assertEq "NIST TC16 decrypt" expected (hexEncode pt)
         Nothing -> putStrLn "  FAIL: NIST TC16 decrypt (tag rejected)" >> pure False

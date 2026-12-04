@@ -5,8 +5,11 @@ module Test.TUI.Sim.SettingsEdge (runTests) where
 
 import Data.IORef (readIORef, writeIORef)
 import qualified Data.Map.Strict as Map
+import Data.Maybe (isJust, isNothing)
+import qualified Data.Set as Set
 import Test.Util (assertEq)
 import Test.TUI.Sim.Util
+import UmbraVox.Network.Discovery (DiscoveryManager(..), DiscoverySource(..))
 import UmbraVox.TUI.Types
 import UmbraVox.TUI.Input (handleSettingsDlg, handleDialog)
 
@@ -41,6 +44,8 @@ runTests = do
         , testClearHistoryEmpty
         -- Unknown key
         , testUnknownKeyKeepsOpen
+        -- DHT source toggle (MVP-NET-DHT)
+        , testDHTToggleStartsAndStopsNode
         ]
     pure (and results)
 
@@ -285,7 +290,9 @@ testClearHistoryYES = do
     feedPrompt st "YES"
     -- Check the session history is cleared
     sessions <- readIORef (cfgSessions (asConfig st))
-    let si = snd (head (Map.toAscList sessions))
+    let si = case Map.toAscList sessions of
+            (entry : _) -> snd entry
+            [] -> error "test: expected a session in the map, found none"
     hist <- readIORef (siHistory si)
     assertEq "clear history YES -> empty" [] hist
 
@@ -298,7 +305,9 @@ testClearHistoryNo = do
     handleSettingsDlg st (KeyChar '9')
     feedPrompt st "no"
     sessions <- readIORef (cfgSessions (asConfig st))
-    let si = snd (head (Map.toAscList sessions))
+    let si = case Map.toAscList sessions of
+            (entry : _) -> snd entry
+            [] -> error "test: expected a session in the map, found none"
     hist <- readIORef (siHistory si)
     assertEq "clear history 'no' -> unchanged" ["msg1", "msg2"] hist
 
@@ -311,7 +320,9 @@ testClearHistoryEmpty = do
     handleSettingsDlg st (KeyChar '9')
     feedPrompt st ""
     sessions <- readIORef (cfgSessions (asConfig st))
-    let si = snd (head (Map.toAscList sessions))
+    let si = case Map.toAscList sessions of
+            (entry : _) -> snd entry
+            [] -> error "test: expected a session in the map, found none"
     hist <- readIORef (siHistory si)
     assertEq "clear history empty -> unchanged" ["msg1", "msg2"] hist
 
@@ -326,3 +337,33 @@ testUnknownKeyKeepsOpen = do
     handleSettingsDlg st (KeyChar 'z')
     dlg <- readIORef (asDialogMode st)
     assertEq "unknown key 'z' keeps settings open" True (isDlgSettings dlg)
+
+------------------------------------------------------------------------
+-- DHT source toggle (Discovery tab, option '6') — MVP-NET-DHT
+------------------------------------------------------------------------
+
+-- | Toggling DiscDHT on the Discovery tab starts the Noise IK DHT node
+-- (enabled flag, DiscDHT source, service registered in the
+-- DiscoveryManager); toggling it again stops it.
+testDHTToggleStartsAndStopsNode :: IO Bool
+testDHTToggleStartsAndStopsNode = do
+    st <- mkTestState
+    writeIORef (cfgDHTPort (asConfig st)) 19207
+    writeIORef (asDialogTab st) 1
+    writeIORef (asDialogMode st) (Just DlgSettings)
+    handleSettingsDlg st (KeyChar '6')
+    on1 <- readIORef (cfgDHTEnabled (asConfig st))
+    src1 <- readIORef (cfgDiscoverySources (asConfig st))
+    svc1 <- readIORef (dmDHTService (cfgDiscoveryManager (asConfig st)))
+    writeIORef (asDialogMode st) (Just DlgSettings)
+    handleSettingsDlg st (KeyChar '6')
+    on2 <- readIORef (cfgDHTEnabled (asConfig st))
+    src2 <- readIORef (cfgDiscoverySources (asConfig st))
+    svc2 <- readIORef (dmDHTService (cfgDiscoveryManager (asConfig st)))
+    r1 <- assertEq "DHT toggle on: enabled flag" True on1
+    r2 <- assertEq "DHT toggle on: source set" True (Set.member DiscDHT src1)
+    r3 <- assertEq "DHT toggle on: service registered" True (isJust svc1)
+    r4 <- assertEq "DHT toggle off: enabled flag" False on2
+    r5 <- assertEq "DHT toggle off: source cleared" False (Set.member DiscDHT src2)
+    r6 <- assertEq "DHT toggle off: service stopped" True (isNothing svc2)
+    pure (r1 && r2 && r3 && r4 && r5 && r6)

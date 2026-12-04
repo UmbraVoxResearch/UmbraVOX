@@ -16,7 +16,12 @@ import qualified Data.Set as Set
 import UmbraVox.BuildProfile
     ( BuildPlugin, PluginManifest, PackagedPluginRuntime )
 import UmbraVox.App.Types (SessionInfo)
+import UmbraVox.Chat.Contacts (ContactList)
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey)
+import UmbraVox.Identity.Store (IdentityStore)
+import UmbraVox.Identity.Pin (InvEndpoint(..))
+import UmbraVox.Network.Rendezvous.Client (RendezvousTarget(..))
+import UmbraVox.Protocol.Group (GroupId, GroupState)
 import UmbraVox.Network.ProviderCatalog
     ( CachedTransportProvider, ProviderManifest, TransportProvider )
 import UmbraVox.Network.Discovery (DiscoveryManager, DiscoverySource)
@@ -106,4 +111,21 @@ data AppConfig = AppConfig
     -- M24.4: DHT settings
     , cfgDHTEnabled          :: IORef Bool
     , cfgDHTBootstrapNodes   :: IORef [String]
+    , cfgDHTPort             :: IORef Int
+    -- MVP-ID-01/02: canonical in-memory contacts and the encrypted identity
+    -- store handle (Nothing until unlock succeeds).  Contacts loaded from
+    -- the store replace this list; they are never merged with untrusted
+    -- discovery results.
+    , cfgContacts            :: IORef ContactList
+    , cfgIdentityStore       :: IORef (Maybe IdentityStore)
+    -- MVP-GRP-01: live group state keyed by group id.  Group state is
+    -- memory-only in the MVP profile (D04-A/D10-B); no roster, sender key
+    -- or message history is persisted.
+    , cfgGroups              :: IORef (Map GroupId GroupState)
+    -- MVP-NET-DHT / MVP-NET-03: presence publication inputs.  Nothing is
+    -- advertised until the user configures a reachable endpoint; the
+    -- rendezvous service is opt-in and never required.
+    , cfgAdvertisedEndpoints :: IORef [InvEndpoint]
+    , cfgRendezvousTarget    :: IORef (Maybe RendezvousTarget)
+    , cfgPresenceThread      :: IORef (Maybe ThreadId)
     }

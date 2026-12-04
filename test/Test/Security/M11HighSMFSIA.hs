@@ -1,4 +1,6 @@
 -- SPDX-License-Identifier: Apache-2.0
+-- Test-only oracle use of reference primitives (WARNING-annotated); not production.
+{-# OPTIONS_GHC -Wno-deprecations #-}
 -- | M11 High-priority State Machine, Forward Secrecy, Metadata/Traffic,
 -- and Identity/Auth tests — final remaining batch.
 --
@@ -25,7 +27,6 @@ import UmbraVox.App.RuntimeLog (redactedFieldKeys)
 import UmbraVox.Crypto.Curve25519 (x25519, x25519Basepoint)
 import UmbraVox.Crypto.Export (encryptExport, decryptExport)
 import UmbraVox.Crypto.HKDF (hkdfSHA256Extract)
-import UmbraVox.Crypto.SecureBytes (toByteString)
 import UmbraVox.Crypto.Signal.DoubleRatchet
     ( RatchetState(..), RatchetHeader(..), RatchetError(..)
     , ratchetInitAlice, ratchetInitBob
@@ -473,7 +474,8 @@ testFS006RatchetPubkeyExposure = do
                                                             -- (c) After DH ratchet, pubkey changes
                                                             ok3 <- assertEq "FS-006 DH ratchet step: pubkey changes"
                                                                        True (rhDHPublic hdr1 /= rhDHPublic hdr3)
-                                                            putStrLn "  INFO: FS-006 header carries only DH pubkey; private key is never transmitted"
+                                                            putStrLn ("  INFO: FS-006 header carries only DH pubkey; pr"
+                                                                    <> "ivate key is never transmitted")
                                                             pure (ok1 && ok2 && ok3)
                                                 _ -> putStrLn "  FAIL: FS-006 Alice dec Bob reply" >> pure False
                                 _ -> putStrLn "  FAIL: FS-006 Bob dec msg1 failed" >> pure False
@@ -558,7 +560,8 @@ testFS008SkippedKeyLifetime = do
                                                     putStrLn "  FAIL: FS-008 msg1 from cache failed"
                                                     pure False
 
-                                            putStrLn "  INFO: FS-008 cache eviction occurs at maxTotalSkipped=5000 entries"
+                                            putStrLn ("  INFO: FS-008 cache eviction occurs at maxTotalSkipped=5000 ent"
+                                                    <> "ries")
                                             pure (ok1 && ok2 && ok3)
                                         _ -> putStrLn "  FAIL: FS-008 msg3 decrypt failed" >> pure False
 

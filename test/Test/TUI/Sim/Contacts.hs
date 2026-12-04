@@ -48,7 +48,7 @@ testContactDownEmpty = do
 testContactUpWithSessions :: IO Bool
 testContactUpWithSessions = do
     st <- mkTestState
-    addTestSession (asConfig st) "a" >> addTestSession (asConfig st) "b" >> addTestSession (asConfig st) "c"
+    _ <- addTestSession (asConfig st) "a" >> addTestSession (asConfig st) "b" >> addTestSession (asConfig st) "c"
     writeIORef (asSelected st) 2
     handleContact st KeyUp
     sel <- readIORef (asSelected st)
@@ -57,7 +57,7 @@ testContactUpWithSessions = do
 testContactDownWithSessions :: IO Bool
 testContactDownWithSessions = do
     st <- mkTestState
-    addTestSession (asConfig st) "a" >> addTestSession (asConfig st) "b" >> addTestSession (asConfig st) "c"
+    _ <- addTestSession (asConfig st) "a" >> addTestSession (asConfig st) "b" >> addTestSession (asConfig st) "c"
     writeIORef (asSelected st) 0
     handleContact st KeyDown
     sel <- readIORef (asSelected st)
@@ -81,7 +81,7 @@ testContactEnterResetsScroll = do
 testContactDownClampAtEnd :: IO Bool
 testContactDownClampAtEnd = do
     st <- mkTestState
-    addTestSession (asConfig st) "a" >> addTestSession (asConfig st) "b" >> addTestSession (asConfig st) "c"
+    _ <- addTestSession (asConfig st) "a" >> addTestSession (asConfig st) "b" >> addTestSession (asConfig st) "c"
     writeIORef (asSelected st) 2
     handleContact st KeyDown
     sel <- readIORef (asSelected st)

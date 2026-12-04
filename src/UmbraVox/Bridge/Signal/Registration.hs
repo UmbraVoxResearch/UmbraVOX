@@ -25,18 +25,20 @@ module UmbraVox.Bridge.Signal.Registration
     , runProvisioning
     ) where
 
+import Control.Exception (IOException, finally, try)
 import Data.Bits (xor)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
 import Data.List (stripPrefix)
 import Data.Word (Word32, Word64)
 
+import UmbraVox.App.Defaults (provisioningMessageTimeoutUs, provisioningUuidTimeoutUs)
 import UmbraVox.Bridge.Signal.WebSocket
-    ( SignalWSConnection
+    ( SignalWSConnection, WSError
     , WSMessage(..), WSRequest(..), WSResponse(..)
-    , connectSignalWSPath, disconnectSignalWS, recvWSMessage, sendWSMessage
+    , connectSignalWSPath, disconnectSignalWS, recvWSMessageWithin, sendWSMessage
     )
-import UmbraVox.Crypto.AES (aesDecrypt)
+import qualified UmbraVox.Crypto.Generated.FFI.AES256 as AESFFI
 import UmbraVox.Crypto.ConstantTime (constantEq)
 import qualified UmbraVox.Crypto.Generated.FFI.Ed25519Extended as Ed25519FFI
 import qualified UmbraVox.Crypto.Generated.FFI.HKDF as HKDFFFI
@@ -243,13 +245,16 @@ completeRegistration rs encryptedMsg
                     expectedMac <- HMACFFI.hmacSHA256 macKey (ephPub <> iv <> ciphertext)
                     if not (constantEq mac expectedMac)
                         then pure (Left (ProvisioningDecryptFailed "HMAC verification failed"))
-                        else case aes256CbcPkcs7Decrypt aesKey iv ciphertext of
-                            Nothing -> pure (Left (ProvisioningDecryptFailed "AES-256-CBC decrypt failed"))
-                            Just pt -> case decodeProvisioningDataProto pt of
-                                Nothing -> pure (Left (ProvisioningParseFailed "failed to decode provisioning protobuf"))
-                                Just pd -> pure (case validateProvisioningData pd of
-                                    Left e  -> Left e
-                                    Right _ -> Right pd)
+                        else do
+                            mPt <- aes256CbcPkcs7Decrypt aesKey iv ciphertext
+                            case mPt of
+                                Nothing -> pure (Left (ProvisioningDecryptFailed "AES-256-CBC decrypt failed"))
+                                Just pt -> case decodeProvisioningDataProto pt of
+                                    Nothing -> pure (Left (ProvisioningParseFailed
+                                        "failed to decode provisioning protobuf"))
+                                    Just pd -> pure (case validateProvisioningData pd of
+                                        Left e  -> Left e
+                                        Right _ -> Right pd)
 
 -- | Generate a prekey bundle for upload to the Signal-Server.
 --
@@ -346,28 +351,35 @@ decodeProvisioningEnvelope bs
             else Right (ephPub, iv, ciphertext, mac)
 
 -- | AES-256-CBC decryption with PKCS7 unpadding.
-aes256CbcPkcs7Decrypt :: ByteString -> ByteString -> ByteString -> Maybe ByteString
+--
+-- M40.49: the block decryption goes through the generated FFI seam
+-- (@FFI.AES256@) rather than the reference module directly.  The bridge
+-- currently delegates to the Haskell reference (link-probe-only generated C,
+-- see csrc/generated/aes256.c), so this path is NOT yet constant-time; the
+-- M36B.10 AES extraction is what replaces it (MVP-CR-03 / D06-B).  HMAC is
+-- verified over (ephPub, iv, ciphertext) before decryption and the AES key
+-- is an HKDF output, so a timing leak here exposes only per-message
+-- plaintext block structure to a local observer until that lands.
+aes256CbcPkcs7Decrypt :: ByteString -> ByteString -> ByteString -> IO (Maybe ByteString)
 aes256CbcPkcs7Decrypt key iv ciphertext
-    | BS.length key /= 32 = Nothing
-    | BS.length iv /= 16 = Nothing
-    | BS.null ciphertext = Nothing
-    | BS.length ciphertext `mod` 16 /= 0 = Nothing
-    | otherwise =
-        let blocks = chunk16 ciphertext
-            ptBlocks = cbcDecryptBlocks key iv blocks
-            pt = BS.concat ptBlocks
-        in pkcs7Unpad16 pt
+    | BS.length key /= 32 = pure Nothing
+    | BS.length iv /= 16 = pure Nothing
+    | BS.null ciphertext = pure Nothing
+    | BS.length ciphertext `mod` 16 /= 0 = pure Nothing
+    | otherwise = do
+        ptBlocks <- cbcDecryptBlocks key iv (chunk16 ciphertext)
+        pure (pkcs7Unpad16 (BS.concat ptBlocks))
 
-cbcDecryptBlocks :: ByteString -> ByteString -> [ByteString] -> [ByteString]
-cbcDecryptBlocks _key _iv [] = []
-cbcDecryptBlocks key iv (c0:cs) =
-    let p0 = xorBS (aesDecrypt key c0) iv
-    in p0 : go c0 cs
+cbcDecryptBlocks :: ByteString -> ByteString -> [ByteString] -> IO [ByteString]
+cbcDecryptBlocks _key _iv [] = pure []
+cbcDecryptBlocks key iv (c0:cs) = do
+    d0 <- AESFFI.aesDecrypt key c0
+    (xorBS d0 iv :) <$> go c0 cs
   where
-    go _prev [] = []
-    go prev (c:rest) =
-        let p = xorBS (aesDecrypt key c) prev
-        in p : go c rest
+    go _prev [] = pure []
+    go prev (c:rest) = do
+        d <- AESFFI.aesDecrypt key c
+        (xorBS d prev :) <$> go c rest
 
 chunk16 :: ByteString -> [ByteString]
 chunk16 bs
@@ -472,13 +484,16 @@ runProvisioning
     -> IO (Either RegistrationError ProvisioningData)
 runProvisioning rs onUuidAssigned = do
     let (host, port) = extractHostPort (rsServerUrl rs)
-    connResult <- connectSignalWSPath host port BS.empty "/v1/websocket/provisioning/"
+    -- connectSignalWSPath reports ordinary network failures as 'Left'; a
+    -- refused, unreachable or stalling server must not escape as an
+    -- exception from an Either-returning API (M40.61).
+    connResult <- try (connectSignalWSPath host port BS.empty "/v1/websocket/provisioning/")
+                 :: IO (Either IOException (Either WSError SignalWSConnection))
     case connResult of
-        Left wsErr -> pure (Left (ServerError (show wsErr)))
-        Right conn -> do
-            result <- provisioningSession rs conn onUuidAssigned
-            disconnectSignalWS conn
-            pure result
+        Left err -> pure (Left (ServerError (show err)))
+        Right (Left wsErr) -> pure (Left (ServerError (show wsErr)))
+        Right (Right conn) ->
+            provisioningSession rs conn onUuidAssigned `finally` disconnectSignalWS conn
 
 -- | Internal: run the provisioning exchange over an established connection.
 provisioningSession
@@ -487,8 +502,9 @@ provisioningSession
     -> (RegistrationState -> IO ())
     -> IO (Either RegistrationError ProvisioningData)
 provisioningSession rs conn onUuidAssigned = do
-    -- Phase 1: receive UUID assignment from server.
-    msg1Result <- recvWSMessage conn
+    -- Phase 1: receive UUID assignment from server.  Bounded: the server
+    -- owes us this immediately after the upgrade (M40.61).
+    msg1Result <- recvWSMessageWithin provisioningUuidTimeoutUs conn
     case msg1Result of
         Left wsErr -> pure (Left (ServerError (show wsErr)))
         Right msg1 ->
@@ -503,7 +519,9 @@ provisioningSession rs conn onUuidAssigned = do
                                          , rsPhase = PhaseAwaitingProvisionMessage }
                             onUuidAssigned rs'
                             -- Phase 2: receive encrypted provisioning message.
-                            msg2Result <- recvWSMessage conn
+                            -- Bounded by a user-time budget: it arrives only
+                            -- after the primary device scans the QR code.
+                            msg2Result <- recvWSMessageWithin provisioningMessageTimeoutUs conn
                             case msg2Result of
                                 Left wsErr -> pure (Left (ServerError (show wsErr)))
                                 Right msg2 ->
@@ -582,7 +600,7 @@ findSubstring needle = go 0
     go _ []  = Nothing
     go i str
         | take n str == needle = Just i
-        | otherwise            = go (i + 1) (tail str)
+        | otherwise            = go (i + 1) (drop 1 str)
 
 -- | Extract hostname and port from a URL string.
 --
@@ -591,7 +609,7 @@ findSubstring needle = go 0
 extractHostPort :: String -> (String, Int)
 extractHostPort url =
     let (scheme, rest) = case stripPrefix "https://" url of
-                           Just r  -> ("https", r)
+                           Just r  -> ("https" :: String, r)
                            Nothing -> case stripPrefix "http://" url of
                                         Just r  -> ("http", r)
                                         Nothing -> ("https", url)
@@ -599,7 +617,7 @@ extractHostPort url =
         (hostPart, portStr) = break (== ':') hostPortPath
         defaultPort         = if scheme == "https" then 443 else 8080
         port                = case portStr of
-                                (':':p) -> case reads p of
+                                (':':p) -> case reads p :: [(Int, String)] of
                                              [(pn, "")] -> pn
                                              _          -> defaultPort
                                 _       -> defaultPort

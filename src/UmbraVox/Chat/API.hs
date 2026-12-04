@@ -37,7 +37,7 @@ import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as BS8
 import System.IO (hPutStrLn, stderr)
 
-import UmbraVox.App.Config (AppConfig(..), ConnectionMode(..))
+import UmbraVox.App.Config (AppConfig(..))
 import UmbraVox.Crypto.ConstantTime (constantEq)
 import UmbraVox.Crypto.Random (randomBytes)
 
@@ -342,7 +342,7 @@ isPrivateAddress host
 parseRequest :: String -> Either String RPCRequest
 parseRequest input =
     let trimmed = dropWhile (== ' ') input
-    in if null trimmed || head trimmed /= '{'
+    in if null trimmed || take 1 trimmed /= "{"
        then Left "parse error: expected JSON object"
        else case extractField "jsonrpc" trimmed of
            Nothing -> Left "parse error: missing jsonrpc field"
@@ -370,9 +370,9 @@ extractField key json =
         Nothing -> Nothing
         Just rest ->
             let afterColon = dropWhile (\c -> c == ' ' || c == ':') rest
-            in if null afterColon || head afterColon /= '"'
+            in if null afterColon || take 1 afterColon /= "\""
                then Nothing
-               else Just (takeJsonString (tail afterColon))
+               else Just (takeJsonString (drop 1 afterColon))
 
 -- | Extract a raw (unquoted) field value — works for numbers and strings.
 extractRawField :: String -> String -> Maybe String
@@ -393,30 +393,32 @@ extractParams json =
         Nothing -> []
         Just rest ->
             let afterColon = dropWhile (\c -> c == ' ' || c == ':') rest
-            in if null afterColon || head afterColon /= '{'
+            in if null afterColon || take 1 afterColon /= "{"
                then []
-               else parseParamPairs (tail afterColon)
+               else parseParamPairs (drop 1 afterColon)
 
 -- | Parse key-value pairs from inside a params object.
 parseParamPairs :: String -> [(String, String)]
 parseParamPairs [] = []
 parseParamPairs s =
     let trimmed = dropWhile (\c -> c == ' ' || c == ',') s
-    in if null trimmed || head trimmed == '}'
+    in if null trimmed || take 1 trimmed == "}"
        then []
-       else case head trimmed of
-           '"' -> let key = takeJsonString (tail trimmed)
-                      afterKey = dropJsonString (tail trimmed)
-                      afterColon = dropWhile (\c -> c == ' ' || c == ':') afterKey
-                  in if null afterColon
-                     then []
-                     else case head afterColon of
-                         '"' -> let val = takeJsonString (tail afterColon)
-                                    rest = dropJsonString (tail afterColon)
-                                in (key, val) : parseParamPairs rest
-                         _   -> let val = takeRawValue afterColon
-                                    rest = dropRawValue afterColon
-                                in (key, val) : parseParamPairs rest
+       else case trimmed of
+           '"' : rest0 ->
+               let key = takeJsonString rest0
+                   afterKey = dropJsonString rest0
+                   afterColon = dropWhile (\c -> c == ' ' || c == ':') afterKey
+               in if null afterColon
+                  then []
+                  else case afterColon of
+                      '"' : rest1 ->
+                          let val = takeJsonString rest1
+                              rest = dropJsonString rest1
+                          in (key, val) : parseParamPairs rest
+                      _ -> let val = takeRawValue afterColon
+                               rest = dropRawValue afterColon
+                           in (key, val) : parseParamPairs rest
            _ -> []  -- unexpected token
 
 -- | Find the substring after a needle in a haystack.
@@ -424,7 +426,7 @@ findAfter :: String -> String -> Maybe String
 findAfter _needle [] = Nothing
 findAfter needle haystack
     | needle `isPrefixOf` haystack = Just (drop (length needle) haystack)
-    | otherwise = findAfter needle (tail haystack)
+    | otherwise = findAfter needle (drop 1 haystack)
 
 -- | Read a JSON string (after the opening quote) up to the closing quote.
 -- Handles \" escapes.

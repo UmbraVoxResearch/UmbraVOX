@@ -1,4 +1,6 @@
 -- SPDX-License-Identifier: Apache-2.0
+-- Test-only oracle use of reference primitives (WARNING-annotated); not production.
+{-# OPTIONS_GHC -Wno-deprecations #-}
 -- | Differential tests: C implementations vs Haskell oracle.
 --
 -- For each crypto primitive, runs the same input through both the
@@ -104,7 +106,8 @@ testSHA512Differential = do
             [ ("abc", strToBS "abc")
             , ("empty", BS.empty)
             , ("single-a", BS.singleton 0x61)
-            , ("two-block", strToBS "abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmnhijklmnoijklmnopjklmnopqklmnopqrlmnopqrsmnopqrstnopqrstu")
+            , ("two-block", strToBS ("abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmnhijklmnoijklmnopjklmnopqk"
+                    <> "lmnopqrlmnopqrsmnopqrstnopqrstu"))
             ]
     results <- forM vectors $ \(name, input) -> do
         let hsResult = SHA512.sha512 input
@@ -179,10 +182,16 @@ testHKDFDifferential = do
 
     results <- forM [(ikm1,salt1,info1,len1,"tc1"),(ikm2,salt2,info2,len2,"tc2")] $
         \(ikm, salt, info, len, name) -> do
-            -- RFC 5869 TC1/TC2 use HMAC-SHA-256; compare like-for-like
+            -- RFC 5869 TC1/TC2 use HMAC-SHA-256; compare like-for-like.
+            -- M40.48: this compared hkdfSHA256 (reference) against FFI 'hkdf',
+            -- which since M27.6.4 is the SHA-512 bridge, so every vector
+            -- "diverged" the first time the suite ran on the build host.
+            -- The same inputs are also run through both SHA-512 bridges.
             let hsResult = HKDF.hkdfSHA256 salt ikm info len
-            ffiResult <- FFIHKDF.hkdf salt ikm info len
-            let match = hsResult == ffiResult
+            ffiResult <- FFIHKDF.hkdfSHA256 salt ikm info len
+            let hs512 = HKDF.hkdf salt ikm info len
+            ffi512 <- FFIHKDF.hkdf salt ikm info len
+            let match = hsResult == ffiResult && hs512 == ffi512
             if match
                 then pure True
                 else do
@@ -201,7 +210,8 @@ testChaCha20Differential = do
     let key   = hexDecode "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
         nonce = hexDecode "000000000000004a00000000"
         counter = 1 :: Word32
-        plaintext = strToBS "Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it."
+        plaintext = strToBS ("Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the futur"
+                <> "e, sunscreen would be it.")
 
     let hsResult = ChaCha20.chacha20Encrypt key nonce counter plaintext
     ffiResult <- FFIChaCha20.chacha20Encrypt key nonce counter plaintext

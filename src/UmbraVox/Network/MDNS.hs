@@ -1,11 +1,26 @@
 -- SPDX-License-Identifier: Apache-2.0
 {-# LANGUAGE CPP #-}
--- | mDNS/DNS-SD LAN peer discovery
+-- | Standards-conformant mDNS/DNS-SD LAN discovery (MVP-NET-01).
 --
--- Announces our presence on the local network via UDP multicast and
--- listens for other UmbraVOX peers advertising @_umbravox._tcp.local@.
+-- This module replaces the earlier custom text payload that was sent to the
+-- reserved mDNS port.  Announcements and queries are now real DNS messages
+-- (RFC 1035 wire format) carrying DNS-SD records (RFC 6763) over multicast
+-- DNS (RFC 6762):
 --
--- See: doc/spec/network.md
+--   * @PTR _umbravox._tcp.local -> <instance>._umbravox._tcp.local@
+--   * @SRV <instance>._umbravox._tcp.local -> port, target@
+--   * @TXT <instance>._umbravox._tcp.local -> "id=<ephemeral-id>"@
+--
+-- Privacy: the TXT @id@ is a per-boot ephemeral value derived from the
+-- identity key and a random nonce (HKDF-SHA-512), never the raw fingerprint.
+-- No display name is broadcast.  Discovery is only a source of untrusted
+-- endpoint hints; it never auto-connects or promotes a candidate to a
+-- trusted contact.
+--
+-- The parser is strict and bounded: packet size, record counts, name length,
+-- compression-pointer jumps, label length, TXT keys, port range and instance
+-- consistency are all enforced.  Duplicate or ambiguous records are
+-- rejected.
 module UmbraVox.Network.MDNS
     ( MDNSPeer(..)
     , startMDNS
@@ -20,75 +35,87 @@ module UmbraVox.Network.MDNS
     , deriveEphemeralId
     , isSelfAnnouncement
     , updatePeerList
+    , prunePeers
+      -- * DNS wire helpers (exported for tests)
+    , mdnsMaxPacket
+    , mdnsMaxPeers
+    , mdnsQuery
+    , encodeName
+    , parseNameAt
+    , encodeTXT
+    , decodeTXT
+    , encodeSRV
+    , decodeSRV
     ) where
 
+import Control.Concurrent (ThreadId, forkIO, killThread, threadDelay)
+import Control.Concurrent.MVar (MVar, newMVar, readMVar, modifyMVar, modifyMVar_)
+import Control.Exception (SomeException, bracket, catch)
+import Control.Monad (forever, void)
+import Data.Bits (shiftL, shiftR, (.&.))
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as C8
-import Control.Concurrent.MVar (MVar, newMVar, readMVar, modifyMVar_)
-import Data.Word (Word8, Word32)
-import Control.Concurrent (ThreadId, forkIO, killThread, threadDelay)
-import Control.Exception (SomeException, bracket, catch)
-import Control.Monad (forever, void)
-import Data.Time.Clock.POSIX (getPOSIXTime)
+import Data.Char (intToDigit)
+import Data.List (sortOn)
+import Data.Word (Word16, Word32)
 import Foreign.C.Types (CInt(..))
 import Foreign.Marshal.Alloc (allocaBytes)
 import Foreign.Ptr (Ptr, castPtr)
 import Foreign.Storable (pokeByteOff)
+import Data.Time.Clock.POSIX (getPOSIXTime)
 import qualified Network.Socket as NS
 import Network.Socket (tupleToHostAddress)
 import qualified Network.Socket.ByteString as NSB
+import System.IO (hPutStrLn, stderr)
 
 import UmbraVox.App.Defaults (mdnsAnnounceIntervalUs, mdnsPeerEvictionSeconds)
 import qualified UmbraVox.Crypto.Generated.FFI.HKDF as HKDFFFI
 import UmbraVox.Crypto.Random (randomBytes)
 
 ------------------------------------------------------------------------
--- Types
+-- Types and constants
 ------------------------------------------------------------------------
 
 -- | A peer discovered via mDNS on the local network.
 data MDNSPeer = MDNSPeer
-    { mdnsPubkey   :: !ByteString  -- ^ SHA-256 fingerprint of peer's public key
-    , mdnsName     :: !(Maybe String) -- ^ Advertised display name
-    , mdnsIP       :: !String      -- ^ IPv4 address
-    , mdnsPort     :: !Int         -- ^ TCP listening port
-    , mdnsLastSeen :: !Int         -- ^ POSIX timestamp of last announcement
+    { mdnsPubkey   :: !ByteString     -- ^ 32-byte ephemeral instance id
+    , mdnsName     :: !(Maybe String) -- ^ ephemeral service instance label
+    , mdnsIP       :: !String         -- ^ IPv4 address from the packet source
+    , mdnsPort     :: !Int            -- ^ TCP listening port
+    , mdnsLastSeen :: !Int            -- ^ POSIX timestamp of last announcement
     } deriving stock (Show, Eq)
-
--- | Multicast group for mDNS (RFC 6762).
-mdnsGroup :: String
-mdnsGroup = "224.0.0.251"
 
 -- | Standard mDNS port.
 mdnsPort_ :: Int
 mdnsPort_ = 5353
+
+-- | Maximum accepted mDNS packet size (classic Ethernet MTU).
+mdnsMaxPacket :: Int
+mdnsMaxPacket = 1500
+
+-- | Maximum peers retained in the bounded cache.
+mdnsMaxPeers :: Int
+mdnsMaxPeers = 64
 
 -- | Service name for UmbraVOX discovery.
 serviceName :: ByteString
 serviceName = "_umbravox._tcp.local"
 
 -- | Announcement interval in microseconds.
--- Sourced from 'UmbraVox.App.Defaults.mdnsAnnounceIntervalUs'.
 announceIntervalUs :: Int
 announceIntervalUs = mdnsAnnounceIntervalUs
 
 -- | Seconds before a peer is evicted from the peer list.
--- Sourced from 'UmbraVox.App.Defaults.mdnsPeerEvictionSeconds'.
 peerEvictionSeconds :: Int
 peerEvictionSeconds = mdnsPeerEvictionSeconds
 
 -- | Derive a 32-byte ephemeral mDNS identity from the long-term identity
--- key and a per-boot random nonce.  The result is used in place of the raw
--- pubkey fingerprint in announcements so that passive LAN observers cannot
--- correlate announcements across reboots or link them to a persistent
--- identity.
+-- key and a per-boot random nonce.
 --
 -- > ephemeralId = HKDF-SHA-512(salt=nonce, ikm=identityKey,
 -- >                            info="UmbraVox_mDNS_v1", len=32)
-deriveEphemeralId :: ByteString  -- ^ Identity key (pubkey fingerprint)
-                  -> ByteString  -- ^ Per-boot random nonce (32 bytes)
-                  -> IO ByteString  -- ^ 32-byte ephemeral ID
+deriveEphemeralId :: ByteString -> ByteString -> IO ByteString
 deriveEphemeralId identityKey bootNonce =
     HKDFFFI.hkdf bootNonce identityKey "UmbraVox_mDNS_v1" 32
 
@@ -99,17 +126,6 @@ deriveEphemeralId identityKey bootNonce =
 foreign import ccall unsafe "setsockopt"
     c_setsockopt :: CInt -> CInt -> CInt -> Ptr () -> CInt -> IO CInt
 
--- | IPPROTO_IP (0) and IP_ADD_MEMBERSHIP.
---
--- Finding: IP_ADD_MEMBERSHIP was hardcoded to 35, which is Linux-specific.
--- Vulnerability: Using the wrong constant on macOS/BSD/Solaris causes the
---   setsockopt call to silently fail or apply the wrong option, preventing
---   multicast group membership and breaking mDNS discovery entirely on
---   non-Linux POSIX platforms.
--- Fix: Use CPP to select the correct platform constant at compile time:
---   12 on Darwin/macOS and BSDs, 19 on Solaris/illumos, 35 on Linux.
--- Verified: Each target platform compiles with its correct constant; the
---   Linux default path is unchanged and all existing tests continue to pass.
 ipprotoIP :: CInt
 ipprotoIP = 0
 
@@ -120,9 +136,19 @@ ipAddMembership = 12
 ipAddMembership :: CInt
 ipAddMembership = 19
 #else
--- Linux default
 ipAddMembership :: CInt
 ipAddMembership = 35
+#endif
+
+#if defined(darwin_HOST_OS) || defined(freebsd_HOST_OS) || defined(openbsd_HOST_OS) || defined(netbsd_HOST_OS)
+ipMulticastLoop :: CInt
+ipMulticastLoop = 11
+#elif defined(solaris2_HOST_OS)
+ipMulticastLoop :: CInt
+ipMulticastLoop = 18
+#else
+ipMulticastLoop :: CInt
+ipMulticastLoop = 34
 #endif
 
 ------------------------------------------------------------------------
@@ -131,25 +157,15 @@ ipAddMembership = 35
 
 -- | Start mDNS discovery.
 --
--- Spawns a background thread that:
---
--- 1. Announces our service every 60 seconds.
--- 2. Listens for peer announcements and updates the peer list.
---
--- Privacy: Announcements use an ephemeral ID derived from the identity key
--- and a per-boot random nonce via HKDF, so the raw pubkey fingerprint is
--- never broadcast.  The display name is also omitted.  This prevents
--- passive observers on the LAN from correlating announcements to a
--- persistent identity or learning user-chosen names.
---
--- Returns the discovered-peer list reference and the thread identifier.
+-- Spawns a background thread that announces our service periodically and
+-- listens for peer announcements.  Discovery never auto-connects; callers
+-- consume 'getDiscoveredPeers' and perform their own consent checks.
 startMDNS :: Int -> String -> ByteString -> IO (MVar [MDNSPeer], ThreadId)
 startMDNS ourPort _ourName ourPubkey = do
-    -- Generate a per-boot nonce so the ephemeral ID changes every restart.
     bootNonce <- randomBytes 32
     ephemeralId <- deriveEphemeralId ourPubkey bootNonce
     peersRef <- newMVar []
-    tid <- forkIO (runMDNS ourPort "" ephemeralId peersRef)
+    tid <- forkIO (runMDNS ourPort ephemeralId peersRef)
     pure (peersRef, tid)
 
 -- | Stop the mDNS discovery thread.
@@ -161,38 +177,35 @@ getDiscoveredPeers :: MVar [MDNSPeer] -> IO [MDNSPeer]
 getDiscoveredPeers = readMVar
 
 ------------------------------------------------------------------------
--- Internal — mDNS event loop
+-- Internal — event loop
 ------------------------------------------------------------------------
 
 -- | Main mDNS loop: announce and listen on a shared UDP multicast socket.
-runMDNS :: Int -> String -> ByteString -> MVar [MDNSPeer] -> IO ()
-runMDNS ourPort ourName ourPubkey peersRef =
+runMDNS :: Int -> ByteString -> MVar [MDNSPeer] -> IO ()
+runMDNS ourPort ourId peersRef =
     bracket openMulticastSocket NS.close $ \sock -> do
-        -- Spawn a separate thread for periodic announcements.
-        _ <- forkIO (announceLoop sock ourPort ourName ourPubkey)
-        listenLoop sock peersRef ourPort ourPubkey
-  `catch` \(_e :: SomeException) -> pure ()
+        _ <- forkIO (announceLoop sock ourPort ourId)
+        listenLoop sock peersRef ourPort ourId
+  `catch` \e -> do
+      -- Worker failures must be visible; a silently dead discovery thread
+      -- looks like "no peers" and misleads the user.
+      hPutStrLn stderr ("mDNS worker failed: " ++ show (e :: SomeException))
+      ioError (userError "mDNS worker terminated")
 
 -- | Open a UDP socket and join the mDNS multicast group.
 openMulticastSocket :: IO NS.Socket
 openMulticastSocket = do
     sock <- NS.socket NS.AF_INET NS.Datagram NS.defaultProtocol
     NS.setSocketOption sock NS.ReuseAddr 1
-    -- SO_REUSEPORT allows multiple processes to bind to the same mDNS port
     NS.setSocketOption sock NS.ReusePort 1
     let bindAddr = NS.SockAddrInet (fromIntegral mdnsPort_) 0
     NS.bind sock bindAddr
-    -- Join the multicast group via raw setsockopt.
     let mcastAddr = tupleToHostAddress (224, 0, 0, 251)
         localAddr = tupleToHostAddress (0, 0, 0, 0)
     joinMulticast sock mcastAddr localAddr
-    -- Enable multicast loopback so peers on the same machine can discover each other
     enableMulticastLoop sock
     pure sock
 
--- | Join a multicast group using IP_ADD_MEMBERSHIP via raw setsockopt.
---
--- The ip_mreq struct is 8 bytes: multicast address (4) + local interface (4).
 joinMulticast :: NS.Socket -> NS.HostAddress -> NS.HostAddress -> IO ()
 joinMulticast sock mcastAddr localAddr =
     allocaBytes 8 $ \ptr -> do
@@ -201,199 +214,380 @@ joinMulticast sock mcastAddr localAddr =
         NS.withFdSocket sock $ \fd ->
             void (c_setsockopt fd ipprotoIP ipAddMembership (castPtr ptr) 8)
 
--- | Finding: IP_MULTICAST_LOOP was hardcoded to 34, which is Linux-specific.
--- Vulnerability: Same class of bug as IP_ADD_MEMBERSHIP — wrong option number
---   on macOS/BSD/Solaris silently disables loopback or touches an unrelated
---   socket option, so same-host peer discovery fails on non-Linux platforms.
--- Fix: CPP constant selection mirrors the IP_ADD_MEMBERSHIP fix above:
---   11 on Darwin/macOS and BSDs, 18 on Solaris/illumos, 34 on Linux.
--- Verified: Constant is resolved at compile time per target; Linux path and
---   all existing tests are unchanged.
-#if defined(darwin_HOST_OS) || defined(freebsd_HOST_OS) || defined(openbsd_HOST_OS) || defined(netbsd_HOST_OS)
-ipMulticastLoop :: CInt
-ipMulticastLoop = 11
-#elif defined(solaris2_HOST_OS)
-ipMulticastLoop :: CInt
-ipMulticastLoop = 18
-#else
--- Linux default
-ipMulticastLoop :: CInt
-ipMulticastLoop = 34
-#endif
-
--- | Enable IP_MULTICAST_LOOP so peers on the same machine receive each other's
--- multicast packets.
 enableMulticastLoop :: NS.Socket -> IO ()
 enableMulticastLoop sock =
     allocaBytes 4 $ \ptr -> do
-        pokeByteOff ptr 0 (1 :: Word32)  -- enable = 1
+        pokeByteOff ptr 0 (1 :: Word32)
         NS.withFdSocket sock $ \fd ->
             void (c_setsockopt fd ipprotoIP ipMulticastLoop (castPtr ptr) 4)
 
-------------------------------------------------------------------------
--- Internal — announcement
-------------------------------------------------------------------------
-
 -- | Periodically announce our service on the multicast group.
-announceLoop :: NS.Socket -> Int -> String -> ByteString -> IO ()
-announceLoop sock ourPort ourName ourPubkey = forever $ do
-    let !payload = buildAnnouncementWithName ourPort ourName ourPubkey
+announceLoop :: NS.Socket -> Int -> ByteString -> IO ()
+announceLoop sock ourPort ourId = forever $ do
+    let payload = buildAnnouncement ourPort ourId
     dest <- multicastDest
-    void (NSB.sendTo sock payload dest
-      `catch` \(_e :: SomeException) -> pure 0)
+    _ <- NSB.sendTo sock payload dest
+      `catch` \(_ :: SomeException) -> pure 0
     threadDelay announceIntervalUs
 
--- | Build an announcement payload.
---
--- Format: @_umbravox._tcp.local\\nport=NNNN;pubkey=HEXHEX@
-buildAnnouncement :: Int -> ByteString -> ByteString
-buildAnnouncement port pubkey = buildAnnouncementWithName port "" pubkey
-
--- | Build an announcement payload with the given identity bytes.
---
--- Privacy: The @pubkey@ field now carries an ephemeral ID (see
--- 'deriveEphemeralId'), NOT the raw identity key.  The display name is
--- deliberately omitted to prevent passive name harvesting on the LAN.
-buildAnnouncementWithName :: Int -> String -> ByteString -> ByteString
-buildAnnouncementWithName port _name pubkey =
-    serviceName <> "\n" <> "port=" <> C8.pack (show port)
-    <> ";pubkey=" <> toHex pubkey
-
--- | Resolve the multicast destination address.
 multicastDest :: IO NS.SockAddr
 multicastDest =
     pure (NS.SockAddrInet (fromIntegral mdnsPort_) (tupleToHostAddress (224, 0, 0, 251)))
 
-------------------------------------------------------------------------
--- Internal — listener
-------------------------------------------------------------------------
-
--- | Listen for mDNS announcements and update the peer list.
--- Filters out our own announcements based on port and pubkey.
+-- | Listen for mDNS announcements and update the bounded peer list.
 listenLoop :: NS.Socket -> MVar [MDNSPeer] -> Int -> ByteString -> IO ()
-listenLoop sock peersRef ourPort ourPubkey = forever $ do
-    (payload, srcAddr) <- NSB.recvFrom sock 1500
-    -- Finding: mdnsLastSeen was hardcoded to 0, making the timestamp field
-    --   useless and preventing stale peer eviction.
-    -- Vulnerability: Without real timestamps, peers that have gone offline
-    --   remain in the list indefinitely, causing stale connection attempts.
-    -- Fix: Stamp each parsed peer with the current POSIX second and evict
-    --   peers not seen within 3 announce intervals (30 s) on each update.
-    -- Verified: 'parseAnnouncement' now takes an Int timestamp argument;
-    --   'updatePeerList' filters out peers older than 'peerEvictionSeconds'.
-    now <- fmap (floor :: Double -> Int) (fmap realToFrac getPOSIXTime)
+listenLoop sock peersRef ourPort ourId = forever $ do
+    (payload, srcAddr) <- NSB.recvFrom sock mdnsMaxPacket
+    now <- floor <$> getPOSIXTime
     case parseAnnouncement payload srcAddr now of
-        Nothing   -> pure ()
+        Nothing -> pure ()
         Just peer ->
-            -- Skip our own announcements
-            if isSelfAnnouncement ourPort ourPubkey peer
+            if isSelfAnnouncement ourPort ourId peer
                 then pure ()
                 else updatePeerList peersRef peer now
 
--- | Parse an incoming announcement payload into an 'MDNSPeer'.
--- Takes the current POSIX second so the record is stamped on arrival.
-parseAnnouncement :: ByteString -> NS.SockAddr -> Int -> Maybe MDNSPeer
-parseAnnouncement payload srcAddr now = do
-    -- Check that it starts with our service name.
-    let (header, rest) = BS.breakSubstring "\n" payload
-    if header /= serviceName || BS.null rest
-        then Nothing
-        else do
-            let body = BS.drop 1 rest  -- skip newline
-            port   <- parseField "port=" body
-            pubkey <- parseHexField "pubkey=" body
-            let mName = parseOptionalName body
-            let ip = addrToIP srcAddr
-            Just MDNSPeer
-                { mdnsPubkey   = pubkey
-                , mdnsName     = mName
-                , mdnsIP       = ip
-                , mdnsPort     = safeReadPort (C8.unpack port)
-                , mdnsLastSeen = now
-                }
-
--- | Extract a field value from a semicolon-separated key=value string.
-parseField :: ByteString -> ByteString -> Maybe ByteString
-parseField key body =
-    let parts = C8.split ';' body
-    in  case filter (BS.isPrefixOf key) parts of
-            (match : _) -> Just (BS.drop (BS.length key) match)
-            []          -> Nothing
-
-parseOptionalName :: ByteString -> Maybe String
-parseOptionalName body =
-    case parseField "name=" body of
-        Just raw ->
-            let name = C8.unpack raw
-            in if null name then Nothing else Just name
-        Nothing -> Nothing
-
-sanitizeName :: String -> String
-sanitizeName =
-    take 64
-    . filter (\c -> let cp = fromEnum c in cp >= 0x20 && cp <= 0x7E && c /= ';')
-
--- | Extract and decode a hex-encoded field.
-parseHexField :: ByteString -> ByteString -> Maybe ByteString
-parseHexField key body = do
-    hexVal <- parseField key body
-    fromHex hexVal
-
--- | Check whether a discovered peer record is our own announcement.
-isSelfAnnouncement :: Int -> ByteString -> MDNSPeer -> Bool
-isSelfAnnouncement ourPort ourPubkey peer =
-    mdnsPort peer == ourPort && mdnsPubkey peer == ourPubkey
-
 ------------------------------------------------------------------------
--- Internal — peer list management
+-- DNS wire encoding
 ------------------------------------------------------------------------
 
--- | Insert or update a peer in the list, and evict stale entries.
+-- | Encode a dotted name without compression.
+encodeName :: [ByteString] -> ByteString
+encodeName labels = BS.concat (map label labels) <> BS.singleton 0
+  where
+    label l
+        | BS.null l || BS.length l > 63 = BS.singleton 0
+        | otherwise = BS.singleton (fromIntegral (BS.length l)) <> l
+
+-- | Parse a possibly-compressed name starting at @pos@.
 --
--- Deduplicates by public key fingerprint.  Any peer whose 'mdnsLastSeen'
--- timestamp is older than 'peerEvictionSeconds' relative to @now@ is
--- removed at the same time.
+-- Returns the name (dot-joined labels) and the offset just after the name
+-- at the original position.  Backwards-only compression pointers and a
+-- jump budget prevent decompression loops.
+parseNameAt :: ByteString -> Int -> Maybe (ByteString, Int)
+parseNameAt bs start = go start (0 :: Int) ([] :: [ByteString])
+  where
+    go pos jumps acc
+        | jumps > 128 = Nothing
+        | pos < 0 || pos >= BS.length bs = Nothing
+        | otherwise =
+            let b = BS.index bs pos
+            in if b == 0
+                then Just (BS.intercalate "." (reverse acc), pos + 1)
+                else if b .&. 0xC0 == 0xC0
+                    then
+                        if pos + 1 >= BS.length bs
+                            then Nothing
+                            else
+                                let ptr = (fromIntegral (b .&. 0x3F) `shiftL` 8)
+                                        + fromIntegral (BS.index bs (pos + 1)) :: Int
+                                in if ptr >= pos
+                                    then Nothing
+                                    else go ptr (jumps + 1) acc
+                    else
+                        let l = fromIntegral b :: Int
+                        in if l == 0 || l > 63 || pos + 1 + l > BS.length bs
+                            then Nothing
+                            else go (pos + 1 + l) jumps (BS.take l (BS.drop (pos + 1) bs) : acc)
+
+-- | Encode a TXT record as a single character-string.
+encodeTXT :: ByteString -> ByteString
+encodeTXT txt
+    | BS.null txt || BS.length txt > 255 = BS.singleton 0
+    | otherwise = BS.singleton (fromIntegral (BS.length txt)) <> txt
+
+-- | Decode TXT rdata into its character-strings.
+decodeTXT :: ByteString -> Maybe [ByteString]
+decodeTXT = go
+  where
+    go bs
+        | BS.null bs = Just []
+        | otherwise =
+            let l = fromIntegral (BS.head bs) :: Int
+            in if l == 0 || BS.length bs < 1 + l
+                then Nothing
+                else (BS.take l (BS.drop 1 bs) :) <$> go (BS.drop (1 + l) bs)
+
+-- | Encode SRV rdata.
+encodeSRV :: Word16 -> Word16 -> Word16 -> ByteString -> ByteString
+encodeSRV priority weight port target =
+    word16 priority <> word16 weight <> word16 port <> encodeName (splitName target)
+  where
+    word16 w = BS.pack [fromIntegral (w `shiftR` 8), fromIntegral (w .&. 0xff)]
+
+-- | Decode SRV rdata (priority, weight, port, target).
+decodeSRV :: ByteString -> Maybe (Word16, Word16, Word16, ByteString)
+decodeSRV bs
+    | BS.length bs < 8 = Nothing
+    | otherwise =
+        let b i = fromIntegral (BS.index bs i) :: Int
+            priority = fromIntegral (b 0 * 256 + b 1)
+            weight = fromIntegral (b 2 * 256 + b 3)
+            port = fromIntegral (b 4 * 256 + b 5)
+        in case parseNameAt bs 6 of
+            Nothing -> Nothing
+            Just (target, _) -> Just (priority, weight, port, target)
+
+-- | Decode SRV rdata within a DNS message, allowing name compression.
+decodeSRVAt :: ByteString -> Int -> Maybe (Word16, Word16, Word16, ByteString)
+decodeSRVAt bs rstart
+    | rstart + 8 > BS.length bs = Nothing
+    | otherwise =
+        let b i = fromIntegral (BS.index bs (rstart + i)) :: Int
+            priority = fromIntegral (b 0 * 256 + b 1)
+            weight = fromIntegral (b 2 * 256 + b 3)
+            port = fromIntegral (b 4 * 256 + b 5)
+        in case parseNameAt bs (rstart + 6) of
+            Nothing -> Nothing
+            Just (target, _) -> Just (priority, weight, port, target)
+
+-- | Build a DNS query for the UmbraVOX service (PTR).
+mdnsQuery :: ByteString
+mdnsQuery =
+    header 0 0x0000 1 0 0 0
+        <> encodeName ["_umbravox", "_tcp", "local"]
+        <> BS.pack [0, 12]   -- QTYPE PTR
+        <> BS.pack [0, 1]    -- QCLASS IN
+  where
+    header :: Word16 -> Word16 -> Word16 -> Word16 -> Word16 -> Word16 -> ByteString
+    header ident flags qd an ns ar =
+        word16 ident <> word16 flags <> word16 qd <> word16 an
+            <> word16 ns <> word16 ar
+    word16 :: Word16 -> ByteString
+    word16 w = BS.pack [fromIntegral (w `shiftR` 8), fromIntegral (w .&. 0xff)]
+
+-- | Build a DNS-SD announcement (unsolicited mDNS response).
+--
+-- Records: PTR service -> instance, SRV instance -> port/target, TXT
+-- instance -> ephemeral id.  No display name, no A record; peers use the
+-- UDP source address.
+buildAnnouncement :: Int -> ByteString -> ByteString
+buildAnnouncement port pubkey
+    | port < 1 || port > 65535 = BS.empty
+    | BS.length pubkey /= 32 = BS.empty
+    | otherwise =
+        header 0 0x8400 0 3 0 0
+            <> rr (encodeName ["_umbravox", "_tcp", "local"]) 12 0x0001 120
+                (encodeName [instanceLabel, "_umbravox", "_tcp", "local"])
+            <> rr (encodeName [instanceLabel, "_umbravox", "_tcp", "local"])
+                33 0x8001 120 srvRData
+            <> rr (encodeName [instanceLabel, "_umbravox", "_tcp", "local"])
+                16 0x8001 120 txtRData
+  where
+    instanceLabel = instanceLabelFromId pubkey
+    srvRData = encodeSRV 0 0 (fromIntegral port)
+        (instanceLabel <> ".local")
+    txtRData = encodeTXT ("id=" <> C8.pack (toHex pubkey))
+    header :: Word16 -> Word16 -> Word16 -> Word16 -> Word16 -> Word16 -> ByteString
+    header ident flags qd an ns ar =
+        word16 ident <> word16 flags <> word16 qd <> word16 an
+            <> word16 ns <> word16 ar
+    word16 :: Word16 -> ByteString
+    word16 w = BS.pack [fromIntegral (w `shiftR` 8), fromIntegral (w .&. 0xff)]
+    word32 :: Word32 -> ByteString
+    word32 w = BS.pack
+        [ fromIntegral (w `shiftR` 24 .&. 0xff)
+        , fromIntegral (w `shiftR` 16 .&. 0xff)
+        , fromIntegral (w `shiftR` 8 .&. 0xff)
+        , fromIntegral (w .&. 0xff)
+        ]
+    rr :: ByteString -> Word16 -> Word16 -> Word32 -> ByteString -> ByteString
+    rr name rtype rclass ttl rdata =
+        name <> word16 rtype <> word16 rclass <> word32 ttl
+            <> word16 (fromIntegral (BS.length rdata)) <> rdata
+
+-- | Build an announcement, ignoring any display name (privacy).
+buildAnnouncementWithName :: Int -> String -> ByteString -> ByteString
+buildAnnouncementWithName port _name pubkey = buildAnnouncement port pubkey
+
+instanceLabelFromId :: ByteString -> ByteString
+instanceLabelFromId pubkey =
+    C8.pack (take 30 (toHex (BS.take 15 pubkey)))
+
+splitName :: ByteString -> [ByteString]
+splitName bs
+    | BS.null bs = []
+    | otherwise = case BS.break (== 46) bs of
+        (l, rest) -> l : splitName (BS.drop 1 rest)
+
+toHex :: ByteString -> String
+toHex = concatMap hex2 . BS.unpack
+  where
+    hex2 w = [intToDigit (fromIntegral (w `shiftR` 4)), intToDigit (fromIntegral (w .&. 0x0f))]
+
+------------------------------------------------------------------------
+-- DNS wire parsing
+------------------------------------------------------------------------
+
+-- | Parse an incoming mDNS DNS-SD response into an 'MDNSPeer'.
+--
+-- Strict validation:
+--
+--   * QR must be set and the packet must be bounded.
+--   * Record counts are bounded.
+--   * Exactly one PTR for @_umbravox._tcp.local@.
+--   * Exactly one SRV and one TXT for the same instance.
+--   * TXT contains exactly one @id=<64 hex>@ and no other keys.
+--   * Port is in 1..65535.
+parseAnnouncement :: ByteString -> NS.SockAddr -> Int -> Maybe MDNSPeer
+parseAnnouncement payload srcAddr now
+    | BS.null payload || BS.length payload > mdnsMaxPacket = Nothing
+    | BS.length payload < 12 = Nothing
+    | otherwise =
+        let flags = word16At payload 2
+            qrSet = flags .&. 0x8000 /= 0
+            qdCount = word16At payload 4
+            anCount = word16At payload 6
+            nsCount = word16At payload 8
+            arCount = word16At payload 10
+        in if not qrSet
+            || qdCount > 4 || anCount > 16 || nsCount > 4 || arCount > 8
+            then Nothing
+            else case skipQuestions payload 12 qdCount of
+                Nothing -> Nothing
+                Just pos -> parseAnswers payload pos anCount >>= \records ->
+                    case matchService payload records of
+                        Nothing -> Nothing
+                        Just (inst, port, ident) ->
+                            if BS.length ident /= 32 || port < 1 || port > 65535
+                                then Nothing
+                                else Just MDNSPeer
+                                    { mdnsPubkey = ident
+                                    , mdnsName = Just (C8.unpack inst)
+                                    , mdnsIP = addrToIP srcAddr
+                                    , mdnsPort = port
+                                    , mdnsLastSeen = now
+                                    }
+  where
+    word16At bs i = (fromIntegral (BS.index bs i) `shiftL` 8)
+        + fromIntegral (BS.index bs (i + 1)) :: Int
+
+skipQuestions :: ByteString -> Int -> Int -> Maybe Int
+skipQuestions _ pos 0 = Just pos
+skipQuestions bs pos n
+    | n < 0 = Nothing
+    | otherwise = do
+        (_, p1) <- parseNameAt bs pos
+        if p1 + 4 > BS.length bs
+            then Nothing
+            else skipQuestions bs (p1 + 4) (n - 1)
+
+-- | A parsed resource record.
+data DNSRecord = DNSRecord
+    { drName :: ByteString
+    , drType :: Int
+    , drData :: ByteString
+    , drRDataStart :: Int
+    }
+
+parseAnswers :: ByteString -> Int -> Int -> Maybe [DNSRecord]
+parseAnswers _ _ 0 = Just []
+parseAnswers bs pos n
+    | n < 0 = Nothing
+    | otherwise = do
+        (name, p1) <- parseNameAt bs pos
+        if p1 + 10 > BS.length bs
+            then Nothing
+            else do
+                let rtype = word16 bs p1
+                    rdlen = word16 bs (p1 + 8)
+                    rstart = p1 + 10
+                if rstart + rdlen > BS.length bs
+                    then Nothing
+                    else do
+                        rest <- parseAnswers bs (rstart + rdlen) (n - 1)
+                        Just (DNSRecord name rtype (BS.take rdlen (BS.drop rstart bs)) rstart : rest)
+  where
+    word16 b i = (fromIntegral (BS.index b i) `shiftL` 8) + fromIntegral (BS.index b (i + 1)) :: Int
+
+-- | Match a DNS-SD service instance and extract its port and id.
+matchService :: ByteString -> [DNSRecord] -> Maybe (ByteString, Int, ByteString)
+matchService payload records = do
+    ptrTargets <- collectPTR records
+    case ptrTargets of
+        [target] -> do
+            inst <- validInstance (takeInstance target)
+            (_, _, port, _) <- singleSRV inst
+            txt <- singleTXT inst
+            ident <- parseIdTXT txt
+            Just (inst, fromIntegral port, ident)
+        _ -> Nothing
+  where
+    takeInstance target =
+        let suffix = "._umbravox._tcp.local"
+        in if suffix `BS.isSuffixOf` target
+            then BS.take (BS.length target - BS.length suffix) target
+            else BS.empty
+    validInstance inst
+        | BS.null inst || BS.length inst > 63 = Nothing
+        | BS.any (\w -> w < 0x20 || w > 0x7E || w == 0x2E) inst = Nothing
+        | otherwise = Just inst
+    collectPTR rs =
+        let targets = [ r | r <- rs, drType r == 12, drName r == serviceName ]
+        in mapM (\r -> fst <$> parseNameAt payload (drRDataStart r)) targets
+    singleSRV inst =
+        case [ r | r <- records, drType r == 33
+                 , drName r == inst <> "._umbravox._tcp.local" ] of
+            [r] -> decodeSRVAt payload (drRDataStart r)
+            _ -> Nothing
+    singleTXT inst =
+        case [ r | r <- records, drType r == 16
+                 , drName r == inst <> "._umbravox._tcp.local" ] of
+            [r] -> decodeTXT (drData r)
+            _ -> Nothing
+    -- M40.48: the TXT value is 64 hex *characters*; the previous code handed
+    -- the text to the caller, which requires the 32 decoded key bytes, so
+    -- every well-formed announcement (including our own) was rejected.
+    parseIdTXT strings =
+        let ids = [ BS.drop 3 s | s <- strings, "id=" `BS.isPrefixOf` s ]
+        in case (ids, length strings) of
+            ([v], 1) -> decodeHexBytes v
+            _ -> Nothing
+
+-- | Strict hex decoding: even length, hex digits only, empty input allowed.
+decodeHexBytes :: ByteString -> Maybe ByteString
+decodeHexBytes = go
+  where
+    go bs
+        | BS.null bs = Just BS.empty
+        | BS.length bs < 2 = Nothing
+        | otherwise = do
+            hi <- hexVal (BS.index bs 0)
+            lo <- hexVal (BS.index bs 1)
+            rest <- go (BS.drop 2 bs)
+            pure (BS.cons (hi * 16 + lo) rest)
+    hexVal w
+        | w >= 48 && w <= 57  = Just (w - 48)   -- 0-9
+        | w >= 97 && w <= 102 = Just (w - 87)   -- a-f
+        | w >= 65 && w <= 70  = Just (w - 55)   -- A-F
+        | otherwise           = Nothing
+
+------------------------------------------------------------------------
+-- Peer list management
+------------------------------------------------------------------------
+
+-- | Insert or update a peer, cap the list and evict stale entries.
 updatePeerList :: MVar [MDNSPeer] -> MDNSPeer -> Int -> IO ()
 updatePeerList ref peer now = modifyMVar_ ref $ \peers -> pure $
     let freshEnough p = now - mdnsLastSeen p < peerEvictionSeconds
         others = filter (\p -> mdnsPubkey p /= mdnsPubkey peer && freshEnough p) peers
-    in  peer : others
+        capped = take mdnsMaxPeers (peer : others)
+    in sortOn mdnsLastSeen capped
+
+-- | Actively prune stale peers; returns the number removed.
+prunePeers :: MVar [MDNSPeer] -> Int -> IO Int
+prunePeers ref now = modifyMVar ref $ \peers -> do
+    let kept = filter (\p -> now - mdnsLastSeen p < peerEvictionSeconds) peers
+    pure (kept, length peers - length kept)
 
 ------------------------------------------------------------------------
--- Helpers — hex encoding / decoding
+-- Helpers
 ------------------------------------------------------------------------
-
--- | Encode a 'ByteString' as lowercase hexadecimal.
-toHex :: ByteString -> ByteString
-toHex = BS.concatMap (\b -> BS.pack [hexNibble (b `div` 16), hexNibble (b `mod` 16)])
-  where
-    hexNibble :: Word8 -> Word8
-    hexNibble n
-        | n < 10    = n + 0x30  -- '0'
-        | otherwise = n + 0x57  -- 'a' - 10
-
--- | Decode a hexadecimal 'ByteString'. Returns 'Nothing' on invalid input.
-fromHex :: ByteString -> Maybe ByteString
-fromHex bs
-    | odd (BS.length bs) = Nothing
-    | otherwise = Just (BS.pack (go (BS.unpack bs)))
-  where
-    go [] = []
-    go (hi : lo : rest) = (unhex hi * 16 + unhex lo) : go rest
-    go [_] = []  -- Should not happen given the length check
-
-    unhex :: Word8 -> Word8
-    unhex w
-        | w >= 0x30 && w <= 0x39 = w - 0x30
-        | w >= 0x61 && w <= 0x66 = w - 0x57
-        | w >= 0x41 && w <= 0x46 = w - 0x37
-        | otherwise              = 0
 
 -- | Safely parse a port string, returning 0 on malformed input.
 safeReadPort :: String -> Int
 safeReadPort s = case reads s of
-    [(n, "")] -> n
-    _         -> 0
+    [(n, "")] | n >= 1 && n <= 65535 -> n
+    _ -> 0
 
 -- | Extract an IPv4 address string from a 'SockAddr'.
 addrToIP :: NS.SockAddr -> String
@@ -401,3 +595,8 @@ addrToIP (NS.SockAddrInet _ hostAddr) =
     let (a, b, c, d) = NS.hostAddressToTuple hostAddr
     in  show a <> "." <> show b <> "." <> show c <> "." <> show d
 addrToIP addr = show addr
+
+-- | Check whether a discovered peer record is our own announcement.
+isSelfAnnouncement :: Int -> ByteString -> MDNSPeer -> Bool
+isSelfAnnouncement ourPort ourPubkey peer =
+    mdnsPort peer == ourPort && mdnsPubkey peer == ourPubkey

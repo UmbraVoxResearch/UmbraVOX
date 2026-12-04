@@ -1,27 +1,30 @@
 {-# LANGUAGE CPP #-}
 module Main (main) where
 
-import Control.Exception (finally)
+import Control.Exception (SomeException, finally, try)
 import Control.Monad (when)
 import Data.IORef (newIORef, readIORef, writeIORef)
 import Data.List (intercalate, isPrefixOf)
+import qualified Data.ByteString.Char8 as C8
 import System.Environment (getArgs)
 import System.Exit (ExitCode(..), exitWith)
 import System.IO (hSetBuffering, hSetEncoding, hFlush, hSetEcho, hPutStrLn, stdout, stdin, stderr, utf8, BufferMode(..))
 import System.Posix.Signals (installHandler, Handler(Catch))
 import Foreign.C.Types (CInt(..))
 import UmbraVox.App.RuntimeLog (logEvent, runtimeLoggingEnabled)
+import UmbraVox.Crypto.SecureBytes (SecureBytes, fromByteString)
 import UmbraVox.BuildProfile (buildProfileName, buildSupportsDiscovery, buildSupportsPersistentStorage)
 import UmbraVox.Protocol.Encoding (defaultPorts)
 import UmbraVox.TUI.Types
 import UmbraVox.TUI.Render (getTermSize, clampSize, calcLayout, clearScreen,
                             withRawMode, render)
 import UmbraVox.TUI.Input (eventLoop)
-import UmbraVox.TUI.RuntimeNetwork (startListenerIfNeeded)
+import UmbraVox.TUI.RuntimeNetwork (startDHTParticipation, startListenerIfNeeded, startPresenceSync)
 import UmbraVox.TUI.RuntimeSettings (restartMDNS)
 import UmbraVox.Tools.ReleaseBridge (runBridgeCommand)
 import UmbraVox.App.State (newCoreState)
-import UmbraVox.Runtime.Headless (initCoreRuntime, initCoreRuntimeNoConfig)
+import UmbraVox.Runtime.Headless
+    ( initCoreRuntimeWith, initCoreRuntimeNoConfigWith )
 import UmbraVox.App.Startup
     ( applyPersistenceAnswer
     , resolvePersistencePreference, persistenceAnswerEnables
@@ -172,6 +175,24 @@ main = do
             putStrLn "Try: build, test, verify, fstar-report, release-lane-readiness, vm-smoke, vm-image-build, vm-image-clean, firecracker-smoke, firecracker-image-build, release-sbom-generate, release-license-bundle-generate, release-license-check, release-linking, release-manifest, release-checksums, smoke-linux, smoke-appimage, lane-qemu, lane-firecracker, gate-assurance, vm-integration-test, verify-traffic, vm-forensics"
             exitWith (ExitFailure 64)
 
+-- | Prompt for the identity-store passphrase with no echo (MVP-07).
+--
+-- Returns 'Nothing' when the terminal cannot provide a passphrase (EOF,
+-- empty input or a non-interactive stdin); the caller fails closed in the
+-- strict MVP profile.  The passphrase never transits an environment
+-- variable or a world-readable file.
+promptPassphrase :: IO (Maybe SecureBytes)
+promptPassphrase = do
+    putStr "  Identity store passphrase (no echo): "
+    hFlush stdout
+    _ <- try (hSetEcho stdin False) :: IO (Either SomeException ())
+    result <- try getLine :: IO (Either SomeException String)
+    _ <- try (hSetEcho stdin True) :: IO (Either SomeException ())
+    putStrLn ""
+    case result of
+        Right line | not (null line) -> Just <$> fromByteString (C8.pack line)
+        _ -> pure Nothing
+
 runUi :: UiFlags -> IO ()
 runUi flags = do
     -- Ensure stdout handles UTF-8 for Unicode box-drawing characters
@@ -181,10 +202,13 @@ runUi flags = do
     -- Shared core init (config + identity) via headless runtime.
     -- Layer 1+2: defaults → config file (skipped when --no-config).
     -- Layer 3: CLI flags override config file values.
+    -- The identity store passphrase is prompted with no echo; headless
+    -- deployments instead set UMBRAVOX_STORE_PASSPHRASE_FILE.
     (cfg, identity) <-
         if uiNoConfig flags
-            then initCoreRuntimeNoConfig Nothing
-            else initCoreRuntime Nothing (uiSkipConfigVerify flags)
+            then initCoreRuntimeNoConfigWith Nothing (Just promptPassphrase)
+            else initCoreRuntimeWith Nothing (uiSkipConfigVerify flags)
+                    (Just promptPassphrase)
     applyUiFlags flags cfg
     debugLogging <- runtimeLoggingEnabled cfg
     (initRows, initCols) <- getTermSize
@@ -216,17 +240,36 @@ runUi flags = do
                              <*> newIORef 0        -- asEmojiPage
                              <*> newIORef ""       -- asEmojiSearch
                              <*> newIORef 0        -- asEmojiCategory
+                             <*> newIORef ""       -- asInvitationURI
     -- identity already initialized by initCoreRuntime above
     when debugLogging $ logEvent cfg "app.start" []
     activeListenPort <- readIORef (cfgListenPort cfg)
     putStrLn ""
     putStrLn $ "  Network: starting tcp listener on " ++ show activeListenPort ++ " before storage selection"
-    when (activeListenPort /= head defaultPorts) $
-        putStrLn $ "  Network: primary port " ++ show (head defaultPorts)
+    let primaryPort = case defaultPorts of
+            (p:_) -> Just p
+            [] -> Nothing
+    when (Just activeListenPort /= primaryPort) $ case primaryPort of
+        Just p -> putStrLn $ "  Network: primary port " ++ show p
             ++ " unavailable; using " ++ show activeListenPort
+        Nothing -> pure ()
     _ <- startListenerIfNeeded st identity activeListenPort "startup"
     mdnsOn <- readIORef (cfgMDNSEnabled cfg)
     when (buildSupportsDiscovery && mdnsOn) (restartMDNS st)
+    -- MVP-NET-DHT / MVP-NET-03: opt-in participation starts with the app
+    -- when the user enabled it (UMBRAVOX_DHT=1).  A DHT start failure is
+    -- reported and the preference cleared; it never blocks the session.
+    -- The rendezvous presence timer is a no-op without a configured target.
+    when buildSupportsDiscovery $ do
+        dhtOn <- readIORef (cfgDHTEnabled cfg)
+        when dhtOn $ do
+            r <- startDHTParticipation st
+            case r of
+                Left e -> do
+                    putStrLn ("  Network: DHT start failed: " ++ e)
+                    writeIORef (cfgDHTEnabled cfg) False
+                Right () -> putStrLn "  Network: DHT participation enabled"
+        startPresenceSync st
     -- Ask user about persistence mode before attempting DB download
     putStrLn ""
     putStrLn "  UmbraVOX - Post-Quantum Encrypted Messaging"

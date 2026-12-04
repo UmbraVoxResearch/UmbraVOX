@@ -1,4 +1,6 @@
 -- SPDX-License-Identifier: Apache-2.0
+-- Test-only oracle use of reference primitives (WARNING-annotated); not production.
+{-# OPTIONS_GHC -Wno-deprecations #-}
 -- | Security regression tests for M7 audit findings.
 --
 -- Each test is explicitly labelled with the M7 finding it guards against.
@@ -442,10 +444,14 @@ testDoubleRatchetMaxTotalSkipped = do
     let sharedSecret  = BS.replicate 32 0xAB
         bobSPKSecret  = BS.replicate 32 0xCD
         -- Derive Bob's SPK public key from his secret (X25519 scalar mult)
-        Just bobSPKPublic = x25519 bobSPKSecret x25519Basepoint
+        bobSPKPublic = case x25519 bobSPKSecret x25519Basepoint of
+            Just k  -> k
+            Nothing -> error "test: unexpected x25519 failure deriving Bob SPK public key"
         aliceDHSecret = BS.replicate 32 0xEF
     mAliceSt0 <- ratchetInitAlice sharedSecret bobSPKPublic aliceDHSecret
-    let Just aliceSt0 = mAliceSt0
+    let aliceSt0 = case mAliceSt0 of
+            Just st -> st
+            Nothing -> error "test: unexpected ratchetInitAlice failure"
     bobSt0   <- ratchetInitBob sharedSecret bobSPKSecret
 
     -- Alice encrypts messages 0..99, so she advances her send counter to 100.

@@ -64,6 +64,7 @@ mkTestState = do
         <*> newIORef 0           -- asEmojiPage
         <*> newIORef ""          -- asEmojiSearch
         <*> newIORef 0           -- asEmojiCategory
+        <*> newIORef ""          -- asInvitationURI
 
 calcTestLayout :: Layout
 calcTestLayout = calcLayout 40 120
@@ -107,7 +108,8 @@ addTestSessionWithHistory cfg label history = do
     mSession <- initChatSession secret dhSec peerPub
     let session = case mSession of
                       Just s  -> s
-                      Nothing -> error "addTestSessionWithHistory: initChatSession returned Nothing (impossible with random keys)"
+                      Nothing -> error ("addTestSessionWithHistory: initChatSession returned Nothing (impossible with r"
+                              <> "andom keys)")
     ref <- newIORef session
     lock <- newMVar ()
     histRef <- newIORef history

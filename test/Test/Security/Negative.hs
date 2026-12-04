@@ -295,7 +295,8 @@ testSenderKeyIterationOverMaxSkip = do
                             putStrLn "  PASS: NEG-004 SenderKey over-max-skip: Left ChainTooFarAhead"
                             pure True
                         Left other -> do
-                            putStrLn ("  PASS: NEG-004 SenderKey over-max-skip: Left error (acceptable): " ++ show other)
+                            putStrLn ("  PASS: NEG-004 SenderKey over-max-skip: Left error (acceptable): "
+                                ++ show other)
                             -- DecryptionFailed is also acceptable: the iteration
                             -- is far ahead, but the ciphertext is wrong for that
                             -- position, so GCM also rejects it.

@@ -1,4 +1,5 @@
 -- SPDX-License-Identifier: Apache-2.0
+{-# OPTIONS_GHC -Wno-deprecations #-}
 -- | Relay-assisted delivery for offline peers.
 --
 -- When direct peer-to-peer delivery fails (recipient offline), messages
@@ -10,6 +11,15 @@
 -- on poll.  Maximum relay message size defaults to 4096 bytes.
 --
 -- See: doc/spec/relay.md (planned)
+--
+-- M40.49: this module performs stealth-address point arithmetic with the
+-- pure Haskell Ed25519 reference (variable-time scalarMul).  It is excluded
+-- from the MVP (USABLE-MVP.md: not equivalent to live NAT relay) and has no
+-- production callers; every entry point that reaches the reference
+-- arithmetic is marked with a 'WARNING' pragma for its callers.  Deprecation
+-- warnings are silenced module-wide only so that the reference use inside
+-- is not re-reported at each definition; nothing outside this module is
+-- affected.
 module UmbraVox.Network.Relay
     ( RelayMailbox(..)
     , RelayConfig(..)
@@ -141,6 +151,11 @@ relayHKDFSalt = BS.replicate 32 0
 --   * ECDH fails (invalid or low-order recipient scan key)
 --   * the stealth address point is invalid (bad spend key)
 --   * the resulting blob exceeds the relay max size
+{-# WARNING depositMessage
+    "Uses variable-time Ed25519 point arithmetic (rebuildStealthAddress -> \
+    \scalarMul, pure Haskell reference) to bind the AAD: leaks the HKDF-derived \
+    \stealth scalar via timing. Excluded from the MVP (USABLE-MVP.md); requires \
+    \the D06-B Ed25519 point-arithmetic extraction before production use." #-}
 depositMessage :: RelayMailbox
                -> ByteString   -- ^ Recipient scan public key (32 bytes, X25519)
                -> ByteString   -- ^ Recipient spend public key (32 bytes, Ed25519)
@@ -204,6 +219,9 @@ depositMessage mb scanPub spendPub plaintext now cfg = do
 --   4. Returns successfully decrypted plaintexts.
 --
 -- Expired messages are pruned during the poll (same as 'pollRelay').
+{-# WARNING pollMessages
+    "Uses variable-time Ed25519 point arithmetic via tryDecryptBlob (see \
+    \depositMessage). Excluded from the MVP (USABLE-MVP.md)." #-}
 pollMessages :: RelayMailbox
              -> StealthKeys  -- ^ Our stealth keypair
              -> Word64       -- ^ Current POSIX timestamp
@@ -219,6 +237,9 @@ pollMessages mb sk now = do
 --
 -- Wire format: [ephPub(32) | viewTag(1) | tag(16) | ciphertext]
 -- Minimum blob size: 32 + 1 + 16 = 49 bytes (empty plaintext).
+{-# WARNING tryDecryptBlob
+    "Uses variable-time Ed25519 point arithmetic via rebuildStealthAddress \
+    \(see depositMessage). Excluded from the MVP (USABLE-MVP.md)." #-}
 tryDecryptBlob :: StealthKeys -> ByteString -> IO [ByteString]
 tryDecryptBlob sk blob
     | BS.length blob < 49 = pure []  -- too short, not ours
@@ -254,6 +275,9 @@ tryDecryptBlob sk blob
 -- public key.  This mirrors the computation in
 -- 'UmbraVox.Crypto.StealthAddress.computeStealthAddress' but returns
 -- only the address bytes (or Nothing on failure).
+{-# WARNING rebuildStealthAddress
+    "Uses variable-time scalarMul (pure Haskell Ed25519 reference): leaks the \
+    \HKDF-derived stealth scalar via timing. Pending D06-B extraction." #-}
 rebuildStealthAddress :: ByteString -> ByteString -> IO (Maybe ByteString)
 rebuildStealthAddress sharedSecret spendPub = do
     !stealthScalarBytes <- HKDFFFI.hkdfSHA512 relayHKDFSalt sharedSecret "UmbraVox_StealthKey_v1" 32
@@ -263,6 +287,9 @@ rebuildStealthAddress sharedSecret spendPub = do
 -- | Perform s*G + spendPub point arithmetic using the Ed25519 primitives.
 -- Imports are re-used from StealthAddress; this duplicates the logic
 -- of 'addSpendKey' to keep the relay module self-contained.
+{-# WARNING rebuildPoint
+    "Uses variable-time scalarMul (pure Haskell Ed25519 reference): leaks the \
+    \HKDF-derived stealth scalar via timing. Pending D06-B extraction." #-}
 rebuildPoint :: ByteString -> ByteString -> ByteString
 rebuildPoint stealthScalarBytes spendPubBS =
     let !s = decodeScalar stealthScalarBytes
@@ -272,6 +299,9 @@ rebuildPoint stealthScalarBytes spendPubBS =
 -- Ed25519 re-exports for point arithmetic (used in rebuildPoint).
 -- These are thin wrappers to keep import lists clean.
 
+{-# WARNING ed25519ScalarMul
+    "Variable-time double-and-add (pure Haskell Ed25519 reference): leaks \
+    \scalar bits via timing. Pending D06-B extraction." #-}
 ed25519ScalarMul :: Integer -> ExtPoint -> ExtPoint
 ed25519ScalarMul = scalarMul
 

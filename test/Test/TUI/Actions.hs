@@ -113,7 +113,9 @@ testExportImportUtf8RoundTrip = do
         Just (DlgPrompt _ onSubmit) -> onSubmit password >> pure True
         _ -> pure False
     sessions <- readIORef (cfgSessions (asConfig st))
-    let (_, si) = head (Map.toList sessions)
+    let si = case Map.toList sessions of
+            (entry : _) -> snd entry
+            [] -> error "test: expected a session in the map, found none"
     writeIORef (siHistory si) []
     startImport st
     importDlg1 <- readIORef (asDialogMode st)

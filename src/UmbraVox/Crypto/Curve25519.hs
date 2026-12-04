@@ -16,7 +16,8 @@ import qualified Data.ByteString as BS
 import Data.Word (Word8)
 
 {-# WARNING x25519
-    "Variable-time: GHC Integer arithmetic is not constant-time. Use FFI to constant-time C (e.g. libsodium) for production." #-}
+    "Variable-time: GHC Integer arithmetic is not constant-time. \
+    \Use FFI to constant-time C (e.g. libsodium) for production." #-}
 
 ------------------------------------------------------------------------
 -- RFC 7748 — Field prime p = 2^255 - 19

@@ -1,4 +1,6 @@
 -- SPDX-License-Identifier: Apache-2.0
+-- Test-only oracle use of reference primitives (WARNING-annotated); not production.
+{-# OPTIONS_GHC -Wno-deprecations #-}
 -- | Key management lifecycle tests.
 --
 -- Covers the full round-trip from key generation through persistent storage
@@ -21,7 +23,6 @@ import UmbraVox.Crypto.Random (randomBytes)
 import UmbraVox.Crypto.SecureBytes (fromByteString, toByteString, zeroAndFree)
 import UmbraVox.Crypto.Signal.DoubleRatchet
     ( RatchetState(..)
-    , RatchetError(..)
     , ratchetInitAlice
     , ratchetInitBob
     , ratchetEncrypt
@@ -187,10 +188,15 @@ testDoubleRatchetMsgKeyGone :: IO Bool
 testDoubleRatchetMsgKeyGone = do
     let sharedSecret  = BS.replicate 32 0xAB
         bobSPKSecret  = BS.replicate 32 0xCD
-        Just bobSPKPub = x25519 bobSPKSecret x25519Basepoint
+        -- Derive Bob's SPK public key from his secret (X25519 scalar mult)
+        bobSPKPub = case x25519 bobSPKSecret x25519Basepoint of
+            Just k  -> k
+            Nothing -> error "test: unexpected x25519 failure deriving Bob SPK public key"
         aliceDHSecret = BS.replicate 32 0xEF
     mAliceSt0 <- ratchetInitAlice sharedSecret bobSPKPub aliceDHSecret
-    let Just aliceSt0 = mAliceSt0
+    let aliceSt0 = case mAliceSt0 of
+            Just st -> st
+            Nothing -> error "test: unexpected ratchetInitAlice failure"
     bobSt0    <- ratchetInitBob sharedSecret bobSPKSecret
 
     -- Alice sends two messages.

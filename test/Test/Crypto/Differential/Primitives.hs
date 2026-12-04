@@ -187,7 +187,8 @@ testEd25519Vectors = do
         pk1_derived = Ed25519.ed25519PublicKey sk1
     r1 <- check "Ed25519" "rfc8032-test1-pubkey" pk1_expected pk1_derived
     -- Test 2: verify signature on empty message
-    let sig1 = hexToBS "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b"
+    let sig1 = hexToBS ("e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b4"
+            <> "6bd25bf5f0595bbe24655141438e7a100b")
     r2 <- check "Ed25519" "rfc8032-test1-verify"
         (BS.singleton 1)
         (BS.singleton (if Ed25519.ed25519Verify pk1_expected BS.empty sig1 then 1 else 0))
@@ -203,7 +204,8 @@ testEd25519Vectors = do
         pk2_derived = Ed25519.ed25519PublicKey sk2
     r4 <- check "Ed25519" "rfc8032-test2-pubkey" pk2_expected pk2_derived
     let msg2 = hexToBS "72"
-        sig2 = hexToBS "92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69da085ac1e43e15996e458f3613d0f11d8c387b2eaeb4302aeeb00d291612bb0c00"
+        sig2 = hexToBS ("92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69da085ac1e43e15996e458f3613d0f11d"
+                <> "8c387b2eaeb4302aeeb00d291612bb0c00")
     r5 <- check "Ed25519" "rfc8032-test2-pubkey-sign"
         sig2
         (Ed25519.ed25519Sign sk2 msg2)
@@ -218,10 +220,12 @@ testSHA512Vectors :: IO Bool
 testSHA512Vectors = do
     putStrLn "  [SHA-512] FIPS 180-4 vectors"
     r1 <- check "SHA-512" "empty"
-        (hexToBS "cf83e1357eefb8bdf1542850d66d8007d620e4050b5715dc83f4a921d36ce9ce47d0d13c5d85f2b0ff8318d2877eec2f63b931bd47417a81a538327af927da3e")
+        (hexToBS ("cf83e1357eefb8bdf1542850d66d8007d620e4050b5715dc83f4a921d36ce9ce47d0d13c5d85f2b0ff8318d2877eec2f63b9"
+                <> "31bd47417a81a538327af927da3e"))
         (SHA512.sha512 BS.empty)
     r2 <- check "SHA-512" "abc"
-        (hexToBS "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f")
+        (hexToBS ("ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d"
+                <> "4423643ce80e2a9ac94fa54ca49f"))
         (SHA512.sha512 (C8.pack "abc"))
     return (r1 && r2)
 
@@ -240,10 +244,12 @@ testAESGCMVectors = do
     -- TC16: 60 bytes plaintext, all-zero key variant
     let key16 = hexToBS "feffe9928665731c6d6a8f9467308308feffe9928665731c6d6a8f9467308308"
         nonce16 = hexToBS "cafebabefacedbaddecaf888"
-        pt16 = hexToBS "d9313225f88406e5a55909c5aff5269a86a7a9531534f7da2e4c303d8a318a721c3c0c95956809532fcf0e2449a6b525b16aedf5aa0de657ba637b39"
+        pt16 = hexToBS ("d9313225f88406e5a55909c5aff5269a86a7a9531534f7da2e4c303d8a318a721c3c0c95956809532fcf0e2449a6b5"
+                <> "25b16aedf5aa0de657ba637b39")
         (ct16, tag16) = GCM.gcmEncrypt key16 nonce16 BS.empty pt16
     r3 <- check "AES-GCM" "tc16-ct"
-        (hexToBS "522dc1f099567d07f47f37a32a84427d643a8cdcbfe5c0c97598a2bd2555d1aa8cb08e48590dbb3da7b08b1056828838c5f61e6393ba7a0abcc9f662") ct16
+        (hexToBS ("522dc1f099567d07f47f37a32a84427d643a8cdcbfe5c0c97598a2bd2555d1aa8cb08e48590dbb3da7b08b1056828838c5f6"
+                <> "1e6393ba7a0abcc9f662")) ct16
     r4 <- check "AES-GCM" "tc16-tag"
         (hexToBS "eb9f796c8d356fc31a8433884b696f4f") tag16
     -- Decrypt roundtrip
@@ -274,8 +280,12 @@ testChaChaPolyVectors = do
     let key = hexToBS "808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f"
         nonce = hexToBS "070000004041424344454647"
         aad = hexToBS "50515253c0c1c2c3c4c5c6c7"
-        pt = hexToBS "4c616469657320616e642047656e746c656d656e206f662074686520636c617373206f66202739393a204966204920636f756c64206f6666657220796f75206f6e6c79206f6e652074697020666f7220746865206675747572652c2073756e73637265656e20776f756c642062652069742e"
-        ct_expected = hexToBS "d31a8d34648e60db7b86afbc53ef7ec2a4aded51296e08fea9e2b5a736ee62d63dbea45e8ca9671282fafb69da92728b1a71de0a9e060b2905d6a5b67ecd3b3692ddbd7f2d778b8c9803aee328091b58fab324e4fad675945585808b4831d7bc3ff4def08e4b7a9de576d26586cec64b6116"
+        pt = hexToBS ("4c616469657320616e642047656e746c656d656e206f662074686520636c617373206f66202739393a20496620492063"
+                <> "6f756c64206f6666657220796f75206f6e6c79206f6e652074697020666f7220746865206675747572652c2073756e73637"
+                <> "265656e20776f756c642062652069742e")
+        ct_expected = hexToBS ("d31a8d34648e60db7b86afbc53ef7ec2a4aded51296e08fea9e2b5a736ee62d63dbea45e8ca9671282fafb6"
+                <> "9da92728b1a71de0a9e060b2905d6a5b67ecd3b3692ddbd7f2d778b8c9803aee328091b58fab324e4fad675945585808b48"
+                <> "31d7bc3ff4def08e4b7a9de576d26586cec64b6116")
         tag_expected = hexToBS "1ae10b594f09e26a7e902ecbd0600691"
         (ct, tag) = ChaChaPoly.chachaPolyEncrypt key nonce aad pt
     r1 <- check "ChaCha20-Poly1305" "rfc8439-ct" ct_expected ct
@@ -311,7 +321,8 @@ testSHA3Vectors = do
         (Keccak.sha3_256 (C8.pack "abc"))
     -- SHA3-512 empty
     r3 <- check "SHA3-512" "empty"
-        (hexToBS "a69f73cca23a9ac5c8b567dc185a756e97c982164fe25859e0d1dcc1475c80a615b2123af1f5f94c11e3e9402c3ac558f500199d95b6d3e301758586281dcd26")
+        (hexToBS ("a69f73cca23a9ac5c8b567dc185a756e97c982164fe25859e0d1dcc1475c80a615b2123af1f5f94c11e3e9402c3ac558f500"
+                <> "199d95b6d3e301758586281dcd26"))
         (Keccak.sha3_512 BS.empty)
     return (r1 && r2 && r3)
 
@@ -429,7 +440,8 @@ testSHA512FFICross = do
     putStrLn "  [SHA-512 FFI cross] reference vs codegen"
     let inputs = [ ("empty", BS.empty)
                  , ("abc", C8.pack "abc")
-                 , ("two-block", C8.pack "abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmnhijklmnoijklmnopjklmnopqklmnopqrlmnopqrsmnopqrstnopqrstu")
+                 , ("two-block", C8.pack ("abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmnhijklmnoijklmnopjklm"
+                         <> "nopqklmnopqrlmnopqrsmnopqrstnopqrstu"))
                  ]
     results <- forM inputs $ \(name, input) ->
         checkCross "SHA-512" name (SHA512.sha512 input) (FFISHA512.sha512 input)
@@ -488,7 +500,8 @@ testChaCha20FFICross = do
     let key   = hexToBS "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
         nonce = hexToBS "000000000000004a00000000"
         counter = 1 :: Word32
-        pt = C8.pack "Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it."
+        pt = C8.pack ("Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, suns"
+                <> "creen would be it.")
     r1 <- checkCross "ChaCha20" "rfc8439-encrypt"
         (ChaCha20.chacha20Encrypt key nonce counter pt)
         (FFIChaCha20.chacha20Encrypt key nonce counter pt)

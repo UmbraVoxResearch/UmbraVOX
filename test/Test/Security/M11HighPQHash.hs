@@ -133,7 +133,8 @@ testPQ011NTTCorrectness = do
             , (BS.pack (take 32 (cycle [0x00, 0xFF])), BS.pack (take 32 (cycle [0xFF, 0x00])))
             , (BS.pack (take 32 (cycle [0x55, 0xAA])), BS.pack (take 32 (cycle [0xAA, 0x55])))
             , (BS.pack [fromIntegral i | i <- [0..31 :: Int]], BS.pack [fromIntegral i | i <- [32..63 :: Int]])
-            , (BS.pack [fromIntegral (255 - i) | i <- [0..31 :: Int]], BS.pack [fromIntegral (255 - i) | i <- [32..63 :: Int]])
+            , (BS.pack [fromIntegral (255 - i) | i <- [0..31 :: Int]]
+              , BS.pack [fromIntegral (255 - i) | i <- [32..63 :: Int]])
             , (BS.replicate 32 0x42, BS.replicate 32 0x43)
             , (BS.replicate 32 0xDE, BS.replicate 32 0xAD)
             , (BS.replicate 32 0xBE, BS.replicate 32 0xEF)

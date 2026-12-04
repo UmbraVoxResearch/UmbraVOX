@@ -4,7 +4,7 @@
 -- We test the exported pure helpers and the key-mapping logic indirectly.
 module Test.TUI.Input (runTests) where
 
-import Test.Util (assertEq, checkProperty, PRNG, nextWord32)
+import Test.Util (assertEq, checkProperty, nextWord32)
 import UmbraVox.TUI.Input (strip')
 
 -- strip' is imported from UmbraVox.TUI.Input (now exported).

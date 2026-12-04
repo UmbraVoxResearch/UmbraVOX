@@ -1,342 +1,403 @@
 -- SPDX-License-Identifier: Apache-2.0
 {-# LANGUAGE NumericUnderscores #-}
--- | Tests for UmbraVox.Network.MDNS parsing helpers.
+-- | Tests for UmbraVox.Network.MDNS DNS-SD wire format (MVP-NET-01).
 --
--- Does NOT test actual multicast (requires network); only exercises
--- pure and quasi-pure parsing functions.
+-- Does NOT test actual multicast (requires a network); exercises the
+-- RFC 1035/6762/6763 encoder and the strict bounded parser.
 module Test.Network.MDNS (runTests) where
 
-import Control.Concurrent.MVar (MVar, newMVar)
+import Control.Concurrent.MVar (newMVar)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as C8
-import Data.List (isInfixOf)
+import Data.Bits ((.&.))
 import qualified Network.Socket as NS
+import Data.Word (Word8)
 import Test.Util (assertEq)
 import UmbraVox.Network.MDNS
-    ( MDNSPeer(..)
-    , buildAnnouncement
-    , buildAnnouncementWithName
-    , deriveEphemeralId
-    , addrToIP
-    , getDiscoveredPeers
-    , isSelfAnnouncement
-    , parseAnnouncement
-    , safeReadPort
-    , updatePeerList
-    )
 
 runTests :: IO Bool
 runTests = do
     putStrLn "Network.MDNS"
     results <- sequence
         [ testParseValid
-        , testParseValidWithName
-        , testParseInvalidNoService
-        , testParseInvalidNoFields
-        , testSafeReadPortValid
-        , testSafeReadPortInvalid
-        , testAddrToIPv4
-        , testAddrToIPNonInet
-        -- Announcement round-trip tests
-        , testBuildParseRoundtrip
-        , testBuildAnnouncementFormat
-        , testDifferentPortsDistinct
-        , testDifferentPubkeysDistinct
-        , testMultiplePeersDistinct
-        , testSelfFilterByPort
-        , testSelfFilterByPubkey
-        , testSelfFilterNegative
-        , testParseDifferentSourceAddrs
-        , testSimulatedPeerDiscoveryFlow
+        , testParseNoDisplayName
+        , testBuildRejectsBadInput
+        , testWireFormat
+        , testQueryFormat
+        , testNameCodec
+        , testNameCompressionBounds
+        , testTXTCodec
+        , testSRVCodec
+        , testRejectsMalformed
+        , testRejectsAmbiguous
+        , testRejectsBadTXT
+        , testSelfFilter
+        , testSourceAddrs
+        , testDiscoveryFlow
+        , testPeerCap
+        , testPrune
+        , testSafeReadPort
+        , testAddrToIP
         , testDeriveEphemeralId
         ]
     pure (and results)
 
--- | Fixed test timestamp (arbitrary POSIX second value for deterministic tests).
 testNow :: Int
 testNow = 1_000_000
 
--- | A valid announcement should parse successfully.
+-- 32-byte ephemeral ids used as the TXT id (and pubkey field).
+idA, idB :: ByteString
+idA = BS.pack [1 .. 32]
+idB = BS.pack [101 .. 132]
+
+addr :: (Word8, Word8, Word8, Word8) -> NS.SockAddr
+addr (a, b, c, d) = NS.SockAddrInet 5353 (NS.tupleToHostAddress (a, b, c, d))
+
+parse :: ByteString -> NS.SockAddr -> Maybe MDNSPeer
+parse payload src = parseAnnouncement payload src testNow
+
+-- | A built announcement parses back to the same id/port/source.
 testParseValid :: IO Bool
-testParseValid = do
-    let pubkeyBytes = BS.pack [0xAB, 0xCD, 0xEF, 0x01]
-        payload = buildAnnouncement 9000 pubkeyBytes
-        srcAddr = NS.SockAddrInet 5353 (NS.tupleToHostAddress (192, 168, 1, 42))
-    case parseAnnouncement payload srcAddr testNow of
+testParseValid =
+    case parse (buildAnnouncement 9000 idA) (addr (192, 168, 1, 42)) of
         Nothing -> do
             putStrLn "  FAIL: parseAnnouncement valid: expected Just, got Nothing"
             pure False
         Just peer -> do
-            a <- assertEq "parseAnnouncement valid port" 9000 (mdnsPort peer)
-            b <- assertEq "parseAnnouncement valid pubkey" pubkeyBytes (mdnsPubkey peer)
-            c <- assertEq "parseAnnouncement valid IP" "192.168.1.42" (mdnsIP peer)
+            a <- assertEq "parse valid port" 9000 (mdnsPort peer)
+            b <- assertEq "parse valid id" idA (mdnsPubkey peer)
+            c <- assertEq "parse valid IP" "192.168.1.42" (mdnsIP peer)
             pure (a && b && c)
 
--- | Finding: buildAnnouncementWithName previously broadcast the display name
---   in cleartext, enabling passive name harvesting on the LAN.
--- Vulnerability: Cleartext display names leak user identity to any device
---   on the local network sniffing mDNS traffic.
--- Fix: The name parameter is now ignored; announcements no longer include a
---   name field.  The pubkey field carries an ephemeral HKDF-derived ID
---   instead of the raw fingerprint (see M27.1.1).
--- Verified: This test confirms the name is always Nothing after the fix.
-testParseValidWithName :: IO Bool
-testParseValidWithName = do
-    let pubkeyBytes = BS.pack [0xAB, 0xCD]
-        payload = buildAnnouncementWithName 9001 "alice" pubkeyBytes
-        srcAddr = NS.SockAddrInet 5353 (NS.tupleToHostAddress (192, 168, 1, 99))
-    case parseAnnouncement payload srcAddr testNow of
+-- | Finding: the display name must never be broadcast.
+-- Vulnerability: cleartext display names enabled passive name harvesting.
+-- Fix: buildAnnouncementWithName ignores the name entirely.
+-- Verified: both builders produce byte-identical packets and the parsed
+-- instance label is derived from the ephemeral id, not the name.
+testParseNoDisplayName :: IO Bool
+testParseNoDisplayName = do
+    let withName = buildAnnouncementWithName 9001 "alice" idA
+        without = buildAnnouncement 9001 idA
+    a <- assertEq "name parameter ignored" without withName
+    b <- assertEq "packet contains no display name" False
+        (C8.pack "alice" `BS.isInfixOf` withName)
+    c <- case parse withName (addr (192, 168, 1, 99)) of
         Nothing -> do
-            putStrLn "  FAIL: parseAnnouncement valid with name: expected Just, got Nothing"
+            putStrLn "  FAIL: parse with-name announcement"
             pure False
-        Just peer -> do
-            a <- assertEq "parseAnnouncement valid name port" 9001 (mdnsPort peer)
-            b <- assertEq "parseAnnouncement valid name pubkey" pubkeyBytes (mdnsPubkey peer)
-            -- Name is now deliberately omitted from announcements (M27.1.1 privacy fix)
-            c <- assertEq "parseAnnouncement name omitted" Nothing (mdnsName peer)
-            pure (a && b && c)
-
--- | Payload missing the service name prefix should return Nothing.
-testParseInvalidNoService :: IO Bool
-testParseInvalidNoService = do
-    let payload = C8.pack "garbage\nport=9000;pubkey=aabbccdd"
-        srcAddr = NS.SockAddrInet 5353 (NS.tupleToHostAddress (10, 0, 0, 1))
-    assertEq "parseAnnouncement invalid service" Nothing (parseAnnouncement payload srcAddr testNow)
-
--- | Payload with service name but missing fields should return Nothing.
-testParseInvalidNoFields :: IO Bool
-testParseInvalidNoFields = do
-    let payload = C8.pack "_umbravox._tcp.local\nnothing=here"
-        srcAddr = NS.SockAddrInet 5353 (NS.tupleToHostAddress (10, 0, 0, 1))
-    assertEq "parseAnnouncement missing fields" Nothing (parseAnnouncement payload srcAddr testNow)
-
--- | safeReadPort with a valid port string.
-testSafeReadPortValid :: IO Bool
-testSafeReadPortValid =
-    assertEq "safeReadPort valid" 8080 (safeReadPort "8080")
-
--- | safeReadPort with invalid input returns 0.
-testSafeReadPortInvalid :: IO Bool
-testSafeReadPortInvalid = do
-    a <- assertEq "safeReadPort empty"   0 (safeReadPort "")
-    b <- assertEq "safeReadPort letters" 0 (safeReadPort "abc")
-    c <- assertEq "safeReadPort mixed"   0 (safeReadPort "80ab")
+        Just peer -> assertEq "instance label is not the display name"
+            False (mdnsName peer == Just "alice")
     pure (a && b && c)
 
--- | addrToIP formats an IPv4 SockAddr correctly.
-testAddrToIPv4 :: IO Bool
-testAddrToIPv4 = do
-    let addr = NS.SockAddrInet 1234 (NS.tupleToHostAddress (127, 0, 0, 1))
-    assertEq "addrToIP IPv4" "127.0.0.1" (addrToIP addr)
+-- | Invalid ports and id lengths produce empty packets.
+testBuildRejectsBadInput :: IO Bool
+testBuildRejectsBadInput = do
+    a <- assertEq "port 0 rejected" True (BS.null (buildAnnouncement 0 idA))
+    b <- assertEq "port 65536 rejected" True (BS.null (buildAnnouncement 65536 idA))
+    c <- assertEq "short id rejected" True
+        (BS.null (buildAnnouncement 8080 (BS.take 10 idA)))
+    d <- assertEq "long id rejected" True
+        (BS.null (buildAnnouncement 8080 (idA <> BS.singleton 0)))
+    pure (a && b && c && d)
 
--- | addrToIP on a non-IPv4 address falls back to show.
-testAddrToIPNonInet :: IO Bool
-testAddrToIPNonInet = do
-    let addr = NS.SockAddrInet6 1234 0 (0, 0, 0, 1) 0
-        result = addrToIP addr
-    -- Just verify it produces a non-empty string (exact format is Show-dependent)
-    assertEq "addrToIP non-IPv4 non-empty" True (not (null result))
-
-------------------------------------------------------------------------
--- Announcement round-trip and discovery simulation tests
-------------------------------------------------------------------------
-
--- | Build an announcement and parse it back — full round-trip.
-testBuildParseRoundtrip :: IO Bool
-testBuildParseRoundtrip = do
-    let pubkey = BS.pack [0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08]
-        port = 7853
-        payload = buildAnnouncement port pubkey
-        srcAddr = NS.SockAddrInet 5353 (NS.tupleToHostAddress (10, 0, 0, 5))
-    case parseAnnouncement payload srcAddr testNow of
-        Nothing -> putStrLn "  FAIL: round-trip: got Nothing" >> pure False
-        Just peer -> do
-            a <- assertEq "round-trip port" port (mdnsPort peer)
-            b <- assertEq "round-trip IP" "10.0.0.5" (mdnsIP peer)
-            c <- assertEq "round-trip pubkey" pubkey (mdnsPubkey peer)
-            pure (a && b && c)
-
--- | Verify announcement format contains service name and fields.
-testBuildAnnouncementFormat :: IO Bool
-testBuildAnnouncementFormat = do
-    let payload = buildAnnouncement 9999 (BS.pack [0xAA, 0xBB])
-        str = C8.unpack payload
-    a <- assertEq "format has service" True (isInfixOf "_umbravox._tcp.local" str)
-    b <- assertEq "format has port" True (isInfixOf "port=9999" str)
-    c <- assertEq "format has pubkey" True (isInfixOf "pubkey=" str)
-    pure (a && b && c)
-
--- | Two announcements on different ports produce different peers.
-testDifferentPortsDistinct :: IO Bool
-testDifferentPortsDistinct = do
-    let pubkey = BS.pack [0x11, 0x22]
-        srcAddr = NS.SockAddrInet 5353 (NS.tupleToHostAddress (192, 168, 1, 1))
-        p1 = parseAnnouncement (buildAnnouncement 7853 pubkey) srcAddr testNow
-        p2 = parseAnnouncement (buildAnnouncement 8080 pubkey) srcAddr testNow
-    case (p1, p2) of
-        (Just a, Just b) -> assertEq "different ports" True (mdnsPort a /= mdnsPort b)
-        _ -> putStrLn "  FAIL: different ports: parse failed" >> pure False
-
--- | Two announcements with different pubkeys produce different peers.
-testDifferentPubkeysDistinct :: IO Bool
-testDifferentPubkeysDistinct = do
-    let srcAddr = NS.SockAddrInet 5353 (NS.tupleToHostAddress (192, 168, 1, 1))
-        pk1 = BS.pack [0x11, 0x22]
-        pk2 = BS.pack [0x33, 0x44]
-        p1 = parseAnnouncement (buildAnnouncement 7853 pk1) srcAddr testNow
-        p2 = parseAnnouncement (buildAnnouncement 7853 pk2) srcAddr testNow
-    case (p1, p2) of
-        (Just a, Just b) -> assertEq "different pubkeys" True (mdnsPubkey a /= mdnsPubkey b)
-        _ -> putStrLn "  FAIL: different pubkeys: parse failed" >> pure False
-
--- | Parse announcements from multiple source addresses.
-testMultiplePeersDistinct :: IO Bool
-testMultiplePeersDistinct = do
-    let pubkey = BS.pack [0xAA]
-        payload = buildAnnouncement 7853 pubkey
-        addr1 = NS.SockAddrInet 5353 (NS.tupleToHostAddress (192, 168, 1, 10))
-        addr2 = NS.SockAddrInet 5353 (NS.tupleToHostAddress (192, 168, 1, 20))
-        addr3 = NS.SockAddrInet 5353 (NS.tupleToHostAddress (192, 168, 1, 30))
-    case (parseAnnouncement payload addr1 testNow, parseAnnouncement payload addr2 testNow,
-          parseAnnouncement payload addr3 testNow) of
-        (Just a, Just b, Just c) -> do
-            ok1 <- assertEq "peer 1 IP" "192.168.1.10" (mdnsIP a)
-            ok2 <- assertEq "peer 2 IP" "192.168.1.20" (mdnsIP b)
-            ok3 <- assertEq "peer 3 IP" "192.168.1.30" (mdnsIP c)
-            pure (ok1 && ok2 && ok3)
-        _ -> putStrLn "  FAIL: multi-peer: parse failed" >> pure False
-
--- | Self-filtering: a peer with our own port should be detectable.
-testSelfFilterByPort :: IO Bool
-testSelfFilterByPort = do
-    let ourPort = 7853
-        ourPubkey = BS.pack [0x01, 0x02]
-        payload = buildAnnouncement ourPort ourPubkey
-        srcAddr = NS.SockAddrInet 5353 (NS.tupleToHostAddress (127, 0, 0, 1))
-    case parseAnnouncement payload srcAddr testNow of
-        Nothing -> putStrLn "  FAIL: self-filter: parse failed" >> pure False
-        Just peer -> do
-            a <- assertEq "self-filter: same port detected" ourPort (mdnsPort peer)
-            b <- assertEq "self-filter: matches local identity" True (isSelfAnnouncement ourPort ourPubkey peer)
-            pure (a && b)
-
--- | Self-filtering: a peer with our pubkey should be detectable for filtering.
-testSelfFilterByPubkey :: IO Bool
-testSelfFilterByPubkey = do
-    let ourPubkey = BS.pack [0xDE, 0xAD, 0xBE, 0xEF]
-        payload = buildAnnouncement 9999 ourPubkey
-        srcAddr = NS.SockAddrInet 5353 (NS.tupleToHostAddress (127, 0, 0, 1))
-    case parseAnnouncement payload srcAddr testNow of
-        Nothing -> putStrLn "  FAIL: self-filter pubkey: parse failed" >> pure False
-        Just peer -> do
-            a <- assertEq "self-filter: pubkey matches" ourPubkey (mdnsPubkey peer)
-            b <- assertEq "self-filter: pubkey path matches local identity" True (isSelfAnnouncement 9999 ourPubkey peer)
-            pure (a && b)
-
--- | Announcements from a different port or pubkey should not be filtered as self.
-testSelfFilterNegative :: IO Bool
-testSelfFilterNegative = do
-    let ourPort = 7853
-        ourPubkey = BS.pack [0xAA, 0xBB]
-        payload = buildAnnouncement 9000 (BS.pack [0xCC, 0xDD])
-        srcAddr = NS.SockAddrInet 5353 (NS.tupleToHostAddress (192, 168, 1, 77))
-    case parseAnnouncement payload srcAddr testNow of
-        Nothing -> putStrLn "  FAIL: self-filter negative: parse failed" >> pure False
-        Just peer -> assertEq "self-filter: remote peer not treated as self" False (isSelfAnnouncement ourPort ourPubkey peer)
-
--- | Announcements from different source addresses parse to correct IPs.
-testParseDifferentSourceAddrs :: IO Bool
-testParseDifferentSourceAddrs = do
-    let payload = buildAnnouncement 7853 (BS.pack [0x01])
-        localAddr = NS.SockAddrInet 5353 (NS.tupleToHostAddress (127, 0, 0, 1))
-        lanAddr = NS.SockAddrInet 5353 (NS.tupleToHostAddress (192, 168, 0, 100))
-        wanAddr = NS.SockAddrInet 5353 (NS.tupleToHostAddress (149, 28, 253, 186))
-    case (parseAnnouncement payload localAddr testNow,
-          parseAnnouncement payload lanAddr testNow,
-          parseAnnouncement payload wanAddr testNow) of
-        (Just a, Just b, Just c) -> do
-            ok1 <- assertEq "local IP" "127.0.0.1" (mdnsIP a)
-            ok2 <- assertEq "LAN IP" "192.168.0.100" (mdnsIP b)
-            ok3 <- assertEq "WAN IP" "149.28.253.186" (mdnsIP c)
-            pure (ok1 && ok2 && ok3)
-        _ -> putStrLn "  FAIL: different addrs: parse failed" >> pure False
-
--- | Simulate the listener flow: parse announcements, ignore self, and
--- keep the latest record for each discovered pubkey.
-testSimulatedPeerDiscoveryFlow :: IO Bool
-testSimulatedPeerDiscoveryFlow = do
-    let ourPort = 7000
-        ourPubkey = BS.pack [0x10, 0x20, 0x30]
-        peerAPubkey = BS.pack [0xAA, 0x01]
-        peerBPubkey = BS.pack [0xBB, 0x02]
-        selfPayload = buildAnnouncement ourPort ourPubkey
-        peerAPayload1 = buildAnnouncement 8001 peerAPubkey
-        peerBPayload = buildAnnouncement 8002 peerBPubkey
-        peerAPayload2 = buildAnnouncement 9001 peerAPubkey
-        selfAddr = NS.SockAddrInet 5353 (NS.tupleToHostAddress (127, 0, 0, 1))
-        peerAAddr1 = NS.SockAddrInet 5353 (NS.tupleToHostAddress (192, 168, 1, 10))
-        peerBAddr = NS.SockAddrInet 5353 (NS.tupleToHostAddress (192, 168, 1, 20))
-        peerAAddr2 = NS.SockAddrInet 5353 (NS.tupleToHostAddress (192, 168, 1, 99))
-        steps =
-            [ (selfPayload, selfAddr)
-            , (peerAPayload1, peerAAddr1)
-            , (peerBPayload, peerBAddr)
-            , (peerAPayload2, peerAAddr2)
-            ]
-
-    peersRef <- newMVar []
-    mapM_ (applyDiscoveryStep peersRef ourPort ourPubkey) steps
-    peers <- getDiscoveredPeers peersRef
-
-    let peerA = filter (\p -> mdnsPubkey p == peerAPubkey) peers
-        peerB = filter (\p -> mdnsPubkey p == peerBPubkey) peers
-        hasSelf = any (isSelfAnnouncement ourPort ourPubkey) peers
-
-    a <- assertEq "simulated discovery: self announcement ignored" False hasSelf
-    b <- assertEq "simulated discovery: deduped peer count" 2 (length peers)
-    c <- assertEq "simulated discovery: peer A deduped" 1 (length peerA)
-    d <- assertEq "simulated discovery: peer B present" 1 (length peerB)
-    e <- case peerA of
-        [peer] -> do
-            e1 <- assertEq "simulated discovery: peer A latest IP kept" "192.168.1.99" (mdnsIP peer)
-            e2 <- assertEq "simulated discovery: peer A latest port kept" 9001 (mdnsPort peer)
-            pure (e1 && e2)
-        _ -> putStrLn "  FAIL: simulated discovery: expected one peer A entry" >> pure False
+-- | Header sanity: response (QR set), no question, three answers, bounded.
+testWireFormat :: IO Bool
+testWireFormat = do
+    let p = buildAnnouncement 9000 idA
+        w16 i = fromIntegral (BS.index p i) * 256
+            + fromIntegral (BS.index p (i + 1)) :: Int
+        flags = w16 2
+        qd = w16 4
+        an = w16 6
+    a <- assertEq "QR bit set" True (flags .&. 0x8000 /= 0)
+    b <- assertEq "no questions" 0 qd
+    c <- assertEq "three answers" 3 an
+    d <- assertEq "bounded packet" True (BS.length p <= mdnsMaxPacket)
+    e <- assertEq "contains service name" True
+        (C8.pack "_umbravox" `BS.isInfixOf` p)
     pure (a && b && c && d && e)
 
--- | Finding: mDNS announcements previously broadcast the raw pubkey
---   fingerprint, allowing passive LAN observers to correlate peers across
---   sessions and link them to persistent identities.
--- Vulnerability: Raw pubkey in cleartext mDNS leaks long-term identity to
---   any device on the local network.
--- Fix: Replace the raw pubkey with an ephemeral ID derived via
---   HKDF(identityKey, per-boot nonce, "UmbraVox_mDNS_v1").  Different
---   nonces produce different ephemeral IDs, preventing cross-session
---   correlation.
--- Verified: deriveEphemeralId produces 32-byte output, is deterministic
---   for the same inputs, and differs when the nonce changes.
-testDeriveEphemeralId :: IO Bool
-testDeriveEphemeralId = do
-    let identityKey = BS.pack [0x01, 0x02, 0x03, 0x04]
-        nonce1 = BS.replicate 32 0xAA
-        nonce2 = BS.replicate 32 0xBB
-    eid1  <- deriveEphemeralId identityKey nonce1
-    eid1b <- deriveEphemeralId identityKey nonce1
-    eid2  <- deriveEphemeralId identityKey nonce2
-    a <- assertEq "ephemeral ID length" 32 (BS.length eid1)
-    b <- assertEq "ephemeral ID deterministic" eid1 eid1b
-    c <- assertEq "ephemeral ID varies with nonce" True (eid1 /= eid2)
+-- | Query is a one-question PTR lookup for the service.
+testQueryFormat :: IO Bool
+testQueryFormat = do
+    let q = mdnsQuery
+        w16 i = fromIntegral (BS.index q i) * 256
+            + fromIntegral (BS.index q (i + 1)) :: Int
+    a <- assertEq "query is not a response" True (w16 2 .&. 0x8000 == 0)
+    b <- assertEq "query has one question" 1 (w16 4)
+    c <- assertEq "query has no answers" 0 (w16 6)
+    d <- assertEq "query ends with PTR IN" [0, 12, 0, 1]
+        (map fromIntegral (BS.unpack (BS.drop (BS.length q - 4) q)) :: [Int])
+    pure (a && b && c && d)
+
+-- | encodeName / parseNameAt round-trip, including a multi-label name.
+testNameCodec :: IO Bool
+testNameCodec = do
+    let name = encodeName ["_umbravox", "_tcp", "local"]
+    case parseNameAt (BS.replicate 5 0 <> name) 5 of
+        Nothing -> do
+            putStrLn "  FAIL: parseNameAt valid name"
+            pure False
+        Just (decoded, end) -> do
+            a <- assertEq "name decoded" "_umbravox._tcp.local" decoded
+            b <- assertEq "name consumed" (5 + BS.length name) end
+            pure (a && b)
+
+-- | Forward/self compression pointers and pointer loops are rejected.
+testNameCompressionBounds :: IO Bool
+testNameCompressionBounds = do
+    let selfPtr = BS.pack [0xC0, 12]  -- pointer to its own offset
+        loop = BS.pack [1, 120, 0xC0, 12]  -- "x" then pointer back to 12
+        forward = BS.pack [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xC0, 13, 0]
+            -- pointer to offset 13, inside its own two bytes
+    a <- assertEq "self pointer rejected" True (parseNameAt selfPtr 12 == Nothing)
+    b <- assertEq "pointer loop rejected" True (parseNameAt loop 0 == Nothing)
+    c <- assertEq "forward pointer rejected" True (parseNameAt forward 12 == Nothing)
+    d <- assertEq "truncated label rejected" True (parseNameAt (BS.pack [5, 1]) 0 == Nothing)
+    pure (a && b && c && d)
+
+-- | TXT character-string codec.
+testTXTCodec :: IO Bool
+testTXTCodec = do
+    let txt = "id=" <> C8.pack (concatMap hex2 (BS.unpack idA))
+        hex2 w = [hexDigit (w `div` 16), hexDigit (w `mod` 16)]
+        hexDigit n | n < 10 = toEnum (fromEnum '0' + fromIntegral n)
+                   | otherwise = toEnum (fromEnum 'a' + fromIntegral n - 10)
+    case decodeTXT (encodeTXT txt) of
+        Nothing -> do
+            putStrLn "  FAIL: decodeTXT roundtrip"
+            pure False
+        Just strs -> do
+            a <- assertEq "TXT roundtrip" [txt] strs
+            b <- assertEq "empty TXT accepted" True (decodeTXT BS.empty == Just [])
+            c <- assertEq "truncated TXT rejected" True (decodeTXT (BS.pack [5, 1]) == Nothing)
+            pure (a && b && c)
+
+-- | SRV rdata codec round-trip.
+testSRVCodec :: IO Bool
+testSRVCodec =
+    case decodeSRV (encodeSRV 0 10 8080 "inst.local") of
+        Nothing -> do
+            putStrLn "  FAIL: SRV roundtrip"
+            pure False
+        Just (pri, wt, port, target) -> do
+            a <- assertEq "SRV priority" 0 pri
+            b <- assertEq "SRV weight" 10 wt
+            c <- assertEq "SRV port" 8080 port
+            d <- assertEq "SRV target" "inst.local" target
+            e <- assertEq "short SRV rejected" True (decodeSRV (BS.replicate 7 0) == Nothing)
+            pure (a && b && c && d && e)
+
+-- | Malformed packets are rejected.
+testRejectsMalformed :: IO Bool
+testRejectsMalformed = do
+    let valid = buildAnnouncement 9000 idA
+        src = addr (10, 0, 0, 1)
+        a = parse BS.empty src == Nothing
+        b = parse (C8.pack "garbage garbage garbage") src == Nothing
+        c = parse (BS.take 11 valid) src == Nothing
+        d = parse (BS.take 40 valid) src == Nothing
+        e = parse (BS.replicate (mdnsMaxPacket + 1) 0) src == Nothing
+        f = parse (valid <> BS.replicate 0 0) src /= Nothing
+    pure (a && b && c && d && e && f)
+
+-- | Announce helper for building mutated responses.  The instance label is
+-- used consistently for the PTR target, SRV owner name and TXT owner name.
+annWith :: ByteString -> [ByteString] -> [ByteString] -> ByteString
+annWith inst ptrTargets txtStrings =
+    header <> BS.concat (map rrPTR ptrTargets)
+        <> rr (encodeName [inst, "_umbravox", "_tcp", "local"]) 33 0x8001
+            (encodeSRV 0 0 9000 (inst <> ".local"))
+        <> rr (encodeName [inst, "_umbravox", "_tcp", "local"]) 16 0x8001
+            (BS.concat (map encodeTXT txtStrings))
+  where
+    header = w16 0 <> w16 0x8400 <> w16 0
+        <> w16 (length ptrTargets + 2) <> w16 0 <> w16 0
+    w16 :: Int -> ByteString
+    w16 x = BS.pack [fromIntegral (x `div` 256), fromIntegral (x `mod` 256)]
+    w32 :: Int -> ByteString
+    w32 x = BS.pack [ fromIntegral (x `div` 16777216), fromIntegral (x `div` 65536 `mod` 256)
+                    , fromIntegral (x `div` 256 `mod` 256), fromIntegral (x `mod` 256) ]
+    rr name ty cls rdata = name <> w16 ty <> w16 cls <> w32 120
+        <> w16 (BS.length rdata) <> rdata
+    rrPTR target = rr (encodeName ["_umbravox", "_tcp", "local"]) 12 0x0001
+        (encodeName [target, "_umbravox", "_tcp", "local"])
+
+-- | Ambiguous or missing service records are rejected.
+testRejectsAmbiguous :: IO Bool
+testRejectsAmbiguous = do
+    let src = addr (10, 0, 0, 1)
+        inst1 = C8.pack (take 30 (concatMap hex2 (BS.unpack (BS.take 15 idA))))
+        inst2 = C8.pack (take 30 (concatMap hex2 (BS.unpack (BS.take 15 idB))))
+        hex2 w = [hd (w `div` 16), hd (w `mod` 16)]
+        hd n | n < 10 = toEnum (fromEnum '0' + fromIntegral n)
+             | otherwise = toEnum (fromEnum 'a' + fromIntegral n - 10)
+        txt = "id=" <> C8.pack (concatMap hex2 (BS.unpack idA))
+    a <- assertEq "positive control parses" True (parse (annWith inst1 [inst1] [txt]) src /= Nothing)
+    b <- assertEq "missing PTR rejected" True (parse (annWith inst1 [] [txt]) src == Nothing)
+    c <- assertEq "two PTR records rejected" True
+        (parse (annWith inst1 [inst1, inst2] [txt]) src == Nothing)
     pure (a && b && c)
 
-applyDiscoveryStep
-    :: MVar [MDNSPeer]
-    -> Int
-    -> ByteString
-    -> (ByteString, NS.SockAddr)
-    -> IO ()
-applyDiscoveryStep peersRef ourPort ourPubkey (payload, srcAddr) =
-    case parseAnnouncement payload srcAddr testNow of
-        Just peer | not (isSelfAnnouncement ourPort ourPubkey peer) ->
-            updatePeerList peersRef peer testNow
-        _ -> pure ()
+-- | TXT records with extra keys or malformed ids are rejected.
+testRejectsBadTXT :: IO Bool
+testRejectsBadTXT = do
+    let src = addr (10, 0, 0, 1)
+        hexOf = C8.pack . concatMap hex2 . BS.unpack
+        hex2 w = [hd (w `div` 16), hd (w `mod` 16)]
+        hd n | n < 10 = toEnum (fromEnum '0' + fromIntegral n)
+             | otherwise = toEnum (fromEnum 'a' + fromIntegral n - 10)
+        goodId = "id=" <> hexOf idA
+        inst = C8.pack "inst"
+    a <- assertEq "positive control parses" True
+        (parse (annWith inst [inst] [goodId]) src /= Nothing)
+    b <- assertEq "TXT with extra key rejected" True
+        (parse (annWith inst [inst] [goodId, "name=alice"]) src == Nothing)
+    c <- assertEq "TXT without id rejected" True
+        (parse (annWith inst [inst] ["name=alice"]) src == Nothing)
+    d <- assertEq "TXT with short id rejected" True
+        (parse (annWith inst [inst] ["id=abcd"]) src == Nothing)
+    e <- assertEq "TXT with non-hex id rejected" True
+        (parse (annWith inst [inst] ["id=" <> C8.pack (replicate 64 'z')]) src == Nothing)
+    pure (a && b && c && d && e)
+
+-- | Self announcements (same port and id) are recognised for filtering.
+testSelfFilter :: IO Bool
+testSelfFilter =
+    case parse (buildAnnouncement 7853 idA) (addr (127, 0, 0, 1)) of
+        Nothing -> do
+            putStrLn "  FAIL: self-filter parse"
+            pure False
+        Just peer -> do
+            a <- assertEq "self detected" True (isSelfAnnouncement 7853 idA peer)
+            b <- assertEq "different port not self" False (isSelfAnnouncement 9999 idA peer)
+            c <- assertEq "different id not self" False (isSelfAnnouncement 7853 idB peer)
+            pure (a && b && c)
+
+-- | Source addresses map to IPv4 strings.
+testSourceAddrs :: IO Bool
+testSourceAddrs = do
+    let p = buildAnnouncement 7853 idA
+        local = parse p (addr (127, 0, 0, 1))
+        lan = parse p (addr (192, 168, 0, 100))
+        wan = parse p (addr (149, 28, 253, 186))
+    case (local, lan, wan) of
+        (Just a, Just b, Just c) -> do
+            x <- assertEq "local IP" "127.0.0.1" (mdnsIP a)
+            y <- assertEq "LAN IP" "192.168.0.100" (mdnsIP b)
+            z <- assertEq "WAN IP" "149.28.253.186" (mdnsIP c)
+            pure (x && y && z)
+        _ -> do
+            putStrLn "  FAIL: source address parsing"
+            pure False
+
+-- | Listener flow: parse, drop self, keep the latest record per id.
+testDiscoveryFlow :: IO Bool
+testDiscoveryFlow = do
+    let selfP = buildAnnouncement 7000 idA
+        peerA1 = buildAnnouncement 8001 idB
+        peerB = buildAnnouncement 8002 (BS.pack [201 .. 232])
+        peerA2 = buildAnnouncement 9001 idB
+        steps =
+            [ (selfP, addr (127, 0, 0, 1))
+            , (peerA1, addr (192, 168, 1, 10))
+            , (peerB, addr (192, 168, 1, 20))
+            , (peerA2, addr (192, 168, 1, 99))
+            ]
+    ref <- newMVar []
+    mapM_ (step ref) steps
+    peers <- getDiscoveredPeers ref
+    let peerA = filter (\p -> mdnsPubkey p == idB) peers
+        peerB' = filter (\p -> mdnsPort p == 8002) peers
+        hasSelf = any (isSelfAnnouncement 7000 idA) peers
+    a <- assertEq "self announcement ignored" False hasSelf
+    b <- assertEq "deduped peer count" 2 (length peers)
+    c <- assertEq "peer A deduped" 1 (length peerA)
+    d <- assertEq "peer B present" 1 (length peerB')
+    e <- case peerA of
+        [peer] -> do
+            e1 <- assertEq "peer A latest IP kept" "192.168.1.99" (mdnsIP peer)
+            e2 <- assertEq "peer A latest port kept" 9001 (mdnsPort peer)
+            pure (e1 && e2)
+        _ -> putStrLn "  FAIL: expected one peer A entry" >> pure False
+    pure (a && b && c && d && e)
+  where
+    step ref (payload, src) =
+        case parseAnnouncement payload src testNow of
+            Just peer | not (isSelfAnnouncement 7000 idA peer) ->
+                updatePeerList ref peer testNow
+            _ -> pure ()
+
+-- | The peer list is capped at mdnsMaxPeers.
+testPeerCap :: IO Bool
+testPeerCap = do
+    ref <- newMVar []
+    mapM_ (\n -> updatePeerList ref (peer n) testNow) [1 .. mdnsMaxPeers + 5]
+    peers <- getDiscoveredPeers ref
+    assertEq "peer list capped" mdnsMaxPeers (length peers)
+  where
+    peer n = MDNSPeer
+        { mdnsPubkey = BS.replicate 31 0 <> BS.singleton (fromIntegral n)
+        , mdnsName = Nothing
+        , mdnsIP = "10.0.0.1"
+        , mdnsPort = 8000
+        , mdnsLastSeen = testNow
+        }
+
+-- | Stale peers are pruned and the removed count is returned.
+testPrune :: IO Bool
+testPrune = do
+    ref <- newMVar []
+    updatePeerList ref (peerAt idA (testNow - 10)) (testNow - 10)
+    updatePeerList ref (peerAt idB testNow) testNow
+    -- 29s later: the 10s-stale peer is past the 30s eviction bound, the
+    -- fresh peer is not.
+    n <- prunePeers ref (testNow + 29)
+    peers <- getDiscoveredPeers ref
+    a <- assertEq "prune removed stale" 1 n
+    b <- assertEq "fresh peer kept" 1 (length peers)
+    pure (a && b)
+  where
+    peerAt pk t = MDNSPeer
+        { mdnsPubkey = pk
+        , mdnsName = Nothing
+        , mdnsIP = "10.0.0.1"
+        , mdnsPort = 8000
+        , mdnsLastSeen = t
+        }
+
+-- | safeReadPort accepts only 1..65535.
+testSafeReadPort :: IO Bool
+testSafeReadPort = do
+    a <- assertEq "safeReadPort valid" 8080 (safeReadPort "8080")
+    b <- assertEq "safeReadPort empty" 0 (safeReadPort "")
+    c <- assertEq "safeReadPort letters" 0 (safeReadPort "abc")
+    d <- assertEq "safeReadPort zero" 0 (safeReadPort "0")
+    e <- assertEq "safeReadPort too large" 0 (safeReadPort "65536")
+    pure (a && b && c && d && e)
+
+-- | addrToIP formats IPv4 and falls back for non-IPv4.
+testAddrToIP :: IO Bool
+testAddrToIP = do
+    let a = addrToIP (addr (127, 0, 0, 1))
+        b = addrToIP (NS.SockAddrInet6 1234 0 (0, 0, 0, 1) 0)
+    x <- assertEq "addrToIP IPv4" "127.0.0.1" a
+    y <- assertEq "addrToIP non-IPv4 non-empty" True (not (null b))
+    pure (x && y)
+
+-- | Finding: mDNS previously broadcast the raw fingerprint, allowing
+-- passive cross-session correlation.
+-- Fix: the TXT id is HKDF(identityKey, per-boot nonce, "UmbraVox_mDNS_v1").
+-- Verified: 32-byte output, deterministic for equal inputs, different for
+-- different nonces.
+testDeriveEphemeralId :: IO Bool
+testDeriveEphemeralId = do
+    let key = BS.pack [1, 2, 3, 4]
+    e1 <- deriveEphemeralId key (BS.replicate 32 0xAA)
+    e2 <- deriveEphemeralId key (BS.replicate 32 0xBB)
+    e3 <- deriveEphemeralId key (BS.replicate 32 0xAA)
+    a <- assertEq "ephemeral id length" 32 (BS.length e1)
+    b <- assertEq "ephemeral id deterministic" e1 e3
+    c <- assertEq "ephemeral id varies with nonce" True (e1 /= e2)
+    pure (a && b && c)

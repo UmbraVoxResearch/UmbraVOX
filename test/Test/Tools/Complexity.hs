@@ -217,7 +217,8 @@ testExtractEmpty =
 
 testExtractWithArgs :: IO Bool
 testExtractWithArgs =
-    assertEq "extractFunctionName: name with multiple args" (Just "process") (extractFunctionName "process a b c = a + b + c")
+    assertEq "extractFunctionName: name with multiple args" (Just "process") (extractFunctionName ("process a b c = a +"
+            <> " b + c"))
 
 ------------------------------------------------------------------------
 -- countDecisionPoints tests

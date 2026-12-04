@@ -4,6 +4,12 @@
 module UmbraVox.App.Startup
     ( newDefaultAppConfig
     , initializeLocalIdentity
+    , initializePersistentIdentity
+    , initializePersistentIdentityWith
+    , defaultIdentityStorePath
+    , addPersistentContact
+    , removePersistentContact
+    , markPersistentContactVerified
     , applyPersistenceAnswer
     , persistenceAnswerEnables
     , setPersistencePreference
@@ -24,24 +30,33 @@ import Control.Monad (unless, when)
 import Data.Char (isSpace, toLower)
 import Data.IORef (newIORef, readIORef, writeIORef, modifyIORef')
 import Data.List (dropWhileEnd, isInfixOf)
+import qualified Data.ByteString as BS
+import qualified Data.ByteString.Char8 as C8
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
 import System.Directory (createDirectoryIfMissing, doesFileExist, getHomeDirectory)
 import System.Environment (lookupEnv)
 import System.FilePath (takeDirectory)
+import System.IO (hPutStrLn, stderr)
+import System.Exit (exitFailure)
 #ifdef mingw32_HOST_OS
 import System.Directory (setPermissions, emptyPermissions, setOwnerReadable, setOwnerWritable)
 #else
-import System.Posix.Files (ownerReadMode, ownerWriteMode, setFileMode, unionFileModes)
+import System.Posix.Files
+    ( ownerReadMode, ownerWriteMode, setFileMode, unionFileModes
+    , fileMode, getFileStatus )
+import Data.Bits ((.&.))
 #endif
 import qualified Network.Socket as NS
 
 import UmbraVox.App.RuntimeLog (logEvent)
 import UmbraVox.Network.Discovery (newDiscoveryManager)
+import UmbraVox.Network.DHT.Service (parseHostPort)
+import UmbraVox.Network.Rendezvous.Client (RendezvousTarget(..), defaultRendezvousTarget)
 import UmbraVox.Network.PeerManager (newPeerManager)
 import UmbraVox.BuildProfile
     ( BuildPlugin, BuildPluginId(..), PackagedPluginRuntime(..), PluginManifest
-    , loadPackagedPluginRuntimeCatalog, pluginEnabled
+    , loadPackagedPluginRuntimeCatalog, mvpStrictProfile, pluginEnabled
     )
 import UmbraVox.Crypto.BIP39 (generatePassphrase)
 import UmbraVox.Chat.OutboundQueue (newQueue, maxQueueDepth, maxMessageAge)
@@ -52,8 +67,17 @@ import UmbraVox.Crypto.KeyStore
     )
 import UmbraVox.Storage.Class (StorageHandle(..))
 import UmbraVox.Crypto.Random (randomBytes)
-import UmbraVox.Crypto.SecureBytes (toByteString)
+import UmbraVox.Crypto.SecureBytes (SecureBytes, fromByteString, toByteString)
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..), ikEd25519Secret)
+import UmbraVox.Chat.Contacts
+    ( Contact(..), ContactError(..), ContactList, addContact, emptyContacts
+    , removeContact, setContactVerified )
+import UmbraVox.Identity.Store
+    ( StoredContact(..), StoreError(..)
+    , createIdentityStore, identityStoreAddContact, identityStoreContacts
+    , identityStoreIdentity, identityStoreMarkVerified
+    , identityStoreRemoveContact, unlockIdentityStore )
+import UmbraVox.Identity.Pin (Fingerprint, InvEndpoint(..))
 import UmbraVox.Storage.Anthony
     ( AnthonyDB, loadConversations, loadMessages
     , loadTrustedKeys, openDB, openDBWithKey, saveSetting
@@ -64,6 +88,7 @@ import UmbraVox.Storage.Encryption
 import UmbraVox.Storage.InMemory (newInMemoryStorage)
 import UmbraVox.App.Config
     ( AppConfig(..), ConnectionMode(..) )
+import UmbraVox.App.Defaults (defaultDHTPort)
 import UmbraVox.Plugin.Registry (defaultPersistencePlugins, enablePlugin, resolveEnable)
 import qualified UmbraVox.Plugin.Registry as Registry
 import UmbraVox.App.Types
@@ -77,6 +102,14 @@ import UmbraVox.Network.ProviderCatalog
 
 persistenceSettingKey :: String
 persistenceSettingKey = "storage.persistent.enabled"
+
+-- | Split a comma-separated environment value into trimmed, non-empty items.
+commaList :: Maybe String -> [String]
+commaList = maybe [] (filter (not . null) . map (dropWhileEnd isSpace . dropWhile isSpace) . splitComma)
+  where
+    splitComma s = case break (== ',') s of
+        (a, []) -> [a]
+        (a, _ : rest) -> a : splitComma rest
 
 newDefaultAppConfig :: IO AppConfig
 newDefaultAppConfig = do
@@ -95,11 +128,37 @@ newDefaultAppConfig = do
             Just raw -> raw `elem` ["1", "true", "TRUE", "yes", "YES", "on", "ON"]
             Nothing -> False
         initialDebug = if pluginEnabled PluginRuntimeLogging then debugEnabled else False
-        initialMDNS = pluginEnabled PluginDiscovery
+        initialMDNS = pluginEnabled PluginDiscovery && not mvpStrictProfile
         initialPEX = False
         initialPersistencePref = if pluginEnabled PluginPersistentStorage then Nothing else Just False
         initialAutoSave = pluginEnabled PluginPersistentStorage
         initialMode = if pluginEnabled PluginConnectionModeSelection then Selective else Chaste
+    -- MVP-NET-DHT / MVP-NET-03 opt-in network configuration.  These are
+    -- data, not a trust root: bootstrap nodes are untrusted until the Noise
+    -- handshake authenticates them, and nothing is advertised or contacted
+    -- unless the user set the corresponding variable (or TUI control).
+    dhtOptIn <- lookupEnv "UMBRAVOX_DHT"
+    dhtBootstrapEnv <- lookupEnv "UMBRAVOX_DHT_BOOTSTRAP"
+    advertisedEnv <- lookupEnv "UMBRAVOX_ADVERTISED_ENDPOINT"
+    rendezvousEnv <- lookupEnv "UMBRAVOX_RENDEZVOUS"
+    rendezvousNsEnv <- lookupEnv "UMBRAVOX_RENDEZVOUS_NAMESPACE"
+    let dhtOn = dhtOptIn == Just "1"
+        dhtBootstrapNodes =
+            [ spec | spec <- commaList dhtBootstrapEnv, Just _ <- [parseHostPort (takeWhile (/= '#') spec)] ]
+        advertisedEndpoints =
+            [ InvEndpoint host (fromIntegral port)
+            | spec <- commaList advertisedEnv
+            , Just (host, port) <- [parseHostPort spec]
+            ]
+        rendezvousTarget = do
+            spec <- rendezvousEnv
+            (host, port) <- parseHostPort spec
+            ns <- case rendezvousNsEnv of
+                Nothing -> Just (rtNamespace defaultRendezvousTarget)
+                Just n | validNamespace n -> Just (C8.pack n)
+                       | otherwise -> Nothing
+            Just RendezvousTarget { rtHost = host, rtPort = port, rtNamespace = ns }
+        validNamespace n = not (null n) && length n <= 64 && all (\c -> c > ' ' && c <= '~') n
     initialStorage <- newInMemoryStorage
     peerMgr <- newPeerManager
     discoveryMgr <- newDiscoveryManager peerMgr
@@ -139,8 +198,15 @@ newDefaultAppConfig = do
         <*> pure discoveryMgr          -- cfgDiscoveryManager: M24.2
         <*> newIORef Set.empty         -- cfgDiscoverySources: M24.2 (populated by discoverPeers)
         <*> newIORef Nothing           -- cfgDNSDiscoveryDomain: M24.2
-        <*> newIORef False             -- cfgDHTEnabled: M24.4 (off by default)
-        <*> newIORef []                -- cfgDHTBootstrapNodes: M24.4 (no bootstrap nodes)
+        <*> newIORef (dhtOn && pluginEnabled PluginDiscovery)  -- cfgDHTEnabled: opt-in
+        <*> newIORef dhtBootstrapNodes  -- cfgDHTBootstrapNodes: untrusted until authenticated
+        <*> newIORef defaultDHTPort     -- cfgDHTPort: MVP-NET-DHT (DHT Noise IK listener)
+        <*> newIORef emptyContacts     -- cfgContacts: MVP-ID-01 (verified pins only)
+        <*> newIORef Nothing           -- cfgIdentityStore: MVP-ID-02 (set on unlock)
+        <*> newIORef Map.empty         -- cfgGroups: MVP-GRP-01 (live, memory-only)
+        <*> newIORef advertisedEndpoints -- cfgAdvertisedEndpoints: nothing published unless set
+        <*> newIORef rendezvousTarget    -- cfgRendezvousTarget: opt-in private rendezvous
+        <*> newIORef Nothing             -- cfgPresenceThread: rendezvous presence timer
 
 initializeLocalIdentity :: AppConfig -> IO IdentityKey
 initializeLocalIdentity cfg = do
@@ -148,6 +214,228 @@ initializeLocalIdentity cfg = do
     writeIORef (cfgIdentity cfg) (Just identity)
     logEvent cfg "identity.ready" []
     pure identity
+
+-- | Initialize the encrypted persistent identity and contacts (MVP-ID-02).
+--
+-- Configuration is explicit:
+--
+--   * @UMBRAVOX_IDENTITY_STORE@ — store file path.
+--   * @UMBRAVOX_STORE_PASSPHRASE_FILE@ — @0600@ file holding the
+--     passphrase (one trailing newline is stripped).  A file is used
+--     instead of an environment variable so the secret is not inherited by
+--     child processes or exposed in @\/proc\/\<pid\>\/environ@.
+--
+-- When the store exists it is unlocked and its identity and verified
+-- contacts are loaded.  When it does not exist a fresh identity is
+-- generated and the store is created.  In the strict MVP profile both
+-- settings are required (D03-B: no ephemeral identity).  Development
+-- builds keep the previous ephemeral behaviour when they are absent.
+initializePersistentIdentity :: AppConfig -> IO IdentityKey
+initializePersistentIdentity cfg = initializePersistentIdentityWith cfg Nothing
+
+-- | Like 'initializePersistentIdentity', but accepts an optional
+-- interactive passphrase prompt.
+--
+-- The prompt is used only when the store path is known and no passphrase
+-- file is configured.  A terminal UI supplies a no-echo prompt; a headless
+-- node supplies 'Nothing' and therefore fails closed.  In the strict MVP
+-- profile a missing store path defaults to @\<data-dir\>/identity.store@
+-- so interactive use needs no environment setup.
+initializePersistentIdentityWith
+    :: AppConfig
+    -> Maybe (IO (Maybe SecureBytes))
+    -> IO IdentityKey
+initializePersistentIdentityWith cfg mPrompt = do
+    mEnvPath <- lookupEnv "UMBRAVOX_IDENTITY_STORE"
+    mPwFile <- lookupEnv "UMBRAVOX_STORE_PASSPHRASE_FILE"
+    mPath <- case mEnvPath of
+        Just path -> pure (Just path)
+        Nothing
+            | mvpStrictProfile -> Just <$> defaultIdentityStorePath
+            | otherwise -> pure Nothing
+    case mPath of
+        Nothing -> initializeLocalIdentity cfg
+        Just path -> case mPwFile of
+            Just pwFile -> do
+                pw <- readPassphraseFile pwFile
+                unlockOrCreateIdentity cfg path pw
+            Nothing -> case mPrompt of
+                Just prompt -> do
+                    mPw <- prompt
+                    case mPw of
+                        Just pw -> unlockOrCreateIdentity cfg path pw
+                        Nothing
+                            | mvpStrictProfile -> failClosedNoPassphrase
+                            | otherwise -> initializeLocalIdentity cfg
+                Nothing
+                    | mvpStrictProfile -> failClosedNoPassphrase
+                    | otherwise -> initializeLocalIdentity cfg
+
+-- | Fail closed: the strict profile cannot run without a passphrase.
+failClosedNoPassphrase :: IO a
+failClosedNoPassphrase = do
+    hPutStrLn stderr
+        "FATAL: strict MVP profile requires an encrypted identity store."
+    hPutStrLn stderr
+        "Set UMBRAVOX_STORE_PASSPHRASE_FILE or run with an interactive terminal."
+    exitFailure
+
+-- | Unlock the store at @path@, creating it with a fresh identity when it
+-- does not exist.  Fails closed on any store error.
+unlockOrCreateIdentity :: AppConfig -> FilePath -> SecureBytes -> IO IdentityKey
+unlockOrCreateIdentity cfg path pw = do
+    exists <- doesFileExist path
+    estore <-
+        if exists
+            then unlockIdentityStore path pw
+            else do
+                identity <- genIdentity
+                createIdentityStore path pw identity
+    case estore of
+        Left e -> storeFatal e
+        Right store -> do
+            let identity = identityStoreIdentity store
+            contacts <- identityStoreContacts store
+            writeIORef (cfgIdentity cfg) (Just identity)
+            writeIORef (cfgIdentityStore cfg) (Just store)
+            writeIORef (cfgContacts cfg) (loadStoredContacts contacts)
+            logEvent cfg "identity.store.unlocked" []
+            pure identity
+
+-- | Default store location in the strict profile:
+-- @$UMBRAVOX_DATA\/identity.store@ or @~\/.umbravox\/identity.store@.
+defaultIdentityStorePath :: IO FilePath
+defaultIdentityStorePath = do
+    mData <- lookupEnv "UMBRAVOX_DATA"
+    dir <- case mData of
+        Just d -> pure d
+        Nothing -> (++ "/.umbravox") <$> getHomeDirectory
+    pure (dir ++ "/identity.store")
+
+-- | Read a passphrase from a @0600@ file, stripping one trailing newline.
+-- Fails closed on an unreadable, empty or world/group-readable file.
+readPassphraseFile :: FilePath -> IO SecureBytes
+readPassphraseFile path = do
+#ifndef mingw32_HOST_OS
+    st <- getFileStatus path
+    when (fileMode st .&. 0o077 /= 0) $ do
+        hPutStrLn stderr
+            ("FATAL: passphrase file " ++ path ++ " must be mode 0600")
+        exitFailure
+#endif
+    raw <- BS.readFile path
+    let trimmed = C8.takeWhile (/= '\n') raw
+    when (BS.null trimmed) $ do
+        hPutStrLn stderr ("FATAL: passphrase file " ++ path ++ " is empty")
+        exitFailure
+    fromByteString trimmed
+
+-- | Convert stored contacts into the in-memory verified-contact list.
+loadStoredContacts :: [StoredContact] -> ContactList
+loadStoredContacts = foldl' step emptyContacts
+  where
+    step cl c =
+        case addContact Contact
+                { contactFingerprint = scFingerprint c
+                , contactDisplayName = scName c
+                , contactVerified = scVerified c
+                , contactEndpoints = scEndpoints c
+                , contactEd25519 = scEd25519Public c
+                , contactX25519 = scX25519Public c
+                } cl of
+            Right cl' -> cl'
+            Left _ -> cl  -- duplicate or invalid entry: fail closed, keep prior
+
+storeFatal :: StoreError -> IO a
+storeFatal e = do
+    hPutStrLn stderr ("FATAL: identity store error: " ++ show e)
+    exitFailure
+
+-- | Add a contact to the unlocked identity store and the in-memory list.
+--
+-- The in-memory repository is updated first so a duplicate or invalid
+-- contact is rejected before any disk write; if the disk write fails the
+-- in-memory list is left unchanged.  When no store is unlocked (a
+-- development build running an ephemeral identity) the contact is kept in
+-- memory only; the strict MVP profile always starts with an unlocked store.
+addPersistentContact :: AppConfig -> StoredContact -> IO (Either StoreError ())
+addPersistentContact cfg c = do
+    mStore <- readIORef (cfgIdentityStore cfg)
+    contacts <- readIORef (cfgContacts cfg)
+    case addContact (toContact c) contacts of
+        Left DuplicateContact -> pure (Left StoreDuplicateContact)
+        Left ContactLimitReached -> pure (Left StoreTooLarge)
+        Left ContactNotFound ->
+            pure (Left (StoreInvalidContact "contact not found"))
+        Right contacts' -> case mStore of
+            Nothing -> do
+                writeIORef (cfgContacts cfg) contacts'
+                pure (Right ())
+            Just store -> do
+                r <- identityStoreAddContact store c
+                case r of
+                    Left e -> pure (Left e)
+                    Right () -> do
+                        writeIORef (cfgContacts cfg) contacts'
+                        pure (Right ())
+
+-- | Remove a contact from the unlocked identity store and memory.
+removePersistentContact :: AppConfig -> Fingerprint -> IO (Either StoreError ())
+removePersistentContact cfg fp = do
+    mStore <- readIORef (cfgIdentityStore cfg)
+    case mStore of
+        Nothing -> do
+            modifyIORef' (cfgContacts cfg) $ \cl ->
+                case removeContact fp cl of
+                    Right cl' -> cl'
+                    Left _ -> cl
+            pure (Right ())
+        Just store -> do
+            r <- identityStoreRemoveContact store fp
+            case r of
+                Left e -> pure (Left e)
+                Right () -> do
+                    modifyIORef' (cfgContacts cfg) $ \cl ->
+                        case removeContact fp cl of
+                            Right cl' -> cl'
+                            Left _ -> cl
+                    pure (Right ())
+
+-- | Mark a contact verified in the unlocked identity store and memory.
+--
+-- Verification is the only path to trust; it never happens implicitly.
+markPersistentContactVerified
+    :: AppConfig -> Fingerprint -> Bool -> IO (Either StoreError ())
+markPersistentContactVerified cfg fp verified = do
+    mStore <- readIORef (cfgIdentityStore cfg)
+    case mStore of
+        Nothing -> do
+            modifyIORef' (cfgContacts cfg) $ \cl ->
+                case setContactVerified fp verified cl of
+                    Right cl' -> cl'
+                    Left _ -> cl
+            pure (Right ())
+        Just store -> do
+            r <- identityStoreMarkVerified store fp verified
+            case r of
+                Left e -> pure (Left e)
+                Right () -> do
+                    modifyIORef' (cfgContacts cfg) $ \cl ->
+                        case setContactVerified fp verified cl of
+                            Right cl' -> cl'
+                            Left _ -> cl
+                    pure (Right ())
+
+-- | Convert a stored contact into the in-memory repository entry.
+toContact :: StoredContact -> Contact
+toContact c = Contact
+    { contactFingerprint = scFingerprint c
+    , contactDisplayName = scName c
+    , contactVerified = scVerified c
+    , contactEndpoints = scEndpoints c
+    , contactEd25519 = scEd25519Public c
+    , contactX25519 = scX25519Public c
+    }
 
 applyPersistenceAnswer :: AppConfig -> String -> IO Int
 applyPersistenceAnswer cfg answer = do
@@ -424,7 +712,8 @@ restoreConversation cfg db (convId, _pubkey, name, _created) = do
     mSession <- initChatSession chatSec dhSec dhPub
     let session = case mSession of
                       Just s  -> s
-                      Nothing -> error "restoreConversation: ratchet init with random keys returned Nothing (impossible)"
+                      Nothing -> error "restoreConversation: ratchet init with random keys \
+                                      \returned Nothing (impossible)"
     sessRef <- newIORef session
     lockRef <- newMVar ()
     histRef <- newIORef []

@@ -12,8 +12,11 @@ import Data.List (find, intercalate)
 import Text.Read (readMaybe)
 
 import qualified Test.App.Startup as AppStartup
+import qualified Test.App.MVPGate as AppMVPGate
+import qualified Test.App.IdentityStartup as AppIdentityStartup
 import qualified Test.Chat.API as ChatAPI
 import qualified Test.Chat.Contacts as ChatContacts
+import qualified Test.Chat.Groups as ChatGroups
 import qualified Test.Chat.Message as ChatMessage
 import qualified Test.Chat.Session as ChatSession
 import qualified Test.Chat.Wire as ChatWire
@@ -54,6 +57,7 @@ import qualified Test.Crypto.SHA512 as SHA512
 import qualified Test.CryptoIntegrity as CryptoIntegrity
 import qualified Test.Crypto.SignalCompat as SignalCompat
 import qualified Test.Crypto.Signal.DoubleRatchet as DoubleRatchet
+import qualified Test.Crypto.Signal.GroupSession as GroupSession
 import qualified Test.Crypto.Signal.SenderKeys as SenderKeys
 import qualified Test.Crypto.Signal.SenderKeysEdge as SenderKeysEdge
 import qualified Test.Crypto.Signal.Session as Session
@@ -114,6 +118,13 @@ import qualified Test.Hardening.Soak as HardeningSoak
 import qualified Test.Hardening.TCP as HardeningTCP
 import qualified Test.Integration as Integration
 import qualified Test.Network.DHT as DHT
+import qualified Test.Network.DHTRecord as DHTRecord
+import qualified Test.Network.DHTTransport as DHTTransport
+import qualified Test.Network.DHTService as DHTService
+import qualified Test.Network.DHTAdversarial as DHTAdversarial
+import qualified Test.Network.Rendezvous as Rendezvous
+import qualified Test.Network.RendezvousClient as RendezvousClient
+import qualified Test.Network.PresenceSync as PresenceSync
 import qualified Test.Network.Dandelion as Dandelion
 import qualified Test.Network.DoSMitigation as DoSMitigation
 import qualified Test.Network.MDNS as MDNS
@@ -134,6 +145,10 @@ import qualified Test.Protocol.QRCode as QRCode
 import qualified Test.Protocol.SafetyNumber as SafetyNumber
 import qualified Test.Protocol.RouteToken as RouteToken
 import qualified Test.Protocol.WireFormat as WireFormat
+import qualified Test.Protocol.Group as ProtocolGroup
+import qualified Test.Identity.Pin as IdentityPin
+import qualified Test.Identity.Store as IdentityStore
+import qualified Test.BuildProfile as BuildProfile
 import qualified Test.Security as Security
 import qualified Test.App.RuntimeLog as AppRuntimeLog
 import qualified Test.Plugin.Registry as PluginRegistry
@@ -151,6 +166,7 @@ import qualified Test.TUI.Sim.Chat as TUISimChat
 import qualified Test.TUI.Sim.Contacts as TUISimContacts
 import qualified Test.TUI.Sim.Dialogs as TUISimDialogs
 import qualified Test.TUI.Sim.Focus as TUISimFocus
+import qualified Test.TUI.Sim.Invitation as TUISimInvitation
 import qualified Test.TUI.Sim.Menu as TUISimMenu
 import qualified Test.TUI.Sim.MessageFlow as TUISimMessageFlow
 import qualified Test.TUI.Sim.Runtime as TUISimRuntime
@@ -194,6 +210,7 @@ runSuiteArg suiteArg =
     case suiteArg of
         "required" -> runSuiteGroup "UmbraVox Messaging MVP Fast Gate" requiredSuites
         "core" -> runSuiteGroup "UmbraVox Core Messaging Suite" coreSuites
+        "secure-mvp" -> runSuiteGroup "UmbraVox Secure MVP Gate (fail-closed)" secureMVPSuites
         "core-crypto" -> runSuiteGroup "UmbraVox Core Crypto Suite" coreCryptoSuites
         "core-network" -> runSuiteGroup "UmbraVox Core Network Suite" coreNetworkSuites
         "core-chat" -> runSuiteGroup "UmbraVox Core Chat Suite" coreChatSuites
@@ -288,7 +305,7 @@ runSuiteArg suiteArg =
         "differential-hacl-vs-cryptogen" -> runSuiteGroup "HACL Differential Suite"
             [Suite "differential-hacl-vs-cryptogen" DiffHacl.haclVsCryptogenTests]
         "differential-fiat-vs-cryptogen" -> runSuiteGroup "Fiat Differential Suite"
-            [Suite "differential-fiat-vs-cryptogen" DiffFiat.fiatVsCryptogenTests]
+            [Suite "differential-fiat-vs-cryptogen" DiffFiatVsCryptogen.fiatVsCryptogenTests]
         "all" -> runSuiteGroup "UmbraVox Full Test Matrix"
             (requiredSuites ++ tuiSimSuites ++ integritySuites ++ soakSuites ++ deferredSuites)
         _ ->
@@ -419,13 +436,28 @@ coreSuites =
     , Suite "wycheproof" Wycheproof.runTests
     , Suite "dandelion" Dandelion.runTests
     , Suite "dht" DHT.runTests
+    , Suite "dht-record" DHTRecord.runTests
+    , Suite "dht-transport" DHTTransport.runTests
+    , Suite "dht-service" DHTService.runTests
+    , Suite "dht-adversarial" DHTAdversarial.runTests
+    , Suite "rendezvous" Rendezvous.runTests
+    , Suite "rendezvous-client" RendezvousClient.runTests
+    , Suite "presence-sync" PresenceSync.runTests
     , Suite "dos-mitigation" DoSMitigation.runTests
     , Suite "mdns" MDNS.runTests
     , Suite "peer-manager" PeerManager.runTests
     , Suite "presence" Presence.runTests
     , Suite "network-protocol" Protocol.runTests
+    , Suite "build-profile" BuildProfile.runTests
+    , Suite "mvp-gate" AppMVPGate.runTests
+    , Suite "identity-startup" AppIdentityStartup.runTests
+    , Suite "identity-pin" IdentityPin.runTests
+    , Suite "identity-store" IdentityStore.runTests
+    , Suite "protocol-group" ProtocolGroup.runTests
+    , Suite "group-session" GroupSession.runTests
     , Suite "chat-message" ChatMessage.runTests
     , Suite "chat-contacts" ChatContacts.runTests
+    , Suite "chat-groups" ChatGroups.runTests
     , Suite "chat-api" ChatAPI.runTests
     , Suite "chat-outbound-queue" ChatOutboundQueue.runTests
     , Suite "codegen" Codegen.runTests
@@ -530,6 +562,13 @@ coreNetworkSuites =
     , Suite "noise" Noise.runTests
     , Suite "dandelion" Dandelion.runTests
     , Suite "dht" DHT.runTests
+    , Suite "dht-record" DHTRecord.runTests
+    , Suite "dht-transport" DHTTransport.runTests
+    , Suite "dht-service" DHTService.runTests
+    , Suite "dht-adversarial" DHTAdversarial.runTests
+    , Suite "rendezvous" Rendezvous.runTests
+    , Suite "rendezvous-client" RendezvousClient.runTests
+    , Suite "presence-sync" PresenceSync.runTests
     , Suite "dos-mitigation" DoSMitigation.runTests
     , Suite "peer-exchange" PeerExchange.runTests
     , Suite "peer-manager" PeerManager.runTests
@@ -538,11 +577,43 @@ coreNetworkSuites =
     , Suite "network-protocol" Protocol.runTests
     ]
 
+-- | Secure MVP gate (MVP-00/MVP-03/MVP-ID/MVP-GRP/MVP-NET-DHT).
+--
+-- Fail-closed by construction: every owner-approved capability that the
+-- MVP requires must appear here and pass.  A missing or failing capability
+-- is a red gate, never a skip.
+secureMVPSuites :: [Suite]
+secureMVPSuites =
+    [ Suite "build-profile" BuildProfile.runTests
+    , Suite "mvp-gate" AppMVPGate.runTests
+    , Suite "identity-startup" AppIdentityStartup.runTests
+    , Suite "identity-pin" IdentityPin.runTests
+    , Suite "identity-store" IdentityStore.runTests
+    , Suite "protocol-group" ProtocolGroup.runTests
+    , Suite "group-session" GroupSession.runTests
+    , Suite "dht-record" DHTRecord.runTests
+    , Suite "dht-transport" DHTTransport.runTests
+    , Suite "dht-service" DHTService.runTests
+    , Suite "dht-adversarial" DHTAdversarial.runTests
+    , Suite "rendezvous" Rendezvous.runTests
+    , Suite "rendezvous-client" RendezvousClient.runTests
+    , Suite "presence-sync" PresenceSync.runTests
+    , Suite "dht" DHT.runTests
+    , Suite "mdns" MDNS.runTests
+    , Suite "chat-contacts" ChatContacts.runTests
+    , Suite "chat-groups" ChatGroups.runTests
+    ]
+
 coreChatSuites :: [Suite]
 coreChatSuites =
     [ Suite "chat-session" ChatSession.runTests
     , Suite "chat-message" ChatMessage.runTests
     , Suite "chat-contacts" ChatContacts.runTests
+    , Suite "chat-groups" ChatGroups.runTests
+    , Suite "identity-pin" IdentityPin.runTests
+    , Suite "identity-store" IdentityStore.runTests
+    , Suite "protocol-group" ProtocolGroup.runTests
+    , Suite "group-session" GroupSession.runTests
     , Suite "chat-api" ChatAPI.runTests
     , Suite "message-format" MessageFormat.runTests
     , Suite "wire-format" WireFormat.runTests
@@ -593,6 +664,8 @@ faultSuites =
 recoverySuites :: [Suite]
 recoverySuites =
     [ Suite "app-startup" AppStartup.runTests
+    , Suite "mvp-gate" AppMVPGate.runTests
+    , Suite "identity-startup" AppIdentityStartup.runTests
     , Suite "keystore" KeyStore.runTests
     , Suite "anthony" Anthony.runTests
     , Suite "storage-encryption" StorageEncryption.runTests
@@ -614,6 +687,7 @@ tuiSimSuites =
     , Suite "tui-sim-contacts" TUISimContacts.runTests
     , Suite "tui-sim-dialogs" TUISimDialogs.runTests
     , Suite "tui-sim-focus" TUISimFocus.runTests
+    , Suite "tui-sim-invitation" TUISimInvitation.runTests
     , Suite "tui-sim-menu" TUISimMenu.runTests
     , Suite "tui-sim-message-flow" TUISimMessageFlow.runTests
     , Suite "tui-sim-runtime" TUISimRuntime.runTests
@@ -643,6 +717,7 @@ allSuites =
 validSuiteArgs :: [String]
 validSuiteArgs =
     [ "required", "core", "core-crypto", "core-network", "core-chat"
+    , "secure-mvp"
     , "core-tui", "core-tools", "tcp", "fault", "recovery", "tui-sim"
     , "integrity", "soak", "deferred", "differential", "differential-kyber"
     , "differential-hacl-vs-cryptogen", "differential-fiat-vs-cryptogen", "adversarial", "unicode"

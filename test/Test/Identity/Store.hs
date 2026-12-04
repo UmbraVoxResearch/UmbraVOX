@@ -1,0 +1,208 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- | Tests for UmbraVox.Identity.Store (MVP-ID-02).
+module Test.Identity.Store (runTests) where
+
+import Control.Exception (IOException, try)
+import Data.Bits (xor, (.&.))
+import qualified Data.ByteString as BS
+import System.Directory
+    ( createDirectoryIfMissing, removeDirectoryRecursive )
+import System.FilePath ((</>))
+import System.Posix.Files (fileMode, getFileStatus)
+
+import Test.Util (assertEq, getProjectTmpDir, strToBS)
+import UmbraVox.Crypto.SecureBytes (fromByteString, toByteString)
+import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..), generateIdentityKey)
+import UmbraVox.Identity.Pin (InvEndpoint(..), identityFingerprint)
+import UmbraVox.Identity.Store
+
+runTests :: IO Bool
+runTests = do
+    putStrLn "Identity.Store"
+    putStrLn (replicate 40 '-')
+    tmp <- getProjectTmpDir
+    let dir = tmp </> "identity-store-test"
+    _ <- try (removeDirectoryRecursive dir) :: IO (Either IOException ())
+    createDirectoryIfMissing True dir
+    let path = dir </> "identity.store"
+    identity <- generateIdentityKey (BS.pack [1 .. 32]) (BS.pack [33 .. 64])
+    results <- sequence
+        [ testCreateUnlock path identity
+        , testWrongPassphrase path
+        , testContacts path identity
+        , testIdentityBinding path identity
+        , testTamper path
+        , testTruncated path
+        , testOversize path
+        ]
+    _ <- try (removeDirectoryRecursive dir) :: IO (Either IOException ())
+    pure (and results)
+
+-- | True when neither long-term secret appears verbatim in the file.
+noPlaintext :: FilePath -> IdentityKey -> IO Bool
+noPlaintext path identity = do
+    raw <- BS.readFile path
+    ed <- toByteString (ikEd25519Secret identity)
+    x <- toByteString (ikX25519Secret identity)
+    pure (not (BS.isInfixOf ed raw) && not (BS.isInfixOf x raw))
+
+testCreateUnlock :: FilePath -> IdentityKey -> IO Bool
+testCreateUnlock path identity = do
+    pw <- fromByteString (strToBS "correct horse battery staple")
+    eres <- createIdentityStore path pw identity
+    case eres of
+        Left e -> do
+            putStrLn ("  FAIL: createIdentityStore: " ++ show e)
+            pure False
+        Right store -> do
+            a <- assertEq "created store path" path (identityStorePath store)
+            pw2 <- fromByteString (strToBS "correct horse battery staple")
+            eunlock <- unlockIdentityStore path pw2
+            case eunlock of
+                Left e -> do
+                    putStrLn ("  FAIL: unlock: " ++ show e)
+                    pure False
+                Right store2 -> do
+                    b <- assertEq "restarted identity Ed25519 pub"
+                        (ikEd25519Public identity) (ikEd25519Public (identityStoreIdentity store2))
+                    mfp <- identityStoreFingerprint store2
+                    c <- case mfp of
+                        Nothing -> pure False
+                        Just fp -> do
+                            expected <- identityFingerprint
+                                (ikEd25519Public identity) (ikX25519Public identity)
+                            pure (expected == Just fp)
+                    mode <- getFileStatus path
+                    d <- assertEq "store file mode 0600" (0o600 :: Int)
+                        (fromIntegral (fileMode mode .&. 0o777))
+                    noPlain <- noPlaintext path identity
+                    e <- assertEq "no plaintext secret on disk" True noPlain
+                    pure (a && b && c && d && e)
+
+-- | Assert that an unlock attempt fails with a specific error.  Written as
+-- a pattern match because 'IdentityStore' deliberately has no Eq instance
+-- (it holds a pinned secret and an IORef).
+expectStoreError :: String -> StoreError -> Either StoreError IdentityStore -> IO Bool
+expectStoreError label expected eres =
+    case eres of
+        Left e -> assertEq label expected e
+        Right _ -> do
+            putStrLn ("  FAIL: " ++ label ++ ": unlock unexpectedly succeeded")
+            pure False
+
+testWrongPassphrase :: FilePath -> IO Bool
+testWrongPassphrase path = do
+    pw <- fromByteString (strToBS "wrong passphrase")
+    eres <- unlockIdentityStore path pw
+    expectStoreError "wrong passphrase rejected" StoreWrongPassphrase eres
+
+testContacts :: FilePath -> IdentityKey -> IO Bool
+testContacts path _identity = do
+    pw <- fromByteString (strToBS "correct horse battery staple")
+    eStore <- unlockIdentityStore path pw
+    case eStore of
+        Left e -> do
+            putStrLn ("  FAIL: contacts unlock: " ++ show e)
+            pure False
+        Right store -> do
+            contactKeys <- generateIdentityKey (BS.pack [201 .. 232]) (BS.pack [100 .. 131])
+            mfp <- identityFingerprint (ikEd25519Public contactKeys) (ikX25519Public contactKeys)
+            case mfp of
+                Nothing -> pure False
+                Just fp -> do
+                    let contact = StoredContact
+                            { scFingerprint = fp
+                            , scEd25519Public = ikEd25519Public contactKeys
+                            , scX25519Public = ikX25519Public contactKeys
+                            , scName = Just "bob"
+                            , scVerified = False
+                            , scEndpoints = [InvEndpoint "198.51.100.9" 8443]
+                            , scCapability = BS.pack [70 .. 101]
+                            }
+                    eAdd <- identityStoreAddContact store contact
+                    a <- assertEq "add contact" (Right ()) eAdd
+                    eDup <- identityStoreAddContact store contact
+                    b <- assertEq "duplicate contact rejected" (Left StoreDuplicateContact) eDup
+                    -- MVP-NET-DHT: a capability that is neither empty nor 32 bytes is rejected.
+                    eBadCap <- identityStoreAddContact store contact { scCapability = BS.pack [1 .. 16] }
+                    b2 <- case eBadCap of
+                        Left (StoreInvalidContact _) -> pure True
+                        _ -> pure False
+                    contacts <- identityStoreContacts store
+                    c <- assertEq "contact count" 1 (length contacts)
+                    eVer <- identityStoreMarkVerified store fp True
+                    d <- assertEq "mark verified" (Right ()) eVer
+                    contacts2 <- identityStoreContacts store
+                    e <- assertEq "verified flag" True (map scVerified contacts2 == [True])
+                    pw2 <- fromByteString (strToBS "correct horse battery staple")
+                    eRestart <- unlockIdentityStore path pw2
+                    f <- case eRestart of
+                        Left _ -> pure False
+                        Right s2 -> do
+                            cs <- identityStoreContacts s2
+                            -- The presence capability (payload v2) survives lock/unlock.
+                            pure (length cs == 1 && map scVerified cs == [True]
+                                && map scCapability cs == [BS.pack [70 .. 101]])
+                    eRem <- identityStoreRemoveContact store fp
+                    g <- assertEq "remove contact" (Right ()) eRem
+                    h <- do
+                        cs <- identityStoreContacts store
+                        assertEq "contact removed" 0 (length cs)
+                    pure (a && b && b2 && c && d && e && f && g && h)
+
+testIdentityBinding :: FilePath -> IdentityKey -> IO Bool
+testIdentityBinding path identity = do
+    pw <- fromByteString (strToBS "correct horse battery staple")
+    eStore <- unlockIdentityStore path pw
+    case eStore of
+        Left e -> do
+            putStrLn ("  FAIL: binding unlock: " ++ show e)
+            pure False
+        Right store -> do
+            ok <- identityStoreVerifyIdentity store
+                (ikEd25519Public identity) (ikX25519Public identity)
+            a <- case ok of
+                Right _ -> do
+                    putStrLn "  PASS: identity binding accepts matching pin"
+                    pure True
+                Left e -> do
+                    putStrLn ("  FAIL: identity binding: " ++ show e)
+                    pure False
+            bad <- identityStoreVerifyIdentity store
+                (ikEd25519Public identity) (BS.replicate 32 0xEE)
+            b <- assertEq "identity binding rejects substituted key"
+                (Left StoreIdentityMismatch) bad
+            pure (a && b)
+
+testTamper :: FilePath -> IO Bool
+testTamper path = do
+    raw <- BS.readFile path
+    -- Flip a byte inside the ciphertext region (after magic+version+salt+nonce).
+    let pos = 8 + 1 + 32 + 12 + 1
+        b = BS.index raw pos
+        tampered = BS.take pos raw <> BS.singleton (b `xor` 1) <> BS.drop (pos + 1) raw
+    BS.writeFile path tampered
+    pw <- fromByteString (strToBS "correct horse battery staple")
+    eres <- unlockIdentityStore path pw
+    expectStoreError "tampered store rejected" StoreWrongPassphrase eres
+
+testTruncated :: FilePath -> IO Bool
+testTruncated path = do
+    raw <- BS.readFile path
+    BS.writeFile path (BS.take 10 raw)
+    pw <- fromByteString (strToBS "x")
+    eres <- unlockIdentityStore path pw
+    case eres of
+        Left (StoreCorrupted _) -> do
+            putStrLn "  PASS: truncated store rejected"
+            pure True
+        other -> do
+            putStrLn ("  FAIL: truncated store: " ++ show other)
+            pure False
+
+testOversize :: FilePath -> IO Bool
+testOversize path = do
+    BS.writeFile path (BS.concat (replicate 2000 (BS.replicate 64 0)))
+    pw <- fromByteString (strToBS "x")
+    eres <- unlockIdentityStore path pw
+    expectStoreError "oversized store rejected" StoreTooLarge eres

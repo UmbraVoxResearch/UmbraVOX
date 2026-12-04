@@ -21,10 +21,12 @@ module UmbraVox.Bridge.Signal.WebSocket
     , disconnectSignalWS
     , sendWSMessage
     , recvWSMessage
+    , recvWSMessageWithin
     , wsHealthCheck
     ) where
 
-import Control.Exception (SomeException, try)
+import Control.Concurrent (forkIO, newEmptyMVar, putMVar, takeMVar)
+import Control.Exception (IOException, SomeException, throwIO, try)
 import Data.Bits (shiftL, shiftR, xor, (.&.), (.|.))
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
@@ -33,7 +35,9 @@ import Data.Word (Word8, Word16, Word64)
 import Network.Socket (Socket)
 import qualified Network.Socket as NS
 import qualified Network.Socket.ByteString as NSB
+import System.Timeout (timeout)
 
+import UmbraVox.App.Defaults (connectTimeoutUs, wsHandshakeTimeoutUs)
 import UmbraVox.Crypto.Random (randomBytes)
 
 ------------------------------------------------------------------------
@@ -50,6 +54,8 @@ data WSError
       -- ^ Malformed WebSocket frame or protobuf payload.
     | WSClosed !String
       -- ^ Connection was closed (server-initiated or network drop).
+    | WSTimeout !String
+      -- ^ No message arrived within the caller's bound (M40.61).
     deriving stock (Eq, Show)
 
 -- | Connection state tag.
@@ -74,6 +80,10 @@ data SignalWSConnection = SignalWSConnection
       -- ^ Underlying TCP socket, if connected.
     , wscRequestId    :: !(IORef Word64)
       -- ^ Monotonic counter for WebSocket sub-protocol request IDs.
+    , wscPending      :: !(IORef ByteString)
+      -- ^ Bytes read from the socket but not yet consumed by the frame
+      -- reader: the tail of the upgrade read, which is the start of the
+      -- server's first frame (M40.61).
     }
 
 -- | A WebSocket sub-protocol request (client -> server).
@@ -139,10 +149,18 @@ connectSignalWS
 connectSignalWS host port token =
     connectSignalWSPath host port token "/v1/websocket/"
 
+
 -- | Like 'connectSignalWS' but with an explicit WebSocket path.
 --
 -- Use this for non-default endpoints, e.g. the provisioning endpoint
 -- at @\/v1\/websocket\/provisioning\/@.
+--
+-- Every network wait is bounded ('connectTimeoutUs' for the TCP connect,
+-- 'wsHandshakeTimeoutUs' for the upgrade response) and ordinary network
+-- failures are reported as 'Left' rather than thrown.  The upgrade response
+-- is read only up to the end of the HTTP headers: bytes a prompt server
+-- sends after them are the start of its first WebSocket frame and are kept
+-- in the connection's pending buffer (M40.61).
 connectSignalWSPath
     :: String       -- ^ Server hostname
     -> Int          -- ^ Server port
@@ -154,6 +172,7 @@ connectSignalWSPath host port token wsPath = do
     stateRef <- newIORef ConnConnecting
     sockRef  <- newIORef Nothing
     reqIdRef <- newIORef 0
+    pendingRef <- newIORef BS.empty
     let conn = SignalWSConnection
             { wscServerHost = host
             , wscServerPort = port
@@ -161,13 +180,14 @@ connectSignalWSPath host port token wsPath = do
             , wscState      = stateRef
             , wscSocket     = sockRef
             , wscRequestId  = reqIdRef
+            , wscPending    = pendingRef
             }
     -- Resolve and connect
     let hints = NS.defaultHints
             { NS.addrSocketType = NS.Stream
             , NS.addrFamily     = NS.AF_UNSPEC
             }
-    result <- tryConnect hints conn wsPath
+    result <- tryConnect hints conn
     case result of
         Left err -> do
             writeIORef stateRef ConnDisconnected
@@ -176,45 +196,62 @@ connectSignalWSPath host port token wsPath = do
             writeIORef stateRef ConnConnected
             pure (Right conn)
   where
-    tryConnect hints conn path = do
-        addrs <- NS.getAddrInfo (Just hints) (Just host) (Just (show port))
-        case addrs of
-            [] -> pure (Left (WSConnectionFailed ("no address for " ++ host)))
-            (addr:_) -> do
+    tryConnect hints conn = do
+        resolved <- try (NS.getAddrInfo (Just hints) (Just host) (Just (show port)))
+                    :: IO (Either IOException [NS.AddrInfo])
+        case resolved of
+            Left err ->
+                pure (Left (WSConnectionFailed ("no address for " ++ host ++ ": " ++ show err)))
+            Right [] ->
+                pure (Left (WSConnectionFailed ("no address for " ++ host)))
+            Right (addr:_) -> do
                 sock <- NS.openSocket addr
-                NS.connect sock (NS.addrAddress addr)
-                writeIORef (wscSocket conn) (Just sock)
-                -- Send WebSocket upgrade request
-                authTok <- readIORef (wscAuthToken conn)
-                let upgradeReq = strToBS
-                        ( "GET " ++ path ++ " HTTP/1.1\r\n"
-                       ++ "Host: " ++ host ++ "\r\n"
-                       ++ "Upgrade: websocket\r\n"
-                       ++ "Connection: Upgrade\r\n"
-                       ++ "Authorization: Basic " ++ bsToStr authTok ++ "\r\n"
-                       ++ "Sec-WebSocket-Version: 13\r\n"
-                       ++ "Sec-WebSocket-Protocol: signal\r\n"
-                       ++ "Sec-WebSocket-Key: dW1icmF2b3g=\r\n"
-                       ++ "\r\n"
-                        )
-                NSB.sendAll sock upgradeReq
-                -- Read upgrade response (at least the status line)
-                respBytes <- NSB.recv sock 4096
-                if BS.null respBytes
+                connected <- try (timeout connectTimeoutUs (NS.connect sock (NS.addrAddress addr)))
+                             :: IO (Either IOException (Maybe ()))
+                case connected of
+                    Left err -> rejectSocket conn sock (WSConnectionFailed
+                        ("connect to " ++ host ++ ":" ++ show port ++ " failed: " ++ show err))
+                    Right Nothing -> rejectSocket conn sock (WSConnectionFailed
+                        ("connect timeout to " ++ host ++ ":" ++ show port))
+                    Right (Just ()) -> handshake conn sock
+
+    -- Send the HTTP upgrade request and read the response up to the end of
+    -- the header block.  Whatever arrives after the terminator belongs to the
+    -- first WebSocket frame and is preserved in the pending buffer.
+    handshake conn sock = do
+        authTok <- readIORef (wscAuthToken conn)
+        let upgradeReq = strToBS
+                ( "GET " ++ wsPath ++ " HTTP/1.1\r\n"
+               ++ "Host: " ++ host ++ "\r\n"
+               ++ "Upgrade: websocket\r\n"
+               ++ "Connection: Upgrade\r\n"
+               ++ "Authorization: Basic " ++ bsToStr authTok ++ "\r\n"
+               ++ "Sec-WebSocket-Version: 13\r\n"
+               ++ "Sec-WebSocket-Protocol: signal\r\n"
+               ++ "Sec-WebSocket-Key: dW1icmF2b3g=\r\n"
+               ++ "\r\n"
+                )
+        NSB.sendAll sock upgradeReq
+        mResp <- boundedRead sock wsHandshakeTimeoutUs (readUpgradeHeader sock)
+        case mResp of
+            Nothing -> rejectSocket conn sock (WSConnectionFailed
+                "timeout waiting for the WebSocket upgrade response")
+            Just (Left err) -> rejectSocket conn sock err
+            Just (Right (header, pending)) ->
+                if upgradeAccepted header
                     then do
-                        NS.close sock
-                        writeIORef (wscSocket conn) Nothing
-                        pure (Left (WSConnectionFailed "empty upgrade response"))
-                    else
-                        -- Check for 101 Switching Protocols
-                        let respStr = bsToStr (BS.take 32 respBytes)
-                        in if hasSubstring "101" respStr
-                            then pure (Right ())
-                            else do
-                                NS.close sock
-                                writeIORef (wscSocket conn) Nothing
-                                pure (Left (WSAuthFailed
-                                    ("upgrade rejected: " ++ bsToStr (BS.take 128 respBytes))))
+                        writeIORef (wscPending conn) pending
+                        writeIORef (wscSocket conn) (Just sock)
+                        pure (Right ())
+                    else rejectSocket conn sock (WSAuthFailed
+                            ("upgrade rejected: " ++ bsToStr (BS.take 128 header)))
+
+    -- Tear a failed attempt down: abort the socket so a stalled reader
+    -- wakes up, then report the error.
+    rejectSocket conn sock err = do
+        abortSocket sock
+        writeIORef (wscSocket conn) Nothing
+        pure (Left err)
 
 -- | Gracefully close a WebSocket connection.
 --
@@ -265,25 +302,49 @@ sendWSMessage conn msg = do
                     pure (Right ())
         _ -> pure (Left (WSClosed "connection not in Connected state"))
 
--- | Receive the next WebSocket message from the connection.
+
+-- | Receive the next WebSocket message from the connection, without a bound.
 --
 -- Reads a WebSocket frame from the socket, handles control frames
 -- (ping/pong/close) internally, and returns the decoded WSMessage
--- for data frames.
+-- for data frames.  Bytes left over from the connection handshake are
+-- consumed first.  See 'recvWSMessageWithin' for a bounded variant.
 recvWSMessage :: SignalWSConnection -> IO (Either WSError WSMessage)
-recvWSMessage conn = do
+recvWSMessage = recvWSMessageWithin 0
+
+-- | Like 'recvWSMessage', but fail with 'WSTimeout' when no message arrives
+-- within the given number of microseconds (a value @<= 0@ means unbounded).
+--
+-- On timeout the connection is marked disconnected: a half-read frame
+-- cannot be resumed safely, so the caller must reconnect.  This keeps a
+-- stalled or malicious server from pinning an exchange open forever
+-- (M40.61).
+recvWSMessageWithin
+    :: Int          -- ^ Bound in microseconds (<= 0: no bound)
+    -> SignalWSConnection
+    -> IO (Either WSError WSMessage)
+recvWSMessageWithin boundUs conn = do
     st <- readIORef (wscState conn)
     case st of
         ConnConnected -> do
             mSock <- readIORef (wscSocket conn)
             case mSock of
                 Nothing -> pure (Left (WSClosed "no socket"))
-                Just sock -> readFrame sock
+                Just sock
+                    | boundUs <= 0 -> readFrame sock
+                    | otherwise -> do
+                        mResult <- boundedRead sock boundUs (readFrame sock)
+                        case mResult of
+                            Nothing -> do
+                                writeIORef (wscState conn) ConnDisconnected
+                                pure (Left (WSTimeout
+                                    ("no WebSocket message within " ++ show boundUs ++ " us")))
+                            Just result -> pure result
         _ -> pure (Left (WSClosed "connection not in Connected state"))
   where
     readFrame sock = do
         -- Read the 2-byte WebSocket header
-        hdrBytes <- recvExact sock 2
+        hdrBytes <- recvExactB conn sock 2
         if BS.length hdrBytes < 2
             then pure (Left (WSClosed "connection closed during frame header"))
             else do
@@ -294,40 +355,60 @@ recvWSMessage conn = do
                     masked = byte1 .&. 0x80 /= 0
                     len7   = byte1 .&. 0x7F
                 -- Read extended length if needed
-                payloadLen <- if len7 < 126
-                    then pure (fromIntegral len7 :: Int)
-                    else if len7 == 126
-                        then do
-                            extBytes <- recvExact sock 2
-                            pure (fromIntegral (decodeWord16BE extBytes))
-                        else do
-                            extBytes <- recvExact sock 8
-                            pure (fromIntegral (decodeWord64BE extBytes))
-                -- Read mask key if present
-                maskKey <- if masked
-                    then recvExact sock 4
-                    else pure BS.empty
-                -- Read payload
-                rawPayload <- recvExact sock payloadLen
-                let payload = if masked
-                        then applyMask maskKey rawPayload
-                        else rawPayload
-                -- Handle control frames
-                case opcode of
-                    op | op == opPing -> do
-                        -- Reply with pong
-                        pongMask <- randomBytes 4
-                        let pongFrame = buildFrame True opPong pongMask payload
-                        _ <- safeSend sock pongFrame
-                        readFrame sock  -- continue reading
-                    op | op == opClose -> do
-                        writeIORef (wscState conn) ConnDisconnected
-                        pure (Left (WSClosed "server sent close frame"))
-                    op | op == opPong ->
-                        readFrame sock  -- ignore pongs, continue
-                    _ ->
-                        -- Data frame (binary or text) -- parse as Signal message
-                        pure (decodeWSMessage payload)
+                lenResult <-
+                    if len7 < 126
+                        then pure (Right (fromIntegral len7 :: Int))
+                        else if len7 == 126
+                            then exactOrClosed "frame length" 2 (recvExactB conn sock 2)
+                                (\ext -> fromIntegral (decodeWord16BE ext))
+                            else exactOrClosed "frame length" 8 (recvExactB conn sock 8)
+                                (\ext -> fromIntegral (decodeWord64BE ext))
+                case lenResult >>= limitLength of
+                    Left err -> pure (Left err)
+                    Right payloadLen -> do
+                        -- Read mask key if present
+                        maskKey <- if masked then recvExactB conn sock 4 else pure BS.empty
+                        if masked && BS.length maskKey < 4
+                            then pure (Left (WSClosed "connection closed during frame mask"))
+                            else do
+                                -- Read payload
+                                rawPayload <- recvExactB conn sock payloadLen
+                                if BS.length rawPayload < payloadLen
+                                    then pure (Left (WSClosed "connection closed mid-frame"))
+                                    else do
+                                        let payload = if masked
+                                                then applyMask maskKey rawPayload
+                                                else rawPayload
+                                        -- Handle control frames
+                                        case opcode of
+                                            op | op == opPing -> do
+                                                -- Reply with pong
+                                                pongMask <- randomBytes 4
+                                                let pongFrame = buildFrame True opPong pongMask payload
+                                                _ <- safeSend sock pongFrame
+                                                readFrame sock  -- continue reading
+                                            op | op == opClose -> do
+                                                writeIORef (wscState conn) ConnDisconnected
+                                                pure (Left (WSClosed "server sent close frame"))
+                                            op | op == opPong ->
+                                                readFrame sock  -- ignore pongs, continue
+                                            _ ->
+                                                -- Data frame (binary or text) -- parse as Signal message
+                                                pure (decodeWSMessage payload)
+
+    -- A short read of a fixed-width field means the peer went away.
+    exactOrClosed what n act decode = do
+        bytes <- act
+        pure (if BS.length bytes < n
+                then Left (WSClosed ("connection closed during " ++ what))
+                else Right (decode bytes))
+
+    -- A declared length beyond any legitimate Signal frame is a malformed
+    -- frame, never an allocation request.
+    limitLength n
+        | n < 0 || n > maxWSFrameBytes =
+            Left (WSParseError ("frame payload length out of range: " ++ show n))
+        | otherwise = Right n
 
 -- | Quick health-check: is the connection alive?
 wsHealthCheck :: SignalWSConnection -> IO Bool
@@ -470,7 +551,15 @@ decodeResponse bs
 -- Socket helpers
 ------------------------------------------------------------------------
 
+
+-- | Largest WebSocket frame payload accepted from a server (bytes).
+-- Signal envelopes and sub-protocol requests are far smaller; a declared
+-- length beyond this is a malformed frame, never an allocation request.
+maxWSFrameBytes :: Int
+maxWSFrameBytes = 16 * 1024 * 1024
+
 -- | Read exactly n bytes from a socket, blocking until all are received.
+-- Returns fewer bytes only if the peer closes the connection first.
 recvExact :: Socket -> Int -> IO ByteString
 recvExact _ 0 = pure BS.empty
 recvExact sock n = go n []
@@ -481,6 +570,86 @@ recvExact sock n = go n []
         if BS.null chunk
             then pure (BS.concat (reverse acc))
             else go (remaining - BS.length chunk) (chunk : acc)
+
+-- | Like 'recvExact', but serving the connection's pending buffer first.
+--
+-- The upgrade read may run past the end of the HTTP headers; the excess
+-- is the beginning of the server's first frame and must be consumed before
+-- the socket is read again, or that frame is lost (M40.61).
+recvExactB :: SignalWSConnection -> Socket -> Int -> IO ByteString
+recvExactB conn sock n = do
+    pending <- readIORef (wscPending conn)
+    let (fromBuffer, rest) = BS.splitAt n pending
+    writeIORef (wscPending conn) rest
+    fromSocket <- recvExact sock (n - BS.length fromBuffer)
+    pure (fromBuffer <> fromSocket)
+
+-- | Run a blocking socket read under a time bound.
+--
+-- A blocking receive inside a @safe@ foreign call is not interruptible by
+-- asynchronous exceptions, so 'timeout' alone cannot cut a stalled read
+-- short.  The read therefore runs in a forked thread; when the bound
+-- expires the socket is shut down, which wakes the blocked receiver, and
+-- 'Nothing' is returned.  A reader that finishes late writes its result to
+-- an 'MVar' nobody reads and is simply garbage collected.
+boundedRead :: Socket -> Int -> IO a -> IO (Maybe a)
+boundedRead sock boundUs act
+    | boundUs <= 0 = Just <$> act
+    | otherwise = do
+        done <- newEmptyMVar
+        _ <- forkIO $ try act >>= putMVar done
+        outcome <- timeout boundUs (takeMVar done)
+        case outcome of
+            Nothing -> do
+                abortSocket sock
+                pure Nothing
+            Just (Left err) -> throwIO (err :: SomeException)
+            Just (Right v) -> pure (Just v)
+
+-- | Shut a socket down and close it.  Shutdown comes first so a thread
+-- blocked in a read on it wakes up.  Best effort: never throws.
+abortSocket :: Socket -> IO ()
+abortSocket sock = do
+    _ <- try (NS.shutdown sock NS.ShutdownBoth) :: IO (Either SomeException ())
+    _ <- try (NS.close sock) :: IO (Either SomeException ())
+    pure ()
+
+-- | Upper bound on the accepted HTTP upgrade header block (bytes).
+-- A server that sends more than this before the blank line is rejected.
+maxUpgradeHeaderBytes :: Int
+maxUpgradeHeaderBytes = 16384
+
+-- | Read the HTTP upgrade response up to the end of the header block.
+--
+-- Returns the header block (without its @\\r\\n\\r\\n@ terminator) and every
+-- byte received after it, which is the start of the server's first frame.
+readUpgradeHeader :: Socket -> IO (Either WSError (ByteString, ByteString))
+readUpgradeHeader = go BS.empty
+  where
+    terminator = BS.pack [13, 10, 13, 10]
+    go acc sock
+        | not (BS.null after) = pure (Right (before, BS.drop 4 after))
+        | BS.length acc > maxUpgradeHeaderBytes =
+            pure (Left (WSConnectionFailed "upgrade response header too large"))
+        | otherwise = do
+            chunk <- NSB.recv sock 4096
+            if BS.null chunk
+                then pure (Left (WSConnectionFailed (closedMessage acc)))
+                else go (acc <> chunk) sock
+      where
+        (before, after) = BS.breakSubstring terminator acc
+    closedMessage acc
+        | BS.null acc = "empty upgrade response"
+        | otherwise   = "connection closed during upgrade response"
+
+-- | True when the status line of an upgrade response is @101@.
+-- Only the status code of the first line counts; a @101@ appearing in a
+-- header value or body text does not.
+upgradeAccepted :: ByteString -> Bool
+upgradeAccepted header =
+    case words (bsToStr (BS.takeWhile (/= 13) header)) of
+        (_version:code:_) -> code == "101"
+        _ -> False
 
 -- | Send all bytes, ignoring broken-pipe errors on close.
 safeSend :: Socket -> ByteString -> IO ()
@@ -537,11 +706,3 @@ strToBS = BS.pack . map (fromIntegral . fromEnum)
 
 bsToStr :: ByteString -> String
 bsToStr = map (toEnum . fromIntegral) . BS.unpack
-
--- | Check if a substring exists within a string.
-hasSubstring :: String -> String -> Bool
-hasSubstring _    [] = False
-hasSubstring []   _  = True
-hasSubstring needle haystack@(_:rest)
-    | take (length needle) haystack == needle = True
-    | otherwise = hasSubstring needle rest

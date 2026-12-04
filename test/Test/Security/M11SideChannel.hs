@@ -632,7 +632,8 @@ testSC019PQXDHEncapDecapAgreement = do
             ok1 <- assertEq "SC-019 PQXDH shared secret: 32 bytes"
                        32 (BS.length aliceSS)
             ok2 <- case mBobSS of
-                       Nothing    -> putStrLn "  FAIL: SC-019 pqxdhRespond returned Nothing (low-order point)" >> pure False
+                       Nothing    ->
+                           putStrLn "  FAIL: SC-019 pqxdhRespond returned Nothing (low-order point)" >> pure False
                        Just bobSS -> assertEq "SC-019 PQXDH encap/decap agree" aliceSS bobSS
             pure (ok1 && ok2)
 

@@ -14,7 +14,18 @@ module UmbraVox.Network.DHT
     , newDHTState
     , announceKey
     , routingPolicy
+      -- * Presence announcements (MVP-NET-DHT)
+    , presenceNamespace
+    , buildPresenceAnnouncement
+    , presenceLookupKey
+    , announcePresence
+    , lookupPresence
+    , defaultPresenceTTL
+    , PresenceError(..)
+    , publishPresence
+    , resolvePresence
     , handleMessage
+    , handleMessageWith
     , maintain
     , bootstrap
     , estimateNetworkSize
@@ -27,11 +38,13 @@ import qualified Data.ByteString.Char8 as BS8
 import Data.Word (Word64)
 
 import qualified UmbraVox.Crypto.Generated.FFI.SHA256 as SHA256FFI
-import Data.IORef (readIORef)
+import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef)
+import qualified Data.Set as Set
 
 import UmbraVox.Network.DHT.Lookup
     ( SendRPC
     , iterativeFindNode
+    , iterativeFindValue
     )
 import UmbraVox.Network.DHT.RoutingTable
     ( RoutingTable(..)
@@ -39,6 +52,7 @@ import UmbraVox.Network.DHT.RoutingTable
     , insertNode
     , removeNode
     , findClosest
+    , lookupNode
     )
 import UmbraVox.Network.DHT.Store
     ( ValueStore
@@ -46,6 +60,18 @@ import UmbraVox.Network.DHT.Store
     , localStore
     , localLookup
     , expireEntries
+    )
+import UmbraVox.Network.DHT.Record
+    ( RecordError(..)
+    , SignedRecord(..)
+    , ReplayWindow
+    , newReplayWindow
+    , checkAndRecord
+    , decodeRecord
+    , encodeRecord
+    , recordLookupKey
+    , signRecord
+    , verifyRecord
     )
 import UmbraVox.Network.DHT.Types
     ( NodeId(..)
@@ -55,6 +81,7 @@ import UmbraVox.Network.DHT.Types
     , DHTMessage(..)
     , deriveNodeId
     , deriveEphemeralNodeId
+    , verifyNodeId
     )
 
 ------------------------------------------------------------------------
@@ -67,6 +94,10 @@ data DHTState = DHTState
     , dhRoutingTable :: !RoutingTable
     , dhStore        :: !ValueStore
     , dhSelfId       :: !NodeId
+    , dhReplay       :: !ReplayWindow
+      -- | Opaque lookup keys under which this node has published its own
+      -- presence.  Used by 'routingPolicy' to stem-route self-stores.
+    , dhSelfKeys     :: !(IORef (Set.Set ByteString))
     }
 
 -- | Create a new DHT state from configuration and identity public key.
@@ -84,12 +115,16 @@ newDHTState cfg identityPubKey mBootSalt = do
             Nothing       -> deriveNodeId identityPubKey
             Just bootSalt -> deriveEphemeralNodeId identityPubKey bootSalt
     rt <- newRoutingTable selfId (dhtK cfg)
-    vs <- newValueStore 1024
+    vs <- newValueStore 2048
+    replay <- newReplayWindow
+    selfKeys <- newIORef Set.empty
     return DHTState
         { dhConfig       = cfg
         , dhRoutingTable = rt
         , dhStore        = vs
         , dhSelfId       = selfId
+        , dhReplay       = replay
+        , dhSelfKeys     = selfKeys
         }
 
 ------------------------------------------------------------------------
@@ -108,16 +143,19 @@ data DHTRoutingPolicy
 routingPolicy :: DHTState -> DHTMessage -> IO DHTRoutingPolicy
 routingPolicy st msg = do
     myAnnounceKey <- announceKey (dhSelfId st)
+    selfKeys <- readIORef (dhSelfKeys st)
+    let isSelfKey key = key == myAnnounceKey || Set.member key selfKeys
     pure $ case msg of
         FindNode _ target
             | target == dhSelfId st -> DHTStemRoute
             | otherwise             -> DHTDirectRoute
         Store _ key _
-            | key == myAnnounceKey -> DHTStemRoute
-            | otherwise            -> DHTDirectRoute
+            | isSelfKey key -> DHTStemRoute
+            | otherwise     -> DHTDirectRoute
         FindValue _ key
-            | NodeId key == dhSelfId st -> DHTStemRoute
-            | otherwise                 -> DHTDirectRoute
+            | NodeId key == dhSelfId st || Set.member key selfKeys ->
+                DHTStemRoute
+            | otherwise -> DHTDirectRoute
         _ -> DHTDirectRoute
 
 ------------------------------------------------------------------------
@@ -133,29 +171,189 @@ announceKey :: NodeId -> IO ByteString
 announceKey (NodeId nidBytes) = SHA256FFI.sha256 nidBytes
 
 ------------------------------------------------------------------------
+-- Presence announcements (MVP-NET-DHT)
+------------------------------------------------------------------------
+
+-- | Namespace for reachable-endpoint presence announcements.
+--
+-- A separate namespace keeps presence records from colliding with any
+-- other value type stored under the same capability-derived key.
+presenceNamespace :: ByteString
+presenceNamespace = "uv-presence"
+
+-- | Sign a presence announcement in the presence namespace.
+--
+-- The payload is opaque here; callers use the shared endpoint payload
+-- codec ('UmbraVox.Network.Rendezvous.Client.encodeEndpointPayload') so
+-- DHT and rendezvous records carry the same reachable-endpoint format.
+-- The TTL is bounded by 'recordMaxTTL' (24 hours) and the record fails
+-- closed on a zero or oversized TTL.
+buildPresenceAnnouncement
+    :: ByteString      -- ^ owner Ed25519 secret key (32 bytes)
+    -> Word64          -- ^ current POSIX seconds
+    -> Word64          -- ^ lifetime in seconds (1 .. recordMaxTTL)
+    -> ByteString      -- ^ payload (reachable endpoint hints)
+    -> IO (Either RecordError SignedRecord)
+buildPresenceAnnouncement secret now ttl =
+    signRecord presenceNamespace secret now (now + ttl)
+
+-- | Opaque lookup key for a presence capability.
+--
+-- Only holders of the capability can derive the key under which a
+-- contact publishes presence; the capability itself never appears in a
+-- record, on the wire, or in any log.
+presenceLookupKey :: ByteString -> IO ByteString
+presenceLookupKey capability = recordLookupKey presenceNamespace capability
+
+-- | Build the 'Store' RPC that announces a signed presence record.
+--
+-- The sender is this node's 'dhSelfId' and the storage key is derived
+-- from the invitation capability.  The key is registered in
+-- 'dhSelfKeys' so 'routingPolicy' stem-routes the announcement.  The
+-- caller sends the message to the closest known peers; 'handleMessage'
+-- on the receiving side authenticates and stores it.
+announcePresence
+    :: DHTState
+    -> ByteString      -- ^ capability
+    -> SignedRecord    -- ^ signed presence record
+    -> IO DHTMessage
+announcePresence st capability record = do
+    key <- presenceLookupKey capability
+    atomicModifyIORef' (dhSelfKeys st) $ \keys -> (Set.insert key keys, ())
+    pure (Store (dhSelfId st) key (encodeRecord record))
+
+-- | Decode and verify a presence value returned by a 'FindValue' RPC.
+--
+-- Fails closed unless the value is a well-formed record in the presence
+-- namespace, signed by the expected owner (the pinned contact key),
+-- fresh at @now@ and within all record bounds.  A poisoned, replayed or
+-- substituted record is rejected rather than returned.
+lookupPresence
+    :: ByteString            -- ^ expected owner Ed25519 public key
+    -> Word64                -- ^ current POSIX seconds
+    -> ByteString            -- ^ raw value from a FindValueReply
+    -> IO (Either RecordError SignedRecord)
+lookupPresence expectedOwner now raw =
+    case decodeRecord raw of
+        Left e -> pure (Left e)
+        Right record
+            | srNamespace record /= presenceNamespace ->
+                pure (Left (RecordMalformed "not a presence record"))
+            | srOwner record /= expectedOwner ->
+                pure (Left (RecordMalformed "presence owner mismatch"))
+            | otherwise -> do
+                ok <- verifyRecord record now
+                pure $ case ok of
+                    Left e   -> Left e
+                    Right () -> Right record
+
+------------------------------------------------------------------------
+-- Presence publish/resolve rounds (MVP-NET-DHT)
+------------------------------------------------------------------------
+
+-- | Default presence record lifetime (1 hour).
+defaultPresenceTTL :: Word64
+defaultPresenceTTL = 3600
+
+-- | Presence resolution errors.
+data PresenceError
+    = PresenceRecordError !RecordError
+      -- ^ The record could not be built, decoded or verified.
+    | PresenceNotFound
+      -- ^ No value was stored under the capability key.
+    deriving stock (Eq, Show)
+
+-- | Publish one round of presence announcements.
+--
+-- Signs a fresh record (new nonce, current timestamp), derives the
+-- capability key and issues 'Store' RPCs to the @k@ closest known
+-- peers.  Returns the number of peers contacted.  The caller owns
+-- scheduling; announcements must be spaced at least one second apart so
+-- receiving replay windows accept the strictly increasing timestamps.
+publishPresence
+    :: DHTState
+    -> ByteString      -- ^ owner Ed25519 secret key
+    -> ByteString      -- ^ capability
+    -> ByteString      -- ^ payload (encoded endpoint hints)
+    -> Word64          -- ^ current POSIX seconds
+    -> SendRPC
+    -> IO (Either RecordError Int)
+publishPresence st secret capability payload now sendRPC = do
+    er <- buildPresenceAnnouncement secret now defaultPresenceTTL payload
+    case er of
+        Left e -> pure (Left e)
+        Right record -> do
+            msg <- announcePresence st capability record
+            key <- presenceLookupKey capability
+            keyNodeId <- deriveNodeId key
+            nodes <- findClosest (dhRoutingTable st) keyNodeId (dhtK (dhConfig st))
+            mapM_ (\n -> sendRPC n msg) nodes
+            pure (Right (length nodes))
+
+-- | Resolve a contact's presence record.
+--
+-- Performs an iterative FIND_VALUE under the capability key and
+-- verifies the returned value with 'lookupPresence' (pinned owner,
+-- namespace, freshness).  Fails closed on any error.
+resolvePresence
+    :: DHTState
+    -> ByteString      -- ^ expected owner Ed25519 public key
+    -> ByteString      -- ^ capability
+    -> Word64          -- ^ current POSIX seconds
+    -> SendRPC
+    -> IO (Either PresenceError SignedRecord)
+resolvePresence st expectedOwner capability now sendRPC = do
+    key <- presenceLookupKey capability
+    er <- iterativeFindValue (dhRoutingTable st) (dhConfig st) sendRPC key
+    case er of
+        Left _ -> pure (Left PresenceNotFound)
+        Right raw -> do
+            vr <- lookupPresence expectedOwner now raw
+            pure $ case vr of
+                Left e  -> Left (PresenceRecordError e)
+                Right r -> Right r
+
+------------------------------------------------------------------------
 -- Message handling
 ------------------------------------------------------------------------
 
 -- | Handle an incoming DHT message, returning a response if applicable.
 --
--- Dispatches to the appropriate handler based on message type and
--- updates the routing table with the sender's information.  The
--- 'Word64' argument is the current POSIX timestamp, used for
--- @lastSeen@ updates and store expiration checks.
---
--- Message dispatch:
---
---   * 'Ping' — respond with 'Pong'.
---   * 'FindNode' — return the @k@ closest nodes to the target.
---   * 'Store' — store the value locally with TTL; no response.
---   * 'FindValue' — return the value if found, otherwise closest nodes.
---   * 'Pong', 'FindNodeReply', 'FindValueReply' — update routing table
---     only (responses to our outgoing queries; no reply generated).
+-- Processes the message without an authenticated sender key; no routing
+-- identity is asserted.  Transports that authenticate the peer's Noise
+-- static key must use 'handleMessageWith' instead.
 handleMessage :: DHTState -> DHTMessage -> Word64 -> IO (Maybe DHTMessage)
-handleMessage st msg now = do
-    -- Update routing table with sender information for all message types.
-    updateSender st msg now
-    -- Dispatch by message type.
+handleMessage st msg now = handleMessageWith st msg Nothing now
+
+-- | Handle an incoming DHT message with an optionally authenticated
+-- sender static public key.
+--
+-- When the transport supplies the sender's Noise static key (the key
+-- that authenticated the encrypted channel), the claimed 'NodeId' must
+-- equal @SHA-256(key)@.  A mismatch means the peer is presenting a
+-- forged node id: the message is dropped without a response and the
+-- routing table is not updated (Sybil resistance, M24.4).  Without a
+-- key the message is processed as before.
+handleMessageWith
+    :: DHTState
+    -> DHTMessage
+    -> Maybe ByteString  -- ^ authenticated sender static public key
+    -> Word64
+    -> IO (Maybe DHTMessage)
+handleMessageWith st msg mSenderKey now = do
+    authOk <- case mSenderKey of
+        Nothing  -> pure True
+        Just key -> verifyNodeId (messageSender msg) key
+    if not authOk
+        then pure Nothing
+        else do
+            updateSender st msg mSenderKey now
+            dispatchMessage st msg now
+
+-- | Dispatch a message whose sender has been authenticated (if a key
+-- was supplied) and recorded.
+dispatchMessage :: DHTState -> DHTMessage -> Word64 -> IO (Maybe DHTMessage)
+dispatchMessage st msg now =
     case msg of
         Ping _senderId ->
             return (Just (Pong (dhSelfId st)))
@@ -164,10 +362,23 @@ handleMessage st msg now = do
             closest <- findClosest (dhRoutingTable st) target (dhtK (dhConfig st))
             return (Just (FindNodeReply (dhSelfId st) closest))
 
-        Store _senderId key value -> do
-            let expiry = now + fromIntegral (dhtExpireInterval (dhConfig st))
-            _ <- localStore (dhStore st) key value expiry
-            return Nothing
+        Store _senderId key value ->
+            -- M40 closure: only authenticated, fresh, non-replayed records
+            -- are stored.  Raw values are rejected without a response.
+            case decodeRecord value of
+                Left _ -> pure Nothing
+                Right record -> do
+                    verified <- verifyRecord record now
+                    case verified of
+                        Left _ -> pure Nothing
+                        Right () -> do
+                            replay <- checkAndRecord (dhReplay st) record
+                            case replay of
+                                Left _ -> pure Nothing
+                                Right () -> do
+                                    _ <- localStore (dhStore st) key
+                                        (encodeRecord record) (srExpiry record)
+                                    pure Nothing
 
         FindValue _senderId key -> do
             mVal <- localLookup (dhStore st) key now
@@ -189,16 +400,23 @@ handleMessage st msg now = do
 -- Extracts the sender 'NodeId' from any message type and inserts a
 -- stub 'DHTNode' with the current timestamp.  The address is left
 -- empty since the transport layer will associate addresses separately.
-updateSender :: DHTState -> DHTMessage -> Word64 -> IO ()
-updateSender st msg now = do
+-- An authenticated sender key replaces the stored key; without one the
+-- previously learned key and address are preserved.
+updateSender :: DHTState -> DHTMessage -> Maybe ByteString -> Word64 -> IO ()
+updateSender st msg mSenderKey now = do
     let senderId = messageSender msg
-    let senderNode = DHTNode
-            { dhtNodeId   = senderId
-            , dhtAddress  = ""
-            , dhtLastSeen = now
-            , dhtRTT      = Nothing
+        rt = dhRoutingTable st
+    existing <- lookupNode rt senderId
+    let prevKey  = maybe BS.empty dhtPublicKey existing
+        prevAddr = maybe "" dhtAddress existing
+        senderNode = DHTNode
+            { dhtNodeId    = senderId
+            , dhtPublicKey = maybe prevKey id mSenderKey
+            , dhtAddress   = prevAddr
+            , dhtLastSeen  = now
+            , dhtRTT       = Nothing
             }
-    _ <- insertNode (dhRoutingTable st) senderNode
+    _ <- insertNode rt senderNode
     return ()
 
 -- | Extract the sender 'NodeId' from a DHT message.
@@ -307,10 +525,11 @@ bootstrap st addrs sendRPC = do
     let placeholderId = NodeId (BS.replicate 32 0)
     mapM_ (\addr -> do
         let node = DHTNode
-                { dhtNodeId   = placeholderId
-                , dhtAddress  = addr
-                , dhtLastSeen = 0
-                , dhtRTT      = Nothing
+                { dhtNodeId    = placeholderId
+                , dhtPublicKey = BS.empty
+                , dhtAddress   = addr
+                , dhtLastSeen  = 0
+                , dhtRTT       = Nothing
                 }
         _ <- insertNode (dhRoutingTable st) node
         return ()

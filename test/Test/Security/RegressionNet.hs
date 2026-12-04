@@ -256,9 +256,11 @@ testSQLNewlineDropRejected = withTempDB "sql-newline-drop" $ \db -> do
 
 -- | M10.4.13: Control characters embedded in a name must not appear in the
 -- parsed mDNS peer record; only printable ASCII (0x20–0x7E) is allowed.
+-- The announcement carries a 32-byte identity (the parser rejects any other
+-- length) and no free-form name, so the parsed record has no name at all.
 testMDNSControlCharsStripped :: IO Bool
 testMDNSControlCharsStripped = do
-    let pubkey  = BS.pack [0x01, 0x02, 0x03, 0x04]
+    let pubkey  = BS.pack [1 .. 32]  -- a full 32-byte identity key
         rawName = "alice\x01\x02\x03"
         payload = buildAnnouncementWithName 7853 rawName pubkey
         srcAddr = NS.SockAddrInet 5353 (NS.tupleToHostAddress (127, 0, 0, 1))
@@ -276,7 +278,7 @@ testMDNSControlCharsStripped = do
 -- the parsed mDNS peer record to prevent buffer-overflow in display code.
 testMDNSNameLengthCapped :: IO Bool
 testMDNSNameLengthCapped = do
-    let pubkey   = BS.pack [0x01, 0x02, 0x03, 0x04]
+    let pubkey   = BS.pack [1 .. 32]  -- a full 32-byte identity key
         longName = replicate 200 'x'
         payload  = buildAnnouncementWithName 7853 longName pubkey
         srcAddr  = NS.SockAddrInet 5353 (NS.tupleToHostAddress (127, 0, 0, 1))
@@ -321,25 +323,31 @@ testPortZero :: IO Bool
 testPortZero = do
     let result = safeReadPort "0"
     assertEq "safeReadPort zero: 0 or default"
-             True (result == 0 || result == head defaultPorts)
+             True (result == 0 || result == firstDefaultPort)
 
 -- | M10.4.14: An empty string must fall back to the first default port
 -- without crashing (the pre-fix 'read "" :: Int' throws an exception).
 testPortEmpty :: IO Bool
 testPortEmpty =
     assertEq "safeReadPort empty: default port"
-             (head defaultPorts) (safeReadPort "")
+             firstDefaultPort (safeReadPort "")
 
 -- | M10.4.14: A fully non-numeric string must fall back to the first default
 -- port (no crash, no port injection via alphabet characters).
 testPortAlpha :: IO Bool
 testPortAlpha =
     assertEq "safeReadPort alpha: default port"
-             (head defaultPorts) (safeReadPort "abc")
+             firstDefaultPort (safeReadPort "abc")
 
 ------------------------------------------------------------------------
 -- Helpers
 ------------------------------------------------------------------------
+
+-- | First entry of 'defaultPorts' (total; errors loudly if the list is empty).
+firstDefaultPort :: Int
+firstDefaultPort = case defaultPorts of
+    (p : _) -> p
+    []      -> error "test: unexpected empty defaultPorts"
 
 -- | Run a test action with a fresh temporary SQLite database, skipping
 -- gracefully if sqlite3 is unavailable in the environment.

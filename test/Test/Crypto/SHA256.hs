@@ -33,7 +33,8 @@ runKAT (name, input, expected) =
 katVectors :: [(String, ByteString, String)]
 katVectors =
     [ ("FIPS B.1: \"abc\"", strToBS "abc", "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
-    , ("FIPS B.2: two-block", strToBS "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq", "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1")
+    , ("FIPS B.2: two-block", strToBS "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq", ("248d6a61d20638b8e5c"
+            <> "026930c3e6039a33ce45964ff2167f6ecedd419db06c1"))
     , ("Empty string", BS.empty, "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
     , ("CAVP: 0xbd", BS.singleton 0xbd, "68325720aabd7c82f30f554b313d0570c95accbb7dc4b5aae11204c08ffe732b")
     , ("Single 'a'", BS.singleton 0x61, "ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb")
@@ -44,9 +45,12 @@ katVectors =
     , ("65 bytes 'a'", BS.replicate 65 0x61, "635361c48bb9eab14198e76ea8ab7f1a41685d6ad62aa9146d301d4f17eb0ae0")
     , ("127 bytes 'a'", BS.replicate 127 0x61, "c57e9278af78fa3cab38667bef4ce29d783787a2f731d4e12200270f0c32320a")
     , ("128 bytes 'a'", BS.replicate 128 0x61, "6836cf13bac400e9105071cd6af47084dfacad4e5e302c94bfed24e013afb73e")
-    , ("Irregular multi-block alnum mix", strToBS "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq0123456789ABCDEFfedcba9876543210", "338e05f58bf13c597fe7e30d5a5c7e52ced54a9da1235017c7699dd930b1084b")
-    , ("Irregular multi-block sentence mix", strToBS "TheQuickBrownFoxJumpsOverTheLazyDog0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ", "47ec3aed51c12fbaa7e83bdc4ab0043eb8c6b86511655e37d43df24289490084")
-    , ("FIPS B.3: 896-bit", strToBS "abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmnhijklmnoijklmnopjklmnopqklmnopqrlmnopqrsmnopqrstnopqrstu", "cf5b16a778af8380036ce59e7b0492370b249b11e8f07a51afac45037afee9d1")
+    , ("Irregular multi-block alnum mix", strToBS ("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq0123456789A"
+            <> "BCDEFfedcba9876543210"), "338e05f58bf13c597fe7e30d5a5c7e52ced54a9da1235017c7699dd930b1084b")
+    , ("Irregular multi-block sentence mix", strToBS ("TheQuickBrownFoxJumpsOverTheLazyDog0123456789abcdefghijklmnopqrs"
+            <> "tuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"), "47ec3aed51c12fbaa7e83bdc4ab0043eb8c6b86511655e37d43df24289490084")
+    , ("FIPS B.3: 896-bit", strToBS ("abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmnhijklmnoijklmnopjklmnopqk"
+            <> "lmnopqrlmnopqrsmnopqrstnopqrstu"), "cf5b16a778af8380036ce59e7b0492370b249b11e8f07a51afac45037afee9d1")
     ]
 
 -- Edge case vectors (reference values from Python hashlib)

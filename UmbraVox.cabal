@@ -42,6 +42,11 @@ flag wasm
   default:     False
   manual:      True
 
+flag mvp-profile
+  description: Compile the strict production MVP feature profile. Only the allowlisted MVP capabilities (identity persistence, verified contacts, LAN/DHT/private discovery, live groups) are reachable; PEX, offline mailbox, bridges, history/export, attachments and non-required plugins are compiled out and rejected at config/CLI boundaries.
+  default:     False
+  manual:      True
+
 
 
 common warnings
@@ -115,7 +120,12 @@ library
       UmbraVox.Crypto.Signal.SenderKeys
       UmbraVox.Crypto.Signal.Session
       UmbraVox.Crypto.Signal.Compat
+      UmbraVox.Crypto.Signal.GroupSession
       UmbraVox.Protocol.SignalWire
+      -- Canonical identity, verified contacts and authenticated groups (MVP-ID/GRP)
+      UmbraVox.Identity.Pin
+      UmbraVox.Identity.Store
+      UmbraVox.Protocol.Group
       -- Active generated coverage spans the preserved Haskell, C, and FFI
       -- namespaces. Generated C and FFI paths are linked through truthful
       -- bridge wrappers plus compile/link probes.
@@ -184,14 +194,21 @@ library
       UmbraVox.Network.MDNS
       UmbraVox.Network.PeerExchange
       UmbraVox.Network.Presence
+      UmbraVox.Network.PresenceSync
       UmbraVox.Network.Discovery
       UmbraVox.Network.DHT.Types
       UmbraVox.Network.DHT.RoutingTable
       UmbraVox.Network.DHT.RPC
       UmbraVox.Network.DHT.Lookup
       UmbraVox.Network.DHT.Store
+      UmbraVox.App.MVPGate
+      UmbraVox.Network.DHT.Record
+      UmbraVox.Network.DHT.Transport
+      UmbraVox.Network.DHT.Service
       UmbraVox.Network.DHT
       UmbraVox.Network.Relay
+      UmbraVox.Network.Rendezvous
+      UmbraVox.Network.Rendezvous.Client
       UmbraVox.Network.Listener
       -- App / Config
       UmbraVox.App.Config
@@ -211,6 +228,7 @@ library
       UmbraVox.Chat.Session
       UmbraVox.Chat.Message
       UmbraVox.Chat.Contacts
+      UmbraVox.Chat.Groups
       UmbraVox.Chat.API
       UmbraVox.Chat.OutboundQueue
       -- Storage
@@ -379,8 +397,25 @@ library
     asm-sources:
       csrc/hacl/aesgcm-x86_64-darwin.S
   -- M38.2: SIMD intrinsic flags required by EverCrypt SIMD ChaCha20-Poly1305
+  -- M40.46: -mavx/-mavx2 removed from the global cc-options.  The library
+  -- already gates every SIMD path through EverCrypt_AutoConfig2 cpuid probes;
+  -- forcing the ISA globally only made the compiler auto-vectorize unrelated
+  -- scalar C code, so the whole binary required AVX and died with SIGILL on
+  -- any CPU without it (M40.47 root cause: Hacl_HMAC_compute_sha2_512 began
+  -- with a VEX-encoded vpxor).  These flags define the x86-64 baseline of the
+  -- binaries: SSE4.2 (every x86-64 CPU since 2008/Westmere).  The three
+  -- translation units that genuinely use AVX2 intrinsics (Hacl_Chacha20_Vec256,
+  -- Hacl_AEAD_Chacha20Poly1305_Simd256, Hacl_MAC_Poly1305_Simd256) enable the
+  -- ISA per translation unit via csrc/hacl/umbravox_avx2_begin.h; their code is
+  -- only reachable through the runtime has_vec256() cpuid/XCR0 gate.  The Vale
+  -- AES-GCM assembly (asm-sources) is AVX-encoded AES-NI and likewise only
+  -- reached after has_avx && has_aesni && has_pclmulqdq.  NOTE: GHC's
+  -- recompilation check for C sources is mtime-only, so a cc-options change
+  -- does not rebuild existing objects; vm-init's syncCSourceFlags touches csrc/
+  -- whenever these stanzas change (the M40.46 flags alone had no effect on the
+  -- persistent cache until that guard existed).
   if !flag(wasm) && !os(windows) && arch(x86_64)
-    cc-options: -maes -mpclmul -msse4.2 -mavx -mavx2
+    cc-options: -maes -mpclmul -msse4.2
   -- M40.33d: Windows entropy bridge (BCryptGenRandom). Only the entropy
   -- primitive is wired for Windows today; the remaining C crypto bridges are
   -- POSIX-only (see the !os(windows) block above), so a full Windows build is
@@ -400,6 +435,8 @@ library
     cpp-options: -DPURE_HASKELL_CRYPTO
   if flag(chaste-build)
     cpp-options: -DCHASTE_BUILD
+  if flag(mvp-profile)
+    cpp-options: -DMVP_PROFILE
   if flag(wasm)
     cpp-options: -DWASM_BUILD
 
@@ -409,6 +446,7 @@ executable umbravox
   hs-source-dirs:   app/umbravox
   build-depends:
     base         >= 4.18  && < 5,
+    bytestring,
     UmbraVox
   if !os(windows)
     build-depends:
@@ -496,6 +534,8 @@ test-suite umbravox-test
   other-modules:
     Test.Util
     Test.App.Startup
+    Test.App.MVPGate
+    Test.App.IdentityStartup
     Test.App.RuntimeLog
     Test.Harness
     Test.EndToEnd
@@ -577,11 +617,24 @@ test-suite umbravox-test
     Test.Storage.Anthony
     Test.Storage.Encryption
     Test.Network.DHT
+    Test.Network.DHTRecord
+    Test.Network.DHTTransport
+    Test.Network.DHTService
+    Test.Network.DHTAdversarial
+    Test.Network.Rendezvous
+    Test.Network.RendezvousClient
+    Test.Network.PresenceSync
     Test.Network.MDNS
     Test.Network.Protocol
     Test.CryptoIntegrity
+    Test.BuildProfile
+    Test.Identity.Pin
+    Test.Identity.Store
+    Test.Protocol.Group
+    Test.Crypto.Signal.GroupSession
     Test.Chat.Message
     Test.Chat.Contacts
+    Test.Chat.Groups
     Test.Chat.API
     Test.Chat.OutboundQueue
     Test.Codegen
@@ -603,6 +656,7 @@ test-suite umbravox-test
     Test.TUI.Sim.Workflows
     Test.TUI.Sim.Runtime
     Test.TUI.Sim.MessageFlow
+    Test.TUI.Sim.Invitation
     Test.Tools.Complexity
     Test.Tools.FStarVerify
     Test.Tools.FetchReferences
@@ -662,7 +716,6 @@ test-suite umbravox-test
     filepath     >= 1.4   && < 1.7,
     process      >= 1.6   && < 1.8,
     stm          >= 2.5   && < 2.7,
-    text         >= 2.0   && < 2.3,
     time         >= 1.12  && < 1.17,
     UmbraVox
   if !os(windows)

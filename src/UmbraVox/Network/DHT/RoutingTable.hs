@@ -14,6 +14,7 @@ module UmbraVox.Network.DHT.RoutingTable
     , insertNode
     , removeNode
     , findClosest
+    , lookupNode
     , bucketIndex
     ) where
 
@@ -212,6 +213,21 @@ findClosest rt target n = do
     let allNodes = concatMap kbEntries buckets
         sorted = sortBy (comparing (\node -> xorDistance (dhtNodeId node) target)) allNodes
     return (take n sorted)
+
+-- | Look up a node by its 'NodeId'.
+--
+-- Checks active bucket entries and the replacement caches.  Returns
+-- 'Nothing' when the node is unknown.
+lookupNode :: RoutingTable -> NodeId -> IO (Maybe DHTNode)
+lookupNode rt nid = do
+    buckets <- readIORef (rtBuckets rt)
+    let active = concatMap kbEntries buckets
+        spare  = concatMap kbReplacement buckets
+    return (case filter (\n -> dhtNodeId n == nid) active of
+                (n:_) -> Just n
+                []    -> case filter (\n -> dhtNodeId n == nid) spare of
+                             (n:_) -> Just n
+                             []    -> Nothing)
 
 ------------------------------------------------------------------------
 -- Helpers

@@ -16,7 +16,7 @@ module UmbraVox.TUI.Dialog
     , keysOverlayLines, verifyOverlayLines, promptOverlayLines
     , settingsOverlayLines, browseOverlayLines
     , regenKeyOverlayLines, renderRegenKeyOverlay
-    , exportWarnOverlayLines, exportKeysOverlayLines
+    , exportWarnOverlayLines, exportKeysOverlayLines, invitationOverlayLines
     , renderPromptOverlay
     , renderDropdown
     , insertLinkOverlayLines
@@ -78,11 +78,6 @@ import UmbraVox.Network.MDNS (MDNSPeer(..))
 import qualified Data.Map.Strict as Map
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as C8
-import Data.Char (toUpper)
-import UmbraVox.TUI.EmojiPicker
-    ( emojiCategories, emojiByCategory, searchEmoji
-    , emojiPage, emojiPageCount, selectorKeys
-    )
 
 -- Overlays ----------------------------------------------------------------
 overlayBounds :: Layout -> Int -> (Int, Int, Int, Int)
@@ -110,7 +105,7 @@ overlayCloseBounds lay lineCount =
 -- Returns (col, trackTop, trackBot) where the track spans trackTop..trackBot.
 -- Returns Nothing when the content fits on screen (no scrollbar needed).
 overlayScrollbarBounds :: Layout -> Int -> Int -> Maybe (Int, Int, Int)
-overlayScrollbarBounds lay totalLines scrollOff =
+overlayScrollbarBounds lay totalLines _scrollOff =
     let (r0, c0, w, h) = overlayBounds lay totalLines
         contentH = h - 2
         sbCol    = c0 + w - 2   -- inside right content column
@@ -211,8 +206,8 @@ showOverlayColoredScrolled :: Layout -> String -> [String] -> Int -> Int -> IO (
 showOverlayColoredScrolled lay title lns scrollOff color = do
     let rawLineCount = length lns
         (_, _, w0, _) = overlayBounds lay rawLineCount
-        wrapWidth = max 1 (w0 - 3)
-        wrapped = wrapOverlayLines wrapWidth lns
+        wrapW = max 1 (w0 - 3)
+        wrapped = wrapOverlayLines wrapW lns
         totalLines = length wrapped
         (r0, c0, w, h) = overlayBounds lay totalLines
         innerW = w - 2
@@ -605,7 +600,6 @@ settingsOverlayLines st = do
     port      <- readIORef (cfgListenPort (asConfig st))
     name      <- readIORef (cfgDisplayName (asConfig st))
     mdns      <- readIORef (cfgMDNSEnabled (asConfig st))
-    pex       <- readIORef (cfgPEXEnabled (asConfig st))
     debugLog  <- readIORef (cfgDebugLogging (asConfig st))
     debugPath <- readIORef (cfgDebugLogPath (asConfig st))
     dbEnabled <- readIORef (cfgDBEnabled (asConfig st))
@@ -620,7 +614,7 @@ settingsOverlayLines st = do
     transportProviderRuntimeCatalog <- readIORef (cfgTransportProviderRuntimeCatalog (asConfig st))
     let modeLabel = settingsConnModeLabel connMode
         tabLine = tabRowLine settingsTabLabels tabIx
-        ctx = SettingsCtx port name mdns pex debugLog debugPath modeLabel storageLines
+        ctx = SettingsCtx port name mdns debugLog debugPath modeLabel storageLines
                 packagedPluginRuntimeCatalog transportProviderRuntimeCatalog richText
                 pluginReg (asConfig st)
     tabBody <-
@@ -640,7 +634,6 @@ data SettingsCtx = SettingsCtx
     { sctxPort :: Int
     , sctxName :: String
     , sctxMdns :: Bool
-    , sctxPex :: Bool
     , sctxDebugLog :: Bool
     , sctxDebugPath :: String
     , sctxModeLabel :: String
@@ -747,7 +740,7 @@ settingsFullTab ctx tabIx =
                    , " Peer discovery applies immediately."
                    ]
         2 ->
-            pure ([ " Storage" ] ++ tail (sctxStorageLines ctx))
+            pure ([ " Storage" ] ++ drop 1 (sctxStorageLines ctx))
         3 ->
             pure
                 [ " Security"
@@ -868,10 +861,14 @@ pluginsTabLines reg =
             | hasDeps pid = " (+ deps)"
             | otherwise   = ""
     in [ " Plugins"
-       , "   1. Key Persistence    [" ++ st "key-persistence"     ++ "]" ++ depNote "key-persistence"     ++ " \x2014 Ephemeral mode"
-       , "   2. Message Storage    [" ++ st "message-storage"     ++ "]" ++ depNote "message-storage"     ++ " \x2014 Ephemeral mode"
-       , "   3. Ratchet Safety     [" ++ st "ratchet-persistence" ++ "]" ++ depNote "ratchet-persistence" ++ " \x2014 Ephemeral mode"
-       , "   4. Runtime Logging    [" ++ st "runtime-logging"     ++ "]" ++ depNote "runtime-logging"     ++ " \x2014 Ephemeral mode"
+       , "   1. Key Persistence    [" ++ st "key-persistence"     ++ "]"
+         ++ depNote "key-persistence"     ++ " \x2014 Ephemeral mode"
+       , "   2. Message Storage    [" ++ st "message-storage"     ++ "]"
+         ++ depNote "message-storage"     ++ " \x2014 Ephemeral mode"
+       , "   3. Ratchet Safety     [" ++ st "ratchet-persistence" ++ "]"
+         ++ depNote "ratchet-persistence" ++ " \x2014 Ephemeral mode"
+       , "   4. Runtime Logging    [" ++ st "runtime-logging"     ++ "]"
+         ++ depNote "runtime-logging"     ++ " \x2014 Ephemeral mode"
        , "   5. Full Persistence   [" ++ st "full-persistence"    ++ "]" ++ " \x2014 Enable all above"
        , ""
        , " Press 1-5 to toggle. Enabling auto-resolves dependencies."
@@ -932,6 +929,22 @@ exportKeysOverlayLines st = do
                 , "QR code:"
                 ] ++ map ("  " ++) qrLines ++ ["", "[ Close ]"]
 
+-- | Lines for the invitation dialog (MVP-ID-01 / MVP-NET-DHT): the
+-- shareable invitation v2 URI for the contact fingerprint the user entered.
+-- The URI carries a signed presence-slot capability bound to that fingerprint.
+invitationOverlayLines :: AppState -> IO [String]
+invitationOverlayLines st = do
+    uri <- readIORef (asInvitationURI st)
+    pure $ if null uri
+        then [ "No invitation created.", "", "[ Close ]" ]
+        else [ "Invitation (share through a separate trusted channel):"
+             , "  " ++ uri
+             , ""
+             , "The invitee's app publishes its presence under this invitation's"
+             , "capability.  Add their invitation back to pin them; then type their"
+             , "full fingerprint into the connect prompt to reach them."
+             , "", "[ Close ]" ]
+
 encodeIdentityHex :: IdentityKey -> IO String
 encodeIdentityHex ik = do
     edSec <- toByteString (ikEd25519Secret ik)
@@ -948,9 +961,6 @@ encodeIdentityHex ik = do
     hexNibble n
         | n < 10 = 48 + n
         | otherwise = 87 + n
-numericDigits :: String -> String
-numericDigits = filter (\c -> c >= '0' && c <= '9')
-
 encodeIdentityNumeric :: String -> String
 encodeIdentityNumeric = concatMap enc
   where

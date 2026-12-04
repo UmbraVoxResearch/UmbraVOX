@@ -297,37 +297,43 @@ testSC010SHA256OneTwentyEight =
 testSC011SHA512Empty :: IO Bool
 testSC011SHA512Empty =
     assertEq "SC-011 SHA-512 empty"
-        "cf83e1357eefb8bdf1542850d66d8007d620e4050b5715dc83f4a921d36ce9ce47d0d13c5d85f2b0ff8318d2877eec2f63b931bd47417a81a538327af927da3e"
+        ("cf83e1357eefb8bdf1542850d66d8007d620e4050b5715dc83f4a921d36ce9ce47d0d13c5d85f2b0ff8318d2877eec2f63b931bd47417"
+                <> "a81a538327af927da3e")
         (hexEncode (sha512 BS.empty))
 
 testSC011SHA512OneByte :: IO Bool
 testSC011SHA512OneByte =
     assertEq "SC-011 SHA-512 1 byte (0xBD)"
-        "296e2267d74c278daaaa940d17b0cfb74a5083f8e069726d8c841cbe596e0431cb7741a5b50f71666cfd54bacb7b00aea891499cf4ef6a03c8a83fe37c3f7baf"
+        ("296e2267d74c278daaaa940d17b0cfb74a5083f8e069726d8c841cbe596e0431cb7741a5b50f71666cfd54bacb7b00aea891499cf4ef6"
+                <> "a03c8a83fe37c3f7baf")
         (hexEncode (sha512 (BS.singleton 0xBD)))
 
 testSC011SHA512FiftyFive :: IO Bool
 testSC011SHA512FiftyFive =
     assertEq "SC-011 SHA-512 55 bytes of 'a'"
-        "b0220c772cbf6c1822e2cb38a437d0e1d58772417a4bbb21c961364f8b6143e05aa6316dca8d1d7b19e16448419076395f6086cb55101fbd6d5497b148e1745f"
+        ("b0220c772cbf6c1822e2cb38a437d0e1d58772417a4bbb21c961364f8b6143e05aa6316dca8d1d7b19e16448419076395f6086cb55101"
+                <> "fbd6d5497b148e1745f")
         (hexEncode (sha512 (BS.replicate 55 0x61)))
 
 testSC011SHA512FiftySix :: IO Bool
 testSC011SHA512FiftySix =
     assertEq "SC-011 SHA-512 56 bytes of 'a'"
-        "962b64aae357d2a4fee3ded8b539bdc9d325081822b0bfc55583133aab44f18bafe11d72a7ae16c79ce2ba620ae2242d5144809161945f1367f41b3972e26e04"
+        ("962b64aae357d2a4fee3ded8b539bdc9d325081822b0bfc55583133aab44f18bafe11d72a7ae16c79ce2ba620ae2242d5144809161945"
+                <> "f1367f41b3972e26e04")
         (hexEncode (sha512 (BS.replicate 56 0x61)))
 
 testSC011SHA512OneOneTwelve :: IO Bool
 testSC011SHA512OneOneTwelve =
     assertEq "SC-011 SHA-512 112 bytes of 'a' (forces second padding block)"
-        "c01d080efd492776a1c43bd23dd99d0a2e626d481e16782e75d54c2503b5dc32bd05f0f1ba33e568b88fd2d970929b719ecbb152f58f130a407c8830604b70ca"
+        ("c01d080efd492776a1c43bd23dd99d0a2e626d481e16782e75d54c2503b5dc32bd05f0f1ba33e568b88fd2d970929b719ecbb152f58f1"
+                <> "30a407c8830604b70ca")
         (hexEncode (sha512 (BS.replicate 112 0x61)))
 
 testSC011SHA512OneTwentyEight :: IO Bool
 testSC011SHA512OneTwentyEight =
     assertEq "SC-011 SHA-512 128 bytes of 'a'"
-        "b73d1929aa615934e61a871596b3f3b33359f42b8175602e89f7e06e5f658a243667807ed300314b95cacdd579f3e33abdfbe351909519a846d465c59582f321"
+        ("b73d1929aa615934e61a871596b3f3b33359f42b8175602e89f7e06e5f658a243667807ed300314b95cacdd579f3e33abdfbe35190951"
+                <> "9a846d465c59582f321")
         (hexEncode (sha512 (BS.replicate 128 0x61)))
 
 ------------------------------------------------------------------------

@@ -32,13 +32,16 @@ import UmbraVox.Crypto.ConstantTime (constantEq)
 import UmbraVox.Crypto.SHA512 (sha512)
 
 {-# WARNING scalarMul
-    "Variable-time double-and-add: leaks scalar bits via timing. Use FFI to constant-time C (e.g. libsodium) for production." #-}
+    "Variable-time double-and-add: leaks scalar bits via timing. \
+    \Use FFI to constant-time C (e.g. libsodium) for production." #-}
 {-# WARNING ed25519Sign
-    "Uses variable-time scalarMul internally: leaks secret key bits via timing. Use FFI to constant-time C for production." #-}
+    "Uses variable-time scalarMul internally: leaks secret key bits via timing. \
+    \Use FFI to constant-time C for production." #-}
 {-# WARNING ed25519Verify
     "Uses variable-time scalarMul internally. Use FFI to constant-time C for production." #-}
 {-# WARNING ed25519PublicKey
-    "Uses variable-time scalarMul internally: leaks secret key bits via timing. Use FFI to constant-time C for production." #-}
+    "Uses variable-time scalarMul internally: leaks secret key bits via timing. \
+    \Use FFI to constant-time C for production." #-}
 
 ------------------------------------------------------------------------
 -- Field prime p = 2^255 - 19

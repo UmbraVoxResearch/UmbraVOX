@@ -5,7 +5,7 @@ module UmbraVox.TUI.Actions.Export
     ) where
 
 import qualified Data.ByteString as BS
-import Data.IORef (readIORef, writeIORef, modifyIORef')
+import Data.IORef (readIORef, modifyIORef')
 import Data.List (isPrefixOf)
 import qualified Data.Map.Strict as Map
 import System.Directory (doesFileExist, canonicalizePath, getHomeDirectory)

@@ -186,7 +186,8 @@ testFS001RatchetAdvancement = do
                                     case enc1alt of
                                         Left _  -> putStrLn "  FAIL: FS-001 epoch-1 alt encrypt failed" >> pure False
                                         Right (_, _, ct1alt, _) -> do
-                                            ok11 <- assertEq "FS-001 epoch-1 and epoch-2 ciphertexts differ (different chain keys)"
+                                            ok11 <- assertEq ("FS-001 epoch-1 and epoch-2 ciphertexts differ (different"
+                                                    <> " chain keys)")
                                                         True (ct2 /= ct1alt)
                                             pure (ok1 && ok2 && ok3 && ok4 && ok5 && ok6
                                                     && ok7 && ok8 && ok9 && ok10 && ok11)
@@ -515,7 +516,8 @@ testMT001CiphertextLength = do
                             ok3 <- assertEq "MT-001 ciphertext length difference equals plaintext difference"
                                        (100 - 1) (BS.length ct100 - BS.length ct1)
                             -- Document: this is inherent; padding is an application-layer concern
-                            putStrLn "  INFO: MT-001 ciphertext length reveals plaintext length (inherent; application-layer padding required)"
+                            putStrLn ("  INFO: MT-001 ciphertext length reveals plaintext length (inherent; application"
+                                    <> "-layer padding required)")
                             pure (ok1 && ok2 && ok3)
 
 ------------------------------------------------------------------------
@@ -570,7 +572,8 @@ testMT002MessageTimingInfo = do
                                     dec2 <- ratchetDecrypt bobSt1 h2 c2 t2
                                     case dec2 of
                                         Right (Just _) ->
-                                            assertEq "MT-002 two round trips complete without blocking (no timing delay imposed)"
+                                            assertEq ("MT-002 two round trips complete without blocking (no timing dela"
+                                                    <> "y imposed)")
                                                 True True
                                         _ -> pure False
                         _ -> pure False
@@ -631,7 +634,8 @@ testMT003NonceNotSequential = do
                         (Right (stA1, _, ctA0, _), Right (_, _, ctB0, _)) -> do
                             -- Same plaintext, same counter (0), different sessions ->
                             -- different nonces -> different ciphertexts
-                            ok1 <- assertEq "MT-003 same pt + counter 0, different sessions -> different ct (nonce is session-specific)"
+                            ok1 <- assertEq ("MT-003 same pt + counter 0, different sessions -> different ct (nonce is "
+                                    <> "session-specific)")
                                        True (ctA0 /= ctB0)
                             -- Within session A: msg 0 and msg 1 produce different ciphertexts
                             encA1 <- ratchetEncrypt stA1 pt
@@ -644,7 +648,8 @@ testMT003NonceNotSequential = do
                                     -- verify by confirming cross-session ciphertexts are not a simple
                                     -- sequential relationship.
                                     let seqRelated = BS.length ctA0 == BS.length ctB0  -- same length is fine
-                                    ok3 <- assertEq "MT-003 ciphertext lengths equal (length leak is separate concern, not nonce leak)"
+                                    ok3 <- assertEq ("MT-003 ciphertext lengths equal (length leak is separate concern,"
+                                            <> " not nonce leak)")
                                                True seqRelated
                                     pure (ok1 && ok2 && ok3)
                         _ -> putStrLn "  FAIL: MT-003 encrypt failed" >> pure False

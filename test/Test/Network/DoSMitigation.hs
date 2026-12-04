@@ -5,14 +5,13 @@
 -- challenge/solve/verify, and bounded token table insertion.
 module Test.Network.DoSMitigation (runTests) where
 
-import Data.IORef
 import qualified Data.ByteString as BS
 import qualified Data.Map.Strict as Map
 
 import Test.Util (assertEq)
 import UmbraVox.Network.RateLimit
     ( newRateLimiter, checkRate
-    , defaultMessageCap, defaultRelayCap, windowSeconds
+    , defaultRelayCap, windowSeconds
     )
 import UmbraVox.Network.Listener
     ( newSessionRateLimiter, checkSessionRate )

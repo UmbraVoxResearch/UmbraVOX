@@ -35,6 +35,7 @@ import UmbraVox.TUI.Dialog (showOverlay, showWarningOverlay, renderHelpOverlay, 
     helpOverlayLines, aboutOverlayLines, newConnOverlayLines, keysOverlayLines,
     verifyOverlayLines, promptOverlayLines, settingsOverlayLines, browseOverlayLines,
     regenKeyOverlayLines, exportWarnOverlayLines, exportKeysOverlayLines,
+    invitationOverlayLines,
     insertLinkOverlayLines, renderInsertLinkOverlay,
     emojiPickerOverlayLines, renderEmojiPickerOverlay,
     bridgeSelectOverlayLines, renderBridgeSelectOverlay,
@@ -449,13 +450,15 @@ renderInputRow lay grid focus richEnabled buf inputCursor inputScroll mSelStart 
             let trackH = max 1 rightEntryRows
                 thumbSz = max 1 (trackH * rightEntryRows `div` max 1 totalLines)
                 offFromTop = max 0 (iblMaxScroll inputLayout - inputOff)
-                thumbPos = if iblMaxScroll inputLayout == 0 then 0 else offFromTop * (trackH - thumbSz) `div` max 1 (iblMaxScroll inputLayout)
+                thumbPos = if iblMaxScroll inputLayout == 0 then 0
+                    else offFromTop * (trackH - thumbSz) `div` max 1 (iblMaxScroll inputLayout)
             in if lineIx >= thumbPos && lineIx < thumbPos + thumbSz then '\x2588' else '\x2502'
         richScrollbarChar lineIx =
             let trackH = max 1 rightEntryRows
                 thumbSz = max 1 (trackH * rightEntryRows `div` max 1 richTotalLines)
                 offFromTop = max 0 (richMaxScroll richLayout - richOff)
-                thumbPos = if richMaxScroll richLayout == 0 then 0 else offFromTop * (trackH - thumbSz) `div` max 1 (richMaxScroll richLayout)
+                thumbPos = if richMaxScroll richLayout == 0 then 0
+                    else offFromTop * (trackH - thumbSz) `div` max 1 (richMaxScroll richLayout)
             in if lineIx >= thumbPos && lineIx < thumbPos + thumbSz then '\x2588' else '\x2502'
         -- Selection range in raw buffer indices [selLo, selHi)
         (mSelLo, mSelHi) = case mSelStart of
@@ -496,7 +499,8 @@ renderInputRow lay grid focus richEnabled buf inputCursor inputScroll mSelStart 
                     then do
                         let chars = if lineIx < length visibleRich then visibleRich !! lineIx else []
                             cursorCol = case richCursor of
-                                Just (cursorRow, cursorCol') | focus == ChatPane && cursorRow == lineIx -> Just cursorCol'
+                                Just (cursorRow, cursorCol')
+                                    | focus == ChatPane && cursorRow == lineIx -> Just cursorCol'
                                 _ -> Nothing
                         when (focus == ChatPane) (bold >> setFg 34)
                         renderRichCharsPaddedSel richW cursorCol mSelLo mSelHi chars
@@ -506,7 +510,9 @@ renderInputRow lay grid focus richEnabled buf inputCursor inputScroll mSelStart 
                         then do
                             bold; setFg 34
                             let line = if lineIx < length visibleInput then visibleInput !! lineIx else ""
-                                wline = if lineIx < length visibleWrappedLines then Just (visibleWrappedLines !! lineIx) else Nothing
+                                wline = if lineIx < length visibleWrappedLines
+                                    then Just (visibleWrappedLines !! lineIx)
+                                    else Nothing
                                 lineStart = maybe 0 wilStart wline
                             case mCursor of
                                 Just (cursorRow, cursorCol)
@@ -694,7 +700,9 @@ render st = do
         writeIORef (asLayout st) lay
         focus <- readIORef (asFocus st); sel <- readIORef (asSelected st)
         sessions <- readIORef (cfgSessions (asConfig st))
-        buf <- readIORef (asInputBuf st); inputCursor <- readIORef (asInputCursor st); scroll <- readIORef (asChatScroll st)
+        buf <- readIORef (asInputBuf st)
+        inputCursor <- readIORef (asInputCursor st)
+        scroll <- readIORef (asChatScroll st)
         richEnabled <- readIORef (asRichText st)
         inputScroll <- readIORef (asInputScroll st)
         mSelStart <- readIORef (asSelectionStart st)
@@ -720,11 +728,12 @@ render st = do
             Just DlgRegenKey -> regenKeyOverlayLines regenCb
             Just DlgExportWarn -> pure (exportWarnOverlayLines regenCb)
             Just DlgExportKeys -> exportKeysOverlayLines st
+            Just DlgInvitation -> invitationOverlayLines st
             Just DlgInsertLink -> do
                 txt   <- readIORef (asLinkText st)
                 url   <- readIORef (asLinkUrl st)
-                focus <- readIORef (asLinkFocus st)
-                pure (insertLinkOverlayLines txt url focus)
+                lf    <- readIORef (asLinkFocus st)
+                pure (insertLinkOverlayLines txt url lf)
             Just DlgEmojiPicker -> do
                 q    <- readIORef (asEmojiSearch st)
                 cat  <- readIORef (asEmojiCategory st)
@@ -762,9 +771,11 @@ render st = do
             Nothing -> pure "none"
             Just si -> selectedSessionRenderToken si
         let leftToken =
-                show (rows, cols, focus, sel', cScroll', maybe False (const True) mIk, regenCb, sessionTokens, showIdentity)
+                show (rows, cols, focus, sel', cScroll', maybe False (const True) mIk, regenCb,
+                      sessionTokens, showIdentity)
             rightToken =
-                show (rows, cols, sel', scroll', inputScroll, inputCursor, focus, richEnabled, buf, selectedToken, mSelStart)
+                show (rows, cols, sel', scroll', inputScroll, inputCursor, focus, richEnabled, buf,
+                      selectedToken, mSelStart)
             chromeToken =
                 show (rows, cols, mOpen, menuIdx, dlg, browsePage, browseFilter, dlgBuf, status, dialogToken, dlgScroll)
             token =
@@ -819,6 +830,9 @@ render st = do
                 Just DlgExportKeys -> do
                     lns <- exportKeysOverlayLines st
                     showOverlay lay "Export Identity Keys" lns
+                Just DlgInvitation -> do
+                    lns <- invitationOverlayLines st
+                    showOverlay lay "Create Invitation" lns
                 Just DlgInsertLink   -> renderInsertLinkOverlay lay st dlgScroll
                 Just DlgEmojiPicker  -> renderEmojiPickerOverlay lay st dlgScroll
                 Just DlgBridgeSelect   -> renderBridgeSelectOverlay lay dlgScroll
@@ -835,15 +849,20 @@ sessionRenderToken (sid, si) = do
     hist <- readIORef (siHistory si)
     pending <- queueSize (siOutboundQueue si)
     let msgCount = length hist
-        newest = if null hist then "" else head hist
+        newest = case hist of
+            (m:_) -> m
+            [] -> ""
         cryptoTag = sessionPrefix (siCrypto si)
-    pure (show sid ++ "|" ++ cryptoTag ++ siPeerName si ++ "|" ++ tag ++ "|" ++ show msgCount ++ "|" ++ newest ++ "|q" ++ show pending)
+    pure (show sid ++ "|" ++ cryptoTag ++ siPeerName si ++ "|" ++ tag ++ "|"
+        ++ show msgCount ++ "|" ++ newest ++ "|q" ++ show pending)
 
 selectedSessionRenderToken :: SessionInfo -> IO String
 selectedSessionRenderToken si = do
     hist <- readIORef (siHistory si)
     let msgCount = length hist
-        newest = if null hist then "" else head hist
+        newest = case hist of
+            (m:_) -> m
+            [] -> ""
     pure (show msgCount ++ "|" ++ newest)
 
 quickHash :: String -> Int

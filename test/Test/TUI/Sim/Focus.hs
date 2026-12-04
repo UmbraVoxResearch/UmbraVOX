@@ -52,7 +52,7 @@ testTabRoundtrip = do
 testTabPreservesSelection :: IO Bool
 testTabPreservesSelection = do
     st <- mkTestState
-    addTestSession (asConfig st) "a" >> addTestSession (asConfig st) "b" >> addTestSession (asConfig st) "c"
+    _ <- addTestSession (asConfig st) "a" >> addTestSession (asConfig st) "b" >> addTestSession (asConfig st) "c"
     writeIORef (asSelected st) 2
     handleNormal st KeyTab >> handleNormal st KeyTab
     sel <- readIORef (asSelected st)
@@ -69,7 +69,7 @@ testTabPreservesScroll = do
 testFocusAffectsContactKeys :: IO Bool
 testFocusAffectsContactKeys = do
     st <- mkTestState; writeIORef (asFocus st) ChatPane
-    addTestSession (asConfig st) "a" >> addTestSession (asConfig st) "b"
+    _ <- addTestSession (asConfig st) "a" >> addTestSession (asConfig st) "b"
     handleChat st KeyUp  -- in chat mode, Up scrolls chat, not contacts
     sel <- readIORef (asSelected st)
     assertEq "chat KeyUp doesn't affect selection" 0 sel

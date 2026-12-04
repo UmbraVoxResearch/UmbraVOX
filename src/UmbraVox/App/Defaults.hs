@@ -12,6 +12,7 @@ module UmbraVox.App.Defaults
     ( -- * Network
       defaultPort
     , defaultPorts
+    , defaultDHTPort
     , maxInboundConnections
       -- * Framing
     , maxFrameSize
@@ -19,6 +20,9 @@ module UmbraVox.App.Defaults
     , connectTimeoutUs
     , connectTryPortTimeoutUs
     , socks5HandshakeTimeoutUs
+    , wsHandshakeTimeoutUs
+    , provisioningUuidTimeoutUs
+    , provisioningMessageTimeoutUs
       -- * Double Ratchet
     , defaultMaxSkip
     , defaultMaxTotalSkipped
@@ -47,6 +51,12 @@ import Data.Word (Word32)
 -- | Primary UmbraVox TCP listening port.
 defaultPort :: Int
 defaultPort = 7853
+
+-- | DHT Noise IK listening port (MVP-NET-DHT).  Deliberately separate
+-- from the chat port so DHT clients can never be handed to the chat
+-- handshake and vice versa.
+defaultDHTPort :: Int
+defaultDHTPort = 7854
 
 -- | Default port sequence tried when connecting without an explicit port.
 -- Tries the primary port first, then common alternatives.
@@ -83,6 +93,25 @@ connectTryPortTimeoutUs = 2 * 1000000  -- 2 seconds
 -- | Timeout for the SOCKS5 proxy handshake phase (microseconds).
 socks5HandshakeTimeoutUs :: Int
 socks5HandshakeTimeoutUs = 10 * 1000000  -- 10 seconds
+
+-- | Bound on reading the HTTP WebSocket upgrade response (microseconds).
+-- A server that accepts TCP but never completes the upgrade is rejected
+-- instead of pinning the caller (M40.61).
+wsHandshakeTimeoutUs :: Int
+wsHandshakeTimeoutUs = 10 * 1000000  -- 10 seconds
+
+-- | Bound on the server's UUID assignment at the start of linked-device
+-- provisioning (microseconds).  The server sends it immediately after the
+-- WebSocket upgrade, so a long wait means a stalled server.
+provisioningUuidTimeoutUs :: Int
+provisioningUuidTimeoutUs = 30 * 1000000  -- 30 seconds
+
+-- | Bound on the provisioning message of linked-device provisioning
+-- (microseconds).  Unlike the UUID, this message is sent by the primary
+-- device only after a human scans the QR code, so the bound is a
+-- user-time budget; after it expires registration must be restarted.
+provisioningMessageTimeoutUs :: Int
+provisioningMessageTimeoutUs = 600 * 1000000  -- 10 minutes
 
 ------------------------------------------------------------------------
 -- Double Ratchet

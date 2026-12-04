@@ -23,9 +23,11 @@ import Data.List (foldl')
 import Data.Word (Word8, Word32)
 
 {-# WARNING aesEncrypt
-    "Variable-time S-box lookups: leaks key material via cache timing. Use FFI to constant-time C (e.g. AES-NI) for production." #-}
+    "Variable-time S-box lookups: leaks key material via cache timing. \
+    \Use FFI to constant-time C (e.g. AES-NI) for production." #-}
 {-# WARNING aesDecrypt
-    "Variable-time S-box lookups: leaks key material via cache timing. Use FFI to constant-time C (e.g. AES-NI) for production." #-}
+    "Variable-time S-box lookups: leaks key material via cache timing. \
+    \Use FFI to constant-time C (e.g. AES-NI) for production." #-}
 {-# WARNING aesExpandKey
     "Variable-time S-box lookups in key schedule. Use FFI to constant-time C (e.g. AES-NI) for production." #-}
 

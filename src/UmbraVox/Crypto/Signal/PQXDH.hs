@@ -43,8 +43,8 @@ import qualified UmbraVox.Crypto.Generated.FFI.Ed25519Extended as Ed25519FFI
 import qualified UmbraVox.Crypto.Generated.FFI.HKDF as HKDFFFI
 import qualified UmbraVox.Crypto.Generated.FFI.SHA256 as SHA256FFI
 import qualified UmbraVox.Crypto.Generated.FFI.X25519 as X25519FFI
-import UmbraVox.Crypto.MLKEM (MLKEMEncapKey(..), MLKEMDecapKey, MLKEMCiphertext(..),
-                               mlkemEncaps, mlkemDecaps)
+import UmbraVox.Crypto.MLKEM (MLKEMEncapKey(..), MLKEMDecapKey(..), MLKEMCiphertext(..))
+import qualified UmbraVox.Crypto.Generated.FFI.MLKEM768 as MLKEMFFI
 import UmbraVox.Crypto.SecureBytes (toByteString)
 import UmbraVox.Crypto.Signal.X3DH (KeyPair(..), IdentityKey(..), generateKeyPair)
 
@@ -198,8 +198,11 @@ initSession aliceIK bundle ekSecret mlkemRand = do
                  Just opk -> fmap (fmap Just) (X25519FFI.x25519 ekSecret' opk)
     case (mDh1, mDh2, mDh3, mDh4) of
         (Just dh1, Just dh2, Just dh3, Just mDh4') -> do
-            let -- ML-KEM encapsulation
-                !(pqCt, pqSS) = mlkemEncaps (pqpkbPQPreKey bundle) mlkemRand
+            -- ML-KEM encapsulation (through the generated FFI seam, M40.49;
+            -- the bridge currently delegates to the reference — see
+            -- FFI.MLKEM768 and MVP-CR-03 / D06-B for the extraction that
+            -- replaces it)
+            (!pqCt, !pqSS) <- MLKEMFFI.mlkemEncaps (pqpkbPQPreKey bundle) mlkemRand
             -- M23.3.2: validate ML-KEM encapsulation output
             if BS.length pqSS /= 32 || constantEq pqSS (BS.replicate 32 0)
                 then pure Nothing
@@ -242,8 +245,9 @@ pqxdhRespond bobIK spkSecret mOPKSecret pqDK aliceIKPub aliceEKPub pqCt = do
                  Just opkSec -> fmap (fmap Just) (X25519FFI.x25519 opkSec aliceEKPub)
     case (mDh1, mDh2, mDh3, mDh4) of
         (Just dh1, Just dh2, Just dh3, Just mDh4') -> do
-            let -- ML-KEM decapsulation
-                !pqSS = mlkemDecaps pqDK pqCt
+            -- ML-KEM decapsulation (generated FFI seam, M40.49 — see
+            -- pqxdhInitiate for the current reference-delegation caveat)
+            !pqSS <- MLKEMFFI.mlkemDecaps pqDK pqCt
             -- M23.3.2: validate ML-KEM decapsulation output
             if BS.length pqSS /= 32 || constantEq pqSS (BS.replicate 32 0)
                 then pure Nothing

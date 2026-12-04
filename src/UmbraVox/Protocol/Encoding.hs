@@ -4,7 +4,9 @@
 --
 -- See: doc/spec/protocol.md
 module UmbraVox.Protocol.Encoding
-  ( putWord32BE
+  ( putWord16BE
+  , getWord16BE
+  , putWord32BE
   , getWord32BE
   , putWord64BE
   , splitOn
@@ -18,9 +20,25 @@ import Data.Bits (shiftL, shiftR, (.&.), (.|.))
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
 import Data.Char (isSpace)
-import Data.Word (Word32, Word64)
+import Data.Word (Word16, Word32, Word64)
 
 import UmbraVox.App.Defaults (defaultPort)
+
+-- | Encode a Word16 as 2 big-endian bytes.
+putWord16BE :: Word16 -> ByteString
+putWord16BE !w = BS.pack
+    [ fromIntegral (shiftR w 8 .&. 0xff)
+    , fromIntegral (w .&. 0xff)
+    ]
+
+-- | Decode 2 big-endian bytes to a Word16.
+-- Returns 0 if the input is shorter than 2 bytes.
+getWord16BE :: ByteString -> Word16
+getWord16BE !bs
+    | BS.length bs < 2 = 0
+    | otherwise =
+        (fromIntegral (BS.index bs 0) `shiftL` 8) .|.
+         fromIntegral (BS.index bs 1)
 
 -- | Encode a Word32 as 4 big-endian bytes.
 putWord32BE :: Word32 -> ByteString

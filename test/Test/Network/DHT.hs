@@ -3,7 +3,7 @@
 -- handling, node ID verification, security hardening, and integration
 -- tests with loopback transport
 -- (M24.3.7, M24.3.8, M24.3.9, M24.6.1–M24.6.5, M24.4.8).
-module Test.Network.DHT (runTests) where
+module Test.Network.DHT (runTests, mkLoopbackRPC, registerNode) where
 
 import Data.IORef
 import Data.ByteString (ByteString)
@@ -30,6 +30,13 @@ import UmbraVox.Network.DHT.Store
     , localStore
     , localLookup
     , expireEntries
+    )
+import UmbraVox.Network.DHT.Record
+    ( SignedRecord(..)
+    , decodeRecord
+    , encodeRecord
+    , recordLookupKey
+    , signRecord
     )
 import UmbraVox.Network.DHT.RoutingTable
     ( RoutingTable(..)
@@ -109,6 +116,7 @@ runTests = do
         , testTwoNodeBootstrap
         , testThreeNodeLookup
         , testStoreAndRetrieve
+        , testStoreRejectsRawValue
         , testMaintenance
         , testBootstrapEmptyNetwork
         ]
@@ -128,19 +136,21 @@ mkNodeId bs = NodeId (BS.take 32 (bs <> BS.replicate 32 0))
 -- | Make a DHTNode with the given NodeId and a stub address.
 mkNode :: NodeId -> DHTNode
 mkNode nid = DHTNode
-    { dhtNodeId   = nid
-    , dhtAddress  = "127.0.0.1:9000"
-    , dhtLastSeen = 1000
-    , dhtRTT      = Nothing
+    { dhtNodeId    = nid
+    , dhtPublicKey = BS.empty
+    , dhtAddress   = "127.0.0.1:9000"
+    , dhtLastSeen  = 1000
+    , dhtRTT       = Nothing
     }
 
 -- | Make a DHTNode with a specific lastSeen timestamp.
 mkNodeAt :: NodeId -> String -> Word64 -> DHTNode
 mkNodeAt nid addr ts = DHTNode
-    { dhtNodeId   = nid
-    , dhtAddress  = addr
-    , dhtLastSeen = ts
-    , dhtRTT      = Nothing
+    { dhtNodeId    = nid
+    , dhtPublicKey = BS.empty
+    , dhtAddress   = addr
+    , dhtLastSeen  = ts
+    , dhtRTT       = Nothing
     }
 
 -- | Self NodeId for routing table tests: all zeros.
@@ -317,8 +327,10 @@ testRoundTripFindNodeReply = do
     sender <- deriveNodeId (strToBS "alice")
     n1id   <- deriveNodeId (strToBS "n1")
     n2id   <- deriveNodeId (strToBS "n2")
-    let node1 = DHTNode n1id "host1:80" 1000 Nothing
-        node2 = DHTNode n2id "host2:80" 2000 (Just 500)
+    -- node1 carries a static Noise key (exercises the pubkey codec);
+    -- node2 has none (encoded as 32 zero bytes, decoded back to empty).
+    let node1 = DHTNode n1id (BS.replicate 32 0xAB) "host1:80" 1000 Nothing
+        node2 = DHTNode n2id BS.empty "host2:80" 2000 (Just 500)
     roundTrip "FindNodeReply" (FindNodeReply sender [node1, node2])
 
 testRoundTripStore :: IO Bool
@@ -341,7 +353,7 @@ testRoundTripFindValueReplyNodes :: IO Bool
 testRoundTripFindValueReplyNodes = do
     sender <- deriveNodeId (strToBS "alice")
     n1id   <- deriveNodeId (strToBS "n1")
-    let node1 = DHTNode n1id "host1:80" 1000 Nothing
+    let node1 = DHTNode n1id BS.empty "host1:80" 1000 Nothing
     roundTrip "FindValueReply(nodes)"
         (FindValueReply sender (Left [node1]))
 
@@ -387,7 +399,7 @@ testHandleFindNodeReturnsClosest = do
     st <- newDHTState cfg (strToBS "server-key") Nothing
     -- Insert a node into the routing table first
     nodeId1  <- deriveNodeId (strToBS "node1")
-    let node1 = DHTNode nodeId1 "host1:80" 500 Nothing
+    let node1 = DHTNode nodeId1 BS.empty "host1:80" 500 Nothing
     _ <- insertNode (dhRoutingTable st) node1
     senderId <- deriveNodeId (strToBS "client-key")
     target   <- deriveNodeId (strToBS "target")
@@ -403,28 +415,51 @@ testHandleFindNodeReturnsClosest = do
             pure False
 
 -- | Store -> value retrievable via FindValue.
+--
+-- The DHT only stores authenticated records (M40 closure); a raw value is
+-- rejected.  This test stores a signed record and expects the encoded
+-- record to come back.
 testHandleStoreAndFindValue :: IO Bool
 testHandleStoreAndFindValue = do
     let cfg = defaultDHTConfig
     st <- newDHTState cfg (strToBS "server-key") Nothing
     senderId <- deriveNodeId (strToBS "client-key")
-    let key   = strToBS "test-key"
-        value = strToBS "test-value"
-    -- Store should return Nothing (no response)
-    storeResp <- handleMessage st (Store senderId key value) 1000
-    r1 <- assertEq "Store returns Nothing" Nothing storeResp
-    -- Now FindValue for the same key should return the value
-    resp <- handleMessage st (FindValue senderId key) 1000
-    r2 <- case resp of
-        Just (FindValueReply _ (Right v)) ->
-            assertEq "FindValue returns stored value" value v
-        Just (FindValueReply _ (Left _)) -> do
-            putStrLn "  FAIL: FindValue returned nodes instead of value"
+    let key = strToBS "test-key"
+        ownerSecret = BS.pack [7 .. 38]
+    er <- signRecord "dht-test" ownerSecret 1000 2000 (strToBS "test-value")
+    case er of
+        Left e -> do
+            putStrLn ("  FAIL: signRecord: " ++ show e)
             pure False
-        _ -> do
-            putStrLn "  FAIL: FindValue did not return FindValueReply"
-            pure False
-    pure (r1 && r2)
+        Right record -> do
+            -- Raw values are rejected; only the signed record is stored.
+            rawResp <- handleMessage st (Store senderId key (strToBS "test-value")) 1000
+            r0 <- assertEq "raw Store returns Nothing" Nothing rawResp
+            rawFind <- handleMessage st (FindValue senderId key) 1000
+            r0b <- case rawFind of
+                Just (FindValueReply _ (Left _)) -> pure True
+                other -> do
+                    putStrLn ("  FAIL: raw store was accepted: " ++ show other)
+                    pure False
+            storeResp <- handleMessage st (Store senderId key (encodeRecord record)) 1000
+            r1 <- assertEq "Store returns Nothing" Nothing storeResp
+            -- Now FindValue for the same key should return the record
+            resp <- handleMessage st (FindValue senderId key) 1000
+            r2 <- case resp of
+                Just (FindValueReply _ (Right v)) ->
+                    case decodeRecord v of
+                        Left e -> do
+                            putStrLn ("  FAIL: stored value is not a record: " ++ show e)
+                            pure False
+                        Right decoded -> assertEq "FindValue returns stored record"
+                            record decoded
+                Just (FindValueReply _ (Left _)) -> do
+                    putStrLn "  FAIL: FindValue returned nodes instead of value"
+                    pure False
+                _ -> do
+                    putStrLn "  FAIL: FindValue did not return FindValueReply"
+                    pure False
+            pure (r0 && r0b && r1 && r2)
 
 -- | FindValue for missing key returns closest nodes.
 testHandleFindValueMissingKey :: IO Bool
@@ -742,10 +777,11 @@ testTwoNodeBootstrap = do
     -- use the node's ID to route, so we give B a stub address and
     -- insert it with its real NodeId.
     let nodeB = DHTNode
-            { dhtNodeId   = dhSelfId stB
-            , dhtAddress  = "loopback-B"
-            , dhtLastSeen = 1000
-            , dhtRTT      = Nothing
+            { dhtNodeId    = dhSelfId stB
+            , dhtPublicKey = BS.empty
+            , dhtAddress   = "loopback-B"
+            , dhtLastSeen  = 1000
+            , dhtRTT       = Nothing
             }
     _ <- insertNode (dhRoutingTable stA) nodeB
     -- Bootstrap A by doing iterativeFindNode for A's own ID.
@@ -775,10 +811,10 @@ testThreeNodeLookup = do
     registerNode nodesRef stC
     let sendRPC = mkLoopbackRPC nodesRef 1000
     -- A knows B.
-    let nodeB = DHTNode (dhSelfId stB) "loopback-B" 1000 Nothing
+    let nodeB = DHTNode (dhSelfId stB) BS.empty "loopback-B" 1000 Nothing
     _ <- insertNode (dhRoutingTable stA) nodeB
     -- B knows C.
-    let nodeC = DHTNode (dhSelfId stC) "loopback-C" 1000 Nothing
+    let nodeC = DHTNode (dhSelfId stC) BS.empty "loopback-C" 1000 Nothing
     _ <- insertNode (dhRoutingTable stB) nodeC
     -- A does iterativeFindNode for C's NodeId.
     discovered <- iterativeFindNode
@@ -792,8 +828,10 @@ testThreeNodeLookup = do
     pure (r1 && r2)
 
 -- | Store and retrieve test.
--- Node A stores a value via handleMessage(Store).  Node B does
--- iterativeFindValue.  Verify the value is returned.
+-- Owner signs a record (M40: the authenticated Store rejects raw or
+-- unsigned values).  Node A stores it via handleMessage(Store).  Node B
+-- does iterativeFindValue.  Verify the encoded record is returned intact
+-- and still decodes to the owner's payload.
 testStoreAndRetrieve :: IO Bool
 testStoreAndRetrieve = do
     stA <- mkTestState "node-A-key"
@@ -802,23 +840,62 @@ testStoreAndRetrieve = do
     registerNode nodesRef stA
     registerNode nodesRef stB
     let sendRPC = mkLoopbackRPC nodesRef 1000
-    -- Store a value on node A directly.
-    let key   = strToBS "test-store-key"
-        value = strToBS "test-store-value"
+        ownerSecret = BS.pack [7 .. 38]
+        payload     = strToBS "test-store-value"
+    er <- signRecord (strToBS "test-ns") ownerSecret 900 2000 payload
+    case er of
+        Left _ -> do
+            putStrLn "  FAIL: store-retrieve: signRecord failed"
+            pure False
+        Right record -> do
+            key <- recordLookupKey (strToBS "test-ns")
+                (strToBS "store-retrieve-capability")
+            let storeSender = dhSelfId stB
+            _ <- handleMessage stA (Store storeSender key (encodeRecord record)) 1000
+            -- B knows A so iterativeFindValue can reach it.
+            let nodeA = DHTNode (dhSelfId stA) BS.empty "loopback-A" 1000 Nothing
+            _ <- insertNode (dhRoutingTable stB) nodeA
+            -- B does iterativeFindValue for the key.
+            result <- iterativeFindValue
+                (dhRoutingTable stB) (dhConfig stB) sendRPC key
+            case result of
+                Right val -> do
+                    r1 <- assertEq "store-retrieve: stored record round-trips"
+                        (encodeRecord record) val
+                    r2 <- case decodeRecord val of
+                        Left _ -> pure False
+                        Right vrec -> assertEq "store-retrieve: payload matches"
+                            payload (srPayload vrec)
+                    pure (r1 && r2)
+                Left _nodes -> do
+                    putStrLn "  FAIL: store-retrieve: got nodes instead of value"
+                    pure False
+
+-- | Raw values are rejected by the authenticated Store (M40).
+-- Storing an unsigned value must leave nothing retrievable.
+testStoreRejectsRawValue :: IO Bool
+testStoreRejectsRawValue = do
+    stA <- mkTestState "node-A-key"
+    stB <- mkTestState "node-B-key"
+    nodesRef <- newIORef Map.empty
+    registerNode nodesRef stA
+    registerNode nodesRef stB
+    let sendRPC = mkLoopbackRPC nodesRef 1000
+        key   = strToBS "test-raw-key"
+        value = strToBS "test-raw-value"
         storeSender = dhSelfId stB
-    _ <- handleMessage stA (Store storeSender key value) 1000
-    -- B knows A so iterativeFindValue can reach it.
-    let nodeA = DHTNode (dhSelfId stA) "loopback-A" 1000 Nothing
+    resp <- handleMessage stA (Store storeSender key value) 1000
+    r0 <- assertEq "raw-store: no response" Nothing resp
+    let nodeA = DHTNode (dhSelfId stA) BS.empty "loopback-A" 1000 Nothing
     _ <- insertNode (dhRoutingTable stB) nodeA
-    -- B does iterativeFindValue for the key.
     result <- iterativeFindValue
         (dhRoutingTable stB) (dhConfig stB) sendRPC key
-    case result of
-        Right val ->
-            assertEq "store-retrieve: value matches" value val
-        Left _nodes -> do
-            putStrLn "  FAIL: store-retrieve: got nodes instead of value"
+    r1 <- case result of
+        Right _ -> do
+            putStrLn "  FAIL: raw-store: unsigned value was retrievable"
             pure False
+        Left _ -> pure True
+    pure (r0 && r1)
 
 -- | Maintenance test.
 -- Create a DHTState, insert some nodes with old timestamps, store
@@ -833,22 +910,25 @@ testMaintenance = do
     stale2Id <- deriveNodeId (strToBS "stale-2")
     fresh1Id <- deriveNodeId (strToBS "fresh-1")
     let staleNode1 = DHTNode
-            { dhtNodeId   = stale1Id
-            , dhtAddress  = "host1:80"
-            , dhtLastSeen = 100
-            , dhtRTT      = Nothing
+            { dhtNodeId    = stale1Id
+            , dhtPublicKey = BS.empty
+            , dhtAddress   = "host1:80"
+            , dhtLastSeen  = 100
+            , dhtRTT       = Nothing
             }
         staleNode2 = DHTNode
-            { dhtNodeId   = stale2Id
-            , dhtAddress  = "host2:80"
-            , dhtLastSeen = 100
-            , dhtRTT      = Nothing
+            { dhtNodeId    = stale2Id
+            , dhtPublicKey = BS.empty
+            , dhtAddress   = "host2:80"
+            , dhtLastSeen  = 100
+            , dhtRTT       = Nothing
             }
         freshNode = DHTNode
-            { dhtNodeId   = fresh1Id
-            , dhtAddress  = "host3:80"
-            , dhtLastSeen = 5000
-            , dhtRTT      = Nothing
+            { dhtNodeId    = fresh1Id
+            , dhtPublicKey = BS.empty
+            , dhtAddress   = "host3:80"
+            , dhtLastSeen  = 5000
+            , dhtRTT       = Nothing
             }
     _ <- insertNode (dhRoutingTable st) staleNode1
     _ <- insertNode (dhRoutingTable st) staleNode2

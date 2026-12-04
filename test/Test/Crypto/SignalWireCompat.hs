@@ -312,7 +312,8 @@ testMultiMessageRatchet = do
                                                     ok2 <- assertEq "Multi-msg wire-compat msg2" msg2 pt2
                                                     d3 <- recvBridgeMessage bobSession w3
                                                     case d3 of
-                                                        Left err -> putStrLn ("  FAIL: multi dec3: " ++ show err) >> pure False
+                                                        Left err ->
+                                                            putStrLn ("  FAIL: multi dec3: " ++ show err) >> pure False
                                                         Right pt3 -> do
                                                             ok3 <- assertEq "Multi-msg wire-compat msg3" msg3 pt3
                                                             pure (ok0 && ok1 && ok2 && ok3)

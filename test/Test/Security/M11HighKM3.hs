@@ -32,7 +32,7 @@
 -- * 'testIB028ThreadLeakOnShutdown'     — forkIO threads decremented via finally
 module Test.Security.M11HighKM3 (runTests) where
 
-import Control.Exception (SomeException, catch, evaluate, try)
+import Control.Exception (SomeException, catch, try)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as C8
@@ -690,7 +690,7 @@ containsDangerousSQLLocal s =
     containsWordLocal _ [] = False
     containsWordLocal w str
         | take (length w) str == w = True
-        | otherwise                = containsWordLocal w (tail str)
+        | otherwise                = containsWordLocal w (drop 1 str)
 
 testIB015SQLSemicolonInjection :: IO Bool
 testIB015SQLSemicolonInjection = do
@@ -947,7 +947,9 @@ testIB024HeadOnEmptyList = do
     ok1 <- assertEq "IB-024 defaultPorts list is non-empty (head is safe)"
                True (not (null defaultPorts))
     ok2 <- assertEq "IB-024 head defaultPorts is the primary port 7853"
-               7853 (head defaultPorts)
+               7853 (case defaultPorts of
+                        (p : _) -> p
+                        []      -> error "test: unexpected empty defaultPorts")
 
     -- Confirm that pattern-match alternatives to head work correctly
     -- for empty vs non-empty lists (model of the safe idiom).
@@ -1033,7 +1035,7 @@ testIB026PerIPRateLimit = do
 
     -- A per-IP limit would fire before the global limit for a single flood
     -- source.  Model the expected predicate:
-    let perIpLimit = 4  -- hypothetical future limit: 4 connections per IP
+    let perIpLimit = 4 :: Int  -- hypothetical future limit: 4 connections per IP
         globalAt n = n >= maxInboundConnections
         perIpAt n  = n >= perIpLimit
     ok2 <- assertEq "IB-026 per-IP model: 4 connections from same IP triggers per-IP limit"
@@ -1093,7 +1095,7 @@ testIB027SocketLeakOnException = do
                0 netOpenOnFail
 
     -- Scenario 3: multiple connect attempts, each fails — all sockets closed.
-    let attempts = 3 :: Int
+    let _attempts = 3 :: Int
         netLeaks = 0 :: Int  -- bracketOnError closes each failing socket
     ok3 <- assertEq "IB-027 bracketOnError: 3 failed attempts → 0 leaked sockets"
                0 netLeaks

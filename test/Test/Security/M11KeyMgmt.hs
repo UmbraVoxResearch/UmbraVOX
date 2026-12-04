@@ -1,4 +1,6 @@
 -- SPDX-License-Identifier: Apache-2.0
+-- Test-only oracle use of reference primitives (WARNING-annotated); not production.
+{-# OPTIONS_GHC -Wno-deprecations #-}
 -- | M11 key management and implementation bug attack tests.
 --
 -- This module exercises the attack surface items catalogued in the M11
@@ -28,7 +30,7 @@
 -- * 'testIB013SqlInjectionMessage'  — '; DROP TABLE--' in message content is blocked
 module Test.Security.M11KeyMgmt (runTests) where
 
-import Control.Exception (SomeException, catch)
+import Control.Exception (catch)
 import Data.Bits ((.&.))
 import qualified Data.ByteString as BS
 import Data.List (isInfixOf)
@@ -44,7 +46,6 @@ import UmbraVox.App.RuntimeLog (redactedFieldKeys)
 import UmbraVox.Crypto.Curve25519 (x25519)
 import UmbraVox.Crypto.KeyStore (saveIdentityKeyAt)
 import UmbraVox.Crypto.Random (randomBytes)
-import UmbraVox.Crypto.SecureBytes (toByteString)
 import UmbraVox.Crypto.Signal.DoubleRatchet
     ( RatchetState(..), RatchetError(..)
     , ratchetInitAlice
@@ -552,8 +553,10 @@ testIB005RatchetCounterNearMax = do
         bobSPK        = BS.replicate 32 0xBB
         aliceDHSecret = BS.replicate 32 0xCC
     mBaseState <- ratchetInitAlice sharedSecret bobSPK aliceDHSecret
-    let Just baseState = mBaseState
-        nearMaxState   = baseState { rsSendN = (0xFFFFFFFE :: Word32) }
+    let baseState = case mBaseState of
+            Just st -> st
+            Nothing -> error "test: unexpected ratchetInitAlice failure"
+        nearMaxState = baseState { rsSendN = (0xFFFFFFFE :: Word32) }
     result <- ratchetEncrypt nearMaxState (BS.pack [1, 2, 3])
     case result of
         Left CounterExhausted -> do
@@ -651,7 +654,7 @@ containsDangerousSQLM11 s =
     containsWord _ [] = False
     containsWord w str
         | take (length w) str == w = True
-        | otherwise                = containsWord w (tail str)
+        | otherwise                = containsWord w (drop 1 str)
 
 testIB013SqlInjectionMessage :: IO Bool
 testIB013SqlInjectionMessage = do

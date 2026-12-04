@@ -143,10 +143,13 @@ runAesGcmTest obj = do
                     if not encOk
                         then putStrLn ("  FAIL [AES-GCM] tcId=" ++ tcId ++ " encrypt mismatch") >> pure False
                         else case gcmDecrypt key nonce aad ct tag of
-                            Nothing  -> putStrLn ("  FAIL [AES-GCM] tcId=" ++ tcId ++ " decrypt rejected valid tag") >> pure False
+                            Nothing  ->
+                                putStrLn ("  FAIL [AES-GCM] tcId=" ++ tcId
+                                    ++ " decrypt rejected valid tag") >> pure False
                             Just pt' -> if pt' == msg
                                 then pure True
-                                else putStrLn ("  FAIL [AES-GCM] tcId=" ++ tcId ++ " decrypt plaintext mismatch") >> pure False
+                                else putStrLn ("  FAIL [AES-GCM] tcId=" ++ tcId
+                                        ++ " decrypt plaintext mismatch") >> pure False
                 "invalid" -> do
                     case gcmDecrypt key nonce aad ct tag of
                         Nothing -> pure True
@@ -213,15 +216,19 @@ runAesGcmTestFFI obj = do
                         else do
                             decResult <- FFIGCM.gcmDecrypt key nonce aad ct tag
                             case decResult of
-                                Nothing  -> putStrLn ("  FAIL [AES-GCM FFI] tcId=" ++ tcId ++ " decrypt rejected valid tag") >> pure False
+                                Nothing  -> putStrLn ("  FAIL [AES-GCM FFI] tcId=" ++ tcId ++ (" decrypt rejected valid"
+                                        <> " tag")) >> pure False
                                 Just pt' -> if pt' == msg
                                     then pure True
-                                    else putStrLn ("  FAIL [AES-GCM FFI] tcId=" ++ tcId ++ " decrypt plaintext mismatch") >> pure False
+                                    else putStrLn ("  FAIL [AES-GCM FFI] tcId=" ++ tcId ++ (" decrypt plaintext mismatc"
+                                            <> "h")) >> pure False
                 "invalid" -> do
                     decResult <- FFIGCM.gcmDecrypt key nonce aad ct tag
                     case decResult of
                         Nothing -> pure True
-                        Just _  -> putStrLn ("  FAIL [AES-GCM FFI] tcId=" ++ tcId ++ " accepted invalid tag") >> pure False
+                        Just _  ->
+                            putStrLn ("  FAIL [AES-GCM FFI] tcId=" ++ tcId
+                                ++ " accepted invalid tag") >> pure False
                 _ -> putStrLn ("  SKIP [AES-GCM FFI] tcId=" ++ tcId ++ " unknown result=" ++ res) >> pure True
         _ -> putStrLn ("  SKIP [AES-GCM FFI] could not parse test object") >> pure True
 
@@ -328,7 +335,9 @@ runX25519Test obj = do
             in case res of
                 "valid" ->
                     case mOut of
-                        Nothing  -> putStrLn ("  FAIL [X25519] tcId=" ++ tcId ++ " returned Nothing for valid vector") >> pure False
+                        Nothing  ->
+                            putStrLn ("  FAIL [X25519] tcId=" ++ tcId
+                                ++ " returned Nothing for valid vector") >> pure False
                         Just out -> if hexEncode out == sharedH
                             then pure True
                             else putStrLn ("  FAIL [X25519] tcId=" ++ tcId ++ " wrong shared secret") >> pure False

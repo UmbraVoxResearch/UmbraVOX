@@ -176,7 +176,8 @@ testDlgWrapPreservesCloseHitRegion :: IO Bool
 testDlgWrapPreservesCloseHitRegion = do
     let smallLay = calcLayout 24 60
         lines0 =
-            [ "This is a deliberately long modal line that should wrap across multiple rows in a narrow terminal so the close button still lands on the right rendered row."
+            [ ("This is a deliberately long modal line that should wrap across multiple rows in a narrow terminal so th"
+                    <> "e close button still lands on the right rendered row.")
             , ""
             , "[ Close ]"
             ]
@@ -277,8 +278,9 @@ testBrowseScrollbarDrag = do
     startBrowse st
     lines' <- browseOverlayLines st
     let totalLines = length (wrapOverlayLines (overlayWrapWidthForTest smallLay) lines')
-        Just (sbCol, _trackTop, trackBot) = overlayScrollbarBounds smallLay totalLines 0
-    handleMouseDrag st trackBot sbCol
+    case overlayScrollbarBounds smallLay totalLines 0 of
+        Just (sbCol, _trackTop, trackBot) -> handleMouseDrag st trackBot sbCol
+        Nothing -> error "test: expected scrollbar bounds for a 16x80 overlay with 24 peers"
     scroll <- readIORef (asDialogScroll st)
     assertEq "DlgBrowse scrollbar drag updates scroll" True (scroll > 0)
 
@@ -616,14 +618,14 @@ testSettingsConnectionModeDisconnectsRemoteSessions = do
     writeIORef (cfgNextId (asConfig st)) 2
     sessionsBefore <- readIORef (cfgSessions (asConfig st))
     let hadTransport = case Map.lookup sid sessionsBefore of
-            Just si -> case siTransport si of
+            Just found -> case siTransport found of
                 Just _ -> True
                 Nothing -> False
             Nothing -> False
     handleSettingsDlg st (KeyChar 'c')
     sessionsAfter <- readIORef (cfgSessions (asConfig st))
     let disconnected = case Map.lookup sid sessionsAfter of
-            Just si -> case siTransport si of
+            Just found -> case siTransport found of
                 Nothing -> True
                 Just _ -> False
             Nothing -> False
@@ -687,7 +689,9 @@ testSettingsTabMouseSwitchesOverlay = do
     st <- mkTestState
     writeIORef (asDialogMode st) (Just DlgSettings)
     lines' <- settingsOverlayLines st
-    let tabLine = head lines'
+    let tabLine = case lines' of
+            (firstLine : _) -> firstLine
+            [] -> error "test: expected settings overlay lines, found none"
         (r0, c0, _, _) = overlayBounds calcTestLayout (length lines')
         row = r0 + 1
         col = c0 + 2 + findSubstringPos "[Advanced]" tabLine + 1
@@ -771,7 +775,8 @@ testNewConnSingleHostOnlyUsesDefaultPorts = do
             callback "198.51.100.20"
             status <- readIORef (asStatusMsg st)
             assertEq "newconn host-only uses default ports" True
-                ("Connecting via tcp to 198.51.100.20 (trying default ports: 7853, 7854, 7855, 9999, 7856, 7857, 7858, 7859, 7860)..." `prefixOf` status)
+                (("Connecting via tcp to 198.51.100.20 (trying default ports: 7853, 7854, 7855, 9999, 7856, 7857, 7858,"
+                        <> " 7859, 7860)...") `prefixOf` status)
         _ ->
             assertEq "newconn host-only prompt missing" True False
 
@@ -847,7 +852,7 @@ findSubstringPos needle = go 0
     go _ [] = 0
     go n hay
         | needle `prefixOf` hay = n
-        | otherwise = go (n + 1) (tail hay)
+        | otherwise = go (n + 1) (drop 1 hay)
 
 withDB :: FilePath -> (FilePath -> IO Bool) -> IO Bool
 withDB name action = do

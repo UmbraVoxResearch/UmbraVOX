@@ -5,7 +5,7 @@ module Test.TUI.Handshake (runTests) where
 
 import qualified Data.ByteString as BS
 import Data.Word (Word32)
-import Test.Util (assertEq, checkProperty, checkPropertyIO, PRNG, nextWord32, nextBytes)
+import Test.Util (assertEq, checkProperty, checkPropertyIO, nextWord32, nextBytes)
 import UmbraVox.TUI.Handshake (bsSlice, putW32BE, getW32BE, fingerprint,
     serializeBundle, deserializeBundle)
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..), generateIdentityKey)

@@ -77,6 +77,7 @@ verifyNodeId (NodeId claimed) pubKey = (claimed ==) <$> SHA256FFI.sha256 pubKey
 -- | A node in the DHT network.
 data DHTNode = DHTNode
     { dhtNodeId   :: !NodeId
+    , dhtPublicKey :: !ByteString  -- ^ 32-byte static public key; empty when unknown
     , dhtAddress  :: !String       -- ^ host:port
     , dhtLastSeen :: !Word64       -- ^ POSIX seconds
     , dhtRTT      :: !(Maybe Int)  -- ^ round-trip time in microseconds

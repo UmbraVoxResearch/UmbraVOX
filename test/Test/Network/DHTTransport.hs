@@ -1,0 +1,314 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- | Tests for the Noise IK DHT transport (DHT-NET M24.4.4,
+-- MVP-NET-DHT): payload codec, frame codec, identity binding, the
+-- outbound session pool with stale-session retry, and inbound server
+-- policy (sender binding, non-DHT payloads, store caps, misconfigured
+-- identity).
+module Test.Network.DHTTransport (runTests) where
+
+import Control.Concurrent (forkIO)
+import Control.Exception (SomeException, try)
+import Data.ByteString (ByteString)
+import qualified Data.ByteString as BS
+import System.Timeout (timeout)
+
+import Test.Util (assertEq, strToBS)
+import UmbraVox.Network.DHT (DHTState(..), newDHTState)
+import UmbraVox.Network.DHT.RPC (encodeDHTMessage)
+import UmbraVox.Network.DHT.RoutingTable (lookupNode)
+import UmbraVox.Network.DHT.Transport
+import UmbraVox.Network.DHT.Types
+    ( DHTConfig(..)
+    , DHTMessage(..)
+    , DHTNode(..)
+    , NodeId(..)
+    , defaultDHTConfig
+    , deriveNodeId
+    )
+import UmbraVox.Network.Noise (noiseEncrypt, noiseHandshakeInitiator)
+import UmbraVox.Network.Protocol (AppMessageType(..), appMessageTypeByte)
+import UmbraVox.Network.Transport.Loopback (newLoopbackPair)
+import UmbraVox.Network.TransportClass (AnyTransport(..), TransportHandle(..), anySend)
+import UmbraVox.Protocol.Encoding (putWord32BE)
+
+-- | A transport that is permanently at end-of-stream.
+data EOFTransport = EOFTransport
+
+instance TransportHandle EOFTransport where
+    thSend _ _   = pure ()
+    thRecv _ _   = pure BS.empty
+    thClose _    = pure ()
+    thInfo  _    = "eof"
+
+-- | Fast test configuration: 200 ms round trips.
+testConfig :: DHTTransportConfig
+testConfig = defaultDHTTransportConfig { dtcTimeoutUs = 200 * 1000 }
+
+-- | A routing-table record for a node served by @ident@ over @st@.
+mkPeerNode :: DHTState -> DHTNodeIdentity -> String -> DHTNode
+mkPeerNode st ident addr = DHTNode
+    { dhtNodeId    = dhSelfId st
+    , dhtPublicKey = niPublic ident
+    , dhtAddress   = addr
+    , dhtLastSeen  = 0
+    , dhtRTT       = Nothing
+    }
+
+-- | A connector whose every call yields a fresh loopback connection to
+-- a server thread serving @st@ with @ident@ on the other end.
+loopbackConnector :: DHTState -> DHTNodeIdentity -> DHTServeLimits
+                  -> IO (String -> IO AnyTransport)
+loopbackConnector st ident limits = pure $ \_addr -> do
+    (a, b) <- newLoopbackPair "dht-transport"
+    _ <- forkIO (serveDHTConnection st ident limits (AnyTransport b))
+    pure (AnyTransport a)
+
+allPass :: (a -> IO Bool) -> [a] -> IO Bool
+allPass f xs = and <$> mapM f xs
+
+runTests :: IO Bool
+runTests = do
+    putStrLn "[DHTTransport] Running Noise IK DHT transport tests..."
+    results <- sequence
+        [ testPayloadCodec
+        , testFrameCodec
+        , testIdentityBinding
+        , testRPCRoundTrip
+        , testStaleSessionRetry
+        , testServerPolicy
+        ]
+    let passed = length (filter id results)
+    putStrLn $ "[DHTTransport] " ++ show passed ++ "/" ++ show (length results) ++ " passed."
+    pure (and results)
+
+------------------------------------------------------------------------
+-- Payload codec
+------------------------------------------------------------------------
+
+testPayloadCodec :: IO Bool
+testPayloadCodec = do
+    let sender = NodeId (BS.replicate 32 0x01)
+        target = NodeId (BS.replicate 32 0x02)
+        node1  = DHTNode
+            { dhtNodeId    = target
+            , dhtPublicKey = BS.empty
+            , dhtAddress   = "h:1"
+            , dhtLastSeen  = 5
+            , dhtRTT       = Nothing
+            }
+        msgs =
+            [ Ping sender
+            , Pong sender
+            , FindNode sender target
+            , FindNodeReply sender [node1]
+            , Store sender (strToBS "k") (strToBS "v")
+            , FindValue sender (strToBS "k")
+            , FindValueReply sender (Right (strToBS "v"))
+            , FindValueReply sender (Left [node1])
+            ]
+    a <- allPass (\m -> assertEq "payload round-trip" (Just m)
+                (decodeDHTPayload (encodeDHTPayload m))) msgs
+    let chatTagged = BS.singleton (appMessageTypeByte AppChat)
+                    <> encodeDHTMessage (Ping sender)
+    b <- assertEq "chat-tagged payload rejected" Nothing (decodeDHTPayload chatTagged)
+    c <- assertEq "truncated payload rejected" Nothing
+            (decodeDHTPayload (BS.take 10 (encodeDHTPayload (Ping sender))))
+    d <- assertEq "empty payload rejected" Nothing (decodeDHTPayload BS.empty)
+    e <- assertEq "payload prefix is AppDHT" (appMessageTypeByte AppDHT)
+            (BS.head (encodeDHTPayload (Ping sender)))
+    pure (a && b && c && d && e)
+
+------------------------------------------------------------------------
+-- Frame codec
+------------------------------------------------------------------------
+
+testFrameCodec :: IO Bool
+testFrameCodec = do
+    (a, b) <- newLoopbackPair "frame"
+    sendFrame (AnyTransport a) (strToBS "hello frame")
+    m1 <- recvFrame (AnyTransport b)
+    r1 <- assertEq "frame round-trip" (Just (strToBS "hello frame")) m1
+    anySend (AnyTransport a) (putWord32BE 0xFFFFFFFF)
+    m2 <- recvFrame (AnyTransport b)
+    r2 <- assertEq "oversized length rejected" Nothing m2
+    anySend (AnyTransport a) (putWord32BE 0)
+    m3 <- recvFrame (AnyTransport b)
+    r3 <- assertEq "zero length rejected" Nothing m3
+    m4 <- recvFrame (AnyTransport EOFTransport)
+    r4 <- assertEq "end-of-stream header rejected" Nothing m4
+    e1 <- try (sendFrame (AnyTransport a) BS.empty) :: IO (Either SomeException ())
+    r5 <- assertEq "empty frame refused" True (either (const True) (const False) e1)
+    e2 <- try (sendFrame (AnyTransport a) (BS.replicate 70000 0x00))
+        :: IO (Either SomeException ())
+    r6 <- assertEq "oversized frame refused" True (either (const True) (const False) e2)
+    pure (r1 && r2 && r3 && r4 && r5 && r6)
+
+------------------------------------------------------------------------
+-- Identity binding
+------------------------------------------------------------------------
+
+testIdentityBinding :: IO Bool
+testIdentityBinding = do
+    bad <- mkNodeIdentity (BS.replicate 31 0x01)
+    a <- assertEq "short secret rejected" Nothing bad
+    ident <- genNodeIdentity
+    other <- genNodeIdentity
+    nid <- deriveNodeId (niPublic ident)
+    b <- assertEq "node id binds public key" nid (niNodeId ident)
+    let node = mkPeerNode' ident
+    k1 <- verifiedPeerKey node
+    c <- assertEq "bound node is dialable" (Just (niPublic ident)) k1
+    k2 <- verifiedPeerKey node { dhtPublicKey = BS.empty }
+    d <- assertEq "node without key is not dialable" Nothing k2
+    k3 <- verifiedPeerKey node { dhtNodeId = NodeId (BS.replicate 32 0x09) }
+    e <- assertEq "mismatched node id is not dialable" Nothing k3
+    k4 <- verifiedPeerKey node { dhtPublicKey = niPublic other }
+    f <- assertEq "substituted key is not dialable" Nothing k4
+    pure (a && b && c && d && e && f)
+  where
+    mkPeerNode' ident = DHTNode
+        { dhtNodeId    = niNodeId ident
+        , dhtPublicKey = niPublic ident
+        , dhtAddress   = "bound:1"
+        , dhtLastSeen  = 0
+        , dhtRTT       = Nothing
+        }
+
+------------------------------------------------------------------------
+-- Outbound RPC over a pooled session
+------------------------------------------------------------------------
+
+testRPCRoundTrip :: IO Bool
+testRPCRoundTrip = do
+    identB <- genNodeIdentity
+    stB <- newDHTState defaultDHTConfig { dhtBootstrapNodes = [] } (niPublic identB) Nothing
+    a0 <- assertEq "state binds identity" (niNodeId identB) (dhSelfId stB)
+    -- Exactly the frames exchanged below, so the server thread exits.
+    connect <- loopbackConnector stB identB defaultDHTServeLimits { slMaxFramesPerConn = 3 }
+    identA <- genNodeIdentity
+    dt <- newDHTTransport identA connect testConfig
+    let peer   = mkPeerNode stB identB "peer-B"
+        senderA = niNodeId identA
+    p1 <- dhtSendRPC dt peer (Ping senderA)
+    a <- assertEq "Ping answered with responder Pong" (Just (Pong (dhSelfId stB))) p1
+    learned <- lookupNode (dhRoutingTable stB) senderA
+    b <- case learned of
+        Nothing -> do
+            putStrLn "  FAIL: server did not record authenticated sender"
+            pure False
+        Just n -> assertEq "server recorded handshake key" (niPublic identA) (dhtPublicKey n)
+    f1 <- dhtSendRPC dt peer (FindNode senderA (dhSelfId stB))
+    c <- case f1 of
+        Just (FindNodeReply s _) -> assertEq "FindNodeReply sender" (dhSelfId stB) s
+        _ -> do
+            putStrLn "  FAIL: no FindNodeReply"
+            pure False
+    n1 <- dhtSessionCount dt
+    d <- assertEq "session pooled across requests" 1 n1
+    s1 <- dhtSendRPC dt peer (Store senderA (strToBS "raw-key") (strToBS "raw"))
+    e <- assertEq "Store acknowledged without revealing acceptance"
+            (Just (Pong (dhSelfId stB))) s1
+    n0 <- dhtSendRPC dt peer { dhtPublicKey = BS.empty } (Ping senderA)
+    f <- assertEq "node without key not dialable" Nothing n0
+    n1' <- dhtSendRPC dt peer { dhtPublicKey = niPublic identA } (Ping senderA)
+    g <- assertEq "mismatched key not dialable" Nothing n1'
+    n2 <- dhtSendRPC dt peer { dhtAddress = "" } (Ping senderA)
+    h <- assertEq "node without address not dialable" Nothing n2
+    closeDHTTransport dt
+    n3 <- dhtSessionCount dt
+    i <- assertEq "pool empty after close" 0 n3
+    pure (a0 && a && b && c && d && e && f && g && h && i)
+
+-- | A pooled session whose peer has gone away is evicted and the
+-- request retried once on a fresh connection.
+testStaleSessionRetry :: IO Bool
+testStaleSessionRetry = do
+    identB <- genNodeIdentity
+    stB <- newDHTState defaultDHTConfig { dhtBootstrapNodes = [] } (niPublic identB) Nothing
+    -- The server closes after a single frame.
+    connect <- loopbackConnector stB identB defaultDHTServeLimits { slMaxFramesPerConn = 1 }
+    identA <- genNodeIdentity
+    dt <- newDHTTransport identA connect testConfig
+    let peer   = mkPeerNode stB identB "peer-B"
+        senderA = niNodeId identA
+    p1 <- dhtSendRPC dt peer (Ping senderA)
+    a <- assertEq "first request on fresh session" (Just (Pong (dhSelfId stB))) p1
+    -- Second request: the pooled session is dead (times out), evicted,
+    -- and the retry opens a new connection.
+    p2 <- dhtSendRPC dt peer (Pong senderA)
+    b <- assertEq "stale session retried on fresh connection"
+            (Just (Pong (dhSelfId stB))) p2
+    closeDHTTransport dt
+    pure (a && b)
+
+------------------------------------------------------------------------
+-- Inbound server policy
+------------------------------------------------------------------------
+
+testServerPolicy :: IO Bool
+testServerPolicy = do
+    identB <- genNodeIdentity
+    stB <- newDHTState defaultDHTConfig { dhtBootstrapNodes = [] } (niPublic identB) Nothing
+    identA <- genNodeIdentity
+    let senderA = niNodeId identA
+        spoofed = NodeId (BS.replicate 32 0x77)
+        peer    = mkPeerNode stB identB "peer-B"
+
+    -- (1) A message claiming a NodeId that does not match the handshake
+    --     key is dropped by the DHT layer and never recorded.
+    connect1 <- loopbackConnector stB identB defaultDHTServeLimits { slMaxFramesPerConn = 1 }
+    dt1 <- newDHTTransport identA connect1 testConfig
+    r1 <- dhtSendRPC dt1 peer (Ping spoofed)
+    a <- case r1 of
+        Just (Pong _) -> pure True   -- generic acknowledgement, no state change
+        _ -> do
+            putStrLn "  FAIL: spoofed sender produced no acknowledgement"
+            pure False
+    closeDHTTransport dt1
+    rec1 <- lookupNode (dhRoutingTable stB) spoofed
+    b <- assertEq "spoofed sender not recorded" Nothing rec1
+    rec2 <- lookupNode (dhRoutingTable stB) senderA
+    c <- assertEq "dropped message records no sender at all" Nothing rec2
+
+    -- (2) Store cap: the connection is closed after the cap is reached.
+    connect2 <- loopbackConnector stB identB
+        defaultDHTServeLimits { slMaxStoresPerConn = 1, slMaxFramesPerConn = 16 }
+    dt2 <- newDHTTransport identA connect2 testConfig
+    s1 <- dhtSendRPC dt2 peer (Store senderA (strToBS "k1") (strToBS "v1"))
+    d <- assertEq "first store acknowledged" (Just (Pong (dhSelfId stB))) s1
+    -- Second store exceeds the cap: the server closes without replying,
+    -- the client evicts and retries on a fresh connection (which accepts
+    -- one store), so the retry succeeds on the new session.
+    s2 <- dhtSendRPC dt2 peer (Store senderA (strToBS "k2") (strToBS "v2"))
+    e <- assertEq "store over cap answered by retried fresh session"
+            (Just (Pong (dhSelfId stB))) s2
+    closeDHTTransport dt2
+
+    -- (3) A non-DHT payload terminates the connection: no response.
+    (a3, b3) <- newLoopbackPair "non-dht"
+    _ <- forkIO (serveDHTConnection stB identB defaultDHTServeLimits (AnyTransport b3))
+    mSt <- noiseHandshakeInitiator (niSecret identA) (niPublic identA) (niPublic identB)
+        (\k -> pure (k == niPublic identB)) (AnyTransport a3)
+    f <- case mSt of
+        Nothing -> do
+            putStrLn "  FAIL: manual handshake failed"
+            pure False
+        Just st -> case noiseEncrypt st
+                (BS.singleton (appMessageTypeByte AppChat) <> strToBS "chat") of
+            Nothing -> do
+                putStrLn "  FAIL: encryption failed"
+                pure False
+            Just (_, ct) -> do
+                sendFrame (AnyTransport a3) ct
+                mResp <- timeout 200000 (recvFrame (AnyTransport a3))
+                assertEq "non-DHT payload gets no response" Nothing mResp
+
+    -- (4) A misconfigured server (identity not matching the state's node
+    --     id) refuses before any handshake and returns promptly.
+    identC <- genNodeIdentity
+    (_, b4) <- newLoopbackPair "misconfigured"
+    served <- timeout 1000000
+        (serveDHTConnection stB identC defaultDHTServeLimits (AnyTransport b4))
+    g <- assertEq "misconfigured identity refused before handshake" (Just ()) served
+
+    pure (a && b && c && d && e && f && g)

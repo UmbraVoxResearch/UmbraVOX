@@ -21,6 +21,7 @@ module UmbraVox.Network.Discovery
     , discoverPeers
     -- * DHT integration (M24.4)
     , startDHT
+    , startDHTWith
     , stopDHT
     , discoverDHT
     -- * Individual source queries
@@ -33,7 +34,6 @@ module UmbraVox.Network.Discovery
     ) where
 
 import Control.Exception (SomeException, catch)
-import Data.ByteString (ByteString)
 import Data.Char (isDigit, isSpace)
 import Data.IORef
 import Data.List (dropWhileEnd)
@@ -44,7 +44,9 @@ import System.Directory (doesFileExist, getHomeDirectory)
 import System.Environment (lookupEnv)
 import System.IO (hPutStrLn, stderr)
 
-import UmbraVox.Network.DHT (DHTState(..), newDHTState)
+import UmbraVox.Network.DHT (DHTState(..))
+import UmbraVox.Network.DHT.Service (DHTService(..), DHTServiceConfig, startDHTService, stopDHTService)
+import UmbraVox.Network.DHT.Transport (DHTTransport)
 import UmbraVox.Network.DHT.RoutingTable (findClosest)
 import UmbraVox.Network.DHT.Types
     ( DHTConfig(..)
@@ -68,6 +70,7 @@ data DiscoveryManager = DiscoveryManager
     , dmPeerManager :: !PeerManager
     , dmDNSDomain   :: !(IORef (Maybe String))
     , dmDHTState    :: !(IORef (Maybe DHTState))
+    , dmDHTService  :: !(IORef (Maybe DHTService))
     }
 
 -- | Create a new discovery manager with all static sources enabled.
@@ -76,11 +79,13 @@ newDiscoveryManager pm = do
     srcRef <- newIORef (Set.fromList [DiscEnvVar, DiscConfigFile, DiscDNS])
     dnsRef <- newIORef Nothing
     dhtRef <- newIORef Nothing
+    dhtSvcRef <- newIORef Nothing
     pure DiscoveryManager
         { dmSources     = srcRef
         , dmPeerManager = pm
         , dmDNSDomain   = dnsRef
         , dmDHTState    = dhtRef
+        , dmDHTService  = dhtSvcRef
         }
 
 -- | Run all enabled static discovery sources and add results to PeerManager.
@@ -161,7 +166,7 @@ discoverConfigFile = (do
 parseLine :: String -> Maybe (String, String)
 parseLine raw =
     let stripped = dropWhile isSpace raw
-    in if null stripped || head stripped == '#'
+    in if null stripped || take 1 stripped == "#"
         then Nothing
         else case break (== '=') stripped of
             (_, [])  -> Nothing
@@ -192,27 +197,52 @@ discoverDNS _domain = do
 -- DHT integration (M24.4)
 ------------------------------------------------------------------------
 
--- | Start DHT participation.
+-- | Start DHT participation: run a Noise IK DHT node (MVP-NET-DHT).
 --
--- Creates a 'DHTState' from the given configuration and identity public
--- key, stores it in the manager, and enables DiscDHT as a discovery
--- source.  If DHT is already started, this is a no-op.
-startDHT :: DiscoveryManager -> DHTConfig -> ByteString -> IO ()
-startDHT dm cfg identityPubKey = do
-    existing <- readIORef (dmDHTState dm)
+-- Starts the listener, outbound transport and maintenance threads via
+-- 'startDHTService', stores the resulting state and service in the
+-- manager and enables DiscDHT as a discovery source.  If DHT is
+-- already started this is a no-op.  A start failure leaves nothing
+-- running and is returned verbatim.
+startDHT :: DiscoveryManager -> DHTServiceConfig -> IO (Either String ())
+startDHT dm cfg = startDHTWith dm cfg Nothing
+
+-- | 'startDHT' with an application announce hook.
+--
+-- The hook runs inside the service's maintenance thread once per announce
+-- period with the node state and transport (see 'startDHTService'); it is
+-- how the application publishes contact-scoped presence records.  The hook
+-- must never block on user input and may be invoked concurrently with
+-- lookups.
+startDHTWith
+    :: DiscoveryManager
+    -> DHTServiceConfig
+    -> Maybe (DHTState -> DHTTransport -> IO ())
+    -> IO (Either String ())
+startDHTWith dm cfg mAnnounce = do
+    existing <- readIORef (dmDHTService dm)
     case existing of
-        Just _  -> pure ()  -- already running
+        Just _   -> pure (Right ())  -- already running
         Nothing -> do
-            st <- newDHTState cfg identityPubKey Nothing
-            writeIORef (dmDHTState dm) (Just st)
-            atomicModifyIORef' (dmSources dm) $ \s ->
-                (Set.insert DiscDHT s, ())
+            r <- startDHTService cfg mAnnounce
+            case r of
+                Left e   -> pure (Left e)
+                Right dsv -> do
+                    writeIORef (dmDHTService dm) (Just dsv)
+                    writeIORef (dmDHTState dm) (Just (dsvState dsv))
+                    atomicModifyIORef' (dmSources dm) $ \s ->
+                        (Set.insert DiscDHT s, ())
+                    pure (Right ())
 
 -- | Stop DHT participation.
 --
--- Clears the 'DHTState' and removes DiscDHT from enabled sources.
+-- Stops the running service (closing the listener and every pooled
+-- session), clears the 'DHTState' and removes DiscDHT from enabled
+-- sources.  Idempotent.
 stopDHT :: DiscoveryManager -> IO ()
 stopDHT dm = do
+    mSvc <- atomicModifyIORef' (dmDHTService dm) (\s -> (Nothing, s))
+    maybe (pure ()) stopDHTService mSvc
     writeIORef (dmDHTState dm) Nothing
     atomicModifyIORef' (dmSources dm) $ \s ->
         (Set.delete DiscDHT s, ())

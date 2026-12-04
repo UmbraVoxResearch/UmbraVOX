@@ -32,7 +32,8 @@ import UmbraVox.Crypto.Ed25519
 import UmbraVox.Crypto.SHA512 (sha512)
 
 {-# WARNING vrfProve
-    "Uses variable-time Ed25519 scalarMul: leaks secret key bits via timing. Use FFI to constant-time C for production." #-}
+    "Uses variable-time Ed25519 scalarMul: leaks secret key bits via timing. \
+    \Use FFI to constant-time C for production." #-}
 {-# WARNING vrfVerify
     "Uses variable-time Ed25519 scalarMul. Use FFI to constant-time C for production." #-}
 

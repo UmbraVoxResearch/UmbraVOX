@@ -9,7 +9,7 @@
 module Test.FuzzInputs (runTests) where
 
 import Control.Exception (SomeException, evaluate, try)
-import Data.Bits (shiftL, (.|.))
+import Data.Bits (shiftL)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
 import Data.Word (Word32)
@@ -65,7 +65,7 @@ runTests = do
 nextPrintableString :: Int -> PRNG -> (String, PRNG)
 nextPrintableString maxLen g0 =
     let (w, g1) = nextWord32 g0
-        len = fromIntegral (w `mod` fromIntegral (maxLen + 1))
+        len = fromIntegral (w `mod` fromIntegral (maxLen + 1)) :: Int
     in  go len g1 []
   where
     go 0 g acc = (reverse acc, g)

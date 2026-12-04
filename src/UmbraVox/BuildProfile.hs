@@ -47,6 +47,16 @@ module UmbraVox.BuildProfile
     , buildSupportsChatTransfer
     , buildSupportsConnectionModeSelection
     , unavailableInBuildStatus
+      -- * Strict production MVP feature profile (MVP-03)
+    , mvpStrictProfile
+    , MVPFeature(..)
+    , mvpFeatureName
+    , mvpFeatureAllowed
+    , mvpAllowlistedFeatures
+    , mvpExcludedFeatures
+    , mvpFeatureExcluded
+    , requireMVPFeature
+    , mvpProfileDescription
     ) where
 
 import Data.Char (toLower)
@@ -199,7 +209,8 @@ pluginDescriptor pid =
             plugin pid Nothing "Persistent Storage"
                 "Store message history and related local state on disk."
                 "Disabled: ephemeral mode"
-                PluginStorage PluginOptional PluginSourceBuiltIn Nothing (not buildChasteOnly)
+                PluginStorage PluginOptional PluginSourceBuiltIn Nothing
+                    (not buildChasteOnly && not mvpStrictProfile)
         PluginDiscovery ->
             plugin pid Nothing "Discovery"
                 "Enable mDNS/LAN discovery and related browse UI."
@@ -209,7 +220,8 @@ pluginDescriptor pid =
             plugin pid Nothing "Peer Exchange"
                 "Advertise and consume peer referrals from connected peers."
                 ""
-                PluginNetworking PluginOptional PluginSourceBuiltIn Nothing (not buildChasteOnly)
+                PluginNetworking PluginOptional PluginSourceBuiltIn Nothing
+                    (not buildChasteOnly && not mvpStrictProfile)
         PluginRuntimeLogging ->
             plugin pid Nothing "Runtime Logging"
                 "Write troubleshooting and operational metadata to local log files."
@@ -219,7 +231,8 @@ pluginDescriptor pid =
             plugin pid Nothing "Chat Export/Import"
                 "Encrypt chat histories for import and export via local files."
                 ""
-                PluginUX PluginPremiumReady PluginSourceBuiltIn Nothing (not buildChasteOnly)
+                PluginUX PluginPremiumReady PluginSourceBuiltIn Nothing
+                    (not buildChasteOnly && not mvpStrictProfile)
         PluginConnectionModeSelection ->
             plugin pid Nothing "Connection Mode Selection"
                 "Allow switching between Swing/Promiscuous/Selective/Chaste at runtime."
@@ -609,3 +622,109 @@ unavailableInBuildStatus :: String -> String
 unavailableInBuildStatus feature
     | buildChasteOnly = feature ++ " unavailable in chaste build"
     | otherwise = feature ++ " unavailable in this build"
+
+------------------------------------------------------------------------
+-- Strict production MVP feature profile (MVP-03)
+------------------------------------------------------------------------
+
+-- | Whether this build was compiled with the strict MVP profile
+-- (@-DMVP_PROFILE@, cabal flag @mvp-profile@).
+--
+-- In the MVP profile only the owner-approved capabilities are reachable:
+-- encrypted persistent identity and verified contacts, standards-based LAN
+-- discovery, peer-operated DHT discovery, optional private/project
+-- rendezvous, live relay fallback and live one-to-one/group text.
+--
+-- Deliberately excluded and rejected at config/CLI boundaries: peer
+-- exchange (PEX), the legacy offline mailbox, external bridge plugins,
+-- history, chat export/import, attachments/media and every non-required
+-- plugin.  Discovery remains opt-in and OFF by default at runtime; this
+-- profile only controls reachability, never consent.
+mvpStrictProfile :: Bool
+#ifdef MVP_PROFILE
+mvpStrictProfile = True
+#else
+mvpStrictProfile = False
+#endif
+
+-- | Capabilities that the strict MVP profile may expose.
+data MVPFeature
+    = MVPIdentityPersistence
+    | MVPVerifiedContacts
+    | MVPLanDiscovery
+    | MVPDHTDiscovery
+    | MVPPrivateRendezvous
+    | MVPProjectService
+    | MVPLiveRelay
+    | MVPGroupMessaging
+    deriving stock (Eq, Ord, Show, Enum, Bounded)
+
+-- | Stable lower-case feature identifier used in configuration and tests.
+mvpFeatureName :: MVPFeature -> String
+mvpFeatureName feature = case feature of
+    MVPIdentityPersistence -> "identity-persistence"
+    MVPVerifiedContacts    -> "verified-contacts"
+    MVPLanDiscovery        -> "lan-discovery"
+    MVPDHTDiscovery        -> "dht-discovery"
+    MVPPrivateRendezvous   -> "private-rendezvous"
+    MVPProjectService      -> "project-service"
+    MVPLiveRelay           -> "live-relay"
+    MVPGroupMessaging      -> "group-messaging"
+
+-- | Whether an MVP feature is reachable in this build.
+--
+-- Under the strict profile every feature in 'MVPFeature' is allowed (the
+-- owner-approved set).  Outside the strict profile the same capabilities
+-- remain available so development and research builds can exercise them;
+-- excluded legacy features are governed by 'mvpFeatureExcluded'.
+mvpFeatureAllowed :: MVPFeature -> Bool
+mvpFeatureAllowed _ = True
+
+-- | The complete allowlist for the strict profile.
+mvpAllowlistedFeatures :: [MVPFeature]
+mvpAllowlistedFeatures = [minBound .. maxBound]
+
+-- | Features that are never reachable in the strict MVP profile, paired
+-- with the reason for exclusion.  These remain compiled in non-MVP
+-- development builds for test and research purposes but are rejected by
+-- 'requireMVPFeature' when the profile is active.
+mvpExcludedFeatures :: [(String, String)]
+mvpExcludedFeatures =
+    [ ("peer-exchange", "excluded from the production MVP profile; no transitive automatic PEX")
+    , ("offline-mailbox", "legacy Network.Relay offline mailbox; MVP allows bounded live relay only")
+    , ("external-bridge", "external bridge plugins are excluded from the first production profile")
+    , ("history", "no message history or session persistence in the MVP profile")
+    , ("export", "no portable identity or chat export/import in the MVP profile")
+    , ("attachments", "attachments and media are excluded from the MVP profile")
+    , ("location-sharing", "non-required plugin excluded from the MVP profile")
+    , ("image-sharing", "non-required plugin excluded from the MVP profile")
+    , ("file-sharing", "non-required plugin excluded from the MVP profile")
+    ]
+
+-- | Whether a named feature is excluded from the strict MVP profile.
+mvpFeatureExcluded :: String -> Bool
+mvpFeatureExcluded name = any ((== name) . fst) mvpExcludedFeatures
+
+-- | Fail-closed feature gate for configuration, CLI and wire boundaries.
+--
+-- Returns @Right ()@ when the feature is permitted, or @Left reason@ when
+-- the feature is excluded from the active profile.  In non-MVP builds the
+-- gate permits the excluded features so existing development and research
+-- lanes continue to function; the strict profile is what removes them
+-- from the production surface.
+requireMVPFeature :: String -> Either String ()
+requireMVPFeature name
+    | mvpStrictProfile && mvpFeatureExcluded name =
+        Left ("feature '" ++ name ++ "' is not available in the production MVP profile")
+    | otherwise = Right ()
+
+-- | Human-readable summary of the active profile and its boundaries.
+mvpProfileDescription :: String
+mvpProfileDescription
+    | mvpStrictProfile =
+        "strict-mvp: identity persistence, verified contacts, LAN/DHT/private "
+        ++ "discovery (opt-in), live relay and group messaging allowed; "
+        ++ "PEX, offline mailbox, bridges, history, export and attachments excluded"
+    | otherwise =
+        "development profile: all features compiled; strict MVP allowlist not enforced"
+

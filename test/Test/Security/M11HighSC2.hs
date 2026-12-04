@@ -1,4 +1,6 @@
 -- SPDX-License-Identifier: Apache-2.0
+-- Test-only oracle use of reference primitives (WARNING-annotated); not production.
+{-# OPTIONS_GHC -Wno-deprecations #-}
 -- | M11 High-priority side-channel and protocol attack tests — batch 2.
 --
 -- Covers the remaining SC [High] and PL [High] items from the M11 attack

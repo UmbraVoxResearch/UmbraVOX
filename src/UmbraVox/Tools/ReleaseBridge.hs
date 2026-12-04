@@ -30,13 +30,12 @@ import System.Directory (doesFileExist, doesDirectoryExist, getModificationTime,
                          createDirectoryIfMissing, removeDirectoryRecursive,
                          removeFile, findExecutable,
                          getCurrentDirectory, listDirectory, copyFile)
-import System.Environment (getEnvironment, lookupEnv)
+
 import System.Exit (ExitCode(..), exitWith)
 import System.FilePath ((</>), takeFileName)
 import System.IO (hPutStrLn, stderr)
 import System.Process (CreateProcess(..), StdStream(Inherit), createProcess,
                        proc, waitForProcess, readProcessWithExitCode)
-import System.Timeout (timeout)
 
 import UmbraVox.Tools.Compliance (generateSBOM, generateLicenseBundle, checkLicensePolicy, analyzeLinkingObligations)
 import UmbraVox.Tools.FStarVerify (generateCoverageReport)
@@ -47,8 +46,8 @@ import UmbraVox.Tools.Provenance (generateReleaseManifest, emitReleaseChecksums)
 -- Uses build/tmp/ inside the current working directory.
 getProjectTmpDir :: IO FilePath
 getProjectTmpDir = do
-    cwd <- getCurrentDirectory
-    let dir = cwd </> "build" </> "tmp"
+    cur <- getCurrentDirectory
+    let dir = cur </> "build" </> "tmp"
     createDirectoryIfMissing True dir
     pure dir
 
@@ -412,25 +411,6 @@ runVMImageClean _ = do
         else do
             hPutStrLn stderr "[VM-SMOKE] no cached VM image to remove"
             pure ExitSuccess
-
--- | Run an external script with additional environment variables merged in.
-runScriptWithEnv :: FilePath -> [String] -> [(String, String)] -> IO ExitCode
-runScriptWithEnv script args extraEnv = do
-    currentEnv <- getEnvironment
-    let envKeys = map fst extraEnv
-        env' = extraEnv ++ filter (\(k, _) -> k `notElem` envKeys) currentEnv
-    let cp = (proc script args)
-            { std_in  = Inherit
-            , std_out = Inherit
-            , std_err = Inherit
-            , env     = Just env'
-            }
-    catch
-        (do (_, _, _, ph) <- createProcess cp
-            waitForProcess ph)
-        (\(e :: IOException) -> do
-            hPutStrLn stderr $ "Failed to start VM: " ++ show e
-            pure (ExitFailure 127))
 
 -- | Run the Firecracker smoke pipeline: preflight, image build, source disk, boot.
 runFirecrackerSmoke :: [String] -> IO ExitCode
@@ -860,10 +840,12 @@ runIntegrationTest args = do
     repoRoot <- getCurrentDirectory
     let relDir = repoRoot </> "build" </> "releases"
     artifacts <- findArtifacts relDir "linux-x86_64.tar.gz"
-    when (null artifacts) $ do
-        hPutStrLn stderr "[INTEGRATION] no release artifact found; run make release-linux first"
-        exitWith (ExitFailure 1)
-    let bundle = head artifacts
+    bundle <- case artifacts of
+        (b:_) -> pure b
+        [] -> do
+            hPutStrLn stderr
+                "[INTEGRATION] no release artifact found; run make release-linux first"
+            exitWith (ExitFailure 1)
     hPutStrLn stderr $ "[INTEGRATION] bundle: " ++ bundle
 
     -- Create per-agent bundle disks
@@ -872,7 +854,8 @@ runIntegrationTest args = do
     -- Boot all agents in parallel using dgram multicast networking
     let mcastAddr = "230.0.0.1"
         mcastPort = "1234"
-    hPutStrLn stderr $ "[INTEGRATION] booting " ++ show agentCount ++ " agents on multicast " ++ mcastAddr ++ ":" ++ mcastPort
+    hPutStrLn stderr $ "[INTEGRATION] booting " ++ show agentCount
+        ++ " agents on multicast " ++ mcastAddr ++ ":" ++ mcastPort
     results <- forConcurrently [0..agentCount-1] $ \agentId ->
         bootAgent testImagePath (agentDisks !! agentId) mcastAddr mcastPort agentCount agentId
 

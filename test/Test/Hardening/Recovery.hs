@@ -8,7 +8,7 @@ import Control.Exception (SomeException, catch)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as BC
 import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
-import Data.IORef (newIORef, readIORef, writeIORef)
+import Data.IORef (newIORef, writeIORef)
 import System.Directory (removeFile)
 import System.FilePath ((</>))
 import Data.Word (Word8)
@@ -272,7 +272,7 @@ cleanup path = removeFile path `catch` \(_ :: SomeException) -> pure ()
 
 waitForPersistedMessages :: AnthonyDB -> Int -> IO [(String, String, Int)]
 waitForPersistedMessages db convId = do
-    result <- timeout (2 * 1000000) (go 40)
+    result <- timeout (2 * 1000000) (go (40 :: Int))
     pure (maybe [] id result)
   where
     go 0 = loadMessages db convId 10

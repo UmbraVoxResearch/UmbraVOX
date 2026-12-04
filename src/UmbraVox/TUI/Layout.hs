@@ -66,7 +66,9 @@ calcLayout rows cols = Layout
         , Fixed inputAreaRows
         , Fixed 1
         ]
-    [_, _, chatH, _, _] = resolveTrackSizes rows rowTracks
+    chatH = case resolveTrackSizes rows rowTracks of
+        (_ : _ : h : _) -> h
+        _ -> 0
     -- Left pane: just wide enough for QR (~27 chars) and fingerprints (~40 chars).
     -- Formula: max 20 (min 42 (cols/4)) — compact but usable.
     minRightW = 48

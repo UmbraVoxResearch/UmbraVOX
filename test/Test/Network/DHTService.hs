@@ -1,0 +1,161 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- | Tests for the running DHT node (DHT-NET M24.4.1 / M24.4.7):
+-- address and bootstrap-spec parsing, hex codec, service lifecycle
+-- (fail-closed configuration, idempotent stop, port reuse) and a real
+-- TCP loopback RPC through Noise IK.
+module Test.Network.DHTService (runTests) where
+
+import qualified Data.ByteString as BS
+
+import Test.Util (assertEq)
+import UmbraVox.App.Defaults (connectTimeoutUs)
+import UmbraVox.Network.DHT (DHTState(..))
+import UmbraVox.Network.DHT.RoutingTable (lookupNode)
+import UmbraVox.Network.DHT.Service
+import UmbraVox.Network.DHT.Transport
+import UmbraVox.Network.DHT.Types (DHTMessage(..), DHTNode(..), deriveNodeId)
+
+-- | Fixed loopback port for the live service test (suite convention).
+servicePort :: Int
+servicePort = 19206
+
+runTests :: IO Bool
+runTests = do
+    putStrLn "[DHTService] Running DHT service tests..."
+    results <- sequence
+        [ testHostPort
+        , testBootstrapSpec
+        , testServiceLifecycle
+        , testServiceRPCOverTCP
+        ]
+    let passed = length (filter id results)
+    putStrLn $ "[DHTService] " ++ show passed ++ "/" ++ show (length results) ++ " passed."
+    pure (and results)
+
+testHostPort :: IO Bool
+testHostPort = do
+    a <- assertEq "plain host:port" (Just ("127.0.0.1", 9000))
+            (parseHostPort "127.0.0.1:9000")
+    b <- assertEq "bracketed IPv6" (Just ("::1", 9000)) (parseHostPort "[::1]:9000")
+    c <- assertEq "bare IPv6 rejected" Nothing (parseHostPort "::1:9000")
+    d <- assertEq "missing port rejected" Nothing (parseHostPort "host")
+    e <- assertEq "zero port rejected" Nothing (parseHostPort "host:0")
+    f <- assertEq "out-of-range port rejected" Nothing (parseHostPort "host:70000")
+    g <- assertEq "non-numeric port rejected" Nothing (parseHostPort "host:abc")
+    h <- assertEq "empty host rejected" Nothing (parseHostPort ":80")
+    pure (a && b && c && d && e && f && g && h)
+
+testBootstrapSpec :: IO Bool
+testBootstrapSpec = do
+    let key = BS.pack [1 .. 32]
+        hex = encodeHex key
+    a <- assertEq "hex round-trip" (Just key) (decodeHex hex)
+    b <- assertEq "odd hex rejected" Nothing (decodeHex "abc")
+    c <- assertEq "non-hex rejected" Nothing (decodeHex "zz")
+    mNode <- parseBootstrapNode ("10.0.0.5:7854#" ++ hex)
+    d <- case mNode of
+        Nothing -> do
+            putStrLn "  FAIL: valid bootstrap spec rejected"
+            pure False
+        Just node -> do
+            nid <- deriveNodeId key
+            d1 <- assertEq "bootstrap node id derived from key" nid (dhtNodeId node)
+            d2 <- assertEq "bootstrap key" key (dhtPublicKey node)
+            d3 <- assertEq "bootstrap address" "10.0.0.5:7854" (dhtAddress node)
+            d4 <- assertEq "spec round-trip" ("10.0.0.5:7854#" ++ hex) (bootstrapNodeSpec node)
+            pure (d1 && d2 && d3 && d4)
+    e <- assertEq "short key rejected" Nothing
+            =<< parseBootstrapNode "10.0.0.5:7854#abcd"
+    f <- assertEq "missing key rejected" Nothing
+            =<< parseBootstrapNode "10.0.0.5:7854"
+    g <- assertEq "non-hex key rejected" Nothing
+            =<< parseBootstrapNode "10.0.0.5:7854#zz"
+    h <- assertEq "empty key rejected" Nothing
+            =<< parseBootstrapNode "10.0.0.5:7854#"
+    i <- assertEq "bad address rejected" Nothing
+            =<< parseBootstrapNode ("10.0.0.5#" ++ hex)
+    mIpv6 <- parseBootstrapNode ("[::1]:7854#" ++ hex)
+    j <- assertEq "bracketed IPv6 spec accepted"
+            (Just ("[::1]:7854#" ++ hex)) (bootstrapNodeSpec <$> mIpv6)
+    pure (a && b && c && d && e && f && g && h && i && j)
+
+testServiceLifecycle :: IO Bool
+testServiceLifecycle = do
+    let cfg = defaultDHTServiceConfig servicePort
+    -- Bootstrap nodes configured but none parseable: fail closed.
+    r0 <- startDHTService cfg { dscBootstrapNodes = ["not-a-node", "10.0.0.1:7854"] } Nothing
+    a <- case r0 of
+        Left _    -> pure True
+        Right dsv -> do
+            putStrLn "  FAIL: keyless bootstrap nodes were accepted"
+            stopDHTService dsv >> pure False
+    -- Unbindable port: fail closed, nothing left running.
+    r1 <- startDHTService cfg { dscPort = 99999 } Nothing
+    b <- case r1 of
+        Left _    -> pure True
+        Right dsv -> do
+            putStrLn "  FAIL: an out-of-range port was accepted"
+            stopDHTService dsv >> pure False
+    -- Valid start.
+    r2 <- startDHTService cfg Nothing
+    c <- case r2 of
+        Left e -> do
+            putStrLn ("  FAIL: start failed: " ++ e)
+            pure False
+        Right dsv -> do
+            c1 <- assertEq "state bound to identity" (niNodeId (dsvIdentity dsv))
+                    (dhSelfId (dsvState dsv))
+            c2 <- assertEq "node spec advertises port and key"
+                    ("127.0.0.1:" ++ show servicePort ++ "#" ++ encodeHex (niPublic (dsvIdentity dsv)))
+                    (serviceNodeSpec dsv "127.0.0.1")
+            stopDHTService dsv
+            stopDHTService dsv  -- idempotent
+            pure (c1 && c2)
+    -- Port is reusable after a clean stop.
+    r3 <- startDHTService cfg Nothing
+    d <- case r3 of
+        Left e -> do
+            putStrLn ("  FAIL: port not reusable after stop: " ++ e)
+            pure False
+        Right dsv -> stopDHTService dsv >> pure True
+    pure (a && b && c && d)
+
+-- | Full stack over real TCP on loopback: TCP connect, Noise IK
+-- handshake, framed DHT payload, server dispatch, response.
+testServiceRPCOverTCP :: IO Bool
+testServiceRPCOverTCP = do
+    let dtc = defaultDHTTransportConfig { dtcTimeoutUs = 3 * 1000000 }
+        cfg = (defaultDHTServiceConfig servicePort) { dscTransport = dtc }
+    r <- startDHTService cfg Nothing
+    case r of
+        Left e -> do
+            putStrLn ("  FAIL: service did not start: " ++ e)
+            pure False
+        Right dsv -> do
+            clientIdent <- genNodeIdentity
+            client <- newDHTTransport clientIdent (tcpConnector connectTimeoutUs) dtc
+            let self = dhSelfId (dsvState dsv)
+                server = DHTNode
+                    { dhtNodeId    = self
+                    , dhtPublicKey = niPublic (dsvIdentity dsv)
+                    , dhtAddress   = "127.0.0.1:" ++ show servicePort
+                    , dhtLastSeen  = 0
+                    , dhtRTT       = Nothing
+                    }
+            p <- dhtSendRPC client server (Ping (niNodeId clientIdent))
+            a <- assertEq "TCP Noise IK Ping/Pong" (Just (Pong self)) p
+            learned <- lookupNode (dhRoutingTable (dsvState dsv)) (niNodeId clientIdent)
+            b <- assertEq "server recorded client handshake key"
+                    (Just (niPublic clientIdent)) (fmap dhtPublicKey learned)
+            -- Our own advertised spec is a valid bootstrap entry for us.
+            mNode <- parseBootstrapNode (serviceNodeSpec dsv "127.0.0.1")
+            c <- case mNode of
+                Nothing -> do
+                    putStrLn "  FAIL: own node spec did not parse"
+                    pure False
+                Just node -> do
+                    p2 <- dhtSendRPC client node (Ping (niNodeId clientIdent))
+                    assertEq "own node spec dials back to service" (Just (Pong self)) p2
+            closeDHTTransport client
+            stopDHTService dsv
+            pure (a && b && c)

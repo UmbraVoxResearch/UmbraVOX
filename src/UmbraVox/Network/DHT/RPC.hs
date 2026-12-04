@@ -191,13 +191,21 @@ takeBytes bs
 
 -- | Encode a DHTNode.
 --
--- Wire format: NodeId(32) + addressLen(2) + address(N)
+-- Wire format: NodeId(32) + publicKey(32) + addressLen(2) + address(N)
 --            + lastSeen(8) + rttFlag(1) + rtt(4 if flag=1)
+--
+-- The public key is the node's static Noise key; an unknown key is
+-- encoded as 32 zero bytes (a real key is never all-zero).  Receivers
+-- verify @SHA-256(publicKey) == NodeId@ before trusting the record.
 encodeDHTNode :: DHTNode -> ByteString
 encodeDHTNode node =
     let !addrBytes = BC.pack (dhtAddress node)
         !addrLen   = BS.length addrBytes
+        !pubKey    = if BS.length (dhtPublicKey node) == 32
+                        then dhtPublicKey node
+                        else BS.replicate 32 0
     in  encodeNodeId (dhtNodeId node)
+        <> pubKey
         <> putBE16 addrLen
         <> addrBytes
         <> putBE64 (dhtLastSeen node)
@@ -208,31 +216,37 @@ encodeDHTNode node =
 -- | Decode a DHTNode from the front of the buffer.
 takeDHTNode :: ByteString -> Maybe (DHTNode, ByteString)
 takeDHTNode bs = do
-    (nid, rest1)  <- takeNodeId bs
-    addrLen       <- getBE16Safe rest1 0
-    let !needed = 2 + addrLen + 8 + 1  -- addrLen field + addr + lastSeen + rttFlag
-    if BS.length rest1 < needed
+    (nid, rest0)  <- takeNodeId bs
+    if BS.length rest0 < 32
         then Nothing
         else do
-            let !addr     = BC.unpack (BS.take addrLen (BS.drop 2 rest1))
-                !tsOff    = 2 + addrLen
-                !lastSeen = getBE64W rest1 tsOff
-                !flagOff  = tsOff + 8
-                !flag     = BS.index rest1 flagOff
-            case flag of
-                0x00 ->
-                    let !rest = BS.drop (flagOff + 1) rest1
-                        !node = DHTNode nid addr lastSeen Nothing
-                    in Just (node, rest)
-                0x01 ->
-                    if BS.length rest1 < flagOff + 1 + 4
-                        then Nothing
-                        else do
-                            rtt <- getBE32Safe rest1 (flagOff + 1)
-                            let !rest = BS.drop (flagOff + 5) rest1
-                                !node = DHTNode nid addr lastSeen (Just rtt)
-                            Just (node, rest)
-                _ -> Nothing
+            let !pkRaw   = BS.take 32 rest0
+                !pubKey  = if BS.all (== 0x00) pkRaw then BS.empty else pkRaw
+                !rest1   = BS.drop 32 rest0
+            addrLen       <- getBE16Safe rest1 0
+            let !needed = 2 + addrLen + 8 + 1  -- addrLen field + addr + lastSeen + rttFlag
+            if BS.length rest1 < needed
+                then Nothing
+                else do
+                    let !addr     = BC.unpack (BS.take addrLen (BS.drop 2 rest1))
+                        !tsOff    = 2 + addrLen
+                        !lastSeen = getBE64W rest1 tsOff
+                        !flagOff  = tsOff + 8
+                        !flag     = BS.index rest1 flagOff
+                    case flag of
+                        0x00 ->
+                            let !rest = BS.drop (flagOff + 1) rest1
+                                !node = DHTNode nid pubKey addr lastSeen Nothing
+                            in Just (node, rest)
+                        0x01 ->
+                            if BS.length rest1 < flagOff + 1 + 4
+                                then Nothing
+                                else do
+                                    rtt <- getBE32Safe rest1 (flagOff + 1)
+                                    let !rest = BS.drop (flagOff + 5) rest1
+                                        !node = DHTNode nid pubKey addr lastSeen (Just rtt)
+                                    Just (node, rest)
+                        _ -> Nothing
 
 -- | Encode a list of DHTNodes: count(2) + entries.
 encodeNodeList :: [DHTNode] -> ByteString

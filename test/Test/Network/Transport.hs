@@ -174,7 +174,8 @@ testDefaultPortFallbackConnectsSecondPort = do
     client <- connectTryPorts "127.0.0.1" [closedPort, openPort]
     send client payload
     response <- recv client (BS.length payload)
-    infoOk <- assertEq "default port fallback info shows chosen port" True (("127.0.0.1:" ++ show openPort) `isInfixOf` thInfo client)
+    infoOk <- assertEq "default port fallback info shows chosen port" True
+        (("127.0.0.1:" ++ show openPort) `isInfixOf` thInfo client)
     close client
     msgOk <- assertEq "default port fallback connects on second port" payload response
     pure (infoOk && msgOk)
@@ -187,9 +188,11 @@ testDefaultPortFallbackFailureMessage = do
     case result of
         Left err -> do
             let rendered = show err
-            a <- assertEq "default port fallback failure mentions host" True (("connect failed to " ++ host) `isInfixOf` rendered)
+            a <- assertEq "default port fallback failure mentions host" True
+                (("connect failed to " ++ host) `isInfixOf` rendered)
             b <- assertEq "default port fallback failure mentions ports" True (show ports `isInfixOf` rendered)
-            c <- assertEq "default port fallback failure includes operator hint" True ("verify the remote listener is running and reachable" `isInfixOf` rendered)
+            c <- assertEq "default port fallback failure includes operator hint" True (("verify the remote listener is "
+                    <> "running and reachable") `isInfixOf` rendered)
             pure (a && b && c)
         Right transport -> do
             close transport

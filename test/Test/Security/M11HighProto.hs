@@ -707,10 +707,12 @@ testPL019DoubleRatchetOutOfOrder = do
                                                                        (strToBS "message-two") pt2
                                                             pure (ok1 && ok2 && ok3)
                                                         Right Nothing -> do
-                                                            putStrLn "  FAIL: PL-019 msg2 (skipped) returned Right Nothing"
+                                                            putStrLn ("  FAIL: PL-019 msg2 (skipped) returned Right Not"
+                                                                    <> "hing")
                                                             pure False
                                                         Left e -> do
-                                                            putStrLn $ "  FAIL: PL-019 msg2 (skipped) returned Left: " ++ show e
+                                                            putStrLn $ "  FAIL: PL-019 msg2 (skipped) returned Left: "
+                                                                ++ show e
                                                             pure False
                                                 Right Nothing -> do
                                                     putStrLn "  FAIL: PL-019 msg3 (out-of-order) returned Right Nothing"

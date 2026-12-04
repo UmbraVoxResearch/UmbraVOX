@@ -22,14 +22,15 @@ import UmbraVox.BuildProfile
 import UmbraVox.TUI.Types
 import UmbraVox.TUI.Render (render)
 import UmbraVox.TUI.Menu (toggleMenu, handleMenu, openMenu, closeMenu, executeMenuItem)
-import UmbraVox.TUI.RuntimeCommand (runRuntimeCommand, RuntimeCommand(..))
-import UmbraVox.TUI.PaginatedList (pageItemBySlot, pageMaxIndex, slicePage, psItems, psPage)
+import UmbraVox.TUI.RuntimeCommand (runRuntimeCommand, RuntimeCommand(..), wrapSelectionMarkersLink)
+import UmbraVox.TUI.PaginatedList (pageItemBySlot, pageMaxIndex, slicePage, psPage)
 import UmbraVox.TUI.Dialog
     ( browseOverlayLines, overlayBounds, overlayButtonAtLine, overlayCloseBounds
     , overlayScrollbarBounds, settingsOverlayLines
     , helpOverlayLines, aboutOverlayLines, newConnOverlayLines
     , verifyOverlayLines, keysOverlayLines, promptOverlayLines, settingsTabLabels
     , regenKeyOverlayLines, exportWarnOverlayLines, exportKeysOverlayLines
+    , invitationOverlayLines
     , wrapOverlayLines, insertLinkOverlayLines, emojiPickerOverlayLines
     , bridgeSelectOverlayLines, bridgeAuthOverlayLines
     , bridgeContactsOverlayLines
@@ -50,10 +51,10 @@ import UmbraVox.TUI.InputBuffer
 import qualified UmbraVox.TUI.InputBuffer as InputBuffer
 import UmbraVox.TUI.RichText
     ( computeRichInputLayout, richCursorIndexForLineColumn
-    , richCursorIndexForScreenOffset, richCursorScreenOffset
+    , richCursorIndexForScreenOffset
     , richEnsureCursorVisible, richClampCursor
     , richMoveCursorLeft, richMoveCursorRight
-    , richVisibleLines, richShowScrollbar, richMaxScroll, richContentW
+    , richShowScrollbar, richMaxScroll, richContentW
     , richCursorLineIndex, richCursorTextDisplayCol
     )
 import qualified UmbraVox.TUI.RichText as RichText
@@ -95,12 +96,12 @@ buttonCenterOffset :: Int -> [(String, RuntimeCommand)] -> Int
 buttonCenterOffset width specs = max 0 ((width - length (buttonRowText specs)) `div` 2)
 
 buttonAtColumn :: [(String, RuntimeCommand)] -> Int -> Maybe RuntimeCommand
-buttonAtColumn specs relCol = go relCol specs
+buttonAtColumn specs col0 = go col0 specs
   where
     go _ [] = Nothing
-    go relCol ((label, cmd):rest)
-        | relCol >= 0 && relCol <= length label - 1 = Just cmd
-        | otherwise = go (relCol - length label - 1) rest
+    go c ((label, cmd):rest)
+        | c >= 0 && c <= length label - 1 = Just cmd
+        | otherwise = go (c - length label - 1) rest
 
 contactsToolbarButtonRows :: Int -> [[(String, RuntimeCommand)]]
 contactsToolbarButtonRows width
@@ -320,6 +321,7 @@ dialogLineCount st DlgRegenKey = do
     length <$> regenKeyOverlayLines checked
 dialogLineCount _ DlgExportWarn = pure (length (exportWarnOverlayLines False))
 dialogLineCount st DlgExportKeys = length <$> exportKeysOverlayLines st
+dialogLineCount st DlgInvitation = length <$> invitationOverlayLines st
 dialogLineCount st DlgInsertLink = do
     txt   <- readIORef (asLinkText st)
     url   <- readIORef (asLinkUrl st)
@@ -352,6 +354,7 @@ dialogLines st DlgExportWarn = do
     checked <- readIORef (asRegenCheckbox st)
     pure (exportWarnOverlayLines checked)
 dialogLines st DlgExportKeys = exportKeysOverlayLines st
+dialogLines st DlgInvitation = invitationOverlayLines st
 dialogLines st DlgInsertLink = do
     txt   <- readIORef (asLinkText st)
     url   <- readIORef (asLinkUrl st)
@@ -518,6 +521,7 @@ handleDialogMouseClick st lay dlg rows rawLines row col = do
                 DlgRegenKey      -> handleDlgRegenKeyClick st lay lineCount rows rawLines row col
                 DlgExportWarn    -> handleDlgExportWarnClick st lay lineCount rows row col
                 DlgExportKeys    -> handleDlgCloseOnly st lay DlgExportKeys lineCount rows rawLines row col
+                DlgInvitation    -> handleDlgCloseOnly st lay DlgInvitation lineCount rows rawLines row col
                 DlgInsertLink    -> handleDlgInsertLinkClick st lay lineCount rows row col
                 DlgEmojiPicker   -> handleDlgEmojiPickerClick st lay lineCount rows rawLines row col
                 DlgBridgeSelect   -> handleDlgBridgeSelectClick st lay lineCount rows row col
@@ -526,7 +530,7 @@ handleDialogMouseClick st lay dlg rows rawLines row col = do
                 _                -> handleDlgCloseOnly st lay dlg lineCount rows rawLines row col
 
 handleDlgCloseOnly :: AppState -> Layout -> DialogMode -> Int -> [String] -> [String] -> Int -> Int -> IO ()
-handleDlgCloseOnly st lay dlg lineCount _rows rawLines row col = do
+handleDlgCloseOnly st lay dlg lineCount _rows _rawLines row col = do
     lines' <- closeOnlyLines st dlg
     when (overlayButtonHit lay lineCount row col (lineCount - 1) lines' "close") $
         closeDialog st
@@ -541,12 +545,13 @@ closeOnlyLines st DlgRegenKey = do
     regenKeyOverlayLines checked
 closeOnlyLines _  DlgExportWarn = pure (exportWarnOverlayLines False)
 closeOnlyLines st DlgExportKeys = exportKeysOverlayLines st
+closeOnlyLines st DlgInvitation = invitationOverlayLines st
 closeOnlyLines _  DlgBridgeAuth = pure bridgeAuthOverlayLines
 closeOnlyLines _  DlgBridgeContacts = pure bridgeContactsOverlayLines
 closeOnlyLines _  _          = pure []
 
 handleDlgBrowseClick :: AppState -> Layout -> Int -> [String] -> [String] -> Int -> Int -> IO ()
-handleDlgBrowseClick st lay lineCount rows rawLines row col = do
+handleDlgBrowseClick st lay lineCount rows _rawLines row col = do
     let footerIx = lineCount - 1
         btn = overlayButtonHit lay lineCount row col footerIx rows
     case lookup True [ (btn "prev",   stepBrowsePage st (-1))
@@ -592,7 +597,7 @@ handleSettingsBodyClick st lay lineCount lines' row col =
             Nothing -> pure ()
 
 handleDlgNewConnClick :: AppState -> Layout -> Int -> [String] -> [String] -> Int -> Int -> IO ()
-handleDlgNewConnClick st lay lineCount rows rawLines row col = do
+handleDlgNewConnClick st lay lineCount rows _rawLines row col = do
     let footerIx = lineCount - 1
         btn = overlayButtonHit lay lineCount row col footerIx rows
     case lookup True [ (btn "private", handleNewConnDlg st (KeyChar '1'))
@@ -611,20 +616,22 @@ handleDlgNewConnClick st lay lineCount rows rawLines row col = do
             _      -> pure ()
 
 handleDlgKeysClick :: AppState -> Layout -> Int -> [String] -> [String] -> Int -> Int -> IO ()
-handleDlgKeysClick st lay lineCount _rows rawLines row col = do
+handleDlgKeysClick st lay lineCount _rows _rawLines row col = do
     let footerIx = lineCount - 1
         btn = overlayButtonHit lay lineCount row col footerIx _rows
     case lookup True
             [ (btn "regenerate (f5)", openRegenKeyDialog st)
-            , (btn "export keys", writeIORef (asRegenCheckbox st) False >> writeIORef (asDialogMode st) (Just DlgExportWarn))
+            , (btn "export keys", writeIORef (asRegenCheckbox st) False
+                >> writeIORef (asDialogMode st) (Just DlgExportWarn))
             , (btn "import keys", handleKeysDlg st (KeyChar 'i'))
             , (btn "close", closeDialog st)
             ] of
         Just action -> action
         Nothing -> pure ()
 
-handleDlgPromptClick :: AppState -> Layout -> Int -> [String] -> [String] -> Int -> Int -> String -> (String -> IO ()) -> IO ()
-handleDlgPromptClick st lay lineCount _rows rawLines row col title cb = do
+handleDlgPromptClick :: AppState -> Layout -> Int -> [String] -> [String]
+                     -> Int -> Int -> String -> (String -> IO ()) -> IO ()
+handleDlgPromptClick st lay lineCount _rows _rawLines row col title cb = do
     buf <- readIORef (asDialogBuf st)
     let lines' = promptOverlayLines title buf
         footerIx = lineCount - 1
@@ -637,7 +644,7 @@ handleDlgPromptClick st lay lineCount _rows rawLines row col title cb = do
     else pure ()
 
 handleDlgRegenKeyClick :: AppState -> Layout -> Int -> [String] -> [String] -> Int -> Int -> IO ()
-handleDlgRegenKeyClick st lay lineCount rows rawLines row col = do
+handleDlgRegenKeyClick st lay lineCount rows _rawLines row col = do
     checked <- readIORef (asRegenCheckbox st)
     lns <- regenKeyOverlayLines checked
     let footerIx = lineCount - 1
@@ -677,7 +684,7 @@ handleDlgExportWarnClick st lay lineCount rows row col = do
         Nothing -> pure ()
 
 handleDlgInsertLinkClick :: AppState -> Layout -> Int -> [String] -> Int -> Int -> IO ()
-handleDlgInsertLinkClick st lay lineCount rows row col = do
+handleDlgInsertLinkClick st lay lineCount _rows row col = do
     txt   <- readIORef (asLinkText st)
     url   <- readIORef (asLinkUrl st)
     focus <- readIORef (asLinkFocus st)
@@ -712,9 +719,16 @@ overlayButtonHit lay _lineCount row col lineIx lines' target =
 submitPrompt :: AppState -> (String -> IO ()) -> IO ()
 submitPrompt st cb = do
     b <- readIORef (asDialogBuf st)
+    before <- readIORef (asDialogMode st)
     cb b
     writeIORef (asDialogBuf st) ""
-    closeDialog st
+    -- A callback that opened another dialog (for example the invitation
+    -- overlay shown after "Create Invitation") keeps that dialog; any
+    -- other outcome closes the prompt as before.
+    after <- readIORef (asDialogMode st)
+    case after of
+        Just _ | before /= after -> pure ()
+        _ -> closeDialog st
 
 overlayContentLine :: Layout -> Int -> Int -> Int -> Maybe Int
 overlayContentLine lay lineCount row col =
@@ -781,7 +795,7 @@ handlePaneClick st lay row col = do
                 then handleToolbarClick st lay richEnabled col
                 else do
                     -- Check if click is on the bottom border Send/Clear buttons
-                    let (inputRow0, inputCol0, _, inputH) = Layout.inputEntryBounds lay
+                    let (inputRow0, _, _, inputH) = Layout.inputEntryBounds lay
                         rw = lRightW lay
                         bottomRow = inputRow0 + inputH  -- the box bottom border row
                         -- Buttons: " [Send] [Clear] " on the right side of bottom border
@@ -941,10 +955,12 @@ handlePaneMouseWheel st row col delta = do
                     if richEnabled
                         then do
                             let inputLayout = currentRichInputLayout lay buf
-                            modifyIORef' (asInputScroll st) (\off -> max 0 (min (richMaxScroll inputLayout) (off + delta)))
+                            modifyIORef' (asInputScroll st)
+                                (\off -> max 0 (min (richMaxScroll inputLayout) (off + delta)))
                         else do
                             let inputLayout = currentInputLayout lay buf
-                            modifyIORef' (asInputScroll st) (\off -> max 0 (min (iblMaxScroll inputLayout) (off + delta)))
+                            modifyIORef' (asInputScroll st)
+                                (\off -> max 0 (min (iblMaxScroll inputLayout) (off + delta)))
                 else pure ()
 
 handlePaneDrag :: AppState -> Layout -> Int -> Int -> IO ()
@@ -1224,6 +1240,7 @@ handleDialog st key = do
         Just DlgRegenKey -> handleScrollableInteractive st key (handleRegenKeyDlg st key)
         Just DlgExportWarn -> handleScrollableInteractive st key (handleExportWarnDlg st key)
         Just DlgExportKeys -> handleScrollableReadOnly st key DlgExportKeys
+        Just DlgInvitation -> handleScrollableReadOnly st key DlgInvitation
         Just DlgInsertLink   -> handleInsertLinkDlg st key
         Just DlgEmojiPicker  -> handleEmojiPickerDlg st key
         Just DlgBridgeSelect   -> handleBridgeSelectDlg st key
@@ -1282,7 +1299,8 @@ handleRegenKeyDlg _ _ = pure ()
 handleKeysDlg :: AppState -> InputEvent -> IO ()
 handleKeysDlg st (KeyChar 'r') = openRegenKeyDialog st
 handleKeysDlg st (KeyChar 'R') = openRegenKeyDialog st
-handleKeysDlg st (KeyChar 'e') = writeIORef (asRegenCheckbox st) False >> writeIORef (asDialogMode st) (Just DlgExportWarn)
+handleKeysDlg st (KeyChar 'e') =
+    writeIORef (asRegenCheckbox st) False >> writeIORef (asDialogMode st) (Just DlgExportWarn)
 handleKeysDlg st (KeyChar 'E') = handleKeysDlg st (KeyChar 'e')
 handleKeysDlg st (KeyChar 'x') = closeDialog st
 handleKeysDlg st (KeyChar 'X') = closeDialog st
@@ -1350,18 +1368,9 @@ submitInsertLink :: AppState -> IO ()
 submitInsertLink st = do
     txt <- readIORef (asLinkText st)
     url <- readIORef (asLinkUrl st)
-    unless (null url) $ do
-        buf    <- readIORef (asInputBuf st)
-        cursor <- readIORef (asInputCursor st)
-        let snippet = "[" ++ txt ++ "](" ++ url ++ ")"
-            (lhs, rhs) = splitAt cursor buf
-            newBuf = lhs ++ snippet ++ rhs
-            newCursor = cursor + length snippet
-        writeIORef (asRichText st) True
-        writeIORef (asInputBuf st) newBuf
-        writeIORef (asInputCursor st) newCursor
-        writeIORef (asSelectionStart st) Nothing
-        writeIORef (asInputScroll st) 0
+    -- Shared with the toolbar formatting actions: a current selection becomes
+    -- the link text, otherwise the dialog's text field is used.
+    unless (null url) (wrapSelectionMarkersLink st txt url)
     closeDialog st
 
 -- Emoji picker dialog handling --------------------------------------------
@@ -1377,7 +1386,7 @@ handleEmojiPickerDlg st KeyLeft = stepEmojiPage st (-1)
 handleEmojiPickerDlg st KeyRight = stepEmojiPage st 1
 handleEmojiPickerDlg st KeyPageUp = stepEmojiPage st (-1)
 handleEmojiPickerDlg st KeyPageDown = stepEmojiPage st 1
-handleEmojiPickerDlg st KeyEnter = pure ()
+handleEmojiPickerDlg _st KeyEnter = pure ()
 handleEmojiPickerDlg st KeyBackspace = do
     modifyIORef' (asEmojiSearch st) (\s -> if null s then s else init s)
     writeIORef (asEmojiPage st) 0
@@ -1699,12 +1708,6 @@ selectBrowsePeerByDigit st c = do
             closeDialog st
         Nothing ->
             setStatus st ("No peer on slot " ++ [c] ++ " for the current page")
-
-currentBrowsePeers :: AppState -> IO [MDNSPeer]
-currentBrowsePeers st = do
-    peers <- filteredBrowsePeers st
-    page <- clampedBrowsePage st
-    pure (map snd (psItems (slicePage browsePageSize page peers)))
 
 clampedBrowsePage :: AppState -> IO Int
 clampedBrowsePage st = do

@@ -37,7 +37,9 @@ runTests = do
             (HKDFFFI.hkdfSHA256Expand (BS.replicate 32 0x0b) BS.empty 8161)
         , testThrows "FFI SHA-256 expand rejects len=maxBound"
             (HKDFFFI.hkdfSHA256Expand (BS.replicate 32 0x0b) BS.empty maxBound)
-        , testThrows "FFI hkdf rejects len=8161"
+        , testThrows "FFI hkdf (SHA-512) rejects len=16321"
+            (HKDFFFI.hkdf BS.empty (BS.replicate 22 0x0b) BS.empty 16321)
+        , testNoThrow "FFI hkdf (SHA-512) accepts len=8161 (valid multi-block)"
             (HKDFFFI.hkdf BS.empty (BS.replicate 22 0x0b) BS.empty 8161)
         , testThrows "FFI hkdfExpand (SHA-512) rejects len=16321"
             (HKDFFFI.hkdfExpand (BS.replicate 64 0x0b) BS.empty 16321)
@@ -100,7 +102,8 @@ katVectors =
         "3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf34007208d5b887185865"
     , HKDFVec "RFC5869 TC2" (BS.pack [0x00..0x4f]) (BS.pack [0x60..0xaf]) (BS.pack [0xb0..0xff]) 82
         "06a6b88c5853361a06104c9ceb35b45cef760014904671014a193f40c15fc244"
-        "b11e398dc80327a1c8e7f78c596a49344f012eda2d4efad8a050cc4c19afa97c59045a99cac7827271cb41c65e590e09da3275600c2f09b8367793a9aca3db71cc30c58179ec3e87c14c01d5c1f3434f1d87"
+        ("b11e398dc80327a1c8e7f78c596a49344f012eda2d4efad8a050cc4c19afa97c59045a99cac7827271cb41c65e590e09da3275600c2f0"
+                <> "9b8367793a9aca3db71cc30c58179ec3e87c14c01d5c1f3434f1d87")
     , HKDFVec "RFC5869 TC3: empty salt/info" (BS.replicate 22 0x0b) BS.empty BS.empty 42
         "19ef24a32c717b167f33a91d6f648bdf96596776afdb6377ac434c1c293ccb04"
         "8da4e775a563c18f715f802a063c5a31b8a11f5c5ee1879ec3454e5f3c738d2d9d201395faa4b61a96c8"

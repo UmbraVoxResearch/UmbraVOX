@@ -678,7 +678,8 @@ testSM015MDNSStalePeerEviction = do
         isStale t  = (now - t) >= evictionSeconds
     ok1 <- assertEq "SM-015 mDNS eviction: stale peer (300+1s old) is evicted" True (isStale staleTime)
     ok2 <- assertEq "SM-015 mDNS eviction: fresh peer (<300s old) is retained" False (isStale freshTime)
-    ok3 <- assertEq "SM-015 mDNS eviction: exactly evictionSeconds old is evicted" True (isStale (now - evictionSeconds))
+    ok3 <- assertEq "SM-015 mDNS eviction: exactly evictionSeconds old is evicted" True
+        (isStale (now - evictionSeconds))
     pure (ok1 && ok2 && ok3)
 
 -- SM-016: UDP reliability state reset after reconnect — requires live UDP; INFO.

@@ -5,13 +5,15 @@ module Test.TUI.Types (runTests) where
 import System.Directory (doesFileExist)
 import Test.Util (assertEq)
 import UmbraVox.BuildProfile
-    ( BuildPluginId(..), PluginEntrypoint(..), PluginHost(..), PluginLaunchSpec(..), PluginLoadStatus(..), PluginManifest(..)
+    ( BuildPluginId(..), PluginEntrypoint(..), PluginHost(..), PluginLaunchSpec(..)
+    , PluginLoadStatus(..), PluginManifest(..)
     , buildPluginRegistry, bpManifestPath, bpName, bpSource, bpStableId, disabledPlugins
     , enabledPlugins, extensionPluginRegistry, packagedPlugins
     , loadPackagedPluginCatalog
     , loadPackagedPluginManifestFields, loadPackagedPluginManifests
     , loadPluginManifest, loadPluginManifestFields
-    , pluginLaunchSpecLabel, pluginLoadStatusLabel, pluginManifestApiSupported, pluginManifestEntrypoint, pluginManifestHost
+    , pluginLaunchSpecLabel, pluginLoadStatusLabel, pluginManifestApiSupported
+    , pluginManifestEntrypoint, pluginManifestHost
     , pluginManifestLaunchSpec, pluginManifestLoadStatus
     , pluginEnabled, pluginManifestPath, pluginName, pluginSourceLabel
     , pmApiVersion, pmEncryptionTag, pmHostTag, pmStableId, pmStatusTag
@@ -50,7 +52,8 @@ runTests = do
     p15 <- testDropdownAnchorTracksRightJustifiedTabs
     p16 <- testBuildPluginRegistry
     p17 <- testTransportProviderRegistry
-    pure (p1 && p2 && p3 && p4 && p5 && p6 && p6b && p7 && p8 && p9 && p10 && p11 && p12 && p13 && p14 && p15 && p16 && p17)
+    pure (p1 && p2 && p3 && p4 && p5 && p6 && p6b && p7 && p8 && p9 && p10 && p11 && p12
+        && p13 && p14 && p15 && p16 && p17)
 
 testStatusTagOnline :: IO Bool
 testStatusTagOnline = assertEq "statusTag Online"  " \x25CF"   (statusTag Online)
@@ -149,7 +152,7 @@ testDropdownAnchorTracksRightJustifiedTabs :: IO Bool
 testDropdownAnchorTracksRightJustifiedTabs = do
     let help80 = dropdownCol 80 MenuHelp
         help120 = dropdownCol 120 MenuHelp
-        prefs120a = dropdownCol 120 MenuPrefs
+        _prefs120a = dropdownCol 120 MenuPrefs
         prefs120 = dropdownCol 120 MenuPrefs
         identity120 = dropdownCol 120 MenuIdentity
         quit120 = dropdownCol 120 MenuQuit
@@ -165,7 +168,8 @@ testBuildPluginRegistry = do
         prefsItems = menuTabItems MenuPrefs
     a <- assertEq "build plugin registry size" 7 (length buildPluginRegistry)
     b <- assertEq "persistent storage plugin label" "Persistent Storage" (pluginName PluginPersistentStorage)
-    c <- assertEq "persistent storage plugin enabled in standard test build" True (pluginEnabled PluginPersistentStorage)
+    c <- assertEq "persistent storage plugin enabled in standard test build" True
+        (pluginEnabled PluginPersistentStorage)
     d <- assertEq "chat transfer plugin present" True ("Chat Export/Import" `elem` names)
     e <- assertEq "all plugins enabled in standard build" 7 (length enabledPlugins)
     f <- assertEq "no disabled plugins in standard build" 0 (length disabledPlugins)
@@ -174,8 +178,11 @@ testBuildPluginRegistry = do
     i <- assertEq "prefs menu shows import from registry" True ("Import Chat" `elem` prefsItems)
     j <- assertEq "extension registry size" 4 (length extensionPluginRegistry)
     k <- assertEq "packaged plugin slice size" 4 (length packagedPlugins)
-    l <- assertEq "first extension source label" "packaged" (pluginSourceLabel (bpSource (head extensionPluginRegistry)))
-    m <- assertEq "group chat manifest path" (Just "plugins/group-chat/manifest.uvx") (pluginManifestPath PluginGroupChat)
+    l <- case extensionPluginRegistry of
+        (ext : _) -> assertEq "first extension source label" "packaged" (pluginSourceLabel (bpSource ext))
+        [] -> error "test: expected at least one extension plugin"
+    m <- assertEq "group chat manifest path" (Just "plugins/group-chat/manifest.uvx")
+        (pluginManifestPath PluginGroupChat)
     n <- assertEq "all packaged plugins have manifest paths" True (all hasManifest packagedPlugins)
     o <- allManifestFilesExist
     p <- testManifestLoader
@@ -186,7 +193,8 @@ testBuildPluginRegistry = do
     u <- testPackagedCatalogOrder
     v <- testInvalidLaunchContract
     w <- testUnsupportedApiContract
-    pure (a && b && c && d && e && f && g && h && i && j && k && l && m && n && o && p && q && r && s && t && u && v && w)
+    pure (a && b && c && d && e && f && g && h && i && j && k && l && m && n && o && p
+        && q && r && s && t && u && v && w)
   where
     hasManifest plugin = case bpManifestPath plugin of
         Just _ -> True
@@ -215,7 +223,8 @@ testBuildPluginRegistry = do
         c4 <- assertEq "typed group manifest host tag" (Just "ipc-stdio") (pmHostTag <$> manifest)
         c5 <- assertEq "typed group manifest host" (Just PluginHostIPCStdIO) (pluginManifestHost <$> manifest)
         c6 <- assertEq "typed group manifest encryption" (Just "sealed-sender") (pmEncryptionTag <$> manifest)
-        c7 <- assertEq "typed group manifest entrypoint" (Just (PluginEntrypointExecutable "generated/group-chat-plugin"))
+        c7 <- assertEq "typed group manifest entrypoint" (Just (PluginEntrypointExecutable ("generated/group-chat-plugi"
+                <> "n")))
             (pluginManifestEntrypoint <$> manifest)
         c8 <- assertEq "typed group manifest launch spec"
             (Just (PluginLaunchIPCStdIO "plugins/group-chat/generated/group-chat-plugin"))
@@ -305,7 +314,9 @@ testTransportProviderRegistry = do
     providers <- loadTransportProviderManifests
     catalog <- loadTransportProviderCatalog
     runtimeCatalog <- loadTransportProviderRuntimeCatalog
-    a <- assertEq "transport provider count" 13 (length runtimeCatalog)
+    -- 14 = 13 consolidated providers (18c5a563) + the UmbraClaw bridge (M25.1).
+    -- The three catalogs must also agree with each other.
+    a <- assertEq "transport provider count" 14 (length runtimeCatalog)
     b <- assertEq "tcp provider manifest api" (Just "uvx-provider-v1") (lookup "api" tcpFields)
     c <- assertEq "tcp provider manifest host" (Just "in-process") (lookup "host" tcpFields)
     d <- assertEq "signal provider typed manifest present" True (maybe False (const True) signalManifest)
@@ -313,11 +324,17 @@ testTransportProviderRegistry = do
         (providerManifestInherits <$> signalManifest)
     f <- assertEq "signal provider api supported" (Just True)
         (providerManifestApiSupported <$> signalManifest)
-    g <- assertEq "provider typed manifest batch count" 13 (length providers)
-    h <- assertEq "provider catalog count" 13 (length catalog)
-    i <- assertEq "transport catalog first stable id" "tcp" (tpStableId (fst (head catalog)))
-    j <- assertEq "tcp provider load label" "module-target"
-        (providerLoadStatusLabel (ctpLoadStatus (head runtimeCatalog)))
+    g <- assertEq "provider typed manifest batch count" 14 (length providers)
+    h <- assertEq "provider catalog count" 14 (length catalog)
+    h2 <- assertEq "typed manifest count matches catalog" (length catalog) (length providers)
+    h3 <- assertEq "runtime catalog size matches catalog" (length catalog) (length runtimeCatalog)
+    i <- case catalog of
+        (firstEntry : _) -> assertEq "transport catalog first stable id" "tcp" (tpStableId (fst firstEntry))
+        [] -> error "test: expected a non-empty transport provider catalog"
+    j <- case runtimeCatalog of
+        (firstEntry : _) -> assertEq "tcp provider load label" "module-target"
+            (providerLoadStatusLabel (ctpLoadStatus firstEntry))
+        [] -> error "test: expected a non-empty runtime provider catalog"
     k <- assertEq "runtime catalog contains signal artifact gap" True
         (any isSignalArtifactMissing runtimeCatalog)
     l <- assertEq "tcp endpoint schema" "host:port or [ipv6]:port"
@@ -344,7 +361,8 @@ testTransportProviderRegistry = do
         (parseProviderEndpoint ProviderSignalServer "[::1]:443/account")
     s <- assertEq "invalid tcp endpoint parse" Nothing
         (parseProviderEndpoint ProviderTCP "127.0.0.1")
-    pure (a && b && c && d && e && f && g && h && i && j && k && l && m && m2 && n && o && o2 && p && p2 && q && r && r2 && s)
+    pure (a && b && c && d && e && f && g && h && h2 && h3 && i && j && k && l && m && m2 && n && o
+        && o2 && p && p2 && q && r && r2 && s)
   where
     isSignalArtifactMissing entry =
         tpId (ctpProvider entry) == ProviderSignal

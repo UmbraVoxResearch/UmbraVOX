@@ -1,0 +1,175 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- | Tests for encrypted persistent identity startup (MVP-ID-02, AT-08).
+--
+-- Exercises the exact startup path: first launch creates the store, a
+-- restart unlocks the same identity and contacts, and a wrong passphrase
+-- fails closed (the process would exit).
+module Test.App.IdentityStartup (runTests) where
+
+import Control.Exception (SomeException, try)
+import Data.IORef (readIORef)
+import qualified Data.ByteString as BS
+import qualified Data.ByteString.Char8 as C8
+import System.Directory
+    ( createDirectoryIfMissing, doesFileExist, removeDirectoryRecursive )
+import System.Environment (setEnv, unsetEnv)
+import System.Exit (ExitCode(..))
+import System.FilePath ((</>))
+import System.Posix.Files
+    ( ownerReadMode, ownerWriteMode, setFileMode, unionFileModes )
+
+import Test.Util (assertEq, getProjectTmpDir)
+import UmbraVox.App.Config (AppConfig(..))
+import UmbraVox.App.Startup
+    ( addPersistentContact, initializePersistentIdentity
+    , markPersistentContactVerified, newDefaultAppConfig
+    , removePersistentContact )
+import UmbraVox.Chat.Contacts (contactCount, verifiedContacts)
+import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
+import UmbraVox.Identity.Pin (InvEndpoint(..), identityFingerprint)
+import UmbraVox.Identity.Store (StoredContact(..), identityStoreContacts)
+
+runTests :: IO Bool
+runTests = do
+    putStrLn "App.IdentityStartup"
+    putStrLn (replicate 40 '-')
+    tmp <- getProjectTmpDir
+    let dir = tmp </> "identity-startup-test"
+    _ <- try (removeDirectoryRecursive dir) :: IO (Either SomeException ())
+    createDirectoryIfMissing True dir
+    let storePath = dir </> "identity.store"
+        pwPath = dir </> "passphrase"
+    C8.writeFile pwPath "correct horse battery staple\n"
+    setFileMode pwPath (ownerReadMode `unionFileModes` ownerWriteMode)
+    setEnv "UMBRAVOX_IDENTITY_STORE" storePath
+    setEnv "UMBRAVOX_STORE_PASSPHRASE_FILE" pwPath
+    results <- withCleanup (sequence
+        [ testFirstLaunch storePath
+        , testRestartPreservesIdentity storePath
+        , testContactPersistence storePath
+        , testWrongPassphrase pwPath dir
+        ]) (cleanup dir)
+    pure (and results)
+  where
+    withCleanup action cleanupAction = do
+        r <- try action :: IO (Either SomeException [Bool])
+        _ <- cleanupAction
+        case r of
+            Left e -> do
+                putStrLn ("  FAIL: exception: " ++ show e)
+                pure [False]
+            Right xs -> pure xs
+    cleanup dir = do
+        unsetEnv "UMBRAVOX_IDENTITY_STORE"
+        unsetEnv "UMBRAVOX_STORE_PASSPHRASE_FILE"
+        _ <- try (removeDirectoryRecursive dir) :: IO (Either SomeException ())
+        pure ()
+
+-- | First launch creates the store and installs the identity.
+testFirstLaunch :: FilePath -> IO Bool
+testFirstLaunch storePath = do
+    cfg <- newDefaultAppConfig
+    identity <- initializePersistentIdentity cfg
+    mStore <- readIORef (cfgIdentityStore cfg)
+    a <- assertEq "store handle installed" True (maybe False (const True) mStore)
+    mIdentity <- readIORef (cfgIdentity cfg)
+    b <- assertEq "identity installed" True
+        (maybe False (\ik -> ikEd25519Public ik == ikEd25519Public identity) mIdentity)
+    exists <- doesFileExist storePath
+    c <- assertEq "store file exists" True exists
+    case mStore of
+        Nothing -> pure (a && b && c)
+        Just store -> do
+            contacts <- identityStoreContacts store
+            d <- assertEq "fresh store has no contacts" 0 (length contacts)
+            pure (a && b && c && d)
+
+-- | A restart unlocks the same identity (public keys unchanged).
+testRestartPreservesIdentity :: FilePath -> IO Bool
+testRestartPreservesIdentity _storePath = do
+    cfg1 <- newDefaultAppConfig
+    identity1 <- initializePersistentIdentity cfg1
+    cfg2 <- newDefaultAppConfig
+    identity2 <- initializePersistentIdentity cfg2
+    a <- assertEq "Ed25519 public key survives restart"
+        (ikEd25519Public identity1) (ikEd25519Public identity2)
+    b <- assertEq "X25519 public key survives restart"
+        (ikX25519Public identity1) (ikX25519Public identity2)
+    pure (a && b)
+
+-- | Contacts added in one process survive a restart with their verified
+-- flag, and removal persists too.
+testContactPersistence :: FilePath -> IO Bool
+testContactPersistence _storePath = do
+    cfg <- newDefaultAppConfig
+    _ <- initializePersistentIdentity cfg
+    -- Build a syntactically valid contact with a matching fingerprint.
+    let edPub = C8.pack (replicate 32 'a')
+        xPub = C8.pack (replicate 32 'b')
+    mfp <- identityFingerprint edPub xPub
+    case mfp of
+        Nothing -> do
+            putStrLn "  FAIL: contact fingerprint"
+            pure False
+        Just fp -> do
+            let contact = StoredContact
+                    { scFingerprint = fp
+                    , scEd25519Public = edPub
+                    , scX25519Public = xPub
+                    , scName = Just "bob"
+                    , scVerified = False
+                    , scEndpoints = [InvEndpoint "198.51.100.9" 8443]
+                    , scCapability = BS.empty
+                    }
+            eAdd <- addPersistentContact cfg contact
+            a <- case eAdd of
+                Right () -> pure True
+                Left e -> do
+                    putStrLn ("  FAIL: add contact: " ++ show e)
+                    pure False
+            eVer <- markPersistentContactVerified cfg fp True
+            b <- case eVer of
+                Right () -> pure True
+                Left e -> do
+                    putStrLn ("  FAIL: verify contact: " ++ show e)
+                    pure False
+            -- Restart: contacts and the verified flag must come back.
+            cfg2 <- newDefaultAppConfig
+            _ <- initializePersistentIdentity cfg2
+            cl2 <- readIORef (cfgContacts cfg2)
+            c <- assertEq "contact survives restart" 1 (contactCount cl2)
+            d <- assertEq "verified flag survives restart" 1 (length (verifiedContacts cl2))
+            eRem <- removePersistentContact cfg2 fp
+            e <- case eRem of
+                Right () -> pure True
+                Left err -> do
+                    putStrLn ("  FAIL: remove contact: " ++ show err)
+                    pure False
+            cfg3 <- newDefaultAppConfig
+            _ <- initializePersistentIdentity cfg3
+            cl3 <- readIORef (cfgContacts cfg3)
+            f <- assertEq "removal survives restart" 0 (contactCount cl3)
+            pure (a && b && c && d && e && f)
+
+-- | A wrong passphrase fails closed: the startup path exits instead of
+-- silently generating a new identity.
+testWrongPassphrase :: FilePath -> FilePath -> IO Bool
+testWrongPassphrase pwPath dir = do
+    let badPw = dir </> "bad-passphrase"
+    C8.writeFile badPw "wrong passphrase\n"
+    setFileMode badPw (ownerReadMode `unionFileModes` ownerWriteMode)
+    setEnv "UMBRAVOX_STORE_PASSPHRASE_FILE" badPw
+    cfg <- newDefaultAppConfig
+    result <- try (initializePersistentIdentity cfg)
+        :: IO (Either ExitCode IdentityKey)
+    setEnv "UMBRAVOX_STORE_PASSPHRASE_FILE" pwPath
+    case result of
+        Left (ExitFailure _) -> do
+            putStrLn "  PASS: wrong passphrase fails closed"
+            pure True
+        Left ExitSuccess -> do
+            putStrLn "  FAIL: wrong passphrase exited successfully"
+            pure False
+        Right _ -> do
+            putStrLn "  FAIL: wrong passphrase unlocked the store"
+            pure False

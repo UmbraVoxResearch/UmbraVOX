@@ -1,4 +1,7 @@
 -- SPDX-License-Identifier: Apache-2.0
+-- Test-only oracle use of WARNING-annotated reference primitives (X25519,
+-- ML-KEM, Ed25519) to build attack inputs; not production.
+{-# OPTIONS_GHC -Wno-deprecations #-}
 -- | M11 Final — 13 remaining unimplemented attack tests.
 --
 -- Covers the last items with no prior test coverage from CAT-1 (SC), CAT-2 (IB),

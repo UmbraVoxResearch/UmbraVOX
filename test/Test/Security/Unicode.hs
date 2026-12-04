@@ -528,7 +528,8 @@ testSpecialCases = do
             , ("BOM + text",         BS.concat $ map encodeUtf8Char [0xFEFF, 0x41, 0x42])
             , ("zero-width chars",   BS.concat $ map encodeUtf8Char [0x200B, 0x200C, 0x200D, 0xFEFF])
             , ("combining marks",    BS.concat $ map encodeUtf8Char [0x65, 0x0301, 0x6F, 0x0308])
-            , ("RTL Arabic",         BS.concat $ map encodeUtf8Char [0x0627, 0x0644, 0x0639, 0x0631, 0x0628, 0x064A, 0x0629])
+            , ("RTL Arabic",         BS.concat $ map encodeUtf8Char
+                [0x0627, 0x0644, 0x0639, 0x0631, 0x0628, 0x064A, 0x0629])
             , ("1000x emoji",        BS.concat (replicate 1000 (encodeUtf8Char 0x1F4A9)))
             , ("1000x CJK Ext B",    BS.concat (replicate 1000 (encodeUtf8Char 0x20000)))
             , ("1000x PUA-B max",    BS.concat (replicate 1000 (encodeUtf8Char 0x10FFFF)))

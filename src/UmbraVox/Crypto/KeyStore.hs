@@ -53,9 +53,13 @@ import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
 --              passphrase field.
 -- Verified:    'show (KeyStore path _)' now prints \"<redacted>\" for the
 --              passphrase; the passphrase bytes are never present in the output.
+-- The passphrase field is retained for a passphrase-bound save/load API.
+-- Nothing selects it yet (the production identity store is
+-- @UmbraVox.Identity.Store@), so it carries an underscore prefix to keep the
+-- zero-warning build honest about that fact rather than hiding the gap.
 data KeyStore = KeyStore
-  { ksPath       :: !FilePath
-  , ksPassphrase :: !SecureBytes
+  { ksPath        :: !FilePath
+  , _ksPassphrase :: !SecureBytes
   }
 
 instance Show KeyStore where

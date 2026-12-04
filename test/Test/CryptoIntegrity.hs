@@ -7,16 +7,16 @@
 module Test.CryptoIntegrity (runTests) where
 
 import Control.Concurrent (forkIO, MVar, newEmptyMVar, putMVar, takeMVar)
-import Control.Monad (forM, forM_, when)
+import Control.Monad (forM_, when)
 import Data.Bits (xor)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as BC
-import Data.IORef (IORef, newIORef, readIORef, writeIORef, modifyIORef')
+import Data.IORef (newIORef, readIORef, writeIORef, modifyIORef')
 import Data.List (nub)
 import System.Timeout (timeout)
 
-import Test.Util (assertEq, PRNG, mkPRNG, nextBytesRange)
+import Test.Util (mkPRNG, nextBytesRange)
 import Test.Harness
     ( TestClient(..), createClientPair, handshakeClients
     , clientSend, clientRecv
@@ -153,7 +153,8 @@ test02_ciphertextUniqueness = do
     let ok = length msgPayloads == 100 && length uniquePayloads == 100
     if ok
         then putStrLn "  PASS: ciphertextUniqueness (100 identical plaintexts -> 100 distinct ciphertexts)"
-        else putStrLn $ "  FAIL: ciphertextUniqueness (got " ++ show (length uniquePayloads) ++ " unique out of " ++ show (length msgPayloads) ++ ")"
+        else putStrLn $ "  FAIL: ciphertextUniqueness (got " ++ show (length uniquePayloads)
+                ++ " unique out of " ++ show (length msgPayloads) ++ ")"
     pure ok
 
 ------------------------------------------------------------------------

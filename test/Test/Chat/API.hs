@@ -82,7 +82,8 @@ testParseValidRequest = do
 -- | Parse a request with string params.
 testParseWithParams :: IO Bool
 testParseWithParams = do
-    let input = "{\"jsonrpc\":\"2.0\",\"method\":\"sendMessage\",\"params\":{\"to\":\"alice\",\"body\":\"hello\"},\"id\":42}"
+    let input = "{\"jsonrpc\":\"2.0\",\"method\":\"sendMessage\",\"params\":{\"to\":\"alice\","
+                ++ "\"body\":\"hello\"},\"id\":42}"
     case parseRequest input of
         Right _req -> pass "parseRequest: params extracted"
         Left err   -> fail' ("parseRequest: unexpected error: " ++ err)
@@ -93,7 +94,7 @@ testParseMethodFieldValue = do
     let input = "{\"jsonrpc\":\"2.0\",\"method\":\"sendMessage\",\"params\":{\"to\":\"bob\",\"body\":\"hi\"},\"id\":5}"
     case parseRequest input of
         Left err -> fail' ("parseRequest: unexpected error: " ++ err)
-        Right req ->
+        Right _req ->
             -- parseRequest returns an RPCRequest; we dispatch to check method resolution
             -- but the exported parseRequest gives us the raw method string via dispatch
             -- We verify by dispatching with the correct method name
@@ -102,7 +103,8 @@ testParseMethodFieldValue = do
 -- | Verify param key-value pairs are correctly extracted.
 testParseParamFieldValues :: IO Bool
 testParseParamFieldValues = do
-    let input = "{\"jsonrpc\":\"2.0\",\"method\":\"sendMessage\",\"params\":{\"to\":\"alice\",\"body\":\"hello world\"},\"id\":7}"
+    let input = "{\"jsonrpc\":\"2.0\",\"method\":\"sendMessage\",\"params\":{\"to\":\"alice\","
+                ++ "\"body\":\"hello world\"},\"id\":7}"
     -- We test this indirectly: dispatchIO SendMessage with the parsed request
     -- will succeed only if params are correctly extracted.
     cfg <- newDefaultAppConfig
@@ -225,7 +227,8 @@ testDispatchGetStatus = do
 testDispatchSendMessage :: IO Bool
 testDispatchSendMessage = do
     cfg <- newDefaultAppConfig
-    let input = "{\"jsonrpc\":\"2.0\",\"method\":\"sendMessage\",\"params\":{\"to\":\"alice\",\"body\":\"hi\"},\"id\":2}"
+    let input = "{\"jsonrpc\":\"2.0\",\"method\":\"sendMessage\",\"params\":{\"to\":\"alice\","
+                ++ "\"body\":\"hi\"},\"id\":2}"
     case parseRequest input of
         Left err -> fail' ("dispatchIO sendMessage parse: " ++ err)
         Right req -> do
@@ -267,7 +270,8 @@ testDispatchListContacts = do
 testDispatchGetHistory :: IO Bool
 testDispatchGetHistory = do
     cfg <- newDefaultAppConfig
-    let input = "{\"jsonrpc\":\"2.0\",\"method\":\"getHistory\",\"params\":{\"peer\":\"bob\",\"limit\":\"10\"},\"id\":5}"
+    let input = "{\"jsonrpc\":\"2.0\",\"method\":\"getHistory\",\"params\":{\"peer\":\"bob\","
+                ++ "\"limit\":\"10\"},\"id\":5}"
     case parseRequest input of
         Left err -> fail' ("dispatchIO getHistory parse: " ++ err)
         Right req -> do
@@ -298,7 +302,8 @@ testDispatchGetHistoryMissingPeer = do
 testDispatchConnect :: IO Bool
 testDispatchConnect = do
     cfg <- newDefaultAppConfig
-    let input = "{\"jsonrpc\":\"2.0\",\"method\":\"connect\",\"params\":{\"host\":\"198.51.100.20\",\"port\":\"7853\"},\"id\":7}"
+    let input = "{\"jsonrpc\":\"2.0\",\"method\":\"connect\",\"params\":{\"host\":\"198.51.100.20\","
+                ++ "\"port\":\"7853\"},\"id\":7}"
     case parseRequest input of
         Left err -> fail' ("dispatchIO connect parse: " ++ err)
         Right req -> do
@@ -314,7 +319,8 @@ testDispatchConnect = do
 testDispatchConnectLoopbackRejected :: IO Bool
 testDispatchConnectLoopbackRejected = do
     cfg <- newDefaultAppConfig
-    let input = "{\"jsonrpc\":\"2.0\",\"method\":\"connect\",\"params\":{\"host\":\"127.0.0.1\",\"port\":\"7853\"},\"id\":7}"
+    let input = "{\"jsonrpc\":\"2.0\",\"method\":\"connect\",\"params\":{\"host\":\"127.0.0.1\","
+                ++ "\"port\":\"7853\"},\"id\":7}"
     case parseRequest input of
         Left err -> fail' ("dispatchIO connect/loopback parse: " ++ err)
         Right req -> do
@@ -500,7 +506,9 @@ tcpRoundTrip port token = do
             NS.close
             (\sock -> do
                 NS.connect sock (NS.addrAddress addr)
-                let req = BS8.pack ("{\"jsonrpc\":\"2.0\",\"method\":\"getStatus\",\"params\":{\"auth\":\"" ++ token ++ "\"},\"id\":1}\n")
+                let req = BS8.pack
+                        ("{\"jsonrpc\":\"2.0\",\"method\":\"getStatus\",\"params\":"
+                         ++ "{\"auth\":\"" ++ token ++ "\"},\"id\":1}\n")
                 NSB.sendAll sock req
                 -- Read response (server closes connection after sending)
                 resp <- recvAll sock

@@ -61,7 +61,9 @@ testSendEmptyBufferNoOp = do
     sendCurrentMessage st
     sessions <- readIORef (cfgSessions (asConfig st))
     let entries = Map.toList sessions
-        (_, si) = head entries
+        si = case entries of
+            (entry : _) -> snd entry
+            [] -> error "test: expected a session in the map, found none"
     hist <- readIORef (siHistory si)
     assertEq "send empty buffer no-op" 0 (length hist)
 
@@ -76,7 +78,9 @@ testSendAppendsHistoryWithTimestamp = do
     sendCurrentMessage st
     sessions <- readIORef (cfgSessions (asConfig st))
     let entries = Map.toList sessions
-        (_, si) = head entries
+        si = case entries of
+            (entry : _) -> snd entry
+            [] -> error "test: expected a session in the map, found none"
     hist <- readIORef (siHistory si)
     -- History is stored as a stack (newest first), so head is the latest
     let ok = case hist of
@@ -151,7 +155,9 @@ testMultipleSendsAccumulate = do
         sendCurrentMessage st
     sessions <- readIORef (cfgSessions (asConfig st))
     let entries = Map.toList sessions
-        (_, si) = head entries
+        si = case entries of
+            (entry : _) -> snd entry
+            [] -> error "test: expected a session in the map, found none"
     hist <- readIORef (siHistory si)
     -- History is a stack: newest first. We also get loopback "[saved]" entries.
     -- For loopback (no transport), sendToSession adds "[saved]" entries too.
@@ -178,7 +184,9 @@ testBulkHistoryAccumulation = do
         sendCurrentMessage st
     sessions <- readIORef (cfgSessions (asConfig st))
     let entries = Map.toList sessions
-        (_, si) = head entries
+        si = case entries of
+            (entry : _) -> snd entry
+            [] -> error "test: expected a session in the map, found none"
     hist <- readIORef (siHistory si)
     -- Count: 10 "You:" entries + 10 "[saved]" entries from loopback + 100 preloaded
     -- But we only care about total entries that include original 100 + new sends.
@@ -207,7 +215,9 @@ testLoopbackSelfEcho = do
     sendCurrentMessage st
     sessions <- readIORef (cfgSessions (asConfig st))
     let entries = Map.toList sessions
-        (_, si) = head entries
+        si = case entries of
+            (entry : _) -> snd entry
+            [] -> error "test: expected a session in the map, found none"
     hist <- readIORef (siHistory si)
     -- For loopback: sendToSession adds "[saved]" entry, sendCurrentMessage adds "You:" entry
     let hasSaved = any ("[saved]" `isInfixOf`) hist
@@ -237,7 +247,9 @@ testUtf8LoopbackRoundTrip = do
     sendCurrentMessage st
     sessions <- readIORef (cfgSessions (asConfig st))
     let entries = Map.toList sessions
-        (_, si) = head entries
+        si = case entries of
+            (entry : _) -> snd entry
+            [] -> error "test: expected a session in the map, found none"
     hist <- readIORef (siHistory si)
     let hasSaved = any ((("[saved] " ++ msg) `isInfixOf`)) hist
         hasYou = any (("You: " ++ msg) `isInfixOf`) hist

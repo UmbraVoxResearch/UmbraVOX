@@ -1,0 +1,169 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- | Contact presence publication and resolution (MVP-NET-DHT, MVP-NET-03).
+--
+-- Presence records are the only thing the application writes to or reads
+-- from the peer-operated DHT or an opt-in private rendezvous service.  The
+-- application side of the contract is:
+--
+--   * Every slot is invitation-scoped: the capability arrives inside a
+--     signed invitation ('UmbraVox.Identity.Pin.deriveInvitationCapability')
+--     and is persisted with the contact ('scCapability').  Nothing derived
+--     from a stable fingerprint, display name or address is ever used as a
+--     lookup key.
+--   * We publish under every contact's capability (so each contact can find
+--     us) and resolve each contact's record with the same capability,
+--     pinning the owner to the contact's Ed25519 key.
+--   * A record is only as trustworthy as its signature and freshness: the
+--     endpoints inside are untrusted hints that still have to pass the
+--     authenticated Noise handshake before anything is trusted.  Nothing
+--     here authenticates an identity.
+--   * Nothing runs unless the user enabled the relevant scope: the DHT
+--     announce hook is only installed while DHT participation is running
+--     and the rendezvous path only when a target is configured.
+--
+-- Announcements are spaced at least one second apart so receiving replay
+-- windows accept the strictly increasing record timestamps.
+module UmbraVox.Network.PresenceSync
+    ( -- * Publication
+      publishPresenceRound
+      -- * Resolution
+    , ContactSlot(..)
+    , resolveContactPresence
+    , PresenceResolution(..)
+    ) where
+
+import Control.Concurrent (threadDelay)
+import Control.Monad (foldM, when)
+import Data.ByteString (ByteString)
+import qualified Data.ByteString as BS
+import Data.Time.Clock.POSIX (getPOSIXTime)
+import Data.Word (Word64)
+
+import UmbraVox.Crypto.ConstantTime (constantEq)
+import UmbraVox.Identity.Pin (InvEndpoint(..))
+import UmbraVox.Network.DHT
+    ( DHTState, defaultPresenceTTL, publishPresence, resolvePresence )
+import UmbraVox.Network.DHT.Record (SignedRecord(..), signRecord)
+import UmbraVox.Network.DHT.Transport (DHTTransport, dhtSendRPC)
+import UmbraVox.Network.Rendezvous (rendezvousLookupKey)
+import UmbraVox.Network.Rendezvous.Client
+    ( RendezvousTarget(..), decodeEndpointPayloads, encodeEndpointPayload
+    , lookupVerifiedRecords, publishRecord )
+
+-- | Pause between two announcements (microseconds); see the module note.
+announceSpacingUs :: Int
+announceSpacingUs = 1000000
+
+-- | Encode our advertised endpoints as a record payload.
+presencePayload :: [InvEndpoint] -> ByteString
+presencePayload = BS.concat . map encodeEndpointPayload
+
+-- | Decode the endpoint hints carried by a verified record.
+endpointsOf :: SignedRecord -> Maybe [InvEndpoint]
+endpointsOf record = decodeEndpointPayloads (srPayload record)
+
+-- | Publish one round of presence: for every contact capability, sign a
+-- fresh record (new nonce, current timestamp, 'defaultPresenceTTL') carrying
+-- our advertised endpoints and store it under the contact's opaque slot.
+--
+-- The DHT leg (@Just state@ and @Just transport@) issues 'Store' RPCs to the @k@ closest
+-- known peers via 'publishPresence'; the rendezvous leg (@Just target@)
+-- registers the same record under the rendezvous key for the target's
+-- namespace.  Either leg may be absent.  Returns the number of slots that
+-- were announced on at least one leg; failures of individual legs are
+-- counted, not thrown, so one unreachable service never stops the others.
+publishPresenceRound
+    :: Maybe DHTState            -- ^ DHT node state (Nothing: no DHT leg)
+    -> Maybe DHTTransport        -- ^ DHT node transport (Nothing: no DHT leg)
+    -> Maybe RendezvousTarget    -- ^ opt-in private rendezvous service
+    -> ByteString                -- ^ our Ed25519 secret seed (record owner)
+    -> [InvEndpoint]             -- ^ our advertised, reachable endpoints
+    -> [ByteString]              -- ^ contact capabilities (32 bytes each)
+    -> IO Int                    -- ^ slots announced on at least one leg
+publishPresenceRound mSt mTransport mTarget secret endpoints capabilities
+    | null endpoints || BS.length secret /= 32 = pure 0
+    | otherwise =
+        foldM (announceSlot (presencePayload endpoints)) (0 :: Int)
+            (zip [0 :: Int ..] (dedup (filter validCap capabilities)))
+  where
+    validCap cap = BS.length cap == 32
+    dedup = foldr (\x acc -> if x `elem` acc then acc else x : acc) []
+    announceSlot payload n (!ix, !cap) = do
+        when (ix > 0) (threadDelay announceSpacingUs)
+        now <- floor <$> getPOSIXTime :: IO Word64
+        dhtOk <- case (mSt, mTransport) of
+            (Just st, Just transport) -> do
+                r <- publishPresence st secret cap payload now (dhtSendRPC transport)
+                pure (either (const False) (const True) r)
+            _ -> pure False
+        renOk <- case mTarget of
+            Nothing -> pure False
+            Just target -> do
+                er <- signRecord (rtNamespace target) secret now (now + defaultPresenceTTL)
+                    payload
+                case er of
+                    Left _ -> pure False
+                    Right record -> do
+                        key <- rendezvousLookupKey (rtNamespace target) cap
+                        r <- publishRecord target key record
+                        pure (either (const False) (const True) r)
+        pure (if dhtOk || renOk then n + 1 else n)
+
+-- | A contact's presence slot: the pinned owner key and the capability
+-- granted by (or received in) the invitation.
+data ContactSlot = ContactSlot
+    { csOwner      :: !ByteString   -- ^ contact Ed25519 public key (32 bytes)
+    , csCapability :: !ByteString   -- ^ 32-byte capability
+    } deriving stock (Eq, Show)
+
+-- | Outcome of resolving a contact's presence.
+data PresenceResolution
+    = PresenceUnresolved                -- ^ no fresh, owner-signed record found
+    | PresenceEndpoints ![InvEndpoint]  -- ^ hints from the contact's signed record
+    deriving stock (Eq, Show)
+
+-- | Resolve a contact's presence on every configured leg and return the
+-- endpoint hints from the first leg that yields a fresh record signed by
+-- the pinned owner.
+--
+-- The DHT leg uses 'resolvePresence' (iterative FIND_VALUE under the
+-- capability key, then owner / namespace / freshness verification); the
+-- rendezvous leg uses 'lookupVerifiedRecords' and additionally pins the
+-- record owner, because the service verifies signatures but cannot know
+-- which owner we expect.  Endpoint hints are never trusted for identity.
+resolveContactPresence
+    :: Maybe DHTState
+    -> Maybe DHTTransport
+    -> Maybe RendezvousTarget
+    -> ContactSlot
+    -> IO PresenceResolution
+resolveContactPresence mSt mTransport mTarget slot
+    | BS.length (csOwner slot) /= 32 || BS.length (csCapability slot) /= 32 =
+        pure PresenceUnresolved
+    | otherwise = do
+        now <- floor <$> getPOSIXTime :: IO Word64
+        fromDHT <- case (mSt, mTransport) of
+            (Just st, Just transport) -> do
+                er <- resolvePresence st (csOwner slot) (csCapability slot) now
+                        (dhtSendRPC transport)
+
+                pure $ case er of
+                    Right record -> endpointsOf record
+                    Left _ -> Nothing
+            _ -> pure Nothing
+        case fromDHT of
+            Just eps -> pure (PresenceEndpoints eps)
+            Nothing -> case mTarget of
+                Nothing -> pure PresenceUnresolved
+                Just target -> do
+                    key <- rendezvousLookupKey (rtNamespace target) (csCapability slot)
+                    er <- lookupVerifiedRecords target key now
+                    pure $ case er of
+                        Left _ -> PresenceUnresolved
+                        Right records -> case [ eps
+                            | r <- records
+                            , constantEq (srOwner r) (csOwner slot)
+                            , Just eps <- [endpointsOf r]
+                            ] of
+                                [] -> PresenceUnresolved
+                                (eps : _) -> PresenceEndpoints eps

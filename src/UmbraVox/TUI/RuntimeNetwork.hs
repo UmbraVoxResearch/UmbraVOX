@@ -9,20 +9,38 @@ module UmbraVox.TUI.RuntimeNetwork
     , startListenerOnPort
     , connectGroupTargets
     , applyListenPort
+      -- * Opt-in network participation (MVP-NET-DHT / MVP-NET-03)
+    , startDHTParticipation
+    , stopDHTParticipation
+    , startPresenceSync
+    , stopPresenceSync
     ) where
 
-import Control.Concurrent (forkIO, killThread)
-import Control.Exception (SomeException, catch, displayException, fromException)
-import Control.Monad (forM_, void, when)
+import Control.Concurrent (forkIO, killThread, threadDelay)
+import Control.Exception (SomeException, catch, displayException, fromException, try)
+import Control.Monad (forM_, unless, void, when)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
-import Data.IORef (readIORef, writeIORef)
+import Data.IORef (atomicModifyIORef', modifyIORef', readIORef, writeIORef)
+import qualified Data.Set as Set
 import Data.List (intercalate, stripPrefix)
+import Data.Word (Word8)
 import System.IO (hPutStrLn, stderr)
 import System.IO.Error (isUserError, ioeGetErrorString)
 import UmbraVox.App.RuntimeLog (logEvent)
 import UmbraVox.BuildProfile (buildSupportsPeerExchange)
+import UmbraVox.Crypto.SecureBytes (toByteString)
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
+import UmbraVox.Identity.Pin
+    ( Fingerprint, InvEndpoint(..), parseFingerprint, shortFingerprint
+    , deriveInvitationCapability )
+import UmbraVox.Identity.Store (StoredContact(..), identityStoreContacts, identityStoreIdentity, lookupContact)
+import UmbraVox.Network.DHT (DHTState)
+import UmbraVox.Network.DHT.Service (DHTService(..), DHTServiceConfig(..), defaultDHTServiceConfig)
+import UmbraVox.Network.DHT.Transport (DHTTransport)
+import UmbraVox.Network.Discovery (DiscoveryManager(..), DiscoverySource(..), startDHTWith, stopDHT)
+import UmbraVox.Network.PresenceSync
+    ( ContactSlot(..), PresenceResolution(..), publishPresenceRound, resolveContactPresence )
 import UmbraVox.Network.Listener
     ( ListenerCallbacks(..), startListener, runAcceptLoop )
 import UmbraVox.Network.PeerExchange (PeerInfo(..), exchangePeers)
@@ -34,7 +52,7 @@ import UmbraVox.Network.ProviderRuntime
 import UmbraVox.Network.TransportClass (AnyTransport, anyInfo)
 import UmbraVox.Protocol.Encoding (defaultPorts, parseHostPort, renderHostPort)
 import UmbraVox.TUI.Actions (addSession, selectLast)
-import UmbraVox.TUI.Handshake (genIdentity, handshakeInitiator)
+import UmbraVox.TUI.Handshake (genIdentity, handshakeInitiator, handshakeInitiatorPinned)
 import UmbraVox.TUI.RuntimeEvent (RuntimeEvent(..), applyRuntimeEvents)
 import UmbraVox.TUI.RuntimeSettings (restartMDNS)
 import UmbraVox.TUI.Types
@@ -114,8 +132,11 @@ tryPEXExchange cfg at =
 ipBytesToString :: ByteString -> String
 ipBytesToString bs
     | BS.length bs == 4 =
-        intercalate "." (map (show . fromIntegral) (BS.unpack bs))
+        intercalate "." (map (show . octet) (BS.unpack bs))
     | otherwise = ""
+  where
+    octet :: Word8 -> Int
+    octet = fromIntegral
 
 -- | Build 'ListenerCallbacks' that write to the TUI status bar and
 --   scroll the contact list to the last entry.
@@ -151,7 +172,14 @@ acceptLoopTUI :: AppState -> IdentityKey -> Int -> IO ()
 acceptLoopTUI st ik port =
     runAcceptLoop (asCoreState st) (tuiCallbacks st) ik port
 
+-- | Connect to a peer by @host[:port]@, or — when the user typed a full
+-- 64-hex fingerprint — to a pinned contact via its presence record
+-- ('connectToContact').  The pinned path verifies the responder's identity
+-- against the contact's fingerprint inside the handshake; an address never
+-- authenticates anything by itself.
 connectToPeer :: AppState -> String -> Maybe Int -> IO ()
+connectToPeer st h mPort
+    | Nothing <- mPort, Just fp <- parseFingerprint h = connectToContact st fp
 connectToPeer st h mPort =
     case mPort of
         Just port -> do
@@ -169,7 +197,8 @@ connectToPeer st h mPort =
                 emitStatus st ("Connected #" ++ show sid ++ " via " ++ endpoint)
                 ) `catch` (\(e :: SomeException) -> do
                     logEvent (asConfig st) "transport.connect.failed"
-                        [("host", h), ("port", show port), ("provider", runtimeProviderLabel), ("reason", renderRuntimeError e)]
+                        [("host", h), ("port", show port), ("provider", runtimeProviderLabel),
+                         ("reason", renderRuntimeError e)]
                     emitStatus st ("Failed: " ++ renderRuntimeError e))
         Nothing -> do
             logEvent (asConfig st) "transport.connect.attempt_defaults"
@@ -194,6 +223,227 @@ connectToPeer st h mPort =
                     logEvent (asConfig st) "transport.connect.failed"
                         [("host", h), ("provider", runtimeProviderLabel), ("reason", renderRuntimeError e)]
                     emitStatus st ("Failed: " ++ renderRuntimeError e))
+
+-- | Presence publication inputs read at call time.
+data PresenceInputs = PresenceInputs
+    { piSecret     :: !ByteString      -- ^ our Ed25519 secret seed
+    , piCaps       :: ![ByteString]    -- ^ contact capabilities
+    , piEndpoints  :: ![InvEndpoint]   -- ^ advertised endpoints
+    }
+
+-- | Gather what a presence round needs; 'Nothing' when nothing may be
+-- published (no unlocked store, no advertised endpoint or no contact
+-- holding a capability).
+presenceInputs :: AppConfig -> IO (Maybe PresenceInputs)
+presenceInputs cfg = do
+    mStore <- readIORef (cfgIdentityStore cfg)
+    endpoints <- readIORef (cfgAdvertisedEndpoints cfg)
+    case mStore of
+        Nothing -> pure Nothing
+        Just store
+            | null endpoints -> pure Nothing
+            | otherwise -> do
+                contacts <- identityStoreContacts store
+                let caps = [ cap | c <- contacts
+                            , let cap = scCapability c, not (BS.null cap) ]
+                if null caps
+                    then pure Nothing
+                    else do
+                        secret <- toByteString (ikEd25519Secret (identityStoreIdentity store))
+                        pure (Just PresenceInputs
+                            { piSecret = secret, piCaps = caps, piEndpoints = endpoints })
+
+-- | DHT announce hook (MVP-NET-DHT): publish our presence under every
+-- contact's slot, on the DHT and — when configured — on the opt-in
+-- rendezvous service.
+--
+-- Installed by 'startDHTParticipation' and invoked by the DHT service once
+-- per announce period.  Settings are read at call time, so changes apply on
+-- the next round without restarting the node.  Nothing is published without
+-- an unlocked store and an advertised endpoint.
+presenceAnnounceHook :: AppConfig -> DHTState -> DHTTransport -> IO ()
+presenceAnnounceHook cfg st transport = do
+    mInputs <- presenceInputs cfg
+    case mInputs of
+        Nothing -> pure ()
+        Just inputs -> do
+            mTarget <- readIORef (cfgRendezvousTarget cfg)
+            n <- publishPresenceRound (Just st) (Just transport) mTarget
+                    (piSecret inputs) (piEndpoints inputs) (piCaps inputs)
+            logEvent cfg "presence.announce"
+                [("contacts", show (length (piCaps inputs))), ("announced", show n)]
+
+-- | Rendezvous-only presence period (seconds); the DHT leg uses the
+-- service's own announce period.
+presenceAnnounceSeconds :: Int
+presenceAnnounceSeconds = 900
+
+-- | Start DHT participation with the presence announce hook installed.
+--
+-- Mirrors the discovery toggle: the DiscDHT source is enabled on success
+-- and the rendezvous-only timer is stopped because the DHT hook publishes
+-- both legs.  A start failure changes nothing.
+startDHTParticipation :: AppState -> IO (Either String ())
+startDHTParticipation st = do
+    let cfg = asConfig st
+    port <- readIORef (cfgDHTPort cfg)
+    nodes <- readIORef (cfgDHTBootstrapNodes cfg)
+    r <- startDHTWith (cfgDiscoveryManager cfg)
+            (defaultDHTServiceConfig port) { dscBootstrapNodes = nodes }
+            (Just (presenceAnnounceHook cfg))
+    case r of
+        Left _ -> pure r
+        Right () -> do
+            writeIORef (cfgDHTEnabled cfg) True
+            modifyIORef' (cfgDiscoverySources cfg) (Set.insert DiscDHT)
+            stopPresenceSync st
+            pure (Right ())
+
+-- | Stop DHT participation and bring back the rendezvous-only presence
+-- timer when a private rendezvous target is configured.
+stopDHTParticipation :: AppState -> IO ()
+stopDHTParticipation st = do
+    let cfg = asConfig st
+    stopDHT (cfgDiscoveryManager cfg)
+    writeIORef (cfgDHTEnabled cfg) False
+    modifyIORef' (cfgDiscoverySources cfg) (Set.delete DiscDHT)
+    startPresenceSync st
+
+-- | Rendezvous-only presence timer (MVP-NET-03).
+--
+-- When a private rendezvous target is configured and the DHT node is not
+-- running (its announce hook covers both legs), publish once per announce
+-- period.  No-op without a target or an unlocked store; idempotent.
+startPresenceSync :: AppState -> IO ()
+startPresenceSync st = do
+    let cfg = asConfig st
+    existing <- readIORef (cfgPresenceThread cfg)
+    case existing of
+        Just _ -> pure ()
+        Nothing -> do
+            mTarget <- readIORef (cfgRendezvousTarget cfg)
+            case mTarget of
+                Nothing -> pure ()
+                Just _ -> do
+                    tid <- forkIO loop
+                    writeIORef (cfgPresenceThread cfg) (Just tid)
+  where
+    loop = do
+        dhtOn <- readIORef (cfgDHTEnabled (asConfig st))
+        unless dhtOn (rendezvousPresenceRound st)
+        threadDelay (presenceAnnounceSeconds * 1000000)
+        loop
+
+-- | Stop the rendezvous-only presence timer.  Idempotent.
+stopPresenceSync :: AppState -> IO ()
+stopPresenceSync st = do
+    let cfg = asConfig st
+    mTid <- atomicModifyIORef' (cfgPresenceThread cfg) (\t -> (Nothing, t))
+    maybe (pure ()) killThread mTid
+
+-- | One rendezvous-only presence round; errors are logged, never thrown.
+rendezvousPresenceRound :: AppState -> IO ()
+rendezvousPresenceRound st = do
+    let cfg = asConfig st
+    mTarget <- readIORef (cfgRendezvousTarget cfg)
+    mInputs <- presenceInputs cfg
+    case (mTarget, mInputs) of
+        (Just target, Just inputs) -> do
+            r <- try (publishPresenceRound Nothing Nothing (Just target)
+                        (piSecret inputs) (piEndpoints inputs) (piCaps inputs))
+            case r of
+                Left (e :: SomeException) ->
+                    logEvent cfg "presence.rendezvous.failed" [("reason", displayException e)]
+                Right n -> logEvent cfg "presence.rendezvous.announce" [("announced", show n)]
+        _ -> pure ()
+
+-- | Connect to a pinned contact by full fingerprint.
+--
+-- Only a verified contact can be reached this way.  The contact's record
+-- is looked up under the capability we granted them (see
+-- 'resolveContactHints') on every enabled leg (DHT when participating,
+-- rendezvous when configured), its owner is pinned to the contact's
+-- Ed25519 key and the handshake then verifies the responder's identity
+-- against the contact's full fingerprint before anything is sent.
+-- Endpoints from the record are hints only.
+connectToContact :: AppState -> Fingerprint -> IO ()
+connectToContact st fp = do
+    let cfg = asConfig st
+    mStore <- readIORef (cfgIdentityStore cfg)
+    case mStore of
+        Nothing -> emitStatus st "Unlock the identity store first"
+        Just store -> do
+            contacts <- identityStoreContacts store
+            case lookupContact fp contacts of
+                Nothing -> emitStatus st ("No pinned contact " ++ shortFingerprint fp)
+                Just c
+                    | not (scVerified c) ->
+                        emitStatus st "Contact is not verified; compare fingerprints first"
+                    | otherwise -> do
+                        mHints <- resolveContactHints st fp c
+                        case mHints of
+                            Nothing -> emitStatus st
+                                ("No presence transport enabled for " ++ shortFingerprint fp)
+                            Just [] -> emitStatus st
+                                ("No presence record for " ++ shortFingerprint fp ++ " (peer offline?)")
+                            Just (h : rest) -> do
+                                emitStatus st ("Connecting to " ++ shortFingerprint fp
+                                    ++ " via " ++ renderHostPort (invHost h) (fromIntegral (invPort h))
+                                    ++ "...")
+                                void $ forkIO $ connectToContactEndpoints st fp (h : rest)
+  where
+    connectToContactEndpoints st' fp' [] =
+        emitStatus st' ("Presence endpoints for " ++ shortFingerprint fp' ++ " did not connect")
+    connectToContactEndpoints st' fp' (e : rest') = do
+        ik <- getOrCreateIdentity (asConfig st')
+        r <- try (do
+            at <- connectWithProvider runtimeProvider (invHost e)
+                    (fromIntegral (invPort e))
+            session <- handshakeInitiatorPinned at ik (Just fp')
+            let endpoint = transportPeerLabel (anyInfo at)
+            sid <- addSession (asConfig st') at session endpoint
+            selectLast st'
+            pure (sid, endpoint))
+        case r of
+            Right (sid, endpoint) ->
+                emitStatus st' ("Connected #" ++ show sid ++ " to " ++ shortFingerprint fp'
+                    ++ " via " ++ endpoint)
+            Left (ex :: SomeException) -> do
+                logEvent (asConfig st') "transport.contact.connect.failed"
+                    [("host", invHost e), ("port", show (invPort e)),
+                     ("reason", renderRuntimeError ex)]
+                connectToContactEndpoints st' fp' rest'
+
+-- | Resolve a contact's presence on the enabled legs.  'Nothing' when no
+-- leg is available (neither DHT participation nor a rendezvous target).
+--
+-- The slot is the capability WE granted this contact when creating their
+-- invitation ('deriveInvitationCapability' from our Ed25519 seed and their
+-- full fingerprint), not the contact's stored capability: the stored one is
+-- the slot they granted us, which is where we publish our own presence.
+resolveContactHints :: AppState -> Fingerprint -> StoredContact -> IO (Maybe [InvEndpoint])
+resolveContactHints st fp c = do
+    let cfg = asConfig st
+        dm = cfgDiscoveryManager cfg
+    mSvc <- readIORef (dmDHTService dm)
+    mTarget <- readIORef (cfgRendezvousTarget cfg)
+    mStore <- readIORef (cfgIdentityStore cfg)
+    let (mSt, mTransport) = case mSvc of
+            Nothing -> (Nothing, Nothing)
+            Just dsv -> (Just (dsvState dsv), Just (dsvTransport dsv))
+    case (mSt, mTarget, mStore) of
+        (Nothing, Nothing, _) -> pure Nothing
+        (_, _, Nothing) -> pure Nothing
+        (_, _, Just store) -> do
+            r <- try $ do
+                secret <- toByteString (ikEd25519Secret (identityStoreIdentity store))
+                cap <- deriveInvitationCapability secret fp
+                resolveContactPresence mSt mTransport mTarget
+                    ContactSlot { csOwner = scEd25519Public c, csCapability = cap }
+            pure $ case r of
+                Left (_ :: SomeException) -> Just []
+                Right PresenceUnresolved -> Just []
+                Right (PresenceEndpoints eps) -> Just eps
 
 connectGroupPeers :: AppState -> IdentityKey -> [String] -> Int -> [String] -> IO (Int, [String])
 connectGroupPeers _ _ [] successes failures = pure (successes, reverse failures)

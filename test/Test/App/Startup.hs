@@ -142,9 +142,11 @@ testTransportProviderCatalogCache = do
     refreshedCatalog <- readIORef (cfgTransportProviderCatalog cfg)
     refreshedRuntimeCatalog <- readIORef (cfgTransportProviderRuntimeCatalog cfg)
     ok1 <- assertEq "default app config seeds transport provider catalog" True (not (null initialCatalog))
-    ok2 <- assertEq "default app config seeds transport provider runtime catalog" True (not (null initialRuntimeCatalog))
+    ok2 <- assertEq "default app config seeds transport provider runtime catalog"
+        True (not (null initialRuntimeCatalog))
     ok3 <- assertEq "transport provider refresh restores cached catalog" True (not (null refreshedCatalog))
-    ok4 <- assertEq "transport provider refresh restores cached runtime catalog" True (not (null refreshedRuntimeCatalog))
+    ok4 <- assertEq "transport provider refresh restores cached runtime catalog"
+        True (not (null refreshedRuntimeCatalog))
     ok5 <- assertEq "transport provider runtime entries carry load status" True
         (all (\entry -> case ctpLoadStatus entry of { _ -> True }) initialRuntimeCatalog)
     pure (ok1 && ok2 && ok3 && ok4 && ok5)
@@ -281,6 +283,7 @@ testRestoredOfflineSessionsFailClosedOnSend = withDB "umbravox-startup-restored-
     emojiPageRef <- newIORef 0
     emojiSearchRef <- newIORef ""
     emojiCategoryRef <- newIORef 0
+    invitationRef <- newIORef ""
     richTextRef <- newIORef True
     let st = AppState cs selectedRef focusRef inputRef dialogBufRef richTextRef inputCursorRef
             chatScrollRef inputScrollRef
@@ -289,9 +292,12 @@ testRestoredOfflineSessionsFailClosedOnSend = withDB "umbravox-startup-restored-
             dialogTabRef renderTokenRef regenCheckboxRef dialogScrollRef selectionStartRef
             showIdentityRef
             linkTextRef linkUrlRef linkFocusRef emojiPageRef emojiSearchRef emojiCategoryRef
+            invitationRef
     sendCurrentMessage st
     sessions <- readIORef (cfgSessions cfg)
-    let (_, aliceSi) = head (Map.toAscList sessions)
+    let aliceSi = case Map.toAscList sessions of
+            (entry : _) -> snd entry
+            [] -> error "test: expected the restored alice session in the map, found none"
     aliceHist <- readIORef (siHistory aliceSi)
     statusMsg <- readIORef statusRef
     buf <- readIORef inputRef
@@ -485,12 +491,14 @@ testLiveTerminalBootPath = do
                                             pure True
                                         else do
                                             ok1 <- assertEq "live terminal boot path exit code" ExitSuccess exitCode
-                                            ok2 <- assertEq "live terminal boot path skips prompt after persistence remembered" False
+                                            ok2 <- assertEq ("live terminal boot path skips prompt after persistence re"
+                                                    <> "membered") False
                                                 ("Enable persistent storage?" `isInfixOf` stdoutText)
                                             ok3 <- assertEq "live terminal boot path initializes DB" True
                                                 ("Initializing database..." `isInfixOf` stdoutText)
                                             ok4 <- assertEq "live terminal boot path restores conversations" True
-                                                ("Storage: persistent mode (2 conversations restored)" `isInfixOf` stdoutText)
+                                                ("Storage: persistent mode (2 conversations restored)"
+                                                    `isInfixOf` stdoutText)
                                             ok5 <- assertEq "live terminal boot path reaches clean quit" True
                                                 ("Goodbye." `isInfixOf` stdoutText)
                                             ok6 <- assertEq "live terminal boot path keeps fingerprint stable"

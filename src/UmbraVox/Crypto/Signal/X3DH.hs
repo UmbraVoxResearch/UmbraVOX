@@ -284,7 +284,7 @@ x3dhRespond bobIK spkSecret mOPKSecret aliceIKPub aliceEKPub = do
 data OPKPoolStatus
     = OPKPoolHealthy   -- ^ Pool size is above 'minOPKPoolSize'
     | OPKPoolDepleted  -- ^ Pool size is at or below 'minOPKPoolSize'; replenish urgently
-    deriving (Eq, Show)
+    deriving stock (Eq, Show)
 
 -- | Minimum acceptable OPK pool size.  When the pool drops to this level
 -- or below after consuming an OPK, 'checkOPKDepletion' returns

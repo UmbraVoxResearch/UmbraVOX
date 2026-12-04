@@ -1,4 +1,6 @@
 -- SPDX-License-Identifier: Apache-2.0
+-- Test-only oracle use of reference primitives (WARNING-annotated); not production.
+{-# OPTIONS_GHC -Wno-deprecations #-}
 -- | Signal bridge registration tests (M26.1, M26.2).
 --
 -- Two test layers:
@@ -11,12 +13,14 @@ module Test.Bridge.SignalRegistration (runTests) where
 
 import Control.Concurrent (forkIO)
 import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
+import Control.Exception (finally)
 import Data.Bits (shiftL, shiftR, xor, (.&.), (.|.))
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
 import Data.Word (Word16, Word64)
 import qualified Network.Socket as NS
 import qualified Network.Socket.ByteString as NSB
+import System.Timeout (timeout)
 
 import Test.Util (assertEq)
 import UmbraVox.Bridge.Signal.Registration
@@ -45,6 +49,8 @@ runTests = do
         , testCompleteRegistrationBadMac
         , testCompleteRegistrationBadCiphertextLen
         , testRunProvisioningLoopback
+        , testRunProvisioningLoopbackCoalesced
+        , testRunProvisioningLoopbackSplitFrame
         ]
     let passed = length (filter id results)
         total  = length results
@@ -119,7 +125,8 @@ testCompleteRegistrationBadCiphertextLen = do
 -- WebSocket transport test (M26.2)
 ------------------------------------------------------------------------
 
--- | End-to-end loopback test for 'runProvisioning'.
+
+-- | End-to-end loopback test of the provisioning WebSocket client.
 --
 -- Spins up a raw TCP loopback server that implements the Signal
 -- provisioning WebSocket sub-protocol:
@@ -133,8 +140,53 @@ testCompleteRegistrationBadCiphertextLen = do
 -- Fix:         loopback server exercises the full round-trip without
 --              a live Signal-Server dependency.
 -- Verified:    test passes when runProvisioning returns correct ProvisioningData.
+--
+-- Finding:     M40.61 — the WebSocket upgrade read was a single recv(2)
+--                plus a substring check on the first 32 bytes.  When the
+--                server's 101 response and its first frame arrived in one
+--                read, the frame bytes were consumed past the header and
+--                dropped, and the provisioning session then waited forever
+--                for a message that had already been delivered (observed as
+--                an intermittent hang of this suite).
+-- Vulnerability: A prompt server, or a coalescing network path, made the
+--                client lose its first message; with no receive bound the
+--                registration hung indefinitely.
+-- Fix:           connectSignalWSPath reads only up to the end of the HTTP
+--                headers and keeps the excess in a pending buffer that the
+--                frame reader drains first; runProvisioning is bounded.
+-- Verified:      Three delivery patterns (separate, coalesced, frame split
+--                across the header boundary) complete the loopback flow,
+--                and the test itself is bounded so a hang is reported as
+--                a failure instead of stalling the suite.
 testRunProvisioningLoopback :: IO Bool
-testRunProvisioningLoopback = do
+testRunProvisioningLoopback = runProvisioningLoopback SendSeparate
+
+-- | Regression for M40.61: the server's first frame shares one read with
+-- the 101 response.
+testRunProvisioningLoopbackCoalesced :: IO Bool
+testRunProvisioningLoopbackCoalesced = runProvisioningLoopback SendCoalesced
+
+-- | Regression for M40.61: the first frame straddles the end of the 101
+-- response.
+testRunProvisioningLoopbackSplitFrame :: IO Bool
+testRunProvisioningLoopbackSplitFrame = runProvisioningLoopback SendSplitFrame
+
+-- | How the loopback server delivers its 101 response and first frame.
+data SendPattern
+    = SendSeparate   -- ^ One send for the 101 response, one for frame 1.
+    | SendCoalesced  -- ^ 101 response and frame 1 in a single send.
+    | SendSplitFrame -- ^ 101 response plus 3 bytes of frame 1, then the rest.
+    deriving stock (Eq, Show)
+
+-- | Upper bound on one loopback provisioning exchange (microseconds).
+-- The production bounds (30 s UUID, 600 s message) are far longer; this
+-- bound exists so a regression shows up as a failure, not a hung suite.
+loopbackBoundUs :: Int
+loopbackBoundUs = 60 * 1000000
+
+runProvisioningLoopback :: SendPattern -> IO Bool
+runProvisioningLoopback pattern = do
+    putStrLn ("  ...: loopback provisioning, server sends " ++ show pattern)
     -- Bind server on an OS-assigned port on loopback.
     serverSock <- NS.socket NS.AF_INET NS.Stream NS.defaultProtocol
     NS.setSocketOption serverSock NS.ReuseAddr 1
@@ -155,42 +207,38 @@ testRunProvisioningLoopback = do
         profKey   = BS.replicate 32 0x77
         devId     = 3 :: Int
         provCode  = strToBS "loopback-test-code"
+        uuidBody  = strToBS ("{\"uuid\":\"" ++ testUuid ++ "\"}")
     encMsg <- buildProvisioningEnvelope rs0 idPriv idPub phoneB profKey devId provCode
 
-    -- Server thread: handle one provisioning session.
+    -- Server thread: handle one provisioning session.  Both sockets are
+    -- closed and the completion MVar is filled on every path, so the
+    -- client side can never block on a server that died.
     serverDone <- newEmptyMVar
-    _ <- forkIO $ do
-        (clientSock, _) <- NS.accept serverSock
-        -- HTTP upgrade handshake.
-        _ <- NSB.recv clientSock 4096
-        NSB.sendAll clientSock (strToBS wsUpgradeResponse)
-        -- Frame 1: UUID assignment.
-        let uuidBody = strToBS ("{\"uuid\":\"" ++ testUuid ++ "\"}")
-        NSB.sendAll clientSock (buildServerFrame (buildSignalRequest 1 "PUT" "/v1/address" uuidBody))
-        -- Receive client ACK.
-        _ <- recvClientFrame clientSock
-        -- Frame 2: provisioning message.
-        NSB.sendAll clientSock (buildServerFrame (buildSignalRequest 2 "PUT" "/v1/message" encMsg))
-        -- Receive client ACK.
-        _ <- recvClientFrame clientSock
-        NS.close clientSock
-        NS.close serverSock
-        putMVar serverDone ()
+    _ <- forkIO $
+        (do
+            (clientSock, _) <- NS.accept serverSock
+            serve clientSock uuidBody encMsg `finally` NS.close clientSock)
+        `finally` (NS.close serverSock >> putMVar serverDone ())
 
     -- UUID callback records the state after UUID is assigned.
     uuidVar <- newEmptyMVar
     let onUuidAssigned rs' = putMVar uuidVar (rsProvisioningUuid rs')
 
-    -- Run the full provisioning flow.
-    result <- runProvisioning rs0 onUuidAssigned
-    _ <- takeMVar serverDone
+    -- Run the full provisioning flow under a bound.
+    outcome <- timeout loopbackBoundUs $ do
+        result <- runProvisioning rs0 onUuidAssigned
+        _ <- takeMVar serverDone
+        pure result
 
     -- Validate results.
-    case result of
-        Left err -> do
+    case outcome of
+        Nothing -> do
+            putStrLn "  [loopback] FAIL: provisioning did not finish within the bound"
+            assertEq ("runProvisioning loopback (" ++ show pattern ++ ") bounded") True False
+        Just (Left err) -> do
             putStrLn ("  [loopback] ERROR: " ++ show err)
             assertEq "runProvisioning loopback" True False
-        Right pd -> do
+        Just (Right pd) -> do
             uuid <- takeMVar uuidVar
             ok1 <- assertEq "uuid assigned"  (strToBS testUuid)       uuid
             ok2 <- assertEq "identityPriv"   idPriv   (pdIdentityKeyPriv pd)
@@ -200,6 +248,32 @@ testRunProvisioningLoopback = do
             ok6 <- assertEq "devId"          (fromIntegral devId) (pdDeviceId pd)
             ok7 <- assertEq "provCode"       provCode (pdProvisioningCode pd)
             pure (ok1 && ok2 && ok3 && ok4 && ok5 && ok6 && ok7)
+  where
+    -- The server side of the Signal provisioning sub-protocol.
+    serve clientSock uuidBody encMsg = do
+        -- HTTP upgrade handshake.
+        _ <- NSB.recv clientSock 4096
+        deliver clientSock (strToBS wsUpgradeResponse)
+            (buildServerFrame (buildSignalRequest 1 "PUT" "/v1/address" uuidBody))
+        -- Receive client ACK.
+        _ <- recvClientFrame clientSock
+        -- Frame 2: provisioning message.
+        NSB.sendAll clientSock (buildServerFrame (buildSignalRequest 2 "PUT" "/v1/message" encMsg))
+        -- Receive client ACK.
+        _ <- recvClientFrame clientSock
+        pure ()
+
+    -- Deliver the 101 response and frame 1 in the shape under test.
+    deliver clientSock upgrade firstFrame = case pattern of
+        SendSeparate -> do
+            NSB.sendAll clientSock upgrade
+            NSB.sendAll clientSock firstFrame
+        SendCoalesced ->
+            NSB.sendAll clientSock (upgrade <> firstFrame)
+        SendSplitFrame -> do
+            let (head1, tail1) = BS.splitAt 3 firstFrame
+            NSB.sendAll clientSock (upgrade <> head1)
+            NSB.sendAll clientSock tail1
 
 ------------------------------------------------------------------------
 -- Loopback server helpers
@@ -287,12 +361,12 @@ recvN :: NS.Socket -> Int -> IO ByteString
 recvN _ 0    = pure BS.empty
 recvN sock n = go n []
   where
-    go 0   acc = pure (BS.concat (reverse acc))
-    go rem acc = do
-        chunk <- NSB.recv sock (min rem 4096)
+    go 0         acc = pure (BS.concat (reverse acc))
+    go remaining acc = do
+        chunk <- NSB.recv sock (min remaining 4096)
         if BS.null chunk
             then pure (BS.concat (reverse acc))
-            else go (rem - BS.length chunk) (chunk : acc)
+            else go (remaining - BS.length chunk) (chunk : acc)
 
 -- | Big-endian Word64 encoding.
 w64BE :: Word64 -> ByteString
@@ -359,12 +433,12 @@ buildProvisioningEnvelope rs idPriv idPub phoneB profileKey deviceId provCode = 
 encodeProvisioningProto :: ByteString -> ByteString -> ByteString -> ByteString -> Int -> ByteString -> ByteString
 encodeProvisioningProto idPriv idPub phoneB profileKey deviceId provCode =
     BS.concat
-        [ encodeBytes 1 idPriv
-        , encodeBytes 2 idPub
-        , encodeBytes 3 phoneB
-        , encodeBytes 4 profileKey
-        , encodeVar   5 deviceId
-        , encodeBytes 6 provCode
+        [ encodeBytes (1 :: Int) idPriv
+        , encodeBytes (2 :: Int) idPub
+        , encodeBytes (3 :: Int) phoneB
+        , encodeBytes (4 :: Int) profileKey
+        , encodeVar   (5 :: Int) deviceId
+        , encodeBytes (6 :: Int) provCode
         ]
   where
     encodeBytes n b = encodeField (fromIntegral n) WireLengthDelimited b

@@ -10,6 +10,8 @@ module UmbraVox.Runtime.Headless
     , createHeadlessState
     , initCoreRuntime
     , initCoreRuntimeNoConfig
+    , initCoreRuntimeWith
+    , initCoreRuntimeNoConfigWith
     ) where
 
 import Control.Concurrent (threadDelay)
@@ -22,9 +24,12 @@ import System.IO (hPutStrLn, stderr)
 
 import UmbraVox.App.Config (AppConfig(..))
 import UmbraVox.App.ConfigFile (loadConfigFile, applyConfigFile, verifyConfigHash)
+import UmbraVox.App.MVPGate (validateMVPConfig)
 import UmbraVox.App.RuntimeLog (logEvent)
-import UmbraVox.App.Startup (newDefaultAppConfig, initializeLocalIdentity)
+import UmbraVox.App.Startup
+    ( newDefaultAppConfig, initializePersistentIdentityWith )
 import UmbraVox.Crypto.Random (initCSPRNG)
+import UmbraVox.Crypto.SecureBytes (SecureBytes)
 import UmbraVox.Network.Discovery (discoverPeers)
 import UmbraVox.App.State (CoreState(..), newCoreState)
 import UmbraVox.App.Types (SessionInfo(..))
@@ -45,7 +50,18 @@ data HeadlessConfig = HeadlessConfig
 -- Returns an 'AppConfig' for callers that need direct access, plus the
 -- resolved identity key.
 initCoreRuntime :: Maybe Int -> Bool -> IO (AppConfig, IdentityKey)
-initCoreRuntime mPort skipConfigVerify = do
+initCoreRuntime mPort skipConfigVerify =
+    initCoreRuntimeWith mPort skipConfigVerify Nothing
+
+-- | Like 'initCoreRuntime' but with an optional interactive passphrase
+-- prompt for the encrypted identity store.  Headless callers pass
+-- 'Nothing' and fail closed; the TUI passes a no-echo prompt.
+initCoreRuntimeWith
+    :: Maybe Int
+    -> Bool
+    -> Maybe (IO (Maybe SecureBytes))
+    -> IO (AppConfig, IdentityKey)
+initCoreRuntimeWith mPort skipConfigVerify mPrompt = do
     initCSPRNG
     appCfg <- newDefaultAppConfig
     -- Layer 1: apply config file (overrides compile-time defaults)
@@ -60,14 +76,24 @@ initCoreRuntime mPort skipConfigVerify = do
         Left err | skip -> hPutStrLn stderr ("WARNING: " ++ err ++ " (verification skipped)")
         Left err -> do
             hPutStrLn stderr ("FATAL: " ++ err)
-            hPutStrLn stderr "Refusing to load config. Use --skip-config-verify or UMBRAVOX_SKIP_CONFIG_VERIFY=1 to override."
+            hPutStrLn stderr "Refusing to load config. Use --skip-config-verify or \
+                \UMBRAVOX_SKIP_CONFIG_VERIFY=1 to override."
             exitFailure
         Right () -> pure ()
     -- Layer 2: apply explicit port override from caller (CLI flags etc.)
     case mPort of
         Just p  -> writeIORef (cfgListenPort appCfg) p
         Nothing -> pure ()
-    identity <- initializeLocalIdentity appCfg
+    -- Layer 3: strict MVP profile gate (MVP-03).  Fail closed before any
+    -- listener, discovery source or storage backend starts.
+    mvpGate <- validateMVPConfig appCfg
+    case mvpGate of
+        Left violations -> do
+            hPutStrLn stderr "FATAL: configuration violates the strict MVP profile:"
+            mapM_ (\v -> hPutStrLn stderr ("  - " ++ v)) violations
+            exitFailure
+        Right () -> pure ()
+    identity <- initializePersistentIdentityWith appCfg mPrompt
     -- M24.2: run static discovery sources (env var, config file, DNS)
     discovered <- discoverPeers (cfgDiscoveryManager appCfg)
     when (not (null discovered)) $
@@ -78,14 +104,30 @@ initCoreRuntime mPort skipConfigVerify = do
 -- | Like 'initCoreRuntime' but skips reading the config file.
 -- Used when --no-config is passed on the CLI.
 initCoreRuntimeNoConfig :: Maybe Int -> IO (AppConfig, IdentityKey)
-initCoreRuntimeNoConfig mPort = do
+initCoreRuntimeNoConfig mPort = initCoreRuntimeNoConfigWith mPort Nothing
+
+-- | Like 'initCoreRuntimeNoConfig' but with an optional interactive
+-- passphrase prompt for the encrypted identity store.
+initCoreRuntimeNoConfigWith
+    :: Maybe Int
+    -> Maybe (IO (Maybe SecureBytes))
+    -> IO (AppConfig, IdentityKey)
+initCoreRuntimeNoConfigWith mPort mPrompt = do
     initCSPRNG
     appCfg <- newDefaultAppConfig
     -- Skip config file; hardcoded defaults from newDefaultAppConfig apply.
     case mPort of
         Just p  -> writeIORef (cfgListenPort appCfg) p
         Nothing -> pure ()
-    identity <- initializeLocalIdentity appCfg
+    -- Strict MVP profile gate (MVP-03), fail closed.
+    mvpGate <- validateMVPConfig appCfg
+    case mvpGate of
+        Left violations -> do
+            hPutStrLn stderr "FATAL: configuration violates the strict MVP profile:"
+            mapM_ (\v -> hPutStrLn stderr ("  - " ++ v)) violations
+            exitFailure
+        Right () -> pure ()
+    identity <- initializePersistentIdentityWith appCfg mPrompt
     -- M24.2: env var discovery still runs (config file source returns nothing
     -- since --no-config only skips applyConfigFile, not ~/.umbravox/config
     -- reading by the Discovery module -- but that is harmless)

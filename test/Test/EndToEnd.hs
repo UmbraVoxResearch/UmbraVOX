@@ -6,7 +6,7 @@
 module Test.EndToEnd (runTests) where
 
 import Control.Concurrent (forkIO, MVar, newEmptyMVar, putMVar, takeMVar)
-import Control.Monad (forM_, void, when)
+import Control.Monad (forM_, void)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as BC
 import Data.IORef (IORef, newIORef, readIORef, atomicModifyIORef')
@@ -48,8 +48,8 @@ runTests = do
 ------------------------------------------------------------------------
 testTwoClientChat :: IO Bool
 testTwoClientChat = do
-    log <- newIORef []
-    (alice, bob) <- createClientPair log
+    logRef <- newIORef []
+    (alice, bob) <- createClientPair logRef
     handshakeClients alice bob
     -- Alice sends a message
     clientSend alice (BC.pack "Hello")
@@ -66,8 +66,8 @@ testTwoClientChat = do
 ------------------------------------------------------------------------
 testBidirectionalChat :: IO Bool
 testBidirectionalChat = do
-    log <- newIORef []
-    (alice, bob) <- createClientPair log
+    logRef <- newIORef []
+    (alice, bob) <- createClientPair logRef
     handshakeClients alice bob
     -- Alice sends, Bob sends
     clientSend alice (BC.pack "Hi Bob")
@@ -92,8 +92,8 @@ testBidirectionalChat = do
 ------------------------------------------------------------------------
 testTrafficEncrypted :: IO Bool
 testTrafficEncrypted = do
-    log <- newIORef []
-    (alice, bob) <- createClientPair log
+    logRef <- newIORef []
+    (alice, bob) <- createClientPair logRef
     handshakeClients alice bob
     clientSend alice (BC.pack "SECRET MESSAGE")
     -- Recv so the message is fully transmitted
@@ -103,15 +103,15 @@ testTrafficEncrypted = do
         putMVar recvResult msg
     _ <- awaitMVar "traffic encrypted: bob recv" recvResult
     -- Check traffic log for plaintext leakage
-    assertNoPlaintextInTraffic log (BC.pack "SECRET MESSAGE")
+    assertNoPlaintextInTraffic logRef (BC.pack "SECRET MESSAGE")
 
 ------------------------------------------------------------------------
 -- 4. Rapid exchange: 50 messages alternating
 ------------------------------------------------------------------------
 testRapidExchange :: IO Bool
 testRapidExchange = do
-    log <- newIORef []
-    (alice, bob) <- createClientPair log
+    logRef <- newIORef []
+    (alice, bob) <- createClientPair logRef
     handshakeClients alice bob
     -- Collect received messages
     aliceRecvd <- newIORef ([] :: [BS.ByteString])
@@ -138,8 +138,8 @@ testRapidExchange = do
 ------------------------------------------------------------------------
 testMessageOrdering :: IO Bool
 testMessageOrdering = do
-    log <- newIORef []
-    (alice, bob) <- createClientPair log
+    logRef <- newIORef []
+    (alice, bob) <- createClientPair logRef
     handshakeClients alice bob
     -- Alice sends msg-0 .. msg-19 sequentially
     forM_ [0..19 :: Int] $ \i ->
@@ -159,8 +159,8 @@ testMessageOrdering = do
 ------------------------------------------------------------------------
 testLargeMessage :: IO Bool
 testLargeMessage = do
-    log <- newIORef []
-    (alice, bob) <- createClientPair log
+    logRef <- newIORef []
+    (alice, bob) <- createClientPair logRef
     handshakeClients alice bob
     let largeMsg = BS.replicate 10240 0x42
     clientSend alice largeMsg
@@ -176,8 +176,8 @@ testLargeMessage = do
 ------------------------------------------------------------------------
 testConcurrentSends :: IO Bool
 testConcurrentSends = do
-    log <- newIORef []
-    (alice, bob) <- createClientPair log
+    logRef <- newIORef []
+    (alice, bob) <- createClientPair logRef
     handshakeClients alice bob
     -- Recv loops
     aliceRecvd <- newIORef ([] :: [BS.ByteString])
@@ -212,8 +212,8 @@ testConcurrentSends = do
 ------------------------------------------------------------------------
 testSessionConsistency :: IO Bool
 testSessionConsistency = do
-    log <- newIORef []
-    (alice, bob) <- createClientPair log
+    logRef <- newIORef []
+    (alice, bob) <- createClientPair logRef
     handshakeClients alice bob
     -- Send 100 messages (50 each way)
     aliceRecvd <- newIORef ([] :: [BS.ByteString])
@@ -239,8 +239,8 @@ testSessionConsistency = do
 ------------------------------------------------------------------------
 testFuzzMessages :: IO Bool
 testFuzzMessages = do
-    log <- newIORef []
-    (alice, bob) <- createClientPair log
+    logRef <- newIORef []
+    (alice, bob) <- createClientPair logRef
     handshakeClients alice bob
     -- Generate 200 random messages with PRNG seed 42
     let g0 = mkPRNG 42
@@ -336,7 +336,10 @@ testWireProtocolStructure = do
     if null aliceSends then
         assertEq "wire: has alice traffic" True False
     else do
-        let lastSend = head aliceSends  -- most recent (list is prepended)
+        -- The list is prepended, so the head is the most recent send.
+        let lastSend = case aliceSends of
+                (mostRecent : _) -> mostRecent
+                [] -> error "test: alice traffic vanished"
             wireBytes = teRawBytes lastSend
             wireLen = BS.length wireBytes
         -- The wire should be: 4-byte length prefix + (40-byte header + 21-byte ciphertext + 16-byte tag)

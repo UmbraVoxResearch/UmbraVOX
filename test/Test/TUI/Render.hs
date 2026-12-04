@@ -3,7 +3,7 @@
 -- esc, padR, isPfx, clampSize, sizeValid, calcLayout
 module Test.TUI.Render (runTests) where
 
-import Test.Util (assertEq, checkProperty, PRNG, nextWord32)
+import Test.Util (assertEq, checkProperty, nextWord32)
 import UmbraVox.TUI.Terminal (esc, padR, isPfx)
 import UmbraVox.TUI.Layout (clampSize, sizeValid, calcLayout)
 import UmbraVox.TUI.PaginatedList (pageItemBySlot, pageMaxIndex, slicePage, psItems, psPage, psTotalPages)
@@ -282,7 +282,7 @@ testPaginatedSliceClampsPage = do
 
 testPaginatedSlotSelection :: IO Bool
 testPaginatedSlotSelection = do
-    let xs = ["a","b","c","d","e","f","g","h","i","j","k"]
+    let xs = ["a","b","c","d","e","f","g","h","i","j","k"] :: [String]
     a <- assertEq "paginated slot picks visible second-page item" (Just "k") (pageItemBySlot 10 1 0 xs)
     b <- assertEq "paginated slot rejects missing slot" Nothing (pageItemBySlot 10 1 1 xs)
     c <- assertEq "paginated page max index" 1 (pageMaxIndex 10 xs)

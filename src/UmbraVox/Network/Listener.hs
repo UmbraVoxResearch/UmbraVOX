@@ -30,7 +30,7 @@ import Data.IORef (modifyIORef', readIORef, writeIORef)
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
 import Data.List (intercalate, stripPrefix)
-import Data.Word (Word64)
+import Data.Word (Word8, Word64)
 import System.IO.Error (isUserError, ioeGetErrorString)
 
 import UmbraVox.App.Config (AppConfig(..), ConnectionMode(..), SessionId)
@@ -94,8 +94,11 @@ runtimeProviderLabel = providerIdLabel runtimeProvider
 ipBytesToString :: ByteString -> String
 ipBytesToString bs
     | BS.length bs == 4 =
-        intercalate "." (map (show . fromIntegral) (BS.unpack bs))
+        intercalate "." (map (show . octet) (BS.unpack bs))
     | otherwise = ""
+  where
+    octet :: Word8 -> Int
+    octet = fromIntegral
 
 -- | Extract the host (IP) portion from a "host:port" address string.
 -- For IPv4 "1.2.3.4:5678" returns "1.2.3.4".
@@ -217,7 +220,7 @@ acceptLoopCore cs cbs ik port connCount ipCount listener = do
                                 pure True
                             Promiscuous -> pure True
                             Selective   -> do
-                                tofoKeys <- readIORef (cfgTofoKeys cfg)
+                                _tofoKeys <- readIORef (cfgTofoKeys cfg)
                                 let peerAddr = anyInfo at
                                 addrKeys <- readIORef (cfgTofoAddrKeys cfg)
                                 case Map.lookup peerAddr addrKeys of
