@@ -26,6 +26,26 @@ Use fresh guest evidence; retain exit status and logs. If seed, VM or toolchain 
 
 The owner-approved MVP must provide an installed-client guide with first launch, identity creation/unlock (if durable mode selected), discoverability consent, find/add/invite, out-of-band full identity verification, authenticated chat and delivery indicators, reconnect, lock/exit and remove/reset contact. LAN and independent DHT discovery plus optional private rendezvous/live relay and protected durable identities are required. Ship documented self-hostable/project-opt-in service deployment with actual cross-network evidence and no mandatory project dependency. Group create/invite/verify/join/leave/remove/rekey and live delivery are required. Never treat discovered endpoints as verified contacts. No offline delivery, history or media in MVP. See the user journey and threat boundaries in recovery/USABLE-MVP.md. Install/update/uninstall and operator instructions become release requirements under MVP-10; do not invent commands for nonexistent runtime features.
 
+## Opt-in network participation (development builds, M40.50)
+
+Nothing below is enabled unless the user sets it; a bootstrap list is data,
+not a trust root, and no setting is remembered yet (the settings dialog is
+follow-up work).
+
+| Variable | Meaning |
+|----------|---------|
+| `UMBRAVOX_DHT=1` | Start DHT participation (Noise IK node) with the app. The TUI discovery toggle starts/stops it at runtime. |
+| `UMBRAVOX_DHT_BOOTSTRAP=host:port#keyhex,…` | Bootstrap nodes seeded into the routing table. Untrusted until the handshake authenticates them. |
+| `UMBRAVOX_ADVERTISED_ENDPOINT=host:port,…` | Reachable endpoints published in presence records. Nothing is advertised while unset. |
+| `UMBRAVOX_RENDEZVOUS=host:port` | Opt-in private rendezvous service (self-hosted or project-operated). |
+| `UMBRAVOX_RENDEZVOUS_NAMESPACE=name` | Record namespace expected from that service (default `rendezvous`). |
+
+Presence is invitation-scoped: a contact can find you only after importing
+the invitation v2 you sent them (`umbravox://invite#…`), and you can find
+them by typing their full fingerprint into the connect prompt. The
+handshake verifies the responder against that fingerprint before anything
+is sent; an address never authenticates anything by itself.
+
 ## Release posture
 
 Linux x86-64 is the approved first target. All twelve charter extraction chains required before first production release. Additional platform lanes and remaining full-charter goals continue afterward under recovery/POST-MVP.md. Do not publish sensitive-use binaries until all selected gates pass, exact artifacts are independently reviewed and owner authorizes release. Historical research materials remain under doc/ and attic/.

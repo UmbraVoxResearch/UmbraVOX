@@ -1,0 +1,185 @@
+# MVP-00 — Threat Model, Attack Ledger and Candidate-Bound Evidence
+
+Status: **living document**. Every entry is tied to the work order that owns
+it and to the concrete test or gate that produces evidence. Nothing in this
+file is assurance by itself; a claim without a passing gate is BLOCKED.
+
+Owner decisions D01–D11 are approved and are not reopened here. Technical
+decisions T01–T08 remain OPEN until the measured evidence listed in
+`OWNER-DECISIONS.md` exists.
+
+## 1. Scope and trust boundaries
+
+The production MVP is a Linux x86-64 TUI client with:
+
+| Capability | Decision | Trust boundary |
+|---|---|---|
+| Encrypted persistent identity + verified contacts | D03-B | Device storage; passphrase; out-of-band fingerprint comparison |
+| Live 1:1 and group text, memory-only | D04-A | Session memory; no history at rest |
+| LAN discovery (mDNS/DNS-SD) | D01-C+, D02-B | Untrusted LAN; opt-in; source of endpoint hints only |
+| Decentralized DHT discovery | D01-C+ | Untrusted peers; authenticated records; opaque lookup keys |
+| Private rendezvous (self-hosted or project opt-in) | D05-B | Untrusted service; invitation capability; opaque records |
+| Live relay fallback | D01-C+ | Authorized relay; opaque ciphertext; no offline mailbox |
+| Full charter crypto extraction | D06-B | Build-time gate; no third-party production crypto |
+
+Non-goals for the MVP (excluded by MVP-03): peer exchange, offline mailbox,
+external bridge plugins, message history, portable export, attachments/media,
+location/image/file sharing.
+
+## 2. Assets
+
+- Long-term identity keys (Ed25519 + X25519) — compromise impersonates the
+  user permanently.
+- Passphrase and derived store key — compromise decrypts identity/contacts.
+- Contact pins (full fingerprints) — compromise enables silent MITM.
+- Session/ratchet state — compromise of memory affects live sessions only;
+  no ratchet state is persisted (D04-A).
+- Roster update signing keys and SenderKeys chains — compromise of a member
+  key affects that member's group sends until rekey/revocation.
+- Rendezvous/DHT capability values — disclosure lets an attacker read or
+  overwrite one invitation slot.
+- Metadata: IP/port, timing, packet sizes. Discovery broadcasts an ephemeral
+  per-boot ID, not a stable fingerprint.
+
+## 3. Attack ledger
+
+Each row names the threat, the control, and the evidence that must exist.
+"Gate" refers to a command that must pass; "test" refers to a suite in
+`./uv test secure-mvp` (or the named suite).
+
+| ID | Threat | Control | Evidence | Status |
+|---|---|---|---|---|
+| A01 | Identity store ciphertext tampering / truncation | AES-256-GCM with AAD, strict envelope parser, size bounds | `identity-store` (tamper/truncate/oversize) | Implemented, test pending VM |
+| A02 | Wrong passphrase oracle | No plaintext marker; GCM tag is the only signal | `identity-store` (wrong passphrase) | Implemented, test pending VM |
+| A03 | Plaintext secret on disk | Secrets only inside AEAD payload; 0600 file, 0700 dir; atomic write | `identity-store` (noPlaintext, mode) | Implemented, test pending VM |
+| A04 | Identity substitution / pin mismatch | Fingerprint = SHA-256(domain ‖ Ed ‖ X); constant-time compare; hard-fail on change | `identity-pin`, `identity-store` | Implemented, test pending VM |
+| A05 | Invitation forgery / tamper | Ed25519-signed canonical invitation; strict decoder | `identity-pin` (tamper/bad name/URI) | Implemented, test pending VM |
+| A06 | Contact-list poisoning / silent pin replacement | Contacts keyed by fingerprint; duplicates rejected; verification explicit | `chat-contacts` | Implemented, test pending VM |
+| A07 | mDNS name harvesting | No display name broadcast; ephemeral HKDF id | `mdns` (no-name, ephemeral id) | Implemented, test pending VM |
+| A08 | mDNS parser memory exhaustion / pointer loops | Packet ≤1500, bounded counts, backwards-only pointers, 128-jump budget | `mdns` (compression bounds, malformed) | Implemented, test pending VM |
+| A09 | Spoofed/ambiguous DNS-SD announcements | Exactly one PTR/SRV/TXT instance, one `id=` key, port bounds | `mdns` (ambiguous, bad TXT) | Implemented, test pending VM |
+| A10 | DHT record forgery | Ed25519-signed canonical record; namespace/TTL/freshness bounds | `dht-record` (bad signature, tamper) | Implemented, test pending VM |
+| A11 | DHT replay / stale record | Strictly monotonic timestamps + nonce set, bounded window | `dht-record` (replay window, DHT replay) | Implemented, test pending VM |
+| A12 | DHT lookup-key enumeration / fingerprint correlation | Opaque key SHA-256(domain ‖ ns ‖ capability) | `dht-record` (lookup key) | Implemented, test pending VM |
+| A13 | Raw/unsigned value stored in DHT | Store RPC accepts only signed, fresh, non-replayed records | `dht-record` (raw rejected), `dht` | Implemented, test pending VM |
+| A14 | Group roster forgery / cross-group substitution | Update bound to group id, epoch, prev hash, signer, roster | `protocol-group` (bad sig, cross-group) | Implemented, test pending VM |
+| A15 | Group epoch fork / replay | Strict epoch+1, previous-hash equality, fail-closed | `protocol-group` (fork, replay) | Implemented, test pending VM |
+| A16 | Unauthorized membership change / owner removal | Role rules; ≥1 owner; self-leave only for Member | `protocol-group` (roles, remove last owner) | Implemented, test pending VM |
+| A17 | Member key substitution without re-verification | Roster identity/key consistency check | `protocol-group` (key substitution) | Implemented, test pending VM |
+| A18 | SenderKeys distribution cross-group/epoch/roster | Context-bound sender id; plaintext context prefix verified | `group-session` (cross-context, wrong epoch) | Implemented, test pending VM |
+| A19 | Removed member sending with old session | Epoch/roster binding + roster authorization at decrypt | `group-session` (removed member) | Implemented, test pending VM |
+| A20 | Rendezvous record forgery/namespace confusion | Signed record, namespace must equal service namespace | `rendezvous` (bad signature, wrong namespace) | Implemented, test pending VM |
+| A21 | Rendezvous replay | Replay window shared with DHT record layer | `rendezvous` (replay) | Implemented, test pending VM |
+| A22 | Rendezvous enumeration / quota exhaustion | Opaque capability key, bounded keys/records, per-source rate limit | `rendezvous` (quota, rate limit, unknown key) | Implemented, test pending VM |
+| A23 | Strict-profile feature reachability | Runtime config gate + compile-time plugin gating | `build-profile`, `mvp-gate` | Implemented, test pending VM |
+| A24 | Downgrade to unverified trust mode | Strict profile rejects Swing/Promiscuous | `mvp-gate` | Implemented, test pending VM |
+| A25 | Interim/unsupported production crypto | D06-B gate: 12 primitives × 5 stages | `./uv check`, F*/Coq evidence | **BLOCKED** — extraction incomplete |
+| A26 | Proof/implementation drift | Shared specs, generated C, differential oracles | `differential-oracle`, `./uv check` | Partial; D06-B pending |
+| A27 | Build/test outside VM / host store pollution | `./uv` VM-first enforcement; preflight logging | `./uv build`, `./uv test` logs | Enforced |
+| A28 | Release without independent review | AT-12 gate; AI cannot simulate review | `./uv release` (BLOCKED) | Enforced fail-closed |
+| A29 | Metadata leakage via discovery/services | Ephemeral IDs, opaque keys, no display names | `mdns`, `dht-record`, docs | Partial; T03/T04 open |
+| A30 | DoS via unbounded group/roster/message state | 64-member cap, 64 KiB message cap, bounded codecs | `protocol-group`, `group-session` | Implemented, test pending VM |
+| A31 | Rendezvous service returns poisoned records | Client re-verifies every record (signature, namespace, freshness); invalid records dropped, not fatal | `rendezvous-client` (verified records, tamper) | Implemented, test pending VM |
+| A32 | Unverified or key-substituted contact enters a group | Only verified contacts become members; keys must hash to the pinned fingerprint | `chat-groups` (unverified rejected, key consistency) | Implemented, test pending VM |
+| A33 | Passphrase leakage (echo, environment, world-readable file) | No-echo prompt, no passphrase env var, 0600 passphrase file only for headless | startup tests + code review | Implemented, test pending VM |
+| A34 | Sybil: DHT node claims a NodeId that is not the hash of its Noise handshake key | NodeId↔key binding enforced on every authenticated message (dropped, nothing recorded); bootstrap entries must carry the key and are undialable without it | `dht-record` (binding), `dht-transport` (undialable nodes), `dht-adversarial` (48-identity Sybil flood) | Implemented, test pending VM |
+| A35 | Eclipse by a lying or sole bootstrap neighbour (filtered FIND_NODE replies) | Requires several independent bootstrap entries and the PeerManager source-diversity floor; the failure mode is asserted explicitly | `dht-adversarial` (lying neighbour eclipses; honest path succeeds) | Partially mitigated — diversity floor not yet applied to DHT bootstrap selection (gap 7) |
+| A36 | Memory exhaustion via routing-table or value-store flood | 256 buckets × (k entries + k replacements) bound; store cap 10,000 (full store retains nothing); per-connection frame (256) and Store (10) caps; global inbound cap | `dht-adversarial` (5,000-node flood, store cap), `dht-transport` (store cap) | Implemented, test pending VM |
+| A37 | Connection abuse on the DHT listener: handshake floods, non-DHT frames, stale sessions | Noise IK must complete before any frame is processed; inbound cap 128; undecryptable/non-DHT frame terminates the connection; lockstep one response per request with timeout; failed sessions evicted | `dht-transport`, `dht-service` (real TCP loopback) | Implemented, test pending VM |
+| A38 | Store-acceptance oracle (initiator learns whether a record was kept) | Generic `Pong` acknowledgement identical for accepted, rejected and policy-dropped requests; acceptance visible only through the capability-gated lookup | `dht-transport` (Store acknowledged identically) | Implemented, test pending VM |
+| A39 | DHT presence linkability to long-term identity across sessions | Fresh per-boot Noise identity whose hash is the NodeId; long-term identity keys never appear on the DHT wire | `dht-service` (identity generated per start) | Implemented, test pending VM |
+| A40 | Compiler-emitted AVX in baseline code: the binary executes instructions the CPU lacks and crashes with SIGILL (availability loss on every x86-64 CPU without AVX; observed on the build host) | Package cc-options fixed at the SSE4.2 baseline; AVX exists only in three per-translation-unit AVX2 files (`umbravox_avx2_begin.h`) and the Vale AES-GCM assembly, reachable only through EverCrypt's cpuid/XCR0 gate; `./uv check isa-baseline` scans every built object and fails if VEX appears elsewhere | `isa-baseline` gate (object scan); `hkdf`, `random`, `x3dh`, `chacha20`, `poly1305`, `keccak` suites pass on the AVX-less host (M40.47) | Implemented, verified in VM 2026-12-04 |
+| A41 | Stale verified code: GHC's mtime-only recompilation check for C sources keeps objects compiled under previous cc-options in the persistent cache, so a reviewed fix is absent from the binary while the build reports success (assurance integrity) | `vm-init` hashes the flag-bearing cabal stanzas and touches `csrc/` when they change (`syncCSourceFlags`, unit-tested); the ISA gate inspects the actual objects, not the sources | M40.46 flags alone had no effect on the cached build; M40.47 rebuild changed 20 AVX-carrying objects to the 4-object allowlist | Implemented, verified in VM 2026-12-04 |
+| A42 | Endpoint substitution at connect time: a presence record, invitation hint or DNS answer points the initiator at an attacker who presents a self-consistent PQXDH bundle; the initiator verified the bundle only against itself and would complete a session with the wrong identity while the user believed it was the contact | `handshakeInitiatorPinned` compares the bundle identity fingerprint with the contact pin before anything is sent and aborts on mismatch; `connectToContact` requires a verified contact and always pins | `tui-handshake-edge` (pinned mismatch aborts with the pinned-contact error before any key exchange; correct pin completes both sides); `tui-sim-invitation` (journey; round trip blocked on the AVX-less build host by T09) | Implemented M40.50, verified in the dev VM 2026-12-04; `connectToContact` end-to-end awaits T09 |
+| A43 | Presence slot disclosure or substitution: the invitation-scoped capability is altered in transit, or a record under the slot is replaced by another owner | Capability is inside the signed invitation body (v2); record owner pinned to the contact's Ed25519 key on resolution; lookup key is `SHA-256(domain ‖ ns ‖ capability)`; nothing derived from a fingerprint is a lookup key | `identity-pin` (tampered/truncated capability rejected), `identity-store` (capability roundtrip, 16-byte rejected), `presence-sync` (owner pin rejects substituted record on both legs; unknown slot unresolved) | Implemented M40.50, verified in the dev VM 2026-12-04 (`identity-pin`, `presence-sync` green); store persistence case awaits T09 |
+| A44 | Production timing side channel via reference primitives: ML-KEM, AES-256 block and Ed25519 point arithmetic exist only as variable-time pure Haskell; the generated FFI bridges for them are link-probe stubs that call the reference | Direct reference calls removed from `Handshake`/`PQXDH`/`Registration` (they go through the generated seam); WARNING pragmas on every reference entry point; D06-B extraction (M36B.9/.10/.12) replaces the stubs; release gate blocks on reference reachability | `./uv check assurance`, MVP-CR-03 call-graph review; GCM/T09 gap 8 for the AES-GCM variant | OPEN — blocked on D06-B |
+| A45 | Misconfigured network inputs never fail closed: `getAddrInfo` accepted port `"99999"` and bound the wrapped port; `DHT.Service.parseHostPort` rejected every bracketed IPv6 bootstrap node, pushing operators toward plaintext/legacy paths | `Transport.listenOn` raises for ports outside 1..65535 before binding; the bare-IPv6 guard applies to the bracket-stripped host only | `dht-service` (lifecycle: out-of-range port refused; `testHostPort`/`testBootstrapSpec` IPv6) | Implemented M40.52/M40.53, verified in the dev VM 2026-12-04 |
+| A46 | A stalled or prompt remote endpoint hangs the Signal bridge indefinitely, or its first message is lost: the WebSocket client read the HTTP upgrade response with a single `recv` and dropped any frame bytes that arrived with it, and had no bound on connect, upgrade or receive; a declared 64-bit frame length was turned into an `Int` without a range check | `connectSignalWSPath` reads only to the end of the headers and keeps the excess in a pending buffer the frame reader drains first; connect, upgrade and both provisioning receives are bounded (`connectTimeoutUs`, `wsHandshakeTimeoutUs`, `provisioningUuidTimeoutUs`, `provisioningMessageTimeoutUs`); lengths above `maxWSFrameBytes` are rejected; ordinary network failures surface as `Left` | `bridge-signal-registration` (loopback provisioning with separate, coalesced and split first-frame delivery, each under a 60 s bound) | Implemented M40.61, verified in the dev VM 2026-12-04: `bridge-signal-registration` 6/6, all three delivery patterns complete inside the bound |
+
+## 4. Candidate-bound evidence register
+
+Every candidate release must bind the evidence below to the exact candidate
+digest. Until the binding exists, the corresponding gate is BLOCKED.
+
+| Evidence | Produced by | Binding |
+|---|---|---|
+| Clean VM build log | `./uv build` | `build/vm-output/vm-exec.log` + candidate hash |
+| Test suite results | `./uv test secure-mvp` | suite exit status + candidate hash |
+| Static gates | `./uv check` | gate list + candidate hash |
+| F*/Coq proof inventory | `./uv check` (assurance gates) | ASSURANCE-MATRIX.md + candidate hash |
+| Differential oracle results | `./uv test differential-oracle` | suite exit status + candidate hash |
+| SBOM/manifest/digest | `./uv release` | signed manifest + candidate hash |
+| Independent review | external reviewers | AT-12 record + candidate hash |
+
+## 5. Known gaps (honest status)
+
+1. **D06-B extraction is not complete.** No primitive has the full five-stage
+   chain (F* pure spec, Low* equivalence/CT, KaRaMeL extraction, CryptoGen
+   FFI, independent expert review). Until then the production release gate is
+   BLOCKED by design. Third-party implementations remain test oracles only.
+2. **VM image bootstrap was repaired but is still being validated.** The
+   builder tag, genext2fs provisioning, preflight logging and netproxy
+   HTTP CONNECT support were fixed. The first Dev image build was lost to
+   a host OOM kill (builder VM sized at 75% of host RAM with no override);
+   `UMBRAVOX_VM_MEM_MB`/`UMBRAVOX_VM_CORES` were added and the build
+   restarted at 12 GiB. The restricted-network path (allowlist proxy)
+   still needs a run without `UMBRAVOX_BUILDER_UNRESTRICTED=1`.
+3. **TUI/runtime integration (MVP-07) is command-driven.** The encrypted
+   identity store, contact repository, group state machine and rendezvous
+   protocol are wired end to end: the TUI prompts for the passphrase with
+   no echo (`initializePersistentIdentityWith`, strict profile defaults the
+   store path), the Identity menu adds/verifies/removes contacts from
+   signed invitations with pending-by-default pins and explicit fingerprint
+   re-entry, and the Prefs menu creates groups from verified contacts and
+   performs invite/remove/rekey transitions.  A dedicated group-roster
+   overlay and QR invitation flow remain follow-up UI work.
+4. **Adversarial integration AT-01–16 (MVP-09)** is not complete.
+   `MVP-09-ACCEPTANCE-REGISTER.md` maps every gate to the in-process
+   suites that exercise its protocol-level cases (including the new
+   `dht-transport`, `dht-service` and `dht-adversarial` suites) and lists
+   the gaps. No gate may be marked passed until the exact installed
+   clients/services are exercised; all installed-artifact rows are BLOCKED
+   pending the Dev/Runtime images.
+5. **Independent review (MVP-11)** cannot be performed by an AI and is
+   outstanding by definition.
+6. **Static-gate debt cleared, compile verification pending.** The 187
+   pre-existing long lines across 57 files were wrapped; `check lint`,
+   `check format` and `check license` pass on the host binary. The
+   reformatted files and every module added since the last successful
+   build have not yet been compiled (`./uv build` requires the Dev image).
+7. **DHT bootstrap diversity is not enforced.** Bootstrap entries are
+   operator-provided (`host:port#keyhex`); nothing yet requires more than
+   one independent entry or applies the PeerManager source-diversity floor
+   when choosing which bootstrap nodes to query. A single or colluding
+   bootstrap set can eclipse a joining node (A35). The presence announce
+   hook from the application into the DHT service loop is also not wired.
+8. **Interim AES-256-GCM needs AVX + MOVBE + AES-NI + PCLMULQDQ at
+   runtime, and the build host has no AVX/MOVBE.** The C AES-256-GCM is
+   the Vale assembly (`aesgcm-x86_64-linux.S`, AVX-encoded AES-NI);
+   EverCrypt dispatches to it only when all four cpuid features are
+   present and otherwise returns `UnsupportedAlgorithm`. The build host
+   is a nested QEMU guest on a Westmere-class vCPU (AES-NI and PCLMULQDQ
+   present, AVX/MOVBE absent), so `DoubleRatchet`'s `GCMFFI.gcmEncrypt`
+   fails here and `double-ratchet`, `ratchet-persist`, `security` and
+   their dependents cannot pass on this machine (measured 2026-12-04,
+   per-suite matrix). This was invisible before M40.47 because the SIGILL
+   killed `core` at its fourth suite. The pure-Haskell
+   `UmbraVox.Crypto.GCM` is a differential oracle only and is **not** a
+   production fallback (D06 interim policy). Resolution is a decision
+   (T09): declare the Sandy-Bridge-class runtime baseline explicitly, or
+   complete the portable verified AES-256-GCM (M36B.10), or approve a
+   reviewed fallback.
+
+## 6. Decision evidence queue (T01–T09)
+
+| Decision | Evidence required | Current state |
+|---|---|---|
+| T01 protocol suite | negative/positive vectors, transcript tests | Partial (X3DH/DoubleRatchet/SenderKeys suites) |
+| T02 identity unlock KDF | KDF choice, salt/params, memory bounds | HKDF-SHA256 implemented; T02 still OPEN |
+| T03 DHT namespace/privacy | lookup-key privacy analysis, bootstrap/Sybil tests | Record layer + opaque keys implemented; T03 OPEN |
+| T04 connectivity | two-NAT feasibility, relay decision | Rendezvous protocol implemented; NAT evidence missing |
+| T05 group membership | independent review of state machine + SenderKeys composition | State machine + tests implemented; review missing |
+| T06 service auth/TLS boundary | operator docs, auth/quotas, TLS termination policy | Rendezvous auth/quotas implemented; TLS boundary OPEN |
+| T07 resource budgets | measured memory/CPU/fd budgets under load | Not measured |
+| T08 release digest | two clean builds, signed manifest, owner digest | BLOCKED pending above |
+| T09 interim AEAD runtime baseline | measured dispatch requirements of the interim AES-256-GCM (Vale: AVX + MOVBE + AES-NI + PCLMULQDQ) and the resulting unrunnable suites on the AVX-less build host; options: (a) declare a Sandy-Bridge-class (2011+) x86-64 baseline, (b) complete portable verified AES-256-GCM (M36B.10), (c) approve a reviewed non-Vale fallback | **Evidence available 2026-12-04** (threat model gap 8); decision OPEN — `double-ratchet`/`ratchet-persist`/`security` red on this host until resolved |

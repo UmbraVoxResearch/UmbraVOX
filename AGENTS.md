@@ -31,7 +31,7 @@ After ANY code change, verify it works:
 ```bash
 ./uv build                # Compiles in VM — catches build errors
 ./uv test                 # Runs tests in VM — catches regressions
-./uv check                # Runs lint/format/license/complexity/generated-headers/constant-time-branches gates
+./uv check                # Runs lint/format/license/complexity/isa-baseline/generated-headers/constant-time-branches gates
 ```
 
 After infrastructure/nix changes, verify the full pipeline:
@@ -231,6 +231,26 @@ grep -nE "error:|Failed to build|Not in scope|Couldn't match|implicit declaratio
 An empty result there means the build is clean; any match means it is red,
 regardless of what the wrapper returned.
 
+### C objects, cc-options and the ISA baseline (M40.46/M40.47)
+
+- GHC recompiles C/asm sources only when their mtimes change, so editing
+  `cc-options` in `UmbraVox.cabal` never rebuilds existing objects in the
+  persistent cache disk. `vm-init` hashes the flag-bearing cabal stanzas and
+  touches `csrc/` whenever they change (`syncCSourceFlags`); never conclude
+  that a flag change took effect without this rebuild or a cache wipe.
+- The package-wide cc-options are the x86-64 **SSE4.2 baseline**. AVX may
+  only exist in the three translation units that include
+  `csrc/hacl/umbravox_avx2_begin.h` and in the Vale AES-GCM assembly, all
+  reachable solely through EverCrypt's runtime cpuid/XCR0 gate. Never add
+  `-mavx*`/`-march=` to the cabal file or a `#pragma GCC target` elsewhere.
+  `./uv check isa-baseline` scans every built object and fails closed.
+- The build host is a nested QEMU guest on a Westmere-class vCPU (no AVX,
+  no MOVBE). The interim Vale AES-256-GCM therefore returns
+  `UnsupportedAlgorithm` here, so `double-ratchet`, `ratchet-persist`,
+  `security` and dependents are red on this host until T09 is decided.
+  This is an environmental limitation, not a regression; the pure-Haskell
+  GCM is an oracle only and must not be wired as a production fallback.
+
 ### Quick Reference
 
 ```bash
@@ -244,7 +264,7 @@ regardless of what the wrapper returned.
 ./uv vm signal run         # Boot Signal-Server runtime VM
 ./uv vm signal test        # Signal-Server integration test suite (Go, 687 lines)
 ./uv vm signal health      # Health-check Signal-Server
-./uv check               # Run lint/format/license/complexity/generated-headers/constant-time-branches gates
+./uv check               # Run lint/format/license/complexity/isa-baseline/generated-headers/constant-time-branches gates
 ```
 
 ### VM-local Nix Config (Image Builds)

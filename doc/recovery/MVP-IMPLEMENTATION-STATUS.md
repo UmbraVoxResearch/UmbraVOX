@@ -1,0 +1,444 @@
+# MVP implementation status — candidate work register
+
+Status: **working register**, updated as work lands. Claims here are limited
+to what exists in the tree and has been exercised through `./uv` in a VM.
+No entry is assurance by itself; the release gate is
+`doc/recovery/MVP-00-THREAT-MODEL.md` §4 and remains BLOCKED.
+
+## Implemented in this candidate
+
+### MVP-03 — strict profile and runtime gate
+- `src/UmbraVox/BuildProfile.hs`: `mvpStrictProfile` (cabal flag
+  `mvp-profile` → `-DMVP_PROFILE`), `MVPFeature`, allowlist/exclusion list,
+  fail-closed `requireMVPFeature`, profile description. Excluded plugins
+  (persistent message storage, PEX, chat export/import) are disabled at
+  compile time under the strict profile; identity persistence and discovery
+  remain available (discovery stays opt-in and off by default).
+- `src/UmbraVox/App/MVPGate.hs` (new): runtime configuration gate. Rejects
+  PEX, message-history DB/autosave/persistence preference, Swing and
+  Promiscuous trust modes, excluded discovery sources and compile-time
+  plugin leaks. Called from `initCoreRuntime`/`initCoreRuntimeNoConfig`
+  before any listener or storage backend starts; exits fail-closed.
+- `src/UmbraVox/App/Startup.hs`: discovery defaults off in the strict
+  profile.
+
+### MVP-ID-01/02 — identity, pins, contacts, encrypted store
+- `src/UmbraVox/Identity/Pin.hs` (new): full fingerprint
+  `SHA-256("UmbraVox-Identity-v1" ‖ Ed25519 ‖ X25519)`, display formatting,
+  strict parsing, constant-time equality, signed invitations with bounded
+  endpoints and printable-ASCII names, `umbravox://invite#…` URIs.
+- `src/UmbraVox/Chat/Contacts.hs` (replaced placeholder): fingerprint-keyed
+  contact repository, pending-by-default, explicit verification, duplicate
+  pin rejection, 256-entry bound.
+- `src/UmbraVox/Identity/Store.hs` (new): `UVSTORE1` envelope, random
+  per-install salt, HKDF-SHA256 wrapping key, AES-256-GCM payload with
+  AAD, atomic `0600` write with `fsync`+`rename`, `0700` directory only on
+  creation, strict payload/size/contact bounds, identity binding check.
+- `src/UmbraVox/App/Startup.hs`: `initializePersistentIdentity` unlock/
+  create path (`UMBRAVOX_IDENTITY_STORE` + `0600` passphrase file),
+  `addPersistentContact`, `removePersistentContact`,
+  `markPersistentContactVerified` (memory-first, disk write, rollback on
+  failure). `Runtime.Headless` now uses the persistent path.
+- `AppConfig` gained `cfgContacts` and `cfgIdentityStore`.
+
+### MVP-NET-01 — standards-conformant LAN discovery
+- `src/UmbraVox/Network/MDNS.hs` (rewritten): RFC 1035 framing, RFC 6762/6763
+  PTR/SRV/TXT records, ephemeral HKDF-SHA-512 TXT id, no display name,
+  strict bounded parser (1500-byte packet, count limits, backwards-only
+  compression pointers with 128-jump budget, label/port/instance checks,
+  one `id=` key), bounded peer cache with active pruning.
+
+### MVP-NET-DHT — authenticated DHT records
+- `src/UmbraVox/Network/DHT/Record.hs` (new): signed canonical record
+  (namespace, owner, timestamp, expiry, payload, nonce), signature and
+  freshness/TTL/future-skew verification, opaque
+  `SHA-256(domain ‖ ns ‖ capability)` lookup keys, bounded replay window
+  with strictly monotonic timestamps and nonce tracking.
+- `src/UmbraVox/Network/DHT.hs`: `Store` RPC now accepts only signed, fresh,
+  non-replayed records and rejects raw values; value store bounded to
+  2048 bytes; `DHTState` carries the replay window.
+- Node identity binding (DHT-NET §1.7): `DHTNode` carries the 32-byte static
+  Noise key (`dhtPublicKey`, zero-encoded when unknown on the wire);
+  `handleMessageWith` drops any message whose sender NodeId is not
+  `SHA-256(handshake key)`; `updateSender` preserves learned keys/addresses.
+- Presence announcements (`uv-presence` namespace, capability-gated lookup
+  keys, `publishPresence`/`resolvePresence` with owner pinning).
+
+### MVP-NET-DHT — Noise IK transport and running node (M24.4.4 / M24.4.1 / M24.4.7)
+- `src/UmbraVox/Network/DHT/Transport.hs` (new): `AppDHT` payload codec,
+  length-prefixed Noise frames bounded by `maxFrameSize`, `DHTNodeIdentity`
+  (NodeId = SHA-256(static key)), fail-closed `verifiedPeerKey`, outbound
+  session pool with lockstep request/response, timeout and one stale-session
+  retry, inbound `serveDHTConnection` with sender binding, frame and store
+  caps, connection termination on undecryptable/non-DHT frames.
+- `src/UmbraVox/Network/DHT/Service.hs` (new): bootstrap spec
+  `host:port#keyhex` (bare addresses rejected), TCP connector, dedicated
+  listener port (`defaultDHTPort = 7854`, `cfgDHTPort`), inbound connection
+  cap, maintenance loop (FIND_NODE self-refresh, expiry, announce hook).
+- `Discovery.startDHT/stopDHT` now run the service; the `DiscDHT` discovery
+  toggle in the TUI starts/stops it and keeps `cfgDHTEnabled` in sync.
+- Decisions and reviewer notes: `doc/recovery/MVP-09-ACCEPTANCE-REGISTER.md`.
+
+### MVP-NET-03 — private rendezvous service protocol and client
+- `src/UmbraVox/Network/Rendezvous.hs` (new): bounded `UVREN1` frame codec,
+  REGISTER/LOOKUP/RESPONSE/OK/ERROR messages, namespace-bound signed
+  records, shared replay window, opaque capability lookup keys, bounded
+  keys/records, per-source fixed-window rate limit, TTL pruning. Suitable
+  for self-hosting and for an opt-in project instance; never a required
+  dependency.
+- `src/UmbraVox/Network/Rendezvous/Client.hs` (new): untrusted-service
+  client boundary.  Bounded frame reader (`parseFrameHeader`, `recvFrame`),
+  endpoint payload codec (`UVEP1`), `publishRecord`, `lookupRecords`, and
+  `lookupVerifiedRecords`, which re-verifies every returned record's
+  signature, namespace and freshness before an endpoint hint can be used.
+  A poisoned record is dropped rather than failing the whole lookup.
+
+### MVP-NET-DHT / MVP-NET-03 — application presence wiring (M40.49/M40.50)
+- **Finding (M40.49, zero-warning build):** the library carried ten
+  pre-existing warnings and the executables/test suites ~115 more.  Fixed:
+  `X3DH` deriving strategy; `KeyStore._ksPassphrase` (retained, unused);
+  `Handshake.genPQPreKey` and `PQXDH` now call the generated FFI seam
+  (`FFI.MLKEM768`) instead of the reference module directly; the Signal
+  provisioning CBC decrypt goes through `FFI.AES256` in IO; `Relay` entry
+  points that reach the reference Ed25519 point arithmetic carry explicit
+  `WARNING` pragmas (module excluded from the MVP); `TUI.Input` unused
+  matches/imports/shadowing, the insert-link dialog now reuses
+  `wrapSelectionMarkersLink` (previously dead code) and honours the current
+  selection; test-suite warnings (unused imports, `head`/`tail`, incomplete
+  patterns, type defaults) fixed file by file; test-only oracle use of
+  WARNING-annotated reference primitives is marked with
+  `OPTIONS_GHC -Wno-deprecations` plus a comment, never by switching
+  vectors to the FFI.  **Caveat recorded under MVP-CR-03:** the generated
+  `FFI.MLKEM768`, `FFI.AES256` and `FFI.Ed25519Extended` bridges still
+  delegate to the Haskell reference (link-probe-only C); routing calls
+  through them fixes the call graph, not the timing side channel — the
+  D06-B extraction is what replaces them.
+- **Finding (M40.50, presence slots were not wireable):** the DHT/rendezvous
+  design requires invitation-scoped capabilities ("the capability comes only
+  from an invitation"), but the `UVINV1` invitation carried none, the store
+  persisted none, and `Discovery.startDHT` always passed `Nothing` as the
+  announce hook.  **Fix:** invitation v2 (`signInvitationWith`,
+  `deriveInvitationCapability`: HKDF-SHA-256 over the inviter's identity
+  seed and the invitee's full fingerprint, so the inviter can always
+  recompute the slot and nothing else needs persisting on its side); the
+  capability sits inside the signed body, v1 still decodes with an empty
+  capability; `StoredContact.scCapability` persisted in payload v2 (v1
+  stores decode); `UmbraVox.Network.PresenceSync` publishes under every
+  contact capability (DHT `Store` + optional rendezvous REGISTER, one
+  second apart, unverified/short capabilities skipped) and resolves with
+  the pinned owner on either leg; `Discovery.startDHTWith` installs the
+  hook; `TUI.RuntimeNetwork` provides `presenceAnnounceHook`,
+  `startDHTParticipation`/`stopDHTParticipation`, the rendezvous-only
+  presence timer (`startPresenceSync`/`stopPresenceSync`, 900 s, only while
+  the DHT node is not running) and `connectToContact`: typing a contact's
+  full fingerprint into the connect prompt resolves its presence and
+  connects.  Opt-in inputs are environment data, not a trust root:
+  `UMBRAVOX_DHT=1`, `UMBRAVOX_DHT_BOOTSTRAP=host:port#key,…`,
+  `UMBRAVOX_ADVERTISED_ENDPOINT=host:port,…` (nothing is advertised unless
+  set), `UMBRAVOX_RENDEZVOUS=host:port`, `UMBRAVOX_RENDEZVOUS_NAMESPACE`.
+  TUI journey: Identity ▸ "Create Invitation" prompts for the invitee's
+  full fingerprint (the capability is bound to it), derives the slot and
+  shows the signed v2 URI in a read-only overlay (`DlgInvitation`);
+  "Add Contact" on the invitee's side stores the capability.  Presence is
+  published under every stored (received) capability and resolved under the
+  capability granted to that contact (`deriveInvitationCapability` of our
+  seed and their fingerprint), so no granted-slot state is kept.  A prompt
+  callback that opens another dialog now keeps it open (`submitPrompt`).
+- **Finding (M40.50, initiator never pinned the responder):** the PQXDH
+  initiator verified the prekey bundle for internal consistency only; a
+  substituted endpoint (presence record, invitation hint, DNS) could
+  present any self-consistent identity and the user would connect to it
+  believing it was the contact.  The responder side already had
+  `trustCheck`; the initiator had no equivalent.  **Fix:**
+  `handshakeInitiatorPinned` compares the bundle's identity fingerprint with
+  the expected contact pin before anything is sent (fail-closed abort);
+  `connectToContact` uses it, and requires a verified contact.  Manual
+  address connections remain unpinned by design (there is no pin) and the
+  TUI shows the connected endpoint, not a contact name.
+- **Verified (dev VM, 2026-12-04, build M40.63 zero warnings/errors):**
+  `identity-pin` green (v1/v2 invitations, tampered/truncated capability
+  rejected); `presence-sync` green over a real Noise IK DHT service and a
+  TCP rendezvous server (DHT publish/resolve, owner pin rejects a
+  substituted record, unknown slot unresolved, rendezvous leg, no-legs);
+  `tui-handshake-edge` green including the new pinned cases (wrong pin
+  aborts before any key exchange with the pinned-contact error, correct pin
+  completes both sides); `tui-sim-invitation` store-free cases green
+  (menu entry, malformed fingerprint rejected, locked store refuses); its
+  round trip is **blocked on this build host** because the encrypted
+  identity store needs AES-256-GCM (T09 cascade) — the suite reports the
+  blocker instead of passing silently.  `identity-store` is in the same
+  cascade, so its capability-persistence case still awaits an
+  AVX/MOVBE-capable machine.
+
+### M40.51–M40.60 — completing the invitation journey and the verification pass
+- **Finding (M40.51, tree did not compile):** the M40.50 UI patch had
+  stopped half-way: `DlgInvitation`/`asInvitationURI` existed but nothing
+  rendered or produced an invitation; `RuntimeNetwork` did not export the
+  participation functions, imported `handshakeInitiatorPinned` from an
+  explicit import list that lacked it, and `Identity.Store.lookupContact`
+  was not exported.  **Fix:** `Render` draws the invitation overlay;
+  `RuntimeCommand` gains `CmdCreateInvitation` (Identity ▸ "Create
+  Invitation"), `commandForMenuItem MenuIdentity 7`, and
+  `createInvitationFor` (derives the slot, signs invitation v2, shows the
+  URI); `Input.submitPrompt` keeps a dialog the callback opened; exports
+  completed.  Resolution now derives the capability *granted* to the
+  contact (`deriveInvitationCapability` of our seed and their fingerprint)
+  instead of the stored one — the stored capability is the slot we publish
+  under.
+- **Finding (M40.52, `DHT.Service.parseHostPort` rejected every bracketed
+  IPv6 address):** the bare-IPv6 guard tested the raw host, so
+  `"[::1]:9000"` and any `[v6]:port#key` bootstrap node was rejected
+  (`dht-service` 1/4).  **Fix:** the guard applies to the bracket-stripped
+  host unless the raw host was bracketed.  Verified: `dht-service`
+  `testHostPort`/`testBootstrapSpec` green.
+- **Finding (M40.53, `Transport.listenOn` accepted an out-of-range port):**
+  `getAddrInfo` took the port as a string and `"99999"` bound the wrapped
+  port, so a misconfigured listen port never failed closed.  **Fix:**
+  ports outside 1..65535 raise before binding.  Verified: `dht-service`
+  lifecycle case.
+- **Finding (M40.54, `regression-net` mDNS cases assumed the legacy wire
+  format):** two M10.4.13 tests built announcements with a 4-byte identity
+  and a free-form name; the strict parser (32-byte identity, no name)
+  correctly rejects them.  **Fix:** tests use a full identity and state the
+  format.  Verified: `regression-net` 15/15.
+- **Finding (M40.55, test bug, not production):** the new `presence-sync`
+  suite defined its capability as `BS.pack [7, 7 .. 70]` — an arithmetic
+  sequence with step 0, i.e. an infinite list — which exhausted the VM's
+  memory (OOM-killed the guest) instead of failing.  **Fix:** 32-byte
+  capability; the suite now runs each leg under a 60 s bound and exits on
+  the first overrun, with line-buffered phase output so a hang is named
+  before the harness bound fires.
+- **Zero-warning completion:** remaining test warnings (`EndToEnd`,
+  `CryptoIntegrity`, delegate-edited files) fixed; `cabal build all`
+  reports no compiler warning or error (library, 8 executables, 175-module
+  test suite).
+- **Classification on this host (T09 cascade, not regressions):**
+  `identity-store`, `tui-sim-invitation` round trip, `tui-sim-runtime`
+  (ratchet send), `tui-actions`, `tui-paths`, `hardening-recovery`,
+  `app-startup`, `identity-startup`, `m11-*`, `regression-m7` fail with
+  `AES-256-GCM: AES-NI not available on this CPU` or a swallowed exception
+  on the same path.  Green in the focused run: `differential`, `mdns`,
+  `regression-net`, `fuzz-inputs`, `protocol-group`, `chat-api`,
+  `chat-contacts`, `tui-render`, `tui-input`, `tui-types`,
+  `tui-handshake`, `tui-handshake-edge`, `tui-sim-dialogs`,
+  `tui-sim-workflows`, `bridge-signal-registration`, `dos-mitigation`,
+  `rendezvous`, `rendezvous-client`, `presence`, `presence-sync`,
+  `identity-pin`, `dht-service`; `check-isa-baseline.sh` OK.
+- **Finding (M40.61, `Bridge.Signal.WebSocket` upgrade read dropped the
+  server's first frame; no wait was bounded):** `connectSignalWSPath` read
+  the 101 response with a single `recv` and checked only the first 32
+  bytes for `"101"`.  When the server sent the upgrade response and its
+  first WebSocket frame close together (Signal-Server assigns the
+  provisioning UUID immediately after the handshake), both arrived in that
+  one read and the frame bytes were discarded; the provisioning session
+  then waited forever for a message that had already been delivered.
+  Observed as an intermittent `bridge-signal-registration` hang: green in
+  one focused run, EXIT=124 (300 s bound) in the next.
+- **Vulnerability:** liveness and correctness of the Signal bridge — a
+  prompt server or a coalescing path made the client lose its first
+  message, and because connect, upgrade and every receive were unbounded,
+  a stalled or malicious server pinned registration open indefinitely.
+  `runProvisioning` also promised `Either` but let a refused connection
+  escape as an exception, and a declared 64-bit frame length was converted
+  to `Int` unchecked (negative lengths threw; huge ones looped).
+  Threat-model row A46.
+- **Fix:** `connectSignalWSPath` reads up to the end of the HTTP header
+  block (16 KiB cap), parses the status line's code instead of searching
+  for `"101"`, and keeps the excess in a new `wscPending` buffer that the
+  frame reader (`recvExactB`) drains first; `boundedRead` runs socket
+  reads in a forked thread and shuts the socket down on expiry (a
+  blocking `safe` FFI receive is not interruptible by `timeout` alone);
+  `recvWSMessageWithin` bounds a receive and marks the connection
+  disconnected on expiry (`WSTimeout`); short reads of fixed-width fields
+  and of the payload are reported as closed instead of throwing; lengths
+  above `maxWSFrameBytes` (16 MiB) are parse errors; resolver, connect and
+  upgrade failures are `Left` and the socket is closed on every path.
+  `runProvisioning` catches `IOException` and always disconnects
+  (`finally`); the UUID receive is bounded by
+  `provisioningUuidTimeoutUs` (30 s), the provisioning message by
+  `provisioningMessageTimeoutUs` (600 s, a user-time budget for the QR
+  scan).  Test: the loopback server now delivers the 101 response and its
+  first frame separately, coalesced in one send, and split across the
+  header boundary (regressions for the dropped-frame race); both server
+  sockets are closed and the completion `MVar` filled on every path, and
+  the exchange runs under a 60 s bound so a regression fails instead of
+  stalling the suite.
+- **Verified (dev VM, 2026-12-04):** `./uv build` with no compiler warning
+  or error; `bridge-signal-registration` 6/6 — the loopback flow completes
+  for separate, coalesced and split first-frame delivery, none approaching
+  the 60 s bound; `signal-session` and `bridge-umbraclaw` green.
+  `signal-compat` and `signal-wire-compat` still fail silently after their
+  KDF / bridge-session phases: they are in the T09 cascade (unchanged by
+  this fix; they do not touch the WebSocket client).
+
+### MVP-GRP-01/02 — group state machine and SenderKeys binding
+- `src/UmbraVox/Protocol/Group.hs` (new): random 32-byte `GroupId`, strictly
+  monotonic `Word64` epoch, fingerprint-keyed roster, Owner/Admin/Member
+  rules, ≥1 owner invariant, signed `RosterUpdate` bound to
+  `(groupId, epoch, prevRosterHash, signer, roster)`, fork/replay/cross-
+  group/unknown-signer/bad-signature rejection, key-substitution rejection,
+  roster identity/key consistency check.
+- `src/UmbraVox/Crypto/Signal/GroupSession.hs` (new): context-bound
+  SenderKeys (`UVGS1 ‖ groupId ‖ epoch ‖ rosterHash ‖ memberId`), strict
+  message codec (`UVGM1`, bounded), plaintext context verification before
+  returning plaintext, epoch/roster/authorization checks on encrypt and
+  decrypt.
+- `src/UmbraVox/Chat/Groups.hs` (new): application-facing group journeys.
+  Groups are created from verified contacts only; the contact's public keys
+  must hash to its pinned fingerprint.  Invite, remove and rekey are signed
+  `RosterUpdate` transitions applied through the fail-closed state machine
+  and stored only on success.  A rekey advances the epoch (and therefore
+  the roster hash) without changing membership.  Group state is memory-only
+  in the MVP profile.  `AppConfig` gained `cfgGroups`.
+- `src/UmbraVox/TUI/RuntimeCommand.hs` + `src/UmbraVox/TUI/Types.hs`
+  (MVP-07): Identity menu items Add/Verify/Remove Contact (invitation
+  parsing, signature verification, pending-by-default pins, explicit
+  fingerprint re-entry to verify) and Prefs menu items Create/Invite/
+  Remove/Rekey Group.  Contact records now carry their public keys so a
+  verified contact can become a group `Member`.
+
+### MVP-07 — TUI journeys (interactive unlock and contacts)
+- `src/UmbraVox/App/Startup.hs`: `initializePersistentIdentityWith` accepts
+  an optional interactive passphrase prompt.  The strict profile defaults
+  the store path to `$UMBRAVOX_DATA/identity.store` (or
+  `~/.umbravox/identity.store`) and fails closed when no passphrase is
+  available; headless callers keep the passphrase-file path.
+- `src/UmbraVox/Runtime/Headless.hs`: `initCoreRuntimeWith` /
+  `initCoreRuntimeNoConfigWith` thread the prompt through the shared init
+  path; the existing functions are wrappers that pass `Nothing`.
+- `app/umbravox/Main.hs`: `promptPassphrase` prompts with no echo and
+  restores echo even on failure; it never writes the passphrase to a file
+  or the environment.
+
+### MVP-00 — threat model and evidence register
+- `doc/recovery/MVP-00-THREAT-MODEL.md` (new): assets, 30-row attack ledger
+  with evidence mapping, candidate-bound evidence register, honest gaps,
+  T01–T08 evidence queue.
+
+### Build system repairs (host bootstrap)
+- Builder release tag fixed (`builder-v0.5.0` 404 → `v0.5.0`), preflight
+  failures logged, project-local `genext2fs` provisioning, netproxy HTTP
+  CONNECT support plus GitHub/nixpkgs allowlist, builder proxy environment,
+  explicit logged `UMBRAVOX_BUILDER_UNRESTRICTED` bootstrap escape hatch.
+
+### M40.46/M40.47 — SIGILL on every HMAC-SHA-512 FFI call (resolved)
+- **Finding:** `umbravox-test hkdf` (and `x3dh`, `random`) died with exit
+  132 on the build host. Kernel log: `trap invalid opcode ip:ba5671 … in
+  umbravox-test`; the instruction was `c5 f9 ef c0 vpxor %xmm0,%xmm0,%xmm0`,
+  the second instruction of `Hacl_HMAC_compute_sha2_512`. The executable
+  contained 9,237 VEX-encoded instructions across scalar C (HMAC, SHA-2,
+  SHA-3, fiat X25519/Ed25519 bridges): GCC auto-vectorization under the
+  package-wide `-mavx -mavx2` cc-options. The host vCPU (nested QEMU on a
+  Westmere-class Xeon E5620) has no AVX.
+- **Vulnerability:** availability — any x86-64 CPU without AVX crashed at
+  the first HACL call (identity unlock, X3DH, CSPRNG reseed). Secondary
+  assurance defect (A41): M40.46 removed the flags from `UmbraVox.cabal`
+  but GHC's recompilation check for C sources is mtime-only, so the
+  persistent `/cache/dist-newstyle` kept the AVX objects and the "fixed"
+  build still crashed. An earlier object scan grepped for `ymm` and missed
+  VEX-encoded `xmm` instructions.
+- **Fix:** (1) `vm-init.syncCSourceFlags` hashes the flag-bearing cabal
+  stanzas and touches `csrc/` when they change (unit test
+  `tools/cmd/vm-init/main_test.go`); (2) the three AVX2 translation units
+  (`Hacl_Chacha20_Vec256.c`, `Hacl_AEAD_Chacha20Poly1305_Simd256.c`,
+  `Hacl_MAC_Poly1305_Simd256.c`) enable the ISA per file through the
+  project-owned `csrc/hacl/umbravox_avx2_{begin,end}.h` (`#pragma GCC
+  push_options` + `target("avx2,avx,bmi,bmi2")`), compiled successfully
+  with the baseline cc-options; (3) `bridge_chacha20poly1305.c` arms
+  `EverCrypt_AutoConfig2_init()` before dispatch (previously the SIMD
+  paths were only reachable if an AES-GCM call had run first); (4) new
+  `./uv check isa-baseline` gate (`scripts/check-isa-baseline.sh`) scans
+  every built object and fails if VEX appears outside the four runtime-
+  gated objects, plus source rules (no global `-mavx*`/`-march=`, pragma
+  only in the project header, dispatch gates present).
+- **Verified (dev VM, 2026-12-04):** `./uv build` clean (only the
+  GHC-42258 unused-packages notices); objects containing VEX: exactly
+  `aesgcm-x86_64-linux.o` (Vale) + the three AVX2 TUs; zero in every
+  other C object and every Haskell object; `Hacl_HMAC_compute_sha2_512`
+  prologue is plain `push`/`mov`; suites `hkdf`, `random`, `x3dh`,
+  `chacha20`, `poly1305`, `keccak` pass (exit 0); no kernel trap lines.
+- **Consequence surfaced (T09, threat-model gap 8):** with the SIGILL gone
+  the core run reaches the ratchet suites, which fail on this host because
+  the interim C AES-256-GCM (Vale) requires AVX + MOVBE + AES-NI +
+  PCLMULQDQ and the host vCPU lacks AVX/MOVBE. Decision needed; see T09.
+
+## Tests added (must pass through `./uv` before any claim)
+
+| Suite | Coverage |
+|---|---|
+| `build-profile` | allowlist/exclusion invariants, profile-aware gate |
+| `mvp-gate` | default config valid; PEX, Swing/Promiscuous, PEX discovery rejected in strict builds |
+| `identity-startup` | first launch creates store, restart preserves identity and contacts, wrong passphrase fails closed |
+| `identity-pin` | fingerprint shape/parse/equality, invitation sign/verify/tamper/URI/bounds |
+| `identity-store` | create/unlock/restart, wrong passphrase, contact persistence, tamper/truncate/oversize, 0600, no plaintext secret |
+| `protocol-group` | initial state, roster codec/tamper, update/replay/fork/bad-signature/cross-group, role rules, owner invariant, key substitution, duplicates |
+| `group-session` | context codec, roundtrip, tampered wire, wrong epoch, removed member, cross-context distribution, decode rejects |
+| `dht-record` | record sign/verify/freshness/replay, opaque keys, authenticated DHT store/find, raw/expired/replay rejection |
+| `rendezvous` | register/lookup, bad signature, namespace, expiry, replay, quota, rate limit, malformed, unknown key, pruning |
+| `rendezvous-client` | endpoint payload codec, strict frame header parsing (magic/version/size), lookup frame decode, untrusted-record re-verification (namespace/signature/freshness/tamper) |
+| `chat-groups` | create from verified contacts, unverified rejected, invite/remove epoch advance, rekey hash change, duplicate invite, unknown group |
+| `mdns` | DNS-SD wire format, no display name, compression bounds, TXT/SRV codecs, ambiguous/bad TXT rejection, discovery flow, peer cap/prune, ephemeral id |
+| `chat-contacts` | repository add/lookup/duplicate/remove/verify/bound |
+| `dht` | updated to require signed records for `Store`/`FindValue`; raw-store rejection; pubkey codec round-trip |
+| `dht-record` | … plus presence announce/publish/resolve (owner pinning, unknown capability) and NodeId↔key binding (match recorded, mismatch dropped, unauthenticated preserves learned key) |
+| `dht-transport` | payload/frame codecs and rejections, identity binding, pooled session reuse, undialable nodes, stale-session retry, spoofed sender drop, store cap, non-DHT termination, misconfigured identity refusal |
+| `dht-service` | address/bootstrap-spec parsing and rejections, fail-closed start, identity/state binding, idempotent stop, port reuse, real TCP loopback Ping/Pong through Noise IK |
+| `bridge-signal-registration` | envelope/protobuf registration crypto (happy path, bad MAC, bad ciphertext length); loopback provisioning WebSocket with the server's first frame delivered separately, coalesced with the 101 response, and split across the header boundary; every exchange under a 60 s bound (M40.61) |
+| `dht-adversarial` | AT-13: 48-identity Sybil flood (forged claims dropped, only bound records retained), 5,000-node routing flood within structural bound, store cap saturation (full store retains nothing), 8-node ring lookup, eclipse by a lying sole neighbour asserted and honest path restored |
+| `tui-sim-settings-edge` | … plus DiscDHT toggle on the Discovery tab starts/stops the DHT node (enabled flag, source set, service registered/stopped) |
+
+Registered as `./uv test secure-mvp` (fail-closed: every listed suite must
+pass; a missing capability is a red gate, not a skip).
+
+## Known open work
+
+1. D06-B full extraction for all twelve primitives (BLOCKED; release gate).
+2. DHT transport wiring (`DHT.Transport`, `DHT.Service`, Discovery/TUI
+   start-stop) **compiles** in the Dev VM since the M40.47 rebuild (first
+   clean full build of library, 8 executables and the 173-module test suite).
+   Since M40.50 the application presence hook (owner secret, stored
+   contact capabilities, advertised endpoints, optional rendezvous leg),
+   the rendezvous-only timer and fingerprint-based `connectToContact`
+   are wired (see MVP-NET-DHT above).  Remaining: a settings dialog for
+   bootstrap nodes / advertised endpoints / rendezvous target (today
+   environment data only, M24.5.1), eclipse/Sybil stress with ≥ 8
+   simulated nodes, and verification of the restricted-network builder
+   path without `UMBRAVOX_BUILDER_UNRESTRICTED=1`.
+8. **First per-suite run of the core matrix (137 suites, dev VM, 2026-12-04,
+   after the M40.47 SIGILL fix):** 90 green, 47 red. The red set splits into
+   (a) the AES-256-GCM availability cascade (threat-model gap 8 / T09):
+   `double-ratchet`, `ratchet-persist`, `security`, `fuzz`, `integration`,
+   `export`, `chat-session`, `pq-wrapper`, `sender-keys(-edge)`,
+   `signal-compat`, `signal-wire-compat`, `identity-store`, `group-session`,
+   `tui-paths`/`tui-actions`, `regression*`, `m11-*`, `audit-*` — every one
+   of these reaches `GCMFFI` through DoubleRatchet / SenderKeys / PQWrapper /
+   Identity.Store / Storage.Encryption / Export; (b) genuine defects that
+   the SIGILL had hidden, fixed under M40.48: HKDF differential compared
+   SHA-256 (reference) with SHA-512 (FFI `hkdf`) and "diverged" on every
+   vector; `parseHostPort` rejected every bracketed IPv6 bootstrap spec;
+   the rendezvous/DHT-presence endpoint payload decoder assumed a six-byte
+   magic while `"UVEP1"` is five bytes (nothing could ever be decoded);
+   mDNS `parseIdTXT` returned the 64-character hex text where 32 key bytes
+   were required, so every announcement — including our own — was rejected
+   (`mdns`, `regression-net`, `fuzz-inputs`); same-epoch group forks were
+   reported as `EpochNotMonotonic` instead of `ForkDetected` (state now
+   records the parent roster hash); the contact-bound test reused an
+   existing one-byte fingerprint; the provider-catalog count was stale after
+   the UmbraClaw manifest (13 → 14). Verification of these fixes: see the
+   next matrix run recorded below once executed.
+3. AT-01–16 adversarial integration on installed artifacts (MVP-09).
+4. Independent review (MVP-11) — cannot be performed by an AI.
+5. TUI group journeys are command-driven (menu + prompt); a dedicated
+   group roster overlay and invitation QR flow are follow-up UI work.
+6. The 187-line pre-existing `check lint` debt is cleared (all >120-char
+   lines in `src/` and `test/` wrapped; `check lint` passes on the host
+   binary). Compile verification is complete: the M40.47 rebuild compiled the
+   whole tree with zero code warnings except ten pre-existing ones in files
+   not yet touched (X3DH, PQXDH, KeyStore, Relay, Handshake,
+   Bridge/Signal/Registration) — cleaned under M40.51–M40.60: `./uv build`
+   reports no compiler warning. The builder VM OOM-killed the host on 2026-12-04 (75% of
+   MemTotal, no override); `UMBRAVOX_VM_MEM_MB`/`UMBRAVOX_VM_CORES` were
+   added to `vmctl.ResolveResources` and the build restarted at 12 GiB.
+7. `doc/recovery/MVP-09-ACCEPTANCE-REGISTER.md` maps AT-01–16 to current
+   suites and lists the gaps; it is a DRAFT until regenerated from a real
+   run with the candidate hash.

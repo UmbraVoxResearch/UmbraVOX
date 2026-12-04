@@ -95,6 +95,7 @@ QEMU is the only supported runtime hypervisor.
   ├── format                       Code formatting
   ├── license                      License headers
   ├── complexity                   Cyclomatic complexity (needs VM for binary)
+  ├── isa-baseline                 AVX confined to runtime-gated TUs (objects scanned in VM)
   ├── generated-headers            CryptoGen marker in csrc/generated/
   ├── assurance                    doc/assurance-matrix.md freshness
   └── pre-release                  10 gates (F* admits, assume inventory, etc.)

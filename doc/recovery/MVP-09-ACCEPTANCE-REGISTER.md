@@ -1,0 +1,90 @@
+# MVP-09 Acceptance Register (AT-01–AT-16)
+
+Status: **DRAFT — candidate not yet bound.** This register maps each
+acceptance gate in `EXECUTION-AND-ACCEPTANCE.md` to the test suites that
+currently exercise its protocol-level positive and negative cases, and
+records what still requires installed artifacts (Dev/Runtime VM images).
+
+Rules (from the execution document, unchanged):
+
+- "Test exact installed artifacts, not just loopback mocks." Rows that
+  only cite in-process suites are therefore **not** passing gates; they
+  are evidence that the protocol-level half of the gate is exercised.
+- "Required gate unavailable = BLOCKED/FAIL, never PASS." Every
+  installed-artifact column is BLOCKED until `build/vm/image` and the
+  runtime image exist and the gate harness (`./uv test secure-mvp`,
+  `./uv vm smoke-release`, `release secure-mvp`) runs against them.
+- "Independent review cannot be simulated by AI." AT-12 is BLOCKED by
+  construction until a human reviewer closes the scope.
+- Suite names below are the `Suite "..."` identifiers in `test/Main.hs`.
+  All rows were compiled **without** a compiler check: the Dev VM image
+  was being rebuilt while this register was written. Counts and pass
+  status are intentionally omitted; the candidate-bound version of this
+  file must be regenerated from the actual run log (`build/vm-output/
+  vm-exec.log`) with the candidate hash recorded.
+
+## Coverage matrix
+
+| Gate | In-process suites exercising positive / negative cases | Requires installed artifacts | Gaps to close before candidate binding |
+|---|---|---|---|
+| AT-01 runner/candidate binding | `mvp-gate` (fail-closed gate logic), `build-profile` (profile allowlist) | VM exec command, verdict parsing, copy/mount failure, promotion lock | Write the gate harness: exact command, verdict-file parsing, negative fixture set (missing/bad/oversize/duplicate/stale/foreign), run against a real VM boot |
+| AT-02 crypto/proof chains | `vectors-*` (8 suites), `differential-*` (10 suites incl. libsignal/SC oracles), `wycheproof`, `equivalence`, `crypto-integrity`, `codegen`, `fuzz`, `fuzz-inputs`, `audit-ct`, `mcdc` | `./uv verify` (F*), Coq build, link-probe/reference reachability, generated-headers and constant-time-branch gates under `./uv check` | D06-B extraction for all twelve primitives is **not** complete (BLOCKED); proof/reviewer inventory must be produced by the real toolchain run |
+| AT-03 verified peers communicate | `x3dh`, `pqxdh`, `pqxdh-edge`, `signal-session`, `signal-compat`, `signal-wire-compat`, `double-ratchet`, `chat-session`, `chat-wire`, `chat-wire-edge`, `identity-pin`, `safety-number`, `tui-handshake`, `tui-handshake-edge`, `m11-high-auth`, `m11-high-proto` | Two installed LAN clients | None at protocol level beyond the compiler check; installed LAN journey unwritten |
+| AT-04 ratchet out-of-order/reconnect | `double-ratchet`, `sender-keys-edge`, `ratchet-persist`, `m11-high-fs`, `m11-high-smfsia`, `hardening-recovery` | Restart/reconnect against installed peers | Memory-pressure case not identified in any suite |
+| AT-05 LAN discovery | `mdns`, `peer-manager`, `dos-mitigation`, `hardening-tcp`, `transport-edge`, `fuzz-connection` | Two installed LAN clients, real mDNS interface, discovery disabled journey | Spoofed/duplicate/flood mDNS packet cases exist in `mdns`; confirm flood cap and expiry assertions when the suite compiles |
+| AT-06 manual endpoint, services absent | `transport`, `transport-edge`, `hardening-tcp`, `socks5-live`, `identity-pin` | Installed manual-connect journey with discovery and services disabled | Private-address scope test (RFC 1918 rejection) lives in `chat-api`; add a dedicated negative case for endpoint change with unchanged pin |
+| AT-07 private rendezvous service | `rendezvous`, `rendezvous-client`, `identity-pin` | Two NATed clients, self-hosted service, relay fallback, outage journey | Service outage / plaintext / open-proxy cases are in `rendezvous`; quota exhaustion and invite revocation need explicit test IDs |
+| AT-08 identity/contacts persistence | `identity-store`, `identity-startup`, `keystore`, `storage-encryption`, `secure-bytes`, `chat-contacts` | Installed restart journey, disk-full/crash, concurrent process | Concurrent-process and symlink/permission cases not asserted in `identity-store`; add before binding |
+| AT-09 live text, truthful delivery | `chat-message`, `chat-outbound-queue`, `unicode`, `tui-sim-chat`, `tui-sim-message-flow`, `chat-wire-edge`, `m11-high-proto` | Installed bidirectional Unicode chat with ACK drop/duplicate injection | Terminal-injection case present in `unicode`; confirm idle and queue-cap assertions |
+| AT-10 strict installed profile | `build-profile`, `mvp-gate`, `plugin-registry`, `ephemeral-integration`, `regression` | Installed strict profile; reachability probes for excluded surfaces; disk-write audit | Needs the installed-profile probe script and log/swap/core risk documentation |
+| AT-11 reproducible release | `tools-complexity`, `tools-fetch-references`, `vector-integrity` | Two clean builds, signed manifest/SBOM/NOTICE, deployment | Entirely BLOCKED on images and release tooling; `release secure-mvp` is fail-closed until then |
+| AT-12 independent review | — | Human reviewer | BLOCKED (cannot be simulated) |
+| AT-13 decentralized DHT | `dht`, `dht-record`, `dht-transport`, `dht-service`, `dandelion`, `peer-manager`, `dos-mitigation` | Independent multi-node network with project/private service disabled, churn/rejoin, cross-network chat | Protocol-level: forged NodeId (sender-binding drop), undialable/mismatched bootstrap keys, raw/expired/replayed Store rejection, per-connection frame and store caps, non-DHT payload termination, misconfigured identity refusal. **Missing:** eclipse/Sybil stress with ≥ 8 simulated nodes, bootstrap flood, bounded-state assertion under store saturation |
+| AT-14 groups | `protocol-group`, `group-session`, `sender-keys`, `sender-keys-edge`, `chat-groups`, `tui-sim-contacts` | ≥ 3 installed verified clients on direct and relayed networks | Protocol-level: canonical roster, epoch/prev-hash binding, unverified-contact rejection. **Missing:** explicit epoch-fork/replay and removed-member-access test IDs in `chat-groups` |
+| AT-15 crypto/FFI inventory | `crypto-integrity`, `codegen`, `vector-integrity`, `equivalence` | Candidate-wide inventory incl. storage/service/composed algorithms | Inventory generation is manual; BLOCKED on D06-B completion and reviewer sign-off |
+| AT-16 journey matrix | `mvp-gate`, `build-profile`, `tui-sim-*`, `app-startup` | Installed manual/LAN/DHT-only/private-only/both/opt-in/services-down journeys | Journey harness unwritten; first-launch egress and scope-mixing assertions must be captured on the installed runtime |
+
+## DHT transport and service evidence added this session (uncompiled)
+
+The following were added to close the transport gap in DHT-NET (M24.4.4,
+M24.4.1, M24.4.7). They are listed here so the candidate-bound register can
+cite concrete test IDs once they pass under `./uv test secure-mvp`.
+
+| Module | Suite | Cases |
+|---|---|---|
+| `UmbraVox.Network.DHT.Transport` | `dht-transport` | payload codec round-trip for every message type; chat-tagged/truncated/empty payload rejected; frame round-trip; oversized/zero length and end-of-stream rejected; empty/oversized send refused; identity binding (short secret, derived NodeId, missing/substituted key, mismatched NodeId); pooled session reused; undialable nodes never connect; stale session evicted and retried once; spoofed sender dropped and nothing recorded; store cap closes connection; non-DHT payload gets no response; misconfigured identity refused before handshake |
+| `UmbraVox.Network.DHT.Service` | `dht-service` | host:port and bracketed IPv6 parsing (bare IPv6, zero/oversized/non-numeric port, empty host rejected); bootstrap spec round-trip (short/missing/non-hex/empty key rejected); fail-closed start on unparseable bootstrap list and unbindable port; identity/state binding; node spec; idempotent stop; port reuse; **real TCP loopback** Ping/Pong through Noise IK with the client's handshake key recorded |
+
+Security-relevant decisions recorded for reviewers:
+
+1. DHT traffic uses a dedicated TCP port (`defaultDHTPort = 7854`), separate
+   from the chat listener, so a DHT client can never be handed to the chat
+   handshake. This resolves the ambiguity in DHT-NET §4.3 ("existing
+   Noise IK handshake") given that the chat listener performs PQXDH.
+2. Bootstrap entries must carry the static key (`host:port#keyhex`); bare
+   addresses are rejected because Noise IK cannot dial without the key and
+   a placeholder would be an unreachable, unauthenticated entry.
+3. The per-boot DHT identity is a fresh X25519 keypair whose hash *is* the
+   NodeId. This preserves the M27.2.2 unlinkability goal while keeping the
+   §1.7 binding; `deriveEphemeralNodeId` (salted hash of the identity key)
+   is **not** usable with Noise IK and remains only on the legacy Presence
+   path.
+4. One request frame yields exactly one response frame. A request the DHT
+   layer answers with `Nothing` (accepted Store, or policy drop) is
+   acknowledged with a generic `Pong`, so the initiator never waits out its
+   timeout and never learns whether a store was accepted.
+5. Any undecryptable, non-DHT, or malformed frame terminates the
+   connection; per-connection caps are 256 frames and 10 Stores.
+
+## Builder VM resource override (tooling)
+
+The image build was killed by the host OOM killer on 2026-12-04: the builder
+VM is sized at 75% of `MemTotal` (18 GiB on a 23 GiB host) with no override,
+and the host was swap-thrashing. `vmctl.ResolveResources` now honours
+`UMBRAVOX_VM_MEM_MB` and `UMBRAVOX_VM_CORES` (floors still apply; covered by
+`TestResolveResources_Env*` in `tools/pkg/vmctl`, run on the host under the
+bootstrap-only Go test exception). The image build was restarted with
+`UMBRAVOX_VM_MEM_MB=12288`. The restricted-network path (host netproxy
+allowlist for `cache.nixos.org` and `github.com`, see
+`nix/vm-builder.nix`) still needs a verification run **without**
+`UMBRAVOX_BUILDER_UNRESTRICTED=1` before it can be relied upon.
