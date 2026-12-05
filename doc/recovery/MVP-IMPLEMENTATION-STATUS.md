@@ -417,6 +417,25 @@ No entry is assurance by itself; the release gate is
   (same without).  Not yet root-caused (pending variants: decrypt first,
   two encrypt checks, encrypt admitted).  **`Spec.AES256KAT` is therefore
   not green and no decrypt known-answer test is claimed.**
+- **Gate consequence (M40.69, fixed in the runner):** `Tools.FStarVerify`
+  auto-discovers every `Spec.*.fst` file, so the new KAT module joins
+  `./uv verify` — and the runner had no per-module bound: the hang would
+  have stalled the gate until the outer VM timeout and left every later
+  module unverified.  **Fix:** each module now runs under a wall-clock
+  bound (`moduleTimeouts`, default one hour; `Spec.AES256KAT` 600 s); an
+  overrun is reported as `[TIMEOUT]`, counted as a failure, and the run
+  continues with the next module; both output streams are kept in
+  `_output/fstar-verify-<module>.log`; a command that cannot start is a
+  failure, not an exception.  `tools-fstar-verify` asserted the exact
+  33-module list; updated to 35 with five new cases (timeout counted as
+  failed, label, bound stops a `sleep 30`, exit code preserved, missing
+  command → 127).  The KAT header no longer contains the word "assumed"
+  (the hole scan counts substrings).  **Verified (dev VM, 2026-12-05
+  05:16):** compiles with zero warnings; `tools-fstar-verify` 34/34
+  including the five new cases.  `./uv verify` itself is expected RED on
+  this tree (`Spec.AES256KAT` timeout, `Spec.GaloisField` one failing
+  precondition), which is the honest state, not a pass; the run is
+  recorded under M40.71 once executed.
 - **Work in progress — unverified, not extracted, not linked, not shipped:**
   `Impl.AES256GCM.{AES,CT,GF128,Sbox,SpecAux}.fst` (992 lines), first
   drafts against F* 2026.03.  `Sbox`: three `Lemma` annotations corrected
@@ -431,10 +450,31 @@ No entry is assurance by itself; the release gate is
 - **Option C (owner, 2026-12-05: "commit, push and continue with C"):** a
   24-hour **developer preview** of the existing application — explicitly
   *not production* and *not the MVP* — while T09/D06-B continue in
-  parallel.  Preview evidence (core matrix re-run) is recorded below once
-  the run has finished; the preview is not relabelled as the MVP and the
-  EverCrypt/Vale path is not called production without an explicit written
-  owner decision.
+  parallel.  The matrix evidence is under M40.71; the runnable hand-over
+  is `doc/recovery/DEVELOPER-PREVIEW.md`.  The preview is not relabelled
+  as the MVP and the EverCrypt/Vale path is not called production without
+  an explicit written owner decision.
+- **Finding (M40.72, the restricted-network builder path cannot work with
+  the published seed):** tried for the first time on this host
+  (2026-12-05 05:25, runtime image, no override): the builder failed
+  deterministically after 250 s — nix could not fetch the pinned nixpkgs
+  tarball nor `cache.nixos.org/nix-cache-info` ("Could not resolve host"),
+  i.e. the fetches did not go through the allowlist proxy
+  (`HTTPS_PROXY=http://10.0.2.100:3128`, `nix.settings.proxy`) that
+  `nix/vm-builder.nix` defines for the builder service.  **Root cause:**
+  the published seed `v0.5.0` does not contain that configuration at all —
+  a raw search of the 3.6 GiB image finds no occurrence of the proxy
+  address (its `[BUILDER]` script otherwise matches the repo's); the seed
+  pin and the proxy lines landed in the same commit (`fc1a0d10`), but the
+  image was evidently produced before the proxy routing.  So the seed
+  resolves nothing on a restricted network, and every image build so far
+  has needed the documented override.  **Not fixed:** re-publishing the
+  seed from the current module (a hosted seed-factory action, quarantined
+  research exception) and re-verifying the restricted path stays open.
+  The preview's runtime image is therefore being built with the
+  documented, logged `UMBRAVOX_BUILDER_UNRESTRICTED=1` (bootstrap use;
+  not a release or candidate image); the outcome is recorded in
+  `doc/recovery/DEVELOPER-PREVIEW.md` once the run has finished.
 - **Finding (M40.70, `./uv check lint` is red at HEAD):** since `f318a082`
   (2026-12-04 21:08, "regenerate crypto artifacts") the regenerated
   `src/UmbraVox/Crypto/Generated/FFI/HKDF.hs` carries four lines over 120
@@ -444,9 +484,53 @@ No entry is assurance by itself; the release gate is
   why the "lint PASS" statement under M40.64 predates this regression.
   **Fix (in the generator, not the generated file):** the four templates
   emit the message as two concatenated lines (longest generated line 84
-  characters).  **Verification pending:** regeneration, rebuild and
-  `codegen --check` run in the dev VM; the result is recorded with the
-  matrix run below.
+  characters).  **Verified (dev VM, 2026-12-05 05:07):** `cabal run
+  codegen` changed exactly one generated file; rebuild exit 0; suites
+  `hkdf`, `differential`, `x3dh`, `pqxdh` pass with the regenerated
+  module; `codegen --check` reports no drift; host `./uv check lint`,
+  `format`, `license` pass.
+- **Finding (M40.71, "zero warnings" had been measured on partial
+  builds):** only the modules an incremental build recompiles are ever
+  checked, and `./uv build` runs `cabal run codegen` *before* the logged
+  `cabal build all`, so the generator's warnings were never in a build
+  log.  Recompiling it showed 12: an unused import, two dead top-level
+  definitions (`parseOp`, `cStep`), three partial `head` calls behind
+  manual null guards, a type default and an incomplete `case` in the FFI
+  type map.  The same rebuild showed two deprecation warnings in
+  `test/Test/Security/M11HighSymHash.hs` (oracle use of the reference
+  `poly1305`, without the pragma 24 sibling test files carry).
+  **Fix:** generator cleaned (null guards replaced by total helpers; the
+  unhandled `TFloat64` now fails at generation time with a message
+  instead of a pattern-match failure); the pragma added.
+  **Verified:** dev VM build 2026-12-05 05:16, exit 0 with **zero
+  compiler warnings** for every module recompiled (generator, runner,
+  test harness, test module); `codegen --check`: no drift, i.e. the
+  generated artifacts are byte-identical to the previous output.
+- **Finding (M40.71, the test harness discarded exceptions):**
+  `runBounded` turned an exception escaping a suite into `False` without
+  printing it, so a suite killed by an unavailable primitive left no
+  trace beyond "SOME TESTS FAILED." — 36 of the 37 red suites looked
+  like that.  **Fix:** the exception is printed
+  (`FAIL: suite '<name>' aborted by exception: …`).  **Verified:** both
+  matrix runs below, identical results.
+- **Core matrix, two runs (dev VM, 2026-12-05 05:02 and 05:17): 130
+  suites, 93 green, 37 red.**  All 37 red suites are *directly*
+  attributable to the AES-256-GCM primitive being unavailable on this
+  host: 36 are named by the harness
+  (`aborted by exception: AES-256-GCM: AES-NI not available on this
+  CPU`) and `identity-startup` reports the same exception in its own
+  FAIL line.  Against the previous matrix: no new red; ten formerly red
+  suites are green — `bridge-signal-registration`, `chat-contacts`,
+  `dht-service`, `differential`, `fuzz-inputs`, `mdns`, `protocol-group`,
+  `regression-net`, `rendezvous-client`, `tui-types` — which confirms
+  the M40.48 and M40.52–M40.61 fixes; `presence-sync` is new and green.
+  **Green without evidence (not a pass):** three green suites execute
+  zero tests here and only print a skip — `socks5-live` (microsocks not
+  installed), `vectors-mlkem-kat` (`test/vectors/nist/mlkem768-kat.json`
+  missing), `wycheproof` (EverCrypt AES-NI unavailable); `differential`
+  skips its AES-256-GCM leg (20 other checks pass).  Open: fetch the
+  ML-KEM KAT vectors; make an all-skipped suite report as skipped rather
+  than passed.
 
 ### MVP-GRP-01/02 — group state machine and SenderKeys binding
 - `src/UmbraVox/Protocol/Group.hs` (new): random 32-byte `GroupId`, strictly
@@ -580,9 +664,12 @@ pass; a missing capability is a red gate, not a skip).
    bootstrap nodes / advertised endpoints / rendezvous target (today
    environment data only, M24.5.1), eclipse/Sybil stress with ≥ 8
    simulated nodes, and verification of the restricted-network builder
-   path without `UMBRAVOX_BUILDER_UNRESTRICTED=1`.
-8. **First per-suite run of the core matrix (137 suites, dev VM, 2026-12-04,
-   after the M40.47 SIGILL fix):** 90 green, 47 red. The red set splits into
+   path without `UMBRAVOX_BUILDER_UNRESTRICTED=1` (root cause found,
+   M40.72: the published seed `v0.5.0` predates the proxy routing and has
+   to be re-published before that path can be verified).
+8. **First per-suite run of the core matrix (137 runs over 129 suites, dev
+   VM, 2026-12-04, after the M40.47 SIGILL fix; superseded by the two
+   130-suite runs of 2026-12-05 under M40.71):** 90 green, 47 red. The red set splits into
    (a) the AES-256-GCM availability cascade (threat-model gap 8 / T09):
    `double-ratchet`, `ratchet-persist`, `security`, `fuzz`, `integration`,
    `export`, `chat-session`, `pq-wrapper`, `sender-keys(-edge)`,
@@ -601,8 +688,9 @@ pass; a missing capability is a red gate, not a skip).
    reported as `EpochNotMonotonic` instead of `ForkDetected` (state now
    records the parent roster hash); the contact-bound test reused an
    existing one-byte fingerprint; the provider-catalog count was stale after
-   the UmbraClaw manifest (13 → 14). Verification of these fixes: see the
-   next matrix run recorded below once executed.
+   the UmbraClaw manifest (13 → 14).  **Verified by the matrix runs of
+   2026-12-05 (M40.71):** all ten suites are green; the 37 suites still
+   red are each named as the AES-256-GCM availability cascade.
 3. AT-01–16 adversarial integration on installed artifacts (MVP-09).
 4. Independent review (MVP-11) — cannot be performed by an AI.
 5. TUI group journeys are command-driven (menu + prompt); a dedicated
@@ -613,7 +701,10 @@ pass; a missing capability is a red gate, not a skip).
    whole tree with zero code warnings except ten pre-existing ones in files
    not yet touched (X3DH, PQXDH, KeyStore, Relay, Handshake,
    Bridge/Signal/Registration) — cleaned under M40.51–M40.60: `./uv build`
-   reports no compiler warning. The builder VM OOM-killed the host on 2026-12-04 (75% of
+   reports no compiler warning — **for the modules it recompiled**; the
+   generator and one test module still carried warnings until M40.71, and
+   only a from-scratch build can show the whole tree (not yet done).
+   The builder VM OOM-killed the host on 2026-12-04 (75% of
    MemTotal, no override); `UMBRAVOX_VM_MEM_MB`/`UMBRAVOX_VM_CORES` were
    added to `vmctl.ResolveResources` and the build restarted at 12 GiB.
 7. `doc/recovery/MVP-09-ACCEPTANCE-REGISTER.md` maps AT-01–16 to current

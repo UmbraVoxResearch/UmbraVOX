@@ -27,7 +27,7 @@ module CryptoGen
     ) where
 
 import Data.Char (isAlphaNum, isSpace, isDigit, isHexDigit, isAlpha, isUpper, toLower)
-import Data.List (isPrefixOf, isInfixOf, intercalate, foldl')
+import Data.List (isPrefixOf, isInfixOf, intercalate)
 import Data.Maybe (mapMaybe, catMaybes)
 import System.Directory (createDirectoryIfMissing, doesFileExist)
 import System.FilePath ((</>), takeDirectory)
@@ -215,10 +215,15 @@ parseSteps lns = [Step Nothing (concatMap parseOpLine (joinMultiLine (resolveRou
 resolveRoundRefs :: [String] -> [String]
 resolveRoundRefs = map resolveLineRefs
 
+-- | Whether a string starts with a digit (total: the empty string does not).
+startsWithDigit :: String -> Bool
+startsWithDigit (d:_) = isDigit d
+startsWithDigit []    = False
+
 resolveLineRefs :: String -> String
 resolveLineRefs [] = []
-resolveLineRefs s@(c:rest)
-    | c == 'r' && not (null rest) && isDigit (head rest) =
+resolveLineRefs (c:rest)
+    | c == 'r' && startsWithDigit rest =
         let (numPart, after) = span isDigit rest
         in  case after of
                 ('[':after2) ->
@@ -504,7 +509,7 @@ tryParseOp l =
 
 -- | Split a line on semicolons that are NOT inside parentheses / brackets.
 splitSemicolons :: String -> [String]
-splitSemicolons = go 0 "" []
+splitSemicolons = go (0 :: Int) "" []
   where
     go _ acc result [] =
         let trimmed = strip (reverse acc)
@@ -523,12 +528,6 @@ splitSemicolons = go 0 "" []
                 _   -> depth
         in  go depth' (c : acc) result rest
 
-parseOp :: String -> Operation
-parseOp l =
-    case splitAssign (strip l) of
-        Just (lhs, rhs) -> Assign (strip lhs) (parseExpr (strip rhs))
-        Nothing         -> Assign (strip l) (Lit "0")
-
 -- | Split on the FIRST top-level '=' that is not part of >>>= or similar.
 --   We must not split on '=' that is preceded by '<', '>', '!'.
 splitAssign :: String -> Maybe (String, String)
@@ -537,10 +536,15 @@ splitAssign = go ""
     go _ []         = Nothing
     go acc ('=':rest)
         -- Make sure previous char isn't <, >, !, and next isn't =
-        | not (null acc) && head acc `elem` ("<>!" :: [Char]) = go ('=' : acc) rest
+        | previousIsSpecial acc = go ('=' : acc) rest
         | ('=':_) <- rest = go ('=' : acc) rest   -- skip ==
         | otherwise = Just (reverse acc, rest)
     go acc (c:rest) = go (c : acc) rest
+
+-- | Whether the previous accumulated character is <, > or ! (total).
+previousIsSpecial :: String -> Bool
+previousIsSpecial (c:_) = c `elem` ("<>!" :: [Char])
+previousIsSpecial []    = False
 
 -- ---------------------------------------------------------------------------
 -- Expression parser: recursive descent
@@ -1481,7 +1485,8 @@ collectCalledNames = concatMap getCallNames
 --   macro params).  Function calls disqualify: a helper template should
 --   only contain primitive operations, not calls to other helpers.
 allVarsGeneric :: Expr -> Bool
-allVarsGeneric (Var v)          = length v == 1 && isAlpha (head v)
+allVarsGeneric (Var [c])        = isAlpha c
+allVarsGeneric (Var _)           = False
 allVarsGeneric (Lit _)          = True
 allVarsGeneric (BinOp _ l r)    = allVarsGeneric l && allVarsGeneric r
 allVarsGeneric (UnOp _ e)       = allVarsGeneric e
@@ -1628,9 +1633,6 @@ mapParamTypeC TFloat64 = "double"
 mapParamTypeC TBytes   = "const uint8_t*"
 mapParamTypeC TBool    = "int"
 
-cStep :: Int -> String -> Step -> [String]
-cStep ws indent step = cOpsWithScope ws indent [] (stepOps step)
-
 -- | Emit operations while tracking which variables are "live" (defined by
 --   real C assignments vs preprocessing placeholders).  An operation whose
 --   RHS references any variable NOT in scope (or defined as a preprocessing
@@ -1654,7 +1656,7 @@ cOpsWithScope ws indent scope (op@(Assign lhs expr) : rest)
                 else ( indent ++ cWordType ++ " " ++ lhs ++ " = " ++ cExpr ws expr ++ ";"
                      , lhs : scope )
         in  line : cOpsWithScope ws indent newScope rest
-cOpsWithScope ws indent scope (op@(IfThenElse cond tOps fOps) : rest) =
+cOpsWithScope ws indent scope (op@(IfThenElse _ _ _) : rest) =
     let ifLines = cOp ws indent op
     in  ifLines ++ cOpsWithScope ws indent scope rest
 
@@ -1804,7 +1806,7 @@ rotlName 64 = "ROTL64"
 rotlName _  = "ROTL32"
 
 -- | Previously returned link probe stubs. Now returns Nothing so the
--- real C code generator (cFunction/cStep/cOp/cExpr) is used instead.
+-- real C code generator (cFunction/cOpsWithScope/cOp/cExpr) is used instead.
 cProbeSpec :: String -> Maybe [String]
 -- Entropy has no deterministic algorithm and therefore no differential-testing
 -- oracle: the OS CSPRNG is nondeterministic. The real implementation lives in
@@ -1895,6 +1897,9 @@ ffiForeignType p = case paramType p of
     TUInt64 -> "Word64"
     TBytes  -> "Ptr Word8"
     TBool   -> "CInt"
+    -- No spec declares a Float64 parameter; the FFI bridge has no type for
+    -- one, so refuse at generation time instead of failing to match.
+    TFloat64 -> error "CryptoGen: FFI wrappers do not support Float64 parameters"
 
 ffiWrapper :: String -> [Param] -> [String]
 ffiWrapper name params =
@@ -2155,7 +2160,8 @@ ffiWrapperSpec "HKDF" =
         , "hkdfSHA256 :: ByteString -> ByteString -> ByteString -> Int -> IO ByteString"
         , "hkdfSHA256 salt ikm info len"
         , "    | len <= 0   = pure BS.empty"
-        , "    | len > 8160 = ioError (userError (\"hkdfSHA256: requested \" ++ show len ++ \" bytes exceeds RFC 5869 HKDF-SHA-256 maximum of 8160 (255 * HashLen)\"))"
+        , "    | len > 8160 = ioError (userError (\"hkdfSHA256: requested \" ++ show len"
+        , "        ++ \" bytes exceeds RFC 5869 HKDF-SHA-256 maximum of 8160 (255 * HashLen)\"))"
         , "    | otherwise  ="
         , "        allocaBytes len $ \\okmPtr ->"
         , "        BSU.unsafeUseAsCStringLen salt $ \\(saltPtr, saltLen) ->"
@@ -2227,7 +2233,8 @@ ffiWrapperSpec "HKDF" =
         , "hkdfSHA256Expand :: ByteString -> ByteString -> Int -> IO ByteString"
         , "hkdfSHA256Expand prk info len"
         , "    | len <= 0   = pure BS.empty"
-        , "    | len > 8160 = ioError (userError (\"hkdfSHA256Expand: requested \" ++ show len ++ \" bytes exceeds RFC 5869 HKDF-SHA-256 maximum of 8160 (255 * HashLen)\"))"
+        , "    | len > 8160 = ioError (userError (\"hkdfSHA256Expand: requested \" ++ show len"
+        , "        ++ \" bytes exceeds RFC 5869 HKDF-SHA-256 maximum of 8160 (255 * HashLen)\"))"
         , "    | otherwise  ="
         , "        allocaBytes len $ \\okmPtr ->"
         , "        BSU.unsafeUseAsCStringLen prk  $ \\(prkPtr,  prkLen) ->"
@@ -2276,7 +2283,8 @@ ffiWrapperSpec "HKDF" =
         , "hkdfExpand :: ByteString -> ByteString -> Int -> IO ByteString"
         , "hkdfExpand prk info len"
         , "    | len <= 0   = pure BS.empty"
-        , "    | len > 16320 = ioError (userError (\"hkdfExpand: requested \" ++ show len ++ \" bytes exceeds RFC 5869 HKDF-SHA-512 maximum of 16320 (255 * HashLen)\"))"
+        , "    | len > 16320 = ioError (userError (\"hkdfExpand: requested \" ++ show len"
+        , "        ++ \" bytes exceeds RFC 5869 HKDF-SHA-512 maximum of 16320 (255 * HashLen)\"))"
         , "    | otherwise   ="
         , "        allocaBytes len $ \\okmPtr ->"
         , "        BSU.unsafeUseAsCStringLen prk  $ \\(prkPtr,  prkLen) ->"
@@ -2309,7 +2317,8 @@ ffiWrapperSpec "HKDF" =
         , "hkdfSHA512 :: ByteString -> ByteString -> ByteString -> Int -> IO ByteString"
         , "hkdfSHA512 salt ikm info len"
         , "    | len <= 0   = pure BS.empty"
-        , "    | len > 16320 = ioError (userError (\"hkdfSHA512: requested \" ++ show len ++ \" bytes exceeds RFC 5869 HKDF-SHA-512 maximum of 16320 (255 * HashLen)\"))"
+        , "    | len > 16320 = ioError (userError (\"hkdfSHA512: requested \" ++ show len"
+        , "        ++ \" bytes exceeds RFC 5869 HKDF-SHA-512 maximum of 16320 (255 * HashLen)\"))"
         , "    | otherwise   ="
         , "        allocaBytes len $ \\okmPtr ->"
         , "        BSU.unsafeUseAsCStringLen salt $ \\(saltPtr, saltLen) ->"

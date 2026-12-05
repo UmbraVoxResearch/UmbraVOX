@@ -100,6 +100,10 @@ printResult ansi (Failed name err) = do
         Nothing -> pure ()
 printResult ansi (NotFound name) =
     putStrLn $ esc ansi "\x1b[31m" "[FAIL]" ++ "  " ++ name ++ " -- file not found"
+printResult ansi (TimedOut name secs) =
+    putStrLn $ esc ansi "\x1b[31m" "[TIMEOUT]" ++ "  " ++ name
+              ++ " -- exceeded its " ++ show secs
+              ++ "s wall-clock bound (not verified)"
 
 firstUsefulLine :: String -> Maybe String
 firstUsefulLine =

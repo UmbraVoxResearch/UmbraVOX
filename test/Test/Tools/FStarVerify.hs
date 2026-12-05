@@ -1,9 +1,11 @@
 -- SPDX-License-Identifier: Apache-2.0
 -- | Tests for the F* verification runner: pure conversion helpers,
--- summary construction, tool discovery, module discovery, assume regression
--- gate, and coverage report generation.
+-- summary construction, tool discovery, module discovery, per-module
+-- wall-clock bound (M40.69), assume regression gate, and coverage report
+-- generation.
 module Test.Tools.FStarVerify (runTests) where
 
+import System.Exit (ExitCode(..))
 import System.FilePath ((</>))
 import Test.Util (assertEq)
 import UmbraVox.Tools.FStarVerify
@@ -12,6 +14,9 @@ import UmbraVox.Tools.FStarVerify
     , VerifyConfig(..)
     , defaultConfig
     , moduleRlimits
+    , moduleTimeouts
+    , defaultModuleTimeout
+    , moduleTimeoutSecs
     , moduleToFile
     , fileToModule
     , verifySummary
@@ -19,6 +24,8 @@ import UmbraVox.Tools.FStarVerify
     , discoverModules
     , countAssumes
     , generateCoverageReport
+    , runBounded
+    , resultLabel
     )
 import qualified Data.Map.Strict as Map
 
@@ -42,6 +49,8 @@ runTests = do
         , testSummaryMixed
         , testSummaryNotFoundCountedAsFailed
         , testSummaryOnlyNotFound
+        , testSummaryTimedOutCountedAsFailed
+        , testResultLabelTimedOut
         , testCheckToolExists
         , testCheckToolMissing
         , testDiscoverModules
@@ -49,6 +58,11 @@ runTests = do
         , testModuleRlimitsKeys
         , testModuleRlimitsKeccakValue
         , testModuleRlimitsHeavyValue
+        , testModuleTimeoutsKnownHang
+        , testModuleTimeoutDefault
+        , testRunBoundedStopsSlowCommand
+        , testRunBoundedExitCode
+        , testRunBoundedMissingCommand
         , testCountAssumesKnownFile
         , testCountAssumesNonexistent
         , testAssumeRegressionGate
@@ -246,8 +260,11 @@ fstarDir = "test/evidence/formal-proofs/fstar"
 -- discoverModules sorts lexicographically (ASCII, uppercase before lowercase)
 -- then puts heavySpecs last (warm-cache ordering).
 expectedModules :: [String]
+-- M40.65: Spec.AES256KAT (known-answer tests) and Spec.UIntFacts (byte and
+-- word facts shared by the T09 modules) joined the directory.
 expectedModules =
     [ "Spec.AES256"
+    , "Spec.AES256KAT"
     , "Spec.ChaCha20"
     , "Spec.ChaChaPoly"
     , "Spec.Dandelion"
@@ -272,6 +289,7 @@ expectedModules =
     , "Spec.SenderKeys"
     , "Spec.SessionState"
     , "Spec.StealthAddress"
+    , "Spec.UIntFacts"
     , "Spec.VRF"
     , "Spec.WireFormat"
     , "Spec.X25519"
@@ -293,7 +311,7 @@ testDiscoverModulesCount :: IO Bool
 testDiscoverModulesCount = do
     mods <- discoverModules fstarDir
     assertEq "discoverModules count"
-        33
+        35
         (length mods)
 
 ------------------------------------------------------------------------
@@ -331,6 +349,66 @@ testModuleRlimitsHeavyValue =
     in assertEq "moduleRlimits heavy crypto modules all have rlimit 20000"
         (replicate 4 (Just 20000))
         vals
+
+------------------------------------------------------------------------
+-- moduleTimeouts tests (M40.69: one module must not stall the gate)
+------------------------------------------------------------------------
+
+-- | Log file for the runBounded tests, inside the project's test temp dir.
+boundedLog :: FilePath
+boundedLog = "build/test-tmp/fstar-verify-bounded.log"
+
+testModuleTimeoutsKnownHang :: IO Bool
+testModuleTimeoutsKnownHang =
+    assertEq "moduleTimeouts Spec.AES256KAT == 600 (M40.69 known hang)"
+        (Just 600)
+        (Map.lookup "Spec.AES256KAT" moduleTimeouts)
+
+testModuleTimeoutDefault :: IO Bool
+testModuleTimeoutDefault =
+    assertEq "moduleTimeoutSecs of an unlisted module == defaultModuleTimeout"
+        defaultModuleTimeout
+        (moduleTimeoutSecs "Spec.SHA256")
+
+testResultLabelTimedOut :: IO Bool
+testResultLabelTimedOut =
+    assertEq "resultLabel TimedOut"
+        "[TIMEOUT]"
+        (resultLabel (TimedOut "Spec.X" 600))
+
+testSummaryTimedOutCountedAsFailed :: IO Bool
+testSummaryTimedOutCountedAsFailed =
+    let results = [ Passed "A", TimedOut "B" 600, Passed "C" ]
+        s = verifySummary results
+    in do
+        r1 <- assertEq "verifySummary timedOut vsTotal"  3 (vsTotal s)
+        r2 <- assertEq "verifySummary timedOut vsPassed" 2 (vsPassed s)
+        r3 <- assertEq "verifySummary timedOut vsFailed" 1 (vsFailed s)
+        pure (and [r1, r2, r3])
+
+-- | The bound must stop a command that does not finish and report the
+-- overrun as Nothing (the whole point of M40.69).
+testRunBoundedStopsSlowCommand :: IO Bool
+testRunBoundedStopsSlowCommand = do
+    r <- runBounded 1 boundedLog "sh" ["-c", "sleep 30"]
+    assertEq "runBounded stops a command that exceeds the bound"
+        Nothing
+        r
+
+testRunBoundedExitCode :: IO Bool
+testRunBoundedExitCode = do
+    r <- runBounded 30 boundedLog "sh" ["-c", "exit 3"]
+    assertEq "runBounded returns the exit code of the command"
+        (Just (ExitFailure 3))
+        r
+
+-- | A command that cannot be started is a failure result, not an exception.
+testRunBoundedMissingCommand :: IO Bool
+testRunBoundedMissingCommand = do
+    r <- runBounded 30 boundedLog "umbravox-no-such-tool-xyz" []
+    assertEq "runBounded reports a command that cannot be started"
+        (Just (ExitFailure 127))
+        r
 
 ------------------------------------------------------------------------
 -- countAssumes tests (M13.7.3)

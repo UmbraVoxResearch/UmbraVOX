@@ -1,4 +1,6 @@
 -- SPDX-License-Identifier: Apache-2.0
+-- Test-only oracle/attack-input use of WARNING-annotated reference primitives; not production.
+{-# OPTIONS_GHC -Wno-deprecations #-}
 -- | M11 High-priority symmetric crypto and hash attack tests — batch 2.
 --
 -- Covers SY (symmetric crypto) and HA (hash algorithm) items that were

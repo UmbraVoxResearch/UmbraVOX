@@ -356,7 +356,16 @@ runBounded limitS suite = do
     resultVar <- newEmptyMVar
     _ <- forkIO $ do
         r <- try (suiteAction suite)
-        putMVar resultVar (either (const False) id (r :: Either SomeException Bool))
+        case r of
+            Right ok -> putMVar resultVar ok
+            -- An exception that escapes a suite is a failure, and must be a
+            -- NAMED failure: the harness used to discard it silently, so a
+            -- suite aborted by, e.g., an unavailable primitive left no trace
+            -- in the log beyond "SOME TESTS FAILED." (M40.71).
+            Left (e :: SomeException) -> do
+                putStrLn $ "  FAIL: suite '" ++ suiteName suite
+                    ++ "' aborted by exception: " ++ show e
+                putMVar resultVar False
     mres <- timeout (limitS * 1000000) (takeMVar resultVar)
     case mres of
         Just r  -> pure r

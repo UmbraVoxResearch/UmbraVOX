@@ -13,12 +13,17 @@ module UmbraVox.Tools.FStarVerify
       -- * Configuration
     , defaultConfig
     , moduleRlimits
+    , moduleTimeouts
+    , defaultModuleTimeout
+    , moduleTimeoutSecs
       -- * Discovery
     , discoverModules
       -- * Verification
     , verifyModule
     , verifySummary
     , runVerification
+    , runBounded
+    , resultLabel
       -- * Analysis
     , countAssumes
     , generateCoverageReport
@@ -31,18 +36,21 @@ module UmbraVox.Tools.FStarVerify
 import Data.List (partition)
 import qualified Data.Map.Strict as Map
 import Data.Map.Strict (Map)
-import System.Directory (doesFileExist, findExecutable, listDirectory)
+import Control.Exception (bracket, IOException, try)
+import System.Directory (createDirectoryIfMissing, doesFileExist, findExecutable, listDirectory)
 import System.Exit (ExitCode(..))
-import System.FilePath ((</>), takeBaseName, takeExtension)
-import Control.Exception (bracket)
+import System.FilePath ((</>), takeBaseName, takeExtension, takeDirectory)
 import System.IO (hSetEncoding, latin1, openFile, IOMode(..), hGetContents, hClose)
-import System.Process (readProcessWithExitCode)
+import System.Process (createProcess, proc, std_err, std_out, waitForProcess, terminateProcess,
+                       StdStream(UseHandle))
+import System.Timeout (timeout)
 
 -- | Result of verifying a single F* module.
 data VerifyResult
-    = Passed  String          -- ^ Module name
-    | Failed  String String   -- ^ Module name, error output
-    | NotFound String         -- ^ Module name, file not found
+    = Passed   String        -- ^ Module name
+    | Failed   String String -- ^ Module name, error output
+    | TimedOut String Int    -- ^ Module name, wall-clock bound in seconds
+    | NotFound String        -- ^ Module name, file not found
     deriving stock (Show, Eq)
 
 -- | Summary of a verification run.
@@ -139,30 +147,95 @@ heavySpecs =
     , "Spec.MLKEM768"
     ]
 
+-- | Per-module wall-clock bounds in seconds.  Modules not listed here use
+-- 'defaultModuleTimeout'.
+--
+-- Finding    M40.69 -- one module (Spec.AES256KAT) does not terminate: a
+--            decrypt normalizer check hangs after an encrypt check (each
+--            alone verifies in about 2 s).  The verification run had no
+--            per-module bound, so the gate stalled until the outer VM
+--            timeout and every module after the stuck one went unverified.
+-- Fix:       every module runs under a wall-clock bound.  An overrun is
+--            reported as [TIMEOUT] and counted as a failure; the run goes
+--            on with the next module.  A module with a known defect gets a
+--            short bound so the gate fails fast instead of burning an hour.
+moduleTimeouts :: Map String Int
+moduleTimeouts = Map.fromList
+    [ ("Spec.AES256KAT", 600)   -- M40.69: known hang; healthy checks take ~2 s
+    ]
+
+-- | Default per-module wall-clock bound: one hour.  Cold heavy modules are
+-- slow but finite (the pre-rewrite Spec.AES256 took 1719 s cold).
+defaultModuleTimeout :: Int
+defaultModuleTimeout = 3600
+
+-- | The wall-clock bound for a module, in seconds.
+moduleTimeoutSecs :: String -> Int
+moduleTimeoutSecs m = maybe defaultModuleTimeout id (Map.lookup m moduleTimeouts)
+
 -- | Check if a tool is available on PATH.
 checkTool :: String -> IO (Maybe FilePath)
 checkTool = findExecutable
 
 -- | Verify a single F* module.
 -- Modules listed in 'moduleRlimits' get their z3rlimit overridden to avoid
--- timeouts on cold verification.
+-- timeouts on cold verification.  The module runs under the wall-clock
+-- bound of 'moduleTimeoutSecs'; both output streams are kept in
+-- @_output/fstar-verify-<module>.log@ next to the F* cache.
 verifyModule :: VerifyConfig -> String -> IO VerifyResult
 verifyModule cfg modName = do
     let filePath = vcSpecDir cfg </> moduleToFile modName
         flags = case Map.lookup modName moduleRlimits of
                     Just lim -> replaceZ3Rlimit (show lim) (vcFlags cfg)
                     Nothing  -> vcFlags cfg
+        secs = moduleTimeoutSecs modName
+        logPath = vcSpecDir cfg </> "_output"
+                  </> ("fstar-verify-" ++ map underscore modName ++ ".log")
+        underscore c = if c == '.' then '_' else c
     exists <- doesFileExist filePath
     if not exists
         then pure (NotFound modName)
         else do
-            (exitCode, _stdout, stderr) <- readProcessWithExitCode
-                (vcFstarExe cfg)
-                (flags ++ [filePath])
-                ""
-            case exitCode of
-                ExitSuccess   -> pure (Passed modName)
-                ExitFailure _ -> pure (Failed modName stderr)
+            outcome <- runBounded secs logPath (vcFstarExe cfg) (flags ++ [filePath])
+            case outcome of
+                Nothing              -> pure (TimedOut modName secs)
+                Just ExitSuccess     -> pure (Passed modName)
+                Just (ExitFailure _) -> do
+                    err <- readFileSafe logPath
+                    pure (Failed modName err)
+
+-- | Run a command with stdout and stderr written to @logPath@ under a
+-- wall-clock bound of @secs@ seconds.  Returns 'Nothing' when the bound is
+-- hit (the command is terminated and reaped first) and its exit code
+-- otherwise.  A command that cannot be started is reported as a failure
+-- exit code, not as an exception, so one bad module cannot abort the run.
+runBounded :: Int -> FilePath -> String -> [String] -> IO (Maybe ExitCode)
+runBounded secs logPath exe args = do
+    createDirectoryIfMissing True (takeDirectory logPath)
+    r <- try (bracket (openFile logPath WriteMode) hClose $ \h -> do
+                (_, _, _, ph) <- createProcess (proc exe args)
+                    { std_out = UseHandle h, std_err = UseHandle h }
+                outcome <- timeout (secs * 1000000) (waitForProcess ph)
+                case outcome of
+                    Just ec -> pure (Just ec)
+                    Nothing -> do
+                        terminateProcess ph
+                        _ <- waitForProcess ph
+                        pure Nothing)
+    case r of
+        Right res -> pure res
+        Left (_ :: IOException) -> do
+            -- Could not start the command (e.g. fstar.exe missing).
+            appendFile logPath ("\nrunBounded: could not start " ++ show exe ++ "\n")
+            pure (Just (ExitFailure 127))
+
+-- | Read a log file if it exists; an empty string otherwise.
+readFileSafe :: FilePath -> IO String
+readFileSafe path = do
+    exists <- doesFileExist path
+    if not exists
+        then pure ""
+        else readFile path
 
 -- | Replace the z3rlimit value in a flags list.
 replaceZ3Rlimit :: String -> [String] -> [String]
@@ -175,7 +248,9 @@ verifySummary :: [VerifyResult] -> VerifySummary
 verifySummary results = VerifySummary
     { vsTotal   = length results
     , vsPassed  = length [() | Passed _   <- results]
-    , vsFailed  = length [() | Failed _ _ <- results] + length [() | NotFound _ <- results]
+    , vsFailed  = length [() | Failed _ _ <- results]
+                + length [() | TimedOut _ _ <- results]
+                + length [() | NotFound _ <- results]
     , vsResults = results
     }
 
@@ -312,6 +387,7 @@ progressLabel idx total = "[" ++ show idx ++ "/" ++ show total ++ "]"
 resultLabel :: VerifyResult -> String
 resultLabel (Passed _)    = "[PASS]"
 resultLabel (Failed _ _)  = "[FAIL]"
+resultLabel (TimedOut _ _) = "[TIMEOUT]"
 resultLabel (NotFound _)  = "[FAIL]"
 
 -- | Test whether the first string is a substring of the second.
