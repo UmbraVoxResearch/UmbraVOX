@@ -3,9 +3,11 @@ package disk
 
 import (
 	"bytes"
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
+	"testing/iotest"
 	"time"
 )
 
@@ -63,6 +65,43 @@ func TestCopySparse_ExactMultipleOfBlockAndEmpty(t *testing.T) {
 	}
 	if _, err := CopySparse(filepath.Join(dir, "empty"), bytes.NewReader(nil)); !os.IsExist(err) {
 		t.Fatalf("overwriting an existing file must fail, got %v", err)
+	}
+}
+
+// TestCopySparse_RejectsTruncatedStream: a reader that fails before io.EOF
+// is an error, whether the cut falls inside the first block or after whole
+// blocks, and the partial file is not left behind. io.ReadFull reported
+// io.ErrUnexpectedEOF for this case exactly as for a short final block, so
+// a truncated gzip used to be accepted as a complete image (TestAtomicGzip
+// in the tool caught it).
+func TestCopySparse_RejectsTruncatedStream(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		data []byte
+	}{
+		{name: "inside first block", data: []byte("image")},
+		{name: "after whole blocks", data: bytes.Repeat([]byte{7}, 3<<20)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dst := filepath.Join(t.TempDir(), "image")
+			r := io.MultiReader(bytes.NewReader(tc.data), iotest.ErrReader(io.ErrUnexpectedEOF))
+			n, err := CopySparse(dst, r)
+			if err != io.ErrUnexpectedEOF {
+				t.Fatalf("truncated stream: err=%v, want %v", err, io.ErrUnexpectedEOF)
+			}
+			if n != int64(len(tc.data)) {
+				t.Fatalf("counted %d bytes, want %d", n, len(tc.data))
+			}
+			if _, statErr := os.Stat(dst); !os.IsNotExist(statErr) {
+				t.Fatalf("partial file left behind: %v", statErr)
+			}
+		})
+	}
+	// A stream that ends cleanly with a short final block is still complete.
+	dst := filepath.Join(t.TempDir(), "complete")
+	r := io.MultiReader(bytes.NewReader([]byte("image")), iotest.ErrReader(io.EOF))
+	if n, err := CopySparse(dst, r); err != nil || n != 5 {
+		t.Fatalf("complete stream: n=%d err=%v", n, err)
 	}
 }
 

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/UmbraVoxResearch/UmbraVOX/tools/pkg/disk"
 	"github.com/UmbraVoxResearch/UmbraVOX/tools/pkg/log"
@@ -129,6 +130,18 @@ func runRunQEMUInner(useGUI bool, port string) int {
 		log.Fail(tag, err.Error())
 		return 1
 	}
+	// The runtime image reads one word from this share to pick the terminal
+	// the application runs on: tty1 for the GUI window, ttyS0 for the serial
+	// console (the image's own default is the VGA console, so without this
+	// `./uv run` on a headless host showed nothing of the application).
+	runMode := "serial"
+	if useGUI {
+		runMode = "vga"
+	}
+	if err := os.WriteFile(filepath.Join(outputDir, "run-mode"), []byte(runMode+"\n"), 0o644); err != nil {
+		log.Fail(tag, fmt.Sprintf("Failed to write run-mode file: %v", err))
+		return 1
+	}
 
 	policyFile := filepath.Join(repoRoot, "conf/vm-network-policy.conf")
 	policy, err := netpol.ParseFile(policyFile)
@@ -201,6 +214,13 @@ func runRunQEMUInner(useGUI bool, port string) int {
 	if err != nil {
 		log.Fail(tag, fmt.Sprintf("QEMU error: %v", err))
 		return 1
+	}
+	// The runtime service records the application's exit status in the share
+	// before it powers the VM off (seeds older than that write nothing).
+	if status, err := os.ReadFile(filepath.Join(outputDir, "umbravox-exit-status")); err == nil {
+		if code := strings.TrimSpace(string(status)); code != "" {
+			log.Info(tag, "Application exit status: "+code)
+		}
 	}
 	return result.ExitCode
 }

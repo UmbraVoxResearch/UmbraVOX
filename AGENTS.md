@@ -84,6 +84,28 @@ On first `./uv vm build-image`:
 4. Extracts compressed result via 9p share, decompresses on host
 5. Caches the builder image at build/vm/builder-image/
 
+### Publishing a new builder seed
+
+Seeds are self-hosted: the published seed builds its own successor inside
+the builder VM, never on the host. Seeds are published as seed-only
+prereleases tagged `seed-YYYY.MM.DD` (precedent `seed-2026.05.24`), never as
+application releases and never overwriting an existing release.
+
+```bash
+UMBRAVOX_BUILDER_UNRESTRICTED=1 ./uv vm build-seed   # the v0.5.0 seed has no proxy routing; logged bootstrap use
+./uv vm build-image && ./uv vm build-runtime-image   # exercise the new seed before publishing (restricted path)
+./uv vm seed-pack                     # build/release/umbravox-builder.img.gz + .sha256
+GH_TOKEN=<token with contents:write> ./uv vm seed-publish seed-YYYY.MM.DD
+```
+
+A locally built seed is recorded as such (`build/vm/builder-image/version`),
+so the checkout that built it needs no `UMBRAVOX_BUILDER_VERSION`.
+
+Then set `builderVersionDefault` in `tools/cmd/umbravox-vm/cmd_image.go`
+to the published tag and commit. Until the asset exists, fresh checkouts
+must still bootstrap from the previous release, so the default only moves
+after publication.
+
 ### Disk Usage
 
 Everything `./uv` writes lives under `build/` (gitignored). Sizes are bytes
@@ -93,12 +115,13 @@ their apparent size is larger (the 27GB dev image occupies about 10GB).
 | Path | On disk | What it is | Regenerable |
 |------|---------|------------|-------------|
 | `build/vm/image/nixos.img` | 9.6GB (27GB apparent) | dev VM image (`./uv build/test/verify/exec/dev`) | `./uv vm build-image`, ~60 min cold (59 measured) |
-| `build/vm/builder-image/nixos.img` | 1.7GB (3.6GB apparent) | downloaded builder seed | re-downloaded on demand |
-| `build/vm/nix-cache.qcow2` | 0 (≤52GB during a build) | builder scratch (nix store for image builds) | removed after every image build; `./uv vm clean-image --scratch` |
-| `build/vm/runtime-qemu-image/nixos.img` | — | runtime image for `./uv run` (needs a seed with build-target support) | `./uv vm build-runtime-image` |
+| `build/vm/builder-image/nixos.img` | 1.7GB (3.8GB apparent) | builder seed: downloaded `v0.5.0`, or a self-hosted one (`./uv vm build-seed`) | re-downloaded on demand |
+| `build/vm/nix-cache.qcow2` | ~5GB (≤52GB during a cold dev build) | builder scratch: nix store, database and build dirs | a real cache with a seed built from `nix/vm-builder.nix` (trimmed before poweroff, 30GB budget); removed after every build with `v0.5.0`; `./uv vm clean-image --scratch` |
+| `build/vm/runtime-qemu-image/nixos.img` | 836MB (1.6GB apparent) | runtime image for `./uv run` | `./uv vm build-runtime-image`, ~20 min (needs a seed with build-target support) |
 | `build/vm/build-cache.qcow2` | ≤4GB | cabal store cache for dev VM runs | `./uv clean` |
 | `build/vm/tmp/` | ~0 | per-run source disks and overlays | swept at the start of every VM command |
-| `build/vm-output/` | ≤ image archive | 9p share: image archive during extraction, exec logs | `./uv vm clean-image --output` |
+| `build/vm-output/` | ≤ image archive | 9p share: image archive during extraction, exec logs, one-word control files (`build-target`, `builder-network`, `run-mode`) | `./uv vm clean-image --output` |
+| `build/vm-output-history/` | ~12MB | the last 20 rotated output directories | pruned automatically; `./uv clean` |
 | `dist-newstyle/`, `build/go/` | ~1GB | Haskell build dir, Go modules/cache | `./uv clean --all` |
 
 The tooling enforces what a cold build once violated (M40.73: the host ran
@@ -113,9 +136,20 @@ full during an image build that the "35GB free" preflight had passed):
   lives on the per-boot overlay, so every build re-fetches the 790 paths and
   re-builds the 286 derivations on top of the old files (measured), and the
   file only grows. It is therefore removed before and after every image
-  build (`--keep-scratch` keeps it). The next seed (`nix/vm-builder.nix`)
-  keeps a persistent database, discards and trims; from then on a cache over
-  30GB is discarded instead.
+  build, failed or not (`--keep-scratch` keeps it).
+- **With a seed built from `nix/vm-builder.nix` it is a real cache.** The
+  database lives on the scratch (`/nix-scratch/nix-var`), the seed builds
+  the flake package named in `build-target`, deletes its spent result
+  through nix and runs `fstrim` before poweroff, and the host attaches the
+  disk with `discard=unmap`. Measured 2026-12-05 (M40.74): a runtime-image
+  rebuild then builds one derivation and downloads nothing, and the qcow2
+  shrank from 6.3GB at its peak to 4.6GB. A cache over 30GB on disk is
+  discarded instead.
+- **Restricted network.** Behind the allowlist the guest can only reach the
+  host-side proxy; the seed routes nix through it from `builder-network`
+  (Nix 2.34 has no proxy setting; the daemon follows the standard proxy
+  variables). `UMBRAVOX_BUILDER_UNRESTRICTED=1` removes the allowlist and
+  tells the seed to go direct; bootstrap only, never for a candidate.
 - **Sparse images.** Decompression goes through a zero-skipping writer;
   `./uv vm sparsify` hole-punches images written before that.
 - **One build, one target.** `build-runtime-image` refuses on the v0.5.0

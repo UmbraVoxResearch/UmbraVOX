@@ -562,7 +562,126 @@ No entry is assurance by itself; the release gate is
   that point and finished, so the attach is now limited to a trimming
   seed.  One observation each way; the mechanism is not established.
   **Not yet verified:** the in-guest discard/fstrim behaviour (needs the
-  new seed).
+  new seed).  Verified since, see M40.74.
+- **Finding and fix (M40.74, the restricted builder path had never worked,
+  and three defects surfaced the moment a seed was built for it):** owner
+  instruction 2026-12-05 ("commit, push and continue, and publish builder
+  seed and any other needed fixes").
+  **Seed factory (self-hosted).** `./uv vm build-seed` boots the published
+  seed on a copy of the tree whose `nix/vm-image.nix` is replaced by a
+  shim making `.#vm-image` the builder image (`nix/vm-builder.nix`), so
+  the seed builds its own successor inside the builder VM and never on
+  the host; `./uv vm seed-pack` and `./uv vm seed-publish <tag>` pack
+  (`gzip -6 -n`, SHA-256 sidecar) and publish it as a seed-only
+  prerelease. The quarantined hosted seed factory is retired. The scratch
+  policy now also runs when a build fails (a failed build on the
+  non-reusing `v0.5.0` seed used to leave its 6GB scratch behind).
+  **Defect 1 — a nix setting that the pinned nix rejects.** The first
+  self-hosted build failed at 453 s in `nix.conf.drv`: "unknown setting
+  'proxy'". `nix.settings.proxy` had landed with the seed pin in
+  `fc1a0d10` and was never built: the published seed predates it (M40.72).
+  Measured in the dev VM with the pinned `nix (Nix) 2.34.7`: neither
+  `proxy` nor `network-proxy` is a setting any more, and the daemon
+  follows the standard proxy variables — started with `https_proxy` it
+  reports "Failed to connect to cache.nixos.org port 443 via
+  127.0.0.1", started clean "Could not resolve host". **Fix:** no proxy
+  setting. Substituter downloads are made by `nix-daemon`, so the host
+  writes one word, `builder-network` (`proxy` behind the allowlist,
+  `direct` under `UMBRAVOX_BUILDER_UNRESTRICTED`, where no proxy endpoint
+  exists), into the output share; the seed script derives
+  `/run/umbravox/nix-daemon.env` from it before it restarts the daemon on
+  the scratch store (the unit's `EnvironmentFile`) and exports the same
+  for its own `nix` call. The 9p mount moved ahead of the daemon restart,
+  and a warm scratch now receives only the store paths it lacks instead
+  of a 3.6GB copy on every boot (nix build starts 53 s after boot instead
+  of 198 s).
+  **Defect 2 — the allowlist proxy corrupted every CONNECT tunnel.** With
+  that seed the first restricted runtime-image build (17:03) failed at
+  TLS: "SSL connect error (35) … tlsv1 alert decode error". Root cause in
+  `tools/pkg/netproxy`: `handleConn` wrapped the first read in a replay
+  reader before the CONNECT branch, `handleConnect` parsed the request
+  without consuming it from that reader, and the relay sent the whole
+  `CONNECT` request to the TLS server ahead of the ClientHello; the
+  server answered with a `decode_error` alert. The proxy had no CONNECT
+  test. **Fix:** the CONNECT branch keeps the raw connection and the
+  tunnel starts at the first byte after the header block. **Verified:**
+  regression tests for a one-piece and a fragmented request (the server
+  receives exactly the tunnelled bytes; the client the server's reply)
+  and for a refused unlisted destination (403, no dial); with the old
+  code the first test fails with the verbatim request string.
+  **Defect 3 — a truncated archive was accepted as a complete image**
+  (found by the pre-existing red `TestAtomicGzip`, a regression of the
+  M40.73 sparse writer): `io.ReadFull` reports `io.ErrUnexpectedEOF` for
+  the short final block of a complete stream and for a cut stream alike,
+  and `disk.CopySparse` took it as a clean end. **Fix:** plain `Read`
+  semantics as `io.Copy` applies them, only `io.EOF` completes, the
+  partial file is removed on error. **Verified:** `TestCopySparse_
+  RejectsTruncatedStream` (cut inside the first block and after whole
+  blocks; a short final block of a complete stream still accepted);
+  `TestAtomicGzip` green (it was red at HEAD); the zstd path already
+  checked the decompressor's exit status.
+  **Seed built (2026-12-05 16:30–16:58, override logged — the `v0.5.0`
+  base seed itself has no proxy routing):** 29 min end to end inside the
+  `v0.5.0` builder VM; 3.81GB apparent, 1.7GB on disk; replaces
+  `build/vm/builder-image/nixos.img` only after full extraction.
+  **Restricted path verified, no override (`UMBRAVOX_BUILDER_VERSION=
+  seed-2026.12.05 ./uv vm build-runtime-image`, 17:07–17:28):** console
+  `[BUILDER] Network: proxy`, database seeded on first use; 71 derivations
+  built, 294 paths fetched through the allowlist proxy (262 MiB);
+  `runtime image built inside builder VM`; **`build/vm/runtime-qemu-image/
+  nixos.img` exists: 1.6GB apparent, 836MB on disk**; the dev image is
+  untouched (same bytes and mtime). This closes the M40.72 finding. The
+  in-guest `fstrim` ran (`/nix-scratch: 91.8 GiB trimmed`) and with
+  `discard=unmap` the scratch shrank from 6.3GB at its peak to 4.6GB on
+  disk; no stall with the attach on this seed (three runs). Preflight for
+  a warm build: "91GB free, 29GB needed". The seed is packed for
+  publication: `build/release/umbravox-builder.img.gz`, 553,775,117
+  bytes, SHA-256 `bdb114e89a280458663798d46e0dfd9fc6d3940e832fdcc163758
+  e8d66fc2b2a` (raw image `120221ec…c21b58`); `gzip -t` and the sidecar
+  check pass. A seed built locally is recorded as such
+  (`build/vm/builder-image/version`), so later builds in that checkout
+  need no `UMBRAVOX_BUILDER_VERSION`; a cached seed downloaded under an
+  older release tag is replaced by the configured one.
+  **Run path (C1b/C2).** `./uv build`: exit 0, zero compiler warnings,
+  bundle in `build/runtime` (15MB). `./uv run` had never worked on the
+  serial console: the runtime image forced `console=tty0` and wired the
+  application to the VGA `tty1`. Now both consoles carry the kernel
+  messages, the host writes `run-mode` (`vga` or `serial`) into the
+  output share, the service runs the application in its own session on
+  the chosen terminal and exports its exit status; `./uv run` reports
+  it. **Defect 4 — the bundle's dynamic loader was 0600** (the guest's
+  `chmod +x` only ever worked on a read-write mount; the app disk is
+  read-only): the first run failed with exit 126 ("setsid: failed to
+  execute /app/bin/umbravox"). **Fix:** `publishRuntime` publishes both
+  executables 0755 (test: a 0600 fixture must come out 755). **Smoke
+  (18:26):** the application starts on `ttyS0`, prints its banner and
+  first prompt ("Enable persistent storage?") and waits for input; run
+  ended by a timeout after 150 s. Not exercised: answering the prompt
+  (needs the GCM primitive this CPU lacks), `./uv run gui` (no display).
+  Cosmetic: systemd's boot-status lines interleave with the application
+  on the serial console for the first seconds.
+  **Warm rebuild (17:30–):** the persistent database is reused (no
+  "Seeding" or "Formatting" line) and nix reports "this derivation will
+  be built" — exactly one, the deleted image result — against 71 and a
+  262 MiB download on the first run; the image step's 473 paths are
+  fetched from the local store with "0.0 KiB download". Done at 17:48
+  (exit 0, 18.5 min wall clock against 21 min for the first run; the
+  nested disk-image step dominates this target), in-VM build 1006 s
+  against 1150 s; "Scratch cache: 4.6GB on disk (+4MB during this
+  build)", `fstrim` 91.2 GiB trimmed: the cache neither grew nor was
+  rebuilt. Host free after both runs: 105GB.
+  **Not verified / open:** the seed transition on a warm scratch when the
+  nixpkgs pin changes (copied system paths are not in the scratch
+  database; nix substitutes over an existing unregistered path, the
+  replacement after a successful download was not observed); a warm
+  *dev* image build (the 286-derivation, 10.4 GiB case, where the cache
+  should pay most); nix's auto-GC (`min-free` 40GB, `max-free` 60GB in
+  the builder tier) would delete a warm cache, which is unrooted by
+  design, if the scratch ever had less than 40GB free — never observed,
+  the scratch stays near 5GB; publication of the seed as the prerelease
+  `seed-2026.12.05` needs the owner's `GH_TOKEN` (no `gh` or credential on
+  this host), and `builderVersionDefault` stays `v0.5.0` until the asset
+  exists.
 - **Finding (M40.70, `./uv check lint` is red at HEAD):** since `f318a082`
   (2026-12-04 21:08, "regenerate crypto artifacts") the regenerated
   `src/UmbraVox/Crypto/Generated/FFI/HKDF.hs` carries four lines over 120
@@ -751,10 +870,11 @@ pass; a missing capability is a red gate, not a skip).
    are wired (see MVP-NET-DHT above).  Remaining: a settings dialog for
    bootstrap nodes / advertised endpoints / rendezvous target (today
    environment data only, M24.5.1), eclipse/Sybil stress with ≥ 8
-   simulated nodes, and verification of the restricted-network builder
-   path without `UMBRAVOX_BUILDER_UNRESTRICTED=1` (root cause found,
-   M40.72: the published seed `v0.5.0` predates the proxy routing and has
-   to be re-published before that path can be verified).
+   simulated nodes, and publication of the corrected builder seed: the
+   restricted-network builder path is verified with it (M40.74), but a
+   fresh checkout still downloads `v0.5.0`, which predates the proxy
+   routing, until `./uv vm seed-publish seed-2026.12.05` has run with
+   the owner's token and `builderVersionDefault` has moved.
 8. **First per-suite run of the core matrix (137 runs over 129 suites, dev
    VM, 2026-12-04, after the M40.47 SIGILL fix; superseded by the two
    130-suite runs of 2026-12-05 under M40.71):** 90 green, 47 red. The red set splits into

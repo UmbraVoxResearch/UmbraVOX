@@ -51,30 +51,46 @@ directory.
 ./uv test core                 # core matrix in the dev VM
 ```
 
-Expected on this machine: `./uv build` a few minutes warm (much longer on a
-cold cache); `./uv test core` about five minutes; a dev image build
-(`./uv vm build-image`) about an hour cold (59 minutes measured) and
-82GB of free disk at the peak, which its preflight checks item by item;
-the 576 MB verified seed is downloaded on first use. The image then
-occupies 9.6GB on disk.
+Expected on this machine: `./uv build` about two minutes warm (much
+longer on a cold cache; zero compiler warnings, bundle of 15MB in
+`build/runtime`); `./uv test core` about five minutes; a runtime image
+build (`./uv vm build-runtime-image`) about 20 minutes, 1.6GB apparent
+and 836MB on disk, with 29GB of free disk for a warm build (74GB cold),
+which the preflight checks item by item; a dev image build
+(`./uv vm build-image`) about an hour cold and 82GB at the peak. The
+scratch disk the builder uses is a real cache: a second build of the same
+image rebuilds one derivation and downloads nothing (measured, M40.74),
+and it sits at about 5GB on disk between builds.
 
-**Known limitation of the image build:** on the restricted network path the
-builder currently fails (M40.72 in the status register: the published seed
-`v0.5.0` predates the proxy routing). Until the seed is re-published, image
-builds need the documented, logged bootstrap override:
+**The builder seed (M40.72/M40.73/M40.74).** Everything above needs a
+builder seed. The published one, `v0.5.0`, predates the proxy routing
+and the build-target support: on the restricted network path it cannot
+download anything, it only ever builds the dev image, and its scratch is
+not a cache. A corrected, self-hosted seed exists and has been verified
+on the restricted path (runtime image built and rebuilt without the
+override), but it is **not published yet** — that needs a GitHub token
+with `contents:write`, which this machine does not have:
 
 ```bash
-UMBRAVOX_BUILDER_UNRESTRICTED=1 ./uv vm build-runtime-image
+GH_TOKEN=<token> ./uv vm seed-publish seed-2026.12.05
 ```
 
-That override is for bootstrap repair only and must never be used for a
-release or candidate image.
+After publication `builderVersionDefault` in
+`tools/cmd/umbravox-vm/cmd_image.go` moves to that tag and fresh
+checkouts download it. **Until then a fresh checkout downloads `v0.5.0`**
+and needs the documented, logged bootstrap override exactly once, to
+build the corrected seed from the tree:
 
-A second limitation (M40.73): the published seed only builds the dev
-image, so `./uv vm build-runtime-image` refuses on it rather than
-rebuilding the dev image under the wrong name. Until a seed with
-build-target support is published there is no runtime image and `./uv run`
-cannot start; the build commands below that need it are marked.
+```bash
+UMBRAVOX_BUILDER_UNRESTRICTED=1 ./uv vm build-seed   # about 30 min
+./uv vm build-image                                  # restricted path, no override
+./uv vm build-runtime-image                          # restricted path, no override
+```
+
+The seed is then recorded as local (`build/vm/builder-image/version`)
+and every later image build in that checkout goes through the allowlist
+proxy without the override. The override is for bootstrap repair only
+and must never be used for a release or candidate image.
 
 ## What was verified for this preview
 
@@ -153,18 +169,49 @@ and are not part of the tree; the results and their interpretation are in
 
 ## Runtime image and bundle
 
-**Not built.** The two attempts of 2026-12-05 (05:25 restricted, 05:30
-with the override) produced no runtime image: the first failed on the
-seed's missing proxy configuration (M40.72), the second filled the host
-disk and was aborted (M40.73) — and it was not building the runtime image
-at all, because the published seed ignores the build target and only ever
-builds the dev image. `./uv vm build-runtime-image` therefore refuses on
-that seed instead of spending about 40GB of scratch and most of an hour.
-`./uv build` has not been run on this tree either, so there is no bundle
-in `build/runtime`, and `./uv run` has no image to boot. A builder seed
-with proxy routing and build-target support has to be published first
-(owner action). What is exercised on this tree is the development-VM path:
-`./uv build`, `./uv test`, `./uv exec` inside the dev VM.
+**Built (2026-12-05, M40.74).** `./uv build` produced the runtime bundle
+(`build/runtime`, 15MB: `bin/umbravox` with its dynamic loader and
+libraries, patchelf'd to `/app/lib`) and `./uv vm build-runtime-image`
+built `build/vm/runtime-qemu-image/nixos.img` on the restricted network
+path, without the override. The two earlier attempts (05:25 and 05:30)
+had failed: the seed's proxy configuration was never built (`unknown
+setting 'proxy'` in the pinned nix), and the host-side allowlist proxy
+corrupted every CONNECT tunnel. Both are fixed and under test; see
+M40.74 in the status register.
+
+`./uv run` boots that image with the bundle on a second disk and starts
+the application: on the serial console for `./uv run` and `./uv run
+headless`, in a VGA window for `./uv run gui` (the image used to wire the
+application to the VGA console only, so the default serial mode showed
+nothing of it). When the application exits, its exit status is reported
+by `./uv run`.
+
+**Smoke test (2026-12-05 18:26, this host, serial console):** the
+runtime image boots in about 15 s, the service reports
+`[RUNTIME] Starting /app/bin/umbravox on /dev/ttyS0`, and the application
+prints its first screen and waits for input:
+
+```
+  Network: starting tcp listener on 7853 before storage selection
+  UmbraVOX - Post-Quantum Encrypted Messaging
+  Build profile: standard
+  Enable persistent storage? (requires sqlite3 from nix-shell) [y/N]:
+```
+
+That is where this preview stops on this machine: the next step, enabling
+storage, creates the encrypted identity store and needs AES-256-GCM,
+which is unavailable on this CPU (see "Why it is not production"). The
+run was ended by a timeout after 150 s. **Not exercised:** answering the
+prompt, the TUI itself beyond its first screen, `./uv run gui` (no
+display on this host), and any journey that needs the GCM primitive.
+
+The first attempt (18:16) failed with exit 126 — "failed to execute
+/app/bin/umbravox": the bundle's dynamic loader was published with mode
+0600 and the app disk is mounted read-only, so the guest could not
+repair it. `./uv build` now publishes both executables 0755 (M40.74).
+Known cosmetic issue: the serial console is also the system console, so
+systemd's boot-status lines interleave with the application's output for
+the first seconds.
 
 ## Not included
 

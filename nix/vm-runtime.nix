@@ -31,23 +31,52 @@ let
           mkdir -p /app
           mount -o exec -t ext4 /dev/vdb /app
 
-          # Fix permissions (genext2fs may not preserve execute bits)
+          # genext2fs preserves the host modes and the host publishes the
+          # executables 0755; the disk is normally read-only. This only
+          # matters for an image attached read-write with wrong modes.
           chmod +x /app/bin/umbravox 2>/dev/null || true
           chmod +x /app/lib/ld-linux-x86-64.so.2 2>/dev/null || true
 
           # Provide runtime library path for dynamically-linked deps
           export LD_LIBRARY_PATH=/app/lib
 
-          if [ -f /app/bin/umbravox ]; then
-            echo "[RUNTIME] Starting /app/bin/umbravox"
-            /app/bin/umbravox; rc=$?
+          # The host selects the terminal through one word in the output
+          # share: "vga" (tty1, ./uv run gui) or "serial" (ttyS0, ./uv run
+          # and ./uv run headless).  Without the share the image behaves as
+          # it always did: the VGA console.
+          mode=vga
+          mkdir -p /output
+          if mount -t 9p -o trans=virtio,version=9p2000.L output /output 2>/dev/null; then
+              if [ -r /output/run-mode ]; then
+                  mode="$(tr -d '[:space:]' < /output/run-mode)"
+              fi
+          fi
+          case "$mode" in
+              vga) tty=/dev/tty1 ;;
+              serial) tty=/dev/ttyS0 ;;
+              *)
+                  echo "[RUNTIME] unknown run-mode '$mode'; using the VGA console"
+                  tty=/dev/tty1
+                  ;;
+          esac
+          rm -f /output/umbravox-exit-status 2>/dev/null || true
+
+          rc=1
+          if [ ! -x /app/bin/umbravox ]; then
+              echo "[RUNTIME] /app/bin/umbravox not found"
+          elif [ ! -e "$tty" ]; then
+              echo "[RUNTIME] $tty does not exist"
           else
-            echo "[RUNTIME] /app/bin/umbravox not found — dropping to shell"
-            exec /run/current-system/sw/bin/bash
+              echo "[RUNTIME] Starting /app/bin/umbravox on $tty"
+              # A new session with the terminal as its controlling tty gives
+              # the application a real /dev/tty; its TUI switches terminal
+              # modes through it.
+              "${pkgs.util-linux}/bin/setsid" --ctty --wait /app/bin/umbravox <"$tty" >"$tty" 2>&1 || rc=$?
           fi
 
           # Record exit status for the host to inspect
           echo "$rc" > /run/umbravox-exit-status
+          echo "$rc" > /output/umbravox-exit-status 2>/dev/null || true
           exit "$rc"
         '';
         StandardOutput = "journal+console";
@@ -75,23 +104,20 @@ let
 
     boot.loader.grub.device = "/dev/vda";
     boot.initrd.availableKernelModules = [
-      "virtio_pci" "virtio_blk" "ext4"
+      "virtio_pci" "virtio_blk" "9p" "9pnet" "9pnet_virtio" "ext4"
     ];
 
-    # VGA console for GUI mode (override vm-base.nix serial-only default)
-    boot.kernelParams = lib.mkForce [ "console=tty0" "panic=1" ];
+    # Kernel messages go to both consoles, the serial line being the primary
+    # one (/dev/console), so a headless `./uv run` on the serial console sees
+    # the boot and the service output.  Which terminal the application runs
+    # on is chosen per run by the host through run-mode in the output share
+    # (see umbravox-runtime-start): tty1 for `./uv run gui`, ttyS0 for
+    # `./uv run` and `./uv run headless`.
+    boot.kernelParams = lib.mkForce [ "console=tty0" "console=ttyS0" "panic=1" ];
 
-    # Auto-login on VGA console so the app can render its TUI there
+    # Auto-login on the VGA console (GUI mode)
     services.getty.autologinUser = lib.mkForce "root";
     systemd.services."getty@tty1".enable = true;
-
-    # Wire the runtime service to VGA tty1 so the TUI app renders there
-    systemd.services.umbravox-runtime.serviceConfig.StandardInput = lib.mkForce "tty";
-    systemd.services.umbravox-runtime.serviceConfig.StandardOutput = lib.mkForce "tty";
-    systemd.services.umbravox-runtime.serviceConfig.StandardError = lib.mkForce "tty";
-    systemd.services.umbravox-runtime.serviceConfig.TTYPath = "/dev/tty1";
-    systemd.services.umbravox-runtime.serviceConfig.TTYReset = true;
-    systemd.services.umbravox-runtime.serviceConfig.TTYVHangup = true;
   };
 
   qemuNixos = import (pkgs.path + "/nixos") {

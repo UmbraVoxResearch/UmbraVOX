@@ -68,6 +68,10 @@ var DevImageBudget = ImageBudget{Image: 12 * GB, Archive: 5 * GB, Margin: 5 * GB
 // host; the image is expected well under 6GB).
 var RuntimeImageBudget = ImageBudget{Image: 6 * GB, Archive: 3 * GB, Margin: 5 * GB}
 
+// SeedBudget sizes the builder seed build: a small NixOS system whose
+// closure is mostly substituted (3.6GB image, 576MB gzipped when published).
+var SeedBudget = ImageBudget{Image: 4 * GB, Archive: 2 * GB, Margin: 5 * GB}
+
 // Required returns the free host space an image build needs, given the
 // on-disk size of the existing scratch cache (0 when there is none), plus a
 // breakdown for the user.

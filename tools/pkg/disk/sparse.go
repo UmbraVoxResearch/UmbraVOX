@@ -36,18 +36,33 @@ func isZero(b []byte) bool {
 
 // CopySparse copies r into a new regular file at dst, writing only non-zero
 // blocks and leaving zero runs unallocated. The file has exactly the length
-// of the stream. dst must not exist.
+// of the stream. dst must not exist. A reader that fails before reporting
+// io.EOF is an error and the partial file is removed: a truncated archive
+// must never be installed as a complete image.
 func CopySparse(dst string, r io.Reader) (int64, error) {
 	f, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
 	if err != nil {
 		return 0, err
 	}
 	defer f.Close()
+	done := false
+	defer func() {
+		if !done {
+			os.Remove(dst)
+		}
+	}()
 
 	buf := make([]byte, sparseBlock)
 	var pos int64
 	for {
-		n, rerr := io.ReadFull(r, buf)
+		// Plain Read semantics, as io.Copy applies them: the data of a read
+		// that also reports an error is written first, and only io.EOF ends
+		// the stream. io.ReadFull is wrong here: it reports
+		// io.ErrUnexpectedEOF for the short final block of a complete stream
+		// and for a stream that was cut short alike (a gzip member missing
+		// its trailer, measured), so the two cannot be told apart by its
+		// error.
+		n, rerr := r.Read(buf)
 		if n > 0 {
 			if !isZero(buf[:n]) {
 				if _, werr := f.WriteAt(buf[:n], pos); werr != nil {
@@ -56,7 +71,7 @@ func CopySparse(dst string, r io.Reader) (int64, error) {
 			}
 			pos += int64(n)
 		}
-		if rerr == io.EOF || rerr == io.ErrUnexpectedEOF {
+		if rerr == io.EOF {
 			break
 		}
 		if rerr != nil {
@@ -69,6 +84,7 @@ func CopySparse(dst string, r io.Reader) (int64, error) {
 	if err := f.Sync(); err != nil {
 		return pos, err
 	}
+	done = true
 	return pos, nil
 }
 

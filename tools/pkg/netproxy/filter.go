@@ -252,13 +252,14 @@ func (f *Filter) handleConn(guest net.Conn) {
 	// Peek the first bytes to distinguish an HTTP CONNECT proxy request
 	// from a raw TLS stream.  Nix/curl use HTTPS_PROXY and therefore speak
 	// CONNECT; other clients may pass raw TLS with an SNI hostname.
+	// The CONNECT branch must get the raw connection: it already holds the
+	// peeked bytes and positions the relay itself (see handleConnect).
 	buf := make([]byte, 4096)
 	n, err := guest.Read(buf)
 	if err != nil && n == 0 {
 		return
 	}
 	head := buf[:n]
-	guest = &replayConn{Conn: guest, r: io.MultiReader(bytes.NewReader(head), guest)}
 
 	if isConnectRequest(head) {
 		f.handleConnect(guest, head)
@@ -266,6 +267,8 @@ func (f *Filter) handleConn(guest net.Conn) {
 	}
 
 	sni := extractSNI(head)
+	// A raw stream loses nothing of what was peeked.
+	guest = &replayConn{Conn: guest, r: io.MultiReader(bytes.NewReader(head), guest)}
 
 	// Pick destination: SNI match first, fall back to first entry.
 	dest := f.Allowed[0]
@@ -303,7 +306,13 @@ func isConnectRequest(head []byte) bool {
 }
 
 // handleConnect serves an HTTP CONNECT request.  Only allowlisted
-// host:port pairs are permitted; everything else is denied.
+// host:port pairs are permitted; everything else is denied.  first is what
+// the caller already read from guest.  The tunnel starts at the first byte
+// after the request's header block: the CONNECT request itself must never
+// reach the TLS server.  (It used to: the request was re-read from a replay
+// reader, the server saw it in place of the ClientHello and answered with a
+// decode_error alert — "SSL connect error ... tlsv1 alert decode error",
+// the first real use of the restricted builder path, M40.74.)
 func (f *Filter) handleConnect(guest net.Conn, first []byte) {
 	request := append([]byte(nil), first...)
 	// Read until the end of the request headers (bounded).
@@ -318,6 +327,7 @@ func (f *Filter) handleConnect(guest net.Conn, first []byte) {
 		}
 		request = append(request, tmp[:n]...)
 	}
+	stream := io.MultiReader(bytes.NewReader(request[bytes.Index(request, []byte("\r\n\r\n"))+4:]), guest)
 
 	line, _, ok := strings.Cut(string(request), "\r\n")
 	if !ok {
@@ -363,7 +373,7 @@ func (f *Filter) handleConnect(guest net.Conn, first []byte) {
 	fmt.Fprintf(os.Stderr, "netproxy: CONNECT %s:%s allowed\n", host, port)
 
 	done := make(chan struct{}, 2)
-	go func() { io.Copy(upstream, guest); done <- struct{}{} }()
+	go func() { io.Copy(upstream, stream); done <- struct{}{} }()
 	go func() { io.Copy(guest, upstream); done <- struct{}{} }()
 	<-done
 }

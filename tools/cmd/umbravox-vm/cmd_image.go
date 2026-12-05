@@ -3,16 +3,20 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/UmbraVoxResearch/UmbraVOX/tools/pkg/disk"
@@ -68,6 +72,12 @@ func runVM(args []string) int {
 		return vmBuildRuntimeImage(rest)
 	case "clean-image":
 		return vmCleanImage(rest)
+	case "build-seed":
+		return vmBuildSeed(rest)
+	case "seed-pack":
+		return vmSeedPack()
+	case "seed-publish":
+		return vmSeedPublish(rest)
 	case "sparsify":
 		return vmSparsify()
 	case "smoke":
@@ -99,6 +109,9 @@ Actions:
   build-runtime-image [--keep-scratch] Build the runtime VM image (needs a seed with build-target support)
   clean-image [--image|--runtime|--builder|--scratch|--output]
                                   Remove the selected cached image(s); no flag removes all of them
+  build-seed                      Build the next builder seed inside the current one (self-hosting)
+  seed-pack                       Pack the builder seed for publication (image + SHA-256 sidecar)
+  seed-publish TAG                Upload the packed seed as release TAG (GH_TOKEN; never overwrites)
   sparsify                        De-allocate zero blocks of cached images (same content, less disk)
   smoke [TARGET]             Platform smoke (freebsd, openbsd, netbsd, illumos, dragonfly, tinycore, arm64, release)
   signal build-jar|update|test|run|health Signal Server VM
@@ -128,7 +141,7 @@ func vmBuildImage(args []string) int {
 	if code := ensureBuilder(repoRoot); code != 0 {
 		return code
 	}
-	return bootBuilderVM(repoRoot, builderImagePath(repoRoot), devTarget, keepScratch)
+	return bootBuilderVM(repoRoot, builderImagePath(repoRoot), devTarget, keepScratch, nil)
 }
 
 // parseImageBuildFlags handles the flags shared by both image builds.
@@ -160,16 +173,21 @@ func ensureBuilder(repoRoot string) int {
 // builderTarget names what the builder VM builds and where the result lands.
 type builderTarget struct {
 	flake  string // flake package, handed to the seed through build-target
+	label  string // what is built, for messages
 	final  string // build/vm subdirectory receiving nixos.img
 	budget disk.ImageBudget
 }
 
 var (
-	devTarget = builderTarget{flake: "vm-image", final: "image", budget: disk.DevImageBudget}
+	devTarget = builderTarget{flake: "vm-image", label: "dev image", final: "image", budget: disk.DevImageBudget}
 	// The runtime image is a different, smaller closure. The seed selects it
 	// through build-target; the result never touches build/vm/image, so a
 	// runtime build cannot destroy the dev image (it used to: M40.73).
-	runtimeTarget = builderTarget{flake: "qemu-runtime-image", final: "runtime-qemu-image", budget: disk.RuntimeImageBudget}
+	runtimeTarget = builderTarget{flake: "qemu-runtime-image", label: "runtime image", final: "runtime-qemu-image", budget: disk.RuntimeImageBudget}
+	// The builder seed builds its own successor through the vm-image
+	// attribute (see vmBuildSeed), and the result replaces the seed in place
+	// once it is fully extracted.
+	seedTarget = builderTarget{flake: "vm-image", label: "builder seed", final: "builder-image", budget: disk.SeedBudget}
 )
 
 // imagePreflight is the honest disk-space gate for image builds. It applies
@@ -195,7 +213,7 @@ func imagePreflight(repoRoot string, tgt builderTarget, keepScratch bool) bool {
 		return true
 	}
 	log.Fail(tag, fmt.Sprintf("Insufficient disk space for the %s build: %s free, %s needed",
-		tgt.flake, disk.SizeString(free), disk.SizeString(need)))
+		tgt.label, disk.SizeString(free), disk.SizeString(need)))
 	for _, p := range parts {
 		log.Info(tag, "  "+p)
 	}
@@ -252,7 +270,7 @@ func vmBuildRuntimeImage(args []string) int {
 	if code := ensureBuilder(repoRoot); code != 0 {
 		return code
 	}
-	return bootBuilderVM(repoRoot, builderImagePath(repoRoot), runtimeTarget, keepScratch)
+	return bootBuilderVM(repoRoot, builderImagePath(repoRoot), runtimeTarget, keepScratch, nil)
 }
 
 // builderSupportsBuildTarget reports whether the builder seed reads
@@ -260,7 +278,43 @@ func vmBuildRuntimeImage(args []string) int {
 // published from nix/vm-builder.nix, which does.
 func builderSupportsBuildTarget() bool {
 	return os.Getenv("UMBRAVOX_BUILDER_SUPPORTS_BUILD_TARGET") == "1" ||
-		builderVersion != builderVersionWithoutBuildTarget
+		seedVersion() != builderVersionWithoutBuildTarget
+}
+
+// seedVersionFile records which seed build/vm/builder-image/nixos.img is:
+// the release tag it was downloaded under, or "local" for one built by
+// ./uv vm build-seed. Without it an old cache cannot be told from the
+// version a download would fetch, and a locally built seed would be
+// treated as v0.5.0 — refused for the runtime target and given no scratch
+// reuse — until a release tag is named by hand.
+const seedVersionFile = "version"
+
+var seedVersionOnce, seedVersionValue = sync.Once{}, ""
+
+// seedVersion names the seed actually present: an explicit
+// UMBRAVOX_BUILDER_VERSION wins, then the marker, then the configured
+// version (what a download would fetch).
+func seedVersion() string {
+	seedVersionOnce.Do(func() {
+		seedVersionValue = builderVersion
+		if os.Getenv("UMBRAVOX_BUILDER_VERSION") != "" {
+			return
+		}
+		root, err := repo.Root()
+		if err != nil {
+			return
+		}
+		data, err := os.ReadFile(filepath.Join(filepath.Dir(builderImagePath(root)), seedVersionFile))
+		if v := strings.TrimSpace(string(data)); err == nil && v != "" {
+			seedVersionValue = v
+		}
+	})
+	return seedVersionValue
+}
+
+// writeSeedVersion records the provenance of the seed in the cache.
+func writeSeedVersion(repoRoot, v string) {
+	os.WriteFile(filepath.Join(filepath.Dir(builderImagePath(repoRoot)), seedVersionFile), []byte(v+"\n"), 0o644)
 }
 
 // vmBuildRuntimeImageOnHost builds runtime images directly on the host.
@@ -295,6 +349,16 @@ func downloadOrBuildBuilder(repoRoot, builderDir, builderImg string) int {
 		return 1
 	}
 
+	// A cached seed downloaded under an older release tag is replaced by the
+	// configured one (a locally built seed, "local", is never replaced; an
+	// explicit UMBRAVOX_BUILDER_VERSION has already been honoured).
+	if _, err := os.Stat(builderImg); err == nil && os.Getenv("UMBRAVOX_BUILDER_VERSION") == "" {
+		if v := seedVersion(); v != builderVersion && v != "local" {
+			log.Info(tag, fmt.Sprintf("Cached builder seed %s is not the configured %s; downloading the latter (./uv vm clean-image --builder keeps the old one out of the way)", v, builderVersion))
+			os.Remove(builderImg)
+			os.Remove(filepath.Join(builderDir, seedVersionFile))
+		}
+	}
 	if _, err := os.Stat(builderImg); os.IsNotExist(err) {
 		// Try download, fall back to local build
 		if code := ensureBuilderImage(repoRoot, builderDir, builderImg); code != 0 {
@@ -318,11 +382,11 @@ type builderDisks struct {
 
 // prepareBuilderDisks creates the source disk, scratch disk, and COW overlay
 // needed to boot the builder VM. The caller must clean up via cleanup().
-func prepareBuilderDisks(repoRoot, diskImg, tmpDir string) (*builderDisks, func(), error) {
+func prepareBuilderDisks(repoRoot, diskImg, tmpDir string, overlayFn sourceOverlay) (*builderDisks, func(), error) {
 	vmCacheDir := filepath.Join(repoRoot, "build", "vm")
 
 	log.Info(tag, "Creating source disk (with .git for flake eval)...")
-	srcDisk, err := createBuilderSourceDisk(repoRoot, tmpDir)
+	srcDisk, err := createBuilderSourceDisk(repoRoot, tmpDir, overlayFn)
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to create source disk: %w", err)
 	}
@@ -426,10 +490,15 @@ func decompressBuilderImage(outputDir, finalDir string) error {
 	return nil
 }
 
+// sourceOverlay, when non-nil, edits the exported source tree in place after
+// the worktree copy and before the ext2 image is made. The worktree itself is
+// never modified.
+type sourceOverlay func(srcDir string) error
+
 // bootBuilderVM boots the builder VM to build one image target, watches the
 // host's free space while it runs, and extracts the result sparsely into the
 // target's own directory. Returns 0 on success.
-func bootBuilderVM(repoRoot, builderImg string, tgt builderTarget, keepScratch bool) int {
+func bootBuilderVM(repoRoot, builderImg string, tgt builderTarget, keepScratch bool, overlay sourceOverlay) int {
 	vmCacheDir := filepath.Join(repoRoot, "build", "vm")
 	builderDir := filepath.Dir(builderImg)
 
@@ -452,7 +521,7 @@ func bootBuilderVM(repoRoot, builderImg string, tgt builderTarget, keepScratch b
 		return 1
 	}
 
-	disks, diskCleanup, err := prepareBuilderDisks(repoRoot, diskImg, tmpDir)
+	disks, diskCleanup, err := prepareBuilderDisks(repoRoot, diskImg, tmpDir, overlay)
 	if err != nil {
 		log.Fail(tag, err.Error())
 		return 1
@@ -485,6 +554,19 @@ func bootBuilderVM(repoRoot, builderImg string, tgt builderTarget, keepScratch b
 	if stopFilter != nil {
 		defer stopFilter()
 	}
+	// One decision for the NIC and for the seed: behind the allowlist the
+	// guest can only reach the host-side proxy (guestfwd to 10.0.2.100:3128),
+	// so the seed routes nix through it; without the filter there is no such
+	// endpoint and the seed must go direct. Seeds that predate the file
+	// ignore it.
+	networkMode := "direct"
+	if filterSockPath != "" && os.Getenv("UMBRAVOX_BUILDER_UNRESTRICTED") == "" {
+		networkMode = "proxy"
+	}
+	if err := os.WriteFile(filepath.Join(outputDir, "builder-network"), []byte(networkMode+"\n"), 0o644); err != nil {
+		log.Fail(tag, fmt.Sprintf("Failed to write builder-network file: %v", err))
+		return 1
+	}
 
 	// ── VMSpec ────────────────────────────────────────────────────
 	// Load vm-defs/builder.yaml; fall back to hardcoded defaults.
@@ -504,7 +586,7 @@ func bootBuilderVM(repoRoot, builderImg string, tgt builderTarget, keepScratch b
 	// reaching the host or internet directly; guestfwd routes proxy traffic
 	// through the host-side netproxy UNIX socket instead.
 	networkArgs := "-nic user,model=virtio"
-	if filterSockPath != "" && os.Getenv("UMBRAVOX_BUILDER_UNRESTRICTED") == "" {
+	if networkMode == "proxy" {
 		networkArgs = fmt.Sprintf(
 			"-nic user,model=virtio,restrict=on,"+
 				"guestfwd=tcp:10.0.2.100:3128-chardev:uvproxy "+
@@ -541,7 +623,7 @@ func bootBuilderVM(repoRoot, builderImg string, tgt builderTarget, keepScratch b
 
 	res := vmctl.ResolveResources(spec.Resources)
 	log.Info(tag, fmt.Sprintf("VM: %d cores, %dMB RAM", res.Cores, res.MemoryMB))
-	log.Info(tag, fmt.Sprintf("Building %s inside builder VM (vmctl)...", tgt.flake))
+	log.Info(tag, fmt.Sprintf("Building %s inside builder VM (vmctl)...", tgt.label))
 	fmt.Fprintln(os.Stderr)
 
 	// ── Boot, watched ─────────────────────────────────────────────
@@ -564,33 +646,57 @@ func bootBuilderVM(repoRoot, builderImg string, tgt builderTarget, keepScratch b
 	delta := int64(scratchAfter) - int64(scratchBefore)
 	log.Info(tag, fmt.Sprintf("Scratch cache: %s on disk (%s during this build)",
 		disk.SizeString(scratchAfter), scratchDelta(delta)))
+
+	// The scratch policy does not depend on the build succeeding: a disk the
+	// seed cannot reuse, or one over its budget, is dead weight whether the
+	// build passed or failed (a failed build on the v0.5.0 seed used to leave
+	// 6GB behind). Only a reusable, in-budget scratch is kept as the partial
+	// or complete build it holds.
+	scratchReason := scratchDiscardReason(scratchAfter, keepScratch)
+	discardScratch := func() {
+		if scratchReason == "" {
+			return
+		}
+		log.Info(tag, scratchReason)
+		if err := os.Remove(disks.scratchDisk); err != nil {
+			log.Warn(tag, fmt.Sprintf("Could not remove scratch cache: %v", err))
+		}
+	}
+	keptScratchNote := func() {
+		if scratchReason == "" {
+			log.Info(tag, "The scratch cache holds the partial build; ./uv vm clean-image --scratch removes it.")
+		}
+	}
+
 	if reason != "" {
 		log.Fail(tag, reason)
-		log.Info(tag, "The scratch cache holds the partial build; ./uv vm clean-image --scratch removes it.")
+		keptScratchNote()
+		discardScratch()
 		return 1
 	}
 	if bootErr != nil {
 		log.Fail(tag, fmt.Sprintf("QEMU error: %v", bootErr))
+		keptScratchNote()
+		discardScratch()
 		return 1
 	}
 	if result.ExitCode != 0 {
 		log.Fail(tag, fmt.Sprintf("QEMU exited with %d", result.ExitCode))
+		keptScratchNote()
+		discardScratch()
 		return 1
 	}
 
 	// ── Check result ──────────────────────────────────────────────
 	if err := checkBuilderResult(statusFile); err != nil {
 		log.Fail(tag, err.Error())
+		keptScratchNote()
+		discardScratch()
 		return 1
 	}
 
 	// ── Scratch budget ────────────────────────────────────────────
-	if reason := scratchDiscardReason(scratchAfter, keepScratch); reason != "" {
-		log.Info(tag, reason)
-		if err := os.Remove(disks.scratchDisk); err != nil {
-			log.Warn(tag, fmt.Sprintf("Could not remove scratch cache: %v", err))
-		}
-	}
+	discardScratch()
 
 	// ── Extract result ────────────────────────────────────────────
 	finalDir := filepath.Join(vmCacheDir, tgt.final)
@@ -598,7 +704,7 @@ func bootBuilderVM(repoRoot, builderImg string, tgt builderTarget, keepScratch b
 		log.Fail(tag, err.Error())
 		return 1
 	}
-	log.OK(tag, fmt.Sprintf("%s built inside builder VM: %s", tgt.flake, finalDir))
+	log.OK(tag, fmt.Sprintf("%s built inside builder VM: %s", tgt.label, finalDir))
 	return 0
 }
 
@@ -625,7 +731,7 @@ func scratchDiscardReason(n uint64, keepScratch bool) string {
 	}
 	if !scratchIsCache() {
 		return fmt.Sprintf("Scratch disk %s on disk is being removed (regenerable): the %s seed cannot reuse it, so building on top of it would only stack a new closure on the old one. Pass --keep-scratch to keep it.",
-			disk.SizeString(n), builderVersion)
+			disk.SizeString(n), seedVersion())
 	}
 	if disk.ScratchExceeded(n) {
 		return fmt.Sprintf("Scratch cache %s on disk exceeds its %s budget and cannot be compacted in place; discarding it (regenerable). Pass --keep-scratch to keep it.",
@@ -660,6 +766,272 @@ func scratchDelta(delta int64) string {
 		return "+" + disk.SizeString(uint64(delta))
 	}
 	return "-" + disk.SizeString(uint64(-delta))
+}
+
+// seedShim replaces nix/vm-image.nix in the tree handed to the published
+// builder seed. That seed only ever builds `.#vm-image`, so the factory
+// points the attribute at the builder image and lets the seed build its own
+// successor inside a VM, with no nix on the host. Nothing else changes.
+const seedShim = `# Generated by ./uv vm build-seed: the published builder seed only builds
+# .#vm-image, so this tree makes that attribute the builder image
+# (nix/vm-builder.nix) and the seed builds its own successor.
+{ pkgs ? import <nixpkgs> { system = "x86_64-linux"; }
+, karamelHome ? null
+}:
+{ qemu = import ./vm-builder.nix { inherit pkgs; }; }
+`
+
+// seedOverlay writes the shim into the exported tree. Flake evaluation uses
+// the working tree of a dirty git checkout, so the modified file is what the
+// seed evaluates.
+func seedOverlay(srcDir string) error {
+	return os.WriteFile(filepath.Join(srcDir, "nix", "vm-image.nix"), []byte(seedShim), 0o644)
+}
+
+// vmBuildSeed builds the next builder seed inside the current one. The seed
+// in build/vm/builder-image is the base image of the run; its successor
+// replaces it only after the VM has shut down and the new image is fully
+// extracted.
+func vmBuildSeed(args []string) int {
+	_, keepScratch := parseImageBuildFlags(args)
+
+	repoRoot, err := repo.Root()
+	if err != nil {
+		log.Fail(tag, err.Error())
+		return 1
+	}
+	if !imagePreflight(repoRoot, seedTarget, keepScratch) {
+		return 1
+	}
+	if code := ensureBuilder(repoRoot); code != 0 {
+		return code
+	}
+	log.Info(tag, fmt.Sprintf("Seed factory: builder seed %s builds its successor from this tree (nix/vm-builder.nix, same nixpkgs pin as the images)", seedVersion()))
+	log.Info(tag, "The exported tree's nix/vm-image.nix is replaced by a shim so that .#vm-image is the builder image; the worktree is not modified.")
+	if code := bootBuilderVM(repoRoot, builderImagePath(repoRoot), seedTarget, keepScratch, seedOverlay); code != 0 {
+		return code
+	}
+	// From here on this checkout knows the seed honours build-target and
+	// reuses its scratch, whatever release tag the download default names.
+	writeSeedVersion(repoRoot, "local")
+	log.Info(tag, "Seed recorded as local: ./uv vm build-image and ./uv vm build-runtime-image now use it without UMBRAVOX_BUILDER_VERSION; publish it with ./uv vm seed-publish <tag>.")
+	return 0
+}
+
+// vmSeedPack writes the release assets for the builder seed:
+// umbravox-builder.img.gz and its SHA-256 sidecar, the names ensureBuilderImage
+// downloads. The gzip stream carries no name or timestamp.
+func vmSeedPack() int {
+	repoRoot, err := repo.Root()
+	if err != nil {
+		log.Fail(tag, err.Error())
+		return 1
+	}
+	seed := builderImagePath(repoRoot)
+	fi, err := os.Stat(seed)
+	if err != nil || !fi.Mode().IsRegular() {
+		log.Fail(tag, fmt.Sprintf("Builder seed missing at %s (./uv vm build-seed)", seed))
+		return 1
+	}
+	rawHash, err := sha256File(seed)
+	if err != nil {
+		log.Fail(tag, err.Error())
+		return 1
+	}
+
+	outDir := filepath.Join(repoRoot, "build", "release")
+	if err := os.MkdirAll(outDir, 0o755); err != nil {
+		log.Fail(tag, err.Error())
+		return 1
+	}
+	gzPath := filepath.Join(outDir, "umbravox-builder.img.gz")
+	os.Remove(gzPath)
+	log.Info(tag, "Compressing the builder seed (gzip -6 -n)...")
+	if err := gzipFile(seed, gzPath); err != nil {
+		log.Fail(tag, err.Error())
+		return 1
+	}
+	gzHash, err := sha256File(gzPath)
+	if err != nil {
+		log.Fail(tag, err.Error())
+		return 1
+	}
+	if err := os.WriteFile(gzPath+".sha256", []byte(gzHash+"  umbravox-builder.img.gz\n"), 0o644); err != nil {
+		log.Fail(tag, err.Error())
+		return 1
+	}
+	log.OK(tag, fmt.Sprintf("umbravox-builder.img.gz      %s  sha256 %s", formatSize(pathSize(gzPath)), gzHash))
+	log.Info(tag, fmt.Sprintf("umbravox-builder.img (raw)    %s  sha256 %s", formatSize(uint64(fi.Size())), rawHash))
+	log.Info(tag, "Publish with: GH_TOKEN=<token> ./uv vm seed-publish <tag>   (then set builderVersionDefault in tools/cmd/umbravox-vm/cmd_image.go to <tag>)")
+	return 0
+}
+
+// seedRepoAPI is the GitHub API of the repository that hosts the seed release.
+const seedRepoAPI = "https://api.github.com/repos/UmbraVoxResearch/UmbraVOX"
+
+// vmSeedPublish uploads the packed builder seed as a GitHub release that
+// holds only the seed assets. A seed release is never an application release
+// (./uv release stays fail-closed), and an existing tag is never replaced:
+// a published seed is what other checkouts verify against, so a new seed gets
+// a new tag. Authentication is GH_TOKEN (contents:write on the repository).
+func vmSeedPublish(args []string) int {
+	if len(args) != 1 {
+		log.Fail(tag, "usage: GH_TOKEN=<token> ./uv vm seed-publish <tag>")
+		return 2
+	}
+	tag := args[0]
+	token := os.Getenv("GH_TOKEN")
+	if token == "" {
+		token = os.Getenv("GITHUB_TOKEN")
+	}
+	if token == "" {
+		log.Fail(tag, "GH_TOKEN is not set (a token with contents:write on the repository)")
+		return 2
+	}
+	repoRoot, err := repo.Root()
+	if err != nil {
+		log.Fail(tag, err.Error())
+		return 1
+	}
+	gzPath := filepath.Join(repoRoot, "build", "release", "umbravox-builder.img.gz")
+	sidecar, err := os.ReadFile(gzPath + ".sha256")
+	if err != nil {
+		log.Fail(tag, fmt.Sprintf("Packed seed missing (%v); run ./uv vm seed-pack", err))
+		return 1
+	}
+	gzHash, err := sha256File(gzPath)
+	if err != nil || gzHash != strings.Fields(string(sidecar))[0] {
+		log.Fail(tag, "The packed seed does not match its SHA-256 sidecar; run ./uv vm seed-pack again")
+		return 1
+	}
+	head, err := exec.Command("git", "-C", repoRoot, "rev-parse", "HEAD").Output()
+	if err != nil {
+		log.Fail(tag, fmt.Sprintf("git rev-parse HEAD: %v", err))
+		return 1
+	}
+	commit := strings.TrimSpace(string(head))
+
+	client := &http.Client{Timeout: 30 * time.Minute}
+	do := func(method, url string, body io.Reader, contentType string) (int, []byte, error) {
+		req, err := http.NewRequest(method, url, body)
+		if err != nil {
+			return 0, nil, err
+		}
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("Accept", "application/vnd.github+json")
+		req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
+		if contentType != "" {
+			req.Header.Set("Content-Type", contentType)
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			return 0, nil, err
+		}
+		defer resp.Body.Close()
+		data, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		return resp.StatusCode, data, err
+	}
+
+	code, data, err := do(http.MethodGet, seedRepoAPI+"/releases/tags/"+tag, nil, "")
+	if err != nil {
+		log.Fail(tag, err.Error())
+		return 1
+	}
+	if code != http.StatusNotFound {
+		log.Fail(tag, fmt.Sprintf("Release %s already exists (HTTP %d); a published seed is never replaced, use a new tag", tag, code))
+		return 1
+	}
+
+	notes := fmt.Sprintf("Builder seed `%s`, built from commit %s by the previous seed inside a VM "+
+		"(`./uv vm build-seed`). Proxy routing, build-target support, persistent scratch database with trimming. "+
+		"This release holds only the builder seed; it is not an application release.", tag, commit[:12])
+	release, err := json.Marshal(map[string]any{
+		"tag_name": tag, "target_commitish": commit, "name": "Builder seed " + tag + " (not an application release)",
+		"body": notes, "prerelease": true,
+	})
+	if err != nil {
+		log.Fail(tag, err.Error())
+		return 1
+	}
+	code, data, err = do(http.MethodPost, seedRepoAPI+"/releases", bytes.NewReader(release), "application/json")
+	if err != nil || code != http.StatusCreated {
+		log.Fail(tag, fmt.Sprintf("Creating the release failed (HTTP %d): %v %s", code, err, tailOf(data)))
+		return 1
+	}
+	var created struct {
+		ID        int64  `json:"id"`
+		UploadURL string `json:"upload_url"`
+		HTMLURL   string `json:"html_url"`
+	}
+	if err := json.Unmarshal(data, &created); err != nil || created.ID == 0 {
+		log.Fail(tag, "Malformed release response")
+		return 1
+	}
+	for _, name := range []string{"umbravox-builder.img.gz.sha256", "umbravox-builder.img.gz"} {
+		path := filepath.Join(repoRoot, "build", "release", name)
+		f, err := os.Open(path)
+		if err != nil {
+			log.Fail(tag, err.Error())
+			return 1
+		}
+		contentType := "application/octet-stream"
+		if strings.HasSuffix(name, ".sha256") {
+			contentType = "text/plain"
+		}
+		uploadURL := strings.Replace(created.UploadURL, "{?name,label}", "?name="+name, 1)
+		log.Info(tag, "Uploading "+name+"...")
+		code, data, err = do(http.MethodPost, uploadURL, f, contentType)
+		f.Close()
+		if err != nil || code != http.StatusCreated {
+			log.Fail(tag, fmt.Sprintf("Uploading %s failed (HTTP %d): %v %s", name, code, err, tailOf(data)))
+			return 1
+		}
+	}
+	log.OK(tag, "Seed published: "+created.HTMLURL)
+	log.Info(tag, "Set builderVersionDefault in tools/cmd/umbravox-vm/cmd_image.go to "+tag+" and commit, so fresh checkouts download this seed.")
+	return 0
+}
+
+func tailOf(data []byte) string {
+	if len(data) > 300 {
+		data = data[len(data)-300:]
+	}
+	return strings.TrimSpace(string(data))
+}
+
+func sha256File(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+func gzipFile(src, dst string) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	if err != nil {
+		return err
+	}
+	defer out.Close()
+	cmd := exec.Command("gzip", "-6", "-n", "-c")
+	cmd.Stdin = in
+	cmd.Stdout = out
+	cmd.Stderr = os.Stderr
+	if err := cmd.Run(); err != nil {
+		os.Remove(dst)
+		return fmt.Errorf("gzip: %w", err)
+	}
+	return out.Sync()
 }
 
 // ensureBuilderImage downloads the builder image or prompts to build locally.
@@ -713,6 +1085,7 @@ func ensureBuilderImage(repoRoot, builderDir, builderImg string) int {
 	}
 	os.Remove(gzFile)
 	os.Remove(hashFile)
+	writeSeedVersion(repoRoot, builderVersion)
 
 	if fi, statErr := os.Stat(builderImg); statErr == nil {
 		log.Info(tag, fmt.Sprintf("Builder image: %s apparent, %s on disk",
@@ -728,7 +1101,7 @@ func fallbackLocalBuild(repoRoot, builderDir string) int {
 }
 
 // createBuilderSourceDisk creates a source disk including .git for flake eval.
-func createBuilderSourceDisk(repoRoot, tmpDir string) (string, error) {
+func createBuilderSourceDisk(repoRoot, tmpDir string, overlay sourceOverlay) (string, error) {
 	diskFile, err := os.CreateTemp(tmpDir, fmt.Sprintf("uv-builder-src.%d.*.ext2", os.Getpid()))
 	if err != nil {
 		return "", fmt.Errorf("create temp file: %w", err)
@@ -771,6 +1144,11 @@ func createBuilderSourceDisk(repoRoot, tmpDir string) (string, error) {
 	}
 	if err := tarExtract.Wait(); err != nil {
 		return "", fmt.Errorf("tar extract: %w", err)
+	}
+	if overlay != nil {
+		if err := overlay(srcDir); err != nil {
+			return "", fmt.Errorf("source overlay: %w", err)
+		}
 	}
 
 	// Build ext2 image — larger block count for .git
@@ -1123,7 +1501,7 @@ func vmInfo() int {
 
 	fmt.Printf("Repository:    %s\n", repoRoot)
 	fmt.Printf("Dev VM image:  %v\n", hasImage)
-	fmt.Printf("Builder image: %v (seed %s)\n", hasBuilder, builderVersion)
+	fmt.Printf("Builder image: %v (seed %s)\n", hasBuilder, seedVersion())
 	fmt.Printf("Scratch disk:  ")
 	if _, err := os.Stat(filepath.Join(vmDir, "nix-cache.qcow2")); err == nil {
 		fmt.Println("present")

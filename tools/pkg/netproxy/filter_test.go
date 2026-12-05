@@ -2,6 +2,8 @@
 package netproxy
 
 import (
+	"bufio"
+	"bytes"
 	"io"
 	"net"
 	"os"
@@ -139,12 +141,12 @@ func buildClientHello(sni string) []byte {
 	copy(exts[4:], extData)
 
 	// ClientHello body
-	body := []byte{0x03, 0x03}          // TLS 1.2 version
+	body := []byte{0x03, 0x03}               // TLS 1.2 version
 	body = append(body, make([]byte, 32)...) // random
 	body = append(body, 0x00)                // session_id length
-	body = append(body, 0x00, 0x02)         // cipher_suites length
-	body = append(body, 0xC0, 0x2B)         // TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256
-	body = append(body, 0x01, 0x00)         // compression: length 1, no compression
+	body = append(body, 0x00, 0x02)          // cipher_suites length
+	body = append(body, 0xC0, 0x2B)          // TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256
+	body = append(body, 0x01, 0x00)          // compression: length 1, no compression
 
 	// extensions total length + extensions
 	extsTotal := len(exts)
@@ -328,4 +330,121 @@ func itoa(n int) string {
 		buf[pos] = '-'
 	}
 	return string(buf[pos:])
+}
+
+// TestHandleConn_ConnectRelaysOnlyTunnelBytes is the regression test for
+// the first real use of the restricted builder path (M40.74): the whole
+// CONNECT request arrived in the first read, handleConnect parsed it without
+// consuming it from the replay reader, and the relay sent the request to
+// the TLS server ahead of the ClientHello.  The server saw a TLS record it
+// could not decode and answered with an alert ("SSL connect error ... tlsv1
+// alert decode error").  Whatever the fragmentation, the server must receive
+// exactly the tunnelled bytes and the client exactly the server's reply.
+func TestHandleConn_ConnectRelaysOnlyTunnelBytes(t *testing.T) {
+	const req = "CONNECT cache.nixos.org:443 HTTP/1.1\r\nHost: cache.nixos.org:443\r\n\r\n"
+	payload := []byte{0x16, 0x03, 0x01, 0x00, 0x02, 0x01, 0x00} // a "ClientHello"
+
+	for _, tc := range []struct {
+		name string
+		// head is read by handleConn; rest (may be empty) by handleConnect.
+		head string
+		rest string
+	}{
+		{name: "one write", head: req, rest: ""},
+		{name: "fragmented", head: req[:20], rest: req[20:]},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ln, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatalf("listen: %v", err)
+			}
+			defer ln.Close()
+			received := make(chan []byte, 1)
+			go func() {
+				c, err := ln.Accept()
+				if err != nil {
+					return
+				}
+				defer c.Close()
+				buf := make([]byte, 4096)
+				n, _ := c.Read(buf)
+				received <- append([]byte(nil), buf[:n]...)
+				c.Write([]byte("server-hello"))
+			}()
+
+			filter := &Filter{
+				Allowed: []AllowEntry{{Host: "cache.nixos.org", Port: "443"}},
+				DialFn: func(network, addr string) (net.Conn, error) {
+					return net.Dial(network, ln.Addr().String())
+				},
+			}
+			guestSide, filterSide := net.Pipe()
+			guestSide.SetDeadline(time.Now().Add(5 * time.Second))
+			go filter.handleConn(filterSide)
+
+			// In order, as on a TCP byte stream.
+			go func() {
+				guestSide.Write([]byte(tc.head))
+				if tc.rest != "" {
+					guestSide.Write([]byte(tc.rest))
+				}
+			}()
+
+			// The proxy answers before anything else crosses the tunnel.
+			br := bufio.NewReader(guestSide)
+			if line, err := br.ReadString('\n'); err != nil || line != "HTTP/1.1 200 Connection Established\r\n" {
+				t.Fatalf("proxy reply: %q, %v", line, err)
+			}
+			if line, err := br.ReadString('\n'); err != nil || line != "\r\n" {
+				t.Fatalf("proxy reply end: %q, %v", line, err)
+			}
+			go guestSide.Write(payload)
+
+			select {
+			case got := <-received:
+				if !bytes.Equal(got, payload) {
+					t.Fatalf("server received %q, want exactly the tunnelled bytes %v", got, payload)
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatal("timeout: tunnelled bytes did not reach the server")
+			}
+			if reply, err := br.ReadString('\n'); err != nil || reply != "server-hello" {
+				// The reply carries no newline: ReadString returns it with io.EOF.
+				if err == nil || reply != "server-hello" {
+					t.Fatalf("server reply: %q, %v", reply, err)
+				}
+			}
+			guestSide.Close()
+		})
+	}
+}
+
+// TestHandleConn_ConnectDeniedRefusesUnlistedHost: the allowlist is the
+// security boundary of the restricted path; an unlisted destination gets a
+// 403 and no upstream connection.
+func TestHandleConn_ConnectDeniedRefusesUnlistedHost(t *testing.T) {
+	dialed := make(chan string, 1)
+	filter := &Filter{
+		Allowed: []AllowEntry{{Host: "cache.nixos.org", Port: "443"}},
+		DialFn: func(network, addr string) (net.Conn, error) {
+			dialed <- addr
+			return nil, io.ErrClosedPipe
+		},
+	}
+	guestSide, filterSide := net.Pipe()
+	guestSide.SetDeadline(time.Now().Add(5 * time.Second))
+	go filter.handleConn(filterSide)
+	go guestSide.Write([]byte("CONNECT evil.example:443 HTTP/1.1\r\nHost: evil.example:443\r\n\r\n"))
+
+	br := bufio.NewReader(guestSide)
+	line, err := br.ReadString('\n')
+	if err != nil || line != "HTTP/1.1 403 Forbidden\r\n" {
+		t.Fatalf("proxy reply: %q, %v", line, err)
+	}
+	select {
+	case addr := <-dialed:
+		t.Fatalf("unlisted destination was dialled: %s", addr)
+	case <-time.After(300 * time.Millisecond):
+	}
+	guestSide.Close()
 }
