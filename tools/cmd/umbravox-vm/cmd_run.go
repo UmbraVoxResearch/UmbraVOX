@@ -99,7 +99,7 @@ func runRunQEMUInner(useGUI bool, port string) int {
 	// 3. Create app disk from build/runtime/
 	bundleDir := filepath.Join(repoRoot, "build", "runtime")
 	tmpDir := filepath.Join(repoRoot, "build", "vm", "tmp")
-	if err := os.MkdirAll(tmpDir, 0o755); err != nil {
+	if err := prepareTmpDir(tmpDir); err != nil {
 		log.Fail(tag, fmt.Sprintf("Failed to create tmp dir: %v", err))
 		return 1
 	}

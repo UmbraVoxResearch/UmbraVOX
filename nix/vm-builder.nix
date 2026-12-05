@@ -7,10 +7,16 @@
 # Disks:
 #   /dev/vda  — boot disk (this NixOS image, COW overlay)
 #   /dev/vdb  — project source with .git (ext2, read-only)
-#   /dev/vdc  — scratch disk (qcow2, 100GB) for /nix/store overlay + build
+#   /dev/vdc  — scratch disk (qcow2, 100GB, attached with discard=unmap) for
+#               /nix/store overlay + build.  Its files persist across builds,
+#               but nix's database lives on the per-boot overlay, so nothing
+#               is reused until /nix/var/nix is persisted too (open, M40.73)
 #
 # 9p shares:
-#   output    — host directory where the built image is deposited
+#   output    — host directory where the built image is deposited.  It also
+#               carries builder-status (exit code) and, optionally,
+#               build-target: one flake package name (vm-image, the default,
+#               or qemu-runtime-image) selecting what to build.
 #
 # Network: QEMU user-mode with restrict=on + guestfwd through
 #          host-side allowlist filter (cache.nixos.org:443 only)
@@ -66,6 +72,7 @@ let
       gnumake
       e2fsprogs
       mount
+      util-linux # fstrim, to hand freed scratch blocks back to the qcow2
     ];
 
     # Builder service: mount disks, download + build, extract, shut down
@@ -108,7 +115,9 @@ let
               echo "[BUILDER] Formatting scratch disk..."
               mkfs.ext4 -q -L nix-scratch /dev/vdc
           fi
-          mount /dev/vdc /nix-scratch
+          # Online discard: extents the guest frees are unmapped in the host
+          # qcow2 instead of only being reused after the file has grown.
+          mount -o discard /dev/vdc /nix-scratch
 
           # Overlay /nix/store onto scratch disk
           mkdir -p /nix-scratch/store
@@ -134,6 +143,42 @@ let
               exit 1
           }
 
+          # Which flake package to build is selected by the host through one
+          # word in the output share.  Seeds that predate this convention
+          # always built vm-image, which is why ./uv refuses the runtime
+          # target on them (M40.73).
+          target=vm-image
+          if [ -r /output/build-target ]; then
+              target="$(tr -d '[:space:]' < /output/build-target)"
+          fi
+          case "$target" in
+              vm-image|qemu-runtime-image) ;;
+              *)
+                  echo "[BUILDER] ERROR: unsupported build target '$target'"
+                  printf "1\n" > /output/builder-status
+                  systemctl poweroff
+                  exit 1
+                  ;;
+          esac
+
+          # Hand space back before poweroff.  The scratch store carries no
+          # persistent nix database (nix's db lives on the per-boot overlay),
+          # so garbage collection has nothing to work from.  Delete the one
+          # thing that is certainly spent, the build result (its image has
+          # been exported), and the directories of failed builds, then trim
+          # so the host qcow2 gets the blocks back.  Dependency closures
+          # stay on the disk, but with the per-boot database the next build
+          # does not reuse them (measured 2026-12-05); the host therefore
+          # removes a scratch disk that exceeds its budget.
+          release_space() {
+              if [ -L /nix-scratch/workspace/result ]; then
+                  rm -rf "$(readlink -f /nix-scratch/workspace/result)" 2>/dev/null || true
+                  rm -f /nix-scratch/workspace/result
+              fi
+              rm -rf /nix-scratch/tmp/* 2>/dev/null || true
+              fstrim -v /nix-scratch 2>/dev/null || echo "[BUILDER] fstrim unavailable"
+          }
+
           # Copy source to writable workspace
           mkdir -p /nix-scratch/workspace
           cp -a /mnt/src/. /nix-scratch/workspace/
@@ -142,7 +187,7 @@ let
           # Configure git safe directory
           git config --global --add safe.directory /nix-scratch/workspace
 
-          echo "[BUILDER] Running nix build .#vm-image ..."
+          echo "[BUILDER] Running nix build .#$target ..."
           export TMPDIR=/nix-scratch/tmp
           set +e
           # The flake lock pins nixpkgs; the host-side allowlist proxy
@@ -152,7 +197,7 @@ let
           nix build \
               --option build-dir /nix-scratch/tmp \
               --option sandbox-build-dir /build \
-              -L .#vm-image \
+              -L ".#$target" \
               -o /nix-scratch/workspace/result 2>&1
           BUILD_STATUS=$?
           set -e
@@ -160,6 +205,7 @@ let
           if [ "$BUILD_STATUS" -ne 0 ]; then
               echo "[BUILDER] ERROR: nix build failed with exit $BUILD_STATUS"
               printf "%s\n" "$BUILD_STATUS" > /output/builder-status
+              release_space
               sync
               systemctl poweroff
               exit 1
@@ -176,6 +222,7 @@ let
               printf "1\n" > /output/builder-status
           fi
 
+          release_space
           sync
           echo "[BUILDER] Done. Shutting down."
           systemctl poweroff

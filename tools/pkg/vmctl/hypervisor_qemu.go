@@ -52,16 +52,7 @@ func (h *QEMUHypervisor) Boot(ctx context.Context, spec *VMSpec, tmpDir string) 
 
 	// Additional drives.
 	for _, d := range spec.Disks {
-		iface := d.Interface
-		if iface == "" {
-			iface = "virtio"
-		}
-		driveSpec := fmt.Sprintf("if=%s,format=%s,file=%s",
-			iface, diskFormatQEMU(d.Format), d.Path)
-		if d.ReadOnly {
-			driveSpec += ",readonly=on"
-		}
-		args = append(args, "-drive", driveSpec)
+		args = append(args, "-drive", qemuDriveSpec(d))
 	}
 
 	// VirtFS / 9p shares.
@@ -161,6 +152,25 @@ func (h *QEMUHypervisor) Supports(feature Feature) bool {
 	default:
 		return true
 	}
+}
+
+// qemuDriveSpec renders one additional drive as a -drive argument.
+func qemuDriveSpec(d DiskSpec) string {
+	iface := d.Interface
+	if iface == "" {
+		iface = "virtio"
+	}
+	spec := fmt.Sprintf("if=%s,format=%s,file=%s", iface, diskFormatQEMU(d.Format), d.Path)
+	if d.ReadOnly {
+		spec += ",readonly=on"
+	}
+	if d.Discard != "" {
+		spec += ",discard=" + d.Discard
+	}
+	if d.DetectZeroes != "" {
+		spec += ",detect-zeroes=" + d.DetectZeroes
+	}
+	return spec
 }
 
 // diskFormatQEMU maps DiskFormat to the string QEMU expects in -drive format=.

@@ -471,10 +471,98 @@ No entry is assurance by itself; the release gate is
   has needed the documented override.  **Not fixed:** re-publishing the
   seed from the current module (a hosted seed-factory action, quarantined
   research exception) and re-verifying the restricted path stays open.
-  The preview's runtime image is therefore being built with the
-  documented, logged `UMBRAVOX_BUILDER_UNRESTRICTED=1` (bootstrap use;
-  not a release or candidate image); the outcome is recorded in
-  `doc/recovery/DEVELOPER-PREVIEW.md` once the run has finished.
+  The image build started at 05:30 with the documented, logged
+  `UMBRAVOX_BUILDER_UNRESTRICTED=1` (bootstrap use; not a release or
+  candidate image) was **aborted by host ENOSPC at 06:06** and, as M40.73
+  found, was not building the runtime image at all.  No runtime image
+  exists; `doc/recovery/DEVELOPER-PREVIEW.md` says so.
+- **Finding (M40.73, disk usage: the host ran full during an image build,
+  and that build was the wrong image):** owner question 2026-12-05 06:32
+  ("I'm getting low disk space, is it us not cleaning up correctly?"),
+  then "only concentrate on how this project can better use space."
+  **What happened:** the 05:30 image build passed the preflight (35GB
+  free); `build/vm/nix-cache.qcow2` grew by ~35GB until the host hit
+  ENOSPC at 06:06 (232GB at 100%, 189MB free); the guest hit I/O errors
+  and QEMU spun at 99.8% CPU for 30 minutes with no console output; chain
+  `C1b` was aborted by the operator.  **Root causes, all in our
+  tooling:** (1) the scratch qcow2 is a persistent cache that nothing
+  garbage-collects or compacts — the seed mounts it without discard and
+  never trims, and its store has no persistent nix database, so nix GC
+  has nothing to work from; (2) the preflight figure (35GB) was below
+  any cold build's real need; (3) nothing watched the host while the
+  guest filled it; (4) `zstd -d` and the gzip decompressor wrote images
+  densely, although the 27GB dev image is 64% zeros (17GB) and the 3.6GB
+  seed 53% (1.9GB); (5) a hard kill left ~1GB of source disks, overlays
+  and a proxy socket in `build/vm/tmp` indefinitely; (6)
+  `build-runtime-image` was not building the runtime image: the v0.5.0
+  seed runs `nix build .#vm-image` unconditionally and never read the
+  `build-command` file the host wrote (the aborted run's console shows
+  `[BUILDER] Running nix build .#vm-image` and
+  `nixos-system-umbravox-vm-26.05pre-git`), so ~40GB of scratch and ~35
+  minutes went towards a second dev image; (7) its extraction wrote into
+  `build/vm/image/` and renamed that directory to
+  `runtime-qemu-image/`, which would have destroyed the dev image.
+  The rest of the full disk (~146GB) was other projects and caches;
+  measured, untouched, out of scope by owner instruction.
+  **Incident response (06:32–06:58):** stopped the chain and the hung
+  QEMU, deleted the stale `build/vm/tmp` files and the 41GB scratch
+  (regenerable); host 100% → 82%, UmbraVOX 74GB → 32GB.
+  **Fixes, host-side, effective with the v0.5.0 seed:**
+  `tools/pkg/disk/{sparse,space,tmpdir}.go`: a zero-skipping writer
+  (`CopySparse`) now takes every decompression (zstd through a pipe, the
+  gzip seed); `Sparsify` (`FALLOC_FL_PUNCH_HOLE`) is exposed as
+  `./uv vm sparsify`; every size the tooling reports is on-disk
+  (`st_blocks`).  An itemised preflight (`disk.Required`: scratch 60GB
+  cold / 15GB warm, image, archive, margin — 82GB cold dev, 74GB cold
+  runtime) refuses to start otherwise.  A `SpaceWatch` cancels the boot
+  context below 4GB host free or above 80GB scratch.  **The scratch disk
+  is not a cache with the v0.5.0 seed:** its nix database lives on the
+  per-boot overlay, so nix re-fetches and re-builds everything on top of
+  the old files (measured: 286 derivations and 790 paths again with a
+  17GB scratch present); it is therefore removed before and after every
+  image build (`--keep-scratch` keeps it).  A seed that can reuse its
+  store gets a 30GB budget instead.  `PrepareTmpDir` sweeps
+  `build/vm/tmp` at the start of exec, dev, run and both image builds
+  (safe under the per-checkout flock).  `./uv vm clean-image
+  --image|--runtime|--builder|--scratch|--output`; `./uv vm info` shows
+  the on-disk breakdown and the next build's need.
+  `build-runtime-image` fails fast on v0.5.0
+  (`builderSupportsBuildTarget`) instead of rebuilding the dev image
+  (`UMBRAVOX_BUILDER_VERSION=<tag>` or
+  `UMBRAVOX_BUILDER_SUPPORTS_BUILD_TARGET=1` for a newer or locally
+  provisioned seed); each image is extracted into its own directory.
+  vmctl `DiskSpec` gained `Discard`/`DetectZeroes`; the builder's scratch
+  is attached with `discard=unmap` only for a seed that trims.
+  **Seed-side (`nix/vm-builder.nix`; inert until the seed is
+  re-published, which is now needed for three things: proxy, build
+  target, trimming):** the scratch is mounted with `-o discard`; the
+  builder reads `/output/build-target` (`vm-image` by default,
+  `qemu-runtime-image`, anything else fails closed) and removes its
+  spent build result and failed build directories and runs `fstrim`
+  before poweroff, keeping store paths as the warm cache.  Owner
+  decision pending: publish a new seed.
+  **Verified (host, 2026-12-05):** `go vet` clean for the tool and both
+  modules; `tools/pkg/disk` tests (sparse write, real hole punching on
+  this ext4, budgets, watchdog abort and clean stop, tmp sweep) and the
+  vmctl tests pass; `./uv vm sparsify` freed 19GB in 39s with content
+  unchanged (dev image 27.0 → 9.6GB on disk, seed 3.6 → 1.7GB);
+  `./uv vm info` reports 12GB for `build/`; `build-runtime-image`
+  refuses in under a second without starting a VM; the embedded builder
+  script passes `bash -n` and `nix-instantiate --parse nix/vm-builder.nix`
+  passes in the dev VM.  **Cold dev-image build through the new path
+  (2026-12-05 08:17–09:18, override logged):** preflight "72GB free, 42GB
+  needed" (a 17GB scratch was present); the sweep removed the 3 stale
+  files of the killed run; build and compression 59 min; watchdog never
+  fired; "Scratch cache: 52GB on disk (+35GB during this build)";
+  removed by the budget; archive 2.35GB; extraction "27.0GB apparent,
+  9.6GB on disk" in 90 s; the new image boots (`cabal 3.16.1.0`, `ghc
+  9.14.1`).  **A first attempt the same hour stalled** after 266 of 286
+  derivations with the scratch attached `discard=unmap` (no builder output
+  for 25 minutes, abort by operator); a rerun without the flag passed
+  that point and finished, so the attach is now limited to a trimming
+  seed.  One observation each way; the mechanism is not established.
+  **Not yet verified:** the in-guest discard/fstrim behaviour (needs the
+  new seed).
 - **Finding (M40.70, `./uv check lint` is red at HEAD):** since `f318a082`
   (2026-12-04 21:08, "regenerate crypto artifacts") the regenerated
   `src/UmbraVox/Crypto/Generated/FFI/HKDF.hs` carries four lines over 120

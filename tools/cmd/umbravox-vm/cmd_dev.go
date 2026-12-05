@@ -53,6 +53,10 @@ func runDev(args []string) int {
 
 	// Source disk with interactive init script.
 	tmpDir := filepath.Join(vmCacheDir, "tmp")
+	if err := prepareTmpDir(tmpDir); err != nil {
+		log.Fail(tag, fmt.Sprintf("Failed to prepare temp dir: %v", err))
+		return 1
+	}
 	initScript := generateInitScript(mode, "")
 	srcDisk, err := disk.CreateSourceDisk(repoRoot, tmpDir, initScript, "")
 	if err != nil {

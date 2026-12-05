@@ -13,8 +13,8 @@ type HypervisorType int
 
 const (
 	HypervisorQEMU        HypervisorType = iota // QEMU/KVM full-system emulation
-	HypervisorFirecracker                        // Firecracker microVM
-	HypervisorDirect                             // host nix-shell, no VM booted
+	HypervisorFirecracker                       // Firecracker microVM
+	HypervisorDirect                            // host nix-shell, no VM booted
 )
 
 // Feature enumerates optional hypervisor capabilities.
@@ -82,6 +82,11 @@ type DiskSpec struct {
 	Format    DiskFormat // image format
 	ReadOnly  bool
 	Interface string // e.g. "virtio" (hypervisor-specific)
+	// Discard maps guest TRIM/UNMAP requests onto the host file when
+	// "unmap" (QEMU discard=unmap); empty keeps the hypervisor default.
+	Discard string
+	// DetectZeroes turns guest zero writes into unmaps when "unmap".
+	DetectZeroes string
 }
 
 // ShareSpec describes a host-guest filesystem share (9p/virtfs).
@@ -114,9 +119,9 @@ type VMSpec struct {
 	Hypervisor HypervisorType
 	Resources  Resources
 	BaseImage  ImageRef
-	Boot       *BootSpec    // nil for disk-boot (QEMU default)
-	Disks      []DiskSpec   // additional drives beyond the base image
-	Shares     []ShareSpec  // host-guest filesystem shares
+	Boot       *BootSpec   // nil for disk-boot (QEMU default)
+	Disks      []DiskSpec  // additional drives beyond the base image
+	Shares     []ShareSpec // host-guest filesystem shares
 	Network    NetworkSpec
 	Display    DisplayMode
 	NoReboot   bool          // power-off instead of reboot on exit

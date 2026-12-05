@@ -74,6 +74,10 @@ func prepareVMDisks(repoRoot, cmd string) (srcDisk, overlayPath, cacheDisk, outp
 
 	// Create source disk with init script + exec command
 	tmpDir := filepath.Join(vmCacheDir, "tmp")
+	if sweepErr := prepareTmpDir(tmpDir); sweepErr != nil {
+		err = fmt.Errorf("failed to prepare temp dir: %w", sweepErr)
+		return
+	}
 	initScript := generateInitScript("exec", cmd)
 	srcDisk, err = disk.CreateSourceDisk(repoRoot, tmpDir, initScript, cmd)
 	if err != nil {

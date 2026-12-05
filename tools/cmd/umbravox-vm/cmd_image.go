@@ -8,13 +8,11 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/UmbraVoxResearch/UmbraVOX/tools/pkg/disk"
@@ -31,8 +29,14 @@ const (
 	// The GitHub release tag is v0.5.0; the asset is umbravox-builder.img.gz.
 	// (builder-v0.5.0 is not a release tag and returns HTTP 404.)
 	builderVersionDefault = "v0.5.0"
-	scratchSize           = "100G"
-	minFreeSpaceGB        = 35
+	// builderVersionWithoutBuildTarget is the seed that runs
+	// `nix build .#vm-image` unconditionally. It never read the build target
+	// the runtime-image path left in the output share, so with that seed a
+	// "runtime image" build rebuilds the 27GB dev image (observed
+	// 2026-12-05, M40.73). Every later seed is published from
+	// nix/vm-builder.nix, which honours build-target.
+	builderVersionWithoutBuildTarget = "v0.5.0"
+	scratchSize                      = "100G"
 )
 
 var (
@@ -63,7 +67,9 @@ func runVM(args []string) int {
 	case "build-runtime-image":
 		return vmBuildRuntimeImage(rest)
 	case "clean-image":
-		return vmCleanImage()
+		return vmCleanImage(rest)
+	case "sparsify":
+		return vmSparsify()
 	case "smoke":
 		return vmSmoke(rest)
 	case "seed":
@@ -89,24 +95,21 @@ func printVMHelp() {
 	fmt.Print(`Usage: ./uv vm <action>
 
 Actions:
-  build-image [--on-host]    Build NixOS VM image
-  build-runtime-image [--on-host] Build lightweight runtime VM images
-  clean-image                Remove cached VM image
+  build-image [--keep-scratch]    Build the dev VM image inside the builder VM
+  build-runtime-image [--keep-scratch] Build the runtime VM image (needs a seed with build-target support)
+  clean-image [--image|--runtime|--builder|--scratch|--output]
+                                  Remove the selected cached image(s); no flag removes all of them
+  sparsify                        De-allocate zero blocks of cached images (same content, less disk)
   smoke [TARGET]             Platform smoke (freebsd, openbsd, netbsd, illumos, dragonfly, tinycore, arm64, release)
   signal build-jar|update|test|run|health Signal Server VM
   kyber generate-kat         Generate Kyber768 KAT vectors via oracle VM
   integration [--dual-lan]   Multi-VM integration test
-  info                       VM config diagnostics
+  info                       VM config and disk usage diagnostics
 `)
 }
 
 func vmBuildImage(args []string) int {
-	onHost := false
-	for _, a := range args {
-		if a == "--on-host" {
-			onHost = true
-		}
-	}
+	onHost, keepScratch := parseImageBuildFlags(args)
 
 	repoRoot, err := repo.Root()
 	if err != nil {
@@ -119,25 +122,85 @@ func vmBuildImage(args []string) int {
 		return 2
 	}
 
-	// ── Preflight: disk space check ───────────────────────────────
-	freeBytes := availableDiskSpace(repoRoot)
-	freeGB := freeBytes / (1024 * 1024 * 1024)
-	if freeGB < minFreeSpaceGB {
-		log.Fail(tag, fmt.Sprintf("Insufficient disk space: %dGB free, need %dGB", freeGB, minFreeSpaceGB))
-		log.Info(tag, "Free space with: ./uv vm clean-image, ./uv clean --all, or nix-collect-garbage -d")
+	if !imagePreflight(repoRoot, devTarget, keepScratch) {
 		return 1
 	}
-
-	// ── Ensure builder image ──────────────────────────────────────
-	vmCacheDir := filepath.Join(repoRoot, "build", "vm")
-	builderDir := filepath.Join(vmCacheDir, "builder-image")
-	builderImg := filepath.Join(builderDir, "nixos.img")
-
-	if code := downloadOrBuildBuilder(repoRoot, builderDir, builderImg); code != 0 {
+	if code := ensureBuilder(repoRoot); code != 0 {
 		return code
 	}
+	return bootBuilderVM(repoRoot, builderImagePath(repoRoot), devTarget, keepScratch)
+}
 
-	return bootBuilderVM(repoRoot, builderImg)
+// parseImageBuildFlags handles the flags shared by both image builds.
+func parseImageBuildFlags(args []string) (onHost, keepScratch bool) {
+	for _, a := range args {
+		switch a {
+		case "--on-host":
+			onHost = true
+		case "--keep-scratch":
+			keepScratch = true
+		default:
+			log.Warn(tag, fmt.Sprintf("ignoring unknown flag %q", a))
+		}
+	}
+	return onHost, keepScratch
+}
+
+func builderImagePath(repoRoot string) string {
+	return filepath.Join(repoRoot, "build", "vm", "builder-image", "nixos.img")
+}
+
+// ensureBuilder makes sure the builder seed image is present (downloaded and
+// verified against its SHA-256 sidecar on first use).
+func ensureBuilder(repoRoot string) int {
+	builderImg := builderImagePath(repoRoot)
+	return downloadOrBuildBuilder(repoRoot, filepath.Dir(builderImg), builderImg)
+}
+
+// builderTarget names what the builder VM builds and where the result lands.
+type builderTarget struct {
+	flake  string // flake package, handed to the seed through build-target
+	final  string // build/vm subdirectory receiving nixos.img
+	budget disk.ImageBudget
+}
+
+var (
+	devTarget = builderTarget{flake: "vm-image", final: "image", budget: disk.DevImageBudget}
+	// The runtime image is a different, smaller closure. The seed selects it
+	// through build-target; the result never touches build/vm/image, so a
+	// runtime build cannot destroy the dev image (it used to: M40.73).
+	runtimeTarget = builderTarget{flake: "qemu-runtime-image", final: "runtime-qemu-image", budget: disk.RuntimeImageBudget}
+)
+
+// imagePreflight is the honest disk-space gate for image builds. It applies
+// the scratch budget policy, then fails with a breakdown when the host cannot
+// hold the build. The flat "35GB free" check it replaces passed a build that
+// then filled the host (M40.73).
+func imagePreflight(repoRoot string, tgt builderTarget, keepScratch bool) bool {
+	scratch := filepath.Join(repoRoot, "build", "vm", "nix-cache.qcow2")
+	onDisk := disk.AllocatedSize(scratch)
+	if reason := scratchDiscardReason(onDisk, keepScratch); reason != "" {
+		log.Info(tag, reason)
+		if err := os.Remove(scratch); err != nil {
+			log.Warn(tag, fmt.Sprintf("Could not remove scratch cache: %v", err))
+		} else {
+			onDisk = 0
+		}
+	}
+
+	need, parts := disk.Required(tgt.budget, onDisk)
+	free := disk.FreeSpace(repoRoot)
+	if free >= need {
+		log.Info(tag, fmt.Sprintf("Disk preflight: %s free, %s needed", disk.SizeString(free), disk.SizeString(need)))
+		return true
+	}
+	log.Fail(tag, fmt.Sprintf("Insufficient disk space for the %s build: %s free, %s needed",
+		tgt.flake, disk.SizeString(free), disk.SizeString(need)))
+	for _, p := range parts {
+		log.Info(tag, "  "+p)
+	}
+	log.Info(tag, "Free space with: ./uv vm sparsify, ./uv vm clean-image --scratch | --output | --runtime, ./uv clean --all")
+	return false
 }
 
 // vmBuildImageOnHost builds the VM image directly on the host via nix-build.
@@ -158,16 +221,8 @@ func vmBuildImageOnHost(repoRoot string) int {
 	return 0
 }
 
-// vmBuildRuntimeImage builds lightweight runtime VM images.
-// Default: builds inside the builder VM (host-isolated).
-// --on-host: builds directly on the host via nix-build.
 func vmBuildRuntimeImage(args []string) int {
-	onHost := false
-	for _, a := range args {
-		if a == "--on-host" {
-			onHost = true
-		}
-	}
+	onHost, keepScratch := parseImageBuildFlags(args)
 
 	repoRoot, err := repo.Root()
 	if err != nil {
@@ -180,25 +235,32 @@ func vmBuildRuntimeImage(args []string) int {
 		return 2
 	}
 
-	// ── Preflight: disk space check ───────────────────────────────
-	freeBytes := availableDiskSpace(repoRoot)
-	freeGB := freeBytes / (1024 * 1024 * 1024)
-	if freeGB < minFreeSpaceGB {
-		log.Fail(tag, fmt.Sprintf("Insufficient disk space: %dGB free, need %dGB", freeGB, minFreeSpaceGB))
-		log.Info(tag, "Free space with: ./uv vm clean-image, ./uv clean --all, or nix-collect-garbage -d")
+	if !builderSupportsBuildTarget() {
+		log.Fail(tag, fmt.Sprintf("builder seed %s always builds the dev image: it ignores the build target and would spend ~40GB of scratch and most of an hour leaving a second dev image labelled as the runtime image",
+			builderVersion))
+		log.Info(tag, "The runtime image needs a seed published from nix/vm-builder.nix (build-target support, M40.73): set UMBRAVOX_BUILDER_VERSION=<tag>.")
+		log.Info(tag, "For a locally provisioned seed set UMBRAVOX_BUILDER_SUPPORTS_BUILD_TARGET=1.")
 		return 1
 	}
 
-	// ── Ensure builder image ──────────────────────────────────────
-	vmCacheDir := filepath.Join(repoRoot, "build", "vm")
-	builderDir := filepath.Join(vmCacheDir, "builder-image")
-	builderImg := filepath.Join(builderDir, "nixos.img")
-
-	if code := downloadOrBuildBuilder(repoRoot, builderDir, builderImg); code != 0 {
+	if os.Getenv("UMBRAVOX_BUILDER_SUPPORTS_BUILD_TARGET") == "1" {
+		log.Warn(tag, "UMBRAVOX_BUILDER_SUPPORTS_BUILD_TARGET=1: trusting a locally provisioned seed to honour build-target")
+	}
+	if !imagePreflight(repoRoot, runtimeTarget, keepScratch) {
+		return 1
+	}
+	if code := ensureBuilder(repoRoot); code != 0 {
 		return code
 	}
+	return bootBuilderVM(repoRoot, builderImagePath(repoRoot), runtimeTarget, keepScratch)
+}
 
-	return bootBuilderVMForRuntimeImage(repoRoot, builderImg)
+// builderSupportsBuildTarget reports whether the builder seed reads
+// build-target from the output share. v0.5.0 does not; every later seed is
+// published from nix/vm-builder.nix, which does.
+func builderSupportsBuildTarget() bool {
+	return os.Getenv("UMBRAVOX_BUILDER_SUPPORTS_BUILD_TARGET") == "1" ||
+		builderVersion != builderVersionWithoutBuildTarget
 }
 
 // vmBuildRuntimeImageOnHost builds runtime images directly on the host.
@@ -326,28 +388,48 @@ func checkBuilderResult(statusFile string) error {
 }
 
 // decompressBuilderImage decompresses the zstd-compressed VM image from
-// outputDir into the final image directory.
-func decompressBuilderImage(outputDir, vmCacheDir string) error {
+// outputDir into finalDir as nixos.img, writing it sparsely. finalDir is the
+// image's own directory, so one image never lands on top of another.
+func decompressBuilderImage(outputDir, finalDir string) error {
 	compressedImg := filepath.Join(outputDir, "nixos.img.zst")
-	finalDir := filepath.Join(vmCacheDir, "image")
 	if err := os.MkdirAll(finalDir, 0o755); err != nil {
 		return fmt.Errorf("failed to create image dir: %w", err)
 	}
 	finalImg := filepath.Join(finalDir, "nixos.img")
+	partial := finalImg + ".partial"
+	os.Remove(partial)
 
-	log.Info(tag, "Decompressing VM image...")
-	zstdCmd := exec.Command("zstd", "-d", compressedImg, "-o", finalImg, "--force")
-	if out, err := zstdCmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("failed to decompress: %w\n%s", err, out)
+	log.Info(tag, "Decompressing VM image (sparse)...")
+	zstdCmd := exec.Command("zstd", "-dc", compressedImg)
+	zstdCmd.Stderr = os.Stderr
+	pipe, err := zstdCmd.StdoutPipe()
+	if err != nil {
+		return fmt.Errorf("zstd pipe: %w", err)
+	}
+	if err := zstdCmd.Start(); err != nil {
+		return fmt.Errorf("failed to decompress: %w", err)
+	}
+	n, copyErr := disk.CopySparse(partial, pipe)
+	if waitErr := zstdCmd.Wait(); waitErr != nil || copyErr != nil {
+		os.Remove(partial)
+		return fmt.Errorf("failed to decompress: copy=%v zstd=%v", copyErr, waitErr)
+	}
+	// Rename over an older image of the same target: atomic, and the old
+	// blocks are freed only once the new image is complete.
+	if err := os.Rename(partial, finalImg); err != nil {
+		os.Remove(partial)
+		return fmt.Errorf("failed to move image into place: %w", err)
 	}
 	os.Remove(compressedImg)
-	log.OK(tag, fmt.Sprintf("VM image ready at %s", finalDir))
+	log.Info(tag, fmt.Sprintf("Image: %s apparent, %s on disk",
+		formatSize(uint64(n)), formatSize(disk.AllocatedSize(finalImg))))
 	return nil
 }
 
-// bootBuilderVM prepares disks, boots the builder VM via vmctl.QEMUHypervisor,
-// and extracts the resulting VM image. Returns 0 on success.
-func bootBuilderVM(repoRoot, builderImg string) int {
+// bootBuilderVM boots the builder VM to build one image target, watches the
+// host's free space while it runs, and extracts the result sparsely into the
+// target's own directory. Returns 0 on success.
+func bootBuilderVM(repoRoot, builderImg string, tgt builderTarget, keepScratch bool) int {
 	vmCacheDir := filepath.Join(repoRoot, "build", "vm")
 	builderDir := filepath.Dir(builderImg)
 
@@ -361,9 +443,12 @@ func bootBuilderVM(repoRoot, builderImg string) int {
 		diskImg = builderImg
 	}
 
+	// Every VM command runs under the per-checkout ./uv flock, so anything
+	// already here is left over from a killed run (M40.73: ~1GB after the
+	// ENOSPC-hung builder).
 	tmpDir := filepath.Join(vmCacheDir, "tmp")
-	if err := os.MkdirAll(tmpDir, 0o755); err != nil {
-		log.Fail(tag, fmt.Sprintf("Failed to create temp dir: %v", err))
+	if err := prepareTmpDir(tmpDir); err != nil {
+		log.Fail(tag, fmt.Sprintf("Failed to prepare temp dir: %v", err))
 		return 1
 	}
 
@@ -373,6 +458,7 @@ func bootBuilderVM(repoRoot, builderImg string) int {
 		return 1
 	}
 	defer diskCleanup()
+	scratchBefore := disk.AllocatedSize(disks.scratchDisk)
 
 	// ── Output directory ──────────────────────────────────────────
 	outputDir := filepath.Join(repoRoot, "build", "vm-output")
@@ -383,6 +469,12 @@ func bootBuilderVM(repoRoot, builderImg string) int {
 	statusFile := filepath.Join(outputDir, "builder-status")
 	os.Remove(statusFile)
 	os.Remove(filepath.Join(outputDir, "nixos.img.zst"))
+	// The seed reads one word: the flake package to build. Seeds that
+	// predate it ignore the file and build vm-image.
+	if err := os.WriteFile(filepath.Join(outputDir, "build-target"), []byte(tgt.flake+"\n"), 0o644); err != nil {
+		log.Fail(tag, fmt.Sprintf("Failed to write build-target file: %v", err))
+		return 1
+	}
 
 	// ── Network filter ────────────────────────────────────────────
 	stopFilter, filterSockPath, err := setupNetworkFilter(repoRoot, tmpDir)
@@ -432,7 +524,7 @@ func bootBuilderVM(repoRoot, builderImg string) int {
 		},
 		Disks: []vmctl.DiskSpec{
 			{Path: disks.srcDisk, Format: vmctl.DiskFormatRaw, ReadOnly: true, Interface: "virtio"},
-			{Path: disks.scratchDisk, Format: vmctl.DiskFormatQCOW2, Interface: "virtio"},
+			scratchSpec(disks.scratchDisk),
 		},
 		Shares: []vmctl.ShareSpec{{
 			HostPath:      outputShare.LocalPath,
@@ -449,14 +541,34 @@ func bootBuilderVM(repoRoot, builderImg string) int {
 
 	res := vmctl.ResolveResources(spec.Resources)
 	log.Info(tag, fmt.Sprintf("VM: %d cores, %dMB RAM", res.Cores, res.MemoryMB))
-	log.Info(tag, "Building dev VM image inside builder VM (vmctl)...")
+	log.Info(tag, fmt.Sprintf("Building %s inside builder VM (vmctl)...", tgt.flake))
 	fmt.Fprintln(os.Stderr)
 
-	// ── Boot ──────────────────────────────────────────────────────
+	// ── Boot, watched ─────────────────────────────────────────────
+	// The guest cannot see the host filesystem; only the host can stop a
+	// scratch disk that is about to fill it.
 	ctx, cancel := context.WithTimeout(context.Background(), spec.Timeout)
 	defer cancel()
+	watch := &disk.SpaceWatch{
+		RepoRoot:    repoRoot,
+		ScratchPath: disks.scratchDisk,
+		Logf: func(format string, a ...any) {
+			log.Warn(tag, fmt.Sprintf(format, a...))
+		},
+	}
+	watched, stopWatch := watch.Start(ctx)
+	result, bootErr := (&vmctl.QEMUHypervisor{}).Boot(watched, spec, tmpDir)
+	reason := stopWatch()
 
-	result, bootErr := (&vmctl.QEMUHypervisor{}).Boot(ctx, spec, tmpDir)
+	scratchAfter := disk.AllocatedSize(disks.scratchDisk)
+	delta := int64(scratchAfter) - int64(scratchBefore)
+	log.Info(tag, fmt.Sprintf("Scratch cache: %s on disk (%s during this build)",
+		disk.SizeString(scratchAfter), scratchDelta(delta)))
+	if reason != "" {
+		log.Fail(tag, reason)
+		log.Info(tag, "The scratch cache holds the partial build; ./uv vm clean-image --scratch removes it.")
+		return 1
+	}
 	if bootErr != nil {
 		log.Fail(tag, fmt.Sprintf("QEMU error: %v", bootErr))
 		return 1
@@ -472,178 +584,82 @@ func bootBuilderVM(repoRoot, builderImg string) int {
 		return 1
 	}
 
-	// ── Decompress result ─────────────────────────────────────────
-	if err := decompressBuilderImage(outputDir, vmCacheDir); err != nil {
-		log.Fail(tag, err.Error())
-		return 1
-	}
-	return 0
-}
-
-// bootBuilderVMForRuntimeImage boots the builder VM to build the runtime image
-// (nix/vm-runtime.nix -A qemu) in a host-isolated environment.
-//
-// The builder VM mounts the project source read-only, runs nix-build inside
-// the VM, and deposits the resulting nixos.raw into a 9p output share on the
-// host.  A build-command file written to the output directory before boot
-// signals to the builder which target to build.
-//
-// This mirrors bootBuilderVM but targets the runtime image:
-//   - Output goes to build/vm-runtime-output/ instead of build/vm-output/
-//   - The builder reads nix/vm-runtime.nix -A qemu (via build-command file)
-//   - The result is extracted to build/vm/runtime-qemu-image/
-func bootBuilderVMForRuntimeImage(repoRoot, builderImg string) int {
-	vmCacheDir := filepath.Join(repoRoot, "build", "vm")
-	builderDir := filepath.Dir(builderImg)
-
-	if err := repo.Preflight(builderDir, false); err != nil {
-		log.Fail(tag, fmt.Sprintf("Host preflight failed: %v", err))
-		return 1
-	}
-
-	diskImg, err := filepath.EvalSymlinks(builderImg)
-	if err != nil {
-		diskImg = builderImg
-	}
-
-	tmpDir := filepath.Join(vmCacheDir, "tmp")
-	if err := os.MkdirAll(tmpDir, 0o755); err != nil {
-		log.Fail(tag, fmt.Sprintf("Failed to create temp dir: %v", err))
-		return 1
-	}
-
-	disks, diskCleanup, err := prepareBuilderDisks(repoRoot, diskImg, tmpDir)
-	if err != nil {
-		log.Fail(tag, err.Error())
-		return 1
-	}
-	defer diskCleanup()
-
-	// ── Output directory ──────────────────────────────────────────
-	outputDir := filepath.Join(repoRoot, "build", "vm-runtime-output")
-	if err := os.MkdirAll(outputDir, 0o755); err != nil {
-		log.Fail(tag, fmt.Sprintf("Failed to create output dir: %v", err))
-		return 1
-	}
-	statusFile := filepath.Join(outputDir, "builder-status")
-	os.Remove(statusFile)
-	os.Remove(filepath.Join(outputDir, "nixos.img.zst"))
-
-	// Write a build-command file so the builder VM knows which nix target
-	// to build.  The builder VM reads this file from the 9p output share
-	// before launching nix-build.
-	buildCmdFile := filepath.Join(outputDir, "build-command")
-	if err := os.WriteFile(buildCmdFile, []byte("nix-build nix/vm-runtime.nix -A qemu\n"), 0o644); err != nil {
-		log.Fail(tag, fmt.Sprintf("Failed to write build-command file: %v", err))
-		return 1
-	}
-
-	// ── Network filter ────────────────────────────────────────────
-	stopFilter, filterSockPath, err := setupNetworkFilter(repoRoot, tmpDir)
-	if err != nil {
-		log.Fail(tag, err.Error())
-		return 1
-	}
-	if stopFilter != nil {
-		defer stopFilter()
-	}
-
-	// ── VMSpec ────────────────────────────────────────────────────
-	resources := vmctl.Resources{Fraction: 75, MinCores: 2, MinMemMB: 2048}
-	builderTimeout := 2 * time.Hour
-	if def, defErr := loadVMDef(repoRoot, "builder"); defErr != nil {
-		log.Fail(tag, fmt.Sprintf("failed to load vm-def: %v", defErr))
-		return 1
-	} else if def != nil {
-		resources = def.Resources
-		if def.Timeout > 0 {
-			builderTimeout = def.Timeout
+	// ── Scratch budget ────────────────────────────────────────────
+	if reason := scratchDiscardReason(scratchAfter, keepScratch); reason != "" {
+		log.Info(tag, reason)
+		if err := os.Remove(disks.scratchDisk); err != nil {
+			log.Warn(tag, fmt.Sprintf("Could not remove scratch cache: %v", err))
 		}
-	}
-
-	networkArgs := "-nic user,model=virtio"
-	if filterSockPath != "" && os.Getenv("UMBRAVOX_BUILDER_UNRESTRICTED") == "" {
-		networkArgs = fmt.Sprintf(
-			"-nic user,model=virtio,restrict=on,"+
-				"guestfwd=tcp:10.0.2.100:3128-chardev:uvproxy "+
-				"-chardev socket,id=uvproxy,path=%s",
-			filterSockPath)
-	} else if filterSockPath != "" {
-		log.Warn(tag, "Builder network allowlist DISABLED by "+
-			"UMBRAVOX_BUILDER_UNRESTRICTED=1 (bootstrap repair only)")
-	}
-
-	outputShare := ninep.DefaultOutputShare(outputDir)
-	spec := &vmctl.VMSpec{
-		Hypervisor: vmctl.HypervisorQEMU,
-		BaseImage: vmctl.ImageRef{
-			Path:   disks.overlay.Path,
-			Format: vmctl.DiskFormatQCOW2,
-		},
-		Disks: []vmctl.DiskSpec{
-			{Path: disks.srcDisk, Format: vmctl.DiskFormatRaw, ReadOnly: true, Interface: "virtio"},
-			{Path: disks.scratchDisk, Format: vmctl.DiskFormatQCOW2, Interface: "virtio"},
-		},
-		Shares: []vmctl.ShareSpec{{
-			HostPath:      outputShare.LocalPath,
-			MountTag:      outputShare.MountTag,
-			SecurityModel: string(outputShare.SecurityModel),
-			ID:            outputShare.ID,
-		}},
-		Network:    vmctl.NetworkSpec{RawArgs: networkArgs},
-		Resources:  resources,
-		Timeout:    builderTimeout,
-		NoReboot:   true,
-		StatusFile: statusFile,
-	}
-
-	res := vmctl.ResolveResources(spec.Resources)
-	log.Info(tag, fmt.Sprintf("VM: %d cores, %dMB RAM", res.Cores, res.MemoryMB))
-	log.Info(tag, "Building runtime VM image inside builder VM (vmctl)...")
-	fmt.Fprintln(os.Stderr)
-
-	// ── Boot ──────────────────────────────────────────────────────
-	ctx, cancel := context.WithTimeout(context.Background(), spec.Timeout)
-	defer cancel()
-
-	result, bootErr := (&vmctl.QEMUHypervisor{}).Boot(ctx, spec, tmpDir)
-	if bootErr != nil {
-		log.Fail(tag, fmt.Sprintf("QEMU error: %v", bootErr))
-		return 1
-	}
-	if result.ExitCode != 0 {
-		log.Fail(tag, fmt.Sprintf("QEMU exited with %d", result.ExitCode))
-		return 1
-	}
-
-	// ── Check result ──────────────────────────────────────────────
-	if err := checkBuilderResult(statusFile); err != nil {
-		log.Fail(tag, err.Error())
-		return 1
 	}
 
 	// ── Extract result ────────────────────────────────────────────
-	// The builder VM deposits the compressed runtime image as nixos.img.zst.
-	// Decompress it to build/vm/runtime-qemu-image/.
-	runtimeImageDir := filepath.Join(vmCacheDir, "runtime-qemu-image")
-	if err := decompressBuilderImage(outputDir, vmCacheDir); err != nil {
+	finalDir := filepath.Join(vmCacheDir, tgt.final)
+	if err := decompressBuilderImage(outputDir, finalDir); err != nil {
 		log.Fail(tag, err.Error())
 		return 1
 	}
-	// decompressBuilderImage writes to build/vm/image/; rename to runtime-qemu-image/
-	builtImageDir := filepath.Join(vmCacheDir, "image")
-	if _, statErr := os.Stat(builtImageDir); statErr == nil {
-		os.RemoveAll(runtimeImageDir)
-		if renErr := os.Rename(builtImageDir, runtimeImageDir); renErr != nil {
-			log.Fail(tag, fmt.Sprintf("Failed to move runtime image: %v", renErr))
-			return 1
-		}
-	}
-
-	runtimeSize := pathSize(runtimeImageDir)
-	log.OK(tag, "Runtime image built successfully inside builder VM")
-	log.Info(tag, fmt.Sprintf("  QEMU: %s (%s)", runtimeImageDir, formatSize(runtimeSize)))
+	log.OK(tag, fmt.Sprintf("%s built inside builder VM: %s", tgt.flake, finalDir))
 	return 0
+}
+
+// prepareTmpDir creates the per-run scratch directory and removes what a
+// killed earlier run left in it (safe under the per-checkout ./uv flock).
+// Call it before creating anything in dir.
+func prepareTmpDir(dir string) error {
+	removed, err := disk.PrepareTmpDir(dir)
+	if err != nil {
+		return err
+	}
+	if removed > 0 {
+		log.Info(tag, fmt.Sprintf("Removed %d stale file(s) from a previous run in %s", removed, dir))
+	}
+	return nil
+}
+
+// scratchDiscardReason explains why a scratch disk of on-disk size n should
+// be removed rather than built upon, or "" to keep it. --keep-scratch keeps
+// it regardless.
+func scratchDiscardReason(n uint64, keepScratch bool) string {
+	if n == 0 || keepScratch {
+		return ""
+	}
+	if !scratchIsCache() {
+		return fmt.Sprintf("Scratch disk %s on disk is being removed (regenerable): the %s seed cannot reuse it, so building on top of it would only stack a new closure on the old one. Pass --keep-scratch to keep it.",
+			disk.SizeString(n), builderVersion)
+	}
+	if disk.ScratchExceeded(n) {
+		return fmt.Sprintf("Scratch cache %s on disk exceeds its %s budget and cannot be compacted in place; discarding it (regenerable). Pass --keep-scratch to keep it.",
+			disk.SizeString(n), disk.SizeString(disk.ScratchKeepBudget))
+	}
+	return ""
+}
+
+// scratchSpec is the builder's scratch disk. discard=unmap lets a seed that
+// trims its scratch store hand blocks back to the qcow2 instead of only
+// growing it. Only the seed that honours build-target trims; the v0.5.0
+// seed never issues a discard, and with the flag attached its build stalled
+// after 266 derivations (2026-12-05, M40.73), so it stays off there.
+func scratchSpec(path string) vmctl.DiskSpec {
+	spec := vmctl.DiskSpec{Path: path, Format: vmctl.DiskFormatQCOW2, Interface: "virtio"}
+	if scratchIsCache() {
+		spec.Discard = "unmap"
+	}
+	return spec
+}
+
+// scratchIsCache reports whether the builder seed can reuse its scratch store
+// across builds. Only the seed that honours build-target keeps a persistent
+// nix database and trims. With v0.5.0 every boot starts with an empty
+// database over the previous build's files, so nix fetches and builds
+// everything again on top of them (measured 2026-12-05: 286 derivations and
+// 790 paths with a 17GB scratch present) and the file only grows.
+func scratchIsCache() bool { return builderSupportsBuildTarget() }
+
+func scratchDelta(delta int64) string {
+	if delta >= 0 {
+		return "+" + disk.SizeString(uint64(delta))
+	}
+	return "-" + disk.SizeString(uint64(-delta))
 }
 
 // ensureBuilderImage downloads the builder image or prompts to build locally.
@@ -698,6 +714,10 @@ func ensureBuilderImage(repoRoot, builderDir, builderImg string) int {
 	os.Remove(gzFile)
 	os.Remove(hashFile)
 
+	if fi, statErr := os.Stat(builderImg); statErr == nil {
+		log.Info(tag, fmt.Sprintf("Builder image: %s apparent, %s on disk",
+			formatSize(uint64(fi.Size())), formatSize(disk.AllocatedSize(builderImg))))
+	}
 	log.OK(tag, "Builder image ready.")
 	return 0
 }
@@ -773,58 +793,121 @@ func decompressGzip(src, dst string) error {
 		return err
 	}
 	defer gz.Close()
-	out, err := os.CreateTemp(filepath.Dir(dst), ".image-*")
+	tmp, err := os.CreateTemp(filepath.Dir(dst), ".image-*")
 	if err != nil {
 		return err
 	}
-	tmp := out.Name()
-	defer os.Remove(tmp)
-	defer out.Close()
-	if _, err := io.Copy(out, gz); err != nil {
+	tmpPath := tmp.Name()
+	tmp.Close()
+	os.Remove(tmpPath) // CopySparse creates the file itself
+	defer os.Remove(tmpPath)
+	// The seed is more than half zeros; writing it densely would cost the
+	// full apparent size for the life of the cache.
+	if _, err := disk.CopySparse(tmpPath, gz); err != nil {
 		return err
 	}
-	if err := out.Sync(); err != nil {
-		return err
-	}
-	if err := out.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tmp, dst)
+	return os.Rename(tmpPath, dst)
 }
 
-func vmCleanImage() int {
+func vmCleanImage(args []string) int {
 	repoRoot, err := repo.Root()
 	if err != nil {
 		log.Fail(tag, err.Error())
 		return 1
 	}
 
-	vmDir := filepath.Join(repoRoot, "build", "vm")
-	freed := uint64(0)
-
-	for _, name := range []string{"image", "builder-image", "nix-cache.qcow2", "tmp"} {
-		p := filepath.Join(vmDir, name)
-		freed += pathSize(p)
-		os.RemoveAll(p)
+	type item struct {
+		flag string
+		path string
+		what string
+	}
+	items := []item{
+		{"--image", "image", "dev VM image (./uv build/test/verify/exec/dev); rebuild with ./uv vm build-image"},
+		{"--runtime", "runtime-qemu-image", "runtime VM image (./uv run)"},
+		{"--builder", "builder-image", "builder seed; downloaded again on the next image build"},
+		{"--scratch", "nix-cache.qcow2", "builder scratch cache; the next image build runs cold"},
+		{"--output", "vm-output", "builder/exec output share"},
+		{"--output", "vm-runtime-output", "runtime output share (legacy location)"},
+	}
+	selected := map[string]bool{}
+	for _, a := range args {
+		switch a {
+		case "--image", "--runtime", "--builder", "--scratch", "--output":
+			selected[a] = true
+		default:
+			log.Fail(tag, fmt.Sprintf("Unknown clean-image option %q", a))
+			log.Info(tag, "Usage: ./uv vm clean-image [--image|--runtime|--builder|--scratch|--output]   (no flag: all)")
+			return 2
+		}
 	}
 
-	// Also clean output dir
-	outDir := filepath.Join(repoRoot, "build", "vm-output")
-	freed += pathSize(outDir)
-	os.RemoveAll(outDir)
-
-	log.OK(tag, fmt.Sprintf("VM images + cache removed (freed ~%dGB)", freed/(1024*1024*1024)))
-	log.Info(tag, "Run 'nix-collect-garbage -d' to also free /nix/store space")
+	buildDir := filepath.Join(repoRoot, "build")
+	freed := uint64(0)
+	remove := func(path, what string) {
+		p := filepath.Join(buildDir, path)
+		size := disk.AllocatedSize(p)
+		if size == 0 {
+			return
+		}
+		if err := os.RemoveAll(p); err != nil {
+			log.Fail(tag, fmt.Sprintf("Could not remove %s: %v", p, err))
+			return
+		}
+		freed += size
+		log.Info(tag, fmt.Sprintf("Removed %-22s %8s  %s", path, disk.SizeString(size), what))
+	}
+	for _, it := range items {
+		if len(args) == 0 || selected[it.flag] {
+			remove("vm/"+it.path, it.what)
+		}
+	}
+	if len(args) == 0 {
+		// Per-run scratch is swept at every VM command; this is only reached
+		// after a kill.
+		remove("vm/tmp", "per-run source disks and overlays")
+	}
+	if freed == 0 {
+		log.OK(tag, "Nothing to remove")
+		return 0
+	}
+	log.OK(tag, fmt.Sprintf("Freed %s on disk", disk.SizeString(freed)))
 	return 0
 }
 
-// availableDiskSpace returns free bytes on the filesystem containing path.
-func availableDiskSpace(path string) uint64 {
-	var stat syscall.Statfs_t
-	if err := syscall.Statfs(path, &stat); err != nil {
-		return 0
+// vmSparsify de-allocates the zero blocks of cached raw images. Content and
+// apparent size are unchanged; only the host footprint shrinks.
+func vmSparsify() int {
+	repoRoot, err := repo.Root()
+	if err != nil {
+		log.Fail(tag, err.Error())
+		return 1
 	}
-	return stat.Bavail * uint64(stat.Bsize)
+	freed := uint64(0)
+	failed := false
+	for _, rel := range []string{"image/nixos.img", "runtime-qemu-image/nixos.img", "builder-image/nixos.img"} {
+		p := filepath.Join(repoRoot, "build", "vm", rel)
+		fi, err := os.Stat(p)
+		if err != nil || !fi.Mode().IsRegular() {
+			continue
+		}
+		n, ok, err := disk.Sparsify(p)
+		switch {
+		case err != nil && ok:
+			log.Warn(tag, fmt.Sprintf("%s: %v", rel, err))
+		case err != nil:
+			log.Fail(tag, fmt.Sprintf("%s: %v", rel, err))
+			failed = true
+		default:
+			freed += n
+			log.OK(tag, fmt.Sprintf("%s: %s freed, now %s on disk (%s apparent)",
+				rel, disk.SizeString(n), disk.SizeString(disk.AllocatedSize(p)), formatSize(uint64(fi.Size()))))
+		}
+	}
+	if failed {
+		return 1
+	}
+	log.OK(tag, fmt.Sprintf("Sparsify: %s freed on the host", disk.SizeString(freed)))
+	return 0
 }
 
 // pathSize returns the on-disk size of a file or directory in bytes.
@@ -1024,41 +1107,29 @@ func vmInfo() int {
 		return 1
 	}
 
-	vmDir := filepath.Join(repoRoot, "build", "vm")
-	vmImagePath := filepath.Join(vmDir, "image")
-	builderPath := filepath.Join(vmDir, "builder-image")
-	scratchPath := filepath.Join(vmDir, "nix-cache.qcow2")
-
+	buildDir := filepath.Join(repoRoot, "build")
+	vmDir := filepath.Join(buildDir, "vm")
 	hasImage := false
-	if fi, err := os.Stat(vmImagePath); err == nil && fi.IsDir() {
+	if fi, err := os.Stat(filepath.Join(vmDir, "image", "nixos.img")); err == nil && fi.Mode().IsRegular() {
 		hasImage = true
 	}
 	hasBuilder := false
-	if _, err := os.Stat(filepath.Join(builderPath, "nixos.img")); err == nil {
+	if _, err := os.Stat(filepath.Join(vmDir, "builder-image", "nixos.img")); err == nil {
 		hasBuilder = true
 	}
 
 	cores, mem := qemu.ScaleToHost(qemu.ProfileDev)
-	freeBytes := availableDiskSpace(repoRoot)
+	freeBytes := disk.FreeSpace(repoRoot)
 
 	fmt.Printf("Repository:    %s\n", repoRoot)
-	fmt.Printf("Dev VM image:  %v", hasImage)
-	if hasImage {
-		fmt.Printf(" (%s)", formatSize(pathSize(vmImagePath)))
-	}
-	fmt.Println()
-	fmt.Printf("Builder image: %v", hasBuilder)
-	if hasBuilder {
-		fmt.Printf(" (%s)", formatSize(pathSize(builderPath)))
-	}
-	fmt.Println()
+	fmt.Printf("Dev VM image:  %v\n", hasImage)
+	fmt.Printf("Builder image: %v (seed %s)\n", hasBuilder, builderVersion)
 	fmt.Printf("Scratch disk:  ")
-	if fi, err := os.Stat(scratchPath); err == nil {
-		fmt.Printf("%s\n", formatSize(uint64(fi.Size())))
+	if _, err := os.Stat(filepath.Join(vmDir, "nix-cache.qcow2")); err == nil {
+		fmt.Println("present")
 	} else {
 		fmt.Println("none")
 	}
-	fmt.Printf("Disk free:     %s\n", formatSize(freeBytes))
 	fmt.Printf("VM profile:    dev (%d cores, %dMB RAM)\n", cores, mem)
 	fmt.Printf("KVM:           ")
 	if _, err := os.Stat("/dev/kvm"); err == nil {
@@ -1066,6 +1137,46 @@ func vmInfo() int {
 	} else {
 		fmt.Println("NOT available")
 	}
+
+	// What ./uv actually occupies. Sizes are bytes on disk, which for the
+	// raw images is far below their apparent size once sparsified.
+	fmt.Printf("\nHost disk free: %s\n", disk.SizeString(freeBytes))
+	fmt.Println("build/ footprint (on disk, apparent):")
+	type entry struct{ name, path string }
+	rows := []entry{
+		{"dev VM image", "vm/image"},
+		{"runtime VM image", "vm/runtime-qemu-image"},
+		{"builder seed", "vm/builder-image"},
+		{"builder scratch cache", "vm/nix-cache.qcow2"},
+		{"cabal store cache", "vm/build-cache.qcow2"},
+		{"output share", "vm-output"},
+		{"per-run scratch", "vm/tmp"},
+		{"Go modules + cache", "go"},
+	}
+	total := uint64(0)
+	for _, r := range rows {
+		p := filepath.Join(buildDir, r.path)
+		size := disk.AllocatedSize(p)
+		total += size
+		if size == 0 {
+			continue
+		}
+		fmt.Printf("  %-22s %8s  %s\n", r.name, disk.SizeString(size), r.path)
+		if img := filepath.Join(p, "nixos.img"); disk.IsDense(img) {
+			fmt.Printf("  %-22s  dense raw image: ./uv vm sparsify de-allocates its zero blocks\n", "")
+		}
+	}
+	fmt.Printf("  %-22s %8s\n", "total", disk.SizeString(total))
+	if d := disk.AllocatedSize(filepath.Join(repoRoot, "dist-newstyle")); d > 0 {
+		fmt.Printf("  (plus dist-newstyle: %s; ./uv clean)\n", disk.SizeString(d))
+	}
+
+	need, _ := disk.Required(devTarget.budget, disk.AllocatedSize(filepath.Join(vmDir, "nix-cache.qcow2")))
+	verdict := "OK"
+	if freeBytes < need {
+		verdict = "NOT enough (./uv vm clean-image / ./uv clean --all to free)"
+	}
+	fmt.Printf("Cold dev image build needs %s free: %s\n", disk.SizeString(need), verdict)
 	return 0
 }
 

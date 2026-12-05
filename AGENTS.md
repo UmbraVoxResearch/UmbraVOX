@@ -84,9 +84,46 @@ On first `./uv vm build-image`:
 4. Extracts compressed result via 9p share, decompresses on host
 5. Caches the builder image at build/vm/builder-image/
 
-The scratch disk (build/vm/nix-cache.qcow2, 100GB thin-provisioned)
-stores downloaded packages across builds. Use `./uv vm clean-image`
-to remove all cached images and free disk space.
+### Disk Usage
+
+Everything `./uv` writes lives under `build/` (gitignored). Sizes are bytes
+on disk as `./uv vm info` reports them; raw images are written sparse, so
+their apparent size is larger (the 27GB dev image occupies about 10GB).
+
+| Path | On disk | What it is | Regenerable |
+|------|---------|------------|-------------|
+| `build/vm/image/nixos.img` | 9.6GB (27GB apparent) | dev VM image (`./uv build/test/verify/exec/dev`) | `./uv vm build-image`, ~60 min cold (59 measured) |
+| `build/vm/builder-image/nixos.img` | 1.7GB (3.6GB apparent) | downloaded builder seed | re-downloaded on demand |
+| `build/vm/nix-cache.qcow2` | 0 (≤52GB during a build) | builder scratch (nix store for image builds) | removed after every image build; `./uv vm clean-image --scratch` |
+| `build/vm/runtime-qemu-image/nixos.img` | — | runtime image for `./uv run` (needs a seed with build-target support) | `./uv vm build-runtime-image` |
+| `build/vm/build-cache.qcow2` | ≤4GB | cabal store cache for dev VM runs | `./uv clean` |
+| `build/vm/tmp/` | ~0 | per-run source disks and overlays | swept at the start of every VM command |
+| `build/vm-output/` | ≤ image archive | 9p share: image archive during extraction, exec logs | `./uv vm clean-image --output` |
+| `dist-newstyle/`, `build/go/` | ~1GB | Haskell build dir, Go modules/cache | `./uv clean --all` |
+
+The tooling enforces what a cold build once violated (M40.73: the host ran
+full during an image build that the "35GB free" preflight had passed):
+
+- **Itemised preflight.** `./uv vm build-image` prints what the build needs
+  (scratch, image, archive, margin: ~82GB cold dev, ~74GB cold runtime) and
+  refuses to start without it. A cold dev build peaks at 52GB of scratch.
+- **Watchdog.** The builder VM is aborted when host free space drops below
+  4GB or its scratch disk passes 80GB; the guest cannot see the host.
+- **The scratch disk is not a cache with the v0.5.0 seed.** Its nix database
+  lives on the per-boot overlay, so every build re-fetches the 790 paths and
+  re-builds the 286 derivations on top of the old files (measured), and the
+  file only grows. It is therefore removed before and after every image
+  build (`--keep-scratch` keeps it). The next seed (`nix/vm-builder.nix`)
+  keeps a persistent database, discards and trims; from then on a cache over
+  30GB is discarded instead.
+- **Sparse images.** Decompression goes through a zero-skipping writer;
+  `./uv vm sparsify` hole-punches images written before that.
+- **One build, one target.** `build-runtime-image` refuses on the v0.5.0
+  seed, which can only build the dev image; each image is extracted into its
+  own directory.
+
+Never delete a cache by hand while a `./uv` command runs: the per-checkout
+flock is what makes the tmp sweep and the budget removals safe.
 
 ## VM-First Development
 
