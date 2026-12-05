@@ -165,10 +165,10 @@ digest. Until the binding exists, the corresponding gate is BLOCKED.
    per-suite matrix). This was invisible before M40.47 because the SIGILL
    killed `core` at its fourth suite. The pure-Haskell
    `UmbraVox.Crypto.GCM` is a differential oracle only and is **not** a
-   production fallback (D06 interim policy). Resolution is a decision
-   (T09): declare the Sandy-Bridge-class runtime baseline explicitly, or
-   complete the portable verified AES-256-GCM (M36B.10), or approve a
-   reviewed fallback.
+   production fallback (D06 interim policy). **Decided (T09, owner,
+   2026-12-04): the portable verified AES-256-GCM (M36B.10) replaces the
+   Vale path; one code path, no runtime dispatch.** The gap stays OPEN
+   until the extracted implementation is wired, tested and recorded here.
 
 ## 6. Decision evidence queue (T01–T09)
 
@@ -182,4 +182,4 @@ digest. Until the binding exists, the corresponding gate is BLOCKED.
 | T06 service auth/TLS boundary | operator docs, auth/quotas, TLS termination policy | Rendezvous auth/quotas implemented; TLS boundary OPEN |
 | T07 resource budgets | measured memory/CPU/fd budgets under load | Not measured |
 | T08 release digest | two clean builds, signed manifest, owner digest | BLOCKED pending above |
-| T09 interim AEAD runtime baseline | measured dispatch requirements of the interim AES-256-GCM (Vale: AVX + MOVBE + AES-NI + PCLMULQDQ) and the resulting unrunnable suites on the AVX-less build host; options: (a) declare a Sandy-Bridge-class (2011+) x86-64 baseline, (b) complete portable verified AES-256-GCM (M36B.10), (c) approve a reviewed non-Vale fallback | **Evidence available 2026-12-04** (threat model gap 8); decision OPEN — `double-ratchet`/`ratchet-persist`/`security` red on this host until resolved |
+| T09 interim AEAD runtime baseline | measured dispatch requirements of the interim AES-256-GCM (Vale: AVX + MOVBE + AES-NI + PCLMULQDQ) and the resulting unrunnable suites on the AVX-less build host; options: (a) declare a Sandy-Bridge-class (2011+) x86-64 baseline, (b) complete portable verified AES-256-GCM (M36B.10), (c) approve a reviewed non-Vale fallback | **DECIDED 2026-12-04 — option (c): own portable verified AES-256-GCM (M36B.10), no dispatch tiers; existing verified implementations are development oracles only** (OWNER-DECISIONS.md, T09). `double-ratchet`/`ratchet-persist`/`security` stay red on this host until the extracted implementation is wired (gap 8) |

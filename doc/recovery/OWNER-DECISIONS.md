@@ -29,4 +29,39 @@ Recorded 2026-12-03, owner selections in the recovery conversation. D01-C was ex
 | T07 | Resource budgets, timeouts and interoperability; derive from measurements and hostile workload tests | latency/memory/CPU/bandwidth budgets for both client and service, DHT and groups, accessibility | RC acceptance |
 | T08 | Exact release version/digest and assurance statements | candidate-bound evidence, independent reviewers, all applicable findings closed/retested, explicit owner release approval | production tag |
 
+## T09 — AES-256-GCM runtime baseline (DECIDED 2026-12-04)
+
+| ID | Status | Binding direction |
+|---|---|---|
+| T09 | DECIDED | Own fully portable, formally verified AES-256-GCM as the M36B.10 deliverable: one constant-time code path written in F* Low*, proved against the pure spec (FIPS 197 / SP 800-38D), extracted with KaRaMeL. No cpuid-dispatched tiers and no AES-NI/AVX/MOVBE runtime requirement. |
+
+Decision record (owner, 2026-12-04, after the options (a) AVX-only
+baseline, (b) AES-NI tier beside Vale, (c) portable verified core, (d)
+ChaCha20-Poly1305 were compared):
+
+- **Evidence:** the interim C AES-256-GCM is the Vale assembly and needs
+  AVX + MOVBE + AES-NI + PCLMULQDQ; the build host's vCPU has AES-NI and
+  PCLMULQDQ but no AVX/MOVBE, so `double-ratchet`, `ratchet-persist`,
+  `security` and every dependent suite are red here (threat model gap 8).
+  (d) does not remove AES from the charter: the Signal bridge decrypts the
+  provisioning envelope with AES-CBC and sealed sender uses AES-GCM.
+  (b) would make this host capable but is mostly throwaway once (c) lands
+  and needs an AVX + MOVBE machine for the Vale tier.
+- **Chosen:** (c) with our own implementation. One code path, no runtime
+  dispatch, the release gate becomes runnable on this host, and the result
+  is the D06-B.10 deliverable rather than interim work. Cost: new formal
+  work (constant-time S-box, GF(2^128) multiplication, GCTR/GHASH loop
+  refinements, buffer-level memory safety) and lower throughput than
+  AES-NI.
+- **Oracles:** if an existing verified portable AES-GCM implementation is
+  found, it is used as an oracle for our development only (differential
+  testing, review of algorithmic choices). It is not extracted, linked or
+  shipped; D06-B forbids third-party production crypto.
+- **Consequences:** the Vale/EverCrypt AES-256-GCM path leaves the
+  production build when the extracted implementation lands (kept only as
+  a test oracle where the CPU allows it); the ISA baseline rules lose the
+  Vale object; performance is measured under T07 and reported, not
+  assumed. Until the switch the interim path stays and the T09 cascade
+  remains classified as open, not as a regression.
+
 Agents may work on reversible design, tests and isolated research without waiting for these choices. Present a compact decision record with options, recommendation, measured tradeoffs and affected work orders only when needed. Owner approval required for changes to approved scope/trust assumptions, additional cryptographic primitives/spec/proof edits subject to AGENTS.md, protocol security property reductions, service launch and exact release digest. Routine implementation choices within approved contracts are delegated, with documented rationale. No owner approval inferred from silence. No exception to D06-B.

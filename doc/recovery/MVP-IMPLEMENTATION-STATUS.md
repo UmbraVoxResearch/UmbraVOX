@@ -360,6 +360,94 @@ No entry is assurance by itself; the release gate is
 - `UMBRAVOX_BUILDER_UNRESTRICTED` stays as a documented, logged,
   bootstrap-only override (owner decision 2026-12-04; AGENTS.md).
 
+### M40.65–M40.69 — T09 decided: own portable verified AES-256-GCM; F* specification layer
+- **Decision (owner, 2026-12-04; recorded in `OWNER-DECISIONS.md` as T09):**
+  option (c) — a fully portable, formally verified AES-256-GCM of our own
+  as the M36B.10 deliverable: one constant-time code path in F* Low*,
+  proved against the pure specification (FIPS 197 / SP 800-38D), extracted
+  with KaRaMeL; no cpuid-dispatched tiers, no AES-NI/AVX/MOVBE requirement.
+  Existing verified implementations are development oracles only.
+- **Oracle survey (delegated research; not independently re-verified by a
+  human):** no formally verified *portable* AES-256-GCM was found.  Oracles
+  adopted: NIST CAVP `gcmtestvectors.zip`, Wycheproof `aes_gcm_test.json`,
+  FIPS 197 C.3, SP 800-38D / McGrew–Viega TC13–18; the Vale specs serve
+  only as an independent formal relation.  Only vectors and specifications
+  are used as oracles.  The T09 deliverable must not extract, link or
+  ship third-party code — today's runtime still does (see Option C below).
+- **Verified in the dev VM (F* 2026.03.24, normal verification without
+  `--warn_error`, valid entries in the persistent cache):**
+  `Spec.UIntFacts.fst` (1,123 lines; 82 s) and `Spec.AES256.fst` (54 s).
+- **Finding (M40.66, machine-integer terms are width-indexed):**
+  `FStar.UInt` operations are encoded per width — `U.logor #32 p q` is a
+  different solver function from `U.logor #8 p q` (likewise `shift_right`)
+  — so a byte-wise identity proved for `uint8` operands does not transfer
+  to their `uint32` containers even when the values are equal; Z3 could
+  not close `byte_k_logor`/`logxor`/`logand`.  **Fix:** width-bridge lemmas
+  in `Spec.UIntFacts` (`nth_widen8_32`, `logor_widen8_32`,
+  `logand_widen8_32`, `logxor_widen8_32` and their `uint_t 8` forms),
+  proved bit by bit through `U.logor_definition #n` /
+  `logand_definition` / `logxor_definition` and `FStar.Seq.Base` lemmas
+  (`lemma_zero_extends`, `inverse_aux`, `lemma_index_app1/app2`,
+  `lemma_index_create`), closed with `nth_ext` and `UInt8.v_inj`.
+  Verified on the first run after the rewrite.
+- **Finding (M40.67, what the kernel normalizer reduces):** it does not
+  reduce `Seq.length (Seq.seq_of_list l)` at fuel 0, so shape facts must be
+  stated on the byte lists (`assert_norm (List.Tot.length bytes = n)`).
+  `Spec.AES256` verifies after the guarded-table and hoisted-round fixes.
+  New `Spec.AES256KAT.fst`: the **encrypt** known-answer tests pass by
+  `assert_norm` alone (FIPS 197 C.3; SP 800-38A F.1.5 block 1, provenance
+  confirmed against the published PDF, URL and SHA-256 in the header).
+- **Finding (M40.68, process control — `--warn_error` poisons the cache):**
+  a module "verified" with `--warn_error +19` **is written to the F*
+  cache**, and its admitted lemmas then look verified to every later run
+  that loads the cache.  Observed directly in the VM.  **Control applied in
+  every probe script since:** cache entries for `Scratch.*`, `Impl.*`,
+  `Spec.GaloisField.*` and `Spec.AES256KAT.*` are deleted before and after
+  a run unless the module verified normally in that run.  **Open:** this
+  must be enforced in `Tools.FStarVerify` (no kept cache for a non-clean
+  run) before any T09 module joins the verification gate.
+- **Open defect (M40.69, `assert_norm` ordering hang):** in one module, a
+  decrypt `assert_norm` after an encrypt `assert_norm` hangs (> 15 min;
+  1500 s, 600 s and 240 s bounds all hit).  Each check alone verifies in
+  about 2 s.  Nineteen probes of the decrypt path's intermediate values
+  (round by round, pinned to independently computed literals) verified in
+  1–7 s and an independent scratch implementation reproduces the FIPS
+  vector, so the decrypt *specification* is right; the combined module is
+  not verified.  Not the rlimit (same at 400) and not `--query_stats`
+  (same without).  Not yet root-caused (pending variants: decrypt first,
+  two encrypt checks, encrypt admitted).  **`Spec.AES256KAT` is therefore
+  not green and no decrypt known-answer test is claimed.**
+- **Work in progress — unverified, not extracted, not linked, not shipped:**
+  `Impl.AES256GCM.{AES,CT,GF128,Sbox,SpecAux}.fst` (992 lines), first
+  drafts against F* 2026.03.  `Sbox`: three `Lemma` annotations corrected
+  and the index-lemma guard changed to `i + start < len`; not re-verified
+  since.  `Spec.GaloisField`: one precondition still failing
+  (`mod_add_zero` at `pow2 48`), diagnostic asserts in place.
+  `Impl.AES256GCM.AES` needs a rewrite to the MSB-first byte convention.
+- **Runtime unchanged:** nothing above touches the application.  The build
+  still links the third-party EverCrypt/Vale AES-256-GCM path
+  (AES-NI/AVX/MOVBE-gated), which is not an approved production
+  primitive.  No production claim is made from this work.
+- **Option C (owner, 2026-12-05: "commit, push and continue with C"):** a
+  24-hour **developer preview** of the existing application — explicitly
+  *not production* and *not the MVP* — while T09/D06-B continue in
+  parallel.  Preview evidence (core matrix re-run) is recorded below once
+  the run has finished; the preview is not relabelled as the MVP and the
+  EverCrypt/Vale path is not called production without an explicit written
+  owner decision.
+- **Finding (M40.70, `./uv check lint` is red at HEAD):** since `f318a082`
+  (2026-12-04 21:08, "regenerate crypto artifacts") the regenerated
+  `src/UmbraVox/Crypto/Generated/FFI/HKDF.hs` carries four lines over 120
+  characters — the HKDF length-guard error messages, emitted verbatim from
+  four string templates in `app/codegen/CryptoGen.hs` that have been long
+  since June.  The previously committed file was hand-wrapped, which is
+  why the "lint PASS" statement under M40.64 predates this regression.
+  **Fix (in the generator, not the generated file):** the four templates
+  emit the message as two concatenated lines (longest generated line 84
+  characters).  **Verification pending:** regeneration, rebuild and
+  `codegen --check` run in the dev VM; the result is recorded with the
+  matrix run below.
+
 ### MVP-GRP-01/02 — group state machine and SenderKeys binding
 - `src/UmbraVox/Protocol/Group.hs` (new): random 32-byte `GroupId`, strictly
   monotonic `Word64` epoch, fingerprint-keyed roster, Owner/Admin/Member
@@ -531,3 +619,12 @@ pass; a missing capability is a red gate, not a skip).
 7. `doc/recovery/MVP-09-ACCEPTANCE-REGISTER.md` maps AT-01–16 to current
    suites and lists the gaps; it is a DRAFT until regenerated from a real
    run with the candidate hash.
+9. T09 portable verified AES-256-GCM (M36B.10; release gate, threat-model
+   gap 8): F* layer in progress (M40.65–M40.69).  Verified: `Spec.UIntFacts`,
+   `Spec.AES256`.  Open: the KAT decrypt hang, `Spec.GaloisField` (one
+   precondition), all `Impl.*` modules unverified.  Not started: the Low*
+   buffer implementation, KaRaMeL extraction into `csrc/extracted/`, the
+   FFI switch away from Vale/EverCrypt, CAVP/Wycheproof KATs, differential
+   and negative tests, extension of the ISA-baseline and constant-time
+   gates to the extracted C, cache-poisoning control in `Tools.FStarVerify`,
+   independent review.

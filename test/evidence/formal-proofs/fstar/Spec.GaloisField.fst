@@ -13,12 +13,17 @@
  *)
 module Spec.GaloisField
 
-#set-options "--z3rlimit 300 --fuel 4 --ifuel 2"
+(* Fuel 0 by default (see Spec.AES256): recursive functions stay opaque; the
+   loop proofs below locally allow the unfoldings they need. *)
+#set-options "--z3rlimit 400 --fuel 0 --ifuel 0"
 
 open FStar.Seq
 open FStar.UInt8
 open FStar.UInt64
 open FStar.Mul
+open FStar.Math.Lemmas
+module U = FStar.UInt
+module F = Spec.UIntFacts
 
 (** -------------------------------------------------------------------- **)
 (** GF(2^128) element representation                                     **)
@@ -40,19 +45,16 @@ let r_poly : UInt64.t = 0xe100000000000000uL
 (** Conversions between byte sequences and GF(2^128) elements            **)
 (** -------------------------------------------------------------------- **)
 
+(** Byte [k] of [w], most significant byte first ([k = 0] holds bits
+    63..56) -- the same convention as [Spec.UIntFacts.byte64_k]. *)
+let byte64 (w : UInt64.t) (k : nat{k < 8}) : UInt8.t =
+  FStar.Int.Cast.uint64_to_uint8 (UInt64.shift_right w (UInt32.uint_to_t (8 * (7 - k))))
+
+(** The eight bytes of [w], most significant first.  Built with [Seq.init]
+    so that [Seq.init_index_] gives each byte to the SMT solver without
+    unfolding, and so that the kernel normalizer can evaluate it. *)
 let uint64_to_be_bytes (w : UInt64.t) : (s:seq UInt8.t{Seq.length s = 8}) =
-  let l = [
-    FStar.Int.Cast.uint64_to_uint8 (UInt64.shift_right w 56ul);
-    FStar.Int.Cast.uint64_to_uint8 (UInt64.shift_right w 48ul);
-    FStar.Int.Cast.uint64_to_uint8 (UInt64.shift_right w 40ul);
-    FStar.Int.Cast.uint64_to_uint8 (UInt64.shift_right w 32ul);
-    FStar.Int.Cast.uint64_to_uint8 (UInt64.shift_right w 24ul);
-    FStar.Int.Cast.uint64_to_uint8 (UInt64.shift_right w 16ul);
-    FStar.Int.Cast.uint64_to_uint8 (UInt64.shift_right w 8ul);
-    FStar.Int.Cast.uint64_to_uint8 w
-  ] in
-  assert_norm (List.Tot.length l = 8);
-  Seq.seq_of_list l
+  Seq.init 8 (fun k -> byte64 w k)
 
 let be_bytes_to_uint64 (b : seq UInt8.t) (i : nat{i + 8 <= Seq.length b})
     : UInt64.t =
@@ -190,7 +192,7 @@ private let gf_zero_lsb_lemma ()
   assert_norm (UInt64.v (UInt64.logand 0uL 1uL) = 0)
 
 (** Helper: when v = gf_zero, gf_mul_loop returns z unchanged *)
-#push-options "--z3rlimit 300--fuel 1 --ifuel 0"
+#push-options "--z3rlimit 400 --fuel 1 --ifuel 0"
 private let rec gf_mul_loop_zero_v (x:gf128) (i:nat{i <= 128}) (z:gf128)
     : Lemma
       (ensures gf_mul_loop x i z gf_zero == z)
@@ -216,25 +218,17 @@ val gf_mul_zero : a:gf128
 let gf_mul_zero a =
   gf_mul_loop_zero_v a 0 gf_zero
 
-(** Multiplication is commutative in GF(2^128).
+(** Commutativity of multiplication in GF(2^128) is NOT proved here.
 
-    Commutativity follows from the algebraic structure of GF(2^128):
-    polynomial multiplication over GF(2)[x] mod p(x) is commutative because
-    polynomial multiplication in GF(2)[x] is commutative (sum of x^(i+j) terms
-    is symmetric in the bit indices of a and b), and reduction mod p(x) is
-    applied to the same product regardless of operand order.
-
-    The proof attempts to discharge via Z3 with fuel 129 (one per loop
-    iteration + base case) and high rlimit.  Z3 must unfold both
-    gf_mul a b and gf_mul b a on symbolic 128-bit inputs and verify
-    bit-vector equality.  If this exceeds Z3's capacity, an algebraic
-    abstraction layer (GF(2)[x]/(p) polynomial ring isomorphism) or
-    tactic-based proof will be needed. *)
-#push-options "--z3rlimit 4000 --fuel 129 --ifuel 0"
-val gf_mul_comm : a:gf128 -> b:gf128
-    -> Lemma (gf_mul a b == gf_mul b a)
-let gf_mul_comm a b = ()
-#pop-options
+    [gf_mul] is defined by the NIST SP 800-38D Algorithm 6.3 loop, which is
+    asymmetric in its two operands (the bits of [x] are scanned while [v]
+    is shifted).  Commutativity is a theorem of the polynomial ring
+    GF(2)[x]/(x^128 + x^7 + x^2 + x + 1); proving it for this loop requires
+    that algebraic development and is not needed by the GCM specification
+    or by the implementation refinement (which never swaps operands).  An
+    earlier version of this module stated [gf_mul_comm] with an empty
+    proof body, which F* cannot discharge; it has been removed rather than
+    kept as an unproved claim (M36B.10 review finding). *)
 
 (** Left-distributivity of multiplication over XOR in GF(2^128):
     gf_mul (gf_xor a b) h == gf_xor (gf_mul a h) (gf_mul b h)
@@ -254,20 +248,41 @@ let gf_mul_comm a b = ()
              gf_xor (gf_xor z_a v) z_b = gf_xor (gf_xor z_a z_b) v = gf_xor z_ab v.  Holds.
       (0,1): symmetric to (1,0). *)
 
-(** Helper: gf_test_bit distributes over gf_xor as XOR of individual bits *)
+(** Helper: gf_test_bit distributes over gf_xor as XOR of individual bits.
+    Proof: bit [i] of [a XOR b] is [v (logand (shift_right (logxor ah bh) k) 1)]
+    with [k = 63 - i]; [gf_test_bit a i] is the same expression on [ah].
+    [F.v64_logxor_shift_right] pushes the XOR through the shift, then
+    [F.v64_lsb_xor] through the [logand 1], and [F.xor_bit] converts the
+    XOR of the two bits (each in {0,1} by [F.v64_logand_1]) into the
+    statement that exactly one of them is 1. *)
+#push-options "--z3rlimit 400 --fuel 1 --ifuel 0"
 private val gf_test_bit_xor : a:gf128 -> b:gf128 -> i:nat{i < 128}
     -> Lemma (gf_test_bit (gf_xor a b) i = (gf_test_bit a i <> gf_test_bit b i))
-#push-options "--z3rlimit 300--fuel 0 --ifuel 0"
 private let gf_test_bit_xor (ah, al) (bh, bl) i =
-  (* gf_xor (ah,al) (bh,bl) = (logxor ah bh, logxor al bl)
-     gf_test_bit checks bit i via logand (shift_right w k) 1uL = 1.
-     Z3 bitvector theory: bit extraction from XOR = XOR of bit extractions.
-     This is a standard bitvector identity that Z3 handles directly. *)
-  ()
+  if i < 64 then
+    let k = UInt32.uint_to_t (63 - i) in
+    let a = UInt64.shift_right ah k in
+    let b = UInt64.shift_right bh k in
+    F.v64_logxor_shift_right ah bh k;
+    UInt64.v_inj (UInt64.shift_right (UInt64.logxor ah bh) k) (UInt64.logxor a b);
+    F.v64_lsb_xor a b;
+    F.v64_logand_1 a;
+    F.v64_logand_1 b;
+    F.xor_bit #64 (UInt64.v (UInt64.logand a 1uL)) (UInt64.v (UInt64.logand b 1uL))
+  else
+    let k = UInt32.uint_to_t (127 - i) in
+    let a = UInt64.shift_right al k in
+    let b = UInt64.shift_right bl k in
+    F.v64_logxor_shift_right al bl k;
+    UInt64.v_inj (UInt64.shift_right (UInt64.logxor al bl) k) (UInt64.logxor a b);
+    F.v64_lsb_xor a b;
+    F.v64_logand_1 a;
+    F.v64_logand_1 b;
+    F.xor_bit #64 (UInt64.v (UInt64.logand a 1uL)) (UInt64.v (UInt64.logand b 1uL))
 #pop-options
 
 (** Core inductive lemma: the loop invariant for distributivity *)
-#push-options "--z3rlimit 300--fuel 1 --ifuel 0"
+#push-options "--z3rlimit 400 --fuel 1 --ifuel 0"
 private let rec gf_mul_loop_distributive
     (a b : gf128) (h : gf128) (i : nat{i <= 128})
     (za zb : gf128) (v : gf128)
@@ -344,30 +359,162 @@ let gf_mul_distributive a b h =
   gf_xor_zero_identity gf_zero;
   gf_mul_loop_distributive a b h 0 gf_zero gf_zero h
 
+(** Value of [be_bytes_to_uint64 b i]: the eight bytes it reads, most
+    significant first.  Each byte is shifted into place ([F.v_sl64_byte])
+    and the parts are combined with [U.logor_disjoint]: the upper part is
+    a multiple of [pow2 m], the lower part is below [pow2 m], so their
+    OR is their sum. *)
+private val v_be_bytes_to_uint64 : b:seq UInt8.t -> i:nat{i + 8 <= Seq.length b}
+  -> Lemma (UInt64.v (be_bytes_to_uint64 b i)
+            = UInt8.v (Seq.index b i)       * 72057594037927936
+            + UInt8.v (Seq.index b (i + 1)) * 281474976710656
+            + UInt8.v (Seq.index b (i + 2)) * 1099511627776
+            + UInt8.v (Seq.index b (i + 3)) * 4294967296
+            + UInt8.v (Seq.index b (i + 4)) * 16777216
+            + UInt8.v (Seq.index b (i + 5)) * 65536
+            + UInt8.v (Seq.index b (i + 6)) * 256
+            + UInt8.v (Seq.index b (i + 7)))
+(* The inverse structure of [be_bytes_to_uint64]: the eight parts are
+   pairwise disjoint, so every OR is a sum.  Each step is an explicit
+   side condition: a part scaled by [pow2 s] is a multiple of every
+   [pow2 m] with [m <= s] and lies below [pow2 (s + 8)]. *)
+private val mod_mul_pow2 : c:nat -> m:pos -> s:nat{m <= s}
+  -> Lemma ((c * pow2 s) % pow2 m == 0)
+(* pow2_multiplication_modulo_lemma_1 a b c{c >= b} : (a * pow2 c) % pow2 b = 0;
+   instantiate with a = c, b = m, c = s (the scale s is at least m). *)
+private let mod_mul_pow2 c m s = pow2_multiplication_modulo_lemma_1 c m s
+
+private val mod_add_zero : a:nat -> b:nat -> n:pos
+  -> Lemma (requires (a % n == 0 /\ b % n == 0)) (ensures ((a + b) % n == 0))
+private let mod_add_zero a b n =
+  lemma_mod_plus_distr_l a b n;
+  lemma_mod_plus_distr_r (a % n) b n;
+  small_mod (a % n + b % n) n
+
+(** A byte scaled by [pow2 s] is below [pow2 (s + 8)]; with the exact
+    slack [pow2 s] that two such parts with different scales need. *)
+private val scaled_byte_bound : c:nat -> s:nat
+  -> Lemma (requires (c <= pow2 8 - 1)) (ensures (c * pow2 s <= pow2 (s + 8) - pow2 s))
+private let scaled_byte_bound c s = pow2_plus s 8
+
+(** [UInt64.v] of a logor is the logor of the values (explicit projection). *)
+private val v64_logor : a:UInt64.t -> b:UInt64.t
+  -> Lemma (UInt64.v (UInt64.logor a b) = U.logor (UInt64.v a) (UInt64.v b))
+private let v64_logor a b = let z = UInt64.logor a b in ()
+
+private let v_be_bytes_to_uint64 b i =
+  let open FStar.Int.Cast in
+  let b0 = Seq.index b i     in let b1 = Seq.index b (i + 1) in
+  let b2 = Seq.index b (i + 2) in let b3 = Seq.index b (i + 3) in
+  let b4 = Seq.index b (i + 4) in let b5 = Seq.index b (i + 5) in
+  let b6 = Seq.index b (i + 6) in let b7 = Seq.index b (i + 7) in
+  let x0 = UInt64.shift_left (uint8_to_uint64 b0) 56ul in
+  let x1 = UInt64.shift_left (uint8_to_uint64 b1) 48ul in
+  let x2 = UInt64.shift_left (uint8_to_uint64 b2) 40ul in
+  let x3 = UInt64.shift_left (uint8_to_uint64 b3) 32ul in
+  let x4 = UInt64.shift_left (uint8_to_uint64 b4) 24ul in
+  let x5 = UInt64.shift_left (uint8_to_uint64 b5) 16ul in
+  let x6 = UInt64.shift_left (uint8_to_uint64 b6) 8ul  in
+  let x7 = uint8_to_uint64 b7 in
+  (* the literal shift amounts are the injected integers *)
+  UInt32.v_inj (UInt32.uint_to_t 56) 56ul;
+  UInt32.v_inj (UInt32.uint_to_t 48) 48ul;
+  UInt32.v_inj (UInt32.uint_to_t 40) 40ul;
+  UInt32.v_inj (UInt32.uint_to_t 32) 32ul;
+  UInt32.v_inj (UInt32.uint_to_t 24) 24ul;
+  UInt32.v_inj (UInt32.uint_to_t 16) 16ul;
+  UInt32.v_inj (UInt32.uint_to_t 8)  8ul;
+  (* values of the parts *)
+  F.v_sl64_byte b0 7; F.v_sl64_byte b1 6; F.v_sl64_byte b2 5; F.v_sl64_byte b3 4;
+  F.v_sl64_byte b4 3; F.v_sl64_byte b5 2; F.v_sl64_byte b6 1; F.v_widen64 b7;
+  F.pow2_byte64_positions ();
+  U.pow2_values 8;
+  (* each byte is below pow2 8: [U.pow2_values 8] and the size of [UInt8.t] *)
+  assert (UInt8.v b0 < pow2 8 /\ UInt8.v b1 < pow2 8 /\ UInt8.v b2 < pow2 8 /\ UInt8.v b3 < pow2 8);
+  assert (UInt8.v b4 < pow2 8 /\ UInt8.v b5 < pow2 8 /\ UInt8.v b6 < pow2 8);
+  scaled_byte_bound (UInt8.v b0) 56; scaled_byte_bound (UInt8.v b1) 48;
+  scaled_byte_bound (UInt8.v b2) 40; scaled_byte_bound (UInt8.v b3) 32;
+  scaled_byte_bound (UInt8.v b4) 24; scaled_byte_bound (UInt8.v b5) 16;
+  scaled_byte_bound (UInt8.v b6) 8;
+  (* the ORs are sums: in each pair the upper part is a multiple of
+     pow2 m and the lower part is below pow2 m ([U.logor_disjoint]);
+     [v64_logor] gives the values of the pairings.  Part [x_k] is
+     [b_k * pow2 (8 * k)] ([F.v_sl64_byte]), a multiple of every pow2 m
+     with m <= its shift ([mod_mul_pow2]) and at most
+     [pow2 (shift + 8) - pow2 shift] ([scaled_byte_bound]). *)
+  let yAB   = UInt64.logor x0 x1 in
+  let yCD   = UInt64.logor x2 x3 in
+  let yABCD = UInt64.logor yAB yCD in
+  let yEF   = UInt64.logor x4 x5 in
+  let yGH   = UInt64.logor x6 x7 in
+  let yEFGH = UInt64.logor yEF yGH in
+  v64_logor x0 x1; v64_logor x2 x3; v64_logor x4 x5; v64_logor x6 x7;
+  v64_logor yAB yCD; v64_logor yEF yGH;
+  (* x0 | x1 (m = 56), x2 | x3 (m = 40), x4 | x5 (m = 24), x6 | x7 (m = 8) *)
+  mod_mul_pow2 (UInt8.v b0) 56 56;
+  mod_mul_pow2 (UInt8.v b2) 40 40;
+  mod_mul_pow2 (UInt8.v b4) 24 24;
+  mod_mul_pow2 (UInt8.v b6) 8 8;
+  assert (UInt64.v x1 < pow2 56 /\ UInt64.v x3 < pow2 40
+          /\ UInt64.v x5 < pow2 24 /\ UInt64.v x7 < pow2 8);
+  U.logor_disjoint #64 (UInt64.v x0) (UInt64.v x1) 56;
+  U.logor_disjoint #64 (UInt64.v x2) (UInt64.v x3) 40;
+  U.logor_disjoint #64 (UInt64.v x4) (UInt64.v x5) 24;
+  U.logor_disjoint #64 (UInt64.v x6) (UInt64.v x7) 8;
+  (* yAB | yCD: yAB is a multiple of pow2 48 and yCD < pow2 48 *)
+  mod_mul_pow2 (UInt8.v b0) 48 56;
+  mod_mul_pow2 (UInt8.v b1) 48 48;
+  assert (UInt64.v x0 == UInt8.v b0 * pow2 56);              (* DIAG *)
+  assert (UInt64.v x1 == UInt8.v b1 * pow2 48);              (* DIAG *)
+  assert ((UInt8.v b0 * pow2 56) % pow2 48 == 0);            (* DIAG *)
+  assert ((UInt8.v b1 * pow2 48) % pow2 48 == 0);            (* DIAG *)
+  assert (UInt64.v x0 % pow2 48 == 0);                       (* DIAG *)
+  assert (UInt64.v x1 % pow2 48 == 0);                       (* DIAG *)
+  mod_add_zero (UInt64.v x0) (UInt64.v x1) 48;
+  assert (UInt64.v yAB % pow2 48 == 0);
+  assert (UInt64.v yCD <= pow2 48 - pow2 32 /\ UInt64.v yCD < pow2 48);
+  U.logor_disjoint #64 (UInt64.v yAB) (UInt64.v yCD) 48;
+  (* yEF | yGH: yEF is a multiple of pow2 16 and yGH < pow2 16 *)
+  mod_mul_pow2 (UInt8.v b4) 16 24;
+  mod_mul_pow2 (UInt8.v b5) 16 16;
+  mod_add_zero (UInt64.v x4) (UInt64.v x5) 16;
+  assert (UInt64.v yEF % pow2 16 == 0);
+  assert (UInt64.v yGH <= pow2 16 - 1 /\ UInt64.v yGH < pow2 16);
+  U.logor_disjoint #64 (UInt64.v yEF) (UInt64.v yGH) 16;
+  (* yABCD | yEFGH: yABCD is a multiple of pow2 32 and yEFGH < pow2 32 *)
+  mod_mul_pow2 (UInt8.v b0) 32 56;
+  mod_mul_pow2 (UInt8.v b1) 32 48;
+  mod_add_zero (UInt64.v x0) (UInt64.v x1) 32;
+  mod_mul_pow2 (UInt8.v b2) 32 40;
+  mod_mul_pow2 (UInt8.v b3) 32 32;
+  mod_add_zero (UInt64.v x2) (UInt64.v x3) 32;
+  mod_add_zero (UInt64.v yAB) (UInt64.v yCD) 32;
+  assert (UInt64.v yAB % pow2 32 == 0 /\ UInt64.v yCD % pow2 32 == 0
+          /\ UInt64.v yABCD % pow2 32 == 0);
+  assert (UInt64.v yEFGH <= pow2 32 - 1 /\ UInt64.v yEFGH < pow2 32);
+  U.logor_disjoint #64 (UInt64.v yABCD) (UInt64.v yEFGH) 32;
+  v64_logor yABCD yEFGH
+
+(** Byte [k] of [uint64_to_be_bytes w] is [F.byte64_k w k] (the two
+    definitions coincide; [Seq.init_index_] exposes the byte). *)
+private val uint64_to_be_bytes_index : w:UInt64.t -> k:nat{k < 8}
+  -> Lemma (Seq.index (uint64_to_be_bytes w) k == F.byte64_k w k)
+private let uint64_to_be_bytes_index (w:UInt64.t) (k:nat{k < 8}) =
+  Seq.init_index_ 8 (fun (j:nat{j < 8}) -> byte64 w j) k
+
 (** Round-trip: bs_to_gf . gf_to_bs = id.
 
-    The proof establishes that be_bytes_to_uint64 (uint64_to_be_bytes w) 0 = w
-    for all w : UInt64.t, by showing that extracting byte k via shift/mask and
-    then reassembling via shift/or recovers the original 64-bit word.
-
-    Strategy: resolve Seq.index into Seq.append explicitly for all 16 byte
-    positions using lemma_index_app1/app2, then let Z3's bitvector theory
-    handle the shift/or/cast roundtrip with sufficient rlimit. *)
-#push-options "--z3rlimit 600 --fuel 1 --ifuel 0"
+    [gf_to_bs (hi, lo) = append (bytes hi) (bytes lo)]; the bytes of the
+    append are resolved with [Seq.lemma_index_app1/app2] and
+    [uint64_to_be_bytes_index], the value of each half with
+    [v_be_bytes_to_uint64], and the result matches the byte expansion of
+    the word, [F.v_word64_of_bytes]. *)
 val gf_bs_roundtrip : x:gf128
     -> Lemma (bs_to_gf (gf_to_bs x) == x)
 let gf_bs_roundtrip (hi, lo) =
-  (* gf_to_bs (hi, lo) = append (uint64_to_be_bytes hi) (uint64_to_be_bytes lo)
-     bs_to_gf b = (be_bytes_to_uint64 b 0, be_bytes_to_uint64 b 8)
-     We need: be_bytes_to_uint64 (append hi_bs lo_bs) 0 == hi
-          and be_bytes_to_uint64 (append hi_bs lo_bs) 8 == lo *)
   let hi_bs = uint64_to_be_bytes hi in
   let lo_bs = uint64_to_be_bytes lo in
   let combined = Seq.append hi_bs lo_bs in
-  assert (Seq.length hi_bs = 8);
-  assert (Seq.length lo_bs = 8);
-  assert (Seq.length combined = 16);
-  (* Resolve Seq.index on append for the high word (indices 0..7) *)
   Seq.lemma_index_app1 hi_bs lo_bs 0;
   Seq.lemma_index_app1 hi_bs lo_bs 1;
   Seq.lemma_index_app1 hi_bs lo_bs 2;
@@ -376,7 +523,6 @@ let gf_bs_roundtrip (hi, lo) =
   Seq.lemma_index_app1 hi_bs lo_bs 5;
   Seq.lemma_index_app1 hi_bs lo_bs 6;
   Seq.lemma_index_app1 hi_bs lo_bs 7;
-  (* Resolve Seq.index on append for the low word (indices 8..15) *)
   Seq.lemma_index_app2 hi_bs lo_bs 8;
   Seq.lemma_index_app2 hi_bs lo_bs 9;
   Seq.lemma_index_app2 hi_bs lo_bs 10;
@@ -385,7 +531,17 @@ let gf_bs_roundtrip (hi, lo) =
   Seq.lemma_index_app2 hi_bs lo_bs 13;
   Seq.lemma_index_app2 hi_bs lo_bs 14;
   Seq.lemma_index_app2 hi_bs lo_bs 15;
-  (* With index facts established, Z3 bitvector theory handles the
-     shift/or/cast roundtrip: be_bytes_to_uint64(uint64_to_be_bytes w) 0 == w *)
-  ()
-#pop-options
+  uint64_to_be_bytes_index hi 0; uint64_to_be_bytes_index hi 1;
+  uint64_to_be_bytes_index hi 2; uint64_to_be_bytes_index hi 3;
+  uint64_to_be_bytes_index hi 4; uint64_to_be_bytes_index hi 5;
+  uint64_to_be_bytes_index hi 6; uint64_to_be_bytes_index hi 7;
+  uint64_to_be_bytes_index lo 0; uint64_to_be_bytes_index lo 1;
+  uint64_to_be_bytes_index lo 2; uint64_to_be_bytes_index lo 3;
+  uint64_to_be_bytes_index lo 4; uint64_to_be_bytes_index lo 5;
+  uint64_to_be_bytes_index lo 6; uint64_to_be_bytes_index lo 7;
+  F.v_word64_of_bytes hi;
+  F.v_word64_of_bytes lo;
+  v_be_bytes_to_uint64 combined 0;
+  v_be_bytes_to_uint64 combined 8;
+  UInt64.v_inj (be_bytes_to_uint64 combined 0) hi;
+  UInt64.v_inj (be_bytes_to_uint64 combined 8) lo

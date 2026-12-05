@@ -1,0 +1,153 @@
+(**
+ * Spec.AES256KAT -- known-answer tests for the AES-256 specification
+ *
+ * FIPS 197 Appendix C.3 (AES-256) and SP 800-38A F.1.5 (ECB-AES256, first
+ * block), checked by the F* kernel normalizer: each [assert_norm] forces a
+ * full evaluation of the pure specification on the concrete vector.  This
+ * is possible because F* 2026.03 machine integers are bounded integers
+ * whose operations have transparent implementations, so every step of
+ * [Spec.AES256] reduces on constants.
+ *
+ * Two facts about the normalizer shape this module (established by probes,
+ * with nothing taken on trust):
+ *
+ * - It evaluates a sequence built by [Seq.seq_of_list] from a list of
+ *   literals element by element ([Seq.index]), so vectors are written that
+ *   way and every result is compared as the list of sixteen output bytes
+ *   ([bytes16]).  It does not reduce [Seq.length] of such a sequence, so
+ *   the shapes are established on the byte lists instead:
+ *   [assert_norm (List.Tot.length bytes = n)] reduces to [n = n], and the
+ *   solver transfers it to the sequence through the refinement of
+ *   [Seq.seq_of_list].  No SMT fuel is involved anywhere: at fuel 0 the
+ *   solver cannot unfold [List.length] over a literal list, which is why
+ *   a plain [()] proof of a shape fails (run15/run16 probes).
+ *
+ * - The normalizer's work is not visible in [--query_stats] times (those
+ *   only measure the solver); see the verify script for wall-clock.
+ *
+ * Provenance of the vectors (confirmed against the published documents,
+ * not from memory):
+ *
+ * - FIPS 197 Appendix C.3 (AES-256): ciphertext 8ea2b7ca516745bfeafc499
+ *   04b496089 confirmed against the published PDF text (round[14].output)
+ *   during the oracle survey.
+ *
+ * - SP 800-38A F.1.5 (ECB-AES256.Encrypt), Block #1: Key 603deb1015ca71be
+ *   2b73aef0857d77811f352c073b6108d72d9810a30914dff4, Plaintext 6bc1bee2
+ *   2e409f96e93d7e117393172a, Ciphertext f3eed1bdb5d2a03c064b5a7e3db181f8;
+ *   read from NIST SP 800-38A, Appendix F, page 26, of the PDF at
+ *   nvlpubs.nist.gov/nistpubs/Legacy/SP/nistspecialpublication800-38a.pdf
+ *   (SHA-256 of the PDF:
+ *   66821162de1e7130c5fb5eedb22140d8d6d013ec51af4550bb095c2a9481a00e).
+ *   The same pairs are listed as the F.1.6 ECB-AES256.Decrypt vectors.
+ *
+ * The module is separate from Spec.AES256 so the definitions are verified
+ * and cached once while the vectors are iterated independently.
+ *)
+module Spec.AES256KAT
+
+#set-options "--z3rlimit 2000 --fuel 0 --ifuel 0"
+
+open FStar.Seq
+open FStar.UInt8
+
+module S = Spec.AES256
+
+(** The sixteen bytes of a block, as a list (see the module comment). *)
+let bytes16 (s : seq UInt8.t{Seq.length s = S.block_size}) : list UInt8.t =
+  [ Seq.index s 0;  Seq.index s 1;  Seq.index s 2;  Seq.index s 3
+  ; Seq.index s 4;  Seq.index s 5;  Seq.index s 6;  Seq.index s 7
+  ; Seq.index s 8;  Seq.index s 9;  Seq.index s 10; Seq.index s 11
+  ; Seq.index s 12; Seq.index s 13; Seq.index s 14; Seq.index s 15 ]
+
+(** -------------------------------------------------------------------- **)
+(** FIPS 197 Appendix C.3 -- AES-256                                     **)
+(** -------------------------------------------------------------------- **)
+
+let fips197_c3_key_bytes : list UInt8.t = [
+    0x00uy; 0x01uy; 0x02uy; 0x03uy; 0x04uy; 0x05uy; 0x06uy; 0x07uy;
+    0x08uy; 0x09uy; 0x0auy; 0x0buy; 0x0cuy; 0x0duy; 0x0euy; 0x0fuy;
+    0x10uy; 0x11uy; 0x12uy; 0x13uy; 0x14uy; 0x15uy; 0x16uy; 0x17uy;
+    0x18uy; 0x19uy; 0x1auy; 0x1buy; 0x1cuy; 0x1duy; 0x1euy; 0x1fuy
+  ]
+let fips197_c3_plaintext_bytes : list UInt8.t = [
+    0x00uy; 0x11uy; 0x22uy; 0x33uy; 0x44uy; 0x55uy; 0x66uy; 0x77uy;
+    0x88uy; 0x99uy; 0xaauy; 0xbbuy; 0xccuy; 0xdduy; 0xeeuy; 0xffuy
+  ]
+let fips197_c3_ciphertext : list UInt8.t =
+  [ 0x8euy; 0xa2uy; 0xb7uy; 0xcauy; 0x51uy; 0x67uy; 0x45uy; 0xbfuy
+  ; 0xeauy; 0xfcuy; 0x49uy; 0x90uy; 0x4buy; 0x49uy; 0x60uy; 0x89uy ]
+
+let fips197_c3_key       : seq UInt8.t = Seq.seq_of_list fips197_c3_key_bytes
+let fips197_c3_plaintext : seq UInt8.t = Seq.seq_of_list fips197_c3_plaintext_bytes
+let fips197_c3_ct_seq    : seq UInt8.t = Seq.seq_of_list fips197_c3_ciphertext
+
+(** Vector shapes, established once on the lists and then available to the
+    solver as facts. *)
+let kat_key_ok : squash (Seq.length fips197_c3_key = S.key_size) =
+  assert_norm (List.Tot.length fips197_c3_key_bytes = S.key_size)
+let kat_pt_ok  : squash (Seq.length fips197_c3_plaintext = S.block_size) =
+  assert_norm (List.Tot.length fips197_c3_plaintext_bytes = S.block_size)
+let kat_ct_ok  : squash (Seq.length fips197_c3_ct_seq = S.block_size) =
+  assert_norm (List.Tot.length fips197_c3_ciphertext = S.block_size)
+
+(** KAT encryption: fully concrete evaluation via F*'s kernel normalizer.
+    The normalizer does its own reduction work: no SMT fuel is needed for
+    [assert_norm], the solver only sees the residual (trivial) goal. *)
+val aes256_kat_encrypt : unit
+    -> Lemma (bytes16 (S.aes_encrypt fips197_c3_key fips197_c3_plaintext)
+              == fips197_c3_ciphertext)
+let aes256_kat_encrypt () =
+  assert_norm (bytes16 (S.aes_encrypt fips197_c3_key fips197_c3_plaintext)
+               == fips197_c3_ciphertext)
+
+(** KAT decryption: concrete evaluation of the inverse cipher. *)
+val aes256_kat_decrypt : unit
+    -> Lemma (bytes16 (S.aes_decrypt fips197_c3_key fips197_c3_ct_seq)
+              == bytes16 fips197_c3_plaintext)
+let aes256_kat_decrypt () =
+  assert_norm (bytes16 (S.aes_decrypt fips197_c3_key fips197_c3_ct_seq)
+               == bytes16 fips197_c3_plaintext)
+
+(** -------------------------------------------------------------------- **)
+(** SP 800-38A F.1.5 -- ECB-AES256, first block                          **)
+(** -------------------------------------------------------------------- **)
+
+let sp80038a_f15_key_bytes : list UInt8.t = [
+    0x60uy; 0x3duy; 0xebuy; 0x10uy; 0x15uy; 0xcauy; 0x71uy; 0xbeuy;
+    0x2buy; 0x73uy; 0xaeuy; 0xf0uy; 0x85uy; 0x7duy; 0x77uy; 0x81uy;
+    0x1fuy; 0x35uy; 0x2cuy; 0x07uy; 0x3buy; 0x61uy; 0x08uy; 0xd7uy;
+    0x2duy; 0x98uy; 0x10uy; 0xa3uy; 0x09uy; 0x14uy; 0xdfuy; 0xf4uy
+  ]
+let sp80038a_f15_plaintext_bytes : list UInt8.t = [
+    0x6buy; 0xc1uy; 0xbeuy; 0xe2uy; 0x2euy; 0x40uy; 0x9fuy; 0x96uy;
+    0xe9uy; 0x3duy; 0x7euy; 0x11uy; 0x73uy; 0x93uy; 0x17uy; 0x2auy
+  ]
+let sp80038a_f15_ciphertext : list UInt8.t =
+  [ 0xf3uy; 0xeeuy; 0xd1uy; 0xbduy; 0xb5uy; 0xd2uy; 0xa0uy; 0x3cuy
+  ; 0x06uy; 0x4buy; 0x5auy; 0x7euy; 0x3duy; 0xb1uy; 0x81uy; 0xf8uy ]
+
+let sp80038a_f15_key       : seq UInt8.t = Seq.seq_of_list sp80038a_f15_key_bytes
+let sp80038a_f15_plaintext : seq UInt8.t = Seq.seq_of_list sp80038a_f15_plaintext_bytes
+let sp80038a_f15_ct_seq    : seq UInt8.t = Seq.seq_of_list sp80038a_f15_ciphertext
+
+let kat_f15_key_ok : squash (Seq.length sp80038a_f15_key = S.key_size) =
+  assert_norm (List.Tot.length sp80038a_f15_key_bytes = S.key_size)
+let kat_f15_pt_ok  : squash (Seq.length sp80038a_f15_plaintext = S.block_size) =
+  assert_norm (List.Tot.length sp80038a_f15_plaintext_bytes = S.block_size)
+let kat_f15_ct_ok  : squash (Seq.length sp80038a_f15_ct_seq = S.block_size) =
+  assert_norm (List.Tot.length sp80038a_f15_ciphertext = S.block_size)
+
+val aes256_kat_encrypt_sp80038a : unit
+    -> Lemma (bytes16 (S.aes_encrypt sp80038a_f15_key sp80038a_f15_plaintext)
+              == sp80038a_f15_ciphertext)
+let aes256_kat_encrypt_sp80038a () =
+  assert_norm (bytes16 (S.aes_encrypt sp80038a_f15_key sp80038a_f15_plaintext)
+               == sp80038a_f15_ciphertext)
+
+val aes256_kat_decrypt_sp80038a : unit
+    -> Lemma (bytes16 (S.aes_decrypt sp80038a_f15_key sp80038a_f15_ct_seq)
+              == bytes16 sp80038a_f15_plaintext)
+let aes256_kat_decrypt_sp80038a () =
+  assert_norm (bytes16 (S.aes_decrypt sp80038a_f15_key sp80038a_f15_ct_seq)
+               == bytes16 sp80038a_f15_plaintext)

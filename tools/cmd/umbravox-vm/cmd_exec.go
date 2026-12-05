@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -31,7 +32,27 @@ func runExec(args []string) int {
 		return 2
 	}
 	cmd := strings.Join(args, " ")
-	return execInVM(cmd, qemu.ProfileDev, 30*time.Minute)
+	return execInVM(cmd, qemu.ProfileDev, execTimeout())
+}
+
+// execTimeout returns the host deadline for one in-VM command.  The default
+// is 30 minutes; UMBRAVOX_EXEC_TIMEOUT_MIN extends it (1..360) for in-VM
+// commands that legitimately run longer than that, such as cold
+// formal-verification runs (M36B.10: the pre-rewrite Spec.AES256.fst took
+// 1719 s cold on the build host, 2026-12-04) or the full test matrix.
+// A zero or invalid value keeps the default.
+func execTimeout() time.Duration {
+	const def = 30 * time.Minute
+	v := strings.TrimSpace(os.Getenv("UMBRAVOX_EXEC_TIMEOUT_MIN"))
+	if v == "" {
+		return def
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n < 1 || n > 360 {
+		log.Warn(tag, fmt.Sprintf("ignoring UMBRAVOX_EXEC_TIMEOUT_MIN=%q (want 1..360 minutes)", v))
+		return def
+	}
+	return time.Duration(n) * time.Minute
 }
 
 // prepareVMDisks creates the source disk, COW overlay, and cache disk needed
