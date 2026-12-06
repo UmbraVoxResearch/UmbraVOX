@@ -13,8 +13,11 @@ assurance stack.
 What is true today:
 
 - the active runtime crypto path is handwritten Haskell
-- the F* suite is a handwritten formal model layer and the current full
-  `./uv verify` run is green
+- the F* suite is a handwritten formal model layer; the complete
+  `./uv verify` runs are **not** green (the per-module state of the latest
+  complete run is recorded under M40.75 in
+  `doc/recovery/MVP-IMPLEMENTATION-STATUS.md`; a `[FAIL]` or `[TIMEOUT]`
+  module is open work, never a pass)
 - the generated Haskell namespace is wrapper-style and delegates to the active
   handwritten Haskell implementations
 - the generated C artifacts are currently link-probe stubs
@@ -98,13 +101,25 @@ independent cryptographic assurance.
 
 ### Spec.AES256.fst
 - Complete AES-256 specification: SubBytes, ShiftRows, MixColumns, AddRoundKey
-- S-box and inverse S-box lookup tables (FIPS 197 Table 4/5)
+- S-box and inverse S-box as lists looked up by a list recursion
+  (FIPS 197 Table 4/5), so the table normalizes on literal bytes
 - GF(2^8) arithmetic with xtime and gmul
 - Key expansion for AES-256 (8-word key, 14 rounds, 60 schedule words)
 - Cipher and InvCipher round sequences
 - S-box/InvS-box roundtrip lemma
 - Encrypt/Decrypt roundtrip lemma
-- KAT vector from FIPS 197 Appendix C.3
+- Known-answer tests in `Spec.AES256KAT.fst`: FIPS 197 Appendix C.3 and
+  SP 800-38A F.1.5, encrypt and decrypt, proved by normalizer evaluation
+
+### Impl.AES256GCM.Sbox.fst
+- The circuit S-box of the portable constant-time AES-256 (T09): xtime by a
+  mask instead of a branch, squaring, shift-and-xor multiplication,
+  inversion by exponentiation x^254, and rotate
+- Proved equal to the specification at every byte: `sbox_ct_correct`
+  (`sbox_ct b == S.sub_byte b`), the 256-entry table by `assert_norm`,
+  `sub_word_ct_eq`, `rot_word_ct_eq`, `rcon_ct_eq`
+- The first implementation module in the verification gate
+  (`UmbraVox.Tools.FStarVerify.verifiedImplModules`)
 
 ### Spec.GaloisField.fst
 - GF(2^128) element representation as (UInt64, UInt64) pairs
@@ -167,19 +182,16 @@ independent cryptographic assurance.
 ## Running Verification
 
 ### Prerequisites
-- **F***: Available in nix-shell (added to shell.nix)
-- **Z3**: Available in nix-shell (added to shell.nix)
+- **F*** and **Z3**: in the dev VM image; nothing is installed on the host.
+  All verification runs inside the VM through `./uv` (see AGENTS.md).
 
 ### Commands
 ```bash
-# Enter development environment
-nix-shell
-
-# Verify all active F* specifications
+# Verify every discovered module inside the dev VM: all Spec.*.fst files
+# plus the Impl.*.fst files listed in UmbraVox.Tools.FStarVerify.verifiedImplModules.
+# The runner takes no module argument; each module runs under its own
+# wall-clock bound and is reported [PASS], [FAIL] or [TIMEOUT].
 ./uv verify
-
-# Verify a single module (inside VM dev shell)
-cabal run fstar-verify Spec.SHA256
 
 # Run the fast messaging-MVP gate
 ./uv test
@@ -188,14 +200,30 @@ cabal run fstar-verify Spec.SHA256
 ./uv test core
 ```
 
+One module is verified with the implementation of `FStar.Seq` exposed
+(`--expose_interfaces`, `FStar.Seq.Base.fst` on the command line): the
+known-answer tests of `Spec.AES256KAT`.  F* keeps sequences abstract behind
+`FStar.Seq.Base.fsti`, so without it the normalizer cannot evaluate the
+specification and the known-answer test hangs (M40.75).
+
+The other T09 modules are drafts outside the gate: `Impl.AES256GCM.AES`
+(does not verify yet: Error 19 at `gmul_2`, M40.75),
+`Impl.AES256GCM.CT` (a type error at its own signature), and the
+`Impl.AES256GCM.GF128` and `Impl.AES256GCM.SpecAux` that depend on it.
+They are not verified, not extracted and not linked; nothing in the runtime
+depends on them.
+
 ## Design Decisions
 
-- **`assume` usage**: KAT vector lemmas use `assume` because fully
-  normalizing a complete SHA-256 or AES computation in the F* type
-  checker is prohibitively slow.  These are validated by the Haskell
-  test suite running the actual implementation against the same vectors.
-  Structural properties (length preservation, type refinements) are
-  proven without `assume` where possible.
+- **`assume` usage**: the SHA-256 KAT vector lemmas use `assume` because
+  fully normalizing a complete SHA-256 computation in the F* type checker
+  is prohibitively slow.  These are validated by the Haskell test suite
+  running the actual implementation against the same vectors.  Structural
+  properties (length preservation, type refinements) are proven without
+  `assume` where possible.  The AES-256 known-answer tests are **not**
+  assumed: `Spec.AES256KAT` proves them by `assert_norm`, with the
+  implementation of `FStar.Seq` exposed so that the normalizer evaluates
+  the whole cipher (see the module comment and M40.75).
 
 - **HACL* compatibility**: The module naming (`Spec.*`), use of
   `FStar.Seq`, `FStar.UInt32`/`UInt64`, and the separation of spec

@@ -85,17 +85,6 @@ let sbox_list : list UInt8.t = [
     0x41uy; 0x99uy; 0x2duy; 0x0fuy; 0xb0uy; 0x54uy; 0xbbuy; 0x16uy
   ]
 let sbox_list_len : squash (List.Tot.length sbox_list = 256) = assert_norm (List.Tot.length sbox_list = 256)
-(** The S-box as a sequence, carrying its length in its type so that the
-    index bound of [sub_byte] holds without any SMT fuel.  The length
-    is the normalizer's computation on the list ([sbox_list_len]), and
-    the kernel normalizer still unfolds the constant when evaluating
-    [sub_byte] on a concrete byte (the KATs in Spec.AES256KAT rely on
-    this; a run16 probe confirmed that the guard does not block it). *)
-let sbox_table : (s:seq UInt8.t{Seq.length s = 256}) =
-  let _ = sbox_list_len in
-  Seq.seq_of_list sbox_list
-val sbox_table_len : unit -> Lemma (Seq.length sbox_table = 256)
-let sbox_table_len () = ()
 
 let inv_sbox_list : list UInt8.t = [
     0x52uy; 0x09uy; 0x6auy; 0xd5uy; 0x30uy; 0x36uy; 0xa5uy; 0x38uy;
@@ -132,20 +121,43 @@ let inv_sbox_list : list UInt8.t = [
     0xe1uy; 0x69uy; 0x14uy; 0x63uy; 0x55uy; 0x21uy; 0x0cuy; 0x7duy
   ]
 let inv_sbox_list_len : squash (List.Tot.length inv_sbox_list = 256) = assert_norm (List.Tot.length inv_sbox_list = 256)
-(** The inverse S-box as a sequence; see [sbox_table]. *)
-let inv_sbox_table : (s:seq UInt8.t{Seq.length s = 256}) =
-  let _ = inv_sbox_list_len in
-  Seq.seq_of_list inv_sbox_list
-val inv_sbox_table_len : unit -> Lemma (Seq.length inv_sbox_table = 256)
-let inv_sbox_table_len () = ()
 
-(** S-box lookup *)
+(** Table lookup: the [i]-th entry of [t], or the default [d] once the
+    table is exhausted.  A plain recursion on the list, because that is
+    what the kernel normalizer evaluates cheaply: a walk of at most 256
+    cons cells per lookup.  An earlier form indexed a sequence built
+    with [Seq.seq_of_list] and carrying its length in its type; the
+    normalizer rebuilt and walked that sequence from the start on every
+    lookup, and the full-cipher known-answer tests of Spec.AES256KAT
+    (about 430 lookups per vector) stalled beyond every bound (M40.75).
+    The two definitions need one unfolding of [List.Tot.length] for
+    their termination and guard goals. *)
+#push-options "--fuel 1 --ifuel 1"
+let rec table_lookup (t : list UInt8.t) (i : nat) (d : UInt8.t)
+  : Tot UInt8.t (decreases (List.Tot.length t)) =
+  match t with
+  | [] -> d
+  | hd :: tl -> if i = 0 then hd else table_lookup tl (i - 1) d
+
+(** Within the table, the default is never selected. *)
+val table_lookup_default : t:list UInt8.t -> i:nat{i < List.Tot.length t}
+  -> d1:UInt8.t -> d2:UInt8.t
+  -> Lemma (table_lookup t i d1 == table_lookup t i d2)
+let rec table_lookup_default t i d1 d2
+  : Lemma (ensures (table_lookup t i d1 == table_lookup t i d2))
+          (decreases (List.Tot.length t)) =
+  match t with
+  | [] -> ()
+  | hd :: tl -> if i = 0 then () else table_lookup_default tl (i - 1) d1 d2
+#pop-options
+
+(** S-box lookup: the [UInt8.v b]-th entry of the 256-byte table. *)
 let sub_byte (b : UInt8.t) : UInt8.t =
-  Seq.index sbox_table (UInt8.v b)
+  table_lookup sbox_list (UInt8.v b) 0uy
 
 (** Inverse S-box lookup *)
 let inv_sub_byte (b : UInt8.t) : UInt8.t =
-  Seq.index inv_sbox_table (UInt8.v b)
+  table_lookup inv_sbox_list (UInt8.v b) 0uy
 
 (** -------------------------------------------------------------------- **)
 (** Word-level operations                                                **)
@@ -206,7 +218,7 @@ let rcon_list : list UInt32.t = [
     [assert_norm] reduces the goal to [7 = 7]. *)
 let rcon_list_len : squash (List.Tot.length rcon_list = 7) =
   assert_norm (List.Tot.length rcon_list = 7)
-(** The Rcon constants as a sequence, carrying its length like [sbox_table]. *)
+(** The Rcon constants as a sequence, carrying its length in its type. *)
 let rcon_table : (s:seq UInt32.t{Seq.length s = 7}) =
   let _ = rcon_list_len in
   Seq.seq_of_list rcon_list

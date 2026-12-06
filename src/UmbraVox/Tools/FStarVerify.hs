@@ -16,8 +16,13 @@ module UmbraVox.Tools.FStarVerify
     , moduleTimeouts
     , defaultModuleTimeout
     , moduleTimeoutSecs
+    , seqExposingModules
+    , exposedSeqFlags
+    , replaceFlag
+    , ulibOfExe
       -- * Discovery
     , discoverModules
+    , verifiedImplModules
       -- * Verification
     , verifyModule
     , verifySummary
@@ -37,7 +42,9 @@ import Data.List (partition)
 import qualified Data.Map.Strict as Map
 import Data.Map.Strict (Map)
 import Control.Exception (bracket, IOException, try)
-import System.Directory (createDirectoryIfMissing, doesFileExist, findExecutable, listDirectory)
+import System.Directory (canonicalizePath, createDirectoryIfMissing, doesFileExist, findExecutable,
+                         listDirectory)
+import System.Environment (lookupEnv)
 import System.Exit (ExitCode(..))
 import System.FilePath ((</>), takeBaseName, takeExtension, takeDirectory)
 import System.IO (hSetEncoding, latin1, openFile, IOMode(..), hGetContents, hClose)
@@ -106,7 +113,21 @@ moduleToFile modName = modName ++ ".fst"
 fileToModule :: FilePath -> String
 fileToModule = takeBaseName
 
--- | Auto-discover all Spec.*.fst files in the spec directory.
+-- | Implementation modules that are part of the gate.  Every [Spec.*.fst]
+-- file is discovered automatically; [Impl.*.fst] files are listed here
+-- once they verify, so that a draft implementation cannot be committed
+-- and forgotten (M40.75: the AES-256 implementation modules were not
+-- verified by any gate).
+verifiedImplModules :: [String]
+verifiedImplModules =
+    [ "Impl.AES256GCM.Sbox"
+    ]
+-- Impl.AES256GCM.AES is deliberately absent: it does not verify yet
+-- (M40.75: Error 19 at gmul_2, line 362) and joins this list only after a
+-- real cold verification.
+
+-- | Auto-discover all Spec.*.fst files in the spec directory, plus the
+-- implementation modules listed in 'verifiedImplModules' when present.
 discoverModules :: FilePath -> IO [String]
 discoverModules dir = do
     entries <- listDirectory dir
@@ -115,10 +136,12 @@ discoverModules dir = do
                     , takeExtension f == ".fst"
                     , startsWith "Spec." f
                     ]
+        known = [ m | m <- verifiedImplModules, (m ++ ".fst") `elem` entries ]
+        (heavy, normal) = partition (`elem` heavySpecs) (sort' specFiles)
     -- Sort alphabetically but put heavy specs (Keccak) last so other
     -- modules get cached first and the heavy ones benefit from warm cache.
-    let (heavy, normal) = partition (`elem` heavySpecs) (sort' specFiles)
-    pure (normal ++ heavy)
+    -- Implementation modules come after the specifications they refine.
+    pure (normal ++ heavy ++ known)
 
 -- | Per-module z3rlimit overrides.
 -- Modules not listed here use the default z3rlimit from 'vcFlags'.
@@ -161,7 +184,9 @@ heavySpecs =
 --            short bound so the gate fails fast instead of burning an hour.
 moduleTimeouts :: Map String Int
 moduleTimeouts = Map.fromList
-    [ ("Spec.AES256KAT", 600)   -- M40.69: known hang; healthy checks take ~2 s
+    [ ("Spec.AES256KAT", 600)   -- M40.69: known hang.  M40.75: the hang was the
+                                -- normalizer stuck on FStar.Seq; a real run now
+                                -- takes ~50 s with the implementation exposed
     ]
 
 -- | Default per-module wall-clock bound: one hour.  Cold heavy modules are
@@ -177,15 +202,86 @@ moduleTimeoutSecs m = maybe defaultModuleTimeout id (Map.lookup m moduleTimeouts
 checkTool :: String -> IO (Maybe FilePath)
 checkTool = findExecutable
 
+-- | Modules verified with the implementation of [FStar.Seq] exposed.
+--
+-- Finding    M40.75 -- F* keeps [FStar.Seq] abstract behind
+--            [FStar.Seq.Base.fsti], so the normalizer never reduces
+--            [Seq.index], [Seq.init], [Seq.snoc] or [Seq.length].  Every
+--            [assert_norm] over the AES-256 specification was handed a
+--            stuck term: the known-answer test hung in each of 30 real
+--            runs on 2026-12-05 (exit 124 at the bound, resident memory
+--            growing 30-50 MB/s), and the fast results recorded before
+--            that were cache hits, not evaluations.  F* names the remedy
+--            itself when the implementation is passed on the command line:
+--            it "breaks the abstraction imposed by its interface" and is
+--            accepted only with [--expose_interfaces].
+-- Fix:       these modules are verified with
+--            [--expose_interfaces <ulib>/FStar.Seq.Base.fst] ('exposedSeqFlags').
+-- Verified:  Spec.AES256KAT verified in three consecutive real runs
+--            (module cache cold, "Verified module: Spec.AES256KAT" in
+--            each output) in 52 s, 51 s and 50 s on 2026-12-05.
+seqExposingModules :: [String]
+seqExposingModules =
+    [ "Spec.AES256KAT"           -- whole-cipher known-answer tests by assert_norm
+    ]
+
+-- | Flags for a module of 'seqExposingModules'; other modules keep their
+-- flags.  The implementation changes the hash of [FStar.Seq.Base], so F*
+-- reports every distributed checked file that depends on it as stale and
+-- re-verifies those modules; [FStar] must therefore be absent from
+-- [--already_cached] for these runs ([Prims] stays).  Nothing is written
+-- to the cache while a dependency is stale, so these modules and their
+-- dependencies are verified again on every run.  No assumption is added:
+-- [FStar.Seq.Base.fst] is verified against its interface in the run
+-- ("Verified module: FStar.Seq.Base").
+exposedSeqFlags :: VerifyConfig -> String -> [String] -> IO [String]
+exposedSeqFlags cfg modName flags
+    | modName `notElem` seqExposingModules = pure flags
+    | otherwise = do
+        ulib <- fstarUlib (vcFstarExe cfg)
+        pure (replaceFlag flags "Prims,FStar" "Prims"
+              ++ ["--expose_interfaces", ulib </> "FStar.Seq.Base.fst"])
+
+-- | Replace every occurrence of a flag by another value.
+replaceFlag :: [String] -> String -> String -> [String]
+replaceFlag [] _ _ = []
+replaceFlag (f : rest) old new
+    | f == old = new : replaceFlag rest old new
+    | otherwise = f : replaceFlag rest old new
+
+-- | The F* standard library directory: [$FSTAR_ULIB] when set, otherwise
+-- [lib/fstar/ulib] of the installation holding [fstar.exe].
+fstarUlib :: String -> IO FilePath
+fstarUlib exe = do
+    env <- lookupEnv "FSTAR_ULIB"
+    case env of
+        Just dir -> pure dir
+        Nothing -> do
+            found <- findExecutable exe
+            case found of
+                Nothing -> pure "lib/fstar/ulib"
+                Just path -> do
+                    r <- try (canonicalizePath path)
+                    case r of
+                        Left (_ :: IOException) -> pure (ulibOfExe path)
+                        Right exePath -> pure (ulibOfExe exePath)
+
+-- | [lib/fstar/ulib] of the installation holding [fstar.exe]:
+-- [<install>/bin/fstar.exe] gives [<install>/lib/fstar/ulib].
+ulibOfExe :: FilePath -> FilePath
+ulibOfExe exePath = takeDirectory (takeDirectory exePath) </> "lib/fstar/ulib"
+
 -- | Verify a single F* module.
 -- Modules listed in 'moduleRlimits' get their z3rlimit overridden to avoid
 -- timeouts on cold verification.  The module runs under the wall-clock
 -- bound of 'moduleTimeoutSecs'; both output streams are kept in
 -- @_output/fstar-verify-<module>.log@ next to the F* cache.
+-- Modules of 'seqExposingModules' are verified with the [FStar.Seq]
+-- implementation exposed ('exposedSeqFlags').
 verifyModule :: VerifyConfig -> String -> IO VerifyResult
 verifyModule cfg modName = do
     let filePath = vcSpecDir cfg </> moduleToFile modName
-        flags = case Map.lookup modName moduleRlimits of
+        baseFlags = case Map.lookup modName moduleRlimits of
                     Just lim -> replaceZ3Rlimit (show lim) (vcFlags cfg)
                     Nothing  -> vcFlags cfg
         secs = moduleTimeoutSecs modName
@@ -196,6 +292,7 @@ verifyModule cfg modName = do
     if not exists
         then pure (NotFound modName)
         else do
+            flags <- exposedSeqFlags cfg modName baseFlags
             outcome <- runBounded secs logPath (vcFstarExe cfg) (flags ++ [filePath])
             case outcome of
                 Nothing              -> pure (TimedOut modName secs)

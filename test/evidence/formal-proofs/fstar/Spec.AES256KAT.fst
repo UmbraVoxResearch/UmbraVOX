@@ -3,27 +3,40 @@
  *
  * FIPS 197 Appendix C.3 (AES-256) and SP 800-38A F.1.5 (ECB-AES256, first
  * block), checked by the F* kernel normalizer: each [assert_norm] forces a
- * full evaluation of the pure specification on the concrete vector.  This
- * is possible because F* 2026.03 machine integers are bounded integers
- * whose operations have transparent implementations, so every step of
- * [Spec.AES256] reduces on constants.
+ * full evaluation of the pure specification on the concrete vector.  No SMT
+ * fuel is involved: the solver only sees the residual goal.
  *
- * Two facts about the normalizer shape this module (established by probes,
- * with nothing taken on trust):
+ * This needs the implementation of [FStar.Seq] exposed.  F* keeps
+ * sequences abstract behind [FStar.Seq.Base.fsti], so in a default run the
+ * normalizer never reduces [Seq.index], [Seq.init], [Seq.snoc] or
+ * [Seq.length]: every step of the key schedule and the rounds was handed a
+ * stuck term, the stuck terms doubled through the schedule loop, and the
+ * module hung in each of 30 real runs on 2026-12-05 (exit 124 at the bound,
+ * resident memory growing 30-50 MB/s; M40.75).  Fast results recorded before
+ * that were cache hits: F* prints [Verified module: X] only for a module it
+ * type-checks in the run.  Passing the implementation with
+ * [--expose_interfaces] lets the normalizer evaluate everything, and F*
+ * verifies [FStar.Seq.Base.fst] against its interface in the same run, so no
+ * assumption is added.  The verification runner passes these flags for this
+ * module (UmbraVox.Tools.FStarVerify, [seqExposingModules]); the
+ * distributed checked files that depend on [FStar.Seq] are then stale and
+ * are re-verified, so nothing is cached and a run costs about 50 seconds.
  *
- * - It evaluates a sequence built by [Seq.seq_of_list] from a list of
- *   literals element by element ([Seq.index]), so vectors are written that
- *   way and every result is compared as the list of sixteen output bytes
- *   ([bytes16]).  It does not reduce [Seq.length] of such a sequence, so
- *   the shapes are established on the byte lists instead:
- *   [assert_norm (List.Tot.length bytes = n)] reduces to [n = n], and the
- *   solver transfers it to the sequence through the refinement of
- *   [Seq.seq_of_list].  No SMT fuel is involved anywhere: at fuel 0 the
- *   solver cannot unfold [List.length] over a literal list, which is why
- *   a plain [()] proof of a shape fails (run15/run16 probes).
+ * Verified in three consecutive real runs with the module cache cold
+ * (2026-12-05 22:53-22:55 UTC): [Verified module: Spec.AES256KAT] in each
+ * output, 52 s, 51 s and 50 s wall clock, peak resident memory about
+ * 0.6 GB.  The four known-answer tests (encrypt and decrypt for each
+ * vector) are evaluated, not assumed.
  *
- * - The normalizer's work is not visible in [--query_stats] times (those
- *   only measure the solver); see the verify script for wall-clock.
+ * Shapes: the vectors are lists of literals wrapped with [Seq.seq_of_list],
+ * and every result is compared as the list of sixteen output bytes
+ * ([bytes16]).  The shapes are established on the byte lists with
+ * [assert_norm (List.Tot.length bytes = n)] (true under either
+ * configuration) and reach the sequences through the refinement of
+ * [Seq.seq_of_list].
+ *
+ * The normalizer's work is not visible in [--query_stats] times (those
+ * only measure the solver); see the verify runner's wall clock.
  *
  * Provenance of the vectors (confirmed against the published documents,
  * not from memory):
@@ -41,8 +54,10 @@
  *   66821162de1e7130c5fb5eedb22140d8d6d013ec51af4550bb095c2a9481a00e).
  *   The same pairs are listed as the F.1.6 ECB-AES256.Decrypt vectors.
  *
- * The module is separate from Spec.AES256 so the definitions are verified
- * and cached once while the vectors are iterated independently.
+ * The module is separate from Spec.AES256 so the vectors can be iterated
+ * without touching the specification.  Under the exposed configuration F*
+ * writes no checked file while a dependency is stale, so every run
+ * re-verifies the specification and this module.
  *)
 module Spec.AES256KAT
 

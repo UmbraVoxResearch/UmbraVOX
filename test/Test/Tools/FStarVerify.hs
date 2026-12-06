@@ -1,10 +1,14 @@
 -- SPDX-License-Identifier: Apache-2.0
 -- | Tests for the F* verification runner: pure conversion helpers,
--- summary construction, tool discovery, module discovery, per-module
--- wall-clock bound (M40.69), assume regression gate, and coverage report
--- generation.
+-- summary construction, tool discovery, module discovery (including the
+-- verified implementation modules, M40.75), per-module wall-clock bound
+-- (M40.69), the FStar.Seq-exposing flags (M40.75), assume regression
+-- gate, and coverage report generation.
 module Test.Tools.FStarVerify (runTests) where
 
+import Control.Exception (bracket_)
+import System.Directory (doesFileExist)
+import System.Environment (lookupEnv, setEnv, unsetEnv)
 import System.Exit (ExitCode(..))
 import System.FilePath ((</>))
 import Test.Util (assertEq)
@@ -17,11 +21,16 @@ import UmbraVox.Tools.FStarVerify
     , moduleTimeouts
     , defaultModuleTimeout
     , moduleTimeoutSecs
+    , seqExposingModules
+    , exposedSeqFlags
+    , replaceFlag
+    , ulibOfExe
     , moduleToFile
     , fileToModule
     , verifySummary
     , checkTool
     , discoverModules
+    , verifiedImplModules
     , countAssumes
     , generateCoverageReport
     , runBounded
@@ -55,6 +64,11 @@ runTests = do
         , testCheckToolMissing
         , testDiscoverModules
         , testDiscoverModulesCount
+        , testSeqExposingModulesExist
+        , testExposedSeqFlagsPlain
+        , testExposedSeqFlagsListed
+        , testReplaceFlag
+        , testUlibOfExe
         , testModuleRlimitsKeys
         , testModuleRlimitsKeccakValue
         , testModuleRlimitsHeavyValue
@@ -298,7 +312,8 @@ expectedModules =
     , "Spec.Keccak.SHA3"         -- heavy
     , "Spec.Keccak.Sponge"       -- heavy
     , "Spec.MLKEM768"            -- heavy
-    ]
+    , "Impl.AES256GCM.Sbox"      -- M40.75: verified implementation modules
+    ]                            -- come after the specifications
 
 testDiscoverModules :: IO Bool
 testDiscoverModules = do
@@ -310,9 +325,83 @@ testDiscoverModules = do
 testDiscoverModulesCount :: IO Bool
 testDiscoverModulesCount = do
     mods <- discoverModules fstarDir
-    assertEq "discoverModules count"
-        35
+    r1 <- assertEq "discoverModules count"
+        (length expectedModules)
         (length mods)
+    -- The verified implementation modules are appended after every Spec.*.
+    r2 <- assertEq "verifiedImplModules come last"
+        verifiedImplModules
+        (drop (length mods - length verifiedImplModules) mods)
+    pure (r1 && r2)
+
+------------------------------------------------------------------------
+-- FStar.Seq exposure tests (M40.75)
+------------------------------------------------------------------------
+
+-- | Every module that gets the exposing flags must exist, and must be
+-- part of the gate (discovered), otherwise the flag is dead or the module
+-- is verified nowhere.
+testSeqExposingModulesExist :: IO Bool
+testSeqExposingModulesExist = do
+    mods <- discoverModules fstarDir
+    r1 <- assertEq "seqExposingModules are all discovered modules"
+             (seqExposingModules)
+             (filter (`elem` seqExposingModules) mods)
+    present <- mapM (\m -> doesFileExist (fstarDir </> m ++ ".fst"))
+                    seqExposingModules
+    r2 <- assertEq "seqExposingModules files exist"
+             (replicate (length seqExposingModules) True)
+             present
+    pure (r1 && r2)
+
+-- | A module that is not listed keeps its flags unchanged.
+testExposedSeqFlagsPlain :: IO Bool
+testExposedSeqFlagsPlain = do
+    let cfg = defaultConfig "/some/path"
+    flags <- exposedSeqFlags cfg "Spec.SHA256" (vcFlags cfg)
+    assertEq "exposedSeqFlags leaves an unlisted module's flags alone"
+        (vcFlags cfg)
+        flags
+
+-- | A listed module drops [FStar] from [--already_cached] and gets
+-- [--expose_interfaces <ulib>/FStar.Seq.Base.fst]; the ulib comes from
+-- [$FSTAR_ULIB] when it is set.
+testExposedSeqFlagsListed :: IO Bool
+testExposedSeqFlagsListed = do
+    old <- lookupEnv "FSTAR_ULIB"
+    let restore = case old of
+            Just v  -> setEnv "FSTAR_ULIB" v
+            Nothing -> unsetEnv "FSTAR_ULIB"
+    -- [bracket_] restores the variable whatever the outcome of the action.
+    bracket_ (pure ()) restore $ do
+        setEnv "FSTAR_ULIB" "/opt/fstar/ulib"
+        let cfg = defaultConfig "/some/path"
+            want = [ "--cache_checked_modules", "--already_cached", "Prims"
+                   , "--include", "/some/path"
+                   , "--odir", "/some/path" </> "_output"
+                   , "--cache_dir", "/some/path" </> "_cache"
+                   , "--z3rlimit", "2000"
+                   , "--admit_smt_queries", "false"
+                   , "--expose_interfaces"
+                   , "/opt/fstar/ulib" </> "FStar.Seq.Base.fst"
+                   ]
+        flags <- exposedSeqFlags cfg "Spec.AES256KAT" (vcFlags cfg)
+        assertEq "exposedSeqFlags for a listed module" want flags
+
+testReplaceFlag :: IO Bool
+testReplaceFlag =
+    assertEq "replaceFlag replaces every occurrence"
+        ["--a", "Prims", "--b", "Prims"]
+        (replaceFlag ["--a", "Prims,FStar", "--b", "Prims,FStar"] "Prims,FStar" "Prims")
+
+-- | The ulib derived from the location of [fstar.exe]: two directories up
+-- from the binary, then [lib/fstar/ulib] (the layout of a Nix store
+-- package, of an OPAM switch and of the dev VM alike).
+testUlibOfExe :: IO Bool
+testUlibOfExe =
+    assertEq "ulibOfExe <install>/bin/fstar.exe"
+        "/nix/store/<hash>-fstar/lib/fstar/ulib"
+        (ulibOfExe "/nix/store/<hash>-fstar/bin/fstar.exe")
 
 ------------------------------------------------------------------------
 -- moduleRlimits tests (M13.7.1)
@@ -360,7 +449,7 @@ boundedLog = "build/test-tmp/fstar-verify-bounded.log"
 
 testModuleTimeoutsKnownHang :: IO Bool
 testModuleTimeoutsKnownHang =
-    assertEq "moduleTimeouts Spec.AES256KAT == 600 (M40.69 known hang)"
+    assertEq "moduleTimeouts Spec.AES256KAT == 600 (M40.69 bound; M40.75: real run ~50 s)"
         (Just 600)
         (Map.lookup "Spec.AES256KAT" moduleTimeouts)
 

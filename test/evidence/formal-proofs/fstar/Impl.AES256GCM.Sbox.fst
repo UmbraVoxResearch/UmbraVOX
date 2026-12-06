@@ -12,13 +12,14 @@
  * is checked by F*'s kernel normalizer against the 256-entry FIPS 197
  * S-box list of the pure specification [Spec.AES256.sbox_list], and
  * [sbox_ct_correct] turns that list equality into a per-byte theorem via
- * three list lemmas.  The proof does not depend on any algebraic argument
+ * four list lemmas over [Spec.AES256.table_lookup] (the list lookup of
+ * the specification).  The proof does not depend on any algebraic argument
  * about the chain: any error in the chain, in the squaring constants or
  * in the affine map would make the 256-entry check fail.
  *
  * Fuel discipline: the module is verified at fuel 0 (machine-integer
  * operations are opaque to Z3 and all arithmetic goes through the
- * explicit lemmas of Spec.UIntFacts); only the three list lemmas need to
+ * explicit lemmas of Spec.UIntFacts); only the list lemmas need to
  * unfold recursive functions and run in a small fuel-3 region.
  *
  * Byte convention: byte [k] of a word counts from the most significant
@@ -149,9 +150,9 @@ let sbox_ct_list : list UInt8.t = List.Tot.map sbox_ct (bytes_from 256 0)
 val sbox_ct_table_ok : unit -> Lemma (sbox_ct_list = S.sbox_list)
 let sbox_ct_table_ok () = assert_norm (sbox_ct_list = S.sbox_list)
 
-(** List lemmas: the length of [bytes_from], its indexing, and [map]
-    commuting with indexing.  These unfold recursive functions and are the
-    only part of the module that needs SMT fuel. *)
+(** List lemmas: the length of [bytes_from], its lookup, and [map]
+    commuting with the lookup.  These unfold recursive functions and are
+    the only part of the module that needs SMT fuel. *)
 #push-options "--fuel 3 --ifuel 1"
 let rec bytes_from_len_aux (len : nat{len <= 256}) (start : nat{start <= len})
   : Lemma (ensures (List.Tot.length (bytes_from len start) = len - start))
@@ -163,25 +164,32 @@ let bytes_from_len len = bytes_from_len_aux len 0
 
 (* The guard [i + start < len] (not [i < length (bytes_from len start)])
     keeps [start + i < len <= 256] in the type, so that [start + i] is a
-    byte value. *)
-let rec bytes_from_index_aux (len : nat{len <= 256}) (start : nat{start <= len})
+    byte value.  The length is a [requires], so that the lookup in the
+    [ensures] is within bounds without a subtyping step. *)
+let rec bytes_at (len : nat{len <= 256}) (start : nat{start <= len})
     (i : nat{i + start < len})
-  : Lemma (ensures (List.Tot.index (bytes_from len start) i == UInt8.uint_to_t (start + i)))
+  : Lemma (requires List.Tot.length (bytes_from len start) = len - start)
+          (ensures S.table_lookup (bytes_from len start) i 0uy
+                   == UInt8.uint_to_t (start + i))
           (decreases (len - start)) =
-  bytes_from_len_aux len start;
   bytes_from_len_aux len (start + 1);
-  if i = 0 then () else bytes_from_index_aux len (start + 1) (i - 1)
+  if i = 0 then () else bytes_at len (start + 1) (i - 1)
 
-val bytes_from_index : len:nat{len <= 256} -> i:nat{i < len}
-  -> Lemma (List.Tot.index (bytes_from len 0) i == UInt8.uint_to_t i)
-let bytes_from_index len i = bytes_from_len len; bytes_from_index_aux len 0 i
+val bytes_from_nth : len:nat{len <= 256} -> i:nat{i < len}
+  -> Lemma (requires List.Tot.length (bytes_from len 0) = len)
+           (ensures S.table_lookup (bytes_from len 0) i 0uy
+                    == UInt8.uint_to_t i)
+let bytes_from_nth len i = bytes_at len 0 i
 
-let rec index_map #a #b (f : a -> b) (l : list a) (i : nat{i < List.Tot.length l})
-  : Lemma (ensures (List.Tot.index (List.Tot.map f l) i == f (List.Tot.index l i)))
+(* [map] commutes with the lookup; the default of the mapped side is the
+    image of the default. *)
+let rec lookup_map (f : UInt8.t -> UInt8.t) (l : list UInt8.t) (i : nat) (d : UInt8.t)
+  : Lemma (ensures S.table_lookup (List.Tot.map f l) i (f d)
+                   == f (S.table_lookup l i d))
           (decreases (List.Tot.length l)) =
   match l with
   | [] -> ()
-  | hd :: tl -> if i = 0 then () else index_map f tl (i - 1)
+  | hd :: tl -> if i = 0 then () else lookup_map f tl (i - 1) d
 #pop-options
 
 val sbox_ct_list_len : unit -> Lemma (List.Tot.length sbox_ct_list = 256)
@@ -195,9 +203,10 @@ let sbox_ct_correct b =
   sbox_ct_table_ok ();
   sbox_ct_list_len ();
   FStar.UInt.pow2_values 8;
-  bytes_from_index 256 (UInt8.v b);
-  index_map sbox_ct (bytes_from 256 0) (UInt8.v b);
-  Seq.lemma_seq_of_list_index S.sbox_list (UInt8.v b);
+  bytes_from_len 256;
+  bytes_from_nth 256 (UInt8.v b);
+  lookup_map sbox_ct (bytes_from 256 0) (UInt8.v b) 0uy;
+  S.table_lookup_default S.sbox_list (UInt8.v b) 0uy (sbox_ct 0uy);
   UInt8.uv_inv b
 
 (** -------------------------------------------------------------------- **)
