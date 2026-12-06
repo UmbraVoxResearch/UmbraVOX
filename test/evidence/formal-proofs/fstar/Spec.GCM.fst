@@ -948,13 +948,15 @@ val constant_eq_correct :
 #push-options "--z3rlimit 300"
 let constant_eq_correct a b =
   constant_eq_go_spec a b 0 0uy;
-  (* constant_eq_go_spec gives:
+  (* constant_eq_go_spec gives, for the whole sequences:
      constant_eq a b = true <==> forall j in [0,len). index a j == index b j
-     (==>) direction: pointwise equality + equal lengths => a == b
-           via Seq.lemma_eq_intro *)
-  FStar.Classical.move_requires (Seq.lemma_eq_intro a) b
-  (* (<==) direction: a == b => index a j == index b j for all j (Leibniz).
-     Z3 handles this trivially since == is reflexive under substitution. *)
+     Forward direction: under [constant_eq a b = true] every byte is equal
+     and the lengths agree, so [a == b] by extensionality (Seq.lemma_eq_intro).
+     Backward direction: under [constant_eq a b = false] the sequences differ:
+     were [a == b], every byte would be equal and the accumulator zero. *)
+  if constant_eq a b
+  then Seq.lemma_eq_intro a b
+  else ()
 #pop-options
 
 (** Sub-lemma: gcm_encrypt and gcm_decrypt compute the same GHASH tag.

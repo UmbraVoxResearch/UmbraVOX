@@ -129,7 +129,7 @@ let rec ghash_append h a b y =
 
 (** Loop-shaped form of GCTR: block [off..off+n) of [pt] XORed with the
     first [n] bytes of [encrypt cb], then continued with [incr32 cb]. *)
-Ghost let rec gctr_from (encrypt : G.aes_encrypt_fn_full) (pt : seq UInt8.t)
+let rec gctr_from (encrypt : G.aes_encrypt_fn_full) (pt : seq UInt8.t)
   (cb : seq UInt8.t{Seq.length cb = 16}) (off : nat{off <= Seq.length pt})
   : Ghost (seq UInt8.t) (decreases (Seq.length pt - off)) =
   if off >= Seq.length pt then
