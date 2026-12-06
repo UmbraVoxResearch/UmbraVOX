@@ -417,6 +417,9 @@ No entry is assurance by itself; the release gate is
   (same without).  Not yet root-caused (pending variants: decrypt first,
   two encrypt checks, encrypt admitted).  **`Spec.AES256KAT` is therefore
   not green and no decrypt known-answer test is claimed.**
+  **Superseded by M40.75:** the hang was the normalizer stuck on the
+  abstract `FStar.Seq`; with the implementation exposed the module
+  verifies in about 50 s and the decrypt known-answer test is proved.
 - **Gate consequence (M40.69, fixed in the runner):** `Tools.FStarVerify`
   auto-discovers every `Spec.*.fst` file, so the new KAT module joins
   `./uv verify` — and the runner had no per-module bound: the hang would
@@ -682,6 +685,213 @@ No entry is assurance by itself; the release gate is
   `seed-2026.12.05` needs the owner's `GH_TOKEN` (no `gh` or credential on
   this host), and `builderVersionDefault` stays `v0.5.0` until the asset
   exists.
+- **Finding and fix (M40.75, the AES-256 known-answer test hung in F*'s
+  normalizer because `FStar.Seq` is abstract to its clients; the F* gate
+  now verifies the KAT and the first implementation module):** owner
+  instruction of 2026-12-05 ("commit, push and continue, and publish
+  builder seed and any other needed fixes"); paused 2026-12-06 by
+  owner instruction "pause, document, commit, and push all changes").
+  All F* runs below were made in the dev VM (F* 2026.03.24, z3 4.13.3).
+  **Restricted path, dev image (verified).** With the self-hosted seed
+  of M40.74, `./uv vm build-image` completed on the restricted
+  network 18:32:17-19:37:14 (63 min, exit 0): preflight "107GB free,
+  37GB needed", 48 derivations built, 141 paths fetched (1.1 GiB
+  download, 8.0 GiB unpacked), the disk-image step fetching 740 paths
+  (9.2 GiB unpacked), 60.8 GiB trimmed on the scratch, "Scratch cache:
+  13GB on disk (+8.4GB during this build)", "Image: 27.0GB apparent,
+  9.5GB on disk". `./uv build` at 17:52 and 18:22 exit 0 with zero
+  warnings; `./uv run smoke` at 18:26 passed (banner and first prompt
+  on `ttyS0`).
+  This closes the warm dev-image item of M40.74; publication of the seed
+  remains open (below).
+  **First complete `./uv verify` attempt (19:58-20:23, stopped by hand
+  during `Spec.GCM`).** 35 modules discovered: `[PASS]` `Spec.AES256`,
+  `Spec.Dandelion`, `Spec.DoubleRatchet`; `[FAIL]` `Spec.ChaCha20`,
+  `Spec.ChaChaPoly`, `Spec.Ed25519`, `Spec.Ed25519Extended`;
+  `[TIMEOUT]` `Spec.AES256KAT` (600 s); `Spec.GCM` [RUN 9/35] unfinished
+  after 25 minutes; 26 modules not reached. The runner discovered
+  `Spec.*.fst` only: no `Impl.*` module had ever been verified by a gate
+  (`Impl.AES256GCM.CT`, `GF128` and `SpecAux` were committed unverified
+  in `8ec95e18`). A complete run is still not green; this entry records
+  per-module truth, not a pass.
+  **Finding (the hang).** 30 of 30 real runs of `Spec.AES256KAT` ended
+  with exit 124 at the bound; resident memory grew 30-50 MB/s past
+  1.5 GB; `OCAMLRUNPARAM` had no effect. Bisecting with a cold module
+  cache: `sub_byte`, `sub_word`, `word_of_bytes`, `xtime`, `gmul`,
+  `List.length sbox_list = 256` and `expand_word key 8 == itself`
+  normalize; `rcon 1` takes Z3 3189 ms; `be_bytes_to_uint32 key 0`,
+  `expand_step key 0` and `Seq.index (aes_expand_prefix key 8) 7` end in
+  "unknown because (incomplete quantifiers)"; `Seq.index
+  (aes_expand_prefix key 9) 8` and everything above it hangs.
+  **Root cause.** `FStar.Seq` is an interface (`FStar.Seq.Base.fsti`:
+  `val index`, `val init`, `val seq_of_list`, ...). Its implementation
+  (`FStar.Seq.Base.fst`: `seq a = MkSeq of list a`, `index s i =
+  List.index (MkSeq?.l s) i`) exists for extraction and is not loaded
+  for clients, so the normalizer never reduces `Seq.index`, `Seq.init`,
+  `Seq.snoc` or `Seq.length`. Every `assert_norm` was handed a stuck
+  term, and inside the `Seq.snoc` loop of the key schedule the stuck
+  `Seq.index acc k` terms double at each step: the exponential growth in
+  time and memory. F* names the remedy itself when the implementation is
+  passed on the command line: "* Error 117: ... invoking fstar with
+  <ulib>/FStar.Seq.Base.fst on the command line breaks the abstraction
+  imposed by its interface ... If you really want this behavior add the
+  option --expose_interfaces". With `--expose_interfaces` and
+  `--already_cached Prims,FStar` F* stops at "* Error 317: Expected
+  .../FStar.BitVector.fsti to already be checked" (the distributed
+  `ulib.checked` files that depend on `FStar.Seq` are stale, Warning
+  241). The working configuration is `--already_cached Prims` plus
+  `--expose_interfaces <ulib>/FStar.Seq.Base.fst`: F* re-verifies
+  `FStar.Seq.Base` against its interface in the same run ("Verified
+  module: FStar.Seq.Base") and rechecks the stale modules. Warning 247:
+  nothing is written to the cache while a dependency is stale, so these
+  modules and their dependencies are verified again on every run.
+  **Evidence rule (finding).** The fast KAT results recorded before
+  (1-3 s, without a "Verified module" line) were cache hits: F* also
+  finds a checked file through `--odir`, so deleting the `_cache` entry
+  alone did not make a run cold (one run "verified" `Sbox` in 1.2 s with
+  zero queries). Retracted: the M40.69 theory of an ordering hang
+  between the encrypt and the decrypt check, and every mention of
+  non-determinism. A result is recorded as verified only when (a) the
+  module's checked file is absent from `_cache` and `_output` before the
+  run, (b) "Verified module: <name>" is printed and (c) `Query-stats`
+  lines exist for its goals. The rule caught its own helper the same
+  night: a `rm` pattern with a doubled dot removed nothing, and two 1 s
+  "verifications" of `Spec.GaloisField` with zero queries were discarded
+  and re-run cold.
+  **Fix.** The runner (`UmbraVox.Tools.FStarVerify`) verifies the
+  modules of `seqExposingModules` (the KAT only) with
+  `--already_cached Prims` and `--expose_interfaces
+  <ulib>/FStar.Seq.Base.fst` (`exposedSeqFlags`; the ulib is
+  `$FSTAR_ULIB` or derived from `fstar.exe`), discovers the
+  implementation modules listed in `verifiedImplModules` (the S-box
+  module) after the specifications, and keeps the 600 s bound on the KAT
+  as a guard. The ulib is [lib/fstar/ulib] of the installation holding
+  [fstar.exe] (`ulibOfExe`, two directories up from the binary; a first
+  draft took three, a path that does not exist, and only a new test
+  case caught it).  `tools-fstar-verify` asserts the 36-module list, the
+  order (implementation modules last), the flag construction and the two
+  helpers (five new cases).  In the VM on 2026-12-06: `cabal build all
+  --enable-tests` exit 0 with zero warnings; `tools-fstar-verify` 39/39
+  passed.  The enclosing `core-tools` group is red for a known reason
+  unrelated to this change: its `fuzz` suite aborts on this host with
+  "AES-256-GCM: AES-NI not available on this CPU" (148 PASS lines, 1
+  FAIL).
+  No assumption is added: the implementation is proved against its
+  interface in every such run and the re-verified ulib modules are the
+  distributed sources.
+  **Verified (2026-12-05 UTC, module cache cold, evidence rule met).**
+  `Spec.AES256KAT` (list-lookup S-box specification, FIPS 197 C.3 and
+  SP 800-38A F.1.5, encryption and decryption) in three consecutive runs
+  22:53-22:55: 52 s, 51 s and 50 s wall clock, peak resident memory
+  about 0.6 GB; the final header text again at 23:13 (54 s).
+  `Spec.AES256` 70 s exposed (50.7 s default). `Impl.AES256GCM.Sbox`
+  142 s default (23 queries), 245 s exposed; it is now part of the gate.
+  **The real gate with the corrected runner (2026-12-06, bounded
+  observation).** `cabal run fstar-verify` discovered 36 modules:
+  `[PASS]` `Spec.AES256`, `Spec.AES256KAT` (its log ends "Verified
+  module: FStar.Seq.Base", "Verified module: Spec.AES256KAT", the
+  signature of the exposed configuration), `Spec.Dandelion`,
+  `Spec.DoubleRatchet`; `[FAIL]` `Spec.ChaCha20`, `Spec.ChaChaPoly`,
+  `Spec.Ed25519`, `Spec.Ed25519Extended`; `Spec.GCM` [9/36] was cut by a
+  480 s bound. A complete green run is still not claimed.
+  **`Impl.AES256GCM.AES` (portable constant-time AES-256 block cipher;
+  not verified, not in the gate).** The transforms are related to the
+  specification byte by byte (`byte_of`, `to_seq_bytewise`, the
+  `*_index` and `*_byte_at` lemmas). In the runner configuration (cache
+  cold) the module verified through SubBytes and ShiftRows (30 queries,
+  about 4 minutes) and failed at `gmul_2` (line 362), the first lemma
+  of the MixColumns section: "Error 19 ... unknown because (incomplete
+  quantifiers)" for `S.gmul 2uy a == S.xtime a` with a symbolic [a] at
+  fuel 1, after 20 s with 15 of 400 rlimit units used, i.e. Z3 could
+  not prove it rather than run out of time. In the default
+  configuration it fails earlier, at line 306: the sixteen literal-index
+  `assert_norm` facts of `shift_rows_index` need `Seq.index` to reduce,
+  so the module needs the exposed configuration exactly as the KAT does.
+  One query of the same run (`shift_rows_ct_byte`, a sixteen-case
+  enumeration) needed 90 s and 71 rlimit units, high for its shape.
+
+  Six further variants, all in the default configuration on a copy of
+  the module cut before the lemma that needs exposure, failed at
+  `gmul_2` as well: fuel 2 (54 s), ifuel 1 (84 s), `#restart-solver`
+  (7 s), rlimit 2000 (7 s), and the normalizer-based
+  `normalize_term_spec (S.gmul 2uy a)` at fuel 0 (3.8 s), alone and in
+  front of the `mix_columns` lemmas.
+  The lemma also fails with `Spec.AES256` as its only dependency, so the
+  context of the implementation module is not the cause: neither the
+  fuel equation nor the normalizer makes `S.gmul 2uy a` reducible to
+  `S.xtime a` for a symbolic [a] in this shape, and the mechanism is not
+  yet understood. Next step when work resumes: establish the two
+  equations next to the definition in `Spec.AES256` (or restate `gmul`
+  so that the normalizer reduces it) and only then continue the
+  MixColumns proofs.
+  **The operator [*] (finding; fixed in the working copy).** Before
+  that, the module failed at the literal [4] of
+  `Seq.index (g (to_seq st)) (r + 4 * c)` with "* Error 189: Expected
+  expression of type Type got expression 4 of type Prims.int", in both
+  configurations. A bisect with renamed copies of the module narrowed
+  it down: a `val` without a
+  definition is Error 240, so every probe carried a body; each shape
+  passed with `open FStar.Mul` and the exact shape failed without it;
+  with `Prims.op_Multiply 4 c` in place of [4 * c] the byte-wise lemmas
+  verified and the next [4 * c] failed instead; an irreducible `byte_of`
+  and an inlined state type changed nothing. In F* 2026.03 [*] is the
+  tuple operator `Prims.op_Star` unless `FStar.Mul` is opened, which
+  rebinds it to `Prims.op_Multiply` ("If we're not doing anything with
+  tuples, open this module to let * be multiplication"). `Spec.AES256`
+  and `Impl.AES256GCM.Sbox` already opened it; `Impl.AES256GCM.AES` did
+  not, and the overloading fallback to multiplication was not selected
+  there. The module now opens `FStar.Mul`; the earlier note blaming the
+  binder position is withdrawn.
+  **Other findings of the night (none fixed, none verified).**
+  **`Spec.GCM` (edit unverified, not committed).** Cold, the module
+  stalls at `append_mod_lemma` (line 74: `Seq.lemma_len_append a b`
+  proving `(x + y) % n = 0` from `x % n = 0` and `y % n = 0` for a
+  symbolic [n]): query 2 "failed {reason-unknown=unknown because
+  canceled} in 862463 milliseconds ... used rlimit 300" after 862 s, F*
+  "splitting query because retrying failed query", exit 124 at the 900 s
+  bound (8 queries, peak resident memory 217 MB); with
+  `--split_queries always` the same query was still running after 9
+  minutes. An explicit division/modulo lemma is needed; not done. The
+  edit of `constant_eq_correct` at line 955 (`if constant_eq a b then
+  Seq.lemma_eq_intro a b else ()`) is unverified and is not on `main`.
+  **`Spec.GaloisField`.** Cold, it fails at line 473 (Error 19, "unknown
+  because (incomplete quantifiers)", rlimit 400): 57 s default (28
+  queries), 86 s with `--split_queries always` (251 queries). The
+  earlier claim that it verifies with `--split_queries always` (69 s)
+  was a cache hit and is retracted.
+  **`Impl.AES256GCM.CT`** (committed unverified in `8ec95e18`) fails at
+  its own signature, line 81: `v_mask64` compares `UInt64.v` (an `int`)
+  with `uL` literals (Error 54: `FStar.UInt.uint_t FStar.UInt64.n is not
+  equal to the expected type FStar.UInt64.t`). `GF128` depends on it;
+  `Impl.AES256GCM.SpecAux` fails through `Spec.GCM`. None of the three
+  was changed on `main`.
+  **Where the unverified work is.** `main` carries verified modules
+  only. The working copies of `Impl.AES256GCM.AES` (with the `FStar.Mul`
+  fix), the `Spec.GCM` line-955 edit and the `SpecAux` draft are
+  preserved on the branch `wip/t09-unverified` (three files, not
+  merged); nothing there is verified, extracted or linked, and none of
+  it is in the gate.
+  **README.** The F* README no longer claims a green complete run: it
+  states that `./uv verify` is not green, that a `[FAIL]` or `[TIMEOUT]`
+  is open work, how the gate discovers modules (every `Spec.*.fst` plus
+  `verifiedImplModules`), why the KAT needs `--expose_interfaces`, what
+  `Impl.AES256GCM.Sbox` proves, which T09 modules are drafts outside the
+  gate, and that the AES-256 known-answer tests are proved by
+  `assert_norm`, not assumed.
+  **Not verified / open:** publication of `seed-2026.12.05` (packed at
+  `build/release/umbravox-builder.img.gz`, 553,775,117 bytes, SHA-256
+  `bdb114e89a280458663798d46e0dfd9fc6d3940e832fdcc163758e8d66fc2b2a`;
+  needs the owner's `GH_TOKEN`, no credential on this host), then
+  `builderVersionDefault`; and a complete green `./uv verify`
+  (`Spec.ChaCha20`, `Spec.ChaChaPoly`, `Spec.Ed25519`,
+  `Spec.Ed25519Extended` fail; `Spec.GCM` and `Spec.GaloisField` as
+  above); `Impl.AES256GCM.AES` (`gmul_2`), `CT`, `GF128`, `SpecAux`; the
+  rest of T09 (`Impl.AES256GCM.Low`, KaRaMeL extraction into
+  `csrc/extracted/`, the FFI switch away from Vale/EverCrypt,
+  CAVP/Wycheproof KATs, differential and negative tests, the
+  ISA-baseline and constant-time gates to the extracted C,
+  cache-poisoning control in `Tools.FStarVerify`); MVP-11 review, which
+  an AI cannot perform.
 - **Finding (M40.70, `./uv check lint` is red at HEAD):** since `f318a082`
   (2026-12-04 21:08, "regenerate crypto artifacts") the regenerated
   `src/UmbraVox/Crypto/Generated/FFI/HKDF.hs` carries four lines over 120
@@ -919,11 +1129,18 @@ pass; a missing capability is a red gate, not a skip).
    suites and lists the gaps; it is a DRAFT until regenerated from a real
    run with the candidate hash.
 9. T09 portable verified AES-256-GCM (M36B.10; release gate, threat-model
-   gap 8): F* layer in progress (M40.65–M40.69).  Verified: `Spec.UIntFacts`,
-   `Spec.AES256`.  Open: the KAT decrypt hang, `Spec.GaloisField` (one
-   precondition), all `Impl.*` modules unverified.  Not started: the Low*
-   buffer implementation, KaRaMeL extraction into `csrc/extracted/`, the
-   FFI switch away from Vale/EverCrypt, CAVP/Wycheproof KATs, differential
+   gap 8): F* layer in progress (M40.65–M40.75).  Verified:
+   `Spec.UIntFacts`, `Spec.AES256`, `Spec.AES256KAT` (encryption and
+   decryption known-answer tests, M40.75) and `Impl.AES256GCM.Sbox`; the
+   gate discovers 36 modules.  Open: `Impl.AES256GCM.AES` (Error 19 at
+   `gmul_2`; the `*` operator finding of M40.75 is fixed in the working
+   copy), `Spec.GaloisField` (line 473), `Spec.GCM`
+   (`append_mod_lemma`), `Impl.AES256GCM.CT` (line 81), `GF128`,
+   `SpecAux`; a complete `./uv verify` run is not green
+   (`Spec.ChaCha20`, `Spec.ChaChaPoly`, `Spec.Ed25519`,
+   `Spec.Ed25519Extended` fail).  Not started: the Low* buffer
+   implementation, KaRaMeL extraction into `csrc/extracted/`, the FFI
+   switch away from Vale/EverCrypt, CAVP/Wycheproof KATs, differential
    and negative tests, extension of the ISA-baseline and constant-time
-   gates to the extracted C, cache-poisoning control in `Tools.FStarVerify`,
-   independent review.
+   gates to the extracted C, cache-poisoning control in
+   `Tools.FStarVerify`, independent review.
