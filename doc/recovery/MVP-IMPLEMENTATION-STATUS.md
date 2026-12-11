@@ -857,6 +857,8 @@ No entry is assurance by itself; the release gate is
   minutes. An explicit division/modulo lemma is needed; not done. The
   edit of `constant_eq_correct` at line 955 (`if constant_eq a b then
   Seq.lemma_eq_intro a b else ()`) is unverified and is not on `main`.
+  **On `main` since M40.78:** both edits are committed there, still
+  unverified.
   **`Spec.GaloisField`.** Cold, it fails at line 473 (Error 19, "unknown
   because (incomplete quantifiers)", rlimit 400): 57 s default (28
   queries), 86 s with `--split_queries always` (251 queries). The
@@ -877,6 +879,9 @@ No entry is assurance by itself; the release gate is
   preserved on the branch `wip/t09-unverified` (three files, not
   merged); nothing there is verified, extracted or linked, and none of
   it is in the gate.
+  **Superseded in M40.78.** `Impl.AES256GCM.AES` was verified and
+  committed in M40.76; the `Spec.GCM` and `SpecAux` drafts are merged
+  into `main` as unverified drafts and the branch is deleted.
   **README.** The F* README no longer claims a green complete run: it
   states that `./uv verify` is not green, that a `[FAIL]` or `[TIMEOUT]`
   is open work, how the gate discovers modules (every `Spec.*.fst` plus
@@ -1036,6 +1041,8 @@ No entry is assurance by itself; the release gate is
   unverified drafts (branch `wip/t09-unverified`; their working copies
   are not committed).  `Impl.AES256GCM.GF128` (committed unverified in
   `8ec95e18`) is unchanged.  **Verified in M40.77.**
+  **Integrated in M40.78.** Both drafts are merged into `main`, still
+  unverified, and the branch is deleted.
   **Not verified / open:**
   `Impl.AES256GCM.GF128` (its first cold run, on the newly verified
   dependencies, is not finished at the time of this entry;
@@ -1178,6 +1185,10 @@ No entry is assurance by itself; the release gate is
   `Impl.AES256GCM.SpecAux` remain unverified drafts; their working
   copies are not committed, and the branch `wip/t09-unverified` holds
   older copies of both.
+  **Integrated in M40.78.** Both drafts are committed on `main` by the
+  merge `75564501`, still unverified: `./uv verify` runs `Spec.GCM`
+  and it fails; `SpecAux` is not run by the gate.  The branch is
+  deleted.
   **Not verified / open:**
   `Spec.GCM` (the list above, then its known-answer tests);
   `SpecAux`; known-answer tests of the field product and of GHASH in
@@ -1192,6 +1203,92 @@ No entry is assurance by itself; the release gate is
   publication of `seed-2026.12.05` (owner's `GH_TOKEN`); MVP-11 review,
   which an AI cannot perform.
 
+- **Finding and fix (M40.78, the unverified T09 drafts lived on a side
+  branch and superseded scratch trees had accumulated; the drafts are
+  now on `main`, labelled unverified, the obsolete trees are deleted,
+  and the builder seed is still not published):** owner instruction of
+  2026-12-11 ("integrate all WIP and delete old trees and files if no
+  longer needed. Commit, push and continue"; "run the seed command").
+  **Seed: not published.** `./uv vm seed-publish seed-2026.12.05` was
+  run (13:57 UTC) and refused before any network action: exit 2,
+  "GH_TOKEN is not set (a token with contents:write on the
+  repository)".  No `GH_TOKEN` or `GITHUB_TOKEN` is set in the agent's
+  shell or in a login shell, and this machine has no `gh`
+  configuration and no git credential store.  Nothing was uploaded.
+  `builderVersionDefault` stays `v0.5.0`, so a fresh checkout still
+  downloads the old seed.  The packed seed is unchanged
+  (`build/release/umbravox-builder.img.gz`, 553,775,117 bytes, sidecar
+  SHA-256 `bdb114e8…2b2a`).  **Needs the owner:** in a terminal on
+  this machine run `GH_TOKEN=<token with contents:write> ./uv vm
+  seed-publish seed-2026.12.05` (the token is not to be pasted into a
+  chat); `builderVersionDefault` is then set to `seed-2026.12.05` and
+  verified through `./uv`.
+  **Integration.** `main` was `bf30c4ba` (M40.77) and the branch
+  `wip/t09-unverified` was `216cde19` (two commits, `4a0402cb` and
+  `216cde19`, over an older `main`).  Merge commit `75564501` (parents
+  `bf30c4ba` and `216cde19`) changes exactly two files against M40.77:
+  `Spec.GCM.fst` (+23/-8 lines: the `constant_eq_correct` proof, the
+  typed fold function of `split_blocks_total_length`, six
+  `Seq.lemma_len_slice` calls in four lemmas; SHA-256 `606fa1cd…19a8`)
+  and `Impl.AES256GCM.SpecAux.fst` (one line: `Ghost let rec
+  gctr_from` became `let rec gctr_from`).  The branch's older copies
+  of `Impl.AES256GCM.AES`, `CT`, `GF128`, `Spec.AES256`,
+  `Spec.AES256KAT`, `Spec.GaloisField` and the F* README were not
+  taken; these files are byte-identical to M40.77.  The commit subject
+  says NOT VERIFIED.  The branch is deleted locally and on `origin`;
+  its two commits stay reachable through the merge commit.
+  **What the merge does and does not verify.** Nothing new is
+  verified.  `Spec.GCM` is a discovered module, so `./uv verify` runs
+  it and it does not verify (the failing goals are those listed in
+  M40.77); it was already red before the merge.  `SpecAux` is not in
+  `verifiedImplModules` and is not run.  Nothing here is extracted or
+  linked, and the runtime AES-GCM path is unchanged.  From here on a
+  change to `Spec.GCM` is committed only when it verifies cold under
+  the evidence rule of M40.75.
+  **`./uv check` at `75564501`** (exit 1, 13:54 UTC; tracked files
+  equal to HEAD): lint, format, license, ISA baseline, generated
+  headers and generated drift pass; red for the known reasons only —
+  the complexity gate reports the four deferred functions of M40.64
+  (`ratchetDecrypt` 14, `signalRatchetDecrypt` 12, `decodeInvitation`
+  14, `CryptoGen.cConstants` 9), the assurance matrix is stale and no
+  SBOM exists.
+  **Deleted** (ignored paths only; no tracked file, VM image, cache or
+  `build/release/` entry was touched).  `build/tmp` went from 353 MB
+  to 17 MB.  (1) `build/tmp/mvp-snapshot`, 248 MB in 16,812 files: a
+  working-tree copy of 2026-12-04 04:03.  Before deletion every file
+  was hashed and compared with git: 16,612 are byte-identical to
+  commit `3a95edf3`; of the other 200, 194 equal commit `396778f6`
+  and 6 are earlier committed versions of T09 F* files, and the blob
+  object of each of the 200 is reachable from a ref.  The snapshot
+  lacked the 29 symlinks of that commit and its tarball;
+  `build/tmp/mvp-snapshot.tgz` is byte-identical to the tarball blob at
+  `3a95edf3`.  (2) In `build/tmp`, 28 directories and 280 loose files:
+  the job outputs `run8`–`run21` and their `-out` directories of
+  2026-12-05 and 2026-12-06 (three early diagnostic files in
+  `run18-out` are of 2026-12-11), `pm2`, `pmA`, `uf`, `nixpkgs`, job
+  logs, one-off editing scripts, F* source listings, upstream probes,
+  and eleven one-off editing scripts of 2026-12-11.  (3) Sixteen logs
+  of the 2026-12-04 bring-up at the top of `build/` (`uv-*.log`,
+  `vm-image-build*.log`, `img2.log`, `img3.log`), among them the logs
+  of the host OOM that M40.73 records.  (4) 161 obsolete files in
+  `.t09-scratch/` (F* probe files and job scripts of 2026-12-04 to
+  2026-12-06, the fix scripts 1–3, the sources of the entries
+  M40.75–M40.77).
+  **Kept.** `build/tmp/j19-out` to `j23-out` (outputs of the VM jobs
+  of 2026-12-11: the evidence of M40.76 and M40.77 and the ulib
+  listings), `build/tmp/fstar-src` (F* sources used for normalizer and
+  encoding diagnosis), the FIPS 197 and SP 800-38A reference texts,
+  the logs of 2026-12-11 and the pre-repair copies of the two draft
+  files; in `.t09-scratch/` the F* driver, the probe generator and
+  the blocks of the next `Spec.GCM` repair, none of which has been
+  run.
+  **One slip.** A sorted file list of the snapshot was written to
+  `/tmp` by mistake at 13:59 UTC and removed at once; nothing else was
+  written outside the project directory.
+  **Not verified / open:** as in M40.77 — `Spec.GCM` (the next repair,
+  fix batch 4, is written in part and untested), `SpecAux`, the rest
+  of T09; publication of `seed-2026.12.05` (owner's `GH_TOKEN`);
+  MVP-11 review, which an AI cannot perform.
 - **Finding (M40.70, `./uv check lint` is red at HEAD):** since `f318a082`
   (2026-12-04 21:08, "regenerate crypto artifacts") the regenerated
   `src/UmbraVox/Crypto/Generated/FFI/HKDF.hs` carries four lines over 120
@@ -1429,15 +1526,17 @@ pass; a missing capability is a red gate, not a skip).
    suites and lists the gaps; it is a DRAFT until regenerated from a real
    run with the candidate hash.
 9. T09 portable verified AES-256-GCM (M36B.10; release gate, threat-model
-   gap 8): F* layer in progress (M40.65–M40.77).  Verified and in the
+   gap 8): F* layer in progress (M40.65–M40.78).  Verified and in the
    gate: `Spec.UIntFacts`, `Spec.AES256`, `Spec.AES256KAT` (encryption
    and decryption known-answer tests, M40.75; field-product checks,
    M40.76), `Spec.GaloisField` (M40.77) and the implementation
    modules `Impl.AES256GCM.Sbox`, `Impl.AES256GCM.AES` (the block
    cipher), `Impl.AES256GCM.CT` (M40.76) and `Impl.AES256GCM.GF128`
    (the GF(2^128) multiplier, M40.77); the gate discovers 39 modules.
-   Open: `Spec.GCM` (the failing goals listed in M40.77, then its
-   known-answer tests), `Impl.AES256GCM.SpecAux`; a complete
+   Open: `Spec.GCM` (an unverified draft committed on `main` since
+   M40.78: the failing goals listed in M40.77, then its known-answer
+   tests), `Impl.AES256GCM.SpecAux` (an unverified draft on `main`
+   since M40.78, not run by the gate); a complete
    `./uv verify` run is not green (`Spec.ChaCha20`,
    `Spec.ChaChaPoly`, `Spec.Ed25519`, `Spec.Ed25519Extended` fail).
    Not started: known-answer tests of the field product and of GHASH

@@ -292,11 +292,12 @@ that the constant-time block cipher equals the specification of
 not linked; nothing in the runtime depends on them, and the runtime
 AES-GCM path is unchanged.
 
-The remaining T09 module is a draft outside the gate:
-`Impl.AES256GCM.SpecAux` (blocked on `Spec.GCM`, which does not get past
-`append_mod_lemma`; a repair of that lemma is in preparation and later
-lemmas fail too, see M40.77).  It is not verified, not extracted and not
-linked.
+The remaining T09 modules are drafts and are not verified: `Spec.GCM`
+and `Impl.AES256GCM.SpecAux`.  Both are committed on `main` since M40.78
+as unverified drafts.  `./uv verify` runs `Spec.GCM` as a discovered
+module and it fails (the goals are listed under M40.77); `SpecAux` is
+blocked on it and is not run by the gate.  A repair of `Spec.GCM` is in
+preparation.  Neither is verified, extracted or linked.
 
 ## Design Decisions
 
