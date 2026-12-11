@@ -15,9 +15,13 @@ What is true today:
 - the active runtime crypto path is handwritten Haskell
 - the F* suite is a handwritten formal model layer; the complete
   `./uv verify` runs are **not** green (the per-module state of the latest
-  complete run is recorded under M40.75 in
-  `doc/recovery/MVP-IMPLEMENTATION-STATUS.md`; a `[FAIL]` or `[TIMEOUT]`
-  module is open work, never a pass)
+  complete run is recorded under M40.75 and that of the AES-256 modules
+  under M40.76 in `doc/recovery/MVP-IMPLEMENTATION-STATUS.md`; a `[FAIL]`
+  or `[TIMEOUT]` module is open work, never a pass)
+- three implementation modules of the portable AES-256
+  (`Impl.AES256GCM.Sbox`, `.AES`, `.CT`) are proved equal to their
+  specification by F* and are part of the gate; they are not extracted,
+  not linked, and nothing in the runtime uses them
 - the generated Haskell namespace is wrapper-style and delegates to the active
   handwritten Haskell implementations
 - the generated C artifacts are currently link-probe stubs
@@ -59,7 +63,7 @@ independent cryptographic assurance.
 | SHA-512 | FIPS 180-4 | Spec.SHA512.fst | SHA512.hs | probe/bridge only | 4 NIST | model + runtime evidence |
 | HMAC | RFC 2104 | Spec.HMAC.fst | HMAC.hs | probe/bridge only | 10 RFC 4231 | model + runtime evidence, assumption-heavy |
 | HKDF | RFC 5869 | Spec.HKDF.fst | HKDF.hs | probe/bridge only | 3 RFC 5869 | model + runtime evidence, assumption-heavy |
-| AES-256 | FIPS 197 | Spec.AES256.fst | AES.hs | probe/bridge only | 3 NIST | model + runtime evidence |
+| AES-256 | FIPS 197 | Spec.AES256.fst; Impl.AES256GCM.{Sbox,AES,CT}.fst (not extracted) | AES.hs | probe/bridge only | 3 NIST | model + runtime evidence; implementation = specification proved in F* (M40.76) |
 | GF(2^128) | SP 800-38D | Spec.GaloisField.fst | GCM.hs | n/a | - | model component |
 | AES-GCM | SP 800-38D | Spec.GCM.fst | GCM.hs | probe/bridge only | 2 NIST | model + runtime evidence, assumption-heavy |
 | ChaCha20 | RFC 8439 | Spec.ChaCha20.fst | Random.hs | probe/bridge only | 3 RFC | model + runtime evidence |
@@ -70,6 +74,10 @@ independent cryptographic assurance.
 | VRF | RFC 9381 | **TODO** | **TODO** | TODO | - | not active |
 
 ## What Each File Proves
+
+The lists below state what each file *contains*.  Whether F* accepted a
+file is a separate question, answered by the gate (see Running
+Verification); several specification modules still fail there.
 
 ### Spec.SHA256.fst
 - Pure functional specification of SHA-256 matching FIPS 180-4
@@ -103,13 +111,24 @@ independent cryptographic assurance.
 - Complete AES-256 specification: SubBytes, ShiftRows, MixColumns, AddRoundKey
 - S-box and inverse S-box as lists looked up by a list recursion
   (FIPS 197 Table 4/5), so the table normalizes on literal bytes
-- GF(2^8) arithmetic with xtime and gmul
+- GF(2^8) arithmetic with `xtime` and the field product `gmul`.  `gmul`
+  recurses on its first argument (the multiplier), so the constant-first
+  products of MixColumns and InvMixColumns are its base cases; `gmul_2`
+  and `gmul_3` state the two MixColumns multipliers as lemmas (M40.76)
 - Key expansion for AES-256 (8-word key, 14 rounds, 60 schedule words)
 - Cipher and InvCipher round sequences
-- S-box/InvS-box roundtrip lemma
-- Encrypt/Decrypt roundtrip lemma
+- Helper lemmas for the solver: table lookup, a byte of SubWord, the Rcon
+  values, the key-schedule prefix and its length, the two multipliers
+- No algebraic property of the cipher is proved in this file (in
+  particular no inverse relationship between cipher and inverse cipher);
+  it is the executable specification that the known-answer tests and the
+  implementation modules refer to
 - Known-answer tests in `Spec.AES256KAT.fst`: FIPS 197 Appendix C.3 and
-  SP 800-38A F.1.5, encrypt and decrypt, proved by normalizer evaluation
+  SP 800-38A F.1.5, encrypt and decrypt, proved by normalizer evaluation;
+  FIPS 197 Section 4.2's worked example of the field product; and the six
+  multipliers of MixColumns/InvMixColumns against all 256 bytes in either
+  argument position, compared with an independent product written in
+  integer arithmetic (M40.76)
 
 ### Impl.AES256GCM.Sbox.fst
 - The circuit S-box of the portable constant-time AES-256 (T09): xtime by a
@@ -120,6 +139,32 @@ independent cryptographic assurance.
   `sub_word_ct_eq`, `rot_word_ct_eq`, `rcon_ct_eq`
 - The first implementation module in the verification gate
   (`UmbraVox.Tools.FStarVerify.verifiedImplModules`)
+
+### Impl.AES256GCM.AES.fst
+- The portable constant-time AES-256 block cipher (T09): the state is
+  four 32-bit words read at fixed positions, `xtime` selects by a mask
+  instead of a branch, and the S-box is the circuit of
+  `Impl.AES256GCM.Sbox` -- no table indexed by secret data and no branch
+  on secret data
+- Key schedule (`aes_expand_ct`), cipher round (`cipher_round_ct`), the
+  round loop and the whole cipher, each proved equal to the specification
+  for every key and input: `aes_expand_ct_eq`,
+  `aes256_encrypt_block_ct_eq` (`aes256_encrypt_block_ct key pt ==
+  S.aes_encrypt key pt`) and `aes256_encrypt_ct_eq` (byte-sequence form)
+- The proofs relate each transform to the specification byte by byte;
+  the per-byte lemmas enumerate the sixteen state positions with literal
+  indices, which need the implementation of `FStar.Seq` exposed (M40.76)
+- The constant-time property is by construction and is not itself a
+  theorem of this file; the file proves functional equivalence
+- Verified, in the gate since M40.76; not extracted, not linked
+
+### Impl.AES256GCM.CT.fst
+- Branch-free primitives for the Low* AES-256-GCM: 8-bit and 64-bit masks
+  (`mask8`, `mask64`), the conditional exclusive-or `cxor64`, each with a
+  lemma giving its exact value (`and_mask8`, `and_mask64`, `v_mask64`,
+  `cxor64_eq`)
+- Verified with the default flags (the module does not use `FStar.Seq`);
+  in the gate since M40.76; used by the `GF128` draft, not extracted
 
 ### Spec.GaloisField.fst
 - GF(2^128) element representation as (UInt64, UInt64) pairs
@@ -189,8 +234,8 @@ independent cryptographic assurance.
 ```bash
 # Verify every discovered module inside the dev VM: all Spec.*.fst files
 # plus the Impl.*.fst files listed in UmbraVox.Tools.FStarVerify.verifiedImplModules.
-# The runner takes no module argument; each module runs under its own
-# wall-clock bound and is reported [PASS], [FAIL] or [TIMEOUT].
+# Each module runs under its own wall-clock bound and is reported
+# [PASS], [FAIL] or [TIMEOUT]; the exit code is non-zero unless all pass.
 ./uv verify
 
 # Run the fast messaging-MVP gate
@@ -200,18 +245,31 @@ independent cryptographic assurance.
 ./uv test core
 ```
 
-One module is verified with the implementation of `FStar.Seq` exposed
-(`--expose_interfaces`, `FStar.Seq.Base.fst` on the command line): the
-known-answer tests of `Spec.AES256KAT`.  F* keeps sequences abstract behind
-`FStar.Seq.Base.fsti`, so without it the normalizer cannot evaluate the
-specification and the known-answer test hangs (M40.75).
+Every module log (`_output/fstar-verify-<module>.log`) carries one
+`Query-stats` line per goal, so a pass shows how many goals were proved
+and how much of the rlimit the hardest one used (M40.76).
 
-The other T09 modules are drafts outside the gate: `Impl.AES256GCM.AES`
-(does not verify yet: Error 19 at `gmul_2`, M40.75),
-`Impl.AES256GCM.CT` (a type error at its own signature), and the
-`Impl.AES256GCM.GF128` and `Impl.AES256GCM.SpecAux` that depend on it.
-They are not verified, not extracted and not linked; nothing in the runtime
-depends on them.
+Two modules are verified with the implementation of `FStar.Seq` exposed
+(`--expose_interfaces`, `FStar.Seq.Base.fst` on the command line):
+the known-answer tests of `Spec.AES256KAT` and the block cipher
+`Impl.AES256GCM.AES`.  F* keeps sequences abstract behind
+`FStar.Seq.Base.fsti`; without the implementation the normalizer cannot
+evaluate the specification and the known-answer test hangs (M40.75), and
+the literal-index facts of the implementation's transform lemmas do not
+reduce (M40.76).
+
+Three implementation modules are verified and part of the gate
+(`verifiedImplModules`): `Impl.AES256GCM.Sbox`, `Impl.AES256GCM.AES` and
+`Impl.AES256GCM.CT`.  Together they state that the constant-time block
+cipher equals the specification of `Spec.AES256` at every input.  They
+are not extracted and not linked; nothing in the runtime depends on them,
+and the runtime AES-GCM path is unchanged.
+
+The remaining T09 modules are drafts outside the gate:
+`Impl.AES256GCM.GF128` (blocked on `Spec.GaloisField`, which fails cold
+at `v_be_bytes_to_uint64`) and `Impl.AES256GCM.SpecAux` (blocked on
+`Spec.GCM`, which does not get past `append_mod_lemma`).  They are not
+verified, not extracted and not linked.
 
 ## Design Decisions
 
@@ -224,6 +282,15 @@ depends on them.
   assumed: `Spec.AES256KAT` proves them by `assert_norm`, with the
   implementation of `FStar.Seq` exposed so that the normalizer evaluates
   the whole cipher (see the module comment and M40.75).
+
+- **Field product orientation (M40.76)**: `Spec.AES256.gmul` recurses on
+  its first argument, the multiplier.  The earlier definition recursed on
+  the second argument, so `gmul 2uy b` with a symbolic [b] went through
+  the general loop instead of a base case and the implementation's
+  MixColumns proofs could not reduce it.  The values are unchanged (the
+  four NIST known-answer tests, FIPS 197 Section 4.2, and the six AES
+  multipliers against all 256 bytes in either argument position are
+  checked in `Spec.AES256KAT`).
 
 - **HACL* compatibility**: The module naming (`Spec.*`), use of
   `FStar.Seq`, `FStar.UInt32`/`UInt64`, and the separation of spec

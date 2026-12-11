@@ -1,9 +1,9 @@
 -- SPDX-License-Identifier: Apache-2.0
 -- | Tests for the F* verification runner: pure conversion helpers,
 -- summary construction, tool discovery, module discovery (including the
--- verified implementation modules, M40.75), per-module wall-clock bound
--- (M40.69), the FStar.Seq-exposing flags (M40.75), assume regression
--- gate, and coverage report generation.
+-- verified implementation modules, M40.75 and M40.76), per-module
+-- wall-clock bound (M40.69), the FStar.Seq-exposing flags (M40.75,
+-- M40.76), assume regression gate, and coverage report generation.
 module Test.Tools.FStarVerify (runTests) where
 
 import Control.Exception (bracket_)
@@ -65,6 +65,7 @@ runTests = do
         , testDiscoverModules
         , testDiscoverModulesCount
         , testSeqExposingModulesExist
+        , testVerifiedImplExposure
         , testExposedSeqFlagsPlain
         , testExposedSeqFlagsListed
         , testReplaceFlag
@@ -165,6 +166,7 @@ testDefaultConfigFlags =
                    , "--cache_dir", "/some/path" </> "_cache"
                    , "--z3rlimit", "2000"
                    , "--admit_smt_queries", "false"
+                   , "--query_stats"             -- M40.76: query statistics per module log
                    ]
     in assertEq "defaultConfig vcFlags"
         expected
@@ -313,6 +315,8 @@ expectedModules =
     , "Spec.Keccak.Sponge"       -- heavy
     , "Spec.MLKEM768"            -- heavy
     , "Impl.AES256GCM.Sbox"      -- M40.75: verified implementation modules
+    , "Impl.AES256GCM.AES"       -- M40.76: verified cold (417 s, 79 queries)
+    , "Impl.AES256GCM.CT"        -- M40.76: verified cold (30 s)
     ]                            -- come after the specifications
 
 testDiscoverModules :: IO Bool
@@ -335,7 +339,7 @@ testDiscoverModulesCount = do
     pure (r1 && r2)
 
 ------------------------------------------------------------------------
--- FStar.Seq exposure tests (M40.75)
+-- FStar.Seq exposure tests (M40.75, M40.76)
 ------------------------------------------------------------------------
 
 -- | Every module that gets the exposing flags must exist, and must be
@@ -353,6 +357,19 @@ testSeqExposingModulesExist = do
              (replicate (length seqExposingModules) True)
              present
     pure (r1 && r2)
+
+-- | M40.76: of the verified implementation modules only the block cipher
+-- is verified with the FStar.Seq implementation exposed (its index
+-- lemmas need [Seq.index] to reduce); the S-box verifies against the
+-- abstract interface and the mask helpers use no sequences, so both
+-- keep the default flags.
+-- A module wrongly added to or dropped from 'seqExposingModules' fails
+-- here and in 'testDiscoverModules' at the same time.
+testVerifiedImplExposure :: IO Bool
+testVerifiedImplExposure =
+    assertEq "Seq-exposed implementation modules"
+        ["Impl.AES256GCM.AES"]
+        (filter (`elem` seqExposingModules) verifiedImplModules)
 
 -- | A module that is not listed keeps its flags unchanged.
 testExposedSeqFlagsPlain :: IO Bool
@@ -382,11 +399,14 @@ testExposedSeqFlagsListed = do
                    , "--cache_dir", "/some/path" </> "_cache"
                    , "--z3rlimit", "2000"
                    , "--admit_smt_queries", "false"
+                   , "--query_stats"
                    , "--expose_interfaces"
                    , "/opt/fstar/ulib" </> "FStar.Seq.Base.fst"
                    ]
-        flags <- exposedSeqFlags cfg "Spec.AES256KAT" (vcFlags cfg)
-        assertEq "exposedSeqFlags for a listed module" want flags
+        flagss <- mapM (\m -> exposedSeqFlags cfg m (vcFlags cfg))
+                       seqExposingModules
+        assertEq "exposedSeqFlags for every listed module"
+            (replicate (length seqExposingModules) want) flagss
 
 testReplaceFlag :: IO Bool
 testReplaceFlag =
@@ -449,7 +469,7 @@ boundedLog = "build/test-tmp/fstar-verify-bounded.log"
 
 testModuleTimeoutsKnownHang :: IO Bool
 testModuleTimeoutsKnownHang =
-    assertEq "moduleTimeouts Spec.AES256KAT == 600 (M40.69 bound; M40.75: real run ~50 s)"
+    assertEq "moduleTimeouts Spec.AES256KAT == 600 (M40.69 bound; M40.76: real run ~100 s)"
         (Just 600)
         (Map.lookup "Spec.AES256KAT" moduleTimeouts)
 

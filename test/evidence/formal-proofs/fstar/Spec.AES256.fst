@@ -13,7 +13,8 @@
  *   - Spec.AES256KAT   : known-answer tests by [assert_norm].
  *   - Spec.AES256Props : structural properties (S-box inverses, round
  *                        inverses, encrypt/decrypt roundtrip), proved
- *                        with real lemma proofs over FStar.UInt.
+ *                        with real lemma proofs over FStar.UInt --
+ *                        planned (M36B.10), not in the tree yet.
  *
  * Byte conventions: a 32-bit word holds four bytes most significant first
  * (byte 0 = bits 31..24); the state is column-major, state[r + 4*c] is row
@@ -27,7 +28,8 @@ module Spec.AES256
    toolchain every unfolding of a machine-integer operation cascades through
    the vector-level lemmas of FStar.UInt, so the definitions are kept
    opaque and all reasoning goes through explicit lemmas; the three key
-   schedule lemmas below locally allow one unfolding. *)
+   schedule lemmas and the two MixColumns multipliers below locally
+   allow one unfolding. *)
 #set-options "--z3rlimit 400 --fuel 0 --ifuel 0"
 
 open FStar.Seq
@@ -425,16 +427,39 @@ let xtime (b : UInt8.t) : UInt8.t =
   else
     UInt8.shift_left b 1ul
 
-(** GF(2^8) multiplication using repeated doubling *)
-let rec gmul (a b : UInt8.t) : Tot UInt8.t (decreases (UInt8.v b)) =
-  if UInt8.v b = 0 then 0uy
-  else if UInt8.v b = 1 then a
-  else if UInt8.v b = 2 then xtime a
-  else if UInt8.v b = 3 then UInt8.logxor (xtime a) a
+(** GF(2^8) multiplication [a * b] using repeated doubling: the
+    shift-and-xor product over the bits of the FIRST argument,
+      a * b = (bit 0 of a ? b : 0) xor ((a >> 1) * xtime b),
+    with the four smallest multipliers as base cases.  The recursion is on
+    the multiplier [a].  Every product of MixColumns and InvMixColumns
+    below writes the constant first, as FIPS 197 Section 5.1.3 does
+    ([{02} * s0]), so for those the recursion unfolds on a literal and
+    the product is definitional; [gmul_2] and [gmul_3] state that for the
+    solver.  (Before M40.76 the recursion was on the second argument and
+    the base cases were keyed on it, so [gmul 2uy b] went through the
+    loop on a symbolic argument and was not definitional.) *)
+let rec gmul (a b : UInt8.t) : Tot UInt8.t (decreases (UInt8.v a)) =
+  if UInt8.v a = 0 then 0uy
+  else if UInt8.v a = 1 then b
+  else if UInt8.v a = 2 then xtime b
+  else if UInt8.v a = 3 then UInt8.logxor (xtime b) b
   else
-    let bit = UInt8.logand b 1uy in
-    let partial = if UInt8.v bit <> 0 then a else 0uy in
-    UInt8.logxor partial (gmul (xtime a) (UInt8.shift_right b 1ul))
+    let bit = UInt8.logand a 1uy in
+    let partial = if UInt8.v bit <> 0 then b else 0uy in
+    UInt8.logxor partial (gmul (UInt8.shift_right a 1ul) (xtime b))
+
+(** The multipliers of MixColumns are definitional: each is the base case
+    of [gmul] on the literal multiplier, so one SMT unfolding of the
+    recursion proves it, and the pattern hands the equation to every
+    module that reasons about [gmul] at fuel 0. *)
+#push-options "--fuel 1 --ifuel 0"
+val gmul_2 : b:UInt8.t -> Lemma (gmul 2uy b == xtime b) [SMTPat (gmul 2uy b)]
+let gmul_2 b = ()
+
+val gmul_3 : b:UInt8.t -> Lemma (gmul 3uy b == UInt8.logxor (xtime b) b)
+  [SMTPat (gmul 3uy b)]
+let gmul_3 b = ()
+#pop-options
 
 (** Mix a single column *)
 let mix_column (s0 s1 s2 s3 : UInt8.t) : (UInt8.t & UInt8.t & UInt8.t & UInt8.t) =

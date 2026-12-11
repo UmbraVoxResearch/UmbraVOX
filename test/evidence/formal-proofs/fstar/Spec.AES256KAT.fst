@@ -20,13 +20,17 @@
  * assumption is added.  The verification runner passes these flags for this
  * module (UmbraVox.Tools.FStarVerify, [seqExposingModules]); the
  * distributed checked files that depend on [FStar.Seq] are then stale and
- * are re-verified, so nothing is cached and a run costs about 50 seconds.
+ * are re-verified, so nothing is cached and a run costs about 50 seconds
+ * (100 s since the field-product checks at the end of this file were
+ * added, M40.76).
  *
  * Verified in three consecutive real runs with the module cache cold
  * (2026-12-05 22:53-22:55 UTC): [Verified module: Spec.AES256KAT] in each
  * output, 52 s, 51 s and 50 s wall clock, peak resident memory about
  * 0.6 GB.  The four known-answer tests (encrypt and decrypt for each
- * vector) are evaluated, not assumed.
+ * vector) are evaluated, not assumed.  Verified again with the re-oriented
+ * [gmul] and the field-product checks, module cache cold, on 2026-12-11:
+ * [Verified module: Spec.AES256KAT] in 100 s.
  *
  * Shapes: the vectors are lists of literals wrapped with [Seq.seq_of_list],
  * and every result is compared as the list of sixteen output bytes
@@ -54,6 +58,17 @@
  *   66821162de1e7130c5fb5eedb22140d8d6d013ec51af4550bb095c2a9481a00e).
  *   The same pairs are listed as the F.1.6 ECB-AES256.Decrypt vectors.
  *
+ * The field product is checked as well (M40.76, when Spec.AES256.gmul was
+ * re-oriented to recurse on its first argument, the multiplier): FIPS 197
+ * Section 4.2's worked example, and every product the cipher computes --
+ * the six multipliers of MixColumns and InvMixColumns (Section 5.1.3)
+ * against each of the 256 bytes, in either argument position -- against
+ * an independent product written in integer arithmetic.  The worked
+ * example's values (equations 4.6 and 4.7) were read from the published
+ * PDF text, NIST.FIPS.197-upd1.pdf at nvlpubs.nist.gov/nistpubs/FIPS/
+ * (SHA-256 of the PDF:
+ * 62c86eb567f13edb8f71826e985da870b04ef6381634f303cdb16e84d47becd1).
+ *
  * The module is separate from Spec.AES256 so the vectors can be iterated
  * without touching the specification.  Under the exposed configuration F*
  * writes no checked file while a dependency is stale, so every run
@@ -65,6 +80,9 @@ module Spec.AES256KAT
 
 open FStar.Seq
 open FStar.UInt8
+(* The products of the field-product counts below are written with [*]:
+   in F* 2026.03 that is the tuple operator unless FStar.Mul is opened. *)
+open FStar.Mul
 
 module S = Spec.AES256
 
@@ -166,3 +184,108 @@ val aes256_kat_decrypt_sp80038a : unit
 let aes256_kat_decrypt_sp80038a () =
   assert_norm (bytes16 (S.aes_decrypt sp80038a_f15_key sp80038a_f15_ct_seq)
                == bytes16 sp80038a_f15_plaintext)
+
+(** -------------------------------------------------------------------- **)
+(** FIPS 197 Section 4.2 -- the field product                            **)
+(** -------------------------------------------------------------------- **)
+
+(** The worked example of Section 4.2, equations (4.6) and (4.7): the
+    multiples of {57} by the powers of x, and {57} * {13} = {fe}.  In
+    [S.gmul a b] the multiplier is the first argument, so the document's
+    [b * c] is [S.gmul c b]. *)
+val kat_fips197_4_2 : unit
+    -> Lemma (S.gmul 0x01uy 0x57uy == 0x57uy /\
+              S.gmul 0x02uy 0x57uy == 0xaeuy /\
+              S.gmul 0x04uy 0x57uy == 0x47uy /\
+              S.gmul 0x08uy 0x57uy == 0x8euy /\
+              S.gmul 0x10uy 0x57uy == 0x07uy /\
+              S.gmul 0x20uy 0x57uy == 0x0euy /\
+              S.gmul 0x40uy 0x57uy == 0x1cuy /\
+              S.gmul 0x80uy 0x57uy == 0x38uy /\
+              S.gmul 0x13uy 0x57uy == 0xfeuy)
+let kat_fips197_4_2 () =
+  assert_norm (S.gmul 0x01uy 0x57uy == 0x57uy);
+  assert_norm (S.gmul 0x02uy 0x57uy == 0xaeuy);
+  assert_norm (S.gmul 0x04uy 0x57uy == 0x47uy);
+  assert_norm (S.gmul 0x08uy 0x57uy == 0x8euy);
+  assert_norm (S.gmul 0x10uy 0x57uy == 0x07uy);
+  assert_norm (S.gmul 0x20uy 0x57uy == 0x0euy);
+  assert_norm (S.gmul 0x40uy 0x57uy == 0x1cuy);
+  assert_norm (S.gmul 0x80uy 0x57uy == 0x38uy);
+  assert_norm (S.gmul 0x13uy 0x57uy == 0xfeuy)
+
+(** An independent product, to check [gmul] on the multipliers the cipher
+    uses: FIPS 197 Section 4.2 as arithmetic on mathematical integers,
+    with no byte operation of the specification.  A byte is its value.
+    [clmul] is the carry-less product of the two polynomials, accumulated
+    over the bits of the multiplier; [gfreduce] reduces it modulo
+    m(x) = x^8 + x^4 + x^3 + x + 1 (0x11b) by clearing every coefficient
+    of degree 8 or more, highest first.  [xor_bits] rebuilds the
+    exclusive-or of two integers below 2^16 from their bits. *)
+let rec xor_bits (x y : nat) (place : nat) (k : nat{k <= 16})
+  : Tot nat (decreases k) =
+  if k = 0 then 0
+  else (if x % 2 = y % 2 then 0 else place)
+       + xor_bits (x / 2) (y / 2) (place * 2) (k - 1)
+
+let rec clmul (x : nat{x < 256}) (y : nat{y < 256}) (i : nat{i <= 8})
+              (acc : nat) : Tot nat (decreases (8 - i)) =
+  if i = 8 then acc
+  else if (y / pow2 i) % 2 = 1 then
+    clmul x y (i + 1) (xor_bits acc (x * pow2 i) 1 16)
+  else
+    clmul x y (i + 1) acc
+
+let rec gfreduce (p : nat) (i : nat{i <= 15}) : Tot nat (decreases i) =
+  if i < 8 then p
+  else if (p / pow2 i) % 2 = 1 then
+    gfreduce (xor_bits p (0x11b * pow2 (i - 8)) 1 16) (i - 1)
+  else
+    gfreduce p (i - 1)
+
+(** The product of two bytes in GF(2^8), as an integer below 256. *)
+let gf_product (x : nat{x < 256}) (y : nat{y < 256}) : nat =
+  gfreduce (clmul x y 0 0) 15
+
+(** The byte of value [x]. *)
+let byte (x : nat{x < 256}) : UInt8.t =
+  assert_norm (pow2 8 == 256);
+  UInt8.uint_to_t x
+
+(** The number of the bytes [0 .. n-1] at which [S.gmul c b] differs from
+    the independent product [gf_product c b]. *)
+let rec diffs_mul (c : nat{c < 256}) (n : nat{n <= 256}) : Tot nat (decreases n) =
+  if n = 0 then 0
+  else (if UInt8.v (S.gmul (byte c) (byte (n - 1))) = gf_product c (n - 1) then 0 else 1)
+       + diffs_mul c (n - 1)
+
+(** The same with the byte first: [S.gmul b c]. *)
+let rec diffs_mul_r (c : nat{c < 256}) (n : nat{n <= 256}) : Tot nat (decreases n) =
+  if n = 0 then 0
+  else (if UInt8.v (S.gmul (byte (n - 1)) (byte c)) = gf_product (n - 1) c then 0 else 1)
+       + diffs_mul_r c (n - 1)
+
+(** [gmul] is the field product for the six multipliers of MixColumns and
+    InvMixColumns ({02} {03} {09} {0b} {0d} {0e}) and every byte, in
+    either argument position: 3072 products, each evaluated to its value
+    by the normalizer.  These are all the products the cipher computes. *)
+val kat_gmul_multipliers : unit
+    -> Lemma (diffs_mul 0x02 256 = 0 /\ diffs_mul 0x03 256 = 0 /\
+              diffs_mul 0x09 256 = 0 /\ diffs_mul 0x0b 256 = 0 /\
+              diffs_mul 0x0d 256 = 0 /\ diffs_mul 0x0e 256 = 0 /\
+              diffs_mul_r 0x02 256 = 0 /\ diffs_mul_r 0x03 256 = 0 /\
+              diffs_mul_r 0x09 256 = 0 /\ diffs_mul_r 0x0b 256 = 0 /\
+              diffs_mul_r 0x0d 256 = 0 /\ diffs_mul_r 0x0e 256 = 0)
+let kat_gmul_multipliers () =
+  assert_norm (diffs_mul 0x02 256 = 0);
+  assert_norm (diffs_mul 0x03 256 = 0);
+  assert_norm (diffs_mul 0x09 256 = 0);
+  assert_norm (diffs_mul 0x0b 256 = 0);
+  assert_norm (diffs_mul 0x0d 256 = 0);
+  assert_norm (diffs_mul 0x0e 256 = 0);
+  assert_norm (diffs_mul_r 0x02 256 = 0);
+  assert_norm (diffs_mul_r 0x03 256 = 0);
+  assert_norm (diffs_mul_r 0x09 256 = 0);
+  assert_norm (diffs_mul_r 0x0b 256 = 0);
+  assert_norm (diffs_mul_r 0x0d 256 = 0);
+  assert_norm (diffs_mul_r 0x0e 256 = 0)

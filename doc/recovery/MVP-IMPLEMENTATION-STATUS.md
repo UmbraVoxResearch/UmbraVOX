@@ -824,6 +824,9 @@ No entry is assurance by itself; the release gate is
   equations next to the definition in `Spec.AES256` (or restate `gmul`
   so that the normalizer reduces it) and only then continue the
   MixColumns proofs.
+  **Superseded by M40.76:** the cause was the recursion argument of
+  `gmul`; the product now recurses on its multiplier and
+  `Impl.AES256GCM.AES` verifies cold (417 s).
   **The operator [*] (finding; fixed in the working copy).** Before
   that, the module failed at the literal [4] of
   `Seq.index (g (to_seq st)) (r + 4 * c)` with "* Error 189: Expected
@@ -859,12 +862,15 @@ No entry is assurance by itself; the release gate is
   queries), 86 s with `--split_queries always` (251 queries). The
   earlier claim that it verifies with `--split_queries always` (69 s)
   was a cache hit and is retracted.
+  **Cause found in M40.76:** the goal was false (a helper took the
+  modulus where the callers passed an exponent); fixed, verified cold.
   **`Impl.AES256GCM.CT`** (committed unverified in `8ec95e18`) fails at
   its own signature, line 81: `v_mask64` compares `UInt64.v` (an `int`)
   with `uL` literals (Error 54: `FStar.UInt.uint_t FStar.UInt64.n is not
   equal to the expected type FStar.UInt64.t`). `GF128` depends on it;
   `Impl.AES256GCM.SpecAux` fails through `Spec.GCM`. None of the three
   was changed on `main`.
+  **Fixed and verified in M40.76:** `CT` (30 s cold).
   **Where the unverified work is.** `main` carries verified modules
   only. The working copies of `Impl.AES256GCM.AES` (with the `FStar.Mul`
   fix), the `Spec.GCM` line-955 edit and the `SpecAux` draft are
@@ -892,6 +898,161 @@ No entry is assurance by itself; the release gate is
   ISA-baseline and constant-time gates to the extracted C,
   cache-poisoning control in `Tools.FStarVerify`); MVP-11 review, which
   an AI cannot perform.
+- **Finding and fix (M40.76, the AES-256 block cipher implementation did
+  not verify because the specification's field product recursed on its
+  second argument; the gate now verifies the whole constant-time cipher
+  and the mask helpers, and the Galois-field specification):** owner
+  instruction of 2026-12-11 ("continue").  All F* runs below were made
+  in the dev VM (F* 2026.03.24, z3 4.13.3), module cache cold, the
+  evidence rule of M40.75 applied (checked file absent from `_cache`
+  and `_output` before the run, "Verified module" printed, Query-stats
+  lines present).
+  **Finding (root cause of `gmul_2`).** F* encodes a `let rec` function
+  as a plain SMT symbol plus a fuel-instrumented copy with axioms that
+  unfold it at a given fuel (FStarC.SMTEncoding.Encode,
+  `encode_rec_lbdefs`; sources read from the v2026.03.24 tag).  Such an
+  unfolding reduces a call whose decreasing argument is a literal.
+  `Spec.AES256.gmul (a b)` recursed on its SECOND argument `b`, with
+  the base cases keyed on `b`; the implementation's first MixColumns
+  lemma needs `gmul 2uy a` with the literal in the FIRST position, so
+  the call entered the general shift-and-xor loop on a symbolic
+  argument.  The equation is true by commutativity of the field
+  product, which is not definitional: every fuel ended in "unknown
+  because (incomplete quantifiers)".  The M40.75 statement that the
+  mechanism was not understood is thereby resolved; the six variants
+  recorded there are explained by it.
+  **Fix (in the specification).** `gmul` now recurses on its first
+  argument, the multiplier: the previous definition with its two
+  arguments swapped everywhere, values unchanged by commutativity.
+  Every product of `mix_column` and `inv_mix_column` writes the
+  constant first, as FIPS 197 Section 5.1.3 does, so the two MixColumns
+  multipliers are base cases; `gmul_2` and `gmul_3` state them as
+  lemmas with `[SMTPat]` next to the definition (proved by one
+  unfolding at fuel 1: 2.5 s and 4.2 s cold).  Rejected: base cases for
+  both argument positions (keeps the decryption products on the loop),
+  swapping the arguments at the call sites (the lemma would read
+  "s0 times 2"), and a proof of commutativity for symbolic arguments
+  (not tractable for the solver).
+  **The re-orientation preserves the values (finding, then evidence).**
+  (1) The four NIST known-answer tests were proved again with the new
+  definition: FIPS 197 C.3 and SP 800-38A F.1.5, encryption and
+  decryption; decryption reaches the general loop through the
+  multipliers 09, 0b, 0d and 0e, encryption the base cases.  (2) FIPS
+  197 Section 4.2's worked example, {57} times {01, 02, 04, ..., 80}
+  and {57} times {13} = {fe}, is checked; the values were read from
+  the published PDF text (NIST.FIPS.197-upd1.pdf at nvlpubs.nist.gov,
+  SHA-256
+  `62c86eb567f13edb8f71826e985da870b04ef6381634f303cdb16e84d47becd1`).
+  (3) New in the gate, `kat_gmul_multipliers`: `gmul` against an
+  independent product written in integer arithmetic (carry-less
+  multiplication over the bits, then reduction by 0x11b) for the six
+  multipliers 02, 03, 09, 0b, 0d, 0e, each against all 256 bytes, in
+  both argument positions: 3072 products evaluated by the kernel, about
+  45 s of the module's 100 s.  (4) One-off, not in the gate (about 11
+  minutes per orientation): all 65536 pairs agree in both orientations
+  (`Scratch.GfAllA` 683 s, `Scratch.GfAllB` 647 s, each "Verified
+  module", cold, default configuration).
+  **`Spec.AES256`, `Spec.AES256KAT`, `Impl.AES256GCM.Sbox` with the new
+  specification.** `Spec.AES256` 67 s cold in the default
+  configuration; `Spec.AES256KAT` 100 s cold in the exposed
+  configuration (50 s before the field-product section); the S-box
+  module 271 s cold in the exposed configuration.
+  **`Impl.AES256GCM.AES` (the block cipher: key schedule, cipher
+  rounds, and their constant-time counterparts).  Verified, in the
+  gate.** Four changes: the local fuel-1 copies of the multiplier
+  lemmas are gone, the proofs call `S.gmul_2` and `S.gmul_3`;
+  `to_seq_add_round_key` passes the per-byte lemma partially applied
+  (`(add_round_key_ct_byte_at ks round)`, whose leading arguments do
+  not match the helper's expected shape);
+  `byte_k_be` needs one more fact for the low half of the word
+  (`F.byte_k_logor (UInt32.shift_left b2 8ul) b3 r`); and the
+  round-loop proof `cipher_rounds_ct_to_seq` names its two step
+  equations with `assert` before recursing.  Cold, exposed
+  configuration, 2026-12-11 05:32-05:39: exit 0 in 417 s, "Verified
+  module: Impl.AES256GCM.AES", 79 queries, none failed.  Top-level
+  results: `aes256_encrypt_block_ct key pt == S.aes_encrypt key pt`
+  for every key and plaintext, the key schedule, and the byte-sequence
+  form.
+  **Proof-engineering finding.** As one query the round-loop lemma
+  needs 724.6 s and 209 of 400 rlimit units (762.8 s on the day
+  before): a recursion unfolded eight times at fuel 2 in one query.
+  With the two step equations as cut points the same lemma takes 26.0 s
+  (17.3 units); the induction hypothesis and the round lemma then close
+  the goal by congruence.  Slowest remaining queries of the module:
+  `shift_rows_ct_byte` 100.2 s (71.0 of 400 units, a sixteen-case
+  enumeration), `mix_columns_index` 71.9 s (50.6), `byte_at_of_seq`
+  40.6 s (40.2).
+  **`Impl.AES256GCM.CT`.  Verified, in the gate.** Its signature
+  compared `UInt64.v` (an integer) with `uL` literals (Error 54 at line
+  81); the values are now compared with integers and the lemma calls
+  `U.pow2_values 64`.  Cold, default configuration: 30 s, "Verified
+  module: Impl.AES256GCM.CT".
+
+  **Gate wiring.** `UmbraVox.Tools.FStarVerify` lists the three
+  implementation modules in `verifiedImplModules` (38 modules are
+  discovered) and the block cipher in `seqExposingModules` beside the
+  KAT, and passes `--query_stats`, so that every module log carries one
+  Query-stats line per goal (queries proved, rlimit used).  In the VM
+  on 2026-12-11: `cabal build all --enable-tests` exit 0 in 74 s with
+  zero compiler warnings (warm build cache; the library module, the
+  test module and the runner were recompiled); `tools-fstar-verify`
+  40/40, with two new assertions (of the verified implementation
+  modules only the block cipher is exposed; the exposing flags are
+  built for every listed module).  The enclosing `core-tools` group is
+  red for the known reason unrelated to this change: its `fuzz` suite
+  aborts on this host with "AES-256-GCM: AES-NI not available on this
+  CPU" (149 PASS lines, 1 FAIL).
+  **The real gate on the five modules (2026-12-11 05:58-06:10, bounded
+  observation).** `cabal run fstar-verify -- Spec.AES256
+  Spec.AES256KAT Impl.AES256GCM.Sbox Impl.AES256GCM.AES
+  Impl.AES256GCM.CT` after deleting the five checked files from
+  `_cache` and `_output` (the listing made before the run shows all
+  ten absent): `[PASS]` for all five, exit 0, 712 s in total, about
+  73 s for `Spec.AES256`, 90 s for the KAT, 142 s for the S-box, 377 s
+  for the block cipher and 30 s for `CT` (from the file time stamps).
+  Each module log ends "Verified module: <name>" (the two exposed ones
+  first "Verified module: FStar.Seq.Base"); 62, 24, 23, 79 and 7
+  queries, none failed.  After the run the default configuration has
+  written `Spec.AES256`, `Impl.AES256GCM.Sbox` and
+  `Impl.AES256GCM.CT` to `_cache`, and nothing exists for the two
+  exposed modules, as M40.75 describes.  This is not a complete run:
+  the other 33 discovered modules were not run in it, and a complete
+  green `./uv verify` is not claimed.
+  **`Spec.GaloisField` (finding and fix; verified, not yet in a
+  commit).** Its cold failure (M40.75: line 473, "incomplete
+  quantifiers") was a false goal, not a hard one.  The private helper
+  `mod_add_zero` of the proof of `v_be_bytes_to_uint64` took the
+  modulus as its third argument while every caller passed an exponent
+  (48, 16, 32): the callers asked for multiples of 48, 16 and 32, which
+  the byte parts are not.  The argument is now the exponent, as in
+  `mod_mul_pow2` beside it.  Cold with the gate flags in a separate
+  cache directory, 2026-12-11 05:55: 44 s, "Verified module:
+  Spec.GaloisField", 30 queries; `v_be_bytes_to_uint64` 1.0 s.  The
+  fix is committed with `Impl.AES256GCM.GF128`, which depends on it.
+  **Where the unverified work is.**
+  `Impl.AES256GCM.SpecAux` and the `Spec.GCM` edit of line 955 remain
+  unverified drafts (branch `wip/t09-unverified`; their working copies
+  are not committed).  `Impl.AES256GCM.GF128` (committed unverified in
+  `8ec95e18`) is unchanged.
+  **Not verified / open:**
+  `Impl.AES256GCM.GF128` (its first cold run, on the newly verified
+  dependencies, is not finished at the time of this entry);
+  `Spec.GCM` (`append_mod_lemma`: Z3 does not close the sum of two
+  multiples of a symbolic [n] from the two hypotheses alone, and
+  everything after that lemma has never been verified);
+  `SpecAux`; a complete `./uv verify` run with 38 modules
+  (`Spec.ChaCha20`, `Spec.ChaChaPoly`, `Spec.Ed25519`,
+  `Spec.Ed25519Extended` fail; `Spec.GCM` stalls); the rest of T09
+  (`Impl.AES256GCM.Low`, KaRaMeL extraction into `csrc/extracted/`,
+  the FFI switch away from Vale/EverCrypt, CAVP/Wycheproof KATs,
+  differential and negative tests, the ISA-baseline and
+  constant-time gates on the extracted C, cache-poisoning control in
+  `Tools.FStarVerify`: the runner trusts F*'s exit code and does not
+  itself look for "Verified module"); publication of `seed-2026.12.05`
+  (owner's `GH_TOKEN`); MVP-11 review, which an AI cannot perform.
+  Nothing verified here is extracted or linked: the runtime AES-GCM
+  path is unchanged.
+
 - **Finding (M40.70, `./uv check lint` is red at HEAD):** since `f318a082`
   (2026-12-04 21:08, "regenerate crypto artifacts") the regenerated
   `src/UmbraVox/Crypto/Generated/FFI/HKDF.hs` carries four lines over 120
@@ -1129,18 +1290,19 @@ pass; a missing capability is a red gate, not a skip).
    suites and lists the gaps; it is a DRAFT until regenerated from a real
    run with the candidate hash.
 9. T09 portable verified AES-256-GCM (M36B.10; release gate, threat-model
-   gap 8): F* layer in progress (M40.65–M40.75).  Verified:
-   `Spec.UIntFacts`, `Spec.AES256`, `Spec.AES256KAT` (encryption and
-   decryption known-answer tests, M40.75) and `Impl.AES256GCM.Sbox`; the
-   gate discovers 36 modules.  Open: `Impl.AES256GCM.AES` (Error 19 at
-   `gmul_2`; the `*` operator finding of M40.75 is fixed in the working
-   copy), `Spec.GaloisField` (line 473), `Spec.GCM`
-   (`append_mod_lemma`), `Impl.AES256GCM.CT` (line 81), `GF128`,
-   `SpecAux`; a complete `./uv verify` run is not green
-   (`Spec.ChaCha20`, `Spec.ChaChaPoly`, `Spec.Ed25519`,
-   `Spec.Ed25519Extended` fail).  Not started: the Low* buffer
-   implementation, KaRaMeL extraction into `csrc/extracted/`, the FFI
-   switch away from Vale/EverCrypt, CAVP/Wycheproof KATs, differential
-   and negative tests, extension of the ISA-baseline and constant-time
-   gates to the extracted C, cache-poisoning control in
-   `Tools.FStarVerify`, independent review.
+   gap 8): F* layer in progress (M40.65–M40.76).  Verified and in the
+   gate: `Spec.UIntFacts`, `Spec.AES256`, `Spec.AES256KAT` (encryption
+   and decryption known-answer tests, M40.75; field-product checks,
+   M40.76) and the implementation modules `Impl.AES256GCM.Sbox`,
+   `Impl.AES256GCM.AES` (the block cipher) and `Impl.AES256GCM.CT`
+   (M40.76); the gate discovers 38 modules.  Verified, not yet
+   committed: `Spec.GaloisField` (M40.76).  Open: `Impl.AES256GCM.GF128`,
+   `Spec.GCM` (`append_mod_lemma` was the first failure; the rest of
+   the module has never verified), `Impl.AES256GCM.SpecAux`; a
+   complete `./uv verify` run is not green (`Spec.ChaCha20`,
+   `Spec.ChaChaPoly`, `Spec.Ed25519`, `Spec.Ed25519Extended` fail).
+   Not started: the Low* buffer implementation, KaRaMeL extraction
+   into `csrc/extracted/`, the FFI switch away from Vale/EverCrypt,
+   CAVP/Wycheproof KATs, differential and negative tests, extension
+   of the ISA-baseline and constant-time gates to the extracted C,
+   cache-poisoning control in `Tools.FstarVerify`, independent review.

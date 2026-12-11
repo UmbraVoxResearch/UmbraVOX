@@ -77,9 +77,14 @@ let and_mask64' b x =
   F.v64_logand_comm (mask64 b) x;
   and_mask64 b x
 
-(** The arithmetic value of a mask. *)
-val v_mask64 : b:UInt64.t -> Lemma (UInt64.v (mask64 b) = (if UInt64.v (bit64 b) = 1 then 0xffffffffffffffffuL else 0uL))
+(** The arithmetic value of a mask: [2^64 - 1] when the low bit of [b] is
+    1, zero otherwise.  (The right-hand side is an integer, the value of
+    the mask, not a literal of type [UInt64.t].) *)
+val v_mask64 : b:UInt64.t
+    -> Lemma (UInt64.v (mask64 b) =
+                (if UInt64.v (bit64 b) = 1 then 0xffffffffffffffff else 0))
 let v_mask64 b =
+  U.pow2_values 64;
   F.v64_logand_1 b;
   F.v64_sub_mod_0 (bit64 b)
 

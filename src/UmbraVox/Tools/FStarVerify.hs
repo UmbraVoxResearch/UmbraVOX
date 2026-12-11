@@ -102,6 +102,10 @@ defaultConfig specDir = VerifyConfig
                    , "--z3rlimit", "2000"
                    -- M10.1.4: reject assume holes so they cause FAIL not PASS
                    , "--admit_smt_queries", "false"
+                   -- M40.76: write one Query-stats line per goal to the
+                   -- module log (queries proved, rlimit used), so the log
+                   -- shows what a pass cost; the exit code decides the rest
+                   , "--query_stats"
                    ]
     }
 
@@ -118,13 +122,18 @@ fileToModule = takeBaseName
 -- once they verify, so that a draft implementation cannot be committed
 -- and forgotten (M40.75: the AES-256 implementation modules were not
 -- verified by any gate).
+--
+-- M40.76: [Impl.AES256GCM.AES] (the block cipher: key schedule, cipher
+-- rounds and their constant-time counterparts) and [Impl.AES256GCM.CT]
+-- (branch-free 64-bit masks) joined after real cold verifications.
+-- [Impl.AES256GCM.GF128] and [Impl.AES256GCM.SpecAux] stay out until
+-- they verify.
 verifiedImplModules :: [String]
 verifiedImplModules =
     [ "Impl.AES256GCM.Sbox"
+    , "Impl.AES256GCM.AES"
+    , "Impl.AES256GCM.CT"
     ]
--- Impl.AES256GCM.AES is deliberately absent: it does not verify yet
--- (M40.75: Error 19 at gmul_2, line 362) and joins this list only after a
--- real cold verification.
 
 -- | Auto-discover all Spec.*.fst files in the spec directory, plus the
 -- implementation modules listed in 'verifiedImplModules' when present.
@@ -220,9 +229,21 @@ checkTool = findExecutable
 -- Verified:  Spec.AES256KAT verified in three consecutive real runs
 --            (module cache cold, "Verified module: Spec.AES256KAT" in
 --            each output) in 52 s, 51 s and 50 s on 2026-12-05.
+--
+-- M40.76 -- [Impl.AES256GCM.AES] needs the same configuration: its
+--            [*_index] lemmas state sixteen literal-index facts such as
+--            [Seq.index (to_seq st) (r + 4 * c) = ...] by [assert_norm],
+--            and in the default configuration the module fails at
+--            [shift_rows_index] because [Seq.index] does not reduce.
+--            Verified cold with the implementation exposed on 2026-12-11:
+--            "Verified module: Impl.AES256GCM.AES" after 417 s (79
+--            queries, none failed).  [Impl.AES256GCM.Sbox] verifies
+--            against the abstract interface and [Impl.AES256GCM.CT] uses
+--            no sequences; both keep the default flags.
 seqExposingModules :: [String]
 seqExposingModules =
     [ "Spec.AES256KAT"           -- whole-cipher known-answer tests by assert_norm
+    , "Impl.AES256GCM.AES"       -- literal-index facts of the transform lemmas
     ]
 
 -- | Flags for a module of 'seqExposingModules'; other modules keep their
