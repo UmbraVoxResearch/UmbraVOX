@@ -1292,6 +1292,56 @@ No entry is assurance by itself; the release gate is
   of T09; publication of `seed-2026.12.05` (owner's `GH_TOKEN`);
   MVP-11 review, which an AI cannot perform.
   **M40.79:** `Spec.GCM` is repaired and verified.
+- **Measurement (M40.81, the seed image is not reproducible: two builds
+  of the same source by the same builder differ in 6.41 percent of
+  their blocks, and the bulk of it is checksums computed under a
+  filesystem identity that is random at creation):** owner
+  instruction of 2026-12-11 ("publish current seed and continue"); the
+  measurement proposed after M40.80. This is a measurement, not a fix.
+  **Method.** `./uv vm build-seed` twice from the unchanged tree
+  (`nix/` identical to `396778f6`): B at 22:00 UTC, built by the
+  published seed A; C at 22:33 UTC, built by B. Restricted path each
+  time (network mode `proxy`), 20 and 27 minutes, no error line in
+  either VM log. The raw images were compared block by block with a
+  read-only script on the host (no build, no write outside the
+  project).
+  **Result.** Same size for all three; SHA-256 `120221ec…1c21b58`
+  (A), `322811fb…934be` (B), `13b03701…6bf6` (C). B against C, the
+  clean comparison (same builder bytes, same source): 59,587 of
+  930,304 blocks differ (6.41 percent), 70,940,575 bytes, 39,468
+  ranges. A against B gives the same picture (59,602 blocks). By
+  region (B against C): file data and journal 58,349 blocks, inode
+  tables 1,211, superblock and group descriptors 21, bitmaps 5, MBR 1.
+  Three observations locate the causes: 44,582 blocks differ only in
+  their last four bytes (the directory block checksum); 134,368 inodes
+  differ only in their two checksum fields (1,119 also in atime); the
+  superblock differs only in the mount time (22:00:44 against
+  22:33:57 UTC) and its checksum; the MBR differs in the four-byte
+  disk signature at offset 440 (three different values). `s_uuid` and
+  `s_checksum_seed` are identical in all three.
+  **Reading.** The content that the checksums cover is byte-identical
+  and so are the per-inode inputs (number, generation), so the
+  checksums were computed under a different seed. The filesystem is
+  created with a random UUID and given its fixed one afterwards
+  (`tune2fs -U`), and checksums written before that keep the random
+  identity. That is an inference from the evidence, not a demonstrated
+  fix. The other differences are clock and state readings of the
+  nested VM that makes the image: mount time, atime of the files it
+  reads, the journal, and the files the bootloader step writes.
+  **What a fix would take.** In `nix/make-disk-image.nix`: create the
+  filesystem with the fixed UUID from the start and set a fixed disk
+  signature; then a post-build normalisation of mount time, inode
+  times and journal; then a build-and-compare loop until two builds
+  match. Not started: it changes the image recipe and therefore the
+  next seed, and it needs the owner's go-ahead. The cheaper check
+  proposed on 2026-12-11 (compare the list of files and their hashes
+  instead of the raw bytes) does not depend on checksums or clock
+  readings and remains the faster route.
+  **State afterwards.** The checkout's builder image is the published
+  seed again (restored from `build/release/umbravox-builder.img.gz`,
+  SHA-256 `120221ec…1c21b58` verified, marker `seed-2026.12.05`). B
+  and C were discarded after the comparison; their hashes and the
+  counts are in `build/tmp/seed-measure/RESULT.txt`. No VM is running.
 - **Infra (M40.80, the self-hosted builder seed is published and is the
   default; a tokenless publisher attaches an already built seed to a
   seed-only pre-release):** owner instruction of 2026-12-11 ("publish
@@ -1348,11 +1398,10 @@ No entry is assurance by itself; the release gate is
   Go tests of `tools/`: pass. `./uv check`: red only as before
   (complexity: the same four deferred functions; assurance matrix
   stale; SBOM missing). `./uv test` was not repeated; M40.79's result
-  stands. **Not done.** The image is not known to be reproducible (it
-  has never been built twice; the packed file records one clock reading,
-  the mount time 2026-12-05 16:51:38 UTC, in its ext4 superblock), the
-  seed hash is not pinned in source, the download does not resume, and
-  the release is not immutable.
+  stands. **Not done.** The image is not reproducible (measured in
+  M40.81: two builds of the same source differ in 6.41 percent of their
+  blocks), the seed hash is not pinned in source, the download does
+  not resume, and the release is not immutable.
 - **Finding and fix (M40.79, the GCM specification did not verify: it is
   repaired, verified cold by the real runner and committed; its
   known-answer tests are a verified module of their own, traced to the
