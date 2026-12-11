@@ -30,9 +30,13 @@ import (
 )
 
 const (
-	// The GitHub release tag is v0.5.0; the asset is umbravox-builder.img.gz.
-	// (builder-v0.5.0 is not a release tag and returns HTTP 404.)
-	builderVersionDefault = "v0.5.0"
+	// The GitHub release tag of the default seed; the assets are
+	// umbravox-builder.img.gz and its .sha256 sidecar. seed-2026.12.05 is the
+	// first self-hosted seed (built by v0.5.0 inside a VM, M40.74; published
+	// M40.80). v0.5.0, the hosted bootstrap seed before it, stays readable
+	// with UMBRAVOX_BUILDER_VERSION=v0.5.0. (builder-v0.5.0 is not a release
+	// tag and returns HTTP 404.)
+	builderVersionDefault = "seed-2026.12.05"
 	// builderVersionWithoutBuildTarget is the seed that runs
 	// `nix build .#vm-image` unconditionally. It never read the build target
 	// the runtime-image path left in the output share, so with that seed a
@@ -111,7 +115,7 @@ Actions:
                                   Remove the selected cached image(s); no flag removes all of them
   build-seed                      Build the next builder seed inside the current one (self-hosting)
   seed-pack                       Pack the builder seed for publication (image + SHA-256 sidecar)
-  seed-publish TAG                Upload the packed seed as release TAG (GH_TOKEN; never overwrites)
+  seed-publish TAG                Upload the packed seed as release TAG (GH_TOKEN, or a seed-upload-TAG branch; never overwrites)
   sparsify                        De-allocate zero blocks of cached images (same content, less disk)
   smoke [TARGET]             Platform smoke (freebsd, openbsd, netbsd, illumos, dragonfly, tinycore, arm64, release)
   signal build-jar|update|test|run|health Signal Server VM

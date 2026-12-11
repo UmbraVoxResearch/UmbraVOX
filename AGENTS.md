@@ -89,14 +89,26 @@ On first `./uv vm build-image`:
 Seeds are self-hosted: the published seed builds its own successor inside
 the builder VM, never on the host. Seeds are published as seed-only
 prereleases tagged `seed-YYYY.MM.DD` (precedent `seed-2026.05.24`), never as
-application releases and never overwriting an existing release.
+application releases and never overwriting an existing release. The default
+seed is `seed-2026.12.05` (`builderVersionDefault`): the first self-hosted
+one, built by `v0.5.0` and published 2026-12-11 (M40.80).
 
 ```bash
-UMBRAVOX_BUILDER_UNRESTRICTED=1 ./uv vm build-seed   # the v0.5.0 seed has no proxy routing; logged bootstrap use
+UMBRAVOX_BUILDER_UNRESTRICTED=1 ./uv vm build-seed   # needed only with the v0.5.0 seed, which has no proxy routing; logged bootstrap use
 ./uv vm build-image && ./uv vm build-runtime-image   # exercise the new seed before publishing (restricted path)
 ./uv vm seed-pack                     # build/release/umbravox-builder.img.gz + .sha256
 GH_TOKEN=<token with contents:write> ./uv vm seed-publish seed-YYYY.MM.DD
 ```
+
+Without a token (how `seed-2026.12.05` was published): push the packed seed
+on a branch named `seed-upload-<tag>` holding the file in parts under
+100 MiB (`parts/umbravox-builder.img.gz.part-*`), `manifest.sha256` (the
+sidecar) and `target.txt` (the commit the tag names).
+`.github/workflows/publish-seed.yml` reassembles it, checks the SHA-256,
+attaches both assets to a seed-only pre-release and deletes the branch.
+Nothing is built on GitHub, and an existing release or asset is never
+replaced. Delete the local parts afterwards: GitHub keeps the pushed
+objects until its own cleanup.
 
 A locally built seed is recorded as such (`build/vm/builder-image/version`),
 so the checkout that built it needs no `UMBRAVOX_BUILDER_VERSION`.
@@ -115,7 +127,7 @@ their apparent size is larger (the 27GB dev image occupies about 10GB).
 | Path | On disk | What it is | Regenerable |
 |------|---------|------------|-------------|
 | `build/vm/image/nixos.img` | 9.6GB (27GB apparent) | dev VM image (`./uv build/test/verify/exec/dev`) | `./uv vm build-image`, ~60 min cold (59 measured) |
-| `build/vm/builder-image/nixos.img` | 1.7GB (3.8GB apparent) | builder seed: downloaded `v0.5.0`, or a self-hosted one (`./uv vm build-seed`) | re-downloaded on demand |
+| `build/vm/builder-image/nixos.img` | 1.7GB (3.8GB apparent) | builder seed: downloaded `seed-2026.12.05`, or one built here (`./uv vm build-seed`) | re-downloaded on demand |
 | `build/vm/nix-cache.qcow2` | ~5GB (≤52GB during a cold dev build) | builder scratch: nix store, database and build dirs | a real cache with a seed built from `nix/vm-builder.nix` (trimmed before poweroff, 30GB budget); removed after every build with `v0.5.0`; `./uv vm clean-image --scratch` |
 | `build/vm/runtime-qemu-image/nixos.img` | 836MB (1.6GB apparent) | runtime image for `./uv run` | `./uv vm build-runtime-image`, ~20 min (needs a seed with build-target support) |
 | `build/vm/build-cache.qcow2` | ≤4GB | cabal store cache for dev VM runs | `./uv clean` |

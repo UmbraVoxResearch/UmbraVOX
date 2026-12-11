@@ -62,24 +62,21 @@ scratch disk the builder uses is a real cache: a second build of the same
 image rebuilds one derivation and downloads nothing (measured, M40.74),
 and it sits at about 5GB on disk between builds.
 
-**The builder seed (M40.72/M40.73/M40.74).** Everything above needs a
-builder seed. The published one, `v0.5.0`, predates the proxy routing
-and the build-target support: on the restricted network path it cannot
-download anything, it only ever builds the dev image, and its scratch is
-not a cache. A corrected, self-hosted seed exists and has been verified
-on the restricted path (runtime image built and rebuilt without the
-override), but it is **not published yet** — that needs a GitHub token
-with `contents:write`, which this machine does not have:
+**The builder seed (M40.72/M40.73/M40.74, published M40.80).** Everything
+above needs a builder seed. **`seed-2026.12.05` is the published default
+(since 2026-12-11)**: self-hosted (built by `v0.5.0` inside a VM), with
+the proxy routing and the build-target support, verified on the
+restricted path. A fresh checkout downloads it as
+`build/vm/builder-image/nixos.img` (553,775,117 bytes, SHA-256
+`bdb114e8…fc2b2a`), so `./uv vm build-runtime-image` needs no override.
 
-```bash
-GH_TOKEN=<token> ./uv vm seed-publish seed-2026.12.05
-```
-
-After publication `builderVersionDefault` in
-`tools/cmd/umbravox-vm/cmd_image.go` moves to that tag and fresh
-checkouts download it. **Until then a fresh checkout downloads `v0.5.0`**
-and needs the documented, logged bootstrap override exactly once, to
-build the corrected seed from the tree:
+The seed before it, `v0.5.0`, predates the proxy routing and the
+build-target support: on the restricted network path it cannot download
+anything, it only ever builds the dev image, and its scratch is not a
+cache. It stays readable with `UMBRAVOX_BUILDER_VERSION=v0.5.0`. A
+checkout that has to start from it still needs the documented, logged
+bootstrap override exactly once, to build the corrected seed from the
+tree:
 
 ```bash
 UMBRAVOX_BUILDER_UNRESTRICTED=1 ./uv vm build-seed   # about 30 min
