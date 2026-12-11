@@ -267,20 +267,28 @@ let rec fold_left_len_shift
     This is the key invariant needed for gctr_length. *)
 val split_blocks_total_length :
     bs:seq UInt8.t
-    -> Lemma (
+    -> Lemma (ensures
         List.Tot.fold_left
           (fun (acc:nat) (s:seq UInt8.t) -> acc + Seq.length s)
           0
           (split_blocks bs)
         = Seq.length bs)
+    (decreases (Seq.length bs))
 let rec split_blocks_total_length bs =
-  let f = fun (acc:nat) (s:seq UInt8.t) -> acc + Seq.length s in
+  (* [f] is the fold function; its type is spelled out because the
+     inferred result type of the lambda is int, not nat. *)
+  let f : nat -> seq UInt8.t -> nat = fun (acc:nat) (s:seq UInt8.t) -> acc + Seq.length s in
   if Seq.length bs = 0 then ()
   else if Seq.length bs <= 16 then
     (* split_blocks bs = [bs], fold gives 0 + Seq.length bs = Seq.length bs *)
     assert (List.Tot.fold_left f 0 [bs] = f 0 bs)
   else begin
     let tl = Seq.slice bs 16 (Seq.length bs) in
+    (* [tl] is [bs] without its first 16 bytes, so it is shorter: this is
+       what terminates the recursion and the arithmetic used below. *)
+    Seq.lemma_len_slice bs 16 (Seq.length bs);
+    assert (Seq.length tl = Seq.length bs - 16);
+    assert (Seq.length tl < Seq.length bs);
     (* IH: fold over split_blocks tl = Seq.length tl *)
     split_blocks_total_length tl;
     (* fold_left f 0 (hd :: rest) = fold_left f (f 0 hd) rest = fold_left f 16 rest *)
@@ -529,6 +537,8 @@ let rec split_blocks_length_det
   else begin
     let ta = Seq.slice a 16 (Seq.length a) in
     let tb = Seq.slice b 16 (Seq.length b) in
+    Seq.lemma_len_slice a 16 (Seq.length a);
+    Seq.lemma_len_slice b 16 (Seq.length b);
     split_blocks_length_det ta tb
   end
 
@@ -585,6 +595,7 @@ let rec split_blocks_structure
   if Seq.length bs <= 16 then ()
   else begin
     let tl = Seq.slice bs 16 (Seq.length bs) in
+    Seq.lemma_len_slice bs 16 (Seq.length bs);
     assert (Seq.length tl > 0);
     split_blocks_structure tl;
     let hd = Seq.slice bs 0 16 in
@@ -684,6 +695,8 @@ let rec split_blocks_concat_inverse (bs : seq UInt8.t)
   end else begin
     let hd = Seq.slice bs 0 16 in
     let tl = Seq.slice bs 16 (Seq.length bs) in
+    Seq.lemma_len_slice bs 0 16;
+    Seq.lemma_len_slice bs 16 (Seq.length bs);
     split_blocks_concat_inverse tl;
     (* split_blocks bs = hd :: split_blocks tl *)
     (* concat_blocks (hd :: split_blocks tl) = append hd (concat_blocks (split_blocks tl))
@@ -948,13 +961,15 @@ val constant_eq_correct :
 #push-options "--z3rlimit 300"
 let constant_eq_correct a b =
   constant_eq_go_spec a b 0 0uy;
-  (* constant_eq_go_spec gives:
+  (* constant_eq_go_spec gives, for the whole sequences:
      constant_eq a b = true <==> forall j in [0,len). index a j == index b j
-     (==>) direction: pointwise equality + equal lengths => a == b
-           via Seq.lemma_eq_intro *)
-  FStar.Classical.move_requires (Seq.lemma_eq_intro a) b
-  (* (<==) direction: a == b => index a j == index b j for all j (Leibniz).
-     Z3 handles this trivially since == is reflexive under substitution. *)
+     Forward direction: under [constant_eq a b = true] every byte is equal
+     and the lengths agree, so [a == b] by extensionality (Seq.lemma_eq_intro).
+     Backward direction: under [constant_eq a b = false] the sequences differ:
+     were [a == b], every byte would be equal and the accumulator zero. *)
+  if constant_eq a b
+  then Seq.lemma_eq_intro a b
+  else ()
 #pop-options
 
 (** Sub-lemma: gcm_encrypt and gcm_decrypt compute the same GHASH tag.
