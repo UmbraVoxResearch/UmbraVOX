@@ -1484,6 +1484,25 @@ No entry is assurance by itself; the release gate is
   cores).  No fix was attempted.  Open: find when these tests turned
   red, then repair the code or the test; and get the required gate to
   finish inside its 45-minute limit on this host.
+  **Checked afterwards (19:14-19:16 UTC, one VM run, diagnostic).**
+  The failures are not stale objects in the build cache: after every
+  TUI source and test file was touched, `cabal build all
+  --enable-tests` compiled nothing (cabal compares content, not
+  times), and `tui-sim-chat` (45 PASS, 7 FAIL), `tui-sim-menu` (35
+  PASS, 1 FAIL) and `tui-paths` (245 PASS, 10 FAIL) show the same
+  failures.  The cache's object of `Input.hs` is dated 2026-12-04
+  21:43, after the last edit of its source (21:26).  One cause is
+  read from the source: `menu down clamps at 3` presses Down six
+  times in the Identity menu, which has had eight items since the
+  invitation journey (M40.50-M40.60), so the index reaches 6.  The
+  expectation is stale; the menu is not wrong.  The seven toolbar
+  tests share one cause by their output: the click does not open the
+  prompt (the submit test then finds no dialog and an empty buffer).
+  The click path reads correctly from `handleNormal` to
+  `openFormatPrompt`, so that cause is not found by reading and
+  needs a diagnostic in the VM.  `message send with no DB safe` is
+  not classified: the test catches the exception without printing
+  it.  Logs: `build/tmp/j30-out`.
   **`./uv check` (18:41:55-18:47:36 UTC, exit 1).**  Passed: lint,
   format, license, ISA baseline (425 objects), generated headers (19
   files) and generated-artifact drift (none).  Red, as recorded
@@ -1527,7 +1546,8 @@ No entry is assurance by itself; the release gate is
   and the outputs of the VM jobs of this entry), the reference texts
   with the PDFs they came from, `fstar-src`, and in `build/tmp/web`
   the GCM specification (PDF and extracted text) with the comparison
-  script, and the logs of the final gate chain, `build/tmp/79-*`.
+  script, the logs of the final gate chain (`build/tmp/79-*`) and of
+  the check of the TUI failures (`build/tmp/j30-out`).
   Nothing was written outside the project directory.
   **Not verified / open:** a green `./uv test` on this host (the
   AES-NI cascade, the nine TUI failures above, two suite timeouts
