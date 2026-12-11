@@ -1180,7 +1180,7 @@ No entry is assurance by itself; the release gate is
   Z3 proves (at rlimit 300 `append_mod_lemma` closes unsplit in 15
   ms, at rlimit 20 it is canceled after 8 s).  The known-answer tests
   (lines 1292-1419) were not reached.  Nothing of `Spec.GCM` is
-  verified.
+  verified.  **Repaired and verified in M40.79.**
   **Where the unverified work is.** `Spec.GCM` and
   `Impl.AES256GCM.SpecAux` remain unverified drafts; their working
   copies are not committed, and the branch `wip/t09-unverified` holds
@@ -1190,7 +1190,8 @@ No entry is assurance by itself; the release gate is
   and it fails; `SpecAux` is not run by the gate.  The branch is
   deleted.
   **Not verified / open:**
-  `Spec.GCM` (the list above, then its known-answer tests);
+  `Spec.GCM` (the list above, then its known-answer tests; repaired
+  and verified in M40.79);
   `SpecAux`; known-answer tests of the field product and of GHASH in
   F*; a complete `./uv verify` run with 39 modules (`Spec.ChaCha20`,
   `Spec.ChaChaPoly`, `Spec.Ed25519`, `Spec.Ed25519Extended` fail;
@@ -1240,7 +1241,8 @@ No entry is assurance by itself; the release gate is
   **What the merge does and does not verify.** Nothing new is
   verified.  `Spec.GCM` is a discovered module, so `./uv verify` runs
   it and it does not verify (the failing goals are those listed in
-  M40.77); it was already red before the merge.  `SpecAux` is not in
+  M40.77); it was already red before the merge (verified since
+  M40.79).  `SpecAux` is not in
   `verifiedImplModules` and is not run.  Nothing here is extracted or
   linked, and the runtime AES-GCM path is unchanged.  From here on a
   change to `Spec.GCM` is committed only when it verifies cold under
@@ -1289,6 +1291,257 @@ No entry is assurance by itself; the release gate is
   fix batch 4, is written in part and untested), `SpecAux`, the rest
   of T09; publication of `seed-2026.12.05` (owner's `GH_TOKEN`);
   MVP-11 review, which an AI cannot perform.
+  **M40.79:** `Spec.GCM` is repaired and verified.
+- **Finding and fix (M40.79, the GCM specification did not verify: it is
+  repaired, verified cold by the real runner and committed; its
+  known-answer tests are a verified module of their own, traced to the
+  document they come from; the builder seed is still not
+  published):** owner instruction of 2026-12-11 ("commit, push and
+  continue").
+  **Seed: not published, unchanged.** The command was run again at
+  19:09 UTC and refused (exit 2): no `GH_TOKEN` is set, and this
+  machine has no `gh`.  It still needs the owner (M40.78).
+  **What was wrong.** `Spec.GCM.fst` on `main` (1432 lines, SHA-256
+  `606fa1cd…19a8`) was the unverified draft of M40.78.  The repair
+  found these causes: (1) `logor_zero_iff` and `logxor_zero_iff` were
+  bare `assert`s that count on Z3's bit-vector procedures, which this
+  toolchain (F* 2026.03.24, z3 4.13.3) does not have for machine
+  integers; (2) `gcm_encrypt` returned a plain pair, so the bound
+  `Seq.length ct * 8 < pow2 64` was lost and `gcm_roundtrip` and
+  `gcm_tag_integrity` could not meet the precondition of
+  `gcm_decrypt`; (3) F* checks the statement of a `val` on its own,
+  the statement of `gctr_cons` needs a fact about `split_blocks`
+  that the proof body below it cannot supply, and
+  `gctr_process_lengths` had no one-step lemma to recurse with; (4)
+  the structure lemmas of `split_blocks`,
+  `gctr_process_preserves_structure`, `gctr_involutive` and
+  `bs_to_gf_xor` lacked usable step lemmas; (5) two lemmas closed
+  only when F* split their queries; (6) the known-answer tests stood
+  at the end of the file as `assert_norm`s over sequences, in a
+  configuration in which the normalizer cannot reduce them.
+  **The repair (fix batch 4).** `Spec.GCM.fst` is 1671 lines now
+  (SHA-256 `4263a9d1…34ed`; +859/-620 against M40.78; no `assume`,
+  no `admit`).  (1) The two lemmas are proved from the integer facts
+  of `FStar.UInt` and `Spec.UIntFacts` (`U.logor_ge`,
+  `U.logxor_neq_nonzero`, `F.v_logxor`, `UInt8.v_inj`).  (2)
+  `gcm_encrypt` returns a record `gcm_result` whose fields carry the
+  ciphertext length and the bound.  (3) A lemma
+  `split_blocks_bounded` with an `[SMTPat (split_blocks bs)]` pattern
+  supplies the statement of `gctr_cons`, and `cons_index_lengths` is
+  the one-step lemma of `gctr_process_lengths`.  (4) The structure
+  proofs are written over named one-step facts (list facts,
+  `bounded_head`, `bounded_tail`, the `block_structure_*` family,
+  `bs_sum_nil`, `bs_sum_cons`, `bs_sum_xor`,
+  `be_bytes_to_uint64_bs_sum`, `be_bytes_to_uint64_xor`).  (5) No
+  query is split now: the gate log has no split message.  (6) The
+  tests are `Spec.GCMKAT.fst`.  The file sets its own options
+  (`--z3rlimit 300 --fuel 4 --ifuel 2`; 600 and fuel 0 in its last
+  section), so the runner's 20000 for this module is not what runs.
+  `Spec.GaloisField.fst` changes by +4/-3 lines (SHA-256
+  `0a22b790…cc49`): `v_be_bytes_to_uint64` is no longer private,
+  because `be_bytes_to_uint64_xor` uses it; statement and proof are
+  unchanged.
+  **Known-answer tests.** `Spec.GCMKAT.fst` is new (203 lines,
+  SHA-256 `6fe3f97d…9ddd`), written like `Spec.AES256KAT`: byte
+  lists, `assert_norm`, and the implementation of `FStar.Seq`
+  exposed by the runner.  Test Case 13 (all-zero key, empty
+  plaintext) gives the tag; Test Case 15 (64 bytes of plaintext)
+  gives the ciphertext and the tag; a third check gives Test Case
+  15 a corrupted tag byte to `gcm_decrypt` and gets `None`.  The
+  expected bytes are literals of the file, so the tests show that
+  the specification computes the published answers.
+  **Provenance finding.** The draft called its two vectors "NIST
+  SP 800-38D Test Cases 14 and 16".  Both were re-read on
+  2026-12-11 from the document that prints them: D. McGrew and
+  J. Viega, "The Galois/Counter Mode of Operation (GCM)", Appendix
+  B, AES Test Vectors (18 tables).  The values were right; the
+  numbers are 13 and 15.  A read-only script compared every list of
+  the module with its field of the document's table (key, IV,
+  plaintext, ciphertext, tag; no associated data in either; the
+  empty case has no plaintext and no ciphertext row): all equal.
+  Source read: the Internet Archive's copy of the NIST CSRC file
+  `gcm-spec.pdf` (snapshot `20151222102841`; SHA-256 of the PDF
+  `8cec9d63…df95`), fetched on the host into `build/tmp/web`, inside
+  the project directory.  A DuckDuckGo search request before that
+  was answered with a bot-detection page and not pursued.  The
+  module comment names the document and the snapshot.
+  **Gate evidence (the real runner, cold).** 17:00-17:04 UTC, in the
+  dev VM: `cabal run fstar-verify -- Spec.GaloisField Spec.GCM
+  Spec.GCMKAT` after deleting every checked file of the three
+  modules.  The workspace had no `_cache` and no `_output` at all,
+  so no checked file of any dependency existed either, and the
+  SHA-256 of the five changed files in the guest equalled the
+  host's.  Result of the runner: Total 3, Passed 3, Failed 0, exit
+  0, 246 s.  Per module, from `_output/fstar-verify-<module>.log`
+  (copies in `build/tmp/j25-out/gate/logs/`).
+  `Spec.GaloisField`: "Verified module: Spec.GaloisField", 30
+  queries, 30 succeeded, 17.0 s of solver time, F* total 34.5 s,
+  largest rlimit used 12.875 of 400 (`gf_test_bit_xor`, 12.1 s).
+  `Spec.GCM`: "Verified module: Spec.GCM", 129 queries, 129
+  succeeded, 9.8 s of solver time, F* total 32.9 s, largest rlimit
+  used 1.742 of 300 (`logor_zero_iff`, 1.8 s).
+  `Spec.GCMKAT`: "Verified module: FStar.Seq.Base" and "Verified
+  module: Spec.GCMKAT", 21 queries, 21 succeeded, 11.8 s of solver
+  time, F* total 137.9 s (the rest is the normalizer), largest
+  rlimit used 2.025 of 2000.
+  Warnings in the three logs: 241 (a dependency's checked file
+  cannot be loaded: none exists), 247 (no checked file written, for
+  the same reason) and, in the KAT log, 271 (an SMT pattern in
+  ulib).  No Warning or Error 19, no 349, 252 or 361.
+  **What that run does not show.** The three modules were verified
+  as command-line modules; their dependencies were only rechecked in
+  it.  A complete `./uv verify` run was not repeated after the
+  repair (the last complete one is that of M40.75).
+  **Diagnostics before the gate run** (isolated caches, the
+  harness of M40.76; not gate evidence): a copy of the whole file
+  renamed `Scratch.GCMP7` with every rlimit lowered to 20 passes
+  (129 queries, 29 s); the same file under its own name at real
+  limits verifies in 37.0 s; the KAT module, then 189 lines before
+  the relabelling (SHA-256 `5d85b5b1…a14e`, statements unchanged),
+  verifies in 136.9 s.
+  **`Impl.AES256GCM.SpecAux` (diagnostic only; still an unverified
+  draft, not in the gate).** The real runner was given the module
+  alone (17:07-17:22 UTC, the same cold workspace, bounded to 900 s).
+  It proves its first seven goals (`slice_full`, `ghash_loop_step`,
+  `ghash_loop_block`, `ghash_loop_slice`; the slowest in 15.0 s) and
+  does not finish the next one within the bound (exit 124).  The
+  module sets `--z3rlimit 2000 --fuel 8 --ifuel 8`.
+  A copy renamed `Scratch.SpecAuxP20` with every rlimit lowered to
+  20 (17:51-17:53 UTC, isolated cache) gets through 39 queries and
+  stops with two defects.  The main goal of `ghash_loop_slice`
+  (lines 68-79) is canceled twice at that limit and closes only after
+  F* splits the query (Warnings 19 and 349): the goal the runner
+  waited on.  Line 94 calls `Seq.Properties.lemma_slice_append` with
+  four arguments where this release takes two (Error 173), so the
+  rest of the file was not reached.  Next step of T09: repair
+  `SpecAux` the way `Spec.GCM` was repaired.
+  **Gate wiring.** `UmbraVox.Tools.FStarVerify`: `Spec.GCMKAT` joins
+  `seqExposingModules` and `moduleTimeouts` (600 s).
+  `test/Test/Tools/FStarVerify.hs`: `expectedModules` gains
+  `Spec.GCMKAT` (40 modules) and a new `testModuleTimeoutsGCMKAT`.
+  The F* README: inventory row, `Spec.GCM` section, a new
+  `Spec.GCMKAT` section, three Seq-exposed modules, the remaining
+  draft.
+  **Build.**  The last `./uv build` before the gates (17:53:51 to
+  17:56:47 UTC, 176 s, exit 0, in-VM status 0) compiled
+  `UmbraVox.Tools.FStarVerify`, `Test.Tools.FStarVerify` and the two
+  test executables with no compiler warning; its in-VM log has no
+  `error:`, `Failed to build`, `Not in scope` or `Couldn't match`
+  (`build/tmp/79-build-vm-exec.log`).  The build after the first edit
+  of the two Haskell files (16:50-16:53 UTC) showed the same two
+  modules and no warning.  The wrapper's exit code was not read as
+  the result.
+  **Test (`./uv test`, the required fast gate): red on this host; no
+  pass is claimed.**  Final run 17:56:47-18:41:55 UTC on the code
+  committed here (only this register was edited afterwards).  The
+  wrapper's 45-minute limit ended it (2708 s,
+  exit 1) in the 137th of the 148 required suites (`app-startup`),
+  before a total was printed, so eleven suites did not run at all:
+  `mvp-gate`, `identity-startup`, `keystore`, `anthony`,
+  `storage-encryption`, `plugin-registry`, `ephemeral-integration`,
+  `hardening-recovery`, `chat-wire-edge`, `crypto-integrity`,
+  `vector-integrity`.  In the 137 that ran: 2656 PASS lines and 53
+  FAIL lines.  Forty of the FAIL lines are suites aborted by
+  `AES-256-GCM: AES-NI not available on this CPU` (the cascade of
+  M40.71, unchanged).  Four belong to two suites that ran into the
+  600 s bound: `unicode`, and `tui-handshake-edge` (`simultaneous
+  handshakes timed out`, then `thread blocked indefinitely in an MVar
+  operation`).  Nine are determinate failures in `tui-paths`, below.
+  `Test.Tools.FStarVerify`: 41/41, among them the two assertions this
+  entry adds.
+  **A mistake of this entry, caught by the first run.**  The first
+  `./uv test` (17:25-17:49 UTC, stopped by hand during `unicode`)
+  failed `seqExposingModules are all discovered modules`: this entry
+  had listed `Spec.GCMKAT` after `Impl.AES256GCM.AES`, and the test
+  wants discovery order.  It was moved in front of it, the tree was
+  rebuilt, and the whole chain was repeated.  The stopped run's log
+  is kept as `build/tmp/79-test-killed-vm-exec.log`.
+  **The nine `tui-paths` failures: not from this entry, and open.**
+  Seven are in the chat toolbar tests (`bold`, `italic` and `color`
+  toolbar button opens prompt; `link` toolbar button opens insert
+  link dialog; `emoji` toolbar button opens emoji picker; `bold` and
+  `italic` prompt inserts wrapped text; `expected: True, got:
+  False`), one is `menu down clamps at 3` (`expected: 3, got: 6`)
+  and one is `message send with no DB safe`.  They are not caused by
+  this entry: `git diff a0776f6d..HEAD -- src/UmbraVox/TUI
+  test/Test/TUI` is empty, and the only Haskell sources changed
+  since M40.71 are the verification runner and its test.  This register
+  has no record of them either way: `tui-paths` is red in every
+  matrix since M40.47 and was classified by its last line, the AES-NI
+  abort of `MessageFlow`, which comes after these tests, and
+  `tui-sim-chat` and `tui-sim-menu` are not in the `core` group the
+  matrices ran.  A focused run shows that they are not an effect of
+  the full run: `./uv test tui-sim` (18:47-19:09 UTC, stopped by
+  hand after two suites ran into the 600 s bound) fails the same
+  seven in `tui-sim-chat` (45 PASS) and the menu test in
+  `tui-sim-menu`; `tui-sim-contacts` (14 PASS) and `tui-sim-focus`
+  (51 PASS) pass; `tui-sim-invitation` (9 PASS) reports the AES-NI
+  identity store; `tui-sim-dialogs` (27 PASS) ran into the 600 s
+  bound and `tui-sim-menu` was still running after nine minutes; five
+  suites were not reached.  The two
+  timeouts of the full run are not attributed either: another VM was
+  running on this host during both runs (load average 4.4 on 5
+  cores).  No fix was attempted.  Open: find when these tests turned
+  red, then repair the code or the test; and get the required gate to
+  finish inside its 45-minute limit on this host.
+  **`./uv check` (18:41:55-18:47:36 UTC, exit 1).**  Passed: lint,
+  format, license, ISA baseline (425 objects), generated headers (19
+  files) and generated-artifact drift (none).  Red, as recorded
+  before this entry: complexity (375 files checked; exactly the four
+  deferred functions of M40.64: `signalRatchetDecrypt` 12,
+  `ratchetDecrypt` 14, `decodeInvitation` 14, `CryptoGen.cConstants`
+  9), the assurance matrix (stale) and the SBOM (not generated).
+  Nothing is red that was not red before.
+  **F* facts learned** (F* 2026.03.24): a dependency without a
+  valid checked file is rechecked, not verified, and only
+  command-line modules are verified, so each module needs its own
+  run for evidence; checked files are also found through the
+  include path; `{| … |}` is type-class syntax, a record literal is
+  `{ f = v }`; `==` on machine integers is logical, so `if` takes
+  `=` on the value and `&&`; a `let rec` whose earlier argument
+  grows needs `: Tot t (decreases n)`; a module that ends with
+  `#pop-options` reports Warning 361, so its last section uses
+  `#set-options`; a file-level `#set-options "--z3rlimit"` governs
+  over the command line.
+  **Housekeeping** (ignored and untracked paths; no tracked file, VM
+  image, cache or `build/release/` entry touched).  `build/tmp` went
+  from 25 MB to 17 MB and `.t09-scratch` from 332 KB to 32 KB.
+  **Deleted in `.t09-scratch`:** the blocks and the assembler of this
+  repair (`fix4/`, `gcm-fix4.py`, `ship4.sh`, `apply4.sh`), the probe
+  generators and the four `Scratch.GCM*` probes, the sources of the
+  entries M40.78 and M40.79 and their assemblers (their text is in
+  the register), the one-off scripts of the finished VM jobs.
+  **Kept there:** the F* drivers (`fstar-lib.sh`, `c2-lib.sh`), the
+  two-server job script, the cold gate script (`gate-j25.sh`) and the
+  SpecAux probe script, for the next T09 step.
+  **Deleted in `build/tmp`:** the pre-repair copies of the two draft
+  files, of the F* README and of the register (identical to git), the
+  candidate copies of the repaired files (identical to the committed
+  ones or kept in `j24-out`), the job outputs `j19-out` to `j21-out`
+  (development runs of the AES implementation, superseded by the
+  gate logs in `j22-out`), the console logs of the VM jobs of
+  2026-12-11, the outputs of the `./uv check` runs of M40.77 and
+  M40.78 and the commit message files (all recorded in the
+  register).
+  **Kept:** `j22-out` to `j28-out` (gate logs of M40.76 and M40.77
+  and the outputs of the VM jobs of this entry), the reference texts
+  with the PDFs they came from, `fstar-src`, and in `build/tmp/web`
+  the GCM specification (PDF and extracted text) with the comparison
+  script, and the logs of the final gate chain, `build/tmp/79-*`.
+  Nothing was written outside the project directory.
+  **Not verified / open:** a green `./uv test` on this host (the
+  AES-NI cascade, the nine TUI failures above, two suite timeouts
+  and the 45-minute limit); a complete `./uv verify` run (40
+  modules); known-answer tests of the field product and of GHASH
+  alone; the Low* buffer implementation, KaRaMeL extraction into
+  `csrc/extracted/`, the FFI switch away from Vale/EverCrypt,
+  CAVP/Wycheproof KATs, differential and negative tests, the
+  ISA-baseline and constant-time gates on the extracted C,
+  cache-poisoning control in `Tools.FStarVerify` (the runner trusts
+  F*'s exit code; the "Verified module" lines above were read by
+  hand); publication of `seed-2026.12.05` (owner's `GH_TOKEN`);
+  `Impl.AES256GCM.SpecAux` (an unverified draft, see above); MVP-11
+  review, which an AI cannot perform.
 - **Finding (M40.70, `./uv check lint` is red at HEAD):** since `f318a082`
   (2026-12-04 21:08, "regenerate crypto artifacts") the regenerated
   `src/UmbraVox/Crypto/Generated/FFI/HKDF.hs` carries four lines over 120
@@ -1526,21 +1779,23 @@ pass; a missing capability is a red gate, not a skip).
    suites and lists the gaps; it is a DRAFT until regenerated from a real
    run with the candidate hash.
 9. T09 portable verified AES-256-GCM (M36B.10; release gate, threat-model
-   gap 8): F* layer in progress (M40.65–M40.78).  Verified and in the
+   gap 8): F* layer in progress (M40.65–M40.79).  Verified and in the
    gate: `Spec.UIntFacts`, `Spec.AES256`, `Spec.AES256KAT` (encryption
    and decryption known-answer tests, M40.75; field-product checks,
-   M40.76), `Spec.GaloisField` (M40.77) and the implementation
-   modules `Impl.AES256GCM.Sbox`, `Impl.AES256GCM.AES` (the block
-   cipher), `Impl.AES256GCM.CT` (M40.76) and `Impl.AES256GCM.GF128`
-   (the GF(2^128) multiplier, M40.77); the gate discovers 39 modules.
-   Open: `Spec.GCM` (an unverified draft committed on `main` since
-   M40.78: the failing goals listed in M40.77, then its known-answer
-   tests), `Impl.AES256GCM.SpecAux` (an unverified draft on `main`
+   M40.76), `Spec.GaloisField` (M40.77) and `Spec.GCM` (M40.79); the
+   implementation modules `Impl.AES256GCM.Sbox`, `Impl.AES256GCM.AES`
+   (the block cipher), `Impl.AES256GCM.CT` (M40.76) and
+   `Impl.AES256GCM.GF128` (the GF(2^128) multiplier, M40.77); the gate
+   discovers 40 modules.
+   Known-answer tests of the GCM specification (two published vectors
+   and a corrupted tag): `Spec.GCMKAT`, verified (M40.79).
+   Open: `Impl.AES256GCM.SpecAux` (an unverified draft on `main`
    since M40.78, not run by the gate); a complete
    `./uv verify` run is not green (`Spec.ChaCha20`,
-   `Spec.ChaChaPoly`, `Spec.Ed25519`, `Spec.Ed25519Extended` fail).
+   `Spec.ChaChaPoly`, `Spec.Ed25519`, `Spec.Ed25519Extended` fail)
+   and was not repeated after M40.79.
    Not started: known-answer tests of the field product and of GHASH
-   in F*, the Low* buffer implementation, KaRaMeL extraction into
+   alone in F*, the Low* buffer implementation, KaRaMeL extraction into
    `csrc/extracted/`, the FFI switch away from Vale/EverCrypt,
    CAVP/Wycheproof KATs, differential and negative tests, extension
    of the ISA-baseline and constant-time gates to the extracted C,

@@ -17,6 +17,9 @@ open FStar.UInt8
 open FStar.UInt64
 open FStar.UInt32
 open FStar.Mul
+module U = FStar.UInt
+module F = Spec.UIntFacts
+module M = FStar.Math.Lemmas
 
 (** -------------------------------------------------------------------- **)
 (** Parameters                                                           **)
@@ -68,10 +71,13 @@ val append_mod_lemma : n:pos -> a:seq UInt8.t -> b:seq UInt8.t
     -> Lemma (requires Seq.length a % n = 0 /\ Seq.length b % n = 0)
              (ensures  (Seq.length (Seq.append a b)) % n = 0)
 let append_mod_lemma n a b =
-  (* Seq.length (append a b) = Seq.length a + Seq.length b by FStar.Seq.Base.
-     Since both are multiples of n, their sum is also a multiple of n:
-     (k1 * n + k2 * n) % n = (k1 + k2) * n % n = 0. Z3 arithmetic closes this. *)
-  Seq.lemma_len_append a b
+  (* Three named equations, so that the goal is linear arithmetic:
+       len a        = n * (len a / n) + len a % n          (lemma_div_mod)
+       len (a ++ b) = len a + len b                       (lemma_len_append)
+       (len b + q * n) % n = len b % n,  q = len a / n    (lemma_mod_plus) *)
+  Seq.lemma_len_append a b;
+  M.lemma_div_mod (Seq.length a) n;
+  M.lemma_mod_plus (Seq.length b) (Seq.length a / n) n
 
 (** Helper: the GCM GHASH input has length divisible by 16.
     ghash_input = pad_to_16(aad) ++ pad_to_16(ct) ++ be64(len_a) ++ be64(len_c)
@@ -101,6 +107,67 @@ let rec split_blocks (bs : seq UInt8.t)
   if Seq.length bs = 0 then []
   else if Seq.length bs <= 16 then [bs]
   else Seq.slice bs 0 16 :: split_blocks (Seq.slice bs 16 (Seq.length bs))
+
+(** -------------------------------------------------------------------- **)
+(** One-step facts about block lists                                      **)
+(**                                                                       **)
+(** The proofs below are written against named one-step equations rather  **)
+(** than against the solver's own unfolding of the recursive definitions   **)
+(** ([List.Tot.length], [List.Tot.index], [List.Tot.memP], [split_blocks], **)
+(** [gctr_process]): each lemma in this section is a single unfolding, and **)
+(** the later proofs combine them by congruence.                          **)
+(** -------------------------------------------------------------------- **)
+
+val length_cons : #a:Type -> x:a -> l:list a
+    -> Lemma (List.Tot.length (x :: l) = 1 + List.Tot.length l)
+let length_cons #a x l = ()
+
+val index_cons_0 : #a:Type -> x:a -> l:list a
+    -> Lemma (List.Tot.index (x :: l) 0 == x)
+let index_cons_0 #a x l = ()
+
+val index_cons_succ : #a:Type -> x:a -> l:list a
+    -> i:nat{i < List.Tot.length l}
+    -> Lemma (List.Tot.index (x :: l) (i + 1) == List.Tot.index l i)
+let index_cons_succ #a x l i = ()
+
+val memP_cons_head : x:seq UInt8.t -> l:list (seq UInt8.t)
+    -> Lemma (List.Tot.memP x (x :: l))
+let memP_cons_head x l = ()
+
+val memP_cons_tail : #a:Type -> x:a -> y:a -> l:list a
+    -> Lemma (requires List.Tot.memP x l)
+             (ensures List.Tot.memP x (y :: l))
+let memP_cons_tail #a x y l = ()
+
+(** A list is non-empty exactly when its length is positive, and a list of
+    length zero is empty. *)
+val list_length_pos : #a:eqtype -> l:list a
+    -> Lemma (List.Tot.length l > 0 <==> l =!= [])
+let list_length_pos #a l =
+  match l with
+  | [] -> ()
+  | _ :: _ -> ()
+
+val list_length_zero : #a:eqtype -> l:list a{List.Tot.length l = 0}
+    -> Lemma (l == [])
+let list_length_zero #a l =
+  list_length_pos #a l;
+  ()
+
+(** The three branches of [split_blocks], as named equations. *)
+val split_blocks_nil : bs:seq UInt8.t{Seq.length bs = 0}
+    -> Lemma (split_blocks bs == [])
+let split_blocks_nil bs = ()
+
+val split_blocks_single : bs:seq UInt8.t{Seq.length bs > 0 /\ Seq.length bs <= 16}
+    -> Lemma (split_blocks bs == [bs])
+let split_blocks_single bs = ()
+
+val split_blocks_cons : bs:seq UInt8.t{Seq.length bs > 16}
+    -> Lemma (split_blocks bs ==
+                Seq.slice bs 0 16 :: split_blocks (Seq.slice bs 16 (Seq.length bs)))
+let split_blocks_cons bs = ()
 
 (** -------------------------------------------------------------------- **)
 (** Counter block operations                                             **)
@@ -316,6 +383,43 @@ let rec gctr_process (encrypt : aes_encrypt_fn_full)
     let enc_blk = xor_bytes blk (Seq.slice ks 0 (Seq.length blk)) in
     enc_blk :: gctr_process encrypt rest (incr32 cb)
 
+(** The two branches of [gctr_process], as named equations, and the two
+    halves of [all_blocks_bounded] for a non-empty list. *)
+val gctr_process_nil : encrypt:aes_encrypt_fn_full -> cb:seq UInt8.t{Seq.length cb = 16}
+    -> Lemma (gctr_process encrypt [] cb == [])
+let gctr_process_nil encrypt cb = ()
+
+val gctr_process_cons : encrypt:aes_encrypt_fn_full -> blk:seq UInt8.t{Seq.length blk <= 16}
+    -> rest:list (seq UInt8.t)
+    -> cb:seq UInt8.t{Seq.length cb = 16}
+    -> Lemma (requires all_blocks_bounded (blk :: rest))
+             (ensures (gctr_process encrypt (blk :: rest) cb ==
+                         xor_bytes blk (Seq.slice (encrypt cb) 0 (Seq.length blk))
+                           :: gctr_process encrypt rest (incr32 cb)))
+let gctr_process_cons encrypt blk rest cb =
+  memP_cons_head blk rest;
+  Seq.lemma_len_slice (encrypt cb) 0 (Seq.length blk);
+  ()
+
+val bounded_head : x:seq UInt8.t -> l:list (seq UInt8.t)
+    -> Lemma (requires all_blocks_bounded (x :: l))
+             (ensures Seq.length x <= 16)
+let bounded_head x l =
+  memP_cons_head x l;
+  ()
+
+val bounded_tail : x:seq UInt8.t -> l:list (seq UInt8.t)
+    -> Lemma (requires all_blocks_bounded (x :: l))
+             (ensures all_blocks_bounded l)
+let bounded_tail x l =
+  let aux (blk : seq UInt8.t) : Lemma (requires List.Tot.memP blk l)
+                                 (ensures Seq.length blk <= 16) =
+    memP_cons_tail blk x l;
+    assert (List.Tot.memP blk (x :: l));
+    ()
+  in
+  FStar.Classical.forall_intro (FStar.Classical.move_requires aux)
+
 val gctr : encrypt:aes_encrypt_fn_full
     -> icb:seq UInt8.t{Seq.length icb = 16}
     -> plaintext:seq UInt8.t
@@ -401,7 +505,6 @@ let fold_append_length
 (** GCTR output has the same length as the input plaintext.
     This is a fundamental correctness property: GCTR is a length-preserving
     stream cipher mode. *)
-#push-options "--z3rlimit 30000"
 val gctr_length : encrypt:aes_encrypt_fn_full
     -> icb:seq UInt8.t{Seq.length icb = 16}
     -> plaintext:seq UInt8.t
@@ -419,7 +522,6 @@ let gctr_length encrypt icb plaintext =
     (* (3) split_blocks_total_length: sum of block lengths = length plaintext *)
     split_blocks_total_length plaintext
   end
-#pop-options
 
 (** xor_bytes is involutive: xor_bytes (xor_bytes a b) b == a *)
 val xor_bytes_involutive :
@@ -450,7 +552,45 @@ let xor_bytes_involutive a b =
           lengths, so the second gctr call splits identically.
       (4) Concatenating the involutive result recovers the original plaintext. *)
 
-(** gctr_process preserves individual block lengths *)
+(** The pointwise step of [gctr_process_lengths]: when [enc] is as long
+    as [blk] and the tail lists are pointwise equal in length, so are the
+    two cons lists.  A lemma about [List.Tot.index] alone, so that the
+    induction below does not have to reason about indices itself. *)
+val cons_index_lengths : enc:seq UInt8.t -> rs:list (seq UInt8.t)
+    -> blk:seq UInt8.t -> rest:list (seq UInt8.t)
+    -> Lemma (requires (
+                Seq.length enc = Seq.length blk /\
+                List.Tot.length rs = List.Tot.length rest /\
+                (forall (i:nat{i < List.Tot.length rest}).
+                   Seq.length (List.Tot.index rs i) = Seq.length (List.Tot.index rest i))))
+             (ensures (
+                forall (i:nat{i < List.Tot.length (blk :: rest)}).
+                  Seq.length (List.Tot.index (enc :: rs) i) =
+                  Seq.length (List.Tot.index (blk :: rest) i)))
+let cons_index_lengths enc rs blk rest =
+  length_cons blk rest;
+  let aux (i:nat{i < List.Tot.length (blk :: rest)})
+    : Lemma (Seq.length (List.Tot.index (enc :: rs) i)
+               = Seq.length (List.Tot.index (blk :: rest) i)) =
+    if i = 0 then begin
+      index_cons_0 enc rs;
+      index_cons_0 blk rest
+    end else begin
+      (* i >= 1 and i < 1 + length rest, so i - 1 indexes the tails *)
+      length_cons blk rest;
+      assert (i - 1 < List.Tot.length rest);
+      assert (List.Tot.length rs = List.Tot.length rest);
+      index_cons_succ enc rs (i - 1);
+      index_cons_succ blk rest (i - 1)
+    end
+  in
+  FStar.Classical.forall_intro (FStar.Classical.move_requires aux)
+
+(** gctr_process preserves the length of the block list and the length of
+    every block: each block is replaced by its XOR with a keystream prefix
+    of the same length.  Induction on the list; the step is the named
+    equation [gctr_process_cons] and the pointwise part is
+    [cons_index_lengths]. *)
 let rec gctr_process_lengths
     (encrypt : aes_encrypt_fn_full)
     (bs : list (seq UInt8.t))
@@ -464,9 +604,23 @@ let rec gctr_process_lengths
           Seq.length (List.Tot.index rs i) = Seq.length (List.Tot.index bs i))))
       (decreases bs) =
   match bs with
-  | [] -> ()
+  | [] -> gctr_process_nil encrypt cb
   | blk :: rest ->
-    gctr_process_lengths encrypt rest (incr32 cb)
+    bounded_head blk rest;
+    bounded_tail blk rest;
+    let ks_slice = Seq.slice (encrypt cb) 0 (Seq.length blk) in
+    let enc = xor_bytes blk ks_slice in
+    let rs_rest = gctr_process encrypt rest (incr32 cb) in
+    (* the step, as a named equation *)
+    gctr_process_cons encrypt blk rest cb;
+    (* the replaced block keeps the length of the block *)
+    Seq.lemma_len_slice (encrypt cb) 0 (Seq.length blk);
+    (* the induction hypothesis: the tails have the same length and are
+       pointwise equal in length *)
+    gctr_process_lengths encrypt rest (incr32 cb);
+    length_cons enc rs_rest;
+    length_cons blk rest;
+    cons_index_lengths enc rs_rest blk rest
 
 (** gctr_process output satisfies all_blocks_bounded *)
 let rec gctr_process_bounded
@@ -520,8 +674,10 @@ let rec gctr_process_involutive
     gctr_process_bounded encrypt rest (incr32 cb);
     gctr_process_involutive encrypt rest (incr32 cb)
 
-(** split_blocks is deterministic: it depends only on the input length.
-    Two sequences of the same length produce blocks of the same lengths. *)
+(** split_blocks is deterministic in its lengths: two sequences of the same
+    length are split into lists of the same length whose blocks have the
+    same lengths, block by block.  Induction on the common length: both
+    inputs take the same branch of [split_blocks]. *)
 let rec split_blocks_length_det
     (a b : seq UInt8.t)
     : Lemma
@@ -532,14 +688,48 @@ let rec split_blocks_length_det
           Seq.length (List.Tot.index (split_blocks a) i) =
           Seq.length (List.Tot.index (split_blocks b) i))))
       (decreases (Seq.length a)) =
-  if Seq.length a = 0 then ()
-  else if Seq.length a <= 16 then ()
-  else begin
+  if Seq.length a = 0 then begin
+    assert (Seq.length b = 0);
+    split_blocks_nil a;
+    split_blocks_nil b
+  end else if Seq.length a <= 16 then begin
+    assert (Seq.length b > 0 /\ Seq.length b <= 16);
+    split_blocks_single a;
+    split_blocks_single b;
+    length_cons a [];
+    length_cons b [];
+    index_cons_0 a [];
+    index_cons_0 b []
+  end else begin
+    let ha = Seq.slice a 0 16 in
+    let hb = Seq.slice b 0 16 in
     let ta = Seq.slice a 16 (Seq.length a) in
     let tb = Seq.slice b 16 (Seq.length b) in
     Seq.lemma_len_slice a 16 (Seq.length a);
     Seq.lemma_len_slice b 16 (Seq.length b);
-    split_blocks_length_det ta tb
+    Seq.lemma_len_slice a 0 16;
+    Seq.lemma_len_slice b 0 16;
+    assert (Seq.length ta = Seq.length tb);
+    assert (Seq.length ta < Seq.length a);
+    (* both inputs take the third branch *)
+    split_blocks_cons a;
+    split_blocks_cons b;
+    length_cons ha (split_blocks ta);
+    length_cons hb (split_blocks tb);
+    index_cons_0 ha (split_blocks ta);
+    index_cons_0 hb (split_blocks tb);
+    (* induction hypothesis: the blocks of the tails *)
+    split_blocks_length_det ta tb;
+    let aux (i:nat{i < List.Tot.length (split_blocks a)})
+      : Lemma (Seq.length (List.Tot.index (split_blocks a) i)
+                 = Seq.length (List.Tot.index (split_blocks b) i)) =
+      if i = 0 then () else begin
+        index_cons_succ ha (split_blocks ta) (i - 1);
+        index_cons_succ hb (split_blocks tb) (i - 1);
+        assert (i - 1 < List.Tot.length (split_blocks ta))
+      end
+    in
+    FStar.Classical.forall_intro (FStar.Classical.move_requires aux)
   end
 
 (** Concatenation of blocks: fold_left append empty *)
@@ -573,10 +763,161 @@ let rec fold_append_acc
                            == append acc (fold empty (hd :: tl))         [by above] *)
     Seq.append_assoc acc hd (List.Tot.fold_left (fun a s -> Seq.append a s) Seq.empty tl)
 
-(** split_blocks roundtrip: splitting the concatenation of a well-formed block list
-    recovers the original blocks.
-    Well-formed: each block has 1 <= length <= 16, and all but possibly the last
-    have length exactly 16. This is exactly what split_blocks produces. *)
+(** -------------------------------------------------------------------- **)
+(** The structure of a block list, and the GCTR step                    **)
+(**                                                                       **)
+(** [split_blocks] produces a non-empty list whose blocks all have 1..16 **)
+(** bytes, all but the last exactly 16.  [block_structure] names that    **)
+(** shape; the lemmas below take it apart one constructor at a time.     **)
+(** -------------------------------------------------------------------- **)
+
+let block_structure (bs : list (seq UInt8.t)) : prop =
+  bs =!= [] /\
+  (forall (i:nat{i < List.Tot.length bs - 1}).
+    Seq.length (List.Tot.index bs i) = 16) /\
+  (let last = List.Tot.index bs (List.Tot.length bs - 1) in
+   Seq.length last >= 1 /\ Seq.length last <= 16)
+
+val block_structure_singleton : x:seq UInt8.t{Seq.length x >= 1 /\ Seq.length x <= 16}
+    -> Lemma (block_structure [x])
+let block_structure_singleton x =
+  length_cons x [];
+  index_cons_0 x [];
+  ()
+
+(** In a list of at least two blocks, the first block is not the last one,
+    so it has exactly 16 bytes. *)
+val block_structure_head : x:seq UInt8.t -> l:list (seq UInt8.t)
+    -> Lemma (requires l =!= [] /\ block_structure (x :: l))
+             (ensures Seq.length x = 16)
+let block_structure_head x l =
+  list_length_pos l;
+  length_cons x l;
+  index_cons_0 x l;
+  ()
+
+(** Every block of a structured list has 1..16 bytes. *)
+val block_structure_block : x:seq UInt8.t -> l:list (seq UInt8.t)
+    -> Lemma (requires block_structure (x :: l))
+             (ensures Seq.length x >= 1 /\ Seq.length x <= 16)
+let block_structure_block x l =
+  length_cons x l;
+  index_cons_0 x l;
+  if List.Tot.length l = 0 then begin
+    list_length_zero l;
+    assert (x :: l == [x])
+  end else begin
+    list_length_pos l;
+    assert (0 < List.Tot.length (x :: l) - 1)
+  end
+
+(** The tail of a structured list of at least two blocks is structured. *)
+val block_structure_tail : x:seq UInt8.t -> l:list (seq UInt8.t)
+    -> Lemma (requires l =!= [] /\ block_structure (x :: l))
+             (ensures block_structure l)
+let block_structure_tail x l =
+  length_cons x l;
+  list_length_pos l;
+  index_cons_succ x l (List.Tot.length l - 1);
+  assert (List.Tot.length (x :: l) - 1 = List.Tot.length l);
+  assert (List.Tot.index (x :: l) (List.Tot.length (x :: l) - 1)
+            == List.Tot.index l (List.Tot.length l - 1));
+  let aux (i:nat{i < List.Tot.length l - 1})
+    : Lemma (Seq.length (List.Tot.index l i) = 16) =
+    index_cons_succ x l i;
+    assert (i + 1 < List.Tot.length (x :: l) - 1)
+  in
+  FStar.Classical.forall_intro (FStar.Classical.move_requires aux)
+
+(** A full 16-byte block in front of a structured list keeps it structured. *)
+val block_structure_cons : x:seq UInt8.t{Seq.length x = 16} -> l:list (seq UInt8.t)
+    -> Lemma (requires block_structure l)
+             (ensures block_structure (x :: l))
+let block_structure_cons x l =
+  length_cons x l;
+  list_length_pos l;
+  index_cons_succ x l (List.Tot.length l - 1);
+  assert (List.Tot.length (x :: l) - 1 = List.Tot.length l);
+  assert (List.Tot.index (x :: l) (List.Tot.length (x :: l) - 1)
+            == List.Tot.index l (List.Tot.length l - 1));
+  let aux (i:nat{i < List.Tot.length (x :: l) - 1})
+    : Lemma (Seq.length (List.Tot.index (x :: l) i) = 16) =
+    if i = 0 then index_cons_0 x l else begin
+      index_cons_succ x l (i - 1);
+      assert (i - 1 < List.Tot.length l - 1)
+    end
+  in
+  FStar.Classical.forall_intro (FStar.Classical.move_requires aux)
+
+(** The structure is a statement about lengths only: a list with the same
+    length and the same block lengths as a structured list is structured. *)
+val block_structure_lengths : l1:list (seq UInt8.t) -> l2:list (seq UInt8.t)
+    -> Lemma (requires (
+        List.Tot.length l1 = List.Tot.length l2 /\
+        (forall (i:nat{i < List.Tot.length l1}).
+          Seq.length (List.Tot.index l1 i) = Seq.length (List.Tot.index l2 i)) /\
+        block_structure l1))
+             (ensures block_structure l2)
+let block_structure_lengths l1 l2 =
+  list_length_pos l1;
+  assert (List.Tot.length l2 - 1 = List.Tot.length l1 - 1);
+  assert (Seq.length (List.Tot.index l2 (List.Tot.length l2 - 1))
+            = Seq.length (List.Tot.index l1 (List.Tot.length l1 - 1)));
+  ()
+
+val concat_blocks_singleton : x:seq UInt8.t -> Lemma (concat_blocks [x] == x)
+let concat_blocks_singleton x =
+  Seq.append_empty_l x;
+  ()
+
+val concat_blocks_cons : x:seq UInt8.t -> l:list (seq UInt8.t)
+    -> Lemma (concat_blocks (x :: l) == Seq.append x (concat_blocks l))
+let concat_blocks_cons x l =
+  Seq.append_empty_l x;
+  fold_append_acc x l;
+  ()
+
+(** A non-empty structured list concatenates to at least one byte. *)
+val concat_blocks_length_pos : l:list (seq UInt8.t)
+    -> Lemma (requires block_structure l)
+             (ensures Seq.length (concat_blocks l) >= 1)
+let concat_blocks_length_pos l =
+  match l with
+  | [] -> ()
+  | x :: l' ->
+    block_structure_block x l';
+    concat_blocks_cons x l';
+    Seq.lemma_len_append x (concat_blocks l')
+
+(** Every block of [split_blocks bs] is at most 16 bytes long: the bound
+    half of [split_blocks_nonempty], restated as [all_blocks_bounded],
+    the precondition of [gctr_process].  The trigger is [split_blocks bs]:
+    a lemma statement that applies [gctr_process] to [split_blocks p] has
+    to discharge that precondition on its own, before its proof is checked,
+    and can do so only through this fact. *)
+val split_blocks_bounded : bs:seq UInt8.t{Seq.length bs > 0}
+    -> Lemma (all_blocks_bounded (split_blocks bs))
+    [SMTPat (split_blocks bs)]
+let split_blocks_bounded bs =
+  split_blocks_nonempty bs;
+  let aux (blk : seq UInt8.t)
+    : Lemma (requires List.Tot.memP blk (split_blocks bs))
+            (ensures Seq.length blk <= 16) =
+    split_blocks_nonempty bs;
+    ()
+  in
+  FStar.Classical.forall_intro (FStar.Classical.move_requires aux)
+
+(** GCTR on a non-empty input is the concatenation of the processed
+    blocks: one unfolding of [gctr], as a named equation. *)
+val gctr_cons : encrypt:aes_encrypt_fn_full
+    -> icb:seq UInt8.t{Seq.length icb = 16}
+    -> plaintext:seq UInt8.t{Seq.length plaintext > 0}
+    -> Lemma (gctr encrypt icb plaintext ==
+                concat_blocks (gctr_process encrypt (split_blocks plaintext) icb))
+let gctr_cons encrypt icb plaintext =
+  split_blocks_bounded plaintext;
+  ()
 
 (** Characterize the split_blocks output structure: all blocks except possibly
     the last have length exactly 16, and all have length 1..16. *)
@@ -584,77 +925,89 @@ let rec split_blocks_structure
     (bs : seq UInt8.t)
     : Lemma
       (requires Seq.length bs > 0)
-      (ensures (
-        let blocks = split_blocks bs in
-        blocks =!= [] /\
-        (forall (i:nat{i < List.Tot.length blocks - 1}).
-          Seq.length (List.Tot.index blocks i) = 16) /\
-        (let last = List.Tot.index blocks (List.Tot.length blocks - 1) in
-          Seq.length last >= 1 /\ Seq.length last <= 16)))
+      (ensures block_structure (split_blocks bs))
       (decreases (Seq.length bs)) =
-  if Seq.length bs <= 16 then ()
-  else begin
-    let tl = Seq.slice bs 16 (Seq.length bs) in
-    Seq.lemma_len_slice bs 16 (Seq.length bs);
-    assert (Seq.length tl > 0);
-    split_blocks_structure tl;
+  if Seq.length bs <= 16 then begin
+    split_blocks_single bs;
+    block_structure_singleton bs
+  end else begin
     let hd = Seq.slice bs 0 16 in
+    let tl = Seq.slice bs 16 (Seq.length bs) in
+    Seq.lemma_len_slice bs 0 16;
+    Seq.lemma_len_slice bs 16 (Seq.length bs);
     assert (Seq.length hd = 16);
-    let tl_blocks = split_blocks tl in
-    let blocks = split_blocks bs in
-    assert (blocks == hd :: tl_blocks)
+    assert (Seq.length tl > 0);
+    assert (Seq.length tl < Seq.length bs);
+    split_blocks_structure tl;
+    split_blocks_cons bs;
+    block_structure_cons hd (split_blocks tl)
   end
 
 (** Key lemma: split_blocks (concat_blocks blocks) == blocks
     when blocks satisfy the split_blocks structure (all but last = 16 bytes,
     all 1..16 bytes, non-empty list).
-    Proof by induction on the block list. *)
-#push-options "--z3rlimit 300 --fuel 2 --ifuel 1"
+    Proof by induction on the block list.  A single block may have any
+    length 1..16, so the singleton list is handled separately. *)
 let rec split_blocks_concat_roundtrip
     (blocks : list (seq UInt8.t))
     : Lemma
-      (requires (
-        blocks =!= [] /\
-        (forall (i:nat{i < List.Tot.length blocks - 1}).
-          Seq.length (List.Tot.index blocks i) = 16) /\
-        (let last = List.Tot.index blocks (List.Tot.length blocks - 1) in
-          Seq.length last >= 1 /\ Seq.length last <= 16)))
+      (requires block_structure blocks)
       (ensures split_blocks (concat_blocks blocks) == blocks)
       (decreases blocks) =
   match blocks with
-  | [single] ->
-    (* concat_blocks [single] = single (fold_left append empty [single] = append empty single = single) *)
-    Seq.append_empty_l single;
-    (* split_blocks single: since 1 <= length single <= 16, returns [single] *)
-    assert (Seq.length single >= 1 /\ Seq.length single <= 16)
+  | [] -> ()
   | hd :: tl ->
-    (* hd has length 16 (not the last block) *)
-    assert (Seq.length hd = 16);
-    (* concat_blocks (hd :: tl) = append hd (concat_blocks tl) *)
-    fold_append_acc Seq.empty blocks;
-    Seq.append_empty_l hd;
-    fold_append_acc hd tl;
-    (* concat_blocks (hd :: tl) == append hd (concat_blocks tl) *)
-    let cat_tl = concat_blocks tl in
-    let cat_all = concat_blocks blocks in
-    assert (cat_all == Seq.append hd cat_tl);
-    (* concat_blocks tl has length > 0 (tl is non-empty with 1..16 byte blocks) *)
-    fold_append_length tl;
-    (* The fold total length of tl > 0 since tl is non-empty and last block >= 1 *)
-    (* split_blocks (append hd cat_tl): since length >= 17 (16 + at least 1),
-       it takes first 16 bytes = hd, then recurses on rest = cat_tl *)
-    assert (Seq.length cat_all = Seq.length hd + Seq.length cat_tl);
-    assert (Seq.length cat_all > 16);
-    (* slice 0 16 of (append hd cat_tl) == hd since length hd = 16 *)
-    Seq.lemma_eq_intro (Seq.slice cat_all 0 16) hd;
-    (* slice 16 len of (append hd cat_tl) == cat_tl *)
-    Seq.lemma_eq_intro (Seq.slice cat_all 16 (Seq.length cat_all)) cat_tl;
-    (* Recursive case: split_blocks cat_tl == tl *)
-    split_blocks_concat_roundtrip tl
-#pop-options
+    length_cons hd tl;
+    if List.Tot.length tl = 0 then begin
+      list_length_zero tl;
+      assert (blocks == [hd]);
+      concat_blocks_singleton hd;
+      block_structure_block hd tl;
+      assert (Seq.length hd >= 1);
+      split_blocks_single hd
+    end else begin
+      list_length_pos tl;
+      block_structure_head hd tl;
+      block_structure_tail hd tl;
+      split_blocks_concat_roundtrip tl;
+      concat_blocks_cons hd tl;
+      concat_blocks_length_pos tl;
+      let cat_tl = concat_blocks tl in
+      let cat_all = concat_blocks blocks in
+      assert (cat_all == Seq.append hd cat_tl);
+      Seq.lemma_len_append hd cat_tl;
+      assert (Seq.length cat_all > 16);
+      (* the concatenation takes the third branch of split_blocks *)
+      split_blocks_cons cat_all;
+      Seq.lemma_len_slice cat_all 0 16;
+      (* its first 16 bytes are hd *)
+      let aux1 (k:nat{k < 16})
+        : Lemma (Seq.index (Seq.slice cat_all 0 16) k == Seq.index hd k) =
+        Seq.lemma_index_slice cat_all 0 16 k;
+        Seq.lemma_index_app1 hd cat_tl k
+      in
+      FStar.Classical.forall_intro (FStar.Classical.move_requires aux1);
+      Seq.lemma_eq_intro (Seq.slice cat_all 0 16) hd;
+      (* its remaining bytes are cat_tl *)
+      Seq.lemma_len_slice cat_all 16 (Seq.length cat_all);
+      let aux2 (k:nat{k < Seq.length cat_tl})
+        : Lemma (Seq.index (Seq.slice cat_all 16 (Seq.length cat_all)) k
+                   == Seq.index cat_tl k) =
+        Seq.lemma_index_slice cat_all 16 (Seq.length cat_all) k;
+        Seq.lemma_index_app2 hd cat_tl (k + 16)
+      in
+      FStar.Classical.forall_intro (FStar.Classical.move_requires aux2);
+      Seq.lemma_eq_intro (Seq.slice cat_all 16 (Seq.length cat_all)) cat_tl;
+      assert (split_blocks cat_all == hd :: split_blocks cat_tl);
+      assert (split_blocks cat_tl == tl);
+      assert (split_blocks cat_all == hd :: tl)
+    end
 
-(** gctr_process output has the split_blocks structure when the input does *)
-let rec gctr_process_preserves_structure
+(** gctr_process output has the split_blocks structure when the input does.
+    No induction is needed: the output has as many blocks as the input, of
+    the same lengths ([gctr_process_lengths]), and the structure is a
+    statement about lengths only ([block_structure_lengths]). *)
+val gctr_process_preserves_structure
     (encrypt : aes_encrypt_fn_full)
     (bs : list (seq UInt8.t))
     (cb : seq UInt8.t{Seq.length cb = 16})
@@ -673,12 +1026,9 @@ let rec gctr_process_preserves_structure
           Seq.length (List.Tot.index rs i) = 16) /\
         (let last = List.Tot.index rs (List.Tot.length rs - 1) in
           Seq.length last >= 1 /\ Seq.length last <= 16)))
-      (decreases bs) =
-  match bs with
-  | [single] -> ()
-  | blk :: rest ->
-    gctr_process_preserves_structure encrypt rest (incr32 cb);
-    gctr_process_lengths encrypt bs cb
+let gctr_process_preserves_structure encrypt bs cb =
+  gctr_process_lengths encrypt bs cb;
+  block_structure_lengths bs (gctr_process encrypt bs cb)
 
 (** Splitting and re-concatenating is the identity *)
 #push-options "--z3rlimit 300 --fuel 2 --ifuel 1"
@@ -713,98 +1063,101 @@ let rec split_blocks_concat_inverse (bs : seq UInt8.t)
 #pop-options
 
 (** Main theorem: GCTR is its own inverse *)
-#push-options "--z3rlimit 300 --fuel 1 --ifuel 0"
 val gctr_involutive : encrypt:aes_encrypt_fn_full
     -> icb:seq UInt8.t{Seq.length icb = 16}
     -> plaintext:seq UInt8.t
     -> Lemma (gctr encrypt icb (gctr encrypt icb plaintext) == plaintext)
 let gctr_involutive encrypt icb plaintext =
   if Seq.length plaintext = 0 then begin
-    (* gctr on empty = empty, second application also empty *)
-    assert (gctr encrypt icb plaintext == Seq.empty);
-    assert (gctr encrypt icb Seq.empty == Seq.empty)
+    (* a sequence of length zero is the empty sequence, and GCTR of the
+       empty sequence is the empty sequence *)
+    Seq.lemma_eq_intro plaintext (Seq.empty #UInt8.t);
+    gctr_empty encrypt icb
   end else begin
     let blocks = split_blocks plaintext in
     split_blocks_nonempty plaintext;
     split_blocks_structure plaintext;
     let ct_blocks = gctr_process encrypt blocks icb in
-    (* ct_blocks preserves structure *)
-    gctr_process_bounded encrypt blocks icb;
     gctr_process_preserves_structure encrypt blocks icb;
-    gctr_process_lengths encrypt blocks icb;
-    (* ct = concat_blocks ct_blocks by definition of gctr *)
-    let ct = gctr encrypt icb plaintext in
-    assert (ct == concat_blocks ct_blocks);
-    gctr_length encrypt icb plaintext;
-    assert (Seq.length ct > 0);
-    (* split_blocks ct == ct_blocks (roundtrip: split what we just concatenated) *)
     split_blocks_concat_roundtrip ct_blocks;
-    assert (split_blocks ct == ct_blocks);
-    (* Second pass: gctr_process on ct_blocks with same icb recovers blocks *)
     gctr_process_involutive encrypt blocks icb;
-    assert (gctr_process encrypt ct_blocks icb == blocks);
-    (* gctr encrypt icb ct == concat_blocks (gctr_process encrypt (split_blocks ct) icb)
-                           == concat_blocks blocks == plaintext *)
-    split_blocks_concat_inverse plaintext;
-    assert (concat_blocks blocks == plaintext);
-    (* Final: gctr encrypt icb ct == concat_blocks (gctr_process encrypt ct_blocks icb)
-                                  == concat_blocks blocks == plaintext *)
-    assert (gctr encrypt icb ct == concat_blocks (gctr_process encrypt (split_blocks ct) icb))
+    (* ct is the concatenation of the processed blocks ... *)
+    gctr_cons encrypt icb plaintext;
+    gctr_length encrypt icb plaintext;
+    (* ... so splitting it again recovers those blocks *)
+    assert (split_blocks (gctr encrypt icb plaintext) == ct_blocks);
+    (* and the second pass concatenates the restored blocks *)
+    gctr_cons encrypt icb (gctr encrypt icb plaintext);
+    assert (gctr encrypt icb (gctr encrypt icb plaintext) == concat_blocks blocks);
+    split_blocks_concat_inverse plaintext
   end
-#pop-options
 
 (** -------------------------------------------------------------------- **)
 (** SP 800-38D Section 7.1 -- GCM-AE (Authenticated Encryption)         **)
 (** -------------------------------------------------------------------- **)
 
-(** SP 800-38D bound: input sizes must fit in a 64-bit bit-length field.
-    This is 2^61 bytes = 2 exabytes, satisfied by all practical inputs. *)
-val gcm_encrypt :
-    encrypt:aes_encrypt_fn_full
-    -> key:seq UInt8.t{Seq.length key = key_size}
+(** The hash subkey H = E_K(0^128). *)
+let gcm_hash_subkey (encrypt : aes_encrypt_fn_full) : Spec.GaloisField.gf128 =
+  let zero_block : (s:seq UInt8.t{Seq.length s = 16}) = Seq.create 16 0uy in
+  Spec.GaloisField.bs_to_gf (encrypt zero_block)
+
+(** The GHASH input pad(A) || pad(C) || len64(A) || len64(C).  Its length
+    is a multiple of 16 ([ghash_input_mod16]). *)
+let gcm_ghash_input
+    (aad : seq UInt8.t{Seq.length aad * 8 < pow2 64})
+    (ct : seq UInt8.t{Seq.length ct * 8 < pow2 64})
+  : (input:seq UInt8.t{Seq.length input % 16 = 0}) =
+  let len_a = UInt64.uint_to_t (Seq.length aad * 8) in
+  let len_c = UInt64.uint_to_t (Seq.length ct * 8) in
+  let input = Seq.append (pad_to_16 aad)
+                (Seq.append (pad_to_16 ct)
+                            (Seq.append (uint64_to_be_bytes len_a)
+                                        (uint64_to_be_bytes len_c))) in
+  ghash_input_mod16 (pad_to_16 aad) (pad_to_16 ct)
+                    (uint64_to_be_bytes len_a) (uint64_to_be_bytes len_c);
+  input
+
+(** The authentication tag T = MSB_128(GCTR_K(J0, S)) with
+    S = GHASH_H(gcm_ghash_input A C), i.e. S XOR E_K(J0), truncated to
+    tag_size = 16 bytes. *)
+val gcm_tag : encrypt:aes_encrypt_fn_full
     -> nonce:seq UInt8.t{Seq.length nonce = nonce_size}
     -> aad:seq UInt8.t{Seq.length aad * 8 < pow2 64}
-    -> plaintext:seq UInt8.t{Seq.length plaintext * 8 < pow2 64}
-    -> Tot (seq UInt8.t & seq UInt8.t)
+    -> ct:seq UInt8.t{Seq.length ct * 8 < pow2 64}
+    -> Tot (t:seq UInt8.t{Seq.length t = tag_size})
+let gcm_tag encrypt nonce aad ct =
+  let h = gcm_hash_subkey encrypt in
+  let j0 = make_j0 nonce in
+  let s = ghash h (gcm_ghash_input aad ct) in
+  let full = xor_bytes (Spec.GaloisField.gf_to_bs s) (encrypt j0) in
+  Seq.lemma_len_slice full 0 tag_size;
+  Seq.slice full 0 tag_size
+
+(** Result of GCM encryption: the ciphertext, as long as the plaintext
+    and within the SP 800-38D 64-bit bound, and the full tag. *)
+type gcm_result (plaintext : seq UInt8.t) = {
+  ct : c:seq UInt8.t{Seq.length c = Seq.length plaintext /\
+                     Seq.length c * 8 < pow2 64};
+  tag : t:seq UInt8.t{Seq.length t = tag_size};
+}
+
+(** GCM authenticated encryption (SP 800-38D Algorithm 4.1).  The key is
+    carried for interface compatibility only; [encrypt] is the block
+    cipher already keyed with it. *)
 let gcm_encrypt (encrypt : aes_encrypt_fn_full)
                 (key : seq UInt8.t{Seq.length key = key_size})
                 (nonce : seq UInt8.t{Seq.length nonce = nonce_size})
                 (aad : seq UInt8.t{Seq.length aad * 8 < pow2 64})
                 (plaintext : seq UInt8.t{Seq.length plaintext * 8 < pow2 64})
-    : (seq UInt8.t & seq UInt8.t) =
-  (* Step 1: H = E_K(0^128) *)
-  let zero_block : (s:seq UInt8.t{Seq.length s = 16}) = Seq.create 16 0uy in
-  (* encrypt returns exactly 16 bytes by aes_encrypt_fn_full's postcondition *)
-  let h_bytes : (s:seq UInt8.t{Seq.length s = 16}) = encrypt zero_block in
-  let h = Spec.GaloisField.bs_to_gf h_bytes in
-  (* Step 2: J0 = nonce || 0x00000001 (for 96-bit nonce) *)
+    : Tot (gcm_result plaintext) =
+  (* Step 2: J0 = nonce || 0x00000001 *)
   let j0 = make_j0 nonce in
-  (* Step 3: C = GCTR_K(inc32(J0), P) *)
+  (* Step 3: C = GCTR_K(inc32(J0), P).  gctr is length-preserving, so the
+     64-bit bound carries over from the plaintext to the ciphertext. *)
   let ct = gctr encrypt (incr32 j0) plaintext in
-  (* Step 4: Compute GHASH input = pad(A) || pad(C) || len(A) || len(C) *)
-  (* gctr is length-preserving: Seq.length ct = Seq.length plaintext.
-     The precondition Seq.length plaintext * 8 < pow2 64 carries through. *)
   gctr_length encrypt (incr32 j0) plaintext;
-  let len_a = UInt64.uint_to_t (Seq.length aad * 8) in
-  let len_c = UInt64.uint_to_t (Seq.length ct * 8) in
-  let ghash_input = Seq.append (pad_to_16 aad)
-                      (Seq.append (pad_to_16 ct)
-                        (Seq.append (uint64_to_be_bytes len_a)
-                                    (uint64_to_be_bytes len_c))) in
-  (* Discharge the divisibility by 16 using the ghash_input_mod16 helper.
-     pad_to_16 aad and pad_to_16 ct have length % 16 = 0 by their return types.
-     uint64_to_be_bytes len_a and len_c each have length = 8. *)
-  ghash_input_mod16 (pad_to_16 aad) (pad_to_16 ct)
-                    (uint64_to_be_bytes len_a) (uint64_to_be_bytes len_c);
-  (* Step 5: S = GHASH_H(ghash_input) *)
-  let s = ghash h ghash_input in
-  (* Step 6: T = MSB_t(GCTR_K(J0, S)) *)
-  let s_bytes = Spec.GaloisField.gf_to_bs s in
-  (* encrypt returns 16 bytes by aes_encrypt_fn_full *)
-  let encrypted_s : (r:seq UInt8.t{Seq.length r = 16}) = encrypt j0 in
-  let tag = xor_bytes s_bytes encrypted_s in
-  let tag' = Seq.slice tag 0 tag_size in
-  (ct, tag')
+  (* Steps 1, 4, 5, 6: the tag over pad(A) || pad(C) || len(A) || len(C) *)
+  { ct = ct; tag = gcm_tag encrypt nonce aad ct }
 
 (** -------------------------------------------------------------------- **)
 (** SP 800-38D Section 7.2 -- GCM-AD (Authenticated Decryption)         **)
@@ -822,14 +1175,8 @@ let rec constant_eq_go (a b : seq UInt8.t{Seq.length a = Seq.length b})
 let constant_eq (a b : seq UInt8.t{Seq.length a = Seq.length b}) : bool =
   UInt8.v (constant_eq_go a b 0 0uy) = 0
 
-val gcm_decrypt :
-    encrypt:aes_encrypt_fn_full
-    -> key:seq UInt8.t{Seq.length key = key_size}
-    -> nonce:seq UInt8.t{Seq.length nonce = nonce_size}
-    -> aad:seq UInt8.t{Seq.length aad * 8 < pow2 64}
-    -> ct:seq UInt8.t{Seq.length ct * 8 < pow2 64}
-    -> tag:seq UInt8.t{Seq.length tag = tag_size}
-    -> Tot (option (seq UInt8.t))
+(** Recompute the tag over A and C, accept only when it equals the tag
+    that was sent, and then GCTR the ciphertext. *)
 let gcm_decrypt (encrypt : aes_encrypt_fn_full)
                 (key : seq UInt8.t{Seq.length key = key_size})
                 (nonce : seq UInt8.t{Seq.length nonce = nonce_size})
@@ -837,100 +1184,66 @@ let gcm_decrypt (encrypt : aes_encrypt_fn_full)
                 (ct : seq UInt8.t{Seq.length ct * 8 < pow2 64})
                 (tag : seq UInt8.t{Seq.length tag = tag_size})
     : option (seq UInt8.t) =
-  (* Recompute the tag using the same steps as gcm_encrypt *)
-  let zero_block : (s:seq UInt8.t{Seq.length s = 16}) = Seq.create 16 0uy in
-  let h_bytes : (s:seq UInt8.t{Seq.length s = 16}) = encrypt zero_block in
-  let h = Spec.GaloisField.bs_to_gf h_bytes in
-  let j0 = make_j0 nonce in
-  (* aad bound from precondition; ct bound from refined input type (SP 800-38D §5.2.1.1). *)
-  let len_a = UInt64.uint_to_t (Seq.length aad * 8) in
-  let len_c = UInt64.uint_to_t (Seq.length ct * 8) in
-  let ghash_input = Seq.append (pad_to_16 aad)
-                      (Seq.append (pad_to_16 ct)
-                        (Seq.append (uint64_to_be_bytes len_a)
-                                    (uint64_to_be_bytes len_c))) in
-  (* Discharge the divisibility by 16 using the ghash_input_mod16 helper. *)
-  ghash_input_mod16 (pad_to_16 aad) (pad_to_16 ct)
-                    (uint64_to_be_bytes len_a) (uint64_to_be_bytes len_c);
-  let s = ghash h ghash_input in
-  let s_bytes = Spec.GaloisField.gf_to_bs s in
-  let encrypted_s : (r:seq UInt8.t{Seq.length r = 16}) = encrypt j0 in
-  let computed_tag = xor_bytes s_bytes encrypted_s in
-  (* computed_tag has length 16 = tag_size, so the slice is in bounds *)
-  let computed_tag' : (r:seq UInt8.t{Seq.length r = tag_size}) =
-    Seq.slice computed_tag 0 tag_size in
-  (* constant_eq requires equal lengths; both sides have length tag_size = 16 *)
-  if constant_eq tag computed_tag' then
-    Some (gctr encrypt (incr32 j0) ct)
-  else
-    None
+  if constant_eq tag (gcm_tag encrypt nonce aad ct)
+  then Some (gctr encrypt (incr32 (make_j0 nonce)) ct)
+  else None
 
 (** -------------------------------------------------------------------- **)
 (** Correctness properties                                               **)
 (** -------------------------------------------------------------------- **)
 
-(** Sub-lemma: gcm_encrypt tag has exactly tag_size bytes.
-    Proof:
-    - xor_bytes s_bytes encrypted_s has length = Seq.length s_bytes = 16
-      (s_bytes = gf_to_bs s, which has length 16 by the gf_to_bs return type;
-       encrypted_s has length 16 by aes_encrypt_fn_full).
-    - Seq.slice tag 0 tag_size where tag_size = 16 = Seq.length tag
-      gives a sequence of length tag_size.
-    Z3 can close this from the return-type refinements alone. *)
+(** Sub-lemma: gcm_encrypt returns a ciphertext as long as the plaintext
+    and a tag of exactly tag_size bytes.  Both are field refinements of
+    the result record of [gcm_encrypt]. *)
 val gcm_encrypt_tag_length :
     encrypt:aes_encrypt_fn_full
     -> key:seq UInt8.t{Seq.length key = key_size}
     -> nonce:seq UInt8.t{Seq.length nonce = nonce_size}
-    -> aad:seq UInt8.t
-    -> pt:seq UInt8.t
-    -> Lemma (requires (Seq.length pt * 8 < pow2 64 /\ Seq.length aad * 8 < pow2 64))
-             (ensures (
-               let (_, tag) = gcm_encrypt encrypt key nonce aad pt in
-               Seq.length tag = tag_size))
-let gcm_encrypt_tag_length encrypt key nonce aad pt =
-  (* Unfold gcm_encrypt enough for Z3 to see the tag construction.
-     tag' = Seq.slice (xor_bytes s_bytes encrypted_s) 0 tag_size
-     where s_bytes has length 16 (gf_to_bs), encrypted_s has length 16 (encrypt),
-     so xor_bytes returns length 16, and Seq.slice 0 16 of a 16-byte seq has length 16. *)
-  let zero_block : (s:seq UInt8.t{Seq.length s = 16}) = Seq.create 16 0uy in
-  let h_bytes = encrypt zero_block in
-  let h = Spec.GaloisField.bs_to_gf h_bytes in
-  let j0 = make_j0 nonce in
-  let ct = gctr encrypt (incr32 j0) pt in
-  gctr_length encrypt (incr32 j0) pt;
-  let len_a = UInt64.uint_to_t (Seq.length aad * 8) in
-  let len_c = UInt64.uint_to_t (Seq.length ct * 8) in
-  ghash_input_mod16 (pad_to_16 aad) (pad_to_16 ct)
-                    (uint64_to_be_bytes len_a) (uint64_to_be_bytes len_c);
-  let ghash_input = Seq.append (pad_to_16 aad)
-                      (Seq.append (pad_to_16 ct)
-                        (Seq.append (uint64_to_be_bytes len_a)
-                                    (uint64_to_be_bytes len_c))) in
-  let s = ghash h ghash_input in
-  let s_bytes = Spec.GaloisField.gf_to_bs s in
-  let encrypted_s : (r:seq UInt8.t{Seq.length r = 16}) = encrypt j0 in
-  let full_tag = xor_bytes s_bytes encrypted_s in
-  assert (Seq.length full_tag = 16);
-  assert (Seq.length (Seq.slice full_tag 0 tag_size) = tag_size)
+    -> aad:seq UInt8.t{Seq.length aad * 8 < pow2 64}
+    -> pt:seq UInt8.t{Seq.length pt * 8 < pow2 64}
+    -> Lemma (
+        let r = gcm_encrypt encrypt key nonce aad pt in
+        Seq.length r.ct = Seq.length pt /\ Seq.length r.tag = tag_size)
+let gcm_encrypt_tag_length encrypt key nonce aad pt = ()
 
 (** Invariant: constant_eq_go a b i acc = 0 iff acc = 0 and a[i..] == b[i..] *)
 
+(** A byte is zero exactly when its value is ([UInt8.v] is injective and
+    [UInt8.v 0uy = 0]). *)
+private val v_zero_iff : z:UInt8.t -> Lemma (UInt8.v z = 0 <==> z == 0uy)
+let v_zero_iff z =
+  if UInt8.v z = 0 then UInt8.v_inj z 0uy
+  else ()
+
 (** Helper: logor acc x = 0 iff acc = 0 and x = 0.
-    Z3's bitvector theory handles this directly: OR of two non-negative
-    integers is zero iff both are zero. *)
+    An OR is at least each of its operands ([U.logor_ge]), so it is zero
+    only when both operands are; conversely [0uy] OR [0uy] is [0uy]
+    ([F.v_logor_0]). *)
 private val logor_zero_iff : acc:UInt8.t -> x:UInt8.t
     -> Lemma (UInt8.v (UInt8.logor acc x) = 0 <==> (UInt8.v acc = 0 /\ UInt8.v x = 0))
 let logor_zero_iff acc x =
-  (* Z3 bitvector decision procedure: logor a b = 0 <==> a = 0 /\ b = 0 *)
-  assert (UInt.logor #8 (UInt8.v acc) (UInt8.v x) = 0 <==>
-          (UInt8.v acc = 0 /\ UInt8.v x = 0))
+  F.v_logor acc x;
+  U.logor_ge #8 (UInt8.v acc) (UInt8.v x);
+  if UInt8.v acc = 0 && UInt8.v x = 0 then begin
+    v_zero_iff acc;
+    v_zero_iff x;
+    F.v_logor_0 0uy
+  end else ()
 
-(** Helper: logxor a b = 0 iff a = b.
-    Z3 bitvector theory: XOR is zero exactly when operands are equal. *)
+(** Helper: logxor a b = 0 iff a = b.  The XOR of two distinct bytes is
+    nonzero ([U.logxor_neq_nonzero]); conversely [b] XOR [b] is [0uy]
+    ([F.v_logxor_self]). *)
 private val logxor_zero_iff : a:UInt8.t -> b:UInt8.t
     -> Lemma (UInt8.v (UInt8.logxor a b) = 0 <==> a == b)
 let logxor_zero_iff a b =
-  assert (UInt.logxor #8 (UInt8.v a) (UInt8.v b) = 0 <==> UInt8.v a = UInt8.v b)
+  F.v_logxor a b;
+  if UInt8.v a = UInt8.v b then begin
+    UInt8.v_inj a b;
+    F.v_logxor_self b
+  end else begin
+    U.logxor_neq_nonzero #8 (UInt8.v a) (UInt8.v b);
+    ()
+  end
 
 (** Main induction: constant_eq_go a b i acc = 0 <==> acc = 0 /\ Seq.equal (slice a i n) (slice b i n) *)
 #push-options "--z3rlimit 300 --fuel 1 --ifuel 0"
@@ -972,147 +1285,6 @@ let constant_eq_correct a b =
   else ()
 #pop-options
 
-(** Sub-lemma: gcm_encrypt and gcm_decrypt compute the same GHASH tag.
-    When encrypt/nonce/aad/ct are fixed, both functions compute
-    H = E_K(0), J0 = nonce||1, then GHASH(pad(aad)||pad(ct)||len) XOR E_K(J0).
-    By functional determinism (same arguments => same result), both tags agree. *)
-(** PLACEHOLDER: proves True via elaborate let-bindings that disguise the
-    vacuous postcondition. The actual GCM tag equality property (decrypt
-    recomputes the same GHASH tag as encrypt) is structurally obvious but
-    not stated in the ensures clause. Renamed to be honest. *)
-val gcm_tag_equality_placeholder :
-    encrypt:aes_encrypt_fn_full
-    -> nonce:seq UInt8.t{Seq.length nonce = nonce_size}
-    -> aad:seq UInt8.t
-    -> ct:seq UInt8.t
-    -> Lemma (requires (Seq.length aad * 8 < pow2 64 /\ Seq.length ct * 8 < pow2 64))
-             (ensures (
-               let zero_block : (s:seq UInt8.t{Seq.length s = 16}) = Seq.create 16 0uy in
-               let h = Spec.GaloisField.bs_to_gf (encrypt zero_block) in
-               let j0 = make_j0 nonce in
-               let len_a = UInt64.uint_to_t (Seq.length aad * 8) in
-               let len_c = UInt64.uint_to_t (Seq.length ct * 8) in
-               True (* PLACEHOLDER: ensures is True despite let-bindings above *)))
-let gcm_tag_equality_placeholder encrypt nonce aad ct = ()
-
-(** Encryption followed by decryption recovers the plaintext.
-    Proof depends on:
-      (1) gcm_encrypt_tag_length: tag has length tag_size (PROVED).
-      (2) gcm_tag_equality_placeholder: decrypt recomputes the same GHASH tag (PLACEHOLDER — proves True).
-      (3) constant_eq_correct: constant_eq returns true on equal tags (PROVED).
-      (4) gctr_involutive: gctr(encrypt, icb, gctr(encrypt, icb, pt)) = pt (PROVED).
-
-    The proof manually inlines the key computation steps from gcm_encrypt and
-    gcm_decrypt to guide Z3 through the structural identity of the tag
-    computation and the application of gctr_involutive. *)
-(** Helper: the tag computed by gcm_decrypt on the ciphertext from gcm_encrypt
-    equals the tag returned by gcm_encrypt. This is by structural identity:
-    both compute H, J0, GHASH, and XOR with E_K(J0) using the same inputs. *)
-#push-options "--z3rlimit 300 --fuel 0 --ifuel 0"
-private val gcm_decrypt_recomputes_tag :
-    encrypt:aes_encrypt_fn_full
-    -> key:seq UInt8.t{Seq.length key = key_size}
-    -> nonce:seq UInt8.t{Seq.length nonce = nonce_size}
-    -> aad:seq UInt8.t{Seq.length aad * 8 < pow2 64}
-    -> pt:seq UInt8.t{Seq.length pt * 8 < pow2 64}
-    -> Lemma (
-        let (ct, tag) = gcm_encrypt encrypt key nonce aad pt in
-        Seq.length tag = tag_size /\
-        Seq.length ct * 8 < pow2 64 /\
-        (let zero_block : (s:seq UInt8.t{Seq.length s = 16}) = Seq.create 16 0uy in
-         let h_bytes : (s:seq UInt8.t{Seq.length s = 16}) = encrypt zero_block in
-         let h = Spec.GaloisField.bs_to_gf h_bytes in
-         let j0 = make_j0 nonce in
-         let icb = incr32 j0 in
-         gctr_length encrypt icb pt;
-         let len_a = UInt64.uint_to_t (Seq.length aad * 8) in
-         let len_c = UInt64.uint_to_t (Seq.length ct * 8) in
-         let ghash_input = Seq.append (pad_to_16 aad)
-                            (Seq.append (pad_to_16 ct)
-                              (Seq.append (uint64_to_be_bytes len_a)
-                                          (uint64_to_be_bytes len_c))) in
-         ghash_input_mod16 (pad_to_16 aad) (pad_to_16 ct)
-                           (uint64_to_be_bytes len_a) (uint64_to_be_bytes len_c);
-         let s = ghash h ghash_input in
-         let s_bytes = Spec.GaloisField.gf_to_bs s in
-         let encrypted_s : (r:seq UInt8.t{Seq.length r = 16}) = encrypt j0 in
-         let computed_tag = xor_bytes s_bytes encrypted_s in
-         let computed_tag' = Seq.slice computed_tag 0 tag_size in
-         computed_tag' == tag))
-let gcm_decrypt_recomputes_tag encrypt key nonce aad pt =
-  let zero_block : (s:seq UInt8.t{Seq.length s = 16}) = Seq.create 16 0uy in
-  let h_bytes = encrypt zero_block in
-  let h = Spec.GaloisField.bs_to_gf h_bytes in
-  let j0 = make_j0 nonce in
-  let icb = incr32 j0 in
-  let ct = gctr encrypt icb pt in
-  gctr_length encrypt icb pt;
-  let len_a = UInt64.uint_to_t (Seq.length aad * 8) in
-  let len_c = UInt64.uint_to_t (Seq.length ct * 8) in
-  ghash_input_mod16 (pad_to_16 aad) (pad_to_16 ct)
-                    (uint64_to_be_bytes len_a) (uint64_to_be_bytes len_c);
-  let ghash_input = Seq.append (pad_to_16 aad)
-                      (Seq.append (pad_to_16 ct)
-                        (Seq.append (uint64_to_be_bytes len_a)
-                                    (uint64_to_be_bytes len_c))) in
-  let s = ghash h ghash_input in
-  let s_bytes = Spec.GaloisField.gf_to_bs s in
-  let encrypted_s : (r:seq UInt8.t{Seq.length r = 16}) = encrypt j0 in
-  let full_tag = xor_bytes s_bytes encrypted_s in
-  let tag = Seq.slice full_tag 0 tag_size in
-  assert (Seq.length tag = tag_size)
-#pop-options
-
-#push-options "--z3rlimit 300 --fuel 1 --ifuel 0"
-val gcm_roundtrip :
-    encrypt:aes_encrypt_fn_full
-    -> key:seq UInt8.t{Seq.length key = key_size}
-    -> nonce:seq UInt8.t{Seq.length nonce = nonce_size}
-    -> aad:seq UInt8.t
-    -> pt:seq UInt8.t
-    -> Lemma (requires (Seq.length pt * 8 < pow2 64 /\ Seq.length aad * 8 < pow2 64))
-             (ensures (
-               let (ct, tag) = gcm_encrypt encrypt key nonce aad pt in
-               Seq.length tag = tag_size /\
-               gcm_decrypt encrypt key nonce aad ct tag == Some pt))
-let gcm_roundtrip encrypt key nonce aad pt =
-  (* Step 1: Establish tag length and ct length bound *)
-  gcm_encrypt_tag_length encrypt key nonce aad pt;
-  let zero_block : (s:seq UInt8.t{Seq.length s = 16}) = Seq.create 16 0uy in
-  let h_bytes = encrypt zero_block in
-  let h = Spec.GaloisField.bs_to_gf h_bytes in
-  let j0 = make_j0 nonce in
-  let icb = incr32 j0 in
-  let ct = gctr encrypt icb pt in
-  gctr_length encrypt icb pt;
-  (* ct has same length as pt, so ct * 8 < pow2 64 *)
-  assert (Seq.length ct = Seq.length pt);
-  assert (Seq.length ct * 8 < pow2 64);
-  (* Step 2: Show decrypt recomputes same tag *)
-  let len_a = UInt64.uint_to_t (Seq.length aad * 8) in
-  let len_c = UInt64.uint_to_t (Seq.length ct * 8) in
-  ghash_input_mod16 (pad_to_16 aad) (pad_to_16 ct)
-                    (uint64_to_be_bytes len_a) (uint64_to_be_bytes len_c);
-  let ghash_input = Seq.append (pad_to_16 aad)
-                      (Seq.append (pad_to_16 ct)
-                        (Seq.append (uint64_to_be_bytes len_a)
-                                    (uint64_to_be_bytes len_c))) in
-  let s = ghash h ghash_input in
-  let s_bytes = Spec.GaloisField.gf_to_bs s in
-  let encrypted_s : (r:seq UInt8.t{Seq.length r = 16}) = encrypt j0 in
-  let full_tag = xor_bytes s_bytes encrypted_s in
-  let tag = Seq.slice full_tag 0 tag_size in
-  (* The tag computed by decrypt is identical — same h, j0, ghash_input, s, encrypted_s *)
-  let computed_tag' = Seq.slice (xor_bytes s_bytes encrypted_s) 0 tag_size in
-  assert (computed_tag' == tag);
-  (* Step 3: constant_eq tag tag = true *)
-  constant_eq_correct tag tag;
-  assert (constant_eq tag computed_tag' = true);
-  (* Step 4: decrypt returns Some (gctr encrypt icb ct) = Some pt *)
-  gctr_involutive encrypt icb pt;
-  assert (gctr encrypt icb ct == pt)
-#pop-options
-
 (** Sub-lemma: constant_eq returns false on distinct inputs of equal length.
     Directly dual to constant_eq_correct. *)
 val constant_eq_neq :
@@ -1126,11 +1298,66 @@ let constant_eq_neq a b =
      Since constant_eq returns bool, <> true is = false, i.e. not (constant_eq a b). *)
   constant_eq_correct a b
 
-(** Tag tampering is detected: modifying any byte of the tag causes
-    decryption to fail.
-    Proof: gcm_decrypt recomputes the tag identically to gcm_encrypt (structural
-    identity of the computation), then checks constant_eq. Since bad_tag =!= good_tag,
-    constant_eq returns false (by constant_eq_neq), and decrypt returns None. *)
+(** Sub-lemma: decrypting with the tag that gcm_encrypt computed returns
+    the plaintext.  Both functions build the tag with the same term
+    [gcm_tag encrypt nonce aad ct], so the comparison is between two
+    identical sequences, and GCTR is its own inverse ([gctr_involutive]). *)
+#push-options "--z3rlimit 300 --fuel 1 --ifuel 0"
+private val gcm_decrypt_reencrypt :
+    encrypt:aes_encrypt_fn_full
+    -> key:seq UInt8.t{Seq.length key = key_size}
+    -> nonce:seq UInt8.t{Seq.length nonce = nonce_size}
+    -> aad:seq UInt8.t{Seq.length aad * 8 < pow2 64}
+    -> pt:seq UInt8.t{Seq.length pt * 8 < pow2 64}
+    -> Lemma (
+        let r = gcm_encrypt encrypt key nonce aad pt in
+        gcm_decrypt encrypt key nonce aad r.ct r.tag == Some pt)
+private let gcm_decrypt_reencrypt encrypt key nonce aad pt =
+  let icb = incr32 (make_j0 nonce) in
+  let ct = gctr encrypt icb pt in
+  gctr_length encrypt icb pt;
+  constant_eq_correct (gcm_tag encrypt nonce aad ct) (gcm_tag encrypt nonce aad ct);
+  gctr_involutive encrypt icb pt;
+  ()
+#pop-options
+
+(** Sub-lemma: a tag other than the one gcm_encrypt computed for (nonce,
+    aad, ct) is rejected. *)
+val gcm_decrypt_reject :
+    encrypt:aes_encrypt_fn_full
+    -> key:seq UInt8.t{Seq.length key = key_size}
+    -> nonce:seq UInt8.t{Seq.length nonce = nonce_size}
+    -> aad:seq UInt8.t{Seq.length aad * 8 < pow2 64}
+    -> ct:seq UInt8.t{Seq.length ct * 8 < pow2 64}
+    -> bad_tag:seq UInt8.t{Seq.length bad_tag = tag_size}
+    -> Lemma (requires bad_tag =!= gcm_tag encrypt nonce aad ct)
+             (ensures gcm_decrypt encrypt key nonce aad ct bad_tag == None)
+let gcm_decrypt_reject encrypt key nonce aad ct bad_tag =
+  constant_eq_neq bad_tag (gcm_tag encrypt nonce aad ct)
+
+(** Encryption followed by decryption recovers the plaintext:
+      (1) the tag has length tag_size (gcm_encrypt_tag_length);
+      (2) decrypting with that tag returns the plaintext
+          (gcm_decrypt_reencrypt). *)
+val gcm_roundtrip :
+    encrypt:aes_encrypt_fn_full
+    -> key:seq UInt8.t{Seq.length key = key_size}
+    -> nonce:seq UInt8.t{Seq.length nonce = nonce_size}
+    -> aad:seq UInt8.t
+    -> pt:seq UInt8.t
+    -> Lemma (requires (Seq.length pt * 8 < pow2 64 /\ Seq.length aad * 8 < pow2 64))
+             (ensures (
+               let r = gcm_encrypt encrypt key nonce aad pt in
+               Seq.length r.tag = tag_size /\
+               gcm_decrypt encrypt key nonce aad r.ct r.tag == Some pt))
+let gcm_roundtrip encrypt key nonce aad pt =
+  gcm_encrypt_tag_length encrypt key nonce aad pt;
+  gcm_decrypt_reencrypt encrypt key nonce aad pt
+
+(** Tag tampering is detected: a tag other than the one gcm_encrypt computed
+    makes decryption fail.  gcm_decrypt compares against the same
+    [gcm_tag] term that gcm_encrypt returns, so [gcm_decrypt_reject]
+    applies. *)
 #push-options "--z3rlimit 300 --fuel 1 --ifuel 0"
 val gcm_tag_integrity :
     encrypt:aes_encrypt_fn_full
@@ -1141,50 +1368,21 @@ val gcm_tag_integrity :
     -> bad_tag:seq UInt8.t{Seq.length bad_tag = tag_size}
     -> Lemma (requires (
         Seq.length pt * 8 < pow2 64 /\ Seq.length aad * 8 < pow2 64 /\
-        (let (_, good_tag) = gcm_encrypt encrypt key nonce aad pt in
-         bad_tag =!= good_tag)))
+        (let r = gcm_encrypt encrypt key nonce aad pt in
+         bad_tag =!= r.tag)))
       (ensures (
-        let (ct, _) = gcm_encrypt encrypt key nonce aad pt in
-        gcm_decrypt encrypt key nonce aad ct bad_tag == None))
+        let r = gcm_encrypt encrypt key nonce aad pt in
+        gcm_decrypt encrypt key nonce aad r.ct bad_tag == None))
 let gcm_tag_integrity encrypt key nonce aad pt bad_tag =
-  (* Inline the encrypt computation to expose ct and good_tag *)
-  let zero_block : (s:seq UInt8.t{Seq.length s = 16}) = Seq.create 16 0uy in
-  let h_bytes = encrypt zero_block in
-  let h = Spec.GaloisField.bs_to_gf h_bytes in
-  let j0 = make_j0 nonce in
-  let icb = incr32 j0 in
+  let icb = incr32 (make_j0 nonce) in
   let ct = gctr encrypt icb pt in
   gctr_length encrypt icb pt;
-  assert (Seq.length ct = Seq.length pt);
-  assert (Seq.length ct * 8 < pow2 64);
-  let len_a = UInt64.uint_to_t (Seq.length aad * 8) in
-  let len_c = UInt64.uint_to_t (Seq.length ct * 8) in
-  ghash_input_mod16 (pad_to_16 aad) (pad_to_16 ct)
-                    (uint64_to_be_bytes len_a) (uint64_to_be_bytes len_c);
-  let ghash_input = Seq.append (pad_to_16 aad)
-                      (Seq.append (pad_to_16 ct)
-                        (Seq.append (uint64_to_be_bytes len_a)
-                                    (uint64_to_be_bytes len_c))) in
-  let s = ghash h ghash_input in
-  let s_bytes = Spec.GaloisField.gf_to_bs s in
-  let encrypted_s : (r:seq UInt8.t{Seq.length r = 16}) = encrypt j0 in
-  let full_tag = xor_bytes s_bytes encrypted_s in
-  let good_tag = Seq.slice full_tag 0 tag_size in
-  (* gcm_encrypt returns (ct, good_tag) *)
-  assert (Seq.length good_tag = tag_size);
-  (* gcm_decrypt recomputes the same tag (computed_tag' == good_tag) *)
-  (* Since bad_tag =!= good_tag, constant_eq bad_tag good_tag = false *)
-  constant_eq_neq bad_tag good_tag;
-  assert (not (constant_eq bad_tag good_tag))
-  (* gcm_decrypt branches on constant_eq bad_tag computed_tag' where
-     computed_tag' == good_tag, so it returns None *)
+  (* gcm_encrypt returns the record {ct; tag = gcm_tag encrypt nonce aad
+     ct}, so the hypothesis says bad_tag =!= gcm_tag encrypt nonce aad ct *)
+  assert (gcm_encrypt encrypt key nonce aad pt ==
+            { ct = ct; tag = gcm_tag encrypt nonce aad ct });
+  gcm_decrypt_reject encrypt key nonce aad ct bad_tag
 #pop-options
-
-(** PLACEHOLDER: proves True, not actual universal hash property.
-    GHASH universality (Pr[collision] <= ceil(L/128)/2^128) requires
-    probabilistic reasoning over the choice of H, not provable in F*. *)
-val ghash_universal_hash_placeholder : unit -> Lemma (True)
-let ghash_universal_hash_placeholder () = ()
 
 (** GHASH linearity: GHASH_H(X XOR Y) = GHASH_H(X) XOR GHASH_H(Y)
     when X and Y have the same length.
@@ -1202,8 +1400,246 @@ let ghash_universal_hash_placeholder () = ()
 (** Helper: bs_to_gf of byte-XOR equals gf_xor of bs_to_gf.
     This is the byte-level homomorphism: XORing bytes then interpreting as
     a GF(2^128) element equals interpreting individually then XORing.
-    Proof relies on the fact that be_bytes_to_uint64 is a linear map over XOR:
-    assembling bytes via shift/or commutes with XOR. *)
+    Proof: [Spec.GaloisField.be_bytes_to_uint64] is a weighted byte sum
+    ([bs_sum], [be_bytes_to_uint64_bs_sum]); the XOR of two such sums is
+    the XOR of the top bytes times [pow2 (8 * (k - 1))] plus the XOR of the
+    sums of the remaining bytes ([xor_split]); induction over the bytes
+    ([bs_sum_xor]).  Every step is a named lemma: the solver unfolds
+    nothing but the two branches of [bs_sum]. *)
+(* [set-options], not a push: this is the last section of the module, and a
+   module that ends with [#pop-options] reports Warning 361 (its interface
+   phase does not see the trailing directive), measured 2026-12-11. *)
+#set-options "--z3rlimit 600 --fuel 0 --ifuel 0"
+
+(** 64-bit machine words, as bounded integers.)
+type word64 : Type = U.uint_t 64
+
+(** [bs_sum b i k]: the big-endian value of the [k] bytes of [b] from [i]. *)
+private let rec bs_sum (b : seq UInt8.t) (i : nat) (k : nat{i + k <= Seq.length b})
+  : Tot nat (decreases k) =
+  if k = 0 then 0
+  else UInt8.v (Seq.index b i) * pow2 (8 * (k - 1)) + bs_sum b (i + 1) (k - 1)
+
+(** The two branches of [bs_sum], as named equations. *)
+#push-options "--fuel 1 --ifuel 0"
+private val bs_sum_nil : b:seq UInt8.t -> i:nat{i <= Seq.length b}
+  -> Lemma (bs_sum b i 0 == 0)
+private let bs_sum_nil b i = ()
+
+private val bs_sum_cons : b:seq UInt8.t -> i:nat -> k:pos{i + k <= Seq.length b}
+  -> Lemma (bs_sum b i k ==
+              UInt8.v (Seq.index b i) * pow2 (8 * (k - 1)) + bs_sum b (i + 1) (k - 1))
+private let bs_sum_cons b i k = ()
+#pop-options
+
+(** A sum of [k] bytes is below [pow2 (8 * k)]. *)
+private let rec bs_sum_bound (b : seq UInt8.t) (i : nat) (k : nat{i + k <= Seq.length b})
+  : Lemma (bs_sum b i k < pow2 (8 * k)) (decreases k) =
+  if k = 0 then begin
+    bs_sum_nil b i;
+    U.pow2_values 0
+  end else begin
+    bs_sum_cons b i k;
+    bs_sum_bound b (i + 1) (k - 1);
+    U.pow2_values 8;
+    M.pow2_plus (8 * (k - 1)) 8
+  end
+
+(** The low [m] bits of a XOR are the XOR of the low bits: [U.logand_mask]
+    turns the mask into a remainder and [F.logxor_mod_pow2] distributes
+    the XOR under the mask. *)
+private val xor_low : X:word64 -> Y:word64 -> xl:word64 -> yl:word64 -> m:pos{m < 64}
+  -> Lemma (requires (pow2 m < pow2 64 /\ X % pow2 m == xl /\ Y % pow2 m == yl))
+           (ensures U.logand (U.logxor X Y) (pow2 m - 1) == U.logxor xl yl)
+private let xor_low X Y xl yl m =
+  U.logand_mask #64 X m;
+  U.logand_mask #64 Y m;
+  F.logxor_mod_pow2 #64 X Y m
+
+(** A XOR splits along [X = x * pow2 m + xl], [Y = y * pow2 m + yl] with
+    low parts below [pow2 m]: the quotient by [pow2 m] is the XOR of the
+    quotients ([U.shift_right_logxor_lemma]) and the remainder is the XOR
+    of the remainders ([xor_low]). *)
+private val xor_split : X:word64 -> Y:word64 -> x:word64 -> y:word64
+  -> xl:word64 -> yl:word64 -> m:pos{m < 64}
+  -> Lemma (requires (xl < pow2 m /\ yl < pow2 m /\
+                      X = x * pow2 m + xl /\ Y = y * pow2 m + yl))
+           (ensures U.logxor X Y = U.logxor x y * pow2 m + U.logxor xl yl)
+private let xor_split X Y x y xl yl m =
+  let p : pos = pow2 m in
+  F.pow2_lt #64 m;
+  M.lemma_mod_plus xl x p;
+  M.small_mod xl p;
+  M.lemma_mod_plus yl y p;
+  M.small_mod yl p;
+  xor_low X Y xl yl m;
+  U.shift_right_logxor_lemma #64 X Y m;
+  U.shift_right_value_lemma #64 (U.logxor X Y) m;
+  U.shift_right_value_lemma #64 X m;
+  U.shift_right_value_lemma #64 Y m;
+  M.lemma_div_plus xl x p;
+  M.small_div xl p;
+  M.lemma_div_plus yl y p;
+  M.small_div yl p;
+  U.logand_mask #64 (U.logxor X Y) m;
+  M.lemma_div_mod (U.logxor X Y) p
+
+(** Width bridge: a byte widened to a 64-bit word (the proof of
+    [F.nth_widen8_32] at width 64; the index facts come from the
+    [FStar.Seq.Base] lemmas, no definition is unfolded by the solver). *)
+#push-options "--fuel 1 --ifuel 0"
+private val nth_widen8_64 : b:UInt8.t -> i:nat{i < 64}
+  -> Lemma (U.nth #64 (UInt64.v (FStar.Int.Cast.uint8_to_uint64 b)) i
+            == (if i < 56 then false else U.nth #8 (UInt8.v b) (i - 56)))
+private let nth_widen8_64 b i =
+  let v8 = UInt8.v b in
+  U.lemma_zero_extends #8 56 v8;
+  (* definition of [zero_extends]: 56 zero bits, then the byte's bits *)
+  assert_norm (U.zero_extends #8 56 v8
+               == U.from_vec #64 (Seq.append (Seq.create 56 false) (U.to_vec #8 v8)));
+  Seq.lemma_create_len #bool 56 false;
+  Seq.lemma_len_append (Seq.create 56 false) (U.to_vec #8 v8);
+  U.inverse_aux #64 (Seq.append (Seq.create 56 false) (U.to_vec #8 v8)) i;
+  if i < 56 then begin
+    Seq.lemma_index_app1 (Seq.create 56 false) (U.to_vec #8 v8) i;
+    Seq.lemma_index_create #bool 56 false i
+  end else begin
+    Seq.lemma_index_app2 (Seq.create 56 false) (U.to_vec #8 v8) i
+  end
+
+(** XOR of two widened bytes is the widening of their byte-level XOR
+    (the proof of [F.logxor_widen8_32] at width 64). *)
+private val logxor_widen8_64 : b1:UInt8.t -> b2:UInt8.t
+  -> Lemma (U.logxor #64 (UInt64.v (FStar.Int.Cast.uint8_to_uint64 b1))
+                        (UInt64.v (FStar.Int.Cast.uint8_to_uint64 b2))
+            == UInt64.v (FStar.Int.Cast.uint8_to_uint64 (UInt8.logxor b1 b2)))
+private let logxor_widen8_64 b1 b2 =
+  let r = UInt8.logxor b1 b2 in
+  let lem (i:nat{i < 64})
+    : Lemma (U.nth #64 (U.logxor #64 (UInt64.v (FStar.Int.Cast.uint8_to_uint64 b1))
+                                      (UInt64.v (FStar.Int.Cast.uint8_to_uint64 b2))) i
+             = U.nth #64 (UInt64.v (FStar.Int.Cast.uint8_to_uint64 r)) i) =
+    U.logxor_definition #64 (UInt64.v (FStar.Int.Cast.uint8_to_uint64 b1))
+                        (UInt64.v (FStar.Int.Cast.uint8_to_uint64 b2)) i;
+    nth_widen8_64 b1 i;
+    nth_widen8_64 b2 i;
+    nth_widen8_64 r i;
+    (if i < 56 then () else U.logxor_definition #8 (UInt8.v b1) (UInt8.v b2) (i - 56))
+  in
+  F.nth_ext #64 (U.logxor #64 (UInt64.v (FStar.Int.Cast.uint8_to_uint64 b1))
+                           (UInt64.v (FStar.Int.Cast.uint8_to_uint64 b2)))
+            (UInt64.v (FStar.Int.Cast.uint8_to_uint64 r)) lem
+#pop-options
+
+(** XOR of two byte sums over the bytes where [c] is the byte-wise XOR of
+    [a] and [b].  Induction on the number of bytes [k]: each sum is its top
+    byte times [pow2 (8 * (k - 1))] plus the sum of the remaining bytes, so
+    [xor_split] applies, and the remaining sums are related by the
+    induction hypothesis. *)
+private let rec bs_sum_xor (a b c : seq UInt8.t) (i : nat)
+    (k : nat{i + k <= Seq.length a /\ i + k <= Seq.length b /\ i + k <= Seq.length c})
+  : Lemma (
+      requires (
+        k <= 8 /\
+        bs_sum a i k < pow2 64 /\
+        bs_sum b i k < pow2 64 /\
+        (forall (j:nat{i <= j /\ j < i + k}).
+          {:pattern (Seq.index a j); (Seq.index b j); (Seq.index c j)}
+          UInt64.v (FStar.Int.Cast.uint8_to_uint64 (Seq.index c j)) ==
+          U.logxor (UInt64.v (FStar.Int.Cast.uint8_to_uint64 (Seq.index a j)))
+                   (UInt64.v (FStar.Int.Cast.uint8_to_uint64 (Seq.index b j))))))
+      (ensures U.logxor (bs_sum a i k) (bs_sum b i k) == bs_sum c i k)
+      (decreases k) =
+  if k = 0 then begin
+    bs_sum_nil a i;
+    bs_sum_nil b i;
+    bs_sum_nil c i;
+    F.xor_bit_00 #64 0 0
+  end else if k = 1 then begin
+    bs_sum_cons a i 1;
+    bs_sum_cons b i 1;
+    bs_sum_cons c i 1;
+    bs_sum_nil a (i + 1);
+    bs_sum_nil b (i + 1);
+    bs_sum_nil c (i + 1);
+    U.pow2_values 0;
+    F.v_widen64 (Seq.index a i);
+    F.v_widen64 (Seq.index b i);
+    F.v_widen64 (Seq.index c i)
+  end else begin
+    let m : pos = 8 * (k - 1) in
+    bs_sum_cons a i k;
+    bs_sum_cons b i k;
+    bs_sum_cons c i k;
+    bs_sum_bound a (i + 1) (k - 1);
+    bs_sum_bound b (i + 1) (k - 1);
+    M.pow2_lt_compat 64 (8 * (k - 1));
+    F.pow2_lt #64 8;
+    F.v_widen64 (Seq.index a i);
+    F.v_widen64 (Seq.index b i);
+    F.v_widen64 (Seq.index c i);
+    (* the induction hypothesis is stated with its precondition, so it is
+       turned into the quantified premise of the recursive call *)
+    let aux (j:nat{i + 1 <= j /\ j < i + 1 + (k - 1)})
+      : Lemma (UInt64.v (FStar.Int.Cast.uint8_to_uint64 (Seq.index c j)) ==
+               U.logxor (UInt64.v (FStar.Int.Cast.uint8_to_uint64 (Seq.index a j)))
+                        (UInt64.v (FStar.Int.Cast.uint8_to_uint64 (Seq.index b j)))) =
+      ()
+    in
+    FStar.Classical.forall_intro (FStar.Classical.move_requires aux);
+    bs_sum_xor a b c (i + 1) (k - 1);
+    xor_split (bs_sum a i k) (bs_sum b i k)
+      (UInt8.v (Seq.index a i)) (UInt8.v (Seq.index b i))
+      (bs_sum a (i + 1) (k - 1)) (bs_sum b (i + 1) (k - 1)) m
+  end
+
+(** The value of [be_bytes_to_uint64 b i] is the byte sum of its eight
+    bytes ([Spec.GaloisField.v_be_bytes_to_uint64] gives the eight weighted
+    bytes; [bs_sum_cons] unfolds [bs_sum] one byte at a time). *)
+private val be_bytes_to_uint64_bs_sum : b:seq UInt8.t -> i:nat{i + 8 <= Seq.length b}
+  -> Lemma (UInt64.v (Spec.GaloisField.be_bytes_to_uint64 b i) == bs_sum b i 8)
+private let be_bytes_to_uint64_bs_sum b i =
+  Spec.GaloisField.v_be_bytes_to_uint64 b i;
+  F.pow2_byte64_positions ();
+  U.pow2_values 0;
+  bs_sum_cons b i 8;
+  bs_sum_cons b (i + 1) 7;
+  bs_sum_cons b (i + 2) 6;
+  bs_sum_cons b (i + 3) 5;
+  bs_sum_cons b (i + 4) 4;
+  bs_sum_cons b (i + 5) 3;
+  bs_sum_cons b (i + 6) 2;
+  bs_sum_cons b (i + 7) 1;
+  bs_sum_nil b (i + 8)
+
+(** [be_bytes_to_uint64] commutes with the byte-wise XOR. *)
+private val be_bytes_to_uint64_xor : b c d : seq UInt8.t
+    -> i:nat{i + 8 <= Seq.length b /\ i + 8 <= Seq.length c /\ i + 8 <= Seq.length d}
+  -> Lemma (
+      requires (forall (j:nat{i <= j /\ j < i + 8}).
+        {:pattern (Seq.index b j); (Seq.index c j); (Seq.index d j)}
+        Seq.index d j == UInt8.logxor (Seq.index b j) (Seq.index c j)))
+      (ensures UInt64.v (Spec.GaloisField.be_bytes_to_uint64 d i) ==
+               U.logxor (UInt64.v (Spec.GaloisField.be_bytes_to_uint64 b i))
+                        (UInt64.v (Spec.GaloisField.be_bytes_to_uint64 c i))))
+private let be_bytes_to_uint64_xor b c d i =
+  be_bytes_to_uint64_bs_sum b i;
+  be_bytes_to_uint64_bs_sum c i;
+  be_bytes_to_uint64_bs_sum d i;
+  bs_sum_bound b i 8;
+  bs_sum_bound c i 8;
+  (* the bytes are widened bit by bit: XOR of the widened bytes is the
+     widening of the byte XOR *)
+  let aux (j:nat{i <= j /\ j < i + 8})
+    : Lemma (UInt64.v (FStar.Int.Cast.uint8_to_uint64 (Seq.index d j)) ==
+             U.logxor (UInt64.v (FStar.Int.Cast.uint8_to_uint64 (Seq.index b j)))
+                      (UInt64.v (FStar.Int.Cast.uint8_to_uint64 (Seq.index c j)))) =
+    logxor_widen8_64 (Seq.index b j) (Seq.index c j);
+    assert (Seq.index d j == UInt8.logxor (Seq.index b j) (Seq.index c j))
+  in
+  FStar.Classical.forall_intro (FStar.Classical.move_requires aux);
+  bs_sum_xor b c d i 8
+
 private val bs_to_gf_xor :
     a:seq UInt8.t{Seq.length a = 16}
     -> b:seq UInt8.t{Seq.length b = 16}
@@ -1211,222 +1647,25 @@ private val bs_to_gf_xor :
         let ab = Seq.init 16 (fun i -> UInt8.logxor (Seq.index a i) (Seq.index b i)) in
         Spec.GaloisField.bs_to_gf ab ==
         Spec.GaloisField.gf_xor (Spec.GaloisField.bs_to_gf a) (Spec.GaloisField.bs_to_gf b))
-#push-options "--z3rlimit 600 --fuel 0 --ifuel 0"
 private let bs_to_gf_xor a b =
-  (* bs_to_gf builds (be_bytes_to_uint64 s 0, be_bytes_to_uint64 s 8) from 16 bytes.
-     be_bytes_to_uint64 assembles 8 bytes via shift/or.
-     XOR distributes over shift/or because:
-       logxor (logor (shift_left a_i k) ...) (logor (shift_left b_i k) ...)
-       == logor (shift_left (logxor a_i b_i) k) ...
-     Z3's bitvector solver handles this with the index facts established. *)
   let ab = Seq.init 16 (fun i -> UInt8.logxor (Seq.index a i) (Seq.index b i)) in
-  assert (Seq.length ab = 16);
-  assert (forall (i:nat{i < 16}). Seq.index ab i == UInt8.logxor (Seq.index a i) (Seq.index b i))
-#pop-options
-
-(** GHASH loop linearity: ghash_loop on XOR input = gf_xor of individual loops *)
-#push-options "--z3rlimit 300 --fuel 1 --ifuel 0"
-private let rec ghash_loop_linear
-    (h : Spec.GaloisField.gf128)
-    (x y : seq UInt8.t{Seq.length x % 16 = 0 /\ Seq.length y = Seq.length x})
-    (off : nat{off <= Seq.length x /\ off % 16 = 0})
-    (yx yy : Spec.GaloisField.gf128)
-    : Lemma
-      (requires (
-        let xy = Seq.init (Seq.length x) (fun i -> UInt8.logxor (Seq.index x i) (Seq.index y i)) in
-        Seq.length xy % 16 = 0))
-      (ensures (
-        let xy = Seq.init (Seq.length x) (fun i -> UInt8.logxor (Seq.index x i) (Seq.index y i)) in
-        let yxy = Spec.GaloisField.gf_xor yx yy in
-        ghash_loop h xy off yxy ==
-          Spec.GaloisField.gf_xor (ghash_loop h x off yx) (ghash_loop h y off yy)))
-      (decreases (Seq.length x - off)) =
-  let n = Seq.length x in
-  let xy = Seq.init n (fun i -> UInt8.logxor (Seq.index x i) (Seq.index y i)) in
-  if off = n then ()
-  else begin
-    let xi_bytes : (s:seq UInt8.t{Seq.length s = 16}) = Seq.slice x off (off + 16) in
-    let yi_bytes : (s:seq UInt8.t{Seq.length s = 16}) = Seq.slice y off (off + 16) in
-    let xyi_bytes : (s:seq UInt8.t{Seq.length s = 16}) = Seq.slice xy off (off + 16) in
-    let xi = Spec.GaloisField.bs_to_gf xi_bytes in
-    let yi = Spec.GaloisField.bs_to_gf yi_bytes in
-    let xyi = Spec.GaloisField.bs_to_gf xyi_bytes in
-    (* xyi == gf_xor xi yi: byte-XOR then interpret = interpret then XOR *)
-    (* Need: slice of Seq.init = init of slice indices *)
-    assert (forall (i:nat{i < 16}).
-      Seq.index xyi_bytes i == UInt8.logxor (Seq.index xi_bytes i) (Seq.index yi_bytes i));
-    (* Establish xyi_bytes == init 16 (fun i -> logxor (index xi_bytes i) (index yi_bytes i))
-       so bs_to_gf_xor can connect *)
-    let ab = Seq.init 16 (fun i -> UInt8.logxor (Seq.index xi_bytes i) (Seq.index yi_bytes i)) in
-    Seq.lemma_eq_intro xyi_bytes ab;
-    bs_to_gf_xor xi_bytes yi_bytes;
-    (* gf_xor (gf_xor yx yy) xyi == gf_xor (gf_xor yx yy) (gf_xor xi yi)
-       Rearrange to: gf_xor (gf_xor yx xi) (gf_xor yy yi)
-       by associativity and commutativity *)
-    let yxy = Spec.GaloisField.gf_xor yx yy in
-    let yx_xi = Spec.GaloisField.gf_xor yx xi in
-    let yy_yi = Spec.GaloisField.gf_xor yy yi in
-    Spec.GaloisField.gf_xor_assoc yx yy (Spec.GaloisField.gf_xor xi yi);
-    Spec.GaloisField.gf_xor_assoc yy xi yi;
-    Spec.GaloisField.gf_xor_comm yy xi;
-    Spec.GaloisField.gf_xor_assoc xi yy yi;
-    Spec.GaloisField.gf_xor_assoc yx xi (Spec.GaloisField.gf_xor yy yi);
-    (* Now: gf_xor yxy xyi == gf_xor yx_xi yy_yi *)
-    (* Apply distributivity: gf_mul (gf_xor yx_xi yy_yi) h == gf_xor (gf_mul yx_xi h) (gf_mul yy_yi h) *)
-    Spec.GaloisField.gf_mul_distributive yx_xi yy_yi h;
-    (* Next accumulators *)
-    let next_x = Spec.GaloisField.gf_mul (Spec.GaloisField.gf_xor yx xi) h in
-    let next_y = Spec.GaloisField.gf_mul (Spec.GaloisField.gf_xor yy yi) h in
-    (* Recurse *)
-    ghash_loop_linear h x y (off + 16) next_x next_y
-  end
-#pop-options
-
-#push-options "--z3rlimit 300 --fuel 1 --ifuel 0"
-val ghash_linearity :
-    h:Spec.GaloisField.gf128
-    -> x:seq UInt8.t{Seq.length x % 16 = 0}
-    -> y:seq UInt8.t{Seq.length y % 16 = 0 /\ Seq.length y = Seq.length x}
-    -> Lemma (requires True)
-      (ensures (
-        let xy = Seq.init (Seq.length x) (fun i ->
-          UInt8.logxor (Seq.index x i) (Seq.index y i)) in
-        ghash h xy == Spec.GaloisField.gf_xor (ghash h x) (ghash h y)))
-let ghash_linearity h x y =
-  let xy = Seq.init (Seq.length x) (fun i -> UInt8.logxor (Seq.index x i) (Seq.index y i)) in
-  (* xy has length = length x, which is % 16 = 0 *)
-  assert (Seq.length xy = Seq.length x);
-  assert (Seq.length xy % 16 = 0);
-  (* ghash starts with gf_zero.  gf_xor gf_zero gf_zero == gf_zero *)
-  Spec.GaloisField.gf_xor_zero_identity Spec.GaloisField.gf_zero;
-  ghash_loop_linear h x y 0 Spec.GaloisField.gf_zero Spec.GaloisField.gf_zero
-#pop-options
-
-(** -------------------------------------------------------------------- **)
-(** KAT Test Vectors (from NIST SP 800-38D / McGrew-Viega)              **)
-(** -------------------------------------------------------------------- **)
-
-let of_byte_list (l : list UInt8.t) : seq UInt8.t = Seq.seq_of_list l
-
-(** NIST GCM Test Case 14 (AES-256, 96-bit IV):
-    Key:   00000000000000000000000000000000
-           00000000000000000000000000000000
-    IV:    000000000000000000000000
-    PT:    (empty)
-    AAD:   (empty)
-    CT:    (empty)
-    Tag:   530f8afbc74536b9a963b4f1c4cb738b *)
-let kat_tc14_key : seq UInt8.t = Seq.create 32 0x00uy
-let kat_tc14_nonce : seq UInt8.t = Seq.create 12 0x00uy
-
-let kat_tc14_tag : seq UInt8.t =
-  of_byte_list [
-    0x53uy; 0x0fuy; 0x8auy; 0xfbuy; 0xc7uy; 0x45uy; 0x36uy; 0xb9uy;
-    0xa9uy; 0x63uy; 0xb4uy; 0xf1uy; 0xc4uy; 0xcbuy; 0x73uy; 0x8buy
-  ]
-
-(** Concrete AES-256 encrypt function for KAT verification.
-    Spec.AES256.aes_encrypt is a fully proved, assert_norm-reducible
-    AES-256 implementation with zero admits.  Partial application with
-    a concrete key yields an aes_encrypt_fn_full suitable for GCM. *)
-let aes256_encrypt_tc14 : aes_encrypt_fn_full =
-  Spec.AES256.aes_encrypt kat_tc14_key
-
-(** KAT TC14: fully concrete evaluation via the F* normalizer.
-    The assert_norm forces the kernel to evaluate gcm_encrypt with the
-    concrete Spec.AES256.aes_encrypt on NIST SP 800-38D Test Case 14.
-    High fuel is needed to traverse the 256-element S-box lists during
-    each AES SubBytes application across all 14 rounds, and for the
-    GHASH Galois field arithmetic. *)
-#push-options "--fuel 2000 --ifuel 2000 --z3rlimit 600000"
-val gcm_kat_tc14 : unit
-    -> Lemma (
-        let (ct, tag) = gcm_encrypt aes256_encrypt_tc14 kat_tc14_key
-                                    kat_tc14_nonce Seq.empty Seq.empty in
-        tag == kat_tc14_tag)
-let gcm_kat_tc14 () =
-  assert_norm (
-    let (ct, tag) = gcm_encrypt aes256_encrypt_tc14 kat_tc14_key
-                                kat_tc14_nonce Seq.empty Seq.empty in
-    tag == kat_tc14_tag)
-#pop-options
-
-(** NIST GCM Test Case 16 (AES-256, 96-bit IV with data):
-    Key:   feffe9928665731c6d6a8f9467308308
-           feffe9928665731c6d6a8f9467308308
-    IV:    cafebabefacedbaddecaf888
-    PT:    d9313225f88406e5a55909c5aff5269a
-           86a7a9531534f7da2e4c303d8a318a72
-           1c3c0c95956809532fcf0e2449a6b525
-           b16aedf5aa0de657ba637b391aafd255
-    AAD:   (empty)
-    CT:    522dc1f099567d07f47f37a32a84427d
-           643a8cdcbfe5c0c97598a2bd2555d1aa
-           8cb08e48590dbb3da7b08b1056828838
-           c5f61e6393ba7a0abcc9f662898015ad
-    Tag:   b094dac5d93471bdec1a502270e3cc6c *)
-let kat_tc16_key : seq UInt8.t =
-  of_byte_list [
-    0xfeuy; 0xffuy; 0xe9uy; 0x92uy; 0x86uy; 0x65uy; 0x73uy; 0x1cuy;
-    0x6duy; 0x6auy; 0x8fuy; 0x94uy; 0x67uy; 0x30uy; 0x83uy; 0x08uy;
-    0xfeuy; 0xffuy; 0xe9uy; 0x92uy; 0x86uy; 0x65uy; 0x73uy; 0x1cuy;
-    0x6duy; 0x6auy; 0x8fuy; 0x94uy; 0x67uy; 0x30uy; 0x83uy; 0x08uy
-  ]
-
-let kat_tc16_nonce : seq UInt8.t =
-  of_byte_list [
-    0xcauy; 0xfeuy; 0xbauy; 0xbeuy; 0xfauy; 0xceuy; 0xdbuy; 0xaduy;
-    0xdeuy; 0xcauy; 0xf8uy; 0x88uy
-  ]
-
-let kat_tc16_plaintext : seq UInt8.t =
-  of_byte_list [
-    0xd9uy; 0x31uy; 0x32uy; 0x25uy; 0xf8uy; 0x84uy; 0x06uy; 0xe5uy;
-    0xa5uy; 0x59uy; 0x09uy; 0xc5uy; 0xafuy; 0xf5uy; 0x26uy; 0x9auy;
-    0x86uy; 0xa7uy; 0xa9uy; 0x53uy; 0x15uy; 0x34uy; 0xf7uy; 0xdauy;
-    0x2euy; 0x4cuy; 0x30uy; 0x3duy; 0x8auy; 0x31uy; 0x8auy; 0x72uy;
-    0x1cuy; 0x3cuy; 0x0cuy; 0x95uy; 0x95uy; 0x68uy; 0x09uy; 0x53uy;
-    0x2fuy; 0xcfuy; 0x0euy; 0x24uy; 0x49uy; 0xa6uy; 0xb5uy; 0x25uy;
-    0xb1uy; 0x6auy; 0xeduy; 0xf5uy; 0xaauy; 0x0duy; 0xe6uy; 0x57uy;
-    0xbauy; 0x63uy; 0x7buy; 0x39uy; 0x1auy; 0xafuy; 0xd2uy; 0x55uy
-  ]
-
-let kat_tc16_ciphertext : seq UInt8.t =
-  of_byte_list [
-    0x52uy; 0x2duy; 0xc1uy; 0xf0uy; 0x99uy; 0x56uy; 0x7duy; 0x07uy;
-    0xf4uy; 0x7fuy; 0x37uy; 0xa3uy; 0x2auy; 0x84uy; 0x42uy; 0x7duy;
-    0x64uy; 0x3auy; 0x8cuy; 0xdcuy; 0xbfuy; 0xe5uy; 0xc0uy; 0xc9uy;
-    0x75uy; 0x98uy; 0xa2uy; 0xbduy; 0x25uy; 0x55uy; 0xd1uy; 0xaauy;
-    0x8cuy; 0xb0uy; 0x8euy; 0x48uy; 0x59uy; 0x0duy; 0xbbuy; 0x3duy;
-    0xa7uy; 0xb0uy; 0x8buy; 0x10uy; 0x56uy; 0x82uy; 0x88uy; 0x38uy;
-    0xc5uy; 0xf6uy; 0x1euy; 0x63uy; 0x93uy; 0xbauy; 0x7auy; 0x0auy;
-    0xbcuy; 0xc9uy; 0xf6uy; 0x62uy; 0x89uy; 0x80uy; 0x15uy; 0xaduy
-  ]
-
-let kat_tc16_tag : seq UInt8.t =
-  of_byte_list [
-    0xb0uy; 0x94uy; 0xdauy; 0xc5uy; 0xd9uy; 0x34uy; 0x71uy; 0xbduy;
-    0xecuy; 0x1auy; 0x50uy; 0x22uy; 0x70uy; 0xe3uy; 0xccuy; 0x6cuy
-  ]
-
-(** Concrete AES-256 encrypt function for TC16, partially applied with the
-    TC16 key. *)
-let aes256_encrypt_tc16 : aes_encrypt_fn_full =
-  Spec.AES256.aes_encrypt kat_tc16_key
-
-(** KAT TC16: fully concrete evaluation via the F* normalizer.
-    Same approach as TC14 but with 64 bytes of plaintext (4 AES-block GCTR)
-    and non-trivial ciphertext comparison.  Requires high fuel for the
-    multiple AES invocations and GHASH over the padded ciphertext. *)
-#push-options "--fuel 2000 --ifuel 2000 --z3rlimit 600000"
-val gcm_kat_tc16 : unit
-    -> Lemma (
-        let (ct, tag) = gcm_encrypt aes256_encrypt_tc16 kat_tc16_key
-                                    kat_tc16_nonce Seq.empty kat_tc16_plaintext in
-        ct == kat_tc16_ciphertext /\ tag == kat_tc16_tag)
-let gcm_kat_tc16 () =
-  assert_norm (
-    let (ct, tag) = gcm_encrypt aes256_encrypt_tc16 kat_tc16_key
-                                kat_tc16_nonce Seq.empty kat_tc16_plaintext in
-    ct == kat_tc16_ciphertext /\ tag == kat_tc16_tag)
-#pop-options
+  (* byte i of ab is the XOR of the bytes *)
+  let aux (j:nat{j < 16})
+    : Lemma (Seq.index (Seq.init 16 (fun i -> UInt8.logxor (Seq.index a i) (Seq.index b i))) j
+               == UInt8.logxor (Seq.index a j) (Seq.index b j)) =
+    Seq.init_index_ 16 (fun i -> UInt8.logxor (Seq.index a i) (Seq.index b i)) j
+  in
+  FStar.Classical.forall_intro aux;
+  (* each half of the GF(2^128) element is the XOR of the halves *)
+  be_bytes_to_uint64_xor a b ab 0;
+  be_bytes_to_uint64_xor a b ab 8;
+  F.v64_logxor (Spec.GaloisField.be_bytes_to_uint64 a 0)
+               (Spec.GaloisField.be_bytes_to_uint64 b 0);
+  F.v64_logxor (Spec.GaloisField.be_bytes_to_uint64 a 8)
+               (Spec.GaloisField.be_bytes_to_uint64 b 8);
+  UInt64.v_inj (Spec.GaloisField.be_bytes_to_uint64 ab 0)
+               (UInt64.logxor (Spec.GaloisField.be_bytes_to_uint64 a 0)
+                              (Spec.GaloisField.be_bytes_to_uint64 b 0));
+  UInt64.v_inj (Spec.GaloisField.be_bytes_to_uint64 ab 8)
+               (UInt64.logxor (Spec.GaloisField.be_bytes_to_uint64 a 8)
+                              (Spec.GaloisField.be_bytes_to_uint64 b 8))

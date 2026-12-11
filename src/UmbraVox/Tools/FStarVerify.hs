@@ -199,6 +199,10 @@ moduleTimeouts = Map.fromList
     [ ("Spec.AES256KAT", 600)   -- M40.69: known hang.  M40.75: the hang was the
                                 -- normalizer stuck on FStar.Seq; a real run now
                                 -- takes ~50 s with the implementation exposed
+    , ("Spec.GCMKAT", 600)      -- M40.79: the same kind of module (known-answer
+                                -- tests by assert_norm, same configuration);
+                                -- a development run with the module cache of
+                                -- the dependencies cold took 130 s
     ]
 
 -- | Default per-module wall-clock bound: one hour.  Cold heavy modules are
@@ -243,9 +247,18 @@ checkTool = findExecutable
 --            queries, none failed).  [Impl.AES256GCM.Sbox] verifies
 --            against the abstract interface and [Impl.AES256GCM.CT] uses
 --            no sequences; both keep the default flags.
+--
+-- M40.79 -- [Spec.GCMKAT] needs it for the same reason as
+--            [Spec.AES256KAT]: its three checks ([gcm_kat_tc13],
+--            [gcm_kat_tc15], [gcm_kat_tc15_bad_tag]) are [assert_norm]
+--            evaluations of [Spec.GCM.gcm_encrypt] and
+--            [Spec.GCM.gcm_decrypt] over [Seq.index], [Seq.slice],
+--            [Seq.append] and [Seq.init].  [Spec.GCM] itself uses no
+--            [assert_norm] over sequences and keeps the default flags.
 seqExposingModules :: [String]
 seqExposingModules =
     [ "Spec.AES256KAT"           -- whole-cipher known-answer tests by assert_norm
+    , "Spec.GCMKAT"              -- GCM known-answer tests by assert_norm (M40.79)
     , "Impl.AES256GCM.AES"       -- literal-index facts of the transform lemmas
     ]
 

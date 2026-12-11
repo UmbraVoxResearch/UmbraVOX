@@ -74,6 +74,7 @@ runTests = do
         , testModuleRlimitsKeccakValue
         , testModuleRlimitsHeavyValue
         , testModuleTimeoutsKnownHang
+        , testModuleTimeoutsGCMKAT
         , testModuleTimeoutDefault
         , testRunBoundedStopsSlowCommand
         , testRunBoundedExitCode
@@ -273,6 +274,8 @@ fstarDir = "test/evidence/formal-proofs/fstar"
 -- | All expected Spec modules in sorted order.
 -- Keccak is split into Permutation/Sponge/SHA3 sub-modules for faster
 -- per-module F* verification; the top-level Spec.Keccak is a thin wrapper.
+-- M40.79: Spec.GCMKAT (the known-answer tests of the GCM specification,
+-- moved out of Spec.GCM) joined the directory.
 -- discoverModules sorts lexicographically (ASCII, uppercase before lowercase)
 -- then puts heavySpecs last (warm-cache ordering).
 expectedModules :: [String]
@@ -288,6 +291,7 @@ expectedModules =
     , "Spec.Ed25519"
     , "Spec.Ed25519Extended"
     , "Spec.GCM"
+    , "Spec.GCMKAT"              -- M40.79: GCM known-answer tests
     , "Spec.GaloisField"
     , "Spec.HKDF"
     , "Spec.HMAC"
@@ -474,6 +478,16 @@ testModuleTimeoutsKnownHang =
     assertEq "moduleTimeouts Spec.AES256KAT == 600 (M40.69 bound; M40.76: real run ~100 s)"
         (Just 600)
         (Map.lookup "Spec.AES256KAT" moduleTimeouts)
+
+-- | M40.79: the GCM known-answer tests are the same kind of module as
+-- [Spec.AES256KAT] (normalizer evaluations with the [FStar.Seq]
+-- implementation exposed), so they get the same bound instead of the
+-- one-hour default.
+testModuleTimeoutsGCMKAT :: IO Bool
+testModuleTimeoutsGCMKAT =
+    assertEq "moduleTimeouts Spec.GCMKAT == 600 (M40.79; development run 130 s)"
+        (Just 600)
+        (Map.lookup "Spec.GCMKAT" moduleTimeouts)
 
 testModuleTimeoutDefault :: IO Bool
 testModuleTimeoutDefault =

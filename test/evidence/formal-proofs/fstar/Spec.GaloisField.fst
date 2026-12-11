@@ -363,8 +363,9 @@ let gf_mul_distributive a b h =
     significant first.  Each byte is shifted into place ([F.v_sl64_byte])
     and the parts are combined with [U.logor_disjoint]: the upper part is
     a multiple of [pow2 m], the lower part is below [pow2 m], so their
-    OR is their sum. *)
-private val v_be_bytes_to_uint64 : b:seq UInt8.t -> i:nat{i + 8 <= Seq.length b}
+    OR is their sum.  Exposed to [Spec.GCM], which uses it to prove that
+    the byte-to-element conversion commutes with XOR. *)
+val v_be_bytes_to_uint64 : b:seq UInt8.t -> i:nat{i + 8 <= Seq.length b}
   -> Lemma (UInt64.v (be_bytes_to_uint64 b i)
             = UInt8.v (Seq.index b i)       * 72057594037927936
             + UInt8.v (Seq.index b (i + 1)) * 281474976710656
@@ -410,7 +411,7 @@ private val v64_logor : a:UInt64.t -> b:UInt64.t
   -> Lemma (UInt64.v (UInt64.logor a b) = U.logor (UInt64.v a) (UInt64.v b))
 private let v64_logor a b = let z = UInt64.logor a b in ()
 
-private let v_be_bytes_to_uint64 b i =
+let v_be_bytes_to_uint64 b i =
   let open FStar.Int.Cast in
   let b0 = Seq.index b i     in let b1 = Seq.index b (i + 1) in
   let b2 = Seq.index b (i + 2) in let b3 = Seq.index b (i + 3) in

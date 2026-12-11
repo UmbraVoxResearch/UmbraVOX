@@ -16,7 +16,8 @@ What is true today:
 - the F* suite is a handwritten formal model layer; the complete
   `./uv verify` runs are **not** green (the per-module state of the latest
   complete run is recorded under M40.75, that of the AES-256 modules
-  under M40.76 and that of the GF(2^128) modules under M40.77 in
+  under M40.76, that of the GF(2^128) modules under M40.77 and that of
+  the GCM modules under M40.79 in
   `doc/recovery/MVP-IMPLEMENTATION-STATUS.md`; a `[FAIL]`
   or `[TIMEOUT]` module is open work, never a pass)
 - four implementation modules of the portable AES-256-GCM
@@ -66,7 +67,7 @@ independent cryptographic assurance.
 | HKDF | RFC 5869 | Spec.HKDF.fst | HKDF.hs | probe/bridge only | 3 RFC 5869 | model + runtime evidence, assumption-heavy |
 | AES-256 | FIPS 197 | Spec.AES256.fst; Impl.AES256GCM.{Sbox,AES,CT}.fst (not extracted) | AES.hs | probe/bridge only | 3 NIST | model + runtime evidence; implementation = specification proved in F* (M40.76) |
 | GF(2^128) | SP 800-38D | Spec.GaloisField.fst; Impl.AES256GCM.GF128.fst (not extracted) | GCM.hs | n/a | none in F* | model component; implementation = specification proved in F* (M40.77) |
-| AES-GCM | SP 800-38D | Spec.GCM.fst | GCM.hs | probe/bridge only | 2 NIST | model + runtime evidence, assumption-heavy |
+| AES-GCM | SP 800-38D | Spec.GCM.fst; Spec.GCMKAT.fst | GCM.hs | probe/bridge only | 2 GCM spec (McGrew-Viega) | specification verified in F* (M40.79); model + runtime evidence |
 | ChaCha20 | RFC 8439 | Spec.ChaCha20.fst | Random.hs | probe/bridge only | 3 RFC | model + runtime evidence |
 | X25519 | RFC 7748 | Spec.X25519.fst | Curve25519.hs | probe/bridge only | 6 RFC | model + runtime evidence |
 | Ed25519 | RFC 8032 | Spec.Ed25519.fst | Ed25519.hs | n/a | 3 RFC | model + runtime evidence |
@@ -181,8 +182,9 @@ Verification); several specification modules still fail there.
   the integer lemmas of `Spec.UIntFacts`; verified with the default
   flags (the module does not use `FStar.Seq`)
 - Verified, in the gate since M40.77; not extracted, not linked.  No
-  known-answer test has run through this multiplier yet (the GCM
-  known-answer tests of `Spec.GCM.fst` are unverified)
+  known-answer test runs through this multiplier yet: the GCM
+  known-answer tests (`Spec.GCMKAT.fst`, M40.79) evaluate the
+  specification, `Spec.GaloisField.gf_mul`, not this implementation
 
 ### Spec.GaloisField.fst
 - GF(2^128) element representation as (UInt64, UInt64) pairs
@@ -191,8 +193,8 @@ Verification); several specification modules still fail there.
 - Algebraic properties: commutativity, associativity, identity, self-inverse
 - Byte-sequence roundtrip conversion
 - No known-answer test of the field product is in this file; the GCM
-  known-answer tests of `Spec.GCM.fst` (unverified) are the ones that
-  exercise it
+  known-answer tests of `Spec.GCMKAT.fst` (M40.79) exercise it, as a
+  part of GHASH
 - Verified; in the gate since it is discovered as a `Spec.*` module.  A
   cold run failed at `v_be_bytes_to_uint64` until M40.77: a private
   helper lemma was asked for multiples of 48, 16 and 32 where the
@@ -206,7 +208,30 @@ Verification); several specification modules still fail there.
 - Encrypt/decrypt roundtrip lemma
 - Tag integrity (tampering detected)
 - GHASH universal hash and linearity properties
-- KAT vectors: NIST Test Cases 14 (empty) and 16 (with data)
+- Proved for every block cipher that meets the length contract of
+  `aes_encrypt_fn_full`; the file has no `assume` and no `admit`
+- Verified; in the gate since it is discovered as a `Spec.*` module.
+  It was an unverified draft until M40.79, which repaired it (the
+  goals, the times and the evidence rule are recorded there)
+- The known-answer tests are not in this file: they are in
+  `Spec.GCMKAT.fst`, because they need the implementation of
+  `FStar.Seq` exposed and this module does not
+
+### Spec.GCMKAT.fst
+- Known-answer tests of the GCM specification of McGrew and Viega
+  ("The Galois/Counter Mode of Operation (GCM)", Appendix B, AES Test
+  Vectors): Test Case 13 (all-zero 256-bit key, all-zero 96-bit IV,
+  empty plaintext, tag `530f8afb…738b`) and Test Case 15
+  (`feffe992…8308` twice, IV `cafebabe…f888`, 64 bytes of plaintext,
+  ciphertext `522dc1f0…15ad`, tag `b094dac5…cc6c`)
+- Proved by `assert_norm` evaluation of `Spec.GCM.gcm_encrypt`, with
+  `Spec.AES256.aes_encrypt` as the block cipher; a third check gives
+  Test Case 15 a corrupted tag byte to `Spec.GCM.gcm_decrypt` and gets
+  `None`
+- The expected bytes are literals of the file; its comment records
+  where they were read (M40.79)
+- Verified with the implementation of `FStar.Seq` exposed, like
+  `Spec.AES256KAT`; in the gate since M40.79
 
 ### Spec.ChaCha20.fst
 - Quarter-round specification with RFC 8439 test vectors
@@ -274,10 +299,11 @@ Every module log (`_output/fstar-verify-<module>.log`) carries one
 `Query-stats` line per goal, so a pass shows how many goals were proved
 and how much of the rlimit the hardest one used (M40.76).
 
-Two modules are verified with the implementation of `FStar.Seq` exposed
-(`--expose_interfaces`, `FStar.Seq.Base.fst` on the command line):
-the known-answer tests of `Spec.AES256KAT` and the block cipher
-`Impl.AES256GCM.AES`.  F* keeps sequences abstract behind
+Three modules are verified with the implementation of `FStar.Seq`
+exposed (`--expose_interfaces`, `FStar.Seq.Base.fst` on the command
+line): the known-answer tests of `Spec.AES256KAT`, the block cipher
+`Impl.AES256GCM.AES` and the GCM known-answer tests of `Spec.GCMKAT`
+(M40.79).  F* keeps sequences abstract behind
 `FStar.Seq.Base.fsti`; without the implementation the normalizer cannot
 evaluate the specification and the known-answer test hangs (M40.75), and
 the literal-index facts of the implementation's transform lemmas do not
@@ -292,12 +318,11 @@ that the constant-time block cipher equals the specification of
 not linked; nothing in the runtime depends on them, and the runtime
 AES-GCM path is unchanged.
 
-The remaining T09 modules are drafts and are not verified: `Spec.GCM`
-and `Impl.AES256GCM.SpecAux`.  Both are committed on `main` since M40.78
-as unverified drafts.  `./uv verify` runs `Spec.GCM` as a discovered
-module and it fails (the goals are listed under M40.77); `SpecAux` is
-blocked on it and is not run by the gate.  A repair of `Spec.GCM` is in
-preparation.  Neither is verified, extracted or linked.
+The remaining T09 draft is `Impl.AES256GCM.SpecAux`.  It is committed
+on `main` since M40.78 as an unverified draft, is not in
+`verifiedImplModules`, and is not run by the gate.  `Spec.GCM` was in
+the same state from M40.78 to M40.79 and is verified since.  Nothing of
+T09 is extracted or linked; the runtime AES-GCM path is unchanged.
 
 ## Design Decisions
 
@@ -327,6 +352,21 @@ preparation.  Neither is verified, extracted or linked.
   XOR; the masked shift is the shift with its reduction).  With the step
   and the induction in one query the lemma did not finish in 2400 s (at
   fuel 8); with the split the module verifies in about 10 s.
+
+- **Preconditions of a lemma statement (M40.79)**: F* checks the
+  statement of a `val` on its own; the lemma calls of the proof body
+  are not available there.  A statement that needs a fact about a
+  function of the arguments (`gctr_cons` needs
+  `all_blocks_bounded (split_blocks plaintext)`) gets it from a lemma
+  with an `[SMTPat (split_blocks bs)]` pattern, which the solver can
+  instantiate without a call.
+
+- **Known-answer tests in their own module (M40.79)**: the GCM tests
+  live in `Spec.GCMKAT.fst`, not in `Spec.GCM.fst`.  They need the
+  implementation of `FStar.Seq` exposed, and a separate module keeps
+  the specification itself in the default configuration.  The vectors
+  are read from the primary document and their origin is written in
+  the module; the unverified draft had mislabelled them.
 
 - **HACL* compatibility**: The module naming (`Spec.*`), use of
   `FStar.Seq`, `FStar.UInt32`/`UInt64`, and the separation of spec
