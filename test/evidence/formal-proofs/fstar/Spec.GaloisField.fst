@@ -384,9 +384,17 @@ private val mod_mul_pow2 : c:nat -> m:pos -> s:nat{m <= s}
    instantiate with a = c, b = m, c = s (the scale s is at least m). *)
 private let mod_mul_pow2 c m s = pow2_multiplication_modulo_lemma_1 c m s
 
-private val mod_add_zero : a:nat -> b:nat -> n:pos
-  -> Lemma (requires (a % n == 0 /\ b % n == 0)) (ensures ((a + b) % n == 0))
-private let mod_add_zero a b n =
+(** Two multiples of [pow2 m] add to a multiple of [pow2 m].  The last
+    argument is the exponent [m], as in [mod_mul_pow2].  (Until M40.77 the
+    argument was the modulus itself while every caller passed an exponent,
+    so the callers asked for multiples of 48, 16 and 32, which the parts
+    are not, and the proof of [v_be_bytes_to_uint64] failed cold; the
+    cause was found in M40.76.) *)
+private val mod_add_zero : a:nat -> b:nat -> m:pos
+  -> Lemma (requires (a % pow2 m == 0 /\ b % pow2 m == 0))
+           (ensures ((a + b) % pow2 m == 0))
+private let mod_add_zero a b m =
+  let n = pow2 m in
   lemma_mod_plus_distr_l a b n;
   lemma_mod_plus_distr_r (a % n) b n;
   small_mod (a % n + b % n) n
@@ -464,12 +472,6 @@ private let v_be_bytes_to_uint64 b i =
   (* yAB | yCD: yAB is a multiple of pow2 48 and yCD < pow2 48 *)
   mod_mul_pow2 (UInt8.v b0) 48 56;
   mod_mul_pow2 (UInt8.v b1) 48 48;
-  assert (UInt64.v x0 == UInt8.v b0 * pow2 56);              (* DIAG *)
-  assert (UInt64.v x1 == UInt8.v b1 * pow2 48);              (* DIAG *)
-  assert ((UInt8.v b0 * pow2 56) % pow2 48 == 0);            (* DIAG *)
-  assert ((UInt8.v b1 * pow2 48) % pow2 48 == 0);            (* DIAG *)
-  assert (UInt64.v x0 % pow2 48 == 0);                       (* DIAG *)
-  assert (UInt64.v x1 % pow2 48 == 0);                       (* DIAG *)
   mod_add_zero (UInt64.v x0) (UInt64.v x1) 48;
   assert (UInt64.v yAB % pow2 48 == 0);
   assert (UInt64.v yCD <= pow2 48 - pow2 32 /\ UInt64.v yCD < pow2 48);

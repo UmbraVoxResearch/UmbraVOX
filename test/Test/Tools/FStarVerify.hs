@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: Apache-2.0
 -- | Tests for the F* verification runner: pure conversion helpers,
 -- summary construction, tool discovery, module discovery (including the
--- verified implementation modules, M40.75 and M40.76), per-module
+-- verified implementation modules, M40.75, M40.76 and M40.77), per-module
 -- wall-clock bound (M40.69), the FStar.Seq-exposing flags (M40.75,
 -- M40.76), assume regression gate, and coverage report generation.
 module Test.Tools.FStarVerify (runTests) where
@@ -317,6 +317,7 @@ expectedModules =
     , "Impl.AES256GCM.Sbox"      -- M40.75: verified implementation modules
     , "Impl.AES256GCM.AES"       -- M40.76: verified cold (417 s, 79 queries)
     , "Impl.AES256GCM.CT"        -- M40.76: verified cold (30 s)
+    , "Impl.AES256GCM.GF128"     -- M40.77: verified cold (19 s, 7 queries)
     ]                            -- come after the specifications
 
 testDiscoverModules :: IO Bool
@@ -362,7 +363,8 @@ testSeqExposingModulesExist = do
 -- is verified with the FStar.Seq implementation exposed (its index
 -- lemmas need [Seq.index] to reduce); the S-box verifies against the
 -- abstract interface and the mask helpers use no sequences, so both
--- keep the default flags.
+-- keep the default flags.  M40.77: the GF(2^128) multiplier uses no
+-- sequences either and keeps the default flags.
 -- A module wrongly added to or dropped from 'seqExposingModules' fails
 -- here and in 'testDiscoverModules' at the same time.
 testVerifiedImplExposure :: IO Bool

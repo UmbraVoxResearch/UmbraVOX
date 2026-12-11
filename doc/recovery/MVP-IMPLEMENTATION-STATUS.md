@@ -1029,17 +1029,21 @@ No entry is assurance by itself; the release gate is
   cache directory, 2026-12-11 05:55: 44 s, "Verified module:
   Spec.GaloisField", 30 queries; `v_be_bytes_to_uint64` 1.0 s.  The
   fix is committed with `Impl.AES256GCM.GF128`, which depends on it.
+  **Done in M40.77:** both committed, and both verified again cold in
+  the real gate run of that milestone.
   **Where the unverified work is.**
   `Impl.AES256GCM.SpecAux` and the `Spec.GCM` edit of line 955 remain
   unverified drafts (branch `wip/t09-unverified`; their working copies
   are not committed).  `Impl.AES256GCM.GF128` (committed unverified in
-  `8ec95e18`) is unchanged.
+  `8ec95e18`) is unchanged.  **Verified in M40.77.**
   **Not verified / open:**
   `Impl.AES256GCM.GF128` (its first cold run, on the newly verified
-  dependencies, is not finished at the time of this entry);
+  dependencies, is not finished at the time of this entry;
+  **verified in M40.77**);
   `Spec.GCM` (`append_mod_lemma`: Z3 does not close the sum of two
   multiples of a symbolic [n] from the two hypotheses alone, and
-  everything after that lemma has never been verified);
+  everything after that lemma has never been verified;
+  **the whole file was diagnosed in M40.77**);
   `SpecAux`; a complete `./uv verify` run with 38 modules
   (`Spec.ChaCha20`, `Spec.ChaChaPoly`, `Spec.Ed25519`,
   `Spec.Ed25519Extended` fail; `Spec.GCM` stalls); the rest of T09
@@ -1052,6 +1056,141 @@ No entry is assurance by itself; the release gate is
   (owner's `GH_TOKEN`); MVP-11 review, which an AI cannot perform.
   Nothing verified here is extracted or linked: the runtime AES-GCM
   path is unchanged.
+
+- **Finding and fix (M40.77, the constant-time GF(2^128) multiplier did
+  not verify because one proof query carried the bit arithmetic and the
+  induction together; the gate now verifies the multiplier, and the
+  Galois-field specification is committed):** owner instruction of
+  2026-12-11 ("continue"), following M40.76.  All F* runs were made in
+  the dev VM (F* 2026.03.24, z3 4.13.3), the evidence rule of M40.75
+  applied (checked file absent from `_cache` and `_output` before the
+  run, "Verified module" printed, Query-stats lines present).
+  **Finding.** `Impl.AES256GCM.GF128` relates its masked loop to
+  `Spec.GaloisField.gf_mul_loop` by induction on the index.  Its first
+  cold run, on the newly verified dependencies and with its own
+  options (`--z3rlimit 2000 --fuel 8 --ifuel 8`), proved three of its
+  seven goals (the slowest, `xbit_mask_test`, in 17.0 s) and then
+  spent the rest of the 2400 s bound on the induction lemma: exit 124,
+  no result (M40.76, 05:55-06:35).  A copy of the induction step as one
+  query, at fuel 2 and a limit of 100 units, was canceled three times
+  (130 s, 152 s, 170 s; F* split the query after each failure) and
+  ended in failed assertions.  Copies with `--warn_error +19` separated
+  the parts.  At fuel 1 the mask lemma `xbit_mask_test` fails; at fuel
+  2 it takes 8 s.  The masked XOR step and the induction are cheap when
+  stated alone (41 ms and 0.3-0.7 s).  The masked shift step stalled
+  for a reason of its own: the proof offered `and_mask64` of
+  `Impl.AES256GCM.CT`, whose mask is the second argument of the
+  conjunction, while `gf_shift_right_ct` writes both of its selections
+  with the mask first ("canceled" after 63.9 s at 60 units).  With
+  `and_mask64'` (mask first) for both selections and two explicit case
+  splits the lemma closes in 45 ms.
+  **Fix.** The step of the induction is three lemmas, each stated in
+  the shape the loop uses: `xbit_mask_test` (the mask is set exactly
+  when the specification tests the bit; unchanged), `zstep_eq` (the
+  masked XOR is the specification's conditional XOR) and `shift_ct_eq`
+  (the masked shift is the specification's shift with its reduction).
+  `gf_mul_ct_loop_eq` calls the three, names the two resulting
+  equations with `assert`, and applies the induction hypothesis.  The
+  module imports `Spec.UIntFacts`; its options are `--z3rlimit 60
+  --fuel 2 --ifuel 1`.  The code (`xbit_mask`, `gf_shift_right_ct`,
+  `gf_mul_ct_loop`, `gf_mul_ct`) is unchanged.
+  **Verified, in the gate.** A renamed diagnostic copy verified first
+  with no warning (06:50: 19.6 s including the dependencies, which the
+  isolated cache directory re-verified; 7 queries, none failed).  The
+  real file under its own name, with the gate's default flags, cold in
+  the same isolated cache (06:54: checked file absent from `_cache`
+  and `_output` before the run): exit 0 in 19 s, "Verified module:
+  Impl.AES256GCM.GF128", 7 queries, none failed; slowest
+  `xbit_mask_test` 8.1 s (9.0 of 60 rlimit units), then
+  `gf_mul_ct_loop_eq` 0.5 s (0.6).  Top-level result, for every pair
+  of elements: `gf_mul_ct x y == Spec.GaloisField.gf_mul x y`.
+  **`Spec.GaloisField` (committed).** The fix of M40.76 (the exponent
+  argument of a private helper lemma) is committed with the module
+  that depends on it.  Cold in the real gate run below: 18.9 s,
+  "Verified module: Spec.GaloisField", 30 queries, none failed;
+  slowest `gf_test_bit_xor` 11.4 s (12.9 of 400 units).
+  **Gate wiring.** `UmbraVox.Tools.FStarVerify` lists four
+  implementation modules in `verifiedImplModules`; 39 modules are
+  discovered.  The multiplier needs neither the `FStar.Seq`-exposing
+  flags nor a timeout or rlimit override.  In the VM on 2026-12-11
+  (06:56-06:59), with the three changed files copied in (SHA-256 of
+  the copies equal to the working-tree files): `cabal build all
+  --enable-tests` exit 0 in 40 s, zero compiler warnings;
+  `tools-fstar-verify` 40/40 (the expected module list has 39
+  entries); the enclosing `core-tools` group red for the known reason
+  unrelated to this change (its `fuzz` suite aborts: "AES-256-GCM:
+  AES-NI not available on this CPU"; 149 PASS lines, 1 FAIL).
+  `./uv check` after the VM job (07:21-07:25): lint, format, license,
+  ISA baseline, generated headers and generated drift pass; the
+  aggregate exits 1 for the known reasons only.  The complexity gate
+  reports the four deferred functions of M40.64 (`ratchetDecrypt` 14,
+  `signalRatchetDecrypt` 12, `decodeInvitation` 14,
+  `CryptoGen.cConstants` 9); the assurance matrix is stale and no SBOM
+  exists.
+  **The real gate on the three modules (2026-12-11 07:17-07:18).**
+  `cabal run fstar-verify -- Spec.GaloisField Impl.AES256GCM.CT
+  Impl.AES256GCM.GF128` on the committed files (SHA-256 of the copies
+  in the VM equal to the working-tree files), after deleting the
+  checked files from `_cache` and `_output` (the listing made before
+  the run shows all six absent): `[PASS]` for all three, exit 0, 58 s
+  in total; 18.9 s, 28.0 s and 10.1 s in the module logs; 30, 7 and 7
+  queries, none failed.  After the run the checked files of all three
+  exist in `_cache`.  An earlier run of the same three modules
+  (06:58-06:59), before a comment in `Spec.GaloisField` was
+  reworded, gave the same result.  This is not a complete run: the
+  other 36 discovered modules were not run in it, and a complete
+  green `./uv verify` is not claimed.
+  **What this does not show.** (1) No known-answer test has run
+  through the multiplier in F*: the field product of
+  `Spec.GaloisField` has no test vectors of its own, and the GCM
+  known-answer tests of `Spec.GCM.fst` that exercise it are
+  unverified.  The theorem refines one function by another.  (2) The
+  constant-time property is by construction (masks; no branch and no
+  memory access that depends on secret data) and is not a theorem of
+  the file.  (3) Nothing verified here is extracted or linked: the
+  runtime AES-GCM path is unchanged.
+  **`Spec.GCM` (diagnosis only; the edit stays unverified and
+  uncommitted).** Three repairs were made in the working copy: the
+  explicit modulo lemma of M40.75 (`append_mod_lemma`); the type of
+  the fold function in `split_blocks_total_length` (the inferred
+  result type of the lambda is `int`, not `nat`); and the termination
+  of the lemma that recurses on a slice bound by a `let` (a call of
+  `Seq.lemma_len_slice` before the recursive call; in this release
+  `Seq.slice_length` is a different lemma, `slice s 0 (length s) ==
+  s`).  A renamed copy of the file, cut before its known-answer tests,
+  with every rlimit lowered to 20 and `--warn_error +19`, was then
+  processed in one run of 440 s (188 queries), which lists every
+  failing goal up to line 1290: `gctr_process_lengths`,
+  `split_blocks_length_det`, `split_blocks_structure`,
+  `split_blocks_concat_roundtrip`, `gctr_process_preserves_structure`,
+  `gctr_involutive`, `logor_zero_iff` and `logxor_zero_iff` (their
+  comments rely on an SMT bit-vector theory that this toolchain does
+  not have for machine integers), the length argument of
+  `gcm_decrypt` in `gcm_roundtrip` and `gcm_tag_integrity` (the bound
+  `Seq.length ct * 8 < pow2 64` is not carried), and `bs_to_gf_xor`.
+  `append_mod_lemma` and `ghash_loop_linear` closed only after F*
+  split their queries at that limit; lowering the limit changes what
+  Z3 proves (at rlimit 300 `append_mod_lemma` closes unsplit in 15
+  ms, at rlimit 20 it is canceled after 8 s).  The known-answer tests
+  (lines 1292-1419) were not reached.  Nothing of `Spec.GCM` is
+  verified.
+  **Where the unverified work is.** `Spec.GCM` and
+  `Impl.AES256GCM.SpecAux` remain unverified drafts; their working
+  copies are not committed, and the branch `wip/t09-unverified` holds
+  older copies of both.
+  **Not verified / open:**
+  `Spec.GCM` (the list above, then its known-answer tests);
+  `SpecAux`; known-answer tests of the field product and of GHASH in
+  F*; a complete `./uv verify` run with 39 modules (`Spec.ChaCha20`,
+  `Spec.ChaChaPoly`, `Spec.Ed25519`, `Spec.Ed25519Extended` fail;
+  `Spec.GCM` is unverified); the rest of T09 (`Impl.AES256GCM.Low`,
+  KaRaMeL extraction into `csrc/extracted/`, the FFI switch away from
+  Vale/EverCrypt, CAVP/Wycheproof KATs, differential and negative
+  tests, the ISA-baseline and constant-time gates on the extracted C,
+  cache-poisoning control in `Tools.FStarVerify`: the runner trusts
+  F*'s exit code and does not itself look for "Verified module");
+  publication of `seed-2026.12.05` (owner's `GH_TOKEN`); MVP-11 review,
+  which an AI cannot perform.
 
 - **Finding (M40.70, `./uv check lint` is red at HEAD):** since `f318a082`
   (2026-12-04 21:08, "regenerate crypto artifacts") the regenerated
@@ -1290,19 +1429,20 @@ pass; a missing capability is a red gate, not a skip).
    suites and lists the gaps; it is a DRAFT until regenerated from a real
    run with the candidate hash.
 9. T09 portable verified AES-256-GCM (M36B.10; release gate, threat-model
-   gap 8): F* layer in progress (M40.65–M40.76).  Verified and in the
+   gap 8): F* layer in progress (M40.65–M40.77).  Verified and in the
    gate: `Spec.UIntFacts`, `Spec.AES256`, `Spec.AES256KAT` (encryption
    and decryption known-answer tests, M40.75; field-product checks,
-   M40.76) and the implementation modules `Impl.AES256GCM.Sbox`,
-   `Impl.AES256GCM.AES` (the block cipher) and `Impl.AES256GCM.CT`
-   (M40.76); the gate discovers 38 modules.  Verified, not yet
-   committed: `Spec.GaloisField` (M40.76).  Open: `Impl.AES256GCM.GF128`,
-   `Spec.GCM` (`append_mod_lemma` was the first failure; the rest of
-   the module has never verified), `Impl.AES256GCM.SpecAux`; a
-   complete `./uv verify` run is not green (`Spec.ChaCha20`,
+   M40.76), `Spec.GaloisField` (M40.77) and the implementation
+   modules `Impl.AES256GCM.Sbox`, `Impl.AES256GCM.AES` (the block
+   cipher), `Impl.AES256GCM.CT` (M40.76) and `Impl.AES256GCM.GF128`
+   (the GF(2^128) multiplier, M40.77); the gate discovers 39 modules.
+   Open: `Spec.GCM` (the failing goals listed in M40.77, then its
+   known-answer tests), `Impl.AES256GCM.SpecAux`; a complete
+   `./uv verify` run is not green (`Spec.ChaCha20`,
    `Spec.ChaChaPoly`, `Spec.Ed25519`, `Spec.Ed25519Extended` fail).
-   Not started: the Low* buffer implementation, KaRaMeL extraction
-   into `csrc/extracted/`, the FFI switch away from Vale/EverCrypt,
+   Not started: known-answer tests of the field product and of GHASH
+   in F*, the Low* buffer implementation, KaRaMeL extraction into
+   `csrc/extracted/`, the FFI switch away from Vale/EverCrypt,
    CAVP/Wycheproof KATs, differential and negative tests, extension
    of the ISA-baseline and constant-time gates to the extracted C,
    cache-poisoning control in `Tools.FstarVerify`, independent review.

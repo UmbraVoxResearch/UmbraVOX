@@ -126,13 +126,16 @@ fileToModule = takeBaseName
 -- M40.76: [Impl.AES256GCM.AES] (the block cipher: key schedule, cipher
 -- rounds and their constant-time counterparts) and [Impl.AES256GCM.CT]
 -- (branch-free 64-bit masks) joined after real cold verifications.
--- [Impl.AES256GCM.GF128] and [Impl.AES256GCM.SpecAux] stay out until
--- they verify.
+-- M40.77: [Impl.AES256GCM.GF128] (the masked GF(2^128) multiplier of
+-- GHASH) joined after a real cold verification; it depends on the
+-- [Spec.GaloisField] fix of the same milestone.
+-- [Impl.AES256GCM.SpecAux] stays out until it verifies.
 verifiedImplModules :: [String]
 verifiedImplModules =
     [ "Impl.AES256GCM.Sbox"
     , "Impl.AES256GCM.AES"
     , "Impl.AES256GCM.CT"
+    , "Impl.AES256GCM.GF128"
     ]
 
 -- | Auto-discover all Spec.*.fst files in the spec directory, plus the

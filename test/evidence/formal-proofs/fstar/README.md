@@ -15,13 +15,14 @@ What is true today:
 - the active runtime crypto path is handwritten Haskell
 - the F* suite is a handwritten formal model layer; the complete
   `./uv verify` runs are **not** green (the per-module state of the latest
-  complete run is recorded under M40.75 and that of the AES-256 modules
-  under M40.76 in `doc/recovery/MVP-IMPLEMENTATION-STATUS.md`; a `[FAIL]`
+  complete run is recorded under M40.75, that of the AES-256 modules
+  under M40.76 and that of the GF(2^128) modules under M40.77 in
+  `doc/recovery/MVP-IMPLEMENTATION-STATUS.md`; a `[FAIL]`
   or `[TIMEOUT]` module is open work, never a pass)
-- three implementation modules of the portable AES-256
-  (`Impl.AES256GCM.Sbox`, `.AES`, `.CT`) are proved equal to their
-  specification by F* and are part of the gate; they are not extracted,
-  not linked, and nothing in the runtime uses them
+- four implementation modules of the portable AES-256-GCM
+  (`Impl.AES256GCM.Sbox`, `.AES`, `.CT`, `.GF128`) are proved equal to
+  their specification by F* and are part of the gate; they are not
+  extracted, not linked, and nothing in the runtime uses them
 - the generated Haskell namespace is wrapper-style and delegates to the active
   handwritten Haskell implementations
 - the generated C artifacts are currently link-probe stubs
@@ -64,7 +65,7 @@ independent cryptographic assurance.
 | HMAC | RFC 2104 | Spec.HMAC.fst | HMAC.hs | probe/bridge only | 10 RFC 4231 | model + runtime evidence, assumption-heavy |
 | HKDF | RFC 5869 | Spec.HKDF.fst | HKDF.hs | probe/bridge only | 3 RFC 5869 | model + runtime evidence, assumption-heavy |
 | AES-256 | FIPS 197 | Spec.AES256.fst; Impl.AES256GCM.{Sbox,AES,CT}.fst (not extracted) | AES.hs | probe/bridge only | 3 NIST | model + runtime evidence; implementation = specification proved in F* (M40.76) |
-| GF(2^128) | SP 800-38D | Spec.GaloisField.fst | GCM.hs | n/a | - | model component |
+| GF(2^128) | SP 800-38D | Spec.GaloisField.fst; Impl.AES256GCM.GF128.fst (not extracted) | GCM.hs | n/a | none in F* | model component; implementation = specification proved in F* (M40.77) |
 | AES-GCM | SP 800-38D | Spec.GCM.fst | GCM.hs | probe/bridge only | 2 NIST | model + runtime evidence, assumption-heavy |
 | ChaCha20 | RFC 8439 | Spec.ChaCha20.fst | Random.hs | probe/bridge only | 3 RFC | model + runtime evidence |
 | X25519 | RFC 7748 | Spec.X25519.fst | Curve25519.hs | probe/bridge only | 6 RFC | model + runtime evidence |
@@ -161,10 +162,27 @@ Verification); several specification modules still fail there.
 ### Impl.AES256GCM.CT.fst
 - Branch-free primitives for the Low* AES-256-GCM: 8-bit and 64-bit masks
   (`mask8`, `mask64`), the conditional exclusive-or `cxor64`, each with a
-  lemma giving its exact value (`and_mask8`, `and_mask64`, `v_mask64`,
-  `cxor64_eq`)
+  lemma giving its exact value (`and_mask8`, `and_mask64`, `and_mask64'`,
+  `v_mask64`, `cxor64_eq`)
 - Verified with the default flags (the module does not use `FStar.Seq`);
-  in the gate since M40.76; used by the `GF128` draft, not extracted
+  in the gate since M40.76; used by `Impl.AES256GCM.GF128`, not extracted
+
+### Impl.AES256GCM.GF128.fst
+- The constant-time GF(2^128) multiplier of GHASH (SP 800-38D Section
+  6.3): for each bit of X, V is XORed into Z through a mask, and V is
+  shifted right with the reduction polynomial selected by a mask -- no
+  branch and no table access that depends on secret data; only the loop
+  index selects which half of X is read
+- Proved equal to the specification for every pair of elements:
+  `gf_mul_ct_eq` (`gf_mul_ct x y == Spec.GaloisField.gf_mul x y`), by
+  induction on the loop index over three step lemmas (`xbit_mask_test`,
+  `zstep_eq`, `shift_ct_eq`)
+- The step facts come from the mask lemmas of `Impl.AES256GCM.CT` and
+  the integer lemmas of `Spec.UIntFacts`; verified with the default
+  flags (the module does not use `FStar.Seq`)
+- Verified, in the gate since M40.77; not extracted, not linked.  No
+  known-answer test has run through this multiplier yet (the GCM
+  known-answer tests of `Spec.GCM.fst` are unverified)
 
 ### Spec.GaloisField.fst
 - GF(2^128) element representation as (UInt64, UInt64) pairs
@@ -172,6 +190,13 @@ Verification); several specification modules still fail there.
 - Reduction polynomial R = 0xe1 || 0^120
 - Algebraic properties: commutativity, associativity, identity, self-inverse
 - Byte-sequence roundtrip conversion
+- No known-answer test of the field product is in this file; the GCM
+  known-answer tests of `Spec.GCM.fst` (unverified) are the ones that
+  exercise it
+- Verified; in the gate since it is discovered as a `Spec.*` module.  A
+  cold run failed at `v_be_bytes_to_uint64` until M40.77: a private
+  helper lemma was asked for multiples of 48, 16 and 32 where the
+  callers meant 2^48, 2^16 and 2^32
 
 ### Spec.GCM.fst
 - GHASH universal hash function
@@ -258,18 +283,20 @@ evaluate the specification and the known-answer test hangs (M40.75), and
 the literal-index facts of the implementation's transform lemmas do not
 reduce (M40.76).
 
-Three implementation modules are verified and part of the gate
-(`verifiedImplModules`): `Impl.AES256GCM.Sbox`, `Impl.AES256GCM.AES` and
-`Impl.AES256GCM.CT`.  Together they state that the constant-time block
-cipher equals the specification of `Spec.AES256` at every input.  They
-are not extracted and not linked; nothing in the runtime depends on them,
-and the runtime AES-GCM path is unchanged.
+Four implementation modules are verified and part of the gate
+(`verifiedImplModules`): `Impl.AES256GCM.Sbox`, `Impl.AES256GCM.AES`,
+`Impl.AES256GCM.CT` and `Impl.AES256GCM.GF128`.  Together they state
+that the constant-time block cipher equals the specification of
+`Spec.AES256` and that the masked GF(2^128) multiplier equals
+`Spec.GaloisField.gf_mul`, at every input.  They are not extracted and
+not linked; nothing in the runtime depends on them, and the runtime
+AES-GCM path is unchanged.
 
-The remaining T09 modules are drafts outside the gate:
-`Impl.AES256GCM.GF128` (blocked on `Spec.GaloisField`, which fails cold
-at `v_be_bytes_to_uint64`) and `Impl.AES256GCM.SpecAux` (blocked on
-`Spec.GCM`, which does not get past `append_mod_lemma`).  They are not
-verified, not extracted and not linked.
+The remaining T09 module is a draft outside the gate:
+`Impl.AES256GCM.SpecAux` (blocked on `Spec.GCM`, which does not get past
+`append_mod_lemma`; a repair of that lemma is in preparation and later
+lemmas fail too, see M40.77).  It is not verified, not extracted and not
+linked.
 
 ## Design Decisions
 
@@ -291,6 +318,14 @@ verified, not extracted and not linked.
   four NIST known-answer tests, FIPS 197 Section 4.2, and the six AES
   multipliers against all 256 bytes in either argument position are
   checked in `Spec.AES256KAT`).
+
+- **Step lemmas for the masked GF(2^128) loop (M40.77)**: the
+  refinement of the masked multiplier is proved by induction on the loop
+  index over three separate step lemmas (the mask is set exactly when
+  the specification tests the bit; the masked XOR is the conditional
+  XOR; the masked shift is the shift with its reduction).  With the step
+  and the induction in one query the lemma did not finish in 2400 s (at
+  fuel 8); with the split the module verifies in about 10 s.
 
 - **HACL* compatibility**: The module naming (`Spec.*`), use of
   `FStar.Seq`, `FStar.UInt32`/`UInt64`, and the separation of spec
