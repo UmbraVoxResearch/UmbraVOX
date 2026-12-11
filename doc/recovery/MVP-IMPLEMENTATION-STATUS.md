@@ -1292,6 +1292,67 @@ No entry is assurance by itself; the release gate is
   of T09; publication of `seed-2026.12.05` (owner's `GH_TOKEN`);
   MVP-11 review, which an AI cannot perform.
   **M40.79:** `Spec.GCM` is repaired and verified.
+- **Infra (M40.80, the self-hosted builder seed is published and is the
+  default; a tokenless publisher attaches an already built seed to a
+  seed-only pre-release):** owner instruction of 2026-12-11 ("publish
+  current seed and continue"). This supersedes every earlier statement
+  in this register and in `DEVELOPER-PREVIEW.md` that publication waits
+  for the owner's `GH_TOKEN` (M40.72 to M40.79).
+  **What is published.** Release `seed-2026.12.05`, a pre-release, not a
+  draft and not the latest release (`v0.5.0` remains latest), holding
+  only `umbravox-builder.img.gz` (553,775,117 bytes; GitHub digest
+  `sha256:bdb114e89a280458663798d46e0dfd9fc6d3940e832fdcc163758e8d66fc2b2a`,
+  equal to the file packed on 2026-12-05) and its sidecar (90 bytes,
+  downloaded anonymously and compared with the local file). The tag
+  names `396778f6`, the commit of the tree the seed was built from. The
+  bytes are those verified in M40.74, so that verification carries over.
+  The chain is intact: `v0.5.0` built this seed inside a VM, and this
+  seed builds its successor.
+  **How, without a token.** This machine has no `GH_TOKEN` and no `gh`,
+  and the owner does not want a token, so the REST publisher was not
+  used. The packed seed was pushed with the repository's SSH key in
+  seven parts under 100 MiB on a temporary branch
+  `seed-upload-seed-2026.12.05`; the new
+  `.github/workflows/publish-seed.yml` reassembled it, checked the
+  SHA-256, created the pre-release with Actions' own token and deleted
+  the branch. Nothing is built on GitHub, so the self-hosted rule is
+  unchanged. The first run failed within a second: `gh` could not infer
+  the repository because the checkout sits in a subdirectory (no
+  `GH_REPO`). The failed run stays visible in the Actions history; the
+  fix is one environment line and the second run published
+  (21:03:05-21:03:54 UTC). The workflow never replaces a release or an
+  asset: an existing release only receives assets it is missing.
+  **Residue.** GitHub keeps the seven pushed parts in its object store
+  until its own cleanup. They are in no branch (deletion confirmed,
+  HTTP 404) and so in no clone. The repository was 51 MB before.
+  **Default.** `builderVersionDefault` is `seed-2026.12.05`, so a fresh
+  checkout downloads this release and needs neither
+  `UMBRAVOX_BUILDER_VERSION` nor the unrestricted-network override.
+  **Checked in a fresh checkout** (local clone of `1a27e18e` under
+  `build/tmp`, no image of any kind present at the start): the tool
+  downloaded the seed from the release and extracted it to a raw image
+  with SHA-256 `120221ec…1c21b58`, identical to the locally built one;
+  `./uv vm build-runtime-image` then built the runtime image on the
+  restricted path (network mode file `proxy`, three allowed
+  destinations), 21:26:30-21:44:14 UTC, 1.6GB apparent and 826MB on
+  disk. The nix scratch disk was copied in warm (14GB); the cold network
+  path of these same bytes is the M40.74 result. One obstacle, not
+  caused by the seed: the first attempt stopped at "Host preflight
+  failed: required host tool genext2fs not found". `genext2fs` is a
+  documented host prerequisite that this machine has only project-local
+  (`build/tools/bin` of the main checkout); `./uv` puts that directory
+  on `PATH` but does not bootstrap it, and the remedy in
+  `doc/VM-DEVELOPMENT.md` (`nix-shell shell-minimal.nix`) is disabled by
+  policy. The binary was copied into the fresh checkout to continue.
+  **Gates.** `./uv build`: clean (no error line in the VM log). Hosted
+  Go tests of `tools/`: pass. `./uv check`: red only as before
+  (complexity: the same four deferred functions; assurance matrix
+  stale; SBOM missing). `./uv test` was not repeated; M40.79's result
+  stands. **Not done.** The image is not known to be reproducible (it
+  has never been built twice; the packed file records one clock reading,
+  the mount time 2026-12-05 16:51:38 UTC, in its ext4 superblock), the
+  seed hash is not pinned in source, the download does not resume, and
+  the release is not immutable.
 - **Finding and fix (M40.79, the GCM specification did not verify: it is
   repaired, verified cold by the real runner and committed; its
   known-answer tests are a verified module of their own, traced to the
