@@ -1292,6 +1292,121 @@ No entry is assurance by itself; the release gate is
   of T09; publication of `seed-2026.12.05` (owner's `GH_TOKEN`);
   MVP-11 review, which an AI cannot perform.
   **M40.79:** `Spec.GCM` is repaired and verified.
+- **Proof (M40.82, the GCM lemmas of `Impl.AES256GCM.SpecAux` and the
+  buffer loops of `Impl.AES256GCM.Buf` are verified by the real gate
+  runner cold and are in the gate; the counter increment of the
+  specification is hidden from the solver, which is what the GCTR proofs
+  needed):** owner instruction of 2026-12-12 ("commit, push.  Finish MVP
+  development, then work on reproducible").
+  **`Impl.AES256GCM.Buf`.** New module (333 lines, SHA-256
+  `3239df9f…613f81`): the generic Low* buffer loops `copy_loop` and
+  `xor_loop`, with postconditions stated in the functions of
+  `Spec.GCM`.  Verified by the real runner cold at 05:13-05:14 UTC
+  (`[PASS] Impl.AES256GCM.Buf`, 22 queries, none failed, 56 s).
+  **`Impl.AES256GCM.SpecAux`.** The draft of M40.78 (204 lines) is
+  replaced by a proved module (542 lines, SHA-256 `67d80b8e…65163`):
+  GHASH over a concatenation; a loop-shaped GCTR, `gctr_from`, proved
+  equal to `Spec.GCM.gctr` by induction; the two forms of `pad_to_16`;
+  and the tag, encryption and decryption stated with a GHASH over the
+  padded ciphertext, one multiplication for the length block and the
+  loop-shaped GCTR.  Three findings on the way; all diagnostics ran in
+  the dev VM with the driver and cache of M40.76, not the gate runner.
+  **Finding 1, how F* splits a query.**  For each verification
+  condition F* sends the goal with only the fuel assumptions; if Z3
+  does not decide it, a retry with every hypothesis and a goal that is
+  the conjunction of every check in the source range; if the retry is
+  not decided either, one query per conjunct, each again WITHOUT the
+  lemma facts.  A conjunct that needs a lemma fact is then lost and is
+  reported as `Error 19`.  Instance (version J of the old step lemma,
+  rlimit 8): the retry goal was 779 KB and was canceled after 8.8 s; of
+  76 conjuncts 74 were unsat and the two that needed lemma facts were
+  canceled.  Consequence for the file: no verification condition holds
+  more than a few lemma calls; one fact per small lemma; composition
+  lemmas whose hypotheses are those facts.
+  **Finding 2, an inductive proof was logically incomplete.**  The
+  proofs of `ghash_loop_slice` in versions J and K2 used one induction
+  hypothesis where the statement needs two instances: the loop over the
+  input from `off + 16` equals the loop over the tail, and the loop
+  over the tail from 16 equals the loop over its own tail.  With one
+  call one side of the final equation was unbridged, so the goal was
+  unprovable at every resource limit (version K2: 1126 s for the
+  module, the two retries canceled after 204 s and 186 s).  Two
+  recursive calls and a composition lemma whose hypotheses are the two
+  facts fixed it: `ghash_loop_slice` verifies in 13.3 s (rlimit 40,
+  10.8 used).
+  **Finding 3, the counter increment.**  With the GHASH half verified,
+  `gctr_concat_one` (the last block of GCTR) still failed at rlimit 40
+  (retry canceled after 52 s), and a variant with no `let` and an
+  explicit case split also failed, after 51 s.  The pure one-step unfolding
+  of `gctr_from`, with no lemma call at all, failed too (four variants
+  at rlimit 15, each canceled after 15 to 17 s), so the cause was not
+  the proof.  The final conjunct of `gctr_concat_one` was then replayed
+  from the query log with plain Z3 in the dev VM: unknown after 84.10 s
+  with `nlsat-stages` 83,355, `nlsat-propagations` 271,666 and
+  `nlsat-conflicts` 1,823, that is the nonlinear arithmetic solver.
+  With the single equation of `Spec.GCM.incr32` removed from the same
+  context, the same query is unsat in 0.06 s.  The definition of
+  `incr32` carries UInt32 shifts by `pow2 n` terms; Z3 instantiates it
+  as soon as a goal unfolds a counter-mode loop, and its nonlinear
+  solver takes over.
+  **The change to `Spec.GCM`.**  `incr32` is now `[@@ "opaque_to_smt"]`
+  with a comment giving the reason: 11 lines added, one comment line
+  replaced, the definition and every other line unchanged (1681 lines,
+  SHA-256 `57f70b42…3ea4c`).  The meaning is unchanged; callers have
+  the length of the result from the type, and the known-answer tests
+  evaluate the function with the normalizer, which is not affected.
+  A later proof that needs the definition (the bridge from a Low*
+  counter increment) must evaluate it with the normalizer or restate
+  it; this is recorded for `Impl.AES256GCM.Low`.  With it hidden,
+  `gctr_concat_one` verifies in 93 ms, the GCTR induction in 0.2 s, and
+  the whole module with the development driver (a run before the header
+  comment was completed): 71 queries, 71 succeeded, 38 s, no query
+  split.
+  **Gate evidence (the real runner, cold).**  07:31-07:35 UTC, in the
+  dev VM: `cabal run fstar-verify -- Spec.GCM Spec.GCMKAT
+  Impl.AES256GCM.Buf Impl.AES256GCM.SpecAux` after emptying the
+  workspace's `_cache` and `_output`, so that no checked file of any
+  module existed, and deleting the four modules' files from the cache
+  disk.  The SHA-256 of the four files in the guest equalled the
+  host's.  Result of the runner: Total 4, Passed 4, Failed 0, exit 0,
+  254 s.
+  `Spec.GCM`: "Verified module: Spec.GCM", 129 queries, 129 succeeded,
+  26.6 s, largest rlimit used 1.933 of 300.
+  `Spec.GCMKAT`: "Verified module: FStar.Seq.Base" and "Verified
+  module: Spec.GCMKAT", 21 queries, 21 succeeded, 121.7 s, largest
+  rlimit used 1.904 of 2000.
+  `Impl.AES256GCM.Buf`: 22 queries, 22 succeeded, 58.2 s, largest
+  rlimit used 21.4 of 100 (`xor_loop`).
+  `Impl.AES256GCM.SpecAux`: "Verified module: Impl.AES256GCM.SpecAux",
+  71 queries, 71 succeeded, 41.2 s, largest rlimit used 10.8 of 40
+  (`ghash_loop_slice`).
+  Warnings: 241 and 247 in each log (checked files of dependencies),
+  271 in the KAT log (an SMT pattern in ulib, as in M40.79).  No Error,
+  no 349, 252 or 361, no split message.  Copies: `build/tmp/m4082/
+  evidence/gate/four/` (not tracked).
+  **What that does not show.**  Nothing is extracted or linked and the
+  runtime AES-GCM path is unchanged: no Low* implementation calls these
+  lemmas yet.  A complete `./uv verify` run was not repeated (four
+  specifications are red, see "Known open work").  The opacity of
+  `incr32` is justified by these four modules only.
+  **Gate lists and build.**  `verifiedImplModules` is `[Sbox, AES, CT,
+  GF128, SpecAux, Buf]` and the unit test expects the same six; the
+  gate discovers 42 modules.  Suite `tools-fstar-verify` in the dev VM:
+  41/41 at 06:23 UTC (with `Buf`) and 41/41 at 07:37 UTC (with both).
+  `./uv build` on this tree (07:42-07:44 UTC, wrapper and in-VM status
+  0): clean - the library and every executable relinked, `fstar-verify`
+  recompiled for the changed gate list, no warning and no error line in
+  the VM log.
+  **`./uv check`** (07:45-07:48 UTC, exit 1): lint, format, license, ISA
+  baseline, generated headers and generated drift pass; red for the
+  known reasons only - the complexity gate reports the four deferred
+  functions of M40.64 (`ratchetDecrypt` 14, `signalRatchetDecrypt` 12,
+  `decodeInvitation` 14, `CryptoGen.cConstants` 9) and the assurance
+  matrix is stale until this commit lands; one warning, no SBOM
+  (missing is not a failure here).  The aggregate gate of this
+  checkout runs those nine checks; `./uv check pre-release` is
+  blocked by design ("candidate-bound assurance and isolated
+  signing not implemented") and is not release evidence.
 - **Measurement (M40.81, the seed image is not reproducible: two builds
   of the same source by the same builder differ in 6.41 percent of
   their blocks, and the bulk of it is checksums computed under a
@@ -1915,17 +2030,22 @@ pass; a missing capability is a red gate, not a skip).
    M40.76), `Spec.GaloisField` (M40.77) and `Spec.GCM` (M40.79); the
    implementation modules `Impl.AES256GCM.Sbox`, `Impl.AES256GCM.AES`
    (the block cipher), `Impl.AES256GCM.CT` (M40.76) and
-   `Impl.AES256GCM.GF128` (the GF(2^128) multiplier, M40.77); the gate
-   discovers 40 modules.
+   `Impl.AES256GCM.GF128` (the GF(2^128) multiplier, M40.77),
+   `Impl.AES256GCM.SpecAux` (the GCM lemmas, M40.82) and
+   `Impl.AES256GCM.Buf` (the generic Low* buffer loops, M40.82); the
+   gate discovers 42 modules.
    Known-answer tests of the GCM specification (two published vectors
    and a corrupted tag): `Spec.GCMKAT`, verified (M40.79).
-   Open: `Impl.AES256GCM.SpecAux` (an unverified draft on `main`
-   since M40.78, not run by the gate); a complete
+   Open: the Low* buffer implementation of the cipher that will use
+   the lemmas of `SpecAux` and the loops of `Buf` (not written; the
+   counter increment of `Spec.GCM` is hidden from the solver since
+   M40.82, which its bridge proof has to take into account); a complete
    `./uv verify` run is not green (`Spec.ChaCha20`,
    `Spec.ChaChaPoly`, `Spec.Ed25519`, `Spec.Ed25519Extended` fail)
    and was not repeated after M40.79.
    Not started: known-answer tests of the field product and of GHASH
-   alone in F*, the Low* buffer implementation, KaRaMeL extraction into
+   alone in F*, that Low* implementation beyond the generic loops,
+   KaRaMeL extraction into
    `csrc/extracted/`, the FFI switch away from Vale/EverCrypt,
    CAVP/Wycheproof KATs, differential and negative tests, extension
    of the ISA-baseline and constant-time gates to the extracted C,

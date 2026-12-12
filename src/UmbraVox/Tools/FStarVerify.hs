@@ -129,13 +129,21 @@ fileToModule = takeBaseName
 -- M40.77: [Impl.AES256GCM.GF128] (the masked GF(2^128) multiplier of
 -- GHASH) joined after a real cold verification; it depends on the
 -- [Spec.GaloisField] fix of the same milestone.
--- [Impl.AES256GCM.SpecAux] stays out until it verifies.
+-- M40.82: [Impl.AES256GCM.SpecAux] (the lemmas that decompose GHASH and
+-- GCTR along segments and state the tag, encryption and decryption in
+-- that shape; 71 queries, none failed, 41 s) and [Impl.AES256GCM.Buf]
+-- (the Low* buffer loops of the cipher, counter mode and GHASH, stated
+-- with the functions of [Spec.GCM]; 22 queries, none failed, 58 s)
+-- joined after real cold verifications.  Neither depends on the other;
+-- they are listed in the order a later module will depend on both.
 verifiedImplModules :: [String]
 verifiedImplModules =
     [ "Impl.AES256GCM.Sbox"
     , "Impl.AES256GCM.AES"
     , "Impl.AES256GCM.CT"
     , "Impl.AES256GCM.GF128"
+    , "Impl.AES256GCM.SpecAux"
+    , "Impl.AES256GCM.Buf"
     ]
 
 -- | Auto-discover all Spec.*.fst files in the spec directory, plus the

@@ -173,7 +173,17 @@ let split_blocks_cons bs = ()
 (** Counter block operations                                             **)
 (** -------------------------------------------------------------------- **)
 
-(** Increment the rightmost 32 bits of a 16-byte counter block *)
+(** Increment the rightmost 32 bits of a 16-byte counter block.
+    The definition is hidden from the SMT solver.  Its UInt32 shifts by
+    [pow2 n] terms bring Z3's nonlinear arithmetic into every goal that
+    unfolds a counter-mode loop: the one-step unfolding of such a loop
+    then spends its whole resource limit in that solver and fails, and
+    the same query closes in a fraction of a second without this
+    equation (M40.82).  No proof outside this file needs the definition:
+    callers have [Seq.length (incr32 cb) = 16] from the type, and the
+    known-answer tests of [Spec.GCMKAT] evaluate it with the normalizer,
+    which is not affected. *)
+[@@ "opaque_to_smt"]
 let incr32 (cb : seq UInt8.t{Seq.length cb = 16})
     : (s:seq UInt8.t{Seq.length s = 16}) =
   let prefix = Seq.slice cb 0 12 in

@@ -20,10 +20,12 @@ What is true today:
   the GCM modules under M40.79 in
   `doc/recovery/MVP-IMPLEMENTATION-STATUS.md`; a `[FAIL]`
   or `[TIMEOUT]` module is open work, never a pass)
-- four implementation modules of the portable AES-256-GCM
-  (`Impl.AES256GCM.Sbox`, `.AES`, `.CT`, `.GF128`) are proved equal to
-  their specification by F* and are part of the gate; they are not
-  extracted, not linked, and nothing in the runtime uses them
+- six implementation modules of the portable AES-256-GCM
+  (`Impl.AES256GCM.Sbox`, `.AES`, `.CT`, `.GF128`, `.SpecAux`, `.Buf`)
+  are verified by F* and are part of the gate; four are proved equal to
+  their specification and `.SpecAux` and `.Buf` are proved against the
+  functions of `Spec.GCM`; they are not extracted, not linked, and
+  nothing in the runtime uses them
 - the generated Haskell namespace is wrapper-style and delegates to the active
   handwritten Haskell implementations
 - the generated C artifacts are currently link-probe stubs
@@ -67,7 +69,7 @@ independent cryptographic assurance.
 | HKDF | RFC 5869 | Spec.HKDF.fst | HKDF.hs | probe/bridge only | 3 RFC 5869 | model + runtime evidence, assumption-heavy |
 | AES-256 | FIPS 197 | Spec.AES256.fst; Impl.AES256GCM.{Sbox,AES,CT}.fst (not extracted) | AES.hs | probe/bridge only | 3 NIST | model + runtime evidence; implementation = specification proved in F* (M40.76) |
 | GF(2^128) | SP 800-38D | Spec.GaloisField.fst; Impl.AES256GCM.GF128.fst (not extracted) | GCM.hs | n/a | none in F* | model component; implementation = specification proved in F* (M40.77) |
-| AES-GCM | SP 800-38D | Spec.GCM.fst; Spec.GCMKAT.fst | GCM.hs | probe/bridge only | 2 GCM spec (McGrew-Viega) | specification verified in F* (M40.79); model + runtime evidence |
+| AES-GCM | SP 800-38D | Spec.GCM.fst; Spec.GCMKAT.fst; Impl.AES256GCM.Buf.fst (not extracted) | GCM.hs | probe/bridge only | 2 GCM spec (McGrew-Viega) | specification verified in F* (M40.79); model + runtime evidence |
 | ChaCha20 | RFC 8439 | Spec.ChaCha20.fst | Random.hs | probe/bridge only | 3 RFC | model + runtime evidence |
 | X25519 | RFC 7748 | Spec.X25519.fst | Curve25519.hs | probe/bridge only | 6 RFC | model + runtime evidence |
 | Ed25519 | RFC 8032 | Spec.Ed25519.fst | Ed25519.hs | n/a | 3 RFC | model + runtime evidence |
@@ -186,6 +188,62 @@ Verification); several specification modules still fail there.
   known-answer tests (`Spec.GCMKAT.fst`, M40.79) evaluate the
   specification, `Spec.GaloisField.gf_mul`, not this implementation
 
+### Impl.AES256GCM.SpecAux.fst
+- Auxiliary lemmas about the pure GCM specification, for the Low*
+  implementation that will process its inputs in segments (padded AAD,
+  padded ciphertext, length block).  Nothing here changes `Spec.GCM`
+- The content: GHASH over a concatenation (`ghash_loop_slice`,
+  `ghash_append`, `ghash_three`); a loop-shaped GCTR, `gctr_from`,
+  proved equal to `Spec.GCM.gctr` by induction (`gctr_from_concat`,
+  `gctr_from_eq`); the two forms of `pad_to_16`; and the tag,
+  encryption and decryption stated with a GHASH over the padded
+  ciphertext from the state after the padded AAD, one multiplication
+  for the length block, and the loop-shaped GCTR (`gcm_tag_split`,
+  `gcm_encrypt_split`, `gcm_decrypt_split`)
+- Proof discipline (M40.82): one fact per small lemma, composition
+  lemmas whose hypotheses are those facts, and two induction hypotheses
+  in the inductive proofs.  No query is split
+- Depends on the counter increment `Spec.GCM.incr32` being hidden from
+  the solver (see `Spec.GCM.fst` below): with its definition visible,
+  every counter-mode goal of this file failed at every resource limit
+  tried
+- Flags in the module: `--z3rlimit 40 --fuel 2 --ifuel 1` from
+  `slice_head_tail` on.  Verified by the real gate runner cold (dev VM,
+  2026-12-12 07:31–07:35 UTC, M40.82): 71 queries, none failed, 41 s
+  for the module, largest rlimit used 10.8 of 40, file SHA-256
+  `67d80b8e…65163`, 542 lines; in the gate since M40.82.  It replaces
+  the unverified draft that was on `main` from M40.78
+- Not extracted, not linked, not used by any other verified module yet
+
+### Impl.AES256GCM.Buf.fst
+- The generic Low* buffer loops of the portable AES-256-GCM (T09), as
+  used by the counter mode and GHASH: `copy_loop` (copy `n` bytes) and
+  `xor_loop` (`dst[doff + k]` receives `src[soff + k]` XOR
+  `ks[koff + k]` for `k < n`, the keystream buffer being 16 bytes)
+- Each loop's postcondition is stated with the pure functions of
+  `Spec.GCM`: the destination is `put` (the pure image of a write,
+  defined in this module) of a slice of the source, or of
+  `Spec.GCM.xor_bytes` of two slices.  The proof discipline is one
+  unfolding per step: the recursion of `put` is the loop, byte by
+  byte, so each loop lemma is `put_cons` and the induction hypothesis;
+  the sequence facts come from `FStar.Seq.Properties`, and the two
+  missing ones (`init_cons`, `slice_upd_snoc`) are proved pointwise.
+  Offsets grow with the bounds-respecting `UInt32.add`/`UInt32.sub`,
+  so no modular arithmetic is needed
+- `xor_loop` reads the keystream buffer through `LowStar.Buffer.index`
+  at `koff`, which grows with the loop index: no access depends on
+  secret data.  This is a property of the code, not a machine-checked
+  constant-time statement; the constant-time gate applies to the
+  extracted C, which does not exist yet
+- Flags in the module: `--z3rlimit 100 --fuel 2 --ifuel 1`.  Verified
+  by the real gate runner cold (dev VM, 2026-12-12 05:13–05:14 UTC,
+  M40.82): 22 queries, none failed, 56 s for the module, file SHA-256
+  `3239df9f…613f81`, 333 lines; in the gate since M40.82; verified
+  again in the run of 07:31–07:35 UTC with the counter increment of
+  `Spec.GCM` hidden from the solver (22 queries, none failed, 58 s)
+- Not extracted, not linked, not used by any other verified module yet:
+  the Low* implementation that calls these loops is not written
+
 ### Spec.GaloisField.fst
 - GF(2^128) element representation as (UInt64, UInt64) pairs
 - XOR (addition), schoolbook multiplication with MSB-first ordering
@@ -213,6 +271,12 @@ Verification); several specification modules still fail there.
 - Verified; in the gate since it is discovered as a `Spec.*` module.
   It was an unverified draft until M40.79, which repaired it (the
   goals, the times and the evidence rule are recorded there)
+- The counter increment `incr32` is hidden from the SMT solver
+  (`opaque_to_smt`, M40.82): its definition carries nonlinear
+  arithmetic that made every counter-mode goal of a dependent module
+  fail at every resource limit tried, and no proof outside the file
+  needs it.  The file verifies with it hidden (129 queries, none
+  failed), and the known-answer tests evaluate it with the normalizer
 - The known-answer tests are not in this file: they are in
   `Spec.GCMKAT.fst`, because they need the implementation of
   `FStar.Seq` exposed and this module does not
@@ -309,20 +373,23 @@ evaluate the specification and the known-answer test hangs (M40.75), and
 the literal-index facts of the implementation's transform lemmas do not
 reduce (M40.76).
 
-Four implementation modules are verified and part of the gate
+Six implementation modules are verified and part of the gate
 (`verifiedImplModules`): `Impl.AES256GCM.Sbox`, `Impl.AES256GCM.AES`,
-`Impl.AES256GCM.CT` and `Impl.AES256GCM.GF128`.  Together they state
-that the constant-time block cipher equals the specification of
-`Spec.AES256` and that the masked GF(2^128) multiplier equals
-`Spec.GaloisField.gf_mul`, at every input.  They are not extracted and
-not linked; nothing in the runtime depends on them, and the runtime
-AES-GCM path is unchanged.
+`Impl.AES256GCM.CT`, `Impl.AES256GCM.GF128`, `Impl.AES256GCM.SpecAux`
+and `Impl.AES256GCM.Buf` (M40.82).  The first four state that the
+constant-time block cipher equals the specification of `Spec.AES256`
+and that the masked GF(2^128) multiplier equals
+`Spec.GaloisField.gf_mul`, at every input; the fifth proves the lemmas
+about `Spec.GCM` that the buffer implementation needs; the sixth states
+the postconditions of the buffer loops in terms of `Spec.GCM`.  They
+are not extracted and not linked; nothing in the runtime depends on
+them, and the runtime AES-GCM path is unchanged.
 
-The remaining T09 draft is `Impl.AES256GCM.SpecAux`.  It is committed
-on `main` since M40.78 as an unverified draft, is not in
-`verifiedImplModules`, and is not run by the gate.  `Spec.GCM` was in
-the same state from M40.78 to M40.79 and is verified since.  Nothing of
-T09 is extracted or linked; the runtime AES-GCM path is unchanged.
+`Impl.AES256GCM.SpecAux` was an unverified draft on `main` from M40.78
+to M40.82.  Nothing of T09 is extracted or linked; the runtime AES-GCM
+path is unchanged.  Not written yet: the Low* buffer implementation of
+the cipher that calls the loops of `Impl.AES256GCM.Buf`, its
+extraction, and the FFI switch.
 
 ## Design Decisions
 
