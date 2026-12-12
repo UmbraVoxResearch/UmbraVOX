@@ -325,6 +325,7 @@ expectedModules =
     , "Impl.AES256GCM.SpecAux"   -- M40.82: verified cold (41 s, 71 queries)
     , "Impl.AES256GCM.Buf"       -- M40.82: verified cold (58 s, 22 queries)
     , "Impl.AES256GCM.Low"       -- M40.83: verified cold (205 s, 59 queries)
+    , "Impl.AES256GCM.GCM"       -- M40.84: verified cold (428 s, 59 queries)
     ]                            -- come after the specifications
 
 testDiscoverModules :: IO Bool

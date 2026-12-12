@@ -1292,6 +1292,71 @@ No entry is assurance by itself; the release gate is
   of T09; publication of `seed-2026.12.05` (owner's `GH_TOKEN`);
   MVP-11 review, which an AI cannot perform.
   **M40.79:** `Spec.GCM` is repaired and verified.
+- **Proof (M40.84, the buffer-level GCM of the portable AES-256-GCM,
+  `Impl.AES256GCM.GCM`, is verified by the real gate runner cold and is
+  in the gate: the counter increment, GHASH and counter mode over
+  buffers, each stated in terms of `Spec.GCM`):** same owner
+  instruction as M40.82.
+  **The module.** New (836 lines, SHA-256 `6dda20e4…c894b`), above
+  `Impl.AES256GCM.Low`.  Entry points: `incr32_buf` (an in-place
+  increment equal to `Spec.GCM.incr32`), `ghash_buf` and `ghash_pad`
+  (GHASH over a buffer with an explicit machine-integer length, the
+  second with the zero padding of a final partial block), `make_j0_buf`
+  and `gctr_buf` (counter mode over full and final partial blocks,
+  from the round keys `Impl.AES256GCM.Low` writes); helper functions
+  load and store 64-bit words big-endian (`load64_be`, `store64_be`,
+  `store128_be`).  Every postcondition is the image of the writes on
+  the buffer's sequence.
+  **Findings.**  (1) `P.lemma_seq_of_list_index` on a list literal
+  needs the literal's length, which Z3 does not compute at
+  `--fuel 1 --ifuel 1` (a four-element literal failed at index 2); a
+  window of `--fuel 9 --ifuel 3` around the small lemma `j0_tail_eq`,
+  with an `assert_norm` of the length, discharges it.  (2) The same
+  window around a lemma that splits eight cases on a list index does
+  not finish (more than 130 queries of up to 50 s after 722 s,
+  killed); in the uncommitted probes of the tag the per-case closed
+  equations are proved by `assert_norm` instead.  (3) A bounded
+  multiply (`UInt64.mul`) in place of a shift removes a precondition
+  on `pow2` that Z3 could not discharge (same probes).
+  **Gate evidence (the real runner, cold).**  10:21-10:43 UTC, in the
+  dev VM, with the modified runner: `cabal run fstar-verify --
+  Impl.AES256GCM.Sbox Impl.AES256GCM.AES Impl.AES256GCM.CT
+  Impl.AES256GCM.GF128 Impl.AES256GCM.SpecAux Impl.AES256GCM.Buf
+  Impl.AES256GCM.Low Impl.AES256GCM.GCM`, after emptying the
+  workspace's `_cache` and `_output` and deleting every `.fst.checked`
+  of the workspace (none existed).  The SHA-256 of the module in the
+  guest equalled the host's.  Result of the runner: Total 8, Passed 8,
+  Failed 0, exit 0, 1306 s.  `Impl.AES256GCM.GCM`: 59 queries, 59
+  succeeded, none failed, none split, 428 s, largest rlimit used 46.3
+  of 200 (`ghash_buf` 76 s, `gctr_buf` 66 s, `incr32_buf` 33 s), "All
+  verification conditions discharged successfully".  The seven earlier
+  modules in the same run: Sbox 23 queries, 142 s; AES 79 queries,
+  358 s; CT 7 queries, 32 s; GF128 7 queries, 18 s; SpecAux 71 queries,
+  41 s; Buf 22 queries, 59 s; Low 59 queries, 206 s; none failed.
+  Three runs of an unwritten probe module, placed outside the
+  workspace, shared the VM's two vCPUs with the gate: two stopped at
+  once on a syntax error (10:32 and 10:36 UTC) and the third ran from
+  10:41:46 UTC, sharing the last 91 s of the gate run; no file of the
+  workspace was changed during it.
+  **Unit suite.** `tools-fstar-verify`: 41/41 in the dev VM at 10:43 UTC
+  with the modified runner and test file; discovery finds 44 modules,
+  the eight implementation modules last.
+  **Build and check on this tree.**  `./uv build` at 11:16-11:19 UTC:
+  wrapper and in-VM exit status 0, no warning and no error line in the
+  in-VM log; `fstar-verify` was recompiled for the changed gate list.
+  `./uv check` at 11:20-11:23 UTC, exit 1: lint, format, license, ISA
+  baseline, generated headers, generated drift (no drift) and assurance
+  passed; complexity failed for the same four functions as before (375
+  Haskell files checked: `signalRatchetDecrypt` 12, `ratchetDecrypt` 14,
+  `decodeInvitation` 14, `CryptoGen.cConstants` 9; ceiling 8), none of
+  them in a file of this change; the missing SBOM is a warning.
+  **Not done in M40.84:** the tag (hash subkey, length block, the mask
+  E_K(J0)), the constant-time tag comparison and the top-level
+  authenticated encryption and decryption are written in uncommitted
+  probes under `build/` and are not verified end to end; nothing of T09
+  is extracted or linked; the runtime AES-GCM path is unchanged;
+  `./uv verify` and `./uv test` were not repeated (open as recorded
+  under "Known open work"); MVP-11 review, which an AI cannot perform.
 - **Proof (M40.83, the buffer-level AES-256 `Impl.AES256GCM.Low` is
   verified by the real gate runner cold and is in the gate: the key
   schedule is written into a 60-word buffer and the block cipher reads
@@ -2092,23 +2157,26 @@ pass; a missing capability is a red gate, not a skip).
    `Impl.AES256GCM.SpecAux` (the GCM lemmas, M40.82),
    `Impl.AES256GCM.Buf` (the generic Low* buffer loops, M40.82) and
    `Impl.AES256GCM.Low` (the buffer-level key schedule and block
-   cipher, M40.83); the gate discovers 43 modules.
+   cipher, M40.83) and `Impl.AES256GCM.GCM` (the buffer-level
+   counter increment, GHASH and counter mode, M40.84); the gate
+   discovers 44 modules.
    Known-answer tests of the GCM specification (two published vectors
    and a corrupted tag): `Spec.GCMKAT`, verified (M40.79).
-   Open: the Low* buffer implementation of GCM (GHASH, counter mode,
-   tag) that uses the lemmas of `SpecAux`, the loops of `Buf` and the
-   cipher of `Low` (not written; the counter increment of `Spec.GCM`
-   is hidden from the solver since M40.82: in an uncommitted probe of
-   M40.83 the bridge is that definition restated verbatim as a visible
-   twin, proved equal to it by `assert_norm` in 35 ms, and an
-   in-place increment is proved equal to `Spec.GCM.incr32`); the dev
+   Open: the rest of the Low* buffer implementation of GCM — the tag
+   and the top-level authenticated encryption and decryption, written
+   in uncommitted probes and not verified end to end (the counter
+   increment of `Spec.GCM` is hidden from the solver since M40.82:
+   the bridge is that definition restated as a visible twin, proved
+   equal to it by `assert_norm`, and `Impl.AES256GCM.GCM` proves an
+   in-place increment equal to `Spec.GCM.incr32`, M40.84); the dev
    VM has no KaRaMeL (`KRML_HOME` unset, `krml` not installed), so the
    extraction has never run; a complete
    `./uv verify` run is not green (`Spec.ChaCha20`,
    `Spec.ChaChaPoly`, `Spec.Ed25519`, `Spec.Ed25519Extended` fail)
    and was not repeated after M40.79.
    Not started: known-answer tests of the field product and of GHASH
-   alone in F*, that Low* implementation beyond the generic loops,
+   alone in F*, that Low* implementation beyond the counter increment,
+   GHASH and counter mode,
    KaRaMeL extraction into
    `csrc/extracted/`, the FFI switch away from Vale/EverCrypt,
    CAVP/Wycheproof KATs, differential and negative tests, extension
