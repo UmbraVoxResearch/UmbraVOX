@@ -19,6 +19,20 @@ Owner instruction D11 (2026-12-03): after the MVP is fully production-ready, con
 
 R4a–d can parallelize and may start charter-neutral design before R3 if not delaying critical work. Ship incrementally after independently reviewed feature-specific gates; no requirement to wait for all R4 work to deliver a safe improvement. R3 already requires full primitive extraction; do not postpone this to R5. R5 covers remaining full-charter properties, supported platform and life-critical analysis beyond the bounded MVP, not relaxation of in-scope R3 obligations. Exact versioning T08 reconciles old v0.7/1.x/2.0 targets with actual compatibility; use milestone IDs until release review.
 
+Reproducible builds (owner instruction of 2026-12-12: after MVP
+development; the binary is what is distributed, the VM image is only
+the factory).  Order of work: (1) build the shipped binary twice from
+the same source in two independently built images and compare the
+hashes (the first measurement; M40.81 shows that the images
+themselves differ in 6.41 percent of their blocks, for reasons that
+are not the toolchain); (2) remove what varies in the binary (paths,
+timestamps, packaging metadata) and gate it in `./uv release`; (3) a
+resumable seed download; (4) image-level reproducibility only if (1)
+shows that the binary cannot be made reproducible without it.  Done
+so far: the hash of the default builder seed is pinned in source
+(M40.85).  Until (2) is gated, the assurance matrix keeps build
+reproducibility Unmeasured.  Not started: (1) to (4).
+
 ## Backlog preservation and dependency map
 
 | Original goal/source | MVP disposition | Continuation |

@@ -1292,6 +1292,101 @@ No entry is assurance by itself; the release gate is
   of T09; publication of `seed-2026.12.05` (owner's `GH_TOKEN`);
   MVP-11 review, which an AI cannot perform.
   **M40.79:** `Spec.GCM` is repaired and verified.
+- **Proof (M40.86, the buffer-level GCM of the portable AES-256-GCM,
+  `Impl.AES256GCM.GCM`, is complete: the hash subkey, the tag, the
+  constant-time tag comparison and the top-level authenticated
+  encryption and decryption are added, each stated in terms of
+  `Spec.GCM`, and the whole module is verified by the real gate runner
+  cold on the second cold run):** same owner instruction as M40.82.
+  **The module.** Grown from 836 to 1642 lines, SHA-256
+  `08eccdb5…feada`.  Added: `gcm_hash_subkey_buf` (H = E_K(0^128),
+  equal to `Spec.GCM.gcm_hash_subkey`), `gcm_s_buf` (GHASH over the
+  associated data and the ciphertext with the zero padding and the
+  length block), `gcm_finish_buf` (the tag from that value and the
+  mask E_K(J0)), `gcm_tag_buf` (the three together, equal to
+  `Spec.GCM.gcm_tag`), `ct_eq_buf` (the specification's comparison
+  accumulator `Spec.GCM.constant_eq_go` over two blocks; it reads and
+  writes nothing), `aes256_gcm_encrypt` (equal to
+  `Spec.GCM.gcm_encrypt`) and `aes256_gcm_decrypt` (equal to
+  `Spec.GCM.gcm_decrypt`: the counter-mode step is always carried out
+  and the plaintext is zeroed when the tag is not the right one, and
+  the postcondition says so).  The caller's buffers are pairwise
+  disjoint; the key schedule, the hash subkey and four scratch blocks
+  are written by the functions themselves.  Machine integers and
+  buffers only in the code.
+  **Findings.**  (1) `as_seq h b` has no length in its type, and Z3
+  does not derive the length of a slice bounded by a machine-integer
+  length when the bound involves `pow2`; the lemma `slice_len_bits`
+  carries an SMT pattern, so the fact is rewritten wherever the length
+  appears (proved with `FStar.UInt.pow2_values` and
+  `Seq.lemma_len_slice`).  (2) A lemma about writes (`L.put_all`) must
+  be instantiated with the sequence of the state *before* the write;
+  with the sequence after it the postcondition of `gcm_finish_buf` was
+  unprovable.  (3) A buffer that a call does not touch is carried
+  across the call with `modifies_buffer_elim`, which needs that buffer
+  disjoint from the modifies set; three of those pairs were missing
+  from the preconditions of `gcm_tag_buf` (`cb` against the round
+  keys, the associated data and the ciphertext).  (4) Carrying a
+  buffer across two calls names the union of both modifies sets: the
+  round keys change between the key schedule and the tag, so the key,
+  the nonce, the associated data and the message are carried across
+  both with the round keys included.  (5) The equational step (GHASH
+  of the three parts, XORed with the mask, is `Spec.GCM.gcm_tag`) is
+  the pure lemma `tag_from_parts` over sequences, named with two
+  `assert`s; before it the last goal of `gcm_tag_buf` was canceled at
+  rlimit 200 after 602 s.  (6) Z3 does not settle the verification
+  conditions of `gcm_tag_buf` and of the two top-level functions as
+  one query, although each conjunct is cheap (the signature of
+  `gcm_tag_buf`: canceled at rlimit 200 after 440 s, thirteen
+  conjuncts of 0.3 s each); `--split_queries always` is pushed around
+  `gcm_tag_buf` and around the top-level section.  (7) The comparison
+  is not symmetric to the solver: the accumulator has to be taken in
+  the order of `Spec.GCM.gcm_decrypt` (the tag received first, the
+  recomputed tag second); the other order left the last goal of the
+  decryption unproved (467 s at rlimit 200).  (8) With every body in
+  place the last goal of the decryption, as one query, is over the
+  limit: the first cold run of the complete module (16:01-17:06 UTC,
+  1630 lines, SHA-256 `ba87a849…96552`, the limit 200 throughout)
+  failed there, canceled at rlimit 200 after 577 s (Total 8, Passed 7,
+  Failed 1, 3929 s), although the same goal had passed at rlimit 159.8
+  in a probe with fewer definitions in context and passed in the
+  retry of that run at 135.4.  Four `assert`s now name the steps of that goal (the recomputed tag
+  in the specification's terms, the comparison, the specification's
+  case on it, the plaintext slice); the solver keeps them in the same
+  query as the goal (the function's query count is unchanged, 102), so
+  what carries the goal is the limit: the top-level section is under
+  `--z3rlimit 600`, and the goal passes at rlimit 279.2 (858 s).  The
+  share of the asserts in that is not measured.
+  **Gate evidence (the real runner, cold; the module under
+  `--z3rlimit 200`, its top-level section under 600).** 17:23-18:36 UTC, in the
+  dev VM: `cabal run fstar-verify -- Impl.AES256GCM.Sbox
+  Impl.AES256GCM.AES Impl.AES256GCM.CT Impl.AES256GCM.GF128
+  Impl.AES256GCM.SpecAux Impl.AES256GCM.Buf Impl.AES256GCM.Low
+  Impl.AES256GCM.GCM`, after emptying the workspace's `_cache` and
+  `_output` (no `.fst.checked` existed).  The SHA-256 of the module in
+  the guest equalled the host's.  Result of the runner: Total 8,
+  Passed 8, Failed 0, exit 0, 4363 s.  `Impl.AES256GCM.GCM`:
+  510 queries, 510 succeeded, 0 failed, 8
+  split, 3476.3 s, largest rlimit used 279.2 (the top-level
+  section allows 600), "All verification conditions discharged
+  successfully".  The seven earlier modules in the same run: Sbox 23 queries, 145 s; AES 79 queries, 381 s; CT 6 queries, 33 s; GF128 7 queries, 18 s; SpecAux 71 queries, 42 s; Buf 22 queries, 60 s; Low 59 queries, 205 s; none failed.
+  **Stated plainly.** the heaviest queries pass near the module's
+  limit: `aes256_gcm_decrypt` 858 s at rlimit 279.2, `gcm_s_buf` 463 s at rlimit 176.1, `aes256_gcm_encrypt` 330 s at rlimit 141.8, `aes256_gcm_decrypt` 337 s at rlimit 132.9 (`--z3rlimit 200`; the top-level section allows 600).  The last goal of the decryption is green because
+  its section allows 600, not because it is cheap.  They are inside
+  the gate's settings, but a slower solver or a different Z3 version
+  can turn them red; they are the first thing to re-examine when the
+  gate fails on this module.
+  **Probe evidence before the gate** (a scratch module outside the
+  workspace, the additions opened over the committed first part):
+  the tag section verified alone; the top-level section verified with
+  the bodies of the tag admitted (963 s; the last query of the
+  decryption 341 s at rlimit 159.8 of 200); types-only passes of the
+  complete module, one before each cold run, with every query admitted
+  (65 s and 76 s).  The gate run is
+  the only evidence for the complete module.
+  **Unit suite.** `tools-fstar-verify`: 41/41 in the dev VM, `Test suite umbravox-test: PASS`.
+  **Build and check on this tree.** `./uv build` at 18:37-18:39 UTC: wrapper and in-VM exit status 0, no compiler warning and no error line in the in-VM log. `./uv check` at 18:39-18:43 UTC, exit 1: lint, format, license, ISA baseline, generated headers, generated drift (no drift) and assurance passed; the Haskell complexity check failed for the same four functions as before (`signalRatchetDecrypt`, `ratchetDecrypt`, `decodeInvitation`, `CryptoGen.cConstants`), none of them in a file of this change; the missing SBOM is a warning.  Both ran again at 18:43-18:50 UTC on the same tree, with the same results.  Both trees had the module in place and not yet the documentation edits of this entry.
+  **Not done in M40.86:** nothing of T09 is extracted or linked; the dev VM has no KaRaMeL, so the extraction has never run and no binary contains this code; the runtime AES-GCM path is unchanged; `./uv verify` and `./uv test` were not repeated (open as recorded under "Known open work"); MVP-11 review, which an AI cannot perform.
 - **Infra (M40.85, the hash of the default builder seed is pinned in
   source, so a download is checked against this repository and not only
   against the sidecar the same release carries):** owner instruction of
@@ -2202,26 +2297,23 @@ pass; a missing capability is a red gate, not a skip).
    `Impl.AES256GCM.SpecAux` (the GCM lemmas, M40.82),
    `Impl.AES256GCM.Buf` (the generic Low* buffer loops, M40.82) and
    `Impl.AES256GCM.Low` (the buffer-level key schedule and block
-   cipher, M40.83) and `Impl.AES256GCM.GCM` (the buffer-level
-   counter increment, GHASH and counter mode, M40.84); the gate
-   discovers 44 modules.
+   cipher, M40.83) and `Impl.AES256GCM.GCM` (the buffer-level GCM:
+   counter increment, GHASH and counter mode, M40.84; hash subkey,
+   tag, constant-time tag comparison and the top-level authenticated
+   encryption and decryption, M40.86; the module is complete); the
+   gate discovers 44 modules.
    Known-answer tests of the GCM specification (two published vectors
    and a corrupted tag): `Spec.GCMKAT`, verified (M40.79).
-   Open: the rest of the Low* buffer implementation of GCM — the tag
-   and the top-level authenticated encryption and decryption, written
-   in uncommitted probes and not verified end to end (the counter
-   increment of `Spec.GCM` is hidden from the solver since M40.82:
-   the bridge is that definition restated as a visible twin, proved
-   equal to it by `assert_norm`, and `Impl.AES256GCM.GCM` proves an
-   in-place increment equal to `Spec.GCM.incr32`, M40.84); the dev
+   The Low* buffer implementation of GCM is complete and verified
+   end to end (M40.86); its heaviest queries pass near the module's
+   solver limit.  Open: the dev
    VM has no KaRaMeL (`KRML_HOME` unset, `krml` not installed), so the
    extraction has never run; a complete
    `./uv verify` run is not green (`Spec.ChaCha20`,
    `Spec.ChaChaPoly`, `Spec.Ed25519`, `Spec.Ed25519Extended` fail)
    and was not repeated after M40.79.
    Not started: known-answer tests of the field product and of GHASH
-   alone in F*, that Low* implementation beyond the counter increment,
-   GHASH and counter mode,
+   alone in F*,
    KaRaMeL extraction into
    `csrc/extracted/`, the FFI switch away from Vale/EverCrypt,
    CAVP/Wycheproof KATs, differential and negative tests, extension

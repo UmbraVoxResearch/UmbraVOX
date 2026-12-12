@@ -286,17 +286,27 @@ Verification); several specification modules still fail there.
   run; nothing in the runtime uses this module
 
 ### Impl.AES256GCM.GCM.fst
-- The buffer-level GCM of the portable AES-256-GCM (T09), above
-  `Impl.AES256GCM.Low`, the second layer KaRaMeL is to extract.  In the
-  gate since M40.84: the counter increment (`incr32_buf`, equal to
-  `Spec.GCM.incr32`), GHASH over a buffer with an explicit
-  machine-integer length (`ghash_buf` and `ghash_pad`, equal to
-  `Spec.GCM.ghash_loop` over the full blocks and over
-  `Spec.GCM.pad_to_16`), the initial counter block (`make_j0_buf`,
-  equal to `Spec.GCM.make_j0`) and counter mode over full blocks and a
-  final partial block (`gctr_buf`, equal to
+- The buffer-level AES-256-GCM of the portable AES-256-GCM (T09), above
+  `Impl.AES256GCM.Low`, the second layer KaRaMeL is to extract; the
+  module is complete since M40.86.  In the gate since M40.84: the
+  counter increment (`incr32_buf`, equal to `Spec.GCM.incr32`), GHASH
+  over a buffer with an explicit machine-integer length (`ghash_buf`
+  and `ghash_pad`, equal to `Spec.GCM.ghash_loop` over the full blocks
+  and over `Spec.GCM.pad_to_16`), the initial counter block
+  (`make_j0_buf`, equal to `Spec.GCM.make_j0`) and counter mode over
+  full blocks and a final partial block (`gctr_buf`, equal to
   `Impl.AES256GCM.SpecAux.gctr_from` under `Spec.AES256.cipher` applied
-  to the key schedule buffer)
+  to the key schedule buffer).  In the gate since M40.86: the hash
+  subkey (`gcm_hash_subkey_buf`, equal to `Spec.GCM.gcm_hash_subkey`),
+  the tag (`gcm_tag_buf`, equal to `Spec.GCM.gcm_tag`: GHASH over the
+  associated data and the ciphertext, the length block, and the mask
+  E_K(J0)), the constant-time tag comparison (`ct_eq_buf`, the
+  specification's accumulator `Spec.GCM.constant_eq_go` over two
+  blocks) and the top-level authenticated encryption and decryption
+  (`aes256_gcm_encrypt` and `aes256_gcm_decrypt`, equal to
+  `Spec.GCM.gcm_encrypt` and `Spec.GCM.gcm_decrypt` at every input;
+  decryption states that the counter-mode step is always carried out
+  and that the plaintext is zeroed when the tag is not the right one)
 - Machine integers and buffers only in the code; the unbounded indices
   appear in lemmas alone.  Three rules carry the proofs.  (1) A
   definition hidden from the solver is restated verbatim and proved
@@ -314,16 +324,43 @@ Verification); several specification modules still fail there.
   so `lemma_seq_of_list_index` rejects the index 2; `j0_tail_eq` is
   verified under `--fuel 9 --ifuel 3`, pushed and popped around that
   lemma alone
+- Three more rules carry the tag and the top-level functions.  (4) A
+  fact the solver does not look for is a lemma with an SMT pattern:
+  `slice_len_bits` states that the first `n` bytes of a buffer, `n` a
+  32-bit word, are short enough for the specification's 64-bit bit
+  length, and its pattern fires whenever such a length appears.  (5)
+  The equational step is a pure lemma over sequences
+  (`tag_from_parts`: GHASH of the three parts, XORed with the mask,
+  is `Spec.GCM.gcm_tag`), and the code on buffers only names it, with
+  two `assert`s that give it its arguments.  (6) A buffer a call does
+  not touch is carried across the call with `modifies_buffer_elim`,
+  which needs the buffer disjoint from the set the call modifies, so
+  every such pair is a precondition of the function, and the set
+  named is the union of everything every call crossed modifies
+- Second solver limit, met and worked around: Z3 does not settle the
+  verification conditions of `gcm_tag_buf` and of the two top-level
+  functions as one query (one was canceled at rlimit 200 after 440 s
+  although its thirteen conjuncts each took 0.3 s), so
+  `--split_queries always` is pushed around `gcm_tag_buf` and around
+  the top-level section.  The last goal of the decryption is over the
+  module's limit in the complete module (canceled at rlimit 200 after
+  577 s on the first cold run); four `assert`s now name its steps, but
+  the solver keeps them in that one query, so the top-level section is
+  under `--z3rlimit 600` and the query passes at 279.2.  The heaviest
+  queries pass near their limit: `aes256_gcm_decrypt` 858 s at rlimit 279.2, `gcm_s_buf` 463 s at rlimit 176.1, `aes256_gcm_encrypt` 330 s at rlimit 141.8, `aes256_gcm_decrypt` 337 s at rlimit 132.9 (`--z3rlimit 200`; the top-level section allows 600).
 - Flags in the module: `--z3rlimit 200 --fuel 1 --ifuel 1`, with
-  `--fuel 9 --ifuel 3` on `j0_tail_eq`.  Verified by the real gate
-  runner cold (dev VM, 2026-12-12 10:21-10:43 UTC, M40.84): 59 queries,
-  none failed, none split, 428 s for the module, largest rlimit used
-  46.3 of 200 (`gctr_buf` 66 s, `ghash_buf` 76 s), file SHA-256
-  `6dda20e4…c894b`, 836 lines; in the gate since M40.84
-- Not in this module yet: the tag (hash subkey, length block, the mask
-  E_K(J0)), the constant-time tag comparison and the top-level
-  authenticated encryption and decryption; they are being proved in
-  uncommitted probes and are not in the tree
+  `--fuel 9 --ifuel 3` on `j0_tail_eq`, `--split_queries always` on
+  `gcm_tag_buf` and `--split_queries always --z3rlimit 600` on the
+  top-level section (the module's limit is 200).  Verified by the real
+  gate runner cold (dev VM, 2026-12-12 17:23-18:36 UTC, M40.86):
+  510 queries, 510 succeeded, 0 failed, 8
+  split, 3476.3 s for the module, largest rlimit used 279.2
+  (200 for the module, 600 for its top-level section), file SHA-256
+  `08eccdb5…feada`, 1642 lines.  The first part of the
+  module alone was verified by the same runner at M40.84
+  (10:21-10:43 UTC: 59 queries, none split, 428 s, largest rlimit
+  used 46.3 of 200; 836 lines, `6dda20e4…c894b`); in the gate since
+  M40.84
 - Not extracted, not linked: the dev VM has no KaRaMeL (`KRML_HOME`
   unset, `krml` not installed), so the extraction step has never been
   run; nothing in the runtime uses this module
@@ -461,25 +498,26 @@ Eight implementation modules are verified and part of the gate
 (`verifiedImplModules`): `Impl.AES256GCM.Sbox`, `Impl.AES256GCM.AES`,
 `Impl.AES256GCM.CT`, `Impl.AES256GCM.GF128`, `Impl.AES256GCM.SpecAux`,
 `Impl.AES256GCM.Buf`, `Impl.AES256GCM.Low` and `Impl.AES256GCM.GCM`
-(M40.82, M40.83, M40.84).  The
+(M40.82, M40.83, M40.84, M40.86).  The
 first four state that the constant-time block cipher equals the
 specification of `Spec.AES256` and that the masked GF(2^128) multiplier
 equals `Spec.GaloisField.gf_mul`, at every input; the fifth proves the
 lemmas about `Spec.GCM` that the buffer implementation needs; the sixth
 states the postconditions of the buffer loops in terms of `Spec.GCM`;
 the seventh is the buffer-level key schedule and block cipher, stated
-in terms of `Spec.AES256`; the eighth is the buffer-level counter
-increment, GHASH and counter mode, stated in terms of `Spec.GCM`.  They
+in terms of `Spec.AES256`; the eighth is the buffer-level AES-256-GCM (counter
+increment, GHASH, counter mode, the tag, the constant-time tag
+comparison and the top-level authenticated encryption and
+decryption), stated in terms of `Spec.GCM`.  They
 are not extracted and not linked;
 nothing in the runtime depends on them, and the runtime AES-GCM path is
 unchanged.
 
 `Impl.AES256GCM.SpecAux` was an unverified draft on `main` from M40.78
 to M40.82.  Nothing of T09 is extracted or linked; the runtime AES-GCM
-path is unchanged.  Not written yet: the tag and the top-level
-authenticated encryption and decryption of the buffer implementation of
-GCM (its counter increment, GHASH and counter mode are
-`Impl.AES256GCM.GCM`, M40.84), the extraction, and the FFI switch.
+path is unchanged.  The buffer implementation of GCM is complete and
+verified (`Impl.AES256GCM.GCM`, M40.84 and M40.86).  Not done yet: its
+extraction and the FFI switch.
 
 ## Design Decisions
 

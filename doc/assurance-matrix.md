@@ -2,10 +2,10 @@
 
 ## Current Assurance Statement
 
-Revision of 2026-12-12 (M40.84).  This table describes a developer
+Revision of 2026-12-12 (M40.86).  This table describes a developer
 preview, not a production release.  The previous revision of this file
 was committed on 2026-06-06.  Two rows changed since then: the evidence
-text of *Crypto primitives* (M40.82, M40.83, M40.84), and the level and evidence
+text of *Crypto primitives* (M40.82, M40.83, M40.84, M40.86), and the level and evidence
 of *Build reproducibility* (from Medium to Unmeasured).
 
 - The F* gate discovers 44 modules.  Eight implementation modules of the
@@ -13,7 +13,13 @@ of *Build reproducibility* (from Medium to Unmeasured).
   (`Impl.AES256GCM.Sbox`, `.AES`, `.CT`, `.GF128`, `.SpecAux`, `.Buf`,
   `.Low`, `.GCM`);
   none is extracted or linked, and the runtime AES-GCM path is unchanged
-  (third-party EverCrypt/Vale, developer preview only).  A complete
+  (third-party EverCrypt/Vale, developer preview only).  The buffer
+  implementation of GCM is complete since M40.86: the tag, the
+  constant-time tag comparison and the top-level `aes256_gcm_encrypt`
+  and `aes256_gcm_decrypt` are proved equal to `Spec.GCM.gcm_tag`,
+  `Spec.GCM.constant_eq_go`, `Spec.GCM.gcm_encrypt` and
+  `Spec.GCM.gcm_decrypt`; none of the eight is extracted, so no
+  binary contains this code yet.  A complete
   `./uv verify` run is not green: `Spec.ChaCha20`,
   `Spec.ChaChaPoly`, `Spec.Ed25519` and `Spec.Ed25519Extended` fail.
   Per-module evidence: `doc/recovery/MVP-IMPLEMENTATION-STATUS.md`.
