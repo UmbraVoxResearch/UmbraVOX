@@ -77,7 +77,8 @@ The nix shells set this automatically.
 
 On first `./uv vm build-image`:
 1. Downloads pre-built builder VM image from GitHub release (~300MB)
-   + SHA-256 sidecar verification
+   + SHA-256 verification against the sidecar and, for the default seed,
+     against the hash pinned in source (`builderSHA256Default`)
 2. If download fails: stop and provision a verified builder image; no implicit host Nix
 3. Boots the builder VM, which downloads packages from cache.nixos.org
    and builds the full dev VM image natively (mke2fs -d, no cptofs/LKL)
@@ -114,7 +115,8 @@ A locally built seed is recorded as such (`build/vm/builder-image/version`),
 so the checkout that built it needs no `UMBRAVOX_BUILDER_VERSION`.
 
 Then set `builderVersionDefault` in `tools/cmd/umbravox-vm/cmd_image.go`
-to the published tag and commit. Until the asset exists, fresh checkouts
+to the published tag and `builderSHA256Default` in the same file to the
+SHA-256 of the published asset, and commit. Until the asset exists, fresh checkouts
 must still bootstrap from the previous release, so the default only moves
 after publication.
 

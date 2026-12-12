@@ -1292,6 +1292,51 @@ No entry is assurance by itself; the release gate is
   of T09; publication of `seed-2026.12.05` (owner's `GH_TOKEN`);
   MVP-11 review, which an AI cannot perform.
   **M40.79:** `Spec.GCM` is repaired and verified.
+- **Infra (M40.85, the hash of the default builder seed is pinned in
+  source, so a download is checked against this repository and not only
+  against the sidecar the same release carries):** owner instruction of
+  2026-12-12 ("isn't it more important that the binaries we distribute
+  are reproducible"); the first step of that work, taken while the F*
+  proofs of T09 continue in the VM.
+  **The change.** `tools/cmd/umbravox-vm/cmd_image.go`: new constant
+  `builderSHA256Default`, the SHA-256 of the `umbravox-builder.img.gz`
+  asset of `builderVersionDefault` (`seed-2026.12.05`).  The download
+  path (`ensureBuilderImage`) refuses the default seed when the
+  sidecar names another hash, before the image is requested
+  (`checkSeedPin`).  A locally built seed is never downloaded; a seed
+  chosen with `UMBRAVOX_BUILDER_VERSION` is checked against its own
+  sidecar only, as before.  `AGENTS.md` names the constant where a new
+  seed is published.
+  **The hash.** `bdb114e8…2b2a`, 553775117 bytes.  Checked three ways
+  on the host at 11:26-11:27 UTC: recomputed over the file packed on
+  2026-12-05 (`build/release/umbravox-builder.img.gz`), equal to its
+  sidecar; equal to the sidecar of the published release; recomputed
+  over the published asset itself, streamed through `curl` and
+  `sha256sum` (no file written).
+  **Tests (host, Go, the bootstrap tooling).**  New
+  `TestDefaultSeedIsPinned` and `TestDefaultSeedRefusesForeignSidecar`
+  (the second against a local HTTP server: the image is never
+  requested).  `go test -count=1` on the package: both PASS;
+  `go vet` and `gofmt` clean on the two files.
+  **Build and check on this tree.**  `./uv build` at 14:28-14:30 UTC
+  (the bootstrap build of `umbravox-vm` on the host compiled the changed
+  tool, and the VM ran with it): wrapper and in-VM exit status 0, no
+  compiler warning and no error line in the in-VM log.  `./uv check` at
+  14:31-14:34 UTC, exit 1: lint, format, license, ISA baseline,
+  generated headers, generated drift (no drift) and assurance passed;
+  complexity failed for the same four functions as before (375 Haskell
+  files checked), none of them in a file of this change; the missing
+  SBOM is a warning.
+  **Not exercised:** no fresh download ran through `./uv` with the pin
+  in place, because the builder image is cached here; the first
+  bootstrap of a fresh checkout will be that run.  **Not done:** the
+  download still has a five-minute timeout and no resume; binary
+  reproducibility is not begun (the next step is to build the shipped
+  binary twice, in two independently built images, and compare hashes;
+  M40.81 measures the image).  **One slip.**  The first run of the Go
+  tests let `t.TempDir()` of an existing test use the system temporary
+  directory (removed when the test ended); the second run set
+  `TMPDIR` to `build/test-tmp`.
 - **Proof (M40.84, the buffer-level GCM of the portable AES-256-GCM,
   `Impl.AES256GCM.GCM`, is verified by the real gate runner cold and is
   in the gate: the counter increment, GHASH and counter mode over

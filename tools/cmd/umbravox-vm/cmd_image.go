@@ -37,6 +37,16 @@ const (
 	// with UMBRAVOX_BUILDER_VERSION=v0.5.0. (builder-v0.5.0 is not a release
 	// tag and returns HTTP 404.)
 	builderVersionDefault = "seed-2026.12.05"
+	// builderSHA256Default is the SHA-256 of the umbravox-builder.img.gz
+	// asset of builderVersionDefault, pinned in source (M40.85).  A download
+	// of the default seed is checked against this value as well as against
+	// the release's sidecar, so that the release alone cannot substitute a
+	// different image: a changed asset needs a change in this repository.
+	// (Checked 2026-12-12 against the packed seed, its sidecar and the
+	// published asset, 553775117 bytes.)  A locally built seed ("local") is
+	// never downloaded; an explicit UMBRAVOX_BUILDER_VERSION selects another
+	// release and is checked against that release's sidecar only.
+	builderSHA256Default = "bdb114e89a280458663798d46e0dfd9fc6d3940e832fdcc163758e8d66fc2b2a"
 	// builderVersionWithoutBuildTarget is the seed that runs
 	// `nix build .#vm-image` unconditionally. It never read the build target
 	// the runtime-image path left in the output share, so with that seed a
@@ -1070,6 +1080,11 @@ func ensureBuilderImage(repoRoot, builderDir, builderImg string) int {
 		log.Fail(tag, "Malformed builder SHA-256 sidecar")
 		return 1
 	}
+	if err := checkSeedPin(builderVersion, expectedHash); err != nil {
+		log.Fail(tag, err.Error())
+		os.Remove(hashFile)
+		return 1
+	}
 
 	// Download compressed image
 	imgURL := builderBaseURL + "/umbravox-builder.img.gz"
@@ -1097,6 +1112,19 @@ func ensureBuilderImage(repoRoot, builderDir, builderImg string) int {
 	}
 	log.OK(tag, "Builder image ready.")
 	return 0
+}
+
+// checkSeedPin is the trust anchor of the default seed's download (M40.85):
+// the sidecar that came with the release must name the hash pinned in
+// source, so that the release alone cannot substitute another image.  Any
+// other release was asked for explicitly (UMBRAVOX_BUILDER_VERSION) and is
+// checked against its own sidecar only.
+func checkSeedPin(version, sidecarHash string) error {
+	if version == builderVersionDefault && sidecarHash != builderSHA256Default {
+		return fmt.Errorf("the sidecar of %s names SHA-256 %s, not the %s pinned in tools/cmd/umbravox-vm/cmd_image.go; refusing the download",
+			builderVersionDefault, sidecarHash, builderSHA256Default)
+	}
+	return nil
 }
 
 func fallbackLocalBuild(repoRoot, builderDir string) int {

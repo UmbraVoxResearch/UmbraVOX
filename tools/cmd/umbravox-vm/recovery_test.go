@@ -5,8 +5,11 @@ import (
 	"bytes"
 	"compress/gzip"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -154,5 +157,50 @@ func TestPublishRuntimeRejectsSymlink(t *testing.T) {
 	}
 	if err := publishRuntime(src, filepath.Join(dir, "dest")); err == nil {
 		t.Fatal("symlink directory accepted")
+	}
+}
+
+// The default seed's download is anchored in source: the release's sidecar
+// must name the pinned hash (M40.85).
+func TestDefaultSeedIsPinned(t *testing.T) {
+	if len(builderSHA256Default) != 64 {
+		t.Fatalf("pinned hash has %d characters, want 64", len(builderSHA256Default))
+	}
+	if err := checkSeedPin(builderVersionDefault, builderSHA256Default); err != nil {
+		t.Fatalf("the pinned hash must be accepted: %v", err)
+	}
+	if err := checkSeedPin(builderVersionDefault, strings.Repeat("0", 64)); err == nil {
+		t.Fatal("a sidecar that differs from the pinned hash must be refused")
+	}
+	other := builderVersionDefault + "-other"
+	if err := checkSeedPin(other, strings.Repeat("0", 64)); err != nil {
+		t.Fatalf("another release is checked against its own sidecar only: %v", err)
+	}
+}
+
+// A sidecar of the default seed that names another hash is refused before
+// the image is requested (M40.85).
+func TestDefaultSeedRefusesForeignSidecar(t *testing.T) {
+	if builderVersion != builderVersionDefault {
+		t.Skipf("UMBRAVOX_BUILDER_VERSION is set to %s", builderVersion)
+	}
+	imageRequests := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, ".sha256") {
+			fmt.Fprint(w, strings.Repeat("a", 64)+"  umbravox-builder.img.gz\n")
+			return
+		}
+		imageRequests++
+	}))
+	defer srv.Close()
+	old := builderBaseURL
+	builderBaseURL = srv.URL + "/" + builderVersionDefault
+	defer func() { builderBaseURL = old }()
+	dir := t.TempDir()
+	if code := ensureBuilderImage(dir, dir, filepath.Join(dir, "builder.img")); code != 1 {
+		t.Fatalf("code %d, want 1", code)
+	}
+	if imageRequests != 0 {
+		t.Fatalf("the image was requested %d times", imageRequests)
 	}
 }
