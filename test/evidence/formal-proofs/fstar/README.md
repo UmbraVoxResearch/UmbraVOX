@@ -20,12 +20,13 @@ What is true today:
   the GCM modules under M40.79 in
   `doc/recovery/MVP-IMPLEMENTATION-STATUS.md`; a `[FAIL]`
   or `[TIMEOUT]` module is open work, never a pass)
-- six implementation modules of the portable AES-256-GCM
-  (`Impl.AES256GCM.Sbox`, `.AES`, `.CT`, `.GF128`, `.SpecAux`, `.Buf`)
-  are verified by F* and are part of the gate; four are proved equal to
-  their specification and `.SpecAux` and `.Buf` are proved against the
-  functions of `Spec.GCM`; they are not extracted, not linked, and
-  nothing in the runtime uses them
+- seven implementation modules of the portable AES-256-GCM
+  (`Impl.AES256GCM.Sbox`, `.AES`, `.CT`, `.GF128`, `.SpecAux`, `.Buf`,
+  `.Low`) are verified by F* and are part of the gate; four are proved
+  equal to their specification, `.SpecAux` and `.Buf` are proved against
+  the functions of `Spec.GCM`, and `.Low` states its key schedule and
+  block cipher in terms of `Spec.AES256`; they are not extracted, not
+  linked, and nothing in the runtime uses them
 - the generated Haskell namespace is wrapper-style and delegates to the active
   handwritten Haskell implementations
 - the generated C artifacts are currently link-probe stubs
@@ -69,7 +70,7 @@ independent cryptographic assurance.
 | HKDF | RFC 5869 | Spec.HKDF.fst | HKDF.hs | probe/bridge only | 3 RFC 5869 | model + runtime evidence, assumption-heavy |
 | AES-256 | FIPS 197 | Spec.AES256.fst; Impl.AES256GCM.{Sbox,AES,CT}.fst (not extracted) | AES.hs | probe/bridge only | 3 NIST | model + runtime evidence; implementation = specification proved in F* (M40.76) |
 | GF(2^128) | SP 800-38D | Spec.GaloisField.fst; Impl.AES256GCM.GF128.fst (not extracted) | GCM.hs | n/a | none in F* | model component; implementation = specification proved in F* (M40.77) |
-| AES-GCM | SP 800-38D | Spec.GCM.fst; Spec.GCMKAT.fst; Impl.AES256GCM.Buf.fst (not extracted) | GCM.hs | probe/bridge only | 2 GCM spec (McGrew-Viega) | specification verified in F* (M40.79); model + runtime evidence |
+| AES-GCM | SP 800-38D | Spec.GCM.fst; Spec.GCMKAT.fst; Impl.AES256GCM.Buf.fst; Impl.AES256GCM.Low.fst (not extracted) | GCM.hs | probe/bridge only | 2 GCM spec (McGrew-Viega) | specification verified in F* (M40.79); model + runtime evidence |
 | ChaCha20 | RFC 8439 | Spec.ChaCha20.fst | Random.hs | probe/bridge only | 3 RFC | model + runtime evidence |
 | X25519 | RFC 7748 | Spec.X25519.fst | Curve25519.hs | probe/bridge only | 6 RFC | model + runtime evidence |
 | Ed25519 | RFC 8032 | Spec.Ed25519.fst | Ed25519.hs | n/a | 3 RFC | model + runtime evidence |
@@ -244,6 +245,44 @@ Verification); several specification modules still fail there.
 - Not extracted, not linked, not used by any other verified module yet:
   the Low* implementation that calls these loops is not written
 
+### Impl.AES256GCM.Low.fst
+- The buffer-level AES-256 of the portable AES-256-GCM (T09): the
+  layer KaRaMeL extracts.  `expand_key_buf` writes the key schedule of
+  `Spec.AES256.aes_expand_key` into a 60-word buffer; `encrypt_block_buf`
+  encrypts one 16-byte block with the round keys read from that buffer
+  and writes `Spec.AES256.cipher`; `aes256_encrypt_block` is the two in
+  sequence, `Spec.AES256.aes_encrypt`
+- Machine integers and buffers only in the code: every index, shift
+  amount and selector is a `UInt32.t`, each bounds-respecting
+  (`UInt32.add`, `UInt32.sub`, `UInt32.mul`, `UInt32.div`,
+  `UInt32.rem`).  The unbounded indices of the pure modules appear in
+  lemmas alone.  The meaning comes from `Impl.AES256GCM.AES` on the
+  four-word state: the three machine-integer selectors (`word_sel`,
+  `byte_at_u32`, `rcon32`) are each related to it by one small lemma
+- Proof discipline, that of `Impl.AES256GCM.Buf` and
+  `Impl.AES256GCM.SpecAux`: a loop's postcondition is
+  `as_seq h1 b == image k (as_seq h0 b)` for a pure image built with
+  `put` (bytes, from `Impl.AES256GCM.Buf`) or `putw` (words, defined
+  here); the key schedule loop, which reads what earlier iterations
+  wrote, carries the continuation invariant `expand_from`.  The
+  composition points state their results on byte sequences
+  (`load_state`, `cipher_buf`), so `encrypt_block_buf` is a chain of
+  three equations: with the same result stated on the four-word state
+  its query exhausted the resource limit and was discharged only by
+  query splitting, in 243 s; now it takes a fraction of a second and no
+  query is split
+- Flags in the module: `--z3rlimit 100 --fuel 2 --ifuel 1`, with
+  `--fuel 2 --ifuel 0` on the cipher's round loop and on
+  `expand_build_prefix`, and `--fuel 0 --ifuel 0` on
+  `encrypt_block_buf` and `aes256_encrypt_block`.  Verified by the
+  real gate runner cold (dev VM, 2026-12-12 09:07–09:09 UTC, M40.83):
+  59 queries, none failed, 205 s for the module, largest rlimit used
+  18.3 of 100, file SHA-256 `bb3d52d0…6002e`, 557 lines; in the gate
+  since M40.83
+- Not extracted, not linked: the dev VM has no KaRaMeL (`KRML_HOME`
+  unset, `krml` not installed), so the extraction step has never been
+  run; nothing in the runtime uses this module
+
 ### Spec.GaloisField.fst
 - GF(2^128) element representation as (UInt64, UInt64) pairs
 - XOR (addition), schoolbook multiplication with MSB-first ordering
@@ -373,23 +412,25 @@ evaluate the specification and the known-answer test hangs (M40.75), and
 the literal-index facts of the implementation's transform lemmas do not
 reduce (M40.76).
 
-Six implementation modules are verified and part of the gate
+Seven implementation modules are verified and part of the gate
 (`verifiedImplModules`): `Impl.AES256GCM.Sbox`, `Impl.AES256GCM.AES`,
-`Impl.AES256GCM.CT`, `Impl.AES256GCM.GF128`, `Impl.AES256GCM.SpecAux`
-and `Impl.AES256GCM.Buf` (M40.82).  The first four state that the
-constant-time block cipher equals the specification of `Spec.AES256`
-and that the masked GF(2^128) multiplier equals
-`Spec.GaloisField.gf_mul`, at every input; the fifth proves the lemmas
-about `Spec.GCM` that the buffer implementation needs; the sixth states
-the postconditions of the buffer loops in terms of `Spec.GCM`.  They
-are not extracted and not linked; nothing in the runtime depends on
-them, and the runtime AES-GCM path is unchanged.
+`Impl.AES256GCM.CT`, `Impl.AES256GCM.GF128`, `Impl.AES256GCM.SpecAux`,
+`Impl.AES256GCM.Buf` and `Impl.AES256GCM.Low` (M40.82, M40.83).  The
+first four state that the constant-time block cipher equals the
+specification of `Spec.AES256` and that the masked GF(2^128) multiplier
+equals `Spec.GaloisField.gf_mul`, at every input; the fifth proves the
+lemmas about `Spec.GCM` that the buffer implementation needs; the sixth
+states the postconditions of the buffer loops in terms of `Spec.GCM`;
+the seventh is the buffer-level key schedule and block cipher, stated
+in terms of `Spec.AES256`.  They are not extracted and not linked;
+nothing in the runtime depends on them, and the runtime AES-GCM path is
+unchanged.
 
 `Impl.AES256GCM.SpecAux` was an unverified draft on `main` from M40.78
 to M40.82.  Nothing of T09 is extracted or linked; the runtime AES-GCM
 path is unchanged.  Not written yet: the Low* buffer implementation of
-the cipher that calls the loops of `Impl.AES256GCM.Buf`, its
-extraction, and the FFI switch.
+GCM (GHASH, counter mode, tag) that calls `Impl.AES256GCM.Low` and the
+loops of `Impl.AES256GCM.Buf`, the extraction, and the FFI switch.
 
 ## Design Decisions
 

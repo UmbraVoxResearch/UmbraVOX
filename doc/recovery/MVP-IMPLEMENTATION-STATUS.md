@@ -1292,6 +1292,64 @@ No entry is assurance by itself; the release gate is
   of T09; publication of `seed-2026.12.05` (owner's `GH_TOKEN`);
   MVP-11 review, which an AI cannot perform.
   **M40.79:** `Spec.GCM` is repaired and verified.
+- **Proof (M40.83, the buffer-level AES-256 `Impl.AES256GCM.Low` is
+  verified by the real gate runner cold and is in the gate: the key
+  schedule is written into a 60-word buffer and the block cipher reads
+  its round keys from that buffer, both stated in terms of
+  `Spec.AES256`):** same owner instruction as M40.82.
+  **The module.** New (557 lines, SHA-256 `bb3d52d0…6002e`): the layer
+  KaRaMeL extracts, so its code uses machine integers and buffers only.
+  Entry points: `expand_key_buf` writes `Spec.AES256.aes_expand_key`,
+  `encrypt_block_buf` writes `Spec.AES256.cipher`, and
+  `aes256_encrypt_block` is the two in sequence.  Three
+  machine-integer selectors (`word_sel`, `byte_at_u32`, `rcon32`) are
+  each related to `Impl.AES256GCM.AES` by one small lemma; every loop's
+  postcondition is the image of its writes on the buffer's sequence,
+  built with `put` (`Impl.AES256GCM.Buf`) or `putw` (words, defined
+  here), and the key schedule loop, which reads what earlier iterations
+  wrote, carries the continuation invariant `expand_from`.
+  **One finding.** With `encrypt_block_buf` stated on the four-word
+  state, its query exhausted rlimit 100 in 243 s and was discharged
+  only by F*'s query splitting, in 15 sub-queries of at most 0.3 s each;
+  `aes256_encrypt_block` did the same in 184 s (one sub-query 50 s).
+  Lowering the fuel did not help (175 s, still split): the cost is the
+  congruence through the unfolded cipher applied to heap terms, not the
+  unfolding depth.  Stating `load_state` and `cipher_buf` on byte
+  sequences makes `encrypt_block_buf` a chain of three equations, proved
+  in 0.2 s with no split; `aes256_encrypt_block` takes 15 s at
+  `--fuel 0 --ifuel 0`.  The whole module went from 660 s to 199 s with
+  the same content.
+  **Gate evidence (the real runner, cold).**  08:54-09:09 UTC, in the
+  dev VM, with the modified runner: `cabal run fstar-verify --
+  Impl.AES256GCM.Sbox Impl.AES256GCM.AES Impl.AES256GCM.CT
+  Impl.AES256GCM.GF128 Impl.AES256GCM.SpecAux Impl.AES256GCM.Buf
+  Impl.AES256GCM.Low`, after emptying the workspace's `_cache` and
+  `_output` and deleting every `.fst.checked` of the workspace, so that
+  no checked file of any module existed.  The SHA-256 of the module in
+  the guest equalled the host's.  Result of the runner: Total 7, Passed
+  7, Failed 0, exit 0, 893 s.  `Impl.AES256GCM.Low`: 59 queries, 59
+  succeeded, none failed, 205 s, largest rlimit used 18.3 of 100, "All
+  verification conditions discharged successfully", no query split.
+  The six earlier modules in the same run: Sbox 23 queries, 144 s; AES
+  79 queries, 371 s; CT 7 queries, 33 s; GF128 7 queries, 18 s;
+  SpecAux 71 queries, 42 s; Buf 22 queries, 59 s; none failed.
+  **Unit suite.** `tools-fstar-verify`: 41/41 in the dev VM at 09:10 UTC
+  with the committed runner and test file; discovery finds 43 modules,
+  the seven implementation modules last.
+  **Build and check on this tree.**  `./uv build` at 09:21-09:23 UTC:
+  wrapper and in-VM exit status 0, no warning and no error line in the
+  in-VM log; `fstar-verify` was recompiled for the changed gate list.
+  `./uv check` at 09:25-09:28 UTC, exit 1: lint, format, license, ISA
+  baseline, generated headers, generated drift (no drift) and
+  assurance passed; complexity failed for the same four functions as
+  before (375 Haskell files checked: `signalRatchetDecrypt` 12,
+  `ratchetDecrypt` 14, `decodeInvitation` 14, `CryptoGen.cConstants`
+  9; ceiling 8), none of them in a file of this change; the missing
+  SBOM is a warning.
+  **Not done in M40.83:** nothing of T09 is extracted or linked; the
+  runtime AES-GCM path is unchanged; `./uv verify` and `./uv test` were
+  not repeated (open as recorded under "Known open work"); MVP-11
+  review, which an AI cannot perform.
 - **Proof (M40.82, the GCM lemmas of `Impl.AES256GCM.SpecAux` and the
   buffer loops of `Impl.AES256GCM.Buf` are verified by the real gate
   runner cold and are in the gate; the counter increment of the
@@ -2031,15 +2089,21 @@ pass; a missing capability is a red gate, not a skip).
    implementation modules `Impl.AES256GCM.Sbox`, `Impl.AES256GCM.AES`
    (the block cipher), `Impl.AES256GCM.CT` (M40.76) and
    `Impl.AES256GCM.GF128` (the GF(2^128) multiplier, M40.77),
-   `Impl.AES256GCM.SpecAux` (the GCM lemmas, M40.82) and
-   `Impl.AES256GCM.Buf` (the generic Low* buffer loops, M40.82); the
-   gate discovers 42 modules.
+   `Impl.AES256GCM.SpecAux` (the GCM lemmas, M40.82),
+   `Impl.AES256GCM.Buf` (the generic Low* buffer loops, M40.82) and
+   `Impl.AES256GCM.Low` (the buffer-level key schedule and block
+   cipher, M40.83); the gate discovers 43 modules.
    Known-answer tests of the GCM specification (two published vectors
    and a corrupted tag): `Spec.GCMKAT`, verified (M40.79).
-   Open: the Low* buffer implementation of the cipher that will use
-   the lemmas of `SpecAux` and the loops of `Buf` (not written; the
-   counter increment of `Spec.GCM` is hidden from the solver since
-   M40.82, which its bridge proof has to take into account); a complete
+   Open: the Low* buffer implementation of GCM (GHASH, counter mode,
+   tag) that uses the lemmas of `SpecAux`, the loops of `Buf` and the
+   cipher of `Low` (not written; the counter increment of `Spec.GCM`
+   is hidden from the solver since M40.82: in an uncommitted probe of
+   M40.83 the bridge is that definition restated verbatim as a visible
+   twin, proved equal to it by `assert_norm` in 35 ms, and an
+   in-place increment is proved equal to `Spec.GCM.incr32`); the dev
+   VM has no KaRaMeL (`KRML_HOME` unset, `krml` not installed), so the
+   extraction has never run; a complete
    `./uv verify` run is not green (`Spec.ChaCha20`,
    `Spec.ChaChaPoly`, `Spec.Ed25519`, `Spec.Ed25519Extended` fail)
    and was not repeated after M40.79.

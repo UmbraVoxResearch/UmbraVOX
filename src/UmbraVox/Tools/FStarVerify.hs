@@ -144,6 +144,7 @@ verifiedImplModules =
     , "Impl.AES256GCM.GF128"
     , "Impl.AES256GCM.SpecAux"
     , "Impl.AES256GCM.Buf"
+    , "Impl.AES256GCM.Low"
     ]
 
 -- | Auto-discover all Spec.*.fst files in the spec directory, plus the
