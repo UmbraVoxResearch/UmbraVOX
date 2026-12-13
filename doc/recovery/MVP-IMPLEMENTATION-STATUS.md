@@ -1292,6 +1292,245 @@ No entry is assurance by itself; the release gate is
   of T09; publication of `seed-2026.12.05` (owner's `GH_TOKEN`);
   MVP-11 review, which an AI cannot perform.
   **M40.79:** `Spec.GCM` is repaired and verified.
+- **Crypto (M40.87, T09 is in the binary: the runtime AES-256-GCM is
+  UmbraVOX's own, the Low* implementation extracted with KaRaMeL and
+  linked; the third-party EverCrypt/Vale AES-NI path is removed):** same
+  owner instruction as M40.86.  **The change.**  (1) Extraction:
+  `scripts/fstar-extract.sh` extracts the bundle `Impl.AES256GCM.Api`
+  with KaRaMeL in the dev VM into `csrc/extracted/`
+  (`Impl_AES256GCM_Api.c` and `.h`, internal headers, `MANIFEST.txt`
+  with the SHA-256 of every source and of the options) and copies the
+  22 krmllib files into `csrc/krml/` (Apache-2.0 / MIT, both license
+  texts vendored).  Options: `-bundle`, `-ftail-calls` (the thirteen
+  `while` loops of the Low* code are loops in C).  The script verifies
+  nothing (F* `--lax`); `./uv check extracted-drift` is a new gate
+  (`tools/cmd/umbravox-vm/cmd_check.go`) that runs `--check` in the dev
+  VM and fails on any difference.  (2) Runtime path:
+  `UmbraVox.cabal` compiles the extracted C, the hand-written adapter
+  `csrc/extracted/aesgcm.c` (the ABI of
+  `UmbraVox.Crypto.Generated.FFI.GCM` unchanged; scratch wiped) and four
+  krmllib runtime sources.  Removed: `csrc/hacl/EverCrypt_AEAD.c` and
+  `.h`, `Vale.c`, `aesgcm-x86_64-linux.S`,
+  `aesgcm-x86_64-darwin.S`, `bridge_aesgcm.c`,
+  `internal/EverCrypt_AEAD.h` and `csrc/hacl/krml/`; the `-maes` and
+  `-mpclmul` cc-options are gone.  EverCrypt's AutoConfig2, the cpuid
+  object and `internal/Vale.h` stay for the ChaCha20-Poly1305 dispatch.
+  (3) Tests: `Test.Crypto.Extracted.GCM` (suite `extracted-gcm`, in
+  `core` and `core-crypto`); `Test.Crypto.Differential` and
+  `Test.Crypto.Wycheproof` fail closed where they skipped.  (4) Gates:
+  `scripts/check-isa-baseline.sh` rewritten for T09.  (5) Documents:
+  `AGENTS.md`, `csrc/extracted/README.md`, `csrc/krml/README.md`,
+  `csrc/hacl/README.md` and `VENDORING.md`,
+  `contrib/oracles/THIRD_PARTY_LICENSES.md`, `doc/LICENSING.md`,
+  `doc/VERIFIED-C.md`, `doc/BUILD-PATHS.md`, `doc/CRYPTO-EXTRACTION.md`,
+  the F* `README.md`, the assurance matrix, the threat model and the
+  developer preview.  `test/vectors/SHA256SUMS`: the entry of
+  `wycheproof/x25519_test.json` was stale since commit `59ff82b8`
+  (the file changed, the hash not), which kept `vector-integrity` red;
+  fixed here.
+  **Gate evidence (the real runner, in the dev VM).**  A cold run of
+  the nine implementation modules, 2026-12-13 02:06-03:27 UTC, the VM
+  otherwise idle (load average 0.52 at the start), after emptying the
+  workspace's `_cache` and `_output`: `cabal run fstar-verify --
+  Impl.AES256GCM.Sbox Impl.AES256GCM.AES Impl.AES256GCM.CT
+  Impl.AES256GCM.GF128 Impl.AES256GCM.SpecAux Impl.AES256GCM.Buf
+  Impl.AES256GCM.Low Impl.AES256GCM.GCM Impl.AES256GCM.Api`.  Result:
+  Total 9, Passed 8, Failed 1, exit 1, 4836 s.
+  `Impl.AES256GCM.GCM`: 510 queries, 510 succeeded, 0 failed, 8
+  split, 3723 s, largest rlimit used 279.2 (200 for the module, 600 for
+  its top-level section), "All verification conditions discharged
+  successfully"; SHA-256 `85f77d68…cab23`, 1648 lines, equal to the
+  host's.  The seven modules below it: Sbox 23 queries, 173 s; AES 79
+  queries, 423 s; CT 7, 40 s; GF128 7, 18 s; SpecAux 71, 49 s; Buf 22,
+  70 s; Low 59, 239 s; none failed.  The slowest GCM queries: 969 s at
+  rlimit 279.2, 457 s at 176.1, 417 s at 132.9, 358 s at 141.8, 350 s
+  at 126.7.
+  `Impl.AES256GCM.Api` failed in that run.  **Finding:** with the
+  types of its two wrappers inferred, the solver did not prove the
+  callee's preconditions at the call site (`Error 19` at
+  `Impl.AES256GCM.Api.fst(19,21-19,39)`, "unknown because (incomplete
+  quantifiers)", the first of them `live h key`; 6.7 s at rlimit 8.7 of
+  2000; every fuel setting tried).  **Fix:** the two wrappers carry
+  the signatures of their callees verbatim; a later change to a callee
+  that is not copied there fails there.  Rerun of that module by the
+  same runner at 03:34-03:35 UTC, the dependencies loaded from the
+  checked files of the cold run (F* checks their hashes): 2 queries, 2
+  succeeded, 0 failed (6.1 s at rlimit 6.7, 5.1 s at 5.7; the limit is
+  2000), 65 s, exit 0; SHA-256 `d76701b9…08d27`, 229 lines, equal to
+  the host's.  A single cold run of all nine modules with this file as
+  it is has not been made.  Unit suite `tools-fstar-verify`: 42/42 (the
+  new assertion is the bound of `Impl.AES256GCM.GCM`).
+  **A first cold run of the day failed, and why.**  00:39-01:59 UTC,
+  the same nine modules, 4825 s: seven passed; `Impl.AES256GCM.GCM`
+  ended at the runner's one-hour default bound with 509 of 510 queries
+  succeeded and none failed (`[TIMEOUT]`, not verified), and the
+  module after it failed for the reason above.  The cause of the
+  overrun was the agent's own doing: other jobs ran in the two-vCPU VM
+  during that gate run (the heaviest query took 995 s against 858 s at
+  M40.86).  **Finding:** M40.86's cold time, 3476 s, was 3.5% under the
+  default bound.  **Fix:** `moduleTimeouts` carries
+  `Impl.AES256GCM.GCM` at 7200 s; an overrun is still `[TIMEOUT]` and
+  still counted as a failure.  Nothing else runs in the VM during a
+  cold gate run.
+  **Extraction evidence.**  Three extractions of the same sources in
+  the dev VM were byte-identical (2026-12-13); after the signatures of
+  `Impl.AES256GCM.Api.fst` were stated only `MANIFEST.txt` changed, by
+  that file's hash.  A tamper test (a changed byte of the generated C,
+  a changed manifest, an extra file among the extracted C, a changed
+  krmllib header) was reported as four faults, exit 1.  `--check` in a
+  clean tree: exit 0 in 57-73 s, also after the sync of the final tree
+  (03:39 UTC).  SHA-256: `Impl_AES256GCM_Api.c` `9af40928…16d2`,
+  `Impl_AES256GCM_Api.h` `0a00dff4…2770`, `MANIFEST.txt`
+  `7738963b…85e9`; KaRaMeL binary `655a9655…faad`, F* binary
+  `84928fe4…bd94`.
+  **Tests on this host (dev VM, each suite its own run).**
+  `extracted-gcm` PASS: NIST SP 800-38D 9/9 (two vectors and one
+  negative vector); NIST CAVP encrypt 376/376 (375 records) and decrypt
+  377/377 (375 records, the 191 with an invalid tag rejected); negative
+  tests 151/151 (every flipped byte of tag, ciphertext, AAD, key and
+  nonce, a truncated and an extended message, a 15- and a 17-byte tag);
+  three-way differential 351/351 over 117 length classes (extracted C,
+  Haskell implementation, round trips); 256 KiB message 4/4;
+  throughput printed, not asserted: 0.09 MB/s to encrypt, 0.10 MB/s to
+  decrypt.  `double-ratchet`, `ratchet-persist`, `security`,
+  `differential`, `wycheproof`, `core-crypto`: PASS (one pre-existing
+  SKIP in `core-crypto`: the NIST ML-KEM known-answer file is missing).
+  **The group-run failures outside the AES-GCM path, each suite alone
+  in an idle VM (04:32-04:36 UTC; first the same test binary, then the
+  final files of this entry).**  `dht-transport`: PASS twice (43 PASS
+  lines, 7 s and 6 s) and 6/6 in the wrapper's group run (below).  It
+  failed in the group run of the long-lived session VM only (3/6); the
+  cause is not known and no bisect was run.  This entry changes
+  no source and no test under `Network/` or `TUI/` (`git diff --stat
+  d4147103..HEAD` on those four directories is empty).  `tui-actions`
+  alone: 13 PASS, 1 FAIL, the same line every time:
+  `export/import utf8 status` expects the path as typed, and since
+  M40.2 the import status names the canonical path
+  (`resolveContainedPath`): `Imported 2 msgs from
+  /work/umbravox/build/test-export-utf8.enc`.  Export, import and the
+  restored history pass.  That assertion had never run up to its
+  comparison on this host (the export needs AES-GCM and aborted on the
+  AES-NI check), so a stale expectation was hidden behind the cascade.
+  Fixed in the test, which now expects `canonicalizePath` of the path,
+  the call the code makes; `tui-actions` then passes (14 PASS, 10 s).
+  `tui-paths` was not run alone under this entry: M40.86 already
+  recorded its failures as not from its change and open.
+  **The default `required` group in one process** (dev VM session,
+  03:53-04:31 UTC; the command of `./uv test` on the tree of this
+  entry with the test module before its two warning fixes; stopped by a
+  2300 s limit): 133 of the 149 suites ran; 3367 PASS lines, 19 FAIL
+  lines, 2 SKIP lines; no `AES-NI not available` line and no aborted
+  suite (M40.86: 40 such FAIL lines among 137 suites).  Sixteen suites
+  from `app-startup` on did not run.  Every suite that ran and was red
+  only by the AES-GCM cascade is green, among them `double-ratchet`,
+  `ratchet-persist`, `security`, `fuzz`, `integration`, `export`,
+  `chat-session`, `pq-wrapper`, `sender-keys`, `sender-keys-edge`,
+  `signal-compat`, `signal-wire-compat`, `identity-startup`,
+  `identity-store`, `group-session`, `regression`, `regression-m7`,
+  `regression-m8`, `regression-net`, `audit-boundary`,
+  `audit-adversarial-proto`, `audit-ct`, `audit-key-lifecycle`.  The
+  19 FAIL lines: nine in `dht-transport` (3/6), eight in `tui-paths`
+  (the seven toolbar tests and `menu down clamps at 3`, both recorded
+  under M40.86; `message send with no DB safe` passes now), one in
+  `tui-actions`, and `unicode` at the 600 s bound.  The two SKIPs are
+  the known ones (`microsocks` is not installed; the NIST ML-KEM
+  known-answer file is missing).
+  **The wrappers on the final tree (host `./uv`, 2026-12-13).**
+  `./uv build` (04:37-04:41 UTC): exit 0.  It was an up-to-date build:
+  the persistent build cache already held every object of this tree
+  from the session above, so no compiler line was printed; the compile
+  of this tree is the `cabal build all` of the session (exit 0).
+  `./uv check` (04:43-04:50 UTC, exit 1): lint, format, license, ISA
+  baseline, generated headers (19 files), generated-artifact drift and
+  the new extracted drift pass.  Red: complexity (376 files; exactly
+  the four deferred functions of M40.64, and the new test module adds
+  none), the assurance matrix (stale by commit date only: its revision
+  was not yet committed when the check ran) and the SBOM (not
+  generated, as before).  `./uv test` (04:52-05:19 UTC, exit 1): the
+  default `required` group ran to its end inside the wrapper's
+  45-minute limit (the M40.86 run was cut in its 137th suite): 149
+  suites, 3801 PASS
+  lines, 10 FAIL lines, 2 SKIP lines, no `AES-NI not available` line.
+  Eight FAIL lines are the known ones in `tui-paths`; `unicode` ends
+  at the 600 s bound; the tenth is new to the record: `app-startup`,
+  `process boot restart preserves fingerprint`.  `dht-transport` passes
+  here (6/6) and `tui-actions` passes (14 PASS) with its expectation
+  corrected.
+  **The `app-startup` failure: not from this entry, open.**  The suite
+  alone in a fresh VM fails the same line (69 PASS, 1 FAIL).  It is
+  the first suite of the `recovery` group: no per-suite matrix ran it,
+  and both earlier group runs were cut just before it (M40.86, and the
+  session above).  This entry changes nothing under `App/`, `Storage/`
+  or `test/Test/App`.  The cause by reading: the child process takes
+  its identity from `initializeLocalIdentity`, which since M17
+  (2026-05-14, ephemeral by default) reads and writes the storage
+  handle's in-memory reference, so every new process gets a new random
+  identity; the test dates from 2026-05-05, when the default identity
+  was a KeyStore file.  At `main` on this host the same child would
+  also have failed the restore assertions (AES-NI).  Open: decide
+  whether the development profile must keep the default identity across
+  process restarts (a product defect; the strict MVP profile uses the
+  encrypted identity store) or the test is stale, then fix one of them.
+  Not re-run at `main`: the attribution rests on the reading and the
+  empty diff.
+  **Findings in the new tests, fixed before any result was taken.**
+  (a) The tally of the new suite printed a failure and did not count
+  it: the first run printed `FAIL: aes256gcm-nist.json holds at least 2
+  vectors` under `5/5 passed` and returned true.  The printed failure
+  was real: the JSON reader stopped after the first object of the
+  array.  Both are fixed (every failure counts; a comma between two
+  objects is skipped); the suite then reads both vectors.  (b) Two
+  overloaded string literals were ambiguous under the package's
+  `OverloadedStrings` (compile error).  (c) Found by review before the
+  first compile: a missing `writeIORef` import, the bare `FAIL` line of
+  the CAVP decrypt file, the last record of a file without a trailing
+  blank line, four lines over 120 characters, the module missing from
+  the cabal test suite.
+  **Findings in the ISA gate, fixed on the first run against the new
+  build.**  (a) A persistent build directory keeps the objects of
+  removed sources: the four objects of the removed AES-NI
+  implementation, dated 2026-12-04, were still under `build/csrc/hacl`
+  and the gate took them for the build.  They are in no binary
+  (`nm` of the executables: no symbol of the removed implementation)
+  and GHC links only the objects of the c-sources listed in the cabal
+  file.  The gate now reports such objects as leftovers, leaves them
+  out of every scan, and checks the linked executables instead: no
+  executable may hold a symbol of the removed implementation, and each
+  that holds AES-256-GCM must define each of its five symbols exactly
+  once.  `vm-init` does not remove leftovers; `./uv clean` does
+  (follow-up: remove them when the cabal stanzas change).  (b) The
+  gate named the link probe `umbravox_aes256gcm_link_probe`; the
+  adapter defines `umbravox_aesgcm_link_probe`.  (c) A `sed`
+  expression broke on the `./` of its own replacement text.
+  **Finding on the extracted code.**  The functions that KaRaMeL
+  bundled under the API are not all C `static`: the leaf helpers are,
+  and the fourteen loop functions made from tail calls have external
+  linkage under the prefix `Impl_AES256GCM_Api_` (global symbols of
+  the binary).  The header declares the two wrappers only and the
+  adapter calls nothing else.  The text that called the bundled code
+  "private (static)" is corrected in the F* README and in
+  `csrc/extracted/README.md`; the comment of `Impl.AES256GCM.Api.fst`
+  still says so and is corrected with its next change (a comment
+  change now would cost a 62-minute cold run for nothing else).
+  **Stated plainly: what the proofs do not cover.**  Constant time of
+  the C is by construction of the Low* code (every branch is on a
+  public value, the S-box is computed by inversion with branch-free
+  squaring and masked selection, the tag comparison is `ct_eq_buf`), a
+  reviewed property and not a theorem; no C-level constant-time gate
+  exists.  The 25 listed "not Low*" declarations use `Prims.int`
+  indices, so krmllib's `int32` runtime is in the trusted computing
+  base.  The extraction, the C compiler and the adapter are not
+  verified.  The code was built and tested on Linux x86-64 only (on
+  macOS there is no cpuid object and ChaCha20-Poly1305 takes its scalar
+  path; not compiled there).  Throughput is about 0.10 MB/s in the
+  build VM.
+  **Not done in M40.87:** the other eleven primitives; the performance
+  work order (single code path); the Low* index cleanup that empties
+  the "not Low*" list; a single cold gate run of all nine modules with
+  the final `Impl.AES256GCM.Api.fst`; a C-level constant-time gate; the
+  cache-poisoning control in `Tools.FstarVerify`; `./uv verify` over
+  all 45 modules (the four red specifications are unchanged); removal
+  of leftover C objects by `vm-init`; the independent review (MVP-11).
 - **Proof (M40.86, the buffer-level GCM of the portable AES-256-GCM,
   `Impl.AES256GCM.GCM`, is complete: the hash subkey, the tag, the
   constant-time tag comparison and the top-level authenticated
@@ -2267,6 +2506,10 @@ pass; a missing capability is a red gate, not a skip).
    the UmbraClaw manifest (13 → 14).  **Verified by the matrix runs of
    2026-12-05 (M40.71):** all ten suites are green; the 37 suites still
    red are each named as the AES-256-GCM availability cascade.
+   **Since M40.87 (2026-12-13) that cascade is gone on this host:**
+   every one of those 37 suites that ran in the group run of the
+   M40.87 entry is green, except `tui-actions` (one stale expectation,
+   fixed there) and `tui-paths` (eight open failures, item 10).
 3. AT-01–16 adversarial integration on installed artifacts (MVP-09).
 4. Independent review (MVP-11) — cannot be performed by an AI.
 5. TUI group journeys are command-driven (menu + prompt); a dedicated
@@ -2304,18 +2547,37 @@ pass; a missing capability is a red gate, not a skip).
    gate discovers 44 modules.
    Known-answer tests of the GCM specification (two published vectors
    and a corrupted tag): `Spec.GCMKAT`, verified (M40.79).
-   The Low* buffer implementation of GCM is complete and verified
-   end to end (M40.86); its heaviest queries pass near the module's
-   solver limit.  Open: the dev
-   VM has no KaRaMeL (`KRML_HOME` unset, `krml` not installed), so the
-   extraction has never run; a complete
-   `./uv verify` run is not green (`Spec.ChaCha20`,
-   `Spec.ChaChaPoly`, `Spec.Ed25519`, `Spec.Ed25519Extended` fail)
-   and was not repeated after M40.79.
-   Not started: known-answer tests of the field product and of GHASH
-   alone in F*,
-   KaRaMeL extraction into
-   `csrc/extracted/`, the FFI switch away from Vale/EverCrypt,
-   CAVP/Wycheproof KATs, differential and negative tests, extension
-   of the ISA-baseline and constant-time gates to the extracted C,
-   cache-poisoning control in `Tools.FstarVerify`, independent review.
+   to end (M40.86); its heaviest queries pass near the module's
+   solver limit.  **Since M40.87 (2026-12-13) it is extracted with
+   KaRaMeL, linked as the runtime AES-256-GCM and tested** (the
+   M40.87 entry): the first of the twelve charter primitives with the
+   complete D06-B chain.  Open after it: a single cold gate run of all
+   nine `Impl.AES256GCM.*` modules with the final `Api` file (the
+   evidence is a cold 8 of 9, and `Api` against the checked modules of
+   that run); the eleven other primitives are not extracted from our
+   own specifications; the throughput of the extracted C (about
+   0.10 MB/s on the build host; the work order asks for at least
+   1 MB/s on one code path); the Low* index cleanup (twenty-five
+   definitions are not Low* and bring the krmllib int32 runtime into
+   the TCB); a constant-time gate at the C level (the extracted C is
+   constant time by construction and review, not by a theorem or a
+   scanner); a complete `./uv verify` is still not green
+   (`Spec.ChaCha20`, `Spec.ChaChaPoly`, `Spec.Ed25519`,
+   `Spec.Ed25519Extended` fail; not repeated after M40.79);
+   cache-poisoning control in `Tools.FstarVerify`; independent review.
+10. The default `required` test group on this host ran to its end in
+   the wrapper on 2026-12-13 (149 suites, 27 minutes; the M40.86 run
+   was cut in its 137th suite).  Still red in it, none
+   from M40.87: `tui-paths` (eight failures, recorded under M40.86);
+   `unicode` at the 600 s bound; `app-startup`, `process boot restart
+   preserves fingerprint` (item 11); `dht-transport` failed in one
+   group run (the session VM, 3/6) and passed in another and alone
+   (cause not known, not bisected; M40.87 changes nothing under
+   `Network/`).
+11. `app-startup`: a child process that boots with the default
+   configuration gets a new random identity every time, because
+   `initializeLocalIdentity` keeps the identity in the storage
+   handle's memory only (since M17).  Decide whether the development
+   profile must keep the default identity across process restarts (a
+   product defect; the strict MVP profile uses the encrypted identity
+   store) or the test is stale, then fix one of them.

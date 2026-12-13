@@ -127,7 +127,7 @@ The following table shows differential oracle depth for each primitive.
 | HKDF | HACL* (`csrc/hacl/`) | CryptoGen + Haskell ref | **3-way** |
 | X25519 | fiat-crypto (`csrc/fiat/`) | CryptoGen + Haskell ref | **3-way** |
 | Ed25519 | fiat-crypto (`csrc/fiat/`) | CryptoGen + Haskell ref | **3-way** |
-| AES-256-GCM | _(none — see note)_ | Wycheproof vectors + Haskell ref | **2-way** |
+| AES-256-GCM | own extracted C (`csrc/extracted/`, M40.87; see note) | NIST SP 800-38D + NIST CAVP vectors, Wycheproof, Haskell ref | **3-way** |
 | ML-KEM-768 | _(none — see note)_ | pq-crystals oracle + Haskell ref | **2-way** |
 | VRF (ECVRF) | _(none — see note)_ | Haskell ref + RFC 9381 KAV | **1-way + KAV** |
 | PQ wrapper | _(none)_ | — | — |
@@ -139,12 +139,16 @@ The following table shows differential oracle depth for each primitive.
 
 **Notes on coverage gaps:**
 
-- **AES-256-GCM**: HACL* EverCrypt AES-256-GCM (M38.2) is the interim
-  production implementation (`Generated.FFI.GCM`). Wycheproof vectors
-  exercise both the Haskell oracle and the FFI path (via `runAesGcmVectorsFFI`
-  in `Test.Crypto.Wycheproof`). Tests skip gracefully on platforms without
-  AES-NI. `testGCMDifferential` in `Test.Crypto.Differential` provides
-  4-vector Haskell-oracle vs FFI comparison.
+- **AES-256-GCM**: since M40.87 the implementation is UmbraVOX's own verified
+  C, extracted by KaRaMeL from the Low* code (`csrc/extracted/`, reached
+  through `Generated.FFI.GCM`). `Test.Crypto.Extracted.GCM` runs the NIST
+  SP 800-38D vectors, 375 + 375 NIST CAVP cases, the negative tests and a
+  three-way differential on it; `runAesGcmVectorsFFI` in
+  `Test.Crypto.Wycheproof` runs the 3 Wycheproof vectors through the FFI;
+  `testGCMDifferential` in `Test.Crypto.Differential` compares 4 vectors with
+  the Haskell oracle. Nothing skips: there is one code path for every CPU.
+  (Until M40.86 this was the third-party HACL* EverCrypt AES-NI path of
+  M38.2, which was unavailable on CPUs without AES-NI.)
 
 - **ML-KEM-768**: FIPS 203 was published in 2024; no public verified Low*
   implementation exists. pq-crystals oracle provides cross-check; formal C
@@ -273,7 +277,7 @@ The following table shows honest current vs. target assurance per primitive.
 | HKDF | INTERIM | Same as SHA-256 | Formally verified extracted C |
 | X25519 | INTERIM | Haskell ref in prod path (not CT); fiat-crypto bridge not wired | Formally verified extracted C |
 | Ed25519 | INTERIM | Same as X25519 | Formally verified extracted C |
-| AES-256-GCM | ASSURANCE_PENDING | No verified C; Wycheproof + Haskell only; M38.2 | Vendor HACL* AES-GCM or Vale |
+| AES-256-GCM | ASSURANCE_PENDING | Own verified C, extracted and linked since M40.87; pending expert review (M35) | Done in M40.87 (own extracted C) |
 | ML-KEM-768 | ASSURANCE_PENDING | No verified Low* impl; pq-crystals oracle only | Formal C TBD post-FIPS 203 ecosystem |
 | VRF (ECVRF) | ASSURANCE_PENDING | Haskell reference only; no second oracle | liboqs ECVRF oracle (M34.3) |
 | Protocol codecs | BEST_EFFORT | Protocol-specific; no upstream verified counterpart | Differential testing against Haskell |

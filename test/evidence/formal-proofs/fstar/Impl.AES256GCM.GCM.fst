@@ -211,13 +211,15 @@ val mod16_lt_step : off:nat -> n:nat{off < n /\ off % 16 = 0 /\ n % 16 = 0}
 let mod16_lt_step off n = ()
 
 (** Eight bytes at [off], most significant first: the arithmetic of
-    [GF.be_bytes_to_uint64] on the bytes the code reads. *)
-val load64_be (b : buffer UInt8.t) (off : UInt32.t) : ST UInt64.t
+    [GF.be_bytes_to_uint64] on the bytes the code reads.  The name carries
+    [_buf] (M40.87): the bare [load64_be] is a macro of KaRaMeL's
+    [krml/lowstar_endianness.h], which the extracted C includes. *)
+val load64_be_buf (b : buffer UInt8.t) (off : UInt32.t) : ST UInt64.t
   (requires fun h -> live h b /\
                      v off + 8 <= LowStar.Buffer.length b /\ v off + 8 <= pow2 32)
   (ensures fun h0 x h1 -> h1 == h0 /\ live h1 b /\
      x == GF.be_bytes_to_uint64 (as_seq h0 b) (v off))
-let load64_be b off =
+let load64_be_buf b off =
   let b0 = LowStar.Buffer.index b off in
   let b1 = LowStar.Buffer.index b (U32.add off 1ul) in
   let b2 = LowStar.Buffer.index b (U32.add off 2ul) in
@@ -271,8 +273,8 @@ val ghash_step (h : GF.gf128) (y : GF.gf128) (b : buffer UInt8.t) (off : UInt32.
   (ensures fun h0 y1 h1 -> h1 == h0 /\ live h1 b /\
      y1 == GF.gf_mul (GF.gf_xor y (GF.bs_to_gf (Seq.slice (as_seq h0 b) (v off) (v off + 16)))) h)
 let ghash_step h y b off =
-  let hi = load64_be b off in
-  let lo = load64_be b (U32.add off 8ul) in
+  let hi = load64_be_buf b off in
+  let lo = load64_be_buf b (U32.add off 8ul) in
   let h0 = HST.get () in
   length_as_seq h0 b;
   bs_to_gf_slice (as_seq h0 b) (v off) (v off + 16);
@@ -546,30 +548,34 @@ let rec store64_loop b off w k =
     P.cons_index_slice (GF.uint64_to_be_bytes w) (v k) 8 (v k + 1);
     B.put_cons (as_seq h0 b) (v off + v k) x (Seq.slice (GF.uint64_to_be_bytes w) (v k + 1) 8)
 
-(** The eight bytes of [w], most significant first, at [off]. *)
-val store64_be (b : buffer UInt8.t) (off : UInt32.t) (w : UInt64.t) : ST unit
+(** The eight bytes of [w], most significant first, at [off].  The name
+    carries [_buf] (M40.87): the bare [store64_be] is a macro of KaRaMeL's
+    [krml/lowstar_endianness.h], which the extracted C includes. *)
+val store64_be_buf (b : buffer UInt8.t) (off : UInt32.t) (w : UInt64.t) : ST unit
   (requires fun h -> live h b /\ v off + 8 <= LowStar.Buffer.length b /\
                      v off + 8 <= pow2 32)
   (ensures fun h0 _ h1 ->
     live h1 b /\ modifies (loc_buffer b) h0 h1 /\
     as_seq h1 b == B.put (as_seq h0 b) (v off) (GF.uint64_to_be_bytes w))
-let store64_be b off w =
+let store64_be_buf b off w =
   let h0 = HST.get () in
   store64_loop b off w 0ul;
   SA.slice_full (GF.uint64_to_be_bytes w)
 
-(** Two words, most significant first: the whole block. *)
-val store128_be (blk : lbuffer UInt8.t 16) (hi : UInt64.t) (lo : UInt64.t) : ST unit
+(** Two words, most significant first: the whole block.  The name carries
+    [_buf] (M40.87): the bare [store128_be] is a function of KaRaMeL's
+    [krml/lowstar_endianness.h], which the extracted C includes. *)
+val store128_be_buf (blk : lbuffer UInt8.t 16) (hi : UInt64.t) (lo : UInt64.t) : ST unit
   (requires fun h -> live h blk)
   (ensures fun h0 _ h1 ->
     live h1 blk /\ modifies (loc_buffer blk) h0 h1 /\
     as_seq h1 blk == Seq.append (GF.uint64_to_be_bytes hi) (GF.uint64_to_be_bytes lo))
-let store128_be blk hi lo =
+let store128_be_buf blk hi lo =
   let h0 = HST.get () in
   length_as_seq h0 blk;
-  store64_be blk 0ul hi;
+  store64_be_buf blk 0ul hi;
   let h1 = HST.get () in
-  store64_be blk 8ul lo;
+  store64_be_buf blk 8ul lo;
   let h2 = HST.get () in
   modifies_trans_linear (loc_buffer blk) (loc_buffer blk) h0 h1 h2;
   length_as_seq h1 blk;
@@ -949,8 +955,8 @@ let gcm_hash_subkey_buf rk ek ks =
   loc_disjoint_sym (loc_buffer rk) (loc_buffer ek);
   modifies_buffer_elim rk (loc_buffer ek) h0 h1;
   L.put_all (as_seq h0 ek) (Seq.create 16 0uy);
-  let hi = load64_be ks 0ul in
-  let lo = load64_be ks 8ul in
+  let hi = load64_be_buf ks 0ul in
+  let lo = load64_be_buf ks 8ul in
   length_as_seq h2 ks;
   SA.slice_full (as_seq h2 ks);
   bs_to_gf_slice (as_seq h2 ks) 0 16;
@@ -983,7 +989,7 @@ let gcm_s_buf h aad aad_len ct ct_len blk =
   modifies_buffer_elim ct (loc_buffer blk) h0 h1;
   let s2 = ghash_pad h ct ct_len blk s1 in
   let h2 = HST.get () in
-  store128_be blk (bitlen aad_len) (bitlen ct_len);
+  store128_be_buf blk (bitlen aad_len) (bitlen ct_len);
   let h3 = HST.get () in
   let s3 = ghash_buf h blk 16ul 0ul s2 in
   let h4 = HST.get () in
@@ -1017,7 +1023,7 @@ let gcm_finish_buf s ek blk tag =
   let h0 = HST.get () in
   length_as_seq h0 ek;
   length_as_seq h0 tag;
-  store128_be blk (fst s) (snd s);
+  store128_be_buf blk (fst s) (snd s);
   let h1 = HST.get () in
   length_as_seq h1 blk;
   length_as_seq h1 ek;

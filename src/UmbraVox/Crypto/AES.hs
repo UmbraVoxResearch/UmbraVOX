@@ -2,7 +2,8 @@
 -- | {-# REQ "CRYPTO-001" #-} AES-256 block cipher (FIPS 197)
 --
 -- NOT CONSTANT-TIME -- Pure Haskell reference implementation.
--- Production builds MUST use FFI to constant-time C (see doc/CRYPTO-SAFETY.md).
+-- Production builds use the constant-time C of AES-256-GCM instead
+-- (UmbraVox.Crypto.Generated.FFI.GCM, csrc/extracted; see doc/CRYPTO-SAFETY.md).
 -- Timing side-channels exist in: S-box lookups, scalar multiply branching,
 -- polynomial arithmetic, and GHASH multiplication.
 module UmbraVox.Crypto.AES
@@ -24,12 +25,15 @@ import Data.Word (Word8, Word32)
 
 {-# WARNING aesEncrypt
     "Variable-time S-box lookups: leaks key material via cache timing. \
-    \Use FFI to constant-time C (e.g. AES-NI) for production." #-}
+    \Production AES-256-GCM is the verified extracted C (csrc/extracted, \
+    \UmbraVox.Crypto.Generated.FFI.GCM); there is no FFI for the block cipher alone." #-}
 {-# WARNING aesDecrypt
     "Variable-time S-box lookups: leaks key material via cache timing. \
-    \Use FFI to constant-time C (e.g. AES-NI) for production." #-}
+    \Production AES-256-GCM is the verified extracted C (csrc/extracted, \
+    \UmbraVox.Crypto.Generated.FFI.GCM); there is no FFI for the block cipher alone." #-}
 {-# WARNING aesExpandKey
-    "Variable-time S-box lookups in key schedule. Use FFI to constant-time C (e.g. AES-NI) for production." #-}
+    "Variable-time S-box lookups in key schedule. Production AES-256-GCM is \
+    \the verified extracted C (csrc/extracted)." #-}
 
 ------------------------------------------------------------------------
 -- Types

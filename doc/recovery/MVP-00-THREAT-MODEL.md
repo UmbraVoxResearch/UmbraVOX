@@ -88,11 +88,11 @@ Each row names the threat, the control, and the evidence that must exist.
 | A37 | Connection abuse on the DHT listener: handshake floods, non-DHT frames, stale sessions | Noise IK must complete before any frame is processed; inbound cap 128; undecryptable/non-DHT frame terminates the connection; lockstep one response per request with timeout; failed sessions evicted | `dht-transport`, `dht-service` (real TCP loopback) | Implemented, test pending VM |
 | A38 | Store-acceptance oracle (initiator learns whether a record was kept) | Generic `Pong` acknowledgement identical for accepted, rejected and policy-dropped requests; acceptance visible only through the capability-gated lookup | `dht-transport` (Store acknowledged identically) | Implemented, test pending VM |
 | A39 | DHT presence linkability to long-term identity across sessions | Fresh per-boot Noise identity whose hash is the NodeId; long-term identity keys never appear on the DHT wire | `dht-service` (identity generated per start) | Implemented, test pending VM |
-| A40 | Compiler-emitted AVX in baseline code: the binary executes instructions the CPU lacks and crashes with SIGILL (availability loss on every x86-64 CPU without AVX; observed on the build host) | Package cc-options fixed at the SSE4.2 baseline; AVX exists only in three per-translation-unit AVX2 files (`umbravox_avx2_begin.h`) and the Vale AES-GCM assembly, reachable only through EverCrypt's cpuid/XCR0 gate; `./uv check isa-baseline` scans every built object and fails if VEX appears elsewhere | `isa-baseline` gate (object scan); `hkdf`, `random`, `x3dh`, `chacha20`, `poly1305`, `keccak` suites pass on the AVX-less host (M40.47) | Implemented, verified in VM 2026-12-04 |
+| A40 | Compiler-emitted AVX in baseline code: the binary executes instructions the CPU lacks and crashes with SIGILL (availability loss on every x86-64 CPU without AVX; observed on the build host) | Package cc-options fixed at the SSE4.2 baseline; AVX exists only in three per-translation-unit AVX2 files (`umbravox_avx2_begin.h`), reachable only through EverCrypt's cpuid/XCR0 gate; the Vale AES-GCM assembly is removed (M40.87); `./uv check isa-baseline` scans every built object whose source is in the tree and the linked executables, and fails if VEX appears elsewhere or an executable holds the removed AES-NI AES-GCM code | `isa-baseline` gate (object scan); `hkdf`, `random`, `x3dh`, `chacha20`, `poly1305`, `keccak` suites pass on the AVX-less host (M40.47) | Implemented, verified in VM 2026-12-04; gate extended to the executables and re-run 2026-12-13 (M40.87: 428 objects, 9 executables) |
 | A41 | Stale verified code: GHC's mtime-only recompilation check for C sources keeps objects compiled under previous cc-options in the persistent cache, so a reviewed fix is absent from the binary while the build reports success (assurance integrity) | `vm-init` hashes the flag-bearing cabal stanzas and touches `csrc/` when they change (`syncCSourceFlags`, unit-tested); the ISA gate inspects the actual objects, not the sources | M40.46 flags alone had no effect on the cached build; M40.47 rebuild changed 20 AVX-carrying objects to the 4-object allowlist | Implemented, verified in VM 2026-12-04 |
-| A42 | Endpoint substitution at connect time: a presence record, invitation hint or DNS answer points the initiator at an attacker who presents a self-consistent PQXDH bundle; the initiator verified the bundle only against itself and would complete a session with the wrong identity while the user believed it was the contact | `handshakeInitiatorPinned` compares the bundle identity fingerprint with the contact pin before anything is sent and aborts on mismatch; `connectToContact` requires a verified contact and always pins | `tui-handshake-edge` (pinned mismatch aborts with the pinned-contact error before any key exchange; correct pin completes both sides); `tui-sim-invitation` (journey; round trip blocked on the AVX-less build host by T09) | Implemented M40.50, verified in the dev VM 2026-12-04; `connectToContact` end-to-end awaits T09 |
-| A43 | Presence slot disclosure or substitution: the invitation-scoped capability is altered in transit, or a record under the slot is replaced by another owner | Capability is inside the signed invitation body (v2); record owner pinned to the contact's Ed25519 key on resolution; lookup key is `SHA-256(domain ‖ ns ‖ capability)`; nothing derived from a fingerprint is a lookup key | `identity-pin` (tampered/truncated capability rejected), `identity-store` (capability roundtrip, 16-byte rejected), `presence-sync` (owner pin rejects substituted record on both legs; unknown slot unresolved) | Implemented M40.50, verified in the dev VM 2026-12-04 (`identity-pin`, `presence-sync` green); store persistence case awaits T09 |
-| A44 | Production timing side channel via reference primitives: ML-KEM, AES-256 block and Ed25519 point arithmetic exist only as variable-time pure Haskell; the generated FFI bridges for them are link-probe stubs that call the reference | Direct reference calls removed from `Handshake`/`PQXDH`/`Registration` (they go through the generated seam); WARNING pragmas on every reference entry point; D06-B extraction (M36B.9/.10/.12) replaces the stubs; release gate blocks on reference reachability | `./uv check assurance`, MVP-CR-03 call-graph review; GCM/T09 gap 8 for the AES-GCM variant | OPEN — blocked on D06-B |
+| A42 | Endpoint substitution at connect time: a presence record, invitation hint or DNS answer points the initiator at an attacker who presents a self-consistent PQXDH bundle; the initiator verified the bundle only against itself and would complete a session with the wrong identity while the user believed it was the contact | `handshakeInitiatorPinned` compares the bundle identity fingerprint with the contact pin before anything is sent and aborts on mismatch; `connectToContact` requires a verified contact and always pins | `tui-handshake-edge` (pinned mismatch aborts with the pinned-contact error before any key exchange; correct pin completes both sides); `tui-sim-invitation` (journey) | Implemented M40.50, verified in the dev VM 2026-12-04; the AES-GCM block of the build host was removed in M40.87; the round trip was not re-run on its own under M40.87 |
+| A43 | Presence slot disclosure or substitution: the invitation-scoped capability is altered in transit, or a record under the slot is replaced by another owner | Capability is inside the signed invitation body (v2); record owner pinned to the contact's Ed25519 key on resolution; lookup key is `SHA-256(domain ‖ ns ‖ capability)`; nothing derived from a fingerprint is a lookup key | `identity-pin` (tampered/truncated capability rejected), `identity-store` (capability roundtrip, 16-byte rejected), `presence-sync` (owner pin rejects substituted record on both legs; unknown slot unresolved) | Implemented M40.50, verified in the dev VM 2026-12-04 (`identity-pin`, `presence-sync` green); store persistence case no longer blocked by AES-GCM availability (M40.87); not re-run on its own under M40.87 |
+| A44 | Production timing side channel via reference primitives: ML-KEM, AES-256 block and Ed25519 point arithmetic exist only as variable-time pure Haskell; the generated FFI bridges for them are link-probe stubs that call the reference | Direct reference calls removed from `Handshake`/`PQXDH`/`Registration` (they go through the generated seam); WARNING pragmas on every reference entry point; D06-B extraction (M36B.9/.10/.12) replaces the stubs; release gate blocks on reference reachability | `./uv check assurance`, MVP-CR-03 call-graph review; gap 8 for the AES-GCM variant: its runtime path is the extracted verified C since M40.87 | OPEN — 1 of 12 charter primitives extracted (AES-256-GCM, M40.87); blocked on D06-B for the rest |
 | A45 | Misconfigured network inputs never fail closed: `getAddrInfo` accepted port `"99999"` and bound the wrapped port; `DHT.Service.parseHostPort` rejected every bracketed IPv6 bootstrap node, pushing operators toward plaintext/legacy paths | `Transport.listenOn` raises for ports outside 1..65535 before binding; the bare-IPv6 guard applies to the bracket-stripped host only | `dht-service` (lifecycle: out-of-range port refused; `testHostPort`/`testBootstrapSpec` IPv6) | Implemented M40.52/M40.53, verified in the dev VM 2026-12-04 |
 | A46 | A stalled or prompt remote endpoint hangs the Signal bridge indefinitely, or its first message is lost: the WebSocket client read the HTTP upgrade response with a single `recv` and dropped any frame bytes that arrived with it, and had no bound on connect, upgrade or receive; a declared 64-bit frame length was turned into an `Int` without a range check | `connectSignalWSPath` reads only to the end of the headers and keeps the excess in a pending buffer the frame reader drains first; connect, upgrade and both provisioning receives are bounded (`connectTimeoutUs`, `wsHandshakeTimeoutUs`, `provisioningUuidTimeoutUs`, `provisioningMessageTimeoutUs`); lengths above `maxWSFrameBytes` are rejected; ordinary network failures surface as `Left` | `bridge-signal-registration` (loopback provisioning with separate, coalesced and split first-frame delivery, each under a 60 s bound) | Implemented M40.61, verified in the dev VM 2026-12-04: `bridge-signal-registration` 6/6, all three delivery patterns complete inside the bound |
 
@@ -153,22 +153,37 @@ digest. Until the binding exists, the corresponding gate is BLOCKED.
    when choosing which bootstrap nodes to query. A single or colluding
    bootstrap set can eclipse a joining node (A35). The presence announce
    hook from the application into the DHT service loop is also not wired.
-8. **Interim AES-256-GCM needs AVX + MOVBE + AES-NI + PCLMULQDQ at
-   runtime, and the build host has no AVX/MOVBE.** The C AES-256-GCM is
+8. **Interim AES-256-GCM needed AVX + MOVBE + AES-NI + PCLMULQDQ at
+   runtime, and the build host has no AVX/MOVBE.** History, kept because
+   the register must not forget it: until M40.86 the C AES-256-GCM was
    the Vale assembly (`aesgcm-x86_64-linux.S`, AVX-encoded AES-NI);
-   EverCrypt dispatches to it only when all four cpuid features are
-   present and otherwise returns `UnsupportedAlgorithm`. The build host
-   is a nested QEMU guest on a Westmere-class vCPU (AES-NI and PCLMULQDQ
-   present, AVX/MOVBE absent), so `DoubleRatchet`'s `GCMFFI.gcmEncrypt`
-   fails here and `double-ratchet`, `ratchet-persist`, `security` and
-   their dependents cannot pass on this machine (measured 2026-12-04,
-   per-suite matrix). This was invisible before M40.47 because the SIGILL
-   killed `core` at its fourth suite. The pure-Haskell
-   `UmbraVox.Crypto.GCM` is a differential oracle only and is **not** a
-   production fallback (D06 interim policy). **Decided (T09, owner,
-   2026-12-04): the portable verified AES-256-GCM (M36B.10) replaces the
-   Vale path; one code path, no runtime dispatch.** The gap stays OPEN
-   until the extracted implementation is wired, tested and recorded here.
+   EverCrypt dispatched to it only when all four cpuid features were
+   present and otherwise returned `UnsupportedAlgorithm`. The build host
+   is a nested QEMU guest on a Westmere-class vCPU, so `DoubleRatchet`'s
+   `GCMFFI.gcmEncrypt` failed here and `double-ratchet`,
+   `ratchet-persist`, `security` and their dependents could not pass on
+   this machine (measured 2026-12-04, per-suite matrix). This was
+   invisible before M40.47 because the SIGILL killed `core` at its
+   fourth suite. **Decided (T09, owner, 2026-12-04): the portable
+   verified AES-256-GCM (M36B.10) replaces the Vale path; one code
+   path, no runtime dispatch.** **Done for AES-256-GCM (M40.87,
+   2026-12-13):** the runtime path is UmbraVOX's own implementation,
+   F*-verified Low* extracted with KaRaMeL (`csrc/extracted/`); no
+   cpuid dispatch, no AES-NI, no AVX. The EverCrypt/Vale AES-GCM files
+   are removed from the tree, and `./uv check isa-baseline` fails if an
+   executable holds their code. `double-ratchet`, `ratchet-persist` and
+   `security` pass on this host; the default group run has no
+   `AES-NI not available` line any more (40 FAIL lines of that kind at
+   M40.86). The pure-Haskell `UmbraVox.Crypto.GCM` remains a
+   differential oracle only and is **not** a production fallback. **What
+   of this gap stays OPEN:** the other eleven charter primitives are not
+   extracted from our own specifications (D06-B); constant time of the
+   extracted C is by construction and review, not a theorem; throughput
+   is about 0.10 MB/s on the build host; the krmllib int32 runtime, the
+   extraction, the compiler and the hand-written adapter are outside the
+   proofs; nothing was independently reviewed. No interim production
+   crypto is approved by this entry (evidence: the status register,
+   M40.87).
 
 ## 6. Decision evidence queue (T01–T09)
 
@@ -182,4 +197,4 @@ digest. Until the binding exists, the corresponding gate is BLOCKED.
 | T06 service auth/TLS boundary | operator docs, auth/quotas, TLS termination policy | Rendezvous auth/quotas implemented; TLS boundary OPEN |
 | T07 resource budgets | measured memory/CPU/fd budgets under load | Not measured |
 | T08 release digest | two clean builds, signed manifest, owner digest | BLOCKED pending above |
-| T09 interim AEAD runtime baseline | measured dispatch requirements of the interim AES-256-GCM (Vale: AVX + MOVBE + AES-NI + PCLMULQDQ) and the resulting unrunnable suites on the AVX-less build host; options: (a) declare a Sandy-Bridge-class (2011+) x86-64 baseline, (b) complete portable verified AES-256-GCM (M36B.10), (c) approve a reviewed non-Vale fallback | **DECIDED 2026-12-04 — option (c): own portable verified AES-256-GCM (M36B.10), no dispatch tiers; existing verified implementations are development oracles only** (OWNER-DECISIONS.md, T09). `double-ratchet`/`ratchet-persist`/`security` stay red on this host until the extracted implementation is wired (gap 8) |
+| T09 interim AEAD runtime baseline | measured dispatch requirements of the interim AES-256-GCM (Vale: AVX + MOVBE + AES-NI + PCLMULQDQ) and the resulting unrunnable suites on the AVX-less build host; options: (a) declare a Sandy-Bridge-class (2011+) x86-64 baseline, (b) complete portable verified AES-256-GCM (M36B.10), (c) approve a reviewed non-Vale fallback | **DECIDED 2026-12-04 — option (c): own portable verified AES-256-GCM (M36B.10), no dispatch tiers; existing verified implementations are development oracles only** (OWNER-DECISIONS.md, T09). WIRED for AES-256-GCM in M40.87 (2026-12-13): the runtime path is the extracted portable C (no cpuid dispatch, AES-NI or AVX), `double-ratchet`/`ratchet-persist`/`security` pass on the AVX-less build host, the Vale files are removed and the ISA gate checks the executables (gap 8); the other eleven charter primitives are not extracted (D06-B) |

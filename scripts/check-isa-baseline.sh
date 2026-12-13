@@ -1,16 +1,34 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
 #
-# check-isa-baseline.sh — ISA baseline gate (M40.47).
+# check-isa-baseline.sh — ISA baseline gate (M40.47; M40.87 adds rule 2).
 #
 # Fail-closed check that the built objects and sources keep the x86-64
-# instruction-set baseline: AVX/VEX-encoded code may exist ONLY in the
-# translation units that are reached through EverCrypt's runtime cpuid/XCR0
-# gate (has_vec256 / has_avx).  Everything else must be plain SSE4.2 code so
-# the binaries run on any x86-64 CPU since 2008 (Westmere) — the regression
-# this guards against was global -mavx -mavx2 cc-options making GCC emit a
-# VEX vpxor as the first instruction of Hacl_HMAC_compute_sha2_512, which
-# killed every HMAC-SHA-512 FFI call with SIGILL on an AVX-less host.
+# instruction-set baseline.  Two rules:
+#
+# 1. AVX/VEX-encoded code may exist ONLY in the three translation units that
+#    are reached through EverCrypt's runtime cpuid/XCR0 gate (has_vec256).
+#    Everything else must be plain SSE4.2 code so the binaries run on any
+#    x86-64 CPU since 2008 (Westmere) — the regression this guards against was
+#    global -mavx -mavx2 cc-options making GCC emit a VEX vpxor as the first
+#    instruction of Hacl_HMAC_compute_sha2_512, which killed every
+#    HMAC-SHA-512 FFI call with SIGILL on an AVX-less host.
+#
+# 2. (Decision T09) AES-256-GCM is the portable C that KaRaMeL extracts from
+#    the verified Low* code: one code path, no cpuid dispatch, no AES-NI, no
+#    PCLMULQDQ.  The EverCrypt/Vale AES-GCM sources must stay removed; the
+#    extracted objects must be built; no C object may contain a cryptographic
+#    extension instruction; cpuid may be used only by the probe object of the
+#    ChaCha20-Poly1305 dispatch; the FFI entry points must resolve to the
+#    extracted code and nothing else; and the extracted loops must be loops,
+#    not recursive calls (KaRaMeL -ftail-calls), so their stack use does not
+#    depend on the C compiler's optimization level.  These rules hold on the
+#    objects the build made from the sources in the tree and on the linked
+#    executables: no executable may hold a symbol of the removed
+#    implementation.  A C object in the build directory whose source is no
+#    longer in the tree is a leftover of a removed source; it is listed and
+#    not scanned (GHC links only the objects of the c-sources listed in
+#    UmbraVox.cabal, which is what the executable check sees).
 #
 # Run inside the dev VM (via `./uv check isa-baseline`); needs a prior build.
 set -u
@@ -22,10 +40,16 @@ say_fail() { echo "  FAIL: $*"; fail=1; }
 # ---------------------------------------------------------------------------
 # 1. Source-level rules (cheap, build-independent).
 # ---------------------------------------------------------------------------
-echo "[isa-baseline] cabal cc-options must not enable AVX globally"
-if grep -nE '^\s*(cc-options|gcc-options|ghc-options):.*(-mavx|-march=|-mtune=native|-mavx512)' UmbraVox.cabal \
-   || grep -nE '^\s+(-mavx|-march=|-mavx512)' UmbraVox.cabal; then
+# The cabal file without its comments (a comment starts with "--").
+cabal_code=$(sed -E 's/(^|[[:space:]])--.*$/\1/' UmbraVox.cabal)
+
+echo "[isa-baseline] cabal cc-options must not enable AVX or crypto extensions"
+if printf '%s\n' "$cabal_code" | grep -nE '^\s*(cc-options|gcc-options|ghc-options):.*(-mavx|-march=|-mtune=|-mavx512)' \
+   || printf '%s\n' "$cabal_code" | grep -nE '^\s+(-mavx|-march=|-mtune=native|-mavx512)'; then
   say_fail "UmbraVox.cabal enables AVX/march globally; use csrc/hacl/umbravox_avx2_begin.h per translation unit"
+fi
+if printf '%s\n' "$cabal_code" | grep -nE '(^|[[:space:]])-(maes|mpclmul|msha|mgfni|mvaes|mvpclmulqdq)([[:space:]]|$)'; then
+  say_fail "UmbraVox.cabal enables AES-NI/PCLMULQDQ/SHA extensions; decision T09: AES-256-GCM is the portable extracted C"
 fi
 
 echo "[isa-baseline] '#pragma GCC target' may only live in the per-TU header"
@@ -45,12 +69,39 @@ done
 echo "[isa-baseline] runtime gates: dispatch must consult AutoConfig2 and arm the probe"
 grep -q 'EverCrypt_AutoConfig2_has_vec256' csrc/hacl/EverCrypt_Chacha20Poly1305.c \
   || say_fail "EverCrypt_Chacha20Poly1305.c no longer gates on has_vec256"
-grep -q 'EverCrypt_AutoConfig2_has_avx' csrc/hacl/EverCrypt_AEAD.c \
-  || say_fail "EverCrypt_AEAD.c no longer gates on has_avx"
 grep -q 'EverCrypt_AutoConfig2_init' csrc/hacl/bridge_chacha20poly1305.c \
   || say_fail "bridge_chacha20poly1305.c does not call EverCrypt_AutoConfig2_init"
-grep -q 'EverCrypt_AutoConfig2_init' csrc/hacl/bridge_aesgcm.c \
-  || say_fail "bridge_aesgcm.c does not call EverCrypt_AutoConfig2_init"
+
+echo "[isa-baseline] T09: the EverCrypt/Vale AES-GCM path must stay removed"
+for f in csrc/hacl/bridge_aesgcm.c csrc/hacl/EverCrypt_AEAD.c csrc/hacl/EverCrypt_AEAD.h \
+         csrc/hacl/Vale.c csrc/hacl/aesgcm-x86_64-linux.S csrc/hacl/aesgcm-x86_64-darwin.S \
+         csrc/hacl/internal/EverCrypt_AEAD.h csrc/hacl/krml; do
+  [ -e "$f" ] && say_fail "$f is back; AES-256-GCM has one code path, the extracted C in csrc/extracted"
+done
+old=$(grep -rnE 'EverCrypt_AEAD_|Vale_AEAD|Vale_aes|Hacl_AEAD_AES|aesgcm-x86_64' csrc --include='*.c' --include='*.S')
+[ -z "$old" ] || { echo "$old" | head -5 | sed 's/^/        /'; say_fail "a compiled source still references the removed AES-NI AES-GCM implementation"; }
+
+echo "[isa-baseline] T09: the extracted AES-256-GCM uses no cpuid and no crypto-extension intrinsic"
+# Comments are stripped with the compiler, so prose that names what is absent
+# does not count.  The vendored krmllib (csrc/krml) is scanned as it is: its
+# only intrinsics are MSVC-only SSE2 (_mm_* in fstar_uint128_msvc.h).
+for f in csrc/extracted/*.c csrc/extracted/*.h csrc/extracted/internal/*.h csrc/krml/runtime/*.c; do
+  [ -f "$f" ] || { say_fail "$f is missing"; continue; }
+  if gcc -x c -fpreprocessed -dD -E -P "$f" 2>/dev/null \
+     | grep -nE 'cpuid|xgetbv|xsetbv|__builtin_ia32|_mm_(aes|clmul)|intrin\.h|pragma GCC target'; then
+    say_fail "$f uses a cpuid probe, a crypto-extension intrinsic or a target pragma (see the lines above)"
+  fi
+done
+if grep -rnE 'cpuid|xgetbv|xsetbv|__builtin_ia32|_mm_aes|_mm_clmul' csrc/krml; then
+  say_fail "csrc/krml uses a cpuid probe or a crypto-extension intrinsic (see the lines above)"
+fi
+
+echo "[isa-baseline] T09: the AES-256-GCM FFI entry points are defined once, by the adapter"
+defs=$(grep -rlE '^[a-z_]*[[:space:]]*\**[[:space:]]*umbravox_aes256gcm_(encrypt|decrypt)[[:space:]]*\(' csrc --include='*.c' --include='*.S' | tr '\n' ' ')
+[ "$defs" = "csrc/extracted/aesgcm.c " ] \
+  || say_fail "umbravox_aes256gcm_encrypt/decrypt are defined in: ${defs:-nothing}; expected only csrc/extracted/aesgcm.c"
+grep -q 'Impl_AES256GCM_Api_aes256_gcm_encrypt' csrc/extracted/aesgcm.c \
+  || say_fail "csrc/extracted/aesgcm.c no longer calls the extracted implementation"
 
 # ---------------------------------------------------------------------------
 # 2. Object-level scan of the build tree (needs ./uv build first).
@@ -61,17 +112,39 @@ if [ -z "$objs" ]; then
   exit 1
 fi
 
-# Objects allowed to contain VEX-encoded instructions: the Vale AES-GCM
-# assembly (AVX-encoded AES-NI, dispatched only when has_avx && has_aesni &&
-# has_pclmulqdq) and the three AVX2 translation units (has_vec256).
-allowed='aesgcm-x86_64-linux\.o Hacl_Chacha20_Vec256\.o Hacl_AEAD_Chacha20Poly1305_Simd256\.o Hacl_MAC_Poly1305_Simd256\.o'
+# Leftovers: C or assembly objects whose source is no longer in the tree.
+# M40.87 found the objects of the removed AES-NI AES-GCM implementation that
+# way in a persistent build directory (dated 2026-12-04, four days older than
+# the build that was checked).  They are in no binary (section 4 looks at the
+# linked executables), so they are reported and left out of every scan;
+# `./uv clean` removes them.
+leftovers=""
+for o in $objs; do
+  case "$o" in
+    */build/csrc/*.o)
+      rel=${o##*/build/}; src=${rel%.o}
+      if [ ! -e "$src.c" ] && [ ! -e "$src.S" ] && [ ! -e "$src.s" ] \
+         && [ ! -e "$src.cpp" ] && [ ! -e "$src.cc" ]; then
+        leftovers="${leftovers:+$leftovers
+}$o"
+      fi
+      ;;
+  esac
+done
+if [ -n "$leftovers" ]; then
+  echo "[isa-baseline] NOTE: $(echo "$leftovers" | grep -c .) C/asm objects in the build directory have no source in the tree:"
+  echo "$leftovers" | sed 's#^#        leftover of a removed source (not linked; the uv clean command removes it): #'
+  for o in $leftovers; do objs=$(echo "$objs" | grep -v -F -x "$o"); done
+fi
+
+# Objects allowed to contain VEX-encoded instructions (the case below): the
+# three AVX2 translation units (has_vec256).  The Vale AES-GCM assembly, the
+# fourth entry until M40.87, is removed.
 
 # A mnemonic that starts with 'v' and is not a VMX instruction: GCC/LLVM only
 # emit these with AVX enabled.  (VMX mnemonics such as vmread/vmwrite are
 # filtered because GHC info tables live in .text and objdump decodes their
 # bytes as junk instructions — never code.)
-# VMX mnemonics (exact set) — the only v* mnemonics objdump may print that are
-# not AVX.  GHC info tables sit in .text after the code and decode as junk.
 is_vmx() {
   case "$1" in
     vmcall|vmlaunch|vmresume|vmmcall|vmxoff|vmxon|vmptrld|vmptrst|vmclear|vmread|vmwrite|verr|verw|invvpid|inv_ept|encls|enclv) return 0;;
@@ -83,7 +156,7 @@ echo "[isa-baseline] scanning $(echo "$objs" | wc -l) objects for VEX-encoded in
 echo "$objs" | while read -r o; do
   [ -f "$o" ] || continue
   base=${o##*/}
-  case "$base" in aesgcm-x86_64-linux.o|Hacl_Chacha20_Vec256.o|Hacl_AEAD_Chacha20Poly1305_Simd256.o|Hacl_MAC_Poly1305_Simd256.o) continue;; esac
+  case "$base" in Hacl_Chacha20_Vec256.o|Hacl_AEAD_Chacha20Poly1305_Simd256.o|Hacl_MAC_Poly1305_Simd256.o) continue;; esac
   hits=$(objdump -d --no-show-raw-insn "$o" 2>/dev/null | awk '$1 ~ /:$/ && $2 ~ /^v[a-z0-9]+$/ {print $2}' | sort | uniq -c | sort -rn)
   hits=$(echo "$hits" | while read -r n m; do [ -n "$m" ] && ! is_vmx "$m" && echo "$n $m"; done)
   if [ -n "$hits" ]; then
@@ -95,16 +168,146 @@ done || fail=1
 
 # The allowlisted AVX2 objects must still exist and actually be AVX2 (a
 # missing object would mean the dispatch has nothing to dispatch to).
-for n in Hacl_Chacha20_Vec256.o Hacl_AEAD_Chacha20Poly1305_Simd256.o Hacl_MAC_Poly1305_Simd256.o aesgcm-x86_64-linux.o; do
+for n in Hacl_Chacha20_Vec256.o Hacl_AEAD_Chacha20Poly1305_Simd256.o Hacl_MAC_Poly1305_Simd256.o; do
   o=$(echo "$objs" | grep "/$n\$" | head -1)
   [ -n "$o" ] || { say_fail "expected AVX2 object $n not found in build tree"; continue; }
   c=$(objdump -d --no-show-raw-insn "$o" | awk '$2 ~ /^v[a-z0-9]+$/' | wc -l)
   [ "$c" -gt 0 ] || { say_fail "$n is allowlisted as AVX2 but contains no VEX instructions (stale/miscompiled?)"; }
 done
 
+# ---------------------------------------------------------------------------
+# 3. T09, object level: the C and assembly objects only (cabal keeps the
+#    source directory under build/csrc/).  GHC objects are not disassembled
+#    here: their info tables decode as junk instructions.
+# ---------------------------------------------------------------------------
+cobjs=$(echo "$objs" | grep '/build/csrc/.*\.o$')
+[ -n "$cobjs" ] || say_fail "no C objects under */build/csrc/ — the library's C sources were not built"
+
+# AES-256-GCM, its adapter and the krmllib runtime it links: six objects,
+# each built exactly once.
+for p in csrc/extracted/Impl_AES256GCM_Api.o csrc/extracted/aesgcm.o \
+         csrc/krml/runtime/prims.o csrc/krml/runtime/fstar_int32.o \
+         csrc/krml/runtime/fstar_uint8.o csrc/krml/runtime/fstar_uint32.o; do
+  n=$(echo "$cobjs" | grep -c "/build/$p\$")
+  [ "$n" -eq 1 ] || say_fail "object $p (AES-256-GCM path) is built $n times; expected exactly once"
+done
+# (Nothing more is required of the build directory here: an object of the
+# removed implementation without a source is a leftover, see above; what is
+# linked is checked in section 4.)
+
+# Cryptographic extension instructions and cpuid.  Only the probe object of
+# the ChaCha20-Poly1305 dispatch (cpuid-x86_64-linux.S) may execute cpuid;
+# it may not use the crypto extensions either.
+ext_re='aes(enc|enclast|dec|declast|keygenassist|imc)|pclmulqdq|vpclmulqdq|sha1(msg1|msg2|nexte|rnds4)|sha256(msg1|msg2|rnds2)|sha512[a-z0-9]*'
+echo "[isa-baseline] T09: scanning $(echo "$cobjs" | wc -l) C/asm objects for AES-NI/PCLMULQDQ/SHA-extension/cpuid instructions"
+echo "$cobjs" | while read -r o; do
+  base=${o##*/}
+  case "$base" in
+    cpuid-x86_64-linux.o) re="^($ext_re)\$" ;;
+    *) re="^($ext_re|cpuid|xgetbv|xsetbv)\$" ;;
+  esac
+  hits=$(objdump -d --no-show-raw-insn "$o" 2>/dev/null | awk -v re="$re" '$1 ~ /:$/ && $2 ~ re {print $2}' | sort | uniq -c | sort -rn)
+  if [ -n "$hits" ]; then
+    echo "  FAIL: $base contains instructions outside the portable baseline:"
+    echo "$hits" | head -6 | sed 's/^/        /'
+    exit 1
+  fi
+done || fail=1
+
+gcm_o=$(echo "$objs" | grep '/build/csrc/extracted/Impl_AES256GCM_Api\.o$' | head -1)
+adp_o=$(echo "$objs" | grep '/build/csrc/extracted/aesgcm\.o$' | head -1)
+
+# The extracted entry points and the FFI adapter: each symbol defined by
+# exactly one C object, and the adapter bound to the extracted code.
+echo "[isa-baseline] T09: the FFI entry points resolve to the extracted implementation"
+if [ -n "$gcm_o" ] && [ -n "$adp_o" ]; then
+  symtab=$(for o in $cobjs; do
+    nm "$o" 2>/dev/null | awk -v o="$o" '$2 ~ /^[TtWw]$/ && $3 ~ /^(umbravox_aes256gcm_|umbravox_aesgcm_|Impl_AES256GCM_)/ {print $3, o}'
+  done)
+  for s in Impl_AES256GCM_Api_aes256_gcm_encrypt Impl_AES256GCM_Api_aes256_gcm_decrypt; do
+    echo "$symtab" | grep -q "^$s $gcm_o\$" || say_fail "$gcm_o does not define $s"
+  done
+  for s in umbravox_aes256gcm_encrypt umbravox_aes256gcm_decrypt umbravox_aesgcm_link_probe; do
+    echo "$symtab" | grep -q "^$s $adp_o\$" || say_fail "$adp_o does not define $s"
+    [ "$(echo "$symtab" | grep -c "^$s ")" -eq 1 ] || say_fail "$s is defined by more than one C object"
+  done
+  for s in Impl_AES256GCM_Api_aes256_gcm_encrypt Impl_AES256GCM_Api_aes256_gcm_decrypt; do
+    nm "$adp_o" | grep -q " U $s\$" || say_fail "$adp_o does not reference $s: the FFI is not bound to the extracted code"
+  done
+else
+  say_fail "the extracted AES-256-GCM objects are not in the build tree (see above)"
+fi
+
+# ---------------------------------------------------------------------------
+# 4. T09, the linked executables.
+# ---------------------------------------------------------------------------
+echo "[isa-baseline] T09: no linked executable holds the removed AES-NI AES-GCM; each that holds AES-256-GCM holds it once"
+exes=$(find dist-newstyle/build -path '*/UmbraVox-*/*/*/build/*/*' -type f -perm -u+x 2>/dev/null | sort)
+[ -n "$exes" ] || say_fail "no executables under dist-newstyle/build — run ./uv build first"
+withgcm=0
+for x in $exes; do
+  syms=$(nm "$x" 2>/dev/null) || { say_fail "cannot read the symbol table of $x"; continue; }
+  [ -n "$syms" ] || { say_fail "the symbol table of $x is empty (stripped binary?)"; continue; }
+  bad=$(echo "$syms" | grep -E ' [A-Za-z] (EverCrypt_AEAD_|Vale_AEAD|Vale_aes|Hacl_AEAD_AES)' | head -3)
+  [ -z "$bad" ] || { echo "$bad" | sed 's/^/        /'; say_fail "$x holds the removed AES-NI AES-GCM implementation"; }
+  if echo "$syms" | grep -qE ' [A-Za-z] (umbravox_aes256gcm_|Impl_AES256GCM_Api_aes256_gcm_)'; then
+    withgcm=$((withgcm+1))
+    for s in Impl_AES256GCM_Api_aes256_gcm_encrypt Impl_AES256GCM_Api_aes256_gcm_decrypt \
+             umbravox_aes256gcm_encrypt umbravox_aes256gcm_decrypt umbravox_aesgcm_link_probe; do
+      n=$(echo "$syms" | grep -cE " [TtWw] $s\$")
+      [ "$n" -eq 1 ] || say_fail "$x defines $s $n times; expected exactly once"
+    done
+  fi
+done
+[ "$withgcm" -gt 0 ] || say_fail "no executable holds the extracted AES-256-GCM"
+
+# The loops of the extracted code must be loops.  A recursive function is a
+# self-call: `call <fn+..>` followed by a relocation to fn itself, or a
+# `call`/`jmp` to fn with no relocation (a direct intra-section target).  An
+# unrelocated `jmp <fn+..>` alone is a goto inside the function, which is
+# what a loop is.  In an unlinked object a call to an external function also
+# displays as `call <fn+..>`, so the relocation line that follows decides.
+selfcalls_of() {
+  objdump -dr --no-show-raw-insn "$1" | awk '
+    /^[0-9a-f]+ <.*>:$/{ if (pc) n[fn]++; pc=0; pj=0; fn=$2; gsub(/[<>:]/,"",fn); next }
+    /^[[:space:]]*[0-9a-f]+:[[:space:]]+R_X86_64/{
+      if (pc || pj) { t=$3; sub(/-0x4$/,"",t); if (t==fn) n[fn]++ }
+      pc=0; pj=0; next }
+    /^[[:space:]]*[0-9a-f]+:/{
+      if (pc) n[fn]++
+      pc=0; pj=0
+      t=$NF; gsub(/[<>]/,"",t); sub(/\+0x[0-9a-f]+$/,"",t)
+      if (t==fn) { if ($2 ~ /^call/) pc=1; else if ($2 ~ /^jmp/) pj=1 }
+      next }
+    END{ if (pc) n[fn]++; for (f in n) print n[f], f }'
+}
+if [ -n "$gcm_o" ]; then
+  selfcalls=$(selfcalls_of "$gcm_o")
+  if [ -n "$selfcalls" ]; then
+    echo "$selfcalls" | sed 's/^/        /'
+    say_fail "the extracted AES-256-GCM calls itself (recursive functions: stack use depends on the C optimizer); extract with KaRaMeL -ftail-calls"
+  fi
+  # The detector must not be vacuous: a recursive control function is reported.
+  t=build/test-tmp/isa-baseline
+  rm -rf "$t"; mkdir -p "$t" || { say_fail "cannot create $t"; t=""; }
+  if [ -n "$t" ]; then
+    printf 'static unsigned sum(unsigned n){ return n==0u ? 0u : n + sum(n-1u); }\nunsigned f(unsigned n){ return sum(n); }\n' > "$t/rec.c"
+    if gcc -O0 -c "$t/rec.c" -o "$t/rec.o" 2>/dev/null; then
+      ctl=$(selfcalls_of "$t/rec.o")
+      case "$ctl" in
+        *" sum") ;;
+        *) say_fail "self-call control failed: a recursive control function was not reported ($ctl)";;
+      esac
+    else
+      say_fail "cannot compile the self-call control"
+    fi
+    rm -rf "$t"
+  fi
+fi
+
 if [ "$fail" -ne 0 ]; then
   echo "[isa-baseline] FAILED"
   exit 1
 fi
-echo "[isa-baseline] OK: AVX confined to runtime-gated translation units; baseline elsewhere"
+echo "[isa-baseline] OK ($(echo "$objs" | wc -l) objects, $(echo "$exes" | wc -l) executables): AVX confined to runtime-gated translation units; AES-256-GCM is the extracted portable C (no AES-NI, no cpuid, no recursion), in no executable next to the removed one; baseline elsewhere"
 exit 0

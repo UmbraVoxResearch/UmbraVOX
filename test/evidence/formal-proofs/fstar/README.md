@@ -12,7 +12,9 @@ assurance stack.
 
 What is true today:
 
-- the active runtime crypto path is handwritten Haskell
+- the active runtime crypto path is handwritten Haskell, except AES-256-GCM:
+  since M40.87 that is the C KaRaMeL extracts from the verified Low* code
+  below (`csrc/extracted/`)
 - the F* suite is a handwritten formal model layer; the complete
   `./uv verify` runs are **not** green (the per-module state of the latest
   complete run is recorded under M40.75, that of the AES-256 modules
@@ -20,15 +22,16 @@ What is true today:
   the GCM modules under M40.79 in
   `doc/recovery/MVP-IMPLEMENTATION-STATUS.md`; a `[FAIL]`
   or `[TIMEOUT]` module is open work, never a pass)
-- eight implementation modules of the portable AES-256-GCM
+- nine implementation modules of the portable AES-256-GCM
   (`Impl.AES256GCM.Sbox`, `.AES`, `.CT`, `.GF128`, `.SpecAux`, `.Buf`,
-  `.Low`, `.GCM`) are verified by F* and are part of the gate; four are
-  proved equal to their specification, `.SpecAux` and `.Buf` are proved
-  against the functions of `Spec.GCM`, `.Low` states its key schedule
-  and block cipher in terms of `Spec.AES256`, and `.GCM` states its
-  counter increment, GHASH and counter mode in terms of `Spec.GCM`
-  (its tag and its top-level functions are not written yet); they are
-  not extracted, not linked, and nothing in the runtime uses them
+  `.Low`, `.GCM`, `.Api`) are verified by F* and are part of the gate;
+  four are proved equal to their specification, `.SpecAux` and `.Buf` are
+  proved against the functions of `Spec.GCM`, `.Low` states its key
+  schedule and block cipher in terms of `Spec.AES256`, and `.GCM` states
+  its counter increment, GHASH, counter mode, tag and top-level functions
+  in terms of `Spec.GCM`.  Since M40.87 KaRaMeL extracts them
+  (`scripts/fstar-extract.sh`) into `csrc/extracted/Impl_AES256GCM_Api.c`;
+  the library builds that C and the runtime's AES-256-GCM FFI calls it
 - the generated Haskell namespace is wrapper-style and delegates to the active
   handwritten Haskell implementations
 - the generated C artifacts are currently link-probe stubs
@@ -70,9 +73,9 @@ independent cryptographic assurance.
 | SHA-512 | FIPS 180-4 | Spec.SHA512.fst | SHA512.hs | probe/bridge only | 4 NIST | model + runtime evidence |
 | HMAC | RFC 2104 | Spec.HMAC.fst | HMAC.hs | probe/bridge only | 10 RFC 4231 | model + runtime evidence, assumption-heavy |
 | HKDF | RFC 5869 | Spec.HKDF.fst | HKDF.hs | probe/bridge only | 3 RFC 5869 | model + runtime evidence, assumption-heavy |
-| AES-256 | FIPS 197 | Spec.AES256.fst; Impl.AES256GCM.{Sbox,AES,CT}.fst (not extracted) | AES.hs | probe/bridge only | 3 NIST | model + runtime evidence; implementation = specification proved in F* (M40.76) |
-| GF(2^128) | SP 800-38D | Spec.GaloisField.fst; Impl.AES256GCM.GF128.fst (not extracted) | GCM.hs | n/a | none in F* | model component; implementation = specification proved in F* (M40.77) |
-| AES-GCM | SP 800-38D | Spec.GCM.fst; Spec.GCMKAT.fst; Impl.AES256GCM.Buf.fst; Impl.AES256GCM.Low.fst; Impl.AES256GCM.GCM.fst (not extracted) | GCM.hs | probe/bridge only | 2 GCM spec (McGrew-Viega) | specification verified in F* (M40.79); model + runtime evidence |
+| AES-256 | FIPS 197 | Spec.AES256.fst; Impl.AES256GCM.{Sbox,AES,CT}.fst (extracted since M40.87) | AES.hs | extracted C, inside AES-GCM (M40.87) | 3 NIST | model + runtime evidence; implementation = specification proved in F* (M40.76) |
+| GF(2^128) | SP 800-38D | Spec.GaloisField.fst; Impl.AES256GCM.GF128.fst (extracted since M40.87) | GCM.hs | extracted C, inside AES-GCM (M40.87) | none in F* | model component; implementation = specification proved in F* (M40.77) |
+| AES-GCM | SP 800-38D | Spec.GCM.fst; Spec.GCMKAT.fst; Impl.AES256GCM.Buf.fst; Impl.AES256GCM.Low.fst; Impl.AES256GCM.GCM.fst; Impl.AES256GCM.Api.fst (extracted since M40.87) | GCM.hs | extracted C, the runtime path (M40.87) | 2 GCM spec (McGrew-Viega); 375 + 375 NIST CAVP on the extracted C | implementation verified in F* (M40.86), extracted and linked (M40.87) |
 | ChaCha20 | RFC 8439 | Spec.ChaCha20.fst | Random.hs | probe/bridge only | 3 RFC | model + runtime evidence |
 | X25519 | RFC 7748 | Spec.X25519.fst | Curve25519.hs | probe/bridge only | 6 RFC | model + runtime evidence |
 | Ed25519 | RFC 8032 | Spec.Ed25519.fst | Ed25519.hs | n/a | 3 RFC | model + runtime evidence |
@@ -163,7 +166,8 @@ Verification); several specification modules still fail there.
   indices, which need the implementation of `FStar.Seq` exposed (M40.76)
 - The constant-time property is by construction and is not itself a
   theorem of this file; the file proves functional equivalence
-- Verified, in the gate since M40.76; not extracted, not linked
+- Verified, in the gate since M40.76; extracted since M40.87 (as a part
+  of `Impl.AES256GCM.Api`)
 
 ### Impl.AES256GCM.CT.fst
 - Branch-free primitives for the Low* AES-256-GCM: 8-bit and 64-bit masks
@@ -171,7 +175,8 @@ Verification); several specification modules still fail there.
   lemma giving its exact value (`and_mask8`, `and_mask64`, `and_mask64'`,
   `v_mask64`, `cxor64_eq`)
 - Verified with the default flags (the module does not use `FStar.Seq`);
-  in the gate since M40.76; used by `Impl.AES256GCM.GF128`, not extracted
+  in the gate since M40.76; used by `Impl.AES256GCM.GF128`; extracted
+  since M40.87
 
 ### Impl.AES256GCM.GF128.fst
 - The constant-time GF(2^128) multiplier of GHASH (SP 800-38D Section
@@ -186,10 +191,11 @@ Verification); several specification modules still fail there.
 - The step facts come from the mask lemmas of `Impl.AES256GCM.CT` and
   the integer lemmas of `Spec.UIntFacts`; verified with the default
   flags (the module does not use `FStar.Seq`)
-- Verified, in the gate since M40.77; not extracted, not linked.  No
-  known-answer test runs through this multiplier yet: the GCM
+- Verified, in the gate since M40.77; extracted since M40.87.  The GCM
   known-answer tests (`Spec.GCMKAT.fst`, M40.79) evaluate the
-  specification, `Spec.GaloisField.gf_mul`, not this implementation
+  specification, `Spec.GaloisField.gf_mul`; the extracted multiplier is
+  exercised at runtime by every AES-256-GCM vector (each tag depends on
+  it), see `Test.Crypto.Extracted.GCM`
 
 ### Impl.AES256GCM.SpecAux.fst
 - Auxiliary lemmas about the pure GCM specification, for the Low*
@@ -216,7 +222,8 @@ Verification); several specification modules still fail there.
   for the module, largest rlimit used 10.8 of 40, file SHA-256
   `67d80b8e…65163`, 542 lines; in the gate since M40.82.  It replaces
   the unverified draft that was on `main` from M40.78
-- Not extracted, not linked, not used by any other verified module yet
+- Lemmas only, nothing to extract; used by `Impl.AES256GCM.GCM` since
+  M40.84 (the statement of `gctr_buf`)
 
 ### Impl.AES256GCM.Buf.fst
 - The generic Low* buffer loops of the portable AES-256-GCM (T09), as
@@ -236,16 +243,15 @@ Verification); several specification modules still fail there.
 - `xor_loop` reads the keystream buffer through `LowStar.Buffer.index`
   at `koff`, which grows with the loop index: no access depends on
   secret data.  This is a property of the code, not a machine-checked
-  constant-time statement; the constant-time gate applies to the
-  extracted C, which does not exist yet
+  constant-time statement, and no C-level constant-time gate covers the
+  extracted C either (`csrc/extracted/README.md`, known limitation 3)
 - Flags in the module: `--z3rlimit 100 --fuel 2 --ifuel 1`.  Verified
   by the real gate runner cold (dev VM, 2026-12-12 05:13–05:14 UTC,
   M40.82): 22 queries, none failed, 56 s for the module, file SHA-256
   `3239df9f…613f81`, 333 lines; in the gate since M40.82; verified
   again in the run of 07:31–07:35 UTC with the counter increment of
   `Spec.GCM` hidden from the solver (22 queries, none failed, 58 s)
-- Not extracted, not linked, not used by any other verified module yet:
-  the Low* implementation that calls these loops is not written
+- Extracted since M40.87; used by `Impl.AES256GCM.GCM` since M40.84
 
 ### Impl.AES256GCM.Low.fst
 - The buffer-level AES-256 of the portable AES-256-GCM (T09): the
@@ -281,9 +287,8 @@ Verification); several specification modules still fail there.
   59 queries, none failed, 205 s for the module, largest rlimit used
   18.3 of 100, file SHA-256 `bb3d52d0…6002e`, 557 lines; in the gate
   since M40.83
-- Not extracted, not linked: the dev VM has no KaRaMeL (`KRML_HOME`
-  unset, `krml` not installed), so the extraction step has never been
-  run; nothing in the runtime uses this module
+- Extracted since M40.87 (`scripts/fstar-extract.sh`): the runtime's
+  AES-256-GCM is this code
 
 ### Impl.AES256GCM.GCM.fst
 - The buffer-level AES-256-GCM of the portable AES-256-GCM (T09), above
@@ -352,18 +357,97 @@ Verification); several specification modules still fail there.
   `--fuel 9 --ifuel 3` on `j0_tail_eq`, `--split_queries always` on
   `gcm_tag_buf` and `--split_queries always --z3rlimit 600` on the
   top-level section (the module's limit is 200).  Verified by the real
-  gate runner cold (dev VM, 2026-12-12 17:23-18:36 UTC, M40.86):
-  510 queries, 510 succeeded, 0 failed, 8
-  split, 3476.3 s for the module, largest rlimit used 279.2
-  (200 for the module, 600 for its top-level section), file SHA-256
-  `08eccdb5…feada`, 1642 lines.  The first part of the
+  gate runner cold twice.  M40.86 (dev VM, 2026-12-12 17:23-18:36 UTC;
+  1642 lines, SHA-256 `08eccdb5…feada`): 510 queries, 510 succeeded,
+  0 failed, 8 split, 3476.3 s for the module, largest rlimit used
+  279.2 (200 for the module, 600 for its top-level section).
+  M40.87, on the file as it is (dev VM, 2026-12-13 02:06-03:27 UTC, in
+  a cold run of all nine implementation modules): 510 queries, 510
+  succeeded, 0 failed, 8 split, 3723 s for the module, largest rlimit
+  used 279.2; the slowest queries took 969 s at rlimit 279.2, 457 s at
+  176.1, 417 s at 132.9, 358 s at 141.8 and 350 s at 126.7; file
+  SHA-256 `85f77d68…cab23`, 1648 lines.  The file differs from the
+  M40.86 one in three names only, changed for the extraction (M40.87):
+  `load64_be`, `store64_be` and `store128_be` carry `_buf`, because
+  the bare names are macros of KaRaMeL's `krml/lowstar_endianness.h`,
+  which the extracted C includes; no proof step changed.  A cold run
+  of the same day (00:39-01:59 UTC) in which other jobs shared the
+  two-vCPU VM ended this module at the runner's one-hour default bound
+  with 509 of 510 queries succeeded and none failed (`[TIMEOUT]`, not
+  verified).  Since M40.87 the bound of this module is 7200 s
+  (`UmbraVox.Tools.FStarVerify`, `moduleTimeouts`); an overrun is
+  still reported and still counted as a failure.  The first part of the
   module alone was verified by the same runner at M40.84
   (10:21-10:43 UTC: 59 queries, none split, 428 s, largest rlimit
   used 46.3 of 200; 836 lines, `6dda20e4…c894b`); in the gate since
   M40.84
-- Not extracted, not linked: the dev VM has no KaRaMeL (`KRML_HOME`
-  unset, `krml` not installed), so the extraction step has never been
-  run; nothing in the runtime uses this module
+
+### Impl.AES256GCM.Api.fst
+- The public surface of the implementation (M40.87): two functions,
+  `aes256_gcm_encrypt` and `aes256_gcm_decrypt`, each the function of
+  that name of `Impl.AES256GCM.GCM` applied to the wrapper's own
+  arguments.  KaRaMeL extracts this module as the API of one bundle
+  (`scripts/fstar-extract.sh`): `Impl.AES256GCM.GCM` and the modules
+  below it are bundled into it under its name prefix
+  (`Impl_AES256GCM_Api_`), and the proof-only helpers of the
+  implementation modules are not extracted.  The header
+  `Impl_AES256GCM_Api.h` declares these two wrappers only; the adapter
+  (`csrc/extracted/aesgcm.c`) calls nothing else.  The bundled code is
+  not all C `static`: the leaf helpers are, and the fourteen loop
+  functions that `-ftail-calls` made from tail calls have external
+  linkage under the prefix (visible as global symbols of the binary).
+  A wrapper written as a plain alias would extract to a closure, so
+  each one is written applied to its arguments.
+- Each wrapper has the signature of its callee, copied verbatim.
+  Finding (M40.87): with the types inferred, the solver did not prove
+  the callee's preconditions at the call site.  Observed in the first
+  cold run in which the complete `Impl.AES256GCM.GCM` was verified
+  before this module (2026-12-13 03:27 UTC): `Error 19`, "unknown
+  because (incomplete quantifiers)", the first of them `live h key`,
+  after 6.7 s at rlimit 8.7 of 2000, at every fuel setting tried.
+  Fix: the signatures are stated.  A later change to a callee's
+  signature that is not copied here fails here.
+- Verified by the real gate runner (dev VM, 2026-12-13
+  03:34-03:35 UTC): 2 queries, 2 succeeded, 0 failed (6.1 s at
+  rlimit 6.7 and 5.1 s at rlimit 5.7; the limit is 2000), 65 s for the
+  module, file SHA-256 `d76701b9…08d27`, 229 lines.  The dependencies
+  were loaded from the checked files that the cold run of
+  02:06-03:27 UTC produced (F* checks their hashes against the
+  sources).  A single cold run of all nine modules with this file as
+  it is has not been made.
+- In the gate since M40.87; the last of the nine implementation
+  modules (`verifiedImplModules`).
+
+### Extraction (M40.87)
+- `scripts/fstar-extract.sh` extracts the bundle `Impl.AES256GCM.Api`
+  with KaRaMeL (the vendored `contrib/karamel`, commit 4697965, built
+  into the dev VM image) into `csrc/extracted/`:
+  `Impl_AES256GCM_Api.c` and `.h`, the internal headers and
+  `MANIFEST.txt` (the SHA-256 of every source and of the options), and
+  copies the 22 krmllib files that C needs into `csrc/krml/`.  The
+  options are `-bundle` and `-ftail-calls`, so that the thirteen
+  `while` loops of the Low* code are loops in C and no extracted
+  function calls itself.  The script verifies nothing: it runs F*
+  `--lax`.  The proofs are the gate's.
+- Two extractions of the same sources were byte-identical
+  (2026-12-13).  After the signatures of `Impl.AES256GCM.Api.fst` were
+  stated the generated C did not change; only `MANIFEST.txt` did, by
+  that file's hash.
+- `./uv check extracted-drift` fails when the committed C differs
+  from a fresh extraction, and also on a changed source hash or tool.
+- The runtime path is `UmbraVox.Crypto.Generated.FFI.GCM` to
+  `csrc/extracted/aesgcm.c`, the hand-written adapter over the two
+  extracted entry points.  The tests of that path are in
+  `Test.Crypto.Extracted.GCM`; `scripts/check-isa-baseline.sh` checks
+  the built objects (decision T09).
+- Not covered by the proofs: the extraction and the C compiler;
+  constant time of the C, which is by construction of the Low* code
+  (a reviewed property: every branch is on a public value, the S-box
+  is computed by inversion with branch-free squaring and masked
+  selection, the tag comparison is `ct_eq_buf`) and not a theorem; and
+  the 25 listed "not Low*" declarations of the implementation modules,
+  whose `Prims.int` indices make krmllib's `int32` runtime part of the
+  trusted computing base.  `csrc/extracted/README.md` lists the limits.
 
 ### Spec.GaloisField.fst
 - GF(2^128) element representation as (UInt64, UInt64) pairs
@@ -494,11 +578,11 @@ evaluate the specification and the known-answer test hangs (M40.75), and
 the literal-index facts of the implementation's transform lemmas do not
 reduce (M40.76).
 
-Eight implementation modules are verified and part of the gate
+Nine implementation modules are verified and part of the gate
 (`verifiedImplModules`): `Impl.AES256GCM.Sbox`, `Impl.AES256GCM.AES`,
 `Impl.AES256GCM.CT`, `Impl.AES256GCM.GF128`, `Impl.AES256GCM.SpecAux`,
-`Impl.AES256GCM.Buf`, `Impl.AES256GCM.Low` and `Impl.AES256GCM.GCM`
-(M40.82, M40.83, M40.84, M40.86).  The
+`Impl.AES256GCM.Buf`, `Impl.AES256GCM.Low`, `Impl.AES256GCM.GCM` and
+`Impl.AES256GCM.Api` (M40.82, M40.83, M40.84, M40.86, M40.87).  The
 first four state that the constant-time block cipher equals the
 specification of `Spec.AES256` and that the masked GF(2^128) multiplier
 equals `Spec.GaloisField.gf_mul`, at every input; the fifth proves the
@@ -508,16 +592,19 @@ the seventh is the buffer-level key schedule and block cipher, stated
 in terms of `Spec.AES256`; the eighth is the buffer-level AES-256-GCM (counter
 increment, GHASH, counter mode, the tag, the constant-time tag
 comparison and the top-level authenticated encryption and
-decryption), stated in terms of `Spec.GCM`.  They
-are not extracted and not linked;
-nothing in the runtime depends on them, and the runtime AES-GCM path is
-unchanged.
+decryption), stated in terms of `Spec.GCM`; the ninth,
+`Impl.AES256GCM.Api`, is the bundle's entry module, two wrappers that
+delegate to `.GCM`, because KaRaMeL takes a module of its own as the API.
+Since M40.87 they are extracted by `scripts/fstar-extract.sh` and linked:
+the runtime's AES-256-GCM is the extracted C.
 
 `Impl.AES256GCM.SpecAux` was an unverified draft on `main` from M40.78
-to M40.82.  Nothing of T09 is extracted or linked; the runtime AES-GCM
-path is unchanged.  The buffer implementation of GCM is complete and
-verified (`Impl.AES256GCM.GCM`, M40.84 and M40.86).  Not done yet: its
-extraction and the FFI switch.
+to M40.82.  The buffer implementation of GCM is complete and verified
+(`Impl.AES256GCM.GCM`, M40.84 and M40.86); its extraction and the FFI
+switch are done (M40.87).  Still open, see `csrc/extracted/README.md`:
+the performance work order (about 0.10 MB/s in the dev VM) and the
+removal of the `Prims.int` loop indices (25 "not Low*" declarations,
+which put the krmllib int32 runtime in the trusted computing base).
 
 ## Design Decisions
 

@@ -63,5 +63,12 @@ ChaCha20-Poly1305 were compared):
   Vale object; performance is measured under T07 and reported, not
   assumed. Until the switch the interim path stays and the T09 cascade
   remains classified as open, not as a regression.
+- **Implementation note (M40.87, 2026-12-13):** the extracted
+  implementation is the runtime path and the Vale/EverCrypt AES-GCM
+  files are removed from the tree, not kept as a test oracle: the build
+  host cannot execute them, and the ISA gate now requires that no
+  executable holds their code. The oracles are the published vectors
+  (NIST SP 800-38D, CAVP) and the independent Haskell implementation.
+  Evidence: the status register, entry M40.87.
 
 Agents may work on reversible design, tests and isolated research without waiting for these choices. Present a compact decision record with options, recommendation, measured tradeoffs and affected work orders only when needed. Owner approval required for changes to approved scope/trust assumptions, additional cryptographic primitives/spec/proof edits subject to AGENTS.md, protocol security property reductions, service launch and exact release digest. Routine implementation choices within approved contracts are delegated, with documented rationale. No owner approval inferred from silence. No exception to D06-B.

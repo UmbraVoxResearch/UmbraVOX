@@ -5,7 +5,7 @@
 module Test.TUI.Actions (runTests) where
 
 import Data.IORef (readIORef, writeIORef)
-import System.Directory (createDirectoryIfMissing, doesFileExist, removeFile)
+import System.Directory (canonicalizePath, createDirectoryIfMissing, doesFileExist, removeFile)
 import Test.Util (assertEq)
 import Test.TUI.Sim.Util (mkTestState, addTestSession, addTestSessionWithHistory, isDlgNothing, isDlgPrompt)
 import UmbraVox.TUI.Render (isPfx)
@@ -128,9 +128,13 @@ testExportImportUtf8RoundTrip = do
         _ -> pure False
     hist <- readIORef (siHistory si)
     status <- readIORef (asStatusMsg st)
+    -- Since M40.2 the import status names the canonical path the file was
+    -- read from (the containment check of resolveContainedPath), not the
+    -- path as typed.  The file still exists here, so it resolves the same way.
+    canon <- canonicalizePath path
     finalExists <- doesFileExist path
     if finalExists then removeFile path else pure ()
     a <- assertEq "export/import utf8 prompt flow" True (exportOk && importOk)
     b <- assertEq "export/import utf8 history restored" msgs hist
-    c <- assertEq "export/import utf8 status" ("Imported " ++ show (length msgs) ++ " msgs from " ++ path) status
+    c <- assertEq "export/import utf8 status" ("Imported " ++ show (length msgs) ++ " msgs from " ++ canon) status
     pure (a && b && c)

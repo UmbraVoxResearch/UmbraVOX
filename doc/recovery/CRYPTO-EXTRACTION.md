@@ -19,6 +19,8 @@ All twelve charter primitive entries are required before R3, even if a restricte
 | M36B.11 | VRF | Ed25519/SHA-512, DLEQ and encoding proofs |
 | M36B.12 | ML-KEM-768 | M37.6/7, complete actual NTT/sampling/PKE/KEM proofs, Keccak; start early |
 
+Status 2026-12-13: M36B.10 (AES-256-GCM) is extracted and linked (M40.87, taken first by owner decision T09): nine verified Low* modules, `scripts/fstar-extract.sh`, `csrc/extracted/`, the runtime FFI switched. Its evidence is recorded in `MVP-IMPLEMENTATION-STATUS.md`; the expert review is still open. The other eleven are not extracted.
+
 Older charter numbering (HMAC/HKDF .6a/.6b; X25519 .7; Ed25519 .8; AES .9; VRF .10; ML-KEM .11) is historical, not a second set of tasks. Count HMAC and HKDF separately. Nine simpler + three hard = twelve. Audit composed AEAD, SHAKE, KDFs, Noise/PQXDH/ratchet/SenderKeys, DHT/stealth and storage/service operations; the twelve-entry list is a minimum, not permission for unproven extras.
 
 ## Work orders

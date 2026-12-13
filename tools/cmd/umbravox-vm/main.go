@@ -10,7 +10,7 @@
 //	umbravox-vm dev [--gui]          interactive VM dev shell
 //	umbravox-vm verify               F* formal verification
 //	umbravox-vm verify vectors       F* test vector evaluation (M18.2.3)
-//	umbravox-vm check [GATE]         static quality gates (lint,format,license,complexity,isa-baseline,generated-headers,assurance,pre-release)
+//	umbravox-vm check [GATE]         static quality gates (lint,format,license,complexity,isa-baseline,generated-headers,generated-drift,extracted-drift,assurance,pre-release,sbom)
 //	umbravox-vm coverage [FLAGS]     HPC coverage report
 //	umbravox-vm release [PLATFORM]   build release artifacts
 //	umbravox-vm vm <action>          VM infrastructure management
@@ -95,7 +95,7 @@ Commands:
   dev [--gui]         Interactive VM development shell
   verify              F* formal verification (17 modules)
   verify vectors      F* test vector evaluation (M18.2.3)
-  check [GATE]        Static quality gates (lint, format, license, complexity, isa-baseline, generated-headers, assurance, pre-release)
+  check [GATE]        Static quality gates (lint, format, license, complexity, isa-baseline, generated-headers, generated-drift, extracted-drift, assurance, pre-release, sbom)
   coverage [FLAGS]    HPC coverage report (--check, --mcdc)
   release [PLATFORM]  BLOCKED: candidate release gates not implemented
   vm <action>         VM infrastructure (build-image, smoke, signal)

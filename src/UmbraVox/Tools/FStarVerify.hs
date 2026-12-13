@@ -136,6 +136,9 @@ fileToModule = takeBaseName
 -- with the functions of [Spec.GCM]; 22 queries, none failed, 58 s)
 -- joined after real cold verifications.  Neither depends on the other;
 -- they are listed in the order a later module will depend on both.
+-- M40.87: [Impl.AES256GCM.Api] (the two wrappers that are the public
+-- surface of the extracted C) joined after a real cold verification.
+-- It depends on [Impl.AES256GCM.GCM], so it is last.
 verifiedImplModules :: [String]
 verifiedImplModules =
     [ "Impl.AES256GCM.Sbox"
@@ -146,6 +149,7 @@ verifiedImplModules =
     , "Impl.AES256GCM.Buf"
     , "Impl.AES256GCM.Low"
     , "Impl.AES256GCM.GCM"
+    , "Impl.AES256GCM.Api"
     ]
 
 -- | Auto-discover all Spec.*.fst files in the spec directory, plus the
@@ -213,6 +217,15 @@ moduleTimeouts = Map.fromList
                                 -- tests by assert_norm, same configuration);
                                 -- a development run with the module cache of
                                 -- the dependencies cold took 130 s
+    , ("Impl.AES256GCM.GCM", 7200)
+    -- M40.87: Finding -- cold, this module verifies in 3476 s (M40.86), 3.5%
+    -- under the one-hour default, and its heaviest query takes 858 s.  A
+    -- cold run that shared the two-vCPU build VM with other jobs overran
+    -- the default: 509 of its queries had succeeded and none had failed
+    -- when the bound ended the module ([TIMEOUT], not verified), which
+    -- also failed Impl.AES256GCM.Api, whose assertion needs this module.
+    -- Fix: a bound with headroom for the same work.  Nothing is weakened:
+    -- an overrun is still [TIMEOUT] and still counted as a failure.
     ]
 
 -- | Default per-module wall-clock bound: one hour.  Cold heavy modules are

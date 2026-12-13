@@ -120,9 +120,11 @@ runTests = do
 --                cache timing.  This is a documented known limitation of
 --                the reference implementation.
 --
--- Fix:         Production builds must use FFI to a constant-time AES
---              implementation (e.g. AES-NI hardware instructions or
---              libsodium).  The reference path is restricted to offline
+-- Fix:         Production builds use a constant-time AES-256-GCM
+--              instead (UmbraVox.Crypto.Generated.FFI.GCM, the verified
+--              extracted C in csrc/extracted since M40.87; decision T09
+--              rules out AES-NI and cpuid dispatch).  The reference path is
+--              restricted to offline
 --              testing and verification only.
 --
 -- Verified:    Functional correctness: for 10 000 randomly generated
@@ -169,8 +171,9 @@ testSC001AESFunctionalCorrectness = do
 --              Data.Array for the S-box (AES.hs lines 56-73) so every
 --              SubBytes call follows the same path: a single array
 --              index operation.  There are no guards or case-matches on
---              the input value.  The fix for production is hardware AES-NI
---              or a constant-time bitsliced implementation via FFI.
+--              the input value.  For production, AES-256-GCM is the
+--              verified constant-time C extracted from the Low* code
+--              (csrc/extracted, M40.87); decision T09 rules out AES-NI.
 --
 -- Verified:    Static structural check: encrypt a block with all 256
 --              possible byte values (0x00 through 0xFF) as the first

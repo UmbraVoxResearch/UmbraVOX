@@ -1,49 +1,113 @@
-# csrc/extracted/ — KaRaMeL-Extracted Formally Proved C
+# csrc/extracted — C that KaRaMeL extracts from UmbraVOX's verified Low*
 
-This directory is the target for C code extracted via KaRaMeL from our own
-F* Low* implementations (M36B). Files here are machine-checked from Low*
-specifications and are the primary production C for each primitive.
+This directory holds the production C of the primitives UmbraVOX verifies
+itself: an F* specification, a Low* implementation proved against it, and the
+C that KaRaMeL extracts from that implementation. The C is compiled exactly
+as extracted. Nobody edits it by hand and nothing in it is checked at the C
+level; the assurance comes from the F* proofs.
 
-**Current status**: Empty — M36B (Low* implementations) not yet complete.
+## Contents (M40.87)
 
-## Target contents (after M36B)
+| File | Origin | Role |
+|------|--------|------|
+| `Impl_AES256GCM_Api.c`, `Impl_AES256GCM_Api.h`, `internal/*.h` | KaRaMeL, generated | AES-256-GCM: key schedule, CTR, GHASH, tag check |
+| `MANIFEST.txt` | generated | sha256 of the generated files, of the 13 F* sources read and of the F* and KaRaMeL binaries |
+| `aesgcm.c` | hand-written (116 lines) | the FFI adapter: keeps the `umbravox_aes256gcm_*` ABI, owns the scratch buffer, zeroes it |
 
-| File | Primitive | F* spec | Status |
-|------|-----------|---------|--------|
-| `sha256.c` | SHA-256 | `Impl.SHA256.Low.fst` | M36B.1 |
-| `sha512.c` | SHA-512 | `Impl.SHA512.Low.fst` | M36B.2 |
-| `chacha20.c` | ChaCha20 | `Impl.ChaCha20.Low.fst` | M36B.3 |
-| `poly1305.c` | Poly1305 | `Impl.Poly1305.Low.fst` | M36B.4 |
-| `keccak.c` | Keccak/SHA-3 | `Impl.Keccak.Low.fst` | M36B.5 |
-| `hmac.c` | HMAC | `Impl.HMAC.Low.fst` | M36B.6 |
-| `hkdf.c` | HKDF | `Impl.HKDF.Low.fst` | M36B.6 |
-| `x25519.c` | X25519 | `Impl.X25519.Low.fst` | M36B.7 |
-| `ed25519.c` | Ed25519 | `Impl.Ed25519.Low.fst` | M36B.8 |
-| `aesgcm.c` | AES-256-GCM | `Impl.AES256GCM.Low.fst` | M36B.9 |
-| `vrf.c` | VRF | `Impl.VRF.Low.fst` | M36B.10 |
-| `mlkem768.c` | ML-KEM-768 | `Impl.MLKEM768.Low.fst` | M36B.11 |
+The krmllib runtime the generated C needs (4 C sources, 18 headers) is
+vendored in `csrc/krml/` and listed in `csrc/krml/KRMLLIB.txt`.
 
-## KaRaMeL extraction command pattern
+F* sources: `test/evidence/formal-proofs/fstar/Impl.AES256GCM.{Sbox,AES,CT,GF128,SpecAux,Buf,Low,GCM,Api}.fst`
+on top of `Spec.{AES256,GaloisField,GCM,UIntFacts}.fst`. `Impl.AES256GCM.Api`
+is the bundle's entry module; the F* gate (`./uv verify`) proves all nine
+implementation modules.
+
+Still to extract (the runtime keeps the interim implementations until then):
+SHA-256, SHA-512, ChaCha20, Poly1305, Keccak/SHA-3, HMAC, HKDF, X25519,
+Ed25519, VRF, ML-KEM-768.
+
+## How the C is produced
 
 ```sh
-# Verify F* spec + Low* impl, emit .krml files
-fstar.exe --codegen krml --extract_module Impl.SHA256.Low \
-  --include $FSTAR_ULIB --include lib/ --include specs/ \
-  --odir _checked/ Impl.SHA256.Low.fst
-
-# Bundle .krml → .c
-$KRML_HOME/krml \
-  -tmpdir csrc/extracted/ \
-  -skip-compilation \
-  -bundle "Impl.SHA256.Low=Spec.SHA256,Impl.*" \
-  -bundle "Prims,FStar.*[rename=FStar]" \
-  -add-early-include '"krml/internal/types.h"' \
-  -add-early-include '"krml/lowstar_endianness.h"' \
-  -minimal \
-  -fstar $(which fstar.exe) \
-  _checked/*.krml
+./uv exec -- bash scripts/fstar-extract.sh            # regenerate (dev VM)
+./uv exec -- bash scripts/fstar-extract.sh --check    # must equal a fresh extraction
+./uv check extracted-drift                             # the same, as a gate
 ```
 
+`scripts/fstar-extract.sh` runs F* and KaRaMeL from the dev VM image, and
+fails closed: any F* or KaRaMeL message other than an explicit allowlist
+stops it, an unexpected file among the outputs stops `--check`, and every
+committed file is byte-compared with a fresh extraction. A hand edit, a
+changed F* source and a tool update all turn the gate red. Two runs give
+identical bytes (verified 2026-12-13: the header of each generated file
+records the complete invocation, with fixed paths).
+
+The script is not a verifier. It reads the F* modules in `--lax` mode; the
+proofs are checked by the F* gate, which is why `MANIFEST.txt` also hashes
+the sources: a source that changes without a new extraction is drift.
+
+KaRaMeL options that matter:
+
+- `-bundle 'Impl.AES256GCM.Api=Impl.AES256GCM.*,Spec.*[rename-prefix]'`:
+  one C file; the bundled functions carry the prefix `Impl_AES256GCM_Api_`
+  (the leaf helpers are C `static`; the loop functions made from tail calls
+  have external linkage under that prefix).  Two functions, the wrappers,
+  are declared in the header; the adapter calls nothing else.
+- `-ftail-calls`: the F* loops are tail-recursive functions. With this option
+  KaRaMeL emits 13 C `while` loops; without it the C keeps 13 recursive
+  calls, and whether they use constant stack then depends on the C
+  compiler's optimization level. `scripts/check-isa-baseline.sh` rejects a
+  self-call in the built object.
+
+## Properties of the AES-256-GCM implementation (decision T09)
+
+- **One code path** for every CPU: no cpuid probe, no AES-NI, no PCLMULQDQ,
+  no AVX. The object scans of `scripts/check-isa-baseline.sh` enforce it.
+- **Constant time** by construction of the Low* code (`Impl.AES256GCM.CT`):
+  the S-box is computed by inversion in GF(2^8) with branch-free squaring
+  and masked selection, and the tag is compared by an accumulating
+  branch-free equality (`ct_eq_buf`). Every branch in the generated C is on
+  a public value: loop bounds, a round or word index, or the tag result,
+  which only selects the zeroing of the output and the return code (the
+  success bit the caller receives either way). On a tag mismatch the
+  adapter returns `3` with the plaintext buffer zeroed.
+- **Portable by construction**: C11 on top of krmllib, no intrinsics, no
+  assembly. It has been built and tested on Linux x86-64 only; the macOS
+  and Windows lanes are informational and have not compiled it.
+
+## Known limitations
+
+1. **Throughput is low.** Measured 2026-12-13 in the 2-vCPU dev VM by the
+   `extracted-gcm` suite on an otherwise idle VM: 0.09 MB/s to encrypt and
+   0.10 MB/s to decrypt a 256 KiB message (about 2.9 s and 2.6 s), and
+   0.03 MB/s in an earlier measurement while an F* verification shared the
+   VM; a small message costs 0.15–0.2 ms (key schedule
+   plus two block cipher passes). The S-box inversion dominates. This is
+   enough for text messages and for the field-level encryption of
+   `UmbraVox.Storage.Encryption` (short fields, empty AAD) and too slow for
+   bulk data (1 MB ≈ 10 s). A performance work order follows; it must keep
+   the single code path (no AES-NI, no dispatch).
+2. **25 declarations are "not Low\*".** Their loop indices are `Prims.int`,
+   so index arithmetic goes through the krmllib int32 runtime
+   (`csrc/krml/runtime/`, 4 short C sources). That runtime is therefore part
+   of the trusted computing base. The exact list is `NOT_LOWSTAR` in
+   `scripts/fstar-extract.sh`; the script fails if KaRaMeL reports any other
+   declaration or stops reporting a listed one. In all of them the `Prims.int`
+   values are bounded loop counters and byte positions (reviewed; the list
+   contains whole functions, operators and four `Spec` helpers, not only
+   counters). Follow-up: UInt32-indexed twins plus bridging lemmas, which
+   empties the list and removes the runtime sources.
+3. **No C-level constant-time gate.** The branch check of `./uv check`
+   ("no `if (` at all") applies to `csrc/generated/` (CryptoGen output) and
+   cannot apply here: loops and the tag check need branches on public
+   values. For this directory the constant-time argument is the structure
+   of the Low* code (the branch-free primitives of `Impl.AES256GCM.CT`,
+   loops indexed by public counters): a reviewed property of the code, not
+   a machine-checked theorem. `MANIFEST.txt` pins the C byte for byte, so
+   a new branch cannot arrive without a new extraction.
+4. `gcc -Wall -Wextra` reports `-Wparentheses` suggestions on the generated
+   C (the precedence is right). The cabal build shows no warning.
+
 All extracted C files carry the ASSURANCE_PENDING tag until expert review
-(M35A+B+C) signs off. See doc/CRYPTO-SAFETY.md and test/evidence/formal-proofs/
-ASSURANCE-MATRIX.md for the assurance tracking system.
+(M35A+B+C) signs off. See doc/CRYPTO-SAFETY.md and the assurance matrix for
+the assurance tracking system.

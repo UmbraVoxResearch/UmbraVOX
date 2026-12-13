@@ -75,6 +75,7 @@ runTests = do
         , testModuleRlimitsHeavyValue
         , testModuleTimeoutsKnownHang
         , testModuleTimeoutsGCMKAT
+        , testModuleTimeoutsGCMImpl
         , testModuleTimeoutDefault
         , testRunBoundedStopsSlowCommand
         , testRunBoundedExitCode
@@ -326,6 +327,7 @@ expectedModules =
     , "Impl.AES256GCM.Buf"       -- M40.82: verified cold (58 s, 22 queries)
     , "Impl.AES256GCM.Low"       -- M40.83: verified cold (205 s, 59 queries)
     , "Impl.AES256GCM.GCM"       -- M40.84: verified cold (428 s, 59 queries)
+    , "Impl.AES256GCM.Api"        -- M40.87: verified cold
     ]                            -- come after the specifications
 
 testDiscoverModules :: IO Bool
@@ -492,6 +494,16 @@ testModuleTimeoutsGCMKAT =
     assertEq "moduleTimeouts Spec.GCMKAT == 600 (M40.79; development run 130 s)"
         (Just 600)
         (Map.lookup "Spec.GCMKAT" moduleTimeouts)
+
+-- | M40.87: the complete AES-256-GCM implementation module verifies cold
+-- in 3476 s (M40.86), 3.5% under the one-hour default, and a cold run that
+-- shared the build VM with other jobs overran the default with 509 of its
+-- queries succeeded and none failed.  It gets a bound with headroom.
+testModuleTimeoutsGCMImpl :: IO Bool
+testModuleTimeoutsGCMImpl =
+    assertEq "moduleTimeouts Impl.AES256GCM.GCM == 7200 (M40.87; cold run 3476 s)"
+        (Just 7200)
+        (Map.lookup "Impl.AES256GCM.GCM" moduleTimeouts)
 
 testModuleTimeoutDefault :: IO Bool
 testModuleTimeoutDefault =

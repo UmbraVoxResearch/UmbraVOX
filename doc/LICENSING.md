@@ -15,6 +15,7 @@ Apache-2.0 and documents any obligations that distribution creates.
 | SQLite | Public-domain | Yes | Runtime | No restrictions whatsoever |
 | HACL* | Apache-2.0 | Yes | Runtime | Same license as UmbraVOX |
 | fiat-crypto | MIT | Yes | Runtime | Permissive; requires copyright notice |
+| KaRaMeL krmllib (`csrc/krml/`, since M40.87) | Apache-2.0 / MIT | Yes | Runtime | The runtime of the extracted AES-256-GCM; both license texts are vendored |
 | CryptoGen C | Apache-2.0 | Yes | Runtime | Our own code |
 | Helper C files | Apache-2.0 | Yes | Runtime | Our own code |
 | Go tools | Apache-2.0 | Yes | Build-time | Our own code; zero external deps |
@@ -76,6 +77,15 @@ appear in redistributions. Because GHC boot libraries are compiled into
 the binary, the relevant copyright notices must be accessible. These
 are included in the GHC distribution and preserved by the Nix build.
 
+### 3.7 KaRaMeL krmllib Apache-2.0 / MIT Obligations
+
+Since M40.87 the UmbraVox binary contains krmllib, the C runtime of KaRaMeL
+(the extractor of UmbraVOX's own verified C).  Its files are vendored in
+`csrc/krml/` together with both license texts (`LICENSE-APACHE`,
+`LICENSE-MIT`), unmodified; `csrc/krml/KRMLLIB.txt` records which file comes
+from where.  The MIT license requires the copyright notice and the permission
+notice to travel with the software.
+
 ## 4. Distribution Checklist
 
 When distributing UmbraVOX binaries:
@@ -83,6 +93,8 @@ When distributing UmbraVOX binaries:
 1. Include the Apache-2.0 LICENSE file (repository root).
 2. Preserve `csrc/fiat/README.md` (MIT copyright notice for fiat-crypto).
 3. Preserve any HACL* NOTICE file in `csrc/hacl/`.
+   Include `csrc/krml/LICENSE-APACHE` and `csrc/krml/LICENSE-MIT` (the krmllib
+   runtime is compiled into the binary since M40.87).
 4. Include GHC boot library copyright notices (shipped with GHC; the Nix
    closure retains them).
 5. No action needed for SQLite (public domain).

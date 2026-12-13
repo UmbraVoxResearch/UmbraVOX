@@ -38,6 +38,7 @@ import qualified Test.Crypto.Differential.ProtocolSelfConsistency as DiffProtoco
 import qualified Test.Crypto.Differential.HaclVsCryptogen as DiffHacl
 import qualified Test.Crypto.Differential.FiatVsCryptogen as DiffFiatVsCryptogen
 import qualified Test.Crypto.Ed25519 as Ed25519
+import qualified Test.Crypto.Extracted.GCM as ExtractedGCM
 import qualified Test.Crypto.Export as Export
 import qualified Test.Crypto.GCM as GCM
 import qualified Test.Crypto.HKDF as HKDF
@@ -438,6 +439,7 @@ coreSuites =
     , Suite "signal-compat" SignalCompat.signalCompatTests
     , Suite "vectors-aes" VectorsAES.runTests
     , Suite "vectors-gcm" VectorsGCM.runTests
+    , Suite "extracted-gcm" ExtractedGCM.runTests
     , Suite "vectors-ed25519" VectorsEd25519.runTests
     , Suite "vectors-x25519" VectorsX25519.runTests
     , Suite "vectors-mlkem" VectorsMLKEM.runTests
@@ -552,6 +554,7 @@ coreCryptoSuites =
     , Suite "signal-compat" SignalCompat.signalCompatTests
     , Suite "vectors-aes" VectorsAES.runTests
     , Suite "vectors-gcm" VectorsGCM.runTests
+    , Suite "extracted-gcm" ExtractedGCM.runTests
     , Suite "vectors-ed25519" VectorsEd25519.runTests
     , Suite "vectors-x25519" VectorsX25519.runTests
     , Suite "vectors-mlkem" VectorsMLKEM.runTests

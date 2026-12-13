@@ -30,8 +30,14 @@ authoritative.
 **`contrib/karamel`** is the KaRaMeL compiler (Low* → C), vendored full-source and
 built from source as a local-path nixpkgs derivation (flake.nix `mkKaramelHome`).
 Unlike the oracle sources above it is part of the assurance *toolchain* (M36A): it
-will extract UmbraVOX's own formally-verified C into `csrc/extracted/` (M36B).  It
-is a build-time dependency, not linked into or shipped with the UmbraVOX binary.
+extracts UmbraVOX's own formally-verified C into `csrc/extracted/` (first
+primitive: AES-256-GCM, M40.87).  The compiler itself is a build-time dependency
+and is not linked into the UmbraVOX binary. Its runtime library is: since M40.87
+22 krmllib files of the same commit (18 headers and the four C sources
+`prims.c`, `fstar_int32.c`, `fstar_uint8.c`, `fstar_uint32.c`) are vendored in
+`csrc/krml/` with the Apache-2.0 and MIT license texts, because the extracted C
+needs them. `scripts/fstar-extract.sh` copies them from the KaRaMeL home and
+`csrc/krml/KRMLLIB.txt` lists their sha256.
 Commit 4697965 (2026-03-25) is pinned to match the F* our toolchain ships
 (2026.03.24~dev / nixpkgs ocaml5.4.1-fstar-2026.03.24): it is the first KaRaMeL
 revision with the OCaml-5.4.0 build fix (PR #695) required by our OCaml 5.4.1, and
@@ -53,7 +59,8 @@ is contemporaneous with F* 2026.03.24 for krmllib extraction compatibility.
   `src/pqclean/crypto_*/*/LICENSE` files.
 
 - **`csrc/hacl/` (will become `contrib/hacl-oracle/`)**: HACL* is used as INTERIM production
-  C for 8 cryptographic primitives. It will be relocated to contrib/hacl-oracle/ as
+  C for 7 cryptographic primitives (AES-256-GCM left in M40.87 for
+  csrc/extracted/). It will be relocated to contrib/hacl-oracle/ as
   UmbraVOX's own KaRaMeL-extracted C (csrc/extracted/) replaces it primitive-by-primitive.
 
 - **`csrc/fiat/` (will become `contrib/fiat-oracle/`)**: fiat-crypto is used as INTERIM

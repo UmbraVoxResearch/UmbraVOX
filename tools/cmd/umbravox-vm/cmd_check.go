@@ -17,7 +17,7 @@ import (
 
 // runCheck handles: uv check [GATE] [--fix] [--direct]
 // Gates: lint, format, license, complexity, isa-baseline, generated-headers,
-// generated-drift, assurance, pre-release, sbom
+// generated-drift, extracted-drift, assurance, pre-release, sbom
 // No arg = run all gates.
 // --direct is accepted as a no-op: check already runs on the host.
 func runCheck(args []string) int {
@@ -50,6 +50,8 @@ func runCheck(args []string) int {
 			return checkGeneratedHeaders()
 		case "generated-drift":
 			return checkGeneratedDrift()
+		case "extracted-drift":
+			return checkExtractedDrift()
 		case "assurance":
 			return checkAssurance()
 		case "pre-release":
@@ -57,7 +59,7 @@ func runCheck(args []string) int {
 		case "sbom":
 			return checkSBOM()
 		default:
-			fmt.Fprintf(os.Stderr, "Unknown check gate: %s\nAvailable: lint, format, license, complexity, isa-baseline, generated-headers, generated-drift, assurance, pre-release, sbom\n", gate)
+			fmt.Fprintf(os.Stderr, "Unknown check gate: %s\nAvailable: lint, format, license, complexity, isa-baseline, generated-headers, generated-drift, extracted-drift, assurance, pre-release, sbom\n", gate)
 			return 2
 		}
 	}
@@ -88,6 +90,10 @@ func runCheck(args []string) int {
 	// `./uv check generated-drift` remains fatal for explicit verification.
 	if c := checkGeneratedDrift(); c != 0 {
 		log.Warn(tag, "Generated drift is report-only here pending M43 regeneration; run `./uv check generated-drift` for the fatal gate.")
+	}
+	// M40.87: the extracted AES-256-GCM is production code; drift is fatal.
+	if c := checkExtractedDrift(); c != 0 {
+		code = c
 	}
 	if c := checkAssurance(); c != 0 {
 		code = c
@@ -412,6 +418,25 @@ func checkGeneratedDrift() int {
 		return code
 	}
 	log.OK(tag, "Generated drift: passed (no drift)")
+	return 0
+}
+
+// checkExtractedDrift reruns the KaRaMeL extraction inside the dev VM
+// (scripts/fstar-extract.sh --check): the committed C in csrc/extracted and
+// the vendored krmllib in csrc/krml must equal a fresh extraction of the F*
+// sources (M40.87).  The script fails closed on everything F* or KaRaMeL
+// report beyond an explicit allowlist, so a hand edit of the generated C, a
+// changed F* source and a tool update all turn this gate red.
+func checkExtractedDrift() int {
+	log.Info(tag, "Checking the extracted AES-256-GCM for drift (fresh KaRaMeL extraction)...")
+	cmd := "bash scripts/fstar-extract.sh --check 2>&1"
+	if code := execInVM(cmd, qemu.ProfileDev, 20*time.Minute); code != 0 {
+		log.Fail(tag, "Extracted C has drifted from the verified Low* sources.")
+		fmt.Fprintf(os.Stderr, "  Do not hand-edit csrc/extracted/Impl_AES256GCM_Api.* or csrc/krml/**.\n")
+		fmt.Fprintf(os.Stderr, "  Change the F* source or scripts/fstar-extract.sh, then run: ./uv exec -- bash scripts/fstar-extract.sh\n")
+		return code
+	}
+	log.OK(tag, "Extracted drift: passed (no drift)")
 	return 0
 }
 

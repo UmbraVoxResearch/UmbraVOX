@@ -253,21 +253,17 @@
           vmPkgs = import nixpkgs { system = "x86_64-linux"; };
         in (import ./nix/vm-image.nix {
           pkgs = vmPkgs;
-          # M36A: karamelHome left null here ON PURPOSE.  This package is built by the
-          # OFFLINE builder VM (nix/vm-builder.nix runs `nix build .#vm-image` with no
-          # network).  KaRaMeL's *source* is vendored and needs no network, but
-          # *building* it pulls a large OCaml dependency closure (batteries, zarith,
-          # ppx_deriving_yojson, …) plus stdenv build tools (file, make, python) that
-          # are NOT in the builder's persistent scratch store and cannot be fetched
-          # offline — so feeding KaRaMeL in here breaks the whole dev-VM image build
-          # (libtool/stdenv/disk-image cascade, "Could not resolve host cache.nixos.org").
-          #
-          # KaRaMeL IS wired and available via the ONLINE host path: `nix develop .#full`
-          # sets KRML_HOME (see devShells.full) using mkKaramelHome.  Baking KaRaMeL into
-          # the offline dev-VM image (M36A follow-up) requires first seeding its built
-          # closure into the builder image's /nix/store (nix/vm-builder.nix), which is a
-          # separate, builder-image-rebuild step.  Until then: null = VM boots without krml.
-          karamelHome = null;
+          # M36A: KaRaMeL was left out of this package on purpose while the only
+          # builder seed was offline: KaRaMeL's OCaml dependency closure (batteries,
+          # zarith, ppx_deriving_yojson, ...) was not in that seed's store and could
+          # not be fetched.  The seed published from nix/vm-builder.nix
+          # (seed-2026.12.05) reaches cache.nixos.org through the host-side proxy, so
+          # the closure is fetched and KaRaMeL is built from the vendored source
+          # (contrib/karamel) in the builder VM (M40.87).  The dev VM then has krml
+          # and KRML_HOME; with an older, offline seed (UMBRAVOX_BUILDER_VERSION) the
+          # image build fails on the fetch instead of silently producing a VM
+          # without KaRaMeL.
+          karamelHome = karamelHome;
         }).qemu;
 
         packages.qemu-runtime-image = (import ./nix/vm-runtime.nix {

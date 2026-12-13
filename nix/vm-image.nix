@@ -11,17 +11,11 @@
 #   nix-build nix/vm-image.nix      (standalone)
 #
 # The output is a raw disk image: result/nixos.raw
-# M36A: karamelHome defaults to null for the STANDALONE build path.
-# `./uv vm build-image` invokes `nix-build nix/vm-image.nix -A qemu` standalone
-# inside the OFFLINE builder VM, whose persistent scratch store is seeded only from
-# the builder's baked /nix/store.  KaRaMeL's closure is not in that store, and the
-# builder has no network to fetch it, so defaulting karamelHome to a built derivation
-# here breaks the whole image build offline.  KaRaMeL is instead supplied explicitly
-# via the FLAKE path: flake.nix's mkKaramelHome passes a concrete karamelHome to
-# `nix/vm-image.nix` for `nix build .#vm-image`.  Built from the vendored source in
-# contrib/karamel (commit 4697965c, matched to our F* 2026.03.24 / OCaml 5.4.1).
-# Until the builder's offline store is seeded with KaRaMeL's closure (M36A follow-up),
-# the standalone path leaves KRML_HOME unset — the VM boots normally without krml.
+# M36A: karamelHome defaults to null for the STANDALONE build path, which ./uv no
+# longer uses (host builds are disabled; every image is built by the builder seed
+# through the flake).  The flake path (flake.nix, packages.vm-image) passes the
+# KaRaMeL built from the vendored contrib/karamel (commit 4697965c, matched to our
+# F* 2026.03.24 / OCaml 5.4.1), so the dev VM has krml and KRML_HOME (M40.87).
 { pkgs ? import <nixpkgs> { system = "x86_64-linux"; }
 , karamelHome ? null
 }:

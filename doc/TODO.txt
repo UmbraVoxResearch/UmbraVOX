@@ -514,7 +514,30 @@ See: doc/IMPLEMENTATION-PLAN.md, doc/PROJECT-CHARTER.md
          cc-options -maes -mpclmul -msse4.2 -mavx -mavx2 added
        - All 7 production Crypto.GCM callers rewired: Export.hs, KeyStore.hs, Signal/Compat.hs,
          Signal/DoubleRatchet.hs, Signal/SenderKeys.hs, PQWrapper.hs, Storage/Encryption.hs
+  [x] M40.87 Replace the M38.2 EverCrypt/Vale AES-NI path with UmbraVOX's own verified AES-256-GCM
+       (decision T09; one code path on every CPU, no cpuid dispatch, no AES-NI)
+       - Low* implementation test/evidence/formal-proofs/fstar/Impl.AES256GCM.*.fst (nine modules,
+         Impl.AES256GCM.Api included), verified by the F* gate runner
+       - scripts/fstar-extract.sh: KaRaMeL extraction into csrc/extracted/ (MANIFEST.txt with the
+         SHA-256 of every source); krmllib vendored in csrc/krml/; `./uv check extracted-drift`
+       - Removed: EverCrypt_AEAD.c/h, Vale.c, aesgcm-x86_64-{linux,darwin}.S, bridge_aesgcm.c,
+         csrc/hacl/krml/, and the -maes/-mpclmul cc-options
+       - src/UmbraVox/Crypto/Generated/FFI/GCM.hs calls csrc/extracted/aesgcm.c (same ABI)
+       - Test.Crypto.Extracted.GCM (suite extracted-gcm): NIST SP 800-38D, NIST CAVP 375 + 375,
+         negatives, three-way differential, 256 KiB message
+       - scripts/check-isa-baseline.sh: T09 on sources, built objects and linked executables
+       - OPEN: throughput about 0.10 MB/s in the build VM; 25 "not Low*" declarations put
+         krmllib's int32 runtime in the TCB; constant time is reviewed, not proved; the other
+         eleven primitives are not extracted; independent review (MVP-11)
        - Crypto.GCM labeled as Haskell reference oracle (NOT production)
+       - test/Test/TUI/Actions.hs: the import status expects the canonical path (stale since
+         M40.2, hidden by the AES-NI cascade); tui-actions green
+       - OPEN: one cold run of all nine Impl.AES256GCM.* modules with the final Api file; the
+         required group exceeds the 45-minute wrapper limit; dht-transport fails only in the
+         group run (passes alone); tui-paths 8 failures; unicode at the 600 s bound
+       - OPEN: app-startup "process boot restart preserves fingerprint" fails (not from M40.87:
+         the default identity lives in the storage handle's memory only since M17; decide
+         product defect or stale test)
   [x] M38.3 Regenerate all FFI modules (VM ONLY: cabal run codegen in builder VM)
        - Then: cabal build all --enable-tests to confirm compilation
   [x] M38.4 Update ALL production callers from Crypto.* to Generated.FFI.* (monadic change)

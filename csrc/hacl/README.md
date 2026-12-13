@@ -35,6 +35,26 @@ and is recorded here so a vendor refresh can re-apply them:
 | `Hacl_MAC_Poly1305_Simd256.c` | same | same |
 | `config.h` | project-owned config (`HACL_CAN_COMPILE_VALE/VEC128/VEC256`) | EverCrypt dispatch build flags |
 
+## AES-256-GCM is not here (M40.87)
+
+From M38.2 to M40.86 the library used EverCrypt's AES-NI implementation
+(`bridge_aesgcm.c` → `EverCrypt_AEAD.c` → Vale assembly), which needs
+AES-NI, PCLMULQDQ and AVX. Decision T09 replaced it with UmbraVOX's own
+verified implementation, extracted by KaRaMeL into `csrc/extracted/`
+(see `csrc/extracted/README.md`). Those files are removed:
+`bridge_aesgcm.c`, `EverCrypt_AEAD.c`, `EverCrypt_AEAD.h`, `Vale.c`,
+`aesgcm-x86_64-linux.S`, `aesgcm-x86_64-darwin.S` and
+`internal/EverCrypt_AEAD.h`. `scripts/check-isa-baseline.sh` fails if one
+of them returns or if any C object contains an AES-NI, PCLMULQDQ or
+SHA-extension instruction.
+
+What remains of EverCrypt here serves only the ChaCha20-Poly1305 dispatch:
+`EverCrypt_AutoConfig2.c` (the gates), `cpuid-x86_64-linux.S` (the probe
+object, Linux x86-64 only) and `internal/Vale.h` (the probe declarations;
+its AES-GCM declarations have no definition). On macOS there is no probe
+object, so `HACL_CAN_COMPILE_VALE` is 0 there and `EverCrypt_AutoConfig2_init`
+runs no probes: ChaCha20-Poly1305 takes its scalar path on macOS.
+
 Background: with `-mavx -mavx2` in the package-wide cabal `cc-options`, GCC
 auto-vectorized unrelated scalar C (HMAC, SHA-2, HKDF, the fiat bridges), so the
 binary required AVX and crashed with SIGILL on any AVX-less CPU (the faulting
@@ -64,6 +84,9 @@ The following primitives use HACL* C as interim production, wired through Crypto
 
 [Ed25519, X25519 use csrc/fiat/ bridge instead]
 
+AES-256-GCM was the eighth entry from M38.2 (EverCrypt/Vale, AES-NI); since
+M40.87 it is UmbraVOX's own verified C in `csrc/extracted/`.
+
 ## Differential oracle role
 
 HACL* output is compared against:
@@ -76,6 +99,9 @@ Any divergence between the three is a bug.
 
 See doc/IMPLEMENTATION-PLAN.md M36B for the KaRaMeL extraction plan. As each primitive
 gets our own extracted C, its HACL* files will move to contrib/hacl-oracle/.
+The first primitive done is AES-256-GCM (M40.87, `csrc/extracted/`); the
+extraction tool is `scripts/fstar-extract.sh` and its drift gate is
+`./uv check extracted-drift`.
 
 ## What HACL* Is
 
@@ -107,7 +133,8 @@ here. See `VENDORING.md` for the exact fetch procedure.
 | `Hacl_HKDF.c` / `Hacl_HKDF.h` | HKDF (over HMAC) |
 
 Coverage note: AES-256, AES-GCM, and ML-KEM-768 have no HACL* C coverage (see
-`doc/hacl-evaluation.md` §2 for the structural reasons).
+`doc/hacl-evaluation.md` §2 for the structural reasons). AES-256-GCM is
+UmbraVOX's own verified C in `csrc/extracted/` since M40.87.
 
 ### Shared runtime headers
 
@@ -117,8 +144,9 @@ them:
 | Path | Purpose |
 |---|---|
 | `Hacl_Krmllib.h` | KaRaMeL runtime (integer ops, endianness) |
-| `krml/FStar_UInt128.h` | 128-bit integer support |
-| `krml/FStar_UInt_8_16_32_64.h` | Fixed-width integer helpers |
-| `krml/internal/target.h` | Compiler portability macros |
-| `krml/lowstar_ignore.h` | `KRML_HOST_IGNORE` and related macros |
 | `lib/memfunctions.h` | `memcpy`/`memset` wrappers |
+
+The KaRaMeL runtime headers are no longer a second copy under `csrc/hacl/krml/`.
+Since M40.87 the tree has one krmllib, `csrc/krml/`, which
+`scripts/fstar-extract.sh` copies from the KaRaMeL home and lists with
+sha256 in `csrc/krml/KRMLLIB.txt`; the HACL* sources include it from there.

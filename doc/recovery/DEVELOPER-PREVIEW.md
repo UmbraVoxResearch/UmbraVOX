@@ -6,9 +6,42 @@ developers can build and run the current application from the repository.
 It must not be relabelled as the MVP, and its cryptography must not be
 called production. `./uv release` stays fail-closed (BLOCKED).
 
+## Update 2026-12-13 (M40.87)
+
+**AES-256-GCM no longer comes from third-party code.** Since M40.87 the
+runtime AES-256-GCM is UmbraVOX's own implementation: F*-verified Low*
+extracted with KaRaMeL (`csrc/extracted/`), one code path for every
+x86-64 CPU at the SSE4.2 baseline — no cpuid dispatch, no AES-NI, no
+AVX. The EverCrypt/Vale AES-GCM files are removed from the tree, and
+`./uv check isa-baseline` fails if an executable holds their code.
+This preview is still not production, not a release, not the MVP, and
+not independently reviewed.
+
+Superseded by that change:
+
+- The two bullets below ("AES-256-GCM comes from third-party code" and
+  "It needs specific CPU features") describe the state before M40.87.
+  They stay as the record of why the option existed.
+- "The 37 red suites": the AES-256-GCM availability cascade is gone on
+  the build host. In the default `required` group run of 2026-12-13 no
+  suite reports `AES-NI not available`, and every one of the 37 that
+  ran is green except `tui-actions` (one stale test expectation, since
+  fixed) and `tui-paths` (eight open failures that predate M40.87).
+- "Green without evidence": `wycheproof` and `differential` now pass
+  with no skip line, and `extracted-gcm` runs the NIST, CAVP, negative
+  and three-way differential tests against the extracted C.
+
+Still open for AES-256-GCM itself (evidence in the status register,
+entry M40.87): constant time is by construction and review, not a
+theorem; throughput is about 0.10 MB/s in the 2-vCPU build VM; the
+other eleven charter primitives are not extracted from our own
+specifications (D06-B); nothing was independently reviewed. `./uv
+release` stays fail-closed (BLOCKED).
+
 ## Why it is not production
 
-- **AES-256-GCM comes from third-party code.** The build still links the
+- *(Superseded 2026-12-13, M40.87; see the update above.)*
+  **AES-256-GCM comes from third-party code.** The build still links the
   EverCrypt/Vale AES-256-GCM path (Vale assembly, selected at runtime by
    cpuid). That path is not an approved production primitive: decision
   D06-B requires the twelve charter primitives to be extracted from our
@@ -16,7 +49,8 @@ called production. `./uv release` stays fail-closed (BLOCKED).
   this path with a fully portable, formally verified implementation of our
   own. That implementation is in progress (`Spec.UIntFacts` and
   `Spec.AES256` are verified; everything after them is not).
-- **It needs specific CPU features.** Vale's AES-GCM requires AES-NI,
+- *(Superseded 2026-12-13, M40.87; see the update above.)*
+  **It needs specific CPU features.** Vale's AES-GCM requires AES-NI,
   PCLMULQDQ, AVX and MOVBE. On a CPU without them the primitive is
   unavailable at runtime and everything that needs it fails closed.
 - **Release gates are not passed.** D06-B extraction (BLOCKED), AT-01–16 on
@@ -105,6 +139,16 @@ from two independent builds; their results are identical.
 | `tools-fstar-verify` | 34/34 |
 | `./uv check complexity` | RED by record (19 deferred functions); not re-run on this tree |
 | `./uv check isa-baseline`, `generated-headers` | last verified 2026-12-04; not re-run on this tree |
+
+### Results of 2026-12-13 (M40.87), final tree
+
+| Check | Result |
+|---|---|
+| `./uv build` | exit 0 (an up-to-date build; the full compile is recorded in the status register) |
+| `./uv check` | lint, format, license, ISA baseline, generated headers, generated drift, extracted drift: pass. RED: complexity (376 files; the four deferred functions), assurance matrix (stale by commit date only), SBOM (not generated) |
+| `./uv test` (default `required` group) | ran to its end: **149 suites, 3801 PASS, 10 FAIL, 2 SKIP**, no `AES-NI not available` line. FAIL: eight known `tui-paths` lines; `unicode` at the 600 s bound; `app-startup` "process boot restart preserves fingerprint" (not from M40.87: the default identity has been kept in memory only since M17; open) |
+| `extracted-gcm` | NIST SP 800-38D 9/9; CAVP 376/376 and 377/377; negatives 151/151; three-way differential 351/351; 256 KiB message 4/4 |
+| F* gate | `Impl.AES256GCM.GCM` cold 510/510 (3723 s); `Impl.AES256GCM.Api` 2/2 against the checked modules of that run; one cold run of all nine modules with the final `Api` file is still open |
 
 ### The 37 red suites
 

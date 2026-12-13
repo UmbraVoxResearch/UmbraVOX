@@ -3,6 +3,15 @@
 This document records exactly how to populate `csrc/hacl/` with the upstream
 verified C sources. Run these steps inside the project root.
 
+> **M40.87 note.** The steps below are the original plan and do not match the
+> directory any more. Two points in particular are obsolete: `csrc/hacl/krml/`
+> no longer exists (the tree's one krmllib is `csrc/krml/`, copied by
+> `scripts/fstar-extract.sh` from the KaRaMeL home and hash-listed in
+> `csrc/krml/KRMLLIB.txt`), and the EverCrypt/Vale AES-GCM files were removed
+> (AES-256-GCM is UmbraVOX's own verified C in `csrc/extracted/`; see
+> `csrc/hacl/README.md`). Before the next vendor refresh, rewrite this file
+> against the actual file list.
+
 ## Upstream
 
 - Repository: https://github.com/cryspen/hacl-packages

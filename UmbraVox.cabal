@@ -309,13 +309,29 @@ library
       csrc/secure_mlock.c
       csrc/sqlite3_shim.c
       csrc/generated/aes256.c
-      -- M38.2: EverCrypt AES-256-GCM + ChaCha20-Poly1305 SIMD (INTERIM PRODUCTION)
-      -- EverCrypt AEAD dispatch layer
-      csrc/hacl/EverCrypt_AEAD.c
+      -- M40.87: AES-256-GCM is UmbraVOX's own.  The C below is what
+      -- scripts/fstar-extract.sh extracts with KaRaMeL from the Low*
+      -- implementation in test/evidence/formal-proofs/fstar/Impl.AES256GCM.*.fst,
+      -- which the F* gate proves functionally correct and memory safe (its
+      -- constant-time behaviour is by construction of that code).  It is never
+      -- edited by hand; csrc/extracted/MANIFEST.txt ties it to its sources and
+      -- ./uv check extracted-drift re-extracts and compares it.
+      -- csrc/krml is the krmllib (KaRaMeL's C runtime, see csrc/krml/KRMLLIB.txt)
+      -- for these files and for every HACL* file; runtime/*.c hold the int32
+      -- helpers behind the 25 listed "not Low*" declarations (the NOT_LOWSTAR
+      -- list in scripts/fstar-extract.sh; their indices are Prims.int).
+      -- This replaces the EverCrypt/Vale AES-NI path of M38.2, which is removed.
+      csrc/extracted/Impl_AES256GCM_Api.c
+      csrc/extracted/aesgcm.c
+      csrc/krml/runtime/prims.c
+      csrc/krml/runtime/fstar_int32.c
+      csrc/krml/runtime/fstar_uint8.c
+      csrc/krml/runtime/fstar_uint32.c
+      -- M38.2: ChaCha20-Poly1305 SIMD through the EverCrypt dispatch layer.
+      -- EverCrypt_AutoConfig2.c is kept for the cpuid gates of that dispatch.
       csrc/hacl/EverCrypt_AutoConfig2.c
       csrc/hacl/EverCrypt_Chacha20Poly1305.c
       csrc/hacl/EverCrypt_Cipher.c
-      csrc/hacl/Vale.c
       csrc/hacl/Lib_Memzero0.c
       csrc/hacl/hacl_fsmath.c
       -- ChaCha20-Poly1305 AEAD: scalar + SIMD128 + SIMD256
@@ -326,8 +342,7 @@ library
       csrc/hacl/Hacl_Chacha20_Vec256.c
       csrc/hacl/Hacl_MAC_Poly1305_Simd128.c
       csrc/hacl/Hacl_MAC_Poly1305_Simd256.c
-      -- AES-256-GCM bridge
-      csrc/hacl/bridge_aesgcm.c
+      -- (AES-256-GCM: see csrc/extracted above; no HACL* bridge any more)
       -- ChaCha20-Poly1305 AEAD bridge (wraps EverCrypt_Chacha20Poly1305, pure-software)
       csrc/hacl/bridge_chacha20poly1305.c
       csrc/hacl/Hacl_Chacha20.c
@@ -378,8 +393,9 @@ library
     include-dirs:
       csrc
       csrc/hacl
-      csrc/hacl/krml
-      csrc/hacl/krml/internal
+      -- M40.87: the one krmllib of the tree (was csrc/hacl/krml and
+      -- csrc/hacl/krml/internal, a copy of older KaRaMeL headers).
+      csrc/krml
       csrc/fiat
       csrc/entropy
       csrc/extracted
@@ -388,14 +404,15 @@ library
     -- compatible superset of gnu99 and retains the GNU extensions HACL* uses.
     cc-options: -std=gnu11 -D_DEFAULT_SOURCE=1 -D_ISOC11_SOURCE=1 -fstack-protector-strong -D_FORTIFY_SOURCE=2 -Wformat -Wformat-security
       -DFIAT_VENDORED -Wno-unused-function -Wno-unused-parameter
-  -- M38.2: Vale assembly (AES-NI + GHASH) — x86-64 only
+  -- M38.2: cpuid probes for the EverCrypt dispatch layer — x86-64 Linux only.
+  -- M40.87: the Vale AES-GCM assembly (aesgcm-x86_64-*.S) is removed together
+  -- with the EverCrypt AES-GCM C; AES-256-GCM is the portable extracted C above.
+  -- macOS has no cpuid object now, so os(darwin) defines HACL_CAN_COMPILE_VALE=0
+  -- below and EverCrypt_AutoConfig2_init runs no probes there (ChaCha20-Poly1305
+  -- takes its scalar path on macOS).
   if !flag(wasm) && !os(windows) && arch(x86_64) && os(linux)
     asm-sources:
-      csrc/hacl/aesgcm-x86_64-linux.S
       csrc/hacl/cpuid-x86_64-linux.S
-  if !flag(wasm) && !os(windows) && arch(x86_64) && os(darwin)
-    asm-sources:
-      csrc/hacl/aesgcm-x86_64-darwin.S
   -- M38.2: SIMD intrinsic flags required by EverCrypt SIMD ChaCha20-Poly1305
   -- M40.46: -mavx/-mavx2 removed from the global cc-options.  The library
   -- already gates every SIMD path through EverCrypt_AutoConfig2 cpuid probes;
@@ -407,15 +424,18 @@ library
   -- translation units that genuinely use AVX2 intrinsics (Hacl_Chacha20_Vec256,
   -- Hacl_AEAD_Chacha20Poly1305_Simd256, Hacl_MAC_Poly1305_Simd256) enable the
   -- ISA per translation unit via csrc/hacl/umbravox_avx2_begin.h; their code is
-  -- only reachable through the runtime has_vec256() cpuid/XCR0 gate.  The Vale
-  -- AES-GCM assembly (asm-sources) is AVX-encoded AES-NI and likewise only
-  -- reached after has_avx && has_aesni && has_pclmulqdq.  NOTE: GHC's
+  -- only reachable through the runtime has_vec256() cpuid/XCR0 gate.  M40.87:
+  -- -maes and -mpclmul are gone with the Vale AES-GCM assembly they served;
+  -- AES-256-GCM is the portable extracted C and uses no such instruction
+  -- (scripts/check-isa-baseline.sh scans the built objects).  NOTE: GHC's
   -- recompilation check for C sources is mtime-only, so a cc-options change
   -- does not rebuild existing objects; vm-init's syncCSourceFlags touches csrc/
   -- whenever these stanzas change (the M40.46 flags alone had no effect on the
   -- persistent cache until that guard existed).
-  if !flag(wasm) && !os(windows) && arch(x86_64)
-    cc-options: -maes -mpclmul -msse4.2
+  if !flag(wasm) && !os(windows) && arch(x86_64) && os(darwin)
+    cc-options: -DHACL_CAN_COMPILE_VALE=0 -msse4.2
+  if !flag(wasm) && !os(windows) && arch(x86_64) && !os(darwin)
+    cc-options: -msse4.2
   -- M40.33d: Windows entropy bridge (BCryptGenRandom). Only the entropy
   -- primitive is wired for Windows today; the remaining C crypto bridges are
   -- POSIX-only (see the !os(windows) block above), so a full Windows build is
@@ -548,6 +568,8 @@ test-suite umbravox-test
     Test.Crypto.HKDF
     Test.Crypto.AES
     Test.Crypto.GCM
+    -- M40.87: the runtime AES-256-GCM (the C extracted from the verified Low*)
+    Test.Crypto.Extracted.GCM
     Test.Crypto.Curve25519
     Test.Crypto.Differential
     Test.Crypto.Differential.Primitives

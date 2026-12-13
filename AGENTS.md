@@ -31,7 +31,7 @@ After ANY code change, verify it works:
 ```bash
 ./uv build                # Compiles in VM — catches build errors
 ./uv test                 # Runs tests in VM — catches regressions
-./uv check                # Runs lint/format/license/complexity/isa-baseline/generated-headers/constant-time-branches gates
+./uv check                # Runs lint/format/license/complexity/isa-baseline/generated-headers/extracted-drift gates
 ```
 
 After infrastructure/nix changes, verify the full pipeline:
@@ -124,11 +124,11 @@ after publication.
 
 Everything `./uv` writes lives under `build/` (gitignored). Sizes are bytes
 on disk as `./uv vm info` reports them; raw images are written sparse, so
-their apparent size is larger (the 27GB dev image occupies about 10GB).
+their apparent size is larger (the 29GB dev image occupies about 10GB).
 
 | Path | On disk | What it is | Regenerable |
 |------|---------|------------|-------------|
-| `build/vm/image/nixos.img` | 9.6GB (27GB apparent) | dev VM image (`./uv build/test/verify/exec/dev`) | `./uv vm build-image`, ~60 min cold (59 measured) |
+| `build/vm/image/nixos.img` | 9.9GB (29GB apparent) | dev VM image (`./uv build/test/verify/exec/dev`) | `./uv vm build-image`, ~60 min cold (59 measured) |
 | `build/vm/builder-image/nixos.img` | 1.7GB (3.8GB apparent) | builder seed: downloaded `seed-2026.12.05`, or one built here (`./uv vm build-seed`) | re-downloaded on demand |
 | `build/vm/nix-cache.qcow2` | ~5GB (≤52GB during a cold dev build) | builder scratch: nix store, database and build dirs | a real cache with a seed built from `nix/vm-builder.nix` (trimmed before poweroff, 30GB budget); removed after every build with `v0.5.0`; `./uv vm clean-image --scratch` |
 | `build/vm/runtime-qemu-image/nixos.img` | 836MB (1.6GB apparent) | runtime image for `./uv run` | `./uv vm build-runtime-image`, ~20 min (needs a seed with build-target support) |
@@ -265,7 +265,7 @@ Three VM tiers, each built by the builder VM. All images derive from a
 | VM | NixOS Tier | Size | Built by | Used by |
 |----|------------|------|----------|---------|
 | **Builder** | Tier 3 (Builder) | ~3GB | Downloaded verified seed image | `./uv vm build-image`, `./uv vm build-runtime-image` |
-| **Dev** | Tier 4 (Dev) | ~26GB | Builder VM | `./uv build`, `./uv test`, `./uv verify`, `./uv dev` |
+| **Dev** | Tier 4 (Dev) | ~29GB | Builder VM | `./uv build`, `./uv test`, `./uv verify`, `./uv dev` |
 | **Runtime** | Tier 1 (Base) | ~1.6GB | Builder VM | `./uv run` (lightweight QEMU: TUI, GUI, headless) |
 
 The builder VM is the only image that may be built on the host (bootstrap).
@@ -325,16 +325,23 @@ regardless of what the wrapper returned.
   that a flag change took effect without this rebuild or a cache wipe.
 - The package-wide cc-options are the x86-64 **SSE4.2 baseline**. AVX may
   only exist in the three translation units that include
-  `csrc/hacl/umbravox_avx2_begin.h` and in the Vale AES-GCM assembly, all
-  reachable solely through EverCrypt's runtime cpuid/XCR0 gate. Never add
-  `-mavx*`/`-march=` to the cabal file or a `#pragma GCC target` elsewhere.
-  `./uv check isa-baseline` scans every built object and fails closed.
+  `csrc/hacl/umbravox_avx2_begin.h`, reachable solely through EverCrypt's
+  runtime cpuid/XCR0 gate. Never add `-mavx*`/`-march=`/`-maes`/`-mpclmul`
+  to the cabal file or a `#pragma GCC target` elsewhere.
+  `./uv check isa-baseline` scans every built object whose source is in the
+  tree and the linked executables, and fails closed; since M40.87 it also
+  enforces decision T09: AES-256-GCM is the portable C in `csrc/extracted/`
+  (no AES-NI, no cpuid, no recursion), the removed EverCrypt/Vale AES-GCM
+  files must stay removed and no executable may hold their code. A C object
+  that a removed source left in a persistent build directory is reported as
+  a leftover and not scanned (it is in no binary; `./uv clean` removes it).
 - The build host is a nested QEMU guest on a Westmere-class vCPU (no AVX,
-  no MOVBE). The interim Vale AES-256-GCM therefore returns
-  `UnsupportedAlgorithm` here, so `double-ratchet`, `ratchet-persist`,
-  `security` and dependents are red on this host until T09 is decided.
-  This is an environmental limitation, not a regression; the pure-Haskell
-  GCM is an oracle only and must not be wired as a production fallback.
+  no MOVBE, no AES-NI). The extracted AES-256-GCM runs there (it needs no
+  extension), at about 0.10 MB/s in the 2-vCPU VM (0.09 MB/s encrypt,
+  0.10 MB/s decrypt on a 256 KiB message, measured by the `extracted-gcm`
+  suite); see
+  `csrc/extracted/README.md`. The pure-Haskell `UmbraVox.Crypto.GCM` is an
+  oracle only and must never be wired as a production fallback.
 
 ### Quick Reference
 
@@ -349,7 +356,7 @@ regardless of what the wrapper returned.
 ./uv vm signal run         # Boot Signal-Server runtime VM
 ./uv vm signal test        # Signal-Server integration test suite (Go, 687 lines)
 ./uv vm signal health      # Health-check Signal-Server
-./uv check               # Run lint/format/license/complexity/isa-baseline/generated-headers/constant-time-branches gates
+./uv check               # Run lint/format/license/complexity/isa-baseline/generated-headers/extracted-drift gates
 ```
 
 ### VM-local Nix Config (Image Builds)
@@ -378,7 +385,9 @@ open verification item (see `doc/recovery/MVP-IMPLEMENTATION-STATUS.md`).
 ## Languages (strict)
 
 - **Haskell**: all application code, crypto, protocol, TUI, bridge plugins
-- **C**: generated crypto + FFI (csrc/) — **generated by codegen, never hand-edited**
+- **C**: generated crypto + FFI (csrc/) — **generated by codegen, never hand-edited**;
+  C extracted by KaRaMeL from the verified Low* code (csrc/extracted/) —
+  **generated by `scripts/fstar-extract.sh`, never hand-edited**
 - **Go**: build orchestration (tools/cmd/, the `./uv` binary)
 - **Shell**: scripts/, uv bootstrap wrapper
 - **Nix**: VM images, environments
@@ -411,9 +420,36 @@ app/codegen/Specs/*.spec  →  app/codegen/CryptoGen.hs  →  csrc/generated/*.c
   rejects any generated C file containing conditional branches that
   could leak secret-dependent timing information
 
+## Extraction Pipeline (M40.87, CRITICAL)
+
+**Rule: never edit `csrc/extracted/Impl_AES256GCM_Api.*`, `csrc/extracted/MANIFEST.txt`
+or `csrc/krml/**`. Change the F* source or `scripts/fstar-extract.sh` and regenerate.**
+
+```
+test/evidence/formal-proofs/fstar/Impl.*.fst  (verified by ./uv verify)
+    →  scripts/fstar-extract.sh  (F* + KaRaMeL from the dev VM image, fail-closed)
+    →  csrc/extracted/Impl_<Api>.c/.h, internal/*.h, MANIFEST.txt ; csrc/krml/** (krmllib)
+```
+
+- Regenerate and check inside the dev VM:
+  `./uv exec -- bash scripts/fstar-extract.sh` and `... --check`
+- `./uv check extracted-drift` is the gate: the committed C must equal a fresh
+  extraction byte for byte (also a source hash or tool change is drift)
+- The script verifies nothing: F* runs `--lax`. The proofs are the F* gate's
+  (`./uv verify`); `MANIFEST.txt` ties the C to the exact sources hashed
+- `csrc/krml` is the only krmllib of the tree; HACL* includes it from there too
+- The runtime AES-256-GCM (`UmbraVox.Crypto.Generated.FFI.GCM`) is this code.
+  Decision T09: one code path, no AES-NI, no cpuid dispatch, no AVX
+- The next primitives are extracted the same way: add the bundle to
+  `BUNDLES` in the script, an `Impl.<X>.Api` module, the C sources to the
+  cabal file, tests against the extracted C, and the object rules to
+  `scripts/check-isa-baseline.sh`
+
 ## Project Structure
 
 ```
+csrc/extracted/                C extracted by KaRaMeL from the verified Low* code (+ FFI adapter aesgcm.c)
+csrc/krml/                     krmllib, the KaRaMeL runtime the extracted C needs
 src/UmbraVox/Crypto/           Pure crypto (SHA, AES, X25519, Ed25519, ML-KEM)
 src/UmbraVox/Crypto/Signal/    Signal protocol (X3DH, PQXDH, DoubleRatchet)
 src/UmbraVox/Crypto/Signal/Compat.hs  Signal-compat params (WhisperText)

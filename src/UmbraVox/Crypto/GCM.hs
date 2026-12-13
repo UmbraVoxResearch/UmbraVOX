@@ -2,9 +2,11 @@
 -- | {-# REQ "CRYPTO-001" #-} AES-256-GCM (NIST SP 800-38D)
 --
 -- Haskell reference oracle. NOT production. NOT constant-time (AES block calls pure Haskell AES).
--- Production callers must use 'UmbraVox.Crypto.Generated.FFI.GCM' which calls HACL* EverCrypt
--- AES-256-GCM (formally verified, AES-NI constant-time).
--- This module is retained for differential testing in Test.Equivalence.
+-- Production callers must use 'UmbraVox.Crypto.Generated.FFI.GCM', which since M40.87 calls
+-- UmbraVOX's own AES-256-GCM: F*-verified Low* extracted with KaRaMeL (csrc/extracted),
+-- one constant-time code path for every CPU.
+-- This module is the independent Haskell implementation that the differential tests
+-- compare that C against (Test.Crypto.Differential, Test.Crypto.Extracted.GCM).
 --
 -- GHASH multiplication is constant-time (no branching on secret data), but the underlying
 -- AES block encryption is NOT constant-time — use the FFI module for production.

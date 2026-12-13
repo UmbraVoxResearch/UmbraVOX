@@ -55,9 +55,10 @@
 /* EverCrypt's capability flags (cpu_has_avx2, cpu_has_sse, ...) default to
  * false and are only populated by EverCrypt_AutoConfig2_init(), which runs the
  * cpuid/XCR0 probes.  Without this call the dispatch below always selects the
- * scalar fallback even on SIMD-capable CPUs (the flags are process-global, so
- * an earlier AES-GCM call happened to initialise them — never rely on that).
- * The probe is idempotent and cheap; same pattern as bridge_aesgcm.c. */
+ * scalar fallback even on SIMD-capable CPUs (the flags are process-global;
+ * never rely on an earlier call having initialised them). The probe is
+ * idempotent and cheap. Since M40.87 this bridge is the only caller of the
+ * EverCrypt dispatch: AES-256-GCM no longer goes through it. */
 static void umbravox_chacha20poly1305_ensure_cpu_probe(void)
 {
     EverCrypt_AutoConfig2_init();

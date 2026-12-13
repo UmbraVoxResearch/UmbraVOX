@@ -97,6 +97,8 @@ QEMU is the only supported runtime hypervisor.
   ├── complexity                   Cyclomatic complexity (needs VM for binary)
   ├── isa-baseline                 AVX confined to runtime-gated TUs (objects scanned in VM)
   ├── generated-headers            CryptoGen marker in csrc/generated/
+  ├── generated-drift              CryptoGen output == fresh run (report-only in the aggregate gate)
+  ├── extracted-drift              csrc/extracted + csrc/krml == fresh KaRaMeL extraction (VM, fatal)
   ├── assurance                    doc/assurance-matrix.md freshness
   └── pre-release                  10 gates (F* admits, assume inventory, etc.)
 ```

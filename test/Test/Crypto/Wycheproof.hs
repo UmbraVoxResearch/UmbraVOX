@@ -6,7 +6,6 @@
 -- implementations.  JSON parsing is hand-rolled (no aeson dependency).
 module Test.Crypto.Wycheproof (runTests) where
 
-import Control.Exception (SomeException, try)
 import Data.List (isPrefixOf, tails, stripPrefix)
 import qualified Data.ByteString as BS
 import System.Directory (doesFileExist)
@@ -25,7 +24,7 @@ runTests :: IO Bool
 runTests = do
     putStrLn "[Wycheproof] Running AES-256-GCM vectors (Haskell oracle)..."
     r1 <- runAesGcmVectors
-    putStrLn "[Wycheproof] Running AES-256-GCM vectors (HACL* EverCrypt FFI)..."
+    putStrLn "[Wycheproof] Running AES-256-GCM vectors (runtime FFI: extracted C)..."
     r2 <- runAesGcmVectorsFFI
     putStrLn "[Wycheproof] Running Ed25519 vectors..."
     r3 <- runEddsaVectors
@@ -158,32 +157,25 @@ runAesGcmTest obj = do
         _ -> putStrLn ("  SKIP [AES-GCM] could not parse test object") >> pure True
 
 ------------------------------------------------------------------------
--- AES-256-GCM runner (HACL* EverCrypt FFI — requires AES-NI)
--- Skipped gracefully on platforms without AES-NI.
+-- AES-256-GCM runner: the runtime implementation (FFI to the extracted C)
+-- Fail-closed since M40.87: AES-256-GCM has one code path for every CPU, so an
+-- exception here is a failure, not a reason to skip.
 ------------------------------------------------------------------------
 
 runAesGcmVectorsFFI :: IO Bool
 runAesGcmVectorsFFI = do
-    -- Probe AES-NI availability before loading vectors
-    probeResult <- try (FFIGCM.gcmEncrypt (BS.replicate 32 0) (BS.replicate 12 0) BS.empty BS.empty)
-                   :: IO (Either SomeException (BS.ByteString, BS.ByteString))
-    case probeResult of
-        Left _ -> do
-            putStrLn "  [Wycheproof/AES-GCM FFI] SKIP: EverCrypt AES-NI unavailable on this platform"
-            pure True
-        Right _ -> do
-            let path = "test/vectors/wycheproof/aesgcm_test.json"
-            exists <- doesFileExist path
-            if not exists
-                then putStrLn ("  [Wycheproof/AES-GCM FFI] WARNING: " ++ path ++ " not found, skipping") >> pure True
-                else do
-                    content <- readFile path
-                    let groups = splitGroupObjects content
-                    results <- mapM runAesGcmGroupFFI groups
-                    let passed = length (filter id (concat results))
-                        total  = length (concat results)
-                    putStrLn $ "  [Wycheproof/AES-GCM FFI] " ++ show passed ++ "/" ++ show total ++ " passed."
-                    pure (and (concat results))
+    let path = "test/vectors/wycheproof/aesgcm_test.json"
+    exists <- doesFileExist path
+    if not exists
+        then putStrLn ("  [Wycheproof/AES-GCM FFI] FAIL: " ++ path ++ " not found") >> pure False
+        else do
+            content <- readFile path
+            let groups = splitGroupObjects content
+            results <- mapM runAesGcmGroupFFI groups
+            let passed = length (filter id (concat results))
+                total  = length (concat results)
+            putStrLn $ "  [Wycheproof/AES-GCM FFI] " ++ show passed ++ "/" ++ show total ++ " passed."
+            pure (total > 0 && and (concat results))
 
 runAesGcmGroupFFI :: String -> IO [Bool]
 runAesGcmGroupFFI groupText = mapM runAesGcmTestFFI (splitTestObjects groupText)
@@ -206,7 +198,12 @@ runAesGcmTestFFI obj = do
                 msg   = hexDecode msgH
                 ct    = hexDecode ctH
                 tag   = hexDecode tagH
-            in case res of
+            in if length keyH /= 64 || length ivH /= 24
+                -- The interface is AES-256-GCM with a 96-bit IV and throws on any
+                -- other size; a vector outside that shape must not reach it.
+                then putStrLn ("  FAIL [AES-GCM FFI] tcId=" ++ tcId
+                        <> " is not a 256-bit-key, 96-bit-IV vector") >> pure False
+                else case res of
                 "valid" -> do
                     encResult <- FFIGCM.gcmEncrypt key nonce aad msg
                     let (ct', tag') = encResult
@@ -229,8 +226,8 @@ runAesGcmTestFFI obj = do
                         Just _  ->
                             putStrLn ("  FAIL [AES-GCM FFI] tcId=" ++ tcId
                                 ++ " accepted invalid tag") >> pure False
-                _ -> putStrLn ("  SKIP [AES-GCM FFI] tcId=" ++ tcId ++ " unknown result=" ++ res) >> pure True
-        _ -> putStrLn ("  SKIP [AES-GCM FFI] could not parse test object") >> pure True
+                _ -> putStrLn ("  FAIL [AES-GCM FFI] tcId=" ++ tcId ++ " unknown result=" ++ res) >> pure False
+        _ -> putStrLn ("  FAIL [AES-GCM FFI] could not parse test object") >> pure False
 
 ------------------------------------------------------------------------
 -- Ed25519 runner

@@ -12,7 +12,6 @@
 -- implementations become real, these tests will catch any divergence.
 module Test.Crypto.Differential (runTests) where
 
-import Control.Exception (SomeException, try)
 import Control.Monad (forM)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
@@ -254,45 +253,41 @@ testAES256Differential = do
     pure (r1 && r2)
 
 ------------------------------------------------------------------------
--- AES-256-GCM differential: Haskell oracle vs HACL* EverCrypt
--- Skipped gracefully on platforms without AES-NI (EverCrypt requirement).
+-- AES-256-GCM differential: Haskell oracle vs the extracted implementation
 ------------------------------------------------------------------------
 
+-- Fail-closed: AES-256-GCM has one code path for every CPU since M40.87, so there
+-- is nothing to skip on.  Any exception, mismatch or rejected decryption fails the
+-- test.  The full sweep (all length classes, NIST vectors, negatives) is
+-- Test.Crypto.Extracted.GCM; this is the cross-primitive differential presence check.
 testGCMDifferential :: IO Bool
 testGCMDifferential = do
     let key   = BS.replicate 32 0x00
         nonce = BS.replicate 12 0x00
-    probeResult <- try (FFIGCM.gcmEncrypt key nonce BS.empty BS.empty)
-                   :: IO (Either SomeException (ByteString, ByteString))
-    case probeResult of
-        Left ex -> do
-            putStrLn $ "  SKIP AES-256-GCM differential (EverCrypt unavailable: " ++ show ex ++ ")"
-            pure True
-        Right _ -> do
-            let vectors =
-                    [ ("empty-pt-no-aad",   BS.empty,              BS.empty)
-                    , ("16-byte-pt",        BS.replicate 16 0x42,  BS.empty)
-                    , ("32-byte-pt",        BS.replicate 32 0xab,  BS.empty)
-                    , ("with-aad",          BS.replicate 8  0x01,  BS.replicate 4 0xcd)
-                    ]
-            results <- forM vectors $ \(name, pt, aad) -> do
-                let (hsCt, hsTag) = GCM.gcmEncrypt key nonce aad pt
-                (ffiCt, ffiTag) <- FFIGCM.gcmEncrypt key nonce aad pt
-                if hsCt /= ffiCt || hsTag /= ffiTag
-                    then do
-                        putStrLn $ "  DIVERGENCE GCM encrypt on " ++ name
-                                ++ ": ct_match=" ++ show (hsCt == ffiCt)
-                                ++ " tag_match=" ++ show (hsTag == ffiTag)
-                        pure False
+        vectors =
+            [ ("empty-pt-no-aad",   BS.empty,              BS.empty)
+            , ("16-byte-pt",        BS.replicate 16 0x42,  BS.empty)
+            , ("32-byte-pt",        BS.replicate 32 0xab,  BS.empty)
+            , ("with-aad",          BS.replicate 8  0x01,  BS.replicate 4 0xcd)
+            ]
+    results <- forM vectors $ \(name, pt, aad) -> do
+        let (hsCt, hsTag) = GCM.gcmEncrypt key nonce aad pt
+        (ffiCt, ffiTag) <- FFIGCM.gcmEncrypt key nonce aad pt
+        if hsCt /= ffiCt || hsTag /= ffiTag
+            then do
+                putStrLn $ "  DIVERGENCE GCM encrypt on " ++ name
+                        ++ ": ct_match=" ++ show (hsCt == ffiCt)
+                        ++ " tag_match=" ++ show (hsTag == ffiTag)
+                pure False
+            else do
+                let hsDecResult  = GCM.gcmDecrypt key nonce aad hsCt hsTag
+                ffiDecResult <- FFIGCM.gcmDecrypt key nonce aad ffiCt ffiTag
+                if hsDecResult == ffiDecResult
+                    then pure True
                     else do
-                        let hsDecResult  = GCM.gcmDecrypt key nonce aad hsCt hsTag
-                        ffiDecResult <- FFIGCM.gcmDecrypt key nonce aad ffiCt ffiTag
-                        if hsDecResult == ffiDecResult
-                            then pure True
-                            else do
-                                putStrLn $ "  DIVERGENCE GCM decrypt on " ++ name
-                                pure False
-            assertEq "AES-256-GCM differential (Haskell oracle vs EverCrypt)" True (and results)
+                        putStrLn $ "  DIVERGENCE GCM decrypt on " ++ name
+                        pure False
+    assertEq "AES-256-GCM differential (Haskell oracle vs extracted C)" True (and results)
 
 ------------------------------------------------------------------------
 -- Keccak/SHA-3 differential: NIST SHA-3 vectors
