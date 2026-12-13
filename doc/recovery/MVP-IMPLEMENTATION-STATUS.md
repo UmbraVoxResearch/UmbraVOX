@@ -2437,6 +2437,52 @@ No entry is assurance by itself; the release gate is
   the interim C AES-256-GCM (Vale) requires AVX + MOVBE + AES-NI +
   PCLMULQDQ and the host vCPU lacks AVX/MOVBE. Decision needed; see T09.
 
+### UVX-SEC-001 (M40.88) — cryptographic oracle test assurance failure (issue #1)
+- **Accepted (owner directive, 2026-12-13; full record and the directive
+  verbatim in `doc/UVX-SEC-001-ORACLE-ASSURANCE.md`):** GitHub issue #1,
+  "Negative Wycheproof harnesses count native crashes as expected rejections"
+  (reported by `jiliheng0123` on 2026-12-02), is a confirmed P1 assurance
+  defect of the vendored liboqs Wycheproof harness
+  (`contrib/oracles/src/liboqs/tests/`), inherited from upstream liboqs.
+  Production release stays blocked until it is remediated and independently
+  reviewed; the application remains a developer preview.
+- **Baseline (WP-01, 2026-12-13).**  UmbraVOX at `9be47d34`; the three
+  affected files are byte-identical to the reported revision `a6964884`.
+  The vendored liboqs tree is upstream `f986aea60a9f` unmodified: all
+  6,662 files carry the path and blob id of that revision.  The Wycheproof
+  corpus is pinned to `032b56abd136` but is fetched over the network at test
+  time and never hashed.  `contrib/oracles/vm-primitive-oracle-suite.nix`
+  builds liboqs with `OQS_BUILD_ONLY_LIB=ON`, so `tests/vectors_kem` and
+  `tests/vectors_sig` are built by nothing; no `./uv` command, gate, suite,
+  script or workflow runs the Python harness; the dev VM has no Python or
+  cmake.  `nix/oracles/liboqs-pin.json` records the branch name `main`.
+- **Findings .01-.11 confirmed at `9be47d34` by source examination**
+  (line references in the record): `assert result.returncode != 0` for
+  invalid ML-KEM vectors; verification and signing branches that pass on
+  nonzero exit without the specific diagnostics, or on zero exit without a
+  completion record (the native tool prints the *expected* `testPassed`);
+  `"k: " in stdout` as the whole criterion for decapsulation without a known
+  answer; one `EXIT_FAILURE` for structural, cryptographic and internal
+  failures alike, and exit 0 for an unknown operation name; private-key
+  expansion that ignores the exit status; no subprocess timeouts; 60 vectors
+  silently omitted by `else: continue`; zero-string substitution for missing
+  fields; disabled algorithms skipped.  .11 (invalid hex characters become
+  zero nibbles) is in the source but not reachable from the pinned corpus.
+- **Not demonstrated:** no production compromise, and no native crash on a
+  real vector — nothing here could build or run the native programs.
+- **Historical evidence (directive section 14):** none depends on the
+  harness; the F* and Coq gates, the Haskell `wycheproof`, `vectors-*` and
+  `differential-*` suites and the extraction gates are unaffected.  The
+  subprocess and expected-failure logic of UmbraVOX's own oracle tooling is
+  the separate audit WP-11 (finding .10).
+- **Upstream (2026-12-13):** liboqs `main` at `b1cbbb105ca2` still contains
+  the logic; it entered with `94662d924ecd` (PR #2373) and `e0de251b6b43`
+  (PR #2378); no upstream report or fix was found.  Filing it is the owner's
+  action.
+- **State of this entry:** documentation and baseline only (WP-01).  The
+  remediation (WP-02 to WP-14) and the human review (WP-15) are open; see
+  "Known open work" item 12.
+
 ## Tests added (must pass through `./uv` before any claim)
 
 | Suite | Coverage |
@@ -2581,3 +2627,13 @@ pass; a missing capability is a red gate, not a skip).
    profile must keep the default identity across process restarts (a
    product defect; the strict MVP profile uses the encrypted identity
    store) or the test is stale, then fix one of them.
+12. **UVX-SEC-001 (M40.88; `doc/UVX-SEC-001-ORACLE-ASSURANCE.md`):** the
+    vendored liboqs Wycheproof harness counts abnormal and unrelated native
+    failures as expected rejections (GitHub issue #1).  Accepted 2026-12-13
+    as P1; production release is blocked until the remediation of directive
+    UVX-SEC-001 is complete and independently reviewed.  Open at this
+    revision: WP-02 to WP-15 — the native outcome contract, strict
+    supervision and classification, regression matrix RT-01 to RT-40, the
+    offline pinned corpus, sanitizer and differential runs, the cross-oracle
+    audit (WP-11), the mandatory gate (WP-12) and the human review (WP-15);
+    the owner files the upstream report.

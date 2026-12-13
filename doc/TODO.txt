@@ -66,6 +66,32 @@ ACTIVE WORK
 ================================================================================
 
 ================================================================================
+UVX-SEC-001: CRYPTOGRAPHIC ORACLE TEST ASSURANCE FAILURE (2026-12-13)
+GitHub issue #1 (reported by jiliheng0123): the vendored liboqs Wycheproof harness
+under contrib/oracles/src/liboqs/tests/ counts native crashes and unrelated
+failures as expected rejections. P1. Production release blocked until remediated
+and independently reviewed. Record, findings register and the directive verbatim:
+doc/UVX-SEC-001-ORACLE-ASSURANCE.md. Status: [ ] pending, [~] in progress, [x] done.
+================================================================================
+
+[x] UVX-SEC-001.a Baseline, findings and plan integration (WP-01)
+       - Revision inventory: UmbraVOX 9be47d34; vendored liboqs f986aea60a9f (all 6,662
+         files blob-identical to upstream, no UmbraVOX patch); Wycheproof corpus
+         032b56abd136 (21 files, fetched over the network at test time, not hashed)
+       - Findings .01-.11 confirmed at 9be47d34 by source examination (.11 not reachable
+         from the pinned corpus: all 7,894 hex fields valid)
+       - Nothing in UmbraVOX builds or runs the harness (OQS_BUILD_ONLY_LIB=ON; no gate,
+         workflow or VM invokes it), so no existing assurance evidence depends on it
+       - Upstream liboqs main b1cbbb10 still has the defect; no upstream report exists
+       - nix/oracles/liboqs-pin.json records rev "main" instead of the vendored commit
+[ ] UVX-SEC-001.b Remediation (WP-02 ... WP-14): native outcome contract, strict Python
+       supervision and classification, regression matrix RT-01 ... RT-40, offline pinned
+       corpus, sanitizer runs, cross-oracle audit (WP-11), mandatory gate (WP-12)
+[ ] UVX-SEC-001.c Owner: file the upstream report and offer the patch to
+       open-quantum-safe/liboqs (crediting jiliheng0123); close issue #1 only after d
+[ ] UVX-SEC-001.d Independent engineering and cryptographic review (WP-15; not an AI)
+
+================================================================================
 M41: EPHEMERAL IDENTITY + KEY EXPORT/IMPORT (2026-06-15)
 Resolves the M17 identity-persistence regression (task #25). Decision (b):
 ephemeral identity is intended forward-secrecy behaviour; deliberate

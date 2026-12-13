@@ -38,6 +38,13 @@ other eleven charter primitives are not extracted from our own
 specifications (D06-B); nothing was independently reviewed. `./uv
 release` stays fail-closed (BLOCKED).
 
+**UVX-SEC-001 (2026-12-13, issue #1).** The vendored liboqs Wycheproof
+harness under `contrib/oracles/` counts native crashes and unrelated
+failures as expected rejections. UmbraVOX never built or ran it, so no
+existing result depends on it, but it is an accepted P1 assurance defect:
+production release is blocked until the remediation is complete and
+independently reviewed (`doc/UVX-SEC-001-ORACLE-ASSURANCE.md`).
+
 ## Why it is not production
 
 - *(Superseded 2026-12-13, M40.87; see the update above.)*
