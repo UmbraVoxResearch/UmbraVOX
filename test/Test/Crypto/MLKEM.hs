@@ -6,7 +6,7 @@
 -- (SHA3-256, SHA3-512, SHAKE-128, SHAKE-256) as required by FIPS 203.
 module Test.Crypto.MLKEM (runTests) where
 
-import Data.Array (Array, listArray, (!))
+import Data.Array (listArray, (!))
 import Data.Bits ((.&.), (.|.), shiftL, shiftR)
 import qualified Data.ByteString as BS
 import Data.Maybe (isJust, isNothing)
@@ -79,7 +79,7 @@ testEncapKeyCheckBoundary = do
                                   .|. fromIntegral ((v .&. 0x0F) `shiftL` 4)) bs)
         valid = mlkemEncapKeyValid . MLKEMEncapKey
         positions = [ (name, j, set) | poly <- [0, 1, 2 :: Int]
-                    , (name, offset, set) <- [ ("first", 0, setFirst), ("second", 381, setSecond) ]
+                    , (name, offset, set) <- [ ("first" :: String, 0, setFirst), ("second", 381, setSecond) ]
                     , let j = poly * 384 + offset ]
         checks = concat
             [ [ valid (set j (3328 :: Int) ek)

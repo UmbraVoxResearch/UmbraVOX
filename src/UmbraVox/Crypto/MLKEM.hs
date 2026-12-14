@@ -36,7 +36,6 @@ import Data.Bits ((.&.), (.|.), shiftL, shiftR, testBit)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
 import Data.Int (Int16, Int64)
-import Data.List (foldl')
 import Data.Word (Word8)
 
 import UmbraVox.Crypto.ConstantTime (constantEq)
@@ -600,8 +599,28 @@ mlkemEncaps key@(MLKEMEncapKey ek) m
             ct = kpkeEncrypt ek m r
         in Just (MLKEMCiphertext ct, sharedSecret)
 
+-- | The ML-KEM-768 ciphertext length: k * 32 * du + 32 * dv = 1088 bytes.
+mlkemCiphertextLen :: Int
+mlkemCiphertextLen = _K * (_N * _DU `div` 8) + _N * _DV `div` 8
+
 -- | ML-KEM.Decaps (Algorithm 17): decapsulation with implicit rejection.
+--
+-- Finding:     M1-DECAPS — the length check of the ciphertext ran after
+--              'kpkeDecrypt' had been forced, and 'kpkeDecrypt' slices c1
+--              with 'bsSliceUnsafe'.
+-- Vulnerability: a ciphertext shorter than 960 bytes (from a peer, e.g. a
+--              PQXDH initial message) raised "bsSliceUnsafe: out of
+--              bounds" instead of being rejected: an exception on
+--              peer-controlled input.
+-- Fix:         a ciphertext that is not exactly 'mlkemCiphertextLen' bytes
+--              (the type check of FIPS 203, section 7.3) is implicitly
+--              rejected before any decoding: the result is J(z || c).
+-- Verified:    differential-negative mlkem-truncated-ct (exactly J(z || c)
+--              for a 512-byte ciphertext, no exception).
 mlkemDecaps :: MLKEMDecapKey -> MLKEMCiphertext -> ByteString
+mlkemDecaps (MLKEMDecapKey fullDK) (MLKEMCiphertext ct)
+    | BS.length ct /= mlkemCiphertextLen =
+        hashJ (BS.drop (_K * 384 + _K * 384 + 32 + 32) fullDK) ct
 mlkemDecaps (MLKEMDecapKey fullDK) (MLKEMCiphertext ct) =
     let dkPKELen = _K * 384
         ekLen = _K * 384 + 32

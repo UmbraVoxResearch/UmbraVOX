@@ -25,8 +25,9 @@ import qualified UmbraVox.Crypto.Ed25519 as Ed25519
 import qualified UmbraVox.Crypto.Curve25519 as X25519
 import qualified UmbraVox.Crypto.GCM as GCM
 import qualified UmbraVox.Crypto.ChaChaPoly as ChaChaPoly
+import UmbraVox.Crypto.Keccak (shake256)
 import UmbraVox.Crypto.MLKEM
-    ( MLKEMCiphertext(..), mlkemKeyGen, mlkemEncaps, mlkemDecaps
+    ( MLKEMCiphertext(..), MLKEMDecapKey(..), mlkemKeyGen, mlkemEncaps, mlkemDecaps
     )
 import UmbraVox.Crypto.Signal.X3DH
     ( KeyPair(..), IdentityKey(..), PreKeyBundle(..), X3DHResult(..)
@@ -290,37 +291,43 @@ testMLKEMNegative = do
                    return False
 
     -- ── 5. Truncated ciphertext: shorter than 1088 bytes ──
-    -- mlkemDecaps may either return a rejection secret (implicit rejection)
-    -- or throw on internal slice bounds checks. Both are acceptable:
-    -- the key point is that it does NOT return the correct shared secret.
-    let truncCT = MLKEMCiphertext (BS.take 512 (unwrapCT ct))
+    -- A ciphertext of the wrong length is implicitly rejected: the result
+    -- is exactly J(z || c) = SHAKE256(z || c, 32) (FIPS 203 Algorithm 18),
+    -- z being the last 32 bytes of dk.  An exception is a crash on
+    -- peer-controlled input, not a rejection (audit M1).
+    let truncBytes = BS.take 512 (unwrapCT ct)
+        truncCT = MLKEMCiphertext truncBytes
+        zSeed = BS.drop (BS.length (unwrapDK dk) - 32) (unwrapDK dk)
+        expectedReject = shake256 (zSeed <> truncBytes) 32
     r2 <- do
         result <- try (evaluate (mlkemDecaps dk truncCT))
                   :: IO (Either SomeException ByteString)
         case result of
-            Left _ex -> do
-                putStrLn "  PASS: mlkem-truncated-ct (rejected via exception)"
-                return True
+            Left ex -> do
+                putStrLn ("  FAIL: mlkem-truncated-ct (exception: " ++ show ex ++ ")")
+                return False
             Right ssTrunc
-                | ssTrunc /= ssGood -> do
-                    putStrLn "  PASS: mlkem-truncated-ct (implicit rejection)"
+                | ssTrunc == expectedReject -> do
+                    putStrLn "  PASS: mlkem-truncated-ct (implicit rejection J(z||c))"
                     return True
                 | otherwise -> do
-                    putStrLn "  FAIL: mlkem-truncated-ct (returned same ss!)"
+                    putStrLn "  FAIL: mlkem-truncated-ct (not the implicit-rejection secret)"
                     return False
 
-    -- ── 6. Corrupted ciphertext: flip a bit, decaps should yield different ss ──
-    let corruptedCT = MLKEMCiphertext (flipBit 0 (unwrapCT ct))
+    -- ── 6. Corrupted ciphertext: flip a bit, decaps yields exactly J(z || c') ──
+    let corruptedBytes = flipBit 0 (unwrapCT ct)
+        corruptedCT = MLKEMCiphertext corruptedBytes
         ssCorrupt = mlkemDecaps dk corruptedCT
-    r3 <- if ssCorrupt /= ssGood
+    r3 <- if ssCorrupt == shake256 (zSeed <> corruptedBytes) 32
            then do putStrLn "  PASS: mlkem-corrupted-ct (implicit rejection)"
                    return True
-           else do putStrLn "  FAIL: mlkem-corrupted-ct (returned same ss!)"
+           else do putStrLn "  FAIL: mlkem-corrupted-ct (not the implicit-rejection secret)"
                    return False
 
     return (and [r1, r2, r3])
   where
     unwrapCT (MLKEMCiphertext bs) = bs
+    unwrapDK (MLKEMDecapKey bs) = bs
 
 -- ── Protocol-Level Negative Tests ──────────────────────────────────
 --
@@ -475,23 +482,23 @@ testDoubleRatchetCorruptedCiphertext = do
     mX3dh <- x3dhInitiate aliceIK bundle ekSecret
     case mX3dh of
         Nothing -> do
-            putStrLn "  SKIP: double-ratchet-corrupted-ct (X3DH setup failed)"
-            return True
+            putStrLn "  FAIL: double-ratchet-corrupted-ct (X3DH setup failed)"
+            return False
         Just x3dhResult -> do
             -- Initialize ratchet states
             let sharedSecret = x3dhSharedSecret x3dhResult
             mAliceState <- ratchetInitAlice sharedSecret (kpPublic spk) (BS.replicate 32 0x07)
             case mAliceState of
                 Nothing -> do
-                    putStrLn "  SKIP: double-ratchet-corrupted-ct (ratchet init failed)"
-                    return True
+                    putStrLn "  FAIL: double-ratchet-corrupted-ct (ratchet init failed)"
+                    return False
                 Just aliceState -> do
                     -- Alice encrypts
                     encResult <- ratchetEncrypt aliceState (BS.pack [0x48, 0x65, 0x6c, 0x6c, 0x6f])
                     case encResult of
                         Left err -> do
-                            putStrLn $ "  SKIP: double-ratchet-corrupted-ct (encrypt error: " ++ show err ++ ")"
-                            return True
+                            putStrLn $ "  FAIL: double-ratchet-corrupted-ct (encrypt error: " ++ show err ++ ")"
+                            return False
                         Right (_aliceState', header, ct, tag) -> do
                             -- Bob's state
                             bobState <- ratchetInitBob sharedSecret spkSecret
@@ -500,10 +507,12 @@ testDoubleRatchetCorruptedCiphertext = do
                             -- Bob tries to decrypt the corrupted ciphertext
                             decResult <- ratchetDecrypt bobState header corruptedCT tag
                             case decResult of
-                                Left _err -> do
-                                    -- Error means rejection — pass
-                                    putStrLn "  PASS: double-ratchet-corrupted-ct (rejected via error)"
-                                    return True
+                                -- GCM authentication failure is Right Nothing; a
+                                -- ratchet error is not a rejection of the
+                                -- ciphertext (audit M1).
+                                Left err -> do
+                                    putStrLn ("  FAIL: double-ratchet-corrupted-ct (ratchet error: " ++ show err ++ ")")
+                                    return False
                                 Right Nothing -> do
                                     -- Nothing means GCM auth failed — pass
                                     putStrLn "  PASS: double-ratchet-corrupted-ct (rejected)"
@@ -562,23 +571,24 @@ testDoubleRatchetWrongSession = do
             mAliceState_A <- ratchetInitAlice ss_A (kpPublic spk_A) (BS.replicate 32 0x17)
             case mAliceState_A of
                 Nothing -> do
-                    putStrLn "  SKIP: double-ratchet-wrong-session (ratchet init A failed)"
-                    return True
+                    putStrLn "  FAIL: double-ratchet-wrong-session (ratchet init A failed)"
+                    return False
                 Just aliceState_A -> do
                     -- Alice A encrypts a message
                     encResult <- ratchetEncrypt aliceState_A (BS.pack [0x53, 0x65, 0x63, 0x72, 0x65, 0x74])
                     case encResult of
                         Left err -> do
-                            putStrLn $ "  SKIP: double-ratchet-wrong-session (encrypt error: " ++ show err ++ ")"
-                            return True
+                            putStrLn $ "  FAIL: double-ratchet-wrong-session (encrypt error: " ++ show err ++ ")"
+                            return False
                         Right (_st', header, ct, tag) -> do
                             -- Bob B tries to decrypt with session B's state
                             bobState_B <- ratchetInitBob ss_B spkSecret_B
                             decResult <- ratchetDecrypt bobState_B header ct tag
                             case decResult of
-                                Left _err -> do
-                                    putStrLn "  PASS: double-ratchet-wrong-session (rejected via error)"
-                                    return True
+                                Left err -> do
+                                    putStrLn ("  FAIL: double-ratchet-wrong-session (ratchet error: "
+                                              ++ show err ++ ")")
+                                    return False
                                 Right Nothing -> do
                                     putStrLn "  PASS: double-ratchet-wrong-session (rejected)"
                                     return True
@@ -586,5 +596,5 @@ testDoubleRatchetWrongSession = do
                                     putStrLn "  FAIL: double-ratchet-wrong-session (accepted — should have rejected!)"
                                     return False
         _ -> do
-            putStrLn "  SKIP: double-ratchet-wrong-session (X3DH setup failed)"
-            return True
+            putStrLn "  FAIL: double-ratchet-wrong-session (X3DH setup failed)"
+            return False
