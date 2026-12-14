@@ -53,7 +53,7 @@ import System.Posix.Files (setFileMode, ownerReadMode, ownerWriteMode, unionFile
 import System.Posix.Types ()
 
 import qualified UmbraVox.Storage.SQLite3 as SQL
-import UmbraVox.Storage.Encryption (StorageKey, encryptField, decryptField, isEncryptedField)
+import UmbraVox.Storage.Encryption (StorageKey, decodeHexStrict, encryptField, decryptField, isEncryptedField)
 import UmbraVox.Storage.Schema (schemaStatements)
 
 ------------------------------------------------------------------------
@@ -437,7 +437,15 @@ loadTrustedKeys db =
             rows <- collectRows stmt $ \s -> do
                 hexPk <- SQL.columnText s 0
                 lbl   <- SQL.columnText s 1
-                case fromHex (C8.pack hexPk) of
+                -- Finding:     IB-011 — the local hex decoder mapped every
+                --              non-hex byte to 0 although it promised
+                --              Nothing on invalid input.
+                -- Vulnerability: a malformed pubkey row ("GG" * 32) loaded as
+                --              a 32-byte key of zeros and passed the length
+                --              check below, entering the trusted-key list.
+                -- Fix:         the storage layer's one strict decoder.
+                -- Verified:    M11HighKeyImpl IB-011 (decodeHexStrict).
+                case decodeHexStrict (C8.pack hexPk) of
                     Just pk -> pure (pk, lbl)
                     Nothing -> pure (BS.empty, lbl)
             -- M35B: reject malformed keys (not exactly 32 bytes) at load time
@@ -485,18 +493,3 @@ toHex = BS.concatMap (\b -> BS.pack [hexNibble (b `div` 16), hexNibble (b `mod` 
         | n < 10    = n + 0x30  -- '0'
         | otherwise = n + 0x57  -- 'a' - 10
 
--- | Decode a hexadecimal 'ByteString'. Returns 'Nothing' on invalid input.
-fromHex :: ByteString -> Maybe ByteString
-fromHex bs
-    | odd (BS.length bs) = Nothing
-    | otherwise = Just (BS.pack (go (BS.unpack bs)))
-  where
-    go [] = []
-    go (a:b:rest) = (unhex a * 16 + unhex b) : go rest
-    go [_] = []
-    unhex :: Word8 -> Word8
-    unhex w
-        | w >= 0x30 && w <= 0x39 = w - 0x30
-        | w >= 0x41 && w <= 0x46 = w - 0x37
-        | w >= 0x61 && w <= 0x66 = w - 0x57
-        | otherwise              = 0

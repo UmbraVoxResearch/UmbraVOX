@@ -18,6 +18,7 @@ module UmbraVox.Storage.Encryption
     , encryptField
     , decryptField
     , isEncryptedField
+    , decodeHexStrict
     ) where
 
 import Data.ByteString (ByteString)
@@ -224,7 +225,7 @@ decryptField _ input
 decryptField (StorageKey keySB) input = do
     keyBS <- toByteString keySB
     let hexPart = drop (length encPrefix) input
-    case fromHex (C8.pack hexPart) of
+    case decodeHexStrict (C8.pack hexPart) of
         Nothing  -> pure Nothing
         Just raw -> decryptRaw keyBS raw
 
@@ -261,9 +262,11 @@ toHex = BS.concatMap (\b -> BS.pack [hexNibble (b `div` 16), hexNibble (b `mod` 
         | n < 10    = n + 0x30  -- '0'
         | otherwise = n + 0x57  -- 'a' - 10
 
--- | Decode a hexadecimal 'ByteString'.  Returns 'Nothing' on invalid input.
-fromHex :: ByteString -> Maybe ByteString
-fromHex bs
+-- | Decode a hexadecimal 'ByteString'.  Returns 'Nothing' on invalid input:
+-- an odd length or any byte that is not a hex digit (the one hex decoder of
+-- the storage layer; UmbraVox.Storage.Anthony uses it too).
+decodeHexStrict :: ByteString -> Maybe ByteString
+decodeHexStrict bs
     | odd (BS.length bs) = Nothing
     | not (BS.all isHexChar bs) = Nothing
     | otherwise = Just (BS.pack (go (BS.unpack bs)))

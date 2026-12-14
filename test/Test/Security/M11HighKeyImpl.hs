@@ -43,6 +43,7 @@ import UmbraVox.Crypto.StealthAddress (generateStealthKeys, skScanPublic, skSpen
 import UmbraVox.Network.PeerExchange (decodePeerList)
 import UmbraVox.Protocol.CBOR (decodeMessage)
 import UmbraVox.Crypto.Export (encryptExport, decryptExport)
+import UmbraVox.Storage.Encryption (decodeHexStrict)
 
 ------------------------------------------------------------------------
 -- Top-level runner
@@ -620,77 +621,33 @@ testIB008EmptyByteStringCrypto = do
 --              causes wrong key lookups, allowing peer impersonation if
 --              the resulting zero-padded fingerprint matches any stored
 --              peer's fingerprint.
--- Fix:         fromHex (Anthony.hs) returns Nothing for any input
---              containing a byte that is not in [0-9], [A-F], or [a-f].
---              NOTE: the current implementation uses unhex which maps
---              out-of-range bytes to 0 (unhex _ = 0 in the otherwise
---              branch), and returns Just with the silently-zeroed bytes.
---              This test documents the current behaviour: fromHex returns
---              Just even for invalid hex chars, treating them as 0.  This
---              is a known gap; the fix is to make unhex return Maybe Word8
---              and propagate the failure.
--- Verified:    Calls the module-internal fromHex via a local reimplementation
---              that matches the audited Anthony.hs behaviour.  Documents
---              that non-hex input currently returns Just (not Nothing),
---              and records this as an INFO gap.
+--              The decoder did exactly that: it mapped out-of-range bytes
+--              to 0 and returned Just the zeroed bytes.
+-- Fix:         The storage layer has one strict decoder,
+--              UmbraVox.Storage.Encryption.decodeHexStrict, used by
+--              Anthony.loadTrustedKeys: an odd length or any non-hex byte
+--              is Nothing.
+-- Verified:    This test calls decodeHexStrict itself (the former version
+--              tested a local copy of the old code and passed on the
+--              defect with an INFO line, audit M2).
 ------------------------------------------------------------------------
-
--- | Local reimplementation of Anthony.fromHex for white-box testing.
--- Matches the production implementation in Anthony.hs (lines 295-308).
--- unhex maps out-of-range bytes to 0, so invalid hex returns Just zeroed.
-localFromHex :: ByteString -> Maybe ByteString
-localFromHex bs
-    | odd (BS.length bs) = Nothing
-    | otherwise = Just (BS.pack (go (BS.unpack bs)))
-  where
-    go [] = []
-    go (a:b:rest) = (unhex a * 16 + unhex b) : go rest
-    go [_] = []
-    unhex w
-        | w >= 0x30 && w <= 0x39 = w - 0x30  -- '0'..'9'
-        | w >= 0x41 && w <= 0x46 = w - 0x37  -- 'A'..'F'
-        | w >= 0x61 && w <= 0x66 = w - 0x57  -- 'a'..'f'
-        | otherwise              = 0          -- non-hex: silently zero
 
 testIB011FromHexInvalid :: IO Bool
 testIB011FromHexInvalid = do
-    -- Valid hex: should return Just
-    ok1 <- assertEq "IB-011 fromHex valid hex: returns Just"
-               True (localFromHex (C8.pack "deadbeef") /= Nothing)
-
-    -- Odd-length input: returns Nothing (length guard fires first)
-    ok2 <- assertEq "IB-011 fromHex odd-length input: returns Nothing"
-               Nothing (localFromHex (C8.pack "abc"))
-
-    -- Empty input: returns Just BS.empty (length = 0, even)
-    ok3 <- assertEq "IB-011 fromHex empty input: returns Just BS.empty"
-               (Just BS.empty) (localFromHex BS.empty)
-
-    -- Non-hex chars (e.g. 'XY'): current impl silently zeros → Just "\x00"
-    -- This documents the known gap: should ideally be Nothing.
-    let nonHexResult = localFromHex (C8.pack "XY")
-    ok4 <- case nonHexResult of
-        Nothing -> do
-            putStrLn "  PASS: IB-011 fromHex non-hex chars: returns Nothing (gap fixed)"
-            pure True
-        Just zeroed -> do
-            if zeroed == BS.singleton 0x00
-                then do
-                    putStrLn "  INFO: IB-011 fromHex non-hex chars: returns Just (zeroed)"
-                    putStrLn "  INFO: IB-011 known gap — unhex maps invalid chars to 0 instead of failing"
-                    putStrLn "  INFO: IB-011 fix: make unhex return Maybe Word8 and propagate failure"
-                    pure True   -- Document the gap; not a regression until fix lands.
-                else do
-                    putStrLn $ "  FAIL: IB-011 fromHex non-hex chars: unexpected result " ++ show zeroed
-                    pure False
-
-    -- 'GG' — both bytes out of hex range
-    let ggResult = localFromHex (C8.pack "GG")
-    ok5 <- case ggResult of
-        Nothing -> putStrLn "  PASS: IB-011 fromHex 'GG': Nothing" >> pure True
-        Just _  -> putStrLn "  INFO: IB-011 fromHex 'GG': Just (zeroed, known gap)" >> pure True
-
-    pure (ok1 && ok2 && ok3 && ok4 && ok5)
+    ok1 <- assertEq "IB-011 decodeHexStrict valid hex"
+               (Just (BS.pack [0xde, 0xad, 0xbe, 0xef])) (decodeHexStrict (C8.pack "deadBEEF"))
+    ok2 <- assertEq "IB-011 decodeHexStrict odd length: Nothing"
+               Nothing (decodeHexStrict (C8.pack "abc"))
+    ok3 <- assertEq "IB-011 decodeHexStrict empty input: Just BS.empty"
+               (Just BS.empty) (decodeHexStrict BS.empty)
+    ok4 <- assertEq "IB-011 decodeHexStrict non-hex 'XY': Nothing"
+               Nothing (decodeHexStrict (C8.pack "XY"))
+    ok5 <- assertEq "IB-011 decodeHexStrict 'GG': Nothing"
+               Nothing (decodeHexStrict (C8.pack "GG"))
+    -- One bad byte among 64 valid ones (a 32-byte key row) is refused.
+    ok6 <- assertEq "IB-011 decodeHexStrict 32-byte key with one 'g': Nothing"
+               Nothing (decodeHexStrict (C8.pack (replicate 63 'a' ++ "g")))
+    pure (ok1 && ok2 && ok3 && ok4 && ok5 && ok6)
 
 ------------------------------------------------------------------------
 -- IB-012: SQLite timeout constant is 10 seconds
