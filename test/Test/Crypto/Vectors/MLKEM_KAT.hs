@@ -13,7 +13,9 @@
 --
 -- Vectors whose inputs this API does not accept (a key, seed or ciphertext of
 -- the wrong length; result "invalid", no expected output) are counted and
--- reported, never executed.
+-- reported, never executed.  The 100 encapsulation vectors with a key that is
+-- not reduced (a coefficient >= q) are executed: they must be rejected
+-- (FIPS 203 section 7.2, UVX-SEC-001 D3).
 --
 -- This suite fails closed (UVX-SEC-001.11, audit H1): a missing or altered
 -- file, a parse failure, a vector count that differs from the pinned counts,
@@ -37,6 +39,7 @@ import UmbraVox.Crypto.MLKEM
     , mlkemKeyGen
     )
 import UmbraVox.Crypto.SHA256 (sha256)
+import Data.Maybe (isNothing)
 
 ------------------------------------------------------------------------
 -- Pinned corpus
@@ -57,6 +60,8 @@ data CorpusFile = CorpusFile
     , cfTests :: Integer
     , cfValid :: Int
     , cfInvalid :: Int
+    , cfRejected :: Int
+      -- ^ invalid vectors executed: the API must reject their input
     }
 
 keyGenFile :: CorpusFile
@@ -66,6 +71,7 @@ keyGenFile = CorpusFile
     , cfTests = 100
     , cfValid = 100
     , cfInvalid = 0
+    , cfRejected = 0
     }
 
 encapsFile :: CorpusFile
@@ -75,6 +81,7 @@ encapsFile = CorpusFile
     , cfTests = 265
     , cfValid = 133
     , cfInvalid = 132
+    , cfRejected = 100
     }
 
 decapsFile :: CorpusFile
@@ -84,6 +91,7 @@ decapsFile = CorpusFile
     , cfTests = 193
     , cfValid = 153
     , cfInvalid = 40
+    , cfRejected = 0
     }
 
 -- ML-KEM-768 lengths in bytes (FIPS 203).
@@ -123,13 +131,22 @@ checkKeyGen vector = case (kvSeed vector, kvEk vector, kvDk vector) of
             Just (mlkemKeyGen (BS.take 32 seed) (BS.drop 32 seed) == (MLKEMEncapKey ek, MLKEMDecapKey dk))
     _ -> Nothing
 
+-- | A valid vector must encapsulate to its known answer.  An invalid vector
+-- whose key and message have the API's lengths ("Public key not reduced":
+-- a coefficient >= q) must be rejected: 'mlkemEncaps' gives 'Nothing'
+-- (FIPS 203 section 7.2, UVX-SEC-001 D3).
 checkEncaps :: KatVector -> Maybe Bool
-checkEncaps vector = case (kvEk vector, kvM vector, kvC vector, kvK vector) of
-    (Just ek, Just m, Just c, Just k)
+checkEncaps vector = case (kvResult vector, kvEk vector, kvM vector, kvC vector, kvK vector) of
+    ("valid", Just ek, Just m, Just c, Just k)
         | BS.length ek == encapsKeyLength
         , BS.length m == sharedSecretLength ->
-            let (MLKEMCiphertext c', k') = mlkemEncaps (MLKEMEncapKey ek) m
-            in Just (c' == c && k' == k)
+            Just $ case mlkemEncaps (MLKEMEncapKey ek) m of
+                Just (MLKEMCiphertext c', k') -> c' == c && k' == k
+                Nothing -> False
+    ("invalid", Just ek, Just m, Nothing, Nothing)
+        | BS.length ek == encapsKeyLength
+        , BS.length m == sharedSecretLength ->
+            Just (isNothing (mlkemEncaps (MLKEMEncapKey ek) m))
     _ -> Nothing
 
 checkDecaps :: KatVector -> Maybe Bool
@@ -413,9 +430,11 @@ runCorpus spec check (Right corpus) = do
         notExecuted = length [ () | Nothing <- results ]
         countsOk =
             cValid corpus == cfValid spec && cInvalid corpus == cfInvalid spec && cOther corpus == 0
-        ok = countsOk && failed == 0 && executed == cfValid spec && notExecuted == cfInvalid spec
+        ok = countsOk && failed == 0 && executed == cfValid spec + cfRejected spec
+             && notExecuted == cfInvalid spec - cfRejected spec
     putStrLn ("  " ++ cfName spec ++ ": " ++ show (executed - failed) ++ "/" ++ show executed
-              ++ " known answers match; " ++ show notExecuted
+              ++ " known answers and rejections match (" ++ show (cfRejected spec)
+              ++ " invalid inputs expected to be rejected); " ++ show notExecuted
               ++ " vectors hold inputs this API does not accept and were not executed; the file holds "
               ++ show (cValid corpus) ++ " valid, " ++ show (cInvalid corpus) ++ " invalid and "
               ++ show (cOther corpus) ++ " other results (pinned: " ++ show (cfValid spec)
@@ -431,5 +450,6 @@ runVector name check vector = case check vector of
         ok <- evaluate outcome
         unless ok $
             putStrLn ("  FAIL: " ++ name ++ " test " ++ show (kvId vector) ++ " ("
-                      ++ kvResult vector ++ "): the output differs from the known answer")
+                      ++ kvResult vector ++ "): the output differs from the known answer, "
+                      ++ "or an input that must be rejected was accepted")
         pure (Just ok)

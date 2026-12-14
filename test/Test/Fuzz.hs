@@ -200,7 +200,7 @@ fuzzMLKEM = checkProperty "ML-KEM: encaps/decaps round-trip" iterations prop
             (z, g2)      = nextBytes 32 g1
             (m, _)       = nextBytes 32 g2
             (ek, dk)     = mlkemKeyGen d z
-            (ct, ssEnc)  = mlkemEncaps ek m
+            (ct, ssEnc)  = requireJust "valid encapsulation key" (mlkemEncaps ek m)
             ssDec        = mlkemDecaps dk ct
         in ssEnc == ssDec && BS.length ssEnc == 32
 

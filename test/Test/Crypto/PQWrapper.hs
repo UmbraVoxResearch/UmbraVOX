@@ -5,7 +5,7 @@ module Test.Crypto.PQWrapper (runTests) where
 
 import qualified Data.ByteString as BS
 
-import Test.Util (nextBytes, mkPRNG)
+import Test.Util (nextBytes, mkPRNG, requireJust)
 import UmbraVox.Crypto.MLKEM
     ( MLKEMEncapKey(..), MLKEMDecapKey(..), mlkemKeyGen )
 import UmbraVox.Crypto.PQWrapper (pqEncrypt, pqDecrypt)
@@ -48,7 +48,7 @@ testRoundTrip = do
         (z, _g2) = nextBytes 32 g1
         (ekBS, dkBS) = makeKeypair d z
         plaintext = BS.pack [0x48, 0x65, 0x6c, 0x6c, 0x6f]  -- "Hello"
-    ciphertext <- pqEncrypt ekBS plaintext
+    ciphertext <- requireJust "valid encapsulation key" <$> pqEncrypt ekBS plaintext
     result <- pqDecrypt dkBS ciphertext
     case result of
         Just got | got == plaintext -> do
@@ -72,7 +72,7 @@ testWrongKey = do
         (ekBS1, _dkBS1) = makeKeypair d1 z1
         (_ekBS2, dkBS2) = makeKeypair d2 z2
         plaintext = BS.pack [0x54, 0x65, 0x73, 0x74]  -- "Test"
-    ciphertext <- pqEncrypt ekBS1 plaintext
+    ciphertext <- requireJust "valid encapsulation key" <$> pqEncrypt ekBS1 plaintext
     result <- pqDecrypt dkBS2 ciphertext
     case result of
         Nothing -> do
@@ -90,7 +90,7 @@ testTruncatedCiphertext = do
         (z, _g2) = nextBytes 32 g1
         (ekBS, dkBS) = makeKeypair d z
         plaintext = BS.pack [0x41, 0x42, 0x43]
-    ciphertext <- pqEncrypt ekBS plaintext
+    ciphertext <- requireJust "valid encapsulation key" <$> pqEncrypt ekBS plaintext
     let -- Truncate to less than kemCtLen (1088) + gcmTagLen (16)
         truncated = BS.take 1000 ciphertext
     result <- pqDecrypt dkBS truncated
@@ -110,7 +110,7 @@ testEmptyPlaintext = do
         (z, _g2) = nextBytes 32 g1
         (ekBS, dkBS) = makeKeypair d z
         plaintext = BS.empty
-    ciphertext <- pqEncrypt ekBS plaintext
+    ciphertext <- requireJust "valid encapsulation key" <$> pqEncrypt ekBS plaintext
     result <- pqDecrypt dkBS ciphertext
     case result of
         Just got | BS.null got -> do
@@ -131,7 +131,7 @@ testLargePlaintext = do
         (z, g2)  = nextBytes 32 g1
         (ekBS, dkBS) = makeKeypair d z
         (plaintext, _g3) = nextBytes 4096 g2
-    ciphertext <- pqEncrypt ekBS plaintext
+    ciphertext <- requireJust "valid encapsulation key" <$> pqEncrypt ekBS plaintext
     result <- pqDecrypt dkBS ciphertext
     case result of
         Just got | got == plaintext -> do

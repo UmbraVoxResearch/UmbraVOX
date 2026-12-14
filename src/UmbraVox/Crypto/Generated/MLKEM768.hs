@@ -17,7 +17,7 @@ import qualified UmbraVox.Crypto.MLKEM as Reference
 mlkemKeyGen :: ByteString -> ByteString -> (MLKEMEncapKey, MLKEMDecapKey)
 mlkemKeyGen = Reference.mlkemKeyGen
 
-mlkemEncaps :: MLKEMEncapKey -> ByteString -> (MLKEMCiphertext, ByteString)
+mlkemEncaps :: MLKEMEncapKey -> ByteString -> Maybe (MLKEMCiphertext, ByteString)
 mlkemEncaps = Reference.mlkemEncaps
 
 mlkemDecaps :: MLKEMDecapKey -> MLKEMCiphertext -> ByteString

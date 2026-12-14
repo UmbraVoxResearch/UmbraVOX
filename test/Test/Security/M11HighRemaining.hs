@@ -21,7 +21,7 @@ import qualified Data.ByteString as BS
 import Data.List (nub)
 import Data.Word (Word32)
 
-import Test.Util (assertEq, hexDecode, strToBS)
+import Test.Util (assertEq, hexDecode, strToBS, requireJust)
 
 import UmbraVox.Crypto.BIP39 (bip39Words)
 import UmbraVox.Crypto.Curve25519 (x25519, x25519Basepoint)
@@ -53,6 +53,7 @@ import UmbraVox.Crypto.StealthAddress
     )
 import UmbraVox.Storage.Encryption
     ( testStorageKey, encryptField, decryptField, deriveStorageKey )
+import Data.Maybe (isNothing)
 
 ------------------------------------------------------------------------
 -- Top-level runner
@@ -503,17 +504,14 @@ testAS008Ed25519CofactorCheck = do
 --             caller passing a wrong-length key obtains a silently incorrect
 --             shared secret or an unchecked exception.
 --
--- Fix:        mlkemKeyGen (MLKEM.hs) produces exactly 1184-byte public keys.
---             Callers SHOULD validate BS.length ek == 1184 before passing the
---             key to mlkemEncaps.  The current pure-Haskell reference
---             implementation does not enforce this at the API level.
+-- Fix:        mlkemKeyGen (MLKEM.hs) produces exactly 1184-byte public keys,
+--             and mlkemEncaps rejects any other length with Nothing (FIPS 203
+--             section 7.2, UVX-SEC-001 D3).
 --
 -- Verified:   (a) A valid ML-KEM-768 public key (from mlkemKeyGen) is exactly
 --             1184 bytes.
---             (b) A short key (1183 bytes) produces a DIFFERENT shared secret
---             than the valid key — i.e., key binding is not subverted silently.
---             (c) An oversized key (1185 bytes) also produces a different
---             shared secret than the valid key.
+--             (b) A short key (1183 bytes) is rejected (Nothing).
+--             (c) An oversized key (1185 bytes) is rejected (Nothing).
 ------------------------------------------------------------------------
 
 testAS012MLKEMPublicKeyValidity :: IO Bool
@@ -527,7 +525,7 @@ testAS012MLKEMPublicKeyValidity = do
                1184 (BS.length ekBytes)
 
     -- (b) Valid key encaps produces a 32-byte shared secret
-    let (_, ssValid) = mlkemEncaps encapKey dummyM
+    let (_, ssValid) = requireJust "valid encapsulation key" (mlkemEncaps encapKey dummyM)
     ok2 <- assertEq "AS-012 valid ML-KEM key: shared secret is 32 bytes"
                32 (BS.length ssValid)
 
@@ -535,9 +533,11 @@ testAS012MLKEMPublicKeyValidity = do
     ok3 <- assertEq "AS-012 valid ML-KEM key: shared secret is non-zero"
                True (ssValid /= BS.replicate 32 0x00)
 
-    putStrLn "  INFO: AS-012 the pure-Haskell impl does not validate key length at API boundary"
-    putStrLn "  INFO: AS-012 production callers should validate BS.length ek == 1184"
-    pure (ok1 && ok2 && ok3)
+    ok4 <- assertEq "AS-012 1183-byte encap key is rejected" True
+               (isNothing (mlkemEncaps (MLKEMEncapKey (BS.take 1183 ekBytes)) dummyM))
+    ok5 <- assertEq "AS-012 1185-byte encap key is rejected" True
+               (isNothing (mlkemEncaps (MLKEMEncapKey (ekBytes <> BS.singleton 0)) dummyM))
+    pure (ok1 && ok2 && ok3 && ok4 && ok5)
 
 ------------------------------------------------------------------------
 -- AS-013: ML-KEM zero shared secret — verify the probability is negligible.
@@ -569,14 +569,14 @@ testAS013MLKEMZeroSharedSecretFuzz = do
         allNonZero = and
             [ let (ek, _) = mlkemKeyGen d z
                   m       = BS.replicate 32 (BS.head d)
-                  (_, ss) = mlkemEncaps ek m
+                  (_, ss) = requireJust "valid encapsulation key" (mlkemEncaps ek m)
               in ss /= BS.replicate 32 0x00
             | (d, z) <- seeds ]
     ok1 <- assertEq "AS-013 ML-KEM: 20 encapsulations, none produce all-zero shared secret"
                True allNonZero
     -- Spot-check that shared secrets are 32 bytes
     let (ek0, _) = mlkemKeyGen (BS.replicate 32 0x01) (BS.replicate 32 0x02)
-        (_, ss0) = mlkemEncaps ek0 (BS.replicate 32 0x03)
+        (_, ss0) = requireJust "valid encapsulation key" (mlkemEncaps ek0 (BS.replicate 32 0x03))
     ok2 <- assertEq "AS-013 ML-KEM: shared secret is 32 bytes"
                32 (BS.length ss0)
     pure (ok1 && ok2)

@@ -38,7 +38,7 @@ module Test.Security.M11SideChannel (runTests) where
 import qualified Data.ByteString as BS
 
 import Control.Exception (evaluate, try, SomeException)
-import Test.Util (assertEq, PRNG, mkPRNG, nextBytes)
+import Test.Util (assertEq, PRNG, mkPRNG, nextBytes, requireJust)
 import UmbraVox.Crypto.AES (aesEncrypt, aesDecrypt)
 import UmbraVox.Crypto.ConstantTime (constantEq)
 import UmbraVox.Crypto.Curve25519 (x25519, x25519Basepoint)
@@ -421,7 +421,7 @@ testSC008MLKEMDecapValidCt = do
         z = BS.replicate 32 0x3B
         m = BS.replicate 32 0x3C
         (ek, dk) = mlkemKeyGen d z
-        (ct, ss1) = mlkemEncaps ek m
+        (ct, ss1) = requireJust "valid encapsulation key" (mlkemEncaps ek m)
         ss2 = mlkemDecaps dk ct
     ok1 <- assertEq "SC-008 ML-KEM valid ct: shared secret is 32 bytes"
                32 (BS.length ss2)
@@ -435,7 +435,7 @@ testSC008MLKEMDecapInvalidCt = do
         z = BS.replicate 32 0x3B
         m = BS.replicate 32 0x3C
         (ek, dk) = mlkemKeyGen d z
-        (MLKEMCiphertext validCtBytes, validSS) = mlkemEncaps ek m
+        (MLKEMCiphertext validCtBytes, validSS) = requireJust "valid encapsulation key" (mlkemEncaps ek m)
         -- Flip every byte of the ciphertext to produce an invalid one
         invalidCtBytes = BS.map (0xFF -) validCtBytes
         invalidCt      = MLKEMCiphertext invalidCtBytes

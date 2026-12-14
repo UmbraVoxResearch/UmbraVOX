@@ -51,7 +51,7 @@ testRoundTripSeedA = do
         z  = BS.pack [fromIntegral (255 - i) | i <- [0..31 :: Int]]
         m  = BS.pack [fromIntegral (i * 7 `mod` 256) | i <- [0..31 :: Int]]
         (ek, dk)    = mlkemKeyGen d z
-        (ct, ssEnc) = mlkemEncaps ek m
+        (ct, ssEnc) = requireJust "valid encapsulation key" (mlkemEncaps ek m)
         ssDec       = mlkemDecaps dk ct
     if ssEnc == ssDec
         then putStrLn "  PASS: Round-trip seed-A (0..31)" >> pure True
@@ -67,7 +67,7 @@ testRoundTripSeedB = do
         z  = BS.pack (replicate 32 0x55)
         m  = BS.pack (replicate 32 0xCC)
         (ek, dk)    = mlkemKeyGen d z
-        (ct, ssEnc) = mlkemEncaps ek m
+        (ct, ssEnc) = requireJust "valid encapsulation key" (mlkemEncaps ek m)
         ssDec       = mlkemDecaps dk ct
     if ssEnc == ssDec
         then putStrLn "  PASS: Round-trip seed-B (0xAA/0x55)" >> pure True
@@ -83,7 +83,7 @@ testRoundTripSeedC = do
         z  = BS.pack (replicate 32 0x01)
         m  = BS.pack (replicate 32 0x42)
         (ek, dk)    = mlkemKeyGen d z
-        (ct, ssEnc) = mlkemEncaps ek m
+        (ct, ssEnc) = requireJust "valid encapsulation key" (mlkemEncaps ek m)
         ssDec       = mlkemDecaps dk ct
     if ssEnc == ssDec
         then putStrLn "  PASS: Round-trip seed-C (0xFF/0x01)" >> pure True
@@ -124,7 +124,7 @@ withKEM f = do
         z  = BS.pack (replicate 32 0x20)
         m  = BS.pack (replicate 32 0x30)
         (ek, dk) = mlkemKeyGen d z
-        (ct, ssEnc) = mlkemEncaps ek m
+        (ct, ssEnc) = requireJust "valid encapsulation key" (mlkemEncaps ek m)
     f ct ssEnc dk
 
 testImplicitRejectionByte0 :: IO Bool

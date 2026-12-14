@@ -2526,8 +2526,13 @@ No entry is assurance by itself; the release gate is
   0 failed, 12 accepted deviations per build, `PASS WITH ACCEPTED
   DEVIATIONS`, wrapper exit 0 (source `e2b08f17+dirty`, the change itself).
   D6 points 1–4 corrected the same day (Coq 25/25 checked in the dev VM).
+- **D3 implemented in Haskell (2026-12-14):** `mlkemEncaps` rejects a key
+  that fails FIPS 203 section 7.2 (`Nothing`); PQXDH and `pqEncrypt`
+  propagate it; the KAT suite requires the rejection of the 100
+  non-reduced corpus keys. `./uv test`: the known failures only.
 - **State of this entry:** remediation in the tree; production release stays
-  blocked. Open: (a) implementing D3, D4, D5 and T02 and the audit fixes;
+  blocked. Open: (a) implementing D4, D5 and T02, the D3 check in the
+  extracted ML-KEM-768, and the audit fixes;
   (b) the hosted run of the gate; (c) the upstream report (owner) and WP-15,
   which must accept the D1 allowlist.
   See "Known open work" item 12. Handoff notes:

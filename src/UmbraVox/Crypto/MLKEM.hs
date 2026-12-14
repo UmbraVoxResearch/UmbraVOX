@@ -14,6 +14,7 @@ module UmbraVox.Crypto.MLKEM
     , MLKEMCiphertext(..)
     , mlkemKeyGen
     , mlkemEncaps
+    , mlkemEncapKeyValid
     , mlkemDecaps
     -- Internal (exported for testing/verification)
     , kpkeKeyGen
@@ -567,12 +568,37 @@ mlkemKeyGen d z =
         fullDK = dk `BS.append` ek `BS.append` ekHash `BS.append` z
     in (MLKEMEncapKey ek, MLKEMDecapKey fullDK)
 
--- | ML-KEM.Encaps (Algorithm 16): deterministic encapsulation.
-mlkemEncaps :: MLKEMEncapKey -> ByteString -> (MLKEMCiphertext, ByteString)
-mlkemEncaps (MLKEMEncapKey ek) m =
-    let (sharedSecret, r) = hashG (m `BS.append` hashH ek)
-        ct = kpkeEncrypt ek m r
-    in (MLKEMCiphertext ct, sharedSecret)
+-- | The encapsulation key checks of FIPS 203, section 7.2: the key is
+-- 384k + 32 bytes long, and every 12-bit coefficient of its first 384k bytes
+-- is below q, i.e. ByteEncode_12(ByteDecode_12(ek)) = ek (the modulus
+-- check).  The key is public, so the check need not be constant-time.
+-- (UVX-SEC-001 D3, owner decision of 2026-12-14.)
+--
+-- ByteEncode_12 packs two coefficients into three bytes, little-endian:
+-- c0 = b0 + 256 * (b1 mod 16) and c1 = (b1 div 16) + 16 * b2, so the check
+-- reads each group of three bytes of the 384k-byte prefix once.
+mlkemEncapKeyValid :: MLKEMEncapKey -> Bool
+mlkemEncapKeyValid (MLKEMEncapKey ek) =
+    BS.length ek == _K * 384 + 32 && all reduced [0, 3 .. _K * 384 - 3]
+  where
+    byte :: Int -> Int
+    byte = fromIntegral . BS.index ek
+    reduced j =
+        let b0 = byte j
+            b1 = byte (j + 1)
+            b2 = byte (j + 2)
+        in b0 + 256 * (b1 .&. 0x0F) < _Q && (b1 `shiftR` 4) + 16 * b2 < _Q
+
+-- | ML-KEM.Encaps (Algorithm 16): deterministic encapsulation.  'Nothing'
+-- when the encapsulation key fails the checks of FIPS 203, section 7.2
+-- ('mlkemEncapKeyValid'); then nothing is encapsulated.
+mlkemEncaps :: MLKEMEncapKey -> ByteString -> Maybe (MLKEMCiphertext, ByteString)
+mlkemEncaps key@(MLKEMEncapKey ek) m
+    | not (mlkemEncapKeyValid key) = Nothing
+    | otherwise =
+        let (sharedSecret, r) = hashG (m `BS.append` hashH ek)
+            ct = kpkeEncrypt ek m r
+        in Just (MLKEMCiphertext ct, sharedSecret)
 
 -- | ML-KEM.Decaps (Algorithm 17): decapsulation with implicit rejection.
 mlkemDecaps :: MLKEMDecapKey -> MLKEMCiphertext -> ByteString

@@ -202,9 +202,14 @@ initSession aliceIK bundle ekSecret mlkemRand = do
             -- the bridge currently delegates to the reference — see
             -- FFI.MLKEM768 and MVP-CR-03 / D06-B for the extraction that
             -- replaces it)
-            (!pqCt, !pqSS) <- MLKEMFFI.mlkemEncaps (pqpkbPQPreKey bundle) mlkemRand
-            -- M23.3.2: validate ML-KEM encapsulation output
-            if BS.length pqSS /= 32 || constantEq pqSS (BS.replicate 32 0)
+            -- A key that fails the FIPS 203 checks gives 'Nothing'
+            -- (UVX-SEC-001 D3): no session is established.
+            mEncaps <- MLKEMFFI.mlkemEncaps (pqpkbPQPreKey bundle) mlkemRand
+            case mEncaps of
+              Nothing -> pure Nothing
+              Just (!pqCt, !pqSS) ->
+               -- M23.3.2: validate ML-KEM encapsulation output
+               if BS.length pqSS /= 32 || constantEq pqSS (BS.replicate 32 0)
                 then pure Nothing
                 else do
                     masterSecret <- derivePQSecret dh1 dh2 dh3 mDh4' pqSS pqCt

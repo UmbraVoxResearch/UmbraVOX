@@ -22,6 +22,7 @@ module Test.Util
     , checkPropertyIO
       -- * Test helpers
     , assertEq
+    , requireJust
       -- * Exception capture
     , captureSync
       -- * Temp directory
@@ -33,6 +34,7 @@ import Data.Bits ((.&.), shiftR, xor)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
 import Data.Char (digitToInt, intToDigit)
+import Data.Maybe (fromMaybe)
 import Data.Word (Word8, Word32, Word64)
 import System.Directory (createDirectoryIfMissing, getTemporaryDirectory)
 import System.Environment (lookupEnv)
@@ -147,6 +149,12 @@ checkPropertyIO name n prop = go 0 (mkPRNG 42)
 ------------------------------------------------------------------------
 
 -- | Assert two values are equal, printing a message on failure.
+-- | The value of a 'Just' that a test needs as a precondition, such as the
+-- encapsulation of a valid ML-KEM key.  'Nothing' aborts the test with an
+-- exception, which the harness reports as a named failure (never a pass).
+requireJust :: String -> Maybe a -> a
+requireJust what = fromMaybe (error ("test precondition failed: " ++ what ++ " gave Nothing"))
+
 assertEq :: (Eq a, Show a) => String -> a -> a -> IO Bool
 assertEq name expected got =
     if expected == got

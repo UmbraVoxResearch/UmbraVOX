@@ -7,11 +7,14 @@
 module Test.Crypto.MLKEM (runTests) where
 
 import Data.Array (Array, listArray, (!))
+import Data.Bits ((.&.), (.|.), shiftL, shiftR)
 import qualified Data.ByteString as BS
+import Data.Maybe (isJust, isNothing)
 
 import Test.Util
 import UmbraVox.Crypto.MLKEM
     ( mlkemKeyGen, mlkemEncaps, mlkemDecaps
+    , mlkemEncapKeyValid, MLKEMEncapKey(..)
     , kpkeKeyGen, kpkeEncrypt, kpkeDecrypt
     , encodeEK, encodeDK, hashG
     , ntt, invNtt, Poly(..)
@@ -40,6 +43,7 @@ runTests = do
     putStrLn "[ML-KEM-768] Running implicit rejection tests..."
     rejResults <- sequence
         [ testWrongKeyRejection
+        , testEncapKeyCheckBoundary
         ]
     putStrLn "[ML-KEM-768] Running property/fuzz tests..."
     propResults <- sequence
@@ -50,6 +54,47 @@ runTests = do
         total  = length results
     putStrLn $ "[ML-KEM-768] " ++ show passed ++ "/" ++ show total ++ " passed."
     pure (and results)
+
+------------------------------------------------------------------------
+-- Encapsulation key check (FIPS 203 section 7.2, UVX-SEC-001 D3)
+------------------------------------------------------------------------
+
+-- | Each 12-bit coefficient position (the first and the second of a 3-byte
+-- group) of each of the three polynomials: q - 1 is accepted, q is rejected
+-- and nothing is encapsulated; the 32-byte seed rho is not checked; any
+-- other length is rejected.
+testEncapKeyCheckBoundary :: IO Bool
+testEncapKeyCheckBoundary = do
+    let (MLKEMEncapKey ek, _) = mlkemKeyGen (BS.replicate 32 0x21) (BS.replicate 32 0x43)
+        m = BS.replicate 32 0x65
+        setByte k v bs = BS.take k bs <> BS.singleton v <> BS.drop (k + 1) bs
+        -- coefficient 2t of a group at byte j: b0 and the low nibble of b1
+        setFirst j v bs =
+            setByte (j + 1) ((BS.index bs (j + 1) .&. 0xF0) .|. fromIntegral (v `shiftR` 8))
+                (setByte j (fromIntegral (v .&. 0xFF)) bs)
+        -- coefficient 2t+1: the high nibble of b1 and b2
+        setSecond j v bs =
+            setByte (j + 2) (fromIntegral (v `shiftR` 4))
+                (setByte (j + 1) ((BS.index bs (j + 1) .&. 0x0F)
+                                  .|. fromIntegral ((v .&. 0x0F) `shiftL` 4)) bs)
+        valid = mlkemEncapKeyValid . MLKEMEncapKey
+        positions = [ (name, j, set) | poly <- [0, 1, 2 :: Int]
+                    , (name, offset, set) <- [ ("first", 0, setFirst), ("second", 381, setSecond) ]
+                    , let j = poly * 384 + offset ]
+        checks = concat
+            [ [ valid (set j (3328 :: Int) ek)
+              , not (valid (set j 3329 ek))
+              , not (valid (set j 4095 ek))
+              , isNothing (mlkemEncaps (MLKEMEncapKey (set j 3329 ek)) m) ]
+            | (_, j, set) <- positions ]
+        rhoFree = valid (BS.take (3 * 384) ek <> BS.replicate 32 0xFF)
+        lengths = not (valid (BS.take 1183 ek)) && not (valid (ek <> BS.singleton 0))
+                  && not (valid BS.empty)
+        ok = valid ek && isJust (mlkemEncaps (MLKEMEncapKey ek) m) && and checks && rhoFree
+             && lengths && length positions == 6
+    if ok
+        then putStrLn "  PASS: encapsulation key check: q-1 accepted, q rejected, 6 positions, lengths" >> pure True
+        else putStrLn "  FAIL: encapsulation key check boundary (FIPS 203 7.2)" >> pure False
 
 ------------------------------------------------------------------------
 -- NTT round-trip test
@@ -120,8 +165,8 @@ testEncapsDeterminism = do
         z = BS.pack (replicate 32 0xBB)
         (ek, _dk) = mlkemKeyGen d z
         m = BS.pack (replicate 32 0xCC)
-        (ct1, ss1) = mlkemEncaps ek m
-        (ct2, ss2) = mlkemEncaps ek m
+        (ct1, ss1) = requireJust "valid encapsulation key" (mlkemEncaps ek m)
+        (ct2, ss2) = requireJust "valid encapsulation key" (mlkemEncaps ek m)
         pass = ct1 == ct2 && ss1 == ss2
     if pass
         then putStrLn "  PASS: Encaps determinism" >> pure True
@@ -138,7 +183,7 @@ testEncapsDecapsRoundTrip = do
         z = BS.pack [fromIntegral (255 - i) | i <- [0..31 :: Int]]
         (ek, dk) = mlkemKeyGen d z
         m = BS.pack [fromIntegral (i * 7 `mod` 256) | i <- [0..31 :: Int]]
-        (ct, ssEncaps) = mlkemEncaps ek m
+        (ct, ssEncaps) = requireJust "valid encapsulation key" (mlkemEncaps ek m)
         ssDecaps = mlkemDecaps dk ct
         pass = ssEncaps == ssDecaps
     if pass
@@ -156,7 +201,7 @@ testEncapsDecapsRoundTrip2 = do
         z = BS.pack (replicate 32 0x01)
         (ek, dk) = mlkemKeyGen d z
         m = BS.pack (replicate 32 0x55)
-        (ct, ssEncaps) = mlkemEncaps ek m
+        (ct, ssEncaps) = requireJust "valid encapsulation key" (mlkemEncaps ek m)
         ssDecaps = mlkemDecaps dk ct
         pass = ssEncaps == ssDecaps
     if pass
@@ -181,7 +226,7 @@ testWrongKeyRejection = do
         (ek1, _dk1) = mlkemKeyGen d1 z1
         (_ek2, dk2) = mlkemKeyGen d2 z2
         m = BS.pack (replicate 32 0x50)
-        (ct, ssEncaps) = mlkemEncaps ek1 m
+        (ct, ssEncaps) = requireJust "valid encapsulation key" (mlkemEncaps ek1 m)
         ssWrong = mlkemDecaps dk2 ct
         pass = ssEncaps /= ssWrong
     if pass
@@ -199,6 +244,6 @@ propRoundTrip g0 = do
         (z, g2) = nextBytes 32 g1
         (m, _g3) = nextBytes 32 g2
         (ek, dk) = mlkemKeyGen d z
-        (ct, ssEncaps) = mlkemEncaps ek m
+        (ct, ssEncaps) = requireJust "valid encapsulation key" (mlkemEncaps ek m)
         ssDecaps = mlkemDecaps dk ct
     pure (ssEncaps == ssDecaps)

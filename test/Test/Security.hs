@@ -90,7 +90,7 @@ testConstantTimeMLKEM = do
     let (d, z) = (BS.pack [0x10 .. 0x2f], BS.pack [0x30 .. 0x4f])
         (ek, dk) = mlkemKeyGen d z
         m = BS.pack [0x50 .. 0x6f]
-        (ct, _ss) = mlkemEncaps ek m
+        (ct, _ss) = requireJust "valid encapsulation key" (mlkemEncaps ek m)
         -- Decaps with correct key yields shared secret
         ss1 = mlkemDecaps dk ct
         ok1 = BS.length ss1 == 32
@@ -229,7 +229,7 @@ testImplicitRejection = do
         (ek1, _dk1) = mlkemKeyGen d1 z1
         (_ek2, dk2) = mlkemKeyGen d2 z2
         m = BS.pack [0x90 .. 0xaf]
-        (ct1, ss1) = mlkemEncaps ek1 m
+        (ct1, ss1) = requireJust "valid encapsulation key" (mlkemEncaps ek1 m)
         -- Decaps ciphertext from key1 with key2's decap key
         ssRejection = mlkemDecaps dk2 ct1
         -- Must return 32 bytes (rejection secret), not crash

@@ -14,7 +14,7 @@ import Data.Bits (xor, shiftL)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
 
-import Test.Util (assertEq, hexDecode)
+import Test.Util (assertEq, hexDecode, requireJust)
 
 import UmbraVox.Crypto.Ed25519 (ed25519Sign)
 import UmbraVox.Crypto.MLKEM
@@ -30,6 +30,7 @@ import UmbraVox.Crypto.Signal.X3DH
     ( IdentityKey(..), KeyPair(..)
     , generateKeyPair, generateIdentityKey, signPreKey
     )
+import Data.Maybe (isNothing)
 
 ------------------------------------------------------------------------
 -- Top-level runner
@@ -165,7 +166,7 @@ testPQ001IndCca2ImplicitRejection :: IO Bool
 testPQ001IndCca2ImplicitRejection = do
     let (ek, dk) = mlkemKeyGen kemD1 kemZ1
         m        = BS.replicate 32 0x77
-        (MLKEMCiphertext ctBytes, realSS) = mlkemEncaps ek m
+        (MLKEMCiphertext ctBytes, realSS) = requireJust "valid encapsulation key" (mlkemEncaps ek m)
 
     ok1 <- assertEq "PQ-001 IND-CCA2: normal decaps recovers real shared secret"
                realSS (mlkemDecaps dk (MLKEMCiphertext ctBytes))
@@ -261,8 +262,8 @@ testPQ003EncapRandomness = do
         m1      = BS.replicate 32 0x01
         m2      = BS.replicate 32 0x02
 
-        (MLKEMCiphertext ct1, ss1) = mlkemEncaps ek m1
-        (MLKEMCiphertext ct2, ss2) = mlkemEncaps ek m2
+        (MLKEMCiphertext ct1, ss1) = requireJust "valid encapsulation key" (mlkemEncaps ek m1)
+        (MLKEMCiphertext ct2, ss2) = requireJust "valid encapsulation key" (mlkemEncaps ek m2)
 
     ok1 <- assertEq "PQ-003 Encap randomness: distinct m -> distinct ciphertexts"
                True (ct1 /= ct2)
@@ -271,7 +272,7 @@ testPQ003EncapRandomness = do
                True (ss1 /= ss2)
 
     -- Same m -> same result (determinism)
-    let (MLKEMCiphertext ct1b, ss1b) = mlkemEncaps ek m1
+    let (MLKEMCiphertext ct1b, ss1b) = requireJust "valid encapsulation key" (mlkemEncaps ek m1)
     ok3 <- assertEq "PQ-003 Encap randomness: same m -> same ciphertext (determinism)"
                ct1 ct1b
     ok4 <- assertEq "PQ-003 Encap randomness: same m -> same shared secret (determinism)"
@@ -313,7 +314,7 @@ testPQ004SharedSecretLength = do
     checkPair (i, (d, z)) = do
         let (ek, dk) = mlkemKeyGen d z
             m        = BS.replicate 32 (fromIntegral i)
-            (ct, ss) = mlkemEncaps ek m
+            (ct, ss) = requireJust "valid encapsulation key" (mlkemEncaps ek m)
             ss'      = mlkemDecaps dk ct
             -- Rejection path: deliberately wrong ciphertext
             badCt    = MLKEMCiphertext (BS.replicate 1088 0xFF)
@@ -353,7 +354,7 @@ testPQ005CiphertextLength = do
     let (ek, _) = mlkemKeyGen kemD1 kemZ1
         ms      = map (\i -> BS.replicate 32 (fromIntegral i)) [1..5 :: Int]
     results <- mapM (\(i, m) -> do
-        let (MLKEMCiphertext ct, _) = mlkemEncaps ek m
+        let (MLKEMCiphertext ct, _) = requireJust "valid encapsulation key" (mlkemEncaps ek m)
         assertEq ("PQ-005 CT length (m=" ++ show i ++ "): exactly 1088 bytes")
             1088 (BS.length ct)
         ) (zip [1::Int ..] ms)
@@ -523,7 +524,8 @@ testPQ007PQXDHClassicalFallback = do
 --              eagerly signals the error via a Haskell exception.
 --
 -- Verified:    mlkemEncaps with a 100-byte key and with a 0-byte key both
---              raise a Haskell exception rather than silently returning output.
+--              return Nothing (the FIPS 203 section 7.2 length check,
+--              UVX-SEC-001 D3) rather than output or an exception.
 ------------------------------------------------------------------------
 
 testPQ008MalformedPublicKey :: IO Bool
@@ -534,28 +536,26 @@ testPQ008MalformedPublicKey = do
     -- We must force the ciphertext bytes, not just the tuple, to trigger the
     -- exception hidden inside the lazy kpkeEncrypt computation.
     let shortKey = MLKEMEncapKey (BS.replicate 100 0xAB)
-    result1 <- try (evaluate (let (MLKEMCiphertext ct, _) = mlkemEncaps shortKey m
-                               in BS.length ct))
-               :: IO (Either SomeException Int)
+    result1 <- try (evaluate (isNothing (mlkemEncaps shortKey m)))
+               :: IO (Either SomeException Bool)
     ok1 <- case result1 of
-        Left _ ->
-            putStrLn "  PASS: PQ-008 Malformed pk: exception for 100-byte key" >>
+        Right True ->
+            putStrLn "  PASS: PQ-008 Malformed pk: 100-byte key rejected" >>
             pure True
-        Right _ -> do
-            putStrLn "  FAIL: PQ-008 Malformed pk: should have thrown for 100-byte key"
+        _ -> do
+            putStrLn "  FAIL: PQ-008 Malformed pk: 100-byte key not rejected with Nothing"
             pure False
 
     -- Zero-byte key also panics
     let emptyKey = MLKEMEncapKey BS.empty
-    result2 <- try (evaluate (let (MLKEMCiphertext ct, _) = mlkemEncaps emptyKey m
-                               in BS.length ct))
-               :: IO (Either SomeException Int)
+    result2 <- try (evaluate (isNothing (mlkemEncaps emptyKey m)))
+               :: IO (Either SomeException Bool)
     ok2 <- case result2 of
-        Left _ ->
-            putStrLn "  PASS: PQ-008 Malformed pk: exception for empty key" >>
+        Right True ->
+            putStrLn "  PASS: PQ-008 Malformed pk: empty key rejected" >>
             pure True
-        Right _ -> do
-            putStrLn "  FAIL: PQ-008 Malformed pk: should have thrown for empty key"
+        _ -> do
+            putStrLn "  FAIL: PQ-008 Malformed pk: empty key not rejected with Nothing"
             pure False
 
     pure (ok1 && ok2)
@@ -594,7 +594,7 @@ testPQ009KeypairConsistency = do
     checkRoundTrip (i, (d, z)) = do
         let (ek, dk) = mlkemKeyGen d z
             m        = BS.replicate 32 (fromIntegral i)
-            (ct, ss) = mlkemEncaps ek m
+            (ct, ss) = requireJust "valid encapsulation key" (mlkemEncaps ek m)
             ss'      = mlkemDecaps dk ct
         assertEq ("PQ-009 Keypair consistency (seed " ++ show i ++ ")")
             ss ss'

@@ -50,7 +50,7 @@ import Data.Bits (xor)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
 
-import Test.Util (assertEq, hexDecode, mkPRNG, nextBytes)
+import Test.Util (assertEq, hexDecode, mkPRNG, nextBytes, requireJust)
 import UmbraVox.Crypto.Curve25519 (x25519, x25519Basepoint)
 import UmbraVox.Crypto.Ed25519
     ( ed25519PublicKey, ed25519Sign, ed25519Verify
@@ -333,7 +333,7 @@ testAS010GarbageCiphertextImplicitRejection = do
         (ek, dk) = mlkemKeyGen d z
     -- Generate a valid encapsulation so we have a reference shared secret.
     let m    = BS.pack (replicate 32 0xCC)
-        (_ct, ssValid) = mlkemEncaps ek m
+        (_ct, ssValid) = requireJust "valid encapsulation key" (mlkemEncaps ek m)
     -- Substitute 1088 bytes of garbage as the ciphertext.
     let (garbage, _) = nextBytes 1088 (mkPRNG 0xDEAD)
         ssRejection  = mlkemDecaps dk (MLKEMCiphertext garbage)
@@ -366,7 +366,7 @@ testAS011CiphertextBitFlipDifferentSecret = do
         z    = BS.pack (replicate 32 0x01)
         (ek, dk) = mlkemKeyGen d z
         m    = BS.pack (replicate 32 0x55)
-        (MLKEMCiphertext ctBS, ssReal) = mlkemEncaps ek m
+        (MLKEMCiphertext ctBS, ssReal) = requireJust "valid encapsulation key" (mlkemEncaps ek m)
     -- Flip bit 0 of byte 0 of the ciphertext.
     let flipped   = BS.cons (BS.head ctBS `xor` 0x01) (BS.tail ctBS)
         ssFlipped = mlkemDecaps dk (MLKEMCiphertext flipped)

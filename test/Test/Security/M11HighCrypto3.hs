@@ -33,14 +33,14 @@
 module Test.Security.M11HighCrypto3 (runTests) where
 
 import Control.Exception (SomeException, evaluate, try)
-import Data.Bits (xor)
+import Data.Bits (xor, (.&.), (.|.))
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as C8
 import Data.List (nub)
 import Data.Word (Word8)
 
-import Test.Util (assertEq, hexDecode, mkPRNG, nextBytes, strToBS)
+import Test.Util (assertEq, hexDecode, mkPRNG, nextBytes, strToBS, requireJust)
 
 import UmbraVox.Crypto.BIP39 (bip39Words)
 import UmbraVox.Crypto.Curve25519 (x25519, x25519Basepoint)
@@ -60,6 +60,7 @@ import UmbraVox.Crypto.StealthAddress
 import UmbraVox.Crypto.VRF (vrfVerify)
 import UmbraVox.Storage.Encryption
     ( testStorageKey, encryptField, decryptField )
+import Data.Maybe (isNothing)
 
 ------------------------------------------------------------------------
 -- Top-level runner
@@ -380,19 +381,16 @@ testAS008Ed25519Cofactor = do
 --              key-agreement failure, which could be exploited in a key-
 --              confusion attack if the caller does not authenticate the
 --              shared secret.
--- Fix:         Production callers SHOULD validate BS.length ek == 1184
---              before passing keys to mlkemEncaps.  The reference impl
---              does not enforce coefficient-range at the API boundary, but
---              it also does not crash.  A coefficient that exceeds q is
---              reduced modulo q during NTT arithmetic, so the result is
---              deterministic and exception-free.
+-- Fix:         mlkemEncaps performs the modulus check of FIPS 203
+--              section 7.2 and returns Nothing for a key with a coefficient
+--              >= q (UVX-SEC-001 D3, owner decision 2026-12-14); nothing is
+--              encapsulated to such a key.
 -- Verified:    (a) A 1184-byte key whose bytes encode out-of-range
 --              coefficients (0xFF throughout) does not raise an exception
---              when passed to mlkemEncaps.
---              (b) The ciphertext is exactly 1088 bytes.
---              (c) The shared secret is 32 bytes and non-zero.
---              (d) The shared secret from the malformed key differs from a
---              valid key (confirming no silent coefficient collapse).
+--              and is rejected (Nothing).
+--              (b) A valid key differing from it is accepted and gives a
+--              32-byte, non-zero shared secret.
+--              (c) A valid key with one coefficient set to q is rejected.
 ------------------------------------------------------------------------
 
 testAS012MLKEMMalformedPubkey :: IO Bool
@@ -402,24 +400,29 @@ testAS012MLKEMMalformedPubkey = do
     let malformedEK = MLKEMEncapKey (BS.replicate 1184 0xFF)
         m           = BS.replicate 32 0x42
 
-    result <- try (evaluate (mlkemEncaps malformedEK m))
-              :: IO (Either SomeException (MLKEMCiphertext, ByteString))
+    result <- try (evaluate (isNothing (mlkemEncaps malformedEK m)))
+              :: IO (Either SomeException Bool)
     case result of
         Left ex -> do
             putStrLn $ "  FAIL: AS-012 malformed pubkey (coeff > q) threw: " ++ show ex
             pure False
-        Right (MLKEMCiphertext ct, ss) -> do
-            ok1 <- assertEq "AS-012 malformed pubkey: ciphertext is 1088 bytes"
-                       1088 (BS.length ct)
-            ok2 <- assertEq "AS-012 malformed pubkey: shared secret is 32 bytes"
-                       32 (BS.length ss)
-            ok3 <- assertEq "AS-012 malformed pubkey: shared secret is non-zero"
-                       True (ss /= BS.replicate 32 0x00)
-            -- Confirm malformed key gives different SS than a valid key
-            let (validEK, _) = mlkemKeyGen (BS.replicate 32 0x01) (BS.replicate 32 0x02)
-                (_, ssValid)  = mlkemEncaps validEK m
-            ok4 <- assertEq "AS-012 malformed pubkey: SS differs from valid key SS"
-                       True (ss /= ssValid)
+        Right rejected -> do
+            ok1 <- assertEq "AS-012 malformed pubkey (coeff > q) is rejected" True rejected
+            let (validEK@(MLKEMEncapKey validBytes), _) =
+                    mlkemKeyGen (BS.replicate 32 0x01) (BS.replicate 32 0x02)
+                (_, ssValid) = requireJust "valid encapsulation key" (mlkemEncaps validEK m)
+            ok2 <- assertEq "AS-012 valid pubkey: shared secret is 32 bytes" 32 (BS.length ssValid)
+            ok3 <- assertEq "AS-012 valid pubkey: shared secret is non-zero"
+                       True (ssValid /= BS.replicate 32 0x00)
+            -- The first coefficient set to exactly q = 3329 = 0xD01
+            -- (little-endian 12-bit packing: byte 0 = 0x01, low nibble of
+            -- byte 1 = 0xD): the smallest out-of-range value.
+            let b1 = BS.index validBytes 1
+                atQ = BS.concat [ BS.singleton 0x01
+                                , BS.singleton ((b1 .&. 0xF0) .|. 0x0D)
+                                , BS.drop 2 validBytes ]
+            ok4 <- assertEq "AS-012 pubkey with a coefficient equal to q is rejected"
+                       True (isNothing (mlkemEncaps (MLKEMEncapKey atQ) m))
             pure (ok1 && ok2 && ok3 && ok4)
 
 ------------------------------------------------------------------------
@@ -452,7 +455,7 @@ testAS013MLKEMZeroSharedSecret = do
                   (ek, _) = mlkemKeyGen d z
                   -- vary message as well to cover diverse inputs
                   (mBytes, _) = nextBytes 32 (mkPRNG (fromIntegral seed * 13 + 7))
-                  (_, ss) = mlkemEncaps ek mBytes
+                  (_, ss) = requireJust "valid encapsulation key" (mlkemEncaps ek mBytes)
               in ss /= zeroSS
             | seed <- seeds ]
     if allNonZero
@@ -879,7 +882,7 @@ testAS025MLKEMWrongKeyLength = do
         z = BS.replicate 32 0x88
         (ek, _) = mlkemKeyGen d z
         m       = BS.replicate 32 0x55
-        (ct, _ssValid) = mlkemEncaps ek m
+        (ct, _ssValid) = requireJust "valid encapsulation key" (mlkemEncaps ek m)
 
     -- (a) Too short: 10 bytes
     let shortDK = MLKEMDecapKey (BS.replicate 10 0xAA)

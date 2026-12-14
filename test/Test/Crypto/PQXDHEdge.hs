@@ -249,7 +249,7 @@ testMLKEMAllZeroSeed = do
         -- Use a non-zero encapsulation randomness so both sides can compare.
         encapsRand = BS.replicate 32 0x42
         -- mlkemEncaps takes (encapKey, randomness); returns (ciphertext, sharedSecret)
-        (ct, ssEnc) = mlkemEncaps ek encapsRand
+        (ct, ssEnc) = requireJust "valid encapsulation key" (mlkemEncaps ek encapsRand)
         ssDec = mlkemDecaps dk ct
 
     r4 <- assertEq "mlkem-zero-seed: encaps/decaps round-trip"   ssEnc ssDec
@@ -280,7 +280,7 @@ testMLKEMCorruptedCiphertext :: IO Bool
 testMLKEMCorruptedCiphertext = do
     let (ek, dk) = mlkemKeyGen mlkemDSeed mlkemZSeed
         encapsRand   = BS.replicate 32 0x55
-        (legitimateCT, ssLegit) = mlkemEncaps ek encapsRand
+        (legitimateCT, ssLegit) = requireJust "valid encapsulation key" (mlkemEncaps ek encapsRand)
         MLKEMCiphertext ctBytes = legitimateCT
         ctLen = BS.length ctBytes  -- should be 1088
 

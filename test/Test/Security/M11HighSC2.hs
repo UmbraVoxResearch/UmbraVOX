@@ -32,7 +32,7 @@ import Data.List (nub, sort)
 import System.Directory (createDirectoryIfMissing, removeDirectoryRecursive)
 import System.FilePath ((</>))
 
-import Test.Util (assertEq, getProjectTmpDir)
+import Test.Util (assertEq, getProjectTmpDir, requireJust)
 
 import UmbraVox.Crypto.BIP39 (bip39Words)
 import UmbraVox.Crypto.GCM (gcmEncrypt, gcmDecrypt)
@@ -804,7 +804,7 @@ testSC028MLKEMCompressDecompressFunctional = do
         z1  = BS.replicate 32 0x29
         m1  = BS.replicate 32 0x2A
         (ek1, dk1) = mlkemKeyGen d1 z1
-        (ct1, ss1) = mlkemEncaps ek1 m1
+        (ct1, ss1) = requireJust "valid encapsulation key" (mlkemEncaps ek1 m1)
         ss1'       = mlkemDecaps dk1 ct1
 
     -- (d) End-to-end: compress/decompress is correct if encaps==decaps
@@ -815,7 +815,7 @@ testSC028MLKEMCompressDecompressFunctional = do
 
     -- Test with a different message (coefficient pattern differs)
     let m2  = BS.replicate 32 0x00   -- all-zero message → different polynomial
-        (ct2, ss2) = mlkemEncaps ek1 m2
+        (ct2, ss2) = requireJust "valid encapsulation key" (mlkemEncaps ek1 m2)
         ss2'       = mlkemDecaps dk1 ct2
     ok3 <- assertEq "SC-028 ML-KEM compress/decompress: all-zero msg encaps/decaps agree"
                ss2 ss2'
@@ -826,7 +826,7 @@ testSC028MLKEMCompressDecompressFunctional = do
 
     -- All-0xFF message
     let m3  = BS.replicate 32 0xFF
-        (ct3, ss3) = mlkemEncaps ek1 m3
+        (ct3, ss3) = requireJust "valid encapsulation key" (mlkemEncaps ek1 m3)
         ss3'       = mlkemDecaps dk1 ct3
     ok5 <- assertEq "SC-028 ML-KEM compress/decompress: all-FF msg encaps/decaps agree"
                ss3 ss3'

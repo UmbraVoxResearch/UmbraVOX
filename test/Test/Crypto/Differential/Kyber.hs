@@ -20,7 +20,7 @@ import UmbraVox.Crypto.MLKEM
     , mlkemKeyGen, mlkemEncaps, mlkemDecaps
     )
 
-import Test.Util (hexDecode)
+import Test.Util (hexDecode, requireJust)
 
 ------------------------------------------------------------------------
 -- Entry point
@@ -129,7 +129,7 @@ testKyberEncapsRoundTrip = do
 
     checkRoundTrip (vecId, ek, dk, _ct, _ss) = do
         -- Fresh encaps with our ek
-        let (ct2, ss2) = mlkemEncaps (MLKEMEncapKey ek) encapsSeed
+        let (ct2, ss2) = requireJust "valid encapsulation key" (mlkemEncaps (MLKEMEncapKey ek) encapsSeed)
             ss3        = mlkemDecaps (MLKEMDecapKey dk) ct2
         if ss2 == ss3
             then do putStrLn $ "    PASS: round-trip " ++ vecId; return True
@@ -162,7 +162,7 @@ testKyberSmoke = do
 
     -- 1. Size checks
     let (ek, dk)      = mlkemKeyGen d z
-        (ct, ssEnc)   = mlkemEncaps ek m
+        (ct, ssEnc)   = requireJust "valid encapsulation key" (mlkemEncaps ek m)
         ssDec         = mlkemDecaps dk ct
         ekBs          = unwrapEK ek
         dkBs          = unwrapDK dk
@@ -188,7 +188,7 @@ testKyberSmoke = do
     r7 <- assertEqBS "keygen-determinism-dk" dkBs (unwrapDK dk2)
 
     -- 4. Encaps determinism
-    let (ct2, ssEnc2) = mlkemEncaps ek m
+    let (ct2, ssEnc2) = requireJust "valid encapsulation key" (mlkemEncaps ek m)
     r8  <- assertEqBS "encaps-determinism-ct" ctBs (unwrapCT ct2)
     r9  <- assertEqBS "encaps-determinism-ss" ssEnc ssEnc2
 

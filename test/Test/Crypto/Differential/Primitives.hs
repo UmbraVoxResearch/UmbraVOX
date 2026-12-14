@@ -51,6 +51,7 @@ import qualified UmbraVox.Crypto.Generated.FFI.Poly1305 as FFIPoly1305
 import qualified UmbraVox.Crypto.Generated.FFI.AES256 as FFIAES256
 import qualified UmbraVox.Crypto.Generated.FFI.Keccak as FFIKeccak
 import qualified UmbraVox.Crypto.Generated.FFI.X25519 as FFIX25519
+import Test.Util (requireJust)
 
 -- | Run all differential primitive tests.
 -- Returns True if all pass, False if any fail.
@@ -353,7 +354,7 @@ testMLKEMVectors = do
 
     -- ── 1. Round-trip: keygen -> encaps -> decaps, shared secrets match ──
     let (ek, dk) = mlkemKeyGen d z
-        (ct, ssEncaps) = mlkemEncaps ek m
+        (ct, ssEncaps) = requireJust "valid encapsulation key" (mlkemEncaps ek m)
         ssDecaps = mlkemDecaps dk ct
     r1 <- if ssEncaps == ssDecaps
           then do putStrLn "  PASS: mlkem-roundtrip (ss match)"
@@ -365,7 +366,7 @@ testMLKEMVectors = do
 
     -- ── 2. Determinism: same seeds -> identical outputs ──
     let (ek2, dk2) = mlkemKeyGen d z
-        (ct2, ssEncaps2) = mlkemEncaps ek2 m
+        (ct2, ssEncaps2) = requireJust "valid encapsulation key" (mlkemEncaps ek2 m)
     r2a <- check "ML-KEM" "determinism-ek" (unwrapEK ek) (unwrapEK ek2)
     r2b <- check "ML-KEM" "determinism-dk" (unwrapDK dk) (unwrapDK dk2)
     r2c <- check "ML-KEM" "determinism-ct" (unwrapCT ct) (unwrapCT ct2)

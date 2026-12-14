@@ -35,6 +35,7 @@ import UmbraVox.Crypto.Signal.X3DH
 import UmbraVox.Crypto.Signal.DoubleRatchet
     ( ratchetInitAlice, ratchetInitBob, ratchetEncrypt, ratchetDecrypt
     )
+import Test.Util (requireJust)
 
 -- | Run all negative tests.
 differentialNegativeTests :: IO Bool
@@ -275,7 +276,7 @@ testMLKEMNegative = do
         z  = BS.pack [0x21..0x40]
         m  = BS.pack [0x41..0x60]
         (ek, dk) = mlkemKeyGen d z
-        (ct, ssGood) = mlkemEncaps ek m
+        (ct, ssGood) = requireJust "valid encapsulation key" (mlkemEncaps ek m)
 
     -- ── 4. Wrong dk: decaps with a different key must NOT yield ssGood ──
     let d2 = BS.pack [0x81..0xA0]

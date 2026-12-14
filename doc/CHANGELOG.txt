@@ -1,4 +1,8 @@
 UVX-SEC-001 D1 and D6 (2026-12-14; UNRELEASED)
+- D3: mlkemEncaps checks the encapsulation key as FIPS 203 section 7.2 requires and
+  returns Nothing for a key that fails (length, coefficient >= q); PQXDH and pqEncrypt
+  propagate the rejection; the KAT suite requires the rejection of the 100 corpus keys
+  that are not reduced.
 - D1: the liboqs ML-DSA out-of-range-key deviations are an allowlist by vector, operation
   (sigGen_ext, sigGen_int) and outcome; the oracle gate passes them as accepted deviations
   (never passes) and prints "WARNING (UVX-SEC-001 D1): ... Do not use liboqs ML-DSA in

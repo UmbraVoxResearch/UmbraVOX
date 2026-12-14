@@ -19,7 +19,7 @@ import Data.Bits ((.&.))
 import qualified Data.ByteString as BS
 import Data.Word (Word64)
 
-import Test.Util (assertEq, hexDecode, strToBS)
+import Test.Util (assertEq, hexDecode, strToBS, requireJust)
 
 import UmbraVox.Crypto.HMAC (hmacSHA256, hmacSHA512)
 import UmbraVox.Crypto.Keccak
@@ -30,6 +30,7 @@ import UmbraVox.Crypto.MLKEM
     )
 import UmbraVox.Crypto.SHA256 (sha256)
 import UmbraVox.Crypto.SHA512 (sha512)
+import Data.Maybe (isNothing)
 
 ------------------------------------------------------------------------
 -- Top-level runner
@@ -152,7 +153,7 @@ testPQ011NTTCorrectness = do
         let (ek, dk)   = mlkemKeyGen d z
             -- Distinct encap randomness per pair
             m          = BS.replicate 32 (fromIntegral i)
-            (ct, ssEnc) = mlkemEncaps ek m
+            (ct, ssEnc) = requireJust "valid encapsulation key" (mlkemEncaps ek m)
             ssDec       = mlkemDecaps dk ct
         assertEq ("PQ-011 NTT correctness (seed " ++ show i ++ "): encap/decap agree")
             ssEnc ssDec
@@ -211,7 +212,7 @@ testPQ012RejectionSampling = do
     checkBoundarySeed (i, (d, z)) = do
         let (ek, dk)    = mlkemKeyGen d z
             m           = BS.replicate 32 (fromIntegral (i + 40 :: Int))
-            (ct, ssEnc) = mlkemEncaps ek m
+            (ct, ssEnc) = requireJust "valid encapsulation key" (mlkemEncaps ek m)
             ssDec       = mlkemDecaps dk ct
         r1 <- assertEq ("PQ-012 Rejection sampling (boundary seed " ++ show i ++ "): encap/decap agree")
                   ssEnc ssDec
@@ -261,7 +262,7 @@ testPQ015CiphertextWrongLength :: IO Bool
 testPQ015CiphertextWrongLength = do
     let (ek, dk) = mlkemKeyGen (BS.replicate 32 0xAB) (BS.replicate 32 0xCD)
         m        = BS.replicate 32 0x55
-        (validCt, realSS) = mlkemEncaps ek m
+        (validCt, realSS) = requireJust "valid encapsulation key" (mlkemEncaps ek m)
 
     -- (a) 1087-byte ciphertext — implicit rejection, 32-byte output
     let ss1087 = mlkemDecaps dk (MLKEMCiphertext (BS.replicate 1087 0x00))
@@ -321,67 +322,38 @@ testPQ015CiphertextWrongLength = do
 --              calling mlkemEncaps; the current implementation eagerly
 --              signals via a Haskell exception.
 --
--- Verified:    (a) 1183-byte public key raises an exception.
---              (b) 100-byte public key raises an exception.
---              (c) Empty public key raises an exception.
---              (d) Correct-length (1184-byte) key does not raise.
+-- Verified:    (a) 1183-byte public key is rejected (Nothing).
+--              (b) 100-byte public key is rejected (Nothing).
+--              (c) Empty public key is rejected (Nothing).
+--              (d) Correct-length (1184-byte) valid key is accepted.
+--              (The FIPS 203 section 7.2 checks, UVX-SEC-001 D3.)
 ------------------------------------------------------------------------
 
 testPQ016PublicKeyWrongLength :: IO Bool
 testPQ016PublicKeyWrongLength = do
     let m = BS.replicate 32 0x77
 
+    let rejects name key = do
+            r <- try (evaluate (isNothing (mlkemEncaps key m)))
+                     :: IO (Either SomeException Bool)
+            case r of
+                Right True -> putStrLn ("  PASS: PQ-016 pk wrong length: " ++ name
+                                        ++ " rejected") >> pure True
+                _ -> putStrLn ("  FAIL: PQ-016 pk wrong length: " ++ name
+                               ++ " not rejected with Nothing") >> pure False
     -- (a) 1183-byte key (one short of required 1184).
-    --     The polynomial slices (bytes 0-383, 384-767, 768-1151) are all within
-    --     bounds and do not raise.  The rho seed is extracted via BS.drop 1152,
-    --     which returns 31 bytes instead of 32 — no exception, but the key is
-    --     semantically wrong: the resulting ciphertext is produced from an
-    --     incorrect matrix A (derived from a truncated rho) and is therefore
-    --     not decryptable by any legitimate recipient.  We verify that the
-    --     ciphertext length is still 1088 bytes (the encoding is structural)
-    --     but that it differs from the ciphertext produced by the correct key.
-    let k1183 = MLKEMEncapKey (BS.replicate 1183 0xAB)
-    r1 <- try (evaluate (let (MLKEMCiphertext ct, _) = mlkemEncaps k1183 m in BS.length ct))
-          :: IO (Either SomeException Int)
-    ok1 <- case r1 of
-        Left _ ->
-            -- Exception path: implementation validates length — pass
-            putStrLn "  PASS: PQ-016 pk wrong length: 1183-byte pk raises" >>
-            pure True
-        Right n ->
-            -- Non-exception path: BS.drop does not bounds-check; verify ciphertext
-            -- is still 1088 bytes (structural) — the malformed key produces
-            -- deterministic garbage but does not crash.
-            assertEq "PQ-016 pk wrong length: 1183-byte pk produces 1088-byte ct (truncated rho)"
-                1088 n
+    ok1 <- rejects "1183-byte pk" (MLKEMEncapKey (BS.replicate 1183 0xAB))
 
     -- (b) 100-byte key
-    let k100 = MLKEMEncapKey (BS.replicate 100 0xAB)
-    r2 <- try (evaluate (let (MLKEMCiphertext ct, _) = mlkemEncaps k100 m in BS.length ct))
-          :: IO (Either SomeException Int)
-    ok2 <- case r2 of
-        Left _ ->
-            putStrLn "  PASS: PQ-016 pk wrong length: 100-byte pk raises" >>
-            pure True
-        Right _ ->
-            putStrLn "  FAIL: PQ-016 pk wrong length: 100-byte pk should raise" >>
-            pure False
+    ok2 <- rejects "100-byte pk" (MLKEMEncapKey (BS.replicate 100 0xAB))
 
     -- (c) Empty key
-    let kEmpty = MLKEMEncapKey BS.empty
-    r3 <- try (evaluate (let (MLKEMCiphertext ct, _) = mlkemEncaps kEmpty m in BS.length ct))
-          :: IO (Either SomeException Int)
-    ok3 <- case r3 of
-        Left _ ->
-            putStrLn "  PASS: PQ-016 pk wrong length: empty pk raises" >>
-            pure True
-        Right _ ->
-            putStrLn "  FAIL: PQ-016 pk wrong length: empty pk should raise" >>
-            pure False
+    ok3 <- rejects "empty pk" (MLKEMEncapKey BS.empty)
 
     -- (d) Correct-length (1184-byte) key succeeds
     let (ekGood, _) = mlkemKeyGen (BS.replicate 32 0x55) (BS.replicate 32 0x66)
-    r4 <- try (evaluate (let (MLKEMCiphertext ct, _) = mlkemEncaps ekGood m in BS.length ct))
+    r4 <- try (evaluate (maybe (-1) (\(MLKEMCiphertext ct, _) -> BS.length ct)
+                                (mlkemEncaps ekGood m)))
           :: IO (Either SomeException Int)
     ok4 <- case r4 of
         Right n ->
@@ -427,8 +399,9 @@ testPQ017RandomizedEncap = do
         ms = [ BS.replicate 32 (fromIntegral i) | i <- [1..10 :: Int] ]
 
     -- Build lists of ct bytes and shared secrets
-    let ctList = [ let (MLKEMCiphertext ct, _) = mlkemEncaps ek m in ct | m <- ms ]
-        ssList = [ let (_, ss)                 = mlkemEncaps ek m in ss | m <- ms ]
+    let encaps msg = requireJust "valid encapsulation key" (mlkemEncaps ek msg)
+        ctList = [ let (MLKEMCiphertext ct, _) = encaps m in ct | m <- ms ]
+        ssList = [ let (_, ss)                 = encaps m in ss | m <- ms ]
 
     -- (a) All ciphertexts are pairwise distinct
     let ctPairs = [(i, j) | i <- [0..9], j <- [i+1..9]]
@@ -443,8 +416,8 @@ testPQ017RandomizedEncap = do
 
     -- (c) Same m produces same (ct, ss) — determinism
     let m0    = BS.replicate 32 0x01
-        (MLKEMCiphertext ct0a, ss0a) = mlkemEncaps ek m0
-        (MLKEMCiphertext ct0b, ss0b) = mlkemEncaps ek m0
+        (MLKEMCiphertext ct0a, ss0a) = requireJust "valid encapsulation key" (mlkemEncaps ek m0)
+        (MLKEMCiphertext ct0b, ss0b) = requireJust "valid encapsulation key" (mlkemEncaps ek m0)
     ok3 <- assertEq "PQ-017 Randomized encap: same m -> same ct (determinism)"
                ct0a ct0b
     ok4 <- assertEq "PQ-017 Randomized encap: same m -> same ss (determinism)"

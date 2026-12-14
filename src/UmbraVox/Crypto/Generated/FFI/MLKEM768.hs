@@ -27,7 +27,7 @@ mlkemKeyGen d z = do
     _ <- c_mlkem768_link_probe
     pure (Reference.mlkemKeyGen d z)
 
-mlkemEncaps :: MLKEMEncapKey -> ByteString -> IO (MLKEMCiphertext, ByteString)
+mlkemEncaps :: MLKEMEncapKey -> ByteString -> IO (Maybe (MLKEMCiphertext, ByteString))
 mlkemEncaps ek m = do
     _ <- c_mlkem768_link_probe
     pure (Reference.mlkemEncaps ek m)

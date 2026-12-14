@@ -346,10 +346,14 @@ testCVE12PqEncryptReturnsIO = do
             pure False
         else do
             src <- readFile pqWrapperPath
+            -- In IO because it draws its randomness itself; the result is
+            -- 'Maybe' since a key failing the FIPS 203 checks is rejected
+            -- (UVX-SEC-001 D3).
             ok1 <- assertEq
-                       "CVE-12 pqEncrypt: type signature contains 'IO ByteString'"
+                       "CVE-12 pqEncrypt: type signature is in IO (IO (Maybe ByteString))"
                        True
-                       ("IO ByteString" `isInfixOf` src)
+                       ("pqEncrypt :: ByteString -> ByteString -> IO (Maybe ByteString)"
+                            `isInfixOf` src)
             ok2 <- assertEq
                        "CVE-12 pqEncrypt: implementation calls randomBytes"
                        True

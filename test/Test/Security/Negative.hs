@@ -17,7 +17,7 @@ import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
 import Data.Word (Word32, Word64)
 
-import Test.Util (assertEq)
+import Test.Util (assertEq, requireJust)
 
 import UmbraVox.Crypto.HKDF (hkdfExpandSafe, hkdfSHA256ExpandSafe)
 import UmbraVox.Crypto.HMAC (hmacSHA256)
@@ -504,7 +504,7 @@ testMLKEMDecapsFlippedCiphertext = do
         z  = BS.replicate 32 0x89
         m  = BS.replicate 32 0x8A
         (ek, dk) = mlkemKeyGen d z
-        (MLKEMCiphertext ctBytes, realSS) = mlkemEncaps ek m
+        (MLKEMCiphertext ctBytes, realSS) = requireJust "valid encapsulation key" (mlkemEncaps ek m)
 
     -- (a) Normal decaps is correct.
     let normalDecaps = mlkemDecaps dk (MLKEMCiphertext ctBytes)

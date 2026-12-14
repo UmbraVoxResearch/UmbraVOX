@@ -66,14 +66,16 @@ deriveKeyNonce sharedSecret = do
 --
 -- Input: recipient ML-KEM-768 encapsulation key (1184 bytes) and plaintext.
 -- Output: kemCiphertext (1088) || gcmCiphertext || gcmTag (16).
-pqEncrypt :: ByteString -> ByteString -> IO ByteString
+pqEncrypt :: ByteString -> ByteString -> IO (Maybe ByteString)
 pqEncrypt encapKeyBS plaintext = do
     rand <- randomBytes 32
-    let ek = MLKEMEncapKey encapKeyBS
-        (MLKEMCiphertext kemCt, sharedSecret) = mlkemEncaps ek rand
-    (key, nonce) <- deriveKeyNonce sharedSecret
-    (gcmCt, tag) <- GCMFFI.gcmEncrypt key nonce BS.empty plaintext
-    pure $! kemCt <> gcmCt <> tag
+    -- 'Nothing' when the key fails the FIPS 203 checks (UVX-SEC-001 D3).
+    case mlkemEncaps (MLKEMEncapKey encapKeyBS) rand of
+        Nothing -> pure Nothing
+        Just (MLKEMCiphertext kemCt, sharedSecret) -> do
+            (key, nonce) <- deriveKeyNonce sharedSecret
+            (gcmCt, tag) <- GCMFFI.gcmEncrypt key nonce BS.empty plaintext
+            pure $! Just $! kemCt <> gcmCt <> tag
 
 -- | Remove the post-quantum outer encryption layer.
 --

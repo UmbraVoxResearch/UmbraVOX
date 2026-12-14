@@ -19,7 +19,7 @@ import qualified Data.ByteString as BS
 import Data.List (nub)
 import Data.Word (Word8)
 
-import Test.Util (assertEq, strToBS)
+import Test.Util (assertEq, strToBS, requireJust)
 
 import UmbraVox.Crypto.AES (aesEncrypt, aesDecrypt)
 import UmbraVox.Crypto.BIP39 (generatePassphrase)
@@ -517,7 +517,7 @@ testPQ019MLKEMModulusQ = do
     let m  = BS.replicate 32 0x55
         (MLKEMEncapKey ek2, dk2) = mlkemKeyGen (BS.replicate 32 0xAA) (BS.replicate 32 0xBB)
         ek2W = MLKEMEncapKey ek2
-        (ct, ss1) = mlkemEncaps ek2W m
+        (ct, ss1) = requireJust "valid encapsulation key" (mlkemEncaps ek2W m)
         ss2 = mlkemDecaps dk2 ct
     ok2 <- assertEq "PQ-019 ML-KEM q=3329: encap/decap agree (mod arithmetic correct)"
                ss1 ss2

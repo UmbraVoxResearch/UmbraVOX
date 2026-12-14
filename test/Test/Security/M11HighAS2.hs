@@ -50,7 +50,7 @@ import Data.List (nub)
 import System.Directory (removeFile)
 import System.FilePath ((</>))
 
-import Test.Util (assertEq, getProjectTmpDir, mkPRNG, nextBytes, hexDecode)
+import Test.Util (assertEq, getProjectTmpDir, mkPRNG, nextBytes, hexDecode, requireJust)
 
 import UmbraVox.Crypto.BIP39 (bip39Words)
 import UmbraVox.Crypto.Ed25519
@@ -73,6 +73,7 @@ import UmbraVox.Storage.Encryption
     , deriveStorageKey, getOrCreateSalt
     , encryptField, decryptField
     )
+import Data.Maybe (isNothing)
 
 ------------------------------------------------------------------------
 -- Local mirror of MDNS.sanitizeName (not exported from production module)
@@ -206,15 +207,15 @@ testAS009MLKEMEncapsDeterminism = do
         m2 = BS.replicate 32 0x22
 
     -- (a) Same (ek, m) → identical (ct, ss)
-    let (ct1a, ss1a) = mlkemEncaps ek m1
-        (ct1b, ss1b) = mlkemEncaps ek m1
+    let (ct1a, ss1a) = requireJust "valid encapsulation key" (mlkemEncaps ek m1)
+        (ct1b, ss1b) = requireJust "valid encapsulation key" (mlkemEncaps ek m1)
     ok1 <- assertEq "AS-009 encaps determinism: same m → same ciphertext"
                ct1a ct1b
     ok2 <- assertEq "AS-009 encaps determinism: same m → same shared secret"
                ss1a ss1b
 
     -- (b) Different m → different (ct, ss)
-    let (ct2, ss2) = mlkemEncaps ek m2
+    let (ct2, ss2) = requireJust "valid encapsulation key" (mlkemEncaps ek m2)
     ok3 <- assertEq "AS-009 encaps: different m → different ciphertext"
                True (ct1a /= ct2)
     ok4 <- assertEq "AS-009 encaps: different m → different shared secret"
@@ -235,14 +236,14 @@ testAS009MLKEMEncapsDeterminism = do
 -- Vulnerability: An unguarded encaps that panics on malformed key material
 --              allows remote crash attacks: a peer sends a garbage public
 --              key and the responder crashes when computing the ciphertext.
--- Fix:         mlkemEncaps operates purely by polynomial arithmetic on the
---              decoded bytes; no point-validation step can fail because the
---              NTT domain arithmetic is defined for all integer inputs.
---              The resulting ciphertext will not decapsulate correctly, but
---              no exception is raised.
+-- Fix:         mlkemEncaps checks the key as FIPS 203 section 7.2
+--              requires (length and modulus check) and returns Nothing for a
+--              key that fails (UVX-SEC-001 D3, owner decision 2026-12-14).
+--              Random bytes hold a 12-bit coefficient >= q with probability
+--              1 - (3329/4096)^768, so such a key is rejected.
 -- Verified:    Passes 1184 random bytes wrapped in MLKEMEncapKey to
 --              mlkemEncaps and confirms no exception is raised and the
---              ciphertext has the expected 1088-byte length.
+--              key is rejected (Nothing).
 ------------------------------------------------------------------------
 
 testAS012MLKEMBadPubkeyNoCrash :: IO Bool
@@ -250,18 +251,15 @@ testAS012MLKEMBadPubkeyNoCrash = do
     let (randomEKBytes, _) = nextBytes 1184 (mkPRNG 0xA012)
         fakeEK = MLKEMEncapKey randomEKBytes
         m      = BS.replicate 32 0x55
-    result <- try (evaluate (mlkemEncaps fakeEK m))
-              :: IO (Either SomeException (MLKEMCiphertext, ByteString))
+    result <- try (evaluate (isNothing (mlkemEncaps fakeEK m)))
+              :: IO (Either SomeException Bool)
     case result of
         Left ex -> do
             putStrLn $ "  FAIL: AS-012 mlkemEncaps random 1184-byte key threw: " ++ show ex
             pure False
-        Right (MLKEMCiphertext ct, ss) -> do
-            ok1 <- assertEq "AS-012 mlkemEncaps random key: ciphertext is 1088 bytes"
-                       1088 (BS.length ct)
-            ok2 <- assertEq "AS-012 mlkemEncaps random key: shared secret is 32 bytes"
-                       32 (BS.length ss)
-            pure (ok1 && ok2)
+        Right rejected ->
+            assertEq "AS-012 mlkemEncaps random 1184-byte key is rejected (FIPS 203 7.2)"
+                True rejected
 
 ------------------------------------------------------------------------
 -- AS-013: ML-KEM zero shared secret — 100 random inputs never produce all-zero SS
@@ -291,7 +289,7 @@ testAS013MLKEMZeroSharedSecret = do
         zeroSS  = BS.replicate 32 0x00
     let allNonZero = and
             [ let (mBytes, _) = nextBytes 32 (mkPRNG (fromIntegral i))
-                  (_, ss) = mlkemEncaps ek mBytes
+                  (_, ss) = requireJust "valid encapsulation key" (mlkemEncaps ek mBytes)
               in ss /= zeroSS
             | i <- [(1 :: Int) .. 100]
             ]
@@ -620,7 +618,7 @@ testAS025MLKEMWrongKeyLength = do
         z = BS.replicate 32 0x88
         (ek, _) = mlkemKeyGen d z
         m   = BS.replicate 32 0x55
-        (ct, _ssValid) = mlkemEncaps ek m
+        (ct, _ssValid) = requireJust "valid encapsulation key" (mlkemEncaps ek m)
 
     -- (a) Decap key that is far too short (10 bytes)
     let shortDK = MLKEMDecapKey (BS.replicate 10 0xAA)
@@ -845,7 +843,7 @@ testIB009MLKEMBsSliceOOB = do
         z = BS.replicate 32 0x02
         (ek, _) = mlkemKeyGen d z
         m  = BS.replicate 32 0x33
-        (ct, _) = mlkemEncaps ek m
+        (ct, _) = requireJust "valid encapsulation key" (mlkemEncaps ek m)
         -- Truncated decapsulation key: 100 bytes (way less than 2400)
         truncDK = MLKEMDecapKey (BS.replicate 100 0xCC)
     result <- try (evaluate (mlkemDecaps truncDK ct))

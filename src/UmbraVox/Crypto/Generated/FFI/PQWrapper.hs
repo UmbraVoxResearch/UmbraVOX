@@ -16,7 +16,7 @@ foreign import ccall "pqwrapper_link_probe" c_pqwrapper_link_probe :: IO CInt
 ffiLinked :: IO Bool
 ffiLinked = (/= 0) <$> c_pqwrapper_link_probe
 
-pqEncrypt :: ByteString -> ByteString -> IO ByteString
+pqEncrypt :: ByteString -> ByteString -> IO (Maybe ByteString)
 pqEncrypt ek pt = do
     _ <- c_pqwrapper_link_probe
     Reference.pqEncrypt ek pt

@@ -345,8 +345,8 @@ testGeneratedSHA256WrapperParity = do
                    (m, _) = nextBytes 32 g2
                    (ek1, dk1) = MLKEM.mlkemKeyGen d z
                    (ek2, dk2) = GeneratedMLKEM768.mlkemKeyGen d z
-                   (ct1, ss1) = MLKEM.mlkemEncaps ek1 m
-                   (ct2, ss2) = GeneratedMLKEM768.mlkemEncaps ek2 m
+                   (ct1, ss1) = requireJust "valid encapsulation key" (MLKEM.mlkemEncaps ek1 m)
+                   (ct2, ss2) = requireJust "valid encapsulation key" (GeneratedMLKEM768.mlkemEncaps ek2 m)
                in ek1 == ek2
                   && dk1 == dk2
                   && ct1 == ct2
@@ -447,8 +447,8 @@ testGeneratedFFIBridgeParity = do
         m = BS.pack [74 .. 105]
     (ffiEk, ffiDk) <- GeneratedFFIMLKEM768.mlkemKeyGen d z
     let (refEk, refDk) = MLKEM.mlkemKeyGen d z
-    (ffiCt, ffiSs) <- GeneratedFFIMLKEM768.mlkemEncaps ffiEk m
-    let (refCt, refSs) = MLKEM.mlkemEncaps refEk m
+    (ffiCt, ffiSs) <- requireJust "valid encapsulation key" <$> GeneratedFFIMLKEM768.mlkemEncaps ffiEk m
+    let (refCt, refSs) = requireJust "valid encapsulation key" (MLKEM.mlkemEncaps refEk m)
     ffiDec <- GeneratedFFIMLKEM768.mlkemDecaps ffiDk ffiCt
     ok18 <- assertEq "Generated FFI MLKEM keygen bridge matches reference"
         (refEk, refDk) (ffiEk, ffiDk)

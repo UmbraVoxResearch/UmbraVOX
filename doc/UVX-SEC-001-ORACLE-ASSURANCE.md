@@ -893,10 +893,39 @@ are recorded as separate findings as the directive requires.
   for the correction was the vendored `mlkem-native` reference code.
 - **D3 — `mlkemEncaps` does not reject a non-canonical encapsulation key.**
   Decided 2026-12-14: the check is added now in Haskell and again in the
-  extraction; not yet implemented. FIPS 203 requires `K-PKE.Encrypt` to fail when a coefficient decoded
+  extraction. Haskell part implemented 2026-12-14 (see the end of this
+  entry); the extraction carries it when ML-KEM-768 is extracted. FIPS 203 requires `K-PKE.Encrypt` to fail when a coefficient decoded
   with 12 bits is at least `q`; liboqs rejects such a key
   (`PUBLIC_KEY_MODULUS_CHECK`), the Haskell function has no failure channel
   (13 call sites). Owner decision 3.
+
+  **Haskell implementation (2026-12-14).** `mlkemEncapKeyValid` performs the
+  two checks of FIPS 203 section 7.2 (length 384k + 32; every 12-bit
+  coefficient of the 384k-byte prefix below q, read directly from each
+  3-byte group). `mlkemEncaps` returns `Maybe` and gives `Nothing` for a
+  key that fails; the generated wrappers (`CryptoGen` and the committed
+  output, in step), `pqEncrypt` (`IO (Maybe ByteString)`) and
+  `pqxdhInitiate` (no session) propagate it. The five tests that encoded
+  the old behaviour (a malformed key yields a ciphertext or an exception)
+  now require the rejection; the other test call sites unwrap valid keys
+  with `requireJust`, which fails the suite on `Nothing`. The ML-KEM KAT
+  suite now executes the 100 corpus vectors "Public key not reduced" and
+  requires their rejection (233/233 match). A boundary test covers q − 1
+  and q at both packing positions of each polynomial. A first version of
+  the check decoded and re-encoded the key through bit lists and slowed
+  every PQXDH handshake (the run hit the 45-minute VM deadline;
+  `vectors-mlkem-kat` 70 s → 299 s); the byte check replaced it. `./uv
+  build` passed; `./uv test`: the known failures only (eight `tui-paths`,
+  `unicode` at 600 s (D5), `app-startup` (D4); `socks5-live` skipped),
+  3,793 PASS lines; suite time 1,563 s (run of record 1,625 s). Afterwards
+  two lines of `M11HighPQHash` were shortened for the lint gate (a local
+  helper, no change of logic): the test suite recompiled without warnings
+  and `m11-high-pqhash` passed 16 of 16. Check gates on the change: lint,
+  format, license, generated headers and generated drift passed; complexity
+  shows only the four known entries.
+  Observation: with the parallel build the log of `./uv build` showed only
+  `Failed to build test:umbravox-test` without the compiler's message; a
+  serial `cabal build -j1` through `./uv exec` showed it.
 - **D4 — `app-startup`, "process boot restart preserves fingerprint". Decided
   2026-12-14 (ephemeral development profile, as in M41; the test is replaced
   by tests of both paths); not yet implemented; not from this remediation.** Since M17 (commit `4f14c5f6`, ephemeral
