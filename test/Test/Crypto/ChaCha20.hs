@@ -2,7 +2,6 @@
 -- | ChaCha20 test suite: RFC 8439 KAT vectors + edge cases + property/fuzz tests.
 module Test.Crypto.ChaCha20 (runTests) where
 
-import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
 
 import Test.Util

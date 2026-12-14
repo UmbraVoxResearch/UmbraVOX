@@ -3,7 +3,7 @@
 module Test.Chat.Message (runTests) where
 
 import qualified Data.ByteString as BS
-import Test.Util (assertEq, strToBS, checkProperty, PRNG, nextBytes)
+import Test.Util (assertEq, strToBS, checkProperty, nextBytes)
 import UmbraVox.Chat.Message (chunkMessage, reassemble)
 
 runTests :: IO Bool

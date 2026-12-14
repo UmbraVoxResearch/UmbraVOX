@@ -42,7 +42,6 @@ module Test.Security.Unicode (runTests) where
 
 import qualified Data.ByteString as BS
 import Data.ByteString (ByteString)
-import Data.Word (Word8)
 
 import Test.Util (checkPropertyIO, nextWord32)
 import UmbraVox.Crypto.GCM (gcmEncrypt, gcmDecrypt)
@@ -56,8 +55,6 @@ import UmbraVox.Crypto.Random (randomBytes)
 testKey :: ByteString
 testKey = BS.pack [0x00..0x1f]
 
-testNonce :: ByteString
-testNonce = BS.pack [0x00..0x0b]
 
 emptyAAD :: ByteString
 emptyAAD = BS.empty
@@ -134,19 +131,19 @@ testAllValidCodePoints = do
     testBatch (batchIdx, cps) = do
         let plaintext = BS.concat (map encodeUtf8Char cps)
             -- Unique nonce per batch: 8 bytes of batch index + 4 padding
-            nonceBytes = encodeBE64 (fromIntegral batchIdx) <> BS.pack [0,0,0,0]
+            nonceBytes = encodeBE64 batchIdx <> BS.pack [0,0,0,0]
             nonce = BS.take 12 nonceBytes
         pure (roundTrip testKey nonce emptyAAD plaintext)
 
 -- | Encode a Word64 as 8 big-endian bytes.
 encodeBE64 :: Int -> ByteString
 encodeBE64 n = BS.pack
-    [ fromIntegral ((n `div` (256^7)) `mod` 256)
-    , fromIntegral ((n `div` (256^6)) `mod` 256)
-    , fromIntegral ((n `div` (256^5)) `mod` 256)
-    , fromIntegral ((n `div` (256^4)) `mod` 256)
-    , fromIntegral ((n `div` (256^3)) `mod` 256)
-    , fromIntegral ((n `div` (256^2)) `mod` 256)
+    [ fromIntegral ((n `div` (256 ^ (7 :: Int))) `mod` 256)
+    , fromIntegral ((n `div` (256 ^ (6 :: Int))) `mod` 256)
+    , fromIntegral ((n `div` (256 ^ (5 :: Int))) `mod` 256)
+    , fromIntegral ((n `div` (256 ^ (4 :: Int))) `mod` 256)
+    , fromIntegral ((n `div` (256 ^ (3 :: Int))) `mod` 256)
+    , fromIntegral ((n `div` (256 ^ (2 :: Int))) `mod` 256)
     , fromIntegral ((n `div` 256) `mod` 256)
     , fromIntegral (n `mod` 256)
     ]

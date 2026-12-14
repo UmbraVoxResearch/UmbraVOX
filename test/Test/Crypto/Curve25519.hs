@@ -2,7 +2,6 @@
 -- | X25519 test suite: RFC 7748 KAT vectors + edge cases + property/fuzz tests.
 module Test.Crypto.Curve25519 (runTests) where
 
-import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
 
 import Test.Util
@@ -85,11 +84,6 @@ testUZero = do
         Nothing -> putStrLn "  PASS: Edge: u=0 rejected (RFC 7748 6.1)" >> pure True
         Just _  -> putStrLn "  FAIL: Edge: u=0 should have returned Nothing" >> pure False
 
--- | Unwrap a Just, treating Nothing as a 0-length bytestring sentinel.
--- Used only in property tests where all-zero output is statistically impossible.
-unwrapDH :: Maybe ByteString -> ByteString
-unwrapDH (Just bs) = bs
-unwrapDH Nothing   = BS.empty
 
 propOutputLen :: PRNG -> Bool
 propOutputLen g =

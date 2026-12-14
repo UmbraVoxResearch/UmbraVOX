@@ -124,7 +124,7 @@ propRoundTrip :: PRNG -> IO Bool
 propRoundTrip g = do
     let (g1, g2) = splitPRNG g
         (key, g3) = nextBytes 32 g1
-        (nonce, g4) = nextBytes 12 g3
+        (nonce, _) = nextBytes 12 g3
         (pt, _) = nextBytesRange 0 256 g2
         (ct, tag) = gcmEncrypt key nonce BS.empty pt
     case gcmDecrypt key nonce BS.empty ct tag of
