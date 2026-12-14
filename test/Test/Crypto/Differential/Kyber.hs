@@ -1,18 +1,19 @@
 -- SPDX-License-Identifier: Apache-2.0
 -- | Kyber768 reference differential test.
 --
--- Replays oracle-generated KAT traces when available.
--- Run ./uv vm kyber generate-kat to populate traces.
+-- Replays oracle-generated KAT traces (./uv vm kyber generate-kat writes
+-- them; the generator must first be corrected, audit M13).  A missing or
+-- empty trace file, or a record that does not parse, is a failure (audit
+-- M5: it used to be a SKIP that passed and records were dropped silently).
 --
 -- Three phases:
 --   1. KAT decaps trace replay (requires build/differential/traces/kyber-kat.json)
---   2. Encaps round-trip via oracle ciphertext (same guard as phase 1)
---   3. Smoke tests (always run, no VM needed)
+--   2. Encaps round-trip via oracle ciphertext (same input as phase 1)
+--   3. Smoke tests (no VM needed)
 module Test.Crypto.Differential.Kyber (kyberDifferentialTests) where
 
 import qualified Data.ByteString as BS
 import Data.ByteString (ByteString)
-import Data.Char (digitToInt, isHexDigit)
 import System.Directory (doesFileExist)
 
 import UmbraVox.Crypto.MLKEM
@@ -27,7 +28,7 @@ import Test.Util (hexDecode, requireJust)
 ------------------------------------------------------------------------
 
 -- | Run all Kyber768 differential tests.
--- Returns True if all phases pass or skip cleanly.
+-- Returns True only if every phase passes.
 kyberDifferentialTests :: IO Bool
 kyberDifferentialTests = do
     putStrLn "[KyberDifferential] Running Kyber768 differential tests..."
@@ -46,7 +47,7 @@ kyberDifferentialTests = do
 ------------------------------------------------------------------------
 
 -- | Replay oracle-generated KAT traces: verify mlkemDecaps dk ct == ss
--- for each vector.  SKIPs gracefully if the trace file is absent.
+-- for each vector.  A missing trace file is a failure.
 --
 -- Finding:     Oracle VM produces deterministic KAT vectors.
 -- Vulnerability: Divergence between UmbraVOX MLKEM and reference would
@@ -59,17 +60,20 @@ testKyberDecapsTraces = do
     exists <- doesFileExist tracesFile
     if not exists
         then do
-            putStrLn "  [Kyber768] SKIP decaps traces (run: ./uv vm kyber generate-kat)"
-            return True
+            putStrLn ("  [Kyber768] FAIL: decaps traces: " ++ tracesFile
+                      ++ " not found (./uv vm kyber generate-kat, after M13)")
+            return False
         else do
             putStrLn "  [Kyber768] Replaying decaps KAT traces..."
             content <- readFile tracesFile
-            let vecs = parseKATVectors content
-            if null vecs
-                then do
+            case parseKATVectors content of
+              Left err -> do
+                    putStrLn ("  [Kyber768] FAIL: trace file: " ++ err)
+                    return False
+              Right [] -> do
                     putStrLn "  [Kyber768] FAIL: no vectors parsed from trace file"
                     return False
-                else do
+              Right vecs -> do
                     results <- mapM checkDecaps vecs
                     let passed = length (filter id results)
                     putStrLn $ "  [Kyber768] decaps traces: " ++ show passed
@@ -94,7 +98,7 @@ testKyberDecapsTraces = do
 --   (a) Verify mlkemDecaps dk ct == ss (oracle ciphertext decapsulates).
 --   (b) Perform a fresh encaps using ek, then verify the new shared secret
 --       round-trips through decapsulation.
--- SKIPs if the trace file is absent.
+-- A missing trace file is a failure.
 --
 -- Finding:     Encaps + decaps round-trip correctness.
 -- Vulnerability: A broken encaps would produce a ss that decaps cannot verify.
@@ -106,17 +110,20 @@ testKyberEncapsRoundTrip = do
     exists <- doesFileExist tracesFile
     if not exists
         then do
-            putStrLn "  [Kyber768] SKIP encaps round-trip (run: ./uv vm kyber generate-kat)"
-            return True
+            putStrLn ("  [Kyber768] FAIL: encaps round-trip: " ++ tracesFile
+                      ++ " not found (./uv vm kyber generate-kat, after M13)")
+            return False
         else do
             putStrLn "  [Kyber768] Running encaps round-trip via oracle keys..."
             content <- readFile tracesFile
-            let vecs = parseKATVectors content
-            if null vecs
-                then do
+            case parseKATVectors content of
+              Left err -> do
+                    putStrLn ("  [Kyber768] FAIL: trace file: " ++ err)
+                    return False
+              Right [] -> do
                     putStrLn "  [Kyber768] FAIL: no vectors parsed for round-trip"
                     return False
-                else do
+              Right vecs -> do
                     results <- mapM checkRoundTrip vecs
                     let passed = length (filter id results)
                     putStrLn $ "  [Kyber768] encaps round-trip: " ++ show passed
@@ -219,23 +226,24 @@ testKyberSmoke = do
 --     {"id":"...","encap_key_hex":"...","decap_key_hex":"...","ciphertext_hex":"...","shared_secret_hex":"..."},
 --     ...
 --   ]}
+--
+-- A record without an id or with a field of the wrong length (ek 1184, dk
+-- 2400, ct 1088, ss 32 bytes) is an error, not a dropped record (audit M5).
 parseKATVectors :: String
-                -> [(String, ByteString, ByteString, ByteString, ByteString)]
-parseKATVectors content =
-    let objects = extractObjects content
-    in  [ (vecId, ek, dk, ct, ss)
-        | obj <- objects
-        , let vecId = extractField "id" obj
-        , let ek    = hexDecode (extractField "encap_key_hex" obj)
-        , let dk    = hexDecode (extractField "decap_key_hex" obj)
-        , let ct    = hexDecode (extractField "ciphertext_hex" obj)
-        , let ss    = hexDecode (extractField "shared_secret_hex" obj)
-        , not (null vecId)
-        , not (BS.null ek)
-        , not (BS.null dk)
-        , not (BS.null ct)
-        , not (BS.null ss)
-        ]
+                -> Either String [(String, ByteString, ByteString, ByteString, ByteString)]
+parseKATVectors content = mapM parseOne (zip [1 :: Int ..] (extractObjects content))
+  where
+    parseOne (i, obj) =
+        let vecId = extractField "id" obj
+            ek    = hexDecode (extractField "encap_key_hex" obj)
+            dk    = hexDecode (extractField "decap_key_hex" obj)
+            ct    = hexDecode (extractField "ciphertext_hex" obj)
+            ss    = hexDecode (extractField "shared_secret_hex" obj)
+            lens  = map BS.length [ek, dk, ct, ss]
+        in if null vecId || lens /= [1184, 2400, 1088, 32]
+               then Left ("record " ++ show i ++ " malformed (id " ++ show vecId
+                          ++ ", lengths " ++ show lens ++ ")")
+               else Right (vecId, ek, dk, ct, ss)
 
 -- | Extract all {...} objects from the "vectors" array in the JSON string.
 -- Naive implementation: find the "vectors" key, then extract balanced braces.

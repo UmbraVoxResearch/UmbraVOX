@@ -30,7 +30,6 @@ module Test.Crypto.Differential.ProtocolLibsignal
 import qualified Data.ByteString as BS
 import Data.ByteString (ByteString)
 import Data.Word (Word8)
-import System.Directory (doesDirectoryExist)
 
 import Test.Util
 
@@ -93,7 +92,8 @@ import UmbraVox.Crypto.SecureBytes (toByteString)
 ------------------------------------------------------------------------
 
 -- | Run protocol differential tests against libsignal traces.
--- Returns True if all pass or if no traces are available (SKIP).
+-- Returns True only if every implemented suite passes; the libsignal trace
+-- replay is not implemented and is not counted.
 protocolLibsignalTests :: IO Bool
 protocolLibsignalTests = do
     putStrLn "[ProtocolLibsignal] Running differential protocol tests..."
@@ -140,11 +140,13 @@ protocolLibsignalTests = do
         , testRatchetChainKeyEvolution
         ]
 
-    -- Phase 6: Check for libsignal oracle traces (optional)
-    traceResult <- checkOracleTraces
+    -- Phase 6, libsignal oracle trace replay, does not exist yet: it is
+    -- reported as such and not counted (audit M5; it used to print SKIP and
+    -- count as a passed suite).
+    reportOracleTraceReplay
 
     let allResults = x3dhResults ++ kdfResults ++ ratchetResults
-                  ++ wireResults ++ stateResults ++ [traceResult]
+                  ++ wireResults ++ stateResults
         passed = length (filter id allResults)
         total  = length allResults
     putStrLn $ "[ProtocolLibsignal] " ++ show passed ++ "/"
@@ -904,19 +906,11 @@ testRatchetChainKeyEvolution = do
 -- Oracle trace replay (Phase 6)
 ------------------------------------------------------------------------
 
--- | Check for libsignal oracle traces and replay if available.
-checkOracleTraces :: IO Bool
-checkOracleTraces = do
-    let tracesDir = "build/differential/traces"
-    exists <- doesDirectoryExist tracesDir
-    if exists then do
-        putStrLn "[ProtocolLibsignal] Found traces directory -- trace replay not yet implemented"
-        putStrLn "[ProtocolLibsignal] SKIP: trace consumer deferred (awaiting oracle VM)"
-        return True
-    else do
-        putStrLn "[ProtocolLibsignal] No traces directory (build/differential/traces/)"
-        putStrLn "[ProtocolLibsignal] SKIP: oracle VM not built"
-        return True
+-- | The replay of libsignal oracle traces is not implemented (there is no
+-- trace consumer and no oracle VM for it).  It is reported, never passed.
+reportOracleTraceReplay :: IO ()
+reportOracleTraceReplay =
+    putStrLn "[ProtocolLibsignal] NOT IMPLEMENTED (not counted): libsignal oracle trace replay"
 
 ------------------------------------------------------------------------
 -- Helpers

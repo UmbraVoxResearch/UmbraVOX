@@ -114,32 +114,50 @@ splitPRNG (PRNG s) =
 -- Property test runner
 ------------------------------------------------------------------------
 
--- | Run a pure property test @n@ times with deterministic PRNG (seed=42).
+-- | The generator of iteration @i@ of a property run (base seed 42).
+--
+-- Each iteration gets its own generator, seeded by the SplitMix64 mix of
+-- (42, i).  The runners used to advance one shared generator by one word per
+-- iteration, whatever the property consumed, so iteration i+1 saw the stream
+-- of iteration i shifted by four bytes: the inputs were almost all the same
+-- (audit M7).
+iterationPRNG :: Int -> PRNG
+iterationPRNG i = PRNG (splitMix64 (42 + fromIntegral (i + 1) * 0x9E3779B97F4A7C15))
+  where
+    splitMix64 :: Word64 -> Word64
+    splitMix64 z0 =
+        let z1 = (z0 `xor` (z0 `shiftR` 30)) * 0xBF58476D1CE4E5B9
+            z2 = (z1 `xor` (z1 `shiftR` 27)) * 0x94D049BB133111EB
+        in z2 `xor` (z2 `shiftR` 31)
+
+-- | Run a pure property test @n@ times with deterministic, per-iteration
+-- independent generators ('iterationPRNG').
 -- Prints pass/fail with iteration count.
 checkProperty :: String -> Int -> (PRNG -> Bool) -> IO Bool
-checkProperty name n prop = go 0 (mkPRNG 42)
+checkProperty name n prop = go 0
   where
-    go !i !g
+    go !i
         | i >= n = do
             putStrLn $ "  PASS: " ++ name ++ " (" ++ show n ++ " iterations)"
             pure True
-        | prop g = let (_, g') = nextWord32 g in go (i + 1) g'
+        | prop (iterationPRNG i) = go (i + 1)
         | otherwise = do
             putStrLn $ "  FAIL: " ++ name ++ " (at iteration " ++ show i ++ ")"
             pure False
 
--- | Run an IO property test @n@ times with deterministic PRNG (seed=42).
+-- | Run an IO property test @n@ times with deterministic, per-iteration
+-- independent generators ('iterationPRNG').
 checkPropertyIO :: String -> Int -> (PRNG -> IO Bool) -> IO Bool
-checkPropertyIO name n prop = go 0 (mkPRNG 42)
+checkPropertyIO name n prop = go 0
   where
-    go !i !g
+    go !i
         | i >= n = do
             putStrLn $ "  PASS: " ++ name ++ " (" ++ show n ++ " iterations)"
             pure True
         | otherwise = do
-            ok <- prop g
+            ok <- prop (iterationPRNG i)
             if ok
-                then let (_, g') = nextWord32 g in go (i + 1) g'
+                then go (i + 1)
                 else do
                     putStrLn $ "  FAIL: " ++ name ++ " (at iteration " ++ show i ++ ")"
                     pure False

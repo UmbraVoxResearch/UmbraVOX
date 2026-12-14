@@ -19,6 +19,7 @@ import Control.Monad (forM)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as C8
 import Data.ByteString (ByteString)
+import Data.Bits (shiftR, xor)
 import Data.Word (Word32)
 import Data.Char (digitToInt, isHexDigit)
 import Numeric (showHex)
@@ -605,7 +606,11 @@ testFFIFuzz = do
         go 0 _ = return True
         go !n !seed = do
             let len = fromIntegral (seed `mod` 512)
-                input = BS.pack [fromIntegral ((seed + fromIntegral i) `mod` 256) | i <- [0..len-1] :: [Int]]
+                -- The top byte of successive LCG states from a mixed seed,
+                -- so consecutive iterations do not share a stream (it used
+                -- to be the ramp seed, seed+1, ... mod 256; audit M7).
+                input = BS.pack (map (fromIntegral . (`shiftR` 24))
+                                     (take len (drop 1 (iterate lcgStep (fmix32 seed)))))
             -- SHA-256
             ffi256 <- FFISHA256.sha256 input
             let hs256 = SHA256.sha256 input
@@ -618,10 +623,18 @@ testFFIFuzz = do
             -- Word32 step: the low 32 bits of the 64-bit LCG constants
             -- 6364136223846793005 and 1442695040888963407.
             if hs256 == ffi256 && hs512 == ffi512 && hsK256 == ffiK256
-                then go (n - 1) (seed * (0x4C957F2D :: Word32) + (0xF767814F :: Word32))
+                then go (n - 1) (lcgStep seed)
                 else do
                     putStrLn $ "  FAIL: FFI fuzz divergence at seed=" ++ show seed
                     return False
+        lcgStep :: Word32 -> Word32
+        lcgStep s = s * (0x4C957F2D :: Word32) + (0xF767814F :: Word32)
+        -- MurmurHash3 32-bit finalizer (bijective).
+        fmix32 :: Word32 -> Word32
+        fmix32 h0 =
+            let h1 = (h0 `xor` (h0 `shiftR` 16)) * 0x85ebca6b
+                h2 = (h1 `xor` (h1 `shiftR` 13)) * 0xc2b2ae35
+            in h2 `xor` (h2 `shiftR` 16)
     ok <- go 500 42
     if ok
         then putStrLn "  PASS: FFI fuzz (500 iterations, SHA-256/SHA-512/SHA3-256)"

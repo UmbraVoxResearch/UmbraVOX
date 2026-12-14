@@ -54,7 +54,8 @@ import qualified Data.ByteString.Char8 as C8
 import Data.ByteString (ByteString)
 import Data.Char (digitToInt, isHexDigit)
 import Data.List (isPrefixOf, tails, stripPrefix)
-import Data.Maybe (mapMaybe)
+import Data.Maybe (isJust, mapMaybe)
+import Data.Bits (shiftR, xor)
 import Data.Word (Word32)
 import Numeric (showHex)
 import System.Directory (doesFileExist)
@@ -199,11 +200,15 @@ _jsonFields key json =
 --
 -- Implementation: split on "}" to get rough per-vector chunks, then run
 -- jsonField on each chunk for each desired field name.
-loadVectors :: FilePath -> [String] -> IO (Maybe [[(String, String)]])
-loadVectors path fields = do
+-- | Load the records of a pinned vector file.  Fail-closed (audit M5): a
+-- missing file, a record count other than the pinned one (a record whose
+-- fields are misnamed would otherwise be dropped silently) or a record
+-- without every requested field is a 'Left'.
+loadVectors :: FilePath -> [String] -> Int -> IO (Either String [[(String, String)]])
+loadVectors path fields expected = do
     exists <- doesFileExist path
     if not exists
-        then return Nothing
+        then return (Left (path ++ " not found"))
         else do
             content <- readFile path
             -- Split on "}" to get rough object chunks
@@ -213,7 +218,14 @@ loadVectors path fields = do
                     let pairs = [(f, v) | f <- fields, Just v <- [jsonField f chunk]]
                     in if null pairs then Nothing else Just pairs
                 records = mapMaybe toRecord chunks
-            return (Just records)
+                complete r = all (\f -> isJust (lookup f r)) fields
+            return $ case () of
+                _ | length records /= expected ->
+                      Left (path ++ ": " ++ show (length records)
+                            ++ " records, expected " ++ show expected)
+                  | not (all complete records) ->
+                      Left (path ++ ": a record lacks one of " ++ show fields)
+                  | otherwise -> Right records
 
 -- | Split a string on a delimiter character.
 splitOn :: Char -> String -> [String]
@@ -383,8 +395,9 @@ testHKDFDiff = do
 --
 -- These compare the primary implementation directly against official RFC/NIST
 -- output values, providing ground truth independent of the CryptoGen oracle.
--- If the JSON file is absent (e.g., in a partial checkout), the sub-test is
--- skipped with a SKIP notice and counts as passed.
+-- The files are pinned (test/vectors/SHA256SUMS); a missing file, a record
+-- count other than the pinned one or an incomplete record is a failure
+-- (audit M5: they used to be a SKIP that passed, or dropped silently).
 -- ---------------------------------------------------------------------------
 
 -- | Known-answer tests for SHA-256 from test/vectors/rfc/sha256-nist.json.
@@ -392,17 +405,17 @@ testHKDFDiff = do
 testSHA256KAV :: IO Bool
 testSHA256KAV = do
     putStrLn "  [SHA-256 KAV] loading test/vectors/rfc/sha256-nist.json"
-    mv <- loadVectors "test/vectors/rfc/sha256-nist.json" ["input_hex", "output_hex", "id"]
+    mv <- loadVectors "test/vectors/rfc/sha256-nist.json" ["input_hex", "output_hex", "id"] 3
     case mv of
-        Nothing -> do
-            putStrLn "  SKIP: sha256-nist.json not found"
-            return True
-        Just records -> do
+        Left err -> do
+            putStrLn ("  FAIL: " ++ err)
+            return False
+        Right records -> do
             results <- forM records $ \rec ->
                 case (lookup "input_hex" rec, lookup "output_hex" rec, lookup "id" rec) of
                     (Just inputH, Just outputH, Just vid) ->
                         checkKAV "SHA-256-KAV" vid (SHA256.sha256 (hexToBS inputH)) outputH
-                    _ -> return True  -- incomplete record: skip
+                    _ -> putStrLn "  FAIL: SHA-256 KAV: incomplete record" >> return False
             let n = length (filter id results)
             putStrLn $ "  SHA-256 KAV: " ++ show n ++ "/" ++ show (length results) ++ " passed"
             return (and results)
@@ -412,18 +425,18 @@ testSHA256KAV = do
 testHMACKAV :: IO Bool
 testHMACKAV = do
     putStrLn "  [HMAC KAV] loading test/vectors/rfc/hmac-rfc4231.json"
-    mv <- loadVectors "test/vectors/rfc/hmac-rfc4231.json" ["key_hex", "data_hex", "mac_hex", "id"]
+    mv <- loadVectors "test/vectors/rfc/hmac-rfc4231.json" ["key_hex", "data_hex", "mac_hex", "id"] 3
     case mv of
-        Nothing -> do
-            putStrLn "  SKIP: hmac-rfc4231.json not found"
-            return True
-        Just records -> do
+        Left err -> do
+            putStrLn ("  FAIL: " ++ err)
+            return False
+        Right records -> do
             results <- forM records $ \rec ->
                 case (lookup "key_hex" rec, lookup "data_hex" rec, lookup "mac_hex" rec, lookup "id" rec) of
                     (Just keyH, Just dataH, Just macH, Just vid) ->
                         let computed = HMAC.hmacSHA256 (hexToBS keyH) (hexToBS dataH)
                         in checkKAV "HMAC-SHA256-KAV" vid computed macH
-                    _ -> return True
+                    _ -> putStrLn "  FAIL: HMAC KAV: incomplete record" >> return False
             let n = length (filter id results)
             putStrLn $ "  HMAC-SHA256 KAV: " ++ show n ++ "/" ++ show (length results) ++ " passed"
             return (and results)
@@ -434,20 +447,27 @@ testHKDFKAV :: IO Bool
 testHKDFKAV = do
     putStrLn "  [HKDF KAV] loading test/vectors/rfc/hkdf-rfc5869.json"
     mv <- loadVectors "test/vectors/rfc/hkdf-rfc5869.json"
-        ["ikm_hex", "salt_hex", "info_hex", "okm_hex", "id"]
+        ["ikm_hex", "salt_hex", "info_hex", "okm_hex", "id"] 3
     case mv of
-        Nothing -> do
-            putStrLn "  SKIP: hkdf-rfc5869.json not found"
-            return True
-        Just records -> do
+        Left err -> do
+            putStrLn ("  FAIL: " ++ err)
+            return False
+        Right records -> do
             -- Each record includes a "length" field encoded as a bare integer,
             -- not a quoted string, so jsonField won't extract it directly.
             -- Instead we re-read the file and extract length values via the
             -- "length": N pattern (no quotes around the number).
             content <- readFile "test/vectors/rfc/hkdf-rfc5869.json"
             let lengths = extractIntField "length" content
-                -- Pair each record with the extracted length (positionally)
-                recordsWithLen = zip records (lengths ++ repeat 42)
+                -- Pair each record with its length (positionally); a count
+                -- mismatch fails instead of defaulting a length (audit M5).
+                recordsWithLen = zip records lengths
+            lengthsOk <- if length lengths == length records
+                then return True
+                else do
+                    putStrLn $ "  FAIL: hkdf-rfc5869.json: " ++ show (length lengths)
+                               ++ " length fields for " ++ show (length records) ++ " records"
+                    return False
             results <- forM recordsWithLen $ \(rec, okmLen) ->
                 case ( lookup "ikm_hex"  rec
                      , lookup "salt_hex" rec
@@ -458,10 +478,10 @@ testHKDFKAV = do
                         let salt     = hexToBS saltH
                             computed = HKDF.hkdfSHA256 salt (hexToBS ikmH) (hexToBS infoH) okmLen
                         in checkKAV "HKDF-SHA256-KAV" vid computed okmH
-                    _ -> return True
+                    _ -> putStrLn "  FAIL: HKDF KAV: incomplete record" >> return False
             let n = length (filter id results)
             putStrLn $ "  HKDF-SHA256 KAV: " ++ show n ++ "/" ++ show (length results) ++ " passed"
-            return (and results)
+            return (lengthsOk && and results)
 
 -- | Extract integer values for a given key from JSON.
 -- Handles patterns like "length": 42 (bare integer, no quotes).
@@ -522,12 +542,21 @@ fuzzPrimitive name iters seed0 fn = go iters seed0
 lcg :: Word32 -> Word32
 lcg s = s * (0x4C957F2D :: Word32) + (0xF767814F :: Word32)
 
--- | Generate a deterministic ByteString of @len@ bytes from @seed@.
+-- | Generate a deterministic ByteString of @len@ bytes from @seed@: the top
+-- byte of successive LCG states, starting from 'fmix32' of the seed so that
+-- the streams of consecutive seeds (which are LCG steps of each other) do
+-- not overlap.  (It used to be the ramp seed, seed+1, ... mod 256, which is
+-- not a random input; audit M7.)
 genBytes :: Word32 -> Int -> ByteString
-genBytes seed len = BS.pack
-    [ fromIntegral ((seed + fromIntegral i) `mod` 256)
-    | i <- [0..len-1] :: [Int]
-    ]
+genBytes seed len =
+    BS.pack (map (fromIntegral . (`shiftR` 24)) (take len (drop 1 (iterate lcg (fmix32 seed)))))
+
+-- | The MurmurHash3 32-bit finalizer: a bijective mix of the seed.
+fmix32 :: Word32 -> Word32
+fmix32 h0 =
+    let h1 = (h0 `xor` (h0 `shiftR` 16)) * 0x85ebca6b
+        h2 = (h1 `xor` (h1 `shiftR` 13)) * 0xc2b2ae35
+    in h2 `xor` (h2 `shiftR` 16)
 
 fuzzSHA256 :: Word32 -> IO (Bool, Word32)
 fuzzSHA256 seed = do
