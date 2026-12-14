@@ -10,14 +10,16 @@ COQPRIME_FILES = Ed25519GroupUniversal.v Ed25519AssocUniversal.v Ed25519Congruen
 all: $(VOFILES)
 	@echo "Coq proofs: all checked."
 
+# A file that coqc does not accept fails the build (UVX-SEC-001 D6): there is
+# no SKIP.  A missing library (coqprime, ZArith) is a build that did not
+# happen, which is a failure; build in the dev VM, where they are installed:
+#   ./uv exec make -C test/evidence/formal-proofs/coq
 %.vo: %.v
 	@echo "Checking $<..."
 	@if echo "$(COQPRIME_FILES)" | grep -qw "$<"; then \
-		$(COQC) -native-compiler no -R . UmbraVox $< 2>&1 || \
-			(echo "SKIP: $< (coqprime not available)" && true); \
+		$(COQC) -native-compiler no -R . UmbraVox $< 2>&1; \
 	else \
-		$(COQC) -R . UmbraVox $< 2>&1 || \
-			(echo "SKIP: $< (ZArith/stdlib not available — build in VM instead)" && true); \
+		$(COQC) -R . UmbraVox $< 2>&1; \
 	fi
 
 depend:

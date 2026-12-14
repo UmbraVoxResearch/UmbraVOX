@@ -4,7 +4,8 @@ set -euo pipefail
 # Proof hygiene audit — catches admit(), unguarded assume(), non-placeholder
 # Lemma(True), and Coq Admitted.  Exits 1 if any violations found.
 
-root="$(git rev-parse --show-toplevel)"
+# The VM source disk carries no .git, so the root is found from this file.
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 cd "$root"
 
 FSTAR_DIR="test/evidence/formal-proofs/fstar"

@@ -118,7 +118,10 @@ doc/UVX-SEC-001-ORACLE-ASSURANCE.md. Status: [ ] pending, [~] in progress, [x] d
        check-external-evidence.sh exits after its first PASS ((PASS++) under set -e)
        and reports unavailable checks as SKIP; the fast gate fails on ledgered assume
        vals and on "Admitted" in comments. Then rebuild Coq in the dev VM and
-       re-establish the Qed/Admitted counts.
+       re-establish the Qed/Admitted counts. Points 1-4 corrected 2026-12-14 (Coq 25/25
+       files checked in the dev VM); open: point 5 (fast-gate policy for ledgered
+       assumptions; ASSUMPTIONS.md lacks nine Spec.MLKEM768 declarations; hygiene
+       findings in Spec.MLKEM768 and four Lemma (True))
 [ ] UVX-SEC-001.c Owner: file the upstream report and offer the patch to
        open-quantum-safe/liboqs (crediting jiliheng0123); paste-ready text in
        doc/upstream/liboqs-D1-issue.md (two issues); close issue #1 only after d

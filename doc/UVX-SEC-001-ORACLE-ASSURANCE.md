@@ -923,9 +923,10 @@ are recorded as separate findings as the directive requires.
   an STM transaction, a foreign call or a timer), find the suite that leaves
   the wait behind, correct it or the RTS options, and record the result here.
   Owner decision 7.
-- **D6 — the proof-evidence gates fail open and compile on the host. Open,
-  found 2026-12-14 by `./uv evidence --fast` on `dce6d628` (not from this
-  remediation; the same class as findings .01–.11).**
+- **D6 — the proof-evidence gates fail open and compile on the host. Found
+  2026-12-14 by `./uv evidence --fast` on `dce6d628` (not from this
+  remediation; the same class as findings .01–.11). Points 1 to 4 corrected
+  the same day (see the end of this entry); point 5 open.**
   1. `test/evidence/formal-proofs/coq/Makefile` turns every `coqc` failure
      into `SKIP: <file> (coqprime not available)` or `SKIP: <file>
      (ZArith/stdlib not available …)` followed by `&& true`, so `make`
@@ -955,8 +956,36 @@ are recorded as separate findings as the directive requires.
      `Admitted` through comments ("Zero Admitted."), so it cannot pass on
      any tree: fail-closed, but it gives no signal.
   The corrections H3 and M12 behave as recorded: grep errors and a missing
-  script fail. Correction: in progress (owner decision 5 of 2026-12-14: open
-  audit findings are fixed before the production MVP).
+  script fail.
+
+  **Correction (2026-12-14).** (1) The Coq Makefile has no `SKIP`: a file
+  `coqc` does not accept fails `make`. (2) `./uv evidence --fast` runs only
+  grep on the host; `check-external-evidence.sh` runs in the dev VM through
+  `execInVM` and refuses to run anywhere else (it is rooted from its own
+  location, since the VM source disk carries no `.git`; so are
+  `check-assumption-ledger.sh` and `check-proof-hygiene.sh`, with unchanged
+  results). (3) Counters no longer end the script under `set -e`; the
+  script passes only with all four checks passed. (4) Every check that
+  cannot run fails: no `coqc`, no `runghc`, a certificate run that times out
+  (600 s) or certifies fewer than both constants, fewer `.vo` files than
+  `_CoqProject` lists, no F* sources. The F* admit scan now removes
+  comments (nested `(* *)`, `//`) and strings before it looks for an
+  `admit` token, so a commented "admit()" no longer counts and an `admit`
+  that shares a line with `//` or a comment marker no longer escapes (the
+  old filters dropped such lines; tested on a planted sample: 4 of 4 found,
+  comment and string cases ignored). Run in the dev VM on the corrected tree
+  (2026-12-14): Coq 25 of 25 files checked by `coqc` (the first gate run
+  that establishes it), primality certificate 2 of 2 constants, F* admits 0
+  outside comments, 8 differential vector files: 4 passed, 0 failed, guest
+  status 0. The wrapper still exits 1 because of point 5.
+
+  Point 5 stays open by intent: whether the fast gate should accept the
+  assumptions that the ledger records (and whether `ASSUMPTIONS.md` should
+  first be brought in line: `check-assumption-ledger.sh` reports nine
+  `Spec.MLKEM768` declarations missing from it, and `check-proof-hygiene.sh`
+  two in-body `assume` without an audit note in the same file and four
+  `Lemma (True)` findings) is a change of what the gate accepts, so it is
+  not made here.
 
 ### 10.4 Red tests of the `required` group that are not from this remediation
 

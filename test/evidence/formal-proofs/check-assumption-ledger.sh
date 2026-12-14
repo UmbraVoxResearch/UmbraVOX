@@ -3,7 +3,8 @@
 # check-assumption-ledger.sh — verify ASSUMPTIONS.md stays in sync with F* source
 set -euo pipefail
 
-root="$(git rev-parse --show-toplevel)"
+# The VM source disk carries no .git, so the root is found from this file.
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 cd "$root"
 
 FSTAR_DIR="test/evidence/formal-proofs/fstar"

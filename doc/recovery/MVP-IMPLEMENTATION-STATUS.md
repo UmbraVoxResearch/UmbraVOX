@@ -2715,5 +2715,11 @@ pass; a missing capability is a red gate, not a skip).
     proof being checked; `./uv evidence --fast` runs that script (and
     `coqc`) on the host; the script exits after its first PASS line
     (`((PASS++))` under `set -e`); unavailable checks are `SKIP`. No gate
-    run could tell a checked Coq file from a failed one; the Coq counts are
-    to be re-established by a dev-VM build after the correction. Correction in progress.
+    run could tell a checked Coq file from a failed one. **Corrected
+    2026-12-14 (points 1–4):** no SKIP, the external evidence runs in the
+    dev VM only, every unavailable check fails, the F* admit scan ignores
+    comments only. Dev-VM run: Coq 25/25 files checked by `coqc`, primality
+    certificate 2/2, F* admits 0, vectors 8 files. Open (point 5): the
+    host-side fast greps fail on every ledgered `assume val` and on
+    "Admitted" in comments, so `./uv evidence --fast` cannot pass; the
+    ledger itself is out of date for `Spec.MLKEM768` (nine declarations).

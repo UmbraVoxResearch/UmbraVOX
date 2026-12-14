@@ -48,7 +48,7 @@ func runEvidence(args []string) int {
 }
 
 func evidenceFast() int {
-	log.Info(tag, "Running fast assurance checks (no compilation)...")
+	log.Info(tag, "Running fast assurance checks (host: grep only; external evidence: dev VM)...")
 	repoRoot, err := repo.Root()
 	if err != nil {
 		log.Fail(tag, err.Error())
@@ -82,20 +82,16 @@ func evidenceFast() int {
 	}
 
 	// Check external evidence.  The script is a required gate: a missing
-	// script is a check that did not run (UVX-SEC-001.11 / audit M12).
+	// script is a check that did not run (UVX-SEC-001.11 / audit M12).  It
+	// compiles (coqc, runghc), so it runs in the dev VM and never on the
+	// host (UVX-SEC-001 finding D6); the guest's exit status is its verdict.
 	evidenceScript := filepath.Join(repoRoot, "test", "evidence", "formal-proofs", "check-external-evidence.sh")
 	if info, err := os.Stat(evidenceScript); err != nil || info.IsDir() || info.Mode()&0111 == 0 {
 		log.Fail(tag, "External evidence check could not be performed: check-external-evidence.sh is missing or not executable")
 		failed = true
-	} else {
-		cmd := exec.Command("bash", evidenceScript)
-		cmd.Dir = repoRoot
-		cmd.Stdout = os.Stdout
-		cmd.Stderr = os.Stderr
-		if err := cmd.Run(); err != nil {
-			log.Fail(tag, "External evidence check failed")
-			failed = true
-		}
+	} else if code := execInVM("bash "+externalEvidenceVMPath, qemu.ProfileBuild, 60*time.Minute); code != 0 {
+		log.Fail(tag, fmt.Sprintf("External evidence check failed in the dev VM (exit %d; log: build/vm-output/vm-exec.log)", code))
+		failed = true
 	}
 
 	if failed {
@@ -104,6 +100,10 @@ func evidenceFast() int {
 	log.OK(tag, "Fast assurance checks passed.")
 	return 0
 }
+
+// externalEvidenceVMPath is check-external-evidence.sh in the dev VM's
+// workspace; the script refuses to run anywhere else.
+const externalEvidenceVMPath = "/work/umbravox/test/evidence/formal-proofs/check-external-evidence.sh"
 
 // grepMatches runs grep -r for `pattern` below repoRoot/relPath and returns
 // the matching lines.  grep exit status 1 (no match) gives no error and no
