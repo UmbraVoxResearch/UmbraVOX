@@ -90,37 +90,38 @@ Impl.AES256GCM.Api Impl.AES256GCM.*,Spec.*
 # int32 helpers (csrc/krml/runtime/prims.c, fstar_uint*.c) with no proof that
 # the C arithmetic cannot overflow.  Every entry below is a loop index or a byte
 # position, never secret data, and bounded: 0..128 for the GHASH loop, 0..8 for
-# the GF(2^8) loops, 0..3 for byte positions, 8*(3-k) for shift amounts.  The
-# set is exact: a new entry fails here until it is reviewed and listed, and an
-# entry that disappears fails until the list is shortened.
+# the GF(2^8) loops, 0..3 for byte positions, 8*(3-k) for shift amounts.  Each
+# line is "<API module of the bundle> <declaration>"; the set of each bundle is
+# exact: a new entry fails here until it is reviewed and listed, and an entry
+# that disappears fails until the list is shortened.
 # Open work (not done): rewrite the indices as machine integers so that this
 # list becomes empty and the krmllib runtime sources are no longer needed.
 NOT_LOWSTAR="
-FStar.UInt8.v
-FStar.UInt32.uint_to_t
-FStar.UInt32.v
-Impl.AES256GCM.AES.blend
-Impl.AES256GCM.AES.mix_column_ct
-Impl.AES256GCM.GCM.aes256_gcm_decrypt
-Impl.AES256GCM.GF128.gf_mul_ct
-Impl.AES256GCM.GF128.gf_mul_ct_loop
-Impl.AES256GCM.GF128.xbit_mask
-Impl.AES256GCM.Sbox.gmul8
-Impl.AES256GCM.Sbox.gmul8_acc
-Impl.AES256GCM.Sbox.sq8
-Impl.AES256GCM.Sbox.sq_acc
-Impl.AES256GCM.Sbox.sq_basis
-Impl.AES256GCM.Sbox.sub_word_ct
-Impl.AES256GCM.GCM.store64_loop
-Prims.op_Addition
-Prims.op_GreaterThanOrEqual
-Prims.op_LessThan
-Prims.op_Multiply
-Prims.op_Subtraction
-Spec.GaloisField.byte64
-Spec.UIntFacts.byte_k
-Spec.UIntFacts.put_byte_k
-Spec.UIntFacts.word_of_bytes
+Impl.AES256GCM.Api FStar.UInt8.v
+Impl.AES256GCM.Api FStar.UInt32.uint_to_t
+Impl.AES256GCM.Api FStar.UInt32.v
+Impl.AES256GCM.Api Impl.AES256GCM.AES.blend
+Impl.AES256GCM.Api Impl.AES256GCM.AES.mix_column_ct
+Impl.AES256GCM.Api Impl.AES256GCM.GCM.aes256_gcm_decrypt
+Impl.AES256GCM.Api Impl.AES256GCM.GF128.gf_mul_ct
+Impl.AES256GCM.Api Impl.AES256GCM.GF128.gf_mul_ct_loop
+Impl.AES256GCM.Api Impl.AES256GCM.GF128.xbit_mask
+Impl.AES256GCM.Api Impl.AES256GCM.Sbox.gmul8
+Impl.AES256GCM.Api Impl.AES256GCM.Sbox.gmul8_acc
+Impl.AES256GCM.Api Impl.AES256GCM.Sbox.sq8
+Impl.AES256GCM.Api Impl.AES256GCM.Sbox.sq_acc
+Impl.AES256GCM.Api Impl.AES256GCM.Sbox.sq_basis
+Impl.AES256GCM.Api Impl.AES256GCM.Sbox.sub_word_ct
+Impl.AES256GCM.Api Impl.AES256GCM.GCM.store64_loop
+Impl.AES256GCM.Api Prims.op_Addition
+Impl.AES256GCM.Api Prims.op_GreaterThanOrEqual
+Impl.AES256GCM.Api Prims.op_LessThan
+Impl.AES256GCM.Api Prims.op_Multiply
+Impl.AES256GCM.Api Prims.op_Subtraction
+Impl.AES256GCM.Api Spec.GaloisField.byte64
+Impl.AES256GCM.Api Spec.UIntFacts.byte_k
+Impl.AES256GCM.Api Spec.UIntFacts.put_byte_k
+Impl.AES256GCM.Api Spec.UIntFacts.word_of_bytes
 "
 # F* warnings printed while extracting (format: "* Warning N at file(...)").
 # 241 and 271 are in F*'s own library (Prims.fst, FStar.UInt.fsti); 250 is the
@@ -164,7 +165,7 @@ note_fail() { echo "fstar-extract: FAIL: $*"; bad=1; }
 # Check one KaRaMeL log: nothing but the allowlisted warnings.  Only top-level
 # lines are judged; the indented lines are the detail of the warning above them.
 check_log() {
-  local logf=$1 line n lid seen=""
+  local logf=$1 api=$2 line n lid seen=""
   while IFS= read -r line; do
     case "$line" in
       ""|"Not extracting "*) ;;
@@ -175,7 +176,7 @@ check_log() {
           lid=$(printf '%s\n' "$line" | sed -n 's/^Warning 15: \([^ ]*\) is not Low\*.*/\1/p')
           [ -n "$lid" ] || { note_fail "$logf: unreadable warning 15: $line"; continue; }
           case " $seen " in *" $lid "*) ;; *) seen="$seen $lid";; esac
-          printf '%s\n' "$NOT_LOWSTAR" | grep -qx -- "$lid" \
+          printf '%s\n' "$NOT_LOWSTAR" | grep -qx -- "$api $lid" \
             || note_fail "$logf: unreviewed 'not Low*' declaration: $lid"
         else
           note_fail "$logf: KaRaMeL warning $n is not allowed: $line"
@@ -192,8 +193,9 @@ check_log() {
       *) note_fail "$logf: unexpected line: $line" ;;
     esac
   done < <(sed 's/\x1b\[[0-9;]*m//g' "$logf" | grep -v '^[[:space:]]')
-  # The list is exact: every listed declaration must still be reported.
-  for lid in $NOT_LOWSTAR; do
+  # The list is exact: every declaration listed for this bundle must still be
+  # reported.
+  for lid in $(printf '%s\n' "$NOT_LOWSTAR" | awk -v a="$api" '$1 == a {print $2}'); do
     case " $seen " in *" $lid "*) ;; *) note_fail "$logf: listed as 'not Low*' but no longer reported: $lid";; esac
   done
 }
@@ -208,8 +210,12 @@ set -- $BUNDLES
 while [ $# -ge 2 ]; do
   api=$1; patterns=$2; shift 2
   base=$(echo "$api" | tr . _)
+  # Every bundle extracts into $WORK/tmp (KaRaMeL writes its invocation, the
+  # -tmpdir path included, into each generated file, so the path must not
+  # vary); its files are then merged into $WORK/merged, where a file that
+  # several bundles produce (internal/FStar.h, ...) must be identical.
   out=$WORK/tmp
-  rm -rf "$out"; mkdir -p "$out" "$WORK/fstar-cache" || fail "cannot create $out"
+  rm -rf "$out"; mkdir -p "$out" "$WORK/merged/internal" "$WORK/fstar-cache" || fail "cannot create $out"
   log "extracting $api (= $patterns)"
   # Absolute paths, identical in every run: KaRaMeL copies its whole invocation
   # into the header of each generated file.
@@ -230,9 +236,15 @@ while [ $# -ge 2 ]; do
     grep -a 'Warning [0-9]*:\|rror' "$WORK/krml-$base.log" | cut -c1-240 | head -20 >&2
     continue
   fi
-  check_log "$WORK/krml-$base.log"
+  check_log "$WORK/krml-$base.log" "$api"
   for f in "$base.c" "$base.h" "internal/$base.h" internal/FStar.h internal/Prims.h; do
     [ -f "$out/$f" ] || { note_fail "$api: KaRaMeL did not produce $f"; continue; }
+    if [ -e "$WORK/merged/$f" ]; then
+      cmp -s "$out/$f" "$WORK/merged/$f" \
+        || note_fail "$api: $f differs from the copy another bundle produced"
+      continue
+    fi
+    cp "$out/$f" "$WORK/merged/$f" || fail "cannot merge $f"
     generated="$generated $f"
   done
   # The inputs: every F* module of this tree that the extraction reads.  F* itself
@@ -253,7 +265,7 @@ manifest="$WORK/MANIFEST.txt"
   echo "# KaRaMeL binary sha256 $(sha256sum "$krml_bin" | cut -d' ' -f1)"
   echo "# F* binary sha256 $(sha256sum "$fstar_bin" | cut -d' ' -f1)"
   for f in $(printf '%s\n' $sources | sort -u); do echo "# source $(sha256sum "$f" | cut -d' ' -f1)  ${f#$root/}"; done
-  for f in $generated; do echo "$(sha256sum "$WORK/tmp/$f" | cut -d' ' -f1)  $f"; done
+  for f in $generated; do echo "$(sha256sum "$WORK/merged/$f" | cut -d' ' -f1)  $f"; done
 } > "$manifest"
 {
   echo "# krmllib files vendored by scripts/fstar-extract.sh: sha256, path under csrc/krml, path under the KaRaMeL home."
@@ -271,7 +283,7 @@ fi
 
 if [ $CHECK -eq 1 ]; then
   for f in $generated; do
-    cmp -s "$WORK/tmp/$f" "$EXTRACTED/$f" || note_fail "drift: $EXTRACTED/$f differs from a fresh extraction"
+    cmp -s "$WORK/merged/$f" "$EXTRACTED/$f" || note_fail "drift: $EXTRACTED/$f differs from a fresh extraction"
   done
   cmp -s "$manifest" "$EXTRACTED/MANIFEST.txt" || note_fail "drift: $EXTRACTED/MANIFEST.txt differs from a fresh extraction"
   # Nothing else may sit among the generated files.
@@ -303,7 +315,7 @@ EOF
 fi
 
 mkdir -p "$EXTRACTED/internal" "$KRML_DIR/krml/internal" "$KRML_DIR/runtime" || fail "cannot create directories"
-for f in $generated; do cp "$WORK/tmp/$f" "$EXTRACTED/$f" || fail "cannot write $EXTRACTED/$f"; done
+for f in $generated; do cp "$WORK/merged/$f" "$EXTRACTED/$f" || fail "cannot write $EXTRACTED/$f"; done
 cp "$manifest" "$EXTRACTED/MANIFEST.txt" || fail "cannot write the manifest"
 while read -r src dst; do
   [ -n "$src" ] || continue
