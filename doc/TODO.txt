@@ -117,7 +117,8 @@ doc/UVX-SEC-001-ORACLE-ASSURANCE.md. Status: [ ] pending, [~] in progress, [x] d
        X25519 vector: all corrected), the tautological differentials over
        placeholder C (M3, closes with the extraction of the primitives), the optional
        oracle vectors of the differential-oracle suites (M5), always-Nothing X25519 (M6),
-       the weak property generator (M7), the remaining dependency skips (M8), and the
+       the weak property generator (M7), the remaining dependency skips (M8) and the
+       missing subprocess timeouts (M18), all corrected 2026-12-14, and the
        Kyber generator before it is used again (M13); and D5 (an intermittent
        stall of one `required` suite; next step an eventlog run)
 [ ] UVX-SEC-001.f D6 (2026-12-14): proof-evidence gates fail open. Coq Makefile maps

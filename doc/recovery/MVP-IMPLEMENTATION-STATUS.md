@@ -2501,7 +2501,10 @@ No entry is assurance by itself; the release gate is
   corrected the same day: a forged ratchet message zeroed the receiver's
   keys, ML-KEM decapsulation raised on a short ciphertext, the trusted-key
   loader read non-hex keys as zeros, a mis-encoded X25519 test vector).
-  Open: M3, M5, M6, M7, M8 (partly), M18; M13 deferred.
+  M5, M6, M7, M8 and M18 corrected 2026-12-14 (`microsocks` in the dev
+  image; `differential-oracle` red until the Kyber trace generator, M13,
+  is corrected and run). Open: M3 (closes with the extractions); M13
+  deferred.
 - **Defects found on the way:** D2 corrected (the pure-Haskell ML-KEM-768 was
   not FIPS 203: 0 of 386 known answers matched, 386 of 386 now; new suite
   `vectors-mlkem-kat`). Open: D1 (liboqs signs with out-of-range ML-DSA secret
@@ -2707,8 +2710,8 @@ pass; a missing capability is a red gate, not a skip).
     exits non-zero until the D1 allowlist (decided 2026-12-14) is implemented.
     The wrapper gates ran on the committed tree on 2026-12-14 and are red
     with the known failures only (M40.88 entry). Open: implementing the
-    decisions of 2026-12-14; the hosted run of the gate; the open audit findings (M3, M5, M6, M7,
-    M8 in part, M18; M1 and M2 corrected 2026-12-14); the upstream report; WP-15. Handoff notes:
+    decisions of 2026-12-14; the hosted run of the gate; the open audit findings (M3, M13; M1, M2, M5,
+    M6, M7, M8 and M18 corrected 2026-12-14); the upstream report; WP-15. Handoff notes:
     `doc/recovery/HANDOFF-2026-12-14.md`.
 13. **Intermittent stall of a `required` suite (finding D5 of
     `doc/UVX-SEC-001-ORACLE-ASSURANCE.md`, section 10.3; not from M40.88).**

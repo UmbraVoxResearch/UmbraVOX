@@ -789,8 +789,8 @@ corrected where a correction was determinate, and each correction was
 verified by running the suite or check it belongs to.
 
 Result: 4 HIGH, 18 MEDIUM, 13 LOW. Every HIGH and nine MEDIUM findings are
-corrected in this revision, M1 and M2 on 2026-12-14; the others are
-dispositioned below. None of them
+corrected in this revision, M1, M2, M5, M6, M7, M8 and M18 on 2026-12-14;
+the others (M3, M13) are dispositioned below. None of them
 is a defect of the liboqs harness; they are defects of UmbraVOX's own oracle
 and assurance tooling, which finding .10 required to be reviewed.
 
@@ -818,18 +818,18 @@ and assurance tooling, which finding .10 required to be reviewed.
 | M1 | About 25 negative tests in the `required` group (`Security/Negative.hs`, `MCDC.hs`, the M11 VRF and X25519 sites, `SenderKeys*`, `FuzzConnection.hs`, `CryptoIntegrity.hs`, `TUI/HandshakeEdge.hs`) and `Differential/Negative.hs` | Any exception, or any `Left`, counts as "correctly rejected"; removing the SenderKey maximum-skip guard would not be detected | Corrected 2026-12-14 (owner decision 5: fix before MVP). Every site names its expected outcome: the exact `ErrorCall` text in `MCDC.hs`, the exact `PQXDH:` message of a handshake rejection, `ChainTooFarAhead` (with the at-bound case, iteration 2000, required to reach the signature check) and `SignatureVerificationFailed`/`DecryptionFailed` in the SenderKey tests, `Right Nothing` for a rejected ratchet message, `Nothing` for X25519 low-order points and a rejected VRF proof, exactly J(z‖c) for an ML-KEM implicit rejection. An exception is a failure everywhere. The VRF sites written for the former stub test the implemented VRF (determinism, honest proof verifies, proof bound to its message). Setup failures that printed `SKIP` and passed fail. Exposed D7–D10. Verified: `audit-negative`, `mcdc`, `differential-oracle`, the ten M11 suites concerned, `sender-keys`, `sender-keys-edge`, `fuzz-connection`, `crypto-integrity`, `tui-handshake-edge` |
 | M2 | `FuzzConnection.hs`, `TUI/HandshakeEdge.hs`, `CryptoIntegrity.hs`, several `INFO` lines counted as passes | Assertions true on every branch | Corrected 2026-12-14. Each assertion has one passing outcome: the read returns the bytes sent, a truncated frame must wait (the timeout was caught as an exception by a `try` inside `timeout`), garbage and every one-bit flip are rejected and the session still decrypts the next genuine message, simultaneous handshakes both succeed, an empty message is delivered exactly. The `INFO` lines that passed on a defect fail: KM-001 (key bytes readable in the key file), KM-014 (exception on an empty or zero salt), KM-018 (failed setup), IB-011 (tested a copy of the old decoder; now the production decoder, D9). `INFO` lines that only print residual-risk notes beside a real assertion are unchanged. Verified: as M1, plus `m11-keymgmt`, `m11-high-keyimpl`, `m11-high-km3`, `m11-medium`, `double-ratchet` |
 | M17 | `tools/cmd/vm-smoke/main.go` | A failed or partial source copy was marked ready and tested | A failed copy, directory or marker is `SMOKE_RESULT=FAIL`. Verified: `gofmt`, `go vet`, `go build` |
+| M5 | `Differential/Kyber.hs`, `Differential/HaclVsCryptogen.hs` | Oracle vector files are optional and records are dropped silently | Corrected 2026-12-14 (owner decision 5). The RFC known-answer files of `HaclVsCryptogen` are required: a missing file, a record count other than the pinned one (3 each) or a record without every field fails, and an HKDF length is never defaulted. The Kyber trace phases fail when `build/differential/traces/kyber-kat.json` is absent, and a malformed record (id missing, wrong ek/dk/ct/ss length) is an error; so `differential-oracle` stays red until the generator is corrected and run (M13). The libsignal trace replay of `ProtocolLibsignal`, which does not exist, is reported as not implemented and no longer counted as a passed suite. Verified: `differential-oracle` red with exactly the two Kyber trace failures, every other phase passing |
+| M6 | `Crypto/Differential/Fuzz.hs`, `Fuzz.hs` | An X25519 that rejects every input passes | Corrected 2026-12-14. On uniformly random inputs a `Nothing` (all-zero result, probability about 2^-251) is a failure, and Diffie–Hellman agreement x25519(a, B) = x25519(b, A) is required, so neither a reject-all nor a constant function passes. Verified: `fuzz`, `differential-oracle` (`differential-fuzz`) |
+| M7 | `test/Test/Util.hs` (`checkPropertyIO`), byte ramps in two differential suites | The generator advances one word per iteration whatever the property consumed; ramp inputs are not random | Corrected 2026-12-14. Each property iteration gets its own generator (SplitMix64 of the seed and the iteration index), so iterations no longer see the same stream shifted by four bytes. The two ramp generators (`HaclVsCryptogen.genBytes`, the FFI fuzz of `Primitives.hs`) draw LCG bytes from a mixed seed. Every property suite now runs on different inputs. Verified: the full `required` run of 2026-12-14 and `differential-oracle` |
+| M8 | `Network/Socks5Live.hs`, `Network/Transport.hs`, `Hardening/TCP.hs`, `Security/RegressionAudit.hs` (CVE-1 file) | A missing dependency skips a check as a pass | Corrected 2026-12-14. `microsocks` is in the development image (`nix/tiers/dev.nix`); `socks5-live` fails without it and now runs its two tests through the proxy. The IPv6 loopback test, the CVE-1 bridge file check and the TCP fallback port window fail instead of skipping. Verified: dev image rebuilt (`./uv vm build-image`), `socks5-live` 2/2, `transport`, `audit-regression`, `hardening-tcp` |
+| M18 | `tools/cmd/test-coqprime`, `tools/cmd/vm-smoke`, legacy gate code, `ci-overnight-verify.sh`, two `readCreateProcessWithExitCode` sites | No subprocess timeout | Corrected 2026-12-14. `test-coqprime` bounds each `coqc` run (10 min, a timeout is a failed variant); `vm-smoke` bounds each step (build 180, test 120, verify 180, release 60 min); the startup tests run every child through `readChildTimed` (120 s, a timeout is a failure, never a fail-closed exit); the unused legacy pre-release gate of `cmd_check.go` is removed; `ci-overnight-verify.sh` already bounds every step. Verified: `go vet` of the three tools in the dev VM, `app-startup` |
 
 **MEDIUM — open, with disposition**
 
 | ID | Site | Defect | Disposition |
 |---|---|---|---|
 | M3 | `Equivalence.hs`, `Crypto/Differential.hs`, `Differential/Primitives.hs`, `Differential/FiatVsCryptogen.hs` | "Differential" checks of AES-256, ML-KEM and Ed25519 compare the Haskell reference with itself over placeholder C | Open. The placeholders are replaced by extracted code as the charter primitives land; until then these assertions are not evidence. The production AES-256-GCM path is the extracted C of M40.87 and has its own known-answer suites |
-| M5 | `Differential/Kyber.hs`, `Differential/HaclVsCryptogen.hs` | Oracle vector files are optional and records are dropped silently | Open for the `differential-oracle` suites, which are not in the `required` group. The instance inside the `required` group was H1 and is corrected |
-| M6 | `Crypto/Differential/Fuzz.hs`, `Fuzz.hs` | An X25519 that rejects every input passes | Open. Owner decision 5 |
-| M7 | `test/Test/Util.hs` (`checkPropertyIO`), byte ramps in two differential suites | The generator advances one word per iteration whatever the property consumed; ramp inputs are not random | Open. Owner decision 5 |
-| M8 | `Network/Socks5Live.hs`, `Network/Transport.hs`, `Hardening/TCP.hs`, `Security/RegressionAudit.hs` (CVE-1 file) | A missing dependency skips a check as a pass | Partly corrected (H2, H4). Open: `microsocks` is not in the development VM, so `socks5-live` prints a `SKIP` line and passes |
 | M13 | `tools/cmd/umbravox-vm/cmd_kyber.go`, `contrib/oracles/vm-kyber-oracle.nix` | The generator has no guest status file and would accept a truncated JSON file | Deferred: no gate runs the generator and, since H1, nothing consumes its output. It must be corrected before the generator is used again |
-| M18 | `tools/cmd/test-coqprime`, `tools/cmd/vm-smoke`, legacy gate code, `ci-overnight-verify.sh`, two `readCreateProcessWithExitCode` sites | No subprocess timeout | Open. Each is backstopped by the 600 s suite bound or by the CI job timeout. The liboqs harness itself is corrected (.08) |
 
 **LOW — recorded, open (hygiene)**
 
@@ -1005,7 +1005,10 @@ are recorded as separate findings as the directive requires.
   `unicode` again at the bound, and the two stalls (1,200 s) took the
   whole `./uv test` past the wrapper's 45-minute VM deadline during the
   111th suite, so the remaining 37 never started. They were run as a
-  separate VM job (all passed). D5 can therefore cost not only one
+  separate VM job (all passed). The next run (tree of M5–M18, dev image
+  rebuilt with `microsocks`) stalled in the same two suites and stopped
+  after 111 suites in the same way; the remaining 37 again passed as a
+  separate job. D5 can therefore cost not only one
   suite but the tail of the gate; the deadline is not raised, for the
   same reason as the suite timeout.
 - **D6 — the proof-evidence gates fail open and compile on the host. Found

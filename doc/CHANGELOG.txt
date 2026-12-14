@@ -1,3 +1,15 @@
+UVX-SEC-001 audit findings M5, M6, M7, M8 and M18 (2026-12-14; UNRELEASED)
+- M5: the RFC known-answer files of the HACL comparison are required with their pinned
+  record counts; missing Kyber trace files and malformed trace records fail
+  (differential-oracle is red until the trace generator, M13, is corrected and run); the
+  unimplemented libsignal trace replay is no longer counted as a pass.
+- M6: X25519 fuzzing fails on Nothing for random inputs and requires DH agreement.
+- M7: every property iteration has its own generator; the byte ramps are LCG bytes.
+- M8: microsocks is in the dev image and socks5-live runs through it (2/2); missing
+  IPv6 loopback, the CVE-1 bridge file or a free TCP port window fail instead of skipping.
+- M18: coqc, vm-smoke steps and the startup test children have timeouts; the unused
+  legacy pre-release gate is removed.
+
 UVX-SEC-001 audit findings M1 and M2, D6 point 5, defects D7-D10 (2026-12-14; UNRELEASED)
 - D7 (security): a ratchet message whose header carried an unseen DH key made the
   receiver zero its own root and chain keys in place before GCM rejected the message;
