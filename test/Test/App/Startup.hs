@@ -414,11 +414,14 @@ testProcessRestartEphemeralIdentity = do
     seedPersistentDB dbPath
     if mvpStrictProfile
         then do
-            (code, _, _) <- readCreateProcessWithExitCode
-                (proc exe ["startup-process-child", "yes"]) { env = Just childEnv } ""
+            r <- readChildTimed
+                (proc exe ["startup-process-child", "yes"]) { env = Just childEnv }
             cleanupDir homeDir
-            assertEq "strict profile: boot without identity store fails closed" True
-                (code /= ExitSuccess)
+            case r of
+                Nothing -> putStrLn "  FAIL: strict profile: startup child timed out" >> pure False
+                Just (code, _, _) ->
+                    assertEq "strict profile: boot without identity store fails closed" True
+                        (code /= ExitSuccess)
         else do
             run1 <- runStartupChild exe childEnv "yes"
             run2 <- runStartupChild exe childEnv "yes"
@@ -462,16 +465,20 @@ testProcessRestartStoreIdentity = do
     run1 <- runStartupChild exe (storeEnv pwPath) "yes"
     storeExists <- doesFileExist storePath
     run2 <- runStartupChild exe (storeEnv pwPath) "yes"
-    (badCode, badOut, _) <- readCreateProcessWithExitCode
-        (proc exe ["startup-process-child", "yes"]) { env = Just (storeEnv badPwPath) } ""
+    badRun <- readChildTimed
+        (proc exe ["startup-process-child", "yes"]) { env = Just (storeEnv badPwPath) }
     cleanupDir homeDir
     case (run1, run2) of
         (Just (fp1, restored1, _), Just (fp2, restored2, _)) -> do
             ok1 <- assertEq "store boot: process restart preserves fingerprint" fp1 fp2
             ok2 <- assertEq "store boot: the store file was created" True storeExists
             ok3 <- assertEq "store boot: restore counts" (2, 2) (restored1, restored2)
+            -- A timeout is not a fail-closed exit (audit M18).
             ok4 <- assertEq "store boot: wrong passphrase fails closed" True
-                       (badCode /= ExitSuccess && not ("STARTUP_CHILD" `isInfixOf` badOut))
+                       (case badRun of
+                            Just (badCode, badOut, _) ->
+                                badCode /= ExitSuccess && not ("STARTUP_CHILD" `isInfixOf` badOut)
+                            Nothing -> False)
             pure (and [ok1, ok2, ok3, ok4])
         _ -> pure False
 
@@ -658,7 +665,24 @@ runStartupChild
     -> IO (Maybe (String, Int, Bool))
 runStartupChild exe childEnv answer = do
     let cp = (proc exe ["startup-process-child", answer]) { env = Just childEnv }
-    (exitCode, stdoutText, stderrText) <- readCreateProcessWithExitCode cp ""
+    mRun <- readChildTimed cp
+    case mRun of
+        Nothing -> do
+            putStrLn "  FAIL: startup child process timed out"
+            pure Nothing
+        Just run -> classifyStartupChild run
+
+-- | Run a child process to completion within 'childTimeoutMicros'; Nothing
+-- when it does not finish in time (audit M18: these runs had no bound).
+-- 'readCreateProcessWithExitCode' terminates the child when interrupted.
+readChildTimed :: CreateProcess -> IO (Maybe (ExitCode, String, String))
+readChildTimed cp = timeout childTimeoutMicros (readCreateProcessWithExitCode cp "")
+
+childTimeoutMicros :: Int
+childTimeoutMicros = 120 * 1000000
+
+classifyStartupChild :: (ExitCode, String, String) -> IO (Maybe (String, Int, Bool))
+classifyStartupChild (exitCode, stdoutText, stderrText) =
     case (exitCode, parseStartupChild stdoutText) of
         (ExitSuccess, Just summary) -> pure (Just summary)
         _ -> do
@@ -754,10 +778,9 @@ canConnectLocalListener port = do
 
 locateUmbravoxBinary :: IO FilePath
 locateUmbravoxBinary = do
-    (exitCode, stdoutText, stderrText) <- readProcessWithExitCode
-        "cabal"
-        ["list-bin", "exe:umbravox"]
-        ""
+    mRun <- readChildTimed (proc "cabal" ["list-bin", "exe:umbravox"])
+    (exitCode, stdoutText, stderrText) <-
+        maybe (fail "cabal list-bin timed out") pure mRun
     case exitCode of
         ExitSuccess ->
             case lines stdoutText of
@@ -778,11 +801,11 @@ staggeredPTYCommand homeDir scriptBin binaryPath =
 
 probeScriptHelper :: FilePath -> IO Bool
 probeScriptHelper scriptBin = do
-    (exitCode, stdoutText, stderrText) <- readProcessWithExitCode
-        scriptBin
-        ["-q", "-e", "-f", "-c", "printf probe", "/dev/null"]
-        ""
-    pure (exitCode == ExitSuccess && "probe" `isInfixOf` stdoutText && null stderrText)
+    mRun <- readChildTimed (proc scriptBin ["-q", "-e", "-f", "-c", "printf probe", "/dev/null"])
+    pure $ case mRun of
+        Just (exitCode, stdoutText, stderrText) ->
+            exitCode == ExitSuccess && "probe" `isInfixOf` stdoutText && null stderrText
+        Nothing -> False
 
 shellQuote :: String -> String
 shellQuote s = "'" ++ concatMap escape s ++ "'"

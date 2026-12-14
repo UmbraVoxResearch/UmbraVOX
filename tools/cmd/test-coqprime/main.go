@@ -6,12 +6,17 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
+	"time"
 )
 
 const testFile = "/tmp/test_coqprime.v"
+
+// coqcTimeout bounds each coqc variant (audit M18).
+const coqcTimeout = 10 * time.Minute
 
 const testSource = `From Coqprime Require Import PocklingtonRefl.
 Check Pocklington.
@@ -67,10 +72,19 @@ func main() {
 
 	for i, v := range variants {
 		fmt.Printf("Test %d: %s...\n", i+1, v.label)
-		cmd := exec.Command("coqc", v.args...)
+		// Audit M18: every coqc run is bounded; a timeout is a failed
+		// variant, never a pass.
+		ctx, cancel := context.WithTimeout(context.Background(), coqcTimeout)
+		cmd := exec.CommandContext(ctx, "coqc", v.args...)
 		out, err := cmd.CombinedOutput()
+		timedOut := ctx.Err() == context.DeadlineExceeded
+		cancel()
 		if len(out) > 0 {
 			fmt.Print(string(out))
+		}
+		if timedOut {
+			fmt.Printf("TIMEOUT after %s: %s\n", coqcTimeout, v.label)
+			continue
 		}
 		if err == nil {
 			fmt.Printf("RESULT=%s\n", results[i])

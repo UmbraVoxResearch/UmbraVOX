@@ -14,6 +14,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"flag"
 	"fmt"
 	"os"
@@ -145,14 +146,36 @@ func isMountpoint(path string) bool {
 	return err == nil
 }
 
-// runStep executes a command, prints pass/fail, and returns true on success.
+// stepTimeouts bounds each smoke step (audit M18); a step without an entry
+// gets defaultStepTimeout.  A timeout is a failed step.
+var stepTimeouts = map[string]time.Duration{
+	"build":         180 * time.Minute,
+	"test":          120 * time.Minute,
+	"verify":        180 * time.Minute,
+	"release-linux": 60 * time.Minute,
+}
+
+const defaultStepTimeout = 60 * time.Minute
+
+// runStep executes a command under its step timeout, prints pass/fail, and
+// returns true on success.
 func runStep(label string, verbose bool, name string, args ...string) bool {
 	fmt.Printf("\n-- %s --\n", label)
-	cmd := exec.Command(name, args...)
+	limit, ok := stepTimeouts[label]
+	if !ok {
+		limit = defaultStepTimeout
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), limit)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 
 	err := cmd.Run()
+	if ctx.Err() == context.DeadlineExceeded {
+		fmt.Printf("  STEP FAIL: %s (timeout after %s)\n", label, limit)
+		return false
+	}
 	if err == nil {
 		fmt.Printf("  STEP PASS: %s\n", label)
 		return true
