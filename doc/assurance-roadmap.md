@@ -34,8 +34,10 @@ What the production MVP requires and the tree does not yet have:
   `unicode` suite exceeding its bound in the `required` group).
 - The store's key derivation is HKDF; decision T02 replaces it with
   scrypt, specified, proved and extracted like the charter primitives.
-- The audit findings M1, M2, M5, M6, M7, M8 and M18 are open
-  (`doc/UVX-SEC-001-ORACLE-ASSURANCE.md` §10.2).
+- The audit finding M3 is open and closes with the extractions; M13 is
+  deferred (`doc/UVX-SEC-001-ORACLE-ASSURANCE.md` §10.2). M1, M2, M5, M6,
+  M7, M8 and M18 were corrected on 2026-12-14; until M13 is corrected,
+  `differential-oracle` fails on the absent Kyber trace file.
 
 No claim of constant time, refinement between the F* models and the
 Haskell code, reproducible binaries or interoperability is made beyond
