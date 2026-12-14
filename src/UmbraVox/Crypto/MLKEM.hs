@@ -435,10 +435,11 @@ xof seed i j = seed `BS.append` BS.pack [i, j]
 -- K-PKE (Internal PKE) — FIPS 203 Algorithms 12-14
 ------------------------------------------------------------------------
 
--- | Sample the public matrix A from rho (FIPS 203 Algorithm 12, line 6)
+-- | ExpandMatrix: the public matrix A with A[i][j] = SampleNTT(rho || j || i)
+-- (FIPS 203 Algorithm 14).  The row index is the LAST byte of the seed.
 sampleMatrix :: ByteString -> [[Poly]]
 sampleMatrix rho =
-    [[sampleNTT (xof rho (fromIntegral i) (fromIntegral j))
+    [[sampleNTT (xof rho (fromIntegral j) (fromIntegral i))
      | j <- [0.._K-1]]
     | i <- [0.._K-1]]
 
@@ -554,8 +555,12 @@ decompressPoly d (Poly coeffs) =
 -- | ML-KEM.KeyGen (Algorithm 15): deterministic key generation.
 mlkemKeyGen :: ByteString -> ByteString -> (MLKEMEncapKey, MLKEMDecapKey)
 mlkemKeyGen d z =
-    let (rho, _sigma) = hashG d
-        (_aHat, tHat, sVec) = kpkeKeyGen d
+    -- FIPS 203 (final): (rho, sigma) <- G(d || k) with k as ONE byte (3 for
+    -- ML-KEM-768): the parameter set is separated inside the hash.  Verified
+    -- against the pinned Wycheproof keygen vectors (vectors-mlkem-kat).
+    let d' = d `BS.append` BS.singleton (fromIntegral _K)
+        (rho, _sigma) = hashG d'
+        (_aHat, tHat, sVec) = kpkeKeyGen d'
         ek = encodeEK tHat rho
         dk = encodeDK sVec
         ekHash = hashH ek

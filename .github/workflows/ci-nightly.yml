@@ -27,6 +27,14 @@ jobs:
       - name: Lint, format, license, complexity, headers, assurance
         run: ./uv check
 
+      # UVX-SEC-001 WP-12: mandatory.  Builds liboqs in four configurations
+      # inside the VM, runs the regression matrix RT-01..RT-40 and the complete
+      # pinned Wycheproof corpus.  A failed vector, a sanitizer report, an
+      # abnormal outcome or an open documented deviation fails this step;
+      # nothing is advisory and nothing is skipped.
+      - name: Oracle assurance (liboqs x Wycheproof: outcomes, sanitizers, fault controls)
+        run: ./uv check oracle-assurance
+
       - name: Core logic, crypto, protocol, chat
         run: ./uv test
 

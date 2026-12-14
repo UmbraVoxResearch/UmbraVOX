@@ -1,19 +1,51 @@
 # SPDX-License-Identifier: MIT
+"""Wycheproof vectors for ML-KEM and ML-DSA.
+
+UmbraVOX local patch for UVX-SEC-001 (see contrib/oracles/liboqs-PATCHES.md).
+The original version of this file decided every vector from the exit status
+and a few stderr strings of the vector programs, so a crash, an abort, a
+launch failure or an unrelated error passed as a correct rejection.  The
+decision logic now lives in wycheproof_outcome.py: each native run reports a
+versioned outcome record and this file only enumerates vectors and turns a
+failed verdict into a pytest failure.
+
+Behaviour that changed on purpose:
+
+* a mandatory algorithm (ML-KEM-512/768/1024, ML-DSA-44/65/87) that is not
+  enabled in the build FAILS the test; it is no longer skipped;
+* every vector of the pinned files is executed; nothing is skipped for
+  lacking a field, and no dummy value replaces a missing field;
+* explicitly empty messages and contexts are passed as empty strings;
+* the decapsulation-only vectors are completion checks, never comparisons;
+* private keys are expanded from seeds only through a validated key
+  generation whose public key equals the vector group's;
+* each native run has a deadline (OQS_WYCHEPROOF_TIMEOUT, default 120 s);
+* with WYCHEPROOF_VECTORS_DIR set, the vectors come from that local directory
+  (the pinned corpus).  Without it they are fetched from the network, which
+  is NOT release evidence and is announced on stderr.
+
+Run from this directory:  python3 -m pytest test_wycheproof_vectors.py
+"""
 
 import json
 import os
-import subprocess
 import sys
-from urllib.parse import urljoin
 from collections import namedtuple
+from urllib.parse import urljoin
 
 import pytest
 import helpers
-from helpers import requests_get, cached_requests_get
 
-# TODO: 032b56a is the last good commit with which all test cases pass
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import wycheproof_outcome as outcome  # noqa: E402 (local module next to this file)
+
+# Pinned corpus revision.  032b56a is the last upstream revision whose vectors
+# all carry the semantics this harness documents (UVX-SEC-001 section 12).
 WYCHEPROOF_COMMIT = "032b56abd1368843e4def50b4975032ec1ec7ba4"
 WYCHE_ROOT = f"https://raw.githubusercontent.com/C2SP/wycheproof/{WYCHEPROOF_COMMIT}/testvectors_v1/"
+# Offline, pinned corpus (release evidence).  Unset means: fetch from the
+# network, which is flagged as non-evidence.
+WYCHEPROOF_VECTORS_DIR = os.environ.get("WYCHEPROOF_VECTORS_DIR")
 
 MlKemParam = namedtuple("MlKemParam", ["pk", "ct"])
 # Maps supported ML-KEM algorithms to their respective public key (ek) and ciphertext (c) byte lengths.
@@ -24,345 +56,281 @@ ML_KEM_PARAMS = {
 }
 
 MlDsaParam = namedtuple("MlDsaParam", ["pk", "sk"])
-# Add lengths for ML-DSA keys so we can generate dummy strings for key expansion
+# Expanded key lengths of the supported ML-DSA algorithms.
 ML_DSA_PARAMS = {
     "ML-DSA-44": MlDsaParam(1312, 2560),
     "ML-DSA-65": MlDsaParam(1952, 4032),
     "ML-DSA-87": MlDsaParam(2592, 4896),
 }
 
-def fetch_wycheproof_kem_test_cases(kem_name, suffix, valid_types):
-    """
-    Fetches Wycheproof vectors and returns a list of individual test cases.
-    Handles URL formatting, downloading, and filtering by test group type for ML-KEM.
-    """
-    alg_id = kem_name.lower().replace("ml-kem-", "mlkem_")
-    url = urljoin(WYCHE_ROOT, f"{alg_id}_{suffix}.json")
-    
+# Test hook only: a command prefix substituted for the vector executables
+# (wycheproof_outcome_selftest.py).  The assurance gate never sets it.
+COMMAND_PREFIX = os.environ.get("OQS_WYCHEPROOF_COMMAND_PREFIX")
+
+
+def _harness():
+    """A wycheproof_outcome configuration for the current build."""
+
+    build_dir = os.path.join(helpers.get_current_build_dir_name(), "tests")
+    prefix = COMMAND_PREFIX.split("\n") if COMMAND_PREFIX else None
+    # Test hook only (wycheproof_outcome_selftest.py): the environment of the
+    # subprocess double.  Nothing is forwarded unless the command prefix is a
+    # double, and the assurance gate never sets the prefix.
+    extra = None
+    if prefix:
+        extra = {name: value for name, value in os.environ.items()
+                 if name.startswith("OQSVEC_DOUBLE_")}
+    # Test hook only (wycheproof_outcome_selftest.py): the environment of the
+    # subprocess double.  Nothing is forwarded unless the command prefix is a
+    # double, and the assurance gate never sets the prefix.
+    extra = None
+    if prefix:
+        extra = {name: value for name, value in os.environ.items()
+                 if name.startswith("OQSVEC_DOUBLE_")}
+    # Test hook only (wycheproof_outcome_selftest.py): the environment of the
+    # subprocess double.  Nothing is forwarded unless the command prefix is a
+    # double, and the assurance gate never sets the prefix.
+    extra = None
+    if prefix:
+        extra = {name: value for name, value in os.environ.items()
+                 if name.startswith("OQSVEC_DOUBLE_")}
+    return outcome.Config(build_dir=build_dir, command_prefix=prefix, env_extra=extra,
+                          label=os.environ.get("OQS_WYCHEPROOF_LABEL", "pytest"),
+                          source_revision=os.environ.get("OQS_WYCHEPROOF_SOURCE_REVISION"))
+
+
+def _load_vector_file(alg_id, suffix):
+    """Return the parsed vector file, offline (pinned) or from the network."""
+
+    name = f"{alg_id}_{suffix}.json"
+    if WYCHEPROOF_VECTORS_DIR:
+        path = os.path.join(WYCHEPROOF_VECTORS_DIR, name)
+        try:
+            with open(path, "rb") as handle:
+                data = json.loads(handle.read().decode("utf-8"))
+        except (OSError, ValueError) as error:
+            pytest.fail(f"UVX-SEC-001: vector file {path} cannot be read: {error}")
+        if not isinstance(data, dict) or not isinstance(data.get("testGroups"), list):
+            pytest.fail(f"UVX-SEC-001: vector file {path} holds no test groups")
+        return data
+    url = urljoin(WYCHE_ROOT, name)
+    sys.stderr.write(
+        "test_wycheproof_vectors: WARNING: fetching " + url + "\n"
+        "test_wycheproof_vectors: WARNING: network-fetched vectors are NOT release evidence; "
+        "set WYCHEPROOF_VECTORS_DIR to the pinned corpus\n")
     resp = helpers.cached_requests_get(url)
     resp.raise_for_status()
+    return json.loads(resp.content)
 
-    data = json.loads(resp.content)
+
+def fetch_wycheproof_kem_test_cases(kem_name, suffix, valid_types):
+    """
+    Loads Wycheproof vectors and returns a list of individual test cases,
+    restricted to the groups of `kem_name` whose type is in `valid_types`.
+    """
+    alg_id = kem_name.lower().replace("ml-kem-", "mlkem_")
+    data = _load_vector_file(alg_id, suffix)
+
     test_cases = []
-    
     for group in data.get("testGroups", []):
         if group["parameterSet"] == kem_name and group["type"] in valid_types:
             test_cases.extend(group["tests"])
 
     if not test_cases:
-        raise ValueError(f"Malformed test data or no matching test groups for {kem_name} in {url}")
-            
+        pytest.fail(f"Malformed test data or no matching test groups for {kem_name} in {suffix}")
     return test_cases
+
 
 def fetch_wycheproof_sig_test_cases(sig_name, suffix, valid_types):
     """
-    Fetches Wycheproof vectors and returns a list of (group, test_case) tuples.
-    Handles URL formatting, downloading, and filtering by test group type for ML-DSA.
+    Loads Wycheproof vectors and returns a list of (group, test_case) tuples,
+    restricted to groups whose type is in `valid_types`.
     """
     alg_id = sig_name.lower().replace("ml-dsa-", "mldsa_")
-    url = urljoin(WYCHE_ROOT, f"{alg_id}_{suffix}.json")
-    
-    resp = helpers.cached_requests_get(url)
-    resp.raise_for_status()
+    data = _load_vector_file(alg_id, suffix)
 
-    data = json.loads(resp.content)
     test_cases = []
-    
     for group in data.get("testGroups", []):
         if group["type"] in valid_types:
-            # We return (group, tc) because ML-DSA requires group-level public/private keys
+            # We return (group, tc) because ML-DSA needs group-level keys
             for tc in group["tests"]:
                 test_cases.append((group, tc))
 
     if not test_cases:
-        raise ValueError(f"Malformed test data or no matching test groups for {sig_name} in {url}")
-            
+        pytest.fail(f"Malformed test data or no matching test groups for {sig_name} in {suffix}")
     return test_cases
 
-def expand_private_key_from_seed(build_dir, sig_name, seed):
+
+def expand_private_key_from_seed(build_dir, sig_name, seed, expected_pk):
     """
-    Wycheproof 'seed' test vectors provide a 32-byte seed instead of the fully 
-    expanded private key required by liboqs. This function dynamically expands it 
-    by calling the vector_sig keyGen command and parsing the stdout.
+    Expands a 32-byte Wycheproof privateSeed into the expanded ML-DSA private
+    key by running `vectors_sig --result-v1 <alg> keyGen <seed>`.
+
+    `build_dir` is the directory holding the vector executables (or a
+    wycheproof_outcome.Config).  `expected_pk` is the public key of the vector
+    group and is required: before UVX-SEC-001 this function returned the first
+    "sk: " line of any run, whatever the exit status.
+
+    The result is used only if the process completed normally, reported a
+    successful key generation, printed exactly one sk and one pk line of
+    strict hexadecimal of the exact lengths, and the printed public key
+    equals `expected_pk`.  Any other outcome raises
+    wycheproof_outcome.AssuranceError (code EXPANSION_*).
     """
-    if sig_name not in ML_DSA_PARAMS:
+    config = build_dir if isinstance(build_dir, outcome.Config) else outcome.Config(
+        build_dir=build_dir)
+    return outcome.expand_private_key(config, sig_name, seed, expected_pk,
+                                      f"{sig_name} private key expansion")
+
+
+def _run_plan(config, program, alg_name, plan, where, deviation=None, deviations=None):
+    run = config.run(program, alg_name, plan.op, plan.args, where)
+    try:
+        outcome.judge(run, alg_name, plan.op, plan.accepts, where)
+    except outcome.AssuranceError as error:
+        if deviation is not None and outcome.deviation_matches(run, alg_name, plan, deviation):
+            # Documented and an open finding.  It is collected and reported at
+            # the end of the test, so that every vector is still executed.
+            if deviations is not None:
+                deviations.append((deviation.finding, where, error))
+                return
+        pytest.fail(f"TC FAILED: {error}\n  expectation: {plan.detail}\n"
+                    f"  evidence: {plan.evidence}\n  command: {' '.join(run.command[:3])}")
+
+
+def _report_deviations(deviations):
+    """A documented deviation is reported and FAILS the test: never a pass."""
+    findings = sorted({finding for finding, _, _ in deviations})
+    if deviations:
+        pytest.fail("DEVIATION (documented, open findings, never a pass) %s: %d operation(s); "
+                    "first: %s" % (", ".join(findings), len(deviations), deviations[0][1]))
+
+
+def _plans(planner, *args):
+    """The operations planned for one vector.  A vector that cannot be
+    classified or lacks a required field FAILS: it is never skipped, padded
+    with a dummy value or dropped."""
+    try:
+        return planner(*args)
+    except outcome.AssuranceError as error:
+        pytest.fail(f"UVX-SEC-001: vector cannot be executed as specified: {error}")
+
+
+def _require_algorithm(alg_name, family, enabled):
+    """A mandatory algorithm must be enabled; other algorithms keep the
+    upstream skip."""
+
+    mandatory = outcome.KEM_PARAMS if family == "kem" else outcome.DSA_PARAMS
+    if alg_name not in mandatory:
+        if not enabled:
+            pytest.skip("Not enabled or supported")
         return None
-        
-    pk_len = ML_DSA_PARAMS[sig_name].pk
-    sk_len = ML_DSA_PARAMS[sig_name].sk
-    
-    cmd = [
-        f"{build_dir}/tests/vectors_sig",
-        sig_name, "keyGen",
-        seed,
-        "00" * pk_len,
-        "00" * sk_len
-    ]
-    
-    result = subprocess.run(cmd, capture_output=True, text=True)
-    
-    for line in result.stdout.splitlines():
-        if line.startswith("sk: "):
-            return line.split("sk: ")[1].strip()
-            
-    return None
+    if not enabled:
+        pytest.fail(f"UVX-SEC-001: mandatory algorithm {alg_name} is disabled in this build")
+    config = _harness()
+    program = "vectors_kem" if family == "kem" else "vectors_sig"
+    seed = outcome.zeros(outcome.KEM_SEED if family == "kem" else outcome.DSA_SEED)
+    run = config.run(program, alg_name, "keyGen", [seed], f"{alg_name} availability probe")
+    try:
+        outcome.judge(run, alg_name, "keyGen", [outcome.COMPLETION],
+                      f"{alg_name} availability probe")
+    except outcome.AssuranceError as error:
+        pytest.fail(f"UVX-SEC-001: mandatory algorithm {alg_name} is not available in this build: "
+                    f"{error}")
+    return config
 
-def run_kem_test_case(cmd, tc):
-    """
-    Executes vector_kem and verifies the exit code.
-    The C test harness internally checks values via memcmp() and returns 0 for success.
-    """
-    result = subprocess.run(cmd, capture_output=True, text=True)
-    is_valid = tc.get("result") == "valid"
-    cmd_type = cmd[2]
 
-    if cmd_type == "modOverflow":
-        # 1. Modulus Overflow edge case
-        # vector_kem returns 0 only if it successfully blocked the unreduced key
-        assert result.returncode == 0, (
-            f"TC {tc['tcId']} FAILED: Accepted unreduced key.\nCmd: {' '.join(cmd)}"
-        )
-    elif not is_valid:
-        # 2. Structural Errors & Expected Rejections
-        # Invalid inputs must cause vector_kem to return a non-zero exit code
-        assert result.returncode != 0, (
-            f"TC {tc['tcId']} FAILED: Expected rejection, but binary accepted it.\nCmd: {' '.join(cmd)}"
-        )
-    elif cmd_type == "encDecVAL" and "K" not in tc:
-        # 3. Standard Valid Tests (Edge Case)
-        # Wycheproof's 'semi_expanded' file omits 'K' for valid decapsulation tests.
-        # Since we padded 'K' with dummy zeroes for argv parsing, vector_kem memcmp will 
-        # intentionally fail (returncode 1). We verify success by checking if it completed decapsulation.
-        assert "k: " in result.stdout, (
-            f"TC {tc['tcId']} FAILED: Decapsulation failed early.\n"
-            f"Stderr: {result.stderr}\nCmd: {' '.join(cmd)}"
-        )
-    else:
-        # 4. All other valid tests must exit cleanly
-        assert result.returncode == 0, (
-            f"TC {tc['tcId']} FAILED: Rejected valid input.\n"
-            f"Stderr: {result.stderr}\nCmd: {' '.join(cmd)}"
-        )
-
-def run_sig_test_case(cmd, tc):
-    """
-    Executes vectors_sig and verifies the exit code against Wycheproof expectations.
-    """
-    result = subprocess.run(cmd, capture_output=True, text=True)
-    is_valid = tc.get("result") == "valid"
-    if "sigVer" in cmd[2]:
-        # Return code 0 means exact match with expected behavior.
-        if result.returncode != 0:
-            # Scenario 1 (PASS): Early Rejection. 
-            # Invalid input (e.g., bad length) caught before crypto API.
-            if not is_valid and "ERROR: OQS_SIG_verify" not in result.stderr and "failed!" not in result.stderr:
-                return 
-            # Scenario 2 (FAIL): Cryptographic False Accept. 
-            # API successfully verified a forged/invalid signature.
-            elif not is_valid and "failed!" in result.stderr:
-                pytest.fail(f"TC {tc['tcId']} FAILED: Binary accepted an invalid signature.\n"
-                            f"Stderr: {result.stderr}\nStdout: {result.stdout}\nCmd: {' '.join(cmd)}")
-            # Scenario 3 (FAIL): Unexpected Failure.
-            # Valid signature failed verification, or binary crashed.
-            else:
-                pytest.fail(f"TC {tc['tcId']} FAILED: Verification assertion mismatch.\n"
-                            f"Stderr: {result.stderr}\nStdout: {result.stdout}\nCmd: {' '.join(cmd)}")
-        # Scenario 4 (PASS): Expected behavior (Valid accepted OR Invalid cryptographically rejected).
-    else:
-        if result.returncode != 0:
-            # Scenario 1 (PASS): Expected Failure.
-            # Invalid inputs (e.g., bad key) naturally failed to generate a signature.
-            if not is_valid:
-                return  
-            # Scenario 2 (FAIL): Mismatch or Crash.
-            # Valid inputs resulted in bad math; signature didn't match JSON.
-            else:
-                pytest.fail(f"TC {tc['tcId']} FAILED: Signature generation failed or mismatched.\n"
-                            f"Stderr: {result.stderr}\nStdout: {result.stdout}\nCmd: {' '.join(cmd)}")
-        else: 
-            # Scenario 3 (FAIL): False Match.
-            # Invalid test inputs somehow perfectly generated the dummy signature.
-            if not is_valid:
-                pytest.fail(f"TC {tc['tcId']} FAILED: Generated signature unexpectedly matched invalid test.\n"
-                            f"Cmd: {' '.join(cmd)}")
-            
 @helpers.filtered_test
 @pytest.mark.parametrize("kem_name", helpers.available_kems_by_name())
 def test_wycheproof_vec_kem_keygen(kem_name):
-    if not helpers.is_kem_enabled_by_name(kem_name) or kem_name not in ML_KEM_PARAMS:
-        pytest.skip("Not enabled or supported")
+    config = _require_algorithm(kem_name, "kem", helpers.is_kem_enabled_by_name(kem_name))
+    if config is None:
+        return
+    deviations = []
+    for tc in fetch_wycheproof_kem_test_cases(kem_name, "keygen_seed_test", ["MLKEMKeyGen"]):
+        where = f"{kem_name} keygen_seed_test tc {tc.get('tcId')}"
+        for plan in _plans(outcome.plan_kem_vector, kem_name, "MLKEMKeyGen", tc, where):
+            _run_plan(config, "vectors_kem", kem_name, plan, where,
+                      outcome.deviation_for(kem_name, "keygen_seed_test", tc), deviations)
+    _report_deviations(deviations)
 
-    build_dir = helpers.get_current_build_dir_name()
-    test_cases = fetch_wycheproof_kem_test_cases(kem_name, "keygen_seed_test", ["MLKEMKeyGen"])
-
-    for tc in test_cases:
-        cmd = [
-            f"{build_dir}/tests/vectors_kem",
-            kem_name, "keyGen",
-            tc["seed"], tc["ek"], tc["dk"]
-        ]
-        run_kem_test_case(cmd, tc)
 
 @helpers.filtered_test
 @pytest.mark.parametrize("kem_name", helpers.available_kems_by_name())
 def test_wycheproof_vec_kem_encaps(kem_name):
-    if not helpers.is_kem_enabled_by_name(kem_name) or kem_name not in ML_KEM_PARAMS:
-        pytest.skip("Not enabled or supported")
+    config = _require_algorithm(kem_name, "kem", helpers.is_kem_enabled_by_name(kem_name))
+    if config is None:
+        return
+    deviations = []
+    for tc in fetch_wycheproof_kem_test_cases(kem_name, "encaps_test", ["MLKEMEncapsTest"]):
+        where = f"{kem_name} encaps_test tc {tc.get('tcId')}"
+        for plan in _plans(outcome.plan_kem_vector, kem_name, "MLKEMEncapsTest", tc, where):
+            _run_plan(config, "vectors_kem", kem_name, plan, where,
+                      outcome.deviation_for(kem_name, "encaps_test", tc), deviations)
+    _report_deviations(deviations)
 
-    build_dir = helpers.get_current_build_dir_name()
-    test_cases = fetch_wycheproof_kem_test_cases(kem_name, "encaps_test", ["MLKEMEncapsTest"])
-
-    pk_len = ML_KEM_PARAMS[kem_name].pk
-    c_len = ML_KEM_PARAMS[kem_name].ct
-
-    for tc in test_cases:
-        m = tc.get("m", "")
-        ek = tc.get("ek", "")
-        expected_k = tc.get("K", "")
-        expected_c = tc.get("c", "")
-
-        is_invalid_pk = not expected_c or not expected_k or "ModulusOverflow" in tc.get("flags", [])
-        
-        if is_invalid_pk and len(ek) == 2 * pk_len:
-            cmd = [
-                f"{build_dir}/tests/vectors_kem",
-                kem_name, "modOverflow", ek
-            ]
-        else:
-            cmd = [
-                f"{build_dir}/tests/vectors_kem",
-                kem_name, "encDecAFT",
-                m or "00" * 32,
-                ek or "00" * pk_len,
-                expected_k or "00" * 32,
-                expected_c or "00" * c_len
-            ]
-        run_kem_test_case(cmd, tc)
 
 @helpers.filtered_test
 @pytest.mark.parametrize("kem_name", helpers.available_kems_by_name())
 def test_wycheproof_vec_kem_decaps(kem_name):
-    if not helpers.is_kem_enabled_by_name(kem_name) or kem_name not in ML_KEM_PARAMS:
-        pytest.skip("Not enabled or supported")
+    config = _require_algorithm(kem_name, "kem", helpers.is_kem_enabled_by_name(kem_name))
+    if config is None:
+        return
+    deviations = []
+    for suffix, group_type in (("test", "MLKEMTest"),
+                                ("semi_expanded_decaps_test", "MLKEMDecapsValidationTest")):
+        for tc in fetch_wycheproof_kem_test_cases(kem_name, suffix, [group_type]):
+            where = f"{kem_name} {suffix} tc {tc.get('tcId')}"
+            for plan in _plans(outcome.plan_kem_vector, kem_name, group_type, tc, where):
+                _run_plan(config, "vectors_kem", kem_name, plan, where,
+                          outcome.deviation_for(kem_name, suffix, tc), deviations)
+    _report_deviations(deviations)
 
-    build_dir = helpers.get_current_build_dir_name()
-    c_len = ML_KEM_PARAMS[kem_name].ct
-    
-    for suffix in ["test", "semi_expanded_decaps_test"]:
-        test_cases = fetch_wycheproof_kem_test_cases(kem_name, suffix, ["MLKEMDecapsValidationTest", "MLKEMTest"])
-        
-        for tc in test_cases:
-            expected_k = tc.get("K") or "00" * 32
-            c = tc.get("c") or "00" * c_len
-
-            if "seed" in tc and "ek" in tc:
-                cmd = [
-                    f"{build_dir}/tests/vectors_kem",
-                    kem_name, "strcmp",
-                    tc["seed"], tc["ek"], c, expected_k
-                ]
-            elif "dk" in tc:
-                cmd = [
-                    f"{build_dir}/tests/vectors_kem",
-                    kem_name, "encDecVAL",
-                    tc["dk"], expected_k, c
-                ]
-            else:
-                continue 
-
-            run_kem_test_case(cmd, tc)
 
 @helpers.filtered_test
 @pytest.mark.parametrize("sig_name", helpers.available_sigs_by_name())
 def test_wycheproof_vec_sig_verify(sig_name):
-    if not helpers.is_sig_enabled_by_name(sig_name) or not sig_name.startswith("ML-DSA"):
-        pytest.skip("Not enabled or supported")
+    config = _require_algorithm(sig_name, "sig", helpers.is_sig_enabled_by_name(sig_name))
+    if config is None:
+        return
+    deviations = []
+    for group, tc in fetch_wycheproof_sig_test_cases(sig_name, "verify_test", ["MlDsaVerify"]):
+        where = f"{sig_name} verify_test tc {tc.get('tcId')}"
+        for plan in _plans(outcome.plan_dsa_verify_vector, sig_name, group, tc, where):
+            _run_plan(config, "vectors_sig", sig_name, plan, where,
+                      outcome.deviation_for(sig_name, "verify_test", tc), deviations)
+    _report_deviations(deviations)
 
-    build_dir = helpers.get_current_build_dir_name()
-    test_cases = fetch_wycheproof_sig_test_cases(sig_name, "verify_test", ["MlDsaVerify"])
-    
-    if not test_cases:
-        pytest.skip("No verify test cases found.")
-
-    for group, tc in test_cases:
-        pk = tc.get("publicKey", group.get("publicKey", ""))
-        
-        msg = tc.get("msg", "")
-        sig = tc.get("sig", "")
-        ctx = tc.get("ctx", "")
-        mu = tc.get("mu", "")
-        
-        is_valid = tc.get("result") == "valid"
-        testPassed = "1" if is_valid else "0"
-        flags = tc.get("flags", [])
-
-        if "Internal" in flags or (mu and not msg):
-            cmd = [
-                f"{build_dir}/tests/vectors_sig",
-                sig_name, "sigVer_int",
-                pk, mu, sig, testPassed, "1"
-            ]
-        else:
-            cmd = [
-                f"{build_dir}/tests/vectors_sig",
-                sig_name, "sigVer_ext",
-                pk, msg, sig, ctx, testPassed
-            ]
-            
-        run_sig_test_case(cmd, tc)
 
 @helpers.filtered_test
 @pytest.mark.parametrize("sig_name", helpers.available_sigs_by_name())
 def test_wycheproof_vec_sig_sign(sig_name):
-    if not helpers.is_sig_enabled_by_name(sig_name) or not sig_name.startswith("ML-DSA"):
-        pytest.skip("Not enabled or supported")
-
-    build_dir = helpers.get_current_build_dir_name()
-
+    config = _require_algorithm(sig_name, "sig", helpers.is_sig_enabled_by_name(sig_name))
+    if config is None:
+        return
+    deviations = []
     for suffix in ["sign_noseed_test", "sign_seed_test"]:
-        test_cases = fetch_wycheproof_sig_test_cases(sig_name, suffix, ["MlDsaSign"])
-        if not test_cases:
-            pytest.skip("No sign test cases found.")
-
-        for group, tc in test_cases:
-            # 1. Try to fetch the fully expanded private key directly (standard for 'noseed' files)
-            sk = tc.get("privateKey") or group.get("privateKey")
-            
-            # 2. If missing, it's a 'seed' file. Extract the 32-byte seed and dynamically expand it.
-            if not sk:
-                seed = tc.get("privateSeed") or group.get("privateSeed")
-                if seed:
-                    sk = expand_private_key_from_seed(build_dir, sig_name, seed)
-            # Passing None/empty to the subprocess would crash Python or fail the vector_sig arg parser.
-            # Skip and move to next
-            if not sk:
-                pytest.fail(f"TC {tc['tcId']} FAILED: Could not obtain or expand secret key.")
-                
-            msg = tc.get("msg", "")
-            sig = tc.get("sig", "")
-            ctx = tc.get("ctx", "")
-            mu = tc.get("mu", "")
-            flags = tc.get("flags", [])
-            
-            # Wycheproof 'seed' files provide randomized 'rnd'. 'noseed' files do not, so fallback to zeros.
-            rnd = tc.get("rnd", "00" * 32)
-
-            # 4. Route to the Internal API (pre-hashed) or External API (standard)
-            if "Internal" in flags or (mu and not msg):
-                cmd = [
-                    f"{build_dir}/tests/vectors_sig",
-                    sig_name, "sigGen_int",
-                    sk, mu, sig, rnd, "1"
-                ]
+        expanded = {}
+        for group, tc in fetch_wycheproof_sig_test_cases(sig_name, suffix, ["MlDsaSign"]):
+            where = f"{sig_name} {suffix} tc {tc.get('tcId')}"
+            if suffix == "sign_seed_test":
+                seed = outcome.group_field(tc, group, "privateSeed", where, outcome.DSA_SEED)
+                expected_pk = outcome.group_field(tc, group, "publicKey", where,
+                                                  outcome.DSA_PARAMS[sig_name].pk)
+                if seed not in expanded:
+                    try:
+                        expanded[seed] = expand_private_key_from_seed(config, sig_name, seed,
+                                                                      expected_pk)
+                    except outcome.AssuranceError as error:
+                        pytest.fail(f"TC FAILED: {error}\n  expectation: {where}")
+                secret_key = expanded[seed]
             else:
-                cmd = [
-                    f"{build_dir}/tests/vectors_sig",
-                    sig_name, "sigGen_ext",
-                    sk, msg, sig, ctx, rnd
-                ]
-                
-            run_sig_test_case(cmd, tc)
+                secret_key = outcome.group_field(tc, group, "privateKey", where)
+            for plan in _plans(outcome.plan_dsa_sign_vector, sig_name, group, tc, where, secret_key):
+                _run_plan(config, "vectors_sig", sig_name, plan, where,
+                          outcome.deviation_for(sig_name, suffix, tc), deviations)
+    _report_deviations(deviations)
+
 
 if __name__ == "__main__":
     pytest.main(sys.argv)
-

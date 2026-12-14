@@ -297,6 +297,13 @@ func writeFstarCache(workDir string) {
 	exec.Command("umount", "/mnt/cache-out").Run()
 }
 
+// smokeFail prints the one verdict line the boot log is read for and is the
+// exit status of a failed pipeline.
+func smokeFail() int {
+	fmt.Println("SMOKE_RESULT=FAIL")
+	return 1
+}
+
 func runSmoke(workDir, outputDir, skip, only string, verbose bool) int {
 	fmt.Println("========================================")
 	fmt.Println("  UmbraVOX Isolated VM Smoke Pipeline")
@@ -327,9 +334,22 @@ func runSmoke(workDir, outputDir, skip, only string, verbose bool) int {
 	markerPath := filepath.Join(workDir, ".vm-source-ready")
 	if _, err := os.Stat(markerPath); os.IsNotExist(err) {
 		fmt.Println("copying source to", workDir, "...")
-		os.MkdirAll(workDir, 0o755)
-		exec.Command("cp", "-a", "/mnt/src/.", workDir+"/").Run()
-		os.WriteFile(markerPath, []byte("ready\n"), 0o644)
+		// A failed or partial copy is never marked ready: the pipeline would
+		// then test a workspace that is not the source under test
+		// (UVX-SEC-001.10, cross-oracle audit M17).
+		if err := os.MkdirAll(workDir, 0o755); err != nil {
+			fmt.Println("SMOKE FAIL: cannot create workspace " + workDir + ": " + err.Error())
+			return smokeFail()
+		}
+		if out, err := exec.Command("cp", "-a", "/mnt/src/.", workDir+"/").CombinedOutput(); err != nil {
+			fmt.Println("SMOKE FAIL: cannot copy the source to " + workDir + ": " + err.Error())
+			fmt.Print(string(out))
+			return smokeFail()
+		}
+		if err := os.WriteFile(markerPath, []byte("ready\n"), 0o644); err != nil {
+			fmt.Println("SMOKE FAIL: cannot write " + markerPath + ": " + err.Error())
+			return smokeFail()
+		}
 	} else {
 		fmt.Println("workspace already prepared at", workDir, "(marker present)")
 	}

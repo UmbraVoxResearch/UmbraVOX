@@ -357,6 +357,7 @@ regardless of what the wrapper returned.
 ./uv vm signal test        # Signal-Server integration test suite (Go, 687 lines)
 ./uv vm signal health      # Health-check Signal-Server
 ./uv check               # Run lint/format/license/complexity/isa-baseline/generated-headers/extracted-drift gates
+./uv check oracle-assurance   # liboqs x Wycheproof: outcome contract, sanitizers, fault controls
 ```
 
 ### VM-local Nix Config (Image Builds)
@@ -394,7 +395,13 @@ open verification item (see `doc/recovery/MVP-IMPLEMENTATION-STATUS.md`).
 - **F***: formal specs (test/evidence/formal-proofs/fstar/)
 - **Coq**: external proofs (test/evidence/formal-proofs/coq/)
 
-No Rust or Python in production. Go is build tooling only. Python for cert-gen scripts only.
+No Rust or Python in production. Go is build tooling only. Python for cert-gen scripts
+only, and for the vendored liboqs Wycheproof test harness under
+`contrib/oracles/src/liboqs/tests/`, which runs only inside the dev VM through
+`./uv check oracle-assurance` and never on the host. The fault-injection control of
+that gate is C outside the vendored tree (`contrib/oracles/fault-injection/`). The
+vendored harness is changed only together with its patch record
+(`contrib/oracles/liboqs-PATCHES.md`, `contrib/oracles/liboqs-MANIFEST.sha256`).
 
 ## Codegen Pipeline (CRITICAL)
 
@@ -525,3 +532,7 @@ Uses own crypto with Signal params — no libsignal dependency.
 - **VM isolation**: never compile on host
 - **Commit prefix**: feat/fix/proof/test/docs/infra/chore
 - **Security fixes**: require Finding/Vulnerability/Fix/Verified documentation
+- **Fail-closed tests**: a required check that cannot run is a failure. Never turn a
+  skip, a crash, a timeout, an exception or a missing input into a pass, and never
+  read an oracle's verdict from an exit status alone (UVX-SEC-001,
+  `doc/UVX-SEC-001-ORACLE-ASSURANCE.md`)

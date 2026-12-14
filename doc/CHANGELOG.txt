@@ -1,7 +1,39 @@
 UVX-SEC-001 (2026-12-13; UNRELEASED)
 - Accept GitHub issue #1: the vendored liboqs Wycheproof harness (contrib/oracles) counts abnormal and unrelated native failures as expected rejections. P1; production release blocked pending remediation and independent review.
 - doc/UVX-SEC-001-ORACLE-ASSURANCE.md: directive verbatim, baseline inventory, findings .01-.11 confirmed by source examination; no existing UmbraVOX evidence depends on the harness; upstream liboqs main still affected.
-- Documentation and baseline only in this entry; no code change.
+- Remediation (M40.88): the vendored harness is patched and fail-closed. Native outcome
+  contract (oqsvec_result.h: seven outcomes, exit statuses 0-6, completion and comparison
+  flags); wycheproof_outcome.py supervises every native process and never reads an exit
+  status as a verdict (no assert statements); regression matrix RT-01..RT-40 in 60 tests
+  with subprocess doubles, controlled native integration and fault-injection controls;
+  the pinned Wycheproof corpus (032b56abd136, 21 files, 2517 vectors) is vendored and
+  executed in debug, release, ASan+UBSan+LeakSanitizer and UBSan builds. Patch record:
+  contrib/oracles/liboqs-PATCHES.md.
+- New mandatory gate `./uv check oracle-assurance` (part of `./uv check` and of the
+  nightly workflow): source revision recorded, inputs integrity-checked, nothing
+  downloaded, non-zero on any failure, skip, timeout or documented deviation.
+- Open finding D1 keeps that gate non-zero: liboqs signs with out-of-range ML-DSA secret
+  keys (six Wycheproof InvalidPrivateKey vectors); reported as deviations, never as
+  passes; owner decision pending.
+- Cross-oracle audit (WP-11): 4 HIGH, 18 MEDIUM, 13 LOW findings in UmbraVOX's own test
+  and assurance tooling. Corrected: H1-H4 (ML-KEM known-answer suite that never had its
+  input file; exit 139 and storage-probe exceptions counted as skips that pass; grep
+  errors read as "no match") and M4, M9-M12, M14-M17. Open with disposition: M1, M2,
+  M3, M5, M6, M7, M8 (partly), M13 (deferred), M18 and the LOW findings.
+- Finding D2 (corrected): the pure-Haskell ML-KEM-768 was not FIPS 203 (keygen hashed
+  d instead of d || k; the matrix was expanded from rho || i || j instead of rho || j ||
+  i). It matched 0 of 386 known answers of the pinned corpus and now matches all 386
+  (new suite vectors-mlkem-kat, in the required group).
+- Finding D5 (open, not from this remediation): the `required` test group
+  stalls intermittently in one suite until the harness abandons it at the 600 s
+  bound (a FAIL, not a skip); the suite differs from run to run and passes
+  alone. Cause not established; evidence and next step in the directive record,
+  section 10.3.
+- Open: D3 (mlkemEncaps does not reject a non-canonical encapsulation key), D4
+  (app-startup default identity, status register item 11), the hosted execution of the
+  new gate, the wrapper gates `./uv test` and `./uv check` on the committed
+  tree (`./uv build` passed; see doc/recovery/HANDOFF-2026-12-14.md), the
+  independent review (WP-15) and the upstream report.
 
 Owner-approved recovery planning update (2026-12-03; UNRELEASED)
 - Record D01–D11; require decentralized DHT and private rendezvous, group text, durable identity and full 12-primitive extraction before production MVP.

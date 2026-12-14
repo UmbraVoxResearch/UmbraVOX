@@ -87,8 +87,14 @@ echo "[isa-baseline] T09: the extracted AES-256-GCM uses no cpuid and no crypto-
 # only intrinsics are MSVC-only SSE2 (_mm_* in fstar_uint128_msvc.h).
 for f in csrc/extracted/*.c csrc/extracted/*.h csrc/extracted/internal/*.h csrc/krml/runtime/*.c; do
   [ -f "$f" ] || { say_fail "$f is missing"; continue; }
-  if gcc -x c -fpreprocessed -dD -E -P "$f" 2>/dev/null \
-     | grep -nE 'cpuid|xgetbv|xsetbv|__builtin_ia32|_mm_(aes|clmul)|intrin\.h|pragma GCC target'; then
+  # The compiler's exit status is checked first: a compiler that fails gives an
+  # empty listing, and an empty listing must never read as "nothing forbidden"
+  # (UVX-SEC-001.11, audit M15).
+  if ! pp=$(gcc -x c -fpreprocessed -dD -E -P "$f" 2>&1); then
+    say_fail "$f could not be preprocessed: $(echo "$pp" | head -2 | tr '\n' ' ')"
+    continue
+  fi
+  if echo "$pp" | grep -nE 'cpuid|xgetbv|xsetbv|__builtin_ia32|_mm_(aes|clmul)|intrin\.h|pragma GCC target'; then
     say_fail "$f uses a cpuid probe, a crypto-extension intrinsic or a target pragma (see the lines above)"
   fi
 done
@@ -157,7 +163,11 @@ echo "$objs" | while read -r o; do
   [ -f "$o" ] || continue
   base=${o##*/}
   case "$base" in Hacl_Chacha20_Vec256.o|Hacl_AEAD_Chacha20Poly1305_Simd256.o|Hacl_MAC_Poly1305_Simd256.o) continue;; esac
-  hits=$(objdump -d --no-show-raw-insn "$o" 2>/dev/null | awk '$1 ~ /:$/ && $2 ~ /^v[a-z0-9]+$/ {print $2}' | sort | uniq -c | sort -rn)
+  # A disassembler failure is a failure of this gate: an empty listing must
+  # never read as "no forbidden instruction" (UVX-SEC-001.11, audit M15).
+  dis=$(objdump -d --no-show-raw-insn "$o" 2>&1) \
+    || { echo "  FAIL: $o could not be disassembled: $(echo "$dis" | head -2 | tr '\n' ' ')"; exit 1; }
+  hits=$(echo "$dis" | awk '$1 ~ /:$/ && $2 ~ /^v[a-z0-9]+$/ {print $2}' | sort | uniq -c | sort -rn)
   hits=$(echo "$hits" | while read -r n m; do [ -n "$m" ] && ! is_vmx "$m" && echo "$n $m"; done)
   if [ -n "$hits" ]; then
     echo "  FAIL: $base contains AVX/VEX instructions outside the runtime-gated allowlist:"
@@ -206,7 +216,9 @@ echo "$cobjs" | while read -r o; do
     cpuid-x86_64-linux.o) re="^($ext_re)\$" ;;
     *) re="^($ext_re|cpuid|xgetbv|xsetbv)\$" ;;
   esac
-  hits=$(objdump -d --no-show-raw-insn "$o" 2>/dev/null | awk -v re="$re" '$1 ~ /:$/ && $2 ~ re {print $2}' | sort | uniq -c | sort -rn)
+  dis=$(objdump -d --no-show-raw-insn "$o" 2>&1) \
+    || { echo "  FAIL: $o could not be disassembled: $(echo "$dis" | head -2 | tr '\n' ' ')"; exit 1; }
+  hits=$(echo "$dis" | awk -v re="$re" '$1 ~ /:$/ && $2 ~ re {print $2}' | sort | uniq -c | sort -rn)
   if [ -n "$hits" ]; then
     echo "  FAIL: $base contains instructions outside the portable baseline:"
     echo "$hits" | head -6 | sed 's/^/        /'

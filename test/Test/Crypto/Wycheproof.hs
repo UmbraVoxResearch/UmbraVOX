@@ -4,10 +4,12 @@
 -- Loads AES-256-GCM, Ed25519, and X25519 test vectors from JSON files
 -- under test/vectors/wycheproof/ and exercises the production crypto
 -- implementations.  JSON parsing is hand-rolled (no aeson dependency).
+--
+-- Fails closed (UVX-SEC-001.11, audit M4): a missing file, an unparsable
+-- object, an unknown result string and an empty run are failures.
 module Test.Crypto.Wycheproof (runTests) where
 
 import Data.List (isPrefixOf, tails, stripPrefix)
-import qualified Data.ByteString as BS
 import System.Directory (doesFileExist)
 
 import Test.Util (hexDecode, hexEncode)
@@ -102,7 +104,7 @@ runAesGcmVectors = do
     let path = "test/vectors/wycheproof/aesgcm_test.json"
     exists <- doesFileExist path
     if not exists
-        then putStrLn ("  [Wycheproof/AES-GCM] WARNING: " ++ path ++ " not found, skipping") >> pure True
+        then putStrLn ("  [Wycheproof/AES-GCM] FAIL: " ++ path ++ " not found") >> pure False
         else do
             content <- readFile path
             let groups = splitGroupObjects content
@@ -110,7 +112,7 @@ runAesGcmVectors = do
             let passed = length (filter id (concat results))
                 total  = length (concat results)
             putStrLn $ "  [Wycheproof/AES-GCM] " ++ show passed ++ "/" ++ show total ++ " passed."
-            pure (and (concat results))
+            pure (total > 0 && and (concat results))
 
 runAesGcmGroup :: String -> IO [Bool]
 runAesGcmGroup groupText = do
@@ -153,8 +155,8 @@ runAesGcmTest obj = do
                     case gcmDecrypt key nonce aad ct tag of
                         Nothing -> pure True
                         Just _  -> putStrLn ("  FAIL [AES-GCM] tcId=" ++ tcId ++ " accepted invalid tag") >> pure False
-                _ -> putStrLn ("  SKIP [AES-GCM] tcId=" ++ tcId ++ " unknown result=" ++ res) >> pure True
-        _ -> putStrLn ("  SKIP [AES-GCM] could not parse test object") >> pure True
+                _ -> putStrLn ("  FAIL [AES-GCM] tcId=" ++ tcId ++ " unknown result=" ++ res) >> pure False
+        _ -> putStrLn ("  FAIL [AES-GCM] could not parse test object") >> pure False
 
 ------------------------------------------------------------------------
 -- AES-256-GCM runner: the runtime implementation (FFI to the extracted C)
@@ -238,7 +240,7 @@ runEddsaVectors = do
     let path = "test/vectors/wycheproof/eddsa_test.json"
     exists <- doesFileExist path
     if not exists
-        then putStrLn ("  [Wycheproof/Ed25519] WARNING: " ++ path ++ " not found, skipping") >> pure True
+        then putStrLn ("  [Wycheproof/Ed25519] FAIL: " ++ path ++ " not found") >> pure False
         else do
             content <- readFile path
             let groups = splitGroupObjects content
@@ -246,7 +248,7 @@ runEddsaVectors = do
             let passed = length (filter id (concat results))
                 total  = length (concat results)
             putStrLn $ "  [Wycheproof/Ed25519] " ++ show passed ++ "/" ++ show total ++ " passed."
-            pure (and (concat results))
+            pure (total > 0 && and (concat results))
 
 runEddsaGroup :: String -> IO [Bool]
 runEddsaGroup groupText = do
@@ -255,8 +257,8 @@ runEddsaGroup groupText = do
     let tests = splitTestObjects groupText
     case mPk of
         Nothing -> do
-            putStrLn "  SKIP [Ed25519] could not parse group key"
-            pure [True]
+            putStrLn "  FAIL [Ed25519] could not parse group key"
+            pure [False]
         Just pkH -> mapM (runEddsaTest pkH) tests
 
 -- | Extract the \"pk\" field from the nested \"key\": { ... } object in a group.
@@ -290,8 +292,8 @@ runEddsaTest pkH obj = do
                     if not verified
                         then pure True
                         else putStrLn ("  FAIL [Ed25519] tcId=" ++ tcId ++ " invalid sig accepted") >> pure False
-                _ -> putStrLn ("  SKIP [Ed25519] tcId=" ++ tcId ++ " unknown result=" ++ res) >> pure True
-        _ -> putStrLn ("  SKIP [Ed25519] could not parse test object") >> pure True
+                _ -> putStrLn ("  FAIL [Ed25519] tcId=" ++ tcId ++ " unknown result=" ++ res) >> pure False
+        _ -> putStrLn ("  FAIL [Ed25519] could not parse test object") >> pure False
 
 ------------------------------------------------------------------------
 -- X25519 runner
@@ -302,7 +304,7 @@ runX25519Vectors = do
     let path = "test/vectors/wycheproof/x25519_test.json"
     exists <- doesFileExist path
     if not exists
-        then putStrLn ("  [Wycheproof/X25519] WARNING: " ++ path ++ " not found, skipping") >> pure True
+        then putStrLn ("  [Wycheproof/X25519] FAIL: " ++ path ++ " not found") >> pure False
         else do
             content <- readFile path
             let groups = splitGroupObjects content
@@ -310,7 +312,7 @@ runX25519Vectors = do
             let passed = length (filter id (concat results))
                 total  = length (concat results)
             putStrLn $ "  [Wycheproof/X25519] " ++ show passed ++ "/" ++ show total ++ " passed."
-            pure (and (concat results))
+            pure (total > 0 && and (concat results))
 
 runX25519Group :: String -> IO [Bool]
 runX25519Group groupText = do
@@ -342,5 +344,5 @@ runX25519Test obj = do
                     case mOut of
                         Nothing -> pure True
                         Just _  -> putStrLn ("  FAIL [X25519] tcId=" ++ tcId ++ " accepted invalid input") >> pure False
-                _ -> putStrLn ("  SKIP [X25519] tcId=" ++ tcId ++ " unknown result=" ++ res) >> pure True
-        _ -> putStrLn ("  SKIP [X25519] could not parse test object") >> pure True
+                _ -> putStrLn ("  FAIL [X25519] tcId=" ++ tcId ++ " unknown result=" ++ res) >> pure False
+        _ -> putStrLn ("  FAIL [X25519] could not parse test object") >> pure False

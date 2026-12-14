@@ -23,13 +23,13 @@
 -- 4. What property this specific test verifies.
 module Test.Security.RegressionNet (runTests) where
 
-import Control.Exception (SomeException, catch)
+import Control.Exception (SomeException, bracket, catch)
 import qualified Data.ByteString as BS
 import qualified Network.Socket as NS
 import System.Directory (removeFile)
 import System.FilePath ((</>))
 
-import Test.Util (assertEq, getProjectTmpDir)
+import Test.Util (assertEq, captureSync, getProjectTmpDir)
 import UmbraVox.Network.MDNS
     ( MDNSPeer(..)
     , buildAnnouncementWithName
@@ -349,26 +349,21 @@ firstDefaultPort = case defaultPorts of
     (p : _) -> p
     []      -> error "test: unexpected empty defaultPorts"
 
--- | Run a test action with a fresh temporary SQLite database, skipping
--- gracefully if sqlite3 is unavailable in the environment.
+-- | Run a test action with a fresh temporary SQLite database.  The storage
+-- layer is a required dependency of this suite: an exception raised by the
+-- setup, the action or the close fails the test.  Nothing is skipped
+-- (UVX-SEC-001.11, audit M9).
 withTempDB :: String -> (AnthonyDB -> IO Bool) -> IO Bool
 withTempDB label action = do
     tmpDir <- getProjectTmpDir
     let dbFile = tmpDir </> ("umbravox_regnet_" ++ label ++ ".db")
-    result <-
-        ( do
-            db <- openDB dbFile
-            r  <- action db
-            closeDB db
-            pure r
-        ) `catch` \(e :: SomeException) -> do
-            let msg = show e
-            -- If sqlite3 is simply not installed, skip rather than fail.
-            if any (`elem` words msg) ["sqlite3", "available", "exist", "executable"]
-            then putStrLn ("  SKIP [" ++ label ++ "]: sqlite3 unavailable") >> pure True
-            else putStrLn ("  FAIL [" ++ label ++ "]: " ++ msg) >> pure False
+    outcome <- captureSync (bracket (openDB dbFile) closeDB action)
     cleanupFile dbFile
-    pure result
+    case outcome of
+        Left e -> do
+            putStrLn ("  FAIL [" ++ label ++ "]: raised an exception: " ++ show e)
+            pure False
+        Right result -> pure result
 
 cleanupFile :: FilePath -> IO ()
 cleanupFile path = removeFile path `catch` \(_ :: SomeException) -> pure ()

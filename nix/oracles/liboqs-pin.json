@@ -2,8 +2,14 @@
   "name": "liboqs",
   "owner": "open-quantum-safe",
   "repo": "liboqs",
-  "rev": "main",
+  "rev": "f986aea60a9f3cb4055474aa212538bb0b14f1fe",
   "description": "Post-quantum oracle for ML-KEM-768. OQS project.",
   "license": "MIT",
-  "note": "Build with -DOQS_USE_OPENSSL=OFF to avoid pulling OpenSSL (second TLS stack)."
+  "note": "Build with -DOQS_USE_OPENSSL=OFF to avoid pulling OpenSSL (second TLS stack).",
+  "tree": "429355e8b94fb1500d74990a74f35f7ef8e3c516",
+  "vendored": "contrib/oracles/src/liboqs",
+  "vendored_in": "7c13b48ce364cec53c15c0ec388be901a4ec2848",
+  "integrity": "contrib/oracles/liboqs-MANIFEST.sha256",
+  "patches": "contrib/oracles/liboqs-PATCHES.md",
+  "gate": "./uv check oracle-assurance"
 }

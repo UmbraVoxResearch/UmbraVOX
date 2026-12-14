@@ -15,6 +15,9 @@
 
 #include "oqs/common.h"
 #include "system_info.c"
+
+// UVX-SEC-001: versioned structured result contract (--result-v1).
+#include "oqsvec_result.h"
 #include "../src/sig/slh_dsa/slh_dsa_c/slh_dsa.h"
 
 #define MLDSA_RNDBYTES 32
@@ -168,30 +171,40 @@ static void fprintBstr(FILE *fp, const char *S, const uint8_t *A, size_t L) {
 	fprintf(fp, "\n");
 }
 
-static uint8_t hexCharToDecimal(char c) {
+/* UVX-SEC-001.11: strict hexadecimal transport decoding.  An invalid
+ * character or an odd number of characters is rejected; it is never turned
+ * into a zero nibble and so into a different binary input.  A malformed byte
+ * sequence that a vector intends to test arrives as well-formed text. */
+static bool hexCharToDecimal(char c, uint8_t *out) {
 	if (c >= '0' && c <= '9') {
-		return (uint8_t) (c - '0');
+		*out = (uint8_t) (c - '0');
 	} else if (c >= 'a' && c <= 'f') {
-		return (uint8_t) (c - 'a' + 10);
+		*out = (uint8_t) (c - 'a' + 10);
 	} else if (c >= 'A' && c <= 'F') {
-		return (uint8_t) (c - 'A' + 10);
+		*out = (uint8_t) (c - 'A' + 10);
 	} else {
 		fprintf(stderr, "Invalid hex character: %c\n", c);
-		return 0;
+		return false;
 	}
+	return true;
 }
 
-static void hexStringToByteArray(const char *hexString, uint8_t *byteArray) {
+static bool hexStringToByteArray(const char *hexString, uint8_t *byteArray) {
 	size_t len = strlen(hexString);
+	uint8_t hi, lo;
 
 	if (len % 2 != 0) {
 		fprintf(stderr, "Hex string must have an even number of characters\n");
-		exit(EXIT_FAILURE);
+		return false;
 	}
 
 	for (size_t i = 0, j = 0; i < len; i += 2, j++) {
-		byteArray[j] = (uint8_t) ((hexCharToDecimal(hexString[i]) << 4) | hexCharToDecimal(hexString[i + 1]));
+		if (!hexCharToDecimal(hexString[i], &hi) || !hexCharToDecimal(hexString[i + 1], &lo)) {
+			return false;
+		}
+		byteArray[j] = (uint8_t) ((hi << 4) | lo);
 	}
+	return true;
 }
 
 /* ML_DSA-specific functions */
@@ -323,6 +336,7 @@ static OQS_STATUS sig_kg_vector(const char *method_name,
 	sig = OQS_SIG_new(method_name);
 	if (sig == NULL) {
 		printf("[vectors_sig] %s was not enabled at compile-time.\n", method_name);
+		oqsvec_result("UNSUPPORTED_OPERATION", "ALGORITHM_NOT_ENABLED");
 		goto algo_not_enabled;
 	}
 
@@ -338,6 +352,7 @@ static OQS_STATUS sig_kg_vector(const char *method_name,
 		entropy_input = (uint8_t *) prng_output_stream;
 	} else {
 		// Only ML-DSA and SLH-DSA supported
+		oqsvec_result("INVALID_TEST_INVOCATION", "OPERATION_NOT_SUPPORTED_FOR_ALGORITHM");
 		goto err;
 	}
 
@@ -349,27 +364,41 @@ static OQS_STATUS sig_kg_vector(const char *method_name,
 	secret_key = OQS_MEM_malloc(sig->length_secret_key);
 	if ((public_key == NULL) || (secret_key == NULL)) {
 		fprintf(stderr, "[vectors_sig] %s ERROR: OQS_MEM_malloc failed!\n", method_name);
+		oqsvec_result("INTERNAL_ERROR", "ALLOCATION");
 		goto err;
 	}
 
-	if ((prng_output_stream == NULL) || (kg_pk == NULL) || (kg_sk == NULL)) {
+	/* UVX-SEC-001: an omitted expected value is completion only. */
+	if (prng_output_stream == NULL) {
 		fprintf(stderr, "[vectors_sig] %s ERROR: inputs NULL!\n", method_name);
+		oqsvec_result("INTERNAL_ERROR", "NULL_INPUT");
 		goto err;
 	}
 
 	rc = OQS_SIG_keypair(sig, public_key, secret_key);
+	oqsvec_executed = true;
 	if (rc) {
 		fprintf(stderr, "[vectors_sig] %s ERROR: OQS_SIG_keypair failed!\n", method_name);
+		oqsvec_result("INTERNAL_ERROR", "API_FAILURE");
 		goto err;
 	}
 	fprintBstr(fh, "pk: ", public_key, sig->length_public_key);
 	fprintBstr(fh, "sk: ", secret_key, sig->length_secret_key);
 
+	if (kg_pk == NULL || kg_sk == NULL) {
+		/* --result-v1: no expected keys supplied, so completion only. */
+		ret = EXIT_SUCCESS;
+		oqsvec_result("OPERATION_SUCCESS", "NONE");
+		goto cleanup;
+	}
 	if (!memcmp(public_key, kg_pk, sig->length_public_key) && !memcmp(secret_key, kg_sk, sig->length_secret_key)) {
 		ret = OQS_SUCCESS;
+		oqsvec_result("OPERATION_SUCCESS", "NONE");
+		oqsvec_set_compare(OQSVEC_COMPARE_MATCH);
 	} else {
 		ret = OQS_ERROR;
 		fprintf(stderr, "[vectors_sig] %s ERROR: public key or private key doesn't match!\n", method_name);
+		oqsvec_mismatch("KEYGEN_OUTPUT");
 	}
 	goto cleanup;
 
@@ -409,6 +438,7 @@ static int sig_ver_vector(const char *method_name,
 	sig = OQS_SIG_new(method_name);
 	if (sig == NULL) {
 		printf("[vectors_sig] %s was not enabled at compile-time.\n", method_name);
+		oqsvec_result("UNSUPPORTED_OPERATION", "ALGORITHM_NOT_ENABLED");
 		goto algo_not_enabled;
 	}
 
@@ -416,30 +446,42 @@ static int sig_ver_vector(const char *method_name,
 
 	if ((sigVer_pk_bytes == NULL) || (sigVer_msg_bytes == NULL) || (sigVer_sig_bytes == NULL)) {
 		fprintf(stderr, "[vectors_sig] %s ERROR: inputs NULL!\n", method_name);
+		oqsvec_result("INTERNAL_ERROR", "NULL_INPUT");
 		goto err;
 	}
 
 	if (!strcmp(method_name, "ML-DSA-44")) {
 #ifdef OQS_ENABLE_SIG_ml_dsa_44
 		rc = PQCP_MLDSA_NATIVE_MLDSA44_C_verify_internal(sigVer_sig_bytes, sigLen, sigVer_msg_bytes, msgLen, NULL, 0, sigVer_pk_bytes, extMu);
+		oqsvec_executed = true;
 #endif
 	} else if (!strcmp(method_name, "ML-DSA-65")) {
 #ifdef OQS_ENABLE_SIG_ml_dsa_65
 		rc = PQCP_MLDSA_NATIVE_MLDSA65_C_verify_internal(sigVer_sig_bytes, sigLen, sigVer_msg_bytes, msgLen, NULL, 0, sigVer_pk_bytes, extMu);
+		oqsvec_executed = true;
 #endif
 	} else if (!strcmp(method_name, "ML-DSA-87")) {
 #ifdef OQS_ENABLE_SIG_ml_dsa_87
 		rc = PQCP_MLDSA_NATIVE_MLDSA87_C_verify_internal(sigVer_sig_bytes, sigLen, sigVer_msg_bytes, msgLen, NULL, 0, sigVer_pk_bytes, extMu);
+		oqsvec_executed = true;
 #endif
 	} else if (!strncmp(method_name, "SLH_DSA", 7)) {
 #ifdef OQS_ENABLE_SIG_SLH_DSA
 		const slh_param_t *param_set = SLHDSA_param_set(method_name);
 		rc = (slh_verify_internal(sigVer_msg_bytes, msgLen, sigVer_sig_bytes, sigLen, sigVer_pk_bytes, param_set) != 0 ? 0 : 1);
+		oqsvec_executed = true;
 #endif
 	} else {
+		oqsvec_result("INVALID_TEST_INVOCATION", "OPERATION_NOT_SUPPORTED_FOR_ALGORITHM");
 		goto err;
 	}
-	if ((!rc) != testPassed) {
+	/* UVX-SEC-001: the record states what verification returned, not the expectation. */
+	if (rc) {
+		oqsvec_result("CRYPTOGRAPHIC_REJECTION", "VERIFY_REJECTED");
+	} else {
+		oqsvec_result("OPERATION_SUCCESS", "NONE");
+	}
+	if (!oqsvec_structured && ((!rc) != testPassed)) {
 		fprintf(stderr, "[vectors_sig] %s ERROR: ml_dsa_verify_internal failed!\n", method_name);
 		goto err;
 	} else {
@@ -447,7 +489,9 @@ static int sig_ver_vector(const char *method_name,
 	}
 
 
-	fprintBstr(fh, "testPassed: ", (const uint8_t *)&testPassed, 1);
+	if (!oqsvec_structured) {
+		fprintBstr(fh, "testPassed: ", (const uint8_t *)&testPassed, 1);
+	}
 
 	goto cleanup;
 
@@ -477,24 +521,35 @@ static int sig_ver_vector_ext(const char *method_name,
 
 	FILE *fh = NULL;
 	OQS_SIG *sig = NULL;
-	int rc = -1, ret = -1;
+	int rc = -1, ret = -1, first_rc = 0;
 
 	if ((sigVer_pk_bytes == NULL) || (sigVer_msg_bytes == NULL) || (sigVer_sig_bytes == NULL) || (sigVer_ctxLen && sigVer_ctx == NULL)) {
 		fprintf(stderr, "[vectors_sig] %s ERROR: inputs NULL!\n", method_name);
+		oqsvec_result("INTERNAL_ERROR", "NULL_INPUT");
 		goto err;
 	}
 
 	sig = OQS_SIG_new(method_name);
 	if (sig == NULL) {
 		printf("[vectors_sig] %s was not enabled at compile-time.\n", method_name);
+		oqsvec_result("UNSUPPORTED_OPERATION", "ALGORITHM_NOT_ENABLED");
 		goto algo_not_enabled;
 	}
 
 	fh = stdout;
 
 	rc = OQS_SIG_verify_with_ctx_str(sig, sigVer_msg_bytes, msgLen, sigVer_sig_bytes, sigLen, sigVer_ctx, sigVer_ctxLen, sigVer_pk_bytes);
+	oqsvec_executed = true;
 
-	if ((!rc) != testPassed) {
+	/* UVX-SEC-001: the record states what verification returned, not the expectation. */
+	if (rc) {
+		oqsvec_result("CRYPTOGRAPHIC_REJECTION", "VERIFY_REJECTED");
+	} else {
+		oqsvec_result("OPERATION_SUCCESS", "NONE");
+	}
+	first_rc = rc;
+
+	if (!oqsvec_structured && ((!rc) != testPassed)) {
 		fprintf(stderr, "[vectors_sig] %s ERROR: OQS_SIG_verify_with_ctx_str failed!\n", method_name);
 		goto err;
 	} else {
@@ -504,8 +559,14 @@ static int sig_ver_vector_ext(const char *method_name,
 	// NOTE: OQS_SIG_verify should be equivalent to OQS_SIG_verify_with_ctx_str(ctx=Null, ctxlen=0)
 	if ((sigVer_ctx == NULL) && (sigVer_ctxLen == 0)) {
 		rc = OQS_SIG_verify(sig, sigVer_msg_bytes, msgLen, sigVer_sig_bytes, sigLen, sigVer_pk_bytes);
+		oqsvec_executed = true;
 
-		if ((!rc) != testPassed) {
+		if (oqsvec_structured && ((rc != 0) != (first_rc != 0))) {
+			/* The two verification paths disagree. */
+			oqsvec_result("INTERNAL_ERROR", "CONTRADICTORY_RESULT");
+		}
+
+		if (!oqsvec_structured && ((!rc) != testPassed)) {
 			fprintf(stderr, "[vectors_sig] %s ERROR: OQS_SIG_verify failed!\n", method_name);
 			goto err;
 		} else {
@@ -513,7 +574,9 @@ static int sig_ver_vector_ext(const char *method_name,
 		}
 	}
 
-	fprintBstr(fh, "testPassed: ", (const uint8_t *)&testPassed, 1);
+	if (!oqsvec_structured) {
+		fprintBstr(fh, "testPassed: ", (const uint8_t *)&testPassed, 1);
+	}
 
 	goto cleanup;
 
@@ -549,12 +612,14 @@ static int sig_ver_prehash_vector_ext(const char *method_name,
 
 	if ((sigVer_pk_bytes == NULL) || (sigVer_msg_bytes == NULL) || (sigVer_sig_bytes == NULL) || (sigVer_ctxLen && sigVer_ctx == NULL)) {
 		fprintf(stderr, "[vectors_sig] %s ERROR: inputs NULL!\n", method_name);
+		oqsvec_result("INTERNAL_ERROR", "NULL_INPUT");
 		goto err;
 	}
 
 	sig = OQS_SIG_new(method_name);
 	if (sig == NULL) {
 		printf("[vectors_sig] %s was not enabled at compile-time.\n", method_name);
+		oqsvec_result("UNSUPPORTED_OPERATION", "ALGORITHM_NOT_ENABLED");
 		goto algo_not_enabled;
 	}
 
@@ -563,26 +628,38 @@ static int sig_ver_prehash_vector_ext(const char *method_name,
 	if (!strcmp(method_name, "ML-DSA-44")) {
 #ifdef OQS_ENABLE_SIG_ml_dsa_44
 		rc = PQCP_MLDSA_NATIVE_MLDSA44_C_verify_pre_hash_internal(sigVer_sig_bytes, sigLen, sigVer_msg_bytes, msgLen, sigVer_ctx, sigVer_ctxLen, sigVer_pk_bytes, hashalg);
+		oqsvec_executed = true;
 #endif
 	} else if (!strcmp(method_name, "ML-DSA-65")) {
 #ifdef OQS_ENABLE_SIG_ml_dsa_65
 		rc = PQCP_MLDSA_NATIVE_MLDSA65_C_verify_pre_hash_internal(sigVer_sig_bytes, sigLen, sigVer_msg_bytes, msgLen, sigVer_ctx, sigVer_ctxLen, sigVer_pk_bytes, hashalg);
+		oqsvec_executed = true;
 #endif
 	} else if (!strcmp(method_name, "ML-DSA-87")) {
 #ifdef OQS_ENABLE_SIG_ml_dsa_87
 		rc = PQCP_MLDSA_NATIVE_MLDSA87_C_verify_pre_hash_internal(sigVer_sig_bytes, sigLen, sigVer_msg_bytes, msgLen, sigVer_ctx, sigVer_ctxLen, sigVer_pk_bytes, hashalg);
+		oqsvec_executed = true;
 #endif
 	} else {
+		oqsvec_result("INVALID_TEST_INVOCATION", "OPERATION_NOT_SUPPORTED_FOR_ALGORITHM");
 		goto err;
 	}
-	if ((!rc) != testPassed) {
+	/* UVX-SEC-001: the record states what verification returned, not the expectation. */
+	if (rc) {
+		oqsvec_result("CRYPTOGRAPHIC_REJECTION", "VERIFY_REJECTED");
+	} else {
+		oqsvec_result("OPERATION_SUCCESS", "NONE");
+	}
+	if (!oqsvec_structured && ((!rc) != testPassed)) {
 		fprintf(stderr, "[vectors_sig] %s ERROR: mldsa_prehash_verify_internal API failed!\n", method_name);
 		goto err;
 	} else {
 		ret = EXIT_SUCCESS;
 	}
 
-	fprintBstr(fh, "testPassed: ", (const uint8_t *)&testPassed, 1);
+	if (!oqsvec_structured) {
+		fprintBstr(fh, "testPassed: ", (const uint8_t *)&testPassed, 1);
+	}
 
 	goto cleanup;
 
@@ -612,6 +689,7 @@ static int sig_gen_vector(const char *method_name,
 	sig = OQS_SIG_new(method_name);
 	if (sig == NULL) {
 		printf("[vectors_sig] %s was not enabled at compile-time.\n", method_name);
+		oqsvec_result("UNSUPPORTED_OPERATION", "ALGORITHM_NOT_ENABLED");
 		goto algo_not_enabled;
 	}
 
@@ -623,46 +701,64 @@ static int sig_gen_vector(const char *method_name,
 
 	if (signature == NULL) {
 		fprintf(stderr, "[vectors_sig] %s ERROR: OQS_MEM_malloc failed!\n", method_name);
+		oqsvec_result("INTERNAL_ERROR", "ALLOCATION");
 		goto err;
 	}
 
-	if ((prng_output_stream == NULL) || (sigGen_sk == NULL) || (sigGen_msg == NULL) || (sigGen_sig == NULL)) {
+	/* UVX-SEC-001: an omitted expected value is completion only. */
+	if ((prng_output_stream == NULL) || (sigGen_sk == NULL) || (sigGen_msg == NULL)) {
 		fprintf(stderr, "[vectors_sig] %s ERROR: inputs NULL!\n", method_name);
+		oqsvec_result("INTERNAL_ERROR", "NULL_INPUT");
 		goto err;
 	}
 
 	if (!strcmp(method_name, "ML-DSA-44")) {
 #ifdef OQS_ENABLE_SIG_ml_dsa_44
 		rc = PQCP_MLDSA_NATIVE_MLDSA44_C_signature_internal(signature, &sigLen, sigGen_msg, sigGen_msgLen, NULL, 0, prng_output_stream, sigGen_sk, extMu);
+		oqsvec_executed = true;
 #endif
 	} else if (!strcmp(method_name, "ML-DSA-65")) {
 #ifdef OQS_ENABLE_SIG_ml_dsa_65
 		rc = PQCP_MLDSA_NATIVE_MLDSA65_C_signature_internal(signature, &sigLen, sigGen_msg, sigGen_msgLen, NULL, 0, prng_output_stream, sigGen_sk, extMu);
+		oqsvec_executed = true;
 #endif
 	} else if (!strcmp(method_name, "ML-DSA-87")) {
 #ifdef OQS_ENABLE_SIG_ml_dsa_87
 		rc = PQCP_MLDSA_NATIVE_MLDSA87_C_signature_internal(signature, &sigLen, sigGen_msg, sigGen_msgLen, NULL, 0, prng_output_stream, sigGen_sk, extMu);
+		oqsvec_executed = true;
 #endif
 	} else if (!strncmp(method_name, "SLH_DSA", 7)) {
 #ifdef OQS_ENABLE_SIG_SLH_DSA
 		const slh_param_t *param_set = SLHDSA_param_set(method_name);
 		rc = ((int) slh_sign_internal(signature, sigGen_msg, sigGen_msgLen, sigGen_sk, prng_output_stream, param_set) > 0) ? 0 : 1;
+		oqsvec_executed = true;
 #endif
 	} else {
+		oqsvec_result("INVALID_TEST_INVOCATION", "OPERATION_NOT_SUPPORTED_FOR_ALGORITHM");
 		goto err;
 	}
 
 	if (rc) {
 		fprintf(stderr, "[vectors_sig] %s ERROR: sign_internal failed!\n", method_name);
+		oqsvec_result("INTERNAL_ERROR", "API_FAILURE");
 		goto err;
 	}
 	fprintBstr(fh, "signature: ", signature, sig->length_signature);
 
+	if (sigGen_sig == NULL) {
+		/* --result-v1: no expected signature supplied, so completion only. */
+		ret = EXIT_SUCCESS;
+		oqsvec_result("OPERATION_SUCCESS", "NONE");
+		goto cleanup;
+	}
 	if (!memcmp(signature, sigGen_sig, sigLen)) {
 		ret = EXIT_SUCCESS;
+		oqsvec_result("OPERATION_SUCCESS", "NONE");
+		oqsvec_set_compare(OQSVEC_COMPARE_MATCH);
 	} else {
 		ret = EXIT_FAILURE;
 		fprintf(stderr, "[vectors_sig] %s ERROR: signature doesn't match!\n", method_name);
+		oqsvec_mismatch("SIGNATURE");
 	}
 	goto cleanup;
 
@@ -700,6 +796,7 @@ static int sig_gen_vector_ext(const char *method_name,
 	sig = OQS_SIG_new(method_name);
 	if (sig == NULL) {
 		printf("[vectors_sig] %s was not enabled at compile-time.\n", method_name);
+		oqsvec_result("UNSUPPORTED_OPERATION", "ALGORITHM_NOT_ENABLED");
 		goto algo_not_enabled;
 	}
 
@@ -715,6 +812,7 @@ static int sig_gen_vector_ext(const char *method_name,
 		entropy_input = (uint8_t *) prng_output_stream;
 	} else {
 		// Only ML-DSA and SLH-DSA supported
+		oqsvec_result("INVALID_TEST_INVOCATION", "OPERATION_NOT_SUPPORTED_FOR_ALGORITHM");
 		goto err;
 	}
 
@@ -728,27 +826,41 @@ static int sig_gen_vector_ext(const char *method_name,
 
 	if (signature == NULL) {
 		fprintf(stderr, "[vectors_sig] %s ERROR: OQS_MEM_malloc failed!\n", method_name);
+		oqsvec_result("INTERNAL_ERROR", "ALLOCATION");
 		goto err;
 	}
 
-	if ((prng_output_stream == NULL) || (sigGen_sk == NULL) || (sigGen_msg == NULL) || (sigGen_sig == NULL) || (sigGen_ctxLen && sigGen_ctx == NULL)) {
+	/* UVX-SEC-001: an omitted expected value is completion only. */
+	if ((prng_output_stream == NULL) || (sigGen_sk == NULL) || (sigGen_msg == NULL) || (sigGen_ctxLen && sigGen_ctx == NULL)) {
 		fprintf(stderr, "[vectors_sig] %s ERROR: inputs NULL!\n", method_name);
+		oqsvec_result("INTERNAL_ERROR", "NULL_INPUT");
 		goto err;
 	}
 
 	rc = OQS_SIG_sign_with_ctx_str(sig, signature, &sigLen, sigGen_msg, sigGen_msgLen, sigGen_ctx, sigGen_ctxLen, sigGen_sk);
+	oqsvec_executed = true;
 
 	if (rc) {
 		fprintf(stderr, "[vectors_sig] %s ERROR: OQS_SIG_sign_with_ctx_str failed!\n", method_name);
+		oqsvec_result("INTERNAL_ERROR", "API_FAILURE");
 		goto err;
 	}
 	fprintBstr(fh, "signature: ", signature, sig->length_signature);
 
+	if (sigGen_sig == NULL) {
+		/* --result-v1 without an expected signature: completion only. */
+		ret = EXIT_SUCCESS;
+		oqsvec_result("OPERATION_SUCCESS", "NONE");
+		goto cleanup;
+	}
 	if (!memcmp(signature, sigGen_sig, sigLen)) {
 		ret = EXIT_SUCCESS;
+		oqsvec_result("OPERATION_SUCCESS", "NONE");
+		oqsvec_set_compare(OQSVEC_COMPARE_MATCH);
 	} else {
 		ret = EXIT_FAILURE;
 		fprintf(stderr, "[vectors_sig] %s ERROR: OQS_SIG_sign_with_ctx_str doesn't match!\n", method_name);
+		oqsvec_mismatch("SIGNATURE");
 	}
 
 	// NOTE: OQS_SIG_sign should be equivalent to OQS_SIG_sign_with_ctx_str(ctx=NULL, ctxlen=0)
@@ -756,15 +868,25 @@ static int sig_gen_vector_ext(const char *method_name,
 		// reset PRNG to ensure identical output
 		randombytes_init(entropy_input, NULL);
 		rc = OQS_SIG_sign(sig, signature, &sigLen, sigGen_msg, sigGen_msgLen, sigGen_sk);
+		oqsvec_executed = true;
 		if (rc) {
 			fprintf(stderr, "[vectors_sig] %s ERROR: OQS_SIG_sign failed!\n", method_name);
+			oqsvec_result("INTERNAL_ERROR", "API_FAILURE");
 			goto err;
 		}
-		if (!memcmp(signature, sigGen_sig, sigLen)) {
+		if (sigGen_sig == NULL) {
+			/* UVX-SEC-001: no expected signature; this path only had to complete. */
+		} else if (!memcmp(signature, sigGen_sig, sigLen)) {
 			ret = EXIT_SUCCESS;
 		} else {
 			ret = EXIT_FAILURE;
 			fprintf(stderr, "[vectors_sig] %s ERROR: signature doesn't match!\n", method_name);
+			if (oqsvec_structured && oqsvec_compare == OQSVEC_COMPARE_MATCH) {
+				/* The first path reproduced the signature and this one did not. */
+				oqsvec_result("INTERNAL_ERROR", "CONTRADICTORY_RESULT");
+			} else {
+				oqsvec_mismatch("SIGNATURE");
+			}
 		}
 	}
 	goto cleanup;
@@ -809,6 +931,7 @@ static int sig_gen_prehash_vector_ext(const char *method_name,
 	sig = OQS_SIG_new(method_name);
 	if (sig == NULL) {
 		printf("[vectors_sig] %s was not enabled at compile-time.\n", method_name);
+		oqsvec_result("UNSUPPORTED_OPERATION", "ALGORITHM_NOT_ENABLED");
 		goto algo_not_enabled;
 	}
 
@@ -819,6 +942,7 @@ static int sig_gen_prehash_vector_ext(const char *method_name,
 		entropy_input = (uint8_t *) prng_output_stream;
 	} else {
 		// Only ML-DSA supported
+		oqsvec_result("INVALID_TEST_INVOCATION", "OPERATION_NOT_SUPPORTED_FOR_ALGORITHM");
 		goto err;
 	}
 
@@ -832,40 +956,57 @@ static int sig_gen_prehash_vector_ext(const char *method_name,
 
 	if (signature == NULL) {
 		fprintf(stderr, "[vectors_sig] %s ERROR: OQS_MEM_malloc failed!\n", method_name);
+		oqsvec_result("INTERNAL_ERROR", "ALLOCATION");
 		goto err;
 	}
 
-	if ((prng_output_stream == NULL) || (sigGen_sk == NULL) || (sigGen_msg == NULL) || (sigGen_sig == NULL) || (sigGen_ctxLen && sigGen_ctx == NULL)) {
+	/* UVX-SEC-001: an omitted expected value is completion only. */
+	if ((prng_output_stream == NULL) || (sigGen_sk == NULL) || (sigGen_msg == NULL) || (sigGen_ctxLen && sigGen_ctx == NULL)) {
 		fprintf(stderr, "[vectors_sig] %s ERROR: inputs NULL!\n", method_name);
+		oqsvec_result("INTERNAL_ERROR", "NULL_INPUT");
 		goto err;
 	}
 
 	if (!strcmp(method_name, "ML-DSA-44")) {
 #ifdef OQS_ENABLE_SIG_ml_dsa_44
 		rc = PQCP_MLDSA_NATIVE_MLDSA44_C_signature_pre_hash_internal(signature, &sigLen, sigGen_msg, sigGen_msgLen, sigGen_ctx, sigGen_ctxLen, prng_output_stream, sigGen_sk, algo_name);
+		oqsvec_executed = true;
 #endif
 	} else if (!strcmp(method_name, "ML-DSA-65")) {
 #ifdef OQS_ENABLE_SIG_ml_dsa_65
 		rc = PQCP_MLDSA_NATIVE_MLDSA65_C_signature_pre_hash_internal(signature, &sigLen, sigGen_msg, sigGen_msgLen, sigGen_ctx, sigGen_ctxLen, prng_output_stream, sigGen_sk, algo_name);
+		oqsvec_executed = true;
 #endif
 	} else if (!strcmp(method_name, "ML-DSA-87")) {
 #ifdef OQS_ENABLE_SIG_ml_dsa_87
 		rc = PQCP_MLDSA_NATIVE_MLDSA87_C_signature_pre_hash_internal(signature, &sigLen, sigGen_msg, sigGen_msgLen, sigGen_ctx, sigGen_ctxLen, prng_output_stream, sigGen_sk, algo_name);
+		oqsvec_executed = true;
 #endif
 	} else {
+		oqsvec_result("INVALID_TEST_INVOCATION", "OPERATION_NOT_SUPPORTED_FOR_ALGORITHM");
 		goto err;
 	}
 	if (rc) {
 		fprintf(stderr, "[vectors_sig] %s ERROR: mldsa_verify_prehash_internal failed!\n", method_name);
+		oqsvec_result("INTERNAL_ERROR", "API_FAILURE");
 		goto err;
 	}
 	fprintBstr(fh, "signature: ", signature, sig->length_signature);
 
+	if (sigGen_sig == NULL) {
+		/* --result-v1: no expected signature supplied, so completion only. */
+		ret = EXIT_SUCCESS;
+		oqsvec_result("OPERATION_SUCCESS", "NONE");
+		goto cleanup;
+	}
 	if (!memcmp(signature, sigGen_sig, sigLen)) {
 		ret = EXIT_SUCCESS;
+		oqsvec_result("OPERATION_SUCCESS", "NONE");
+		oqsvec_set_compare(OQSVEC_COMPARE_MATCH);
 	} else {
 		ret = EXIT_FAILURE;
 		fprintf(stderr, "[vectors_sig] %s ERROR: signature doesn't match!\n", method_name);
+		oqsvec_mismatch("SIGNATURE");
 	}
 	goto cleanup;
 
@@ -887,12 +1028,78 @@ cleanup:
 #endif
 #endif
 
+/* UVX-SEC-001: a flag argument is exactly "0" or "1".  atoi reads anything
+ * else as 0, or a prefix such as "1x" as 1, which would silently turn a
+ * malformed invocation into a different test. */
+static int parse_flag(const char *s) {
+	if (s == NULL) {
+		return -1;
+	}
+	if (0 == strcmp(s, "0")) {
+		return 0;
+	}
+	if (0 == strcmp(s, "1")) {
+		return 1;
+	}
+	return -1;
+}
+
+/* --result-v1 argument checks of this tool (see oqsvec_result.h).  They
+ * also apply without the flag, so that a legacy caller fails with
+ * EXIT_FAILURE instead of running on a misread argument. */
+#define SIG_FLAG(text, var) \
+	do { \
+		(var) = parse_flag(text); \
+		if ((var) < 0) { \
+			oqsvec_result("INVALID_TEST_INVOCATION", "ARG_VALUE"); \
+			rc = OQS_ERROR; \
+			goto cleanup; \
+		} \
+	} while (0)
+
+/* A context is hexadecimal text of at most MAXCTXBYTES bytes (FIPS 204). */
+#define SIG_CTXCHK(text) \
+	do { \
+		OQSVEC_EVENCHK(text); \
+		if (strlen(text) > 2 * MAXCTXBYTES) { \
+			oqsvec_result("STRUCTURAL_REJECTION", "ARG_LENGTH_CTX"); \
+			rc = OQS_ERROR; \
+			goto cleanup; \
+		} \
+	} while (0)
+
+/* A pre-hash algorithm identifier is one of the twelve known names. */
+#define SIG_PREHASHCHK(id) \
+	do { \
+		if ((id) < 1 || (id) > 12) { \
+			oqsvec_result("INVALID_TEST_INVOCATION", "ARG_VALUE"); \
+			rc = OQS_ERROR; \
+			goto cleanup; \
+		} \
+	} while (0)
+
+/* In --result-v1 mode an expected signature given as "-" is absent: the
+ * signing operation then runs for completion only. */
+#define SIG_NO_EXPECTED_SIGNATURE(sig) \
+	do { \
+		if (oqsvec_structured && 0 == strcmp((sig), "-")) { \
+			(sig) = NULL; \
+		} \
+	} while (0)
+
 int main(int argc, char **argv) {
 	OQS_STATUS rc = OQS_SUCCESS;
 	bool valid_args = true;
 	bool free_prng_output_stream = false;
 
 	OQS_init();
+
+	if (argc >= 2 && 0 == strcmp(argv[1], "--result-v1")) {
+		/* UVX-SEC-001: versioned structured result contract (oqsvec_result.h). */
+		oqsvec_structured = true;
+		argv++;
+		argc--;
+	}
 
 	size_t msgLen;
 	size_t ctxlen;
@@ -939,21 +1146,34 @@ int main(int argc, char **argv) {
 
 	if (sig == NULL) {
 		printf("[vectors_sig] %s was not enabled at compile-time.\n", alg_name);
+		oqsvec_result("UNSUPPORTED_OPERATION", "ALGORITHM_NOT_ENABLED");
 		goto err;
 	}
 
 	if (!strcmp(test_name, "keyGen")) {
 		/* vectors_sig alg_name keyGen seed pk sk ---> ml dsa (argc 6) */
 		/* vectors_sig alg_name keyGen skSeed skPRF pkSeed pk sk  ---> slh dsa (argc 8) */
-		if (argc != 6 && argc != 8) {
+		if (argc != 6 && argc != 8 && !(oqsvec_structured && argc == 4 && is_ml_dsa(alg_name))) {
 			valid_args = false;
 			goto err;
 		}
 
+		if (oqsvec_structured && argc == 4 && is_ml_dsa(alg_name)) {
+			/* UVX-SEC-001: --result-v1 with the seed only (no expected keys). */
+			prng_output_stream = argv[3];
+			kg_pk = NULL;
+			kg_sk = NULL;
+			OQSVEC_LENCHK(prng_output_stream, 2 * MLDSA_RNDBYTES, "RND");
+		} else
 		if (is_ml_dsa(alg_name)) {
 			prng_output_stream = argv[3];
 			kg_pk = argv[4];
 			kg_sk = argv[5];
+			if (oqsvec_structured) {
+				OQSVEC_LENCHK(prng_output_stream, 2 * MLDSA_RNDBYTES, "RND");
+				OQSVEC_LENCHK(kg_pk, 2 * sig->length_public_key, "PK");
+				OQSVEC_LENCHK(kg_sk, 2 * sig->length_secret_key, "SK");
+			}
 
 			if (strlen(prng_output_stream) != 2 * MLDSA_RNDBYTES ||
 			        strlen(kg_pk) != 2 * sig->length_public_key ||
@@ -974,21 +1194,23 @@ int main(int argc, char **argv) {
 			}
 		} else {
 			printf("Only ML-DSA and SLH-DSA supported \n");
+			oqsvec_result("INVALID_TEST_INVOCATION", "OPERATION_NOT_SUPPORTED_FOR_ALGORITHM");
 			goto err;
 		}
 
 		prng_output_stream_bytes = OQS_MEM_malloc(strlen(prng_output_stream) / 2);
-		kg_pk_bytes = OQS_MEM_malloc(sig->length_public_key);
-		kg_sk_bytes = OQS_MEM_malloc(sig->length_secret_key);
+		/* UVX-SEC-001: an omitted expected key gets no buffer. */
+		kg_pk_bytes = (kg_pk != NULL) ? OQS_MEM_malloc(sig->length_public_key) : NULL;
+		kg_sk_bytes = (kg_sk != NULL) ? OQS_MEM_malloc(sig->length_secret_key) : NULL;
 
-		if ((prng_output_stream_bytes == NULL) || (kg_pk_bytes == NULL) || (kg_sk_bytes == NULL)) {
+		if ((prng_output_stream_bytes == NULL) || (kg_pk != NULL && kg_pk_bytes == NULL) || (kg_sk != NULL && kg_sk_bytes == NULL)) {
 			fprintf(stderr, "[vectors_sig] ERROR: OQS_MEM_malloc failed!\n");
 			goto err;
 		}
 
-		hexStringToByteArray(prng_output_stream, prng_output_stream_bytes);
-		hexStringToByteArray(kg_pk, kg_pk_bytes);
-		hexStringToByteArray(kg_sk, kg_sk_bytes);
+		OQSVEC_HEXDEC(prng_output_stream, prng_output_stream_bytes);
+		OQSVEC_HEXDEC(kg_pk, kg_pk_bytes);
+		OQSVEC_HEXDEC(kg_sk, kg_sk_bytes);
 
 
 		rc = sig_kg_vector(alg_name, prng_output_stream_bytes, kg_pk_bytes, kg_sk_bytes);
@@ -1002,14 +1224,23 @@ int main(int argc, char **argv) {
 		sigGen_sk = argv[3];
 		sigGen_msg = argv[4];
 		sigGen_sig = argv[5];
+		SIG_NO_EXPECTED_SIGNATURE(sigGen_sig);
 		prng_output_stream = argv[6];
-		int extMu = atoi(argv[7]);
+		int extMu;
+		SIG_FLAG(argv[7], extMu);
 		/* still need to deal with prehash FIX */
 
 		if (is_ml_dsa(alg_name)) {
+			if (oqsvec_structured) {
+				/* UVX-SEC-001: name the first rejected argument. */
+				OQSVEC_LENCHK(sigGen_sk, 2 * sig->length_secret_key, "SK");
+				OQSVEC_EVENCHK(sigGen_msg);
+				OQSVEC_LENCHK(sigGen_sig, 2 * sig->length_signature, "SIG");
+				OQSVEC_LENCHK(prng_output_stream, 2 * MLDSA_RNDBYTES, "RND");
+			}
 			if ( strlen(sigGen_msg) % 2 != 0 ||
 			        strlen(prng_output_stream) != 2 * MLDSA_RNDBYTES ||
-			        strlen(sigGen_sig) != 2 * sig->length_signature ||
+			        (sigGen_sig != NULL && strlen(sigGen_sig) != 2 * sig->length_signature) ||
 			        strlen(sigGen_sk) != 2 * sig->length_secret_key ||
 			        (extMu != 0 && extMu != 1)) {
 				printf("lengths bad or external mu value incorrect\n");
@@ -1028,7 +1259,7 @@ int main(int argc, char **argv) {
 
 			if ( strlen(sigGen_msg) % 2 != 0 ||
 			        strlen(prng_output_stream) != sig->length_public_key ||
-			        strlen(sigGen_sig) != 2 * sig->length_signature ||
+			        (sigGen_sig != NULL && strlen(sigGen_sig) != 2 * sig->length_signature) ||
 			        strlen(sigGen_sk) != 2 * sig->length_secret_key) {
 				printf("lengths bad\n");
 				goto err;
@@ -1038,19 +1269,19 @@ int main(int argc, char **argv) {
 		msgLen = strlen(sigGen_msg) / 2;
 
 		sigGen_sk_bytes = OQS_MEM_malloc(sig->length_secret_key);
-		sigGen_msg_bytes = OQS_MEM_malloc(msgLen);
-		sigGen_sig_bytes = OQS_MEM_malloc(sig->length_signature);
+		sigGen_msg_bytes = OQS_MEM_malloc(msgLen > 0 ? msgLen : 1);
+		sigGen_sig_bytes = (sigGen_sig != NULL) ? OQS_MEM_malloc(sig->length_signature) : NULL;
 		prng_output_stream_bytes = OQS_MEM_malloc(strlen(prng_output_stream) / 2);
 
-		if ((sigGen_sk_bytes == NULL) || (sigGen_msg_bytes == NULL) || (sigGen_sig_bytes == NULL) || (prng_output_stream_bytes == NULL)) {
+		if ((sigGen_sk_bytes == NULL) || (sigGen_msg_bytes == NULL) || (sigGen_sig != NULL && sigGen_sig_bytes == NULL) || (prng_output_stream_bytes == NULL)) {
 			fprintf(stderr, "[vectors_sig] ERROR: OQS_MEM_malloc failed!\n");
 			goto err;
 		}
 
-		hexStringToByteArray(sigGen_sk, sigGen_sk_bytes);
-		hexStringToByteArray(sigGen_msg, sigGen_msg_bytes);
-		hexStringToByteArray(sigGen_sig, sigGen_sig_bytes);
-		hexStringToByteArray(prng_output_stream, prng_output_stream_bytes);
+		OQSVEC_HEXDEC(sigGen_sk, sigGen_sk_bytes);
+		OQSVEC_HEXDEC(sigGen_msg, sigGen_msg_bytes);
+		OQSVEC_HEXDEC(sigGen_sig, sigGen_sig_bytes);
+		OQSVEC_HEXDEC(prng_output_stream, prng_output_stream_bytes);
 
 #if defined(OQS_ENABLE_SIG_ml_dsa_44) || defined(OQS_ENABLE_SIG_ml_dsa_65) || defined(OQS_ENABLE_SIG_ml_dsa_87) || defined(OQS_ENABLE_SIG_SLH_DSA)
 		rc = sig_gen_vector(alg_name, prng_output_stream_bytes, sigGen_sk_bytes, sigGen_msg_bytes, msgLen, sigGen_sig_bytes, extMu);
@@ -1068,12 +1299,21 @@ int main(int argc, char **argv) {
 		sigGen_sk = argv[3];
 		sigGen_msg = argv[4];
 		sigGen_sig = argv[5];
+		SIG_NO_EXPECTED_SIGNATURE(sigGen_sig);
 		sigGen_ctx = argv[6];
 		prng_output_stream = argv[7];
 
 		if (is_ml_dsa(alg_name)) {
+			if (oqsvec_structured) {
+				/* UVX-SEC-001: name the first rejected argument. */
+				OQSVEC_LENCHK(sigGen_sk, 2 * sig->length_secret_key, "SK");
+				OQSVEC_EVENCHK(sigGen_msg);
+				OQSVEC_LENCHK(sigGen_sig, 2 * sig->length_signature, "SIG");
+				SIG_CTXCHK(sigGen_ctx);
+				OQSVEC_LENCHK(prng_output_stream, 2 * MLDSA_RNDBYTES, "RND");
+			}
 			if ( strlen(sigGen_msg) % 2 != 0 ||
-			        strlen(sigGen_sig) != 2 * sig->length_signature ||
+			        (sigGen_sig != NULL && strlen(sigGen_sig) != 2 * sig->length_signature) ||
 			        strlen(prng_output_stream) != 2 * MLDSA_RNDBYTES ||
 			        strlen(sigGen_sk) != 2 * sig->length_secret_key ||
 			        strlen(sigGen_ctx) > 2 * MAXCTXBYTES) {
@@ -1093,7 +1333,7 @@ int main(int argc, char **argv) {
 
 			if ( strlen(sigGen_msg) % 2 != 0 ||
 			        strlen(prng_output_stream) != sig->length_public_key ||
-			        strlen(sigGen_sig) != 2 * sig->length_signature ||
+			        (sigGen_sig != NULL && strlen(sigGen_sig) != 2 * sig->length_signature) ||
 			        strlen(sigGen_sk) != 2 * sig->length_secret_key ||
 			        strlen(sigGen_ctx) % 2 != 0 ||
 			        strlen(sigGen_ctx) > 2 * MAXCTXBYTES) {
@@ -1106,25 +1346,25 @@ int main(int argc, char **argv) {
 		ctxlen = strlen(sigGen_ctx) / 2;
 
 		sigGen_sk_bytes = OQS_MEM_malloc(sig->length_secret_key);
-		sigGen_msg_bytes = OQS_MEM_malloc(msgLen);
-		sigGen_sig_bytes = OQS_MEM_malloc(sig->length_signature);
+		sigGen_msg_bytes = OQS_MEM_malloc(msgLen > 0 ? msgLen : 1);
+		sigGen_sig_bytes = (sigGen_sig != NULL) ? OQS_MEM_malloc(sig->length_signature) : NULL;
 		prng_output_stream_bytes = OQS_MEM_malloc(strlen(prng_output_stream) / 2);
 		/* allocate memory if required */
 		if (ctxlen) {
 			sigGen_ctx_bytes = OQS_MEM_malloc(ctxlen);
 		}
 
-		if ((sigGen_sk_bytes == NULL) || (sigGen_msg_bytes == NULL) || (sigGen_sig_bytes == NULL) || (ctxlen && sigGen_ctx_bytes == NULL) || (prng_output_stream_bytes == NULL)) {
+		if ((sigGen_sk_bytes == NULL) || (sigGen_msg_bytes == NULL) || (sigGen_sig != NULL && sigGen_sig_bytes == NULL) || (ctxlen && sigGen_ctx_bytes == NULL) || (prng_output_stream_bytes == NULL)) {
 			fprintf(stderr, "[vectors_sig] ERROR: OQS_MEM_malloc failed!\n");
 			goto err;
 		}
 
-		hexStringToByteArray(prng_output_stream, prng_output_stream_bytes);
-		hexStringToByteArray(sigGen_sk, sigGen_sk_bytes);
-		hexStringToByteArray(sigGen_msg, sigGen_msg_bytes);
-		hexStringToByteArray(sigGen_sig, sigGen_sig_bytes);
+		OQSVEC_HEXDEC(prng_output_stream, prng_output_stream_bytes);
+		OQSVEC_HEXDEC(sigGen_sk, sigGen_sk_bytes);
+		OQSVEC_HEXDEC(sigGen_msg, sigGen_msg_bytes);
+		OQSVEC_HEXDEC(sigGen_sig, sigGen_sig_bytes);
 		if (ctxlen) {
-			hexStringToByteArray(sigGen_ctx, sigGen_ctx_bytes);
+			OQSVEC_HEXDEC(sigGen_ctx, sigGen_ctx_bytes);
 		}
 
 #if defined(OQS_ENABLE_SIG_ml_dsa_44) || defined(OQS_ENABLE_SIG_ml_dsa_65) || defined(OQS_ENABLE_SIG_ml_dsa_87) || defined(OQS_ENABLE_SIG_SLH_DSA)
@@ -1143,13 +1383,23 @@ int main(int argc, char **argv) {
 		sigGen_sk = argv[3];
 		sigGen_msg = argv[4];
 		sigGen_sig = argv[5];
+		SIG_NO_EXPECTED_SIGNATURE(sigGen_sig);
 		sigGen_ctx = argv[6];
 		prng_output_stream = argv[7];
 		char *hash_algo = argv[8];
 		int prehash_id = prehash_id_from_string(hash_algo);
+		if (oqsvec_structured) {
+			/* UVX-SEC-001: name the first rejected argument. */
+			OQSVEC_LENCHK(sigGen_sk, 2 * sig->length_secret_key, "SK");
+			OQSVEC_EVENCHK(sigGen_msg);
+			OQSVEC_LENCHK(sigGen_sig, 2 * sig->length_signature, "SIG");
+			SIG_CTXCHK(sigGen_ctx);
+			OQSVEC_LENCHK(prng_output_stream, 2 * MLDSA_RNDBYTES, "RND");
+			SIG_PREHASHCHK(prehash_id);
+		}
 
 		if ( strlen(sigGen_msg) % 2 != 0 ||
-		        strlen(sigGen_sig) != 2 * sig->length_signature ||
+		        (sigGen_sig != NULL && strlen(sigGen_sig) != 2 * sig->length_signature) ||
 		        strlen(prng_output_stream) != 2 * MLDSA_RNDBYTES ||
 		        strlen(sigGen_sk) != 2 * sig->length_secret_key ||
 		        strlen(sigGen_ctx) > 2 * MAXCTXBYTES ||
@@ -1162,25 +1412,25 @@ int main(int argc, char **argv) {
 		ctxlen = strlen(sigGen_ctx) / 2;
 
 		sigGen_sk_bytes = OQS_MEM_malloc(sig->length_secret_key);
-		sigGen_msg_bytes = OQS_MEM_malloc(msgLen);
-		sigGen_sig_bytes = OQS_MEM_malloc(sig->length_signature);
+		sigGen_msg_bytes = OQS_MEM_malloc(msgLen > 0 ? msgLen : 1);
+		sigGen_sig_bytes = (sigGen_sig != NULL) ? OQS_MEM_malloc(sig->length_signature) : NULL;
 		prng_output_stream_bytes = OQS_MEM_malloc(strlen(prng_output_stream) / 2);
 		/* allocate memory if required */
 		if (ctxlen) {
 			sigGen_ctx_bytes = OQS_MEM_malloc(ctxlen);
 		}
 
-		if ((sigGen_sk_bytes == NULL) || (sigGen_msg_bytes == NULL) || (sigGen_sig_bytes == NULL) || (ctxlen && sigGen_ctx_bytes == NULL) || (prng_output_stream_bytes == NULL)) {
+		if ((sigGen_sk_bytes == NULL) || (sigGen_msg_bytes == NULL) || (sigGen_sig != NULL && sigGen_sig_bytes == NULL) || (ctxlen && sigGen_ctx_bytes == NULL) || (prng_output_stream_bytes == NULL)) {
 			fprintf(stderr, "[vectors_sig] ERROR: OQS_MEM_malloc failed!\n");
 			goto err;
 		}
 
-		hexStringToByteArray(prng_output_stream, prng_output_stream_bytes);
-		hexStringToByteArray(sigGen_sk, sigGen_sk_bytes);
-		hexStringToByteArray(sigGen_msg, sigGen_msg_bytes);
-		hexStringToByteArray(sigGen_sig, sigGen_sig_bytes);
+		OQSVEC_HEXDEC(prng_output_stream, prng_output_stream_bytes);
+		OQSVEC_HEXDEC(sigGen_sk, sigGen_sk_bytes);
+		OQSVEC_HEXDEC(sigGen_msg, sigGen_msg_bytes);
+		OQSVEC_HEXDEC(sigGen_sig, sigGen_sig_bytes);
 		if (ctxlen) {
-			hexStringToByteArray(sigGen_ctx, sigGen_ctx_bytes);
+			OQSVEC_HEXDEC(sigGen_ctx, sigGen_ctx_bytes);
 		}
 
 #if defined(OQS_ENABLE_SIG_ml_dsa_44) || defined(OQS_ENABLE_SIG_ml_dsa_65) || defined(OQS_ENABLE_SIG_ml_dsa_87)
@@ -1191,19 +1441,33 @@ int main(int argc, char **argv) {
 #endif
 
 	} else if (!strcmp(test_name, "sigVer_int")) {
-		/* vectors_sig alg_name sigVer_int pk message signature testPassed extmu ---> (argc 8) */
-		if (argc != 8) {
+		/* Legacy: vectors_sig alg_name sigVer_int pk message signature testPassed extmu
+		 * ---> (argc 8).  --result-v1: pk message signature extmu ---> (argc 7).
+		 * UVX-SEC-001: in --result-v1 mode no expected flag is read; the record
+		 * states what verification returned. */
+		if (argc != 8 && !(oqsvec_structured && argc == 7)) {
 			valid_args = false;
 			goto err;
 		}
 		sigVer_pk = argv[3];
 		sigVer_msg = argv[4];
 		sigVer_sig = argv[5];
-		int extMu = atoi(argv[7]);
-
-		int sigVerPassed = atoi(argv[6]);
+		int extMu;
+		int sigVerPassed = 1;
+		if (oqsvec_structured && argc == 7) {
+			SIG_FLAG(argv[6], extMu);
+		} else {
+			SIG_FLAG(argv[7], extMu);
+			SIG_FLAG(argv[6], sigVerPassed);
+		}
 
 		if (is_ml_dsa(alg_name)) {
+			if (oqsvec_structured) {
+				/* UVX-SEC-001: name the first rejected argument. */
+				OQSVEC_LENCHK(sigVer_pk, 2 * sig->length_public_key, "PK");
+				OQSVEC_EVENCHK(sigVer_msg);
+				OQSVEC_LENCHK(sigVer_sig, 2 * sig->length_signature, "SIG");
+			}
 			if (strlen(sigVer_msg) % 2 != 0 ||
 			        strlen(sigVer_sig) != 2 * sig->length_signature ||
 			        strlen(sigVer_pk) != 2 * sig->length_public_key ||
@@ -1226,7 +1490,7 @@ int main(int argc, char **argv) {
 		msgLen = strlen(sigVer_msg) / 2;
 
 		sigVer_pk_bytes = OQS_MEM_malloc(sig->length_public_key);
-		sigVer_msg_bytes = OQS_MEM_malloc(msgLen);
+		sigVer_msg_bytes = OQS_MEM_malloc(msgLen > 0 ? msgLen : 1);
 		sigVer_sig_bytes = OQS_MEM_malloc(strlen(sigVer_sig) / 2);
 
 		if ((sigVer_pk_bytes == NULL) || (sigVer_msg_bytes == NULL) || (sigVer_sig_bytes == NULL)) {
@@ -1234,9 +1498,9 @@ int main(int argc, char **argv) {
 			goto err;
 		}
 
-		hexStringToByteArray(sigVer_pk, sigVer_pk_bytes);
-		hexStringToByteArray(sigVer_msg, sigVer_msg_bytes);
-		hexStringToByteArray(sigVer_sig, sigVer_sig_bytes);
+		OQSVEC_HEXDEC(sigVer_pk, sigVer_pk_bytes);
+		OQSVEC_HEXDEC(sigVer_msg, sigVer_msg_bytes);
+		OQSVEC_HEXDEC(sigVer_sig, sigVer_sig_bytes);
 
 #if defined(OQS_ENABLE_SIG_ml_dsa_44) || defined(OQS_ENABLE_SIG_ml_dsa_65) || defined(OQS_ENABLE_SIG_ml_dsa_87) || defined(OQS_ENABLE_SIG_SLH_DSA)
 		rc = sig_ver_vector(alg_name, sigVer_pk_bytes, sigVer_msg_bytes, msgLen, sigVer_sig_bytes, strlen(sigVer_sig) / 2, sigVerPassed, extMu);
@@ -1246,8 +1510,11 @@ int main(int argc, char **argv) {
 #endif
 
 	} else if (!strcmp(test_name, "sigVer_ext")) {
-		/* vectors_sig alg_name sigVer_int pk message signature context testPassed ---> (argc 8) */
-		if (argc != 8 && argc != 9) {
+		/* Legacy: vectors_sig alg_name sigVer_ext pk message signature context testPassed
+		 * ---> (argc 8).  --result-v1: pk message signature context ---> (argc 7).
+		 * UVX-SEC-001: in --result-v1 mode no expected flag is read; the record
+		 * states what verification returned. */
+		if (argc != 8 && argc != 9 && !(oqsvec_structured && argc == 7)) {
 			valid_args = false;
 			goto err;
 		}
@@ -1256,9 +1523,19 @@ int main(int argc, char **argv) {
 		sigVer_sig = argv[5];
 		sigVer_ctx = argv[6];
 
-		int sigVerPassed = atoi(argv[7]);
+		int sigVerPassed = 1;
+		if (!(oqsvec_structured && argc == 7)) {
+			SIG_FLAG(argv[7], sigVerPassed);
+		}
 
 		if (is_ml_dsa(alg_name)) {
+			if (oqsvec_structured) {
+				/* UVX-SEC-001: name the first rejected argument. */
+				OQSVEC_LENCHK(sigVer_pk, 2 * sig->length_public_key, "PK");
+				OQSVEC_EVENCHK(sigVer_msg);
+				OQSVEC_LENCHK(sigVer_sig, 2 * sig->length_signature, "SIG");
+				SIG_CTXCHK(sigVer_ctx);
+			}
 			if (strlen(sigVer_msg) % 2 != 0 ||
 			        strlen(sigVer_sig) != 2 * sig->length_signature ||
 			        strlen(sigVer_pk) != 2 * sig->length_public_key ||
@@ -1284,7 +1561,7 @@ int main(int argc, char **argv) {
 		ctxlen = strlen(sigVer_ctx) / 2;
 
 		sigVer_pk_bytes = OQS_MEM_malloc(sig->length_public_key);
-		sigVer_msg_bytes = OQS_MEM_malloc(msgLen);
+		sigVer_msg_bytes = OQS_MEM_malloc(msgLen > 0 ? msgLen : 1);
 		sigVer_sig_bytes = OQS_MEM_malloc(strlen(sigVer_sig) / 2);
 		/* allocate memory if required */
 		if (ctxlen) {
@@ -1296,11 +1573,11 @@ int main(int argc, char **argv) {
 			goto err;
 		}
 
-		hexStringToByteArray(sigVer_pk, sigVer_pk_bytes);
-		hexStringToByteArray(sigVer_msg, sigVer_msg_bytes);
-		hexStringToByteArray(sigVer_sig, sigVer_sig_bytes);
+		OQSVEC_HEXDEC(sigVer_pk, sigVer_pk_bytes);
+		OQSVEC_HEXDEC(sigVer_msg, sigVer_msg_bytes);
+		OQSVEC_HEXDEC(sigVer_sig, sigVer_sig_bytes);
 		if (ctxlen) {
-			hexStringToByteArray(sigVer_ctx, sigVer_ctx_bytes);
+			OQSVEC_HEXDEC(sigVer_ctx, sigVer_ctx_bytes);
 		}
 
 #if defined(OQS_ENABLE_SIG_ml_dsa_44) || defined(OQS_ENABLE_SIG_ml_dsa_65) || defined(OQS_ENABLE_SIG_ml_dsa_87)
@@ -1320,9 +1597,18 @@ int main(int argc, char **argv) {
 		sigVer_msg = argv[4];
 		sigVer_sig = argv[5];
 		sigVer_ctx = argv[6];
-		int sigVerPassed = atoi(argv[7]);
+		int sigVerPassed;
+		SIG_FLAG(argv[7], sigVerPassed);
 		char *hash_algo = argv[8];
 		int prehash_id = prehash_id_from_string(hash_algo);
+		if (oqsvec_structured) {
+			/* UVX-SEC-001: name the first rejected argument. */
+			OQSVEC_LENCHK(sigVer_pk, 2 * sig->length_public_key, "PK");
+			OQSVEC_EVENCHK(sigVer_msg);
+			OQSVEC_LENCHK(sigVer_sig, 2 * sig->length_signature, "SIG");
+			SIG_CTXCHK(sigVer_ctx);
+			SIG_PREHASHCHK(prehash_id);
+		}
 
 		if (strlen(sigVer_msg) % 2 != 0 ||
 		        strlen(sigVer_sig) != 2 * sig->length_signature ||
@@ -1338,7 +1624,7 @@ int main(int argc, char **argv) {
 		ctxlen = strlen(sigVer_ctx) / 2;
 
 		sigVer_pk_bytes = OQS_MEM_malloc(sig->length_public_key);
-		sigVer_msg_bytes = OQS_MEM_malloc(msgLen);
+		sigVer_msg_bytes = OQS_MEM_malloc(msgLen > 0 ? msgLen : 1);
 		sigVer_sig_bytes = OQS_MEM_malloc(strlen(sigVer_sig) / 2);
 		/* allocate memory if required */
 		if (ctxlen) {
@@ -1350,11 +1636,11 @@ int main(int argc, char **argv) {
 			goto err;
 		}
 
-		hexStringToByteArray(sigVer_pk, sigVer_pk_bytes);
-		hexStringToByteArray(sigVer_msg, sigVer_msg_bytes);
-		hexStringToByteArray(sigVer_sig, sigVer_sig_bytes);
+		OQSVEC_HEXDEC(sigVer_pk, sigVer_pk_bytes);
+		OQSVEC_HEXDEC(sigVer_msg, sigVer_msg_bytes);
+		OQSVEC_HEXDEC(sigVer_sig, sigVer_sig_bytes);
 		if (ctxlen) {
-			hexStringToByteArray(sigVer_ctx, sigVer_ctx_bytes);
+			OQSVEC_HEXDEC(sigVer_ctx, sigVer_ctx_bytes);
 		}
 
 #if defined(OQS_ENABLE_SIG_ml_dsa_44) || defined(OQS_ENABLE_SIG_ml_dsa_65) || defined(OQS_ENABLE_SIG_ml_dsa_87)
@@ -1366,6 +1652,7 @@ int main(int argc, char **argv) {
 
 	} else {
 		printf("[vectors_sig] %s only keyGen/sigGen_int/sigGen_ext/sigGen_prehash_ext/sigVer_int/sigVer_ext/sigVer_prehash_ext supported!\n", alg_name);
+		oqsvec_result("INVALID_TEST_INVOCATION", "OPERATION_UNKNOWN");
 		goto err;
 	}
 	goto cleanup;
@@ -1373,6 +1660,7 @@ int main(int argc, char **argv) {
 err:
 	rc = EXIT_FAILURE;
 	if (!valid_args) {
+		oqsvec_result("INVALID_TEST_INVOCATION", "ARG_COUNT");
 		fprintf(stderr, "Usage: vectors_sig algname testname [testargs]\n");
 		fprintf(stderr, "\n");
 		printf("\n");
@@ -1401,6 +1689,9 @@ cleanup:
 	OQS_SIG_free(sig);
 	OQS_destroy();
 
+	if (oqsvec_structured) {
+		return oqsvec_emit(argc > 1 ? argv[1] : NULL, argc > 2 ? argv[2] : NULL);
+	}
 	if (rc != EXIT_SUCCESS) {
 		return EXIT_FAILURE;
 	} else {

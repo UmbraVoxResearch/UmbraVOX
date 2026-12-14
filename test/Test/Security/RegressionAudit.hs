@@ -311,9 +311,9 @@ testCVE11RateLimiterAtomic = do
                "CVE-11 RateLimit: total accepted ≤ cap * 2 (safety bound)"
                True
                (total <= cap * 2)
-    -- ok1 is the strong property; ok2 is the weaker regression guard.
-    -- The test passes if either is satisfied (ok1 implies ok2).
-    pure (ok1 || ok2)
+    -- Both bounds are asserted: ok1 implies ok2, and a failure of the exact
+    -- bound is a failure of the test (UVX-SEC-001.11, audit M10).
+    pure (ok1 && ok2)
 
 ------------------------------------------------------------------------
 -- CVE-12: pqEncrypt returns IO (static type check via source audit)

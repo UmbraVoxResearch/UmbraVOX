@@ -16,6 +16,9 @@
 #include "oqs/common.h"
 #include "system_info.c"
 
+// UVX-SEC-001: versioned structured result contract (--result-v1).
+#include "oqsvec_result.h"
+
 #ifdef OQS_ENABLE_KEM_ML_KEM
 /* macros for sanity checks for encaps and decaps key */
 #define ML_KEM_POLYBYTES        384
@@ -45,30 +48,40 @@ static void fprintBstr(FILE *fp, const char *S, const uint8_t *A, size_t L) {
 	fprintf(fp, "\n");
 }
 
-static uint8_t hexCharToDecimal(char c) {
+/* UVX-SEC-001.11: strict hexadecimal transport decoding.  An invalid
+ * character or an odd number of characters is rejected; it is never turned
+ * into a zero nibble and so into a different binary input.  A malformed byte
+ * sequence that a vector intends to test arrives as well-formed text. */
+static bool hexCharToDecimal(char c, uint8_t *out) {
 	if (c >= '0' && c <= '9') {
-		return (uint8_t) (c - '0');
+		*out = (uint8_t) (c - '0');
 	} else if (c >= 'a' && c <= 'f') {
-		return (uint8_t) (c - 'a' + 10);
+		*out = (uint8_t) (c - 'a' + 10);
 	} else if (c >= 'A' && c <= 'F') {
-		return (uint8_t) (c - 'A' + 10);
+		*out = (uint8_t) (c - 'A' + 10);
 	} else {
 		fprintf(stderr, "Invalid hex character: %c\n", c);
-		return 0;
+		return false;
 	}
+	return true;
 }
 
-static void hexStringToByteArray(const char *hexString, uint8_t *byteArray) {
+static bool hexStringToByteArray(const char *hexString, uint8_t *byteArray) {
 	size_t len = strlen(hexString);
+	uint8_t hi, lo;
 
 	if (len % 2 != 0) {
 		fprintf(stderr, "Hex string must have an even number of characters\n");
-		exit(EXIT_FAILURE);
+		return false;
 	}
 
 	for (size_t i = 0, j = 0; i < len; i += 2, j++) {
-		byteArray[j] = (uint8_t) ((hexCharToDecimal(hexString[i]) << 4) | hexCharToDecimal(hexString[i + 1]));
+		if (!hexCharToDecimal(hexString[i], &hi) || !hexCharToDecimal(hexString[i + 1], &lo)) {
+			return false;
+		}
+		byteArray[j] = (uint8_t) ((hi << 4) | lo);
 	}
+	return true;
 }
 
 #ifdef OQS_ENABLE_KEM_ML_KEM
@@ -185,11 +198,13 @@ static OQS_STATUS kem_kg_vector(const char *method_name,
 	kem = OQS_KEM_new(method_name);
 	if (kem == NULL) {
 		printf("[vectors_kem] %s was not enabled at compile-time.\n", method_name);
+		oqsvec_result("UNSUPPORTED_OPERATION", "ALGORITHM_NOT_ENABLED");
 		goto algo_not_enabled;
 	}
 
 	if (!is_ml_kem(method_name)) {
 		// Only ML-KEM supported
+		oqsvec_result("INVALID_TEST_INVOCATION", "OPERATION_NOT_SUPPORTED_FOR_ALGORITHM");
 		goto err;
 	}
 
@@ -200,17 +215,22 @@ static OQS_STATUS kem_kg_vector(const char *method_name,
 
 	if ((public_key == NULL) || (secret_key == NULL)) {
 		fprintf(stderr, "[vectors_kem] %s ERROR: OQS_MEM_malloc failed!\n", method_name);
+		oqsvec_result("INTERNAL_ERROR", "ALLOCATION");
 		goto err;
 	}
 
-	if ((prng_output_stream == NULL) || (kg_pk == NULL) || (kg_sk == NULL)) {
+	/* UVX-SEC-001: omitted expected keys are completion only. */
+	if (prng_output_stream == NULL) {
 		fprintf(stderr, "[vectors_kem] %s ERROR: inputs NULL!\n", method_name);
+		oqsvec_result("INTERNAL_ERROR", "NULL_INPUT");
 		goto err;
 	}
 
 	rc = OQS_KEM_keypair_derand(kem, public_key, secret_key, prng_output_stream);
+	oqsvec_executed = true;
 	if (rc != OQS_SUCCESS) {
 		fprintf(stderr, "[vectors_kem] %s ERROR: OQS_KEM_keypair_derand failed!\n", method_name);
+		oqsvec_result("INTERNAL_ERROR", "API_FAILURE");
 		goto err;
 	}
 	fprintBstr(fh, "ek: ", public_key, kem->length_public_key);
@@ -219,15 +239,25 @@ static OQS_STATUS kem_kg_vector(const char *method_name,
 #ifdef OQS_ENABLE_KEM_ML_KEM
 	if ((false == sanityCheckPK(public_key, kem->length_public_key, method_name)) || (false == sanityCheckSK(secret_key, method_name))) {
 		fprintf(stderr, "[vectors_kem] %s ERROR: generated public key or private key are corrupted !\n", method_name);
+		oqsvec_result("INTERNAL_ERROR", "GENERATED_KEY_CHECK");
 		goto err;
 	}
 #endif //OQS_ENABLE_KEM_ML_KEM
 
+	if (kg_pk == NULL || kg_sk == NULL) {
+		/* --result-v1 without expected outputs: completion only. */
+		ret = OQS_SUCCESS;
+		oqsvec_result("OPERATION_SUCCESS", "NONE");
+		goto cleanup;
+	}
 	if (!memcmp(public_key, kg_pk, kem->length_public_key) && !memcmp(secret_key, kg_sk, kem->length_secret_key)) {
 		ret = OQS_SUCCESS;
+		oqsvec_result("OPERATION_SUCCESS", "NONE");
+		oqsvec_set_compare(OQSVEC_COMPARE_MATCH);
 	} else {
 		ret = OQS_ERROR;
 		fprintf(stderr, "[vectors_kem] %s ERROR: public key or private key doesn't match!\n", method_name);
+		oqsvec_mismatch("KEYGEN_OUTPUT");
 	}
 	goto cleanup;
 
@@ -261,11 +291,13 @@ static OQS_STATUS kem_vector_encdec_aft(const char *method_name,
 	kem = OQS_KEM_new(method_name);
 	if (kem == NULL) {
 		printf("[vectors_kem] %s was not enabled at compile-time.\n", method_name);
+		oqsvec_result("UNSUPPORTED_OPERATION", "ALGORITHM_NOT_ENABLED");
 		goto algo_not_enabled;
 	}
 
 	if (!is_ml_kem(method_name)) {
 		// Only ML-KEM supported
+		oqsvec_result("INVALID_TEST_INVOCATION", "OPERATION_NOT_SUPPORTED_FOR_ALGORITHM");
 		goto err;
 	}
 
@@ -275,35 +307,50 @@ static OQS_STATUS kem_vector_encdec_aft(const char *method_name,
 	ct_encaps = OQS_MEM_malloc(kem->length_ciphertext);
 	if ((ss_encaps == NULL) || (ct_encaps == NULL)) {
 		fprintf(stderr, "[vectors_kem] %s ERROR: OQS_MEM_malloc failed!\n", method_name);
+		oqsvec_result("INTERNAL_ERROR", "ALLOCATION");
 		goto err;
 	}
 
-	if ((prng_output_stream == NULL) || (encdec_pk == NULL) || (encdec_k == NULL) || (encdec_c == NULL)) {
+	/* UVX-SEC-001: omitted expected outputs are completion only. */
+	if ((prng_output_stream == NULL) || (encdec_pk == NULL)) {
 		fprintf(stderr, "[vectors_kem] %s ERROR: inputs NULL!\n", method_name);
+		oqsvec_result("INTERNAL_ERROR", "NULL_INPUT");
 		goto err;
 	}
 
 #ifdef OQS_ENABLE_KEM_ML_KEM
 	if (false == sanityCheckPK(encdec_pk, kem->length_public_key, method_name)) {
 		fprintf(stderr, "[vectors_kem] %s ERROR: passed encapsulation key is corrupted !\n", method_name);
+		oqsvec_result("STRUCTURAL_REJECTION", "PUBLIC_KEY_MODULUS_CHECK");
 		goto err;
 	}
 #endif //OQS_ENABLE_KEM_ML_KEM
 
 	rc = OQS_KEM_encaps_derand(kem, ct_encaps, ss_encaps, encdec_pk, prng_output_stream);
+	oqsvec_executed = true;
 	if (rc != OQS_SUCCESS) {
 		fprintf(stderr, "[vectors_kem] %s ERROR: OQS_KEM_encaps_derand failed!\n", method_name);
+		oqsvec_result("INTERNAL_ERROR", "API_FAILURE");
 		goto err;
 	}
 
 	fprintBstr(fh, "c: ", ct_encaps, kem->length_ciphertext);
 	fprintBstr(fh, "k: ", ss_encaps, kem->length_shared_secret);
 
+	if (encdec_k == NULL || encdec_c == NULL) {
+		/* --result-v1 without expected outputs: completion only. */
+		ret = OQS_SUCCESS;
+		oqsvec_result("OPERATION_SUCCESS", "NONE");
+		goto cleanup;
+	}
 	if (!memcmp(ct_encaps, encdec_c, kem->length_ciphertext) && !memcmp(ss_encaps, encdec_k, kem->length_shared_secret)) {
 		ret = OQS_SUCCESS;
+		oqsvec_result("OPERATION_SUCCESS", "NONE");
+		oqsvec_set_compare(OQSVEC_COMPARE_MATCH);
 	} else {
 		ret = OQS_ERROR;
 		fprintf(stderr, "[vectors_kem] %s ERROR (AFT): ciphertext or shared secret doesn't match!\n", method_name);
+		oqsvec_mismatch("ENCAPSULATION_OUTPUT");
 	}
 
 	goto cleanup;
@@ -335,6 +382,7 @@ static OQS_STATUS kem_vector_encdec_val(const char *method_name,
 	kem = OQS_KEM_new(method_name);
 	if (kem == NULL) {
 		printf("[vectors_kem] %s was not enabled at compile-time.\n", method_name);
+		oqsvec_result("UNSUPPORTED_OPERATION", "ALGORITHM_NOT_ENABLED");
 		goto algo_not_enabled;
 	}
 
@@ -344,34 +392,48 @@ static OQS_STATUS kem_vector_encdec_val(const char *method_name,
 
 	if (ss_decaps == NULL) {
 		fprintf(stderr, "[vectors_kem] %s ERROR: OQS_MEM_malloc failed!\n", method_name);
+		oqsvec_result("INTERNAL_ERROR", "ALLOCATION");
 		goto err;
 	}
 
-	if ((encdec_sk == NULL) || (encdec_k == NULL) || (encdec_c == NULL)) {
+	if ((encdec_sk == NULL) || (encdec_c == NULL)) {
 		fprintf(stderr, "[vectors_kem] %s ERROR: inputs NULL!\n", method_name);
+		oqsvec_result("INTERNAL_ERROR", "NULL_INPUT");
 		goto err;
 	}
 
 #ifdef OQS_ENABLE_KEM_ML_KEM
 	if (false == sanityCheckSK(encdec_sk, method_name)) {
 		fprintf(stderr, "[vectors_kem] %s ERROR: passed decapsulation key is corrupted !\n", method_name);
+		oqsvec_result("STRUCTURAL_REJECTION", "DECAPSULATION_KEY_HASH_CHECK");
 		goto err;
 	}
 #endif //OQS_ENABLE_KEM_ML_KEM
 
 	rc = OQS_KEM_decaps(kem, ss_decaps, encdec_c, encdec_sk);
+	oqsvec_executed = true;
 	if (rc != OQS_SUCCESS) {
 		fprintf(stderr, "[vectors_kem] %s ERROR: OQS_KEM_decaps failed!\n", method_name);
+		oqsvec_result("INTERNAL_ERROR", "API_FAILURE");
 		goto err;
 	}
 
 	fprintBstr(fh, "k: ", ss_decaps, kem->length_shared_secret);
 
+	if (encdec_k == NULL) {
+		/* UVX-SEC-001.04: no known answer, so completion only, never a comparison. */
+		ret = OQS_SUCCESS;
+		oqsvec_result("OPERATION_SUCCESS", "NONE");
+		goto cleanup;
+	}
 	if (!memcmp(ss_decaps, encdec_k, kem->length_shared_secret)) {
 		ret = OQS_SUCCESS;
+		oqsvec_result("OPERATION_SUCCESS", "NONE");
+		oqsvec_set_compare(OQSVEC_COMPARE_MATCH);
 	} else {
 		ret = OQS_ERROR;
 		fprintf(stderr, "[vectors_kem] %s ERROR (AFT): shared secret doesn't match!\n", method_name);
+		oqsvec_mismatch("SHARED_SECRET");
 	}
 
 	goto cleanup;
@@ -401,6 +463,7 @@ static OQS_STATUS kem_strcmp_vector(const char *method_name,
 	kem = OQS_KEM_new(method_name);
 	if (kem == NULL) {
 		printf("[vectors_kem] %s was not enabled at compile-time.\n", method_name);
+		oqsvec_result("UNSUPPORTED_OPERATION", "ALGORITHM_NOT_ENABLED");
 		goto algo_not_enabled;
 	}
 
@@ -408,44 +471,56 @@ static OQS_STATUS kem_strcmp_vector(const char *method_name,
 	uint8_t *dk = OQS_MEM_malloc(kem->length_secret_key);
 	uint8_t *k = OQS_MEM_malloc(kem->length_shared_secret);
 
-	if ((ek == NULL) || (k == NULL)) {
+	if ((ek == NULL) || (dk == NULL) || (k == NULL)) {
 		fprintf(stderr, "[vectors_kem] %s ERROR: OQS_MEM_malloc failed!\n", method_name);
+		oqsvec_result("INTERNAL_ERROR", "ALLOCATION");
 		goto err;
 	}
 
-	if ((seed == NULL) || (ekExpected == NULL) || (c == NULL) || (kExpected == NULL)) {
+	if ((seed == NULL) || (ekExpected == NULL) || (c == NULL)) {
 		fprintf(stderr, "[vectors_kem] %s ERROR: inputs NULL!\n", method_name);
+		oqsvec_result("INTERNAL_ERROR", "NULL_INPUT");
 		goto err;
 	}
 
 	if (!is_ml_kem(method_name)) {
 		// Only ML-KEM supported
+		oqsvec_result("INVALID_TEST_INVOCATION", "OPERATION_NOT_SUPPORTED_FOR_ALGORITHM");
 		goto err;
 	}
 
 	rc = OQS_KEM_keypair_derand(kem, ek, dk, seed);
+	oqsvec_executed = true;
 	if (rc != OQS_SUCCESS) {
 		fprintf(stderr, "[vectors_kem] %s ERROR: OQS_KEM_keypair_derand failed!\n", method_name);
+		oqsvec_result("INTERNAL_ERROR", "API_FAILURE");
 		goto err;
 	}
 
 	// check ek
 	if (memcmp(ek, ekExpected, kem->length_public_key)) {
+		oqsvec_mismatch("KEYGEN_OUTPUT");
 		goto err;
 	}
 
 	// perform decapsulation
 	rc = OQS_KEM_decaps(kem, k, c, dk);
+	oqsvec_executed = true;
 	if (rc != OQS_SUCCESS) {
 		fprintf(stderr, "[vectors_kem] %s ERROR: OQS_KEM_decaps failed!\n", method_name);
+		oqsvec_result("INTERNAL_ERROR", "API_FAILURE");
 		goto err;
 	}
 
 	// check k
-	if (memcmp(k, kExpected, kem->length_shared_secret)) {
+	if (kExpected != NULL && memcmp(k, kExpected, kem->length_shared_secret)) {
+		oqsvec_mismatch("SHARED_SECRET");
 		goto err;
 	}
 
+	/* UVX-SEC-001: without an expected shared secret this is completion only. */
+	oqsvec_result("OPERATION_SUCCESS", "NONE");
+	oqsvec_set_compare(kExpected != NULL ? OQSVEC_COMPARE_MATCH : OQSVEC_COMPARE_NOT_REQUESTED);
 	goto cleanup;
 
 err:
@@ -472,20 +547,26 @@ static OQS_STATUS kem_modOverflow_vector(const char *method_name, const uint8_t 
 	kem = OQS_KEM_new(method_name);
 	if (kem == NULL) {
 		printf("[vectors_kem] %s was not enabled at compile-time.\n", method_name);
+		oqsvec_result("UNSUPPORTED_OPERATION", "ALGORITHM_NOT_ENABLED");
 		goto algo_not_enabled;
 	}
 
 	if (ek == NULL) {
 		fprintf(stderr, "[vectors_kem] %s ERROR: inputs NULL!\n", method_name);
+		oqsvec_result("INTERNAL_ERROR", "NULL_INPUT");
 		goto err;
 	}
 
 #ifdef OQS_ENABLE_KEM_ML_KEM
 	if (true == sanityCheckPK(ek, kem->length_public_key, method_name)) {
 		fprintf(stderr, "[vectors_kem] %s ERROR: Modulus flow not detected !\n", method_name);
+		oqsvec_executed = true;
+		oqsvec_result("OPERATION_SUCCESS", "NONE");
 		goto err;
 	}
 	ret = 0;
+	oqsvec_executed = true;
+	oqsvec_result("STRUCTURAL_REJECTION", "PUBLIC_KEY_MODULUS_CHECK");
 #endif //OQS_ENABLE_KEM_ML_KEM
 
 	goto cleanup;
@@ -504,12 +585,48 @@ cleanup:
 	return ret;
 }
 
+/* UVX-SEC-001: `vectors_kem --result-v1 algname testname [testargs]` selects
+ * the versioned structured result contract (oqsvec_result.h): the last
+ * stdout line is one record of what actually happened and the exit code is
+ * the number of the outcome.  Legacy callers do not pass the flag and keep
+ * the EXIT_SUCCESS / EXIT_FAILURE contract and output of before.
+ *
+ *   keyGen       seed [ek dk]          argc 4 (structured) or 6
+ *   encDecAFT    m ek [k c]            argc 6 (structured) or 7
+ *   encDecVAL    dk c [k]              argc 5 (structured) or 6
+ *   strcmp       seed ek c [k]         argc 6 (structured) or 7
+ *   modOverflow  ek                    argc 4
+ *
+ * Expected values in brackets are the known answers.  Without them the
+ * operation runs for completion only and the record says compare=
+ * not_requested.  An omitted argument gets no buffer and is never replaced
+ * by invented key material.
+ */
 int main(int argc, char **argv) {
 	OQS_STATUS rc = OQS_SUCCESS;
+	char *alg_name = NULL;
+	char *test_name = NULL;
+	/* Arguments as given on the command line; NULL when omitted. */
+	const char *seed = NULL, *ek = NULL, *dk = NULL;
+	const char *m = NULL, *k = NULL, *c = NULL;
+	OQS_KEM *kem = NULL;
+	/* Decoded arguments.  An omitted argument has no buffer. */
+	uint8_t *seed_bytes = NULL;
+	uint8_t *ek_bytes = NULL;
+	uint8_t *dk_bytes = NULL;
+	uint8_t *m_bytes = NULL;
+	uint8_t *k_bytes = NULL;
+	uint8_t *c_bytes = NULL;
 
 	OQS_init();
 
-	if (argc != 4 && argc != 6 && argc != 7) {
+	if (argc >= 2 && 0 == strcmp(argv[1], "--result-v1")) {
+		oqsvec_structured = true;
+		argv++;
+		argc--;
+	}
+
+	if (argc != 4 && argc != 6 && argc != 7 && !(oqsvec_structured && argc == 5)) {
 		fprintf(stderr, "Usage: vectors_kem algname testname [testargs]\n");
 		for (size_t i = 0; i < OQS_KEM_algs_length; i++) {
 			if (i > 0) {
@@ -522,232 +639,153 @@ int main(int argc, char **argv) {
 		print_system_info();
 		OQS_destroy();
 
+		if (oqsvec_structured) {
+			oqsvec_result("INVALID_TEST_INVOCATION", "ARG_COUNT");
+			return oqsvec_emit("-", "-");
+		}
 		return EXIT_FAILURE;
 	}
 
-	char *alg_name = argv[1];
-	char *test_name = argv[2];
-	char *prng_output_stream;
-	char *kg_pk;
-	char *kg_sk;
-	char *encdec_aft_pk;
-	char *encdec_aft_k;
-	char *encdec_aft_c;
+	alg_name = argv[1];
+	test_name = argv[2];
 
-	char *encdec_val_sk;
-	char *encdec_val_k;
-	char *encdec_val_c;
-
-	char *strcmp_seed;
-	char *strcmp_ek;
-	char *strcmp_c;
-	char *strcmp_k;
-
-	char *modOverflow_ek;
-
-	uint8_t *prng_output_stream_bytes = NULL;
-	uint8_t *kg_pk_bytes = NULL;
-	uint8_t *kg_sk_bytes = NULL;
-
-	uint8_t *encdec_aft_pk_bytes = NULL;
-	uint8_t *encdec_aft_k_bytes = NULL;
-	uint8_t *encdec_aft_c_bytes = NULL;
-
-	uint8_t *encdec_val_sk_bytes = NULL;
-	uint8_t *encdec_val_k_bytes = NULL;
-	uint8_t *encdec_val_c_bytes = NULL;
-
-	uint8_t *strcmp_seed_bytes = NULL;
-	uint8_t *strcmp_ek_bytes = NULL;
-	uint8_t *strcmp_c_bytes = NULL;
-	uint8_t *strcmp_k_bytes = NULL;
-
-	uint8_t *modOverflow_ek_bytes = NULL;
-
-	OQS_KEM *kem = OQS_KEM_new(alg_name);
+	kem = OQS_KEM_new(alg_name);
 	if (kem == NULL) {
 		printf("[vectors_kem] %s was not enabled at compile-time.\n", alg_name);
+		oqsvec_result("UNSUPPORTED_OPERATION", "ALGORITHM_NOT_ENABLED");
 		rc = OQS_ERROR;
-		goto err;
+		goto cleanup;
 	}
 
+	/* Every argument is checked, allocated and decoded in turn before the
+	 * operation is called; a rejected one records why and skips to cleanup. */
 	if (!strcmp(test_name, "keyGen")) {
-		prng_output_stream = argv[3]; // d || z : both should be 32 bytes each as per FIPS-203
-		kg_pk = argv[4];
-		kg_sk = argv[5];
-
-		if (strlen(prng_output_stream) != 128 ||
-		        strlen(kg_pk) != 2 * kem->length_public_key ||
-		        strlen(kg_sk) != 2 * kem->length_secret_key) {
+		if (argc == 6) {
+			seed = argv[3]; // d || z : both should be 32 bytes each as per FIPS-203
+			ek = argv[4];
+			dk = argv[5];
+		} else if (oqsvec_structured && argc == 4) {
+			// --result-v1: seed only, no expected outputs
+			seed = argv[3];
+		} else {
+			oqsvec_result("INVALID_TEST_INVOCATION", "ARG_COUNT");
 			rc = OQS_ERROR;
-			goto err;
+			goto cleanup;
 		}
 
-		prng_output_stream_bytes = OQS_MEM_malloc(strlen(prng_output_stream) / 2);
-		kg_pk_bytes = OQS_MEM_malloc(kem->length_public_key);
-		kg_sk_bytes = OQS_MEM_malloc(kem->length_secret_key);
+		OQSVEC_ARG(seed, 64, seed_bytes, "SEED");
+		OQSVEC_ARG(ek, kem->length_public_key, ek_bytes, "EK");
+		OQSVEC_ARG(dk, kem->length_secret_key, dk_bytes, "DK");
 
-		if ((prng_output_stream_bytes == NULL) || (kg_pk_bytes == NULL) || (kg_sk_bytes == NULL)) {
-			fprintf(stderr, "[vectors_kem] ERROR: OQS_MEM_malloc failed!\n");
-			rc = OQS_ERROR;
-			goto err;
-		}
-
-		hexStringToByteArray(prng_output_stream, prng_output_stream_bytes);
-		hexStringToByteArray(kg_pk, kg_pk_bytes);
-		hexStringToByteArray(kg_sk, kg_sk_bytes);
-
-
-		rc = kem_kg_vector(alg_name, prng_output_stream_bytes, kg_pk_bytes, kg_sk_bytes);
+		rc = kem_kg_vector(alg_name, seed_bytes, ek_bytes, dk_bytes);
 	} else if (!strcmp(test_name, "encDecAFT")) {
-		prng_output_stream = argv[3]; // m : should be 32 bytes as per FIPS-203
-		encdec_aft_pk = argv[4];
-		encdec_aft_k = argv[5];
-		encdec_aft_c = argv[6];
-
-		if (strlen(prng_output_stream) != 64 ||
-		        strlen(encdec_aft_c) != 2 * kem->length_ciphertext ||
-		        strlen(encdec_aft_k) != 2 * kem->length_shared_secret ||
-		        strlen(encdec_aft_pk) != 2 * kem->length_public_key) {
+		if (argc == 7) {
+			m = argv[3]; // m : should be 32 bytes as per FIPS-203
+			ek = argv[4];
+			k = argv[5];
+			c = argv[6];
+		} else if (oqsvec_structured && argc == 6) {
+			// --result-v1: message and encapsulation key only
+			m = argv[3];
+			ek = argv[4];
+		} else {
+			oqsvec_result("INVALID_TEST_INVOCATION", "ARG_COUNT");
 			rc = OQS_ERROR;
-			goto err;
+			goto cleanup;
 		}
 
-		prng_output_stream_bytes = OQS_MEM_malloc(strlen(prng_output_stream) / 2);
-		encdec_aft_pk_bytes = OQS_MEM_malloc(kem->length_public_key);
-		encdec_aft_k_bytes = OQS_MEM_malloc(kem->length_shared_secret);
-		encdec_aft_c_bytes = OQS_MEM_malloc(kem->length_ciphertext);
+		OQSVEC_ARG(m, 32, m_bytes, "M");
+		OQSVEC_ARG(ek, kem->length_public_key, ek_bytes, "EK");
+		OQSVEC_ARG(k, kem->length_shared_secret, k_bytes, "K");
+		OQSVEC_ARG(c, kem->length_ciphertext, c_bytes, "C");
 
-		if ((prng_output_stream_bytes == NULL) || (encdec_aft_pk_bytes == NULL) || (encdec_aft_k_bytes == NULL) || (encdec_aft_c_bytes == NULL)) {
-			fprintf(stderr, "[vectors_kem] ERROR: OQS_MEM_malloc failed!\n");
-			rc = OQS_ERROR;
-			goto err;
-		}
-
-		hexStringToByteArray(prng_output_stream, prng_output_stream_bytes);
-		hexStringToByteArray(encdec_aft_pk, encdec_aft_pk_bytes);
-		hexStringToByteArray(encdec_aft_k, encdec_aft_k_bytes);
-		hexStringToByteArray(encdec_aft_c, encdec_aft_c_bytes);
-
-		rc = kem_vector_encdec_aft(alg_name, prng_output_stream_bytes, encdec_aft_pk_bytes, encdec_aft_k_bytes, encdec_aft_c_bytes);
+		rc = kem_vector_encdec_aft(alg_name, m_bytes, ek_bytes, k_bytes, c_bytes);
 	} else if (!strcmp(test_name, "encDecVAL")) {
-		encdec_val_sk = argv[3];
-		encdec_val_k = argv[4];
-		encdec_val_c = argv[5];
-
-		if (strlen(encdec_val_c) != 2 * kem->length_ciphertext ||
-		        strlen(encdec_val_k) != 2 * kem->length_shared_secret ||
-		        strlen(encdec_val_sk) != 2 * kem->length_secret_key) {
+		if (argc == 6) {
+			dk = argv[3];
+			k = argv[4];
+			c = argv[5];
+		} else if (oqsvec_structured && argc == 5) {
+			// --result-v1: decapsulation only, no expected shared secret
+			dk = argv[3];
+			c = argv[4];
+		} else {
+			oqsvec_result("INVALID_TEST_INVOCATION", "ARG_COUNT");
 			rc = OQS_ERROR;
-			goto err;
+			goto cleanup;
 		}
 
-		encdec_val_sk_bytes = OQS_MEM_malloc(kem->length_secret_key);
-		encdec_val_k_bytes = OQS_MEM_malloc(kem->length_shared_secret);
-		encdec_val_c_bytes = OQS_MEM_malloc(kem->length_ciphertext);
+		OQSVEC_ARG(dk, kem->length_secret_key, dk_bytes, "DK");
+		OQSVEC_ARG(c, kem->length_ciphertext, c_bytes, "C");
+		OQSVEC_ARG(k, kem->length_shared_secret, k_bytes, "K");
 
-		if ((encdec_val_sk_bytes == NULL) || (encdec_val_k_bytes == NULL) || (encdec_val_c_bytes == NULL)) {
-			fprintf(stderr, "[vectors_kem] ERROR: OQS_MEM_malloc failed!\n");
-			rc = OQS_ERROR;
-			goto err;
-		}
-
-		hexStringToByteArray(encdec_val_sk, encdec_val_sk_bytes);
-		hexStringToByteArray(encdec_val_k, encdec_val_k_bytes);
-		hexStringToByteArray(encdec_val_c, encdec_val_c_bytes);
-
-		rc = kem_vector_encdec_val(alg_name, encdec_val_sk_bytes, encdec_val_c_bytes, encdec_val_k_bytes);
+		rc = kem_vector_encdec_val(alg_name, dk_bytes, c_bytes, k_bytes);
 	} else if (!strcmp(test_name, "strcmp")) {
-		strcmp_seed = argv[3]; // d || z : both should be 32 bytes each as per FIPS-203
-		strcmp_ek = argv[4];
-		strcmp_c = argv[5];
-		strcmp_k = argv[6];
-
-		if (strlen(strcmp_seed) != 128 ||
-		        strlen(strcmp_ek) != 2 * kem->length_public_key ||
-		        strlen(strcmp_c) != 2 * kem->length_ciphertext ||
-		        strlen(strcmp_k) != 2 * kem->length_shared_secret) {
+		if (argc == 7) {
+			seed = argv[3]; // d || z : both should be 32 bytes each as per FIPS-203
+			ek = argv[4];
+			c = argv[5];
+			k = argv[6];
+		} else if (oqsvec_structured && argc == 6) {
+			// --result-v1: without expected shared secret
+			seed = argv[3];
+			ek = argv[4];
+			c = argv[5];
+		} else {
+			oqsvec_result("INVALID_TEST_INVOCATION", "ARG_COUNT");
 			rc = OQS_ERROR;
-			goto err;
+			goto cleanup;
 		}
 
-		size_t seedSize = strlen(strcmp_seed);
-		strcmp_seed_bytes = OQS_MEM_malloc(seedSize / 2);
-		strcmp_ek_bytes = OQS_MEM_malloc(kem->length_public_key);
-		strcmp_c_bytes = OQS_MEM_malloc(kem->length_ciphertext);
-		strcmp_k_bytes = OQS_MEM_malloc(kem->length_shared_secret);
+		OQSVEC_ARG(seed, 64, seed_bytes, "SEED");
+		OQSVEC_ARG(ek, kem->length_public_key, ek_bytes, "EK");
+		OQSVEC_ARG(c, kem->length_ciphertext, c_bytes, "C");
+		OQSVEC_ARG(k, kem->length_shared_secret, k_bytes, "K");
 
-		if ((strcmp_seed_bytes == NULL) || (strcmp_ek_bytes == NULL) ||
-		        (strcmp_c_bytes == NULL) || (strcmp_k_bytes == NULL)) {
-			fprintf(stderr, "[vectors_kem] ERROR: OQS_MEM_malloc failed!\n");
-			rc = OQS_ERROR;
-			goto err;
-		}
-
-		hexStringToByteArray(strcmp_seed, strcmp_seed_bytes);
-		hexStringToByteArray(strcmp_ek, strcmp_ek_bytes);
-		hexStringToByteArray(strcmp_c, strcmp_c_bytes);
-		hexStringToByteArray(strcmp_k, strcmp_k_bytes);
-
-
-		rc = kem_strcmp_vector(alg_name, strcmp_seed_bytes, strcmp_ek_bytes, strcmp_c_bytes, strcmp_k_bytes);
+		rc = kem_strcmp_vector(alg_name, seed_bytes, ek_bytes, c_bytes, k_bytes);
 	} else if (!strcmp(test_name, "modOverflow")) {
-		modOverflow_ek = argv[3]; // d || z : both should be 32 bytes each as per FIPS-203
-
-		if (strlen(modOverflow_ek) != 2 * kem->length_public_key) {
+		if (argc != 4) {
+			oqsvec_result("INVALID_TEST_INVOCATION", "ARG_COUNT");
 			rc = OQS_ERROR;
-			goto err;
+			goto cleanup;
 		}
+		ek = argv[3];
 
-		modOverflow_ek_bytes = OQS_MEM_malloc(kem->length_public_key);
+		OQSVEC_ARG(ek, kem->length_public_key, ek_bytes, "EK");
 
-		if (modOverflow_ek_bytes == NULL) {
-			fprintf(stderr, "[vectors_kem] ERROR: OQS_MEM_malloc failed!\n");
-			rc = OQS_ERROR;
-			goto err;
-		}
-
-		hexStringToByteArray(modOverflow_ek,  modOverflow_ek_bytes);
-
-
-		rc = kem_modOverflow_vector(alg_name, modOverflow_ek_bytes);
+		rc = kem_modOverflow_vector(alg_name, ek_bytes);
 	} else {
 		printf("[vectors_kem] %s only keyGen supported!\n", alg_name);
+		// UVX-SEC-001.06: an unknown operation used to exit 0.
+		oqsvec_result("INVALID_TEST_INVOCATION", "OPERATION_UNKNOWN");
+		rc = OQS_ERROR;
 	}
 
-err:
-	OQS_MEM_insecure_free(prng_output_stream_bytes);
-	OQS_MEM_insecure_free(kg_pk_bytes);
+cleanup:
+	if (rc != OQS_SUCCESS && !oqsvec_structured) {
+		fprintf(stderr, "[vectors_kem] %s %s: FAILED\n", alg_name, test_name);
+	}
+
+	OQS_MEM_insecure_free(seed_bytes);
+	OQS_MEM_insecure_free(ek_bytes);
 	if (kem != NULL) {
-		OQS_MEM_secure_free(kg_sk_bytes, kem->length_secret_key);
+		OQS_MEM_secure_free(dk_bytes, kem->length_secret_key);
 	}
-
-	OQS_MEM_insecure_free(encdec_aft_c_bytes);
-	OQS_MEM_insecure_free(encdec_aft_k_bytes);
-	OQS_MEM_insecure_free(encdec_aft_pk_bytes);
-
-	OQS_MEM_insecure_free(encdec_val_c_bytes);
-	OQS_MEM_insecure_free(encdec_val_k_bytes);
-	if (kem != NULL) {
-		OQS_MEM_secure_free(encdec_val_sk_bytes, kem->length_secret_key);
-	}
-
-	OQS_MEM_insecure_free(strcmp_seed_bytes);
-	OQS_MEM_insecure_free(strcmp_ek_bytes);
-	OQS_MEM_insecure_free(strcmp_c_bytes);
-	OQS_MEM_insecure_free(strcmp_k_bytes);
-
-	OQS_MEM_insecure_free(modOverflow_ek_bytes);
+	OQS_MEM_insecure_free(m_bytes);
+	OQS_MEM_insecure_free(k_bytes);
+	OQS_MEM_insecure_free(c_bytes);
 
 	OQS_KEM_free(kem);
 
 	OQS_destroy();
 
+	if (oqsvec_structured) {
+		return oqsvec_emit(alg_name, test_name);
+	}
 	if (rc != OQS_SUCCESS) {
 		return EXIT_FAILURE;
-	} else {
-		return EXIT_SUCCESS;
 	}
+	return EXIT_SUCCESS;
 }
 
 

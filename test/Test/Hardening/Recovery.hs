@@ -18,7 +18,7 @@ import Test.Harness
     ( TransportBackend(..), createNamedClientPairWith, handshakeClients
     , clientSend, clientRecv, closeClient
     )
-import Test.Util (assertEq, getProjectTmpDir)
+import Test.Util (assertEq, captureSync, getProjectTmpDir)
 import Test.TUI.Sim.Util (mkTestConfig)
 import UmbraVox.Crypto.KeyStore
     ( openKeyStore, saveIdentityKeyAt, loadIdentityKeyAt )
@@ -51,10 +51,10 @@ runTests = do
         ]
     anthonyReady <- hasAnthony
     dbResults <- case anthonyReady of
-        Nothing -> do
-            putStrLn "  SKIP: anthony bootstrap unavailable; DB recovery scenarios skipped"
-            pure [True]
-        Just () -> sequence
+        Left e -> do
+            putStrLn ("  FAIL: the storage bootstrap probe raised an exception: " ++ show e)
+            pure [False]
+        Right () -> sequence
             [ testAnthonyConversationRecovery
             , testInboundMessagesPersistToAnthony
             , testAnthonyTrustedKeyRecovery
@@ -254,16 +254,17 @@ identityEq name expected got = do
     ok4 <- assertEq (name ++ " (x public)") (ikX25519Public expected) (ikX25519Public got)
     pure (ok1 && ok2 && ok3 && ok4)
 
-hasAnthony :: IO (Maybe ())
+-- | Opens, writes to and closes a probe database.  An exception is returned to
+-- the caller as evidence of a storage failure, never treated as a skip
+-- (UVX-SEC-001.11, audit H4).
+hasAnthony :: IO (Either SomeException ())
 hasAnthony = do
     tmp <- getProjectTmpDir
     let path = tmp </> "umbravox-anthony-probe-recovery.db"
-    result <- ((do
+    result <- captureSync $ do
         db <- openDB path
         saveSetting db "__probe__" "ok"
         closeDB db
-        pure (Just ()))
-        `catch` \(_ :: SomeException) -> pure Nothing)
     cleanup path
     pure result
 

@@ -82,9 +82,13 @@ main = do
         else putStrLn $ "  Failed: " ++ show (vsFailed summary)
     putStrLn ""
 
-    if vsFailed summary > 0
+    -- A gate that verified nothing has not passed (UVX-SEC-001.11, audit M16).
+    if vsFailed summary > 0 || vsTotal summary == 0
         then do
-            putStrLn $ esc ansi "\x1b[31m" "[FAIL]" ++ "  Some modules failed verification."
+            let verdict = if vsTotal summary == 0
+                    then "No module was verified."
+                    else "Some modules failed verification."
+            putStrLn $ esc ansi "\x1b[31m" "[FAIL]" ++ "  " ++ verdict
             exitFailure
         else do
             putStrLn $ esc ansi "\x1b[32m" "[PASS]" ++ "  All modules verified successfully."

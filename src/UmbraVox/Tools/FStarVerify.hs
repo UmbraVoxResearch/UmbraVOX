@@ -152,8 +152,10 @@ verifiedImplModules =
     , "Impl.AES256GCM.Api"
     ]
 
--- | Auto-discover all Spec.*.fst files in the spec directory, plus the
--- implementation modules listed in 'verifiedImplModules' when present.
+-- | Auto-discover all Spec.*.fst files in the spec directory, plus every
+-- implementation module listed in 'verifiedImplModules'.  Those are required:
+-- a missing one is reported as NotFound and fails the gate (UVX-SEC-001.11,
+-- audit M16).
 discoverModules :: FilePath -> IO [String]
 discoverModules dir = do
     entries <- listDirectory dir
@@ -162,7 +164,7 @@ discoverModules dir = do
                     , takeExtension f == ".fst"
                     , startsWith "Spec." f
                     ]
-        known = [ m | m <- verifiedImplModules, (m ++ ".fst") `elem` entries ]
+        known = verifiedImplModules
         (heavy, normal) = partition (`elem` heavySpecs) (sort' specFiles)
     -- Sort alphabetically but put heavy specs (Keccak) last so other
     -- modules get cached first and the heavy ones benefit from warm cache.

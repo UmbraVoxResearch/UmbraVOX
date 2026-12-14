@@ -22,11 +22,14 @@ module Test.Util
     , checkPropertyIO
       -- * Test helpers
     , assertEq
+      -- * Exception capture
+    , captureSync
       -- * Temp directory
     , getProjectTmpDir
     ) where
 
-import Data.Bits ((.&.), shiftL, shiftR, xor)
+import Control.Exception (SomeAsyncException, SomeException, catch, fromException, throwIO)
+import Data.Bits ((.&.), shiftR, xor)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
 import Data.Char (digitToInt, intToDigit)
@@ -153,6 +156,18 @@ assertEq name expected got =
             putStrLn $ "    expected: " ++ show expected
             putStrLn $ "    got:      " ++ show got
             pure False
+
+------------------------------------------------------------------------
+-- Exception capture
+
+-- | Runs an action and returns a synchronous exception as 'Left'.  Asynchronous
+-- exceptions (timeout, thread kill, user interrupt) are rethrown: they say
+-- nothing about the code under test and are never swallowed.
+captureSync :: IO a -> IO (Either SomeException a)
+captureSync action = (Right <$> action) `catch` \e ->
+    case fromException e of
+        Just (_ :: SomeAsyncException) -> throwIO e
+        Nothing -> pure (Left e)
 
 ------------------------------------------------------------------------
 -- Project-local temp directory

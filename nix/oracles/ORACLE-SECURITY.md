@@ -67,6 +67,15 @@ testing, we review its security posture. This file documents the review.
 - **Independence**: Includes PQClean algorithms internally — NOT fully independent
   from PQClean for shared algorithms. Use as a SECOND PQ oracle, not as the
   primary if PQClean is already primary.
+- **Pin**: upstream commit `f986aea60a9f3cb4055474aa212538bb0b14f1fe`, vendored at
+  `contrib/oracles/src/liboqs` (6662 upstream files, 3 patched and 3 added by
+  UmbraVOX, all under `tests/`). Record: `contrib/oracles/liboqs-PATCHES.md`;
+  integrity: `contrib/oracles/liboqs-MANIFEST.sha256` (SHA-256 of all 6665 files).
+- **Wycheproof harness**: the upstream harness counted native crashes and unrelated
+  failures as expected rejections (GitHub issue #1, UVX-SEC-001). The vendored copy
+  is patched and run by `./uv check oracle-assurance`: versioned native outcome
+  contract, four build configurations, sanitizers and fault-injection controls.
+  See `doc/UVX-SEC-001-ORACLE-ASSURANCE.md`.
 
 ### RustCrypto
 - **Provenance**: RustCrypto project (community crates on crates.io)
@@ -132,9 +141,9 @@ Current pin status:
 | Monocypher | Version 4.0.2 | No (needs SHA) | Pending: add Nix fetchurl hash |
 | libsignal | Tag v0.64.1 | No (needs SHA) | Pending: pin to specific commit |
 | PQClean | Branch (main) | No (needs SHA) | Pending: pin to specific commit |
-| liboqs | Branch (main) | No (needs SHA) | Pending: pin to specific commit |
+| liboqs | Commit `f986aea60a9f` (vendored tree) | Yes (per-file SHA-256 manifest) | `nix/oracles/liboqs-pin.json`; see `contrib/oracles/liboqs-PATCHES.md` |
 | RustCrypto | crates.io via Cargo.lock | Yes (Cargo.lock) | Locked by cargo |
-| Wycheproof | Repository | No (needs SHA) | Pending: pin to specific commit |
+| Wycheproof | Commit `032b56abd136` (vendored corpus, 21 files) | Yes (`SHA256SUMS`) | `nix/oracles/wycheproof-pin.json`; corpus under `contrib/oracles/vectors/wycheproof/` |
 
 **Action items**: When oracle VMs are built, each pin file must be updated
 with exact `rev` (commit SHA) and `hash` (Nix SRI hash from `nix-prefetch-url`

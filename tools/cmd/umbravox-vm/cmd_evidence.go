@@ -3,6 +3,7 @@ package main
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -56,27 +57,37 @@ func evidenceFast() int {
 
 	failed := false
 
-	// Check for F* assume val
-	cmd := exec.Command("grep", "-r", "assume val", "--include=*.fst", "--include=*.fsti",
-		filepath.Join(repoRoot, "test", "evidence", "formal-proofs", "fstar"))
-	if out, _ := cmd.Output(); len(out) > 0 {
+	// Check for F* assume val.  A grep that cannot run (no grep, missing
+	// directory, I/O error) is a check that did not happen: it fails
+	// (UVX-SEC-001.11 / audit H3).  Exit 1 means "no match" and nothing else.
+	if matches, err := grepMatches(repoRoot, "assume val", []string{"*.fst", "*.fsti"},
+		filepath.Join("test", "evidence", "formal-proofs", "fstar")); err != nil {
+		log.Fail(tag, "F* assume val check could not be performed: "+err.Error())
+		failed = true
+	} else if len(matches) > 0 {
 		log.Fail(tag, "F* assume val found (should be reduced):")
-		fmt.Fprintf(os.Stderr, "%s", out)
+		fmt.Fprintf(os.Stderr, "%s", matches)
 		failed = true
 	}
 
 	// Check for Coq Admitted
-	cmd = exec.Command("grep", "-r", "Admitted", "--include=*.v",
-		filepath.Join(repoRoot, "test", "evidence", "formal-proofs", "coq"))
-	if out, _ := cmd.Output(); len(out) > 0 {
+	if matches, err := grepMatches(repoRoot, "Admitted", []string{"*.v"},
+		filepath.Join("test", "evidence", "formal-proofs", "coq")); err != nil {
+		log.Fail(tag, "Coq Admitted check could not be performed: "+err.Error())
+		failed = true
+	} else if len(matches) > 0 {
 		log.Fail(tag, "Coq Admitted found:")
-		fmt.Fprintf(os.Stderr, "%s", out)
+		fmt.Fprintf(os.Stderr, "%s", matches)
 		failed = true
 	}
 
-	// Check external evidence
+	// Check external evidence.  The script is a required gate: a missing
+	// script is a check that did not run (UVX-SEC-001.11 / audit M12).
 	evidenceScript := filepath.Join(repoRoot, "test", "evidence", "formal-proofs", "check-external-evidence.sh")
-	if _, err := os.Stat(evidenceScript); err == nil {
+	if info, err := os.Stat(evidenceScript); err != nil || info.IsDir() || info.Mode()&0111 == 0 {
+		log.Fail(tag, "External evidence check could not be performed: check-external-evidence.sh is missing or not executable")
+		failed = true
+	} else {
 		cmd := exec.Command("bash", evidenceScript)
 		cmd.Dir = repoRoot
 		cmd.Stdout = os.Stdout
@@ -92,6 +103,36 @@ func evidenceFast() int {
 	}
 	log.OK(tag, "Fast assurance checks passed.")
 	return 0
+}
+
+// grepMatches runs grep -r for `pattern` below repoRoot/relPath and returns
+// the matching lines.  grep exit status 1 (no match) gives no error and no
+// lines; every other condition -- grep missing, the directory absent, an
+// unreadable file, a signal -- is returned as an error so the caller fails.
+func grepMatches(repoRoot, pattern string, includes []string, relPath string) ([]byte, error) {
+	dir := filepath.Join(repoRoot, relPath)
+	if info, err := os.Stat(dir); err != nil || !info.IsDir() {
+		return nil, fmt.Errorf("%s is not a directory", relPath)
+	}
+	args := []string{"-r", "-n"}
+	for _, include := range includes {
+		args = append(args, "--include="+include)
+	}
+	args = append(args, pattern, dir)
+	cmd := exec.Command("grep", args...)
+	out, err := cmd.Output()
+	if err == nil {
+		return out, nil
+	}
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && exit.ExitCode() == 1 {
+		return nil, nil
+	}
+	if len(out) > 0 {
+		// The matches were produced but grep failed afterwards: report both.
+		return out, fmt.Errorf("grep failed: %v", err)
+	}
+	return nil, fmt.Errorf("grep failed: %v", err)
 }
 
 func evidenceFull() int {

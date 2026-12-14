@@ -10,11 +10,11 @@ report says).
 |---|---|
 | Classification | Confirmed cryptographic test assurance defect; inherited third-party test-harness weakness (liboqs); fail-open result classification |
 | Priority | P1 — High |
-| Disposition | Accepted 2026-12-13 by owner directive (Appendix A, verbatim). Remediation required. |
+| Disposition | Accepted 2026-12-13 by owner directive (Appendix A, verbatim). Remediation implemented on 2026-12-13 (sections 6 to 10); the independent review (WP-15) and the owner decisions of section 8 are open. |
 | Release status | Production release blocked until section 7 is satisfied and the independent review (WP-15) is done. The application is a developer preview meanwhile and is not relabelled. |
 | CWE | CWE-252, CWE-703, CWE-754 |
 | CVSS / CVE | Not assigned; no production exploitability demonstrated (directive section 19) |
-| Record | Sections 1–8 are the UmbraVOX record. Appendix A is the directive as received, unmodified. |
+| Record | Sections 1–10 are the UmbraVOX record. Appendix A is the directive as received, unmodified. |
 
 ## 1. Subject
 
@@ -35,7 +35,9 @@ The trees under `contrib/oracles/src/` exist only to build hermetic oracle
 VMs for differential testing. They are not linked into, distributed with or
 shipped as part of UmbraVOX (`contrib/oracles/THIRD_PARTY_LICENSES.md`). The
 defect is therefore an assurance defect of a reference oracle, not a defect
-in the shipped application code.
+in the shipped application code. (The remediation found a separate defect of
+the application's own ML-KEM-768, D2 in section 10.3; it is not part of
+issue #1.)
 
 ## 2. Baseline and revision inventory (WP-01)
 
@@ -151,76 +153,766 @@ the owner's GitHub account; see section 8.
 
 ## 6. Work packages (directive section 16)
 
-Status at this revision (the documentation revision; see the later entries
-for the remediation state).
+Status at the remediation revision. "Done" means the deliverable is in this
+tree and was executed by the oracle gate in the development VM; the gate
+results of record are in section 9, item 12.
 
 | WP | Deliverable | Status |
 |---|---|---|
-| WP-01 | Reproducible baseline and revision inventory | Done — section 2 |
-| WP-02 | Reproduce the confirmed defects in repository tests | Pending |
-| WP-03 | Native outcome contract | Pending |
-| WP-04 | Python subprocess supervision and classification | Pending |
-| WP-05 | Native KEM test execution and reporting | Pending |
-| WP-06 | Native signature test execution and reporting | Pending |
-| WP-07 | Private-key expansion and vector parsing | Pending |
-| WP-08 | Regression and fault-injection tests (RT-01 … RT-40) | Pending |
-| WP-09 | Complete pinned vector corpus executed | Pending |
-| WP-10 | Sanitizer and differential testing | Pending |
-| WP-11 | Audit of other UmbraVOX oracles | Pending |
-| WP-12 | Mandatory CI assurance gate | Pending |
-| WP-13 | Vendor patch and upstream coordination record | Pending |
-| WP-14 | Regenerate affected assurance evidence | No evidence affected (section 4); new evidence comes from WP-09/10/12 |
-| WP-15 | Independent review and issue closure | Requires a human reviewer; cannot be performed by an AI (AGENTS.md) |
+| WP-01 | Reproducible baseline and revision inventory | Done — section 2 (recorded at `d28d02d1`) |
+| WP-02 | Reproduce the confirmed defects in repository tests | Done — `wycheproof_outcome_selftest.py`: `test_all_seven_reproduced_scenarios`, `test_excerpt_is_the_recorded_baseline` (section 9, item 7) |
+| WP-03 | Native outcome contract | Done — `contrib/oracles/src/liboqs/tests/oqsvec_result.h` |
+| WP-04 | Python subprocess supervision and classification | Done — `wycheproof_outcome.py` (no `assert` statement) |
+| WP-05 | Native KEM test execution and reporting | Done — `vectors_kem.c` |
+| WP-06 | Native signature test execution and reporting | Done — `vectors_sig.c` |
+| WP-07 | Private-key expansion and vector parsing | Done — `expand_private_key` and the vector planners in `wycheproof_outcome.py` |
+| WP-08 | Regression and fault-injection tests (RT-01 … RT-40) | Done — `wycheproof_outcome_selftest.py` (60 tests) and `contrib/oracles/fault-injection/oqsvec_fault.c` |
+| WP-09 | Complete pinned vector corpus executed | Done — 2,517 vectors in four builds per run (section 9, item 8) |
+| WP-10 | Sanitizer and differential testing | Done — ASan+UBSan+LeakSanitizer and UBSan builds; differential as far as an independent implementation exists (section 9, items 9 and 10) |
+| WP-11 | Audit of other UmbraVOX oracles | Done — 4 HIGH, 18 MEDIUM, 13 LOW findings; every HIGH and nine MEDIUM findings corrected, the rest dispositioned (section 10) |
+| WP-12 | Mandatory CI assurance gate | Established — `./uv check oracle-assurance` is part of `./uv check` and a mandatory step of the nightly workflow; hosted execution evidence is still missing (section 9, item 12) |
+| WP-13 | Vendor patch and upstream coordination record | Done as a record — `contrib/oracles/liboqs-PATCHES.md`, `nix/oracles/*.json`; filing upstream is the owner's action (section 8) |
+| WP-14 | Regenerate affected assurance evidence | Done — no evidence depended on the harness (section 4); the ML-KEM evidence changed by finding D2 is regenerated (section 9, item 19) |
+| WP-15 | Independent review and issue closure | Open — requires a human reviewer (AGENTS.md) |
 
 ## 7. Acceptance criteria (directive section 17)
 
-State at this revision: **no implementation item is satisfied yet.** The
-checklist is reproduced here so the completion report can account for each
-item; the completion report is section 9.
+State at the remediation revision. Items are marked **done** only where the
+evidence is named; **open** items are carried in section 8 or section 10.
 
-Implementation: all confirmed Issue #1 acceptance defects corrected — **open**;
-all confirmed additional findings corrected — **open**; native result contract
-documented and implemented — **open**; abnormal termination cannot pass —
-**open**; unrelated execution failures cannot pass — **open**; timeouts and
-launch failures handled explicitly — **open**; partial output cannot establish
-completion — **open**; known-answer mismatches cannot pass as rejection —
-**open**; private-key expansion strictly validated — **open**; ML-KEM
-implicit-rejection semantics preserved — **open**; ML-DSA internal and external
-semantics preserved — **open**; legacy test consumers compatible — **open**.
+### Implementation
 
-Testing: regression matrix implemented — **open**; regression tests fail
-against the defective baseline — **open**; regression tests pass against the
-correction — **open**; native integration tests — **open**; pinned corpus —
-**open**; no unexplained exclusions or skips — **open**; sanitizers — **open**;
-differential testing — **open**; cross-oracle audit — **open**; mandatory CI
-gate — **open**.
+- All confirmed Issue #1 acceptance defects corrected — **done** (.01 to
+  .11; section 10.1).
+- All confirmed additional findings corrected — **open**. Of the findings
+  the remediation itself confirmed, D2 is corrected; D1, D3 and the open
+  MEDIUM and LOW findings of the cross-oracle audit are recorded with their
+  dispositions (section 10) and need either a correction or an owner
+  decision.
+- Native result contract documented and implemented — **done**
+  (`oqsvec_result.h`; section 9, item 5).
+- Abnormal termination cannot produce a passing result — **done** (RT-06 to
+  RT-11, RT-18, RT-35).
+- Unrelated execution failures cannot produce a passing result — **done**
+  (RT-10, RT-12 to RT-15, RT-33, RT-34).
+- Timeouts and launch failures are handled explicitly — **done** (RT-16,
+  RT-17, RT-18).
+- Partial output cannot establish successful completion — **done** (RT-11,
+  RT-12, RT-22).
+- Known-answer mismatches cannot be interpreted as successful rejection —
+  **done** (RT-19, RT-29).
+- Private-key expansion results are strictly validated — **done** (RT-20 to
+  RT-23).
+- ML-KEM implicit-rejection semantics are preserved — **done** (RT-28,
+  RT-29, RT-30).
+- ML-DSA internal and external operation semantics are preserved — **done**
+  (seed and expanded-key forms of signing and verification are planned and
+  judged separately; RT-01, RT-03, RT-19, RT-38). The out-of-range secret
+  key finding D1 is recorded as a deviation, never as a pass.
+- Applicable legacy test consumers remain compatible — **done**
+  (`test_legacy_invocation_is_preserved`: without `--result-v1` the upstream
+  command lines and exit contract are unchanged).
 
-Provenance and documentation: revisions recorded — **done** (section 2);
-vendored patch documented — **open**; corpus provenance — **open**;
-reproducible offline execution — **open**; historical evidence reviewed —
-**done** (section 4); affected evidence regenerated — **none affected**;
-upstream coordination — **partly done** (section 5); reporter credited —
-**done** (header); authoritative plan updated — **done** (`doc/TODO.txt`,
-`doc/recovery/MVP-IMPLEMENTATION-STATUS.md` M40.88); no approved decision
-superseded — **none is** (the remediation changes no architecture, dependency,
-algorithm or platform decision).
+### Testing
 
-Governance: independent engineering review, cryptographic assurance review,
-owner decisions, release authorization — **open, human**.
+- Mandatory regression matrix implemented — **done** (RT-01 to RT-40;
+  section 9, item 6).
+- Regression tests demonstrate failure against the defective baseline —
+  **done** for the decision logic: the seven reproduced scenarios are
+  replayed through the baseline's own decision functions (restored from the
+  recorded excerpt) and through the corrected judge, which must reject each
+  one where the baseline accepts it. The native programs could not be run at
+  the baseline revision because nothing built them (section 3); this is the
+  limit of that reproduction.
+- Regression tests pass against the corrected implementation — **done**
+  (60 tests, no failure, error or skip, in every run of the gate).
+- Native integration tests pass — **done** (controlled native integration in
+  the same gate, all six parameter sets).
+- Applicable pinned Wycheproof vectors pass — **done except D1**: 0 failed;
+  the six out-of-range secret key vectors are reported as deviations, which
+  the gate counts as non-passing (section 9, item 8).
+- No unexplained test exclusions or skipped vectors remain — **done**
+  (unsupported, skipped and excluded are 0 and must stay 0; deviations are
+  explained and named).
+- Sanitizer validation completed without unresolved findings — **done**
+  (section 9, item 9).
+- Differential testing completed where applicable — **done where an
+  independent implementation exists** (section 9, item 10).
+- Cross-oracle assurance audit completed — **done** (section 10.2).
+- Mandatory CI gates established — **established, execution evidence
+  missing**: the gate is wired into `./uv check` and the nightly workflow;
+  the hosted workflow has not yet run it (section 9, item 12).
+
+### Provenance and documentation
+
+- Affected source revisions recorded — **done** (sections 2 and 9).
+- Vendored dependency patch documented — **done**
+  (`contrib/oracles/liboqs-PATCHES.md`).
+- Vector corpus provenance documented — **done** (`nix/oracles/wycheproof-pin.json`,
+  `PROVENANCE.md` and `SHA256SUMS` of the corpus).
+- Reproducible offline execution verified — **done** (section 9, item 13).
+- Historical assurance evidence reviewed — **done** (section 4).
+- Affected assurance evidence regenerated — **done** (section 9, item 19).
+- Upstream coordination documented — **done as a record** (section 5 and
+  `liboqs-PATCHES.md`); the filing itself is the owner's action.
+- Original issue reporter credited — **done** (header and section 5).
+- Authoritative project plan updated — **done** (`doc/TODO.txt`,
+  `doc/recovery/MVP-IMPLEMENTATION-STATUS.md` M40.88, `CHANGELOG.md`).
+- No previous approved architectural decisions silently superseded —
+  **none is** (the remediation changes no architecture, dependency,
+  algorithm or platform decision; D01 to D11 and T09 stand).
+
+### Governance
+
+Independent engineering review, cryptographic assurance review, owner
+decisions and release authorization — **open, human**.
 
 ## 8. Owner decisions and actions outstanding
 
-1. **Upstream report and patch offer** (directive section 13, actions 3–7):
-   filing an issue or pull request against `open-quantum-safe/liboqs` in the
-   project's name. The reproduction and the patch are prepared by the
-   remediation; the owner files them or authorises filing.
-2. **Issue #1 closure** after WP-15.
-3. Any decision the remediation records as open in its completion report
-   (section 9).
+1. **Finding D1 (section 10.3):** liboqs signs with out-of-range ML-DSA
+   secret keys. Choose: accept it as a permanent, documented deviation; or
+   require the vendored library to reject such keys (a change of library
+   behaviour, beyond a test-harness patch); or follow the upstream answer.
+   Until then the oracle gate exits non-zero on every run, by design.
+2. **Upstream report and patch offer** (directive section 13, actions 3 to
+   7): filing an issue or pull request against `open-quantum-safe/liboqs` in
+   the project's name. `contrib/oracles/liboqs-PATCHES.md` is the text of
+   the record; the owner files it or authorises filing. The report should
+   carry D1 and the Wycheproof expectation question with it.
+3. **Finding D3 (section 10.3):** the pure-Haskell ML-KEM-768 does not
+   reject an encapsulation key with a coefficient of 12 bits or more. Decide
+   whether the extraction of ML-KEM-768 (the charter work) or an earlier
+   change introduces the FIPS 203 input check.
+4. **Finding D4 (section 10.3):** the default identity across process
+   restarts (status register, "Known open work" item 11) makes
+   `app-startup` red independently of this remediation.
+5. **Dispositions** of the open MEDIUM and LOW findings of the cross-oracle
+   audit (section 10.2), in particular M1, M2, M3 and M5.
+6. **Independent review (WP-15)** and **Issue #1 closure** after it.
+7. **Finding D5 (section 10.3):** the `required` group stalls intermittently
+   in one suite. Decide whether it is corrected before the charter work (the
+   next step is an eventlog run) or carried as a documented defect of the
+   gate.
+
+---
 
 ## 9. Completion report
 
-Not yet available. It will contain the twenty items of directive section 18.
+The twenty items of directive section 18, at the remediation revision. The
+gate results of record were produced through `./uv` on the tree of this
+revision; results of development-VM runs that preceded them are named as
+such.
+
+### 1. Executive summary
+
+The vendored liboqs Wycheproof harness read the exit status of a native
+program, and the presence of a few strings, as the verdict of a
+cryptographic test. A crash, an abort, an external kill, a launch failure, an
+unrelated error and a known-answer mismatch were all indistinguishable from
+an expected rejection, and nothing in this repository ever built or ran the
+two programs, so no gate contradicted the reading.
+
+The remediation replaces the verdict logic with a versioned native outcome
+contract (`oqsvec_result.h`), a supervision module that never reads an exit
+status as a verdict and contains no `assert` statement
+(`wycheproof_outcome.py`), a regression matrix of RT-01 to RT-40 in 60 tests
+(`wycheproof_outcome_selftest.py`), fault-injection controls, the complete
+pinned Wycheproof corpus executed in four build configurations (including
+ASan+UBSan+LeakSanitizer and UBSan alone), and a mandatory gate,
+`./uv check oracle-assurance`. Provenance is recorded in
+`contrib/oracles/liboqs-PATCHES.md`, `nix/oracles/*.json` and the integrity
+manifest.
+
+The cross-oracle audit required by finding .10 (WP-11) found 4 HIGH, 18
+MEDIUM and 13 LOW weaknesses in UmbraVOX's own test and assurance tooling,
+of the same fail-open kind. Every HIGH and nine MEDIUM findings are
+corrected. Writing the ML-KEM-768 known-answer suite that replaces a
+permanent skip exposed a real cryptographic defect: the pure-Haskell
+ML-KEM-768 was not FIPS 203 and matched none of its 386 known answers. It is
+corrected (D2).
+
+The oracle gate is non-zero on this tree for exactly one reason: liboqs
+signs with out-of-range ML-DSA secret keys (D1). The harness reports those
+vectors as deviations and never as passes. D1 needs an owner decision, the
+open findings of the audit need corrections or dispositions, and the
+independent human review (WP-15) has not happened. Production release stays
+blocked; the application stays a developer preview.
+
+### 2. Original and corrected Git revisions
+
+| Role | Revision |
+|---|---|
+| Revision reported in issue #1 | `a696488480dc8f8df4edf1f44aedf2f912937540` |
+| Commencement of the remediation (the three files byte-identical to the reported revision) | `9be47d3415d8504bfb036fa3fb2c8c17e44147f0` |
+| The harness vendored in UmbraVOX | `7c13b48ce364cec53c15c0ec388be901a4ec2848` |
+| Documentation revision (baseline and plan) | `d28d02d100343b9a2ae4315e34bbd015f3cd5183` |
+| Corrected revision | the commit that contains this report |
+
+Upstream liboqs `f986aea60a9f3cb4055474aa212538bb0b14f1fe` (tree
+`429355e8b94fb1500d74990a74f35f7ef8e3c516`) and Wycheproof
+`032b56abd1368843e4def50b4975032ec1ec7ba4` are the dependency and corpus
+revisions (item 14).
+
+### 3. Root-cause analysis
+
+1. **The verdict logic.** The native programs had one failure status for
+   structural, cryptographic and internal errors, exit 0 for an unknown
+   operation name, and printed the *expected* `testPassed`. The Python
+   harness could therefore only guess from the status and from strings, and
+   it guessed "rejected" for every abnormal termination.
+2. **Nothing exercised it.** UmbraVOX vendored the harness with the library
+   but built liboqs with `OQS_BUILD_ONLY_LIB=ON`; no command, gate, script,
+   workflow or VM built the two programs or ran the harness, and the
+   development VM had neither Python nor cmake. A defect in a check that
+   never runs cannot be seen by a green gate.
+3. **Assertions as checks.** The harness's own controls were `assert`
+   statements, which `python3 -O` removes.
+4. **The same pattern in UmbraVOX's tooling.** Finding .10 required a
+   review of the other oracles: exit statuses, exception texts, missing
+   files and helpers that could not run were treated as skips that pass
+   (section 10.2), and the only ML-KEM-768 known-answer suite had never had
+   its input file (H1). That is why D2 could exist: no independent answer
+   was ever compared.
+
+### 4. Changes made for every finding
+
+Findings .01 to .11: section 10.1. In the vendored tree
+(`contrib/oracles/src/liboqs/tests/`, patch record
+`contrib/oracles/liboqs-PATCHES.md`):
+
+| File | Change |
+|---|---|
+| `oqsvec_result.h` | new (282 lines): the outcome contract, its reasons and exit statuses, shared by both native programs |
+| `vectors_kem.c` | +229 / −191: every operation reports one contract record; strict argument parsing |
+| `vectors_sig.c` | +371 / −80: the same, for signing and verification in the seed and expanded-key forms |
+| `wycheproof_outcome.py` | new (1577 lines): the only code that starts the two programs; classification, verdicts, private-key expansion, timeouts, coverage accounting |
+| `test_wycheproof_vectors.py` | +251 / −283: the upstream entry point, now a thin caller of the supervision module; the legacy command lines are kept |
+| `wycheproof_outcome_selftest.py` | new (1933 lines): the regression matrix |
+| `helpers.py` | unchanged |
+
+Outside the vendored tree: `contrib/oracles/fault-injection/oqsvec_fault.c`
+(new), `contrib/oracles/liboqs-MANIFEST.sha256` (new),
+`contrib/oracles/vectors/wycheproof/032b56ab…/` (the pinned corpus, new),
+`scripts/oracle-wycheproof.sh` (the gate, new), `nix/tiers/dev.nix` (cmake
+and Python in the development VM),
+`nix/oracles/liboqs-pin.json` and `nix/oracles/wycheproof-pin.json`
+(corrected: the pins now name the vendored commit and the corpus revision),
+`tools/cmd/umbravox-vm/cmd_check.go` (`./uv check oracle-assurance`, part of
+`./uv check`; records the source revision), `.github/workflows/ci-nightly.yml`
+(mandatory step).
+
+The cross-oracle audit: the corrections are listed per finding in section
+10.2 and D2 in section 10.3; the files are named there.
+
+### 5. Native outcome-contract specification
+
+With the flag `--result-v1`, a native program prints exactly one record as
+the last line of its standard output and exits with the number of the
+outcome:
+
+```
+OQSVEC v=1 alg=<alg> op=<op> outcome=<OUTCOME> reason=<REASON> compare=<not_requested|match|mismatch> complete=<0|1>
+```
+
+| Outcome | Exit | Meaning |
+|---|---|---|
+| `OPERATION_SUCCESS` | 0 | the operation completed; `compare` says whether a known answer was requested and matched |
+| `KNOWN_ANSWER_MISMATCH` | 1 | the operation completed and its result differs from the known answer: never a rejection |
+| `CRYPTOGRAPHIC_REJECTION` | 2 | the library rejected the input through its cryptographic check (an invalid signature; an invalid decapsulation input, by implicit rejection) |
+| `STRUCTURAL_REJECTION` | 3 | the input was refused by a length or sanity check before or inside the library |
+| `UNSUPPORTED_OPERATION` | 4 | the algorithm or operation is not compiled in |
+| `INVALID_TEST_INVOCATION` | 5 | the arguments are malformed (count, length, hexadecimal) |
+| `INTERNAL_ERROR` | 6 | anything else, including an allocation or file failure |
+
+`UNEXPECTED_ACCEPTANCE` exists only in the harness: an input the vector
+declares invalid that the library accepted. The record is self-consistent
+(`complete=1` only with a success outcome and a consistent `compare`), names
+the algorithm and operation that were requested, and agrees with the exit
+status. `v=1` is the contract version; any other version is refused.
+
+A verdict additionally requires: no sanitizer marker in the output; a
+normal termination (no signal, timeout or launch failure); exactly one
+record, as the last line. Anything else is an `AssuranceError` that stops
+the run.
+
+Without `--result-v1` the upstream command lines and exit contract are kept
+(the legacy consumers); malformed arguments now exit with `EXIT_FAILURE`
+instead of proceeding with invented key material.
+
+Each executed vector is recorded with its evidence class, which says what a
+pass proves: `native_kat` (compared with the vector's answer),
+`native_rejection` (rejected by the library's own verification),
+`native_completion` (completed, no answer to compare) and
+`tool_structural` (refused by the vector program's own length check).
+
+### 6. Regression-test implementation
+
+`wycheproof_outcome_selftest.py`, 60 tests, no skip accepted by the gate
+(the gate fails if any test is skipped):
+
+- **Subprocess supervision, with a programmable double** — RT-06 to RT-18,
+  RT-35, RT-36/37: signals (segv, abrt, ill, kill, others), unrelated
+  statuses, a marker followed by a crash, exit 0 without a record, malformed,
+  duplicate and contradictory records, an unknown outcome, a missing
+  executable, a permission failure, a timeout that kills the whole process
+  group, a sanitizer finding, identical verdicts under `python3` and
+  `python3 -O`.
+- **Verdicts, records and private-key expansion** — RT-01 to RT-05, RT-19 to
+  RT-23, RT-28 to RT-34, RT-38, RT-39.
+- **Vector classification and coverage** — RT-24 to RT-27, and that
+  deviations are reported and never pass and that a stale deviation entry
+  fails.
+- **Baseline reproduction** — `test_excerpt_is_the_recorded_baseline`,
+  `test_all_seven_reproduced_scenarios`.
+- **The harness entry point, through stub test modules** — a disabled
+  mandatory algorithm fails instead of skipping (RT-40), every vector is
+  executed and a crash fails, a crashing program fails, missing vectors are
+  not skipped, an unknown class fails, expansion stays strict.
+- **Controlled native integration, with the real programs** — RT-01, RT-03,
+  RT-19, RT-28, RT-30, RT-31 and RT-40 on real vectors of all six parameter
+  sets; RT-02, RT-33, RT-39 (structural, identity and transport errors);
+  RT-20 with a real key expansion; RT-35 with real sanitizer output from the
+  fault-injection controls; the legacy invocation.
+- **Source checks** — no `assert` statement in the harness; the native
+  sources report only contract outcomes and reasons; the contract tables of
+  the three languages agree with the header.
+
+The gate runs the 60 tests eight times: for each of the four builds, under
+`python3` and under `python3 -O`.
+
+### 7. Before-and-after reproduction results
+
+- **Before, at the reported and commencement revision.** The reporter's
+  reproduction is reproduced by source examination (section 3 of this
+  record): the predicates of the baseline accept all seven scenarios below.
+  The native programs could not be executed at that revision, because
+  nothing in the repository built them; no other reproduction is claimed.
+- **After, in this tree.** Each of the seven scenarios is replayed through
+  the baseline's own decision functions, restored from the recorded excerpt
+  (whose digest is checked against the recorded blob), and through the
+  corrected judge:
+
+| Scenario | Baseline reads | Corrected judge |
+|---|---|---|
+| 1. Native `SIGSEGV` on an invalid decapsulation input | expected rejection | `PROCESS_SIGNAL` |
+| 2. Native `SIGSEGV` on an invalid signature | expected rejection | `PROCESS_SIGNAL` |
+| 3. Native `SIGSEGV` on an invalid signing input | expected rejection | `PROCESS_SIGNAL` |
+| 4. Unrelated exit status 7, no record, on the invalid decapsulation input | expected rejection | `RECORD_MISSING` |
+| 5. Unrelated exit status 1 with an unrelated error text, on the invalid signature | expected rejection | `RECORD_MISSING` |
+| 6. The same, on the invalid signing input | expected rejection | `RECORD_MISSING` |
+| 7. The expected marker followed by `SIGSEGV` on a valid decapsulation | completed | `PROCESS_SIGNAL` |
+
+  The test passes only if the baseline accepts and the judge rejects every
+  one of the seven, and it passed in every run of the gate.
+
+### 8. Complete Wycheproof execution statistics
+
+Corpus: Wycheproof `032b56abd136`, directory `testvectors_v1`, 21 JSON
+files (ML-KEM-512, ML-KEM-768, ML-KEM-1024, ML-DSA-44, ML-DSA-65, ML-DSA-87),
+2,517 vectors, vendored and verified by `SHA256SUMS` before every run. The
+first complete run was in the development VM on 2026-12-13
+(`gate6`, 18:40 to 18:51 UTC); the run of record is in item 12.
+
+Per build (the figures are identical for debug, release, asan and ubsan):
+
+| Count | Value |
+|---|---|
+| Discovered | 2,517 |
+| Executed | 3,163 |
+| Passed | 3,151 |
+| Failed | 0 |
+| Deviations (D1, never a pass) | 12 |
+| Unsupported, skipped, excluded | 0, 0, 0 |
+| Derived secrets compared (implicit rejection), failed | 640, 0 |
+
+A vector that carries both a seed and an expanded key is executed twice
+(internal and external form), which is why 2,517 vectors give 3,163
+executions. Evidence classes of the 3,151 passes: `native_kat` 2,146,
+`tool_structural` 561, `native_rejection` 441, `native_completion` 3.
+
+Durations of the corpus runs: debug 34 s, release 17 s, asan 165 s, ubsan
+29 s (Python 3.13.12, 120 s limit per native process).
+
+### 9. Sanitizer results
+
+- The `asan` build (`-fsanitize=address,undefined`, LeakSanitizer included,
+  unoptimised so that the library's assertions are active) and the `ubsan`
+  build (`-fsanitize=undefined` alone, optimised) executed the complete
+  corpus: no sanitizer reported anything; no option was relaxed, and a
+  marker anywhere in a child's output fails the operation.
+- The fault-injection control (`contrib/oracles/fault-injection/oqsvec_fault.c`:
+  a deliberate leak, a use-after-free write, an undefined behaviour, and a
+  clean run) proves that detection is real: each fault is reported in the
+  sanitized build and fails the operation, and leaves no trace in the
+  plain build, which is why the sanitized builds exist.
+
+### 10. Differential-test results
+
+Applicable where an independent implementation of the same primitive exists
+in the tree:
+
+- **Across build configurations.** The unoptimised, the optimised and the
+  two sanitized builds of liboqs give identical results for all 3,163
+  executions; a difference would be a failure of a run.
+- **ML-KEM-768 against an independent implementation.** UmbraVox's
+  pure-Haskell ML-KEM-768 and liboqs are compared with the same pinned
+  vectors: liboqs through this gate; the Haskell implementation through the
+  suite `vectors-mlkem-kat` (100 key generations, 133 encapsulations, 153
+  decapsulations — 386 known answers, all matching after D2). This is
+  agreement with a common corpus, not a direct comparison of the two
+  implementations.
+- **ML-DSA.** There is no second implementation in the tree; not applicable.
+- The existing `differential-oracle` suites (HACL* and the generated C
+  against the Haskell reference) are not part of this gate; their weaknesses
+  are M3, M5 and M7 in section 10.2.
+
+### 11. Other-oracle audit results
+
+Section 10.2: 4 HIGH, 18 MEDIUM, 13 LOW; every HIGH and nine MEDIUM findings
+corrected (H1 to H4, M4, M9 to M12, M14 to M17), nine MEDIUM and the LOW
+findings dispositioned as open or deferred (M1, M2, M3, M5, M6, M7, M8 in
+part, M13, M18).
+
+### 12. CI configuration and execution evidence
+
+- `./uv check oracle-assurance` is a named gate of `./uv check`
+  (`tools/cmd/umbravox-vm/cmd_check.go`). It records the source revision of
+  the tree it runs on (`<commit>`, `<commit>+dirty`, or it refuses to run).
+- `.github/workflows/ci-nightly.yml` runs it as a mandatory step
+  (`Oracle assurance (liboqs x Wycheproof: outcomes, sanitizers, fault
+  controls)`), with no `continue-on-error`.
+- `scripts/ci-overnight-verify.sh` fails on any skip and has a timeout on
+  every step.
+
+Execution evidence:
+
+- Runs of record (2026-12-13, dev VM of this repository, invoked as `bash
+  scripts/oracle-wycheproof.sh`, the script that `./uv check oracle-assurance`
+  runs; source revision `<d28d02d1>+dirty`, the tree of this commit before it
+  was committed): the gate run of 18:40 to 18:51 UTC. Python 3.13.12, cmake
+  4.1.2, gcc 15.2.0. Manifest 6,665 of 6,665 files verified.
+  Outcome-classifier self-test 60 of 60 cases for each of 8 algorithms. For
+  each native build (debug, release, ASan, UBSan) the corpus run discovered
+  2,517 vectors and executed 3,163 cases: 3,151 passed, 0 failed, 12
+  documented deviations (D1), 0 unsupported, 0 skipped, 0 excluded, 640
+  derived; evidence classes native_kat 2,146, tool_structural 561,
+  native_rejection 441, native_completion 3; durations 33.8 s, 17 s, 165 s and
+  29 s. Exit status 1, from D1 alone (`oracle-assurance: FAIL: one or more
+  corpus runs failed`). The same vectors give the pure-Haskell ML-KEM-768 386
+  of 386 (D2).
+- Not yet done: the gate through `./uv check` on a clean checkout (source
+  revision without `+dirty`), which also exercises its publish step, and the
+  hosted workflow. Both are first actions after this commit.
+
+
+The hosted nightly job has not executed the gate: it is still stopped at its
+VM provisioning step (status register). No hosted evidence is claimed.
+
+### 13. Reproducible offline build and test instructions
+
+On a host with the usual prerequisites (qemu, bash, Go 1.26; nothing else):
+
+```bash
+./uv check oracle-assurance
+```
+
+The command boots the development VM from the project's image, checks the
+vendored liboqs tree against `contrib/oracles/liboqs-MANIFEST.sha256` and the
+corpus against its `SHA256SUMS`, builds liboqs and the two vector programs in
+the four configurations with the cmake, C compiler and Python of the image,
+builds the fault-injection controls, runs the 60 regression tests eight
+times, and runs the complete corpus four times. It downloads nothing: the
+vendored tree and the pinned corpus are the only inputs, and the builds are
+configured without liboqs' run-time CPU dispatch. Inside a development VM the
+same is `UMBRAVOX_SOURCE_REVISION=<rev> bash scripts/oracle-wycheproof.sh`
+(`--build-only` stops after the builds; `OQS_WYCHEPROOF_KINDS` selects the
+builds).
+
+The gate log, with the statistics above, is teed to the host
+(`build/vm-output/vm-exec.log`); the JSON reports, the per-vector evidence
+(algorithm, operation, vector identifier, build, source revision) and the
+selftest logs are copied to `build/vm-output/oracle-assurance/`. The exit
+status is 0 for a pass, 1 for a failure, and non-zero for a run that shows
+documented deviations (D1): they are open findings, not passes.
+
+### 14. Dependency and vector provenance
+
+| Item | Value |
+|---|---|
+| liboqs | `open-quantum-safe/liboqs` `f986aea60a9f3cb4055474aa212538bb0b14f1fe`, tree `429355e8…`, MIT; vendored at `contrib/oracles/src/liboqs` in `7c13b48c`; 6,662 upstream files, of which 3 patched and 3 added, all under `tests/` |
+| Integrity of the vendored tree | `contrib/oracles/liboqs-MANIFEST.sha256`, 6,665 files, itself `9d174a16b7054beb85c37d9580bd864a5759e153a10e05473e226b8b06dc64f7` |
+| Patch record | `contrib/oracles/liboqs-PATCHES.md` (per-file digests before and after, the reason per finding, removal conditions) |
+| Pin records | `nix/oracles/liboqs-pin.json`, `nix/oracles/wycheproof-pin.json` |
+| Corpus | `C2SP/wycheproof` `032b56abd1368843e4def50b4975032ec1ec7ba4`, directory `testvectors_v1`, Apache-2.0; vendored at `contrib/oracles/vectors/wycheproof/032b56ab…/` with `LICENSE`, `PROVENANCE.md` and `SHA256SUMS` |
+| Algorithms compiled in | ML-KEM-512, ML-KEM-768, ML-KEM-1024, ML-DSA-44, ML-DSA-65, ML-DSA-87 (nothing else: a disabled mandatory algorithm fails the run) |
+
+No secret key, credential or user material appears in any log: the keys of
+the corpus are published test values.
+
+### 15. Upstream issue or pull-request references
+
+None yet. The upstream state is recorded in section 5: liboqs `main` at
+`b1cbbb105ca2` still contains the logic (it entered with `94662d924ecd`, PR
+#2373, and `e0de251b6b43`, PR #2378), and no upstream report or fix was
+found. The report, with the patch offer and the credit to `jiliheng0123`, is
+prepared in `contrib/oracles/liboqs-PATCHES.md`; filing it is the owner's
+action (section 8).
+
+### 16. Remaining limitations
+
+- The independent review (WP-15) has not happened; this report is the
+  implementing agent's own account.
+- D1 is undecided and keeps the gate non-zero; D3, D4 and D5 are open; the open
+  findings of the cross-oracle audit (M1, M2, M3, M5, M6, M7, M8 in part,
+  M13, M18, L1 to L13) are not corrected.
+- The oracle gate has run only on one host, in VMs of this repository; the
+  hosted workflow has not run it.
+- The baseline reproduction replays the decision logic, not the native
+  programs: they could not be built at the baseline revision (section 7).
+- The gate covers the six mandatory post-quantum algorithms of the corpus.
+  UmbraVox's own ML-KEM-768 is compared with the same vectors but is not
+  extracted code yet; there is no second ML-DSA implementation.
+- The `differential-oracle` suites are not part of the `required` group and
+  carry the weaknesses M3, M5 and M7.
+- D5 makes the `required` group non-deterministic: a stalled suite is a FAIL,
+  so nothing passes that should not, but a clean run cannot be relied on.
+- `./uv test` and `./uv check` have not been run through the wrapper on the
+  committed tree (section 9, item 19).
+
+### 17. Outstanding owner decisions
+
+Section 8.
+
+### 18. Independent review disposition
+
+Not done; it requires a human reviewer (AGENTS.md). The agent session that
+performed the audit of section 10.2 is not that reviewer.
+
+### 19. Production-release gate status
+
+Blocked, and to stay blocked:
+
+1. The oracle gate exits non-zero while D1 is undecided (by design).
+2. The `required` test group is red with the pre-existing failures of
+   section 10.4.
+3. `./uv check` and the build: `./uv build` passed through the wrapper on 2026-12-13 (20:18 to 20:20 UTC; no
+   source file changed after it). `./uv test` and `./uv check` were not run
+   through the wrapper on this tree before this commit, which is made at the
+   owner's instruction; they are the first actions on the clean checkout
+   (section 13). Run instead, inside the dev VM, on the same sources: `cabal
+   build all` clean with zero warnings; the `required` group in one complete
+   run and five diagnostic runs (red with the pre-existing failures; stalled
+   suites in section 10.3, D5); `./uv check isa-baseline` passed (428 objects,
+   9 executables); the complexity gate reports only the four entries that
+   predate this work; the oracle gate as in item 12. These are component
+   results, not the gate.
+4. WP-15 is open.
+5. The charter work before the production MVP is open: eleven primitives to
+   extract, T02 to T07, MVP-09 and MVP-11, reproducible builds.
+
+The application remains a developer preview. No evidence of this report is
+release evidence.
+
+### 20. Recommended Issue #1 closure disposition
+
+Do not close issue #1 yet. The remediation is in the tree and this report
+accounts for the acceptance checklist, but three things remain: the owner's
+decision on D1 and on the open audit findings, the filing of the upstream
+report in the project's name, and the independent review (WP-15). Once that
+review accepts this report and the dispositions, close issue #1 as
+remediated in the corrected revision, crediting `jiliheng0123`.
+
+---
+
+## 10. Findings register
+
+### 10.1 Findings of the directive (.01 to .11)
+
+All eleven are corrected in the vendored harness. The last column names the
+regression tests that hold the correction (section 9, item 6).
+
+| Finding | Correction | Held by |
+|---|---|---|
+| .01 ML-KEM negative testing | An invalid vector is judged by the outcome of the native operation, never by an exit status: an invalid decapsulation input passes only as `CRYPTOGRAPHIC_REJECTION` with the derived secret equal to the vector's (implicit rejection), and a malformed one only as `STRUCTURAL_REJECTION` | RT-03, RT-28, RT-29 |
+| .02 ML-DSA verification | A verification verdict requires the `OQSVEC v=1` record naming the requested algorithm and operation: `CRYPTOGRAPHIC_REJECTION` for an invalid signature, `OPERATION_SUCCESS` with `compare=match` for a valid one | RT-01, RT-03, RT-05, RT-19 |
+| .03 ML-DSA signing | Signing is planned per vector class and form (seed, expanded key); the result is `OPERATION_SUCCESS` with a known-answer comparison where the vector has one, or a named rejection | RT-02, RT-19, RT-38 |
+| .04 Valid decapsulation completion | A decapsulation without a known answer passes only with `OPERATION_SUCCESS` and `complete=1`, and is recorded as the evidence class `native_completion` — it proves no key agreement | RT-12, RT-30 |
+| .05 Verification completion evidence | The record carries `complete`; it must be the last stdout line, so a marker followed by a crash is not a completion | RT-11, RT-12 |
+| .06 Result classification ambiguity | Seven outcomes with distinct exit statuses 0 to 6; structural, cryptographic, known-answer, unsupported, invocation and internal failures are no longer one `EXIT_FAILURE` | RT-13, RT-14, RT-15, RT-33, RT-34 |
+| .07 Private-key expansion | `expand_private_key` requires `OPERATION_SUCCESS`, `compare=not_requested`, `complete=1`, a single record, an exact key length, well-formed hexadecimal and the same key on a repeated run; the public key of the group is supplied so that a seed that does not belong to it fails | RT-20, RT-21, RT-22, RT-23 |
+| .08 Unbounded subprocess execution | Every native process runs under a timeout that kills the whole process group; a timeout is a failure of the gate, and no later vector of that program is run | RT-18 |
+| .09 Vector classification and coverage accounting | Every vector is classified before execution; an unknown class, an unsupported type or a missing field fails instead of being omitted, and the counts (discovered, executed, passed, failed, deviations, unsupported, skipped, excluded) must reconcile, with unsupported, skipped and excluded equal to 0 | RT-24, RT-25, RT-26, RT-27 |
+| .10 Cross-oracle assurance review | Section 10.2 | — |
+| .11 Native argument parsing | Malformed arguments give `INVALID_TEST_INVOCATION`; hexadecimal transport input is decoded strictly, so an invalid character is rejected and never turned into a zero nibble | RT-02, RT-39 |
+
+### 10.2 Cross-oracle audit (WP-11, finding .10)
+
+Method: a separate read-only audit session (an agent, not the independent
+reviewer of WP-15) examined, at `d28d02d1`, every place where the tree turns
+the outcome of a subprocess, a test or a check into a pass: the test harness
+and its suite lists, the known-answer and differential suites, the F* and Coq
+gates, the build and evidence tooling and the shell gates. It read the files
+and ran nothing. Its severity rule: HIGH where an infrastructure failure, a
+missing input or a crash is reported as a pass and no stronger gate would
+catch the condition; MEDIUM where a positive control or a stronger gate limits
+the damage, or where the evidence is weak; LOW for hygiene. The tree was then
+corrected where a correction was determinate, and each correction was
+verified by running the suite or check it belongs to.
+
+Result: 4 HIGH, 18 MEDIUM, 13 LOW. Every HIGH and nine MEDIUM findings are
+corrected in this revision; the others are dispositioned below. None of them
+is a defect of the liboqs harness; they are defects of UmbraVOX's own oracle
+and assurance tooling, which finding .10 required to be reviewed.
+
+**HIGH — all corrected**
+
+| ID | Site | Defect | Correction and verification |
+|---|---|---|---|
+| H1 | `test/Test/Crypto/Vectors/MLKEM_KAT.hs` | The known-answer file never existed in the repository; the only ML-KEM-768 known-answer suite of the `required` group printed `SKIP` and passed | The suite now runs the pinned Wycheproof ML-KEM-768 corpus (386 known answers); a missing or altered file, a wrong vector count or any mismatch is `FAIL`. Writing it exposed finding D2. Verified: `vectors-mlkem-kat` 386/386 |
+| H2 | `test/Test/App/Startup.hs` | Exit status 139 (a signal death of the application) was classified as an unstable helper and passed | Every exit status of the application is its own verdict; a helper that cannot run is a failure. Verified: `app-startup`, the terminal boot path 7/7 (the suite stays red for D4 only) |
+| H3 | `tools/cmd/umbravox-vm/cmd_evidence.go` | A failing `grep` (no grep, missing directory, I/O error) read as "no match", so `assume val` and `Admitted` could not be found | Any grep status other than 1, a missing directory and a missing or non-executable external-evidence script are failures. Verified: `go vet`; not exercised through `./uv` in this revision |
+| H4 | `test/Test/Storage/Anthony.hs`, `test/Test/App/Startup.hs`, `test/Test/Hardening/Recovery.hs` | Any exception in the storage bootstrap probe skipped a whole suite, or three recovery tests, as a pass | An exception in the probe is `FAIL` with its text; asynchronous exceptions are rethrown. Verified: `anthony`, `hardening-recovery` pass |
+
+**MEDIUM — corrected in this revision**
+
+| ID | Site | Defect | Correction and verification |
+|---|---|---|---|
+| M4 | `test/Test/Crypto/Wycheproof.hs` | A missing file, an unparsable object or key and an unknown result passed; an empty run was vacuously true | The three loaders fail closed and require at least one executed test. Verified: `wycheproof` |
+| M9 | `test/Test/Security/RegressionNet.hs` | An exception whose text contained a common word skipped a scenario as a pass | Every exception of a scenario is `FAIL` with its text. Verified: `regression-net` |
+| M10 | `test/Test/Security/RegressionAudit.hs` | `ok1 \|\| ok2` discarded the printed failure of the exact bound | `ok1 && ok2`. Verified: `audit-regression` |
+| M11 | `tools/cmd/umbravox-vm/cmd_check.go` | The assurance staleness check was silently skipped without git or on a git error | A check that cannot be performed fails. Verified: `go vet`; not exercised through `./uv` in this revision |
+| M12 | `tools/cmd/umbravox-vm/cmd_evidence.go` | A missing external-evidence script was silently skipped | It is a failure (see H3) |
+| M14 | `scripts/ci-overnight-verify.sh` | A missing F* tool was a `SKIP` and the script still passed; steps had no timeout | The F* step is mandatory, every step has a timeout, and any `SKIP` fails the script. Verified: `bash -n`; the hosted job has not run |
+| M15 | `scripts/check-isa-baseline.sh` | A failing preprocessor or disassembler read as "no forbidden instruction" | The exit status of both is checked per file and object. Verified: `bash -n` and `./uv check isa-baseline` |
+| M16 | `src/UmbraVox/Tools/FStarVerify.hs`, `scripts/fstar-verify/Main.hs` | The nine verified `Impl` modules were verified only if present; zero modules verified printed success | Every `Impl.AES256GCM.*` module is required, and a run that verifies nothing fails. Verified: `tools-fstar-verify` |
+| M17 | `tools/cmd/vm-smoke/main.go` | A failed or partial source copy was marked ready and tested | A failed copy, directory or marker is `SMOKE_RESULT=FAIL`. Verified: `gofmt`, `go vet`, `go build` |
+
+**MEDIUM — open, with disposition**
+
+| ID | Site | Defect | Disposition |
+|---|---|---|---|
+| M1 | About 25 negative tests in the `required` group (`Security/Negative.hs`, `MCDC.hs`, the M11 VRF and X25519 sites, `SenderKeys*`, `FuzzConnection.hs`, `CryptoIntegrity.hs`, `TUI/HandshakeEdge.hs`) and `Differential/Negative.hs` | Any exception, or any `Left`, counts as "correctly rejected"; removing the SenderKey maximum-skip guard would not be detected | Open. Each site needs its specific expected error; a blanket change would turn tests red whose implementation is still a stub. Owner decision 5 |
+| M2 | `FuzzConnection.hs`, `TUI/HandshakeEdge.hs`, `CryptoIntegrity.hs`, several `INFO` lines counted as passes | Assertions true on every branch | Open. Owner decision 5 |
+| M3 | `Equivalence.hs`, `Crypto/Differential.hs`, `Differential/Primitives.hs`, `Differential/FiatVsCryptogen.hs` | "Differential" checks of AES-256, ML-KEM and Ed25519 compare the Haskell reference with itself over placeholder C | Open. The placeholders are replaced by extracted code as the charter primitives land; until then these assertions are not evidence. The production AES-256-GCM path is the extracted C of M40.87 and has its own known-answer suites |
+| M5 | `Differential/Kyber.hs`, `Differential/HaclVsCryptogen.hs` | Oracle vector files are optional and records are dropped silently | Open for the `differential-oracle` suites, which are not in the `required` group. The instance inside the `required` group was H1 and is corrected |
+| M6 | `Crypto/Differential/Fuzz.hs`, `Fuzz.hs` | An X25519 that rejects every input passes | Open. Owner decision 5 |
+| M7 | `test/Test/Util.hs` (`checkPropertyIO`), byte ramps in two differential suites | The generator advances one word per iteration whatever the property consumed; ramp inputs are not random | Open. Owner decision 5 |
+| M8 | `Network/Socks5Live.hs`, `Network/Transport.hs`, `Hardening/TCP.hs`, `Security/RegressionAudit.hs` (CVE-1 file) | A missing dependency skips a check as a pass | Partly corrected (H2, H4). Open: `microsocks` is not in the development VM, so `socks5-live` prints a `SKIP` line and passes |
+| M13 | `tools/cmd/umbravox-vm/cmd_kyber.go`, `contrib/oracles/vm-kyber-oracle.nix` | The generator has no guest status file and would accept a truncated JSON file | Deferred: no gate runs the generator and, since H1, nothing consumes its output. It must be corrected before the generator is used again |
+| M18 | `tools/cmd/test-coqprime`, `tools/cmd/vm-smoke`, legacy gate code, `ci-overnight-verify.sh`, two `readCreateProcessWithExitCode` sites | No subprocess timeout | Open. Each is backstopped by the 600 s suite bound or by the CI job timeout. The liboqs harness itself is corrected (.08) |
+
+**LOW — recorded, open (hygiene)**
+
+L1 `hexDecode` drops a stray nibble; L2 malformed `SHA256SUMS` lines are
+skipped and unlisted files are unchecked; L3 the negative loop of
+`Crypto/Extracted/GCM.hs` has no `complete` check; L4 a wrong tag length is
+indistinguishable from an authentication failure in one wrapper; L5
+`Differential/Evidence.hs` prints hard-coded `PASS` lines (no caller); L6
+`assertNoPlaintextInTraffic` passes on an empty log; L7 two regression tests
+are string-presence checks; L8 documented report-only checks and greps that
+pass on a grep error in the aggregate `./uv check`; L9 `vm-smoke` `runStatus`
+and its hygiene walkers pass on unexpected input; L10 ignored errors in
+`fstar-eval` hex arguments and an unwritten results file; L13 lists the
+tests that were examined and found sound (L11 and L12 likewise: the
+`fstar-eval` script and the VM verdict handling are fail-closed).
+
+### 10.3 Defects found by the remediation
+
+These were hidden at the commencement revision because nothing executed the
+native programs, or, for D2, because the known-answer suite never ran. They
+are recorded as separate findings as the directive requires.
+
+- **D1 — liboqs signs with out-of-range ML-DSA secret keys. Open.** For the
+  six Wycheproof `InvalidPrivateKey` signing vectors (ML-DSA-44 tc 52 and 53,
+  ML-DSA-65 tc 56 and 57, ML-DSA-87 tc 47 and 48) the library completes the
+  signature in every build. The corrected harness reports these vectors as
+  deviations, never as passes, so the gate exits non-zero. FIPS 204 does not
+  require a signer to validate its own secret key, and the expectation of the
+  corpus is a question for upstream: owner decision 1.
+- **D2 — the pure-Haskell ML-KEM-768 was not FIPS 203. Corrected.**
+  `mlkemKeyGen` hashed `d` instead of `d ‖ Byte(3)`, and `sampleMatrix`
+  derived `A[i][j]` from `ρ ‖ i ‖ j` instead of `ρ ‖ j ‖ i`. All 386 known
+  answers of the corpus failed; after the two-line correction in
+  `src/UmbraVox/Crypto/MLKEM.hs` all 386 match (100 key generations, 133
+  encapsulations, 153 decapsulations, 22 of them implicit rejections). Before
+  the correction the primitive was exercised only by round trips, which a
+  transposed matrix and a different noise seed do not disturb. The reference
+  for the correction was the vendored `mlkem-native` reference code.
+- **D3 — `mlkemEncaps` does not reject a non-canonical encapsulation key.**
+  Open. FIPS 203 requires `K-PKE.Encrypt` to fail when a coefficient decoded
+  with 12 bits is at least `q`; liboqs rejects such a key
+  (`PUBLIC_KEY_MODULUS_CHECK`), the Haskell function has no failure channel
+  (13 call sites). Owner decision 3.
+- **D4 — `app-startup`, "process boot restart preserves fingerprint". Open,
+  not from this remediation.** Since M17 (commit `4f14c5f6`, ephemeral
+  identity by default) a child process that boots with the default
+  configuration gets a new identity on every boot; the test encodes a
+  persistent identity. It is the open item 11 of the status register. The
+  correction of H2 removed the exit-139 skip that could have hidden it.
+  Owner decision 4.
+  - **D5 — the `required` test group stalls intermittently in one suite. Open,
+    not from this remediation; the cause is not established.** In some group
+    runs the thread of one suite stops making progress until the harness
+    abandons it at the 600 s bound (`FAIL: suite '<name>' exceeded timeout
+    (600s) — abandoning suite thread (likely hang)`); the remaining suites
+    then run normally, and other runs of the same tree complete without any
+    suite timeout. The suite differs from run to run (`vectors-mlkem-kat`,
+    `identity-startup`, `chat-groups`, `tui-paths`, `unicode`,
+    `m11-high-sc2`), and every suite that stalled passes when it is run alone
+    (`unicode`: 6 of 6 in 100 s). It predates this remediation: the run of
+    record of M40.87 already had `unicode` at the bound. It is not fail-open
+    (the abandoned suite is counted as a FAIL), but it makes the gate
+    non-deterministic.
+  Evidence (dev VM of this repository, 2026-12-13 and 14, `required` group, 2
+  vCPUs, GHC 9.14.1):
+  - Run 1 (2026-12-13, 2,267 s): 149 suites, 3,781 tests passed, 11 FAIL
+    lines: the eight `tui-paths` failures, D4, and two suites at the bound
+    (`tui-paths`, `unicode`).
+  - Run with `+RTS -S` (23:17 to 00:21 UTC): three suites at the bound
+    (`tui-paths`, `unicode`, `m11-high-sc2`). 2.84 million garbage collections
+    took 87 s in total and the mutator accounts for 2,288 s of 3,817 s of wall
+    time; the rest is time in which no Haskell thread was running, and it
+    covers the three stalled suites (1,800 s). Garbage collection is not the
+    cause.
+  - Run with `-N1`: `unicode` at the bound again; one capability is not a
+    workaround.
+  - A pure allocation reproducer (about 195,000 collections in 240 s, four RTS
+    configurations) did not stall.
+  - A run of the M40.88 tree with the test log on guest-local tmpfs
+    (2026-12-14) stalled again, in `unicode`. Intervals of 150 s or more
+    before the next suite started: `fuzz` 216 s, `vectors-mlkem-kat` 311 s,
+    `unicode` 602 s, `m11-sidechannel` 160 s, `fuzz-connection` 401 s.
+  - Observed on the way, cause not shown: 24 file descriptors that an earlier
+    suite left open on `umbravox-ratchet-persist-test/counter`, and four
+    pipes.
+  Next steps, in order: run the group with `+RTS -l` and read the eventlog at
+  a stall (the event of the stalled thread tells whether it waits on an MVar,
+  an STM transaction, a foreign call or a timer), find the suite that leaves
+  the wait behind, correct it or the RTS options, and record the result here.
+  Owner decision 7.
+
+### 10.4 Red tests of the `required` group that are not from this remediation
+
+`tui-paths` (eight failures, status register item 10; in some group runs the
+  suite also reaches the 600 s bound, D5), `unicode` (only when its suite
+  stalls in a group run, D5; it passes alone), `app-startup` (D4), and the
+  `SKIP` line of `socks5-live` (M8). They are listed with the run of record in
+  section 9, item 19.
+
+### 10.5 Observations recorded for later work
+
+- In a binary built with `-fsanitize=address,undefined` by GCC 15.2, a heap
+  out-of-bounds store is reported first by UBSan's object-size check and a
+  leak by LeakSanitizer; a use-after-free write through a noinline helper is
+  reported by AddressSanitizer and signed overflow by UBSan. The gate
+  therefore builds an ASan+UBSan+LeakSanitizer configuration and a UBSan-only
+  one. Its fault-injection controls (a deliberate leak, a use-after-free
+  write, an undefined behaviour and a clean run) show that the three faults
+  are reported in the sanitized build, where each one fails the operation,
+  and leave no trace without a sanitizer — which is why the sanitized builds
+  exist; the clean control passes under the sanitizers.
+- The Wycheproof corpus keeps the shared-secret field under `"K"`; key
+  generation groups carry no `flags`.
 
 ---
 

@@ -50,6 +50,13 @@ let
     gdb
     valgrind
     coq
+    # UVX-SEC-001: the oracle assurance gate (scripts/oracle-wycheproof.sh,
+    # `./uv check oracle-assurance`) builds the vendored liboqs test programs
+    # with cmake and runs the Python Wycheproof harness in this VM.  Python is
+    # confined to that vendored third-party test tree; no UmbraVOX code is
+    # written in it.
+    cmake
+    python3
   ] ++ coqStdlib ++ coqPrime ++ coqBignums ++ fiatCrypto ++ (with pkgs; [
     tlaplus
     fstar

@@ -2479,14 +2479,44 @@ No entry is assurance by itself; the release gate is
   the logic; it entered with `94662d924ecd` (PR #2373) and `e0de251b6b43`
   (PR #2378); no upstream report or fix was found.  Filing it is the owner's
   action.
-- **State of this entry:** documentation and baseline only (WP-01).  The
-  remediation (WP-02 to WP-14) and the human review (WP-15) are open; see
-  "Known open work" item 12.
+- **Remediation (WP-02 to WP-14, 2026-12-13/14; record sections 6, 9 and
+  10):** native outcome contract (seven outcomes, exit statuses 0 to 6,
+  completion and comparison flags) in `oqsvec_result.h`;
+  `wycheproof_outcome.py` supervises every native process and classifies on
+  the contract, never on an exit status, without `assert` statements;
+  regression matrix RT-01 to RT-40 (60 self-tests with subprocess doubles,
+  controlled native integration and fault-injection controls); the pinned
+  Wycheproof corpus vendored (21 files, 2,517 vectors) and executed in debug,
+  release, ASan+UBSan+LeakSanitizer and UBSan builds; mandatory gate `./uv
+  check oracle-assurance`, part of `./uv check` and of the nightly workflow.
+- **Verified in the dev VM (component results, not the gate):** `cabal build
+  all` clean; oracle gate run of record 2026-12-13, 18:40 to 18:51 UTC:
+  manifest 6,665 of 6,665, self-test 60 of 60 for 8 algorithms, per native
+  build 3,163 cases executed, 3,151 passed, 0 failed, 12 deviations (D1), 0
+  skipped; exit 1 from D1 alone. `./uv build` passed through the wrapper
+  (20:18 to 20:20 UTC). `./uv test` and `./uv check` have not yet run through
+  the wrapper on the committed tree.
+- **Cross-oracle audit (WP-11):** 4 HIGH, 18 MEDIUM, 13 LOW. Corrected: H1-H4,
+  M4, M9-M12, M14-M17. Open: M1, M2, M3, M5, M6, M7, M8 (partly), M18; M13
+  deferred.
+- **Defects found on the way:** D2 corrected (the pure-Haskell ML-KEM-768 was
+  not FIPS 203: 0 of 386 known answers matched, 386 of 386 now; new suite
+  `vectors-mlkem-kat`). Open: D1 (liboqs signs with out-of-range ML-DSA secret
+  keys), D3 (`mlkemEncaps` has no range check), D4 (= item 11), D5
+  (intermittent stall of a `required` suite, item 13).
+- **State of this entry:** remediation in the tree; production release stays
+  blocked. Open: (a) the owner's decision on D1, which keeps the oracle gate
+  non-zero; (b) the wrapper gates on the committed tree; (c) the open audit
+  findings; (d) the hosted run of the gate; (e) the upstream report and WP-15.
+  See "Known open work" item 12. Handoff notes:
+  `doc/recovery/HANDOFF-2026-12-14.md`.
 
 ## Tests added (must pass through `./uv` before any claim)
 
 | Suite | Coverage |
 |---|---|
+| `vectors-mlkem-kat` | pure-Haskell ML-KEM-768 against 386 known answers of the pinned Wycheproof corpus (100 key generations, 133 encapsulations, 153 decapsulations, 22 implicit rejections); a missing input file is a FAIL |
+| `./uv check oracle-assurance` (gate, not a suite) | vendored liboqs x Wycheproof: native outcome contract, subprocess doubles, fault-injection controls, sanitizer builds, offline pinned corpus; non-zero on any failure, skip, timeout or documented deviation |
 | `build-profile` | allowlist/exclusion invariants, profile-aware gate |
 | `mvp-gate` | default config valid; PEX, Swing/Promiscuous, PEX discovery rejected in strict builds |
 | `identity-startup` | first launch creates store, restart preserves identity and contacts, wrong passphrase fails closed |
@@ -2615,11 +2645,14 @@ pass; a missing capability is a red gate, not a skip).
    the wrapper on 2026-12-13 (149 suites, 27 minutes; the M40.86 run
    was cut in its 137th suite).  Still red in it, none
    from M40.87: `tui-paths` (eight failures, recorded under M40.86);
-   `unicode` at the 600 s bound; `app-startup`, `process boot restart
+   `unicode` when its suite stalls in a group run (item 13); `app-startup`, `process boot restart
    preserves fingerprint` (item 11); `dht-transport` failed in one
    group run (the session VM, 3/6) and passed in another and alone
    (cause not known, not bisected; M40.87 changes nothing under
    `Network/`).
+   On the M40.88 tree (2026-12-13) the group ran in 2,267 s with 3,781 tests
+   passed and 11 FAIL lines: the eight, item 11, and two suites at the bound
+   (item 13).
 11. `app-startup`: a child process that boots with the default
    configuration gets a new random identity every time, because
    `initializeLocalIdentity` keeps the identity in the storage
@@ -2631,9 +2664,23 @@ pass; a missing capability is a red gate, not a skip).
     vendored liboqs Wycheproof harness counts abnormal and unrelated native
     failures as expected rejections (GitHub issue #1).  Accepted 2026-12-13
     as P1; production release is blocked until the remediation of directive
-    UVX-SEC-001 is complete and independently reviewed.  Open at this
-    revision: WP-02 to WP-15 — the native outcome contract, strict
-    supervision and classification, regression matrix RT-01 to RT-40, the
-    offline pinned corpus, sanitizer and differential runs, the cross-oracle
-    audit (WP-11), the mandatory gate (WP-12) and the human review (WP-15);
-    the owner files the upstream report.
+    UVX-SEC-001 is complete and independently reviewed.      Remediated in the tree on 2026-12-13/14 (WP-02 to WP-14; see the entry
+    above); the gate `./uv check oracle-assurance` is part of `./uv check` and
+    exits non-zero while D1 is undecided. Open: the owner's decision on D1;
+    `./uv test` and `./uv check` through the wrapper on the committed tree
+    (not yet run; the component results are in the record, section 9); the
+    hosted run of the gate; the open audit findings (M1, M2, M3, M5, M6, M7,
+    M8 in part, M18); the upstream report; WP-15. Handoff notes:
+    `doc/recovery/HANDOFF-2026-12-14.md`.
+13. **Intermittent stall of a `required` suite (finding D5 of
+    `doc/UVX-SEC-001-ORACLE-ASSURANCE.md`, section 10.3; not from M40.88).**
+    In some group runs the thread of one suite stops making progress until the
+    harness abandons it at the 600 s bound (a named FAIL); the suite differs
+    from run to run (`tui-paths`, `unicode`, `m11-high-sc2`,
+    `vectors-mlkem-kat`, `identity-startup`, `chat-groups`) and passes alone.
+    Not garbage collection (the `-S` run: 2.84 million collections, 87 s in
+    total), not the number of capabilities (`-N1`), not the log on the 9p
+    share. A run of the M40.88 tree with the test log on guest-local tmpfs
+    (2026-12-14) stalled again, in `unicode`. The cause is not established.
+    Next step: a run with `+RTS -l` and the eventlog read at a stall. Not
+    fail-open, but the gate is non-deterministic until it is corrected.

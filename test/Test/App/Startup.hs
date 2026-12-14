@@ -29,7 +29,7 @@ import System.Process
 import System.Timeout (timeout)
 
 import Test.TUI.Sim.Util (mkTestConfig)
-import Test.Util (assertEq, getProjectTmpDir)
+import Test.Util (assertEq, captureSync, getProjectTmpDir)
 import UmbraVox.App.Startup
     ( newDefaultAppConfig, initializeLocalIdentity, applyPersistenceAnswer
     , refreshPackagedPluginCatalog, refreshTransportProviderCatalog
@@ -61,10 +61,10 @@ runTests = do
     prefYesOk <- testApplyPersistenceAnswerYesPersistsIntentWithoutHealthyDB
     anthonyReady <- hasAnthony
     dbResults <- case anthonyReady of
-        Nothing -> do
-            putStrLn "  SKIP: anthony bootstrap unavailable"
-            (:[]) <$> testRestorePersistentStateFailureDisablesPersistence
-        Just () -> sequence
+        Left e -> do
+            putStrLn ("  FAIL: the storage bootstrap probe raised an exception: " ++ show e)
+            pure [False]
+        Right () -> sequence
             [ testRestorePersistentStateSessions
             , testResolvePersistencePreference
             , testRestorePersistentStatePreservesConversationIds
@@ -444,20 +444,23 @@ testLiveTerminalBootPath = do
     scriptPath <- findExecutable "script"
     case scriptPath of
         Nothing -> do
-            putStrLn "  SKIP: script PTY helper unavailable"
-            pure True
+            putStrLn "  FAIL: script PTY helper unavailable: the live terminal boot path cannot be exercised"
+            putStrLn "        (a required check that cannot run is a failure, never a skip)"
+            pure False
         Just scriptBin -> do
             hasTTY <- doesFileExist "/dev/tty"
             if not hasTTY
                 then do
-                    putStrLn "  SKIP: no /dev/tty available (headless/VM environment)"
-                    pure True
+                    putStrLn "  FAIL: no /dev/tty available: the live terminal boot path cannot be exercised"
+                    putStrLn "        (a required check that cannot run is a failure, never a skip)"
+                    pure False
                 else do
                     helperReady <- probeScriptHelper scriptBin
                     if not helperReady
                         then do
-                            putStrLn "  SKIP: script PTY helper is unstable in this environment"
-                            pure True
+                            putStrLn "  FAIL: the script PTY helper control failed: the live terminal boot path"
+                            putStrLn "        cannot be exercised (a required check that cannot run is a failure)"
+                            pure False
                         else do
                             tmp <- getProjectTmpDir
                             let homeDir = tmp </> "umbravox-live-terminal-home"
@@ -485,27 +488,26 @@ testLiveTerminalBootPath = do
                                 Nothing ->
                                     assertEq "live terminal boot path exits before timeout" True False
                                 Just (exitCode, stdoutText, stderrText) -> do
-                                    if exitCode == ExitFailure 139
-                                        then do
-                                            putStrLn "  SKIP: script PTY helper is unstable in this environment"
-                                            pure True
-                                        else do
-                                            ok1 <- assertEq "live terminal boot path exit code" ExitSuccess exitCode
-                                            ok2 <- assertEq ("live terminal boot path skips prompt after persistence re"
-                                                    <> "membered") False
-                                                ("Enable persistent storage?" `isInfixOf` stdoutText)
-                                            ok3 <- assertEq "live terminal boot path initializes DB" True
-                                                ("Initializing database..." `isInfixOf` stdoutText)
-                                            ok4 <- assertEq "live terminal boot path restores conversations" True
-                                                ("Storage: persistent mode (2 conversations restored)"
-                                                    `isInfixOf` stdoutText)
-                                            ok5 <- assertEq "live terminal boot path reaches clean quit" True
-                                                ("Goodbye." `isInfixOf` stdoutText)
-                                            ok6 <- assertEq "live terminal boot path keeps fingerprint stable"
-                                                (fingerprint (ikX25519Public ik1))
-                                                (fingerprint (ikX25519Public ik2))
-                                            ok7 <- assertEq "live terminal boot path keeps stderr empty" "" stderrText
-                                            pure (and [ok1, ok2, ok3, ok4, ok5, ok6, ok7])
+                                    -- The helper control passed above, so every exit status
+                                    -- of the application is its own verdict: a signal death
+                                    -- (139 and alike) is a failure of the application under
+                                    -- test, never an environment skip (UVX-SEC-001.11, audit H2).
+                                    ok1 <- assertEq "live terminal boot path exit code" ExitSuccess exitCode
+                                    ok2 <- assertEq ("live terminal boot path skips prompt after persistence re"
+                                            <> "membered") False
+                                        ("Enable persistent storage?" `isInfixOf` stdoutText)
+                                    ok3 <- assertEq "live terminal boot path initializes DB" True
+                                        ("Initializing database..." `isInfixOf` stdoutText)
+                                    ok4 <- assertEq "live terminal boot path restores conversations" True
+                                        ("Storage: persistent mode (2 conversations restored)"
+                                            `isInfixOf` stdoutText)
+                                    ok5 <- assertEq "live terminal boot path reaches clean quit" True
+                                        ("Goodbye." `isInfixOf` stdoutText)
+                                    ok6 <- assertEq "live terminal boot path keeps fingerprint stable"
+                                        (fingerprint (ikX25519Public ik1))
+                                        (fingerprint (ikX25519Public ik2))
+                                    ok7 <- assertEq "live terminal boot path keeps stderr empty" "" stderrText
+                                    pure (and [ok1, ok2, ok3, ok4, ok5, ok6, ok7])
 
 testRestorePersistentStateFailureDisablesPersistence :: IO Bool
 testRestorePersistentStateFailureDisablesPersistence = do
@@ -545,16 +547,17 @@ restoredHistories sessions = fmap Map.fromList $
         hist <- readIORef (siHistory si)
         pure (siPeerName si, hist)
 
-hasAnthony :: IO (Maybe ())
+-- | Opens, writes to and closes a probe database.  An exception is returned to
+-- the caller as evidence of a storage failure, never treated as a skip
+-- (UVX-SEC-001.11, audit H4).
+hasAnthony :: IO (Either SomeException ())
 hasAnthony = do
     tmp <- getProjectTmpDir
     let path = tmp </> "umbravox-anthony-probe-startup.db"
-    result <- ((do
+    result <- captureSync $ do
         db <- openDB path
         saveSetting db "__probe__" "ok"
         closeDB db
-        pure (Just ()))
-        `catch` \(_ :: SomeException) -> pure Nothing)
     cleanup path
     pure result
 

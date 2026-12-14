@@ -16,7 +16,7 @@ echo ""
 
 # 1. Pre-release checks (8 gates)
 echo -e "${BLUE}[1/6]${NC} Pre-release checks..."
-if ./uv check pre-release > /dev/null 2>&1; then
+if timeout 7200 ./uv check pre-release > /dev/null 2>&1; then
     echo -e "  ${GREEN}PASS${NC} (8/8 gates)"
     ((PASS++))
 else
@@ -26,7 +26,7 @@ fi
 
 # 2. Full differential test suite
 echo -e "${BLUE}[2/6]${NC} Differential testing (34 suites)..."
-if cabal test umbravox-test --test-options='differential-oracle' > /dev/null 2>&1; then
+if timeout 7200 cabal test umbravox-test --test-options='differential-oracle' > /dev/null 2>&1; then
     echo -e "  ${GREEN}PASS${NC}"
     ((PASS++))
 else
@@ -46,8 +46,8 @@ fi
 
 # 4. Coq verification (all files)
 echo -e "${BLUE}[4/6]${NC} Coq verification (6 files)..."
-if make -C test/evidence/formal-proofs/coq clean > /dev/null 2>&1 && \
-   make -C test/evidence/formal-proofs/coq > /dev/null 2>&1; then
+if timeout 900 make -C test/evidence/formal-proofs/coq clean > /dev/null 2>&1 && \
+   timeout 3600 make -C test/evidence/formal-proofs/coq > /dev/null 2>&1; then
     echo -e "  ${GREEN}PASS${NC}"
     ((PASS++))
 else
@@ -55,7 +55,7 @@ else
     ((FAIL++))
 fi
 
-# 5. F* verification (optional — requires high z3rlimit, may take 30+ min)
+# 5. F* verification (mandatory; requires high z3rlimit, may take 30+ min)
 echo -e "${BLUE}[5/6]${NC} F* verification..."
 if command -v fstar.exe > /dev/null 2>&1; then
     fstar_bin=$(find dist-newstyle -name fstar-verify -type f -path '*/build/*' 2>/dev/null | head -1)
@@ -68,17 +68,17 @@ if command -v fstar.exe > /dev/null 2>&1; then
             ((FAIL++))
         fi
     else
-        echo -e "  SKIP (fstar-verify binary not built)"
-        ((SKIP++))
+        echo -e "  ${RED}FAIL${NC} (fstar-verify binary not built: a required check that cannot run is a failure)"
+        ((FAIL++))
     fi
 else
-    echo -e "  SKIP (fstar.exe not available)"
-    ((SKIP++))
+    echo -e "  ${RED}FAIL${NC} (fstar.exe not available: a required check that cannot run is a failure)"
+    ((FAIL++))
 fi
 
 # 6. Evidence integrity
 echo -e "${BLUE}[6/6]${NC} Evidence integrity..."
-if bash test/evidence/formal-proofs/check-external-evidence.sh > /dev/null 2>&1; then
+if timeout 600 bash test/evidence/formal-proofs/check-external-evidence.sh > /dev/null 2>&1; then
     echo -e "  ${GREEN}PASS${NC}"
     ((PASS++))
 else
@@ -92,7 +92,9 @@ echo -e "  Pass: ${GREEN}$PASS${NC}  Fail: ${RED}$FAIL${NC}  Skip: $SKIP"
 echo "  Finished: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
 echo ""
 
-if [ "$FAIL" -gt 0 ]; then
+# No step may skip any more (UVX-SEC-001.11, audit M14): the counter stays at
+# zero and is checked anyway, so that a reintroduced skip can never pass.
+if [ "$FAIL" -gt 0 ] || [ "$SKIP" -gt 0 ]; then
     echo -e "${RED}CI OVERNIGHT VERIFICATION FAILED${NC}"
     exit 1
 else

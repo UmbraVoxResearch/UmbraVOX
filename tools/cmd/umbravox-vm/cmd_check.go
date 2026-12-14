@@ -2,6 +2,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -17,9 +18,10 @@ import (
 
 // runCheck handles: uv check [GATE] [--fix] [--direct]
 // Gates: lint, format, license, complexity, isa-baseline, generated-headers,
-// generated-drift, extracted-drift, assurance, pre-release, sbom
+// generated-drift, extracted-drift, assurance, oracle-assurance, pre-release, sbom
 // No arg = run all gates.
 // --direct is accepted as a no-op: check already runs on the host.
+// oracle-assurance runs in the dev VM (it builds the vendored liboqs).
 func runCheck(args []string) int {
 	fix := false
 	var gate string
@@ -54,12 +56,14 @@ func runCheck(args []string) int {
 			return checkExtractedDrift()
 		case "assurance":
 			return checkAssurance()
+		case "oracle-assurance":
+			return checkOracleAssurance()
 		case "pre-release":
 			return checkPreRelease()
 		case "sbom":
 			return checkSBOM()
 		default:
-			fmt.Fprintf(os.Stderr, "Unknown check gate: %s\nAvailable: lint, format, license, complexity, isa-baseline, generated-headers, generated-drift, extracted-drift, assurance, pre-release, sbom\n", gate)
+			fmt.Fprintf(os.Stderr, "Unknown check gate: %s\nAvailable: lint, format, license, complexity, isa-baseline, generated-headers, generated-drift, extracted-drift, assurance, oracle-assurance, pre-release, sbom\n", gate)
 			return 2
 		}
 	}
@@ -98,6 +102,13 @@ func runCheck(args []string) int {
 	if c := checkAssurance(); c != 0 {
 		code = c
 	}
+	// UVX-SEC-001: the cryptographic oracle gate is never report-only.  It
+	// fails on any vector failure, sanitizer finding, missing binary,
+	// unexpected skip, integrity mismatch and on every documented deviation
+	// (an open finding is never a pass).
+	if c := checkOracleAssurance(); c != 0 {
+		code = c
+	}
 	if c := checkSBOM(); c != 0 {
 		code = c
 	}
@@ -105,6 +116,48 @@ func runCheck(args []string) int {
 		log.Info(tag, "Development diagnostics completed; report-only and missing optional checks are not release evidence.")
 	}
 	return code
+}
+
+// checkOracleAssurance runs scripts/oracle-wycheproof.sh in the dev VM
+// (UVX-SEC-001): four generic-C builds of the vendored liboqs, the pinned
+// Wycheproof corpus against each, the harness regression matrix under
+// python3 and python3 -O, and real fault-injection controls.  The exit
+// status of the guest command is the verdict; nothing here relaxes it.
+func checkOracleAssurance() int {
+	log.Info(tag, "Checking oracle assurance (liboqs x Wycheproof, sanitizer builds, fault controls)...")
+	// The source disk carries no .git: the revision under test is stated here
+	// and the gate refuses to run without it.
+	cmd := fmt.Sprintf("export UMBRAVOX_SOURCE_REVISION=%s; bash scripts/oracle-wycheproof.sh 2>&1",
+		sourceRevision())
+	if code := execInVM(cmd, qemu.ProfileDev, 60*time.Minute); code != 0 {
+		log.Fail(tag, "Oracle assurance gate failed: a vector failed, a sanitizer reported, an outcome was abnormal, or a documented deviation is open (never a pass)")
+		return code
+	}
+	log.OK(tag, "Oracle assurance OK")
+	return 0
+}
+
+// sourceRevision names the sources under test for in-VM evidence: the
+// checked-out commit, marked "+dirty" while the tree holds uncommitted or
+// untracked changes, so that evidence never claims a clean revision it does
+// not have.
+func sourceRevision() string {
+	repoRoot, err := repo.Root()
+	if err != nil {
+		return "unavailable"
+	}
+	rev, err := exec.Command("git", "-C", repoRoot, "rev-parse", "HEAD").Output()
+	if err != nil {
+		return "unavailable"
+	}
+	status, err := exec.Command("git", "-C", repoRoot, "status", "--porcelain").Output()
+	if err != nil {
+		return "unavailable"
+	}
+	if len(bytes.TrimSpace(status)) > 0 {
+		return strings.TrimSpace(string(rev)) + "+dirty"
+	}
+	return strings.TrimSpace(string(rev))
 }
 
 func checkLint() int {
@@ -470,57 +523,71 @@ func checkAssurance() int {
 		return 1
 	}
 
-	// 3. Check for bounded MVP statement in roadmap (if roadmap exists).
-	if _, err := os.Stat(roadmap); err == nil {
-		roadmapData, err := os.ReadFile(roadmap)
-		if err != nil {
-			log.Fail(tag, fmt.Sprintf("Cannot read doc/assurance-roadmap.md: %v", err))
-			return 1
-		}
-		if !contains(string(roadmapData), "## Bounded MVP Assurance Statement") {
-			log.Fail(tag, "Missing section: '## Bounded MVP Assurance Statement' in doc/assurance-roadmap.md")
-			return 1
-		}
+	// 3. Check for bounded MVP statement in roadmap.  A missing roadmap is a
+	// check that cannot be performed, not a pass (UVX-SEC-001.11 / audit M11).
+	if _, err := os.Stat(roadmap); err != nil {
+		log.Fail(tag, fmt.Sprintf("Missing: doc/assurance-roadmap.md (the bounded MVP statement cannot be checked)"))
+		return 1
+	}
+	roadmapData, err := os.ReadFile(roadmap)
+	if err != nil {
+		log.Fail(tag, fmt.Sprintf("Cannot read doc/assurance-roadmap.md: %v", err))
+		return 1
+	}
+	if !contains(string(roadmapData), "## Bounded MVP Assurance Statement") {
+		log.Fail(tag, "Missing section: '## Bounded MVP Assurance Statement' in doc/assurance-roadmap.md")
+		return 1
 	}
 
 	// 4. Staleness check via git: matrix must be at least as recent as any
 	// material change under src/UmbraVox/Crypto or src/UmbraVox/Storage/Encryption.hs.
+	// The check fails when it cannot be performed: without git, outside a
+	// work tree, or with a path that has no commit, "unknown" is not a pass.
 	cryptoPaths := []string{
 		"src/UmbraVox/Crypto",
 		"src/UmbraVox/Storage/Encryption.hs",
 	}
 
-	if _, err := exec.LookPath("git"); err == nil {
-		// Confirm we are inside a work-tree.
-		check := exec.Command("git", "-C", repoRoot, "rev-parse", "--is-inside-work-tree")
-		if check.Run() == nil {
-			matrixHash, matrixTS := gitLastCommit(repoRoot, "doc/assurance-matrix.md")
-			if matrixHash != "" {
-				var latestHash string
-				var latestTS int64
-				for _, p := range cryptoPaths {
-					full := filepath.Join(repoRoot, filepath.FromSlash(p))
-					if _, err := os.Stat(full); err != nil {
-						continue
-					}
-					h, ts := gitLastCommit(repoRoot, p)
-					if h != "" && ts > latestTS {
-						latestHash = h
-						latestTS = ts
-					}
-				}
-
-				if latestHash != "" && latestTS > matrixTS {
-					log.Fail(tag, "Stale: doc/assurance-matrix.md was last updated before the most recent crypto source change.")
-					matrixDate := gitCommitDate(repoRoot, matrixHash)
-					cryptoDate := gitCommitDate(repoRoot, latestHash)
-					fmt.Fprintf(os.Stderr, "  Matrix last updated: %s\n", matrixDate)
-					fmt.Fprintf(os.Stderr, "  Crypto last changed: %s\n", cryptoDate)
-					fmt.Fprintf(os.Stderr, "  Update the assurance matrix to reflect any material changes.\n")
-					return 1
-				}
-			}
+	if _, err := exec.LookPath("git"); err != nil {
+		log.Fail(tag, "git is not available: the assurance matrix staleness check cannot be performed")
+		return 1
+	}
+	check := exec.Command("git", "-C", repoRoot, "rev-parse", "--is-inside-work-tree")
+	if out, err := check.CombinedOutput(); err != nil || strings.TrimSpace(string(out)) != "true" {
+		log.Fail(tag, fmt.Sprintf("not a git work tree: the assurance matrix staleness check cannot be performed (%v)", err))
+		return 1
+	}
+	matrixHash, matrixTS := gitLastCommit(repoRoot, "doc/assurance-matrix.md")
+	if matrixHash == "" {
+		log.Fail(tag, "doc/assurance-matrix.md has no commit: the staleness check cannot be performed")
+		return 1
+	}
+	var latestHash string
+	var latestTS int64
+	for _, p := range cryptoPaths {
+		full := filepath.Join(repoRoot, filepath.FromSlash(p))
+		if _, err := os.Stat(full); err != nil {
+			continue
 		}
+		h, ts := gitLastCommit(repoRoot, p)
+		if h != "" && ts > latestTS {
+			latestHash = h
+			latestTS = ts
+		}
+	}
+	if len(cryptoPaths) == 0 || latestHash == "" {
+		log.Fail(tag, "the crypto sources have no commit: the staleness check cannot be performed")
+		return 1
+	}
+
+	if latestTS > matrixTS {
+		log.Fail(tag, "Stale: doc/assurance-matrix.md was last updated before the most recent crypto source change.")
+		matrixDate := gitCommitDate(repoRoot, matrixHash)
+		cryptoDate := gitCommitDate(repoRoot, latestHash)
+		fmt.Fprintf(os.Stderr, "  Matrix last updated: %s\n", matrixDate)
+		fmt.Fprintf(os.Stderr, "  Crypto last changed: %s\n", cryptoDate)
+		fmt.Fprintf(os.Stderr, "  Update the assurance matrix to reflect any material changes.\n")
+		return 1
 	}
 
 	log.OK(tag, "Assurance: passed")

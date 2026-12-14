@@ -84,9 +84,29 @@ doc/UVX-SEC-001-ORACLE-ASSURANCE.md. Status: [ ] pending, [~] in progress, [x] d
          workflow or VM invokes it), so no existing assurance evidence depends on it
        - Upstream liboqs main b1cbbb10 still has the defect; no upstream report exists
        - nix/oracles/liboqs-pin.json records rev "main" instead of the vendored commit
-[ ] UVX-SEC-001.b Remediation (WP-02 ... WP-14): native outcome contract, strict Python
+[~] UVX-SEC-001.b Remediation (WP-02 ... WP-14): native outcome contract, strict Python
        supervision and classification, regression matrix RT-01 ... RT-40, offline pinned
        corpus, sanitizer runs, cross-oracle audit (WP-11), mandatory gate (WP-12)
+       - Done: WP-02 to WP-10 and WP-13 (record, sections 6, 9 and 10 of the directive
+         record); `./uv check oracle-assurance` is part of `./uv check` and of the
+         nightly workflow (WP-12). The hosted workflow has not run it yet.
+       - Audit (WP-11): 4 HIGH, 18 MEDIUM, 13 LOW. Corrected: H1-H4, M4, M9-M12,
+         M14-M17. Corrected on the way: D2, the pure-Haskell ML-KEM-768 was not
+         FIPS 203 (0 of 386 known answers matched; 386 of 386 now).
+       - Still open, so this item is not done: D1, D3, D4, M1, M2, M3, M5, M6, M7,
+         M8 (partly), M13 (deferred), M18, L1-L13, and D5 (not from this
+         remediation). See UVX-SEC-001.e.
+[ ] UVX-SEC-001.e Close what the remediation left open (owner decisions 1 and 5 of
+       section 8 of the directive record): D1 (liboqs signs with out-of-range ML-DSA
+       secret keys; the oracle gate stays non-zero until it is decided), D3 (ML-KEM
+       encapsulation-key range check), D4 (default identity, item 11 of the status
+       register), the blanket "any exception = rejected" negative tests (M1), the
+       assertions true on every branch (M2), the tautological differentials over
+       placeholder C (M3, closes with the extraction of the primitives), the optional
+       oracle vectors of the differential-oracle suites (M5), always-Nothing X25519 (M6),
+       the weak property generator (M7), the remaining dependency skips (M8), and the
+       Kyber generator before it is used again (M13); and D5 (an intermittent
+       stall of one `required` suite; next step an eventlog run)
 [ ] UVX-SEC-001.c Owner: file the upstream report and offer the patch to
        open-quantum-safe/liboqs (crediting jiliheng0123); close issue #1 only after d
 [ ] UVX-SEC-001.d Independent engineering and cryptographic review (WP-15; not an AI)

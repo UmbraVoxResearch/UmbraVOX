@@ -1,14 +1,14 @@
 -- SPDX-License-Identifier: Apache-2.0
 -- | Tests for UmbraVox.Storage.Anthony
 --
--- If anthony cannot be bootstrapped, all tests are
--- gracefully skipped (prints SKIP and returns True).
+-- Fails closed (UVX-SEC-001.11, audit H4): a storage layer that raises an
+-- exception in the bootstrap probe fails this suite.  Nothing is skipped.
 module Test.Storage.Anthony (runTests) where
 
 import Control.Exception (SomeException, catch)
 import System.Directory (removeFile)
 import System.FilePath ((</>))
-import Test.Util (assertEq, getProjectTmpDir)
+import Test.Util (assertEq, captureSync, getProjectTmpDir)
 import UmbraVox.Storage.Anthony
     ( closeDB, openDB
     , savePeer, loadPeers
@@ -19,12 +19,12 @@ import UmbraVox.Storage.Anthony
 runTests :: IO Bool
 runTests = do
     putStrLn "Storage.Anthony"
-    ready <- hasAnthony
-    case ready of
-        Nothing -> do
-            putStrLn "  SKIP: anthony bootstrap unavailable"
-            pure True
-        Just () -> runAllTests
+    probe <- hasAnthony
+    case probe of
+        Left e -> do
+            putStrLn ("  FAIL: the storage bootstrap probe raised an exception: " ++ show e)
+            pure False
+        Right () -> runAllTests
 
 runAllTests :: IO Bool
 runAllTests = do
@@ -94,15 +94,16 @@ cleanup :: FilePath -> IO ()
 cleanup path = removeFile path
     `catch` (\(_ :: SomeException) -> pure ())
 
-hasAnthony :: IO (Maybe ())
+-- | Opens, writes to and closes a probe database.  An exception is returned to
+-- the caller as evidence of a storage failure, never treated as a skip
+-- (UVX-SEC-001.11, audit H4).
+hasAnthony :: IO (Either SomeException ())
 hasAnthony = do
     tmpDir <- getProjectTmpDir
     let dbFile = tmpDir </> "umbravox-anthony-probe.db"
-    result <- ((do
+    result <- captureSync $ do
         db <- openDB dbFile
         saveSetting db "__probe__" "ok"
         closeDB db
-        pure (Just ()))
-        `catch` \(_ :: SomeException) -> pure Nothing)
     cleanup dbFile
     pure result

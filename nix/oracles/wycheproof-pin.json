@@ -1,8 +1,8 @@
 {
   "name": "Wycheproof",
-  "owner": "google",
+  "owner": "C2SP",
   "repo": "wycheproof",
-  "description": "Google Project Wycheproof — edge-case test vectors for crypto implementations.",
+  "description": "Project Wycheproof (maintained under C2SP) - edge-case test vectors for crypto implementations.",
   "license": "Apache-2.0",
   "vectors": {
     "aes_gcm": "~300 vectors (nonce sizes, tag sizes, special GHASH cases)",
@@ -10,5 +10,11 @@
     "eddsa_ed25519": "~100 vectors (malleability, small subgroups, special R/S)",
     "hkdf": "~30 vectors"
   },
-  "note": "JSON format, loadable at test time without binary dependencies. Vectors specifically target implementation bugs that hand-written edge cases miss."
+  "note": "JSON format, loadable at test time without binary dependencies. Vectors specifically target implementation bugs that hand-written edge cases miss.",
+  "rev": "032b56abd1368843e4def50b4975032ec1ec7ba4",
+  "upstream_directory": "testvectors_v1",
+  "vendored": "contrib/oracles/vectors/wycheproof/032b56abd1368843e4def50b4975032ec1ec7ba4",
+  "pinned_corpus": "21 files, 2517 vectors (ML-KEM-512/768/1024, ML-DSA-44/65/87); PROVENANCE.md and SHA256SUMS in that directory",
+  "gate": "./uv check oracle-assurance",
+  "local_format_files": "test/vectors/wycheproof/*.json (generatorVersion umbravox-0.1, listed under 'vectors' above) are local files in the Wycheproof format, not upstream vectors; upstream vectors live only at 'vendored'"
 }
