@@ -1,3 +1,18 @@
+Owner decisions and wrapper gates (2026-12-14; UNRELEASED)
+- Wrapper gates on the committed tree 011f9ca1: ./uv build passed; ./uv test red with
+  known failures only (149 suites, 3,781 passed; eight tui-paths, unicode at the 600 s
+  bound (D5), app-startup (D4); socks5-live skipped); ./uv check red with known failures
+  only (complexity: four pre-existing entries; assurance matrix; SBOM; oracle-assurance:
+  3,163 cases per build, 0 failed, 12 deviations, all D1, clean source revision).
+- Owner decisions (doc/recovery/OWNER-DECISIONS.md): D1 allowlisted deviation with a
+  mandatory warning not to use liboqs ML-DSA unless fixed (liboqs conforms to FIPS 204;
+  Wycheproof is stricter; UmbraVOX does not use ML-DSA); D3 FIPS 203 key check now in
+  Haskell and in the extraction; D4 ephemeral development profile with tests of both the
+  ephemeral and the store path; D5 timeboxed before the charter work; T02 direction:
+  scrypt replaces the HKDF-SHA256 passphrase derivation of the identity store; open
+  audit findings fixed before the production MVP; the owner files the upstream report
+  (text: doc/upstream/liboqs-D1-issue.md). None implemented yet.
+
 UVX-SEC-001 (2026-12-13; UNRELEASED)
 - Accept GitHub issue #1: the vendored liboqs Wycheproof harness (contrib/oracles) counts abnormal and unrelated native failures as expected rejections. P1; production release blocked pending remediation and independent review.
 - doc/UVX-SEC-001-ORACLE-ASSURANCE.md: directive verbatim, baseline inventory, findings .01-.11 confirmed by source examination; no existing UmbraVOX evidence depends on the harness; upstream liboqs main still affected.

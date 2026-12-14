@@ -96,8 +96,14 @@ doc/UVX-SEC-001-ORACLE-ASSURANCE.md. Status: [ ] pending, [~] in progress, [x] d
        - Still open, so this item is not done: D1, D3, D4, M1, M2, M3, M5, M6, M7,
          M8 (partly), M13 (deferred), M18, L1-L13, and D5 (not from this
          remediation). See UVX-SEC-001.e.
-[ ] UVX-SEC-001.e Close what the remediation left open (owner decisions 1 and 5 of
-       section 8 of the directive record): D1 (liboqs signs with out-of-range ML-DSA
+[ ] UVX-SEC-001.e Close what the remediation left open. Owner decisions of
+       2026-12-14 (doc/recovery/OWNER-DECISIONS.md): D1 allowlisted deviation (12
+       cases) with the mandatory "do not use liboqs ML-DSA unless fixed" warning;
+       D3 check now in Haskell and again in the extraction; D4 ephemeral dev
+       profile, tests of both paths; D5 timeboxed before the charter work; audit
+       findings fixed before the production MVP (M1, M2, M6 first, then M5, M7,
+       M8, M18; M3 with the extractions; M13 deferred). Wrapper gates on 011f9ca1
+       (2026-12-14): red with the known failures only. Items: D1 (liboqs signs with out-of-range ML-DSA
        secret keys; the oracle gate stays non-zero until it is decided), D3 (ML-KEM
        encapsulation-key range check), D4 (default identity, item 11 of the status
        register), the blanket "any exception = rejected" negative tests (M1), the
@@ -108,8 +114,13 @@ doc/UVX-SEC-001-ORACLE-ASSURANCE.md. Status: [ ] pending, [~] in progress, [x] d
        Kyber generator before it is used again (M13); and D5 (an intermittent
        stall of one `required` suite; next step an eventlog run)
 [ ] UVX-SEC-001.c Owner: file the upstream report and offer the patch to
-       open-quantum-safe/liboqs (crediting jiliheng0123); close issue #1 only after d
+       open-quantum-safe/liboqs (crediting jiliheng0123); paste-ready text in
+       doc/upstream/liboqs-D1-issue.md (two issues); close issue #1 only after d
 [ ] UVX-SEC-001.d Independent engineering and cryptographic review (WP-15; not an AI)
+[ ] T02 Identity-store passphrase KDF: replace HKDF-SHA256 (no work factor) with
+       scrypt (RFC 7914), decided 2026-12-14: spec, Low*, extraction and review
+       as an additional primitive (PBKDF2-HMAC-SHA256 + Salsa20/8 + ROMix);
+       parameters from measurements (T07); store format version and migration
 
 ================================================================================
 M41: EPHEMERAL IDENTITY + KEY EXPORT/IMPORT (2026-06-15)

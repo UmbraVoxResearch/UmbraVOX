@@ -269,6 +269,19 @@ decisions and release authorization — **open, human**.
 
 ## 8. Owner decisions and actions outstanding
 
+**Decided by the owner on 2026-12-14** (binding text and evidence:
+`doc/recovery/OWNER-DECISIONS.md`, section "UVX-SEC-001 findings and T02"):
+item 1 (D1) allowlisted deviation with a mandatory warning; item 2 the owner
+files the report personally (text: `doc/upstream/liboqs-D1-issue.md`); item
+3 (D3) check added now in the Haskell ML-KEM-768 and again in the
+extraction; item 4 (D4) development profile ephemeral by default, tests
+cover both the ephemeral and the store path; item 5 the open audit findings
+are fixed before the production MVP (M3 with the extractions, M13
+deferred); item 7 (D5) timeboxed investigation before the charter work.
+Item 6 (WP-15, issue closure) remains open. Not yet implemented: the D1
+allowlist, the D3 check, the D4 tests, the audit fixes; until the D1
+allowlist lands, the gate still exits non-zero.
+
 1. **Finding D1 (section 10.3):** liboqs signs with out-of-range ML-DSA
    secret keys. Choose: accept it as a permanent, documented deviation; or
    require the vendored library to reject such keys (a change of library
@@ -600,9 +613,16 @@ Execution evidence:
   29 s. Exit status 1, from D1 alone (`oracle-assurance: FAIL: one or more
   corpus runs failed`). The same vectors give the pure-Haskell ML-KEM-768 386
   of 386 (D2).
-- Not yet done: the gate through `./uv check` on a clean checkout (source
-  revision without `+dirty`), which also exercises its publish step, and the
-  hosted workflow. Both are first actions after this commit.
+- Run of record through the wrapper (2026-12-14, `./uv check` on a clean
+  checkout of `011f9ca1`, source revision
+  `011f9ca1c33eff3fe7ef80fff3c314e7e568b62b` without `+dirty`): for each
+  native build (debug, release, ASan, UBSan) 3,163 cases executed, 3,151
+  passed, 0 failed, 12 deviations, 0 unsupported, 0 skipped; corpus revision
+  `032b56abd136`. The 12 deviations are D1 alone: the six `InvalidPrivateKey`
+  vectors, each in both signing modes (`sigGen_ext`, `sigGen_int`), outcome
+  `OPERATION_SUCCESS`. The gate exited non-zero for that reason only, and its
+  publish step copied the reports to `build/vm-output/oracle-assurance/`.
+- Not yet done: the hosted workflow.
 
 
 The hosted nightly job has not executed the gate: it is still stopped at its
@@ -695,11 +715,20 @@ Blocked, and to stay blocked:
 1. The oracle gate exits non-zero while D1 is undecided (by design).
 2. The `required` test group is red with the pre-existing failures of
    section 10.4.
-3. `./uv check` and the build: `./uv build` passed through the wrapper on 2026-12-13 (20:18 to 20:20 UTC; no
-   source file changed after it). `./uv test` and `./uv check` were not run
-   through the wrapper on this tree before this commit, which is made at the
-   owner's instruction; they are the first actions on the clean checkout
-   (section 13). Run instead, inside the dev VM, on the same sources: `cabal
+3. The wrapper gates on the committed tree `011f9ca1` (2026-12-14):
+   `./uv build` passed (status 0, no compiler error in the log; also
+   2026-12-13). `./uv test` failed with the known failures only: all 149
+   suites ran in 28.5 minutes, 3,781 passed, 10 FAIL lines (the eight of
+   `tui-paths`, `unicode` at the 600 s bound (D5), `app-startup` "process
+   boot restart preserves fingerprint" (D4)), one SKIP (`socks5-live`,
+   `microsocks` not in PATH); `dht-transport` passed. `./uv check` failed
+   with the known failures only: complexity (the four entries
+   `Compat.hs:249` 12, `DoubleRatchet.hs:481` 14, `Pin.hs:303` 14,
+   `CryptoGen.hs:1403` 9), the assurance matrix
+   (`doc/assurance-roadmap.md` missing), `oracle-assurance` (D1, item 12),
+   and the SBOM (not generated); lint, format, license, ISA baseline,
+   generated headers, generated drift and extracted drift passed. Earlier,
+   on the same sources inside the dev VM (component results): `cabal
    build all` clean with zero warnings; the `required` group in one complete
    run and five diagnostic runs (red with the pre-existing failures; stalled
    suites in section 10.3, D5); `./uv check isa-baseline` passed (428 objects,
@@ -822,7 +851,8 @@ These were hidden at the commencement revision because nothing executed the
 native programs, or, for D2, because the known-answer suite never ran. They
 are recorded as separate findings as the directive requires.
 
-- **D1 — liboqs signs with out-of-range ML-DSA secret keys. Open.** For the
+- **D1 — liboqs signs with out-of-range ML-DSA secret keys. Decided
+  2026-12-14 (allowlisted deviation with a warning; not yet implemented).** For the
   six Wycheproof `InvalidPrivateKey` signing vectors (ML-DSA-44 tc 52 and 53,
   ML-DSA-65 tc 56 and 57, ML-DSA-87 tc 47 and 48) the library completes the
   signature in every build. The corrected harness reports these vectors as
@@ -839,19 +869,22 @@ are recorded as separate findings as the directive requires.
   transposed matrix and a different noise seed do not disturb. The reference
   for the correction was the vendored `mlkem-native` reference code.
 - **D3 — `mlkemEncaps` does not reject a non-canonical encapsulation key.**
-  Open. FIPS 203 requires `K-PKE.Encrypt` to fail when a coefficient decoded
+  Decided 2026-12-14: the check is added now in Haskell and again in the
+  extraction; not yet implemented. FIPS 203 requires `K-PKE.Encrypt` to fail when a coefficient decoded
   with 12 bits is at least `q`; liboqs rejects such a key
   (`PUBLIC_KEY_MODULUS_CHECK`), the Haskell function has no failure channel
   (13 call sites). Owner decision 3.
-- **D4 — `app-startup`, "process boot restart preserves fingerprint". Open,
-  not from this remediation.** Since M17 (commit `4f14c5f6`, ephemeral
+- **D4 — `app-startup`, "process boot restart preserves fingerprint". Decided
+  2026-12-14 (ephemeral development profile, as in M41; the test is replaced
+  by tests of both paths); not yet implemented; not from this remediation.** Since M17 (commit `4f14c5f6`, ephemeral
   identity by default) a child process that boots with the default
   configuration gets a new identity on every boot; the test encodes a
   persistent identity. It is the open item 11 of the status register. The
   correction of H2 removed the exit-139 skip that could have hidden it.
   Owner decision 4.
   - **D5 — the `required` test group stalls intermittently in one suite. Open,
-    not from this remediation; the cause is not established.** In some group
+    not from this remediation; the cause is not established. Owner decision
+    2026-12-14: timeboxed investigation before the charter work.** In some group
     runs the thread of one suite stops making progress until the harness
     abandons it at the 600 s bound (`FAIL: suite '<name>' exceeded timeout
     (600s) — abandoning suite thread (likely hang)`); the remaining suites

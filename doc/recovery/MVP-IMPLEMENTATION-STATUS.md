@@ -2504,10 +2504,26 @@ No entry is assurance by itself; the release gate is
   `vectors-mlkem-kat`). Open: D1 (liboqs signs with out-of-range ML-DSA secret
   keys), D3 (`mlkemEncaps` has no range check), D4 (= item 11), D5
   (intermittent stall of a `required` suite, item 13).
+- **Wrapper gates on the committed tree `011f9ca1` (2026-12-14):** `./uv
+  build` passed. `./uv test` failed with known failures only (149 suites,
+  28.5 minutes, 3,781 passed; FAIL: eight `tui-paths`, `unicode` at the 600 s
+  bound (D5), `app-startup` (D4); SKIP: `socks5-live`). `./uv check` failed
+  with known failures only (complexity: the four pre-existing entries;
+  assurance matrix: `doc/assurance-roadmap.md` missing; SBOM not generated;
+  `oracle-assurance`: 3,163 cases per build, 3,151 passed, 0 failed, 12
+  deviations, all D1, clean source revision); lint, format, license, ISA
+  baseline, generated headers, generated drift and extracted drift passed.
+  Details: the directive record, section 9 items 12 and 19.
+- **Owner decisions of 2026-12-14** (`doc/recovery/OWNER-DECISIONS.md`): D1
+  allowlisted deviation with a warning; D3 check now in Haskell and in the
+  extraction; D4 ephemeral development profile, tests of both paths; D5
+  timeboxed before the charter work; T02 direction scrypt; the open audit
+  findings fixed before the production MVP; the owner files the upstream
+  report (`doc/upstream/liboqs-D1-issue.md`). None is implemented yet.
 - **State of this entry:** remediation in the tree; production release stays
-  blocked. Open: (a) the owner's decision on D1, which keeps the oracle gate
-  non-zero; (b) the wrapper gates on the committed tree; (c) the open audit
-  findings; (d) the hosted run of the gate; (e) the upstream report and WP-15.
+  blocked. Open: (a) implementing the decisions above (until the D1
+  allowlist lands the oracle gate stays non-zero); (b) the hosted run of the
+  gate; (c) the upstream report (owner) and WP-15.
   See "Known open work" item 12. Handoff notes:
   `doc/recovery/HANDOFF-2026-12-14.md`.
 
@@ -2656,20 +2672,24 @@ pass; a missing capability is a red gate, not a skip).
 11. `app-startup`: a child process that boots with the default
    configuration gets a new random identity every time, because
    `initializeLocalIdentity` keeps the identity in the storage
-   handle's memory only (since M17).  Decide whether the development
-   profile must keep the default identity across process restarts (a
-   product defect; the strict MVP profile uses the encrypted identity
-   store) or the test is stale, then fix one of them.
+   handle's memory only (since M17).  **Decided 2026-12-14 (D4):** the
+   development profile stays ephemeral by default (as M41 decided); the
+   test that expects the pre-M17 plaintext `identity.key` is replaced by
+   tests of both paths: without a store a new identity on each boot and no
+   key on disk, with the encrypted store the identity survives restarts.
+   Not yet implemented.  Related (T02, decided the same day): the store's
+   passphrase derivation moves from HKDF-SHA256, which has no work factor,
+   to scrypt.
 12. **UVX-SEC-001 (M40.88; `doc/UVX-SEC-001-ORACLE-ASSURANCE.md`):** the
     vendored liboqs Wycheproof harness counts abnormal and unrelated native
     failures as expected rejections (GitHub issue #1).  Accepted 2026-12-13
     as P1; production release is blocked until the remediation of directive
     UVX-SEC-001 is complete and independently reviewed.      Remediated in the tree on 2026-12-13/14 (WP-02 to WP-14; see the entry
     above); the gate `./uv check oracle-assurance` is part of `./uv check` and
-    exits non-zero while D1 is undecided. Open: the owner's decision on D1;
-    `./uv test` and `./uv check` through the wrapper on the committed tree
-    (not yet run; the component results are in the record, section 9); the
-    hosted run of the gate; the open audit findings (M1, M2, M3, M5, M6, M7,
+    exits non-zero until the D1 allowlist (decided 2026-12-14) is implemented.
+    The wrapper gates ran on the committed tree on 2026-12-14 and are red
+    with the known failures only (M40.88 entry). Open: implementing the
+    decisions of 2026-12-14; the hosted run of the gate; the open audit findings (M1, M2, M3, M5, M6, M7,
     M8 in part, M18); the upstream report; WP-15. Handoff notes:
     `doc/recovery/HANDOFF-2026-12-14.md`.
 13. **Intermittent stall of a `required` suite (finding D5 of
@@ -2684,3 +2704,6 @@ pass; a missing capability is a red gate, not a skip).
     (2026-12-14) stalled again, in `unicode`. The cause is not established.
     Next step: a run with `+RTS -l` and the eventlog read at a stall. Not
     fail-open, but the gate is non-deterministic until it is corrected.
+    Owner decision 2026-12-14: timeboxed investigation before the charter
+    work; carried as a documented defect if the timebox runs out. In the
+    wrapper run of 2026-12-14 it stalled in `unicode`.
