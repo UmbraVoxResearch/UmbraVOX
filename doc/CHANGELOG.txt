@@ -7,6 +7,9 @@ UVX-SEC-001 D1 and D6 (2026-12-14; UNRELEASED)
   tests of both identity paths: ephemeral without a store (new identity per boot, no key
   on disk) and the encrypted store (identity survives restart; wrong passphrase fails
   closed).
+- D5 (timeboxed): the unicode suite passes alone in 115 s but exceeds 600 s in the
+  required group; earlier suites leave state that slows it. Carried as a documented
+  defect (next: bisection or an eventlog reader in the dev image).
 - D1: the liboqs ML-DSA out-of-range-key deviations are an allowlist by vector, operation
   (sigGen_ext, sigGen_int) and outcome; the oracle gate passes them as accepted deviations
   (never passes) and prints "WARNING (UVX-SEC-001 D1): ... Do not use liboqs ML-DSA in

@@ -985,6 +985,21 @@ are recorded as separate findings as the directive requires.
   an STM transaction, a foreign call or a timer), find the suite that leaves
   the wait behind, correct it or the RTS options, and record the result here.
   Owner decision 7.
+
+  **Timeboxed investigation (owner decision D5 of 2026-12-14).** Measured in
+  the dev VM on `d0ec2674`: `unicode` run alone (`cabal test umbravox-test
+  --test-options=unicode`) passes in 115 s including cabal start-up; in the
+  `required` group it ran past its 600 s bound in each of the three wrapper
+  runs of 2026-12-14. The suite's own work is therefore not the cause: state
+  that earlier suites leave behind (threads, file descriptors, pipes; see
+  the leak above) slows it more than fivefold. The eventlog recipe cannot be
+  read in the VM as it stands: the test binary accepts `+RTS -l`
+  (`-rtsopts`), but no reader (`ghc-events`) is installed. The timebox ends
+  here; D5 is carried as a documented defect. Next steps: (1) bisect the
+  `required` list with `unicode` appended to each half, which needs a test
+  option that runs a list of suites; (2) or add an eventlog reader to the
+  dev image (a nix change) and read the eventlog at the stall. Neither the
+  suite timeout nor the RTS options in the cabal file is changed.
 - **D6 — the proof-evidence gates fail open and compile on the host. Found
   2026-12-14 by `./uv evidence --fast` on `dce6d628` (not from this
   remediation; the same class as findings .01–.11). Points 1 to 4 corrected

@@ -106,7 +106,8 @@ doc/UVX-SEC-001-ORACLE-ASSURANCE.md. Status: [ ] pending, [~] in progress, [x] d
        (2026-12-14): red with the known failures only. D1 implemented 2026-12-14
        (oracle gate: PASS WITH ACCEPTED DEVIATIONS, 0 failed). D3 implemented in
        Haskell 2026-12-14 (extraction still to carry it). D4 tests implemented
-       2026-12-14. Items: D1 (liboqs signs with out-of-range ML-DSA
+       2026-12-14. D5 timebox done 2026-12-14: unicode alone 115 s, in the group
+       > 600 s (interference from earlier suites); carried as a defect. Items: D1 (liboqs signs with out-of-range ML-DSA
        secret keys; the oracle gate stays non-zero until it is decided), D3 (ML-KEM
        encapsulation-key range check), D4 (default identity, item 11 of the status
        register), the blanket "any exception = rejected" negative tests (M1), the

@@ -2721,7 +2721,11 @@ pass; a missing capability is a red gate, not a skip).
     fail-open, but the gate is non-deterministic until it is corrected.
     Owner decision 2026-12-14: timeboxed investigation before the charter
     work; carried as a documented defect if the timebox runs out. In the
-    wrapper run of 2026-12-14 it stalled in `unicode`.
+    wrapper run of 2026-12-14 it stalled in `unicode`. Timebox result
+    (2026-12-14): `unicode` alone passes in 115 s, in the group it exceeds
+    600 s, so earlier suites leave state that slows it; no eventlog reader
+    in the VM. Carried as a documented defect; next steps (bisection, or an
+    eventlog reader in the dev image) in the directive record, D5.
 14. **Proof-evidence gates fail open (finding D6 of
     `doc/UVX-SEC-001-ORACLE-ASSURANCE.md`, section 10.3; found 2026-12-14).**
     The Coq Makefile turns every `coqc` failure into a `SKIP` line and
