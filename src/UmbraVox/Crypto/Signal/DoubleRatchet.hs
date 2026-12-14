@@ -217,13 +217,16 @@ maxSeenDHKeys = defaultMaxSeenDHKeys
 skippedKeyMaxAgeSecs :: Word64
 skippedKeyMaxAgeSecs = 172800
 
+-- | A skipped-key cache entry: (msgKey, chainKey, insertion seq, wall time).
+type SkippedEntry = (SecureBytes, SecureBytes, Word64, Word64)
+
 -- | M40.32: Zero the key material (msgKey + chainKey) of a skipped-key
 -- entry.  Called on every path that removes an entry from 'rsSkippedKeys'
 -- (consumption in 'trySkippedKeys', FIFO eviction in 'evictOldest', age
 -- expiry in 'evictByAge') so plaintext key bytes never survive on the GC
 -- heap or in a session snapshot beyond their lifetime.  Runs in 'IO' via
 -- strict 'mapM_'/sequencing — never inside a lazy 'Map' thunk.
-zeroSkippedEntry :: (SecureBytes, SecureBytes, Word64, Word64) -> IO ()
+zeroSkippedEntry :: SkippedEntry -> IO ()
 zeroSkippedEntry (msgKeySB, chainKeySB, _, _) = do
     zeroAndFree msgKeySB
     zeroAndFree chainKeySB
@@ -248,16 +251,16 @@ zeroSkippedEntry (msgKeySB, chainKeySB, _, _) = do
 -- Verified:      Predicate now matches 'trySkippedKeys' pruning semantics;
 --                no 'Word64' underflow path remains.
 --
--- M40.32: now runs in 'IO' so it can zero the key material of every entry
--- it drops (the keep predicate is unchanged).
-evictByAge :: Word64 -> Map (ByteString, Word32) (SecureBytes, SecureBytes, Word64, Word64)
-           -> IO (Map (ByteString, Word32) (SecureBytes, SecureBytes, Word64, Word64))
-evictByAge currentTimeSecs m = do
+-- M40.32 / DR-ZERO: returns the kept entries and the dropped ones; the
+-- caller zeroes the dropped ones only when the decryption commits, since
+-- they are still held by the caller's state until then.
+evictByAge :: Word64 -> Map (ByteString, Word32) SkippedEntry
+           -> (Map (ByteString, Word32) SkippedEntry, [SkippedEntry])
+evictByAge currentTimeSecs m =
     let keepP (_, _, _, ts) =
             currentTimeSecs <= ts || (currentTimeSecs - ts) < skippedKeyMaxAgeSecs
         (kept, expired) = Map.partition keepP m
-    mapM_ zeroSkippedEntry (Map.elems expired)
-    pure kept
+    in (kept, Map.elems expired)
 
 ------------------------------------------------------------------------
 -- KDF helpers
@@ -478,69 +481,103 @@ ratchetDecrypt :: RatchetState
                -> ByteString          -- ^ Ciphertext
                -> ByteString          -- ^ GCM tag (16 bytes)
                -> IO (Either RatchetError (Maybe (RatchetState, ByteString)))
-ratchetDecrypt st header ct tag =
+ratchetDecrypt st header ct tag
     -- M8.1.1 / M10.2.2: Reject decryption when receive counter is exhausted
     -- to prevent counter overflow.  A DH ratchet step resets the counter.
-    if rsRecvN st >= 0xFFFFFFFE
-        then pure (Left CounterExhausted)
-        else do
-            -- M27.6.9: Get current wall-clock time for skipped-key expiry
-            nowSecs <- round <$> getPOSIXTime
-            -- Try skipped keys first
-            mSkipped <- trySkippedKeys st nowSecs header ct tag
-            case mSkipped of
-                Just result -> pure (Right (Just result))
-                Nothing -> do
-                    -- Determine whether a DH ratchet is needed
-                    let needsDHRatchet = case rsDHRecv st of
-                            Nothing   -> True
-                            Just peer -> rhDHPublic header /= peer
+    | rsRecvN st >= 0xFFFFFFFE = pure (Left CounterExhausted)
+    | otherwise = do
+        -- M27.6.9: Get current wall-clock time for skipped-key expiry
+        nowSecs <- round <$> getPOSIXTime
+        -- Try skipped keys first
+        mSkipped <- trySkippedKeys st nowSecs header ct tag
+        case mSkipped of
+            Just result -> pure (Right (Just result))
+            Nothing     -> ratchetDecryptNew st header nowSecs ct tag
 
-                    -- M23.3.3: rate-limit ratchet steps.  Compute the
-                    -- aggregate skip distance before doing any work.
-                    let totalSkip = if needsDHRatchet
-                            then -- prevChain gap + current-chain gap
-                                 let prevGap = if rhPrevChainN header > rsRecvN st
-                                               then fromIntegral (rhPrevChainN header - rsRecvN st)
-                                               else 0 :: Int
-                                     curGap  = fromIntegral (rhMsgN header)
-                                 in prevGap + curGap
-                            else -- same DH epoch — only current-chain gap
-                                 if rhMsgN header > rsRecvN st
-                                 then fromIntegral (rhMsgN header - rsRecvN st)
-                                 else 0 :: Int
-                    if totalSkip > maxRatchetSkip
-                        then pure (Left RatchetSkipExceeded)
-                        else do
-                            -- M23.3.3: DH key replay detection
-                            if needsDHRatchet && isDHKeyReplayed st (rhDHPublic header)
-                                then pure (Left DHKeyReplay)
-                                else do
-                                    -- If header DH key differs from our stored peer key, do DH ratchet
-                                    st1 <- if needsDHRatchet
-                                               then dhRatchet st header nowSecs
-                                               else pure (Just st)
-                                    case st1 of
-                                        Nothing -> pure (Right Nothing)  -- Too many skipped keys
-                                        Just st2 -> do
-                                            -- Skip any missed messages in current receiving chain
-                                            st3m <- skipMessageKeys st2 (rhMsgN header) nowSecs
-                                            case st3m of
-                                                Nothing -> pure (Right Nothing)  -- Too many skipped keys
-                                                Just st3 -> do
-                                                    -- M15.3: kdfCK and makeNonce are now IO
-                                                    (newChainKey, msgKey) <- kdfCK (rsRecvChain st3)
-                                                    nonce <- makeNonce (rsRecvChain st3) (rsRecvN st3)
-                                                    let !aad = encodeHeader header
-                                                    mPt <- GCMFFI.gcmDecrypt msgKey nonce aad ct tag
-                                                    pure $ Right $ case mPt of
-                                                        Just plaintext ->
-                                                            let !st4 = st3
-                                                                    { rsRecvChain = newChainKey
-                                                                    , rsRecvN     = rsRecvN st3 + 1
-                                                                    }
-                                                            in Just (st4, plaintext)
-                                                        Nothing -> Nothing
+-- | Decrypt a message that is not in the skipped-key cache.  The checks
+-- come before any work: the aggregate skip distance (M23.3.3 rate limit),
+-- then the replay of a DH key; only then the DH ratchet step, if the
+-- header carries a new peer key, and the receiving chain.
+ratchetDecryptNew :: RatchetState -> RatchetHeader -> Word64
+                  -> ByteString -> ByteString
+                  -> IO (Either RatchetError (Maybe (RatchetState, ByteString)))
+ratchetDecryptNew st header nowSecs ct tag
+    | ratchetSkipDistance st header needsDH > maxRatchetSkip = pure (Left RatchetSkipExceeded)
+    | needsDH && isDHKeyReplayed st (rhDHPublic header) = pure (Left DHKeyReplay)
+    | otherwise = do
+        st1 <- if needsDH then dhRatchet st header nowSecs else pure (Just (st, pure ()))
+        case st1 of
+            Nothing  -> pure (Right Nothing)  -- Too many skipped keys
+            Just (st2, eraseDisplaced) ->
+                decryptInReceivingChain st2 eraseDisplaced header nowSecs ct tag
+  where
+    needsDH = headerNeedsDHRatchet st header
+
+-- | A DH ratchet step is needed when the header's DH key is not the stored
+-- peer key (or no peer key is stored yet).
+headerNeedsDHRatchet :: RatchetState -> RatchetHeader -> Bool
+headerNeedsDHRatchet st header = case rsDHRecv st of
+    Nothing   -> True
+    Just peer -> rhDHPublic header /= peer
+
+-- | The aggregate number of message keys a header makes the receiver skip
+-- (M23.3.3).  With a DH ratchet step: the rest of the previous chain plus
+-- the position in the new one; without: the gap in the current chain.
+ratchetSkipDistance :: RatchetState -> RatchetHeader -> Bool -> Int
+ratchetSkipDistance st header needsDH
+    | needsDH   = gap (rhPrevChainN header) + fromIntegral (rhMsgN header)
+    | otherwise = gap (rhMsgN header)
+  where
+    gap n = if n > rsRecvN st then fromIntegral (n - rsRecvN st) else 0
+
+-- | Skip the missed keys of the receiving chain, then decrypt with the next
+-- message key.  The new state is returned only with the plaintext.
+--
+-- Finding:     DR-ZERO — 'dhRatchet' zeroed the root key and both chain
+--              keys of the state it was given, and the skipped-key
+--              eviction zeroed cache entries of that state, before the
+--              message was authenticated.  'SecureBytes' are zeroed in
+--              place, so the caller's state was changed too.
+-- Vulnerability: One injected message whose header carries an unseen DH
+--              key (no key material needed) failed GCM, and the receiver
+--              kept its state with an all-zero root key and all-zero chain
+--              keys: its next messages were encrypted under keys derived
+--              from a zero chain key, which anyone can compute, and it
+--              could no longer decrypt (fuzz-connection [10]).
+-- Fix:         The erasure of material the caller's state holds is an
+--              action run only after GCM succeeds ('eraseDisplaced' from
+--              'dhRatchet', the dropped entries of 'skipMessageKeys').  On
+--              failure nothing the caller holds is touched; the fresh
+--              material of the rejected candidate state is erased by the
+--              'SecureBytes' finalizer.
+-- Verified:    FuzzConnection [10] (every one-bit flip of a message is
+--              rejected and the original still decrypts afterwards) and
+--              double-ratchet DR-ZERO (a forged DH key leaves the session
+--              usable in both directions).
+decryptInReceivingChain :: RatchetState -> IO () -> RatchetHeader -> Word64
+                        -> ByteString -> ByteString
+                        -> IO (Either RatchetError (Maybe (RatchetState, ByteString)))
+decryptInReceivingChain st2 eraseDisplaced header nowSecs ct tag = do
+    st3m <- skipMessageKeys st2 (rhMsgN header) nowSecs
+    case st3m of
+        Nothing -> pure (Right Nothing)  -- Too many skipped keys
+        Just (st3, eraseSkipped) -> do
+            -- M15.3: kdfCK and makeNonce are now IO
+            (newChainKey, msgKey) <- kdfCK (rsRecvChain st3)
+            nonce <- makeNonce (rsRecvChain st3) (rsRecvN st3)
+            let !aad = encodeHeader header
+            mPt <- GCMFFI.gcmDecrypt msgKey nonce aad ct tag
+            case mPt of
+                Nothing -> pure (Right Nothing)
+                Just plaintext -> do
+                    -- Authenticated: the displaced material is now dead.
+                    eraseDisplaced
+                    eraseSkipped
+                    let !st4 = st3
+                            { rsRecvChain = newChainKey
+                            , rsRecvN     = rsRecvN st3 + 1
+                            }
+                    pure (Right (Just (st4, plaintext)))
 
 ------------------------------------------------------------------------
 -- DH key replay detection (M23.3.3)
@@ -595,14 +632,20 @@ recordDHKey st peerPub =
 --              after the new keys are in place.  This provides deterministic
 --              erasure rather than relying on GC scheduling.
 -- Verified:    'zeroAndFree' is called on all four displaced 'SecureBytes'
---              values before 'dhRatchet' returns.
-dhRatchet :: RatchetState -> RatchetHeader -> Word64 -> IO (Maybe RatchetState)
+--              values: the intermediate root key before 'dhRatchet'
+--              returns, the other three once the message authenticates.
+--
+-- DR-ZERO: the displaced keys belong to the caller's state until the message
+-- authenticates, so they are returned as an erasure action for
+-- 'decryptInReceivingChain' to run after GCM succeeds; only the intermediate
+-- root key, which no state holds, is zeroed here.
+dhRatchet :: RatchetState -> RatchetHeader -> Word64 -> IO (Maybe (RatchetState, IO ()))
 dhRatchet st header nowSecs = do
     -- Skip any remaining messages in old receiving chain
     st1m <- skipMessageKeys st (rhPrevChainN header) nowSecs
     case st1m of
         Nothing -> pure Nothing
-        Just st1 -> do
+        Just (st1, eraseSkipped) -> do
             let -- M23.3.3: record the new DH key before advancing
                 !st1a = recordDHKey st1 (rhDHPublic header)
                 -- Store the previous chain length
@@ -634,19 +677,21 @@ dhRatchet st header nowSecs = do
                         Nothing -> pure Nothing
                         Just !dhOutput2 -> do
                             (rootKey2, sendChain) <- kdfRK rootKey1 dhOutput2
-                            -- M15.4: Deterministically zero all displaced key material
-                            -- before they become unreachable.  'rootKey1' is the
-                            -- intermediate root key; the others are the pre-ratchet values.
-                            zeroAndFree oldRootKey
+                            -- M15.4: 'rootKey1' is the intermediate root key,
+                            -- held by no state: zero it now.  The pre-ratchet
+                            -- values are zeroed on commit (DR-ZERO).
                             zeroAndFree rootKey1
-                            zeroAndFree oldSendChain
-                            zeroAndFree oldRecvChain
-                            pure $ Just st2
+                            let eraseDisplaced = do
+                                    eraseSkipped
+                                    zeroAndFree oldRootKey
+                                    zeroAndFree oldSendChain
+                                    zeroAndFree oldRecvChain
+                            pure $ Just (st2
                                 { rsDHSend    = newDHKP
                                 , rsRootKey   = rootKey2
                                 , rsSendChain = sendChain
                                 , rsRecvChain = recvChain
-                                }
+                                }, eraseDisplaced)
 
 ------------------------------------------------------------------------
 -- Skipped message keys
@@ -668,8 +713,6 @@ trySkippedKeys st nowSecs header ct tag = do
         -- silently dropped from the GC heap.
         keepP (_, _, _, ts) = nowSecs <= ts || (nowSecs - ts) <= skippedKeyMaxAgeSecs
         (!pruned, !expired) = Map.partition keepP (rsSkippedKeys st)
-    -- M40.32: zero the key material of every entry dropped by age expiry.
-    mapM_ zeroSkippedEntry (Map.elems expired)
     let !st0 = st { rsSkippedKeys = pruned }
     case Map.lookup lookupKey pruned of
         Nothing -> pure Nothing
@@ -682,9 +725,11 @@ trySkippedKeys st nowSecs header ct tag = do
             mPt <- GCMFFI.gcmDecrypt msgKey nonce aad ct tag
             case mPt of
                 Just plaintext -> do
-                    -- M40.32: zero the consumed key material immediately after
-                    -- use (the GCM call has already completed above).
+                    -- M40.32: zero the consumed key material and the entries
+                    -- dropped by age expiry, after authentication (DR-ZERO:
+                    -- on failure the caller's state still holds them).
                     zeroSkippedEntry entry
+                    mapM_ zeroSkippedEntry (Map.elems expired)
                     let !st' = st0 { rsSkippedKeys = Map.delete lookupKey pruned }
                     pure (Just (st', plaintext))
                 Nothing -> pure Nothing
@@ -698,21 +743,22 @@ trySkippedKeys st nowSecs header ct tag = do
 -- M15.3: Now monadic (IO) — kdfCK requires IO for SecureBytes extraction.
 -- The old chain key ByteString stored in skipped keys is extracted via
 -- 'toByteString' for nonce re-derivation in 'trySkippedKeys'.
-skipMessageKeys :: RatchetState -> Word32 -> Word64 -> IO (Maybe RatchetState)
+skipMessageKeys :: RatchetState -> Word32 -> Word64 -> IO (Maybe (RatchetState, IO ()))
 skipMessageKeys st until' nowSecs
-    | rsRecvN st >= until'          = pure (Just st)
+    | rsRecvN st >= until'          = pure (Just (st, pure ()))
     | until' - rsRecvN st > maxSkip = pure Nothing
     | otherwise = case rsDHRecv st of
         Nothing -> pure Nothing
         Just _  -> do
             result <- go st
             -- M7.3.6: enforce total skipped-key cap across all DH ratchets.
-            -- M40.32: evictByAge/evictOldest now run in IO and zero the key
-            -- material of any entry they drop, so expired/over-cap keys never
-            -- linger in memory.
-            aged   <- evictByAge nowSecs (rsSkippedKeys result)
-            pruned <- evictOldest aged
-            pure $ Just result { rsSkippedKeys = pruned }
+            -- M40.32: the entries evictByAge/evictOldest drop are zeroed
+            -- by the returned action, which the caller runs only once the
+            -- message authenticates (DR-ZERO).
+            let (aged, expired)   = evictByAge nowSecs (rsSkippedKeys result)
+                (pruned, evicted) = evictOldest aged
+            pure $ Just (result { rsSkippedKeys = pruned }
+                        , mapM_ zeroSkippedEntry (expired ++ evicted))
   where
     go s
         | rsRecvN s >= until' = pure s
@@ -785,12 +831,12 @@ skipMessageKeys st until' nowSecs
 -- M23.3.4: Uses a secondary index (Map Word64 key) for O(log n) per
 -- eviction instead of O(n) linear scan.
 --
--- M40.32: now runs in 'IO' so each evicted entry's key material is zeroed
--- (via 'zeroSkippedEntry') on every recursion step before it is dropped.
-evictOldest :: Map (ByteString, Word32) (SecureBytes, SecureBytes, Word64, Word64)
-            -> IO (Map (ByteString, Word32) (SecureBytes, SecureBytes, Word64, Word64))
+-- M40.32 / DR-ZERO: returns the evicted entries with the kept map; the
+-- caller zeroes them (via 'zeroSkippedEntry') once the message authenticates.
+evictOldest :: Map (ByteString, Word32) SkippedEntry
+            -> (Map (ByteString, Word32) SkippedEntry, [SkippedEntry])
 evictOldest m
-    | Map.size m <= maxTotalSkipped = pure m
+    | Map.size m <= maxTotalSkipped = (m, [])
     | otherwise =
         -- Build a secondary index: insertSeq -> primary key, then evict
         -- entries with the smallest insertion sequence numbers.
@@ -798,22 +844,20 @@ evictOldest m
                 (\acc k (_, _, sq, _) -> Map.insert sq k acc)
                 (Map.empty :: Map Word64 (ByteString, Word32))
                 m
-        in evictWithIndex m seqIndex
+        in evictWithIndex m seqIndex []
   where
-    evictWithIndex :: Map (ByteString, Word32) (SecureBytes, SecureBytes, Word64, Word64)
+    evictWithIndex :: Map (ByteString, Word32) SkippedEntry
                    -> Map Word64 (ByteString, Word32)
-                   -> IO (Map (ByteString, Word32) (SecureBytes, SecureBytes, Word64, Word64))
-    evictWithIndex primary idx
-        | Map.size primary <= maxTotalSkipped = pure primary
-        | Map.null idx = pure primary
-        | otherwise = do
+                   -> [SkippedEntry]
+                   -> (Map (ByteString, Word32) SkippedEntry, [SkippedEntry])
+    evictWithIndex primary idx dropped
+        | Map.size primary <= maxTotalSkipped = (primary, dropped)
+        | Map.null idx = (primary, dropped)
+        | otherwise =
             let ((_minSeq, oldestKey), idx') = Map.deleteFindMin idx
-            -- M40.32: zero the evicted entry's key material before dropping it.
-            case Map.lookup oldestKey primary of
-                Just entry -> zeroSkippedEntry entry
-                Nothing    -> pure ()
-            let !primary' = Map.delete oldestKey primary
-            evictWithIndex primary' idx'
+                dropped' = maybe dropped (: dropped) (Map.lookup oldestKey primary)
+                !primary' = Map.delete oldestKey primary
+            in evictWithIndex primary' idx' dropped'
 
 ------------------------------------------------------------------------
 -- Nonce and header encoding

@@ -11,6 +11,7 @@ import qualified Data.ByteString as BS
 
 import Test.Util
 import UmbraVox.Crypto.Curve25519 (x25519, x25519Basepoint)
+import UmbraVox.Crypto.SecureBytes (toByteString)
 import UmbraVox.Crypto.Signal.DoubleRatchet
 
 runTests :: IO Bool
@@ -31,6 +32,7 @@ runTests = do
     putStrLn "[Double Ratchet] Running tamper rejection tests..."
     tamperResults <- sequence
         [ testTamperedCiphertext
+        , testForgedDHKeyLeavesSessionIntact
         ]
     putStrLn "[Double Ratchet] Running property tests..."
     propResults <- sequence
@@ -297,6 +299,64 @@ testTamperedCiphertext = do
                         Left err     -> putStrLn ("  FAIL: tamper dec error: " ++ show err) >> pure False
                         Right Nothing -> assertEq "Tampered ciphertext rejected" True True
                         Right (Just _) -> putStrLn "  FAIL: Tampered ciphertext was accepted!" >> pure False
+
+------------------------------------------------------------------------
+-- DR-ZERO: a forged DH key must leave the receiver's session untouched
+------------------------------------------------------------------------
+
+-- | A header whose DH key the receiver has not seen makes it attempt a DH
+-- ratchet step.  The forgery fails GCM; the receiver's state must be
+-- exactly as before (the ratchet used to zero its root and chain keys in
+-- place first), the genuine message must still decrypt, and the reply must
+-- still reach Alice.
+testForgedDHKeyLeavesSessionIntact :: IO Bool
+testForgedDHKeyLeavesSessionIntact = do
+    mAlice <- ratchetInitAlice sharedSecret bobSPKPublic aliceDHSecret
+    case mAlice of
+        Nothing    -> putStrLn "  FAIL: ratchetInitAlice returned Nothing" >> pure False
+        Just alice0 -> do
+            bob0 <- ratchetInitBob sharedSecret bobSPKSecret
+            let msg = strToBS "genuine message"
+            encResult <- ratchetEncrypt alice0 msg
+            case encResult of
+                Left err -> putStrLn ("  FAIL: DR-ZERO enc: " ++ show err) >> pure False
+                Right (alice1, header, ct, tag) -> do
+                    before <- secretsOf bob0
+                    let forged = header { rhDHPublic = forgedDHPublic }
+                    forgedResult <- ratchetDecrypt bob0 forged ct tag
+                    ok1 <- case forgedResult of
+                        Right Nothing -> pure True
+                        other -> putStrLn ("  FAIL: DR-ZERO forged header: " ++ showResult other) >> pure False
+                    after <- secretsOf bob0
+                    ok2 <- assertEq "DR-ZERO root/send/recv keys unchanged by a rejected forgery" before after
+                    genuine <- ratchetDecrypt bob0 header ct tag
+                    case genuine of
+                        Right (Just (bob1, pt)) -> do
+                            ok3 <- assertEq "DR-ZERO genuine message decrypts after the forgery" msg pt
+                            ok4 <- replyReachesAlice bob1 alice1
+                            pure (ok1 && ok2 && ok3 && ok4)
+                        other -> do
+                            putStrLn ("  FAIL: DR-ZERO genuine message after forgery: " ++ showResult other)
+                            pure False
+  where
+    forgedDHPublic = case x25519 (BS.pack [0x61 .. 0x80]) x25519Basepoint of
+        Just pub -> pub
+        Nothing  -> error "forgedDHPublic: impossible all-zero from known test secret"
+    secretsOf st = mapM toByteString [rsRootKey st, rsSendChain st, rsRecvChain st, fst (rsDHSend st)]
+    showResult :: Either RatchetError (Maybe (RatchetState, ByteString)) -> String
+    showResult (Left e)         = show e
+    showResult (Right Nothing)  = "rejected"
+    showResult (Right (Just _)) = "accepted"
+    replyReachesAlice bob1 alice1 = do
+        let reply = strToBS "reply after forgery"
+        encBA <- ratchetEncrypt bob1 reply
+        case encBA of
+            Left err -> putStrLn ("  FAIL: DR-ZERO reply enc: " ++ show err) >> pure False
+            Right (_bob2, hBA, ctBA, tagBA) -> do
+                resultBA <- ratchetDecrypt alice1 hBA ctBA tagBA
+                case resultBA of
+                    Right (Just (_, pt)) -> assertEq "DR-ZERO reply decrypts at Alice" reply pt
+                    other -> putStrLn ("  FAIL: DR-ZERO reply at Alice: " ++ showResult other) >> pure False
 
 flipByte :: Int -> ByteString -> ByteString
 flipByte i bs
