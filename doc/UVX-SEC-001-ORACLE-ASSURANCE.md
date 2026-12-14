@@ -789,7 +789,8 @@ corrected where a correction was determinate, and each correction was
 verified by running the suite or check it belongs to.
 
 Result: 4 HIGH, 18 MEDIUM, 13 LOW. Every HIGH and nine MEDIUM findings are
-corrected in this revision; the others are dispositioned below. None of them
+corrected in this revision, M1 and M2 on 2026-12-14; the others are
+dispositioned below. None of them
 is a defect of the liboqs harness; they are defects of UmbraVOX's own oracle
 and assurance tooling, which finding .10 required to be reviewed.
 
@@ -814,14 +815,14 @@ and assurance tooling, which finding .10 required to be reviewed.
 | M14 | `scripts/ci-overnight-verify.sh` | A missing F* tool was a `SKIP` and the script still passed; steps had no timeout | The F* step is mandatory, every step has a timeout, and any `SKIP` fails the script. Verified: `bash -n`; the hosted job has not run |
 | M15 | `scripts/check-isa-baseline.sh` | A failing preprocessor or disassembler read as "no forbidden instruction" | The exit status of both is checked per file and object. Verified: `bash -n` and `./uv check isa-baseline` |
 | M16 | `src/UmbraVox/Tools/FStarVerify.hs`, `scripts/fstar-verify/Main.hs` | The nine verified `Impl` modules were verified only if present; zero modules verified printed success | Every `Impl.AES256GCM.*` module is required, and a run that verifies nothing fails. Verified: `tools-fstar-verify` |
+| M1 | About 25 negative tests in the `required` group (`Security/Negative.hs`, `MCDC.hs`, the M11 VRF and X25519 sites, `SenderKeys*`, `FuzzConnection.hs`, `CryptoIntegrity.hs`, `TUI/HandshakeEdge.hs`) and `Differential/Negative.hs` | Any exception, or any `Left`, counts as "correctly rejected"; removing the SenderKey maximum-skip guard would not be detected | Corrected 2026-12-14 (owner decision 5: fix before MVP). Every site names its expected outcome: the exact `ErrorCall` text in `MCDC.hs`, the exact `PQXDH:` message of a handshake rejection, `ChainTooFarAhead` (with the at-bound case, iteration 2000, required to reach the signature check) and `SignatureVerificationFailed`/`DecryptionFailed` in the SenderKey tests, `Right Nothing` for a rejected ratchet message, `Nothing` for X25519 low-order points and a rejected VRF proof, exactly J(z‖c) for an ML-KEM implicit rejection. An exception is a failure everywhere. The VRF sites written for the former stub test the implemented VRF (determinism, honest proof verifies, proof bound to its message). Setup failures that printed `SKIP` and passed fail. Exposed D7–D10. Verified: `audit-negative`, `mcdc`, `differential-oracle`, the ten M11 suites concerned, `sender-keys`, `sender-keys-edge`, `fuzz-connection`, `crypto-integrity`, `tui-handshake-edge` |
+| M2 | `FuzzConnection.hs`, `TUI/HandshakeEdge.hs`, `CryptoIntegrity.hs`, several `INFO` lines counted as passes | Assertions true on every branch | Corrected 2026-12-14. Each assertion has one passing outcome: the read returns the bytes sent, a truncated frame must wait (the timeout was caught as an exception by a `try` inside `timeout`), garbage and every one-bit flip are rejected and the session still decrypts the next genuine message, simultaneous handshakes both succeed, an empty message is delivered exactly. The `INFO` lines that passed on a defect fail: KM-001 (key bytes readable in the key file), KM-014 (exception on an empty or zero salt), KM-018 (failed setup), IB-011 (tested a copy of the old decoder; now the production decoder, D9). `INFO` lines that only print residual-risk notes beside a real assertion are unchanged. Verified: as M1, plus `m11-keymgmt`, `m11-high-keyimpl`, `m11-high-km3`, `m11-medium`, `double-ratchet` |
 | M17 | `tools/cmd/vm-smoke/main.go` | A failed or partial source copy was marked ready and tested | A failed copy, directory or marker is `SMOKE_RESULT=FAIL`. Verified: `gofmt`, `go vet`, `go build` |
 
 **MEDIUM — open, with disposition**
 
 | ID | Site | Defect | Disposition |
 |---|---|---|---|
-| M1 | About 25 negative tests in the `required` group (`Security/Negative.hs`, `MCDC.hs`, the M11 VRF and X25519 sites, `SenderKeys*`, `FuzzConnection.hs`, `CryptoIntegrity.hs`, `TUI/HandshakeEdge.hs`) and `Differential/Negative.hs` | Any exception, or any `Left`, counts as "correctly rejected"; removing the SenderKey maximum-skip guard would not be detected | Open. Each site needs its specific expected error; a blanket change would turn tests red whose implementation is still a stub. Owner decision 5 |
-| M2 | `FuzzConnection.hs`, `TUI/HandshakeEdge.hs`, `CryptoIntegrity.hs`, several `INFO` lines counted as passes | Assertions true on every branch | Open. Owner decision 5 |
 | M3 | `Equivalence.hs`, `Crypto/Differential.hs`, `Differential/Primitives.hs`, `Differential/FiatVsCryptogen.hs` | "Differential" checks of AES-256, ML-KEM and Ed25519 compare the Haskell reference with itself over placeholder C | Open. The placeholders are replaced by extracted code as the charter primitives land; until then these assertions are not evidence. The production AES-256-GCM path is the extracted C of M40.87 and has its own known-answer suites |
 | M5 | `Differential/Kyber.hs`, `Differential/HaclVsCryptogen.hs` | Oracle vector files are optional and records are dropped silently | Open for the `differential-oracle` suites, which are not in the `required` group. The instance inside the `required` group was H1 and is corrected |
 | M6 | `Crypto/Differential/Fuzz.hs`, `Fuzz.hs` | An X25519 that rejects every input passes | Open. Owner decision 5 |
@@ -1000,6 +1001,13 @@ are recorded as separate findings as the directive requires.
   option that runs a list of suites; (2) or add an eventlog reader to the
   dev image (a nix change) and read the eventlog at the stall. Neither the
   suite timeout nor the RTS options in the cabal file is changed.
+  Run of 2026-12-14 (tree of the M1/M2 corrections): `tui-paths` and
+  `unicode` again at the bound, and the two stalls (1,200 s) took the
+  whole `./uv test` past the wrapper's 45-minute VM deadline during the
+  111th suite, so the remaining 37 never started. They were run as a
+  separate VM job (all passed). D5 can therefore cost not only one
+  suite but the tail of the gate; the deadline is not raised, for the
+  same reason as the suite timeout.
 - **D6 — the proof-evidence gates fail open and compile on the host. Found
   2026-12-14 by `./uv evidence --fast` on `dce6d628` (not from this
   remediation; the same class as findings .01–.11). Points 1 to 4 corrected
@@ -1056,13 +1064,82 @@ are recorded as separate findings as the directive requires.
   outside comments, 8 differential vector files: 4 passed, 0 failed, guest
   status 0. The wrapper still exits 1 because of point 5.
 
-  Point 5 stays open by intent: whether the fast gate should accept the
+  **Point 5 corrected (2026-12-14, owner decision 5).** The fast gate no
+  longer greps: it runs `check-assumption-ledger.sh` and
+  `check-proof-hygiene.sh` (read-only, on the host; exit 0 and a final
+  `RESULT: PASS` line required). Both strip comments with
+  `strip-comments.awk` (nested `(* *)`, `//` for F*, strings kept) and
+  fail closed on a missing input. The ledger check requires every
+  `assume val` to have a ledger row naming its module (46 found, 34 active,
+  12 discharged stubs), every active row to exist in the source, and every
+  Coq `Axiom`/`Parameter`/`Conjecture` to be in the new Coq table (9). The
+  hygiene check rejects an admit, `--admit_smt_queries true` or `--lax` in
+  code, a `Lemma (True)` that is neither a named placeholder nor a ledger
+  entry, and an in-body `assume` without an `AUDIT NOTE` naming a ledger ID.
+  The ledger was brought in line: the nine `Spec.MLKEM768` declarations
+  (MK-001 to MK-009; FIPS 203 G is SHA3-512 and H SHA3-256, the source
+  comments had them swapped), the module of SR-001 to SR-006
+  (`Spec.SHA256.Refinement`), and the two in-body assumptions MK-B1
+  (`ntt_roundtrip`) and MK-B2 (`mlkem_correctness`, which is false as
+  stated: ML-KEM decryption fails with probability about 2^-164, so it must
+  be restated before it can be discharged). Negative controls: every
+  planted violation fails, every comment-only case passes. Run:
+  `./uv evidence --fast` passes (ledger PASS, hygiene PASS; dev VM Coq 25 of
+  25, primality 2 of 2, F* admits 0, 8 vector files; 4 passed, 0 failed).
+
+  Point 5 was open by intent until then: whether the fast gate should accept the
   assumptions that the ledger records (and whether `ASSUMPTIONS.md` should
   first be brought in line: `check-assumption-ledger.sh` reports nine
   `Spec.MLKEM768` declarations missing from it, and `check-proof-hygiene.sh`
   two in-body `assume` without an audit note in the same file and four
   `Lemma (True)` findings) is a change of what the gate accepts, so it is
   not made here.
+
+- **D7 — a forged ratchet message zeroed the receiver's keys (DR-ZERO).
+  Found 2026-12-14 by the corrected `fuzz-connection` [10] (M2); corrected
+  the same day.** `dhRatchet` zeroed the root key and both chain keys of the
+  state it was given, and the skipped-key eviction zeroed cache entries of
+  that state, before the message authenticated. `SecureBytes` are zeroed in
+  place, so a message whose header carried an unseen DH key (no key
+  material needed) failed GCM and left the receiver holding a state with an
+  all-zero root key and all-zero chain keys: its next messages were
+  encrypted under keys derived from a zero chain key, which anyone can
+  compute, and it could no longer decrypt. The old test passed because it
+  never decrypted anything after the flips. Correction: the erasure of
+  material the caller's state holds is an action run only after GCM
+  succeeds (`decryptInReceivingChain`); on failure nothing the caller holds
+  is touched. Verified: `double-ratchet` DR-ZERO (state unchanged by a
+  rejected forgery, genuine message and reply decrypt), `fuzz-connection`
+  [10] (93 of 93 flips rejected, original still decrypts), `regression-m7`,
+  `ratchet-persist`, `m11-high`, `crypto-integrity`.
+- **D8 — `mlkemDecaps` raised an exception on a short ciphertext. Found
+  2026-12-14 by the corrected `differential-negative` (M1); corrected the
+  same day.** The length check ran after `kpkeDecrypt` had been forced,
+  which slices with `bsSliceUnsafe`: a 512-byte ciphertext raised
+  "bsSliceUnsafe: out of bounds". The production seam
+  (`Generated.FFI.MLKEM768`) still delegates to this code (M3), and PQXDH
+  passes the peer's ciphertext to it. Correction: a ciphertext that is not
+  1088 bytes (the FIPS 203 §7.3 type check) is implicitly rejected with
+  J(z‖c) before any decoding. Verified: `differential-oracle`
+  (`mlkem-truncated-ct` equals J(z‖c)), `vectors-mlkem-kat` 386/386,
+  `m11-high-pq`.
+- **D9 — the trusted-key loader accepted non-hex keys as zero bytes (IB-011).
+  Found 2026-12-14 by the corrected `m11-high-keyimpl` (M2); corrected the
+  same day.** `Storage.Anthony.fromHex` promised `Nothing` on invalid input
+  and mapped every non-hex byte to 0: a stored key "GG"×32 loaded as 32
+  zero bytes and passed the length check of `loadTrustedKeys`. The test
+  tested a copy of that decoder and passed on it with `INFO`. Correction:
+  the storage layer has one strict decoder, `Storage.Encryption.decodeHexStrict`;
+  `Anthony` uses it. Verified: `m11-high-keyimpl` IB-011 against the
+  production decoder, `anthony`, `storage-encryption`.
+- **D10 — SC-006 tested a mis-encoded "low-order" point. Found 2026-12-14 by
+  the corrected `m11-sidechannel` (M1); corrected the same day.** The bytes
+  of the order-8 point decoded to a point of large order (checked by an
+  x-only ladder: [8]u is not the identity), so X25519 rightly returned a
+  value; the test passed on any outcome. Correction: the list is the seven
+  standard encodings (0, 1, both order-8 points, p−1, p, p+1) and their
+  top-bit-set forms, checked against the reference and the production
+  (generated C) X25519. No defect of X25519. Verified: `m11-sidechannel`.
 
 ### 10.4 Red tests of the `required` group that are not from this remediation
 

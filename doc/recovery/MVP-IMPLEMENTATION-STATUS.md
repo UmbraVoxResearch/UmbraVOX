@@ -2497,8 +2497,11 @@ No entry is assurance by itself; the release gate is
   (20:18 to 20:20 UTC). `./uv test` and `./uv check` have not yet run through
   the wrapper on the committed tree.
 - **Cross-oracle audit (WP-11):** 4 HIGH, 18 MEDIUM, 13 LOW. Corrected: H1-H4,
-  M4, M9-M12, M14-M17. Open: M1, M2, M3, M5, M6, M7, M8 (partly), M18; M13
-  deferred.
+  M4, M9-M12, M14-M17; M1 and M2 on 2026-12-14 (which exposed D7-D10, all
+  corrected the same day: a forged ratchet message zeroed the receiver's
+  keys, ML-KEM decapsulation raised on a short ciphertext, the trusted-key
+  loader read non-hex keys as zeros, a mis-encoded X25519 test vector).
+  Open: M3, M5, M6, M7, M8 (partly), M18; M13 deferred.
 - **Defects found on the way:** D2 corrected (the pure-Haskell ML-KEM-768 was
   not FIPS 203: 0 of 386 known answers matched, 386 of 386 now; new suite
   `vectors-mlkem-kat`). Open: D1 (liboqs signs with out-of-range ML-DSA secret
@@ -2704,8 +2707,8 @@ pass; a missing capability is a red gate, not a skip).
     exits non-zero until the D1 allowlist (decided 2026-12-14) is implemented.
     The wrapper gates ran on the committed tree on 2026-12-14 and are red
     with the known failures only (M40.88 entry). Open: implementing the
-    decisions of 2026-12-14; the hosted run of the gate; the open audit findings (M1, M2, M3, M5, M6, M7,
-    M8 in part, M18); the upstream report; WP-15. Handoff notes:
+    decisions of 2026-12-14; the hosted run of the gate; the open audit findings (M3, M5, M6, M7,
+    M8 in part, M18; M1 and M2 corrected 2026-12-14); the upstream report; WP-15. Handoff notes:
     `doc/recovery/HANDOFF-2026-12-14.md`.
 13. **Intermittent stall of a `required` suite (finding D5 of
     `doc/UVX-SEC-001-ORACLE-ASSURANCE.md`, section 10.3; not from M40.88).**
@@ -2738,7 +2741,10 @@ pass; a missing capability is a red gate, not a skip).
     2026-12-14 (points 1–4):** no SKIP, the external evidence runs in the
     dev VM only, every unavailable check fails, the F* admit scan ignores
     comments only. Dev-VM run: Coq 25/25 files checked by `coqc`, primality
-    certificate 2/2, F* admits 0, vectors 8 files. Open (point 5): the
-    host-side fast greps fail on every ledgered `assume val` and on
-    "Admitted" in comments, so `./uv evidence --fast` cannot pass; the
-    ledger itself is out of date for `Spec.MLKEM768` (nine declarations).
+    certificate 2/2, F* admits 0, vectors 8 files. **Point 5 corrected
+    2026-12-14:** the fast gate runs the comment-aware ledger and hygiene
+    scripts instead of greps; the ledger records all 46 `assume val` (34
+    active, 12 discharged stubs), the nine `Spec.MLKEM768` declarations,
+    two in-body assumptions (MK-B2, `mlkem_correctness`, is false as stated
+    and must be restated) and nine Coq axioms/parameters. `./uv evidence
+    --fast` passes.

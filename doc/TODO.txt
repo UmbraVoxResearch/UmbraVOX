@@ -110,8 +110,11 @@ doc/UVX-SEC-001-ORACLE-ASSURANCE.md. Status: [ ] pending, [~] in progress, [x] d
        > 600 s (interference from earlier suites); carried as a defect. Items: D1 (liboqs signs with out-of-range ML-DSA
        secret keys; the oracle gate stays non-zero until it is decided), D3 (ML-KEM
        encapsulation-key range check), D4 (default identity, item 11 of the status
-       register), the blanket "any exception = rejected" negative tests (M1), the
-       assertions true on every branch (M2), the tautological differentials over
+       register), the blanket "any exception = rejected" negative tests (M1, corrected
+       2026-12-14), the assertions true on every branch (M2, corrected 2026-12-14;
+       M1/M2 exposed D7 forged ratchet message zeroed keys, D8 ML-KEM decaps raised on
+       a short ciphertext, D9 non-hex trusted keys read as zeros, D10 mis-encoded
+       X25519 vector: all corrected), the tautological differentials over
        placeholder C (M3, closes with the extraction of the primitives), the optional
        oracle vectors of the differential-oracle suites (M5), always-Nothing X25519 (M6),
        the weak property generator (M7), the remaining dependency skips (M8), and the
@@ -123,9 +126,10 @@ doc/UVX-SEC-001-ORACLE-ASSURANCE.md. Status: [ ] pending, [~] in progress, [x] d
        and reports unavailable checks as SKIP; the fast gate fails on ledgered assume
        vals and on "Admitted" in comments. Then rebuild Coq in the dev VM and
        re-establish the Qed/Admitted counts. Points 1-4 corrected 2026-12-14 (Coq 25/25
-       files checked in the dev VM); open: point 5 (fast-gate policy for ledgered
-       assumptions; ASSUMPTIONS.md lacks nine Spec.MLKEM768 declarations; hygiene
-       findings in Spec.MLKEM768 and four Lemma (True))
+       files checked in the dev VM); point 5 corrected 2026-12-14 (fast gate runs the
+       comment-aware ledger and hygiene scripts; ledger complete: 46 assume val, 34
+       active; MK-B2 mlkem_correctness false as stated, to be restated). Open: the
+       Qed count claimed in AGENTS.md is not yet re-established by a gate
 [ ] UVX-SEC-001.c Owner: file the upstream report and offer the patch to
        open-quantum-safe/liboqs (crediting jiliheng0123); paste-ready text in
        doc/upstream/liboqs-D1-issue.md (two issues); close issue #1 only after d

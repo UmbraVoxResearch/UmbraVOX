@@ -1,3 +1,27 @@
+UVX-SEC-001 audit findings M1 and M2, D6 point 5, defects D7-D10 (2026-12-14; UNRELEASED)
+- D7 (security): a ratchet message whose header carried an unseen DH key made the
+  receiver zero its own root and chain keys in place before GCM rejected the message;
+  the session it kept had all-zero keys (its next messages under keys anyone can
+  compute) and could no longer decrypt. Key erasure now runs only after the message
+  authenticates. Regression: double-ratchet DR-ZERO, fuzz-connection [10].
+- D8: mlkemDecaps raised "bsSliceUnsafe: out of bounds" on a ciphertext shorter than
+  960 bytes; a ciphertext that is not 1088 bytes is now implicitly rejected (J(z||c))
+  before any decoding.
+- D9: the trusted-key loader decoded non-hex text as zero bytes; Storage uses one strict
+  hex decoder (decodeHexStrict).
+- D10: SC-006 tested a mis-encoded "low-order" X25519 point; the test now uses the seven
+  standard encodings and their top-bit forms against the reference and the production
+  X25519. No X25519 defect.
+- M1/M2: negative tests name their expected outcome (exact error, Right Nothing, J(z||c),
+  Nothing); exceptions, SKIP setups and INFO lines no longer pass; the VRF tests written
+  for the former stub test the implemented VRF.
+- D6 point 5: ./uv evidence --fast runs comment-aware ledger and hygiene scripts; the
+  assumption ledger is complete (46 assume val, 34 active; nine Spec.MLKEM768 rows; two
+  in-body assumptions; nine Coq axioms/parameters).
+- ./uv build prints the cabal errors of a failed build and stops ./uv all before the
+  tests; gofmt, shellcheck SC2054 and the complexity ceiling are clean; the assurance
+  roadmap statement exists (doc/assurance-roadmap.md).
+
 UVX-SEC-001 D1 and D6 (2026-12-14; UNRELEASED)
 - D3: mlkemEncaps checks the encapsulation key as FIPS 203 section 7.2 requires and
   returns Nothing for a key that fails (length, coefficient >= q); PQXDH and pqEncrypt
