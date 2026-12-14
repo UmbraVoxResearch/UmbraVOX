@@ -150,39 +150,38 @@ fuzzHMAC = do
 
 fuzzX25519 :: IO Bool
 fuzzX25519 = do
-    putStrLn "  [X25519] fuzz: returns Just(32) or Nothing, never crashes"
+    putStrLn "  [X25519] fuzz: random inputs give 32 bytes, DH agreement holds"
     let seeds = generateSeeds 12345 vectorCount
         results = map testOneX25519 (zip [1..] seeds)
     case firstFailure results of
         Nothing -> do
-            let justs = length [ () | Right (Just _) <-
-                                      map evalX25519 (zip [1..] seeds) ]
             putStrLn $ "  PASS: " ++ show vectorCount
-                       ++ " inputs tested, all consistent ("
-                       ++ show justs ++ " Just, "
-                       ++ show (vectorCount - justs) ++ " Nothing)"
+                       ++ " inputs tested, every one Just 32 bytes and agreeing"
             return True
         Just msg -> do
             putStrLn $ "  FAIL: " ++ msg
             return False
   where
+    -- A uniformly random u-coordinate is one of the low-order points with
+    -- probability about 2^-251, so Nothing on a random input is a failure:
+    -- an X25519 that rejects every input used to pass (audit M6).  The DH
+    -- agreement check catches a function that returns any fixed value.
     testOneX25519 :: (Int, Int) -> Either String ()
     testOneX25519 (idx, seed) =
-        let sk = deterministicBytes seed 32
-            pk = deterministicBytes (seed + 99) 32
-        in case X25519.x25519 sk pk of
-            Nothing -> Right ()
-            Just result
-                | BS.length result == 32 -> Right ()
-                | otherwise -> Left $ "vector " ++ show idx
-                               ++ ": result length "
-                               ++ show (BS.length result) ++ " /= 32"
-
-    evalX25519 :: (Int, Int) -> Either String (Maybe ByteString)
-    evalX25519 (_idx, seed) =
-        let sk = deterministicBytes seed 32
-            pk = deterministicBytes (seed + 99) 32
-        in Right (X25519.x25519 sk pk)
+        let a  = deterministicBytes seed 32
+            b  = deterministicBytes (seed + 99) 32
+            pt = deterministicBytes (seed + 7) 32
+            base = BS.pack (9 : replicate 31 0)
+            tag = "vector " ++ show idx ++ ": "
+        in case (X25519.x25519 a pt, X25519.x25519 a base, X25519.x25519 b base) of
+            (Just r, Just pubA, Just pubB)
+                | any ((/= 32) . BS.length) [r, pubA, pubB] -> Left (tag ++ "result length /= 32")
+                | otherwise -> case X25519.x25519 a pubB of
+                    Nothing -> Left (tag ++ "shared secret rejected")
+                    Just shared
+                        | Just shared /= X25519.x25519 b pubA -> Left (tag ++ "DH agreement fails")
+                        | otherwise -> Right ()
+            _ -> Left (tag ++ "a random input was rejected (Nothing)")
 
 -- ── Ed25519 fuzz ───────────────────────────────────────────────────
 

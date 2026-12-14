@@ -160,15 +160,23 @@ fuzzAESGCM = checkProperty "AES-GCM: round-trip, tag=16, tamper rejected" iterat
 ------------------------------------------------------------------------
 
 fuzzX25519 :: IO Bool
-fuzzX25519 = checkProperty "X25519: output is Nothing or 32 bytes" iterations prop
+fuzzX25519 = checkProperty "X25519: random inputs give 32 bytes and DH agreement" iterations prop
   where
+    -- Nothing (an all-zero result) on a uniformly random input has
+    -- probability about 2^-251, so it is a failure; an X25519 that rejected
+    -- every input used to pass (audit M6).  The agreement check catches a
+    -- function that returns any fixed value.
     prop g =
-        let (scalar, g1) = nextBytes 32 g
-            (point, _)   = nextBytes 32 g1
-            -- x25519 now returns Maybe ByteString; Nothing means all-zero DH
-            okLen Nothing   = True
-            okLen (Just bs) = BS.length bs == 32
-        in okLen (x25519 scalar x25519Basepoint) && okLen (x25519 scalar point)
+        let (a, g1)     = nextBytes 32 g
+            (b, g2)     = nextBytes 32 g1
+            (point, _)  = nextBytes 32 g2
+            is32 = maybe False ((== 32) . BS.length)
+        in case (x25519 a x25519Basepoint, x25519 b x25519Basepoint) of
+            (Just pubA, Just pubB) ->
+                is32 (x25519 a point) && is32 (Just pubA) && is32 (Just pubB)
+                    && is32 (x25519 a pubB)
+                    && x25519 a pubB == x25519 b pubA
+            _ -> False
 
 ------------------------------------------------------------------------
 -- 8. Ed25519 fuzz: sign then verify; flip bit -> verify fails
