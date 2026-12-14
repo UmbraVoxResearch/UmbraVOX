@@ -390,7 +390,8 @@ testKM018SkippedKeyInsertionOrder = do
         chainKey = BS.replicate 32 0x40
     mAliceSt <- ratchetInitAlice rootKey chainKey (kpPublic bobKP)
     case mAliceSt of
-      Nothing -> putStrLn "  INFO: KM-018 ratchetInitAlice returned Nothing (x25519 rejected)" >> pure True
+      -- The keys are valid, so a Nothing is a failed setup, not a pass.
+      Nothing -> putStrLn "  FAIL: KM-018 ratchetInitAlice returned Nothing (setup)" >> pure False
       Just aliceSt -> do
         ok1 <- assertEq "KM-018 Skip seq: maxTotalSkipped is positive" True (maxTotalSkipped > 0)
         ok2 <- assertEq "KM-018 Skip seq: initial rsSkipSeq is 0" 0 (rsSkipSeq aliceSt)

@@ -2,14 +2,20 @@
 {-# LANGUAGE ScopedTypeVariables #-}
 -- | Comprehensive fuzz tests for UmbraVOX connection and handshake paths.
 --
--- Throws random garbage at every network-facing parser and verifies
--- they NEVER crash -- only return Nothing/Left/error gracefully.
--- All tests use deterministic PRNG seed 42.
+-- Throws random garbage at every network-facing parser and verifies the
+-- exact outcome (audit M1/M2: no branch passes by default).  A handshake fed
+-- garbage must reject it with its own error, a user IOError whose message
+-- starts with "PQXDH:"; any other exception is a crash.  A hang is a
+-- failure wherever the input is complete.  A ratchet fed garbage or a
+-- tampered message must reject it ('isRejection') and stay usable for the
+-- next valid message.  All tests use deterministic PRNG seed 42.
 module Test.FuzzConnection (runTests) where
 
 import Control.Concurrent (forkIO)
 import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
-import Control.Exception (SomeException, evaluate, try)
+import Control.Exception (IOException, SomeException, fromException, try)
+import Data.List (isPrefixOf)
+import System.IO.Error (ioeGetErrorString, isUserError)
 import Data.Bits (complementBit)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
@@ -27,6 +33,7 @@ import Test.Harness
     )
 
 import UmbraVox.Chat.Session (ChatSession, recvChatMessage, sendChatMessage)
+import UmbraVox.Crypto.Signal.DoubleRatchet (RatchetError(..))
 import UmbraVox.Network.Transport.Loopback (newLoopbackPair)
 import UmbraVox.Network.TransportClass
     (TransportHandle(..), AnyTransport(..), anySend, anyRecv)
@@ -43,6 +50,38 @@ import UmbraVox.TUI.Handshake
 
 timeoutMicros :: Int
 timeoutMicros = 5 * 1000000  -- 5 seconds
+
+-- | The oversized-message round trip moves 1 MiB through the extracted
+-- AES-256-GCM twice, at about 0.10 MB/s in the build VM (AGENTS.md).
+oversizedTimeoutMicros :: Int
+oversizedTimeoutMicros = 120 * 1000000
+
+-- | A handshake rejected its input with its own error: the user IOError of
+-- 'fail' with a "PQXDH:" message.  Anything else is a crash or a bug.
+isHandshakeRejection :: SomeException -> Bool
+isHandshakeRejection e = case fromException e :: Maybe IOException of
+    Just ioe -> isUserError ioe && "PQXDH:" `isPrefixOf` ioeGetErrorString ioe
+    Nothing  -> False
+
+-- | The verdict of a handshake run fed garbage: only its own rejection
+-- passes; a timeout (hang), a success or another exception fails.
+handshakeRejected :: String -> Maybe (Either SomeException ChatSession) -> IO Bool
+handshakeRejected label r = case r of
+    Just (Left e) | isHandshakeRejection e -> pure True
+    Just (Left e) -> putStrLn ("  FAIL: " ++ label ++ ": not a handshake rejection: " ++ show e) >> pure False
+    Just (Right _) -> putStrLn ("  FAIL: " ++ label ++ ": garbage accepted") >> pure False
+    Nothing -> putStrLn ("  FAIL: " ++ label ++ ": hung on complete input") >> pure False
+
+-- | A ratchet rejection of a message: authentication failure (Right
+-- Nothing or DecryptionFailed) or one of the M23.3.3 guards.  A plaintext,
+-- CounterExhausted or a persistence error is not a rejection of the message.
+isRejection :: Either RatchetError (Maybe a) -> Bool
+isRejection r = case r of
+    Right Nothing             -> True
+    Left DecryptionFailed     -> True
+    Left RatchetSkipExceeded  -> True
+    Left DHKeyReplay          -> True
+    _                         -> False
 
 -- | Dummy 32-byte sender identity for fuzz tests.
 dummySenderId :: ByteString
@@ -95,11 +134,13 @@ testFuzzRawRecv = do
             if recvLen == 0
                 then pure BS.empty  -- recv 0 may block forever on Chan, skip
                 else thRecv b (min recvLen sendLen)  -- only recv up to what was sent
+        -- At most what was sent is requested, so the read completes with
+        -- exactly the first bytes sent.
+        let expected = if recvLen == 0 then BS.empty else BS.take (min recvLen sendLen) sendData
         case result of
-            Nothing -> pure True   -- timeout is acceptable (blocked on Chan)
-            Just bs -> do
-                _ <- evaluate (BS.length bs)
-                pure True
+            Just bs | bs == expected -> pure True
+            Just _  -> putStrLn "  FAIL: raw recv returned other bytes than were sent" >> pure False
+            Nothing -> putStrLn "  FAIL: raw recv hung with the data available" >> pure False
 
 ------------------------------------------------------------------------
 -- 2. Fuzz Noise handshake message 1 with garbage
@@ -127,7 +168,7 @@ testFuzzNoiseHandshakeMsg1 = do
             let len = fromIntegral (getWord32BE lenBs)
             anyRecv atA len
         case bundleResult of
-            Nothing -> pure True  -- timeout is ok
+            Nothing -> putStrLn "  FAIL: noise msg1: responder sent no bundle" >> pure False
             Just _bundlePayload -> do
                 -- Now send garbage as "initial message"
                 let (garbageLen', g1) = nextWord32 g0
@@ -135,12 +176,8 @@ testFuzzNoiseHandshakeMsg1 = do
                     (garbage, _) = nextBytes garbageLen g1
                 -- Length-prefix it like a real message
                 anySend atA (encodeMessage garbage)
-                -- Responder should fail gracefully
                 r <- timeout timeoutMicros (takeMVar resultVar)
-                case r of
-                    Nothing -> pure True  -- timeout (hung) -- acceptable for garbage
-                    Just (Left _) -> pure True   -- exception is graceful
-                    Just (Right _) -> pure True   -- unlikely but not a crash
+                handshakeRejected "noise msg1 garbage" r
 
 ------------------------------------------------------------------------
 -- 3. Fuzz PQXDH bundle with garbage
@@ -165,18 +202,16 @@ testFuzzPQXDHBundle = do
             garbageLen = fromIntegral (garbageLen' `mod` 1001)
             (garbage, _) = nextBytes garbageLen g1
         anySend atB (encodeMessage garbage)
-        -- Also test deserializeBundle directly
-        let directResult = deserializeBundle garbage
-        -- Initiator should fail gracefully
         r <- timeout timeoutMicros (takeMVar resultVar)
-        case r of
-            Nothing -> pure True  -- timeout ok
-            Just (Left _) -> pure True   -- exception is graceful
-            Just (Right _) ->
-                -- If it somehow succeeded with garbage, that's concerning but not a crash
-                case directResult of
-                    Nothing -> pure True
-                    Just _  -> pure True
+        ok <- handshakeRejected "pqxdh bundle garbage" r
+        -- deserializeBundle is total on garbage: forcing its result must not
+        -- throw.  (Whether it parses is not the question: the initiator
+        -- above must reject the bundle either way.)
+        direct <- try (pure $! maybe () (const ()) (deserializeBundle garbage))
+                  :: IO (Either SomeException ())
+        case direct of
+            Right () -> pure ok
+            Left e   -> putStrLn ("  FAIL: deserializeBundle threw: " ++ show e) >> pure False
 
 ------------------------------------------------------------------------
 -- 4. Fuzz initial message with garbage after valid bundle
@@ -203,19 +238,15 @@ testFuzzInitialMsgAfterBundle = do
             let len = fromIntegral (getWord32BE lenBs)
             anyRecv atA len
         case bundleResult of
-            Nothing -> pure True
+            Nothing -> putStrLn "  FAIL: initial msg: responder sent no bundle" >> pure False
             Just _ -> do
                 -- Send random garbage as "initial message" instead of real PQXDH output
                 let (garbageLen', g1) = nextWord32 g0
                     garbageLen = fromIntegral (garbageLen' `mod` 501)
                     (garbage, _) = nextBytes garbageLen g1
                 anySend atA (encodeMessage garbage)
-                -- Responder should fail gracefully
                 r <- timeout timeoutMicros (takeMVar resultVar)
-                case r of
-                    Nothing -> pure True
-                    Just (Left _) -> pure True
-                    Just (Right _) -> pure True  -- not a crash
+                handshakeRejected "initial msg garbage after bundle" r
 
 -- Alias for the numbered test list
 testFuzzInitialMessageGarbage :: IO Bool
@@ -251,10 +282,9 @@ testFuzzEncryptedMessageGarbage = do
                     wireBytes <- anyRecv (tcTransport bob) len
                     recvChatMessage bobSess Nothing wireBytes
                 garbageOk <- case recvResult of
-                    Nothing               -> pure True  -- timeout ok
-                    Just (Left _)         -> pure True  -- ratchet error = rejected
-                    Just (Right Nothing)  -> pure True  -- graceful rejection
-                    Just (Right (Just _)) -> pure False -- garbage should not decrypt!
+                    Just r | isRejection r -> pure True
+                    Just _  -> putStrLn "  FAIL: encrypted garbage was not rejected" >> pure False
+                    Nothing -> putStrLn "  FAIL: encrypted garbage: recv hung" >> pure False
                 -- After garbage, verify session still works
                 -- Alice sends a real message
                 -- Note: bob's session was not updated by the failed decrypt, so use original
@@ -269,11 +299,16 @@ testFuzzEncryptedMessageGarbage = do
                     let len2 = fromIntegral (getWord32BE lenBs2) :: Int
                     wireBytes2 <- anyRecv (tcTransport bob) len2
                     recvChatMessage bobSess Nothing wireBytes2
+                -- The rejected garbage must leave Bob's session usable: the
+                -- next valid message decrypts to its plaintext (a garbage
+                -- message must not be able to break a session).
                 validOk <- case validResult of
-                    Nothing               -> pure True  -- timeout, acceptable
-                    Just (Left _)         -> pure True  -- ratchet desynchronized, still no crash
-                    Just (Right Nothing)  -> pure True  -- ratchet may have desynchronized
-                    Just (Right (Just (_, _sid, pt))) -> pure (pt == BS.pack [0x41, 0x42])
+                    Just (Right (Just (_, _sid, pt))) | pt == BS.pack [0x41, 0x42] -> pure True
+                    Just (Right (Just _)) ->
+                        putStrLn "  FAIL: valid message after garbage: wrong plaintext" >> pure False
+                    Just (Right Nothing) -> putStrLn "  FAIL: valid message after garbage: rejected" >> pure False
+                    Just (Left err) -> putStrLn ("  FAIL: valid message after garbage: " ++ show err) >> pure False
+                    Nothing -> putStrLn "  FAIL: valid message after garbage: recv hung" >> pure False
                 pure (garbageOk && validOk)
             _ -> pure False  -- session setup failed
 
@@ -302,8 +337,7 @@ testHugeLength = do
     (a, b) <- newLoopbackPair "fuzz-hugelen"
     thSend a (putWord32BE 0xFFFFFFFF)
     thSend a (BS.replicate 10 0x42)
-    r <- timeout timeoutMicros $ do
-        result <- try (do
+    r <- timedTry timeoutMicros (do
             lenBs <- thRecv b 4
             let len = fromIntegral (getWord32BE lenBs) :: Int
             -- Attempting to recv a huge length should either fail or block
@@ -312,48 +346,40 @@ testHugeLength = do
                 else do
                     payload <- thRecv b len
                     pure (Just payload)
-            ) :: IO (Either SomeException (Maybe ByteString))
-        pure result
+            )
+    -- The frame check above must refuse the length before any payload read.
     case r of
-        Nothing -> pure True   -- timeout is acceptable (blocked waiting for data)
-        Just (Left _) -> pure True   -- exception is graceful
-        Just (Right Nothing) -> pure True  -- correctly rejected
-        Just (Right (Just _)) -> pure False  -- should not succeed
+        Just (Right Nothing) -> pure True
+        other -> putStrLn ("  FAIL: huge length not refused: " ++ describe other) >> pure False
 
 testZeroLength :: IO Bool
 testZeroLength = do
     (a, b) <- newLoopbackPair "fuzz-zerolen"
     thSend a (putWord32BE 0)
-    r <- timeout timeoutMicros $ do
-        result <- try (do
+    r <- timedTry timeoutMicros (do
             lenBs <- thRecv b 4
             let len = fromIntegral (getWord32BE lenBs) :: Int
             if len == 0
                 then pure BS.empty
                 else thRecv b len
-            ) :: IO (Either SomeException ByteString)
-        pure result
+            )
     case r of
-        Nothing -> pure True
-        Just (Left _) -> pure True
-        Just (Right bs) -> pure (BS.length bs == 0)  -- expected empty
+        Just (Right bs) | BS.null bs -> pure True
+        other -> putStrLn ("  FAIL: zero length: " ++ describe other) >> pure False
 
 testOneByteLength :: IO Bool
 testOneByteLength = do
     (a, b) <- newLoopbackPair "fuzz-onebyte"
     thSend a (putWord32BE 1)
     thSend a (BS.singleton 0xFF)
-    r <- timeout timeoutMicros $ do
-        result <- try (do
+    r <- timedTry timeoutMicros (do
             lenBs <- thRecv b 4
             let len = fromIntegral (getWord32BE lenBs) :: Int
             thRecv b len
-            ) :: IO (Either SomeException ByteString)
-        pure result
+            )
     case r of
-        Nothing -> pure True
-        Just (Left _) -> pure True
-        Just (Right bs) -> pure (BS.length bs == 1 && BS.index bs 0 == 0xFF)
+        Just (Right bs) | bs == BS.singleton 0xFF -> pure True
+        other -> putStrLn ("  FAIL: one-byte frame: " ++ describe other) >> pure False
 
 testTruncatedLengthPrefix :: IO Bool
 testTruncatedLengthPrefix = do
@@ -361,13 +387,11 @@ testTruncatedLengthPrefix = do
     (a, b) <- newLoopbackPair "fuzz-trunclen"
     thSend a (BS.pack [0x00, 0x00, 0x0A])  -- only 3 bytes
     -- Trying to recv 4 bytes should block (not crash)
-    r <- timeout timeoutMicros $ do
-        result <- try (thRecv b 4) :: IO (Either SomeException ByteString)
-        pure result
+    r <- timedTry timeoutMicros (thRecv b 4)
+    -- A read of 4 bytes with 3 available must wait for the fourth.
     case r of
-        Nothing -> pure True   -- blocked waiting for 4th byte = correct
-        Just (Left _) -> pure True
-        Just (Right _) -> pure True  -- got something, still no crash
+        Nothing -> pure True
+        other -> putStrLn ("  FAIL: truncated length prefix did not wait: " ++ describe other) >> pure False
 
 testTruncatedPayload :: IO Bool
 testTruncatedPayload = do
@@ -375,17 +399,32 @@ testTruncatedPayload = do
     (a, b) <- newLoopbackPair "fuzz-truncpay"
     thSend a (putWord32BE 100)
     thSend a (BS.replicate 20 0x42)
-    r <- timeout timeoutMicros $ do
-        result <- try (do
+    r <- timedTry timeoutMicros (do
             lenBs <- thRecv b 4
             let len = fromIntegral (getWord32BE lenBs) :: Int
             thRecv b len
-            ) :: IO (Either SomeException ByteString)
-        pure result
+            )
+    -- A read of 100 bytes with 20 available must wait for the rest.
     case r of
-        Nothing -> pure True   -- blocked waiting for remaining 80 bytes = correct
-        Just (Left _) -> pure True
-        Just (Right _) -> pure True  -- shouldn't happen but not a crash
+        Nothing -> pure True
+        other -> putStrLn ("  FAIL: truncated payload did not wait: " ++ describe other) >> pure False
+
+-- | Run an action under a timeout and catch its exceptions.  The 'try' is
+-- outside the 'timeout': inside it, it caught the 'Timeout' exception itself
+-- and turned every timeout into an exception (Nothing = timed out).
+timedTry :: Int -> IO a -> IO (Maybe (Either SomeException a))
+timedTry micros act = do
+    r <- try (timeout micros act)
+    pure $ case r of
+        Left e         -> Just (Left e)
+        Right Nothing  -> Nothing
+        Right (Just x) -> Just (Right x)
+
+-- | A short description of a timed read outcome for a FAIL line.
+describe :: Show a => Maybe (Either SomeException a) -> String
+describe Nothing          = "timeout"
+describe (Just (Left e))  = "exception " ++ show e
+describe (Just (Right x)) = "returned " ++ take 60 (show x)
 
 ------------------------------------------------------------------------
 -- 7. Fuzz message ordering attack
@@ -423,11 +462,13 @@ testFuzzMessageOrderingAttack = do
             case mBobSess of
                 Nothing -> putStrLn "  FAIL: ordering attack - no bob session" >> pure False
                 Just bobSess0 -> do
-                    (validCount, _garbageRejected, _finalBobSess) <-
+                    (validCount, garbageRejected, _finalBobSess) <-
                         recvAndClassify (tcTransport bob) bobSess0 20
-                    -- At least 10 valid messages should have been accepted
-                    -- (some may fail due to ratchet state after garbage)
-                    assertEq "ordering attack: valid messages received" True (validCount >= 1)
+                    -- Every valid message decrypts and every garbage message
+                    -- is rejected: the garbage must not desynchronise the
+                    -- ratchet (audit M2).
+                    assertEq "ordering attack: (valid accepted, garbage rejected)"
+                        (10, 10) (validCount, garbageRejected)
 
   where
     encryptAll :: ChatSession -> [ByteString] -> IO (ChatSession, [ByteString])
@@ -465,17 +506,18 @@ testFuzzMessageOrderingAttack = do
             Just wireBytes -> do
                 decResult <- recvChatMessage sess Nothing wireBytes
                 case decResult of
-                    Left _ -> do
-                        -- RatchetError (counter exhausted etc) = treated as rejection
-                        (vc, gc, s') <- recvAndClassify t sess (n - 1)
-                        pure (vc, gc + 1, s')
-                    Right Nothing -> do
-                        -- Garbage rejected, session unchanged
-                        (vc, gc, s') <- recvAndClassify t sess (n - 1)
-                        pure (vc, gc + 1, s')
                     Right (Just (sess', _sid, _pt)) -> do
                         (vc, gc, s') <- recvAndClassify t sess' (n - 1)
                         pure (vc + 1, gc, s')
+                    _ | isRejection decResult -> do
+                        -- Garbage rejected, session unchanged
+                        (vc, gc, s') <- recvAndClassify t sess (n - 1)
+                        pure (vc, gc + 1, s')
+                      | otherwise -> do
+                        -- Not a rejection of the message (counter exhausted,
+                        -- persistence): counted as neither.
+                        putStrLn ("  FAIL: ordering attack: " ++ either show (const "Right") decResult)
+                        recvAndClassify t sess (n - 1)
 
 ------------------------------------------------------------------------
 -- 8. Fuzz rapid connect/disconnect
@@ -491,8 +533,9 @@ testFuzzRapidConnectDisconnect = do
             thClose a
             thClose b
             ) :: IO (Either SomeException ())
+        -- Sending and closing a fresh pair must not throw.
         case r of
-            Left _  -> pure True  -- exception is ok
+            Left e  -> putStrLn ("  FAIL: rapid connect/disconnect #" ++ show i ++ ": " ++ show e) >> pure False
             Right _ -> pure True
         ) [0..49 :: Int]
     let ok = and results
@@ -518,24 +561,17 @@ testFuzzOversizedMessage = do
         _ <- forkIO $ do
             res <- try (clientRecv bob) :: IO (Either SomeException (Maybe ByteString))
             putMVar resultVar res
-        timeout timeoutMicros (takeMVar resultVar)
+        timeout oversizedTimeoutMicros (takeMVar resultVar)
         ) :: IO (Either SomeException (Maybe (Either SomeException (Maybe ByteString))))
+    -- The session layer has no size limit: a 1 MiB message must arrive
+    -- intact.  An exception, a timeout or a rejection is a failure (audit M2).
     case r of
-        Left _ -> do
-            putStrLn "  PASS: oversized message (exception, graceful)"
-            pure True
-        Right Nothing -> do
-            putStrLn "  PASS: oversized message (timeout, no crash)"
-            pure True
-        Right (Just (Left _)) -> do
-            putStrLn "  PASS: oversized message (recv exception, graceful)"
-            pure True
-        Right (Just (Right Nothing)) -> do
-            putStrLn "  PASS: oversized message (decrypt failed, graceful)"
-            pure True
-        Right (Just (Right (Just msg))) -> do
-            ok <- assertEq "oversized message roundtrip" (BS.length largeMsg) (BS.length msg)
-            pure ok
+        Right (Just (Right (Just msg))) ->
+            assertEq "oversized message roundtrip" largeMsg msg
+        Right (Just (Right Nothing)) -> putStrLn "  FAIL: oversized message: rejected by the receiver" >> pure False
+        Right (Just (Left e)) -> putStrLn ("  FAIL: oversized message: recv exception: " ++ show e) >> pure False
+        Right Nothing -> putStrLn "  FAIL: oversized message: timeout" >> pure False
+        Left e -> putStrLn ("  FAIL: oversized message: send exception: " ++ show e) >> pure False
 
 ------------------------------------------------------------------------
 -- 10. Fuzz bit-flip on every byte position
@@ -566,17 +602,21 @@ testFuzzBitFlip = do
                     results <- mapM (\pos -> do
                         let flipped = flipBit wireBytes pos
                         decResult <- recvChatMessage bobSess Nothing flipped
-                        case decResult of
-                            Left _              -> pure True  -- ratchet error = correctly rejected
-                            Right Nothing       -> pure True  -- correctly rejected
-                            Right (Just (_, _sid, pt)) ->
-                                -- Should NOT decrypt to original plaintext
-                                -- (bit flip should cause auth failure)
-                                if pt == plaintext
-                                    then pure False  -- authentication failed to detect flip!
-                                    else pure True   -- decrypted to something else (unlikely but possible?)
+                        -- Every tampered message must be rejected; one that
+                        -- decrypts to anything at all is a forgery (audit M1).
+                        if isRejection decResult
+                            then pure True
+                            else do
+                                putStrLn ("  FAIL: bit-flip at byte " ++ show pos ++ " not rejected")
+                                pure False
                         ) [0 .. wireLen - 1]
-                    let allRejected = and results
+                    -- The tampered copies must not have damaged Bob's
+                    -- session: the original message still decrypts.
+                    original <- recvChatMessage bobSess Nothing wireBytes
+                    intact <- case original of
+                        Right (Just (_, _sid, pt)) | pt == plaintext -> pure True
+                        _ -> putStrLn "  FAIL: bit-flip: original message no longer decrypts" >> pure False
+                    let allRejected = and results && intact
                         rejectedCount = length (filter id results)
                     if allRejected
                         then do

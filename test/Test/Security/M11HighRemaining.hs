@@ -411,16 +411,19 @@ testAS003X25519NonCanonicalPoint = do
     -- non-crash 32-byte value
     result <- try (evaluate (x25519 scalar pBytes))
               :: IO (Either SomeException (Maybe ByteString))
+    -- u = p is 0 after the reduction RFC 7748 §5 requires, so x25519 must
+    -- return Nothing; an exception or a value is a failure (audit M1).
     ok1 <- case result of
-        Left _ -> do
-            putStrLn "  PASS: AS-003 X25519 p-encoded public key -> exception (all-zero guard)"
-            pure True
         Right Nothing -> do
-            putStrLn "  PASS: AS-003 X25519 p-encoded public key -> Nothing (all-zero guard)"
+            putStrLn "  PASS: AS-003 X25519 p-encoded public key -> Nothing (u = p reduces to 0)"
             pure True
         Right (Just bs) -> do
-            -- The ladder masked bit-255 and reduced mod p; result is some non-zero curve element
-            assertEq "AS-003 X25519 p-encoded public key: result is 32 bytes" 32 (BS.length bs)
+            putStrLn ("  FAIL: AS-003 X25519 p-encoded public key -> a value (" ++ show (BS.length bs)
+                      ++ " bytes); u = p must reduce to 0")
+            pure False
+        Left e -> do
+            putStrLn ("  FAIL: AS-003 X25519 p-encoded public key -> exception: " ++ show e)
+            pure False
 
     -- (b) Normal peer key gives a different result
     let normalPeer = mustX25519 (BS.replicate 32 0x55) x25519Basepoint

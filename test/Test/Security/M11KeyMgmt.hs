@@ -37,7 +37,6 @@ import Data.List (isInfixOf)
 import Data.Word (Word32)
 import System.Directory (removeFile)
 import System.FilePath ((</>))
-import System.IO (hPutStrLn, stderr)
 import System.Posix.Files (fileMode, getFileStatus)
 import System.Posix.Types (FileMode)
 
@@ -133,13 +132,13 @@ testKM001KeyAtRest = do
         xSecBytes  = BS.replicate 32 0x22
         edSecInFile = edSecBytes `BS.isInfixOf` raw
         xSecInFile  = xSecBytes  `BS.isInfixOf` raw
+    -- saveIdentityKeyAt writes an AES-256-GCM blob (KeyStore.hs); key bytes
+    -- readable in the file are a regression, not a documented gap (audit M2:
+    -- the former version passed on this branch).
     if edSecInFile || xSecInFile
         then do
-            -- Known gap: key is stored as plaintext.
-            hPutStrLn stderr
-                "  INFO: KM-001 KeyStore does not encrypt keys at rest (M10.1.2 known gap)."
-            putStrLn "  INFO: KM-001 identity key at rest — plaintext confirmed (known gap, M10.1.2)"
-            pure True   -- Document the gap; not a regression until fix lands.
+            putStrLn "  FAIL: KM-001 identity key secret bytes readable in the key file"
+            pure False
         else do
             putStrLn "  PASS: KM-001 identity key bytes not directly readable as plaintext"
             pure True

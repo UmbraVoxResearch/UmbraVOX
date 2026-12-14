@@ -22,6 +22,8 @@ import Test.Harness
     , clientSend, clientRecv
     )
 import UmbraVox.Chat.Session (ChatSession, sendChatMessage, recvChatMessage)
+import UmbraVox.Chat.Wire (decodeWire)
+import UmbraVox.Crypto.Signal.DoubleRatchet (RatchetError(..))
 import UmbraVox.Network.Transport.Intercept (TrafficEntry(..))
 
 runTests :: IO Bool
@@ -61,15 +63,20 @@ mustSend sess msg = do
         Right (s', w)  -> pure (s', w)
 
 -- | Unwrap recvChatMessage's Either/Maybe result for test assertions.
--- Returns Nothing on rejection (auth failure, ratchet error, etc.)
+-- Returns Nothing when the message is rejected: authentication failure
+-- (Right Nothing, DecryptionFailed) or an M23.3.3 guard (RatchetSkipExceeded,
+-- DHKeyReplay).  Any other ratchet error (CounterExhausted, a persistence
+-- error) is not a rejection of the message and fails the test (audit M1).
 -- Drops the senderId from the result; callers only need session + plaintext.
 tryRecv :: ChatSession -> ByteString -> IO (Maybe (ChatSession, ByteString))
 tryRecv sess wire = do
     r <- recvChatMessage sess Nothing wire
     case r of
-        Left _         -> pure Nothing  -- ratchet error treated as rejection
-        Right Nothing  -> pure Nothing
         Right (Just (s', _sid, pt)) -> pure (Just (s', pt))
+        Right Nothing               -> pure Nothing
+        Left err
+            | err `elem` [DecryptionFailed, RatchetSkipExceeded, DHKeyReplay] -> pure Nothing
+            | otherwise -> fail ("tryRecv: not a rejection of the message: " ++ show err)
 
 -- | Receive one decrypted message with a timeout, failing on timeout.
 recvOne :: TestClient -> IO ByteString
@@ -342,33 +349,41 @@ test07_messageIntegrity = do
 -- plaintext either produces a wire message that decodeWire will reject, or
 -- is short-circuited before hitting the wire at all.
 --
--- Verified: Alice sends BS.empty.  Bob must either (a) time out (message
--- never delivered because decodeWire rejected it), or (b) receive Nothing
--- from clientRecv (decryption failed at the session layer).  If somehow
--- an empty ByteString is delivered, the test also accepts that as a legacy
--- pass, but any non-empty unexpected delivery is a test failure.
+-- Verified: (a) a wire message with a header and a tag but no ciphertext
+-- is refused by decodeWire; (b) an empty application message is not an
+-- empty ciphertext (the 32-byte sender hash is inside it), so it is
+-- delivered as exactly BS.empty.  Any other outcome is a failure (audit M2:
+-- the former version passed on every branch).
 test08_emptyMessage :: IO Bool
 test08_emptyMessage = do
     logRef <- newIORef []
     (alice, bob) <- createClientPair logRef
     handshakeClients alice bob
+    -- (a) Header (40 bytes) and tag (16 bytes) with no ciphertext.
+    mSess <- readIORef (tcSession alice)
+    okWire <- case mSess of
+        Nothing -> fail "alice: no session"
+        Just s08 -> do
+            -- The advanced session is kept: encryption may zero the old
+            -- chain key in place, so the old session must not be reused.
+            (s08', wire) <- mustSend s08 (BC.pack "probe")
+            writeIORef (tcSession alice) (Just s08')
+            let headerAndTag = BS.take 40 wire <> BS.drop (BS.length wire - 16) wire
+            case decodeWire headerAndTag of
+                Nothing -> putStrLn "  PASS: emptyMessage (zero-length ciphertext refused by decodeWire)" >> pure True
+                Just _  -> putStrLn "  FAIL: emptyMessage (zero-length ciphertext decoded)" >> pure False
+    -- (b) An empty application message round-trips.  The probe above was
+    -- never delivered, so Bob skips one message key to read it.
     clientSend alice BS.empty
-    -- Bob should NOT receive this (M8.3.1 zero-length ciphertext rejected)
-    result <- timeout 1000000 (clientRecv bob)
-    case result of
-        Nothing -> do
-            -- Timeout: message was not delivered (correct — rejected on wire)
-            putStrLn "  PASS: emptyMessage (zero-length ciphertext rejected per M8.3.1)"
+    result <- timeout 5000000 (clientRecv bob)
+    okEmpty <- case result of
+        Just (Just msg) | BS.null msg -> do
+            putStrLn "  PASS: emptyMessage (empty application message delivered as empty)"
             pure True
-        Just Nothing -> do
-            -- Decryption failed (also correct — rejected)
-            putStrLn "  PASS: emptyMessage (decryption correctly returned Nothing)"
-            pure True
-        Just (Just msg) -> do
-            -- If somehow delivered, check it's empty (legacy behavior)
-            if BS.null msg
-                then putStrLn "  PASS: emptyMessage (empty ByteString round-trips)" >> pure True
-                else putStrLn "  FAIL: emptyMessage (unexpected non-empty delivery)" >> pure False
+        Just (Just _) -> putStrLn "  FAIL: emptyMessage (non-empty delivery)" >> pure False
+        Just Nothing -> putStrLn "  FAIL: emptyMessage (rejected by the receiver)" >> pure False
+        Nothing -> putStrLn "  FAIL: emptyMessage (not delivered within 5 s)" >> pure False
+    pure (okWire && okEmpty)
 
 ------------------------------------------------------------------------
 -- 9. Large message: 100KB of 0xAA, verify every byte

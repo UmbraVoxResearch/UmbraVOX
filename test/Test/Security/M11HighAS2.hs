@@ -59,7 +59,7 @@ import UmbraVox.Crypto.Ed25519
     )
 import UmbraVox.Crypto.HKDF (hkdfSHA256)
 import UmbraVox.Crypto.MLKEM
-    ( MLKEMEncapKey(..), MLKEMDecapKey(..), MLKEMCiphertext(..)
+    ( MLKEMEncapKey(..), MLKEMDecapKey(..)
     , mlkemKeyGen, mlkemEncaps, mlkemDecaps
     )
 import UmbraVox.Crypto.Random (randomBytes)
@@ -67,7 +67,7 @@ import UmbraVox.Crypto.StealthAddress
     ( StealthKeys(..), StealthAddress(..), generateStealthKeys
     , deriveStealthAddress, scanForPayment
     )
-import UmbraVox.Crypto.VRF (vrfVerify)
+import UmbraVox.Crypto.VRF (vrfProve, vrfVerify)
 import UmbraVox.Storage.Encryption
     ( StorageKey
     , deriveStorageKey, getOrCreateSalt
@@ -408,20 +408,29 @@ testAS015Ed25519KeyReuseAsX25519 = do
 
 testAS017VRFDeterminismInfo :: IO Bool
 testAS017VRFDeterminismInfo = do
-    putStrLn "  INFO: AS-017 VRF determinism — vrfProve is not yet implemented (stub)"
-    putStrLn "  INFO: AS-017 ECVRF-ED25519-SHA512 (RFC 9381) will be deterministic"
-    putStrLn "  INFO: AS-017 same (sk, msg) must always produce the same proof"
+    -- The VRF is implemented (RFC 9381); the former stub-era test accepted
+    -- an exception as a pass (audit M1/M2).  Now: the proof is
+    -- deterministic, the honest proof verifies with a deterministic output,
+    -- and a fabricated all-zero proof is rejected with Nothing.
     let sk  = hexDecode "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60"
+        pk  = ed25519PublicKey sk
         msg = C8.pack "vrf-determinism-test"
-    result <- try (evaluate (vrfVerify sk msg (BS.replicate 80 0x00)))
-              :: IO (Either SomeException (Maybe ByteString))
-    case result of
-        Left _ ->
-            putStrLn "  INFO: AS-017 vrfVerify stub throws (expected)" >> pure True
-        Right Nothing ->
-            putStrLn "  INFO: AS-017 vrfVerify stub returns Nothing (acceptable)" >> pure True
-        Right (Just _) ->
-            putStrLn "  FAIL: AS-017 vrfVerify stub must not accept a zero proof" >> pure False
+    proofs <- try (evaluate (BS.copy (vrfProve sk msg) <> BS.copy (vrfProve sk msg)))
+              :: IO (Either SomeException ByteString)
+    case proofs of
+        Left e -> putStrLn ("  FAIL: AS-017 vrfProve raised: " ++ show e) >> pure False
+        Right both -> do
+            let (p1, p2) = BS.splitAt (BS.length both `div` 2) both
+            ok1 <- assertEq "AS-017 VRF: same (sk, msg) -> identical proofs" p1 p2
+            ok2 <- assertEq "AS-017 VRF: honest proof verifies" True (vrfVerify pk msg p1 /= Nothing)
+            ok3 <- assertEq "AS-017 VRF: output deterministic" (vrfVerify pk msg p1) (vrfVerify pk msg p2)
+            fake <- try (evaluate (vrfVerify pk msg (BS.replicate 80 0x00)))
+                    :: IO (Either SomeException (Maybe ByteString))
+            ok4 <- case fake of
+                Right Nothing -> putStrLn "  PASS: AS-017 VRF: zero proof rejected" >> pure True
+                Right (Just _) -> putStrLn "  FAIL: AS-017 VRF: zero proof accepted" >> pure False
+                Left e -> putStrLn ("  FAIL: AS-017 VRF: zero proof raised: " ++ show e) >> pure False
+            pure (ok1 && ok2 && ok3 && ok4)
 
 ------------------------------------------------------------------------
 -- AS-018: VRF proof replay — stub throws (INFO)
@@ -447,21 +456,22 @@ testAS017VRFDeterminismInfo = do
 
 testAS018VRFProofReplayInfo :: IO Bool
 testAS018VRFProofReplayInfo = do
-    putStrLn "  INFO: AS-018 VRF proof replay — vrfVerify is not yet implemented (stub)"
-    putStrLn "  INFO: AS-018 ECVRF proof binds to the specific message hash"
-    putStrLn "  INFO: AS-018 replayed proof for a different message must fail verification"
-    let sk     = hexDecode "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60"
-        msg1   = C8.pack "vrf-message-alpha"
-        proof  = BS.replicate 80 0xAA  -- fabricated proof for msg1
-    result <- try (evaluate (vrfVerify sk msg1 proof))
-              :: IO (Either SomeException (Maybe ByteString))
-    case result of
-        Left _ ->
-            putStrLn "  INFO: AS-018 vrfVerify stub throws (expected)" >> pure True
-        Right Nothing ->
-            putStrLn "  INFO: AS-018 vrfVerify stub returns Nothing (acceptable)" >> pure True
-        Right (Just _) ->
-            putStrLn "  FAIL: AS-018 vrfVerify stub must not accept a fabricated proof" >> pure False
+    -- The VRF is implemented (RFC 9381): a proof for one message verifies
+    -- for that message and is rejected with Nothing for another (audit
+    -- M1/M2: the stub-era test passed on an exception).
+    let sk   = hexDecode "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60"
+        pk   = ed25519PublicKey sk
+        msg1 = C8.pack "vrf-message-alpha"
+        msg2 = C8.pack "vrf-message-beta"
+    r <- try (evaluate (let p = vrfProve sk msg1 in (vrfVerify pk msg1 p, vrfVerify pk msg2 p)))
+         :: IO (Either SomeException (Maybe ByteString, Maybe ByteString))
+    case r of
+        Right (Just _, Nothing) -> putStrLn "  PASS: AS-018 VRF: proof binds to its message" >> pure True
+        Right (own, other) -> do
+            putStrLn ("  FAIL: AS-018 VRF: own message verifies=" ++ show (own /= Nothing)
+                      ++ ", other message verifies=" ++ show (other /= Nothing))
+            pure False
+        Left e -> putStrLn ("  FAIL: AS-018 VRF raised: " ++ show e) >> pure False
 
 ------------------------------------------------------------------------
 -- AS-020: Stealth address scan false positive

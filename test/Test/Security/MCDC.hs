@@ -19,7 +19,7 @@
 --   CS = Curve25519 cswap/x25519 paths, WF = WireFormat decode paths.
 module Test.Security.MCDC (runTests) where
 
-import Control.Exception (evaluate, try, SomeException)
+import Control.Exception (ErrorCall(..), SomeException, evaluate, fromException, try)
 import Data.Bits (xor)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
@@ -125,14 +125,22 @@ runTests = do
 -- Helpers
 ------------------------------------------------------------------------
 
--- | Assert that a pure thunk throws when forced.  The thunk must evaluate
--- to WHNF, which is sufficient to trigger an 'error' call at the top level.
--- Uses seq-via-IO: passes the value through an IO action that forces it.
-assertThrowsPure :: String -> IO () -> IO Bool
-assertThrowsPure name forceAction = do
-    result <- (try forceAction :: IO (Either SomeException ()))
+-- | Assert that a pure thunk raises exactly the guard's error when forced.
+-- The thunk must evaluate to WHNF, which is sufficient to trigger an
+-- 'error' call at the top level.  Any other exception, or the right
+-- exception with another message, is a failure: it would come from a
+-- different condition than the one under test (audit M1).
+assertThrowsPure :: String -> String -> IO () -> IO Bool
+assertThrowsPure name expected forceAction = do
+    result <- try forceAction
     case result of
-        Left _  -> putStrLn ("  PASS: " ++ name) >> pure True
+        Left e -> case fromException e of
+            Just (ErrorCall msg)
+                | msg == expected -> putStrLn ("  PASS: " ++ name) >> pure True
+                | otherwise -> putStrLn ("  FAIL: " ++ name ++ " (wrong error: " ++ show msg
+                                         ++ ", expected " ++ show expected ++ ")") >> pure False
+            Nothing -> putStrLn ("  FAIL: " ++ name ++ " (unexpected exception: "
+                                 ++ show (e :: SomeException) ++ ")") >> pure False
         Right _ -> putStrLn ("  FAIL: " ++ name ++ " (expected exception, got none)")
                    >> pure False
 
@@ -160,7 +168,8 @@ validTag16 = BS.replicate 16 0x00
 -- GCM.hs:161 — BS.length key /= 32 = error
 testGE1_keyWrongLen :: IO Bool
 testGE1_keyWrongLen =
-    assertThrowsPure "GE1: gcmEncrypt wrong key length triggers error" $
+    assertThrowsPure "GE1: gcmEncrypt wrong key length triggers error"
+        "AES-256-GCM: key must be 32 bytes" $
         evaluate (fst (gcmEncrypt (BS.replicate 16 0) validNonce12 BS.empty validPT))
         >> pure ()
 
@@ -168,7 +177,8 @@ testGE1_keyWrongLen =
 -- GCM.hs:162 — BS.length nonce /= 12 = error
 testGE2_nonceWrongLen :: IO Bool
 testGE2_nonceWrongLen =
-    assertThrowsPure "GE2: gcmEncrypt wrong nonce length triggers error" $
+    assertThrowsPure "GE2: gcmEncrypt wrong nonce length triggers error"
+        "AES-256-GCM: nonce must be 12 bytes" $
         evaluate (fst (gcmEncrypt validKey32 (BS.replicate 8 0) BS.empty validPT))
         >> pure ()
 
@@ -180,7 +190,8 @@ testGE2_nonceWrongLen =
 -- GCM.hs:183 — BS.length key /= 32 = error
 testGD1_keyWrongLen :: IO Bool
 testGD1_keyWrongLen =
-    assertThrowsPure "GD1: gcmDecrypt wrong key length triggers error" $
+    assertThrowsPure "GD1: gcmDecrypt wrong key length triggers error"
+        "AES-256-GCM: key must be 32 bytes" $
         evaluate (gcmDecrypt (BS.replicate 16 0) validNonce12 BS.empty validPT validTag16)
         >> pure ()
 
@@ -188,7 +199,8 @@ testGD1_keyWrongLen =
 -- GCM.hs:184 — BS.length nonce /= 12 = error
 testGD2_nonceWrongLen :: IO Bool
 testGD2_nonceWrongLen =
-    assertThrowsPure "GD2: gcmDecrypt wrong nonce length triggers error" $
+    assertThrowsPure "GD2: gcmDecrypt wrong nonce length triggers error"
+        "AES-256-GCM: nonce must be 12 bytes" $
         evaluate (gcmDecrypt validKey32 (BS.replicate 8 0) BS.empty validPT validTag16)
         >> pure ()
 
@@ -209,7 +221,8 @@ testGD3_tagWrongLen = do
 -- ChaChaPoly.hs:70 — BS.length key /= 32 = error
 testCE1_keyWrongLen :: IO Bool
 testCE1_keyWrongLen =
-    assertThrowsPure "CE1: chachaPolyEncrypt wrong key length triggers error" $
+    assertThrowsPure "CE1: chachaPolyEncrypt wrong key length triggers error"
+        "chachaPolyEncrypt: key must be 32 bytes" $
         evaluate (fst (chachaPolyEncrypt (BS.replicate 16 0) validNonce12 BS.empty validPT))
         >> pure ()
 
@@ -217,7 +230,8 @@ testCE1_keyWrongLen =
 -- ChaChaPoly.hs:71 — BS.length nonce /= 12 = error
 testCE2_nonceWrongLen :: IO Bool
 testCE2_nonceWrongLen =
-    assertThrowsPure "CE2: chachaPolyEncrypt wrong nonce length triggers error" $
+    assertThrowsPure "CE2: chachaPolyEncrypt wrong nonce length triggers error"
+        "chachaPolyEncrypt: nonce must be 12 bytes" $
         evaluate (fst (chachaPolyEncrypt validKey32 (BS.replicate 8 0) BS.empty validPT))
         >> pure ()
 
@@ -229,7 +243,8 @@ testCE2_nonceWrongLen =
 -- ChaChaPoly.hs:101 — BS.length key /= 32 = error
 testCD1_keyWrongLen :: IO Bool
 testCD1_keyWrongLen =
-    assertThrowsPure "CD1: chachaPolyDecrypt wrong key length triggers error" $
+    assertThrowsPure "CD1: chachaPolyDecrypt wrong key length triggers error"
+        "chachaPolyDecrypt: key must be 32 bytes" $
         evaluate (chachaPolyDecrypt (BS.replicate 16 0) validNonce12 BS.empty validPT validTag16)
         >> pure ()
 
@@ -237,7 +252,8 @@ testCD1_keyWrongLen =
 -- ChaChaPoly.hs:102 — BS.length nonce /= 12 = error
 testCD2_nonceWrongLen :: IO Bool
 testCD2_nonceWrongLen =
-    assertThrowsPure "CD2: chachaPolyDecrypt wrong nonce length triggers error" $
+    assertThrowsPure "CD2: chachaPolyDecrypt wrong nonce length triggers error"
+        "chachaPolyDecrypt: nonce must be 12 bytes" $
         evaluate (chachaPolyDecrypt validKey32 (BS.replicate 8 0) BS.empty validPT validTag16)
         >> pure ()
 
@@ -258,14 +274,16 @@ testCD3_tagWrongLen = do
 -- AES.hs:292 — BS.length key /= 32 = error
 testAE1_keyWrongLen :: IO Bool
 testAE1_keyWrongLen =
-    assertThrowsPure "AE1: aesEncrypt wrong key length triggers error" $
+    assertThrowsPure "AE1: aesEncrypt wrong key length triggers error"
+        "AES-256: key must be 32 bytes" $
         evaluate (aesEncrypt (BS.replicate 16 0) validBlock) >> pure ()
 
 -- AE2: pt_wrong = T  (table 5, row 3)
 -- AES.hs:293 — BS.length plaintext /= 16 = error
 testAE2_ptWrongLen :: IO Bool
 testAE2_ptWrongLen =
-    assertThrowsPure "AE2: aesEncrypt wrong plaintext length triggers error" $
+    assertThrowsPure "AE2: aesEncrypt wrong plaintext length triggers error"
+        "AES-256: plaintext must be 16 bytes" $
         evaluate (aesEncrypt validKey32 (BS.replicate 8 0)) >> pure ()
 
 ------------------------------------------------------------------------
@@ -276,14 +294,16 @@ testAE2_ptWrongLen =
 -- AES.hs:303 — BS.length key /= 32 = error
 testAD1_keyWrongLen :: IO Bool
 testAD1_keyWrongLen =
-    assertThrowsPure "AD1: aesDecrypt wrong key length triggers error" $
+    assertThrowsPure "AD1: aesDecrypt wrong key length triggers error"
+        "AES-256: key must be 32 bytes" $
         evaluate (aesDecrypt (BS.replicate 16 0) validBlock) >> pure ()
 
 -- AD2: ct_wrong = T  (table 6, row 3)
 -- AES.hs:304 — BS.length ciphertext /= 16 = error
 testAD2_ctWrongLen :: IO Bool
 testAD2_ctWrongLen =
-    assertThrowsPure "AD2: aesDecrypt wrong ciphertext length triggers error" $
+    assertThrowsPure "AD2: aesDecrypt wrong ciphertext length triggers error"
+        "AES-256: ciphertext must be 16 bytes" $
         evaluate (aesDecrypt validKey32 (BS.replicate 8 0)) >> pure ()
 
 ------------------------------------------------------------------------

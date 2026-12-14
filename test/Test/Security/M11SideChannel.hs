@@ -36,12 +36,15 @@
 module Test.Security.M11SideChannel (runTests) where
 
 import qualified Data.ByteString as BS
+import Data.Bits ((.|.))
+import Data.Char (digitToInt)
 
 import Control.Exception (evaluate, try, SomeException)
 import Test.Util (assertEq, PRNG, mkPRNG, nextBytes, requireJust)
 import UmbraVox.Crypto.AES (aesEncrypt, aesDecrypt)
 import UmbraVox.Crypto.ConstantTime (constantEq)
 import UmbraVox.Crypto.Curve25519 (x25519, x25519Basepoint)
+import qualified UmbraVox.Crypto.Generated.FFI.X25519 as X25519FFI
 import UmbraVox.Crypto.Ed25519 (ed25519Sign, ed25519Verify, ed25519PublicKey)
 import UmbraVox.Crypto.GCM (gcmEncrypt, gcmDecrypt)
 import UmbraVox.Crypto.MLKEM
@@ -272,18 +275,26 @@ testSC003GCMCorrectness = do
 -- | Small-order u-coordinates on Curve25519.
 -- These are the canonical representatives per RFC 7748 Appendix A.
 -- Multiplying any of these by any scalar returns the all-zero point.
+-- | The u-coordinates of the points of order 1, 2, 4 and 8, and their
+-- non-canonical encodings (RFC 7748 §5 reduces u mod p and masks bit 255).
+-- The order-8 entry used to be mis-encoded (its bytes named a point of
+-- large order); the test passed anyway because it accepted any outcome.
 lowOrderPoints :: [BS.ByteString]
-lowOrderPoints =
-    [ BS.replicate 32 0x00  -- u = 0
-      -- u = 1 (low-order; 2-torsion point)
-    , BS.pack (1 : replicate 31 0)
-      -- u = 325606250916557431795983626356110631294008115727848805560023387167927233504
-      --   = the other 2-torsion point, encoded LE
-    , BS.pack [0xe0, 0xeb, 0x7a, 0x72, 0x9b, 0x23, 0x18, 0x58
-              ,0x4b, 0x47, 0xb9, 0xbe, 0x3d, 0x71, 0x41, 0xb6
-              ,0x0a, 0x04, 0x71, 0xb5, 0x56, 0x63, 0xeb, 0xa1
-              ,0x37, 0x1b, 0x27, 0x6d, 0x9e, 0xb9, 0x3f, 0x2b]
-    ]
+lowOrderPoints = canonical ++ map setTopBit canonical
+  where
+    canonical = map hexDecodeLE
+        [ "0000000000000000000000000000000000000000000000000000000000000000"  -- u = 0 (order 2)
+        , "0100000000000000000000000000000000000000000000000000000000000000"  -- u = 1 (order 4)
+        , "e0eb7a7c3b41b8ae1656e3faf19fc46ada098deb9c32b1fd866205165f49b800"  -- order 8
+        , "5f9c95bca3508c24b1d0b1559c83ef5b04445cc4581c8e86d8224eddd09f1157"  -- order 8
+        , "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f"  -- u = p - 1 (order 4)
+        , "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f"  -- u = p ≡ 0
+        , "eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f"  -- u = p + 1 ≡ 1
+        ]
+    setTopBit bs = BS.snoc (BS.init bs) (BS.last bs .|. 0x80)
+    hexDecodeLE = BS.pack . pairs
+    pairs (h:l:rest) = fromIntegral (digitToInt h * 16 + digitToInt l) : pairs rest
+    pairs _ = []
 
 testSC006X25519LowOrderRejection :: IO Bool
 testSC006X25519LowOrderRejection = do
@@ -293,37 +304,35 @@ testSC006X25519LowOrderRejection = do
                          ,0xdf, 0x4c, 0x2f, 0x87, 0xeb, 0xc0, 0x99, 0x2a
                          ,0xb1, 0x77, 0xfb, 0xa5, 0x1d, 0xb9, 0x2c, 0x2a]
     results <- mapM (testOnePoint scalar) (zip [1..] lowOrderPoints)
-    let allRejected = and results
+    ffiResults <- mapM (testOnePointFFI scalar) (zip [1..] lowOrderPoints)
+    let allRejected = and results && and ffiResults
     if allRejected
         then putStrLn "  PASS: SC-006 X25519 all low-order points rejected"
         else putStrLn "  FAIL: SC-006 X25519 low-order point not rejected"
     pure allRejected
   where
+    -- A clamped scalar is a multiple of 8, so every low-order point gives
+    -- the all-zero output, which x25519 reports as Nothing.  Anything else
+    -- (an exception, a zero or a non-zero value) is a failure (audit M1).
     testOnePoint scalar (i, pt) = do
-        result <- safeX25519 scalar pt
+        result <- try (evaluate (x25519 scalar pt)) :: IO (Either SomeException (Maybe BS.ByteString))
         case result of
-            Left _  -> pure True  -- exception = correct rejection
-            Right r ->
-                if r == BS.replicate 32 0
-                then do
-                    putStrLn $ "  FAIL: SC-006 low-order point #" ++
-                               show (i::Int) ++ " returned all-zero without exception"
-                    pure False
-                else do
-                    -- Non-zero output from a low-order point is unexpected
-                    -- but does not represent the same threat; treat as pass
-                    -- for this structural check.
-                    pure True
-
--- | Evaluate x25519, catching any exception.
--- x25519 now returns Maybe ByteString (Nothing for all-zero / low-order point).
-safeX25519 :: BS.ByteString -> BS.ByteString -> IO (Either String BS.ByteString)
-safeX25519 scalar pt = do
-    result <- try (evaluate (x25519 scalar pt)) :: IO (Either SomeException (Maybe BS.ByteString))
-    pure (case result of
-              Left e         -> Left (show e)
-              Right Nothing  -> Left "x25519: all-zero output (low-order point)"
-              Right (Just r) -> Right r)
+            Right Nothing -> pure True
+            other -> do
+                putStrLn $ "  FAIL: SC-006 low-order point #" ++ show (i :: Int)
+                           ++ " not rejected with Nothing: "
+                           ++ either show (maybe "Nothing" (const "a value")) other
+                pure False
+    -- The same for the production X25519 (generated C behind the FFI).
+    testOnePointFFI scalar (i, pt) = do
+        result <- try (X25519FFI.x25519 scalar pt) :: IO (Either SomeException (Maybe BS.ByteString))
+        case result of
+            Right Nothing -> pure True
+            other -> do
+                putStrLn $ "  FAIL: SC-006 FFI low-order point #" ++ show (i :: Int)
+                           ++ " not rejected with Nothing: "
+                           ++ either show (maybe "Nothing" (const "a value")) other
+                pure False
 
 testSC006X25519RandomFunctional :: IO Bool
 testSC006X25519RandomFunctional = do

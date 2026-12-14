@@ -15,6 +15,7 @@ import UmbraVox.Crypto.Signal.SenderKeys
     , decryptSenderKey
     , SenderKeyState(..)
     , SenderKeyMessage(..)
+    , SenderKeyError(..)
     )
 
 runTests :: IO Bool
@@ -78,15 +79,20 @@ decryptThread st0 msgs0 nowSecs = go st0 msgs0 []
 
 -- | Decrypts @msg@ with @recv@ and asserts that it is rejected: the message
 -- comes from the other sender's chain, which shares the sender ID but not the
--- chain key.  @okLabel@ names the passing assertion; @failLabel@ is printed
--- after "  FAIL: " when decryption unexpectedly succeeds.
+-- chain key or the signing key, so the signature check must reject it
+-- (SignatureVerificationFailed; any other error is a failure, audit M1).
+-- @okLabel@ names the passing assertion; @failLabel@ is printed after
+-- "  FAIL: " when decryption unexpectedly succeeds.
 assertRejectsOtherChain :: String -> String -> Word64 -> SenderKeyState -> SenderKeyMessage
                         -> IO Bool
 assertRejectsOtherChain okLabel failLabel nowSecs recv msg = do
     res <- decryptSenderKey recv msg nowSecs
     case res of
-        Left _ ->
+        Left SignatureVerificationFailed ->
             assertEq okLabel True True
+        Left err -> do
+            putStrLn ("  FAIL: " ++ okLabel ++ ": expected SignatureVerificationFailed, got " ++ show err)
+            pure False
         Right _ -> do
             putStrLn ("  FAIL: " ++ failLabel)
             pure False
@@ -101,8 +107,9 @@ assertRejectsOtherChain okLabel failLabel nowSecs recv msg = do
 -- Fix:         The distribution message carries only the current iteration;
 --              Carol starts her receiver state at that point (iteration 10
 --              after msgs 1-10), so msgs 1-10 are not in her view.
--- Verified:    Carol can decrypt msg 11 (iteration 10), cannot decrypt
---              msgs 0-9 (DecryptionFailed from skipped-key cache miss).
+-- Verified:    Bob decrypts msg 11; Carol, whose distribution is a fresh
+--              chain with its own signing key, rejects msg 1 of the old
+--              chain with SignatureVerificationFailed.
 ------------------------------------------------------------------------
 
 testMemberAddition :: IO Bool
@@ -155,8 +162,12 @@ testMemberAddition = do
             let msg1 = msgs1to10 !! 1
             carolFail <- decryptSenderKey carolSt msg1 (fromIntegral nowSecs)
             r2 <- case carolFail of
-                Left _ ->
+                Left SignatureVerificationFailed ->
                     assertEq "member-addition: Carol cannot decrypt msg1" True True
+                Left err -> do
+                    putStrLn ("  FAIL: member-addition: Carol msg1: expected SignatureVerificationFailed, got "
+                              ++ show err)
+                    pure False
                 Right _ -> do
                     putStrLn "  FAIL: member-addition: Carol decrypted msg1 (should be impossible)"
                     pure False
@@ -231,8 +242,11 @@ testMemberRemoval = do
 
     -- Carol cannot decrypt any post-rotation message.
     carolResults <- mapM (\m -> decryptSenderKey carolStPreRotation m (fromIntegral nowSecs)) msgsPostRotation
-    let carolDecrypted = any (\r -> case r of { Right _ -> True; Left _ -> False }) carolResults
-    r2 <- assertEq "member-removal: Carol cannot decrypt post-rotation msgs" False carolDecrypted
+    -- The rotated chain has a new signing key: each message must fail the
+    -- signature check, not merely fail (audit M1).
+    let carolErrors = map (either Just (const Nothing)) carolResults
+    r2 <- assertEq "member-removal: Carol rejects every post-rotation msg (signature)"
+            (replicate (length carolResults) (Just SignatureVerificationFailed)) carolErrors
 
     pure (r1 && r2)
 
@@ -318,9 +332,14 @@ testSkippedKeyEviction = do
 
     -- Decrypting msg0 must fail because it was evicted.
     res0 <- decryptSenderKey bobSt257 msg0 (fromIntegral nowSecs)
+    -- The signature is valid (same chain), so an evicted key shows as the
+    -- cache miss, DecryptionFailed; another error is a failure (audit M1).
     r1 <- case res0 of
-        Left _ ->
+        Left DecryptionFailed ->
             assertEq "skipped-key-eviction: msg0 key evicted" True True
+        Left err -> do
+            putStrLn ("  FAIL: skipped-key-eviction: msg0: expected DecryptionFailed, got " ++ show err)
+            pure False
         Right _ -> do
             putStrLn "  FAIL: skipped-key-eviction: msg0 decrypted (should have been evicted)"
             pure False

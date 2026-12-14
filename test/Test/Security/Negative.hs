@@ -103,11 +103,12 @@ testHKDFZeroLengthPRK = do
     -- it degrades to HMAC with an all-zero 32-byte key (RFC 2104 §2 padding).
     let r256 = hkdfSHA256ExpandSafe zeroPRK info 32
     ok1 <- case r256 of
+        -- The documented behaviour is Right (RFC 2104 empty-key path, see
+        -- "Verified" above); a Left is a change of behaviour, not an
+        -- equally good outcome (audit M1).
         Left err ->
-            -- Also acceptable: some implementations reject empty PRKs.
-            -- Both Left and Right are valid outcomes; we require no crash.
-            putStrLn ("  PASS: NEG-001 HKDF(SHA-256) zero-PRK: returned Left (explicit rejection): " ++ err)
-            >> pure True
+            putStrLn ("  FAIL: NEG-001 HKDF(SHA-256) zero-PRK: returned Left, expected Right: " ++ err)
+            >> pure False
         Right okm ->
             assertEq "NEG-001 HKDF(SHA-256) zero-PRK: output is 32 bytes"
                 32 (BS.length okm)
@@ -116,8 +117,8 @@ testHKDFZeroLengthPRK = do
     let r512 = hkdfExpandSafe zeroPRK info 64
     ok2 <- case r512 of
         Left err ->
-            putStrLn ("  PASS: NEG-001 HKDF(SHA-512) zero-PRK: returned Left (explicit rejection): " ++ err)
-            >> pure True
+            putStrLn ("  FAIL: NEG-001 HKDF(SHA-512) zero-PRK: returned Left, expected Right: " ++ err)
+            >> pure False
         Right okm ->
             assertEq "NEG-001 HKDF(SHA-512) zero-PRK: output is 64 bytes"
                 64 (BS.length okm)
@@ -237,8 +238,10 @@ testSenderKeyZeroLengthSenderID = do
             putStrLn "  PASS: NEG-003 SenderKey zero-length senderID: returned Left (InvalidDistribution)"
             pure True
         Left err -> do
-            putStrLn ("  PASS: NEG-003 SenderKey zero-length senderID: returned Left error: " ++ show err)
-            pure True
+            -- Only the specific error proves the sender-ID check ran (audit M1).
+            putStrLn ("  FAIL: NEG-003 SenderKey zero-length senderID: wrong error, expected InvalidDistribution: "
+                ++ show err)
+            pure False
         Right _ -> do
             putStrLn "  FAIL: NEG-003 SenderKey zero-length senderID: should have returned Left"
             pure False
@@ -291,18 +294,32 @@ testSenderKeyIterationOverMaxSkip = do
                     -- The receiver chain is at iteration 0, so any iteration
                     -- strictly greater than maxSenderKeySkip triggers the guard.
                     let farMsg = skmsg { skmIteration = maxSkipBound + 1 }
+                        atBound = skmsg { skmIteration = maxSkipBound }
+                    -- At exactly maxSenderKeySkip the guard must not fire;
+                    -- the altered iteration then fails the signature check.
+                    boundResult <- decryptSenderKey recvSt atBound (0 :: Word64)
+                    okBound <- case boundResult of
+                        Left SignatureVerificationFailed -> do
+                            putStrLn "  PASS: NEG-004 SenderKey at max-skip: not ChainTooFarAhead (signature rejects)"
+                            pure True
+                        other -> do
+                            putStrLn ("  FAIL: NEG-004 SenderKey at max-skip: expected "
+                                ++ "SignatureVerificationFailed, got "
+                                ++ either show (const "Right") other)
+                            pure False
                     decResult <- decryptSenderKey recvSt farMsg (0 :: Word64)
-                    case decResult of
+                    (okBound &&) <$> case decResult of
                         Left ChainTooFarAhead -> do
                             putStrLn "  PASS: NEG-004 SenderKey over-max-skip: Left ChainTooFarAhead"
                             pure True
+                        -- Any other error does not prove the guard: the
+                        -- signature covers the iteration, so without the guard
+                        -- the altered message is still rejected, by the
+                        -- signature check (audit M1).
                         Left other -> do
-                            putStrLn ("  PASS: NEG-004 SenderKey over-max-skip: Left error (acceptable): "
-                                ++ show other)
-                            -- DecryptionFailed is also acceptable: the iteration
-                            -- is far ahead, but the ciphertext is wrong for that
-                            -- position, so GCM also rejects it.
-                            pure True
+                            putStrLn ("  FAIL: NEG-004 SenderKey over-max-skip: wrong error, "
+                                ++ "expected ChainTooFarAhead: " ++ show other)
+                            pure False
                         Right _ -> do
                             putStrLn "  FAIL: NEG-004 SenderKey over-max-skip: should have returned Left"
                             pure False

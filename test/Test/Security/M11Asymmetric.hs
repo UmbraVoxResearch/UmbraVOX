@@ -1,4 +1,6 @@
 -- SPDX-License-Identifier: Apache-2.0
+-- Test-only oracle/attack-input use of WARNING-annotated reference primitives; not production.
+{-# OPTIONS_GHC -Wno-deprecations #-}
 -- | Critical asymmetric cryptography attack tests — M11 audit batch.
 --
 -- Each test targets a specific attack vector on asymmetric primitives used
@@ -50,15 +52,14 @@ import Data.Bits (xor)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
 
-import Test.Util (assertEq, hexDecode, mkPRNG, nextBytes, requireJust)
-import UmbraVox.Crypto.Curve25519 (x25519, x25519Basepoint)
+import Test.Util (hexDecode, mkPRNG, nextBytes, requireJust)
+import UmbraVox.Crypto.Curve25519 (x25519)
 import UmbraVox.Crypto.Ed25519
     ( ed25519PublicKey, ed25519Sign, ed25519Verify
-    , encodePoint, scalarMul, basepoint
     )
 import UmbraVox.Crypto.MLKEM
     ( mlkemKeyGen, mlkemEncaps, mlkemDecaps
-    , MLKEMCiphertext(..), MLKEMDecapKey(..)
+    , MLKEMCiphertext(..)
     )
 import UmbraVox.Crypto.VRF (vrfVerify)
 import UmbraVox.Crypto.StealthAddress
@@ -405,8 +406,9 @@ testAS016VRFProofForgeryRejected = do
     result <- try (evaluate (vrfVerify pk msg randomProof))
               :: IO (Either SomeException (Maybe ByteString))
     case result of
-        Left _ ->
-            putStrLn "  PASS: AS-016 random VRF proof -> exception (stub rejection)" >> pure True
+        -- vrfVerify is total (RFC 9381); an exception is a defect (audit M1).
+        Left e ->
+            putStrLn ("  FAIL: AS-016 random VRF proof -> exception: " ++ show e) >> pure False
         Right Nothing ->
             putStrLn "  PASS: AS-016 random VRF proof -> Nothing (proof rejected)" >> pure True
         Right (Just _) ->
@@ -424,12 +426,11 @@ testAS016VRFProofForgeryRejected = do
 --                is all-zero.  Any scanning key that encounters this will
 --                derive a deterministic, attacker-known shared secret, enabling
 --                address linkability attacks.
--- Fix:           Curve25519.hs:112-113 — x25519 rejects all-zero DH output with
---                error(); scanForPayment (StealthAddress.hs:176-189) propagates
---                this as an exception, which callers must handle.
--- Verified:      Calling scanForPayment with an all-zero ephemeral key raises
---                an exception rather than returning Just or Nothing with a
---                deterministic shared secret.
+-- Fix:           x25519 (Curve25519.hs) returns Nothing for an all-zero DH
+--                output, and scanForPayment (StealthAddress.hs) returns
+--                Nothing when it does.
+-- Verified:      Calling scanForPayment with an all-zero ephemeral key returns
+--                Nothing; an exception or a Just is a failure.
 ------------------------------------------------------------------------
 
 testAS019ZeroEphemeralRejected :: IO Bool
@@ -448,8 +449,10 @@ testAS019ZeroEphemeralRejected = do
             candidateP))
         :: IO (Either SomeException (Maybe ByteString))
     case result of
-        Left _ ->
-            putStrLn "  PASS: AS-019 zero ephemeral key -> exception (point-at-infinity rejected)" >> pure True
+        -- x25519 returns Nothing for an all-zero result, and scanForPayment
+        -- passes it on; an exception is a defect (audit M1).
+        Left e ->
+            putStrLn ("  FAIL: AS-019 zero ephemeral key -> exception: " ++ show e) >> pure False
         Right Nothing ->
             putStrLn "  PASS: AS-019 zero ephemeral key -> Nothing (graceful rejection)" >> pure True
         Right (Just _) ->

@@ -320,12 +320,10 @@ testKM014StorageKeyNoSalt = do
           :: IO (Either SomeException StorageKey)
     ok1 <- case r1 of
         Left ex -> do
-            -- HKDF-Extract(empty, secret) is formally allowed by RFC 5869
-            -- (empty salt becomes zeroes internally).  If the implementation
-            -- errors on empty input that is also an acceptable outcome — the
-            -- test passes either way (no panic without context).
-            putStrLn $ "  INFO: KM-014 deriveStorageKey empty salt raised: " ++ show ex
-            pure True
+            -- HKDF-Extract(empty, secret) is defined by RFC 5869 (an empty
+            -- salt is HashLen zero bytes): an exception is a failure.
+            putStrLn $ "  FAIL: KM-014 deriveStorageKey empty salt raised: " ++ show ex
+            pure False
         Right _ ->
             -- Key is now a StorageKey (SecureBytes) — length is always 32 by construction.
             pure True
@@ -335,8 +333,8 @@ testKM014StorageKeyNoSalt = do
           :: IO (Either SomeException StorageKey)
     ok2 <- case r2 of
         Left ex -> do
-            putStrLn $ "  INFO: KM-014 deriveStorageKey zero salt raised: " ++ show ex
-            pure True
+            putStrLn $ "  FAIL: KM-014 deriveStorageKey zero salt raised: " ++ show ex
+            pure False
         Right _ ->
             -- Key is always 32 bytes by construction (HKDF outputs exactly 32 bytes).
             pure True

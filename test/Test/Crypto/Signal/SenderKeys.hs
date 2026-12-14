@@ -79,12 +79,14 @@ runTests = do
                                                     putStrLn "  PASS: cross-chain signature correctly rejected"
                                                     ok4 <- testNotSender recvSt plaintext
                                                     pure ok4
-                                                Left _otherErr -> do
-                                                    -- DecryptionFailed is also acceptable (GCM tag mismatch
-                                                    -- from different chain key).
-                                                    putStrLn "  PASS: cross-chain message rejected (GCM or sig)"
-                                                    ok4 <- testNotSender recvSt plaintext
-                                                    pure ok4
+                                                -- The signature is checked before the ciphertext is
+                                                -- touched, so only SignatureVerificationFailed shows
+                                                -- that the signature check rejected it (audit M1).
+                                                Left otherErr -> do
+                                                    putStrLn ("  FAIL: cross-chain message: expected "
+                                                              ++ "SignatureVerificationFailed, got "
+                                                              ++ show otherErr)
+                                                    pure False
                                                 Right _ -> do
                                                     putStrLn ("  FAIL: forged message was accepted (signature not enfor"
                                                             <> "ced)")

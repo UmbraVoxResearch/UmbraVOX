@@ -544,35 +544,19 @@ testIA010VRFDeterminism :: IO Bool
 testIA010VRFDeterminism = do
     let sk    = BS.replicate 32 0x77
         input = strBS "vrf-determinism-input"
-    r1 <- try (evaluate (BS.length (vrfProve sk input)))
-          :: IO (Either SomeException Int)
-    r2 <- try (evaluate (BS.length (vrfProve sk input)))
-          :: IO (Either SomeException Int)
+    -- The VRF is implemented (RFC 9381).  An exception is a defect, not
+    -- the behaviour of the former stub (audit M1).
+    r1 <- try (evaluate (vrfProve sk input)) :: IO (Either SomeException ByteString)
+    r2 <- try (evaluate (vrfProve sk input)) :: IO (Either SomeException ByteString)
     case (r1, r2) of
-        (Left _, Left _) -> do
-            putStrLn "  PASS: IA-010 VRF determinism: stub throws consistently (pending impl)"
-            rv <- try (evaluate (vrfVerify (BS.replicate 32 0x77) input (BS.replicate 80 0x00)))
-                  :: IO (Either SomeException (Maybe ByteString))
-            case rv of
-                Left _  -> putStrLn "  PASS: IA-010 vrfVerify stub also throws" >> pure True
-                Right _ -> putStrLn "  FAIL: IA-010 vrfVerify stub did not throw" >> pure False
-        (Right _, Right _) -> do
-            -- Once implemented: proofs must be identical for same (sk, input)
-            let proof1 = vrfProve sk input
-                proof2 = vrfProve sk input
+        (Right proof1, Right proof2) -> do
             ok1 <- assertEq "IA-010 VRF: same key+input -> identical proofs" proof1 proof2
-            -- vrfVerify must return a consistent result
             let pk = ed25519PublicKey sk
-            rv1 <- try (evaluate (vrfVerify pk input proof1))
-                   :: IO (Either SomeException (Maybe ByteString))
-            rv2 <- try (evaluate (vrfVerify pk input proof1))
-                   :: IO (Either SomeException (Maybe ByteString))
-            ok2 <- case (rv1, rv2) of
-                       (Right out1, Right out2) ->
-                           assertEq "IA-010 VRF: vrfVerify output deterministic" out1 out2
-                       (Left _, Left _) -> pure True
-                       _ -> assertEq "IA-010 VRF: vrfVerify consistency" True False
-            pure (ok1 && ok2)
+                out1 = vrfVerify pk input proof1
+            ok2 <- assertEq "IA-010 VRF: vrfVerify accepts the honest proof" True (out1 /= Nothing)
+            ok3 <- assertEq "IA-010 VRF: vrfVerify output deterministic" out1 (vrfVerify pk input proof2)
+            pure (ok1 && ok2 && ok3)
         _ -> do
-            putStrLn "  FAIL: IA-010 VRF: inconsistent stub behaviour between two calls"
+            putStrLn ("  FAIL: IA-010 VRF: vrfProve raised an exception: "
+                      ++ either show (const "") r1 ++ either show (const "") r2)
             pure False

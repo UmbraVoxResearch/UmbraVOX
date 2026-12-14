@@ -118,7 +118,8 @@ testResponderSendsGarbage = do
     r <- withTimeout (try (handshakeInitiator tA aliceIK) :: IO (Either SomeException ChatSession))
     case r of
         Nothing        -> putStrLn "  FAIL: initiator hung on garbage bundle" >> pure False
-        Just (Left _)  -> putStrLn "  PASS: initiator fails gracefully on garbage bundle" >> pure True
+        Just (Left e)  -> expectHandshakeError "initiator rejects garbage bundle"
+                              "PQXDH: malformed prekey bundle" e
         Just (Right _) -> putStrLn "  FAIL: initiator should have failed on garbage bundle" >> pure False
 
 ------------------------------------------------------------------------
@@ -151,7 +152,8 @@ testInitiatorSendsGarbage = do
     r <- withTimeout (takeMVar done)
     case r of
         Nothing        -> putStrLn "  FAIL: responder timed out on garbage init msg" >> pure False
-        Just (Left _)  -> putStrLn "  PASS: responder fails gracefully on garbage init msg" >> pure True
+        Just (Left e)  -> expectHandshakeError "responder rejects garbage init msg"
+                              "PQXDH: initial message too short for header" e
         Just (Right _) -> putStrLn "  FAIL: responder should have failed on garbage init msg" >> pure False
 
 ------------------------------------------------------------------------
@@ -180,8 +182,11 @@ testTransportClosedAfterBundle = do
     r <- withTimeout (try (handshakeInitiator tA aliceIK) :: IO (Either SomeException ChatSession))
     case r of
         Nothing        -> putStrLn "  FAIL: initiator hung after transport closed" >> pure False
-        Just (Left _)  -> putStrLn "  PASS: initiator got error after transport closed" >> pure True
-        Just (Right _) -> putStrLn "  PASS: initiator completed (unlikely but acceptable)" >> pure True
+        -- The bundle is valid, so Alice sends her messages and then reads
+        -- Bob's key confirmation, which the closed transport cannot give.
+        Just (Left e)  -> expectHandshakeError "initiator fails after transport closed"
+                              "PQXDH: key confirmation failed (possible MitM detected)" e
+        Just (Right _) -> putStrLn "  FAIL: initiator completed without the responder's key confirmation" >> pure False
 
 ------------------------------------------------------------------------
 -- 7. serializeBundle/deserializeBundle round-trip preserves all fields
@@ -270,7 +275,8 @@ testRecvBundleHugeLengthPrefix = do
     r <- timeout 2000000 (try (recvBundle tA) :: IO (Either SomeException PQPreKeyBundle))
     case r of
         Nothing        -> putStrLn "  FAIL: recvBundle hung on huge length prefix (2s timeout)" >> pure False
-        Just (Left _)  -> putStrLn "  PASS: recvBundle errored on huge length with insufficient data" >> pure True
+        Just (Left e)  -> expectHandshakeError "recvBundle refuses a 1 MiB length prefix"
+                              "PQXDH: bundle size 1048576 exceeds limit 2048" e
         Just (Right _) -> putStrLn "  FAIL: recvBundle should not succeed with 10 bytes for 1MB" >> pure False
 
 ------------------------------------------------------------------------
@@ -326,12 +332,15 @@ testTwoSimultaneousHandshakes = do
             putStrLn "  FAIL: simultaneous handshakes timed out"
             pure False
         Just (r1r, r1i, r2r, r2i) -> do
+            -- Both handshakes must complete on both sides (audit M2: the
+            -- former version printed PASS whatever the outcome).
             let hs1ok = isRight r1r && isRight r1i
                 hs2ok = isRight r2r && isRight r2i
-            putStrLn $ "  PASS: two simultaneous handshakes completed"
+                verdict = if hs1ok && hs2ok then "PASS" else "FAIL"
+            putStrLn $ "  " ++ verdict ++ ": two simultaneous handshakes"
                     ++ " (hs1=" ++ showOutcome hs1ok
                     ++ ", hs2=" ++ showOutcome hs2ok ++ ")"
-            pure True
+            pure (hs1ok && hs2ok)
 
 testInitiatorPinMismatchAborts :: IO Bool
 testInitiatorPinMismatchAborts = do
@@ -386,6 +395,18 @@ testInitiatorPinMismatchAborts = do
         _ -> do
             putStrLn "  FAIL: identity fingerprint computation failed"
             pure False
+
+-- | The handshake rejected its input with exactly this error (the user
+-- IOError of its 'fail'); any other exception or message fails, so a crash
+-- or a different check cannot pass for the one under test (audit M1).
+expectHandshakeError :: String -> String -> SomeException -> IO Bool
+expectHandshakeError label expected e = case fromException e of
+    Just ioErr | isUserError ioErr && ioeGetErrorString ioErr == expected -> do
+        putStrLn ("  PASS: " ++ label)
+        pure True
+    _ -> do
+        putStrLn ("  FAIL: " ++ label ++ ": expected " ++ show expected ++ ", got " ++ show e)
+        pure False
 
 -- | The initiator's own abort, not some transport or crypto failure.
 isPinMismatch :: SomeException -> Bool

@@ -6,9 +6,8 @@
 module Test.Chat.Wire (runTests) where
 
 import qualified Data.ByteString as BS
-import Data.ByteString (ByteString)
 
-import Test.Util (assertEq, checkProperty, PRNG, nextBytes, nextWord32)
+import Test.Util (assertEq, checkProperty, nextBytes, nextWord32)
 import UmbraVox.Chat.Wire
     ( encodeInnerPayload, decodeInnerPayload, senderIdSize )
 
