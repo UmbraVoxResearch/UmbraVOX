@@ -2520,10 +2520,16 @@ No entry is assurance by itself; the release gate is
   timeboxed before the charter work; T02 direction scrypt; the open audit
   findings fixed before the production MVP; the owner files the upstream
   report (`doc/upstream/liboqs-D1-issue.md`). None is implemented yet.
+- **D1 implemented (2026-12-14):** the allowlist by vector, operation and
+  outcome with the mandatory warning; `./uv check oracle-assurance` in the
+  dev VM: 61/61 harness tests per build and mode, corpus 3,163 executed,
+  0 failed, 12 accepted deviations per build, `PASS WITH ACCEPTED
+  DEVIATIONS`, wrapper exit 0 (source `e2b08f17+dirty`, the change itself).
+  D6 points 1–4 corrected the same day (Coq 25/25 checked in the dev VM).
 - **State of this entry:** remediation in the tree; production release stays
-  blocked. Open: (a) implementing the decisions above (until the D1
-  allowlist lands the oracle gate stays non-zero); (b) the hosted run of the
-  gate; (c) the upstream report (owner) and WP-15.
+  blocked. Open: (a) implementing D3, D4, D5 and T02 and the audit fixes;
+  (b) the hosted run of the gate; (c) the upstream report (owner) and WP-15,
+  which must accept the D1 allowlist.
   See "Known open work" item 12. Handoff notes:
   `doc/recovery/HANDOFF-2026-12-14.md`.
 

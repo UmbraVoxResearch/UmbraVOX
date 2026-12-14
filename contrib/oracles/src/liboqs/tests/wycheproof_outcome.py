@@ -852,36 +852,65 @@ def plan_dsa_sign_vector(alg, group, tc, where, secret_key):
 
 class Deviation(object):
     """A documented, reviewed difference between a vector's expectation and
-    the oracle's behaviour.  Reported on its own; it is never a pass."""
+    the oracle's behaviour.  Reported on its own; it is never a pass.
 
-    __slots__ = ("finding", "accepts", "rationale")
+    It covers only the listed operations (`ops`) and only the listed outcomes
+    (`accepts`).  `decision` names the owner decision that accepts it; a
+    deviation without one is an open finding and keeps the run red.  An
+    accepted deviation must carry the `warning` that every run showing it
+    prints."""
 
-    def __init__(self, finding, accepts, rationale):
+    __slots__ = ("finding", "accepts", "rationale", "ops", "decision", "warning")
+
+    def __init__(self, finding, accepts, rationale, ops, decision=None, warning=None):
+        if not ops:
+            raise ValueError("a deviation names the operations it covers")
+        if decision is not None and not warning:
+            raise ValueError("an accepted deviation carries its warning")
         self.finding = finding
         self.accepts = list(accepts)
         self.rationale = rationale
+        self.ops = tuple(ops)
+        self.decision = decision
+        self.warning = warning
 
 
 # Empty until a deviation has been observed, investigated and recorded with a
-# finding identifier (key: algorithm, file suffix, vector id).  A deviation
-# that is not listed here fails the run.
+# finding identifier (key: algorithm, file suffix, vector id; each entry names
+# the operations and the outcome it covers).  A deviation that is not listed
+# here fails the run, and so does a listed vector with another outcome or on
+# another operation.
 # UVX-SEC-001.D1 (open finding): liboqs performs no range check of the ML-DSA
 # secret key when signing.  With an s1 or s2 vector out of range, signing
 # completes and returns a signature (operation success, completion only),
 # alike in the debug, release, asan and ubsan builds (observed 2026-12-13).
 # The corpus marks these vectors invalid; FIPS 204 requires no such check.
-# Reported upstream (UVX-SEC-001 WP-12) and to the owner: open until liboqs
-# rejects the key or the owner accepts the behaviour.  A corpus run that shows
-# it ends PASS_WITH_DEVIATIONS and exits non-zero: a deviation is never a pass.
+# Accepted by the owner on 2026-12-14 (doc/recovery/OWNER-DECISIONS.md, D1):
+# an allowlisted deviation, by exact vector, operation and outcome; reported
+# as a deviation, never counted as a pass, and every run that shows it prints
+# D1_WARNING.  Re-reviewed whenever the liboqs or the corpus pin changes; the
+# independent review (WP-15) must accept it.  A run whose only deviations are
+# accepted ends PASS_WITH_ACCEPTED_DEVIATIONS.
 D1 = "liboqs signs with an ML-DSA secret key whose s1 or s2 vector is out of " \
      "range: the operation completes and returns a signature"
+D1_DECISION = "owner decision D1 of 2026-12-14 (doc/recovery/OWNER-DECISIONS.md)"
+D1_WARNING = "WARNING (UVX-SEC-001 D1): liboqs ML-DSA signs with out-of-range secret " \
+             "keys. Do not use liboqs ML-DSA in UmbraVOX, in production or as an oracle " \
+             "for secret-key validation, unless this is fixed."
+D1_OPS = ("sigGen_ext", "sigGen_int")
+
+
+def _d1():
+    return Deviation("UVX-SEC-001.D1", [COMPLETION], D1, D1_OPS, D1_DECISION, D1_WARNING)
+
+
 DEVIATIONS = {
-    ("ML-DSA-44", "sign_noseed_test", 52): Deviation("UVX-SEC-001.D1", [COMPLETION], D1),
-    ("ML-DSA-44", "sign_noseed_test", 53): Deviation("UVX-SEC-001.D1", [COMPLETION], D1),
-    ("ML-DSA-65", "sign_noseed_test", 56): Deviation("UVX-SEC-001.D1", [COMPLETION], D1),
-    ("ML-DSA-65", "sign_noseed_test", 57): Deviation("UVX-SEC-001.D1", [COMPLETION], D1),
-    ("ML-DSA-87", "sign_noseed_test", 47): Deviation("UVX-SEC-001.D1", [COMPLETION], D1),
-    ("ML-DSA-87", "sign_noseed_test", 48): Deviation("UVX-SEC-001.D1", [COMPLETION], D1),
+    ("ML-DSA-44", "sign_noseed_test", 52): _d1(),
+    ("ML-DSA-44", "sign_noseed_test", 53): _d1(),
+    ("ML-DSA-65", "sign_noseed_test", 56): _d1(),
+    ("ML-DSA-65", "sign_noseed_test", 57): _d1(),
+    ("ML-DSA-87", "sign_noseed_test", 47): _d1(),
+    ("ML-DSA-87", "sign_noseed_test", 48): _d1(),
 }
 
 
@@ -1140,8 +1169,11 @@ class Run(object):
 
 def deviation_matches(run, alg, plan, deviation):
     """A documented deviation is recognised only through the real record of a
-    process that finished, for the requested algorithm and operation."""
+    process that finished, for the requested algorithm and for an operation
+    that the deviation covers."""
 
+    if plan.op not in deviation.ops:
+        return False
     try:
         actual = parse_record(run)
     except AssuranceError:
@@ -1184,7 +1216,7 @@ def execute(run_state, stats, alg, program, plan, where, base):
             deviation = base["deviation"]
             status = "deviation"
             if base.get("deviation_key") is not None:
-                run_state.used_deviations.add(base["deviation_key"])
+                run_state.used_deviations.add(base["deviation_key"] + (plan.op,))
     stats.executed += 1
     stats.classes[base["class"]] = stats.classes.get(base["class"], 0) + 1
     if plan.derived:
@@ -1196,8 +1228,10 @@ def execute(run_state, stats, alg, program, plan, where, base):
         stats.deviations += 1
         if plan.derived:
             stats.derived_failed += 1
-        stats.deviation_records.append(_failure(where, plan, deviation.finding, deviation.rationale,
-                                                run))
+        record = _failure(where, plan, deviation.finding, deviation.rationale, run)
+        record["decision"] = deviation.decision
+        record["warning"] = deviation.warning
+        stats.deviation_records.append(record)
     else:
         stats.failed += 1
         if plan.derived:
@@ -1429,15 +1463,25 @@ def run_corpus(config, vectors_dir, algs=None, evidence_out=None):
     failed = sum(item["failed"] for item in files)
     # A documented deviation that the corpus never showed is stale: the oracle's
     # behaviour changed, or the corpus did.  It fails the run.
-    unused = sorted(key for key in DEVIATIONS if key[0] in algs
-                    and key not in run_state.used_deviations)
+    unused = sorted(key + (op,) for key, deviation in DEVIATIONS.items() for op in deviation.ops
+                    if key[0] in algs and key + (op,) not in run_state.used_deviations)
+    deviation_records = [record for item in files for record in item["deviation_records"]]
+    warnings = sorted({record["warning"] for record in deviation_records
+                       if record.get("warning")})
+    accepted = bool(deviation_records) and all(record.get("decision") and record.get("warning")
+                                               for record in deviation_records)
     status = "FAIL"
     if failed == 0 and totals["unsupported"] == 0 and totals["skipped"] == 0 \
             and totals["discovered"] > 0 and run_state.fatal is None \
             and len(run_state.probes) == len(algs) \
             and all(value == "ok" for value in run_state.probes.values()) \
             and totals["executed"] >= totals["discovered"] and not unused:
-        status = "PASS" if totals["deviations"] == 0 else "PASS_WITH_DEVIATIONS"
+        if totals["deviations"] == 0:
+            status = "PASS"
+        elif accepted and len(deviation_records) == totals["deviations"]:
+            status = "PASS_WITH_ACCEPTED_DEVIATIONS"
+        else:
+            status = "PASS_WITH_DEVIATIONS"
     report = {
         "report_version": REPORT_VERSION,
         "status": status,
@@ -1465,6 +1509,7 @@ def run_corpus(config, vectors_dir, algs=None, evidence_out=None):
         "files": files,
         "fatal": str(run_state.fatal) if run_state.fatal is not None else None,
         "unused_deviations": [list(key) for key in unused],
+        "warnings": warnings,
     }
     if config.build_dir:
         for program in ("vectors_kem", "vectors_sig"):
@@ -1480,6 +1525,8 @@ def text_report(report):
     """The report as lines of text."""
 
     lines = []
+    for warning in report.get("warnings", []):
+        lines.append(warning)
     lines.append("wycheproof_outcome: build=%s python=%s optimized=%d contract=v%d "
                  "corpus=%s source=%s" % (report["label"], report["python"],
                                           1 if report["optimized"] else 0,
@@ -1508,13 +1555,15 @@ def text_report(report):
         lines.append("FATAL: %s" % report["fatal"])
     deviations = [record for item in report["files"] for record in item["deviation_records"]]
     if deviations:
-        lines.append("DEVIATIONS (documented, open findings, not passes): %d" % len(deviations))
+        lines.append("DEVIATIONS (documented, never passes): %d" % len(deviations))
         for record in deviations[:20]:
-            lines.append("  %s: %s | %s | observed %s" % (record["code"], record["vector"],
-                                                         record["message"], record["outcome"]))
+            lines.append("  %s: %s %s | %s | observed %s | %s"
+                         % (record["code"], record["vector"], record["op"], record["message"],
+                            record["outcome"], record.get("decision") or "OPEN finding"))
     if report.get("unused_deviations"):
         lines.append("STALE DEVIATION ENTRIES (this corpus never showed them; FAIL): %s"
-                     % "; ".join("%s %s tc %s" % tuple(key) for key in report["unused_deviations"]))
+                     % "; ".join("%s %s tc %s %s" % tuple(key)
+                                 for key in report["unused_deviations"]))
     failures = [(item["file"], record) for item in report["files"] for record in item["failures"]]
     if failures:
         lines.append("FAILURES: %d" % len(failures))
@@ -1525,6 +1574,8 @@ def text_report(report):
                             record["exit"]))
         if len(failures) > 40:
             lines.append("  ... %d more" % (len(failures) - 40))
+    for warning in report.get("warnings", []):
+        lines.append(warning)
     lines.append("STATUS: %s" % report["status"])
     return "\n".join(lines)
 
@@ -1567,10 +1618,13 @@ def main(argv=None):
         with open(args.report, "w") as out:
             out.write(json.dumps(report, indent=1, sort_keys=True) + "\n")
     print(text_report(report))
-    # 0: every operation behaved as the corpus expects.  3: no failure, but
-    # documented deviations were shown: open findings, never a pass.  1: a
+    # 0: every operation behaved as the corpus expects.  4: no failure; every
+    # deviation shown is accepted by an owner decision and its warning was
+    # printed (the deviations are not passes).  3: no failure, but documented
+    # deviations without an owner decision were shown: open findings.  1: a
     # failure.  2: the run could not be made (see above).
-    return {"PASS": 0, "PASS_WITH_DEVIATIONS": 3}.get(status, 1)
+    return {"PASS": 0, "PASS_WITH_ACCEPTED_DEVIATIONS": 4,
+            "PASS_WITH_DEVIATIONS": 3}.get(status, 1)
 
 
 if __name__ == "__main__":

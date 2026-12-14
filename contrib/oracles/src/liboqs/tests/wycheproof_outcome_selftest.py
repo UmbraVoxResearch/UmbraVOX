@@ -204,6 +204,13 @@ class Base(unittest.TestCase):
         if actual != expected:
             raise SelftestFailure("%s: got %r, expected %r" % (message, actual, expected))
 
+    def fails_value(self, function, message):
+        try:
+            function()
+        except ValueError:
+            return
+        raise SelftestFailure("%s was accepted" % message)
+
     def fails(self, code, function, *args, **keywords):
         try:
             function(*args, **keywords)
@@ -1001,7 +1008,7 @@ class ClassificationTests(Base):
     def test_rt27_no_applicable_vector_is_omitted(self):
         lines = self.queue(("ML-KEM-512", "ML-DSA-44"))
         report, status = self.corpus_run(lines)
-        if status not in ("PASS", "PASS_WITH_DEVIATIONS"):
+        if status not in ("PASS", "PASS_WITH_ACCEPTED_DEVIATIONS"):
             raise SelftestFailure("the healthy synthetic corpus does not pass:\n"
                                   + wo.text_report(report)[-2500:])
         totals = report["totals"]
@@ -1018,7 +1025,8 @@ class ClassificationTests(Base):
         self.equal(totals["deviations"], 4, "deviations")
         self.equal(totals["passed"] + totals["deviations"] + totals["failed"], totals["executed"],
                    "every executed operation is a pass, a deviation or a failure")
-        self.check(report["status"] == "PASS_WITH_DEVIATIONS", "status with deviations")
+        self.check(report["status"] == "PASS_WITH_ACCEPTED_DEVIATIONS",
+                   "status with the accepted D1 deviations")
         self.equal(report["unused_deviations"], [], "every documented deviation of these "
                    "algorithms was shown")
         # Every planned native run was made, and every run is accounted for:
@@ -1091,12 +1099,71 @@ class ClassificationTests(Base):
             self.equal(stats.failed, 1, "failed")
             # Documented: reported as a deviation, still not a pass.
             wo.DEVIATIONS[(SIG_ALG, "sign_noseed_test", 4)] = wo.Deviation(
-                "UVX-SEC-001.TEST", [wo.COMPLETION], "test deviation")
+                "UVX-SEC-001.TEST", [wo.COMPLETION], "test deviation", ("sigGen_ext",))
             base["deviation"] = wo.DEVIATIONS[(SIG_ALG, "sign_noseed_test", 4)]
             self.equal(wo.execute(run_state, stats, SIG_ALG, "vectors_sig", plans[0], "tc", base),
                        "deviation", "status")
             self.equal(stats.deviations, 1, "deviations")
             self.equal(stats.passed, 0, "a deviation is not a pass")
+        finally:
+            wo.DEVIATIONS.clear()
+            wo.DEVIATIONS.update(saved)
+
+    def test_rt41_allowlisted_deviation_is_exact_and_warns(self):
+        # Owner decision D1 of 2026-12-14: the ML-DSA out-of-range-key vectors
+        # are accepted by exact vector, operation and outcome; each run that
+        # shows them prints the warning; they are never counted as passes.
+        self.fails_value(lambda: wo.Deviation("X", [wo.COMPLETION], "r", ()),
+                         "a deviation without operations")
+        self.fails_value(lambda: wo.Deviation("X", [wo.COMPLETION], "r", ("sigGen_ext",),
+                                              decision="accepted"),
+                         "an accepted deviation without its warning")
+        keys = sorted(key for key in wo.DEVIATIONS)
+        self.equal(len(keys), 6, "allowlisted vectors")
+        for key in keys:
+            deviation = wo.DEVIATIONS[key]
+            self.equal(deviation.ops, ("sigGen_ext", "sigGen_int"), "%s operations" % (key,))
+            self.equal(len(deviation.accepts), 1, "%s outcomes" % (key,))
+            self.check(deviation.accepts[0] is wo.COMPLETION, "%s outcome" % (key,))
+            self.equal(deviation.decision, wo.D1_DECISION, "%s decision" % (key,))
+            self.equal(deviation.warning, wo.D1_WARNING, "%s warning" % (key,))
+        plan = wo.Plan("sigVer_ext", [], [], "x", "an operation D1 does not cover")
+        self.check(not wo.deviation_matches(None, "ML-DSA-44", plan,
+                                            wo.DEVIATIONS[keys[0]]),
+                   "a deviation must not match an operation it does not list")
+
+        lines = self.queue(("ML-KEM-512", "ML-DSA-44"))
+        report, status = self.corpus_run(lines)
+        self.equal(status, "PASS_WITH_ACCEPTED_DEVIATIONS", "status")
+        self.equal(report["warnings"], [wo.D1_WARNING], "warnings in the report")
+        self.equal(report["totals"]["deviations"], 4, "deviations")
+        self.equal(report["totals"]["failed"], 0, "failed")
+        text = wo.text_report(report)
+        self.check(text.splitlines()[0] == wo.D1_WARNING
+                   and text.splitlines()[-2] == wo.D1_WARNING,
+                   "the warning opens and closes the text report")
+        records = [record for item in report["files"] for record in item["deviation_records"]]
+        self.equal(sorted(record["op"] for record in records),
+                   ["sigGen_ext", "sigGen_ext", "sigGen_int", "sigGen_int"], "operations")
+
+        saved = dict(wo.DEVIATIONS)
+        try:
+            # Without the owner decision the same deviations are open findings.
+            for key in keys:
+                wo.DEVIATIONS[key] = wo.Deviation("UVX-SEC-001.D1", [wo.COMPLETION], wo.D1,
+                                                  wo.D1_OPS)
+            report, status = self.corpus_run(lines)
+            self.equal(status, "PASS_WITH_DEVIATIONS", "status without the decision")
+            self.equal(report["warnings"], [], "no warning without the decision")
+            # An allowlist that omits one operation turns that operation into
+            # a failure: nothing outside the list is accepted.
+            for key in keys:
+                wo.DEVIATIONS[key] = wo.Deviation("UVX-SEC-001.D1", [wo.COMPLETION], wo.D1,
+                                                  ("sigGen_ext",), wo.D1_DECISION, wo.D1_WARNING)
+            report, status = self.corpus_run(lines)
+            self.equal(status, "FAIL", "status with an operation outside the allowlist")
+            self.equal(report["totals"]["failed"], 2, "the two sigGen_int runs fail")
+            self.equal(report["totals"]["deviations"], 2, "the two sigGen_ext runs")
         finally:
             wo.DEVIATIONS.clear()
             wo.DEVIATIONS.update(saved)

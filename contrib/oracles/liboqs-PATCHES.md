@@ -18,7 +18,7 @@ implemented by `scripts/oracle-wycheproof.sh`).
 | License | MIT (`LICENSE.txt` in the vendored tree) |
 | Pin record | `nix/oracles/liboqs-pin.json` |
 | Integrity | `contrib/oracles/liboqs-MANIFEST.sha256`: SHA-256 of every file of the vendored tree (6665 files); the gate refuses to run on any difference |
-| Manifest SHA-256 | `9d174a16b7054beb85c37d9580bd864a5759e153a10e05473e226b8b06dc64f7` |
+| Manifest SHA-256 | `cf6697f3adb5c7a4f228b8e4e6b1c0b645f46abfff92b89559d24aeb1d94649f` |
 
 The vendored tree is a snapshot, not a git submodule: the manifest is what
 ties the sources in the tree to the revision above.
@@ -29,7 +29,7 @@ ties the sources in the tree to the revision above.
 |---|---|---|---|
 | `vectors_kem.c` | `f73d29b652836525f09a3921db98baca5d67321e2368367b4d80776b26e3fe53` | `7f51d99b011f75d8adbf7d4b8df0a719fdf2e8a742292b9567fcb9f1997d2266` | +229 / −191 |
 | `vectors_sig.c` | `9ac2987cfd5c1be16f8f212619e46063909e156c47d4b003bdb06b00c667a0ca` | `42b45cbe1a98f616c69de1f705b0c173490c66eace60490c5e4872b9e1c99a40` | +371 / −80 |
-| `test_wycheproof_vectors.py` | `de624553f140a8303de479928ff234125ed6741089b63da77630118718c6fbdf` | `75a63d7d6fa32a19f6c398d583772fcff63731646d5bcf730601cffec2b8a9d7` | +251 / −283 |
+| `test_wycheproof_vectors.py` | `de624553f140a8303de479928ff234125ed6741089b63da77630118718c6fbdf` | `56b9a4581f13c99aefdec2aa8376a74a7edb7bafd602e6c5d35fab77566b87a2` | +259 / −283 |
 
 `tests/helpers.py` is unchanged (SHA-256 `e04fa66a21b53b1b88d942073e4d52316ce196047f0c962d0a689c277ecfa1ae`).
 
@@ -38,14 +38,14 @@ ties the sources in the tree to the revision above.
 | File | SHA-256 |
 |---|---|
 | `oqsvec_result.h` | `0112a08acaed2b7fb20d7c3e251c53db4e337b2fe88663378d43e12227235b08` |
-| `wycheproof_outcome.py` | `ce069c8eccfd081e443e3795954524095f985ccaee45c6cf7fb0d7f3bf114c55` |
-| `wycheproof_outcome_selftest.py` | `ccba39f5b0966d358dba9aeb0eb61b6a7d293afc2c05e56398926dc947870833` |
+| `wycheproof_outcome.py` | `5b0ba447fadad79ef30a91d7f0a7b9560baf2d3ed3e5dbc708aab4815247adf6` |
+| `wycheproof_outcome_selftest.py` | `1e8222fa542795642a2f71452251236d2a7201bf73ba31b0f9373858d31b7684` |
 
 | Path | Purpose |
 |---|---|
 | `tests/oqsvec_result.h` | The versioned native outcome contract (`--result-v1`), documented in the header itself |
 | `tests/wycheproof_outcome.py` | Standard-library-only supervision: subprocess execution, outcome classification, deviations, JSON evidence report |
-| `tests/wycheproof_outcome_selftest.py` | The regression matrix RT-01 … RT-40 as 60 `unittest` tests (subprocess doubles, controlled native integration, real sanitizer controls) |
+| `tests/wycheproof_outcome_selftest.py` | The regression matrix RT-01 … RT-41 as 61 `unittest` tests (subprocess doubles, controlled native integration, real sanitizer controls) |
 
 Added outside the vendored tree:
 
@@ -103,11 +103,38 @@ in `tests/oqsvec_result.h`.
   same parameter sets) and remains runnable with pytest; its verdict is now
   fail-closed: a disabled mandatory algorithm fails instead of being
   skipped, and every vector is executed.
+* A documented deviation is never a pass.  Without an owner decision it
+  fails the pytest run as an open finding; one that an owner decision
+  accepts is reported with its warning (`warnings.warn`), as in the gate.
 * Without `WYCHEPROOF_VECTORS_DIR` the adapter fetches vectors from the
   network and announces that this is not release evidence.  The gate always
   sets it to the pinned corpus.
 
-## 7. Removal conditions
+## 7. Deviation allowlist (owner decision D1 of 2026-12-14)
+
+`DEVIATIONS` in `tests/wycheproof_outcome.py` is part of this patch record.
+It holds the six Wycheproof `InvalidPrivateKey` ML-DSA signing vectors that
+liboqs signs (`sign_noseed_test`: ML-DSA-44 tc 52, 53; ML-DSA-65 tc 56, 57;
+ML-DSA-87 tc 47, 48), each for the operations `sigGen_ext` and
+`sigGen_int` and the single outcome `OPERATION_SUCCESS` (completion): twelve
+cases.  liboqs conforms to FIPS 204 here (the signer need not reject such a
+key); Wycheproof is stricter.
+
+* A run whose only deviations are on the list ends
+  `PASS_WITH_ACCEPTED_DEVIATIONS` (exit 4); the gate accepts it only when the
+  JSON report confirms it, and prints the warning in the gate output and in
+  the report: `WARNING (UVX-SEC-001 D1): liboqs ML-DSA signs with
+  out-of-range secret keys. Do not use liboqs ML-DSA in UmbraVOX, in
+  production or as an oracle for secret-key validation, unless this is
+  fixed.`
+* The deviations are counted as deviations, never as passes.
+* Another outcome, another operation, or a deviation that is not on the list
+  fails the run; so does an entry the corpus no longer shows (stale).
+* The list is re-reviewed whenever the liboqs or the corpus pin changes; the
+  independent review (WP-15) must accept it.  If UmbraVOX adopts ML-DSA, its
+  own implementation rejects out-of-range keys and D1 is reopened.
+
+## 8. Removal conditions
 
 The patch is removed when an upstream liboqs revision provides equivalent
 assurance and UmbraVOX vendors it: a machine-readable outcome contract or an
@@ -116,10 +143,11 @@ Python `assert`, bounded subprocesses, strict private-key expansion and
 complete coverage accounting.  Until then every re-vendoring must carry the
 patch forward and re-run `./uv check oracle-assurance`.
 
-## 8. Review history
+## 9. Review history
 
 | Date | Event |
 |---|---|
 | 2026-12-02 | Issue #1 filed by jiliheng0123: negative Wycheproof harnesses count native crashes as expected rejections |
 | 2026-12-13 | Directive UVX-SEC-001 recorded (commit `d28d02d1`); patch, harness, gate and this record written; regression matrix and corpus executed in the dev VM (see the completion report, `doc/UVX-SEC-001-ORACLE-ASSURANCE.md` section 9) |
+| 2026-12-14 | Owner decision D1: the out-of-range-key deviations become an allowlist by vector, operation and outcome, with a mandatory warning (section 7); harness, selftest (RT-41), gate and this record updated |
 | pending | Independent review (WP-15, human) and upstream report / patch offer (owner) |

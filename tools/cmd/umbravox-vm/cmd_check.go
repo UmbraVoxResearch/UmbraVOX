@@ -105,7 +105,7 @@ func runCheck(args []string) int {
 	// UVX-SEC-001: the cryptographic oracle gate is never report-only.  It
 	// fails on any vector failure, sanitizer finding, missing binary,
 	// unexpected skip, integrity mismatch and on every documented deviation
-	// (an open finding is never a pass).
+	// that no owner decision accepts (an open finding is never a pass).
 	if c := checkOracleAssurance(); c != 0 {
 		code = c
 	}
@@ -133,8 +133,45 @@ func checkOracleAssurance() int {
 		log.Fail(tag, "Oracle assurance gate failed: a vector failed, a sanitizer reported, an outcome was abnormal, or a documented deviation is open (never a pass)")
 		return code
 	}
+	// A deviation that an owner decision accepts (D1 of 2026-12-14) passes
+	// the gate only with its warning; the gate repeats it last.
+	warnings, err := oracleWarnings()
+	if err != nil {
+		log.Fail(tag, "Oracle assurance: cannot read the gate log for warnings: "+err.Error())
+		return 1
+	}
+	for _, w := range warnings {
+		log.Warn(tag, w)
+	}
+	if len(warnings) > 0 {
+		log.OK(tag, "Oracle assurance OK with accepted deviations (not passes; see the warnings above)")
+		return 0
+	}
 	log.OK(tag, "Oracle assurance OK")
 	return 0
+}
+
+// oracleWarnings returns the distinct warning lines of an accepted deviation
+// ("WARNING (UVX-SEC-001 ...") that the last in-VM run printed.
+func oracleWarnings() ([]string, error) {
+	repoRoot, err := repo.Root()
+	if err != nil {
+		return nil, err
+	}
+	data, err := os.ReadFile(filepath.Join(repoRoot, "build", "vm-output", "vm-exec.log"))
+	if err != nil {
+		return nil, err
+	}
+	seen := map[string]bool{}
+	var out []string
+	for _, line := range strings.Split(string(data), "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "WARNING (UVX-SEC-001 ") && !seen[line] {
+			seen[line] = true
+			out = append(out, line)
+		}
+	}
+	return out, nil
 }
 
 // sourceRevision names the sources under test for in-VM evidence: the

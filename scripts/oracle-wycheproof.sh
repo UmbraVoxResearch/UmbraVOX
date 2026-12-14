@@ -293,8 +293,32 @@ for kind in $KINDS; do
 	done
 done
 
+# accepted_report REPORT: the run's JSON report confirms an exit status 4 (a
+# status alone is never a verdict): status PASS_WITH_ACCEPTED_DEVIATIONS,
+# nothing failed, skipped or unsupported, every deviation carries an owner
+# decision and a warning, and the report lists the warnings.  Prints them.
+accepted_report() {
+	python3 -B -I - "$1" <<'PY'
+import json, sys
+with open(sys.argv[1]) as handle:
+    report = json.load(handle)
+totals = report["totals"]
+records = [r for item in report["files"] for r in item["deviation_records"]]
+ok = (report["status"] == "PASS_WITH_ACCEPTED_DEVIATIONS"
+      and totals["failed"] == 0 and totals["skipped"] == 0 and totals["unsupported"] == 0
+      and totals["deviations"] == len(records) > 0
+      and all(r.get("decision") and r.get("warning") for r in records)
+      and sorted({r["warning"] for r in records}) == report["warnings"]
+      and not report["unused_deviations"] and report["fatal"] is None)
+for warning in report.get("warnings", []):
+    print(warning)
+sys.exit(0 if ok else 1)
+PY
+}
+
 step "complete pinned Wycheproof corpus"
 status=0
+warned=""
 for kind in $KINDS; do
 	echo "--- corpus: build=$kind"
 	# (set -e must not end the run before the status is read)
@@ -305,6 +329,18 @@ for kind in $KINDS; do
 		--source-revision "$SOURCE_REVISION" >"$OUT/$kind.log" || rc=$?
 	case $rc in
 	0) ;;
+	4)
+		# Every deviation shown is accepted by an owner decision (D1 of
+		# 2026-12-14): reported, never a pass, and its warning is printed.
+		grep -aE '^(DEVIATIONS|  UVX-)' "$OUT/$kind.log" | head -20
+		if accepted_report "$OUT/$kind.json"; then
+			echo "oracle-assurance: corpus run for build=$kind shows only ACCEPTED DEVIATIONS (owner decision; not passes; report: $OUT/$kind.json)"
+			warned="$OUT/$kind.json"
+		else
+			echo "oracle-assurance: corpus run for build=$kind exited 4 but its report does not confirm accepted deviations (report: $OUT/$kind.json)"
+			status=1
+		fi
+		;;
 	3)
 		# Documented deviations are open findings.  Nothing here can turn them
 		# into a pass: they are resolved in the source (DEVIATIONS), or they
@@ -323,4 +359,11 @@ done
 
 publish
 echo
-echo "oracle-assurance: PASS (builds: $KINDS)"
+if [ -n "$warned" ]; then
+	# Printed last, so that it is the end of the gate output.
+	python3 -B -I -c 'import json,sys; [print(w) for w in json.load(open(sys.argv[1]))["warnings"]]' \
+		"$warned"
+	echo "oracle-assurance: PASS WITH ACCEPTED DEVIATIONS (builds: $KINDS; deviations are not passes)"
+else
+	echo "oracle-assurance: PASS (builds: $KINDS)"
+fi

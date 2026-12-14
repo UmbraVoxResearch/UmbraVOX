@@ -852,13 +852,36 @@ native programs, or, for D2, because the known-answer suite never ran. They
 are recorded as separate findings as the directive requires.
 
 - **D1 — liboqs signs with out-of-range ML-DSA secret keys. Decided
-  2026-12-14 (allowlisted deviation with a warning; not yet implemented).** For the
+  2026-12-14 (allowlisted deviation with a warning); implemented the same
+  day (see the end of this entry).** For the
   six Wycheproof `InvalidPrivateKey` signing vectors (ML-DSA-44 tc 52 and 53,
   ML-DSA-65 tc 56 and 57, ML-DSA-87 tc 47 and 48) the library completes the
   signature in every build. The corrected harness reports these vectors as
   deviations, never as passes, so the gate exits non-zero. FIPS 204 does not
   require a signer to validate its own secret key, and the expectation of the
   corpus is a question for upstream: owner decision 1.
+
+  **Implementation (2026-12-14).** `DEVIATIONS` names each vector with the
+  operations it covers (`sigGen_ext`, `sigGen_int`), the one outcome
+  (completion), the owner decision and the warning; a deviation on another
+  operation or with another outcome fails, and so does an entry the corpus no
+  longer shows. A run whose only deviations are accepted ends
+  `PASS_WITH_ACCEPTED_DEVIATIONS` (exit 4); `scripts/oracle-wycheproof.sh`
+  accepts it only when the JSON report confirms it, and the warning is
+  printed by the harness (first and last line of its text report), by the
+  gate script after each build and at its end, by `./uv check` after the
+  run, and stored in each report (`warnings`). Deviations are still counted
+  as deviations, never as passes. A run without the owner decision still
+  ends `PASS_WITH_DEVIATIONS` (exit 3, red). New regression test RT-41.
+  Patch record: `contrib/oracles/liboqs-PATCHES.md` section 7; manifest
+  `cf6697f3…`. Run `./uv check oracle-assurance` in the dev VM on
+  `e2b08f17+dirty` (the uncommitted change itself, 2026-12-14): harness
+  regression tests 61 of 61 in each build under `python3` and `python3 -O`,
+  0 skipped; corpus in debug, release, asan and ubsan: 3,163 executed, 3,151
+  passed, 0 failed, 12 deviations (the six vectors × `sigGen_ext`,
+  `sigGen_int`), 0 skipped, 0 unsupported, status
+  `PASS_WITH_ACCEPTED_DEVIATIONS`, one warning each; guest status 0, wrapper
+  exit 0. The independent review (WP-15) must still accept the allowlist.
 - **D2 — the pure-Haskell ML-KEM-768 was not FIPS 203. Corrected.**
   `mlkemKeyGen` hashed `d` instead of `d ‖ Byte(3)`, and `sampleMatrix`
   derived `A[i][j]` from `ρ ‖ i ‖ j` instead of `ρ ‖ j ‖ i`. All 386 known

@@ -1,3 +1,13 @@
+UVX-SEC-001 D1 and D6 (2026-12-14; UNRELEASED)
+- D1: the liboqs ML-DSA out-of-range-key deviations are an allowlist by vector, operation
+  (sigGen_ext, sigGen_int) and outcome; the oracle gate passes them as accepted deviations
+  (never passes) and prints "WARNING (UVX-SEC-001 D1): ... Do not use liboqs ML-DSA in
+  UmbraVOX ... unless this is fixed." Dev VM: 61/61 harness tests per build and mode;
+  corpus 3,163 executed, 0 failed, 12 accepted deviations in each of four builds.
+- D6: the Coq Makefile no longer turns coqc failures into SKIP; the external evidence
+  runs in the dev VM only and fails every check that cannot run; the F* admit scan
+  ignores comments only. Dev VM: Coq 25/25 files checked, primality certificate 2/2.
+
 Owner decisions and wrapper gates (2026-12-14; UNRELEASED)
 - Wrapper gates on the committed tree 011f9ca1: ./uv build passed; ./uv test red with
   known failures only (149 suites, 3,781 passed; eight tui-paths, unicode at the 600 s

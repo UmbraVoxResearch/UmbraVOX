@@ -30,6 +30,7 @@ Run from this directory:  python3 -m pytest test_wycheproof_vectors.py
 import json
 import os
 import sys
+import warnings
 from collections import namedtuple
 from urllib.parse import urljoin
 
@@ -192,18 +193,25 @@ def _run_plan(config, program, alg_name, plan, where, deviation=None, deviations
             # Documented and an open finding.  It is collected and reported at
             # the end of the test, so that every vector is still executed.
             if deviations is not None:
-                deviations.append((deviation.finding, where, error))
+                deviations.append((deviation, where, error))
                 return
         pytest.fail(f"TC FAILED: {error}\n  expectation: {plan.detail}\n"
                     f"  evidence: {plan.evidence}\n  command: {' '.join(run.command[:3])}")
 
 
 def _report_deviations(deviations):
-    """A documented deviation is reported and FAILS the test: never a pass."""
-    findings = sorted({finding for finding, _, _ in deviations})
-    if deviations:
+    """A documented deviation is never a pass.  Without an owner decision it
+    is an open finding and FAILS the test; one that an owner decision accepts
+    (wycheproof_outcome.DEVIATIONS) is reported with its warning."""
+    open_findings = [item for item in deviations if item[0].decision is None]
+    if open_findings:
+        findings = sorted({deviation.finding for deviation, _, _ in open_findings})
         pytest.fail("DEVIATION (documented, open findings, never a pass) %s: %d operation(s); "
-                    "first: %s" % (", ".join(findings), len(deviations), deviations[0][1]))
+                    "first: %s" % (", ".join(findings), len(open_findings), open_findings[0][1]))
+    for warning in sorted({deviation.warning for deviation, _, _ in deviations}):
+        count = len([item for item in deviations if item[0].warning == warning])
+        print(warning)
+        warnings.warn("%s (%d accepted deviation(s), not passes)" % (warning, count))
 
 
 def _plans(planner, *args):

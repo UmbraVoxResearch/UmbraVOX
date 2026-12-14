@@ -103,7 +103,8 @@ doc/UVX-SEC-001-ORACLE-ASSURANCE.md. Status: [ ] pending, [~] in progress, [x] d
        profile, tests of both paths; D5 timeboxed before the charter work; audit
        findings fixed before the production MVP (M1, M2, M6 first, then M5, M7,
        M8, M18; M3 with the extractions; M13 deferred). Wrapper gates on 011f9ca1
-       (2026-12-14): red with the known failures only. Items: D1 (liboqs signs with out-of-range ML-DSA
+       (2026-12-14): red with the known failures only. D1 implemented 2026-12-14
+       (oracle gate: PASS WITH ACCEPTED DEVIATIONS, 0 failed). Items: D1 (liboqs signs with out-of-range ML-DSA
        secret keys; the oracle gate stays non-zero until it is decided), D3 (ML-KEM
        encapsulation-key range check), D4 (default identity, item 11 of the status
        register), the blanket "any exception = rejected" negative tests (M1), the
