@@ -278,6 +278,7 @@ val ntt_roundtrip : f:poly
     -> Lemma (inv_ntt (ntt f) == f)
     [SMTPat (ntt f)]
 let ntt_roundtrip f =
+  (* AUDIT NOTE: in-body assumption, ledger MK-B1 (ASSUMPTIONS.md). *)
   assume (inv_ntt (ntt f) == f)
   (* TODO M37.6: Replace assume with machine-checked proof.
      The roundtrip follows from:
@@ -577,6 +578,8 @@ val mlkem_correctness :
         let ss_dec = mlkem_decaps dk ct in
         ss_enc == ss_dec)
 let mlkem_correctness seed r =
+  (* AUDIT NOTE: in-body assumption, ledger MK-B2 (ASSUMPTIONS.md); it ignores
+     the decryption-failure probability and must be restated before MK-007..009. *)
   assume (
     let (ek, dk) = mlkem_keygen seed in
     let (ss_enc, ct) = mlkem_encaps ek r in

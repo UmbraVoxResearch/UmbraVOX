@@ -49,18 +49,26 @@ func main() {
 	must0(os.MkdirAll(outDir, 0o755))
 
 	targets := map[string]func() string{
-		"source":         func() string { return ctx.buildSource("source", "source", "tgz", "BUILDING.txt", noteSource) },
-		"windows-cli":    func() string { return ctx.buildSource("windows-cli", "windows-cli-source", "zip", "BUILDING-WINDOWS.txt", noteWindows) },
-		"macos-terminal": func() string { return ctx.buildSource("macos-terminal", "macos-terminal-source", "tgz", "BUILDING-MACOS.txt", noteMacOS) },
-		"bsd-terminal":   func() string { return ctx.buildSource("bsd-terminal", "bsd-terminal-source", "tgz", "BUILDING-BSD.txt", noteBSD) },
-		"freedos":        func() string { return ctx.buildSource("freedos", "freedos-source", "zip", "FREEDOS-STATUS.txt", noteFreeDOS) },
-		"linux":          func() string { return ctx.buildLinux() },
-		"appimage":       func() string { return ctx.buildAppImage() },
-		"freebsd":        func() string { return ctx.buildPlatform("freebsd") },
-		"openbsd":        func() string { return ctx.buildPlatform("openbsd") },
-		"netbsd":         func() string { return ctx.buildPlatform("netbsd") },
-		"illumos":        func() string { return ctx.buildPlatform("illumos") },
-		"linux-arm64":    func() string { return ctx.buildPlatform("linux-arm64") },
+		"source": func() string { return ctx.buildSource("source", "source", "tgz", "BUILDING.txt", noteSource) },
+		"windows-cli": func() string {
+			return ctx.buildSource("windows-cli", "windows-cli-source", "zip", "BUILDING-WINDOWS.txt", noteWindows)
+		},
+		"macos-terminal": func() string {
+			return ctx.buildSource("macos-terminal", "macos-terminal-source", "tgz", "BUILDING-MACOS.txt", noteMacOS)
+		},
+		"bsd-terminal": func() string {
+			return ctx.buildSource("bsd-terminal", "bsd-terminal-source", "tgz", "BUILDING-BSD.txt", noteBSD)
+		},
+		"freedos": func() string {
+			return ctx.buildSource("freedos", "freedos-source", "zip", "FREEDOS-STATUS.txt", noteFreeDOS)
+		},
+		"linux":       func() string { return ctx.buildLinux() },
+		"appimage":    func() string { return ctx.buildAppImage() },
+		"freebsd":     func() string { return ctx.buildPlatform("freebsd") },
+		"openbsd":     func() string { return ctx.buildPlatform("openbsd") },
+		"netbsd":      func() string { return ctx.buildPlatform("netbsd") },
+		"illumos":     func() string { return ctx.buildPlatform("illumos") },
+		"linux-arm64": func() string { return ctx.buildPlatform("linux-arm64") },
 	}
 
 	if target == "all" {

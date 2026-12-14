@@ -1354,9 +1354,6 @@ detectWordSize consts
     | otherwise          = 32
   where
     is64bit c = hexDigitCount (constValue c) > 8
-    hexDigitCount ('0':'x':rest) = length (filter isHexDigit rest)
-    hexDigitCount ('0':'X':rest) = length (filter isHexDigit rest)
-    hexDigitCount _ = 0
 
 -- | Constant-time helper functions defined in ct_helpers.h (snake_case).
 --   Only a real emitted call to one of these requires the include; the
@@ -1400,32 +1397,33 @@ cRotateMacros _ =
     ]
 
 cConstants :: [Constant] -> [String]
-cConstants = map cConst
+cConstants = map cConstant
+
+-- | One C constant: a string literal as @const char[]@, a value with a
+--   decimal point as @double@, a hexadecimal value as @uint32_t@ or
+--   @uint64_t@ by its digit count, and one wider than 64 bits as a comment.
+cConstant :: Constant -> String
+cConstant c
+    | isStringLiteral val = "static const char " ++ name ++ "[] = " ++ val ++ ";"
+    | '.' `elem` val      = "static const double " ++ name ++ " = " ++ val ++ ";"
+    | hexWidth > 16       = "/* static const uint32_t " ++ name ++ " = " ++ val ++ "; -- too wide for C */"
+    | hexWidth > 8        = "static const uint64_t " ++ name ++ " = " ++ val ++ "ULL;"
+    | otherwise           = "static const uint32_t " ++ name ++ " = " ++ val ++ ";"
   where
-    cConst c =
-        let val = constValue c
-            hexWidth = hexDigitCount val
-        in  if isStringLiteral val
-            -- String constant: emit as const char*
-            then "static const char " ++ constName c ++ "[] = " ++ val ++ ";"
-            else if isFloatLiteral val
-            -- Float constant: emit as double
-            then "static const double " ++ constName c ++ " = " ++ val ++ ";"
-            else if hexWidth > 16
-            -- Too wide for C native types (> 64 bits); emit as comment
-            then "/* static const uint32_t " ++ constName c ++ " = " ++ val ++ "; -- too wide for C */"
-            else let cType = if hexWidth > 8 then "uint64_t" else "uint32_t"
-                     suffix = if hexWidth > 8 then "ULL" else ""
-                 in  "static const " ++ cType ++ " " ++ constName c ++ " = " ++ val ++ suffix ++ ";"
-    -- Count hex digits after 0x prefix
-    hexDigitCount ('0':'x':rest) = length (filter isHexDigit rest)
-    hexDigitCount ('0':'X':rest) = length (filter isHexDigit rest)
-    hexDigitCount _ = 0
-    -- Check if a value is a string literal (starts with ")
-    isStringLiteral ('"':_) = True
-    isStringLiteral _       = False
-    -- Check if a value is a floating-point literal (contains '.')
-    isFloatLiteral v = '.' `elem` v && not (isStringLiteral v)
+    val      = constValue c
+    name     = constName c
+    hexWidth = hexDigitCount val
+
+-- | Count the hex digits after a 0x prefix (0 without the prefix).
+hexDigitCount :: String -> Int
+hexDigitCount ('0':'x':rest) = length (filter isHexDigit rest)
+hexDigitCount ('0':'X':rest) = length (filter isHexDigit rest)
+hexDigitCount _ = 0
+
+-- | A value is a string literal when it starts with a double quote.
+isStringLiteral :: String -> Bool
+isStringLiteral ('"':_) = True
+isStringLiteral _       = False
 
 -- | Identify helper definitions dynamically: an assignment is a helper if
 --   its name appears as a function call in any other operation AND its body

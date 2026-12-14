@@ -67,19 +67,19 @@ const (
 )
 
 type inode struct {
-	Size                         int64
+	Size                        int64
 	Atime, Ctime, Mtime, Crtime uint64
-	Number                       format.InodeNumber
-	Mode                         uint16
-	Uid, Gid                     uint32
-	LinkCount                    uint32
-	XattrBlock                   uint32
-	BlockCount                   uint32
-	Devmajor, Devminor           uint32
-	Flags                        format.InodeFlag
-	Data                         []byte
-	XattrInline                  []byte
-	Children                     directory
+	Number                      format.InodeNumber
+	Mode                        uint16
+	Uid, Gid                    uint32
+	LinkCount                   uint32
+	XattrBlock                  uint32
+	BlockCount                  uint32
+	Devmajor, Devminor          uint32
+	Flags                       format.InodeFlag
+	Data                        []byte
+	XattrInline                 []byte
+	Children                    directory
 }
 
 func (node *inode) FileType() uint16 {
@@ -92,13 +92,13 @@ func (node *inode) IsDir() bool {
 
 // A File represents a file to be added to an ext4 file system.
 type File struct {
-	Linkname                     string
-	Size                         int64
-	Mode                         uint16
-	Uid, Gid                     uint32
+	Linkname                    string
+	Size                        int64
+	Mode                        uint16
+	Uid, Gid                    uint32
 	Atime, Ctime, Mtime, Crtime time.Time
-	Devmajor, Devminor           uint32
-	Xattrs                       map[string][]byte
+	Devmajor, Devminor          uint32
+	Xattrs                      map[string][]byte
 }
 
 const (
@@ -111,7 +111,7 @@ const (
 	maxInodesPerGroup       = BlockSize * 8 // Limited by the inode bitmap
 	inodesPerGroupIncrement = BlockSize / inodeSize
 
-	defaultMaxDiskSize = 16 * GiB                     // 16GB
+	defaultMaxDiskSize = 16 * GiB                       // 16GB
 	maxMaxDiskSize     = 16 * 1024 * 1024 * 1024 * 1024 // 16TB
 
 	groupDescriptorSize      = 32 // Use the small group descriptor

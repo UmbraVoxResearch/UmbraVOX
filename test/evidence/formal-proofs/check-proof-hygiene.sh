@@ -1,212 +1,127 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+# Proof hygiene audit.  Read-only (awk, grep, sed): it runs on the host as part
+# of `./uv evidence --fast`.  Only code counts: comments are removed by
+# strip-comments.awk first (UVX-SEC-001 finding D6), so a word in a comment is
+# never a finding and a word in code is never missed.  A check that cannot be
+# performed is a failure.  Exits 1 on any finding.
+#
+#   1. F* admit (any `admit` token) and the SMT-admitting options
+#      (--admit_smt_queries true, --lax) in code.
+#   2. `Lemma (True)`: on a `val`, only a placeholder or stub may state
+#      nothing; on an `assume val` it assumes nothing and must be a ledger
+#      entry (ASSUMPTIONS.md), where it is classified.
+#   3. In-body `assume (` needs an `AUDIT NOTE:` naming its ledger entry in
+#      the three lines before it, and that entry must exist in ASSUMPTIONS.md.
+#   4. Coq `Admitted` in code of the files of _CoqProject.
 set -euo pipefail
-
-# Proof hygiene audit — catches admit(), unguarded assume(), non-placeholder
-# Lemma(True), and Coq Admitted.  Exits 1 if any violations found.
 
 # The VM source disk carries no .git, so the root is found from this file.
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 cd "$root"
 
-FSTAR_DIR="test/evidence/formal-proofs/fstar"
-COQ_DIR="test/evidence/formal-proofs/coq"
+HERE="test/evidence/formal-proofs"
+FSTAR_DIR="$HERE/fstar"
+COQ_DIR="$HERE/coq"
+ASSUMPTIONS="$HERE/ASSUMPTIONS.md"
+STRIP="$HERE/strip-comments.awk"
 TOTAL=0
 
 echo "=== Proof Hygiene Check ==="
 echo ""
 
-# --------------------------------------------------------------------------
-# Check 1: F* admit()
-# --------------------------------------------------------------------------
-echo "[1/4] Checking for F* admit() ..."
-count1=0
-while IFS= read -r line; do
-  # Skip F*-style comments: lines inside (* ... *) or containing (* ... *)
-  # Simple heuristic: skip lines that are purely comment content or contain
-  # admit only inside a comment block.
-  file="${line%%:*}"
-  rest="${line#*:}"
-  lineno="${rest%%:*}"
-  content="${rest#*:}"
+for f in "$ASSUMPTIONS" "$STRIP" "$COQ_DIR/_CoqProject"; do
+  [ -f "$f" ] || { echo "RESULT: FAIL — $f missing (the check cannot be performed)"; exit 1; }
+done
+mapfile -t fst_files < <(find "$FSTAR_DIR" \( -name '*.fst' -o -name '*.fsti' \) -type f | sort)
+[ "${#fst_files[@]}" -gt 0 ] || { echo "RESULT: FAIL — no F* sources in $FSTAR_DIR"; exit 1; }
+fst_code=$(awk -v fstar=1 -f "$STRIP" "${fst_files[@]}")
+nlines=$(printf '%s\n' "$fst_code" | wc -l)
+[ "$nlines" -gt 0 ] || { echo "RESULT: FAIL — the F* scan produced nothing"; exit 1; }
 
-  # Skip lines inside F* block comments (* ... *)
-  # Heuristic: if line contains *) it is likely the end of a block comment,
-  # and if the match appears after -- it is in a line comment.
-  # Also skip lines where (* appears before the admit keyword.
-  if echo "$content" | grep -qE '\*\)'; then
-    continue
+report() { # label, findings (one per line, may be empty)
+  local n=0
+  if [ -n "$2" ]; then
+    n=$(printf '%s\n' "$2" | wc -l)
+    printf '%s\n' "$2" | sed 's/^/  FAIL: /'
+    echo "  TOTAL: $n issue(s)"
+  else
+    echo "  PASS (0 issues)"
   fi
-  if echo "$content" | grep -qE '^\s*\(\*'; then
-    continue
-  fi
-  # Strip -- line comments and check what remains
-  stripped=$(echo "$content" | sed 's/--.*$//')
-  if echo "$stripped" | grep -qE '\badmit\b|admit\(\)'; then
-    echo "  FAIL: $file:$lineno: $content"
-    ((count1++)) || true
-  fi
-done < <(grep -rn -E '\badmit\b|admit\(\)' "$FSTAR_DIR" --include='*.fst' \
-         | grep -v 'admit_smt' || true)
+  TOTAL=$((TOTAL + n))
+  echo ""
+}
 
-if [ "$count1" -eq 0 ]; then
-  echo "  PASS (0 issues)"
+echo "[1/4] F* admit and SMT-admitting options in code ..."
+report admit "$(printf '%s\n' "$fst_code" | awk -F'\t' '
+  $3 ~ /(^|[^A-Za-z0-9_.])admit([^A-Za-z0-9_]|$)/ || $3 ~ /Prims\.admit/ ||
+  $3 ~ /--admit_smt_queries[[:space:]]+true/ || $3 ~ /--lax([^A-Za-z0-9_]|$)/ {
+    print $1 ":" $2 ": " $3 }')"
+
+echo "[2/4] Lemma (True) ..."
+ledger_decls=$(awk -F'|' '$2 ~ /^[[:space:]]*(~~)?[A-Z]+[0-9]*-[0-9]+[a-z]?(~~)?[[:space:]]*$/ {
+  m = $3; d = $4; gsub(/[[:space:]`~]/, "", m); gsub(/[[:space:]`~]/, "", d); print m " " d }' "$ASSUMPTIONS")
+findings2=""
+# For every code line holding `Lemma (True)`, the declaration it belongs to is
+# the nearest `val` or `assume val` at or above it in the same file.
+while IFS=$'\t' read -r file lineno kind name; do
+  mod=${file##*/}; mod=${mod%.fst}; mod=${mod%.fsti}
+  case "$kind" in
+    assume)
+      if ! printf '%s\n' "$ledger_decls" | grep -qxF "$mod $name"; then
+        findings2+="$file:$lineno: assume val $name states Lemma (True) and is not in ASSUMPTIONS.md"$'\n'
+      fi ;;
+    val)
+      if ! printf '%s' "$name" | grep -iq 'placeholder\|stub'; then
+        findings2+="$file:$lineno: val $name proves only Lemma (True)"$'\n'
+      fi ;;
+    *)
+      findings2+="$file:$lineno: Lemma (True) with no val or assume val above it"$'\n' ;;
+  esac
+done < <(printf '%s\n' "$fst_code" | awk -F'\t' '
+  $1 != f { f = $1; kind = ""; name = "" }
+  $3 ~ /^[[:space:]]*assume[[:space:]]+val[[:space:]]/ { kind = "assume"; d = $3; sub(/^[[:space:]]*assume[[:space:]]+val[[:space:]]+/, "", d); match(d, /^[A-Za-z_][A-Za-z0-9_]*/); name = substr(d, 1, RLENGTH) }
+  $3 ~ /^val[[:space:]]/ { kind = "val"; d = $3; sub(/^val[[:space:]]+/, "", d); match(d, /^[A-Za-z_][A-Za-z0-9_]*/); name = substr(d, 1, RLENGTH) }
+  $3 ~ /^(let|type|noeq|unfold|inline_for_extraction|private|irreducible)[[:space:]]/ && $3 !~ /Lemma/ { kind = ""; name = "" }
+  $3 ~ /Lemma[[:space:]]*\([[:space:]]*True[[:space:]]*\)/ { print $1 "\t" $2 "\t" (kind == "" ? "none" : kind) "\t" name }')
+report lemma-true "${findings2%$'\n'}"
+
+echo "[3/4] In-body assume ( with an AUDIT NOTE naming a ledger entry ..."
+inbody_ids=$(awk -F'|' '$2 ~ /^[[:space:]]*[A-Z]+-B[0-9]+[[:space:]]*$/ { id = $2; gsub(/[[:space:]]/, "", id); print id }' "$ASSUMPTIONS")
+findings3=""
+while IFS=$'\t' read -r file lineno code; do
+  note=$(sed -n "$((lineno > 3 ? lineno - 3 : 1)),$((lineno - 1))p" "$file" | grep -o 'AUDIT NOTE:.*' || true)
+  id=$(printf '%s' "$note" | grep -oE '[A-Z]+-B[0-9]+' | head -1 || true)
+  if [ -z "$note" ]; then
+    findings3+="$file:$lineno: no AUDIT NOTE: $code"$'\n'
+  elif [ -z "$id" ] || ! printf '%s\n' "$inbody_ids" | grep -qxF "$id"; then
+    findings3+="$file:$lineno: AUDIT NOTE names no ledger entry of ASSUMPTIONS.md (${id:-none})"$'\n'
+  fi
+done < <(printf '%s\n' "$fst_code" | awk -F'\t' '
+  $3 ~ /(^|[^A-Za-z0-9_])assume[[:space:]]*\(/ && $3 !~ /assume[[:space:]]+(val|type)/ { print }')
+report assume "${findings3%$'\n'}"
+
+echo "[4/4] Coq Admitted in project files ..."
+mapfile -t coq_files < <(grep -E '^[^-#[:space:]][^[:space:]]*\.v[[:space:]]*$' "$COQ_DIR/_CoqProject" | sed 's/[[:space:]]*$//')
+findings4=""
+if [ "${#coq_files[@]}" -eq 0 ]; then
+  findings4="$COQ_DIR/_CoqProject lists no .v file"
 else
-  echo "  TOTAL: $count1 issue(s)"
-fi
-TOTAL=$((TOTAL + count1))
-echo ""
-
-# --------------------------------------------------------------------------
-# Check 2: Lemma (True) with non-placeholder/stub name
-# --------------------------------------------------------------------------
-echo "[2/4] Checking for Lemma (True) without placeholder/stub ..."
-count2=0
-while IFS= read -r line; do
-  file="${line%%:*}"
-  rest="${line#*:}"
-  lineno="${rest%%:*}"
-
-  # Walk backwards up to 10 lines to find the val declaration
-  val_line=""
-  for offset in 0 1 2 3 4 5 6 7 8 9 10; do
-    check=$((lineno - offset))
-    [ "$check" -lt 1 ] && continue
-    candidate=$(sed -n "${check}p" "$file")
-    if echo "$candidate" | grep -q '^val '; then
-      val_line="$candidate"
-      break
-    fi
+  coq_paths=()
+  for v in "${coq_files[@]}"; do
+    if [ -f "$COQ_DIR/$v" ]; then coq_paths+=("$COQ_DIR/$v"); else findings4+="$COQ_DIR/$v listed in _CoqProject is missing"$'\n'; fi
   done
-
-  if [ -z "$val_line" ]; then
-    # No val line found — could be inside a let body; flag it
-    echo "  FAIL: $file:$lineno: Lemma (True) with no val line found"
-    ((count2++)) || true
-    continue
+  if [ "${#coq_paths[@]}" -gt 0 ]; then
+    findings4+=$(awk -f "$STRIP" "${coq_paths[@]}" | awk -F'\t' '
+      $3 ~ /(^|[^A-Za-z0-9_])(Admitted|admit)([^A-Za-z0-9_]|$)/ { print $1 ":" $2 ": " $3 }')
   fi
-
-  # Check if the val name contains placeholder or stub (case insensitive)
-  if ! echo "$val_line" | grep -iq 'placeholder\|stub'; then
-    echo "  FAIL: $file:$lineno: Lemma (True) — val: $val_line"
-    ((count2++)) || true
-  fi
-done < <(grep -rn 'Lemma (True)' "$FSTAR_DIR" --include='*.fst' || true)
-
-if [ "$count2" -eq 0 ]; then
-  echo "  PASS (0 issues)"
-else
-  echo "  TOTAL: $count2 issue(s)"
 fi
-TOTAL=$((TOTAL + count2))
-echo ""
+report coq "${findings4%$'\n'}"
 
-# --------------------------------------------------------------------------
-# Check 3: In-body assume( without AUDIT NOTE: marker within 3 lines before
-# --------------------------------------------------------------------------
-echo "[3/4] Checking for in-body assume() without AUDIT NOTE ..."
-count3=0
-while IFS= read -r line; do
-  file="${line%%:*}"
-  rest="${line#*:}"
-  lineno="${rest%%:*}"
-  content="${rest#*:}"
-
-  # Skip assume val and assume type
-  if echo "$content" | grep -qE '^\s*assume\s+(val|type)\b'; then
-    continue
-  fi
-
-  # Skip if inside a comment (line starts with (* or contains (* before assume)
-  if echo "$content" | grep -qE '^\s*\(\*|^\s*//'; then
-    continue
-  fi
-
-  # Check if AUDIT NOTE: appears in the 3 lines before this one
-  found_note=false
-  for offset in 1 2 3; do
-    check=$((lineno - offset))
-    [ "$check" -lt 1 ] && continue
-    if sed -n "${check}p" "$file" | grep -q 'AUDIT NOTE:'; then
-      found_note=true
-      break
-    fi
-  done
-
-  if [ "$found_note" = false ]; then
-    echo "  FAIL: $file:$lineno: $content"
-    ((count3++)) || true
-  fi
-done < <(grep -rn 'assume (' "$FSTAR_DIR" --include='*.fst' \
-         | grep -v 'assume val\|assume type' || true)
-
-if [ "$count3" -eq 0 ]; then
-  echo "  PASS (0 issues)"
-else
-  echo "  TOTAL: $count3 issue(s)"
-fi
-TOTAL=$((TOTAL + count3))
-echo ""
-
-# --------------------------------------------------------------------------
-# Check 4: Coq Admitted. in _CoqProject files
-# --------------------------------------------------------------------------
-echo "[4/4] Checking for Coq Admitted. in project files ..."
-count4=0
-coqproject="$COQ_DIR/_CoqProject"
-if [ -f "$coqproject" ]; then
-  while IFS= read -r vfile; do
-    # Skip flags (lines starting with -)
-    case "$vfile" in
-      -* | "") continue ;;
-    esac
-    fullpath="$COQ_DIR/$vfile"
-    if [ ! -f "$fullpath" ]; then
-      echo "  WARN: $fullpath not found (listed in _CoqProject)"
-      continue
-    fi
-    # Grep for Admitted. outside of Coq block comments (* ... *)
-    # Use awk to track comment depth and only emit non-comment lines.
-    while IFS=: read -r admitline admitcontent; do
-      echo "  FAIL: $fullpath:$admitline: $admitcontent"
-      ((count4++)) || true
-    done < <(awk '
-      BEGIN { depth = 0 }
-      {
-        line = $0; out = ""; i = 1; n = length(line)
-        while (i <= n) {
-          if (depth > 0) {
-            if (substr(line, i, 2) == "*)") { depth--; i += 2 }
-            else { i++ }
-          } else {
-            if (substr(line, i, 2) == "(*") { depth++; i += 2 }
-            else { out = out substr(line, i, 1); i++ }
-          }
-        }
-        if (out ~ /Admitted\./) print NR ":" out
-      }
-    ' "$fullpath")
-  done < "$coqproject"
-else
-  echo "  SKIP: $coqproject not found"
-fi
-
-if [ "$count4" -eq 0 ]; then
-  echo "  PASS (0 issues)"
-else
-  echo "  TOTAL: $count4 issue(s)"
-fi
-TOTAL=$((TOTAL + count4))
-echo ""
-
-# --------------------------------------------------------------------------
-# Summary
-# --------------------------------------------------------------------------
 echo "=== Summary ==="
 echo "Total issues found: $TOTAL"
 if [ "$TOTAL" -gt 0 ]; then
   echo "RESULT: FAIL"
   exit 1
-else
-  echo "RESULT: PASS"
-  exit 0
 fi
+echo "RESULT: PASS"

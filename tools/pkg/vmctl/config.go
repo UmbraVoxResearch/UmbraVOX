@@ -37,8 +37,8 @@ type YAMLNetwork struct {
 
 // YAMLBoot holds the boot configuration from a vm-def.
 type YAMLBoot struct {
-	Timeout   string
-	NoReboot  bool
+	Timeout  string
+	NoReboot bool
 }
 
 // LoadSpec reads a YAML vm-def file and converts it to a VMSpec.

@@ -90,10 +90,10 @@ type account struct {
 
 // harness is the test driver.
 type harness struct {
-	appURL    string
-	adminURL  string
-	client    *http.Client
-	evidence  string // repo-root/build/evidence
+	appURL   string
+	adminURL string
+	client   *http.Client
+	evidence string // repo-root/build/evidence
 }
 
 // doReq performs an HTTP request and returns the status code, response body,
@@ -180,11 +180,11 @@ func (h *harness) createAccount(label string) (*account, error) {
 		"sessionId":        sessionID,
 		"recoveryPassword": nil,
 		"accountAttributes": map[string]interface{}{
-			"fetchesMessages":      true,
-			"registrationId":       regID,
-			"pniRegistrationId":    pniRegID,
-			"name":                 nil,
-			"capabilities":        map[string]interface{}{},
+			"fetchesMessages":       true,
+			"registrationId":        regID,
+			"pniRegistrationId":     pniRegID,
+			"name":                  nil,
+			"capabilities":          map[string]interface{}{},
 			"unidentifiedAccessKey": randB64(16),
 		},
 		"skipDeviceTransfer": true,

@@ -8,6 +8,7 @@
 // Fix:          Mock HTTP server tests verify checkHealthURL behavior for 200 OK,
 //               non-200 failure, and connection-refused cases — no VM required.
 // Verified:     All three cases pass with the mock server (net/http/httptest).
+
 package main
 
 import (

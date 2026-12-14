@@ -246,45 +246,46 @@ signalRatchetDecrypt :: SignalRatchetState
                      -> ByteString  -- ^ Ciphertext
                      -> ByteString  -- ^ MAC/tag
                      -> IO (Either String (Maybe (SignalRatchetState, ByteString)))
-signalRatchetDecrypt st hdr ct tag = do
+signalRatchetDecrypt st hdr ct tag =
     -- Check if this is a skipped message
-    case Map.lookup (srhDHPublic hdr, srhMsgN hdr) (srsSkippedKeys st) of
-        Just msgKey -> do
-            let !encKey = BS.take 32 msgKey
-            !expanded <- HKDFFFI.hkdfSHA256Expand msgKey "WhisperMessageKeys" 80
-            let !nonce = BS.take 12 (BS.drop 32 expanded)
-                !iv    = if BS.length nonce >= 12 then nonce else BS.replicate 12 0
-                !st'   = st { srsSkippedKeys = Map.delete (srhDHPublic hdr, srhMsgN hdr) (srsSkippedKeys st) }
-            mPt <- GCMFFI.gcmDecrypt encKey iv BS.empty ct tag
-            case mPt of
-                Nothing -> pure (Right Nothing)
-                Just pt -> pure (Right (Just (st', pt)))
+    case Map.lookup skippedKey (srsSkippedKeys st) of
+        Just msgKey ->
+            decryptWithMessageKey
+                st { srsSkippedKeys = Map.delete skippedKey (srsSkippedKeys st) } msgKey ct tag
         Nothing -> do
             -- Check if we need a DH ratchet step
             let needsRatchet = case srsDHRecv st of
-                    Nothing  -> True
+                    Nothing   -> True
                     Just recv -> recv /= srhDHPublic hdr
             st1 <- if needsRatchet
                 then dhRatchetStep st hdr
                 else pure (Right st)
             case st1 of
-                Left err -> pure (Left err)
+                Left err  -> pure (Left err)
                 Right st2 -> do
                     -- Skip ahead if needed
                     st3 <- skipMessages st2 (srhMsgN hdr)
                     -- Decrypt with current receiving chain
                     !(newChain, msgKey) <- signalKdfCK (srsRecvChain st3)
-                    let !encKey = BS.take 32 msgKey
-                    !expanded <- HKDFFFI.hkdfSHA256Expand msgKey "WhisperMessageKeys" 80
-                    let !nonce = BS.take 12 (BS.drop 32 expanded)
-                        !iv    = if BS.length nonce >= 12 then nonce else BS.replicate 12 0
-                        !st4   = st3 { srsRecvChain = newChain
-                                      , srsRecvN     = srsRecvN st3 + 1
-                                      }
-                    mPt2 <- GCMFFI.gcmDecrypt encKey iv BS.empty ct tag
-                    case mPt2 of
-                        Nothing -> pure (Right Nothing)
-                        Just pt -> pure (Right (Just (st4, pt)))
+                    let !st4 = st3 { srsRecvChain = newChain
+                                   , srsRecvN     = srsRecvN st3 + 1
+                                   }
+                    decryptWithMessageKey st4 msgKey ct tag
+  where
+    skippedKey = (srhDHPublic hdr, srhMsgN hdr)
+
+-- | Decrypt with a message key: AES-256-GCM with the key's first 32 bytes
+-- and bytes 32..43 of HKDF(key, "WhisperMessageKeys", 80) as the nonce.
+-- The given state is returned only with the plaintext.
+decryptWithMessageKey :: SignalRatchetState -> ByteString -> ByteString -> ByteString
+                      -> IO (Either String (Maybe (SignalRatchetState, ByteString)))
+decryptWithMessageKey st' msgKey ct tag = do
+    let !encKey = BS.take 32 msgKey
+    !expanded <- HKDFFFI.hkdfSHA256Expand msgKey "WhisperMessageKeys" 80
+    let !nonce = BS.take 12 (BS.drop 32 expanded)
+        !iv    = if BS.length nonce >= 12 then nonce else BS.replicate 12 0
+    mPt <- GCMFFI.gcmDecrypt encKey iv BS.empty ct tag
+    pure (Right (fmap (\pt -> (st', pt)) mPt))
 
 -- | Perform a DH ratchet step (new peer key received).
 dhRatchetStep :: SignalRatchetState -> SignalRatchetHeader

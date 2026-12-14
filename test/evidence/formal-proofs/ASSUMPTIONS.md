@@ -2,9 +2,9 @@
 
 # F* Trust Boundary — Assumption Ledger
 
-**Date:** 2026-05-17 (updated 2026-06-07)
+**Date:** 2026-05-17 (updated 2026-06-07, 2026-12-14)
 **F* specs:** 32 total, 21 with 0 assume val
-**assume val count:** 25 active (37 total fst declarations − 8 discharged, of which 4 stubs retained for F* compilation; original 25 + 6 from specs added after v0.1.9 + 2 EE-003/EE-004 from admit()→assume val 2026-06-07 = 33 ever declared, 8 discharged = 25 active)
+**assume val count:** 34 active. The `.fst` sources hold 46 `assume val`: the 34 active entries and 12 struck-through entries discharged by a Coq proof whose `assume val` stays in F* (the link between the Coq statement and the F* declaration is by reading, not mechanised): ED-003..ED-008d (8), X2-005, X2-006, VR-001, EE-002. `check-assumption-ledger.sh` checks this by module and name. ( 2026-12-14: the 9 `Spec.MLKEM768` declarations MK-001..MK-009 were in the source and missing here, finding UVX-SEC-001 D6 point 5). Before 2026-12-14: 25 active (37 total fst declarations − 8 discharged, of which 4 stubs retained for F* compilation; original 25 + 6 from specs added after v0.1.9 + 2 EE-003/EE-004 from admit()→assume val 2026-06-07 = 33 ever declared, 8 discharged = 25 active)
 **admit() count:** 0 (2 former admit()s in Spec.Ed25519Extended.fst converted to assume val on 2026-06-07)
 **Status:** All assume vals have classification, documented justification, external evidence path, and discharge plan (or permanent status).
 6 assume vals from new specs (EE-001, EE-002, PQ-001, PQ-002, SS-001, WF-001) added 2026-06-05.
@@ -42,12 +42,12 @@
 | ~~X2-005~~ | ~~Spec.X25519~~ | ~~`dh_commutativity`~~ | ~~DERIVED_FROM_ALGEBRA~~ | -- | -- | **PROVED** (2026-06-07) by X25519DH.v Theorem `dh_commutativity`: immediate corollary of `dh_commutativity_general` (Section MontgomeryGroup). Zero Admitted, zero Axiom. 20 Qed total. | -- | -- | **DISCHARGED** |
 | ~~X2-006~~ | ~~Spec.X25519~~ | ~~`dh_commutativity_general`~~ | ~~DERIVED_FROM_ALGEBRA~~ | -- | -- | **PROVED** (2026-06-07) by X25519DH.v Theorem `dh_commutativity_general` in Section MontgomeryGroup: universal abstract proof for any abelian scalar mult satisfying compose hypothesis. | -- | -- | **DISCHARGED** |
 | ~~X2-007~~ | ~~Spec.X25519~~ | ~~`x25519_zero_u`~~ | ~~DERIVED_FROM_ALGEBRA~~ | — | — | **PROVED** via Montgomery ladder invariant: when u=0, after the first step x_3=0, z_2=0, z_3=0; this invariant is preserved by induction; final projection yields fmul xr (finv 0) = 0. | — | — | **DISCHARGED** |
-| SR-001 | Spec.SHA256.Ref | `bs_of_seq` | CROSS_TOOLCHAIN_BOUNDARY | yes | none | Models Haskell ByteString at F*/GHC boundary; no shared extraction | Semantic model definition | Cannot be proved without shared extraction | CROSS_TOOLCHAIN_BOUNDARY |
-| SR-002 | Spec.SHA256.Ref | `seq_of_bs` | CROSS_TOOLCHAIN_BOUNDARY | yes | none | Inverse of bs_of_seq; models ByteString→Seq | Semantic model definition | Cannot be proved without shared extraction | CROSS_TOOLCHAIN_BOUNDARY |
-| SR-003 | Spec.SHA256.Ref | `bs_seq_roundtrip` | CROSS_TOOLCHAIN_BOUNDARY | yes | none | seq_of_bs(bs_of_seq(s)) = s; abstract boundary model | Semantic model definition | Cannot be proved without shared extraction | CROSS_TOOLCHAIN_BOUNDARY |
-| SR-004 | Spec.SHA256.Ref | `seq_of_bs_length_bound` | CROSS_TOOLCHAIN_BOUNDARY | yes | none | Physical memory constraint on ByteString length | Runtime invariant | Cannot be proved in F* | CROSS_TOOLCHAIN_BOUNDARY |
-| SR-005 | Spec.SHA256.Ref | `haskell_sha256` | CROSS_TOOLCHAIN_BOUNDARY | yes | none | Uninterpreted Haskell SHA-256 at F* boundary | NIST FIPS 180-4 KAT; Haskell tests | Cannot be proved without shared extraction | CROSS_TOOLCHAIN_BOUNDARY |
-| SR-006 | Spec.SHA256.Ref | `sha256_refinement_axiom` | REFINEMENT_BOUNDARY | no | SR-001..005 | Haskell SHA-256 agrees with F* spec for all inputs | Haskell differential tests; NIST KAT | Definitional (states the refinement claim) | REFINEMENT_BOUNDARY |
+| SR-001 | Spec.SHA256.Refinement | `bs_of_seq` | CROSS_TOOLCHAIN_BOUNDARY | yes | none | Models Haskell ByteString at F*/GHC boundary; no shared extraction | Semantic model definition | Cannot be proved without shared extraction | CROSS_TOOLCHAIN_BOUNDARY |
+| SR-002 | Spec.SHA256.Refinement | `seq_of_bs` | CROSS_TOOLCHAIN_BOUNDARY | yes | none | Inverse of bs_of_seq; models ByteString→Seq | Semantic model definition | Cannot be proved without shared extraction | CROSS_TOOLCHAIN_BOUNDARY |
+| SR-003 | Spec.SHA256.Refinement | `bs_seq_roundtrip` | CROSS_TOOLCHAIN_BOUNDARY | yes | none | seq_of_bs(bs_of_seq(s)) = s; abstract boundary model | Semantic model definition | Cannot be proved without shared extraction | CROSS_TOOLCHAIN_BOUNDARY |
+| SR-004 | Spec.SHA256.Refinement | `seq_of_bs_length_bound` | CROSS_TOOLCHAIN_BOUNDARY | yes | none | Physical memory constraint on ByteString length | Runtime invariant | Cannot be proved in F* | CROSS_TOOLCHAIN_BOUNDARY |
+| SR-005 | Spec.SHA256.Refinement | `haskell_sha256` | CROSS_TOOLCHAIN_BOUNDARY | yes | none | Uninterpreted Haskell SHA-256 at F* boundary | NIST FIPS 180-4 KAT; Haskell tests | Cannot be proved without shared extraction | CROSS_TOOLCHAIN_BOUNDARY |
+| SR-006 | Spec.SHA256.Refinement | `sha256_refinement_axiom` | REFINEMENT_BOUNDARY | no | SR-001..005 | Haskell SHA-256 agrees with F* spec for all inputs | Haskell differential tests; NIST KAT | Definitional (states the refinement claim) | REFINEMENT_BOUNDARY |
 | SA-001 | Spec.StealthAddress | `unlinkability` | CRYPTO_HARDNESS | yes | none | DDH assumption on Curve25519 | Bernstein 2006 security proof | Cannot be proved unconditionally | CRYPTO_HARDNESS |
 | ~~VR-001~~ | ~~Spec.VRF~~ | ~~`dleq_correctness`~~ | ~~DERIVED_FROM_ALGEBRA~~ | -- | -- | **PROVED** (2026-06-07) by VRFDLEQ.v Theorem `dleq_verify_correct` and `dleq_both_checks`: universally proved for all k, c, x : Z over Z/L (L = Ed25519 scalar order). 32 Qed, zero Admitted, zero Axiom. | -- | -- | **DISCHARGED** |
 | VR-002 | Spec.VRF | `vrf_strong_uniqueness` | CRYPTO_HARDNESS | yes | none | Discrete log hardness on Ed25519 | RFC 9381; DL hardness | Cannot be proved unconditionally | CRYPTO_HARDNESS |
@@ -60,6 +60,15 @@
 | PQ-002 | Spec.PQWrapper | `mlkem_implicit_rejection` | CRYPTO_HARDNESS | yes | none | ML-KEM implicit rejection prevents CCA oracle; pseudorandom output on invalid CT | FIPS 203 §7.3 | Cannot be proved unconditionally | CRYPTO_HARDNESS |
 | SS-001 | Spec.SessionState | `hmac_integrity` | CRYPTO_HARDNESS | yes | none | HMAC-SHA-256 integrity: any modification to session state body is detected | RFC 2104; NIST FIPS 198-1 | Cannot be proved unconditionally | CRYPTO_HARDNESS |
 | WF-001 | Spec.WireFormat | `hmac_unforgeability` | CRYPTO_HARDNESS | yes | none | HMAC-SHA-256 UF-CMA: any modification to header or payload is detected | RFC 2104; Bellare et al. 1996 | Cannot be proved unconditionally | CRYPTO_HARDNESS |
+| MK-001 | Spec.MLKEM768 | `shake128` | SPEC_DEPENDENCY | yes | none | SHAKE-128 (FIPS 202) as an abstract function of its output length; the XOF of SampleNTT. Not connected to Spec.Keccak.SHA3 in F* | Spec.Keccak.SHA3; FIPS 202 KATs of the Haskell and C Keccak | Instantiate with Spec.Keccak.SHA3 (shake128) | OPEN |
+| MK-002 | Spec.MLKEM768 | `shake256` | SPEC_DEPENDENCY | yes | none | SHAKE-256 (FIPS 202), the PRF and J of FIPS 203. Not connected to Spec.Keccak.SHA3 in F* | Spec.Keccak.SHA3; FIPS 202 KATs | Instantiate with Spec.Keccak.SHA3 (shake256) | OPEN |
+| MK-003 | Spec.MLKEM768 | `sha3_256` | SPEC_DEPENDENCY | yes | none | SHA3-256 (FIPS 202), the H function of FIPS 203 (the source comment calls it G: the names are swapped in the comment, FIPS 203 §4.1 has G = SHA3-512, H = SHA3-256) | Spec.Keccak.SHA3; FIPS 202 KATs | Instantiate with Spec.Keccak.SHA3 (sha3_256) | OPEN |
+| MK-004 | Spec.MLKEM768 | `sha3_512` | SPEC_DEPENDENCY | yes | none | SHA3-512 (FIPS 202), the G function of FIPS 203 (the source comment calls it H, see MK-003) | Spec.Keccak.SHA3; FIPS 202 KATs | Instantiate with Spec.Keccak.SHA3 (sha3_512) | OPEN |
+| MK-005 | Spec.MLKEM768 | `byte_encode` | UNSPECIFIED | yes | none | ByteEncode_d (FIPS 203 Algorithm 5) is not defined in F*: the encapsulation-key check of FIPS 203 §7.2 (decision D3) and every encoding rest on it | Wycheproof ML-KEM-768 corpus (encaps, decaps, keygen) against the Haskell and C | Define FIPS 203 Algorithm 5 in F* | OPEN |
+| MK-006 | Spec.MLKEM768 | `byte_decode` | UNSPECIFIED | yes | none | ByteDecode_d (FIPS 203 Algorithm 6) is not defined in F* | As MK-005 | Define FIPS 203 Algorithm 6 in F* | OPEN |
+| MK-007 | Spec.MLKEM768 | `mlkem_keygen` | UNSPECIFIED | yes | MK-001..006 | ML-KEM.KeyGen_internal (FIPS 203 Algorithm 16) is abstract: K-PKE.KeyGen is specified, the ML-KEM layer is not | Wycheproof ML-KEM-768 keygen vectors | Define from kpke_keygen, H and the z seed | OPEN |
+| MK-008 | Spec.MLKEM768 | `mlkem_encaps` | UNSPECIFIED | yes | MK-001..006 | ML-KEM.Encaps_internal (FIPS 203 Algorithm 17) is abstract | Wycheproof ML-KEM-768 encaps vectors (233 required answers in `vectors-mlkem-kat`) | Define from K-PKE.Encrypt, G and H | OPEN |
+| MK-009 | Spec.MLKEM768 | `mlkem_decaps` | UNSPECIFIED | yes | MK-001..006 | ML-KEM.Decaps_internal (FIPS 203 Algorithm 18) with implicit rejection is abstract | Wycheproof ML-KEM-768 decaps vectors | Define from K-PKE.Decrypt, re-encryption and J | OPEN |
 
 ---
 
@@ -75,7 +84,9 @@
 | DERIVED_FROM_ALGEBRA | 1 | ED-008a (partially proved, H_wf bridge pending) |
 | BLOCKED_BY_STUB | 1 | EE-003 (identity_neutral_add, pending real point_add) |
 | BLOCKED_BY_TOOLING | 1 | EE-004 (double_negate, pending field lemmas) |
-| **Total (active)** | **25** | 33 − 8 newly discharged; +2 EE-003/EE-004 added 2026-06-07 |
+| SPEC_DEPENDENCY | 4 | MK-001..MK-004 (Keccak functions abstract in Spec.MLKEM768) |
+| UNSPECIFIED | 5 | MK-005..MK-009 (ByteEncode/ByteDecode and the ML-KEM layer abstract in Spec.MLKEM768) |
+| **Total (active)** | **34** | 25 + MK-001..MK-009 (2026-12-14); before: 33 − 8 newly discharged; +2 EE-003/EE-004 added 2026-06-07 |
 | COMPANION_EVIDENCE | 1 | EE-002 (encode_decode_roundtrip — Coq proves RFC 8032 but F* has stubs; not a full discharge) |
 | DISCHARGED (proved) | 19 | ED-003, ED-004, ED-005, ED-006, ED-007, ED-008, ED-008b, ED-008c, ED-008d, ED-009, VR-001, X2-001 (fmul_inverse), X2-002, X2-003, X2-004, X2-005, X2-006, X2-007, X2-005 (dh_commutativity) |
 
@@ -110,3 +121,34 @@ ED-003 point_add_assoc (PROVED) ← ED-004 scalar_mult_add (UNBLOCKED) ← ED-00
 ED-002 group_order_lemma (EXTERNALLY_VERIFIED) ← ED-006
 ED-007 point_add_congruence_right (independent)
 ```
+
+---
+
+## In-body `assume` (not `assume val`)
+
+An `assume (...)` inside a `let` proves its lemma by assumption. Each one
+carries an `AUDIT NOTE:` naming its entry here, which
+`check-proof-hygiene.sh` requires.
+
+| Ledger | F* File | Lemma | What is assumed | Status |
+|--------|---------|-------|-----------------|--------|
+| MK-B1 | Spec.MLKEM768 | `ntt_roundtrip` | `inv_ntt (ntt f) == f` for every polynomial | OPEN (M37.6) |
+| MK-B2 | Spec.MLKEM768 | `mlkem_correctness` | decapsulation recovers the encapsulated secret for **every** seed and randomness. This is stronger than FIPS 203: ML-KEM-768 has a decryption-failure probability of about 2^-164, so the statement is false for some inputs. Over the abstract MK-007..MK-009 nothing follows from it; it must be restated with the failure bound before MK-007..MK-009 are defined | OPEN (M36B.11); must be restated |
+
+## Coq axioms and parameters
+
+The Coq gates fail on an `Axiom` or `Parameter` outside a comment that is
+not listed here (`check-assumption-ledger.sh`, check 4). Format: file,
+name, kind, justification.
+
+| Coq file | Name | Kind | Justification |
+|----------|------|------|---------------|
+| Ed25519Prime.v | `pocklington_criterion` | Axiom | Pocklington's theorem (1914), a published theorem; not proved in this tree (coq-bignums blocker, see the file) |
+| Ed25519Prime.v | `q0_prime` | Axiom | Primality of the largest factor of p − 1; the primality certificate (`scripts/primality-certificate.hs`, checked by `check-external-evidence.sh`) is the external evidence |
+| Ed25519ScalarMult.v | `group_order_lemma` | Axiom | [L]B = O, ED-002 (EXTERNALLY_VERIFIED: SageMath, Magma, RFC 8032 §5.2) |
+| Ed25519ScalarMultAddUniversal.v | `group_order_axiom` | Axiom | The same fact as `group_order_lemma` for `ext_scalar_mult` |
+| StructuralProofs.v | `ByteString` | Parameter | Abstract model of the Haskell ByteString (SR-001) |
+| StructuralProofs.v | `seq_of_bs` | Parameter | SR-002 |
+| StructuralProofs.v | `bs_of_seq` | Parameter | SR-001 |
+| StructuralProofs.v | `bs_seq_roundtrip` | Axiom | SR-003 |
+| StructuralProofs.v | `seq_of_bs_length_bound` | Axiom | SR-004 |

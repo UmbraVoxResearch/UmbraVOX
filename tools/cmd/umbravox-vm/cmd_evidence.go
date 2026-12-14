@@ -3,7 +3,7 @@ package main
 
 import (
 	"bufio"
-	"errors"
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
@@ -48,7 +48,7 @@ func runEvidence(args []string) int {
 }
 
 func evidenceFast() int {
-	log.Info(tag, "Running fast assurance checks (host: grep only; external evidence: dev VM)...")
+	log.Info(tag, "Running fast assurance checks (host: read-only proof ledger and hygiene scripts; external evidence: dev VM)...")
 	repoRoot, err := repo.Root()
 	if err != nil {
 		log.Fail(tag, err.Error())
@@ -57,28 +57,19 @@ func evidenceFast() int {
 
 	failed := false
 
-	// Check for F* assume val.  A grep that cannot run (no grep, missing
-	// directory, I/O error) is a check that did not happen: it fails
-	// (UVX-SEC-001.11 / audit H3).  Exit 1 means "no match" and nothing else.
-	if matches, err := grepMatches(repoRoot, "assume val", []string{"*.fst", "*.fsti"},
-		filepath.Join("test", "evidence", "formal-proofs", "fstar")); err != nil {
-		log.Fail(tag, "F* assume val check could not be performed: "+err.Error())
-		failed = true
-	} else if len(matches) > 0 {
-		log.Fail(tag, "F* assume val found (should be reduced):")
-		fmt.Fprintf(os.Stderr, "%s", matches)
-		failed = true
-	}
-
-	// Check for Coq Admitted
-	if matches, err := grepMatches(repoRoot, "Admitted", []string{"*.v"},
-		filepath.Join("test", "evidence", "formal-proofs", "coq")); err != nil {
-		log.Fail(tag, "Coq Admitted check could not be performed: "+err.Error())
-		failed = true
-	} else if len(matches) > 0 {
-		log.Fail(tag, "Coq Admitted found:")
-		fmt.Fprintf(os.Stderr, "%s", matches)
-		failed = true
+	// The proof ledger and proof hygiene (read-only: awk, grep, sed).  Every
+	// F* `assume val` and Coq Axiom/Parameter must be declared in
+	// ASSUMPTIONS.md, and no admit, Admitted, SMT-admitting option or
+	// unannotated in-body assume may appear in code; comments do not count
+	// (UVX-SEC-001 finding D6).  A script that is missing, cannot run or runs
+	// out of time is a failure (audit H3, M12).
+	for _, script := range []string{"check-assumption-ledger.sh", "check-proof-hygiene.sh"} {
+		if err := runHostProofScript(repoRoot, script); err != nil {
+			log.Fail(tag, err.Error())
+			failed = true
+		} else {
+			log.OK(tag, script+": PASS")
+		}
 	}
 
 	// Check external evidence.  The script is a required gate: a missing
@@ -105,34 +96,37 @@ func evidenceFast() int {
 // workspace; the script refuses to run anywhere else.
 const externalEvidenceVMPath = "/work/umbravox/test/evidence/formal-proofs/check-external-evidence.sh"
 
-// grepMatches runs grep -r for `pattern` below repoRoot/relPath and returns
-// the matching lines.  grep exit status 1 (no match) gives no error and no
-// lines; every other condition -- grep missing, the directory absent, an
-// unreadable file, a signal -- is returned as an error so the caller fails.
-func grepMatches(repoRoot, pattern string, includes []string, relPath string) ([]byte, error) {
-	dir := filepath.Join(repoRoot, relPath)
-	if info, err := os.Stat(dir); err != nil || !info.IsDir() {
-		return nil, fmt.Errorf("%s is not a directory", relPath)
+// hostProofScriptTimeout bounds each read-only proof script on the host.
+const hostProofScriptTimeout = 5 * time.Minute
+
+// runHostProofScript runs one of the read-only proof scripts of
+// test/evidence/formal-proofs on the host.  Its output goes to the terminal;
+// only an exit status of 0 is a pass, and the script's last line must be its
+// RESULT: PASS verdict, so a script that exits 0 without reaching its verdict
+// is a failure too.
+func runHostProofScript(repoRoot, name string) error {
+	script := filepath.Join(repoRoot, "test", "evidence", "formal-proofs", name)
+	if info, err := os.Stat(script); err != nil || info.IsDir() {
+		return fmt.Errorf("%s could not be performed: the script is missing", name)
 	}
-	args := []string{"-r", "-n"}
-	for _, include := range includes {
-		args = append(args, "--include="+include)
-	}
-	args = append(args, pattern, dir)
-	cmd := exec.Command("grep", args...)
+	ctx, cancel := context.WithTimeout(context.Background(), hostProofScriptTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "bash", script)
+	cmd.Dir = repoRoot
+	cmd.Stderr = os.Stderr
 	out, err := cmd.Output()
-	if err == nil {
-		return out, nil
+	os.Stdout.Write(out)
+	if ctx.Err() != nil {
+		return fmt.Errorf("%s did not finish within %s", name, hostProofScriptTimeout)
 	}
-	var exit *exec.ExitError
-	if errors.As(err, &exit) && exit.ExitCode() == 1 {
-		return nil, nil
+	if err != nil {
+		return fmt.Errorf("%s: FAIL (%v)", name, err)
 	}
-	if len(out) > 0 {
-		// The matches were produced but grep failed afterwards: report both.
-		return out, fmt.Errorf("grep failed: %v", err)
+	lines := strings.Split(strings.TrimRight(string(out), "\n"), "\n")
+	if !strings.HasPrefix(lines[len(lines)-1], "RESULT: PASS") {
+		return fmt.Errorf("%s exited 0 without its RESULT: PASS verdict", name)
 	}
-	return nil, fmt.Errorf("grep failed: %v", err)
+	return nil
 }
 
 func evidenceFull() int {

@@ -52,6 +52,7 @@ module UmbraVox.Identity.Pin
     , fromHex
     ) where
 
+import Control.Monad (guard)
 import Data.Bits (shiftR, (.&.))
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
@@ -300,84 +301,78 @@ encodeInvitation inv =
 -- requires exactly 32 capability bytes between the endpoints and the
 -- signature.
 decodeInvitation :: ByteString -> IO (Maybe Invitation)
-decodeInvitation bs
-    | BS.null bs = pure Nothing
-    | BS.length bs > invitationMaxSize = pure Nothing
-    | magicLen + 1 + 1 + 32 + 32 + 64 > BS.length bs = pure Nothing
-    | BS.take magicLen bs /= invitationMagic = pure Nothing
-    | otherwise =
-        let version = BS.index bs magicLen
-            capLen = if version == invitationVersion2
-                        then invitationCapabilityLen
-                        else if version == invitationVersion then 0 else -1
-            afterMagic = BS.drop (magicLen + 1) bs
-            epCount = fromIntegral (BS.index afterMagic 0) :: Int
-            rest0 = BS.drop 1 afterMagic
-            edPub = BS.take 32 rest0
-            xPub = BS.take 32 (BS.drop 32 rest0)
-            afterKeys = BS.drop 64 rest0
-        in if capLen < 0 || epCount > invitationMaxEndpoints
-            then pure Nothing
-            else case parseName afterKeys of
-                Nothing -> pure Nothing
-                Just (name, afterName) ->
-                    case parseEndpoints epCount afterName of
-                        Nothing -> pure Nothing
-                        Just (eps, afterEps) ->
-                            let capability = BS.take capLen afterEps
-                                afterCap = BS.drop capLen afterEps
-                                sig = BS.take 64 afterCap
-                                trailing = BS.drop 64 afterCap
-                            in if BS.length capability /= capLen
-                                || BS.length sig /= 64 || not (BS.null trailing)
-                                then pure Nothing
-                                else do
-                                    ok <- Ed25519FFI.ed25519Verify edPub
-                                            (bodyWithoutSig bs) sig
-                                    if not ok
-                                        then pure Nothing
-                                        else pure (Just Invitation
-                                            { invEd25519Public = edPub
-                                            , invX25519Public = xPub
-                                            , invName = name
-                                            , invEndpoints = eps
-                                            , invCapability = capability
-                                            , invSignature = sig
-                                            })
+decodeInvitation bs = case parseInvitation bs of
+    Nothing  -> pure Nothing
+    Just inv -> do
+        -- The signature covers every byte before it.
+        ok <- Ed25519FFI.ed25519Verify (invEd25519Public inv)
+                (BS.take (BS.length bs - 64) bs) (invSignature inv)
+        pure (if ok then Just inv else Nothing)
+
+-- | Every check of 'decodeInvitation' but the signature: magic, version,
+-- lengths, name, endpoints, capability length and no trailing bytes.
+parseInvitation :: ByteString -> Maybe Invitation
+parseInvitation bs = do
+    guard (not (BS.null bs) && BS.length bs <= invitationMaxSize)
+    guard (magicLen + 1 + 1 + 32 + 32 + 64 <= BS.length bs)
+    guard (BS.take magicLen bs == invitationMagic)
+    capLen <- invitationCapabilityLength (BS.index bs magicLen)
+    let afterMagic = BS.drop (magicLen + 1) bs
+        epCount = fromIntegral (BS.index afterMagic 0) :: Int
+        rest0 = BS.drop 1 afterMagic
+    guard (epCount <= invitationMaxEndpoints)
+    (name, afterName) <- parseInvitationName (BS.drop 64 rest0)
+    (eps, afterEps) <- parseInvitationEndpoints epCount afterName
+    let (capability, afterCap) = BS.splitAt capLen afterEps
+        (sig, trailing) = BS.splitAt 64 afterCap
+    guard (BS.length capability == capLen && BS.length sig == 64 && BS.null trailing)
+    pure Invitation
+        { invEd25519Public = BS.take 32 rest0
+        , invX25519Public = BS.take 32 (BS.drop 32 rest0)
+        , invName = name
+        , invEndpoints = eps
+        , invCapability = capability
+        , invSignature = sig
+        }
   where
     magicLen = BS.length invitationMagic
-    bodyWithoutSig b = BS.take (BS.length b - 64) b
-    parseName b
-        | BS.null b = Nothing
-        | otherwise =
-            let n = fromIntegral (BS.head b) :: Int
-            in if n == 0
-                then Just (Nothing, BS.drop 1 b)
-                else if n > invitationMaxNameLength
-                    then Nothing
-                    else
-                        let raw = C8.unpack (BS.take n (BS.drop 1 b))
-                        in case sanitizeDisplayName raw of
-                            Nothing -> Nothing
-                            Just clean -> Just (Just clean, BS.drop (1 + n) b)
-    parseEndpoints 0 b = Just ([], b)
-    parseEndpoints n b
-        | n < 0 = Nothing
-        | BS.null b = Nothing
-        | otherwise =
-            let hl = fromIntegral (BS.head b) :: Int
-            in if hl == 0 || hl > 255 || BS.length b < 1 + hl + 2
-                then Nothing
-                else
-                    let host = C8.unpack (BS.take hl (BS.drop 1 b))
-                        port = fromIntegral (BS.index b (1 + hl)) * 256
-                             + fromIntegral (BS.index b (2 + hl)) :: Int
-                    in if null host || port < 1 || port > 65535
-                        then Nothing
-                        else case parseEndpoints (n - 1) (BS.drop (3 + hl) b) of
-                            Nothing -> Nothing
-                            Just (rest, remaining) ->
-                                Just (InvEndpoint host (fromIntegral port) : rest, remaining)
+
+-- | Capability bytes of an invitation version: none in version 1, exactly
+-- 'invitationCapabilityLen' in version 2; any other version is refused.
+invitationCapabilityLength :: Word8 -> Maybe Int
+invitationCapabilityLength v
+    | v == invitationVersion2 = Just invitationCapabilityLen
+    | v == invitationVersion  = Just 0
+    | otherwise               = Nothing
+
+-- | The optional display name: a length byte (0 for none) and that many
+-- bytes, which must survive 'sanitizeDisplayName'.
+parseInvitationName :: ByteString -> Maybe (Maybe String, ByteString)
+parseInvitationName b
+    | BS.null b = Nothing
+    | n == 0 = Just (Nothing, BS.drop 1 b)
+    | n > invitationMaxNameLength = Nothing
+    | otherwise = do
+        clean <- sanitizeDisplayName (C8.unpack (BS.take n (BS.drop 1 b)))
+        pure (Just clean, BS.drop (1 + n) b)
+  where
+    n = fromIntegral (BS.head b) :: Int
+
+-- | @n@ endpoints, each a host length byte, the host and a big-endian port.
+parseInvitationEndpoints :: Int -> ByteString -> Maybe ([InvEndpoint], ByteString)
+parseInvitationEndpoints 0 b = Just ([], b)
+parseInvitationEndpoints n b
+    | n < 0 || BS.null b = Nothing
+    | hl == 0 || BS.length b < 1 + hl + 2 = Nothing
+    | null host || port < 1 || port > 65535 = Nothing
+    | otherwise = do
+        (rest, remaining) <- parseInvitationEndpoints (n - 1) (BS.drop (3 + hl) b)
+        pure (InvEndpoint host (fromIntegral port) : rest, remaining)
+  where
+    hl = fromIntegral (BS.head b) :: Int
+    host = C8.unpack (BS.take hl (BS.drop 1 b))
+    port = fromIntegral (BS.index b (1 + hl)) * 256
+         + fromIntegral (BS.index b (2 + hl)) :: Int
 
 -- | Verify an already-decoded invitation.
 verifyInvitation :: Invitation -> IO Bool

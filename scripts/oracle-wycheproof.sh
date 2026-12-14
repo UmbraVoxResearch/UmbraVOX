@@ -265,6 +265,7 @@ mkdir -p "$FAULT"
 for kind in asan plain; do
 	flags=()
 	if [ "$kind" = asan ]; then
+		# shellcheck disable=SC2054 # the commas are part of one compiler flag
 		flags=(-fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer)
 	fi
 	if ! cc -std=c11 -Wall -Wextra -Werror -O1 -g "${flags[@]}" -o "$FAULT/oqsvec_fault-$kind" \

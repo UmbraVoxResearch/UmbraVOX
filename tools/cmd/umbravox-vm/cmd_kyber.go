@@ -114,10 +114,10 @@ func vmKyberGenerateKAT() int {
 			SecurityModel: string(outputShare.SecurityModel),
 			ID:            outputShare.ID,
 		}},
-		Network:  vmctl.NetworkSpec{RawArgs: "-nic none"},
+		Network:   vmctl.NetworkSpec{RawArgs: "-nic none"},
 		Resources: vmctl.Resources{Fraction: 50, MinCores: 1, MinMemMB: 512},
-		Timeout:  10 * time.Minute,
-		NoReboot: true,
+		Timeout:   10 * time.Minute,
+		NoReboot:  true,
 	}
 
 	log.Info(tag, "Booting Kyber768 oracle VM...")

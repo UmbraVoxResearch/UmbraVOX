@@ -1,78 +1,92 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
-# check-assumption-ledger.sh — verify ASSUMPTIONS.md stays in sync with F* source
+# check-assumption-ledger.sh — verify ASSUMPTIONS.md stays in sync with the
+# F* and Coq sources.  Read-only (grep, awk, sed): it runs on the host as part
+# of `./uv evidence --fast` and fails closed: a check that cannot be performed
+# is a failure, and only code counts (comments are removed by
+# strip-comments.awk, UVX-SEC-001 finding D6).
 set -euo pipefail
 
 # The VM source disk carries no .git, so the root is found from this file.
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 cd "$root"
 
-FSTAR_DIR="test/evidence/formal-proofs/fstar"
-ASSUMPTIONS="test/evidence/formal-proofs/ASSUMPTIONS.md"
-COQ_PROJECT="test/evidence/formal-proofs/coq/_CoqProject"
-COQ_DIR="test/evidence/formal-proofs/coq"
+HERE="test/evidence/formal-proofs"
+FSTAR_DIR="$HERE/fstar"
+ASSUMPTIONS="$HERE/ASSUMPTIONS.md"
+COQ_DIR="$HERE/coq"
+COQ_PROJECT="$COQ_DIR/_CoqProject"
+STRIP="$HERE/strip-comments.awk"
 
 FAIL=0
+fail() { echo "  FAIL — $*"; FAIL=1; }
 
 echo "=== Assumption Ledger Consistency Check ==="
 echo ""
 
-# ---------------------------------------------------------------------------
-# Check 1: Every assume val in F* source must appear in ASSUMPTIONS.md
-# ---------------------------------------------------------------------------
-echo "[1/6] Checking that every assume val in F* source is in ASSUMPTIONS.md..."
-check1_ok=true
-while IFS= read -r line; do
-    # Extract the declaration name: "assume val <name>" — name is the token after "assume val"
-    name=$(echo "$line" | sed 's/.*assume val \([a-zA-Z_][a-zA-Z0-9_]*\).*/\1/')
-    if ! grep -q "$name" "$ASSUMPTIONS"; then
-        echo "  MISSING from ASSUMPTIONS.md: $name"
-        echo "    Source: $line"
-        check1_ok=false
-    fi
-done < <(grep -RIn '^assume val' "$FSTAR_DIR" --include='*.fst')
+for f in "$ASSUMPTIONS" "$STRIP" "$COQ_PROJECT"; do
+    [ -f "$f" ] || { echo "RESULT: FAIL — $f missing (the check cannot be performed)"; exit 1; }
+done
+mapfile -t fst_files < <(find "$FSTAR_DIR" \( -name '*.fst' -o -name '*.fsti' \) -type f | sort)
+[ "${#fst_files[@]}" -gt 0 ] || { echo "RESULT: FAIL — no F* sources in $FSTAR_DIR"; exit 1; }
 
-if [ "$check1_ok" = true ]; then
-    echo "  PASS — all assume vals found in ASSUMPTIONS.md"
+# F* code without comments: FILE<TAB>LINE<TAB>CODE.
+fst_code=$(awk -v fstar=1 -f "$STRIP" "${fst_files[@]}")
+
+# Declarations in F* code: "Module name" per `assume val`.
+fst_assumes=$(printf '%s\n' "$fst_code" | awk -F'\t' '
+    $3 ~ /^[[:space:]]*assume[[:space:]]+val[[:space:]]+[A-Za-z_]/ {
+        m = $1; sub(/.*\//, "", m); sub(/\.fsti?$/, "", m)
+        d = $3; sub(/^[[:space:]]*assume[[:space:]]+val[[:space:]]+/, "", d)
+        match(d, /^[A-Za-z_][A-Za-z0-9_'"'"']*/); print m " " substr(d, 1, RLENGTH)
+    }')
+
+# Ledger rows, active or struck through (discharged entries whose `assume val`
+# stub is kept for compilation): "Module name ACTIVE|DISCHARGED".
+ledger_rows=$(awk -F'|' '
+    $2 ~ /^[[:space:]]*(~~)?[A-Z]+[0-9]*-[0-9]+[a-z]?(~~)?[[:space:]]*$/ {
+        id = $2; m = $3; d = $4
+        state = (id ~ /~~/) ? "DISCHARGED" : "ACTIVE"
+        gsub(/[[:space:]`~]/, "", m); gsub(/[[:space:]`~]/, "", d)
+        print m " " d " " state
+    }' "$ASSUMPTIONS")
+
+echo "[1/6] Every assume val in F* code is in ASSUMPTIONS.md (module and name)..."
+n=0; missing=0; stubs=0
+while read -r mod name; do
+    [ -n "$mod" ] || continue
+    n=$((n+1))
+    state=$(printf '%s\n' "$ledger_rows" | awk -v m="$mod" -v d="$name" '$1 == m && $2 == d { print $3; exit }')
+    if [ -z "$state" ]; then
+        echo "  MISSING from ASSUMPTIONS.md: $mod.$name"; missing=$((missing+1))
+    elif [ "$state" = DISCHARGED ]; then
+        stubs=$((stubs+1))
+    fi
+done <<< "$fst_assumes"
+if [ "$n" -eq 0 ]; then
+    fail "no assume val found: the scan did not work"
+elif [ "$missing" -eq 0 ]; then
+    echo "  PASS — $n assume val, all declared ($stubs are discharged entries kept as stubs)"
 else
-    echo "  FAIL — assume vals missing from ASSUMPTIONS.md"
-    FAIL=1
+    fail "$missing of $n assume val missing from ASSUMPTIONS.md"
 fi
 echo ""
 
-# ---------------------------------------------------------------------------
-# Check 2: Every declaration in ASSUMPTIONS.md must exist in F* source
-# ---------------------------------------------------------------------------
-echo "[2/6] Checking that every ASSUMPTIONS.md declaration exists in F* source..."
-check2_ok=true
-# Parse table rows: lines starting with | that have an ID like XX-NNN
-while IFS='|' read -r _ _id _file decl _rest; do
-    # Strip whitespace and backticks from declaration name
-    decl_clean=$(echo "$decl" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//;s/`//g')
-    [ -z "$decl_clean" ] && continue
-    # Search for this name in F* source
-    if ! grep -rq "assume val ${decl_clean}" "$FSTAR_DIR" --include='*.fst'; then
-        echo "  STALE in ASSUMPTIONS.md: $decl_clean (not found as assume val in source)"
-        check2_ok=false
+echo "[2/6] Every active ASSUMPTIONS.md entry exists as assume val in F* code..."
+stale=0
+while read -r mod name state; do
+    [ "$state" = ACTIVE ] || continue
+    if ! printf '%s\n' "$fst_assumes" | grep -qxF "$mod $name"; then
+        echo "  STALE in ASSUMPTIONS.md: $mod.$name"; stale=$((stale+1))
     fi
-done < <(grep -E '^\|[[:space:]]*[A-Z]+-[0-9]+' "$ASSUMPTIONS")
-
-if [ "$check2_ok" = true ]; then
-    echo "  PASS — all ASSUMPTIONS.md declarations exist in F* source"
-else
-    echo "  FAIL — stale declarations in ASSUMPTIONS.md"
-    FAIL=1
-fi
+done <<< "$ledger_rows"
+if [ "$stale" -eq 0 ]; then echo "  PASS"; else fail "$stale stale entries"; fi
 echo ""
 
-# ---------------------------------------------------------------------------
-# Check 3: EXTERNALLY_VERIFIED declarations reference evidence files that exist
-# ---------------------------------------------------------------------------
-echo "[3/6] Checking EXTERNALLY_VERIFIED evidence files exist..."
+echo "[3/6] EXTERNALLY_VERIFIED entries name evidence files that exist..."
 check3_ok=true
 while IFS='|' read -r _ _id _file _decl _cat _indep _dep _reason evidence _discharge status _; do
     status_clean=$(echo "$status" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
-    # Only check rows whose Status starts with EXTERNALLY_VERIFIED
     case "$status_clean" in
         EXTERNALLY_VERIFIED*)
             evidence_clean=$(echo "$evidence" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
@@ -81,14 +95,11 @@ while IFS='|' read -r _ _id _file _decl _cat _indep _dep _reason evidence _disch
                 check3_ok=false
                 continue
             fi
-            # Evidence may reference a file path — check if it looks like a path and exists
-            # Extract any path-like tokens (containing / or ending in common extensions)
             for token in $evidence_clean; do
                 if echo "$token" | grep -qE '/|\.hs$|\.v$|\.py$|\.txt$|\.json$'; then
-                    # Remove trailing punctuation
                     path_candidate=$(echo "$token" | sed 's/[,;)]*$//')
                     if [ ! -e "$path_candidate" ]; then
-                        echo "  MISSING evidence file: $path_candidate (from EXTERNALLY_VERIFIED row)"
+                        echo "  MISSING evidence file: $path_candidate"
                         check3_ok=false
                     fi
                 fi
@@ -96,113 +107,70 @@ while IFS='|' read -r _ _id _file _decl _cat _indep _dep _reason evidence _disch
             ;;
     esac
 done < <(grep -E '^\|[[:space:]]*[A-Z]+-[0-9]+' "$ASSUMPTIONS")
+if [ "$check3_ok" = true ]; then echo "  PASS"; else fail "missing evidence files"; fi
+echo ""
 
-if [ "$check3_ok" = true ]; then
-    echo "  PASS — all EXTERNALLY_VERIFIED evidence files exist"
+echo "[4/6] Coq: no Admitted; every Axiom and Parameter is in the ledger's Coq table..."
+mapfile -t coq_files < <(grep -E '^[^-#[:space:]][^[:space:]]*\.v[[:space:]]*$' "$COQ_PROJECT" | sed 's/[[:space:]]*$//')
+if [ "${#coq_files[@]}" -eq 0 ]; then
+    fail "no .v file listed in $COQ_PROJECT"
 else
-    echo "  FAIL — missing evidence files"
-    FAIL=1
+    coq_paths=()
+    for v in "${coq_files[@]}"; do
+        if [ -f "$COQ_DIR/$v" ]; then coq_paths+=("$COQ_DIR/$v"); else fail "$COQ_DIR/$v listed in _CoqProject is missing"; fi
+    done
+    coq_code=$(awk -f "$STRIP" "${coq_paths[@]}")
+    admitted=$(printf '%s\n' "$coq_code" | awk -F'\t' '$3 ~ /(^|[^A-Za-z0-9_])(Admitted|admit)([^A-Za-z0-9_]|$)/ { print "    " $1 ":" $2 ": " $3 }')
+    if [ -n "$admitted" ]; then
+        echo "  Admitted or admit in Coq code:"; echo "$admitted"; fail "Coq proof gaps"
+    fi
+    # Declarations: "file name" for Axiom, Parameter(s), Conjecture, Hypothesis
+    # outside a Section is not distinguished: every one must be declared.
+    coq_axioms=$(printf '%s\n' "$coq_code" | awk -F'\t' '
+        $3 ~ /^[[:space:]]*(Axiom|Axioms|Parameter|Parameters|Conjecture)[[:space:]]+[A-Za-z_]/ {
+            f = $1; sub(/.*\//, "", f)
+            d = $3; sub(/^[[:space:]]*[A-Za-z]+[[:space:]]+/, "", d)
+            match(d, /^[A-Za-z_][A-Za-z0-9_'"'"']*/); print f " " substr(d, 1, RLENGTH) " " $2
+        }')
+    declared=$(awk -F'|' '$2 ~ /\.v[[:space:]]*$/ {
+        f = $2; d = $3; gsub(/[[:space:]`]/, "", f); gsub(/[[:space:]`]/, "", d); print f " " d }' "$ASSUMPTIONS")
+    nax=0; undeclared=0
+    while read -r f name lineno; do
+        [ -n "$f" ] || continue
+        nax=$((nax+1))
+        if ! printf '%s\n' "$declared" | grep -qxF "$f $name"; then
+            echo "  UNDECLARED Coq axiom: $f:$lineno $name"; undeclared=$((undeclared+1))
+        fi
+    done <<< "$coq_axioms"
+    if [ "$undeclared" -ne 0 ]; then fail "$undeclared undeclared Coq axioms or parameters"; fi
+    if [ -z "$admitted" ] && [ "$undeclared" -eq 0 ]; then
+        echo "  PASS — ${#coq_paths[@]} files, 0 Admitted, $nax declared axioms and parameters"
+    fi
 fi
 echo ""
 
-# ---------------------------------------------------------------------------
-# Check 4: Coq files in _CoqProject must not contain Admitted/Axiom/Parameter
-# ---------------------------------------------------------------------------
-echo "[4/6] Checking Coq files for Admitted/Axiom/Parameter..."
-check4_ok=true
-if [ -f "$COQ_PROJECT" ]; then
-    while IFS= read -r entry; do
-        # Skip flags (lines starting with -)
-        case "$entry" in
-            -*) continue ;;
-        esac
-        # entry is a .v filename
-        coq_file="$COQ_DIR/$entry"
-        if [ ! -f "$coq_file" ]; then
-            continue
-        fi
-        # Check for Admitted, Axiom, or Parameter as standalone words
-        # Exclude comments (lines starting with (* ... *))
-        # Match actual Coq commands, not words inside comments.
-        # Admitted. appears as a standalone sentence-ender.
-        # Axiom and Parameter appear at the start of a declaration.
-        # Exclude any line containing (* which indicates a comment context.
-        if grep -nE '^\s*Admitted\.' "$coq_file" | grep -vE '\(\*' > /dev/null 2>&1; then
-            matches=$(grep -nE '^\s*Admitted\.' "$coq_file" | grep -vE '\(\*')
-            echo "  $coq_file contains Admitted:"
-            echo "$matches" | sed 's/^/    /'
-            check4_ok=false
-        fi
-        if grep -nE '^\s*(Axiom|Parameter)\s' "$coq_file" | grep -vE '\(\*' > /dev/null 2>&1; then
-            matches=$(grep -nE '^\s*(Axiom|Parameter)\s' "$coq_file" | grep -vE '\(\*')
-            echo "  $coq_file contains Axiom/Parameter:"
-            echo "$matches" | sed 's/^/    /'
-            check4_ok=false
-        fi
-    done < <(grep '\.v$' "$COQ_PROJECT")
-else
-    echo "  SKIP — no _CoqProject found"
-fi
-
-if [ "$check4_ok" = true ]; then
-    echo "  PASS — no Admitted/Axiom/Parameter in Coq files"
-else
-    echo "  FAIL — Coq files contain proof gaps"
-    FAIL=1
-fi
-echo ""
-
-# ---------------------------------------------------------------------------
-# Check 5: Every assumption must have a category (column 4)
-# ---------------------------------------------------------------------------
-echo "[5/6] Checking that every assumption has a category..."
+echo "[5/6] Every assumption has a category..."
 check5_ok=true
-while IFS='|' read -r _ id _file decl cat _rest; do
+while IFS='|' read -r _ id _file _decl cat _rest; do
     cat_clean=$(echo "$cat" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
     id_clean=$(echo "$id" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
-    if [ -z "$cat_clean" ]; then
-        echo "  $id_clean: empty Category column"
-        check5_ok=false
-    fi
+    if [ -z "$cat_clean" ]; then echo "  $id_clean: empty Category column"; check5_ok=false; fi
 done < <(grep -E '^\|[[:space:]]*[A-Z]+-[0-9]+' "$ASSUMPTIONS")
-
-if [ "$check5_ok" = true ]; then
-    echo "  PASS — all assumptions have a category"
-else
-    echo "  FAIL — assumptions missing category"
-    FAIL=1
-fi
+if [ "$check5_ok" = true ]; then echo "  PASS"; else fail "assumptions missing category"; fi
 echo ""
 
-# ---------------------------------------------------------------------------
-# Check 6: Every assumption must have a status (last data column)
-# ---------------------------------------------------------------------------
-echo "[6/6] Checking that every assumption has a status..."
+echo "[6/6] Every assumption has a status..."
 check6_ok=true
 while IFS='|' read -r _ id _file _decl _cat _indep _dep _reason _evidence _discharge status _; do
     status_clean=$(echo "$status" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
     id_clean=$(echo "$id" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
-    if [ -z "$status_clean" ]; then
-        echo "  $id_clean: empty Status column"
-        check6_ok=false
-    fi
+    if [ -z "$status_clean" ]; then echo "  $id_clean: empty Status column"; check6_ok=false; fi
 done < <(grep -E '^\|[[:space:]]*[A-Z]+-[0-9]+' "$ASSUMPTIONS")
-
-if [ "$check6_ok" = true ]; then
-    echo "  PASS — all assumptions have a status"
-else
-    echo "  FAIL — assumptions missing status"
-    FAIL=1
-fi
+if [ "$check6_ok" = true ]; then echo "  PASS"; else fail "assumptions missing status"; fi
 echo ""
 
-# ---------------------------------------------------------------------------
-# Final result
-# ---------------------------------------------------------------------------
 if [ "$FAIL" -ne 0 ]; then
     echo "RESULT: FAIL — ledger is out of sync"
     exit 1
-else
-    echo "RESULT: PASS — ledger is consistent"
-    exit 0
 fi
+echo "RESULT: PASS — ledger is consistent"

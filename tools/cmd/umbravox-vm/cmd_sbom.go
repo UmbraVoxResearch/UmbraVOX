@@ -18,16 +18,16 @@ import (
 // CycloneDX 1.5 JSON structures — hand-built, no external library.
 
 type cdxBOM struct {
-	BOMFormat   string       `json:"bomFormat"`
-	SpecVersion string       `json:"specVersion"`
-	Version     int          `json:"version"`
-	Metadata    cdxMetadata  `json:"metadata"`
-	Components  []cdxComp    `json:"components"`
+	BOMFormat   string      `json:"bomFormat"`
+	SpecVersion string      `json:"specVersion"`
+	Version     int         `json:"version"`
+	Metadata    cdxMetadata `json:"metadata"`
+	Components  []cdxComp   `json:"components"`
 }
 
 type cdxMetadata struct {
-	Timestamp string     `json:"timestamp"`
-	Tools     []cdxTool  `json:"tools"`
+	Timestamp string      `json:"timestamp"`
+	Tools     []cdxTool   `json:"tools"`
 	Component cdxMetaComp `json:"component"`
 }
 

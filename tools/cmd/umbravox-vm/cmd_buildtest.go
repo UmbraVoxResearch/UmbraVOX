@@ -82,7 +82,7 @@ func runBuild(args []string) int {
 		// the generated code matches the specifications.
 		cmd = `set -euo pipefail
 cabal run codegen
-cabal build all --enable-tests 2>&1 | tee /output/cabal-build.log | tail -40
+` + cabalBuildStep + `
 mkdir -p /output/runtime/bin /output/runtime/lib
 BIN=$(cabal list-bin exe:umbravox)
 test -f "$BIN"
@@ -126,6 +126,21 @@ patchelf --set-rpath /app/lib /output/runtime/bin/umbravox`
 	}
 	return code
 }
+
+// cabalBuildStep builds everything in the guest, keeps the full output in
+// /output/cabal-build.log (build/vm-output/cabal-build.log on the host) and
+// prints its last 40 lines.  On a failure it also prints every compiler error
+// block of the full log: with a parallel build the error can come long before
+// the last 40 lines, which then show only "Failed to build".  The build's own
+// exit status is the step's status (it needs set -e; no pipe decides it).
+const cabalBuildStep = `cabal_rc=0
+cabal build all --enable-tests > /output/cabal-build.log 2>&1 || cabal_rc=$?
+tail -n 40 /output/cabal-build.log
+if [ "$cabal_rc" -ne 0 ]; then
+  echo "=== cabal build failed (exit $cabal_rc); error blocks of /output/cabal-build.log follow ==="
+  awk '/(^|[^A-Za-z])error[:]|[Ee]rror: \[|^cabal: / { n = 30 } n > 0 { print FNR ": " $0; n-- }' /output/cabal-build.log
+  exit "$cabal_rc"
+fi`
 
 // runTest handles: uv test [SUITE] [--list] [--direct]
 // Legacy --direct is rejected during recovery.
@@ -304,8 +319,7 @@ func runFstarEval(args []string) int {
 // runAll handles: uv (no args) — build + test + check
 func runAll() int {
 	// Build + test in VM
-	cmd := `cabal build all --enable-tests 2>&1 | tee /output/cabal-build.log | tail -40 && \
-cabal test umbravox-test --test-options='required' 2>&1`
+	cmd := "set -euo pipefail\n" + cabalBuildStep + "\ncabal test umbravox-test --test-options='required' 2>&1"
 	if code := execInVM(cmd, qemu.ProfileDev, 60*time.Minute); code != 0 {
 		return code
 	}

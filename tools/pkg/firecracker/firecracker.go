@@ -47,7 +47,7 @@ type drive struct {
 }
 
 type machineConfig struct {
-	VcpuCount int `json:"vcpu_count"`
+	VcpuCount  int `json:"vcpu_count"`
 	MemSizeMib int `json:"mem_size_mib"`
 }
 

@@ -38,8 +38,8 @@ type VirtFS struct {
 type DisplayMode int
 
 const (
-	DisplayNone    DisplayMode = iota // -nographic -nodefaults -serial stdio
-	DisplayGTK                        // -display gtk -vga std
+	DisplayNone DisplayMode = iota // -nographic -nodefaults -serial stdio
+	DisplayGTK                     // -display gtk -vga std
 )
 
 // VMProfile selects resource scaling presets.
@@ -53,16 +53,16 @@ const (
 
 // Config holds all parameters needed to construct QEMU arguments.
 type Config struct {
-	Machine    string        // e.g. "q35,accel=kvm"
-	CPUModel   string        // e.g. "max"
-	MemoryMB   int           // RAM in megabytes
-	SMP        int           // number of vCPUs
-	Drives     []Drive
-	VirtFS     []VirtFS
-	NetArgs    string        // raw network args, e.g. "-nic none"
-	Display    DisplayMode
-	NoReboot   bool          // add -no-reboot (for exec mode)
-	Timeout    time.Duration // kill VM after this duration (0 = no timeout)
+	Machine  string // e.g. "q35,accel=kvm"
+	CPUModel string // e.g. "max"
+	MemoryMB int    // RAM in megabytes
+	SMP      int    // number of vCPUs
+	Drives   []Drive
+	VirtFS   []VirtFS
+	NetArgs  string // raw network args, e.g. "-nic none"
+	Display  DisplayMode
+	NoReboot bool          // add -no-reboot (for exec mode)
+	Timeout  time.Duration // kill VM after this duration (0 = no timeout)
 }
 
 // ReadHostMemoryMB reads total host memory from /proc/meminfo.
