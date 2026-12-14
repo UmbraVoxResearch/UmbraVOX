@@ -91,8 +91,10 @@ testCVE1Ed25519CswapInBridge = do
     exists <- doesFileExist cBridgePath
     if not exists
         then do
-            putStrLn $ "  SKIP: CVE-1 bridge C file not present: " ++ cBridgePath
-            pure True  -- File absent means bridge not yet vendored; skip gracefully.
+            -- The bridge is vendored (csrc/fiat); its absence is a failure
+            -- (audit M8: it used to be a SKIP that passed).
+            putStrLn $ "  FAIL: CVE-1 bridge C file not present: " ++ cBridgePath
+            pure False
         else do
             src <- readFile cBridgePath
             ok1 <- assertEq

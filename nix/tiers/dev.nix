@@ -57,6 +57,9 @@ let
     # written in it.
     cmake
     python3
+    # Audit M8: the socks5-live suite runs its loopback test through a real
+    # SOCKS5 proxy; a missing proxy fails the suite instead of skipping it.
+    microsocks
   ] ++ coqStdlib ++ coqPrime ++ coqBignums ++ fiatCrypto ++ (with pkgs; [
     tlaplus
     fstar

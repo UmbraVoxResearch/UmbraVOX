@@ -110,8 +110,10 @@ testIPv6LoopbackRoundTrip = do
     supported <- ipv6LoopbackAvailable
     if not supported
         then do
-            putStrLn "  SKIP: IPv6 loopback unavailable"
-            pure True
+            -- The dev VM has an IPv6 loopback; a missing one means the
+            -- test cannot run, which is a failure (audit M8).
+            putStrLn "  FAIL: IPv6 loopback unavailable"
+            pure False
         else do
             let port = 19204
                 payload = strToBS "Hello over IPv6!"

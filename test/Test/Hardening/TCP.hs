@@ -242,8 +242,9 @@ testTUIRuntimeLoggingFallbackProgress = do
     mPortSetup <- acquireFallbackPortSetup defaultFallbackPorts
     case mPortSetup of
         Nothing -> do
-            putStrLn "[Hardening/TCP] tui runtime fallback: no free port window, skipping."
-            pure True
+            -- A check that cannot run is a failure (audit M8).
+            putStrLn "  FAIL: [Hardening/TCP] tui runtime fallback: no free port window"
+            pure False
         Just (blockers, alicePort) -> do
             alice <- mkTestState
             bob <- mkTestState

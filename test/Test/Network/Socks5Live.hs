@@ -7,7 +7,8 @@
 --   echo server, and verifies round-trip data delivery.
 -- Verified: Round-trip through SOCKS5 proxy on localhost.
 --
--- Requires `microsocks` in PATH. Skips gracefully if not available.
+-- Requires `microsocks` in PATH (the dev VM image provides it, nix/tiers/dev.nix).
+-- A missing proxy is a failure (audit M8: it used to be a SKIP that passed).
 module Test.Network.Socks5Live (runTests) where
 
 import Control.Concurrent (forkIO, threadDelay, killThread)
@@ -15,8 +16,7 @@ import Control.Exception (SomeException, bracket, catch, try)
 import qualified Data.ByteString as BS
 import qualified Network.Socket as NS
 import qualified Network.Socket.ByteString as NSB
-import System.Exit (ExitCode(..))
-import System.Process (createProcess, proc, terminateProcess, waitForProcess, ProcessHandle)
+import System.Process (createProcess, proc, terminateProcess, waitForProcess)
 
 import Test.Util
 import UmbraVox.Network.Transport.Socks5 (socks5Connect)
@@ -28,9 +28,9 @@ runTests = do
     available <- microsocksAvailable
     if not available
         then do
-            putStrLn "  SKIP: microsocks not found in PATH (install via nix or apt)"
-            putStrLn "[SOCKS5-Live] 0/0 passed (skipped)."
-            pure True  -- not a failure, just skipped
+            putStrLn "  FAIL: microsocks not found in PATH (the dev VM image provides it)"
+            putStrLn "[SOCKS5-Live] 0/2 passed (proxy missing)."
+            pure False
         else do
             results <- sequence
                 [ testSocks5RoundTrip
@@ -63,7 +63,7 @@ withMicrosocks port action = do
   where
     finally_ act cleanup = do
         r <- act `catch` \(e :: SomeException) -> cleanup >> ioError (userError (show e))
-        cleanup
+        _ <- cleanup
         pure r
 
 -- | Start a TCP echo server on a given port, returning cleanup action.
