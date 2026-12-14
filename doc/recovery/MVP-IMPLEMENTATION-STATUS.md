@@ -2707,3 +2707,13 @@ pass; a missing capability is a red gate, not a skip).
     Owner decision 2026-12-14: timeboxed investigation before the charter
     work; carried as a documented defect if the timebox runs out. In the
     wrapper run of 2026-12-14 it stalled in `unicode`.
+14. **Proof-evidence gates fail open (finding D6 of
+    `doc/UVX-SEC-001-ORACLE-ASSURANCE.md`, section 10.3; found 2026-12-14).**
+    The Coq Makefile turns every `coqc` failure into a `SKIP` line and
+    succeeds, so the `cmd_check` Coq gate, `check-external-evidence.sh` and
+    `./uv exec make -C test/evidence/formal-proofs/coq` pass without a
+    proof being checked; `./uv evidence --fast` runs that script (and
+    `coqc`) on the host; the script exits after its first PASS line
+    (`((PASS++))` under `set -e`); unavailable checks are `SKIP`. No gate
+    run could tell a checked Coq file from a failed one; the Coq counts are
+    to be re-established by a dev-VM build after the correction. Correction in progress.

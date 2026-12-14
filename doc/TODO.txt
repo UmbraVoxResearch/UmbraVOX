@@ -113,6 +113,12 @@ doc/UVX-SEC-001-ORACLE-ASSURANCE.md. Status: [ ] pending, [~] in progress, [x] d
        the weak property generator (M7), the remaining dependency skips (M8), and the
        Kyber generator before it is used again (M13); and D5 (an intermittent
        stall of one `required` suite; next step an eventlog run)
+[ ] UVX-SEC-001.f D6 (2026-12-14): proof-evidence gates fail open. Coq Makefile maps
+       every coqc failure to SKIP and succeeds; evidence --fast compiles on the host;
+       check-external-evidence.sh exits after its first PASS ((PASS++) under set -e)
+       and reports unavailable checks as SKIP; the fast gate fails on ledgered assume
+       vals and on "Admitted" in comments. Then rebuild Coq in the dev VM and
+       re-establish the Qed/Admitted counts.
 [ ] UVX-SEC-001.c Owner: file the upstream report and offer the patch to
        open-quantum-safe/liboqs (crediting jiliheng0123); paste-ready text in
        doc/upstream/liboqs-D1-issue.md (two issues); close issue #1 only after d

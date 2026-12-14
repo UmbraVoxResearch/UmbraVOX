@@ -923,6 +923,40 @@ are recorded as separate findings as the directive requires.
   an STM transaction, a foreign call or a timer), find the suite that leaves
   the wait behind, correct it or the RTS options, and record the result here.
   Owner decision 7.
+- **D6 — the proof-evidence gates fail open and compile on the host. Open,
+  found 2026-12-14 by `./uv evidence --fast` on `dce6d628` (not from this
+  remediation; the same class as findings .01–.11).**
+  1. `test/evidence/formal-proofs/coq/Makefile` turns every `coqc` failure
+     into `SKIP: <file> (coqprime not available)` or `SKIP: <file>
+     (ZArith/stdlib not available …)` followed by `&& true`, so `make`
+     succeeds and prints "Coq proofs: all checked." whatever `coqc`
+     reports. Every consumer that trusts the exit status of that `make`
+     therefore passes without a proof being checked: the `[5/11] Coq build`
+     gate of `tools/cmd/umbravox-vm/cmd_check.go`, step 1 of
+     `check-external-evidence.sh`, and the documented `./uv exec make -C
+     test/evidence/formal-proofs/coq`. In the run of record every one of the
+     Coq files printed `SKIP` (no `coqc` on the host) and the script printed
+     "Coq proofs: PASS". Earlier runs in the dev VM may well have checked
+     every file, but no gate run could tell a checked file from a failed
+     one, so the Coq counts claimed elsewhere (613 Qed, 0 Admitted) are to
+     be re-established by a dev-VM build once this is corrected.
+  2. `./uv evidence --fast` announces "no compilation" but runs
+     `check-external-evidence.sh` on the host, which runs `make`/`coqc` and,
+     where GHC is installed, `runghc` there (AGENTS.md: nothing is compiled
+     on the host).
+  3. `check-external-evidence.sh` runs under `set -e` and counts with
+     `((PASS++))`; with `PASS=0` the expression is 0, its status 1, and the
+     script exits right after its first PASS line. Steps 2 to 4 never ran;
+     the gate failed for that reason, not for a finding.
+  4. The same script reports a primality certificate that cannot run or
+     times out as `SKIP`, and a missing Coq directory as "skipped".
+  5. The fast gate fails on any `assume val` (including the declarations
+     the assumption ledger `ASSUMPTIONS.md` records by design) and greps
+     `Admitted` through comments ("Zero Admitted."), so it cannot pass on
+     any tree: fail-closed, but it gives no signal.
+  The corrections H3 and M12 behave as recorded: grep errors and a missing
+  script fail. Correction: in progress (owner decision 5 of 2026-12-14: open
+  audit findings are fixed before the production MVP).
 
 ### 10.4 Red tests of the `required` group that are not from this remediation
 
