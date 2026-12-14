@@ -3,6 +3,10 @@ UVX-SEC-001 D1 and D6 (2026-12-14; UNRELEASED)
   returns Nothing for a key that fails (length, coefficient >= q); PQXDH and pqEncrypt
   propagate the rejection; the KAT suite requires the rejection of the 100 corpus keys
   that are not reduced.
+- D4: the stale "process boot restart preserves fingerprint" test is replaced by process
+  tests of both identity paths: ephemeral without a store (new identity per boot, no key
+  on disk) and the encrypted store (identity survives restart; wrong passphrase fails
+  closed).
 - D1: the liboqs ML-DSA out-of-range-key deviations are an allowlist by vector, operation
   (sigGen_ext, sigGen_int) and outcome; the oracle gate passes them as accepted deviations
   (never passes) and prints "WARNING (UVX-SEC-001 D1): ... Do not use liboqs ML-DSA in

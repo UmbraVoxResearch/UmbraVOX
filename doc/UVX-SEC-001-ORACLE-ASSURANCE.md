@@ -928,13 +928,23 @@ are recorded as separate findings as the directive requires.
   serial `cabal build -j1` through `./uv exec` showed it.
 - **D4 — `app-startup`, "process boot restart preserves fingerprint". Decided
   2026-12-14 (ephemeral development profile, as in M41; the test is replaced
-  by tests of both paths); not yet implemented; not from this remediation.** Since M17 (commit `4f14c5f6`, ephemeral
+  by tests of both paths); implemented the same day; not from this
+  remediation.** Since M17 (commit `4f14c5f6`, ephemeral
   identity by default) a child process that boots with the default
   configuration gets a new identity on every boot; the test encodes a
   persistent identity. It is the open item 11 of the status register. The
   correction of H2 removed the exit-139 skip that could have hidden it.
   Owner decision 4.
-  - **D5 — the `required` test group stalls intermittently in one suite. Open,
+  
+  **Implementation (2026-12-14).** The startup child of the test boots
+  through `initializePersistentIdentity`, the real boot path. Two process
+  tests replace the stale one: without a store, two boots give two
+  identities and no identity file is written (in the strict profile the boot
+  fails closed instead); with the store, the fingerprint survives the
+  restart, the store file exists, and a wrong passphrase ends the process
+  without a boot. `app-startup` in the dev VM: all assertions passed
+  (9 new); lint and format passed.
+- **D5 — the `required` test group stalls intermittently in one suite. Open,
     not from this remediation; the cause is not established. Owner decision
     2026-12-14: timeboxed investigation before the charter work.** In some group
     runs the thread of one suite stops making progress until the harness

@@ -105,7 +105,8 @@ doc/UVX-SEC-001-ORACLE-ASSURANCE.md. Status: [ ] pending, [~] in progress, [x] d
        M8, M18; M3 with the extractions; M13 deferred). Wrapper gates on 011f9ca1
        (2026-12-14): red with the known failures only. D1 implemented 2026-12-14
        (oracle gate: PASS WITH ACCEPTED DEVIATIONS, 0 failed). D3 implemented in
-       Haskell 2026-12-14 (extraction still to carry it). Items: D1 (liboqs signs with out-of-range ML-DSA
+       Haskell 2026-12-14 (extraction still to carry it). D4 tests implemented
+       2026-12-14. Items: D1 (liboqs signs with out-of-range ML-DSA
        secret keys; the oracle gate stays non-zero until it is decided), D3 (ML-KEM
        encapsulation-key range check), D4 (default identity, item 11 of the status
        register), the blanket "any exception = rejected" negative tests (M1), the

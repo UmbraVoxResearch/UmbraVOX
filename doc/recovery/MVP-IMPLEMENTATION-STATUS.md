@@ -2688,7 +2688,11 @@ pass; a missing capability is a red gate, not a skip).
    test that expects the pre-M17 plaintext `identity.key` is replaced by
    tests of both paths: without a store a new identity on each boot and no
    key on disk, with the encrypted store the identity survives restarts.
-   Not yet implemented.  Related (T02, decided the same day): the store's
+   Implemented 2026-12-14: the startup child boots through
+   `initializePersistentIdentity`; `testProcessRestartEphemeralIdentity`
+   and `testProcessRestartStoreIdentity` replace the stale test (the second
+   also checks that a wrong passphrase fails closed); `app-startup` passed
+   in the dev VM.  Related (T02, decided the same day): the store's
    passphrase derivation moves from HKDF-SHA256, which has no work factor,
    to scrypt.
 12. **UVX-SEC-001 (M40.88; `doc/UVX-SEC-001-ORACLE-ASSURANCE.md`):** the

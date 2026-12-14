@@ -14,7 +14,7 @@ import qualified Data.Map.Strict as Map
 import Data.List (find, isInfixOf, isPrefixOf, sort, stripPrefix)
 import qualified Network.Socket as NS
 import System.Directory
-    ( createDirectoryIfMissing, doesFileExist, findExecutable
+    ( createDirectoryIfMissing, doesFileExist, findExecutable, listDirectory
     , removeDirectoryRecursive, removeFile
     )
 import System.Environment (getEnvironment, getExecutablePath)
@@ -26,17 +26,19 @@ import System.Process
     , createProcess, proc, readCreateProcessWithExitCode
     , readProcessWithExitCode, terminateProcess, waitForProcess
     )
+import System.Posix.Files (ownerReadMode, ownerWriteMode, setFileMode, unionFileModes)
 import System.Timeout (timeout)
 
 import Test.TUI.Sim.Util (mkTestConfig)
 import Test.Util (assertEq, captureSync, getProjectTmpDir)
 import UmbraVox.App.Startup
-    ( newDefaultAppConfig, initializeLocalIdentity, applyPersistenceAnswer
+    ( newDefaultAppConfig, initializePersistentIdentity
+    , applyPersistenceAnswer
     , refreshPackagedPluginCatalog, refreshTransportProviderCatalog
     , resolveIdentityAt, resolvePersistencePreference
     , resolvePersistencePreferenceAt, restorePersistentStateAt
     )
-import UmbraVox.BuildProfile (PluginLaunchSpec(..), pprLaunchSpec)
+import UmbraVox.BuildProfile (PluginLaunchSpec(..), mvpStrictProfile, pprLaunchSpec)
 import UmbraVox.Network.ProviderCatalog (ctpLoadStatus)
 import UmbraVox.Crypto.SecureBytes (toByteString)
 import UmbraVox.Crypto.Signal.X3DH
@@ -71,7 +73,8 @@ runTests = do
             , testRestoredOfflineSessionsFailClosedOnSend
             , testRestorePersistentStateTrustedKeys
             , testRestartPreservesIdentityAndHistory
-            , testProcessRestartAroundBootPath
+            , testProcessRestartEphemeralIdentity
+            , testProcessRestartStoreIdentity
             , testPromptWaitStartsListenerFirst
             , testLiveTerminalBootPath
             , testRestorePersistentStateFailureDisablesPersistence
@@ -81,7 +84,9 @@ runTests = do
 runStartupProcessChild :: String -> IO Bool
 runStartupProcessChild answer = do
     cfg <- newDefaultAppConfig
-    ik <- initializeLocalIdentity cfg
+    -- The boot path itself: the encrypted store when it is configured, the
+    -- ephemeral identity of the development profile otherwise (D4).
+    ik <- initializePersistentIdentity cfg
     restored <- applyPersistenceAnswer cfg answer
     dbEnabled <- readIORef (cfgDBEnabled cfg)
     putStrLn $
@@ -383,29 +388,91 @@ testRestartPreservesIdentityAndHistory = withDB "umbravox-startup-restart.db" $ 
     ok6 <- assertEq "restart restores trusted keys after reboot" expectedKeys (sort keys2)
     pure (and [ok1, ok2, ok3, ok4, ok5, ok6])
 
-testProcessRestartAroundBootPath :: IO Bool
-testProcessRestartAroundBootPath = do
-    exe <- getExecutablePath
+-- | The child environment of the process-restart tests: its own HOME (data
+-- directory @HOME/.umbravox@) and no inherited identity-store settings.
+processChildEnv :: FilePath -> IO [(String, String)]
+processChildEnv homeDir = do
     env0 <- getEnvironment
+    let dropped = ["HOME", "UMBRAVOX_DATA", "UMBRAVOX_IDENTITY_STORE", "UMBRAVOX_STORE_PASSPHRASE_FILE"]
+    pure (("HOME", homeDir) : filter ((`notElem` dropped) . fst) env0)
+
+-- | Owner decision D4 of 2026-12-14: without an identity store the
+-- development profile is ephemeral.  Two process boots get two identities
+-- and no identity key reaches the disk; the persisted history is still
+-- restored.  (The strict MVP profile has no ephemeral identity: there the
+-- boot without a passphrase fails closed.)
+testProcessRestartEphemeralIdentity :: IO Bool
+testProcessRestartEphemeralIdentity = do
+    exe <- getExecutablePath
     tmp <- getProjectTmpDir
-    let homeDir = tmp </> "umbravox-startup-process-home"
-        dbPath = homeDir </> ".umbravox" </> "umbravox.db"
-        childEnv = ("HOME", homeDir) : filter ((/= "HOME") . fst) env0
-    createDirectoryIfMissing True (homeDir </> ".umbravox")
+    let homeDir = tmp </> "umbravox-startup-process-ephemeral"
+        dataDir = homeDir </> ".umbravox"
+        dbPath = dataDir </> "umbravox.db"
+    cleanupDir homeDir
+    createDirectoryIfMissing True dataDir
+    childEnv <- processChildEnv homeDir
     seedPersistentDB dbPath
-    run1 <- runStartupChild exe childEnv "yes"
-    run2 <- runStartupChild exe childEnv "yes"
-    cleanupFile (homeDir </> ".umbravox" </> "identity.key")
-    cleanupFile dbPath
+    if mvpStrictProfile
+        then do
+            (code, _, _) <- readCreateProcessWithExitCode
+                (proc exe ["startup-process-child", "yes"]) { env = Just childEnv } ""
+            cleanupDir homeDir
+            assertEq "strict profile: boot without identity store fails closed" True
+                (code /= ExitSuccess)
+        else do
+            run1 <- runStartupChild exe childEnv "yes"
+            run2 <- runStartupChild exe childEnv "yes"
+            files <- listDirectory dataDir
+            cleanupDir homeDir
+            case (run1, run2) of
+                (Just (fp1, restored1, db1), Just (fp2, restored2, db2)) -> do
+                    ok1 <- assertEq "ephemeral boot: each process boot has a new identity" True
+                               (fp1 /= fp2)
+                    ok2 <- assertEq "ephemeral boot: no identity file in the data directory" []
+                               (filter ("identity" `isInfixOf`) files)
+                    ok3 <- assertEq "ephemeral boot: first restore count" 2 restored1
+                    ok4 <- assertEq "ephemeral boot: second restore count" 2 restored2
+                    ok5 <- assertEq "ephemeral boot: DB enabled" (True, True) (db1, db2)
+                    pure (and [ok1, ok2, ok3, ok4, ok5])
+                _ -> pure False
+
+-- | Owner decision D4: with the encrypted identity store configured, the
+-- identity survives process restarts, and a wrong passphrase fails closed.
+testProcessRestartStoreIdentity :: IO Bool
+testProcessRestartStoreIdentity = do
+    exe <- getExecutablePath
+    tmp <- getProjectTmpDir
+    let homeDir = tmp </> "umbravox-startup-process-store"
+        dataDir = homeDir </> ".umbravox"
+        dbPath = dataDir </> "umbravox.db"
+        storePath = dataDir </> "identity.store"
+        pwPath = homeDir </> "passphrase"
+        badPwPath = homeDir </> "passphrase-wrong"
+        ownerOnly = ownerReadMode `unionFileModes` ownerWriteMode
+    cleanupDir homeDir
+    createDirectoryIfMissing True dataDir
+    writeFile pwPath "d4 process restart passphrase\n"
+    setFileMode pwPath ownerOnly
+    writeFile badPwPath "not the passphrase\n"
+    setFileMode badPwPath ownerOnly
+    baseEnv <- processChildEnv homeDir
+    let storeEnv pw = ("UMBRAVOX_IDENTITY_STORE", storePath)
+                      : ("UMBRAVOX_STORE_PASSPHRASE_FILE", pw) : baseEnv
+    seedPersistentDB dbPath
+    run1 <- runStartupChild exe (storeEnv pwPath) "yes"
+    storeExists <- doesFileExist storePath
+    run2 <- runStartupChild exe (storeEnv pwPath) "yes"
+    (badCode, badOut, _) <- readCreateProcessWithExitCode
+        (proc exe ["startup-process-child", "yes"]) { env = Just (storeEnv badPwPath) } ""
     cleanupDir homeDir
     case (run1, run2) of
-        (Just (fp1, restored1, db1), Just (fp2, restored2, db2)) -> do
-            ok1 <- assertEq "process boot restart preserves fingerprint" fp1 fp2
-            ok2 <- assertEq "process boot first restore count" 2 restored1
-            ok3 <- assertEq "process boot second restore count" 2 restored2
-            ok4 <- assertEq "process boot first DB enabled" True db1
-            ok5 <- assertEq "process boot second DB enabled" True db2
-            pure (and [ok1, ok2, ok3, ok4, ok5])
+        (Just (fp1, restored1, _), Just (fp2, restored2, _)) -> do
+            ok1 <- assertEq "store boot: process restart preserves fingerprint" fp1 fp2
+            ok2 <- assertEq "store boot: the store file was created" True storeExists
+            ok3 <- assertEq "store boot: restore counts" (2, 2) (restored1, restored2)
+            ok4 <- assertEq "store boot: wrong passphrase fails closed" True
+                       (badCode /= ExitSuccess && not ("STARTUP_CHILD" `isInfixOf` badOut))
+            pure (and [ok1, ok2, ok3, ok4])
         _ -> pure False
 
 testPromptWaitStartsListenerFirst :: IO Bool
