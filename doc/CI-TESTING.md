@@ -2,9 +2,12 @@
 
 3-tier CI pipeline. All tiers run in VMs on self-hosted runners with KVM.
 
-## Tier 1: PR/Push (~10 min)
+## Tier 1: Release tag (~10 min)
 
-Runs on every push and pull request. Fast feedback gate.
+Runs only when a release tag (`vX.Y.Z`, optionally with a suffix) is pushed,
+or by hand (`workflow_dispatch`); not on branch pushes or pull requests
+(owner decision 2026-12-15).  Day-to-day checking is `./uv check` and
+`./uv test` in the local VM.
 
 | Command | Level | What it catches |
 |---------|-------|-----------------|

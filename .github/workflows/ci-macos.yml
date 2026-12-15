@@ -1,10 +1,13 @@
 name: CI - macOS
 
+# Runs only for a pushed release tag (vX.Y.Z, optionally with a suffix such as
+# -rc1) or by hand; not on branch pushes or pull requests (owner decision
+# 2026-12-15).  Seed tags (seed-*, builder-*) do not match.
 on:
   push:
-    branches: [main]
-  pull_request:
-    branches: [main]
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+*"
+  workflow_dispatch:
 
 # Pin: keep in sync with builder-image.yml and release.yml.
 env:

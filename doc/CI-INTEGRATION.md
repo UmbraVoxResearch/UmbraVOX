@@ -53,7 +53,7 @@ usermod -aG kvm <runner-user>
 
 ## GitHub Actions Setup
 
-The workflow files at `.github/workflows/ci-linux.yml` (PR/Push) and
+The workflow files at `.github/workflows/ci-linux.yml` (release tags `vX.Y.Z` and manual runs only) and
 `.github/workflows/ci-nightly.yml` (Nightly) both use `runs-on: self-hosted`.
 
 ### Register a self-hosted runner

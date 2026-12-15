@@ -1,10 +1,13 @@
 name: CI - Windows
 
+# Runs only for a pushed release tag (vX.Y.Z, optionally with a suffix such as
+# -rc1) or by hand; not on branch pushes or pull requests (owner decision
+# 2026-12-15).  Seed tags (seed-*, builder-*) do not match.
 on:
   push:
-    branches: [main]
-  pull_request:
-    branches: [main]
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+*"
+  workflow_dispatch:
 
 # Windows CI for a Haskell/Nix project is limited.  Nix is not natively
 # supported on Windows, so this lane uses MSYS2 with GHC directly.
