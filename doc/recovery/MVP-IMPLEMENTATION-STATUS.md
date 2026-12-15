@@ -2751,3 +2751,34 @@ pass; a missing capability is a red gate, not a skip).
     two in-body assumptions (MK-B2, `mlkem_correctness`, is false as stated
     and must be restated) and nine Coq axioms/parameters. `./uv evidence
     --fast` passes.
+15. **D06-B SHA-256, the second charter extraction (2026-12-14/15).**
+    `Impl.SHA256.{Core,SpecAux,Low,Api}` (Low*, `Api.sha256` proved equal to
+    `Spec.SHA256.sha256`) verified with the F* gate's flags by the draft
+    runner, each module on the command line (run 9, 2026-12-15: 15, 43, 194
+    and 141 queries, none failed), and listed in `verifiedImplModules`
+    (commit 55b38c4e).  Not yet: the gate's own run (`fstar-verify`), the
+    KaRaMeL extraction (bundle `Impl.SHA256.Api`), the adapter
+    `csrc/extracted/sha256.c` replacing `csrc/hacl/bridge_sha256.c`, tests
+    against the extracted C, the ISA-baseline rules.  Found on the way:
+    `Spec.SHA256` hung cold at its known-answer tests (76 queries proved,
+    still running after 3000 s and 7000 s); the tests moved unchanged to
+    `Spec.SHA256KAT`, run with `FStar.Seq` exposed (commit 82efc197; gate
+    run pending).  `Spec.HMAC` and `Spec.HKDF` hold `assert_norm`
+    known-answer tests over SHA-256 too and may hang the same way (to be
+    run).  Z3 4.13.3 crashed once (internal assertion,
+    `lar_solver.cpp:1066`) on a large query; F* reports that as an error,
+    never a pass.  Note for anyone reading F* logs: F* prints "Verified
+    module: X" even when it also reports errors; only the exit status
+    counts.
+16. **FFI lengths wrapped modulo 2^32 (found and corrected 2026-12-15,
+    commit e39b15cb).**  Every FFI wrapper of the C cryptography passed
+    `ByteString` lengths to `uint32_t` parameters with `fromIntegral`; an
+    input of 2^32 + k bytes was processed as its first k bytes.  `len32`
+    (`UmbraVox.Crypto.FFILength`) now refuses such lengths before the C
+    call; CryptoGen emits it and the FFI modules are regenerated; suite
+    `ffi-length` 7/7.
+17. **Hosted CI runs only for release tags (owner decision 2026-12-15,
+    commit 49f50221).**  `ci-linux`, `ci-macos` and `ci-windows` ran on
+    every push to `main` and every pull request; they now run for a pushed
+    `vX.Y.Z` tag or by hand.  Day-to-day checking is `./uv check` and
+    `./uv test` in the dev VM.

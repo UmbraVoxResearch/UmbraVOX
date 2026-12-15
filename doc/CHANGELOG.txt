@@ -1,3 +1,16 @@
+FFI length guard, SHA-256 proofs, CI triggers (2026-12-15; UNRELEASED)
+- Security: every FFI wrapper of the C cryptography converted ByteString lengths to
+  uint32_t with fromIntegral (wrapping modulo 2^32: an input of 2^32 + k bytes was
+  hashed/authenticated/encrypted as its first k bytes). len32 refuses such lengths;
+  CryptoGen emits it; suite ffi-length 7/7.
+- D06-B SHA-256: Impl.SHA256.Core/SpecAux/Low/Api (Low*, proved equal to
+  Spec.SHA256.sha256) verified with the gate's flags and listed in the F* gate;
+  extraction, adapter and runtime switch still to come.
+- Spec.SHA256 known-answer tests moved to Spec.SHA256KAT (Spec.SHA256 hung cold on
+  them); the gate runs the new module with FStar.Seq exposed. Gate run pending.
+- Hosted CI lanes (ci-linux, ci-macos, ci-windows) run only for release tags vX.Y.Z
+  or by hand, no longer on every push and pull request.
+
 UVX-SEC-001 audit findings M5, M6, M7, M8 and M18 (2026-12-14; UNRELEASED)
 - M5: the RFC known-answer files of the HACL comparison are required with their pinned
   record counts; missing Kyber trace files and malformed trace records fail

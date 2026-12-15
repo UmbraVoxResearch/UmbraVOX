@@ -721,7 +721,12 @@ See: doc/IMPLEMENTATION-PLAN.md, doc/PROJECT-CHARTER.md
   [~] M36B.0 Write Spec.IntBridge — FStar.UInt32.t <-> Lib.IntTypes.uint32 equivalence
        - [x] Scaffold Spec.IntBridge.fst with full module structure, lemma signatures, VM notes
        - [ ] Uncomment Lib.IntTypes opens + verify in dev VM (fstar.exe --include $KRML_HOME/lib/)
-  [ ] M36B.1 SHA-256 Low*: Impl.SHA256.Low.fst + equivalence proof + KaRaMeL → csrc/extracted/sha256.c
+  [~] M36B.1 SHA-256 Low*: Impl.SHA256.Low.fst + equivalence proof + KaRaMeL → csrc/extracted/sha256.c
+       - [x] Impl.SHA256.{Core,SpecAux,Low,Api}: Api.sha256 proved equal to Spec.SHA256.sha256
+             (gate flags, draft run 9, 2026-12-15; listed in verifiedImplModules)
+       - [ ] the gate's own run (fstar-verify) with Spec.SHA256 / Spec.SHA256KAT / HMAC / HKDF
+       - [ ] KaRaMeL bundle, adapter csrc/extracted/sha256.c replacing bridge_sha256.c,
+             tests against the extracted C, ISA-baseline rules, ./uv test + ./uv check
   [ ] M36B.2 SHA-512 Low*: Impl.SHA512.Low.fst + extraction → csrc/extracted/sha512.c
   [ ] M36B.3 ChaCha20 Low*: Impl.ChaCha20.Low.fst → csrc/extracted/chacha20.c
   [ ] M36B.4 Poly1305 Low*: Impl.Poly1305.Low.fst → csrc/extracted/poly1305.c
