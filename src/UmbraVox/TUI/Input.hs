@@ -774,7 +774,7 @@ handleDropdownClick st lay tab row col = do
 handlePaneClick :: AppState -> Layout -> Int -> Int -> IO ()
 handlePaneClick st lay row col = do
     richEnabled <- readIORef (asRichText st)
-    let (_, toolbarRow0, _, _) = Layout.inputToolbarBounds lay
+    let (toolbarRow0, _, _, _) = Layout.inputToolbarBounds lay
     case gridRegionAt lay Nothing row col of
         Just RegionContacts -> handleContactsRegionClick st lay row col
         Just RegionActions -> pure ()  -- actions area is now blank

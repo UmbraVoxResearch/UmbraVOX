@@ -2413,6 +2413,22 @@ No entry is assurance by itself; the release gate is
   CONNECT support plus GitHub/nixpkgs allowlist, builder proxy environment,
   explicit logged `UMBRAVOX_BUILDER_UNRESTRICTED` bootstrap escape hatch.
 
+### Editor toolbar clicks did nothing (fix, 2026-12-15)
+- **Finding:** the `tui-paths` toolbar tests had failed since at least
+  2026-12-14 and were listed as pre-existing failures of the full run.
+- **Defect:** since the complexity refactor 525dc61e (2026-12-04)
+  `handlePaneClick` (`src/UmbraVox/TUI/Input.hs`) took the toolbar row from
+  the second element of `inputToolbarBounds`, which is the column: a click
+  on Bold, Italic, Color, Link or Emoji did nothing, and a click on chat row
+  31 (at a 120-column layout) was taken as a toolbar click.
+- **Fix:** the row is the first element again. The test "menu down clamps at
+  3" was stale (the Identity menu has 8 items, and six presses never reached
+  the clamp); it now presses past the end and expects the last index,
+  computed from `menuTabItems`.
+- **Verified (dev VM):** `tui-paths` (2 s) and all 17 `tui-*` suites pass;
+  `unicode` passes alone in 95 s (its 600 s timeout in the full run was
+  load).
+
 ### M36D.PROV — no shipped code calls a Haskell reference primitive except the AES-256 block function (2026-12-15)
 - The Noise handshake hash (`Network/Noise/Handshake.hs`) called the Haskell
   SHA-256 and the safety numbers (`Protocol/QRCode.hs`) the Haskell

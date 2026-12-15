@@ -1,3 +1,8 @@
+Editor toolbar clicks work again (2026-12-15; UNRELEASED)
+- Since 525dc61e (2026-12-04) a click on the editor toolbar (Bold, Italic, Color, Link,
+  Emoji) did nothing: the click handler compared the row with the toolbar's column.
+- The menu clamp test now derives the bound from the menu (it expected 3 of 8 items).
+
 No shipped code calls the Haskell reference hash, MAC or KEM (M36D.PROV; 2026-12-15; UNRELEASED)
 - The Noise handshake hash uses our extracted SHA-256 and the safety numbers HACL*'s
   HMAC/HKDF through the generated bindings (both called the Haskell references before);

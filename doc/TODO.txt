@@ -266,6 +266,11 @@ M36E.MVP — before the production MVP (blocks R3)
        - failing since at least 2026-12-14 (before this work; same in the 12-14 runs):
          tui-paths toolbar tests (bold/italic/color/link/emoji prompts, bold/italic wrapped
          text), "menu down clamps at 3", and suites tui-paths and unicode exceeding 600 s
+         [x] fixed 2026-12-15: the toolbar tests found a real bug (since 525dc61e, 2026-12-04,
+             a click on the editor toolbar did nothing: handlePaneClick compared the row with
+             the toolbar's column); the menu test expected index 3 of an 8-item menu. Run
+             alone, tui-paths passes in 2 s and unicode in 95 s (its earlier timeout was
+             load, not a hang)
        - failed in this run only: dht-transport (9 checks, every one a reply not received
          in time), mvp-scope and chat-api exceeding 600 s; run alone in the same tree all
          three pass (dht-transport 6/6, mvp-scope 12/12, chat-api 31/31).  Suspected cause:

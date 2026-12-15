@@ -61,11 +61,13 @@ testMenuRightWraps = do
 
 testMenuDownClamps :: IO Bool
 testMenuDownClamps = do
+    -- The bound comes from the menu itself: the Identity menu grew from 4 to
+    -- 8 items and a fixed "3" with six presses no longer reached the clamp.
     st <- mkTestState; openMenu st MenuIdentity
-    handleMenu st KeyDown >> handleMenu st KeyDown >> handleMenu st KeyDown
-    handleMenu st KeyDown >> handleMenu st KeyDown >> handleMenu st KeyDown
+    let lastIdx = length (menuTabItems MenuIdentity) - 1
+    mapM_ (const (handleMenu st KeyDown)) [1 .. lastIdx + 3]
     idx <- readIORef (asMenuIndex st)
-    assertEq "menu down clamps at 3" 3 idx
+    assertEq "menu down clamps at the last Identity item" lastIdx idx
 
 testMenuUpClamps :: IO Bool
 testMenuUpClamps = do
