@@ -139,6 +139,12 @@ fileToModule = takeBaseName
 -- M40.87: [Impl.AES256GCM.Api] (the two wrappers that are the public
 -- surface of the extracted C) joined after a real cold verification.
 -- It depends on [Impl.AES256GCM.GCM], so it is last.
+-- 2026-12-15: [Impl.SHA256.Core], [.SpecAux], [.Low] and [.Api] (D06-B,
+-- the Low* SHA-256 whose [Api.sha256] is proved equal to
+-- [Spec.SHA256.sha256]) joined after a verification with the flags of this
+-- gate (draft run 9, each module on the command line: 15, 43, 194 and 141
+-- queries, none failed; 9 s, 239 s, 191 s, 733 s).  Each depends on the
+-- previous one.
 verifiedImplModules :: [String]
 verifiedImplModules =
     [ "Impl.AES256GCM.Sbox"
@@ -150,6 +156,10 @@ verifiedImplModules =
     , "Impl.AES256GCM.Low"
     , "Impl.AES256GCM.GCM"
     , "Impl.AES256GCM.Api"
+    , "Impl.SHA256.Core"         -- D06-B SHA-256, the second charter extraction
+    , "Impl.SHA256.SpecAux"
+    , "Impl.SHA256.Low"
+    , "Impl.SHA256.Api"
     ]
 
 -- | Auto-discover all Spec.*.fst files in the spec directory, plus every
