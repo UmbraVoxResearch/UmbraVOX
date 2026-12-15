@@ -4,17 +4,17 @@ Recorded 2026-12-03, owner selections in the recovery conversation. D01-C was ex
 
 | ID | Status | Binding direction |
 |---|---|---|
-| D01-C+ | APPROVED | Fully decentralized peer-operated DHT discovery AND independently usable optional private rendezvous, plus LAN and manual discovery. No mandatory central server. |
+| D01-C+ | APPROVED; MVP part amended 2026-12-15 (S2: private rendezvous after the MVP) | Fully decentralized peer-operated DHT discovery AND independently usable optional private rendezvous, plus LAN and manual discovery. No mandatory central server. |
 | D02-B | APPROVED | Discovery initially OFF; remember explicit consent separately by scope, network/interface and participation mode. |
 | D03-B | APPROVED | Encrypted persistent identity and verified contacts. Fresh session each reconnect. No portable export in MVP. |
 | D04-A | APPROVED | Live text only, memory-only conversations including group messages; no offline mailbox/history/session persistence. |
-| D05-B | APPROVED | Self-hostable private rendezvous and optional project-operated opt-in service; no public searchable directory. Service deployment requires separate ops acceptance. |
+| D05-B | APPROVED; moved after the MVP 2026-12-15 (S2) | Self-hostable private rendezvous and optional project-operated opt-in service; no public searchable directory. Service deployment requires separate ops acceptance. |
 | D06-B | SUPERSEDED 2026-12-15 by D06-C for the production MVP; its goal (all twelve our own) continues after MVP under D06-C and D11 | All twelve charter primitives complete five-stage proof-to-runtime chain and expert review BEFORE production MVP. No interim third-party production crypto exception. |
 | D06-C | APPROVED 2026-12-15 | HACL*-first to the production MVP, our own extraction of all twelve after it. Before MVP: HACL*'s portable verified C runs the primitives it covers; our own five-stage chain for AES-256-GCM and SHA-256 (in place); ML-KEM-768 runs portable mlkem-native C (T13, same day); VRF and scrypt after the MVP, VRF unreachable in it (T14) and the identity store unchanged until scrypt (T15). After MVP: our own extraction of every primitive, each replacing the third-party code only at parity. Conditions C1–C6, T10–T15 and record: section "D06-C" below. |
 | D07-A | APPROVED | Linux x86-64 terminal application first. Other original targets retained for future milestones. |
 | D08-A | APPROVED | Retain independently reviewed hybrid establishment and Double Ratchet. Corrections versioned; no implicit change in security properties. |
 | D09-A | APPROVED | Lean complementary system assurance, parallel development; not a new MVP release dependency by itself. Existing charter proofs required. |
-| D10-B | APPROVED | One-to-one AND live group text messaging in production MVP. No voice/video or offline delivery. |
+| D10-B | APPROVED; groups moved after the MVP 2026-12-15 (S1) | One-to-one AND live group text messaging in production MVP. No voice/video or offline delivery. |
 | D11 | APPROVED | Continue full charter and all existing product goals after production-ready MVP; maintain active/deferred ledger and do not stop at MVP. |
 
 ## Follow-on technical decisions (OPEN; do not confuse with approved product scope)
@@ -71,6 +71,33 @@ ChaCha20-Poly1305 were compared):
   executable holds their code. The oracles are the published vectors
   (NIST SP 800-38D, CAVP) and the independent Haskell implementation.
   Evidence: the status register, entry M40.87.
+
+## MVP scope reduction S1, S2 (DECIDED 2026-12-15)
+
+Owner, 2026-12-15, asked how to reach the MVP in one or two weeks; offered
+cuts (live groups, NAT traversal and relay, private rendezvous) with their
+measured share of the remaining work, the owner chose two:
+
+- **S1 — live group messaging after the MVP** (D10-B amended). The MVP is
+  one-to-one live text. The group screens, SenderKeys group sessions,
+  roster/epoch protocol (T05), MVP-GRP-01/02 and AT-14 move after the MVP.
+  Existing group code stays in the tree and is excluded from the MVP
+  profile: unreachable from the installed client's CLI, configuration, TUI
+  and wire dispatch, enforced by the profile allowlist and negative tests
+  (MVP-03, AT-10).
+- **S2 — private rendezvous and the project-operated opt-in service after
+  the MVP** (D05-B moved; D01-C+ amended for the MVP). MVP discovery is
+  manual invitations and addresses, LAN, and the peer-operated DHT. The
+  rendezvous client (`UMBRAVOX_RENDEZVOUS`) and service, T06 and the
+  rendezvous half of MVP-NET-03 move after the MVP; they are excluded from
+  the MVP profile and unreachable in it, enforced as for S1.
+- **Kept in the MVP:** NAT traversal with the live relay fallback for
+  ordinary cross-network use (MVP-NET-02, the relay half of MVP-NET-03,
+  T04), the DHT, LAN and manual discovery, encrypted persistent identity
+  and verified contacts, one-to-one live text.
+- Both remain approved product goals (D11): they are tracked post-MVP work
+  (TODO M45, `POST-MVP.md`), not dropped, and come back with their full
+  acceptance tests.
 
 ## D06-C — HACL*-first MVP, own extraction backfilled (DECIDED 2026-12-15)
 

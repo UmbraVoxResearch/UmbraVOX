@@ -69,6 +69,22 @@ ACTIVE WORK
 ================================================================================
 
 ================================================================================
+M45: MVP SCOPE DEFERRED BY S1/S2 (owner, 2026-12-15) — release R3.1, nothing dropped
+doc/recovery/OWNER-DECISIONS.md "MVP scope reduction S1, S2"; POST-MVP.md R3.1.
+Before the MVP (R3):
+  [ ] M45.0 MVP profile excludes groups and rendezvous: no reachable path from the
+       installed client's CLI, configuration, TUI or wire dispatch to group sessions,
+       SenderKeys group messages or the rendezvous client/service; negative tests (AT-10)
+After the MVP (R3.1), each with its full acceptance and review:
+  [ ] M45.1 S1 live verified groups: T05 decision, MVP-GRP-01 (normative group state
+       machine, reviewed), MVP-GRP-02 (authorized live groups, rekey, removal), group
+       journeys in MVP-07, AT-14, USABLE-MVP.md section 5
+  [ ] M45.2 S2 private/project rendezvous: T06 decision, the rendezvous service and client
+       (rendezvous half of MVP-NET-03), operator docs and ops acceptance (D05-B), the
+       private-only/both/project journeys of AT-07 and AT-16
+================================================================================
+
+================================================================================
 M36E: D06-C — HACL*-FIRST MVP, THEN OUR OWN EXTRACTION OF ALL TWELVE (2026-12-15)
 Owner decision D06-C (doc/recovery/OWNER-DECISIONS.md, section "D06-C"; supersedes
 D06-B for the MVP; T10 and T11 decided the same day). The owner's words: "I want us

@@ -8,8 +8,9 @@ Owner instruction D11 (2026-12-03): after the MVP is fully production-ready, con
 |---|---|---|
 | R0 | MVP-01a foundation, decision/trace baseline | trusted runner and source inventory |
 | R1 | controlled engineering alpha, real discovery/group/identity journeys using isolated research lanes | functional lab tests, never sensitive use |
-| R2 | full twelve-primitive five-stage extraction, relevant extra primitives and protocol assurance | proof-to-runtime and independent specialist evidence; R1/R2 overlap |
-| R3 | approved usable production MVP, all AT-01–16, independent audit and exact release authorization | installable Linux x86-64 client plus deployable services; documented limits |
+| R2 | cryptography of D06-C for the MVP (own AES-256-GCM and SHA-256, portable HACL*, mlkem-native, oracles), relevant extra primitives and protocol assurance; the full twelve-primitive own extraction continues after R3 as the backfill | proof-to-runtime and independent specialist evidence; R1/R2 overlap |
+| R3 | approved usable production MVP, scope reduced by S1/S2 (2026-12-15): one-to-one live text, DHT/LAN/manual discovery, NAT traversal with relay; AT-01–16 except AT-14 and the rendezvous journeys of AT-07/AT-16; independent audit and exact release authorization | installable Linux x86-64 client plus the relay; documented limits |
+| R3.1 | the deferred MVP scope: live verified groups (S1: MVP-GRP-01/02, T05, AT-14) and the private/project rendezvous service (S2: D05-B, T06, the rendezvous half of MVP-NET-03, the rendezvous journeys of AT-07/AT-16), each through its full acceptance and review | the original MVP scope of D01-C+, D05-B and D10-B delivered |
 | R4a | security maintenance immediately; identity backup/export, optional encrypted history and offline/asynchronous delivery only after threat review; recover deferred storage and M41 tasks | independently reviewed lifecycle/migration, new privacy controls, tests |
 | R4b | advanced network/privacy: DHT hardening/optimization, stealth addresses/VRF presence, Dandelion++/routing/PEX, relays, censorship/metadata research, NAT coverage and resilience | reviewed threat claims, real network tests; preserve decentralization and private scope |
 | R4c | interoperability/extension: Signal bridge and other planned transports/plugins, isolation/capabilities, attachment/media possibilities if owner approves; do not assume interoperability from algorithm names | actual end-to-end compatibility and isolation review; only intended features |
@@ -42,7 +43,7 @@ reproducibility Unmeasured.  Not started: (1) to (4).
 | DHT-NETWORK-PLAN M24, DHT/Presence/Stealth/VRF | safe decentralized DHT and privacy constraints mandatory; advanced routing as separately scoped | complete remaining network plan, PEX/Dandelion++/advanced privacy after review R4b |
 | M17.x persistent identity and M41 export | restart persistence mandatory; portable export deferred | encrypted backup/export/import, recovery/migration and additional KDF proof if required R4a |
 | TODO-DEFERRED M1.1/message persistence, RatchetPersist, encrypted envelope design | memory-only live messages, no session persistence | explicitly opt-in encrypted history/asynchronous delivery, rollback/replay/crash-safe recovery R4a |
-| SenderKeys/group and messaging | live verified group mandatory | improved group lifecycle/scale and advanced PQ/group protocols R4/R6 |
+| SenderKeys/group and messaging | first MVP one-to-one only (S1, 2026-12-15); live verified groups in the next release (MVP-GRP-01/02, AT-14, TODO M45.1) | improved group lifecycle/scale and advanced PQ/group protocols R4/R6 |
 | M19/M26 Signal bridge, other transports/PLUGIN-AUTHORING | excluded from initial release | capability isolation, interop tests, service compatibility and approved plugins R4c |
 | platform-compatibility, release lanes, original runtime goals | Linux x86-64 first | all original target review, native packaging and accessibility R4d |
 | charter life-critical mission | not claimed by MVP | separate hazard/safety/availability/operational assurance case and qualified review R5 |

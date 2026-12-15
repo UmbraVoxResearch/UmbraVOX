@@ -1,5 +1,7 @@
 # Network, rendezvous and group engineering contracts
 
+> **Scope reduction S1/S2 (owner, 2026-12-15):** MVP-GRP-01/02 and the private/project rendezvous service follow after the first MVP; NAT traversal and the live relay stay in it. Both contracts below remain the target for the release that adds them (TODO M45).
+
 Owner decisions D01-C+, D02-B, D05-B, D08-A, D10-B. All implementation statuses OPEN. Use existing sources as audited starting points, not evidence. Protocol formats, algorithms, numbers and performance budgets are design outputs under T01/T03–T07; no invented normative wire bytes. Review protocol before freezing.
 
 ## MVP-NET-DHT: independent decentralized network

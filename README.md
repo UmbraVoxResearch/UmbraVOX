@@ -21,7 +21,9 @@ The [secure MVP execution baseline](doc/SECURE-MVP.md) governs the current
 recovery branch. It does not replace the final charter or establish readiness.
 Research preview only; do not deploy for sensitive use.
 The owner-approved production MVP requires decentralized DHT and optional private
-rendezvous, persistent verified identities/contacts, direct and group live text,
+rendezvous, persistent verified identities/contacts, direct and group live text
+(owner scope reduction 2026-12-15: the first MVP is one-to-one live text without the
+private rendezvous service; groups and rendezvous follow after it),
 and verified cryptography under owner decision D06-C: our own extracted code for
 AES-256-GCM and SHA-256, HACL*'s portable verified C for most other primitives and
 mlkem-native's portable C for ML-KEM-768, until our own extraction of each replaces it

@@ -1,5 +1,7 @@
 # Approved usable MVP — product, discovery, identity and group specification
 
+> **Scope reduction S1/S2 (owner, 2026-12-15, `OWNER-DECISIONS.md`):** the first MVP is one-to-one live text; the group screens and protocol (section 5, item 4 of the journeys) and the private/project rendezvous discovery scope follow after it and are excluded from the MVP profile. This specification stays the target for the release that restores them.
+
 Binding scope: `../SECURE-MVP.md`, `OWNER-DECISIONS.md`. Technical protocol wire details remain review-gated. This is a requirements specification, not a claim of implementation. Both independent DHT and private rendezvous required. All cryptographic production paths meet D06-B. Detailed network/group work orders in `NETWORK-AND-GROUP.md`.
 
 ## 1. Source evidence and disposition

@@ -2576,6 +2576,12 @@ pass; a missing capability is a red gate, not a skip).
 
 ## Known open work
 
+0. **MVP scope reduced by S1/S2 (owner, 2026-12-15).** Live groups and the
+   private/project rendezvous service move to release R3.1 and are excluded
+   from the MVP profile until then (TODO M45.0 before the MVP, M45.1/M45.2
+   after it). Nothing is dropped; the items below that concern groups or
+   rendezvous apply to R3.1.
+
 1. D06-C extraction (BLOCKED; release gate; owner decision 2026-12-15, which
    supersedes D06-B for the MVP). Before the MVP: ML-KEM-768 on portable
    mlkem-native (T13, TODO M36E.8); the check that VRF is unreachable (T14,

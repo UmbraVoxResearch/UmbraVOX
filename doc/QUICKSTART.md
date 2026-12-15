@@ -37,7 +37,7 @@ follow-up work).
 | `UMBRAVOX_DHT=1` | Start DHT participation (Noise IK node) with the app. The TUI discovery toggle starts/stops it at runtime. |
 | `UMBRAVOX_DHT_BOOTSTRAP=host:port#keyhex,…` | Bootstrap nodes seeded into the routing table. Untrusted until the handshake authenticates them. |
 | `UMBRAVOX_ADVERTISED_ENDPOINT=host:port,…` | Reachable endpoints published in presence records. Nothing is advertised while unset. |
-| `UMBRAVOX_RENDEZVOUS=host:port` | Opt-in private rendezvous service (self-hosted or project-operated). |
+| `UMBRAVOX_RENDEZVOUS=host:port` | Opt-in private rendezvous service (self-hosted or project-operated). Not part of the first MVP profile (S2, 2026-12-15); returns in R3.1. |
 | `UMBRAVOX_RENDEZVOUS_NAMESPACE=name` | Record namespace expected from that service (default `rendezvous`). |
 
 Presence is invitation-scoped: a contact can find you only after importing
