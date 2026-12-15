@@ -176,6 +176,12 @@ M36E.MVP — before the production MVP (blocks R3)
        small-order rejection (under 01..80, R = [s]B, S = s verified for every message).
        [x] Haskell fix (recoverXForDecode refuses it) and regression tests in suite ed25519
            (2ecb1729; suite ed25519 28/28 in the dev VM)
+       [ ] finding (F* diagnostic, 2026-12-15): Spec.Ed25519 never got past its first
+           declaration in the gate: prime : pos = normalize_term (pow2 255 - 19) failed its
+           refinement (Error 19, line 25). Draft (uncommitted, HANDOFF.md): literals plus
+           prime_value/group_order_value lemmas; then every declaration to encode_le_32
+           passes and the body of encode_point (never reached before) is still being checked
+           after 2700 s at rlimit 300; under investigation
        [ ] the same defect in Spec.Ed25519.decode_point (the x = 0 case falls into the
            first branch, so the refusal branch is dead), and the false comment near
            encode_decode_round_trip that says it fails: fix the spec, re-prove

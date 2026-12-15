@@ -8,7 +8,7 @@ documents it points to. It is a map, not evidence: evidence lives in
 `doc/recovery/MVP-IMPLEMENTATION-STATUS.md`, `doc/TODO.txt`,
 `doc/assurance-matrix.md` and the commit messages.
 
-Last updated: 2026-12-15, after commit `00fb2aa0` (and this file's commit).
+Last updated: 2026-12-15 17:25 (this file's commit).
 
 ## 0. Read first, in this order
 
@@ -82,12 +82,19 @@ In progress, **not committed** (working tree of the main checkout):
   - `decode_point` refuses x = 0 with the sign bit set (RFC 8032 5.1.3
     step 4); its dead `u % prime = 0` branch is removed.
   - The false comment near `encode_decode_round_trip` is corrected.
-  - A per-declaration diagnostic of the edited file was running when this
-    was written. If the edit is lost, re-apply it from this description.
+  - If the edit is lost, re-apply it from this description.
+  - Diagnostic of the edited file (2026-12-15, main checkout, 2700 s
+    timeout, exit 124): every declaration up to `encode_le_32` passes,
+    including the new constants. The body of `encode_point` (unchanged, never
+    reached before) was still being checked when the diagnostic timed out,
+    at rlimit 300. A low rlimit makes a Z3 loop unlikely and points at the
+    normaliser, but that is not shown. Next for it: a run with
+    `--split_queries always` on `encode_point` and a shorter timeout, to
+    find the exact step.
 
-Jobs that were running when this was written (results not yet recorded):
+Job running when this was written (result not yet recorded):
 `Spec.SHA256KAT` through the gate in the second worktree
-`build/worktrees/wt2`, and the Spec.Ed25519 diagnostic in the main checkout.
+`build/worktrees/wt2`, started about 16:36, bound 3600 s.
 
 ## 3. Next, in order (owner decision 2026-12-15 on scheduling)
 
