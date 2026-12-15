@@ -197,7 +197,10 @@ M36E.MVP — before the production MVP (blocks R3)
            T13.1 (mlkem-native, the weaker category), status RECORDED, entry review open
        [x] ./uv check provenance fails when a primitive with hacl/mlkem-native runtime C has no
            entry there (fault control: deleting T10.6 is reported)
-       [ ] assurance-matrix rows naming these entries
+       [x] assurance-matrix rows naming these entries (2026-12-15: row "HACL* primitives
+           (runtime, interim)" names T10.1-T10.9; the ML-KEM-768 row names T13.1)
+       Remaining: the owner's review of each ledger entry (status RECORDED, review open);
+       not an AI task.
   [ ] M36E.6 (after MVP since T14/T15, with VRF and scrypt; T12 first) T11: vendor the HACL* F* interface files that our VRF (Ed25519 group operations,
        SHA-512) and scrypt (HMAC-SHA256) Low* call, same pin, under the vendor check.
        Interface rule (owner, 2026-12-15): VRF and scrypt depend only on interface modules
