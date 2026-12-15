@@ -153,6 +153,31 @@ below with the agent's recommendation):**
   MVP may be recorded in the assumption ledger, backed by differential
   tests, only with the owner's approval of that entry; each such entry is
   discharged in the backfill (TODO M36E.BF.10).
+  What the interface guarantees, and what its check tests: the F* sources
+  and proofs of VRF and scrypt depend only on our interface modules; only
+  the interface implementation depends on HACL*. The extracted C of VRF and
+  scrypt does call `Hacl_*` functions during the MVP, through that
+  implementation. The check uses F*'s dependency analysis and file paths
+  (no dependency of a VRF or scrypt module may be a file of the vendored
+  HACL* tree), never module names, because HACL* has modules with our
+  names. It holds before and after the backfill.
+- **T12 — F* module namespace (owner, 2026-12-15).** HACL*'s F*
+  specifications use three module names that ours use (`Spec.Ed25519`,
+  `Spec.Poly1305`, `Spec.GaloisField`); the Ed25519 bridging lemma must load
+  HACL*'s `Spec.Ed25519` and ours in one run, which F* cannot do. Chosen:
+  **all our F* modules move into one namespace** (`UmbraVox.Spec.*`,
+  `UmbraVox.Impl.*`; 37 specification and 13 implementation modules), so no
+  vendored name can collide; the vendored HACL* stays byte-identical. Not
+  chosen: renaming only our three colliding modules; renaming HACL*'s
+  copies (a local modification of third-party proof sources). The change
+  reaches the extraction: the C file and symbol names of `csrc/extracted/`
+  derive from the module names (`Impl_SHA256_Api_sha256` becomes
+  `UmbraVox_Impl_SHA256_Api_sha256`), so the extraction is regenerated in
+  the dev VM and the adapters, `MANIFEST.txt`, the provenance registry, the
+  ISA rules, the cabal file, the gate lists, the assumption ledger and the
+  documents follow; the full F* gate and every gate after it are re-run. A
+  gate fails on any future collision between our modules and a vendored
+  tree.
 
 ## UVX-SEC-001 findings and T02 (DECIDED 2026-12-14)
 

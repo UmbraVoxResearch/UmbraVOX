@@ -107,7 +107,22 @@ M36E.MVP — before the production MVP (blocks R3)
        the assumption ledger only with the owner's approval of that entry.
        - [ ] interface modules for VRF (Ed25519 group operations, SHA-512) and scrypt (HMAC)
        - [ ] HACL*-backed implementation of each, with its bridging lemmas
-       - [ ] a check that VRF and scrypt sources reference no HACL* module directly
+       - [ ] a check that the F* dependencies of every VRF and scrypt module (F*'s own
+             dependency analysis, by file path, not by module name: HACL* has modules with
+             our names) contain no file of the vendored HACL* tree; only the interface
+             implementation may. The extracted C of VRF/scrypt does call Hacl_* during the
+             MVP, through that implementation; the check is about proofs and sources
+  [ ] M36E.7 T12: all our F* modules into one namespace (UmbraVox.Spec.*, UmbraVox.Impl.*;
+       37 + 13 modules), owner decision 2026-12-15. Before any HACL* F* file is vendored
+       (M36E.6). Follows: every reference, verifiedImplModules / moduleRlimits /
+       moduleTimeouts / seqExposingModules, scripts/fstar-extract.sh bundles, the extraction
+       regenerated in the dev VM (C file and symbol names change: Impl_SHA256_Api_* becomes
+       UmbraVox_Impl_SHA256_Api_*), adapters aesgcm.c and sha256.c, MANIFEST.txt,
+       csrc/PROVENANCE.tsv, check-isa-baseline.sh, UmbraVox.cabal, ASSUMPTIONS.md and the
+       generated ledger documents, assurance-matrix and every document naming a module.
+       Then the full F* gate, extracted-drift, provenance, isa-baseline, ./uv test, ./uv check.
+       - [ ] a gate that fails when a module of ours has the name of a module in a vendored
+             F* tree (contrib/oracles/src/hacl-star, any later one)
   [ ] M36B.11 VRF and M36B.12 ML-KEM-768 (with D3): our own five-stage chains (C1)
   [ ] MVP-CR-04 / T02 scrypt: our own five-stage chain
   [ ] Stage 5 (outside review) of every own chain: AES-256-GCM, SHA-256, VRF, ML-KEM-768,
