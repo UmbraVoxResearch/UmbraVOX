@@ -1,3 +1,8 @@
+umbravox-headless refuses options it does not support (AT-10; 2026-12-15; UNRELEASED)
+- Unknown or malformed options, an unknown scenario and --peers (never implemented: it
+  printed "connecting to peer" and dialed no one) are now refused with exit 64 and a
+  usage line, instead of being ignored or crashing.
+
 A new identity store's passphrase is entered twice (MVP-07, M36E.10; 2026-12-15; UNRELEASED)
 - A typo when creating the store would have lost the identity. The client now asks for
   the passphrase twice and re-asks on a mismatch; after three mismatches it creates

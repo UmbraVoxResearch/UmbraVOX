@@ -90,6 +90,12 @@ Before the MVP (R3):
            starts (exit 64); the unknown-command help names none of them. Test.App.MVPScope
            testToolingCommands; secure-mvp-strict green; probe of the built strict
            executable: 25 commands, "release-bridge build" and an unknown one refused (27/27)
+       [x] Finding (AT-10, 2026-12-15): umbravox-headless, the other shipped executable,
+           skipped unknown options, crashed on a malformed number, ran "listen" for an
+           unknown scenario and accepted --peers, which only printed "connecting to peer".
+           Fixed: Runtime.Headless.parseHeadlessArgs refuses each (exit 64, usage line);
+           runHeadlessNode refuses seed peers and an unknown scenario. mvp-scope
+           testHeadlessArgs
        [ ] installed-binary check (AT-10): the packaged strict client refuses the same paths.
            Depends on release packaging, which is blocked by design (./uv release
            secure-mvp fails closed until its gates are met); until then only the built

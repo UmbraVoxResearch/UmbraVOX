@@ -33,6 +33,7 @@ import UmbraVox.TUI.Input (handleNewConnDlg, handleNormal)
 import UmbraVox.TUI.RuntimeCommand (RuntimeCommand(..), runRuntimeCommand)
 import UmbraVox.TUI.Types
 import UmbraVox.Tools.ReleaseBridge (bridgeCommandNames, runBridgeCommand)
+import UmbraVox.Runtime.Headless (HeadlessConfig(..), parseHeadlessArgs)
 import System.Exit (ExitCode (..))
 
 runTests :: IO Bool
@@ -49,6 +50,7 @@ runTests = do
         , testRendezvousConfig
         , testGroupStateConfig
         , testToolingCommands
+        , testHeadlessArgs
         ]
     pure (and results)
 
@@ -188,3 +190,23 @@ testToolingCommands = do
                 (map (const (ExitFailure 64)) bridgeCommandNames) codes
             pure (a && b && c)
         else pure (a && b)
+
+-- | AT-10 / MVP-03 finding (2026-12-15): umbravox-headless, a shipped
+-- executable, ignored unknown options, crashed on a malformed number, ran
+-- "listen" for an unknown scenario and accepted --peers without dialing.
+-- Each is now refused; the supported options still parse.
+testHeadlessArgs :: IO Bool
+testHeadlessArgs = do
+    let ok = either (const Nothing) Just . parseHeadlessArgs
+        refused = either (const True) (const False) . parseHeadlessArgs
+        good = ok ["--port", "9000", "--agent-id", "2", "--timeout", "5", "--scenario", "exchange"]
+    a <- assertEq "supported options parse"
+        (Just (9000, 2, 5, "exchange", []))
+        (fmap (\c -> (hcPort c, hcAgentId c, hcTimeout c, hcScenario c, hcPeers c)) good)
+    b <- assertEq "no option gives the defaults" (Just (7853, "listen")) (fmap (\c -> (hcPort c, hcScenario c)) (ok []))
+    c <- assertEq "refused: unknown option, incomplete option, bad number, port range, scenario, --peers"
+        (replicate 7 True)
+        (map refused
+            [ ["--verbose"], ["--port"], ["--port", "x"], ["--port", "0"], ["--timeout", "-1"]
+            , ["--scenario", "flood"], ["--peers", "10.0.0.1:7853"] ])
+    pure (a && b && c)

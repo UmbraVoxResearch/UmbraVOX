@@ -6,6 +6,9 @@
 -- runtime in the future.
 module UmbraVox.Runtime.Headless
     ( HeadlessConfig(..)
+    , defaultHeadlessConfig
+    , parseHeadlessArgs
+    , headlessScenarios
     , runHeadlessNode
     , createHeadlessState
     , initCoreRuntime
@@ -21,6 +24,7 @@ import qualified Data.Map.Strict as Map
 import System.Environment (lookupEnv)
 import System.Exit (ExitCode(..), exitFailure)
 import System.IO (hPutStrLn, stderr)
+import Text.Read (readMaybe)
 
 import UmbraVox.App.Config (AppConfig(..))
 import UmbraVox.App.ConfigFile (loadConfigFile, applyConfigFile, verifyConfigHash)
@@ -41,9 +45,56 @@ data HeadlessConfig = HeadlessConfig
     { hcPort       :: Int        -- ^ listen port (default 7853)
     , hcPeers      :: [String]   -- ^ seed peers ("host:port" format)
     , hcAgentId    :: Int        -- ^ agent index (for logging)
-    , hcTimeout    :: Int        -- ^ seconds before auto-exit (0 = wait forever)
-    , hcScenario   :: String     -- ^ scenario name: "listen", "exchange", "flood"
+    , hcTimeout    :: Int        -- ^ seconds the scenario waits (0 = no wait)
+    , hcScenario   :: String     -- ^ scenario name: one of 'headlessScenarios'
     }
+
+-- | The defaults of @umbravox-headless@ with no option.
+defaultHeadlessConfig :: HeadlessConfig
+defaultHeadlessConfig = HeadlessConfig
+    { hcPort     = 7853
+    , hcPeers    = []
+    , hcAgentId  = 0
+    , hcTimeout  = 60
+    , hcScenario = "listen"
+    }
+
+-- | The scenarios 'runHeadlessNode' implements.
+headlessScenarios :: [String]
+headlessScenarios = ["listen", "exchange"]
+
+-- | Parse the command line of @umbravox-headless@.
+--
+-- Finding (MVP-03/AT-10, 2026-12-15): the parser skipped any option it did
+-- not know, crashed on a malformed number ('read'), ran @listen@ for any
+-- unknown scenario, and accepted @--peers@, which the node only printed as
+-- "connecting to peer" without dialing anyone.  Every one of these is now
+-- refused with a message: unknown or incomplete options, a port outside
+-- 1..65535, a negative number, an unknown scenario, and @--peers@ (not
+-- implemented).
+parseHeadlessArgs :: [String] -> Either String HeadlessConfig
+parseHeadlessArgs = go defaultHeadlessConfig
+  where
+    go cfg [] = Right cfg
+    go cfg ("--port" : v : rest) = do
+        n <- number "--port" v
+        if n >= 1 && n <= 65535 then go cfg { hcPort = n } rest
+            else Left ("--port must be in 1..65535, got " ++ v)
+    go cfg ("--agent-id" : v : rest) = do
+        n <- number "--agent-id" v
+        go cfg { hcAgentId = n } rest
+    go cfg ("--timeout" : v : rest) = do
+        n <- number "--timeout" v
+        go cfg { hcTimeout = n } rest
+    go cfg ("--scenario" : v : rest)
+        | v `elem` headlessScenarios = go cfg { hcScenario = v } rest
+        | otherwise = Left ("unknown scenario " ++ show v ++ "; known: " ++ unwords headlessScenarios)
+    go _ ("--peers" : _) =
+        Left "--peers is not implemented: the headless node does not dial peers"
+    go _ (opt : _) = Left ("unknown or incomplete option " ++ show opt)
+    number opt v = case readMaybe v of
+        Just n | n >= 0 -> Right n
+        _ -> Left (opt ++ " needs a non-negative integer, got " ++ show v)
 
 -- | Initialize the core runtime: create config and identity.
 -- Both the TUI and headless runtimes share this init path.
@@ -152,18 +203,20 @@ runHeadlessNode cfg = do
     _ <- startListener cs noopCallbacks identity activePort "headless"
     putStrLn $ "[HEADLESS] listening on port " ++ show activePort
 
-    -- 5. Connect to seed peers
-    forM_ (hcPeers cfg) $ \peer ->
-        putStrLn $ "[HEADLESS] connecting to peer: " ++ peer
-
-    -- 6. Run scenario
-    case hcScenario cfg of
-        "listen"   -> runListenScenario cs cfg
-        "exchange" -> runExchangeScenario cs cfg
-        _          -> runListenScenario cs cfg
-
-    putStrLn "[HEADLESS] done"
-    pure ExitSuccess
+    -- 5. Seed peers are not dialed (not implemented); 'parseHeadlessArgs'
+    --    refuses --peers, and a caller that sets them is refused here.
+    -- 6. Run scenario; an unknown one is refused, never replaced.
+    case (hcPeers cfg, hcScenario cfg) of
+        (_ : _, _) -> do
+            hPutStrLn stderr "[HEADLESS] seed peers are not implemented; refusing"
+            pure (ExitFailure 64)
+        (_, "listen") -> runListenScenario cs cfg >> done
+        (_, "exchange") -> runExchangeScenario cs cfg >> done
+        (_, other) -> do
+            hPutStrLn stderr ("[HEADLESS] unknown scenario " ++ show other ++ "; refusing")
+            pure (ExitFailure 64)
+  where
+    done = putStrLn "[HEADLESS] done" >> pure ExitSuccess
 
 -- | Return the 'CoreState' as-is.  Kept for API compatibility with callers
 -- that previously needed a dummy 'AppState'; now that 'startListener' accepts

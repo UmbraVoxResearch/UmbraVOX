@@ -80,6 +80,20 @@ No entry is assurance by itself; the release gate is
   GHC warning (`cabalBuildStep`); Go tests run the step against a fake
   cabal (clean, warning, error); a real `./uv build` passed with it.  The
   builds of `./uv test`, `check` and `verify` are not covered (TODO).
+- **Finding (AT-10, 2026-12-15): `umbravox-headless` ignored unsupported
+  options.**  Its parser skipped unknown options, crashed on a malformed
+  number (`read`), ran `listen` for any unknown scenario and accepted
+  `--peers`, which `runHeadlessNode` only printed as "connecting to peer".
+  **Vulnerability:** an operator could believe a node dialed peers or ran a
+  scenario it did not; MVP-03 requires explicit rejection.  **Fix:**
+  `Runtime.Headless.parseHeadlessArgs` (library, testable) refuses unknown
+  or incomplete options, malformed or negative numbers, a port outside
+  1..65535, unknown scenarios and `--peers` (exit 64 with a usage line);
+  `runHeadlessNode` refuses seed peers and an unknown scenario instead of
+  substituting `listen`; the `hcTimeout` comment now states what the code
+  does (0 = no wait).  **Verified (dev VM):** `mvp-scope`
+  (`testHeadlessArgs`: supported options, defaults, seven refusals) and
+  `app-startup` pass; `./uv build` green with its warning check.
 - **MVP-07 / M36E.10: confirm-twice passphrase on creation (2026-12-15).**
   A new store's passphrase was read once, so a typo created a store no one
   could open again.  `Startup.confirmNewPassphrase` reads it twice when the
