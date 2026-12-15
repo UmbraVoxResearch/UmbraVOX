@@ -2413,6 +2413,21 @@ No entry is assurance by itself; the release gate is
   CONNECT support plus GitHub/nixpkgs allowlist, builder proxy environment,
   explicit logged `UMBRAVOX_BUILDER_UNRESTRICTED` bootstrap escape hatch.
 
+### M36E.8 — NIST ACVP ML-KEM vectors on the runtime path (2026-12-15)
+- The internal projections of the ACVP-Server ML-KEM vector sets
+  (usnistgov/ACVP-Server c719d09b, release v1.1.0.44) are vendored in
+  `contrib/oracles/vectors/acvp/` with `SHA256SUMS`, `PROVENANCE.md` and the
+  NIST license notice.
+- New suite `vectors-mlkem-acvp` runs the ML-KEM-768 vectors on the runtime
+  binding (mlkem-native) and on the Haskell reference:
+  - keyGen 25/25 and encapsulation 25/25;
+  - decapsulation 10/10, five of them with a modified ciphertext (the
+    implicit-rejection value);
+  - the FIPS 203 7.2 encapsulation-key check and 7.3 decapsulation-key
+    check: 10/10 each, refusing exactly the five keys ACVP marks as failing.
+  The 160 ML-KEM-512/1024 vectors are counted, not run.
+- **Verified (dev VM):** build without warnings; `vectors-mlkem-acvp` passes.
+
 ### M36E.4 — upstream Wycheproof for Ed25519, X25519, AES-GCM, HMAC, HKDF and ChaCha20-Poly1305 (2026-12-15)
 - `ed25519_test.json`, `x25519_test.json` and `aes_gcm_test.json` from the
   pinned C2SP/wycheproof revision 032b56ab (the revision of the ML-KEM/ML-DSA

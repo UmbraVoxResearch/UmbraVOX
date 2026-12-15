@@ -240,7 +240,11 @@ M36E.MVP — before the production MVP (blocks R3)
              reference), byte-exact against PQClean and the Haskell reference
              (oracle-mlkem-pqclean); D3 negative tests at the boundary (lengths, hash check,
              modulus check)
-       - [ ] NIST ACVP ML-KEM vectors on the runtime path (only the Wycheproof corpus today)
+       - [x] NIST ACVP ML-KEM vectors on the runtime path (2026-12-15): ACVP-Server c719d09b
+             (v1.1.0.44) internal projections vendored in contrib/oracles/vectors/acvp/;
+             suite vectors-mlkem-acvp: ML-KEM-768 keyGen 25/25, encapsulation 25/25,
+             decapsulation 10/10 (5 implicit rejections), encapsulation- and
+             decapsulation-key checks 10/10 each, runtime and reference
        - [x] ledger entries: ASSUMPTIONS.md T13.1 (CBMC memory safety upstream; functional
              correctness tested, not proved; constant time by design), entry review open
        - [x] provenance rows (origin mlkem-native), SBOM, assurance matrix row stating the

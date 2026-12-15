@@ -78,6 +78,7 @@ import qualified Test.Crypto.Vectors.GCM as VectorsGCM
 import qualified Test.Crypto.Vectors.Ed25519 as VectorsEd25519
 import qualified Test.Crypto.Vectors.X25519 as VectorsX25519
 import qualified Test.Crypto.Vectors.MLKEM as VectorsMLKEM
+import qualified Test.Crypto.Vectors.ACVP_MLKEM as VectorsMLKEM_ACVP
 import qualified Test.Crypto.Vectors.MLKEM_KAT as VectorsMLKEM_KAT
 import qualified Test.Crypto.Vectors.WycheproofUpstream as WycheproofUpstream
 import qualified Test.EndToEnd as EndToEnd
@@ -454,6 +455,7 @@ coreSuites =
     , Suite "vectors-x25519" VectorsX25519.runTests
     , Suite "vectors-mlkem" VectorsMLKEM.runTests
     , Suite "vectors-mlkem-kat" VectorsMLKEM_KAT.runTests
+    , Suite "vectors-mlkem-acvp" VectorsMLKEM_ACVP.runTests
     , Suite "wycheproof-upstream" WycheproofUpstream.runTests
     , Suite "oracle-mlkem-pqclean" OracleMLKEMPQClean.runTests
     , Suite "oracle-x25519" OracleX25519.runTests
@@ -576,6 +578,7 @@ coreCryptoSuites =
     , Suite "vectors-x25519" VectorsX25519.runTests
     , Suite "vectors-mlkem" VectorsMLKEM.runTests
     , Suite "vectors-mlkem-kat" VectorsMLKEM_KAT.runTests
+    , Suite "vectors-mlkem-acvp" VectorsMLKEM_ACVP.runTests
     , Suite "wycheproof-upstream" WycheproofUpstream.runTests
     , Suite "oracle-mlkem-pqclean" OracleMLKEMPQClean.runTests
     , Suite "oracle-x25519" OracleX25519.runTests
