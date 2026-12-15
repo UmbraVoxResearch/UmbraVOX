@@ -1,6 +1,7 @@
 -- SPDX-License-Identifier: Apache-2.0
 module UmbraVox.Tools.ReleaseBridge
     ( runBridgeCommand
+    , bridgeCommandNames
     , runReleaseBridgeCommand
     , runOrchestratedBuild
     , runOrchestratedTest
@@ -34,6 +35,7 @@ import System.Directory (doesFileExist, doesDirectoryExist, getModificationTime,
 import System.Exit (ExitCode(..), exitWith)
 import System.FilePath ((</>), takeFileName)
 import System.IO (hPutStrLn, stderr)
+import UmbraVox.BuildProfile (mvpStrictProfile)
 import System.Process (CreateProcess(..), StdStream(Inherit), createProcess,
                        proc, waitForProcess, readProcessWithExitCode)
 
@@ -51,7 +53,33 @@ getProjectTmpDir = do
     createDirectoryIfMissing True dir
     pure dir
 
+-- | The development and release tooling commands the client's CLI
+-- dispatches here (app/umbravox/Main.hs).
+bridgeCommandNames :: [String]
+bridgeCommandNames =
+    [ "build", "test", "verify", "release-lane-readiness", "release-lane-readiness-bridge"
+    , "vm-smoke", "vm-image-clean", "vm-image-build", "firecracker-smoke", "firecracker-image-build"
+    , "release-sbom-generate", "release-license-bundle-generate", "release-license-check"
+    , "release-linking", "release-manifest", "release-checksums", "smoke-linux", "smoke-appimage"
+    , "lane-qemu", "lane-firecracker", "gate-assurance", "vm-integration-test", "verify-traffic"
+    , "vm-forensics", "fstar-report"
+    ]
+
+-- | Dispatch a tooling command.
+--
+-- Finding (AT-10, 2026-12-15): the strict MVP client dispatched every one of
+-- these from its CLI (`umbravox build`, `umbravox vm-image-clean`, ...): they
+-- run make, build or delete VM images and run release tooling, none of it a
+-- feature of the installed client.  MVP-03 requires the strict profile to
+-- reject unsupported options explicitly.  Fix: under the strict profile every
+-- command is refused here, before any process starts, whatever path reaches
+-- this function (exit 64, a message on stderr).
 runBridgeCommand :: String -> [String] -> IO ExitCode
+runBridgeCommand cmd _
+    | mvpStrictProfile = do
+        hPutStrLn stderr ("umbravox: " ++ show cmd ++ " is a development tooling command; the strict MVP "
+                          ++ "profile does not provide it (MVP-03, AT-10)")
+        pure (ExitFailure 64)
 runBridgeCommand "build" args
     | "--orchestrated" `elem` args = runOrchestratedBuild args
     | otherwise = runMakeTarget "build" "make build"

@@ -36,8 +36,32 @@ No entry is assurance by itself; the release gate is
   group, so the strict branch of every profile-aware test is exercised.
   Before it, no `./uv` command compiled the strict profile at all; the
   profile tests had only ever run their development branch. Its first runs
-  (2026-12-15, commit 0160ba40): green (status 0, 0 warnings) once
-  `Test.BuildProfile` stopped asserting the pre-S1/S2 allowlist.
+  (2026-12-15, commit 0160ba40): green (status 0) once
+  `Test.BuildProfile` stopped asserting the pre-S1/S2 allowlist.  The
+  "0 warnings" first recorded here counted an incremental build; a full
+  strict build prints about 350 pre-existing warnings (TODO M40.71b).
+- **Finding (AT-10, 2026-12-15): the strict client dispatched development
+  tooling.**  `app/umbravox/Main.hs` passed 25 subcommands (`build`,
+  `test`, `verify`, `vm-image-build`, `vm-image-clean`, `release-*`,
+  `lane-*`, `vm-forensics`, ... and `release-bridge <cmd>`) to
+  `UmbraVox.Tools.ReleaseBridge.runBridgeCommand`, which runs make, QEMU
+  and release tooling, in the strict profile too.  None is a client
+  feature; MVP-03 requires unsupported options to be rejected explicitly.
+  **Vulnerability:** an installed strict client could start build, VM and
+  release processes (for example delete VM images) from its own CLI.
+  **Fix:** `runBridgeCommand` refuses every command under
+  `mvpStrictProfile` before any process starts (exit 64, a message on
+  stderr), whichever path reaches it; `bridgeCommandNames` lists them; the
+  strict unknown-command help names none of them.  **Verified (dev VM,
+  2026-12-15):** suites `mvp-scope` (new `testToolingCommands`),
+  `build-profile`, `mvp-gate`, `tui-sim-runtime` pass on the development
+  build; `./uv test secure-mvp-strict` "All tests passed" (status 0), with
+  the strict branch refusing all 25; a probe of the linked strict
+  `umbravox` executable (`dist-newstyle/mvp-profile/.../umbravox`) refused
+  the 25 commands, `release-bridge build` and an unknown command, 27 of 27
+  with exit 64 and the strict message.  The installed-package check of
+  AT-10 stays open: release packaging is blocked by design until its gates
+  are met.
 
 ### MVP-ID-01/02 — identity, pins, contacts, encrypted store
 - `src/UmbraVox/Identity/Pin.hs` (new): full fingerprint

@@ -13,7 +13,8 @@ import System.Posix.Signals (installHandler, Handler(Catch))
 import Foreign.C.Types (CInt(..))
 import UmbraVox.App.RuntimeLog (logEvent, runtimeLoggingEnabled)
 import UmbraVox.Crypto.SecureBytes (SecureBytes, fromByteString)
-import UmbraVox.BuildProfile (buildProfileName, buildSupportsDiscovery, buildSupportsPersistentStorage)
+import UmbraVox.BuildProfile
+    (buildProfileName, buildSupportsDiscovery, buildSupportsPersistentStorage, mvpStrictProfile)
 import UmbraVox.Protocol.Encoding (defaultPorts)
 import UmbraVox.TUI.Types
 import UmbraVox.TUI.Render (getTermSize, clampSize, calcLayout, clearScreen,
@@ -21,7 +22,7 @@ import UmbraVox.TUI.Render (getTermSize, clampSize, calcLayout, clearScreen,
 import UmbraVox.TUI.Input (eventLoop)
 import UmbraVox.TUI.RuntimeNetwork (startDHTParticipation, startListenerIfNeeded, startPresenceSync)
 import UmbraVox.TUI.RuntimeSettings (restartMDNS)
-import UmbraVox.Tools.ReleaseBridge (runBridgeCommand)
+import UmbraVox.Tools.ReleaseBridge (bridgeCommandNames, runBridgeCommand)
 import UmbraVox.App.State (newCoreState)
 import UmbraVox.Runtime.Headless
     ( initCoreRuntimeWith, initCoreRuntimeNoConfigWith )
@@ -172,7 +173,9 @@ main = do
             exitWith =<< runBridgeCommand cmd rest
         (cmd : _) -> do
             putStrLn $ "Unknown command: " ++ cmd
-            putStrLn "Try: build, test, verify, fstar-report, release-lane-readiness, vm-smoke, vm-image-build, vm-image-clean, firecracker-smoke, firecracker-image-build, release-sbom-generate, release-license-bundle-generate, release-license-check, release-linking, release-manifest, release-checksums, smoke-linux, smoke-appimage, lane-qemu, lane-firecracker, gate-assurance, vm-integration-test, verify-traffic, vm-forensics"
+            putStrLn $ if mvpStrictProfile
+                then "The strict MVP client takes no subcommand: run it with no argument or with flags (--port, ...)."
+                else "Try: " ++ intercalate ", " bridgeCommandNames
             exitWith (ExitFailure 64)
 
 -- | Prompt for the identity-store passphrase with no echo (MVP-07).

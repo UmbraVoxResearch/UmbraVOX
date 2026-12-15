@@ -1,3 +1,9 @@
+The strict client refuses development tooling commands (AT-10; 2026-12-15; UNRELEASED)
+- The strict MVP client accepted 25 development and release commands (umbravox build,
+  vm-image-clean, release-manifest, ...) that run make, QEMU and release tooling. In the
+  strict profile each is now refused with exit 64 before anything starts; development
+  builds keep them.
+
 NIST ACVP ML-KEM-768 vectors on the runtime (M36E.8; 2026-12-15; UNRELEASED)
 - ACVP-Server c719d09b vector sets vendored with checksums; suite vectors-mlkem-acvp: 80 of 80
   ML-KEM-768 vectors (keyGen, encapsulation, decapsulation, both key checks) match on the

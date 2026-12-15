@@ -32,6 +32,8 @@ import UmbraVox.TUI.Dialog (newConnOverlayLines)
 import UmbraVox.TUI.Input (handleNewConnDlg, handleNormal)
 import UmbraVox.TUI.RuntimeCommand (RuntimeCommand(..), runRuntimeCommand)
 import UmbraVox.TUI.Types
+import UmbraVox.Tools.ReleaseBridge (bridgeCommandNames, runBridgeCommand)
+import System.Exit (ExitCode (..))
 
 runTests :: IO Bool
 runTests = do
@@ -46,6 +48,7 @@ runTests = do
         , testGroupCommand
         , testRendezvousConfig
         , testGroupStateConfig
+        , testToolingCommands
         ]
     pure (and results)
 
@@ -166,3 +169,22 @@ testGroupStateConfig = do
                     let added = filter (`notElem` base) vs
                     assertEq "group state rejected iff strict profile" mvpStrictProfile
                         (any ("group" `isInfixOf`) added)
+
+-- | AT-10 finding (2026-12-15): the client's CLI dispatched development and
+-- release tooling (make, VM image build and clean, release steps).  In the
+-- strict profile every one of them is refused before any process starts
+-- (exit 64).  In a development build they stay available and are not run
+-- here (they would start make or QEMU); an unknown command is refused in
+-- both profiles.
+testToolingCommands :: IO Bool
+testToolingCommands = do
+    unknown <- runBridgeCommand "no-such-command" []
+    a <- assertEq "unknown tooling command refused" (ExitFailure 64) unknown
+    b <- assertEq "25 tooling commands listed" 25 (length bridgeCommandNames)
+    if mvpStrictProfile
+        then do
+            codes <- mapM (\c -> runBridgeCommand c []) bridgeCommandNames
+            c <- assertEq "strict profile refuses every tooling command"
+                (map (const (ExitFailure 64)) bridgeCommandNames) codes
+            pure (a && b && c)
+        else pure (a && b)

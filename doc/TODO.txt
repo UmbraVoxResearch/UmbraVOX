@@ -79,10 +79,32 @@ Before the MVP (R3):
            gate rejects rendezvous target and group state; Test.App.MVPScope
        [x] ./uv test secure-mvp-strict: the strict profile compiled and tested (no lane did)
        [x] secure-mvp-strict run green; every secure-mvp suite passes on the strict build
-           (2026-12-15, dev VM: status 0, 0 warnings, "1 of 1 test suites passed"; the
+           (2026-12-15, dev VM: status 0, "1 of 1 test suites passed"; the
            first run failed Test.BuildProfile "allowlist is the full enum", which asserted
-           the pre-S1/S2 invariant: now the exact set per profile, deferred set pinned)
-       [ ] installed-binary check (AT-10): the packaged strict client refuses the same paths
+           the pre-S1/S2 invariant: now the exact set per profile, deferred set pinned).
+           Correction: the "0 warnings" recorded here counted an incremental build only;
+           a full build of either profile prints about 350 warnings (M40.71b below)
+       [x] Finding (AT-10, 2026-12-15): the strict client's CLI dispatched 25 development
+           and release tooling commands (make, VM image build/clean, release steps).
+           Fixed: runBridgeCommand refuses each under the strict profile before any process
+           starts (exit 64); the unknown-command help names none of them. Test.App.MVPScope
+           testToolingCommands; secure-mvp-strict green; probe of the built strict
+           executable: 25 commands, "release-bridge build" and an unknown one refused (27/27)
+       [ ] installed-binary check (AT-10): the packaged strict client refuses the same paths.
+           Depends on release packaging, which is blocked by design (./uv release
+           secure-mvp fails closed until its gates are met); until then only the built
+           strict executable is probed (above). Log/swap/core risk documentation (MVP-09
+           register) is also still open
+  [ ] M40.71b Zero warnings on a full build (AGENTS.md convention). Finding (2026-12-15):
+       the cold dev build (12:00) and the strict build each print about 350 warnings with
+       GHC 9.14 -Wall: 306 -Wdeprecations (uses of the WARNING-tagged reference modules
+       MLKEM 79, VRF 56, Curve25519 31, Ed25519 23, AES 19, Poly1305 2, in tests and in
+       src VRF, StealthAddress, PQWrapper, GCM and generated modules), 17 unused imports
+       (several now redundant with the GHC 9.14 Prelude), 10 x-partial, 7 unused matches
+       and 11 others. Every earlier "0 warnings" counted an incremental build (as M40.71
+       found). Fix each at its source: tests that use a reference as an oracle carry the
+       documented -Wno-deprecations pragma; generated modules through CryptoGen, never by
+       hand; then add a full-build warning count to a gate so it cannot regress
 After the MVP (R3.1), each with its full acceptance and review:
   [ ] M45.1 S1 live verified groups: T05 decision, MVP-GRP-01 (normative group state
        machine, reviewed), MVP-GRP-02 (authorized live groups, rekey, removal), group
