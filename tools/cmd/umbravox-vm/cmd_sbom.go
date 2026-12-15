@@ -43,11 +43,18 @@ type cdxMetaComp struct {
 }
 
 type cdxComp struct {
-	Type     string       `json:"type"`
-	Name     string       `json:"name"`
-	Version  string       `json:"version"`
-	Licenses []cdxLicWrap `json:"licenses,omitempty"`
-	PURL     string       `json:"purl,omitempty"`
+	Type        string       `json:"type"`
+	Name        string       `json:"name"`
+	Version     string       `json:"version"`
+	Description string       `json:"description,omitempty"`
+	Hashes      []cdxHash    `json:"hashes,omitempty"`
+	Licenses    []cdxLicWrap `json:"licenses,omitempty"`
+	PURL        string       `json:"purl,omitempty"`
+}
+
+type cdxHash struct {
+	Alg     string `json:"alg"`
+	Content string `json:"content"`
 }
 
 type cdxLicWrap struct {
@@ -77,32 +84,20 @@ func runSBOM(_ []string) int {
 		}
 	}
 
-	// --- 2. CryptoGen components from csrc/generated/*.c ---
-	genComps := scanGeneratedC(root)
-	components = append(components, genComps...)
-	for _, c := range genComps {
+	// --- 2. C linked into the library, from csrc/PROVENANCE.tsv ---
+	// Since 2026-12-15 (M36D.PROV) the C components are what the registry
+	// says is linked (roles runtime and link-probe), checked against the
+	// cabal file by `./uv check provenance`; files compiled nowhere are not
+	// components.  A registry that cannot be read fails the SBOM.
+	cComps, err := scanProvenance(root)
+	if err != nil {
+		log.Fail("sbom", fmt.Sprintf("csrc/PROVENANCE.tsv: %v", err))
+		return 1
+	}
+	components = append(components, cComps...)
+	for _, c := range cComps {
 		for _, lw := range c.Licenses {
 			licenses[lw.License.ID] = true
-		}
-	}
-
-	// --- 3. Vendored HACL* ---
-	if haclComps := scanHACL(root); len(haclComps) > 0 {
-		components = append(components, haclComps...)
-		for _, c := range haclComps {
-			for _, lw := range c.Licenses {
-				licenses[lw.License.ID] = true
-			}
-		}
-	}
-
-	// --- 4. Vendored fiat-crypto ---
-	if fiatComps := scanFiat(root); len(fiatComps) > 0 {
-		components = append(components, fiatComps...)
-		for _, c := range fiatComps {
-			for _, lw := range c.Licenses {
-				licenses[lw.License.ID] = true
-			}
 		}
 	}
 
@@ -236,92 +231,65 @@ func hackageLicense(pkg string) []cdxLicWrap {
 	return nil
 }
 
-// scanGeneratedC discovers CryptoGen-generated C source files.
-func scanGeneratedC(root string) []cdxComp {
-	dir := filepath.Join(root, "csrc", "generated")
-	entries, err := os.ReadDir(dir)
+// scanProvenance emits one component per linked C source of our own making
+// (extracted C with its adapter, CryptoGen link-probe stubs) and one per
+// vendored library that has a linked file (HACL*, fiat-crypto, krmllib).
+// Every extracted or krmllib file carries its SHA-256.
+func scanProvenance(root string) ([]cdxComp, error) {
+	rows, problems, err := readProvenance(root)
 	if err != nil {
-		log.Warn("sbom", fmt.Sprintf("csrc/generated: %v", err))
-		return nil
+		return nil, err
 	}
+	if len(problems) > 0 {
+		return nil, fmt.Errorf("%d malformed row(s), first: %s", len(problems), problems[0])
+	}
+	apache := []cdxLicWrap{{License: cdxLicense{ID: "Apache-2.0"}}}
+	mit := []cdxLicWrap{{License: cdxLicense{ID: "MIT"}}}
 	var comps []cdxComp
-	for _, e := range entries {
-		if e.IsDir() || !strings.HasSuffix(e.Name(), ".c") {
+	vendored := map[string]bool{}
+	for _, r := range rows {
+		if r.Role == "unused" {
 			continue
 		}
-		name := strings.TrimSuffix(e.Name(), ".c")
-		comps = append(comps, cdxComp{
-			Type:    "library",
-			Name:    "cryptogen-" + name,
-			Version: "0.0.0",
-			Licenses: []cdxLicWrap{
-				{License: cdxLicense{ID: "Apache-2.0"}},
-			},
-		})
-	}
-	return comps
-}
-
-// scanHACL checks for vendored HACL* sources and emits a single component.
-// Source: https://github.com/hacl-star/hacl-star commit 504c298 (dist/gcc-compatible/).
-func scanHACL(root string) []cdxComp {
-	dir := filepath.Join(root, "csrc", "hacl")
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return nil
-	}
-	hasCFiles := false
-	for _, e := range entries {
-		if !e.IsDir() && strings.HasSuffix(e.Name(), ".c") {
-			hasCFiles = true
-			break
+		switch r.Origin {
+		case "extracted", "adapter", "krmllib":
+			h, err := fileSHA256(filepath.Join(root, r.Path))
+			if err != nil {
+				return nil, err
+			}
+			name := "umbravox-" + r.Origin + "-" + strings.TrimSuffix(filepath.Base(r.Path), filepath.Ext(r.Path))
+			lic := apache
+			desc := r.Origin + " C, " + r.Path
+			if r.Origin == "krmllib" {
+				name = "karamel-krmllib-" + strings.TrimSuffix(filepath.Base(r.Path), ".c")
+				desc = "KaRaMeL runtime, vendored (csrc/krml/KRMLLIB.txt), " + r.Path
+			}
+			if r.Origin == "extracted" {
+				desc = "C extracted by KaRaMeL from verified Low* (csrc/extracted/MANIFEST.txt), " + r.Path
+			}
+			comps = append(comps, cdxComp{Type: "library", Name: name, Version: "0.0.0",
+				Description: desc, Hashes: []cdxHash{{Alg: "SHA-256", Content: h}}, Licenses: lic})
+		case "cryptogen":
+			comps = append(comps, cdxComp{Type: "library",
+				Name: "cryptogen-" + strings.TrimSuffix(filepath.Base(r.Path), ".c"), Version: "0.0.0",
+				Description: r.Role + ", " + r.Path, Licenses: apache})
+		case "hacl", "fiat":
+			vendored[r.Origin] = true
 		}
 	}
-	if !hasCFiles {
-		return nil
+	if vendored["hacl"] {
+		// Source: https://github.com/hacl-star/hacl-star commit 504c298 (dist/gcc-compatible/).
+		comps = append(comps, cdxComp{Type: "library", Name: "hacl-star", Version: "504c298",
+			Description: "interim runtime C (csrc/hacl/); linked files: csrc/PROVENANCE.tsv",
+			Licenses:    mit, PURL: "pkg:github/hacl-star/hacl-star@504c298"})
 	}
-	return []cdxComp{
-		{
-			Type:    "library",
-			Name:    "hacl-star",
-			Version: "504c298",
-			Licenses: []cdxLicWrap{
-				{License: cdxLicense{ID: "MIT"}},
-			},
-			PURL: "pkg:github/hacl-star/hacl-star@504c298",
-		},
+	if vendored["fiat"] {
+		// Source: https://github.com/mit-plv/fiat-crypto (fiat-c/src/); vendored at tag v0.0.9.
+		comps = append(comps, cdxComp{Type: "library", Name: "fiat-crypto", Version: "v0.0.9",
+			Description: "interim runtime field arithmetic (csrc/fiat/)",
+			Licenses:    mit, PURL: "pkg:github/mit-plv/fiat-crypto@v0.0.9"})
 	}
-}
-
-// scanFiat checks for vendored fiat-crypto sources and emits a single component.
-// Source: https://github.com/mit-plv/fiat-crypto (fiat-c/src/); vendored at tag v0.0.9.
-func scanFiat(root string) []cdxComp {
-	dir := filepath.Join(root, "csrc", "fiat")
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return nil
-	}
-	hasCFiles := false
-	for _, e := range entries {
-		if !e.IsDir() && strings.HasSuffix(e.Name(), ".c") {
-			hasCFiles = true
-			break
-		}
-	}
-	if !hasCFiles {
-		return nil
-	}
-	return []cdxComp{
-		{
-			Type:    "library",
-			Name:    "fiat-crypto",
-			Version: "v0.0.9",
-			Licenses: []cdxLicWrap{
-				{License: cdxLicense{ID: "MIT"}},
-			},
-			PURL: "pkg:github/mit-plv/fiat-crypto@v0.0.9",
-		},
-	}
+	return comps, nil
 }
 
 // scanGoMod parses tools/go.mod for require directives.

@@ -31,7 +31,7 @@ After ANY code change, verify it works:
 ```bash
 ./uv build                # Compiles in VM — catches build errors
 ./uv test                 # Runs tests in VM — catches regressions
-./uv check                # Runs lint/format/license/complexity/isa-baseline/generated-headers/extracted-drift gates
+./uv check                # Runs lint/format/license/complexity/isa-baseline/generated-headers/extracted-drift/provenance gates
 ```
 
 After infrastructure/nix changes, verify the full pipeline:
@@ -356,7 +356,7 @@ regardless of what the wrapper returned.
 ./uv vm signal run         # Boot Signal-Server runtime VM
 ./uv vm signal test        # Signal-Server integration test suite (Go, 687 lines)
 ./uv vm signal health      # Health-check Signal-Server
-./uv check               # Run lint/format/license/complexity/isa-baseline/generated-headers/extracted-drift gates
+./uv check               # Run lint/format/license/complexity/isa-baseline/generated-headers/extracted-drift/provenance gates
 ./uv check oracle-assurance   # liboqs x Wycheproof: outcome contract, sanitizers, fault controls
 ```
 
@@ -481,7 +481,12 @@ keep, remove or repurpose any crypto code.
    third-party oracle, plus the Haskell reference), every comparison
    between different code, never a module compared with itself
 5. `scripts/check-isa-baseline.sh` rules for the new objects
-6. SBOM covers the new files; `doc/assurance-matrix.md` evidence entry with
+6. a row per new C file in `csrc/PROVENANCE.tsv` (origin, role, primitive,
+   suite); `./uv check provenance` passes (it fails on an unregistered
+   file, a role that disagrees with the cabal file, an extracted file not
+   matching its MANIFEST, or a runtime extracted file without its suite,
+   ISA rule or assurance-matrix entry); the SBOM is generated from that
+   registry; `doc/assurance-matrix.md` evidence entry with
    spec/lemma, F* flags, F*/KaRaMeL hashes, extracted source hashes,
    generator input, link/runtime trace, tests, reviewer/closure
 7. stale text swept: `doc/VERIFIED-C.md`, `csrc/extracted/README.md`, this

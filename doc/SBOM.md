@@ -40,7 +40,9 @@ These components end up in the final executable.
 | directory | GHC boot lib | BSD-3-Clause | Filesystem operations |
 | filepath | GHC boot lib | BSD-3-Clause | Path manipulation |
 | process | GHC boot lib | BSD-3-Clause | Process spawning |
-| CryptoGen C | `csrc/generated/*.c` | Apache-2.0 | Our generated C code |
+| Extracted C | `csrc/extracted/Impl_*_Api.c` + adapters | Apache-2.0 | Our C extracted by KaRaMeL from verified Low* (AES-256-GCM, SHA-256); one component per file with its SHA-256 |
+| KaRaMeL krmllib | `csrc/krml/` | Apache-2.0 / MIT | Runtime of the extracted C; one component per C source with its SHA-256 |
+| CryptoGen C | `csrc/generated/*.c` | Apache-2.0 | Our generated C: only the files the library compiles (link-probe stubs); generated files compiled nowhere are not components |
 | HACL* (`hacl-star` 504c298) | `csrc/hacl/` | MIT | F*-verified crypto; `pkg:github/hacl-star/hacl-star@504c298` |
 | fiat-crypto (`v0.0.9`) | `csrc/fiat/` | MIT | Coq-verified field arithmetic; `pkg:github/mit-plv/fiat-crypto@v0.0.9` |
 | ct_helpers.h | `csrc/ct_helpers.h` | Apache-2.0 | Constant-time helpers (our code) |

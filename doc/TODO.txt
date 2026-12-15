@@ -768,7 +768,10 @@ See: doc/IMPLEMENTATION-PLAN.md, doc/PROJECT-CHARTER.md
              Hacl_Hash_SHA2.c, renamed in adc262a5; the header references UmbraVOX files and
              milestones and calls itself both upstream-generated and written "following the
              conventions"); compiled nowhere; fix VENDORING.md, csrc/hacl/README.md
-       - [ ] SBOM: tools/cmd/umbravox-vm/cmd_sbom.go scans csrc/generated, csrc/hacl and
+       - [x] provenance registry csrc/PROVENANCE.tsv and gate ./uv check provenance (part of
+             ./uv check; fault controls: unregistered file, wrong role both ways, hand edit)
+       - [x] SBOM generated from the registry (extracted C, adapters, krmllib with SHA-256;
+             files compiled nowhere excluded).  Was: cmd_sbom.go scanned csrc/generated, csrc/hacl and
              csrc/fiat but not csrc/extracted or csrc/krml, so the runtime AES-256-GCM (since
              M40.87), the runtime SHA-256 and krmllib (KaRaMeL, Apache-2.0) are not in the SBOM;
              it also lists every csrc/generated file whether compiled or not.  Components must
