@@ -14,7 +14,8 @@ Apache-2.0 and documents any obligations that distribution creates.
 | GHC boot libs | BSD-3-Clause | Yes | Runtime | Permissive; requires copyright notice |
 | SQLite | Public-domain | Yes | Runtime | No restrictions whatsoever |
 | HACL* | Apache-2.0 | Yes | Runtime | Same license as UmbraVOX |
-| fiat-crypto | MIT | Yes | Runtime | Permissive; requires copyright notice |
+| `csrc/fiat/fiat_25519_64.c` (labelled fiat-crypto; origin unverified, not fiat-crypto output, found 2026-12-15) | MIT, as labelled | Yes | Linked (Ed25519 link probe; no runtime use since M36E.2) | The MIT notice is kept as if it were fiat-crypto, in case it was adapted from it |
+| Monocypher (`contrib/oracles/src/monocypher`, 077a010) | BSD-2-Clause OR CC0-1.0 | Yes | Test only | X25519 oracle compiled into `umbravox-test` only; never in a shipped binary |
 | mlkem-native (`csrc/mlkem-native/`, T13) | Apache-2.0 OR ISC OR MIT | Yes | Runtime | Used under Apache-2.0, the project's licence; ML-KEM-768 runtime for the MVP |
 | KaRaMeL krmllib (`csrc/krml/`, since M40.87) | Apache-2.0 / MIT | Yes | Runtime | The runtime of the extracted C (AES-256-GCM, SHA-256); both license texts are vendored |
 | CryptoGen C | Apache-2.0 | Yes | Runtime | Our own code |
@@ -49,19 +50,21 @@ AGPL independently.
 
 ### 3.3 Coq LGPL-2.1
 
-Coq is used at build time to check proofs that generate fiat-crypto C
-files. The Coq runtime and proof checker are never linked into the
-UmbraVOX binary. The generated C files carry their own MIT license (from
-the fiat-crypto project), not the Coq LGPL. The proof evidence artifacts
+Coq is used at build time to check UmbraVOX's own proofs.  (fiat-crypto
+generates its C from Coq, but the tree holds no fiat-crypto output:
+`csrc/fiat/fiat_25519_64.c` is of unverified origin, see `csrc/fiat/README.md`.)
+The Coq runtime and proof checker are never linked into the UmbraVOX
+binary. The proof evidence artifacts
 in `test/evidence/formal-proofs/coq/` are outputs of Coq, not
 derivative works of Coq itself.
 
 ### 3.4 fiat-crypto MIT Obligations
 
-The MIT license requires that the copyright notice and permission notice
-be included in all copies or substantial portions of the software. This
-is satisfied by the vendored `csrc/fiat/README.md` which preserves the
-original copyright notice and license text.
+`csrc/fiat/fiat_25519_64.c` is labelled fiat-crypto (MIT) but is not shown to
+be its output (`csrc/fiat/README.md`, 2026-12-15).  Until its origin is
+settled it is treated as MIT-licensed fiat-crypto: the MIT license requires
+that the copyright notice and permission notice be included in all copies or
+substantial portions of the software, which `csrc/fiat/README.md` preserves.
 
 ### 3.5 HACL* Apache-2.0 Obligations
 

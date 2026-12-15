@@ -275,6 +275,17 @@ func scanProvenance(root string) ([]cdxComp, error) {
 				Description: r.Role + ", " + r.Path, Licenses: apache})
 		case "hacl", "fiat", "mlkem-native":
 			vendored[r.Origin] = true
+		case "unverified":
+			// Labelled third-party but not shown to be (csrc/PROVENANCE.tsv):
+			// listed by its own hash, never under the claimed upstream's name.
+			h, err := fileSHA256(filepath.Join(root, r.Path))
+			if err != nil {
+				return nil, err
+			}
+			comps = append(comps, cdxComp{Type: "library",
+				Name: "unverified-" + strings.TrimSuffix(filepath.Base(r.Path), filepath.Ext(r.Path)), Version: "0.0.0",
+				Description: "origin unverified (labelled third-party but not shown to be; see csrc/PROVENANCE.tsv), " + r.Role + ", " + r.Path,
+				Hashes:      []cdxHash{{Alg: "SHA-256", Content: h}}})
 		}
 	}
 	if vendored["hacl"] {

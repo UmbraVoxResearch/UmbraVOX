@@ -5,16 +5,17 @@
 Owner decision D06-C (2026-12-15, `doc/recovery/OWNER-DECISIONS.md`): HACL*'s portable
 `Hacl_*` C is the production runtime of the production MVP for SHA-512, ChaCha20, Poly1305,
 ChaCha20-Poly1305, Keccak/SHA-3, HMAC and HKDF, and of X25519 (`Hacl_Curve25519_51`,
-TODO M36E.2) and Ed25519 (`Hacl_Ed25519`, if its compatibility check passes, M36E.1), each
+since M36E.2) and Ed25519 (`Hacl_Ed25519`, if its compatibility check passes, M36E.1), each
 with an independent non-HACL* oracle (M36E.4); HACL*'s proofs are an upstream assumption
 in the ledger (T10, M36E.5). No EverCrypt dispatch and no vectorised variant: since
 M36E.3 (2026-12-15) ChaCha20-Poly1305 is the portable `Hacl_AEAD_Chacha20Poly1305`, and
 the dispatch, its SIMD128/AVX2 units and its cpuid probe are removed (below).
 After the MVP, UmbraVOX's own KaRaMeL-extracted C replaces each primitive at parity and
-this C becomes a test oracle only (TODO M36E.BF). Until then it is the runtime for the 6
-primitives listed below, as before.
-(X25519 uses the csrc/fiat/ bridge; Ed25519 runs the Haskell reference; neither uses
-HACL*.  Runtime code of every primitive: doc/VERIFIED-C.md section 1.)
+this C becomes a test oracle only (TODO M36E.BF). Until then it is the runtime for the
+primitives listed below.
+(Since M36E.2 X25519 is `Hacl_Curve25519_51` behind `bridge_x25519.c`, so HACL* is the
+runtime for 7 primitives; Ed25519 runs the Haskell reference.  Runtime code of every
+primitive: doc/VERIFIED-C.md section 1.)
 
 **Intended final state**: Our own formally-extracted C in `csrc/extracted/` will replace
 HACL* in production. HACL* will then move to `contrib/hacl-oracle/` and serve as a
@@ -131,6 +132,10 @@ The following primitives use HACL* C as production, wired through CryptoGen FFI:
 - Keccak/SHA-3 (bridge_keccak.c → Hacl_Hash_SHA3_*; also the FIPS 202 of the ML-KEM-768 runtime, through `csrc/mlkem-native/integration/umbravox/fips202_hacl.h`, T13)
 - HMAC (bridge_hmac.c → Hacl_HMAC_*)
 - HKDF (bridge_hkdf.c → Hacl_HKDF_*)
+- ChaCha20-Poly1305 (bridge_chacha20poly1305.c → Hacl_AEAD_Chacha20Poly1305_*, M36E.3)
+- X25519 (bridge_x25519.c → Hacl_Curve25519_51_scalarmult / _secret_to_public, M36E.2;
+  compared with Monocypher, the former runtime ladder and the Haskell reference by
+  suite `oracle-x25519`)
 
 (HMAC and HKDF hash with HACL*'s own SHA-256 inside `Hacl_HMAC.c`.)
 
@@ -138,10 +143,11 @@ SHA-256 and AES-256-GCM run UmbraVOX's own extracted C (`csrc/extracted/`);
 HACL*'s `Hacl_Hash_SHA2_hash_256` is a test oracle for SHA-256
 (`Test.Crypto.Extracted.SHA256`).
 
-`Hacl_Ed25519.c` and `Hacl_Curve25519_51.c` (upstream, byte-identical) are
-test-only already (2026-12-15): role `test-oracle` in `csrc/PROVENANCE.tsv`,
-compiled by the test-suite stanza only, the independent Ed25519 of
-`differential-fiat-vs-cryptogen`.  `./uv check provenance` fails if the
+`Hacl_Ed25519.c` (upstream, byte-identical) is test-only (2026-12-15): role
+`test-oracle` in `csrc/PROVENANCE.tsv`, compiled by the test-suite stanza only,
+the independent Ed25519 of `differential-fiat-vs-cryptogen`.  The
+`Hacl_Curve25519_51.c` field arithmetic it uses was test-only too until M36E.2
+made it the runtime X25519; the test binary takes it from the library.  `./uv check provenance` fails if the
 library compiles them; `scripts/check-isa-baseline.sh` fails if an executable
 other than `umbravox-test` holds their symbols.
 

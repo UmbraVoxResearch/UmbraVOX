@@ -461,7 +461,7 @@ app/codegen/Specs/*.spec  →  app/codegen/CryptoGen.hs  →  csrc/generated/*.c
   generated files are compiled only as link-probe stubs, and the C of the
   hash/MAC/stream primitives is compiled nowhere. Under the charter it is
   the middle leg of the three-way differential (extracted C = CryptoGen C =
-  HACL*/fiat oracle), which is not yet in place (TODO M36D.PROV). Runtime
+  third-party oracle), which is not yet in place (TODO M36D.PROV). Runtime
   code of each primitive: `doc/VERIFIED-C.md` section 1
 - No libsodium is linked or used by any test
 - If a differential test fails, **fix CryptoGen.hs** (the generator),

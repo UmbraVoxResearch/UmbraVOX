@@ -126,8 +126,22 @@ M36E.MVP — before the production MVP (blocks R3)
        small-order and malleability rejection as the protocol requires); the extended-key
        use of VRF and stealth addresses. Pass: FFI.Ed25519 runtime moves to Hacl_Ed25519
        (off the variable-time Haskell reference). Fail: M36B.9 becomes before-MVP work.
-  [ ] M36E.2 X25519 from fiat-crypto (csrc/fiat/) to HACL* Hacl_Curve25519_51 (vendored as
+  [x] M36E.2 X25519 from fiat-crypto (csrc/fiat/) to HACL* Hacl_Curve25519_51 (vendored as
        test oracle); fiat-crypto becomes an oracle only.
+       Done 2026-12-15: csrc/hacl/bridge_x25519.c (umbravox_x25519/_base, same ABI) over the
+       portable Hacl_Curve25519_51, now in the library; ledger T10.8. The old ladder is the
+       test oracle csrc/oracle/ladder_x25519.c; Monocypher's crypto_x25519 (077a010) is the
+       third-party non-HACL* oracle; suite oracle-x25519 (runtime = Monocypher = ladder =
+       reference on RFC 7748 vectors, 1000 iterations, low-order points, 96 edge and 300
+       random inputs, base points, length checks) passes; x3dh, noise, double-ratchet,
+       vectors-x25519, wycheproof, ed25519, m11-high-pq pass on the new runtime; ISA gate
+       (adapter bound to HACL*, oracles only in umbravox-test) and generated-drift pass.
+       FINDING on the way: csrc/fiat/fiat_25519_64.c is not fiat-crypto output (names,
+       a hand-written helper, a hand fix in 29a6af86, no checksum); X25519 ran on it until
+       now under a "Coq-verified" label. Registry origin unverified; SBOM lists it by hash.
+  [ ] M36E.2a csrc/fiat field code of unverified origin: settle it (vendor genuine
+       fiat-crypto by csrc/fiat/VENDORING.md with checksums and compare, or record it as our
+       own unverified code) and take it out of the library with the Ed25519 link probe (M36E.1).
   [x] M36E.3 ChaCha20-Poly1305 off EverCrypt to the portable Hacl_AEAD_Chacha20Poly1305
        (C2); remove EverCrypt_* files, the *_Simd128/*_Simd256/*_Vec128/*_Vec256 units and
        the umbravox_avx2_begin.h allowlist once nothing reaches them; ISA-baseline rules.
@@ -140,13 +154,14 @@ M36E.MVP — before the production MVP (blocks R3)
        MVP-IMPLEMENTATION-STATUS, M36E.3). Open with every chain: the clean full ./uv test.
   [ ] M36E.4 C3: every HACL* runtime primitive has a non-HACL* oracle compared on the runtime
        path by a registered suite (candidates: the Haskell reference for each; PQClean
-       fips202 for Keccak/SHA-3; fiat-crypto for X25519; CryptoGen C as the charter's middle
+       fips202 for Keccak/SHA-3; Monocypher for X25519 (done, oracle-x25519); CryptoGen C as the charter's middle
        leg), and the provenance registry gains a production role for HACL* that
        ./uv check provenance accepts only with that oracle named.
   [ ] M36E.5 T10 (b): HACL*'s proofs recorded as an upstream assumption in
        test/evidence/formal-proofs/ASSUMPTIONS.md, one entry per HACL* runtime primitive,
        evidence: the vendor check (vendored C = upstream 504c298); assurance-matrix rows.
-       [x] ASSUMPTIONS.md "Upstream assumptions": T10.1-T10.7 (HACL* runtime primitives) and
+       [x] ASSUMPTIONS.md "Upstream assumptions": T10.1-T10.7 (HACL* runtime primitives; T10.8
+           X25519 added with M36E.2) and
            T13.1 (mlkem-native, the weaker category), status RECORDED, entry review open
        [x] ./uv check provenance fails when a primitive with hacl/mlkem-native runtime C has no
            entry there (fault control: deleting T10.6 is reported)
@@ -962,7 +977,7 @@ See: doc/IMPLEMENTATION-PLAN.md, doc/PROJECT-CHARTER.md
   [ ] M36B.5 (after MVP, M36E.BF.5) Keccak/SHA-3 Low*: Impl.Keccak.Low.fst → csrc/extracted/keccak.c
   [ ] M36B.6 (after MVP, M36E.BF.6) HMAC Low*: Impl.HMAC.Low.fst → csrc/extracted/hmac.c
   [ ] M36B.7 (after MVP, M36E.BF.7) HKDF Low*: Impl.HKDF.Low.fst → csrc/extracted/hkdf.c
-  [ ] M36B.8 (after MVP, M36E.BF.8) X25519 Low*: Impl.X25519.Low.fst (uses fiat-crypto field) → csrc/extracted/x25519.c
+  [ ] M36B.8 (after MVP, M36E.BF.8) X25519 Low*: Impl.X25519.Low.fst (field arithmetic our own, or genuine fiat-crypto; csrc/fiat is not fiat-crypto output, M36E.2a) → csrc/extracted/x25519.c
   [ ] M36B.9 (after MVP, M36E.BF.9, unless M36E.1 fails) Ed25519 Low*: Impl.Ed25519.Low.fst → csrc/extracted/ed25519.c
   Note: For each M36B.x, also do M36D.x: move HACL*/fiat-crypto files to contrib/hacl-oracle/
   [ ] M36D.SHA2 HACL* SHA-2 group out of the shipped binaries (after the MVP: M36E.BF.13; under

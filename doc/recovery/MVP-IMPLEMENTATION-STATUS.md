@@ -2413,6 +2413,48 @@ No entry is assurance by itself; the release gate is
   CONNECT support plus GitHub/nixpkgs allowlist, builder proxy environment,
   explicit logged `UMBRAVOX_BUILDER_UNRESTRICTED` bootstrap escape hatch.
 
+### M36E.2 — X25519 on HACL* Hacl_Curve25519_51; the csrc/fiat provenance finding (D06-C, 2026-12-15)
+- `csrc/hacl/bridge_x25519.c` (own) defines `umbravox_x25519` and
+  `umbravox_x25519_base` (the ABI of the generated binding
+  `UmbraVox.Crypto.Generated.FFI.X25519`, unchanged) over the portable
+  `Hacl_Curve25519_51_scalarmult` / `_secret_to_public`; `Hacl_Curve25519_51.c`
+  moved from the test stanza into the library. Ledger entry T10.8.
+- The former runtime ladder `csrc/fiat/bridge_x25519.c` is the test oracle
+  `csrc/oracle/ladder_x25519.c` (symbols `ladder_oracle_*`, no zero-output stub
+  mode); `BridgeX25519.hs` (its unused probe module) is removed. Monocypher's
+  `crypto_x25519` (077a010, compiled from `contrib/oracles/src/monocypher`) is the
+  third-party non-HACL* oracle (D06-C C3). Suite `oracle-x25519` compares the
+  runtime, Monocypher, the ladder and the Haskell reference.
+- **Finding (provenance):** `csrc/fiat/fiat_25519_64.c` is labelled fiat-crypto
+  v0.0.9 output and was documented as Coq-verified, but its functions are
+  `fiat_25519_mul`/`square` (upstream: `carry_mul`/`carry_square`), it has a
+  hand-written `mul64` helper, its carry propagation was fixed by hand
+  (29a6af86), its header calls itself a stub, and no checksum or upstream copy
+  was ever recorded. **Vulnerability:** the runtime X25519 ran on field code of
+  unverified origin under a verified label; the SBOM named it
+  `pkg:github/mit-plv/fiat-crypto@v0.0.9`. **Fix:** the runtime X25519 is HACL*
+  (above); the registry gives the file origin `unverified` (role `link-probe`);
+  the SBOM lists `unverified` files by their own hash and never under the
+  claimed package; docs corrected (VERIFIED-C, charter, CRYPTO-SAFETY, LICENSING,
+  SBOM, the READMEs). Settling it is TODO M36E.2a. **Verified:** provenance and
+  SBOM gates pass; the regenerated SBOM holds `unverified-fiat_25519_64` and no
+  fiat-crypto component.
+- **Verified (dev VM, 2026-12-15):** `./uv build` status 0, no warning in the
+  library (the generator's unused `Word32` import in `FFI/X25519.hs`, exposed when
+  the module recompiled, is removed in CryptoGen and in the committed output);
+  `./uv check generated-drift` passes; `./uv check isa-baseline` OK (451
+  objects, 10 executables; new rules: the X25519 FFI entry points are defined
+  once by the adapter, which references `Hacl_Curve25519_51_*` and no field
+  code or oracle; Monocypher and the ladder only in `umbravox-test`); suites
+  `oracle-x25519` (44 checks: RFC 7748 5.2 and 6.1 vectors and the 1- and
+  1000-iteration values on all four legs, low-order points, 96 edge cases, 300
+  random pairs, 100 base points, length checks), `vectors-x25519`,
+  `differential-fiat-vs-cryptogen`, `ed25519`, `x3dh`, `noise`,
+  `double-ratchet`, `m11-high-pq`, `wycheproof` pass. Its first run failed on
+  vector 2 on all four legs alike: a mistyped constant (one hex digit dropped,
+  which `hexDecode` accepts); the suite now checks the length of every vector
+  constant. A clean full `./uv test` is open (TODO: "Full ./uv test is not green").
+
 ### M36E.3 — ChaCha20-Poly1305 off EverCrypt; no AVX and no cpuid anywhere (D06-C C2, 2026-12-15)
 - `csrc/hacl/bridge_chacha20poly1305.c` calls the portable
   `Hacl_AEAD_Chacha20Poly1305_encrypt/decrypt` directly (same ABI, same
@@ -2634,8 +2676,8 @@ pass; a missing capability is a red gate, not a skip).
    supersedes D06-B for the MVP). Before the MVP: ML-KEM-768 on portable
    mlkem-native (T13, TODO M36E.8); the check that VRF is unreachable (T14,
    M36E.9); the identity store's known weakness stated (T15, M36E.10); the Ed25519 compatibility check and the switch to
-   `Hacl_Ed25519` (or its own extraction); X25519 from fiat-crypto to
-   `Hacl_Curve25519_51`; (done 2026-12-15, M36E.3: ChaCha20-Poly1305 off
+   `Hacl_Ed25519` (or its own extraction); (done 2026-12-15, M36E.2: X25519 from
+   the csrc/fiat ladder to `Hacl_Curve25519_51`); (done 2026-12-15, M36E.3: ChaCha20-Poly1305 off
    EverCrypt to the portable `Hacl_AEAD_Chacha20Poly1305`); a non-HACL* oracle suite for each HACL*
    primitive and the provenance role that requires it (C3); the T10 ledger
    entry; stage 5 of every own chain. **Backfill after the MVP (C5):** our own

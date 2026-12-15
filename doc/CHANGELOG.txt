@@ -1,3 +1,22 @@
+X25519 on portable HACL*; csrc/fiat is not fiat-crypto (M36E.2; 2026-12-15; UNRELEASED)
+- D06-C: the runtime X25519 is HACL*'s Hacl_Curve25519_51 behind the own adapter
+  csrc/hacl/bridge_x25519.c (same umbravox_x25519 ABI); ledger entry T10.8.
+- Oracles: Monocypher crypto_x25519 (077a010, test binary only) and the former runtime
+  ladder (csrc/oracle/ladder_x25519.c); suite oracle-x25519 compares runtime, both
+  oracles and the Haskell reference (RFC 7748 vectors, 1000 iterations, low-order
+  points, edge and random inputs, base points, length checks).
+- Finding: csrc/fiat/fiat_25519_64.c was labelled fiat-crypto v0.0.9 and documented as
+  Coq-verified, but is not fiat-crypto output (function names, a hand-written helper, a
+  hand fix in 29a6af86, no checksum). X25519 ran on it until this change. Registry
+  origin "unverified"; the SBOM lists such files by hash, never as the claimed package;
+  docs corrected. TODO M36E.2a settles it.
+- ISA gate: the X25519 entry points resolve to HACL* through the adapter; Monocypher
+  and the ladder are only in umbravox-test. CryptoGen no longer emits an unused Word32
+  import in FFI/X25519.hs.
+- Verified in the dev VM: build, generated-drift, isa-baseline (451 objects, 10
+  executables), oracle-x25519 and the X25519/X3DH/Noise/ratchet suites. A clean full
+  ./uv test is open.
+
 No EverCrypt, no AVX, no cpuid: ChaCha20-Poly1305 on portable HACL* (M36E.3; 2026-12-15; UNRELEASED)
 - D06-C condition C2: csrc/hacl/bridge_chacha20poly1305.c calls the portable
   Hacl_AEAD_Chacha20Poly1305 directly; the EverCrypt dispatch (AutoConfig2,

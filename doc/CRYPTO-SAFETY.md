@@ -208,18 +208,23 @@ The runtime code of each primitive is listed in `doc/VERIFIED-C.md` section 1.
 Constant time holds for none of the following, which run the Haskell reference
 behind a C link probe:
 
-- Ed25519 (scalar multiplication, signing) and the VRF built on it
-- ML-KEM-768: polynomial arithmetic, NTT, sampling (audit finding M3)
+- Ed25519 (scalar multiplication, signing) and the VRF built on it (the VRF
+  is unreachable from the MVP executables, T14)
 - the AES-256 block function (`UmbraVox.Crypto.Generated.FFI.AES256`): S-box
   lookups by table
 
-Closed only by their extraction (M36B.9, M36B.11, M36B.12) and by switching the
-AES-256 block callers to extracted C.
+Ed25519 moves to HACL*'s `Hacl_Ed25519` if its compatibility check passes
+(M36E.1); the rest closes with their extraction (M36B.9, M36B.11) and by
+switching the AES-256 block callers to extracted C.  ML-KEM-768 no longer
+runs the Haskell reference (audit finding M3): since T13 it runs mlkem-native's
+portable C, whose constant-time behaviour is not proved upstream or here
+(ledger T13.1 records memory safety only).
 
 ### HACL\* constant-time guarantees (interim runtime)
 
-HACL\* is the interim runtime code for SHA-512, ChaCha20, Poly1305, Keccak, HMAC
-and HKDF (and, inside HMAC/HKDF, for SHA-256):
+HACL\* is the interim runtime code for SHA-512, ChaCha20, Poly1305,
+ChaCha20-Poly1305, Keccak, HMAC, HKDF (and, inside HMAC/HKDF, for SHA-256) and,
+since M36E.2, X25519 (`Hacl_Curve25519_51`); portable code only (M36E.3):
 - HACL\* proves secret independence for its primitives with secret integer types
   checked by F\*
 - this applies to the C code only, not to the Haskell FFI marshalling (GHC
@@ -247,12 +252,17 @@ When documentation says "two independent proofs" or "formally verified agreement
 
 ### Current CT status summary
 
-| Primitive | Current CT status | After M38 | After M36B |
+Current runtime (2026-12-15; `doc/VERIFIED-C.md` section 1) and its
+constant-time status.  The table this replaces listed "after M38" values that
+were plans; its X25519 row named fiat-crypto, which the runtime field code
+never was (`doc/VERIFIED-C.md` section 1).
+
+| Primitive | Runtime code | Constant time | Target (M36E.BF) |
 |---|---|---|---|
-| SHA-256/512 | NOT CT (Haskell) | CT via HACL\* | CT via our extracted C |
-| ChaCha20, Poly1305 | NOT CT (Haskell) | CT via HACL\* | CT via our extracted C |
-| Keccak, HMAC, HKDF | NOT CT (Haskell) | CT via HACL\* | CT via our extracted C |
-| X25519, Ed25519 | NOT CT (Haskell) | CT via fiat-crypto | CT via our extracted C |
-| AES-256-GCM | NOT CT (Haskell) | CT via HACL\* AES-GCM | CT via our extracted C |
-| ML-KEM-768 | NOT CT (Haskell) | PENDING M36B.11 | CT via our extracted C |
-| VRF | NOT CT (Haskell) | PENDING M36B.10 | CT via our extracted C |
+| SHA-256, AES-256-GCM | our extracted C | by construction and review, not proved (M36D.CT) | proved (M36E.BF.11) |
+| SHA-512, ChaCha20, Poly1305, ChaCha20-Poly1305, Keccak, HMAC, HKDF | HACL\* portable C | proved upstream (HACL\* secret integers), an upstream assumption (T10) | our extracted C |
+| X25519 | HACL\* `Hacl_Curve25519_51` (M36E.2) | proved upstream, an upstream assumption (T10.8); before M36E.2 the field code was of unverified origin and its constant time was claimed, never shown | our extracted C |
+| ML-KEM-768 | mlkem-native portable C (T13) | not proved upstream or here | our extracted C (M36E.BF.15) |
+| Ed25519 | Haskell reference | NOT CT | HACL\* (M36E.1), then our extracted C |
+| VRF | Haskell reference, unreachable in the MVP executables (T14) | NOT CT | our extracted C (M36E.BF.17) |
+| AES-256 block function | Haskell reference | NOT CT | extracted C |

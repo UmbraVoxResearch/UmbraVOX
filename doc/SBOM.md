@@ -44,7 +44,7 @@ These components end up in the final executable.
 | KaRaMeL krmllib | `csrc/krml/` | Apache-2.0 / MIT | Runtime of the extracted C; one component per C source with its SHA-256 |
 | CryptoGen C | `csrc/generated/*.c` | Apache-2.0 | Our generated C: only the files the library compiles (link-probe stubs); generated files compiled nowhere are not components |
 | HACL* (`hacl-star` 504c298) | `csrc/hacl/` | MIT | F*-verified crypto; `pkg:github/hacl-star/hacl-star@504c298` |
-| fiat-crypto (`v0.0.9`) | `csrc/fiat/` | MIT | Coq-verified field arithmetic; `pkg:github/mit-plv/fiat-crypto@v0.0.9` |
+| `unverified-fiat_25519_64` | `csrc/fiat/fiat_25519_64.c` | none asserted | Labelled fiat-crypto v0.0.9 but not its output (origin `unverified`, found 2026-12-15); listed under its own SHA-256, never as fiat-crypto; the Ed25519 link probe's field code, no runtime use since M36E.2 |
 | ct_helpers.h | `csrc/ct_helpers.h` | Apache-2.0 | Constant-time helpers (our code) |
 | constant_time.c | `csrc/constant_time.c` | Apache-2.0 | Constant-time comparisons (our code) |
 | secure_zero.c | `csrc/secure_zero.c` | Apache-2.0 | Secure memory zeroing (our code) |
@@ -68,7 +68,7 @@ artifact.
 | Cabal | haskell.org | BSD-3-Clause | Haskell build system |
 | F* | Project Everest | Apache-2.0 | Proof language for HACL* |
 | Z3 | Microsoft | MIT | SMT solver for proofs |
-| Coq | Inria | LGPL-2.1-only | Proof assistant for fiat-crypto |
+| Coq | Inria | LGPL-2.1-only | Proof assistant (UmbraVOX's Coq proofs; not linked) |
 | Maven / JDK | Apache / Oracle | GPL-2.0-only WITH Classpath-exception-2.0 | Signal Server build only |
 
 ### 3.3 Test-time Only
@@ -106,8 +106,11 @@ runtime dependencies. The command:
 2. Walks `csrc/generated/` for CryptoGen-generated C sources.
 3. Detects vendored HACL* in `csrc/hacl/` and emits a single `hacl-star`
    component at commit `504c298` (MIT, `pkg:github/hacl-star/hacl-star@504c298`).
-4. Detects vendored fiat-crypto in `csrc/fiat/` and emits a single
-   `fiat-crypto` component at tag `v0.0.9` (MIT, `pkg:github/mit-plv/fiat-crypto@v0.0.9`).
+4. Emits a single `fiat-crypto` component at tag `v0.0.9` (MIT,
+   `pkg:github/mit-plv/fiat-crypto@v0.0.9`) only for a linked row of origin
+   `fiat`; there is none since 2026-12-15.  A linked row of origin `unverified`
+   becomes a component `unverified-<file>` with the file's SHA-256 and no
+   licence or package URL, so a claimed origin never reaches the SBOM.
 5. Parses `tools/go.mod` for Go tool dependencies.
 6. Parses `flake.lock` for pinned Nix inputs.
 7. Emits `build/sbom.cdx.json`.
@@ -120,7 +123,7 @@ All runtime components use one of:
 
 - `Apache-2.0` -- our code (UmbraVOX sources, CryptoGen C)
 - `BSD-3-Clause` -- GHC and its boot libraries
-- `MIT` -- HACL* (`hacl-star` 504c298), fiat-crypto (`v0.0.9`), nixpkgs
+- `MIT` -- HACL* (`hacl-star` 504c298), nixpkgs
 - `Public-domain` -- SQLite
 
 No copyleft licenses appear in the runtime dependency set.

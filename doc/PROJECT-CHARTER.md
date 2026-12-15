@@ -85,7 +85,8 @@ CryptoGen oracle file (`csrc/generated/<prim>.c`) to the extracted file
 | Library | Location | Role |
 |---------|----------|------|
 | HACL* | `csrc/hacl/` → will move to `contrib/hacl-oracle/` | Formally verified C from F*/Low*. Research/differential oracle only; any historical interim integration is not a production release path. |
-| fiat-crypto | `csrc/fiat/` → will move to `contrib/fiat-oracle/` | Coq-extracted field arithmetic. Used as differential oracle for X25519/Ed25519 field operations. |
+| fiat-crypto | not in the tree: `csrc/fiat/fiat_25519_64.c` is labelled fiat-crypto but is not its output (origin `unverified`, found 2026-12-15) | Genuine Coq-extracted field arithmetic, if vendored, would be a differential oracle for X25519/Ed25519 (TODO M36E.4). |
+| Monocypher | `contrib/oracles/src/monocypher` (077a010), compiled into the test suite only | Third-party, non-HACL* X25519 oracle (`oracle-x25519`). |
 | PQClean, pq-crystals | oracle VMs in `contrib/` | Differential oracles for ML-KEM-768. Never in `c-sources`. |
 | CryptoGen output | `csrc/generated/` | Algorithm reference, never production after extraction completes. |
 
@@ -186,11 +187,12 @@ Twelve entries below. Historical M36B numbering differs from current TODO; use t
   `./uv check extracted-drift`), and tested on the runtime path.  Stage 5
   (independent expert review) is open for both.
 - **Third-party C runs the others that have C**: HACL* for SHA-512,
-  ChaCha20, Poly1305, Keccak, HMAC, HKDF (`csrc/hacl/`, vendored from
-  hacl-star 504c298); fiat-crypto for X25519 (`csrc/fiat/`).  Under D06-C
-  (2026-12-15) HACL*'s portable code is the MVP runtime for these and for
-  X25519 (moving from fiat-crypto to `Hacl_Curve25519_51`) and Ed25519 (if
-  compatible); ChaCha20-Poly1305 is the portable `Hacl_AEAD_Chacha20Poly1305`
+  ChaCha20, Poly1305, Keccak, HMAC, HKDF and, since M36E.2, X25519
+  (`Hacl_Curve25519_51`; `csrc/hacl/`, vendored from hacl-star 504c298).
+  Before M36E.2 X25519 ran a ladder over `csrc/fiat` field code that was
+  labelled fiat-crypto but is not its output (origin `unverified`).  Under
+  D06-C (2026-12-15) HACL*'s portable code is the MVP runtime for these and
+  for Ed25519 (if compatible); ChaCha20-Poly1305 is the portable `Hacl_AEAD_Chacha20Poly1305`
   (EverCrypt removed, D06-C C2, M36E.3).  Our own extraction replaces each
   after the MVP at parity.
 - **ML-KEM-768 runs mlkem-native's portable C** (T13, 2026-12-15), replaced
@@ -245,7 +247,7 @@ Twelve entries below. Historical M36B numbering differs from current TODO; use t
 | Assumption ledger | Trust boundary documentation, mechanically checked | 34 active entries (12 more discharged in Coq), `check-assumption-ledger.sh` |
 | Proof hygiene | No hidden trust, no misleading names | check-proof-hygiene.sh, 4 checks, 0 issues |
 | HACL* oracle C | Independent F*/Low*-derived reference | `csrc/hacl/` vendored (hacl-star 504c298); interim runtime for six primitives, test oracle for SHA-256; target: test-only in `contrib/hacl-oracle/` (M36D) |
-| fiat-crypto oracle C | Coq-extracted field arithmetic reference | `csrc/fiat/` vendored; interim runtime for X25519 |
+| fiat-crypto oracle C | Coq-extracted field arithmetic reference | not in the tree (`csrc/fiat/` is of unverified origin, not fiat-crypto output; no runtime use since M36E.2); X25519 oracle is Monocypher (`oracle-x25519`) |
 | CryptoGen oracle C | Deterministic algorithm reference from .spec files | `csrc/generated/`: link-probe stubs compiled; the primitives' oracle C compiled nowhere (M36D.PROV) |
 | Differential testing | Output equivalence on tested inputs (NOT timing) | three implementations for SHA-256; mostly one comparison elsewhere; Ed25519 none independent; target: three-way + Haskell for all (M36D.PROV, M36D.ORACLE) |
 | Side-channel | Constant-time behavior | Not proved for any implementation of ours (M36D.CT); HACL*/fiat-crypto prove it for their own C |

@@ -151,6 +151,7 @@ here. IDs `T10.n`/`T13.n` deliberately do not match the `assume val` table's
 | T10.5 | keccak | `csrc/hacl/Hacl_Hash_SHA3.c` (also FIPS 202 of ML-KEM-768, T13) | as T10.1 | vendor check; FIPS 202 vectors (oracle M36E.4) | M36E.BF.5 | RECORDED per owner decision T10 (2026-12-15); entry review open |
 | T10.6 | hmac | `csrc/hacl/Hacl_HMAC.c` (with HACL*'s SHA-2) | as T10.1 | vendor check; RFC 4231 vectors (oracle M36E.4) | M36E.BF.6 | RECORDED per owner decision T10 (2026-12-15); entry review open |
 | T10.7 | hkdf | `csrc/hacl/Hacl_HKDF.c` | as T10.1 | vendor check; RFC 5869 vectors (oracle M36E.4) | M36E.BF.7 | RECORDED per owner decision T10 (2026-12-15); entry review open |
+| T10.8 | x25519 | `csrc/hacl/Hacl_Curve25519_51.c` (runtime since M36E.2; the fiat-crypto ladder before it) | as T10.1 | vendor check; RFC 7748 5.2/6.1 vectors and the 1000-iteration value; runtime = fiat-crypto oracle = Haskell reference (`oracle-x25519-fiat`) | M36E.BF.8 | RECORDED per owner decision T10 (2026-12-15); entry review open |
 | T13.1 | mlkem768 | `csrc/mlkem-native/mlkem/src/*.c` | mlkem-native CBMC: memory safety and type safety; **functional correctness is not proved upstream or here** (a weaker category than T10, stated as such) | vendor check; Wycheproof on the runtime binding (`vectors-mlkem-kat`); runtime = PQClean = Haskell reference (`oracle-mlkem-pqclean`) | M36E.BF.15 | RECORDED per owner decision T13 (2026-12-15); entry review open; test run pending (M36E.8) |
 
 ## In-body `assume` (not `assume val`)

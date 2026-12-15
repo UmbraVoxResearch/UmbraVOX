@@ -9,7 +9,7 @@
 --
 -- What the FFI path runs (doc/VERIFIED-C.md section 1, 2026-12-15): our
 -- extracted C for SHA-256 and AES-256-GCM, HACL* for SHA-512, HMAC, HKDF,
--- ChaCha20, Poly1305 and Keccak, fiat-crypto for X25519.  Those tests
+-- ChaCha20, Poly1305, Keccak and X25519 (Hacl_Curve25519_51 since M36E.2).  Those tests
 -- compare different code.  The FFI AES-256 block function still runs the
 -- Haskell reference, so testAES256Differential compares a module with
 -- itself and shows nothing (TODO M36D.ORACLE: add an independent oracle).

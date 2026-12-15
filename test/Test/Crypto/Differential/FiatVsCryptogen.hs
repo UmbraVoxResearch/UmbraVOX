@@ -1,8 +1,10 @@
 -- SPDX-License-Identifier: Apache-2.0
 {-# LANGUAGE OverloadedStrings #-}
--- | fiat-crypto vs CryptoGen differential test.
--- Tests that fiat-crypto Ed25519/X25519 field arithmetic matches
--- CryptoGen oracle output on shared test vectors.
+-- | Ed25519/X25519 differential test (suite name kept from M13.15.6).
+-- Compares the Haskell references with the runtime FFI and with the HACL*
+-- Ed25519 test oracle on shared vectors.  No fiat-crypto code is involved:
+-- the csrc/fiat field code is not fiat-crypto output (csrc/PROVENANCE.tsv,
+-- origin unverified) and X25519 runs HACL* since M36E.2.
 -- Phase 1: smoke tests (always run, no VM needed)
 -- Phase 2: full differential (activates after M13.15.4-5 wiring)
 --
@@ -28,8 +30,9 @@ import Numeric (showHex)
 import Test.Util (checkPropertyIO, nextBytes, nextBytesRange, nextWord32)
 
 -- Haskell reference implementations.  What the FFI modules below run
--- (doc/VERIFIED-C.md section 1): FFI.X25519 is the fiat-crypto C bridge,
--- different code from UmbraVox.Crypto.Curve25519; FFI.Ed25519Extended calls
+-- (doc/VERIFIED-C.md section 1): FFI.X25519 is HACL*'s Hacl_Curve25519_51
+-- since M36E.2 (the fiat-crypto ladder before it, now the test oracle of
+-- suite oracle-x25519-fiat), different code from UmbraVox.Crypto.Curve25519; FFI.Ed25519Extended calls
 -- UmbraVox.Crypto.Ed25519 itself, so its "cross" checks compare a module
 -- with itself.  The independent Ed25519 is HACL*'s, below (M36D.ORACLE).
 import qualified UmbraVox.Crypto.Ed25519 as Ed25519
@@ -208,25 +211,25 @@ testX25519DHVectors = do
         expected = hexToBS "4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742"
     r1 <- case X25519.x25519 alice_sk bob_pk of
         Nothing -> do
-            putStrLn "  FAIL: X25519/fiat/rfc7748-alice (returned Nothing)"
+            putStrLn "  FAIL: X25519/reference/rfc7748-alice (returned Nothing)"
             return False
-        Just actual -> check "X25519/fiat" "rfc7748-alice" expected actual
+        Just actual -> check "X25519/reference" "rfc7748-alice" expected actual
     -- Bob scalar + Alice's public key → same shared secret
     let bob_sk   = hexToBS "5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb"
         alice_pk = hexToBS "8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a"
     r2 <- case X25519.x25519 bob_sk alice_pk of
         Nothing -> do
-            putStrLn "  FAIL: X25519/fiat/rfc7748-bob (returned Nothing)"
+            putStrLn "  FAIL: X25519/reference/rfc7748-bob (returned Nothing)"
             return False
-        Just actual -> check "X25519/fiat" "rfc7748-bob" expected actual
+        Just actual -> check "X25519/reference" "rfc7748-bob" expected actual
     -- Basepoint scalar multiplication (public key generation)
     let scalar   = hexToBS "77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a"
         pk_exp   = hexToBS "8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a"
     r3 <- case X25519.x25519 scalar X25519.x25519Basepoint of
         Nothing -> do
-            putStrLn "  FAIL: X25519/fiat/basepoint-mul (returned Nothing)"
+            putStrLn "  FAIL: X25519/reference/basepoint-mul (returned Nothing)"
             return False
-        Just actual -> check "X25519/fiat" "basepoint-mul" pk_exp actual
+        Just actual -> check "X25519/reference" "basepoint-mul" pk_exp actual
     return (r1 && r2 && r3)
 
 -- ── Phase 1: Field operation mathematical property tests ─────────────
@@ -340,11 +343,11 @@ testEd25519HaclOracle = do
         let (q, r) = i `divMod` 8
         in BS.take q bs <> BS.singleton (complementBit (BS.index bs q) r) <> BS.drop (q + 1) bs
 
--- | Cross-check X25519 DH: Haskell reference vs the FFI path (the fiat-crypto C bridge)
--- vs CryptoGen FFI oracle, bit-exact on RFC 7748 vectors.
+-- | Cross-check X25519 DH: Haskell reference vs the runtime FFI path
+-- (HACL* Hacl_Curve25519_51 since M36E.2), bit-exact on RFC 7748 vectors.
 testX25519FFICross :: IO Bool
 testX25519FFICross = do
-    putStrLn "  [X25519 FFI cross] fiat-crypto ref vs CryptoGen oracle"
+    putStrLn "  [X25519 FFI cross] Haskell reference vs runtime FFI (HACL*)"
     let alice_sk = hexToBS "77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a"
         bob_pk   = hexToBS "de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f"
         bob_sk   = hexToBS "5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb"

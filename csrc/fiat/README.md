@@ -1,54 +1,43 @@
-# csrc/fiat — fiat-crypto Verified Field Arithmetic (Third-Party, INTERIM Production)
+# csrc/fiat — field code of UNVERIFIED origin (labelled fiat-crypto; not its output)
 
-## Status
+## Status (2026-12-15, M36E.2)
 
-fiat-crypto is the INTERIM production field arithmetic of X25519 only
-(`fiat_25519_64.c` through `bridge_x25519.c`; `bridge_ed25519.c` is a link probe,
-Ed25519 runs the Haskell reference; registry: `csrc/PROVENANCE.tsv`). Owner decision
-D06-C (2026-12-15) replaces it with HACL*'s `Hacl_Curve25519_51` before the MVP
-(TODO M36E.2), after which fiat-crypto is a test oracle only; our own extraction of
-X25519 replaces HACL* after the MVP (M36E.BF.8).
+**Finding.** `fiat_25519_64.c` is labelled fiat-crypto v0.0.9 output (its header
+quotes a generator command line for `carry_mul carry_square ...`), but it is not
+that output: its functions are named `fiat_25519_mul` and `fiat_25519_square`
+where fiat-crypto's are `fiat_25519_carry_mul` and `fiat_25519_carry_square`; it
+has a hand-written `mul64` helper; its carry propagation was fixed by hand in
+29a6af86 ("fix(crypto): correct fiat_25519 carry propagation"); `fiat_25519_64.h`
+introduces itself as "STUB — replace with vendored fiat-crypto distribution";
+and no checksum file or upstream copy was ever recorded (the `SHA256SUMS` step of
+`VENDORING.md` was never done).  **Consequence.** Until M36E.2, X25519 ran a ladder
+over this code, and the documentation called it "third-party verified field
+code" and "Coq-verified": that was false.  **Fix.** M36E.2 (owner decision D06-C)
+moved the runtime X25519 to HACL*'s `Hacl_Curve25519_51` (`csrc/hacl/bridge_x25519.c`)
+and the registry gives this file origin `unverified`; the SBOM lists it under its
+own hash, not as fiat-crypto.  **Verified:** `./uv check provenance` and the ISA
+gate (the X25519 adapter may not reference `fiat_*`).
 
-**Intended final state**: Our own formally-extracted C in `csrc/extracted/` will replace
-fiat-crypto in production. fiat-crypto will then move to `contrib/fiat-oracle/` and serve
-as a differential oracle.
+What remains here:
+- `fiat_25519_64.c`: role `link-probe` in `csrc/PROVENANCE.tsv`: the field code of
+  `bridge_ed25519.c` (a link probe; Ed25519 runs the Haskell reference) and of
+  the test oracle `csrc/oracle/ladder_x25519.c` (the former runtime ladder, a leg
+  of suite `oracle-x25519` beside Monocypher and the Haskell reference).
+- `bridge_ed25519.c`: the Ed25519 link probe (TODO M36E.1 replaces it).
 
-**Do not add production callers** to fiat-crypto directly. All callers go through
-`src/UmbraVox/Crypto/Generated/FFI/<prim>.hs` which CryptoGen generates to call the
-appropriate bridge function.
+Genuine fiat-crypto, if vendored by `VENDORING.md` with its checksums, would be a
+differential oracle (TODO M36E.4); it is not in the tree.
 
-## Third-party provenance
+## Third-party provenance (as claimed, not shown)
 
-fiat-crypto is developed by MIT PLV. It is NOT our code.
+fiat-crypto is developed by MIT PLV.
 - Upstream: https://github.com/mit-plv/fiat-crypto
 - C output directory: `fiat-c/src/`
 - License: MIT
 - Formal basis: field axioms proved in Coq, C extracted automatically
 
-The same C output is used by BoringSSL, the Go standard library
-(`crypto/internal/edwards25519/field`), and the Linux kernel
-(`lib/crypto/curve25519-hacl.c`).
-
-## Primitives covered (interim production)
-
-The following primitives use fiat-crypto C as interim production:
-- Ed25519 (field arithmetic over GF(2^255-19) for sign/verify)
-- X25519 (scalar multiplication over Curve25519)
-
-[SHA-256, SHA-512, ChaCha20, Poly1305, Keccak/SHA-3, HMAC, HKDF use csrc/hacl/ instead]
-
-## Differential oracle role
-
-fiat-crypto output is compared against:
-1. CryptoGen-generated C (csrc/generated/<prim>.c)
-2. Haskell reference implementation (src/UmbraVox/Crypto/<prim>.hs)
-
-Any divergence between the three is a bug.
-
-## Migration plan
-
-See doc/IMPLEMENTATION-PLAN.md M36B for the KaRaMeL extraction plan. As each primitive
-gets our own extracted C, its fiat-crypto files will move to contrib/fiat-oracle/.
+None of this applies to the code in this directory until it is replaced by
+genuine fiat-crypto output (see the finding above).
 
 ## What fiat-crypto provides
 

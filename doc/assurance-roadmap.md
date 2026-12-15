@@ -33,8 +33,8 @@ What the production MVP requires and the tree does not yet have:
   its single-HKDF passphrase key, an accepted known weakness (T15). The
   portable HACL* runtime that D06-C allows for the other primitives still
   lacks its independent oracles and provenance role (C3); EverCrypt is out
-  of ChaCha20-Poly1305 (C2, M36E.3); X25519 runs fiat-crypto,
-  which D06-C replaces with `Hacl_Curve25519_51` (runtime map:
+  of ChaCha20-Poly1305 (C2, M36E.3); X25519 runs `Hacl_Curve25519_51`
+  (M36E.2; before it, field code of unverified origin labelled fiat-crypto) (runtime map:
   `doc/VERIFIED-C.md` section 1). Our own extraction of all twelve
   continues after the MVP.
 - The independent review (WP-15, MVP-11) has not taken place.

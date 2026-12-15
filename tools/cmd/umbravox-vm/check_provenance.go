@@ -32,7 +32,8 @@ type provRow struct {
 
 var (
 	provOrigins = map[string]bool{"extracted": true, "adapter": true, "krmllib": true,
-		"cryptogen": true, "hacl": true, "fiat": true, "pqclean": true, "mlkem-native": true, "own": true, "unverified": true}
+		"cryptogen": true, "hacl": true, "fiat": true, "pqclean": true, "mlkem-native": true, "monocypher": true,
+		"own": true, "unverified": true}
 	provRoles = map[string]bool{"runtime": true, "link-probe": true, "test-oracle": true, "unused": true}
 )
 

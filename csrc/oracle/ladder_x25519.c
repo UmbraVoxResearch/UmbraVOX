@@ -1,42 +1,28 @@
 /* SPDX-License-Identifier: Apache-2.0
  *
- * UmbraVOX bridge: wires fiat-crypto GF(2^255-19) field ops to Ed25519/X25519.
- * Third-party dependency: fiat-crypto (MIT). See contrib/oracles/THIRD_PARTY_LICENSES.md.
+ * csrc/oracle/ladder_x25519.c — TEST ORACLE: an RFC 7748 Montgomery ladder
+ * over the field code in csrc/fiat/fiat_25519_64.c.
  *
- * csrc/fiat/bridge_x25519.c — FFI bridge: fiat-crypto field ops -> X25519
+ * Role (csrc/PROVENANCE.tsv): test-oracle.  Compiled into the umbravox-test
+ * executable only, never into the library or a shipped executable
+ * (./uv check provenance and scripts/check-isa-baseline.sh enforce both).
  *
- * This file maps the formally-verified fiat-crypto GF(2^255-19) field arithmetic
- * to the X25519 Diffie-Hellman function (RFC 7748 Section 5).
+ * History: until M36E.2 (owner decision D06-C, 2026-12-15) this file was
+ * csrc/fiat/bridge_x25519.c and its umbravox_x25519 was the runtime X25519.
+ * The runtime is now HACL*'s portable Hacl_Curve25519_51 behind
+ * csrc/hacl/bridge_x25519.c.
  *
- * VENDOR_PENDING: fiat_25519_64.c / fiat_25519_64.h must be vendored into
- * csrc/fiat/ before this file is active.  Until then every function body is a
- * clearly-labelled stub that compiles and links so the rest of the build is
- * never broken by the missing vendor step.
+ * What this is NOT: fiat-crypto.  The ladder is hand-written UmbraVOX code,
+ * and the field code under it is labelled fiat-crypto v0.0.9 output but is
+ * not (function names, a hand-written helper and a hand fix of its carry
+ * propagation; csrc/PROVENANCE.tsv origin "unverified").  It is one of the
+ * legs of suite oracle-x25519, beside Monocypher's crypto_x25519 (the
+ * third-party, non-HACL* oracle) and the Haskell reference.
  *
- * Naming contract
- * ---------------
- * Public symbols use the "umbravox_x25519_" prefix.  The same fiat-crypto
- * field primitives used in bridge_ed25519.c are used here:
- *
- *   fiat_25519_mul(out, a, b)
- *   fiat_25519_square(out, a)
- *   fiat_25519_add(out, a, b)
- *   fiat_25519_sub(out, a, b)
- *   fiat_25519_opp(out, a)
- *   fiat_25519_to_bytes(out, a)
- *   fiat_25519_from_bytes(out, in)
- *   fiat_25519_carry(out, a)
- *   fiat_25519_selectznz(out, cond, a, b)
- *
- * Relationship to x25519.c
- * -------------------------
- * The CryptoGen-generated csrc/generated/x25519.c declares every Montgomery
- * ladder variable as uint32_t = 0 with a /* preprocessing: ... * / comment.
- * This bridge implements the concrete ladder using fiat-crypto field ops.
- * The two files are kept separate for the same reason as the Ed25519 pair:
- *
- *   x25519.c         -- CryptoGen output, auto-regenerated, DO NOT EDIT
- *   bridge_x25519.c  -- human-maintained bridge, edit here
+ * Symbols: ladder_oracle_x25519, ladder_oracle_x25519_base and
+ * ladder_oracle_x25519_link_probe.  There is no stub mode (the bridge once
+ * returned all-zero output when the field code was missing, which an oracle
+ * must never do).
  *
  * Montgomery ladder algorithm
  * ----------------------------
@@ -79,11 +65,7 @@
 #include <stddef.h>
 #include <string.h>
 
-#ifdef FIAT_VENDORED
-#  include "fiat_25519_64.h"
-#else
-typedef uint64_t fiat_25519_felem[5];
-#endif /* FIAT_VENDORED */
+#include "fiat_25519_64.h"
 
 /* -------------------------------------------------------------------------
  * Internal helpers (same pattern as bridge_ed25519.c)
@@ -99,7 +81,6 @@ static inline void fe_set_small_x25519(fiat_25519_felem out, uint64_t v) {
     out[1] = out[2] = out[3] = out[4] = 0;
 }
 
-#ifdef FIAT_VENDORED
 
 /* -------------------------------------------------------------------------
  * Scalar clamping per RFC 7748 §5
@@ -156,7 +137,7 @@ static void x25519_fe_inv(fiat_25519_felem out,
 }
 
 /* -------------------------------------------------------------------------
- * umbravox_x25519 — RFC 7748 §5 X25519 function
+ * ladder_oracle_x25519 — RFC 7748 §5 X25519 function
  *
  * Computes the X25519 shared secret.
  *
@@ -172,9 +153,9 @@ static void x25519_fe_inv(fiat_25519_felem out,
  *   clamped, k, u, x_1, x_2..nz2 ladder state, final_x2, z2_inv, result,
  *   output.
  * --------------------------------------------------------------------- */
-void umbravox_x25519(uint8_t out[32],
-                     const uint8_t scalar[32],
-                     const uint8_t u_in[32]) {
+void ladder_oracle_x25519(uint8_t out[32],
+                        const uint8_t scalar[32],
+                        const uint8_t u_in[32]) {
     /* Constant a24 = 121666 */
     fiat_25519_felem a24;
     fe_set_small_x25519(a24, 121666);
@@ -293,53 +274,22 @@ void umbravox_x25519(uint8_t out[32],
 }
 
 /* -------------------------------------------------------------------------
- * umbravox_x25519_base — scalar multiplication against Curve25519 basepoint
+ * ladder_oracle_x25519_base — scalar multiplication against Curve25519 basepoint
  *
  * Equivalent to X25519(scalar, 9) per RFC 7748 §6.1 — uses u=9, the
  * standard Curve25519 basepoint u-coordinate.
  * --------------------------------------------------------------------- */
-void umbravox_x25519_base(uint8_t out[32], const uint8_t scalar[32]) {
+void ladder_oracle_x25519_base(uint8_t out[32], const uint8_t scalar[32]) {
     static const uint8_t basepoint_u[32] = {
         9, 0, 0, 0, 0, 0, 0, 0,
         0, 0, 0, 0, 0, 0, 0, 0,
         0, 0, 0, 0, 0, 0, 0, 0,
         0, 0, 0, 0, 0, 0, 0, 0
     };
-    umbravox_x25519(out, scalar, basepoint_u);
+    ladder_oracle_x25519(out, scalar, basepoint_u);
 }
 
-#endif /* FIAT_VENDORED */
-
-/* -------------------------------------------------------------------------
- * Link probe (always compiled)
- *
- * Returns:
- *   2 — fiat-crypto vendored and bridge fully functional
- *   1 — stub mode (VENDOR_PENDING)
- * --------------------------------------------------------------------- */
-int bridge_x25519_link_probe(void) {
-#ifdef FIAT_VENDORED
+/* Link probe of the oracle: 2 = the ladder is compiled in (always). */
+int ladder_oracle_x25519_link_probe(void) {
     return 2;
-#else
-    return 1; /* VENDOR_PENDING */
-#endif
 }
-
-/* -------------------------------------------------------------------------
- * Stub symbols when FIAT_VENDORED is not defined.
- * --------------------------------------------------------------------- */
-#ifndef FIAT_VENDORED
-
-void umbravox_x25519(uint8_t out[32],
-                     const uint8_t scalar[32],
-                     const uint8_t u_in[32]) {
-    (void)scalar; (void)u_in;
-    memset(out, 0, 32);
-}
-
-void umbravox_x25519_base(uint8_t out[32], const uint8_t scalar[32]) {
-    (void)scalar;
-    memset(out, 0, 32);
-}
-
-#endif /* !FIAT_VENDORED */

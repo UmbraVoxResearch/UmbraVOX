@@ -10,7 +10,7 @@ All tests run inside VMs unless `--direct` is explicitly used.
 | L0 | Unit (fast gate) | `./uv test` | Required gate: core crypto, protocol, chat, storage. Runs on every build. | ~5 min | Yes |
 | L1 | Named suites | `./uv test <suite>` | Individual module group (15 suites: core-crypto, core-network, core-chat, core-tui, core-tools, tcp, fault, recovery, tui-sim, integrity, mdns, deferred, differential, soak). | 2-10 min | Yes |
 | L1 | All suites | `./uv test all` | Every named suite sequentially in a single VM session. Complete unit coverage. | ~30 min | Yes |
-| L2 | Differential | `./uv test differential` | Runtime C behind the FFI (extracted, HACL*, fiat) vs the Haskell reference; the AES-256 block test compares the Haskell reference with itself (TODO M36D.ORACLE). | ~5 min | Yes |
+| L2 | Differential | `./uv test differential` | Runtime C behind the FFI (extracted, HACL*, mlkem-native) vs the Haskell reference; the AES-256 block test compares the Haskell reference with itself (TODO M36D.ORACLE). | ~5 min | Yes |
 | L4 | Soak | `./uv test soak` | Long-running stress test. Message throughput, memory stability, key rotation under load. | ~2 hr | Yes |
 | L5 | Fuzz | `./uv fuzz [differential\|afl]` | Fuzzing harnesses. Differential fuzzing against oracle. AFL++ coverage-guided fuzzing. | Unbounded | Yes |
 | L6 | Formal verification | `./uv verify` | F* verification of 24 spec modules. Checks type safety, protocol correctness, crypto properties. | ~1 hr | Yes |
