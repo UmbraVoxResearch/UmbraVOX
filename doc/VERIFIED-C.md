@@ -7,8 +7,9 @@
 UmbraVOX C code comes from multiple sources with distinct trust properties.
 The architecture distinguishes **interim production** (what runs today), **MVP
 production** under owner decision D06-C (2026-12-15: our extracted C for
-AES-256-GCM, SHA-256, VRF, ML-KEM-768 and scrypt; HACL*'s portable `Hacl_*` C,
-each with an independent non-HACL* oracle, for the other primitives), **target
+AES-256-GCM, SHA-256, VRF and scrypt; mlkem-native's portable C for ML-KEM-768,
+T13, memory safety proved and correctness tested; HACL*'s portable `Hacl_*` C
+for the other primitives; each third-party one with an independent oracle), **target
 production** (our own extracted C for all twelve, the backfill after the MVP,
 TODO M36E.BF, each replacing HACL* only at parity), and **differential
 oracles** (never production; used for cross-checking).

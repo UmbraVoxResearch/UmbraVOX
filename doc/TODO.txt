@@ -4,8 +4,9 @@ Recovery priority: doc/SECURE-MVP.md and doc/recovery/EXECUTION-AND-ACCEPTANCE.m
 (core MVP-00–11 plus MVP-ID, MVP-NET, MVP-GRP and MVP-CR gates).
 Owner D01–D11 approved; follow T01–T08 technical decision register. DHT, groups,
 encrypted durable identity mandatory for MVP; cryptography per D06-C (2026-12-15):
-own extraction chains for AES-256-GCM, SHA-256, VRF, ML-KEM-768, scrypt before MVP,
-portable HACL* with independent oracles for the rest, all twelve own after MVP (M36E).
+own extraction chains for AES-256-GCM, SHA-256, VRF, scrypt before MVP, portable
+mlkem-native for ML-KEM-768 (T13), portable HACL* for the rest, each third-party one with
+independent oracles; all twelve own after MVP (M36E).
 DHT-NET:M24.4 is distinct from CI:M24.4. Continue all original goals after MVP
 per doc/recovery/POST-MVP.md; preserve every active/deferred item.
 Existing IDs and history
@@ -123,10 +124,24 @@ M36E.MVP — before the production MVP (blocks R3)
        Then the full F* gate, extracted-drift, provenance, isa-baseline, ./uv test, ./uv check.
        - [ ] a gate that fails when a module of ours has the name of a module in a vendored
              F* tree (contrib/oracles/src/hacl-star, any later one)
-  [ ] M36B.11 VRF and M36B.12 ML-KEM-768 (with D3): our own five-stage chains (C1)
+  [ ] M36E.8 T13: ML-KEM-768 runtime on mlkem-native portable C for the MVP (owner 2026-12-15;
+       evaluation doc/recovery/ML-KEM-PROVIDER-EVALUATION.md)
+       - [ ] vendor mlkem-native_ml-kem-768_ref (upstream d2cae2be) into its own csrc/
+             directory with a vendor check against upstream (as csrc/hacl), never compiled from
+             the liboqs oracle tree; no assembly, no AVX, no dispatch; ISA-baseline rules
+       - [ ] its FIPS 202 dependency: portable code only (HACL* SHA-3 or mlkem-native's own
+             fips202, decided and recorded with evidence)
+       - [ ] FFI.MLKEM768 switched from the Haskell reference to it; the link probe removed
+       - [ ] oracles on the runtime path: FIPS 203 vectors, Wycheproof, byte-exact against
+             PQClean (oracle-mlkem-pqclean) and the Haskell reference; D3 negative tests
+       - [ ] ledger entries: upstream CBMC memory-safety proofs (T10-style); functional
+             correctness by testing (not proved); constant time by design and valgrind only
+       - [ ] provenance rows (origin mlkem-native), SBOM, assurance matrix row stating the
+             weaker category, threat model A25
+  [ ] M36B.11 VRF (with the T11 interface): our own five-stage chain (C1)
   [ ] MVP-CR-04 / T02 scrypt: our own five-stage chain
-  [ ] Stage 5 (outside review) of every own chain: AES-256-GCM, SHA-256, VRF, ML-KEM-768,
-       scrypt (owner; recorded open until done)
+  [ ] Stage 5 (outside review) of every own chain: AES-256-GCM, SHA-256, VRF, scrypt
+       (owner; recorded open until done)
 
 M36E.BF — backfill after the MVP (owner requirement; parity rule C4, tracking rule C5)
   Parity, for every swap below: constant-time property proved (M36D.CT), the charter's
@@ -149,7 +164,7 @@ M36E.BF — backfill after the MVP (owner requirement; parity rule C4, tracking 
                  our extraction implements the same interface modules; VRF and scrypt proofs
                  unchanged; any ledger entry for an unproved bridging lemma discharged
   [ ] M36E.BF.11 constant-time proof of the MVP's own chains (SHA-256, AES-256-GCM, VRF,
-                 ML-KEM-768, scrypt) if not reached before the MVP (M36D.CT)
+                 scrypt) if not reached before the MVP (M36D.CT)
   [ ] M36E.BF.12 T10 (a): re-verify the HACL* F* sources at the vendored pin in the dev VM
                  and check their KaRaMeL output equals the vendored C, for every HACL*
                  primitive still in the runtime
@@ -158,6 +173,8 @@ M36E.BF — backfill after the MVP (owner requirement; parity rule C4, tracking 
                  HACL* symbols outside umbravox-test
   [ ] M36E.BF.14 the charter's twelve rows complete as our own in the assurance matrix,
                  then the rest of POST-MVP.md (R4-R6)
+  [ ] M36E.BF.15 ML-KEM-768        (M36B.12, with D3) replaces mlkem-native (T13; owner: "in
+                 the end I want to use our own after MVP"); mlkem-native then a test oracle
 
 ================================================================================
 UVX-SEC-001: CRYPTOGRAPHIC ORACLE TEST ASSURANCE FAILURE (2026-12-13)
@@ -965,7 +982,7 @@ See: doc/IMPLEMENTATION-PLAN.md, doc/PROJECT-CHARTER.md
 [ ] PHASE 5: Advanced Primitives (dev VM, after Phase 4 complete)
   [ ] M36B.10 AES-256-GCM: Vale evaluation + Impl.AES256GCM.Low.fst → csrc/extracted/aes256gcm.c
   [ ] M36B.11 (before MVP, D06-C C1) VRF: Impl.VRF.Low.fst composing Ed25519 + SHA-512 (HACL*'s until BF.10, T11) → csrc/extracted/vrf.c
-  [ ] M36B.12 (before MVP, D06-C C1) ML-KEM-768: Impl.MLKEM768.Low.fst (blocked on M37) → csrc/extracted/mlkem768.c
+  [ ] M36B.12 (after MVP, M36E.BF.15; T13) ML-KEM-768: Impl.MLKEM768.Low.fst (blocked on M37) → csrc/extracted/mlkem768.c
        ASSURANCE_PENDING until this completes; 8-16 person-weeks, pioneering work
 
 [ ] PHASE 6: Full Validation (all phases complete)

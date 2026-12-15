@@ -23,8 +23,9 @@ Research preview only; do not deploy for sensitive use.
 The owner-approved production MVP requires decentralized DHT and optional private
 rendezvous, persistent verified identities/contacts, direct and group live text,
 and verified cryptography under owner decision D06-C: our own extracted code for
-AES-256-GCM, SHA-256, VRF, ML-KEM-768 and scrypt, HACL*'s portable verified C for
-the other primitives until our own extraction of each replaces it after the MVP.
+AES-256-GCM, SHA-256, VRF and scrypt, HACL*'s portable verified C for most other
+primitives and mlkem-native's portable C for ML-KEM-768, until our own extraction
+of each replaces it after the MVP.
 No other third-party production crypto; discovery
 initially off, no mandatory central service. Development continues after MVP; see
 [full continuation roadmap](doc/recovery/POST-MVP.md). For implementation scope,

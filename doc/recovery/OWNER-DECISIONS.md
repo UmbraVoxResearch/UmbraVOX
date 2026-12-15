@@ -10,7 +10,7 @@ Recorded 2026-12-03, owner selections in the recovery conversation. D01-C was ex
 | D04-A | APPROVED | Live text only, memory-only conversations including group messages; no offline mailbox/history/session persistence. |
 | D05-B | APPROVED | Self-hostable private rendezvous and optional project-operated opt-in service; no public searchable directory. Service deployment requires separate ops acceptance. |
 | D06-B | SUPERSEDED 2026-12-15 by D06-C for the production MVP; its goal (all twelve our own) continues after MVP under D06-C and D11 | All twelve charter primitives complete five-stage proof-to-runtime chain and expert review BEFORE production MVP. No interim third-party production crypto exception. |
-| D06-C | APPROVED 2026-12-15 | HACL*-first to the production MVP, our own extraction of all twelve after it. Before MVP: HACL*'s portable verified C runs the primitives it covers; our own five-stage chain for AES-256-GCM and SHA-256 (in place), VRF and ML-KEM-768. After MVP: our own extraction of every primitive, each replacing HACL* only at parity. Conditions C1–C6 and record: section "D06-C" below. |
+| D06-C | APPROVED 2026-12-15 | HACL*-first to the production MVP, our own extraction of all twelve after it. Before MVP: HACL*'s portable verified C runs the primitives it covers; our own five-stage chain for AES-256-GCM and SHA-256 (in place), VRF and scrypt; ML-KEM-768 runs portable mlkem-native C (T13, same day). After MVP: our own extraction of every primitive, each replacing the third-party code only at parity. Conditions C1–C6, T10–T13 and record: section "D06-C" below. |
 | D07-A | APPROVED | Linux x86-64 terminal application first. Other original targets retained for future milestones. |
 | D08-A | APPROVED | Retain independently reviewed hybrid establishment and Double Ratchet. Corrections versioned; no implicit change in security properties. |
 | D09-A | APPROVED | Lean complementary system assurance, parallel development; not a new MVP release dependency by itself. Existing charter proofs required. |
@@ -86,7 +86,8 @@ after MVP so we can backfill and meet all original goals."*
 | SHA-512, ChaCha20, Poly1305, ChaCha20-Poly1305, Keccak/SHA-3, HMAC, HKDF | HACL* portable C (`Hacl_*`, hacl-star 504c298) | ours, at parity (C4) |
 | X25519 | HACL* `Hacl_Curve25519_51` (replaces the fiat-crypto field code) | ours, at parity |
 | Ed25519 | HACL* `Hacl_Ed25519`, **if** the compatibility check passes: RFC 8032 vectors, our strict verification rules (canonical encodings, small-order and malleability rejection as the protocol requires) and the extended-key use of VRF/stealth. If it fails, Ed25519 is our own extraction before MVP | ours, at parity |
-| VRF, ML-KEM-768 | ours, five-stage chain before MVP (C1) | ours |
+| VRF | ours, five-stage chain before MVP (C1) | ours |
+| ML-KEM-768 | mlkem-native portable C (`_ref`, upstream `d2cae2be`), T13: memory safety proved, functional correctness tested, recorded as a weaker assurance category | ours (M36B.12), at parity (C4) |
 | scrypt (T02) | ours before MVP (T02 unchanged) | ours |
 
 Conditions (binding):
@@ -94,7 +95,10 @@ Conditions (binding):
 - **C1.** VRF and ML-KEM-768 are our own extractions before MVP: no verified
   alternative is vendored, and their runtime today is the variable-time
   Haskell reference. D3 (the FIPS 203 key check) is carried by the ML-KEM
-  extraction.
+  extraction. *Amended for ML-KEM-768 by T13 (owner, the same day): its MVP
+  runtime is mlkem-native, whose portable C has the D3 check; VRF stays our
+  own before the MVP; our own ML-KEM-768 extraction, with D3, moves to the
+  backfill.*
 - **C2.** HACL* runs only through its portable `Hacl_*` code: no EverCrypt
   dispatch, no cpuid selection, no vectorised variants (`*_Simd128`,
   `*_Simd256`, `*_Vec128`, `*_Vec256`), consistent with T09.
@@ -117,8 +121,9 @@ Conditions (binding):
   and recorded: T10 below.
 
 Unchanged: the Haskell references are never production code; no other
-third-party production crypto (fiat-crypto, liboqs, PQClean, OpenSSL and the
-like stay oracles); stages 1–5 of the charter for our own extractions; D11.
+third-party production crypto (fiat-crypto, liboqs as a library, PQClean,
+OpenSSL and the like stay oracles; mlkem-native runs only under T13);
+stages 1–5 of the charter for our own extractions; D11.
 
 **Decided under D06-C (owner, 2026-12-15, each chosen from the options
 below with the agent's recommendation):**
@@ -178,6 +183,40 @@ below with the agent's recommendation):**
   documents follow; the full F* gate and every gate after it are re-run. A
   gate fails on any future collision between our modules and a vendored
   tree.
+
+### T13 — ML-KEM-768 for the MVP (DECIDED 2026-12-15)
+
+Evaluation: `ML-KEM-PROVIDER-EVALUATION.md` (mlkem-native and libcrux,
+with sources). The owner asked for it with the direction *"Evaluate, then
+decide. But in the end I want to use our own after MVP"*, and chose
+mlkem-native for the MVP after reading that neither candidate meets the
+bar on which HACL* was admitted. Not chosen: our own extraction before the
+MVP (agent recommendation; 15 to 30 working days); libcrux (correctness
+proof against a specification shown wrong in 2026, ePrint 2026/192; C
+behind an unverified Rust-to-C step).
+
+Binding:
+
+- **Code.** mlkem-native's portable C only (`mlkem-native_ml-kem-768_ref`,
+  upstream commit `d2cae2be522a67bfae26100fdb520576f1b2ef90`; Apache-2.0
+  OR ISC OR MIT), vendored into its own `csrc/` directory under a vendor
+  check against upstream like HACL*'s, never compiled from inside the
+  liboqs oracle tree. No assembly, no AVX, no dispatch (T09). The FIPS 203
+  section 7.2 key check (`mlk_kem_check_pk`) satisfies D3 for the MVP.
+- **Assurance category, stated wherever ML-KEM's assurance is stated:**
+  memory safety, type safety and absence of undefined behaviour proved by
+  upstream's CBMC proofs (64-bit); functional correctness **not proved**,
+  established by tests: FIPS 203 vectors, Wycheproof, and the runtime
+  compared byte for byte with PQClean ml-kem-768/clean and with our Haskell
+  reference (C3; PQClean and mlkem-native share the pq-crystals lineage,
+  so the Haskell reference, written from the standard, is the independent
+  leg); constant time by design and upstream's valgrind tests, not proved.
+  Recorded as assumptions in the ledger (CBMC proofs as upstream evidence,
+  T10-style; correctness by testing) and in threat model A25 and the
+  assurance matrix.
+- **After the MVP:** our own ML-KEM-768 extraction (M36B.12, with D3)
+  replaces it at parity (C4), as every other third-party primitive
+  (owner direction; TODO M36E.BF.15).
 
 ## UVX-SEC-001 findings and T02 (DECIDED 2026-12-14)
 

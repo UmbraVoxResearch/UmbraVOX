@@ -2577,15 +2577,16 @@ pass; a missing capability is a red gate, not a skip).
 ## Known open work
 
 1. D06-C extraction (BLOCKED; release gate; owner decision 2026-12-15, which
-   supersedes D06-B for the MVP). Before the MVP: the own chains for VRF,
-   ML-KEM-768 and scrypt; the Ed25519 compatibility check and the switch to
+   supersedes D06-B for the MVP). Before the MVP: the own chains for VRF
+   and scrypt; ML-KEM-768 on portable mlkem-native (T13, TODO M36E.8); the Ed25519 compatibility check and the switch to
    `Hacl_Ed25519` (or its own extraction); X25519 from fiat-crypto to
    `Hacl_Curve25519_51`; ChaCha20-Poly1305 off EverCrypt to the portable
    `Hacl_AEAD_Chacha20Poly1305`; a non-HACL* oracle suite for each HACL*
    primitive and the provenance role that requires it (C3); the T10 ledger
    entry; stage 5 of every own chain. **Backfill after the MVP (C5):** our own
    extraction of SHA-512, ChaCha20, Poly1305, ChaCha20-Poly1305, Keccak/SHA-3,
-   HMAC, HKDF, X25519 and Ed25519, each replacing HACL* at parity (C4), and
+   HMAC, HKDF, X25519, Ed25519 and ML-KEM-768 (replacing mlkem-native), each
+   replacing the third-party code at parity (C4), and
    the re-verification of HACL* from source until then (T10 a).
 2. DHT transport wiring (`DHT.Transport`, `DHT.Service`, Discovery/TUI
    start-stop) **compiles** in the Dev VM since the M40.47 rebuild (first

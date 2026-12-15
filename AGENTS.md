@@ -10,8 +10,9 @@ and [work orders and acceptance](doc/recovery/EXECUTION-AND-ACCEPTANCE.md).
 D01–D11 are APPROVED: independent decentralized DHT plus optional private
 rendezvous/project service, encrypted persistent identity/contacts, live direct
 and group text. D06-C (2026-12-15): HACL*-first to the production MVP (portable `Hacl_*` only,
-independent non-HACL* oracle each), our own extraction of AES-256-GCM, SHA-256, VRF, ML-KEM-768
-and scrypt before it, and of all twelve after it, each replacing HACL* only at parity.
+independent non-HACL* oracle each), ML-KEM-768 on portable mlkem-native (T13: memory safety proved,
+correctness tested), our own extraction of AES-256-GCM, SHA-256, VRF and scrypt before it, and of
+all twelve after it, each replacing the third-party code only at parity.
 Read [crypto extraction](doc/recovery/CRYPTO-EXTRACTION.md), [network/group](doc/recovery/NETWORK-AND-GROUP.md)
 and [continuation](doc/recovery/POST-MVP.md). No production crypto outside D06-C.
 Technical decisions T01–T08 require evidence and review; existing primitive/spec/proof
