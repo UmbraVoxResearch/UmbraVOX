@@ -4,6 +4,12 @@ Instructions for AI agents working on UmbraVOX. All build, test, and
 verification MUST happen inside NixOS VMs. The host system's nix store
 should never be touched by compilation.
 
+**Picking up work:** read [doc/recovery/HANDOFF.md](doc/recovery/HANDOFF.md) first: current
+state, what is in progress (including uncommitted work), the next actions in order and the
+recipes. **Keep it current:** every commit that changes the state of the work (a result, a
+decision, a job started or finished, a finding) updates its "State" and "Next" sections, so
+another agent can continue at any point from a clean checkout.
+
 **Recovery precedence:** read [doc/SECURE-MVP.md](doc/SECURE-MVP.md) first.
 Read [owner decisions](doc/recovery/OWNER-DECISIONS.md), [usable MVP design](doc/recovery/USABLE-MVP.md)
 and [work orders and acceptance](doc/recovery/EXECUTION-AND-ACCEPTANCE.md).
