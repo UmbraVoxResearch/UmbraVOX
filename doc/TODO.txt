@@ -103,8 +103,10 @@ Before the MVP (R3):
            heap copies of keys would reach disk). Fixed: App.CoreDump sets the core-file
            limits to 0 in the strict profile; a SIGABRT of the strict node left no core,
            the development control left one
-       [ ] prctl(PR_SET_DUMPABLE, 0) (also refuses same-user ptrace) not applied: variadic
-           prctl through GHC ccall is not well defined; needs a reviewed C shim
+       [ ] prctl(PR_SET_DUMPABLE, 0) (also refuses same-user ptrace) for the MVP: owner
+           decision 2026-12-15, a hand-written C shim in csrc/ (variadic prctl cannot go
+           through GHC ccall), PROVENANCE row "hand-written", strict profile only, test that
+           /proc/self/status reads Dumpable: 0; its review joins the owner's MVP review list
        [ ] installed-binary check (AT-10): the packaged strict client refuses the same paths.
            Depends on release packaging, which is blocked by design (./uv release
            secure-mvp fails closed until its gates are met); until then only the built
@@ -217,9 +219,10 @@ M36E.MVP — before the production MVP (blocks R3)
        a hand-written helper, a hand fix in 29a6af86, no checksum); X25519 ran on it until
        now under a "Coq-verified" label. Registry origin unverified; SBOM lists it by hash
        (no SBOM component since M36E.1: test binary only).
-  [ ] M36E.2a csrc/fiat field code of unverified origin: settle it (vendor genuine
-       fiat-crypto by csrc/fiat/VENDORING.md with checksums and compare, or record it as our
-       own unverified code). [x] out of the library with the Ed25519 link probe (M36E.1:
+  [ ] M36E.2a csrc/fiat field code of unverified origin: settle it.  Owner decision
+       2026-12-15 (OWNER-DECISIONS.md): vendor genuine fiat-crypto by csrc/fiat/VENDORING.md
+       from a tagged release with pinned checksums, after comparing the current file with it;
+       PROVENANCE.tsv and the vendoring record updated. [x] out of the library with the Ed25519 link probe (M36E.1:
        bridge_ed25519.c and ffi_bridge.h removed; fiat_25519_64.c compiled into the test
        binary only, role test-oracle).
   [x] M36E.3 ChaCha20-Poly1305 off EverCrypt to the portable Hacl_AEAD_Chacha20Poly1305
@@ -336,6 +339,8 @@ M36E.MVP — before the production MVP (blocks R3)
            Startup.confirmNewPassphrase, interactive prompt only, three attempts then
            fail closed; identity-startup testConfirmNewPassphrase; QUICKSTART (2026-12-15)
   [ ] Full ./uv test is not green (2026-12-15, after the T13 switch, run beside an F* job
+       Owner decision 2026-12-15: the next full ./uv test and ./uv check run alone (no second
+       VM), after the F* jobs running then finish; proof work resumes after it.
        in a second worktree; the VM was cut off before the end, no status file):
        - failing since at least 2026-12-14 (before this work; same in the 12-14 runs):
          tui-paths toolbar tests (bold/italic/color/link/emoji prompts, bold/italic wrapped

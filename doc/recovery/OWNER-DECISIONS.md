@@ -309,6 +309,37 @@ Owner choice: *"leave at AES-256-GCM for now and scrypt after MVP"*.
 - Not chosen: plaintext; PBKDF2-HMAC-SHA256 (agent recommendation);
   a generated 12-word passphrase; scrypt before the MVP.
 
+## M36E.2a, process dumpability, VM scheduling (DECIDED 2026-12-15)
+
+Asked by the agent after the AT-10 audit and the M36E.2a review; the
+owner chose the recommended option of each.
+
+- **M36E.2a — `csrc/fiat`: vendor genuine fiat-crypto.** The
+  `fiat_25519_64.c` field code in `csrc/fiat` is of unverified origin (no
+  record ties it to a fiat-crypto release); since M36E.1 it is compiled
+  into the test binary only, as an oracle.  It is to be replaced by the
+  genuine file of a tagged fiat-crypto release, fetched by the steps of
+  `csrc/fiat/VENDORING.md` with pinned checksums, after comparing the
+  current file with it; the result is recorded in `csrc/PROVENANCE.tsv`
+  and the vendoring record.  Not chosen: relabel it as our own unverified
+  code; remove it.
+- **Process dumpability: a reviewed C shim for the MVP.**  The strict
+  client already sets its core-file limits to 0 (AT-10).  It is also to
+  call `prctl(PR_SET_DUMPABLE, 0)` at startup in the strict profile, which
+  additionally refuses same-user ptrace and `process_vm_readv` of key
+  memory.  `prctl` is variadic, so it is called through a small
+  hand-written C shim in `csrc/`, registered in `csrc/PROVENANCE.tsv` as
+  hand-written, with a test that `/proc/self/status` reads `Dumpable: 0`.
+  The shim joins the owner's MVP review list (hand-written C is allowed
+  only as a reviewed adapter).  Not chosen: defer it and record
+  same-user memory reading as an accepted MVP risk.
+- **VM scheduling: the full test first, alone.**  The F* jobs already
+  running finish; then the full `./uv test` and `./uv check` run with no
+  second VM on the host, so that load-sensitive suites are judged on
+  their own; the proof work (Spec.Ed25519 for M36E.0, Spec.SHA256KAT,
+  Spec.HMAC, Spec.HKDF) resumes after.  Not chosen: keep both running and
+  re-run load-sensitive failures alone.
+
 ## UVX-SEC-001 findings and T02 (DECIDED 2026-12-14)
 
 | ID | Status | Binding direction |

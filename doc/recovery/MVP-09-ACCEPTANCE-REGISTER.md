@@ -36,7 +36,7 @@ Rules (from the execution document, unchanged):
 | AT-07 private rendezvous service | `rendezvous`, `rendezvous-client`, `identity-pin` | Two NATed clients, self-hosted service, relay fallback, outage journey | Service outage / plaintext / open-proxy cases are in `rendezvous`; quota exhaustion and invite revocation need explicit test IDs |
 | AT-08 identity/contacts persistence | `identity-store`, `identity-startup`, `keystore`, `storage-encryption`, `secure-bytes`, `chat-contacts` | Installed restart journey, disk-full/crash, concurrent process | Concurrent-process and symlink/permission cases not asserted in `identity-store`; add before binding |
 | AT-09 live text, truthful delivery | `chat-message`, `chat-outbound-queue`, `unicode`, `tui-sim-chat`, `tui-sim-message-flow`, `chat-wire-edge`, `m11-high-proto` | Installed bidirectional Unicode chat with ACK drop/duplicate injection | Terminal-injection case present in `unicode`; confirm idle and queue-cap assertions |
-| AT-10 strict installed profile | `build-profile`, `mvp-gate`, `plugin-registry`, `ephemeral-integration`, `regression`, `mvp-scope` (tooling commands, headless options, core-dump policy) | Installed strict profile; reachability probes for excluded surfaces; disk-write audit | Built strict executables probed and audited (section "AT-10 measurements" below); the installed-package probe waits for release packaging (blocked by design); `PR_SET_DUMPABLE` not applied |
+| AT-10 strict installed profile | `build-profile`, `mvp-gate`, `plugin-registry`, `ephemeral-integration`, `regression`, `mvp-scope` (tooling commands, headless options, core-dump policy) | Installed strict profile; reachability probes for excluded surfaces; disk-write audit | Built strict executables probed and audited (section "AT-10 measurements" below); the installed-package probe waits for release packaging (blocked by design); `PR_SET_DUMPABLE` decided for the MVP (owner 2026-12-15), not yet applied |
 | AT-11 reproducible release | `tools-complexity`, `tools-fetch-references`, `vector-integrity` | Two clean builds, signed manifest/SBOM/NOTICE, deployment | Entirely BLOCKED on images and release tooling; `release secure-mvp` is fail-closed until then |
 | AT-12 independent review | — | Human reviewer | BLOCKED (cannot be simulated) |
 | AT-13 decentralized DHT | `dht`, `dht-record`, `dht-transport`, `dht-service`, `dandelion`, `peer-manager`, `dos-mitigation` | Independent multi-node network with project/private service disabled, churn/rejoin, cross-network chat | Protocol-level: forged NodeId (sender-binding drop), undialable/mismatched bootstrap keys, raw/expired/replayed Store rejection, per-connection frame and store caps, non-DHT payload termination, misconfigured identity refusal. **Missing:** eclipse/Sybil stress with ≥ 8 simulated nodes, bootstrap flood, bounded-state assertion under store saturation |
@@ -87,8 +87,9 @@ pass, so the installed-package probe stays open.
   the development binary, the positive control, left one (0 before, 1
   after). Before the fix, only the `SecureBytes` buffers were excluded
   from a dump (`MADV_DONTDUMP`), not the GHC heap copies. Remaining:
-  `prctl(PR_SET_DUMPABLE, 0)` (also refuses ptrace by the same user) is not
-  applied, and a user with root can read process memory.
+  `prctl(PR_SET_DUMPABLE, 0)` (also refuses ptrace by the same user) is
+  decided for the MVP through a reviewed C shim (owner, 2026-12-15) but not
+  yet applied; a user with root can always read process memory.
 
 ## DHT transport and service evidence added this session (uncompiled)
 

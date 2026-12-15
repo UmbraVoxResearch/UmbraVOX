@@ -94,6 +94,10 @@ No entry is assurance by itself; the release gate is
   does (0 = no wait).  **Verified (dev VM):** `mvp-scope`
   (`testHeadlessArgs`: supported options, defaults, seven refusals) and
   `app-startup` pass; `./uv build` green with its warning check.
+- **Owner decisions (2026-12-15, `OWNER-DECISIONS.md`):** M36E.2a, vendor
+  genuine fiat-crypto in place of `csrc/fiat`; `PR_SET_DUMPABLE` through a
+  reviewed C shim for the MVP; the next full `./uv test`/`./uv check` run
+  alone, proof work after it.  Recorded; not yet carried out.
 - **Spec.SHA256 passes the F* gate (2026-12-15).**  It had failed (Error
   19, round constant 12: `assert_norm` on `Seq.index` decided by chance)
   and then hit the 3600 s bound in the message-schedule lemmas, so the
