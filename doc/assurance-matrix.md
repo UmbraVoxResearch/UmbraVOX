@@ -29,9 +29,12 @@ the revision of 2026-12-14:
   AVX and no cpuid in any object.  M36E.2: X25519 runs `Hacl_Curve25519_51`
   (ledger T10.8), compared by `oracle-x25519` with Monocypher, the former
   ladder and the Haskell reference.  Finding: the former X25519 field code,
-  `csrc/fiat/fiat_25519_64.c`, is not fiat-crypto output although documented
-  as Coq-verified (origin `unverified` in the registry; TODO M36E.2a); the
-  rows above that counted it as verified field code are corrected.
+  `csrc/fiat/fiat_25519_64.c`, was not fiat-crypto output although documented
+  as Coq-verified (origin `unverified` in the registry); the rows above that
+  counted it as verified field code are corrected.  M36E.2a (owner decision):
+  it is replaced by genuine fiat-crypto v0.1.6 `csrc/fiat/curve25519_64.c`,
+  byte-identical and pinned (`csrc/fiat/SHA256SUMS`, checked by the
+  provenance gate), still a test oracle only.
   M36E.1: Ed25519 runs `Hacl_Ed25519` behind `csrc/hacl/bridge_ed25519.c`
   (small-order A and R refused before HACL*'s verification; ledger T10.9),
   compared by `oracle-ed25519` with Monocypher and the Haskell reference;

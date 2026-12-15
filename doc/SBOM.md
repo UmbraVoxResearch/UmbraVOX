@@ -44,7 +44,7 @@ These components end up in the final executable.
 | KaRaMeL krmllib | `csrc/krml/` | Apache-2.0 / MIT | Runtime of the extracted C; one component per C source with its SHA-256 |
 | CryptoGen C | `csrc/generated/*.c` | Apache-2.0 | Our generated C: only the files the library compiles (link-probe stubs); generated files compiled nowhere are not components |
 | HACL* (`hacl-star` 504c298) | `csrc/hacl/` | MIT | F*-verified crypto; `pkg:github/hacl-star/hacl-star@504c298` |
-| (none since M36E.1) | `csrc/fiat/fiat_25519_64.c` | none asserted | Not a component: compiled only into the test binary since M36E.1 (2026-12-15). Labelled fiat-crypto v0.0.9 but not its output (origin `unverified`); while linked it was listed as `unverified-fiat_25519_64` under its own SHA-256, never as fiat-crypto |
+| (none since M36E.1) | `csrc/fiat/curve25519_64.c` | MIT (of MIT OR Apache-2.0 OR BSD-1-Clause) | Not a component: genuine fiat-crypto v0.1.6 (M36E.2a, 2026-12-15), compiled only into the test binary as an oracle. The file it replaced, `fiat_25519_64.c`, was labelled fiat-crypto v0.0.9 but was not its output (origin `unverified`); while linked it was listed as `unverified-fiat_25519_64` under its own SHA-256, never as fiat-crypto |
 | ct_helpers.h | `csrc/ct_helpers.h` | Apache-2.0 | Constant-time helpers (our code) |
 | constant_time.c | `csrc/constant_time.c` | Apache-2.0 | Constant-time comparisons (our code) |
 | secure_zero.c | `csrc/secure_zero.c` | Apache-2.0 | Secure memory zeroing (our code) |
@@ -106,9 +106,9 @@ runtime dependencies. The command:
 2. Walks `csrc/generated/` for CryptoGen-generated C sources.
 3. Detects vendored HACL* in `csrc/hacl/` and emits a single `hacl-star`
    component at commit `504c298` (MIT, `pkg:github/hacl-star/hacl-star@504c298`).
-4. Emits a single `fiat-crypto` component at tag `v0.0.9` (MIT,
-   `pkg:github/mit-plv/fiat-crypto@v0.0.9`) only for a linked row of origin
-   `fiat`; there is none since 2026-12-15.  A linked row of origin `unverified`
+4. Emits a single `fiat-crypto` component at tag `v0.1.6` (MIT, the package
+   URL naming commit 9d068246) only for a linked row of origin `fiat`; there
+   is none (the one fiat row is a test oracle).  A linked row of origin `unverified`
    becomes a component `unverified-<file>` with the file's SHA-256 and no
    licence or package URL, so a claimed origin never reaches the SBOM.
 5. Parses `tools/go.mod` for Go tool dependencies.

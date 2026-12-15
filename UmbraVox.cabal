@@ -413,8 +413,8 @@ library
       -- Hacl_Curve25519_51) behind the umbravox_ed25519_* ABI; the adapter adds
       -- the small-order refusal of M23.4.1.  It replaces the variable-time
       -- Haskell reference UmbraVox.Crypto.Ed25519 (now an oracle).  The csrc/fiat
-      -- field code (origin unverified) and its Ed25519 link probe left the
-      -- library with it.
+      -- field code (then of unverified origin, replaced by genuine fiat-crypto
+      -- in M36E.2a) and its Ed25519 link probe left the library with it.
       csrc/hacl/Hacl_Ed25519.c
       csrc/hacl/bridge_ed25519.c
     include-dirs:
@@ -781,15 +781,17 @@ test-suite umbravox-test
   -- oracle-x25519) and of the runtime Ed25519 (crypto_ed25519 in
   -- src/optional, suite oracle-ed25519).  csrc/oracle/ladder_x25519.c, the
   -- former runtime X25519 ladder, is a second X25519 oracle over the
-  -- csrc/fiat field code (origin unverified, see its row), which only this
-  -- test binary compiles since M36E.1.  PQClean ml-kem-768/clean
+  -- genuine fiat-crypto field code csrc/fiat/curve25519_64.c (tag v0.1.6,
+  -- M36E.2a), which the ladder includes because its functions are static;
+  -- listed here as well so that the test stanza owns it (its own
+  -- translation unit is empty).  PQClean ml-kem-768/clean
   -- (202a8f96, compiled from where it is vendored; upstream byte-identical)
   -- is the independent ML-KEM-768 of the oracle-mlkem-pqclean suite;
   -- csrc/oracle/pqclean_randombytes.c aborts, because the tests use only the
   -- deterministic (derand) entry points.
   if !flag(wasm) && !os(windows)
     c-sources:
-      csrc/fiat/fiat_25519_64.c
+      csrc/fiat/curve25519_64.c
       csrc/oracle/ladder_x25519.c
       contrib/oracles/src/monocypher/src/monocypher.c
       contrib/oracles/src/monocypher/src/optional/monocypher-ed25519.c

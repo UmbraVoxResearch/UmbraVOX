@@ -7,8 +7,9 @@
 -- Hacl_Curve25519_51 behind csrc/hacl/bridge_x25519.c); Monocypher's
 -- crypto_x25519 (077a010, contrib/oracles/src/monocypher), the third-party
 -- oracle that shares no code with HACL*; csrc/oracle/ladder_x25519.c, the
--- former runtime ladder over the csrc/fiat field code (hand-written ladder,
--- field code of unverified origin); and the Haskell reference
+-- former runtime ladder, hand-written, over genuine fiat-crypto v0.1.6 field
+-- code since M36E.2a (csrc/fiat/curve25519_64.c; of unverified origin
+-- before); and the Haskell reference
 -- UmbraVox.Crypto.Curve25519.  The two oracles are compiled into the test
 -- binary only (csrc/PROVENANCE.tsv role test-oracle).  Four different codes;
 -- no module is compared with itself.  (The CryptoGen module

@@ -85,7 +85,7 @@ CryptoGen oracle file (`csrc/generated/<prim>.c`) to the extracted file
 | Library | Location | Role |
 |---------|----------|------|
 | HACL* | `csrc/hacl/` → will move to `contrib/hacl-oracle/` | Formally verified C from F*/Low*. Research/differential oracle only; any historical interim integration is not a production release path. |
-| fiat-crypto | not in the tree: `csrc/fiat/fiat_25519_64.c` is labelled fiat-crypto but is not its output (origin `unverified`, found 2026-12-15) | Genuine Coq-extracted field arithmetic, if vendored, would be a differential oracle for X25519/Ed25519 (TODO M36E.4). |
+| fiat-crypto | `csrc/fiat/curve25519_64.c`: genuine v0.1.6, byte-identical and pinned (M36E.2a, 2026-12-15); it replaced `fiat_25519_64.c`, which was labelled fiat-crypto but was not its output | Coq-generated field arithmetic under the X25519 ladder oracle (`oracle-x25519`), test binary only. |
 | Monocypher | `contrib/oracles/src/monocypher` (077a010), compiled into the test suite only | Third-party, non-HACL* X25519 oracle (`oracle-x25519`). |
 | PQClean, pq-crystals | oracle VMs in `contrib/` | Differential oracles for ML-KEM-768. Never in `c-sources`. |
 | CryptoGen output | `csrc/generated/` | Algorithm reference, never production after extraction completes. |
@@ -250,7 +250,7 @@ Twelve entries below. Historical M36B numbering differs from current TODO; use t
 | Assumption ledger | Trust boundary documentation, mechanically checked | 34 active entries (12 more discharged in Coq), `check-assumption-ledger.sh` |
 | Proof hygiene | No hidden trust, no misleading names | check-proof-hygiene.sh, 4 checks, 0 issues |
 | HACL* oracle C | Independent F*/Low*-derived reference | `csrc/hacl/` vendored (hacl-star 504c298); interim runtime for six primitives, test oracle for SHA-256; target: test-only in `contrib/hacl-oracle/` (M36D) |
-| fiat-crypto oracle C | Coq-extracted field arithmetic reference | not in the tree (`csrc/fiat/` is of unverified origin, not fiat-crypto output; no runtime use since M36E.2); X25519 oracle is Monocypher (`oracle-x25519`) |
+| fiat-crypto oracle C | Coq-extracted field arithmetic reference | `csrc/fiat/curve25519_64.c`, genuine v0.1.6 (M36E.2a), the field code of the X25519 ladder oracle in `oracle-x25519` beside Monocypher; no runtime use |
 | CryptoGen oracle C | Deterministic algorithm reference from .spec files | `csrc/generated/`: link-probe stubs compiled; the primitives' oracle C compiled nowhere (M36D.PROV) |
 | Differential testing | Output equivalence on tested inputs (NOT timing) | three implementations for SHA-256; runtime + third-party + Haskell for X25519, Ed25519 and ML-KEM-768; one comparison elsewhere; target: three-way + Haskell for all (M36D.PROV, M36D.ORACLE) |
 | Side-channel | Constant-time behavior | Not proved for any implementation of ours (M36D.CT); HACL*/fiat-crypto prove it for their own C |

@@ -1,92 +1,51 @@
-# csrc/fiat — field code of UNVERIFIED origin (labelled fiat-crypto; not its output)
+# csrc/fiat — genuine fiat-crypto field arithmetic (test oracle only)
 
-## Status (2026-12-15, M36E.2)
+## Status (2026-12-15, M36E.2a, owner decision)
 
-**Finding.** `fiat_25519_64.c` is labelled fiat-crypto v0.0.9 output (its header
-quotes a generator command line for `carry_mul carry_square ...`), but it is not
-that output: its functions are named `fiat_25519_mul` and `fiat_25519_square`
-where fiat-crypto's are `fiat_25519_carry_mul` and `fiat_25519_carry_square`; it
-has a hand-written `mul64` helper; its carry propagation was fixed by hand in
-29a6af86 ("fix(crypto): correct fiat_25519 carry propagation"); `fiat_25519_64.h`
-introduces itself as "STUB — replace with vendored fiat-crypto distribution";
-and no checksum file or upstream copy was ever recorded (the `SHA256SUMS` step of
-`VENDORING.md` was never done).  **Consequence.** Until M36E.2, X25519 ran a ladder
-over this code, and the documentation called it "third-party verified field
-code" and "Coq-verified": that was false.  **Fix.** M36E.2 (owner decision D06-C)
-moved the runtime X25519 to HACL*'s `Hacl_Curve25519_51` (`csrc/hacl/bridge_x25519.c`)
-and the registry gives this file origin `unverified`; the SBOM lists it under its
-own hash, not as fiat-crypto.  **Verified:** `./uv check provenance` and the ISA
-gate (the X25519 adapter may not reference `fiat_*`).
+`curve25519_64.c` is fiat-crypto's `fiat-c/src/curve25519_64.c` at tag
+**v0.1.6** (commit `9d0682462646bf645cba7409fa45794dee0418aa`), byte for byte.
+`LICENSE-MIT`, `COPYRIGHT` and `AUTHORS` are upstream's files at the same tag.
+`SHA256SUMS` pins all four, and `./uv check provenance` fails if any of them
+changes or if a C file here is not pinned. How they were fetched, and how to
+move to a later tag: `VENDORING.md`.
 
-What remains here (since M36E.1, 2026-12-15, nothing here is in the library):
-- `fiat_25519_64.c`: role `test-oracle` in `csrc/PROVENANCE.tsv`, compiled only
-  into the test binary as the field code of `csrc/oracle/ladder_x25519.c` (the
-  former runtime ladder, a leg of suite `oracle-x25519` beside Monocypher and
-  the Haskell reference). TODO M36E.2a settles its origin.
-- M36E.1 removed `bridge_ed25519.c`, a cswap Ed25519 group law over this field
-  code that nothing called (the Ed25519 binding computed in Haskell; the
-  runtime Ed25519 is now HACL*'s `Hacl_Ed25519`), and `ffi_bridge.h`, a name
-  shim no file included.
+**Role:** test oracle only (`csrc/PROVENANCE.tsv`, origin `fiat`, role
+`test-oracle`).
+- It is the field arithmetic of `csrc/oracle/ladder_x25519.c`. That X25519
+  Montgomery ladder is hand-written UmbraVOX code and is one leg of suite
+  `oracle-x25519`, beside Monocypher's `crypto_x25519` and the Haskell
+  reference. The runtime X25519 is HACL*'s `Hacl_Curve25519_51`.
+- Its functions are `static`, so the ladder includes the `.c` file. The test
+  stanza of `UmbraVox.cabal` also lists it, so that the file's role is
+  explicit; on its own it is an empty translation unit.
+- It is in no library object and no shipped executable. The ISA gate
+  (`scripts/check-isa-baseline.sh`) fails if a `fiat_25519_` symbol appears
+  in any executable other than `umbravox-test`.
 
-Genuine fiat-crypto, if vendored by `VENDORING.md` with its checksums, would be a
-differential oracle (TODO M36E.4); it is not in the tree.
+What fiat-crypto proves (in Coq) holds for this file as upstream generated
+it: functional correctness of the field operations under their input bounds,
+and code with no secret-dependent branches or memory accesses. The ladder
+above it is not covered by those proofs. Neither is any other code in the
+tree.
 
-## Third-party provenance (as claimed, not shown)
+## History: the file it replaced (finding, 2026-12-15, M36E.2)
 
-fiat-crypto is developed by MIT PLV.
-- Upstream: https://github.com/mit-plv/fiat-crypto
-- C output directory: `fiat-c/src/`
-- License: MIT
-- Formal basis: field axioms proved in Coq, C extracted automatically
+Until M36E.2a this directory held `fiat_25519_64.c` and `fiat_25519_64.h`.
+They were labelled fiat-crypto v0.0.9 output, but were not:
+- the functions were named `fiat_25519_mul` and `fiat_25519_square`, where
+  fiat-crypto's are `fiat_25519_carry_mul` and `fiat_25519_carry_square`;
+- the file had a hand-written `mul64` helper;
+- its carry propagation had been fixed by hand in 29a6af86;
+- the header called itself a stub;
+- no checksum or upstream copy had ever been recorded;
+- fiat-crypto has no `fiat-c/src/fiat_25519_64.c` at v0.0.9 (its file there
+  is `curve25519_64.c`).
 
-None of this applies to the code in this directory until it is replaced by
-genuine fiat-crypto output (see the finding above).
+The comparison with genuine upstream before the replacement found that the
+two files share no text: 578 lines against 972, with a different structure.
+It was a rewrite under the fiat-crypto label, not a modified copy.
 
-## What fiat-crypto provides
-
-fiat-crypto generates field arithmetic implementations from machine-checked
-proofs in Coq. The extracted C output is standalone (no dependencies beyond
-`<stdint.h>`) and has been formally verified to be:
-
-- **Functionally correct** — field axioms proved in Coq
-- **Constant-time** — no data-dependent branches or memory accesses
-- **Portable** — pure C99, no intrinsics, no platform assumptions
-
-## Files to vendor
-
-| File | Description |
-|------|-------------|
-| `fiat_25519_64.c` | 64-bit GF(2^255-19) field arithmetic (Curve25519 / Ed25519 base field) |
-| `fiat_25519_64.h` | Corresponding header |
-
-Alternative name used in some fiat-crypto releases: `fiat_curve25519_64.c` /
-`fiat_curve25519_64.h`. Check the upstream tag being vendored; both names refer
-to the same field.
-
-If targeting 32-bit platforms (illumos/SmartOS 32-bit, older BSDs), also vendor:
-
-| File | Description |
-|------|-------------|
-| `fiat_25519_32.c` | 32-bit GF(2^255-19) field arithmetic |
-| `fiat_25519_32.h` | Corresponding header |
-
-## Operations provided
-
-The vendored files expose the following field element operations over GF(2^255-19):
-
-| C function | Description |
-|------------|-------------|
-| `fiat_25519_mul` | Field multiplication: `out = a * b mod p` |
-| `fiat_25519_square` | Field squaring: `out = a^2 mod p` |
-| `fiat_25519_add` | Field addition: `out = a + b mod p` |
-| `fiat_25519_sub` | Field subtraction: `out = a - b mod p` |
-| `fiat_25519_opp` | Field negation: `out = -a mod p` |
-| `fiat_25519_to_bytes` | Canonical serialization to 32-byte little-endian |
-| `fiat_25519_from_bytes` | Deserialization from 32-byte little-endian |
-| `fiat_25519_carry` | Carry propagation (used internally after add/sub) |
-| `fiat_25519_selectznz` | Constant-time conditional select |
-
-These are sufficient to implement the full X25519 scalar multiplication and
-Ed25519 sign/verify group law; only the X25519 ladder oracle uses them.
-
-See `VENDORING.md` for exact fetch instructions.
+Until M36E.2 the runtime X25519 ran a ladder over that code, and the
+documentation called it "third-party verified" and "Coq-verified", which was
+false. M36E.2 moved the runtime X25519 to HACL*, and M36E.1 had already taken
+this directory out of the library. M36E.2a removed the two files.

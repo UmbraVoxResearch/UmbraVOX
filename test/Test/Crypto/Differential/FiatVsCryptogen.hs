@@ -5,8 +5,9 @@
 -- | Ed25519/X25519 differential test (suite name kept from M13.15.6).
 -- Compares the Haskell references with the runtime FFI and with the HACL*
 -- Ed25519 test oracle on shared vectors.  No fiat-crypto code is involved:
--- the csrc/fiat field code is not fiat-crypto output (csrc/PROVENANCE.tsv,
--- origin unverified) and X25519 runs HACL* since M36E.2.
+-- X25519 runs HACL* since M36E.2, and the genuine fiat-crypto field code in
+-- csrc/fiat (M36E.2a) serves only the X25519 ladder oracle of suite
+-- oracle-x25519, not this suite.
 -- Phase 1: smoke tests (always run, no VM needed)
 -- Phase 2: full differential (activates after M13.15.4-5 wiring)
 --

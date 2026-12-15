@@ -304,10 +304,14 @@ func scanProvenance(root string) ([]cdxComp, error) {
 			Licenses:    apache, PURL: "pkg:github/pq-code-package/mlkem-native@d2cae2be522a67bfae26100fdb520576f1b2ef90"})
 	}
 	if vendored["fiat"] {
-		// Source: https://github.com/mit-plv/fiat-crypto (fiat-c/src/); vendored at tag v0.0.9.
-		comps = append(comps, cdxComp{Type: "library", Name: "fiat-crypto", Version: "v0.0.9",
-			Description: "interim runtime field arithmetic (csrc/fiat/)",
-			Licenses:    mit, PURL: "pkg:github/mit-plv/fiat-crypto@v0.0.9"})
+		// Source: https://github.com/mit-plv/fiat-crypto (fiat-c/src/curve25519_64.c),
+		// tag v0.1.6, commit 9d068246; byte-identical (csrc/fiat/SHA256SUMS, M36E.2a).
+		// Upstream licence: MIT OR Apache-2.0 OR BSD-1-Clause; recorded: MIT.
+		// Emitted only for a linked row of origin fiat; there is none (the file
+		// is a test oracle, so the SBOM of the shipped executables omits it).
+		comps = append(comps, cdxComp{Type: "library", Name: "fiat-crypto", Version: "v0.1.6",
+			Description: "field arithmetic (csrc/fiat/); linked files: csrc/PROVENANCE.tsv",
+			Licenses:    mit, PURL: "pkg:github/mit-plv/fiat-crypto@9d0682462646bf645cba7409fa45794dee0418aa"})
 	}
 	return comps, nil
 }

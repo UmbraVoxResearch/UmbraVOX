@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0
  *
  * csrc/oracle/ladder_x25519.c — TEST ORACLE: an RFC 7748 Montgomery ladder
- * over the field code in csrc/fiat/fiat_25519_64.c.
+ * over genuine fiat-crypto field code (csrc/fiat/curve25519_64.c).
  *
  * Role (csrc/PROVENANCE.tsv): test-oracle.  Compiled into the umbravox-test
  * executable only, never into the library or a shipped executable
@@ -12,12 +12,22 @@
  * The runtime is now HACL*'s portable Hacl_Curve25519_51 behind
  * csrc/hacl/bridge_x25519.c.
  *
- * What this is NOT: fiat-crypto.  The ladder is hand-written UmbraVOX code,
- * and the field code under it is labelled fiat-crypto v0.0.9 output but is
- * not (function names, a hand-written helper and a hand fix of its carry
- * propagation; csrc/PROVENANCE.tsv origin "unverified").  It is one of the
- * legs of suite oracle-x25519, beside Monocypher's crypto_x25519 (the
- * third-party, non-HACL* oracle) and the Haskell reference.
+ * The ladder is hand-written UmbraVOX code.  The field code under it is
+ * fiat-crypto's fiat-c/src/curve25519_64.c at tag v0.1.6 (commit 9d068246),
+ * vendored byte for byte (csrc/fiat/SHA256SUMS, M36E.2a, owner decision
+ * 2026-12-15).  Its functions are static, so this file includes the .c
+ * file itself.  Until M36E.2a the field code was csrc/fiat/fiat_25519_64.c,
+ * labelled fiat-crypto v0.0.9 output but a rewrite under that label (origin
+ * "unverified"); it is removed.  This ladder is one of the legs of suite
+ * oracle-x25519, beside Monocypher's crypto_x25519 (the third-party,
+ * non-HACL* oracle) and the Haskell reference.
+ *
+ * Bounds (fiat-crypto's contract): add/sub take tight inputs and return
+ * loose ones; carry, carry_mul and carry_square return tight ones and take
+ * loose ones (a tight element is also loose).  Every add/sub below is
+ * followed by carry, so all inputs are tight; from_bytes is given a value
+ * with bit 255 clear, as it requires.  The functions read every input
+ * before they write the output, so in-place calls are safe.
  *
  * Symbols: ladder_oracle_x25519, ladder_oracle_x25519_base and
  * ladder_oracle_x25519_link_probe.  There is no stub mode (the bridge once
@@ -65,7 +75,12 @@
 #include <stddef.h>
 #include <string.h>
 
-#include "fiat_25519_64.h"
+/* Genuine fiat-crypto: static functions, included as a .c file. */
+#include "curve25519_64.c"
+
+/* One name for the 5-limb element in this file (tight and loose are the
+ * same C type, uint64_t[5]). */
+typedef fiat_25519_tight_field_element fiat_25519_felem;
 
 /* -------------------------------------------------------------------------
  * Internal helpers (same pattern as bridge_ed25519.c)
@@ -104,36 +119,36 @@ static void x25519_fe_inv(fiat_25519_felem out,
     fiat_25519_felem t0, t1, t2, t3, t4;
     int i;
 
-    fiat_25519_square(t0, a);
-    fiat_25519_square(t1, t0);
-    fiat_25519_square(t1, t1);
-    fiat_25519_mul(t1, t1, a);
-    fiat_25519_mul(t0, t0, t1);
-    fiat_25519_square(t2, t0);
-    fiat_25519_mul(t1, t1, t2);
-    fiat_25519_square(t2, t1);
-    for (i = 1; i < 5; i++) fiat_25519_square(t2, t2);
-    fiat_25519_mul(t2, t2, t1);
-    fiat_25519_square(t3, t2);
-    for (i = 1; i < 10; i++) fiat_25519_square(t3, t3);
-    fiat_25519_mul(t3, t3, t2);
-    fiat_25519_square(t4, t3);
-    for (i = 1; i < 20; i++) fiat_25519_square(t4, t4);
-    fiat_25519_mul(t4, t4, t3);
-    fiat_25519_square(t4, t4);
-    for (i = 1; i < 10; i++) fiat_25519_square(t4, t4);
-    fiat_25519_mul(t3, t4, t2);
-    fiat_25519_square(t4, t3);
-    for (i = 1; i < 50; i++) fiat_25519_square(t4, t4);
-    fiat_25519_mul(t4, t4, t3);
-    fiat_25519_square(t2, t4);
-    for (i = 1; i < 100; i++) fiat_25519_square(t2, t2);
-    fiat_25519_mul(t2, t2, t4);
-    fiat_25519_square(t2, t2);
-    for (i = 1; i < 50; i++) fiat_25519_square(t2, t2);
-    fiat_25519_mul(t2, t2, t3);
-    for (i = 0; i < 5; i++) fiat_25519_square(t2, t2);
-    fiat_25519_mul(out, t2, t0);
+    fiat_25519_carry_square(t0, a);
+    fiat_25519_carry_square(t1, t0);
+    fiat_25519_carry_square(t1, t1);
+    fiat_25519_carry_mul(t1, t1, a);
+    fiat_25519_carry_mul(t0, t0, t1);
+    fiat_25519_carry_square(t2, t0);
+    fiat_25519_carry_mul(t1, t1, t2);
+    fiat_25519_carry_square(t2, t1);
+    for (i = 1; i < 5; i++) fiat_25519_carry_square(t2, t2);
+    fiat_25519_carry_mul(t2, t2, t1);
+    fiat_25519_carry_square(t3, t2);
+    for (i = 1; i < 10; i++) fiat_25519_carry_square(t3, t3);
+    fiat_25519_carry_mul(t3, t3, t2);
+    fiat_25519_carry_square(t4, t3);
+    for (i = 1; i < 20; i++) fiat_25519_carry_square(t4, t4);
+    fiat_25519_carry_mul(t4, t4, t3);
+    fiat_25519_carry_square(t4, t4);
+    for (i = 1; i < 10; i++) fiat_25519_carry_square(t4, t4);
+    fiat_25519_carry_mul(t3, t4, t2);
+    fiat_25519_carry_square(t4, t3);
+    for (i = 1; i < 50; i++) fiat_25519_carry_square(t4, t4);
+    fiat_25519_carry_mul(t4, t4, t3);
+    fiat_25519_carry_square(t2, t4);
+    for (i = 1; i < 100; i++) fiat_25519_carry_square(t2, t2);
+    fiat_25519_carry_mul(t2, t2, t4);
+    fiat_25519_carry_square(t2, t2);
+    for (i = 1; i < 50; i++) fiat_25519_carry_square(t2, t2);
+    fiat_25519_carry_mul(t2, t2, t3);
+    for (i = 0; i < 5; i++) fiat_25519_carry_square(t2, t2);
+    fiat_25519_carry_mul(out, t2, t0);
 }
 
 /* -------------------------------------------------------------------------
@@ -209,11 +224,11 @@ void ladder_oracle_x25519(uint8_t out[32],
 
         /* A = x2 + z2,  AA = A^2 */
         fiat_25519_add(A, x_2, z_2);  fiat_25519_carry(A, A);
-        fiat_25519_square(AA, A);
+        fiat_25519_carry_square(AA, A);
 
         /* B = x2 - z2,  BB = B^2 */
         fiat_25519_sub(B, x_2, z_2);  fiat_25519_carry(B, B);
-        fiat_25519_square(BB, B);
+        fiat_25519_carry_square(BB, B);
 
         /* E = AA - BB */
         fiat_25519_sub(E, AA, BB);  fiat_25519_carry(E, E);
@@ -223,28 +238,28 @@ void ladder_oracle_x25519(uint8_t out[32],
         fiat_25519_sub(D, x_3, z_3);  fiat_25519_carry(D, D);
 
         /* DA = D*A,  CB = C*B */
-        fiat_25519_mul(DA, D, A);
-        fiat_25519_mul(CB, C, B);
+        fiat_25519_carry_mul(DA, D, A);
+        fiat_25519_carry_mul(CB, C, B);
 
         /* x_3 = (DA + CB)^2 */
         fiat_25519_felem s;
         fiat_25519_add(s, DA, CB);  fiat_25519_carry(s, s);
-        fiat_25519_square(x_3, s);
+        fiat_25519_carry_square(x_3, s);
 
         /* z_3 = x_1 * (DA - CB)^2 */
         fiat_25519_felem df;
         fiat_25519_sub(df, DA, CB);  fiat_25519_carry(df, df);
-        fiat_25519_square(df, df);
-        fiat_25519_mul(z_3, x_1, df);
+        fiat_25519_carry_square(df, df);
+        fiat_25519_carry_mul(z_3, x_1, df);
 
         /* x_2 = AA * BB */
-        fiat_25519_mul(x_2, AA, BB);
+        fiat_25519_carry_mul(x_2, AA, BB);
 
         /* z_2 = E * (BB + a24*E) */
         fiat_25519_felem a24e;
-        fiat_25519_mul(a24e, a24, E);
+        fiat_25519_carry_mul(a24e, a24, E);
         fiat_25519_add(a24e, BB, a24e);  fiat_25519_carry(a24e, a24e);
-        fiat_25519_mul(z_2, E, a24e);
+        fiat_25519_carry_mul(z_2, E, a24e);
     }
 
     /* Final conditional swap (undo last swap state) */
@@ -261,7 +276,7 @@ void ladder_oracle_x25519(uint8_t out[32],
     /* result = x_2 * z_2^{-1} */
     fiat_25519_felem z2_inv, result;
     x25519_fe_inv(z2_inv, z_2);
-    fiat_25519_mul(result, x_2, z2_inv);
+    fiat_25519_carry_mul(result, x_2, z2_inv);
     fiat_25519_to_bytes(out, result);
 
     /* RFC 7748 §6.1: reject low-order points — all-zero output indicates

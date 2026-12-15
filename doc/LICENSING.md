@@ -14,7 +14,7 @@ Apache-2.0 and documents any obligations that distribution creates.
 | GHC boot libs | BSD-3-Clause | Yes | Runtime | Permissive; requires copyright notice |
 | SQLite | Public-domain | Yes | Runtime | No restrictions whatsoever |
 | HACL* | Apache-2.0 | Yes | Runtime | Same license as UmbraVOX |
-| `csrc/fiat/fiat_25519_64.c` (labelled fiat-crypto; origin unverified, not fiat-crypto output, found 2026-12-15) | MIT, as labelled | Yes | Test only since M36E.1 (field code of the X25519 ladder oracle; no runtime use since M36E.2) | The MIT notice is kept as if it were fiat-crypto, in case it was adapted from it |
+| fiat-crypto `csrc/fiat/curve25519_64.c` (v0.1.6, byte-identical; M36E.2a) | MIT OR Apache-2.0 OR BSD-1-Clause, used under MIT | Yes | Test only (field code of the X25519 ladder oracle in umbravox-test) | `csrc/fiat/LICENSE-MIT`, `COPYRIGHT` and `AUTHORS` are upstream's; never in a shipped binary |
 | Monocypher (`contrib/oracles/src/monocypher`, 077a010) | BSD-2-Clause OR CC0-1.0 | Yes | Test only | X25519 and Ed25519 oracle (`monocypher.c`, `optional/monocypher-ed25519.c`) compiled into `umbravox-test` only; never in a shipped binary |
 | mlkem-native (`csrc/mlkem-native/`, T13) | Apache-2.0 OR ISC OR MIT | Yes | Runtime | Used under Apache-2.0, the project's licence; ML-KEM-768 runtime for the MVP |
 | KaRaMeL krmllib (`csrc/krml/`, since M40.87) | Apache-2.0 / MIT | Yes | Runtime | The runtime of the extracted C (AES-256-GCM, SHA-256); both license texts are vendored |
@@ -51,8 +51,8 @@ AGPL independently.
 ### 3.3 Coq LGPL-2.1
 
 Coq is used at build time to check UmbraVOX's own proofs.  (fiat-crypto
-generates its C from Coq, but the tree holds no fiat-crypto output:
-`csrc/fiat/fiat_25519_64.c` is of unverified origin, see `csrc/fiat/README.md`.)
+generates its C from Coq; the tree holds its generated C, not Coq, in
+`csrc/fiat/curve25519_64.c`, a test oracle.)
 The Coq runtime and proof checker are never linked into the UmbraVOX
 binary. The proof evidence artifacts
 in `test/evidence/formal-proofs/coq/` are outputs of Coq, not
@@ -60,11 +60,13 @@ derivative works of Coq itself.
 
 ### 3.4 fiat-crypto MIT Obligations
 
-`csrc/fiat/fiat_25519_64.c` is labelled fiat-crypto (MIT) but is not shown to
-be its output (`csrc/fiat/README.md`, 2026-12-15).  Until its origin is
-settled it is treated as MIT-licensed fiat-crypto: the MIT license requires
-that the copyright notice and permission notice be included in all copies or
-substantial portions of the software, which `csrc/fiat/README.md` preserves.
+`csrc/fiat/curve25519_64.c` is genuine fiat-crypto (v0.1.6, M36E.2a), which
+upstream licenses as MIT OR Apache-2.0 OR BSD-1-Clause; UmbraVOX uses it
+under MIT.  The MIT license requires that the copyright notice and permission
+notice be included in all copies or substantial portions of the software:
+`csrc/fiat/LICENSE-MIT` and `csrc/fiat/COPYRIGHT` (upstream's files) are
+kept with it.  It is compiled into the test binary only, so no shipped binary
+carries it.
 
 ### 3.5 HACL* Apache-2.0 Obligations
 
@@ -94,7 +96,8 @@ notice to travel with the software.
 When distributing UmbraVOX binaries:
 
 1. Include the Apache-2.0 LICENSE file (repository root).
-2. Preserve `csrc/fiat/README.md` (MIT copyright notice for fiat-crypto).
+2. (Source distributions) keep `csrc/fiat/LICENSE-MIT` and `csrc/fiat/COPYRIGHT`
+   with the fiat-crypto file; no shipped binary contains it.
 3. Preserve any HACL* NOTICE file in `csrc/hacl/`.
    Include `csrc/krml/LICENSE-APACHE` and `csrc/krml/LICENSE-MIT` (the krmllib
    runtime is compiled into the binary since M40.87).

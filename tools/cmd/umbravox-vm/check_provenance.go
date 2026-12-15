@@ -56,7 +56,7 @@ func checkProvenance() int {
 		log.Fail(tag, fmt.Sprintf("Provenance: %d problem(s); fix the tree or %s (never by deleting a row's requirement)", len(problems), provenancePath))
 		return 1
 	}
-	log.OK(tag, "Provenance: passed (every csrc source registered; roles match the cabal file; extracted C matches its MANIFEST and has its suite, ISA rule and assurance entry; every HACL*/mlkem-native runtime primitive names a suite with an independent oracle; csrc/hacl is HACL* 504c298 plus documented changes; csrc/mlkem-native/mlkem is mlkem-native d2cae2be unmodified)")
+	log.OK(tag, "Provenance: passed (every csrc source registered; roles match the cabal file; extracted C matches its MANIFEST and has its suite, ISA rule and assurance entry; every HACL*/mlkem-native runtime primitive names a suite with an independent oracle; csrc/hacl is HACL* 504c298 plus documented changes; csrc/mlkem-native/mlkem is mlkem-native d2cae2be unmodified; csrc/fiat is fiat-crypto v0.1.6 as pinned)")
 	return 0
 }
 
@@ -341,6 +341,11 @@ func provenanceProblems(root string) ([]string, error) {
 		return nil, err
 	}
 	problems = append(problems, mlkem...)
+	fiat, err := fiatVendorProblems(root, rows)
+	if err != nil {
+		return nil, err
+	}
+	problems = append(problems, fiat...)
 	upstream, err := upstreamLedgerProblems(root, rows)
 	if err != nil {
 		return nil, err

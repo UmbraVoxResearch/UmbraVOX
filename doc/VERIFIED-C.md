@@ -37,15 +37,20 @@ foreign imports of `src/UmbraVox/Crypto/Generated/FFI/*.hs` and the library's
   Verified C from Low* via KaRaMeL by the HACL* team (functional correctness,
   memory safety, secret independence).  Moves to `contrib/hacl-oracle/` as a
   differential oracle primitive by primitive (TODO M36D).
-- **`csrc/fiat/`**: not fiat-crypto (found 2026-12-15, M36E.2). `fiat_25519_64.c`
-  is labelled fiat-crypto v0.0.9 output but its functions are named
+- **`csrc/fiat/`**: genuine fiat-crypto since M36E.2a (owner decision
+  2026-12-15): `curve25519_64.c` is upstream's file at tag v0.1.6 (commit
+  9d068246), byte for byte, pinned in `csrc/fiat/SHA256SUMS` and checked by
+  `./uv check provenance`; the field code of the test oracle
+  `csrc/oracle/ladder_x25519.c` only. History: the file it replaced was not
+  fiat-crypto (found 2026-12-15, M36E.2). `fiat_25519_64.c`
+  was labelled fiat-crypto v0.0.9 output but its functions are named
   `fiat_25519_mul`/`square` where upstream's are `carry_mul`/`carry_square`, it
   has a hand-written `mul64` helper and a hand fix of its carry propagation
   (29a6af86), and no checksum or upstream copy was ever recorded; registry
   origin `unverified`. It was the field code of the runtime X25519 until
   M36E.2, which this table and the docs called "third-party verified field
-  code": that claim was false. Since M36E.1 it is compiled only into the test
-  binary, as the field code of the test oracle `csrc/oracle/ladder_x25519.c`.
+  code": that claim was false. From M36E.1 it was compiled only into the test
+  binary, under the ladder oracle; M36E.2a removed it.
   M36E.1 removed `bridge_ed25519.c`, a cswap Ed25519 ladder over it that
   nothing called (the Ed25519 binding computed in Haskell; the CVE-1
   regression test read that file and passed), and the unused `ffi_bridge.h`.
@@ -289,8 +294,9 @@ The Coq proofs in `test/evidence/formal-proofs/coq/` (25 files: 670 `Qed`,
 0 `Admitted`, 9 `Axiom`/`Parameter` declarations recorded in the assumption
 ledger; counted with comments excluded, 2026-12-15) verify algebraic
 properties of the curve operations, the primality of 2^255 - 19 and the VRF
-DLEQ.  No fiat-crypto proof applies to any code in the tree (see
-`csrc/fiat/` in section 1).
+DLEQ.  fiat-crypto's Coq proofs apply to `csrc/fiat/curve25519_64.c` (genuine
+v0.1.6 since M36E.2a), which only the X25519 test oracle uses; they apply to
+no runtime code (see `csrc/fiat/` in section 1).
 
 The F* gate (`./uv verify`) covers 50 modules in
 `test/evidence/formal-proofs/fstar/`: the specifications, and the verified
@@ -306,7 +312,7 @@ are the sources of `csrc/extracted/`.  The full gate run is not green
 |-----------|--------------|--------------|
 | `csrc/extracted/` | SHA-256 and AES-256-GCM (runtime) | All twelve charter primitives (D11) |
 | `csrc/hacl/` | Interim runtime for SHA-512, ChaCha20, Poly1305, Keccak, HMAC, HKDF, X25519, Ed25519; SHA-256 oracle in tests | Differential oracle in `contrib/hacl-oracle/`, test-suite only |
-| `csrc/fiat/` | Field code of unverified origin (not fiat-crypto output) of the X25519 ladder oracle; out of the library since M36E.1, no runtime use since M36E.2 | Settled by TODO M36E.2a; genuine fiat-crypto, if vendored, as an oracle (TODO M36E.4) |
+| `csrc/fiat/` | Genuine fiat-crypto v0.1.6 field code (M36E.2a), pinned; under the X25519 ladder oracle in the test binary only | Unchanged: an oracle |
 | `csrc/generated/` | Link-probe stubs; the primitives' C is compiled nowhere | Compiled CryptoGen oracle in the three-way differential |
 | FFI modules | Call extracted C, HACL*, mlkem-native (ML-KEM) or the Haskell reference (VRF, AES block) | Call extracted C for all twelve |
 | Differential testing | 3 implementations for SHA-256; runtime + Monocypher + Haskell for X25519 and Ed25519; runtime + PQClean + Haskell for ML-KEM-768; 2 for the rest | 3-way + Haskell for every primitive |

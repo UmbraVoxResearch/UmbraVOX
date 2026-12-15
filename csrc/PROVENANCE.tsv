@@ -17,8 +17,8 @@
 #              pqclean     vendored PQClean (202a8f96), compiled from contrib/oracles/src/pqclean
 #              mlkem-native vendored mlkem-native (d2cae2be) under csrc/mlkem-native/mlkem,
 #                          byte-identical to the copy in contrib/oracles/src/liboqs (T13)
-#              fiat        vendored fiat-crypto (no row since 2026-12-15: the one file so
-#                          labelled is not fiat-crypto output, see csrc/fiat/fiat_25519_64.c)
+#              fiat        vendored fiat-crypto (tag v0.1.6, csrc/fiat/SHA256SUMS; byte-identical,
+#                          checked by ./uv check provenance)
 #              monocypher  vendored Monocypher (077a010), compiled from contrib/oracles/src/monocypher
 #              own         hand-written UmbraVOX C (bridges, helpers)
 #              unverified  labelled third-party but not shown to be (see note)
@@ -45,7 +45,7 @@ csrc/krml/runtime/fstar_int32.c	krmllib	runtime	-	-	needed by the AES-256-GCM "n
 csrc/krml/runtime/fstar_uint32.c	krmllib	runtime	-	-	krmllib runtime
 csrc/krml/runtime/fstar_uint8.c	krmllib	runtime	-	-	krmllib runtime
 csrc/krml/runtime/prims.c	krmllib	runtime	-	-	krmllib runtime
-csrc/fiat/fiat_25519_64.c	unverified	test-oracle	x25519	oracle-x25519	labelled fiat-crypto v0.0.9 output but not shown to be (found 2026-12-15, M36E.2): its functions are fiat_25519_mul/square where upstream's are carry_mul/carry_square, it has a hand-written mul64 helper and a hand fix of its carry propagation (29a6af86), fiat_25519_64.h calls itself a stub, and no checksum or upstream copy exists; the field code of the test oracle csrc/oracle/ladder_x25519.c, compiled only into the test binary since M36E.1 (it was X25519's runtime field arithmetic until M36E.2 and Ed25519's link probe until M36E.1); TODO M36E.2a
+csrc/fiat/curve25519_64.c	fiat	test-oracle	x25519	oracle-x25519	genuine fiat-crypto fiat-c/src/curve25519_64.c at tag v0.1.6 (commit 9d068246), byte-identical (csrc/fiat/SHA256SUMS; M36E.2a, owner decision 2026-12-15); its functions are static, so csrc/oracle/ladder_x25519.c includes it and its own translation unit is empty; it replaced csrc/fiat/fiat_25519_64.c, a rewrite labelled fiat-crypto v0.0.9 output (origin unverified, removed)
 csrc/hacl/bridge_sha512.c	own	runtime	sha512	-	interim (D06-B)
 csrc/hacl/bridge_chacha20.c	own	runtime	chacha20	-	interim (D06-B)
 csrc/hacl/bridge_chacha20poly1305.c	own	runtime	chacha20poly1305	-	interim (D06-C); portable Hacl_AEAD_Chacha20Poly1305 since M36E.3 (no EverCrypt dispatch)
@@ -102,7 +102,7 @@ contrib/oracles/src/pqclean/crypto_kem/ml-kem-768/clean/verify.c	pqclean	test-or
 contrib/oracles/src/pqclean/common/fips202.c	pqclean	test-oracle	mlkem768	oracle-mlkem-pqclean	SHAKE/SHA-3 of the PQClean ML-KEM oracle; also the non-HACL* SHA-3/SHAKE oracle of suite oracle-symmetric (M36E.4)
 contrib/oracles/src/pqclean/common/sha2.c	pqclean	test-oracle	sha2	oracle-symmetric	non-HACL* SHA-256/SHA-512 oracle (D06-C C3, M36E.4); HMAC/HKDF-SHA-256 composed over it in the test
 csrc/oracle/pqclean_randombytes.c	own	test-oracle	mlkem768	oracle-mlkem-pqclean	aborts if called: the oracle tests use only the derand entry points
-csrc/oracle/ladder_x25519.c	own	test-oracle	x25519	oracle-x25519	the former runtime ladder (csrc/fiat/bridge_x25519.c until M36E.2) over the unverified csrc/fiat field code; a leg of the X25519 differential beside Monocypher
+csrc/oracle/ladder_x25519.c	own	test-oracle	x25519	oracle-x25519	the former runtime ladder (csrc/fiat/bridge_x25519.c until M36E.2) over the genuine fiat-crypto field code csrc/fiat/curve25519_64.c (M36E.2a); a leg of the X25519 differential beside Monocypher
 contrib/oracles/src/monocypher/src/monocypher.c	monocypher	test-oracle	x25519	oracle-x25519	non-HACL* third-party X25519 oracle (D06-C C3): crypto_x25519, crypto_x25519_public_key; also the group and field code under monocypher-ed25519.c; also the non-HACL* SHA-512, HMAC/HKDF-SHA-512, ChaCha20, Poly1305 and ChaCha20-Poly1305 oracle of suite oracle-symmetric (M36E.4)
 contrib/oracles/src/monocypher/src/optional/monocypher-ed25519.c	monocypher	test-oracle	ed25519	oracle-ed25519	non-HACL* third-party Ed25519 oracle (D06-C C3): crypto_ed25519_key_pair, _sign, _check (RFC 8032 with Monocypher's own SHA-512)
 csrc/mlkem-native/mlkem/src/compress.c	mlkem-native	runtime	mlkem768	oracle-mlkem-pqclean	T13 2026-12-15; also vectors-mlkem-kat on the runtime path

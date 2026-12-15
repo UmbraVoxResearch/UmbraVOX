@@ -22,7 +22,7 @@ The main UmbraVOX project is licensed under Apache-2.0.
 | `src/libsignal` | [signalapp/libsignal](https://github.com/signalapp/libsignal) | 46d867c | AGPLv3 (see src/libsignal/LICENSE) |
 | `src/hacl-star` (interim: csrc/hacl/) | [hacl-star/hacl-star](https://github.com/hacl-star/hacl-star) | 504c298 | MIT / Apache-2.0 (see csrc/hacl/README.md) |
 | mlkem-native inside `src/liboqs` (runtime copy: csrc/mlkem-native/, T13) | [pq-code-package/mlkem-native](https://github.com/pq-code-package/mlkem-native) | d2cae2be | Apache-2.0 OR ISC OR MIT (used under Apache-2.0; see csrc/mlkem-native/README.md) |
-| `src/fiat-crypto` (interim: csrc/fiat/) | [mit-plv/fiat-crypto](https://github.com/mit-plv/fiat-crypto) | 4217de0 (v0.0.9) | MIT |
+| fiat-crypto `fiat-c/src/curve25519_64.c` (vendored at csrc/fiat/, test oracle only; M36E.2a) | [mit-plv/fiat-crypto](https://github.com/mit-plv/fiat-crypto) | v0.1.6 (9d068246; byte-identical, csrc/fiat/SHA256SUMS) | MIT OR Apache-2.0 OR BSD-1-Clause (used under MIT; csrc/fiat/COPYRIGHT, LICENSE-MIT) |
 | `contrib/karamel` (build tool — F* Low* → C extractor, not an oracle) | [FStarLang/karamel](https://github.com/FStarLang/karamel) | 4697965 | Apache-2.0 / MIT |
 
 Each source tree's own LICENSE file is present under its directory and is
@@ -66,9 +66,11 @@ is contemporaneous with F* 2026.03.24 for krmllib extraction compatibility.
   csrc/extracted/, where HACL*'s SHA-256 is a test oracle). It will be relocated to contrib/hacl-oracle/ as
   UmbraVOX's own KaRaMeL-extracted C (csrc/extracted/) replaces it primitive-by-primitive.
 
-- **`csrc/fiat/` (will become `contrib/fiat-oracle/`)**: fiat-crypto is used as INTERIM
-  production C for GF(2^255-19) field arithmetic (Ed25519, X25519). Will relocate to
-  contrib/fiat-oracle/ as M36B.8-9 deliver our own extracted C.
+- **`csrc/fiat/`**: genuine fiat-crypto v0.1.6 GF(2^255-19) field arithmetic, a test
+  oracle only (the field code of the X25519 ladder oracle in umbravox-test; M36E.2a,
+  2026-12-15). It is no production C: X25519 and Ed25519 run on HACL* (M36E.1/2). Until
+  M36E.2a this directory held a file labelled fiat-crypto that was not its output
+  (csrc/fiat/README.md).
 
 ---
 
