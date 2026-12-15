@@ -152,7 +152,7 @@ sources; every gap is an open TODO item (M36D.PROV, M36D.ORACLE):
 | X25519 | fiat-crypto bridge | Haskell ref, RFC 7748 vectors | extracted C, CryptoGen C |
 | Ed25519 | Haskell ref | HACL* Ed25519, compiled into the test suite only (`differential-fiat-vs-cryptogen`, `testEd25519HaclOracle`: public keys, signatures, verification both ways and tampered signatures, RFC 8032 keys and 300 random keys and messages); RFC 8032 vectors. The older "cross" test compares the Haskell code with itself (`FFI.Ed25519Extended` calls `UmbraVox.Crypto.Ed25519`) | extracted C, CryptoGen C |
 | AES-256-GCM | extracted C | Haskell ref, NIST SP 800-38D + CAVP, Wycheproof | CryptoGen C |
-| ML-KEM-768 | Haskell ref | pq-crystals traces (the trace files are missing: `differential-oracle` is red, M13) | extracted C, CryptoGen C, working traces |
+| ML-KEM-768 | Haskell ref | PQClean `ml-kem-768/clean` (202a8f96), compiled into the test suite only (`oracle-mlkem-pqclean`: KeyGen, Encaps and Decaps byte for byte from the same seeds, implicit rejection on a flipped bit and on a random ciphertext; fixed seeds and 100 random seed sets); pq-crystals traces (the trace files are missing: `differential-oracle` is red, M13) | extracted C, CryptoGen C, working traces |
 | VRF (ECVRF) | Haskell ref | RFC 9381 vectors only | extracted C, CryptoGen C, an independent implementation |
 
 The AES-256 block-cipher "reference vs codegen" cross tests

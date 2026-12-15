@@ -831,10 +831,13 @@ See: doc/IMPLEMENTATION-PLAN.md, doc/PROJECT-CHARTER.md
              ok10/ok11 (AES) and ok18..ok20 (ML-KEM keygen, encaps, decaps).  VRF and PQWrapper
              have no cross test at all.  Protocol tests that sign through FFI.Ed25519Extended
              are not cross tests.
-       - [ ] ML-KEM-768: independent oracle = PQClean ml-kem-768/clean (contrib/oracles/src/
-             pqclean, keypair_derand/enc_derand: byte-exact against mlkemKeyGen/mlkemEncaps) as a
-             test-oracle; needs registry rows for compiled contrib/ paths and a fail-closed
-             randombytes stub
+       - [ ] ML-KEM-768: independent oracle PQClean ml-kem-768/clean 202a8f96 (upstream byte-
+             identical, checked 2026-12-15) as a test-oracle, suite oracle-mlkem-pqclean (written
+             2026-12-15; registry rows for compiled contrib/ paths, contrib rows test-oracle only,
+             aborting randombytes stub).  Done when the suite has passed in the VM
+       - [ ] Ed25519 HACL* oracle and AES-256 extracted-GCM checks (fbf5059f): done when
+             differential, differential-primitives and differential-fiat-vs-cryptogen have
+             passed in the VM
        - [ ] VRF (RFC 9381 vectors only) and PQWrapper (composition): independent oracle
   [ ] M-DOC.FP proof-evidence documents predate MK-001..MK-009 and the Low* modules (found 2026-12-15)
        test/evidence/formal-proofs/ASSUMPTION-GRAPH.md (30 assume val, 32 specs),

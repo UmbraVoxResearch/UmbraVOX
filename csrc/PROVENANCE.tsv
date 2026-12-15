@@ -7,12 +7,14 @@
 # doc/assurance-matrix.md.  The SBOM is generated from these rows.
 #
 # Columns (tab-separated):
-#   path       file under csrc/
+#   path       file under csrc/, or a vendored oracle file under contrib/ that a test
+#              stanza compiles (role test-oracle only)
 #   origin     extracted   C extracted by KaRaMeL from our verified Low* (scripts/fstar-extract.sh)
 #              adapter     hand-written FFI adapter over extracted C
 #              krmllib     KaRaMeL runtime (vendored, csrc/krml/KRMLLIB.txt)
 #              cryptogen   output of our generator app/codegen/CryptoGen.hs
 #              hacl        vendored HACL* (hacl-star 504c298)
+#              pqclean     vendored PQClean (202a8f96), compiled from contrib/oracles/src/pqclean
 #              fiat        vendored fiat-crypto
 #              own         hand-written UmbraVOX C (bridges, helpers)
 #              unverified  labelled third-party but not shown to be (see note)
@@ -94,3 +96,14 @@ csrc/generated/poly1305.c	cryptogen	unused	poly1305	-	charter three-way oracle l
 csrc/generated/keccak.c	cryptogen	unused	keccak	-	charter three-way oracle leg, not compiled (M36D.PROV)
 csrc/generated/hmac.c	cryptogen	unused	hmac	-	charter three-way oracle leg, not compiled (M36D.PROV)
 csrc/generated/hkdf.c	cryptogen	unused	hkdf	-	charter three-way oracle leg, not compiled (M36D.PROV)
+contrib/oracles/src/pqclean/crypto_kem/ml-kem-768/clean/cbd.c	pqclean	test-oracle	mlkem768	oracle-mlkem-pqclean	independent ML-KEM-768 (FIPS 203) against the Haskell reference (M36D.ORACLE)
+contrib/oracles/src/pqclean/crypto_kem/ml-kem-768/clean/indcpa.c	pqclean	test-oracle	mlkem768	oracle-mlkem-pqclean	independent ML-KEM-768 (FIPS 203) against the Haskell reference (M36D.ORACLE)
+contrib/oracles/src/pqclean/crypto_kem/ml-kem-768/clean/kem.c	pqclean	test-oracle	mlkem768	oracle-mlkem-pqclean	independent ML-KEM-768 (FIPS 203) against the Haskell reference (M36D.ORACLE)
+contrib/oracles/src/pqclean/crypto_kem/ml-kem-768/clean/ntt.c	pqclean	test-oracle	mlkem768	oracle-mlkem-pqclean	independent ML-KEM-768 (FIPS 203) against the Haskell reference (M36D.ORACLE)
+contrib/oracles/src/pqclean/crypto_kem/ml-kem-768/clean/poly.c	pqclean	test-oracle	mlkem768	oracle-mlkem-pqclean	independent ML-KEM-768 (FIPS 203) against the Haskell reference (M36D.ORACLE)
+contrib/oracles/src/pqclean/crypto_kem/ml-kem-768/clean/polyvec.c	pqclean	test-oracle	mlkem768	oracle-mlkem-pqclean	independent ML-KEM-768 (FIPS 203) against the Haskell reference (M36D.ORACLE)
+contrib/oracles/src/pqclean/crypto_kem/ml-kem-768/clean/reduce.c	pqclean	test-oracle	mlkem768	oracle-mlkem-pqclean	independent ML-KEM-768 (FIPS 203) against the Haskell reference (M36D.ORACLE)
+contrib/oracles/src/pqclean/crypto_kem/ml-kem-768/clean/symmetric-shake.c	pqclean	test-oracle	mlkem768	oracle-mlkem-pqclean	independent ML-KEM-768 (FIPS 203) against the Haskell reference (M36D.ORACLE)
+contrib/oracles/src/pqclean/crypto_kem/ml-kem-768/clean/verify.c	pqclean	test-oracle	mlkem768	oracle-mlkem-pqclean	independent ML-KEM-768 (FIPS 203) against the Haskell reference (M36D.ORACLE)
+contrib/oracles/src/pqclean/common/fips202.c	pqclean	test-oracle	mlkem768	oracle-mlkem-pqclean	SHAKE/SHA-3 of the PQClean ML-KEM oracle
+csrc/oracle/pqclean_randombytes.c	own	test-oracle	mlkem768	oracle-mlkem-pqclean	aborts if called: the oracle tests use only the derand entry points

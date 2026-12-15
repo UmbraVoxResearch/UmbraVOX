@@ -581,6 +581,7 @@ test-suite umbravox-test
     -- M40.87: the runtime AES-256-GCM (the C extracted from the verified Low*)
     Test.Crypto.Extracted.GCM
     Test.Crypto.Extracted.SHA256
+    Test.Crypto.Oracle.MLKEMPQClean
     Test.Crypto.Curve25519
     Test.Crypto.Differential
     Test.Crypto.Differential.Primitives
@@ -761,15 +762,32 @@ test-suite umbravox-test
   -- role test-oracle; ./uv check provenance enforces it).  HACL* Ed25519
   -- (with the Curve25519_51 field arithmetic it uses) is the independent
   -- implementation the Ed25519 differential compares the Haskell reference
-  -- with; upstream 504c298 files, byte-identical.
+  -- with; upstream 504c298 files, byte-identical.  PQClean ml-kem-768/clean
+  -- (202a8f96, compiled from where it is vendored; upstream byte-identical)
+  -- is the independent ML-KEM-768 of the oracle-mlkem-pqclean suite;
+  -- csrc/oracle/pqclean_randombytes.c aborts, because the tests use only the
+  -- deterministic (derand) entry points.
   if !flag(wasm) && !os(windows)
     c-sources:
       csrc/hacl/Hacl_Ed25519.c
       csrc/hacl/Hacl_Curve25519_51.c
+      csrc/oracle/pqclean_randombytes.c
+      contrib/oracles/src/pqclean/common/fips202.c
+      contrib/oracles/src/pqclean/crypto_kem/ml-kem-768/clean/cbd.c
+      contrib/oracles/src/pqclean/crypto_kem/ml-kem-768/clean/indcpa.c
+      contrib/oracles/src/pqclean/crypto_kem/ml-kem-768/clean/kem.c
+      contrib/oracles/src/pqclean/crypto_kem/ml-kem-768/clean/ntt.c
+      contrib/oracles/src/pqclean/crypto_kem/ml-kem-768/clean/poly.c
+      contrib/oracles/src/pqclean/crypto_kem/ml-kem-768/clean/polyvec.c
+      contrib/oracles/src/pqclean/crypto_kem/ml-kem-768/clean/reduce.c
+      contrib/oracles/src/pqclean/crypto_kem/ml-kem-768/clean/symmetric-shake.c
+      contrib/oracles/src/pqclean/crypto_kem/ml-kem-768/clean/verify.c
     include-dirs:
       csrc
       csrc/hacl
       csrc/krml
+      contrib/oracles/src/pqclean/common
+      contrib/oracles/src/pqclean/crypto_kem/ml-kem-768/clean
     cc-options: -std=gnu11 -D_DEFAULT_SOURCE=1 -D_ISOC11_SOURCE=1 -fstack-protector-strong -D_FORTIFY_SOURCE=2 -Wformat -Wformat-security
       -Wno-unused-function -Wno-unused-parameter
   ghc-options:      -threaded -rtsopts "-with-rtsopts=-N"

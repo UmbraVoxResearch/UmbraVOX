@@ -1,0 +1,130 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- | ML-KEM-768: the Haskell reference (which the runtime runs; the FFI module
+-- delegates to it) against an independent implementation, PQClean
+-- ml-kem-768/clean (commit 202a8f96, contrib/oracles/src/pqclean, byte-
+-- identical to upstream), compiled into the test binary only
+-- (csrc/PROVENANCE.tsv role test-oracle; TODO M36D.ORACLE).
+--
+-- FIPS 203 is deterministic given its seeds, so every output is compared
+-- byte for byte: KeyGen_internal(d, z), Encaps_internal(ek, m), Decaps on
+-- the honest ciphertext, on a ciphertext with one bit flipped (implicit
+-- rejection, K = J(z || c)) and on a random ciphertext.
+module Test.Crypto.Oracle.MLKEMPQClean (runTests) where
+
+import qualified Data.ByteString as BS
+import Data.Bits (complementBit)
+import Data.ByteString (ByteString)
+import Data.Word (Word8)
+import Foreign.C.Types (CInt (..))
+import Foreign.Marshal.Alloc (allocaBytes)
+import Foreign.Ptr (Ptr, castPtr)
+
+import Test.Util (assertEq, checkPropertyIO, nextBytes, nextWord32)
+import UmbraVox.Crypto.MLKEM
+    ( MLKEMCiphertext (..), MLKEMDecapKey (..), MLKEMEncapKey (..)
+    , mlkemDecaps, mlkemEncaps, mlkemKeyGen
+    )
+
+foreign import ccall safe "PQCLEAN_MLKEM768_CLEAN_crypto_kem_keypair_derand"
+    c_keypair_derand :: Ptr Word8 -> Ptr Word8 -> Ptr Word8 -> IO CInt
+
+foreign import ccall safe "PQCLEAN_MLKEM768_CLEAN_crypto_kem_enc_derand"
+    c_enc_derand :: Ptr Word8 -> Ptr Word8 -> Ptr Word8 -> Ptr Word8 -> IO CInt
+
+foreign import ccall safe "PQCLEAN_MLKEM768_CLEAN_crypto_kem_dec"
+    c_dec :: Ptr Word8 -> Ptr Word8 -> Ptr Word8 -> IO CInt
+
+ekLen, dkLen, ctLen, ssLen :: Int
+ekLen = 1184
+dkLen = 2400
+ctLen = 1088
+ssLen = 32
+
+-- A non-zero return from PQClean is an error, never a result.
+checked :: String -> CInt -> IO ()
+checked what rc
+    | rc == 0 = pure ()
+    | otherwise = ioError (userError (what ++ " returned " ++ show rc))
+
+-- | KeyGen_internal(d, z): coins = d || z.
+pqKeyGen :: ByteString -> ByteString -> IO (ByteString, ByteString)
+pqKeyGen d z
+    | BS.length d /= 32 || BS.length z /= 32 = ioError (userError "pqKeyGen: d and z are 32 bytes")
+    | otherwise =
+        BS.useAsCStringLen (d <> z) $ \(cp, _) ->
+        allocaBytes ekLen $ \pk ->
+        allocaBytes dkLen $ \sk -> do
+            c_keypair_derand pk sk (castPtr cp) >>= checked "keypair_derand"
+            (,) <$> BS.packCStringLen (castPtr pk, ekLen) <*> BS.packCStringLen (castPtr sk, dkLen)
+
+-- | Encaps_internal(ek, m): coins = m.
+pqEncaps :: ByteString -> ByteString -> IO (ByteString, ByteString)
+pqEncaps ek m
+    | BS.length ek /= ekLen || BS.length m /= 32 = ioError (userError "pqEncaps: bad lengths")
+    | otherwise =
+        BS.useAsCStringLen ek $ \(ep, _) ->
+        BS.useAsCStringLen m $ \(mp, _) ->
+        allocaBytes ctLen $ \ct ->
+        allocaBytes ssLen $ \ss -> do
+            c_enc_derand ct ss (castPtr ep) (castPtr mp) >>= checked "enc_derand"
+            (,) <$> BS.packCStringLen (castPtr ct, ctLen) <*> BS.packCStringLen (castPtr ss, ssLen)
+
+pqDecaps :: ByteString -> ByteString -> IO ByteString
+pqDecaps dk ct
+    | BS.length dk /= dkLen || BS.length ct /= ctLen = ioError (userError "pqDecaps: bad lengths")
+    | otherwise =
+        BS.useAsCStringLen dk $ \(dp, _) ->
+        BS.useAsCStringLen ct $ \(cp, _) ->
+        allocaBytes ssLen $ \ss -> do
+            c_dec ss (castPtr cp) (castPtr dp) >>= checked "dec"
+            BS.packCStringLen (castPtr ss, ssLen)
+
+runTests :: IO Bool
+runTests = do
+    putStrLn "[ML-KEM-768 oracle] Haskell reference vs PQClean ml-kem-768/clean (independent)"
+    -- Fixed seeds first, so a failure names a reproducible case.
+    let d0 = BS.pack [0 .. 31]
+        z0 = BS.pack [32 .. 63]
+        m0 = BS.pack [64 .. 95]
+    fixed <- compareOne d0 z0 m0 0 (BS.replicate ctLen 0x5a)
+    r1 <- assertEq "ML-KEM-768 fixed seeds: keys, encapsulation, decapsulation, implicit rejection" True fixed
+    r2 <- checkPropertyIO "ML-KEM-768 reference = PQClean (100 random seed sets)" 100 $ \g0 -> do
+        let (d, g1)   = nextBytes 32 g0
+            (z, g2)   = nextBytes 32 g1
+            (m, g3)   = nextBytes 32 g2
+            (w, g4)   = nextWord32 g3
+            (rnd, _)  = nextBytes ctLen g4
+        compareOne d z m (fromIntegral (w `mod` fromIntegral (8 * ctLen))) rnd
+    pure (r1 && r2)
+
+-- | All comparisons for one seed set; prints the first mismatch.
+compareOne :: ByteString -> ByteString -> ByteString -> Int -> ByteString -> IO Bool
+compareOne d z m bit rnd = do
+    let (MLKEMEncapKey ek, dkKey@(MLKEMDecapKey dk)) = mlkemKeyGen d z
+    (pk, sk) <- pqKeyGen d z
+    (pct, pss) <- pqEncaps pk m
+    case mlkemEncaps (MLKEMEncapKey ek) m of
+        Nothing -> report "reference rejected its own encapsulation key" >> pure False
+        Just (MLKEMCiphertext ct, ss) -> do
+            let bad = flipBit bit ct
+            pDec <- pqDecaps sk ct
+            pBad <- pqDecaps sk bad
+            pRnd <- pqDecaps sk rnd
+            let checks =
+                    [ ("encapsulation key", ek == pk)
+                    , ("decapsulation key", dk == sk)
+                    , ("ciphertext", ct == pct)
+                    , ("shared secret (encaps)", ss == pss)
+                    , ("decaps honest", mlkemDecaps dkKey (MLKEMCiphertext ct) == pDec && pDec == ss)
+                    , ( "decaps bit-flipped (implicit rejection)"
+                      , mlkemDecaps dkKey (MLKEMCiphertext bad) == pBad && pBad /= ss )
+                    , ("decaps random ciphertext", mlkemDecaps dkKey (MLKEMCiphertext rnd) == pRnd)
+                    ]
+            case [name | (name, ok) <- checks, not ok] of
+                [] -> pure True
+                (name : _) -> report ("mismatch: " ++ name) >> pure False
+  where
+    report msg = putStrLn ("  ML-KEM-768 oracle " ++ msg)
+    flipBit i bs =
+        let (q, r) = i `divMod` 8
+        in BS.take q bs <> BS.singleton (complementBit (BS.index bs q) r) <> BS.drop (q + 1) bs

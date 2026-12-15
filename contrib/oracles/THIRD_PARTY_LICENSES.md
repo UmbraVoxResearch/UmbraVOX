@@ -17,7 +17,7 @@ The main UmbraVOX project is licensed under Apache-2.0.
 | `src/monocypher` | [LoupVaillant/Monocypher](https://github.com/LoupVaillant/Monocypher) | 077a010 | BSD-2-Clause / CC0-1.0 |
 | `src/hacl-star` | [hacl-star/hacl-star](https://github.com/hacl-star/hacl-star) | 504c298 | MIT / Apache-2.0 |
 | `src/boringssl` | [google/boringssl](https://github.com/google/boringssl) | main tip | OpenSSL / BSD / ISC (see src/boringssl/LICENSE) |
-| `src/pqclean` | [PQClean/PQClean](https://github.com/PQClean/PQClean) | 202a8f9 | Public Domain / CC0-1.0 / MIT (per algorithm) |
+| `src/pqclean` | [PQClean/PQClean](https://github.com/PQClean/PQClean) | 202a8f9 (202a8f96315f9ed219387a50f7e40d04af037ea8; `crypto_kem/ml-kem-768/clean` and `common` equal upstream file for file, checked 2026-12-15) | Public Domain / CC0-1.0 / MIT (per algorithm) |
 | `src/liboqs` | [open-quantum-safe/liboqs](https://github.com/open-quantum-safe/liboqs) | f986aea | MIT (see src/liboqs/LICENSE.txt) |
 | `src/libsignal` | [signalapp/libsignal](https://github.com/signalapp/libsignal) | 46d867c | AGPLv3 (see src/libsignal/LICENSE) |
 | `src/hacl-star` (interim: csrc/hacl/) | [hacl-star/hacl-star](https://github.com/hacl-star/hacl-star) | 504c298 | MIT / Apache-2.0 (see csrc/hacl/README.md) |

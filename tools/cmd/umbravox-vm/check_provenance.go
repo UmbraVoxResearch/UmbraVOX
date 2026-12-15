@@ -32,7 +32,7 @@ type provRow struct {
 
 var (
 	provOrigins = map[string]bool{"extracted": true, "adapter": true, "krmllib": true,
-		"cryptogen": true, "hacl": true, "fiat": true, "own": true, "unverified": true}
+		"cryptogen": true, "hacl": true, "fiat": true, "pqclean": true, "own": true, "unverified": true}
 	provRoles = map[string]bool{"runtime": true, "link-probe": true, "test-oracle": true, "unused": true}
 )
 
@@ -132,7 +132,9 @@ func cabalSources(cabal string) (library, other map[string]bool) {
 			continue
 		}
 		for _, p := range strings.FieldsFunc(trimmed, func(r rune) bool { return r == ' ' || r == ',' }) {
-			if !strings.HasPrefix(p, "csrc/") {
+			// csrc/ and the vendored oracle trees (contrib/), which test
+			// stanzas compile from where they are vendored.
+			if !strings.HasPrefix(p, "csrc/") && !strings.HasPrefix(p, "contrib/") {
 				continue
 			}
 			if section == "library" {
@@ -227,11 +229,14 @@ func provenanceProblems(root string) ([]string, error) {
 			continue
 		}
 		seen[r.Path] = r.Line
-		if !tree[r.Path] {
+		if !tree[r.Path] && !(strings.HasPrefix(r.Path, "contrib/") && fileExists(filepath.Join(root, r.Path))) {
 			problems = append(problems, fmt.Sprintf("%s:%d: %s is registered but not in the tree", provenancePath, r.Line, r.Path))
 			continue
 		}
 		inLib := library[r.Path]
+		if strings.HasPrefix(r.Path, "contrib/") && r.Role != "test-oracle" {
+			problems = append(problems, fmt.Sprintf("%s:%d: %s is a vendored oracle tree file: its role must be test-oracle (third-party C is never runtime)", provenancePath, r.Line, r.Path))
+		}
 		switch r.Role {
 		case "runtime", "link-probe":
 			if !inLib {
@@ -303,7 +308,11 @@ func provenanceProblems(root string) ([]string, error) {
 	}
 	sort.Strings(compiled)
 	for _, p := range compiled {
-		if !tree[p] {
+		if _, ok := seen[p]; !ok && !strings.HasPrefix(p, "csrc/") {
+			// csrc files are caught by the one-row-per-file rule above.
+			problems = append(problems, fmt.Sprintf("UmbraVox.cabal compiles %s, which has no row in %s", p, provenancePath))
+		}
+		if !tree[p] && !(strings.HasPrefix(p, "contrib/") && fileExists(filepath.Join(root, p))) {
 			problems = append(problems, fmt.Sprintf("UmbraVox.cabal compiles %s, which is not in the tree", p))
 		}
 	}
@@ -313,4 +322,9 @@ func provenanceProblems(root string) ([]string, error) {
 	}
 	problems = append(problems, vendor...)
 	return problems, nil
+}
+
+func fileExists(path string) bool {
+	st, err := os.Stat(path)
+	return err == nil && st.Mode().IsRegular()
 }
