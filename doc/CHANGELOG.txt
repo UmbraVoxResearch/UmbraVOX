@@ -1,3 +1,8 @@
+The SHA-256 specification passes the F* gate (2026-12-15; UNRELEASED)
+- Spec.SHA256 failed, then exceeded its time bound, in the proof gate; its proofs were
+  repaired without changing any statement and it now passes in 3 minutes, as do the four
+  modules that prove our extracted SHA-256 equal to it.
+
 The strict client writes no core dump (AT-10; 2026-12-15; UNRELEASED)
 - A crash could store the process memory, including copies of keys, through the
   system's core-dump handler. The strict profile now sets the core-file limit to zero at

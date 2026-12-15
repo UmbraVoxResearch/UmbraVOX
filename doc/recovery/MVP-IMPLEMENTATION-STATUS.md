@@ -94,6 +94,21 @@ No entry is assurance by itself; the release gate is
   does (0 = no wait).  **Verified (dev VM):** `mvp-scope`
   (`testHeadlessArgs`: supported options, defaults, seven refusals) and
   `app-startup` pass; `./uv build` green with its warning check.
+- **Spec.SHA256 passes the F* gate (2026-12-15).**  It had failed (Error
+  19, round constant 12: `assert_norm` on `Seq.index` decided by chance)
+  and then hit the 3600 s bound in the message-schedule lemmas, so the
+  four `Impl.SHA256.*` passes rested on an unverified module.  **Fix:**
+  proofs repaired with every statement unchanged (per-index round
+  constants and zero lemmas; schedule lemmas rebuilt from one-step
+  extension lemmas under fuel 0 instead of `--z3rlimit 80000 --fuel 60`;
+  `compress_is_foldback_of_rounds` through `compress_foldback_index` on
+  abstract states).  **Verified (dev VM, second worktree, alone):**
+  `fstar-verify Spec.SHA256` PASS in 179 s; against it
+  `Impl.SHA256.{Core,SpecAux,Low,Api}` PASS (1207 s); `fstar-extract.sh`
+  and `--check` rc 0; `./uv check extracted-drift` passed with the new
+  MANIFEST (only the source hash of `Spec.SHA256` changed; the C is
+  byte-identical).  Not yet: `Spec.SHA256KAT`, `Spec.HMAC`, `Spec.HKDF`
+  in the gate.
 - **Finding (AT-10, 2026-12-15): core dumps of the strict client reached
   disk.**  The disk-write audit found the core-file limit unlimited and
   `core_pattern` piping to systemd-coredump; only the `SecureBytes` buffers

@@ -353,7 +353,17 @@ M36E.MVP — before the production MVP (blocks R3)
        - the run needs the whole matrix to finish inside its deadline: four 600 s
          timeouts ate most of it
   [ ] F* gate findings 2026-12-15 (SHA group run, then HMAC):
-       - Spec.SHA256 FAILS in the gate: Error 19 at Spec.SHA256.fst(714) — assert_norm
+       [x] Spec.SHA256 PASSES in the gate (fstar-verify, wt2 dev VM, 2026-12-15, 179 s, alone)
+           after proof repairs with every statement unchanged: the round constants and zero
+           lemmas proved per index; the schedule lemmas (schedule_low_words_spec, the
+           prefix32/48/64 equalities, schedule_high_words_spec) rebuilt from one-step
+           extension lemmas under fuel 0 instead of --z3rlimit 80000 --fuel 60 (they had
+           hung past the 3600 s bound); compress_is_foldback_of_rounds through a helper on
+           abstract states, so no query unfolds the rounds or the schedule. Then, in the
+           gate against it: Impl.SHA256.{Core,SpecAux,Low,Api} PASS (1207 s);
+           fstar-extract.sh and --check rc 0; ./uv check extracted-drift passed (MANIFEST
+           source hash of Spec.SHA256 updated, extracted C byte-identical)
+       - (history) Spec.SHA256 FAILED in the gate: Error 19 at Spec.SHA256.fst(714) — assert_norm
          (Seq.index k_table 12 == 0x72be5d74ul), "unknown because (incomplete quantifiers)",
          rlimit 300 used 2.85: Seq is not exposed in this module, so the normaliser leaves
          Seq.index unreduced and indices 0..11 passed by chance. Fix candidate (same
@@ -1070,7 +1080,9 @@ See: doc/IMPLEMENTATION-PLAN.md, doc/PROJECT-CHARTER.md
        - [x] Impl.SHA256.{Core,SpecAux,Low,Api}: Api.sha256 proved equal to Spec.SHA256.sha256
              (gate flags, draft run 9, 2026-12-15; listed in verifiedImplModules)
        - [ ] the gate's own run (fstar-verify) with Spec.SHA256 / Spec.SHA256KAT / HMAC / HKDF
-             Run 2026-12-15: Impl.SHA256.{Core,SpecAux,Low,Api} PASS; Spec.SHA256 FAIL (error not
+             [x] Spec.SHA256 and Impl.SHA256.{Core,SpecAux,Low,Api} PASS (2026-12-15, after the
+                 proof repairs; "F* gate findings" above); Spec.SHA256KAT, HMAC, HKDF open
+             Earlier run 2026-12-15: Impl.SHA256.{Core,SpecAux,Low,Api} PASS; Spec.SHA256 FAIL (error not
              in the gate output: reporting fixed in scripts/fstar-verify/Main.hs, re-run queued);
              Spec.SHA256KAT TIMEOUT (3600 s, FStar.Seq exposed); HMAC/HKDF groups pending
        - [x] KaRaMeL bundle, adapter csrc/extracted/sha256.c replacing bridge_sha256.c,

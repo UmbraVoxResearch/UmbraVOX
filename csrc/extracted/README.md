@@ -27,7 +27,8 @@ implementation modules.
 SHA-256: `test/evidence/formal-proofs/fstar/Impl.SHA256.{Core,SpecAux,Low,Api}.fst`
 on top of `Spec.SHA256.fst`; `Impl.SHA256.Api.sha256` is proved equal to
 `Spec.SHA256.sha256` for every message shorter than 2^32 bytes (the F* gate
-passed all four modules on 2026-12-15).
+passed all four modules and `Spec.SHA256` itself on 2026-12-15; before
+that day's proof repairs `Spec.SHA256` failed or timed out in the gate).
 
 Still to extract (the runtime keeps the interim implementations until then):
 SHA-512, ChaCha20, Poly1305, Keccak/SHA-3, HMAC, HKDF, X25519, Ed25519, VRF,

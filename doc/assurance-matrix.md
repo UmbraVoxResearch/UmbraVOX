@@ -54,22 +54,22 @@ the revision of 2026-12-14:
   rejection of the AEAD. Passes in the dev VM (2026-12-15). These are tests,
   not proofs: they move no level in this table. Upstream Wycheproof for the
   classical primitives is still not vendored (TODO M36E.4 sub-item).
-- The F* gate's own run (`fstar-verify`, 2026-12-15) of the SHA-256 group:
-  `Impl.SHA256.Core`, `.SpecAux`, `.Low` and `.Api` PASS; `Spec.SHA256`
-  FAIL: Error 19 at line 714, the round-constant check of index 12
-  ("incomplete quantifiers": `FStar.Seq` is not exposed in this module, so
-  `assert_norm` on `Seq.index` was decided by Z3, by chance for indices
-  0–11). A repair is in progress (TODO "F* gate findings"): the 64 checks
-  and the next lemmas the gate then stopped at (`ch_all_ones`,
-  `ch_all_zeros`, `bsig0_zero`; F* stops at the first failing declaration)
-  are being given explicit proofs with unchanged statements, not yet
-  committed or passed; `Spec.SHA256KAT` TIMEOUT at its 3600 s
-  bound. `Spec.HMAC` and `Spec.HKDF` TIMEOUT at 3600 s in the same session,
-  partly while a second VM shared the host: to be re-run alone before any
-  conclusion; the bound is not raised. F* checks only the module it is given, so the four passes rest on
-  the lemmas and refinements of `Spec.SHA256`, which the gate did not
-  verify: the SHA-256 proof claim stays provisional (row *SHA-256
-  (runtime)*).
+- The F* gate's own run (`fstar-verify`, 2026-12-15) of the SHA-256 group.
+  A first run: `Impl.SHA256.Core`, `.SpecAux`, `.Low` and `.Api` PASS but
+  `Spec.SHA256` FAIL (Error 19 at line 714, the round-constant check of
+  index 12, "incomplete quantifiers": `assert_norm` on `Seq.index` had been
+  decided by Z3, by chance for indices 0–11), then, once the round constants
+  were proved, TIMEOUT at its 3600 s bound in the message-schedule lemmas.
+  The proofs were repaired with every statement unchanged (round constants
+  and zero lemmas per index; the schedule lemmas rebuilt from one-step
+  extension lemmas under fuel 0 in place of `--z3rlimit 80000 --fuel 60`;
+  `compress_is_foldback_of_rounds` through a helper on abstract states).
+  Then, in the gate, alone: `Spec.SHA256` PASS in 179 s, and against it
+  the four `Impl.SHA256.*` modules PASS (1207 s); the extraction and
+  `./uv check extracted-drift` pass (only the MANIFEST's source hash of
+  `Spec.SHA256` changed). `Spec.SHA256KAT`, `Spec.HMAC` and `Spec.HKDF`
+  TIMEOUT at 3600 s in earlier runs, partly while a second VM shared the
+  host: to be re-run alone; the bound is not raised.
 - Independent oracles written for the self-comparisons of audit finding
   M3, compiled into the test suite only (registry role `test-oracle`):
   HACL* Ed25519 against the Haskell Ed25519 (HACL* is the runtime Ed25519
@@ -146,8 +146,8 @@ it is not High.
   EverCrypt/Vale AES-NI path is removed.  AES-256-GCM is the first of
   the twelve charter primitives with stages 1 to 4 of the chain (verified
   Low*, extraction, tests on the extracted C; stage 5, the outside review,
-  and a constant-time proof are open); SHA-256 is the second (its proof
-  claim provisional, see its row); the other ten are not extracted.  A complete `./uv verify` run is not green:
+  and a constant-time proof are open); SHA-256 is the second (`Spec.SHA256`
+  and the four `Impl.SHA256.*` modules pass the gate, see its row); the other ten are not extracted.  A complete `./uv verify` run is not green:
   `Spec.ChaCha20`, `Spec.ChaChaPoly`, `Spec.Ed25519` and
   `Spec.Ed25519Extended` fail.
   Per-module evidence: `doc/recovery/MVP-IMPLEMENTATION-STATUS.md`.
@@ -165,7 +165,7 @@ assurance levels:
 |--------|-------|----------|
 | Crypto primitives | High | F* specs (50 modules in the gate: 37 specifications, 4 of them red, and 13 Low* implementation modules), Coq proofs (25 files, 670 Qed, 0 Admitted, 9 Axiom/Parameter; comments excluded, 2026-12-15), differential testing against HACL*, Monocypher (X25519), PQClean (ML-KEM-768) and the Haskell references (no fiat-crypto: the `csrc/fiat` code is of unverified origin; per-primitive coverage and gaps: `doc/VERIFIED-C.md` section 3; no libsodium is used) |
 | AES-256-GCM (runtime) | Medium | `csrc/extracted/Impl_AES256GCM_Api.c` (sha256 `9af40928…` in `csrc/extracted/MANIFEST.txt`) behind the adapter `aesgcm.c`. Own Low* implementation verified by the F* gate (nine modules; the complete GCM module cold: 510 queries, none failed). The extracted C is tested on the runtime path: NIST SP 800-38D, NIST CAVP (375 encryption and 375 decryption records), negative tests, a three-way differential with the Haskell implementation (M40.87). Not High: constant time of the C is by construction of the Low* code (a reviewed property, not a theorem) and no C-level constant-time gate exists; 25 "not Low*" declarations put krmllib's int32 runtime in the trusted computing base; the extraction, the C compiler and the adapter are not verified; throughput is about 0.10 MB/s in the build VM; no independent review (MVP-11) |
-| SHA-256 (runtime) | Medium (provisional) | `csrc/extracted/Impl_SHA256_Api.c` (sha256 `77bc264a…` in `csrc/extracted/MANIFEST.txt`) behind the adapter `sha256.c`. Own Low* implementation, `Impl.SHA256.Api.sha256` proved equal to `Spec.SHA256.sha256` (four modules, `Impl.SHA256.Core`, `.SpecAux`, `.Low`, `.Api`); checked with the F* gate's flags by a per-module runner (2026-12-15: 15, 43, 194 and 141 queries, none failed), then by the gate itself (`fstar-verify`, 2026-12-15, after the last change to `.Api`): the four `Impl.SHA256.*` modules PASS, but `Spec.SHA256` FAILS and `Spec.SHA256KAT` exceeds its 3600 s bound in the same run. The four passes rest on the lemmas and refinements of `Spec.SHA256`, so the proof claim stays provisional until `Spec.SHA256` passes in the gate. The extracted C is tested on the runtime path: FIPS 180-4 vectors (empty, "abc", 448 and 896 bits, one million "a"), every length 0 to 300 and 200 random lengths up to 70000 against both the Haskell implementation and HACL*, buffer and length-guard tests (`extracted-sha256`). Not High: as for AES-256-GCM, constant time is by construction (no secret-dependent branches or indices in the Low* code, not a theorem); the extraction, the C compiler and the adapter are not verified; no independent review (MVP-11) |
+| SHA-256 (runtime) | Medium | `csrc/extracted/Impl_SHA256_Api.c` (sha256 `77bc264a…` in `csrc/extracted/MANIFEST.txt`) behind the adapter `sha256.c`. Own Low* implementation, `Impl.SHA256.Api.sha256` proved equal to `Spec.SHA256.sha256` (four modules, `Impl.SHA256.Core`, `.SpecAux`, `.Low`, `.Api`); checked with the F* gate's flags by a per-module runner (2026-12-15: 15, 43, 194 and 141 queries, none failed), then by the gate itself (`fstar-verify`, 2026-12-15): `Spec.SHA256` PASS (179 s, after proof repairs with unchanged statements) and, against it, the four `Impl.SHA256.*` modules PASS (1207 s); the provisional mark that waited for `Spec.SHA256` is removed. `Spec.SHA256KAT` (F*-evaluated vectors, not part of the proof chain) has not yet passed in the gate. The extracted C is tested on the runtime path: FIPS 180-4 vectors (empty, "abc", 448 and 896 bits, one million "a"), every length 0 to 300 and 200 random lengths up to 70000 against both the Haskell implementation and HACL*, buffer and length-guard tests (`extracted-sha256`). Not High: as for AES-256-GCM, constant time is by construction (no secret-dependent branches or indices in the Low* code, not a theorem); the extraction, the C compiler and the adapter are not verified; no independent review (MVP-11) |
 | ML-KEM-768 (runtime) | Low (pending) | mlkem-native portable C (`csrc/mlkem-native/mlkem`, upstream d2cae2be, unmodified, vendor check in `./uv check provenance`) behind the adapter `csrc/mlkem-native/integration/umbravox/mlkem768.c`, FIPS 202 from HACL* SHA-3 (decision T13, 2026-12-15). Upstream CBMC proves memory and type safety; functional correctness is tested, not proved (ledger T13.1). Tests on the runtime path: `vectors-mlkem-kat` (Wycheproof), `vectors-mlkem-acvp` (NIST ACVP c719d09b, 80 ML-KEM-768 vectors) and `oracle-mlkem-pqclean` (runtime = PQClean = Haskell reference, boundary cases), both passing in the dev VM (2026-12-15), with `./uv check isa-baseline` (entry points resolve to mlkem-native) and `generated-drift`. The level stays Low until a clean full `./uv test` on the switch, the T13.1 ledger review and the owner's review (TODO M36E.8). Replaced by our own extraction after the MVP (M36E.BF.15) |
 | HACL* primitives (runtime, interim) | Pending (upstream assumption, review open) | Portable HACL* C (`csrc/hacl`, upstream 504c298 plus documented changes, vendor check in `./uv check provenance`) is the MVP runtime of SHA-512, ChaCha20, Poly1305, ChaCha20-Poly1305, Keccak/SHA-3, HMAC, HKDF, X25519 and Ed25519 (owner decision D06-C). HACL*'s F* proofs (functional correctness, memory safety, secret independence) are not re-run here: they are the upstream assumptions T10.1–T10.9 of `test/evidence/formal-proofs/ASSUMPTIONS.md`, recorded with their review open; `./uv check provenance` fails when one is missing. Tests on the runtime path: an independent non-HACL* oracle per primitive (`oracle-symmetric`, `oracle-x25519`, `oracle-ed25519`; Monocypher, PQClean), upstream Wycheproof 032b56ab (`wycheproof-upstream`) and the standard vectors. No level is set until the T10 entry reviews and the owner's review; each is replaced by our own extraction after the MVP (M36E.BF.1–9) |
 | Constant-time C | High | Generated by CryptoGen from .spec files, ct_helpers.h branchless ops, quality gate enforced; the extracted AES-256-GCM is kept free of crypto-extension instructions, cpuid probes and recursion by the ISA gate (its constant-time property: see the row above) |

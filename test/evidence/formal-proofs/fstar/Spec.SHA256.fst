@@ -692,107 +692,214 @@ let maj_identity x y z = ()
 (** -------------------------------------------------------------------- **)
 
 (** Verify that k_table has exactly 64 entries and each entry matches its
-    expected value from FIPS 180-4 Section 4.2.2. assert_norm forces the
-    F* normaliser to evaluate each comparison at extraction time, so Z3
-    witnesses every constant individually. *)
+    expected value from FIPS 180-4 Section 4.2.2, one check per constant
+    (the method: [k_table_at] below). *)
 val k_table_length : unit -> Lemma (Seq.length k_table = 64)
 let k_table_length () = ()
 
+(** [k_table] agrees with [k_table_list] index by index.  The 64 checks below
+    state [Seq.index k_table i == c] for each FIPS 180-4 constant.  They used
+    to be [assert_norm] on [Seq.index] itself, but this module does not expose
+    the implementation of [FStar.Seq] (Spec.SHA256KAT does), so the normaliser
+    left [Seq.index] unreduced and Z3 proved the first twelve by chance and the
+    thirteenth not at all (the F* gate, 2026-12-15: Error 19 at the check of
+    index 12, "incomplete quantifiers").  Now each constant is computed on the
+    list by the normaliser and carried to the sequence by
+    [lemma_seq_of_list_index]; the statements are unchanged. *)
+val k_table_at : i:nat{i < 64}
+    -> Lemma (Seq.index k_table i == List.Tot.index k_table_list i)
+let k_table_at i =
+  assert_norm (List.Tot.length k_table_list = 64);
+  FStar.Seq.Properties.lemma_seq_of_list_index k_table_list i
+
 (** Verify the first 16 round constants (cube roots of primes 2..53). *)
-let _ = assert_norm (Seq.index k_table 0  == 0x428a2f98ul)
-let _ = assert_norm (Seq.index k_table 1  == 0x71374491ul)
-let _ = assert_norm (Seq.index k_table 2  == 0xb5c0fbcful)
-let _ = assert_norm (Seq.index k_table 3  == 0xe9b5dba5ul)
-let _ = assert_norm (Seq.index k_table 4  == 0x3956c25bul)
-let _ = assert_norm (Seq.index k_table 5  == 0x59f111f1ul)
-let _ = assert_norm (Seq.index k_table 6  == 0x923f82a4ul)
-let _ = assert_norm (Seq.index k_table 7  == 0xab1c5ed5ul)
-let _ = assert_norm (Seq.index k_table 8  == 0xd807aa98ul)
-let _ = assert_norm (Seq.index k_table 9  == 0x12835b01ul)
-let _ = assert_norm (Seq.index k_table 10 == 0x243185beul)
-let _ = assert_norm (Seq.index k_table 11 == 0x550c7dc3ul)
-let _ = assert_norm (Seq.index k_table 12 == 0x72be5d74ul)
-let _ = assert_norm (Seq.index k_table 13 == 0x80deb1feul)
-let _ = assert_norm (Seq.index k_table 14 == 0x9bdc06a7ul)
-let _ = assert_norm (Seq.index k_table 15 == 0xc19bf174ul)
+let _ = k_table_at 0; assert_norm (List.Tot.index k_table_list 0 == 0x428a2f98ul);
+        assert (Seq.index k_table 0 == 0x428a2f98ul)
+let _ = k_table_at 1; assert_norm (List.Tot.index k_table_list 1 == 0x71374491ul);
+        assert (Seq.index k_table 1 == 0x71374491ul)
+let _ = k_table_at 2; assert_norm (List.Tot.index k_table_list 2 == 0xb5c0fbcful);
+        assert (Seq.index k_table 2 == 0xb5c0fbcful)
+let _ = k_table_at 3; assert_norm (List.Tot.index k_table_list 3 == 0xe9b5dba5ul);
+        assert (Seq.index k_table 3 == 0xe9b5dba5ul)
+let _ = k_table_at 4; assert_norm (List.Tot.index k_table_list 4 == 0x3956c25bul);
+        assert (Seq.index k_table 4 == 0x3956c25bul)
+let _ = k_table_at 5; assert_norm (List.Tot.index k_table_list 5 == 0x59f111f1ul);
+        assert (Seq.index k_table 5 == 0x59f111f1ul)
+let _ = k_table_at 6; assert_norm (List.Tot.index k_table_list 6 == 0x923f82a4ul);
+        assert (Seq.index k_table 6 == 0x923f82a4ul)
+let _ = k_table_at 7; assert_norm (List.Tot.index k_table_list 7 == 0xab1c5ed5ul);
+        assert (Seq.index k_table 7 == 0xab1c5ed5ul)
+let _ = k_table_at 8; assert_norm (List.Tot.index k_table_list 8 == 0xd807aa98ul);
+        assert (Seq.index k_table 8 == 0xd807aa98ul)
+let _ = k_table_at 9; assert_norm (List.Tot.index k_table_list 9 == 0x12835b01ul);
+        assert (Seq.index k_table 9 == 0x12835b01ul)
+let _ = k_table_at 10; assert_norm (List.Tot.index k_table_list 10 == 0x243185beul);
+        assert (Seq.index k_table 10 == 0x243185beul)
+let _ = k_table_at 11; assert_norm (List.Tot.index k_table_list 11 == 0x550c7dc3ul);
+        assert (Seq.index k_table 11 == 0x550c7dc3ul)
+let _ = k_table_at 12; assert_norm (List.Tot.index k_table_list 12 == 0x72be5d74ul);
+        assert (Seq.index k_table 12 == 0x72be5d74ul)
+let _ = k_table_at 13; assert_norm (List.Tot.index k_table_list 13 == 0x80deb1feul);
+        assert (Seq.index k_table 13 == 0x80deb1feul)
+let _ = k_table_at 14; assert_norm (List.Tot.index k_table_list 14 == 0x9bdc06a7ul);
+        assert (Seq.index k_table 14 == 0x9bdc06a7ul)
+let _ = k_table_at 15; assert_norm (List.Tot.index k_table_list 15 == 0xc19bf174ul);
+        assert (Seq.index k_table 15 == 0xc19bf174ul)
 
 (** Verify round constants 16..31 (cube roots of primes 59..127). *)
-let _ = assert_norm (Seq.index k_table 16 == 0xe49b69c1ul)
-let _ = assert_norm (Seq.index k_table 17 == 0xefbe4786ul)
-let _ = assert_norm (Seq.index k_table 18 == 0x0fc19dc6ul)
-let _ = assert_norm (Seq.index k_table 19 == 0x240ca1ccul)
-let _ = assert_norm (Seq.index k_table 20 == 0x2de92c6ful)
-let _ = assert_norm (Seq.index k_table 21 == 0x4a7484aaul)
-let _ = assert_norm (Seq.index k_table 22 == 0x5cb0a9dcul)
-let _ = assert_norm (Seq.index k_table 23 == 0x76f988daul)
-let _ = assert_norm (Seq.index k_table 24 == 0x983e5152ul)
-let _ = assert_norm (Seq.index k_table 25 == 0xa831c66dul)
-let _ = assert_norm (Seq.index k_table 26 == 0xb00327c8ul)
-let _ = assert_norm (Seq.index k_table 27 == 0xbf597fc7ul)
-let _ = assert_norm (Seq.index k_table 28 == 0xc6e00bf3ul)
-let _ = assert_norm (Seq.index k_table 29 == 0xd5a79147ul)
-let _ = assert_norm (Seq.index k_table 30 == 0x06ca6351ul)
-let _ = assert_norm (Seq.index k_table 31 == 0x14292967ul)
+let _ = k_table_at 16; assert_norm (List.Tot.index k_table_list 16 == 0xe49b69c1ul);
+        assert (Seq.index k_table 16 == 0xe49b69c1ul)
+let _ = k_table_at 17; assert_norm (List.Tot.index k_table_list 17 == 0xefbe4786ul);
+        assert (Seq.index k_table 17 == 0xefbe4786ul)
+let _ = k_table_at 18; assert_norm (List.Tot.index k_table_list 18 == 0x0fc19dc6ul);
+        assert (Seq.index k_table 18 == 0x0fc19dc6ul)
+let _ = k_table_at 19; assert_norm (List.Tot.index k_table_list 19 == 0x240ca1ccul);
+        assert (Seq.index k_table 19 == 0x240ca1ccul)
+let _ = k_table_at 20; assert_norm (List.Tot.index k_table_list 20 == 0x2de92c6ful);
+        assert (Seq.index k_table 20 == 0x2de92c6ful)
+let _ = k_table_at 21; assert_norm (List.Tot.index k_table_list 21 == 0x4a7484aaul);
+        assert (Seq.index k_table 21 == 0x4a7484aaul)
+let _ = k_table_at 22; assert_norm (List.Tot.index k_table_list 22 == 0x5cb0a9dcul);
+        assert (Seq.index k_table 22 == 0x5cb0a9dcul)
+let _ = k_table_at 23; assert_norm (List.Tot.index k_table_list 23 == 0x76f988daul);
+        assert (Seq.index k_table 23 == 0x76f988daul)
+let _ = k_table_at 24; assert_norm (List.Tot.index k_table_list 24 == 0x983e5152ul);
+        assert (Seq.index k_table 24 == 0x983e5152ul)
+let _ = k_table_at 25; assert_norm (List.Tot.index k_table_list 25 == 0xa831c66dul);
+        assert (Seq.index k_table 25 == 0xa831c66dul)
+let _ = k_table_at 26; assert_norm (List.Tot.index k_table_list 26 == 0xb00327c8ul);
+        assert (Seq.index k_table 26 == 0xb00327c8ul)
+let _ = k_table_at 27; assert_norm (List.Tot.index k_table_list 27 == 0xbf597fc7ul);
+        assert (Seq.index k_table 27 == 0xbf597fc7ul)
+let _ = k_table_at 28; assert_norm (List.Tot.index k_table_list 28 == 0xc6e00bf3ul);
+        assert (Seq.index k_table 28 == 0xc6e00bf3ul)
+let _ = k_table_at 29; assert_norm (List.Tot.index k_table_list 29 == 0xd5a79147ul);
+        assert (Seq.index k_table 29 == 0xd5a79147ul)
+let _ = k_table_at 30; assert_norm (List.Tot.index k_table_list 30 == 0x06ca6351ul);
+        assert (Seq.index k_table 30 == 0x06ca6351ul)
+let _ = k_table_at 31; assert_norm (List.Tot.index k_table_list 31 == 0x14292967ul);
+        assert (Seq.index k_table 31 == 0x14292967ul)
 
 (** Verify round constants 32..47 (cube roots of primes 131..211). *)
-let _ = assert_norm (Seq.index k_table 32 == 0x27b70a85ul)
-let _ = assert_norm (Seq.index k_table 33 == 0x2e1b2138ul)
-let _ = assert_norm (Seq.index k_table 34 == 0x4d2c6dfcul)
-let _ = assert_norm (Seq.index k_table 35 == 0x53380d13ul)
-let _ = assert_norm (Seq.index k_table 36 == 0x650a7354ul)
-let _ = assert_norm (Seq.index k_table 37 == 0x766a0abbul)
-let _ = assert_norm (Seq.index k_table 38 == 0x81c2c92eul)
-let _ = assert_norm (Seq.index k_table 39 == 0x92722c85ul)
-let _ = assert_norm (Seq.index k_table 40 == 0xa2bfe8a1ul)
-let _ = assert_norm (Seq.index k_table 41 == 0xa81a664bul)
-let _ = assert_norm (Seq.index k_table 42 == 0xc24b8b70ul)
-let _ = assert_norm (Seq.index k_table 43 == 0xc76c51a3ul)
-let _ = assert_norm (Seq.index k_table 44 == 0xd192e819ul)
-let _ = assert_norm (Seq.index k_table 45 == 0xd6990624ul)
-let _ = assert_norm (Seq.index k_table 46 == 0xf40e3585ul)
-let _ = assert_norm (Seq.index k_table 47 == 0x106aa070ul)
+let _ = k_table_at 32; assert_norm (List.Tot.index k_table_list 32 == 0x27b70a85ul);
+        assert (Seq.index k_table 32 == 0x27b70a85ul)
+let _ = k_table_at 33; assert_norm (List.Tot.index k_table_list 33 == 0x2e1b2138ul);
+        assert (Seq.index k_table 33 == 0x2e1b2138ul)
+let _ = k_table_at 34; assert_norm (List.Tot.index k_table_list 34 == 0x4d2c6dfcul);
+        assert (Seq.index k_table 34 == 0x4d2c6dfcul)
+let _ = k_table_at 35; assert_norm (List.Tot.index k_table_list 35 == 0x53380d13ul);
+        assert (Seq.index k_table 35 == 0x53380d13ul)
+let _ = k_table_at 36; assert_norm (List.Tot.index k_table_list 36 == 0x650a7354ul);
+        assert (Seq.index k_table 36 == 0x650a7354ul)
+let _ = k_table_at 37; assert_norm (List.Tot.index k_table_list 37 == 0x766a0abbul);
+        assert (Seq.index k_table 37 == 0x766a0abbul)
+let _ = k_table_at 38; assert_norm (List.Tot.index k_table_list 38 == 0x81c2c92eul);
+        assert (Seq.index k_table 38 == 0x81c2c92eul)
+let _ = k_table_at 39; assert_norm (List.Tot.index k_table_list 39 == 0x92722c85ul);
+        assert (Seq.index k_table 39 == 0x92722c85ul)
+let _ = k_table_at 40; assert_norm (List.Tot.index k_table_list 40 == 0xa2bfe8a1ul);
+        assert (Seq.index k_table 40 == 0xa2bfe8a1ul)
+let _ = k_table_at 41; assert_norm (List.Tot.index k_table_list 41 == 0xa81a664bul);
+        assert (Seq.index k_table 41 == 0xa81a664bul)
+let _ = k_table_at 42; assert_norm (List.Tot.index k_table_list 42 == 0xc24b8b70ul);
+        assert (Seq.index k_table 42 == 0xc24b8b70ul)
+let _ = k_table_at 43; assert_norm (List.Tot.index k_table_list 43 == 0xc76c51a3ul);
+        assert (Seq.index k_table 43 == 0xc76c51a3ul)
+let _ = k_table_at 44; assert_norm (List.Tot.index k_table_list 44 == 0xd192e819ul);
+        assert (Seq.index k_table 44 == 0xd192e819ul)
+let _ = k_table_at 45; assert_norm (List.Tot.index k_table_list 45 == 0xd6990624ul);
+        assert (Seq.index k_table 45 == 0xd6990624ul)
+let _ = k_table_at 46; assert_norm (List.Tot.index k_table_list 46 == 0xf40e3585ul);
+        assert (Seq.index k_table 46 == 0xf40e3585ul)
+let _ = k_table_at 47; assert_norm (List.Tot.index k_table_list 47 == 0x106aa070ul);
+        assert (Seq.index k_table 47 == 0x106aa070ul)
 
 (** Verify round constants 48..63 (cube roots of primes 223..311). *)
-let _ = assert_norm (Seq.index k_table 48 == 0x19a4c116ul)
-let _ = assert_norm (Seq.index k_table 49 == 0x1e376c08ul)
-let _ = assert_norm (Seq.index k_table 50 == 0x2748774cul)
-let _ = assert_norm (Seq.index k_table 51 == 0x34b0bcb5ul)
-let _ = assert_norm (Seq.index k_table 52 == 0x391c0cb3ul)
-let _ = assert_norm (Seq.index k_table 53 == 0x4ed8aa4aul)
-let _ = assert_norm (Seq.index k_table 54 == 0x5b9cca4ful)
-let _ = assert_norm (Seq.index k_table 55 == 0x682e6ff3ul)
-let _ = assert_norm (Seq.index k_table 56 == 0x748f82eeul)
-let _ = assert_norm (Seq.index k_table 57 == 0x78a5636ful)
-let _ = assert_norm (Seq.index k_table 58 == 0x84c87814ul)
-let _ = assert_norm (Seq.index k_table 59 == 0x8cc70208ul)
-let _ = assert_norm (Seq.index k_table 60 == 0x90befffaul)
-let _ = assert_norm (Seq.index k_table 61 == 0xa4506cebul)
-let _ = assert_norm (Seq.index k_table 62 == 0xbef9a3f7ul)
-let _ = assert_norm (Seq.index k_table 63 == 0xc67178f2ul)
+let _ = k_table_at 48; assert_norm (List.Tot.index k_table_list 48 == 0x19a4c116ul);
+        assert (Seq.index k_table 48 == 0x19a4c116ul)
+let _ = k_table_at 49; assert_norm (List.Tot.index k_table_list 49 == 0x1e376c08ul);
+        assert (Seq.index k_table 49 == 0x1e376c08ul)
+let _ = k_table_at 50; assert_norm (List.Tot.index k_table_list 50 == 0x2748774cul);
+        assert (Seq.index k_table 50 == 0x2748774cul)
+let _ = k_table_at 51; assert_norm (List.Tot.index k_table_list 51 == 0x34b0bcb5ul);
+        assert (Seq.index k_table 51 == 0x34b0bcb5ul)
+let _ = k_table_at 52; assert_norm (List.Tot.index k_table_list 52 == 0x391c0cb3ul);
+        assert (Seq.index k_table 52 == 0x391c0cb3ul)
+let _ = k_table_at 53; assert_norm (List.Tot.index k_table_list 53 == 0x4ed8aa4aul);
+        assert (Seq.index k_table 53 == 0x4ed8aa4aul)
+let _ = k_table_at 54; assert_norm (List.Tot.index k_table_list 54 == 0x5b9cca4ful);
+        assert (Seq.index k_table 54 == 0x5b9cca4ful)
+let _ = k_table_at 55; assert_norm (List.Tot.index k_table_list 55 == 0x682e6ff3ul);
+        assert (Seq.index k_table 55 == 0x682e6ff3ul)
+let _ = k_table_at 56; assert_norm (List.Tot.index k_table_list 56 == 0x748f82eeul);
+        assert (Seq.index k_table 56 == 0x748f82eeul)
+let _ = k_table_at 57; assert_norm (List.Tot.index k_table_list 57 == 0x78a5636ful);
+        assert (Seq.index k_table 57 == 0x78a5636ful)
+let _ = k_table_at 58; assert_norm (List.Tot.index k_table_list 58 == 0x84c87814ul);
+        assert (Seq.index k_table 58 == 0x84c87814ul)
+let _ = k_table_at 59; assert_norm (List.Tot.index k_table_list 59 == 0x8cc70208ul);
+        assert (Seq.index k_table 59 == 0x8cc70208ul)
+let _ = k_table_at 60; assert_norm (List.Tot.index k_table_list 60 == 0x90befffaul);
+        assert (Seq.index k_table 60 == 0x90befffaul)
+let _ = k_table_at 61; assert_norm (List.Tot.index k_table_list 61 == 0xa4506cebul);
+        assert (Seq.index k_table 61 == 0xa4506cebul)
+let _ = k_table_at 62; assert_norm (List.Tot.index k_table_list 62 == 0xbef9a3f7ul);
+        assert (Seq.index k_table 62 == 0xbef9a3f7ul)
+let _ = k_table_at 63; assert_norm (List.Tot.index k_table_list 63 == 0xc67178f2ul);
+        assert (Seq.index k_table 63 == 0xc67178f2ul)
 
 (** -------------------------------------------------------------------- **)
 (** M13.1.1 -- Bitwise properties of ch, maj, bsig, ssig                 **)
 (** -------------------------------------------------------------------- **)
 
-(** Ch is idempotent when x selects y: Ch(0xFFFFFFFF, y, z) = y.
-    Proved by Z3 via the UInt32 bitvector theory: logand(0xFFFFFFFF, y) = y,
-    lognot(0xFFFFFFFF) = 0, logand(0, z) = 0, y XOR 0 = y. *)
+(** The three lemmas below had no proof term: Z3 found the bitwise facts on
+    its own, or not (the F* gate, 2026-12-15: [ch_all_ones] failed with
+    "incomplete quantifiers" once the round-constant checks above passed).
+    Each now names the [FStar.UInt] lemmas it uses; the statements are
+    unchanged. *)
+
+(** Ch is idempotent when x selects y: Ch(0xFFFFFFFF, y, z) = y:
+    logand(0xFFFFFFFF, y) = y, lognot(0xFFFFFFFF) = 0, logand(0, z) = 0,
+    y XOR 0 = y. *)
 val ch_all_ones : y:UInt32.t -> z:UInt32.t
     -> Lemma (ch 0xFFFFFFFFul y z == y)
-let ch_all_ones y z = ()
+let ch_all_ones y z =
+  assert_norm (FStar.UInt.ones 32 == 4294967295);
+  assert (UInt32.v 0xFFFFFFFFul == FStar.UInt.ones 32);
+  FStar.UInt.logand_commutative #32 (FStar.UInt.ones 32) (UInt32.v y);
+  FStar.UInt.logand_lemma_2 #32 (UInt32.v y);
+  FStar.UInt.lognot_lemma_1 #32;
+  FStar.UInt.lognot_self #32 (FStar.UInt.zero 32);
+  FStar.UInt.logand_commutative #32 (FStar.UInt.zero 32) (UInt32.v z);
+  FStar.UInt.logand_lemma_1 #32 (UInt32.v z);
+  FStar.UInt.logxor_lemma_1 #32 (UInt32.v y);
+  UInt32.v_inj (ch 0xFFFFFFFFul y z) y
 
-(** Ch selects z when x is zero: Ch(0x00000000, y, z) = z.
-    Proved by Z3: logand(0, y) = 0, lognot(0) = 0xFFFFFFFF,
-    logand(0xFFFFFFFF, z) = z, 0 XOR z = z. *)
+(** Ch selects z when x is zero: Ch(0x00000000, y, z) = z:
+    logand(0, y) = 0, lognot(0) = 0xFFFFFFFF, logand(0xFFFFFFFF, z) = z,
+    0 XOR z = z. *)
 val ch_all_zeros : y:UInt32.t -> z:UInt32.t
     -> Lemma (ch 0x00000000ul y z == z)
-let ch_all_zeros y z = ()
+let ch_all_zeros y z =
+  assert (UInt32.v 0x00000000ul == FStar.UInt.zero 32);
+  FStar.UInt.logand_commutative #32 (FStar.UInt.zero 32) (UInt32.v y);
+  FStar.UInt.logand_lemma_1 #32 (UInt32.v y);
+  FStar.UInt.lognot_lemma_1 #32;
+  FStar.UInt.logand_commutative #32 (FStar.UInt.ones 32) (UInt32.v z);
+  FStar.UInt.logand_lemma_2 #32 (UInt32.v z);
+  FStar.UInt.logxor_commutative #32 (FStar.UInt.zero 32) (UInt32.v z);
+  FStar.UInt.logxor_lemma_1 #32 (UInt32.v z);
+  UInt32.v_inj (ch 0x00000000ul y z) z
 
-(** Maj with all equal inputs returns the input: Maj(x, x, x) = x.
-    Proved by Z3: logand(x, x) = x, x XOR x = 0, x XOR 0 = x. *)
+(** Maj with all equal inputs returns the input: Maj(x, x, x) = x:
+    logand(x, x) = x, x XOR x = 0, x XOR 0 = x. *)
 val maj_equal_inputs : x:UInt32.t
     -> Lemma (maj x x x == x)
-let maj_equal_inputs x = ()
+let maj_equal_inputs x =
+  FStar.UInt.logand_self #32 (UInt32.v x);
+  FStar.UInt.logxor_self #32 (UInt32.v x);
+  FStar.UInt.logxor_lemma_1 #32 (UInt32.v x);
+  UInt32.v_inj (maj x x x) x
 
 (** bsig0 structural identity: Big Sigma_0(x) = ROTR^2(x) XOR ROTR^13(x) XOR ROTR^22(x) *)
 val bsig0_identity : x:UInt32.t
@@ -822,32 +929,142 @@ val ssig1_identity : x:UInt32.t
                                (UInt32.shift_right x 10ul)))
 let ssig1_identity x = ()
 
-(** bsig0/bsig1 on zero: all rotations/xors of zero produce zero *)
+(** bsig0/bsig1/ssig0/ssig1 on zero: all rotations, shifts and xors of zero
+    produce zero.  These were [assert_norm], which cannot work:
+    [UInt32.rotate_right] and [UInt32.shift_right] are abstract, so the
+    normaliser leaves them and Z3 gave up (the F* gate, 2026-12-15:
+    [bsig0_zero] "incomplete quantifiers" after 173 s).  They now go bit by
+    bit through [FStar.UInt.nth_lemma]; the statements are unchanged. *)
+val uint32_rotr_zero : s:UInt32.t{UInt32.v s < 32}
+    -> Lemma (UInt32.v (UInt32.rotate_right 0x00000000ul s) == 0)
+let uint32_rotr_zero s =
+  let r = FStar.UInt.rotate_right #32 (FStar.UInt.zero 32) (UInt32.v s) in
+  let aux (i:nat{i < 32})
+      : Lemma (FStar.UInt.nth #32 r i = FStar.UInt.nth #32 (FStar.UInt.zero 32) i) =
+    FStar.UInt.rotate_right_lemma #32 (FStar.UInt.zero 32) (UInt32.v s) i;
+    FStar.UInt.zero_nth_lemma #32 ((i + 32 - (UInt32.v s % 32)) % 32);
+    FStar.UInt.zero_nth_lemma #32 i
+  in
+  FStar.Classical.forall_intro aux;
+  FStar.UInt.nth_lemma #32 r (FStar.UInt.zero 32);
+  assert (UInt32.v 0x00000000ul == FStar.UInt.zero 32);
+  assert (FStar.UInt.zero 32 == 0)
+
+val uint32_shr_zero : s:UInt32.t{UInt32.v s < 32}
+    -> Lemma (UInt32.v (UInt32.shift_right 0x00000000ul s) == 0)
+let uint32_shr_zero s =
+  let r = FStar.UInt.shift_right #32 (FStar.UInt.zero 32) (UInt32.v s) in
+  let aux (i:nat{i < 32})
+      : Lemma (FStar.UInt.nth #32 r i = FStar.UInt.nth #32 (FStar.UInt.zero 32) i) =
+    (if i < UInt32.v s
+     then FStar.UInt.shift_right_lemma_1 #32 (FStar.UInt.zero 32) (UInt32.v s) i
+     else (FStar.UInt.shift_right_lemma_2 #32 (FStar.UInt.zero 32) (UInt32.v s) i;
+           FStar.UInt.zero_nth_lemma #32 (i - UInt32.v s)));
+    FStar.UInt.zero_nth_lemma #32 i
+  in
+  FStar.Classical.forall_intro aux;
+  FStar.UInt.nth_lemma #32 r (FStar.UInt.zero 32);
+  assert (UInt32.v 0x00000000ul == FStar.UInt.zero 32);
+  assert (FStar.UInt.zero 32 == 0)
+
+(** xor of two words whose value is 0 has value 0.  Stated over [UInt32.v]:
+    the F* gate (2026-12-15) could not use a hypothesis [a == 0x00000000ul]
+    on [UInt32.t] ("incomplete quantifiers"), while facts on [UInt32.v] are
+    integer facts Z3 uses directly; [UInt32.v_inj] turns the final value
+    fact back into the equality the statements need. *)
+val uint32_xor_zeros : a:UInt32.t -> b:UInt32.t
+    -> Lemma (requires UInt32.v a == 0 /\ UInt32.v b == 0)
+             (ensures UInt32.v (UInt32.logxor a b) == 0)
+let uint32_xor_zeros a b =
+  FStar.UInt.logxor_self #32 (FStar.UInt.zero 32);
+  assert (FStar.UInt.zero 32 == 0)
+
+(* The four lemmas run with fuel 0: [UInt32.logxor]'s result type carries
+   [FStar.UInt.logxor], whose recursive definition Z3 otherwise kept
+   unfolding (the F* gate, 2026-12-15: [bsig0_zero] cancelled twice, after
+   863 s and 1182 s).  Each proof states the three words' values zero,
+   combines them one xor at a time and concludes with [UInt32.v_inj]; the
+   statements are unchanged. *)
+#push-options "--fuel 0 --ifuel 0"
 val bsig0_zero : unit -> Lemma (bsig0 0x00000000ul == 0x00000000ul)
-let bsig0_zero () = assert_norm (bsig0 0x00000000ul == 0x00000000ul)
+let bsig0_zero () =
+  let a = UInt32.rotate_right 0x00000000ul 2ul in
+  let b = UInt32.rotate_right 0x00000000ul 13ul in
+  let c = UInt32.rotate_right 0x00000000ul 22ul in
+  uint32_rotr_zero 2ul; uint32_rotr_zero 13ul; uint32_rotr_zero 22ul;
+  uint32_xor_zeros b c;
+  uint32_xor_zeros a (UInt32.logxor b c);
+  assert (UInt32.v (bsig0 0x00000000ul) == 0);
+  assert (UInt32.v 0x00000000ul == 0);
+  UInt32.v_inj (bsig0 0x00000000ul) 0x00000000ul
 
 val bsig1_zero : unit -> Lemma (bsig1 0x00000000ul == 0x00000000ul)
-let bsig1_zero () = assert_norm (bsig1 0x00000000ul == 0x00000000ul)
+let bsig1_zero () =
+  let a = UInt32.rotate_right 0x00000000ul 6ul in
+  let b = UInt32.rotate_right 0x00000000ul 11ul in
+  let c = UInt32.rotate_right 0x00000000ul 25ul in
+  uint32_rotr_zero 6ul; uint32_rotr_zero 11ul; uint32_rotr_zero 25ul;
+  uint32_xor_zeros b c;
+  uint32_xor_zeros a (UInt32.logxor b c);
+  assert (UInt32.v (bsig1 0x00000000ul) == 0);
+  assert (UInt32.v 0x00000000ul == 0);
+  UInt32.v_inj (bsig1 0x00000000ul) 0x00000000ul
 
 val ssig0_zero : unit -> Lemma (ssig0 0x00000000ul == 0x00000000ul)
-let ssig0_zero () = assert_norm (ssig0 0x00000000ul == 0x00000000ul)
+let ssig0_zero () =
+  let a = UInt32.rotate_right 0x00000000ul 7ul in
+  let b = UInt32.rotate_right 0x00000000ul 18ul in
+  let c = UInt32.shift_right 0x00000000ul 3ul in
+  uint32_rotr_zero 7ul; uint32_rotr_zero 18ul; uint32_shr_zero 3ul;
+  uint32_xor_zeros b c;
+  uint32_xor_zeros a (UInt32.logxor b c);
+  assert (UInt32.v (ssig0 0x00000000ul) == 0);
+  assert (UInt32.v 0x00000000ul == 0);
+  UInt32.v_inj (ssig0 0x00000000ul) 0x00000000ul
 
 val ssig1_zero : unit -> Lemma (ssig1 0x00000000ul == 0x00000000ul)
-let ssig1_zero () = assert_norm (ssig1 0x00000000ul == 0x00000000ul)
+let ssig1_zero () =
+  let a = UInt32.rotate_right 0x00000000ul 17ul in
+  let b = UInt32.rotate_right 0x00000000ul 19ul in
+  let c = UInt32.shift_right 0x00000000ul 10ul in
+  uint32_rotr_zero 17ul; uint32_rotr_zero 19ul; uint32_shr_zero 10ul;
+  uint32_xor_zeros b c;
+  uint32_xor_zeros a (UInt32.logxor b c);
+  assert (UInt32.v (ssig1 0x00000000ul) == 0);
+  assert (UInt32.v 0x00000000ul == 0);
+  UInt32.v_inj (ssig1 0x00000000ul) 0x00000000ul
+#pop-options
 
 (** -------------------------------------------------------------------- **)
 (** M13.1.1 -- Initial hash value verification                           **)
 (** -------------------------------------------------------------------- **)
 
+(** [init_hash] agrees with [init_hash_list] index by index (the method of
+    [k_table_at]: [assert_norm] on [Seq.index] does not reduce here). *)
+val init_hash_at : i:nat{i < 8}
+    -> Lemma (requires Seq.length init_hash = 8)
+             (ensures Seq.index init_hash i == List.Tot.index init_hash_list i)
+let init_hash_at i =
+  assert_norm (List.Tot.length init_hash_list = 8);
+  FStar.Seq.Properties.lemma_seq_of_list_index init_hash_list i
+
 (** Verify all 8 initial hash values (FIPS 180-4 Section 5.3.3). *)
-let _ = assert_norm (Seq.index init_hash 0 == 0x6a09e667ul)
-let _ = assert_norm (Seq.index init_hash 1 == 0xbb67ae85ul)
-let _ = assert_norm (Seq.index init_hash 2 == 0x3c6ef372ul)
-let _ = assert_norm (Seq.index init_hash 3 == 0xa54ff53aul)
-let _ = assert_norm (Seq.index init_hash 4 == 0x510e527ful)
-let _ = assert_norm (Seq.index init_hash 5 == 0x9b05688cul)
-let _ = assert_norm (Seq.index init_hash 6 == 0x1f83d9abul)
-let _ = assert_norm (Seq.index init_hash 7 == 0x5be0cd19ul)
+let _ = init_hash_length_lemma (); init_hash_at 0; assert_norm (List.Tot.index init_hash_list 0 == 0x6a09e667ul);
+        assert (Seq.index init_hash 0 == 0x6a09e667ul)
+let _ = init_hash_length_lemma (); init_hash_at 1; assert_norm (List.Tot.index init_hash_list 1 == 0xbb67ae85ul);
+        assert (Seq.index init_hash 1 == 0xbb67ae85ul)
+let _ = init_hash_length_lemma (); init_hash_at 2; assert_norm (List.Tot.index init_hash_list 2 == 0x3c6ef372ul);
+        assert (Seq.index init_hash 2 == 0x3c6ef372ul)
+let _ = init_hash_length_lemma (); init_hash_at 3; assert_norm (List.Tot.index init_hash_list 3 == 0xa54ff53aul);
+        assert (Seq.index init_hash 3 == 0xa54ff53aul)
+let _ = init_hash_length_lemma (); init_hash_at 4; assert_norm (List.Tot.index init_hash_list 4 == 0x510e527ful);
+        assert (Seq.index init_hash 4 == 0x510e527ful)
+let _ = init_hash_length_lemma (); init_hash_at 5; assert_norm (List.Tot.index init_hash_list 5 == 0x9b05688cul);
+        assert (Seq.index init_hash 5 == 0x9b05688cul)
+let _ = init_hash_length_lemma (); init_hash_at 6; assert_norm (List.Tot.index init_hash_list 6 == 0x1f83d9abul);
+        assert (Seq.index init_hash 6 == 0x1f83d9abul)
+let _ = init_hash_length_lemma (); init_hash_at 7; assert_norm (List.Tot.index init_hash_list 7 == 0x5be0cd19ul);
+        assert (Seq.index init_hash 7 == 0x5be0cd19ul)
 
 (** -------------------------------------------------------------------- **)
 (** M6.3.3 -- Equivalence lemmas for round-state transitions             **)
@@ -868,44 +1085,144 @@ let round_step_state_bounded wv kt wt = ()
 val round_step_words_32bit : wv:hash_state -> kt:UInt32.t -> wt:UInt32.t
     -> (i:nat{i < 8})
     -> Lemma (UInt32.v (Seq.index (round_step_explicit wv kt wt) i) < pow2 32)
-#push-options "--z3rlimit 10000"
+(* The bound holds for every UInt32.t by the return type of [UInt32.v]
+   (uint_t 32).  Stated over a variable and proved with fuel 0, so Z3 does
+   not unfold [round_step_explicit]: the previous proof, (), under rlimit
+   10000, took 340 s in the F* gate (2026-12-15). *)
+#push-options "--fuel 0 --ifuel 0"
+val uint32_v_bound : x:UInt32.t -> Lemma (UInt32.v x < pow2 32)
+let uint32_v_bound x = ()
+
 let round_step_words_32bit wv kt wt i =
-  (* Seq.index of hash_state returns UInt32.t.  UInt32.v has return type
-     uint_t 32 = n':nat{n' < pow2 32} by definition.  Z3 closes this goal
-     via the uint_t refinement axiom. *)
-  ()
+  uint32_v_bound (Seq.index (round_step_explicit wv kt wt) i)
 #pop-options
 
 (** Lemma 2a: Schedule words for t = 0..15 are the direct big-endian
     parse of the input block's 4-byte fields.
     W[t] = be_bytes_to_uint32(block, 4*t)  for t in [0, 16). *)
+(* Extending a schedule prefix keeps its earlier words: one word, two, four,
+   and each 16-word chunk.  Every step is a non-recursive definition, so no
+   fuel is needed; the previous proof carried the index through all 48 snoc
+   steps at fuel 4 and did not finish within the gate's bound (2026-12-15). *)
+#push-options "--fuel 0 --ifuel 1"
+val extend_schedule_prefix_keeps : prefix:seq UInt32.t
+    -> t:nat{16 <= t /\ t < 64 /\ Seq.length prefix = t}
+    -> i:nat{i < t}
+    -> Lemma (Seq.index (extend_schedule_prefix prefix t) i == Seq.index prefix i)
+let extend_schedule_prefix_keeps prefix t i =
+  Seq.lemma_index_app1 prefix (Seq.create 1 (next_schedule_word prefix t)) i
+
+val extend_schedule_prefix2_keeps : prefix:seq UInt32.t
+    -> t:nat{16 <= t /\ t <= 62 /\ Seq.length prefix = t}
+    -> i:nat{i < t}
+    -> Lemma (Seq.index (extend_schedule_prefix2 prefix t) i == Seq.index prefix i)
+let extend_schedule_prefix2_keeps prefix t i =
+  let p1 = extend_schedule_prefix prefix t in
+  extend_schedule_prefix_keeps prefix t i;
+  extend_schedule_prefix_keeps p1 (t + 1) i
+
+val extend_schedule_prefix4_keeps : prefix:seq UInt32.t
+    -> t:nat{16 <= t /\ t <= 60 /\ Seq.length prefix = t}
+    -> i:nat{i < t}
+    -> Lemma (Seq.index (extend_schedule_prefix4 prefix t) i == Seq.index prefix i)
+let extend_schedule_prefix4_keeps prefix t i =
+  let p2 = extend_schedule_prefix2 prefix t in
+  extend_schedule_prefix2_keeps prefix t i;
+  extend_schedule_prefix2_keeps p2 (t + 2) i
+
+val schedule_prefix32_keeps : prefix:seq UInt32.t{Seq.length prefix = 16}
+    -> i:nat{i < 16}
+    -> Lemma (Seq.index (schedule_prefix32 prefix) i == Seq.index prefix i)
+let schedule_prefix32_keeps prefix i =
+  let p4 = extend_schedule_prefix4 prefix 16 in
+  let p8 = extend_schedule_prefix4 p4 20 in
+  let p12 = extend_schedule_prefix4 p8 24 in
+  extend_schedule_prefix4_keeps prefix 16 i;
+  extend_schedule_prefix4_keeps p4 20 i;
+  extend_schedule_prefix4_keeps p8 24 i;
+  extend_schedule_prefix4_keeps p12 28 i
+
+val schedule_prefix48_keeps : prefix:seq UInt32.t{Seq.length prefix = 32}
+    -> i:nat{i < 32}
+    -> Lemma (Seq.index (schedule_prefix48 prefix) i == Seq.index prefix i)
+let schedule_prefix48_keeps prefix i =
+  let p4 = extend_schedule_prefix4 prefix 32 in
+  let p8 = extend_schedule_prefix4 p4 36 in
+  let p12 = extend_schedule_prefix4 p8 40 in
+  extend_schedule_prefix4_keeps prefix 32 i;
+  extend_schedule_prefix4_keeps p4 36 i;
+  extend_schedule_prefix4_keeps p8 40 i;
+  extend_schedule_prefix4_keeps p12 44 i
+
+val schedule_prefix64_keeps : prefix:seq UInt32.t{Seq.length prefix = 48}
+    -> i:nat{i < 48}
+    -> Lemma (Seq.index (schedule_prefix64 prefix) i == Seq.index prefix i)
+let schedule_prefix64_keeps prefix i =
+  let p4 = extend_schedule_prefix4 prefix 48 in
+  let p8 = extend_schedule_prefix4 p4 52 in
+  let p12 = extend_schedule_prefix4 p8 56 in
+  extend_schedule_prefix4_keeps prefix 48 i;
+  extend_schedule_prefix4_keeps p4 52 i;
+  extend_schedule_prefix4_keeps p8 56 i;
+  extend_schedule_prefix4_keeps p12 60 i
+
+(* The initial prefix at index t, one case per index: each List.Tot.index of
+   the concrete list is reduced by the normaliser, not by SMT fuel. *)
+val initial_schedule_prefix_index : block:seq UInt8.t{Seq.length block = block_size}
+    -> t:nat{t < 16}
+    -> Lemma (Seq.index (initial_schedule_prefix block) t == be_bytes_to_uint32 block (4 * t))
+let initial_schedule_prefix_index block t =
+  let l = [
+    be_bytes_to_uint32 block 0;
+    be_bytes_to_uint32 block 4;
+    be_bytes_to_uint32 block 8;
+    be_bytes_to_uint32 block 12;
+    be_bytes_to_uint32 block 16;
+    be_bytes_to_uint32 block 20;
+    be_bytes_to_uint32 block 24;
+    be_bytes_to_uint32 block 28;
+    be_bytes_to_uint32 block 32;
+    be_bytes_to_uint32 block 36;
+    be_bytes_to_uint32 block 40;
+    be_bytes_to_uint32 block 44;
+    be_bytes_to_uint32 block 48;
+    be_bytes_to_uint32 block 52;
+    be_bytes_to_uint32 block 56;
+    be_bytes_to_uint32 block 60
+  ] in
+  assert_norm (List.Tot.length l = 16);
+  assert (initial_schedule_prefix block == Seq.seq_of_list l);
+  FStar.Seq.Properties.lemma_seq_of_list_index l t;
+  match t with
+  | 0 -> assert_norm (List.Tot.index l 0 == be_bytes_to_uint32 block 0)
+  | 1 -> assert_norm (List.Tot.index l 1 == be_bytes_to_uint32 block 4)
+  | 2 -> assert_norm (List.Tot.index l 2 == be_bytes_to_uint32 block 8)
+  | 3 -> assert_norm (List.Tot.index l 3 == be_bytes_to_uint32 block 12)
+  | 4 -> assert_norm (List.Tot.index l 4 == be_bytes_to_uint32 block 16)
+  | 5 -> assert_norm (List.Tot.index l 5 == be_bytes_to_uint32 block 20)
+  | 6 -> assert_norm (List.Tot.index l 6 == be_bytes_to_uint32 block 24)
+  | 7 -> assert_norm (List.Tot.index l 7 == be_bytes_to_uint32 block 28)
+  | 8 -> assert_norm (List.Tot.index l 8 == be_bytes_to_uint32 block 32)
+  | 9 -> assert_norm (List.Tot.index l 9 == be_bytes_to_uint32 block 36)
+  | 10 -> assert_norm (List.Tot.index l 10 == be_bytes_to_uint32 block 40)
+  | 11 -> assert_norm (List.Tot.index l 11 == be_bytes_to_uint32 block 44)
+  | 12 -> assert_norm (List.Tot.index l 12 == be_bytes_to_uint32 block 48)
+  | 13 -> assert_norm (List.Tot.index l 13 == be_bytes_to_uint32 block 52)
+  | 14 -> assert_norm (List.Tot.index l 14 == be_bytes_to_uint32 block 56)
+  | 15 -> assert_norm (List.Tot.index l 15 == be_bytes_to_uint32 block 60)
+  | _ -> ()
+
 val schedule_low_words_spec : block:seq UInt8.t{Seq.length block = block_size}
     -> t:nat{t < 16}
     -> Lemma (Seq.index (schedule block) t = be_bytes_to_uint32 block (4 * t))
-#push-options "--z3rlimit 40000"
 let schedule_low_words_spec block t =
-  (* schedule block = schedule_prefix64 (schedule_prefix48 (schedule_prefix32 p16))
-     where p16 = initial_schedule_prefix block.
-     Each prefix-extension step only appends words; for t < 16 the index is
-     preserved through Seq.append/snoc operations.
-     initial_schedule_prefix = seq_of_list [be_bytes_to_uint32 block 0; ... 60].
-     lemma_seq_of_list_index gives the element at position t. *)
   let p16 = initial_schedule_prefix block in
-  let l16 = [
-    be_bytes_to_uint32 block 0;  be_bytes_to_uint32 block 4;
-    be_bytes_to_uint32 block 8;  be_bytes_to_uint32 block 12;
-    be_bytes_to_uint32 block 16; be_bytes_to_uint32 block 20;
-    be_bytes_to_uint32 block 24; be_bytes_to_uint32 block 28;
-    be_bytes_to_uint32 block 32; be_bytes_to_uint32 block 36;
-    be_bytes_to_uint32 block 40; be_bytes_to_uint32 block 44;
-    be_bytes_to_uint32 block 48; be_bytes_to_uint32 block 52;
-    be_bytes_to_uint32 block 56; be_bytes_to_uint32 block 60
-  ] in
-  assert (p16 == Seq.seq_of_list l16);
-  FStar.Seq.Properties.lemma_seq_of_list_index l16 t;
-  (* Now: Seq.index p16 t = List.Tot.index l16 t = be_bytes_to_uint32 block (4*t).
-     The schedule extends p16 with Seq.snoc steps; for t < 16, Seq.index is preserved. *)
-  assert (Seq.index (schedule block) t = Seq.index p16 t)
+  let p32 = schedule_prefix32 p16 in
+  let p48 = schedule_prefix48 p32 in
+  schedule_prefix64_keeps p48 t;
+  schedule_prefix48_keeps p32 t;
+  schedule_prefix32_keeps p16 t;
+  initial_schedule_prefix_index block t
 #pop-options
 
 (** Build the schedule one word at a time, starting from a prefix of length n. *)
@@ -1005,27 +1322,6 @@ let rec schedule_step_from_prefix prefix n m =
     schedule_step_from_prefix prefix' (n + 1) m
   end
 
-(** The chunk-based schedule_prefix32 equals schedule_step from 16 to 32. *)
-val schedule_prefix32_eq : prefix:seq UInt32.t{Seq.length prefix = 16}
-    -> Lemma (schedule_prefix32 prefix == schedule_prefix_upto prefix 16 32)
-#push-options "--z3rlimit 80000 --fuel 60 --ifuel 0"
-let schedule_prefix32_eq prefix = ()
-#pop-options
-
-(** The chunk-based schedule_prefix48 equals schedule_prefix_upto from 32 to 48. *)
-val schedule_prefix48_eq : prefix:seq UInt32.t{Seq.length prefix = 32}
-    -> Lemma (schedule_prefix48 prefix == schedule_prefix_upto prefix 32 48)
-#push-options "--z3rlimit 80000 --fuel 60 --ifuel 0"
-let schedule_prefix48_eq prefix = ()
-#pop-options
-
-(** The chunk-based schedule_prefix64 equals schedule_prefix_upto from 48 to 64. *)
-val schedule_prefix64_eq : prefix:seq UInt32.t{Seq.length prefix = 48}
-    -> Lemma (schedule_prefix64 prefix == schedule_prefix_upto prefix 48 64)
-#push-options "--z3rlimit 80000 --fuel 60 --ifuel 0"
-let schedule_prefix64_eq prefix = ()
-#pop-options
-
 (** schedule_prefix_upto composes: going from n to m, then m to k,
     equals going directly from n to k. *)
 val schedule_prefix_upto_compose : prefix:seq UInt32.t
@@ -1042,6 +1338,87 @@ let rec schedule_prefix_upto_compose prefix n m k =
     let prefix' = Seq.snoc prefix wt in
     schedule_prefix_upto_compose prefix' (n + 1) m k
   end
+
+(* One extension step is schedule_prefix_upto over one word (two unfoldings);
+   two and four steps follow by composition, without fuel.  They replace the
+   fuel-60 proofs of the three chunk lemmas below (2026-12-15). *)
+#push-options "--fuel 2 --ifuel 1"
+val extend_schedule_prefix_is_upto : prefix:seq UInt32.t
+    -> t:nat{16 <= t /\ t < 64 /\ Seq.length prefix = t}
+    -> Lemma (extend_schedule_prefix prefix t == schedule_prefix_upto prefix t (t + 1))
+let extend_schedule_prefix_is_upto prefix t = ()
+#pop-options
+
+#push-options "--fuel 0 --ifuel 1"
+val extend_schedule_prefix2_is_upto : prefix:seq UInt32.t
+    -> t:nat{16 <= t /\ t <= 62 /\ Seq.length prefix = t}
+    -> Lemma (extend_schedule_prefix2 prefix t == schedule_prefix_upto prefix t (t + 2))
+let extend_schedule_prefix2_is_upto prefix t =
+  let p1 = extend_schedule_prefix prefix t in
+  extend_schedule_prefix_is_upto prefix t;
+  extend_schedule_prefix_is_upto p1 (t + 1);
+  schedule_prefix_upto_compose prefix t (t + 1) (t + 2)
+
+val extend_schedule_prefix4_is_upto : prefix:seq UInt32.t
+    -> t:nat{16 <= t /\ t <= 60 /\ Seq.length prefix = t}
+    -> Lemma (extend_schedule_prefix4 prefix t == schedule_prefix_upto prefix t (t + 4))
+let extend_schedule_prefix4_is_upto prefix t =
+  let p2 = extend_schedule_prefix2 prefix t in
+  extend_schedule_prefix2_is_upto prefix t;
+  extend_schedule_prefix2_is_upto p2 (t + 2);
+  schedule_prefix_upto_compose prefix t (t + 2) (t + 4)
+#pop-options
+
+(** The chunk-based schedule_prefix32 equals schedule_step from 16 to 32. *)
+val schedule_prefix32_eq : prefix:seq UInt32.t{Seq.length prefix = 16}
+    -> Lemma (schedule_prefix32 prefix == schedule_prefix_upto prefix 16 32)
+#push-options "--fuel 0 --ifuel 1"
+let schedule_prefix32_eq prefix =
+  let p4 = extend_schedule_prefix4 prefix 16 in
+  let p8 = extend_schedule_prefix4 p4 20 in
+  let p12 = extend_schedule_prefix4 p8 24 in
+  extend_schedule_prefix4_is_upto prefix 16;
+  extend_schedule_prefix4_is_upto p4 20;
+  extend_schedule_prefix4_is_upto p8 24;
+  extend_schedule_prefix4_is_upto p12 28;
+  schedule_prefix_upto_compose prefix 16 20 24;
+  schedule_prefix_upto_compose prefix 16 24 28;
+  schedule_prefix_upto_compose prefix 16 28 32
+#pop-options
+
+(** The chunk-based schedule_prefix48 equals schedule_prefix_upto from 32 to 48. *)
+val schedule_prefix48_eq : prefix:seq UInt32.t{Seq.length prefix = 32}
+    -> Lemma (schedule_prefix48 prefix == schedule_prefix_upto prefix 32 48)
+#push-options "--fuel 0 --ifuel 1"
+let schedule_prefix48_eq prefix =
+  let p4 = extend_schedule_prefix4 prefix 32 in
+  let p8 = extend_schedule_prefix4 p4 36 in
+  let p12 = extend_schedule_prefix4 p8 40 in
+  extend_schedule_prefix4_is_upto prefix 32;
+  extend_schedule_prefix4_is_upto p4 36;
+  extend_schedule_prefix4_is_upto p8 40;
+  extend_schedule_prefix4_is_upto p12 44;
+  schedule_prefix_upto_compose prefix 32 36 40;
+  schedule_prefix_upto_compose prefix 32 40 44;
+  schedule_prefix_upto_compose prefix 32 44 48
+#pop-options
+
+(** The chunk-based schedule_prefix64 equals schedule_prefix_upto from 48 to 64. *)
+val schedule_prefix64_eq : prefix:seq UInt32.t{Seq.length prefix = 48}
+    -> Lemma (schedule_prefix64 prefix == schedule_prefix_upto prefix 48 64)
+#push-options "--fuel 0 --ifuel 1"
+let schedule_prefix64_eq prefix =
+  let p4 = extend_schedule_prefix4 prefix 48 in
+  let p8 = extend_schedule_prefix4 p4 52 in
+  let p12 = extend_schedule_prefix4 p8 56 in
+  extend_schedule_prefix4_is_upto prefix 48;
+  extend_schedule_prefix4_is_upto p4 52;
+  extend_schedule_prefix4_is_upto p8 56;
+  extend_schedule_prefix4_is_upto p12 60;
+  schedule_prefix_upto_compose prefix 48 52 56;
+  schedule_prefix_upto_compose prefix 48 56 60;
+  schedule_prefix_upto_compose prefix 48 60 64
+#pop-options
 
 (** The full schedule equals schedule_step starting from the initial 16 words.
     Proof: decompose both sides through schedule_prefix_upto, which is the
@@ -1076,6 +1453,7 @@ let schedule_eq_step block =
     formula from FIPS 180-4 Section 6.2.2:
     W[t] = sigma1(W[t-2]) + W[t-7] + sigma0(W[t-15]) + W[t-16]    (mod 2^32)
     Z3-discharged via inductive snoc-preservation over schedule_step. *)
+#push-options "--fuel 0 --ifuel 1"
 val schedule_high_words_spec : block:seq UInt8.t{Seq.length block = block_size}
     -> t:nat{16 <= t /\ t < 64}
     -> Lemma (
@@ -1085,7 +1463,6 @@ val schedule_high_words_spec : block:seq UInt8.t{Seq.length block = block_size}
              (UInt32.add_mod (ssig1 (Seq.index w (t - 2))) (Seq.index w (t - 7)))
              (UInt32.add_mod (ssig0 (Seq.index w (t - 15))) (Seq.index w (t - 16)))
        )
-#push-options "--z3rlimit 80000"
 let schedule_high_words_spec block t =
   let p16 = initial_schedule_prefix block in
   schedule_eq_step block;
@@ -1096,6 +1473,38 @@ let schedule_high_words_spec block t =
   schedule_step_from_prefix p16 16 t;
   (* Now use schedule_step_new_word on prefix_t *)
   schedule_step_new_word prefix_t t
+#pop-options
+
+(** Helper for Lemma 3, over any two states: index i of the fold-back is
+    the sum of the two words at i.  Stated on abstract h and wv, so no query
+    unfolds the rounds or the message schedule. *)
+private val compress_foldback_index : h:hash_state -> wv:hash_state -> (i:nat{i < 8})
+    -> Lemma (Seq.index (compress_foldback h wv) i ==
+              UInt32.add_mod (Seq.index h i) (Seq.index wv i))
+#push-options "--fuel 0 --ifuel 1"
+let compress_foldback_index h wv i =
+  let l = [UInt32.add_mod (Seq.index h 0) (Seq.index wv 0);
+           UInt32.add_mod (Seq.index h 1) (Seq.index wv 1);
+           UInt32.add_mod (Seq.index h 2) (Seq.index wv 2);
+           UInt32.add_mod (Seq.index h 3) (Seq.index wv 3);
+           UInt32.add_mod (Seq.index h 4) (Seq.index wv 4);
+           UInt32.add_mod (Seq.index h 5) (Seq.index wv 5);
+           UInt32.add_mod (Seq.index h 6) (Seq.index wv 6);
+           UInt32.add_mod (Seq.index h 7) (Seq.index wv 7)] in
+  assert_norm (List.Tot.length l = 8);
+  assert (compress_foldback h wv == Seq.seq_of_list l);
+  FStar.Seq.Properties.lemma_seq_of_list_index l i;
+  (* one case per index, reduced by the normaliser *)
+  match i with
+  | 0 -> assert_norm (List.Tot.index l 0 == UInt32.add_mod (Seq.index h 0) (Seq.index wv 0))
+  | 1 -> assert_norm (List.Tot.index l 1 == UInt32.add_mod (Seq.index h 1) (Seq.index wv 1))
+  | 2 -> assert_norm (List.Tot.index l 2 == UInt32.add_mod (Seq.index h 2) (Seq.index wv 2))
+  | 3 -> assert_norm (List.Tot.index l 3 == UInt32.add_mod (Seq.index h 3) (Seq.index wv 3))
+  | 4 -> assert_norm (List.Tot.index l 4 == UInt32.add_mod (Seq.index h 4) (Seq.index wv 4))
+  | 5 -> assert_norm (List.Tot.index l 5 == UInt32.add_mod (Seq.index h 5) (Seq.index wv 5))
+  | 6 -> assert_norm (List.Tot.index l 6 == UInt32.add_mod (Seq.index h 6) (Seq.index wv 6))
+  | 7 -> assert_norm (List.Tot.index l 7 == UInt32.add_mod (Seq.index h 7) (Seq.index wv 7))
+  | _ -> ()
 #pop-options
 
 (** Lemma 3: The compression function output at each index equals
@@ -1111,30 +1520,10 @@ val compress_is_foldback_of_rounds : h:hash_state
          Seq.index (compress h block) i ==
          UInt32.add_mod (Seq.index h i) (Seq.index (compress_core h block) i)
        )
-#push-options "--z3rlimit 40000 --z3cliopt 'smt.arith.nl=false'"
+#push-options "--fuel 0 --ifuel 0"
 let compress_is_foldback_of_rounds h block i =
-  (* compress h block = compress_foldback h (compress_core h block) by definition.
-     compress_foldback builds mk_hash_state from add_mod of corresponding words.
-     The sequence indexing follows from seq_of_list structure: for each i < 8,
-     Seq.index (mk_hash_state a0..a7) i = ai = add_mod h[i] wv[i]. *)
-  let wv = compress_core h block in
-  let h0 = Seq.index h 0 in let h1 = Seq.index h 1 in
-  let h2 = Seq.index h 2 in let h3 = Seq.index h 3 in
-  let h4 = Seq.index h 4 in let h5 = Seq.index h 5 in
-  let h6 = Seq.index h 6 in let h7 = Seq.index h 7 in
-  let wv0 = Seq.index wv 0 in let wv1 = Seq.index wv 1 in
-  let wv2 = Seq.index wv 2 in let wv3 = Seq.index wv 3 in
-  let wv4 = Seq.index wv 4 in let wv5 = Seq.index wv 5 in
-  let wv6 = Seq.index wv 6 in let wv7 = Seq.index wv 7 in
-  let r = mk_hash_state
-    (UInt32.add_mod h0 wv0) (UInt32.add_mod h1 wv1)
-    (UInt32.add_mod h2 wv2) (UInt32.add_mod h3 wv3)
-    (UInt32.add_mod h4 wv4) (UInt32.add_mod h5 wv5)
-    (UInt32.add_mod h6 wv6) (UInt32.add_mod h7 wv7) in
-  assert (compress h block == r);
-  let l = [UInt32.add_mod h0 wv0; UInt32.add_mod h1 wv1;
-            UInt32.add_mod h2 wv2; UInt32.add_mod h3 wv3;
-            UInt32.add_mod h4 wv4; UInt32.add_mod h5 wv5;
-            UInt32.add_mod h6 wv6; UInt32.add_mod h7 wv7] in
-  FStar.Seq.Properties.lemma_seq_of_list_index l i
+  (* compress h block = compress_foldback h (compress_core h block) by
+     definition; the helper gives index i of any fold-back, so the rounds
+     and the schedule stay folded. *)
+  compress_foldback_index h (compress_core h block) i
 #pop-options
