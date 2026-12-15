@@ -2413,6 +2413,37 @@ No entry is assurance by itself; the release gate is
   CONNECT support plus GitHub/nixpkgs allowlist, builder proxy environment,
   explicit logged `UMBRAVOX_BUILDER_UNRESTRICTED` bootstrap escape hatch.
 
+### M36E.3 — ChaCha20-Poly1305 off EverCrypt; no AVX and no cpuid anywhere (D06-C C2, 2026-12-15)
+- `csrc/hacl/bridge_chacha20poly1305.c` calls the portable
+  `Hacl_AEAD_Chacha20Poly1305_encrypt/decrypt` directly (same ABI, same
+  M38.4.1 constant-time decryption inside HACL*). Removed from the tree and
+  the cabal file: the EverCrypt dispatch (`EverCrypt_AutoConfig2`,
+  `EverCrypt_Chacha20Poly1305`, `EverCrypt_Cipher`, `EverCrypt_Error.h`), the
+  six SIMD128/AVX2 units with their headers, `libintvector.h`,
+  `internal/Vale.h`, `Hacl_Spec.h`, `evercrypt_targetconfig.h`,
+  `umbravox_avx2_{begin,end}.h` and `cpuid-x86_64-linux.S` (the library has
+  no asm-sources left). `config.h` defines nothing now. The provenance
+  vendor check no longer accepts the AVX2 include pair as an insertion.
+- `scripts/check-isa-baseline.sh`: no AVX/VEX in any object (the three-unit
+  allowlist is gone), no cpuid/xgetbv in any C object, the removed files
+  must stay removed, no source may include or call EverCrypt, no executable
+  may hold an EverCrypt or SIMD-unit symbol, and the portable AEAD and its
+  bridge are each built once.
+- **Verified (dev VM, 2026-12-15):** `./uv build` status 0, no compiler
+  warning; `./uv check isa-baseline` OK (445 objects, 10 executables; the 15
+  objects of removed sources and the delisted `generated/mlkem768.o` reported
+  as leftovers); suites `chacha20`, `poly1305`, `noise`, `double-ratchet`,
+  `ratchet-persist`, `audit-ct`, `audit-regression`, `m11-high-crypto3`,
+  `m11-protocol`, `m11-final`, `m11-high-remaining`, `mcdc`, `wycheproof`,
+  `differential` (12/12) and `differential-hacl-vs-cryptogen` (11/11) pass;
+  group `differential-oracle`: the ChaCha20-Poly1305 RFC 8439 2.8.2 vectors,
+  negative, metamorphic and fuzz suites pass, the group fails only on
+  `differential-kyber`, whose trace file was never generated (TODO M34.2,
+  unchanged by this work). Host gates: provenance (with a fault control:
+  an AVX2 include inserted into `Hacl_Chacha20.c` fails it), assurance,
+  lint, license, format, workflows, mvp-reachability, go vet/test. A clean
+  full `./uv test` is still open (TODO: "Full ./uv test is not green").
+
 ### M40.46/M40.47 — SIGILL on every HMAC-SHA-512 FFI call (resolved)
 - **Finding:** `umbravox-test hkdf` (and `x3dh`, `random`) died with exit
   132 on the build host. Kernel log: `trap invalid opcode ip:ba5671 … in
@@ -2604,8 +2635,8 @@ pass; a missing capability is a red gate, not a skip).
    mlkem-native (T13, TODO M36E.8); the check that VRF is unreachable (T14,
    M36E.9); the identity store's known weakness stated (T15, M36E.10); the Ed25519 compatibility check and the switch to
    `Hacl_Ed25519` (or its own extraction); X25519 from fiat-crypto to
-   `Hacl_Curve25519_51`; ChaCha20-Poly1305 off EverCrypt to the portable
-   `Hacl_AEAD_Chacha20Poly1305`; a non-HACL* oracle suite for each HACL*
+   `Hacl_Curve25519_51`; (done 2026-12-15, M36E.3: ChaCha20-Poly1305 off
+   EverCrypt to the portable `Hacl_AEAD_Chacha20Poly1305`); a non-HACL* oracle suite for each HACL*
    primitive and the provenance role that requires it (C3); the T10 ledger
    entry; stage 5 of every own chain. **Backfill after the MVP (C5):** our own
    extraction of SHA-512, ChaCha20, Poly1305, ChaCha20-Poly1305, Keccak/SHA-3,

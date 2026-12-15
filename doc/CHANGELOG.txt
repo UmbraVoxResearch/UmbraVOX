@@ -1,3 +1,21 @@
+No EverCrypt, no AVX, no cpuid: ChaCha20-Poly1305 on portable HACL* (M36E.3; 2026-12-15; UNRELEASED)
+- D06-C condition C2: csrc/hacl/bridge_chacha20poly1305.c calls the portable
+  Hacl_AEAD_Chacha20Poly1305 directly; the EverCrypt dispatch (AutoConfig2,
+  Chacha20Poly1305, Cipher, Error), the SIMD128/AVX2 units of ChaCha20, Poly1305 and
+  ChaCha20-Poly1305, libintvector.h, internal/Vale.h, Hacl_Spec.h, evercrypt_targetconfig.h,
+  umbravox_avx2_begin/end.h and the cpuid probe cpuid-x86_64-linux.S are removed. One code
+  path on every CPU; the library has no assembly source left.
+- config.h defines nothing (the dispatch flags had no reader left); its security-fix
+  record stays. The darwin HACL_CAN_COMPILE_VALE=0 define is gone.
+- ISA gate: no object may contain an AVX instruction or execute cpuid (the allowlist of
+  three AVX2 units is gone); the removed files must stay removed; no source may include
+  or call EverCrypt; no executable may hold an EverCrypt or SIMD-unit symbol; the
+  portable AEAD and its bridge are built once.
+- Verified in the dev VM: build (0 warnings), isa-baseline OK (445 objects, 10
+  executables), the ChaCha20-Poly1305 suites incl. the RFC 8439 2.8.2 AEAD vectors.
+  The differential-oracle group still fails on differential-kyber (trace file never
+  generated, TODO M34.2), as before. A clean full ./uv test is open.
+
 MVP scope S1/S2, ML-KEM-768 on mlkem-native, upstream ledger (2026-12-15; UNRELEASED)
 - Scope S1/S2: live groups and the private rendezvous/project service are excluded
   from the strict MVP profile (mvpDeferredFeatures): the TUI offers no group entry,

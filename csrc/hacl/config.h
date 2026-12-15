@@ -1,36 +1,23 @@
 /* SPDX-License-Identifier: Apache-2.0
- * UmbraVOX HACL* EverCrypt configuration — x86-64.
+ * UmbraVOX HACL* configuration: portable C only.
  *
  * Written for the UmbraVOX project (upstream HACL* has no config.h of its own).
- * These compile-time flags only enable code paths; what runs is decided at
- * runtime by EverCrypt_AutoConfig2's cpuid probes.
+ * Included through __has_include by Lib_Memzero0.c and lib_intrinsics.h.
+ *
+ * M36E.3 (decision D06-C, condition C2, 2026-12-15): every HACL* file still in
+ * the runtime is portable C with one code path.  The EverCrypt dispatch, its
+ * cpuid probe (cpuid-x86_64-linux.S) and the SIMD128/AVX2 units of ChaCha20,
+ * Poly1305 and ChaCha20-Poly1305 are removed from the tree, and with them the
+ * flags this file used to define (TARGET_ARCHITECTURE, HACL_CAN_COMPILE_VEC128,
+ * HACL_CAN_COMPILE_VEC256, HACL_CAN_COMPILE_VALE).  It defines none now:
+ * nothing left reads them, and scripts/check-isa-baseline.sh fails on an AVX
+ * instruction or a cpuid in any object.
  *
  * M40.87: AES-256-GCM is no longer HACL* (EverCrypt, Vale) code.  It is UmbraVOX's
  * own C, extracted by KaRaMeL from the verified Low* implementation
- * (csrc/extracted, scripts/fstar-extract.sh), and needs none of the flags
- * below.  The EverCrypt files kept here serve ChaCha20-Poly1305 only.
- */
-#ifndef UMBRAVOX_EVERCRYPT_CONFIG_H
-#define UMBRAVOX_EVERCRYPT_CONFIG_H
-
-/* Architecture: x86-64 */
-#define TARGET_ARCHITECTURE TARGET_ARCHITECTURE_ID_X64
-
-/* SSE intrinsics: required by Hacl_AEAD_Chacha20Poly1305_Simd128 and
- * Hacl_MAC_Poly1305_Simd128.  Runtime use is gated by EverCrypt_AutoConfig2. */
-#define HACL_CAN_COMPILE_VEC128 1
-
-/* EverCrypt's cpuid probes (named HACL_CAN_COMPILE_VALE upstream).
+ * (csrc/extracted, scripts/fstar-extract.sh).
  *
- * What the flag does today (M40.87): EverCrypt_AutoConfig2_init wraps all of
- * its cpuid probes in #if HACL_CAN_COMPILE_VALE, and the ChaCha20-Poly1305
- * dispatch reads the AVX2/AVX flags those probes set (cpuid-x86_64-linux.S).
- * The flag therefore stays defined on Linux.  It enables no AES-GCM code:
- * Vale.c, EverCrypt_AEAD.c and aesgcm-x86_64-*.S are removed from the tree.
- * On macOS there is no cpuid object; UmbraVox.cabal defines the flag to 0 there,
- * so no probe runs and ChaCha20-Poly1305 takes its scalar path.
- *
- * History of the flag in this tree, kept because it is a security-fix record:
+ * History of HACL_CAN_COMPILE_VALE in this tree, kept because it is a security-fix record:
  *
  * Finding:       AES-256-GCM via EverCrypt always returned UnsupportedAlgorithm
  *                (rc=1) at runtime, crashing the Double Ratchet encrypt/decrypt
@@ -53,12 +40,7 @@
  *                portable, F*-verified, KaRaMeL-extracted C in csrc/extracted;
  *                it has one code path for every CPU (no cpuid dispatch).
  */
-#ifndef HACL_CAN_COMPILE_VALE
-#define HACL_CAN_COMPILE_VALE 1
-#endif
+#ifndef UMBRAVOX_HACL_CONFIG_H
+#define UMBRAVOX_HACL_CONFIG_H
 
-/* AVX2 (VEC256): required by Hacl_AEAD_Chacha20Poly1305_Simd256 and Hacl_MAC_Poly1305_Simd256.
- * Runtime use is gated by EverCrypt_AutoConfig2 (CPU capability check). */
-#define HACL_CAN_COMPILE_VEC256 1
-
-#endif /* UMBRAVOX_EVERCRYPT_CONFIG_H */
+#endif /* UMBRAVOX_HACL_CONFIG_H */

@@ -25,7 +25,7 @@ foreign imports of `src/UmbraVox/Crypto/Generated/FFI/*.hs` and the library's
 | SHA-256 | **ours**: `csrc/extracted/Impl_SHA256_Api.c` (adapter `sha256.c`) for `sha256_hash`; also HACL*'s inside HMAC/HKDF and the Haskell reference in the Noise handshake hash and safety numbers | ours: Low* proved equal to `Spec.SHA256` by the F* gate; extracted by KaRaMeL; not reviewed |
 | AES-256-GCM | **ours**: `csrc/extracted/Impl_AES256GCM_Api.c` (adapter `aesgcm.c`) | Low* proved against the spec (nine modules); extracted; not reviewed |
 | SHA-512 | HACL* `Hacl_Hash_SHA2.c` via `csrc/hacl/bridge_sha512.c` | third-party verified C, interim |
-| ChaCha20, Poly1305, ChaCha20-Poly1305 | HACL* (`Hacl_Chacha20.c`, `Hacl_MAC_Poly1305.c`, EverCrypt AEAD) via `csrc/hacl/bridge_*.c` | third-party verified C, interim |
+| ChaCha20, Poly1305, ChaCha20-Poly1305 | HACL* portable C (`Hacl_Chacha20.c`, `Hacl_MAC_Poly1305.c`, `Hacl_AEAD_Chacha20Poly1305.c`; no EverCrypt dispatch, no SIMD units since M36E.3) via `csrc/hacl/bridge_*.c` | third-party verified C, interim |
 | Keccak / SHA-3 | HACL* `Hacl_Hash_SHA3.c` via `bridge_keccak.c` | third-party verified C, interim |
 | HMAC, HKDF | HACL* `Hacl_HMAC.c`, `Hacl_HKDF.c` (with HACL*'s own SHA-2) | third-party verified C, interim |
 | X25519 | fiat-crypto field arithmetic via `csrc/fiat/bridge_x25519.c` | third-party verified field code, interim |
@@ -74,8 +74,8 @@ foreign imports of `src/UmbraVox/Crypto/Generated/FFI/*.hs` and the library's
 Current (2026-12-15):
   csrc/extracted/  → production for SHA-256 and AES-256-GCM (ours)
   csrc/hacl/       → production until our own extraction reaches parity after the MVP
-                     (D06-C; HACL* verified by the HACL* team; portable Hacl_* only once
-                     M36E.3 removes EverCrypt)
+                     (D06-C; HACL* verified by the HACL* team; portable Hacl_* only:
+                     M36E.3 removed EverCrypt and the SIMD/AVX2 units)
   csrc/fiat/       → INTERIM production for X25519; replaced by HACL* Hacl_Curve25519_51
                      before the MVP (D06-C, M36E.2), then an oracle only
   csrc/mlkem-native/ → MVP production for ML-KEM-768 (T13), then an oracle only (M36E.BF.15)
@@ -228,8 +228,9 @@ the CryptoGen-generated FFI module imports (`<prim>_hash`, `<prim>_link_probe`,
    X25519 runs fiat-crypto. Under D06-C (2026-12-15) portable HACL* is their
    MVP runtime (X25519 moving to `Hacl_Curve25519_51`, M36E.2), and it still
    lacks what D06-C requires of it: the independent non-HACL* oracle suites
-   and provenance role (M36E.4), the T10 ledger entries (M36E.5) and the
-   removal of EverCrypt from ChaCha20-Poly1305 (M36E.3). Our own extraction
+   and provenance role (M36E.4); the T10 ledger entries (M36E.5) are
+   recorded with their review open, and EverCrypt is out of
+   ChaCha20-Poly1305 (M36E.3). Our own extraction
    of each replaces it after the MVP at parity (M36E.BF).
 4. The charter's Stage 5 (independent expert review) precedes the `c-sources`
    switch; SHA-256 and AES-256-GCM were switched before it (MVP-11, owner).

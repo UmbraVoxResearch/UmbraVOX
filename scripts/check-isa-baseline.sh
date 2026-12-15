@@ -6,20 +6,22 @@
 # Fail-closed check that the built objects and sources keep the x86-64
 # instruction-set baseline.  Two rules:
 #
-# 1. AVX/VEX-encoded code may exist ONLY in the three translation units that
-#    are reached through EverCrypt's runtime cpuid/XCR0 gate (has_vec256).
-#    Everything else must be plain SSE4.2 code so the binaries run on any
-#    x86-64 CPU since 2008 (Westmere) — the regression this guards against was
-#    global -mavx -mavx2 cc-options making GCC emit a VEX vpxor as the first
-#    instruction of Hacl_HMAC_compute_sha2_512, which killed every
-#    HMAC-SHA-512 FFI call with SIGILL on an AVX-less host.
+# 1. No AVX/VEX-encoded code in any object: everything is plain SSE4.2 code
+#    so the binaries run on any x86-64 CPU since 2008 (Westmere).  The
+#    regression this first guarded against was global -mavx -mavx2 cc-options
+#    making GCC emit a VEX vpxor as the first instruction of
+#    Hacl_HMAC_compute_sha2_512, which killed every HMAC-SHA-512 FFI call with
+#    SIGILL on an AVX-less host.  Until M36E.3 (D06-C C2, 2026-12-15) three
+#    AVX2 translation units of the EverCrypt ChaCha20-Poly1305 dispatch were
+#    allowlisted behind its cpuid/XCR0 gate; the dispatch, its SIMD/AVX2 units
+#    and its cpuid probe are removed and must stay removed.
 #
 # 2. (Decision T09) AES-256-GCM is the portable C that KaRaMeL extracts from
 #    the verified Low* code: one code path, no cpuid dispatch, no AES-NI, no
 #    PCLMULQDQ.  The EverCrypt/Vale AES-GCM sources must stay removed; the
 #    extracted objects must be built; no C object may contain a cryptographic
-#    extension instruction; cpuid may be used only by the probe object of the
-#    ChaCha20-Poly1305 dispatch; the FFI entry points must resolve to the
+#    extension instruction and no object may execute cpuid (the probe of the
+#    removed ChaCha20-Poly1305 dispatch was the last); the FFI entry points must resolve to the
 #    extracted code and nothing else; and the extracted loops must be loops,
 #    not recursive calls (KaRaMeL -ftail-calls), so their stack use does not
 #    depend on the C compiler's optimization level.  These rules hold on the
@@ -49,31 +51,36 @@ cabal_code=$(sed -E 's/(^|[[:space:]])--.*$/\1/' UmbraVox.cabal)
 echo "[isa-baseline] cabal cc-options must not enable AVX or crypto extensions"
 if printf '%s\n' "$cabal_code" | grep -nE '^\s*(cc-options|gcc-options|ghc-options):.*(-mavx|-march=|-mtune=|-mavx512)' \
    || printf '%s\n' "$cabal_code" | grep -nE '^\s+(-mavx|-march=|-mtune=native|-mavx512)'; then
-  say_fail "UmbraVox.cabal enables AVX/march globally; use csrc/hacl/umbravox_avx2_begin.h per translation unit"
+  say_fail "UmbraVox.cabal enables AVX/march globally; the baseline is SSE4.2 everywhere (M36E.3: no AVX unit remains)"
 fi
 if printf '%s\n' "$cabal_code" | grep -nE '(^|[[:space:]])-(maes|mpclmul|msha|mgfni|mvaes|mvpclmulqdq)([[:space:]]|$)'; then
   say_fail "UmbraVox.cabal enables AES-NI/PCLMULQDQ/SHA extensions; decision T09: AES-256-GCM is the portable extracted C"
 fi
 
-echo "[isa-baseline] '#pragma GCC target' may only live in the per-TU header"
-if grep -rn 'pragma GCC target' csrc/ --include='*.c' --include='*.h' --include='*.S' \
-   | grep -v '^csrc/hacl/umbravox_avx2_begin.h:'; then
-  say_fail "stray '#pragma GCC target' outside csrc/hacl/umbravox_avx2_begin.h"
+echo "[isa-baseline] no '#pragma GCC target' anywhere in csrc (M36E.3: no per-unit ISA remains)"
+if grep -rn 'pragma GCC target' csrc/ --include='*.c' --include='*.h' --include='*.S'; then
+  say_fail "'#pragma GCC target' in csrc; the baseline is SSE4.2 everywhere"
 fi
 
-echo "[isa-baseline] AVX2 translation units must be opened/closed with the project headers"
-for f in csrc/hacl/Hacl_Chacha20_Vec256.c \
-         csrc/hacl/Hacl_AEAD_Chacha20Poly1305_Simd256.c \
-         csrc/hacl/Hacl_MAC_Poly1305_Simd256.c; do
-  grep -q '#include "umbravox_avx2_begin.h"' "$f" || say_fail "$f: missing umbravox_avx2_begin.h"
-  grep -q '#include "umbravox_avx2_end.h"' "$f"   || say_fail "$f: missing umbravox_avx2_end.h"
+echo "[isa-baseline] M36E.3: the EverCrypt dispatch, its SIMD/AVX2 units and its cpuid probe must stay removed"
+for f in csrc/hacl/EverCrypt_AutoConfig2.c csrc/hacl/EverCrypt_AutoConfig2.h \
+         csrc/hacl/EverCrypt_Chacha20Poly1305.c csrc/hacl/EverCrypt_Chacha20Poly1305.h \
+         csrc/hacl/EverCrypt_Cipher.c csrc/hacl/EverCrypt_Cipher.h \
+         csrc/hacl/Hacl_AEAD_Chacha20Poly1305_Simd128.c csrc/hacl/Hacl_AEAD_Chacha20Poly1305_Simd256.c \
+         csrc/hacl/Hacl_Chacha20_Vec128.c csrc/hacl/Hacl_Chacha20_Vec256.c \
+         csrc/hacl/Hacl_MAC_Poly1305_Simd128.c csrc/hacl/Hacl_MAC_Poly1305_Simd256.c \
+         csrc/hacl/libintvector.h csrc/hacl/internal/libintvector.h \
+         csrc/hacl/umbravox_avx2_begin.h csrc/hacl/umbravox_avx2_end.h \
+         csrc/hacl/cpuid-x86_64-linux.S csrc/hacl/cpuid-x86_64-darwin.S; do
+  [ -e "$f" ] && say_fail "$f is back; ChaCha20-Poly1305 is the portable Hacl_AEAD_Chacha20Poly1305 (D06-C C2)"
 done
-
-echo "[isa-baseline] runtime gates: dispatch must consult AutoConfig2 and arm the probe"
-grep -q 'EverCrypt_AutoConfig2_has_vec256' csrc/hacl/EverCrypt_Chacha20Poly1305.c \
-  || say_fail "EverCrypt_Chacha20Poly1305.c no longer gates on has_vec256"
-grep -q 'EverCrypt_AutoConfig2_init' csrc/hacl/bridge_chacha20poly1305.c \
-  || say_fail "bridge_chacha20poly1305.c does not call EverCrypt_AutoConfig2_init"
+if ls csrc/hacl/EverCrypt_* csrc/hacl/internal/EverCrypt_* >/dev/null 2>&1; then
+  ls csrc/hacl/EverCrypt_* csrc/hacl/internal/EverCrypt_* 2>/dev/null | sed 's/^/        /'
+  say_fail "EverCrypt files are back in csrc/hacl (D06-C: portable Hacl_* only)"
+fi
+evc=$(grep -rnE '#include "(EverCrypt_|libintvector|umbravox_avx2)|EverCrypt_[A-Za-z0-9]+_[a-z]' csrc --include='*.c' --include='*.h' --include='*.S' \
+      | grep -vE '^[^:]+:[0-9]+:[[:space:]]*(/?\*|//)')
+[ -z "$evc" ] || { echo "$evc" | head -5 | sed 's/^/        /'; say_fail "a source in csrc still includes or calls EverCrypt / the SIMD units"; }
 
 echo "[isa-baseline] T09: the EverCrypt/Vale AES-GCM path must stay removed"
 for f in csrc/hacl/bridge_aesgcm.c csrc/hacl/EverCrypt_AEAD.c csrc/hacl/EverCrypt_AEAD.h \
@@ -177,7 +184,6 @@ echo "[isa-baseline] scanning $(echo "$objs" | wc -l) objects for VEX-encoded in
 echo "$objs" | while read -r o; do
   [ -f "$o" ] || continue
   base=${o##*/}
-  case "$base" in Hacl_Chacha20_Vec256.o|Hacl_AEAD_Chacha20Poly1305_Simd256.o|Hacl_MAC_Poly1305_Simd256.o) continue;; esac
   # A disassembler failure is a failure of this gate: an empty listing must
   # never read as "no forbidden instruction" (UVX-SEC-001.11, audit M15).
   dis=$(objdump -d --no-show-raw-insn "$o" 2>&1) \
@@ -185,19 +191,16 @@ echo "$objs" | while read -r o; do
   hits=$(echo "$dis" | awk '$1 ~ /:$/ && $2 ~ /^v[a-z0-9]+$/ {print $2}' | sort | uniq -c | sort -rn)
   hits=$(echo "$hits" | while read -r n m; do [ -n "$m" ] && ! is_vmx "$m" && echo "$n $m"; done)
   if [ -n "$hits" ]; then
-    echo "  FAIL: $base contains AVX/VEX instructions outside the runtime-gated allowlist:"
+    echo "  FAIL: $base contains AVX/VEX instructions (the baseline is SSE4.2 everywhere):"
     echo "$hits" | head -5 | sed 's/^/        /'
     exit 1
   fi
 done || fail=1
 
-# The allowlisted AVX2 objects must still exist and actually be AVX2 (a
-# missing object would mean the dispatch has nothing to dispatch to).
-for n in Hacl_Chacha20_Vec256.o Hacl_AEAD_Chacha20Poly1305_Simd256.o Hacl_MAC_Poly1305_Simd256.o; do
-  o=$(echo "$objs" | grep "/$n\$" | head -1)
-  [ -n "$o" ] || { say_fail "expected AVX2 object $n not found in build tree"; continue; }
-  c=$(objdump -d --no-show-raw-insn "$o" | awk '$2 ~ /^v[a-z0-9]+$/' | wc -l)
-  [ "$c" -gt 0 ] || { say_fail "$n is allowlisted as AVX2 but contains no VEX instructions (stale/miscompiled?)"; }
+# The portable ChaCha20-Poly1305 the bridge calls is built, once (M36E.3).
+for p in csrc/hacl/Hacl_AEAD_Chacha20Poly1305.o csrc/hacl/bridge_chacha20poly1305.o; do
+  n=$(echo "$objs" | grep -c "/build/$p\$")
+  [ "$n" -eq 1 ] || say_fail "object $p (ChaCha20-Poly1305 path) is built $n times; expected exactly once"
 done
 
 # ---------------------------------------------------------------------------
@@ -225,17 +228,13 @@ done
 # removed implementation without a source is a leftover, see above; what is
 # linked is checked in section 4.)
 
-# Cryptographic extension instructions and cpuid.  Only the probe object of
-# the ChaCha20-Poly1305 dispatch (cpuid-x86_64-linux.S) may execute cpuid;
-# it may not use the crypto extensions either.
+# Cryptographic extension instructions and cpuid: in no object (M36E.3
+# removed the last cpuid user, the probe of the ChaCha20-Poly1305 dispatch).
 ext_re='aes(enc|enclast|dec|declast|keygenassist|imc)|pclmulqdq|vpclmulqdq|sha1(msg1|msg2|nexte|rnds4)|sha256(msg1|msg2|rnds2)|sha512[a-z0-9]*'
 echo "[isa-baseline] T09: scanning $(echo "$cobjs" | wc -l) C/asm objects for AES-NI/PCLMULQDQ/SHA-extension/cpuid instructions"
 echo "$cobjs" | while read -r o; do
   base=${o##*/}
-  case "$base" in
-    cpuid-x86_64-linux.o) re="^($ext_re)\$" ;;
-    *) re="^($ext_re|cpuid|xgetbv|xsetbv)\$" ;;
-  esac
+  re="^($ext_re|cpuid|xgetbv|xsetbv)\$"
   dis=$(objdump -d --no-show-raw-insn "$o" 2>&1) \
     || { echo "  FAIL: $o could not be disassembled: $(echo "$dis" | head -2 | tr '\n' ' ')"; exit 1; }
   hits=$(echo "$dis" | awk -v re="$re" '$1 ~ /:$/ && $2 ~ re {print $2}' | sort | uniq -c | sort -rn)
@@ -325,6 +324,8 @@ for x in $exes; do
   [ -n "$syms" ] || { say_fail "the symbol table of $x is empty (stripped binary?)"; continue; }
   bad=$(echo "$syms" | grep -E ' [A-Za-z] (EverCrypt_AEAD_|Vale_AEAD|Vale_aes|Hacl_AEAD_AES)' | head -3)
   [ -z "$bad" ] || { echo "$bad" | sed 's/^/        /'; say_fail "$x holds the removed AES-NI AES-GCM implementation"; }
+  bad=$(echo "$syms" | grep -E ' [A-Za-z] (EverCrypt_|Hacl_(AEAD_Chacha20Poly1305_Simd|Chacha20_Vec|MAC_Poly1305_Simd)(128|256)_)' | head -3)
+  [ -z "$bad" ] || { echo "$bad" | sed 's/^/        /'; say_fail "$x holds the removed EverCrypt dispatch or a SIMD/AVX2 unit (M36E.3)"; }
   if echo "$syms" | grep -qE ' [A-Za-z] (umbravox_aes256gcm_|Impl_AES256GCM_Api_aes256_gcm_)'; then
     withgcm=$((withgcm+1))
     for s in Impl_AES256GCM_Api_aes256_gcm_encrypt Impl_AES256GCM_Api_aes256_gcm_decrypt \
@@ -457,5 +458,5 @@ if [ "$fail" -ne 0 ]; then
   echo "[isa-baseline] FAILED"
   exit 1
 fi
-echo "[isa-baseline] OK ($(echo "$objs" | wc -l) objects, $(echo "$exes" | wc -l) executables): AVX confined to runtime-gated translation units; AES-256-GCM and SHA-256 are the extracted portable C (no AES-NI, no SHA extensions, no cpuid, no recursion), AES-256-GCM in no executable next to the removed one; ML-KEM-768 bound to mlkem-native; test oracles only in umbravox-test; no VRF code in umbravox or umbravox-headless (T14); baseline elsewhere"
+echo "[isa-baseline] OK ($(echo "$objs" | wc -l) objects, $(echo "$exes" | wc -l) executables): no AVX, no cpuid and no EverCrypt anywhere; ChaCha20-Poly1305 the portable HACL* code; AES-256-GCM and SHA-256 are the extracted portable C (no AES-NI, no SHA extensions, no cpuid, no recursion), AES-256-GCM in no executable next to the removed one; ML-KEM-768 bound to mlkem-native; test oracles only in umbravox-test; no VRF code in umbravox or umbravox-headless (T14); baseline elsewhere"
 exit 0

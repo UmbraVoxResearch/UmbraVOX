@@ -17,8 +17,9 @@ import (
 // documented ones were found in vendored headers.  So every file under
 // csrc/hacl (documentation excepted) must be one of:
 //
-//   - the upstream file plus inserted lines that are comments, blank lines or
-//     the documented AVX2 include pair (umbravox_avx2_begin.h/_end.h);
+//   - the upstream file plus inserted lines that are comments or blank lines
+//     (the AVX2 include pair umbravox_avx2_begin.h/_end.h was also allowed
+//     until M36E.3 removed the three units that used it);
 //   - listed in the "Local modifications" table of csrc/hacl/README.md, which
 //     says what differs and why; a listed file identical to upstream is a
 //     stale entry;
@@ -75,8 +76,6 @@ func haclAllowedInsertion(line string, inBlock *bool) bool {
 			*inBlock = true
 		}
 		return true
-	case t == `#include "umbravox_avx2_begin.h"`, t == `#include "umbravox_avx2_end.h"`:
-		return true
 	}
 	return false
 }
@@ -96,7 +95,7 @@ func haclUpstreamPlusInsertions(ours, up string) (bool, string) {
 			continue
 		}
 		if !haclAllowedInsertion(line, &inBlock) {
-			return false, fmt.Sprintf("line %d differs from upstream and is not an inserted comment or the AVX2 include pair", i+1)
+			return false, fmt.Sprintf("line %d differs from upstream and is not an inserted comment or blank line", i+1)
 		}
 	}
 	if j < len(u) {

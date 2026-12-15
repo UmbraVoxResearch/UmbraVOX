@@ -359,17 +359,19 @@ regardless of what the wrapper returned.
   persistent cache disk. `vm-init` hashes the flag-bearing cabal stanzas and
   touches `csrc/` whenever they change (`syncCSourceFlags`); never conclude
   that a flag change took effect without this rebuild or a cache wipe.
-- The package-wide cc-options are the x86-64 **SSE4.2 baseline**. AVX may
-  only exist in the three translation units that include
-  `csrc/hacl/umbravox_avx2_begin.h`, reachable solely through EverCrypt's
-  runtime cpuid/XCR0 gate. Never add `-mavx*`/`-march=`/`-maes`/`-mpclmul`
-  to the cabal file or a `#pragma GCC target` elsewhere.
+- The package-wide cc-options are the x86-64 **SSE4.2 baseline**, and since
+  M36E.3 (D06-C C2, 2026-12-15) no object may contain AVX or execute cpuid:
+  ChaCha20-Poly1305 is the portable `Hacl_AEAD_Chacha20Poly1305`, and the
+  EverCrypt dispatch, its SIMD128/AVX2 units, `umbravox_avx2_*.h` and the
+  cpuid probe are removed and must stay removed. Never add
+  `-mavx*`/`-march=`/`-maes`/`-mpclmul` to the cabal file or a
+  `#pragma GCC target` anywhere.
   `./uv check isa-baseline` scans every built object whose source is in the
   tree and the linked executables, and fails closed; since M40.87 it also
   enforces decision T09: AES-256-GCM is the portable C in `csrc/extracted/`
   (no AES-NI, no cpuid, no recursion), the removed EverCrypt/Vale AES-GCM
   files must stay removed and no executable may hold their code. A C object
-  that a removed source left in a persistent build directory is reported as
+  that a removed or delisted source left in a persistent build directory is reported as
   a leftover and not scanned (it is in no binary; `./uv clean` removes it).
 - The build host is a nested QEMU guest on a Westmere-class vCPU (no AVX,
   no MOVBE, no AES-NI). The extracted AES-256-GCM runs there (it needs no

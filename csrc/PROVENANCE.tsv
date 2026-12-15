@@ -48,7 +48,7 @@ csrc/fiat/bridge_x25519.c	own	runtime	x25519	-	umbravox_x25519 over fiat field o
 csrc/fiat/bridge_ed25519.c	own	link-probe	ed25519	-	Ed25519 computes in Haskell (VERIFIED-C section 1)
 csrc/hacl/bridge_sha512.c	own	runtime	sha512	-	interim (D06-B)
 csrc/hacl/bridge_chacha20.c	own	runtime	chacha20	-	interim (D06-B)
-csrc/hacl/bridge_chacha20poly1305.c	own	runtime	chacha20poly1305	-	interim (D06-B); arms EverCrypt_AutoConfig2
+csrc/hacl/bridge_chacha20poly1305.c	own	runtime	chacha20poly1305	-	interim (D06-C); portable Hacl_AEAD_Chacha20Poly1305 since M36E.3 (no EverCrypt dispatch)
 csrc/hacl/bridge_poly1305.c	own	runtime	poly1305	-	interim (D06-B)
 csrc/hacl/bridge_keccak.c	own	runtime	keccak	-	interim (D06-B)
 csrc/hacl/bridge_hmac.c	own	runtime	hmac	-	interim (D06-B)
@@ -63,19 +63,9 @@ csrc/hacl/Hacl_Hash_Blake2s.c	hacl	runtime	-	-	linked only because of Hacl_HMAC.
 csrc/hacl/Hacl_Hash_MD5.c	hacl	runtime	-	-	linked only because of Hacl_HMAC.c (M36D.SHA2)
 csrc/hacl/Hacl_Hash_SHA1.c	hacl	runtime	-	-	linked only because of Hacl_HMAC.c (M36D.SHA2)
 csrc/hacl/Hacl_Chacha20.c	hacl	runtime	chacha20	-	interim
-csrc/hacl/Hacl_Chacha20_Vec128.c	hacl	runtime	chacha20	-	SIMD, runtime-gated
-csrc/hacl/Hacl_Chacha20_Vec256.c	hacl	runtime	chacha20	-	AVX2 unit, runtime-gated (isa-baseline)
 csrc/hacl/Hacl_MAC_Poly1305.c	hacl	runtime	poly1305	-	interim
-csrc/hacl/Hacl_MAC_Poly1305_Simd128.c	hacl	runtime	poly1305	-	SIMD, runtime-gated
-csrc/hacl/Hacl_MAC_Poly1305_Simd256.c	hacl	runtime	poly1305	-	AVX2 unit, runtime-gated (isa-baseline)
 csrc/hacl/Hacl_AEAD_Chacha20Poly1305.c	hacl	runtime	chacha20poly1305	-	interim
-csrc/hacl/Hacl_AEAD_Chacha20Poly1305_Simd128.c	hacl	runtime	chacha20poly1305	-	SIMD, runtime-gated
-csrc/hacl/Hacl_AEAD_Chacha20Poly1305_Simd256.c	hacl	runtime	chacha20poly1305	-	AVX2 unit, runtime-gated (isa-baseline)
-csrc/hacl/EverCrypt_Chacha20Poly1305.c	hacl	runtime	chacha20poly1305	-	dispatch
-csrc/hacl/EverCrypt_AutoConfig2.c	hacl	runtime	-	-	cpuid gates of the dispatch
-csrc/hacl/EverCrypt_Cipher.c	hacl	runtime	-	-	EverCrypt support
 csrc/hacl/Lib_Memzero0.c	hacl	runtime	-	-	secure zeroing for HACL*
-csrc/hacl/cpuid-x86_64-linux.S	hacl	runtime	-	-	asm-sources, x86-64 Linux only
 csrc/hacl/Hacl_Ed25519.c	hacl	test-oracle	ed25519	differential-fiat-vs-cryptogen	independent Ed25519 against the Haskell reference (M36D.ORACLE); test-suite c-sources only
 csrc/hacl/Hacl_Curve25519_51.c	hacl	test-oracle	ed25519	differential-fiat-vs-cryptogen	field arithmetic of Hacl_Ed25519.c; not the runtime X25519 (fiat)
 csrc/hacl/Hacl_Hash_Base.c	hacl	unused	-	-	vendored, not needed by any compiled HACL* file

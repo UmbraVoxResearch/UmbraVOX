@@ -154,7 +154,7 @@ auditGcmDecrypt = do
     pure (ok1 && ok2)
 
 ------------------------------------------------------------------------
--- Audit: chachaPolyDecrypt uses EverCrypt (formally CT) for tag comparison
+-- Audit: chachaPolyDecrypt uses HACL* (formally CT) for tag comparison
 --
 -- Finding    — ChaCha20-Poly1305 AEAD used Haskell '==' for tag check
 --              (original); later used 'constantEq' manually; both were
@@ -167,6 +167,9 @@ auditGcmDecrypt = do
 --              by the Low* type system).  Tag verification is performed
 --              inside EverCrypt — no manual 'constantEq' call needed.
 --              Reference Haskell Poly1305 and Random imports removed.
+--              M36E.3 (2026-12-15): the bridge calls the portable
+--              Hacl_AEAD_Chacha20Poly1305 directly (no EverCrypt dispatch);
+--              the tag check is inside it.
 -- Verified   — Source (a) imports 'umbravox_chacha20poly1305_decrypt' via
 --              foreign import ccall; (b) does NOT import reference Haskell
 --              'UmbraVox.Crypto.Poly1305'; (c) does NOT import reference
@@ -176,9 +179,9 @@ auditGcmDecrypt = do
 auditChachaPolyDecrypt :: IO Bool
 auditChachaPolyDecrypt = do
     src <- readSource chachaPolySrc
-    -- (a) EverCrypt FFI is wired: formally CT by F* type system
+    -- (a) the HACL* bridge is wired: formally CT by F* type system
     ok1 <- assertContains
-               "CVE-3 chachaPolyDecrypt: EverCrypt FFI imported"
+               "CVE-3 chachaPolyDecrypt: HACL* ChaCha20-Poly1305 FFI imported"
                chachaPolySrc
                "umbravox_chacha20poly1305_decrypt"
                src

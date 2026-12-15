@@ -26,15 +26,14 @@ What the tree provides today, each with its gate:
 
 What the production MVP requires and the tree does not yet have:
 
-- Under D06-C (owner, 2026-12-15) ML-KEM-768 is to run portable
-  mlkem-native C (T13) and does not yet; ML-KEM-768 and Ed25519 run Haskell
-  reference code behind a link probe, which is never production crypto.
-  VRF moves after the MVP and must be unreachable in it (T14, check not
-  yet in place); scrypt moves after the MVP, and the identity store keeps
+- Under D06-C (owner, 2026-12-15) ML-KEM-768 runs portable mlkem-native C
+  (T13, since 3fd4c5d6); Ed25519 runs Haskell reference code behind a link
+  probe, which is never production crypto.  VRF moves after the MVP and is
+  unreachable in it (T14, `./uv check mvp-reachability` and the ISA rule); scrypt moves after the MVP, and the identity store keeps
   its single-HKDF passphrase key, an accepted known weakness (T15). The
   portable HACL* runtime that D06-C allows for the other primitives still
-  lacks its independent oracles and provenance role (C3) and still goes
-  through EverCrypt for ChaCha20-Poly1305 (C2); X25519 runs fiat-crypto,
+  lacks its independent oracles and provenance role (C3); EverCrypt is out
+  of ChaCha20-Poly1305 (C2, M36E.3); X25519 runs fiat-crypto,
   which D06-C replaces with `Hacl_Curve25519_51` (runtime map:
   `doc/VERIFIED-C.md` section 1). Our own extraction of all twelve
   continues after the MVP.

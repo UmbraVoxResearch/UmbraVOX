@@ -190,11 +190,14 @@ Twelve entries below. Historical M36B numbering differs from current TODO; use t
   hacl-star 504c298); fiat-crypto for X25519 (`csrc/fiat/`).  Under D06-C
   (2026-12-15) HACL*'s portable code is the MVP runtime for these and for
   X25519 (moving from fiat-crypto to `Hacl_Curve25519_51`) and Ed25519 (if
-  compatible); ChaCha20-Poly1305 still goes through EverCrypt, which D06-C
-  C2 removes.  Our own extraction replaces each after the MVP at parity.
-- **Ed25519, VRF, ML-KEM-768 and the AES-256 block function run the Haskell
-  reference** behind a C link probe: not constant-time (audit finding M3 for
-  ML-KEM).  Runtime map: `doc/VERIFIED-C.md` section 1.
+  compatible); ChaCha20-Poly1305 is the portable `Hacl_AEAD_Chacha20Poly1305`
+  (EverCrypt removed, D06-C C2, M36E.3).  Our own extraction replaces each
+  after the MVP at parity.
+- **ML-KEM-768 runs mlkem-native's portable C** (T13, 2026-12-15), replaced
+  by our own extraction after the MVP.
+- **Ed25519, VRF and the AES-256 block function run the Haskell
+  reference** behind a C link probe: not constant-time (VRF unreachable from
+  the MVP executables, T14).  Runtime map: `doc/VERIFIED-C.md` section 1.
 - **F*: 50 modules** in the gate (specifications plus the 13 Low*
   implementation modules); a full `./uv verify` run is not green
   (`Spec.ChaCha20`, `Spec.ChaChaPoly`, `Spec.Ed25519`, `Spec.Ed25519Extended`).

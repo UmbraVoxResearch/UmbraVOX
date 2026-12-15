@@ -128,9 +128,16 @@ M36E.MVP — before the production MVP (blocks R3)
        (off the variable-time Haskell reference). Fail: M36B.9 becomes before-MVP work.
   [ ] M36E.2 X25519 from fiat-crypto (csrc/fiat/) to HACL* Hacl_Curve25519_51 (vendored as
        test oracle); fiat-crypto becomes an oracle only.
-  [ ] M36E.3 ChaCha20-Poly1305 off EverCrypt to the portable Hacl_AEAD_Chacha20Poly1305
+  [x] M36E.3 ChaCha20-Poly1305 off EverCrypt to the portable Hacl_AEAD_Chacha20Poly1305
        (C2); remove EverCrypt_* files, the *_Simd128/*_Simd256/*_Vec128/*_Vec256 units and
        the umbravox_avx2_begin.h allowlist once nothing reaches them; ISA-baseline rules.
+       Done 2026-12-15: the bridge calls Hacl_AEAD_Chacha20Poly1305; the dispatch, the six
+       SIMD/AVX2 units, their headers, Vale.h, Hacl_Spec.h, the avx2 headers and the cpuid
+       probe are removed (no asm-sources left); the ISA gate allows no AVX and no cpuid in
+       any object and fails if a removed file, an EverCrypt include/call or an EverCrypt/
+       SIMD symbol in an executable returns. Build, isa-baseline (445 objects, 10
+       executables) and the ChaCha20-Poly1305 suites pass in the dev VM (evidence:
+       MVP-IMPLEMENTATION-STATUS, M36E.3). Open with every chain: the clean full ./uv test.
   [ ] M36E.4 C3: every HACL* runtime primitive has a non-HACL* oracle compared on the runtime
        path by a registered suite (candidates: the Haskell reference for each; PQClean
        fips202 for Keccak/SHA-3; fiat-crypto for X25519; CryptoGen C as the charter's middle

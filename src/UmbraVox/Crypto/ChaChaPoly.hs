@@ -43,6 +43,9 @@
 --            deterministic functions of their inputs; no observable side
 --            effects; NOINLINE prevents CSE/floating).  Remove all reference
 --            Haskell crypto imports from this module.
+-- M36E.3 (D06-C C2, 2026-12-15): the bridge calls the portable
+--            Hacl_AEAD_Chacha20Poly1305 directly; the EverCrypt dispatch and
+--            its SIMD/AVX2 units are removed from the tree.
 -- Verified:  Module compiles and links against bridge_chacha20poly1305.c.
 --            Pure API preserved; no cascade to the 5 production callers
 --            (Network/Noise.hs, Network/Noise/Handshake.hs, Network/Relay.hs,
@@ -66,8 +69,9 @@ import Foreign.Ptr (Ptr, castPtr)
 import System.IO.Unsafe (unsafePerformIO)
 
 ------------------------------------------------------------------------
--- FFI: EverCrypt ChaCha20-Poly1305 (csrc/hacl/bridge_chacha20poly1305.c)
--- INTERIM PRODUCTION: superseded by csrc/extracted/chacha20poly1305.c when M36B.3+4 land.
+-- FFI: HACL* portable ChaCha20-Poly1305 (csrc/hacl/bridge_chacha20poly1305.c
+-- over Hacl_AEAD_Chacha20Poly1305).  INTERIM PRODUCTION (D06-C): superseded by
+-- our own extracted C after the MVP (TODO M36E.BF.4).
 ------------------------------------------------------------------------
 
 foreign import ccall "umbravox_chacha20poly1305_link_probe"
@@ -93,13 +97,13 @@ foreign import ccall safe "umbravox_chacha20poly1305_decrypt"
         -> Ptr Word8            -- plain_out (ct_len bytes, caller-allocated)
         -> IO Word32            -- 0 = success, non-zero = auth failure
 
--- | Confirm the EverCrypt ChaCha20-Poly1305 bridge is linked.
+-- | Confirm the ChaCha20-Poly1305 bridge is linked.
 _ffiLinked :: IO Bool
 _ffiLinked = (/= 0) <$> c_chacha20poly1305_link_probe
 
 ------------------------------------------------------------------------
 -- RFC 8439 §2.8 — ChaCha20-Poly1305 AEAD Construction
--- Implemented via EverCrypt_Chacha20Poly1305 (formally verified, CT by proof)
+-- Implemented via HACL* Hacl_AEAD_Chacha20Poly1305 (formally verified, CT by proof)
 ------------------------------------------------------------------------
 
 -- | Encrypt @plaintext@ under @key@ and @nonce@ with optional
@@ -119,7 +123,7 @@ _ffiLinked = (/= 0) <$> c_chacha20poly1305_link_probe
 -- | Encrypt (safe variant).
 -- Returns @Left msg@ on invalid input instead of calling 'error'.
 --
--- Uses EverCrypt_Chacha20Poly1305 (HACL*, F*-proved, formally constant-time).
+-- Uses Hacl_AEAD_Chacha20Poly1305 (HACL*, F*-proved, formally constant-time).
 -- unsafePerformIO is safe here: encrypt is a deterministic pure function of
 -- its inputs (key, nonce, aad, plaintext) → (ciphertext, tag) with no
 -- observable side effects.  NOINLINE prevents GHC from CSE-ing calls with
@@ -167,7 +171,7 @@ chachaPolyEncrypt !key !nonce !aad !plaintext =
 -- | Decrypt @ciphertext@ and verify @tag@; returns @Just plaintext@ on
 -- success, @Nothing@ on authentication failure.
 --
--- Tag verification is performed inside EverCrypt_Chacha20Poly1305_aead_decrypt
+-- Tag verification is performed inside Hacl_AEAD_Chacha20Poly1305_decrypt
 -- in constant time (formally verified by HACL* team).
 --
 -- Parameters identical to 'chachaPolyEncrypt'.

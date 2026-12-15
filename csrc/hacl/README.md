@@ -7,7 +7,9 @@ Owner decision D06-C (2026-12-15, `doc/recovery/OWNER-DECISIONS.md`): HACL*'s po
 ChaCha20-Poly1305, Keccak/SHA-3, HMAC and HKDF, and of X25519 (`Hacl_Curve25519_51`,
 TODO M36E.2) and Ed25519 (`Hacl_Ed25519`, if its compatibility check passes, M36E.1), each
 with an independent non-HACL* oracle (M36E.4); HACL*'s proofs are an upstream assumption
-in the ledger (T10, M36E.5). No EverCrypt dispatch and no vectorised variant (M36E.3).
+in the ledger (T10, M36E.5). No EverCrypt dispatch and no vectorised variant: since
+M36E.3 (2026-12-15) ChaCha20-Poly1305 is the portable `Hacl_AEAD_Chacha20Poly1305`, and
+the dispatch, its SIMD128/AVX2 units and its cpuid probe are removed (below).
 After the MVP, UmbraVOX's own KaRaMeL-extracted C replaces each primitive at parity and
 this C becomes a test oracle only (TODO M36E.BF). Until then it is the runtime for the 6
 primitives listed below, as before.
@@ -36,8 +38,7 @@ HACL* is developed by Microsoft Research and Inria. It is NOT our code.
 
 Every file in this directory other than documentation is one of: the upstream
 file of the same path in `dist/gcc-compatible/` at 504c298 with inserted
-comment lines or the AVX2 include pair (`umbravox_avx2_begin.h` first,
-`umbravox_avx2_end.h` last; M40.47); UmbraVOX's own C registered with origin
+comment lines; UmbraVOX's own C registered with origin
 `own` in `csrc/PROVENANCE.tsv` (the `bridge_*.c` adapters and
 `hacl_fsmath.c`); or a file in the table below.  `./uv check provenance` fails
 on anything else, and on a table entry that is identical to upstream or not in
@@ -45,23 +46,17 @@ the tree.  A vendor refresh re-applies this table.
 
 The table was completed on 2026-12-15, when the gate was added: before that it
 listed only the AVX2 includes and `config.h`, and the five header changes
-marked "found 2026-12-15" were undocumented.
+marked "found 2026-12-15" were undocumented.  M36E.3 (the same day) removed
+the files of six rows: the three AVX2 units with their include pair, the two
+`umbravox_avx2_*.h` headers, `internal/Hacl_Spec.h`, `internal/libintvector.h`
+and the two `Hacl_MAC_Poly1305_Simd*.h` headers.
 
 | File | Change | Why |
 |---|---|---|
-| `Hacl_Chacha20_Vec256.c` | AVX2 include pair | TU uses AVX2 intrinsics; ISA enabled per translation unit (M40.47) |
-| `Hacl_AEAD_Chacha20Poly1305_Simd256.c` | same | same |
-| `Hacl_MAC_Poly1305_Simd256.c` | same | same |
-| `config.h` | not upstream: project-owned config (`HACL_CAN_COMPILE_VALE/VEC128/VEC256`) | EverCrypt dispatch build flags |
-| `umbravox_avx2_begin.h` | not upstream: project-owned | enables AVX2 for the three TUs above only |
-| `umbravox_avx2_end.h` | not upstream: project-owned | restores the SSE4.2 baseline after them |
+| `config.h` | not upstream: project-owned; defines nothing since M36E.3 (it held the EverCrypt dispatch flags), kept for the `__has_include("config.h")` of `Lib_Memzero0.c` and `lib_intrinsics.h` and for its security-fix record | portable configuration |
 | `Hacl_Krmllib.h` | `static KRML_NOINLINE` declarations of the `FStar_UInt*_eq_mask`/`gte_mask` helpers (and the `FStar_UInt128` helpers) replaced by `extern` declarations; found 2026-12-15 | the helpers are defined once in `hacl_fsmath.c`, whose bodies equal upstream krmllib's `FStar_UInt_8_16_32_64.h` (7 functions compared 2026-12-15; `FStar_UInt16_gte_mask` is not defined) |
 | `internal/Hacl_Krmllib.h` | same as `Hacl_Krmllib.h`; found 2026-12-15 | same |
-| `internal/Hacl_Spec.h` | rewritten ("reconstructed"): includes `Hacl_Spec.h` instead of `../Hacl_Spec.h`, cipher-expansion macros typed `uint8_t`, Frodo definitions dropped; found 2026-12-15 | origin not recorded; the EverCrypt files compiled here use only the cipher-expansion values, which equal upstream |
 | `internal/Hacl_Impl_Blake2_Constants.h` | rewritten ("reconstructed"): includes and `extern "C"` guard dropped; found 2026-12-15 | origin not recorded; the three tables (sigma, BLAKE2b and BLAKE2s IVs) equal upstream value for value (compared 2026-12-15) |
-| `internal/libintvector.h` | upstream `libintvector.h` (top level), byte-identical, placed under `internal/` | include path of the vendored sources |
-| `Hacl_MAC_Poly1305_Simd128.h` | MIT notice and one declaration re-wrapped, comment added; found 2026-12-15 | origin not recorded; the notice's words are unchanged |
-| `Hacl_MAC_Poly1305_Simd256.h` | same | same |
 
 ## AES-256-GCM is not here (M40.87)
 
@@ -76,28 +71,33 @@ verified implementation, extracted by KaRaMeL into `csrc/extracted/`
 of them returns or if any C object contains an AES-NI, PCLMULQDQ or
 SHA-extension instruction.
 
-What remains of EverCrypt here serves only the ChaCha20-Poly1305 dispatch:
-`EverCrypt_AutoConfig2.c` (the gates), `cpuid-x86_64-linux.S` (the probe
-object, Linux x86-64 only) and `internal/Vale.h` (the probe declarations;
-its AES-GCM declarations have no definition). On macOS there is no probe
-object, so `HACL_CAN_COMPILE_VALE` is 0 there and `EverCrypt_AutoConfig2_init`
-runs no probes: ChaCha20-Poly1305 takes its scalar path on macOS.
+## No EverCrypt and no vectorised code (M36E.3, 2026-12-15)
 
-Background: with `-mavx -mavx2` in the package-wide cabal `cc-options`, GCC
-auto-vectorized unrelated scalar C (HMAC, SHA-2, HKDF, the fiat bridges), so the
-binary required AVX and crashed with SIGILL on any AVX-less CPU (the faulting
-instruction was the VEX `vpxor %xmm0,%xmm0,%xmm0` that GCC emitted as the
-first instruction of `Hacl_HMAC_compute_sha2_512`). cabal has no per-file
-cc-options, so the global flags now describe the x86-64 SSE4.2 baseline and
-only the three AVX2 translation units opt in through the project-owned
-`umbravox_avx2_begin.h` / `umbravox_avx2_end.h` pair (`#pragma GCC
-push_options` + `target("avx2,avx,bmi,bmi2")`). Execution of those units is
-reachable only through EverCrypt's runtime `has_vec256()` gate (AVX2 + OSXSAVE
-+ XCR0.YMM). `bridge_chacha20poly1305.c` (project-owned) additionally calls
-`EverCrypt_AutoConfig2_init()` before dispatch so the gate is actually armed.
+Until M36E.3, ChaCha20-Poly1305 went through EverCrypt's dispatch, which
+chose at runtime between the scalar code and SIMD128/AVX2 units from cpuid
+probes (`EverCrypt_AutoConfig2.c`, `cpuid-x86_64-linux.S`).  Owner decision
+D06-C, condition C2, admits portable `Hacl_*` only: `bridge_chacha20poly1305.c`
+now calls `Hacl_AEAD_Chacha20Poly1305` directly, one code path on every CPU.
+Removed: `EverCrypt_AutoConfig2.{c,h}`, `EverCrypt_Chacha20Poly1305.{c,h}`,
+`EverCrypt_Cipher.{c,h}`, `EverCrypt_Error.h`, the `*_Simd128`/`*_Simd256`/
+`*_Vec128`/`*_Vec256` units of ChaCha20, Poly1305 and ChaCha20-Poly1305 with
+their headers, `libintvector.h` (both copies), `internal/Vale.h`,
+`Hacl_Spec.h` (both copies), `evercrypt_targetconfig.h`,
+`umbravox_avx2_begin.h`/`umbravox_avx2_end.h` and `cpuid-x86_64-linux.S`.
+`scripts/check-isa-baseline.sh` fails if one returns, if a source includes or
+calls EverCrypt, if any object contains an AVX instruction or a cpuid, or if
+an executable holds an EverCrypt or SIMD-unit symbol.
 
-The `bridge_*.c` files, `config.h`, `evercrypt_targetconfig.h` and the
-`umbravox_avx2_*.h` headers are UmbraVox-owned, not vendored.
+Background of the baseline: with `-mavx -mavx2` in the package-wide cabal
+`cc-options`, GCC auto-vectorized unrelated scalar C (HMAC, SHA-2, HKDF, the
+fiat bridges), so the binary required AVX and crashed with SIGILL on any
+AVX-less CPU (the faulting instruction was the VEX `vpxor %xmm0,%xmm0,%xmm0`
+that GCC emitted as the first instruction of `Hacl_HMAC_compute_sha2_512`).
+The global flags describe the x86-64 SSE4.2 baseline (M40.46/M40.47); until
+M36E.3 three AVX2 translation units opted in per unit behind the dispatch's
+cpuid/XCR0 gate, and none does now.
+
+The `bridge_*.c` files and `config.h` are UmbraVox-owned, not vendored.
 
 ## Path to test-only (charter: HACL* is an oracle only)
 
