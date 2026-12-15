@@ -382,9 +382,40 @@ if [ "$testexe" -gt 0 ] && [ "$intest" -ne "$testexe" ]; then
   say_fail "umbravox-test does not hold the test oracles (HACL* Ed25519, PQClean ML-KEM-768) its suites need"
 fi
 
+# ---------------------------------------------------------------------------
+# 6. Decision T14 (M36E.9, 2026-12-15): the VRF follows the MVP.  The shipped
+#    executables hold no VRF code; ./uv check mvp-reachability checks the
+#    imports, this the linked result.  umbravox-test, whose suites exercise
+#    the VRF, is the positive control: a pattern that no longer matches the
+#    code there (a rename, a changed z-encoding) fails instead of passing.
+# ---------------------------------------------------------------------------
+echo "[isa-baseline] T14: no VRF code in the shipped executables (umbravox, umbravox-headless)"
+vrf_re=' [TtWwDdRr] (UmbraVox[A-Za-z0-9]*_UmbraVoxziCryptozi(Generatedzi(FFIzi)?)?VRF_|vrf_link_probe$|vrf$)'
+shipped_tui=0
+shipped_headless=0
+vrfintest=0
+for x in $exes; do
+  case "$(basename "$x")" in
+    umbravox|umbravox-headless)
+      [ "$(basename "$x")" = umbravox ] && shipped_tui=1 || shipped_headless=1
+      syms=$(nm "$x" 2>/dev/null) || { say_fail "cannot read the symbol table of $x"; continue; }
+      if echo "$syms" | grep -qE "$vrf_re"; then
+        echo "$syms" | grep -E "$vrf_re" | head -3 | sed 's/^/        /'
+        say_fail "$x holds VRF code; decision T14: the VRF follows the MVP"
+      fi ;;
+    umbravox-test)
+      nm "$x" 2>/dev/null | grep -qE "$vrf_re" && vrfintest=1 ;;
+  esac
+done
+[ "$shipped_tui" -eq 1 ] && [ "$shipped_headless" -eq 1 ] \
+  || say_fail "a shipped executable is missing (umbravox, umbravox-headless): nothing checked is not a pass"
+if [ "$testexe" -gt 0 ] && [ "$vrfintest" -ne 1 ]; then
+  say_fail "the VRF symbol pattern matches nothing in umbravox-test: the T14 check is stale"
+fi
+
 if [ "$fail" -ne 0 ]; then
   echo "[isa-baseline] FAILED"
   exit 1
 fi
-echo "[isa-baseline] OK ($(echo "$objs" | wc -l) objects, $(echo "$exes" | wc -l) executables): AVX confined to runtime-gated translation units; AES-256-GCM and SHA-256 are the extracted portable C (no AES-NI, no SHA extensions, no cpuid, no recursion), AES-256-GCM in no executable next to the removed one; test oracles only in umbravox-test; baseline elsewhere"
+echo "[isa-baseline] OK ($(echo "$objs" | wc -l) objects, $(echo "$exes" | wc -l) executables): AVX confined to runtime-gated translation units; AES-256-GCM and SHA-256 are the extracted portable C (no AES-NI, no SHA extensions, no cpuid, no recursion), AES-256-GCM in no executable next to the removed one; ML-KEM-768 bound to mlkem-native; test oracles only in umbravox-test; no VRF code in umbravox or umbravox-headless (T14); baseline elsewhere"
 exit 0
