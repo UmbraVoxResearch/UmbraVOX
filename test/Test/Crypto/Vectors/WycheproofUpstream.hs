@@ -1,8 +1,9 @@
 -- SPDX-License-Identifier: Apache-2.0
 -- The file hash uses the Haskell reference SHA-256 on test data only.
 {-# OPTIONS_GHC -Wno-deprecations #-}
--- | Upstream Wycheproof vectors on the runtime bindings of Ed25519 (HACL*),
--- X25519 (HACL*) and AES-256-GCM (our extracted C): TODO M36E.4.
+-- | Upstream Wycheproof vectors on the runtime bindings of Ed25519, X25519,
+-- HMAC-SHA-256/512, HKDF-SHA-256/512 and ChaCha20-Poly1305 (HACL*) and of
+-- AES-256-GCM (our extracted C): TODO M36E.4.
 --
 -- The files are the C2SP/wycheproof revision 032b56ab pinned under
 -- contrib/oracles/vectors/wycheproof-classical/ (PROVENANCE.md there).  How
@@ -16,7 +17,7 @@
 -- length the binding does not accept is run and must be refused.
 module Test.Crypto.Vectors.WycheproofUpstream (runTests) where
 
-import Control.Exception (ErrorCall, evaluate, try)
+import Control.Exception (ErrorCall, IOException, evaluate, try)
 import Control.Monad (unless)
 import qualified Data.ByteString as BS
 import Data.ByteString (ByteString)
@@ -26,8 +27,11 @@ import System.FilePath ((</>))
 
 import Test.Crypto.Vectors.JSON (JValue, arrayOf, field, numberOf, parseJSON, stringOf)
 import Test.Util (hexDecode, hexEncode)
+import UmbraVox.Crypto.ChaChaPoly (chachaPolyDecryptSafe, chachaPolyEncryptSafe)
 import qualified UmbraVox.Crypto.Generated.FFI.Ed25519Extended as RtEd25519
 import qualified UmbraVox.Crypto.Generated.FFI.GCM as RtGCM
+import qualified UmbraVox.Crypto.Generated.FFI.HKDF as RtHKDF
+import qualified UmbraVox.Crypto.Generated.FFI.HMAC as RtHMAC
 import qualified UmbraVox.Crypto.Generated.FFI.X25519 as RtX25519
 import UmbraVox.Crypto.SHA256 (sha256)
 
@@ -42,13 +46,29 @@ ed25519File = Pinned "ed25519_test.json" "70471c053c711731f2195ef4875b60ea7f5d67
 x25519File = Pinned "x25519_test.json" "35c3f5231cf25cc640b524d403461deee9e49441d5d915a3a25b2c8ff5adbe7d" 518
 aesGcmFile = Pinned "aes_gcm_test.json" "985e5ecc172e181eaf49e89508b9470dcf478002eb7e8559c707eb42dc97dfe7" 316
 
+hmac256File, hmac512File, hkdf256File, hkdf512File, chachaPolyFile :: Pinned
+hmac256File = Pinned "hmac_sha256_test.json" "2d201cfa61d1bf95e6f5d07d96634b4a348b31e8eaa277ad7c8d09677b7a743f" 174
+hmac512File = Pinned "hmac_sha512_test.json" "b6c90477bdb4a6fc8ee3d1f7b2c0b69a8dfffab34718abaa6cabd71cc2ba1207" 174
+hkdf256File = Pinned "hkdf_sha256_test.json" "bb2b462a38b251cb52a2aede706d6d4b62b26864f4e80c95497507ddb07c5f1e" 86
+hkdf512File = Pinned "hkdf_sha512_test.json" "bb9a21f4e86041caf5d7792b030349f8ff289087f195b2fbc0fc0afc39deca6f" 83
+chachaPolyFile = Pinned "chacha20_poly1305_test.json"
+    "fe61d25f90e1bde4461d00eafe61049e5f29bd999f36b766df9cda90906ad53d" 325
+
 runTests :: IO Bool
 runTests = do
-    putStrLn "[Wycheproof upstream 032b56ab] runtime Ed25519 (HACL*), X25519 (HACL*), AES-256-GCM (extracted C)"
-    r1 <- withFile ed25519File runEd25519
-    r2 <- withFile x25519File runX25519
-    r3 <- withFile aesGcmFile runAesGcm
-    pure (r1 && r2 && r3)
+    putStrLn ("[Wycheproof upstream 032b56ab] runtime Ed25519, X25519, HMAC, HKDF, ChaCha20-Poly1305 "
+              ++ "(HACL*) and AES-256-GCM (extracted C)")
+    rs <- sequence
+        [ withFile ed25519File runEd25519
+        , withFile x25519File runX25519
+        , withFile aesGcmFile runAesGcm
+        , withFile hmac256File (runHmac "hmac_sha256_test.json" RtHMAC.hmacSHA256)
+        , withFile hmac512File (runHmac "hmac_sha512_test.json" RtHMAC.hmacSHA512)
+        , withFile hkdf256File (runHkdf "hkdf_sha256_test.json" RtHKDF.hkdfSHA256 83)
+        , withFile hkdf512File (runHkdf "hkdf_sha512_test.json" RtHKDF.hkdfSHA512 80)
+        , withFile chachaPolyFile runChaChaPoly
+        ]
+    pure (and rs)
 
 ------------------------------------------------------------------------
 -- Loading (fail closed)
@@ -208,3 +228,76 @@ gcmRefused v = (vId v, case gcmFields v of
   where
     refused :: Either ErrorCall a -> Bool
     refused = either (const True) (const False)
+
+------------------------------------------------------------------------
+-- HMAC: the tag is truncated to tagSize bits; valid = equal, invalid =
+-- different (the verifier must refuse it)
+------------------------------------------------------------------------
+
+runHmac :: String -> (ByteString -> ByteString -> IO ByteString) -> [Vector] -> IO Bool
+runHmac name mac vs = do
+    let valid = count ((== "valid") . vResult) vs
+        invalid = count ((== "invalid") . vResult) vs
+        check v = (vId v, case (hexAt "key" (vTest v), hexAt "msg" (vTest v), hexAt "tag" (vTest v),
+                                numAt "tagSize" (vGroup v)) of
+            (Just key, Just msg, Just tag, Just bits)
+                | bits `mod` 8 == 0 && toInteger (BS.length tag) == bits `div` 8 -> do
+                    full <- mac key msg
+                    let same = BS.take (fromInteger (bits `div` 8)) full == tag
+                    pure (same == (vResult v == "valid"))
+            _ -> pure False)
+    report name (map check vs)
+        (show valid ++ " valid tags equal and " ++ show invalid ++ " invalid tags differ (pinned 66 and 108)")
+        (valid == 66 && invalid == 108)
+
+------------------------------------------------------------------------
+-- HKDF: valid = the expected output; invalid (output longer than 255 *
+-- HashLen) = refused by the binding
+------------------------------------------------------------------------
+
+runHkdf :: String -> (ByteString -> ByteString -> ByteString -> Int -> IO ByteString) -> Int
+        -> [Vector] -> IO Bool
+runHkdf name kdf pinnedValid vs = do
+    let valid = count ((== "valid") . vResult) vs
+        invalid = count ((== "invalid") . vResult) vs
+        check v = (vId v, case (hexAt "ikm" (vTest v), hexAt "salt" (vTest v), hexAt "info" (vTest v),
+                                hexAt "okm" (vTest v), numAt "size" (vTest v)) of
+            (Just ikm, Just salt, Just info, Just okm, Just size)
+                | vResult v == "valid" -> (== okm) <$> kdf salt ikm info (fromInteger size)
+                | otherwise -> do
+                    r <- try (kdf salt ikm info (fromInteger size) >>= evaluate)
+                    pure (either (\(_ :: IOException) -> True) (const False) r)
+            _ -> pure False)
+    report name (map check vs)
+        (show valid ++ " valid outputs equal and " ++ show invalid ++ " too-long outputs refused (pinned "
+         ++ show pinnedValid ++ " and 3)")
+        (valid == pinnedValid && invalid == 3)
+
+------------------------------------------------------------------------
+-- ChaCha20-Poly1305: a 96-bit nonce runs (valid = ciphertext and tag and
+-- decryption; invalid = refused by decryption); another nonce length must be
+-- refused by both directions
+------------------------------------------------------------------------
+
+runChaChaPoly :: [Vector] -> IO Bool
+runChaChaPoly vs = do
+    let ivBits v = numAt "ivSize" (vGroup v)
+        runnable = filter ((== Just 96) . ivBits) vs
+        otherIv = filter ((/= Just 96) . ivBits) vs
+        validRun = count ((== "valid") . vResult) runnable
+        invalidRun = count ((== "invalid") . vResult) runnable
+        check v = (vId v, case gcmFields v of
+            Nothing -> pure False
+            Just (key, iv, aad, msg, ct, tag)
+                | ivBits v /= Just 96 -> pure (isLeft (chachaPolyEncryptSafe key iv aad msg)
+                                               && isLeft (chachaPolyDecryptSafe key iv aad ct tag))
+                | vResult v == "valid" ->
+                    pure (chachaPolyEncryptSafe key iv aad msg == Right (ct, tag)
+                          && chachaPolyDecryptSafe key iv aad ct tag == Right (Just msg))
+                | otherwise -> pure (chachaPolyDecryptSafe key iv aad ct tag == Right Nothing))
+        isLeft = either (const True) (const False)
+    report "chacha20_poly1305_test.json" (map check (runnable ++ otherIv))
+        (show validRun ++ " valid and " ++ show invalidRun ++ " invalid 96-bit-nonce vectors run, "
+         ++ show (length otherIv) ++ " vectors with another nonce length refused (pinned 256, 60, 9)")
+        (validRun == 256 && invalidRun == 60 && length otherIv == 9
+         && all ((== "invalid") . vResult) otherIv)

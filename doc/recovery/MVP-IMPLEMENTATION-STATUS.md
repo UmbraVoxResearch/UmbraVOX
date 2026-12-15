@@ -2413,7 +2413,7 @@ No entry is assurance by itself; the release gate is
   CONNECT support plus GitHub/nixpkgs allowlist, builder proxy environment,
   explicit logged `UMBRAVOX_BUILDER_UNRESTRICTED` bootstrap escape hatch.
 
-### M36E.4 — upstream Wycheproof for Ed25519, X25519 and AES-GCM (2026-12-15)
+### M36E.4 — upstream Wycheproof for Ed25519, X25519, AES-GCM, HMAC, HKDF and ChaCha20-Poly1305 (2026-12-15)
 - `ed25519_test.json`, `x25519_test.json` and `aes_gcm_test.json` from the
   pinned C2SP/wycheproof revision 032b56ab (the revision of the ML-KEM/ML-DSA
   corpus) are vendored in `contrib/oracles/vectors/wycheproof-classical/`
@@ -2433,10 +2433,16 @@ No entry is assurance by itself; the release gate is
     not run.
 - The strict JSON reader of the ML-KEM KAT suite moved unchanged to
   `Test.Crypto.Vectors.JSON`, shared by both suites.
-- Not covered yet: upstream Wycheproof for SHA-2, HMAC, HKDF and
-  ChaCha20-Poly1305.
-- **Verified (dev VM):** `wycheproof-upstream`, `vectors-mlkem-kat`,
-  `wycheproof` and `vector-integrity` pass.
+- The same day, five more files from the same revision:
+  - `hmac_sha256` and `hmac_sha512`: 174/174 each. The tag is truncated to
+    `tagSize`; a valid tag must be equal and an invalid one must differ.
+  - `hkdf_sha256` and `hkdf_sha512`: 86/86 and 83/83. The three
+    `SizeTooLarge` vectors of each are refused.
+  - `chacha20_poly1305`: 325/325. The 9 vectors with a non-96-bit nonce are
+    refused in both directions.
+- Wycheproof has no vectors for the plain hashes or SHA-3/SHAKE.
+- **Verified (dev VM):** `wycheproof-upstream` (all eight files),
+  `vectors-mlkem-kat`, `wycheproof` and `vector-integrity` pass.
 
 ### M36E.4 — a non-HACL* oracle for every HACL* runtime primitive (2026-12-15)
 - New suite `oracle-symmetric` (`test/Test/Crypto/Oracle/Symmetric.hs`)

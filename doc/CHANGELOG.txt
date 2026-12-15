@@ -1,6 +1,7 @@
-Upstream Wycheproof for Ed25519, X25519 and AES-GCM (M36E.4; 2026-12-15; UNRELEASED)
-- The three files of the pinned revision 032b56ab are vendored with checksums and run on the
-  runtime bindings by suite wycheproof-upstream: 150/150, 518/518 and 105/105 verdicts match.
+Upstream Wycheproof for Ed25519, X25519, AES-GCM, HMAC, HKDF, ChaCha20-Poly1305 (M36E.4; 2026-12-15; UNRELEASED)
+- Eight files of the pinned revision 032b56ab are vendored with checksums and run on the
+  runtime bindings by suite wycheproof-upstream: every verdict matches (Ed25519 150, X25519 518,
+  AES-256-GCM 105, HMAC 2 x 174, HKDF 86 + 83, ChaCha20-Poly1305 325).
 
 Non-HACL* oracles for every HACL* runtime primitive (M36E.4; 2026-12-15; UNRELEASED)
 - Suite oracle-symmetric compares the runtime SHA-512, HMAC, HKDF, ChaCha20, Poly1305,

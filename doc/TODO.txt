@@ -185,9 +185,10 @@ M36E.MVP — before the production MVP (blocks R3)
            x25519_test.json and aes_gcm_test.json from the pinned revision 032b56ab, vendored
            in contrib/oracles/vectors/wycheproof-classical/ (SHA256SUMS, PROVENANCE.md; the
            oracle-assurance corpus is unchanged) and run on the runtime bindings by suite
-           wycheproof-upstream: 150/150, 518/518, 105/105 verdicts match. Not covered:
-           upstream Wycheproof for SHA-2, HMAC, HKDF, ChaCha20-Poly1305 (the same revision
-           has files for them; candidates for the next vendoring).
+           wycheproof-upstream: 150/150, 518/518, 105/105 verdicts match; the same day
+           hmac_sha256/512 (174/174 each), hkdf_sha256/512 (86/86, 83/83) and
+           chacha20_poly1305 (325/325) were added. Wycheproof has no vectors for the plain
+           hashes or for SHA-3/SHAKE; those rest on FIPS vectors and oracle-symmetric.
   [ ] M36E.5 T10 (b): HACL*'s proofs recorded as an upstream assumption in
        test/evidence/formal-proofs/ASSUMPTIONS.md, one entry per HACL* runtime primitive,
        evidence: the vendor check (vendored C = upstream 504c298); assurance-matrix rows.
