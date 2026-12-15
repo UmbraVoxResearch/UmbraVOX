@@ -762,12 +762,23 @@ See: doc/IMPLEMENTATION-PLAN.md, doc/PROJECT-CHARTER.md
              implementations).  csrc/generated/sha256.c and sha512.c are compiled nowhere and
              define the runtime symbols (sha256_hash, sha256_link_probe); CryptoGen must emit
              oracle-only C under distinct names, linked into umbravox-test only
-       - [ ] csrc/hacl/hacl_sha256_portable.c, hacl_sha512_portable.c, Hacl_SHA2_256.h,
-             Hacl_SHA2_512.h, Hacl_SHA2_Types.h: remove.  Not upstream HACL* output although
+       - [x] csrc/hacl/hacl_sha256_portable.c, hacl_sha512_portable.c, Hacl_SHA2_256.h,
+             Hacl_SHA2_512.h removed (2026-12-15), with the unused non-upstream shim Hacl_SHA3.h
+             and the stale csrc/hacl/README; Hacl_SHA2_Types.h stays (it IS upstream,
+             byte-identical; included by nothing).  The gate now compares every csrc/hacl file
+             with HACL* 504c298 (contrib/oracles/src/hacl-star): upstream plus inserted comments,
+             own and registered, or listed in csrc/hacl/README.md's modification table.  It found
+             five undocumented header changes (now listed).  Removed files were: not upstream HACL* output although
              labelled so (added 2026-06-06 in 9516e112 as Hacl_SHA2_256.c/512.c beside the real
              Hacl_Hash_SHA2.c, renamed in adc262a5; the header references UmbraVOX files and
              milestones and calls itself both upstream-generated and written "following the
-             conventions"); compiled nowhere; fix VENDORING.md, csrc/hacl/README.md
+             conventions"); compiled nowhere.  VENDORING.md rewritten (it named cryspen/
+             hacl-packages and said "NOT YET VENDORED").
+       - [ ] record the full HACL* commit id and a hash of contrib/oracles/src/hacl-star
+             (only the short id 504c298 is recorded)
+       - [ ] internal/Hacl_Spec.h, internal/Hacl_Impl_Blake2_Constants.h and the Poly1305
+             Simd headers were rewritten at vendoring with no record of how; restore the
+             upstream files where the build allows, else keep the documented differences
        - [x] provenance registry csrc/PROVENANCE.tsv and gate ./uv check provenance (part of
              ./uv check; fault controls: unregistered file, wrong role both ways, hand edit)
        - [x] SBOM generated from the registry (extracted C, adapters, krmllib with SHA-256;

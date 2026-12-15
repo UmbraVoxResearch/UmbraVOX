@@ -12,6 +12,19 @@ FFI length guard, SHA-256 proofs, CI triggers (2026-12-15; UNRELEASED)
   them); the gate runs the new module with FStar.Seq exposed. Gate run pending.
 - Hosted CI lanes (ci-linux, ci-macos, ci-windows) run only for release tags vX.Y.Z
   or by hand, no longer on every push and pull request.
+- ci-nightly.yml was invalid YAML (since 011f9ca1), so GitHub still failed a run on
+  every push; fixed. New gate ./uv check workflows: files parse, triggers limited to
+  release tags, seed-upload branches and manual dispatch.
+- Provenance: csrc/PROVENANCE.tsv registers every C/asm source under csrc/ (origin,
+  role, primitive, suite); ./uv check provenance enforces it against the tree, the
+  cabal file, csrc/extracted/MANIFEST.txt, the suites, the ISA rules and the
+  assurance matrix, and compares csrc/hacl with HACL* 504c298 (contrib/oracles):
+  upstream plus inserted comments, own code, or a documented modification. The SBOM
+  is generated from the registry and now includes the extracted C and krmllib.
+- Removed csrc/hacl/hacl_sha256_portable.c, hacl_sha512_portable.c, Hacl_SHA2_256.h,
+  Hacl_SHA2_512.h and Hacl_SHA3.h: labelled upstream HACL* but not upstream, compiled
+  or included nowhere. Five undocumented changes to vendored headers are now listed in
+  csrc/hacl/README.md; VENDORING.md describes the actual vendoring.
 
 UVX-SEC-001 audit findings M5, M6, M7, M8 and M18 (2026-12-14; UNRELEASED)
 - M5: the RFC known-answer files of the HACL comparison are required with their pinned

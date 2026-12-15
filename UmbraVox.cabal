@@ -377,8 +377,8 @@ library
       -- M13.15.8/9: HACL* verified SHA-512 via upstream Hacl_Hash_SHA2 (SHA-256: see
       -- csrc/extracted above).  Hacl_Hash_SHA2.c leaves the library (test-suite only)
       -- once SHA-512, HMAC and HKDF are extracted too (TODO M36D.SHA2).
-      -- generated/sha256.c, generated/sha512.c, hacl_sha256_portable.c and
-      -- hacl_sha512_portable.c are in the tree but compiled nowhere (found 2026-12-15).
+      -- generated/sha256.c and generated/sha512.c (CryptoGen's oracle C) are in
+      -- the tree but compiled nowhere (found 2026-12-15; TODO M36D.PROV).
       csrc/hacl/Hacl_Hash_SHA2.c
       csrc/hacl/bridge_sha512.c
       csrc/generated/x25519.c

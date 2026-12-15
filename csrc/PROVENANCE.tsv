@@ -71,8 +71,6 @@ csrc/hacl/EverCrypt_Cipher.c	hacl	runtime	-	-	EverCrypt support
 csrc/hacl/Lib_Memzero0.c	hacl	runtime	-	-	secure zeroing for HACL*
 csrc/hacl/cpuid-x86_64-linux.S	hacl	runtime	-	-	asm-sources, x86-64 Linux only
 csrc/hacl/Hacl_Hash_Base.c	hacl	unused	-	-	vendored, not needed by any compiled HACL* file
-csrc/hacl/hacl_sha256_portable.c	unverified	unused	sha256	-	labelled upstream HACL* but not upstream output (9516e112, adc262a5); remove (M36D.PROV)
-csrc/hacl/hacl_sha512_portable.c	unverified	unused	sha512	-	as hacl_sha256_portable.c; remove (M36D.PROV)
 csrc/generated/aes256.c	cryptogen	link-probe	aes256	-	AES-256 block computes in Haskell
 csrc/generated/dandelion.c	cryptogen	link-probe	dandelion	-	computes in Haskell
 csrc/generated/ed25519extended.c	cryptogen	link-probe	ed25519	-	Ed25519 computes in Haskell

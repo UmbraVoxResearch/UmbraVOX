@@ -19,22 +19,42 @@ appropriate bridge function.
 
 HACL* is developed by Microsoft Research and Inria. It is NOT our code.
 - Upstream: https://github.com/hacl-star/hacl-star
-- Commit: 504c298
+- Commit: 504c298, directory `dist/gcc-compatible/`; that tree is tracked at
+  `contrib/oracles/src/hacl-star/dist/gcc-compatible/` and is the reference
+  `./uv check provenance` compares this directory with
 - License: MIT / Apache-2.0
 - Formal basis: F* + Low* specifications extracted via KaRaMeL by the HACL* team
 
-## Local modifications to vendored sources (M40.47)
+## Local modifications to vendored sources
 
-The vendored algorithm sources are upstream HACL* except for the following
-UmbraVox-local, build-related edits. Every one of them is a one-line include
-and is recorded here so a vendor refresh can re-apply them:
+Every file in this directory other than documentation is one of: the upstream
+file of the same path in `dist/gcc-compatible/` at 504c298 with inserted
+comment lines or the AVX2 include pair (`umbravox_avx2_begin.h` first,
+`umbravox_avx2_end.h` last; M40.47); UmbraVOX's own C registered with origin
+`own` in `csrc/PROVENANCE.tsv` (the `bridge_*.c` adapters and
+`hacl_fsmath.c`); or a file in the table below.  `./uv check provenance` fails
+on anything else, and on a table entry that is identical to upstream or not in
+the tree.  A vendor refresh re-applies this table.
+
+The table was completed on 2026-12-15, when the gate was added: before that it
+listed only the AVX2 includes and `config.h`, and the five header changes
+marked "found 2026-12-15" were undocumented.
 
 | File | Change | Why |
 |---|---|---|
-| `Hacl_Chacha20_Vec256.c` | `#include "umbravox_avx2_begin.h"` first, `umbravox_avx2_end.h` last | TU uses AVX2 intrinsics; ISA enabled per translation unit |
+| `Hacl_Chacha20_Vec256.c` | AVX2 include pair | TU uses AVX2 intrinsics; ISA enabled per translation unit (M40.47) |
 | `Hacl_AEAD_Chacha20Poly1305_Simd256.c` | same | same |
 | `Hacl_MAC_Poly1305_Simd256.c` | same | same |
-| `config.h` | project-owned config (`HACL_CAN_COMPILE_VALE/VEC128/VEC256`) | EverCrypt dispatch build flags |
+| `config.h` | not upstream: project-owned config (`HACL_CAN_COMPILE_VALE/VEC128/VEC256`) | EverCrypt dispatch build flags |
+| `umbravox_avx2_begin.h` | not upstream: project-owned | enables AVX2 for the three TUs above only |
+| `umbravox_avx2_end.h` | not upstream: project-owned | restores the SSE4.2 baseline after them |
+| `Hacl_Krmllib.h` | `static KRML_NOINLINE` declarations of the `FStar_UInt*_eq_mask`/`gte_mask` helpers (and the `FStar_UInt128` helpers) replaced by `extern` declarations; found 2026-12-15 | the helpers are defined once in `hacl_fsmath.c`, whose bodies equal upstream krmllib's `FStar_UInt_8_16_32_64.h` (7 functions compared 2026-12-15; `FStar_UInt16_gte_mask` is not defined) |
+| `internal/Hacl_Krmllib.h` | same as `Hacl_Krmllib.h`; found 2026-12-15 | same |
+| `internal/Hacl_Spec.h` | rewritten ("reconstructed"): includes `Hacl_Spec.h` instead of `../Hacl_Spec.h`, cipher-expansion macros typed `uint8_t`, Frodo definitions dropped; found 2026-12-15 | origin not recorded; the EverCrypt files compiled here use only the cipher-expansion values, which equal upstream |
+| `internal/Hacl_Impl_Blake2_Constants.h` | rewritten ("reconstructed"): includes and `extern "C"` guard dropped; found 2026-12-15 | origin not recorded; the three tables (sigma, BLAKE2b and BLAKE2s IVs) equal upstream value for value (compared 2026-12-15) |
+| `internal/libintvector.h` | upstream `libintvector.h` (top level), byte-identical, placed under `internal/` | include path of the vendored sources |
+| `Hacl_MAC_Poly1305_Simd128.h` | MIT notice and one declaration re-wrapped, comment added; found 2026-12-15 | origin not recorded; the notice's words are unchanged |
+| `Hacl_MAC_Poly1305_Simd256.h` | same | same |
 
 ## AES-256-GCM is not here (M40.87)
 
@@ -141,38 +161,17 @@ KaRaMeL compiler. The extraction preserves machine-checked proofs of:
 The extracted C files are ordinary C with no runtime dependency on F* or
 KaRaMeL. They compile with any standard C compiler.
 
-## Files to Vendor
+## Vendored files
 
-The following files must be fetched from the upstream distribution and placed
-here. See `VENDORING.md` for the exact fetch procedure.
-
-### Algorithm sources
-
-| File | Algorithm |
-|---|---|
-| `Hacl_SHA2_256.c` / `Hacl_SHA2_256.h` | SHA-256 |
-| `Hacl_SHA2_512.c` / `Hacl_SHA2_512.h` | SHA-512 |
-| `Hacl_Chacha20.c` / `Hacl_Chacha20.h` | ChaCha20 |
-| `Hacl_Poly1305_32.c` / `Hacl_Poly1305_32.h` | Poly1305 (32-bit limbs) |
-| `Hacl_SHA3.c` / `Hacl_SHA3.h` | Keccak / SHA-3 / SHAKE |
-| `Hacl_HMAC.c` / `Hacl_HMAC.h` | HMAC (generic over hash) |
-| `Hacl_HKDF.c` / `Hacl_HKDF.h` | HKDF (over HMAC) |
+The vendored files are the upstream files of the same path, checked as above;
+the list is the directory itself (`VENDORING.md` describes a refresh).
+`Hacl_SHA2_Types.h` is upstream and included by nothing.
 
 Coverage note: AES-256, AES-GCM, and ML-KEM-768 have no HACL* C coverage (see
 `doc/hacl-evaluation.md` §2 for the structural reasons). AES-256-GCM is
 UmbraVOX's own verified C in `csrc/extracted/` since M40.87.
 
-### Shared runtime headers
-
-These headers are required by all algorithm sources above and must accompany
-them:
-
-| Path | Purpose |
-|---|---|
-| `Hacl_Krmllib.h` | KaRaMeL runtime (integer ops, endianness) |
-| `lib/memfunctions.h` | `memcpy`/`memset` wrappers |
-
-The KaRaMeL runtime headers are no longer a second copy under `csrc/hacl/krml/`.
+The KaRaMeL runtime headers are not a second copy under `csrc/hacl/krml/`.
 Since M40.87 the tree has one krmllib, `csrc/krml/`, which
 `scripts/fstar-extract.sh` copies from the KaRaMeL home and lists with
 sha256 in `csrc/krml/KRMLLIB.txt`; the HACL* sources include it from there.

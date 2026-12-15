@@ -55,7 +55,7 @@ func checkProvenance() int {
 		log.Fail(tag, fmt.Sprintf("Provenance: %d problem(s); fix the tree or %s (never by deleting a row's requirement)", len(problems), provenancePath))
 		return 1
 	}
-	log.OK(tag, "Provenance: passed (every csrc source registered; roles match the cabal file; extracted C matches its MANIFEST and has its suite, ISA rule and assurance entry)")
+	log.OK(tag, "Provenance: passed (every csrc source registered; roles match the cabal file; extracted C matches its MANIFEST and has its suite, ISA rule and assurance entry; csrc/hacl is HACL* 504c298 plus documented changes)")
 	return 0
 }
 
@@ -295,5 +295,10 @@ func provenanceProblems(root string) ([]string, error) {
 			problems = append(problems, fmt.Sprintf("UmbraVox.cabal compiles %s, which is not in the tree", p))
 		}
 	}
+	vendor, err := haclVendorProblems(root, rows)
+	if err != nil {
+		return nil, err
+	}
+	problems = append(problems, vendor...)
 	return problems, nil
 }
