@@ -848,7 +848,12 @@ See: doc/IMPLEMENTATION-PLAN.md, doc/PROJECT-CHARTER.md
              670 Qed / 0 Admitted / 9 Axiom (draft Ed25519GroupLaw.v: 8 Admitted, not built),
              the ./uv commands that exist (./uv assurance(-fast) and nix-shell did not), what the
              Low* modules prove and do not (constant time)
-       - [ ] ASSUMPTION-GRAPH.md and ASSURANCE-MATRIX.md (formal-proofs/) still stale
+       - [x] ASSUMPTION-GRAPH.md and ASSURANCE-MATRIX.md (formal-proofs/) regenerated 2026-12-15
+             from ASSUMPTIONS.md and the F* sources (50 modules; assume val 46 in source = 34
+             active + 12 Coq-backed, per module; 0 admit); test evidence points to
+             doc/assurance-matrix.md instead of a stale copy
+       - [ ] ASSUMPTIONS.md: MK-007..MK-009 are marked Independent "yes" but list MK-001..006
+             as dependencies; reconcile (ledger change, reviewed)
   [ ] M36D.CT constant time of our extracted C is not proved
        Impl.SHA256.* and Impl.AES256GCM.* use FStar.UInt8/32/64, not secret integer types, so
        the F* gate proves correctness and memory safety only.  Either move the Low* code to
