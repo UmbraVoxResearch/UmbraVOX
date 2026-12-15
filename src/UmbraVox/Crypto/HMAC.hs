@@ -1,10 +1,11 @@
 -- SPDX-License-Identifier: Apache-2.0
 -- | {-# REQ "CRYPTO-006" #-} HMAC (RFC 2104)
 --
--- Haskell reference oracle. NOT production. NOT constant-time.
--- Production callers must use 'UmbraVox.Crypto.Generated.FFI.HMAC' which
--- calls HACL*-verified constant-time C via FFI.
--- This module is retained for differential testing only.
+-- Haskell reference. NOT constant-time.
+-- 'UmbraVox.Crypto.Generated.FFI.HMAC' is the C path (HACL*, interim).  This
+-- module is a test oracle, and is also called at runtime by the safety-number
+-- derivation (UmbraVox.Protocol.QRCode, public keys only; TODO M36D.PROV: move
+-- it to the FFI path).
 --
 -- Keyed-Hash Message Authentication Code.
 -- Provides both HMAC-SHA-256 (for Signal MAC) and HMAC-SHA-512 (for HKDF).

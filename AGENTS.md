@@ -412,25 +412,35 @@ The codegen pipeline produces C, Haskell, and FFI wrappers from
 
 ```
 app/codegen/Specs/*.spec  →  app/codegen/CryptoGen.hs  →  csrc/generated/*.c
-                                                    src/UmbraVox/Generated/*.hs
-                                                    csrc/generated/*_ffi.c
+                                                    src/UmbraVox/Crypto/Generated/*.hs
+                                                    src/UmbraVox/Crypto/Generated/FFI/*.hs
 ```
 
 - `./uv build` always runs codegen before compilation (assurance)
-- Generated C is the **primary** crypto implementation (constant-time)
-- Differential testing compares generated C output against libsodium/HACL*
+- CryptoGen is UmbraVOX's own generator (since 2026-05-05). Its FFI modules
+  are the Haskell binding of every primitive, whatever C runs underneath
+- Its C is **not** the runtime implementation of any primitive: twelve
+  generated files are compiled only as link-probe stubs, and the C of the
+  hash/MAC/stream primitives is compiled nowhere. Under the charter it is
+  the middle leg of the three-way differential (extracted C = CryptoGen C =
+  HACL*/fiat oracle), which is not yet in place (TODO M36D.PROV). Runtime
+  code of each primitive: `doc/VERIFIED-C.md` section 1
+- No libsodium is linked or used by any test
 - If a differential test fails, **fix CryptoGen.hs** (the generator),
   not the generated `.c` file — the fix must flow from spec to output
-- The F* verification specs and codegen specs share the same algorithm
-  definitions, providing a verified-to-compiled assurance chain
+- The `.spec` files and the F* specifications are separate hand encodings of
+  the same standards; nothing mechanical links them. Their agreement is
+  evidence only through differential tests of their outputs
 - Generated C branch detection is a **hard fail** gate: `./uv check`
   rejects any generated C file containing conditional branches that
   could leak secret-dependent timing information
 
 ## Extraction Pipeline (M40.87, CRITICAL)
 
-**Rule: never edit `csrc/extracted/Impl_AES256GCM_Api.*`, `csrc/extracted/MANIFEST.txt`
-or `csrc/krml/**`. Change the F* source or `scripts/fstar-extract.sh` and regenerate.**
+**Rule: never edit `csrc/extracted/Impl_*_Api.*`, `csrc/extracted/internal/**`,
+`csrc/extracted/MANIFEST.txt` or `csrc/krml/**`. Change the F* source or
+`scripts/fstar-extract.sh` and regenerate.** The adapters
+(`csrc/extracted/aesgcm.c`, `sha256.c`) are hand-written and reviewed.
 
 ```
 test/evidence/formal-proofs/fstar/Impl.*.fst  (verified by ./uv verify)
@@ -445,17 +455,46 @@ test/evidence/formal-proofs/fstar/Impl.*.fst  (verified by ./uv verify)
 - The script verifies nothing: F* runs `--lax`. The proofs are the F* gate's
   (`./uv verify`); `MANIFEST.txt` ties the C to the exact sources hashed
 - `csrc/krml` is the only krmllib of the tree; HACL* includes it from there too
-- The runtime AES-256-GCM (`UmbraVox.Crypto.Generated.FFI.GCM`) is this code.
-  Decision T09: one code path, no AES-NI, no cpuid dispatch, no AVX
-- The next primitives are extracted the same way: add the bundle to
-  `BUNDLES` in the script, an `Impl.<X>.Api` module, the C sources to the
-  cabal file, tests against the extracted C, and the object rules to
-  `scripts/check-isa-baseline.sh`
+- The runtime AES-256-GCM (`UmbraVox.Crypto.Generated.FFI.GCM`) and SHA-256
+  (`UmbraVox.Crypto.Generated.FFI.SHA256`) are this code. Decision T09: one
+  code path, no AES-NI, no cpuid dispatch, no AVX
+- What runs for each primitive: `doc/VERIFIED-C.md` section 1 (keep it true)
+- The F* gate proves functional correctness and memory safety of this code,
+  not constant time (plain machine integers; TODO M36D.CT). Never write that
+  our extracted C is proved constant-time
+
+**Switching a primitive to extracted C is not done until every item holds**
+(the charter, `doc/PROJECT-CHARTER.md`; MVP-CR-02 in
+`doc/recovery/CRYPTO-EXTRACTION.md`). Missing items found after the SHA-256
+switch (2026-12-15) are TODO M36D.PROV; read the charter before advising to
+keep, remove or repurpose any crypto code.
+
+1. `Impl.<X>.*` verified by the F* gate's own run (`fstar-verify`), not a
+   draft runner, after the last change to those files; listed in
+   `verifiedImplModules`; ledger gate (`./uv evidence --fast`) run
+2. bundle in `BUNDLES`; `--check` reproduces it; only the entry point is
+   public (helpers `private`)
+3. adapter with the generated FFI ABI; library `c-sources` changed; the
+   replaced bridge removed
+4. tests on the runtime path: standard vectors, negative tests, and the
+   charter's three-way differential (extracted C = CryptoGen oracle C =
+   third-party oracle, plus the Haskell reference), every comparison
+   between different code, never a module compared with itself
+5. `scripts/check-isa-baseline.sh` rules for the new objects
+6. SBOM covers the new files; `doc/assurance-matrix.md` evidence entry with
+   spec/lemma, F* flags, F*/KaRaMeL hashes, extracted source hashes,
+   generator input, link/runtime trace, tests, reviewer/closure
+7. stale text swept: `doc/VERIFIED-C.md`, `csrc/extracted/README.md`, this
+   file, `doc/recovery/CRYPTO-EXTRACTION.md` status, module headers, suite
+   names. A stale claim is corrected to the current fact, never softened;
+   an unmet target it stated becomes a TODO item
+8. full `./uv test` and `./uv check`; the independent review (charter
+   Stage 5) is the owner's and is recorded as open until done
 
 ## Project Structure
 
 ```
-csrc/extracted/                C extracted by KaRaMeL from the verified Low* code (+ FFI adapter aesgcm.c)
+csrc/extracted/                C extracted by KaRaMeL from the verified Low* code (+ FFI adapters aesgcm.c, sha256.c)
 csrc/krml/                     krmllib, the KaRaMeL runtime the extracted C needs
 src/UmbraVox/Crypto/           Pure crypto (SHA, AES, X25519, Ed25519, ML-KEM)
 src/UmbraVox/Crypto/Signal/    Signal protocol (X3DH, PQXDH, DoubleRatchet)
@@ -465,8 +504,8 @@ src/UmbraVox/Network/          Transport (TCP, UDP, SOCKS5, IPC, Providers)
 src/UmbraVox/Bridge/Signal/    Signal bridge plugin (IPC subprocess)
 src/UmbraVox/TUI/              Terminal UI (Render, Input, Menu, Dialog)
 src/UmbraVox/App/              Core app (Config, Types, State, Defaults)
-test/evidence/formal-proofs/coq/   19 Coq files, 613 Qed, 0 Admitted
-test/evidence/formal-proofs/fstar/ 32 F* specs, 0 admit(), 25 assume val active (20 DISCHARGED in Coq)
+test/evidence/formal-proofs/coq/   25 Coq files, 670 Qed, 0 Admitted, 9 Axiom/Parameter (comments excluded, 2026-12-15)
+test/evidence/formal-proofs/fstar/ 50 F* modules, 0 admit(); 34 active assume val (ledger ASSUMPTIONS.md)
 nix/                           VM images + build configs
 plugins/                       Bridge plugin manifests + templates
 scripts/                       VM orchestration + test scripts

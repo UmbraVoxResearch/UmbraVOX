@@ -2,9 +2,10 @@
 
 ## Status
 
-HACL* serves as the INTERIM production implementation for the 7 cryptographic primitives
+HACL* serves as the INTERIM production implementation for the 6 cryptographic primitives
 listed below, until UmbraVOX's own KaRaMeL-extracted C (from our F* Low* specs) is ready.
-(Ed25519 and X25519 use csrc/fiat/ bridges — not HACL*.)
+(X25519 uses the csrc/fiat/ bridge; Ed25519 runs the Haskell reference; neither uses
+HACL*.  Runtime code of every primitive: doc/VERIFIED-C.md section 1.)
 
 **Intended final state**: Our own formally-extracted C in `csrc/extracted/` will replace
 HACL* in production. HACL* will then move to `contrib/hacl-oracle/` and serve as a
@@ -97,9 +98,6 @@ available.
 ## Primitives covered (interim production)
 
 The following primitives use HACL* C as interim production, wired through CryptoGen FFI:
-- SHA-256: no longer; since 2026-12-15 (D06-B) it is the C extracted from
-  UmbraVOX's own verified Low* code (csrc/extracted/Impl_SHA256_Api.c, adapter
-  csrc/extracted/sha256.c).  Hacl_Hash_SHA2.c stays for SHA-512, HMAC and HKDF.
 - SHA-512 (bridge_sha512.c → Hacl_Hash_SHA2_hash_512)
 - ChaCha20 (bridge_chacha20.c → Hacl_Chacha20_*)
 - Poly1305 (bridge_poly1305.c → Hacl_MAC_Poly1305_*)
@@ -107,26 +105,29 @@ The following primitives use HACL* C as interim production, wired through Crypto
 - HMAC (bridge_hmac.c → Hacl_HMAC_*)
 - HKDF (bridge_hkdf.c → Hacl_HKDF_*)
 
-[Ed25519, X25519 use csrc/fiat/ bridge instead]
+(HMAC and HKDF hash with HACL*'s own SHA-256 inside `Hacl_HMAC.c`.)
 
-AES-256-GCM was the eighth entry from M38.2 (EverCrypt/Vale, AES-NI); since
-M40.87 it is UmbraVOX's own verified C in `csrc/extracted/`.
+SHA-256 and AES-256-GCM run UmbraVOX's own extracted C (`csrc/extracted/`);
+HACL*'s `Hacl_Hash_SHA2_hash_256` is a test oracle for SHA-256
+(`Test.Crypto.Extracted.SHA256`).
 
 ## Differential oracle role
 
-HACL* output is compared against:
-1. CryptoGen-generated C (csrc/generated/<prim>.c)
-2. Haskell reference implementation (src/UmbraVox/Crypto/<prim>.hs)
-
-Any divergence between the three is a bug.
+Charter requirement: for each primitive, HACL* = CryptoGen oracle C
+(csrc/generated/<prim>.c) = our extracted C, plus the Haskell reference
+(src/UmbraVox/Crypto/<prim>.hs); any divergence is a bug.  Today HACL* is
+compared with the Haskell reference only (suite differential-hacl-vs-cryptogen),
+and with the extracted C for SHA-256; the CryptoGen C of these primitives is
+compiled nowhere (TODO M36D.PROV).
 
 ## Migration plan
 
 See doc/IMPLEMENTATION-PLAN.md M36B for the KaRaMeL extraction plan. As each primitive
 gets our own extracted C, its HACL* files will move to contrib/hacl-oracle/.
-The first primitive done is AES-256-GCM (M40.87, `csrc/extracted/`); the
-extraction tool is `scripts/fstar-extract.sh` and its drift gate is
-`./uv check extracted-drift`.
+Done: AES-256-GCM (M40.87) and SHA-256 (2026-12-15), both in `csrc/extracted/`;
+the extraction tool is `scripts/fstar-extract.sh` and its drift gate is
+`./uv check extracted-drift`.  HACL*'s SHA-2 file can leave the library only
+with SHA-512, HMAC and HKDF (TODO M36D.SHA2).
 
 ## What HACL* Is
 

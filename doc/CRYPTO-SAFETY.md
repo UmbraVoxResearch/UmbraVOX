@@ -202,35 +202,41 @@ Differential output comparison **CANNOT** detect:
 - Power analysis or electromagnetic leakage
 - Any behavior that produces identical outputs but through variable-time paths
 
-### Constant-time gap: current production crypto
+### Constant-time gap: current production crypto (2026-12-15)
 
-**CRITICAL**: As of v0.7.0, all production crypto runs through NOT-constant-time pure
-Haskell implementations (`src/UmbraVox/Crypto/SHA256.hs`, `src/UmbraVox/Crypto/MLKEM.hs`,
-etc.).  These modules explicitly state "NOT constant-time."  This is a known gap being
-addressed by M38 (wire FFI to HACL\* as interim constant-time C) and M36B (our own
-KaRaMeL-extracted C).
+The runtime code of each primitive is listed in `doc/VERIFIED-C.md` section 1.
+Constant time holds for none of the following, which run the Haskell reference
+behind a C link probe:
 
-Primitives with known timing side-channels in the current Haskell reference:
-- ML-KEM-768: polynomial arithmetic, NTT butterfly (S-box lookups)
-- AES-256-GCM: S-box lookup timing (table-based implementation)
-- Ed25519/X25519: scalar multiplication (branching in Montgomery ladder)
-- General: GHASH multiplication timing
+- Ed25519 (scalar multiplication, signing) and the VRF built on it
+- ML-KEM-768: polynomial arithmetic, NTT, sampling (audit finding M3)
+- the AES-256 block function (`UmbraVox.Crypto.Generated.FFI.AES256`): S-box
+  lookups by table
 
-### HACL\* constant-time guarantees (interim production)
+Closed only by their extraction (M36B.9, M36B.11, M36B.12) and by switching the
+AES-256 block callers to extracted C.
 
-When HACL\* is wired as interim production (M38), the following CT properties transfer:
-- HACL\* formally proves secret-independence (constant-time) for all its primitives via
-  F\* side-channel reasoning
-- This CT guarantee applies to the C code path only — NOT to the Haskell FFI marshalling
-- FFI marshalling (GHC ccall, ByteString pinning, pointer arithmetic) is NOT formally
-  verified for constant-time
+### HACL\* constant-time guarantees (interim runtime)
 
-### Our extracted C (target state, M36B)
+HACL\* is the interim runtime code for SHA-512, ChaCha20, Poly1305, Keccak, HMAC
+and HKDF (and, inside HMAC/HKDF, for SHA-256):
+- HACL\* proves secret independence for its primitives with secret integer types
+  checked by F\*
+- this applies to the C code only, not to the Haskell FFI marshalling (GHC
+  ccall, ByteString pinning), which is not verified for constant time
 
-Our own KaRaMeL-extracted C inherits constant-time guarantees from:
-1. The F\* Low\* specification, which uses secret-indexed memory (`LowStar.Secret`)
-2. KaRaMeL extraction, which preserves the Low\* memory model
-3. These CT properties apply to the extracted C only, not the Haskell marshalling layer
+### Our extracted C (SHA-256, AES-256-GCM)
+
+Our Low\* code uses plain machine integers (`FStar.UInt8/32/64`), not secret
+integer types (`LowStar.Secret`, `Lib.IntTypes`).  The F\* gate therefore proves
+functional correctness and memory safety, **not** secret independence.  The
+code is written without secret-dependent branches or memory indices (S-box as
+a Boolean circuit, GF(2^128) multiplication by masks, SHA-256 branching only
+on the public length), and the ISA gate excludes crypto-extension
+instructions, cpuid dispatch and recursion: that is construction and review,
+not proof.  Required (TODO M36D.CT): secret integer types in the Low\* code or
+a C-level constant-time check in `./uv check`.  This applies to the extracted
+C only, not to the Haskell marshalling layer.
 
 ### Documentation framing
 

@@ -169,33 +169,41 @@ Twelve entries below. Historical M36B numbering differs from current TODO; use t
 
 ---
 
-## Current State (honest, as of v0.6.3)
+## Current State (as of 2026-12-15)
 
 ### What is implemented
 
-- **Production crypto runs through pure Haskell only.** `Crypto.SHA256`,
-  `Crypto.MLKEM`, etc. are called directly. This is NOT constant-time.
-- **FFI layer exists but is stub-only.** `src/UmbraVox/Crypto/Generated/FFI/`
-  files are present and perform link probes. They are NOT wired to C in
-  production builds.
-- **F* pure specs: 32 files.** These prove algorithm correctness at the
-  mathematical level using F* + Z3. They carry no Low* implementations.
-- **ML-KEM-768 F* spec is stubs-only.** The NTT is `let ntt f = f`. This is
+- **Two of the twelve charter primitives run our own extracted C**: AES-256-GCM
+  (M40.87) and SHA-256 (D06-B, 2026-12-15).  Their Low* implementations
+  (`Impl.AES256GCM.*`, nine modules; `Impl.SHA256.*`, four) are proved
+  functionally correct and memory-safe against the F* specifications by the F*
+  gate, extracted by KaRaMeL (`scripts/fstar-extract.sh`, `csrc/extracted/`,
+  `./uv check extracted-drift`), and tested on the runtime path.  Stage 5
+  (independent expert review) is open for both.
+- **Interim third-party C runs the others that have C**: HACL* for SHA-512,
+  ChaCha20, Poly1305, Keccak, HMAC, HKDF (`csrc/hacl/`, vendored from
+  hacl-star 504c298); fiat-crypto for X25519 (`csrc/fiat/`).  D06-B excludes
+  them from a production release until each is extracted.
+- **Ed25519, VRF, ML-KEM-768 and the AES-256 block function run the Haskell
+  reference** behind a C link probe: not constant-time (audit finding M3 for
+  ML-KEM).  Runtime map: `doc/VERIFIED-C.md` section 1.
+- **F*: 50 modules** in the gate (specifications plus the 13 Low*
+  implementation modules); a full `./uv verify` run is not green
+  (`Spec.ChaCha20`, `Spec.ChaChaPoly`, `Spec.Ed25519`, `Spec.Ed25519Extended`).
+- **ML-KEM-768 F* spec is stubs-only.** The NTT is `let ntt f = f`.  This is
   not a proof of anything except parameter structure.
-- **Coq proofs: 19 files, 613 Qed, 5 Axioms.** These cover Ed25519/X25519
-  algebraic properties, primality, DLEQ for VRF, and structural lemmas.
-- **ASSURANCE-MATRIX.md currently shows incorrect Axiom counts.** This is a
-  known documentation gap to be corrected in Phase 1.
-- **No `csrc/extracted/` directory.** No KaRaMeL-extracted C exists yet.
-- **No F* Low* implementations.** Stage 2 of the production pipeline has not
-  begun for any primitive.
-- **KaRaMeL toolchain not integrated.** Stage 3 cannot run until M36A.
-- **HACL* not vendored.** `csrc/hacl/` contains infrastructure and bridge
-  stubs only, not the HACL* C sources themselves.
-- **fiat-crypto not vendored.** `csrc/fiat/` contains infrastructure and
-  vendoring docs only.
-- **3-way differential testing: 8 of 11 primitives** have 2-way Haskell vs
-  generated C tests. The third arm (HACL*/fiat-crypto) is not yet active.
+- **Coq proofs: 25 files, 670 Qed, 0 Admitted, 9 Axiom/Parameter
+  declarations** (counted with comments excluded, 2026-12-15; the nine are in
+  the assumption ledger).  They cover Ed25519/X25519 algebraic properties,
+  primality, DLEQ for VRF, and structural lemmas.
+- **Constant time is not proved for our extracted C**: its Low* code uses plain
+  machine integers, not secret integer types (TODO M36D.CT).
+- **The three-way differential is not in place for any primitive.**  SHA-256
+  compares three implementations (extracted C, HACL*, Haskell); CryptoGen's
+  oracle C of the hash/MAC/stream primitives is compiled nowhere; most
+  primitives have one comparison (Haskell against the runtime C); Ed25519's
+  cross test compares the Haskell code with itself (TODO M36D.PROV,
+  M36D.ORACLE; `doc/VERIFIED-C.md` section 3).
 - **Differential testing proves output equivalence, NOT timing safety.**
 
 ### What is NOT claimed
@@ -210,6 +218,8 @@ Twelve entries below. Historical M36B numbering differs from current TODO; use t
 - The system is operationally secure in production environments.
 - Differential testing proves formal runtime equivalence.
 - HACL* or fiat-crypto proofs transfer to UmbraVOX-generated code.
+- Our extracted C is proved constant-time (only its functional correctness
+  and memory safety are proved).
 
 ---
 
@@ -217,17 +227,17 @@ Twelve entries below. Historical M36B numbering differs from current TODO; use t
 
 | Layer | What it proves | Status |
 |-------|---------------|--------|
-| F* pure specs | Algorithm correctness (math level) | 32 specs; ML-KEM-768 stubs-only; 0 admit; 25 active assume val |
-| F* Low* impls | Same algorithm, extractable to C, with equivalence proof | NONE yet — M36B target |
-| KaRaMeL extraction | Machine-checked C derivation from Low* | Not yet set up — M36A target |
-| Coq proofs | External computational facts (primality, field laws, DLEQ) | 19 files, 613 Qed, 5 Axioms |
-| Assumption ledger | Trust boundary documentation, mechanically checked | 31 active entries (4 discharged in Coq), check-assumption-ledger.sh |
+| F* pure specs | Algorithm correctness (math level) | 37 specification modules in the 50-module gate; ML-KEM-768 stubs-only; 0 admit; 34 active assume val; four specifications red |
+| F* Low* impls | Same algorithm, extractable to C, with equivalence proof | AES-256-GCM (9 modules), SHA-256 (4 modules); the other ten primitives: M36B |
+| KaRaMeL extraction | C derived from Low* by KaRaMeL (not itself verified) | `scripts/fstar-extract.sh`, `csrc/extracted/`, drift gate; AES-256-GCM and SHA-256 |
+| Coq proofs | External computational facts (primality, field laws, DLEQ) | 25 files, 670 Qed, 0 Admitted, 9 Axiom/Parameter |
+| Assumption ledger | Trust boundary documentation, mechanically checked | 34 active entries (12 more discharged in Coq), `check-assumption-ledger.sh` |
 | Proof hygiene | No hidden trust, no misleading names | check-proof-hygiene.sh, 4 checks, 0 issues |
-| HACL* oracle C | Independent F*/Low*-derived reference | `csrc/hacl/` — not vendored yet; bridge stubs exist for SHA-256 |
-| fiat-crypto oracle C | Coq-extracted field arithmetic reference | `csrc/fiat/` — not vendored yet |
-| CryptoGen oracle C | Deterministic algorithm reference from .spec files | `csrc/generated/` — active in current builds as interim |
-| Differential testing | Output equivalence on tested inputs (NOT timing) | 2-way for 8/11 primitives; 3-way target once HACL* vendored |
-| Side-channel | Constant-time behavior | Not claimed for any current implementation |
+| HACL* oracle C | Independent F*/Low*-derived reference | `csrc/hacl/` vendored (hacl-star 504c298); interim runtime for six primitives, test oracle for SHA-256; target: test-only in `contrib/hacl-oracle/` (M36D) |
+| fiat-crypto oracle C | Coq-extracted field arithmetic reference | `csrc/fiat/` vendored; interim runtime for X25519 |
+| CryptoGen oracle C | Deterministic algorithm reference from .spec files | `csrc/generated/`: link-probe stubs compiled; the primitives' oracle C compiled nowhere (M36D.PROV) |
+| Differential testing | Output equivalence on tested inputs (NOT timing) | three implementations for SHA-256; mostly one comparison elsewhere; Ed25519 none independent; target: three-way + Haskell for all (M36D.PROV, M36D.ORACLE) |
+| Side-channel | Constant-time behavior | Not proved for any implementation of ours (M36D.CT); HACL*/fiat-crypto prove it for their own C |
 | Infrastructure tests | Build system, VM pipeline, docs | test-infrastructure.sh, 67+ tests |
 | Crypto audit | Per-module assurance grades A-F | 6 audit reports |
 

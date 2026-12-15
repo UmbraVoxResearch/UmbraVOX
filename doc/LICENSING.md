@@ -15,7 +15,7 @@ Apache-2.0 and documents any obligations that distribution creates.
 | SQLite | Public-domain | Yes | Runtime | No restrictions whatsoever |
 | HACL* | Apache-2.0 | Yes | Runtime | Same license as UmbraVOX |
 | fiat-crypto | MIT | Yes | Runtime | Permissive; requires copyright notice |
-| KaRaMeL krmllib (`csrc/krml/`, since M40.87) | Apache-2.0 / MIT | Yes | Runtime | The runtime of the extracted AES-256-GCM; both license texts are vendored |
+| KaRaMeL krmllib (`csrc/krml/`, since M40.87) | Apache-2.0 / MIT | Yes | Runtime | The runtime of the extracted C (AES-256-GCM, SHA-256); both license texts are vendored |
 | CryptoGen C | Apache-2.0 | Yes | Runtime | Our own code |
 | Helper C files | Apache-2.0 | Yes | Runtime | Our own code |
 | Go tools | Apache-2.0 | Yes | Build-time | Our own code; zero external deps |
@@ -27,7 +27,6 @@ Apache-2.0 and documents any obligations that distribution creates.
 | Coq | LGPL-2.1-only | Yes | Build-time | Not linked; proof assistant only |
 | Maven / JDK | GPL-2.0 WITH Classpath-exception-2.0 | N/A | Build-time | Signal Server VM only |
 | Signal Server | AGPL-3.0-only | N/A | Separate VM | Never linked into UmbraVOX |
-| libsodium | ISC | Yes | Test-time | Differential oracle only |
 | HACL* reference | Apache-2.0 | Yes | Test-time | Differential oracle only |
 
 ## 3. Analysis Notes

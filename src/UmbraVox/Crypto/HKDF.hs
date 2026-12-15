@@ -1,10 +1,11 @@
 -- SPDX-License-Identifier: Apache-2.0
 -- | {-# REQ "CRYPTO-006" #-} HKDF (RFC 5869)
 --
--- Haskell reference oracle. NOT production. NOT constant-time.
--- Production callers must use 'UmbraVox.Crypto.Generated.FFI.HKDF' which
--- calls HACL*-verified constant-time C via FFI.
--- This module is retained for differential testing only.
+-- Haskell reference. NOT constant-time.
+-- 'UmbraVox.Crypto.Generated.FFI.HKDF' is the C path (HACL*, interim).  This
+-- module is a test oracle, and is also called at runtime by the safety-number
+-- derivation (UmbraVox.Protocol.QRCode, public keys only; TODO M36D.PROV: move
+-- it to the FFI path).
 --
 -- HMAC-based Extract-and-Expand Key Derivation Function.
 -- UmbraVox uses HKDF-SHA-512 for all protocol key derivation

@@ -518,11 +518,11 @@ func checkGeneratedDrift() int {
 // report beyond an explicit allowlist, so a hand edit of the generated C, a
 // changed F* source and a tool update all turn this gate red.
 func checkExtractedDrift() int {
-	log.Info(tag, "Checking the extracted AES-256-GCM for drift (fresh KaRaMeL extraction)...")
+	log.Info(tag, "Checking the extracted C (csrc/extracted, csrc/krml) for drift (fresh KaRaMeL extraction)...")
 	cmd := "bash scripts/fstar-extract.sh --check 2>&1"
 	if code := execInVM(cmd, qemu.ProfileDev, 20*time.Minute); code != 0 {
 		log.Fail(tag, "Extracted C has drifted from the verified Low* sources.")
-		fmt.Fprintf(os.Stderr, "  Do not hand-edit csrc/extracted/Impl_AES256GCM_Api.* or csrc/krml/**.\n")
+		fmt.Fprintf(os.Stderr, "  Do not hand-edit csrc/extracted/Impl_*_Api.*, csrc/extracted/internal/** or csrc/krml/**.\n")
 		fmt.Fprintf(os.Stderr, "  Change the F* source or scripts/fstar-extract.sh, then run: ./uv exec -- bash scripts/fstar-extract.sh\n")
 		return code
 	}

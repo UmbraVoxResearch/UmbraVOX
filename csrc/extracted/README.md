@@ -6,13 +6,15 @@ C that KaRaMeL extracts from that implementation. The C is compiled exactly
 as extracted. Nobody edits it by hand and nothing in it is checked at the C
 level; the assurance comes from the F* proofs.
 
-## Contents (M40.87)
+## Contents (AES-256-GCM M40.87, SHA-256 2026-12-15)
 
 | File | Origin | Role |
 |------|--------|------|
-| `Impl_AES256GCM_Api.c`, `Impl_AES256GCM_Api.h`, `internal/*.h` | KaRaMeL, generated | AES-256-GCM: key schedule, CTR, GHASH, tag check |
-| `MANIFEST.txt` | generated | sha256 of the generated files, of the 13 F* sources read and of the F* and KaRaMeL binaries |
-| `aesgcm.c` | hand-written (116 lines) | the FFI adapter: keeps the `umbravox_aes256gcm_*` ABI, owns the scratch buffer, zeroes it |
+| `Impl_AES256GCM_Api.c`, `Impl_AES256GCM_Api.h`, `internal/Impl_AES256GCM_Api.h`, `internal/FStar.h`, `internal/Prims.h` | KaRaMeL, generated | AES-256-GCM: key schedule, CTR, GHASH, tag check |
+| `Impl_SHA256_Api.c`, `Impl_SHA256_Api.h`, `internal/Impl_SHA256_Api.h` | KaRaMeL, generated | SHA-256 (FIPS 180-4) |
+| `MANIFEST.txt` | generated | sha256 of the generated files, of the 18 F* sources read and of the F* and KaRaMeL binaries |
+| `aesgcm.c` | hand-written (116 lines) | the AES-256-GCM FFI adapter: keeps the `umbravox_aes256gcm_*` ABI, owns the scratch buffer, zeroes it |
+| `sha256.c` | hand-written (62 lines) | the SHA-256 FFI adapter: keeps the `sha256_hash` / `sha256_link_probe` ABI, owns the scratch (state, schedule, last blocks), zeroes it |
 
 The krmllib runtime the generated C needs (4 C sources, 18 headers) is
 vendored in `csrc/krml/` and listed in `csrc/krml/KRMLLIB.txt`.
@@ -22,9 +24,14 @@ on top of `Spec.{AES256,GaloisField,GCM,UIntFacts}.fst`. `Impl.AES256GCM.Api`
 is the bundle's entry module; the F* gate (`./uv verify`) proves all nine
 implementation modules.
 
+SHA-256: `test/evidence/formal-proofs/fstar/Impl.SHA256.{Core,SpecAux,Low,Api}.fst`
+on top of `Spec.SHA256.fst`; `Impl.SHA256.Api.sha256` is proved equal to
+`Spec.SHA256.sha256` for every message shorter than 2^32 bytes (the F* gate
+passed all four modules on 2026-12-15).
+
 Still to extract (the runtime keeps the interim implementations until then):
-SHA-256, SHA-512, ChaCha20, Poly1305, Keccak/SHA-3, HMAC, HKDF, X25519,
-Ed25519, VRF, ML-KEM-768.
+SHA-512, ChaCha20, Poly1305, Keccak/SHA-3, HMAC, HKDF, X25519, Ed25519, VRF,
+ML-KEM-768 (runtime code of each: `doc/VERIFIED-C.md` section 1).
 
 ## How the C is produced
 
@@ -53,6 +60,11 @@ KaRaMeL options that matter:
   (the leaf helpers are C `static`; the loop functions made from tail calls
   have external linkage under that prefix).  Two functions, the wrappers,
   are declared in the header; the adapter calls nothing else.
+- `-bundle 'Impl.SHA256.Api=Impl.SHA256.*,Spec.*[rename-prefix]'`: the same
+  for SHA-256; its header declares only `Impl_SHA256_Api_sha256` (the other
+  helpers are F* `private`).  It uses no krmllib integer helpers, so it
+  produces no `internal/FStar.h` or `internal/Prims.h` and no "not Low*"
+  declarations.
 - `-ftail-calls`: the F* loops are tail-recursive functions. With this option
   KaRaMeL emits 13 C `while` loops; without it the C keeps 13 recursive
   calls, and whether they use constant stack then depends on the C
@@ -74,6 +86,21 @@ KaRaMeL options that matter:
 - **Portable by construction**: C11 on top of krmllib, no intrinsics, no
   assembly. It has been built and tested on Linux x86-64 only; the macOS
   and Windows lanes are informational and have not compiled it.
+
+## Properties of the SHA-256 implementation
+
+- **One code path**, no SHA extensions, no cpuid, no recursion (enforced by
+  `scripts/check-isa-baseline.sh`).
+- **No secret-dependent branch or index** by construction: every branch and
+  index depends on the message length or a loop counter.  Not proved (plain
+  machine integers; see limitation 3 and TODO M36D.CT).
+- **Lengths** are `uint32_t`; the Haskell wrapper refuses messages of 2^32
+  bytes or more (`len32`).  Input and output must not overlap.
+- **Throughput** about 74 MB/s in the dev VM (`extracted-sha256`, 4 x 1 MiB).
+- **Tests** (`extracted-sha256`): FIPS 180-4 vectors, every length 0..300 and
+  200 random lengths against the Haskell reference and HACL*, buffer and
+  length-guard tests.  The charter's CryptoGen leg is missing (TODO
+  M36D.PROV).
 
 ## Known limitations
 

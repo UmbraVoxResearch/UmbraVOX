@@ -228,9 +228,19 @@ the Haskell implementation uses ByteString, foreign calls, and GHC's runtime.
 Proving equivalence would require a verified compiler for both languages or a
 formal model of GHC's semantics — neither exists.
 
-**Mitigation:** Differential testing against libsodium, HACL*, and OpenSSL
-reference implementations (`./uv test differential`). Test vectors from
-NIST CAVP. The Haskell implementation passes all 2048 NIST test vectors.
+**Mitigation:** Differential testing of the Haskell implementation against
+the extracted C and HACL*'s SHA-256 (suite `extracted-sha256`: every length
+0..300 and 200 random lengths up to 70000) and against the runtime FFI
+(`differential-hacl-vs-cryptogen`), and the FIPS 180-4 examples
+(`test/vectors/rfc/sha256-nist.json` and the 896-bit and one-million-"a"
+messages).  No libsodium or OpenSSL is used, and no NIST CAVP SHA-256 files are
+in the tree (TODO M36D.PROV: add the CAVP SHAVS byte-oriented vectors).
+
+**Scope since 2026-12-15:** this axiom covers the Haskell implementation only.
+The runtime `sha256_hash` path is the C extracted from `Impl.SHA256.Api`, which
+the F* gate proves equal to `Spec.SHA256.sha256` without this axiom (trusting
+KaRaMeL, the C compiler and the adapter instead).  The Haskell SHA-256 still
+runs in the Noise handshake hash and the safety numbers (public data).
 
 **What would break if false:** The F* proofs about SHA-256 properties would
 not apply to the actual running code.

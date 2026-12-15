@@ -1,10 +1,12 @@
 -- SPDX-License-Identifier: Apache-2.0
 -- | {-# REQ "CRYPTO-002" #-} SHA-256 (FIPS 180-4)
 --
--- Haskell reference oracle. NOT production. NOT constant-time.
--- Production callers must use 'UmbraVox.Crypto.Generated.FFI.SHA256' which
--- calls HACL*-verified constant-time C via FFI.
--- This module is retained for differential testing only.
+-- Haskell reference. NOT constant-time.
+-- 'UmbraVox.Crypto.Generated.FFI.SHA256' is the C path (since 2026-12-15 the C
+-- extracted from the verified Low* code, csrc/extracted).  This module is a test
+-- oracle, and is also still called at runtime: by the Noise handshake hash
+-- (UmbraVox.Network.Noise.Handshake, public transcript data) and by the Haskell
+-- HMAC (TODO M36D.PROV: move these callers to the FFI path).
 module UmbraVox.Crypto.SHA256
     ( sha256
     ) where

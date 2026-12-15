@@ -776,6 +776,9 @@ See: doc/IMPLEMENTATION-PLAN.md, doc/PROJECT-CHARTER.md
        - [ ] per-primitive evidence entry (MVP-CR-02): spec/lemma, F* flags, F*/KaRaMeL hashes,
              extracted source hashes, generator input, FFI/link/runtime trace, tests,
              reviewer/closure; the assurance-matrix row has the tests and lemma only
+       - [ ] NIST CAVP SHAVS byte-oriented vectors (SHA256ShortMsg/LongMsg/Monte) for the
+             extracted SHA-256: not in the tree; CRYPTO-ASSUMPTIONS.md had claimed 2048 NIST
+             vectors and libsodium/OpenSSL comparisons that do not exist
        - [ ] .spec as provenance hub: SHA256.spec does not record the entry-point symbols or
              which C the binding calls (extracted / oracle), as the charter describes
        - [ ] stale text: UmbraVox.Crypto.SHA256 header ("calls HACL*-verified C"); AGENTS.md
@@ -783,8 +786,13 @@ See: doc/IMPLEMENTATION-PLAN.md, doc/PROJECT-CHARTER.md
              csrc/extracted/README.md; CRYPTO-EXTRACTION.md status line ("other eleven are not
              extracted"); suite differential-hacl-vs-cryptogen compares the hand-written Haskell
              with the runtime FFI (neither HACL* nor CryptoGen C any more)
-       - [ ] two SHA-256 implementations in the shipped binaries until M36B.6/7: direct
-             sha256_hash callers use the extracted C, HMAC/HKDF use HACL*'s internal SHA-256
+       - [ ] three SHA-256 implementations run in the shipped binaries: direct sha256_hash
+             callers use the extracted C, HMAC/HKDF use HACL*'s internal SHA-256, and the
+             Haskell reference runs in the Noise handshake hash (Network/Noise/Handshake.hs)
+             and, with the Haskell HMAC/HKDF, in the safety numbers (Protocol/QRCode.hs).  Public
+             data in both, but every runtime caller must reach the FFI path: move them
+       - [ ] the Haskell SHA-512 runs inside the Haskell Ed25519/VRF/stealth code (secret key
+             hashing in Ed25519 signing) until M36B.9/M36B.11
        - [ ] charter Stage 5: the c-sources switch came before the independent expert review
              (as for AES-256-GCM, M40.87); the review is still open (MVP-11, owner/WP-15)
        - [ ] constant-time: the matrix row's "no secret-dependent branches or indices" is my
@@ -792,6 +800,30 @@ See: doc/IMPLEMENTATION-PLAN.md, doc/PROJECT-CHARTER.md
              and loop counters only), not a tool result or a review
        - [ ] ./uv evidence --fast after adding Impl.SHA256.* (the new modules contain no
              assume/admit; the ledger gate has not run on them)
+  [ ] M36D.ORACLE differential tests that compare an implementation with itself (found 2026-12-15)
+       Fail-closed rule (UVX-SEC-001): a comparison of the same code reached through two module
+       names is not evidence.  Strengthen each with an independent oracle; never delete it:
+       - [ ] FiatVsCryptogen testEd25519FFICross ("fiat-crypto ref vs CryptoGen oracle"):
+             FFI.Ed25519Extended calls UmbraVox.Crypto.Ed25519, the reference the test uses;
+             Ed25519 has no independent implementation in the tests (RFC 8032 vectors aside)
+       - [ ] Differential/Primitives testAES256FFICross and Differential.hs AES cross:
+             FFI.AES256 calls UmbraVox.Crypto.AES; the FIPS 197 C.3 ciphertext is quoted but
+             never compared
+       - [ ] audit every *FFICross / Equivalence test for the same pattern (MLKEM768, VRF,
+             PQWrapper, the protocol codecs delegate to their Haskell references too)
+  [ ] M-DOC.FP proof-evidence documents predate MK-001..MK-009 and the Low* modules (found 2026-12-15)
+       test/evidence/formal-proofs/ASSUMPTION-GRAPH.md (30 assume val, 32 specs),
+       REVIEWER-GUIDE.md ("the 25 assume val" and their categories) and ASSURANCE-MATRIX.md
+       (generated 2026-06-07, v0.7.0): re-derive the graph, the categories and the summary from
+       ASSUMPTIONS.md (34 active) and the gate's 50 modules; add the Low* implementation modules
+       and what they prove (correctness, memory safety; not constant time).  Each carries a
+       status banner with the current figures until then.
+  [ ] M36D.CT constant time of our extracted C is not proved
+       Impl.SHA256.* and Impl.AES256GCM.* use FStar.UInt8/32/64, not secret integer types, so
+       the F* gate proves correctness and memory safety only.  Either move the Low* code to
+       secret integers (Lib.IntTypes, as HACL* does; M36B.0 IntBridge) or add a C-level
+       constant-time check of csrc/extracted to ./uv check; until then every document states
+       constant time of our C as construction and review, not proof.
 
 [ ] PHASE 5: Advanced Primitives (dev VM, after Phase 4 complete)
   [ ] M36B.10 AES-256-GCM: Vale evaluation + Impl.AES256GCM.Low.fst → csrc/extracted/aes256gcm.c

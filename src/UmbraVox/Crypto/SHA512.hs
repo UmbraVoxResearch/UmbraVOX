@@ -1,10 +1,11 @@
 -- SPDX-License-Identifier: Apache-2.0
 -- | {-# REQ "CRYPTO-002" #-} SHA-512 (FIPS 180-4)
 --
--- Haskell reference oracle. NOT production. NOT constant-time.
--- Production callers must use 'UmbraVox.Crypto.Generated.FFI.SHA512' which
--- calls HACL*-verified constant-time C via FFI.
--- This module is retained for differential testing only.
+-- Haskell reference. NOT constant-time.
+-- 'UmbraVox.Crypto.Generated.FFI.SHA512' is the C path (HACL*, interim).  This
+-- module is a test oracle, and is also called at runtime by the Haskell Ed25519,
+-- VRF and stealth-address code, which run in production until their extraction
+-- (Ed25519 signing hashes the secret key with it; doc/CRYPTO-SAFETY.md).
 module UmbraVox.Crypto.SHA512
     ( sha512
     ) where

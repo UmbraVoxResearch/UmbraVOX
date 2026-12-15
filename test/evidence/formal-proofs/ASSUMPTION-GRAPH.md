@@ -1,5 +1,13 @@
 # Assumption Dependency Graph
 
+> **Status 2026-12-15 — this document is stale and needs work (TODO M-DOC.FP).**
+> Current figures: the F* gate covers 50 modules (37 specifications, 13 Low*
+> implementation modules of AES-256-GCM and SHA-256); `ASSUMPTIONS.md` records
+> 34 active `assume val` (46 in the sources, 12 discharged in Coq), including
+> MK-001..MK-009 of `Spec.MLKEM768`, which this document does not cover; Coq has
+> 25 files, 670 `Qed`, 0 `Admitted`, 9 `Axiom`/`Parameter` (comments excluded).
+> `ASSUMPTIONS.md` and `check-assumption-ledger.sh` are authoritative.
+
 30 `assume val` declarations across 32 F* specifications.
 This document maps every assumption to a classification and traces
 dependency arrows so that auditors can identify the irreducible trust
