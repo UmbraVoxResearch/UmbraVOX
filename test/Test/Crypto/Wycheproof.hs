@@ -1,5 +1,6 @@
 -- SPDX-License-Identifier: Apache-2.0
--- Test-only use of WARNING-annotated reference primitives (Ed25519 verify, X25519) against the Wycheproof vectors; not production.
+-- Test-only use of WARNING-annotated reference primitives (Ed25519 verify,
+-- X25519) against the Wycheproof vectors; not production.
 {-# OPTIONS_GHC -Wno-deprecations #-}
 -- | Wycheproof-format test vector harness.
 --

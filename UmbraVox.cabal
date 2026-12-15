@@ -324,6 +324,13 @@ library
       -- This replaces the EverCrypt/Vale AES-NI path of M38.2, which is removed.
       csrc/extracted/Impl_AES256GCM_Api.c
       csrc/extracted/aesgcm.c
+      -- D06-B / M36B.1: SHA-256 is UmbraVOX's own too, extracted the same way
+      -- from Impl.SHA256.*.fst (Api.sha256 proved equal to Spec.SHA256.sha256);
+      -- csrc/extracted/sha256.c is its adapter (sha256_hash, the FFI ABI).  It
+      -- replaces csrc/hacl/bridge_sha256.c.  Hacl_Hash_SHA2.c stays: the HMAC,
+      -- HKDF and SHA-512 bridges still use it.
+      csrc/extracted/Impl_SHA256_Api.c
+      csrc/extracted/sha256.c
       csrc/krml/runtime/prims.c
       csrc/krml/runtime/fstar_int32.c
       csrc/krml/runtime/fstar_uint8.c
@@ -367,11 +374,11 @@ library
       csrc/generated/mlkem768.c
       csrc/hacl/Hacl_MAC_Poly1305.c
       csrc/hacl/bridge_poly1305.c
-      -- M13.15.8/9: HACL* verified SHA-256 and SHA-512 via upstream Hacl_Hash_SHA2.
-      -- generated/sha256.c and generated/sha512.c are RETAINED as differential testing oracles.
+      -- M13.15.8/9: HACL* verified SHA-512 via upstream Hacl_Hash_SHA2 (SHA-256: see
+      -- csrc/extracted above).  generated/sha256.c and generated/sha512.c are RETAINED
+      -- as differential testing oracles.
       -- hacl_sha256_portable.c / hacl_sha512_portable.c are retained for differential testing only.
       csrc/hacl/Hacl_Hash_SHA2.c
-      csrc/hacl/bridge_sha256.c
       csrc/hacl/bridge_sha512.c
       csrc/generated/x25519.c
       csrc/generated/vrf.c
@@ -572,6 +579,7 @@ test-suite umbravox-test
     Test.Crypto.GCM
     -- M40.87: the runtime AES-256-GCM (the C extracted from the verified Low*)
     Test.Crypto.Extracted.GCM
+    Test.Crypto.Extracted.SHA256
     Test.Crypto.Curve25519
     Test.Crypto.Differential
     Test.Crypto.Differential.Primitives

@@ -10,12 +10,20 @@
 # source bb3d52d024230eead07b6b71708b4181a0c8273a8c8f5058fb6e4b133c36002e  test/evidence/formal-proofs/fstar/Impl.AES256GCM.Low.fst
 # source 8cffc9ea9862965302cad850ead63e9a8a890b49d1f7baf1c2801eb5d7d6d953  test/evidence/formal-proofs/fstar/Impl.AES256GCM.Sbox.fst
 # source 67d80b8e7a1c85c1c7d015e5a40b8150562e99cfa5ee971398379f5421865163  test/evidence/formal-proofs/fstar/Impl.AES256GCM.SpecAux.fst
+# source 083cc68c23b06d48d03e211f2a1c440a88882bb4c566c78314e811183f05aab5  test/evidence/formal-proofs/fstar/Impl.SHA256.Api.fst
+# source 81f45411e8171b1a043a54968cc75ec351eea1f7d9eceab23b281a0093e832be  test/evidence/formal-proofs/fstar/Impl.SHA256.Core.fst
+# source bc39a79951cb73623bb0eefe0136f85d25fe7725accbfb47924bc10de3ef6d19  test/evidence/formal-proofs/fstar/Impl.SHA256.Low.fst
+# source debd36e7b36a19694c6df9cfe38834bd1f95b6048ca3f174a33846d48d114133  test/evidence/formal-proofs/fstar/Impl.SHA256.SpecAux.fst
 # source 4db3a25450c30a1828ea0083ecff3563a526648de1dd6ee1ef5694d8805149bd  test/evidence/formal-proofs/fstar/Spec.AES256.fst
 # source 0a22b790f8bd514d370c232caec544595af654264a4dd710c680f5c00260cc49  test/evidence/formal-proofs/fstar/Spec.GaloisField.fst
 # source 57f70b4267e16433a5ab4003696793770beaabd097b30000ff3f566c72c3ea4c  test/evidence/formal-proofs/fstar/Spec.GCM.fst
+# source 9f6adeefe1b8cb6a3fb9bb155cd0ec553e8059b76319fa497ff363603d7417f0  test/evidence/formal-proofs/fstar/Spec.SHA256.fst
 # source d44e5ed40c2278f0a840e4af4576b27a6d123f43daefaa829c94a65b0e7191c2  test/evidence/formal-proofs/fstar/Spec.UIntFacts.fst
 9af409283a9f81b46eb42fd80072230dba02e0d038b37b023b6bbb829b6d16d2  Impl_AES256GCM_Api.c
 0a00dff4b259c7e1df2bb54e952fa23d150fa1bec4bbc993ecdef44857a22770  Impl_AES256GCM_Api.h
 6780f48c9d0b29a67754df258d9e3f0d37153b6ab70cfa6b0e7377c486fde6b6  internal/Impl_AES256GCM_Api.h
 7ef2bf8d7f76ad1a67c850c9a65e1e6a9bf16fce331ae4a6e6a272d3c17078a0  internal/FStar.h
 24fcfbf4a02819350492998eba8c93c11a57d0cd7cf135f94c210c91a598ee7c  internal/Prims.h
+77bc264a9247e7363f2b54ba7a1828e648f9f6b574021de99e0c2630af30943f  Impl_SHA256_Api.c
+45519a0d4a56246157500caa31b3a67e3be308ef92740f37516a750e556588c3  Impl_SHA256_Api.h
+6731ba3da6d40607979ea8d084c3f3af1b63c87a58f3bb6195f625f8103702b0  internal/Impl_SHA256_Api.h

@@ -725,8 +725,9 @@ See: doc/IMPLEMENTATION-PLAN.md, doc/PROJECT-CHARTER.md
        - [x] Impl.SHA256.{Core,SpecAux,Low,Api}: Api.sha256 proved equal to Spec.SHA256.sha256
              (gate flags, draft run 9, 2026-12-15; listed in verifiedImplModules)
        - [ ] the gate's own run (fstar-verify) with Spec.SHA256 / Spec.SHA256KAT / HMAC / HKDF
-       - [ ] KaRaMeL bundle, adapter csrc/extracted/sha256.c replacing bridge_sha256.c,
-             tests against the extracted C, ISA-baseline rules, ./uv test + ./uv check
+       - [x] KaRaMeL bundle, adapter csrc/extracted/sha256.c replacing bridge_sha256.c,
+             tests against the extracted C (extracted-sha256, HACL* as oracle), ISA-baseline rules
+       - [ ] full ./uv test after the switch
   [ ] M36B.2 SHA-512 Low*: Impl.SHA512.Low.fst + extraction → csrc/extracted/sha512.c
   [ ] M36B.3 ChaCha20 Low*: Impl.ChaCha20.Low.fst → csrc/extracted/chacha20.c
   [ ] M36B.4 Poly1305 Low*: Impl.Poly1305.Low.fst → csrc/extracted/poly1305.c

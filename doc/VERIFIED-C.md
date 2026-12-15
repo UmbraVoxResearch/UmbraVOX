@@ -199,7 +199,12 @@ expected by the Haskell layer.
 
 ### HACL* bridge
 
-One bridge file exists: `csrc/hacl/bridge_sha256.c`. It wraps
+(2026-12-15: `csrc/hacl/bridge_sha256.c` is removed.  SHA-256 is now the C
+extracted from the verified Low* code, `csrc/extracted/Impl_SHA256_Api.c`,
+behind the adapter `csrc/extracted/sha256.c`, which keeps the same
+`sha256_hash` / `sha256_link_probe` ABI.  The text below is the history.)
+
+One bridge file existed: `csrc/hacl/bridge_sha256.c`. It wraps
 `Hacl_SHA2_256_hash` to match the `sha256_hash` and `sha256_link_probe`
 symbols imported by `src/UmbraVox/Crypto/Generated/FFI/SHA256.hs`. The same
 pattern will be used for each remaining HACL* algorithm when the sources are

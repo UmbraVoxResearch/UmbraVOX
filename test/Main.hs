@@ -39,6 +39,7 @@ import qualified Test.Crypto.Differential.HaclVsCryptogen as DiffHacl
 import qualified Test.Crypto.Differential.FiatVsCryptogen as DiffFiatVsCryptogen
 import qualified Test.Crypto.Ed25519 as Ed25519
 import qualified Test.Crypto.Extracted.GCM as ExtractedGCM
+import qualified Test.Crypto.Extracted.SHA256 as ExtractedSHA256
 import qualified Test.Crypto.Export as Export
 import qualified Test.Crypto.GCM as GCM
 import qualified Test.Crypto.HKDF as HKDF
@@ -442,6 +443,7 @@ coreSuites =
     , Suite "vectors-aes" VectorsAES.runTests
     , Suite "vectors-gcm" VectorsGCM.runTests
     , Suite "extracted-gcm" ExtractedGCM.runTests
+    , Suite "extracted-sha256" ExtractedSHA256.runTests
     , Suite "vectors-ed25519" VectorsEd25519.runTests
     , Suite "vectors-x25519" VectorsX25519.runTests
     , Suite "vectors-mlkem" VectorsMLKEM.runTests
@@ -557,6 +559,7 @@ coreCryptoSuites =
     , Suite "vectors-aes" VectorsAES.runTests
     , Suite "vectors-gcm" VectorsGCM.runTests
     , Suite "extracted-gcm" ExtractedGCM.runTests
+    , Suite "extracted-sha256" ExtractedSHA256.runTests
     , Suite "vectors-ed25519" VectorsEd25519.runTests
     , Suite "vectors-x25519" VectorsX25519.runTests
     , Suite "vectors-mlkem" VectorsMLKEM.runTests

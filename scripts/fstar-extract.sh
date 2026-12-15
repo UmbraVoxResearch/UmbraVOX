@@ -80,6 +80,7 @@ fstar_bin=$(readlink -f "$(command -v fstar.exe)")
 # ---------------------------------------------------------------------------
 BUNDLES="
 Impl.AES256GCM.Api Impl.AES256GCM.*,Spec.*
+Impl.SHA256.Api Impl.SHA256.*,Spec.*
 "
 
 # ---------------------------------------------------------------------------
@@ -237,8 +238,17 @@ while [ $# -ge 2 ]; do
     continue
   fi
   check_log "$WORK/krml-$base.log" "$api"
+  # internal/FStar.h and internal/Prims.h come only with a bundle that uses
+  # the krmllib integer helpers (Prims.int; the NOT_LOWSTAR list): the
+  # SHA-256 bundle uses none.  Whichever bundles produce them must agree.
   for f in "$base.c" "$base.h" "internal/$base.h" internal/FStar.h internal/Prims.h; do
-    [ -f "$out/$f" ] || { note_fail "$api: KaRaMeL did not produce $f"; continue; }
+    if [ ! -f "$out/$f" ]; then
+      case "$f" in
+        internal/FStar.h|internal/Prims.h) ;;
+        *) note_fail "$api: KaRaMeL did not produce $f" ;;
+      esac
+      continue
+    fi
     if [ -e "$WORK/merged/$f" ]; then
       cmp -s "$out/$f" "$WORK/merged/$f" \
         || note_fail "$api: $f differs from the copy another bundle produced"
@@ -290,7 +300,7 @@ if [ $CHECK -eq 1 ]; then
   for f in "$EXTRACTED"/*.c "$EXTRACTED"/*.h "$EXTRACTED"/internal/*; do
     [ -e "$f" ] || continue
     r=${f#$EXTRACTED/}
-    case " $generated MANIFEST.txt aesgcm.c README.md " in
+    case " $generated MANIFEST.txt aesgcm.c sha256.c README.md " in
       *" $r "*) ;;
       *) note_fail "unexpected file among the extracted C: $EXTRACTED/$r" ;;
     esac

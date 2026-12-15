@@ -74,7 +74,9 @@ The `bridge_*.c` files, `config.h`, `evercrypt_targetconfig.h` and the
 ## Primitives covered (interim production)
 
 The following primitives use HACL* C as interim production, wired through CryptoGen FFI:
-- SHA-256 (bridge_sha256.c → Hacl_Hash_SHA2_hash_256)
+- SHA-256: no longer; since 2026-12-15 (D06-B) it is the C extracted from
+  UmbraVOX's own verified Low* code (csrc/extracted/Impl_SHA256_Api.c, adapter
+  csrc/extracted/sha256.c).  Hacl_Hash_SHA2.c stays for SHA-512, HMAC and HKDF.
 - SHA-512 (bridge_sha512.c → Hacl_Hash_SHA2_hash_512)
 - ChaCha20 (bridge_chacha20.c → Hacl_Chacha20_*)
 - Poly1305 (bridge_poly1305.c → Hacl_MAC_Poly1305_*)

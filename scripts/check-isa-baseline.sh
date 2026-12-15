@@ -201,6 +201,11 @@ for p in csrc/extracted/Impl_AES256GCM_Api.o csrc/extracted/aesgcm.o \
   n=$(echo "$cobjs" | grep -c "/build/$p\$")
   [ "$n" -eq 1 ] || say_fail "object $p (AES-256-GCM path) is built $n times; expected exactly once"
 done
+# SHA-256 (D06-B): the extracted code and its adapter, each built exactly once.
+for p in csrc/extracted/Impl_SHA256_Api.o csrc/extracted/sha256.o; do
+  n=$(echo "$cobjs" | grep -c "/build/$p\$")
+  [ "$n" -eq 1 ] || say_fail "object $p (SHA-256 path) is built $n times; expected exactly once"
+done
 # (Nothing more is required of the build directory here: an object of the
 # removed implementation without a source is a leftover, see above; what is
 # linked is checked in section 4.)
@@ -250,6 +255,24 @@ else
   say_fail "the extracted AES-256-GCM objects are not in the build tree (see above)"
 fi
 
+sha_o=$(echo "$objs" | grep '/build/csrc/extracted/Impl_SHA256_Api\.o$' | head -1)
+sha_adp_o=$(echo "$objs" | grep '/build/csrc/extracted/sha256\.o$' | head -1)
+echo "[isa-baseline] D06-B: the SHA-256 FFI entry points resolve to the extracted implementation"
+if [ -n "$sha_o" ] && [ -n "$sha_adp_o" ]; then
+  symtab=$(for o in $cobjs; do
+    nm "$o" 2>/dev/null | awk -v o="$o" '$2 ~ /^[TtWw]$/ && $3 ~ /^(sha256_hash|sha256_link_probe|Impl_SHA256_Api_sha256)$/ {print $3, o}'
+  done)
+  echo "$symtab" | grep -q "^Impl_SHA256_Api_sha256 $sha_o\$" || say_fail "$sha_o does not define Impl_SHA256_Api_sha256"
+  for s in sha256_hash sha256_link_probe; do
+    echo "$symtab" | grep -q "^$s $sha_adp_o\$" || say_fail "$sha_adp_o does not define $s"
+    [ "$(echo "$symtab" | grep -c "^$s ")" -eq 1 ] || say_fail "$s is defined by more than one C object"
+  done
+  nm "$sha_adp_o" | grep -q " U Impl_SHA256_Api_sha256\$" \
+    || say_fail "$sha_adp_o does not reference Impl_SHA256_Api_sha256: the FFI is not bound to the extracted code"
+else
+  say_fail "the extracted SHA-256 objects are not in the build tree (see above)"
+fi
+
 # ---------------------------------------------------------------------------
 # 4. T09, the linked executables.
 # ---------------------------------------------------------------------------
@@ -272,6 +295,18 @@ for x in $exes; do
   fi
 done
 [ "$withgcm" -gt 0 ] || say_fail "no executable holds the extracted AES-256-GCM"
+withsha=0
+for x in $exes; do
+  syms=$(nm "$x" 2>/dev/null) || continue
+  if echo "$syms" | grep -qE ' [TtWw] (sha256_hash|Impl_SHA256_Api_sha256)$'; then
+    withsha=$((withsha+1))
+    for s in Impl_SHA256_Api_sha256 sha256_hash sha256_link_probe; do
+      n=$(echo "$syms" | grep -cE " [TtWw] $s\$")
+      [ "$n" -eq 1 ] || say_fail "$x defines $s $n times; expected exactly once"
+    done
+  fi
+done
+[ "$withsha" -gt 0 ] || say_fail "no executable holds the extracted SHA-256"
 
 # The loops of the extracted code must be loops.  A recursive function is a
 # self-call: `call <fn+..>` followed by a relocation to fn itself, or a
@@ -293,6 +328,13 @@ selfcalls_of() {
       next }
     END{ if (pc) n[fn]++; for (f in n) print n[f], f }'
 }
+if [ -n "$sha_o" ]; then
+  selfcalls=$(selfcalls_of "$sha_o")
+  if [ -n "$selfcalls" ]; then
+    echo "$selfcalls" | sed 's/^/        /'
+    say_fail "the extracted SHA-256 calls itself (recursive functions: stack use depends on the C optimizer); extract with KaRaMeL -ftail-calls"
+  fi
+fi
 if [ -n "$gcm_o" ]; then
   selfcalls=$(selfcalls_of "$gcm_o")
   if [ -n "$selfcalls" ]; then
@@ -321,5 +363,5 @@ if [ "$fail" -ne 0 ]; then
   echo "[isa-baseline] FAILED"
   exit 1
 fi
-echo "[isa-baseline] OK ($(echo "$objs" | wc -l) objects, $(echo "$exes" | wc -l) executables): AVX confined to runtime-gated translation units; AES-256-GCM is the extracted portable C (no AES-NI, no cpuid, no recursion), in no executable next to the removed one; baseline elsewhere"
+echo "[isa-baseline] OK ($(echo "$objs" | wc -l) objects, $(echo "$exes" | wc -l) executables): AVX confined to runtime-gated translation units; AES-256-GCM and SHA-256 are the extracted portable C (no AES-NI, no SHA extensions, no cpuid, no recursion), AES-256-GCM in no executable next to the removed one; baseline elsewhere"
 exit 0

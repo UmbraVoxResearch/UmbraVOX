@@ -156,7 +156,12 @@ let iv8_eq () =
   C.eq8 (C.to_hs iv8) S.init_hash
 #pop-options
 
-(* The proof of [sha256] is split into three functions so that every
+(* [pad_last], [pad_blocks], [bit_len] and [sha256_kb] are private:
+   KaRaMeL emits them as static functions, so [sha256] is the only entry
+   point of the extracted C (the first extraction, 2026-12-15, exported
+   all five).
+
+   The proof of [sha256] is split into three functions so that every
    query is small: run 2 of the drafts (2026-12-14) proved the single
    function in one query only in part (two of its split queries took
    440 s and 1680 s, one failed after 1489 s).  The compression facts of
@@ -167,7 +172,7 @@ let iv8_eq () =
     bytes of [msg] at offset [q] (FIPS 180-4 Section 5.1.1) into [last],
     which is zero on entry; [bl] is the message length in bits. *)
 #push-options "--z3rlimit 400 --using_facts_from '* -Spec.SHA256.compress -Spec.SHA256.compress_foldback -Spec.SHA256.rounds -Spec.SHA256.schedule'"
-val pad_last (msg : buffer U8.t) (q rem : U32.t) (last : lbuffer U8.t 128) (bl : U64.t)
+private val pad_last (msg : buffer U8.t) (q rem : U32.t) (last : lbuffer U8.t 128) (bl : U64.t)
   : Stack unit
     (requires fun h -> live h msg /\ live h last /\ disjoint msg last /\
        U32.v rem < 64 /\ U32.v q + U32.v rem <= length msg /\
@@ -175,7 +180,7 @@ val pad_last (msg : buffer U8.t) (q rem : U32.t) (last : lbuffer U8.t 128) (bl :
     (ensures fun h0 _ h1 -> modifies (loc_buffer last) h0 h1 /\ live h1 last /\
        Seq.slice (as_seq h1 last) 0 (if U32.v rem <= 55 then 64 else 128) ==
          A.pad_tail (Seq.slice (as_seq h0 msg) (U32.v q) (U32.v q + U32.v rem)) bl)
-let pad_last msg q rem last bl =
+private let pad_last msg q rem last bl =
   let h0 = HST.get () in
   blit msg q last 0ul rem;
   let hb = HST.get () in
@@ -202,7 +207,7 @@ let pad_last msg q rem last bl =
 (** [pad_blocks st kb ws last two]: hashes the first 64 bytes of [last]
     into [st], and the next 64 too if [two]. *)
 #push-options "--z3rlimit 400 --using_facts_from '* -Spec.SHA256.compress -Spec.SHA256.compress_foldback -Spec.SHA256.rounds -Spec.SHA256.schedule'"
-val pad_blocks (st : lbuffer U32.t 8) (kb : lbuffer U32.t 64) (ws : lbuffer U32.t 64)
+private val pad_blocks (st : lbuffer U32.t 8) (kb : lbuffer U32.t 64) (ws : lbuffer U32.t 64)
                (last : lbuffer U8.t 128) (two : bool)
   : Stack unit
     (requires fun h -> live h st /\ live h kb /\ live h ws /\ live h last /\
@@ -213,7 +218,7 @@ val pad_blocks (st : lbuffer U32.t 8) (kb : lbuffer U32.t 64) (ws : lbuffer U32.
        modifies (loc_union (loc_buffer st) (loc_buffer ws)) h0 h1 /\ live h1 st /\
        as_seq h1 st == A.blocks (as_seq h0 st)
                          (Seq.slice (as_seq h0 last) 0 (if two then 128 else 64)))
-let pad_blocks st kb ws last two =
+private let pad_blocks st kb ws last two =
   let h0 = HST.get () in
   let b0 : Ghost.erased (s:seq U8.t{Seq.length s = 64}) =
     Ghost.hide (Seq.slice (as_seq h0 last) 0 64) in
@@ -278,10 +283,10 @@ let digest_eq m hs o = sha256_def m
 
 (** The message length in bits, [8 len] (below 2^35, no overflow). *)
 #push-options "--z3rlimit 100"
-val bit_len : len:U32.t
+private val bit_len : len:U32.t
   -> Pure U64.t (requires True)
        (ensures fun bl -> U64.v bl = U32.v len * 8 /\ bl == U64.uint_to_t (U32.v len * 8))
-let bit_len len =
+private let bit_len len =
   FStar.Math.Lemmas.pow2_lt_compat 64 35;
   FStar.Math.Lemmas.pow2_plus 32 3;
   assert_norm (pow2 3 = 8);
@@ -299,7 +304,7 @@ let bit_len len =
     function crashed Z3 4.13.3 (internal assertion in its arithmetic
     solver, lar_solver.cpp:1066) after 80 steps had been proved. *)
 #push-options "--z3rlimit 400 --split_queries always"
-val sha256_kb (msg : buffer U8.t) (len : U32.t) (out : lbuffer U8.t 32)
+private val sha256_kb (msg : buffer U8.t) (len : U32.t) (out : lbuffer U8.t 32)
               (st : lbuffer U32.t 8) (ws : lbuffer U32.t 64) (last : lbuffer U8.t 128)
               (kb : lbuffer U32.t 64)
   : Stack unit
@@ -317,7 +322,7 @@ val sha256_kb (msg : buffer U8.t) (len : U32.t) (out : lbuffer U8.t 32)
                  (loc_union (loc_buffer st) (loc_union (loc_buffer ws) (loc_buffer last)))) h0 h1 /\
        A.len32_ok (U32.v len) /\
        as_seq h1 out == S.sha256 (Seq.slice (as_seq h0 msg) 0 (U32.v len)))
-let sha256_kb msg len out st ws last kb =
+private let sha256_kb msg len out st ws last kb =
   let hin = HST.get () in
   A.len32_facts (U32.v len);
   let m : Ghost.erased (s:seq U8.t{A.len32_ok (Seq.length s)}) =

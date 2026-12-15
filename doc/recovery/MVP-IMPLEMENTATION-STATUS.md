@@ -2756,10 +2756,30 @@ pass; a missing capability is a red gate, not a skip).
     `Spec.SHA256.sha256`) verified with the F* gate's flags by the draft
     runner, each module on the command line (run 9, 2026-12-15: 15, 43, 194
     and 141 queries, none failed), and listed in `verifiedImplModules`
-    (commit 55b38c4e).  Not yet: the gate's own run (`fstar-verify`), the
-    KaRaMeL extraction (bundle `Impl.SHA256.Api`), the adapter
-    `csrc/extracted/sha256.c` replacing `csrc/hacl/bridge_sha256.c`, tests
-    against the extracted C, the ISA-baseline rules.  Found on the way:
+    (commit 55b38c4e).  **Runtime switch (2026-12-15):** KaRaMeL bundle
+    `Impl.SHA256.Api` in `scripts/fstar-extract.sh` (no new "not Low*"
+    declarations; `internal/FStar.h`/`Prims.h` are optional per bundle, the
+    SHA-256 bundle uses no krmllib integer helpers); `pad_last`,
+    `pad_blocks`, `bit_len` and `sha256_kb` made `private` so the public
+    header exports only `Impl_SHA256_Api_sha256`; adapter
+    `csrc/extracted/sha256.c` (same `sha256_hash` ABI, scratch zeroed)
+    replaces `csrc/hacl/bridge_sha256.c` (removed); HACL*'s
+    `Hacl_Hash_SHA2_hash_256` stays linked (SHA-512/HMAC/HKDF) and is a
+    test oracle; ISA-baseline rules for the two objects.  Dev-VM results:
+    extraction and `--check` rc=0 (krmllib unchanged); codegen and
+    `--check` rc=0; build 0 warnings, 0 errors; `extracted-sha256` passed
+    (known answers 7/7, differential against the Haskell implementation
+    and HACL* over lengths 0..300 and 200 random lengths, buffers 8/8,
+    length guard 2/2, about 74 MB/s); `sha256`, `hmac`, `hkdf`,
+    `ffi-length`, `differential`, `differential-hacl-vs-cryptogen`,
+    `extracted-gcm` rc=0; `./uv check`: isa-baseline, extracted-drift,
+    generated-drift, headers, format, license, complexity passed; lint
+    and assurance-matrix failed (a 131-character comment line and the
+    matrix not updated after e39b15cb; both corrected in the same commit,
+    to be re-run); oracle assurance non-zero as required while D1 is
+    open.  Not yet: the gate's own run (`fstar-verify`) on
+    `Impl.SHA256.*` (and again on `.Api` after the `private` change), the
+    full `./uv test`.  Found on the way:
     `Spec.SHA256` hung cold at its known-answer tests (76 queries proved,
     still running after 3000 s and 7000 s); the tests moved unchanged to
     `Spec.SHA256KAT`, run with `FStar.Seq` exposed (commit 82efc197; gate

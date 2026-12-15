@@ -6,7 +6,8 @@
  * Hacl_SHA2_256.h — HACL* SHA-256 entry point.
  *
  * Implemented in csrc/hacl/Hacl_SHA2_256.c (M13.15.8).
- * Used by csrc/hacl/bridge_sha256.c.
+ * Used by csrc/hacl/hacl_sha256_portable.c (differential testing only; the
+ * runtime SHA-256 is csrc/extracted since 2026-12-15).
  */
 #pragma once
 #include <stdint.h>

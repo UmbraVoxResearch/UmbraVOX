@@ -4,8 +4,10 @@ FFI length guard, SHA-256 proofs, CI triggers (2026-12-15; UNRELEASED)
   hashed/authenticated/encrypted as its first k bytes). len32 refuses such lengths;
   CryptoGen emits it; suite ffi-length 7/7.
 - D06-B SHA-256: Impl.SHA256.Core/SpecAux/Low/Api (Low*, proved equal to
-  Spec.SHA256.sha256) verified with the gate's flags and listed in the F* gate;
-  extraction, adapter and runtime switch still to come.
+  Spec.SHA256.sha256) verified with the gate's flags and listed in the F* gate.
+  The runtime SHA-256 is now the C extracted from it (csrc/extracted/Impl_SHA256_Api.c,
+  adapter csrc/extracted/sha256.c); HACL*'s SHA-256 bridge is removed and HACL* is a
+  test oracle for it (suite extracted-sha256). The F* gate's own run is still pending.
 - Spec.SHA256 known-answer tests moved to Spec.SHA256KAT (Spec.SHA256 hung cold on
   them); the gate runs the new module with FStar.Seq exposed. Gate run pending.
 - Hosted CI lanes (ci-linux, ci-macos, ci-windows) run only for release tags vX.Y.Z

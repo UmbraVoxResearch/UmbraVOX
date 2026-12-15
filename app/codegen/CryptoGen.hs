@@ -2023,8 +2023,8 @@ ffiWrapperSpec "SHA256" =
         , "import qualified Data.ByteString as BS"
         , "import qualified Data.ByteString.Unsafe as BSU"
         ]
-        [ "-- Bridge: calls HACL* sha256_hash (csrc/hacl/bridge_sha256.c)."
-        , "-- INTERIM PRODUCTION: superseded by csrc/extracted/sha256.c when M36B.1 lands."
+        [ "-- Calls sha256_hash, the adapter csrc/extracted/sha256.c over the C extracted"
+        , "-- from the verified Low* SHA-256 (Impl.SHA256.Api, D06-B / M36B.1)."
         , "foreign import ccall \"sha256_link_probe\" c_sha256_link_probe :: IO CInt"
         , ""
         , "foreign import ccall safe \"sha256_hash\""
