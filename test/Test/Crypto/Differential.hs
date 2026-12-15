@@ -7,9 +7,12 @@
 -- Haskell reference implementation and the generated C/FFI path,
 -- verifying bit-exact output match.
 --
--- Currently the FFI wrappers delegate to the Haskell reference
--- implementation, so these tests pass trivially.  When the C
--- implementations become real, these tests will catch any divergence.
+-- What the FFI path runs (doc/VERIFIED-C.md section 1, 2026-12-15): our
+-- extracted C for SHA-256 and AES-256-GCM, HACL* for SHA-512, HMAC, HKDF,
+-- ChaCha20, Poly1305 and Keccak, fiat-crypto for X25519.  Those tests
+-- compare different code.  The FFI AES-256 block function still runs the
+-- Haskell reference, so testAES256Differential compares a module with
+-- itself and shows nothing (TODO M36D.ORACLE: add an independent oracle).
 module Test.Crypto.Differential (runTests) where
 
 import Control.Monad (forM)

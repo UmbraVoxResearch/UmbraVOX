@@ -40,16 +40,11 @@ tagLen = 16
 --   does NOT resist sustained offline brute-force from a well-resourced
 --   adversary.
 --
--- Fix (future — TODO M20.4.5): Replace iterated HKDF with Argon2id via FFI
---   to libsodium:
---     crypto_pwhash( out, 32
---                  , password, password_len
---                  , salt
---                  , crypto_pwhash_OPSLIMIT_MODERATE   -- 3 passes
---                  , 64 * 1024 * 1024                  -- 64 MiB
---                  , crypto_pwhash_ALG_ARGON2ID13 )
---   Argon2id (64 MiB, 3 iterations) is memory-hard, GPU-resistant, and
---   OWASP-recommended for password-based key derivation as of 2024.
+-- Fix (future — TODO M20.4.5): Replace iterated HKDF with a memory-hard
+--   KDF such as Argon2id (64 MiB, 3 iterations; OWASP-recommended for
+--   password-based key derivation).  Under D06-B it cannot come from an
+--   upstream library (libsodium was the earlier plan): it needs its own
+--   spec, Low*, extraction and review (MVP-CR-04, technical decision T02).
 --
 -- Verified: current behaviour is acceptable for an initial release where
 --   export files are short-lived and passwords are expected to be strong.
@@ -57,8 +52,8 @@ tagLen = 16
 --   long-lived or user-chosen low-entropy export passwords.
 -- ────────────────────────────────────────────────────────────────────────────
 
--- TODO(M20.4.5): migrate deriveKey to Argon2id (64 MiB / 3 iters) via
--- libsodium FFI once the FFI layer is wired in.
+-- TODO(M20.4.5): migrate deriveKey to a memory-hard KDF (Argon2id,
+-- 64 MiB / 3 iters) extracted under the charter (MVP-CR-04, T02).
 
 -- | Number of PBKDF2-style iterations for password-based key derivation.
 -- This hardens exports against offline brute-force attacks on weak passwords.

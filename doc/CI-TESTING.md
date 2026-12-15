@@ -14,7 +14,7 @@ or by hand (`workflow_dispatch`); not on branch pushes or pull requests
 | `./uv check` | L7 | Lint, format, license, complexity, headers, assurance |
 | `./uv test` | L0 | Core logic, crypto, protocol, chat (required gate) |
 | `./uv test integrity` | L15 | SHA-256 test vector validation |
-| `./uv test differential` | L2 | Generated C vs libsodium/HACL* oracle |
+| `./uv test differential` | L2 | Runtime C behind the FFI vs the Haskell reference |
 | `./uv check pre-release` | L13 | F* admit count, assume inventory, assurance matrix |
 
 ## Tier 2: Nightly (~4 hr)

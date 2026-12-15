@@ -78,7 +78,7 @@ production binary.
 
 | Component | Source | License (SPDX) | Notes |
 |-----------|--------|-----------------|-------|
-| libsodium | libsodium.org | ISC | Differential oracle |
+| libsodium | libsodium.org | ISC | Not used by any test that `./uv` runs; only `contrib/oracles/vm-primitive-oracle-suite.nix` names it, and no `./uv` command runs that suite |
 | HACL* reference | Project Everest | Apache-2.0 | Differential oracle |
 
 ## 4. SBOM Format
