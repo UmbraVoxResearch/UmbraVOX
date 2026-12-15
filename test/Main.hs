@@ -13,6 +13,7 @@ import Text.Read (readMaybe)
 
 import qualified Test.App.Startup as AppStartup
 import qualified Test.App.MVPGate as AppMVPGate
+import qualified Test.App.MVPScope as AppMVPScope
 import qualified Test.App.IdentityStartup as AppIdentityStartup
 import qualified Test.Chat.API as ChatAPI
 import qualified Test.Chat.Contacts as ChatContacts
@@ -467,6 +468,7 @@ coreSuites =
     , Suite "network-protocol" Protocol.runTests
     , Suite "build-profile" BuildProfile.runTests
     , Suite "mvp-gate" AppMVPGate.runTests
+    , Suite "mvp-scope" AppMVPScope.runTests
     , Suite "identity-startup" AppIdentityStartup.runTests
     , Suite "identity-pin" IdentityPin.runTests
     , Suite "identity-store" IdentityStore.runTests
@@ -606,6 +608,7 @@ secureMVPSuites :: [Suite]
 secureMVPSuites =
     [ Suite "build-profile" BuildProfile.runTests
     , Suite "mvp-gate" AppMVPGate.runTests
+    , Suite "mvp-scope" AppMVPScope.runTests
     , Suite "identity-startup" AppIdentityStartup.runTests
     , Suite "identity-pin" IdentityPin.runTests
     , Suite "identity-store" IdentityStore.runTests
@@ -685,6 +688,7 @@ recoverySuites :: [Suite]
 recoverySuites =
     [ Suite "app-startup" AppStartup.runTests
     , Suite "mvp-gate" AppMVPGate.runTests
+    , Suite "mvp-scope" AppMVPScope.runTests
     , Suite "identity-startup" AppIdentityStartup.runTests
     , Suite "keystore" KeyStore.runTests
     , Suite "anthony" Anthony.runTests

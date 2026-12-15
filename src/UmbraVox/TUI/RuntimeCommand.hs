@@ -8,7 +8,7 @@ module UmbraVox.TUI.RuntimeCommand
 
 import UmbraVox.TUI.Types
 import UmbraVox.BuildProfile
-    ( BuildPluginId(..), pluginEnabled
+    ( BuildPluginId(..), MVPFeature(..), mvpFeatureGate, pluginEnabled
     , pluginUnavailableStatus
     )
 import UmbraVox.TUI.Actions
@@ -133,8 +133,20 @@ menuPrefsCommands :: [RuntimeCommand]
 menuPrefsCommands =
     [CmdOpenSettings, CmdToggleRichText]
     ++ (if pluginEnabled PluginChatTransfer then [CmdExportChat, CmdImportChat] else [])
-    ++ [ CmdNewBridgeChat, CmdCreateGroup, CmdInviteGroupMember
-       , CmdRemoveGroupMember, CmdRekeyGroup ]
+    ++ [ CmdNewBridgeChat ]
+    ++ (if groupsReachable
+            then [CmdCreateGroup, CmdInviteGroupMember, CmdRemoveGroupMember, CmdRekeyGroup]
+            else [])
+
+-- | Groups are excluded from the strict MVP profile until release R3.1 (S1).
+groupsReachable :: Bool
+groupsReachable = either (const False) (const True) (mvpFeatureGate MVPGroupMessaging)
+
+-- | Every group command passes this gate, whatever path reached it.
+groupCommand :: AppState -> IO () -> IO ()
+groupCommand st act = case mvpFeatureGate MVPGroupMessaging of
+    Left reason -> setStatus st reason
+    Right () -> act
 
 (!!?) :: [a] -> Int -> Maybe a
 (!!?) [] _ = Nothing
@@ -164,7 +176,7 @@ runRuntimeCommand st cmd = case cmd of
     CmdSetListenPort p     -> applyListenPort st p
     CmdStartListener p     -> startListenerOnPort st p "dialog"
     CmdConnectPeer h mPort -> connectToPeer st h mPort
-    CmdConnectGroup peers  -> connectGroupTargets st peers
+    CmdConnectGroup peers  -> groupCommand st (connectGroupTargets st peers)
     CmdSetDisplayName val  -> applyDisplayName st val
     CmdSetDBPath val       -> applyDBPath st val
     CmdSetRetentionDays n  -> applyRetentionDays st n
@@ -187,10 +199,10 @@ runRuntimeCommand st cmd = case cmd of
     CmdVerifyContact       -> promptVerifyContact st
     CmdRemoveContact       -> promptRemoveContact st
     CmdCreateInvitation    -> promptCreateInvitation st
-    CmdCreateGroup         -> promptCreateGroup st
-    CmdInviteGroupMember   -> promptInviteGroupMember st
-    CmdRemoveGroupMember   -> promptRemoveGroupMember st
-    CmdRekeyGroup          -> promptRekeyGroup st
+    CmdCreateGroup         -> groupCommand st (promptCreateGroup st)
+    CmdInviteGroupMember   -> groupCommand st (promptInviteGroupMember st)
+    CmdRemoveGroupMember   -> groupCommand st (promptRemoveGroupMember st)
+    CmdRekeyGroup          -> groupCommand st (promptRekeyGroup st)
     CmdNewBridgeChat       -> applyRuntimeEvents st [EventSetDialog (Just DlgBridgeSelect)]
     CmdExchangePeers       -> runManualPeerExchange st
     CmdToggleDiscoverySource srcIx -> toggleDiscoverySourceByIndex st srcIx

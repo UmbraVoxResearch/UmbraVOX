@@ -92,10 +92,11 @@ Commands:
   run headless        Serial console, daemon mode
   test [SUITE] [--direct]  Run test suite (default: required fast gate; --direct disabled)
                         secure-mvp runs the fail-closed MVP capability gate
+                        secure-mvp-strict runs it on the mvp-profile build
   dev [--gui]         Interactive VM development shell
   verify              F* formal verification (17 modules)
   verify vectors      F* test vector evaluation (M18.2.3)
-  check [GATE]        Static quality gates (lint, format, license, complexity, isa-baseline, generated-headers, generated-drift, extracted-drift, provenance, workflows, assurance, oracle-assurance, pre-release, sbom)
+  check [GATE]        Static quality gates (lint, format, license, complexity, isa-baseline, generated-headers, generated-drift, extracted-drift, provenance, workflows, mvp-reachability, assurance, oracle-assurance, pre-release, sbom)
   coverage [FLAGS]    HPC coverage report (--check, --mcdc)
   release [PLATFORM]  BLOCKED: candidate release gates not implemented
   vm <action>         VM infrastructure (build-image, smoke, signal)
@@ -109,7 +110,8 @@ Commands:
 
 Test suites:
   core, core-crypto, core-network, core-chat, core-tui, core-tools,
-  tcp, fault, recovery, tui-sim, integrity, mdns, secure-mvp, deferred,
+  tcp, fault, recovery, tui-sim, integrity, mdns, secure-mvp,
+  secure-mvp-strict, deferred,
   differential, soak (ephemeral/e2e BLOCKED)
 
 VM actions:

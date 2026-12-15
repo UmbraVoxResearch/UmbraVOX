@@ -41,6 +41,7 @@ import Data.List (dropWhileEnd, intercalate)
 import System.IO (hFlush, stdout)
 import UmbraVox.BuildProfile
     ( BuildPluginId, PackagedPluginRuntime
+    , MVPFeature(..), mvpFeatureGate
     , bpId, bpName, buildChasteOnly, disabledPlugins
     , enabledPlugins, pluginLoadStatusLabel
     , pluginName, pmStatusTag, pprLoadStatus, pprManifest, pprPlugin
@@ -534,15 +535,23 @@ apacheLicenseLines =
 renderAboutOverlay :: Layout -> Int -> IO ()
 renderAboutOverlay lay scrollOff = showOverlayScrolled lay "About UmbraVOX" aboutOverlayLines scrollOff
 
+-- | The group choice is offered only where the profile allows groups
+-- (excluded from the strict MVP profile until release R3.1, S1).
 newConnOverlayLines :: [String]
 newConnOverlayLines =
     [ " Choose a conversation type:"
     , ""
     , "   1. Private   \x2014  secure local notes (no peer, stored on this device only)"
     , "   2. Single    \x2014  end-to-end encrypted session with one remote peer"
-    , "   3. Group     \x2014  multi-party encrypted conversation (Sender Keys)"
-    , ""
-    , "[ Private ]  [ Single ]  [ Group ]  [ Cancel ]" ]
+    ] ++
+    (if groupsOffered
+        then [ "   3. Group     \x2014  multi-party encrypted conversation (Sender Keys)"
+             , ""
+             , "[ Private ]  [ Single ]  [ Group ]  [ Cancel ]" ]
+        else [ ""
+             , "[ Private ]  [ Single ]  [ Cancel ]" ])
+  where
+    groupsOffered = either (const False) (const True) (mvpFeatureGate MVPGroupMessaging)
 
 renderNewConnOverlay :: Layout -> Int -> IO ()
 renderNewConnOverlay lay scrollOff = showOverlayScrolled lay "New Conversation" newConnOverlayLines scrollOff

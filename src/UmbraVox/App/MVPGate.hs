@@ -16,6 +16,8 @@ module UmbraVox.App.MVPGate
     ) where
 
 import Data.IORef (readIORef)
+import qualified Data.Map.Strict as Map
+import Data.Maybe (isJust)
 import qualified Data.Set as Set
 
 import UmbraVox.App.Config (AppConfig(..), ConnectionMode(..))
@@ -38,6 +40,8 @@ mvpConfigViolations cfg
         persistence <- readIORef (cfgPersistencePreference cfg)
         mode <- readIORef (cfgConnectionMode cfg)
         sources <- readIORef (cfgDiscoverySources cfg)
+        rendezvous <- readIORef (cfgRendezvousTarget cfg)
+        groups <- readIORef (cfgGroups cfg)
         pure $ concat
             [ flag pex "peer exchange is enabled (excluded feature)"
             , flag db "message history database is enabled (excluded feature)"
@@ -56,6 +60,12 @@ mvpConfigViolations cfg
                 "peer-exchange discovery source is active (excluded feature)"
             , flag (Set.member DiscDNS sources)
                 "DNS discovery source is active (excluded feature)"
+              -- Owner scope reduction S1/S2 (2026-12-15): the private/project
+              -- rendezvous service and live groups follow the first MVP.
+            , flag (isJust rendezvous)
+                "private rendezvous is configured (UMBRAVOX_RENDEZVOUS); it follows the MVP in release R3.1"
+            , flag (not (Map.null groups))
+                "group state is present; live groups follow the MVP in release R3.1"
             ]
   where
     flag True msg = [msg]

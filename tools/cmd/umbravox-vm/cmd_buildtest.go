@@ -150,6 +150,7 @@ func runTest(args []string) int {
 		for _, name := range sortedSuites() {
 			fmt.Printf("  %s\n", name)
 		}
+		fmt.Println("  secure-mvp-strict  (secure-mvp on the strict mvp-profile build, own build dir)")
 		fmt.Println("  all        (registered development suites; not exhaustive)")
 		fmt.Println("  deferred   (BLOCKED: empty suite)")
 		fmt.Println("  ephemeral  (BLOCKED: clean isolated test not implemented)")
@@ -208,6 +209,10 @@ func runTest(args []string) int {
 		return runTestAll()
 	}
 
+	if suite == "secure-mvp-strict" {
+		return execInVM(strictProfileTestCmd, qemu.ProfileDev, 120*time.Minute)
+	}
+
 	opts, ok := testSuites[suite]
 	if !ok {
 		fmt.Fprintf(os.Stderr, "Unknown test suite: %s\nRun './uv test --list' for available suites.\n", suite)
@@ -222,6 +227,22 @@ func runTest(args []string) int {
 	cmd := fmt.Sprintf("cabal build all --enable-tests && cabal test umbravox-test --test-options='%s' 2>&1", opts)
 	return execInVM(cmd, qemu.ProfileDev, timeout)
 }
+
+// strictProfileBuildDir keeps the mvp-profile build apart from the
+// development build: switching the flag in one build directory would rebuild
+// everything twice per alternation.
+const strictProfileBuildDir = "dist-newstyle/mvp-profile"
+
+// strictProfileTestCmd compiles the package with the strict MVP profile
+// (cabal flag mvp-profile, -DMVP_PROFILE) and runs the secure-mvp suite group
+// against it, so the profile-aware tests assert the strict branch (MVP-03,
+// AT-10, owner scope reduction S1/S2). Without this lane no ./uv command ever
+// compiled the strict profile.
+const strictProfileTestCmd = "set -euo pipefail\n" +
+	"cabal build all --enable-tests --builddir=" + strictProfileBuildDir +
+	" --constraint='UmbraVox +mvp-profile'\n" +
+	"cabal test umbravox-test --builddir=" + strictProfileBuildDir +
+	" --constraint='UmbraVox +mvp-profile' --test-options='secure-mvp' 2>&1"
 
 // runTestEphemeral builds a fresh VM image in a temp dir, runs tests, and discards.
 func runTestEphemeral() int {

@@ -18,7 +18,8 @@ import Data.IORef (readIORef, writeIORef, modifyIORef')
 import qualified Data.Map.Strict as Map
 import System.IO (stdin, hReady)
 import UmbraVox.BuildProfile
-    ( BuildPluginId(..), pluginEnabled, pluginUnavailableStatus )
+    ( BuildPluginId(..), MVPFeature(..), mvpFeatureGate, pluginEnabled
+    , pluginUnavailableStatus )
 import UmbraVox.TUI.Types
 import UmbraVox.TUI.Render (render)
 import UmbraVox.TUI.Menu (toggleMenu, handleMenu, openMenu, closeMenu, executeMenuItem)
@@ -1675,8 +1676,15 @@ handleNewConnDlg st (KeyChar '2') = do
 handleNewConnDlg st (KeyChar '3') = startGroupPrompt st
 handleNewConnDlg _ _ = pure ()
 
+-- | Groups are unreachable in the strict MVP profile (S1, release R3.1):
+-- the gate refuses before any prompt opens.
 startGroupPrompt :: AppState -> IO ()
-startGroupPrompt st = do
+startGroupPrompt st = case mvpFeatureGate MVPGroupMessaging of
+    Left reason -> closeDialog st >> setStatus st reason
+    Right () -> openGroupPrompt st
+
+openGroupPrompt :: AppState -> IO ()
+openGroupPrompt st = do
     writeIORef (asDialogBuf st) ""
     writeIORef (asDialogMode st) (Just (DlgPrompt "Group: host[:port] (comma-separated)" $ \val -> do
         let peers = filter (not . null) $ splitOn ',' val

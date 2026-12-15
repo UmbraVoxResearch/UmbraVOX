@@ -26,7 +26,7 @@ module UmbraVox.TUI.Types
 import Data.IORef (IORef)
 
 import UmbraVox.BuildProfile
-    ( BuildPluginId(..), pluginEnabled )
+    ( BuildPluginId(..), MVPFeature(..), mvpFeatureGate, pluginEnabled )
 
 -- Re-export domain types from their new neutral namespaces.
 -- Existing imports of UmbraVox.TUI.Types continue to work unchanged.
@@ -57,8 +57,12 @@ menuTabItems MenuHelp     = ["Help", "About"]
 menuTabItems MenuPrefs
     = ["Settings", "Toggle Rich Text"]
     ++ (if pluginEnabled PluginChatTransfer then ["Export Chat", "Import Chat"] else [])
-    ++ [ "New Bridge Chat", "Create Group", "Invite To Group"
-       , "Remove From Group", "Rekey Group" ]
+    ++ [ "New Bridge Chat" ]
+    -- Groups are excluded from the strict MVP profile until R3.1 (S1); the
+    -- items stay in step with RuntimeCommand.menuPrefsCommands.
+    ++ (if either (const False) (const True) (mvpFeatureGate MVPGroupMessaging)
+            then ["Create Group", "Invite To Group", "Remove From Group", "Rekey Group"]
+            else [])
 menuTabItems MenuIdentity =
     [ "Regenerate Key", "Export Keys", "Import Keys", "Toggle Key Info"
     , "Add Contact", "Verify Contact", "Remove Contact", "Create Invitation"

@@ -42,10 +42,22 @@ testExclusionList = do
     pure (a && b && c && d)
 
 -- | The allowlist covers the complete MVPFeature enum.
+--
+-- The allowlist describes the strict profile in every build: every feature
+-- except the three that follow the first MVP in release R3.1 (owner scope
+-- reduction S1/S2, 2026-12-15: groups, private rendezvous, project service).
+-- Development builds keep those reachable through 'requireMVPFeature', not
+-- through this list.  The deferred set is spelled out here so that a change
+-- to 'mvpDeferredFeatures' fails this test until it is made on purpose.
 testAllowlistComplete :: IO Bool
 testAllowlistComplete = do
-    let expected = [minBound .. maxBound] :: [MVPFeature]
-    assertEq "allowlist is the full enum" expected mvpAllowlistedFeatures
+    let deferred = [MVPGroupMessaging, MVPPrivateRendezvous, MVPProjectService]
+        expected = filter (`notElem` deferred) [minBound .. maxBound :: MVPFeature]
+    a <- assertEq "allowlist is the full enum less the R3.1 features"
+        expected mvpAllowlistedFeatures
+    b <- assertEq "deferred features are exactly groups, rendezvous, project service"
+        deferred mvpDeferredFeatures
+    pure (a && b)
 
 -- | Feature names are unique, non-empty and not accidentally excluded.
 testFeatureNamesUnique :: IO Bool

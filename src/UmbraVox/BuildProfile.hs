@@ -52,6 +52,8 @@ module UmbraVox.BuildProfile
     , MVPFeature(..)
     , mvpFeatureName
     , mvpFeatureAllowed
+    , mvpDeferredFeatures
+    , mvpFeatureGate
     , mvpAllowlistedFeatures
     , mvpExcludedFeatures
     , mvpFeatureExcluded
@@ -632,8 +634,10 @@ unavailableInBuildStatus feature
 --
 -- In the MVP profile only the owner-approved capabilities are reachable:
 -- encrypted persistent identity and verified contacts, standards-based LAN
--- discovery, peer-operated DHT discovery, optional private/project
--- rendezvous, live relay fallback and live one-to-one/group text.
+-- discovery, peer-operated DHT discovery, live relay fallback and live
+-- one-to-one text.  Live groups and the private/project rendezvous service
+-- follow in release R3.1 (owner scope reduction S1/S2, 2026-12-15) and are
+-- excluded until then ('mvpDeferredFeatures').
 --
 -- Deliberately excluded and rejected at config/CLI boundaries: peer
 -- exchange (PEX), the legacy offline mailbox, external bridge plugins,
@@ -671,18 +675,26 @@ mvpFeatureName feature = case feature of
     MVPLiveRelay           -> "live-relay"
     MVPGroupMessaging      -> "group-messaging"
 
--- | Whether an MVP feature is reachable in this build.
+-- | Approved product capabilities that the first MVP does not ship (owner
+-- scope reduction S1/S2, 2026-12-15, doc/recovery/OWNER-DECISIONS.md):
+-- live groups (S1) and the private/project rendezvous service (S2).  They
+-- return in release R3.1 (TODO M45.1/M45.2); until then the strict profile
+-- excludes them like the legacy features below.
+mvpDeferredFeatures :: [MVPFeature]
+mvpDeferredFeatures = [MVPGroupMessaging, MVPPrivateRendezvous, MVPProjectService]
+
+-- | Whether an MVP feature is in the allowlist of the first MVP.
 --
--- Under the strict profile every feature in 'MVPFeature' is allowed (the
--- owner-approved set).  Outside the strict profile the same capabilities
--- remain available so development and research builds can exercise them;
--- excluded legacy features are governed by 'mvpFeatureExcluded'.
+-- Every 'MVPFeature' except the deferred ones ('mvpDeferredFeatures').
+-- Outside the strict profile all capabilities stay available so
+-- development and research builds can exercise them; reachability is
+-- decided by 'requireMVPFeature'.
 mvpFeatureAllowed :: MVPFeature -> Bool
-mvpFeatureAllowed _ = True
+mvpFeatureAllowed f = f `notElem` mvpDeferredFeatures
 
 -- | The complete allowlist for the strict profile.
 mvpAllowlistedFeatures :: [MVPFeature]
-mvpAllowlistedFeatures = [minBound .. maxBound]
+mvpAllowlistedFeatures = filter mvpFeatureAllowed [minBound .. maxBound]
 
 -- | Features that are never reachable in the strict MVP profile, paired
 -- with the reason for exclusion.  These remain compiled in non-MVP
@@ -699,6 +711,9 @@ mvpExcludedFeatures =
     , ("location-sharing", "non-required plugin excluded from the MVP profile")
     , ("image-sharing", "non-required plugin excluded from the MVP profile")
     , ("file-sharing", "non-required plugin excluded from the MVP profile")
+    ] ++
+    [ (mvpFeatureName f, "follows the first MVP in release R3.1 (owner scope reduction S1/S2)")
+    | f <- mvpDeferredFeatures
     ]
 
 -- | Whether a named feature is excluded from the strict MVP profile.
@@ -714,17 +729,24 @@ mvpFeatureExcluded name = any ((== name) . fst) mvpExcludedFeatures
 -- from the production surface.
 requireMVPFeature :: String -> Either String ()
 requireMVPFeature name
-    | mvpStrictProfile && mvpFeatureExcluded name =
-        Left ("feature '" ++ name ++ "' is not available in the production MVP profile")
+    | mvpStrictProfile, Just reason <- lookup name mvpExcludedFeatures =
+        Left ("feature '" ++ name ++ "' is not available in the production MVP profile: " ++ reason)
     | otherwise = Right ()
+
+-- | 'requireMVPFeature' for a typed feature: the single gate the client
+-- consults before it offers or runs a capability (for example the group
+-- screens and commands, S1).
+mvpFeatureGate :: MVPFeature -> Either String ()
+mvpFeatureGate = requireMVPFeature . mvpFeatureName
 
 -- | Human-readable summary of the active profile and its boundaries.
 mvpProfileDescription :: String
 mvpProfileDescription
     | mvpStrictProfile =
-        "strict-mvp: identity persistence, verified contacts, LAN/DHT/private "
-        ++ "discovery (opt-in), live relay and group messaging allowed; "
-        ++ "PEX, offline mailbox, bridges, history, export and attachments excluded"
+        "strict-mvp: identity persistence, verified contacts, LAN/DHT "
+        ++ "discovery (opt-in), live relay and one-to-one text allowed; "
+        ++ "PEX, offline mailbox, bridges, history, export, attachments, "
+        ++ "groups and rendezvous excluded"
     | otherwise =
         "development profile: all features compiled; strict MVP allowlist not enforced"
 
