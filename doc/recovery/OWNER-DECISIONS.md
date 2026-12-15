@@ -329,7 +329,11 @@ owner chose the recommended option of each.
   additionally refuses same-user ptrace and `process_vm_readv` of key
   memory.  `prctl` is variadic, so it is called through a small
   hand-written C shim in `csrc/`, registered in `csrc/PROVENANCE.tsv` as
-  hand-written, with a test that `/proc/self/status` reads `Dumpable: 0`.
+  hand-written, with a test that the process is non-dumpable.  (Correction,
+  the same day: the test first named here, `/proc/self/status` reading
+  `Dumpable: 0`, does not exist, because that file has no such field.  The
+  test is `prctl(PR_GET_DUMPABLE)` = 0 in the process, and from outside it,
+  root ownership of `/proc/<pid>` entries.  The decision is unchanged.)
   The shim joins the owner's MVP review list (hand-written C is allowed
   only as a reviewed adapter).  Not chosen: defer it and record
   same-user memory reading as an accepted MVP risk.

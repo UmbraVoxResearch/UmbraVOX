@@ -8,7 +8,7 @@ documents it points to. It is a map, not evidence: evidence lives in
 `doc/recovery/MVP-IMPLEMENTATION-STATUS.md`, `doc/TODO.txt`,
 `doc/assurance-matrix.md` and the commit messages.
 
-Last updated: 2026-12-15 17:25 (this file's commit).
+Last updated: 2026-12-15 19:45 (this file's commit).
 
 ## 0. Read first, in this order
 
@@ -128,9 +128,17 @@ license, provenance and Go tests pass; nothing built or run in the VM yet):
     of /proc/<pid>.
   - To verify: `./uv build`, `./uv test secure-mvp-strict`, the probe.
 
-Job running when this was written (result not yet recorded):
-`Spec.SHA256KAT` through the gate in the second worktree
-`build/worktrees/wt2`, started about 16:36, bound 3600 s.
+Results since then:
+
+- `Spec.SHA256KAT` alone in the gate (wt2): TIMEOUT at 3600 s, so not
+  verified.
+  - Its first query passed in 0.4 s. The time went after it, probably into
+    a normaliser evaluation of SHA-256 on the KAT input (not confirmed).
+  - It is recorded in TODO "F* gate findings".
+
+Running when this was written (owner order, alone, no second VM):
+`./uv build`, then `./uv test`, then `./uv check`, with 16 GB and 4 cores,
+started 19:45. Each step's VM log is copied to `build/test-tmp/full/`.
 
 ## 3. Next, in order (owner decision 2026-12-15 on scheduling)
 

@@ -105,8 +105,12 @@ Before the MVP (R3):
            the development control left one
        [ ] prctl(PR_SET_DUMPABLE, 0) (also refuses same-user ptrace) for the MVP: owner
            decision 2026-12-15, a hand-written C shim in csrc/ (variadic prctl cannot go
-           through GHC ccall), PROVENANCE row "hand-written", strict profile only, test that
-           /proc/self/status reads Dumpable: 0; its review joins the owner's MVP review list
+           through GHC ccall), PROVENANCE row "hand-written", strict profile only; its review
+           joins the owner's MVP review list.  Draft 2026-12-15 (not yet run in the VM):
+           csrc/process_dumpable.c, UmbraVox.App.CoreDump.processDumpable, MVPScope asserts
+           PR_GET_DUMPABLE = 0 in the strict build (/proc/self/status has no Dumpable field;
+           the decision text that named it is corrected); out of process: /proc/<pid> owned
+           by root
        [ ] installed-binary check (AT-10): the packaged strict client refuses the same paths.
            Depends on release packaging, which is blocked by design (./uv release
            secure-mvp fails closed until its gates are met); until then only the built
@@ -382,6 +386,9 @@ M36E.MVP — before the production MVP (blocks R3)
          FStar.Seq.Properties.lemma_seq_of_list_index. Impl.SHA256.* rest on this module.
        - Spec.SHA256KAT and Spec.HMAC TIMEOUT at 3600 s (partly with a second VM running;
          rerun alone before concluding anything). Never raise the bound to pass.
+         Rerun 2026-12-15 (wt2, Spec.SHA256KAT alone in the gate, after Spec.SHA256 passes):
+         TIMEOUT again at 3600 s, not verified; the main checkout ran an F* diagnostic
+         beside it. Next: a per-declaration diagnostic to find the declaration.
   [ ] Stage 5 (outside review) of every own chain before the MVP: AES-256-GCM, SHA-256
        (owner; recorded open until done)
 
