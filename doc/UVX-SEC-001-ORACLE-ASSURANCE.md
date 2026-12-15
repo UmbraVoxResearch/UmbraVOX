@@ -278,9 +278,17 @@ extraction; item 4 (D4) development profile ephemeral by default, tests
 cover both the ephemeral and the store path; item 5 the open audit findings
 are fixed before the production MVP (M3 with the extractions, M13
 deferred); item 7 (D5) timeboxed investigation before the charter work.
-Item 6 (WP-15, issue closure) remains open. Not yet implemented: the D1
-allowlist, the D3 check, the D4 tests, the audit fixes; until the D1
-allowlist lands, the gate still exits non-zero.
+Item 6 (WP-15, issue closure) remains open.
+
+**Status 2026-12-15.** Implemented: the D1 allowlist with its mandatory
+warning (be8ec527; the oracle gate passes with the warning), the D3 check in
+the Haskell ML-KEM-768 (d695f52f; the extraction must carry it again), the D4
+tests of both identity paths (d0ec2674), the audit fixes M1, M2, M5 to M8 and
+M18 and all five points of D6. Open: WP-15 and the closure of issue #1 (the
+owner; a human reviewer); the upstream report, which the owner files (text in
+`doc/upstream/liboqs-D1-issue.md`; its filing is not recorded in the tree);
+D5 (carried as a documented defect); M3 (independent oracles written
+2026-12-15, see its entry, not yet run); M13 (deferred); L1 to L13.
 
 1. **Finding D1 (section 10.3):** liboqs signs with out-of-range ML-DSA
    secret keys. Choose: accept it as a permanent, documented deviation; or
@@ -310,6 +318,9 @@ allowlist lands, the gate still exits non-zero.
 ---
 
 ## 9. Completion report
+
+(A record at the remediation revision; the current status is section 8,
+"Status 2026-12-15".)
 
 The twenty items of directive section 18, at the remediation revision. The
 gate results of record were produced through `./uv` on the tree of this
@@ -828,7 +839,7 @@ and assurance tooling, which finding .10 required to be reviewed.
 
 | ID | Site | Defect | Disposition |
 |---|---|---|---|
-| M3 | `Equivalence.hs`, `Crypto/Differential.hs`, `Differential/Primitives.hs`, `Differential/FiatVsCryptogen.hs` | "Differential" checks of AES-256, ML-KEM and Ed25519 compare the Haskell reference with itself over placeholder C | Open. The placeholders are replaced by extracted code as the charter primitives land; until then these assertions are not evidence. The production AES-256-GCM path is the extracted C of M40.87 and has its own known-answer suites |
+| M3 | `Equivalence.hs`, `Crypto/Differential.hs`, `Differential/Primitives.hs`, `Differential/FiatVsCryptogen.hs` | "Differential" checks of AES-256, ML-KEM and Ed25519 compare the Haskell reference with itself over placeholder C | Open. The placeholders are replaced by extracted code as the charter primitives land; until then these assertions are not evidence. The production AES-256-GCM path is the extracted C of M40.87 and has its own known-answer suites. 2026-12-15: independent oracles added beside them, compiled into the test suite only: HACL* Ed25519 (`differential-fiat-vs-cryptogen`), PQClean ML-KEM-768 (`oracle-mlkem-pqclean`), and the AES-256 block function against the extracted AES-256-GCM C and FIPS 197 C.3 (`differential`, `differential-primitives`); commits fbf5059f and 5174402e. M3 stays open until those suites have passed in the VM; `Equivalence.testGeneratedFFIBridgeParity` (AES ok10/ok11, ML-KEM ok18..ok20) still compares each module with itself |
 | M13 | `tools/cmd/umbravox-vm/cmd_kyber.go`, `contrib/oracles/vm-kyber-oracle.nix` | The generator has no guest status file and would accept a truncated JSON file | Deferred: no gate runs the generator and, since H1, nothing consumes its output. It must be corrected before the generator is used again |
 
 **LOW — recorded, open (hygiene)**
@@ -1014,7 +1025,8 @@ are recorded as separate findings as the directive requires.
 - **D6 — the proof-evidence gates fail open and compile on the host. Found
   2026-12-14 by `./uv evidence --fast` on `dce6d628` (not from this
   remediation; the same class as findings .01–.11). Points 1 to 4 corrected
-  the same day (see the end of this entry); point 5 open.**
+  the same day (see the end of this entry); point 5 corrected the same day
+  (owner decision 5; see "Point 5 corrected" below).**
   1. `test/evidence/formal-proofs/coq/Makefile` turns every `coqc` failure
      into `SKIP: <file> (coqprime not available)` or `SKIP: <file>
      (ZArith/stdlib not available …)` followed by `&& true`, so `make`
