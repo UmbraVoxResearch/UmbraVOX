@@ -71,6 +71,29 @@ reachable only through EverCrypt's runtime `has_vec256()` gate (AVX2 + OSXSAVE
 The `bridge_*.c` files, `config.h`, `evercrypt_targetconfig.h` and the
 `umbravox_avx2_*.h` headers are UmbraVox-owned, not vendored.
 
+## Path to test-only (charter: HACL* is an oracle only)
+
+`doc/PROJECT-CHARTER.md` moves HACL* to `contrib/hacl-oracle/` primitive by
+primitive, as each primitive's own extracted C takes over.  A file can leave
+the shipped binaries only when no runtime code calls it, which for the SHA-2
+group means three primitives at once (TODO M36D.SHA2):
+
+- `Hacl_Hash_SHA2.c` is called by `bridge_sha512.c` (SHA-512) and by
+  `Hacl_HMAC.c` (HMAC), and `Hacl_HKDF.c` calls `Hacl_HMAC.c`.  SHA-256 no
+  longer needs it (2026-12-15), but it stays linked until SHA-512, HMAC and
+  HKDF run on extracted C as well.
+- `Hacl_HMAC.c` is the only reason `Hacl_Hash_Blake2b.c`, `Hacl_Hash_Blake2s.c`,
+  `Hacl_Hash_MD5.c` and `Hacl_Hash_SHA1.c` are linked; they go with it.
+- "Test-only" is enforced, not intended: the files are listed only in the
+  test-suite stanza's `c-sources`, test code reaches them only through its own
+  foreign imports (as `Test.Crypto.Extracted.SHA256` does for
+  `Hacl_Hash_SHA2_hash_256` today), and `scripts/check-isa-baseline.sh` fails
+  if a shipped executable defines one of their symbols.
+
+They are kept rather than deleted because an independently written and
+independently verified implementation is the strongest differential oracle
+available.
+
 ## Primitives covered (interim production)
 
 The following primitives use HACL* C as interim production, wired through CryptoGen FFI:

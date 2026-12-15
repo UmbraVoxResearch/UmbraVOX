@@ -737,6 +737,25 @@ See: doc/IMPLEMENTATION-PLAN.md, doc/PROJECT-CHARTER.md
   [ ] M36B.8 X25519 Low*: Impl.X25519.Low.fst (uses fiat-crypto field) → csrc/extracted/x25519.c
   [ ] M36B.9 Ed25519 Low*: Impl.Ed25519.Low.fst → csrc/extracted/ed25519.c
   Note: For each M36B.x, also do M36D.x: move HACL*/fiat-crypto files to contrib/hacl-oracle/
+  [ ] M36D.SHA2 HACL* SHA-2 group out of the shipped binaries (charter: HACL* is an oracle only)
+       SHA-256 runs on csrc/extracted since 2026-12-15, but Hacl_Hash_SHA2.c cannot leave the
+       library yet: bridge_sha512.c (SHA-512) and Hacl_HMAC.c (HMAC; Hacl_HKDF.c calls it) use it,
+       and Hacl_HMAC.c is the only reason Hacl_Hash_Blake2b/Blake2s/MD5/SHA1.c are linked.
+       When M36B.2 (SHA-512), M36B.6 (HMAC) and M36B.7 (HKDF) are on the runtime path:
+       - [ ] move Hacl_Hash_SHA2.c, Hacl_HMAC.c, Hacl_HKDF.c, Hacl_Hash_Blake2b/2s.c,
+             Hacl_Hash_MD5.c, Hacl_Hash_SHA1.c to contrib/hacl-oracle/ and list them in the
+             test-suite stanza's c-sources only (linked into umbravox-test, no shipped executable);
+             delete bridge_sha512.c, bridge_hmac.c, bridge_hkdf.c
+       - [ ] test oracle use only through foreign imports in test/ (as Test.Crypto.Extracted.SHA256
+             does for Hacl_Hash_SHA2_hash_256), never through src/
+       - [ ] check-isa-baseline.sh: fail if any executable other than umbravox-test defines a
+             Hacl_Hash_SHA2_*, Hacl_HMAC_* or Hacl_HKDF_* symbol (as for the removed AES-GCM)
+       Why keep them at all instead of deleting: an independently written and independently
+       verified implementation is the strongest differential oracle we have; the Haskell
+       reference is the second.  Found 2026-12-15: csrc/generated/sha256.c, sha512.c and
+       csrc/hacl/hacl_sha256_portable.c, hacl_sha512_portable.c are described as retained
+       differential oracles but are compiled nowhere; wire them into the test suite or remove
+       the claim (decide with M36D.SHA2).
 
 [ ] PHASE 5: Advanced Primitives (dev VM, after Phase 4 complete)
   [ ] M36B.10 AES-256-GCM: Vale evaluation + Impl.AES256GCM.Low.fst → csrc/extracted/aes256gcm.c
