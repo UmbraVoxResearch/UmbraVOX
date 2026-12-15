@@ -1,12 +1,18 @@
 -- SPDX-License-Identifier: Apache-2.0
 -- | Safety number test suite.
 --
--- Tests determinism, symmetry, and distinctness of generateSafetyNumber.
+-- Tests determinism, symmetry, and distinctness of generateSafetyNumber, and
+-- (since 2026-12-15, when it moved from the Haskell HMAC/HKDF references to
+-- the runtime bindings) that it equals the same derivation computed with the
+-- references.
 module Test.Protocol.SafetyNumber (runTests) where
 
 import qualified Data.ByteString as BS
+import Data.ByteString (ByteString)
 
 import Test.Util
+import UmbraVox.Crypto.HKDF (hkdfSHA256Expand)
+import UmbraVox.Crypto.HMAC (hmacSHA256)
 import UmbraVox.Protocol.QRCode (generateSafetyNumber)
 
 runTests :: IO Bool
@@ -17,6 +23,7 @@ runTests = do
         , testSymmetric
         , testDifferentKeys
         , propSymmetry
+        , propMatchesReference
         ]
     let passed = length (filter id results)
         total  = length results
@@ -59,3 +66,19 @@ propSymmetry = checkProperty "symmetry (100 random key pairs)" 100 $ \g ->
     let (keyA, g1) = nextBytes 32 g
         (keyB, _)  = nextBytes 32 g1
     in generateSafetyNumber keyA keyB == generateSafetyNumber keyB keyA
+
+-- | The derivation recomputed with the Haskell references (an oracle: the
+-- runtime uses HACL*'s HMAC/HKDF through the generated bindings).
+referenceSafetyNumber :: ByteString -> ByteString -> String
+referenceSafetyNumber a b =
+    let (lo, hi) = if a <= b then (a, b) else (b, a)
+        prk = hmacSHA256 (lo <> hi) (strToBS "UmbraVox_SafetyNumber_v2")
+        okm = hkdfSHA256Expand prk (strToBS "digits") 60
+    in take 60 (map (\w -> toEnum (fromEnum '0' + fromIntegral (w `mod` 10))) (BS.unpack okm))
+
+-- | Property: runtime safety number = reference derivation (100 random pairs).
+propMatchesReference :: IO Bool
+propMatchesReference = checkProperty "runtime = Haskell reference derivation (100 random key pairs)" 100 $ \g ->
+    let (keyA, g1) = nextBytes 32 g
+        (keyB, _)  = nextBytes 32 g1
+    in generateSafetyNumber keyA keyB == referenceSafetyNumber keyA keyB

@@ -20,7 +20,7 @@ import Data.Time.Format (formatTime, defaultTimeLocale)
 import Control.Monad (unless)
 import UmbraVox.Chat.Session (ChatSession, initChatSession, initChatSessionBob)
 import UmbraVox.Crypto.ConstantTime (constantEq)
-import UmbraVox.Crypto.MLKEM (MLKEMEncapKey(..), MLKEMDecapKey(..), MLKEMCiphertext(..))
+import UmbraVox.Crypto.MLKEM.Types (MLKEMEncapKey(..), MLKEMDecapKey(..), MLKEMCiphertext(..))
 import qualified UmbraVox.Crypto.Generated.FFI.MLKEM768 as MLKEMFFI
 import UmbraVox.Crypto.Random (randomBytes)
 import UmbraVox.Crypto.Signal.PQXDH

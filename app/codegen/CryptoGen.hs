@@ -2545,7 +2545,7 @@ ffiWrapperSpec "MLKEM768" =
         , "import Foreign.C.Types (CInt(..), CSize(..))"
         , "import Foreign.Marshal.Alloc (allocaBytes)"
         , "import Foreign.Ptr (Ptr, castPtr)"
-        , "import UmbraVox.Crypto.MLKEM"
+        , "import UmbraVox.Crypto.MLKEM.Types"
         , "    ( MLKEMEncapKey(..), MLKEMDecapKey(..), MLKEMCiphertext(..) )"
         , "import qualified UmbraVox.Crypto.Generated.FFI.Keccak as Keccak"
         ]

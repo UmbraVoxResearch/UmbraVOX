@@ -2413,6 +2413,37 @@ No entry is assurance by itself; the release gate is
   CONNECT support plus GitHub/nixpkgs allowlist, builder proxy environment,
   explicit logged `UMBRAVOX_BUILDER_UNRESTRICTED` bootstrap escape hatch.
 
+### M36D.PROV — no shipped code calls a Haskell reference primitive except the AES-256 block function (2026-12-15)
+- The Noise handshake hash (`Network/Noise/Handshake.hs`) called the Haskell
+  SHA-256 and the safety numbers (`Protocol/QRCode.hs`) the Haskell
+  HMAC/HKDF-SHA-256, on public data. Both now call the generated bindings
+  (our extracted SHA-256; HACL*'s HMAC/HKDF) behind their unchanged pure
+  interfaces (`unsafePerformIO` over deterministic C, the precedent of
+  `UmbraVox.Crypto.ChaChaPoly`, M38.4.1).
+- The ML-KEM key and ciphertext newtypes moved from the reference
+  `UmbraVox.Crypto.MLKEM` to the types-only `UmbraVox.Crypto.MLKEM.Types`
+  (re-exported by the reference), so the runtime binding `FFI.MLKEM768`, the
+  handshake and PQXDH no longer pull the reference and its Keccak into the
+  executables (CryptoGen and its committed output changed together).
+- `./uv check mvp-reachability` excludes the SHA-256, HMAC, HKDF and ML-KEM
+  references beside Ed25519 and X25519 (9 excluded modules; the shipped
+  executables reach 186 in-tree modules, 193 before). Keccak and SHA-512 were
+  reached only through them. The AES-256 block function (`FFI.AES256`) still
+  computes in Haskell (M36B.12).
+- Recompiling `QRCode.hs` exposed two warnings that were already there (an
+  unused `foldl'` import, a redundant case alternative) and two unused imports
+  in its test: fixed.
+- **Verified (dev VM, 2026-12-15):** `./uv build` status 0 (library and
+  executables without warnings); suites `noise` (new: mixHash = reference
+  SHA-256 on 200 random inputs), `safety-number` (new: runtime = reference
+  derivation on 100 random key pairs), `qrcode`, `m11-final`,
+  `m11-high-auth`, `m11-noise-dh`, `m11-protocol`, `tui-handshake`,
+  `tui-handshake-edge`, `dht-transport`, `pqxdh`, `pqxdh-edge`, `x3dh`,
+  `m11-high-pq`, `mlkem`, `oracle-mlkem-pqclean`, `vectors-mlkem`,
+  `vectors-mlkem-kat` pass; `./uv check generated-drift` passes. Host:
+  provenance, assurance, lint, license, format, workflows, mvp-reachability,
+  go vet/test pass.
+
 ### M36E.1 — Ed25519 on HACL* Hacl_Ed25519 with our small-order refusal (D06-C, 2026-12-15)
 - Compatibility check (pass): HACL*'s verify is RFC 8032 5.1.7 cofactorless
   and refuses y >= p, x = 0 with the sign bit (RFC 8032 5.1.3 step 4, the

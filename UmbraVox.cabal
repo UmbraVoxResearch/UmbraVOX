@@ -95,6 +95,7 @@ library
     UmbraVox.Crypto.Poly1305
     UmbraVox.Crypto.ChaChaPoly
     UmbraVox.Crypto.MLKEM
+    UmbraVox.Crypto.MLKEM.Types
     UmbraVox.Crypto.ConstantTime
     UmbraVox.Crypto.BIP39
     -- Signal protocol core (pure transforms; WASM-eligible)

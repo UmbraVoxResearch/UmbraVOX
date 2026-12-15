@@ -18,10 +18,11 @@ import Data.Bits (shiftR, shiftL, (.&.), (.|.), xor, testBit)
 import qualified Data.ByteString as BS
 import Data.ByteString (ByteString)
 import Data.Char (digitToInt, isDigit)
-import Data.List (intercalate, foldl')
+import Data.List (intercalate)
 import Data.Word (Word8)
-import UmbraVox.Crypto.HMAC (hmacSHA256)
-import UmbraVox.Crypto.HKDF (hkdfSHA256Expand)
+import System.IO.Unsafe (unsafePerformIO)
+import qualified UmbraVox.Crypto.Generated.FFI.HKDF as HKDFFFI
+import qualified UmbraVox.Crypto.Generated.FFI.HMAC as HMACFFI
 
 -- | Generate a 60-digit safety number from two public keys.
 --
@@ -42,6 +43,15 @@ generateSafetyNumber ours theirs =
         digits   = map byteToDigit (BS.unpack expanded)
     in take 60 digits
   where
+    -- HMAC-SHA-256 and HKDF-Expand on the runtime path (HACL* through the
+    -- generated bindings).  Until 2026-12-15 this called the Haskell
+    -- references UmbraVox.Crypto.HMAC/.HKDF, which are oracles (D06-C: no
+    -- production crypto from the references; TODO M36D.PROV).  The safety
+    -- number stays a pure function: both C functions are deterministic with
+    -- no observable effect (the precedent of UmbraVox.Crypto.ChaChaPoly,
+    -- M38.4.1).  The inputs are public keys.
+    hmacSHA256 k m = unsafePerformIO (HMACFFI.hmacSHA256 k m)
+    hkdfSHA256Expand p i n = unsafePerformIO (HKDFFFI.hkdfSHA256Expand p i n)
     byteToDigit :: Word8 -> Char
     byteToDigit w = toEnum (fromEnum '0' + fromIntegral w `mod` 10)
 
@@ -207,7 +217,7 @@ numericModeBits digits =
 -- | Encode groups of 3/2/1 digits into 10/7/4 bits respectively.
 encodeNumericGroups :: String -> [Bool]
 encodeNumericGroups [] = []
-encodeNumericGroups ds
+encodeNumericGroups ds@(d0:_)
     | length ds >= 3 =
         let (grp, rest) = splitAt 3 ds
             val = safeReadInt grp
@@ -215,10 +225,7 @@ encodeNumericGroups ds
     | length ds == 2 =
         let val = safeReadInt ds
         in intToBits 7 val
-    | otherwise =
-        case ds of
-            (d:_) -> intToBits 4 (if isDigit d then digitToInt d else 0)
-            []    -> []
+    | otherwise = intToBits 4 (if isDigit d0 then digitToInt d0 else 0)
 
 -- | Safely parse a numeric string, returning 0 on failure.
 safeReadInt :: String -> Int

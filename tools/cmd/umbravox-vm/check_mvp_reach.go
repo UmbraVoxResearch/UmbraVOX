@@ -46,6 +46,15 @@ var mvpUnreachableModules = map[string]string{
 	// out through it.
 	"UmbraVox.Crypto.Ed25519":    "D06-C M36E.1: the Ed25519 reference is an oracle; the runtime is Hacl_Ed25519",
 	"UmbraVox.Crypto.Curve25519": "D06-C M36E.2: the X25519 reference is an oracle; the runtime is Hacl_Curve25519_51",
+	// The hash, MAC and KEM references are oracles too (D06-C, TODO
+	// M36D.PROV): the Noise handshake hash and the safety numbers called
+	// the first three, and the ML-KEM key types lived in the ML-KEM
+	// reference, until 2026-12-15.  Keccak, SHA-512 and HMAC are reached
+	// only through these and so stay out with them.
+	"UmbraVox.Crypto.SHA256": "D06-C: the SHA-256 reference is an oracle; the runtime is our extracted C",
+	"UmbraVox.Crypto.HMAC":   "D06-C: the HMAC reference is an oracle; the runtime is Hacl_HMAC",
+	"UmbraVox.Crypto.HKDF":   "D06-C: the HKDF reference is an oracle; the runtime is Hacl_HKDF",
+	"UmbraVox.Crypto.MLKEM":  "D06-C T13: the ML-KEM-768 reference is an oracle; the runtime is mlkem-native",
 }
 
 var hsImportRe = regexp.MustCompile(`^import\s+(?:\{-#\s*SOURCE\s*#-\}\s+)?(?:safe\s+)?(?:qualified\s+)?(?:"[^"]*"\s+)?([A-Z][A-Za-z0-9_']*(?:\.[A-Z][A-Za-z0-9_']*)*)`)

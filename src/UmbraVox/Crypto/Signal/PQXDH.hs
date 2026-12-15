@@ -43,7 +43,7 @@ import qualified UmbraVox.Crypto.Generated.FFI.Ed25519Extended as Ed25519FFI
 import qualified UmbraVox.Crypto.Generated.FFI.HKDF as HKDFFFI
 import qualified UmbraVox.Crypto.Generated.FFI.SHA256 as SHA256FFI
 import qualified UmbraVox.Crypto.Generated.FFI.X25519 as X25519FFI
-import UmbraVox.Crypto.MLKEM (MLKEMEncapKey(..), MLKEMDecapKey(..), MLKEMCiphertext(..))
+import UmbraVox.Crypto.MLKEM.Types (MLKEMEncapKey(..), MLKEMDecapKey(..), MLKEMCiphertext(..))
 import qualified UmbraVox.Crypto.Generated.FFI.MLKEM768 as MLKEMFFI
 import UmbraVox.Crypto.SecureBytes (toByteString)
 import UmbraVox.Crypto.Signal.X3DH (KeyPair(..), IdentityKey(..), generateKeyPair)

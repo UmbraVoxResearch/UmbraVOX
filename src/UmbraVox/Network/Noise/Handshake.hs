@@ -25,13 +25,14 @@ module UmbraVox.Network.Noise.Handshake
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
 import Data.Word (Word32)
+import System.IO.Unsafe (unsafePerformIO)
 
 import UmbraVox.App.Defaults (maxFrameSize)
 import UmbraVox.Crypto.ChaChaPoly (chachaPolyEncrypt, chachaPolyDecrypt)
 import qualified UmbraVox.Crypto.Generated.FFI.HKDF as HKDFFFI
 import qualified UmbraVox.Crypto.Generated.FFI.X25519 as X25519FFI
+import qualified UmbraVox.Crypto.Generated.FFI.SHA256 as SHA256FFI
 import UmbraVox.Crypto.Random (randomBytes)
-import UmbraVox.Crypto.SHA256 (sha256)
 import UmbraVox.Network.Noise.State
     ( NoiseState(..)
     , prologue
@@ -294,6 +295,18 @@ initCK = initHash
 -- | Mix data into the handshake hash: h = SHA256(h || data).
 mixHash :: ByteString -> ByteString -> ByteString
 mixHash !h !dat = sha256 (h <> dat)
+
+-- | SHA-256 on the runtime path: our extracted C through the generated
+-- binding (UmbraVox.Crypto.Generated.FFI.SHA256).  Until 2026-12-15 this
+-- module called the Haskell reference UmbraVox.Crypto.SHA256, an oracle
+-- (D06-C: no production crypto from the references; TODO M36D.PROV).  The
+-- pure interface stays: the C function is a deterministic function of its
+-- input with no observable effect, so 'unsafePerformIO' is sound here, and
+-- NOINLINE keeps GHC from duplicating or floating the call (the precedent
+-- of UmbraVox.Crypto.ChaChaPoly, M38.4.1).
+sha256 :: ByteString -> ByteString
+sha256 msg = unsafePerformIO (SHA256FFI.sha256 msg)
+{-# NOINLINE sha256 #-}
 
 -- | Derive new chaining key and encryption key from a DH result.
 -- ck', k = HKDF(ck, dh_result)

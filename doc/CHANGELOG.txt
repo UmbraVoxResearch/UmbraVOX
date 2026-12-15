@@ -1,3 +1,12 @@
+No shipped code calls the Haskell reference hash, MAC or KEM (M36D.PROV; 2026-12-15; UNRELEASED)
+- The Noise handshake hash uses our extracted SHA-256 and the safety numbers HACL*'s
+  HMAC/HKDF through the generated bindings (both called the Haskell references before);
+  suites noise and safety-number compare them with the references.
+- The ML-KEM key types moved to UmbraVox.Crypto.MLKEM.Types, so the runtime binding no
+  longer pulls the Haskell ML-KEM into the executables.
+- mvp-reachability now also excludes the SHA-256, HMAC, HKDF and ML-KEM references.
+- Fixed warnings in QRCode.hs and its test that a recompile exposed.
+
 Ed25519 on portable HACL* (M36E.1; 2026-12-15; UNRELEASED)
 - D06-C: the runtime Ed25519 is HACL*'s Hacl_Ed25519 behind the own adapter
   csrc/hacl/bridge_ed25519.c, which refuses small-order public keys and R (M23.4.1)

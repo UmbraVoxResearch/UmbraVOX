@@ -22,7 +22,7 @@ foreign imports of `src/UmbraVox/Crypto/Generated/FFI/*.hs` and the library's
 
 | Primitive | Runtime code | Assurance of that code |
 |---|---|---|
-| SHA-256 | **ours**: `csrc/extracted/Impl_SHA256_Api.c` (adapter `sha256.c`) for `sha256_hash`; also HACL*'s inside HMAC/HKDF and the Haskell reference in the Noise handshake hash and safety numbers | ours: Low* proved equal to `Spec.SHA256` by the F* gate; extracted by KaRaMeL; not reviewed |
+| SHA-256 | **ours**: `csrc/extracted/Impl_SHA256_Api.c` (adapter `sha256.c`) for `sha256_hash`; also HACL*'s inside HMAC/HKDF (the Noise handshake hash and the safety numbers called the Haskell reference until 2026-12-15) | ours: Low* proved equal to `Spec.SHA256` by the F* gate; extracted by KaRaMeL; not reviewed |
 | AES-256-GCM | **ours**: `csrc/extracted/Impl_AES256GCM_Api.c` (adapter `aesgcm.c`) | Low* proved against the spec (nine modules); extracted; not reviewed |
 | SHA-512 | HACL* `Hacl_Hash_SHA2.c` via `csrc/hacl/bridge_sha512.c` | third-party verified C, interim |
 | ChaCha20, Poly1305, ChaCha20-Poly1305 | HACL* portable C (`Hacl_Chacha20.c`, `Hacl_MAC_Poly1305.c`, `Hacl_AEAD_Chacha20Poly1305.c`; no EverCrypt dispatch, no SIMD units since M36E.3) via `csrc/hacl/bridge_*.c` | third-party verified C, interim |
@@ -61,10 +61,11 @@ foreign imports of `src/UmbraVox/Crypto/Generated/FFI/*.hs` and the library's
   runtime code of the VRF (with the Haskell Ed25519 group code and SHA-512
   inside it), which no MVP executable reaches (T14).  It was Ed25519's runtime
   code until M36E.1; `./uv check mvp-reachability` now fails if a shipped
-  executable imports the Ed25519 or X25519 reference.  It is also called directly at runtime for
-  public data: SHA-256 in the Noise handshake hash
-  (`Network/Noise/Handshake.hs`) and HMAC/HKDF-SHA-256 in the safety numbers
-  (`Protocol/QRCode.hs`) (TODO M36D.PROV).
+  executable imports the Ed25519, X25519, SHA-256, HMAC, HKDF or ML-KEM
+  reference (Keccak and SHA-512 are reached only through those).  Until 2026-12-15 it
+  was also called directly at runtime for public data (SHA-256 in the Noise
+  handshake hash, HMAC/HKDF-SHA-256 in the safety numbers); those callers now
+  use the generated bindings (TODO M36D.PROV).
 
 ### Target architecture (post-M36B)
 
@@ -240,14 +241,15 @@ the CryptoGen-generated FFI module imports (`<prim>_hash`, `<prim>_link_probe`,
    our own extraction after the MVP.  ML-KEM-768
    (audit finding M3) moved to mlkem-native under T13; that closes M3 once
    the VM build and the suites above pass on it (TODO M36E.8).
-2. Three SHA-256 implementations run: direct `sha256_hash` callers use the
-   extracted C, HMAC and HKDF use HACL*'s internal SHA-256, and the Noise
-   handshake hash and the safety numbers call the Haskell reference (public
-   data).  Closed by M36B.6/M36B.7 and by moving those callers to the FFI
-   path (M36D.PROV).
-3. SHA-512, ChaCha20, Poly1305, Keccak, HMAC, HKDF and X25519 run third-party
-   HACL* C (X25519 since M36E.2; before it, field code of unverified origin
-   labelled fiat-crypto). Under D06-C (2026-12-15) portable HACL* is their
+2. Two SHA-256 implementations run: direct `sha256_hash` callers (since
+   2026-12-15 also the Noise handshake hash, which called the Haskell
+   reference before) use the extracted C, and HMAC and HKDF (also in the
+   safety numbers, which called the Haskell HMAC/HKDF before) use HACL*'s
+   internal SHA-256.  Closed by M36B.6/M36B.7.
+3. SHA-512, ChaCha20, Poly1305, Keccak, HMAC, HKDF, X25519 and Ed25519 run
+   third-party HACL* C (X25519 since M36E.2; before it, field code of
+   unverified origin labelled fiat-crypto; Ed25519 since M36E.1; before it,
+   the Haskell reference). Under D06-C (2026-12-15) portable HACL* is their
    MVP runtime, and it still lacks what D06-C requires of it: the
    independent non-HACL* oracle suites (X25519 has one, `oracle-x25519`)
    and the provenance role that requires them (M36E.4); the T10 ledger entries (M36E.5) are

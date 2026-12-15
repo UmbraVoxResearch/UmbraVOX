@@ -73,9 +73,9 @@ the revision of 2026-12-14:
   a test oracle only.  SHA-256 is the second charter primitive with the
   D06-B chain; see the new row *SHA-256 (runtime)* for what is and is not
   established.  HMAC, HKDF and SHA-512 still run on HACL* (HMAC and HKDF with
-  HACL*'s own SHA-256), and the Noise handshake hash and the safety numbers
-  still call the Haskell SHA-256/HMAC/HKDF directly (public data; TODO
-  M36D.PROV).
+  HACL*'s own SHA-256).  The Noise handshake hash and the safety numbers
+  called the Haskell SHA-256/HMAC/HKDF directly (public data) until a later
+  change the same day moved them to the generated bindings (TODO M36D.PROV).
 - Every FFI wrapper of the C cryptography passed `ByteString` lengths to
   `uint32_t` with `fromIntegral`, which wraps modulo 2^32 (an input of
   2^32 + k bytes was processed as its first k bytes).  `len32`

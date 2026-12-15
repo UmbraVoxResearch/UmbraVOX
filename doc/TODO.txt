@@ -1072,11 +1072,21 @@ See: doc/IMPLEMENTATION-PLAN.md, doc/PROJECT-CHARTER.md
              csrc/extracted/README.md; CRYPTO-EXTRACTION.md status line ("other eleven are not
              extracted"); suite differential-hacl-vs-cryptogen compares the hand-written Haskell
              with the runtime FFI (neither HACL* nor CryptoGen C any more)
-       - [ ] three SHA-256 implementations run in the shipped binaries: direct sha256_hash
+       - [x] three SHA-256 implementations run in the shipped binaries: direct sha256_hash
              callers use the extracted C, HMAC/HKDF use HACL*'s internal SHA-256, and the
              Haskell reference runs in the Noise handshake hash (Network/Noise/Handshake.hs)
              and, with the Haskell HMAC/HKDF, in the safety numbers (Protocol/QRCode.hs).  Public
              data in both, but every runtime caller must reach the FFI path: move them
+             Done 2026-12-15: both call the generated bindings (extracted SHA-256; HACL*
+             HMAC/HKDF) behind their unchanged pure interfaces; suites noise and safety-number
+             compare them with the references. Two SHA-256 codes remain (extracted C; HACL*'s
+             inside HMAC/HKDF) until M36B.6/M36B.7. UmbraVox.Crypto.MLKEM (and Keccak through
+             it) was reachable too, imported by Protocol/Handshake.hs, Signal/PQXDH.hs and the
+             runtime binding FFI.MLKEM768 for the key and ciphertext newtypes only; they moved to
+             UmbraVox.Crypto.MLKEM.Types (re-exported by the reference). ./uv check
+             mvp-reachability now excludes the SHA-256, HMAC, HKDF and ML-KEM references as
+             well as Ed25519 and X25519 (Keccak and SHA-512 are reached only through them);
+             the AES-256 block function (FFI.AES256) remains Haskell (M36B.12)
        - [ ] the Haskell SHA-512 runs inside the Haskell Ed25519/VRF/stealth code (secret key
              hashing in Ed25519 signing) until M36B.9/M36B.11
        - [ ] charter Stage 5: the c-sources switch came before the independent expert review

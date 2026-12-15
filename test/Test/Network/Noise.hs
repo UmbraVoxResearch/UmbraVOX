@@ -17,6 +17,8 @@ import UmbraVox.Network.Noise
     , noiseHandshakeInitiator, noiseHandshakeResponder
     , noiseEncrypt, noiseDecrypt
     )
+import qualified UmbraVox.Crypto.SHA256 as ReferenceSHA256
+import UmbraVox.Network.Noise.Handshake (mixHash)
 import UmbraVox.Network.Transport.Loopback (newLoopbackPair)
 import UmbraVox.Network.TransportClass (AnyTransport(..))
 
@@ -27,6 +29,7 @@ runTests = do
         [ testHandshakeRoundTrip
         , testEncryptDecryptRoundTrip
         , testWrongKeyFails
+        , propMixHashMatchesReference
         ]
     let passed = length (filter id results)
         total  = length results
@@ -126,3 +129,14 @@ testWrongKeyFails = do
             Nothing -> True
             Just _  -> False
     assertEq "wrong key fails decryption" True rejected
+
+-- | The handshake hash runs the extracted SHA-256 since 2026-12-15 (it called
+-- the Haskell reference before); it must equal the reference on random
+-- chaining values and data, including empty data.
+propMixHashMatchesReference :: IO Bool
+propMixHashMatchesReference =
+    checkProperty "mixHash = SHA-256(h || data) by the Haskell reference (200 random inputs)" 200 $ \g ->
+        let (h, g1) = nextBytes 32 g
+            (n, g2) = nextWord32 g1
+            (d, _)  = nextBytes (fromIntegral (n `mod` 200)) g2
+        in mixHash h d == ReferenceSHA256.sha256 (h <> d)

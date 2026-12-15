@@ -5,12 +5,9 @@
 -- dimensions.
 module Test.Protocol.QRCode (runTests) where
 
-import qualified Data.ByteString as BS
-
 import Test.Util
 import UmbraVox.Protocol.QRCode
     ( generateSafetyNumber
-    , renderSafetyNumber
     , renderFingerprint
     , generateQRCode
     )

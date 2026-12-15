@@ -40,6 +40,8 @@ import Data.Word (Word8)
 
 import UmbraVox.Crypto.ConstantTime (constantEq)
 import UmbraVox.Crypto.Keccak (sha3_256, sha3_512, shake128, shake256)
+import UmbraVox.Crypto.MLKEM.Types
+    ( MLKEMEncapKey(..), MLKEMDecapKey(..), MLKEMCiphertext(..) )
 
 {-# WARNING mlkemKeyGen
     "Variable-time: GHC Integer arithmetic is not constant-time. Decapsulation key \
@@ -76,17 +78,8 @@ _DV = 4
 -- Public types
 ------------------------------------------------------------------------
 
--- | Encapsulation key (1184 bytes).
-newtype MLKEMEncapKey = MLKEMEncapKey ByteString
-    deriving newtype (Eq, Show)
-
--- | Decapsulation key (2400 bytes).
-newtype MLKEMDecapKey = MLKEMDecapKey ByteString
-    deriving newtype (Eq, Show)
-
--- | Ciphertext (1088 bytes).
-newtype MLKEMCiphertext = MLKEMCiphertext ByteString
-    deriving newtype (Eq, Show)
+-- MLKEMEncapKey, MLKEMDecapKey and MLKEMCiphertext are defined in
+-- UmbraVox.Crypto.MLKEM.Types (no implementation) and re-exported here.
 
 ------------------------------------------------------------------------
 -- Polynomial type and basic arithmetic
