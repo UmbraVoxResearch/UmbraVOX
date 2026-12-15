@@ -76,7 +76,10 @@ No entry is assurance by itself; the release gate is
   `plugin-registry` (the last two findings below, fixed and re-run with no
   warning in the rebuilt modules); the 20 include `aes`, `curve25519`, `vrf`, `gcm`, `noise`, `dht`,
   `differential`, `codegen`, `tui-render`, `tui-input`, `tui-paths`.
-  No regression gate yet (TODO M40.71b).
+  **Regression gate:** `./uv build` now fails when its build log holds a
+  GHC warning (`cabalBuildStep`); Go tests run the step against a fake
+  cabal (clean, warning, error); a real `./uv build` passed with it.  The
+  builds of `./uv test`, `check` and `verify` are not covered (TODO).
 - **Finding (M40.71b): the reachability gate did not guard the AES, GCM and
   Poly1305 references.**  The shipped executables reach none of them (import
   closure computed), but nothing enforced it, although AGENTS.md forbids the

@@ -118,8 +118,13 @@ Before the MVP (R3):
            per path and had no cycle check (non-termination on a cyclic registry); now
            each id once and a cycle is refused with its path; plugin-registry asserts the
            exact set its comment claimed, transport-edge the two receives it ignored
-       [ ] a gate so it cannot regress (a full-build warning count; incremental logs do
-           not show it)
+       [x] regression gate: ./uv build fails when the build log holds a GHC warning
+           (cabalBuildStep; an incremental build compiles exactly the changed modules,
+           where a new warning appears); Go tests run the step against a fake cabal
+           (clean passes, a warning fails, an error keeps cabal's status); real
+           ./uv build green with it (2026-12-15)
+       [ ] not covered: the builds of ./uv test, check and verify, and codegen's own
+           compile before the logged build (M40.71)
        [ ] PcapVerify measures entropy over the 16-bit groups tcpdump -xx prints (up to
            16 bits per token) against a 7.5 bits/byte threshold, and skips the first hex
            line of every packet; both need review before its PASS is used as evidence

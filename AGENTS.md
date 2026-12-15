@@ -610,7 +610,7 @@ Uses own crypto with Signal params — no libsignal dependency.
 
 ## Conventions
 
-- **Zero warnings**: `cabal build all` clean
+- **Zero warnings**: `cabal build all` clean on a full build; `./uv build` fails on any GHC warning in the modules it compiles (M40.71b)
 - **Zero Admitted**: all Coq files
 - **No Co-Authored-By**: never add attribution to commits
 - **VM isolation**: never compile on host

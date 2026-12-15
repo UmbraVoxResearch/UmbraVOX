@@ -133,6 +133,9 @@ patchelf --set-rpath /app/lib /output/runtime/bin/umbravox`
 // block of the full log: with a parallel build the error can come long before
 // the last 40 lines, which then show only "Failed to build".  The build's own
 // exit status is the step's status (it needs set -e; no pipe decides it).
+// A GHC warning in any module the build compiled fails the step too (zero-
+// warning rule, M40.71b): an incremental build shows only the modules it
+// recompiled, which is exactly where a new warning appears.
 const cabalBuildStep = `cabal_rc=0
 cabal build all --enable-tests > /output/cabal-build.log 2>&1 || cabal_rc=$?
 tail -n 40 /output/cabal-build.log
@@ -140,6 +143,12 @@ if [ "$cabal_rc" -ne 0 ]; then
   echo "=== cabal build failed (exit $cabal_rc); error blocks of /output/cabal-build.log follow ==="
   awk '/(^|[^A-Za-z])error[:]|[Ee]rror: \[|^cabal: / { n = 30 } n > 0 { print FNR ": " $0; n-- }' /output/cabal-build.log
   exit "$cabal_rc"
+fi
+cabal_warn=$(grep -c 'warning: \[' /output/cabal-build.log || true)
+if [ "$cabal_warn" -ne 0 ]; then
+  echo "=== $cabal_warn compiler warning(s) in the modules this build compiled (zero-warning rule, M40.71b) ==="
+  awk '/warning: \[/ { n = 12 } n > 0 { print FNR ": " $0; n-- }' /output/cabal-build.log
+  exit 1
 fi`
 
 // runTest handles: uv test [SUITE] [--list] [--direct]
