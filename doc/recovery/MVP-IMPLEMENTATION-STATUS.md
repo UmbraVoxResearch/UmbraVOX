@@ -62,6 +62,50 @@ No entry is assurance by itself; the release gate is
   with exit 64 and the strict message.  The installed-package check of
   AT-10 stays open: release packaging is blocked by design until its gates
   are met.
+- **Finding (M40.71b, 2026-12-15): a full build printed about 350
+  warnings.**  The cold dev build (12:00) and the strict build each showed
+  them: 306 deprecations from uses of the WARNING-tagged references, 45
+  ordinary lint warnings.  Every "0 warnings" before counted an incremental
+  build.  **Fix:** at each source, the generated wrappers through CryptoGen
+  (`hsWarnedReferenceWrappers`, `ffiWarnedReferenceWrappers`; the VRF
+  parameter `pi` renamed); the reference modules that are oracles or
+  excluded silence the expected warnings module-wide with the reason, as
+  `Relay` does.  **Verified (dev VM):** `codegen --check` no drift; a full
+  build in a fresh build directory: 0 warnings, 0 errors; of 22 suites run
+  on it, 20 passed and two failed, `tools-pcap-verify` and
+  `plugin-registry` (the last two findings below, fixed and re-run with no
+  warning in the rebuilt modules); the 20 include `aes`, `curve25519`, `vrf`, `gcm`, `noise`, `dht`,
+  `differential`, `codegen`, `tui-render`, `tui-input`, `tui-paths`.
+  No regression gate yet (TODO M40.71b).
+- **Finding (M40.71b): the reachability gate did not guard the AES, GCM and
+  Poly1305 references.**  The shipped executables reach none of them (import
+  closure computed), but nothing enforced it, although AGENTS.md forbids the
+  pure-Haskell GCM as a production fallback.  **Fix:** the three are in
+  `mvpUnreachableModules` (12 modules).  **Verified (host):**
+  `check mvp-reachability` passes; with `import UmbraVox.Crypto.GCM ()`
+  added to the client it fails naming GCM and AES (restored after); Go
+  tests pass.
+- **Finding (M40.71b): the traffic verifier passed checks it could not
+  run.**  `Tools.PcapVerify` (`umbravox verify-traffic`, `vm-forensics`)
+  printed SKIP and returned success for a missing evidence directory, no
+  capture files, a tcpdump failure, a capture without payload or nonce
+  candidates; with tcpdump absent it aborted with an exception.
+  **Vulnerability:** a PASS could mean nothing was verified (fail-closed
+  rule, UVX-SEC-001).  No current gate calls it.  **Fix:** each of those is
+  a failure with a FAIL line; tcpdump that cannot start is a failed run.
+  **Verified (dev VM):** new suite `tools-pcap-verify` (unreadable capture:
+  plaintext, entropy and nonce checks each fail).  Its entropy measure and
+  packet slicing need review before its PASS is evidence (TODO M40.71b).
+- **Finding (M40.71b): the plugin resolver repeated dependencies and had no
+  cycle check.**  `resolveEnable "key-persistence"` listed `file-io` three
+  times; a cyclic registry would recurse forever.  The test claimed "exactly
+  the plugin + its transitive deps" but computed the expected set without
+  comparing it (an unused-binding warning).  **Fix:** each id once, in
+  first-visit order; a cycle is a Left with its path.  **Verified (dev
+  VM):** `plugin-registry` (exact set, diamond, cycle, missing dependency),
+  `app-startup`, `tui-sim-settings-edge`, `tui-sim-dialogs`, `tui-actions`,
+  `tui-sim-runtime`, `mvp-gate`, `transport-edge` (now asserting the two
+  receives it ignored) pass.
 
 ### MVP-ID-01/02 — identity, pins, contacts, encrypted store
 - `src/UmbraVox/Identity/Pin.hs` (new): full fingerprint

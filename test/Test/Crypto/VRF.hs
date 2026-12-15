@@ -1,4 +1,6 @@
 -- SPDX-License-Identifier: Apache-2.0
+-- Test-only oracle/attack-input use of WARNING-annotated reference primitives; not production.
+{-# OPTIONS_GHC -Wno-deprecations #-}
 -- | VRF test suite: ECVRF-ED25519-SHA512-ELL2 (RFC 9381)
 --
 -- Tests: RFC 9381 Appendix A.2 known-answer vectors (M21.1.1),

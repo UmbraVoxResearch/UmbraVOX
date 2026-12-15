@@ -1,4 +1,6 @@
 -- SPDX-License-Identifier: Apache-2.0
+-- Test-only oracle/attack-input use of WARNING-annotated reference primitives; not production.
+{-# OPTIONS_GHC -Wno-deprecations #-}
 -- | Stealth address test suite.
 --
 -- Tests key generation, deriveStealthAddress/scanForPayment round-trip,

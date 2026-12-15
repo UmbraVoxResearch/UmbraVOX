@@ -1,4 +1,6 @@
 -- SPDX-License-Identifier: Apache-2.0
+-- Test-only oracle/attack-input use of WARNING-annotated reference primitives; not production.
+{-# OPTIONS_GHC -Wno-deprecations #-}
 -- | ML-KEM-768 three ways (decision T13, TODO M36E.8): the runtime binding
 -- UmbraVox.Crypto.Generated.FFI.MLKEM768 (mlkem-native's portable C with
 -- HACL*'s SHA-3), PQClean ml-kem-768/clean (commit 202a8f96,

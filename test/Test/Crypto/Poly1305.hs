@@ -1,4 +1,6 @@
 -- SPDX-License-Identifier: Apache-2.0
+-- Test-only oracle/attack-input use of WARNING-annotated reference primitives; not production.
+{-# OPTIONS_GHC -Wno-deprecations #-}
 -- | Poly1305 test suite: RFC 8439 Section 2.5.2 KAT vector.
 module Test.Crypto.Poly1305 (runTests) where
 

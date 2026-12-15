@@ -1,4 +1,6 @@
 -- SPDX-License-Identifier: Apache-2.0
+-- Test-only oracle/attack-input use of WARNING-annotated reference primitives; not production.
+{-# OPTIONS_GHC -Wno-deprecations #-}
 -- | RFC 8032 Section 7.1 test vectors for Ed25519.
 --
 -- All five test vectors from RFC 8032 §7.1 are included.

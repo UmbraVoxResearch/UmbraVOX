@@ -1,6 +1,9 @@
 -- SPDX-License-Identifier: Apache-2.0
 -- | Auto-generated FFI bridge bindings by CryptoGen. DO NOT EDIT.
 {-# LANGUAGE ForeignFunctionInterface #-}
+-- Wraps a WARNING-tagged variable-time reference (an oracle, not production);
+-- its deprecation warnings are expected here (M40.71b).
+{-# OPTIONS_GHC -Wno-deprecations #-}
 module UmbraVox.Crypto.Generated.FFI.VRF
     ( ffiLinked
     , vrfProve
@@ -22,6 +25,6 @@ vrfProve sk alpha = do
     pure (Reference.vrfProve sk alpha)
 
 vrfVerify :: ByteString -> ByteString -> ByteString -> IO (Maybe ByteString)
-vrfVerify pk alpha pi = do
+vrfVerify pk alpha proof = do
     _ <- c_vrf_link_probe
-    pure (Reference.vrfVerify pk alpha pi)
+    pure (Reference.vrfVerify pk alpha proof)

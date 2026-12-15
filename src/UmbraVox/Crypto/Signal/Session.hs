@@ -21,7 +21,7 @@ import qualified Data.Sequence as Seq
 import Data.Word (Word8, Word32, Word64)
 
 import UmbraVox.Crypto.Signal.DoubleRatchet (RatchetState(..))
-import UmbraVox.Crypto.SecureBytes (SecureBytes, fromByteString, toByteString)
+import UmbraVox.Crypto.SecureBytes (fromByteString, toByteString)
 import UmbraVox.Protocol.Encoding (putWord32BE, getWord32BE, putWord64BE)
 
 ------------------------------------------------------------------------

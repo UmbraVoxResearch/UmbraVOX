@@ -236,5 +236,6 @@ lookupNode rt nid = do
 -- | Replace the element at index @i@ in a list.
 replaceAt :: Int -> a -> [a] -> [a]
 replaceAt i x xs =
-    let (before, _:after) = splitAt i xs
-    in before ++ (x : after)
+    case splitAt i xs of
+        (before, _ : after) -> before ++ (x : after)
+        (_, [])             -> xs   -- index out of range: unchanged

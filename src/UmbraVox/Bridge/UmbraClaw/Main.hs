@@ -49,7 +49,6 @@ import System.IO
 
 import UmbraVox.Bridge.UmbraClaw.Session
     ( UmbraClawSession(..)
-    , SessionError(..)
     , AuthState(..)
     , UmbraClawContact(..)
     , initSession

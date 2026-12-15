@@ -19,6 +19,7 @@ import System.Directory (createDirectoryIfMissing,
                          removeDirectoryRecursive)
 import System.Posix.Files (setFileMode)
 import Test.Util (assertEq, getProjectTmpDir)
+import UmbraVox.Plugin.Types (PluginDef(..), PluginType(..), emptyRegistry, registerPlugin)
 import UmbraVox.Plugin.Registry
     ( defaultPersistencePlugins
     , resolveEnable
@@ -45,6 +46,7 @@ runTests = do
         , testResolveEnableFullPersistence
         , testResolveDisableFullPersistence
         , testResolveEnableNoDeps
+        , testResolveEnableDiamondAndCycle
         -- M17.6.5: Plugin enable/disable round-trip tests
         , testEnableDisableRoundTrip
         , testResolveEnableDisableRoundTrip
@@ -139,7 +141,7 @@ testResolveEnableKeyPersistenceAllDeps = do
             putStrLn $ "  FAIL: resolveEnable returned Left: " ++ err
             pure False
         Right ids -> do
-            let expected = sort ["key-persistence", "file-io", "atomic-write", "ratchet-persistence"]
+            let expected = sort ["key-persistence", "file-io", "atomic-write", "ratchet-persistence"] :: [String]
                 actual   = sort ids
             -- The resolved set must contain exactly the plugin + its transitive deps
             a <- assertEq "M17.6.3 key-persistence: file-io included"
@@ -160,7 +162,9 @@ testResolveEnableKeyPersistenceAllDeps = do
                     True (pluginEnabled "ratchet-persistence" reg')
             h <- assertEq "M17.6.3 key-persistence: key-persistence enabled in registry"
                     True (pluginEnabled "key-persistence" reg')
-            pure (and [a, b, c, d, e, f, g, h])
+            i <- assertEq "M17.6.3 key-persistence: resolved set is exactly the plugin and its deps"
+                    expected actual
+            pure (and [a, b, c, d, e, f, g, h, i])
 
 -- | Disable file-io and verify that key-persistence would be auto-disabled
 -- (it is a dependent, reported by resolveDisable).  Then actually disable
@@ -361,3 +365,21 @@ testValidateManifestPathTraversal =
     case validateManifestPath "plugins/../../../etc/passwd" of
         Left _   -> assertEq "M27.6.19 validateManifestPath: traversal rejected" True True
         Right () -> assertEq "M27.6.19 validateManifestPath: should reject '..'" True False
+
+-- | M40.71b: a dependency shared by two branches is listed once, and a
+-- dependency cycle is refused with its path instead of never terminating.
+testResolveEnableDiamondAndCycle :: IO Bool
+testResolveEnableDiamondAndCycle = do
+    let plugin i ds = PluginDef i FunctionPlugin ds "" False
+        diamond = foldr registerPlugin emptyRegistry
+            [plugin "top" ["left", "right"], plugin "left" ["base"], plugin "right" ["base"], plugin "base" []]
+        cyclic = foldr registerPlugin emptyRegistry
+            [plugin "a" ["b"], plugin "b" ["c"], plugin "c" ["a"]]
+        dangling = foldr registerPlugin emptyRegistry [plugin "x" ["missing"]]
+    a <- assertEq "diamond: each id once, target first"
+            (Right ["top", "left", "base", "right"]) (resolveEnable "top" diamond)
+    b <- assertEq "cycle refused with its path"
+            (Left "dependency cycle: a -> b -> c -> a") (resolveEnable "a" cyclic)
+    c <- assertEq "missing dependency refused"
+            (Left "dependency missing: Unknown plugin: missing") (resolveEnable "x" dangling)
+    pure (a && b && c)

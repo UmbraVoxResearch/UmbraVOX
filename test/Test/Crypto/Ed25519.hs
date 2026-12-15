@@ -1,4 +1,6 @@
 -- SPDX-License-Identifier: Apache-2.0
+-- Test-only oracle/attack-input use of WARNING-annotated reference primitives; not production.
+{-# OPTIONS_GHC -Wno-deprecations #-}
 -- | Ed25519 test suite: RFC 8032 KAT vectors + edge cases + property/fuzz tests.
 module Test.Crypto.Ed25519 (runTests) where
 

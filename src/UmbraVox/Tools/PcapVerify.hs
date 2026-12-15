@@ -3,13 +3,23 @@
 --
 -- Analyzes captured network traffic to verify that no plaintext
 -- message content appears on UmbraVOX messaging ports.
+--
+-- Finding (M40.71b, 2026-12-15): every check passed when it could not run:
+-- a missing evidence directory, no capture files, tcpdump missing or
+-- failing, a capture without payload bytes and one without nonce candidates
+-- all printed SKIP and counted as a pass, so "PASS" could mean nothing was
+-- verified (AGENTS.md fail-closed rule, UVX-SEC-001).  Each of them now
+-- fails with a FAIL line naming what was not verified.
 module UmbraVox.Tools.PcapVerify
     ( verifyTrafficEncryption
     , analyzePcapFile
     , analyzeCiphertextEntropy
     , checkNonceUniqueness
+    , analyzeAndCheckEntropy
+    , checkAndReportNonces
     ) where
 
+import Control.Exception (IOException, try)
 import Data.Char (toLower)
 import Data.List (isInfixOf, nub)
 import qualified Data.Map.Strict as Map
@@ -18,6 +28,16 @@ import System.Exit (ExitCode(..))
 import System.FilePath ((</>), takeExtension)
 import System.IO (hPutStrLn, stderr)
 import System.Process (readProcessWithExitCode)
+
+-- | Run tcpdump.  A tcpdump that cannot be started (absent from PATH)
+-- raises an exception in 'readProcessWithExitCode'; it is reported as a
+-- failed run, so every caller fails closed instead of aborting.
+runTcpdump :: [String] -> IO (ExitCode, String, String)
+runTcpdump args = do
+    r <- try (readProcessWithExitCode "tcpdump" args "")
+    pure $ case r of
+        Left e -> (ExitFailure 127, "", show (e :: IOException))
+        Right x -> x
 
 ------------------------------------------------------------------------
 -- Forbidden plaintext strings
@@ -46,15 +66,15 @@ verifyTrafficEncryption = do
     exists <- doesDirectoryExist evidenceDir
     if not exists
         then do
-            hPutStrLn stderr "[PCAP] SKIP: evidence directory not found"
-            pure ExitSuccess
+            hPutStrLn stderr "[PCAP] FAIL: evidence directory build/evidence not found (nothing verified)"
+            pure (ExitFailure 1)
         else do
             entries <- listDirectory evidenceDir
             let pcaps = filter isPcap entries
             if null pcaps
                 then do
-                    hPutStrLn stderr "[PCAP] SKIP: no pcap files in build/evidence/"
-                    pure ExitSuccess
+                    hPutStrLn stderr "[PCAP] FAIL: no pcap files in build/evidence/ (nothing verified)"
+                    pure (ExitFailure 1)
                 else do
                     let paths = map (evidenceDir </>) pcaps
                     -- Phase 1: Plaintext leak check
@@ -83,7 +103,7 @@ analyzeAndCheckEntropy :: FilePath -> IO Bool
 analyzeAndCheckEntropy path = do
     result <- analyzeCiphertextEntropy path
     case result of
-        Nothing -> pure True  -- skip, not fail
+        Nothing -> pure False  -- no measurement is a failure (fail-closed)
         Just entropy
             | entropy >= 7.5 -> do
                 hPutStrLn stderr $ "[PCAP-ENTROPY] PASS: " ++ path
@@ -99,7 +119,9 @@ checkAndReportNonces :: FilePath -> IO Bool
 checkAndReportNonces path = do
     (total, unique, hasDups) <- checkNonceUniqueness path
     if total == 0
-        then pure True  -- no packets to check
+        then do
+            hPutStrLn stderr $ "[PCAP-NONCE] FAIL: " ++ path ++ " (no nonce candidates: nothing verified)"
+            pure False
         else if hasDups
             then do
                 hPutStrLn stderr $ "[PCAP-NONCE] FAIL: " ++ path
@@ -119,14 +141,14 @@ isPcap f = takeExtension f `elem` [".pcap", ".pcapng"]
 
 -- | Analyze a single pcap file for forbidden plaintext strings.
 -- Returns 'True' if no plaintext was found (clean), 'False' if leaks detected.
--- If tcpdump is not available, returns 'True' (skip, not fail).
+-- If tcpdump is not available or fails, returns 'False' (fail-closed).
 analyzePcapFile :: FilePath -> [String] -> IO Bool
 analyzePcapFile path forbidden = do
-    (ec, out, _err) <- readProcessWithExitCode "tcpdump" ["-r", path, "-A", "-nn", "-q"] ""
+    (ec, out, _err) <- runTcpdump ["-r", path, "-A", "-nn", "-q"]
     case ec of
         ExitFailure _ -> do
-            hPutStrLn stderr $ "[PCAP] SKIP: tcpdump failed or not available for " ++ path
-            pure True
+            hPutStrLn stderr $ "[PCAP] FAIL: tcpdump failed or not available for " ++ path
+            pure False
         ExitSuccess -> do
             let lower = map toLower out
                 hits  = filter (\s -> map toLower s `isInfixOf` lower) forbidden
@@ -147,16 +169,16 @@ analyzePcapFile path forbidden = do
 -- Shells out to tcpdump to extract hex payload, then computes byte frequency.
 analyzeCiphertextEntropy :: FilePath -> IO (Maybe Double)
 analyzeCiphertextEntropy path = do
-    (ec, out, _err) <- readProcessWithExitCode "tcpdump" ["-r", path, "-xx", "-nn", "-q"] ""
+    (ec, out, _err) <- runTcpdump ["-r", path, "-xx", "-nn", "-q"]
     case ec of
         ExitFailure _ -> do
-            hPutStrLn stderr $ "[PCAP-ENTROPY] SKIP: tcpdump failed for " ++ path
+            hPutStrLn stderr $ "[PCAP-ENTROPY] FAIL: tcpdump failed for " ++ path
             pure Nothing
         ExitSuccess -> do
             let hexBytes = concatMap extractHexBytes (lines out)
             if null hexBytes
                 then do
-                    hPutStrLn stderr $ "[PCAP-ENTROPY] SKIP: no payload bytes in " ++ path
+                    hPutStrLn stderr $ "[PCAP-ENTROPY] FAIL: no payload bytes in " ++ path
                     pure Nothing
                 else do
                     let entropy = shannonEntropy hexBytes
@@ -191,10 +213,10 @@ shannonEntropy tokens =
 -- Extracts the first 24 bytes of each UDP/TCP payload as the nonce candidate.
 checkNonceUniqueness :: FilePath -> IO (Int, Int, Bool)
 checkNonceUniqueness path = do
-    (ec, out, _err) <- readProcessWithExitCode "tcpdump" ["-r", path, "-xx", "-nn", "-q"] ""
+    (ec, out, _err) <- runTcpdump ["-r", path, "-xx", "-nn", "-q"]
     case ec of
         ExitFailure _ -> do
-            hPutStrLn stderr $ "[PCAP-NONCE] SKIP: tcpdump failed for " ++ path
+            hPutStrLn stderr $ "[PCAP-NONCE] FAIL: tcpdump failed for " ++ path
             pure (0, 0, False)
         ExitSuccess -> do
             -- Each packet dump starts with a timestamp line; collect nonce candidates
@@ -214,13 +236,10 @@ checkNonceUniqueness path = do
 -- Packet boundaries are lines that don't start with whitespace.
 splitPackets :: [String] -> [[String]]
 splitPackets [] = []
-splitPackets ls =
+splitPackets (hdr : ls') =
     let (pkt, rest) = span isHexLine (drop 1 ls')
     in (hdr : pkt) : splitPackets rest
   where
-    (hdr:ls') = case ls of
-        []    -> [""] -- shouldn't happen due to guard above
-        (h:t) -> h : t
     isHexLine s = case s of
         (' ':_)  -> True
         ('\t':_) -> True

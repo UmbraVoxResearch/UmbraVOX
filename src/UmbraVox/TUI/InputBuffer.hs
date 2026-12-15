@@ -212,7 +212,7 @@ displayColForCharCount :: Int -> String -> Int
 displayColForCharCount n = go 0 0
   where
     go acc _ [] = acc
-    go acc count xs
+    go acc count _
         | count >= n = acc
     go acc count (ch:rest) = go (acc + displayWidth [ch]) (count + 1) rest
 
@@ -220,7 +220,7 @@ charCountAtDisplayCol :: Int -> String -> Int
 charCountAtDisplayCol target = go 0 0
   where
     go count _ [] = count
-    go count acc xs
+    go count acc _
         | acc >= target = count
     go count acc (ch:rest) =
         let next = acc + displayWidth [ch]

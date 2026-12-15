@@ -8,6 +8,12 @@
 --
 -- Pure Haskell reference implementation. NOT constant-time.
 -- Production builds use FFI to constant-time C (see attic/doc-legacy-2026-04-28/03-cryptography.md).
+-- M40.71b: the point arithmetic inside uses the WARNING-tagged variable-time X25519
+-- and Ed25519 references; the entry points carry their own WARNING for callers, and
+-- ./uv check mvp-reachability keeps this module out of every shipped executable
+-- (through the Ed25519 reference), so the expected deprecation warnings are
+-- silenced here only.
+{-# OPTIONS_GHC -Wno-deprecations #-}
 module UmbraVox.Crypto.StealthAddress
     ( StealthKeys(..)
     , StealthAddress(..)

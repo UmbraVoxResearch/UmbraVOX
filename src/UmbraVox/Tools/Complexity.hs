@@ -184,7 +184,7 @@ countWord word s@(_:rest)
     | otherwise = countWord word rest
   where
     after = drop (length word) s
-    afterChar = if null after then ' ' else head after
+    afterChar = case after of { (c : _) -> c; [] -> ' ' }
 
 isLowerOrUnderscore :: Char -> Bool
 isLowerOrUnderscore c = (c >= 'a' && c <= 'z') || c == '_'

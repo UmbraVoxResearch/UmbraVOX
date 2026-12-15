@@ -1,4 +1,6 @@
 -- SPDX-License-Identifier: Apache-2.0
+-- Test-only oracle/attack-input use of WARNING-annotated reference primitives; not production.
+{-# OPTIONS_GHC -Wno-deprecations #-}
 {-# LANGUAGE OverloadedStrings #-}
 -- | Metamorphic property tests — self-consistency checks that hold
 -- without any external oracle.

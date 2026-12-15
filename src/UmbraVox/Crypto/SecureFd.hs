@@ -48,7 +48,7 @@ module UmbraVox.Crypto.SecureFd
 
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
-import System.IO (hFlush, hSetBinaryMode, hSeek, SeekMode(AbsoluteSeek), hClose)
+import System.IO (hFlush, hSetBinaryMode, hSeek, SeekMode(AbsoluteSeek))
 
 #ifdef mingw32_HOST_OS
 import System.IO (Handle, openBinaryTempFile, hGetContents)

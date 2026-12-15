@@ -1,4 +1,6 @@
 -- SPDX-License-Identifier: Apache-2.0
+-- Test-only oracle/attack-input use of WARNING-annotated reference primitives; not production.
+{-# OPTIONS_GHC -Wno-deprecations #-}
 -- | ML-KEM-768 (FIPS 203) round-trip and implicit rejection test vectors.
 --
 -- Exercises the full KEM lifecycle with deterministic seeds:

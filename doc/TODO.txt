@@ -96,15 +96,33 @@ Before the MVP (R3):
            strict executable is probed (above). Log/swap/core risk documentation (MVP-09
            register) is also still open
   [ ] M40.71b Zero warnings on a full build (AGENTS.md convention). Finding (2026-12-15):
-       the cold dev build (12:00) and the strict build each print about 350 warnings with
-       GHC 9.14 -Wall: 306 -Wdeprecations (uses of the WARNING-tagged reference modules
-       MLKEM 79, VRF 56, Curve25519 31, Ed25519 23, AES 19, Poly1305 2, in tests and in
-       src VRF, StealthAddress, PQWrapper, GCM and generated modules), 17 unused imports
-       (several now redundant with the GHC 9.14 Prelude), 10 x-partial, 7 unused matches
-       and 11 others. Every earlier "0 warnings" counted an incremental build (as M40.71
-       found). Fix each at its source: tests that use a reference as an oracle carry the
-       documented -Wno-deprecations pragma; generated modules through CryptoGen, never by
-       hand; then add a full-build warning count to a gate so it cannot regress
+       the cold dev build (12:00) and the strict build each printed about 350 warnings with
+       GHC 9.14 -Wall: 306 -Wdeprecations (uses of the WARNING-tagged reference modules),
+       17 unused imports (several redundant with the GHC 9.14 Prelude), 10 x-partial,
+       7 unused matches and 11 others. Every earlier "0 warnings" counted an incremental
+       build (as M40.71 found).
+       [x] fixed at the source: oracle tests carry the documented -Wno-deprecations
+           pragma; the eight generated wrappers of a WARNING-tagged reference get it from
+           CryptoGen (hsWarnedReferenceWrappers, ffiWarnedReferenceWrappers; codegen
+           --check: no drift); GCM, VRF, StealthAddress, PQWrapper silence it module-wide
+           with the reason (Relay precedent); partial head/tail replaced by patterns;
+           lint fixed. Full build in a fresh build dir (dev VM, 2026-12-15): 0 warnings,
+           0 errors
+       [x] found on the way: ./uv check mvp-reachability did not guard the AES, GCM and
+           Poly1305 references (unreached, unguarded); now listed (12 modules), fault
+           control (GCM imported into the client) rejected
+       [x] found on the way: verify-traffic/vm-forensics (Tools.PcapVerify) passed every
+           check it could not run (no evidence dir, no capture, tcpdump missing: it then
+           aborted with an exception) -- now each fails; suite tools-pcap-verify
+       [x] found on the way: Plugin.Registry.resolveEnable listed a shared dependency once
+           per path and had no cycle check (non-termination on a cyclic registry); now
+           each id once and a cycle is refused with its path; plugin-registry asserts the
+           exact set its comment claimed, transport-edge the two receives it ignored
+       [ ] a gate so it cannot regress (a full-build warning count; incremental logs do
+           not show it)
+       [ ] PcapVerify measures entropy over the 16-bit groups tcpdump -xx prints (up to
+           16 bits per token) against a 7.5 bits/byte threshold, and skips the first hex
+           line of every packet; both need review before its PASS is used as evidence
 After the MVP (R3.1), each with its full acceptance and review:
   [ ] M45.1 S1 live verified groups: T05 decision, MVP-GRP-01 (normative group state
        machine, reviewed), MVP-GRP-02 (authorized live groups, rekey, removal), group

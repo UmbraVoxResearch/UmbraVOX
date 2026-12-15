@@ -707,6 +707,7 @@ test-suite umbravox-test
     Test.Tools.Complexity
     Test.Tools.FStarVerify
     Test.Tools.FetchReferences
+    Test.Tools.PcapVerify
     Test.Security.Adversarial
     Test.Security.M11KeyMgmt
     Test.Security.M11Protocol

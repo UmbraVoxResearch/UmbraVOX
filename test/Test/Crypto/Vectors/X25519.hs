@@ -1,4 +1,6 @@
 -- SPDX-License-Identifier: Apache-2.0
+-- Test-only oracle/attack-input use of WARNING-annotated reference primitives; not production.
+{-# OPTIONS_GHC -Wno-deprecations #-}
 -- | RFC 7748 Section 6.1 test vectors for X25519, plus all 8 low-order
 -- point rejection tests.
 --

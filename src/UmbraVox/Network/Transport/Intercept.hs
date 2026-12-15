@@ -14,7 +14,7 @@ import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
 import Data.IORef (IORef, readIORef, modifyIORef')
 import UmbraVox.Network.TransportClass
-    (TransportHandle(..), AnyTransport, anySend, anyRecv, anyClose, anyInfo)
+    (TransportHandle(..), AnyTransport, anySend, anyRecv, anyClose)
 
 -- | A single logged traffic entry.
 data TrafficEntry = TrafficEntry

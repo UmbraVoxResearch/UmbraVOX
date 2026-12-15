@@ -186,6 +186,7 @@ import qualified Test.TUI.Sim.Workflows as TUISimWorkflows
 import qualified Test.Tools.Complexity as ToolsComplexity
 import qualified Test.Tools.FStarVerify as ToolsFStarVerify
 import qualified Test.Tools.FetchReferences as ToolsFetchReferences
+import qualified Test.Tools.PcapVerify as ToolsPcapVerify
 import qualified Test.Bridge.UmbraClaw as BridgeUmbraClaw
 import qualified Test.Bridge.SignalRegistration as BridgeSignalRegistration
 import qualified Test.VectorIntegrity as VectorIntegrity
@@ -499,6 +500,7 @@ coreSuites =
     , Suite "tools-complexity" ToolsComplexity.runTests
     , Suite "tools-fstar-verify" ToolsFStarVerify.runTests
     , Suite "tools-fetch-references" ToolsFetchReferences.runTests
+    , Suite "tools-pcap-verify" ToolsPcapVerify.runTests
     , Suite "runtime-log" AppRuntimeLog.runTests
     , Suite "differential" Differential.runTests
     , Suite "adversarial" Adversarial.runTests
@@ -680,6 +682,7 @@ coreToolsSuites =
     [ Suite "tools-complexity" ToolsComplexity.runTests
     , Suite "tools-fstar-verify" ToolsFStarVerify.runTests
     , Suite "tools-fetch-references" ToolsFetchReferences.runTests
+    , Suite "tools-pcap-verify" ToolsPcapVerify.runTests
     , Suite "codegen" Codegen.runTests
     , Suite "fuzz" Fuzz.runTests
     , Suite "fuzz-inputs" FuzzInputs.runTests

@@ -1,3 +1,14 @@
+Zero compiler warnings on a full build; fail-closed traffic verifier; plugin resolver (M40.71b; 2026-12-15; UNRELEASED)
+- A full build printed about 350 warnings (earlier zero counts were incremental builds);
+  each is fixed at its source, the generated ones through CryptoGen. A full build now
+  prints none.
+- umbravox verify-traffic no longer passes checks it could not run (no captures, no
+  tcpdump): each is a failure.
+- Enabling a plugin lists each dependency once and refuses a dependency cycle instead of
+  never returning.
+- ./uv check mvp-reachability also keeps the AES, GCM and Poly1305 references out of
+  the shipped executables.
+
 The strict client refuses development tooling commands (AT-10; 2026-12-15; UNRELEASED)
 - The strict MVP client accepted 25 development and release commands (umbravox build,
   vm-image-clean, release-manifest, ...) that run make, QEMU and release tooling. In the

@@ -25,7 +25,7 @@ module UmbraVox.TUI.RichText
     ) where
 
 import Data.Char (isAlphaNum, ord, toLower)
-import Data.List (find, nub, stripPrefix)
+import Data.List (nub, stripPrefix)
 import UmbraVox.TUI.Terminal (csi, resetSGR, setFg, bold)
 import UmbraVox.TUI.Text (displayWidth, splitAtWidth)
 
@@ -260,11 +260,14 @@ wrapRichBuffer width txt
 
     wrapProjected start [] = [WrappedRichLine [] start start]
     wrapProjected start chars =
-        let (chunk, rest) = splitRichAtWidth width chars
-            lineStart = rcRawBefore (head chunk)
-            lineEnd = rcRawAfter (last chunk)
-            current = WrappedRichLine chunk lineStart lineEnd
-        in if null rest then [current] else current : wrapProjected lineEnd rest
+        case splitRichAtWidth width chars of
+            (chunk@(c0 : _), rest) ->
+                let lineStart = rcRawBefore c0
+                    lineEnd = rcRawAfter (last chunk)
+                    current = WrappedRichLine chunk lineStart lineEnd
+                in if null rest then [current] else current : wrapProjected lineEnd rest
+            -- A non-empty input always yields a non-empty chunk; kept total.
+            ([], _) -> [WrappedRichLine [] start start]
 
 splitRichAtWidth :: Int -> [RichChar] -> ([RichChar], [RichChar])
 splitRichAtWidth width = go 0 []
@@ -276,7 +279,7 @@ splitRichAtWidth width = go 0 []
         | otherwise = (reverse acc, xs)
       where
         charW = displayWidth [rcChar ch]
-        keepOrTake ys@(y:ysRest)
+        keepOrTake (y:ysRest)
             | displayWidth [rcChar y] > width = ([y], ysRest)
             | otherwise = go (displayWidth [rcChar y]) [y] ysRest
         keepOrTake [] = (reverse acc, [])
@@ -348,7 +351,7 @@ richCursorIndexForChars :: WrappedRichLine -> Int -> Int
 richCursorIndexForChars line targetCol =
     go (wrlStartRaw line) 0 (wrlChars line)
   where
-    go current acc [] = current
+    go current _ [] = current
     go _ acc (ch:rest)
         | acc >= targetCol = rcRawBefore ch
         | next > targetCol = rcRawBefore ch
@@ -360,7 +363,7 @@ projectLine :: Int -> String -> [RichChar]
 projectLine start txt = go defaultStyle start txt
   where
     go _ _ [] = []
-    go style rawPos s
+    go style rawPos s@(c0 : cs)
         | Just (colorName, afterOpen) <- parseFontOpen s
         , Just (inner, afterClose) <- breakOn fontCloseTag afterOpen =
             let innerStart = rawPos + (length s - length afterOpen)
@@ -393,18 +396,15 @@ projectLine start txt = go defaultStyle start txt
                     }
             in go styled labelStart label
                ++ go style (urlStart + length url + 1) afterUrl
-        | otherwise =
-            let ch = head s
-                rest = tail s
-            in RichChar ch style rawPos (rawPos + 1) : go style (rawPos + 1) rest
+        | otherwise = RichChar c0 style rawPos (rawPos + 1) : go style (rawPos + 1) cs
 
 breakOn :: String -> String -> Maybe (String, String)
 breakOn needle haystack = go [] haystack
   where
     go _ [] = Nothing
-    go acc s
+    go acc s@(c : cs)
         | Just rest <- stripPrefix needle s = Just (reverse acc, rest)
-        | otherwise = go (head s : acc) (tail s)
+        | otherwise = go (c : acc) cs
 
 parseFontOpen :: String -> Maybe (String, String)
 parseFontOpen s = do

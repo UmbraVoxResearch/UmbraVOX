@@ -1,4 +1,6 @@
 -- SPDX-License-Identifier: Apache-2.0
+-- Test-only oracle/attack-input use of WARNING-annotated reference primitives; not production.
+{-# OPTIONS_GHC -Wno-deprecations #-}
 {-# LANGUAGE OverloadedStrings #-}
 -- | Ed25519/X25519 differential test (suite name kept from M13.15.6).
 -- Compares the Haskell references with the runtime FFI and with the HACL*

@@ -1,4 +1,6 @@
 -- SPDX-License-Identifier: Apache-2.0
+-- Test-only oracle/attack-input use of WARNING-annotated reference primitives; not production.
+{-# OPTIONS_GHC -Wno-deprecations #-}
 -- | Kyber768 reference differential test.
 --
 -- Replays oracle-generated KAT traces (./uv vm kyber generate-kat writes

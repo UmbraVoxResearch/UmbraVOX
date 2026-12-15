@@ -95,7 +95,7 @@ encodeLE !n = BS.pack (map byte [0..31])
 clampScalar :: ByteString -> ByteString
 clampScalar !bs =
     let !bytes = BS.unpack bs
-        !b0   = (head bytes) .&. 248          -- clear three lowest bits
+        !b0   = BS.index bs 0 .&. 248          -- clear three lowest bits
         !b31  = ((bytes !! 31) .&. 127) .|. 64 -- clear bit 255, set bit 254
     in BS.pack (b0 : take 30 (drop 1 bytes) ++ [b31])
 

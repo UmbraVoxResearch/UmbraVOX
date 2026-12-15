@@ -1,4 +1,6 @@
 -- SPDX-License-Identifier: Apache-2.0
+-- Test-only oracle/attack-input use of WARNING-annotated reference primitives; not production.
+{-# OPTIONS_GHC -Wno-deprecations #-}
 -- | ML-KEM-768 test suite: self-consistency tests, NTT round-trips,
 -- polynomial arithmetic, property/fuzz tests, and FIPS 203 KAT vectors.
 --

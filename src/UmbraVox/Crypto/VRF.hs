@@ -8,6 +8,11 @@
 -- Hash function: SHA-512
 -- Elliptic curve: Ed25519
 -- Hash-to-curve: Elligator2
+-- M40.71b: the point arithmetic inside uses the WARNING-tagged variable-time Ed25519
+-- reference; vrfProve/vrfVerify carry their own WARNING for callers, and
+-- ./uv check mvp-reachability keeps VRF out of every shipped executable (T14), so
+-- the expected deprecation warnings are silenced here only.
+{-# OPTIONS_GHC -Wno-deprecations #-}
 module UmbraVox.Crypto.VRF
   ( vrfProve
   , vrfVerify

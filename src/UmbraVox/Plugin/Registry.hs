@@ -11,7 +11,7 @@ module UmbraVox.Plugin.Registry
     ) where
 
 import Data.Bits ((.&.))
-import Data.List (isInfixOf)
+import Data.List (intercalate, isInfixOf)
 import qualified Data.Map.Strict as Map
 import System.Posix.Files (getFileStatus, fileOwner, fileMode)
 import System.Posix.User (getEffectiveUserID)
@@ -140,22 +140,31 @@ disablePlugin pid reg =
         Just pd -> Map.insert pid (pd { pdEnabled = False }) reg
 
 -- | Resolve dependencies for enabling a plugin.
--- Returns Right [ids to enable] (including the target) or Left error message.
+-- Returns Right [ids to enable] (the target first, then each transitive
+-- dependency once, in first-visit order) or Left error message.
+--
+-- Finding (M40.71b, 2026-12-15): the resolver concatenated the dependency
+-- lists of every branch, so a shared dependency appeared once per path
+-- (key-persistence gave file-io three times), and it kept no visited set,
+-- so a dependency cycle in a registry would never terminate.  Each id is now
+-- listed once, and a cycle is a Left naming the path.
 resolveEnable :: String -> PluginRegistry -> Either String [String]
-resolveEnable pid reg =
-    case lookupPlugin pid reg of
-        Nothing -> Left ("Unknown plugin: " ++ pid)
-        Just pd -> case concatDeps (pdDependencies pd) of
-            Left err -> Left err
-            Right ds -> Right (pid : ds)
+resolveEnable pid0 reg = reverse <$> visit [] [] pid0
   where
-    concatDeps [] = Right []
-    concatDeps (dep:rest) =
-        case resolveEnable dep reg of
-            Left err -> Left ("dependency " ++ dep ++ ": " ++ err)
-            Right ds -> case concatDeps rest of
-                Left err  -> Left err
-                Right ds' -> Right (ds ++ ds')
+    -- visit path acc pid: acc holds the ids already listed (reversed).
+    visit path acc pid
+        | pid `elem` path =
+            Left ("dependency cycle: " ++ intercalate " -> " (reverse (pid : path)))
+        | pid `elem` acc = Right acc
+        | otherwise = case lookupPlugin pid reg of
+            Nothing
+                | null path -> Left ("Unknown plugin: " ++ pid)
+                | otherwise -> Left ("dependency " ++ pid ++ ": Unknown plugin: " ++ pid)
+            Just pd -> foldDeps (pid : path) (pid : acc) (pdDependencies pd)
+    foldDeps _ acc [] = Right acc
+    foldDeps path acc (dep : rest) = case visit path acc dep of
+        Left err   -> Left err
+        Right acc' -> foldDeps path acc' rest
 
 -- | Resolve dependents for disabling a plugin.
 -- Returns Right [ids that depend on the target] or Left error message.

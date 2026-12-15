@@ -855,7 +855,7 @@ emitHaskell ast outPath name = do
 hsModule :: SpecAST -> String -> String
 hsModule ast name =
     case hsWrapperSpec name of
-        Just wrapper -> unlines wrapper
+        Just wrapper -> unlines (withReferencePragma (name `elem` hsWarnedReferenceWrappers) wrapper)
         Nothing -> unlines $
             hsHeader name
             ++ [""]
@@ -1193,6 +1193,32 @@ hsWrapperSpec _ = Nothing
 
 wrapperModule :: String -> [String] -> [String] -> [String] -> [String]
 wrapperModule = wrapperModuleDoc []
+
+-- | Pure wrappers that call a reference module carrying variable-time
+-- WARNING pragmas (AES, Curve25519, Ed25519, ML-KEM, Poly1305, VRF).
+-- Each is an oracle binding, unreachable from the shipped executables
+-- (./uv check mvp-reachability), so the expected deprecation warnings are
+-- silenced in the module that wraps the reference (M40.71b), as the
+-- oracle tests do.
+hsWarnedReferenceWrappers :: [String]
+hsWarnedReferenceWrappers = ["AES256", "X25519", "MLKEM768", "Poly1305", "Ed25519Extended", "VRF"]
+
+-- | FFI modules whose functions still run a WARNING-tagged reference
+-- (AES-256 block cipher and VRF); see 'hsWarnedReferenceWrappers'.
+ffiWarnedReferenceWrappers :: [String]
+ffiWarnedReferenceWrappers = ["AES256", "VRF"]
+
+-- | Insert the documented deprecation pragma before the module line.
+withReferencePragma :: Bool -> [String] -> [String]
+withReferencePragma False ls = ls
+withReferencePragma True ls = pre ++ pragma ++ post
+  where
+    (pre, post) = break ("module " `isPrefixOf`) ls
+    pragma =
+        [ "-- Wraps a WARNING-tagged variable-time reference (an oracle, not production);"
+        , "-- its deprecation warnings are expected here (M40.71b)."
+        , "{-# OPTIONS_GHC -Wno-deprecations #-}"
+        ]
 
 -- | Like 'wrapperModule' but injects extra comment lines between the
 -- "Auto-generated" banner and the module declaration — used for the
@@ -1849,7 +1875,7 @@ emitFFI ast outPath name = do
 ffiModule :: SpecAST -> String -> String
 ffiModule ast name =
     case ffiWrapperSpec name of
-        Just wrapper -> unlines wrapper
+        Just wrapper -> unlines (withReferencePragma (name `elem` ffiWarnedReferenceWrappers) wrapper)
         Nothing -> unlines $
             ffiHeader name
             ++ [""]
@@ -2657,9 +2683,9 @@ ffiWrapperSpec "VRF" =
         , "    pure (Reference.vrfProve sk alpha)"
         , ""
         , "vrfVerify :: ByteString -> ByteString -> ByteString -> IO (Maybe ByteString)"
-        , "vrfVerify pk alpha pi = do"
+        , "vrfVerify pk alpha proof = do"
         , "    _ <- c_vrf_link_probe"
-        , "    pure (Reference.vrfVerify pk alpha pi)"
+        , "    pure (Reference.vrfVerify pk alpha proof)"
         ]
 ffiWrapperSpec "PQWrapper" =
     Just $ ffiBridgeModule "PQWrapper"

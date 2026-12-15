@@ -10,6 +10,11 @@
 --
 -- GHASH multiplication is constant-time (no branching on secret data), but the underlying
 -- AES block encryption is NOT constant-time — use the FFI module for production.
+-- M40.71b: the AES block calls inside are to the WARNING-tagged variable-time AES
+-- reference, as this oracle intends; ./uv check mvp-reachability keeps this module
+-- and the AES reference out of every shipped executable, so the expected
+-- deprecation warnings are silenced here only.
+{-# OPTIONS_GHC -Wno-deprecations #-}
 module UmbraVox.Crypto.GCM
     ( gcmEncrypt
     , gcmDecrypt
@@ -25,7 +30,6 @@ import Data.Bits ((.&.), (.|.), shiftL, shiftR, xor)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
 import Data.IORef (IORef, newIORef, atomicModifyIORef')
-import Data.List (foldl')
 import Data.Word (Word8, Word64)
 
 import UmbraVox.Crypto.AES (aesEncrypt)

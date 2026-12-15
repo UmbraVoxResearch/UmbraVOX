@@ -8,7 +8,6 @@
 -- Every section carries the standard Finding/Vulnerability/Fix/Verified block.
 module Test.Security.Boundary (runTests) where
 
-import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
 import Data.Word (Word32)
 
@@ -203,6 +202,7 @@ testSessionCounterMaxBound = do
 showHex :: Word32 -> String
 showHex w = "0x" ++ go (fromIntegral w :: Integer) 8
   where
+    go :: Integer -> Int -> String
     go _ 0  = ""
     go n d  = go (n `div` 16) (d - 1) ++ [hexChar (fromIntegral (n `mod` 16))]
     hexChar :: Int -> Char

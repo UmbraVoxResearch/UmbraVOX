@@ -155,7 +155,9 @@ testInterceptLogsAllSends = do
                     True (teTimestamp (sorted !! 0) < teTimestamp (sorted !! 1)
                        && teTimestamp (sorted !! 1) < teTimestamp (sorted !! 2))
     r8 <- assertEq "intercept: recv msg1" msg1 got1
-    pure (r1 && r2 && r3 && r4 && r5 && r6 && r7 && r8)
+    r9 <- assertEq "intercept: recv msg2" msg2 got2
+    r10 <- assertEq "intercept: recv msg3" msg3 got3
+    pure (and [r1, r2, r3, r4, r5, r6, r7, r8, r9, r10])
 
 -- | 8. Intercept transport recv delegates correctly (data unmodified)
 testInterceptRecvDelegates :: IO Bool

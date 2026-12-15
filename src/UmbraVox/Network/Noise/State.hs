@@ -114,7 +114,7 @@ data NoiseState = NoiseState
       -- ^ 32-byte final handshake hash (h5).  Passed as AAD to every
       -- transport-phase AEAD invocation, binding the ciphertext to the
       -- completed handshake transcript (channel binding per Noise spec).
-    } deriving (Show)
+    } deriving stock (Show)
 
 ------------------------------------------------------------------------
 -- Constants

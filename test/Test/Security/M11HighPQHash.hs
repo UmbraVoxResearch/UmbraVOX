@@ -1,4 +1,6 @@
 -- SPDX-License-Identifier: Apache-2.0
+-- Test-only oracle/attack-input use of WARNING-annotated reference primitives; not production.
+{-# OPTIONS_GHC -Wno-deprecations #-}
 -- | M11 High-priority post-quantum + hash remaining attack tests.
 --
 -- Covers PQ-011, PQ-012, PQ-015, PQ-016, PQ-017, PQ-020 and

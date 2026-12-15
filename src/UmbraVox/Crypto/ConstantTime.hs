@@ -41,7 +41,6 @@ constantEq a b =
 
 #else
 
-import Data.Bits (xor)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Unsafe as BSU
 import Foreign.C.Types (CInt(..), CSize(..))

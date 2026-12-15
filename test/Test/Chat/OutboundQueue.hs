@@ -68,9 +68,7 @@ testEnqueueBeyondMaxDropsOldest = do
     sz <- queueSize q
     entries <- dequeueAll q
     let ok = sz == 2
-          && length entries == 2
-          && qeWireBytes (head entries) == BS.pack [2]
-          && qeWireBytes (entries !! 1) == BS.pack [3]
+          && map qeWireBytes entries == [BS.pack [2], BS.pack [3]]
     putStrLn $ "  enqueue beyond maxDepth drops oldest: " ++ showResult ok
     pure ok
 
@@ -192,9 +190,7 @@ testSaveOverwritesPreviousEntries = withDB "outbound-queue-overwrite.db" $ \dbPa
     q3 <- loadQueue db peerId 10 3600
     entries <- dequeueAll q3
     SQL.close db
-    let ok = length entries == 1
-          && qeWireBytes (head entries) == BS.pack [99]
-          && qeTimestamp (head entries) == 500
+    let ok = map (\e -> (qeWireBytes e, qeTimestamp e)) entries == [(BS.pack [99], 500)]
     putStrLn $ "  saveQueue overwrites previous entries: " ++ showResult ok
     pure ok
 

@@ -8,7 +8,6 @@
 module Test.Crypto.SecureBytes (runTests) where
 
 import Data.Word (Word8)
-import Foreign.Ptr (Ptr)
 import Foreign.Storable (peekByteOff, pokeByteOff)
 
 import Test.Util (assertEq)

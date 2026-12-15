@@ -9,8 +9,6 @@ module Test.Crypto.Differential.Evidence
     ( generateManifest
     ) where
 
-import qualified Data.ByteString.Char8 as C8
-import Data.ByteString (ByteString)
 
 -- | Generate a simple evidence manifest as key=value text.
 -- In the future this should be proper JSON via aeson.

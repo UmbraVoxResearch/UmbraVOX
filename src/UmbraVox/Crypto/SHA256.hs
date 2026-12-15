@@ -15,7 +15,6 @@ import Data.Array (Array, listArray, (!))
 import Data.Bits ((.&.), (.|.), complement, rotateR, shiftL, shiftR, xor)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
-import Data.List (foldl')
 import Data.Word (Word32, Word64)
 
 import UmbraVox.Protocol.Encoding (putWord64BE)

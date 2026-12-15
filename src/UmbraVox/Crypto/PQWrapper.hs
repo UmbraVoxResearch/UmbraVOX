@@ -7,6 +7,11 @@
 -- Wire format: kemCiphertext (1088 bytes) || gcmCiphertext || gcmTag (16 bytes)
 --
 -- See: doc/spec/crypto.md
+-- M40.71b: the encapsulation inside uses the WARNING-tagged variable-time ML-KEM
+-- reference; ./uv check mvp-reachability keeps this module out of every shipped
+-- executable (through the ML-KEM reference, T13), so the expected deprecation
+-- warnings are silenced here only.  Not part of the MVP.
+{-# OPTIONS_GHC -Wno-deprecations #-}
 module UmbraVox.Crypto.PQWrapper
   ( pqEncrypt
   , pqDecrypt

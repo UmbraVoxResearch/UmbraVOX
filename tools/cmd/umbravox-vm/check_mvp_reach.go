@@ -55,6 +55,13 @@ var mvpUnreachableModules = map[string]string{
 	"UmbraVox.Crypto.HMAC":   "D06-C: the HMAC reference is an oracle; the runtime is Hacl_HMAC",
 	"UmbraVox.Crypto.HKDF":   "D06-C: the HKDF reference is an oracle; the runtime is Hacl_HKDF",
 	"UmbraVox.Crypto.MLKEM":  "D06-C T13: the ML-KEM-768 reference is an oracle; the runtime is mlkem-native",
+	// The symmetric references were unreached but unguarded until
+	// 2026-12-15 (M40.71b): AGENTS.md forbids wiring the pure-Haskell GCM
+	// as a production fallback, and the AES and Poly1305 references carry
+	// variable-time WARNING pragmas.
+	"UmbraVox.Crypto.AES":      "T09: the AES reference is an oracle; the runtime AES-256-GCM is our extracted C",
+	"UmbraVox.Crypto.GCM":      "T09: the pure-Haskell GCM is an oracle only, never a production fallback",
+	"UmbraVox.Crypto.Poly1305": "D06-C: the Poly1305 reference is an oracle; the runtime is Hacl_AEAD_Chacha20Poly1305",
 }
 
 var hsImportRe = regexp.MustCompile(`^import\s+(?:\{-#\s*SOURCE\s*#-\}\s+)?(?:safe\s+)?(?:qualified\s+)?(?:"[^"]*"\s+)?([A-Z][A-Za-z0-9_']*(?:\.[A-Z][A-Za-z0-9_']*)*)`)

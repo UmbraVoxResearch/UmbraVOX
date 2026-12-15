@@ -20,7 +20,6 @@ import Data.Array (Array, listArray, (!))
 import Data.Bits ((.&.), (.|.), shiftL, shiftR, xor)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
-import Data.List (foldl')
 import Data.Word (Word8, Word32)
 
 {-# WARNING aesEncrypt
@@ -254,10 +253,10 @@ invMixColumns st = listArray (0, 15) (concatMap mixCol [0..3])
 ------------------------------------------------------------------------
 
 addRoundKey :: AESKey -> Int -> State -> State
-addRoundKey (AESKey w) round st = listArray (0, 15) [xorByte c r | c <- [0..3], r <- [0..3]]
+addRoundKey (AESKey w) rnd st = listArray (0, 15) [xorByte c r | c <- [0..3], r <- [0..3]]
   where
     xorByte c r =
-        let !wrd   = w ! (round * 4 + c)
+        let !wrd   = w ! (rnd * 4 + c)
             !kByte = fromIntegral (wrd `shiftR` (8 * (3 - r))) :: Word8
         in (st ! (r + 4 * c)) `xor` kByte
 

@@ -1,4 +1,6 @@
 -- SPDX-License-Identifier: Apache-2.0
+-- Test-only oracle/attack-input use of WARNING-annotated reference primitives; not production.
+{-# OPTIONS_GHC -Wno-deprecations #-}
 -- | NIST SP 800-38A test vectors for AES-256-ECB.
 --
 -- Vectors are from NIST SP 800-38A, Appendix F.1 (ECB-AES256) and
