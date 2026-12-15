@@ -24,9 +24,9 @@ Scope: 8 symmetric-crypto F* spec files (10-phase audit brief)
 | sha256_output_length | Seq.length (sha256 msg) = 32 | Output is always 32 bytes | No gap (length only, but accurately named) |
 | pad_length_lemma | pad output % 64 = 0 | Padding is block-aligned | No gap |
 | pad_nonempty_lemma | pad output >= 64 bytes | At least one block produced | No gap |
-| sha256_kat_abc | sha256("abc") == expected (via assert_norm) | NIST KAT match | No gap -- full concrete evaluation |
-| sha256_kat_empty | sha256("") == expected | NIST KAT match | No gap |
-| sha256_kat_448bit | sha256(56-byte msg) == expected | NIST KAT match (two-block path) | No gap |
+| Spec.SHA256KAT.sha256_kat_abc | sha256("abc") == expected (via assert_norm) | NIST KAT match | No gap -- full concrete evaluation |
+| Spec.SHA256KAT.sha256_kat_empty | sha256("") == expected | NIST KAT match | No gap |
+| Spec.SHA256KAT.sha256_kat_448bit | sha256(56-byte msg) == expected | NIST KAT match (two-block path) | No gap |
 | compress_preserves_length | compress returns 8 words | Compression is type-safe | No gap (length, not correctness) |
 | ch_identity / maj_identity | Definitional unfolding | Function matches formula | No gap (tautological but honest) |
 | ch_all_ones / ch_all_zeros | Boundary behavior of Ch | Ch selects correctly at extremes | No gap |
@@ -35,6 +35,12 @@ Scope: 8 symmetric-crypto F* spec files (10-phase audit brief)
 | compress_is_foldback_of_rounds | compress[i] = h[i] + rounds[i] mod 2^32 | Foldback matches FIPS 180-4 | No gap |
 | round_step_state_bounded | Output has 8 words | Round preserves state shape | Slight naming mismatch: "bounded" suggests value bounds, proves length |
 | round_step_words_32bit | UInt32.v < pow2 32 | Words fit in 32 bits | No gap (follows from UInt32 type) |
+
+The three known-answer tests moved from Spec.SHA256 to Spec.SHA256KAT on
+2026-12-14 (unchanged): in Spec.SHA256, with FStar.Seq abstract, the module
+hung cold at sha256_kat_empty (76 queries proved, none failed, still running
+after 3000 s and after 7000 s).  The F* gate runs Spec.SHA256KAT with
+FStar.Seq exposed, as Spec.AES256KAT and Spec.GCMKAT.
 
 ### 1.3 Constants audit
 

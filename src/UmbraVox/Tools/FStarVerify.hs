@@ -280,11 +280,22 @@ checkTool = findExecutable
 --            [Spec.GCM.gcm_decrypt] over [Seq.index], [Seq.slice],
 --            [Seq.append] and [Seq.init].  [Spec.GCM] itself uses no
 --            [assert_norm] over sequences and keeps the default flags.
+--
+-- 2026-12-14 -- Finding: [Spec.SHA256] held the SHA-256 known-answer
+--            tests ([sha256_kat_abc], [_empty], [_448bit], [assert_norm]
+--            of [sha256]) and ran in the default configuration.  Cold, it
+--            hung at [sha256_kat_empty]: 76 queries proved, none failed,
+--            still running when the bound ended it after 3000 s and again
+--            after 7000 s, so the gate could only report it as [TIMEOUT].
+--            Fix: the three tests moved unchanged into [Spec.SHA256KAT],
+--            listed here; [Spec.SHA256], on which every SHA-256, HMAC and
+--            HKDF proof depends, keeps the default flags.
 seqExposingModules :: [String]
 seqExposingModules =
     [ "Spec.AES256KAT"           -- whole-cipher known-answer tests by assert_norm
     , "Spec.GCMKAT"              -- GCM known-answer tests by assert_norm (M40.79)
     , "Impl.AES256GCM.AES"       -- literal-index facts of the transform lemmas
+    , "Spec.SHA256KAT"           -- SHA-256 known-answer tests by assert_norm
     ]
 
 -- | Flags for a module of 'seqExposingModules'; other modules keep their

@@ -3,8 +3,8 @@
  *
  * This module provides a complete specification of the SHA-256 hash function
  * as defined in FIPS 180-4.  It mirrors the Haskell implementation in
- * src/UmbraVox/Crypto/SHA256.hs and states correctness lemmas including
- * NIST KAT vectors.
+ * src/UmbraVox/Crypto/SHA256.hs and states correctness lemmas.  The NIST
+ * known-answer tests are in Spec.SHA256KAT.
  *
  * Reference: FIPS 180-4 Sections 4.1.2, 4.2.2, 5.1.1, 5.3.3, 6.2.2
  *)
@@ -659,95 +659,10 @@ val sha256_output_length : msg:seq UInt8.t{Seq.length msg < pow2 61}
     -> Lemma (Seq.length (sha256 msg) = hash_size)
 let sha256_output_length msg = ()
 
-(** -------------------------------------------------------------------- **)
-(** KAT Test Vectors (FIPS 180-4 examples / NIST CSRC)                  **)
-(** -------------------------------------------------------------------- **)
-
-(** Helper: create a byte sequence from a list of byte values *)
-let of_byte_list (l : list UInt8.t) : seq UInt8.t = Seq.seq_of_list l
-
-(** KAT 1: SHA-256("abc")
-    Expected: ba7816bf 8f01cfea 414140de 5dae2223
-              b00361a3 96177a9c b410ff61 f20015ad *)
-let expected_abc_digest : seq UInt8.t =
-  of_byte_list [
-    0xbauy; 0x78uy; 0x16uy; 0xbfuy; 0x8fuy; 0x01uy; 0xcfuy; 0xeauy;
-    0x41uy; 0x41uy; 0x40uy; 0xdeuy; 0x5duy; 0xaeuy; 0x22uy; 0x23uy;
-    0xb0uy; 0x03uy; 0x61uy; 0xa3uy; 0x96uy; 0x17uy; 0x7auy; 0x9cuy;
-    0xb4uy; 0x10uy; 0xffuy; 0x61uy; 0xf2uy; 0x00uy; 0x15uy; 0xaduy
-  ]
-
-let abc_input : seq UInt8.t =
-  of_byte_list [0x61uy; 0x62uy; 0x63uy]  (* "abc" *)
-
-let _ = assert_norm (Seq.length abc_input = 3)
-let _ = assert_norm (Seq.length abc_input < pow2 61)
-
-val sha256_kat_abc : unit
-    -> Lemma (sha256 abc_input == expected_abc_digest)
-#push-options "--fuel 100 --ifuel 100 --z3rlimit 100000"
-let sha256_kat_abc () =
-  (* abc_input has 3 bytes, well below the pow2 61 bound.
-     assert_norm evaluates sha256 on the concrete input and checks the digest. *)
-  assert_norm (sha256 abc_input == expected_abc_digest)
-#pop-options
-
-(** KAT 2: SHA-256("")
-    Expected: e3b0c442 98fc1c14 9afbf4c8 996fb924
-              27ae41e4 649b934c a495991b 7852b855 *)
-let expected_empty_digest : seq UInt8.t =
-  of_byte_list [
-    0xe3uy; 0xb0uy; 0xc4uy; 0x42uy; 0x98uy; 0xfcuy; 0x1cuy; 0x14uy;
-    0x9auy; 0xfbuy; 0xf4uy; 0xc8uy; 0x99uy; 0x6fuy; 0xb9uy; 0x24uy;
-    0x27uy; 0xaeuy; 0x41uy; 0xe4uy; 0x64uy; 0x9buy; 0x93uy; 0x4cuy;
-    0xa4uy; 0x95uy; 0x99uy; 0x1buy; 0x78uy; 0x52uy; 0xb8uy; 0x55uy
-  ]
-
-let empty_input : seq UInt8.t = Seq.empty
-let _ = assert_norm (Seq.length empty_input = 0)
-let _ = assert_norm (Seq.length empty_input < pow2 61)
-
-val sha256_kat_empty : unit
-    -> Lemma (sha256 empty_input == expected_empty_digest)
-#push-options "--fuel 100 --ifuel 100 --z3rlimit 100000"
-let sha256_kat_empty () =
-  (* empty_input has 0 bytes.  assert_norm evaluates sha256 on the empty string. *)
-  assert_norm (sha256 empty_input == expected_empty_digest)
-#pop-options
-
-(** KAT 3: SHA-256("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq")
-    Expected: 248d6a61 d20638b8 e5c02693 0c3e6039
-              a33ce459 64ff2167 f6ecedd4 19db06c1 *)
-let expected_448bit_digest : seq UInt8.t =
-  of_byte_list [
-    0x24uy; 0x8duy; 0x6auy; 0x61uy; 0xd2uy; 0x06uy; 0x38uy; 0xb8uy;
-    0xe5uy; 0xc0uy; 0x26uy; 0x93uy; 0x0cuy; 0x3euy; 0x60uy; 0x39uy;
-    0xa3uy; 0x3cuy; 0xe4uy; 0x59uy; 0x64uy; 0xffuy; 0x21uy; 0x67uy;
-    0xf6uy; 0xecuy; 0xeduy; 0xd4uy; 0x19uy; 0xdbuy; 0x06uy; 0xc1uy
-  ]
-
-let input_448bit : seq UInt8.t =
-  of_byte_list [
-    0x61uy; 0x62uy; 0x63uy; 0x64uy; 0x62uy; 0x63uy; 0x64uy; 0x65uy;
-    0x63uy; 0x64uy; 0x65uy; 0x66uy; 0x64uy; 0x65uy; 0x66uy; 0x67uy;
-    0x65uy; 0x66uy; 0x67uy; 0x68uy; 0x66uy; 0x67uy; 0x68uy; 0x69uy;
-    0x67uy; 0x68uy; 0x69uy; 0x6auy; 0x68uy; 0x69uy; 0x6auy; 0x6buy;
-    0x69uy; 0x6auy; 0x6buy; 0x6cuy; 0x6auy; 0x6buy; 0x6cuy; 0x6duy;
-    0x6buy; 0x6cuy; 0x6duy; 0x6euy; 0x6cuy; 0x6duy; 0x6euy; 0x6fuy;
-    0x6duy; 0x6euy; 0x6fuy; 0x70uy; 0x6euy; 0x6fuy; 0x70uy; 0x71uy
-  ]
-
-let _ = assert_norm (Seq.length input_448bit = 56)
-let _ = assert_norm (Seq.length input_448bit < pow2 61)
-
-val sha256_kat_448bit : unit
-    -> Lemma (sha256 input_448bit == expected_448bit_digest)
-#push-options "--fuel 100 --ifuel 100 --z3rlimit 100000"
-let sha256_kat_448bit () =
-  (* input_448bit has 56 bytes (two-block padding path).
-     assert_norm evaluates the full two-block SHA-256 computation. *)
-  assert_norm (sha256 input_448bit == expected_448bit_digest)
-#pop-options
+(** The known-answer tests (FIPS 180-4 examples) are in Spec.SHA256KAT: they
+    evaluate [sha256] with the normalizer, which needs the implementation of
+    [FStar.Seq] exposed (M40.75), a configuration this module, on which
+    every SHA-256 proof depends, does not use. *)
 
 (** -------------------------------------------------------------------- **)
 (** Structural properties                                                **)
