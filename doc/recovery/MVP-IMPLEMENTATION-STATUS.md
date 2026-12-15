@@ -94,6 +94,20 @@ No entry is assurance by itself; the release gate is
   does (0 = no wait).  **Verified (dev VM):** `mvp-scope`
   (`testHeadlessArgs`: supported options, defaults, seven refusals) and
   `app-startup` pass; `./uv build` green with its warning check.
+- **Finding (AT-10, 2026-12-15): core dumps of the strict client reached
+  disk.**  The disk-write audit found the core-file limit unlimited and
+  `core_pattern` piping to systemd-coredump; only the `SecureBytes` buffers
+  are `MADV_DONTDUMP`, not the GHC-heap copies of keys.  **Vulnerability:**
+  a crash would store key copies on disk.  **Fix:** `UmbraVox.App.CoreDump`
+  sets the soft and hard core-file limits to 0 in the strict profile, at the
+  start of both runtime init paths (`umbravox`, `umbravox-headless`).
+  **Verified (dev VM):** the running strict node's `/proc/<pid>/limits`
+  reads 0 and 0; SIGABRT of the strict node left no core (0 before, 0
+  after), of the development node (control) one (0 before, 1 after);
+  `mvp-scope` `testCoreDumpPolicy` in both profiles (`./uv test
+  secure-mvp-strict`: "All tests passed", status 0).  The same audit
+  measured the node's disk writes: only `$UMBRAVOX_DATA/identity.store`
+  (0600), at creation and unlock (MVP-09 register, "AT-10 measurements").
 - **MVP-07 / M36E.10: confirm-twice passphrase on creation (2026-12-15).**
   A new store's passphrase was read once, so a typo created a store no one
   could open again.  `Startup.confirmNewPassphrase` reads it twice when the

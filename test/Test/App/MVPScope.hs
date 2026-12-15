@@ -34,6 +34,7 @@ import UmbraVox.TUI.RuntimeCommand (RuntimeCommand(..), runRuntimeCommand)
 import UmbraVox.TUI.Types
 import UmbraVox.Tools.ReleaseBridge (bridgeCommandNames, runBridgeCommand)
 import UmbraVox.Runtime.Headless (HeadlessConfig(..), parseHeadlessArgs)
+import UmbraVox.App.CoreDump (applyCoreDumpPolicy, coreDumpLimit)
 import System.Exit (ExitCode (..))
 
 runTests :: IO Bool
@@ -51,6 +52,7 @@ runTests = do
         , testGroupStateConfig
         , testToolingCommands
         , testHeadlessArgs
+        , testCoreDumpPolicy
         ]
     pure (and results)
 
@@ -210,3 +212,15 @@ testHeadlessArgs = do
             [ ["--verbose"], ["--port"], ["--port", "x"], ["--port", "0"], ["--timeout", "-1"]
             , ["--scenario", "flood"], ["--peers", "10.0.0.1:7853"] ])
     pure (a && b && c)
+
+-- | AT-10 (2026-12-15): the strict profile sets the core-file size limits
+-- to zero, so a crash writes no process memory to disk; a development
+-- build keeps the inherited limits.
+testCoreDumpPolicy :: IO Bool
+testCoreDumpPolicy = do
+    before <- coreDumpLimit
+    applyCoreDumpPolicy
+    after <- coreDumpLimit
+    if mvpStrictProfile
+        then assertEq "strict profile: core-file limits are zero" (Just 0, Just 0) after
+        else assertEq "development build: core-file limits unchanged" before after

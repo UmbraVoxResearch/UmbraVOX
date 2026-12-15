@@ -220,6 +220,7 @@ library
       -- Chat
       UmbraVox.App.RuntimeLog
       UmbraVox.App.Startup
+      UmbraVox.App.CoreDump
       UmbraVox.App.SwapCheck
       UmbraVox.BuildProfile
       -- Plugin framework

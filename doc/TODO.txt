@@ -96,6 +96,15 @@ Before the MVP (R3):
            Fixed: Runtime.Headless.parseHeadlessArgs refuses each (exit 64, usage line);
            runHeadlessNode refuses seed peers and an unknown scenario. mvp-scope
            testHeadlessArgs
+       [x] disk-write audit of the built strict headless node (first launch and unlock):
+           it writes only $UMBRAVOX_DATA/identity.store (0600); log/swap/core risks
+           documented (MVP-09-ACCEPTANCE-REGISTER.md "AT-10 measurements")
+       [x] Finding (AT-10): core dumps were unlimited and piped to systemd-coredump (GHC
+           heap copies of keys would reach disk). Fixed: App.CoreDump sets the core-file
+           limits to 0 in the strict profile; a SIGABRT of the strict node left no core,
+           the development control left one
+       [ ] prctl(PR_SET_DUMPABLE, 0) (also refuses same-user ptrace) not applied: variadic
+           prctl through GHC ccall is not well defined; needs a reviewed C shim
        [ ] installed-binary check (AT-10): the packaged strict client refuses the same paths.
            Depends on release packaging, which is blocked by design (./uv release
            secure-mvp fails closed until its gates are met); until then only the built

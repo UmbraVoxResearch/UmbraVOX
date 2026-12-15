@@ -1,3 +1,8 @@
+The strict client writes no core dump (AT-10; 2026-12-15; UNRELEASED)
+- A crash could store the process memory, including copies of keys, through the
+  system's core-dump handler. The strict profile now sets the core-file limit to zero at
+  startup; a crashed strict node leaves no core.
+
 umbravox-headless refuses options it does not support (AT-10; 2026-12-15; UNRELEASED)
 - Unknown or malformed options, an unknown scenario and --peers (never implemented: it
   printed "connecting to peer" and dialed no one) are now refused with exit 64 and a

@@ -27,6 +27,7 @@ import System.IO (hPutStrLn, stderr)
 import Text.Read (readMaybe)
 
 import UmbraVox.App.Config (AppConfig(..))
+import UmbraVox.App.CoreDump (applyCoreDumpPolicy)
 import UmbraVox.App.ConfigFile (loadConfigFile, applyConfigFile, verifyConfigHash)
 import UmbraVox.App.MVPGate (validateMVPConfig)
 import UmbraVox.App.RuntimeLog (logEvent)
@@ -113,6 +114,7 @@ initCoreRuntimeWith
     -> Maybe (IO (Maybe SecureBytes))
     -> IO (AppConfig, IdentityKey)
 initCoreRuntimeWith mPort skipConfigVerify mPrompt = do
+    applyCoreDumpPolicy  -- AT-10: strict profile writes no core file
     initCSPRNG
     appCfg <- newDefaultAppConfig
     -- Layer 1: apply config file (overrides compile-time defaults)
@@ -164,6 +166,7 @@ initCoreRuntimeNoConfigWith
     -> Maybe (IO (Maybe SecureBytes))
     -> IO (AppConfig, IdentityKey)
 initCoreRuntimeNoConfigWith mPort mPrompt = do
+    applyCoreDumpPolicy  -- AT-10: strict profile writes no core file
     initCSPRNG
     appCfg <- newDefaultAppConfig
     -- Skip config file; hardcoded defaults from newDefaultAppConfig apply.

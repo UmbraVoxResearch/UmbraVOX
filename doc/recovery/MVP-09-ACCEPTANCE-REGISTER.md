@@ -36,13 +36,59 @@ Rules (from the execution document, unchanged):
 | AT-07 private rendezvous service | `rendezvous`, `rendezvous-client`, `identity-pin` | Two NATed clients, self-hosted service, relay fallback, outage journey | Service outage / plaintext / open-proxy cases are in `rendezvous`; quota exhaustion and invite revocation need explicit test IDs |
 | AT-08 identity/contacts persistence | `identity-store`, `identity-startup`, `keystore`, `storage-encryption`, `secure-bytes`, `chat-contacts` | Installed restart journey, disk-full/crash, concurrent process | Concurrent-process and symlink/permission cases not asserted in `identity-store`; add before binding |
 | AT-09 live text, truthful delivery | `chat-message`, `chat-outbound-queue`, `unicode`, `tui-sim-chat`, `tui-sim-message-flow`, `chat-wire-edge`, `m11-high-proto` | Installed bidirectional Unicode chat with ACK drop/duplicate injection | Terminal-injection case present in `unicode`; confirm idle and queue-cap assertions |
-| AT-10 strict installed profile | `build-profile`, `mvp-gate`, `plugin-registry`, `ephemeral-integration`, `regression` | Installed strict profile; reachability probes for excluded surfaces; disk-write audit | Needs the installed-profile probe script and log/swap/core risk documentation |
+| AT-10 strict installed profile | `build-profile`, `mvp-gate`, `plugin-registry`, `ephemeral-integration`, `regression`, `mvp-scope` (tooling commands, headless options, core-dump policy) | Installed strict profile; reachability probes for excluded surfaces; disk-write audit | Built strict executables probed and audited (section "AT-10 measurements" below); the installed-package probe waits for release packaging (blocked by design); `PR_SET_DUMPABLE` not applied |
 | AT-11 reproducible release | `tools-complexity`, `tools-fetch-references`, `vector-integrity` | Two clean builds, signed manifest/SBOM/NOTICE, deployment | Entirely BLOCKED on images and release tooling; `release secure-mvp` is fail-closed until then |
 | AT-12 independent review | — | Human reviewer | BLOCKED (cannot be simulated) |
 | AT-13 decentralized DHT | `dht`, `dht-record`, `dht-transport`, `dht-service`, `dandelion`, `peer-manager`, `dos-mitigation` | Independent multi-node network with project/private service disabled, churn/rejoin, cross-network chat | Protocol-level: forged NodeId (sender-binding drop), undialable/mismatched bootstrap keys, raw/expired/replayed Store rejection, per-connection frame and store caps, non-DHT payload termination, misconfigured identity refusal. **Missing:** eclipse/Sybil stress with ≥ 8 simulated nodes, bootstrap flood, bounded-state assertion under store saturation |
 | AT-14 groups | `protocol-group`, `group-session`, `sender-keys`, `sender-keys-edge`, `chat-groups`, `tui-sim-contacts` | ≥ 3 installed verified clients on direct and relayed networks | Protocol-level: canonical roster, epoch/prev-hash binding, unverified-contact rejection. **Missing:** explicit epoch-fork/replay and removed-member-access test IDs in `chat-groups` |
 | AT-15 crypto/FFI inventory | `crypto-integrity`, `codegen`, `vector-integrity`, `equivalence` | Candidate-wide inventory incl. storage/service/composed algorithms | Inventory generation is manual; BLOCKED on D06-B completion and reviewer sign-off |
 | AT-16 journey matrix | `mvp-gate`, `build-profile`, `tui-sim-*`, `app-startup` | Installed manual/LAN/DHT-only/private-only/both/opt-in/services-down journeys | Journey harness unwritten; first-launch egress and scope-mixing assertions must be captured on the installed runtime |
+
+## AT-10 measurements on the built strict executables (2026-12-15, dev VM)
+
+Measured on `dist-newstyle/mvp-profile` (cabal flag `mvp-profile`), not on an
+installed package: release packaging is blocked by design until its gates
+pass, so the installed-package probe stays open.
+
+- **CLI surface.** The strict `umbravox` refused its 25 development and
+  release tooling subcommands, `release-bridge build` and an unknown command
+  (27 of 27, exit 64; it had dispatched all of them before, commit
+  b739fff5). The strict `umbravox-headless` refuses unknown or malformed
+  options, unknown scenarios and `--peers` (commit 97313805).
+- **Disk writes.** A first launch (store creation) and a second launch
+  (unlock) of the strict headless node, passphrase from a 0600 file, runtime
+  logging at its default: the only path the node created or changed anywhere
+  in the VM was `$UMBRAVOX_DATA/identity.store` (mode 0600) and its
+  directory. The system journal also changed, written by the VM's own
+  services (the node's output went to a file). Script:
+  `find / -newer <marker>` over every filesystem except /proc, /sys, /dev,
+  /run, /nix and the 9p shares.
+- **Logs.** Runtime logging (`UMBRAVOX_DEBUG_LOG`, config `debugLogging`)
+  is off by default and off in ephemeral mode; when an operator enables it,
+  it appends operational metadata (event names and fields, payload fields
+  redacted) to a 0600 file. It is available in the strict profile; the
+  operator who enables it accepts that metadata on disk.
+- **Swap.** Long-lived key material is held in `SecureBytes` buffers,
+  which are `mlock`ed and marked `MADV_DONTDUMP`, best effort: a failure
+  (for example `RLIMIT_MEMLOCK`) is ignored silently. The copies made by
+  `toByteString`/`withSecureKey` and the intermediates of crypto calls live
+  on the GHC heap, which is neither locked nor zeroed, so on a host with
+  unencrypted swap they can be paged out; hibernation writes all memory.
+  The client warns about active swap only in ephemeral mode (`SwapCheck`).
+  Mitigation for users: encrypted swap or none, no hibernation. The
+  measuring VM had no swap device.
+- **Core dumps.** Finding: the VM's core limit was unlimited and
+  `core_pattern` pipes to systemd-coredump, so a crash would have written
+  the process memory, keys included, to disk. Fix: the strict profile sets
+  the soft and hard core-file limits to 0 at startup
+  (`UmbraVox.App.CoreDump`, both executables, before any key is loaded).
+  Measured: the running strict node's `/proc/<pid>/limits` shows 0 and 0;
+  a SIGABRT left no core (systemd-coredump store 0 before, 0 after) while
+  the development binary, the positive control, left one (0 before, 1
+  after). Before the fix, only the `SecureBytes` buffers were excluded
+  from a dump (`MADV_DONTDUMP`), not the GHC heap copies. Remaining:
+  `prctl(PR_SET_DUMPABLE, 0)` (also refuses ptrace by the same user) is not
+  applied, and a user with root can read process memory.
 
 ## DHT transport and service evidence added this session (uncompiled)
 
