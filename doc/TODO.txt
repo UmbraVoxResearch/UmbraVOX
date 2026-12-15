@@ -825,8 +825,17 @@ See: doc/IMPLEMENTATION-PLAN.md, doc/PROJECT-CHARTER.md
        - [ ] Differential/Primitives testAES256FFICross and Differential.hs AES cross:
              FFI.AES256 calls UmbraVox.Crypto.AES; the FIPS 197 C.3 ciphertext is quoted but
              never compared
-       - [ ] audit every *FFICross / Equivalence test for the same pattern (MLKEM768, VRF,
-             PQWrapper, the protocol codecs delegate to their Haskell references too)
+       - [x] audit (2026-12-15): five FFI modules delegate to their Haskell module
+             (AES256, Ed25519Extended, MLKEM768, PQWrapper, VRF); every other FFI module runs C.
+             Self-comparisons found: the three above, and Equivalence.testGeneratedFFIBridgeParity
+             ok10/ok11 (AES) and ok18..ok20 (ML-KEM keygen, encaps, decaps).  VRF and PQWrapper
+             have no cross test at all.  Protocol tests that sign through FFI.Ed25519Extended
+             are not cross tests.
+       - [ ] ML-KEM-768: independent oracle = PQClean ml-kem-768/clean (contrib/oracles/src/
+             pqclean, keypair_derand/enc_derand: byte-exact against mlkemKeyGen/mlkemEncaps) as a
+             test-oracle; needs registry rows for compiled contrib/ paths and a fail-closed
+             randombytes stub
+       - [ ] VRF (RFC 9381 vectors only) and PQWrapper (composition): independent oracle
   [ ] M-DOC.FP proof-evidence documents predate MK-001..MK-009 and the Low* modules (found 2026-12-15)
        test/evidence/formal-proofs/ASSUMPTION-GRAPH.md (30 assume val, 32 specs),
        REVIEWER-GUIDE.md ("the 25 assume val" and their categories) and ASSURANCE-MATRIX.md
