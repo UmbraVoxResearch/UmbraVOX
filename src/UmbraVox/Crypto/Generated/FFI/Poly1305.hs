@@ -9,6 +9,7 @@ module UmbraVox.Crypto.Generated.FFI.Poly1305
 import Data.Word (Word8, Word32)
 import Foreign.C.Types (CInt(..))
 import Foreign.Ptr (Ptr, castPtr)
+import UmbraVox.Crypto.FFILength (len32)
 import Foreign.Marshal.Alloc (allocaBytes)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
@@ -31,5 +32,5 @@ poly1305 key message =
     allocaBytes 16 $ \tagPtr ->
     BSU.unsafeUseAsCStringLen message $ \(msgPtr, msgLen) ->
     BSU.unsafeUseAsCStringLen key $ \(keyPtr, _) -> do
-        c_poly1305_mac tagPtr (castPtr msgPtr) (fromIntegral msgLen) (castPtr keyPtr)
+        c_poly1305_mac tagPtr (castPtr msgPtr) (len32 msgLen) (castPtr keyPtr)
         BS.packCStringLen (castPtr tagPtr, 16)

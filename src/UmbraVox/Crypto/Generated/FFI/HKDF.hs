@@ -17,6 +17,7 @@ module UmbraVox.Crypto.Generated.FFI.HKDF
 import Data.Word (Word8, Word32)
 import Foreign.C.Types (CInt(..))
 import Foreign.Ptr (Ptr, castPtr)
+import UmbraVox.Crypto.FFILength (len32)
 import Foreign.Marshal.Alloc (allocaBytes)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
@@ -61,10 +62,10 @@ hkdfSHA256 salt ikm info len
         BSU.unsafeUseAsCStringLen ikm  $ \(ikmPtr,  ikmLen) ->
         BSU.unsafeUseAsCStringLen info $ \(infoPtr, infoLen) -> do
             c_hkdf_sha256 okmPtr
-                (castPtr saltPtr) (fromIntegral saltLen)
-                (castPtr ikmPtr)  (fromIntegral ikmLen)
-                (castPtr infoPtr) (fromIntegral infoLen)
-                (fromIntegral len)
+                (castPtr saltPtr) (len32 saltLen)
+                (castPtr ikmPtr)  (len32 ikmLen)
+                (castPtr infoPtr) (len32 infoLen)
+                (len32 len)
             BS.packCStringLen (castPtr okmPtr, len)
 
 -- | Combined HKDF-Extract-then-Expand with HMAC-SHA-512 (protocol default KDF).
@@ -115,8 +116,8 @@ hkdfSHA256Extract salt ikm =
     BSU.unsafeUseAsCStringLen salt $ \(saltPtr, saltLen) ->
     BSU.unsafeUseAsCStringLen ikm  $ \(ikmPtr,  ikmLen) -> do
         c_hkdf_sha256_extract prkPtr
-            (castPtr saltPtr) (fromIntegral saltLen)
-            (castPtr ikmPtr)  (fromIntegral ikmLen)
+            (castPtr saltPtr) (len32 saltLen)
+            (castPtr ikmPtr)  (len32 ikmLen)
         BS.packCStringLen (castPtr prkPtr, 32)
 
 -- | HKDF-Expand with HMAC-SHA-256.
@@ -133,9 +134,9 @@ hkdfSHA256Expand prk info len
         BSU.unsafeUseAsCStringLen prk  $ \(prkPtr,  prkLen) ->
         BSU.unsafeUseAsCStringLen info $ \(infoPtr, infoLen) -> do
             c_hkdf_sha256_expand okmPtr
-                (castPtr prkPtr)  (fromIntegral prkLen)
-                (castPtr infoPtr) (fromIntegral infoLen)
-                (fromIntegral len)
+                (castPtr prkPtr)  (len32 prkLen)
+                (castPtr infoPtr) (len32 infoLen)
+                (len32 len)
             BS.packCStringLen (castPtr okmPtr, len)
 
 ------------------------------------------------------------------------
@@ -183,9 +184,9 @@ hkdfExpand prk info len
         BSU.unsafeUseAsCStringLen prk  $ \(prkPtr,  prkLen) ->
         BSU.unsafeUseAsCStringLen info $ \(infoPtr, infoLen) -> do
             c_hkdf_sha512_expand okmPtr
-                (castPtr prkPtr)  (fromIntegral prkLen)
-                (castPtr infoPtr) (fromIntegral infoLen)
-                (fromIntegral len)
+                (castPtr prkPtr)  (len32 prkLen)
+                (castPtr infoPtr) (len32 infoLen)
+                (len32 len)
             BS.packCStringLen (castPtr okmPtr, len)
 
 -- | HKDF-Extract with HMAC-SHA-512. Returns a 64-byte PRK.
@@ -198,8 +199,8 @@ hkdfExtract salt ikm =
     BSU.unsafeUseAsCStringLen salt $ \(saltPtr, saltLen) ->
     BSU.unsafeUseAsCStringLen ikm  $ \(ikmPtr,  ikmLen) -> do
         c_hkdf_sha512_extract prkPtr
-            (castPtr saltPtr) (fromIntegral saltLen)
-            (castPtr ikmPtr)  (fromIntegral ikmLen)
+            (castPtr saltPtr) (len32 saltLen)
+            (castPtr ikmPtr)  (len32 ikmLen)
         BS.packCStringLen (castPtr prkPtr, 64)
 
 -- | Combined HKDF-Extract-then-Expand with HMAC-SHA-512.
@@ -218,8 +219,8 @@ hkdfSHA512 salt ikm info len
         BSU.unsafeUseAsCStringLen ikm  $ \(ikmPtr,  ikmLen) ->
         BSU.unsafeUseAsCStringLen info $ \(infoPtr, infoLen) -> do
             c_hkdf_sha512 okmPtr
-                (castPtr saltPtr) (fromIntegral saltLen)
-                (castPtr ikmPtr)  (fromIntegral ikmLen)
-                (castPtr infoPtr) (fromIntegral infoLen)
-                (fromIntegral len)
+                (castPtr saltPtr) (len32 saltLen)
+                (castPtr ikmPtr)  (len32 ikmLen)
+                (castPtr infoPtr) (len32 infoLen)
+                (len32 len)
             BS.packCStringLen (castPtr okmPtr, len)

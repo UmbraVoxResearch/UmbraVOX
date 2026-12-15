@@ -10,6 +10,7 @@ module UmbraVox.Crypto.Generated.FFI.HMAC
 import Data.Word (Word8, Word32)
 import Foreign.C.Types (CInt(..))
 import Foreign.Ptr (Ptr, castPtr)
+import UmbraVox.Crypto.FFILength (len32)
 import Foreign.Marshal.Alloc (allocaBytes)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
@@ -34,8 +35,8 @@ hmacSHA256 key message =
     BSU.unsafeUseAsCStringLen key $ \(keyPtr, keyLen) ->
     BSU.unsafeUseAsCStringLen message $ \(msgPtr, msgLen) -> do
         c_hmac_sha256 tagPtr
-            (castPtr keyPtr) (fromIntegral keyLen)
-            (castPtr msgPtr) (fromIntegral msgLen)
+            (castPtr keyPtr) (len32 keyLen)
+            (castPtr msgPtr) (len32 msgLen)
         BS.packCStringLen (castPtr tagPtr, 32)
 
 hmacSHA512 :: ByteString -> ByteString -> IO ByteString
@@ -44,6 +45,6 @@ hmacSHA512 key message =
     BSU.unsafeUseAsCStringLen key $ \(keyPtr, keyLen) ->
     BSU.unsafeUseAsCStringLen message $ \(msgPtr, msgLen) -> do
         c_hmac_sha512 tagPtr
-            (castPtr keyPtr) (fromIntegral keyLen)
-            (castPtr msgPtr) (fromIntegral msgLen)
+            (castPtr keyPtr) (len32 keyLen)
+            (castPtr msgPtr) (len32 msgLen)
         BS.packCStringLen (castPtr tagPtr, 64)

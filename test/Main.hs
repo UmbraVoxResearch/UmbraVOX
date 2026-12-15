@@ -42,6 +42,7 @@ import qualified Test.Crypto.Extracted.GCM as ExtractedGCM
 import qualified Test.Crypto.Export as Export
 import qualified Test.Crypto.GCM as GCM
 import qualified Test.Crypto.HKDF as HKDF
+import qualified Test.Crypto.FFILength as FFILength
 import qualified Test.Crypto.HMAC as HMAC
 import qualified Test.Crypto.Keccak as Keccak
 import qualified Test.Crypto.KeyStore as KeyStore
@@ -393,6 +394,7 @@ coreSuites =
     , Suite "sha512" SHA512.runTests
     , Suite "hmac" HMAC.runTests
     , Suite "hkdf" HKDF.runTests
+    , Suite "ffi-length" FFILength.runTests
     , Suite "aes" AES.runTests
     , Suite "gcm" GCM.runTests
     , Suite "curve25519" Curve25519.runTests

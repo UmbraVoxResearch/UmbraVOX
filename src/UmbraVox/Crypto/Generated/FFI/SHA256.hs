@@ -9,6 +9,7 @@ module UmbraVox.Crypto.Generated.FFI.SHA256
 import Data.Word (Word8, Word32)
 import Foreign.C.Types (CInt(..))
 import Foreign.Ptr (Ptr, castPtr)
+import UmbraVox.Crypto.FFILength (len32)
 import Foreign.Marshal.Alloc (allocaBytes)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
@@ -28,5 +29,5 @@ sha256 :: ByteString -> IO ByteString
 sha256 message =
     allocaBytes 32 $ \outPtr ->
     BSU.unsafeUseAsCStringLen message $ \(msgPtr, msgLen) -> do
-        c_sha256_hash outPtr (castPtr msgPtr) (fromIntegral msgLen)
+        c_sha256_hash outPtr (castPtr msgPtr) (len32 msgLen)
         BS.packCStringLen (castPtr outPtr, 32)

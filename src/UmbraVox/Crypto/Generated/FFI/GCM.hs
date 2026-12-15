@@ -32,6 +32,8 @@ import Foreign.C.Types (CInt(..))
 import Foreign.Marshal.Alloc (allocaBytes)
 import Foreign.Ptr (Ptr, castPtr)
 
+import UmbraVox.Crypto.FFILength (len32)
+
 -- Return codes of the adapter (the values the M38.2 bridge used, so no caller
 -- changed):
 -- 0 = success, 3 = authentication failure (decrypt), 4 = IV length other than 12.
@@ -84,8 +86,8 @@ gcmEncrypt key nonce aad plaintext
                rc <- c_aes256gcm_encrypt
                        (castPtr keyPtr)
                        (castPtr ivPtr)  (fromIntegral ivLen)
-                       (castPtr aadPtr) (fromIntegral aadLen)
-                       (castPtr plainPtr) (fromIntegral plainLen)
+                       (castPtr aadPtr) (len32 aadLen)
+                       (castPtr plainPtr) (len32 plainLen)
                        cipherPtr
                        tagPtr
                case rc of
@@ -116,8 +118,8 @@ gcmDecrypt key nonce aad ciphertext tag
                rc <- c_aes256gcm_decrypt
                        (castPtr keyPtr)
                        (castPtr ivPtr)    (fromIntegral ivLen)
-                       (castPtr aadPtr)   (fromIntegral aadLen)
-                       (castPtr cipherPtr) (fromIntegral cipherLen)
+                       (castPtr aadPtr)   (len32 aadLen)
+                       (castPtr cipherPtr) (len32 cipherLen)
                        (castPtr tagPtr)
                        plainPtr
                case rc of

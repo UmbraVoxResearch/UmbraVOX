@@ -10,6 +10,7 @@ module UmbraVox.Crypto.Generated.FFI.ChaCha20
 import Data.Word (Word8, Word32)
 import Foreign.C.Types (CInt(..))
 import Foreign.Ptr (Ptr, castPtr)
+import UmbraVox.Crypto.FFILength (len32)
 import Foreign.Marshal.Alloc (allocaBytes)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
@@ -38,6 +39,6 @@ chacha20Encrypt key nonce counter plaintext =
        BSU.unsafeUseAsCStringLen plaintext $ \(textPtr, textLen) ->
        BSU.unsafeUseAsCStringLen key $ \(keyPtr, _) ->
        BSU.unsafeUseAsCStringLen nonce $ \(noncePtr, _) -> do
-           c_chacha20_encrypt outPtr (castPtr textPtr) (fromIntegral textLen)
+           c_chacha20_encrypt outPtr (castPtr textPtr) (len32 textLen)
                (castPtr keyPtr) (castPtr noncePtr) counter
            BS.packCStringLen (castPtr outPtr, outLen)

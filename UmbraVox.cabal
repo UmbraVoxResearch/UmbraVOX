@@ -147,6 +147,7 @@ library
       UmbraVox.Crypto.Generated.Dandelion
       UmbraVox.Crypto.Generated.NetworkProtocol
       UmbraVox.Crypto.Generated.SessionState
+      UmbraVox.Crypto.FFILength
       UmbraVox.Crypto.Generated.FFI.AES256
       UmbraVox.Crypto.Generated.FFI.GCM
       UmbraVox.Crypto.Generated.FFI.ChaCha20
@@ -566,6 +567,7 @@ test-suite umbravox-test
     Test.Crypto.SHA512
     Test.Crypto.HMAC
     Test.Crypto.HKDF
+    Test.Crypto.FFILength
     Test.Crypto.AES
     Test.Crypto.GCM
     -- M40.87: the runtime AES-256-GCM (the C extracted from the verified Low*)
