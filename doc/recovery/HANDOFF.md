@@ -8,7 +8,7 @@ documents it points to. It is a map, not evidence: evidence lives in
 `doc/recovery/MVP-IMPLEMENTATION-STATUS.md`, `doc/TODO.txt`,
 `doc/assurance-matrix.md` and the commit messages.
 
-Last updated: 2026-12-15 23:30 (this file's commit).
+Last updated: 2026-12-15 23:50 (this file's commit).
 
 ## 0. Read first, in this order
 
@@ -122,12 +122,17 @@ In progress, **not committed**:
 
 ## 3. Next, in order
 
-1. **D5 root cause** (the open blocker of a green `./uv test`):
-   - Run the required group in a dev VM with an eventlog (recipe:
-     `HANDOFF-2026-12-14.md` section 5), and note the first suite that
-     stalls.
-   - Read what its thread waits on, fix that, then get three clean group
-     runs.
+1. **D5: confirm the fix** (the open blocker of a green `./uv test`).
+   - Cause found and fixed 2026-12-15 (TODO, full-test item): the UDP
+     transport's receive loop spun after close, and an unacknowledged
+     send blocked forever. Separately, two TCP suites connected 50 ms after
+     starting their server, a race that a loaded VM lost.
+   - A run of the whole `required` group, alone, was started 2026-12-15
+     about 23:45 UTC with the fix (logs in `build/test-tmp/full3/`; recipe:
+     "full run of the required group with timing" in section 4).
+   - Three clean group runs close D5. If a suite still stalls, use the
+     eventlog recipe of `HANDOFF-2026-12-14.md` section 5 on the first
+     stalled suite.
    - Never raise the 600 s bound or change RTS options for it.
 2. **The owner's answer on modular testing.**
    - If yes: implement the shards and the per-shard report, and send the

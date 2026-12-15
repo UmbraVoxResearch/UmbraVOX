@@ -27,9 +27,12 @@ module Test.Util
     , captureSync
       -- * Temp directory
     , getProjectTmpDir
+      -- * Readiness
+    , retryConnect
     ) where
 
-import Control.Exception (SomeAsyncException, SomeException, catch, fromException, throwIO)
+import Control.Concurrent (threadDelay)
+import Control.Exception (IOException, SomeAsyncException, SomeException, catch, fromException, throwIO, try)
 import Data.Bits ((.&.), shiftR, xor)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
@@ -223,3 +226,20 @@ getProjectTmpDir = do
                 Nothing -> pure "build/test-tmp"
     createDirectoryIfMissing True dir
     pure dir
+
+-- | Connect to a server that a test has just started in another thread:
+-- retry the connect on an I/O error (typically "Connection refused" before
+-- the server has bound its port), every 50 ms for up to 5 s, then rethrow
+-- the last error.  This replaces a fixed 50 ms sleep, which a loaded VM
+-- outran (D5, 2026-12-15: suites transport and hardening-tcp aborted with
+-- "Connection refused"); a server that never comes up still fails.
+retryConnect :: IO a -> IO a
+retryConnect act = go (100 :: Int)
+  where
+    go n = do
+        r <- try act
+        case r of
+            Right x -> pure x
+            Left (e :: IOException)
+                | n <= 1 -> throwIO e
+                | otherwise -> threadDelay 50000 >> go (n - 1)

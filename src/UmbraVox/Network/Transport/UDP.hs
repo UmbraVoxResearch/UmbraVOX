@@ -1,8 +1,33 @@
 -- SPDX-License-Identifier: Apache-2.0
 -- | UDP datagram transport with simple seq/ACK reliability layer.
 -- Each datagram has a 4-byte big-endian sequence prefix; ACKs echo
--- the sequence with a 0x01 flag byte.  Retransmit up to 3 times.
+-- the sequence with a 0x01 flag byte.  A send is retransmitted with
+-- doubling waits (50, 100, 200, 400, 800, 1600 ms) and fails with an
+-- 'IOError' if no acknowledgement arrives (about 3.2 s in all).
 -- Out-of-order datagrams are buffered and reordered before delivery.
+--
+-- Finding (D5, 2026-12-15): two defects, measured in the dev VM.  After
+--   'thClose' the receive loop never ended: @recv@ on the closed socket
+--   threw, the handler turned that into an empty chunk and the @forever@
+--   loop went round again, so each closed transport kept a thread
+--   spinning (1.76 CPU-seconds in an idle 2 s window for one closed
+--   pair).  And a send whose acknowledgement never came blocked forever:
+--   after the last retransmission nothing filled the signal it waited
+--   on, and the wait swallowed every exception.
+-- Vulnerability: availability.  A peer that stops acknowledging hangs
+--   the sender for good; closed transports exhaust CPU.  In the test
+--   process this stalled @udp-transport@ and slowed every later suite
+--   (the cascade of 600 s timeouts in the 2026-12-15 runs).
+-- Fix: the receive loop ends when the transport is closed or its socket
+--   is gone, and wakes a reader blocked in 'thRecv' (it returns what it
+--   has); a send waits for its acknowledgement with a bounded schedule
+--   in the caller's thread and throws when it is exhausted or the
+--   transport is closed.
+-- Verified: suite @udp-transport@ (round trips, a mute peer fails within
+--   the bound, a read after close returns).
+--
+-- No shipped executable imports this module (MVP reachability); only the
+-- test suite does.
 --
 -- See: doc/spec/network.md
 module UmbraVox.Network.Transport.UDP
@@ -18,9 +43,9 @@ import Control.Concurrent.MVar (MVar, newMVar, modifyMVar)
 import Control.Concurrent.STM
     ( STM, TVar, newTVarIO, readTVar, writeTVar, modifyTVar'
     , TMVar, newEmptyTMVar, putTMVar, takeTMVar
-    , TQueue, newTQueueIO, writeTQueue, readTQueue, atomically )
-import Control.Exception (SomeException, catch, onException)
-import Control.Monad (void, when, forever)
+    , TQueue, newTQueueIO, writeTQueue, readTQueue, atomically, check, orElse )
+import Control.Exception (SomeException, catch, onException, try)
+import Control.Monad (void)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
 import Data.Map.Strict (Map)
@@ -31,8 +56,8 @@ import qualified Network.Socket.ByteString as NSB
 import UmbraVox.Network.TransportClass (TransportHandle(..))
 
 maxRetries, retryDelayUs, maxDatagram :: Int
-maxRetries   = 3
-retryDelayUs = 50000   -- 50ms
+maxRetries   = 5       -- retransmissions after the first send
+retryDelayUs = 50000   -- first wait 50 ms, doubled after each attempt
 maxDatagram  = 65507
 
 -- | UDP transport with a simple reliability layer.
@@ -110,25 +135,65 @@ udpSend t payload = do
         sig <- newEmptyTMVar
         modifyTVar' (utAcks t) (Map.insert s sig)
         pure (s, sig)
-    sendWithRetry t (encodeSeq seq_ <> payload) seq_ signal 0
+    sendWithRetry t (encodeSeq seq_ <> payload) seq_ signal
 
-sendWithRetry :: UDPTransport -> ByteString -> Word32 -> TMVar () -> Int -> IO ()
-sendWithRetry t dg seq_ signal attempt = do
-    NSB.sendAll (utSocket t) dg `catch` \(_ :: SomeException) -> pure ()
-    void $ forkIO $ do
-        threadDelay retryDelayUs
-        acked <- atomically $ not . Map.member seq_ <$> readTVar (utAcks t)
-        when (not acked && attempt < maxRetries) $
-            sendWithRetry t dg seq_ signal (attempt + 1)
-    atomically (takeTMVar signal) `catch` \(_ :: SomeException) -> pure ()
+-- | Send and wait for the acknowledgement in the caller's thread: each
+-- attempt waits twice as long as the one before; after 'maxRetries'
+-- retransmissions, or when the transport is closed, the send fails.
+-- (It used to fork a timer thread per attempt and wait on the signal
+-- with every exception swallowed, so an unacknowledged send never
+-- returned.)
+sendWithRetry :: UDPTransport -> ByteString -> Word32 -> TMVar () -> IO ()
+sendWithRetry t dg seq_ signal = go 0 retryDelayUs
+  where
+    go :: Int -> Int -> IO ()
+    go attempt waitUs = do
+        NSB.sendAll (utSocket t) dg `catch` \(_ :: SomeException) -> pure ()
+        expired <- newTVarIO False
+        void $ forkIO $ threadDelay waitUs >> atomically (writeTVar expired True)
+        outcome <- atomically $
+                (takeTMVar signal >> pure Acked)
+            `orElse` (readTVar (utClosed t) >>= check >> pure Closed)
+            `orElse` (readTVar expired >>= check >> pure Expired)
+        case outcome of
+            Acked -> pure ()
+            Expired | attempt < maxRetries -> go (attempt + 1) (waitUs * 2)
+            _ -> do
+                atomically $ modifyTVar' (utAcks t) (Map.delete seq_)
+                ioError (userError ("udp: send to " ++ show (utPeer t) ++ " failed: "
+                    ++ (if outcome == Closed then "transport closed"
+                        else "no acknowledgement after "
+                             ++ show (maxRetries + 1) ++ " attempts")))
+
+data SendOutcome = Acked | Closed | Expired
+    deriving stock Eq
 
 -- Receiving --------------------------------------------------------------
 
+-- | Receive until the transport is closed or its socket is gone; then
+-- wake a reader blocked in 'thRecv' (an empty chunk ends its read).  A
+-- receive error on an open socket (for example ECONNREFUSED after an ICMP
+-- port-unreachable on a connected socket) is not fatal.
 recvLoop :: UDPTransport -> IO ()
-recvLoop t = forever $ do
-    dg <- NSB.recv (utSocket t) maxDatagram `catch` \(_ :: SomeException) -> pure BS.empty
-    closed <- atomically (readTVar (utClosed t))
-    when (not closed && not (BS.null dg)) $ handleDatagram t dg
+recvLoop t = loop
+  where
+    loop = do
+        r <- try (NSB.recv (utSocket t) maxDatagram)
+        closed <- atomically (readTVar (utClosed t))
+        gone <- socketGone (utSocket t)
+        if closed || gone
+            then atomically (writeTQueue (utDelivery t) BS.empty)
+            else do
+                case r of
+                    Right dg | not (BS.null dg) -> handleDatagram t dg
+                    Right _ -> pure ()
+                    Left (_ :: SomeException) -> pure ()
+                loop
+
+-- | True once the socket has been closed (the network library sets its
+-- descriptor to -1).
+socketGone :: NS.Socket -> IO Bool
+socketGone sock = (< 0) <$> NS.withFdSocket sock pure
 
 handleDatagram :: UDPTransport -> ByteString -> IO ()
 handleDatagram t dg

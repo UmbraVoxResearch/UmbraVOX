@@ -34,6 +34,7 @@ import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
 import UmbraVox.Network.Transport.Intercept
     (TrafficEntry(..), wrapWithIntercept)
 import UmbraVox.Network.Transport.Loopback (newLoopbackPair)
+import Test.Util (retryConnect)
 import UmbraVox.Network.Transport (connect, listen)
 import UmbraVox.Network.TransportClass (AnyTransport(..), anySend, anyRecv, anyClose)
 import UmbraVox.Protocol.Encoding (putWord32BE, getWord32BE)
@@ -138,7 +139,7 @@ createTransportPair (TCPBackend port) = do
         server <- listen port
         putMVar serverVar (AnyTransport server)
     threadDelay 50000
-    client <- connect "127.0.0.1" port
+    client <- retryConnect (connect "127.0.0.1" port)
     server <- takeMVar serverVar
     pure (AnyTransport client, server)
 

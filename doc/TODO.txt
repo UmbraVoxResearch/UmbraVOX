@@ -395,6 +395,24 @@ M36E.MVP — before the production MVP (blocks R3)
        [ ] D5 root cause (record section 10.3; HANDOFF-2026-12-14 section 5 has the
            eventlog recipe): find what the first stalled suite waits on, fix it, three
            clean group runs.  Not by a longer suite bound, not by RTS options.
+           [x] found and fixed 2026-12-15, in UmbraVox.Network.Transport.UDP (the first
+               stalled suite of run 2 was udp-transport), measured by a probe in the dev
+               VM: (1) after thClose the receive loop never ended and spun (1.76 CPU-s in
+               an idle 2 s window for one closed pair; the udp suite leaves eight such
+               threads running in the test process for every later suite); (2) a send
+               whose acknowledgement never came blocked forever (no return within 5 s,
+               threads piling up).  Fix: the loop ends on close or a gone socket and
+               wakes the reader; the send waits on a bounded doubling schedule in the
+               caller's thread and throws.  New tests (mute peer fails within its bound;
+               read after close returns) fail on the old code (fault control) and pass
+               on the new: udp-transport 6/6, 3 s.  The module is imported by no shipped
+               executable.
+           [x] the two "Connection refused" aborts: transport and hardening-tcp connected
+               50 ms after forking their server, which a loaded VM outran; the client now
+               retries its connect every 50 ms for up to 5 s (Test.Util.retryConnect).
+               The transport suite also used ports 19206-19209 of dht-service and
+               presence-sync; moved to 19301-19309.  transport 9/9, hardening-tcp 10/10.
+           [ ] three clean runs of the whole group, alone (the first is running)
        [ ] the required group does not finish inside the 45 min deadline of ./uv test
            even without stalls (run 1 reached suite 106 of 160); the deadline is
            a gate parameter, owner's to change

@@ -9,14 +9,21 @@
 --   and exact byte preservation over the UDP reliability layer.
 -- Verified: All tests pass on localhost loopback.
 --
+-- D5 (2026-12-15): a send to a peer that never acknowledges blocked
+-- forever and a closed transport's receive loop spun; the last two tests
+-- check that the send now fails within its bound and that a read after
+-- close returns.  Each runs the call in its own thread and waits with a
+-- deadline here, because a hang must be a named failure, not a stall.
+--
 -- Note on synchronization: UDP's udpAccept blocks until the first datagram
 -- arrives from a client. The client must connect and send BEFORE the server
 -- can accept. We use threadDelay to let the server thread reach udpAccept
 -- before the client sends. This is inherent to UDP's connectionless model.
 module Test.Network.UDP (runTests) where
 
-import Control.Concurrent (forkIO, threadDelay)
-import Control.Exception (SomeException, catch, finally)
+import Control.Concurrent (forkIO, threadDelay, newEmptyMVar, putMVar, takeMVar)
+import Control.Exception (SomeException, catch, finally, try)
+import System.Timeout (timeout)
 import qualified Data.ByteString as BS
 import qualified Network.Socket as NS
 
@@ -36,6 +43,8 @@ runTests = do
         , testUDPExactBytes
         , testUDPMultipleMessages
         , testUDPLargePayload
+        , testUDPMutePeerFails
+        , testUDPRecvAfterClose
         ]
     let passed = length (filter id results)
         total  = length results
@@ -127,3 +136,43 @@ testUDPLargePayload = withUDPPair $ \listenSock -> do
     reply <- thRecv client 1024
     thClose client
     assertEq "UDP large payload (1KB) round-trip" msg reply
+
+-- | Run an action in its own thread and wait for it here, at most @us@
+-- microseconds.  Nothing means it did not finish.
+finishesWithin :: Int -> IO a -> IO (Maybe (Either SomeException a))
+finishesWithin us act = do
+    box <- newEmptyMVar
+    _ <- forkIO (try act >>= putMVar box)
+    timeout us (takeMVar box)
+
+-- | Test 5: a send to a bound peer that never acknowledges fails with an
+-- error inside its retransmission bound (about 3.2 s) instead of blocking.
+testUDPMutePeerFails :: IO Bool
+testUDPMutePeerFails = do
+    mute <- udpListen 19877
+    client <- udpConnect "127.0.0.1" 19877
+    r <- finishesWithin 10000000 (thSend client (strToBS "ping"))
+        `finally` (thClose client >> NS.close mute)
+    assertEq "UDP send to a mute peer fails within its bound"
+        "failed" (outcome r)
+  where
+    outcome :: Maybe (Either SomeException ()) -> String
+    outcome Nothing = "hung"
+    outcome (Just (Left _)) = "failed"
+    outcome (Just (Right ())) = "returned without acknowledgement"
+
+-- | Test 6: a read on a closed transport returns (the receive loop ends and
+-- wakes the reader) instead of blocking.
+testUDPRecvAfterClose :: IO Bool
+testUDPRecvAfterClose = do
+    client <- udpConnect "127.0.0.1" 19878
+    thClose client
+    r <- finishesWithin 2000000 (thRecv client 5)
+    assertEq "UDP read after close returns empty"
+        "returned empty" (outcome r)
+  where
+    outcome :: Maybe (Either SomeException BS.ByteString) -> String
+    outcome Nothing = "hung"
+    outcome (Just (Left _)) = "threw"
+    outcome (Just (Right bs)) | BS.null bs = "returned empty"
+                              | otherwise = "returned data"

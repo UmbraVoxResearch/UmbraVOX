@@ -40,7 +40,7 @@ runTests = do
 -- | Loopback round-trip: send a known payload and receive it back.
 testLoopbackRoundTrip :: IO Bool
 testLoopbackRoundTrip = do
-    let port = 19201
+    let port = 19301
         payload = strToBS "Hello, UmbraVox!"
     -- Server thread: listen, recv, echo back, close
     _ <- forkIO $ do
@@ -50,7 +50,7 @@ testLoopbackRoundTrip = do
         close server
     threadDelay 50000  -- 50ms for server to start
     -- Client: connect, send, recv, compare
-    client <- connect "127.0.0.1" port
+    client <- retryConnect (connect "127.0.0.1" port)
     send client payload
     response <- recv client (BS.length payload)
     close client
@@ -59,7 +59,7 @@ testLoopbackRoundTrip = do
 -- | Verify exact bytes are preserved (no truncation or padding).
 testExactBytes :: IO Bool
 testExactBytes = do
-    let port = 19202
+    let port = 19302
         -- 256 bytes: every byte value from 0x00 to 0xFF
         payload = BS.pack [0..255]
     _ <- forkIO $ do
@@ -68,7 +68,7 @@ testExactBytes = do
         send server msg
         close server
     threadDelay 50000
-    client <- connect "127.0.0.1" port
+    client <- retryConnect (connect "127.0.0.1" port)
     send client payload
     response <- recv client 256
     close client
@@ -77,7 +77,7 @@ testExactBytes = do
 -- | Multiple messages on the same connection.
 testMultipleMessages :: IO Bool
 testMultipleMessages = do
-    let port = 19203
+    let port = 19303
         msg1 = strToBS "first"
         msg2 = strToBS "second"
         msg3 = strToBS "third"
@@ -92,7 +92,7 @@ testMultipleMessages = do
         send server r3
         close server
     threadDelay 50000
-    client <- connect "127.0.0.1" port
+    client <- retryConnect (connect "127.0.0.1" port)
     send client msg1
     resp1 <- recv client (BS.length msg1)
     send client msg2
@@ -115,7 +115,7 @@ testIPv6LoopbackRoundTrip = do
             putStrLn "  FAIL: IPv6 loopback unavailable"
             pure False
         else do
-            let port = 19204
+            let port = 19304
                 payload = strToBS "Hello over IPv6!"
             _ <- forkIO $ do
                 server <- listen port
@@ -123,7 +123,7 @@ testIPv6LoopbackRoundTrip = do
                 send server msg
                 close server
             threadDelay 50000
-            client <- connect "::1" port
+            client <- retryConnect (connect "::1" port)
             send client payload
             response <- recv client (BS.length payload)
             close client
@@ -131,7 +131,7 @@ testIPv6LoopbackRoundTrip = do
 
 testPersistentListenerSequentialAccepts :: IO Bool
 testPersistentListenerSequentialAccepts = do
-    let port = 19205
+    let port = 19305
         payload1 = strToBS "first persistent listener payload"
         payload2 = strToBS "second persistent listener payload"
     listener <- listenOn port
@@ -142,7 +142,7 @@ testPersistentListenerSequentialAccepts = do
             send server msg
             close server
         threadDelay 50000
-        client1 <- connect "127.0.0.1" port
+        client1 <- retryConnect (connect "127.0.0.1" port)
         send client1 payload1
         response1 <- recv client1 (BS.length payload1)
         close client1
@@ -153,7 +153,7 @@ testPersistentListenerSequentialAccepts = do
             send server msg
             close server
         threadDelay 50000
-        client2 <- connect "127.0.0.1" port
+        client2 <- retryConnect (connect "127.0.0.1" port)
         send client2 payload2
         response2 <- recv client2 (BS.length payload2)
         close client2
@@ -164,8 +164,8 @@ testPersistentListenerSequentialAccepts = do
 
 testDefaultPortFallbackConnectsSecondPort :: IO Bool
 testDefaultPortFallbackConnectsSecondPort = do
-    let closedPort = 19206
-        openPort = 19207
+    let closedPort = 19306
+        openPort = 19307
         payload = strToBS "default port fallback payload"
     _ <- forkIO $ do
         server <- listen openPort
@@ -173,7 +173,7 @@ testDefaultPortFallbackConnectsSecondPort = do
         send server msg
         close server
     threadDelay 50000
-    client <- connectTryPorts "127.0.0.1" [closedPort, openPort]
+    client <- retryConnect (connectTryPorts "127.0.0.1" [closedPort, openPort])
     send client payload
     response <- recv client (BS.length payload)
     infoOk <- assertEq "default port fallback info shows chosen port" True
@@ -185,7 +185,7 @@ testDefaultPortFallbackConnectsSecondPort = do
 testDefaultPortFallbackFailureMessage :: IO Bool
 testDefaultPortFallbackFailureMessage = do
     let host = "127.0.0.1"
-        ports = [19208, 19209]
+        ports = [19308, 19309]
     result <- try (connectTryPorts host ports) :: IO (Either IOError TCPTransport)
     case result of
         Left err -> do
