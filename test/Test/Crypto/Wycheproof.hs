@@ -7,8 +7,9 @@
 -- Loads AES-256-GCM, Ed25519, and X25519 test vectors from JSON files
 -- under test/vectors/wycheproof/.  These are local files in the Wycheproof
 -- format (generatorVersion umbravox-0.1: three or four RFC/NIST cases each),
--- not upstream Wycheproof vectors (nix/oracles/wycheproof-pin.json); the
--- vendored upstream corpus holds only ML-KEM and ML-DSA.  Ed25519 runs on the
+-- not upstream Wycheproof vectors (nix/oracles/wycheproof-pin.json).  The
+-- upstream files for these primitives run in suite wycheproof-upstream
+-- (Test.Crypto.Vectors.WycheproofUpstream, M36E.4).  Ed25519 runs on the
 -- reference and on the runtime binding (M36E.1).  JSON parsing is
 -- hand-rolled (no aeson dependency).
 --

@@ -2413,6 +2413,31 @@ No entry is assurance by itself; the release gate is
   CONNECT support plus GitHub/nixpkgs allowlist, builder proxy environment,
   explicit logged `UMBRAVOX_BUILDER_UNRESTRICTED` bootstrap escape hatch.
 
+### M36E.4 — upstream Wycheproof for Ed25519, X25519 and AES-GCM (2026-12-15)
+- `ed25519_test.json`, `x25519_test.json` and `aes_gcm_test.json` from the
+  pinned C2SP/wycheproof revision 032b56ab (the revision of the ML-KEM/ML-DSA
+  corpus) are vendored in `contrib/oracles/vectors/wycheproof-classical/`
+  with `SHA256SUMS` and `PROVENANCE.md`. The oracle-assurance corpus is
+  unchanged.
+- New suite `wycheproof-upstream` runs them on the runtime bindings and
+  checks each file's SHA-256 and the pinned counts. Results:
+  - **Ed25519 (HACL* with our small-order refusal):** 150 of 150 verdicts
+    equal upstream's. No valid vector uses a small-order point; 11 invalid
+    ones do.
+  - **X25519 (HACL*):** 518 of 518. 264 valid and 223 acceptable vectors
+    (twist, non-canonical) give the expected secret, and the 31 low-order
+    inputs with an all-zero secret are refused.
+  - **AES-256-GCM (our extracted C):** 66 vectors with a 96-bit IV run (39
+    valid, 27 invalid), and 39 with another IV length are refused by the
+    binding. The 211 AES-128/192 vectors are another primitive, counted and
+    not run.
+- The strict JSON reader of the ML-KEM KAT suite moved unchanged to
+  `Test.Crypto.Vectors.JSON`, shared by both suites.
+- Not covered yet: upstream Wycheproof for SHA-2, HMAC, HKDF and
+  ChaCha20-Poly1305.
+- **Verified (dev VM):** `wycheproof-upstream`, `vectors-mlkem-kat`,
+  `wycheproof` and `vector-integrity` pass.
+
 ### M36E.4 — a non-HACL* oracle for every HACL* runtime primitive (2026-12-15)
 - New suite `oracle-symmetric` (`test/Test/Crypto/Oracle/Symmetric.hs`)
   compares each runtime binding with third-party C that shares no code with

@@ -37,7 +37,9 @@ the revision of 2026-12-14:
   compared by `oracle-ed25519` with Monocypher and the Haskell reference;
   The local Wycheproof-format EdDSA file (four RFC 8032 cases, not upstream
   Wycheproof: `nix/oracles/wycheproof-pin.json`) runs on the runtime binding
-  too; upstream Wycheproof EdDSA is not vendored (TODO M36E.4).  Until then Ed25519 ran
+  too.  Upstream Wycheproof (032b56ab: 150 Ed25519, 518 X25519 and the 105
+  AES-256 of 316 AES-GCM vectors) runs on the runtime bindings in suite
+  `wycheproof-upstream` since 2026-12-15 (M36E.4), all verdicts matching.  Until M36E.1 Ed25519 ran
   the variable-time Haskell reference, and the CVE-1 regression test read
   a C file nothing called; that test now checks the runtime binding.  Build,
   ISA gate and the affected suites pass in the dev VM; the clean full

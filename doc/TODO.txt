@@ -181,11 +181,13 @@ M36E.MVP — before the production MVP (blocks R3)
        mlkem-native runtime row whose suite compiles no third-party oracle (fault control:
        blanking Hacl_HKDF.c's suite is reported). The CryptoGen C middle leg of the charter
        is M36D.PROV, not this item.
-       [ ] upstream Wycheproof for the classical primitives: test/vectors/wycheproof/*.json are
-           local Wycheproof-format files (three or four RFC/NIST cases each, generatorVersion
-           umbravox-0.1); the vendored upstream corpus (032b56ab) holds ML-KEM and ML-DSA
-           only. Vendor ed25519_test.json, x25519_test.json and aes_gcm_test.json from the same
-           pinned revision (checksums, PROVENANCE.md) and run them on the runtime bindings.
+       [x] upstream Wycheproof for the classical primitives (2026-12-15): ed25519_test.json,
+           x25519_test.json and aes_gcm_test.json from the pinned revision 032b56ab, vendored
+           in contrib/oracles/vectors/wycheproof-classical/ (SHA256SUMS, PROVENANCE.md; the
+           oracle-assurance corpus is unchanged) and run on the runtime bindings by suite
+           wycheproof-upstream: 150/150, 518/518, 105/105 verdicts match. Not covered:
+           upstream Wycheproof for SHA-2, HMAC, HKDF, ChaCha20-Poly1305 (the same revision
+           has files for them; candidates for the next vendoring).
   [ ] M36E.5 T10 (b): HACL*'s proofs recorded as an upstream assumption in
        test/evidence/formal-proofs/ASSUMPTIONS.md, one entry per HACL* runtime primitive,
        evidence: the vendor check (vendored C = upstream 504c298); assurance-matrix rows.

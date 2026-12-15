@@ -750,7 +750,9 @@ test-suite umbravox-test
     Test.Crypto.Vectors.Ed25519
     Test.Crypto.Vectors.X25519
     Test.Crypto.Vectors.MLKEM
+    Test.Crypto.Vectors.JSON
     Test.Crypto.Vectors.MLKEM_KAT
+    Test.Crypto.Vectors.WycheproofUpstream
     Test.Crypto.Wycheproof
     CryptoGen
   build-depends:
