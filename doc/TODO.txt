@@ -843,6 +843,12 @@ See: doc/IMPLEMENTATION-PLAN.md, doc/PROJECT-CHARTER.md
        ASSUMPTIONS.md (34 active) and the gate's 50 modules; add the Low* implementation modules
        and what they prove (correctness, memory safety; not constant time).  Each carries a
        status banner with the current figures until then.
+       - [x] REVIEWER-GUIDE.md rewritten 2026-12-15 from the sources: 50 gate modules, the 34
+             active assume val by category and module (from ASSUMPTIONS.md), Coq 25 files /
+             670 Qed / 0 Admitted / 9 Axiom (draft Ed25519GroupLaw.v: 8 Admitted, not built),
+             the ./uv commands that exist (./uv assurance(-fast) and nix-shell did not), what the
+             Low* modules prove and do not (constant time)
+       - [ ] ASSUMPTION-GRAPH.md and ASSURANCE-MATRIX.md (formal-proofs/) still stale
   [ ] M36D.CT constant time of our extracted C is not proved
        Impl.SHA256.* and Impl.AES256GCM.* use FStar.UInt8/32/64, not secret integer types, so
        the F* gate proves correctness and memory safety only.  Either move the Low* code to

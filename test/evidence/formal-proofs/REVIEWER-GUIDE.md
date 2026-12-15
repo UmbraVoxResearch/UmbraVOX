@@ -1,170 +1,153 @@
 # Formal Verification Reviewer Guide
 
-> **Status 2026-12-15 — this document is stale and needs work (TODO M-DOC.FP).**
-> Current figures: the F* gate covers 50 modules (37 specifications, 13 Low*
-> implementation modules of AES-256-GCM and SHA-256); `ASSUMPTIONS.md` records
-> 34 active `assume val` (46 in the sources, 12 discharged in Coq), including
-> MK-001..MK-009 of `Spec.MLKEM768`, which this document does not cover; Coq has
-> 25 files, 670 `Qed`, 0 `Admitted`, 9 `Axiom`/`Parameter` (comments excluded).
-> `ASSUMPTIONS.md` and `check-assumption-ledger.sh` are authoritative.
-
-
 This document helps an independent reviewer understand and reproduce the
-formal verification evidence in UmbraVOX.
+formal verification evidence in UmbraVOX.  Rewritten 2026-12-15 against the
+tree (it described 24 specifications, 25 `assume val` and 444 `Qed`, and
+commands that do not exist).  `ASSUMPTIONS.md` and
+`check-assumption-ledger.sh` (in this directory) are authoritative where this guide
+summarises them.
 
-**Current baseline:** 0 `admit()`, 25 `assume val` across 24 F\* specs,
-444 Coq `Qed` across 13 verified files, 67 infrastructure tests.
+**Baseline (2026-12-15, counted from the sources):**
+
+- F\*: the gate (`./uv verify`, `src/UmbraVox/Tools/FStarVerify.hs`) checks
+  every `Spec.*.fst` in `test/evidence/formal-proofs/fstar/` (37) and the 13
+  Low\* implementation modules listed in `verifiedImplModules` (9 of
+  AES-256-GCM, 4 of SHA-256): 50 modules.  0 `admit()`.  34 active
+  `assume val` (the sources hold 46; 12 are discharged by Coq proofs and
+  struck through in the ledger).
+- Coq: 25 files built by `test/evidence/formal-proofs/coq/Makefile`, 670
+  `Qed`, 0 `Admitted`, 9 `Axiom`/`Parameter` (comments excluded).  The
+  draft `coq/draft/Ed25519GroupLaw.v` is not built and holds 8 `Admitted`.
+- Results of a run are evidence only for the run: read its log, never these
+  figures, before relying on a module (the F\* gate's state is recorded in
+  `doc/recovery/MVP-IMPLEMENTATION-STATUS.md`).
 
 ---
 
-## Quick Start
+## Reproducing the evidence
+
+Everything runs inside the dev VM through `./uv` (AGENTS.md); nothing is
+built on the host and no `nix-shell` is used.
 
 ```bash
-# Enter the reproducible tool environment
-nix-shell shell.nix
-
-# Hygiene checks only (seconds)
-./uv assurance-fast
-
-# Full evidence suite (minutes)
-./uv assurance
+./uv verify                                   # F* gate: all 50 modules, per-module bounds
+./uv exec make -C test/evidence/formal-proofs/coq   # Coq proofs (a rejected file fails)
+./uv evidence --fast                          # assumption ledger and hygiene gates
+./uv check assurance                          # assurance-matrix consistency
 ```
 
-`./uv assurance-fast` runs grep-based invariant checks (no admit, assumption
-counts, Qed counts) and is suitable for CI or a first-pass audit.
+A wrapper's exit status is not a result: read `build/vm-output/vm-exec.log`
+and the per-module lines (`[PASS]`, `[FAIL]`, `[TIMEOUT]`).  A timeout or a
+skipped module is a failure.
 
-`./uv assurance` additionally runs F\* type-checking, Coq compilation, and
-the Haskell infrastructure test suite.
+## Tools
 
----
-
-## Tool Requirements
-
-| Tool               | Version                        | Purpose                              |
-|--------------------|--------------------------------|--------------------------------------|
-| F\*                | 2026.03.24\~dev                | SMT-backed verification via Z3       |
-| Z3                 | 4.16.0                         | SMT solver (backend for F\*)         |
-| Rocq/Coq           | 9.1.1 (stdlib 9.0.0)          | Kernel-checked computational proofs  |
-| GHC                | 9.14.1                         | Haskell compiler                     |
-| Cabal              | (bundled with GHC)             | Haskell build/test runner            |
-
-All tools are provided by `nix-shell shell.nix`. No manual installation is
-required.
+The tool versions are those of the dev VM image, built from the nixpkgs
+revision pinned in `flake.lock` (F\* 2026.03.24 in the 2026-12-15 gate log;
+Z3, Coq/Rocq and KaRaMeL from the same pin).  Record the versions a run
+used from its log; the pinning and the clean proof run are work order
+MVP-CR-01.
 
 ---
 
-## Why Two Proof Systems
+## Why two proof systems
 
-UmbraVOX uses both F\* and Coq because each covers ground the other cannot.
+**F\*** (refinement types, SMT through Z3) holds the specifications, the
+protocol models and the Low\* implementations whose C is extracted by
+KaRaMeL.  Z3 handles linear arithmetic, bit vectors and uninterpreted
+functions well and nonlinear arithmetic over large fields badly.
 
-**F\* (refinement types + SMT)**
-- Good for protocol composition, type-level invariants, and KAT vectors
-  via `assert_norm`.
-- Z3 handles linear arithmetic, bitvectors, and uninterpreted functions
-  well.
-- Limited by Z3's inability to do nonlinear arithmetic over large finite
-  fields (e.g., 2^255 - 19).
-
-**Coq (kernel-checked computation)**
-- Good for primality certificates (`vm_compute` on 255-bit numbers), field
-  arithmetic, and ring/field tactics.
-- Proofs are checked by a small trusted kernel, not an external solver.
-- Used for evidence that Z3 cannot discharge: primality of curve primes,
-  Fermat-witness computations, field-order verification.
-
-The two systems are complementary, not redundant. F\* covers protocol-level
-properties; Coq covers number-theoretic foundations.
+**Coq** (kernel-checked) holds the number-theoretic and curve facts Z3
+cannot: primality evidence for 2^255 - 19, field arithmetic, Ed25519
+group-law identities by polynomial certificates.  A Coq proof does not
+remove the F\* `assume val` it backs: the correspondence between the two
+statements is established by reading, not mechanised (ledger, struck-through
+entries).
 
 ---
 
-## Interpreting the 25 assume val Declarations
+## The 34 active assume val
 
-The 25 `assume val` declarations are **not** 25 independent holes in the
-verification. They collapse into fewer independent trust roots. See
-`ASSUMPTION-GRAPH.md` for the full dependency analysis.
+Counted from `ASSUMPTIONS.md` (category column) on 2026-12-15:
 
-| Category                        | Count | Notes                                         |
-|---------------------------------|-------|-----------------------------------------------|
-| Cryptographic hardness          | 7     | Unprovable without an adversary model          |
-| X25519 curve arithmetic         | 3     | DH commutativity + prime_is_prime              |
-| Ed25519 algebraic geometry      | 9     | Need Coq ring/field tactics to discharge       |
-| Cross-toolchain boundary (F\*/GHC) | 6  | Semantic gap between F\* specs and Haskell runtime |
+| Category | Count | Meaning |
+|---|---|---|
+| CRYPTO_HARDNESS | 11 | conjectured hardness or PRF/collision properties; unprovable without an adversary model |
+| ALGEBRAIC_EXTERNAL | 5 | curve and group facts with external (Coq, CAS) evidence |
+| CROSS_TOOLCHAIN_BOUNDARY | 5 | the gap between the F\* specification and the Haskell code (`Spec.SHA256.Refinement`) |
+| UNSPECIFIED | 5 | `Spec.MLKEM768` functions declared but not yet specified |
+| SPEC_DEPENDENCY | 4 | `Spec.MLKEM768` uses of SHAKE/SHA-3 not connected to `Spec.Keccak.SHA3` |
+| FIELD_ARITHMETIC | 2 | narrow field facts (for example `sqrt_ratio_correct`) |
+| DERIVED_FROM_ALGEBRA | 1 | `scalar_mult_congruence`, partially proved in Coq |
+| REFINEMENT_BOUNDARY | 1 | `Spec.SHA256.Refinement` |
 
-The cryptographic-hardness assumptions are inherently unprovable in a
-proof assistant (they are conjectured hardness of mathematical problems).
-The curve-arithmetic and algebraic-geometry assumptions have known discharge
-paths via Coq. The cross-toolchain assumptions reflect the gap between
-F\*'s specification language and GHC's runtime semantics.
-
----
-
-## Claims This Repository Does NOT Make
-
-To set correct expectations for an audit:
-
-- **Does not prove cryptographic hardness unconditionally.** The security
-  of X25519/Ed25519/MLKEM768 rests on conjectured hardness of ECDLP/MLWE.
-- **Does not prove real-world operational security.** Timing attacks,
-  side-channel leakage, and memory safety of the compiled binary are out
-  of scope.
-- **Does not prove all Haskell runtime behavior inside F\*.** The 6
-  cross-toolchain `assume val` declarations represent an explicit trust
-  boundary.
-- **Does not claim Coq evidence automatically removes F\* assumptions.**
-  Each discharge must be reviewed individually for semantic alignment.
-- **Does not claim Ed25519 group law is fully proved.** `Ed25519GroupLaw.v`
-  is a DRAFT; `Ed25519GroupUniversal.v` proves universal group-law properties
-  over GZnZ field structure, but full curve-point universality remains open.
-- **Does not claim MLKEM768 functional correctness.** The F\* spec covers
-  parameter validation only, not the full encapsulation/decapsulation model.
-- **Does not claim the primality of 2^255 - 19 is formally proved in Coq.**
-  Pocklington conditions are verified computationally, but the theorem
-  formalization is absent from the Coq stdlib.
+By module: `Spec.MLKEM768` 9 (MK-001..MK-009), `Spec.SHA256.Refinement` 6,
+`Spec.Ed25519` 5, `Spec.Ed25519Extended` 3, `Spec.DoubleRatchet` 2,
+`Spec.VRF` 2, `Spec.PQWrapper` 2, and one each in `Spec.ChaChaPoly`,
+`Spec.X25519`, `Spec.StealthAddress`, `Spec.SessionState`,
+`Spec.WireFormat`.  `ASSUMPTION-GRAPH.md` (stale, TODO M-DOC.FP) groups
+them into dependency clusters.
 
 ---
 
-## How to Audit the Trust Boundary
+## What the Low\* modules prove
 
-A recommended audit workflow:
-
-1. **Run `./uv assurance-fast`** -- verifies hygiene invariants (zero
-   admits, expected assumption count, expected Qed count). Takes seconds.
-
-2. **Read `ASSURANCE-MATRIX.md`** -- per-module verification status, showing
-   which modules are fully verified, partially verified, or stub-only.
-
-3. **Read `ASSUMPTION-GRAPH.md`** -- dependency clusters and independent
-   trust roots. This shows how assumptions relate and which clusters can
-   be discharged together.
-
-4. **Check `ASSUMPTIONS.md`** -- the full ledger of all `assume val`
-   declarations with categories, justifications, and discharge paths.
-
-5. **Run `./uv assurance`** -- the full reproducible evidence suite. This
-   type-checks all F\* specs, compiles all Coq proofs, and runs the
-   Haskell infrastructure tests.
-
-After step 5, the reviewer has confirmed that the stated baseline holds
-on their own machine.
+`Impl.AES256GCM.*` and `Impl.SHA256.*` are proved equal to `Spec.GCM` /
+`Spec.SHA256` and memory safe; their C (`csrc/extracted/`) is what the
+runtime calls for AES-256-GCM and SHA-256 (`doc/VERIFIED-C.md` section 1).
+The proof covers the Low\* code, not KaRaMeL, the C compiler or the FFI
+adapters (`csrc/extracted/aesgcm.c`, `sha256.c`, hand-written and reviewed).
+They use plain machine integers, so **constant time is not proved**
+(TODO M36D.CT).  The other ten charter primitives have specifications and no
+Low\* implementation yet (`doc/recovery/CRYPTO-EXTRACTION.md`).
 
 ---
 
-## Known Limitations
+## Claims this repository does NOT make
 
-- **High z3rlimit in some F\* specs.** Some modules require `z3rlimit`
-  up to 200000. This means Z3 may take significant time on those modules,
-  and verification time is sensitive to Z3 version.
+- **No unconditional cryptographic hardness.** X25519, Ed25519 and
+  ML-KEM-768 rest on conjectured hardness (ECDLP, MLWE).
+- **No constant-time or side-channel proof** for any code of ours, extracted
+  C included.  Operational security of the compiled binary is out of scope.
+- **No proof of the Haskell runtime inside F\*.** The 5 cross-toolchain and
+  1 refinement-boundary `assume val` are an explicit trust boundary.
+- **No automatic discharge by Coq.** Each Coq-backed F\* declaration is
+  reviewed individually for semantic alignment.
+- **No complete Ed25519 group law.** `Ed25519GroupUniversal.v` proves
+  universal group-law properties over the field structure; the draft
+  `Ed25519GroupLaw.v` is not built; `scalar_mult_congruence` (ED-008a) is
+  partially proved.
+- **No ML-KEM-768 functional correctness.** `Spec.MLKEM768` declares 9
+  functions as `assume val` (MK-001..MK-009); the functional specification
+  (M37.6/7) is open.
+- **No formal proof of the primality of 2^255 - 19 from first principles in
+  the Coq standard library**: Pocklington conditions are checked
+  computationally (ED-001, X2-001, EXTERNALLY_VERIFIED).
 
-- **Coq build time.** The Coq proofs require approximately 30 seconds to
-  build, dominated by `vm_compute` on 255-bit Fermat witnesses.
+---
 
-- **MLKEM768 is parameter-validation only.** The MLKEM768 spec contains
-  stubs, not a functional model of encapsulation/decapsulation.
+## How to audit the trust boundary
 
-- **ChaCha20 KAT placeholder.** `kat_block` is a placeholder; the real
-  KAT was added as `kat_block_rfc8439` and currently validates only the
-  first 4 bytes of the RFC 8439 test vector.
+1. Run `./uv evidence --fast` (ledger and hygiene: no `admit`, every
+   `assume val` of the sources in the ledger and back).
+2. Read `ASSUMPTIONS.md`: every active `assume val` with category,
+   justification, evidence and discharge path.
+3. Read `doc/assurance-matrix.md`: per-primitive evidence, including the
+   runtime rows of AES-256-GCM and SHA-256 with their extracted file hashes.
+4. Run `./uv verify` and the Coq build, and compare the per-module results
+   with the baseline above.
+5. For the extracted C: `./uv check extracted-drift` (the committed C equals
+   a fresh extraction) and `./uv check provenance` (every C file registered,
+   roles match the build, extracted files match their MANIFEST).
 
-- **Primality certificate script timeout.** The `runghc` primality
-  certificate script times out on the host machine; it runs successfully
-  inside the Nix VM environment.
+## Known limitations
+
+- **High `z3rlimit`.** Several specifications need limits up to 200000 and
+  per-module overrides (`moduleRlimits`); verification time depends on the
+  Z3 version.  The gate bounds every module by wall-clock time
+  (`moduleTimeouts`, default 3600 s); a module that does not finish is
+  reported as `TIMEOUT`, which fails the gate.
+- **ChaCha20 known answer.** `kat_block_rfc8439` checks the first 4 of the
+  64 bytes of the RFC 8439 block; `kat_block_placeholder` remains.
+- **Primality certificate script.** `scripts/primality-certificate.hs` is run
+  inside the dev VM; it is external arithmetic evidence, not a proof.
