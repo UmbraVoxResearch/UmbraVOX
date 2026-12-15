@@ -752,10 +752,46 @@ See: doc/IMPLEMENTATION-PLAN.md, doc/PROJECT-CHARTER.md
              Hacl_Hash_SHA2_*, Hacl_HMAC_* or Hacl_HKDF_* symbol (as for the removed AES-GCM)
        Why keep them at all instead of deleting: an independently written and independently
        verified implementation is the strongest differential oracle we have; the Haskell
-       reference is the second.  Found 2026-12-15: csrc/generated/sha256.c, sha512.c and
-       csrc/hacl/hacl_sha256_portable.c, hacl_sha512_portable.c are described as retained
-       differential oracles but are compiled nowhere; wire them into the test suite or remove
-       the claim (decide with M36D.SHA2).
+       reference is the second.
+  [ ] M36D.PROV SHA-256 provenance and correctness tracking (found 2026-12-15, after the switch)
+       The charter (PROJECT-CHARTER.md, "Three-Way Differential Testing", "CryptoGen as
+       Provenance Hub") and MVP-CR-02 (recovery/CRYPTO-EXTRACTION.md) require more than the
+       switch delivered.  Correction of the same day: csrc/generated/sha256.c and sha512.c are
+       the charter's CryptoGen oracle C and must be compiled as oracles, not dropped.
+       - [ ] three-way differential: extracted C = CryptoGen C = HACL* (+ both Haskell
+             implementations).  csrc/generated/sha256.c and sha512.c are compiled nowhere and
+             define the runtime symbols (sha256_hash, sha256_link_probe); CryptoGen must emit
+             oracle-only C under distinct names, linked into umbravox-test only
+       - [ ] csrc/hacl/hacl_sha256_portable.c, hacl_sha512_portable.c, Hacl_SHA2_256.h,
+             Hacl_SHA2_512.h, Hacl_SHA2_Types.h: remove.  Not upstream HACL* output although
+             labelled so (added 2026-06-06 in 9516e112 as Hacl_SHA2_256.c/512.c beside the real
+             Hacl_Hash_SHA2.c, renamed in adc262a5; the header references UmbraVOX files and
+             milestones and calls itself both upstream-generated and written "following the
+             conventions"); compiled nowhere; fix VENDORING.md, csrc/hacl/README.md
+       - [ ] SBOM: tools/cmd/umbravox-vm/cmd_sbom.go scans csrc/generated, csrc/hacl and
+             csrc/fiat but not csrc/extracted or csrc/krml, so the runtime AES-256-GCM (since
+             M40.87), the runtime SHA-256 and krmllib (KaRaMeL, Apache-2.0) are not in the SBOM;
+             it also lists every csrc/generated file whether compiled or not.  Components must
+             be what is linked, with the role (runtime / test oracle) and MANIFEST hashes
+       - [ ] per-primitive evidence entry (MVP-CR-02): spec/lemma, F* flags, F*/KaRaMeL hashes,
+             extracted source hashes, generator input, FFI/link/runtime trace, tests,
+             reviewer/closure; the assurance-matrix row has the tests and lemma only
+       - [ ] .spec as provenance hub: SHA256.spec does not record the entry-point symbols or
+             which C the binding calls (extracted / oracle), as the charter describes
+       - [ ] stale text: UmbraVox.Crypto.SHA256 header ("calls HACL*-verified C"); AGENTS.md
+             extraction rule and cmd_check.go drift message name only AES-256-GCM;
+             csrc/extracted/README.md; CRYPTO-EXTRACTION.md status line ("other eleven are not
+             extracted"); suite differential-hacl-vs-cryptogen compares the hand-written Haskell
+             with the runtime FFI (neither HACL* nor CryptoGen C any more)
+       - [ ] two SHA-256 implementations in the shipped binaries until M36B.6/7: direct
+             sha256_hash callers use the extracted C, HMAC/HKDF use HACL*'s internal SHA-256
+       - [ ] charter Stage 5: the c-sources switch came before the independent expert review
+             (as for AES-256-GCM, M40.87); the review is still open (MVP-11, owner/WP-15)
+       - [ ] constant-time: the matrix row's "no secret-dependent branches or indices" is my
+             reading of the Low* and extracted C (branches and indices depend on the length
+             and loop counters only), not a tool result or a review
+       - [ ] ./uv evidence --fast after adding Impl.SHA256.* (the new modules contain no
+             assume/admit; the ledger gate has not run on them)
 
 [ ] PHASE 5: Advanced Primitives (dev VM, after Phase 4 complete)
   [ ] M36B.10 AES-256-GCM: Vale evaluation + Impl.AES256GCM.Low.fst → csrc/extracted/aes256gcm.c
