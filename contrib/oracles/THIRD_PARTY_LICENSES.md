@@ -58,8 +58,9 @@ is contemporaneous with F* 2026.03.24 for krmllib extraction compatibility.
   CC0, and MIT licenses depending on the algorithm.  See individual
   `src/pqclean/crypto_*/*/LICENSE` files.
 
-- **`csrc/hacl/` (will become `contrib/hacl-oracle/`)**: HACL* is used as INTERIM production
-  C for 6 cryptographic primitives (SHA-512, ChaCha20, Poly1305, Keccak/SHA-3,
+- **`csrc/hacl/` (will become `contrib/hacl-oracle/` after the MVP, TODO M36E.BF.13)**:
+  HACL* is production C under owner decision D06-C (2026-12-15) until our own extraction
+  of each primitive reaches parity; today for 6 cryptographic primitives (SHA-512, ChaCha20, Poly1305, Keccak/SHA-3,
   HMAC, HKDF; AES-256-GCM left in M40.87 and SHA-256 on 2026-12-15 for
   csrc/extracted/, where HACL*'s SHA-256 is a test oracle). It will be relocated to contrib/hacl-oracle/ as
   UmbraVOX's own KaRaMeL-extracted C (csrc/extracted/) replaces it primitive-by-primitive.

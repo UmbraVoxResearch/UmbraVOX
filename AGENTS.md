@@ -9,9 +9,11 @@ Read [owner decisions](doc/recovery/OWNER-DECISIONS.md), [usable MVP design](doc
 and [work orders and acceptance](doc/recovery/EXECUTION-AND-ACCEPTANCE.md).
 D01–D11 are APPROVED: independent decentralized DHT plus optional private
 rendezvous/project service, encrypted persistent identity/contacts, live direct
-and group text, full twelve-primitive charter extraction before production MVP.
+and group text. D06-C (2026-12-15): HACL*-first to the production MVP (portable `Hacl_*` only,
+independent non-HACL* oracle each), our own extraction of AES-256-GCM, SHA-256, VRF, ML-KEM-768
+and scrypt before it, and of all twelve after it, each replacing HACL* only at parity.
 Read [crypto extraction](doc/recovery/CRYPTO-EXTRACTION.md), [network/group](doc/recovery/NETWORK-AND-GROUP.md)
-and [continuation](doc/recovery/POST-MVP.md). No interim production crypto.
+and [continuation](doc/recovery/POST-MVP.md). No production crypto outside D06-C.
 Technical decisions T01–T08 require evidence and review; existing primitive/spec/proof
 approval rules remain. Discovery never authenticates identity. Do not enable unsafe
 legacy paths. Continue all original goals after MVP; retain active/deferred history.

@@ -5,9 +5,13 @@
 ## 1. Overview
 
 UmbraVOX C code comes from multiple sources with distinct trust properties.
-The architecture distinguishes **interim production** (what runs today), **target
-production** (what will run after M36B), and **differential oracles** (never
-production; used for cross-checking).
+The architecture distinguishes **interim production** (what runs today), **MVP
+production** under owner decision D06-C (2026-12-15: our extracted C for
+AES-256-GCM, SHA-256, VRF, ML-KEM-768 and scrypt; HACL*'s portable `Hacl_*` C,
+each with an independent non-HACL* oracle, for the other primitives), **target
+production** (our own extracted C for all twelve, the backfill after the MVP,
+TODO M36E.BF, each replacing HACL* only at parity), and **differential
+oracles** (never production; used for cross-checking).
 
 ### Current architecture (2026-12-15)
 
@@ -66,8 +70,11 @@ foreign imports of `src/UmbraVox/Crypto/Generated/FFI/*.hs` and the library's
 ```
 Current (2026-12-15):
   csrc/extracted/  → production for SHA-256 and AES-256-GCM (ours)
-  csrc/hacl/       → INTERIM production (HACL* formally verified by HACL* team)
-  csrc/fiat/       → INTERIM production (fiat-crypto Coq-verified field arithmetic)
+  csrc/hacl/       → production until our own extraction reaches parity after the MVP
+                     (D06-C; HACL* verified by the HACL* team; portable Hacl_* only once
+                     M36E.3 removes EverCrypt)
+  csrc/fiat/       → INTERIM production for X25519; replaced by HACL* Hacl_Curve25519_51
+                     before the MVP (D06-C, M36E.2), then an oracle only
   Haskell reference → production for Ed25519, VRF, ML-KEM-768 (not constant-time)
   csrc/generated/  → link-probe stubs; SHA-2 etc. oracle C compiled nowhere yet
 
@@ -207,8 +214,12 @@ the CryptoGen-generated FFI module imports (`<prim>_hash`, `<prim>_link_probe`,
    data).  Closed by M36B.6/M36B.7 and by moving those callers to the FFI
    path (M36D.PROV).
 3. SHA-512, ChaCha20, Poly1305, Keccak, HMAC, HKDF run third-party HACL* C and
-   X25519 runs fiat-crypto: interim, excluded from production by D06-B until
-   their extraction.
+   X25519 runs fiat-crypto. Under D06-C (2026-12-15) portable HACL* is their
+   MVP runtime (X25519 moving to `Hacl_Curve25519_51`, M36E.2), and it still
+   lacks what D06-C requires of it: the independent non-HACL* oracle suites
+   and provenance role (M36E.4), the T10 ledger entries (M36E.5) and the
+   removal of EverCrypt from ChaCha20-Poly1305 (M36E.3). Our own extraction
+   of each replaces it after the MVP at parity (M36E.BF).
 4. The charter's Stage 5 (independent expert review) precedes the `c-sources`
    switch; SHA-256 and AES-256-GCM were switched before it (MVP-11, owner).
 

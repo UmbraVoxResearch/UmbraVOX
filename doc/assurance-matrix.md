@@ -2,9 +2,33 @@
 
 ## Current Assurance Statement
 
-Revision of 2026-12-15 (D06-B SHA-256; FFI length guard).  This table
+Revision of 2026-12-15 (D06-B SHA-256; FFI length guard; D06-C; first
+gate run of the SHA-256 proofs; independent oracles).  This table
 describes a developer preview, not a production release.  Changes since
 the revision of 2026-12-14:
+
+- Owner decision D06-C (2026-12-15) supersedes D06-B for the production
+  MVP: HACL*'s portable verified C is the MVP runtime of the primitives it
+  covers, each with an independent non-HACL* oracle (TODO M36E.4, not yet
+  in place) and HACL*'s proofs recorded as an upstream assumption (T10,
+  M36E.5, not yet recorded); AES-256-GCM, SHA-256, VRF, ML-KEM-768 and
+  scrypt are our own chains before the MVP; all twelve become our own after
+  it, each at parity (M36E.BF). No level in this table changes by the
+  decision: a level follows evidence.
+- The F* gate's own run (`fstar-verify`, 2026-12-15) of the SHA-256 group:
+  `Impl.SHA256.Core`, `.SpecAux`, `.Low` and `.Api` PASS; `Spec.SHA256`
+  FAIL (its error was not in the gate's output; the reporting is being
+  corrected and the module re-run); `Spec.SHA256KAT` TIMEOUT at its 3600 s
+  bound. F* checks only the module it is given, so the four passes rest on
+  the lemmas and refinements of `Spec.SHA256`, which the gate did not
+  verify: the SHA-256 proof claim stays provisional (row *SHA-256
+  (runtime)*).
+- Independent oracles written for the self-comparisons of audit finding
+  M3, compiled into the test suite only (registry role `test-oracle`):
+  HACL* Ed25519 against the Haskell Ed25519; PQClean ML-KEM-768
+  (202a8f96) against the Haskell ML-KEM-768 (`oracle-mlkem-pqclean`); the
+  AES-256 block function against the extracted AES-256-GCM C and FIPS 197
+  C.3. Not yet run in the VM: no evidence until they pass.
 
 - The runtime SHA-256 (`UmbraVox.Crypto.Generated.FFI.SHA256`, and
   through it every caller of `sha256_hash`) is UmbraVOX's own: the C that
@@ -72,9 +96,10 @@ it is not High.
   `./uv check extracted-drift`) and is the runtime AES-256-GCM
   (`UmbraVox.Crypto.Generated.FFI.GCM`); the third-party
   EverCrypt/Vale AES-NI path is removed.  AES-256-GCM is the first of
-  the twelve charter primitives with the complete D06-B chain (verified
-  Low*, extraction, tests on the extracted C); the other eleven are not
-  extracted.  A complete `./uv verify` run is not green:
+  the twelve charter primitives with stages 1 to 4 of the chain (verified
+  Low*, extraction, tests on the extracted C; stage 5, the outside review,
+  and a constant-time proof are open); SHA-256 is the second (its proof
+  claim provisional, see its row); the other ten are not extracted.  A complete `./uv verify` run is not green:
   `Spec.ChaCha20`, `Spec.ChaChaPoly`, `Spec.Ed25519` and
   `Spec.Ed25519Extended` fail.
   Per-module evidence: `doc/recovery/MVP-IMPLEMENTATION-STATUS.md`.
@@ -92,7 +117,7 @@ assurance levels:
 |--------|-------|----------|
 | Crypto primitives | High | F* specs (50 modules in the gate: 37 specifications, 4 of them red, and 13 Low* implementation modules), Coq proofs (25 files, 670 Qed, 0 Admitted, 9 Axiom/Parameter; comments excluded, 2026-12-15), differential testing against HACL* and fiat-crypto (per-primitive coverage and gaps: `doc/VERIFIED-C.md` section 3; no libsodium is used) |
 | AES-256-GCM (runtime) | Medium | `csrc/extracted/Impl_AES256GCM_Api.c` (sha256 `9af40928…` in `csrc/extracted/MANIFEST.txt`) behind the adapter `aesgcm.c`. Own Low* implementation verified by the F* gate (nine modules; the complete GCM module cold: 510 queries, none failed). The extracted C is tested on the runtime path: NIST SP 800-38D, NIST CAVP (375 encryption and 375 decryption records), negative tests, a three-way differential with the Haskell implementation (M40.87). Not High: constant time of the C is by construction of the Low* code (a reviewed property, not a theorem) and no C-level constant-time gate exists; 25 "not Low*" declarations put krmllib's int32 runtime in the trusted computing base; the extraction, the C compiler and the adapter are not verified; throughput is about 0.10 MB/s in the build VM; no independent review (MVP-11) |
-| SHA-256 (runtime) | Medium (provisional) | `csrc/extracted/Impl_SHA256_Api.c` (sha256 `77bc264a…` in `csrc/extracted/MANIFEST.txt`) behind the adapter `sha256.c`. Own Low* implementation, `Impl.SHA256.Api.sha256` proved equal to `Spec.SHA256.sha256` (four modules, `Impl.SHA256.Core`, `.SpecAux`, `.Low`, `.Api`); checked with the F* gate's flags by a per-module runner (2026-12-15: 15, 43, 194 and 141 queries, none failed), **not yet by the gate itself** (`fstar-verify`), and `.Api` changed afterwards (four helpers made private so that the C exports only the entry point): until the gate run the proof claim is provisional. The extracted C is tested on the runtime path: FIPS 180-4 vectors (empty, "abc", 448 and 896 bits, one million "a"), every length 0 to 300 and 200 random lengths up to 70000 against both the Haskell implementation and HACL*, buffer and length-guard tests (`extracted-sha256`). Not High: as for AES-256-GCM, constant time is by construction (no secret-dependent branches or indices in the Low* code, not a theorem); the extraction, the C compiler and the adapter are not verified; no independent review (MVP-11) |
+| SHA-256 (runtime) | Medium (provisional) | `csrc/extracted/Impl_SHA256_Api.c` (sha256 `77bc264a…` in `csrc/extracted/MANIFEST.txt`) behind the adapter `sha256.c`. Own Low* implementation, `Impl.SHA256.Api.sha256` proved equal to `Spec.SHA256.sha256` (four modules, `Impl.SHA256.Core`, `.SpecAux`, `.Low`, `.Api`); checked with the F* gate's flags by a per-module runner (2026-12-15: 15, 43, 194 and 141 queries, none failed), then by the gate itself (`fstar-verify`, 2026-12-15, after the last change to `.Api`): the four `Impl.SHA256.*` modules PASS, but `Spec.SHA256` FAILS and `Spec.SHA256KAT` exceeds its 3600 s bound in the same run. The four passes rest on the lemmas and refinements of `Spec.SHA256`, so the proof claim stays provisional until `Spec.SHA256` passes in the gate. The extracted C is tested on the runtime path: FIPS 180-4 vectors (empty, "abc", 448 and 896 bits, one million "a"), every length 0 to 300 and 200 random lengths up to 70000 against both the Haskell implementation and HACL*, buffer and length-guard tests (`extracted-sha256`). Not High: as for AES-256-GCM, constant time is by construction (no secret-dependent branches or indices in the Low* code, not a theorem); the extraction, the C compiler and the adapter are not verified; no independent review (MVP-11) |
 | Constant-time C | High | Generated by CryptoGen from .spec files, ct_helpers.h branchless ops, quality gate enforced; the extracted AES-256-GCM is kept free of crypto-extension instructions, cpuid probes and recursion by the ISA gate (its constant-time property: see the row above) |
 | Key management | High | SecureBytes (M15.3): mlock'd, pinned, zero-on-finalize for all 15 secret key fields |
 | Protocol (X3DH/DR) | Medium | F* specs with 34 active assume vals (ledger `test/evidence/formal-proofs/ASSUMPTIONS.md`; 12 more are discharged by Coq proofs and kept as `assume val` in F*), cross-referenced with RFCs |

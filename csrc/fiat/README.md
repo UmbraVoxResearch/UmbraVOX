@@ -2,9 +2,12 @@
 
 ## Status
 
-fiat-crypto serves as the INTERIM production implementation for Ed25519 and X25519
-field arithmetic, until UmbraVOX's own KaRaMeL-extracted C (from our F* Low* specs)
-is ready.
+fiat-crypto is the INTERIM production field arithmetic of X25519 only
+(`fiat_25519_64.c` through `bridge_x25519.c`; `bridge_ed25519.c` is a link probe,
+Ed25519 runs the Haskell reference; registry: `csrc/PROVENANCE.tsv`). Owner decision
+D06-C (2026-12-15) replaces it with HACL*'s `Hacl_Curve25519_51` before the MVP
+(TODO M36E.2), after which fiat-crypto is a test oracle only; our own extraction of
+X25519 replaces HACL* after the MVP (M36E.BF.8).
 
 **Intended final state**: Our own formally-extracted C in `csrc/extracted/` will replace
 fiat-crypto in production. fiat-crypto will then move to `contrib/fiat-oracle/` and serve

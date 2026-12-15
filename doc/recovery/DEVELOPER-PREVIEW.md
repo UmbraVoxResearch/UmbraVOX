@@ -1,5 +1,12 @@
 # Developer preview (option C) — 2026-12-05
 
+> Owner decision D06-C (2026-12-15) replaces D06-B for the production MVP:
+> HACL*'s portable verified C runs the primitives it covers until our own
+> extraction replaces it after the MVP; AES-256-GCM, SHA-256, VRF,
+> ML-KEM-768 and scrypt are our own chains before it
+> (`OWNER-DECISIONS.md`). References to D06-B below are as of the dates of
+> this record.
+
 **This is a developer preview. It is not a release, not production, not the
 MVP, and it has not been independently reviewed.** It exists so that
 developers can build and run the current application from the repository.

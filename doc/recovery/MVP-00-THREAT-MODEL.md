@@ -20,7 +20,7 @@ The production MVP is a Linux x86-64 TUI client with:
 | Decentralized DHT discovery | D01-C+ | Untrusted peers; authenticated records; opaque lookup keys |
 | Private rendezvous (self-hosted or project opt-in) | D05-B | Untrusted service; invitation capability; opaque records |
 | Live relay fallback | D01-C+ | Authorized relay; opaque ciphertext; no offline mailbox |
-| Full charter crypto extraction | D06-B | Build-time gate; no third-party production crypto |
+| Charter crypto extraction | D06-C (2026-12-15, supersedes D06-B for the MVP) | Build-time gate; own chains for AES-256-GCM, SHA-256, VRF, ML-KEM-768, scrypt; portable HACL* only, with independent oracles, for the rest until own extraction reaches parity after the MVP; no other third-party production crypto |
 
 Non-goals for the MVP (excluded by MVP-03): peer exchange, offline mailbox,
 external bridge plugins, message history, portable export, attachments/media,
@@ -73,7 +73,7 @@ Each row names the threat, the control, and the evidence that must exist.
 | A22 | Rendezvous enumeration / quota exhaustion | Opaque capability key, bounded keys/records, per-source rate limit | `rendezvous` (quota, rate limit, unknown key) | Implemented, test pending VM |
 | A23 | Strict-profile feature reachability | Runtime config gate + compile-time plugin gating | `build-profile`, `mvp-gate` | Implemented, test pending VM |
 | A24 | Downgrade to unverified trust mode | Strict profile rejects Swing/Promiscuous | `mvp-gate` | Implemented, test pending VM |
-| A25 | Interim/unsupported production crypto | D06-B gate: 12 primitives × 5 stages | `./uv check`, F*/Coq evidence | **BLOCKED** — extraction incomplete |
+| A25 | Interim/unsupported production crypto | D06-C gate: own chains × 5 stages (AES-256-GCM, SHA-256, VRF, ML-KEM-768, scrypt); HACL* rows portable-only with a non-HACL* oracle and the T10 ledger entry; all 12 own after the MVP | `./uv check`, F*/Coq evidence | **BLOCKED** — VRF, ML-KEM-768, scrypt not extracted; Ed25519 on the Haskell reference; EverCrypt still in the ChaCha20-Poly1305 path; stage 5 open for every chain |
 | A26 | Proof/implementation drift | Shared specs, generated C, differential oracles | `differential-oracle`, `./uv check` | Partial; D06-B pending |
 | A27 | Build/test outside VM / host store pollution | `./uv` VM-first enforcement; preflight logging | `./uv build`, `./uv test` logs | Enforced |
 | A28 | Release without independent review | AT-12 gate; AI cannot simulate review | `./uv release` (BLOCKED) | Enforced fail-closed |
@@ -113,10 +113,14 @@ digest. Until the binding exists, the corresponding gate is BLOCKED.
 
 ## 5. Known gaps (honest status)
 
-1. **D06-B extraction is not complete.** No primitive has the full five-stage
+1. **D06-C extraction is not complete.** No primitive has the full five-stage
    chain (F* pure spec, Low* equivalence/CT, KaRaMeL extraction, CryptoGen
-   FFI, independent expert review). Until then the production release gate is
-   BLOCKED by design. Third-party implementations remain test oracles only.
+   FFI, independent expert review): AES-256-GCM and SHA-256 have stages 1–4
+   without a constant-time proof, VRF, ML-KEM-768 and scrypt none. Until the
+   own chains are complete the production release gate is BLOCKED by
+   design. Under D06-C, portable HACL* is the MVP runtime for the other
+   primitives; every other third-party implementation remains a test oracle
+   only.
 2. **VM image bootstrap was repaired but is still being validated.** The
    builder tag, genext2fs provisioning, preflight logging and netproxy
    HTTP CONNECT support were fixed. The first Dev image build was lost to
@@ -177,7 +181,8 @@ digest. Until the binding exists, the corresponding gate is BLOCKED.
    M40.86). The pure-Haskell `UmbraVox.Crypto.GCM` remains a
    differential oracle only and is **not** a production fallback. **What
    of this gap stays OPEN:** the other eleven charter primitives are not
-   extracted from our own specifications (D06-B); constant time of the
+   extracted from our own specifications (D06-C: VRF, ML-KEM-768 and scrypt
+   before the MVP, the rest after it); constant time of the
    extracted C is by construction and review, not a theorem; throughput
    is about 0.10 MB/s on the build host; the krmllib int32 runtime, the
    extraction, the compiler and the hand-written adapter are outside the

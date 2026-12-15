@@ -1,9 +1,16 @@
-# csrc/hacl — HACL* Formally Verified C (Third-Party, INTERIM Production)
+# csrc/hacl — HACL* Formally Verified C (Third-Party; MVP production under D06-C)
 
 ## Status
 
-HACL* serves as the INTERIM production implementation for the 6 cryptographic primitives
-listed below, until UmbraVOX's own KaRaMeL-extracted C (from our F* Low* specs) is ready.
+Owner decision D06-C (2026-12-15, `doc/recovery/OWNER-DECISIONS.md`): HACL*'s portable
+`Hacl_*` C is the production runtime of the production MVP for SHA-512, ChaCha20, Poly1305,
+ChaCha20-Poly1305, Keccak/SHA-3, HMAC and HKDF, and of X25519 (`Hacl_Curve25519_51`,
+TODO M36E.2) and Ed25519 (`Hacl_Ed25519`, if its compatibility check passes, M36E.1), each
+with an independent non-HACL* oracle (M36E.4); HACL*'s proofs are an upstream assumption
+in the ledger (T10, M36E.5). No EverCrypt dispatch and no vectorised variant (M36E.3).
+After the MVP, UmbraVOX's own KaRaMeL-extracted C replaces each primitive at parity and
+this C becomes a test oracle only (TODO M36E.BF). Until then it is the runtime for the 6
+primitives listed below, as before.
 (X25519 uses the csrc/fiat/ bridge; Ed25519 runs the Haskell reference; neither uses
 HACL*.  Runtime code of every primitive: doc/VERIFIED-C.md section 1.)
 
@@ -115,9 +122,9 @@ They are kept rather than deleted because an independently written and
 independently verified implementation is the strongest differential oracle
 available.
 
-## Primitives covered (interim production)
+## Primitives covered (production until the M36E.BF backfill)
 
-The following primitives use HACL* C as interim production, wired through CryptoGen FFI:
+The following primitives use HACL* C as production, wired through CryptoGen FFI:
 - SHA-512 (bridge_sha512.c → Hacl_Hash_SHA2_hash_512)
 - ChaCha20 (bridge_chacha20.c → Hacl_Chacha20_*)
 - Poly1305 (bridge_poly1305.c → Hacl_MAC_Poly1305_*)

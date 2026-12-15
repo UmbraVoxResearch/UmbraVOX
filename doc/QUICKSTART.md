@@ -48,4 +48,4 @@ is sent; an address never authenticates anything by itself.
 
 ## Release posture
 
-Linux x86-64 is the approved first target. All twelve charter extraction chains required before first production release. Additional platform lanes and remaining full-charter goals continue afterward under recovery/POST-MVP.md. Do not publish sensitive-use binaries until all selected gates pass, exact artifacts are independently reviewed and owner authorizes release. Historical research materials remain under doc/ and attic/.
+Linux x86-64 is the approved first target. The extraction chains of owner decision D06-C (own code for AES-256-GCM, SHA-256, VRF, ML-KEM-768 and scrypt; portable HACL* with independent oracles for the rest) are required before first production release; all twelve become our own afterwards. Additional platform lanes and remaining full-charter goals continue afterward under recovery/POST-MVP.md. Do not publish sensitive-use binaries until all selected gates pass, exact artifacts are independently reviewed and owner authorizes release. Historical research materials remain under doc/ and attic/.

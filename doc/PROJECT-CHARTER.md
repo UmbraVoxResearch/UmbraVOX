@@ -1,9 +1,14 @@
 # UmbraVOX Project Charter
 
 > **Owner-approved 2026-12-03:** [SECURE-MVP.md](SECURE-MVP.md) governs
-> the first production milestone; D06-B requires all twelve five-stage
-> extraction chains before MVP. No interim third-party production exception.
-> Research-only interim experiments described below are not release paths.
+> the first production milestone. D06-C (2026-12-15, superseding D06-B for
+> the MVP): HACL*'s portable verified C runs the primitives it covers until
+> our own extraction of each reaches parity after the MVP; AES-256-GCM,
+> SHA-256, VRF, ML-KEM-768 and scrypt are our own five-stage chains before
+> it. The goal of this charter, all twelve our own, is unchanged and
+> continues after the MVP (`recovery/OWNER-DECISIONS.md`, D06-C, D11).
+> No other third-party production crypto. Research-only interim
+> experiments described below are not release paths.
 > [POST-MVP.md](recovery/POST-MVP.md) preserves the full mission beyond MVP.
 
 ## Mission
@@ -180,10 +185,13 @@ Twelve entries below. Historical M36B numbering differs from current TODO; use t
   gate, extracted by KaRaMeL (`scripts/fstar-extract.sh`, `csrc/extracted/`,
   `./uv check extracted-drift`), and tested on the runtime path.  Stage 5
   (independent expert review) is open for both.
-- **Interim third-party C runs the others that have C**: HACL* for SHA-512,
+- **Third-party C runs the others that have C**: HACL* for SHA-512,
   ChaCha20, Poly1305, Keccak, HMAC, HKDF (`csrc/hacl/`, vendored from
-  hacl-star 504c298); fiat-crypto for X25519 (`csrc/fiat/`).  D06-B excludes
-  them from a production release until each is extracted.
+  hacl-star 504c298); fiat-crypto for X25519 (`csrc/fiat/`).  Under D06-C
+  (2026-12-15) HACL*'s portable code is the MVP runtime for these and for
+  X25519 (moving from fiat-crypto to `Hacl_Curve25519_51`) and Ed25519 (if
+  compatible); ChaCha20-Poly1305 still goes through EverCrypt, which D06-C
+  C2 removes.  Our own extraction replaces each after the MVP at parity.
 - **Ed25519, VRF, ML-KEM-768 and the AES-256 block function run the Haskell
   reference** behind a C link probe: not constant-time (audit finding M3 for
   ML-KEM).  Runtime map: `doc/VERIFIED-C.md` section 1.
@@ -245,9 +253,21 @@ Twelve entries below. Historical M36B numbering differs from current TODO; use t
 
 ## Roadmap
 
+### D06-C: HACL*-first MVP, then all twelve our own (owner, 2026-12-15)
+
+The production MVP runs HACL*'s portable verified C for the primitives it covers
+and our own extracted C for AES-256-GCM, SHA-256, VRF, ML-KEM-768 and scrypt.
+After the MVP the mission of this charter continues unchanged: each primitive
+that runs HACL* is extracted from our own F* specifications and replaces HACL*
+only at parity (constant-time property proved, three-way differential, outside
+review), until all twelve run our own code and HACL* is a test oracle only.
+Decision record and conditions: `recovery/OWNER-DECISIONS.md` (D06-C, T10, T11);
+work items: `TODO.txt` M36E; backfill: `recovery/CRYPTO-EXTRACTION.md`
+("Backfill after the MVP") and `recovery/POST-MVP.md`.
+
 ### Historical Phase 1 — Documentation Truthfulness and HACL* research integration
 
-Owner D06-B supersedes any interim production wording below. Oracle-only research targets may use these integrations; no release path until full extraction.
+Owner D06-C (formerly D06-B) supersedes any interim production wording below. Oracle-only research targets may use these integrations; no release path until full extraction.
 
 Goals:
 - Fix ASSURANCE-MATRIX.md Axiom counts to match actual Coq proofs.

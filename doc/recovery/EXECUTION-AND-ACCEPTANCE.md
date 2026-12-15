@@ -8,13 +8,13 @@ All work OPEN unless exact candidate evidence recorded. Read `../SECURE-MVP.md`,
 | MVP-01a | Go/infra | none | actual Go 1.26, pinned seed and clean guest; pass/fail/missing/stale/malformed/timeout/pipeline/lock/setup cases, logs, build timing |
 | MVP-01b | Go/infra | 01a | run token, exact source/tool/image/cache binding, serial/file conflict blocks, tracked-only snapshot, isolated clean CI, reproducibility and fault injection |
 | MVP-CR-01 | formal/infra | 01a | F*/Coq/KaRaMeL stable pinned full clean proof run; M36A, M37 and assumptions |
-| MVP-02 | protocol/crypto | 00,01a; T01 | exact wire/identity/spec mapping and secret call graph, independent design review, D06-B no provider exception |
+| MVP-02 | protocol/crypto | 00,01a; T01 | exact wire/identity/spec mapping and secret call graph, independent design review, no provider exception beyond D06-C |
 | MVP-CR-02 | formal/crypto/C | CR-01; 02 interfaces | twelve five-stage extraction chains, early batches and specialist review; M36B.0–12 |
 | MVP-CR-03 | crypto/QA | CR-02 per primitive | KAT/differential, CT/bounds/FFI review, oracle separation, fatal drift, provenance |
 | MVP-CR-04 | storage/network/crypto | 02; T02/03/06 | additional in-scope primitive and composition inventory, review and proof-to-runtime chain |
 | MVP-03 | Haskell/release | 00,01a | strict profile allowlist including DHT/group/private services only once safe; exclude PEX, offline mailbox, bridges, unsupported storage/plugins; no unauthorized disk writes |
 | MVP-04 | protocol/Haskell | 02 | typed authenticated identity dispatch, full OOB pins, bounded parser, transcript/roles/version, key confirmation, no downgrade |
-| MVP-05 | crypto/FFI | 02,CR-02/03/04 | all 12 approved extraction chains, actual safe native handles and CryptoGen wrappers; zero reachable reference/fallback; release evidence |
+| MVP-05 | crypto/FFI | 02,CR-02/03/04 | D06-C: the own extraction chains (AES-256-GCM, SHA-256, VRF, ML-KEM-768, scrypt) and the portable HACL* rows with independent oracles; all 12 own chains after MVP (backfill); actual safe native handles and CryptoGen wrappers; zero reachable reference/fallback; release evidence |
 | MVP-06 | crypto/runtime | 04,05 | ratchet skip/replay/counter/atomic state, RNG fail-closed, memory lifecycle, concurrency, fresh session, no session persistence |
 | MVP-ID-01 | Haskell/TUI | 00,04 interface | canonical identity/pin/contact UX, startup order, discovery isolation, change/delete/reset |
 | MVP-ID-02 | storage/crypto | ID-01,05; T02 | authenticated durable identity/contact envelope, strong key source, bounded/atomic restrictive writes, unlock/restart/crash/reset evidence, no history/ratchet/export |
@@ -37,7 +37,7 @@ Interfaces and oracle-only research integration can precede MVP-05, but not prod
 | Gate | Positive | Negative / fault | Work |
 |---|---|---|---|
 | AT-01 | exact clean VM command passes | failure, missing/bad/oversize/duplicate/stale/foreign verdict, copy/mount failure, timeout, conflicting serial, lock, interrupted promotion | 01a/b |
-| AT-02 | approved native trace, vectors and all 12 proof chains | bad lengths/signature, low-order/all-zero DH, AEAD failure, RNG fault, link probe/reference reachability, FFI bounds, missing proof/reviewer | CR-01–04,02,05 |
+| AT-02 | approved native trace, vectors and the D06-C proof chains (own chains; HACL* rows with oracle and T10 entry) | bad lengths/signature, low-order/all-zero DH, AEAD failure, RNG fault, link probe/reference reachability, FFI bounds, missing proof/reviewer | CR-01–04,02,05 |
 | AT-03 | both intended verified peers communicate | wrong pin/unknown peer, substitution/MITM, replay, downgrade, malformed/coalesced frames, incorrect key confirmation | 04,06 |
 | AT-04 | out-of-order ratchet/reconnect | duplicate/expired skip, replay across sessions, failed AEAD no commit, wrap, race/network cut, memory pressure | 06 |
 | AT-05 | two real installed LAN clients discover/verify/chat | malformed/spoofed packets, duplicates, floods, invalid port/interface, disabled discovery, expiry, no unsolicited dial/trust | NET-01,04,07 |

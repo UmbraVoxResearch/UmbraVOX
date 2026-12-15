@@ -9,7 +9,8 @@ Recorded 2026-12-03, owner selections in the recovery conversation. D01-C was ex
 | D03-B | APPROVED | Encrypted persistent identity and verified contacts. Fresh session each reconnect. No portable export in MVP. |
 | D04-A | APPROVED | Live text only, memory-only conversations including group messages; no offline mailbox/history/session persistence. |
 | D05-B | APPROVED | Self-hostable private rendezvous and optional project-operated opt-in service; no public searchable directory. Service deployment requires separate ops acceptance. |
-| D06-B | APPROVED | All twelve charter primitives complete five-stage proof-to-runtime chain and expert review BEFORE production MVP. No interim third-party production crypto exception. |
+| D06-B | SUPERSEDED 2026-12-15 by D06-C for the production MVP; its goal (all twelve our own) continues after MVP under D06-C and D11 | All twelve charter primitives complete five-stage proof-to-runtime chain and expert review BEFORE production MVP. No interim third-party production crypto exception. |
+| D06-C | APPROVED 2026-12-15 | HACL*-first to the production MVP, our own extraction of all twelve after it. Before MVP: HACL*'s portable verified C runs the primitives it covers; our own five-stage chain for AES-256-GCM and SHA-256 (in place), VRF and ML-KEM-768. After MVP: our own extraction of every primitive, each replacing HACL* only at parity. Conditions C1–C6 and record: section "D06-C" below. |
 | D07-A | APPROVED | Linux x86-64 terminal application first. Other original targets retained for future milestones. |
 | D08-A | APPROVED | Retain independently reviewed hybrid establishment and Double Ratchet. Corrections versioned; no implicit change in security properties. |
 | D09-A | APPROVED | Lean complementary system assurance, parallel development; not a new MVP release dependency by itself. Existing charter proofs required. |
@@ -70,6 +71,74 @@ ChaCha20-Poly1305 were compared):
   executable holds their code. The oracles are the published vectors
   (NIST SP 800-38D, CAVP) and the independent Haskell implementation.
   Evidence: the status register, entry M40.87.
+
+## D06-C — HACL*-first MVP, own extraction backfilled (DECIDED 2026-12-15)
+
+Owner, 2026-12-15, after the options were compared in the session (measured
+pace: AES-256-GCM extraction 8 days, SHA-256 about 2 days; Ed25519, VRF and
+ML-KEM-768 then ran the variable-time Haskell reference): *"I approve the
+changes and attached conditions. I want us to use our independent fully
+after MVP so we can backfill and meet all original goals."*
+
+| Primitive | Runtime for the production MVP | After MVP |
+|---|---|---|
+| AES-256-GCM, SHA-256 | ours, extracted (in place; open items of each stay) | ours |
+| SHA-512, ChaCha20, Poly1305, ChaCha20-Poly1305, Keccak/SHA-3, HMAC, HKDF | HACL* portable C (`Hacl_*`, hacl-star 504c298) | ours, at parity (C4) |
+| X25519 | HACL* `Hacl_Curve25519_51` (replaces the fiat-crypto field code) | ours, at parity |
+| Ed25519 | HACL* `Hacl_Ed25519`, **if** the compatibility check passes: RFC 8032 vectors, our strict verification rules (canonical encodings, small-order and malleability rejection as the protocol requires) and the extended-key use of VRF/stealth. If it fails, Ed25519 is our own extraction before MVP | ours, at parity |
+| VRF, ML-KEM-768 | ours, five-stage chain before MVP (C1) | ours |
+| scrypt (T02) | ours before MVP (T02 unchanged) | ours |
+
+Conditions (binding):
+
+- **C1.** VRF and ML-KEM-768 are our own extractions before MVP: no verified
+  alternative is vendored, and their runtime today is the variable-time
+  Haskell reference. D3 (the FIPS 203 key check) is carried by the ML-KEM
+  extraction.
+- **C2.** HACL* runs only through its portable `Hacl_*` code: no EverCrypt
+  dispatch, no cpuid selection, no vectorised variants (`*_Simd128`,
+  `*_Simd256`, `*_Vec128`, `*_Vec256`), consistent with T09.
+  ChaCha20-Poly1305 moves off EverCrypt's AEAD to the portable
+  `Hacl_AEAD_Chacha20Poly1305` (vendored); the three AVX2 translation units
+  (`Hacl_AEAD_Chacha20Poly1305_Simd256.c`, `Hacl_Chacha20_Vec256.c`,
+  `Hacl_MAC_Poly1305_Simd256.c`) and their `umbravox_avx2_begin.h`
+  allowlist are removed once nothing reaches them.
+- **C3.** Every primitive that HACL* runs has an independent oracle that is
+  not HACL*, compared on the runtime path by a registered suite. The
+  provenance registry gains a production role for HACL* that the gate
+  accepts only with that oracle named.
+- **C4.** An own extraction replaces HACL* only at parity: its constant-time
+  property proved (M36D.CT), the three-way differential passing, and an
+  outside review done. Until then HACL* stays the runtime and our code is a
+  candidate; a swap that lowers assurance is not done.
+- **C5.** Each backfill extraction has a TODO item and a line in the status
+  register's known open work, so none of them can drop silently.
+- **C6.** How far the MVP relies on HACL*'s own proofs is decided explicitly
+  and recorded: T10 below.
+
+Unchanged: the Haskell references are never production code; no other
+third-party production crypto (fiat-crypto, liboqs, PQClean, OpenSSL and the
+like stay oracles); stages 1–5 of the charter for our own extractions; D11.
+
+**Decided under D06-C (owner, 2026-12-15, each chosen from the options
+below with the agent's recommendation):**
+
+- **T10 — trust in HACL*'s proofs (C6). DECIDED: (b) for the MVP, (a) as a
+  backfill item.** (a) Re-verify the HACL* F*
+  sources at 504c298 in the dev VM and check that their KaRaMeL output is
+  the vendored C; or (b) record HACL*'s proofs as an upstream assumption in
+  the ledger (`test/evidence/formal-proofs/ASSUMPTIONS.md`), with the vendor
+  check (`./uv check provenance`: the vendored C equals upstream 504c298) as
+  the evidence that the C is the one HACL* published.
+- **T11 — VRF and scrypt over HACL* code. DECIDED: our VRF and scrypt Low*
+  call HACL*'s functions** (Ed25519 group operations and SHA-512 for VRF,
+  HMAC-SHA256 for scrypt's PBKDF2), so their proofs rest on HACL*'s F*
+  specifications of those functions; the HACL* F* interface files they need
+  are vendored with the same pin and vendor check. The alternative, our own
+  Low* for those parts before MVP (most of the Ed25519, SHA-512 and HMAC
+  extractions moved forward, roughly 3 to 6 weeks), was not chosen. When the
+  backfill replaces those HACL* functions at parity (C4), VRF and scrypt move
+  onto ours.
 
 ## UVX-SEC-001 findings and T02 (DECIDED 2026-12-14)
 
@@ -151,4 +220,4 @@ session that ran the wrapper gates on `011f9ca1`):
   failure first (M1, M2, M6), then M5, M7, M8 and M18, interleaved with
   the charter work.
 
-Agents may work on reversible design, tests and isolated research without waiting for these choices. Present a compact decision record with options, recommendation, measured tradeoffs and affected work orders only when needed. Owner approval required for changes to approved scope/trust assumptions, additional cryptographic primitives/spec/proof edits subject to AGENTS.md, protocol security property reductions, service launch and exact release digest. Routine implementation choices within approved contracts are delegated, with documented rationale. No owner approval inferred from silence. No exception to D06-B.
+Agents may work on reversible design, tests and isolated research without waiting for these choices. Present a compact decision record with options, recommendation, measured tradeoffs and affected work orders only when needed. Owner approval required for changes to approved scope/trust assumptions, additional cryptographic primitives/spec/proof edits subject to AGENTS.md, protocol security property reductions, service launch and exact release digest. Routine implementation choices within approved contracts are delegated, with documented rationale. No owner approval inferred from silence. No exception to D06-C.

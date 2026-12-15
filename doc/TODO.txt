@@ -3,7 +3,9 @@ UmbraVOX Active TODO
 Recovery priority: doc/SECURE-MVP.md and doc/recovery/EXECUTION-AND-ACCEPTANCE.md
 (core MVP-00–11 plus MVP-ID, MVP-NET, MVP-GRP and MVP-CR gates).
 Owner D01–D11 approved; follow T01–T08 technical decision register. DHT, groups,
-encrypted durable identity and all twelve extraction chains mandatory for MVP.
+encrypted durable identity mandatory for MVP; cryptography per D06-C (2026-12-15):
+own extraction chains for AES-256-GCM, SHA-256, VRF, ML-KEM-768, scrypt before MVP,
+portable HACL* with independent oracles for the rest, all twelve own after MVP (M36E).
 DHT-NET:M24.4 is distinct from CI:M24.4. Continue all original goals after MVP
 per doc/recovery/POST-MVP.md; preserve every active/deferred item.
 Existing IDs and history
@@ -64,6 +66,73 @@ Completed milestones moved to CHANGELOG.txt (v0.7.0 [Unreleased] section):
 ================================================================================
 ACTIVE WORK
 ================================================================================
+
+================================================================================
+M36E: D06-C — HACL*-FIRST MVP, THEN OUR OWN EXTRACTION OF ALL TWELVE (2026-12-15)
+Owner decision D06-C (doc/recovery/OWNER-DECISIONS.md, section "D06-C"; supersedes
+D06-B for the MVP; T10 and T11 decided the same day). The owner's words: "I want us
+to use our independent fully after MVP so we can backfill and meet all original
+goals." The original goal is unchanged: every one of the twelve charter primitives
+runs our own extracted code (PROJECT-CHARTER.md). D06-C changes when, not whether.
+Nothing in this section closes by planning or by the MVP shipping: an item is [x]
+only with its commit and the gate runs that show it. Every backfill item below is
+also in doc/recovery/MVP-IMPLEMENTATION-STATUS.md ("Known open work", item 1),
+doc/recovery/POST-MVP.md (charter row) and doc/recovery/CRYPTO-EXTRACTION.md (C5).
+
+M36E.MVP — before the production MVP (blocks R3)
+  [ ] M36E.1 Ed25519 compatibility check of HACL* Hacl_Ed25519 (vendored as test oracle):
+       RFC 8032 vectors; our verification rules (canonical point and scalar encodings,
+       small-order and malleability rejection as the protocol requires); the extended-key
+       use of VRF and stealth addresses. Pass: FFI.Ed25519 runtime moves to Hacl_Ed25519
+       (off the variable-time Haskell reference). Fail: M36B.9 becomes before-MVP work.
+  [ ] M36E.2 X25519 from fiat-crypto (csrc/fiat/) to HACL* Hacl_Curve25519_51 (vendored as
+       test oracle); fiat-crypto becomes an oracle only.
+  [ ] M36E.3 ChaCha20-Poly1305 off EverCrypt to the portable Hacl_AEAD_Chacha20Poly1305
+       (C2); remove EverCrypt_* files, the *_Simd128/*_Simd256/*_Vec128/*_Vec256 units and
+       the umbravox_avx2_begin.h allowlist once nothing reaches them; ISA-baseline rules.
+  [ ] M36E.4 C3: every HACL* runtime primitive has a non-HACL* oracle compared on the runtime
+       path by a registered suite (candidates: the Haskell reference for each; PQClean
+       fips202 for Keccak/SHA-3; fiat-crypto for X25519; CryptoGen C as the charter's middle
+       leg), and the provenance registry gains a production role for HACL* that
+       ./uv check provenance accepts only with that oracle named.
+  [ ] M36E.5 T10 (b): HACL*'s proofs recorded as an upstream assumption in
+       test/evidence/formal-proofs/ASSUMPTIONS.md, one entry per HACL* runtime primitive,
+       evidence: the vendor check (vendored C = upstream 504c298); assurance-matrix rows.
+  [ ] M36E.6 T11: vendor the HACL* F* interface files that our VRF (Ed25519 group operations,
+       SHA-512) and scrypt (HMAC-SHA256) Low* call, same pin, under the vendor check.
+  [ ] M36B.11 VRF and M36B.12 ML-KEM-768 (with D3): our own five-stage chains (C1)
+  [ ] MVP-CR-04 / T02 scrypt: our own five-stage chain
+  [ ] Stage 5 (outside review) of every own chain: AES-256-GCM, SHA-256, VRF, ML-KEM-768,
+       scrypt (owner; recorded open until done)
+
+M36E.BF — backfill after the MVP (owner requirement; parity rule C4, tracking rule C5)
+  Parity, for every swap below: constant-time property proved (M36D.CT), the charter's
+  three-way differential passing (extracted C = CryptoGen C = third-party oracle, plus the
+  Haskell reference), outside review done, MVP-CR-02 checklist complete (AGENTS.md
+  "Switching a primitive to extracted C"). Until parity HACL* stays the runtime and our
+  code is a candidate; a swap that lowers assurance is not done.
+  [ ] M36E.BF.1  SHA-512           (M36B.2) replaces Hacl_Hash_SHA2 SHA-512
+  [ ] M36E.BF.2  ChaCha20          (M36B.3) replaces Hacl_Chacha20
+  [ ] M36E.BF.3  Poly1305          (M36B.4) replaces Hacl_MAC_Poly1305
+  [ ] M36E.BF.4  ChaCha20-Poly1305 composition over BF.2 and BF.3, replaces
+                 Hacl_AEAD_Chacha20Poly1305
+  [ ] M36E.BF.5  Keccak / SHA-3    (M36B.5) replaces Hacl_Hash_SHA3
+  [ ] M36E.BF.6  HMAC              (M36B.6) replaces Hacl_HMAC
+  [ ] M36E.BF.7  HKDF              (M36B.7) replaces Hacl_HKDF
+  [ ] M36E.BF.8  X25519            (M36B.8) replaces Hacl_Curve25519_51
+  [ ] M36E.BF.9  Ed25519           (M36B.9) replaces Hacl_Ed25519 (unless M36E.1 moved it
+                 before the MVP)
+  [ ] M36E.BF.10 VRF and scrypt moved from HACL*'s Ed25519/SHA-512/HMAC onto ours (T11)
+  [ ] M36E.BF.11 constant-time proof of the MVP's own chains (SHA-256, AES-256-GCM, VRF,
+                 ML-KEM-768, scrypt) if not reached before the MVP (M36D.CT)
+  [ ] M36E.BF.12 T10 (a): re-verify the HACL* F* sources at the vendored pin in the dev VM
+                 and check their KaRaMeL output equals the vendored C, for every HACL*
+                 primitive still in the runtime
+  [ ] M36E.BF.13 HACL* out of every shipped executable (M36D.SHA2 and its siblings):
+                 the vendored HACL* C becomes test-oracle only, the ISA gate refuses
+                 HACL* symbols outside umbravox-test
+  [ ] M36E.BF.14 the charter's twelve rows complete as our own in the assurance matrix,
+                 then the rest of POST-MVP.md (R4-R6)
 
 ================================================================================
 UVX-SEC-001: CRYPTOGRAPHIC ORACLE TEST ASSURANCE FAILURE (2026-12-13)
@@ -725,19 +794,23 @@ See: doc/IMPLEMENTATION-PLAN.md, doc/PROJECT-CHARTER.md
        - [x] Impl.SHA256.{Core,SpecAux,Low,Api}: Api.sha256 proved equal to Spec.SHA256.sha256
              (gate flags, draft run 9, 2026-12-15; listed in verifiedImplModules)
        - [ ] the gate's own run (fstar-verify) with Spec.SHA256 / Spec.SHA256KAT / HMAC / HKDF
+             Run 2026-12-15: Impl.SHA256.{Core,SpecAux,Low,Api} PASS; Spec.SHA256 FAIL (error not
+             in the gate output: reporting fixed in scripts/fstar-verify/Main.hs, re-run queued);
+             Spec.SHA256KAT TIMEOUT (3600 s, FStar.Seq exposed); HMAC/HKDF groups pending
        - [x] KaRaMeL bundle, adapter csrc/extracted/sha256.c replacing bridge_sha256.c,
              tests against the extracted C (extracted-sha256, HACL* as oracle), ISA-baseline rules
        - [ ] full ./uv test after the switch
-  [ ] M36B.2 SHA-512 Low*: Impl.SHA512.Low.fst + extraction → csrc/extracted/sha512.c
-  [ ] M36B.3 ChaCha20 Low*: Impl.ChaCha20.Low.fst → csrc/extracted/chacha20.c
-  [ ] M36B.4 Poly1305 Low*: Impl.Poly1305.Low.fst → csrc/extracted/poly1305.c
-  [ ] M36B.5 Keccak/SHA-3 Low*: Impl.Keccak.Low.fst → csrc/extracted/keccak.c
-  [ ] M36B.6 HMAC Low*: Impl.HMAC.Low.fst → csrc/extracted/hmac.c
-  [ ] M36B.7 HKDF Low*: Impl.HKDF.Low.fst → csrc/extracted/hkdf.c
-  [ ] M36B.8 X25519 Low*: Impl.X25519.Low.fst (uses fiat-crypto field) → csrc/extracted/x25519.c
-  [ ] M36B.9 Ed25519 Low*: Impl.Ed25519.Low.fst → csrc/extracted/ed25519.c
+  [ ] M36B.2 (after MVP, M36E.BF.1) SHA-512 Low*: Impl.SHA512.Low.fst + extraction → csrc/extracted/sha512.c
+  [ ] M36B.3 (after MVP, M36E.BF.2) ChaCha20 Low*: Impl.ChaCha20.Low.fst → csrc/extracted/chacha20.c
+  [ ] M36B.4 (after MVP, M36E.BF.3) Poly1305 Low*: Impl.Poly1305.Low.fst → csrc/extracted/poly1305.c
+  [ ] M36B.5 (after MVP, M36E.BF.5) Keccak/SHA-3 Low*: Impl.Keccak.Low.fst → csrc/extracted/keccak.c
+  [ ] M36B.6 (after MVP, M36E.BF.6) HMAC Low*: Impl.HMAC.Low.fst → csrc/extracted/hmac.c
+  [ ] M36B.7 (after MVP, M36E.BF.7) HKDF Low*: Impl.HKDF.Low.fst → csrc/extracted/hkdf.c
+  [ ] M36B.8 (after MVP, M36E.BF.8) X25519 Low*: Impl.X25519.Low.fst (uses fiat-crypto field) → csrc/extracted/x25519.c
+  [ ] M36B.9 (after MVP, M36E.BF.9, unless M36E.1 fails) Ed25519 Low*: Impl.Ed25519.Low.fst → csrc/extracted/ed25519.c
   Note: For each M36B.x, also do M36D.x: move HACL*/fiat-crypto files to contrib/hacl-oracle/
-  [ ] M36D.SHA2 HACL* SHA-2 group out of the shipped binaries (charter: HACL* is an oracle only)
+  [ ] M36D.SHA2 HACL* SHA-2 group out of the shipped binaries (after the MVP: M36E.BF.13; under
+       D06-C HACL* SHA-2 is the MVP runtime of SHA-512, HMAC and HKDF until BF.1/6/7)
        SHA-256 runs on csrc/extracted since 2026-12-15, but Hacl_Hash_SHA2.c cannot leave the
        library yet: bridge_sha512.c (SHA-512) and Hacl_HMAC.c (HMAC; Hacl_HKDF.c calls it) use it,
        and Hacl_HMAC.c is the only reason Hacl_Hash_Blake2b/Blake2s/MD5/SHA1.c are linked.
@@ -866,8 +939,8 @@ See: doc/IMPLEMENTATION-PLAN.md, doc/PROJECT-CHARTER.md
 
 [ ] PHASE 5: Advanced Primitives (dev VM, after Phase 4 complete)
   [ ] M36B.10 AES-256-GCM: Vale evaluation + Impl.AES256GCM.Low.fst → csrc/extracted/aes256gcm.c
-  [ ] M36B.11 VRF: Impl.VRF.Low.fst composing Ed25519 + SHA-512 Low* → csrc/extracted/vrf.c
-  [ ] M36B.12 ML-KEM-768: Impl.MLKEM768.Low.fst (blocked on M37) → csrc/extracted/mlkem768.c
+  [ ] M36B.11 (before MVP, D06-C C1) VRF: Impl.VRF.Low.fst composing Ed25519 + SHA-512 (HACL*'s until BF.10, T11) → csrc/extracted/vrf.c
+  [ ] M36B.12 (before MVP, D06-C C1) ML-KEM-768: Impl.MLKEM768.Low.fst (blocked on M37) → csrc/extracted/mlkem768.c
        ASSURANCE_PENDING until this completes; 8-16 person-weeks, pioneering work
 
 [ ] PHASE 6: Full Validation (all phases complete)

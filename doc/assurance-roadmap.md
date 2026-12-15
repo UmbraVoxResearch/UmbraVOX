@@ -9,7 +9,7 @@ is kept, superseded, at `attic/assurance-roadmap.md`.
 
 ## Bounded MVP Assurance Statement
 
-Revision of 2026-12-14.  **NO-GO for sensitive use.**  The tree is the
+Revision of 2026-12-15.  **NO-GO for sensitive use.**  The tree is the
 unreleased v0.7.0 development baseline; no production MVP exists.
 
 What the tree provides today, each with its gate:
@@ -26,10 +26,15 @@ What the tree provides today, each with its gate:
 
 What the production MVP requires and the tree does not yet have:
 
-- Ten of the twelve charter primitives are not extracted (D06-B); they run
-  as third-party interim C (HACL*, fiat-crypto) or as Haskell reference code
-  behind a link probe, neither of which is production crypto under D06-B
-  (runtime map: `doc/VERIFIED-C.md` section 1).
+- Under D06-C (owner, 2026-12-15) VRF, ML-KEM-768 and scrypt must be our
+  own extractions before the MVP and are not; they and Ed25519 run Haskell
+  reference code behind a link probe, which is never production crypto. The
+  portable HACL* runtime that D06-C allows for the other primitives still
+  lacks its independent oracles and provenance role (C3) and still goes
+  through EverCrypt for ChaCha20-Poly1305 (C2); X25519 runs fiat-crypto,
+  which D06-C replaces with `Hacl_Curve25519_51` (runtime map:
+  `doc/VERIFIED-C.md` section 1). Our own extraction of all twelve
+  continues after the MVP.
 - The independent review (WP-15, MVP-11) has not taken place.
 - `./uv test` is red: the open defects are listed in
   `doc/recovery/MVP-IMPLEMENTATION-STATUS.md` (among them D5, the
