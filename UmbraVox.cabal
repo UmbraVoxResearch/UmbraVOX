@@ -309,6 +309,9 @@ library
     c-sources:
       csrc/secure_zero.c
       csrc/secure_mlock.c
+      -- AT-10 (owner decision 2026-12-15): prctl(PR_SET_DUMPABLE, 0) for the
+      -- strict profile, hand-written adapter (UmbraVox.App.CoreDump)
+      csrc/process_dumpable.c
       csrc/sqlite3_shim.c
       csrc/generated/aes256.c
       -- M40.87: AES-256-GCM is UmbraVOX's own.  The C below is what

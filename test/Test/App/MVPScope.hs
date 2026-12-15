@@ -34,7 +34,7 @@ import UmbraVox.TUI.RuntimeCommand (RuntimeCommand(..), runRuntimeCommand)
 import UmbraVox.TUI.Types
 import UmbraVox.Tools.ReleaseBridge (bridgeCommandNames, runBridgeCommand)
 import UmbraVox.Runtime.Headless (HeadlessConfig(..), parseHeadlessArgs)
-import UmbraVox.App.CoreDump (applyCoreDumpPolicy, coreDumpLimit)
+import UmbraVox.App.CoreDump (applyCoreDumpPolicy, coreDumpLimit, processDumpable)
 import System.Exit (ExitCode (..))
 
 runTests :: IO Bool
@@ -219,8 +219,16 @@ testHeadlessArgs = do
 testCoreDumpPolicy :: IO Bool
 testCoreDumpPolicy = do
     before <- coreDumpLimit
+    dumpBefore <- processDumpable
     applyCoreDumpPolicy
     after <- coreDumpLimit
+    dumpAfter <- processDumpable
     if mvpStrictProfile
-        then assertEq "strict profile: core-file limits are zero" (Just 0, Just 0) after
-        else assertEq "development build: core-file limits unchanged" before after
+        then do
+            a <- assertEq "strict profile: core-file limits are zero" (Just 0, Just 0) after
+            b <- assertEq "strict profile: process is non-dumpable (PR_GET_DUMPABLE)" (Just 0) dumpAfter
+            pure (a && b)
+        else do
+            a <- assertEq "development build: core-file limits unchanged" before after
+            b <- assertEq "development build: dumpable flag unchanged" dumpBefore dumpAfter
+            pure (a && b)

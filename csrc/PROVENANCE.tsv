@@ -34,6 +34,7 @@
 # path	origin	role	primitive	suite	note
 csrc/constant_time.c	own	runtime	-	-	constant_time_eq
 csrc/secure_mlock.c	own	runtime	-	-	mlock/dontdump for SecureBytes
+csrc/process_dumpable.c	own	runtime	-	-	prctl(PR_SET_DUMPABLE, 0) for the strict profile (AT-10, owner decision 2026-12-15): hand-written adapter of a variadic call; its review is on the owner MVP list (open)
 csrc/secure_zero.c	own	runtime	-	-	umbravox_secure_zero
 csrc/sqlite3_shim.c	own	runtime	-	-	SQLite binding shim
 csrc/entropy/bridge_entropy.c	own	runtime	entropy	-	OS CSPRNG binding
