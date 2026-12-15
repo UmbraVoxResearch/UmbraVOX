@@ -8,15 +8,15 @@ documents it points to. It is a map, not evidence: evidence lives in
 `doc/recovery/MVP-IMPLEMENTATION-STATUS.md`, `doc/TODO.txt`,
 `doc/assurance-matrix.md` and the commit messages.
 
-Last updated: 2026-12-15 19:45 (this file's commit).
+Last updated: 2026-12-15 23:30 (this file's commit).
 
 ## 0. Read first, in this order
 
 1. `AGENTS.md`: build rules (everything through `./uv`, never on the host;
    one VM job per checkout; a second job runs in a second worktree).
 2. `doc/SECURE-MVP.md` and `doc/recovery/OWNER-DECISIONS.md`: what is
-   approved. The decisions of 2026-12-15 are D06-C, S1/S2, T13, T14, T15
-   and "M36E.2a, process dumpability, VM scheduling".
+   approved. The decisions of 2026-12-15 are D06-C, S1/S2, T13, T14, T15,
+   "M36E.2a, process dumpability, VM scheduling" and "F* gate scope".
 3. `doc/TODO.txt`, the open items of the first 360 lines (MVP work).
 4. `doc/recovery/MVP-09-ACCEPTANCE-REGISTER.md` (AT-01 to AT-16) and
    `doc/recovery/EXECUTION-AND-ACCEPTANCE.md` (acceptance matrix).
@@ -47,146 +47,123 @@ Last updated: 2026-12-15 19:45 (this file's commit).
 - Nothing is written outside the project directory (scratch in
   `build/test-tmp/` or an excluded scratch directory).
 
-## 2. State (2026-12-15)
+## 2. State (2026-12-15, evening)
 
 Done today (see `MVP-IMPLEMENTATION-STATUS.md` for evidence):
 
 - **Crypto assurance:** every HACL* runtime primitive has a non-HACL*
   oracle (`oracle-symmetric`, `oracle-x25519`, `oracle-ed25519`,
   `oracle-mlkem-pqclean`). Upstream Wycheproof passes on the runtime
-  (`wycheproof-upstream`), as do NIST ACVP ML-KEM-768 (80/80,
+  (`wycheproof-upstream`), as does NIST ACVP ML-KEM-768 (80/80,
   `vectors-mlkem-acvp`). No shipped code calls a Haskell reference.
-- **F\*:** `Spec.SHA256` passes the gate (179 s); against it the four
-  `Impl.SHA256.*` modules pass (1207 s); extraction and extracted-drift
-  pass.
+- **M36E.2a (3afac92d):** `csrc/fiat/curve25519_64.c` is fiat-crypto
+  v0.1.6 byte for byte, pinned and checked by `./uv check provenance`;
+  `oracle-x25519` 44/44 over it.
 - **AT-10 (strict client):**
   - The 25 tooling subcommands are refused.
   - `umbravox-headless` refuses unsupported options.
   - Core-file limits are 0 in the strict profile.
+  - The process is non-dumpable (6fc9e2d7): `secure-mvp-strict` passes, and
+    the out-of-process probe shows root-owned `/proc/<pid>` and an
+    unreadable environ for the strict node, while the dev control is
+    readable. The shim's review is on the owner list.
   - A disk-write audit found that only `identity.store` (0600) is written.
-  - The log, swap and core-dump risks are documented in the MVP-09 register.
-- **Quality:**
-  - Zero warnings on a full build, and `./uv build` fails on any warning.
-  - The traffic verifier fails closed.
-  - The plugin resolver lists each dependency once and refuses a cycle.
-  - Editor toolbar clicks work again.
-  - The passphrase of a new store is entered twice.
+- **F\*:** `Spec.SHA256` passes the gate (179 s); against it the four
+  `Impl.SHA256.*` modules pass (1207 s); extraction and extracted-drift pass.
+- **Full runs, alone (owner order), 16 GB and 4 cores:**
+  - `./uv build`: clean.
+  - `./uv check`: every gate passed.
+  - `./uv test`: **no result**. Run 1 was ended by the 45 min deadline at
+    suite 106 of 160, without stalls. Its one failure, stale expectations in
+    `tools-fstar-verify`, is fixed (139b45ad).
+  - Run 2 was the same command with a 150 min host deadline. It ended after
+    9009 s, in the recovery group. In it, 11 suites passed the 600 s bound
+    one after another, and `transport` and `hardening-tcp` aborted with
+    "Connection refused". This is **D5, reproduced with no second VM**.
+  - Logs of both runs: `build/test-tmp/full/` and `build/test-tmp/full2/`
+    (not committed; local).
+- **Owner decision, F\* gate scope:** post-MVP modules (`Spec.VRF`) stay in
+  the gate and are reported, but do not count for the MVP.
+  Implementation is open.
+- **Owner question, pending:** "does it make sense to make the testing more
+  modular?"
+  - Agent proposal (TODO, full-test item): `required` runs as shards, one
+    test process each, with a passed / failed / not-run table; suites are
+    tagged MVP or post-MVP (the list goes to the owner); a whole-group lane
+    is kept for D5.
+  - The D5 diagnosis comes before the switch.
+  - Wait for the owner's answer before changing the gate.
 
-In progress, **not committed** (working tree of the main checkout):
+In progress, **not committed**:
 
 - `test/evidence/formal-proofs/fstar/Spec.Ed25519.fst` (M36E.0):
-  - `prime` and `group_order` are written as literals, with
-    `prime_value`/`group_order_value` lemmas. The old `normalize_term`
-    form failed its own `pos` refinement: Error 19 at line 25, the first
-    declaration, so the gate never reached anything else.
-  - `decode_point` refuses x = 0 with the sign bit set (RFC 8032 5.1.3
-    step 4); its dead `u % prime = 0` branch is removed.
-  - The false comment near `encode_decode_round_trip` is corrected.
+  - `prime` and `group_order` are literals, with `prime_value`/
+    `group_order_value` lemmas (the old `normalize_term` form failed its
+    own `pos` refinement, Error 19 at line 25).
+  - `decode_point` refuses x = 0 with the sign bit set; its dead
+    `u % prime = 0` branch is removed.
+  - The comment near `encode_decode_round_trip` is corrected.
+  - New, never run: `encode_point` is under `--fuel 0 --ifuel 0
+    --z3rlimit 300` with `lemma_div_lt_nat yn 255 248` and
+    `small_mod (yn / pow2 248) 256`, the way `encode_y_canonical` proves the
+    same facts.
+  - Last diagnostic, before this proof change: every declaration up to
+    `encode_le_32` passes, and `encode_point` was still running after
+    2700 s.
   - If the edit is lost, re-apply it from this description.
-  - Diagnostic of the edited file (2026-12-15, main checkout, 2700 s
-    timeout, exit 124): every declaration up to `encode_le_32` passes,
-    including the new constants. The body of `encode_point` (unchanged, never
-    reached before) was still being checked when the diagnostic timed out,
-    at rlimit 300. A low rlimit makes a Z3 loop unlikely and points at the
-    normaliser, but that is not shown. Next for it: a run with
-    `--split_queries always` on `encode_point` and a shorter timeout, to
-    find the exact step.
+- **Spec.SHA256KAT diagnostic** (scratch, ready, not run): six one-line
+  modules time `assert_norm` on pieces of `Spec.SHA256` (one
+  `UInt32.rotate_right`, `ssig0`, `pad`, the schedule of the "abc" block,
+  one round, one compression), 300 s each, Seq exposed as in the gate.
+  - Recipe: section 4. Expected values, computed on the host, check out:
+    the compression output equals the FIPS "abc" digest.
+  - Hypothesis to test: `rotate_right` is not a normaliser primitive and
+    unfolds to bit vectors.
 
-Also uncommitted, written 2026-12-15 17:30, host checks only (lint, format,
-license, provenance and Go tests pass; nothing built or run in the VM yet):
+## 3. Next, in order
 
-- **M36E.2a, fiat-crypto vendored.**
-  - `csrc/fiat/curve25519_64.c` is upstream's `fiat-c/src/curve25519_64.c`
-    at tag v0.1.6 (commit 9d068246), byte for byte. With it come
-    `LICENSE-MIT`, `COPYRIGHT`, `AUTHORS` and `SHA256SUMS`.
-  - `fiat_25519_64.c/.h` are removed. Compared with upstream first: no
-    shared text, 578 lines against 972.
-  - `csrc/oracle/ladder_x25519.c` includes the `.c` file (its functions are
-    static) and calls `carry_mul`/`carry_square`.
-  - The cabal test stanza lists the vendored file; the PROVENANCE row has
-    origin `fiat`.
-  - New `tools/cmd/umbravox-vm/check_fiat_vendor.go`, with tests, is part of
-    the provenance gate. It fails if a pinned file changes or a C file is
-    unpinned; a live fault control was refused (rc 1).
-  - Docs swept: csrc/fiat README and VENDORING, LICENSING, SBOM, the
-    charter, VERIFIED-C, the assurance matrix, ASSUMPTIONS T10.8 and
-    THIRD_PARTY_LICENSES.
-  - To verify: `./uv build`, suite `oracle-x25519`, `./uv check isa-baseline`.
-- **PR_SET_DUMPABLE.**
-  - `csrc/process_dumpable.c` is a hand-written adapter:
-    `umbravox_set_nondumpable`/`umbravox_get_dumpable`. It is in the library
-    c-sources, with a PROVENANCE row of origin `own`.
-  - `UmbraVox.App.CoreDump`: `applyCoreDumpPolicy` also calls it in the
-    strict profile and fails closed on -1. `processDumpable` is new.
-  - MVPScope asserts PR_GET_DUMPABLE = 0 in the strict build, and no change
-    in development.
-  - The out-of-process probe runs the strict and development headless
-    builds as `nobody` and checks that the same user cannot read
-    `/proc/<pid>/environ` and that `/proc/<pid>/mem` is owned by root. The
-    development build is the control. The script is in the excluded
-    scratch directory; its logic: setpriv --reuid=65534, then stat and cat
-    of /proc/<pid>.
-  - To verify: `./uv build`, `./uv test secure-mvp-strict`, the probe.
-
-Results since then:
-
-- `Spec.SHA256KAT` alone in the gate (wt2): TIMEOUT at 3600 s, so not
-  verified.
-  - Its first query passed in 0.4 s. The time went after it, probably into
-    a normaliser evaluation of SHA-256 on the KAT input (not confirmed).
-  - It is recorded in TODO "F* gate findings".
-
-Running when this was written (owner order, alone, no second VM):
-`./uv build`, then `./uv test`, then `./uv check`, with 16 GB and 4 cores,
-started 19:45. Each step's VM log is copied to `build/test-tmp/full/`.
-
-## 3. Next, in order (owner decision 2026-12-15 on scheduling)
-
-1. Let the running F* jobs finish; record their results (TODO "F* gate
-   findings", M36B.1 item; assurance matrix).
-2. **Full `./uv test` and full `./uv check`, alone** (no second VM running).
-   Record per suite; re-run a failure alone only to diagnose it, never to
-   overwrite the full-run result.
-3. **M36E.2a:** vendor genuine fiat-crypto into `csrc/fiat` by
-   `csrc/fiat/VENDORING.md` (tagged release, pinned checksums). Compare with
-   the current file first; update `csrc/PROVENANCE.tsv` and the record.
-4. **`PR_SET_DUMPABLE`:** add a hand-written C shim in `csrc/` (prctl is
-   variadic) called at strict-profile startup next to
-   `UmbraVox.App.CoreDump`; add a PROVENANCE row (hand-written) and an ISA
-   rule if needed; test that `/proc/self/status` reads `Dumpable: 0`; add it
-   to the owner's review list.
-5. **M36E.0:**
-   - `Spec.Ed25519` through the gate, alone, with statements unchanged
-     except the decoder fix; re-prove `encode_decode_round_trip` (on-curve
-     and x = 0 imply sign bit 0).
-   - Then `Spec.VRF` and `Spec.StealthAddress`, which call `decode_point`.
-6. **The rest of the gate:**
-   - `Spec.SHA256KAT`, `Spec.HMAC` and `Spec.HKDF`, each alone.
-   - Then the modules that fail today: `Spec.ChaCha20`, `Spec.ChaChaPoly`,
-     `Spec.Ed25519Extended` (its `decode_point` is a structural stub).
-7. **MVP-09 adversarial integration on built clients:**
-   - AT-05 LAN, AT-06 manual endpoint, AT-07 NAT/relay;
-   - AT-13 multi-node DHT, AT-16 journeys;
-   - mostly in-process today.
+1. **D5 root cause** (the open blocker of a green `./uv test`):
+   - Run the required group in a dev VM with an eventlog (recipe:
+     `HANDOFF-2026-12-14.md` section 5), and note the first suite that
+     stalls.
+   - Read what its thread waits on, fix that, then get three clean group
+     runs.
+   - Never raise the 600 s bound or change RTS options for it.
+2. **The owner's answer on modular testing.**
+   - If yes: implement the shards and the per-shard report, and send the
+     MVP/post-MVP suite list for approval.
+   - Separately, the 45 min deadline of `./uv test` is a gate parameter
+     and is the owner's to change.
+3. **F\* gate scope:** the post-MVP list in `UmbraVox.Tools.FStarVerify`,
+   the separated report and the AT-02 row (TODO "F* gate scope").
+4. **M36E.0:** `Spec.Ed25519` through the gate, alone, with the
+   `encode_point` change; then `Spec.StealthAddress`. `Spec.VRF` follows,
+   but as post-MVP.
+5. **Spec.SHA256KAT:** run the diagnostic (section 4); repair the slow
+   piece without changing any statement; then the gate alone.
+6. **The rest of the gate:** `Spec.HMAC` and `Spec.HKDF`, each alone; then
+   `Spec.ChaCha20`, `Spec.ChaChaPoly` and `Spec.Ed25519Extended`.
+7. **MVP-09 adversarial integration on built clients:** AT-05 LAN, AT-06
+   manual endpoint, AT-07 NAT/relay, AT-13 multi-node DHT, AT-16
+   journeys.
 8. **Release packaging** (`./uv release secure-mvp`, blocked by design until
-   its gates pass). Then the installed-package AT-10 probe and AT-11
-   (two reproducible builds, signed manifest/SBOM/NOTICE).
-9. Smaller items:
-   - installed-client guide (MVP-07, with the T15 passphrase text);
-   - PcapVerify's entropy measure and packet slicing (TODO M40.71b);
-   - the builds of `./uv test`/`check`/`verify` are not covered by the
-     warning check.
+   its gates pass). Then the installed-package AT-10 probe and AT-11 (two
+   reproducible builds, a signed manifest, SBOM and NOTICE).
+9. **Smaller items:**
+   - the installed-client guide (MVP-07, with the T15 passphrase text);
+   - PcapVerify's entropy measure (TODO M40.71b);
+   - the warning check for the builds of `./uv test`, `check` and `verify`.
 
 Owner only (list them, never do them):
 
-- the independent review (AT-12, WP-15, MVP-11, stage 5 of the AES-256-GCM
-  and SHA-256 chains, and the new C shim);
+- the independent review: AT-12, WP-15, MVP-11, stage 5 of the AES-256-GCM
+  and SHA-256 chains, and `csrc/process_dumpable.c`;
 - review of each ledger entry T10.1–T10.9 and T13 (`ASSUMPTIONS.md`);
 - seed publication; issue #1 and the liboqs upstream report.
 
 After the MVP (owner S1/S2, T14, T15, D06-C): live groups (AT-14), the
-rendezvous service, VRF, scrypt, and our own extraction of every primitive
-(M36E.BF).
+rendezvous service, VRF (its proofs are reported in the gate but not
+counted), scrypt, and our own extraction of every primitive (M36E.BF).
 
 ## 4. How to run things (recipes)
 
@@ -227,6 +204,44 @@ declaration: in `test/evidence/formal-proofs/fstar`, run `fstar.exe
 `timeout`. `<ulib>` is `$(dirname $(readlink -f $(command -v
 fstar.exe)))/../lib/fstar/ulib`.
 
+**Spec.SHA256KAT diagnostic (not a gate).** Write to an excluded scratch
+directory one module per piece, each holding one top-level `let _ =
+assert_norm (...)` against a value computed independently (open
+`FStar.Seq` and `Spec.SHA256`):
+
+- `UInt32.rotate_right 0x12345678ul 7ul == 0xf02468acul`;
+- `ssig0 0x12345678ul == 0xe7fce6eeul`;
+- `Seq.length (pad abc) = 64`;
+- `Seq.index (schedule blk) 63 == 0x12b1edebul`;
+- round 0 of the initial state, word 4, `== 0xfa2a4622ul`;
+- `Seq.index (compress init_hash blk) 0 == 0xba7816bful`.
+
+Here `blk` is the padded "abc" block as a 64-byte literal. Run each with
+the gate's flags for Seq-exposing modules, under `timeout 300`:
+`--already_cached Prims --expose_interfaces <ulib>/FStar.Seq.Base.fst`,
+with `--include` for ulib, the F* directory and the scratch directory,
+plus `--query_stats --timing`. Then record which module times out.
+
+**A full run of the required group with timing**, when `./uv test`'s
+45 min deadline is too short: through `./uv exec` with
+`UMBRAVOX_EXEC_TIMEOUT_MIN=150`, a script that runs `cabal build all
+--enable-tests` and then `cabal test umbravox-test
+--test-options='required'`, timing each. This is the same command; only
+the host deadline differs, and it must be reported as such.
+
+**Out-of-process dumpability probe (AT-10).** Build the strict
+(`--builddir=dist-newstyle/mvp-profile --constraint='UmbraVox
++mvp-profile'`) and the development `umbravox-headless`, and copy both to
+`/var/tmp`. Run each with `setpriv --reuid=65534 --regid=65534
+--clear-groups env -i ... timeout 30 <bin> --timeout 6 --port <p> &`, with
+`UMBRAVOX_DATA` and `UMBRAVOX_STORE_PASSPHRASE_FILE` in a directory owned by
+`nobody`. Find the node by executable path (`readlink /proc/<p>/exe` for
+each pid of `pgrep -u 65534`), and check:
+
+- `stat -c %U /proc/<node>/mem`: root for strict;
+- whether `setpriv ... cat /proc/<node>/environ` succeeds: it must fail for
+  strict and succeed for development.
+
 **After changing an F\* module that an extraction hashes:**
 
 1. Run `./uv exec -- bash scripts/fstar-extract.sh` and `... --check`.
@@ -255,7 +270,12 @@ either worktree has a VM job.
 - `cabal build -v0` hides warnings: never use it as warning evidence.
 - A suite that times out beside a second VM may pass alone; record both,
   and treat the full run as the result. The owner wants the full run alone.
-- `$!` of `timeout cmd &` is the `timeout` process: read the child's
-  `/proc/<pid>` through `pgrep -P`.
+- `$!` of `timeout cmd &` is the `timeout` process, and `$!` of a shell
+  *function* run with `&` is a subshell, whose child is the wrapper, not
+  the program. Find the program by `readlink /proc/<pid>/exe`. A probe
+  that looked at the `timeout` process reported the strict node dumpable
+  (2026-12-15).
+- A host deadline that ends a VM is "not run" for the suites it cut off,
+  never a pass; report how far the run got.
 - The old handoff (`HANDOFF-2026-12-14.md`) is history; this file
   supersedes it.

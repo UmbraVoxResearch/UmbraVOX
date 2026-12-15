@@ -344,6 +344,30 @@ owner chose the recommended option of each.
   Spec.HMAC, Spec.HKDF) resumes after.  Not chosen: keep both running and
   re-run load-sensitive failures alone.
 
+## F* gate scope for the MVP (DECIDED 2026-12-15)
+
+Asked by the owner ("is Spec.VRF needed for the MVP?").  VRF is not in the
+MVP (T14), but `Spec.VRF` calls `Spec.Ed25519.decode_point`, which the
+M36E.0 fix changes, and the F* gate (`./uv verify`, evidence of AT-02)
+verifies every module it discovers.  Of the two options the agent gave, the
+owner chose the second:
+
+- **The gate names the modules of post-MVP features and keeps verifying
+  them.**  They run and are reported passed or failed like every other
+  module, but their result does not count toward MVP acceptance; the
+  acceptance register (AT-02) says which modules these are.  A failure of
+  one stays a recorded failure (a TODO item), never a pass, and the module
+  must pass before its feature ships.  First and only module so far:
+  `Spec.VRF` (T14).  Any other module proposed for this list (for example
+  one that only groups use, after S1) goes to the owner first.
+- Not chosen: keep `Spec.VRF` counted for the MVP and re-prove it on the
+  MVP path.
+- `Spec.StealthAddress`, which also calls `decode_point` and which the MVP
+  uses (presence keys), stays on the MVP path after `Spec.Ed25519`.
+- Implementation (open, TODO "F* gate scope"): the list in
+  `UmbraVox.Tools.FStarVerify`, the gate's report separating the two, the
+  AT-02 row.
+
 ## UVX-SEC-001 findings and T02 (DECIDED 2026-12-14)
 
 | ID | Status | Binding direction |

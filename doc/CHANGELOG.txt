@@ -3,10 +3,19 @@ The SHA-256 specification passes the F* gate (2026-12-15; UNRELEASED)
   repaired without changing any statement and it now passes in 3 minutes, as do the four
   modules that prove our extracted SHA-256 equal to it.
 
-The strict client writes no core dump (AT-10; 2026-12-15; UNRELEASED)
+The strict client writes no core dump and cannot be read by other processes (AT-10; 2026-12-15; UNRELEASED)
 - A crash could store the process memory, including copies of keys, through the
   system's core-dump handler. The strict profile now sets the core-file limit to zero at
   startup; a crashed strict node leaves no core.
+- Other processes of the same user could read a running strict client's memory and
+  environment through /proc or a debugger. The strict profile now marks itself
+  non-dumpable at startup (PR_SET_DUMPABLE) and refuses to start if that fails.
+
+The X25519 test oracle uses genuine fiat-crypto (M36E.2a; 2026-12-15; UNRELEASED)
+- The field code under csrc/fiat was labelled fiat-crypto output but was not. It is
+  replaced by fiat-crypto's own file from release v0.1.6, byte for byte, with pinned
+  checksums that ./uv check verifies. It is used only by the tests, as an independent
+  check of the X25519 the client runs.
 
 umbravox-headless refuses options it does not support (AT-10; 2026-12-15; UNRELEASED)
 - Unknown or malformed options, an unknown scenario and --peers (never implemented: it

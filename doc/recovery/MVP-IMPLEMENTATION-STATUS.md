@@ -97,7 +97,30 @@ No entry is assurance by itself; the release gate is
 - **Owner decisions (2026-12-15, `OWNER-DECISIONS.md`):** M36E.2a, vendor
   genuine fiat-crypto in place of `csrc/fiat`; `PR_SET_DUMPABLE` through a
   reviewed C shim for the MVP; the next full `./uv test`/`./uv check` run
-  alone, proof work after it.  Recorded; not yet carried out.
+  alone, proof work after it.  Carried out the same day: see the next three
+  entries.
+- **M36E.2a done (2026-12-15, 3afac92d).**  `csrc/fiat/curve25519_64.c` is
+  fiat-crypto tag v0.1.6 byte for byte, pinned by `csrc/fiat/SHA256SUMS`,
+  checked by `./uv check provenance` (fault control: one appended byte, rc 1);
+  the old `fiat_25519_64.c/.h` removed after comparison (no shared text).
+  **Verified (dev VM, alone):** `./uv build` clean; every `./uv check` gate
+  passes; `oracle-x25519` 44/44 with the ladder over the genuine field code.
+- **Strict client non-dumpable (2026-12-15, 6fc9e2d7).**  `PR_SET_DUMPABLE`
+  0 through `csrc/process_dumpable.c`, fail-closed in `App.CoreDump`.
+  **Verified (dev VM):** `./uv test secure-mvp-strict` passes
+  (`PR_GET_DUMPABLE` = 0); out of process the strict node run as `nobody` has
+  `/proc/<pid>/mem` owned by root and its environ unreadable to another
+  `nobody` process, the development control readable.  Review open (owner).
+- **Full `./uv test`: no result (2026-12-15, alone).**  Run 1 was ended by
+  the 45 min deadline of `./uv test` at suite 106 of 160 with no stall (the
+  one failure, stale expectations of `tools-fstar-verify`, fixed in
+  139b45ad); run 2, the same command with a 150 min host deadline, ended
+  after 9009 s with eleven suites over the 600 s bound and two aborted by
+  "Connection refused": D5, reproduced with no second VM (TODO "Full ./uv
+  test is not green").  `./uv build` and `./uv check` (every gate) passed.
+- **F\* gate scope (owner decision 2026-12-15).**  Post-MVP modules
+  (`Spec.VRF`, T14) stay in the gate and are reported, but do not count for
+  MVP acceptance; implementation open (TODO "F* gate scope").
 - **Spec.SHA256 passes the F* gate (2026-12-15).**  It had failed (Error
   19, round constant 12: `assert_norm` on `Seq.index` decided by chance)
   and then hit the 3600 s bound in the message-schedule lemmas, so the

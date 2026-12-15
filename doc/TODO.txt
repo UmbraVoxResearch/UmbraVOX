@@ -103,14 +103,15 @@ Before the MVP (R3):
            heap copies of keys would reach disk). Fixed: App.CoreDump sets the core-file
            limits to 0 in the strict profile; a SIGABRT of the strict node left no core,
            the development control left one
-       [ ] prctl(PR_SET_DUMPABLE, 0) (also refuses same-user ptrace) for the MVP: owner
+       [x] prctl(PR_SET_DUMPABLE, 0) (also refuses same-user ptrace) for the MVP: owner
            decision 2026-12-15, a hand-written C shim in csrc/ (variadic prctl cannot go
-           through GHC ccall), PROVENANCE row "hand-written", strict profile only; its review
-           joins the owner's MVP review list.  Draft 2026-12-15 (not yet run in the VM):
-           csrc/process_dumpable.c, UmbraVox.App.CoreDump.processDumpable, MVPScope asserts
-           PR_GET_DUMPABLE = 0 in the strict build (/proc/self/status has no Dumpable field;
-           the decision text that named it is corrected); out of process: /proc/<pid> owned
-           by root
+           through GHC ccall), PROVENANCE row origin own, strict profile only.  Done
+           2026-12-15 (6fc9e2d7): csrc/process_dumpable.c; App.CoreDump fails closed if
+           prctl fails.  Verified in the dev VM: ./uv test secure-mvp-strict passes
+           (PR_GET_DUMPABLE = 0 in the strict build, unchanged in development); out of
+           process, the strict headless node run as nobody has /proc/<pid>/mem owned by
+           root and a second nobody process cannot read its environ, while the development
+           control can.  Open: its review, on the owner's MVP list
        [ ] installed-binary check (AT-10): the packaged strict client refuses the same paths.
            Depends on release packaging, which is blocked by design (./uv release
            secure-mvp fails closed until its gates are met); until then only the built
@@ -190,7 +191,13 @@ M36E.MVP — before the production MVP (blocks R3)
            first branch, so the refusal branch is dead), and the false comment near
            encode_decode_round_trip that says it fails: fix the spec, re-prove
            encode_decode_round_trip (on-curve and x = 0 imply sign bit 0) and the
-           dependants (Spec.VRF, Spec.StealthAddress), F* gate run alone
+           dependants (Spec.StealthAddress on the MVP path; Spec.VRF is post-MVP by the
+           owner decision "F* gate scope", run and reported but not counted), F* gate run
+           alone
+       [ ] F* gate scope (owner decision 2026-12-15, OWNER-DECISIONS.md): a list of
+           post-MVP modules in UmbraVox.Tools.FStarVerify (first: Spec.VRF, T14), the gate
+           report separating MVP and post-MVP results (both still verified; a post-MVP
+           failure stays a failure), the AT-02 row naming them
        [x] HACL* Hacl_Ed25519 rejects it too (RFC behaviour): the M36E.1 compatibility
            check includes these two encodings (oracle-ed25519, 2026-12-15: refused as public
            key by the runtime, which passes them to HACL*'s decoder, and by the reference)
@@ -229,7 +236,11 @@ M36E.MVP — before the production MVP (blocks R3)
        a hand-written helper, a hand fix in 29a6af86, no checksum); X25519 ran on it until
        now under a "Coq-verified" label. Registry origin unverified; SBOM lists it by hash
        (no SBOM component since M36E.1: test binary only).
-  [ ] M36E.2a csrc/fiat field code of unverified origin: settle it.  Owner decision
+  [x] M36E.2a csrc/fiat field code of unverified origin: settle it.  Done 2026-12-15
+       (3afac92d): csrc/fiat/curve25519_64.c is upstream fiat-crypto tag v0.1.6,
+       byte-identical, pinned by csrc/fiat/SHA256SUMS and checked by ./uv check provenance;
+       the old files removed after comparison (no shared text); oracle-x25519 44/44 with the
+       ladder over it; build and every check gate pass.  Owner decision
        2026-12-15 (OWNER-DECISIONS.md): vendor genuine fiat-crypto by csrc/fiat/VENDORING.md
        from a tagged release with pinned checksums, after comparing the current file with it;
        PROVENANCE.tsv and the vendoring record updated. [x] out of the library with the Ed25519 link probe (M36E.1:
@@ -367,6 +378,34 @@ M36E.MVP — before the production MVP (blocks R3)
          second VM, not assumed
        - the run needs the whole matrix to finish inside its deadline: four 600 s
          timeouts ate most of it
+       - Runs ALONE 2026-12-15 (owner order; 16 GB, 4 cores, no second VM):
+         run 1, ./uv test: NOT A RESULT.  The wrapper's 45 min deadline ended the VM in
+         suite 106 (unicode) of the required group; until then no suite exceeded 600 s
+         and the only failure was tools-fstar-verify 39/42 (stale expectations, fixed in
+         139b45ad, 42/42 in run 2).  ./uv build clean; ./uv check: every gate passed.
+         run 2, the same command through ./uv exec with a 150 min host deadline (per-suite
+         bound unchanged): NOT A RESULT either, ended after 9009 s in the recovery group
+         (app-startup).  Failed in it: eleven suites exceeded 600 s, one after another
+         (udp-transport, dht-service, presence-sync, mvp-gate, mvp-scope,
+         identity-startup, chat-groups, chat-api, tui-actions, tui-paths, unicode), and
+         transport and hardening-tcp aborted with "connect: Connection refused".  This is
+         D5 with no second VM, so load from a second guest is not its cause.  Unconfirmed
+         reading: an abandoned suite thread (it keeps running) or what it holds stalls
+         the suites after it.
+       [ ] D5 root cause (record section 10.3; HANDOFF-2026-12-14 section 5 has the
+           eventlog recipe): find what the first stalled suite waits on, fix it, three
+           clean group runs.  Not by a longer suite bound, not by RTS options.
+       [ ] the required group does not finish inside the 45 min deadline of ./uv test
+           even without stalls (run 1 reached suite 106 of 160); the deadline is
+           a gate parameter, owner's to change
+       [ ] PROPOSED (agent, 2026-12-15; owner asked "does it make sense to make the
+           testing more modular?", answer pending): run `required` as shards (the existing
+           groups core-crypto, core-network, core-chat, core-tui, core-tools, secure-mvp,
+           tcp, fault, recovery, integrity), one test process each with its own deadline,
+           ./uv test reporting each shard passed / failed / not run (not run = failure);
+           tag suites MVP or post-MVP (post-MVP still run and reported, not counted for
+           MVP acceptance; list for owner approval); keep a whole-group lane for D5, and
+           do the D5 diagnosis before the switch so that isolation is not taken for a fix
   [ ] F* gate findings 2026-12-15 (SHA group run, then HMAC):
        [x] Spec.SHA256 PASSES in the gate (fstar-verify, wt2 dev VM, 2026-12-15, 179 s, alone)
            after proof repairs with every statement unchanged: the round constants and zero
@@ -1112,7 +1151,7 @@ See: doc/IMPLEMENTATION-PLAN.md, doc/PROJECT-CHARTER.md
   [ ] M36B.5 (after MVP, M36E.BF.5) Keccak/SHA-3 Low*: Impl.Keccak.Low.fst → csrc/extracted/keccak.c
   [ ] M36B.6 (after MVP, M36E.BF.6) HMAC Low*: Impl.HMAC.Low.fst → csrc/extracted/hmac.c
   [ ] M36B.7 (after MVP, M36E.BF.7) HKDF Low*: Impl.HKDF.Low.fst → csrc/extracted/hkdf.c
-  [ ] M36B.8 (after MVP, M36E.BF.8) X25519 Low*: Impl.X25519.Low.fst (field arithmetic our own, or genuine fiat-crypto; csrc/fiat is not fiat-crypto output, M36E.2a) → csrc/extracted/x25519.c
+  [ ] M36B.8 (after MVP, M36E.BF.8) X25519 Low*: Impl.X25519.Low.fst (field arithmetic our own, or genuine fiat-crypto; csrc/fiat is genuine fiat-crypto v0.1.6 since M36E.2a, a test oracle) → csrc/extracted/x25519.c
   [ ] M36B.9 (after MVP, M36E.BF.9, unless M36E.1 fails) Ed25519 Low*: Impl.Ed25519.Low.fst → csrc/extracted/ed25519.c
   Note: For each M36B.x, also do M36D.x: move HACL*/fiat-crypto files to contrib/hacl-oracle/
   [ ] M36D.SHA2 HACL* SHA-2 group out of the shipped binaries (after the MVP: M36E.BF.13; under
