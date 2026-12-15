@@ -21,6 +21,7 @@ The main UmbraVOX project is licensed under Apache-2.0.
 | `src/liboqs` | [open-quantum-safe/liboqs](https://github.com/open-quantum-safe/liboqs) | f986aea | MIT (see src/liboqs/LICENSE.txt) |
 | `src/libsignal` | [signalapp/libsignal](https://github.com/signalapp/libsignal) | 46d867c | AGPLv3 (see src/libsignal/LICENSE) |
 | `src/hacl-star` (interim: csrc/hacl/) | [hacl-star/hacl-star](https://github.com/hacl-star/hacl-star) | 504c298 | MIT / Apache-2.0 (see csrc/hacl/README.md) |
+| mlkem-native inside `src/liboqs` (runtime copy: csrc/mlkem-native/, T13) | [pq-code-package/mlkem-native](https://github.com/pq-code-package/mlkem-native) | d2cae2be | Apache-2.0 OR ISC OR MIT (used under Apache-2.0; see csrc/mlkem-native/README.md) |
 | `src/fiat-crypto` (interim: csrc/fiat/) | [mit-plv/fiat-crypto](https://github.com/mit-plv/fiat-crypto) | 4217de0 (v0.0.9) | MIT |
 | `contrib/karamel` (build tool — F* Low* → C extractor, not an oracle) | [FStarLang/karamel](https://github.com/FStarLang/karamel) | 4697965 | Apache-2.0 / MIT |
 

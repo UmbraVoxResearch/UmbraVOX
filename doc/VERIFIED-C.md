@@ -29,7 +29,8 @@ foreign imports of `src/UmbraVox/Crypto/Generated/FFI/*.hs` and the library's
 | Keccak / SHA-3 | HACL* `Hacl_Hash_SHA3.c` via `bridge_keccak.c` | third-party verified C, interim |
 | HMAC, HKDF | HACL* `Hacl_HMAC.c`, `Hacl_HKDF.c` (with HACL*'s own SHA-2) | third-party verified C, interim |
 | X25519 | fiat-crypto field arithmetic via `csrc/fiat/bridge_x25519.c` | third-party verified field code, interim |
-| Ed25519, VRF, ML-KEM-768 | the **Haskell reference** (`UmbraVox.Crypto.Ed25519`, `.VRF`, `.MLKEM`); the C behind their FFI modules is only a link probe | not constant-time (GHC); audit finding M3 for ML-KEM |
+| ML-KEM-768 | mlkem-native's portable C (`csrc/mlkem-native/mlkem`, upstream d2cae2be, unmodified) via the adapter `csrc/mlkem-native/integration/umbravox/mlkem768.c`, FIPS 202 from HACL* `Hacl_Hash_SHA3.c` (decision T13, 2026-12-15) | third-party C, MVP runtime: memory safety proved upstream (CBMC), functional correctness tested here, not proved; the switch's VM build and test run is pending (TODO M36E.8) |
+| Ed25519, VRF | the **Haskell reference** (`UmbraVox.Crypto.Ed25519`, `.VRF`); the C behind their FFI modules is only a link probe | not constant-time (GHC); VRF unreachable from the MVP executables (T14, `./uv check mvp-reachability`) |
 
 - **HACL*** (`csrc/hacl/`): interim runtime code for the rows above.
   Verified C from Low* via KaRaMeL by the HACL* team (functional correctness,
@@ -37,14 +38,15 @@ foreign imports of `src/UmbraVox/Crypto/Generated/FFI/*.hs` and the library's
   differential oracle primitive by primitive (TODO M36D).
 - **fiat-crypto** (`csrc/fiat/`): interim X25519 field arithmetic.
 - **CryptoGen** (`csrc/generated/`): our generator's output from
-  `app/codegen/Specs/*.spec`.  Twelve of its C files are compiled, but only as
+  `app/codegen/Specs/*.spec`.  Eleven of its C files are compiled (twelve until
+  T13 took `mlkem768.c` out), but only as
   link-probe stubs; no CryptoGen C computes anything at runtime.  The
   generated C of SHA-256, SHA-512, ChaCha20, Poly1305, Keccak, HMAC and HKDF is
   compiled nowhere today; the charter makes it the middle leg of the
   three-way differential (TODO M36D.PROV).
 - **Haskell reference** (`src/UmbraVox/Crypto/*.hs`): hand-written, not
   constant-time.  A test oracle for the primitives above that run C, and the
-  runtime code for Ed25519, VRF and ML-KEM-768 until their extraction (with
+  runtime code for Ed25519 and VRF until their extraction (with
   the Haskell SHA-512 inside them).  It is also called directly at runtime for
   public data: SHA-256 in the Noise handshake hash
   (`Network/Noise/Handshake.hs`) and HMAC/HKDF-SHA-256 in the safety numbers
@@ -76,7 +78,8 @@ Current (2026-12-15):
                      M36E.3 removes EverCrypt)
   csrc/fiat/       → INTERIM production for X25519; replaced by HACL* Hacl_Curve25519_51
                      before the MVP (D06-C, M36E.2), then an oracle only
-  Haskell reference → production for Ed25519, VRF, ML-KEM-768 (not constant-time)
+  csrc/mlkem-native/ → MVP production for ML-KEM-768 (T13), then an oracle only (M36E.BF.15)
+  Haskell reference → production for Ed25519 and VRF (not constant-time); ML-KEM oracle only
   csrc/generated/  → link-probe stubs; SHA-2 etc. oracle C compiled nowhere yet
 
 Target (post-M36B):
@@ -160,7 +163,7 @@ sources; every gap is an open TODO item (M36D.PROV, M36D.ORACLE):
 | X25519 | fiat-crypto bridge | Haskell ref, RFC 7748 vectors | extracted C, CryptoGen C |
 | Ed25519 | Haskell ref | HACL* Ed25519, compiled into the test suite only (`differential-fiat-vs-cryptogen`, `testEd25519HaclOracle`: public keys, signatures, verification both ways and tampered signatures, RFC 8032 keys and 300 random keys and messages); RFC 8032 vectors. The older "cross" test compares the Haskell code with itself (`FFI.Ed25519Extended` calls `UmbraVox.Crypto.Ed25519`) | extracted C, CryptoGen C |
 | AES-256-GCM | extracted C | Haskell ref, NIST SP 800-38D + CAVP, Wycheproof | CryptoGen C |
-| ML-KEM-768 | Haskell ref | PQClean `ml-kem-768/clean` (202a8f96), compiled into the test suite only (`oracle-mlkem-pqclean`: KeyGen, Encaps and Decaps byte for byte from the same seeds, implicit rejection on a flipped bit and on a random ciphertext; fixed seeds and 100 random seed sets); pq-crystals traces (the trace files are missing: `differential-oracle` is red, M13) | extracted C, CryptoGen C, working traces |
+| ML-KEM-768 | mlkem-native (T13) | PQClean `ml-kem-768/clean` (202a8f96), compiled into the test suite only, and the Haskell reference: `oracle-mlkem-pqclean` compares runtime = PQClean = reference byte for byte (KeyGen, Encaps, Decaps from the same seeds, implicit rejection on a flipped bit and on a random ciphertext; fixed seeds and 100 random seed sets) and checks the runtime's boundary (wrong lengths, hash check, modulus check); `vectors-mlkem-kat` runs the Wycheproof corpus on the runtime binding and on the reference; pq-crystals traces (the trace files are missing: `differential-oracle` is red, M13) | extracted C, CryptoGen C, working traces |
 | VRF (ECVRF) | Haskell ref | RFC 9381 vectors only | extracted C, CryptoGen C, an independent implementation |
 
 The AES-256 block-cipher "reference vs codegen" cross tests
@@ -181,7 +184,8 @@ function must reproduce and decrypt (3 fixed and 200 random keys and IVs).
 | HACL* | By construction | Low* secret integer types encode CT as a type-level invariant; KaRaMeL preserves it on extraction; verified by the F* checker |
 | Our extracted C | **Not proved** | Our Low* code uses plain machine integers (`FStar.UInt8/32/64`), not secret integers, so the F* gate proves functional correctness and memory safety but not secret independence.  The code is written without secret-dependent branches or indices, and the ISA gate excludes crypto-extension instructions, cpuid and recursion; that is construction and review, not a proof (TODO M36D.CT: secret integer types or a C-level constant-time check) |
 | CryptoGen | By discipline | `csrc/ct_helpers.h` branchless helpers, `csrc/constant_time.c`; the codegen gate (`./uv check`) rejects data-dependent branches in generated files.  No CryptoGen C computes at runtime today |
-| Haskell reference | **None** | Not constant-time (GHC).  It is the runtime code for Ed25519, VRF and ML-KEM-768 and the AES-256 block function: no constant-time claim holds for those |
+| mlkem-native | Upstream, by design and tooling | Written without secret-dependent branches or indices; upstream checks this with its own constant-time tests (valgrind-style). Not proved, and not re-checked here |
+| Haskell reference | **None** | Not constant-time (GHC).  It is the runtime code for Ed25519, VRF and the AES-256 block function: no constant-time claim holds for those |
 
 ---
 
@@ -198,17 +202,23 @@ the CryptoGen-generated FFI module imports (`<prim>_hash`, `<prim>_link_probe`,
 - **HACL***: `csrc/hacl/bridge_{sha512,chacha20,chacha20poly1305,poly1305,keccak,hmac,hkdf}.c`.
 - **fiat-crypto**: `csrc/fiat/bridge_x25519.c` (`umbravox_x25519`) over the
   `fiat_25519_*` field operations.
-- **Link-probe stubs**: twelve `csrc/generated/*.c` files are compiled only for
-  their `<name>_link_probe`; the FFI modules of AES-256 (block), Ed25519, VRF,
-  ML-KEM-768, the PQ wrapper and the protocol codecs compute in Haskell.
+- **mlkem-native**: `csrc/mlkem-native/integration/umbravox/mlkem768.c`
+  (`umbravox_mlkem768_{keypair,enc,dec}`, `mlkem768_link_probe`) over the
+  deterministic `UMBRAVOX_MLKEM768_*_derand`/`dec` entry points.
+- **Link-probe stubs**: eleven `csrc/generated/*.c` files are compiled only for
+  their `<name>_link_probe` (`generated/mlkem768.c` is no longer compiled, T13);
+  the FFI modules of AES-256 (block), Ed25519, VRF, the PQ wrapper and the
+  protocol codecs compute in Haskell.
 
 ---
 
 ## 6. Production Linkage Gaps (2026-12-15)
 
-1. Ed25519, VRF, ML-KEM-768 and the AES-256 block function run the Haskell
-   reference behind a link probe (not constant-time; audit finding M3 for
-   ML-KEM).  Closed by M36B.9, M36B.11, M36B.12.
+1. Ed25519, VRF and the AES-256 block function run the Haskell reference
+   behind a link probe (not constant-time).  Closed by M36B.9, M36B.11,
+   M36B.12 (Ed25519 by M36E.1 for the MVP; VRF unreachable, T14).  ML-KEM-768
+   (audit finding M3) moved to mlkem-native under T13; that closes M3 once
+   the VM build and the suites above pass on it (TODO M36E.8).
 2. Three SHA-256 implementations run: direct `sha256_hash` callers use the
    extracted C, HMAC and HKDF use HACL*'s internal SHA-256, and the Noise
    handshake hash and the safety numbers call the Haskell reference (public
@@ -240,7 +250,7 @@ the CryptoGen-generated FFI module imports (`<prim>_hash`, `<prim>_link_probe`,
 | X25519 | INTERIM | Third-party fiat-crypto field code; not extracted | Formally verified extracted C |
 | Ed25519 | INTERIM | Haskell reference at runtime (not CT); no independent oracle | Formally verified extracted C |
 | AES-256-GCM | ASSURANCE_PENDING | Own verified C, extracted and linked since M40.87; no CT proof; expert review open | Formally verified extracted C, reviewed |
-| ML-KEM-768 | ASSURANCE_PENDING | Haskell reference at runtime (M3); trace oracle red (M13) | Formally verified extracted C |
+| ML-KEM-768 | ASSURANCE_PENDING | mlkem-native portable C at runtime (T13; memory safety proved upstream, correctness tested; VM run pending); trace oracle red (M13) | Formally verified extracted C (M36E.BF.15) |
 | VRF (ECVRF) | ASSURANCE_PENDING | Haskell reference at runtime; RFC vectors only | Formally verified extracted C |
 | Protocol codecs | BEST_EFFORT | Protocol-specific; no upstream verified counterpart | Differential testing against Haskell |
 
@@ -270,7 +280,7 @@ are the sources of `csrc/extracted/`.  The full gate run is not green
 | `csrc/hacl/` | Interim runtime for SHA-512, ChaCha20, Poly1305, Keccak, HMAC, HKDF; SHA-256 oracle in tests | Differential oracle in `contrib/hacl-oracle/`, test-suite only |
 | `csrc/fiat/` | Interim runtime for X25519 | Differential oracle in `contrib/fiat-oracle/` |
 | `csrc/generated/` | Link-probe stubs; the primitives' C is compiled nowhere | Compiled CryptoGen oracle in the three-way differential |
-| FFI modules | Call extracted C, HACL*, fiat, or the Haskell reference (Ed25519, VRF, ML-KEM, AES block) | Call extracted C for all twelve |
+| FFI modules | Call extracted C, HACL*, fiat, mlkem-native (ML-KEM) or the Haskell reference (Ed25519, VRF, AES block) | Call extracted C for all twelve |
 | Differential testing | 3 implementations for SHA-256; 2 for most; none independent for Ed25519 | 3-way + Haskell for every primitive |
 
 Vendoring instructions are in `csrc/hacl/VENDORING.md` and

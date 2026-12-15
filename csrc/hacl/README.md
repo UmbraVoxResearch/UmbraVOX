@@ -128,7 +128,7 @@ The following primitives use HACL* C as production, wired through CryptoGen FFI:
 - SHA-512 (bridge_sha512.c → Hacl_Hash_SHA2_hash_512)
 - ChaCha20 (bridge_chacha20.c → Hacl_Chacha20_*)
 - Poly1305 (bridge_poly1305.c → Hacl_MAC_Poly1305_*)
-- Keccak/SHA-3 (bridge_keccak.c → Hacl_Hash_SHA3_*)
+- Keccak/SHA-3 (bridge_keccak.c → Hacl_Hash_SHA3_*; also the FIPS 202 of the ML-KEM-768 runtime, through `csrc/mlkem-native/integration/umbravox/fips202_hacl.h`, T13)
 - HMAC (bridge_hmac.c → Hacl_HMAC_*)
 - HKDF (bridge_hkdf.c → Hacl_HKDF_*)
 

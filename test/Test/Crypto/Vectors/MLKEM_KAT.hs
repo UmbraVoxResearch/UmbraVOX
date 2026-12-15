@@ -17,6 +17,10 @@
 -- not reduced (a coefficient >= q) are executed: they must be rejected
 -- (FIPS 203 section 7.2, UVX-SEC-001 D3).
 --
+-- Every vector runs twice: against the runtime binding
+-- UmbraVox.Crypto.Generated.FFI.MLKEM768 (mlkem-native, decision T13) and
+-- against the Haskell reference UmbraVox.Crypto.MLKEM, which is an oracle.
+--
 -- This suite fails closed (UVX-SEC-001.11, audit H1): a missing or altered
 -- file, a parse failure, a vector count that differs from the pinned counts,
 -- and any mismatching output are failures.  Nothing is skipped.
@@ -30,6 +34,8 @@ import System.Directory (doesFileExist)
 import System.FilePath ((</>))
 
 import Test.Util (hexDecode, hexEncode)
+import Data.ByteString (ByteString)
+import qualified UmbraVox.Crypto.Generated.FFI.MLKEM768 as Runtime
 import UmbraVox.Crypto.MLKEM
     ( MLKEMCiphertext(..)
     , MLKEMDecapKey(..)
@@ -105,16 +111,41 @@ sharedSecretLength = 32
 -- Entry point
 ------------------------------------------------------------------------
 
+-- | An implementation under test.
+data Impl = Impl
+    { implLabel :: String
+    , implKeyGen :: ByteString -> ByteString -> IO (MLKEMEncapKey, MLKEMDecapKey)
+    , implEncaps :: MLKEMEncapKey -> ByteString -> IO (Maybe (MLKEMCiphertext, ByteString))
+    , implDecaps :: MLKEMDecapKey -> MLKEMCiphertext -> IO ByteString
+    }
+
+runtimeImpl, referenceImpl :: Impl
+runtimeImpl = Impl
+    { implLabel = "runtime FFI.MLKEM768 (mlkem-native, T13)"
+    , implKeyGen = Runtime.mlkemKeyGen
+    , implEncaps = Runtime.mlkemEncaps
+    , implDecaps = Runtime.mlkemDecaps
+    }
+referenceImpl = Impl
+    { implLabel = "Haskell reference UmbraVox.Crypto.MLKEM (oracle)"
+    , implKeyGen = \d z -> pure (mlkemKeyGen d z)
+    , implEncaps = \ek m -> pure (mlkemEncaps ek m)
+    , implDecaps = \dk c -> pure (mlkemDecaps dk c)
+    }
+
 runTests :: IO Bool
 runTests = do
     putStrLn "[MLKEM-KAT] ML-KEM-768 known-answer tests (pinned Wycheproof corpus)"
     keyGen <- loadCorpus keyGenFile
     encaps <- loadCorpus encapsFile
     decaps <- loadCorpus decapsFile
-    r1 <- runCorpus keyGenFile checkKeyGen keyGen
-    r2 <- runCorpus encapsFile checkEncaps encaps
-    r3 <- runCorpus decapsFile checkDecaps decaps
-    pure (r1 && r2 && r3)
+    results <- mapM (\impl -> do
+        putStrLn ("  -- " ++ implLabel impl)
+        r1 <- runCorpus keyGenFile (checkKeyGen impl) keyGen
+        r2 <- runCorpus encapsFile (checkEncaps impl) encaps
+        r3 <- runCorpus decapsFile (checkDecaps impl) decaps
+        pure (r1 && r2 && r3)) [runtimeImpl, referenceImpl]
+    pure (and results)
 
 ------------------------------------------------------------------------
 -- Known-answer checks
@@ -124,40 +155,43 @@ runTests = do
 -- otherwise.
 ------------------------------------------------------------------------
 
-checkKeyGen :: KatVector -> Maybe Bool
-checkKeyGen vector = case (kvSeed vector, kvEk vector, kvDk vector) of
+checkKeyGen :: Impl -> KatVector -> Maybe (IO Bool)
+checkKeyGen impl vector = case (kvSeed vector, kvEk vector, kvDk vector) of
     (Just seed, Just ek, Just dk)
-        | BS.length seed == seedLength ->
-            Just (mlkemKeyGen (BS.take 32 seed) (BS.drop 32 seed) == (MLKEMEncapKey ek, MLKEMDecapKey dk))
+        | BS.length seed == seedLength -> Just $ do
+            keys <- implKeyGen impl (BS.take 32 seed) (BS.drop 32 seed)
+            pure (keys == (MLKEMEncapKey ek, MLKEMDecapKey dk))
     _ -> Nothing
 
 -- | A valid vector must encapsulate to its known answer.  An invalid vector
 -- whose key and message have the API's lengths ("Public key not reduced":
 -- a coefficient >= q) must be rejected: 'mlkemEncaps' gives 'Nothing'
 -- (FIPS 203 section 7.2, UVX-SEC-001 D3).
-checkEncaps :: KatVector -> Maybe Bool
-checkEncaps vector = case (kvResult vector, kvEk vector, kvM vector, kvC vector, kvK vector) of
+checkEncaps :: Impl -> KatVector -> Maybe (IO Bool)
+checkEncaps impl vector = case (kvResult vector, kvEk vector, kvM vector, kvC vector, kvK vector) of
     ("valid", Just ek, Just m, Just c, Just k)
         | BS.length ek == encapsKeyLength
-        , BS.length m == sharedSecretLength ->
-            Just $ case mlkemEncaps (MLKEMEncapKey ek) m of
+        , BS.length m == sharedSecretLength -> Just $ do
+            r <- implEncaps impl (MLKEMEncapKey ek) m
+            pure $ case r of
                 Just (MLKEMCiphertext c', k') -> c' == c && k' == k
                 Nothing -> False
     ("invalid", Just ek, Just m, Nothing, Nothing)
         | BS.length ek == encapsKeyLength
         , BS.length m == sharedSecretLength ->
-            Just (isNothing (mlkemEncaps (MLKEMEncapKey ek) m))
+            Just (isNothing <$> implEncaps impl (MLKEMEncapKey ek) m)
     _ -> Nothing
 
-checkDecaps :: KatVector -> Maybe Bool
-checkDecaps vector = case (kvSeed vector, kvEk vector, kvC vector, kvK vector) of
+checkDecaps :: Impl -> KatVector -> Maybe (IO Bool)
+checkDecaps impl vector = case (kvSeed vector, kvEk vector, kvC vector, kvK vector) of
     (Just seed, Just ek, Just c, Just k)
         | BS.length seed == seedLength
         , BS.length ek == encapsKeyLength
         , BS.length c == ciphertextLength
-        , BS.length k == sharedSecretLength ->
-            let (ek', dk) = mlkemKeyGen (BS.take 32 seed) (BS.drop 32 seed)
-            in Just (ek' == MLKEMEncapKey ek && mlkemDecaps dk (MLKEMCiphertext c) == k)
+        , BS.length k == sharedSecretLength -> Just $ do
+            (ek', dk) <- implKeyGen impl (BS.take 32 seed) (BS.drop 32 seed)
+            k' <- implDecaps impl dk (MLKEMCiphertext c)
+            pure (ek' == MLKEMEncapKey ek && k' == k)
     _ -> Nothing
 
 ------------------------------------------------------------------------
@@ -419,7 +453,7 @@ loadCorpus spec = do
 -- Execution and verdict
 ------------------------------------------------------------------------
 
-runCorpus :: CorpusFile -> (KatVector -> Maybe Bool) -> Either String Corpus -> IO Bool
+runCorpus :: CorpusFile -> (KatVector -> Maybe (IO Bool)) -> Either String Corpus -> IO Bool
 runCorpus _ _ (Left message) = do
     putStrLn ("  FAIL: " ++ message)
     pure False
@@ -443,11 +477,11 @@ runCorpus spec check (Right corpus) = do
 
 -- | Runs one comparison to completion; an exception it raises escapes and
 -- fails the suite.  Only mismatches are printed.
-runVector :: FilePath -> (KatVector -> Maybe Bool) -> KatVector -> IO (Maybe Bool)
+runVector :: FilePath -> (KatVector -> Maybe (IO Bool)) -> KatVector -> IO (Maybe Bool)
 runVector name check vector = case check vector of
     Nothing -> pure Nothing
     Just outcome -> do
-        ok <- evaluate outcome
+        ok <- outcome >>= evaluate
         unless ok $
             putStrLn ("  FAIL: " ++ name ++ " test " ++ show (kvId vector) ++ " ("
                       ++ kvResult vector ++ "): the output differs from the known answer, "

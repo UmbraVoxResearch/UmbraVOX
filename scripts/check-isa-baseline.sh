@@ -28,7 +28,10 @@
 #    implementation.  A C object in the build directory whose source is no
 #    longer in the tree is a leftover of a removed source; it is listed and
 #    not scanned (GHC links only the objects of the c-sources listed in
-#    UmbraVox.cabal, which is what the executable check sees).
+#    UmbraVox.cabal, which is what the executable check sees).  The same holds
+#    for an object whose source is still in the tree but no longer listed in
+#    UmbraVox.cabal (T13 left csrc/generated/mlkem768.c in place, compiled
+#    nowhere: its old object still defines mlkem768_link_probe).
 #
 # Run inside the dev VM (via `./uv check isa-baseline`); needs a prior build.
 set -u
@@ -124,14 +127,21 @@ fi
 # the build that was checked).  They are in no binary (section 4 looks at the
 # linked executables), so they are reported and left out of every scan;
 # `./uv clean` removes them.
-leftovers=""
+# Delisted: the source is in the tree but no longer among the sources of
+# UmbraVox.cabal (comments stripped), so nothing links its object either.
+cabal_sources=$(printf '%s\n' "$cabal_code" | grep -oE '(^|[[:space:]])csrc/[^[:space:],]+\.(c|S|s|cpp|cc)' | sed -E 's/^[[:space:]]+//' | sort -u)
+leftovers=""; delisted=""
 for o in $objs; do
   case "$o" in
     */build/csrc/*.o)
       rel=${o##*/build/}; src=${rel%.o}
-      if [ ! -e "$src.c" ] && [ ! -e "$src.S" ] && [ ! -e "$src.s" ] \
-         && [ ! -e "$src.cpp" ] && [ ! -e "$src.cc" ]; then
+      found=""
+      for ext in c S s cpp cc; do [ -e "$src.$ext" ] && found="$src.$ext" && break; done
+      if [ -z "$found" ]; then
         leftovers="${leftovers:+$leftovers
+}$o"
+      elif ! printf '%s\n' "$cabal_sources" | grep -qxF "$found"; then
+        delisted="${delisted:+$delisted
 }$o"
       fi
       ;;
@@ -141,6 +151,11 @@ if [ -n "$leftovers" ]; then
   echo "[isa-baseline] NOTE: $(echo "$leftovers" | grep -c .) C/asm objects in the build directory have no source in the tree:"
   echo "$leftovers" | sed 's#^#        leftover of a removed source (not linked; the uv clean command removes it): #'
   for o in $leftovers; do objs=$(echo "$objs" | grep -v -F -x "$o"); done
+fi
+if [ -n "$delisted" ]; then
+  echo "[isa-baseline] NOTE: $(echo "$delisted" | grep -c .) C/asm objects in the build directory come from sources UmbraVox.cabal no longer lists:"
+  echo "$delisted" | sed 's#^#        leftover of a delisted source (not linked; the uv clean command removes it): #'
+  for o in $delisted; do objs=$(echo "$objs" | grep -v -F -x "$o"); done
 fi
 
 # Objects allowed to contain VEX-encoded instructions (the case below): the
@@ -271,6 +286,31 @@ if [ -n "$sha_o" ] && [ -n "$sha_adp_o" ]; then
     || say_fail "$sha_adp_o does not reference Impl_SHA256_Api_sha256: the FFI is not bound to the extracted code"
 else
   say_fail "the extracted SHA-256 objects are not in the build tree (see above)"
+fi
+
+# T13 / M36E.8: ML-KEM-768 is mlkem-native's portable C behind the adapter
+# csrc/mlkem-native/integration/umbravox/mlkem768.o.  Its objects are in the
+# T09 instruction scan above like every C object (no assembly exists under
+# csrc/mlkem-native: ./uv check provenance); here the FFI binding.
+mlk_adp_o=$(echo "$objs" | grep '/build/csrc/mlkem-native/integration/umbravox/mlkem768\.o$' | head -1)
+mlk_kem_o=$(echo "$objs" | grep '/build/csrc/mlkem-native/mlkem/src/kem\.o$' | head -1)
+echo "[isa-baseline] T13: the ML-KEM-768 FFI entry points resolve to mlkem-native through the adapter"
+if [ -n "$mlk_adp_o" ] && [ -n "$mlk_kem_o" ]; then
+  symtab=$(for o in $cobjs; do
+    nm "$o" 2>/dev/null | awk -v o="$o" '$2 ~ /^[TtWw]$/ && $3 ~ /^(umbravox_mlkem768_(keypair|enc|dec)|mlkem768_link_probe|UMBRAVOX_MLKEM768_(keypair_derand|enc_derand|dec))$/ {print $3, o}'
+  done)
+  for s in umbravox_mlkem768_keypair umbravox_mlkem768_enc umbravox_mlkem768_dec mlkem768_link_probe; do
+    echo "$symtab" | grep -q "^$s $mlk_adp_o\$" || say_fail "$mlk_adp_o does not define $s"
+    [ "$(echo "$symtab" | grep -c "^$s ")" -eq 1 ] || say_fail "$s is defined by more than one C object"
+  done
+  for s in UMBRAVOX_MLKEM768_keypair_derand UMBRAVOX_MLKEM768_enc_derand UMBRAVOX_MLKEM768_dec; do
+    echo "$symtab" | grep -q "^$s $mlk_kem_o\$" || say_fail "$mlk_kem_o does not define $s"
+    nm "$mlk_adp_o" | grep -q " U $s\$" || say_fail "$mlk_adp_o does not reference $s: the FFI is not bound to mlkem-native"
+  done
+  nm "$mlk_kem_o" | grep -qE ' U (OQS_|PQCLEAN_|randombytes)' \
+    && say_fail "$mlk_kem_o references liboqs, PQClean or randombytes: the runtime ML-KEM must use only HACL* SHA-3 and caller coins"
+else
+  say_fail "the mlkem-native objects are not in the build tree (see above)"
 fi
 
 # ---------------------------------------------------------------------------

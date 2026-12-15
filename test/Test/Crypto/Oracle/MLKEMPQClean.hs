@@ -1,18 +1,26 @@
 -- SPDX-License-Identifier: Apache-2.0
--- | ML-KEM-768: the Haskell reference (which the runtime runs; the FFI module
--- delegates to it) against an independent implementation, PQClean
--- ml-kem-768/clean (commit 202a8f96, contrib/oracles/src/pqclean, byte-
--- identical to upstream), compiled into the test binary only
--- (csrc/PROVENANCE.tsv role test-oracle; TODO M36D.ORACLE).
+-- | ML-KEM-768 three ways (decision T13, TODO M36E.8): the runtime binding
+-- UmbraVox.Crypto.Generated.FFI.MLKEM768 (mlkem-native's portable C with
+-- HACL*'s SHA-3), PQClean ml-kem-768/clean (commit 202a8f96,
+-- contrib/oracles/src/pqclean, byte-identical to upstream, compiled into the
+-- test binary only: csrc/PROVENANCE.tsv role test-oracle) and the Haskell
+-- reference UmbraVox.Crypto.MLKEM (an oracle).  Three different codes; no
+-- module is compared with itself.  (mlkem-native and PQClean both descend
+-- from the Kyber reference code: their agreement is not independent
+-- evidence on its own, which is why the Haskell reference is the third leg.)
 --
 -- FIPS 203 is deterministic given its seeds, so every output is compared
 -- byte for byte: KeyGen_internal(d, z), Encaps_internal(ek, m), Decaps on
 -- the honest ciphertext, on a ciphertext with one bit flipped (implicit
--- rejection, K = J(z || c)) and on a random ciphertext.
+-- rejection, K = J(z || c)) and on a random ciphertext.  Then the runtime's
+-- own boundary: a ciphertext of the wrong length is rejected implicitly as
+-- the reference does, a key or seed of the wrong length and a decapsulation
+-- key that fails the FIPS 203 section 7.3 hash check are errors, an
+-- encapsulation key that fails the section 7.2 modulus check gives Nothing.
 module Test.Crypto.Oracle.MLKEMPQClean (runTests) where
 
 import qualified Data.ByteString as BS
-import Data.Bits (complementBit)
+import Data.Bits (complementBit, xor)
 import Data.ByteString (ByteString)
 import Data.Word (Word8)
 import Foreign.C.Types (CInt (..))
@@ -20,6 +28,8 @@ import Foreign.Marshal.Alloc (allocaBytes)
 import Foreign.Ptr (Ptr, castPtr)
 
 import Test.Util (assertEq, checkPropertyIO, nextBytes, nextWord32)
+import Control.Exception (SomeException, evaluate, try)
+import qualified UmbraVox.Crypto.Generated.FFI.MLKEM768 as Runtime
 import UmbraVox.Crypto.MLKEM
     ( MLKEMCiphertext (..), MLKEMDecapKey (..), MLKEMEncapKey (..)
     , mlkemDecaps, mlkemEncaps, mlkemKeyGen
@@ -81,21 +91,22 @@ pqDecaps dk ct
 
 runTests :: IO Bool
 runTests = do
-    putStrLn "[ML-KEM-768 oracle] Haskell reference vs PQClean ml-kem-768/clean (independent)"
+    putStrLn "[ML-KEM-768 oracle] runtime (mlkem-native) vs PQClean ml-kem-768/clean vs Haskell reference"
     -- Fixed seeds first, so a failure names a reproducible case.
     let d0 = BS.pack [0 .. 31]
         z0 = BS.pack [32 .. 63]
         m0 = BS.pack [64 .. 95]
     fixed <- compareOne d0 z0 m0 0 (BS.replicate ctLen 0x5a)
     r1 <- assertEq "ML-KEM-768 fixed seeds: keys, encapsulation, decapsulation, implicit rejection" True fixed
-    r2 <- checkPropertyIO "ML-KEM-768 reference = PQClean (100 random seed sets)" 100 $ \g0 -> do
+    r2 <- checkPropertyIO "ML-KEM-768 runtime = PQClean = reference (100 random seed sets)" 100 $ \g0 -> do
         let (d, g1)   = nextBytes 32 g0
             (z, g2)   = nextBytes 32 g1
             (m, g3)   = nextBytes 32 g2
             (w, g4)   = nextWord32 g3
             (rnd, _)  = nextBytes ctLen g4
         compareOne d z m (fromIntegral (w `mod` fromIntegral (8 * ctLen))) rnd
-    pure (r1 && r2)
+    r3 <- runtimeBoundary d0 z0 m0
+    pure (r1 && r2 && r3)
 
 -- | All comparisons for one seed set; prints the first mismatch.
 compareOne :: ByteString -> ByteString -> ByteString -> Int -> ByteString -> IO Bool
@@ -103,22 +114,30 @@ compareOne d z m bit rnd = do
     let (MLKEMEncapKey ek, dkKey@(MLKEMDecapKey dk)) = mlkemKeyGen d z
     (pk, sk) <- pqKeyGen d z
     (pct, pss) <- pqEncaps pk m
-    case mlkemEncaps (MLKEMEncapKey ek) m of
-        Nothing -> report "reference rejected its own encapsulation key" >> pure False
-        Just (MLKEMCiphertext ct, ss) -> do
+    (MLKEMEncapKey rek, rdkKey@(MLKEMDecapKey rdk)) <- Runtime.mlkemKeyGen d z
+    rEnc <- Runtime.mlkemEncaps (MLKEMEncapKey rek) m
+    case (mlkemEncaps (MLKEMEncapKey ek) m, rEnc) of
+        (Nothing, _) -> report "reference rejected its own encapsulation key" >> pure False
+        (_, Nothing) -> report "runtime rejected its own encapsulation key" >> pure False
+        (Just (MLKEMCiphertext ct, ss), Just (MLKEMCiphertext rct, rss)) -> do
             let bad = flipBit bit ct
             pDec <- pqDecaps sk ct
             pBad <- pqDecaps sk bad
             pRnd <- pqDecaps sk rnd
+            rDec <- Runtime.mlkemDecaps rdkKey (MLKEMCiphertext ct)
+            rBad <- Runtime.mlkemDecaps rdkKey (MLKEMCiphertext bad)
+            rRnd <- Runtime.mlkemDecaps rdkKey (MLKEMCiphertext rnd)
             let checks =
-                    [ ("encapsulation key", ek == pk)
-                    , ("decapsulation key", dk == sk)
-                    , ("ciphertext", ct == pct)
-                    , ("shared secret (encaps)", ss == pss)
-                    , ("decaps honest", mlkemDecaps dkKey (MLKEMCiphertext ct) == pDec && pDec == ss)
+                    [ ("encapsulation key", ek == pk && rek == pk)
+                    , ("decapsulation key", dk == sk && rdk == sk)
+                    , ("ciphertext", ct == pct && rct == pct)
+                    , ("shared secret (encaps)", ss == pss && rss == pss)
+                    , ( "decaps honest"
+                      , mlkemDecaps dkKey (MLKEMCiphertext ct) == pDec && pDec == ss && rDec == pDec )
                     , ( "decaps bit-flipped (implicit rejection)"
-                      , mlkemDecaps dkKey (MLKEMCiphertext bad) == pBad && pBad /= ss )
-                    , ("decaps random ciphertext", mlkemDecaps dkKey (MLKEMCiphertext rnd) == pRnd)
+                      , mlkemDecaps dkKey (MLKEMCiphertext bad) == pBad && pBad /= ss && rBad == pBad )
+                    , ( "decaps random ciphertext"
+                      , mlkemDecaps dkKey (MLKEMCiphertext rnd) == pRnd && rRnd == pRnd )
                     ]
             case [name | (name, ok) <- checks, not ok] of
                 [] -> pure True
@@ -128,3 +147,45 @@ compareOne d z m bit rnd = do
     flipBit i bs =
         let (q, r) = i `divMod` 8
         in BS.take q bs <> BS.singleton (complementBit (BS.index bs q) r) <> BS.drop (q + 1) bs
+
+-- | The runtime binding's own boundary, which PQClean's fixed-size API cannot
+-- express.  Every case states the expected outcome; an exception where a
+-- value is expected (or the reverse) fails.
+runtimeBoundary :: ByteString -> ByteString -> ByteString -> IO Bool
+runtimeBoundary d z m = do
+    (ek@(MLKEMEncapKey ekBytes), dk@(MLKEMDecapKey dkBytes)) <- Runtime.mlkemKeyGen d z
+    let refDk = snd (mlkemKeyGen d z)
+        short = MLKEMCiphertext (BS.replicate (ctLen - 1) 0x11)
+        long = MLKEMCiphertext (BS.replicate (ctLen + 7) 0x22)
+        empty = MLKEMCiphertext BS.empty
+        -- FIPS 203 7.3 hash check: H(ek) is stored at bytes 2336..2367 of dk.
+        badHash = BS.take 2336 dkBytes <> BS.map (`xor` 1) (BS.take 1 (BS.drop 2336 dkBytes))
+                  <> BS.drop 2337 dkBytes
+        -- FIPS 203 7.2 modulus check: the first 12-bit coefficient set to 4095 >= q.
+        unreduced = BS.pack [0xff, 0x0f] <> BS.drop 2 ekBytes
+    wrongLen <- mapM (\c -> (== mlkemDecaps refDk c) <$> Runtime.mlkemDecaps dk c) [short, long, empty]
+    hashErr <- isError (Runtime.mlkemDecaps (MLKEMDecapKey badHash) (MLKEMCiphertext (BS.replicate ctLen 0)))
+    dkLenErr <- isError (Runtime.mlkemDecaps (MLKEMDecapKey (BS.take (dkLen - 1) dkBytes)) short)
+    seedErr <- isError (Runtime.mlkemKeyGen (BS.take 31 d) z)
+    seedErr2 <- isError (Runtime.mlkemKeyGen d (z <> BS.singleton 0))
+    encUnreduced <- Runtime.mlkemEncaps (MLKEMEncapKey unreduced) m
+    encShortKey <- Runtime.mlkemEncaps (MLKEMEncapKey (BS.take (ekLen - 1) ekBytes)) m
+    encShortM <- Runtime.mlkemEncaps ek (BS.take 31 m)
+    let checks =
+            [ ("wrong-length ciphertexts rejected implicitly as the reference does", and wrongLen)
+            , ("decapsulation key failing the hash check is an error", hashErr)
+            , ("decapsulation key of the wrong length is an error", dkLenErr)
+            , ("seeds of the wrong length are an error", seedErr && seedErr2)
+            , ("unreduced encapsulation key gives Nothing", isNothingM encUnreduced)
+            , ("encapsulation key of the wrong length gives Nothing", isNothingM encShortKey)
+            , ("message of the wrong length gives Nothing", isNothingM encShortM)
+            ]
+    results <- mapM (\(name, ok) -> assertEq ("ML-KEM-768 runtime boundary: " ++ name) True ok) checks
+    pure (and results)
+  where
+    isNothingM Nothing = True
+    isNothingM (Just _) = False
+    isError :: IO a -> IO Bool
+    isError act = either exceptionRaised (const False) <$> try (act >>= evaluate)
+    exceptionRaised :: SomeException -> Bool
+    exceptionRaised _ = True

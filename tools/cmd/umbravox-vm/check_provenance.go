@@ -32,7 +32,7 @@ type provRow struct {
 
 var (
 	provOrigins = map[string]bool{"extracted": true, "adapter": true, "krmllib": true,
-		"cryptogen": true, "hacl": true, "fiat": true, "pqclean": true, "own": true, "unverified": true}
+		"cryptogen": true, "hacl": true, "fiat": true, "pqclean": true, "mlkem-native": true, "own": true, "unverified": true}
 	provRoles = map[string]bool{"runtime": true, "link-probe": true, "test-oracle": true, "unused": true}
 )
 
@@ -55,7 +55,7 @@ func checkProvenance() int {
 		log.Fail(tag, fmt.Sprintf("Provenance: %d problem(s); fix the tree or %s (never by deleting a row's requirement)", len(problems), provenancePath))
 		return 1
 	}
-	log.OK(tag, "Provenance: passed (every csrc source registered; roles match the cabal file; extracted C matches its MANIFEST and has its suite, ISA rule and assurance entry; csrc/hacl is HACL* 504c298 plus documented changes)")
+	log.OK(tag, "Provenance: passed (every csrc source registered; roles match the cabal file; extracted C matches its MANIFEST and has its suite, ISA rule and assurance entry; csrc/hacl is HACL* 504c298 plus documented changes; csrc/mlkem-native/mlkem is mlkem-native d2cae2be unmodified)")
 	return 0
 }
 
@@ -321,6 +321,16 @@ func provenanceProblems(root string) ([]string, error) {
 		return nil, err
 	}
 	problems = append(problems, vendor...)
+	mlkem, err := mlkemVendorProblems(root, rows)
+	if err != nil {
+		return nil, err
+	}
+	problems = append(problems, mlkem...)
+	upstream, err := upstreamLedgerProblems(root, rows)
+	if err != nil {
+		return nil, err
+	}
+	problems = append(problems, upstream...)
 	return problems, nil
 }
 

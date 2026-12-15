@@ -124,6 +124,35 @@ ED-007 point_add_congruence_right (independent)
 
 ---
 
+## Upstream assumptions (third-party runtime C; decisions T10, T13)
+
+Not `assume val`s in our F* sources: what the shipped executables rely on
+without our own proof, because the runtime code of a primitive is third-party
+C (owner decisions D06-C/T10 and T13, 2026-12-15, `doc/recovery/OWNER-DECISIONS.md`).
+HACL*'s proofs (functional correctness against HACL*'s own specifications,
+memory safety, secret independence) are taken as upstream claims for the MVP
+and are not re-run here (T10 (b)); re-verifying them in the dev VM is M36E.BF.12
+(T10 (a)), and each entry closes when our own extraction replaces that code
+(M36E.BF.1–7, BF.15). The evidence that the code is the upstream code is the
+vendor check of `./uv check provenance` (`csrc/hacl` = HACL* 504c298 plus the
+documented changes; `csrc/mlkem-native/mlkem` = mlkem-native d2cae2be
+unmodified). That HACL*'s specification means FIPS/RFC is upstream's claim too;
+the oracles that test it on our runtime path are M36E.4. `./uv check provenance`
+fails when a primitive whose runtime code is HACL* or mlkem-native has no entry
+here. IDs `T10.n`/`T13.n` deliberately do not match the `assume val` table's
+`XX-nnn` format.
+
+| ID | Primitive | Runtime C | Upstream claim relied on | Evidence here | Closes with | Status |
+|----|-----------|-----------|--------------------------|---------------|-------------|--------|
+| T10.1 | sha512 | `csrc/hacl/Hacl_Hash_SHA2.c` | HACL* F*: functional correctness, memory safety, secret independence | vendor check; SHA-512 vectors (oracle M36E.4) | M36E.BF.1 | RECORDED per owner decision T10 (2026-12-15); entry review open |
+| T10.2 | chacha20 | `csrc/hacl/Hacl_Chacha20.c` (and the Vec128/Vec256 units until M36E.3) | as T10.1 | vendor check; RFC 8439 vectors (oracle M36E.4) | M36E.BF.2 | RECORDED per owner decision T10 (2026-12-15); entry review open |
+| T10.3 | poly1305 | `csrc/hacl/Hacl_MAC_Poly1305.c` (and the Simd units until M36E.3) | as T10.1 | vendor check; RFC 8439 vectors (oracle M36E.4) | M36E.BF.3 | RECORDED per owner decision T10 (2026-12-15); entry review open |
+| T10.4 | chacha20poly1305 | `csrc/hacl/Hacl_AEAD_Chacha20Poly1305.c` (through EverCrypt dispatch until M36E.3) | as T10.1 | vendor check; RFC 8439 / Wycheproof (oracle M36E.4) | M36E.BF.4 | RECORDED per owner decision T10 (2026-12-15); entry review open |
+| T10.5 | keccak | `csrc/hacl/Hacl_Hash_SHA3.c` (also FIPS 202 of ML-KEM-768, T13) | as T10.1 | vendor check; FIPS 202 vectors (oracle M36E.4) | M36E.BF.5 | RECORDED per owner decision T10 (2026-12-15); entry review open |
+| T10.6 | hmac | `csrc/hacl/Hacl_HMAC.c` (with HACL*'s SHA-2) | as T10.1 | vendor check; RFC 4231 vectors (oracle M36E.4) | M36E.BF.6 | RECORDED per owner decision T10 (2026-12-15); entry review open |
+| T10.7 | hkdf | `csrc/hacl/Hacl_HKDF.c` | as T10.1 | vendor check; RFC 5869 vectors (oracle M36E.4) | M36E.BF.7 | RECORDED per owner decision T10 (2026-12-15); entry review open |
+| T13.1 | mlkem768 | `csrc/mlkem-native/mlkem/src/*.c` | mlkem-native CBMC: memory safety and type safety; **functional correctness is not proved upstream or here** (a weaker category than T10, stated as such) | vendor check; Wycheproof on the runtime binding (`vectors-mlkem-kat`); runtime = PQClean = Haskell reference (`oracle-mlkem-pqclean`) | M36E.BF.15 | RECORDED per owner decision T13 (2026-12-15); entry review open; test run pending (M36E.8) |
+
 ## In-body `assume` (not `assume val`)
 
 An `assume (...)` inside a `let` proves its lemma by assumption. Each one

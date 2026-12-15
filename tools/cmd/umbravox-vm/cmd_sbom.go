@@ -233,7 +233,7 @@ func hackageLicense(pkg string) []cdxLicWrap {
 
 // scanProvenance emits one component per linked C source of our own making
 // (extracted C with its adapter, CryptoGen link-probe stubs) and one per
-// vendored library that has a linked file (HACL*, fiat-crypto, krmllib).
+// vendored library that has a linked file (HACL*, mlkem-native, fiat-crypto, krmllib).
 // Every extracted or krmllib file carries its SHA-256.
 func scanProvenance(root string) ([]cdxComp, error) {
 	rows, problems, err := readProvenance(root)
@@ -273,7 +273,7 @@ func scanProvenance(root string) ([]cdxComp, error) {
 			comps = append(comps, cdxComp{Type: "library",
 				Name: "cryptogen-" + strings.TrimSuffix(filepath.Base(r.Path), ".c"), Version: "0.0.0",
 				Description: r.Role + ", " + r.Path, Licenses: apache})
-		case "hacl", "fiat":
+		case "hacl", "fiat", "mlkem-native":
 			vendored[r.Origin] = true
 		}
 	}
@@ -282,6 +282,15 @@ func scanProvenance(root string) ([]cdxComp, error) {
 		comps = append(comps, cdxComp{Type: "library", Name: "hacl-star", Version: "504c298",
 			Description: "interim runtime C (csrc/hacl/); linked files: csrc/PROVENANCE.tsv",
 			Licenses:    mit, PURL: "pkg:github/hacl-star/hacl-star@504c298"})
+	}
+	if vendored["mlkem-native"] {
+		// Source: https://github.com/pq-code-package/mlkem-native commit d2cae2be
+		// (mlkem/src, as imported by liboqs; decision T13).  Upstream licence:
+		// Apache-2.0 OR ISC OR MIT; the SPDX identifier recorded here is the
+		// option UmbraVOX uses, Apache-2.0 (doc/THIRD_PARTY_LICENSES.md).
+		comps = append(comps, cdxComp{Type: "library", Name: "mlkem-native", Version: "d2cae2be",
+			Description: "ML-KEM-768 runtime C (csrc/mlkem-native/mlkem, unmodified); linked files: csrc/PROVENANCE.tsv",
+			Licenses:    apache, PURL: "pkg:github/pq-code-package/mlkem-native@d2cae2be522a67bfae26100fdb520576f1b2ef90"})
 	}
 	if vendored["fiat"] {
 		// Source: https://github.com/mit-plv/fiat-crypto (fiat-c/src/); vendored at tag v0.0.9.

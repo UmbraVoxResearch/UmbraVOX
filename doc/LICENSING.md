@@ -15,6 +15,7 @@ Apache-2.0 and documents any obligations that distribution creates.
 | SQLite | Public-domain | Yes | Runtime | No restrictions whatsoever |
 | HACL* | Apache-2.0 | Yes | Runtime | Same license as UmbraVOX |
 | fiat-crypto | MIT | Yes | Runtime | Permissive; requires copyright notice |
+| mlkem-native (`csrc/mlkem-native/`, T13) | Apache-2.0 OR ISC OR MIT | Yes | Runtime | Used under Apache-2.0, the project's licence; ML-KEM-768 runtime for the MVP |
 | KaRaMeL krmllib (`csrc/krml/`, since M40.87) | Apache-2.0 / MIT | Yes | Runtime | The runtime of the extracted C (AES-256-GCM, SHA-256); both license texts are vendored |
 | CryptoGen C | Apache-2.0 | Yes | Runtime | Our own code |
 | Helper C files | Apache-2.0 | Yes | Runtime | Our own code |

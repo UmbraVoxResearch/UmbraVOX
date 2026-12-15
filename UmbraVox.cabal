@@ -371,7 +371,22 @@ library
       -- generated/keccak.c is RETAINED in csrc/ as differential testing oracle.
       csrc/hacl/Hacl_Hash_SHA3.c
       csrc/hacl/bridge_keccak.c
-      csrc/generated/mlkem768.c
+      -- T13 / M36E.8: ML-KEM-768 is mlkem-native's portable C (upstream d2cae2be,
+      -- byte-identical to the copy in contrib/oracles/src/liboqs, checked by
+      -- ./uv check provenance), FIPS 202 from Hacl_Hash_SHA3 above, configured by
+      -- integration/umbravox/mlkem_native_config.h (portable only, serial FIPS 202,
+      -- no randomized API).  integration/umbravox/mlkem768.c is the adapter of
+      -- FFI.MLKEM768.  It replaces the Haskell UmbraVox.Crypto.MLKEM at runtime
+      -- (now an oracle) and generated/mlkem768.c (CryptoGen's link probe, now
+      -- compiled nowhere).
+      csrc/mlkem-native/mlkem/src/compress.c
+      csrc/mlkem-native/mlkem/src/indcpa.c
+      csrc/mlkem-native/mlkem/src/kem.c
+      csrc/mlkem-native/mlkem/src/poly.c
+      csrc/mlkem-native/mlkem/src/poly_k.c
+      csrc/mlkem-native/mlkem/src/sampling.c
+      csrc/mlkem-native/mlkem/src/verify.c
+      csrc/mlkem-native/integration/umbravox/mlkem768.c
       csrc/hacl/Hacl_MAC_Poly1305.c
       csrc/hacl/bridge_poly1305.c
       -- M13.15.8/9: HACL* verified SHA-512 via upstream Hacl_Hash_SHA2 (SHA-256: see
@@ -408,6 +423,9 @@ library
       csrc/fiat
       csrc/entropy
       csrc/extracted
+      -- T13: mlkem_native_config.h and fips202_hacl.h (unique names; the
+      -- mlkem-native sources include their own headers by relative path)
+      csrc/mlkem-native/integration/umbravox
     -- M40.33: -std=gnu11 (was c99) so csrc/entropy/bridge_entropy.c can use
     -- C11 <stdatomic.h> for the pthread_atfork flag. gnu11 is a backward-
     -- compatible superset of gnu99 and retains the GNU extensions HACL* uses.

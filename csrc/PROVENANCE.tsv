@@ -15,6 +15,8 @@
 #              cryptogen   output of our generator app/codegen/CryptoGen.hs
 #              hacl        vendored HACL* (hacl-star 504c298)
 #              pqclean     vendored PQClean (202a8f96), compiled from contrib/oracles/src/pqclean
+#              mlkem-native vendored mlkem-native (d2cae2be) under csrc/mlkem-native/mlkem,
+#                          byte-identical to the copy in contrib/oracles/src/liboqs (T13)
 #              fiat        vendored fiat-crypto
 #              own         hand-written UmbraVOX C (bridges, helpers)
 #              unverified  labelled third-party but not shown to be (see note)
@@ -81,7 +83,7 @@ csrc/generated/aes256.c	cryptogen	link-probe	aes256	-	AES-256 block computes in 
 csrc/generated/dandelion.c	cryptogen	link-probe	dandelion	-	computes in Haskell
 csrc/generated/ed25519extended.c	cryptogen	link-probe	ed25519	-	Ed25519 computes in Haskell
 csrc/generated/messageformat.c	cryptogen	link-probe	messageformat	-	computes in Haskell
-csrc/generated/mlkem768.c	cryptogen	link-probe	mlkem768	-	ML-KEM computes in Haskell (M3)
+csrc/generated/mlkem768.c	cryptogen	unused	mlkem768	-	CryptoGen output; not compiled since T13 (mlkem-native runtime; the adapter defines mlkem768_link_probe); charter oracle leg (M36D.PROV)
 csrc/generated/networkprotocol.c	cryptogen	link-probe	networkprotocol	-	computes in Haskell
 csrc/generated/pqwrapper.c	cryptogen	link-probe	pqwrapper	-	computes in Haskell
 csrc/generated/sessionstate.c	cryptogen	link-probe	sessionstate	-	computes in Haskell
@@ -107,3 +109,12 @@ contrib/oracles/src/pqclean/crypto_kem/ml-kem-768/clean/symmetric-shake.c	pqclea
 contrib/oracles/src/pqclean/crypto_kem/ml-kem-768/clean/verify.c	pqclean	test-oracle	mlkem768	oracle-mlkem-pqclean	independent ML-KEM-768 (FIPS 203) against the Haskell reference (M36D.ORACLE)
 contrib/oracles/src/pqclean/common/fips202.c	pqclean	test-oracle	mlkem768	oracle-mlkem-pqclean	SHAKE/SHA-3 of the PQClean ML-KEM oracle
 csrc/oracle/pqclean_randombytes.c	own	test-oracle	mlkem768	oracle-mlkem-pqclean	aborts if called: the oracle tests use only the derand entry points
+csrc/mlkem-native/mlkem/src/compress.c	mlkem-native	runtime	mlkem768	oracle-mlkem-pqclean	T13 2026-12-15; also vectors-mlkem-kat on the runtime path
+csrc/mlkem-native/mlkem/src/indcpa.c	mlkem-native	runtime	mlkem768	oracle-mlkem-pqclean	T13 2026-12-15; also vectors-mlkem-kat on the runtime path
+csrc/mlkem-native/mlkem/src/kem.c	mlkem-native	runtime	mlkem768	oracle-mlkem-pqclean	T13 2026-12-15; also vectors-mlkem-kat on the runtime path
+csrc/mlkem-native/mlkem/src/poly.c	mlkem-native	runtime	mlkem768	oracle-mlkem-pqclean	T13 2026-12-15; also vectors-mlkem-kat on the runtime path
+csrc/mlkem-native/mlkem/src/poly_k.c	mlkem-native	runtime	mlkem768	oracle-mlkem-pqclean	T13 2026-12-15; also vectors-mlkem-kat on the runtime path
+csrc/mlkem-native/mlkem/src/sampling.c	mlkem-native	runtime	mlkem768	oracle-mlkem-pqclean	T13 2026-12-15; also vectors-mlkem-kat on the runtime path
+csrc/mlkem-native/mlkem/src/verify.c	mlkem-native	runtime	mlkem768	oracle-mlkem-pqclean	T13 2026-12-15; also vectors-mlkem-kat on the runtime path
+csrc/mlkem-native/mlkem/src/debug.c	mlkem-native	unused	mlkem768	-	compiles to nothing without MLKEM_DEBUG; vendored for the byte-identical tree
+csrc/mlkem-native/integration/umbravox/mlkem768.c	own	runtime	mlkem768	oracle-mlkem-pqclean	adapter of FFI.MLKEM768 over mlkem-native (T13)
