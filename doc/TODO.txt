@@ -100,6 +100,14 @@ M36E.MVP — before the production MVP (blocks R3)
        evidence: the vendor check (vendored C = upstream 504c298); assurance-matrix rows.
   [ ] M36E.6 T11: vendor the HACL* F* interface files that our VRF (Ed25519 group operations,
        SHA-512) and scrypt (HMAC-SHA256) Low* call, same pin, under the vendor check.
+       Interface rule (owner, 2026-12-15): VRF and scrypt depend only on interface modules
+       of ours stated in our specifications (Spec.Ed25519, Spec.SHA512, Spec.HMAC); the MVP
+       implementation calls HACL* with a bridging lemma per function (HACL* result = our
+       spec). Proved before the MVP where tractable (SHA-512, HMAC); an unproved one enters
+       the assumption ledger only with the owner's approval of that entry.
+       - [ ] interface modules for VRF (Ed25519 group operations, SHA-512) and scrypt (HMAC)
+       - [ ] HACL*-backed implementation of each, with its bridging lemmas
+       - [ ] a check that VRF and scrypt sources reference no HACL* module directly
   [ ] M36B.11 VRF and M36B.12 ML-KEM-768 (with D3): our own five-stage chains (C1)
   [ ] MVP-CR-04 / T02 scrypt: our own five-stage chain
   [ ] Stage 5 (outside review) of every own chain: AES-256-GCM, SHA-256, VRF, ML-KEM-768,
@@ -122,7 +130,9 @@ M36E.BF — backfill after the MVP (owner requirement; parity rule C4, tracking 
   [ ] M36E.BF.8  X25519            (M36B.8) replaces Hacl_Curve25519_51
   [ ] M36E.BF.9  Ed25519           (M36B.9) replaces Hacl_Ed25519 (unless M36E.1 moved it
                  before the MVP)
-  [ ] M36E.BF.10 VRF and scrypt moved from HACL*'s Ed25519/SHA-512/HMAC onto ours (T11)
+  [ ] M36E.BF.10 VRF and scrypt moved from HACL*'s Ed25519/SHA-512/HMAC onto ours (T11):
+                 our extraction implements the same interface modules; VRF and scrypt proofs
+                 unchanged; any ledger entry for an unproved bridging lemma discharged
   [ ] M36E.BF.11 constant-time proof of the MVP's own chains (SHA-256, AES-256-GCM, VRF,
                  ML-KEM-768, scrypt) if not reached before the MVP (M36D.CT)
   [ ] M36E.BF.12 T10 (a): re-verify the HACL* F* sources at the vendored pin in the dev VM

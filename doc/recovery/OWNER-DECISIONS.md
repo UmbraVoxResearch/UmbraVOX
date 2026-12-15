@@ -139,6 +139,20 @@ below with the agent's recommendation):**
   extractions moved forward, roughly 3 to 6 weeks), was not chosen. When the
   backfill replaces those HACL* functions at parity (C4), VRF and scrypt move
   onto ours.
+- **T11 interface (owner, 2026-12-15: "I want the interface between them so
+  we can switch out to ours").** VRF and scrypt never use HACL*'s
+  definitions directly. Each depends on an interface module of ours that
+  states what it needs (Ed25519 group operations and SHA-512 for VRF,
+  HMAC-SHA256 for scrypt) in terms of **our** specifications
+  (`Spec.Ed25519`, `Spec.SHA512`, `Spec.HMAC`). For the MVP the interface is
+  implemented by calling HACL*, with a bridging lemma for each function:
+  HACL*'s result equals our specification's. In the backfill our own
+  extraction implements the same interface, and the proofs and code of VRF
+  and scrypt stay unchanged; the switch is a new implementation of the
+  interface and a fresh extraction. A bridging lemma not proved before the
+  MVP may be recorded in the assumption ledger, backed by differential
+  tests, only with the owner's approval of that entry; each such entry is
+  discharged in the backfill (TODO M36E.BF.10).
 
 ## UVX-SEC-001 findings and T02 (DECIDED 2026-12-14)
 
