@@ -2587,7 +2587,9 @@ pass; a missing capability is a red gate, not a skip).
    extraction of SHA-512, ChaCha20, Poly1305, ChaCha20-Poly1305, Keccak/SHA-3,
    HMAC, HKDF, X25519, Ed25519 and ML-KEM-768 (replacing mlkem-native), each
    replacing the third-party code at parity (C4), and
-   the re-verification of HACL* from source until then (T10 a).
+   the re-verification of HACL* from source until then (T10 a), ending in
+   the closing gate M36E.BF.16: no third-party cryptographic code in any
+   shipped executable (end state, `OWNER-DECISIONS.md` D06-C).
 2. DHT transport wiring (`DHT.Transport`, `DHT.Service`, Discovery/TUI
    start-stop) **compiles** in the Dev VM since the M40.47 rebuild (first
    clean full build of library, 8 executables and the 173-module test suite).

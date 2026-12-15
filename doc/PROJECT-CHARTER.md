@@ -262,8 +262,10 @@ and scrypt.
 After the MVP the mission of this charter continues unchanged: each primitive
 that runs third-party code is extracted from our own F* specifications and
 replaces it only at parity (constant-time property proved, three-way differential, outside
-review), until all twelve run our own code and HACL* and mlkem-native are
-test oracles only.
+review), until every cryptographic implementation in every shipped
+executable is our own (the twelve, scrypt and any later addition) and HACL*,
+mlkem-native and fiat-crypto are test oracles only, enforced by a closing
+gate (TODO M36E.BF.16).
 Decision record and conditions: `recovery/OWNER-DECISIONS.md` (D06-C, T10–T13);
 work items: `TODO.txt` M36E; backfill: `recovery/CRYPTO-EXTRACTION.md`
 ("Backfill after the MVP") and `recovery/POST-MVP.md`.

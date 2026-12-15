@@ -75,6 +75,9 @@ D06-B for the MVP; T10 and T11 decided the same day). The owner's words: "I want
 to use our independent fully after MVP so we can backfill and meet all original
 goals." The original goal is unchanged: every one of the twelve charter primitives
 runs our own extracted code (PROJECT-CHARTER.md). D06-C changes when, not whether.
+End state (binding, OWNER-DECISIONS.md D06-C "End state after the MVP"): every
+cryptographic implementation in every shipped executable is our own extracted code;
+third-party crypto only as test oracles; enforced by M36E.BF.16.
 Nothing in this section closes by planning or by the MVP shipping: an item is [x]
 only with its commit and the gate runs that show it. Every backfill item below is
 also in doc/recovery/MVP-IMPLEMENTATION-STATUS.md ("Known open work", item 1),
@@ -175,6 +178,16 @@ M36E.BF — backfill after the MVP (owner requirement; parity rule C4, tracking 
                  then the rest of POST-MVP.md (R4-R6)
   [ ] M36E.BF.15 ML-KEM-768        (M36B.12, with D3) replaces mlkem-native (T13; owner: "in
                  the end I want to use our own after MVP"); mlkem-native then a test oracle
+  [ ] M36E.BF.16 CLOSING GATE — all crypto our own (owner, 2026-12-15: "make sure it's fully
+                 documented we switch all crypto to our own after MVP"). Fails if any shipped
+                 executable links third-party cryptographic code:
+                 - provenance: no row of origin hacl, mlkem-native or fiat with role runtime
+                 - isa-baseline: no Hacl_*, EverCrypt_*, mlk_* / PQCLEAN_* or fiat_* symbol
+                   in any executable but umbravox-test (covers the BLAKE2/MD5/SHA-1 that
+                   Hacl_HMAC links today)
+                 - every cryptographic FFI module resolves to csrc/extracted
+                 Switched on when BF.1-15 are done; from then on part of ./uv check. Its
+                 fault controls: re-adding any HACL* runtime row or symbol fails it.
 
 ================================================================================
 UVX-SEC-001: CRYPTOGRAPHIC ORACLE TEST ASSURANCE FAILURE (2026-12-13)

@@ -120,6 +120,24 @@ Conditions (binding):
 - **C6.** How far the MVP relies on HACL*'s own proofs is decided explicitly
   and recorded: T10 below.
 
+**End state after the MVP (owner direction, binding; restated 2026-12-15:
+"make sure it's fully documented we switch all crypto to our own after
+MVP").** Every cryptographic implementation in every shipped executable is
+UmbraVOX's own code extracted from our verified F* specifications: the
+twelve charter primitives, scrypt, and any primitive or composition added
+later. No third-party cryptographic code remains in a shipped executable:
+HACL* (including the BLAKE2, MD5 and SHA-1 that its HMAC links today, and
+all EverCrypt), mlkem-native and fiat-crypto become test oracles only, as
+liboqs, PQClean and the rest already are. The only outside boundary that
+remains is the operating system's entropy source, which is an OS
+interface, not an implementation we ship. The MVP's third-party runtimes
+are interim by decision, not by default: the end state is reached by the
+backfill (TODO M36E.BF.1–16) and enforced by a gate (M36E.BF.16) that fails
+if any third-party cryptographic code is linked into a shipped executable.
+No later decision may leave a third-party primitive in production by
+silence; keeping one would need a new, explicit owner decision recorded
+here.
+
 Unchanged: the Haskell references are never production code; no other
 third-party production crypto (fiat-crypto, liboqs as a library, PQClean,
 OpenSSL and the like stay oracles; mlkem-native runs only under T13);
