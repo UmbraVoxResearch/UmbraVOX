@@ -7,6 +7,7 @@ module UmbraVox.App.Startup
     , initializePersistentIdentity
     , initializePersistentIdentityWith
     , defaultIdentityStorePath
+    , identityStorePassphraseGuidance
     , addPersistentContact
     , removePersistentContact
     , markPersistentContactVerified
@@ -257,10 +258,12 @@ initializePersistentIdentityWith cfg mPrompt = do
         Nothing -> initializeLocalIdentity cfg
         Just path -> case mPwFile of
             Just pwFile -> do
+                noteNewStore path
                 pw <- readPassphraseFile pwFile
                 unlockOrCreateIdentity cfg path pw
             Nothing -> case mPrompt of
                 Just prompt -> do
+                    noteNewStore path
                     mPw <- prompt
                     case mPw of
                         Just pw -> unlockOrCreateIdentity cfg path pw
@@ -270,6 +273,28 @@ initializePersistentIdentityWith cfg mPrompt = do
                 Nothing
                     | mvpStrictProfile -> failClosedNoPassphrase
                     | otherwise -> initializeLocalIdentity cfg
+
+-- | What a user must know before choosing the passphrase of a new identity
+-- store (decision T15, TODO M36E.10).  Until scrypt replaces it after the
+-- MVP (M36E.BF.17), the store key is one HKDF-SHA256 of the passphrase:
+-- whoever copies the store file can test passphrases offline at hash speed,
+-- so its strength is the passphrase's alone.  Threat model row A02b.
+identityStorePassphraseGuidance :: [String]
+identityStorePassphraseGuidance =
+    [ "  Creating a new encrypted identity store."
+    , "  Its key is derived from the passphrase by a single fast hash (no slow"
+    , "  key stretching until a later release), so anyone who copies the store"
+    , "  file can try passphrases offline very quickly. Choose a long random"
+    , "  passphrase: at least six random diceware words or 20 random characters."
+    , "  It cannot be recovered: losing it loses this identity."
+    ]
+
+-- | Print 'identityStorePassphraseGuidance' when the store at @path@ does
+-- not exist yet, i.e. when the passphrase about to be read will create it.
+noteNewStore :: FilePath -> IO ()
+noteNewStore path = do
+    exists <- doesFileExist path
+    unless exists $ mapM_ (hPutStrLn stderr) identityStorePassphraseGuidance
 
 -- | Fail closed: the strict profile cannot run without a passphrase.
 failClosedNoPassphrase :: IO a

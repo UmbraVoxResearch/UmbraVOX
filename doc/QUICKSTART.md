@@ -26,6 +26,27 @@ Use fresh guest evidence; retain exit status and logs. If seed, VM or toolchain 
 
 The owner-approved MVP must provide an installed-client guide with first launch, identity creation/unlock (if durable mode selected), discoverability consent, find/add/invite, out-of-band full identity verification, authenticated chat and delivery indicators, reconnect, lock/exit and remove/reset contact. LAN and independent DHT discovery plus optional private rendezvous/live relay and protected durable identities are required. Ship documented self-hostable/project-opt-in service deployment with actual cross-network evidence and no mandatory project dependency. Group create/invite/verify/join/leave/remove/rekey and live delivery are required. Never treat discovered endpoints as verified contacts. No offline delivery, history or media in MVP. See the user journey and threat boundaries in recovery/USABLE-MVP.md. Install/update/uninstall and operator instructions become release requirements under MVP-10; do not invent commands for nonexistent runtime features.
 
+## Identity store passphrase (read before creating one)
+
+In the strict MVP profile the identity and contacts live in an encrypted
+store (`$UMBRAVOX_DATA/identity.store`, or `UMBRAVOX_IDENTITY_STORE`),
+unlocked by a passphrase typed with no echo or read from a mode-0600 file
+named by `UMBRAVOX_STORE_PASSPHRASE_FILE`.
+
+**Known weakness (owner decision T15, 2026-12-15; threat model A02b):** the
+store key is one HKDF-SHA256 of the passphrase. There is no slow key
+stretching until scrypt arrives after the MVP (TODO M36E.BF.17), so anyone
+who copies the store file can test passphrases offline at hash speed. The
+store is only as strong as the passphrase: use at least six random diceware
+words or 20 random characters, never a reused or memorable phrase. The
+passphrase cannot be recovered; losing it loses the identity. The client
+prints this guidance before it creates a new store.
+
+| Variable | Meaning |
+|----------|---------|
+| `UMBRAVOX_IDENTITY_STORE=path` | Store location (strict profile default: `$UMBRAVOX_DATA/identity.store`). |
+| `UMBRAVOX_STORE_PASSPHRASE_FILE=path` | Mode-0600 file with the passphrase, for headless use; never an environment variable. |
+
 ## Opt-in network participation (development builds, M40.50)
 
 Nothing below is enabled unless the user sets it; a bootstrap list is data,

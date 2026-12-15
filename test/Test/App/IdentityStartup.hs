@@ -8,6 +8,7 @@ module Test.App.IdentityStartup (runTests) where
 
 import Control.Exception (SomeException, try)
 import Data.IORef (readIORef)
+import Data.List (isInfixOf)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as C8
 import System.Directory
@@ -21,7 +22,7 @@ import System.Posix.Files
 import Test.Util (assertEq, getProjectTmpDir)
 import UmbraVox.App.Config (AppConfig(..))
 import UmbraVox.App.Startup
-    ( addPersistentContact, initializePersistentIdentity
+    ( addPersistentContact, identityStorePassphraseGuidance, initializePersistentIdentity
     , markPersistentContactVerified, newDefaultAppConfig
     , removePersistentContact )
 import UmbraVox.Chat.Contacts (contactCount, verifiedContacts)
@@ -48,6 +49,7 @@ runTests = do
         , testRestartPreservesIdentity storePath
         , testContactPersistence storePath
         , testWrongPassphrase pwPath dir
+        , testPassphraseGuidance
         ]) (cleanup dir)
     pure (and results)
   where
@@ -173,3 +175,14 @@ testWrongPassphrase pwPath dir = do
         Right _ -> do
             putStrLn "  FAIL: wrong passphrase unlocked the store"
             pure False
+
+-- | T15 / M36E.10: the guidance shown before a new store is created states
+-- the known weakness (fast offline guessing of a copied store file), what
+-- passphrase to choose, and that it cannot be recovered.
+testPassphraseGuidance :: IO Bool
+testPassphraseGuidance = do
+    let text = unwords (words (unlines identityStorePassphraseGuidance))
+        has sub = sub `isInfixOf` text
+    assertEq "passphrase guidance states weakness, choice and loss" True
+        (has "offline" && has "copies the store file" && has "six random diceware words"
+            && has "cannot be recovered")
