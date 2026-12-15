@@ -92,6 +92,42 @@ In progress, **not committed** (working tree of the main checkout):
     `--split_queries always` on `encode_point` and a shorter timeout, to
     find the exact step.
 
+Also uncommitted, written 2026-12-15 17:30, host checks only (lint, format,
+license, provenance and Go tests pass; nothing built or run in the VM yet):
+
+- **M36E.2a, fiat-crypto vendored.**
+  - `csrc/fiat/curve25519_64.c` is upstream's `fiat-c/src/curve25519_64.c`
+    at tag v0.1.6 (commit 9d068246), byte for byte. With it come
+    `LICENSE-MIT`, `COPYRIGHT`, `AUTHORS` and `SHA256SUMS`.
+  - `fiat_25519_64.c/.h` are removed. Compared with upstream first: no
+    shared text, 578 lines against 972.
+  - `csrc/oracle/ladder_x25519.c` includes the `.c` file (its functions are
+    static) and calls `carry_mul`/`carry_square`.
+  - The cabal test stanza lists the vendored file; the PROVENANCE row has
+    origin `fiat`.
+  - New `tools/cmd/umbravox-vm/check_fiat_vendor.go`, with tests, is part of
+    the provenance gate. It fails if a pinned file changes or a C file is
+    unpinned; a live fault control was refused (rc 1).
+  - Docs swept: csrc/fiat README and VENDORING, LICENSING, SBOM, the
+    charter, VERIFIED-C, the assurance matrix, ASSUMPTIONS T10.8 and
+    THIRD_PARTY_LICENSES.
+  - To verify: `./uv build`, suite `oracle-x25519`, `./uv check isa-baseline`.
+- **PR_SET_DUMPABLE.**
+  - `csrc/process_dumpable.c` is a hand-written adapter:
+    `umbravox_set_nondumpable`/`umbravox_get_dumpable`. It is in the library
+    c-sources, with a PROVENANCE row of origin `own`.
+  - `UmbraVox.App.CoreDump`: `applyCoreDumpPolicy` also calls it in the
+    strict profile and fails closed on -1. `processDumpable` is new.
+  - MVPScope asserts PR_GET_DUMPABLE = 0 in the strict build, and no change
+    in development.
+  - The out-of-process probe runs the strict and development headless
+    builds as `nobody` and checks that the same user cannot read
+    `/proc/<pid>/environ` and that `/proc/<pid>/mem` is owned by root. The
+    development build is the control. The script is in the excluded
+    scratch directory; its logic: setpriv --reuid=65534, then stat and cat
+    of /proc/<pid>.
+  - To verify: `./uv build`, `./uv test secure-mvp-strict`, the probe.
+
 Job running when this was written (result not yet recorded):
 `Spec.SHA256KAT` through the gate in the second worktree
 `build/worktrees/wt2`, started about 16:36, bound 3600 s.
