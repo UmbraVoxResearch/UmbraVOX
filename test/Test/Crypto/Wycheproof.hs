@@ -1,4 +1,6 @@
 -- SPDX-License-Identifier: Apache-2.0
+-- Test-only use of WARNING-annotated reference primitives (Ed25519 verify, X25519) against the Wycheproof vectors; not production.
+{-# OPTIONS_GHC -Wno-deprecations #-}
 -- | Wycheproof-format test vector harness.
 --
 -- Loads AES-256-GCM, Ed25519, and X25519 test vectors from JSON files

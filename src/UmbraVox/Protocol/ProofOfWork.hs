@@ -112,7 +112,7 @@ solveChallenge challenge = go 0
     go !n
         | n >= maxSolverIterations = pure Nothing
         | otherwise = do
-            let !nonceBS = putWord64BE (fromIntegral n)
+            let !nonceBS = putWord64BE n
             !hash <- SHA256FFI.sha256 (challenge <> nonceBS)
             if hasLeadingZeroBits difficultyBits hash
                 then pure (Just nonceBS)
@@ -145,7 +145,7 @@ solveBoundChallenge challenge serverNonce = go 0
     go !n
         | n >= maxSolverIterations = pure Nothing
         | otherwise = do
-            let !nonceBS = putWord64BE (fromIntegral n)
+            let !nonceBS = putWord64BE n
             !hash <- SHA256FFI.sha256 (serverNonce <> challenge <> nonceBS)
             if hasLeadingZeroBits difficultyBits hash
                 then pure (Just nonceBS)

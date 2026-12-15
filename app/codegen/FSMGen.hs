@@ -18,7 +18,7 @@ module FSMGen
     ) where
 
 import Data.Char (isAlphaNum, isSpace)
-import Data.List (isPrefixOf, intercalate, nub)
+import Data.List (isPrefixOf)
 import Data.Maybe (mapMaybe)
 
 -- | A transition in the state machine.

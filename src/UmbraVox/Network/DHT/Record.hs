@@ -44,7 +44,6 @@ import qualified Data.ByteString as BS
 import Data.IORef (IORef, newIORef, readIORef, writeIORef)
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
-import Data.List (foldl)
 import Data.Word (Word8, Word16, Word64)
 
 import qualified UmbraVox.Crypto.Generated.FFI.Ed25519Extended as Ed25519FFI

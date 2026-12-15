@@ -25,8 +25,7 @@ import UmbraVox.Network.DHT.Lookup
     , iterativeFindValue
     )
 import UmbraVox.Network.DHT.Store
-    ( ValueStore(..)
-    , newValueStore
+    ( newValueStore
     , localStore
     , localLookup
     , expireEntries
@@ -280,7 +279,7 @@ testFindClosestSorted = do
     let ids = map dhtNodeId closest
     r1 <- assertEq "findClosest returns 2" 2 (length closest)
     -- close should be first (smallest XOR distance to all-zeros target)
-    r2 <- assertEq "closest first" close (head ids)
+    r2 <- assertEq "closest first" [close] (take 1 ids)
     -- mid should be second
     r3 <- assertEq "mid second" mid (ids !! 1)
     pure (r1 && r2 && r3)
@@ -527,7 +526,7 @@ testSybilBucketOverflow = do
     r2 <- assertEq "sybil: rest got BucketFull" (20 - k) bucketFullCount
     -- Verify actual bucket contents in the bucket the nodes actually map to.
     buckets <- readIORef (rtBuckets rt)
-    let targetBucket = buckets !! bucketIndex selfId (dhtNodeId (head sybilNodes))
+    let targetBucket = buckets !! bucketIndex selfId (dhtNodeId (mkSybilNode 1))
     r3 <- assertEq "sybil: bucket active <= k" True
               (length (kbEntries targetBucket) <= k)
     r4 <- assertEq "sybil: replacement cache non-empty" True
@@ -702,10 +701,9 @@ testMessageSizeCapAtLimit = do
     -- but that's a format error, not a size error.
     -- Instead, verify that decodeDHTMessage does not return Nothing
     -- *due to size* by checking the size guard specifically:
-    let atLimit = BS.replicate maxDHTMessageSize 0x01
-    -- This will fail decoding (Ping with trailing bytes -> guardEmpty),
-    -- but crucially it should NOT be rejected at the size check.
-    -- We verify by checking a message of 4097 bytes IS rejected.
+    -- (A 4096-byte Ping with trailing bytes fails decoding by format, which
+    -- cannot be told apart from a size rejection.)  We verify by checking a
+    -- message of 4097 bytes IS rejected.
     let overLimit = BS.replicate (maxDHTMessageSize + 1) 0x01
     r1 <- assertEq "size-cap: 4097 bytes rejected" Nothing
               (decodeDHTMessage overLimit)

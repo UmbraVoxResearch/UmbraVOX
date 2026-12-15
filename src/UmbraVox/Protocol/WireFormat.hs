@@ -53,7 +53,7 @@ data Envelope = Envelope
     , envViewTag    :: !Word8          -- ^ 1-byte view tag for fast scan
     , envScanTag    :: !Word16         -- ^ 2-byte extended scan filter (1/65536 false positive)
     , envPayload    :: !ByteString     -- ^ encrypted payload
-    } deriving (Show, Eq)
+    } deriving stock (Show, Eq)
 
 -- | Header size: version(1) + type(1) + seq(4) + ephemeralR(32) + viewTag(1) + scanTag(2) + payloadLen(4) = 45
 headerSize :: Int
@@ -230,8 +230,9 @@ deriveEnvelopeKey transportKey =
 -- Unique per message within a session since sequence numbers are not reused.
 --
 -- SECURITY: The 32-bit sequence number limits each session key to at most
--- 2^32 messages.  'seqNonceSafe' enforces a 2^31 threshold to allow
--- re-keying margin before nonce space exhaustion.
+-- 2^32 messages.  'encodeEnvelopeAEAD' and 'decodeEnvelopeAEAD' refuse a
+-- sequence number at or above 'seqNonceMaxSeq' (2^31), leaving re-keying
+-- margin before nonce space exhaustion.
 seqNonce :: Word32 -> ByteString
 seqNonce seqNum =
     BS.replicate 4 0 <> putW32BE seqNum <> BS.replicate 4 0
@@ -239,13 +240,6 @@ seqNonce seqNum =
 -- | Maximum sequence number before mandatory re-key (2^31, leaving margin).
 seqNonceMaxSeq :: Word32
 seqNonceMaxSeq = 2^(31 :: Int)
-
--- | Safe variant of 'seqNonce' that returns 'Nothing' when the sequence number
--- exceeds the re-keying threshold (2^31), preventing nonce space exhaustion.
-seqNonceSafe :: Word32 -> Maybe ByteString
-seqNonceSafe seqNum
-    | seqNum >= seqNonceMaxSeq = Nothing
-    | otherwise = Just (seqNonce seqNum)
 
 -- | Flag bit in the version byte that distinguishes AEAD-encrypted messages
 -- from HMAC-authenticated messages.
@@ -370,36 +364,6 @@ decodeEnvelopeAEAD envelopeKey seqNum bs
         in case chachaPolyDecrypt envelopeKey nonce aad ciphertext tag of
             Nothing -> Nothing
             Just plaintext -> parseInnerEnvelopeV2 ver plaintext
-
--- | Parse the decrypted inner plaintext into an 'Envelope' (legacy format).
---
--- Expected layout: seq(4) + ephemeralR(32) + viewTag(1) + scanTag(2) + payloadLen(4) + paddedPayload(N)
--- Minimum plaintext size: 43 bytes (with empty payload).
--- The payload is bucket-padded (M27.2.1); the first 2 bytes encode the
--- original length so padding can be stripped.
-parseInnerEnvelope :: Word8 -> Word8 -> ByteString -> Maybe Envelope
-parseInnerEnvelope ver typ plaintext
-    | BS.length plaintext < 43 = Nothing
-    | otherwise =
-        let !seqNum  = getW32BE (BS.take 4 plaintext)
-            !ephR    = BS.take 32 (BS.drop 4 plaintext)
-            !vTag    = BS.index plaintext 36
-            !sTag    = getW16BE (BS.take 2 (BS.drop 37 plaintext))
-            !pLen    = fromIntegral (getW32BE (BS.take 4 (BS.drop 39 plaintext))) :: Int
-        in if pLen < 0 || BS.length plaintext < 43 + pLen
-           then Nothing
-           else -- M27.2.1: Strip bucket padding from payload
-                case unpadFromBucket (BS.take pLen (BS.drop 43 plaintext)) of
-                    Nothing -> Nothing
-                    Just origPayload -> Just Envelope
-                        { envVersion    = ver
-                        , envType       = typ
-                        , envSequence   = seqNum
-                        , envEphemeralR = ephR
-                        , envViewTag    = vTag
-                        , envScanTag    = sTag
-                        , envPayload    = origPayload
-                        }
 
 -- | M27.6.4: Parse inner plaintext where the type byte is inside the
 -- encrypted payload (not in the AAD).

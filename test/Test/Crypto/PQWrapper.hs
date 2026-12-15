@@ -1,4 +1,6 @@
 -- SPDX-License-Identifier: Apache-2.0
+-- Test-only use of the WARNING-annotated reference ML-KEM key generation to build test keys; not production.
+{-# OPTIONS_GHC -Wno-deprecations #-}
 -- | PQWrapper test suite (M21.1.4): round-trip encryption/decryption,
 -- wrong-key rejection, truncated ciphertext, empty and large plaintexts.
 module Test.Crypto.PQWrapper (runTests) where
