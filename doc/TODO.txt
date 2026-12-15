@@ -172,12 +172,15 @@ M36E.MVP — before the production MVP (blocks R3)
        SIMD symbol in an executable returns. Build, isa-baseline (445 objects, 10
        executables) and the ChaCha20-Poly1305 suites pass in the dev VM (evidence:
        MVP-IMPLEMENTATION-STATUS, M36E.3). Open with every chain: the clean full ./uv test.
-  [ ] M36E.4 C3: every HACL* runtime primitive has a non-HACL* oracle compared on the runtime
-       path by a registered suite (candidates: the Haskell reference for each; PQClean
-       fips202 for Keccak/SHA-3; Monocypher for X25519 (done, oracle-x25519) and Ed25519
-       (done, oracle-ed25519); CryptoGen C as the charter's middle
-       leg), and the provenance registry gains a production role for HACL* that
-       ./uv check provenance accepts only with that oracle named.
+  [x] M36E.4 C3: every HACL* runtime primitive has a non-HACL* oracle compared on the runtime
+       path by a registered suite: Monocypher for X25519 (oracle-x25519) and Ed25519
+       (oracle-ed25519); oracle-symmetric (2026-12-15) for the other seven: Monocypher
+       (SHA-512, HMAC/HKDF-SHA-512, ChaCha20, Poly1305, ChaCha20-Poly1305), RFC 2104/5869
+       composed over PQClean sha2.c (HMAC/HKDF-SHA-256), PQClean fips202.c (SHA-3/SHAKE),
+       each also against the Haskell reference. ./uv check provenance rejects a hacl or
+       mlkem-native runtime row whose suite compiles no third-party oracle (fault control:
+       blanking Hacl_HKDF.c's suite is reported). The CryptoGen C middle leg of the charter
+       is M36D.PROV, not this item.
        [ ] upstream Wycheproof for the classical primitives: test/vectors/wycheproof/*.json are
            local Wycheproof-format files (three or four RFC/NIST cases each, generatorVersion
            umbravox-0.1); the vendored upstream corpus (032b56ab) holds ML-KEM and ML-DSA

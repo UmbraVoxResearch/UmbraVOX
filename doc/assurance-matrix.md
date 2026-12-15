@@ -9,8 +9,10 @@ the revision of 2026-12-14:
 
 - Owner decision D06-C (2026-12-15) supersedes D06-B for the production
   MVP: HACL*'s portable verified C is the MVP runtime of the primitives it
-  covers, each with an independent non-HACL* oracle (TODO M36E.4; in place
-  for X25519 and Ed25519, Monocypher) and HACL*'s proofs recorded as an upstream assumption (T10,
+  covers, each with an independent non-HACL* oracle (M36E.4, in place
+  for all nine: `oracle-x25519`, `oracle-ed25519`, `oracle-symmetric`;
+  `./uv check provenance` rejects HACL* or mlkem-native runtime C whose suite
+  compiles no third-party oracle) and HACL*'s proofs recorded as an upstream assumption (T10,
   M36E.5: entries T10.1–T10.9 in the "Upstream assumptions" section of
   `test/evidence/formal-proofs/ASSUMPTIONS.md`, enforced by `./uv check
   provenance`; entry review open); ML-KEM-768 runs portable mlkem-native C for
@@ -40,6 +42,15 @@ the revision of 2026-12-14:
   a C file nothing called; that test now checks the runtime binding.  Build,
   ISA gate and the affected suites pass in the dev VM; the clean full
   `./uv test` is open.
+  M36E.4 (C3): `oracle-symmetric` compares the runtime HACL* SHA-512,
+  HMAC/HKDF-SHA-512, ChaCha20, Poly1305 and ChaCha20-Poly1305 with Monocypher
+  (077a010), the runtime HMAC/HKDF-SHA-256 with RFC 2104/5869 composed in the
+  test over PQClean's SHA-256, and SHA3-256/512 and SHAKE128/256 with PQClean
+  `fips202.c` (202a8f96), each also with the Haskell reference: lengths around
+  every block size, empty inputs, 100 random cases, cross-opening and tamper
+  rejection of the AEAD. Passes in the dev VM (2026-12-15). These are tests,
+  not proofs: they move no level in this table. Upstream Wycheproof for the
+  classical primitives is still not vendored (TODO M36E.4 sub-item).
 - The F* gate's own run (`fstar-verify`, 2026-12-15) of the SHA-256 group:
   `Impl.SHA256.Core`, `.SpecAux`, `.Low` and `.Api` PASS; `Spec.SHA256`
   FAIL: Error 19 at line 714, the round-constant check of index 12

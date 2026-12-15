@@ -462,8 +462,12 @@ fi
 #    ./uv check provenance keeps their sources out of the library; this keeps
 #    their code out of every linked executable but the test suite.
 # ---------------------------------------------------------------------------
-echo "[isa-baseline] test-oracle C (Monocypher for X25519 and Ed25519; the X25519 ladder and its csrc/fiat field code; PQClean ML-KEM-768) only in umbravox-test"
-oracle_re=' [TtWw] (ladder_oracle_x25519|fiat_25519_|crypto_x25519|crypto_ed25519_|PQCLEAN_MLKEM768_CLEAN_|PQCLEAN_randombytes)'
+echo "[isa-baseline] test-oracle C (Monocypher; the X25519 ladder and its csrc/fiat field code; PQClean ML-KEM-768, SHA-2 and FIPS 202) only in umbravox-test"
+# Monocypher: X25519, Ed25519 and, for oracle-symmetric (M36E.4), SHA-512,
+# HMAC/HKDF-SHA-512, ChaCha20, Poly1305 and the AEAD.  PQClean common: the
+# incremental SHA-2 and FIPS 202 entry points (unique to it; HACL* and
+# mlkem-native prefix theirs).
+oracle_re=' [TtWw] (ladder_oracle_x25519|fiat_25519_|crypto_x25519|crypto_ed25519_|crypto_sha512|crypto_chacha20_|crypto_poly1305|crypto_aead_|PQCLEAN_MLKEM768_CLEAN_|PQCLEAN_randombytes|sha(224|256|384|512)_inc_|(shake(128|256)|sha3_(256|384|512))_inc_)'
 intest=0
 testexe=0
 for x in $exes; do

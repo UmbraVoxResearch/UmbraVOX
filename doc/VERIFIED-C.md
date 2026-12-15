@@ -171,12 +171,12 @@ sources; every gap is an open TODO item (M36D.PROV, M36D.ORACLE):
 | Primitive | Runtime | Independent comparisons that exist | Missing for the charter |
 |-----------|---------|-----------------------------------|-------------------------|
 | SHA-256 | extracted C | Haskell ref + HACL* (`extracted-sha256`), FIPS 180-4 vectors | CryptoGen C (compiled nowhere) |
-| SHA-512 | HACL* | Haskell ref (`HaclVsCryptogen`) | extracted C, CryptoGen C |
-| ChaCha20 | HACL* | Haskell ref | extracted C, CryptoGen C |
-| Poly1305 | HACL* | Haskell ref | extracted C, CryptoGen C |
-| Keccak / SHA-3 | HACL* | Haskell ref | extracted C, CryptoGen C |
-| HMAC | HACL* | Haskell ref, RFC 4231 vectors | extracted C, CryptoGen C |
-| HKDF | HACL* | Haskell ref, RFC 5869 vectors | extracted C, CryptoGen C |
+| SHA-512 | HACL* | Monocypher `crypto_sha512` and PQClean `sha512` (`oracle-symmetric`), Haskell ref (`HaclVsCryptogen`) | extracted C, CryptoGen C |
+| ChaCha20 | HACL* | Monocypher `crypto_chacha20_ietf` (`oracle-symmetric`), Haskell ref | extracted C, CryptoGen C |
+| Poly1305 | HACL* | Monocypher `crypto_poly1305` (`oracle-symmetric`, also the AEAD against `crypto_aead_*`), Haskell ref | extracted C, CryptoGen C |
+| Keccak / SHA-3 | HACL* | PQClean `fips202.c` (`oracle-symmetric`), Haskell ref | extracted C, CryptoGen C |
+| HMAC | HACL* | Monocypher `crypto_sha512_hmac`; HMAC-SHA-256 composed over PQClean `sha256` (`oracle-symmetric`); Haskell ref, RFC 4231 vectors | extracted C, CryptoGen C |
+| HKDF | HACL* | Monocypher `crypto_sha512_hkdf`; HKDF-SHA-256 composed over PQClean `sha256` (`oracle-symmetric`); Haskell ref, RFC 5869 vectors | extracted C, CryptoGen C |
 | X25519 | HACL* `Hacl_Curve25519_51` (M36E.2) | Monocypher `crypto_x25519` (077a010, compiled into the test suite only; third-party, no code shared with HACL*), the former runtime ladder `csrc/oracle/ladder_x25519.c` and the Haskell reference: `oracle-x25519` compares all four on RFC 7748 5.2/6.1 vectors, the 1- and 1000-iteration values, 300 random and 96 edge inputs, the low-order points and the base-point entry points | extracted C, CryptoGen C |
 | Ed25519 | HACL* `Hacl_Ed25519` + the small-order refusal (M36E.1) | Monocypher `crypto_ed25519` (077a010, `src/optional`, compiled into the test suite only; third-party, no code shared with HACL*) and the Haskell reference: `oracle-ed25519` compares all three on RFC 8032 7.1 TEST 1-3 and 200 random seeds and messages (keys, signatures, verdicts, a flipped signature and message bit), S + L and S = L, and checks UmbraVOX's rules on the runtime and the reference (small-order A and R, the identity-key forgery that raw `Hacl_Ed25519_verify` accepts, x = 0 with the sign bit, y >= p); `wycheproof` runs its local Wycheproof-format EdDSA file (four RFC 8032 cases, not upstream Wycheproof, which is not vendored for Ed25519) on the runtime binding and on the reference; `differential-fiat-vs-cryptogen` compares the Haskell reference with `Hacl_Ed25519` (now the runtime code) | extracted C, CryptoGen C |
 | AES-256-GCM | extracted C | Haskell ref, NIST SP 800-38D + CAVP, Wycheproof | CryptoGen C |
@@ -251,8 +251,10 @@ the CryptoGen-generated FFI module imports (`<prim>_hash`, `<prim>_link_probe`,
    unverified origin labelled fiat-crypto; Ed25519 since M36E.1; before it,
    the Haskell reference). Under D06-C (2026-12-15) portable HACL* is their
    MVP runtime, and it still lacks what D06-C requires of it: the
-   independent non-HACL* oracle suites (X25519 has one, `oracle-x25519`)
-   and the provenance role that requires them (M36E.4); the T10 ledger entries (M36E.5) are
+   independent non-HACL* oracle suites are in place for all nine
+   (`oracle-x25519`, `oracle-ed25519`, `oracle-symmetric`) and
+   `./uv check provenance` requires them (M36E.4); upstream Wycheproof for
+   them is not vendored (TODO); the T10 ledger entries (M36E.5) are
    recorded with their review open, and EverCrypt is out of
    ChaCha20-Poly1305 (M36E.3). Our own extraction
    of each replaces it after the MVP at parity (M36E.BF).

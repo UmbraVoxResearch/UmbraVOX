@@ -592,6 +592,7 @@ test-suite umbravox-test
     Test.Crypto.Oracle.MLKEMPQClean
     Test.Crypto.Oracle.X25519
     Test.Crypto.Oracle.Ed25519
+    Test.Crypto.Oracle.Symmetric
     Test.Crypto.Curve25519
     Test.Crypto.Differential
     Test.Crypto.Differential.Primitives
@@ -789,6 +790,7 @@ test-suite umbravox-test
       contrib/oracles/src/monocypher/src/optional/monocypher-ed25519.c
       csrc/oracle/pqclean_randombytes.c
       contrib/oracles/src/pqclean/common/fips202.c
+      contrib/oracles/src/pqclean/common/sha2.c
       contrib/oracles/src/pqclean/crypto_kem/ml-kem-768/clean/cbd.c
       contrib/oracles/src/pqclean/crypto_kem/ml-kem-768/clean/indcpa.c
       contrib/oracles/src/pqclean/crypto_kem/ml-kem-768/clean/kem.c

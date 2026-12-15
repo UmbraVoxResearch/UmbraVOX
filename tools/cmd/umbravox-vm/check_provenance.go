@@ -56,7 +56,7 @@ func checkProvenance() int {
 		log.Fail(tag, fmt.Sprintf("Provenance: %d problem(s); fix the tree or %s (never by deleting a row's requirement)", len(problems), provenancePath))
 		return 1
 	}
-	log.OK(tag, "Provenance: passed (every csrc source registered; roles match the cabal file; extracted C matches its MANIFEST and has its suite, ISA rule and assurance entry; csrc/hacl is HACL* 504c298 plus documented changes; csrc/mlkem-native/mlkem is mlkem-native d2cae2be unmodified)")
+	log.OK(tag, "Provenance: passed (every csrc source registered; roles match the cabal file; extracted C matches its MANIFEST and has its suite, ISA rule and assurance entry; every HACL*/mlkem-native runtime primitive names a suite with an independent oracle; csrc/hacl is HACL* 504c298 plus documented changes; csrc/mlkem-native/mlkem is mlkem-native d2cae2be unmodified)")
 	return 0
 }
 
@@ -223,6 +223,13 @@ func provenanceProblems(root string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Suites that compile a third-party oracle (a test-oracle row names them).
+	oracleSuites := map[string]bool{}
+	for _, r := range rows {
+		if r.Role == "test-oracle" && r.Suite != "-" {
+			oracleSuites[r.Suite] = true
+		}
+	}
 	seen := map[string]int{}
 	for _, r := range rows {
 		if prev, dup := seen[r.Path]; dup {
@@ -284,6 +291,13 @@ func provenanceProblems(root string) ([]string, error) {
 			if !strings.Contains(matrix, filepath.Base(r.Path)) {
 				problems = append(problems, fmt.Sprintf("%s: runtime extracted C has no entry naming it in doc/assurance-matrix.md", r.Path))
 			}
+		}
+		// Owner decision D06-C condition C3 (M36E.4): third-party runtime C of
+		// a primitive (HACL*, mlkem-native) is accepted only with a registered
+		// suite that compares it with an independent oracle, that is a suite a
+		// test-oracle row of this registry names.
+		if (r.Origin == "hacl" || r.Origin == "mlkem-native") && r.Role == "runtime" && r.Primitive != "-" && !oracleSuites[r.Suite] {
+			problems = append(problems, fmt.Sprintf("%s:%d: %s is %s runtime C of %s but its suite %q compiles no third-party oracle (D06-C C3: name the suite that compares it with a test-oracle row's code)", provenancePath, r.Line, r.Path, r.Origin, r.Primitive, r.Suite))
 		}
 		if !(r.Origin == "extracted" && r.Role == "runtime") && r.Suite != "-" && !strings.Contains(mainHs, `Suite "`+r.Suite+`"`) {
 			problems = append(problems, fmt.Sprintf("%s:%d: suite %q is not registered in test/Main.hs", provenancePath, r.Line, r.Suite))

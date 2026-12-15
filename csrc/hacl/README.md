@@ -148,7 +148,10 @@ HACL*'s `Hacl_Hash_SHA2_hash_256` is a test oracle for SHA-256
 oracles until M36E.2 (X25519) and M36E.1 (Ed25519) made them the runtime; the
 test binary takes them from the library.  Their non-HACL* oracle is Monocypher
 (`contrib/oracles/src/monocypher`, test binary only; suites `oracle-x25519`,
-`oracle-ed25519`).  `scripts/check-isa-baseline.sh` checks that the FFI entry
+`oracle-ed25519`).  The other seven runtime primitives are compared with
+Monocypher and PQClean (`sha2.c`, `fips202.c`) by suite `oracle-symmetric`
+(M36E.4); `./uv check provenance` rejects a HACL* runtime primitive whose
+registry row names no suite with a third-party oracle.  `scripts/check-isa-baseline.sh` checks that the FFI entry
 points resolve to them through the adapters and that no executable other than
 `umbravox-test` holds an oracle's symbols.
 

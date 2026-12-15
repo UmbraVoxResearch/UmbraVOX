@@ -55,17 +55,17 @@ csrc/hacl/bridge_hmac.c	own	runtime	hmac	-	interim (D06-B)
 csrc/hacl/bridge_hkdf.c	own	runtime	hkdf	-	interim (D06-B)
 csrc/hacl/bridge_x25519.c	own	runtime	x25519	oracle-x25519	interim (D06-C, M36E.2): umbravox_x25519 over portable Hacl_Curve25519_51 (was the fiat ladder)
 csrc/hacl/hacl_fsmath.c	own	runtime	-	-	FStar integer mask helpers for HACL*
-csrc/hacl/Hacl_Hash_SHA2.c	hacl	runtime	sha512	-	also HMAC/HKDF's SHA-256 and the SHA-256 test oracle (M36D.SHA2)
-csrc/hacl/Hacl_Hash_SHA3.c	hacl	runtime	keccak	-	interim
-csrc/hacl/Hacl_HMAC.c	hacl	runtime	hmac	-	interim
-csrc/hacl/Hacl_HKDF.c	hacl	runtime	hkdf	-	interim
+csrc/hacl/Hacl_Hash_SHA2.c	hacl	runtime	sha512	oracle-symmetric	also HMAC/HKDF's SHA-256 and the SHA-256 test oracle (M36D.SHA2)
+csrc/hacl/Hacl_Hash_SHA3.c	hacl	runtime	keccak	oracle-symmetric	interim
+csrc/hacl/Hacl_HMAC.c	hacl	runtime	hmac	oracle-symmetric	interim
+csrc/hacl/Hacl_HKDF.c	hacl	runtime	hkdf	oracle-symmetric	interim
 csrc/hacl/Hacl_Hash_Blake2b.c	hacl	runtime	-	-	linked only because Hacl_HMAC.c dispatches over hashes (M36D.SHA2)
 csrc/hacl/Hacl_Hash_Blake2s.c	hacl	runtime	-	-	linked only because of Hacl_HMAC.c (M36D.SHA2)
 csrc/hacl/Hacl_Hash_MD5.c	hacl	runtime	-	-	linked only because of Hacl_HMAC.c (M36D.SHA2)
 csrc/hacl/Hacl_Hash_SHA1.c	hacl	runtime	-	-	linked only because of Hacl_HMAC.c (M36D.SHA2)
-csrc/hacl/Hacl_Chacha20.c	hacl	runtime	chacha20	-	interim
-csrc/hacl/Hacl_MAC_Poly1305.c	hacl	runtime	poly1305	-	interim
-csrc/hacl/Hacl_AEAD_Chacha20Poly1305.c	hacl	runtime	chacha20poly1305	-	interim
+csrc/hacl/Hacl_Chacha20.c	hacl	runtime	chacha20	oracle-symmetric	interim
+csrc/hacl/Hacl_MAC_Poly1305.c	hacl	runtime	poly1305	oracle-symmetric	interim
+csrc/hacl/Hacl_AEAD_Chacha20Poly1305.c	hacl	runtime	chacha20poly1305	oracle-symmetric	interim
 csrc/hacl/Lib_Memzero0.c	hacl	runtime	-	-	secure zeroing for HACL*
 csrc/hacl/Hacl_Ed25519.c	hacl	runtime	ed25519	oracle-ed25519	interim (D06-C, M36E.1): the runtime Ed25519 behind csrc/hacl/bridge_ed25519.c; ledger T10.9; also compared with the Haskell reference by differential-fiat-vs-cryptogen
 csrc/hacl/bridge_ed25519.c	own	runtime	ed25519	oracle-ed25519	interim (D06-C, M36E.1): umbravox_ed25519_* over portable Hacl_Ed25519, plus the small-order refusal of A and R (M23.4.1); replaces the Haskell reference
@@ -99,10 +99,11 @@ contrib/oracles/src/pqclean/crypto_kem/ml-kem-768/clean/polyvec.c	pqclean	test-o
 contrib/oracles/src/pqclean/crypto_kem/ml-kem-768/clean/reduce.c	pqclean	test-oracle	mlkem768	oracle-mlkem-pqclean	independent ML-KEM-768 (FIPS 203) against the Haskell reference (M36D.ORACLE)
 contrib/oracles/src/pqclean/crypto_kem/ml-kem-768/clean/symmetric-shake.c	pqclean	test-oracle	mlkem768	oracle-mlkem-pqclean	independent ML-KEM-768 (FIPS 203) against the Haskell reference (M36D.ORACLE)
 contrib/oracles/src/pqclean/crypto_kem/ml-kem-768/clean/verify.c	pqclean	test-oracle	mlkem768	oracle-mlkem-pqclean	independent ML-KEM-768 (FIPS 203) against the Haskell reference (M36D.ORACLE)
-contrib/oracles/src/pqclean/common/fips202.c	pqclean	test-oracle	mlkem768	oracle-mlkem-pqclean	SHAKE/SHA-3 of the PQClean ML-KEM oracle
+contrib/oracles/src/pqclean/common/fips202.c	pqclean	test-oracle	mlkem768	oracle-mlkem-pqclean	SHAKE/SHA-3 of the PQClean ML-KEM oracle; also the non-HACL* SHA-3/SHAKE oracle of suite oracle-symmetric (M36E.4)
+contrib/oracles/src/pqclean/common/sha2.c	pqclean	test-oracle	sha2	oracle-symmetric	non-HACL* SHA-256/SHA-512 oracle (D06-C C3, M36E.4); HMAC/HKDF-SHA-256 composed over it in the test
 csrc/oracle/pqclean_randombytes.c	own	test-oracle	mlkem768	oracle-mlkem-pqclean	aborts if called: the oracle tests use only the derand entry points
 csrc/oracle/ladder_x25519.c	own	test-oracle	x25519	oracle-x25519	the former runtime ladder (csrc/fiat/bridge_x25519.c until M36E.2) over the unverified csrc/fiat field code; a leg of the X25519 differential beside Monocypher
-contrib/oracles/src/monocypher/src/monocypher.c	monocypher	test-oracle	x25519	oracle-x25519	non-HACL* third-party X25519 oracle (D06-C C3): crypto_x25519, crypto_x25519_public_key; also the group and field code under monocypher-ed25519.c
+contrib/oracles/src/monocypher/src/monocypher.c	monocypher	test-oracle	x25519	oracle-x25519	non-HACL* third-party X25519 oracle (D06-C C3): crypto_x25519, crypto_x25519_public_key; also the group and field code under monocypher-ed25519.c; also the non-HACL* SHA-512, HMAC/HKDF-SHA-512, ChaCha20, Poly1305 and ChaCha20-Poly1305 oracle of suite oracle-symmetric (M36E.4)
 contrib/oracles/src/monocypher/src/optional/monocypher-ed25519.c	monocypher	test-oracle	ed25519	oracle-ed25519	non-HACL* third-party Ed25519 oracle (D06-C C3): crypto_ed25519_key_pair, _sign, _check (RFC 8032 with Monocypher's own SHA-512)
 csrc/mlkem-native/mlkem/src/compress.c	mlkem-native	runtime	mlkem768	oracle-mlkem-pqclean	T13 2026-12-15; also vectors-mlkem-kat on the runtime path
 csrc/mlkem-native/mlkem/src/indcpa.c	mlkem-native	runtime	mlkem768	oracle-mlkem-pqclean	T13 2026-12-15; also vectors-mlkem-kat on the runtime path

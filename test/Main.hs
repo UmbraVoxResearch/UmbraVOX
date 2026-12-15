@@ -44,6 +44,7 @@ import qualified Test.Crypto.Extracted.SHA256 as ExtractedSHA256
 import qualified Test.Crypto.Oracle.MLKEMPQClean as OracleMLKEMPQClean
 import qualified Test.Crypto.Oracle.X25519 as OracleX25519
 import qualified Test.Crypto.Oracle.Ed25519 as OracleEd25519
+import qualified Test.Crypto.Oracle.Symmetric as OracleSymmetric
 import qualified Test.Crypto.Export as Export
 import qualified Test.Crypto.GCM as GCM
 import qualified Test.Crypto.HKDF as HKDF
@@ -455,6 +456,7 @@ coreSuites =
     , Suite "oracle-mlkem-pqclean" OracleMLKEMPQClean.runTests
     , Suite "oracle-x25519" OracleX25519.runTests
     , Suite "oracle-ed25519" OracleEd25519.runTests
+    , Suite "oracle-symmetric" OracleSymmetric.runTests
     , Suite "wycheproof" Wycheproof.runTests
     , Suite "dandelion" Dandelion.runTests
     , Suite "dht" DHT.runTests
@@ -575,6 +577,7 @@ coreCryptoSuites =
     , Suite "oracle-mlkem-pqclean" OracleMLKEMPQClean.runTests
     , Suite "oracle-x25519" OracleX25519.runTests
     , Suite "oracle-ed25519" OracleEd25519.runTests
+    , Suite "oracle-symmetric" OracleSymmetric.runTests
     , Suite "wycheproof" Wycheproof.runTests
     , Suite "security" Security.runTests
     , Suite "differential" Differential.runTests

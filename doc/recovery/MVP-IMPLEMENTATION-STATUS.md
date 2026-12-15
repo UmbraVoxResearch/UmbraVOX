@@ -2413,6 +2413,38 @@ No entry is assurance by itself; the release gate is
   CONNECT support plus GitHub/nixpkgs allowlist, builder proxy environment,
   explicit logged `UMBRAVOX_BUILDER_UNRESTRICTED` bootstrap escape hatch.
 
+### M36E.4 — a non-HACL* oracle for every HACL* runtime primitive (2026-12-15)
+- New suite `oracle-symmetric` (`test/Test/Crypto/Oracle/Symmetric.hs`)
+  compares each runtime binding with third-party C that shares no code with
+  HACL*, and with the Haskell reference:
+  - SHA-512 with Monocypher `crypto_sha512` and PQClean `sha512`;
+  - HMAC- and HKDF-SHA-512 with Monocypher;
+  - HMAC- and HKDF-SHA-256 with RFC 2104/5869 composed in the test over
+    PQClean's `sha256`;
+  - ChaCha20 and Poly1305 with Monocypher;
+  - ChaCha20-Poly1305 with Monocypher's AEAD: equal ciphertext and tag, each
+    side opens the other's output, both refuse a flipped tag;
+  - SHA3-256/512 and SHAKE128/256 with PQClean `fips202.c`.
+- Inputs: lengths around every block size (64, 128, 136, 72, 168), empty
+  inputs, HMAC keys longer than the block, HKDF outputs up to 1000 bytes and
+  100 random cases.
+- PQClean `common/sha2.c` (202a8f96) joins the test stanza (registry role
+  `test-oracle`).
+- The ISA gate's oracle regex covers the new symbols: Monocypher
+  `crypto_sha512`, `crypto_chacha20_`, `crypto_poly1305` and `crypto_aead_`;
+  PQClean's `*_inc_` SHA-2 and FIPS 202 entry points.
+- `./uv check provenance` now rejects HACL* or mlkem-native runtime C of a
+  primitive whose suite compiles no third-party oracle (D06-C condition C3).
+  All nine HACL* primitives and ML-KEM-768 name one.
+- Open: upstream Wycheproof for the classical primitives (sub-item of
+  M36E.4); the CryptoGen C middle leg (M36D.PROV).
+- **Verified (dev VM, 2026-12-15):** build without warnings;
+  `oracle-symmetric` 8/8, `oracle-x25519`, `oracle-ed25519`,
+  `oracle-mlkem-pqclean` pass. Host: provenance passes, and fails with one
+  HACL* row's suite blanked (fault control); lint and format pass.
+  `./uv check isa-baseline` OK (458 objects, 10 executables; no executable
+  but `umbravox-test` holds an oracle symbol).
+
 ### Editor toolbar clicks did nothing (fix, 2026-12-15)
 - **Finding:** the `tui-paths` toolbar tests had failed since at least
   2026-12-14 and were listed as pre-existing failures of the full run.
