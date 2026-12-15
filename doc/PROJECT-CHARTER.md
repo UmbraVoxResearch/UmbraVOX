@@ -187,19 +187,21 @@ Twelve entries below. Historical M36B numbering differs from current TODO; use t
   `./uv check extracted-drift`), and tested on the runtime path.  Stage 5
   (independent expert review) is open for both.
 - **Third-party C runs the others that have C**: HACL* for SHA-512,
-  ChaCha20, Poly1305, Keccak, HMAC, HKDF and, since M36E.2, X25519
-  (`Hacl_Curve25519_51`; `csrc/hacl/`, vendored from hacl-star 504c298).
+  ChaCha20, Poly1305, Keccak, HMAC, HKDF, X25519 since M36E.2
+  (`Hacl_Curve25519_51`) and Ed25519 since M36E.1 (`Hacl_Ed25519`, with our
+  small-order refusal; `csrc/hacl/`, vendored from hacl-star 504c298).
   Before M36E.2 X25519 ran a ladder over `csrc/fiat` field code that was
   labelled fiat-crypto but is not its output (origin `unverified`).  Under
-  D06-C (2026-12-15) HACL*'s portable code is the MVP runtime for these and
-  for Ed25519 (if compatible); ChaCha20-Poly1305 is the portable `Hacl_AEAD_Chacha20Poly1305`
+  D06-C (2026-12-15) HACL*'s portable code is the MVP runtime for these;
+  ChaCha20-Poly1305 is the portable `Hacl_AEAD_Chacha20Poly1305`
   (EverCrypt removed, D06-C C2, M36E.3).  Our own extraction replaces each
   after the MVP at parity.
 - **ML-KEM-768 runs mlkem-native's portable C** (T13, 2026-12-15), replaced
   by our own extraction after the MVP.
-- **Ed25519, VRF and the AES-256 block function run the Haskell
-  reference** behind a C link probe: not constant-time (VRF unreachable from
-  the MVP executables, T14).  Runtime map: `doc/VERIFIED-C.md` section 1.
+- **The VRF and the AES-256 block function run the Haskell reference**
+  behind a C link probe: not constant-time (VRF unreachable from the MVP
+  executables, T14).  Ed25519 ran it too until M36E.1.  Runtime map:
+  `doc/VERIFIED-C.md` section 1.
 - **F*: 50 modules** in the gate (specifications plus the 13 Low*
   implementation modules); a full `./uv verify` run is not green
   (`Spec.ChaCha20`, `Spec.ChaChaPoly`, `Spec.Ed25519`, `Spec.Ed25519Extended`).
@@ -214,8 +216,9 @@ Twelve entries below. Historical M36B numbering differs from current TODO; use t
 - **The three-way differential is not in place for any primitive.**  SHA-256
   compares three implementations (extracted C, HACL*, Haskell); CryptoGen's
   oracle C of the hash/MAC/stream primitives is compiled nowhere; most
-  primitives have one comparison (Haskell against the runtime C); Ed25519's
-  cross test compares the Haskell code with itself (TODO M36D.PROV,
+  primitives have one comparison (Haskell against the runtime C); X25519 and
+  Ed25519 compare the runtime with Monocypher and the Haskell reference, and
+  ML-KEM-768 with PQClean and the Haskell reference (TODO M36D.PROV,
   M36D.ORACLE; `doc/VERIFIED-C.md` section 3).
 - **Differential testing proves output equivalence, NOT timing safety.**
 
@@ -249,7 +252,7 @@ Twelve entries below. Historical M36B numbering differs from current TODO; use t
 | HACL* oracle C | Independent F*/Low*-derived reference | `csrc/hacl/` vendored (hacl-star 504c298); interim runtime for six primitives, test oracle for SHA-256; target: test-only in `contrib/hacl-oracle/` (M36D) |
 | fiat-crypto oracle C | Coq-extracted field arithmetic reference | not in the tree (`csrc/fiat/` is of unverified origin, not fiat-crypto output; no runtime use since M36E.2); X25519 oracle is Monocypher (`oracle-x25519`) |
 | CryptoGen oracle C | Deterministic algorithm reference from .spec files | `csrc/generated/`: link-probe stubs compiled; the primitives' oracle C compiled nowhere (M36D.PROV) |
-| Differential testing | Output equivalence on tested inputs (NOT timing) | three implementations for SHA-256; mostly one comparison elsewhere; Ed25519 none independent; target: three-way + Haskell for all (M36D.PROV, M36D.ORACLE) |
+| Differential testing | Output equivalence on tested inputs (NOT timing) | three implementations for SHA-256; runtime + third-party + Haskell for X25519, Ed25519 and ML-KEM-768; one comparison elsewhere; target: three-way + Haskell for all (M36D.PROV, M36D.ORACLE) |
 | Side-channel | Constant-time behavior | Not proved for any implementation of ours (M36D.CT); HACL*/fiat-crypto prove it for their own C |
 | Infrastructure tests | Build system, VM pipeline, docs | test-infrastructure.sh, 67+ tests |
 | Crypto audit | Per-module assurance grades A-F | 6 audit reports |

@@ -40,6 +40,12 @@ var mvpUnreachableModules = map[string]string{
 	"UmbraVox.Crypto.VRF":               "T14: VRF follows the MVP (M36E.9, M36E.BF.17)",
 	"UmbraVox.Crypto.Generated.VRF":     "T14: VRF follows the MVP (M36E.9, M36E.BF.17)",
 	"UmbraVox.Crypto.Generated.FFI.VRF": "T14: VRF follows the MVP (M36E.9, M36E.BF.17)",
+	// The variable-time Haskell references of the two curves are oracles only
+	// since M36E.2/M36E.1 (D06-C): the runtime is HACL*.  StealthAddress and
+	// Relay, which do point arithmetic with the Ed25519 reference, are kept
+	// out through it.
+	"UmbraVox.Crypto.Ed25519":    "D06-C M36E.1: the Ed25519 reference is an oracle; the runtime is Hacl_Ed25519",
+	"UmbraVox.Crypto.Curve25519": "D06-C M36E.2: the X25519 reference is an oracle; the runtime is Hacl_Curve25519_51",
 }
 
 var hsImportRe = regexp.MustCompile(`^import\s+(?:\{-#\s*SOURCE\s*#-\}\s+)?(?:safe\s+)?(?:qualified\s+)?(?:"[^"]*"\s+)?([A-Z][A-Za-z0-9_']*(?:\.[A-Z][A-Za-z0-9_']*)*)`)

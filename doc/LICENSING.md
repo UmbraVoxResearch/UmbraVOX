@@ -14,8 +14,8 @@ Apache-2.0 and documents any obligations that distribution creates.
 | GHC boot libs | BSD-3-Clause | Yes | Runtime | Permissive; requires copyright notice |
 | SQLite | Public-domain | Yes | Runtime | No restrictions whatsoever |
 | HACL* | Apache-2.0 | Yes | Runtime | Same license as UmbraVOX |
-| `csrc/fiat/fiat_25519_64.c` (labelled fiat-crypto; origin unverified, not fiat-crypto output, found 2026-12-15) | MIT, as labelled | Yes | Linked (Ed25519 link probe; no runtime use since M36E.2) | The MIT notice is kept as if it were fiat-crypto, in case it was adapted from it |
-| Monocypher (`contrib/oracles/src/monocypher`, 077a010) | BSD-2-Clause OR CC0-1.0 | Yes | Test only | X25519 oracle compiled into `umbravox-test` only; never in a shipped binary |
+| `csrc/fiat/fiat_25519_64.c` (labelled fiat-crypto; origin unverified, not fiat-crypto output, found 2026-12-15) | MIT, as labelled | Yes | Test only since M36E.1 (field code of the X25519 ladder oracle; no runtime use since M36E.2) | The MIT notice is kept as if it were fiat-crypto, in case it was adapted from it |
+| Monocypher (`contrib/oracles/src/monocypher`, 077a010) | BSD-2-Clause OR CC0-1.0 | Yes | Test only | X25519 and Ed25519 oracle (`monocypher.c`, `optional/monocypher-ed25519.c`) compiled into `umbravox-test` only; never in a shipped binary |
 | mlkem-native (`csrc/mlkem-native/`, T13) | Apache-2.0 OR ISC OR MIT | Yes | Runtime | Used under Apache-2.0, the project's licence; ML-KEM-768 runtime for the MVP |
 | KaRaMeL krmllib (`csrc/krml/`, since M40.87) | Apache-2.0 / MIT | Yes | Runtime | The runtime of the extracted C (AES-256-GCM, SHA-256); both license texts are vendored |
 | CryptoGen C | Apache-2.0 | Yes | Runtime | Our own code |

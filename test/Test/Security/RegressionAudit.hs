@@ -47,7 +47,7 @@ runTests :: IO Bool
 runTests = do
     putStrLn "[Security/RegressionAudit] Running CVE regression tests..."
     results <- sequence
-        [ testCVE1Ed25519CswapInBridge
+        [ testCVE1Ed25519RuntimeIsHacl
         , testCVE3SessionSeenDHKeysPreserved
         , testCVE6AeadFirstByte02
         , testCVE7PexTimestampQuantized
@@ -60,7 +60,7 @@ runTests = do
     pure (and results)
 
 ------------------------------------------------------------------------
--- CVE-1: Ed25519 scalar mult is constant-time (cswap pattern in bridge C)
+-- CVE-1: the runtime Ed25519 does not run the variable-time Haskell code
 --
 -- Finding    — The pure Haskell 'scalarMul' uses double-and-add with
 --              'testBit', branching on secret scalar bits.  This leaks
@@ -70,45 +70,53 @@ runTests = do
 --              key-derivation operations recovers the Ed25519 private
 --              scalar, breaking signature security.
 --
--- Fix        — 'csrc/fiat/bridge_ed25519.c' implements
---              'umbravox_ed_scalar_mult' using the constant-time cswap
---              pattern ('ct_point_cswap' via 'fiat_25519_selectznz').
---              The Haskell path retains the variable-time implementation
---              for the pure-Haskell reference build (guarded by the
---              'FIAT_VENDORED' macro), documented as NOT constant-time
---              in its warning pragma.
+-- Correction (2026-12-15, M36E.1) — this test used to read
+--              csrc/fiat/bridge_ed25519.c and pass because that file
+--              defined a cswap-based 'umbravox_ed_scalar_mult'.  Nothing
+--              called it: the runtime binding FFI.Ed25519Extended computed
+--              with the Haskell reference (its C was a link probe), so the
+--              test passed while every runtime signature stayed variable
+--              time.  The file is removed.
 --
--- Verified   — (Static) Read 'csrc/fiat/bridge_ed25519.c' and assert
---              that 'ct_point_cswap' is defined and called from
---              'umbravox_ed_scalar_mult'.
+-- Fix        — M36E.1 (D06-C): FFI.Ed25519Extended calls
+--              umbravox_ed25519_* in csrc/hacl/bridge_ed25519.c over
+--              HACL*'s portable Hacl_Ed25519 (secret independence is part of
+--              HACL*'s verified claims, recorded as upstream assumption
+--              T10.9, not proved here).
+--
+-- Verified   — (Static) the generated binding foreign-imports the three
+--              umbravox_ed25519_* functions and does not import the
+--              reference; the adapter calls the three Hacl_Ed25519 entry
+--              points.  The symbol binding in the linked objects is
+--              ./uv check isa-baseline's; the values are suite
+--              oracle-ed25519's.
 ------------------------------------------------------------------------
 
-cBridgePath :: FilePath
-cBridgePath = "csrc/fiat/bridge_ed25519.c"
+cBindingPath, cAdapterPath :: FilePath
+cBindingPath = "src/UmbraVox/Crypto/Generated/FFI/Ed25519Extended.hs"
+cAdapterPath = "csrc/hacl/bridge_ed25519.c"
 
-testCVE1Ed25519CswapInBridge :: IO Bool
-testCVE1Ed25519CswapInBridge = do
-    exists <- doesFileExist cBridgePath
-    if not exists
+testCVE1Ed25519RuntimeIsHacl :: IO Bool
+testCVE1Ed25519RuntimeIsHacl = do
+    present <- mapM doesFileExist [cBindingPath, cAdapterPath]
+    if not (and present)
         then do
-            -- The bridge is vendored (csrc/fiat); its absence is a failure
-            -- (audit M8: it used to be a SKIP that passed).
-            putStrLn $ "  FAIL: CVE-1 bridge C file not present: " ++ cBridgePath
+            putStrLn $ "  FAIL: CVE-1 runtime Ed25519 source missing: "
+                ++ show [p | (p, False) <- zip [cBindingPath, cAdapterPath] present]
             pure False
         else do
-            src <- readFile cBridgePath
-            ok1 <- assertEq
-                       "CVE-1 bridge_ed25519.c: ct_point_cswap defined"
-                       True
-                       ("ct_point_cswap" `isInfixOf` src)
-            ok2 <- assertEq
-                       "CVE-1 bridge_ed25519.c: fiat_25519_selectznz used in cswap"
-                       True
-                       ("fiat_25519_selectznz" `isInfixOf` src)
-            ok3 <- assertEq
-                       "CVE-1 bridge_ed25519.c: umbravox_ed_scalar_mult defined"
-                       True
-                       ("umbravox_ed_scalar_mult" `isInfixOf` src)
+            binding <- readFile cBindingPath
+            adapter <- readFile cAdapterPath
+            let imports fn = ("foreign import ccall safe \"" ++ fn ++ "\"") `isInfixOf` binding
+                calls fn = (fn ++ "(") `isInfixOf` adapter
+            ok1 <- assertEq "CVE-1 binding foreign-imports umbravox_ed25519_{sign,verify,public_key}"
+                       True (all imports ["umbravox_ed25519_sign", "umbravox_ed25519_verify",
+                                          "umbravox_ed25519_public_key"])
+            ok2 <- assertEq "CVE-1 binding does not import the variable-time reference"
+                       False ("import qualified UmbraVox.Crypto.Ed25519" `isInfixOf` binding)
+            ok3 <- assertEq "CVE-1 adapter calls Hacl_Ed25519_{sign,verify,secret_to_public}"
+                       True (all calls ["Hacl_Ed25519_sign", "Hacl_Ed25519_verify",
+                                        "Hacl_Ed25519_secret_to_public"])
             pure (ok1 && ok2 && ok3)
 
 ------------------------------------------------------------------------

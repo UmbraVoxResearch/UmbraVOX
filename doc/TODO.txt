@@ -119,13 +119,30 @@ M36E.MVP — before the production MVP (blocks R3)
            encode_decode_round_trip that says it fails: fix the spec, re-prove
            encode_decode_round_trip (on-curve and x = 0 imply sign bit 0) and the
            dependants (Spec.VRF, Spec.StealthAddress), F* gate run alone
-       [ ] HACL* Hacl_Ed25519 rejects it too (RFC behaviour): the M36E.1 compatibility
-           check includes these two encodings
-  [ ] M36E.1 Ed25519 compatibility check of HACL* Hacl_Ed25519 (vendored as test oracle):
+       [x] HACL* Hacl_Ed25519 rejects it too (RFC behaviour): the M36E.1 compatibility
+           check includes these two encodings (oracle-ed25519, 2026-12-15: refused as public
+           key by the runtime, which passes them to HACL*'s decoder, and by the reference)
+  [x] M36E.1 Ed25519 compatibility check of HACL* Hacl_Ed25519 (vendored as test oracle):
        RFC 8032 vectors; our verification rules (canonical point and scalar encodings,
        small-order and malleability rejection as the protocol requires); the extended-key
        use of VRF and stealth addresses. Pass: FFI.Ed25519 runtime moves to Hacl_Ed25519
        (off the variable-time Haskell reference). Fail: M36B.9 becomes before-MVP work.
+       Done 2026-12-15 (pass): HACL* verify is RFC 8032 cofactorless with the canonical
+       checks (y < p; x = 0 with the sign bit refused; S < L); the one rule it lacks, the
+       small-order refusal of A and R (M23.4.1), is in the own adapter
+       csrc/hacl/bridge_ed25519.c (umbravox_ed25519_{public_key,sign,verify}), which the
+       generated FFI.Ed25519Extended now calls; Hacl_Ed25519.c is in the library; ledger
+       T10.9. The extended-key uses (VRF, stealth addresses, Relay) do point arithmetic on
+       the Haskell reference and are not in the MVP: ./uv check mvp-reachability now fails
+       if a shipped executable imports UmbraVox.Crypto.Ed25519 (or .Curve25519).
+       Suite oracle-ed25519 (81 checks: RFC 8032 TEST 1-3, 200 random seeds/messages,
+       S + L and S = L, small-order A and R, the identity-key forgery raw HACL* accepts,
+       x = 0 with the sign bit, y >= p, lengths) passes against Monocypher crypto_ed25519
+       and the reference; wycheproof (runtime leg added), ed25519, vectors-ed25519,
+       x3dh, pqxdh, noise, sender-keys, group, dht, presence, identity and signal suites pass.
+       Findings on the way: the CVE-1 regression test read csrc/fiat/bridge_ed25519.c, which
+       nothing called (now it checks the runtime binding); test/vectors/rfc/ed25519-rfc8032.json
+       held a corrupt TEST 2 signature (129 hex digits, wrong second half), corrected.
   [x] M36E.2 X25519 from fiat-crypto (csrc/fiat/) to HACL* Hacl_Curve25519_51 (vendored as
        test oracle); fiat-crypto becomes an oracle only.
        Done 2026-12-15: csrc/hacl/bridge_x25519.c (umbravox_x25519/_base, same ABI) over the
@@ -138,10 +155,13 @@ M36E.MVP — before the production MVP (blocks R3)
        (adapter bound to HACL*, oracles only in umbravox-test) and generated-drift pass.
        FINDING on the way: csrc/fiat/fiat_25519_64.c is not fiat-crypto output (names,
        a hand-written helper, a hand fix in 29a6af86, no checksum); X25519 ran on it until
-       now under a "Coq-verified" label. Registry origin unverified; SBOM lists it by hash.
+       now under a "Coq-verified" label. Registry origin unverified; SBOM lists it by hash
+       (no SBOM component since M36E.1: test binary only).
   [ ] M36E.2a csrc/fiat field code of unverified origin: settle it (vendor genuine
        fiat-crypto by csrc/fiat/VENDORING.md with checksums and compare, or record it as our
-       own unverified code) and take it out of the library with the Ed25519 link probe (M36E.1).
+       own unverified code). [x] out of the library with the Ed25519 link probe (M36E.1:
+       bridge_ed25519.c and ffi_bridge.h removed; fiat_25519_64.c compiled into the test
+       binary only, role test-oracle).
   [x] M36E.3 ChaCha20-Poly1305 off EverCrypt to the portable Hacl_AEAD_Chacha20Poly1305
        (C2); remove EverCrypt_* files, the *_Simd128/*_Simd256/*_Vec128/*_Vec256 units and
        the umbravox_avx2_begin.h allowlist once nothing reaches them; ISA-baseline rules.
@@ -154,14 +174,20 @@ M36E.MVP — before the production MVP (blocks R3)
        MVP-IMPLEMENTATION-STATUS, M36E.3). Open with every chain: the clean full ./uv test.
   [ ] M36E.4 C3: every HACL* runtime primitive has a non-HACL* oracle compared on the runtime
        path by a registered suite (candidates: the Haskell reference for each; PQClean
-       fips202 for Keccak/SHA-3; Monocypher for X25519 (done, oracle-x25519); CryptoGen C as the charter's middle
+       fips202 for Keccak/SHA-3; Monocypher for X25519 (done, oracle-x25519) and Ed25519
+       (done, oracle-ed25519); CryptoGen C as the charter's middle
        leg), and the provenance registry gains a production role for HACL* that
        ./uv check provenance accepts only with that oracle named.
+       [ ] upstream Wycheproof for the classical primitives: test/vectors/wycheproof/*.json are
+           local Wycheproof-format files (three or four RFC/NIST cases each, generatorVersion
+           umbravox-0.1); the vendored upstream corpus (032b56ab) holds ML-KEM and ML-DSA
+           only. Vendor ed25519_test.json, x25519_test.json and aes_gcm_test.json from the same
+           pinned revision (checksums, PROVENANCE.md) and run them on the runtime bindings.
   [ ] M36E.5 T10 (b): HACL*'s proofs recorded as an upstream assumption in
        test/evidence/formal-proofs/ASSUMPTIONS.md, one entry per HACL* runtime primitive,
        evidence: the vendor check (vendored C = upstream 504c298); assurance-matrix rows.
        [x] ASSUMPTIONS.md "Upstream assumptions": T10.1-T10.7 (HACL* runtime primitives; T10.8
-           X25519 added with M36E.2) and
+           X25519 added with M36E.2, T10.9 Ed25519 with M36E.1) and
            T13.1 (mlkem-native, the weaker category), status RECORDED, entry review open
        [x] ./uv check provenance fails when a primitive with hacl/mlkem-native runtime C has no
            entry there (fault control: deleting T10.6 is reported)

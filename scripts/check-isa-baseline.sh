@@ -340,6 +340,35 @@ else
   say_fail "the HACL* X25519 objects are not in the build tree (see above)"
 fi
 
+# M36E.1 (D06-C): Ed25519 is HACL*'s portable Hacl_Ed25519 behind the own
+# adapter csrc/hacl/bridge_ed25519.c, which adds the small-order refusal.
+# Before it the binding computed in Haskell and csrc/fiat/bridge_ed25519.c, a
+# C bridge nothing called, stood in for it; that file is removed.
+echo "[isa-baseline] M36E.1: the Ed25519 FFI entry points resolve to Hacl_Ed25519 through the adapter"
+[ -e csrc/fiat/bridge_ed25519.c ] && say_fail "csrc/fiat/bridge_ed25519.c is back; the runtime Ed25519 is csrc/hacl/bridge_ed25519.c (M36E.1)"
+e_adp_o=$(echo "$cobjs" | grep '/build/csrc/hacl/bridge_ed25519\.o$' | head -1)
+e_hacl_o=$(echo "$cobjs" | grep '/build/csrc/hacl/Hacl_Ed25519\.o$' | head -1)
+for p in csrc/hacl/bridge_ed25519.o csrc/hacl/Hacl_Ed25519.o; do
+  n=$(echo "$cobjs" | grep -c "/build/$p\$")
+  [ "$n" -eq 1 ] || say_fail "object $p (Ed25519 path) is built $n times; expected exactly once"
+done
+if [ -n "$e_adp_o" ] && [ -n "$e_hacl_o" ]; then
+  symtab=$(for o in $cobjs; do
+    nm "$o" 2>/dev/null | awk -v o="$o" '$2 ~ /^[TtWw]$/ && $3 ~ /^(umbravox_ed25519_(public_key|sign|verify)|Hacl_Ed25519_(secret_to_public|sign|verify))$/ {print $3, o}'
+  done)
+  for s in umbravox_ed25519_public_key umbravox_ed25519_sign umbravox_ed25519_verify; do
+    echo "$symtab" | grep -q "^$s $e_adp_o\$" || say_fail "$e_adp_o does not define $s"
+    [ "$(echo "$symtab" | grep -c "^$s ")" -eq 1 ] || say_fail "$s is defined by more than one C object"
+  done
+  for s in Hacl_Ed25519_secret_to_public Hacl_Ed25519_sign Hacl_Ed25519_verify; do
+    echo "$symtab" | grep -q "^$s $e_hacl_o\$" || say_fail "$e_hacl_o does not define $s"
+    nm "$e_adp_o" | grep -q " U $s\$" || say_fail "$e_adp_o does not reference $s: the FFI is not bound to HACL* Ed25519"
+  done
+  nm "$e_adp_o" | grep -qE ' U (fiat_|umbravox_ed_|crypto_)' && say_fail "$e_adp_o references the csrc/fiat code or an oracle: the runtime Ed25519 is HACL* only"
+else
+  say_fail "the HACL* Ed25519 objects are not in the build tree (see above)"
+fi
+
 # ---------------------------------------------------------------------------
 # 4. T09, the linked executables.
 # ---------------------------------------------------------------------------
@@ -433,8 +462,8 @@ fi
 #    ./uv check provenance keeps their sources out of the library; this keeps
 #    their code out of every linked executable but the test suite.
 # ---------------------------------------------------------------------------
-echo "[isa-baseline] test-oracle C (HACL* Ed25519; Monocypher and the ladder for X25519; PQClean ML-KEM-768) only in umbravox-test"
-oracle_re=' [TtWw] (Hacl_Ed25519_|ladder_oracle_x25519|crypto_x25519|PQCLEAN_MLKEM768_CLEAN_|PQCLEAN_randombytes)'
+echo "[isa-baseline] test-oracle C (Monocypher for X25519 and Ed25519; the X25519 ladder and its csrc/fiat field code; PQClean ML-KEM-768) only in umbravox-test"
+oracle_re=' [TtWw] (ladder_oracle_x25519|fiat_25519_|crypto_x25519|crypto_ed25519_|PQCLEAN_MLKEM768_CLEAN_|PQCLEAN_randombytes)'
 intest=0
 testexe=0
 for x in $exes; do
@@ -444,11 +473,11 @@ for x in $exes; do
     echo "$syms" | grep -qE "$oracle_re" && intest=$((intest+1))
   elif echo "$syms" | grep -qE "$oracle_re"; then
     echo "$syms" | grep -E "$oracle_re" | head -3 | sed 's/^/        /'
-    say_fail "$x holds test-oracle code (HACL* Ed25519, the X25519 ladder, Monocypher or PQClean ML-KEM); oracles belong in umbravox-test only"
+    say_fail "$x holds test-oracle code (Monocypher, the X25519 ladder or its csrc/fiat field code, or PQClean ML-KEM); oracles belong in umbravox-test only"
   fi
 done
 if [ "$testexe" -gt 0 ] && [ "$intest" -ne "$testexe" ]; then
-  say_fail "umbravox-test does not hold the test oracles (HACL* Ed25519, Monocypher, the X25519 ladder, PQClean ML-KEM-768) its suites need"
+  say_fail "umbravox-test does not hold the test oracles (Monocypher, the X25519 ladder, PQClean ML-KEM-768) its suites need"
 fi
 
 # ---------------------------------------------------------------------------
@@ -486,5 +515,5 @@ if [ "$fail" -ne 0 ]; then
   echo "[isa-baseline] FAILED"
   exit 1
 fi
-echo "[isa-baseline] OK ($(echo "$objs" | wc -l) objects, $(echo "$exes" | wc -l) executables): no AVX, no cpuid and no EverCrypt anywhere; ChaCha20-Poly1305 and X25519 the portable HACL* code; AES-256-GCM and SHA-256 are the extracted portable C (no AES-NI, no SHA extensions, no cpuid, no recursion), AES-256-GCM in no executable next to the removed one; ML-KEM-768 bound to mlkem-native; test oracles only in umbravox-test; no VRF code in umbravox or umbravox-headless (T14); baseline elsewhere"
+echo "[isa-baseline] OK ($(echo "$objs" | wc -l) objects, $(echo "$exes" | wc -l) executables): no AVX, no cpuid and no EverCrypt anywhere; ChaCha20-Poly1305, X25519 and Ed25519 the portable HACL* code; AES-256-GCM and SHA-256 are the extracted portable C (no AES-NI, no SHA extensions, no cpuid, no recursion), AES-256-GCM in no executable next to the removed one; ML-KEM-768 bound to mlkem-native; test oracles only in umbravox-test; no VRF code in umbravox or umbravox-headless (T14); baseline elsewhere"
 exit 0

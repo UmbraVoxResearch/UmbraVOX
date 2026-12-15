@@ -2413,6 +2413,61 @@ No entry is assurance by itself; the release gate is
   CONNECT support plus GitHub/nixpkgs allowlist, builder proxy environment,
   explicit logged `UMBRAVOX_BUILDER_UNRESTRICTED` bootstrap escape hatch.
 
+### M36E.1 — Ed25519 on HACL* Hacl_Ed25519 with our small-order refusal (D06-C, 2026-12-15)
+- Compatibility check (pass): HACL*'s verify is RFC 8032 5.1.7 cofactorless
+  and refuses y >= p, x = 0 with the sign bit (RFC 8032 5.1.3 step 4, the
+  M36E.0 encodings) and S >= L. The one UmbraVOX rule it lacks is the M23.4.1
+  refusal of small-order A and R (without it an identity public key verifies
+  R = [s]B, S = s for every message; raw `Hacl_Ed25519_verify` accepts that
+  forgery, and the suite checks that it does, so the refusal is shown to be
+  the adapter's).
+- `csrc/hacl/bridge_ed25519.c` (own) defines `umbravox_ed25519_public_key`,
+  `_sign` and `_verify` over `Hacl_Ed25519_secret_to_public`, `_sign` and
+  `_verify`, refusing the eight small-order encodings first (the list of
+  `UmbraVox.Crypto.Ed25519.smallOrderPoints`, compared byte for byte). The
+  generated `FFI.Ed25519Extended` (CryptoGen and its committed output) calls
+  it: wrong-length keys or signatures give False, a secret key that is not 32
+  bytes raises an IOError (every caller passes 32). Ledger entry T10.9.
+- The variable-time Haskell reference is an oracle: `./uv check
+  mvp-reachability` fails if `umbravox` or `umbravox-headless` imports
+  `UmbraVox.Crypto.Ed25519` (or `UmbraVox.Crypto.Curve25519`); the VRF,
+  stealth addresses and Relay, which do point arithmetic on it, stay out.
+- `csrc/fiat` leaves the library: `bridge_ed25519.c` (a cswap group law
+  nothing called) and `ffi_bridge.h` (included by nothing) are removed;
+  `fiat_25519_64.c` is compiled into the test binary only, as the ladder
+  oracle's field code (role `test-oracle`; no SBOM component any more).
+- **Finding (regression test):** "CVE-1" (variable-time Ed25519 scalar
+  multiplication) was tested by reading `csrc/fiat/bridge_ed25519.c` for a
+  cswap. **Vulnerability:** nothing called that file; the runtime binding
+  computed with the Haskell reference, so the test passed while every runtime
+  signature was variable time. **Fix:** this change (runtime is HACL*); the
+  test now checks the binding's foreign imports, that it does not import the
+  reference, and that the adapter calls `Hacl_Ed25519_*`. **Verified:**
+  `audit-regression` passes; the ISA gate checks the symbol binding.
+- **Finding (vector file):** `test/vectors/rfc/ed25519-rfc8032.json` held a
+  TEST 2 signature of 129 hex digits whose second half is not RFC 8032's;
+  `hexDecode` drops an odd trailing digit, so it decoded to 64 wrong bytes.
+  Its user is the fuzz seed script. **Fix:** the RFC value, with
+  `test/vectors/SHA256SUMS` updated. **Verified:** runtime, Monocypher and
+  reference all produce the RFC value (`oracle-ed25519`); `vector-integrity`
+  passes.
+- **Not upstream Wycheproof:** `test/vectors/wycheproof/*.json` are local
+  Wycheproof-format files of three or four cases (documented in
+  `nix/oracles/wycheproof-pin.json`); the suite `wycheproof` now also runs the
+  EdDSA file on the runtime binding. Vendoring the upstream ed25519, x25519
+  and aes_gcm files is a TODO M36E.4 item.
+- **Verified (dev VM, 2026-12-15):** `./uv build` status 0, no library
+  warning; suites `oracle-ed25519` (81 checks), `wycheproof`, `ed25519`,
+  `vectors-ed25519`, `differential-fiat-vs-cryptogen`, `oracle-x25519`,
+  `audit-regression`, `regression`, `x3dh`, `pqxdh`, `pqxdh-edge`, `noise`,
+  `m11-noise-dh`, `double-ratchet`, `sender-keys`, `sender-keys-edge`,
+  `group-session`, `protocol-group`, `dht-record`, `dht`, `presence`,
+  `identity-pin`, `identity-store`, `identity-startup`,
+  `bridge-signal-registration`, `tui-handshake`, `signal-compat`,
+  `signal-wire-compat`, `m11-high-pq`, `vector-integrity` pass. Host:
+  provenance, assurance, lint, license, format, workflows, mvp-reachability
+  (5 excluded modules absent), sbom (47 components), go vet/test pass.
+
 ### M36E.2 — X25519 on HACL* Hacl_Curve25519_51; the csrc/fiat provenance finding (D06-C, 2026-12-15)
 - `csrc/hacl/bridge_x25519.c` (own) defines `umbravox_x25519` and
   `umbravox_x25519_base` (the ABI of the generated binding
@@ -2676,7 +2731,7 @@ pass; a missing capability is a red gate, not a skip).
    supersedes D06-B for the MVP). Before the MVP: ML-KEM-768 on portable
    mlkem-native (T13, TODO M36E.8); the check that VRF is unreachable (T14,
    M36E.9); the identity store's known weakness stated (T15, M36E.10); the Ed25519 compatibility check and the switch to
-   `Hacl_Ed25519` (or its own extraction); (done 2026-12-15, M36E.2: X25519 from
+   `Hacl_Ed25519` (or its own extraction) (done 2026-12-15, M36E.1); (done 2026-12-15, M36E.2: X25519 from
    the csrc/fiat ladder to `Hacl_Curve25519_51`); (done 2026-12-15, M36E.3: ChaCha20-Poly1305 off
    EverCrypt to the portable `Hacl_AEAD_Chacha20Poly1305`); a non-HACL* oracle suite for each HACL*
    primitive and the provenance role that requires it (C3); the T10 ledger

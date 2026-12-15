@@ -18,12 +18,15 @@ and the registry gives this file origin `unverified`; the SBOM lists it under it
 own hash, not as fiat-crypto.  **Verified:** `./uv check provenance` and the ISA
 gate (the X25519 adapter may not reference `fiat_*`).
 
-What remains here:
-- `fiat_25519_64.c`: role `link-probe` in `csrc/PROVENANCE.tsv`: the field code of
-  `bridge_ed25519.c` (a link probe; Ed25519 runs the Haskell reference) and of
-  the test oracle `csrc/oracle/ladder_x25519.c` (the former runtime ladder, a leg
-  of suite `oracle-x25519` beside Monocypher and the Haskell reference).
-- `bridge_ed25519.c`: the Ed25519 link probe (TODO M36E.1 replaces it).
+What remains here (since M36E.1, 2026-12-15, nothing here is in the library):
+- `fiat_25519_64.c`: role `test-oracle` in `csrc/PROVENANCE.tsv`, compiled only
+  into the test binary as the field code of `csrc/oracle/ladder_x25519.c` (the
+  former runtime ladder, a leg of suite `oracle-x25519` beside Monocypher and
+  the Haskell reference). TODO M36E.2a settles its origin.
+- M36E.1 removed `bridge_ed25519.c`, a cswap Ed25519 group law over this field
+  code that nothing called (the Ed25519 binding computed in Haskell; the
+  runtime Ed25519 is now HACL*'s `Hacl_Ed25519`), and `ffi_bridge.h`, a name
+  shim no file included.
 
 Genuine fiat-crypto, if vendored by `VENDORING.md` with its checksums, would be a
 differential oracle (TODO M36E.4); it is not in the tree.
@@ -84,8 +87,6 @@ The vendored files expose the following field element operations over GF(2^255-1
 | `fiat_25519_selectznz` | Constant-time conditional select |
 
 These are sufficient to implement the full X25519 scalar multiplication and
-Ed25519 sign/verify group law. The Haskell FFI bridge in `ffi_bridge.h` maps
-these names to the `umbravox_fe_*` namespace expected by the rest of this
-codebase.
+Ed25519 sign/verify group law; only the X25519 ladder oracle uses them.
 
 See `VENDORING.md` for exact fetch instructions.

@@ -5,8 +5,12 @@
 -- | Wycheproof-format test vector harness.
 --
 -- Loads AES-256-GCM, Ed25519, and X25519 test vectors from JSON files
--- under test/vectors/wycheproof/ and exercises the production crypto
--- implementations.  JSON parsing is hand-rolled (no aeson dependency).
+-- under test/vectors/wycheproof/.  These are local files in the Wycheproof
+-- format (generatorVersion umbravox-0.1: three or four RFC/NIST cases each),
+-- not upstream Wycheproof vectors (nix/oracles/wycheproof-pin.json); the
+-- vendored upstream corpus holds only ML-KEM and ML-DSA.  Ed25519 runs on the
+-- reference and on the runtime binding (M36E.1).  JSON parsing is
+-- hand-rolled (no aeson dependency).
 --
 -- Fails closed (UVX-SEC-001.11, audit M4): a missing file, an unparsable
 -- object, an unknown result string and an empty run are failures.
@@ -19,6 +23,7 @@ import Test.Util (hexDecode, hexEncode)
 import UmbraVox.Crypto.GCM (gcmEncrypt, gcmDecrypt)
 import qualified UmbraVox.Crypto.Generated.FFI.GCM as FFIGCM
 import UmbraVox.Crypto.Ed25519 (ed25519Verify)
+import qualified UmbraVox.Crypto.Generated.FFI.Ed25519Extended as Ed25519FFI
 import UmbraVox.Crypto.Curve25519 (x25519)
 
 ------------------------------------------------------------------------
@@ -281,21 +286,31 @@ runEddsaTest pkH obj = do
         mSig    = extractStr "sig" obj
         mResult = extractStr "result" obj
     case (mMsg, mSig, mResult) of
-        (Just msgH, Just sigH, Just res) ->
+        (Just msgH, Just sigH, Just res) -> do
             let pk  = hexDecode pkH
                 msg = hexDecode msgH
                 sig = hexDecode sigH
-                verified = ed25519Verify pk msg sig
-            in case res of
-                "valid" ->
-                    if verified
-                        then pure True
-                        else putStrLn ("  FAIL [Ed25519] tcId=" ++ tcId ++ " valid sig rejected") >> pure False
-                "invalid" ->
-                    if not verified
-                        then pure True
-                        else putStrLn ("  FAIL [Ed25519] tcId=" ++ tcId ++ " invalid sig accepted") >> pure False
-                _ -> putStrLn ("  FAIL [Ed25519] tcId=" ++ tcId ++ " unknown result=" ++ res) >> pure False
+                -- Two legs (M36E.1): the Haskell reference and the runtime
+                -- binding (HACL* Hacl_Ed25519 behind csrc/hacl/bridge_ed25519.c).
+                -- Each must give the vector's verdict on its own.
+                refOk = ed25519Verify pk msg sig
+            rtOk <- Ed25519FFI.ed25519Verify pk msg sig
+            let leg name verified = case res of
+                    "valid" ->
+                        if verified
+                            then pure True
+                            else putStrLn ("  FAIL [Ed25519/" ++ name ++ "] tcId=" ++ tcId
+                                           ++ " valid sig rejected") >> pure False
+                    "invalid" ->
+                        if not verified
+                            then pure True
+                            else putStrLn ("  FAIL [Ed25519/" ++ name ++ "] tcId=" ++ tcId
+                                           ++ " invalid sig accepted") >> pure False
+                    _ -> putStrLn ("  FAIL [Ed25519] tcId=" ++ tcId ++ " unknown result=" ++ res)
+                         >> pure False
+            a <- leg "reference" refOk
+            b <- leg "runtime" rtOk
+            pure (a && b)
         _ -> putStrLn ("  FAIL [Ed25519] could not parse test object") >> pure False
 
 ------------------------------------------------------------------------

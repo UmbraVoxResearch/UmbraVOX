@@ -10,8 +10,8 @@ the revision of 2026-12-14:
 - Owner decision D06-C (2026-12-15) supersedes D06-B for the production
   MVP: HACL*'s portable verified C is the MVP runtime of the primitives it
   covers, each with an independent non-HACL* oracle (TODO M36E.4; in place
-  for X25519 only, Monocypher) and HACL*'s proofs recorded as an upstream assumption (T10,
-  M36E.5: entries T10.1–T10.8 in the "Upstream assumptions" section of
+  for X25519 and Ed25519, Monocypher) and HACL*'s proofs recorded as an upstream assumption (T10,
+  M36E.5: entries T10.1–T10.9 in the "Upstream assumptions" section of
   `test/evidence/formal-proofs/ASSUMPTIONS.md`, enforced by `./uv check
   provenance`; entry review open); ML-KEM-768 runs portable mlkem-native C for
   the MVP (T13: memory safety proved by upstream CBMC, functional
@@ -29,7 +29,15 @@ the revision of 2026-12-14:
   ladder and the Haskell reference.  Finding: the former X25519 field code,
   `csrc/fiat/fiat_25519_64.c`, is not fiat-crypto output although documented
   as Coq-verified (origin `unverified` in the registry; TODO M36E.2a); the
-  rows above that counted it as verified field code are corrected.  Build,
+  rows above that counted it as verified field code are corrected.
+  M36E.1: Ed25519 runs `Hacl_Ed25519` behind `csrc/hacl/bridge_ed25519.c`
+  (small-order A and R refused before HACL*'s verification; ledger T10.9),
+  compared by `oracle-ed25519` with Monocypher and the Haskell reference;
+  The local Wycheproof-format EdDSA file (four RFC 8032 cases, not upstream
+  Wycheproof: `nix/oracles/wycheproof-pin.json`) runs on the runtime binding
+  too; upstream Wycheproof EdDSA is not vendored (TODO M36E.4).  Until then Ed25519 ran
+  the variable-time Haskell reference, and the CVE-1 regression test read
+  a C file nothing called; that test now checks the runtime binding.  Build,
   ISA gate and the affected suites pass in the dev VM; the clean full
   `./uv test` is open.
 - The F* gate's own run (`fstar-verify`, 2026-12-15) of the SHA-256 group:
@@ -50,7 +58,8 @@ the revision of 2026-12-14:
   (runtime)*).
 - Independent oracles written for the self-comparisons of audit finding
   M3, compiled into the test suite only (registry role `test-oracle`):
-  HACL* Ed25519 against the Haskell Ed25519; PQClean ML-KEM-768
+  HACL* Ed25519 against the Haskell Ed25519 (HACL* is the runtime Ed25519
+  since M36E.1, whose oracle is Monocypher); PQClean ML-KEM-768
   (202a8f96) against the Haskell ML-KEM-768 (`oracle-mlkem-pqclean`); the
   AES-256 block function against the extracted AES-256-GCM C and FIPS 197
   C.3. Not yet run in the VM: no evidence until they pass.

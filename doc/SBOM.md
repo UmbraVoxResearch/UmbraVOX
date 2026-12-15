@@ -44,7 +44,7 @@ These components end up in the final executable.
 | KaRaMeL krmllib | `csrc/krml/` | Apache-2.0 / MIT | Runtime of the extracted C; one component per C source with its SHA-256 |
 | CryptoGen C | `csrc/generated/*.c` | Apache-2.0 | Our generated C: only the files the library compiles (link-probe stubs); generated files compiled nowhere are not components |
 | HACL* (`hacl-star` 504c298) | `csrc/hacl/` | MIT | F*-verified crypto; `pkg:github/hacl-star/hacl-star@504c298` |
-| `unverified-fiat_25519_64` | `csrc/fiat/fiat_25519_64.c` | none asserted | Labelled fiat-crypto v0.0.9 but not its output (origin `unverified`, found 2026-12-15); listed under its own SHA-256, never as fiat-crypto; the Ed25519 link probe's field code, no runtime use since M36E.2 |
+| (none since M36E.1) | `csrc/fiat/fiat_25519_64.c` | none asserted | Not a component: compiled only into the test binary since M36E.1 (2026-12-15). Labelled fiat-crypto v0.0.9 but not its output (origin `unverified`); while linked it was listed as `unverified-fiat_25519_64` under its own SHA-256, never as fiat-crypto |
 | ct_helpers.h | `csrc/ct_helpers.h` | Apache-2.0 | Constant-time helpers (our code) |
 | constant_time.c | `csrc/constant_time.c` | Apache-2.0 | Constant-time comparisons (our code) |
 | secure_zero.c | `csrc/secure_zero.c` | Apache-2.0 | Secure memory zeroing (our code) |

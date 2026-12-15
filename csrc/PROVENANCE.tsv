@@ -45,8 +45,7 @@ csrc/krml/runtime/fstar_int32.c	krmllib	runtime	-	-	needed by the AES-256-GCM "n
 csrc/krml/runtime/fstar_uint32.c	krmllib	runtime	-	-	krmllib runtime
 csrc/krml/runtime/fstar_uint8.c	krmllib	runtime	-	-	krmllib runtime
 csrc/krml/runtime/prims.c	krmllib	runtime	-	-	krmllib runtime
-csrc/fiat/fiat_25519_64.c	unverified	link-probe	x25519	-	labelled fiat-crypto v0.0.9 output but not shown to be (found 2026-12-15, M36E.2): its functions are fiat_25519_mul/square where upstream's are carry_mul/carry_square, it has a hand-written mul64 helper and a hand fix of its carry propagation (29a6af86), fiat_25519_64.h calls itself a stub, and no checksum or upstream copy exists; runtime X25519 field code until M36E.2; now the field code of the Ed25519 link-probe bridge and of the test oracle csrc/oracle/ladder_x25519.c
-csrc/fiat/bridge_ed25519.c	own	link-probe	ed25519	-	Ed25519 computes in Haskell (VERIFIED-C section 1)
+csrc/fiat/fiat_25519_64.c	unverified	test-oracle	x25519	oracle-x25519	labelled fiat-crypto v0.0.9 output but not shown to be (found 2026-12-15, M36E.2): its functions are fiat_25519_mul/square where upstream's are carry_mul/carry_square, it has a hand-written mul64 helper and a hand fix of its carry propagation (29a6af86), fiat_25519_64.h calls itself a stub, and no checksum or upstream copy exists; the field code of the test oracle csrc/oracle/ladder_x25519.c, compiled only into the test binary since M36E.1 (it was X25519's runtime field arithmetic until M36E.2 and Ed25519's link probe until M36E.1); TODO M36E.2a
 csrc/hacl/bridge_sha512.c	own	runtime	sha512	-	interim (D06-B)
 csrc/hacl/bridge_chacha20.c	own	runtime	chacha20	-	interim (D06-B)
 csrc/hacl/bridge_chacha20poly1305.c	own	runtime	chacha20poly1305	-	interim (D06-C); portable Hacl_AEAD_Chacha20Poly1305 since M36E.3 (no EverCrypt dispatch)
@@ -68,12 +67,13 @@ csrc/hacl/Hacl_Chacha20.c	hacl	runtime	chacha20	-	interim
 csrc/hacl/Hacl_MAC_Poly1305.c	hacl	runtime	poly1305	-	interim
 csrc/hacl/Hacl_AEAD_Chacha20Poly1305.c	hacl	runtime	chacha20poly1305	-	interim
 csrc/hacl/Lib_Memzero0.c	hacl	runtime	-	-	secure zeroing for HACL*
-csrc/hacl/Hacl_Ed25519.c	hacl	test-oracle	ed25519	differential-fiat-vs-cryptogen	independent Ed25519 against the Haskell reference (M36D.ORACLE); test-suite c-sources only
+csrc/hacl/Hacl_Ed25519.c	hacl	runtime	ed25519	oracle-ed25519	interim (D06-C, M36E.1): the runtime Ed25519 behind csrc/hacl/bridge_ed25519.c; ledger T10.9; also compared with the Haskell reference by differential-fiat-vs-cryptogen
+csrc/hacl/bridge_ed25519.c	own	runtime	ed25519	oracle-ed25519	interim (D06-C, M36E.1): umbravox_ed25519_* over portable Hacl_Ed25519, plus the small-order refusal of A and R (M23.4.1); replaces the Haskell reference
 csrc/hacl/Hacl_Curve25519_51.c	hacl	runtime	x25519	oracle-x25519	interim (D06-C, M36E.2): the runtime X25519; also the field arithmetic of the Hacl_Ed25519.c test oracle
 csrc/hacl/Hacl_Hash_Base.c	hacl	unused	-	-	vendored, not needed by any compiled HACL* file
 csrc/generated/aes256.c	cryptogen	link-probe	aes256	-	AES-256 block computes in Haskell
 csrc/generated/dandelion.c	cryptogen	link-probe	dandelion	-	computes in Haskell
-csrc/generated/ed25519extended.c	cryptogen	link-probe	ed25519	-	Ed25519 computes in Haskell
+csrc/generated/ed25519extended.c	cryptogen	link-probe	ed25519	-	CryptoGen link probe; Ed25519 runs Hacl_Ed25519 through csrc/hacl/bridge_ed25519.c (M36E.1)
 csrc/generated/messageformat.c	cryptogen	link-probe	messageformat	-	computes in Haskell
 csrc/generated/mlkem768.c	cryptogen	unused	mlkem768	-	CryptoGen output; not compiled since T13 (mlkem-native runtime; the adapter defines mlkem768_link_probe); charter oracle leg (M36D.PROV)
 csrc/generated/networkprotocol.c	cryptogen	link-probe	networkprotocol	-	computes in Haskell
@@ -102,7 +102,8 @@ contrib/oracles/src/pqclean/crypto_kem/ml-kem-768/clean/verify.c	pqclean	test-or
 contrib/oracles/src/pqclean/common/fips202.c	pqclean	test-oracle	mlkem768	oracle-mlkem-pqclean	SHAKE/SHA-3 of the PQClean ML-KEM oracle
 csrc/oracle/pqclean_randombytes.c	own	test-oracle	mlkem768	oracle-mlkem-pqclean	aborts if called: the oracle tests use only the derand entry points
 csrc/oracle/ladder_x25519.c	own	test-oracle	x25519	oracle-x25519	the former runtime ladder (csrc/fiat/bridge_x25519.c until M36E.2) over the unverified csrc/fiat field code; a leg of the X25519 differential beside Monocypher
-contrib/oracles/src/monocypher/src/monocypher.c	monocypher	test-oracle	x25519	oracle-x25519	non-HACL* third-party X25519 oracle (D06-C C3): crypto_x25519, crypto_x25519_public_key
+contrib/oracles/src/monocypher/src/monocypher.c	monocypher	test-oracle	x25519	oracle-x25519	non-HACL* third-party X25519 oracle (D06-C C3): crypto_x25519, crypto_x25519_public_key; also the group and field code under monocypher-ed25519.c
+contrib/oracles/src/monocypher/src/optional/monocypher-ed25519.c	monocypher	test-oracle	ed25519	oracle-ed25519	non-HACL* third-party Ed25519 oracle (D06-C C3): crypto_ed25519_key_pair, _sign, _check (RFC 8032 with Monocypher's own SHA-512)
 csrc/mlkem-native/mlkem/src/compress.c	mlkem-native	runtime	mlkem768	oracle-mlkem-pqclean	T13 2026-12-15; also vectors-mlkem-kat on the runtime path
 csrc/mlkem-native/mlkem/src/indcpa.c	mlkem-native	runtime	mlkem768	oracle-mlkem-pqclean	T13 2026-12-15; also vectors-mlkem-kat on the runtime path
 csrc/mlkem-native/mlkem/src/kem.c	mlkem-native	runtime	mlkem768	oracle-mlkem-pqclean	T13 2026-12-15; also vectors-mlkem-kat on the runtime path

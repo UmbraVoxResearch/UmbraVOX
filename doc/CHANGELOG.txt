@@ -1,3 +1,24 @@
+Ed25519 on portable HACL* (M36E.1; 2026-12-15; UNRELEASED)
+- D06-C: the runtime Ed25519 is HACL*'s Hacl_Ed25519 behind the own adapter
+  csrc/hacl/bridge_ed25519.c, which refuses small-order public keys and R (M23.4.1)
+  before HACL*'s RFC 8032 verification; the generated FFI.Ed25519Extended calls it.
+  It replaces the variable-time Haskell reference (now an oracle). Ledger T10.9.
+- Oracle: Monocypher crypto_ed25519 (077a010, test binary only); suite oracle-ed25519
+  compares runtime, Monocypher and the reference (RFC 8032 TEST 1-3, random keys and
+  messages, malleability) and checks UmbraVOX's rules, including the identity-key
+  forgery that raw HACL* accepts. The local Wycheproof-format EdDSA file now runs on
+  the runtime binding too.
+- mvp-reachability: no shipped executable may import the Ed25519 or X25519 reference.
+- csrc/fiat leaves the library (bridge_ed25519.c and ffi_bridge.h removed; the field
+  file is test-only).
+- Fixes: the CVE-1 regression test read a C file nothing called, and now checks the
+  runtime binding; the RFC 8032 TEST 2 signature in test/vectors/rfc/ed25519-rfc8032.json
+  was corrupt (129 hex digits) and is corrected; ledger entry T10.8 named a fiat-crypto
+  oracle and a suite that do not exist.
+- Verified in the dev VM: build, oracle-ed25519 (81 checks) and the Ed25519 caller
+  suites (X3DH, PQXDH, Noise, sender keys, groups, DHT records, presence, identity,
+  Signal bridge). A clean full ./uv test is open.
+
 X25519 on portable HACL*; csrc/fiat is not fiat-crypto (M36E.2; 2026-12-15; UNRELEASED)
 - D06-C: the runtime X25519 is HACL*'s Hacl_Curve25519_51 behind the own adapter
   csrc/hacl/bridge_x25519.c (same umbravox_x25519 ABI); ledger entry T10.8.
