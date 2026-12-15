@@ -40,7 +40,10 @@ who copies the store file can test passphrases offline at hash speed. The
 store is only as strong as the passphrase: use at least six random diceware
 words or 20 random characters, never a reused or memorable phrase. The
 passphrase cannot be recovered; losing it loses the identity. The client
-prints this guidance before it creates a new store.
+prints this guidance before it creates a new store, and asks for a new
+store's passphrase twice: if the two entries differ it asks again, and after
+three mismatches it creates nothing and stops. A passphrase file is read
+once, so check its content before the first launch.
 
 | Variable | Meaning |
 |----------|---------|

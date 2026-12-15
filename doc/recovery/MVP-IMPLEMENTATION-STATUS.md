@@ -80,6 +80,15 @@ No entry is assurance by itself; the release gate is
   GHC warning (`cabalBuildStep`); Go tests run the step against a fake
   cabal (clean, warning, error); a real `./uv build` passed with it.  The
   builds of `./uv test`, `check` and `verify` are not covered (TODO).
+- **MVP-07 / M36E.10: confirm-twice passphrase on creation (2026-12-15).**
+  A new store's passphrase was read once, so a typo created a store no one
+  could open again.  `Startup.confirmNewPassphrase` reads it twice when the
+  store does not exist yet (interactive prompt only; a passphrase file is
+  read once), re-asks on a mismatch, and after three mismatches returns no
+  passphrase, which the strict profile refuses (fail closed).  The
+  comparison is `constantEq`.  **Verified (dev VM):** `identity-startup`
+  (equal, one mismatch, three mismatches, unreadable confirmation),
+  `app-startup`, `mvp-gate`, `identity-store` pass; no warnings.
 - **Finding (M40.71b): the reachability gate did not guard the AES, GCM and
   Poly1305 references.**  The shipped executables reach none of them (import
   closure computed), but nothing enforced it, although AGENTS.md forbids the

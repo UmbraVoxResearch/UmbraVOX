@@ -8,6 +8,7 @@ module UmbraVox.App.Startup
     , initializePersistentIdentityWith
     , defaultIdentityStorePath
     , identityStorePassphraseGuidance
+    , confirmNewPassphrase
     , addPersistentContact
     , removePersistentContact
     , markPersistentContactVerified
@@ -68,6 +69,7 @@ import UmbraVox.Crypto.KeyStore
     )
 import UmbraVox.Storage.Class (StorageHandle(..))
 import UmbraVox.Crypto.Random (randomBytes)
+import UmbraVox.Crypto.ConstantTime (constantEq)
 import UmbraVox.Crypto.SecureBytes (SecureBytes, fromByteString, toByteString)
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..), ikEd25519Secret)
 import UmbraVox.Chat.Contacts
@@ -263,8 +265,11 @@ initializePersistentIdentityWith cfg mPrompt = do
                 unlockOrCreateIdentity cfg path pw
             Nothing -> case mPrompt of
                 Just prompt -> do
+                    isNew <- not <$> doesFileExist path
                     noteNewStore path
-                    mPw <- prompt
+                    mPw <- if isNew
+                        then confirmNewPassphrase 3 prompt (hPutStrLn stderr)
+                        else prompt
                     case mPw of
                         Just pw -> unlockOrCreateIdentity cfg path pw
                         Nothing
@@ -288,6 +293,36 @@ identityStorePassphraseGuidance =
     , "  passphrase: at least six random diceware words or 20 random characters."
     , "  It cannot be recovered: losing it loses this identity."
     ]
+
+-- | Read the passphrase of a new identity store twice (MVP-07, TODO
+-- M36E.10): a typo at creation would lose the identity, since the store
+-- cannot be opened without the exact passphrase.  A mismatch asks again,
+-- up to @attempts@ times; then, like a prompt that gives no passphrase, it
+-- returns 'Nothing' (the strict profile fails closed).  Only the
+-- interactive prompt confirms; a passphrase file is read once.
+confirmNewPassphrase
+    :: Int -> IO (Maybe SecureBytes) -> (String -> IO ()) -> IO (Maybe SecureBytes)
+confirmNewPassphrase attempts prompt say
+    | attempts <= 0 = do
+        say "  Passphrases did not match; no identity store was created."
+        pure Nothing
+    | otherwise = do
+        mFirst <- prompt
+        case mFirst of
+            Nothing -> pure Nothing
+            Just first -> do
+                say "  Enter the same passphrase again to confirm."
+                mSecond <- prompt
+                case mSecond of
+                    Nothing -> pure Nothing
+                    Just second -> do
+                        a <- toByteString first
+                        b <- toByteString second
+                        if constantEq a b
+                            then pure (Just first)
+                            else do
+                                say "  The passphrases differ; enter it again."
+                                confirmNewPassphrase (attempts - 1) prompt say
 
 -- | Print 'identityStorePassphraseGuidance' when the store at @path@ does
 -- not exist yet, i.e. when the passphrase about to be read will create it.

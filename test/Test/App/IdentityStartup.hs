@@ -7,7 +7,7 @@
 module Test.App.IdentityStartup (runTests) where
 
 import Control.Exception (SomeException, try)
-import Data.IORef (readIORef)
+import Data.IORef (atomicModifyIORef', newIORef, readIORef)
 import Data.List (isInfixOf)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as C8
@@ -22,10 +22,12 @@ import System.Posix.Files
 import Test.Util (assertEq, getProjectTmpDir)
 import UmbraVox.App.Config (AppConfig(..))
 import UmbraVox.App.Startup
-    ( addPersistentContact, identityStorePassphraseGuidance, initializePersistentIdentity
+    ( addPersistentContact, confirmNewPassphrase, identityStorePassphraseGuidance
+    , initializePersistentIdentity
     , markPersistentContactVerified, newDefaultAppConfig
     , removePersistentContact )
 import UmbraVox.Chat.Contacts (contactCount, verifiedContacts)
+import UmbraVox.Crypto.SecureBytes (fromByteString, toByteString)
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
 import UmbraVox.Identity.Pin (InvEndpoint(..), identityFingerprint)
 import UmbraVox.Identity.Store (StoredContact(..), identityStoreContacts)
@@ -50,6 +52,7 @@ runTests = do
         , testContactPersistence storePath
         , testWrongPassphrase pwPath dir
         , testPassphraseGuidance
+        , testConfirmNewPassphrase
         ]) (cleanup dir)
     pure (and results)
   where
@@ -186,3 +189,31 @@ testPassphraseGuidance = do
     assertEq "passphrase guidance states weakness, choice and loss" True
         (has "offline" && has "copies the store file" && has "six random diceware words"
             && has "cannot be recovered")
+
+-- | MVP-07 / M36E.10: a new store's passphrase is read twice.  Equal
+-- entries give the passphrase; a mismatch asks again; three mismatches, an
+-- empty entry or an unreadable terminal give Nothing (fail closed).
+testConfirmNewPassphrase :: IO Bool
+testConfirmNewPassphrase = do
+    let run answers = do
+            ref <- newIORef answers
+            asked <- newIORef (0 :: Int)
+            let prompt = do
+                    atomicModifyIORef' asked (\n -> (n + 1, ()))
+                    next <- atomicModifyIORef' ref (\xs -> case xs of
+                        (x : rest) -> (rest, x)
+                        []         -> ([], Nothing))
+                    traverse (fromByteString . C8.pack) next
+            r <- confirmNewPassphrase 3 prompt (const (pure ()))
+            n <- readIORef asked
+            v <- traverse toByteString r
+            pure (v, n)
+    a <- run [Just "correct horse", Just "correct horse"]
+    t1 <- assertEq "equal entries accepted" (Just (C8.pack "correct horse"), 2) a
+    b <- run [Just "secret one", Just "secret 0ne", Just "secret one", Just "secret one"]
+    t2 <- assertEq "a mismatch asks again" (Just (C8.pack "secret one"), 4) b
+    c <- run (concat (replicate 3 [Just "aaaa", Just "bbbb"]) ++ [Just "aaaa", Just "aaaa"])
+    t3 <- assertEq "three mismatches give no passphrase" (Nothing, 6) c
+    d <- run [Just "only once", Nothing]
+    t4 <- assertEq "an unreadable confirmation gives no passphrase" (Nothing, 2) d
+    pure (and [t1, t2, t3, t4])

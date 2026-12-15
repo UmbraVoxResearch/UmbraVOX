@@ -317,8 +317,9 @@ M36E.MVP — before the production MVP (blocks R3)
        [x] client prints identityStorePassphraseGuidance before creating a store (prompt and
            passphrase-file paths); test in identity-startup
        [ ] the installed-client guide (MVP-07) carries the same text when it is written
-       [ ] confirm-twice entry on creation (a typo at creation loses the identity):
-           usability item for MVP-07, not yet specified anywhere
+       [x] confirm-twice entry on creation (a typo at creation loses the identity):
+           Startup.confirmNewPassphrase, interactive prompt only, three attempts then
+           fail closed; identity-startup testConfirmNewPassphrase; QUICKSTART (2026-12-15)
   [ ] Full ./uv test is not green (2026-12-15, after the T13 switch, run beside an F* job
        in a second worktree; the VM was cut off before the end, no status file):
        - failing since at least 2026-12-14 (before this work; same in the 12-14 runs):

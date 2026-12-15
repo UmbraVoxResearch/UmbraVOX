@@ -1,3 +1,8 @@
+A new identity store's passphrase is entered twice (MVP-07, M36E.10; 2026-12-15; UNRELEASED)
+- A typo when creating the store would have lost the identity. The client now asks for
+  the passphrase twice and re-asks on a mismatch; after three mismatches it creates
+  nothing.
+
 Zero compiler warnings on a full build; fail-closed traffic verifier; plugin resolver (M40.71b; 2026-12-15; UNRELEASED)
 - A full build printed about 350 warnings (earlier zero counts were incremental builds);
   each is fixed at its source, the generated ones through CryptoGen. A full build now
