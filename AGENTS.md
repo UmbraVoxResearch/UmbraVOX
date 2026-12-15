@@ -31,7 +31,7 @@ After ANY code change, verify it works:
 ```bash
 ./uv build                # Compiles in VM — catches build errors
 ./uv test                 # Runs tests in VM — catches regressions
-./uv check                # Runs lint/format/license/complexity/isa-baseline/generated-headers/extracted-drift/provenance gates
+./uv check                # Runs lint/format/license/complexity/isa-baseline/generated-headers/extracted-drift/provenance/workflows gates
 ```
 
 After infrastructure/nix changes, verify the full pipeline:
@@ -356,7 +356,7 @@ regardless of what the wrapper returned.
 ./uv vm signal run         # Boot Signal-Server runtime VM
 ./uv vm signal test        # Signal-Server integration test suite (Go, 687 lines)
 ./uv vm signal health      # Health-check Signal-Server
-./uv check               # Run lint/format/license/complexity/isa-baseline/generated-headers/extracted-drift/provenance gates
+./uv check               # Run lint/format/license/complexity/isa-baseline/generated-headers/extracted-drift/provenance/workflows gates
 ./uv check oracle-assurance   # liboqs x Wycheproof: outcome contract, sanitizers, fault controls
 ```
 

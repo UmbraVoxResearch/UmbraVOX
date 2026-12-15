@@ -32,7 +32,7 @@ jobs:
       # pinned Wycheproof corpus.  A failed vector, a sanitizer report, an
       # abnormal outcome or an open documented deviation fails this step;
       # nothing is advisory and nothing is skipped.
-      - name: Oracle assurance (liboqs x Wycheproof: outcomes, sanitizers, fault controls)
+      - name: "Oracle assurance (liboqs x Wycheproof: outcomes, sanitizers, fault controls)"
         run: ./uv check oracle-assurance
 
       - name: Core logic, crypto, protocol, chat
@@ -41,7 +41,7 @@ jobs:
       - name: SHA-256 test vector validation
         run: ./uv test integrity
 
-      - name: Generated C vs libsodium/HACL* oracle
+      - name: Differential tests (runtime C vs Haskell reference and HACL*)
         run: ./uv test differential
 
       - name: F* admit count, assume inventory, assurance matrix (32 specs)

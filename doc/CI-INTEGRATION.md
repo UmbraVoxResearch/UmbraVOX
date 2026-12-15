@@ -53,8 +53,16 @@ usermod -aG kvm <runner-user>
 
 ## GitHub Actions Setup
 
-The workflow files at `.github/workflows/ci-linux.yml` (release tags `vX.Y.Z` and manual runs only) and
-`.github/workflows/ci-nightly.yml` (Nightly) both use `runs-on: self-hosted`.
+Current state (2026-12-15): every workflow runs on a GitHub-hosted runner
+(`ubuntu-24.04`/`ubuntu-latest`, `macos-latest`, `windows-latest`); none uses
+`runs-on: self-hosted`.  `ci-linux`, `ci-macos` and `ci-windows` run for a
+release tag `vX.Y.Z` or by hand; `ci-nightly`, `ci-prerelease`, `release` and
+`builder-image` only by hand; `publish-seed` on `seed-upload-*` branches.
+`./uv check workflows` enforces these triggers and that every file parses.
+The hosted lanes cannot boot the dev VM (no KVM), so the nightly and
+pre-release lanes stop at their first step until a pinned, disposable
+KVM-capable runner exists (MVP-01).  The self-hosted procedure below is that
+target, not used by any workflow yet.
 
 ### Register a self-hosted runner
 

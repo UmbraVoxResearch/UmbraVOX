@@ -2801,4 +2801,13 @@ pass; a missing capability is a red gate, not a skip).
     commit 49f50221).**  `ci-linux`, `ci-macos` and `ci-windows` ran on
     every push to `main` and every pull request; they now run for a pushed
     `vX.Y.Z` tag or by hand.  Day-to-day checking is `./uv check` and
-    `./uv test` in the dev VM.
+    `./uv test` in the dev VM.  **Not complete with 49f50221 (found
+    2026-12-15 from the GitHub run list):** `ci-nightly.yml` had been
+    invalid YAML since 011f9ca1 (a step name with an unquoted ": "), and
+    GitHub records a failed run of an unreadable workflow on every push, so
+    every push to `main` still produced a failed run.  Quoted; all eight
+    workflow files parse; new gate `./uv check workflows` (part of
+    `./uv check`) refuses that failure class and any trigger other than
+    release tags, the seed-upload branches and manual dispatch (fault
+    controls: the original file, pull_request, schedule and a branch push
+    each fail it).

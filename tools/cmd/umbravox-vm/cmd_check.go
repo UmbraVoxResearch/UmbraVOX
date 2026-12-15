@@ -18,7 +18,7 @@ import (
 
 // runCheck handles: uv check [GATE] [--fix] [--direct]
 // Gates: lint, format, license, complexity, isa-baseline, generated-headers,
-// generated-drift, extracted-drift, provenance, assurance, oracle-assurance, pre-release, sbom
+// generated-drift, extracted-drift, provenance, workflows, assurance, oracle-assurance, pre-release, sbom
 // No arg = run all gates.
 // --direct is accepted as a no-op: check already runs on the host.
 // oracle-assurance runs in the dev VM (it builds the vendored liboqs).
@@ -56,6 +56,8 @@ func runCheck(args []string) int {
 			return checkExtractedDrift()
 		case "provenance":
 			return checkProvenance()
+		case "workflows":
+			return checkWorkflows()
 		case "assurance":
 			return checkAssurance()
 		case "oracle-assurance":
@@ -65,7 +67,7 @@ func runCheck(args []string) int {
 		case "sbom":
 			return checkSBOM()
 		default:
-			fmt.Fprintf(os.Stderr, "Unknown check gate: %s\nAvailable: lint, format, license, complexity, isa-baseline, generated-headers, generated-drift, extracted-drift, provenance, assurance, oracle-assurance, pre-release, sbom\n", gate)
+			fmt.Fprintf(os.Stderr, "Unknown check gate: %s\nAvailable: lint, format, license, complexity, isa-baseline, generated-headers, generated-drift, extracted-drift, provenance, workflows, assurance, oracle-assurance, pre-release, sbom\n", gate)
 			return 2
 		}
 	}
@@ -104,6 +106,11 @@ func runCheck(args []string) int {
 	// 2026-12-15 (M36D.PROV): every csrc source registered with its origin
 	// and role; fatal, like the drift gates.
 	if c := checkProvenance(); c != 0 {
+		code = c
+	}
+	// 2026-12-15: workflow files parse and trigger only on release tags,
+	// seed upload or by hand (an invalid file runs and fails on every push).
+	if c := checkWorkflows(); c != 0 {
 		code = c
 	}
 	if c := checkAssurance(); c != 0 {
