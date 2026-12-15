@@ -7,7 +7,10 @@ import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
 
 import Test.Util
-import UmbraVox.Crypto.Ed25519 (ed25519Sign, ed25519Verify, ed25519PublicKey, isSmallOrder)
+import Data.Maybe (isJust, isNothing)
+import UmbraVox.Crypto.Ed25519
+    ( ed25519Sign, ed25519Verify, ed25519PublicKey, isSmallOrder
+    , basepoint, decodePoint, encodeLEn, encodePoint, scalarMul )
 
 runTests :: IO Bool
 runTests = do
@@ -37,13 +40,21 @@ runTests = do
         , testSmallOrderAllPoints
         , testSmallOrderNormalPK
         ]
+    putStrLn "[Ed25519] Running x = 0 sign-bit decoding tests (RFC 8032 5.1.3 step 4)..."
+    zeroXResults <- sequence
+        [ testZeroXSignDecodeRejected
+        , testZeroXCanonicalDecodes
+        , testNonZeroXSignFlipDecodes
+        , testZeroXSignIdentityForgery
+        , testZeroXSignOrder2Forgery
+        ]
     putStrLn "[Ed25519] Running property/fuzz tests..."
     propResults <- sequence
         [ checkPropertyIO "sign-verify round-trip (100 random)" 100 propSignVerify
         , checkPropertyIO "wrong key rejects (100 random)" 100 propWrongKey
         , checkProperty "deterministic signing (100 random)" 100 propDeterminism
         ]
-    let results = katResults ++ edgeResults ++ smallOrderResults ++ propResults
+    let results = katResults ++ edgeResults ++ smallOrderResults ++ zeroXResults ++ propResults
         passed = length (filter id results)
         total  = length results
     putStrLn $ "[Ed25519] " ++ show passed ++ "/" ++ show total ++ " passed."
@@ -178,6 +189,65 @@ testSmallOrderNormalPK :: IO Bool
 testSmallOrderNormalPK =
     let pk = ed25519PublicKey sk1
     in assertEq "M23.4.1: normal pubkey not small-order" False (isSmallOrder pk)
+
+------------------------------------------------------------------------
+-- x = 0 with the sign bit set (RFC 8032 section 5.1.3, step 4)
+--
+-- Finding:  decodePoint accepted an encoding whose x-coordinate is 0 and
+--           whose sign bit is 1: adjustSign turned x = 0 into p, which is 0
+--           mod p.  RFC 8032 says decoding fails.  The two such encodings,
+--           01 00..00 80 (the identity) and ec ff..ff ff (the point (0, -1)
+--           of order 2), are not in the canonical small-order list.
+-- Vulnerability: the small-order rejection of M23.4.1 was bypassed.  With
+--           the public key 01 00..00 80, R = [s]B and S = s verify for every
+--           message (anyone can sign for that key); with ec ff..ff ff the same
+--           forgery verifies whenever the challenge k is even.
+-- Fix:     recoverXForDecode refuses x = 0 with the sign bit set.
+-- Verified: the tests below (the forgeries are rejected, the canonical
+--           encodings and the sign-flipped encoding of an ordinary point
+--           still decode).
+------------------------------------------------------------------------
+
+identitySignSet, order2SignSet :: ByteString
+identitySignSet = hexDecode "0100000000000000000000000000000000000000000000000000000000000080"
+order2SignSet   = hexDecode "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+
+-- | A signature that verifies under a public key decoding to the identity
+-- (or to (0, -1) when the challenge is even): R = [s]B, S = s.
+forgedSig :: ByteString
+forgedSig =
+    let s = 0x1234567890abcdef :: Integer
+    in encodePoint (scalarMul s basepoint) `BS.append` encodeLEn 32 s
+
+testZeroXSignDecodeRejected :: IO Bool
+testZeroXSignDecodeRejected =
+    assertEq "x = 0 with sign bit: decoding fails (both points)" True
+        (isNothing (decodePoint identitySignSet) && isNothing (decodePoint order2SignSet))
+
+testZeroXCanonicalDecodes :: IO Bool
+testZeroXCanonicalDecodes =
+    assertEq "x = 0 canonical encodings still decode" True
+        (isJust (decodePoint (hexDecode "0100000000000000000000000000000000000000000000000000000000000000"))
+         && isJust (decodePoint (hexDecode "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f")))
+
+testNonZeroXSignFlipDecodes :: IO Bool
+testNonZeroXSignFlipDecodes =
+    let pk = ed25519PublicKey sk1
+        flipped = BS.take 31 pk `BS.snoc` (BS.index pk 31 `xor` 0x80)
+    in assertEq "x /= 0 with the sign bit flipped decodes (the negated point)" True
+        (isJust (decodePoint flipped))
+
+testZeroXSignIdentityForgery :: IO Bool
+testZeroXSignIdentityForgery =
+    assertEq "forgery under 01..80 (identity, sign bit) rejected" False
+        (any (\m -> ed25519Verify identitySignSet m forgedSig)
+             [BS.empty, strToBS "test", strToBS "any message"])
+
+testZeroXSignOrder2Forgery :: IO Bool
+testZeroXSignOrder2Forgery =
+    assertEq "forgery under ec..ff ((0,-1), sign bit) rejected" False
+        (any (\m -> ed25519Verify order2SignSet m forgedSig)
+             [BS.pack [i] | i <- [0 .. 15]])
 
 ------------------------------------------------------------------------
 -- Property/fuzz tests

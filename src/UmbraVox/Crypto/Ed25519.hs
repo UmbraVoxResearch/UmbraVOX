@@ -231,8 +231,26 @@ adjustSign !xSign !x
 
 -- | Recover x-coordinate from y per RFC 8032 Section 5.1.3, returning
 -- the x value adjusted to match the given sign bit, or Nothing on failure.
+--
+-- RFC 8032 section 5.1.3, step 4: "If x = 0, and x_0 = 1, decoding fails."
+-- Finding (2026-12-15): this function returned adjustSign True 0 = p, which
+-- is 0 mod p, so 01 00..00 80 decoded to the identity and ec ff..ff ff to
+-- (0, -1).  Neither is in 'smallOrderPoints' (canonical encodings only), so
+-- the M23.4.1 rejection was bypassed: under the key 01 00..00 80, R = [s]B,
+-- S = s verified for every message.  Fix: x = 0 with the sign bit set fails.
+-- Tests: Test.Crypto.Ed25519, "x = 0 sign-bit decoding".
 recoverXForDecode :: Integer -> Bool -> Maybe Integer
 recoverXForDecode !y !xSign =
+    case recoverXRoot y of
+        Nothing -> Nothing
+        Just !x
+            | x == 0 && xSign -> Nothing
+            | otherwise       -> Just (adjustSign xSign x)
+
+-- | A square root x of (y^2 - 1) / (d y^2 + 1) mod p, reduced, if one exists
+-- (RFC 8032 section 5.1.3, step 3).
+recoverXRoot :: Integer -> Maybe Integer
+recoverXRoot !y =
     let !y2  = fMul y y
         !u   = fSub y2 1               -- u = y^2 - 1
         !v   = fAdd 1 (fMul curveD y2) -- v = d*y^2 + 1
@@ -242,13 +260,10 @@ recoverXForDecode !y !xSign =
         !x   = fMul (fMul u v3) (powMod uv7 ((p - 5) `div` 8) p)
         !vx2 = fMul v (fMul x x)
     in if vx2 == u `mod` p
-       then Just (adjustSign xSign x)
+       then Just x
        else if vx2 == (p - u) `mod` p
-            then let !x' = fMul x (powMod 2 ((p - 1) `div` 4) p)
-                 in Just (adjustSign xSign x')
-            else if u `mod` p == 0 && not xSign
-                 then Just 0
-                 else Nothing
+            then Just (fMul x (powMod 2 ((p - 1) `div` 4) p))
+            else Nothing
 
 -- | Decode a point from 32 bytes per RFC 8032 Section 5.1.3.
 decodePoint :: ByteString -> Maybe ExtPoint
