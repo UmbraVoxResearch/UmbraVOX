@@ -4,8 +4,8 @@
 > the first production milestone. D06-C (2026-12-15, superseding D06-B for
 > the MVP): HACL*'s portable verified C runs the primitives it covers until
 > our own extraction of each reaches parity after the MVP; ML-KEM-768 runs
-> portable mlkem-native C (T13); AES-256-GCM, SHA-256, VRF and scrypt are
-> our own five-stage chains before it. The goal of this charter, all twelve our own, is unchanged and
+> portable mlkem-native C (T13); AES-256-GCM and SHA-256 are our own
+> five-stage chains before it; VRF and scrypt follow after it (T14, T15). The goal of this charter, all twelve our own, is unchanged and
 > continues after the MVP (`recovery/OWNER-DECISIONS.md`, D06-C, D11).
 > No other third-party production crypto. Research-only interim
 > experiments described below are not release paths.
@@ -257,8 +257,8 @@ Twelve entries below. Historical M36B numbering differs from current TODO; use t
 
 The production MVP runs HACL*'s portable verified C for the primitives it covers
 mlkem-native's portable C for ML-KEM-768 (T13: memory safety proved,
-correctness tested), and our own extracted C for AES-256-GCM, SHA-256, VRF
-and scrypt.
+correctness tested), and our own extracted C for AES-256-GCM and SHA-256;
+VRF is unreachable in the MVP and scrypt follows it (T14, T15).
 After the MVP the mission of this charter continues unchanged: each primitive
 that runs third-party code is extracted from our own F* specifications and
 replaces it only at parity (constant-time property proved, three-way differential, outside

@@ -31,7 +31,7 @@ func runRelease(args []string) int {
 	if args[0] == "secure-mvp" {
 		log.Fail(tag, "BLOCKED: secure-mvp release gate is not satisfiable")
 		fmt.Println("Required before a production MVP candidate can be released:")
-		fmt.Println("  1. D06-C: AES-256-GCM, SHA-256, VRF and scrypt complete")
+		fmt.Println("  1. D06-C: AES-256-GCM and SHA-256 complete")
 		fmt.Println("     the five-stage extraction chain (F* pure spec, Low* equivalence/CT,")
 		fmt.Println("     KaRaMeL extraction, CryptoGen FFI, independent expert review); the")
 		fmt.Println("     other primitives run portable HACL* only (ML-KEM-768: portable")

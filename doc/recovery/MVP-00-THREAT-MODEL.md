@@ -20,7 +20,7 @@ The production MVP is a Linux x86-64 TUI client with:
 | Decentralized DHT discovery | D01-C+ | Untrusted peers; authenticated records; opaque lookup keys |
 | Private rendezvous (self-hosted or project opt-in) | D05-B | Untrusted service; invitation capability; opaque records |
 | Live relay fallback | D01-C+ | Authorized relay; opaque ciphertext; no offline mailbox |
-| Charter crypto extraction | D06-C (2026-12-15, supersedes D06-B for the MVP) | Build-time gate; own chains for AES-256-GCM, SHA-256, VRF, scrypt; portable mlkem-native for ML-KEM-768 (T13, correctness tested, not proved); portable HACL* only, with independent oracles, for the rest until own extraction reaches parity after the MVP; no other third-party production crypto |
+| Charter crypto extraction | D06-C (2026-12-15, supersedes D06-B for the MVP) | Build-time gate; own chains for AES-256-GCM, SHA-256 (VRF unreachable, scrypt after the MVP: T14, T15); portable mlkem-native for ML-KEM-768 (T13, correctness tested, not proved); portable HACL* only, with independent oracles, for the rest until own extraction reaches parity after the MVP; no other third-party production crypto |
 
 Non-goals for the MVP (excluded by MVP-03): peer exchange, offline mailbox,
 external bridge plugins, message history, portable export, attachments/media,
@@ -51,6 +51,7 @@ Each row names the threat, the control, and the evidence that must exist.
 |---|---|---|---|---|
 | A01 | Identity store ciphertext tampering / truncation | AES-256-GCM with AAD, strict envelope parser, size bounds | `identity-store` (tamper/truncate/oversize) | Implemented, test pending VM |
 | A02 | Wrong passphrase oracle | No plaintext marker; GCM tag is the only signal | `identity-store` (wrong passphrase) | Implemented, test pending VM |
+| A02b | Offline guessing of the passphrase from a copied store file | **Weak in the MVP (owner decision T15, 2026-12-15):** the wrapping key is one HKDF-SHA256 of the passphrase, with no work factor; a stolen store file can be attacked at HMAC-SHA256 speed. Mitigation in the MVP: passphrase guidance in the create/unlock dialogs and the documentation (TODO M36E.10). Closed after the MVP by scrypt with a store migration (M36E.BF.17) | `identity-store` (key derivation is the documented HKDF) | **Accepted known weakness for the MVP** |
 | A03 | Plaintext secret on disk | Secrets only inside AEAD payload; 0600 file, 0700 dir; atomic write | `identity-store` (noPlaintext, mode) | Implemented, test pending VM |
 | A04 | Identity substitution / pin mismatch | Fingerprint = SHA-256(domain ‖ Ed ‖ X); constant-time compare; hard-fail on change | `identity-pin`, `identity-store` | Implemented, test pending VM |
 | A05 | Invitation forgery / tamper | Ed25519-signed canonical invitation; strict decoder | `identity-pin` (tamper/bad name/URI) | Implemented, test pending VM |
@@ -73,7 +74,7 @@ Each row names the threat, the control, and the evidence that must exist.
 | A22 | Rendezvous enumeration / quota exhaustion | Opaque capability key, bounded keys/records, per-source rate limit | `rendezvous` (quota, rate limit, unknown key) | Implemented, test pending VM |
 | A23 | Strict-profile feature reachability | Runtime config gate + compile-time plugin gating | `build-profile`, `mvp-gate` | Implemented, test pending VM |
 | A24 | Downgrade to unverified trust mode | Strict profile rejects Swing/Promiscuous | `mvp-gate` | Implemented, test pending VM |
-| A25 | Interim/unsupported production crypto | D06-C gate: own chains × 5 stages (AES-256-GCM, SHA-256, VRF, scrypt); HACL* rows portable-only with a non-HACL* oracle and the T10 ledger entry; ML-KEM-768 on portable mlkem-native with PQClean and Haskell oracles and its ledger entries (T13: functional correctness by testing only, a weaker category stated as such); all 12 own after the MVP | `./uv check`, F*/Coq evidence | **BLOCKED** — VRF, scrypt not extracted; mlkem-native not yet vendored or linked; Ed25519 on the Haskell reference; EverCrypt still in the ChaCha20-Poly1305 path; stage 5 open for every chain |
+| A25 | Interim/unsupported production crypto | D06-C gate: own chains × 5 stages (AES-256-GCM, SHA-256); no reachable VRF (T14); HACL* rows portable-only with a non-HACL* oracle and the T10 ledger entry; ML-KEM-768 on portable mlkem-native with PQClean and Haskell oracles and its ledger entries (T13: functional correctness by testing only, a weaker category stated as such); all 12 own after the MVP | `./uv check`, F*/Coq evidence | **BLOCKED** — mlkem-native not yet vendored or linked; Ed25519 on the Haskell reference; EverCrypt still in the ChaCha20-Poly1305 path; stage 5 open for every chain |
 | A26 | Proof/implementation drift | Shared specs, generated C, differential oracles | `differential-oracle`, `./uv check` | Partial; D06-B pending |
 | A27 | Build/test outside VM / host store pollution | `./uv` VM-first enforcement; preflight logging | `./uv build`, `./uv test` logs | Enforced |
 | A28 | Release without independent review | AT-12 gate; AI cannot simulate review | `./uv release` (BLOCKED) | Enforced fail-closed |
@@ -116,7 +117,8 @@ digest. Until the binding exists, the corresponding gate is BLOCKED.
 1. **D06-C extraction is not complete.** No primitive has the full five-stage
    chain (F* pure spec, Low* equivalence/CT, KaRaMeL extraction, CryptoGen
    FFI, independent expert review): AES-256-GCM and SHA-256 have stages 1–4
-   without a constant-time proof, VRF and scrypt none; ML-KEM-768 is to run
+   without a constant-time proof; VRF and scrypt follow after the MVP (T14,
+   T15); ML-KEM-768 is to run
    third-party mlkem-native (T13), whose functional correctness is tested,
    not proved. Until the
    own chains are complete the production release gate is BLOCKED by
@@ -183,8 +185,8 @@ digest. Until the binding exists, the corresponding gate is BLOCKED.
    M40.86). The pure-Haskell `UmbraVox.Crypto.GCM` remains a
    differential oracle only and is **not** a production fallback. **What
    of this gap stays OPEN:** the other eleven charter primitives are not
-   extracted from our own specifications (D06-C: VRF and scrypt before the
-   MVP, the rest, ML-KEM-768 included, after it); constant time of the
+   extracted from our own specifications (D06-C: all of them after the MVP,
+   VRF and scrypt included, T14/T15); constant time of the
    extracted C is by construction and review, not a theorem; throughput
    is about 0.10 MB/s on the build host; the krmllib int32 runtime, the
    extraction, the compiler and the hand-written adapter are outside the

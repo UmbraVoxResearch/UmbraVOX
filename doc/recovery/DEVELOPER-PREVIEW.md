@@ -3,7 +3,7 @@
 > Owner decision D06-C (2026-12-15) replaces D06-B for the production MVP:
 > HACL*'s portable verified C runs the primitives it covers until our own
 > extraction replaces it after the MVP; ML-KEM-768 runs mlkem-native (T13);
-> AES-256-GCM, SHA-256, VRF and scrypt are our own chains before it
+> AES-256-GCM and SHA-256 are our own chains before it; VRF and scrypt after it
 > (`OWNER-DECISIONS.md`). References to D06-B below are as of the dates of
 > this record.
 

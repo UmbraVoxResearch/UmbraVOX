@@ -10,7 +10,7 @@ Recorded 2026-12-03, owner selections in the recovery conversation. D01-C was ex
 | D04-A | APPROVED | Live text only, memory-only conversations including group messages; no offline mailbox/history/session persistence. |
 | D05-B | APPROVED | Self-hostable private rendezvous and optional project-operated opt-in service; no public searchable directory. Service deployment requires separate ops acceptance. |
 | D06-B | SUPERSEDED 2026-12-15 by D06-C for the production MVP; its goal (all twelve our own) continues after MVP under D06-C and D11 | All twelve charter primitives complete five-stage proof-to-runtime chain and expert review BEFORE production MVP. No interim third-party production crypto exception. |
-| D06-C | APPROVED 2026-12-15 | HACL*-first to the production MVP, our own extraction of all twelve after it. Before MVP: HACL*'s portable verified C runs the primitives it covers; our own five-stage chain for AES-256-GCM and SHA-256 (in place), VRF and scrypt; ML-KEM-768 runs portable mlkem-native C (T13, same day). After MVP: our own extraction of every primitive, each replacing the third-party code only at parity. Conditions C1–C6, T10–T13 and record: section "D06-C" below. |
+| D06-C | APPROVED 2026-12-15 | HACL*-first to the production MVP, our own extraction of all twelve after it. Before MVP: HACL*'s portable verified C runs the primitives it covers; our own five-stage chain for AES-256-GCM and SHA-256 (in place); ML-KEM-768 runs portable mlkem-native C (T13, same day); VRF and scrypt after the MVP, VRF unreachable in it (T14) and the identity store unchanged until scrypt (T15). After MVP: our own extraction of every primitive, each replacing the third-party code only at parity. Conditions C1–C6, T10–T15 and record: section "D06-C" below. |
 | D07-A | APPROVED | Linux x86-64 terminal application first. Other original targets retained for future milestones. |
 | D08-A | APPROVED | Retain independently reviewed hybrid establishment and Double Ratchet. Corrections versioned; no implicit change in security properties. |
 | D09-A | APPROVED | Lean complementary system assurance, parallel development; not a new MVP release dependency by itself. Existing charter proofs required. |
@@ -86,9 +86,9 @@ after MVP so we can backfill and meet all original goals."*
 | SHA-512, ChaCha20, Poly1305, ChaCha20-Poly1305, Keccak/SHA-3, HMAC, HKDF | HACL* portable C (`Hacl_*`, hacl-star 504c298) | ours, at parity (C4) |
 | X25519 | HACL* `Hacl_Curve25519_51` (replaces the fiat-crypto field code) | ours, at parity |
 | Ed25519 | HACL* `Hacl_Ed25519`, **if** the compatibility check passes: RFC 8032 vectors, our strict verification rules (canonical encodings, small-order and malleability rejection as the protocol requires) and the extended-key use of VRF/stealth. If it fails, Ed25519 is our own extraction before MVP | ours, at parity |
-| VRF | ours, five-stage chain before MVP (C1) | ours |
+| VRF | not in the MVP: no caller, unreachable, enforced by a check (T14) | ours (M36B.11) |
 | ML-KEM-768 | mlkem-native portable C (`_ref`, upstream `d2cae2be`), T13: memory safety proved, functional correctness tested, recorded as a weaker assurance category | ours (M36B.12), at parity (C4) |
-| scrypt (T02) | ours before MVP (T02 unchanged) | ours |
+| scrypt (T02) | not in the MVP: the identity store keeps its HKDF-derived key (T15) | ours, with a store migration |
 
 Conditions (binding):
 
@@ -98,7 +98,9 @@ Conditions (binding):
   extraction. *Amended for ML-KEM-768 by T13 (owner, the same day): its MVP
   runtime is mlkem-native, whose portable C has the D3 check; VRF stays our
   own before the MVP; our own ML-KEM-768 extraction, with D3, moves to the
-  backfill.*
+  backfill.* *Amended for VRF by T14 (owner, the same day): VRF moves to
+  the backfill as well; C1 then requires no own chain beyond AES-256-GCM and
+  SHA-256 before the MVP.*
 - **C2.** HACL* runs only through its portable `Hacl_*` code: no EverCrypt
   dispatch, no cpuid selection, no vectorised variants (`*_Simd128`,
   `*_Simd256`, `*_Vec128`, `*_Vec256`), consistent with T09.
@@ -236,6 +238,50 @@ Binding:
   replaces it at parity (C4), as every other third-party primitive
   (owner direction; TODO M36E.BF.15).
 
+### T14 — VRF after the MVP (DECIDED 2026-12-15)
+
+Evidence: no runtime code calls VRF (only `UmbraVox.Crypto.VRF`, its
+generated wrapper and FFI module reference it); presence keys are
+HKDF-derived from a stealth scan key (`Network/Presence.hs`); the approved
+DHT direction (T03) prefers invitation-scoped opaque lookup with
+high-entropy capabilities; "VRF presence" is an R4b item (`POST-MVP.md`).
+Owner choice, from the agent's recommendation:
+
+- Our own VRF extraction (M36B.11, with the T11 interface over Ed25519 and
+  SHA-512) moves to the backfill.
+- The MVP ships no reachable VRF: no caller in any MVP code path, and a
+  check that fails if one appears (TODO M36E.9). The Haskell reference stays
+  a test oracle only.
+- The T11 interface work for VRF, and the T12 namespace change that its
+  Ed25519 bridging lemma requires, move with it; T12 still precedes the
+  vendoring of any HACL* F* file.
+
+### T15 — identity store protection for the MVP (DECIDED 2026-12-15)
+
+The owner asked whether scrypt could move after the MVP with the identity
+left unencrypted; the agent advised against plaintext (identity private
+key and verified contacts readable by anyone with the file; contrary to
+D03-B) and offered PBKDF2-HMAC-SHA256 or a generated 12-word passphrase.
+Owner choice: *"leave at AES-256-GCM for now and scrypt after MVP"*.
+
+- The MVP identity store stays as implemented: AES-256-GCM (our extracted
+  C) under a wrapping key derived from the passphrase by one HKDF-SHA256
+  Extract-then-Expand (`UmbraVox.Identity.Store.deriveStoreKey`). D03-B
+  (encrypted persistent identity) is met.
+- **Known weakness, accepted by the owner for the MVP and stated wherever
+  the store's protection is described:** the key derivation has no work
+  factor, so a copy of the store file can be attacked offline at the speed
+  of HMAC-SHA256; a weak passphrase gives little protection against theft
+  of the file. The T02 sentence "Until it lands, the HKDF derivation is a
+  known weakness that blocks the production MVP" is superseded by this
+  decision: it no longer blocks the MVP; it stays a known weakness until
+  scrypt lands.
+- After the MVP: scrypt (T02, our own chain, T11 interface over HMAC) with a
+  versioned store format and migration of existing stores (TODO
+  M36E.BF.17); then the weakness is closed.
+- Not chosen: plaintext; PBKDF2-HMAC-SHA256 (agent recommendation);
+  a generated 12-word passphrase; scrypt before the MVP.
+
 ## UVX-SEC-001 findings and T02 (DECIDED 2026-12-14)
 
 | ID | Status | Binding direction |
@@ -311,7 +357,9 @@ session that ran the wrapper gates on `011f9ca1`):
   measurements on the target hardware (T07), the store format version and
   migration of existing stores, and the review of scrypt as an additional
   primitive (MVP-CR-04). Until it lands, the HKDF derivation is a known
-  weakness that blocks the production MVP.
+  weakness that blocks the production MVP. *Superseded 2026-12-15 by T15:
+  scrypt moves after the MVP; the weakness stays recorded but no longer
+  blocks it.*
 - **Audit.** Order: the findings that can hide a real cryptographic
   failure first (M1, M2, M6), then M5, M7, M8 and M18, interleaved with
   the charter work.

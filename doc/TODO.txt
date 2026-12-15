@@ -4,7 +4,7 @@ Recovery priority: doc/SECURE-MVP.md and doc/recovery/EXECUTION-AND-ACCEPTANCE.m
 (core MVP-00–11 plus MVP-ID, MVP-NET, MVP-GRP and MVP-CR gates).
 Owner D01–D11 approved; follow T01–T08 technical decision register. DHT, groups,
 encrypted durable identity mandatory for MVP; cryptography per D06-C (2026-12-15):
-own extraction chains for AES-256-GCM, SHA-256, VRF, scrypt before MVP, portable
+own extraction chains for AES-256-GCM, SHA-256 before MVP (VRF, scrypt after: T14/T15), portable
 mlkem-native for ML-KEM-768 (T13), portable HACL* for the rest, each third-party one with
 independent oracles; all twelve own after MVP (M36E).
 DHT-NET:M24.4 is distinct from CI:M24.4. Continue all original goals after MVP
@@ -102,7 +102,7 @@ M36E.MVP — before the production MVP (blocks R3)
   [ ] M36E.5 T10 (b): HACL*'s proofs recorded as an upstream assumption in
        test/evidence/formal-proofs/ASSUMPTIONS.md, one entry per HACL* runtime primitive,
        evidence: the vendor check (vendored C = upstream 504c298); assurance-matrix rows.
-  [ ] M36E.6 T11: vendor the HACL* F* interface files that our VRF (Ed25519 group operations,
+  [ ] M36E.6 (after MVP since T14/T15, with VRF and scrypt; T12 first) T11: vendor the HACL* F* interface files that our VRF (Ed25519 group operations,
        SHA-512) and scrypt (HMAC-SHA256) Low* call, same pin, under the vendor check.
        Interface rule (owner, 2026-12-15): VRF and scrypt depend only on interface modules
        of ours stated in our specifications (Spec.Ed25519, Spec.SHA512, Spec.HMAC); the MVP
@@ -116,7 +116,7 @@ M36E.MVP — before the production MVP (blocks R3)
              our names) contain no file of the vendored HACL* tree; only the interface
              implementation may. The extracted C of VRF/scrypt does call Hacl_* during the
              MVP, through that implementation; the check is about proofs and sources
-  [ ] M36E.7 T12: all our F* modules into one namespace (UmbraVox.Spec.*, UmbraVox.Impl.*;
+  [ ] M36E.7 (after MVP with M36E.6, before any HACL* F* file is vendored) T12: all our F* modules into one namespace (UmbraVox.Spec.*, UmbraVox.Impl.*;
        37 + 13 modules), owner decision 2026-12-15. Before any HACL* F* file is vendored
        (M36E.6). Follows: every reference, verifiedImplModules / moduleRlimits /
        moduleTimeouts / seqExposingModules, scripts/fstar-extract.sh bundles, the extraction
@@ -141,9 +141,13 @@ M36E.MVP — before the production MVP (blocks R3)
              correctness by testing (not proved); constant time by design and valgrind only
        - [ ] provenance rows (origin mlkem-native), SBOM, assurance matrix row stating the
              weaker category, threat model A25
-  [ ] M36B.11 VRF (with the T11 interface): our own five-stage chain (C1)
-  [ ] MVP-CR-04 / T02 scrypt: our own five-stage chain
-  [ ] Stage 5 (outside review) of every own chain: AES-256-GCM, SHA-256, VRF, scrypt
+  [ ] M36E.9 T14: VRF unreachable in the MVP: no caller in any MVP code path, and a check that
+       fails if one appears (a module-import check over src/ outside UmbraVox.Crypto.VRF,
+       its generated wrapper and FFI module, plus no VRF symbol reached from main)
+  [ ] M36E.10 T15: the identity store's known weakness (single HKDF of the passphrase, fast
+       offline guessing of a stolen store file) stated in the threat model, the assurance
+       matrix, the user documentation and the unlock/create dialogs (passphrase guidance)
+  [ ] Stage 5 (outside review) of every own chain before the MVP: AES-256-GCM, SHA-256
        (owner; recorded open until done)
 
 M36E.BF — backfill after the MVP (owner requirement; parity rule C4, tracking rule C5)
@@ -166,8 +170,8 @@ M36E.BF — backfill after the MVP (owner requirement; parity rule C4, tracking 
   [ ] M36E.BF.10 VRF and scrypt moved from HACL*'s Ed25519/SHA-512/HMAC onto ours (T11):
                  our extraction implements the same interface modules; VRF and scrypt proofs
                  unchanged; any ledger entry for an unproved bridging lemma discharged
-  [ ] M36E.BF.11 constant-time proof of the MVP's own chains (SHA-256, AES-256-GCM, VRF,
-                 scrypt) if not reached before the MVP (M36D.CT)
+  [ ] M36E.BF.11 constant-time proof of the MVP's own chains (SHA-256, AES-256-GCM) if not
+                 reached before the MVP (M36D.CT), and of every backfill chain
   [ ] M36E.BF.12 T10 (a): re-verify the HACL* F* sources at the vendored pin in the dev VM
                  and check their KaRaMeL output equals the vendored C, for every HACL*
                  primitive still in the runtime
@@ -178,6 +182,9 @@ M36E.BF — backfill after the MVP (owner requirement; parity rule C4, tracking 
                  then the rest of POST-MVP.md (R4-R6)
   [ ] M36E.BF.15 ML-KEM-768        (M36B.12, with D3) replaces mlkem-native (T13; owner: "in
                  the end I want to use our own after MVP"); mlkem-native then a test oracle
+  [ ] M36E.BF.17 VRF (M36B.11, T14) and scrypt (T02/T15, with the versioned store format and
+                 migration of existing stores) as our own chains over the T11 interfaces;
+                 closes the identity store's offline-guessing weakness
   [ ] M36E.BF.16 CLOSING GATE — all crypto our own (owner, 2026-12-15: "make sure it's fully
                  documented we switch all crypto to our own after MVP"). Fails if any shipped
                  executable links third-party cryptographic code:
@@ -994,7 +1001,7 @@ See: doc/IMPLEMENTATION-PLAN.md, doc/PROJECT-CHARTER.md
 
 [ ] PHASE 5: Advanced Primitives (dev VM, after Phase 4 complete)
   [ ] M36B.10 AES-256-GCM: Vale evaluation + Impl.AES256GCM.Low.fst → csrc/extracted/aes256gcm.c
-  [ ] M36B.11 (before MVP, D06-C C1) VRF: Impl.VRF.Low.fst composing Ed25519 + SHA-512 (HACL*'s until BF.10, T11) → csrc/extracted/vrf.c
+  [ ] M36B.11 (after MVP, M36E.BF.17; T14) VRF: Impl.VRF.Low.fst composing Ed25519 + SHA-512 (HACL*'s until BF.10, T11) → csrc/extracted/vrf.c
   [ ] M36B.12 (after MVP, M36E.BF.15; T13) ML-KEM-768: Impl.MLKEM768.Low.fst (blocked on M37) → csrc/extracted/mlkem768.c
        ASSURANCE_PENDING until this completes; 8-16 person-weeks, pioneering work
 

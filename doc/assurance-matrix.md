@@ -13,8 +13,10 @@ the revision of 2026-12-14:
   in place) and HACL*'s proofs recorded as an upstream assumption (T10,
   M36E.5, not yet recorded); ML-KEM-768 runs portable mlkem-native C for
   the MVP (T13: memory safety proved by upstream CBMC, functional
-  correctness tested, not proved); AES-256-GCM, SHA-256, VRF and scrypt are
-  our own chains before the MVP; all twelve become our own after
+  correctness tested, not proved); AES-256-GCM and SHA-256 are our own
+  chains before the MVP; VRF (unreachable in the MVP) and scrypt move after
+  it (T14, T15; the MVP identity store keeps its HKDF-derived key, an
+  accepted known weakness against offline passphrase guessing); all twelve become our own after
   it, each at parity (M36E.BF). No level in this table changes by the
   decision: a level follows evidence.
 - The F* gate's own run (`fstar-verify`, 2026-12-15) of the SHA-256 group:

@@ -2577,8 +2577,9 @@ pass; a missing capability is a red gate, not a skip).
 ## Known open work
 
 1. D06-C extraction (BLOCKED; release gate; owner decision 2026-12-15, which
-   supersedes D06-B for the MVP). Before the MVP: the own chains for VRF
-   and scrypt; ML-KEM-768 on portable mlkem-native (T13, TODO M36E.8); the Ed25519 compatibility check and the switch to
+   supersedes D06-B for the MVP). Before the MVP: ML-KEM-768 on portable
+   mlkem-native (T13, TODO M36E.8); the check that VRF is unreachable (T14,
+   M36E.9); the identity store's known weakness stated (T15, M36E.10); the Ed25519 compatibility check and the switch to
    `Hacl_Ed25519` (or its own extraction); X25519 from fiat-crypto to
    `Hacl_Curve25519_51`; ChaCha20-Poly1305 off EverCrypt to the portable
    `Hacl_AEAD_Chacha20Poly1305`; a non-HACL* oracle suite for each HACL*
