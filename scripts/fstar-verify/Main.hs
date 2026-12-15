@@ -1,5 +1,6 @@
 module Main (main) where
 
+import Data.List (isInfixOf)
 import System.Directory (doesDirectoryExist, findExecutable)
 import System.Environment (getArgs, lookupEnv)
 import System.Exit (exitFailure, exitSuccess)
@@ -99,9 +100,9 @@ printResult ansi (Passed name) =
     putStrLn $ esc ansi "\x1b[32m" "[PASS]" ++ "  " ++ name
 printResult ansi (Failed name err) = do
     putStrLn $ esc ansi "\x1b[31m" "[FAIL]" ++ "  " ++ name
-    case firstUsefulLine err of
-        Just line -> putStrLn $ "        " ++ line
-        Nothing -> pure ()
+    mapM_ (putStrLn . ("        " ++)) (failureReport err)
+    putStrLn $ "        (full output: _output/fstar-verify-"
+        ++ map (\c -> if c == '.' then '_' else c) name ++ ".log in the F* directory)"
 printResult ansi (NotFound name) =
     putStrLn $ esc ansi "\x1b[31m" "[FAIL]" ++ "  " ++ name ++ " -- file not found"
 printResult ansi (TimedOut name secs) =
@@ -109,15 +110,27 @@ printResult ansi (TimedOut name secs) =
               ++ " -- exceeded its " ++ show secs
               ++ "s wall-clock bound (not verified)"
 
-firstUsefulLine :: String -> Maybe String
-firstUsefulLine =
-    firstNonEmpty . map strip . lines
+-- | The lines of a failed module's output that say why it failed.
+--
+-- Finding    2026-12-15 -- a [FAIL] printed only the first non-empty line
+--            of F*'s output; for Spec.SHA256 that was a Z3 start-up message
+--            ("Creating new z3proc ..."), so the reason for the failure
+--            was not in the gate's output, and the per-module log stays
+--            in the VM's workspace.
+-- Fix:       print every F* error with the lines that follow it (up to
+--            eight each, 80 lines in all); without an error line, the
+--            last 20 non-empty lines (a crash or a killed process).
+failureReport :: String -> [String]
+failureReport err
+    | null errs = lastN 20 nonEmpty
+    | otherwise = take 80 errs
   where
-    firstNonEmpty [] = Nothing
-    firstNonEmpty (x:xs)
-        | null x = firstNonEmpty xs
-        | otherwise = Just x
-    strip = reverse . dropWhile (== ' ') . reverse . dropWhile (== ' ')
+    ls = map stripEnd (lines err)
+    nonEmpty = filter (not . null) ls
+    errs = concat [ take 8 (drop i ls) | (i, l) <- zip [0 ..] ls, isErrorLine l ]
+    isErrorLine l = any (`isInfixOf` l) ["Error ", "(Error", "error:", "Fatal", "exception", "Unexpected"]
+    lastN n xs = drop (length xs - n) xs
+    stripEnd = reverse . dropWhile (`elem` (" \r" :: String)) . reverse
 
 resolveSpecDir :: IO FilePath
 resolveSpecDir = do
