@@ -248,7 +248,7 @@ func scanProvenance(root string) ([]cdxComp, error) {
 	var comps []cdxComp
 	vendored := map[string]bool{}
 	for _, r := range rows {
-		if r.Role == "unused" {
+		if r.Role == "unused" || r.Role == "test-oracle" { // not in a shipped executable
 			continue
 		}
 		switch r.Origin {

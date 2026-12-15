@@ -42,7 +42,8 @@ import UmbraVox.Crypto.MLKEM
     , mlkemKeyGen, mlkemEncaps, mlkemDecaps
     )
 
--- FFI wrappers (C codegen bridge -- delegates to reference until real C lands)
+-- FFI wrappers.  What each runs: doc/VERIFIED-C.md section 1.  FFI.AES256
+-- (the block function) still delegates to UmbraVox.Crypto.AES (TODO M36D.ORACLE).
 import qualified UmbraVox.Crypto.Generated.FFI.SHA256 as FFISHA256
 import qualified UmbraVox.Crypto.Generated.FFI.SHA512 as FFISHA512
 import qualified UmbraVox.Crypto.Generated.FFI.HMAC as FFIHMAC
@@ -52,6 +53,7 @@ import qualified UmbraVox.Crypto.Generated.FFI.Poly1305 as FFIPoly1305
 import qualified UmbraVox.Crypto.Generated.FFI.AES256 as FFIAES256
 import qualified UmbraVox.Crypto.Generated.FFI.Keccak as FFIKeccak
 import qualified UmbraVox.Crypto.Generated.FFI.X25519 as FFIX25519
+import qualified UmbraVox.Crypto.Generated.FFI.GCM as FFIGCM
 import Test.Util (requireJust)
 
 -- | Run all differential primitive tests.
@@ -551,7 +553,27 @@ testAES256FFICross = do
     r3 <- checkCross "AES-256" "roundtrip"
         (AES.aesDecrypt key (AES.aesEncrypt key block))
         (FFIAES256.aesDecrypt key (AES.aesEncrypt key block))
-    return (r1 && r2 && r3)
+    -- r1..r3 compare the same Haskell code (FFI.AES256 delegates to it), so
+    -- the result is also checked against the standard and against the
+    -- extracted AES-256-GCM C: with a 96-bit IV and a zero plaintext block
+    -- its ciphertext is E_K(IV || 00000002) (SP 800-38D 7.1).
+    r4 <- checkCross "AES-256" "encrypt = FIPS 197 C.3"
+        (hexToBS "8ea2b7ca516745bfeafc49904b496089")
+        (pure (AES.aesEncrypt key block))
+    let cases = [ (key, hexToBS "000000000000000000000000")
+                , (BS.replicate 32 0xff, hexToBS "cafebabefacedbaddecaf888")
+                , (BS.pack [0x5a + 7 * i | i <- [0 .. 31]], hexToBS "0102030405060708090a0b0c")
+                ]
+    r5 <- forM (zip [1 :: Int ..] cases) $ \(n, (k, iv)) -> do
+        let ctr = iv <> BS.pack [0, 0, 0, 2]
+        e <- checkCross "AES-256" ("encrypt = extracted GCM keystream #" ++ show n)
+                 (AES.aesEncrypt k ctr)
+                 (fst <$> FFIGCM.gcmEncrypt k iv BS.empty (BS.replicate 16 0))
+        d <- checkCross "AES-256" ("decrypt of extracted GCM keystream #" ++ show n)
+                 ctr
+                 (AES.aesDecrypt k . fst <$> FFIGCM.gcmEncrypt k iv BS.empty (BS.replicate 16 0))
+        pure (e && d)
+    return (r1 && r2 && r3 && r4 && and r5)
 
 -- ── Keccak/SHA-3 FFI cross-check ──────────────────────────────────
 

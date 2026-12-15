@@ -756,4 +756,20 @@ test-suite umbravox-test
   if !os(windows)
     build-depends:
       unix         >= 2.8   && < 2.11
+  -- Test-only oracles (2026-12-15, TODO M36D.ORACLE): third-party C compiled
+  -- into this test binary only, never into the library (csrc/PROVENANCE.tsv
+  -- role test-oracle; ./uv check provenance enforces it).  HACL* Ed25519
+  -- (with the Curve25519_51 field arithmetic it uses) is the independent
+  -- implementation the Ed25519 differential compares the Haskell reference
+  -- with; upstream 504c298 files, byte-identical.
+  if !flag(wasm) && !os(windows)
+    c-sources:
+      csrc/hacl/Hacl_Ed25519.c
+      csrc/hacl/Hacl_Curve25519_51.c
+    include-dirs:
+      csrc
+      csrc/hacl
+      csrc/krml
+    cc-options: -std=gnu11 -D_DEFAULT_SOURCE=1 -D_ISOC11_SOURCE=1 -fstack-protector-strong -D_FORTIFY_SOURCE=2 -Wformat -Wformat-security
+      -Wno-unused-function -Wno-unused-parameter
   ghc-options:      -threaded -rtsopts "-with-rtsopts=-N"

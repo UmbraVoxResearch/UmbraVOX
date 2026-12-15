@@ -150,15 +150,18 @@ sources; every gap is an open TODO item (M36D.PROV, M36D.ORACLE):
 | HMAC | HACL* | Haskell ref, RFC 4231 vectors | extracted C, CryptoGen C |
 | HKDF | HACL* | Haskell ref, RFC 5869 vectors | extracted C, CryptoGen C |
 | X25519 | fiat-crypto bridge | Haskell ref, RFC 7748 vectors | extracted C, CryptoGen C |
-| Ed25519 | Haskell ref | **none**: the "fiat-crypto vs CryptoGen" cross test compares the Haskell code with itself (`FFI.Ed25519Extended` calls `UmbraVox.Crypto.Ed25519`) | extracted C, CryptoGen C, an independent oracle |
+| Ed25519 | Haskell ref | HACL* Ed25519, compiled into the test suite only (`differential-fiat-vs-cryptogen`, `testEd25519HaclOracle`: public keys, signatures, verification both ways and tampered signatures, RFC 8032 keys and 300 random keys and messages); RFC 8032 vectors. The older "cross" test compares the Haskell code with itself (`FFI.Ed25519Extended` calls `UmbraVox.Crypto.Ed25519`) | extracted C, CryptoGen C |
 | AES-256-GCM | extracted C | Haskell ref, NIST SP 800-38D + CAVP, Wycheproof | CryptoGen C |
 | ML-KEM-768 | Haskell ref | pq-crystals traces (the trace files are missing: `differential-oracle` is red, M13) | extracted C, CryptoGen C, working traces |
 | VRF (ECVRF) | Haskell ref | RFC 9381 vectors only | extracted C, CryptoGen C, an independent implementation |
 
-The AES-256 block-cipher "reference vs codegen" cross test
-(`Differential/Primitives.hs` `testAES256FFICross`, `Differential.hs`) is the
-same kind of self-comparison (`FFI.AES256` calls `UmbraVox.Crypto.AES`), and it
-does not compare against the FIPS 197 C.3 ciphertext it quotes.
+The AES-256 block-cipher "reference vs codegen" cross tests
+(`Differential/Primitives.hs` `testAES256FFICross`, `Differential.hs`) compare
+`FFI.AES256` with `UmbraVox.Crypto.AES`, which it calls (a self-comparison).
+Since 2026-12-15 both also check the FIPS 197 C.3 ciphertext and compare the
+Haskell block function with the extracted AES-256-GCM C: with a 96-bit IV, the
+GCM ciphertext of a zero block is E_K(IV || 00000002), which the Haskell
+function must reproduce and decrypt (3 fixed and 200 random keys and IVs).
 
 ---
 

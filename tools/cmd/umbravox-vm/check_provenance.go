@@ -33,7 +33,7 @@ type provRow struct {
 var (
 	provOrigins = map[string]bool{"extracted": true, "adapter": true, "krmllib": true,
 		"cryptogen": true, "hacl": true, "fiat": true, "own": true, "unverified": true}
-	provRoles = map[string]bool{"runtime": true, "link-probe": true, "unused": true}
+	provRoles = map[string]bool{"runtime": true, "link-probe": true, "test-oracle": true, "unused": true}
 )
 
 func checkProvenance() int {
@@ -236,6 +236,18 @@ func provenanceProblems(root string) ([]string, error) {
 		case "runtime", "link-probe":
 			if !inLib {
 				problems = append(problems, fmt.Sprintf("%s:%d: %s has role %s but is not in the library's c-sources/asm-sources", provenancePath, r.Line, r.Path, r.Role))
+			}
+		case "test-oracle":
+			// Third-party or oracle C for tests: compiled by a test stanza,
+			// never by the library that the shipped executables link.
+			if inLib {
+				problems = append(problems, fmt.Sprintf("%s:%d: %s has role test-oracle but the library compiles it (an oracle must never reach the shipped executables)", provenancePath, r.Line, r.Path))
+			}
+			if !other[r.Path] {
+				problems = append(problems, fmt.Sprintf("%s:%d: %s has role test-oracle but no test stanza compiles it", provenancePath, r.Line, r.Path))
+			}
+			if r.Suite == "-" {
+				problems = append(problems, fmt.Sprintf("%s:%d: %s has role test-oracle but names no suite that uses it", provenancePath, r.Line, r.Path))
 			}
 		case "unused":
 			if inLib || other[r.Path] {

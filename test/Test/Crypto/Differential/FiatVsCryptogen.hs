@@ -16,18 +16,79 @@
 module Test.Crypto.Differential.FiatVsCryptogen (fiatVsCryptogenTests) where
 
 import qualified Data.ByteString as BS
+import Data.Bits (complementBit)
 import Data.ByteString (ByteString)
 import Data.Char (digitToInt, isHexDigit)
+import Data.Word (Word8, Word32)
+import Foreign.C.Types (CBool (..))
+import Foreign.Marshal.Alloc (allocaBytes)
+import Foreign.Ptr (Ptr, castPtr)
 import Numeric (showHex)
 
--- Haskell reference implementations (stand-in for fiat-crypto wiring
--- until M13.15.4-5 land; structural test scaffolding is live now)
+import Test.Util (checkPropertyIO, nextBytes, nextBytesRange, nextWord32)
+
+-- Haskell reference implementations.  What the FFI modules below run
+-- (doc/VERIFIED-C.md section 1): FFI.X25519 is the fiat-crypto C bridge,
+-- different code from UmbraVox.Crypto.Curve25519; FFI.Ed25519Extended calls
+-- UmbraVox.Crypto.Ed25519 itself, so its "cross" checks compare a module
+-- with itself.  The independent Ed25519 is HACL*'s, below (M36D.ORACLE).
 import qualified UmbraVox.Crypto.Ed25519 as Ed25519
 import qualified UmbraVox.Crypto.Curve25519 as X25519
 
--- CryptoGen FFI oracle
+-- CryptoGen FFI bindings
 import qualified UmbraVox.Crypto.Generated.FFI.Ed25519Extended as FFIEd25519
 import qualified UmbraVox.Crypto.Generated.FFI.X25519 as FFIX25519
+
+-- HACL* Ed25519 (504c298, csrc/hacl/Hacl_Ed25519.c), compiled into this test
+-- binary only (csrc/PROVENANCE.tsv role test-oracle): an implementation
+-- written and verified independently of UmbraVox.Crypto.Ed25519.
+foreign import ccall safe "Hacl_Ed25519_secret_to_public"
+    c_hacl_ed25519_secret_to_public :: Ptr Word8 -> Ptr Word8 -> IO ()
+
+foreign import ccall safe "Hacl_Ed25519_sign"
+    c_hacl_ed25519_sign :: Ptr Word8 -> Ptr Word8 -> Word32 -> Ptr Word8 -> IO ()
+
+foreign import ccall safe "Hacl_Ed25519_verify"
+    c_hacl_ed25519_verify :: Ptr Word8 -> Word32 -> Ptr Word8 -> Ptr Word8 -> IO CBool
+
+-- Inputs are copied (useAsCStringLen) so the C code never sees Haskell heap.
+haclPublicKey :: ByteString -> IO ByteString
+haclPublicKey sk
+    | BS.length sk /= 32 = ioError (userError "haclPublicKey: secret key must be 32 bytes")
+    | otherwise =
+        BS.useAsCStringLen sk $ \(skp, _) ->
+        allocaBytes 32 $ \out -> do
+            c_hacl_ed25519_secret_to_public out (castPtr skp)
+            BS.packCStringLen (castPtr out, 32)
+
+haclMsgLen :: ByteString -> IO Word32
+haclMsgLen m
+    | BS.length m > fromIntegral (maxBound :: Word32) =
+        ioError (userError "HACL* Ed25519: message longer than 2^32 - 1 bytes")
+    | otherwise = pure (fromIntegral (BS.length m))
+
+haclSign :: ByteString -> ByteString -> IO ByteString
+haclSign sk msg
+    | BS.length sk /= 32 = ioError (userError "haclSign: secret key must be 32 bytes")
+    | otherwise = do
+        n <- haclMsgLen msg
+        BS.useAsCStringLen sk $ \(skp, _) ->
+            BS.useAsCStringLen msg $ \(mp, _) ->
+            allocaBytes 64 $ \out -> do
+                c_hacl_ed25519_sign out (castPtr skp) n (castPtr mp)
+                BS.packCStringLen (castPtr out, 64)
+
+-- | False for a key or signature of the wrong length (as the reference).
+haclVerify :: ByteString -> ByteString -> ByteString -> IO Bool
+haclVerify pk msg sig
+    | BS.length pk /= 32 || BS.length sig /= 64 = pure False
+    | otherwise = do
+        n <- haclMsgLen msg
+        BS.useAsCStringLen pk $ \(pp, _) ->
+            BS.useAsCStringLen msg $ \(mp, _) ->
+            BS.useAsCStringLen sig $ \(sp, _) -> do
+                CBool r <- c_hacl_ed25519_verify (castPtr pp) n (castPtr mp) (castPtr sp)
+                pure (r /= 0)
 
 -- | Run all fiat-crypto vs CryptoGen differential tests.
 -- Returns True if all pass, False if any fail.
@@ -44,6 +105,7 @@ fiatVsCryptogenTests = do
     putStrLn "[FiatVsCryptogen] Phase 2: fiat-crypto vs CryptoGen FFI cross-check"
     phase2Results <- sequence
         [ testEd25519FFICross
+        , testEd25519HaclOracle
         , testX25519FFICross
         ]
     let allResults = phase1Results ++ phase2Results
@@ -241,7 +303,44 @@ testEd25519FFICross = do
     r6 <- checkBool "Ed25519/cross" "tv2-verify-ffi" ffiVerify2
     return (r1 && r2 && r3 && r4 && r5 && r6)
 
--- | Cross-check X25519 DH: Haskell reference (fiat-crypto stand-in)
+-- | Ed25519: the Haskell reference (which the runtime runs) against HACL*'s
+-- independent implementation.  Ed25519 is deterministic, so public keys and
+-- signatures must be equal byte for byte; each side must accept the other's
+-- signature, and both must reject the same tampered signature.
+testEd25519HaclOracle :: IO Bool
+testEd25519HaclOracle = do
+    putStrLn "  [Ed25519 oracle] Haskell reference vs HACL* (independent implementation)"
+    let rfc = [ ("tv1", hexToBS "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60", BS.empty)
+              , ("tv2", hexToBS "4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb", hexToBS "72")
+              ]
+    fixed <- mapM (\(name, sk, msg) -> do
+                      pkH <- haclPublicKey sk
+                      sigH <- haclSign sk msg
+                      a <- check "Ed25519/hacl" (name ++ "-pubkey") (Ed25519.ed25519PublicKey sk) pkH
+                      b <- check "Ed25519/hacl" (name ++ "-sign") (Ed25519.ed25519Sign sk msg) sigH
+                      pure (a && b)) rfc
+    random <- checkPropertyIO "Ed25519 reference = HACL* (keys, signatures, verification, tampering)" 300 $ \g0 -> do
+        let (sk, g1)  = nextBytes 32 g0
+            (msg, g2) = nextBytesRange 0 300 g1
+            (w, _)    = nextWord32 g2
+            pkR  = Ed25519.ed25519PublicKey sk
+            sigR = Ed25519.ed25519Sign sk msg
+            bad  = flipBit (fromIntegral (w `mod` 512)) sigR
+        pkH  <- haclPublicKey sk
+        sigH <- haclSign sk msg
+        hAcceptsR <- haclVerify pkR msg sigR
+        hRejectsBad <- not <$> haclVerify pkR msg bad
+        let rAcceptsH = Ed25519.ed25519Verify pkH msg sigH
+            rRejectsBad = not (Ed25519.ed25519Verify pkR msg bad)
+        pure (pkR == pkH && sigR == sigH && hAcceptsR && rAcceptsH && hRejectsBad && rRejectsBad)
+    pure (and fixed && random)
+  where
+    flipBit :: Int -> ByteString -> ByteString
+    flipBit i bs =
+        let (q, r) = i `divMod` 8
+        in BS.take q bs <> BS.singleton (complementBit (BS.index bs q) r) <> BS.drop (q + 1) bs
+
+-- | Cross-check X25519 DH: Haskell reference vs the FFI path (the fiat-crypto C bridge)
 -- vs CryptoGen FFI oracle, bit-exact on RFC 7748 vectors.
 testX25519FFICross :: IO Bool
 testX25519FFICross = do

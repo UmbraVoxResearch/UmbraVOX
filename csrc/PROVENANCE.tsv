@@ -18,6 +18,8 @@
 #              unverified  labelled third-party but not shown to be (see note)
 #   role       runtime     in the library, computes at runtime
 #              link-probe  in the library only for its <name>_link_probe; computes nothing used
+#              test-oracle compiled only into a test stanza as an independent oracle; never in
+#                          the library (so never in a shipped executable)
 #              unused      compiled nowhere (the note says why and what is planned)
 #   primitive  charter primitive or component, "-" for shared helpers
 #   suite      test suite exercising this code on the runtime path, "-" if none required
@@ -70,6 +72,8 @@ csrc/hacl/EverCrypt_AutoConfig2.c	hacl	runtime	-	-	cpuid gates of the dispatch
 csrc/hacl/EverCrypt_Cipher.c	hacl	runtime	-	-	EverCrypt support
 csrc/hacl/Lib_Memzero0.c	hacl	runtime	-	-	secure zeroing for HACL*
 csrc/hacl/cpuid-x86_64-linux.S	hacl	runtime	-	-	asm-sources, x86-64 Linux only
+csrc/hacl/Hacl_Ed25519.c	hacl	test-oracle	ed25519	differential-fiat-vs-cryptogen	independent Ed25519 against the Haskell reference (M36D.ORACLE); test-suite c-sources only
+csrc/hacl/Hacl_Curve25519_51.c	hacl	test-oracle	ed25519	differential-fiat-vs-cryptogen	field arithmetic of Hacl_Ed25519.c; not the runtime X25519 (fiat)
 csrc/hacl/Hacl_Hash_Base.c	hacl	unused	-	-	vendored, not needed by any compiled HACL* file
 csrc/generated/aes256.c	cryptogen	link-probe	aes256	-	AES-256 block computes in Haskell
 csrc/generated/dandelion.c	cryptogen	link-probe	dandelion	-	computes in Haskell

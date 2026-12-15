@@ -131,6 +131,13 @@ SHA-256 and AES-256-GCM run UmbraVOX's own extracted C (`csrc/extracted/`);
 HACL*'s `Hacl_Hash_SHA2_hash_256` is a test oracle for SHA-256
 (`Test.Crypto.Extracted.SHA256`).
 
+`Hacl_Ed25519.c` and `Hacl_Curve25519_51.c` (upstream, byte-identical) are
+test-only already (2026-12-15): role `test-oracle` in `csrc/PROVENANCE.tsv`,
+compiled by the test-suite stanza only, the independent Ed25519 of
+`differential-fiat-vs-cryptogen`.  `./uv check provenance` fails if the
+library compiles them; `scripts/check-isa-baseline.sh` fails if an executable
+other than `umbravox-test` holds their symbols.
+
 ## Differential oracle role
 
 Charter requirement: for each primitive, HACL* = CryptoGen oracle C

@@ -359,9 +359,32 @@ if [ -n "$gcm_o" ]; then
   fi
 fi
 
+# ---------------------------------------------------------------------------
+# 5. Test-only oracles (csrc/PROVENANCE.tsv role test-oracle, 2026-12-15).
+#    ./uv check provenance keeps their sources out of the library; this keeps
+#    their code out of every linked executable but the test suite.
+# ---------------------------------------------------------------------------
+echo "[isa-baseline] test-oracle C (HACL* Ed25519, Curve25519_51) only in umbravox-test"
+oracle_re=' [TtWw] (Hacl_Ed25519_|Hacl_Curve25519_51_)'
+intest=0
+testexe=0
+for x in $exes; do
+  syms=$(nm "$x" 2>/dev/null) || { say_fail "cannot read the symbol table of $x"; continue; }
+  if [ "$(basename "$x")" = umbravox-test ]; then
+    testexe=$((testexe+1))
+    echo "$syms" | grep -qE "$oracle_re" && intest=$((intest+1))
+  elif echo "$syms" | grep -qE "$oracle_re"; then
+    echo "$syms" | grep -E "$oracle_re" | head -3 | sed 's/^/        /'
+    say_fail "$x holds test-oracle code (HACL* Ed25519); oracles belong in umbravox-test only"
+  fi
+done
+if [ "$testexe" -gt 0 ] && [ "$intest" -ne "$testexe" ]; then
+  say_fail "umbravox-test does not hold the HACL* Ed25519 oracle the Ed25519 differential needs"
+fi
+
 if [ "$fail" -ne 0 ]; then
   echo "[isa-baseline] FAILED"
   exit 1
 fi
-echo "[isa-baseline] OK ($(echo "$objs" | wc -l) objects, $(echo "$exes" | wc -l) executables): AVX confined to runtime-gated translation units; AES-256-GCM and SHA-256 are the extracted portable C (no AES-NI, no SHA extensions, no cpuid, no recursion), AES-256-GCM in no executable next to the removed one; baseline elsewhere"
+echo "[isa-baseline] OK ($(echo "$objs" | wc -l) objects, $(echo "$exes" | wc -l) executables): AVX confined to runtime-gated translation units; AES-256-GCM and SHA-256 are the extracted portable C (no AES-NI, no SHA extensions, no cpuid, no recursion), AES-256-GCM in no executable next to the removed one; test oracles only in umbravox-test; baseline elsewhere"
 exit 0

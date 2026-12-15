@@ -253,7 +253,26 @@ testAES256Differential = do
     ffiDec <- FFIAES256.aesDecrypt key hsEnc
     r2 <- assertEq "AES-256 differential decrypt (FIPS 197)" hsDec ffiDec
 
-    pure (r1 && r2)
+    -- The two calls above run the same Haskell code (the FFI AES-256 block
+    -- function delegates to it; TODO M36D.ORACLE), so they are checked
+    -- against the standard and against different code as well.
+    r3 <- assertEq "AES-256 encrypt = FIPS 197 C.3 ciphertext" hsEnc
+              (hexDecode "8ea2b7ca516745bfeafc49904b496089")
+    r4 <- assertEq "AES-256 decrypt = FIPS 197 C.3 plaintext" hsDec block
+
+    -- Independent code: the extracted AES-256-GCM C.  With a 96-bit IV and
+    -- an all-zero plaintext block, its ciphertext is the first counter
+    -- block encrypted, E_K(IV || 00000002) (SP 800-38D 7.1), so the
+    -- Haskell block function must give the same 16 bytes for any key and
+    -- IV, and decrypt them back.
+    r5 <- checkPropertyIO "AES-256 block (Haskell) = extracted GCM keystream" 200 $ \g0 -> do
+        let (k, g1)  = nextBytes 32 g0
+            (iv, _)  = nextBytes 12 g1
+            ctr      = iv <> BS.pack [0, 0, 0, 2]
+        (ks, _) <- FFIGCM.gcmEncrypt k iv BS.empty (BS.replicate 16 0)
+        pure (AES.aesEncrypt k ctr == ks && AES.aesDecrypt k ks == ctr)
+
+    pure (r1 && r2 && r3 && r4 && r5)
 
 ------------------------------------------------------------------------
 -- AES-256-GCM differential: Haskell oracle vs the extracted implementation
