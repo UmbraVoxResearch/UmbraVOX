@@ -306,6 +306,7 @@ expectedModules =
     , "Spec.Poly1305"
     , "Spec.SHA256"
     , "Spec.SHA256.Refinement"
+    , "Spec.SHA256KAT"           -- SHA-256 known-answer tests (82efc197)
     , "Spec.SHA512"
     , "Spec.SenderKeys"
     , "Spec.SessionState"
@@ -328,6 +329,10 @@ expectedModules =
     , "Impl.AES256GCM.Low"       -- M40.83: verified cold (205 s, 59 queries)
     , "Impl.AES256GCM.GCM"       -- M40.84: verified cold (428 s, 59 queries)
     , "Impl.AES256GCM.Api"        -- M40.87: verified cold
+    , "Impl.SHA256.Core"         -- M36D: verified in the gate (2026-12-15)
+    , "Impl.SHA256.SpecAux"
+    , "Impl.SHA256.Low"
+    , "Impl.SHA256.Api"
     ]                            -- come after the specifications
 
 testDiscoverModules :: IO Bool

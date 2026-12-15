@@ -368,7 +368,7 @@ func checkLicense(fix bool) int {
 // which may exist only in the translation units reached through EverCrypt's
 // runtime cpuid gate.  The gate fails closed when no build objects exist.
 func checkISABaseline() int {
-	log.Info(tag, "Checking ISA baseline (AVX confined to runtime-gated units)...")
+	log.Info(tag, "Checking ISA baseline (SSE4.2 baseline: no AVX, no cpuid, T09 AES-GCM rules)...")
 	cmd := "bash scripts/check-isa-baseline.sh 2>&1"
 	if code := execInVM(cmd, qemu.ProfileDev, 20*time.Minute); code != 0 {
 		log.Fail(tag, "ISA baseline check failed")

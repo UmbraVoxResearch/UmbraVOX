@@ -95,7 +95,7 @@ QEMU is the only supported runtime hypervisor.
   ├── format                       Code formatting
   ├── license                      License headers
   ├── complexity                   Cyclomatic complexity (needs VM for binary)
-  ├── isa-baseline                 AVX confined to runtime-gated TUs (objects scanned in VM)
+  ├── isa-baseline                 SSE4.2 baseline: no AVX, no cpuid (objects scanned in VM)
   ├── generated-headers            CryptoGen marker in csrc/generated/
   ├── generated-drift              CryptoGen output == fresh run (report-only in the aggregate gate)
   ├── extracted-drift              csrc/extracted + csrc/krml == fresh KaRaMeL extraction (VM, fatal)

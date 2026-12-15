@@ -304,8 +304,8 @@ seqExposingModules :: [String]
 seqExposingModules =
     [ "Spec.AES256KAT"           -- whole-cipher known-answer tests by assert_norm
     , "Spec.GCMKAT"              -- GCM known-answer tests by assert_norm (M40.79)
-    , "Impl.AES256GCM.AES"       -- literal-index facts of the transform lemmas
     , "Spec.SHA256KAT"           -- SHA-256 known-answer tests by assert_norm
+    , "Impl.AES256GCM.AES"       -- literal-index facts of the transform lemmas
     ]
 
 -- | Flags for a module of 'seqExposingModules'; other modules keep their
