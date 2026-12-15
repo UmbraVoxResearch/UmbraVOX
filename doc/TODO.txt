@@ -75,6 +75,14 @@ Before the MVP (R3):
   [ ] M45.0 MVP profile excludes groups and rendezvous: no reachable path from the
        installed client's CLI, configuration, TUI or wire dispatch to group sessions,
        SenderKeys group messages or the rendezvous client/service; negative tests (AT-10)
+       [x] deferred features, typed gate, TUI menu/dialog/Ctrl+G/commands gated, startup
+           gate rejects rendezvous target and group state; Test.App.MVPScope
+       [x] ./uv test secure-mvp-strict: the strict profile compiled and tested (no lane did)
+       [x] secure-mvp-strict run green; every secure-mvp suite passes on the strict build
+           (2026-12-15, dev VM: status 0, 0 warnings, "1 of 1 test suites passed"; the
+           first run failed Test.BuildProfile "allowlist is the full enum", which asserted
+           the pre-S1/S2 invariant: now the exact set per profile, deferred set pinned)
+       [ ] installed-binary check (AT-10): the packaged strict client refuses the same paths
 After the MVP (R3.1), each with its full acceptance and review:
   [ ] M45.1 S1 live verified groups: T05 decision, MVP-GRP-01 (normative group state
        machine, reviewed), MVP-GRP-02 (authorized live groups, rekey, removal), group
@@ -100,6 +108,19 @@ also in doc/recovery/MVP-IMPLEMENTATION-STATUS.md ("Known open work", item 1),
 doc/recovery/POST-MVP.md (charter row) and doc/recovery/CRYPTO-EXTRACTION.md (C5).
 
 M36E.MVP — before the production MVP (blocks R3)
+  [ ] M36E.0 Ed25519 decoding of x = 0 with the sign bit (finding 2026-12-15).
+       RFC 8032 5.1.3 step 4: decoding fails.  UmbraVox.Crypto.Ed25519.decodePoint
+       accepted 01 00..00 80 (identity) and ec ff..ff ff ((0,-1)), bypassing the M23.4.1
+       small-order rejection (under 01..80, R = [s]B, S = s verified for every message).
+       [x] Haskell fix (recoverXForDecode refuses it) and regression tests in suite ed25519
+           (2ecb1729; suite ed25519 28/28 in the dev VM)
+       [ ] the same defect in Spec.Ed25519.decode_point (the x = 0 case falls into the
+           first branch, so the refusal branch is dead), and the false comment near
+           encode_decode_round_trip that says it fails: fix the spec, re-prove
+           encode_decode_round_trip (on-curve and x = 0 imply sign bit 0) and the
+           dependants (Spec.VRF, Spec.StealthAddress), F* gate run alone
+       [ ] HACL* Hacl_Ed25519 rejects it too (RFC behaviour): the M36E.1 compatibility
+           check includes these two encodings
   [ ] M36E.1 Ed25519 compatibility check of HACL* Hacl_Ed25519 (vendored as test oracle):
        RFC 8032 vectors; our verification rules (canonical point and scalar encodings,
        small-order and malleability rejection as the protocol requires); the extended-key
@@ -118,6 +139,11 @@ M36E.MVP — before the production MVP (blocks R3)
   [ ] M36E.5 T10 (b): HACL*'s proofs recorded as an upstream assumption in
        test/evidence/formal-proofs/ASSUMPTIONS.md, one entry per HACL* runtime primitive,
        evidence: the vendor check (vendored C = upstream 504c298); assurance-matrix rows.
+       [x] ASSUMPTIONS.md "Upstream assumptions": T10.1-T10.7 (HACL* runtime primitives) and
+           T13.1 (mlkem-native, the weaker category), status RECORDED, entry review open
+       [x] ./uv check provenance fails when a primitive with hacl/mlkem-native runtime C has no
+           entry there (fault control: deleting T10.6 is reported)
+       [ ] assurance-matrix rows naming these entries
   [ ] M36E.6 (after MVP since T14/T15, with VRF and scrypt; T12 first) T11: vendor the HACL* F* interface files that our VRF (Ed25519 group operations,
        SHA-512) and scrypt (HMAC-SHA256) Low* call, same pin, under the vendor check.
        Interface rule (owner, 2026-12-15): VRF and scrypt depend only on interface modules
@@ -145,24 +171,69 @@ M36E.MVP — before the production MVP (blocks R3)
              F* tree (contrib/oracles/src/hacl-star, any later one)
   [ ] M36E.8 T13: ML-KEM-768 runtime on mlkem-native portable C for the MVP (owner 2026-12-15;
        evaluation doc/recovery/ML-KEM-PROVIDER-EVALUATION.md)
-       - [ ] vendor mlkem-native_ml-kem-768_ref (upstream d2cae2be) into its own csrc/
+       Commit 3fd4c5d6 (2026-12-15); dev VM: build 0 warnings, mlkem 9/9, vectors-mlkem-kat,
+       oracle-mlkem-pqclean, isa-baseline (T13 line), generated-drift pass.
+       - [x] vendor mlkem-native_ml-kem-768_ref (upstream d2cae2be) into its own csrc/
              directory with a vendor check against upstream (as csrc/hacl), never compiled from
              the liboqs oracle tree; no assembly, no AVX, no dispatch; ISA-baseline rules
-       - [ ] its FIPS 202 dependency: portable code only (HACL* SHA-3 or mlkem-native's own
-             fips202, decided and recorded with evidence)
-       - [ ] FFI.MLKEM768 switched from the Haskell reference to it; the link probe removed
-       - [ ] oracles on the runtime path: FIPS 203 vectors, Wycheproof, byte-exact against
-             PQClean (oracle-mlkem-pqclean) and the Haskell reference; D3 negative tests
-       - [ ] ledger entries: upstream CBMC memory-safety proofs (T10-style); functional
-             correctness by testing (not proved); constant time by design and valgrind only
-       - [ ] provenance rows (origin mlkem-native), SBOM, assurance matrix row stating the
+             (csrc/mlkem-native, check_mlkem_vendor.go with fault controls, ISA T13 section)
+       - [x] its FIPS 202 dependency: portable code only: HACL* SHA-3 through
+             integration/umbravox/fips202_hacl.h (one Keccak in the runtime; recorded in
+             csrc/mlkem-native/README.md)
+       - [x] FFI.MLKEM768 switched from the Haskell reference to it; generated/mlkem768.c
+             (the link probe) compiled nowhere
+       - [x] oracles on the runtime path: Wycheproof (vectors-mlkem-kat, runtime and
+             reference), byte-exact against PQClean and the Haskell reference
+             (oracle-mlkem-pqclean); D3 negative tests at the boundary (lengths, hash check,
+             modulus check)
+       - [ ] NIST ACVP ML-KEM vectors on the runtime path (only the Wycheproof corpus today)
+       - [x] ledger entries: ASSUMPTIONS.md T13.1 (CBMC memory safety upstream; functional
+             correctness tested, not proved; constant time by design), entry review open
+       - [x] provenance rows (origin mlkem-native), SBOM, assurance matrix row stating the
              weaker category, threat model A25
-  [ ] M36E.9 T14: VRF unreachable in the MVP: no caller in any MVP code path, and a check that
+       - [ ] a clean full ./uv test on the switch (the 2026-12-15 run beside a second VM timed
+             out: see the full-test item below)
+       - [ ] owner review (charter stage 5)
+  [x] M36E.9 T14: VRF unreachable in the MVP (3793652d): no caller in any MVP code path, and a check that
        fails if one appears (a module-import check over src/ outside UmbraVox.Crypto.VRF,
        its generated wrapper and FFI module, plus no VRF symbol reached from main)
+       [x] ./uv check mvp-reachability: import closure of umbravox and umbravox-headless from
+           their cabal main modules (all CPP branches), fail-closed on a missing executable,
+           an empty closure or a stale module list; in the aggregate ./uv check; Go fault
+           controls; real-tree control (a planted import is reported with its chain)
+       [x] scripts/check-isa-baseline.sh section 6: no VRF symbol in the linked shipped
+           executables, umbravox-test as positive control of the pattern
+       [x] the isa-baseline run that shows section 6 passing (dev VM, 2026-12-15, OK)
   [ ] M36E.10 T15: the identity store's known weakness (single HKDF of the passphrase, fast
        offline guessing of a stolen store file) stated in the threat model, the assurance
        matrix, the user documentation and the unlock/create dialogs (passphrase guidance)
+       [x] threat model A02b; assurance-matrix header; QUICKSTART "Identity store passphrase"
+       [x] client prints identityStorePassphraseGuidance before creating a store (prompt and
+           passphrase-file paths); test in identity-startup
+       [ ] the installed-client guide (MVP-07) carries the same text when it is written
+       [ ] confirm-twice entry on creation (a typo at creation loses the identity):
+           usability item for MVP-07, not yet specified anywhere
+  [ ] Full ./uv test is not green (2026-12-15, after the T13 switch, run beside an F* job
+       in a second worktree; the VM was cut off before the end, no status file):
+       - failing since at least 2026-12-14 (before this work; same in the 12-14 runs):
+         tui-paths toolbar tests (bold/italic/color/link/emoji prompts, bold/italic wrapped
+         text), "menu down clamps at 3", and suites tui-paths and unicode exceeding 600 s
+       - failed in this run only: dht-transport (9 checks, every one a reply not received
+         in time), mvp-scope and chat-api exceeding 600 s; run alone in the same tree all
+         three pass (dht-transport 6/6, mvp-scope 12/12, chat-api 31/31).  Suspected cause:
+         two guests (10 + 9 GB) on the 23 GB host; to be shown by a full run with no
+         second VM, not assumed
+       - the run needs the whole matrix to finish inside its deadline: four 600 s
+         timeouts ate most of it
+  [ ] F* gate findings 2026-12-15 (SHA group run, then HMAC):
+       - Spec.SHA256 FAILS in the gate: Error 19 at Spec.SHA256.fst(714) — assert_norm
+         (Seq.index k_table 12 == 0x72be5d74ul), "unknown because (incomplete quantifiers)",
+         rlimit 300 used 2.85: Seq is not exposed in this module, so the normaliser leaves
+         Seq.index unreduced and indices 0..11 passed by chance. Fix candidate (same
+         statements): prove List.Tot.index k_table_list i by assert_norm and lift with
+         FStar.Seq.Properties.lemma_seq_of_list_index. Impl.SHA256.* rest on this module.
+       - Spec.SHA256KAT and Spec.HMAC TIMEOUT at 3600 s (partly with a second VM running;
+         rerun alone before concluding anything). Never raise the bound to pass.
   [ ] Stage 5 (outside review) of every own chain before the MVP: AES-256-GCM, SHA-256
        (owner; recorded open until done)
 

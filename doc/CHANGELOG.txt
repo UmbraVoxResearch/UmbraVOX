@@ -1,3 +1,38 @@
+MVP scope S1/S2, ML-KEM-768 on mlkem-native, upstream ledger (2026-12-15; UNRELEASED)
+- Scope S1/S2: live groups and the private rendezvous/project service are excluded
+  from the strict MVP profile (mvpDeferredFeatures): the TUI offers no group entry,
+  Ctrl+G and every group command refuse with the reason, and the startup gate refuses
+  a configured rendezvous or stored group state. Suite mvp-scope (profile-aware). New
+  lane ./uv test secure-mvp-strict builds and tests the strict profile in its own
+  build directory; no ./uv command compiled that profile before.
+- T14: ./uv check mvp-reachability fails when UmbraVox.Crypto.VRF or its generated
+  FFI modules are in the import closure of umbravox or umbravox-headless; the ISA gate
+  fails on a VRF symbol in either executable (umbravox-test is the positive control).
+- New identity store: the passphrase guidance (single fast hash, offline guessing of a
+  copied store, six diceware words) is printed before the store is created; also in
+  QUICKSTART.
+- T13: ML-KEM-768 runs mlkem-native's portable C (csrc/mlkem-native, upstream
+  d2cae2be, byte-identical, vendor check in ./uv check provenance), FIPS 202 on HACL*
+  SHA-3, behind an own adapter; the Haskell reference is now an oracle. Wycheproof runs
+  on the runtime binding and on the reference; oracle-mlkem-pqclean compares runtime =
+  PQClean = reference and checks the boundary (lengths, FIPS 203 hash and modulus
+  checks). csrc/generated/mlkem768.c is no longer compiled. Build, the ML-KEM suites,
+  isa-baseline and generated-drift pass in the dev VM; a clean full ./uv test is open.
+- ISA gate: an object whose source UmbraVox.cabal no longer lists is a leftover, like one
+  whose source is gone (it is linked nowhere).
+- Security: Ed25519 decodePoint accepted x = 0 with the sign bit set (RFC 8032 says
+  decoding fails), so 01 00..00 80 decoded to the identity and bypassed the M23.4.1
+  small-order rejection: under that public key R = [s]B, S = s verified for every
+  message. Fixed; regression tests in suite ed25519. The F* spec has the same defect
+  (TODO M36E.0).
+- T10/T13 upstream assumptions: ASSUMPTIONS.md entries T10.1-T10.7 (HACL* runtime
+  primitives) and T13.1 (mlkem-native, functional correctness tested only); ./uv check
+  provenance fails when such a primitive has no entry.
+- F* gate: fstar-verify prints the error lines of a failing module (it printed only
+  the last lines, so the Spec.SHA256 failure was invisible). Spec.SHA256 failed at
+  its round-constant check of index 12; its repair (explicit proofs, statements
+  unchanged) is in progress.
+
 FFI length guard, SHA-256 proofs, CI triggers (2026-12-15; UNRELEASED)
 - Security: every FFI wrapper of the C cryptography converted ByteString lengths to
   uint32_t with fromIntegral (wrapping modulo 2^32: an input of 2^32 + k bytes was

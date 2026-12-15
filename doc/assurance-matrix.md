@@ -11,7 +11,9 @@ the revision of 2026-12-14:
   MVP: HACL*'s portable verified C is the MVP runtime of the primitives it
   covers, each with an independent non-HACL* oracle (TODO M36E.4, not yet
   in place) and HACL*'s proofs recorded as an upstream assumption (T10,
-  M36E.5, not yet recorded); ML-KEM-768 runs portable mlkem-native C for
+  M36E.5: entries T10.1–T10.7 in the "Upstream assumptions" section of
+  `test/evidence/formal-proofs/ASSUMPTIONS.md`, enforced by `./uv check
+  provenance`; entry review open); ML-KEM-768 runs portable mlkem-native C for
   the MVP (T13: memory safety proved by upstream CBMC, functional
   correctness tested, not proved); AES-256-GCM and SHA-256 are our own
   chains before the MVP; VRF (unreachable in the MVP) and scrypt move after
@@ -21,9 +23,17 @@ the revision of 2026-12-14:
   decision: a level follows evidence.
 - The F* gate's own run (`fstar-verify`, 2026-12-15) of the SHA-256 group:
   `Impl.SHA256.Core`, `.SpecAux`, `.Low` and `.Api` PASS; `Spec.SHA256`
-  FAIL (its error was not in the gate's output; the reporting is being
-  corrected and the module re-run); `Spec.SHA256KAT` TIMEOUT at its 3600 s
-  bound. F* checks only the module it is given, so the four passes rest on
+  FAIL: Error 19 at line 714, the round-constant check of index 12
+  ("incomplete quantifiers": `FStar.Seq` is not exposed in this module, so
+  `assert_norm` on `Seq.index` was decided by Z3, by chance for indices
+  0–11). A repair is in progress (TODO "F* gate findings"): the 64 checks
+  and the next lemmas the gate then stopped at (`ch_all_ones`,
+  `ch_all_zeros`, `bsig0_zero`; F* stops at the first failing declaration)
+  are being given explicit proofs with unchanged statements, not yet
+  committed or passed; `Spec.SHA256KAT` TIMEOUT at its 3600 s
+  bound. `Spec.HMAC` and `Spec.HKDF` TIMEOUT at 3600 s in the same session,
+  partly while a second VM shared the host: to be re-run alone before any
+  conclusion; the bound is not raised. F* checks only the module it is given, so the four passes rest on
   the lemmas and refinements of `Spec.SHA256`, which the gate did not
   verify: the SHA-256 proof claim stays provisional (row *SHA-256
   (runtime)*).
@@ -122,6 +132,7 @@ assurance levels:
 | Crypto primitives | High | F* specs (50 modules in the gate: 37 specifications, 4 of them red, and 13 Low* implementation modules), Coq proofs (25 files, 670 Qed, 0 Admitted, 9 Axiom/Parameter; comments excluded, 2026-12-15), differential testing against HACL* and fiat-crypto (per-primitive coverage and gaps: `doc/VERIFIED-C.md` section 3; no libsodium is used) |
 | AES-256-GCM (runtime) | Medium | `csrc/extracted/Impl_AES256GCM_Api.c` (sha256 `9af40928…` in `csrc/extracted/MANIFEST.txt`) behind the adapter `aesgcm.c`. Own Low* implementation verified by the F* gate (nine modules; the complete GCM module cold: 510 queries, none failed). The extracted C is tested on the runtime path: NIST SP 800-38D, NIST CAVP (375 encryption and 375 decryption records), negative tests, a three-way differential with the Haskell implementation (M40.87). Not High: constant time of the C is by construction of the Low* code (a reviewed property, not a theorem) and no C-level constant-time gate exists; 25 "not Low*" declarations put krmllib's int32 runtime in the trusted computing base; the extraction, the C compiler and the adapter are not verified; throughput is about 0.10 MB/s in the build VM; no independent review (MVP-11) |
 | SHA-256 (runtime) | Medium (provisional) | `csrc/extracted/Impl_SHA256_Api.c` (sha256 `77bc264a…` in `csrc/extracted/MANIFEST.txt`) behind the adapter `sha256.c`. Own Low* implementation, `Impl.SHA256.Api.sha256` proved equal to `Spec.SHA256.sha256` (four modules, `Impl.SHA256.Core`, `.SpecAux`, `.Low`, `.Api`); checked with the F* gate's flags by a per-module runner (2026-12-15: 15, 43, 194 and 141 queries, none failed), then by the gate itself (`fstar-verify`, 2026-12-15, after the last change to `.Api`): the four `Impl.SHA256.*` modules PASS, but `Spec.SHA256` FAILS and `Spec.SHA256KAT` exceeds its 3600 s bound in the same run. The four passes rest on the lemmas and refinements of `Spec.SHA256`, so the proof claim stays provisional until `Spec.SHA256` passes in the gate. The extracted C is tested on the runtime path: FIPS 180-4 vectors (empty, "abc", 448 and 896 bits, one million "a"), every length 0 to 300 and 200 random lengths up to 70000 against both the Haskell implementation and HACL*, buffer and length-guard tests (`extracted-sha256`). Not High: as for AES-256-GCM, constant time is by construction (no secret-dependent branches or indices in the Low* code, not a theorem); the extraction, the C compiler and the adapter are not verified; no independent review (MVP-11) |
+| ML-KEM-768 (runtime) | Low (pending) | mlkem-native portable C (`csrc/mlkem-native/mlkem`, upstream d2cae2be, unmodified, vendor check in `./uv check provenance`) behind the adapter `csrc/mlkem-native/integration/umbravox/mlkem768.c`, FIPS 202 from HACL* SHA-3 (decision T13, 2026-12-15). Upstream CBMC proves memory and type safety; functional correctness is tested, not proved (ledger T13.1). Tests on the runtime path: `vectors-mlkem-kat` (Wycheproof) and `oracle-mlkem-pqclean` (runtime = PQClean = Haskell reference, boundary cases), both passing in the dev VM (2026-12-15), with `./uv check isa-baseline` (entry points resolve to mlkem-native) and `generated-drift`. The level stays Low until a clean full `./uv test` on the switch, the T13.1 ledger review and the owner's review (TODO M36E.8). Replaced by our own extraction after the MVP (M36E.BF.15) |
 | Constant-time C | High | Generated by CryptoGen from .spec files, ct_helpers.h branchless ops, quality gate enforced; the extracted AES-256-GCM is kept free of crypto-extension instructions, cpuid probes and recursion by the ISA gate (its constant-time property: see the row above) |
 | Key management | High | SecureBytes (M15.3): mlock'd, pinned, zero-on-finalize for all 15 secret key fields |
 | Protocol (X3DH/DR) | Medium | F* specs with 34 active assume vals (ledger `test/evidence/formal-proofs/ASSUMPTIONS.md`; 12 more are discharged by Coq proofs and kept as `assume val` in F*), cross-referenced with RFCs |

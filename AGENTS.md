@@ -36,7 +36,7 @@ After ANY code change, verify it works:
 ```bash
 ./uv build                # Compiles in VM — catches build errors
 ./uv test                 # Runs tests in VM — catches regressions
-./uv check                # Runs lint/format/license/complexity/isa-baseline/generated-headers/extracted-drift/provenance/workflows gates
+./uv check                # Runs lint/format/license/complexity/isa-baseline/generated-headers/extracted-drift/provenance/workflows/mvp-reachability gates
 ```
 
 After infrastructure/nix changes, verify the full pipeline:
@@ -392,7 +392,7 @@ regardless of what the wrapper returned.
 ./uv vm signal run         # Boot Signal-Server runtime VM
 ./uv vm signal test        # Signal-Server integration test suite (Go, 687 lines)
 ./uv vm signal health      # Health-check Signal-Server
-./uv check               # Run lint/format/license/complexity/isa-baseline/generated-headers/extracted-drift/provenance/workflows gates
+./uv check               # Run lint/format/license/complexity/isa-baseline/generated-headers/extracted-drift/provenance/workflows/mvp-reachability gates
 ./uv check oracle-assurance   # liboqs x Wycheproof: outcome contract, sanitizers, fault controls
 ```
 
@@ -455,7 +455,7 @@ app/codegen/Specs/*.spec  →  app/codegen/CryptoGen.hs  →  csrc/generated/*.c
 - `./uv build` always runs codegen before compilation (assurance)
 - CryptoGen is UmbraVOX's own generator (since 2026-05-05). Its FFI modules
   are the Haskell binding of every primitive, whatever C runs underneath
-- Its C is **not** the runtime implementation of any primitive: twelve
+- Its C is **not** the runtime implementation of any primitive: eleven
   generated files are compiled only as link-probe stubs, and the C of the
   hash/MAC/stream primitives is compiled nowhere. Under the charter it is
   the middle leg of the three-way differential (extracted C = CryptoGen C =
@@ -565,6 +565,8 @@ scripts/                       VM orchestration + test scripts
 ./uv test core                        # deterministic core suite
 ./uv test tcp                         # real localhost TCP end-to-end
 ./uv test soak                        # longer stress suite
+./uv test secure-mvp                  # MVP capability gate (development build)
+./uv test secure-mvp-strict           # same gate on the strict mvp-profile build (own build dir)
 ```
 
 ## Coq Proofs

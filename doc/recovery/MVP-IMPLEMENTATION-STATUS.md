@@ -21,6 +21,23 @@ No entry is assurance by itself; the release gate is
   before any listener or storage backend starts; exits fail-closed.
 - `src/UmbraVox/App/Startup.hs`: discovery defaults off in the strict
   profile.
+- Scope reduction S1/S2 (owner, 2026-12-15; TODO M45.0): groups and the
+  private/project rendezvous service are deferred features
+  (`mvpDeferredFeatures`), outside the allowlist and in the exclusion list
+  with the reason "follows the first MVP in release R3.1". The typed gate
+  `mvpFeatureGate` hides the group items of the Prefs menu and the group
+  choice of the New Conversation dialog, refuses Ctrl+G, and guards every
+  group command in `runRuntimeCommand`; `MVPGate` rejects a configured
+  rendezvous target (`UMBRAVOX_RENDEZVOUS`) and any group state at startup.
+  Test: `Test.App.MVPScope` (suite `mvp-scope`, in the secure-mvp,
+  recovery and network groups), profile-aware in both directions.
+- `./uv test secure-mvp-strict` (new): builds with `+mvp-profile` in its own
+  build directory (`dist-newstyle/mvp-profile`) and runs the secure-mvp
+  group, so the strict branch of every profile-aware test is exercised.
+  Before it, no `./uv` command compiled the strict profile at all; the
+  profile tests had only ever run their development branch. Its first runs
+  (2026-12-15, commit 0160ba40): green (status 0, 0 warnings) once
+  `Test.BuildProfile` stopped asserting the pre-S1/S2 allowlist.
 
 ### MVP-ID-01/02 — identity, pins, contacts, encrypted store
 - `src/UmbraVox/Identity/Pin.hs` (new): full fingerprint
