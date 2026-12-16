@@ -8,7 +8,7 @@ documents it points to. It is a map, not evidence: evidence lives in
 `doc/recovery/MVP-IMPLEMENTATION-STATUS.md`, `doc/TODO.txt`,
 `doc/assurance-matrix.md` and the commit messages.
 
-Last updated: 2026-12-16 02:30 (this file's commit).
+Last updated: 2026-12-16 02:50 (this file's commit).
 
 ## 0. Read first, in this order
 
@@ -114,6 +114,12 @@ Done today (see `MVP-IMPLEMENTATION-STATUS.md` for evidence):
     read, and PL-018 bounds each wait at 10 s;
   - `dht-transport` read a 200 ms timeout as "no response"; it now asserts
     the server's close.
+- **`./uv check` on 6de8c947 (2026-12-16 02:48 UTC): every gate passed**
+  (lint, format, license, complexity, ISA baseline with 467 objects and 10
+  executables, generated headers and drift, extracted drift, provenance,
+  workflows, MVP reachability, assurance, SBOM); oracle assurance "PASS
+  WITH ACCEPTED DEVIATIONS" (12 documented deviations, never passes; the
+  D1 warning).
 - **Committed with it:** shards (`test/shards.txt`, deadlines from the
   measured times), DHT bootstrap from DNS TXT
   (`UMBRAVOX_DHT_BOOTSTRAP_DNS`, suite `dht-dns-bootstrap`), the F\* gate
@@ -150,25 +156,25 @@ In progress, **not committed**:
 ## 3. Next, in order
 
 1. **D5:** three clean `./uv test required` runs, alone (180 min each; the
-   one-process lane, where the stalls showed). Never raise the 600 s bound
-   or change RTS options for it.
-2. **`./uv check`** on the committed tree.
-3. **M36E.0:** `Spec.Ed25519` through the gate, alone, with the
+   one-process lane, where the stalls showed), started 2026-12-16 02:49 UTC
+   one after another (logs `build/test-tmp/req1..3/`). Never raise the
+   600 s bound or change RTS options for it.
+2. **M36E.0:** `Spec.Ed25519` through the gate, alone, with the
    `encode_point` change (`.t09-scratch/fgate-ed.sh`: build,
    `tools-fstar-verify`, then the gate on that module; the summary must show
    the new MVP and post-MVP lines); then `Spec.StealthAddress`. `Spec.VRF`
    follows, but as post-MVP.
-4. **Spec.SHA256KAT:** run the diagnostic (section 4); repair the slow
+3. **Spec.SHA256KAT:** run the diagnostic (section 4); repair the slow
    piece without changing any statement; then the gate alone.
-5. **The rest of the gate:** `Spec.HMAC` and `Spec.HKDF`, each alone; then
+4. **The rest of the gate:** `Spec.HMAC` and `Spec.HKDF`, each alone; then
    `Spec.ChaCha20`, `Spec.ChaChaPoly` and `Spec.Ed25519Extended`.
-6. **MVP-09 adversarial integration on built clients:** AT-05 LAN, AT-06
+5. **MVP-09 adversarial integration on built clients:** AT-05 LAN, AT-06
    manual endpoint, AT-07 NAT/relay, AT-13 multi-node DHT, AT-16
    journeys.
-7. **Release packaging** (`./uv release secure-mvp`, blocked by design until
+6. **Release packaging** (`./uv release secure-mvp`, blocked by design until
    its gates pass). Then the installed-package AT-10 probe and AT-11 (two
    reproducible builds, a signed manifest, SBOM and NOTICE).
-8. **Smaller items:**
+7. **Smaller items:**
    - the installed-client guide (MVP-07, with the T15 passphrase text);
    - PcapVerify's entropy measure (TODO M40.71b);
    - the warning check for the builds of `./uv test`, `check` and `verify`.
