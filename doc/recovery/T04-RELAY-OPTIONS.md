@@ -298,6 +298,10 @@ are in all three (owner decision 2026-12-16).
   Dandelion++ on publication.
 - **Private:** relay only, nothing published to or looked up in the DHT;
   contacts learn the relay from the invitation or over a session.
+- **Relay selection through the DHT, contacts only:** a verified contact
+  who relays says so in the encrypted presence record it publishes for
+  you; your client may pick among those relays.  It never picks from
+  relays advertised publicly by strangers (that is package 2).
 - **No public relays, no Tor.**
 - **Residual risk:** the relay sees addresses, timing and who talks to
   whom; a network observer can correlate at the relay; two users with no
