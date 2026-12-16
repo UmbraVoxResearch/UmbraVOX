@@ -2221,6 +2221,7 @@ let decode_encode_le_round_trip n =
   decode_encode_le_aux 32 n;
   assert (decode_le (encode_le_32 n) == n % pow2 (8 * 32));
   assert_norm (8 * 32 = 256);
+  FStar.Math.Lemmas.small_mod n (pow2 256);  (* TODO M36E.0 *)
   assert (n % pow2 256 == n)
 
 (** -------------------------------------------------------------------- **)
@@ -2454,6 +2455,7 @@ let sign_s_round_trip sk msg =
   assert_norm (group_order < pow2 256);
   assert (s < group_order);
   assert (s < pow2 256);
+  FStar.Math.Lemmas.small_mod s (pow2 256);  (* TODO M36E.0 *)
   assert (s % pow2 256 == s)
 #pop-options
 
@@ -2759,6 +2761,37 @@ let fsqr_fmul a b =
     v * xn^2 == u where u = yn^2 - 1, v = d*yn^2 + 1.
     Specifically: -xn^2 + yn^2 = 1 + d*xn^2*yn^2
     rearranges to: yn^2 - 1 = xn^2 + d*xn^2*yn^2 = xn^2*(1 + d*yn^2) *)
+val poly_vx2 : dc:int -> x:int -> y:int
+  -> Lemma ((1 + dc * y) * x + 1 == x + (1 + dc * (x * y)))
+let poly_vx2 dc x y = ()
+
+(** From y - x = 1 + dc x y (mod p): (1 + dc y) x = y - 1 (mod p). *)
+val vx2_core : dc:felem -> x:felem -> y:felem
+  -> Lemma (requires fsub y x == fadd 1 (fmul dc (fmul x y)))
+           (ensures fmul (fadd 1 (fmul dc y)) x == fsub y 1)
+#push-options "--fuel 0 --ifuel 0 --z3rlimit 100"
+let vx2_core dc x y =
+  felem_small x; felem_small y; felem_small dc; felem_small 1;
+  (* left side: ((1 + dc y) x) % prime *)
+  lift_fmul dc y;
+  lift_fadd 1 (dc * y);
+  lift_fmul (1 + dc * y) x;
+  (* hypothesis: (y - x) % prime == (1 + dc (x y)) % prime *)
+  lift_fsub y x;
+  lift_fmul x y;
+  lift_fmul dc (x * y);
+  lift_fadd 1 (dc * (x * y));
+  (* right side: (y - 1) % prime *)
+  lift_fsub y 1;
+  (* ((1 + dc y) x + 1) % prime == (x + (1 + dc (x y))) % prime
+                              == (x + (y - x)) % prime == y *)
+  poly_vx2 dc x y;
+  FStar.Math.Lemmas.lemma_mod_add_distr x (1 + dc * (x * y)) prime;
+  FStar.Math.Lemmas.lemma_mod_add_distr x (y - x) prime;
+  (* subtract 1 on both sides *)
+  FStar.Math.Lemmas.lemma_mod_add_distr (0 - 1) ((1 + dc * y) * x + 1) prime
+#pop-options
+
 val on_curve_implies_vx2_eq_u : xn:felem -> yn:felem
   -> Lemma (requires on_curve xn yn == true)
            (ensures (let u = fsub (fsqr yn) 1 in
@@ -2781,14 +2814,82 @@ let on_curve_implies_vx2_eq_u xn yn =
      => y2 - x2 == 1 + d*x2*y2 (mod p)
      => y2 - 1 == x2 + d*x2*y2 (mod p)
      => y2 - 1 == x2*(1 + d*y2) (mod p) *)
-  (* This is a modular arithmetic identity; with sufficient z3rlimit Z3 should handle it *)
-  FStar.Math.Lemmas.lemma_mod_mul_distr_l (1 + (curve_d * y2 % prime) % prime) (x2) prime;
-  FStar.Math.Lemmas.lemma_mod_mul_distr_r 1 (curve_d * y2 % prime) prime;
-  FStar.Math.Lemmas.lemma_mod_mul_distr_r curve_d y2 prime;
-  FStar.Math.Lemmas.lemma_mod_mul_distr_l x2 y2 prime;
-  FStar.Math.Lemmas.lemma_mod_mul_distr_r curve_d (x2 * y2) prime;
-  FStar.Math.Lemmas.lemma_mod_plus_distr_l 1 (curve_d * (x2 * y2) % prime) prime;
-  FStar.Math.Lemmas.lemma_mod_plus_distr_r 1 (curve_d * (x2 * y2)) prime
+  (* TODO M36E.0 (F* survey 2026-12-16): left to Z3 with the mod lemmas
+     below in one context, this goal did not finish in 2 minutes; it is
+     now vx2_core, over an abstract constant. *)
+  vx2_core curve_d x2 y2
+#pop-options
+
+(** Congruence steps mod prime (TODO M36E.0). *)
+val mod_mul_congr : a:int -> b:int -> c:int
+  -> Lemma (requires a % prime == b % prime) (ensures (a * c) % prime == (b * c) % prime)
+let mod_mul_congr a b c =
+  FStar.Math.Lemmas.lemma_mod_mul_distr_l a c prime;
+  FStar.Math.Lemmas.lemma_mod_mul_distr_l b c prime
+
+val mod_add_congr : a:int -> b:int -> c:int
+  -> Lemma (requires a % prime == b % prime) (ensures (a + c) % prime == (b + c) % prime)
+let mod_add_congr a b c =
+  FStar.Math.Lemmas.lemma_mod_add_distr c a prime;
+  FStar.Math.Lemmas.lemma_mod_add_distr c b prime
+
+val mod_sq_congr : a:int -> b:int
+  -> Lemma (requires a % prime == b % prime) (ensures (a * a) % prime == (b * b) % prime)
+let mod_sq_congr a b =
+  FStar.Math.Lemmas.lemma_mod_mul_distr_l a a prime;
+  FStar.Math.Lemmas.lemma_mod_mul_distr_r (a % prime) a prime;
+  FStar.Math.Lemmas.lemma_mod_mul_distr_l b b prime;
+  FStar.Math.Lemmas.lemma_mod_mul_distr_r (b % prime) b prime
+
+val mod_sq_one : a:int
+  -> Lemma (requires a % prime == 1) (ensures (a * a) % prime == 1)
+let mod_sq_one a =
+  FStar.Math.Lemmas.lemma_mod_mul_distr_l a a prime
+
+val poly_a1 : x:int -> y:int -> w:int
+  -> Lemma ((y * w) * (y * w) - (x * w) * (x * w) == (y * y - x * x) * (w * w))
+let poly_a1 x y w = ()
+
+val poly_a2 : z:int -> t:int -> w:int -> d:int
+  -> Lemma ((z * z + d * (t * t)) * (w * w) == (z * w) * (z * w) + d * ((w * t) * (w * t)))
+let poly_a2 z t w d = ()
+
+val poly_b1 : x:int -> y:int -> w:int -> d:int
+  -> Lemma (1 + d * (((x * w) * (x * w)) * ((y * w) * (y * w)))
+            == 1 + ((x * y) * (x * y)) * (d * ((w * w) * (w * w))))
+let poly_b1 x y w d = ()
+
+val poly_b2 : z:int -> t:int -> w:int -> d:int
+  -> Lemma (((t * z) * (t * z)) * (d * ((w * w) * (w * w)))
+            == ((z * w) * (z * w)) * (d * ((w * t) * (w * t))))
+let poly_b2 z t w d = ()
+
+(** Affine curve equation from the projective one, as integer congruences:
+    with z w = 1, t z = x y and y^2 - x^2 = z^2 + d t^2 (all mod prime),
+    (y w)^2 - (x w)^2 = 1 + d (x w)^2 (y w)^2 (mod prime). *)
+val affine_core : x:int -> y:int -> z:int -> t:int -> w:int -> d:int
+  -> Lemma (requires (z * w) % prime == 1 /\
+                     (t * z) % prime == (x * y) % prime /\
+                     (y * y - x * x) % prime == (z * z + d * (t * t)) % prime)
+           (ensures ((y * w) * (y * w) - (x * w) * (x * w)) % prime
+                    == (1 + d * (((x * w) * (x * w)) * ((y * w) * (y * w)))) % prime)
+#push-options "--fuel 0 --ifuel 0 --z3rlimit 100"
+let affine_core x y z t w d =
+  let k = (w * t) * (w * t) in
+  FStar.Math.Lemmas.small_mod 1 prime;
+  (* left side == (1 + d k) % prime *)
+  poly_a1 x y w;
+  mod_mul_congr (y * y - x * x) (z * z + d * (t * t)) (w * w);
+  poly_a2 z t w d;
+  mod_sq_one (z * w);
+  mod_add_congr ((z * w) * (z * w)) 1 (d * k);
+  (* right side == (1 + d k) % prime *)
+  poly_b1 x y w d;
+  mod_sq_congr (x * y) (t * z);
+  mod_mul_congr ((x * y) * (x * y)) ((t * z) * (t * z)) (d * ((w * w) * (w * w)));
+  poly_b2 z t w d;
+  mod_mul_congr ((z * w) * (z * w)) 1 (d * k);
+  mod_add_congr (((x * y) * (x * y)) * (d * ((w * w) * (w * w)))) (d * k) 1
 #pop-options
 
 (** Helper: on_curve_ext implies on_curve for the affine projection.
@@ -2800,57 +2901,41 @@ val on_curve_ext_implies_on_curve_affine : pt:ext_point
                      let xn = fmul x zi in
                      let yn = fmul y zi in
                      on_curve xn yn == true))
-#push-options "--fuel 0 --ifuel 0 --z3rlimit 2000"
+(* TODO M36E.0 (F* survey 2026-12-16): the earlier body ended by leaving
+   the whole derivation to Z3 and did not finish in 2 minutes.  Now: the
+   hypotheses and the goal are lifted to integer congruences (lift lemmas)
+   and affine_core derives the goal from them step by step. *)
+#push-options "--fuel 0 --ifuel 0 --z3rlimit 300 --split_queries always"
 let on_curve_ext_implies_on_curve_affine pt =
   let (x, y, z, t) = pt in
-  let zi = finv z in
-  let xn = fmul x zi in
-  let yn = fmul y zi in
-  (* on_curve_ext: z > 0, fmul t z == fmul x y,
-     fsub (fsqr y) (fsqr x) == fadd (fsqr z) (fmul curve_d (fsqr t)) *)
+  let w = finv z in
+  let xn = fmul x w in
+  let yn = fmul y w in
   assert (z > 0);
   assert (fmul t z == fmul x y);
   assert (fsub (fsqr y) (fsqr x) == fadd (fsqr z) (fmul curve_d (fsqr t)));
-  (* Need: on_curve xn yn == true
-     i.e., fadd (fsub (fsqr yn) (fsqr xn)) 0 == fadd 1 (fmul curve_d (fmul (fsqr xn) (fsqr yn)))
-     i.e., fsub (fsqr yn) (fsqr xn) == fadd 1 (fmul curve_d (fmul (fsqr xn) (fsqr yn)))
-
-     The projective curve equation is:
-       Y^2 - X^2 = Z^2 + d*T^2  (mod p)
-
-     Dividing both sides by Z^2 (multiplication by Z^{-2}):
-       (Y/Z)^2 - (X/Z)^2 = 1 + d*(T/Z)^2
-
-     And T*Z = X*Y, so T/Z = X*Y/Z^2 = (X/Z)*(Y/Z) = xn*yn.
-
-     So: yn^2 - xn^2 = 1 + d*(xn*yn)^2
-     which is exactly the on_curve check. *)
-
-  (* We need Z <> 0 for finv to work properly *)
+  felem_small x; felem_small y; felem_small z; felem_small t; felem_small w;
+  felem_small curve_d; felem_small 1; felem_small 0;
+  (* (z w) % prime == 1 *)
   fmul_inverse z;
-  (* fmul z zi == 1 *)
-
-  (* Show: fsqr xn == fmul (fsqr x) (fsqr zi) etc. *)
-  fmul_assoc x zi x;
-  fmul_comm (fmul x zi) x;
-  fmul_assoc x x zi;
-  fmul_comm x zi;
-  fmul_assoc (fmul x x) zi zi;
-
-  (* This approach of manual field manipulation is getting very verbose.
-     Let's try letting Z3 handle the modular arithmetic directly. *)
-  (* The key facts Z3 needs:
-     1. z * zi % p == 1
-     2. (x * zi % p)^2 == x^2 * zi^2 (mod p)
-     3. Projective curve eq: y^2 - x^2 == z^2 + d*t^2 (mod p)
-     4. t*z == x*y (mod p)
-     And then derive: (y*zi)^2 - (x*zi)^2 == 1 + d*((x*zi)*(y*zi))^2 (mod p) *)
-
-  FStar.Math.Lemmas.lemma_mod_mul_distr_l x zi prime;
-  FStar.Math.Lemmas.lemma_mod_mul_distr_r x zi prime;
-  FStar.Math.Lemmas.lemma_mod_mul_distr_l y zi prime;
-  FStar.Math.Lemmas.lemma_mod_mul_distr_r y zi prime;
-  ()
+  lift_fmul z w;
+  (* (t z) % prime == (x y) % prime *)
+  lift_fmul t z;
+  lift_fmul x y;
+  (* (y y - x x) % prime == (z z + d (t t)) % prime *)
+  lift_fmul y y; lift_fmul x x; lift_fmul z z; lift_fmul t t;
+  lift_fsub (y * y) (x * x);
+  lift_fmul curve_d (t * t);
+  lift_fadd (z * z) (curve_d * (t * t));
+  affine_core x y z t w curve_d;
+  (* the goal, lifted *)
+  lift_fmul x w; lift_fmul y w;
+  lift_fmul (x * w) (x * w); lift_fmul (y * w) (y * w);
+  lift_fsub ((y * w) * (y * w)) ((x * w) * (x * w));
+  fadd_zero (fsub (fsqr yn) (fsqr xn));
+  lift_fmul ((x * w) * (x * w)) ((y * w) * (y * w));
+  lift_fmul curve_d (((x * w) * (x * w)) * ((y * w) * (y * w)));
+  lift_fadd 1 (curve_d * (((x * w) * (x * w)) * ((y * w) * (y * w))))
 #pop-options
 
 (** -------------------------------------------------------------------- **)
@@ -2929,6 +3014,10 @@ let sign_bit_consistency xn yn =
   decode_y_inverse yn;
   (* last_byte < 128 *)
   assert (last_byte < 128);
+  (* By lemma (TODO M36E.0, F* survey 2026-12-16: left to Z3 the step
+     (last_byte + 0x80) % 128 = last_byte did not finish in 2 minutes). *)
+  FStar.Math.Lemmas.small_mod last_byte 128;
+  FStar.Math.Lemmas.lemma_mod_plus last_byte 1 128;
   if xn % 2 = 1 then begin
     assert (last_byte + 0x80 >= 128);
     assert ((last_byte + 0x80) % 128 = last_byte)
@@ -3462,6 +3551,42 @@ val clamp_scalar_length : s:seq UInt8.t{Seq.length s >= 32}
     -> Lemma (Seq.length (clamp_scalar s) = 32)
 let clamp_scalar_length s = ()
 
+(** The byte facts of clamping, checked for all 256 bytes by normalisation
+    (TODO M36E.0, F* survey 2026-12-16: FStar.UInt has no upper bound
+    lemma for logor, and Z3 could not prove these from the bit operations).
+    Byte 0 becomes b & 248: a multiple of 8, unchanged by a second clamp.
+    Byte 31 becomes (b & 127) | 64: in [64, 128), unchanged by & 127 and by
+    a second clamp. *)
+let clamp_byte_ok (i:nat{i < 256}) : bool =
+  let b = UInt8.uint_to_t i in
+  let c0 = UInt8.logand b 248uy in
+  let c31 = UInt8.logor (UInt8.logand b 127uy) 64uy in
+  UInt8.v c0 % 8 = 0 && UInt8.logand c0 248uy = c0 &&
+  64 <= UInt8.v c31 && UInt8.v c31 < 128 &&
+  UInt8.logand c31 127uy = c31 && UInt8.logor (UInt8.logand c31 127uy) 64uy = c31
+
+let rec clamp_bytes_all (i:nat) : Tot bool (decreases (if i < 256 then 256 - i else 0)) =
+  if i >= 256 then true else clamp_byte_ok i && clamp_bytes_all (i + 1)
+
+val clamp_bytes_all_from : i:nat -> j:nat
+  -> Lemma (requires clamp_bytes_all i /\ i <= j /\ j < 256) (ensures clamp_byte_ok j)
+           (decreases (j - i))
+#push-options "--fuel 1 --ifuel 0"
+let rec clamp_bytes_all_from i j =
+  if i = j then () else clamp_bytes_all_from (i + 1) j
+#pop-options
+
+val clamp_byte_facts : b:UInt8.t
+  -> Lemma (let c0 = UInt8.logand b 248uy in
+            let c31 = UInt8.logor (UInt8.logand b 127uy) 64uy in
+            UInt8.v c0 % 8 = 0 /\ UInt8.logand c0 248uy == c0 /\
+            64 <= UInt8.v c31 /\ UInt8.v c31 < 128 /\
+            UInt8.logand c31 127uy == c31 /\
+            UInt8.logor (UInt8.logand c31 127uy) 64uy == c31)
+let clamp_byte_facts b =
+  assert_norm (clamp_bytes_all 0);
+  clamp_bytes_all_from 0 (UInt8.v b)
+
 (** The clamped scalar always has bit 254 set (byte 31 >= 64). *)
 val clamp_bit254_set : s:seq UInt8.t{Seq.length s >= 32}
     -> Lemma (let cs = clamp_scalar s in
@@ -3474,7 +3599,8 @@ let clamp_bit254_set s =
   (* UInt8.logor with 64uy sets bit 6, so result >= 64 *)
   assert (UInt8.v b31' = FStar.UInt.logor (UInt8.v x) 64);
   let cs = clamp_scalar s in
-  assert (Seq.index cs 31 == b31')
+  assert (Seq.index cs 31 == b31');
+  clamp_byte_facts b31
 
 (** The clamped scalar always has bit 255 clear (byte 31 < 128).
     This ensures the scalar is < 2^255. *)
@@ -3487,6 +3613,8 @@ let clamp_bit255_clear s =
   let x   = FStar.UInt8.logand b31 127uy in
   (* logand with 127 = 0b01111111 clears bit 7, so x < 128. *)
   assert (UInt8.v x = FStar.UInt.logand (UInt8.v b31) 127);
+  FStar.UInt.logand_le #8 (UInt8.v b31) 127;
+  clamp_byte_facts b31;
   assert (UInt8.v x < 128);
   let b31' = FStar.UInt8.logor x 64uy in
   (* logor with 64 = 0b01000000 sets bit 6 but does not set bit 7.
@@ -3514,8 +3642,9 @@ let clamp_multiple_of_8 s =
   let first32 = Seq.slice s 0 32 in
   let b0  = Seq.index first32 0 in
   let b0' = FStar.UInt8.logand b0 248uy in
-  (* logand with 248 = 0b11111000 clears the low 3 bits *)
-  assert (UInt8.v b0' = (UInt8.v b0 / 8) * 8);
+  (* logand with 248 = 0b11111000 clears the low 3 bits (clamp_byte_facts;
+     TODO M36E.0: Z3 could not derive it from the bit operation) *)
+  clamp_byte_facts b0;
   assert (UInt8.v b0' % 8 == 0);
   let cs = clamp_scalar s in
   assert (Seq.index cs 0 == b0')
@@ -3548,8 +3677,9 @@ let clamp_idempotent s =
   assert (Seq.slice cs 0 32 == cs);
   assert (Seq.index cs 0 == b0');
   assert (Seq.index cs 31 == b31');
-  (* Re-clamping byte 0: logand is idempotent for any mask m: (x & m) & m = x & m.
-     For 8-bit values, Z3's bitvector theory handles this. *)
+  (* Re-clamping bytes 0 and 31 (clamp_byte_facts, TODO M36E.0). *)
+  clamp_byte_facts b0;
+  clamp_byte_facts b31;
   assert (FStar.UInt8.logand b0' 248uy == b0');
   (* Re-clamping byte 31: first logand b31' 127uy.
      b31' = logor x31 64uy where x31 = logand b31 127uy, so x31 < 128.

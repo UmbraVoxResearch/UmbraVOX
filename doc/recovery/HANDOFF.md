@@ -8,7 +8,7 @@ documents it points to. It is a map, not evidence: evidence lives in
 `doc/recovery/MVP-IMPLEMENTATION-STATUS.md`, `doc/TODO.txt`,
 `doc/assurance-matrix.md` and the commit messages.
 
-Last updated: 2026-12-16 07:46 (this file's commit).
+Last updated: 2026-12-16 08:50 (this file's commit).
 
 ## 0. Read first, in this order
 
@@ -164,9 +164,13 @@ In progress:
     (now 33 s), `scalar_mult_zero/one`, the signing lemmas (`trefl` for the
     unfolding of `ed25519_sign`), `euler_criterion_square`, `sqrt_unity`,
     `fsqr_fmul`; details in TODO M36E.0.
-  - Frontier: `on_curve_implies_vx2_eq_u` (line 2791). When the survey
-    passes the whole module, run the gate on it alone
-    (`.t09-scratch/fgate-ed.sh`, 90 min exec bound).
+  - Map (08:48 UTC; `.t09-scratch/map-round.sh`, a scratch copy that
+    admits the SMT queries of named declarations, never committed): with
+    only `encode_decode_round_trip` and the six KAT lemmas admitted, the
+    module verifies. Left: move the KATs unchanged to `Spec.Ed25519KAT`
+    (Seq exposed, the `Spec.SHA256KAT` precedent); prove
+    `encode_decode_round_trip` (never proved: see TODO M36E.0). Then the
+    gate on the module alone (`.t09-scratch/fgate-ed.sh`, 90 min bound).
 - **Spec.SHA256KAT diagnostic** (scratch, ready, not run): six one-line
   modules time `assert_norm` on pieces of `Spec.SHA256` (one
   `UInt32.rotate_right`, `ssig0`, `pad`, the schedule of the "abc" block,

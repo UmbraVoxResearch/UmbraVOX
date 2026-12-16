@@ -231,8 +231,28 @@ M36E.MVP — before the production MVP (blocks R3)
            - euler_criterion_square: fermat_alt instead of fermat, fuel 0, the literal
              arithmetic by assert_norm
            - fsqr_fmul: poly_sq apart, lift lemmas; sqrt_unity: --split_queries always
-           Frontier: on_curve_implies_vx2_eq_u (line 2791).  Same misuse of fermat in
-           Spec.X25519.fst line 333 (to check when that module goes through the gate)
+           - on_curve_implies_vx2_eq_u (vx2_core over an abstract constant),
+             on_curve_ext_implies_on_curve_affine (its body had left the whole derivation
+             to Z3; now affine_core: integer congruences, mod_*_congr and poly_* lemmas),
+             sign_bit_consistency (small_mod, lemma_mod_plus), small_mod before each
+             x % pow2 n == x (sign_s_round_trip passed in one survey and failed in the
+             next without it), clamp_bit254_set/255_clear, clamp_multiple_of_8 and
+             clamp_idempotent (clamp_byte_facts: the byte facts of clamping checked for
+             all 256 bytes by normalisation)
+           Map (2026-12-16 08:48, a scratch copy admitting the SMT queries of the named
+           declarations, never committed): with only encode_decode_round_trip and the six
+           KAT lemmas admitted, "Verified module: Spec.Ed25519".  Left:
+           [ ] the six KAT lemmas (ed25519_kat1/2_pubkey/sign/verify): assert_norm over
+               FStar.Seq, which does not reduce without --expose_interfaces; move them
+               unchanged to Spec.Ed25519KAT in seqExposingModules (the Spec.SHA256KAT
+               precedent of 2026-12-14)
+           [ ] encode_decode_round_trip: never proved; its body leaves the byte-level and
+               modular reasoning to Z3 and skips v <> 0 ("in lax mode Z3 handles this").
+               Needs: v <> 0 (-1/d is not a square: Euler criterion by normalisation),
+               the QR witness, x^2 = xn^2 implies x = xn or -xn, the sign-bit choice
+               (with the x = 0 refusal), the re-encoding
+           Same misuse of fermat in Spec.X25519.fst line 333 (to check when that module
+           goes through the gate)
        [ ] the same defect in Spec.Ed25519.decode_point (the x = 0 case falls into the
            first branch, so the refusal branch is dead), and the false comment near
            encode_decode_round_trip that says it fails: fix the spec, re-prove
