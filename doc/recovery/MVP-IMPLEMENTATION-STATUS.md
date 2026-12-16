@@ -3275,5 +3275,14 @@ pass; a missing capability is a red gate, not a skip).
     finding D5: the UDP transport closed a socket under its own receive loop
     (0a4fa8b1), `m11-high-proto` PL-018 waited on a loopback pair that was
     never closed (loopback `thClose` was a no-op), and `dht-transport` read
-    a 200 ms timeout as "no response".  D5 stays open until three clean
-    runs of the one-process lane (`./uv test required`).
+    a 200 ms timeout as "no response".  D5 closed the same day: three
+    clean runs of the one-process lane (`./uv test required`, 13, 12 and
+    13 min, no timeout, no uncaught exception).
+19. **PcapVerify entropy and nonce checks fixed (2026-12-16).**  The
+    entropy measure counted the 16-bit groups of `tcpdump -xx`, headers
+    included, against a bits-per-byte threshold, so plaintext passed; the
+    nonce check skipped each packet's first 16 bytes.  Both now parse the
+    capture (classic pcap; Ethernet/VLAN, Linux cooked, BSD loopback, raw
+    IP; IPv4 and IPv6) and use TCP/UDP payload only; entropy is measured in
+    bits per byte over at least 4096 bytes.  `tools-pcap-verify`: random
+    capture 7.98 passes, English text 4.24 fails.

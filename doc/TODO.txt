@@ -147,9 +147,24 @@ Before the MVP (R3):
            ./uv build green with it (2026-12-15)
        [ ] not covered: the builds of ./uv test, check and verify, and codegen's own
            compile before the logged build (M40.71)
-       [ ] PcapVerify measures entropy over the 16-bit groups tcpdump -xx prints (up to
-           16 bits per token) against a 7.5 bits/byte threshold, and skips the first hex
-           line of every packet; both need review before its PASS is used as evidence
+       [x] PcapVerify measured entropy over the 16-bit groups tcpdump -xx prints (up to
+           16 bits per token, headers included) against a 7.5 bits/byte threshold, so
+           plaintext passed; the nonce check dropped each packet's first hex line and
+           assumed 42 bytes of headers.  Rewritten 2026-12-16: both read
+           the capture themselves (classic pcap either byte order; Ethernet with VLAN
+           tags, Linux cooked v1/v2, BSD loopback, raw IP; IPv4 first fragments and IPv6
+           without extension headers), take TCP/UDP payload by the real header lengths,
+           and measure bits per byte over at least 4096 payload bytes (fewer, pcapng, an
+           unknown link type or a truncated record is a failure).  tools-pcap-verify:
+           captures built byte by byte (random passes, English text fails, headers and
+           padding excluded, refusals, duplicate nonce at the payload's first byte):
+           green in the dev VM (random capture 7.98 bits/byte passes, English text 4.24
+           fails, 1000 bytes refused); ./uv build clean, complexity gate passed.
+           Not changed: the plaintext check still greps tcpdump -A output.  Note: with
+           UMBRAVOX_DHT_BOOTSTRAP_DNS set, a capture that includes DNS holds the query
+           name _umbravox-dht.<domain>, which the forbidden string "UmbraVOX" matches
+           (the lookup's privacy cost is accepted in the decision; capture filters for
+           the evidence run must account for it)
 After the MVP (R3.1), each with its full acceptance and review:
   [ ] M45.1 S1 live verified groups: T05 decision, MVP-GRP-01 (normative group state
        machine, reviewed), MVP-GRP-02 (authorized live groups, rekey, removal), group
@@ -338,8 +353,8 @@ M36E.MVP — before the production MVP (blocks R3)
              correctness tested, not proved; constant time by design), entry review open
        - [x] provenance rows (origin mlkem-native), SBOM, assurance matrix row stating the
              weaker category, threat model A25
-       - [ ] a clean full ./uv test on the switch (the 2026-12-15 run beside a second VM timed
-             out: see the full-test item below)
+       - [x] a clean full ./uv test on the switch: the sharded ./uv test passed every shard
+             (2026-12-16 02:25 UTC) and ./uv test required passed three times
        - [ ] owner review (charter stage 5)
   [x] M36E.9 T14: VRF unreachable in the MVP (3793652d): no caller in any MVP code path, and a check that
        fails if one appears (a module-import check over src/ outside UmbraVox.Crypto.VRF,
@@ -394,7 +409,7 @@ M36E.MVP — before the production MVP (blocks R3)
          D5 with no second VM, so load from a second guest is not its cause.  Unconfirmed
          reading: an abandoned suite thread (it keeps running) or what it holds stalls
          the suites after it.
-       [ ] D5 root cause (record section 10.3; HANDOFF-2026-12-14 section 5 has the
+       [x] D5 root cause (record section 10.3; HANDOFF-2026-12-14 section 5 has the
            eventlog recipe): find what the first stalled suite waits on, fix it, three
            clean group runs.  Not by a longer suite bound, not by RTS options.
            [x] found and fixed 2026-12-15, in UmbraVox.Network.Transport.UDP (the first
@@ -414,7 +429,15 @@ M36E.MVP — before the production MVP (blocks R3)
                retries its connect every 50 ms for up to 5 s (Test.Util.retryConnect).
                The transport suite also used ports 19206-19209 of dht-service and
                presence-sync; moved to 19301-19309.  transport 9/9, hardening-tcp 10/10.
-           [ ] three clean runs of the whole group, alone (the first is running)
+           [x] three clean runs of the whole group, alone: 2026-12-16 02:49-03:30 UTC,
+               ./uv test required three times in a row (16 GB, 4 cores): 13, 12 and 13
+               min, every suite passed, no suite timeout, no uncaught exception, run 3
+               0 warnings (logs build/test-tmp/req1..3/).  D5 CLOSED.  Its causes, all
+               fixed: the UDP spin and hang (fc3f375d), the UDP close under its own
+               receive loop (0a4fa8b1), the loopback close that never reached the peer
+               and PL-018's unclosed pair (e84c4a5c), the two 50 ms connect races and
+               the port overlap (fc3f375d).  Runs 2 and 3 also held the uncommitted
+               PcapVerify rewrite (a test-tool module), which passed in both
        [x] the required group did not finish inside the 45 min deadline of ./uv test
            (run 1 reached suite 106 of 160).  Settled by the owner's shard decision
            (2026-12-16): the sharded ./uv test took 22 min with every shard under its
@@ -441,7 +464,7 @@ M36E.MVP — before the production MVP (blocks R3)
            server's close (Just Nothing) instead: the check now asserts the close, bound
            5 s.  Third run 2026-12-16 02:25 UTC: ./uv test green, every shard passed
            (13/13, about 12 min, 0 warnings; logs build/test-tmp/shards3/)
-       [ ] D5 after the UDP fix (2026-12-16): the required group still stalled in
+       [x] D5 after the UDP fix (2026-12-16): the required group still stalled in
            udp-transport when it ran after the 24 suites before it (twice), never alone.
            Watchdog run: tests 1-3 pass; test 4 waits for a reply that never comes; two
            server-side sends fail after their 3.2 s bound; all OS threads idle.
@@ -459,7 +482,7 @@ M36E.MVP — before the production MVP (blocks R3)
            integration, transport-class, loopback-transport, udp-transport, transport,
            hardening-tcp) passed with none.  No deterministic fault control: the race
            depends on timing.  The harness now prints the stuck thread's status when it
-           abandons a suite.  Open: three clean `./uv test required` runs close D5
+           abandons a suite.  Closed with the three clean runs above
   [x] DHT bootstrap from DNS TXT (owner decisions 2026-12-16, part of T03; MVP): done
        2026-12-16 (./uv build clean; suite green in the sharded ./uv test).  UmbraVox.Network.DHT.DNSBootstrap: our own minimal
        client (owner: no new dependency), UMBRAVOX_DHT_BOOTSTRAP_DNS=<domain> only (owner:

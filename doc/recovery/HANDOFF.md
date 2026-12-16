@@ -8,7 +8,7 @@ documents it points to. It is a map, not evidence: evidence lives in
 `doc/recovery/MVP-IMPLEMENTATION-STATUS.md`, `doc/TODO.txt`,
 `doc/assurance-matrix.md` and the commit messages.
 
-Last updated: 2026-12-16 02:50 (this file's commit).
+Last updated: 2026-12-16 03:35 (this file's commit).
 
 ## 0. Read first, in this order
 
@@ -97,7 +97,9 @@ Done today (see `MVP-IMPLEMENTATION-STATUS.md` for evidence):
   - Verified in the VM: `udp-transport` 25 times in one process, 8/8 each,
     no uncaught exception; a mixed list passed. The race depends on
     timing, so there is no deterministic fault control.
-  - D5 closes after three clean `./uv test required` runs.
+  - **D5 CLOSED 2026-12-16:** `./uv test required` three times in a row,
+    alone (02:49-03:30 UTC): 13, 12 and 13 min, every suite passed, no
+    timeout, no uncaught exception (logs `build/test-tmp/req1..3/`).
 - **Owner decisions 2026-12-16** (`OWNER-DECISIONS.md` "Test shards, suite
   scope and DNS bootstrap"):
   - `./uv test` runs the required group as shards;
@@ -114,6 +116,11 @@ Done today (see `MVP-IMPLEMENTATION-STATUS.md` for evidence):
     read, and PL-018 bounds each wait at 10 s;
   - `dht-transport` read a 200 ms timeout as "no response"; it now asserts
     the server's close.
+- **PcapVerify fixed (this commit):** the entropy and nonce checks read
+  the capture themselves and measure bits per byte over TCP/UDP payload
+  only (the old measure counted tcpdump's 16-bit groups with headers, so
+  plaintext passed). Green in the dev VM; `./uv build` clean; complexity
+  gate passed.
 - **`./uv check` on 6de8c947 (2026-12-16 02:48 UTC): every gate passed**
   (lint, format, license, complexity, ISA baseline with 467 objects and 10
   executables, generated headers and drift, extracted drift, provenance,
@@ -155,28 +162,23 @@ In progress, **not committed**:
 
 ## 3. Next, in order
 
-1. **D5:** three clean `./uv test required` runs, alone (180 min each; the
-   one-process lane, where the stalls showed), started 2026-12-16 02:49 UTC
-   one after another (logs `build/test-tmp/req1..3/`). Never raise the
-   600 s bound or change RTS options for it.
-2. **M36E.0:** `Spec.Ed25519` through the gate, alone, with the
+1. **M36E.0:** `Spec.Ed25519` through the gate, alone, with the
    `encode_point` change (`.t09-scratch/fgate-ed.sh`: build,
    `tools-fstar-verify`, then the gate on that module; the summary must show
    the new MVP and post-MVP lines); then `Spec.StealthAddress`. `Spec.VRF`
    follows, but as post-MVP.
-3. **Spec.SHA256KAT:** run the diagnostic (section 4); repair the slow
+2. **Spec.SHA256KAT:** run the diagnostic (section 4); repair the slow
    piece without changing any statement; then the gate alone.
-4. **The rest of the gate:** `Spec.HMAC` and `Spec.HKDF`, each alone; then
+3. **The rest of the gate:** `Spec.HMAC` and `Spec.HKDF`, each alone; then
    `Spec.ChaCha20`, `Spec.ChaChaPoly` and `Spec.Ed25519Extended`.
-5. **MVP-09 adversarial integration on built clients:** AT-05 LAN, AT-06
+4. **MVP-09 adversarial integration on built clients:** AT-05 LAN, AT-06
    manual endpoint, AT-07 NAT/relay, AT-13 multi-node DHT, AT-16
    journeys.
-6. **Release packaging** (`./uv release secure-mvp`, blocked by design until
+5. **Release packaging** (`./uv release secure-mvp`, blocked by design until
    its gates pass). Then the installed-package AT-10 probe and AT-11 (two
    reproducible builds, a signed manifest, SBOM and NOTICE).
-7. **Smaller items:**
+6. **Smaller items:**
    - the installed-client guide (MVP-07, with the T15 passphrase text);
-   - PcapVerify's entropy measure (TODO M40.71b);
    - the warning check for the builds of `./uv test`, `check` and `verify`.
 
 Owner only (list them, never do them):
