@@ -299,8 +299,13 @@ testServerPolicy = do
                 pure False
             Just (_, ct) -> do
                 sendFrame (AnyTransport a3) ct
-                mResp <- timeout 200000 (recvFrame (AnyTransport a3))
-                assertEq "non-DHT payload gets no response" Nothing mResp
+                -- The server closes the connection without a frame: the read
+                -- ends (Just Nothing).  Before 2026-12-16 a loopback close
+                -- did not reach the peer, so this waited for a 200 ms
+                -- timeout (Nothing), which a slow server would also pass.
+                mResp <- timeout 5000000 (recvFrame (AnyTransport a3))
+                assertEq "non-DHT payload: connection closed with no response"
+                    (Just Nothing) mResp
 
     -- (4) A misconfigured server (identity not matching the state's node
     --     id) refuses before any handshake and returns promptly.

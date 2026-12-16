@@ -14,6 +14,7 @@ module Test.Security.M11HighProto (runTests) where
 import Control.Exception (SomeException, try)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
+import System.Timeout (timeout)
 
 import Test.Util (assertEq, strToBS)
 
@@ -33,7 +34,7 @@ import UmbraVox.Network.PeerExchange
     ( PeerInfo(..), encodePeerList, decodePeerList )
 import UmbraVox.Network.Transport.Loopback (newLoopbackPair)
 import UmbraVox.Network.TransportClass
-    ( AnyTransport(..), anySend, anyRecv )
+    ( AnyTransport(..), anySend, anyRecv, anyClose )
 import UmbraVox.Protocol.Encoding (putWord32BE, getWord32BE)
 
 ------------------------------------------------------------------------
@@ -592,6 +593,11 @@ testPL017SessionFixation = do
 --              (b) After the half-open failure, a fresh responder invocation
 --              on a new transport pair completes normally, confirming no
 --              global state leak.
+--              2026-12-16 (D5): the test closed nothing, although its
+--              comments said so, and the loopback close was a no-op; (b) then
+--              hung until GHC's deadlock detection threw into it, or for the
+--              whole suite bound.  Both parts now close the initiator and wait
+--              for the responder at most 10 s; a hang is a named failure.
 ------------------------------------------------------------------------
 
 testPL018HalfOpenHandshake :: IO Bool
@@ -608,29 +614,32 @@ testPL018HalfOpenHandshake = do
         let fakeMsg1 = BS.replicate 96 0x42
         sendFrame tA fakeMsg1
         -- Close the initiator side immediately (no msg2 will arrive)
-        -- The transport is now half-open from the responder's perspective.
-        -- noiseHandshakeResponder will try to recv msg2 and get Nothing.
-        result <- try (noiseHandshakeResponder rStaticSec rStaticPub tB)
-                  :: IO (Either SomeException (Maybe (NoiseState, ByteString)))
-        -- Expect Nothing (MAC failure on msg1, or recv timeout/empty on msg2)
+        anyClose tA
+        result <- timeout 10000000 (try (noiseHandshakeResponder rStaticSec rStaticPub tB)
+                  :: IO (Either SomeException (Maybe (NoiseState, ByteString))))
+        -- Expect Nothing (MAC failure on msg1, or end of stream), within the bound
         let ok = case result of
-                    Right Nothing  -> True
-                    Right (Just _) -> False  -- must not succeed on garbage
-                    Left _         -> True   -- exception from closed transport OK
+                    Nothing               -> False  -- hung: the failure this test is about
+                    Just (Right Nothing)  -> True
+                    Just (Right (Just _)) -> False  -- must not succeed on garbage
+                    Just (Left _)         -> True   -- exception from closed transport OK
         assertEq "PL-018 half-open: garbage msg1 + closed transport -> Nothing or error" True ok
 
     -- (b) Fresh transport pair after the half-open: confirms no global state leak
     ok2 <- do
         (loopA, loopB) <- newLoopbackPair "pl018-b"
-        let _tA = AnyTransport loopA
+        let tA = AnyTransport loopA
             tB = AnyTransport loopB
-        -- This time send nothing at all — responder should return Nothing on short read
-        result <- try (noiseHandshakeResponder rStaticSec rStaticPub tB)
-                  :: IO (Either SomeException (Maybe (NoiseState, ByteString)))
+        -- This time send nothing at all and close: the responder must return
+        -- Nothing on the short read, within the bound
+        anyClose tA
+        result <- timeout 10000000 (try (noiseHandshakeResponder rStaticSec rStaticPub tB)
+                  :: IO (Either SomeException (Maybe (NoiseState, ByteString))))
         let ok = case result of
-                    Right Nothing -> True
-                    Right (Just _) -> False
-                    Left _        -> True  -- recv on empty transport may throw
+                    Nothing               -> False  -- hung
+                    Just (Right Nothing)  -> True
+                    Just (Right (Just _)) -> False
+                    Just (Left _)         -> True  -- recv on a closed transport may throw
         assertEq "PL-018 half-open: empty transport -> Nothing or error (no state leak)" True ok
 
     pure (ok1 && ok2)
