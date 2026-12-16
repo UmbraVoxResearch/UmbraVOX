@@ -94,9 +94,19 @@ owner said: *"Let's keep fast mode and also add upnp."*
   with it: encrypted presence records with rotating lookup keys,
   authenticated relays with limited reservations, separate consents, no
   silent widening.
-- The owner asked next whether a client can "just be put into relay
-  mode" (public relaying): answered in section 13; how relay mode runs is
-  to be confirmed, with the MVP/after split.
+- **Relay modes agreed** (owner, 2026-12-16: "Agreed"; section 13):
+  relaying for contacts is a setting of the normal client; public relaying
+  is the same program started in a headless relay mode that does not
+  unlock the identity store, load contacts or start chat.
+- **MVP / MVP2 split** (owner, 2026-12-16: "After MVP, call it MVP2"):
+  - **MVP (R3):** encrypted presence records with epoch-rotating lookup
+    keys; the relay core; relaying for contacts; public relay mode
+    (headless, reached by configured entries only); Fast and Private modes
+    with the path shown.
+  - **MVP2:** router port mapping (UPnP-IGD with its conditions,
+    NAT-PMP/PCP), own Noise-over-UDP transport with hole punching, and
+    Dandelion++ for DHT publication; each with its own acceptance on the
+    test network.
 
 ## MVP scope reduction S1, S2 (DECIDED 2026-12-15)
 

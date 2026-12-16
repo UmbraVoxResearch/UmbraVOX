@@ -241,7 +241,12 @@ Before the MVP (R3):
        contacts (client setting); public relay mode (same program, headless, no identity
        store); Fast/Private modes in the connection manager with the path shown; port
        mapping (UPnP-IGD with its conditions, NAT-PMP/PCP); test network: miniupnpd
-       router, symmetric NAT, two-NAT and relay scenarios. MVP/after split to confirm Then: design, implementation, the testnet
+       router, symmetric NAT, two-NAT and relay scenarios.
+       Owner, 2026-12-16: relay modes agreed (contacts: client setting; public:
+       headless relay mode without the identity store). MVP: encrypted presence,
+       relay core, contacts relaying, public relay mode, Fast/Private modes.
+       MVP2: port mapping (UPnP-IGD, NAT-PMP/PCP), Noise-over-UDP hole punching,
+       Dandelion++ for DHT publication (POST-MVP.md row MVP2) Then: design, implementation, the testnet
        nat scenario (AT-07: two NATed clients, relay with project services off)
 After the MVP (R3.1), each with its full acceptance and review:
   [ ] M45.1 S1 live verified groups: T05 decision, MVP-GRP-01 (normative group state
