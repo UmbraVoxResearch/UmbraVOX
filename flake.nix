@@ -270,6 +270,12 @@
           pkgs = import nixpkgs { system = "x86_64-linux"; };
         }).qemu;
 
+        # MVP-09 test network (doc/recovery/TESTNET.md): the network VM (bridges,
+        # NAT routers, test-only DNS server) and the client VMs.
+        packages.testnet-image = (import ./nix/vm-testnet.nix {
+          pkgs = import nixpkgs { system = "x86_64-linux"; };
+        }).qemu;
+
         packages.smoke-guest-image = let
           kernel = pkgs.linuxPackages.kernel;
           busyboxStatic = pkgs.pkgsStatic.busybox;

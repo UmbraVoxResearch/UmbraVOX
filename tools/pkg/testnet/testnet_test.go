@@ -1,0 +1,141 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package testnet
+
+import (
+	"strings"
+	"testing"
+)
+
+func TestScreenPositioningAndErase(t *testing.T) {
+	s := NewScreen(5, 20)
+	s.Write([]byte("\x1b[2J\x1b[H\x1b[1;31mhello\x1b[0m"))
+	s.Write([]byte("\x1b[3;5Hworld"))
+	s.Write([]byte("\x1b[?25l\x1b[?1000h\x1b]0;title\x07"))
+	lines := strings.Split(s.Text(), "\n")
+	if lines[0] != "hello" || lines[2] != "    world" {
+		t.Fatalf("screen:\n%s", s.Text())
+	}
+	s.Write([]byte("\x1b[3;7H\x1b[K"))
+	if got := strings.Split(s.Text(), "\n")[2]; got != "    wo" {
+		t.Fatalf("erase to end of line: %q", got)
+	}
+	s.Write([]byte("\x1b[2J"))
+	if strings.TrimSpace(s.Text()) != "" {
+		t.Fatalf("clear: %q", s.Text())
+	}
+}
+
+func TestScreenUTF8SplitAcrossWrites(t *testing.T) {
+	s := NewScreen(2, 10)
+	b := []byte("╭─x")
+	s.Write(b[:2])
+	s.Write(b[2:])
+	if got := strings.Split(s.Text(), "\n")[0]; got != "╭─x" {
+		t.Fatalf("utf-8 across writes: %q", got)
+	}
+}
+
+func TestScreenWrapAndScroll(t *testing.T) {
+	s := NewScreen(2, 4)
+	s.Write([]byte("abcdefgh\r\nij"))
+	if s.Text() != "efgh\nij" {
+		t.Fatalf("wrap/scroll: %q", s.Text())
+	}
+}
+
+func TestScreenJoinedBox(t *testing.T) {
+	s := NewScreen(4, 12)
+	s.Write([]byte("\x1b[1;1H│ umbrav │\x1b[2;1H│ ox://x │"))
+	if !strings.Contains(s.Joined(), "umbravox://x") {
+		t.Fatalf("joined: %q", s.Joined())
+	}
+}
+
+func smokeTopo() Topology {
+	return Topology{
+		LANs:    []LAN{{Name: "a", Index: 1}, {Name: "b", Index: 2, NAT: true}},
+		Clients: []Client{{Name: "a1", LAN: "a", Host: 10}, {Name: "b1", LAN: "b", Host: 10}},
+	}
+}
+
+func TestTopologyValidate(t *testing.T) {
+	if err := smokeTopo().Validate(); err != nil {
+		t.Fatal(err)
+	}
+	bad := []Topology{
+		{LANs: []LAN{{Name: "A", Index: 1}}},
+		{LANs: []LAN{{Name: "a", Index: 1}, {Name: "b", Index: 1}}},
+		{LANs: []LAN{{Name: "a", Index: 1}}, Clients: []Client{{Name: "x", LAN: "z", Host: 10}}},
+		{LANs: []LAN{{Name: "a", Index: 1}}, Clients: []Client{{Name: "x", LAN: "a", Host: 1}}},
+		{LANs: []LAN{{Name: "a", Index: 1}}, Clients: []Client{{Name: "x", LAN: "a", Host: 10}, {Name: "y", LAN: "a", Host: 10}}},
+		{LANs: []LAN{{Name: "a", Index: 1}}, Clients: []Client{{Name: "net", LAN: "a", Host: 10}}},
+		{LANs: []LAN{{Name: "a;rm", Index: 1}}},
+	}
+	for i, b := range bad {
+		if b.Validate() == nil {
+			t.Errorf("topology %d accepted", i)
+		}
+	}
+}
+
+func TestNetworkScript(t *testing.T) {
+	s, err := NetworkScript(smokeTopo())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"ip link add br-a type bridge", "ip addr add 10.77.1.1/24 dev br-a",
+		"ip netns add nat-b", "masquerade", "ip -n nat-b addr add 203.0.113.102/24 dev vb",
+		"i=$(nic " + MAC(0, true) + ")", "i=$(nic " + MAC(1, true) + ")",
+		"--listen-address=203.0.113.53", "--listen-address=10.77.1.1", "--local=/umbravox.test/",
+		"--no-resolv", "echo ready > /output/ready",
+	} {
+		if !strings.Contains(s, want) {
+			t.Errorf("network script lacks %q", want)
+		}
+	}
+	if strings.Contains(s, "--listen-address=10.77.2.1") {
+		t.Error("DNS must not listen inside a NAT LAN")
+	}
+}
+
+func TestClientScript(t *testing.T) {
+	topo := smokeTopo()
+	c, _ := topo.Client("b1")
+	s, err := ClientScript(topo, c, ClientOptions{Env: map[string]string{"UMBRAVOX_X": "it's"}, Args: []string{"--port", "7853"}, StartApp: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"ip addr add 10.77.2.10/24", "ip route add default via 10.77.2.1",
+		"nameserver 203.0.113.53", "export UMBRAVOX_X='it'\\''s'",
+		"umbravox '--port' '7853'", "\napp_start\n", "stty -F /dev/ttyS1 rows 40 cols 132",
+	} {
+		if !strings.Contains(s, want) {
+			t.Errorf("client script lacks %q", want)
+		}
+	}
+	if _, err := ClientScript(topo, c, ClientOptions{Env: map[string]string{"bad name": "x"}}); err == nil {
+		t.Error("bad environment name accepted")
+	}
+}
+
+func TestQEMUArgs(t *testing.T) {
+	f := VMFiles{Overlay: "o", Config: "c", App: "a", Output: "out", Console: "con", TUI: "tui", LinkSock: "l"}
+	n := strings.Join(NetworkArgs(smokeTopo(), f, Resources{512, 1}, "/s"), " ")
+	for _, want := range []string{"stream,id=l0,server=on,addr.type=unix,addr.path=/s/a1.link", "mac=" + MAC(1, true), "-nodefaults"} {
+		if !strings.Contains(n, want) {
+			t.Errorf("network args lack %q", want)
+		}
+	}
+	if strings.Contains(n, "-nic user") || strings.Contains(n, "tap") {
+		t.Error("network VM must not use the host network")
+	}
+	c := strings.Join(ClientArgs(1, f, Resources{768, 1}), " ")
+	for _, want := range []string{"server=off,reconnect-ms=500", "socket,id=tui,path=tui,server=on,wait=off", "-serial chardev:tui", "mac=" + MAC(1, false)} {
+		if !strings.Contains(c, want) {
+			t.Errorf("client args lack %q", want)
+		}
+	}
+}

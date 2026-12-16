@@ -1,6 +1,13 @@
 # Integration test network (MVP-09)
 
-Status: design (2026-12-16), nothing built yet.  Owner decision:
+Status (2026-12-16): the image definition (`nix/vm-testnet.nix`), the
+build command (`./uv vm build-testnet-image`) and the harness with its first
+scenario (`./uv vm testnet net-smoke`) are written.  The Go unit tests of the
+harness pass (`tools/pkg/testnet`).  The image has not been built and
+nothing has run in a VM yet.  The published builder seed
+(`seed-2026.12.05`) refuses the new build target, so the image needs a seed
+built from this tree first (`./uv vm build-seed`, recorded as local).
+Publishing that seed is the owner's.  Owner decision:
 `OWNER-DECISIONS.md`, "MVP-09 integration test network".
 
 ## Purpose

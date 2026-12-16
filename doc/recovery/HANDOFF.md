@@ -8,7 +8,7 @@ documents it points to. It is a map, not evidence: evidence lives in
 `doc/recovery/MVP-IMPLEMENTATION-STATUS.md`, `doc/TODO.txt`,
 `doc/assurance-matrix.md` and the commit messages.
 
-Last updated: 2026-12-16 16:48 (this file's commit).
+Last updated: 2026-12-16 16:55 (this file's commit).
 
 ## 0. Read first, in this order
 
@@ -170,9 +170,14 @@ In progress:
   `.t09-scratch/fgate-many.sh`, logs `build/vm-output/fgate-many/`). Passed
   so far: Spec.SHA256 (245 queries, 223 s), Impl.SHA256.Core,
   Impl.SHA256.SpecAux, Impl.SHA256.Low.
-- **MVP-09 test network: decided, design written, nothing built**
-  (owner decision 2026-12-16: separate VMs without sudo, and a DNS server
-  image that serves only the VMs; design `doc/recovery/TESTNET.md`).
+- **MVP-09 test network: code written, nothing run in a VM** (owner
+  decision 2026-12-16: separate VMs without sudo, and a DNS server image that
+  serves only the VMs; design and status `doc/recovery/TESTNET.md`):
+  `nix/vm-testnet.nix` (flake `testnet-image`), the `testnet-image` build
+  target in `nix/vm-builder.nix`, `./uv vm build-testnet-image`,
+  `./uv vm testnet net-smoke` (`cmd_testnet.go`, `tools/pkg/testnet`: Go
+  unit tests pass). The published seed refuses the new target: a seed has to
+  be built from this tree first.
 - **Uncommitted, not yet run:** `testEclipseResistedByHonestPath` in
   `test/Test/Network/DHTAdversarial.hs` (AT-13: one lying neighbour among
   two does not eclipse the target). Run `dht-adversarial` before committing.
@@ -189,10 +194,12 @@ In progress:
    `Spec.HMACKAT`, `Spec.HKDFKAT`, `Spec.ChaCha20KAT`, `Spec.Poly1305KAT`).
    A failure goes back to the survey. Then a complete `./uv verify`.
 2. **MVP-09 test network** (`doc/recovery/TESTNET.md`), in order:
-   `nix/vm-testnet.nix` and `./uv vm build-testnet-image`; the harness
-   `./uv vm testnet <scenario>` (`cmd_testnet.go`); scenarios `net-smoke`,
-   `manual` (AT-06), `lan` (AT-05), `dht` (AT-13, DNS TXT bootstrap), `nat`
-   (AT-07), `journeys` (AT-16). Then the register rows.
+   `./uv vm build-seed` (the new seed knows `testnet-image`; the preflight
+   checks the disk space); `./uv vm build-testnet-image`;
+   `./uv vm testnet net-smoke` until it passes; then the terminal-driven
+   scenarios `manual` (AT-06), `lan` (AT-05), `dht` (AT-13, DNS TXT
+   bootstrap), `nat` (AT-07), `journeys` (AT-16), and the register rows.
+   The seed publication stays the owner's.
 3. **Release packaging** (`./uv release secure-mvp`, blocked by design until
    its gates pass). Then the installed-package AT-10 probe and AT-11 (two
    reproducible builds, a signed manifest, SBOM and NOTICE).

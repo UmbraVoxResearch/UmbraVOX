@@ -101,6 +101,8 @@ Commands:
   release [PLATFORM]  BLOCKED: candidate release gates not implemented
   vm <action>         VM infrastructure (build-image, smoke, signal)
   build-runtime-image  Build lightweight runtime VM image (QEMU)
+  build-testnet-image  Build the MVP-09 test-network image (QEMU)
+  testnet SCENARIO     Run an MVP-09 test-network scenario
   evidence [FLAGS]    Evidence & assurance bundles (--fast, --full)
   fuzz [MODE]         Fuzzing (differential, afl)
   clean [--all]        Remove build artifacts (all includes VM images; preserves user data)

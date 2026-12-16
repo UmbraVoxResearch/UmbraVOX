@@ -84,6 +84,10 @@ func runVM(args []string) int {
 		return vmBuildImage(rest)
 	case "build-runtime-image":
 		return vmBuildRuntimeImage(rest)
+	case "build-testnet-image":
+		return vmBuildTestnetImage(rest)
+	case "testnet":
+		return vmTestnet(rest)
 	case "clean-image":
 		return vmCleanImage(rest)
 	case "build-seed":
@@ -121,6 +125,8 @@ func printVMHelp() {
 Actions:
   build-image [--keep-scratch]    Build the dev VM image inside the builder VM
   build-runtime-image [--keep-scratch] Build the runtime VM image (needs a seed with build-target support)
+  build-testnet-image [--keep-scratch] Build the MVP-09 test-network image (needs a seed that knows the target)
+  testnet SCENARIO                Run an MVP-09 test-network scenario (doc/recovery/TESTNET.md)
   clean-image [--image|--runtime|--builder|--scratch|--output]
                                   Remove the selected cached image(s); no flag removes all of them
   build-seed                      Build the next builder seed inside the current one (self-hosting)
@@ -198,6 +204,10 @@ var (
 	// through build-target; the result never touches build/vm/image, so a
 	// runtime build cannot destroy the dev image (it used to: M40.73).
 	runtimeTarget = builderTarget{flake: "qemu-runtime-image", label: "runtime image", final: "runtime-qemu-image", budget: disk.RuntimeImageBudget}
+	// The MVP-09 test network (nix/vm-testnet.nix, doc/recovery/TESTNET.md):
+	// the network VM (bridges, NAT routers, test-only DNS server) and the
+	// client VMs. Its closure is close to the runtime image's.
+	testnetTarget = builderTarget{flake: "testnet-image", label: "test-network image", final: "testnet-image", budget: disk.RuntimeImageBudget}
 	// The builder seed builds its own successor through the vm-image
 	// attribute (see vmBuildSeed), and the result replaces the seed in place
 	// once it is fully extracted.
@@ -285,6 +295,41 @@ func vmBuildRuntimeImage(args []string) int {
 		return code
 	}
 	return bootBuilderVM(repoRoot, builderImagePath(repoRoot), runtimeTarget, keepScratch, nil)
+}
+
+// seedsWithoutTestnetTarget are the published seeds whose build-target
+// allowlist predates testnet-image (nix/vm-builder.nix, 2026-12-16). A seed
+// built from this tree (./uv vm build-seed, recorded as "local") knows it;
+// any other seed that does not refuses the target itself (fail closed).
+var seedsWithoutTestnetTarget = map[string]bool{
+	builderVersionWithoutBuildTarget: true,
+	"seed-2026.12.05":                true,
+}
+
+// vmBuildTestnetImage builds the test-network image inside the builder VM.
+func vmBuildTestnetImage(args []string) int {
+	onHost, keepScratch := parseImageBuildFlags(args)
+	repoRoot, err := repo.Root()
+	if err != nil {
+		log.Fail(tag, err.Error())
+		return 1
+	}
+	if onHost {
+		log.Fail(tag, "Host Nix build disabled; use the guest builder.")
+		return 2
+	}
+	if seedsWithoutTestnetTarget[seedVersion()] {
+		log.Fail(tag, fmt.Sprintf("builder seed %s does not know the testnet-image target (its allowlist predates it)", seedVersion()))
+		log.Info(tag, "Build a seed from this tree first: ./uv vm build-seed (recorded as local).")
+		return 1
+	}
+	if !imagePreflight(repoRoot, testnetTarget, keepScratch) {
+		return 1
+	}
+	if code := ensureBuilder(repoRoot); code != 0 {
+		return code
+	}
+	return bootBuilderVM(repoRoot, builderImagePath(repoRoot), testnetTarget, keepScratch, nil)
 }
 
 // builderSupportsBuildTarget reports whether the builder seed reads

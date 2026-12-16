@@ -1,0 +1,357 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package testnet
+
+import (
+	"fmt"
+	"sort"
+	"strings"
+)
+
+// Fixed addresses of the test network (doc/recovery/TESTNET.md). The WAN is
+// TEST-NET-3 (RFC 5737); the LANs are private; the zone is under .test
+// (RFC 6761). None of them leaves the run: the VMs are joined only by QEMU
+// sockets on the host.
+const (
+	WANPrefix  = "203.0.113"
+	WANGateway = WANPrefix + ".1"
+	DNSAddr    = WANPrefix + ".53"
+	Zone       = "umbravox.test"
+	DHTRecord  = "_umbravox-dht." + Zone
+)
+
+// LAN is one segment. A public LAN is routed to the WAN by the network VM;
+// a NAT LAN sits behind its own NAT router (a network namespace in the
+// network VM) whose outside address is on the WAN.
+type LAN struct {
+	Name  string // one lower-case letter or short word: "a", "b"
+	Index int    // 1..99: the LAN is 10.77.<Index>.0/24
+	NAT   bool
+}
+
+// Subnet returns the first three octets of the LAN.
+func (l LAN) Subnet() string { return fmt.Sprintf("10.77.%d", l.Index) }
+
+// Gateway is the network VM's (or the NAT router's) address on the LAN.
+func (l LAN) Gateway() string { return l.Subnet() + ".1" }
+
+// NATOutside is the NAT router's address on the WAN.
+func (l LAN) NATOutside() string { return fmt.Sprintf("%s.%d", WANPrefix, 100+l.Index) }
+
+// Client is one client VM on a LAN.
+type Client struct {
+	Name string // "a1": also the VM's directory and socket name
+	LAN  string
+	Host int // 10..250: the client's address is <subnet>.<Host>
+}
+
+// Topology is the network of one run.
+type Topology struct {
+	LANs    []LAN
+	Clients []Client
+}
+
+// Address returns a client's address.
+func (t Topology) Address(c Client) string {
+	l, _ := t.lan(c.LAN)
+	return fmt.Sprintf("%s.%d", l.Subnet(), c.Host)
+}
+
+func (t Topology) lan(name string) (LAN, bool) {
+	for _, l := range t.LANs {
+		if l.Name == name {
+			return l, true
+		}
+	}
+	return LAN{}, false
+}
+
+// Client returns the client of that name.
+func (t Topology) Client(name string) (Client, bool) {
+	for _, c := range t.Clients {
+		if c.Name == name {
+			return c, true
+		}
+	}
+	return Client{}, false
+}
+
+// Validate rejects a topology the scripts cannot build: unknown or duplicate
+// names, indexes or addresses out of range, names that are not short
+// identifiers (they become interface, namespace and file names).
+func (t Topology) Validate() error {
+	seen := map[string]bool{}
+	idx := map[int]bool{}
+	for _, l := range t.LANs {
+		if !ident(l.Name, 6) || seen["lan:"+l.Name] {
+			return fmt.Errorf("bad or duplicate LAN name %q", l.Name)
+		}
+		if l.Index < 1 || l.Index > 99 || idx[l.Index] {
+			return fmt.Errorf("bad or duplicate LAN index %d", l.Index)
+		}
+		seen["lan:"+l.Name], idx[l.Index] = true, true
+	}
+	addrs := map[string]bool{}
+	for _, c := range t.Clients {
+		if !ident(c.Name, 8) || seen["vm:"+c.Name] || c.Name == "net" {
+			return fmt.Errorf("bad or duplicate client name %q", c.Name)
+		}
+		if _, ok := t.lan(c.LAN); !ok {
+			return fmt.Errorf("client %s on unknown LAN %q", c.Name, c.LAN)
+		}
+		if c.Host < 10 || c.Host > 250 || addrs[t.Address(c)] {
+			return fmt.Errorf("bad or duplicate address for client %s", c.Name)
+		}
+		seen["vm:"+c.Name], addrs[t.Address(c)] = true, true
+	}
+	if len(t.Clients) > 24 {
+		return fmt.Errorf("at most 24 clients (one NIC each on the network VM)")
+	}
+	return nil
+}
+
+func ident(s string, maxLen int) bool {
+	if s == "" || len(s) > maxLen {
+		return false
+	}
+	for _, r := range s {
+		if !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9') {
+			return false
+		}
+	}
+	return s[0] >= 'a' && s[0] <= 'z'
+}
+
+// MAC returns the deterministic MAC address of client i's link: the client
+// side and the network VM side differ in the fifth octet, so the two ends of
+// one link are distinct.
+func MAC(i int, networkSide bool) string {
+	side := 0x10
+	if networkSide {
+		side = 0x20
+	}
+	return fmt.Sprintf("52:54:00:77:%02x:%02x", side, i)
+}
+
+// shellQuote quotes a string for bash.
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+// commonPrelude is shared by both role scripts: logging and the control
+// channel. The harness writes /output/ctl/<seq>.sh (renamed into place); the
+// guest runs each once, in order, writes <seq>.out and then <seq>.done with
+// the exit status. The file "stop" ends the loop and the VM powers off.
+const commonPrelude = `set -u
+export PATH=/run/current-system/sw/bin:/run/current-system/sw/sbin:$PATH
+say() { echo "[$(date +%H:%M:%S)] $*"; }
+ctl_loop() {
+    mkdir -p /output/ctl
+    while [ ! -e /output/ctl/stop ]; do
+        for f in $(ls /output/ctl/ 2>/dev/null | grep -E '^[0-9]+\.sh$' | sort -n); do
+            b=/output/ctl/${f%.sh}
+            [ -e "$b.done" ] && continue
+            say "ctl $f"
+            bash "/output/ctl/$f" > "$b.out" 2>&1
+            echo $? > "$b.done.tmp" && mv "$b.done.tmp" "$b.done"
+        done
+        sleep 0.2
+    done
+    say "stop"
+}
+`
+
+// NetworkScript returns the role script of the network VM: one bridge per
+// public LAN in the root namespace (routed to the WAN), one namespace per
+// NAT LAN (bridge, masquerade to its outside address), the WAN bridge, and
+// dnsmasq answering only the test zone on the WAN and the public LANs.
+// A NIC is found by its MAC, so the order of the devices does not matter.
+func NetworkScript(t Topology) (string, error) {
+	if err := t.Validate(); err != nil {
+		return "", err
+	}
+	var b strings.Builder
+	b.WriteString(commonPrelude)
+	b.WriteString(`set -x
+nic() { for d in /sys/class/net/*; do [ "$(cat "$d/address")" = "$1" ] && { basename "$d"; return 0; }; done; echo "no NIC with MAC $1" >&2; return 1; }
+ip link set lo up
+sysctl -qw net.ipv4.ip_forward=1
+ip link add br-wan type bridge
+ip addr add ` + WANGateway + `/24 dev br-wan
+ip addr add ` + DNSAddr + `/24 dev br-wan
+ip link set br-wan up
+`)
+	listen := []string{DNSAddr}
+	lans := append([]LAN(nil), t.LANs...)
+	sort.Slice(lans, func(i, j int) bool { return lans[i].Index < lans[j].Index })
+	for _, l := range lans {
+		br := "br-" + l.Name
+		if !l.NAT {
+			fmt.Fprintf(&b, "ip link add %s type bridge\nip addr add %s/24 dev %s\nip link set %s up\n",
+				br, l.Gateway(), br, br)
+			listen = append(listen, l.Gateway())
+			continue
+		}
+		ns := "nat-" + l.Name
+		v := "v" + l.Name
+		fmt.Fprintf(&b, `ip netns add %[1]s
+ip link add %[2]s type veth peer name %[2]s-wan
+ip link set %[2]s netns %[1]s
+ip link set %[2]s-wan master br-wan up
+ip -n %[1]s link set lo up
+ip -n %[1]s addr add %[3]s/24 dev %[2]s
+ip -n %[1]s link set %[2]s up
+ip -n %[1]s route add default via %[4]s
+ip -n %[1]s link add %[5]s type bridge
+ip -n %[1]s addr add %[6]s/24 dev %[5]s
+ip -n %[1]s link set %[5]s up
+ip netns exec %[1]s sysctl -qw net.ipv4.ip_forward=1
+ip netns exec %[1]s nft -f - <<'NFT'
+table ip nat {
+    chain post { type nat hook postrouting priority 100; oifname "%[2]s" masquerade; }
+}
+table ip filter {
+    chain fwd { type filter hook forward priority 0; policy drop;
+        ct state established,related accept
+        iifname "%[5]s" accept
+    }
+}
+NFT
+`, ns, v, l.NATOutside(), WANGateway, br, l.Gateway())
+	}
+	for i, c := range t.Clients {
+		l, _ := t.lan(c.LAN)
+		br := "br-" + l.Name
+		fmt.Fprintf(&b, "i=$(nic %s) || exit 3\n", MAC(i, true))
+		if l.NAT {
+			ns := "nat-" + l.Name
+			fmt.Fprintf(&b, "ip link set \"$i\" netns %s\nip -n %s link set \"$i\" master %s up\n", ns, ns, br)
+		} else {
+			fmt.Fprintf(&b, "ip link set \"$i\" master %s up\n", br)
+		}
+	}
+	fmt.Fprintf(&b, `set +x
+mkdir -p /run/tn
+: > /run/tn/dns.conf
+[ -r /output/dns.conf ] && cp /output/dns.conf /run/tn/dns.conf
+dns_start() {
+    dnsmasq --keep-in-foreground --no-resolv --no-hosts --no-poll --bind-interfaces \
+        --port=53 %s --local=/%s/ --conf-file=/run/tn/dns.conf \
+        --log-queries --log-facility=/output/dns.log &
+    echo $! > /run/tn/dns.pid
+}
+dns_stop() { [ -r /run/tn/dns.pid ] && kill "$(cat /run/tn/dns.pid)" 2>/dev/null; sleep 0.5; rm -f /run/tn/dns.pid; }
+# ctl helper: dns_reload copies /output/dns.conf (written by the harness) and restarts dnsmasq.
+dns_reload() { dns_stop; cp /output/dns.conf /run/tn/dns.conf 2>/dev/null || : > /run/tn/dns.conf; dns_start; }
+export -f dns_start dns_stop dns_reload say
+dns_start
+sleep 1
+ip -br addr > /output/net-addr.txt 2>&1
+for n in $(ip netns list | cut -d' ' -f1); do echo "== $n"; ip -n "$n" -br addr; done >> /output/net-addr.txt 2>&1
+echo ready > /output/ready
+say "network ready"
+ctl_loop
+dns_stop
+`, listenArgs(listen), Zone)
+	return b.String(), nil
+}
+
+func listenArgs(addrs []string) string {
+	var parts []string
+	for _, a := range addrs {
+		parts = append(parts, "--listen-address="+a)
+	}
+	return strings.Join(parts, " ")
+}
+
+// ClientOptions are what a client VM runs.
+type ClientOptions struct {
+	Rows, Cols int               // terminal size of ttyS1
+	Env        map[string]string // extra environment of the client
+	Args       []string          // client arguments
+	StartApp   bool              // start the client at boot (otherwise only by ctl)
+}
+
+// ClientScript returns the role script of a client VM: its address, default
+// route and resolver, the application disk, and the client on ttyS1 (a new
+// session with ttyS1 as its controlling terminal, so the TUI has a real
+// /dev/tty). The client's data directory is on the VM's tmpfs; its event log
+// is mirrored to /output once a second. app_start and app_stop are exported
+// for control scripts.
+func ClientScript(t Topology, c Client, o ClientOptions) (string, error) {
+	if err := t.Validate(); err != nil {
+		return "", err
+	}
+	l, ok := t.lan(c.LAN)
+	if !ok {
+		return "", fmt.Errorf("unknown LAN %q", c.LAN)
+	}
+	if o.Rows <= 0 || o.Cols <= 0 {
+		o.Rows, o.Cols = 40, 132
+	}
+	var env strings.Builder
+	keys := make([]string, 0, len(o.Env))
+	for k := range o.Env {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		if !envName(k) {
+			return "", fmt.Errorf("bad environment name %q", k)
+		}
+		fmt.Fprintf(&env, "export %s=%s\n", k, shellQuote(o.Env[k]))
+	}
+	var args []string
+	for _, a := range o.Args {
+		args = append(args, shellQuote(a))
+	}
+	var b strings.Builder
+	b.WriteString(commonPrelude)
+	fmt.Fprintf(&b, `set -x
+ip link set lo up
+i=$(ls /sys/class/net | grep -v '^lo$' | head -1)
+ip addr add %s/24 dev "$i"
+ip link set "$i" up
+ip route add default via %s
+rm -f /etc/resolv.conf
+echo "nameserver %s" > /etc/resolv.conf
+mkdir -p /app
+mount -o ro,exec -t ext4 /dev/vdc /app || exit 4
+set +x
+export LD_LIBRARY_PATH=/app/lib HOME=/root TERM=xterm-256color LANG=C.UTF-8
+export UMBRAVOX_DATA=/work/data UMBRAVOX_DEBUG_LOG=1
+%smkdir -p /work/data && chmod 700 /work/data
+stty -F /dev/ttyS1 rows %d cols %d
+app_start() {
+    ( setsid --ctty --wait /app/bin/umbravox %s </dev/ttyS1 >/dev/ttyS1 2>&1; echo $? > /output/app-exit ) &
+    sleep 0.5
+    pgrep -f /app/bin/umbravox | head -1 > /run/app.pid
+}
+app_stop() { pkill -TERM -f /app/bin/umbravox; sleep 2; pkill -KILL -f /app/bin/umbravox; true; }
+export -f app_start app_stop say
+( while :; do cp -f /work/data/umbravox.log /output/umbravox.log 2>/dev/null; sleep 1; done ) &
+ip -br addr > /output/net-addr.txt 2>&1
+`, t.Address(c), l.Gateway(), DNSAddr, env.String(), o.Rows, o.Cols, strings.Join(args, " "))
+	if o.StartApp {
+		b.WriteString("app_start\n")
+	}
+	b.WriteString(`echo ready > /output/ready
+say "client ready"
+ctl_loop
+app_stop
+cp -f /work/data/umbravox.log /output/umbravox.log 2>/dev/null
+`)
+	return b.String(), nil
+}
+
+func envName(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i, r := range s {
+		if !(r == '_' || r >= 'A' && r <= 'Z' || i > 0 && r >= '0' && r <= '9') {
+			return false
+		}
+	}
+	return true
+}

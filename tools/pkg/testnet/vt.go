@@ -1,0 +1,294 @@
+// SPDX-License-Identifier: Apache-2.0
+
+// Package testnet drives the MVP-09 integration test network
+// (doc/recovery/TESTNET.md): the topology of the VMs, their role scripts,
+// their QEMU command lines and a minimal terminal emulator that reads the
+// client's screen from its serial line.
+package testnet
+
+import (
+	"strconv"
+	"strings"
+	"sync"
+	"unicode/utf8"
+)
+
+// Screen is a minimal VT100/xterm screen: enough for the client's TUI, which
+// positions the cursor (CUP), erases (ED, EL), sets attributes (SGR, ignored
+// here) and toggles cursor visibility and mouse reporting (ignored). Every
+// other escape sequence is consumed and ignored, so unknown output can never
+// leave the parser in the middle of a sequence.
+type Screen struct {
+	mu         sync.Mutex
+	rows, cols int
+	cells      [][]rune
+	r, c       int // cursor, 0-based
+	savedR     int
+	savedC     int
+	state      int
+	params     []byte
+	pending    []byte // an incomplete UTF-8 sequence
+	raw        strings.Builder
+	rawLimit   int
+}
+
+const (
+	stGround = iota
+	stEsc
+	stCSI
+	stOSC
+	stOSCEsc
+	stCharset
+)
+
+// NewScreen returns a blank screen of the given size.
+func NewScreen(rows, cols int) *Screen {
+	s := &Screen{rows: rows, cols: cols, rawLimit: 4 << 20}
+	s.cells = make([][]rune, rows)
+	for i := range s.cells {
+		s.cells[i] = blankRow(cols)
+	}
+	return s
+}
+
+func blankRow(cols int) []rune {
+	row := make([]rune, cols)
+	for i := range row {
+		row[i] = ' '
+	}
+	return row
+}
+
+// Write feeds terminal output to the screen. It never fails.
+func (s *Screen) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.raw.Len() < s.rawLimit {
+		s.raw.Write(p)
+	}
+	buf := append(s.pending, p...)
+	s.pending = nil
+	for i := 0; i < len(buf); {
+		b := buf[i]
+		if s.state != stGround || b < 0x80 {
+			s.byteIn(b)
+			i++
+			continue
+		}
+		if !utf8.FullRune(buf[i:]) {
+			s.pending = append([]byte(nil), buf[i:]...)
+			break
+		}
+		r, n := utf8.DecodeRune(buf[i:])
+		s.put(r)
+		i += n
+	}
+	return len(p), nil
+}
+
+func (s *Screen) byteIn(b byte) {
+	switch s.state {
+	case stGround:
+		switch b {
+		case 0x1b:
+			s.state = stEsc
+		case '\r':
+			s.c = 0
+		case '\n', 0x0b, 0x0c:
+			s.lineFeed()
+		case '\b':
+			if s.c > 0 {
+				s.c--
+			}
+		case '\t':
+			s.c = min((s.c/8+1)*8, s.cols-1)
+		default:
+			if b >= 0x20 && b != 0x7f {
+				s.put(rune(b))
+			}
+		}
+	case stEsc:
+		switch b {
+		case '[':
+			s.state, s.params = stCSI, s.params[:0]
+		case ']':
+			s.state = stOSC
+		case '(', ')', '*', '+':
+			s.state = stCharset
+		case '7':
+			s.savedR, s.savedC, s.state = s.r, s.c, stGround
+		case '8':
+			s.r, s.c, s.state = s.savedR, s.savedC, stGround
+		case 'c':
+			s.clearAll()
+			s.r, s.c, s.state = 0, 0, stGround
+		default:
+			s.state = stGround
+		}
+	case stCharset:
+		s.state = stGround
+	case stOSC:
+		switch b {
+		case 0x07:
+			s.state = stGround
+		case 0x1b:
+			s.state = stOSCEsc
+		}
+	case stOSCEsc:
+		s.state = stGround
+	case stCSI:
+		if b >= 0x40 && b <= 0x7e {
+			s.csi(b)
+			s.state = stGround
+		} else if len(s.params) < 64 {
+			s.params = append(s.params, b)
+		}
+	}
+}
+
+func (s *Screen) nums(def int) []int {
+	p := strings.TrimLeft(string(s.params), "?>=")
+	if p == "" {
+		return []int{def}
+	}
+	var out []int
+	for _, f := range strings.Split(p, ";") {
+		n, err := strconv.Atoi(f)
+		if err != nil || f == "" {
+			n = def
+		}
+		out = append(out, n)
+	}
+	return out
+}
+
+func (s *Screen) csi(final byte) {
+	if len(s.params) > 0 && s.params[0] == '?' {
+		return // private modes: cursor visibility, mouse, alternate screen
+	}
+	n := s.nums(0)
+	one := func(i int) int {
+		if i < len(n) && n[i] > 0 {
+			return n[i]
+		}
+		return 1
+	}
+	switch final {
+	case 'H', 'f':
+		s.r, s.c = clamp(one(0)-1, s.rows), clamp(one(1)-1, s.cols)
+	case 'A':
+		s.r = clamp(s.r-one(0), s.rows)
+	case 'B':
+		s.r = clamp(s.r+one(0), s.rows)
+	case 'C':
+		s.c = clamp(s.c+one(0), s.cols)
+	case 'D':
+		s.c = clamp(s.c-one(0), s.cols)
+	case 'G':
+		s.c = clamp(one(0)-1, s.cols)
+	case 'd':
+		s.r = clamp(one(0)-1, s.rows)
+	case 'J':
+		switch n[0] {
+		case 0:
+			s.eraseLine(s.r, s.c, s.cols)
+			for r := s.r + 1; r < s.rows; r++ {
+				s.cells[r] = blankRow(s.cols)
+			}
+		case 1:
+			for r := 0; r < s.r; r++ {
+				s.cells[r] = blankRow(s.cols)
+			}
+			s.eraseLine(s.r, 0, s.c+1)
+		default:
+			s.clearAll()
+		}
+	case 'K':
+		switch n[0] {
+		case 0:
+			s.eraseLine(s.r, s.c, s.cols)
+		case 1:
+			s.eraseLine(s.r, 0, s.c+1)
+		default:
+			s.eraseLine(s.r, 0, s.cols)
+		}
+	case 's':
+		s.savedR, s.savedC = s.r, s.c
+	case 'u':
+		s.r, s.c = s.savedR, s.savedC
+	}
+}
+
+func clamp(v, limit int) int {
+	if v < 0 {
+		return 0
+	}
+	if v >= limit {
+		return limit - 1
+	}
+	return v
+}
+
+func (s *Screen) eraseLine(r, from, to int) {
+	for c := max(from, 0); c < min(to, s.cols); c++ {
+		s.cells[r][c] = ' '
+	}
+}
+
+func (s *Screen) clearAll() {
+	for r := range s.cells {
+		s.cells[r] = blankRow(s.cols)
+	}
+}
+
+func (s *Screen) lineFeed() {
+	if s.r == s.rows-1 {
+		copy(s.cells, s.cells[1:])
+		s.cells[s.rows-1] = blankRow(s.cols)
+		return
+	}
+	s.r++
+}
+
+func (s *Screen) put(r rune) {
+	if s.c >= s.cols {
+		s.c = 0
+		s.lineFeed()
+	}
+	s.cells[s.r][s.c] = r
+	s.c++
+}
+
+// Text returns the screen as lines with trailing spaces removed.
+func (s *Screen) Text() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	lines := make([]string, s.rows)
+	for i, row := range s.cells {
+		lines[i] = strings.TrimRight(string(row), " ")
+	}
+	return strings.Join(lines, "\n")
+}
+
+// Contains reports whether the current screen shows text on one line.
+func (s *Screen) Contains(text string) bool {
+	return strings.Contains(s.Text(), text)
+}
+
+// Joined returns the screen with every line's content concatenated after
+// trimming, so text the TUI wrapped over several rows of one box can be
+// searched as one string (used for the invitation URI).
+func (s *Screen) Joined() string {
+	var b strings.Builder
+	for _, l := range strings.Split(s.Text(), "\n") {
+		b.WriteString(strings.TrimSpace(strings.Trim(strings.TrimSpace(l), "│|")))
+	}
+	return b.String()
+}
+
+// Raw returns the output received so far (capped at 4 MiB).
+func (s *Screen) Raw() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.raw.String()
+}

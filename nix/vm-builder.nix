@@ -223,7 +223,9 @@ let
               target="$(tr -d '[:space:]' < /output/build-target)"
           fi
           case "$target" in
-              vm-image|qemu-runtime-image) ;;
+              # testnet-image: the MVP-09 test network (nix/vm-testnet.nix,
+              # 2026-12-16); seeds before this line refuse it.
+              vm-image|qemu-runtime-image|testnet-image) ;;
               *)
                   echo "[BUILDER] ERROR: unsupported build target '$target'"
                   printf "1\n" > /output/builder-status
