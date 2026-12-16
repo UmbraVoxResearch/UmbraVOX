@@ -374,3 +374,44 @@ What changes against a contact-run relay:
 
 The same mechanism lets any community or organisation run one for its
 members, which spreads the metadata instead of concentrating it.
+
+## 11. A public relay mode in the MVP (owner's question, 2026-12-16)
+
+Feasible within package 1: a node can be set to **relay for anyone** who
+configured its entry, rather than only for its verified contacts.  Users
+reach it by its published entry (a project, community or individual
+shares `host:port#key`); it is not advertised in the DHT (that would be
+package 2).  The relay core is needed for contact relays anyway; public
+mode adds an access policy and stranger-grade limits.
+
+Required for public mode:
+
+- **A separate relay-only process**, headless, with no identity store, no
+  contacts and no chat: an Internet-facing service for strangers must not
+  share a process with a person's identity and conversations.  Its only
+  secret is the relay key, kept in its own file (0600), the same
+  key-file shape as a bootstrap node.
+- **Limits against strangers:**
+  - per-client-key and per-address quotas on reservations, bytes and
+    lifetime;
+  - a global connection cap;
+  - a small proof-of-work on reservation, if floods appear;
+  - it never dials, stores nothing and logs no addresses by default.
+- **Off by default**, enabled only explicitly; it also announces nothing
+  anywhere.
+- **Clients:** using a public relay is the user's explicit configuration,
+  shown as "relayed via <relay>"; Private mode may use one only if the user
+  configured it.
+- **Tests (test network):**
+  - two NATed clients connect through a public relay on the WAN;
+  - a third client without the token cannot join or probe a reservation;
+  - a flood stays within quotas;
+  - the relay never opens an outbound connection;
+  - an unconfigured client never contacts it.
+
+Costs and risks: the operator carries the bandwidth, the abuse handling
+and a concentration of metadata (addresses, timing, who talks to whom) for
+everyone using that relay; a project-run instance has the D05-B/T06
+operating duties (section 10).  MVP size: the relay core plus the policy,
+limits and headless mode: more than contact relays alone, less than any
+DHT-advertised relay pool.
