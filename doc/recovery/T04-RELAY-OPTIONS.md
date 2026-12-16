@@ -343,3 +343,34 @@ are in all three (owner decision 2026-12-16).
 | Sybil exposure | none | public relays in Fast | none |
 | External code | none | none | Tor |
 | Code and test size | smallest | largest | medium |
+
+## 10. A project-run relay under package 1 (owner's question, 2026-12-16)
+
+Technically yes: a relay is a client with relaying turned on, so the
+project can run one on a reachable host, publish its entry
+(`host:port#key`) and let users who want it add it as a configured relay.
+It is never discovered from the DHT and never on by default (the
+"Project: explicit opt-in only" row of USABLE-MVP.md section 3).
+
+What changes against a contact-run relay:
+
+- **Authorization:** a contact's relay serves only its verified contacts
+  (identities pinned in the Noise handshake).  A project relay serves
+  anyone who configured it, so its limits must hold against strangers:
+  per-client-key and per-address quotas, a global cap, short limited
+  reservations, and possibly a proof-of-work on reservation.
+- **Metadata concentrates at the project:** for every user who opts in,
+  the project sees both addresses, timing, volume and who talks to whom
+  through it.  That makes it a target for legal demands and attacks, and
+  needs a published logging and retention policy (none kept, ideally).
+- **Operations:** the D05-B/T06 obligations of a project-operated service
+  apply (operator guide, incident response, abuse handling, capacity, key
+  rotation, patching).  S2 (2026-12-15) moved the project-operated opt-in
+  service after the MVP; whether a project relay falls under that is the
+  owner's to decide.
+- **Single point of failure for those users:** its outage leaves them
+  where package 1 leaves anyone without a relay (shown in the UI, no
+  silent fallback).
+
+The same mechanism lets any community or organisation run one for its
+members, which spreads the metadata instead of concentrating it.
