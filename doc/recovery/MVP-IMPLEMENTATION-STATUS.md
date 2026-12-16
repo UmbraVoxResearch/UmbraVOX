@@ -246,6 +246,22 @@ No entry is assurance by itself; the release gate is
   toggle in the TUI starts/stops it and keeps `cfgDHTEnabled` in sync.
 - Decisions and reviewer notes: `doc/recovery/MVP-09-ACCEPTANCE-REGISTER.md`.
 
+### MVP-NET-DHT — bootstrap nodes from DNS TXT (owner decisions 2026-12-16)
+- `src/UmbraVox/Network/DHT/DNSBootstrap.hs` (new): our own TXT-only DNS
+  client over UDP (nameservers of `/etc/resolv.conf`, at most three, 2 s
+  each; random ID and port per query; EDNS0 1232; the answer must match ID,
+  flags and question; compression pointers only backwards; a truncated
+  answer is an error, no TCP fallback).
+- Record `_umbravox-dht.<domain>`, one `umbravox-dht=host:port#keyhex`
+  entry per TXT record, at most 16; one malformed entry refuses the answer.
+  Plain, not signed (owner's choice; eclipse risk of a spoofed answer
+  accepted in `OWNER-DECISIONS.md`).
+- Configured only: `UMBRAVOX_DHT_BOOTSTRAP_DNS` (`cfgDHTBootstrapDNS`);
+  merged with `UMBRAVOX_DHT_BOOTSTRAP` in `startDHTParticipation`; a
+  configured lookup that fails stops the DHT start.
+- Suite `dht-dns-bootstrap` (11 checks; parser refusals and loopback
+  servers): 11/11 in the dev VM, 2026-12-16.
+
 ### MVP-NET-03 — private rendezvous service protocol and client
 - `src/UmbraVox/Network/Rendezvous.hs` (new): bounded `UVREN1` frame codec,
   REGISTER/LOOKUP/RESPONSE/OK/ERROR messages, namespace-bound signed
@@ -3251,3 +3267,13 @@ pass; a missing capability is a red gate, not a skip).
     release tags, the seed-upload branches and manual dispatch (fault
     controls: the original file, pull_request, schedule and a branch push
     each fail it).
+18. **`./uv test` green, as shards (owner decision 2026-12-16).**  The
+    required group runs as the 13 shards of `test/shards.txt` (11 mvp, 2
+    post-mvp), each its own test process under its own deadline; every
+    shard passed on 2026-12-16 02:25 UTC (about 12 min, 16 GB / 4 cores,
+    alone, 0 warnings).  The runs before it found and fixed three hangs of
+    finding D5: the UDP transport closed a socket under its own receive loop
+    (0a4fa8b1), `m11-high-proto` PL-018 waited on a loopback pair that was
+    never closed (loopback `thClose` was a no-op), and `dht-transport` read
+    a 200 ms timeout as "no response".  D5 stays open until three clean
+    runs of the one-process lane (`./uv test required`).

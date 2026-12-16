@@ -45,9 +45,17 @@ All commands share the same disk setup:
       ├── bin/umbravox (stripped)
       └── lib/*.so (ldd closure)
 
-./uv test [SUITE]                 Test in dev VM
-  ├── cabal build all --enable-tests  (cached from build → instant)
-  └── cabal test umbravox-test --test-options='required'
+./uv test                         Required gate, sharded, in dev VM
+  └── scripts/test-shards.sh <nonce>
+      ├── cabal build all --enable-tests  (cached from build → instant)
+      ├── umbravox-test check-shards      (test/shards.txt covers the required group once)
+      └── per shard: timeout <deadline> umbravox-test shard:<name>  → SHARD-RESULT line
+          (umbravox-vm reads only the lines after its own SHARD-RUN nonce;
+           a shard with no line is "not run", a failure)
+
+./uv test SUITE                   One named suite group in dev VM
+  ├── cabal build all --enable-tests  (cached)
+  └── cabal test umbravox-test --test-options='<SUITE>'   (required = all 157 in one process)
 
 ./uv test all                     Run all named suites in one VM session
   ├── cabal build all --enable-tests  (cached)

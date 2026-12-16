@@ -569,13 +569,23 @@ scripts/                       VM orchestration + test scripts
 ## Testing
 
 ```bash
-./uv test                             # full suite in VM
+./uv test                             # required group as shards (test/shards.txt), one process each
+./uv test required                    # the same 158 suites in one process (finding D5 lane)
 ./uv test core                        # deterministic core suite
 ./uv test tcp                         # real localhost TCP end-to-end
 ./uv test soak                        # longer stress suite
 ./uv test secure-mvp                  # MVP capability gate (development build)
 ./uv test secure-mvp-strict           # same gate on the strict mvp-profile build (own build dir)
 ```
+
+`./uv test` prints a table of shards: passed, failed, timed out or not run.
+Any shard but passed fails the gate. Shards marked `post-mvp` (owner decision
+2026-12-16, `doc/recovery/OWNER-DECISIONS.md`) are run and reported every
+time but do not count toward MVP acceptance; their failure is still a
+failure. Adding a suite to the required group means adding it to exactly one
+shard: the test binary refuses a shard file that misses or repeats a suite.
+`umbravox-test suites:a,b,c` runs a chosen list in one process (diagnosis of
+interference between suites).
 
 ## Coq Proofs
 

@@ -1,3 +1,17 @@
+DHT bootstrap nodes from a DNS TXT record (MVP-NET-DHT; 2026-12-16; UNRELEASED)
+- UMBRAVOX_DHT_BOOTSTRAP_DNS=<domain> adds the bootstrap nodes listed in the TXT records
+  of _umbravox-dht.<domain> (one umbravox-dht=host:port#key entry per record, at most 16).
+  Nothing is queried unless it is set. The record is not signed: the key in each entry
+  stops impersonation of a listed node, but a forged DNS answer can steer a new node to
+  other nodes, and the query tells your resolver you run UmbraVOX. A configured lookup
+  that fails stops the DHT start.
+
+./uv test runs the required tests in shards (2026-12-16; UNRELEASED)
+- Each shard of test/shards.txt runs in its own test process under its own deadline, and
+  ./uv test reports every shard as passed, failed, timed out or not run. Shards of
+  features that follow the first MVP are run and reported but not counted for MVP
+  acceptance. ./uv test required still runs everything in one process.
+
 The SHA-256 specification passes the F* gate (2026-12-15; UNRELEASED)
 - Spec.SHA256 failed, then exceeded its time bound, in the proof gate; its proofs were
   repaired without changing any statement and it now passes in 3 minutes, as do the four

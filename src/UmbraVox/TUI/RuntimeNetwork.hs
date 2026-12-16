@@ -23,7 +23,7 @@ import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
 import Data.IORef (atomicModifyIORef', modifyIORef', readIORef, writeIORef)
 import qualified Data.Set as Set
-import Data.List (intercalate, stripPrefix)
+import Data.List (intercalate, nub, stripPrefix)
 import Data.Word (Word8)
 import System.IO (hPutStrLn, stderr)
 import System.IO.Error (isUserError, ioeGetErrorString)
@@ -36,6 +36,7 @@ import UmbraVox.Identity.Pin
     , deriveInvitationCapability )
 import UmbraVox.Identity.Store (StoredContact(..), identityStoreContacts, identityStoreIdentity, lookupContact)
 import UmbraVox.Network.DHT (DHTState)
+import UmbraVox.Network.DHT.DNSBootstrap (lookupBootstrapSpecs)
 import UmbraVox.Network.DHT.Service (DHTService(..), DHTServiceConfig(..), defaultDHTServiceConfig)
 import UmbraVox.Network.DHT.Transport (DHTTransport)
 import UmbraVox.Network.Discovery (DiscoveryManager(..), DiscoverySource(..), startDHTWith, stopDHT)
@@ -287,9 +288,15 @@ startDHTParticipation :: AppState -> IO (Either String ())
 startDHTParticipation st = do
     let cfg = asConfig st
     port <- readIORef (cfgDHTPort cfg)
-    nodes <- readIORef (cfgDHTBootstrapNodes cfg)
-    r <- startDHTWith (cfgDiscoveryManager cfg)
-            (defaultDHTServiceConfig port) { dscBootstrapNodes = nodes }
+    listed <- readIORef (cfgDHTBootstrapNodes cfg)
+    dnsDomain <- readIORef (cfgDHTBootstrapDNS cfg)
+    -- a configured DNS source that fails stops the start (fail closed); its
+    -- entries are untrusted until the Noise handshake authenticates them
+    fromDNS <- maybe (pure (Right [])) lookupBootstrapSpecs dnsDomain
+    r <- case fromDNS of
+        Left e -> pure (Left e)
+        Right dnsNodes -> startDHTWith (cfgDiscoveryManager cfg)
+            (defaultDHTServiceConfig port) { dscBootstrapNodes = nub (listed ++ dnsNodes) }
             (Just (presenceAnnounceHook cfg))
     case r of
         Left _ -> pure r

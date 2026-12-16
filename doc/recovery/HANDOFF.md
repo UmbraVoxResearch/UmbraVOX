@@ -8,7 +8,7 @@ documents it points to. It is a map, not evidence: evidence lives in
 `doc/recovery/MVP-IMPLEMENTATION-STATUS.md`, `doc/TODO.txt`,
 `doc/assurance-matrix.md` and the commit messages.
 
-Last updated: 2026-12-16 01:35 (this file's commit).
+Last updated: 2026-12-16 02:30 (this file's commit).
 
 ## 0. Read first, in this order
 
@@ -105,30 +105,21 @@ Done today (see `MVP-IMPLEMENTATION-STATUS.md` for evidence):
   - DHT bootstrap from a plain DNS TXT record, in the MVP, with the eclipse
     risk accepted; our own minimal resolver; the domain is configured only.
 
-In progress, **not committed** (`./uv build` clean, 0 warnings; test build
-0 warnings; the new suites pass in the VM):
-
-- **Shards:**
-  - `test/shards.txt`: 11 mvp shards and 2 post-mvp shards, covering the
-    158 required suites once each;
-  - `test/Test/Shards.hs`; `scripts/test-shards.sh`;
-  - `tools/cmd/umbravox-vm/cmd_test_shards.go` with its tests;
-  - `cmd_buildtest.go`: the default `./uv test` is the sharded run, and
-    `required` is the one-process lane;
-  - `test/Main.hs`: `list-shards`, `check-shards` (passes in the VM),
-    `shard:<name>`, `suites:a,b,c`, and the stuck-thread report on a suite
-    timeout;
-  - docs: AGENTS.md testing, TEST-LEVELS L0, BUILD-PATHS;
-  - the `vm-init` test fixture fixed (it looked for the cc-options line as
-    it was before M36E.3).
-- **DHT bootstrap from DNS TXT:**
-  - `src/UmbraVox/Network/DHT/DNSBootstrap.hs`, wired through
-    `cfgDHTBootstrapDNS` (`UMBRAVOX_DHT_BOOTSTRAP_DNS`) into
-    `startDHTParticipation`; QUICKSTART row;
-  - suite `dht-dns-bootstrap`: 11/11 in the VM.
-- **Running:** the first sharded `./uv test`, alone, started 2026-12-16
-  about 01:30 UTC (logs: `build/test-tmp/shards1/`). Its per-shard times
-  set the deadlines; then commit the shard and DNS work.
+- **`./uv test` is green (2026-12-16 02:25 UTC):** the required group as
+  13 shards, every shard passed, about 12 min, 0 warnings (16 GB, 4 cores,
+  alone; logs `build/test-tmp/shards3/`). The two runs before it found two
+  more hangs and test defects, fixed:
+  - `m11-high-proto` PL-018(b) waited on a loopback pair that was never
+    closed (loopback `thClose` was a no-op); the close now ends the peer's
+    read, and PL-018 bounds each wait at 10 s;
+  - `dht-transport` read a 200 ms timeout as "no response"; it now asserts
+    the server's close.
+- **Committed with it:** shards (`test/shards.txt`, deadlines from the
+  measured times), DHT bootstrap from DNS TXT
+  (`UMBRAVOX_DHT_BOOTSTRAP_DNS`, suite `dht-dns-bootstrap`), the F\* gate
+  scope (`postMVPModules = [Spec.VRF]`, MVP and post-MVP counts in the
+  summary) and the harness diagnostics (`suites:a,b,c`, stuck-thread
+  report).
 
 In progress, **not committed**:
 
@@ -158,28 +149,26 @@ In progress, **not committed**:
 
 ## 3. Next, in order
 
-1. **The sharded run** (running): read its table; set each shard's
-   deadline from its measured time (about twice it); commit the shards and
-   the DNS bootstrap with the measurements.
-2. **D5:** three clean `./uv test required` runs, alone (180 min each).
-   Never raise the 600 s bound or change RTS options for it.
-3. **`./uv check`** on the committed tree.
-4. **F\* gate scope:** the post-MVP list in `UmbraVox.Tools.FStarVerify`,
-   the separated report and the AT-02 row (TODO "F* gate scope").
-5. **M36E.0:** `Spec.Ed25519` through the gate, alone, with the
-   `encode_point` change; then `Spec.StealthAddress`. `Spec.VRF` follows,
-   but as post-MVP.
-6. **Spec.SHA256KAT:** run the diagnostic (section 4); repair the slow
+1. **D5:** three clean `./uv test required` runs, alone (180 min each; the
+   one-process lane, where the stalls showed). Never raise the 600 s bound
+   or change RTS options for it.
+2. **`./uv check`** on the committed tree.
+3. **M36E.0:** `Spec.Ed25519` through the gate, alone, with the
+   `encode_point` change (`.t09-scratch/fgate-ed.sh`: build,
+   `tools-fstar-verify`, then the gate on that module; the summary must show
+   the new MVP and post-MVP lines); then `Spec.StealthAddress`. `Spec.VRF`
+   follows, but as post-MVP.
+4. **Spec.SHA256KAT:** run the diagnostic (section 4); repair the slow
    piece without changing any statement; then the gate alone.
-7. **The rest of the gate:** `Spec.HMAC` and `Spec.HKDF`, each alone; then
+5. **The rest of the gate:** `Spec.HMAC` and `Spec.HKDF`, each alone; then
    `Spec.ChaCha20`, `Spec.ChaChaPoly` and `Spec.Ed25519Extended`.
-8. **MVP-09 adversarial integration on built clients:** AT-05 LAN, AT-06
+6. **MVP-09 adversarial integration on built clients:** AT-05 LAN, AT-06
    manual endpoint, AT-07 NAT/relay, AT-13 multi-node DHT, AT-16
    journeys.
-9. **Release packaging** (`./uv release secure-mvp`, blocked by design until
+7. **Release packaging** (`./uv release secure-mvp`, blocked by design until
    its gates pass). Then the installed-package AT-10 probe and AT-11 (two
    reproducible builds, a signed manifest, SBOM and NOTICE).
-10. **Smaller items:**
+8. **Smaller items:**
    - the installed-client guide (MVP-07, with the T15 passphrase text);
    - PcapVerify's entropy measure (TODO M40.71b);
    - the warning check for the builds of `./uv test`, `check` and `verify`.

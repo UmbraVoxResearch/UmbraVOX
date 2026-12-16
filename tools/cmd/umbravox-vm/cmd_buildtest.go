@@ -18,6 +18,9 @@ import (
 
 // testSuites maps suite names to cabal test-options arguments.
 var testSuites = map[string]string{
+	// The whole required group in one process (the pre-shard gate; the lane
+	// in which finding D5 showed): ./uv test required.
+	"required":     "required",
 	"core":         "core",
 	"core-crypto":  "core-crypto",
 	"core-network": "core-network",
@@ -166,7 +169,8 @@ func runTest(args []string) int {
 		fmt.Println("  e2e              (BLOCKED: installed-peer integration not implemented)")
 		fmt.Println("  e2e --bootstrap  (BLOCKED)")
 		fmt.Println("\nUsage: ./uv test [SUITE]")
-		fmt.Println("No suite argument runs the required fast gate.")
+		fmt.Println("No suite argument runs the required group as shards (test/shards.txt),")
+		fmt.Println("each its own process with its own deadline; 'required' runs it in one process.")
 		return 0
 	}
 
@@ -191,9 +195,9 @@ func runTest(args []string) int {
 	}
 
 	if len(args) == 0 {
-		// Default: required fast gate
-		cmd := "cabal build all --enable-tests && cabal test umbravox-test --test-options='required' 2>&1"
-		return execInVM(cmd, qemu.ProfileDev, 45*time.Minute)
+		// Default: the required group as shards, each its own process with
+		// its own deadline (test/shards.txt, owner decision 2026-12-16).
+		return runTestShards()
 	}
 
 	suite := args[0]
@@ -229,8 +233,13 @@ func runTest(args []string) int {
 	}
 
 	timeout := 45 * time.Minute
-	if suite == "soak" {
+	switch suite {
+	case "soak":
 		timeout = 120 * time.Minute
+	case "required":
+		// The whole group in one process: 157 suites, more than 45 min
+		// (2026-12-15: suite 106 reached at 45 min with no stall).
+		timeout = 180 * time.Minute
 	}
 
 	cmd := fmt.Sprintf("cabal build all --enable-tests && cabal test umbravox-test --test-options='%s' 2>&1", opts)

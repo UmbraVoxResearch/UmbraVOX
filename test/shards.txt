@@ -1,0 +1,221 @@
+# Shards of the required test group (owner decision 2026-12-16).
+#
+# ./uv test runs each shard as its own test process under its own deadline
+# and reports each as passed, failed, timed out or not run; any of the last
+# three is a failure.  The test binary (Test.Shards: check-shards) refuses
+# this file unless every suite of the required group is in exactly one
+# shard.  ./uv test required still runs the whole group in one process.
+#
+# Header: [name] scope=mvp|post-mvp deadline=<seconds>.  A post-mvp shard
+# (a feature that follows the first MVP) is run and reported, but does not
+# count toward MVP acceptance.  Which suites are post-MVP is the owner's
+# decision (2026-12-16, OWNER-DECISIONS.md "Test shards, suite scope and
+# DNS bootstrap"): the two post-mvp shards at the end.
+# Deadlines: about three times the shard's time in the first sharded run
+# (2026-12-16, 16 GB / 4 cores, alone), and never under 900 s, so that a
+# suite that hangs reaches the harness's own 600 s bound first and is
+# reported with its stuck thread before the shard is stopped.  Measured:
+# crypto 109 s, protocol 5, network 10, client 6, tui-tools 9, security 368,
+# regression 634 (600 of them one hung suite, fixed), tcp 54, fault 35,
+# recovery 18, integrity 34, post-mvp-net 11, post-mvp 7.
+
+# Primitives, standard vectors, independent oracles and differentials
+[crypto] scope=mvp deadline=900
+sha256
+sha512
+hmac
+hkdf
+ffi-length
+aes
+gcm
+curve25519
+ed25519
+chacha20
+mlkem
+keccak
+poly1305
+secure-bytes
+random
+vectors-aes
+vectors-gcm
+extracted-gcm
+extracted-sha256
+vectors-ed25519
+vectors-x25519
+vectors-mlkem
+vectors-mlkem-kat
+vectors-mlkem-acvp
+wycheproof-upstream
+oracle-mlkem-pqclean
+oracle-x25519
+oracle-ed25519
+oracle-symmetric
+wycheproof
+differential
+equivalence
+codegen
+
+# Key agreement, ratchets, wire formats and encodings
+[protocol] scope=mvp deadline=900
+x3dh
+double-ratchet
+noise
+pqxdh
+pqxdh-edge
+pq-wrapper
+signal-session
+stealth-address
+safety-number
+message-format
+wire-format
+route-token
+chat-wire
+cbor
+bip39
+qrcode
+
+# Transports, DHT, discovery, presence and rendezvous
+[network] scope=mvp deadline=900
+transport-class
+loopback-transport
+udp-transport
+socks5-live
+dht
+dht-record
+dht-transport
+dht-service
+dht-dns-bootstrap
+dht-adversarial
+presence-sync
+dos-mitigation
+mdns
+peer-manager
+presence
+network-protocol
+
+# The client: profile gate, identity, chat and groups
+[client] scope=mvp deadline=900
+build-profile
+mvp-gate
+mvp-scope
+identity-startup
+identity-pin
+identity-store
+chat-session
+chat-message
+chat-contacts
+chat-api
+chat-outbound-queue
+runtime-log
+integration
+
+# Terminal UI and the project's tools
+[tui-tools] scope=mvp deadline=900
+tui-types
+tui-render
+tui-input
+tui-handshake
+tui-actions
+tui-paths
+tools-complexity
+tools-fstar-verify
+tools-fetch-references
+tools-pcap-verify
+
+# Adversarial, fuzz, Unicode, MC/DC and audit suites
+[security] scope=mvp deadline=1200
+security
+fuzz
+fuzz-inputs
+adversarial
+unicode
+mcdc
+audit-regression
+audit-negative
+audit-boundary
+audit-adversarial-proto
+audit-ct
+audit-key-lifecycle
+
+# Regression suites of earlier milestones, M11 findings and bridges
+[regression] scope=mvp deadline=900
+regression
+regression-m7
+regression-m8
+regression-net
+m11-keymgmt
+m11-symmetric
+m11-asymmetric
+m11-sidechannel
+m11-protocol
+m11-high
+m11-high-auth
+m11-noise-dh
+m11-high-fs
+m11-high-proto
+m11-high-keyimpl
+m11-high-symhash
+m11-high-pq
+m11-high-pqhash
+m11-medium
+m11-high-sc2
+m11-high-as2
+m11-high-remaining
+m11-high-smfsia
+m11-high-crypto3
+m11-high-km3
+m11-final
+
+# Real localhost TCP end to end
+[tcp] scope=mvp deadline=900
+transport
+hardening-tcp
+
+# Fault injection on connections and handshakes
+[fault] scope=mvp deadline=900
+fuzz-connection
+transport-edge
+tui-handshake-edge
+hardening-fault
+
+# Startup, storage and recovery
+[recovery] scope=mvp deadline=900
+app-startup
+keystore
+plugin-registry
+ephemeral-integration
+hardening-recovery
+
+# Wire, crypto and vector integrity
+[integrity] scope=mvp deadline=900
+chat-wire-edge
+crypto-integrity
+vector-integrity
+
+# POST-MVP (owner decision 2026-12-16): network features that follow the
+# first MVP: the rendezvous service (S2), peer exchange (excluded; R4b) and
+# Dandelion++ (unreachable in the MVP client; R4b).
+[post-mvp-net] scope=post-mvp deadline=900
+rendezvous
+rendezvous-client
+peer-exchange
+dandelion
+
+# POST-MVP (owner decision 2026-12-16): VRF (T14), live groups (S1), the
+# external bridges, export/import, session persistence and the persistent
+# message store (excluded from the strict profile; off in the MVP client).
+[post-mvp] scope=post-mvp deadline=900
+vrf
+sender-keys
+sender-keys-edge
+protocol-group
+group-session
+chat-groups
+signal-wire-compat
+signal-compat
+bridge-signal-registration
+bridge-umbraclaw
+export
+ratchet-persist
+storage-encryption
+anthony

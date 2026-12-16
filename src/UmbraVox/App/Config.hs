@@ -112,6 +112,10 @@ data AppConfig = AppConfig
     , cfgDHTEnabled          :: IORef Bool
     , cfgDHTBootstrapNodes   :: IORef [String]
     , cfgDHTPort             :: IORef Int
+    -- DHT bootstrap from DNS TXT (owner decision 2026-12-16): the domain
+    -- whose @_umbravox-dht@ record lists bootstrap nodes; Nothing queries
+    -- nothing (configured only)
+    , cfgDHTBootstrapDNS     :: IORef (Maybe String)
     -- MVP-ID-01/02: canonical in-memory contacts and the encrypted identity
     -- store handle (Nothing until unlock succeeds).  Contacts loaded from
     -- the store replace this list; they are never merged with untrusted

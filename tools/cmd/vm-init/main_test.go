@@ -37,7 +37,9 @@ func TestCFlagHash_TracksFlagStanzas(t *testing.T) {
 }
 
 // The project's real cabal file must hash deterministically and must include
-// the conditional x86-64 cc-options block (where the -mavx regression lived).
+// the conditional x86-64 cc-options block (where the -mavx regression lived;
+// since M36E.3 it holds only -msse4.2, the AES-NI/PCLMUL flags went with the
+// EverCrypt dispatch).
 func TestCFlagHash_RealCabalFile(t *testing.T) {
 	data, err := os.ReadFile("../../../UmbraVox.cabal")
 	if err != nil {
@@ -47,7 +49,7 @@ func TestCFlagHash_RealCabalFile(t *testing.T) {
 	if h != cFlagHash(data) {
 		t.Fatal("hash must be deterministic")
 	}
-	mutated := strings.Replace(string(data), "-maes -mpclmul -msse4.2", "-maes -mpclmul -msse4.2 -mavx2", 1)
+	mutated := strings.Replace(string(data), "    cc-options: -msse4.2\n", "    cc-options: -msse4.2 -mavx2\n", 1)
 	if mutated == string(data) {
 		t.Fatal("test fixture: x86-64 cc-options line not found")
 	}

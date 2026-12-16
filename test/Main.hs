@@ -5,12 +5,15 @@ import System.Environment (getArgs, lookupEnv)
 import System.Exit (exitFailure, exitSuccess)
 import System.IO (hSetEncoding, hSetBuffering, BufferMode(LineBuffering), stdout, stderr, utf8)
 import System.Timeout (timeout)
-import Control.Concurrent (forkIO)
+import Control.Concurrent (ThreadId, forkIO)
+import GHC.Conc (labelThread, threadStatus)
+import GHC.Conc.Sync (listThreads)
 import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
 import Control.Exception (SomeException, try)
-import Data.List (find, intercalate)
+import Data.List (find, group, intercalate, isPrefixOf, nub, sort, stripPrefix)
 import Text.Read (readMaybe)
 
+import Test.Shards (Shard(..), shardsFile, parseShards, shardProblems, scopeName)
 import qualified Test.App.Startup as AppStartup
 import qualified Test.App.MVPGate as AppMVPGate
 import qualified Test.App.MVPScope as AppMVPScope
@@ -131,6 +134,7 @@ import qualified Test.Network.DHT as DHT
 import qualified Test.Network.DHTRecord as DHTRecord
 import qualified Test.Network.DHTTransport as DHTTransport
 import qualified Test.Network.DHTService as DHTService
+import qualified Test.Network.DNSBootstrap as DNSBootstrap
 import qualified Test.Network.DHTAdversarial as DHTAdversarial
 import qualified Test.Network.Rendezvous as Rendezvous
 import qualified Test.Network.RendezvousClient as RendezvousClient
@@ -210,11 +214,85 @@ main = do
     args <- getArgs
     ok <- case args of
         ("startup-process-child":answer:_) -> AppStartup.runStartupProcessChild answer
+        (x:_) | isShardCommand x -> runShardCommand x
         [] -> runSuiteArg "required"
         (x:_) -> runSuiteArg x
     if ok
         then exitSuccess
         else exitFailure
+
+-- | Shard commands (Test.Shards, test/shards.txt): list-shards,
+-- check-shards and shard:<name>.
+isShardCommand :: String -> Bool
+isShardCommand x = x `elem` ["list-shards", "check-shards"] || "shard:" `isPrefixOf` x
+    || "suites:" `isPrefixOf` x
+
+runShardCommand :: String -> IO Bool
+runShardCommand cmd
+    | Just names <- stripPrefix "suites:" cmd = runSuiteList (splitCommas names)
+runShardCommand cmd = do
+    loaded <- loadShards
+    case loaded of
+        Left problems -> do
+            mapM_ (putStrLn . ("  FAIL: shards: " ++)) problems
+            pure False
+        Right shards -> case (cmd, stripPrefix "shard:" cmd) of
+            ("list-shards", _) -> do
+                mapM_ (\sh -> putStrLn (unwords [ "SHARD-LIST", shardName sh
+                    , scopeName (shardScope sh), show (shardDeadline sh) ])) shards
+                pure True
+            ("check-shards", _) -> do
+                putStrLn ("shards: " ++ show (length shards) ++ " shards cover the "
+                    ++ show (length requiredSuiteNames) ++ " suites of the required group once each")
+                pure True
+            (_, Just name) -> runShard shards name
+            _ -> pure False
+
+-- | suites:a,b,c runs the named suites in one process, in that order: a
+-- diagnostic for interference between suites (finding D5), not a gate.
+runSuiteList :: [String] -> IO Bool
+runSuiteList names =
+    case [ n | n <- names, n `notElem` map suiteName allSuites ] of
+        [] -> runSuiteGroup ("UmbraVox suites " ++ intercalate "," names)
+                [ suite | n <- names, Just suite <- [find ((== n) . suiteName) allSuites] ]
+        unknown -> do
+            putStrLn ("  FAIL: unknown suites: " ++ unwords unknown)
+            pure False
+
+splitCommas :: String -> [String]
+splitCommas str = case break (== ',') str of
+    (a, []) -> [a | not (null a)]
+    (a, _ : rest) -> [a | not (null a)] ++ splitCommas rest
+
+-- | Run one shard's suites, in the order of the shard file.
+runShard :: [Shard] -> String -> IO Bool
+runShard shards name =
+    case find ((== name) . shardName) shards of
+        Nothing -> do
+            putStrLn ("  FAIL: no shard named " ++ show name ++ " in " ++ shardsFile)
+            pure False
+        Just sh -> runSuiteGroup
+            ("UmbraVox shard " ++ name ++ " (" ++ scopeName (shardScope sh) ++ ")")
+            [ suite | n <- shardSuites sh, Just suite <- [find ((== n) . suiteName) requiredSuites] ]
+
+-- | The shard file, parsed and checked against the required group; any
+-- problem fails closed.
+loadShards :: IO (Either [String] [Shard])
+loadShards = do
+    r <- try (readFile shardsFile >>= \t -> length t `seq` pure t)
+    pure $ case r of
+        Left (e :: SomeException) -> Left ["cannot read " ++ shardsFile ++ ": " ++ show e]
+        Right txt -> case parseShards txt of
+            Left err -> Left [err]
+            Right shards -> case shardProblems requiredSuiteNames shards of
+                [] -> Right shards
+                problems -> Left problems
+
+-- | Distinct suite names of the required group (mvp-gate, mvp-scope and
+-- identity-startup are listed in both core and recovery; a shard runs
+-- each once).
+requiredSuiteNames :: [String]
+requiredSuiteNames = nub (map suiteName requiredSuites)
 
 runSuiteArg :: String -> IO Bool
 runSuiteArg suiteArg =
@@ -365,7 +443,7 @@ runNamed suite = do
 runBounded :: Int -> Suite -> IO Bool
 runBounded limitS suite = do
     resultVar <- newEmptyMVar
-    _ <- forkIO $ do
+    tid <- forkIO $ do
         r <- try (suiteAction suite)
         case r of
             Right ok -> putMVar resultVar ok
@@ -377,6 +455,7 @@ runBounded limitS suite = do
                 putStrLn $ "  FAIL: suite '" ++ suiteName suite
                     ++ "' aborted by exception: " ++ show e
                 putMVar resultVar False
+    labelThread tid ("suite:" ++ suiteName suite)
     mres <- timeout (limitS * 1000000) (takeMVar resultVar)
     case mres of
         Just r  -> pure r
@@ -384,7 +463,18 @@ runBounded limitS suite = do
             putStrLn $ "  FAIL: suite '" ++ suiteName suite
                 ++ "' exceeded timeout (" ++ show limitS
                 ++ "s) — abandoning suite thread (likely hang)"
+            reportStuckThreads tid
             pure False
+
+-- | What the abandoned suite thread waits on, and a count of every thread of
+-- the process by status (finding D5: a hang is reported with its cause).
+reportStuckThreads :: ThreadId -> IO ()
+reportStuckThreads tid = do
+    st <- threadStatus tid
+    putStrLn ("    suite thread status: " ++ show st)
+    others <- listThreads >>= mapM threadStatus
+    putStrLn ("    all threads by status: " ++ intercalate ", "
+        [ k ++ " x" ++ show (1 + length ks) | (k : ks) <- group (sort (map show others)) ])
 
 -- | Per-suite wall-clock limit in seconds. A hung suite is converted into a
 -- fast, clearly-marked failure instead of stalling until the VM's systemd
@@ -468,6 +558,7 @@ coreSuites =
     , Suite "dht-record" DHTRecord.runTests
     , Suite "dht-transport" DHTTransport.runTests
     , Suite "dht-service" DHTService.runTests
+    , Suite "dht-dns-bootstrap" DNSBootstrap.runTests
     , Suite "dht-adversarial" DHTAdversarial.runTests
     , Suite "rendezvous" Rendezvous.runTests
     , Suite "rendezvous-client" RendezvousClient.runTests
@@ -604,6 +695,7 @@ coreNetworkSuites =
     , Suite "dht-record" DHTRecord.runTests
     , Suite "dht-transport" DHTTransport.runTests
     , Suite "dht-service" DHTService.runTests
+    , Suite "dht-dns-bootstrap" DNSBootstrap.runTests
     , Suite "dht-adversarial" DHTAdversarial.runTests
     , Suite "rendezvous" Rendezvous.runTests
     , Suite "rendezvous-client" RendezvousClient.runTests
@@ -634,6 +726,7 @@ secureMVPSuites =
     , Suite "dht-record" DHTRecord.runTests
     , Suite "dht-transport" DHTTransport.runTests
     , Suite "dht-service" DHTService.runTests
+    , Suite "dht-dns-bootstrap" DNSBootstrap.runTests
     , Suite "dht-adversarial" DHTAdversarial.runTests
     , Suite "rendezvous" Rendezvous.runTests
     , Suite "rendezvous-client" RendezvousClient.runTests
@@ -758,7 +851,7 @@ allSuites =
 
 validSuiteArgs :: [String]
 validSuiteArgs =
-    [ "required", "core", "core-crypto", "core-network", "core-chat"
+    [ "required", "list-shards", "check-shards", "shard:<name>", "core", "core-crypto", "core-network", "core-chat"
     , "secure-mvp"
     , "core-tui", "core-tools", "tcp", "fault", "recovery", "tui-sim"
     , "integrity", "soak", "deferred", "differential", "differential-kyber"

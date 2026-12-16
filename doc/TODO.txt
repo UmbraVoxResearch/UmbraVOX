@@ -194,10 +194,12 @@ M36E.MVP — before the production MVP (blocks R3)
            dependants (Spec.StealthAddress on the MVP path; Spec.VRF is post-MVP by the
            owner decision "F* gate scope", run and reported but not counted), F* gate run
            alone
-       [ ] F* gate scope (owner decision 2026-12-15, OWNER-DECISIONS.md): a list of
-           post-MVP modules in UmbraVox.Tools.FStarVerify (first: Spec.VRF, T14), the gate
-           report separating MVP and post-MVP results (both still verified; a post-MVP
-           failure stays a failure), the AT-02 row naming them
+       [ ] F* gate scope (owner decision 2026-12-15, OWNER-DECISIONS.md): written
+           2026-12-16: postMVPModules = [Spec.VRF] in UmbraVox.Tools.FStarVerify; the
+           fstar-verify summary prints "MVP modules" and "Post-MVP modules" counts with the
+           names of failed ones (a post-MVP failure still fails the gate); AT-02 row names
+           the list; tools-fstar-verify gains two checks (green in the sharded ./uv test).
+           Open: seen in a real gate run (next F* run prints the two lines)
        [x] HACL* Hacl_Ed25519 rejects it too (RFC behaviour): the M36E.1 compatibility
            check includes these two encodings (oracle-ed25519, 2026-12-15: refused as public
            key by the runtime, which passes them to HACL*'s decoder, and by the reference)
@@ -413,10 +415,11 @@ M36E.MVP — before the production MVP (blocks R3)
                The transport suite also used ports 19206-19209 of dht-service and
                presence-sync; moved to 19301-19309.  transport 9/9, hardening-tcp 10/10.
            [ ] three clean runs of the whole group, alone (the first is running)
-       [ ] the required group does not finish inside the 45 min deadline of ./uv test
-           even without stalls (run 1 reached suite 106 of 160); the deadline is
-           a gate parameter, owner's to change
-       [ ] Sharded ./uv test (owner decision 2026-12-16, OWNER-DECISIONS.md "Test shards,
+       [x] the required group did not finish inside the 45 min deadline of ./uv test
+           (run 1 reached suite 106 of 160).  Settled by the owner's shard decision
+           (2026-12-16): the sharded ./uv test took 22 min with every shard under its
+           own deadline; the one-process lane ./uv test required has 180 min
+       [x] Sharded ./uv test (owner decision 2026-12-16, OWNER-DECISIONS.md "Test shards,
            suite scope and DNS bootstrap"): written 2026-12-16, host checks only (Go tests,
            lint): test/shards.txt (11 mvp shards, 2 post-mvp shards; 158 suites once each;
            mvp-gate, mvp-scope and identity-startup ran twice in `required` and now once),
@@ -424,8 +427,20 @@ M36E.MVP — before the production MVP (blocks R3)
            shard:<name>, scripts/test-shards.sh (each shard its own process under
            timeout), ./uv test reporting passed / failed / timed out / not run per shard,
            results tied to a per-run nonce; ./uv test required keeps the one-process lane.
-           Docs written (AGENTS.md testing, TEST-LEVELS L0, BUILD-PATHS).  Open: run it
-           in the VM; set the shard deadlines from measured times (1200 s placeholders)
+           Docs written (AGENTS.md testing, TEST-LEVELS L0, BUILD-PATHS).  First sharded
+           run 2026-12-16 (16 GB, 4 cores, alone): 12 of 13 shards passed, 22 min in all;
+           regression failed: m11-high-proto hung 600 s, the new report naming its thread
+           "BlockedOnMVar".  Cause: PL-018(b) ran a Noise responder on a loopback pair whose
+           other end never sent and was never closed (the test's comments said it closed;
+           loopback thClose was a no-op); it had passed only when GHC's deadlock detection
+           threw into the thread.  Fixed: loopback thClose sends the end-of-stream marker;
+           PL-018 closes and bounds each wait at 10 s.  Deadlines set from the run
+           (900 s floor, above the 600 s suite bound; security 1200 s).  Second run: 12 of
+           13 passed, regression 36 s; network failed on dht-transport "non-DHT payload
+           gets no response", which read its 200 ms timeout as the answer and now saw the
+           server's close (Just Nothing) instead: the check now asserts the close, bound
+           5 s.  Third run 2026-12-16 02:25 UTC: ./uv test green, every shard passed
+           (13/13, about 12 min, 0 warnings; logs build/test-tmp/shards3/)
        [ ] D5 after the UDP fix (2026-12-16): the required group still stalled in
            udp-transport when it ran after the 24 suites before it (twice), never alone.
            Watchdog run: tests 1-3 pass; test 4 waits for a reply that never comes; two
@@ -445,8 +460,8 @@ M36E.MVP — before the production MVP (blocks R3)
            hardening-tcp) passed with none.  No deterministic fault control: the race
            depends on timing.  The harness now prints the stuck thread's status when it
            abandons a suite.  Open: three clean `./uv test required` runs close D5
-  [ ] DHT bootstrap from DNS TXT (owner decisions 2026-12-16, part of T03; MVP): written
-       2026-12-16, VM run pending.  UmbraVox.Network.DHT.DNSBootstrap: our own minimal
+  [x] DHT bootstrap from DNS TXT (owner decisions 2026-12-16, part of T03; MVP): done
+       2026-12-16 (./uv build clean; suite green in the sharded ./uv test).  UmbraVox.Network.DHT.DNSBootstrap: our own minimal
        client (owner: no new dependency), UMBRAVOX_DHT_BOOTSTRAP_DNS=<domain> only (owner:
        no default domain), record _umbravox-dht.<domain>, entries umbravox-dht=host:port#key
        (one per TXT record, at most 16, each must parse or the answer is refused), merged

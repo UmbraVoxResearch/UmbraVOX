@@ -142,6 +142,7 @@ newDefaultAppConfig = do
     -- unless the user set the corresponding variable (or TUI control).
     dhtOptIn <- lookupEnv "UMBRAVOX_DHT"
     dhtBootstrapEnv <- lookupEnv "UMBRAVOX_DHT_BOOTSTRAP"
+    dhtBootstrapDNSEnv <- lookupEnv "UMBRAVOX_DHT_BOOTSTRAP_DNS"
     advertisedEnv <- lookupEnv "UMBRAVOX_ADVERTISED_ENDPOINT"
     rendezvousEnv <- lookupEnv "UMBRAVOX_RENDEZVOUS"
     rendezvousNsEnv <- lookupEnv "UMBRAVOX_RENDEZVOUS_NAMESPACE"
@@ -204,6 +205,9 @@ newDefaultAppConfig = do
         <*> newIORef (dhtOn && pluginEnabled PluginDiscovery)  -- cfgDHTEnabled: opt-in
         <*> newIORef dhtBootstrapNodes  -- cfgDHTBootstrapNodes: untrusted until authenticated
         <*> newIORef defaultDHTPort     -- cfgDHTPort: MVP-NET-DHT (DHT Noise IK listener)
+        <*> newIORef (case dhtBootstrapDNSEnv of   -- cfgDHTBootstrapDNS: configured only
+                Just d | not (null d) -> Just d
+                _ -> Nothing)
         <*> newIORef emptyContacts     -- cfgContacts: MVP-ID-01 (verified pins only)
         <*> newIORef Nothing           -- cfgIdentityStore: MVP-ID-02 (set on unlock)
         <*> newIORef Map.empty         -- cfgGroups: MVP-GRP-01 (live, memory-only)

@@ -205,6 +205,7 @@ library
       UmbraVox.App.MVPGate
       UmbraVox.Network.DHT.Record
       UmbraVox.Network.DHT.Transport
+      UmbraVox.Network.DHT.DNSBootstrap
       UmbraVox.Network.DHT.Service
       UmbraVox.Network.DHT
       UmbraVox.Network.Relay
@@ -575,6 +576,7 @@ test-suite umbravox-test
   hs-source-dirs:   test, app/codegen
   other-modules:
     Test.Util
+    Test.Shards
     Test.App.Startup
     Test.App.MVPGate
     Test.App.MVPScope
@@ -634,6 +636,7 @@ test-suite umbravox-test
     Test.Network.Transport.Loopback
     Test.Network.TransportEdge
     Test.Network.UDP
+    Test.Network.DNSBootstrap
     Test.Network.Socks5Live
     Test.Network.Dandelion
     Test.Network.DoSMitigation

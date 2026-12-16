@@ -7,7 +7,8 @@ All tests run inside VMs unless `--direct` is explicitly used.
 
 | Level | Name | Command | Description | Time | VM? |
 |-------|------|---------|-------------|------|-----|
-| L0 | Unit (fast gate) | `./uv test` | Required gate: core crypto, protocol, chat, storage. Runs on every build. | ~5 min | Yes |
+| L0 | Unit (required gate, sharded) | `./uv test` | The required group (158 suites) as the shards of `test/shards.txt`, each its own test process under its own deadline. Every shard is reported passed, failed, timed out or not run; anything but passed is a failure. Shards marked `post-mvp` are run and reported but do not count toward MVP acceptance (owner decision 2026-12-16). | ~22 min (first run, 16 GB / 4 cores) | Yes |
+| L0 | Unit (required gate, one process) | `./uv test required` | The same 158 suites in one process (the lane of finding D5: interference between suites shows only here). VM deadline 180 min. | see D5 | Yes |
 | L1 | Named suites | `./uv test <suite>` | Individual module group (15 suites: core-crypto, core-network, core-chat, core-tui, core-tools, tcp, fault, recovery, tui-sim, integrity, mdns, deferred, differential, soak). | 2-10 min | Yes |
 | L1 | All suites | `./uv test all` | Every named suite sequentially in a single VM session. Complete unit coverage. | ~30 min | Yes |
 | L2 | Differential | `./uv test differential` | Runtime C behind the FFI (extracted, HACL*, mlkem-native) vs the Haskell reference; the AES-256 block test compares the Haskell reference with itself (TODO M36D.ORACLE). | ~5 min | Yes |
