@@ -425,9 +425,9 @@ DHT-advertised relay pool.
    addresses are cheap; it cannot be prevented, only diluted.
 2. **Censorship by enumeration.**  A public list is a ready blocklist: a
    censor crawls the DHT and blocks every relay address; an observer marks
-   everyone who connects to a listed address as an UmbraVOX user.  This is
-   why Tor stopped publishing its bridges.  Configured entries shared
-   privately do not have this problem.
+   everyone who connects to a listed address as an UmbraVOX user.  Tor's
+   public relay list was blocked this way, which is why Tor added unlisted
+   bridges.  Configured entries shared privately do not have this problem.
 3. **The listing key can be eclipsed.**  Listings live under a well-known
    key; node IDs are hashes of keys an attacker can generate at will, so it
    can place nodes nearest that key and answer with only its own relays, or
