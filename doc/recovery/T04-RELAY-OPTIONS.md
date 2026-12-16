@@ -158,3 +158,48 @@ analysis of their own, and only if option 2's relays prove too scarce.
 Dandelion++ is unaffected by all three for live sessions (it does not
 route streams).  It belongs with requirement 1, to hide who publishes
 presence records; at present nothing hides that (section 1).
+
+## 7. Better ways, and the long-term architecture (owner's question, 2026-12-16)
+
+No single mechanism is best: the strongest designs in use layer several
+and try them in order, cheapest and most direct first.  Two ideas not
+in the top three matter for the long term:
+
+- **Port mapping (NAT-PMP, RFC 6886; PCP, RFC 6887):** the client asks
+  the home router to open a port, so many home users become directly
+  reachable with no relay.  Small binary protocols, opt-in.  UPnP-IGD
+  does the same but brings HTTP/XML parsing and a poor security record;
+  better left out.
+- **Our own Noise over UDP with hole punching, relays as fallback**
+  (the WireGuard/Tailscale model): message-oriented, so a datagram per
+  message with acknowledgement and retransmission.  The Double Ratchet
+  is designed for lost and reordered messages, so a stream is not needed.
+  Only charter primitives; QUIC is avoided because it needs a TLS 1.3
+  library outside D06-C.  Published hole-punching success rates differ
+  by study and NAT mix; ours are to be measured on the test network.
+
+The deeper choice is **reachability against privacy**, and it belongs to
+the user, as a setting (Signal's "always relay calls" is the precedent):
+
+| Mode | Paths, in order | Who learns your IP address |
+|---|---|---|
+| Fast (default) | LAN, direct IPv6/IPv4, port mapping, UDP hole punch, relay | the peer, when direct; the relay, when relayed |
+| Private | relay only (contact-scoped), or Tor onion service | the relay only, or no one (Tor) |
+
+Long-term recommendation (each item decided and reviewed on its own):
+
+1. MVP: option 1 (contact-scoped TCP relay) and encrypted presence
+   records.
+2. After the MVP: the connection manager tries paths in the order above:
+   - NAT-PMP/PCP port mapping, opt-in;
+   - IPv6 direct;
+   - Noise-over-UDP with hole punching coordinated through contacts or
+     relays (option 2's idea without public relays);
+   - the Fast/Private setting.
+3. Later: a Private mode over Tor onion services (needs a decision on an
+   external transport process); Dandelion++ for DHT publication; public
+   relay offers only with their own Sybil analysis, if relays prove
+   scarce.
+4. Not recommended: our own onion-routing network.  Anonymity networks
+   need large user bases and years of attack research; a small network
+   gives a small anonymity set.  Join an existing one (Tor) instead.
