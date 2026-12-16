@@ -1,6 +1,6 @@
 module Main (main) where
 
-import Data.List (isInfixOf)
+import Data.List (isInfixOf, partition)
 import System.Directory (doesDirectoryExist, findExecutable)
 import System.Environment (getArgs, lookupEnv)
 import System.Exit (exitFailure, exitSuccess)
@@ -81,6 +81,19 @@ main = do
     if vsFailed summary > 0
         then putStrLn $ "  Failed: " ++ esc ansi "\x1b[31m" (show (vsFailed summary))
         else putStrLn $ "  Failed: " ++ show (vsFailed summary)
+    -- Owner decision 2026-12-15 ("F* gate scope for the MVP"): post-MVP
+    -- modules are verified and reported, but do not count for the MVP; a
+    -- failure of one still fails this gate.
+    let (postMVP, mvp) = partition isPostMVPResult (vsResults summary)
+        line label rs = putStrLn $ "  " ++ label ++ show (vsPassed s) ++ " passed, "
+                ++ show (vsFailed s) ++ " failed" ++ names
+          where s = verifySummary rs
+                names = case [ resultModule r | r <- rs, not (isPassed r) ] of
+                    [] -> ""
+                    bad -> " (" ++ unwords bad ++ ")"
+    line "MVP modules:      " mvp
+    line "Post-MVP modules: " postMVP
+    putStrLn "    (post-MVP: not counted for MVP acceptance; a failure still fails the gate)"
     putStrLn ""
 
     -- A gate that verified nothing has not passed (UVX-SEC-001.11, audit M16).
@@ -94,6 +107,10 @@ main = do
         else do
             putStrLn $ esc ansi "\x1b[32m" "[PASS]" ++ "  All modules verified successfully."
             exitSuccess
+
+isPassed :: VerifyResult -> Bool
+isPassed (Passed _) = True
+isPassed _ = False
 
 printResult :: Bool -> VerifyResult -> IO ()
 printResult ansi (Passed name) =

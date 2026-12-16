@@ -23,6 +23,9 @@ module UmbraVox.Tools.FStarVerify
       -- * Discovery
     , discoverModules
     , verifiedImplModules
+    , postMVPModules
+    , isPostMVPResult
+    , resultModule
       -- * Verification
     , verifyModule
     , verifySummary
@@ -161,6 +164,28 @@ verifiedImplModules =
     , "Impl.SHA256.Low"
     , "Impl.SHA256.Api"
     ]
+
+-- | Modules of features that follow the first MVP (owner decision
+-- 2026-12-15, OWNER-DECISIONS.md "F* gate scope for the MVP").  The gate
+-- keeps verifying them and reports each passed or failed like every other
+-- module, and a failure still fails the gate, but their result does not
+-- count toward MVP acceptance (register row AT-02).  Adding a module here
+-- is the owner's decision.
+postMVPModules :: [String]
+postMVPModules =
+    [ "Spec.VRF"                 -- T14: the VRF follows the MVP
+    ]
+
+-- | The module a result is about.
+resultModule :: VerifyResult -> String
+resultModule (Passed m)     = m
+resultModule (Failed m _)   = m
+resultModule (TimedOut m _) = m
+resultModule (NotFound m)   = m
+
+-- | True for a result of a module in 'postMVPModules'.
+isPostMVPResult :: VerifyResult -> Bool
+isPostMVPResult r = resultModule r `elem` postMVPModules
 
 -- | Auto-discover all Spec.*.fst files in the spec directory, plus every
 -- implementation module listed in 'verifiedImplModules'.  Those are required:

@@ -31,6 +31,9 @@ import UmbraVox.Tools.FStarVerify
     , checkTool
     , discoverModules
     , verifiedImplModules
+    , postMVPModules
+    , isPostMVPResult
+    , resultModule
     , countAssumes
     , generateCoverageReport
     , runBounded
@@ -64,6 +67,8 @@ runTests = do
         , testCheckToolMissing
         , testDiscoverModules
         , testDiscoverModulesCount
+        , testPostMVPModulesDiscovered
+        , testPostMVPResultSplit
         , testSeqExposingModulesExist
         , testVerifiedImplExposure
         , testExposedSeqFlagsPlain
@@ -353,6 +358,24 @@ testDiscoverModulesCount = do
         verifiedImplModules
         (drop (length mods - length verifiedImplModules) mods)
     pure (r1 && r2)
+
+-- | Owner decision 2026-12-15: the post-MVP list is Spec.VRF alone, and
+-- each listed module is discovered (still verified by the gate).
+testPostMVPModulesDiscovered :: IO Bool
+testPostMVPModulesDiscovered = do
+    mods <- discoverModules fstarDir
+    r1 <- assertEq "postMVPModules is the owner's list" ["Spec.VRF"] postMVPModules
+    r2 <- assertEq "every post-MVP module is still in the gate"
+        [] (filter (`notElem` mods) postMVPModules)
+    pure (r1 && r2)
+
+testPostMVPResultSplit :: IO Bool
+testPostMVPResultSplit =
+    assertEq "results split into MVP and post-MVP by module"
+        ([False, True, True, False], ["Spec.SHA256", "Spec.VRF", "Spec.VRF", "Impl.SHA256.Api"])
+        ( map isPostMVPResult rs, map resultModule rs )
+  where
+    rs = [Passed "Spec.SHA256", Failed "Spec.VRF" "e", TimedOut "Spec.VRF" 1, NotFound "Impl.SHA256.Api"]
 
 ------------------------------------------------------------------------
 -- FStar.Seq exposure tests (M40.75, M40.76)
