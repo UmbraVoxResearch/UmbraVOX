@@ -12,6 +12,12 @@ DHT bootstrap nodes from a DNS TXT record (MVP-NET-DHT; 2026-12-16; UNRELEASED)
   features that follow the first MVP are run and reported but not counted for MVP
   acceptance. ./uv test required still runs everything in one process.
 
+The Ed25519 specification passes the F* gate (2026-12-16; UNRELEASED)
+- Spec.Ed25519 had never passed the proof gate; it now passes in under 5 minutes. Two of
+  its theorems, including that decoding an encoded point gives the point back, had no
+  real proof and now have one. No statement was changed and no assumption added. Its
+  RFC 8032 test vectors moved to Spec.Ed25519KAT, which does not pass yet.
+
 The SHA-256 specification passes the F* gate (2026-12-15; UNRELEASED)
 - Spec.SHA256 failed, then exceeded its time bound, in the proof gate; its proofs were
   repaired without changing any statement and it now passes in 3 minutes, as do the four

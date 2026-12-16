@@ -325,9 +325,16 @@ checkTool = findExecutable
 --            Fix: the three tests moved unchanged into [Spec.SHA256KAT],
 --            listed here; [Spec.SHA256], on which every SHA-256, HMAC and
 --            HKDF proof depends, keeps the default flags.
+--
+-- 2026-12-16 -- the same for [Spec.Ed25519] (TODO M36E.0): its six RFC 8032
+--            known-answer tests ([assert_norm] of key derivation, signing and
+--            verification) did not reduce with [FStar.Seq] abstract and were
+--            left to Z3, which did not finish.  They moved unchanged into
+--            [Spec.Ed25519KAT]; [Spec.Ed25519] keeps the default flags.
 seqExposingModules :: [String]
 seqExposingModules =
     [ "Spec.AES256KAT"           -- whole-cipher known-answer tests by assert_norm
+    , "Spec.Ed25519KAT"          -- Ed25519 known-answer tests by assert_norm (M36E.0)
     , "Spec.GCMKAT"              -- GCM known-answer tests by assert_norm (M40.79)
     , "Spec.SHA256KAT"           -- SHA-256 known-answer tests by assert_norm
     , "Impl.AES256GCM.AES"       -- literal-index facts of the transform lemmas

@@ -298,11 +298,14 @@ DLEQ.  fiat-crypto's Coq proofs apply to `csrc/fiat/curve25519_64.c` (genuine
 v0.1.6 since M36E.2a), which only the X25519 test oracle uses; they apply to
 no runtime code (see `csrc/fiat/` in section 1).
 
-The F* gate (`./uv verify`) covers 50 modules in
+The F* gate (`./uv verify`) covers 51 modules in
 `test/evidence/formal-proofs/fstar/`: the specifications, and the verified
 Low* implementations of AES-256-GCM (nine modules) and SHA-256 (four), which
 are the sources of `csrc/extracted/`.  The full gate run is not green
-(`Spec.ChaCha20`, `Spec.ChaChaPoly`, `Spec.Ed25519`, `Spec.Ed25519Extended`).
+(in the last full run `Spec.ChaCha20`, `Spec.ChaChaPoly`, `Spec.Ed25519` and
+`Spec.Ed25519Extended` failed; `Spec.Ed25519` passes run alone since
+2026-12-16, and `Spec.Ed25519KAT`, the RFC 8032 known-answer tests split
+from it that day, has not passed).
 
 ---
 

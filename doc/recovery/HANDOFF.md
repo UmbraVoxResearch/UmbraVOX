@@ -8,7 +8,7 @@ documents it points to. It is a map, not evidence: evidence lives in
 `doc/recovery/MVP-IMPLEMENTATION-STATUS.md`, `doc/TODO.txt`,
 `doc/assurance-matrix.md` and the commit messages.
 
-Last updated: 2026-12-16 08:50 (this file's commit).
+Last updated: 2026-12-16 09:28 (this file's commit).
 
 ## 0. Read first, in this order
 
@@ -136,41 +136,21 @@ Done today (see `MVP-IMPLEMENTATION-STATUS.md` for evidence):
 
 In progress:
 
-- `test/evidence/formal-proofs/fstar/Spec.Ed25519.fst` (M36E.0) is
-  **committed but does not pass the gate yet** (it did not pass before
-  either: Error 19 at line 25):
-  - `prime` and `group_order` are literals, with `prime_value`/
-    `group_order_value` lemmas.
-  - `decode_point` refuses x = 0 with the sign bit set; its dead
-    `u % prime = 0` branch is removed; the comment near
-    `encode_decode_round_trip` is corrected.
-  - `encode_point` is under `--fuel 0 --ifuel 0 --z3rlimit 300` with
-    `lemma_div_lt_nat` and `small_mod`: it now passes.
-  - Gate run 2026-12-16 03:34-04:35 UTC (alone): `[TIMEOUT]` at 3600 s,
-    listed under "MVP modules" (the new summary lines work). Every query up
-    to `pow_mod_equiv` (line 768) succeeded; then no query: `fmul_inverse`
-    stated FLT with the literal `prime` and called `fermat` where
-    `fermat_alt` is the needed lemma. Now `fermat_inverse` proves it for a
-    variable prime and is applied to `prime`: both check in under 100 ms
-    (diagnostic `.t09-scratch/ed-diag.sh`, `--timing --query_stats`, log
-    `build/vm-output/ed-diag/fstar.log`, copied to
-    `build/test-tmp/ed-diag1/`).
-  - Survey method (not the gate): `.t09-scratch/ed-survey.sh` runs the
-    module with a 120 s soft Z3 bound per query (`--z3cliopt -t:120000`);
-    `.t09-scratch/survey-loop.sh <n>` runs it through `./uv exec` and
-    summarises (log copied to `build/test-tmp/ed-survey-<n>/`). F\* stops
-    soon after the first failing declaration, so it is one fix per round
-    (3-9 min). Fixed and passing in the survey so far: `point_double_is_add`
-    (now 33 s), `scalar_mult_zero/one`, the signing lemmas (`trefl` for the
-    unfolding of `ed25519_sign`), `euler_criterion_square`, `sqrt_unity`,
-    `fsqr_fmul`; details in TODO M36E.0.
-  - Map (08:48 UTC; `.t09-scratch/map-round.sh`, a scratch copy that
-    admits the SMT queries of named declarations, never committed): with
-    only `encode_decode_round_trip` and the six KAT lemmas admitted, the
-    module verifies. Left: move the KATs unchanged to `Spec.Ed25519KAT`
-    (Seq exposed, the `Spec.SHA256KAT` precedent); prove
-    `encode_decode_round_trip` (never proved: see TODO M36E.0). Then the
-    gate on the module alone (`.t09-scratch/fgate-ed.sh`, 90 min bound).
+- **`Spec.Ed25519` passes the F\* gate (2026-12-16 09:19-09:25 UTC, run
+  alone):** `[PASS]`, 416 queries, none failed, 280 s; build 0 warnings,
+  `tools-fstar-verify` 44/44 (log `build/test-tmp/fgate-ed2/`). It had
+  never passed. Repairs found with the survey (`.t09-scratch/ed-survey.sh`,
+  120 s soft Z3 bound per query; `survey-loop.sh <n>`), the map
+  (`map-round.sh`, a scratch copy admitting named declarations), details
+  in TODO M36E.0. `encode_decode_round_trip` and
+  `on_curve_ext_implies_on_curve_affine` had no real proof and now have
+  one. No statement changed, no assumption added.
+- **`Spec.Ed25519KAT`** (new, the six RFC 8032 KAT lemmas moved unchanged,
+  Seq exposed, listed in `seqExposingModules`): not passed. Diagnostic
+  (`.t09-scratch/kat-diag.sh`): `ed25519_kat1_pubkey` still in the
+  normaliser after 10 min; it evaluates SHA-512, so it waits on the
+  `Spec.SHA256KAT` item. Note: interrupting `./uv exec` with SIGINT left
+  its QEMU running; it had to be terminated by PID.
 - **Spec.SHA256KAT diagnostic** (scratch, ready, not run): six one-line
   modules time `assert_norm` on pieces of `Spec.SHA256` (one
   `UInt32.rotate_right`, `ssig0`, `pad`, the schedule of the "abc" block,
@@ -182,13 +162,12 @@ In progress:
 
 ## 3. Next, in order
 
-1. **M36E.0:** `Spec.Ed25519` through the gate, alone, with the
-   `encode_point` change (`.t09-scratch/fgate-ed.sh`: build,
-   `tools-fstar-verify`, then the gate on that module; the summary must show
-   the new MVP and post-MVP lines); then `Spec.StealthAddress`. `Spec.VRF`
-   follows, but as post-MVP.
+1. **M36E.0 dependants:** `Spec.StealthAddress` through the gate alone
+   (MVP path; adapt `.t09-scratch/fgate-ed.sh`; if it stalls, survey it
+   the same way). `Spec.VRF` follows, but as post-MVP.
 2. **Spec.SHA256KAT:** run the diagnostic (section 4); repair the slow
-   piece without changing any statement; then the gate alone.
+   piece without changing any statement; then the gate alone. The same
+   fix should unblock `Spec.Ed25519KAT` (SHA-512).
 3. **The rest of the gate:** `Spec.HMAC` and `Spec.HKDF`, each alone; then
    `Spec.ChaCha20`, `Spec.ChaChaPoly` and `Spec.Ed25519Extended`.
 4. **MVP-09 adversarial integration on built clients:** AT-05 LAN, AT-06

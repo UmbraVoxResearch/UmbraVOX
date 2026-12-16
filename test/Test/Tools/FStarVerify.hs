@@ -296,6 +296,7 @@ expectedModules =
     , "Spec.DoubleRatchet"
     , "Spec.Ed25519"
     , "Spec.Ed25519Extended"
+    , "Spec.Ed25519KAT"          -- Ed25519 known-answer tests (M36E.0, 2026-12-16)
     , "Spec.GCM"
     , "Spec.GCMKAT"              -- M40.79: GCM known-answer tests
     , "Spec.GaloisField"

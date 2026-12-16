@@ -202,9 +202,11 @@ Twelve entries below. Historical M36B numbering differs from current TODO; use t
   behind a C link probe: not constant-time (VRF unreachable from the MVP
   executables, T14).  Ed25519 ran it too until M36E.1.  Runtime map:
   `doc/VERIFIED-C.md` section 1.
-- **F*: 50 modules** in the gate (specifications plus the 13 Low*
+- **F*: 51 modules** in the gate (specifications plus the 13 Low*
   implementation modules); a full `./uv verify` run is not green
-  (`Spec.ChaCha20`, `Spec.ChaChaPoly`, `Spec.Ed25519`, `Spec.Ed25519Extended`).
+  (in the last full run `Spec.ChaCha20`, `Spec.ChaChaPoly`, `Spec.Ed25519`
+  and `Spec.Ed25519Extended` failed; `Spec.Ed25519` passes run alone since
+  2026-12-16, and `Spec.Ed25519KAT`, split from it that day, has not passed).
 - **ML-KEM-768 F* spec is stubs-only.** The NTT is `let ntt f = f`.  This is
   not a proof of anything except parameter structure.
 - **Coq proofs: 25 files, 670 Qed, 0 Admitted, 9 Axiom/Parameter

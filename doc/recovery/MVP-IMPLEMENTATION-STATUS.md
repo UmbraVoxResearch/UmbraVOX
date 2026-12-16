@@ -3286,3 +3286,29 @@ pass; a missing capability is a red gate, not a skip).
     IP; IPv4 and IPv6) and use TCP/UDP payload only; entropy is measured in
     bits per byte over at least 4096 bytes.  `tools-pcap-verify`: random
     capture 7.98 passes, English text 4.24 fails.
+20. **`Spec.Ed25519` passes the F* gate (2026-12-16, M36E.0).**  Run
+    alone through the gate's own runner (`cabal run fstar-verify --
+    Spec.Ed25519` in the dev VM, 16 GB, 4 cores): `[PASS]`, 416 queries,
+    none failed, 280 s, the slowest query 103 s; the build before it had
+    no warning and `tools-fstar-verify` passed 44/44.  The module had never
+    passed: its first declaration failed (Error 19 on the `normalize_term`
+    prime), and the gate run of the same morning timed out at 3600 s in
+    `point_double_is_add`.  Repairs, found with a survey (the module with a
+    120 s soft Z3 bound per query, so each slow assertion fails in
+    minutes): literal constants with proved values; field relations proved
+    apart through lift lemmas (a field operation of reduced arguments is
+    the integer one mod p) and integer identities with no prime in context;
+    `fermat_alt` where `fermat` (the wrong lemma) was called;
+    `assert_norm`, `trefl` and `append_slices` where Z3 could not unfold
+    or relate definitions; the byte facts of clamping checked for all 256
+    bytes by normalisation.  Two theorems had no real proof and now have
+    one: `on_curve_ext_implies_on_curve_affine` and
+    `encode_decode_round_trip` (v <> 0 by 1 + d <> 0; the root choice by
+    Euclid's lemma and parity; the decoder's third branch unreachable;
+    `sqrt_ratio_correct` stays its one assumption).  `decode_point` refuses
+    x = 0 with the sign bit set (RFC 8032; the runtime fix was 2ecb1729).
+    No lemma statement changed and no assumption was added.  The six
+    RFC 8032 known-answer lemmas moved unchanged to `Spec.Ed25519KAT`
+    (Seq exposed, as `Spec.SHA256KAT`), which has not passed: its first
+    check was still in the normaliser after 10 minutes (it evaluates
+    SHA-512; the `Spec.SHA256KAT` item).

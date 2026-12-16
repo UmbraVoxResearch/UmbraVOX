@@ -191,12 +191,14 @@ doc/recovery/POST-MVP.md (charter row) and doc/recovery/CRYPTO-EXTRACTION.md (C5
 
 M36E.MVP — before the production MVP (blocks R3)
   [ ] M36E.0 Ed25519 decoding of x = 0 with the sign bit (finding 2026-12-15).
+       Spec.Ed25519 passes the gate (2026-12-16); open: Spec.StealthAddress (on the MVP
+       path, depends on it), Spec.Ed25519KAT, owner review
        RFC 8032 5.1.3 step 4: decoding fails.  UmbraVox.Crypto.Ed25519.decodePoint
        accepted 01 00..00 80 (identity) and ec ff..ff ff ((0,-1)), bypassing the M23.4.1
        small-order rejection (under 01..80, R = [s]B, S = s verified for every message).
        [x] Haskell fix (recoverXForDecode refuses it) and regression tests in suite ed25519
            (2ecb1729; suite ed25519 28/28 in the dev VM)
-       [ ] finding (F* diagnostic, 2026-12-15): Spec.Ed25519 never got past its first
+       [x] finding (F* diagnostic, 2026-12-15): Spec.Ed25519 never got past its first
            declaration in the gate: prime : pos = normalize_term (pow2 255 - 19) failed its
            refinement (Error 19, line 25). Draft (uncommitted, HANDOFF.md): literals plus
            prime_value/group_order_value lemmas; then every declaration to encode_le_32
@@ -242,24 +244,37 @@ M36E.MVP — before the production MVP (blocks R3)
            Map (2026-12-16 08:48, a scratch copy admitting the SMT queries of the named
            declarations, never committed): with only encode_decode_round_trip and the six
            KAT lemmas admitted, "Verified module: Spec.Ed25519".  Left:
-           [ ] the six KAT lemmas (ed25519_kat1/2_pubkey/sign/verify): assert_norm over
-               FStar.Seq, which does not reduce without --expose_interfaces; move them
-               unchanged to Spec.Ed25519KAT in seqExposingModules (the Spec.SHA256KAT
-               precedent of 2026-12-14)
-           [ ] encode_decode_round_trip: never proved; its body leaves the byte-level and
-               modular reasoning to Z3 and skips v <> 0 ("in lax mode Z3 handles this").
-               Needs: v <> 0 (-1/d is not a square: Euler criterion by normalisation),
-               the QR witness, x^2 = xn^2 implies x = xn or -xn, the sign-bit choice
-               (with the x = 0 refusal), the re-encoding
+           [x] the six KAT lemmas (ed25519_kat1/2_pubkey/sign/verify): assert_norm over
+               FStar.Seq, which does not reduce without --expose_interfaces; moved
+               unchanged to Spec.Ed25519KAT, listed in seqExposingModules (the
+               Spec.SHA256KAT precedent of 2026-12-14); the gate's test lists it
+           [ ] Spec.Ed25519KAT through the gate.  Diagnostic 2026-12-16 (not the gate;
+               Seq exposed, against a scratch Spec.Ed25519 with the round trip admitted):
+               the dependencies verify in 153 s; then ed25519_kat1_pubkey was still in
+               the normaliser after 10 min, no query issued (stopped).  The same
+               slowness as Spec.SHA256KAT (SHA-2 by assert_norm): the KATs evaluate
+               SHA-512, so this waits on the Spec.SHA256KAT diagnostic (rotate_right
+               hypothesis).  Spec.X25519 also holds KATs by assert_norm (kat1_scalar...)
+           [x] encode_decode_round_trip: never proved before (its body left the byte-level
+               and modular reasoning to Z3 and skipped v <> 0).  Proved 2026-12-16 by
+               round-trip helpers: v_nonzero (v = 0 forces u = 0, yn^2 = 1, v = 1 + d,
+               and 1 + d <> 0 by assert_norm; no Euler criterion needed), the QR
+               witness (exists_intro), sq_cancel_v, sq_eq_cases (Euclid's lemma),
+               root_select (parity, p odd; the x = 0 refusal never applies),
+               decode_tail_ok (the decoder's third branch unreachable),
+               reencode_bytes; sqrt_ratio_correct stays the one assumption
+           [x] the gate on Spec.Ed25519 alone, 2026-12-16 09:19-09:25 UTC: [PASS], 416
+               queries, none failed, 280 s (slowest query 103 s); build 0 warnings,
+               tools-fstar-verify 44/44 (log build/test-tmp/fgate-ed2/)
            Same misuse of fermat in Spec.X25519.fst line 333 (to check when that module
            goes through the gate)
-       [ ] the same defect in Spec.Ed25519.decode_point (the x = 0 case falls into the
+       [x] the same defect in Spec.Ed25519.decode_point (the x = 0 case falls into the
            first branch, so the refusal branch is dead), and the false comment near
-           encode_decode_round_trip that says it fails: fix the spec, re-prove
-           encode_decode_round_trip (on-curve and x = 0 imply sign bit 0) and the
-           dependants (Spec.StealthAddress on the MVP path; Spec.VRF is post-MVP by the
-           owner decision "F* gate scope", run and reported but not counted), F* gate run
-           alone
+           encode_decode_round_trip that says it fails: spec fixed, round trip proved
+           (root_select: on-curve and x = 0 imply sign bit 0), F* gate run alone passed
+           2026-12-16 (below)
+       [ ] the dependants through the gate: Spec.StealthAddress (MVP path); Spec.VRF is
+           post-MVP by the owner decision "F* gate scope" (run and reported, not counted)
        [ ] F* gate scope (owner decision 2026-12-15, OWNER-DECISIONS.md): written
            2026-12-16: postMVPModules = [Spec.VRF] in UmbraVox.Tools.FStarVerify; the
            fstar-verify summary prints "MVP modules" and "Post-MVP modules" counts with the

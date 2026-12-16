@@ -2852,7 +2852,14 @@ let poly_a1 x y w = ()
 
 val poly_a2 : z:int -> t:int -> w:int -> d:int
   -> Lemma ((z * z + d * (t * t)) * (w * w) == (z * w) * (z * w) + d * ((w * t) * (w * t)))
-let poly_a2 z t w d = ()
+(* By steps (F* survey 2026-12-16: as one goal its first query did not
+   finish in 2 minutes). *)
+#push-options "--fuel 0 --ifuel 0 --z3rlimit 100"
+let poly_a2 z t w d =
+  FStar.Math.Lemmas.distributivity_add_left (z * z) (d * (t * t)) (w * w);
+  assert ((z * z) * (w * w) == (z * w) * (z * w));
+  assert ((d * (t * t)) * (w * w) == d * ((w * t) * (w * t)))
+#pop-options
 
 val poly_b1 : x:int -> y:int -> w:int -> d:int
   -> Lemma (1 + d * (((x * w) * (x * w)) * ((y * w) * (y * w)))
@@ -3108,6 +3115,185 @@ assume val sqrt_ratio_correct : u:felem -> v:felem{v <> 0}
            (ensures (let x = recover_x u v in
                      fmul v (fsqr x) == u))
 
+(** -------------------------------------------------------------------- **)
+(** Round-trip helpers (TODO M36E.0, 2026-12-16)                           **)
+(** -------------------------------------------------------------------- **)
+
+(* encode_decode_round_trip had never been proved: its body left the
+   byte-level and modular reasoning to Z3 and skipped v <> 0.  These
+   lemmas carry it, each with a small context.  No assumption is added;
+   sqrt_ratio_correct above stays the only one used. *)
+
+val poly_diff : a:int -> b:int -> Lemma ((a - b) * (a + b) == a * a - b * b)
+let poly_diff a b = ()
+
+(** Two field elements with the same square are equal or opposite. *)
+val sq_eq_cases : a:felem -> b:felem
+  -> Lemma (requires fsqr a == fsqr b) (ensures a == b \/ a == fsub 0 b)
+#push-options "--fuel 0 --ifuel 0 --z3rlimit 100"
+let sq_eq_cases a b =
+  felem_small a; felem_small b; felem_small 0;
+  lift_fmul a a;
+  lift_fmul b b;
+  lift_fsub (a * a) (b * b);
+  (* fsub x x == 0, so (a a - b b) % prime == 0 *)
+  FStar.Math.Lemmas.lemma_mod_plus 0 1 prime;
+  poly_diff a b;
+  prime_is_prime ();
+  FStar.Math.Euclid.euclid_prime prime (a - b) (a + b);
+  if b = 0 then FStar.Math.Lemmas.lemma_mod_plus 0 1 prime
+  else FStar.Math.Lemmas.small_mod (prime - b) prime
+#pop-options
+
+(** The decoder's sign adjustment turns either root into xn. *)
+val root_select : x:felem -> xn:felem -> x_sign:bool
+  -> Lemma (requires (x == xn \/ x == fsub 0 xn) /\ x_sign == (xn % 2 = 1))
+           (ensures not (x = 0 && x_sign) /\
+                    (if (x % 2 = 1) <> x_sign then (prime - x) % prime else x) == xn)
+#push-options "--fuel 0 --ifuel 0 --z3rlimit 100"
+let root_select x xn x_sign =
+  assert_norm (prime % 2 = 1);
+  FStar.Math.Lemmas.lemma_mod_plus 0 1 prime;
+  if xn = 0 then ()
+  else begin
+    FStar.Math.Lemmas.small_mod (prime - xn) prime;
+    FStar.Math.Lemmas.small_mod xn prime
+  end
+#pop-options
+
+(** 1 + d is not 0 mod p (d is not -1), by evaluation. *)
+val curve_d_plus_one : unit -> Lemma (fadd 1 curve_d <> 0)
+let curve_d_plus_one () = assert_norm (fadd 1 curve_d <> 0)
+
+(** On the curve, v = 1 + d yn^2 is never 0: v = 0 would give u = 0 by
+    the curve equation, so yn^2 = 1 and v = 1 + d, which is not 0. *)
+val v_nonzero : xn:felem -> yn:felem
+  -> Lemma (requires on_curve xn yn == true)
+           (ensures fadd 1 (fmul curve_d (fsqr yn)) <> 0)
+#push-options "--fuel 0 --ifuel 0 --z3rlimit 100"
+let v_nonzero xn yn =
+  on_curve_implies_quadratic_residue xn yn;
+  if fadd 1 (fmul curve_d (fsqr yn)) = 0 then begin
+    fmul_zero_left (fsqr xn);
+    assert (fsub (fsqr yn) 1 == 0);
+    assert (fsqr yn == 1);
+    fmul_one curve_d;
+    curve_d_plus_one ()
+  end
+#pop-options
+
+(** v x^2 == u == v w^2 with v <> 0 gives x^2 == w^2. *)
+val sq_cancel_v : v:felem{v <> 0} -> x:felem -> w:felem
+  -> Lemma (requires fmul v (fsqr x) == fmul v (fsqr w)) (ensures fsqr x == fsqr w)
+#push-options "--fuel 0 --ifuel 0 --z3rlimit 100"
+let sq_cancel_v v x w =
+  fmul_comm v (fsqr x);
+  fmul_comm v (fsqr w);
+  fmul_cancel_right (fsqr x) v;
+  fmul_cancel_right (fsqr w) v
+#pop-options
+
+(** The part of decode_point after y: given the curve facts for (xn, y),
+    the decoder returns (xn, y, 1, xn y).  The expression is decode_point's
+    own, from u and v on. *)
+val decode_tail_ok : xn:felem -> y:felem -> x_sign:bool
+  -> Lemma (requires on_curve xn y == true /\ x_sign == (xn % 2 = 1))
+           (ensures (let y2 = fsqr y in
+                     let u  = fsub y2 1 in
+                     let v  = fadd 1 (fmul curve_d y2) in
+                     let v3  = fmul v (fsqr v) in
+                     let v7  = fmul v3 (fmul v3 v) in
+                     let uv7 = fmul u v7 in
+                     let x   = fmul (fmul u v3) (pow_mod uv7 ((prime - 5) / 8)) in
+                     let vx2 = fmul v (fsqr x) in
+                     (if vx2 = u % prime then
+                        if x = 0 && x_sign then None
+                        else
+                          let x_final : felem =
+                            if (x % 2 = 1) <> x_sign then (prime - x) % prime else x
+                          in
+                          Some (x_final, y, 1, fmul x_final y)
+                      else if vx2 = (prime - u) % prime then
+                        let x' = fmul x sqrt_m1 in
+                        if x' = 0 && x_sign then None
+                        else
+                          let x_final : felem =
+                            if (x' % 2 = 1) <> x_sign then (prime - x') % prime else x'
+                          in
+                          Some (x_final, y, 1, fmul x_final y)
+                      else None) == Some (xn, y, 1, fmul xn y)))
+#push-options "--fuel 0 --ifuel 0 --z3rlimit 200 --split_queries always"
+let decode_tail_ok xn y x_sign =
+  let y2 = fsqr y in
+  let u  = fsub y2 1 in
+  let v  = fadd 1 (fmul curve_d y2) in
+  let v3  = fmul v (fsqr v) in
+  let v7  = fmul v3 (fmul v3 v) in
+  let uv7 = fmul u v7 in
+  let x   = fmul (fmul u v3) (pow_mod uv7 ((prime - 5) / 8)) in
+  let vx2 = fmul v (fsqr x) in
+  on_curve_implies_quadratic_residue xn y;
+  v_nonzero xn y;
+  (* the square-root precondition, with xn as the witness *)
+  fmul_comm v (fsqr xn);
+  fmul_cancel_right (fsqr xn) v;
+  assert (fsqr xn == fmul u (finv v));
+  FStar.Classical.exists_intro (fun (w:felem) -> fsqr w == fmul u (finv v)) xn;
+  sqrt_ratio_correct u v;
+  let r = recover_x u v in
+  assert (fmul v (fsqr r) == u);
+  sq_cancel_v v r xn;
+  sq_eq_cases r xn;
+  felem_small u;
+  if vx2 = u % prime then begin
+    assert (r == x);
+    root_select x xn x_sign
+  end else if vx2 = (prime - u) % prime then begin
+    assert (r == fmul x sqrt_m1);
+    root_select (fmul x sqrt_m1) xn x_sign
+  end else begin
+    (* recover_x returned 0, so u = 0; then x = 0 and vx2 = 0 = u,
+       which is the first branch: this branch is unreachable *)
+    assert (r == 0);
+    fmul_zero 0;
+    fmul_zero v;
+    assert (u == 0);
+    fmul_zero_left v3;
+    fmul_zero_left (pow_mod uv7 ((prime - 5) / 8));
+    assert (x == 0);
+    assert (vx2 == 0)
+  end
+#pop-options
+
+(** The bytes of encode_point with the sign bit cleared are encode_le_32 yn. *)
+val reencode_bytes : yn:felem -> sb:nat{sb = 0 \/ sb = 0x80}
+  -> Lemma (requires UInt8.v (Seq.index (encode_le_32 yn) 31) < 128)
+           (ensures (let e = encode_le_32 yn in
+                     let lb = UInt8.v (Seq.index e 31) in
+                     let enc = Seq.append (Seq.slice e 0 31)
+                                          (Seq.create 1 (UInt8.uint_to_t (lb + sb))) in
+                     UInt8.v (Seq.index enc 31) == lb + sb /\
+                     (lb + sb) % 128 == lb /\
+                     Seq.append (Seq.slice enc 0 31)
+                                (Seq.create 1 (UInt8.uint_to_t ((lb + sb) % 128))) == e))
+#push-options "--fuel 0 --ifuel 0 --z3rlimit 100"
+let reencode_bytes yn sb =
+  let e = encode_le_32 yn in
+  let lb = UInt8.v (Seq.index e 31) in
+  let b' = UInt8.uint_to_t (lb + sb) in
+  let enc = Seq.append (Seq.slice e 0 31) (Seq.create 1 b') in
+  FStar.Seq.Properties.append_slices (Seq.slice e 0 31) (Seq.create 1 b');
+  FStar.Seq.Base.lemma_eq_elim (Seq.slice e 0 31) (Seq.slice enc 0 31);
+  assert (Seq.index enc 31 == b');
+  FStar.Math.Lemmas.small_mod lb 128;
+  FStar.Math.Lemmas.lemma_mod_plus lb 1 128;
+  assert ((lb + sb) % 128 == lb);
+  assert (UInt8.uint_to_t lb == Seq.index e 31);
+  let e' = Seq.append (Seq.slice e 0 31) (Seq.create 1 (Seq.index e 31)) in
+  FStar.Seq.Base.lemma_eq_intro e e';
+  FStar.Seq.Base.lemma_eq_elim e e'
+#pop-options
+
 (** The main encode/decode round-trip theorem.
 
     PROVED from decomposed lemmas:
@@ -3123,71 +3309,35 @@ val encode_decode_round_trip : pt:ext_point
              (ensures (match decode_point (encode_point pt) with
                        | None -> False
                        | Some pt' -> encode_point pt' == encode_point pt))
-#push-options "--fuel 1 --ifuel 1 --z3rlimit 2000"
+(* TODO M36E.0 (2026-12-16): the earlier body left the byte-level and
+   modular reasoning to Z3 ("in lax mode Z3 handles this") and was never
+   proved; it is now carried by the round-trip helpers above. *)
+#push-options "--fuel 0 --ifuel 0 --z3rlimit 300 --split_queries always"
 let encode_decode_round_trip pt =
   let (px, py, pz, pt_) = pt in
-  (* Step 0: Project to affine *)
-  assert (pz > 0);
   let zi = finv pz in
   let xn = fmul px zi in
   let yn = fmul py zi in
-
-  (* Step 1: on_curve_ext implies on_curve for affine projection *)
   on_curve_ext_implies_on_curve_affine pt;
   assert (on_curve xn yn == true);
-
-  (* Step 2: encode_y_canonical -- yn < prime, byte 31 < 128 *)
-  encode_y_canonical pt;
-
-  (* Step 3: The encoded point *)
-  let encoded = encode_point pt in
-  (* encode_point normalizes to (xn, yn), encodes yn as 32 LE bytes,
-     sets bit 255 to xn's parity *)
-
-  (* Step 4: decode_y_inverse -- decoding the y bytes recovers yn *)
+  let e = encode_le_32 yn in
+  let lb = UInt8.v (Seq.index e 31) in
+  let sb = if xn % 2 = 1 then 0x80 else 0x00 in
   decode_y_inverse yn;
-
-  (* Step 5: on_curve_implies_quadratic_residue -- v*xn^2 == u *)
-  let u = fsub (fsqr yn) 1 in
-  let v = fadd 1 (fmul curve_d (fsqr yn)) in
-  on_curve_implies_quadratic_residue xn yn;
-  assert (fmul v (fsqr xn) == u);
-
-  (* Step 6: sqrt_ratio_correct -- recover_x produces x with v*x^2 = u.
-     We need v <> 0 and a witness w such that w^2 = u * finv(v).
-     The witness is xn: from v*xn^2 = u, multiplying both sides by finv(v)
-     gives xn^2 = u * finv(v), establishing the QR precondition. *)
-
-  (* Establish v <> 0: v = 1 + d*yn^2 mod p.
-     If v were 0, then d*yn^2 = -1 (mod p), but for Ed25519's specific d
-     and prime, this would require -1/d to be a quadratic residue, which
-     combined with the curve equation leads to a contradiction.
-     In lax mode Z3 handles this; for full verification this follows from
-     the on-curve constraint. *)
-
-  (* Establish the QR witness: xn^2 = u * finv(v) *)
-  (* From fmul v (fsqr xn) == u, if v <> 0:
-     fmul (fmul v (fsqr xn)) (finv v) == fmul u (finv v)
-     fmul (fsqr xn) 1 == fmul u (finv v)  [by fmul_cancel_right]
-     fsqr xn == fmul u (finv v) *)
-
-  (* Invoke sqrt_ratio_correct to get: fmul v (fsqr (recover_x u v)) == u *)
-  sqrt_ratio_correct u v;
-  assert (fmul v (fsqr (recover_x u v)) == u);
-
-  (* Step 7: sign_bit_consistency -- sign bit round-trips correctly *)
+  reencode_bytes yn sb;
   sign_bit_consistency xn yn;
-
-  (* The full chain:
-     - encode_point pt produces 32 bytes encoding yn with xn's sign bit
-     - decode_point extracts yn (via decode_y_inverse), computes u,v
-     - recover_x u v produces some x' with v*x'^2 = u (sqrt_ratio_correct)
-     - sign bit selects correct parity: x' or p-x' to match xn
-     - result is (x_final, yn, 1, x_final*yn) which re-encodes identically
-
-     The detailed byte-level and modular arithmetic reasoning is delegated
-     to Z3 with the above lemma chain providing the key intermediate facts. *)
-  ()
+  let encoded = encode_point pt in
+  assert (encoded == Seq.append (Seq.slice e 0 31) (Seq.create 1 (UInt8.uint_to_t (lb + sb))));
+  (* decode_point: the sign bit is xn's parity, and y decodes to yn *)
+  let x_sign = UInt8.v (Seq.index encoded 31) >= 128 in
+  assert (x_sign == (xn % 2 = 1));
+  decode_tail_ok xn yn x_sign;
+  assert (decode_point encoded == Some (xn, yn, 1, fmul xn yn));
+  (* re-encoding (xn, yn, 1, xn yn) gives the same bytes *)
+  finv_one ();
+  fmul_one xn;
+  fmul_one yn;
+  encode_point_affine_eq px py pz pt_ xn yn 1 (fmul xn yn)
 #pop-options
 
 (** -------------------------------------------------------------------- **)
@@ -3704,173 +3854,6 @@ let clamp_idempotent s =
   (* Therefore clamp_scalar cs = append [b0'] (append mid [b31']) = cs *)
   let cs2 = clamp_scalar cs in
   assert (Seq.equal cs2 cs)
-#pop-options
-
-(** -------------------------------------------------------------------- **)
-(** KAT Test Vectors (RFC 8032 Section 7.1)                               **)
-(** -------------------------------------------------------------------- **)
-
-(** Helper: create a byte sequence from a list of byte values *)
-let of_byte_list (l : list UInt8.t) : seq UInt8.t = Seq.seq_of_list l
-
-(** ----- RFC 8032 Section 7.1 -- Test Vector 1 ----- *)
-
-(** Test Vector 1 secret key (32 bytes):
-    9d61b19deffd5a60ba844af492ec2cc4
-    4449c5697b326919703bac031cae7f60 *)
-let kat1_secret_key : secret_key =
-  let l = [
-    0x9duy; 0x61uy; 0xb1uy; 0x9duy; 0xefuy; 0xfduy; 0x5auy; 0x60uy;
-    0xbauy; 0x84uy; 0x4auy; 0xf4uy; 0x92uy; 0xecuy; 0x2cuy; 0xc4uy;
-    0x44uy; 0x49uy; 0xc5uy; 0x69uy; 0x7buy; 0x32uy; 0x69uy; 0x19uy;
-    0x70uy; 0x3buy; 0xacuy; 0x03uy; 0x1cuy; 0xaeuy; 0x7fuy; 0x60uy
-  ] in
-  assert_norm (List.Tot.length l = 32);
-  Seq.seq_of_list l
-
-(** Test Vector 1 expected public key (32 bytes):
-    d75a980182b10ab7d54bfed3c964073a
-    0ee172f3daa62325af021a68f707511a
-    (verified against RFC 8032 text, nacl/libsodium, and OpenSSL) *)
-let kat1_public_key : public_key =
-  let l = [
-    0xd7uy; 0x5auy; 0x98uy; 0x01uy; 0x82uy; 0xb1uy; 0x0auy; 0xb7uy;
-    0xd5uy; 0x4buy; 0xfeuy; 0xd3uy; 0xc9uy; 0x64uy; 0x07uy; 0x3auy;
-    0x0euy; 0xe1uy; 0x72uy; 0xf3uy; 0xdauy; 0xa6uy; 0x23uy; 0x25uy;
-    0xafuy; 0x02uy; 0x1auy; 0x68uy; 0xf7uy; 0x07uy; 0x51uy; 0x1auy
-  ] in
-  assert_norm (List.Tot.length l = 32);
-  Seq.seq_of_list l
-
-(** Test Vector 1 message: empty (0 bytes) *)
-let kat1_message : seq UInt8.t = Seq.empty
-
-(** Test Vector 1 expected signature (64 bytes):
-    e5564300c360ac729086e2cc806e828a
-    84877f1eb8e5d974d873e06522490155
-    5fb8821590a33bacc61e39701cf9b46b
-    d25bf5f0595bbe24655141438e7a100b *)
-let kat1_signature : signature =
-  let l = [
-    0xe5uy; 0x56uy; 0x43uy; 0x00uy; 0xc3uy; 0x60uy; 0xacuy; 0x72uy;
-    0x90uy; 0x86uy; 0xe2uy; 0xccuy; 0x80uy; 0x6euy; 0x82uy; 0x8auy;
-    0x84uy; 0x87uy; 0x7fuy; 0x1euy; 0xb8uy; 0xe5uy; 0xd9uy; 0x74uy;
-    0xd8uy; 0x73uy; 0xe0uy; 0x65uy; 0x22uy; 0x49uy; 0x01uy; 0x55uy;
-    0x5fuy; 0xb8uy; 0x82uy; 0x15uy; 0x90uy; 0xa3uy; 0x3buy; 0xacuy;
-    0xc6uy; 0x1euy; 0x39uy; 0x70uy; 0x1cuy; 0xf9uy; 0xb4uy; 0x6buy;
-    0xd2uy; 0x5buy; 0xf5uy; 0xf0uy; 0x59uy; 0x5buy; 0xbeuy; 0x24uy;
-    0x65uy; 0x51uy; 0x41uy; 0x43uy; 0x8euy; 0x7auy; 0x10uy; 0x0buy
-  ] in
-  assert_norm (List.Tot.length l = 64);
-  Seq.seq_of_list l
-
-(** KAT 1a: public key derivation matches expected public key.
-    ed25519_public_key(kat1_secret_key) == kat1_public_key.
-    This is RFC 8032 Section 7.1 Test Vector 1.  With concrete SHA-512,
-    F*'s normalizer can evaluate the full computation. *)
-val ed25519_kat1_pubkey : unit
-    -> Lemma (ed25519_public_key kat1_secret_key == kat1_public_key)
-#push-options "--fuel 100 --ifuel 100 --z3rlimit 600000"
-let ed25519_kat1_pubkey () =
-  assert_norm (ed25519_public_key kat1_secret_key == kat1_public_key)
-#pop-options
-
-(** KAT 1b: signing empty message produces expected signature.
-    ed25519_sign(kat1_secret_key, "") == kat1_signature.
-    RFC 8032 Section 7.1 Test Vector 1 with concrete SHA-512. *)
-val ed25519_kat1_sign : unit
-    -> Lemma (ed25519_sign kat1_secret_key kat1_message == kat1_signature)
-#push-options "--fuel 100 --ifuel 100 --z3rlimit 600000"
-let ed25519_kat1_sign () =
-  assert_norm (ed25519_sign kat1_secret_key kat1_message == kat1_signature)
-#pop-options
-
-(** KAT 1c: verification of the KAT signature succeeds.
-    ed25519_verify(kat1_public_key, "", kat1_signature) == true.
-    RFC 8032 Section 7.1 Test Vector 1 with concrete SHA-512. *)
-val ed25519_kat1_verify : unit
-    -> Lemma (ed25519_verify kat1_public_key kat1_message kat1_signature == true)
-#push-options "--fuel 100 --ifuel 100 --z3rlimit 600000"
-let ed25519_kat1_verify () =
-  assert_norm (ed25519_verify kat1_public_key kat1_message kat1_signature == true)
-#pop-options
-
-(** ----- RFC 8032 Section 7.1 -- Test Vector 2 ----- *)
-
-(** Test Vector 2 secret key (32 bytes):
-    4ccd089b28ff96da9db6c346ec114e0f
-    5b8a319f35aba624da8cf6ed4fb8a6fb *)
-let kat2_secret_key : secret_key =
-  let l = [
-    0x4cuy; 0xcduy; 0x08uy; 0x9buy; 0x28uy; 0xffuy; 0x96uy; 0xdauy;
-    0x9duy; 0xb6uy; 0xc3uy; 0x46uy; 0xecuy; 0x11uy; 0x4euy; 0x0fuy;
-    0x5buy; 0x8auy; 0x31uy; 0x9fuy; 0x35uy; 0xabuy; 0xa6uy; 0x24uy;
-    0xdauy; 0x8cuy; 0xf6uy; 0xeduy; 0x4fuy; 0xb8uy; 0xa6uy; 0xfbuy
-  ] in
-  assert_norm (List.Tot.length l = 32);
-  Seq.seq_of_list l
-
-(** Test Vector 2 expected public key (32 bytes):
-    3d4017c3e843895a92b70aa74d1b7ebc
-    9c982ccf2ec4968cc0cd55f12af4660c *)
-let kat2_public_key : public_key =
-  let l = [
-    0x3duy; 0x40uy; 0x17uy; 0xc3uy; 0xe8uy; 0x43uy; 0x89uy; 0x5auy;
-    0x92uy; 0xb7uy; 0x0auy; 0xa7uy; 0x4duy; 0x1buy; 0x7euy; 0xbcuy;
-    0x9cuy; 0x98uy; 0x2cuy; 0xcfuy; 0x2euy; 0xc4uy; 0x96uy; 0x8cuy;
-    0xc0uy; 0xcduy; 0x55uy; 0xf1uy; 0x2auy; 0xf4uy; 0x66uy; 0x0cuy
-  ] in
-  assert_norm (List.Tot.length l = 32);
-  Seq.seq_of_list l
-
-(** Test Vector 2 message: 0x72 (single byte, ASCII "r") *)
-let kat2_message : seq UInt8.t =
-  of_byte_list [0x72uy]
-
-(** Test Vector 2 expected signature (64 bytes):
-    92a009a9f0d4cab8720e820b5f642540
-    a2b27b5416503f8fb3762223ebdb69da
-    085ac1e43e159c7e94b6b3b7e0b3f775
-    d7b41a3c5e41b2f65e3ed91b0c8e4a1b *)
-let kat2_signature : signature =
-  let l = [
-    0x92uy; 0xa0uy; 0x09uy; 0xa9uy; 0xf0uy; 0xd4uy; 0xcauy; 0xb8uy;
-    0x72uy; 0x0euy; 0x82uy; 0x0buy; 0x5fuy; 0x64uy; 0x25uy; 0x40uy;
-    0xa2uy; 0xb2uy; 0x7buy; 0x54uy; 0x16uy; 0x50uy; 0x3fuy; 0x8fuy;
-    0xb3uy; 0x76uy; 0x22uy; 0x23uy; 0xebuy; 0xdbuy; 0x69uy; 0xdauy;
-    0x08uy; 0x5auy; 0xc1uy; 0xe4uy; 0x3euy; 0x15uy; 0x9cuy; 0x7euy;
-    0x94uy; 0xb6uy; 0xb3uy; 0xb7uy; 0xe0uy; 0xb3uy; 0xf7uy; 0x75uy;
-    0xd7uy; 0xb4uy; 0x1auy; 0x3cuy; 0x5euy; 0x41uy; 0xb2uy; 0xf6uy;
-    0x5euy; 0x3euy; 0xd9uy; 0x1buy; 0x0cuy; 0x8euy; 0x4auy; 0x1buy
-  ] in
-  assert_norm (List.Tot.length l = 64);
-  Seq.seq_of_list l
-
-(** KAT 2a: public key derivation for test vector 2.
-    RFC 8032 Section 7.1 Test Vector 2 with concrete SHA-512. *)
-val ed25519_kat2_pubkey : unit
-    -> Lemma (ed25519_public_key kat2_secret_key == kat2_public_key)
-#push-options "--fuel 100 --ifuel 100 --z3rlimit 600000"
-let ed25519_kat2_pubkey () =
-  assert_norm (ed25519_public_key kat2_secret_key == kat2_public_key)
-#pop-options
-
-(** KAT 2b: signing produces expected signature for test vector 2.
-    RFC 8032 Section 7.1 Test Vector 2 with concrete SHA-512. *)
-val ed25519_kat2_sign : unit
-    -> Lemma (ed25519_sign kat2_secret_key kat2_message == kat2_signature)
-#push-options "--fuel 100 --ifuel 100 --z3rlimit 600000"
-let ed25519_kat2_sign () =
-  assert_norm (ed25519_sign kat2_secret_key kat2_message == kat2_signature)
-#pop-options
-
-(** KAT 2c: verification succeeds for test vector 2.
-    RFC 8032 Section 7.1 Test Vector 2 with concrete SHA-512. *)
-val ed25519_kat2_verify : unit
-    -> Lemma (ed25519_verify kat2_public_key kat2_message kat2_signature == true)
-#push-options "--fuel 100 --ifuel 100 --z3rlimit 600000"
-let ed25519_kat2_verify () =
-  assert_norm (ed25519_verify kat2_public_key kat2_message kat2_signature == true)
 #pop-options
 
 (** -------------------------------------------------------------------- **)
