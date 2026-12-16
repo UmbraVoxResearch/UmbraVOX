@@ -191,8 +191,8 @@ doc/recovery/POST-MVP.md (charter row) and doc/recovery/CRYPTO-EXTRACTION.md (C5
 
 M36E.MVP — before the production MVP (blocks R3)
   [ ] M36E.0 Ed25519 decoding of x = 0 with the sign bit (finding 2026-12-15).
-       Spec.Ed25519 passes the gate (2026-12-16); open: Spec.StealthAddress (on the MVP
-       path, depends on it), Spec.Ed25519KAT, owner review
+       Spec.Ed25519 and Spec.StealthAddress pass the gate (2026-12-16); open:
+       Spec.Ed25519KAT (the SHA-2 normaliser item), owner review
        RFC 8032 5.1.3 step 4: decoding fails.  UmbraVox.Crypto.Ed25519.decodePoint
        accepted 01 00..00 80 (identity) and ec ff..ff ff ((0,-1)), bypassing the M23.4.1
        small-order rejection (under 01..80, R = [s]B, S = s verified for every message).
@@ -273,8 +273,12 @@ M36E.MVP — before the production MVP (blocks R3)
            encode_decode_round_trip that says it fails: spec fixed, round trip proved
            (root_select: on-curve and x = 0 imply sign bit 0), F* gate run alone passed
            2026-12-16 (below)
-       [ ] the dependants through the gate: Spec.StealthAddress (MVP path); Spec.VRF is
-           post-MVP by the owner decision "F* gate scope" (run and reported, not counted)
+       [x] the dependants through the gate: Spec.StealthAddress (MVP path) passes alone,
+           2026-12-16 09:34 UTC: 29 queries, none failed, 53 s, after one repair (the
+           lengths of view_tag_info and stealth_key_info are part of their types; the
+           body proved them, the plain seq type lost them, and Seq.length does not
+           reduce in the normaliser; values unchanged).  Spec.VRF is post-MVP by the
+           owner decision "F* gate scope" (run and reported, not counted)
        [ ] F* gate scope (owner decision 2026-12-15, OWNER-DECISIONS.md): written
            2026-12-16: postMVPModules = [Spec.VRF] in UmbraVox.Tools.FStarVerify; the
            fstar-verify summary prints "MVP modules" and "Post-MVP modules" counts with the

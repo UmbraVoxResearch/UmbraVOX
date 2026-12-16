@@ -110,7 +110,11 @@ let decode_le (s : bytes32) : nat = Spec.Ed25519.decode_le s
     ASCII: U m b r a V o x _ V i e w T a g _ v 2
            55 6d 62 72 61 56 6f 78 5f 56 69 65 77 54 61 67 5f 76 32
     Matches viewTagInfo in src/UmbraVox/Crypto/StealthAddress.hs. *)
-let view_tag_info : seq UInt8.t =
+(* The length is part of the type (TODO M36E.0, F* gate 2026-12-16): the
+   body proves it (assert_norm on the list), but with a plain seq type the
+   fact was lost, and Seq.length does not reduce in the normaliser, so
+   info_strings_distinct could not use it.  The value is unchanged. *)
+let view_tag_info : (s:seq UInt8.t{Seq.length s = 19}) =
   let l = [
     0x55uy; 0x6duy; 0x62uy; 0x72uy; 0x61uy; 0x56uy; 0x6fuy; 0x78uy;
     0x5fuy; 0x56uy; 0x69uy; 0x65uy; 0x77uy; 0x54uy; 0x61uy; 0x67uy;
@@ -123,7 +127,7 @@ let view_tag_info : seq UInt8.t =
     ASCII: U m b r a V o x _ S t e a l t h K e y _ v 1
            55 6d 62 72 61 56 6f 78 5f 53 74 65 61 6c 74 68 4b 65 79 5f 76 31
     Matches stealthKeyInfo in src/UmbraVox/Crypto/StealthAddress.hs. *)
-let stealth_key_info : seq UInt8.t =
+let stealth_key_info : (s:seq UInt8.t{Seq.length s = 22}) =
   let l = [
     0x55uy; 0x6duy; 0x62uy; 0x72uy; 0x61uy; 0x56uy; 0x6fuy; 0x78uy;
     0x5fuy; 0x53uy; 0x74uy; 0x65uy; 0x61uy; 0x6cuy; 0x74uy; 0x68uy;
@@ -139,8 +143,8 @@ val info_strings_distinct : unit
 let info_strings_distinct () =
   (* The two sequences have different lengths (19 vs 22), so they cannot be equal.
      Both are seq_of_list of their respective lists; assert_norm evaluates lengths. *)
-  assert_norm (Seq.length view_tag_info = 19);
-  assert_norm (Seq.length stealth_key_info = 22);
+  assert (Seq.length view_tag_info = 19);
+  assert (Seq.length stealth_key_info = 22);
   introduce view_tag_info = stealth_key_info ==> False
   with _h. (assert (Seq.length view_tag_info = Seq.length stealth_key_info))
 

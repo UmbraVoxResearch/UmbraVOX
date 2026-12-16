@@ -8,7 +8,7 @@ documents it points to. It is a map, not evidence: evidence lives in
 `doc/recovery/MVP-IMPLEMENTATION-STATUS.md`, `doc/TODO.txt`,
 `doc/assurance-matrix.md` and the commit messages.
 
-Last updated: 2026-12-16 09:28 (this file's commit).
+Last updated: 2026-12-16 09:36 (this file's commit).
 
 ## 0. Read first, in this order
 
@@ -145,6 +145,9 @@ In progress:
   in TODO M36E.0. `encode_decode_round_trip` and
   `on_curve_ext_implies_on_curve_affine` had no real proof and now have
   one. No statement changed, no assumption added.
+- **`Spec.StealthAddress` passes the gate alone** (09:34 UTC, 29 queries,
+  none failed, 53 s; `.t09-scratch/fgate-mod.sh <Module>` runs a build and
+  the gate on one module). `Spec.VRF` (post-MVP) is not run yet.
 - **`Spec.Ed25519KAT`** (new, the six RFC 8032 KAT lemmas moved unchanged,
   Seq exposed, listed in `seqExposingModules`): not passed. Diagnostic
   (`.t09-scratch/kat-diag.sh`): `ed25519_kat1_pubkey` still in the
@@ -162,21 +165,18 @@ In progress:
 
 ## 3. Next, in order
 
-1. **M36E.0 dependants:** `Spec.StealthAddress` through the gate alone
-   (MVP path; adapt `.t09-scratch/fgate-ed.sh`; if it stalls, survey it
-   the same way). `Spec.VRF` follows, but as post-MVP.
-2. **Spec.SHA256KAT:** run the diagnostic (section 4); repair the slow
+1. **Spec.SHA256KAT:** run the diagnostic (section 4); repair the slow
    piece without changing any statement; then the gate alone. The same
    fix should unblock `Spec.Ed25519KAT` (SHA-512).
-3. **The rest of the gate:** `Spec.HMAC` and `Spec.HKDF`, each alone; then
+2. **The rest of the gate:** `Spec.HMAC` and `Spec.HKDF`, each alone; then
    `Spec.ChaCha20`, `Spec.ChaChaPoly` and `Spec.Ed25519Extended`.
-4. **MVP-09 adversarial integration on built clients:** AT-05 LAN, AT-06
+3. **MVP-09 adversarial integration on built clients:** AT-05 LAN, AT-06
    manual endpoint, AT-07 NAT/relay, AT-13 multi-node DHT, AT-16
    journeys.
-5. **Release packaging** (`./uv release secure-mvp`, blocked by design until
+4. **Release packaging** (`./uv release secure-mvp`, blocked by design until
    its gates pass). Then the installed-package AT-10 probe and AT-11 (two
    reproducible builds, a signed manifest, SBOM and NOTICE).
-6. **Smaller items:**
+5. **Smaller items:**
    - the installed-client guide (MVP-07, with the T15 passphrase text);
    - the warning check for the builds of `./uv test`, `check` and `verify`.
 

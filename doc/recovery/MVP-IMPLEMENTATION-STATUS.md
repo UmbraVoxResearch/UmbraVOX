@@ -3311,4 +3311,8 @@ pass; a missing capability is a red gate, not a skip).
     RFC 8032 known-answer lemmas moved unchanged to `Spec.Ed25519KAT`
     (Seq exposed, as `Spec.SHA256KAT`), which has not passed: its first
     check was still in the normaliser after 10 minutes (it evaluates
-    SHA-512; the `Spec.SHA256KAT` item).
+    SHA-512; the `Spec.SHA256KAT` item).  `Spec.StealthAddress`, on the
+    MVP path and depending on it, passes alone too (29 queries, none
+    failed, 53 s) after one repair: the lengths of its two HKDF info
+    strings are now part of their types (the bodies proved them; values
+    unchanged).
