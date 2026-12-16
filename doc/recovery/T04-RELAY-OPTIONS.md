@@ -1,89 +1,160 @@
-# T04 — live relay: options for the owner's decision (OPEN)
+# T04 — reaching peers behind NAT: security analysis and options (OPEN)
 
-Status (2026-12-16): **open, awaiting the owner.** The owner kept "NAT
-traversal with the live relay fallback" in the MVP (S1/S2, 2026-12-15,
-`OWNER-DECISIONS.md`), but no relay code exists: `MVPLiveRelay` is only a
-name in the profile allowlist (`src/UmbraVox/BuildProfile.hs`), and
-`Network/Relay.hs` is the excluded offline mailbox.  This page is the
-comparison asked for before the decision; it decides nothing.
+Status (2026-12-16): **open, awaiting the owner's decision.**  The owner
+kept "NAT traversal with the live relay fallback" in the MVP (S1/S2,
+2026-12-15), but no relay code exists (`MVPLiveRelay` is only a name in the
+profile allowlist; `Network/Relay.hs` is the excluded offline mailbox).  The
+owner asked first for the options, then for a critical security analysis of
+them and of other expert recommendations, with the top three.  This page
+decides nothing.  Facts about this tree were checked in the code on
+2026-12-16; figures about other systems are as their authors report them
+and were not measured here.
 
-## Common to every option
+## 1. Corrections to the first comparison (same day)
 
-A **peer-run TCP relay**: a reachable node that opts in accepts outbound
-TCP connections from two clients and joins their framed streams.
+- **Dandelion++.**  The first version said Dandelion++ has no effect
+  "because nothing uses it".  True of `Network/Dandelion.hs`, but
+  `Network/DHT.hs` also has a `routingPolicy` whose comments say presence
+  announcements are "stem-routed".  That is false: `routingPolicy` is called
+  only by a test, and `publishPresence` sends straight to the k closest
+  nodes.  No stem routing happens on any path (finding, TODO M45.2).
+- **Presence privacy.**  The first version said only contacts can read a
+  presence record.  False: the record is signed, not encrypted
+  (`buildPresenceAnnouncement`, `SignedRecord`).  The capability hides only
+  the lookup key; every node that stores or returns the record sees the
+  owner's long-term Ed25519 identity key (`srOwner`) next to the plaintext
+  endpoints, and the same key in every contact's slot (finding, TODO M45.2).
+  A relay token put in such a record would be readable by every storer.
+- **TURN.**  The first version said TURN needs HMAC-SHA1.  STUN (RFC 8489)
+  also defines MESSAGE-INTEGRITY-SHA256; SHA-1 is needed only for
+  compatibility with servers that lack it.
 
-- The end-to-end handshake (pinned to the contact's identity) and the
-  ratchet run through it unchanged: the relay sees ciphertext only and
-  cannot impersonate either side.
-- It joins only two clients that both dialled in with the same token; it
-  never dials anyone itself (not an open proxy), stores nothing, and has
-  quotas (connections, bytes, lifetime per token).
-- A NATed client keeps one outbound connection to its relay and puts
-  "reachable via relay R, token T" in its presence record, which only its
-  contacts can read (invitation-scoped capability).  A contact that cannot
-  connect directly connects to R and presents T.
-- What any relay learns: both clients' IP addresses, that they talk, when,
-  and how much.  The peer learns only the relay's address (better than a
-  direct connection, where the peer sees your address).
+## 2. Threat model for this decision
 
-The options differ in **how a NATed client finds a relay**.
+Content is protected in every option by the end-to-end handshake pinned to
+the contact's identity and the ratchet: no relay can read or forge messages
+without breaking those.  What the options change is:
 
-## Option A — configured relay first, DHT relay offers as fallback
+| Asset | Adversaries |
+|---|---|
+| Who talks to whom, when, how much (metadata) | relay operator, DHT storers, network observers, Sybil operators |
+| IP address ↔ identity (location) | the peer, relay, storers, observers |
+| Availability (can I be reached) | relay operator, DHT attacker (eclipse, flood), the NAT |
+| The client host (attack surface) | anyone who can open a connection to a client acting as relay |
+| The relay operator (abuse, cost, liability) | users who abuse a relay as a proxy or for bulk traffic |
 
-- Pros: works without configuration (fallback) and lets a careful user pin
-  their own or a friend's relay; offers can be refused (a consent control,
-  USABLE-MVP.md section 3).
-- Cons: the most work (both mechanisms, a selection policy, the UI showing
-  which relay and scope is in use); two exposure models to explain.
+## 3. Requirements for any option (from the analysis)
 
-## Option B — DHT relay offers only
+1. **Encrypt presence records first.**  Payload and owner key under an
+   AEAD keyed from the capability; signature checked after decryption.
+   Without it, any relay hint leaks to storers.
+2. **Relay authenticated by its static key** (Noise IK, as DHT nodes), so a
+   network attacker cannot impersonate it (that would cost metadata and
+   availability, never content).
+3. **Tokens:** unguessable, per contact pair, rotated per epoch, bound to
+   one relay; derived from the invitation capability so only the two
+   contacts can derive them; never in a public record.  The relay sees
+   token pairs, so tokens hide nothing from it; they stop strangers from
+   occupying or probing a client's slot.
+4. **Limited reservations** (the libp2p circuit relay v2 idea): every
+   relayed connection is limited in bytes and time; per-client and global
+   quotas; the relay never dials, stores nothing, and parses only the
+   framing it needs.  This bounds the operator's cost and abuse.
+5. **Relaying is off by default and is its own consent**, separate from
+   DHT participation and presence (USABLE-MVP.md section 3).
+6. **No downgrade:** the same handshake on every path; the TUI shows
+   "relayed via R" (USABLE-MVP.md section 2, item 3); delivery acks come
+   from the peer, never the relay.
+7. **Optional later:** fixed-size frame padding against size analysis by
+   the relay (cost: bandwidth).
 
-Nodes that opt in publish a signed, expiring offer (address, key, limits)
-under one well-known DHT key; clients pick one, preferring relays run by
-verified contacts.
+## 4. Designs considered
 
-- Pros: no configuration; fully peer-operated.
-- Cons:
-  - the offer lookup tells the DHT nodes on the lookup path "this address
-    is a (probably NATed) UmbraVOX user looking for a relay";
-  - Sybil: an attacker who publishes many offers is picked for a matching
-    share of relayed sessions and collects their metadata (never content);
-  - someone must run relays before anyone can use one; offers for
-    unreachable addresses, and offer floods (bounded by the store caps), have
-    to be handled;
-  - the offer list is public by construction (relay operators' addresses
-    only, not users: the "no searchable directory of users" rule holds).
+| Design | Verdict |
+|---|---|
+| A. Configured relay first, public DHT relay offers as fallback | Superseded by option 1 (below): the fallback brings in B's problems |
+| B. Public DHT relay offers only | Not recommended for the MVP: Sybil relays, a lookup that marks the looker as a NATed user, no relays until someone runs them, offer floods; the offer list is public by design |
+| C. Configured relay only | Safe but often unusable alone; kept inside option 1 |
+| libp2p circuit relay v2 + direct upgrade (DCUtR) | Basis of option 2 |
+| ICE/STUN/TURN (RFC 8445, 8489, 8656) | Not recommended: built for UDP media and operator-run TURN servers; our sessions are TCP streams; a large new parser surface (STUN/TURN, and TCP allocations, RFC 6062); peer-run TURN is unusual.  Standards-compliance is its only advantage here |
+| Tor onion services (as Briar, Cwtch, Ricochet Refresh do) | Option 3 |
+| Mixnets (Loopix/Nym class) | Out of scope: latency, and an operated network |
 
-## Option C — configured relay only (DHT offers after the MVP)
+## 5. The top three
 
-The user sets `UMBRAVOX_RELAY=host:port#key` (their own, a friend's, a
-community's); an invitation can carry it.
+### Option 1 — contact-scoped relays, no public relay directory (recommended for the MVP)
 
-- Pros: the least work and the easiest to review; no new DHT record type;
-  no lookup leak; trust is explicit, as for invitations.
-- Cons: someone reachable has to run a relay and users have to configure
-  it, so two NATed users without one cannot reach each other; one relay
-  observes all of a user's relayed sessions, linkable over time.
+A NATed client uses a relay it configured (its own, a friend's, a
+community's) or one run by a **verified contact** who opted in.  Relay
+offers travel only inside invitations and the (encrypted) presence records,
+never in a public DHT key.  Requirements 1–6 above.
 
-## Privacy effect on Dandelion++
+- **Pros:**
+  - No public directory: no Sybil relay flood, no relay lookup on the DHT.
+  - Trust follows the existing model (invitations, verified contacts).
+  - Small, reviewable code: a splice with bounds, no new crypto, TCP as today.
+  - Can gain a direct upgrade (option 2) and Tor (option 3) later without
+    redesign.
+- **Cons:**
+  - Two NATed users with no reachable relay between them cannot talk: a
+    usability gap the TUI must explain.
+  - The relay sees both IP addresses and the timing and volume of every
+    session it carries, and one relay serves a user over time (linkable).
+  - A contact who relays learns whom else you talk to through it.
+  - Needs requirement 1 (encrypted presence) before it can ship.
 
-- Today: none.  `Network/Dandelion.hs` is reached by no client path (only
-  its tests and the generated wrapper use it); the 2026-12-15 scope
-  decision put it after the MVP (R4b).
-- Dandelion++ hides who first published a broadcast (stem, then fluff).  It
-  does not route one-to-one chat streams, and a relay is not a Dandelion
-  hop.  Later, Dandelion could carry DHT publications (presence records,
-  relay offers) so the nodes storing them do not learn the publisher's
-  address.
-- A relay sees both endpoints of a live session at the moment it runs, so
-  for relayed sessions it learns exactly what Dandelion would hide at
-  publication: which address belongs to which user, and who talks to whom
-  (it sees both ends use the same token).  Dandelion cannot protect a live
-  session from its relay.
-- Option B adds an exposure Dandelion does not cover: the relay-offer
-  lookup reveals the looking client's address to DHT nodes on the path
-  (Dandelion is for broadcasts, not lookups).  An attacker running both
-  Sybil relays and Dandelion stem nodes can correlate the two.
-- Options A and C with a trusted relay keep that exposure with one known
-  party; contacts' relays limit it to people who already know you, but show
-  a contact-run relay whom else you talk with through it.
+### Option 2 — limited relays to coordinate a direct connection (the libp2p pattern)
+
+Relays (from option 1, or public offers in the DHT) carry only a short,
+limited connection, used to agree a simultaneous TCP open (hole punch); the
+session then runs direct, falling back to the limited relay only if the
+punch fails.  libp2p reports about 70% hole-punch success in its published
+measurement campaign (its own stack; not measured here).
+
+- **Pros:**
+  - The relay sees only the start of each session, carries little traffic,
+    and can be cheap to run, so public relays become viable.
+  - Direct paths have lower latency, and the relay cannot throttle them.
+  - A well-studied design with public results.
+- **Cons:**
+  - On success each peer learns the other's IP address, as with any direct
+    connection; a user who wants to hide their address must forbid the
+    upgrade.
+  - With public offers, B's problems return (Sybil, the lookup leak).
+  - The most complex option: timing-sensitive simultaneous open; TCP hole
+    punching fails behind many symmetric/carrier-grade NATs.
+  - More code and test matrix in the MVP (NAT types on the test network).
+
+### Option 3 — Tor onion services through the user's own Tor
+
+Each client is reachable as an onion service; it connects out to Tor, so
+any NAT is passed.  The tree already has a SOCKS5 transport; publishing an
+onion service needs Tor's control port.
+
+- **Pros:**
+  - The strongest metadata protection here: neither the peer nor any relay
+    learns either IP address; no UmbraVOX relay to run, trust or abuse.
+  - A mature network with an established security record, used by
+    messengers for this exact purpose.
+- **Cons:**
+  - Tor is external code with its own cryptography outside D06-C; whether
+    an external transport process is acceptable needs an owner decision
+    (our end-to-end layer would be unchanged).
+  - Higher latency; depends on the Tor network's availability; blocked or
+    conspicuous in some countries; no help on a LAN.
+  - Onion-service setup, Tor's own DoS and its configuration become part of
+    the product's support and threat model.
+  - Probably not MVP-sized; a strong candidate for an opt-in
+    "high-privacy reachability" mode after it.
+
+## 6. Recommendation
+
+For the MVP: **option 1**, preceded by requirement 1 (encrypted presence
+records, needed anyway).  After the MVP: option 2's direct upgrade as an
+opt-in (trading relay exposure for peer exposure), and option 3 as an
+opt-in high-privacy mode.  Public DHT relay offers only with a Sybil
+analysis of their own, and only if option 2's relays prove too scarce.
+
+Dandelion++ is unaffected by all three for live sessions (it does not
+route streams).  It belongs with requirement 1, to hide who publishes
+presence records; at present nothing hides that (section 1).

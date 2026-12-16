@@ -240,8 +240,8 @@ In progress:
    - the warning check for the builds of `./uv test`, `check` and `verify`.
 
 5. **T04 live relay (open, awaiting the owner):** kept in the MVP by S1/S2,
-   no code exists. Options and the Dandelion++ effect, asked for by the owner
-   before deciding: `doc/recovery/T04-RELAY-OPTIONS.md`. After the decision:
+   no code exists. Security analysis and the top three options, asked for by
+   the owner before deciding: `doc/recovery/T04-RELAY-OPTIONS.md`. After the decision:
    design, implementation, the testnet `nat` scenario (AT-07).
 
 Owner only (list them, never do them):

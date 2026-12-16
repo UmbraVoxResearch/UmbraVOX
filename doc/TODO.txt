@@ -225,9 +225,10 @@ Before the MVP (R3):
   [ ] M45.3 T04 live relay (MVP-NET-02, relay half of MVP-NET-03; kept in the MVP by S1/S2)
        Finding (2026-12-16): no relay code exists (MVPLiveRelay is a name in the profile
        allowlist only) and T04 is open; this item was tracked nowhere. Owner asked for the
-       options before deciding: doc/recovery/T04-RELAY-OPTIONS.md (peer-run TCP relay;
-       how a NATed client finds one: configured first then DHT offers / DHT offers only /
-       configured only; Dandelion++ effect). Then: design, implementation, the testnet
+       options, then a critical security analysis with the top three, before deciding:
+       doc/recovery/T04-RELAY-OPTIONS.md (1 contact-scoped relays, no public directory,
+       recommended for the MVP; 2 limited relays plus direct upgrade, libp2p pattern;
+       3 Tor onion services; requirement first in every option: encrypted presence). Then: design, implementation, the testnet
        nat scenario (AT-07: two NATed clients, relay with project services off)
 After the MVP (R3.1), each with its full acceptance and review:
   [ ] M45.1 S1 live verified groups: T05 decision, MVP-GRP-01 (normative group state
