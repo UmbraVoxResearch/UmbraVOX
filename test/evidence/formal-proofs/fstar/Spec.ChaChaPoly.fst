@@ -153,6 +153,42 @@ let chachapoly_decrypt key nonce aad ct tag =
 (**   chachapoly_decrypt(k, n, aad, ct, tag) = Some pt                  **)
 (** -------------------------------------------------------------------- **)
 
+(** An option that is [Some] with value [x] is [Some x]. *)
+private val option_of_some_v : #a:Type -> o:option a -> x:a
+    -> Lemma (requires Some? o /\ Some?.v o == x) (ensures o == Some x)
+let option_of_some_v #a o x = ()
+
+(** Decryption with the tag that encryption computes for [ct] accepts and
+    returns ChaCha20 of [ct].  Stated through [Some?] and [Some?.v]: the
+    result's type is an option of a refined sequence, and an equation with
+    [Some] at the plain sequence type is a different term (F* survey
+    2026-12-16: cancelled at 120 s). *)
+private val decrypt_own_tag
+    : key:seq UInt8.t{Seq.length key = key_size}
+   -> nonce:seq UInt8.t{Seq.length nonce = nonce_size}
+   -> aad:seq UInt8.t
+   -> ct:seq UInt8.t
+   -> Lemma (let tag = Spec.Poly1305.poly1305 (poly1305_otk key nonce)
+                                              (build_poly_msg aad ct) in
+             Some? (chachapoly_decrypt key nonce aad ct tag) /\
+             Some?.v (chachapoly_decrypt key nonce aad ct tag) ==
+               Spec.ChaCha20.chacha20_encrypt key nonce 1ul ct)
+#push-options "--z3rlimit 300 --fuel 0 --ifuel 1"
+let decrypt_own_tag key nonce aad ct = ()
+#pop-options
+
+(** ChaCha20's round trip at counter 1, stated with [==]. *)
+private val chacha20_roundtrip_counter1
+    : key:seq UInt8.t{Seq.length key = key_size}
+   -> nonce:seq UInt8.t{Seq.length nonce = nonce_size}
+   -> pt:seq UInt8.t
+   -> Lemma (let ct = Spec.ChaCha20.chacha20_encrypt key nonce 1ul pt in
+             Spec.ChaCha20.chacha20_encrypt key nonce 1ul ct == pt)
+#push-options "--z3rlimit 300 --fuel 0 --ifuel 1"
+let chacha20_roundtrip_counter1 key nonce pt =
+  Spec.ChaCha20.encrypt_decrypt_roundtrip key nonce 1ul pt
+#pop-options
+
 val aead_correctness
     : key:seq UInt8.t{Seq.length key = key_size}
    -> nonce:seq UInt8.t{Seq.length nonce = nonce_size}
@@ -164,17 +200,35 @@ val aead_correctness
 (** AEAD correctness proof: now that encrypt/decrypt are concrete,
     correctness follows from ChaCha20's encrypt_decrypt_roundtrip and
     deterministic tag recomputation. *)
-#push-options "--z3rlimit 50000 --fuel 1 --ifuel 0"
+(* Each step stated (F* survey 2026-12-16: the proof as one query was
+   cancelled at 120 s): the round trip of ChaCha20 (from its own lemma,
+   first, in a small context: after the decryption fact Z3 did not find it
+   in 106 s), then decryption recomputes the same tag and returns the
+   decryption, then the statement's pair pattern. *)
+#push-options "--z3rlimit 300 --fuel 0 --ifuel 1 --split_queries always"
 let aead_correctness key nonce aad pt =
+  chacha20_roundtrip_counter1 key nonce pt;
   let otk = poly1305_otk key nonce in
   let ct = Spec.ChaCha20.chacha20_encrypt key nonce 1ul pt in
+  assert (Spec.ChaCha20.chacha20_encrypt key nonce 1ul ct == pt);
   let poly_msg = build_poly_msg aad ct in
   let tag = Spec.Poly1305.poly1305 otk poly_msg in
-  (* decrypt recomputes the same otk, poly_msg, and expected_tag = tag *)
-  (* Since expected_tag = tag, the equality check passes *)
-  (* Then pt' = chacha20_encrypt key nonce 1ul ct *)
-  Spec.ChaCha20.encrypt_decrypt_roundtrip key nonce 1ul pt;
-  ()
+  (* decrypt recomputes the same otk, poly_msg and expected_tag = tag, so
+     the comparison passes and it returns chacha20_encrypt of ct *)
+  decrypt_own_tag key nonce aad ct;
+  let d = chachapoly_decrypt key nonce aad ct tag in
+  assert (Some?.v d == pt);
+  (* at the result type of decryption, so that Some is the same term *)
+  option_of_some_v #(p:seq UInt8.t{Seq.length p = Seq.length ct}) d pt;
+  (* The statement takes the encryption apart with a dependent-pair
+     pattern, which Z3 did not see through (F* diagnostic 2026-12-16:
+     cancelled; the same fact without the pattern verifies).  The
+     normaliser unfolds chachapoly_encrypt, whose body is that pair, so the
+     pattern disappears before the goal goes to Z3. *)
+  assert (let (| ct', tag' |) = chachapoly_encrypt key nonce aad pt in
+          chachapoly_decrypt key nonce aad ct' tag' = Some pt)
+    by (FStar.Tactics.V2.norm [delta_only [`%chachapoly_encrypt]; zeta; iota];
+        FStar.Tactics.V2.smt ())
 #pop-options
 
 (** -------------------------------------------------------------------- **)
@@ -195,22 +249,27 @@ let flip_byte s i =
 (** Flipping a byte produces a different sequence. *)
 val flip_byte_neq : s:seq UInt8.t -> i:nat{i < Seq.length s}
     -> Lemma (flip_byte s i <> s)
+(* By the xor laws of FStar.UInt (F* survey 2026-12-16: the previous
+   bit-level assertion logxor (lognot b) b = 0xff failed): x xor 255 = x
+   would give 255 = (x xor 255) xor x = x xor x = 0. *)
+#push-options "--z3rlimit 300 --fuel 0 --ifuel 0"
 let flip_byte_neq s i =
-  (* Structural proof:
-     1. b' = logxor b 0xff = lognot b  (XOR with all-ones is bitwise NOT).
-     2. logxor (lognot b) b = 0xff <> 0x00, so lognot b <> b.
-     3. flip_byte s i and s agree everywhere except index i, where they are
-        b' and b respectively.  Since b' <> b, the sequences are different. *)
   let b  = Seq.index s i in
+  let x  = UInt8.v b in
   let b' = UInt8.logxor b 0xffuy in
-  assert (b' = UInt8.lognot b);
-  assert (UInt8.logxor (UInt8.lognot b) b = 0xffuy);
+  assert (UInt8.v b' = FStar.UInt.logxor #8 x 255);
+  FStar.UInt.logxor_commutative #8 x 255;
+  FStar.UInt.logxor_associative #8 255 x x;
+  FStar.UInt.logxor_self #8 x;
+  FStar.UInt.logxor_lemma_1 #8 255;
+  assert (FStar.UInt.zero 8 == 0);
+  assert (FStar.UInt.logxor #8 (FStar.UInt.logxor #8 x 255) x = 255);
   assert (b' <> b);
-  assert (Seq.index (flip_byte s i) i = b');
-  assert (Seq.index (flip_byte s i) i <> Seq.index s i);
   let s' = flip_byte s i in
+  assert (Seq.index s' i = b');
   introduce s' = s ==> False
   with _. (assert (Seq.index s' i = Seq.index s i))
+#pop-options
 
 (** Mutating the ciphertext causes decryption to fail. *)
 val tag_forgery_ct
@@ -244,7 +303,24 @@ assume val tag_forgery_ct_axiom
 let tag_forgery_ct key nonce aad pt i =
   tag_forgery_ct_axiom key nonce aad pt i
 
+(** Decryption with a tag other than the one it recomputes refuses. *)
+private val decrypt_wrong_tag
+    : key:seq UInt8.t{Seq.length key = key_size}
+   -> nonce:seq UInt8.t{Seq.length nonce = nonce_size}
+   -> aad:seq UInt8.t
+   -> ct:seq UInt8.t
+   -> tag:seq UInt8.t{Seq.length tag = tag_size}
+   -> Lemma (requires tag <> Spec.Poly1305.poly1305 (poly1305_otk key nonce)
+                                                   (build_poly_msg aad ct))
+            (ensures chachapoly_decrypt key nonce aad ct tag = None)
+#push-options "--z3rlimit 300 --fuel 0 --ifuel 1"
+let decrypt_wrong_tag key nonce aad ct tag = ()
+#pop-options
+
 (** Mutating the tag causes decryption to fail. *)
+(* Options before the val (F* survey 2026-12-16: the check of the statement
+   at the module's fuel 4 was cancelled at 120 s, split it passed). *)
+#push-options "--z3rlimit 300 --fuel 0 --ifuel 1 --split_queries always"
 val tag_forgery_tag
     : key:seq UInt8.t{Seq.length key = key_size}
    -> nonce:seq UInt8.t{Seq.length nonce = nonce_size}
@@ -259,13 +335,20 @@ val tag_forgery_tag
     Flipping any byte of the tag produces tag' <> tag.  Decrypt recomputes
     the same expected_tag = tag deterministically, so expected_tag <> tag'
     and decrypt returns None. *)
-#push-options "--z3rlimit 50000 --fuel 1 --ifuel 0"
+(* The method of aead_correctness (F* survey 2026-12-16: the previous
+   proof, through the statement's pair pattern, was cancelled at 120 s). *)
 let tag_forgery_tag key nonce aad pt i =
-  let (| ct, tag |) = chachapoly_encrypt key nonce aad pt in
-  let tag' = flip_byte tag i in
+  let ct = Spec.ChaCha20.chacha20_encrypt key nonce 1ul pt in
+  let tag = Spec.Poly1305.poly1305 (poly1305_otk key nonce) (build_poly_msg aad ct) in
+  let bad = flip_byte tag i in
+  (* bad <> tag, and decrypt recomputes tag, so it returns None *)
   flip_byte_neq tag i;
-  (* tag' <> tag, so in decrypt: expected_tag = tag <> tag', returns None *)
-  ()
+  decrypt_wrong_tag key nonce aad ct bad;
+  assert (let (| c2, t2 |) = chachapoly_encrypt key nonce aad pt in
+          let b2 = flip_byte t2 i in
+          chachapoly_decrypt key nonce aad c2 b2 = None)
+    by (FStar.Tactics.V2.norm [delta_only [`%chachapoly_encrypt]; zeta; iota];
+        FStar.Tactics.V2.smt ())
 #pop-options
 
 (** -------------------------------------------------------------------- **)

@@ -84,28 +84,61 @@ let maj (x y z : UInt64.t) : UInt64.t =
     (UInt64.logxor (UInt64.logand x z)
                    (UInt64.logand y z))
 
+(** ROTR^n(x) = (x >> n) OR (x << (64 - n)), the definition of FIPS 180-4
+    Section 3.2, used by the Sigma functions below (2026-12-16; it replaced
+    UInt64.rotate_right, which is the same function, proved below).  Why:
+    UInt64.rotate_right does not reduce in the F* normaliser (it goes through
+    FStar.UInt bit vectors), so assert_norm on a known-answer test fell to
+    Z3 at every rotation; shifts and or are machine-integer primitives the
+    normaliser evaluates. *)
+(* Opaque to Z3, not to the normaliser: proofs see it only through
+   rotr64_rotate_right, as they saw the rotation before. *)
+[@@"opaque_to_smt"]
+let rotr64 (x : UInt64.t) (n : UInt32.t{0 < UInt32.v n /\ UInt32.v n < 64}) : UInt64.t =
+  UInt64.logor (UInt64.shift_right x n) (UInt64.shift_left x (UInt32.sub 64ul n))
+
+(** rotr64 is UInt64.rotate_right: bit i of both sides is bit (i + 64 - n) % 64
+    of x (the proof of Impl.SHA256.Core.rotr_eq). *)
+val rotr64_rotate_right : x:UInt64.t -> n:UInt32.t{0 < UInt32.v n /\ UInt32.v n < 64}
+  -> Lemma (rotr64 x n == UInt64.rotate_right x n)
+#push-options "--fuel 1 --ifuel 1 --z3rlimit 100"
+let rotr64_rotate_right x n =
+  reveal_opaque (`%rotr64) rotr64;
+  let a = UInt64.v x in
+  let k = UInt32.v n in
+  let lhs = FStar.UInt.logor #64 (FStar.UInt.shift_right #64 a k)
+                                (FStar.UInt.shift_left #64 a (64 - k)) in
+  let rhs = FStar.UInt.rotate_right #64 a k in
+  let aux (i : nat{i < 64}) : Lemma (FStar.UInt.nth #64 lhs i = FStar.UInt.nth #64 rhs i) =
+    FStar.UInt.rotate_right_lemma #64 a k i
+  in
+  FStar.Classical.forall_intro aux;
+  FStar.UInt.nth_lemma #64 lhs rhs;
+  UInt64.v_inj (rotr64 x n) (UInt64.rotate_right x n)
+#pop-options
+
 (** Big Sigma_0(x) = ROTR^28(x) XOR ROTR^34(x) XOR ROTR^39(x) *)
 let bsig0 (x : UInt64.t) : UInt64.t =
-  UInt64.logxor (UInt64.rotate_right x 28ul)
-    (UInt64.logxor (UInt64.rotate_right x 34ul)
-                   (UInt64.rotate_right x 39ul))
+  UInt64.logxor (rotr64 x 28ul)
+    (UInt64.logxor (rotr64 x 34ul)
+                   (rotr64 x 39ul))
 
 (** Big Sigma_1(x) = ROTR^14(x) XOR ROTR^18(x) XOR ROTR^41(x) *)
 let bsig1 (x : UInt64.t) : UInt64.t =
-  UInt64.logxor (UInt64.rotate_right x 14ul)
-    (UInt64.logxor (UInt64.rotate_right x 18ul)
-                   (UInt64.rotate_right x 41ul))
+  UInt64.logxor (rotr64 x 14ul)
+    (UInt64.logxor (rotr64 x 18ul)
+                   (rotr64 x 41ul))
 
 (** Small sigma_0(x) = ROTR^1(x) XOR ROTR^8(x) XOR SHR^7(x) *)
 let ssig0 (x : UInt64.t) : UInt64.t =
-  UInt64.logxor (UInt64.rotate_right x 1ul)
-    (UInt64.logxor (UInt64.rotate_right x 8ul)
+  UInt64.logxor (rotr64 x 1ul)
+    (UInt64.logxor (rotr64 x 8ul)
                    (UInt64.shift_right x 7ul))
 
 (** Small sigma_1(x) = ROTR^19(x) XOR ROTR^61(x) XOR SHR^6(x) *)
 let ssig1 (x : UInt64.t) : UInt64.t =
-  UInt64.logxor (UInt64.rotate_right x 19ul)
-    (UInt64.logxor (UInt64.rotate_right x 61ul)
+  UInt64.logxor (rotr64 x 19ul)
+    (UInt64.logxor (rotr64 x 61ul)
                    (UInt64.shift_right x 6ul))
 
 (** -------------------------------------------------------------------- **)
@@ -262,7 +295,7 @@ let extend_schedule_prefix (prefix : seq UInt64.t)
     : (s:seq UInt64.t{Seq.length s = t + 1}) =
   let wt = next_schedule_word prefix t in
   let out = Seq.snoc prefix wt in
-  assert_norm (Seq.length out = t + 1);
+  assert (Seq.length out = t + 1);
   out
 
 let extend_schedule_prefix2 (prefix : seq UInt64.t)
@@ -270,7 +303,7 @@ let extend_schedule_prefix2 (prefix : seq UInt64.t)
     : (s:seq UInt64.t{Seq.length s = t + 2}) =
   let p1 = extend_schedule_prefix prefix t in
   let p2 = extend_schedule_prefix p1 (t + 1) in
-  assert_norm (Seq.length p2 = t + 2);
+  assert (Seq.length p2 = t + 2);
   p2
 
 let extend_schedule_prefix4 (prefix : seq UInt64.t)
@@ -278,7 +311,7 @@ let extend_schedule_prefix4 (prefix : seq UInt64.t)
     : (s:seq UInt64.t{Seq.length s = t + 4}) =
   let p2 = extend_schedule_prefix2 prefix t in
   let p4 = extend_schedule_prefix2 p2 (t + 2) in
-  assert_norm (Seq.length p4 = t + 4);
+  assert (Seq.length p4 = t + 4);
   p4
 
 let schedule_prefix32 (prefix : seq UInt64.t{Seq.length prefix = 16})
@@ -578,163 +611,214 @@ let schedule_length block = ()
 (** SHA-256 already verifies all 64 K values; we do the same for all 80. **)
 (** -------------------------------------------------------------------- **)
 
+(** [k_table] and [init_hash] agree with their lists index by index.  The
+    checks below state [Seq.index k_table i == c] (and the same for
+    [init_hash]) for each FIPS 180-4 constant.  They were [assert_norm] on
+    [Seq.index] itself, but this module does not expose the implementation
+    of [FStar.Seq], so the normaliser left [Seq.index] unreduced and Z3
+    proved some by chance (F* survey 2026-12-16: Error 19 at the check of
+    k_table index 12, "incomplete quantifiers"; Spec.SHA256 met the same on
+    2026-12-15).  Now each constant is computed on the list by the
+    normaliser and carried to the sequence by [lemma_seq_of_list_index];
+    the statements are unchanged. *)
+val k_table_at : i:nat{i < 80}
+    -> Lemma (Seq.index k_table i == List.Tot.index k_table_list i)
+let k_table_at i =
+  assert_norm (List.Tot.length k_table_list = 80);
+  FStar.Seq.Properties.lemma_seq_of_list_index k_table_list i
+
+val init_hash_at : i:nat{i < 8}
+    -> Lemma (Seq.length init_hash = 8 /\
+              Seq.index init_hash i == List.Tot.index init_hash_list i)
+let init_hash_at i =
+  assert_norm (List.Tot.length init_hash_list = 8);
+  FStar.Seq.Properties.lemma_seq_of_list_index init_hash_list i
+
 (** IV verification -- FIPS 180-4, Section 5.3.5 *)
-let _ = assert_norm (Seq.index init_hash 0 == 0x6a09e667f3bcc908uL)
-let _ = assert_norm (Seq.index init_hash 1 == 0xbb67ae8584caa73buL)
-let _ = assert_norm (Seq.index init_hash 2 == 0x3c6ef372fe94f82buL)
-let _ = assert_norm (Seq.index init_hash 3 == 0xa54ff53a5f1d36f1uL)
-let _ = assert_norm (Seq.index init_hash 4 == 0x510e527fade682d1uL)
-let _ = assert_norm (Seq.index init_hash 5 == 0x9b05688c2b3e6c1fuL)
-let _ = assert_norm (Seq.index init_hash 6 == 0x1f83d9abfb41bd6buL)
-let _ = assert_norm (Seq.index init_hash 7 == 0x5be0cd19137e2179uL)
+let _ = init_hash_at 0; assert_norm (List.Tot.index init_hash_list 0 == 0x6a09e667f3bcc908uL);
+        assert (Seq.index init_hash 0 == 0x6a09e667f3bcc908uL)
+let _ = init_hash_at 1; assert_norm (List.Tot.index init_hash_list 1 == 0xbb67ae8584caa73buL);
+        assert (Seq.index init_hash 1 == 0xbb67ae8584caa73buL)
+let _ = init_hash_at 2; assert_norm (List.Tot.index init_hash_list 2 == 0x3c6ef372fe94f82buL);
+        assert (Seq.index init_hash 2 == 0x3c6ef372fe94f82buL)
+let _ = init_hash_at 3; assert_norm (List.Tot.index init_hash_list 3 == 0xa54ff53a5f1d36f1uL);
+        assert (Seq.index init_hash 3 == 0xa54ff53a5f1d36f1uL)
+let _ = init_hash_at 4; assert_norm (List.Tot.index init_hash_list 4 == 0x510e527fade682d1uL);
+        assert (Seq.index init_hash 4 == 0x510e527fade682d1uL)
+let _ = init_hash_at 5; assert_norm (List.Tot.index init_hash_list 5 == 0x9b05688c2b3e6c1fuL);
+        assert (Seq.index init_hash 5 == 0x9b05688c2b3e6c1fuL)
+let _ = init_hash_at 6; assert_norm (List.Tot.index init_hash_list 6 == 0x1f83d9abfb41bd6buL);
+        assert (Seq.index init_hash 6 == 0x1f83d9abfb41bd6buL)
+let _ = init_hash_at 7; assert_norm (List.Tot.index init_hash_list 7 == 0x5be0cd19137e2179uL);
+        assert (Seq.index init_hash 7 == 0x5be0cd19137e2179uL)
 
 (** K table verification -- FIPS 180-4, Section 4.2.3 (all 80 constants) *)
-let _ = assert_norm (Seq.index k_table 0  == 0x428a2f98d728ae22uL)
-let _ = assert_norm (Seq.index k_table 1  == 0x7137449123ef65cduL)
-let _ = assert_norm (Seq.index k_table 2  == 0xb5c0fbcfec4d3b2fuL)
-let _ = assert_norm (Seq.index k_table 3  == 0xe9b5dba58189dbbcuL)
-let _ = assert_norm (Seq.index k_table 4  == 0x3956c25bf348b538uL)
-let _ = assert_norm (Seq.index k_table 5  == 0x59f111f1b605d019uL)
-let _ = assert_norm (Seq.index k_table 6  == 0x923f82a4af194f9buL)
-let _ = assert_norm (Seq.index k_table 7  == 0xab1c5ed5da6d8118uL)
-let _ = assert_norm (Seq.index k_table 8  == 0xd807aa98a3030242uL)
-let _ = assert_norm (Seq.index k_table 9  == 0x12835b0145706fbeuL)
-let _ = assert_norm (Seq.index k_table 10 == 0x243185be4ee4b28cuL)
-let _ = assert_norm (Seq.index k_table 11 == 0x550c7dc3d5ffb4e2uL)
-let _ = assert_norm (Seq.index k_table 12 == 0x72be5d74f27b896fuL)
-let _ = assert_norm (Seq.index k_table 13 == 0x80deb1fe3b1696b1uL)
-let _ = assert_norm (Seq.index k_table 14 == 0x9bdc06a725c71235uL)
-let _ = assert_norm (Seq.index k_table 15 == 0xc19bf174cf692694uL)
+let _ = k_table_at 0; assert_norm (List.Tot.index k_table_list 0 == 0x428a2f98d728ae22uL);
+        assert (Seq.index k_table 0 == 0x428a2f98d728ae22uL)
+let _ = k_table_at 1; assert_norm (List.Tot.index k_table_list 1 == 0x7137449123ef65cduL);
+        assert (Seq.index k_table 1 == 0x7137449123ef65cduL)
+let _ = k_table_at 2; assert_norm (List.Tot.index k_table_list 2 == 0xb5c0fbcfec4d3b2fuL);
+        assert (Seq.index k_table 2 == 0xb5c0fbcfec4d3b2fuL)
+let _ = k_table_at 3; assert_norm (List.Tot.index k_table_list 3 == 0xe9b5dba58189dbbcuL);
+        assert (Seq.index k_table 3 == 0xe9b5dba58189dbbcuL)
+let _ = k_table_at 4; assert_norm (List.Tot.index k_table_list 4 == 0x3956c25bf348b538uL);
+        assert (Seq.index k_table 4 == 0x3956c25bf348b538uL)
+let _ = k_table_at 5; assert_norm (List.Tot.index k_table_list 5 == 0x59f111f1b605d019uL);
+        assert (Seq.index k_table 5 == 0x59f111f1b605d019uL)
+let _ = k_table_at 6; assert_norm (List.Tot.index k_table_list 6 == 0x923f82a4af194f9buL);
+        assert (Seq.index k_table 6 == 0x923f82a4af194f9buL)
+let _ = k_table_at 7; assert_norm (List.Tot.index k_table_list 7 == 0xab1c5ed5da6d8118uL);
+        assert (Seq.index k_table 7 == 0xab1c5ed5da6d8118uL)
+let _ = k_table_at 8; assert_norm (List.Tot.index k_table_list 8 == 0xd807aa98a3030242uL);
+        assert (Seq.index k_table 8 == 0xd807aa98a3030242uL)
+let _ = k_table_at 9; assert_norm (List.Tot.index k_table_list 9 == 0x12835b0145706fbeuL);
+        assert (Seq.index k_table 9 == 0x12835b0145706fbeuL)
+let _ = k_table_at 10; assert_norm (List.Tot.index k_table_list 10 == 0x243185be4ee4b28cuL);
+        assert (Seq.index k_table 10 == 0x243185be4ee4b28cuL)
+let _ = k_table_at 11; assert_norm (List.Tot.index k_table_list 11 == 0x550c7dc3d5ffb4e2uL);
+        assert (Seq.index k_table 11 == 0x550c7dc3d5ffb4e2uL)
+let _ = k_table_at 12; assert_norm (List.Tot.index k_table_list 12 == 0x72be5d74f27b896fuL);
+        assert (Seq.index k_table 12 == 0x72be5d74f27b896fuL)
+let _ = k_table_at 13; assert_norm (List.Tot.index k_table_list 13 == 0x80deb1fe3b1696b1uL);
+        assert (Seq.index k_table 13 == 0x80deb1fe3b1696b1uL)
+let _ = k_table_at 14; assert_norm (List.Tot.index k_table_list 14 == 0x9bdc06a725c71235uL);
+        assert (Seq.index k_table 14 == 0x9bdc06a725c71235uL)
+let _ = k_table_at 15; assert_norm (List.Tot.index k_table_list 15 == 0xc19bf174cf692694uL);
+        assert (Seq.index k_table 15 == 0xc19bf174cf692694uL)
 
-let _ = assert_norm (Seq.index k_table 16 == 0xe49b69c19ef14ad2uL)
-let _ = assert_norm (Seq.index k_table 17 == 0xefbe4786384f25e3uL)
-let _ = assert_norm (Seq.index k_table 18 == 0x0fc19dc68b8cd5b5uL)
-let _ = assert_norm (Seq.index k_table 19 == 0x240ca1cc77ac9c65uL)
-let _ = assert_norm (Seq.index k_table 20 == 0x2de92c6f592b0275uL)
-let _ = assert_norm (Seq.index k_table 21 == 0x4a7484aa6ea6e483uL)
-let _ = assert_norm (Seq.index k_table 22 == 0x5cb0a9dcbd41fbd4uL)
-let _ = assert_norm (Seq.index k_table 23 == 0x76f988da831153b5uL)
-let _ = assert_norm (Seq.index k_table 24 == 0x983e5152ee66dfabuL)
-let _ = assert_norm (Seq.index k_table 25 == 0xa831c66d2db43210uL)
-let _ = assert_norm (Seq.index k_table 26 == 0xb00327c898fb213fuL)
-let _ = assert_norm (Seq.index k_table 27 == 0xbf597fc7beef0ee4uL)
-let _ = assert_norm (Seq.index k_table 28 == 0xc6e00bf33da88fc2uL)
-let _ = assert_norm (Seq.index k_table 29 == 0xd5a79147930aa725uL)
-let _ = assert_norm (Seq.index k_table 30 == 0x06ca6351e003826fuL)
-let _ = assert_norm (Seq.index k_table 31 == 0x142929670a0e6e70uL)
+let _ = k_table_at 16; assert_norm (List.Tot.index k_table_list 16 == 0xe49b69c19ef14ad2uL);
+        assert (Seq.index k_table 16 == 0xe49b69c19ef14ad2uL)
+let _ = k_table_at 17; assert_norm (List.Tot.index k_table_list 17 == 0xefbe4786384f25e3uL);
+        assert (Seq.index k_table 17 == 0xefbe4786384f25e3uL)
+let _ = k_table_at 18; assert_norm (List.Tot.index k_table_list 18 == 0x0fc19dc68b8cd5b5uL);
+        assert (Seq.index k_table 18 == 0x0fc19dc68b8cd5b5uL)
+let _ = k_table_at 19; assert_norm (List.Tot.index k_table_list 19 == 0x240ca1cc77ac9c65uL);
+        assert (Seq.index k_table 19 == 0x240ca1cc77ac9c65uL)
+let _ = k_table_at 20; assert_norm (List.Tot.index k_table_list 20 == 0x2de92c6f592b0275uL);
+        assert (Seq.index k_table 20 == 0x2de92c6f592b0275uL)
+let _ = k_table_at 21; assert_norm (List.Tot.index k_table_list 21 == 0x4a7484aa6ea6e483uL);
+        assert (Seq.index k_table 21 == 0x4a7484aa6ea6e483uL)
+let _ = k_table_at 22; assert_norm (List.Tot.index k_table_list 22 == 0x5cb0a9dcbd41fbd4uL);
+        assert (Seq.index k_table 22 == 0x5cb0a9dcbd41fbd4uL)
+let _ = k_table_at 23; assert_norm (List.Tot.index k_table_list 23 == 0x76f988da831153b5uL);
+        assert (Seq.index k_table 23 == 0x76f988da831153b5uL)
+let _ = k_table_at 24; assert_norm (List.Tot.index k_table_list 24 == 0x983e5152ee66dfabuL);
+        assert (Seq.index k_table 24 == 0x983e5152ee66dfabuL)
+let _ = k_table_at 25; assert_norm (List.Tot.index k_table_list 25 == 0xa831c66d2db43210uL);
+        assert (Seq.index k_table 25 == 0xa831c66d2db43210uL)
+let _ = k_table_at 26; assert_norm (List.Tot.index k_table_list 26 == 0xb00327c898fb213fuL);
+        assert (Seq.index k_table 26 == 0xb00327c898fb213fuL)
+let _ = k_table_at 27; assert_norm (List.Tot.index k_table_list 27 == 0xbf597fc7beef0ee4uL);
+        assert (Seq.index k_table 27 == 0xbf597fc7beef0ee4uL)
+let _ = k_table_at 28; assert_norm (List.Tot.index k_table_list 28 == 0xc6e00bf33da88fc2uL);
+        assert (Seq.index k_table 28 == 0xc6e00bf33da88fc2uL)
+let _ = k_table_at 29; assert_norm (List.Tot.index k_table_list 29 == 0xd5a79147930aa725uL);
+        assert (Seq.index k_table 29 == 0xd5a79147930aa725uL)
+let _ = k_table_at 30; assert_norm (List.Tot.index k_table_list 30 == 0x06ca6351e003826fuL);
+        assert (Seq.index k_table 30 == 0x06ca6351e003826fuL)
+let _ = k_table_at 31; assert_norm (List.Tot.index k_table_list 31 == 0x142929670a0e6e70uL);
+        assert (Seq.index k_table 31 == 0x142929670a0e6e70uL)
 
-let _ = assert_norm (Seq.index k_table 32 == 0x27b70a8546d22ffcuL)
-let _ = assert_norm (Seq.index k_table 33 == 0x2e1b21385c26c926uL)
-let _ = assert_norm (Seq.index k_table 34 == 0x4d2c6dfc5ac42aeduL)
-let _ = assert_norm (Seq.index k_table 35 == 0x53380d139d95b3dfuL)
-let _ = assert_norm (Seq.index k_table 36 == 0x650a73548baf63deuL)
-let _ = assert_norm (Seq.index k_table 37 == 0x766a0abb3c77b2a8uL)
-let _ = assert_norm (Seq.index k_table 38 == 0x81c2c92e47edaee6uL)
-let _ = assert_norm (Seq.index k_table 39 == 0x92722c851482353buL)
-let _ = assert_norm (Seq.index k_table 40 == 0xa2bfe8a14cf10364uL)
-let _ = assert_norm (Seq.index k_table 41 == 0xa81a664bbc423001uL)
-let _ = assert_norm (Seq.index k_table 42 == 0xc24b8b70d0f89791uL)
-let _ = assert_norm (Seq.index k_table 43 == 0xc76c51a30654be30uL)
-let _ = assert_norm (Seq.index k_table 44 == 0xd192e819d6ef5218uL)
-let _ = assert_norm (Seq.index k_table 45 == 0xd69906245565a910uL)
-let _ = assert_norm (Seq.index k_table 46 == 0xf40e35855771202auL)
-let _ = assert_norm (Seq.index k_table 47 == 0x106aa07032bbd1b8uL)
+let _ = k_table_at 32; assert_norm (List.Tot.index k_table_list 32 == 0x27b70a8546d22ffcuL);
+        assert (Seq.index k_table 32 == 0x27b70a8546d22ffcuL)
+let _ = k_table_at 33; assert_norm (List.Tot.index k_table_list 33 == 0x2e1b21385c26c926uL);
+        assert (Seq.index k_table 33 == 0x2e1b21385c26c926uL)
+let _ = k_table_at 34; assert_norm (List.Tot.index k_table_list 34 == 0x4d2c6dfc5ac42aeduL);
+        assert (Seq.index k_table 34 == 0x4d2c6dfc5ac42aeduL)
+let _ = k_table_at 35; assert_norm (List.Tot.index k_table_list 35 == 0x53380d139d95b3dfuL);
+        assert (Seq.index k_table 35 == 0x53380d139d95b3dfuL)
+let _ = k_table_at 36; assert_norm (List.Tot.index k_table_list 36 == 0x650a73548baf63deuL);
+        assert (Seq.index k_table 36 == 0x650a73548baf63deuL)
+let _ = k_table_at 37; assert_norm (List.Tot.index k_table_list 37 == 0x766a0abb3c77b2a8uL);
+        assert (Seq.index k_table 37 == 0x766a0abb3c77b2a8uL)
+let _ = k_table_at 38; assert_norm (List.Tot.index k_table_list 38 == 0x81c2c92e47edaee6uL);
+        assert (Seq.index k_table 38 == 0x81c2c92e47edaee6uL)
+let _ = k_table_at 39; assert_norm (List.Tot.index k_table_list 39 == 0x92722c851482353buL);
+        assert (Seq.index k_table 39 == 0x92722c851482353buL)
+let _ = k_table_at 40; assert_norm (List.Tot.index k_table_list 40 == 0xa2bfe8a14cf10364uL);
+        assert (Seq.index k_table 40 == 0xa2bfe8a14cf10364uL)
+let _ = k_table_at 41; assert_norm (List.Tot.index k_table_list 41 == 0xa81a664bbc423001uL);
+        assert (Seq.index k_table 41 == 0xa81a664bbc423001uL)
+let _ = k_table_at 42; assert_norm (List.Tot.index k_table_list 42 == 0xc24b8b70d0f89791uL);
+        assert (Seq.index k_table 42 == 0xc24b8b70d0f89791uL)
+let _ = k_table_at 43; assert_norm (List.Tot.index k_table_list 43 == 0xc76c51a30654be30uL);
+        assert (Seq.index k_table 43 == 0xc76c51a30654be30uL)
+let _ = k_table_at 44; assert_norm (List.Tot.index k_table_list 44 == 0xd192e819d6ef5218uL);
+        assert (Seq.index k_table 44 == 0xd192e819d6ef5218uL)
+let _ = k_table_at 45; assert_norm (List.Tot.index k_table_list 45 == 0xd69906245565a910uL);
+        assert (Seq.index k_table 45 == 0xd69906245565a910uL)
+let _ = k_table_at 46; assert_norm (List.Tot.index k_table_list 46 == 0xf40e35855771202auL);
+        assert (Seq.index k_table 46 == 0xf40e35855771202auL)
+let _ = k_table_at 47; assert_norm (List.Tot.index k_table_list 47 == 0x106aa07032bbd1b8uL);
+        assert (Seq.index k_table 47 == 0x106aa07032bbd1b8uL)
 
-let _ = assert_norm (Seq.index k_table 48 == 0x19a4c116b8d2d0c8uL)
-let _ = assert_norm (Seq.index k_table 49 == 0x1e376c085141ab53uL)
-let _ = assert_norm (Seq.index k_table 50 == 0x2748774cdf8eeb99uL)
-let _ = assert_norm (Seq.index k_table 51 == 0x34b0bcb5e19b48a8uL)
-let _ = assert_norm (Seq.index k_table 52 == 0x391c0cb3c5c95a63uL)
-let _ = assert_norm (Seq.index k_table 53 == 0x4ed8aa4ae3418acbuL)
-let _ = assert_norm (Seq.index k_table 54 == 0x5b9cca4f7763e373uL)
-let _ = assert_norm (Seq.index k_table 55 == 0x682e6ff3d6b2b8a3uL)
-let _ = assert_norm (Seq.index k_table 56 == 0x748f82ee5defb2fcuL)
-let _ = assert_norm (Seq.index k_table 57 == 0x78a5636f43172f60uL)
-let _ = assert_norm (Seq.index k_table 58 == 0x84c87814a1f0ab72uL)
-let _ = assert_norm (Seq.index k_table 59 == 0x8cc702081a6439ecuL)
-let _ = assert_norm (Seq.index k_table 60 == 0x90befffa23631e28uL)
-let _ = assert_norm (Seq.index k_table 61 == 0xa4506cebde82bde9uL)
-let _ = assert_norm (Seq.index k_table 62 == 0xbef9a3f7b2c67915uL)
-let _ = assert_norm (Seq.index k_table 63 == 0xc67178f2e372532buL)
+let _ = k_table_at 48; assert_norm (List.Tot.index k_table_list 48 == 0x19a4c116b8d2d0c8uL);
+        assert (Seq.index k_table 48 == 0x19a4c116b8d2d0c8uL)
+let _ = k_table_at 49; assert_norm (List.Tot.index k_table_list 49 == 0x1e376c085141ab53uL);
+        assert (Seq.index k_table 49 == 0x1e376c085141ab53uL)
+let _ = k_table_at 50; assert_norm (List.Tot.index k_table_list 50 == 0x2748774cdf8eeb99uL);
+        assert (Seq.index k_table 50 == 0x2748774cdf8eeb99uL)
+let _ = k_table_at 51; assert_norm (List.Tot.index k_table_list 51 == 0x34b0bcb5e19b48a8uL);
+        assert (Seq.index k_table 51 == 0x34b0bcb5e19b48a8uL)
+let _ = k_table_at 52; assert_norm (List.Tot.index k_table_list 52 == 0x391c0cb3c5c95a63uL);
+        assert (Seq.index k_table 52 == 0x391c0cb3c5c95a63uL)
+let _ = k_table_at 53; assert_norm (List.Tot.index k_table_list 53 == 0x4ed8aa4ae3418acbuL);
+        assert (Seq.index k_table 53 == 0x4ed8aa4ae3418acbuL)
+let _ = k_table_at 54; assert_norm (List.Tot.index k_table_list 54 == 0x5b9cca4f7763e373uL);
+        assert (Seq.index k_table 54 == 0x5b9cca4f7763e373uL)
+let _ = k_table_at 55; assert_norm (List.Tot.index k_table_list 55 == 0x682e6ff3d6b2b8a3uL);
+        assert (Seq.index k_table 55 == 0x682e6ff3d6b2b8a3uL)
+let _ = k_table_at 56; assert_norm (List.Tot.index k_table_list 56 == 0x748f82ee5defb2fcuL);
+        assert (Seq.index k_table 56 == 0x748f82ee5defb2fcuL)
+let _ = k_table_at 57; assert_norm (List.Tot.index k_table_list 57 == 0x78a5636f43172f60uL);
+        assert (Seq.index k_table 57 == 0x78a5636f43172f60uL)
+let _ = k_table_at 58; assert_norm (List.Tot.index k_table_list 58 == 0x84c87814a1f0ab72uL);
+        assert (Seq.index k_table 58 == 0x84c87814a1f0ab72uL)
+let _ = k_table_at 59; assert_norm (List.Tot.index k_table_list 59 == 0x8cc702081a6439ecuL);
+        assert (Seq.index k_table 59 == 0x8cc702081a6439ecuL)
+let _ = k_table_at 60; assert_norm (List.Tot.index k_table_list 60 == 0x90befffa23631e28uL);
+        assert (Seq.index k_table 60 == 0x90befffa23631e28uL)
+let _ = k_table_at 61; assert_norm (List.Tot.index k_table_list 61 == 0xa4506cebde82bde9uL);
+        assert (Seq.index k_table 61 == 0xa4506cebde82bde9uL)
+let _ = k_table_at 62; assert_norm (List.Tot.index k_table_list 62 == 0xbef9a3f7b2c67915uL);
+        assert (Seq.index k_table 62 == 0xbef9a3f7b2c67915uL)
+let _ = k_table_at 63; assert_norm (List.Tot.index k_table_list 63 == 0xc67178f2e372532buL);
+        assert (Seq.index k_table 63 == 0xc67178f2e372532buL)
 
-let _ = assert_norm (Seq.index k_table 64 == 0xca273eceea26619cuL)
-let _ = assert_norm (Seq.index k_table 65 == 0xd186b8c721c0c207uL)
-let _ = assert_norm (Seq.index k_table 66 == 0xeada7dd6cde0eb1euL)
-let _ = assert_norm (Seq.index k_table 67 == 0xf57d4f7fee6ed178uL)
-let _ = assert_norm (Seq.index k_table 68 == 0x06f067aa72176fbauL)
-let _ = assert_norm (Seq.index k_table 69 == 0x0a637dc5a2c898a6uL)
-let _ = assert_norm (Seq.index k_table 70 == 0x113f9804bef90daeuL)
-let _ = assert_norm (Seq.index k_table 71 == 0x1b710b35131c471buL)
-let _ = assert_norm (Seq.index k_table 72 == 0x28db77f523047d84uL)
-let _ = assert_norm (Seq.index k_table 73 == 0x32caab7b40c72493uL)
-let _ = assert_norm (Seq.index k_table 74 == 0x3c9ebe0a15c9bebcuL)
-let _ = assert_norm (Seq.index k_table 75 == 0x431d67c49c100d4cuL)
-let _ = assert_norm (Seq.index k_table 76 == 0x4cc5d4becb3e42b6uL)
-let _ = assert_norm (Seq.index k_table 77 == 0x597f299cfc657e2auL)
-let _ = assert_norm (Seq.index k_table 78 == 0x5fcb6fab3ad6faecuL)
-let _ = assert_norm (Seq.index k_table 79 == 0x6c44198c4a475817uL)
+let _ = k_table_at 64; assert_norm (List.Tot.index k_table_list 64 == 0xca273eceea26619cuL);
+        assert (Seq.index k_table 64 == 0xca273eceea26619cuL)
+let _ = k_table_at 65; assert_norm (List.Tot.index k_table_list 65 == 0xd186b8c721c0c207uL);
+        assert (Seq.index k_table 65 == 0xd186b8c721c0c207uL)
+let _ = k_table_at 66; assert_norm (List.Tot.index k_table_list 66 == 0xeada7dd6cde0eb1euL);
+        assert (Seq.index k_table 66 == 0xeada7dd6cde0eb1euL)
+let _ = k_table_at 67; assert_norm (List.Tot.index k_table_list 67 == 0xf57d4f7fee6ed178uL);
+        assert (Seq.index k_table 67 == 0xf57d4f7fee6ed178uL)
+let _ = k_table_at 68; assert_norm (List.Tot.index k_table_list 68 == 0x06f067aa72176fbauL);
+        assert (Seq.index k_table 68 == 0x06f067aa72176fbauL)
+let _ = k_table_at 69; assert_norm (List.Tot.index k_table_list 69 == 0x0a637dc5a2c898a6uL);
+        assert (Seq.index k_table 69 == 0x0a637dc5a2c898a6uL)
+let _ = k_table_at 70; assert_norm (List.Tot.index k_table_list 70 == 0x113f9804bef90daeuL);
+        assert (Seq.index k_table 70 == 0x113f9804bef90daeuL)
+let _ = k_table_at 71; assert_norm (List.Tot.index k_table_list 71 == 0x1b710b35131c471buL);
+        assert (Seq.index k_table 71 == 0x1b710b35131c471buL)
+let _ = k_table_at 72; assert_norm (List.Tot.index k_table_list 72 == 0x28db77f523047d84uL);
+        assert (Seq.index k_table 72 == 0x28db77f523047d84uL)
+let _ = k_table_at 73; assert_norm (List.Tot.index k_table_list 73 == 0x32caab7b40c72493uL);
+        assert (Seq.index k_table 73 == 0x32caab7b40c72493uL)
+let _ = k_table_at 74; assert_norm (List.Tot.index k_table_list 74 == 0x3c9ebe0a15c9bebcuL);
+        assert (Seq.index k_table 74 == 0x3c9ebe0a15c9bebcuL)
+let _ = k_table_at 75; assert_norm (List.Tot.index k_table_list 75 == 0x431d67c49c100d4cuL);
+        assert (Seq.index k_table 75 == 0x431d67c49c100d4cuL)
+let _ = k_table_at 76; assert_norm (List.Tot.index k_table_list 76 == 0x4cc5d4becb3e42b6uL);
+        assert (Seq.index k_table 76 == 0x4cc5d4becb3e42b6uL)
+let _ = k_table_at 77; assert_norm (List.Tot.index k_table_list 77 == 0x597f299cfc657e2auL);
+        assert (Seq.index k_table 77 == 0x597f299cfc657e2auL)
+let _ = k_table_at 78; assert_norm (List.Tot.index k_table_list 78 == 0x5fcb6fab3ad6faecuL);
+        assert (Seq.index k_table 78 == 0x5fcb6fab3ad6faecuL)
+let _ = k_table_at 79; assert_norm (List.Tot.index k_table_list 79 == 0x6c44198c4a475817uL);
+        assert (Seq.index k_table 79 == 0x6c44198c4a475817uL)
 
-(** -------------------------------------------------------------------- **)
-(** KAT Test Vectors                                                     **)
-(** -------------------------------------------------------------------- **)
-
-let of_byte_list (l : list UInt8.t) : seq UInt8.t = Seq.seq_of_list l
-
-(** KAT 1: SHA-512("abc")
-    Expected: ddaf35a193617aba cc417349ae204131
-              12e6fa4e89a97ea2 0a9eeee64b55d39a
-              2192992a274fc1a8 36ba3c23a3feebbd
-              454d4423643ce80e 2a9ac94fa54ca49f *)
-let expected_abc_digest_512 : seq UInt8.t =
-  of_byte_list [
-    0xdduy; 0xafuy; 0x35uy; 0xa1uy; 0x93uy; 0x61uy; 0x7auy; 0xbauy;
-    0xccuy; 0x41uy; 0x73uy; 0x49uy; 0xaeuy; 0x20uy; 0x41uy; 0x31uy;
-    0x12uy; 0xe6uy; 0xfauy; 0x4euy; 0x89uy; 0xa9uy; 0x7euy; 0xa2uy;
-    0x0auy; 0x9euy; 0xeeuy; 0xe6uy; 0x4buy; 0x55uy; 0xd3uy; 0x9auy;
-    0x21uy; 0x92uy; 0x99uy; 0x2auy; 0x27uy; 0x4fuy; 0xc1uy; 0xa8uy;
-    0x36uy; 0xbauy; 0x3cuy; 0x23uy; 0xa3uy; 0xfeuy; 0xebuy; 0xbduy;
-    0x45uy; 0x4duy; 0x44uy; 0x23uy; 0x64uy; 0x3cuy; 0xe8uy; 0x0euy;
-    0x2auy; 0x9auy; 0xc9uy; 0x4fuy; 0xa5uy; 0x4cuy; 0xa4uy; 0x9fuy
-  ]
-
-let abc_input : seq UInt8.t =
-  of_byte_list [0x61uy; 0x62uy; 0x63uy]
-
-let _ = assert_norm (Seq.length abc_input = 3)
-let _ = assert_norm (Seq.length abc_input < pow2 61)
-
-val sha512_kat_abc : unit
-    -> Lemma (sha512 abc_input == expected_abc_digest_512)
-#push-options "--fuel 100 --ifuel 100 --z3rlimit 100000"
-let sha512_kat_abc () =
-  (* abc_input has 3 bytes, well below pow2 61.  pad now has proper refinement
-     types, so assert_norm can normalise the full computation. *)
-  assert_norm (sha512 abc_input == expected_abc_digest_512)
-#pop-options
-
-(** KAT 2: SHA-512("")
-    Expected: cf83e135... *)
-let expected_empty_digest_512 : seq UInt8.t =
-  of_byte_list [
-    0xcfuy; 0x83uy; 0xe1uy; 0x35uy; 0x7euy; 0xefuy; 0xb8uy; 0xbduy;
-    0xf1uy; 0x54uy; 0x28uy; 0x50uy; 0xd6uy; 0x6duy; 0x80uy; 0x07uy;
-    0xd6uy; 0x20uy; 0xe4uy; 0x05uy; 0x0buy; 0x57uy; 0x15uy; 0xdcuy;
-    0x83uy; 0xf4uy; 0xa9uy; 0x21uy; 0xd3uy; 0x6cuy; 0xe9uy; 0xceuy;
-    0x47uy; 0xd0uy; 0xd1uy; 0x3cuy; 0x5duy; 0x85uy; 0xf2uy; 0xb0uy;
-    0xffuy; 0x83uy; 0x18uy; 0xd2uy; 0x87uy; 0x7euy; 0xecuy; 0x2fuy;
-    0x63uy; 0xb9uy; 0x31uy; 0xbduy; 0x47uy; 0x41uy; 0x7auy; 0x81uy;
-    0xa5uy; 0x38uy; 0x32uy; 0x7auy; 0xf9uy; 0x27uy; 0xdauy; 0x3euy
-  ]
-
-let _ = assert_norm (Seq.length (Seq.empty #UInt8.t) = 0)
-let _ = assert_norm (Seq.length (Seq.empty #UInt8.t) < pow2 61)
-
-val sha512_kat_empty : unit
-    -> Lemma (sha512 (Seq.empty #UInt8.t) == expected_empty_digest_512)
-#push-options "--fuel 100 --ifuel 100 --z3rlimit 100000"
-let sha512_kat_empty () =
-  assert_norm (sha512 (Seq.empty #UInt8.t) == expected_empty_digest_512)
-#pop-options
+(* The FIPS 180-2 known-answer tests are in Spec.SHA512KAT (moved 2026-12-16). *)
 
 (** -------------------------------------------------------------------- **)
 (** M6.3.3 -- Equivalence lemmas for round-state transitions             **)
@@ -768,33 +852,144 @@ let round_step_words_64bit wv t w i =
 (** Lemma 2a: Schedule words for t = 0..15 are the direct big-endian
     parse of the input block's 8-byte fields.
     W[t] = be_bytes_to_uint64(block, 8*t)  for t in [0, 16). *)
+(* Extending a schedule prefix keeps its earlier words: one word, two, four,
+   and each 16-word chunk (the proof of Spec.SHA256, 2026-12-15).  Every
+   step is a non-recursive definition, so no fuel is needed; the previous
+   proof carried the index through all 64 snoc steps at fuel 4 and did not
+   finish (F* survey 2026-12-16: four queries cancelled at 120 s). *)
+#push-options "--fuel 0 --ifuel 1 --split_queries always"
+val extend_schedule_prefix_keeps : prefix:seq UInt64.t
+    -> t:nat{16 <= t /\ t < 80 /\ Seq.length prefix = t}
+    -> i:nat{i < t}
+    -> Lemma (Seq.index (extend_schedule_prefix prefix t) i == Seq.index prefix i)
+let extend_schedule_prefix_keeps prefix t i =
+  Seq.lemma_index_app1 prefix (Seq.create 1 (next_schedule_word prefix t)) i
+
+val extend_schedule_prefix2_keeps : prefix:seq UInt64.t
+    -> t:nat{16 <= t /\ t <= 78 /\ Seq.length prefix = t}
+    -> i:nat{i < t}
+    -> Lemma (Seq.index (extend_schedule_prefix2 prefix t) i == Seq.index prefix i)
+let extend_schedule_prefix2_keeps prefix t i =
+  let p1 = extend_schedule_prefix prefix t in
+  extend_schedule_prefix_keeps prefix t i;
+  extend_schedule_prefix_keeps p1 (t + 1) i
+
+val extend_schedule_prefix4_keeps : prefix:seq UInt64.t
+    -> t:nat{16 <= t /\ t <= 76 /\ Seq.length prefix = t}
+    -> i:nat{i < t}
+    -> Lemma (Seq.index (extend_schedule_prefix4 prefix t) i == Seq.index prefix i)
+let extend_schedule_prefix4_keeps prefix t i =
+  let p2 = extend_schedule_prefix2 prefix t in
+  extend_schedule_prefix2_keeps prefix t i;
+  extend_schedule_prefix2_keeps p2 (t + 2) i
+
+val schedule_prefix32_keeps : prefix:seq UInt64.t{Seq.length prefix = 16}
+    -> i:nat{i < 16}
+    -> Lemma (Seq.index (schedule_prefix32 prefix) i == Seq.index prefix i)
+let schedule_prefix32_keeps prefix i =
+  let p4 = extend_schedule_prefix4 prefix 16 in
+  let p8 = extend_schedule_prefix4 p4 20 in
+  let p12 = extend_schedule_prefix4 p8 24 in
+  extend_schedule_prefix4_keeps prefix 16 i;
+  extend_schedule_prefix4_keeps p4 20 i;
+  extend_schedule_prefix4_keeps p8 24 i;
+  extend_schedule_prefix4_keeps p12 28 i
+
+val schedule_prefix48_keeps : prefix:seq UInt64.t{Seq.length prefix = 32}
+    -> i:nat{i < 32}
+    -> Lemma (Seq.index (schedule_prefix48 prefix) i == Seq.index prefix i)
+let schedule_prefix48_keeps prefix i =
+  let p4 = extend_schedule_prefix4 prefix 32 in
+  let p8 = extend_schedule_prefix4 p4 36 in
+  let p12 = extend_schedule_prefix4 p8 40 in
+  extend_schedule_prefix4_keeps prefix 32 i;
+  extend_schedule_prefix4_keeps p4 36 i;
+  extend_schedule_prefix4_keeps p8 40 i;
+  extend_schedule_prefix4_keeps p12 44 i
+
+val schedule_prefix64_keeps : prefix:seq UInt64.t{Seq.length prefix = 48}
+    -> i:nat{i < 48}
+    -> Lemma (Seq.index (schedule_prefix64 prefix) i == Seq.index prefix i)
+let schedule_prefix64_keeps prefix i =
+  let p4 = extend_schedule_prefix4 prefix 48 in
+  let p8 = extend_schedule_prefix4 p4 52 in
+  let p12 = extend_schedule_prefix4 p8 56 in
+  extend_schedule_prefix4_keeps prefix 48 i;
+  extend_schedule_prefix4_keeps p4 52 i;
+  extend_schedule_prefix4_keeps p8 56 i;
+  extend_schedule_prefix4_keeps p12 60 i
+
+val schedule_prefix80_keeps : prefix:seq UInt64.t{Seq.length prefix = 64}
+    -> i:nat{i < 64}
+    -> Lemma (Seq.index (schedule_prefix80 prefix) i == Seq.index prefix i)
+let schedule_prefix80_keeps prefix i =
+  let p4 = extend_schedule_prefix4 prefix 64 in
+  let p8 = extend_schedule_prefix4 p4 68 in
+  let p12 = extend_schedule_prefix4 p8 72 in
+  extend_schedule_prefix4_keeps prefix 64 i;
+  extend_schedule_prefix4_keeps p4 68 i;
+  extend_schedule_prefix4_keeps p8 72 i;
+  extend_schedule_prefix4_keeps p12 76 i
+
+(* The initial prefix at index t, one case per index: each List.Tot.index of
+   the concrete list is reduced by the normaliser, not by SMT fuel. *)
+val initial_schedule_prefix_index : block:seq UInt8.t{Seq.length block = block_size}
+    -> t:nat{t < 16}
+    -> Lemma (Seq.index (initial_schedule_prefix block) t == be_bytes_to_uint64 block (8 * t))
+let initial_schedule_prefix_index block t =
+  let l = [
+    be_bytes_to_uint64 block 0;
+    be_bytes_to_uint64 block 8;
+    be_bytes_to_uint64 block 16;
+    be_bytes_to_uint64 block 24;
+    be_bytes_to_uint64 block 32;
+    be_bytes_to_uint64 block 40;
+    be_bytes_to_uint64 block 48;
+    be_bytes_to_uint64 block 56;
+    be_bytes_to_uint64 block 64;
+    be_bytes_to_uint64 block 72;
+    be_bytes_to_uint64 block 80;
+    be_bytes_to_uint64 block 88;
+    be_bytes_to_uint64 block 96;
+    be_bytes_to_uint64 block 104;
+    be_bytes_to_uint64 block 112;
+    be_bytes_to_uint64 block 120
+  ] in
+  assert_norm (List.Tot.length l = 16);
+  assert (initial_schedule_prefix block == Seq.seq_of_list l);
+  FStar.Seq.Properties.lemma_seq_of_list_index l t;
+  match t with
+  | 0 -> assert_norm (List.Tot.index l 0 == be_bytes_to_uint64 block 0)
+  | 1 -> assert_norm (List.Tot.index l 1 == be_bytes_to_uint64 block 8)
+  | 2 -> assert_norm (List.Tot.index l 2 == be_bytes_to_uint64 block 16)
+  | 3 -> assert_norm (List.Tot.index l 3 == be_bytes_to_uint64 block 24)
+  | 4 -> assert_norm (List.Tot.index l 4 == be_bytes_to_uint64 block 32)
+  | 5 -> assert_norm (List.Tot.index l 5 == be_bytes_to_uint64 block 40)
+  | 6 -> assert_norm (List.Tot.index l 6 == be_bytes_to_uint64 block 48)
+  | 7 -> assert_norm (List.Tot.index l 7 == be_bytes_to_uint64 block 56)
+  | 8 -> assert_norm (List.Tot.index l 8 == be_bytes_to_uint64 block 64)
+  | 9 -> assert_norm (List.Tot.index l 9 == be_bytes_to_uint64 block 72)
+  | 10 -> assert_norm (List.Tot.index l 10 == be_bytes_to_uint64 block 80)
+  | 11 -> assert_norm (List.Tot.index l 11 == be_bytes_to_uint64 block 88)
+  | 12 -> assert_norm (List.Tot.index l 12 == be_bytes_to_uint64 block 96)
+  | 13 -> assert_norm (List.Tot.index l 13 == be_bytes_to_uint64 block 104)
+  | 14 -> assert_norm (List.Tot.index l 14 == be_bytes_to_uint64 block 112)
+  | 15 -> assert_norm (List.Tot.index l 15 == be_bytes_to_uint64 block 120)
+  | _ -> ()
+
 val schedule_low_words_spec : block:seq UInt8.t{Seq.length block = block_size}
     -> t:nat{t < 16}
     -> Lemma (Seq.index (schedule block) t = be_bytes_to_uint64 block (8 * t))
-#push-options "--z3rlimit 40000"
 let schedule_low_words_spec block t =
-  (* schedule block = schedule_prefix80 (schedule_prefix64 (schedule_prefix48 (schedule_prefix32 p16)))
-     where p16 = initial_schedule_prefix block.
-     Each prefix-extension step only appends words; for t < 16 the index is
-     preserved through Seq.append/snoc operations.
-     initial_schedule_prefix = seq_of_list [be_bytes_to_uint64 block 0; ... 120].
-     lemma_seq_of_list_index gives the element at position t. *)
   let p16 = initial_schedule_prefix block in
-  let l16 = [
-    be_bytes_to_uint64 block 0;   be_bytes_to_uint64 block 8;
-    be_bytes_to_uint64 block 16;  be_bytes_to_uint64 block 24;
-    be_bytes_to_uint64 block 32;  be_bytes_to_uint64 block 40;
-    be_bytes_to_uint64 block 48;  be_bytes_to_uint64 block 56;
-    be_bytes_to_uint64 block 64;  be_bytes_to_uint64 block 72;
-    be_bytes_to_uint64 block 80;  be_bytes_to_uint64 block 88;
-    be_bytes_to_uint64 block 96;  be_bytes_to_uint64 block 104;
-    be_bytes_to_uint64 block 112; be_bytes_to_uint64 block 120
-  ] in
-  assert (p16 == Seq.seq_of_list l16);
-  FStar.Seq.Properties.lemma_seq_of_list_index l16 t;
-  (* Now: Seq.index p16 t = List.Tot.index l16 t = be_bytes_to_uint64 block (8*t).
-     The schedule extends p16 with Seq.snoc steps; for t < 16, Seq.index is preserved. *)
-  assert (Seq.index (schedule block) t = Seq.index p16 t)
+  let p32 = schedule_prefix32 p16 in
+  let p48 = schedule_prefix48 p32 in
+  let p64 = schedule_prefix64 p48 in
+  schedule_prefix80_keeps p64 t;
+  schedule_prefix64_keeps p48 t;
+  schedule_prefix48_keeps p32 t;
+  schedule_prefix32_keeps p16 t;
+  initial_schedule_prefix_index block t
 #pop-options
 
 (** Recursive schedule prefix builder: extend from 16 words to n words,
@@ -934,6 +1129,40 @@ let schedule_high_words_spec block t =
      which is exactly the goal. *)
 #pop-options
 
+(** Helper for Lemma 3, over any two states: index i of the fold-back is
+    the sum of the two words at i.  Stated on abstract h and wv, so no query
+    unfolds the rounds or the message schedule (the method of Spec.SHA256;
+    F* survey 2026-12-16: the previous proof, over the concrete rounds,
+    was cancelled at 120 s). *)
+private val compress_foldback_index : h:hash_state -> wv:hash_state -> (i:nat{i < 8})
+    -> Lemma (Seq.index (compress_foldback h wv) i ==
+              UInt64.add_mod (Seq.index h i) (Seq.index wv i))
+#push-options "--fuel 0 --ifuel 1"
+let compress_foldback_index h wv i =
+  let l = [UInt64.add_mod (Seq.index h 0) (Seq.index wv 0);
+           UInt64.add_mod (Seq.index h 1) (Seq.index wv 1);
+           UInt64.add_mod (Seq.index h 2) (Seq.index wv 2);
+           UInt64.add_mod (Seq.index h 3) (Seq.index wv 3);
+           UInt64.add_mod (Seq.index h 4) (Seq.index wv 4);
+           UInt64.add_mod (Seq.index h 5) (Seq.index wv 5);
+           UInt64.add_mod (Seq.index h 6) (Seq.index wv 6);
+           UInt64.add_mod (Seq.index h 7) (Seq.index wv 7)] in
+  assert_norm (List.Tot.length l = 8);
+  assert (compress_foldback h wv == Seq.seq_of_list l);
+  FStar.Seq.Properties.lemma_seq_of_list_index l i;
+  (* one case per index, reduced by the normaliser *)
+  match i with
+  | 0 -> assert_norm (List.Tot.index l 0 == UInt64.add_mod (Seq.index h 0) (Seq.index wv 0))
+  | 1 -> assert_norm (List.Tot.index l 1 == UInt64.add_mod (Seq.index h 1) (Seq.index wv 1))
+  | 2 -> assert_norm (List.Tot.index l 2 == UInt64.add_mod (Seq.index h 2) (Seq.index wv 2))
+  | 3 -> assert_norm (List.Tot.index l 3 == UInt64.add_mod (Seq.index h 3) (Seq.index wv 3))
+  | 4 -> assert_norm (List.Tot.index l 4 == UInt64.add_mod (Seq.index h 4) (Seq.index wv 4))
+  | 5 -> assert_norm (List.Tot.index l 5 == UInt64.add_mod (Seq.index h 5) (Seq.index wv 5))
+  | 6 -> assert_norm (List.Tot.index l 6 == UInt64.add_mod (Seq.index h 6) (Seq.index wv 6))
+  | 7 -> assert_norm (List.Tot.index l 7 == UInt64.add_mod (Seq.index h 7) (Seq.index wv 7))
+  | _ -> ()
+#pop-options
+
 (** Lemma 3: The compression function output at each index equals
     initial-hash word + working-state word (mod 2^64).
     compress(h, block)[i] = h[i] + rounds(h, W)[i]  for each i < 8.
@@ -946,31 +1175,9 @@ val compress_is_foldback_of_rounds : h:hash_state
          Seq.index (compress h block) i ==
          UInt64.add_mod (Seq.index h i) (Seq.index wv i)
        )
-#push-options "--z3rlimit 40000 --z3cliopt 'smt.arith.nl=false'"
+#push-options "--fuel 0 --ifuel 0"
 let compress_is_foldback_of_rounds h block i =
-  (* compress h block = compress_foldback h (rounds h (schedule block)) by definition.
-     compress_foldback builds mk_hash_state from add_mod of corresponding words.
-     The sequence indexing follows from seq_of_list structure: for each i < 8,
-     Seq.index (mk_hash_state a0..a7) i = ai = add_mod h[i] wv[i]. *)
-  let w = schedule block in
-  let wv = rounds h w in
-  let h0 = Seq.index h 0 in let h1 = Seq.index h 1 in
-  let h2 = Seq.index h 2 in let h3 = Seq.index h 3 in
-  let h4 = Seq.index h 4 in let h5 = Seq.index h 5 in
-  let h6 = Seq.index h 6 in let h7 = Seq.index h 7 in
-  let wv0 = Seq.index wv 0 in let wv1 = Seq.index wv 1 in
-  let wv2 = Seq.index wv 2 in let wv3 = Seq.index wv 3 in
-  let wv4 = Seq.index wv 4 in let wv5 = Seq.index wv 5 in
-  let wv6 = Seq.index wv 6 in let wv7 = Seq.index wv 7 in
-  let r = mk_hash_state
-    (UInt64.add_mod h0 wv0) (UInt64.add_mod h1 wv1)
-    (UInt64.add_mod h2 wv2) (UInt64.add_mod h3 wv3)
-    (UInt64.add_mod h4 wv4) (UInt64.add_mod h5 wv5)
-    (UInt64.add_mod h6 wv6) (UInt64.add_mod h7 wv7) in
-  assert (compress h block == r);
-  let l = [UInt64.add_mod h0 wv0; UInt64.add_mod h1 wv1;
-            UInt64.add_mod h2 wv2; UInt64.add_mod h3 wv3;
-            UInt64.add_mod h4 wv4; UInt64.add_mod h5 wv5;
-            UInt64.add_mod h6 wv6; UInt64.add_mod h7 wv7] in
-  FStar.Seq.Properties.lemma_seq_of_list_index l i
+  (* compress h block = compress_foldback h (rounds h (schedule block)) by
+     definition; the helper gives index i of any fold-back. *)
+  compress_foldback_index h (rounds h (schedule block)) i
 #pop-options

@@ -8,7 +8,7 @@ documents it points to. It is a map, not evidence: evidence lives in
 `doc/recovery/MVP-IMPLEMENTATION-STATUS.md`, `doc/TODO.txt`,
 `doc/assurance-matrix.md` and the commit messages.
 
-Last updated: 2026-12-16 13:47 (this file's commit).
+Last updated: 2026-12-16 16:32 (this file's commit).
 
 ## 0. Read first, in this order
 
@@ -154,37 +154,37 @@ In progress:
   normaliser after 10 min; it evaluates SHA-512, so it waits on the
   `Spec.SHA256KAT` item. Note: interrupting `./uv exec` with SIGINT left
   its QEMU running; it had to be terminated by PID.
-- **Spec.SHA256KAT: cause found** (diagnostic 09:37-09:46 UTC, log
-  `build/test-tmp/shanorm1/`): `UInt32.rotate_right` does not reduce in
-  the normaliser; `assert_norm` on one rotation of a literal was left to
-  Z3, which failed (21, 7, 160 s). `Spec.SHA256` itself loads in 24 s.
-  The rest of the round was stopped (it would fail the same way).
-- **Uncommitted, in progress:** `Spec.SHA256.fst` and `Spec.SHA512.fst`
-  use `rotr32`/`rotr64` (FIPS 180-4 Section 3.2: shifts and an or) in the
-  Sigma functions, with a lemma proving each equal to `rotate_right`. The
-  `*_identity` lemma statements are unchanged. Pre-edit copies are in
-  `build/test-tmp/Spec.SHA256.fst` and `build/test-tmp/Spec.SHA512.fst`.
-  Not run yet. Do not commit it before the checks of Next item 1:
-  extraction hashes `Spec.SHA256`.
+- **SHA-2 KATs: cause found and repaired** (committed 2026-12-16):
+  `UInt32/64.rotate_right` (and ChaCha20's `rotate_left`) do not reduce in
+  the F* normaliser. The specs now rotate with shifts and an or (FIPS 180-4
+  3.2, RFC 8439 2.1), proved equal to the ulib rotations, opaque to Z3.
+  Re-extracted: the C is unchanged, only the MANIFEST source hashes.
+- **Every other red F\* module repaired, survey only** (TODO "F* gate
+  findings", 2026-12-16 list): Spec.SHA256, SHA512, HMAC, HKDF, Poly1305,
+  ChaCha20, ChaChaPoly and Ed25519Extended pass the F\* survey
+  (`.t09-scratch/survey-many.sh <modules>`: 120 s soft Z3 bound per query; a
+  diagnostic, **not the gate**). No statement changed, no assumption added.
+  The KATs of SHA-512, HMAC, HKDF, ChaCha20 and Poly1305 moved to `*KAT`
+  modules (Seq exposed), not yet run.
+- Pitfall: stop a VM job only with `.t09-scratch/stopvm.sh` (by command
+  name and checkout path); `pgrep -f <pattern>` matches the calling shell.
 
 ## 3. Next, in order
 
-1. **Spec.SHA256KAT (the rotation repair):** rerun the diagnostic on
-   the edited specs (`.t09-scratch/shanorm/run.sh`, with `ScratchN1b` for the
-   shift form). Then run the gate alone on `Spec.SHA256`, the four
-   `Impl.SHA256.*` modules and `Spec.SHA512` (`.t09-scratch/fgate-mod.sh`).
-   Then `./uv exec -- bash scripts/fstar-extract.sh` and `--check`, and
-   `./uv check extracted-drift` (the C must be unchanged). Then the gate on
-   `Spec.SHA256KAT` and `Spec.Ed25519KAT`. Commit only after all of these.
-2. **The rest of the gate:** `Spec.HMAC` and `Spec.HKDF`, each alone; then
-   `Spec.ChaCha20`, `Spec.ChaChaPoly` and `Spec.Ed25519Extended`.
-3. **MVP-09 adversarial integration on built clients:** AT-05 LAN, AT-06
+1. **The gate on the repaired modules, each alone:**
+   `.t09-scratch/fgate-many.sh Spec.SHA256 Impl.SHA256.Core Impl.SHA256.SpecAux
+   Impl.SHA256.Low Impl.SHA256.Api Spec.SHA512 Spec.HMAC Spec.HKDF
+   Spec.Poly1305 Spec.ChaCha20 Spec.ChaChaPoly Spec.Ed25519Extended`, then the
+   7 KAT modules (`Spec.SHA256KAT`, `Spec.SHA512KAT`, `Spec.Ed25519KAT`,
+   `Spec.HMACKAT`, `Spec.HKDFKAT`, `Spec.ChaCha20KAT`, `Spec.Poly1305KAT`).
+   A failure goes back to the survey. Then a complete `./uv verify`.
+2. **MVP-09 adversarial integration on built clients:** AT-05 LAN, AT-06
    manual endpoint, AT-07 NAT/relay, AT-13 multi-node DHT, AT-16
    journeys.
-4. **Release packaging** (`./uv release secure-mvp`, blocked by design until
+3. **Release packaging** (`./uv release secure-mvp`, blocked by design until
    its gates pass). Then the installed-package AT-10 probe and AT-11 (two
    reproducible builds, a signed manifest, SBOM and NOTICE).
-5. **Smaller items:**
+4. **Smaller items:**
    - the installed-client guide (MVP-07, with the T15 passphrase text);
    - the warning check for the builds of `./uv test`, `check` and `verify`.
 

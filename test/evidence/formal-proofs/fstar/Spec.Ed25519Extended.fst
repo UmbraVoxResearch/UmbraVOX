@@ -29,11 +29,22 @@ open FStar.Mul
 (** -------------------------------------------------------------------- **)
 
 (** Field prime p = 2^255 - 19 *)
-let prime : pos = normalize_term (pow2 255 - 19)
+(* Written as a literal (2026-12-16, as Spec.Ed25519 on 2026-12-15): the
+   form normalize_term (pow2 255 - 19) failed its own refinement (F* survey:
+   Error 19, "Expected type pos": Z3 does not see the normalised value).
+   prime_value below proves the literal equals 2^255 - 19. *)
+let prime : pos = 57896044618658097711785492504343953926634992332820282019728792003956564819949
+
+val prime_value : unit -> Lemma (prime == pow2 255 - 19)
+let prime_value () = assert_norm (prime == pow2 255 - 19)
 
 (** Group order q *)
-let group_order : pos =
-  normalize_term (pow2 252 + 27742317777372353535851937790883648493)
+let group_order : pos = 7237005577332262213973186563042994240857116359379907606001950938285454250989
+
+val group_order_value : unit
+  -> Lemma (group_order == pow2 252 + 27742317777372353535851937790883648493)
+let group_order_value () =
+  assert_norm (group_order == pow2 252 + 27742317777372353535851937790883648493)
 
 (** Cofactor *)
 let cofactor : nat = 8

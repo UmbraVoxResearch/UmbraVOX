@@ -71,16 +71,24 @@ let ssig1 (x : U32.t) : U32.t =
   U32.logxor (rotr x 17ul) (U32.logxor (rotr x 19ul) (U32.shift_right x 10ul))
 
 val bsig0_eq : x:U32.t -> Lemma (bsig0 x == S.bsig0 x)
-let bsig0_eq x = rotr_eq x 2ul; rotr_eq x 13ul; rotr_eq x 22ul
+let bsig0_eq x =
+  rotr_eq x 2ul; rotr_eq x 13ul; rotr_eq x 22ul;
+  S.rotr32_rotate_right x 2ul; S.rotr32_rotate_right x 13ul; S.rotr32_rotate_right x 22ul
 
 val bsig1_eq : x:U32.t -> Lemma (bsig1 x == S.bsig1 x)
-let bsig1_eq x = rotr_eq x 6ul; rotr_eq x 11ul; rotr_eq x 25ul
+let bsig1_eq x =
+  rotr_eq x 6ul; rotr_eq x 11ul; rotr_eq x 25ul;
+  S.rotr32_rotate_right x 6ul; S.rotr32_rotate_right x 11ul; S.rotr32_rotate_right x 25ul
 
 val ssig0_eq : x:U32.t -> Lemma (ssig0 x == S.ssig0 x)
-let ssig0_eq x = rotr_eq x 7ul; rotr_eq x 18ul
+let ssig0_eq x =
+  rotr_eq x 7ul; rotr_eq x 18ul;
+  S.rotr32_rotate_right x 7ul; S.rotr32_rotate_right x 18ul
 
 val ssig1_eq : x:U32.t -> Lemma (ssig1 x == S.ssig1 x)
-let ssig1_eq x = rotr_eq x 17ul; rotr_eq x 19ul
+let ssig1_eq x =
+  rotr_eq x 17ul; rotr_eq x 19ul;
+  S.rotr32_rotate_right x 17ul; S.rotr32_rotate_right x 19ul
 
 (** One schedule word, W_t = ssig1(W_{t-2}) + W_{t-7} + ssig0(W_{t-15}) + W_{t-16}. *)
 let sched_word (w2 w7 w15 w16 : U32.t) : U32.t =

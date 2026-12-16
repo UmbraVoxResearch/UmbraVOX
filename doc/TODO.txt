@@ -593,16 +593,49 @@ M36E.MVP — before the production MVP (blocks R3)
          (21, 7 and 160 s, "incomplete quantifiers"); a SHA-256 block has 600 rotations,
          SHA-512 the same through UInt64.rotate_right (Spec.Ed25519KAT).  Loading
          Spec.SHA256 with Seq exposed took 24 s, so the time is in the KATs.
-         [ ] repair (in progress, uncommitted): the Sigma functions of Spec.SHA256 and
+         [~] repair (committed 2026-12-16; F* survey passes, gate not yet run): the Sigma functions of Spec.SHA256 and
              Spec.SHA512 use rotr32/rotr64 = (x >> n) | (x << (w - n)), the definition of
              FIPS 180-4 Section 3.2 (shifts and or are normaliser primitives), and the
              specs prove rotrW x n == UIntW.rotate_right x n (the proof of
              Impl.SHA256.Core.rotr_eq); bsig0_identity ... ssig1_identity keep their
              statements (over rotate_right) and use that lemma.  This changes the text of
-             Spec.SHA256, which the extraction MANIFEST hashes: before committing, the
-             diagnostic (the pieces normalise), the gate on Spec.SHA256, Impl.SHA256.* and
-             Spec.SHA512, then fstar-extract.sh (C unchanged, only the hash) and
-             ./uv check extracted-drift
+             Spec.SHA256, which the extraction MANIFEST hashes; re-extracted before the
+             commit (C unchanged, only the source hashes).  Diagnostic 2026-12-16
+             (build/test-tmp/shanorm2/): with the change, assert_norm of one rotation
+             takes 6 s and the whole "abc" compression under a second.  rotr32/rotr64
+             are opaque to Z3 (not to the normaliser): transparent, the gate on
+             Spec.SHA256 ran past 18 min (stopped).
+         Repairs of 2026-12-16 found by the F* survey (120 s soft Z3 bound per query; a
+         diagnostic, not the gate; logs build/test-tmp/survey-rot1..16/).  No statement
+         changed and no assumption was added.  Survey result per module:
+           Spec.SHA256 245 queries, none failed (211 s); Impl.SHA256.Core 15, none
+             failed; Spec.SHA512 passes (269 s; one query cancelled at 120 s, then
+             passed split); Spec.HMAC 17 and Spec.HKDF 28, none failed (their KATs
+             moved out); Spec.Poly1305 20, none failed; Spec.ChaCha20 passes;
+             Spec.ChaChaPoly 107, none failed; Spec.Ed25519Extended 8, none failed.
+           Repairs: SHA-2 and ChaCha20 rotations as above (ChaCha20: rotl32, proved
+             equal to UInt32.rotate_left); assert_norm on Seq lengths in the SHA-2
+             schedule helpers replaced by assert (the types give them; with Seq
+             abstract the normaliser unfolded the whole schedule); SHA-512 constants
+             by k_table_at/init_hash_at (Spec.SHA256's method); SHA-512 schedule and
+             fold-back lemmas by Spec.SHA256's helper lemmas; ChaCha20 serialize_state
+             in named steps; the ChaCha20 round trip: its base case lacked
+             Seq.lemma_empty (it never verified), now with encrypt_empty and
+             encrypt_unfold lemmas; Poly1305 bitwise_and_bound: Lemma (ensures ...)
+             (F* 2026.03.24 refused the old form, Error 103, so Poly1305 and
+             ChaChaPoly never got past it); ChaChaPoly aead_correctness and
+             tag_forgery_tag: helper lemmas (round trip at counter 1, decryption
+             with its own or another tag, option_of_some_v) and the statements' pair
+             pattern unfolded by the normaliser (norm [delta_only chachapoly_encrypt;
+             zeta; iota], then SMT; the pattern stalled Z3, diagnostic
+             build/test-tmp/ccdiag4/); flip_byte_neq from FStar.UInt's xor laws;
+             Ed25519Extended prime/group_order literals with value lemmas (as
+             Spec.Ed25519).
+           KATs moved unchanged to modules with FStar.Seq exposed (seqExposingModules):
+             Spec.SHA512KAT, Spec.HMACKAT, Spec.HKDFKAT, Spec.ChaCha20KAT,
+             Spec.Poly1305KAT (with Spec.SHA256KAT and Spec.Ed25519KAT: 7 KAT modules).
+         [ ] the gate, each module alone, on all of these and on the 7 KAT modules
+             (.t09-scratch/fgate-many.sh <modules>); then a complete ./uv verify
   [ ] Stage 5 (outside review) of every own chain before the MVP: AES-256-GCM, SHA-256
        (owner; recorded open until done)
 

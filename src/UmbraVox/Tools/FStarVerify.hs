@@ -331,12 +331,23 @@ checkTool = findExecutable
 --            verification) did not reduce with [FStar.Seq] abstract and were
 --            left to Z3, which did not finish.  They moved unchanged into
 --            [Spec.Ed25519KAT]; [Spec.Ed25519] keeps the default flags.
+--
+-- 2026-12-16 -- the same for [Spec.HKDF] and [Spec.HMAC] (TIMEOUT at 3600 s
+--            in the gate), [Spec.SHA512], [Spec.ChaCha20] and [Spec.Poly1305]:
+--            their known-answer tests moved unchanged into [Spec.HKDFKAT],
+--            [Spec.HMACKAT], [Spec.SHA512KAT], [Spec.ChaCha20KAT] and
+--            [Spec.Poly1305KAT].
 seqExposingModules :: [String]
 seqExposingModules =
     [ "Spec.AES256KAT"           -- whole-cipher known-answer tests by assert_norm
+    , "Spec.ChaCha20KAT"         -- ChaCha20 block known-answer tests by assert_norm (2026-12-16)
     , "Spec.Ed25519KAT"          -- Ed25519 known-answer tests by assert_norm (M36E.0)
     , "Spec.GCMKAT"              -- GCM known-answer tests by assert_norm (M40.79)
+    , "Spec.HKDFKAT"             -- HKDF known-answer tests by assert_norm (2026-12-16)
+    , "Spec.HMACKAT"             -- HMAC known-answer tests by assert_norm (2026-12-16)
+    , "Spec.Poly1305KAT"         -- Poly1305 known-answer test by assert_norm (2026-12-16)
     , "Spec.SHA256KAT"           -- SHA-256 known-answer tests by assert_norm
+    , "Spec.SHA512KAT"           -- SHA-512 known-answer tests by assert_norm (2026-12-16)
     , "Impl.AES256GCM.AES"       -- literal-index facts of the transform lemmas
     ]
 

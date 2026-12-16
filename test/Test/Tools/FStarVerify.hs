@@ -291,6 +291,7 @@ expectedModules =
     [ "Spec.AES256"
     , "Spec.AES256KAT"
     , "Spec.ChaCha20"
+    , "Spec.ChaCha20KAT"         -- ChaCha20 block known-answer tests (2026-12-16)
     , "Spec.ChaChaPoly"
     , "Spec.Dandelion"
     , "Spec.DoubleRatchet"
@@ -301,7 +302,9 @@ expectedModules =
     , "Spec.GCMKAT"              -- M40.79: GCM known-answer tests
     , "Spec.GaloisField"
     , "Spec.HKDF"
+    , "Spec.HKDFKAT"             -- HKDF known-answer tests (2026-12-16)
     , "Spec.HMAC"
+    , "Spec.HMACKAT"             -- HMAC known-answer tests (2026-12-16)
     , "Spec.IntBridge"           -- M36B.0 Low* int-type bridge prerequisite
     , "Spec.Keccak"              -- thin re-export wrapper (fast)
     , "Spec.MessageFormat"
@@ -310,10 +313,12 @@ expectedModules =
     , "Spec.PQWrapper"
     , "Spec.PQXDH"
     , "Spec.Poly1305"
+    , "Spec.Poly1305KAT"         -- Poly1305 known-answer test (2026-12-16)
     , "Spec.SHA256"
     , "Spec.SHA256.Refinement"
     , "Spec.SHA256KAT"           -- SHA-256 known-answer tests (82efc197)
     , "Spec.SHA512"
+    , "Spec.SHA512KAT"           -- SHA-512 known-answer tests (2026-12-16)
     , "Spec.SenderKeys"
     , "Spec.SessionState"
     , "Spec.StealthAddress"

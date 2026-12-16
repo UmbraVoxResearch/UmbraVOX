@@ -41,6 +41,39 @@ type state = s:seq UInt32.t{length s = 16}
 (** RFC 8439 Section 2.1 — Quarter round                                  **)
 (** -------------------------------------------------------------------- **)
 
+(** ROTL^n(x) = (x << n) OR (x >> (32 - n)), RFC 8439 Section 2.1 ("<<<"),
+    used by the quarter round (2026-12-16; it replaced UInt32.rotate_left,
+    the operator <<<^, which is the same function, proved below).  Why:
+    UInt32.rotate_left does not reduce in the F* normaliser (it goes
+    through FStar.UInt bit vectors), so assert_norm on a known-answer test
+    fell to Z3 at every rotation; shifts and or are machine-integer
+    primitives the normaliser evaluates. *)
+(* Opaque to Z3, not to the normaliser: proofs see it only through
+   rotl32_rotate_left, as they saw the rotation before. *)
+[@@"opaque_to_smt"]
+let rotl32 (x : UInt32.t) (n : UInt32.t{0 < UInt32.v n /\ UInt32.v n < 32}) : UInt32.t =
+  UInt32.logor (UInt32.shift_left x n) (UInt32.shift_right x (UInt32.sub 32ul n))
+
+(** rotl32 is UInt32.rotate_left: bit i of both sides is bit (i + n) % 32
+    of x. *)
+val rotl32_rotate_left : x:UInt32.t -> n:UInt32.t{0 < UInt32.v n /\ UInt32.v n < 32}
+  -> Lemma (rotl32 x n == UInt32.rotate_left x n)
+#push-options "--fuel 1 --ifuel 1 --z3rlimit 100"
+let rotl32_rotate_left x n =
+  reveal_opaque (`%rotl32) rotl32;
+  let a = UInt32.v x in
+  let k = UInt32.v n in
+  let lhs = FStar.UInt.logor #32 (FStar.UInt.shift_left #32 a k)
+                                (FStar.UInt.shift_right #32 a (32 - k)) in
+  let rhs = FStar.UInt.rotate_left #32 a k in
+  let aux (i : nat{i < 32}) : Lemma (FStar.UInt.nth #32 lhs i = FStar.UInt.nth #32 rhs i) =
+    FStar.UInt.rotate_left_lemma #32 a k i
+  in
+  FStar.Classical.forall_intro aux;
+  FStar.UInt.nth_lemma #32 lhs rhs;
+  UInt32.v_inj (rotl32 x n) (UInt32.rotate_left x n)
+#pop-options
+
 (** The quarter round operates on four 32-bit words.
     a += b; d ^= a; d <<<= 16;
     c += d; b ^= c; b <<<= 12;
@@ -49,10 +82,10 @@ type state = s:seq UInt32.t{length s = 16}
 val quarter_round : UInt32.t -> UInt32.t -> UInt32.t -> UInt32.t
                  -> Tot (UInt32.t & UInt32.t & UInt32.t & UInt32.t)
 let quarter_round a0 b0 c0 d0 =
-  let a1 = a0 +%^ b0 in let d1 = (d0 ^^ a1) <<<^ 16ul in
-  let c1 = c0 +%^ d1 in let b1 = (b0 ^^ c1) <<<^ 12ul in
-  let a2 = a1 +%^ b1 in let d2 = (d1 ^^ a2) <<<^ 8ul  in
-  let c2 = c1 +%^ d2 in let b2 = (b1 ^^ c2) <<<^ 7ul  in
+  let a1 = a0 +%^ b0 in let d1 = rotl32 (d0 ^^ a1) 16ul in
+  let c1 = c0 +%^ d1 in let b1 = rotl32 (b0 ^^ c1) 12ul in
+  let a2 = a1 +%^ b1 in let d2 = rotl32 (d1 ^^ a2) 8ul  in
+  let c2 = c1 +%^ d2 in let b2 = rotl32 (b1 ^^ c2) 7ul  in
   (a2, b2, c2, d2)
 
 (** Quarter round test vector (RFC 8439 Section 2.1.1):
@@ -201,7 +234,7 @@ let le_uint32_to_bytes w =
     Each word contributes 4 bytes; total = 16 * 4 = 64.
     Built by explicitly appending each word's 4 bytes in order. *)
 val serialize_state : state -> Tot (s:seq UInt8.t{length s = block_size})
-#push-options "--z3rlimit 50000"
+#push-options "--z3rlimit 300 --fuel 0 --ifuel 0"
 let serialize_state (st : state) : (r:seq UInt8.t{length r = block_size}) =
   let w0  = le_uint32_to_bytes (index st  0) in
   let w1  = le_uint32_to_bytes (index st  1) in
@@ -219,24 +252,24 @@ let serialize_state (st : state) : (r:seq UInt8.t{length r = block_size}) =
   let w13 = le_uint32_to_bytes (index st 13) in
   let w14 = le_uint32_to_bytes (index st 14) in
   let w15 = le_uint32_to_bytes (index st 15) in
-  let r = Seq.append w0
-    (Seq.append w1
-      (Seq.append w2
-        (Seq.append w3
-          (Seq.append w4
-            (Seq.append w5
-              (Seq.append w6
-                (Seq.append w7
-                  (Seq.append w8
-                    (Seq.append w9
-                      (Seq.append w10
-                        (Seq.append w11
-                          (Seq.append w12
-                            (Seq.append w13
-                              (Seq.append w14 w15)))))))))))))) in
-  (* Each w_i has length 4; 16 words * 4 bytes = 64 = block_size.
-     lemma_len_append fires via SMTPat for each Seq.append level;
-     Z3 resolves the 15-level chain of 4+4+...+4 = 64. *)
+  (* Built from the right in named steps, the same value as the nested
+     appends: each step's length is one lemma_len_append fact (F* survey
+     2026-12-16: the 15-level expression as one query did not finish). *)
+  let r14 = Seq.append w14 w15 in assert (length r14 = 8);
+  let r13 = Seq.append w13 r14 in assert (length r13 = 12);
+  let r12 = Seq.append w12 r13 in assert (length r12 = 16);
+  let r11 = Seq.append w11 r12 in assert (length r11 = 20);
+  let r10 = Seq.append w10 r11 in assert (length r10 = 24);
+  let r9  = Seq.append w9  r10 in assert (length r9 = 28);
+  let r8  = Seq.append w8  r9  in assert (length r8 = 32);
+  let r7  = Seq.append w7  r8  in assert (length r7 = 36);
+  let r6  = Seq.append w6  r7  in assert (length r6 = 40);
+  let r5  = Seq.append w5  r6  in assert (length r5 = 44);
+  let r4  = Seq.append w4  r5  in assert (length r4 = 48);
+  let r3  = Seq.append w3  r4  in assert (length r3 = 52);
+  let r2  = Seq.append w2  r3  in assert (length r2 = 56);
+  let r1  = Seq.append w1  r2  in assert (length r1 = 60);
+  let r   = Seq.append w0  r1  in assert (length r = 64);
   r
 #pop-options
 
@@ -373,6 +406,34 @@ let encrypt_decrypt_single_block key nonce counter msg =
   xor_involutory msg (chacha20_block key nonce counter)
 #pop-options
 
+(* One unfolding of chacha20_encrypt on a message longer than a block, as
+   its own lemma (F* survey 2026-12-16: the recursive case of the round
+   trip as one query failed with "incomplete quantifiers"). *)
+val encrypt_unfold :
+  key:seq UInt8.t{length key = key_size} ->
+  nonce:seq UInt8.t{length nonce = nonce_size} ->
+  counter:UInt32.t ->
+  m:seq UInt8.t{length m > block_size} ->
+  Lemma (chacha20_encrypt key nonce counter m ==
+         Seq.append (xor_with_keystream (Seq.slice m 0 block_size)
+                                        (chacha20_block key nonce counter))
+                    (chacha20_encrypt key nonce (UInt32.add_mod counter 1ul)
+                                      (Seq.slice m block_size (length m))))
+#push-options "--z3rlimit 300 --fuel 1 --ifuel 0"
+let encrypt_unfold key nonce counter m = ()
+#pop-options
+
+(* chacha20_encrypt of an empty message is the empty sequence. *)
+val encrypt_empty :
+  key:seq UInt8.t{length key = key_size} ->
+  nonce:seq UInt8.t{length nonce = nonce_size} ->
+  counter:UInt32.t ->
+  m:seq UInt8.t{length m = 0} ->
+  Lemma (chacha20_encrypt key nonce counter m == Seq.empty #UInt8.t)
+#push-options "--z3rlimit 300 --fuel 1 --ifuel 0"
+let encrypt_empty key nonce counter m = ()
+#pop-options
+
 (** Encryption is its own inverse (XOR is involutory).
     Proof by structural induction on length msg, mirroring the recursive
     structure of chacha20_encrypt, using:
@@ -387,28 +448,43 @@ val encrypt_decrypt_roundtrip :
   Lemma (ensures (chacha20_encrypt key nonce counter
            (chacha20_encrypt key nonce counter msg) = msg))
         (decreases (length msg))
-#push-options "--z3rlimit 80000 --fuel 2 --ifuel 0"
+#push-options "--z3rlimit 300 --fuel 0 --ifuel 1 --split_queries always"
 let rec encrypt_decrypt_roundtrip key nonce counter msg =
-  if length msg = 0 then ()
+  if length msg = 0 then begin
+    (* both encryptions give the empty sequence, and msg is the empty
+       sequence (the missing step of the previous proof) *)
+    encrypt_empty key nonce counter msg;
+    encrypt_empty key nonce counter (Seq.empty #UInt8.t);
+    Seq.lemma_empty msg
+  end
   else if length msg <= block_size then
     encrypt_decrypt_single_block key nonce counter msg
-  else
+  else begin
     let ks = chacha20_block key nonce counter in
     let blk  = Seq.slice msg 0 block_size in
     let rest = Seq.slice msg block_size (length msg) in
     let counter' = UInt32.add_mod counter 1ul in
     let enc_blk = xor_with_keystream blk ks in
     let enc_rest = chacha20_encrypt key nonce counter' rest in
-    (* IH: decrypt(encrypt(rest)) = rest *)
+    let ct = Seq.append enc_blk enc_rest in
+    encrypt_unfold key nonce counter msg;
+    assert (chacha20_encrypt key nonce counter msg == ct);
+    assert (length ct = length msg);
+    (* Slice/append identities on the ciphertext *)
+    Seq.lemma_eq_elim (Seq.slice ct 0 block_size) enc_blk;
+    Seq.lemma_eq_elim (Seq.slice ct block_size (length ct)) enc_rest;
+    encrypt_unfold key nonce counter ct;
+    assert (chacha20_encrypt key nonce counter ct ==
+            Seq.append (xor_with_keystream enc_blk ks)
+                       (chacha20_encrypt key nonce counter' enc_rest));
+    (* IH: decrypt(encrypt(rest)) = rest; the measure decreases *)
+    assert (length rest = length msg - block_size /\ length rest < length msg);
     encrypt_decrypt_roundtrip key nonce counter' rest;
     (* XOR involution: xor(xor(blk, ks), ks) = blk *)
     xor_involutory blk ks;
-    (* Slice/append identities on the ciphertext *)
-    let ct = Seq.append enc_blk enc_rest in
-    Seq.lemma_eq_elim (Seq.slice ct 0 block_size) enc_blk;
-    Seq.lemma_eq_elim (Seq.slice ct block_size (length ct)) enc_rest;
     (* msg = append (slice msg 0 64) (slice msg 64 len) *)
     Seq.lemma_eq_elim (Seq.append blk rest) msg
+  end
 #pop-options
 
 (** -------------------------------------------------------------------- **)
@@ -449,64 +525,8 @@ let kat_block_placeholder () =
      The premise of the implication is False; Z3 closes immediately. *)
   ()
 
-(** Block function KAT (RFC 8439 Section 2.3.2) with concrete inline bytes.
-    Key:     00 01 02 03 ... 1e 1f  (32 bytes)
-    Nonce:   00 00 00 09 00 00 00 4a 00 00 00 00  (12 bytes)
-    Counter: 1
-    Expected first 4 output bytes: 10 f1 e7 e4 *)
-val kat_block_rfc8439 : unit ->
-  Lemma (let key = Seq.seq_of_list [
-           0x00uy; 0x01uy; 0x02uy; 0x03uy; 0x04uy; 0x05uy; 0x06uy; 0x07uy;
-           0x08uy; 0x09uy; 0x0auy; 0x0buy; 0x0cuy; 0x0duy; 0x0euy; 0x0fuy;
-           0x10uy; 0x11uy; 0x12uy; 0x13uy; 0x14uy; 0x15uy; 0x16uy; 0x17uy;
-           0x18uy; 0x19uy; 0x1auy; 0x1buy; 0x1cuy; 0x1duy; 0x1euy; 0x1fuy ] in
-         let nonce = Seq.seq_of_list [
-           0x00uy; 0x00uy; 0x00uy; 0x09uy; 0x00uy; 0x00uy; 0x00uy; 0x4auy;
-           0x00uy; 0x00uy; 0x00uy; 0x00uy ] in
-         let block = chacha20_block key nonce 1ul in
-         index block 0 = 0x10uy /\ index block 1 = 0xf1uy /\
-         index block 2 = 0xe7uy /\ index block 3 = 0xe4uy)
-#push-options "--fuel 100 --ifuel 100 --z3rlimit 600000"
-let kat_block_rfc8439 () =
-  assert_norm (let key = Seq.seq_of_list [
-                 0x00uy; 0x01uy; 0x02uy; 0x03uy; 0x04uy; 0x05uy; 0x06uy; 0x07uy;
-                 0x08uy; 0x09uy; 0x0auy; 0x0buy; 0x0cuy; 0x0duy; 0x0euy; 0x0fuy;
-                 0x10uy; 0x11uy; 0x12uy; 0x13uy; 0x14uy; 0x15uy; 0x16uy; 0x17uy;
-                 0x18uy; 0x19uy; 0x1auy; 0x1buy; 0x1cuy; 0x1duy; 0x1euy; 0x1fuy ] in
-               let nonce = Seq.seq_of_list [
-                 0x00uy; 0x00uy; 0x00uy; 0x09uy; 0x00uy; 0x00uy; 0x00uy; 0x4auy;
-                 0x00uy; 0x00uy; 0x00uy; 0x00uy ] in
-               let block = chacha20_block key nonce 1ul in
-               index block 0 = 0x10uy /\ index block 1 = 0xf1uy /\
-               index block 2 = 0xe7uy /\ index block 3 = 0xe4uy)
-#pop-options
-
-(** All-zero KAT: key=0^32, nonce=0^12, counter=0.
-    PARTIAL COVERAGE: verifies only bytes 0-3 of 64 (6.25% of block output).
-    The full RFC 8439 all-zero keystream block is:
-      76 b8 e0 ad  d7 0e 73 5e  80 c0 c4 e1  d9 01 f8 b0
-      25 a5 29 68  7b 81 8f c7  8f 3d 45 f0  dc 79 fa 56
-      13 dc 32 0a  c4 e4 e8 04  d3 64 01 9f  70 e3 62 97
-      b5 2f 05 97  ed 70 83 23  60 03 83 11  72 7a 8e 71
-    Extending to all 64 bytes would require prohibitive Z3 resources
-    (each additional byte adds another normalize+compare in the assert_norm). *)
-(** KAT: All-zero key/nonce/counter, first 4 bytes of output.
-    Normalization evaluates the full ChaCha20 block function (10 double-rounds
-    of UInt32 operations, state addition, and serialization). *)
-val kat_allzero : unit ->
-  Lemma (let key = create 32 0uy in
-         let nonce = create 12 0uy in
-         let block = chacha20_block key nonce 0ul in
-         index block 0 = 0x76uy /\ index block 1 = 0xb8uy /\
-         index block 2 = 0xe0uy /\ index block 3 = 0xaduy)
-#push-options "--fuel 100 --ifuel 100 --z3rlimit 600000"
-let kat_allzero () =
-  assert_norm (let key = create 32 0uy in
-               let nonce = create 12 0uy in
-               let block = chacha20_block key nonce 0ul in
-               index block 0 = 0x76uy /\ index block 1 = 0xb8uy /\
-               index block 2 = 0xe0uy /\ index block 3 = 0xaduy)
-#pop-options
+(* The RFC 8439 block-function known-answer tests (kat_block_rfc8439,
+   kat_allzero) are in Spec.ChaCha20KAT (moved 2026-12-16). *)
 
 (** -------------------------------------------------------------------- **)
 (** Correspondence to Haskell implementation                              **)

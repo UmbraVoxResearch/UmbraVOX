@@ -84,28 +84,61 @@ let maj (x y z : UInt32.t) : UInt32.t =
     (UInt32.logxor (UInt32.logand x z)
                    (UInt32.logand y z))
 
+(** ROTR^n(x) = (x >> n) OR (x << (32 - n)), the definition of FIPS 180-4
+    Section 3.2, used by the Sigma functions below (2026-12-16; it replaced
+    UInt32.rotate_right, which is the same function, proved below).  Why:
+    UInt32.rotate_right does not reduce in the F* normaliser (it goes through
+    FStar.UInt bit vectors), so assert_norm on a known-answer test fell to
+    Z3 at every rotation; shifts and or are machine-integer primitives the
+    normaliser evaluates. *)
+(* Opaque to Z3, not to the normaliser: proofs see it only through
+   rotr32_rotate_right, as they saw the rotation before. *)
+[@@"opaque_to_smt"]
+let rotr32 (x : UInt32.t) (n : UInt32.t{0 < UInt32.v n /\ UInt32.v n < 32}) : UInt32.t =
+  UInt32.logor (UInt32.shift_right x n) (UInt32.shift_left x (UInt32.sub 32ul n))
+
+(** rotr32 is UInt32.rotate_right: bit i of both sides is bit (i + 32 - n) % 32
+    of x (the proof of Impl.SHA256.Core.rotr_eq). *)
+val rotr32_rotate_right : x:UInt32.t -> n:UInt32.t{0 < UInt32.v n /\ UInt32.v n < 32}
+  -> Lemma (rotr32 x n == UInt32.rotate_right x n)
+#push-options "--fuel 1 --ifuel 1 --z3rlimit 100"
+let rotr32_rotate_right x n =
+  reveal_opaque (`%rotr32) rotr32;
+  let a = UInt32.v x in
+  let k = UInt32.v n in
+  let lhs = FStar.UInt.logor #32 (FStar.UInt.shift_right #32 a k)
+                                (FStar.UInt.shift_left #32 a (32 - k)) in
+  let rhs = FStar.UInt.rotate_right #32 a k in
+  let aux (i : nat{i < 32}) : Lemma (FStar.UInt.nth #32 lhs i = FStar.UInt.nth #32 rhs i) =
+    FStar.UInt.rotate_right_lemma #32 a k i
+  in
+  FStar.Classical.forall_intro aux;
+  FStar.UInt.nth_lemma #32 lhs rhs;
+  UInt32.v_inj (rotr32 x n) (UInt32.rotate_right x n)
+#pop-options
+
 (** Big Sigma_0(x) = ROTR^2(x) XOR ROTR^13(x) XOR ROTR^22(x) *)
 let bsig0 (x : UInt32.t) : UInt32.t =
-  UInt32.logxor (UInt32.rotate_right x 2ul)
-    (UInt32.logxor (UInt32.rotate_right x 13ul)
-                   (UInt32.rotate_right x 22ul))
+  UInt32.logxor (rotr32 x 2ul)
+    (UInt32.logxor (rotr32 x 13ul)
+                   (rotr32 x 22ul))
 
 (** Big Sigma_1(x) = ROTR^6(x) XOR ROTR^11(x) XOR ROTR^25(x) *)
 let bsig1 (x : UInt32.t) : UInt32.t =
-  UInt32.logxor (UInt32.rotate_right x 6ul)
-    (UInt32.logxor (UInt32.rotate_right x 11ul)
-                   (UInt32.rotate_right x 25ul))
+  UInt32.logxor (rotr32 x 6ul)
+    (UInt32.logxor (rotr32 x 11ul)
+                   (rotr32 x 25ul))
 
 (** Small sigma_0(x) = ROTR^7(x) XOR ROTR^18(x) XOR SHR^3(x) *)
 let ssig0 (x : UInt32.t) : UInt32.t =
-  UInt32.logxor (UInt32.rotate_right x 7ul)
-    (UInt32.logxor (UInt32.rotate_right x 18ul)
+  UInt32.logxor (rotr32 x 7ul)
+    (UInt32.logxor (rotr32 x 18ul)
                    (UInt32.shift_right x 3ul))
 
 (** Small sigma_1(x) = ROTR^17(x) XOR ROTR^19(x) XOR SHR^10(x) *)
 let ssig1 (x : UInt32.t) : UInt32.t =
-  UInt32.logxor (UInt32.rotate_right x 17ul)
-    (UInt32.logxor (UInt32.rotate_right x 19ul)
+  UInt32.logxor (rotr32 x 17ul)
+    (UInt32.logxor (rotr32 x 19ul)
                    (UInt32.shift_right x 10ul))
 
 (** -------------------------------------------------------------------- **)
@@ -269,7 +302,7 @@ let extend_schedule_prefix (prefix : seq UInt32.t)
     : (s:seq UInt32.t{Seq.length s = t + 1}) =
   let wt = next_schedule_word prefix t in
   let out = Seq.snoc prefix wt in
-  assert_norm (Seq.length out = t + 1);
+  assert (Seq.length out = t + 1);
   out
 
 let extend_schedule_prefix2 (prefix : seq UInt32.t)
@@ -277,7 +310,7 @@ let extend_schedule_prefix2 (prefix : seq UInt32.t)
     : (s:seq UInt32.t{Seq.length s = t + 2}) =
   let p1 = extend_schedule_prefix prefix t in
   let p2 = extend_schedule_prefix p1 (t + 1) in
-  assert_norm (Seq.length p2 = t + 2);
+  assert (Seq.length p2 = t + 2);
   p2
 
 val extend_schedule_prefix2_length : prefix:seq UInt32.t
@@ -290,7 +323,7 @@ let extend_schedule_prefix4 (prefix : seq UInt32.t)
     : (s:seq UInt32.t{Seq.length s = t + 4}) =
   let p2 = extend_schedule_prefix2 prefix t in
   let p4 = extend_schedule_prefix2 p2 (t + 2) in
-  assert_norm (Seq.length p4 = t + 4);
+  assert (Seq.length p4 = t + 4);
   p4
 
 val extend_schedule_prefix4_length : prefix:seq UInt32.t
@@ -906,28 +939,28 @@ val bsig0_identity : x:UInt32.t
     -> Lemma (bsig0 x == UInt32.logxor (UInt32.rotate_right x 2ul)
                 (UInt32.logxor (UInt32.rotate_right x 13ul)
                                (UInt32.rotate_right x 22ul)))
-let bsig0_identity x = ()
+let bsig0_identity x = rotr32_rotate_right x 2ul; rotr32_rotate_right x 13ul; rotr32_rotate_right x 22ul
 
 (** bsig1 structural identity: Big Sigma_1(x) = ROTR^6(x) XOR ROTR^11(x) XOR ROTR^25(x) *)
 val bsig1_identity : x:UInt32.t
     -> Lemma (bsig1 x == UInt32.logxor (UInt32.rotate_right x 6ul)
                 (UInt32.logxor (UInt32.rotate_right x 11ul)
                                (UInt32.rotate_right x 25ul)))
-let bsig1_identity x = ()
+let bsig1_identity x = rotr32_rotate_right x 6ul; rotr32_rotate_right x 11ul; rotr32_rotate_right x 25ul
 
 (** ssig0 structural identity: Small sigma_0(x) = ROTR^7(x) XOR ROTR^18(x) XOR SHR^3(x) *)
 val ssig0_identity : x:UInt32.t
     -> Lemma (ssig0 x == UInt32.logxor (UInt32.rotate_right x 7ul)
                 (UInt32.logxor (UInt32.rotate_right x 18ul)
                                (UInt32.shift_right x 3ul)))
-let ssig0_identity x = ()
+let ssig0_identity x = rotr32_rotate_right x 7ul; rotr32_rotate_right x 18ul
 
 (** ssig1 structural identity: Small sigma_1(x) = ROTR^17(x) XOR ROTR^19(x) XOR SHR^10(x) *)
 val ssig1_identity : x:UInt32.t
     -> Lemma (ssig1 x == UInt32.logxor (UInt32.rotate_right x 17ul)
                 (UInt32.logxor (UInt32.rotate_right x 19ul)
                                (UInt32.shift_right x 10ul)))
-let ssig1_identity x = ()
+let ssig1_identity x = rotr32_rotate_right x 17ul; rotr32_rotate_right x 19ul
 
 (** bsig0/bsig1/ssig0/ssig1 on zero: all rotations, shifts and xors of zero
     produce zero.  These were [assert_norm], which cannot work:
@@ -991,6 +1024,7 @@ let bsig0_zero () =
   let a = UInt32.rotate_right 0x00000000ul 2ul in
   let b = UInt32.rotate_right 0x00000000ul 13ul in
   let c = UInt32.rotate_right 0x00000000ul 22ul in
+  rotr32_rotate_right 0x00000000ul 2ul; rotr32_rotate_right 0x00000000ul 13ul; rotr32_rotate_right 0x00000000ul 22ul;
   uint32_rotr_zero 2ul; uint32_rotr_zero 13ul; uint32_rotr_zero 22ul;
   uint32_xor_zeros b c;
   uint32_xor_zeros a (UInt32.logxor b c);
@@ -1003,6 +1037,7 @@ let bsig1_zero () =
   let a = UInt32.rotate_right 0x00000000ul 6ul in
   let b = UInt32.rotate_right 0x00000000ul 11ul in
   let c = UInt32.rotate_right 0x00000000ul 25ul in
+  rotr32_rotate_right 0x00000000ul 6ul; rotr32_rotate_right 0x00000000ul 11ul; rotr32_rotate_right 0x00000000ul 25ul;
   uint32_rotr_zero 6ul; uint32_rotr_zero 11ul; uint32_rotr_zero 25ul;
   uint32_xor_zeros b c;
   uint32_xor_zeros a (UInt32.logxor b c);
@@ -1015,6 +1050,7 @@ let ssig0_zero () =
   let a = UInt32.rotate_right 0x00000000ul 7ul in
   let b = UInt32.rotate_right 0x00000000ul 18ul in
   let c = UInt32.shift_right 0x00000000ul 3ul in
+  rotr32_rotate_right 0x00000000ul 7ul; rotr32_rotate_right 0x00000000ul 18ul;
   uint32_rotr_zero 7ul; uint32_rotr_zero 18ul; uint32_shr_zero 3ul;
   uint32_xor_zeros b c;
   uint32_xor_zeros a (UInt32.logxor b c);
@@ -1027,6 +1063,7 @@ let ssig1_zero () =
   let a = UInt32.rotate_right 0x00000000ul 17ul in
   let b = UInt32.rotate_right 0x00000000ul 19ul in
   let c = UInt32.shift_right 0x00000000ul 10ul in
+  rotr32_rotate_right 0x00000000ul 17ul; rotr32_rotate_right 0x00000000ul 19ul;
   uint32_rotr_zero 17ul; uint32_rotr_zero 19ul; uint32_shr_zero 10ul;
   uint32_xor_zeros b c;
   uint32_xor_zeros a (UInt32.logxor b c);
