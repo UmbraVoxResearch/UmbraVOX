@@ -1,0 +1,141 @@
+# Integration test network (MVP-09)
+
+Status: design (2026-12-16), nothing built yet.  Owner decision:
+`OWNER-DECISIONS.md`, "MVP-09 integration test network".
+
+## Purpose
+
+The integration rows of the acceptance register
+(`MVP-09-ACCEPTANCE-REGISTER.md`) need several real clients on separate
+networks:
+
+- AT-05: LAN discovery;
+- AT-06: manual endpoint, with the services absent;
+- AT-07: clients behind NAT;
+- AT-13: a decentralized DHT of several nodes, bootstrapped from the DNS
+  TXT record;
+- AT-16: the journey matrix.
+
+The unit and in-process suites cover the protocol layers.  This network
+covers the built (later installed) client, its real network stack and its
+terminal.
+
+## Constraints
+
+- **No root on the host**, and no host network exposure: no TAP devices,
+  no bridges, no host multicast and no port forwarding (owner, 2026-12-16).
+- Everything under the project directory (`build/vm/tmp/testnet/`,
+  `build/vm-output/testnet/`).
+- Everything through `./uv`, one VM job per checkout.  A test-network run
+  is one job, made of several VMs.
+- The clients' resources are small: the host has 5 vCPUs and 23 GB.  Each
+  client VM gets 1 vCPU and 512–768 MB; the network VM gets 1 vCPU and
+  512 MB.
+
+## Topology
+
+```
+ client VM a1 ──┐                         ┌── client VM b1   (behind NAT B)
+ client VM a2 ──┤ LAN A                   │ LAN B
+                │     ┌─────────────┐     │
+                └─────┤ network VM  ├─────┘
+                      │  bridges     │
+                      │  NAT B, NAT C├───── LAN C ── client VM c1 (behind NAT C)
+                      │  WAN segment │
+                      │  DNS server  │
+                      └─────────────┘
+```
+
+- Each client VM has one virtio NIC.  Its backend is a QEMU `stream`
+  netdev on a unix socket (`build/vm/tmp/testnet/<vm>.sock`).  The network
+  VM listens on every socket, one NIC per client.
+- Inside the network VM (root in the guest, never on the host):
+  - one Linux bridge per LAN.  A bridge forwards multicast, so mDNS works
+    on a LAN segment as on a switch (AT-05);
+  - the NAT routers, each a network namespace with nftables masquerade
+    between its LAN and a WAN bridge.  Two clients behind different NATs
+    reach each other only through the NATs' WAN addresses (AT-07);
+  - the DNS server (dnsmasq, authoritative only):
+    - it answers the test zone `umbravox.test` (RFC 6761 reserves `.test`)
+      and refuses every other name;
+    - it listens only on the test networks;
+    - it serves the `_umbravox-dht.umbravox.test` TXT record that the
+      harness writes for the run (owner decision: DHT bootstrap from a
+      plain TXT record);
+    - it can also be stopped, or serve a malformed or empty record, for the
+      negative cases.
+- Addresses are static, from the per-VM configuration; no DHCP.  Each
+  client's `/etc/resolv.conf` names the test DNS server.
+
+## Image
+
+One image, `testnet-image` (`nix/vm-testnet.nix`, flake package
+`testnet-image`, built by the builder VM: `./uv vm build-testnet-image`).
+It is the DNS server image the owner asked for, and its client role runs
+the client.
+
+- Base tier plus `iproute2`, `nftables`, `dnsmasq`, `ldns` (`drill`),
+  `iputils`, `procps` and `util-linux`.
+- No network service runs by default.
+- At boot a service mounts the per-VM configuration disk (`/dev/vdb`,
+  ext2, read-only, made by the harness).  It runs the role script from
+  that disk: `network` or `client`.
+- In the client role:
+  - the application disk (`/dev/vdc`, the same layout as the runtime
+    image's) is mounted at `/app`;
+  - the client runs on a second serial port, `ttyS1`, through
+    `setsid --ctty` with a fixed terminal size;
+  - the first serial port stays the console log.
+- The per-VM output share (9p, `/output`) receives:
+  - the client's data directory and event log;
+  - the role script's log;
+  - a result file.
+- The image is separate from the runtime image (`./uv run`), which stays
+  unchanged.
+
+## Harness
+
+`./uv vm testnet <scenario>` (Go, `tools/cmd/umbravox-vm/cmd_testnet.go`):
+
+1. Checks the test-network image and the client bundle.  The bundle is
+   `build/runtime/` until release packaging exists, then the installed
+   package.
+2. For each VM, creates:
+   - a qcow2 overlay of the image;
+   - the configuration disk;
+   - the output directory;
+   - the socket paths.
+3. Starts the network VM, waits for its ready line on the console, then
+   starts the clients.
+4. Drives each client's terminal over its serial socket (`ttyS1` is a
+   QEMU `socket` chardev): it sends keystrokes and reads the screen.
+   Assertions read:
+   - the event log (`transport.*` and `dht.*` events), first;
+   - the screen text with escape sequences removed, second.
+5. Applies a hard deadline to each step and to the whole run.  A step that
+   does not happen fails, and a VM that dies fails the run.  The summary
+   reports every step as passed, failed or not run, and anything but
+   passed fails (fail-closed, AGENTS.md).
+6. Shuts every VM down, deletes the overlays and keeps the outputs under
+   `build/vm-output/testnet/<scenario>/`.
+
+## Scenarios (first set)
+
+| Scenario | Rows | What it shows |
+|----------|------|---------------|
+| `net-smoke` | (harness) | LANs, NAT and DNS work: ping within a LAN, no direct route across NATs, the TXT record resolves, a foreign name is refused |
+| `manual` | AT-06 | two clients exchange an invitation and connect by manual endpoint, with discovery and DNS off; text both ways; a changed endpoint with the same pin connects, and a different identity at a pinned endpoint is refused |
+| `lan` | AT-05 | two clients on LAN A find each other by mDNS; with discovery disabled, nothing is sent |
+| `dht` | AT-13 | five or more clients bootstrap from the DNS TXT record, and a node joining late finds a contact's presence; churn and rejoin |
+| `nat` | AT-07 | clients behind NAT B and NAT C connect through the DHT presence and the relay path |
+| `journeys` | AT-16 | the register's journey matrix on the same network |
+
+## Open items
+
+- Driving the terminal over the serial line needs the client to render to
+  a fixed-size terminal without a resize event.  This is to be checked on
+  the first run.
+- The DHT TXT record names bootstrap nodes' keys, which exist only after
+  those nodes start.  The harness starts them first, reads their node keys
+  from their output share, then writes the record and reloads dnsmasq.
+- The installed-package run waits for release packaging (AT-10/AT-11).

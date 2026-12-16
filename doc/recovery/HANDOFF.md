@@ -8,7 +8,7 @@ documents it points to. It is a map, not evidence: evidence lives in
 `doc/recovery/MVP-IMPLEMENTATION-STATUS.md`, `doc/TODO.txt`,
 `doc/assurance-matrix.md` and the commit messages.
 
-Last updated: 2026-12-16 16:32 (this file's commit).
+Last updated: 2026-12-16 16:48 (this file's commit).
 
 ## 0. Read first, in this order
 
@@ -166,6 +166,16 @@ In progress:
   diagnostic, **not the gate**). No statement changed, no assumption added.
   The KATs of SHA-512, HMAC, HKDF, ChaCha20 and Poly1305 moved to `*KAT`
   modules (Seq exposed), not yet run.
+- **F\* gate on the repaired modules: running** (started 16:33 UTC,
+  `.t09-scratch/fgate-many.sh`, logs `build/vm-output/fgate-many/`). Passed
+  so far: Spec.SHA256 (245 queries, 223 s), Impl.SHA256.Core,
+  Impl.SHA256.SpecAux, Impl.SHA256.Low.
+- **MVP-09 test network: decided, design written, nothing built**
+  (owner decision 2026-12-16: separate VMs without sudo, and a DNS server
+  image that serves only the VMs; design `doc/recovery/TESTNET.md`).
+- **Uncommitted, not yet run:** `testEclipseResistedByHonestPath` in
+  `test/Test/Network/DHTAdversarial.hs` (AT-13: one lying neighbour among
+  two does not eclipse the target). Run `dht-adversarial` before committing.
 - Pitfall: stop a VM job only with `.t09-scratch/stopvm.sh` (by command
   name and checkout path); `pgrep -f <pattern>` matches the calling shell.
 
@@ -178,9 +188,11 @@ In progress:
    7 KAT modules (`Spec.SHA256KAT`, `Spec.SHA512KAT`, `Spec.Ed25519KAT`,
    `Spec.HMACKAT`, `Spec.HKDFKAT`, `Spec.ChaCha20KAT`, `Spec.Poly1305KAT`).
    A failure goes back to the survey. Then a complete `./uv verify`.
-2. **MVP-09 adversarial integration on built clients:** AT-05 LAN, AT-06
-   manual endpoint, AT-07 NAT/relay, AT-13 multi-node DHT, AT-16
-   journeys.
+2. **MVP-09 test network** (`doc/recovery/TESTNET.md`), in order:
+   `nix/vm-testnet.nix` and `./uv vm build-testnet-image`; the harness
+   `./uv vm testnet <scenario>` (`cmd_testnet.go`); scenarios `net-smoke`,
+   `manual` (AT-06), `lan` (AT-05), `dht` (AT-13, DNS TXT bootstrap), `nat`
+   (AT-07), `journeys` (AT-16). Then the register rows.
 3. **Release packaging** (`./uv release secure-mvp`, blocked by design until
    its gates pass). Then the installed-package AT-10 probe and AT-11 (two
    reproducible builds, a signed manifest, SBOM and NOTICE).

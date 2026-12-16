@@ -423,7 +423,29 @@ modular?"), then decided item by item from the agent's questions.
   `UMBRAVOX_DHT_BOOTSTRAP_DNS=<domain>`; without it nothing is queried.  Not
   chosen: a project default domain.
 
-## UVX-SEC-001 findings and T02 (DECIDED 2026-12-14)
+## MVP-09 integration test network (DECIDED 2026-12-16)
+
+Asked by the agent where the clients of the integration tests (AT-05 LAN,
+AT-06 manual endpoint, AT-07 NAT/relay, AT-13 multi-node DHT, AT-16
+journeys) should run.  Options offered: several built clients in network
+namespaces inside one dev VM (recommended); one runtime VM per client over
+host TAP bridges (`vm-netsetup`, needs sudo); wait for release packaging.
+
+- **Owner's answer:** separate VMs, without sudo ("can't we do separate VMs
+  without sudo?"), and **a DNS server image that only serves the VMs**, for
+  testing the DNS features (the DHT bootstrap TXT record).
+- **How (agent's design, `doc/recovery/TESTNET.md`):** every client is its
+  own QEMU VM.  The VMs are joined by QEMU stream sockets (unix sockets under
+  `build/vm/tmp/`), never by host TAP devices, bridges or the host network:
+  no root on the host and no host network exposure.  The switching, the
+  NAT routers and the DNS server run inside a network VM, built from the
+  same test-network image as the clients.  The DNS server answers only the
+  test zone, only on the test networks, and refuses every other name.
+- Until release packaging exists the clients run the built bundle
+  (`build/runtime/`, "built clients"); the same scenarios then run on the
+  installed package for the installed-client rows of the register.
+
+
 
 | ID | Status | Binding direction |
 |---|---|---|
