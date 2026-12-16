@@ -259,3 +259,83 @@ Dandelion++ is then worth adding to **Fast** mode's DHT publication (with
 the epoch-rotating key), not to Private mode.  The UI must state the limit
 plainly: "Private hides your address from contacts and the DHT; your relay
 sees it and can see whom you talk to."
+
+## 9. Complete secure options (owner's request, 2026-12-16)
+
+Each package below is a whole connectivity design: discovery, every path,
+both modes, failure behaviour, and how it is tested.  Fast mode and UPnP
+are in all three (owner decision 2026-12-16).
+
+### Common to all three (mandatory)
+
+- **Presence:** records encrypted under an AEAD key from the invitation
+  capability (owner key inside, signature checked after decryption);
+  lookup keys rotate per epoch; a record says nothing a storer can link to
+  an identity.
+- **Relays:** authenticated by their static key (Noise IK); per-pair,
+  per-epoch tokens derived from the capability; limited reservations
+  (bytes, time), per-client and global quotas; never dial, never store.
+- **Same session security on every path:** one handshake pinned to the
+  contact's identity; acknowledgements only from the peer.
+- **Consent:** port mapping, DHT routing, presence publication, relaying
+  for others and each mode are separate settings, all off until enabled.
+- **No silent widening:** a path the mode does not allow is never tried;
+  a failure is shown, not worked around.
+- **UI:** shows the path (LAN, direct, mapped, relayed via R, onion) and
+  what it exposes.
+- **UPnP conditions:** opt-in; SSDP only on the LAN interface, answers
+  only from the default gateway; bounded fail-closed HTTP/XML parser,
+  fuzzed; short lease, renewed, removed on exit; NAT-PMP/PCP preferred
+  when the router offers them.
+- **Tests:** the test network gains a UPnP/NAT-PMP router (miniupnpd in
+  the network VM), a symmetric NAT, and two-NAT scenarios for every path
+  and mode, each with a negative case.
+
+### Package 1 — Contacts-only
+
+- **Fast:** LAN, direct (IPv6, IPv4), port mapping, then a relay you
+  configured or one run by a verified contact.  Presence in the DHT with
+  Dandelion++ on publication.
+- **Private:** relay only, nothing published to or looked up in the DHT;
+  contacts learn the relay from the invitation or over a session.
+- **No public relays, no Tor.**
+- **Residual risk:** the relay sees addresses, timing and who talks to
+  whom; a network observer can correlate at the relay; two users with no
+  relay in common and no mappable router cannot connect (shown, not
+  hidden).
+- **MVP:** everything above except Dandelion++ (after the MVP).
+
+### Package 2 — Contacts first, public relays for reachability
+
+- As package 1, and in **Fast mode only**: when no own or contact relay
+  works, a relay from public DHT offers, used briefly to set up a direct
+  connection (hole punching), with the limited relay as fallback.
+  Offers must prove reachability and are picked across distinct networks;
+  the offer lookup is stem-routed.
+- **Private:** as package 1; public relays never.
+- **Residual risk:** in Fast mode a Sybil operator of public relays sees
+  metadata of the sessions it carries; hole punching shows each peer the
+  other's address; the most code and testing of the three.
+- **MVP:** package 1's scope; public relays and hole punching after it.
+
+### Package 3 — Contacts-only, with Tor for Private
+
+- **Fast:** as package 1.
+- **Private:** an onion service through the user's own Tor (no peer,
+  relay or DHT node learns the address); "Private (relay)" from package 1
+  as an option where Tor is blocked or unwanted.
+- **Residual risk:** Tor's own (external code and cryptography outside
+  D06-C: needs an owner decision), latency, Tor blocked in some places.
+- **MVP:** package 1's scope; Tor Private after it.
+
+### Comparison
+
+| | 1 Contacts-only | 2 + public relays | 3 + Tor Private |
+|---|---|---|---|
+| Reaches a stranger behind NAT with no shared relay | no | yes (Fast) | no (Fast); yes (Tor) |
+| Your address hidden from the peer | Private, or when relayed | Private, or when relayed | Private |
+| Hidden from your relay | no | no | yes (Tor) |
+| Against a network observer | no | no | partly (Tor's limits) |
+| Sybil exposure | none | public relays in Fast | none |
+| External code | none | none | Tor |
+| Code and test size | smallest | largest | medium |
