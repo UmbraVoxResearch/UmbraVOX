@@ -8,7 +8,7 @@ documents it points to. It is a map, not evidence: evidence lives in
 `doc/recovery/MVP-IMPLEMENTATION-STATUS.md`, `doc/TODO.txt`,
 `doc/assurance-matrix.md` and the commit messages.
 
-Last updated: 2026-12-16 05:12 (this file's commit).
+Last updated: 2026-12-16 07:46 (this file's commit).
 
 ## 0. Read first, in this order
 
@@ -155,9 +155,18 @@ In progress:
     (diagnostic `.t09-scratch/ed-diag.sh`, `--timing --query_stats`, log
     `build/vm-output/ed-diag/fstar.log`, copied to
     `build/test-tmp/ed-diag1/`).
-  - Next stall in the same diagnostic: after `point_double_is_add`'s first
-    query (line 1436, at 04:45 UTC), no query for 25+ min; its body
-    (`--fuel 0 --ifuel 0 --z3rlimit 800`) is the next piece to examine.
+  - Survey method (not the gate): `.t09-scratch/ed-survey.sh` runs the
+    module with a 120 s soft Z3 bound per query (`--z3cliopt -t:120000`);
+    `.t09-scratch/survey-loop.sh <n>` runs it through `./uv exec` and
+    summarises (log copied to `build/test-tmp/ed-survey-<n>/`). F\* stops
+    soon after the first failing declaration, so it is one fix per round
+    (3-9 min). Fixed and passing in the survey so far: `point_double_is_add`
+    (now 33 s), `scalar_mult_zero/one`, the signing lemmas (`trefl` for the
+    unfolding of `ed25519_sign`), `euler_criterion_square`, `sqrt_unity`,
+    `fsqr_fmul`; details in TODO M36E.0.
+  - Frontier: `on_curve_implies_vx2_eq_u` (line 2791). When the survey
+    passes the whole module, run the gate on it alone
+    (`.t09-scratch/fgate-ed.sh`, 90 min exec bound).
 - **Spec.SHA256KAT diagnostic** (scratch, ready, not run): six one-line
   modules time `assert_norm` on pieces of `Spec.SHA256` (one
   `UInt32.rotate_right`, `ssig0`, `pad`, the schedule of the "abc" block,

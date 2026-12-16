@@ -1423,6 +1423,147 @@ let neg_fmul_cancel a b =
   (* Z3 can close: (prime-a)*(prime-b) % p = (a*b + prime*(prime-a-b)) % p = (a*b) % p *)
 #pop-options
 
+(** -------------------------------------------------------------------- **)
+(** Lifting field operations to integers (TODO M36E.0, F* gate 2026-12-16) **)
+(** -------------------------------------------------------------------- **)
+
+(* point_double_is_add asserted three relations between the addition and
+   the doubling intermediates (g_a = 2 g_d, f_a = -(2 f_d), h_a = -(2 h_d))
+   inside one query that also held every other fact of the proof; with
+   2-minute queries each of the three failed, and the whole query did not
+   finish in the gate's hour.  They are proved here on their own: each
+   field operation of reduced arguments is the integer operation mod prime
+   (the lift lemmas), and the remaining integer identities (the poly
+   lemmas) carry no prime. *)
+
+val lift_fadd : a:int -> b:int
+  -> Lemma (fadd (a % prime) (b % prime) == (a + b) % prime)
+let lift_fadd a b =
+  FStar.Math.Lemmas.lemma_mod_add_distr (a % prime) b prime;
+  FStar.Math.Lemmas.lemma_mod_add_distr b a prime
+
+val lift_fsub : a:int -> b:int
+  -> Lemma (fsub (a % prime) (b % prime) == (a - b) % prime)
+let lift_fsub a b =
+  FStar.Math.Lemmas.lemma_mod_plus (a % prime - b % prime) 1 prime;
+  FStar.Math.Lemmas.lemma_mod_sub_distr (a % prime) b prime;
+  FStar.Math.Lemmas.lemma_mod_add_distr (0 - b) a prime
+
+val lift_fmul : a:int -> b:int
+  -> Lemma (fmul (a % prime) (b % prime) == (a * b) % prime)
+let lift_fmul a b =
+  FStar.Math.Lemmas.lemma_mod_mul_distr_l a (b % prime) prime;
+  FStar.Math.Lemmas.lemma_mod_mul_distr_r a b prime
+
+val poly_g : z2:int -> t2:int -> dc:int
+  -> Lemma (2 * z2 + (2 * t2) * dc == 2 * (z2 + dc * t2))
+let poly_g z2 t2 dc = ()
+
+val poly_f : z2:int -> t2:int -> dc:int
+  -> Lemma (2 * z2 - (2 * t2) * dc == 0 - 2 * ((z2 + dc * t2) - 2 * z2))
+let poly_f z2 t2 dc = ()
+
+val poly_h : x:int -> y:int
+  -> Lemma ((y + x) * (y + x) + (y - x) * (y - x) == 0 - 2 * (0 - (x * x + y * y)))
+let poly_h x y = ()
+
+val felem_small : a:felem -> Lemma (a % prime == a)
+let felem_small a = FStar.Math.Lemmas.small_mod a prime
+
+(** g_a = 2 g_d, where g_d = z^2 + d t^2 by the curve equation. *)
+val pda_g : z:felem -> t:felem -> dc:felem -> g_d:felem
+  -> Lemma (requires g_d == fadd (fsqr z) (fmul dc (fsqr t)))
+           (ensures fadd (fmul 2 (fmul z z)) (fmul (fmul 2 (fmul t t)) dc)
+                    == fmul 2 g_d)
+#push-options "--fuel 0 --ifuel 0 --z3rlimit 100"
+let pda_g z t dc g_d =
+  felem_small z; felem_small t; felem_small dc; felem_small 2;
+  lift_fmul z z;
+  lift_fmul t t;
+  lift_fmul 2 (z * z);
+  lift_fmul 2 (t * t);
+  lift_fmul (2 * (t * t)) dc;
+  lift_fadd (2 * (z * z)) ((2 * (t * t)) * dc);
+  lift_fmul dc (t * t);
+  lift_fadd (z * z) (dc * (t * t));
+  lift_fmul 2 (z * z + dc * (t * t));
+  poly_g (z * z) (t * t) dc
+#pop-options
+
+(** f_a = -(2 f_d), where f_d = g_d - 2 z^2. *)
+val pda_f : z:felem -> t:felem -> dc:felem -> g_d:felem
+  -> Lemma (requires g_d == fadd (fsqr z) (fmul dc (fsqr t)))
+           (ensures fsub (fmul 2 (fmul z z)) (fmul (fmul 2 (fmul t t)) dc)
+                    == fsub 0 (fmul 2 (fsub g_d (fmul 2 (fsqr z)))))
+#push-options "--fuel 0 --ifuel 0 --z3rlimit 100"
+let pda_f z t dc g_d =
+  felem_small z; felem_small t; felem_small dc; felem_small 2; felem_small 0;
+  lift_fmul z z;
+  lift_fmul t t;
+  lift_fmul 2 (z * z);
+  lift_fmul 2 (t * t);
+  lift_fmul (2 * (t * t)) dc;
+  lift_fsub (2 * (z * z)) ((2 * (t * t)) * dc);
+  lift_fmul dc (t * t);
+  lift_fadd (z * z) (dc * (t * t));
+  lift_fsub (z * z + dc * (t * t)) (2 * (z * z));
+  lift_fmul 2 ((z * z + dc * (t * t)) - 2 * (z * z));
+  lift_fsub 0 (2 * ((z * z + dc * (t * t)) - 2 * (z * z)));
+  poly_f (z * z) (t * t) dc
+#pop-options
+
+val poly_e : x:int -> y:int
+  -> Lemma ((y + x) * (y + x) - (y - x) * (y - x)
+            == 2 * ((x + y) * (x + y) - (x * x + y * y)))
+let poly_e x y = ()
+
+(** e_a = 2 e_d, where e_d = (x + y)^2 - (x^2 + y^2). *)
+val pda_e : x:felem -> y:felem
+  -> Lemma (fsub (fmul (fadd y x) (fadd y x)) (fmul (fsub y x) (fsub y x))
+            == fmul 2 (fsub (fsqr (fadd x y)) (fadd (fsqr x) (fsqr y))))
+#push-options "--fuel 0 --ifuel 0 --z3rlimit 100"
+let pda_e x y =
+  felem_small x; felem_small y; felem_small 2;
+  lift_fadd y x;
+  lift_fsub y x;
+  lift_fmul (y + x) (y + x);
+  lift_fmul (y - x) (y - x);
+  lift_fsub ((y + x) * (y + x)) ((y - x) * (y - x));
+  lift_fadd x y;
+  lift_fmul (x + y) (x + y);
+  lift_fmul x x;
+  lift_fmul y y;
+  lift_fadd (x * x) (y * y);
+  lift_fsub ((x + y) * (x + y)) (x * x + y * y);
+  lift_fmul 2 ((x + y) * (x + y) - (x * x + y * y));
+  poly_e x y
+#pop-options
+
+(** The negation of a non-zero element is non-zero. *)
+val fneg_nonzero : a:felem{a <> 0} -> Lemma (fsub 0 a <> 0)
+let fneg_nonzero a = FStar.Math.Lemmas.small_mod (prime - a) prime
+
+(** h_a = -(2 h_d), where h_d = -(x^2 + y^2). *)
+val pda_h : x:felem -> y:felem
+  -> Lemma (fadd (fmul (fadd y x) (fadd y x)) (fmul (fsub y x) (fsub y x))
+            == fsub 0 (fmul 2 (fsub 0 (fadd (fsqr x) (fsqr y)))))
+#push-options "--fuel 0 --ifuel 0 --z3rlimit 100"
+let pda_h x y =
+  felem_small x; felem_small y; felem_small 2; felem_small 0;
+  lift_fadd y x;
+  lift_fsub y x;
+  lift_fmul (y + x) (y + x);
+  lift_fmul (y - x) (y - x);
+  lift_fadd ((y + x) * (y + x)) ((y - x) * (y - x));
+  lift_fmul x x;
+  lift_fmul y y;
+  lift_fadd (x * x) (y * y);
+  lift_fsub 0 (x * x + y * y);
+  lift_fmul 2 (0 - (x * x + y * y));
+  lift_fsub 0 (2 * (0 - (x * x + y * y)));
+  poly_h x y
+#pop-options
+
 (** Doubling is consistent with addition: 2P = P + P.
 
     PROVED -- Requires on_curve_ext p (projective curve equation + well-formedness).
@@ -1437,7 +1578,9 @@ val point_double_is_add : p:ext_point
     -> Lemma (requires on_curve_ext p)
              (ensures encode_point (point_double p) ==
                       encode_point (point_add p p))
-#push-options "--fuel 0 --ifuel 0 --z3rlimit 800"
+(* --split_queries always: one query per assertion (TODO M36E.0: as one
+   query the body did not finish in the gate's hour). *)
+#push-options "--fuel 0 --ifuel 0 --z3rlimit 800 --split_queries always"
 let point_double_is_add p =
   let (x, y, z, t) = p in
   (* --- Compute doubling formula --- *)
@@ -1483,6 +1626,11 @@ let point_double_is_add p =
   fmul_assoc 2 (fsqr t) curve_d;
   fmul_comm (fsqr t) curve_d;
   fmul_assoc 2 curve_d (fsqr t);
+  (* The three relations, each proved on its own (pda_g, pda_f, pda_h). *)
+  pda_g z t curve_d g_d;
+  pda_f z t curve_d g_d;
+  pda_h x y;
+  pda_e x y;
   if g_d = 0 then begin
     (* Degenerate: g_d = 0 => g_a = 2*g_d = 0, both z3 = 0 *)
     fmul_zero 2;  (* fmul 2 0 == 0, so fmul 2 g_d = 0 *)
@@ -1517,6 +1665,7 @@ let point_double_is_add p =
     (* f_a = fsub 0 (fmul 2 f_d), h_a = fsub 0 (fmul 2 h_d) *)
     assert (f_a == fsub 0 (fmul 2 f_d));
     assert (h_a == fsub 0 (fmul 2 h_d));
+    fneg_nonzero (fmul 2 f_d);
     assert (f_a <> 0);
     assert (g_a <> 0);
     fmul_nonzero f_a g_a;
@@ -1575,7 +1724,9 @@ let scalar_mult_zero p =
   (* int_bit_len 0 = 0, so bits = 0, go is called with i = -1,
      returning point_identity immediately. *)
   assert_norm (int_bit_len 0 = 0);
-  assert (scalar_mult 0 p == point_identity)
+  (* By normalisation (TODO M36E.0, F* survey 2026-12-16): Z3 could not
+     unfold the local recursive go ("incomplete quantifiers"). *)
+  assert_norm (scalar_mult 0 p == point_identity)
 
 (** Helper: fmul (prime-1) a == fsub 0 a for any a : felem.
     In GF(p), (p-1)*a = -a. *)
@@ -1688,7 +1839,9 @@ let scalar_mult_one p =
      Therefore scalar_mult 1 p = point_add (point_double identity) p. *)
   assert_norm (int_bit_len 1 = 1);
   assert_norm (get_bit 1 0 = 1);
-  assert (scalar_mult 1 p == point_add (point_double point_identity) p);
+  (* By normalisation (TODO M36E.0, F* survey 2026-12-16): Z3 could not
+     unfold the local recursive go ("incomplete quantifiers"). *)
+  assert_norm (scalar_mult 1 p == point_add (point_double point_identity) p);
   (* Step 2: Evaluate point_double point_identity concretely to (0, p-1, p-1, 0). *)
   assert_norm (point_double point_identity == (0, prime - 1, prime - 1, 0));
   (* Step 3: Show point_add (0,p-1,p-1,0) p == point_add (0,1,1,0) p as tuples. *)
@@ -2102,7 +2255,13 @@ let sign_s_bound sk msg =
   (* The signature is big_r (32 bytes) ++ encode_le_32 s (32 bytes).
      sig_bytes[32..64] = encode_le_32 s.
      decode_le(encode_le_32 s) = s % 2^256 = s since s < L < 2^253 < 2^256. *)
-  assert (sig_bytes == ed25519_sign sk msg);
+  (* By the unifier, which unfolds ed25519_sign (TODO M36E.0, F* survey
+     2026-12-16: left to Z3 this did not finish in 2 minutes, and with the
+     unfolded body given by norm_spec Z3 answered unknown). *)
+  assert (sig_bytes == ed25519_sign sk msg) by (FStar.Tactics.V2.trefl ());
+  (* The second half of the append (TODO M36E.0: not found by Z3 at fuel 0). *)
+  FStar.Seq.Properties.append_slices big_r (encode_le_32 s);
+  FStar.Seq.Base.lemma_eq_elim (encode_le_32 s) (Seq.slice sig_bytes 32 64);
   assert (Seq.slice sig_bytes 32 64 == encode_le_32 s);
   (* Use decode_encode round-trip: decode_le(encode_le_n 32 v) = v % 2^256 *)
   decode_encode_le_aux 32 s;
@@ -2110,6 +2269,7 @@ let sign_s_bound sk msg =
   assert_norm (8 * 32 = 256);
   (* s < group_order < 2^253 < 2^256, so s % 2^256 = s *)
   assert_norm (group_order < pow2 256);
+  FStar.Math.Lemmas.small_mod s (pow2 256);
   assert (s % pow2 256 == s)
 #pop-options
 
@@ -2158,13 +2318,17 @@ let sign_hash_inputs_match sk msg =
   let k = decode_le k_hash % group_order in
   let s = (r + k * a) % group_order in
   let sig_bytes = Seq.append big_r (encode_le_32 s) in
-  assert (sig_bytes == ed25519_sign sk msg);
+  (* By the unifier, as in sign_s_bound (TODO M36E.0). *)
+  assert (sig_bytes == ed25519_sign sk msg) by (FStar.Tactics.V2.trefl ());
   (* r_bytes = sig[0..32] = big_r (first 32 bytes of the 64-byte signature) *)
   assert (Seq.length big_r = 32);
   assert (Seq.length (encode_le_32 s) = 32);
+  (* The first half of the append (TODO M36E.0, as in sign_s_bound). *)
+  FStar.Seq.Properties.append_slices big_r (encode_le_32 s);
+  FStar.Seq.Base.lemma_eq_elim big_r (Seq.slice sig_bytes 0 32);
   assert (Seq.slice sig_bytes 0 32 == big_r);
   (* pk = ed25519_public_key sk = encode_point([a]B) = pub_key *)
-  assert (ed25519_public_key sk == pub_key);
+  assert (ed25519_public_key sk == pub_key) by (FStar.Tactics.V2.trefl ());  (* unifier, TODO M36E.0 *)
   (* Therefore: verify_hash_input = big_r ++ pub_key ++ msg = sign_hash_input *)
   ()
 #pop-options
@@ -2236,9 +2400,11 @@ let sign_r_bytes_are_encoding sk msg =
   let k = decode_le k_hash % group_order in
   let s = (r + k * a) % group_order in
   let sig_bytes = Seq.append big_r (encode_le_32 s) in
-  assert (sig_bytes == ed25519_sign sk msg);
+  assert (sig_bytes == ed25519_sign sk msg) by (FStar.Tactics.V2.trefl ());  (* unifier, TODO M36E.0 *)
   assert (Seq.length big_r = 32);
   assert (Seq.length (encode_le_32 s) = 32);
+  FStar.Seq.Properties.append_slices big_r (encode_le_32 s);  (* TODO M36E.0 *)
+  FStar.Seq.Base.lemma_eq_elim (big_r) (Seq.slice sig_bytes 0 32);
   assert (Seq.slice sig_bytes 0 32 == big_r)
 #pop-options
 
@@ -2276,9 +2442,11 @@ let sign_s_round_trip sk msg =
   let k = decode_le k_hash % group_order in
   let s = (r + k * a) % group_order in
   let sig_bytes = Seq.append big_r (encode_le_32 s) in
-  assert (sig_bytes == ed25519_sign sk msg);
+  assert (sig_bytes == ed25519_sign sk msg) by (FStar.Tactics.V2.trefl ());  (* unifier, TODO M36E.0 *)
   assert (Seq.length big_r = 32);
   assert (Seq.length (encode_le_32 s) = 32);
+  FStar.Seq.Properties.append_slices big_r (encode_le_32 s);  (* TODO M36E.0 *)
+  FStar.Seq.Base.lemma_eq_elim (encode_le_32 s) (Seq.slice sig_bytes 32 64);
   assert (Seq.slice sig_bytes 32 64 == encode_le_32 s);
   (* decode_le(encode_le_n 32 s) = s % 2^256 = s *)
   decode_encode_le_aux 32 s;
@@ -2424,21 +2592,27 @@ let point_add_congruence_left q p1 p2 =
     Equivalently: pow_mod (fsqr a) ((prime-1)/2) == 1. *)
 val euler_criterion_square : a:felem{a <> 0}
   -> Lemma (pow_mod (fsqr a) ((prime - 1) / 2) == 1)
-#push-options "--fuel 2 --ifuel 1 --z3rlimit 300"
+(* TODO M36E.0 (F* survey 2026-12-16): at fuel 2 the step 2 * half ==
+   prime - 1 did not finish in 2 minutes, and the body called
+   FStar.Math.Fermat.fermat (pow a p % p == a % p) where fermat_alt
+   (pow a (p-1) % p == 1) is the needed lemma.  Every step is now a named
+   lemma, at fuel 0; the literal arithmetic is by normalisation. *)
+#push-options "--fuel 0 --ifuel 0 --z3rlimit 100"
 let euler_criterion_square a =
   let a2 = fsqr a in
   let half = (prime - 1) / 2 in
   (* pow_mod a2 half == pow a2 half % prime *)
   pow_mod_equiv a2 half;
-  (* pow a2 half == pow (a*a % prime) half.
-     By pow_mod_base: pow (a*a % prime) half % prime == pow (a*a) half % prime *)
+  (* a2 == (a*a) % prime, so by pow_mod_base:
+     pow a2 half % prime == pow (a*a) half % prime *)
   pow_mod_base (a * a) half;
   (* pow (a*a) half == pow a (2*half) == pow a (prime-1) by pow_sqr *)
   pow_sqr a half;
-  assert (2 * half == prime - 1);
+  assert_norm (2 * ((prime - 1) / 2) == prime - 1);
   (* pow a (prime-1) % prime == 1 by FLT *)
+  FStar.Math.Lemmas.small_mod a prime;
   prime_is_prime ();
-  FStar.Math.Fermat.fermat prime a
+  FStar.Math.Fermat.fermat_alt prime a
 #pop-options
 
 (** Helper: square roots of unity in GF(p).
@@ -2448,7 +2622,9 @@ let euler_criterion_square a =
 val sqrt_unity : x:felem
   -> Lemma (requires fsqr x == 1)
            (ensures x == 1 \/ x == prime - 1)
-#push-options "--fuel 0 --ifuel 0 --z3rlimit 400"
+(* --split_queries always (TODO M36E.0, F* survey 2026-12-16): as one
+   query the body did not finish in 2 minutes; split, every part passes. *)
+#push-options "--fuel 0 --ifuel 0 --z3rlimit 400 --split_queries always"
 let sqrt_unity x =
   (* fsqr x = (x*x) % prime = 1.
      So x*x % prime = 1, meaning x*x = k*prime + 1 for some k >= 0.
@@ -2560,16 +2736,23 @@ let pow_mod_add_exp a m n =
     fsqr (fmul a b) == fmul (fsqr a) (fsqr b). *)
 val fsqr_fmul : a:felem -> b:felem
   -> Lemma (fsqr (fmul a b) == fmul (fsqr a) (fsqr b))
-#push-options "--fuel 0 --ifuel 0 --z3rlimit 300"
+(* TODO M36E.0 (F* survey 2026-12-16): the integer identity, asserted in
+   the same context as the modular facts, did not finish in 2 minutes; it
+   is now its own lemma, and the modular steps are the lift lemmas. *)
+val poly_sq : a:int -> b:int -> Lemma ((a * b) * (a * b) == (a * a) * (b * b))
+let poly_sq a b = ()
+
+#push-options "--fuel 0 --ifuel 0 --z3rlimit 100"
 let fsqr_fmul a b =
-  (* fsqr (fmul a b) = ((a*b%p)*(a*b%p)) % p
-     fmul (fsqr a) (fsqr b) = ((a*a%p)*(b*b%p)) % p
-     Both equal (a*b*a*b) % p = (a*a*b*b) % p *)
-  FStar.Math.Lemmas.lemma_mod_mul_distr_l (a * b) (a * b) prime;
-  FStar.Math.Lemmas.lemma_mod_mul_distr_r (a * b) (a * b) prime;
-  FStar.Math.Lemmas.lemma_mod_mul_distr_l (a * a) (b * b % prime) prime;
-  FStar.Math.Lemmas.lemma_mod_mul_distr_r (a * a) (b * b) prime;
-  assert ((a * b) * (a * b) == (a * a) * (b * b))
+  (* fsqr (fmul a b) = ((a*b) * (a*b)) % p and
+     fmul (fsqr a) (fsqr b) = ((a*a) * (b*b)) % p *)
+  felem_small a; felem_small b;
+  lift_fmul a b;
+  lift_fmul (a * b) (a * b);
+  lift_fmul a a;
+  lift_fmul b b;
+  lift_fmul (a * a) (b * b);
+  poly_sq a b
 #pop-options
 
 (** Helper: For on-curve affine point (xn, yn), the curve equation gives

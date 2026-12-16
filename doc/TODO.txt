@@ -210,7 +210,29 @@ M36E.MVP — before the production MVP (blocks R3)
            (pow a (p-1) % p == 1) is the needed lemma.  Fixed (committed 2026-12-16):
            fermat_inverse proved for a variable prime p, applied to prime; fermat_inverse
            and fmul_inverse check in under 100 ms (--timing diagnostic).  Next stall:
-           point_double_is_add (line 1436), no query after its first for 25+ min
+           point_double_is_add (line 1436), no query after its first for 25+ min.
+           Survey method (2026-12-16, not the gate): the whole module with a 120 s soft Z3
+           bound per query (--z3cliopt -t:120000, .t09-scratch/ed-survey.sh), so each slow
+           assertion fails in minutes; F* stops soon after the first failing declaration,
+           so the survey is repeated after each fix (about 3-9 min a round).  Fixed so far
+           (each passes in the survey, none run through the gate yet):
+           - point_double_is_add: three relations (g_a = 2 g_d, f_a = -(2 f_d),
+             h_a = -(2 h_d)) and e_a = 2 e_d proved apart (lift_fadd/fsub/fmul: a field
+             operation of reduced arguments is the integer one mod prime; poly_*: the
+             integer identities, no prime in context; pda_e/f/g/h), fneg_nonzero, and
+             --split_queries always: the declaration now checks in 33 s
+           - scalar_mult_zero, scalar_mult_one: assert_norm (Z3 cannot unfold the local
+             recursive go)
+           - sign_s_bound, sign_hash_inputs_match, sign_r_bytes_are_encoding,
+             sign_s_round_trip and the next lemma: sig_bytes == ed25519_sign sk msg and
+             ed25519_public_key sk == pub_key by FStar.Tactics.V2.trefl (Z3 answered
+             unknown even with norm_spec); the two halves of the signature by
+             Seq.Properties.append_slices; s % pow2 256 == s by small_mod
+           - euler_criterion_square: fermat_alt instead of fermat, fuel 0, the literal
+             arithmetic by assert_norm
+           - fsqr_fmul: poly_sq apart, lift lemmas; sqrt_unity: --split_queries always
+           Frontier: on_curve_implies_vx2_eq_u (line 2791).  Same misuse of fermat in
+           Spec.X25519.fst line 333 (to check when that module goes through the gate)
        [ ] the same defect in Spec.Ed25519.decode_point (the x = 0 case falls into the
            first branch, so the refusal branch is dead), and the false comment near
            encode_decode_round_trip that says it fails: fix the spec, re-prove
