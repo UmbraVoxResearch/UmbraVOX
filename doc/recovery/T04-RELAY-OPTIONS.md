@@ -415,3 +415,47 @@ everyone using that relay; a project-run instance has the D05-B/T06
 operating duties (section 10).  MVP size: the relay core plus the policy,
 limits and headless mode: more than contact relays alone, less than any
 DHT-advertised relay pool.
+
+## 12. Downsides of listing public relays in the DHT (owner's question, 2026-12-16)
+
+1. **Sybil relays.**  Anyone can list relays, so an attacker lists many of
+   its own and is picked for a matching share of sessions: it sees both
+   addresses, timing and (from shared tokens) who talks to whom.  Address
+   diversity, uptime/age and per-key caps raise the cost but cloud
+   addresses are cheap; it cannot be prevented, only diluted.
+2. **Censorship by enumeration.**  A public list is a ready blocklist: a
+   censor crawls the DHT and blocks every relay address; an observer marks
+   everyone who connects to a listed address as an UmbraVOX user.  This is
+   why Tor stopped publishing its bridges.  Configured entries shared
+   privately do not have this problem.
+3. **The listing key can be eclipsed.**  Listings live under a well-known
+   key; node IDs are hashes of keys an attacker can generate at will, so it
+   can place nodes nearest that key and answer with only its own relays, or
+   none.  Mitigations: shard the listing over many keys, look it up over
+   several paths and compare.
+4. **The lookup marks the looker.**  Fetching the list tells the nodes on
+   the path (and the storers) "this address is an UmbraVOX user, probably
+   behind NAT".  Dandelion++ does not cover lookups.
+5. **False and victim entries.**  A listing can name an address that is
+   not a relay; clients then send connection attempts to a victim.  The
+   Noise handshake fails, so nothing is compromised, but traffic is aimed
+   at the victim; bounded by client backoff and by listing only after a
+   proof of reachability signed with the relay's key.
+6. **Operators exposed.**  Every relay operator's address is public:
+   targeted DoS, abuse complaints, legal pressure.
+7. **Concentration.**  Selection by speed or uptime funnels most traffic
+   (and metadata) to a few relays.
+8. **Store load.**  Listings use DHT storage and need their own quotas.
+
+**A middle way: signed relay lists.**  A curator the user chooses (the
+project, a community) signs a list of relays; the list is stored in the
+DHT under the curator's key, and a client uses only lists from curators it
+opted in to.  This removes the Sybil problem (1) and the false entries (5),
+and makes eclipsing (3) only able to withhold, not forge.  It keeps 2, 4
+and 6 if the list is public.  A curator can also hand out lists privately
+(by invitation, a link or e-mail), as Tor does with bridges, which avoids 2
+and 4 at the cost of the distribution work.
+
+Assessment: an open DHT relay list is the weakest form; a signed list
+from a chosen curator is reasonable after the MVP; for the MVP, configured
+entries (section 11) give the reach without the exposure.
