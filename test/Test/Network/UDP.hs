@@ -15,21 +15,30 @@
 -- close returns.  Each runs the call in its own thread and waits with a
 -- deadline here, because a hang must be a named failure, not a stall.
 --
--- Note on synchronization: UDP's udpAccept blocks until the first datagram
--- arrives from a client. The client must connect and send BEFORE the server
--- can accept. We use threadDelay to let the server thread reach udpAccept
--- before the client sends. This is inherent to UDP's connectionless model.
+-- D5 (2026-12-16): the round-trip tests used to close the listening socket
+-- from the test thread while the server transport's receive loop still read
+-- it, and to stop the server thread with a fixed delay.  The listening
+-- socket now belongs to the server transport once 'udpAccept' returns, the
+-- server thread closes it with 'thClose', and the test waits for the server
+-- thread (bounded) and counts its result.  Two more tests: twenty round
+-- trips on one port in a row, and 'thClose' returning with the port free.
+--
+-- Synchronization: the listening socket is bound before the server thread
+-- starts, so a datagram the client sends before 'udpAccept' runs waits in
+-- the kernel; no delay is needed.
 module Test.Network.UDP (runTests) where
 
-import Control.Concurrent (forkIO, threadDelay, newEmptyMVar, putMVar, takeMVar)
+import Control.Concurrent (forkIO, killThread, newEmptyMVar, putMVar, takeMVar)
 import Control.Exception (SomeException, catch, finally, try)
+import Control.Monad (void)
 import System.Timeout (timeout)
 import qualified Data.ByteString as BS
 import qualified Network.Socket as NS
 
 import Test.Util
 import UmbraVox.Network.Transport.UDP
-    ( udpConnect
+    ( UDPTransport
+    , udpConnect
     , udpListen
     , udpAccept
     )
@@ -45,6 +54,8 @@ runTests = do
         , testUDPLargePayload
         , testUDPMutePeerFails
         , testUDPRecvAfterClose
+        , testUDPRoundTripsInARow
+        , testUDPClosedPortIsFree
         ]
     let passed = length (filter id results)
         total  = length results
@@ -55,87 +66,99 @@ runTests = do
 testPort :: Int
 testPort = 19876
 
--- | Helper: run a test with a listener+client, cleanup sockets after.
-withUDPPair :: (NS.Socket -> IO Bool) -> IO Bool
-withUDPPair action = do
-    sock <- udpListen testPort
-    result <- action sock `finally` (NS.close sock `catch` \(_ :: SomeException) -> pure ())
-    pure result
+-- | Run one exchange: a server thread accepts on a fresh listening socket on
+-- @port@ and runs @serve@, then closes its transport (which closes the
+-- listening socket); the client side runs in this thread and returns what it
+-- received.  The server must finish within 10 s and its part must succeed;
+-- a late server is stopped.  Nothing means the exchange failed.
+exchange :: Int -> (UDPTransport -> IO ()) -> (UDPTransport -> IO a) -> IO (Maybe a)
+exchange port serve clientSide = do
+    listenSock <- udpListen port
+    done <- newEmptyMVar
+    tid <- forkIO $ do
+        r <- try (udpAccept listenSock)
+        ok <- case r of
+            Left (_ :: SomeException) -> do
+                NS.close listenSock `catch` \(_ :: SomeException) -> pure ()
+                pure False
+            Right server -> do
+                s <- try (serve server)
+                thClose server
+                pure (either (\(_ :: SomeException) -> False) (const True) s)
+        putMVar done ok
+    got <- finishesWithin 10000000 $ do
+        client <- udpConnect "127.0.0.1" port
+        clientSide client `finally` thClose client
+    served <- timeout 10000000 (takeMVar done)
+    case served of
+        -- the kill reaches the server thread's 'try'; it then closes its
+        -- socket itself, so this thread never closes a socket in use
+        Nothing -> killThread tid >> void (timeout 5000000 (takeMVar done))
+        Just _ -> pure ()
+    pure $ case (got, served) of
+        (Just (Right x), Just True) -> Just x
+        _ -> Nothing
+
+-- | Echo @n@ messages of @len@ bytes.
+echo :: Int -> Int -> UDPTransport -> IO ()
+echo n len server = mapM_ (const (thRecv server len >>= thSend server)) [1 .. n]
 
 -- | Test 1: send a message from client to server and back.
 testUDPLoopbackRoundTrip :: IO Bool
-testUDPLoopbackRoundTrip = withUDPPair $ \listenSock -> do
+testUDPLoopbackRoundTrip = do
     let msg = strToBS "hello udp"
-    -- Server: fork thread that blocks on udpAccept (waits for first datagram)
-    _ <- forkIO $ do
-        server <- udpAccept listenSock
-        payload <- thRecv server 9
-        thSend server payload
-        threadDelay 100000
-        thClose server
-    -- Give server time to reach udpAccept, then client sends (which unblocks it)
-    threadDelay 50000
-    client <- udpConnect "127.0.0.1" testPort
-    thSend client msg
-    reply <- thRecv client 9
-    thClose client
-    assertEq "UDP loopback round-trip" msg reply
+    r <- exchange testPort (echo 1 9) $ \client -> thSend client msg >> thRecv client 9
+    assertEq "UDP loopback round-trip" (Just msg) r
 
 -- | Test 2: verify exact bytes are preserved.
 testUDPExactBytes :: IO Bool
-testUDPExactBytes = withUDPPair $ \listenSock -> do
+testUDPExactBytes = do
     let msg = BS.pack [0x00, 0xFF, 0x80, 0x01, 0xFE, 0x7F]
-    _ <- forkIO $ do
-        server <- udpAccept listenSock
-        payload <- thRecv server (BS.length msg)
-        thSend server payload
-        threadDelay 100000
-        thClose server
-    threadDelay 50000
-    client <- udpConnect "127.0.0.1" testPort
-    thSend client msg
-    reply <- thRecv client (BS.length msg)
-    thClose client
-    assertEq "UDP exact bytes preserved" msg reply
+    r <- exchange testPort (echo 1 (BS.length msg)) $ \client ->
+        thSend client msg >> thRecv client (BS.length msg)
+    assertEq "UDP exact bytes preserved" (Just msg) r
 
 -- | Test 3: send multiple messages in sequence, verify ordering.
 testUDPMultipleMessages :: IO Bool
-testUDPMultipleMessages = withUDPPair $ \listenSock -> do
-    _ <- forkIO $ do
-        server <- udpAccept listenSock
-        let echoN 0 = pure ()
-            echoN n = do
-                payload <- thRecv server 4
-                thSend server payload
-                echoN (n - 1 :: Int)
-        echoN 5
-        threadDelay 100000
-        thClose server
-    threadDelay 50000
-    client <- udpConnect "127.0.0.1" testPort
+testUDPMultipleMessages = do
     let msgs = [ strToBS (show i ++ "msg") | i <- [1..5 :: Int] ]
-    let padded = [ BS.take 4 (m <> BS.replicate 4 0x20) | m <- msgs ]
-    mapM_ (thSend client) padded
-    replies <- mapM (\_ -> thRecv client 4) padded
-    thClose client
-    assertEq "UDP multiple messages in order" padded replies
+        padded = [ BS.take 4 (m <> BS.replicate 4 0x20) | m <- msgs ]
+    r <- exchange testPort (echo 5 4) $ \client -> do
+        mapM_ (thSend client) padded
+        mapM (\_ -> thRecv client 4) padded
+    assertEq "UDP multiple messages in order" (Just padded) r
 
 -- | Test 4: send a larger payload (1KB).
 testUDPLargePayload :: IO Bool
-testUDPLargePayload = withUDPPair $ \listenSock -> do
+testUDPLargePayload = do
     let msg = BS.replicate 1024 0xAB
-    _ <- forkIO $ do
-        server <- udpAccept listenSock
-        payload <- thRecv server 1024
-        thSend server payload
-        threadDelay 100000
-        thClose server
-    threadDelay 50000
-    client <- udpConnect "127.0.0.1" testPort
-    thSend client msg
-    reply <- thRecv client 1024
-    thClose client
-    assertEq "UDP large payload (1KB) round-trip" msg reply
+    r <- exchange testPort (echo 1 1024) $ \client -> thSend client msg >> thRecv client 1024
+    assertEq "UDP large payload (1KB) round-trip" (Just msg) r
+
+-- | Test 7: twenty exchanges on one port in a row, each with fresh sockets
+-- (descriptor numbers are reused from one to the next, the D5 condition).
+testUDPRoundTripsInARow :: IO Bool
+testUDPRoundTripsInARow = do
+    rs <- mapM (\i -> do
+        let msg = strToBS (show (1000 + i :: Int))
+        r <- exchange 19879 (echo 1 4) $ \client -> thSend client msg >> thRecv client 4
+        pure (r == Just msg)) [1 .. 20]
+    assertEq "UDP 20 round trips on one port in a row" 20 (length (filter id rs))
+
+-- | Test 8: 'thClose' returns with the socket closed: the port can be bound
+-- again at once by a socket without SO_REUSEADDR.
+testUDPClosedPortIsFree :: IO Bool
+testUDPClosedPortIsFree = do
+    r <- exchange 19880 (echo 1 2) $ \client -> thSend client (strToBS "hi") >> thRecv client 2
+    bound <- try $ do
+        addr : _ <- NS.getAddrInfo
+            (Just NS.defaultHints { NS.addrFlags = [NS.AI_PASSIVE], NS.addrSocketType = NS.Datagram
+                                  , NS.addrFamily = NS.AF_INET })
+            (Just "127.0.0.1") (Just "19880")
+        sock <- NS.openSocket addr
+        NS.bind sock (NS.addrAddress addr) `finally` NS.close sock
+    assertEq "UDP port free after thClose" (Just (strToBS "hi"), "bound" :: String)
+        (r, either (\(_ :: SomeException) -> "in use") (const "bound") bound)
 
 -- | Run an action in its own thread and wait for it here, at most @us@
 -- microseconds.  Nothing means it did not finish.

@@ -413,6 +413,15 @@ modular?"), then decided item by item from the agent's questions.
   user runs UmbraVOX.  Not chosen: a record signed by a project key pinned
   in the client (recommended); DNS bootstrap after the MVP.  Work item:
   TODO "DHT bootstrap from DNS TXT".
+- **DNS resolver: our own minimal client** (recommended option): a TXT-only
+  query over UDP to the nameservers of `/etc/resolv.conf`, a random ID and
+  port per query, the answer matched to the question, a strict bounded
+  parser, fail closed.  No new dependency.  Not chosen: glibc `res_query`
+  through a C adapter; the Haskell `dns` package (new dependency tree, image
+  rebuild).
+- **Domain: configured only** (recommended option):
+  `UMBRAVOX_DHT_BOOTSTRAP_DNS=<domain>`; without it nothing is queried.  Not
+  chosen: a project default domain.
 
 ## UVX-SEC-001 findings and T02 (DECIDED 2026-12-14)
 

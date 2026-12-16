@@ -1,3 +1,4 @@
+{-# LANGUAGE RankNTypes #-}
 -- SPDX-License-Identifier: Apache-2.0
 -- | UDP datagram transport with simple seq/ACK reliability layer.
 -- Each datagram has a 4-byte big-endian sequence prefix; ACKs echo
@@ -14,6 +15,14 @@
 --   pair).  And a send whose acknowledgement never came blocked forever:
 --   after the last retransmission nothing filled the signal it waited
 --   on, and the wait swallowed every exception.
+--   Third defect (2026-12-16): 'thClose' closed the socket while the
+--   receive loop was reading it; the descriptor number could then be
+--   reused by a new socket, and the old loop read (and dropped) that
+--   socket's datagrams.  In the required group the next round trip on a
+--   fresh pair can then wait for ever; this fits the stall seen twice
+--   in @udp-transport@ test 4 after the suites before it.
+--   Fix: the receive loop is the socket's only closer; 'thClose' stops
+--   it and waits until the socket is closed.
 -- Vulnerability: availability.  A peer that stops acknowledging hangs
 --   the sender for good; closed transports exhaust CPU.  In the test
 --   process this stalled @udp-transport@ and slowed every later suite
@@ -23,8 +32,11 @@
 --   has); a send waits for its acknowledgement with a bounded schedule
 --   in the caller's thread and throws when it is exhausted or the
 --   transport is closed.
+--   Third defect: the receive loop alone closes the socket.
 -- Verified: suite @udp-transport@ (round trips, a mute peer fails within
---   the bound, a read after close returns).
+--   the bound, a read after close returns; since 2026-12-16 also that
+--   'thClose' returns with the socket closed and the port free, and the
+--   round trips on one port in a row).
 --
 -- No shipped executable imports this module (MVP reachability); only the
 -- test suite does.
@@ -38,13 +50,16 @@ module UmbraVox.Network.Transport.UDP
     , udpAccept
     ) where
 
-import Control.Concurrent (forkIO, threadDelay)
-import Control.Concurrent.MVar (MVar, newMVar, modifyMVar)
+import Control.Concurrent
+    (ThreadId, forkIO, forkIOWithUnmask, killThread, myThreadId, threadDelay)
+import Control.Concurrent.MVar
+    (MVar, newEmptyMVar, newMVar, modifyMVar, putMVar, readMVar, tryPutMVar)
 import Control.Concurrent.STM
     ( STM, TVar, newTVarIO, readTVar, writeTVar, modifyTVar'
     , TMVar, newEmptyTMVar, putTMVar, takeTMVar
     , TQueue, newTQueueIO, writeTQueue, readTQueue, atomically, check, orElse )
-import Control.Exception (SomeException, catch, onException, try)
+import Control.Exception
+    (IOException, SomeException, catch, finally, mask_, onException, try)
 import Control.Monad (void)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
@@ -70,7 +85,9 @@ data UDPTransport = UDPTransport
     , utRecvBuf  :: !(TVar (Map Word32 ByteString))
     , utDelivery :: !(TQueue ByteString)
     , utReadBuf  :: !(MVar ByteString)
-    , utClosed   :: !(TVar Bool) }
+    , utClosed   :: !(TVar Bool)
+    , utLoop     :: !(MVar ThreadId)   -- ^ the receive loop, the socket's only closer
+    , utLoopDone :: !(MVar ()) }       -- ^ filled once the loop has closed the socket
 
 instance TransportHandle UDPTransport where
     thSend  = udpSend
@@ -85,7 +102,8 @@ newUDPTransport sock peer = do
         <$> newTVarIO 0 <*> newTVarIO Map.empty
         <*> newTVarIO 0 <*> newTVarIO Map.empty
         <*> newTQueueIO <*> newMVar BS.empty <*> newTVarIO False
-    void $ forkIO (recvLoop t)
+        <*> newEmptyMVar <*> newEmptyMVar
+    mask_ $ forkIOWithUnmask (recvLoop t) >>= putMVar (utLoop t)
     pure t
 
 -- | Connect to a remote UDP endpoint.
@@ -171,24 +189,33 @@ data SendOutcome = Acked | Closed | Expired
 -- Receiving --------------------------------------------------------------
 
 -- | Receive until the transport is closed or its socket is gone; then
--- wake a reader blocked in 'thRecv' (an empty chunk ends its read).  A
+-- close the socket and wake a reader blocked in 'thRecv' (an empty chunk
+-- ends its read).  This thread is the only one that closes the socket:
+-- closing it under a thread that is reading it is unsafe (the network
+-- library's 'NS.close' documentation), because the descriptor number can
+-- be reused by a new socket that the old reader then reads (D5, 2026-12-16).
+-- 'udpClose' stops this thread with 'killThread' and waits for it.  A
 -- receive error on an open socket (for example ECONNREFUSED after an ICMP
 -- port-unreachable on a connected socket) is not fatal.
-recvLoop :: UDPTransport -> IO ()
-recvLoop t = loop
+recvLoop :: UDPTransport -> (forall a. IO a -> IO a) -> IO ()
+recvLoop t unmask = unmask loop `finally` shut
   where
     loop = do
         r <- try (NSB.recv (utSocket t) maxDatagram)
         closed <- atomically (readTVar (utClosed t))
         gone <- socketGone (utSocket t)
         if closed || gone
-            then atomically (writeTQueue (utDelivery t) BS.empty)
+            then pure ()
             else do
                 case r of
                     Right dg | not (BS.null dg) -> handleDatagram t dg
                     Right _ -> pure ()
-                    Left (_ :: SomeException) -> pure ()
+                    Left (_ :: IOException) -> pure ()
                 loop
+    shut = do
+        NS.close (utSocket t) `catch` \(_ :: SomeException) -> pure ()
+        atomically (writeTQueue (utDelivery t) BS.empty)
+        void (tryPutMVar (utLoopDone t) ())
 
 -- | True once the socket has been closed (the network library sets its
 -- descriptor to -1).
@@ -261,10 +288,18 @@ udpRecv t n = modifyMVar (utReadBuf t) $ \buf ->
 
 -- Close ------------------------------------------------------------------
 
+-- | Close the transport: mark it closed, stop the receive loop and wait
+-- until the loop has closed the socket, so the port and the descriptor are
+-- free when this returns.  Idempotent.  (It used to close the socket under
+-- the running loop; see 'recvLoop'.)
 udpClose :: UDPTransport -> IO ()
 udpClose t = do
     atomically $ writeTVar (utClosed t) True
-    NS.close (utSocket t) `catch` \(_ :: SomeException) -> pure ()
+    loopTid <- readMVar (utLoop t)
+    self <- myThreadId
+    if self == loopTid
+        then pure ()   -- called from inside the loop: it closes on exit
+        else killThread loopTid >> readMVar (utLoopDone t)
 
 -- Sequence number encoding (big-endian Word32) ---------------------------
 

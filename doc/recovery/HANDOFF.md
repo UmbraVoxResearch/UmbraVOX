@@ -8,7 +8,7 @@ documents it points to. It is a map, not evidence: evidence lives in
 `doc/recovery/MVP-IMPLEMENTATION-STATUS.md`, `doc/TODO.txt`,
 `doc/assurance-matrix.md` and the commit messages.
 
-Last updated: 2026-12-16 01:05 (this file's commit).
+Last updated: 2026-12-16 01:35 (this file's commit).
 
 ## 0. Read first, in this order
 
@@ -86,37 +86,49 @@ Done today (see `MVP-IMPLEMENTATION-STATUS.md` for evidence):
 - **Owner decision, F\* gate scope:** post-MVP modules (`Spec.VRF`) stay in
   the gate and are reported, but do not count for the MVP.
   Implementation is open.
-- **D5 after the UDP fix (fc3f375d):** `udp-transport` still stalls when
-  it runs after the 24 suites before it (two group runs), never alone. Its
-  first three tests pass, and the fourth waits for a reply that never
-  comes. A watchdog run dumped the OS threads: all idle on futexes.
+- **D5, third defect, fixed (this commit):** `thClose` and the UDP tests
+  closed a socket while its receive loop still read it. The descriptor
+  number is reused by the next socket, whose datagrams the old loop can
+  take. The receive loop is now the socket's only closer.
+  - Seen as: `udp-transport` stalled after the 24 suites before it (two
+    group runs, never alone).
+  - The bisection (five chosen lists in one process) found no stall, but
+    every run printed the race's uncaught server-send failures.
+  - Verified in the VM: `udp-transport` 25 times in one process, 8/8 each,
+    no uncaught exception; a mixed list passed. The race depends on
+    timing, so there is no deterministic fault control.
+  - D5 closes after three clean `./uv test required` runs.
 - **Owner decisions 2026-12-16** (`OWNER-DECISIONS.md` "Test shards, suite
   scope and DNS bootstrap"):
   - `./uv test` runs the required group as shards;
   - 18 suites are post-MVP: run and reported, not counted for the MVP;
-  - DHT bootstrap from a plain DNS TXT record goes into the MVP, with the
-    eclipse risk accepted.
+  - DHT bootstrap from a plain DNS TXT record, in the MVP, with the eclipse
+    risk accepted; our own minimal resolver; the domain is configured only.
 
-In progress, **not committed** (host checks only: Go tests, lint, format,
-license):
+In progress, **not committed** (`./uv build` clean, 0 warnings; test build
+0 warnings; the new suites pass in the VM):
 
 - **Shards:**
   - `test/shards.txt`: 11 mvp shards and 2 post-mvp shards, covering the
-    157 suites once each;
+    158 required suites once each;
   - `test/Test/Shards.hs`; `scripts/test-shards.sh`;
   - `tools/cmd/umbravox-vm/cmd_test_shards.go` with its tests;
   - `cmd_buildtest.go`: the default `./uv test` is the sharded run, and
     `required` is the one-process lane;
-  - `test/Main.hs`: `list-shards`, `check-shards`, `shard:<name>`;
+  - `test/Main.hs`: `list-shards`, `check-shards` (passes in the VM),
+    `shard:<name>`, `suites:a,b,c`, and the stuck-thread report on a suite
+    timeout;
+  - docs: AGENTS.md testing, TEST-LEVELS L0, BUILD-PATHS;
   - the `vm-init` test fixture fixed (it looked for the cc-options line as
     it was before M36E.3).
-- **Diagnostics in `test/Main.hs`:**
-  - `suites:a,b,c` runs a chosen list in one process;
-  - on a suite timeout, the harness prints the stuck thread's status and
-    a count of all threads by status.
-- **Running:** a bisection (`.t09-scratch/bisect.sh`; logs in
-  `build/test-tmp/bisect1/`): udp alone, after the 24 suites before it,
-  after each half, and after the two transport suites only.
+- **DHT bootstrap from DNS TXT:**
+  - `src/UmbraVox/Network/DHT/DNSBootstrap.hs`, wired through
+    `cfgDHTBootstrapDNS` (`UMBRAVOX_DHT_BOOTSTRAP_DNS`) into
+    `startDHTParticipation`; QUICKSTART row;
+  - suite `dht-dns-bootstrap`: 11/11 in the VM.
+- **Running:** the first sharded `./uv test`, alone, started 2026-12-16
+  about 01:30 UTC (logs: `build/test-tmp/shards1/`). Its per-shard times
+  set the deadlines; then commit the shard and DNS work.
 
 In progress, **not committed**:
 
@@ -146,16 +158,12 @@ In progress, **not committed**:
 
 ## 3. Next, in order
 
-1. **D5** (the open blocker of a green `./uv test`):
-   - The UDP spin and hang were fixed 2026-12-15 (fc3f375d).
-   - The remaining stall is under bisection (TODO "D5 after the UDP fix").
-     Find the earlier suite that matters, then the cause; fix it.
-   - Three clean group runs (`./uv test required`) close D5.
-   - Never raise the 600 s bound or change RTS options for it.
-2. **Shards** (decided): `./uv build`, then a sharded `./uv test` in the VM.
-   Set the deadlines from measured times; commit; document in AGENTS.md and
-   TEST-LEVELS.
-3. **DHT bootstrap from DNS TXT** (decided; MVP; TODO item).
+1. **The sharded run** (running): read its table; set each shard's
+   deadline from its measured time (about twice it); commit the shards and
+   the DNS bootstrap with the measurements.
+2. **D5:** three clean `./uv test required` runs, alone (180 min each).
+   Never raise the 600 s bound or change RTS options for it.
+3. **`./uv check`** on the committed tree.
 4. **F\* gate scope:** the post-MVP list in `UmbraVox.Tools.FStarVerify`,
    the separated report and the AT-02 row (TODO "F* gate scope").
 5. **M36E.0:** `Spec.Ed25519` through the gate, alone, with the
