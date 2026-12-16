@@ -368,6 +368,52 @@ owner chose the second:
   `UmbraVox.Tools.FStarVerify`, the gate's report separating the two, the
   AT-02 row.
 
+## Test shards, suite scope and DNS bootstrap (DECIDED 2026-12-16)
+
+Asked by the owner ("does it make sense to make the testing more
+modular?"), then decided item by item from the agent's questions.
+
+- **Sharded `./uv test`.**  The required group runs as shards
+  (`test/shards.txt`), each its own test process with its own deadline;
+  `./uv test` reports every shard as passed, failed, timed out or not run,
+  and anything but passed is a failure.  The test binary refuses the shard
+  file unless it covers the required group exactly once.  The whole group
+  in one process stays available as `./uv test required` (the lane of
+  finding D5).  The D5 diagnosis comes first, so that isolation is not
+  taken for its fix.
+- **Post-MVP suites** (run and reported every time; a failure stays a
+  failure, but does not count toward MVP acceptance), each the
+  recommended option:
+  - `vrf` (T14);
+  - `sender-keys`, `sender-keys-edge`, `protocol-group`, `group-session`,
+    `chat-groups` (live groups, S1);
+  - `rendezvous`, `rendezvous-client` (S2);
+  - `peer-exchange` (PEX is excluded from the MVP: it hands the addresses
+    of known peers to contacts; the DHT bootstraps without it);
+  - `signal-wire-compat`, `signal-compat`, `bridge-signal-registration`,
+    `bridge-umbraclaw` (external bridges are excluded);
+  - `export` (D03, no portable export); `ratchet-persist` (D04, no session
+    persistence);
+  - `storage-encryption`, `anthony` (the persistent message store: linked
+    into the MVP executable, but the strict profile switches it off and
+    `mvp-gate` fails if it is compiled in; the identity store uses neither);
+  - `dandelion` (no MVP client path reaches Dandelion++; R4b).
+- **Stay MVP:** `chat-outbound-queue` (owner's choice, without a usage
+  check), `presence-sync` (its DHT half is MVP evidence), `signal-session`
+  (the core session state), and every security regression suite
+  (`regression*`, `m11-*`, `mcdc`, `audit-*`), whatever feature it touches.
+- **DHT bootstrap from a domain record, in the MVP, as a plain TXT record**
+  (part of T03; the owner's choice over the recommended signed record).
+  Today bootstrap nodes come only from `UMBRAVOX_DHT_BOOTSTRAP`; the DNS
+  source in `Network/Discovery.hs` is a stub.  The record lists
+  `host:port#key` entries.  Accepted with the choice: the Noise IK key in
+  each entry stops impersonation of a listed node, but an answer that is
+  spoofed or altered in transit can point a new node at attacker-run nodes
+  (an eclipse of that node), and the lookup tells the resolver that the
+  user runs UmbraVOX.  Not chosen: a record signed by a project key pinned
+  in the client (recommended); DNS bootstrap after the MVP.  Work item:
+  TODO "DHT bootstrap from DNS TXT".
+
 ## UVX-SEC-001 findings and T02 (DECIDED 2026-12-14)
 
 | ID | Status | Binding direction |

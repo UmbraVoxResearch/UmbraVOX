@@ -8,7 +8,7 @@ documents it points to. It is a map, not evidence: evidence lives in
 `doc/recovery/MVP-IMPLEMENTATION-STATUS.md`, `doc/TODO.txt`,
 `doc/assurance-matrix.md` and the commit messages.
 
-Last updated: 2026-12-15 23:50 (this file's commit).
+Last updated: 2026-12-16 01:05 (this file's commit).
 
 ## 0. Read first, in this order
 
@@ -16,7 +16,8 @@ Last updated: 2026-12-15 23:50 (this file's commit).
    one VM job per checkout; a second job runs in a second worktree).
 2. `doc/SECURE-MVP.md` and `doc/recovery/OWNER-DECISIONS.md`: what is
    approved. The decisions of 2026-12-15 are D06-C, S1/S2, T13, T14, T15,
-   "M36E.2a, process dumpability, VM scheduling" and "F* gate scope".
+   "M36E.2a, process dumpability, VM scheduling" and "F* gate scope"; of
+   2026-12-16, "Test shards, suite scope and DNS bootstrap".
 3. `doc/TODO.txt`, the open items of the first 360 lines (MVP work).
 4. `doc/recovery/MVP-09-ACCEPTANCE-REGISTER.md` (AT-01 to AT-16) and
    `doc/recovery/EXECUTION-AND-ACCEPTANCE.md` (acceptance matrix).
@@ -85,14 +86,37 @@ Done today (see `MVP-IMPLEMENTATION-STATUS.md` for evidence):
 - **Owner decision, F\* gate scope:** post-MVP modules (`Spec.VRF`) stay in
   the gate and are reported, but do not count for the MVP.
   Implementation is open.
-- **Owner question, pending:** "does it make sense to make the testing more
-  modular?"
-  - Agent proposal (TODO, full-test item): `required` runs as shards, one
-    test process each, with a passed / failed / not-run table; suites are
-    tagged MVP or post-MVP (the list goes to the owner); a whole-group lane
-    is kept for D5.
-  - The D5 diagnosis comes before the switch.
-  - Wait for the owner's answer before changing the gate.
+- **D5 after the UDP fix (fc3f375d):** `udp-transport` still stalls when
+  it runs after the 24 suites before it (two group runs), never alone. Its
+  first three tests pass, and the fourth waits for a reply that never
+  comes. A watchdog run dumped the OS threads: all idle on futexes.
+- **Owner decisions 2026-12-16** (`OWNER-DECISIONS.md` "Test shards, suite
+  scope and DNS bootstrap"):
+  - `./uv test` runs the required group as shards;
+  - 18 suites are post-MVP: run and reported, not counted for the MVP;
+  - DHT bootstrap from a plain DNS TXT record goes into the MVP, with the
+    eclipse risk accepted.
+
+In progress, **not committed** (host checks only: Go tests, lint, format,
+license):
+
+- **Shards:**
+  - `test/shards.txt`: 11 mvp shards and 2 post-mvp shards, covering the
+    157 suites once each;
+  - `test/Test/Shards.hs`; `scripts/test-shards.sh`;
+  - `tools/cmd/umbravox-vm/cmd_test_shards.go` with its tests;
+  - `cmd_buildtest.go`: the default `./uv test` is the sharded run, and
+    `required` is the one-process lane;
+  - `test/Main.hs`: `list-shards`, `check-shards`, `shard:<name>`;
+  - the `vm-init` test fixture fixed (it looked for the cc-options line as
+    it was before M36E.3).
+- **Diagnostics in `test/Main.hs`:**
+  - `suites:a,b,c` runs a chosen list in one process;
+  - on a suite timeout, the harness prints the stuck thread's status and
+    a count of all threads by status.
+- **Running:** a bisection (`.t09-scratch/bisect.sh`; logs in
+  `build/test-tmp/bisect1/`): udp alone, after the 24 suites before it,
+  after each half, and after the two transport suites only.
 
 In progress, **not committed**:
 
@@ -122,39 +146,32 @@ In progress, **not committed**:
 
 ## 3. Next, in order
 
-1. **D5: confirm the fix** (the open blocker of a green `./uv test`).
-   - Cause found and fixed 2026-12-15 (TODO, full-test item): the UDP
-     transport's receive loop spun after close, and an unacknowledged
-     send blocked forever. Separately, two TCP suites connected 50 ms after
-     starting their server, a race that a loaded VM lost.
-   - A run of the whole `required` group, alone, was started 2026-12-15
-     about 23:45 UTC with the fix (logs in `build/test-tmp/full3/`; recipe:
-     "full run of the required group with timing" in section 4).
-   - Three clean group runs close D5. If a suite still stalls, use the
-     eventlog recipe of `HANDOFF-2026-12-14.md` section 5 on the first
-     stalled suite.
+1. **D5** (the open blocker of a green `./uv test`):
+   - The UDP spin and hang were fixed 2026-12-15 (fc3f375d).
+   - The remaining stall is under bisection (TODO "D5 after the UDP fix").
+     Find the earlier suite that matters, then the cause; fix it.
+   - Three clean group runs (`./uv test required`) close D5.
    - Never raise the 600 s bound or change RTS options for it.
-2. **The owner's answer on modular testing.**
-   - If yes: implement the shards and the per-shard report, and send the
-     MVP/post-MVP suite list for approval.
-   - Separately, the 45 min deadline of `./uv test` is a gate parameter
-     and is the owner's to change.
-3. **F\* gate scope:** the post-MVP list in `UmbraVox.Tools.FStarVerify`,
+2. **Shards** (decided): `./uv build`, then a sharded `./uv test` in the VM.
+   Set the deadlines from measured times; commit; document in AGENTS.md and
+   TEST-LEVELS.
+3. **DHT bootstrap from DNS TXT** (decided; MVP; TODO item).
+4. **F\* gate scope:** the post-MVP list in `UmbraVox.Tools.FStarVerify`,
    the separated report and the AT-02 row (TODO "F* gate scope").
-4. **M36E.0:** `Spec.Ed25519` through the gate, alone, with the
+5. **M36E.0:** `Spec.Ed25519` through the gate, alone, with the
    `encode_point` change; then `Spec.StealthAddress`. `Spec.VRF` follows,
    but as post-MVP.
-5. **Spec.SHA256KAT:** run the diagnostic (section 4); repair the slow
+6. **Spec.SHA256KAT:** run the diagnostic (section 4); repair the slow
    piece without changing any statement; then the gate alone.
-6. **The rest of the gate:** `Spec.HMAC` and `Spec.HKDF`, each alone; then
+7. **The rest of the gate:** `Spec.HMAC` and `Spec.HKDF`, each alone; then
    `Spec.ChaCha20`, `Spec.ChaChaPoly` and `Spec.Ed25519Extended`.
-7. **MVP-09 adversarial integration on built clients:** AT-05 LAN, AT-06
+8. **MVP-09 adversarial integration on built clients:** AT-05 LAN, AT-06
    manual endpoint, AT-07 NAT/relay, AT-13 multi-node DHT, AT-16
    journeys.
-8. **Release packaging** (`./uv release secure-mvp`, blocked by design until
+9. **Release packaging** (`./uv release secure-mvp`, blocked by design until
    its gates pass). Then the installed-package AT-10 probe and AT-11 (two
    reproducible builds, a signed manifest, SBOM and NOTICE).
-9. **Smaller items:**
+10. **Smaller items:**
    - the installed-client guide (MVP-07, with the T15 passphrase text);
    - PcapVerify's entropy measure (TODO M40.71b);
    - the warning check for the builds of `./uv test`, `check` and `verify`.

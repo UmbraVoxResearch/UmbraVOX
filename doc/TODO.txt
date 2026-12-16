@@ -416,14 +416,30 @@ M36E.MVP — before the production MVP (blocks R3)
        [ ] the required group does not finish inside the 45 min deadline of ./uv test
            even without stalls (run 1 reached suite 106 of 160); the deadline is
            a gate parameter, owner's to change
-       [ ] PROPOSED (agent, 2026-12-15; owner asked "does it make sense to make the
-           testing more modular?", answer pending): run `required` as shards (the existing
-           groups core-crypto, core-network, core-chat, core-tui, core-tools, secure-mvp,
-           tcp, fault, recovery, integrity), one test process each with its own deadline,
-           ./uv test reporting each shard passed / failed / not run (not run = failure);
-           tag suites MVP or post-MVP (post-MVP still run and reported, not counted for
-           MVP acceptance; list for owner approval); keep a whole-group lane for D5, and
-           do the D5 diagnosis before the switch so that isolation is not taken for a fix
+       [ ] Sharded ./uv test (owner decision 2026-12-16, OWNER-DECISIONS.md "Test shards,
+           suite scope and DNS bootstrap"): written 2026-12-16, host checks only (Go tests,
+           lint): test/shards.txt (11 mvp shards, 2 post-mvp shards; 157 suites once each;
+           mvp-gate, mvp-scope and identity-startup ran twice in `required` and now once),
+           Test.Shards (parser, coverage check), test binary list-shards / check-shards /
+           shard:<name>, scripts/test-shards.sh (each shard its own process under
+           timeout), ./uv test reporting passed / failed / timed out / not run per shard,
+           results tied to a per-run nonce; ./uv test required keeps the one-process lane.
+           Open: run it in the VM; set the shard deadlines from measured times (1200 s
+           placeholders); docs (AGENTS.md testing, TEST-LEVELS)
+       [ ] D5 after the UDP fix (2026-12-16): the required group still stalls in
+           udp-transport when it runs after the 24 suites before it (twice), never alone.
+           Watchdog run: tests 1-3 pass; test 4 waits for a reply that never comes; two
+           server-side sends failed after their 3.2 s bound (reading, not shown: a
+           teardown race, the test closes the shared socket while its server thread still
+           waits for the last ACK); all OS threads idle on futexes, one in recvmsg.  Next:
+           bisect which earlier suite matters (a custom suite list in one process), and
+           print the stuck thread's status when the harness abandons it
+  [ ] DHT bootstrap from DNS TXT (owner decision 2026-12-16, part of T03; MVP): a TXT
+       record lists host:port#key bootstrap entries; resolver, parser, merge with
+       UMBRAVOX_DHT_BOOTSTRAP, tests (malformed, oversize, duplicate, key mismatch refused by
+       Noise IK).  Plain record by the owner's choice; the eclipse risk of a spoofed answer
+       is documented in the decision.  The stub Network.Discovery.discoverDNS (chat peers,
+       returns nothing) is a separate item
   [ ] F* gate findings 2026-12-15 (SHA group run, then HMAC):
        [x] Spec.SHA256 PASSES in the gate (fstar-verify, wt2 dev VM, 2026-12-15, 179 s, alone)
            after proof repairs with every statement unchanged: the round constants and zero
