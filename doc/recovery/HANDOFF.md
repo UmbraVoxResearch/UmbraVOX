@@ -8,7 +8,7 @@ documents it points to. It is a map, not evidence: evidence lives in
 `doc/recovery/MVP-IMPLEMENTATION-STATUS.md`, `doc/TODO.txt`,
 `doc/assurance-matrix.md` and the commit messages.
 
-Last updated: 2026-12-16 03:35 (this file's commit).
+Last updated: 2026-12-16 05:12 (this file's commit).
 
 ## 0. Read first, in this order
 
@@ -134,23 +134,30 @@ Done today (see `MVP-IMPLEMENTATION-STATUS.md` for evidence):
   summary) and the harness diagnostics (`suites:a,b,c`, stuck-thread
   report).
 
-In progress, **not committed**:
+In progress:
 
-- `test/evidence/formal-proofs/fstar/Spec.Ed25519.fst` (M36E.0):
+- `test/evidence/formal-proofs/fstar/Spec.Ed25519.fst` (M36E.0) is
+  **committed but does not pass the gate yet** (it did not pass before
+  either: Error 19 at line 25):
   - `prime` and `group_order` are literals, with `prime_value`/
-    `group_order_value` lemmas (the old `normalize_term` form failed its
-    own `pos` refinement, Error 19 at line 25).
+    `group_order_value` lemmas.
   - `decode_point` refuses x = 0 with the sign bit set; its dead
-    `u % prime = 0` branch is removed.
-  - The comment near `encode_decode_round_trip` is corrected.
-  - New, never run: `encode_point` is under `--fuel 0 --ifuel 0
-    --z3rlimit 300` with `lemma_div_lt_nat yn 255 248` and
-    `small_mod (yn / pow2 248) 256`, the way `encode_y_canonical` proves the
-    same facts.
-  - Last diagnostic, before this proof change: every declaration up to
-    `encode_le_32` passes, and `encode_point` was still running after
-    2700 s.
-  - If the edit is lost, re-apply it from this description.
+    `u % prime = 0` branch is removed; the comment near
+    `encode_decode_round_trip` is corrected.
+  - `encode_point` is under `--fuel 0 --ifuel 0 --z3rlimit 300` with
+    `lemma_div_lt_nat` and `small_mod`: it now passes.
+  - Gate run 2026-12-16 03:34-04:35 UTC (alone): `[TIMEOUT]` at 3600 s,
+    listed under "MVP modules" (the new summary lines work). Every query up
+    to `pow_mod_equiv` (line 768) succeeded; then no query: `fmul_inverse`
+    stated FLT with the literal `prime` and called `fermat` where
+    `fermat_alt` is the needed lemma. Now `fermat_inverse` proves it for a
+    variable prime and is applied to `prime`: both check in under 100 ms
+    (diagnostic `.t09-scratch/ed-diag.sh`, `--timing --query_stats`, log
+    `build/vm-output/ed-diag/fstar.log`, copied to
+    `build/test-tmp/ed-diag1/`).
+  - Next stall in the same diagnostic: after `point_double_is_add`'s first
+    query (line 1436, at 04:45 UTC), no query for 25+ min; its body
+    (`--fuel 0 --ifuel 0 --z3rlimit 800`) is the next piece to examine.
 - **Spec.SHA256KAT diagnostic** (scratch, ready, not run): six one-line
   modules time `assert_norm` on pieces of `Spec.SHA256` (one
   `UInt32.rotate_right`, `ssig0`, `pad`, the schedule of the "abc" block,

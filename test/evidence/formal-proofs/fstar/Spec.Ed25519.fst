@@ -22,13 +22,24 @@ open FStar.Mul
 
 (** The prime p = 2^255 - 19 defining the field GF(p) for Ed25519.
     This is the same prime as Curve25519 (RFC 7748). *)
-let prime : pos = normalize_term (pow2 255 - 19)
+(* Written as a literal (TODO M36E.0, F* gate 2026-12-15): the previous
+   form normalize_term (pow2 255 - 19) failed its own refinement in the
+   gate (Error 19, "Expected type pos": Z3 does not see the normalised
+   value).  prime_value below proves the literal equals 2^255 - 19. *)
+let prime : pos = 57896044618658097711785492504343953926634992332820282019728792003956564819949
+
+val prime_value : unit -> Lemma (prime == pow2 255 - 19)
+let prime_value () = assert_norm (prime == pow2 255 - 19)
 
 (** The group order L = 2^252 + 27742317777372353535851937790883648493.
     This is the order of the basepoint B on the Ed25519 curve.
     [L]B = O (the identity point). *)
-let group_order : pos =
-  normalize_term (pow2 252 + 27742317777372353535851937790883648493)
+let group_order : pos = 7237005577332262213973186563042994240857116359379907606001950938285454250989
+
+val group_order_value : unit
+  -> Lemma (group_order == pow2 252 + 27742317777372353535851937790883648493)
+let group_order_value () =
+  assert_norm (group_order == pow2 252 + 27742317777372353535851937790883648493)
 
 (** -------------------------------------------------------------------- **)
 (** Field element type                                                    **)
@@ -315,6 +326,10 @@ let encode_le_32 (v : nat) : (s:seq UInt8.t{Seq.length s = 32}) =
     2. Encode yn as 32 bytes little-endian
     3. Set bit 255 (bit 7 of byte 31) to the low bit of xn *)
 val encode_point : ext_point -> Tot (s:seq UInt8.t{Seq.length s = 32})
+(* fuel 0 / ifuel 0, as encode_y_canonical below, which proves the same
+   facts (TODO M36E.0: at the default fuel 4 / ifuel 2 the body did not
+   finish in 2700 s). *)
+#push-options "--fuel 0 --ifuel 0 --z3rlimit 300"
 let encode_point (pt : ext_point) : (s:seq UInt8.t{Seq.length s = 32}) =
   let (x, y, z, _t) = pt in
   let zi = finv z in
@@ -332,7 +347,12 @@ let encode_point (pt : ext_point) : (s:seq UInt8.t{Seq.length s = 32}) =
      we have yn / 2^248 < 128, so last_byte < 128. *)
   assert (last_byte = (yn / pow2 (8 * 31)) % 256);
   assert_norm (pow2 (8 * 31) = pow2 248);
+  (* Derived by lemma rather than left to Z3's nonlinear arithmetic over an
+     uninterpreted pow2 (TODO M36E.0: the body did not finish in 2700 s). *)
+  FStar.Math.Lemmas.lemma_div_lt_nat yn 255 248;
+  assert_norm (pow2 (255 - 248) = 128);
   assert (yn / pow2 248 < 128);
+  FStar.Math.Lemmas.small_mod (yn / pow2 248) 256;
   assert (last_byte < 128);
   assert (sign_bit = 0 \/ sign_bit = 0x80);
   assert_norm (pow2 8 = 256);
@@ -341,6 +361,7 @@ let encode_point (pt : ext_point) : (s:seq UInt8.t{Seq.length s = 32}) =
   assert (Seq.length (Seq.slice encoded 0 31) = 31);
   assert (Seq.length (Seq.create 1 last_byte') = 1);
   Seq.append (Seq.slice encoded 0 31) (Seq.create 1 last_byte')
+#pop-options
 
 (** -------------------------------------------------------------------- **)
 (** Point decoding per RFC 8032 Section 5.1.3                             **)
@@ -352,7 +373,8 @@ let encode_point (pt : ext_point) : (s:seq UInt8.t{Seq.length s = 32}) =
     3. If y >= p, reject
     4. Compute u = y^2 - 1, v = d*y^2 + 1
     5. Recover x via x = (u*v^3) * (u*v^7)^((p-5)/8) mod p
-    6. Adjust x sign to match the sign bit
+    6. If x = 0 and the sign bit is set, reject (RFC 8032 5.1.3 step 4)
+    7. Adjust x sign to match the sign bit
     Returns None if decoding fails. *)
 type decode_result = option ext_point
 
@@ -377,20 +399,25 @@ let decode_point (bs : seq UInt8.t{Seq.length bs = 32}) : decode_result =
     let uv7 = fmul u v7 in
     let x   = fmul (fmul u v3) (pow_mod uv7 ((prime - 5) / 8)) in
     let vx2 = fmul v (fsqr x) in
+    (* RFC 8032 5.1.3 step 4: x = 0 with the sign bit set fails decoding
+       (TODO M36E.0).  The root is 0 exactly when u = 0, and then
+       vx2 = 0 = u, so the check belongs in the first branch; it is kept in
+       the second for symmetry (x' = 0 there only if x = 0). *)
     if vx2 = u % prime then
-      let x_final : felem =
-        if (x % 2 = 1) <> x_sign then (prime - x) % prime else x
-      in
-      Some (x_final, y_fe, 1, fmul x_final y_fe)
+      if x = 0 && x_sign then None
+      else
+        let x_final : felem =
+          if (x % 2 = 1) <> x_sign then (prime - x) % prime else x
+        in
+        Some (x_final, y_fe, 1, fmul x_final y_fe)
     else if vx2 = (prime - u) % prime then
       let x' = fmul x sqrt_m1 in
-      let x_final : felem =
-        if (x' % 2 = 1) <> x_sign then (prime - x') % prime else x'
-      in
-      Some (x_final, y_fe, 1, fmul x_final y_fe)
-    else if u % prime = 0 then
-      if x_sign then None
-      else Some (0, y_fe, 1, 0)
+      if x' = 0 && x_sign then None
+      else
+        let x_final : felem =
+          if (x' % 2 = 1) <> x_sign then (prime - x') % prime else x'
+        in
+        Some (x_final, y_fe, 1, fmul x_final y_fe)
     else None
 
 (** -------------------------------------------------------------------- **)
@@ -753,8 +780,25 @@ let rec pow_mod_equiv base exp =
     Proof chain:
     1. pow_mod_equiv: pow_mod a (p-2) == pow a (p-2) % p
     2. lemma_mod_mul_distr_r: (a * (pow a (p-2) % p)) % p == (a * pow a (p-2)) % p
-    3. pow definition: a * pow a (p-2) == pow a (p-1)
-    4. fermat (FLT): pow a (p-1) % p == 1 *)
+    3. fermat_inverse (below, for any prime p): (a * pow a (p-2)) % p == 1,
+       from the definition of pow and fermat_alt (FLT: pow a (p-1) % p == 1).
+
+    TODO M36E.0 (F* gate 2026-12-16): the earlier body stated step 3 with
+    prime itself; prime is now a literal, and the declaration did not
+    finish in the gate's 3600 s with no Z3 query issued (the last query of
+    the module, pow_mod_equiv, succeeded; nothing after it).  It also
+    called FStar.Math.Fermat.fermat, which proves pow a p % p == a % p, not
+    the needed pow a (p-1) % p == 1 (that is fermat_alt).  The step is now
+    proved once for a variable p and applied to prime. *)
+val fermat_inverse : p:int{FStar.Math.Euclid.is_prime p} -> a:int{0 < a /\ a < p}
+  -> Lemma ((a * FStar.Math.Fermat.pow a (p - 2)) % p == 1)
+#push-options "--fuel 1 --ifuel 0 --z3rlimit 100"
+let fermat_inverse p a =
+  assert (a * FStar.Math.Fermat.pow a (p - 2) == FStar.Math.Fermat.pow a (p - 1));
+  FStar.Math.Lemmas.small_mod a p;
+  FStar.Math.Fermat.fermat_alt p a
+#pop-options
+
 val fmul_inverse : a:felem{a <> 0} -> Lemma (fmul a (finv a) == 1)
 #push-options "--fuel 1 --ifuel 0 --z3rlimit 300"
 let fmul_inverse a =
@@ -763,11 +807,8 @@ let fmul_inverse a =
   (* (a * pow_mod a (prime-2)) % prime == (a * (pow a (prime-2) % prime)) % prime
                                        == (a * pow a (prime-2)) % prime *)
   FStar.Math.Lemmas.lemma_mod_mul_distr_r a (FStar.Math.Fermat.pow a (prime - 2)) prime;
-  (* a * pow a (prime-2) == pow a (prime-1) by definition of pow *)
-  assert (a * FStar.Math.Fermat.pow a (prime - 2) == FStar.Math.Fermat.pow a (prime - 1));
-  (* Fermat's Little Theorem: pow a (prime-1) % prime == 1 *)
   prime_is_prime ();
-  FStar.Math.Fermat.fermat prime a
+  fermat_inverse prime a
 #pop-options
 
 (** -------------------------------------------------------------------- **)
@@ -2371,8 +2412,9 @@ let point_add_congruence_left q p1 p2 =
       sign_bit_consistency (PROVED)}
 
     PRECONDITION: requires on_curve_ext == true.
-    The theorem is false for off-curve points: e.g., pt=(3,1,1,3) passes
-    encode_point but fails decode_point when x=0 and sign bit is set.
+    For an on-curve point with xn = 0 the encoded sign bit is 0, so the
+    RFC 8032 refusal of "x = 0 with the sign bit set" in decode_point
+    (TODO M36E.0) never applies to an encoding produced by encode_point.
 
     Sub-lemmas are proved inline below; the decomposed lemmas and final
     theorem follow in the "Encode/decode round-trip decomposition" section. *)

@@ -201,7 +201,16 @@ M36E.MVP — before the production MVP (blocks R3)
            refinement (Error 19, line 25). Draft (uncommitted, HANDOFF.md): literals plus
            prime_value/group_order_value lemmas; then every declaration to encode_le_32
            passes and the body of encode_point (never reached before) is still being checked
-           after 2700 s at rlimit 300; under investigation
+           after 2700 s at rlimit 300.  Gate run 2026-12-16 (alone, with encode_point at
+           fuel 0 and the lemma_div_lt_nat / small_mod steps): [TIMEOUT] at 3600 s, but
+           every query to pow_mod_equiv (line 768) succeeded, encode_point included; after
+           it no query at all: fmul_inverse, which stated FLT with prime itself (now a
+           literal, so pow a (prime - 2) has a concrete exponent) and called
+           FStar.Math.Fermat.fermat (pow a p % p == a % p) where fermat_alt
+           (pow a (p-1) % p == 1) is the needed lemma.  Fixed (committed 2026-12-16):
+           fermat_inverse proved for a variable prime p, applied to prime; fermat_inverse
+           and fmul_inverse check in under 100 ms (--timing diagnostic).  Next stall:
+           point_double_is_add (line 1436), no query after its first for 25+ min
        [ ] the same defect in Spec.Ed25519.decode_point (the x = 0 case falls into the
            first branch, so the refusal branch is dead), and the false comment near
            encode_decode_round_trip that says it fails: fix the spec, re-prove
