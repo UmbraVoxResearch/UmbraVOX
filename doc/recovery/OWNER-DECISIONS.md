@@ -72,6 +72,24 @@ ChaCha20-Poly1305 were compared):
   (NIST SP 800-38D, CAVP) and the independent Haskell implementation.
   Evidence: the status register, entry M40.87.
 
+## T04 connectivity: Fast mode and UPnP (PARTLY DECIDED 2026-12-16)
+
+After the security analysis (`T04-RELAY-OPTIONS.md`, sections 5–7) the
+owner said: *"Let's keep fast mode and also add upnp."*
+
+- **Fast mode kept:** the connection manager tries the most direct path
+  first (LAN, direct IPv6/IPv4, router port mapping, UDP hole punching),
+  then a relay.
+- **UPnP-IGD added** to router port mapping, beside NAT-PMP/PCP, against
+  the analysis' advice to leave it out (HTTP/XML parsing, the security
+  record of router implementations).  Conditions the analysis requires
+  for it: opt-in; SSDP only on the LAN interface and only to the default
+  gateway; bounded, fail-closed HTTP/XML parsing; short lease, renewed,
+  removed on exit; fuzzed parser; shown in the UI.
+- **Still open:** the MVP relay option (1, 2 or 3), what Private mode
+  contains (asked next: contact-scoped relay plus Dandelion++, no Tor),
+  and which of these parts are in the MVP and which follow it.
+
 ## MVP scope reduction S1, S2 (DECIDED 2026-12-15)
 
 Owner, 2026-12-15, asked how to reach the MVP in one or two weeks; offered

@@ -203,3 +203,59 @@ Long-term recommendation (each item decided and reviewed on its own):
 4. Not recommended: our own onion-routing network.  Anonymity networks
    need large user bases and years of attack research; a small network
    gives a small anonymity set.  Join an existing one (Tor) instead.
+
+## 8. Private mode as contact-scoped relay plus Dandelion++, no Tor (owner's question, 2026-12-16)
+
+The owner kept Fast mode and added UPnP (`OWNER-DECISIONS.md`, "T04
+connectivity"), then asked whether Private mode without Tor is worthwhile.
+
+What each part protects, against whom:
+
+| Adversary | Contact-scoped relay | Dandelion++ on DHT publication |
+|---|---|---|
+| Your contact (the peer) | hides your IP address | nothing more |
+| DHT nodes storing your presence | nothing | hides which address published it, against nodes that see only the fluff phase |
+| DHT nodes answering a contact's lookup | nothing | nothing: Dandelion++ covers broadcasts, not lookups and their replies |
+| The relay operator | sees both addresses, timing, volume, who talks to whom | nothing |
+| Your ISP / a network observer | sees you connect to the relay's address | nothing |
+| Someone watching both sides of the relay | correlates timing: who talks to whom | nothing |
+
+Finding the analysis rests on (TODO M45.2): a presence slot's lookup key is
+fixed for the life of the invitation, so the nodes storing it see the
+publisher's address and every looker's address over time.  Dandelion++
+would hide the publisher's side only; the looker's side stays exposed.
+
+**The better Private mode: do not publish at all.**  In Private mode the
+client publishes nothing to the DHT and looks nothing up.  Its contacts
+learn its relay from the invitation, and a change of relay reaches them
+over existing sessions (or a new invitation).  Then:
+
+- the DHT learns nothing about a Private user: no record, no lookup, so
+  nothing for Dandelion++ to hide and no rotating-key work needed for them;
+- the peer never learns the user's address (relayed);
+- the relay remains the single party that sees addresses and the social
+  link, and a network observer still sees the user reach the relay.
+
+Pros of a Private mode without Tor (relay only, no DHT):
+- Hides your address from contacts and from the whole DHT, which is what
+  most users mean by "private".
+- No external code, no Tor dependency or blocking; low latency; small.
+- Fits the trust model: the relay is yours, a friend's or a verified
+  contact's, chosen knowingly.
+
+Cons:
+- The relay sees everything except content: both addresses, timing,
+  volume, and (from shared tokens) who talks to whom.  A contact who
+  relays learns your other relayed contacts.
+- No protection against a network observer or anyone watching the relay
+  from outside: timing correlation links the two sides.  Only mixing
+  with cover traffic, or Tor, addresses that.
+- Reachability depends on the relay being up; no fallback in Private mode
+  without widening exposure (it must never fall back silently).
+- If contacts learn the relay only by invitation, losing that relay means
+  re-reaching them (a second configured relay mitigates it).
+
+Dandelion++ is then worth adding to **Fast** mode's DHT publication (with
+the epoch-rotating key), not to Private mode.  The UI must state the limit
+plainly: "Private hides your address from contacts and the DHT; your relay
+sees it and can see whom you talk to."

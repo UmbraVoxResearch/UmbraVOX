@@ -240,8 +240,12 @@ In progress:
    - the warning check for the builds of `./uv test`, `check` and `verify`.
 
 5. **T04 live relay (open, awaiting the owner):** kept in the MVP by S1/S2,
-   no code exists. Security analysis and the top three options, asked for by
-   the owner before deciding: `doc/recovery/T04-RELAY-OPTIONS.md`. After the decision:
+   no code exists. Security analysis, top three, long-term architecture and
+   Private mode: `doc/recovery/T04-RELAY-OPTIONS.md`. Decided 2026-12-16
+   (`OWNER-DECISIONS.md` "T04 connectivity"): Fast mode kept, UPnP added
+   (with conditions). Open: the MVP relay option, Private mode's contents
+   (asked: contact-scoped relay plus Dandelion++, no Tor; the analysis
+   proposes relay-only with no DHT publication), MVP/after split. After the decision:
    design, implementation, the testnet `nat` scenario (AT-07).
 
 Owner only (list them, never do them):

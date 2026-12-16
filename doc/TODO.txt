@@ -196,6 +196,12 @@ Before the MVP (R3):
            only hides the lookup key. Fix to design: payload (and owner key) under
            AEAD keyed from the capability, signature checked after decryption; needed
            before any relay token is put in a presence record (T04)
+       [ ] Finding (privacy, 2026-12-16): a presence slot's lookup key is
+           SHA-256(label || namespace || capability) (DHT/Record.hs recordLookupKey),
+           fixed for the life of the invitation: the nodes storing a slot can follow it
+           over time and see both the publisher's and each looker's address, which
+           links the two contacts' addresses. Fix to design: an epoch in the key
+           (the unused Network/Presence.hs stealth design rotates per epoch)
        [ ] Finding (stale claim, 2026-12-16): Network/DHT.hs says routingPolicy
            "stem-routes" self-stores and presence announcements; routingPolicy is
            called only by a test (dht-record) and publishPresence sends straight to
