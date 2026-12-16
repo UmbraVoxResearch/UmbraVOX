@@ -459,3 +459,24 @@ and 4 at the cost of the distribution work.
 Assessment: an open DHT relay list is the weakest form; a signed list
 from a chosen curator is reasonable after the MVP; for the MVP, configured
 entries (section 11) give the reach without the exposure.
+
+## 13. "Can't we just put it into relay mode?" (owner, 2026-12-16)
+
+Yes: relaying is a mode of the same program, not a separate product.  Two
+forms, with one security boundary between them:
+
+- **Relaying for my contacts:** a setting in the normal client.  It
+  serves only verified contacts, whose identities the Noise handshake
+  pins, so strangers never reach the relay code; the user's identity
+  and chats stay in the same process at little added risk.  Useful only
+  while the client runs and is reachable.
+- **Public relay mode:** the same program started in relay mode
+  (headless, for a server), which does **not** unlock the identity store,
+  load contacts or start chat; its only secret is its relay key.  The
+  reason for the boundary: a public relay takes connections from anyone,
+  so a flaw in the relay code would otherwise expose a person's identity
+  keys and conversations; a desktop client is also rarely reachable or
+  always on, and its owner's address would become a public relay address.
+
+Not recommended: switching a running personal chat client into public
+relaying.

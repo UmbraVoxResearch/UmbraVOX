@@ -86,9 +86,17 @@ owner said: *"Let's keep fast mode and also add upnp."*
   for it: opt-in; SSDP only on the LAN interface and only to the default
   gateway; bounded, fail-closed HTTP/XML parsing; short lease, renewed,
   removed on exit; fuzzed parser; shown in the UI.
-- **Still open:** the MVP relay option (1, 2 or 3), what Private mode
-  contains (asked next: contact-scoped relay plus Dandelion++, no Tor),
-  and which of these parts are in the MVP and which follow it.
+- **Package 1 chosen** (owner, 2026-12-16: "Package 1"; analysis
+  `T04-RELAY-OPTIONS.md` section 9): contacts-only relays (configured, or
+  run by verified contacts and found in their encrypted presence records),
+  no public DHT relay listings, no Tor.  Fast mode uses the DHT; Private
+  mode publishes nothing to and looks nothing up in the DHT.  Mandatory
+  with it: encrypted presence records with rotating lookup keys,
+  authenticated relays with limited reservations, separate consents, no
+  silent widening.
+- The owner asked next whether a client can "just be put into relay
+  mode" (public relaying): answered in section 13; how relay mode runs is
+  to be confirmed, with the MVP/after split.
 
 ## MVP scope reduction S1, S2 (DECIDED 2026-12-15)
 

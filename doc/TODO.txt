@@ -234,7 +234,14 @@ Before the MVP (R3):
        options, then a critical security analysis with the top three, before deciding:
        doc/recovery/T04-RELAY-OPTIONS.md (1 contact-scoped relays, no public directory,
        recommended for the MVP; 2 limited relays plus direct upgrade, libp2p pattern;
-       3 Tor onion services; requirement first in every option: encrypted presence). Then: design, implementation, the testnet
+       3 Tor onion services; requirement first in every option: encrypted presence).
+       Owner chose package 1 (2026-12-16). Work, in order: encrypted presence records
+       with epoch-rotating lookup keys; the relay core (Noise IK, per-pair per-epoch
+       tokens, limited reservations, quotas, never dials, stores nothing); relaying for
+       contacts (client setting); public relay mode (same program, headless, no identity
+       store); Fast/Private modes in the connection manager with the path shown; port
+       mapping (UPnP-IGD with its conditions, NAT-PMP/PCP); test network: miniupnpd
+       router, symmetric NAT, two-NAT and relay scenarios. MVP/after split to confirm Then: design, implementation, the testnet
        nat scenario (AT-07: two NATed clients, relay with project services off)
 After the MVP (R3.1), each with its full acceptance and review:
   [ ] M45.1 S1 live verified groups: T05 decision, MVP-GRP-01 (normative group state

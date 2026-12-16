@@ -245,8 +245,10 @@ In progress:
    (`OWNER-DECISIONS.md` "T04 connectivity"): Fast mode kept, UPnP added
    (with conditions). Open: the MVP relay option, Private mode's contents
    (asked: contact-scoped relay plus Dandelion++, no Tor; the analysis
-   proposes relay-only with no DHT publication), MVP/after split. Three
-   complete packages for the owner to choose from: section 9. After the decision:
+   proposes relay-only with no DHT publication), MVP/after split.
+   **Package 1 chosen** (section 9); relay mode answered (section 13: same
+   program; contacts relaying as a client setting, public relaying as a
+   headless mode without the identity store). Work list: TODO M45.3. After the decision:
    design, implementation, the testnet `nat` scenario (AT-07).
 
 Owner only (list them, never do them):
