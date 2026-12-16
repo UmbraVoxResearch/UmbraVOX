@@ -8,7 +8,7 @@ documents it points to. It is a map, not evidence: evidence lives in
 `doc/recovery/MVP-IMPLEMENTATION-STATUS.md`, `doc/TODO.txt`,
 `doc/assurance-matrix.md` and the commit messages.
 
-Last updated: 2026-12-16 09:36 (this file's commit).
+Last updated: 2026-12-16 13:47 (this file's commit).
 
 ## 0. Read first, in this order
 
@@ -154,20 +154,28 @@ In progress:
   normaliser after 10 min; it evaluates SHA-512, so it waits on the
   `Spec.SHA256KAT` item. Note: interrupting `./uv exec` with SIGINT left
   its QEMU running; it had to be terminated by PID.
-- **Spec.SHA256KAT diagnostic** (scratch, ready, not run): six one-line
-  modules time `assert_norm` on pieces of `Spec.SHA256` (one
-  `UInt32.rotate_right`, `ssig0`, `pad`, the schedule of the "abc" block,
-  one round, one compression), 300 s each, Seq exposed as in the gate.
-  - Recipe: section 4. Expected values, computed on the host, check out:
-    the compression output equals the FIPS "abc" digest.
-  - Hypothesis to test: `rotate_right` is not a normaliser primitive and
-    unfolds to bit vectors.
+- **Spec.SHA256KAT: cause found** (diagnostic 09:37-09:46 UTC, log
+  `build/test-tmp/shanorm1/`): `UInt32.rotate_right` does not reduce in
+  the normaliser; `assert_norm` on one rotation of a literal was left to
+  Z3, which failed (21, 7, 160 s). `Spec.SHA256` itself loads in 24 s.
+  The rest of the round was stopped (it would fail the same way).
+- **Uncommitted, in progress:** `Spec.SHA256.fst` and `Spec.SHA512.fst`
+  use `rotr32`/`rotr64` (FIPS 180-4 Section 3.2: shifts and an or) in the
+  Sigma functions, with a lemma proving each equal to `rotate_right`. The
+  `*_identity` lemma statements are unchanged. Pre-edit copies are in
+  `build/test-tmp/Spec.SHA256.fst` and `build/test-tmp/Spec.SHA512.fst`.
+  Not run yet. Do not commit it before the checks of Next item 1:
+  extraction hashes `Spec.SHA256`.
 
 ## 3. Next, in order
 
-1. **Spec.SHA256KAT:** run the diagnostic (section 4); repair the slow
-   piece without changing any statement; then the gate alone. The same
-   fix should unblock `Spec.Ed25519KAT` (SHA-512).
+1. **Spec.SHA256KAT (the rotation repair):** rerun the diagnostic on
+   the edited specs (`.t09-scratch/shanorm/run.sh`, with `ScratchN1b` for the
+   shift form). Then run the gate alone on `Spec.SHA256`, the four
+   `Impl.SHA256.*` modules and `Spec.SHA512` (`.t09-scratch/fgate-mod.sh`).
+   Then `./uv exec -- bash scripts/fstar-extract.sh` and `--check`, and
+   `./uv check extracted-drift` (the C must be unchanged). Then the gate on
+   `Spec.SHA256KAT` and `Spec.Ed25519KAT`. Commit only after all of these.
 2. **The rest of the gate:** `Spec.HMAC` and `Spec.HKDF`, each alone; then
    `Spec.ChaCha20`, `Spec.ChaChaPoly` and `Spec.Ed25519Extended`.
 3. **MVP-09 adversarial integration on built clients:** AT-05 LAN, AT-06

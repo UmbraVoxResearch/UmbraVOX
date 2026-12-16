@@ -587,6 +587,22 @@ M36E.MVP — before the production MVP (blocks R3)
          Rerun 2026-12-15 (wt2, Spec.SHA256KAT alone in the gate, after Spec.SHA256 passes):
          TIMEOUT again at 3600 s, not verified; the main checkout ran an F* diagnostic
          beside it. Next: a per-declaration diagnostic to find the declaration.
+         Cause found 2026-12-16 (diagnostic, not the gate; log build/test-tmp/shanorm1/):
+         UInt32.rotate_right does not reduce in the F* normaliser.  assert_norm on one
+         rotation of a literal (0x12345678 by 7) was left to Z3, which failed three times
+         (21, 7 and 160 s, "incomplete quantifiers"); a SHA-256 block has 600 rotations,
+         SHA-512 the same through UInt64.rotate_right (Spec.Ed25519KAT).  Loading
+         Spec.SHA256 with Seq exposed took 24 s, so the time is in the KATs.
+         [ ] repair (in progress, uncommitted): the Sigma functions of Spec.SHA256 and
+             Spec.SHA512 use rotr32/rotr64 = (x >> n) | (x << (w - n)), the definition of
+             FIPS 180-4 Section 3.2 (shifts and or are normaliser primitives), and the
+             specs prove rotrW x n == UIntW.rotate_right x n (the proof of
+             Impl.SHA256.Core.rotr_eq); bsig0_identity ... ssig1_identity keep their
+             statements (over rotate_right) and use that lemma.  This changes the text of
+             Spec.SHA256, which the extraction MANIFEST hashes: before committing, the
+             diagnostic (the pieces normalise), the gate on Spec.SHA256, Impl.SHA256.* and
+             Spec.SHA512, then fstar-extract.sh (C unchanged, only the hash) and
+             ./uv check extracted-drift
   [ ] Stage 5 (outside review) of every own chain before the MVP: AES-256-GCM, SHA-256
        (owner; recorded open until done)
 
