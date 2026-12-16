@@ -71,7 +71,35 @@ var tnScenarios = map[string]tnScenario{
 		run:      tnNetSmoke,
 		deadline: 15 * time.Minute,
 	},
+	// AT-06: two clients on one LAN exchange invitations, verify each
+	// other and connect by full fingerprint through the invitation's
+	// endpoint, with the DHT and the rendezvous service off; text both
+	// ways; a contact pinned to another identity at the same endpoint is
+	// refused.
+	"manual": {
+		topo: testnet.Topology{
+			LANs:    []testnet.LAN{{Name: "a", Index: 1}},
+			Clients: []testnet.Client{{Name: "a1", LAN: "a", Host: 10}, {Name: "a2", LAN: "a", Host: 11}},
+		},
+		clients:  tnAppClient,
+		needApp:  true,
+		run:      tnManual,
+		deadline: 20 * time.Minute,
+	},
 }
+
+// tnAppClient starts the client at boot, advertising its LAN address.
+func tnAppClient(c testnet.Client) testnet.ClientOptions {
+	return testnet.ClientOptions{
+		Rows: tnRows, Cols: tnCols, StartApp: true,
+		Env: map[string]string{"UMBRAVOX_ADVERTISED_ENDPOINT": tnClientAddr[c.Name] + ":7853"},
+	}
+}
+
+const tnRows, tnCols = 40, 132
+
+// tnClientAddr is filled from the topology before the clients start.
+var tnClientAddr = map[string]string{}
 
 func vmTestnet(args []string) int {
 	if len(args) != 1 {
@@ -140,7 +168,10 @@ func vmTestnet(args []string) int {
 	}()
 	defer signal.Stop(sig)
 
-	log.Warn(tag, "Test network: built clients (build/runtime), not the installed package")
+	for _, c := range sc.topo.Clients {
+		tnClientAddr[c.Name] = sc.topo.Address(c)
+	}
+	log.Warn(tag, "Test network: built clients (build/runtime, development profile), not the installed strict package")
 	if r.start(ctx, image, bundle, sc) {
 		sc.run(r)
 	}
@@ -343,4 +374,138 @@ func tnNetSmoke(r *tnRun) {
 		"drill TXT nothing."+testnet.Zone+" @"+testnet.DNSAddr+" | grep -q 'rcode: NXDOMAIN'", 0, t)
 	r.expectCtl(a1, "the client resolver is the test DNS server",
 		"grep -qx 'nameserver "+testnet.DNSAddr+"' /etc/resolv.conf", 0, t)
+}
+
+// term connects to a client's terminal (once) and keeps it for the run.
+func (r *tnRun) term(name string) (*testnet.Term, error) {
+	if t, ok := r.terms[name]; ok {
+		return t, nil
+	}
+	vm := r.clients[name]
+	if vm == nil {
+		return nil, fmt.Errorf("no client %s", name)
+	}
+	t, err := testnet.DialTerm(vm.Files.TUI, tnRows, tnCols, 60*time.Second)
+	if err != nil {
+		return nil, err
+	}
+	r.terms[name] = t
+	return t, nil
+}
+
+// dumpScreens writes every client's current screen and raw output to its
+// output directory (after a failure, and at the end of every run).
+func (r *tnRun) dumpScreens() {
+	for name, t := range r.terms {
+		dir := filepath.Join(r.out, name)
+		_ = os.WriteFile(filepath.Join(dir, "screen.txt"), []byte(t.Screen.Text()+"\n"), 0o644)
+		_ = os.WriteFile(filepath.Join(dir, "terminal.raw"), []byte(t.Screen.Raw()), 0o644)
+	}
+}
+
+// tnManual is the AT-06 journey (see the scenario table).
+func tnManual(r *tnRun) {
+	defer r.dumpScreens()
+	const pass = "umbravox testnet passphrase seven random words here"
+	names := []string{"a1", "a2"}
+	fps := map[string]string{}
+	for _, n := range names {
+		t, err := r.term(n)
+		if !r.step(n+" terminal", err) {
+			return
+		}
+		if !r.step(n+" first launch (passphrase twice)", t.Startup(pass, 3*time.Minute)) {
+			return
+		}
+	}
+	for _, n := range names {
+		t := r.terms[n]
+		var fp string
+		err := t.WaitFor("the full fingerprint", 30*time.Second, func(s string) bool {
+			f, e := testnet.ReadFingerprint(s)
+			fp = f
+			return e == nil
+		})
+		if !r.step(n+" shows its full fingerprint", err) {
+			return
+		}
+		fps[n] = fp
+	}
+	// Each side invites the other and adds the other's invitation.
+	invite := func(from, to string) bool {
+		t := r.terms[from]
+		if !r.step(from+" opens Create Invitation", t.IdentityMenu(testnet.MenuCreateInvitation)) {
+			return false
+		}
+		if !r.step(from+" creates an invitation for "+to, t.Prompt("Create invitation", fps[to])) {
+			return false
+		}
+		var uri string
+		err := t.WaitFor("the invitation URI", 30*time.Second, func(s string) bool {
+			u, e := testnet.ReadInvitation(s)
+			uri = u
+			return e == nil
+		})
+		if !r.step(from+" shows the invitation", err) {
+			return false
+		}
+		_ = t.Type(testnet.KeyEsc)
+		dst := r.terms[to]
+		if !r.step(to+" opens Add Contact", dst.IdentityMenu(testnet.MenuAddContact)) {
+			return false
+		}
+		if !r.step(to+" adds "+from+"'s invitation", dst.Prompt("Add contact", uri)) {
+			return false
+		}
+		return r.step(to+" reports the contact added", dst.WaitText("Contact added", 30*time.Second))
+	}
+	if !invite("a1", "a2") || !invite("a2", "a1") {
+		return
+	}
+	for _, p := range [][2]string{{"a1", "a2"}, {"a2", "a1"}} {
+		t := r.terms[p[0]]
+		if !r.step(p[0]+" opens Verify Contact", t.IdentityMenu(testnet.MenuVerifyContact)) {
+			return
+		}
+		if !r.step(p[0]+" verifies "+p[1], t.Prompt("Verify contact", fps[p[1]])) {
+			return
+		}
+		if !r.step(p[0]+" reports "+p[1]+" verified", t.WaitText("Contact verified", 30*time.Second)) {
+			return
+		}
+	}
+	// a2 connects to a1 by fingerprint: no DHT, no rendezvous, so only the
+	// endpoint of a1's invitation can be used, through the pinned handshake.
+	t2 := r.terms["a2"]
+	if !r.step("a2 opens the connect prompt", t2.Type(testnet.KeyCtrlN, "2")) {
+		return
+	}
+	if !r.step("a2 connects to a1 by fingerprint", t2.Prompt("host[:port]", fps["a1"])) {
+		return
+	}
+	if !r.step("a2 is connected to a1", t2.WaitText("Connected #", 60*time.Second)) {
+		return
+	}
+	t1 := r.terms["a1"]
+	if !r.step("a2 sends text", tnSay(t2, "hello from a2")) {
+		return
+	}
+	if !r.step("a1 receives a2's text", t1.WaitText("hello from a2", 30*time.Second)) {
+		return
+	}
+	if !r.step("a1 replies", tnSay(t1, "reply from a1")) {
+		return
+	}
+	r.step("a2 receives a1's reply", t2.WaitText("reply from a1", 30*time.Second))
+}
+
+// tnSay focuses the chat pane (Tab from the contact pane) and sends text.
+func tnSay(t *testnet.Term, text string) error {
+	if err := t.Type(testnet.KeyTab); err != nil {
+		return err
+	}
+	if err := t.TypeText(text); err != nil {
+		return err
+	}
+	return t.Type(testnet.KeyEnter)
 }

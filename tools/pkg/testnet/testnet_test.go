@@ -139,3 +139,34 @@ func TestQEMUArgs(t *testing.T) {
 		}
 	}
 }
+
+func TestReadFingerprintFromPanel(t *testing.T) {
+	s := NewScreen(12, 80)
+	s.Write([]byte("\x1b[3;1H│ Fingerprint (for invitations):    │ chat"))
+	rows := []string{"0000:1111:2222:3333", "4444:5555:6666:7777", "8888:9999:aaaa:bbbb", "cccc:dddd:eeee:ffff"}
+	for i, r := range rows {
+		s.Write([]byte("\x1b[" + string(rune('4'+i)) + ";1H│        " + r + "        │ text 1234"))
+	}
+	fp, err := ReadFingerprint(s.Text())
+	if err != nil || fp != strings.Join(rows, ":") {
+		t.Fatalf("fingerprint %q, %v", fp, err)
+	}
+	if _, err := ReadFingerprint("nothing here"); err == nil {
+		t.Fatal("no panel accepted")
+	}
+}
+
+func TestReadInvitationWrapped(t *testing.T) {
+	hex := strings.Repeat("0123456789abcdef", 10)
+	s := NewScreen(10, 100)
+	s.Write([]byte("\x1b[2;1Hleft │ Invitation (share):                      │"))
+	s.Write([]byte("\x1b[3;1Hleft │   umbravox://invite#" + hex[:20] + "   │"))
+	s.Write([]byte("\x1b[4;1Hleft │   " + hex[20:60] + "│"))
+	s.Write([]byte("\x1b[5;1Hleft │   " + hex[60:100] + "│"))
+	s.Write([]byte("\x1b[6;1Hleft │   " + hex[100:] + "         │"))
+	s.Write([]byte("\x1b[7;1Hleft │                                          │"))
+	uri, err := ReadInvitation(s.Text())
+	if err != nil || uri != invitePrefix+hex {
+		t.Fatalf("uri %q, %v", uri, err)
+	}
+}
