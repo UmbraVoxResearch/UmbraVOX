@@ -286,6 +286,35 @@ func (s *Screen) Joined() string {
 	return b.String()
 }
 
+// Reset blanks the screen and homes the cursor, keeping the raw output.
+// Used before a client restarts on the same terminal, so that the previous
+// run's screen cannot satisfy a wait of the new run.
+func (s *Screen) Reset() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.clearAll()
+	s.r, s.c, s.savedR, s.savedC = 0, 0, 0, 0
+	s.state, s.params, s.pending = stGround, nil, nil
+}
+
+// RawLen returns the length of the raw output so far: a mark for RawSince.
+func (s *Screen) RawLen() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.raw.Len()
+}
+
+// RawSince returns the raw output after a mark taken with RawLen.
+func (s *Screen) RawSince(mark int) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	r := s.raw.String()
+	if mark < 0 || mark > len(r) {
+		return ""
+	}
+	return r[mark:]
+}
+
 // Raw returns the output received so far (capped at 4 MiB).
 func (s *Screen) Raw() string {
 	s.mu.Lock()

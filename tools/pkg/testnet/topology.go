@@ -219,10 +219,13 @@ table ip filter {
 NFT
 `, ns, v, l.NATOutside(), WANGateway, br, l.Gateway())
 	}
+	b.WriteString("mkdir -p /run/tn\n")
 	for i, c := range t.Clients {
 		l, _ := t.lan(c.LAN)
 		br := "br-" + l.Name
-		fmt.Fprintf(&b, "i=$(nic %s) || exit 3\n", MAC(i, true))
+		// /run/tn/nic-<client> names the client's port, for control
+		// scripts that count its traffic (the lan scenario).
+		fmt.Fprintf(&b, "i=$(nic %s) || exit 3\necho \"$i\" > /run/tn/nic-%s\n", MAC(i, true), c.Name)
 		if l.NAT {
 			ns := "nat-" + l.Name
 			fmt.Fprintf(&b, "ip link set \"$i\" netns %s\nip -n %s link set \"$i\" master %s up\n", ns, ns, br)

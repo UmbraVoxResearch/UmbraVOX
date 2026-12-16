@@ -445,6 +445,35 @@ host TAP bridges (`vm-netsetup`, needs sudo); wait for release packaging.
   (`build/runtime/`, "built clients"); the same scenarios then run on the
   installed package for the installed-client rows of the register.
 
+### DHT node key in the identity store (DECIDED 2026-12-16)
+
+Finding (AT-13, 2026-12-16): a DHT node made a fresh Noise IK key at every
+start (`Network/DHT/Service.hs`), and its bootstrap entry
+(`host:port#key`, `serviceNodeSpec`) was shown nowhere.  No one could
+publish a usable entry in the DNS TXT record decided above, and any entry
+went stale at the node's next restart.  Options offered: the key in the
+encrypted identity store (recommended); a separate unencrypted 0600 key
+file; a per-boot key that is only displayed.
+
+- **Owner's choice: in the identity store.**  The DHT node's X25519 secret
+  is kept in `identity.store`, encrypted with the identity under the
+  passphrase-derived key.  It is a separate random key: not derived from,
+  and not linkable to, the chat identity.  Generated on the first DHT
+  start (of a bootstrap node, below) and saved; the same key on every later
+  start.
+- Store payload version 3 adds it (optional, 32 bytes); version 1 and 2
+  stores still open and are written as version 3 on their next save.
+- A bootstrap node shows and logs its own bootstrap entry when the DHT
+  starts (the public key only).
+- **Scope (asked next, owner's choice, the recommended option): only
+  bootstrap nodes.**  A stored key makes a node recognisable across
+  restarts (the per-boot key kept it unlinkable, `genNodeIdentity`), and
+  only bootstrap operators need a stable key.  So the key is stored and
+  the entry shown only for a node started with
+  `UMBRAVOX_DHT_BOOTSTRAP_NODE=1`, which then requires the unlocked
+  identity store (fail closed).  Every other node keeps a fresh per-boot
+  key.  Not chosen: a stored key for every participant.
+
 
 
 | ID | Status | Binding direction |

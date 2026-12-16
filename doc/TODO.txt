@@ -165,6 +165,54 @@ Before the MVP (R3):
            name _umbravox-dht.<domain>, which the forbidden string "UmbraVOX" matches
            (the lookup's privacy cost is accepted in the decision; capture filters for
            the evidence run must account for it)
+  [ ] M45.2 MVP-09 integration on a test network of separate VMs (owner decision
+       2026-12-16; doc/recovery/TESTNET.md): AT-05, AT-06, AT-07, AT-13, AT-16
+       [~] image, build target, harness and scenarios net-smoke, manual (AT-06), lan
+           (AT-05: mDNS both ways, no mDNS packet counted after turning it off, eviction)
+           and dht (AT-13: bootstrap node's entry stable across a restart, DNS TXT
+           bootstrap, churn to a new address reached only through DHT presence) written (Go unit
+           tests pass on the host); the image needs a seed built from this tree
+           (./uv vm build-seed); nothing has run in a VM yet
+       [~] Finding (MVP-07/AT-16, 2026-12-16): the TUI never showed the user's own full
+           identity fingerprint, which Create Invitation, Verify Contact, Remove Contact
+           and the connect prompt ask for, so an invitee could not give it to an
+           inviter. Fix written: the identity panel shows it first (Render
+           fullFingerprintLines; tui-render testFullFingerprintLines); not yet run
+       [~] Finding (AT-06, 2026-12-16): connectToContact ignored the endpoints stored
+           from a contact's invitation; with the DHT and the rendezvous service off it
+           reported "No presence transport enabled", so the "Manual" row of
+           USABLE-MVP.md (known endpoint/invitation with expected identity, no
+           service) was not met. Fix written: the invitation endpoints follow the
+           presence endpoints, every one through the pinned handshake
+           (hardening-tcp testTUIContactInvitationEndpoints, with a negative case:
+           another identity at the endpoint is refused); not yet run
+       [ ] noted, not changed: a typed host:port connect runs the unpinned handshake
+           (the "address fallback" of SECURE-MVP.md); its session is not tied to a
+           contact. Whether the MVP keeps it unpinned is to be decided with AT-06
+       [ ] scenarios nat (AT-07), journeys (AT-16); dht with five or more nodes and a
+           late joiner; manual's refused-identity case; lan from a launch with discovery
+           never on; the strict MVP build as the clients' bundle; installed package later
+       [~] AT-13: dht-adversarial testEclipseResistedByHonestPath (one lying neighbour
+           among two does not eclipse the target); not yet run
+       [~] Finding (AT-13, 2026-12-16): a DHT node made a new Noise key at every start
+           and showed its bootstrap entry nowhere, so no usable entry could be put in
+           the DNS TXT record. Owner decisions 2026-12-16 ("DHT node key in the identity
+           store", OWNER-DECISIONS.md): a node started with UMBRAVOX_DHT_BOOTSTRAP_NODE=1
+           keeps a separate random DHT key in identity.store (payload version 3;
+           versions 1 and 2 still open) and shows and logs its entry; every other node
+           keeps a per-boot key. Written (Store.hs, DHT/Service.hs
+           startDHTServiceWith, Discovery.hs, RuntimeNetwork.hs storedNodeIdentity and
+           announceNodeSpec); tests identity-store testDHTSecret and
+           testPayloadVersions, dht-service lifecycle with a given identity; not yet run.
+           The launch (app/umbravox/Main.hs) and the discovery toggle show the entry;
+           the testnet dht scenario drives the switch end to end (not yet run)
+  [ ] M45.3 T04 live relay (MVP-NET-02, relay half of MVP-NET-03; kept in the MVP by S1/S2)
+       Finding (2026-12-16): no relay code exists (MVPLiveRelay is a name in the profile
+       allowlist only) and T04 is open; this item was tracked nowhere. Owner asked for the
+       options before deciding: doc/recovery/T04-RELAY-OPTIONS.md (peer-run TCP relay;
+       how a NATed client finds one: configured first then DHT offers / DHT offers only /
+       configured only; Dandelion++ effect). Then: design, implementation, the testnet
+       nat scenario (AT-07: two NATed clients, relay with project services off)
 After the MVP (R3.1), each with its full acceptance and review:
   [ ] M45.1 S1 live verified groups: T05 decision, MVP-GRP-01 (normative group state
        machine, reviewed), MVP-GRP-02 (authorized live groups, rekey, removal), group
@@ -634,8 +682,22 @@ M36E.MVP — before the production MVP (blocks R3)
            KATs moved unchanged to modules with FStar.Seq exposed (seqExposingModules):
              Spec.SHA512KAT, Spec.HMACKAT, Spec.HKDFKAT, Spec.ChaCha20KAT,
              Spec.Poly1305KAT (with Spec.SHA256KAT and Spec.Ed25519KAT: 7 KAT modules).
-         [ ] the gate, each module alone, on all of these and on the 7 KAT modules
-             (.t09-scratch/fgate-many.sh <modules>); then a complete ./uv verify
+         [~] the gate, each module alone (2026-12-16, dev VM, build 0 warnings):
+             PASS Spec.SHA256 (245 queries, none failed, 223 s), Impl.SHA256.Core (15,
+             6 s), Impl.SHA256.SpecAux (43, 286 s), Impl.SHA256.Low (194, 108 s),
+             Impl.SHA256.Api (141, 1080 s); PASS Spec.HMAC (17 queries, 17 s),
+             Spec.HKDF (28, 17 s), Spec.Poly1305 (20, 3 s), Spec.ChaCha20 (82, 58 s),
+             Spec.ChaChaPoly (107, 85 s), Spec.Ed25519Extended (8, 2 s), none failed
+             (run 17:04-18:00 UTC; the build of that run failed in a test module, but
+             fstar-verify was built and the gate ran; logs build/test-tmp/fgate-rep2/).
+         [ ] TIMEOUT Spec.SHA512 at the 3600 s bound (318 queries passed, none failed):
+             query 1 of schedule_low_words_spec, the well-formedness of its val
+             (t < Seq.length (schedule block)), never returns; the survey had shown it
+             cancelled at its 120 s soft bound, which the summary line did not show.
+             Diagnostic running: option-only variants (the lemma out of the
+             split_queries block, as in Spec.SHA256; or split_queries no for it),
+             .t09-scratch/sha512-var.sh.  Then the 7 KAT modules and a complete
+             ./uv verify
   [ ] Stage 5 (outside review) of every own chain before the MVP: AES-256-GCM, SHA-256
        (owner; recorded open until done)
 

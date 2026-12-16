@@ -170,3 +170,67 @@ func TestReadInvitationWrapped(t *testing.T) {
 		t.Fatalf("uri %q, %v", uri, err)
 	}
 }
+
+func TestReadBootstrapEntry(t *testing.T) {
+	key := strings.Repeat("0f", 32)
+	got, err := ReadBootstrapEntry("  Network: DHT participation enabled\n  Network: DHT bootstrap entry: 10.77.1.10:7854#" + key + "\n")
+	if err != nil || got != "10.77.1.10:7854#"+key {
+		t.Fatalf("got %q, %v", got, err)
+	}
+	if _, err := ReadBootstrapEntry("DHT bootstrap entry: <host>:7854#" + key); err == nil {
+		t.Fatal("a placeholder host was accepted")
+	}
+	if _, err := ReadBootstrapEntry("DHT bootstrap entry: 10.77.1.10:7854#" + key[:60]); err == nil {
+		t.Fatal("a short key was accepted")
+	}
+}
+
+func TestScreenResetKeepsRaw(t *testing.T) {
+	s := NewScreen(5, 20)
+	_, _ = s.Write([]byte("F3 Identity"))
+	mark := s.RawLen()
+	s.Reset()
+	if s.Contains("F3 Identity") {
+		t.Fatal("Reset left the old screen")
+	}
+	_, _ = s.Write([]byte("next run"))
+	if !s.Contains("next run") || !strings.HasPrefix(s.Text(), "next run") {
+		t.Fatalf("after Reset: %q", s.Text())
+	}
+	if got := s.RawSince(mark); got != "next run" {
+		t.Fatalf("RawSince = %q", got)
+	}
+	if !strings.Contains(s.Raw(), "F3 Identity") {
+		t.Fatal("Reset dropped the raw output")
+	}
+}
+
+func TestFindText(t *testing.T) {
+	screen := "top line\n│ [ New ] [ Rename ] │\n│ [ Browse ] [ Verify ] │"
+	row, col, ok := FindText(screen, "[ Browse ]")
+	if !ok || row != 2 || col != 2 {
+		t.Fatalf("FindText = %d, %d, %v", row, col, ok)
+	}
+	if _, _, ok := FindText(screen, "[ Missing ]"); ok {
+		t.Fatal("found a missing text")
+	}
+}
+
+func TestNetworkScriptNamesClientPorts(t *testing.T) {
+	topo := Topology{
+		LANs:    []LAN{{Name: "a", Index: 1}, {Name: "b", Index: 2, NAT: true}},
+		Clients: []Client{{Name: "a1", LAN: "a", Host: 10}, {Name: "b1", LAN: "b", Host: 10}},
+	}
+	s, err := NetworkScript(topo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`> /run/tn/nic-a1`, `> /run/tn/nic-b1`} {
+		if !strings.Contains(s, want) {
+			t.Fatalf("network script lacks %q", want)
+		}
+	}
+	if strings.Index(s, "mkdir -p /run/tn") > strings.Index(s, "/run/tn/nic-a1") {
+		t.Fatal("/run/tn is created after the first port name is written")
+	}
+}

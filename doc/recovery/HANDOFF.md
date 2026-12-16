@@ -8,7 +8,7 @@ documents it points to. It is a map, not evidence: evidence lives in
 `doc/recovery/MVP-IMPLEMENTATION-STATUS.md`, `doc/TODO.txt`,
 `doc/assurance-matrix.md` and the commit messages.
 
-Last updated: 2026-12-16 16:55 (this file's commit).
+Last updated: 2026-12-16 18:10 (this file's commit).
 
 ## 0. Read first, in this order
 
@@ -166,10 +166,16 @@ In progress:
   diagnostic, **not the gate**). No statement changed, no assumption added.
   The KATs of SHA-512, HMAC, HKDF, ChaCha20 and Poly1305 moved to `*KAT`
   modules (Seq exposed), not yet run.
-- **F\* gate on the repaired modules: running** (started 16:33 UTC,
-  `.t09-scratch/fgate-many.sh`, logs `build/vm-output/fgate-many/`). Passed
-  so far: Spec.SHA256 (245 queries, 223 s), Impl.SHA256.Core,
-  Impl.SHA256.SpecAux, Impl.SHA256.Low.
+- **F\* gate on the repaired modules:** PASS Spec.SHA256, the four
+  Impl.SHA256 modules, Spec.HMAC, HKDF, Poly1305, ChaCha20, ChaChaPoly and
+  Ed25519Extended (each alone, none failed; TODO "F* gate findings").
+  **TIMEOUT Spec.SHA512** at 3600 s: the val of `schedule_low_words_spec`
+  (its well-formedness query) never returns. Running in the main checkout:
+  `.t09-scratch/sha512-var.sh v1 v2 v0` (option-only variants in
+  `build/test-tmp/sha512-var/`, that one declaration alone, 600 s each; logs
+  `build/vm-output/sha512-var/`). Pitfall: `UMBRAVOX_EXEC_TIMEOUT_MIN`
+  above 360 is ignored and the job ends at the 30-minute default; a survey
+  summary line can hide a cancelled query (read the failed Query-stats).
 - **MVP-09 test network: code written, nothing run in a VM** (owner
   decision 2026-12-16: separate VMs without sudo, and a DNS server image that
   serves only the VMs; design and status `doc/recovery/TESTNET.md`):
@@ -178,14 +184,43 @@ In progress:
   `./uv vm testnet net-smoke` (`cmd_testnet.go`, `tools/pkg/testnet`: Go
   unit tests pass). The published seed refuses the new target: a seed has to
   be built from this tree first.
-- **Uncommitted, not yet run:** `testEclipseResistedByHonestPath` in
-  `test/Test/Network/DHTAdversarial.hs` (AT-13: one lying neighbour among
-  two does not eclipse the target). Run `dht-adversarial` before committing.
+- **Test network scenarios `dht` (AT-13) and `lan` (AT-05) written**
+  (committed, Go tests pass, not run in a VM): bootstrap node entry stable
+  across a restart, DNS TXT bootstrap, churn reached only through DHT
+  presence; mDNS both ways, no mDNS packet counted after turning it off
+  (nftables counter on the network VM, positive control first), eviction;
+  helpers shared with `manual`. The `dht` scenario needs the uncommitted
+  bootstrap-node change below.
+- **Uncommitted, run started (second worktree `build/worktrees/wt2`, 6 GB,
+  1 core, logs `build/worktrees/wt2/build/vm-output/fgate-many/`):** three
+  findings of 2026-12-16 with their fixes and tests (TODO M45.2):
+  the user's own full fingerprint is shown nowhere (Render
+  `fullFingerprintLines`); connecting to a contact ignored its invitation
+  endpoints (RuntimeNetwork `connectToContact`, hardening-tcp
+  `testTUIContactInvitationEndpoints`); the DHT node key is per boot and
+  its entry shown nowhere (owner decisions 2026-12-16 "DHT node key in the
+  identity store": only a node with `UMBRAVOX_DHT_BOOTSTRAP_NODE=1` keeps a
+  key, in `identity.store` payload version 3). Plus
+  `testEclipseResistedByHonestPath` (AT-13). The first try (main checkout,
+  17:04) did not build: an ambiguous literal in the new render test, fixed;
+  its suite results were of the old binary and do not count. The worktree
+  job was restarted at about 17:55 with the final sources (the launch in
+  `app/umbravox/Main.hs` and the discovery toggle show the bootstrap
+  entry). Suites run:
+  tui-render, hardening-tcp, dht-adversarial, dht-service, identity-store,
+  dht-dns-bootstrap, presence-sync. Commit only after they pass.
+- The worktree `wt2` held leftovers of 2026-12-15 (an earlier copy of the
+  T13/M36E.1/T14 work that main has since committed); they are saved in
+  `build/test-tmp/wt2-leftovers-0141ba00/` and the worktree was reset to main.
 - Pitfall: stop a VM job only with `.t09-scratch/stopvm.sh` (by command
   name and checkout path); `pgrep -f <pattern>` matches the calling shell.
 
 ## 3. Next, in order
 
+0. **Read the two running jobs** (main checkout: the F\* gate,
+   `build/vm-output/fgate-many/`; `wt2`: the suites). Commit the findings'
+   fixes only with their suites passing (fix: with Finding/Vulnerability/
+   Fix/Verified), then update the register rows AT-06 and AT-13.
 1. **The gate on the repaired modules, each alone:**
    `.t09-scratch/fgate-many.sh Spec.SHA256 Impl.SHA256.Core Impl.SHA256.SpecAux
    Impl.SHA256.Low Impl.SHA256.Api Spec.SHA512 Spec.HMAC Spec.HKDF
@@ -206,6 +241,11 @@ In progress:
 4. **Smaller items:**
    - the installed-client guide (MVP-07, with the T15 passphrase text);
    - the warning check for the builds of `./uv test`, `check` and `verify`.
+
+5. **T04 live relay (open, awaiting the owner):** kept in the MVP by S1/S2,
+   no code exists. Options and the Dandelion++ effect, asked for by the owner
+   before deciding: `doc/recovery/T04-RELAY-OPTIONS.md`. After the decision:
+   design, implementation, the testnet `nat` scenario (AT-07).
 
 Owner only (list them, never do them):
 

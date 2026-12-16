@@ -11,10 +11,14 @@ import (
 
 // Keys of the client's TUI (src/UmbraVox/TUI/Input.hs).
 const (
+	KeyF2    = "\x1bOQ"
 	KeyF3    = "\x1bOR"
 	KeyCtrlN = "\x0e"
 	KeyCtrlQ = "\x11"
 )
+
+// Preferences menu items (menuTabItems MenuPrefs).
+const MenuSettings = 0
 
 // Identity menu items (src/UmbraVox/TUI/Types.hs, menuTabItems MenuIdentity).
 const (
@@ -46,9 +50,12 @@ func (t *Term) TypeText(s string) error {
 	return nil
 }
 
-// Startup answers the first-launch prompts of a client: the passphrase of
-// the new identity store (twice) and, in a build that asks, the storage
-// question (answered no). It returns when the main screen shows.
+// Startup answers the launch prompts of a client: the passphrase of the
+// identity store (asked twice when the store is new, once to unlock it)
+// and, in a build that asks, the storage question (answered no). It
+// returns when the main screen shows. Before a restart on the same
+// terminal, reset the screen (Screen.Reset) so the old main screen does not
+// count.
 func (t *Term) Startup(passphrase string, timeout time.Duration) error {
 	if err := t.WaitText("Identity store passphrase", timeout); err != nil {
 		return err
@@ -56,19 +63,19 @@ func (t *Term) Startup(passphrase string, timeout time.Duration) error {
 	if err := t.Send(passphrase + "\r"); err != nil {
 		return err
 	}
-	if err := t.WaitText("Enter the same passphrase again", 30*time.Second); err != nil {
-		return err
-	}
-	time.Sleep(200 * time.Millisecond)
-	if err := t.Send(passphrase + "\r"); err != nil {
-		return err
-	}
 	deadline := time.Now().Add(timeout)
-	answered := false
+	confirmed, answered := false, false
 	for time.Now().Before(deadline) {
 		s := t.Screen.Text()
 		if strings.Contains(s, "F3 Identity") {
 			return nil
+		}
+		if !confirmed && strings.Contains(s, "Enter the same passphrase again") {
+			time.Sleep(200 * time.Millisecond)
+			if err := t.Send(passphrase + "\r"); err != nil {
+				return err
+			}
+			confirmed = true
 		}
 		if !answered && strings.Contains(s, "Enable persistent storage?") {
 			if err := t.Send("n\r"); err != nil {
@@ -79,6 +86,18 @@ func (t *Term) Startup(passphrase string, timeout time.Duration) error {
 		time.Sleep(200 * time.Millisecond)
 	}
 	return fmt.Errorf("%w waiting for the main screen", ErrTimeout)
+}
+
+var bootstrapEntry = regexp.MustCompile(`DHT bootstrap entry: ([0-9.]+:[0-9]+#[0-9a-f]{64})`)
+
+// ReadBootstrapEntry returns the DHT bootstrap entry (host:port#key) a
+// bootstrap node prints at launch and shows in its status line.
+func ReadBootstrapEntry(text string) (string, error) {
+	m := bootstrapEntry.FindStringSubmatch(text)
+	if m == nil {
+		return "", fmt.Errorf("no DHT bootstrap entry")
+	}
+	return m[1], nil
 }
 
 var groupRun = regexp.MustCompile(`[0-9a-f]{4}(?::[0-9a-f]{4})+`)
@@ -156,8 +175,35 @@ func hexRun(rs []rune) string {
 }
 
 // IdentityMenu opens the Identity menu and activates item index.
-func (t *Term) IdentityMenu(index int) error {
-	keys := []string{KeyF3}
+func (t *Term) IdentityMenu(index int) error { return t.menu(KeyF3, index) }
+
+// PrefsMenu opens the Preferences menu and activates item index.
+func (t *Term) PrefsMenu(index int) error { return t.menu(KeyF2, index) }
+
+// Click finds text on the screen and clicks its middle with the left
+// button (SGR mouse reporting, 1-based coordinates, as the TUI enables).
+func (t *Term) Click(text string) error {
+	row, col, ok := FindText(t.Screen.Text(), text)
+	if !ok {
+		return fmt.Errorf("%q not on screen", text)
+	}
+	x, y := col+len([]rune(text))/2+1, row+1
+	return t.Type(fmt.Sprintf("\x1b[<0;%d;%dM", x, y), fmt.Sprintf("\x1b[<0;%d;%dm", x, y))
+}
+
+// FindText returns the 0-based row and column (in runes) of the first
+// occurrence of text on a screen.
+func FindText(screen, text string) (row, col int, ok bool) {
+	for r, l := range strings.Split(screen, "\n") {
+		if i := strings.Index(l, text); i >= 0 {
+			return r, len([]rune(l[:i])), true
+		}
+	}
+	return 0, 0, false
+}
+
+func (t *Term) menu(key string, index int) error {
+	keys := []string{key}
 	for i := 0; i < index; i++ {
 		keys = append(keys, KeyDown)
 	}

@@ -1,9 +1,10 @@
 # Integration test network (MVP-09)
 
 Status (2026-12-16): the image definition (`nix/vm-testnet.nix`), the
-build command (`./uv vm build-testnet-image`) and the harness with its first
-scenario (`./uv vm testnet net-smoke`) are written.  The Go unit tests of the
-harness pass (`tools/pkg/testnet`).  The image has not been built and
+build command (`./uv vm build-testnet-image`) and the harness with the
+scenarios `net-smoke`, `manual` (AT-06), `lan` (AT-05) and `dht` (AT-13)
+are written.  The
+Go unit tests of the harness pass (`tools/pkg/testnet`).  The image has not been built and
 nothing has run in a VM yet.  The published builder seed
 (`seed-2026.12.05`) refuses the new build target, so the image needs a seed
 built from this tree first (`./uv vm build-seed`, recorded as local).
@@ -131,9 +132,9 @@ the client.
 | Scenario | Rows | What it shows |
 |----------|------|---------------|
 | `net-smoke` | (harness) | LANs, NAT and DNS work: ping within a LAN, no direct route across NATs, the TXT record resolves, a foreign name is refused |
-| `manual` | AT-06 | two clients exchange an invitation and connect by manual endpoint, with discovery and DNS off; text both ways; a changed endpoint with the same pin connects, and a different identity at a pinned endpoint is refused |
-| `lan` | AT-05 | two clients on LAN A find each other by mDNS; with discovery disabled, nothing is sent |
-| `dht` | AT-13 | five or more clients bootstrap from the DNS TXT record, and a node joining late finds a contact's presence; churn and rejoin |
+| `manual` | AT-06 | written: two clients on one LAN exchange invitations, verify each other's full fingerprint and connect by fingerprint through the invitation's endpoint, with the DHT and the rendezvous service off; text both ways. Still to add: a different identity at a pinned endpoint is refused (covered on loopback by `hardening-tcp`) |
+| `lan` | AT-05 | written: two clients on LAN a list each other in Browse (`[mDNS]`, the other's address); the network VM counts a2's mDNS packets on its bridge port (nftables, a positive control first); a2 turns mDNS off in Settings, after which no mDNS packet from a2 is counted in 40 s and a1's list drops a2 after the eviction time. Still to add: a client whose discovery was never on sends nothing from launch (the strict build) |
+| `dht` | AT-13 | written: a bootstrap node `s1` (`UMBRAVOX_DHT_BOOTSTRAP_NODE=1`) on LAN a shows its entry, and the same entry after a restart (its key is in the identity store); the harness publishes it in the TXT record; `u1` (LAN d) and `u2` (LAN e) bootstrap from DNS, pair up, then `u1` moves to a new address and restarts (churn): `u2` reaches it by fingerprint only through its DHT presence record, the invitation's address being gone; text both ways. Still to add: five or more nodes, a node joining late |
 | `nat` | AT-07 | clients behind NAT B and NAT C connect through the DHT presence and the relay path |
 | `journeys` | AT-16 | the register's journey matrix on the same network |
 
@@ -142,7 +143,8 @@ the client.
 - Driving the terminal over the serial line needs the client to render to
   a fixed-size terminal without a resize event.  This is to be checked on
   the first run.
-- The DHT TXT record names bootstrap nodes' keys, which exist only after
-  those nodes start.  The harness starts them first, reads their node keys
-  from their output share, then writes the record and reloads dnsmasq.
+- The DHT TXT record names bootstrap nodes' keys.  A bootstrap node keeps
+  its key in its identity store and prints its entry at launch (owner
+  decision 2026-12-16); the `dht` scenario starts it first, reads the entry
+  from its terminal, then writes the record and reloads dnsmasq.
 - The installed-package run waits for release packaging (AT-10/AT-11).

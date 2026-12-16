@@ -20,7 +20,9 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -86,6 +88,55 @@ var tnScenarios = map[string]tnScenario{
 		run:      tnManual,
 		deadline: 20 * time.Minute,
 	},
+	// AT-05: two clients on one LAN find each other by mDNS (Browse lists
+	// the other's address); a2 turns mDNS off in Settings, after which the
+	// network VM counts no mDNS packet from a2's port, and a1's list drops
+	// a2 after the eviction time.
+	"lan": {
+		topo: testnet.Topology{
+			LANs:    []testnet.LAN{{Name: "a", Index: 1}},
+			Clients: []testnet.Client{{Name: "a1", LAN: "a", Host: 10}, {Name: "a2", LAN: "a", Host: 11}},
+		},
+		clients:  tnAppClient,
+		needApp:  true,
+		run:      tnLAN,
+		deadline: 20 * time.Minute,
+	},
+	// AT-13: an independent DHT on three routed networks, no rendezvous
+	// service. s1 is the bootstrap node (UMBRAVOX_DHT_BOOTSTRAP_NODE=1): its
+	// entry is the same after a restart (owner decision 2026-12-16, key in
+	// the identity store) and is published in the test DNS zone; u1 and u2
+	// find it there (UMBRAVOX_DHT_BOOTSTRAP_DNS), pair up, then u1 moves to
+	// a new address and restarts (churn): u2 reaches it only through its
+	// DHT presence record, because the invitation's address is gone.
+	"dht": {
+		topo: testnet.Topology{
+			LANs: []testnet.LAN{{Name: "a", Index: 1}, {Name: "d", Index: 4}, {Name: "e", Index: 5}},
+			Clients: []testnet.Client{
+				{Name: "s1", LAN: "a", Host: 10}, {Name: "u1", LAN: "d", Host: 10},
+				{Name: "u2", LAN: "e", Host: 10},
+			},
+		},
+		clients:  tnDHTClient,
+		needApp:  true,
+		run:      tnDHT,
+		deadline: 40 * time.Minute,
+	},
+}
+
+// tnDHTClient: every client runs the DHT; s1 as the bootstrap node, started
+// at boot; u1 and u2 bootstrap from the test DNS zone and are started by
+// the scenario once the record exists.
+func tnDHTClient(c testnet.Client) testnet.ClientOptions {
+	o := tnAppClient(c)
+	o.Env["UMBRAVOX_DHT"] = "1"
+	if c.Name == "s1" {
+		o.Env["UMBRAVOX_DHT_BOOTSTRAP_NODE"] = "1"
+		return o
+	}
+	o.Env["UMBRAVOX_DHT_BOOTSTRAP_DNS"] = testnet.Zone
+	o.StartApp = false
+	return o
 }
 
 // tnAppClient starts the client at boot, advertising its LAN address.
@@ -403,35 +454,31 @@ func (r *tnRun) dumpScreens() {
 	}
 }
 
-// tnManual is the AT-06 journey (see the scenario table).
-func tnManual(r *tnRun) {
-	defer r.dumpScreens()
-	const pass = "umbravox testnet passphrase seven random words here"
-	names := []string{"a1", "a2"}
-	fps := map[string]string{}
-	for _, n := range names {
-		t, err := r.term(n)
-		if !r.step(n+" terminal", err) {
-			return
-		}
-		if !r.step(n+" first launch (passphrase twice)", t.Startup(pass, 3*time.Minute)) {
-			return
-		}
+const tnPass = "umbravox testnet passphrase seven random words here"
+
+// launch connects to a client's terminal and answers its launch prompts.
+func (r *tnRun) launch(n string) bool {
+	t, err := r.term(n)
+	if !r.step(n+" terminal", err) {
+		return false
 	}
-	for _, n := range names {
-		t := r.terms[n]
-		var fp string
-		err := t.WaitFor("the full fingerprint", 30*time.Second, func(s string) bool {
-			f, e := testnet.ReadFingerprint(s)
-			fp = f
-			return e == nil
-		})
-		if !r.step(n+" shows its full fingerprint", err) {
-			return
-		}
-		fps[n] = fp
-	}
-	// Each side invites the other and adds the other's invitation.
+	return r.step(n+" launch (identity store passphrase)", t.Startup(tnPass, 3*time.Minute))
+}
+
+// fingerprint reads the full fingerprint a client's identity panel shows.
+func (r *tnRun) fingerprint(n string) (string, bool) {
+	var fp string
+	err := r.terms[n].WaitFor("the full fingerprint", 30*time.Second, func(s string) bool {
+		f, e := testnet.ReadFingerprint(s)
+		fp = f
+		return e == nil
+	})
+	return fp, r.step(n+" shows its full fingerprint", err)
+}
+
+// pairUp: each side invites the other, adds the other's invitation and
+// verifies the other's full fingerprint.
+func (r *tnRun) pairUp(x, y string, fps map[string]string) bool {
 	invite := func(from, to string) bool {
 		t := r.terms[from]
 		if !r.step(from+" opens Create Invitation", t.IdentityMenu(testnet.MenuCreateInvitation)) {
@@ -459,44 +506,199 @@ func tnManual(r *tnRun) {
 		}
 		return r.step(to+" reports the contact added", dst.WaitText("Contact added", 30*time.Second))
 	}
-	if !invite("a1", "a2") || !invite("a2", "a1") {
-		return
+	if !invite(x, y) || !invite(y, x) {
+		return false
 	}
-	for _, p := range [][2]string{{"a1", "a2"}, {"a2", "a1"}} {
+	for _, p := range [][2]string{{x, y}, {y, x}} {
 		t := r.terms[p[0]]
 		if !r.step(p[0]+" opens Verify Contact", t.IdentityMenu(testnet.MenuVerifyContact)) {
-			return
+			return false
 		}
 		if !r.step(p[0]+" verifies "+p[1], t.Prompt("Verify contact", fps[p[1]])) {
-			return
+			return false
 		}
 		if !r.step(p[0]+" reports "+p[1]+" verified", t.WaitText("Contact verified", 30*time.Second)) {
+			return false
+		}
+	}
+	return true
+}
+
+// connectAndChat: from connects to to by full fingerprint, then text goes
+// both ways.
+func (r *tnRun) connectAndChat(from, to, fp string) bool {
+	tf, tt := r.terms[from], r.terms[to]
+	if !r.step(from+" opens the connect prompt", tf.Type(testnet.KeyCtrlN, "2")) {
+		return false
+	}
+	if !r.step(from+" connects to "+to+" by fingerprint", tf.Prompt("host[:port]", fp)) {
+		return false
+	}
+	if !r.step(from+" is connected to "+to, tf.WaitText("Connected #", 90*time.Second)) {
+		return false
+	}
+	if !r.step(from+" sends text", tnSay(tf, "hello from "+from)) {
+		return false
+	}
+	if !r.step(to+" receives "+from+"'s text", tt.WaitText("hello from "+from, 30*time.Second)) {
+		return false
+	}
+	if !r.step(to+" replies", tnSay(tt, "reply from "+to)) {
+		return false
+	}
+	return r.step(from+" receives "+to+"'s reply", tf.WaitText("reply from "+to, 30*time.Second))
+}
+
+// tnManual is the AT-06 journey (see the scenario table): no DHT, no
+// rendezvous, so a2 can reach a1 only through the endpoint of a1's
+// invitation, through the pinned handshake.
+func tnManual(r *tnRun) {
+	defer r.dumpScreens()
+	fps := map[string]string{}
+	for _, n := range []string{"a1", "a2"} {
+		if !r.launch(n) {
 			return
 		}
 	}
-	// a2 connects to a1 by fingerprint: no DHT, no rendezvous, so only the
-	// endpoint of a1's invitation can be used, through the pinned handshake.
-	t2 := r.terms["a2"]
-	if !r.step("a2 opens the connect prompt", t2.Type(testnet.KeyCtrlN, "2")) {
+	for _, n := range []string{"a1", "a2"} {
+		fp, ok := r.fingerprint(n)
+		if !ok {
+			return
+		}
+		fps[n] = fp
+	}
+	if !r.pairUp("a1", "a2", fps) {
 		return
 	}
-	if !r.step("a2 connects to a1 by fingerprint", t2.Prompt("host[:port]", fps["a1"])) {
+	r.connectAndChat("a2", "a1", fps["a1"])
+}
+
+// readEntry waits for the bootstrap entry on the screen or in the output
+// after mark.
+func (r *tnRun) readEntry(n string, mark int) (string, error) {
+	t := r.terms[n]
+	var entry string
+	err := t.WaitFor("the DHT bootstrap entry", 90*time.Second, func(s string) bool {
+		e, err := testnet.ReadBootstrapEntry(s + "\n" + t.Screen.RawSince(mark))
+		entry = e
+		return err == nil
+	})
+	return entry, err
+}
+
+// restartApp stops a client's application and starts it again on the same
+// terminal (the identity store stays), after the shell lines in pre.
+func (r *tnRun) restartApp(n, pre string) bool {
+	t := r.terms[n]
+	t.Screen.Reset()
+	if !r.expectCtl(r.clients[n], n+" restarts the client", "app_stop\n"+pre+"\napp_start", 0, 60*time.Second) {
+		return false
+	}
+	return r.step(n+" unlocks its identity store", t.Startup(tnPass, 3*time.Minute))
+}
+
+// tnDHT is the AT-13 journey (see the scenario table).
+func tnDHT(r *tnRun) {
+	defer r.dumpScreens()
+	s1addr := tnClientAddr["s1"]
+	if !r.launch("s1") {
 		return
 	}
-	if !r.step("a2 is connected to a1", t2.WaitText("Connected #", 60*time.Second)) {
+	entry, err := r.readEntry("s1", 0)
+	if !r.step("s1 shows its DHT bootstrap entry", err) {
 		return
 	}
-	t1 := r.terms["a1"]
-	if !r.step("a2 sends text", tnSay(t2, "hello from a2")) {
+	if !r.step("the entry names s1's address and the DHT port", tnExpectPrefix(entry, s1addr+":7854#")) {
 		return
 	}
-	if !r.step("a1 receives a2's text", t1.WaitText("hello from a2", 30*time.Second)) {
+	mark := r.terms["s1"].Screen.RawLen()
+	if !r.restartApp("s1", "") {
 		return
 	}
-	if !r.step("a1 replies", tnSay(t1, "reply from a1")) {
+	again, err := r.readEntry("s1", mark)
+	if !r.step("s1 shows an entry after the restart", err) {
 		return
 	}
-	r.step("a2 receives a1's reply", t2.WaitText("reply from a1", 30*time.Second))
+	if !r.step("s1 keeps its DHT key across the restart", tnExpectEqual(again, entry)) {
+		return
+	}
+	conf := fmt.Sprintf("txt-record=%s,\"umbravox-dht=%s\"\n", testnet.DHTRecord, entry)
+	if !r.step("write the DNS record", os.WriteFile(filepath.Join(r.net.Files.Output, "dns.conf"), []byte(conf), 0o644)) {
+		return
+	}
+	if !r.expectCtl(r.net, "DNS server serves the entry", "dns_reload && sleep 1", 0, 30*time.Second) {
+		return
+	}
+	for _, n := range []string{"u1", "u2"} {
+		if !r.expectCtl(r.clients[n], n+" starts the client", "app_start", 0, 30*time.Second) {
+			return
+		}
+		if !r.launch(n) {
+			return
+		}
+		raw := r.terms[n].Screen.Raw()
+		if strings.Contains(raw, "DHT start failed") {
+			r.step(n+" joins the DHT through the DNS record", fmt.Errorf("%s", lastLines(raw[strings.Index(raw, "DHT start failed"):], 1)))
+			return
+		}
+		if !r.step(n+" joins the DHT through the DNS record", tnExpectContains(raw, "DHT participation enabled")) {
+			return
+		}
+	}
+	fps := map[string]string{}
+	for _, n := range []string{"u1", "u2"} {
+		fp, ok := r.fingerprint(n)
+		if !ok {
+			return
+		}
+		fps[n] = fp
+	}
+	if !r.pairUp("u1", "u2", fps) {
+		return
+	}
+	// Churn: u1 moves from .10 to .20 and restarts, advertising the new
+	// address; the address in its invitation is gone.
+	oldAddr := tnClientAddr["u1"]
+	l := strings.TrimSuffix(oldAddr, ".10")
+	newAddr := l + ".20"
+	move := strings.Join([]string{
+		`i=$(ls /sys/class/net | grep -v '^lo$' | head -1)`,
+		"ip addr add " + newAddr + "/24 dev \"$i\"",
+		"ip addr del " + oldAddr + "/24 dev \"$i\"",
+		"ip route replace default via " + l + ".1",
+		"export UMBRAVOX_ADVERTISED_ENDPOINT=" + newAddr + ":7853",
+	}, "\n")
+	if !r.restartApp("u1", move) {
+		return
+	}
+	if !r.expectCtl(r.clients["u2"], "u2 cannot reach u1's old address", "ping -c 2 -W 2 "+oldAddr+" >/dev/null", 1, 30*time.Second) {
+		return
+	}
+	// The restarted u1 announces at its first maintenance round; give the
+	// record a moment to be stored before u2 looks it up.
+	time.Sleep(20 * time.Second)
+	r.connectAndChat("u2", "u1", fps["u1"])
+}
+
+func tnExpectPrefix(s, prefix string) error {
+	if !strings.HasPrefix(s, prefix) {
+		return fmt.Errorf("%q does not start with %q", s, prefix)
+	}
+	return nil
+}
+
+func tnExpectEqual(got, want string) error {
+	if got != want {
+		return fmt.Errorf("got %q, expected %q", got, want)
+	}
+	return nil
+}
+
+func tnExpectContains(s, sub string) error {
+	if !strings.Contains(s, sub) {
+		return fmt.Errorf("%q not seen", sub)
+	}
+	return nil
 }
 
 // tnSay focuses the chat pane (Tab from the contact pane) and sends text.
@@ -508,4 +710,119 @@ func tnSay(t *testnet.Term, text string) error {
 		return err
 	}
 	return t.Type(testnet.KeyEnter)
+}
+
+// mdnsCounter is the network VM's count of mDNS packets (UDP 5353) that
+// entered the bridge from one client's port.
+const mdnsCounterSetup = `nft add table bridge tn
+nft add chain bridge tn pre '{ type filter hook prerouting priority 0; policy accept; }'
+nft add rule bridge tn pre iifname "$(cat /run/tn/nic-%s)" ip protocol udp udp dport 5353 counter`
+
+func (r *tnRun) mdnsCount() (int, error) {
+	rc, out, err := r.net.Ctl("nft list chain bridge tn pre", 30*time.Second)
+	if err != nil {
+		return 0, err
+	}
+	if rc != 0 {
+		return 0, fmt.Errorf("nft exit %d: %s", rc, lastLines(out, 2))
+	}
+	m := regexp.MustCompile(`counter packets ([0-9]+)`).FindStringSubmatch(out)
+	if m == nil {
+		return 0, fmt.Errorf("no counter in %q", lastLines(out, 3))
+	}
+	return strconv.Atoi(m[1])
+}
+
+// browseShows opens Browse on a client and waits until it lists addr as
+// found by mDNS (want) or no longer lists it (!want), reopening the dialog
+// to refresh it.
+func (r *tnRun) browseShows(n, addr string, want bool, timeout time.Duration) error {
+	t := r.terms[n]
+	deadline := time.Now().Add(timeout)
+	for {
+		_ = t.Type(testnet.KeyEsc)
+		if err := t.Click("[ Browse ]"); err != nil {
+			return err
+		}
+		err := t.WaitText("Discovered peers", 15*time.Second)
+		if err == nil {
+			listed := false
+			for _, l := range strings.Split(t.Screen.Text(), "\n") {
+				if strings.Contains(l, addr) && strings.Contains(l, "[mDNS]") {
+					listed = true
+				}
+			}
+			if listed == want {
+				_ = t.Type(testnet.KeyEsc)
+				return nil
+			}
+		}
+		if time.Now().After(deadline) {
+			_ = t.Type(testnet.KeyEsc)
+			if err != nil {
+				return err
+			}
+			if want {
+				return fmt.Errorf("%s does not list %s", n, addr)
+			}
+			return fmt.Errorf("%s still lists %s", n, addr)
+		}
+		time.Sleep(5 * time.Second)
+	}
+}
+
+// tnLAN is the AT-05 journey (see the scenario table).
+func tnLAN(r *tnRun) {
+	defer r.dumpScreens()
+	for _, n := range []string{"a1", "a2"} {
+		if !r.launch(n) {
+			return
+		}
+	}
+	a1addr, a2addr := tnClientAddr["a1"], tnClientAddr["a2"]
+	if !r.step("a1 finds a2 by mDNS", r.browseShows("a1", a2addr, true, 60*time.Second)) {
+		return
+	}
+	if !r.step("a2 finds a1 by mDNS", r.browseShows("a2", a1addr, true, 60*time.Second)) {
+		return
+	}
+	if !r.expectCtl(r.net, "count a2's mDNS packets", fmt.Sprintf(mdnsCounterSetup, "a2"), 0, 30*time.Second) {
+		return
+	}
+	time.Sleep(25 * time.Second) // the announce interval is 10 s
+	before, err := r.mdnsCount()
+	if err == nil && before == 0 {
+		err = fmt.Errorf("no mDNS packet from a2 in 25 s with mDNS on (the counter does not work)")
+	}
+	if !r.step("a2 sends mDNS while it is on (control)", err) {
+		return
+	}
+	t2 := r.terms["a2"]
+	if !r.step("a2 opens Settings", t2.PrefsMenu(testnet.MenuSettings)) {
+		return
+	}
+	if !r.step("a2 Settings shows mDNS on", t2.WaitText("3. mDNS (LAN):    [ON]", 15*time.Second)) {
+		return
+	}
+	if !r.step("a2 turns mDNS off", t2.Type("3")) {
+		return
+	}
+	if !r.step("a2 reports mDNS disabled", t2.WaitText("mDNS disabled and applied", 15*time.Second)) {
+		return
+	}
+	_ = t2.Type(testnet.KeyEsc)
+	time.Sleep(2 * time.Second)
+	start, err := r.mdnsCount()
+	if !r.step("read the counter", err) {
+		return
+	}
+	time.Sleep(40 * time.Second)
+	end, err := r.mdnsCount()
+	if err == nil && end != start {
+		err = fmt.Errorf("%d mDNS packets from a2 in 40 s after it turned mDNS off", end-start)
+	}
+	if !r.step("a2 sends no mDNS with mDNS off", err) {
+		return
+	}
+	r.step("a1 drops a2 after the eviction time", r.browseShows("a1", a2addr, false, 60*time.Second))
 }
