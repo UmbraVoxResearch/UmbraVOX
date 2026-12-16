@@ -15,7 +15,17 @@
 -- > tag        (16)
 --
 -- The additional authenticated data is @magic <> version@.  The payload
--- contains the long-term identity keys and the verified-contact list.
+-- contains the long-term identity keys, the verified-contact list and,
+-- from payload version 3, the optional DHT node secret.
+--
+-- == Payload versions
+--
+-- 1: identity keys, contacts.  2: each contact also carries its presence
+-- capability.  3 (owner decision 2026-12-16, "DHT node key in the identity
+-- store"): after the contacts, @dhtLen(1) || dhtSecret@ with dhtLen 0 or
+-- 32, the X25519 static secret of this user's DHT node.  It is a separate
+-- random key, never derived from the identity.  Versions 1 and 2 still
+-- open (no DHT secret) and are written as version 3 on the next save.
 --
 -- == Key derivation
 --
@@ -56,9 +66,14 @@ module UmbraVox.Identity.Store
     , lookupContact
       -- * Identity binding
     , identityStoreVerifyIdentity
+      -- * DHT node secret (payload version 3)
+    , identityStoreDHTSecret
+    , identityStoreSetDHTSecret
       -- * Encoding helpers (exported for tests)
     , encodeStorePayload
+    , encodeStorePayloadWith
     , decodeStorePayload
+    , decodeStorePayloadWith
     , deriveStoreKey
     ) where
 
@@ -140,6 +155,8 @@ data IdentityStore = IdentityStore
     , isIdentity   :: !IdentityKey
     , isContacts   :: !(IORef [StoredContact])
     , isSalt       :: !ByteString
+    , isDHTSecret  :: !(IORef (Maybe ByteString))
+      -- ^ X25519 static secret of the DHT node (payload version 3)
     }
 
 -- | Display only; never prints secrets.
@@ -161,7 +178,15 @@ storeVersion :: Word8
 storeVersion = 1
 
 payloadVersion :: Word8
-payloadVersion = 2
+payloadVersion = 3
+
+-- | Version 2 payloads end after the contacts (no DHT node secret).
+capabilityPayloadVersion :: Word8
+capabilityPayloadVersion = 2
+
+-- | Length of the DHT node secret when present.
+dhtSecretLen :: Int
+dhtSecretLen = 32
 
 -- | Version 1 payloads carry no contact capabilities; every contact decodes
 -- with an empty 'scCapability'.  Version 2 appends @capLen(1) || capability@
@@ -206,8 +231,13 @@ deriveStoreKey salt passphrase
 -- Returns 'Nothing' when the contact count exceeds @storeMaxContacts@ or a
 -- contact cannot be encoded; the caller must refuse to write such a store.
 encodeStorePayload :: IdentityKey -> [StoredContact] -> IO (Maybe ByteString)
-encodeStorePayload identity contacts
+encodeStorePayload identity contacts = encodeStorePayloadWith identity contacts Nothing
+
+-- | 'encodeStorePayload' with the DHT node secret (32 bytes, or none).
+encodeStorePayloadWith :: IdentityKey -> [StoredContact] -> Maybe ByteString -> IO (Maybe ByteString)
+encodeStorePayloadWith identity contacts mDHT
     | length contacts > storeMaxContacts = pure Nothing
+    | maybe False ((/= dhtSecretLen) . BS.length) mDHT = pure Nothing
     | otherwise = do
         econtacts <- traverse encodeContact contacts
         edSecret <- toByteString (ikEd25519Secret identity)
@@ -222,6 +252,7 @@ encodeStorePayload identity contacts
                     <> ikX25519Public identity
                     <> word16 (fromIntegral (length contacts))
                     <> BS.concat parts
+                    <> maybe (BS.singleton 0) (\d -> BS.singleton (fromIntegral dhtSecretLen) <> d) mDHT
   where
     word16 :: Word16 -> ByteString
     word16 w = BS.pack [fromIntegral (w `div` 256), fromIntegral (w `mod` 256)]
@@ -263,9 +294,13 @@ encodeEndpoint (InvEndpoint host port)
 -- | Strictly decode a payload.  Returns 'Nothing' on any malformed input,
 -- including a contact fingerprint that does not match its keys.
 decodeStorePayload :: ByteString -> IO (Maybe (IdentityKey, [StoredContact]))
-decodeStorePayload bs
+decodeStorePayload bs = fmap (\(i, c, _) -> (i, c)) <$> decodeStorePayloadWith bs
+
+-- | 'decodeStorePayload' with the DHT node secret, if the payload has one.
+decodeStorePayloadWith :: ByteString -> IO (Maybe (IdentityKey, [StoredContact], Maybe ByteString))
+decodeStorePayloadWith bs
     | BS.null bs = pure Nothing
-    | BS.head bs /= payloadVersion && BS.head bs /= legacyPayloadVersion = pure Nothing
+    | BS.head bs `notElem` [payloadVersion, capabilityPayloadVersion, legacyPayloadVersion] = pure Nothing
     | BS.length bs < 1 + 128 + 2 = pure Nothing
     | otherwise = do
         let version = BS.head bs
@@ -285,11 +320,27 @@ decodeStorePayload bs
                     then pure Nothing
                     else case decodeContacts version count (BS.drop 2 afterKeys) of
                         Nothing -> pure Nothing
-                        Just (contacts, rest)
-                            | not (BS.null rest) -> pure Nothing
-                            | otherwise -> do
+                        Just (contacts, rest) -> case decodeDHTSecret version rest of
+                            Nothing -> pure Nothing
+                            Just mDHT -> do
                                 ok <- contactsConsistent contacts
-                                pure (if ok then Just (identity, contacts) else Nothing)
+                                pure (if ok then Just (identity, contacts, mDHT) else Nothing)
+
+-- | The bytes after the contacts: nothing before version 3; from version 3
+-- exactly @dhtLen(1) || dhtSecret@ with dhtLen 0 or 32.  Anything else,
+-- including trailing data, is malformed.
+decodeDHTSecret :: Word8 -> ByteString -> Maybe (Maybe ByteString)
+decodeDHTSecret version rest
+    | version < payloadVersion = if BS.null rest then Just Nothing else Nothing
+    | BS.null rest = Nothing
+    | otherwise =
+        let len = fromIntegral (BS.head rest) :: Int
+            body = BS.drop 1 rest
+        in if len == 0 && BS.null body
+            then Just Nothing
+            else if len == dhtSecretLen && BS.length body == dhtSecretLen
+                then Just (Just body)
+                else Nothing
 
 -- | Every stored contact fingerprint must match its own public keys.
 contactsConsistent :: [StoredContact] -> IO Bool
@@ -397,12 +448,14 @@ createIdentityStore path passphrase identity = do
         else do
             salt <- randomBytes saltLen
             contactsRef <- newIORef []
+            dhtRef <- newIORef Nothing
             let store = IdentityStore
                     { isPath = path
                     , isPassphrase = passphrase
                     , isIdentity = identity
                     , isContacts = contactsRef
                     , isSalt = salt
+                    , isDHTSecret = dhtRef
                     }
             res <- writeStore store
             pure (either Left (const (Right store)) res)
@@ -431,17 +484,19 @@ unlockIdentityStore path passphrase = do
                             case mpt of
                                 Nothing -> pure (Left StoreWrongPassphrase)
                                 Just plaintext -> do
-                                    mdecoded <- decodeStorePayload plaintext
+                                    mdecoded <- decodeStorePayloadWith plaintext
                                     case mdecoded of
                                         Nothing -> pure (Left (StoreCorrupted "malformed payload"))
-                                        Just (identity, contacts) -> do
+                                        Just (identity, contacts, mDHT) -> do
                                             ref <- newIORef contacts
+                                            dhtRef <- newIORef mDHT
                                             pure (Right IdentityStore
                                                 { isPath = path
                                                 , isPassphrase = passphrase
                                                 , isIdentity = identity
                                                 , isContacts = ref
                                                 , isSalt = salt
+                                                , isDHTSecret = dhtRef
                                                 })
 
 -- | Parse the outer envelope.  Strict on magic, version, size and lengths.
@@ -481,6 +536,24 @@ identityStoreContacts store = readIORef (isContacts store)
 -- | Store path (public metadata only).
 identityStorePath :: IdentityStore -> FilePath
 identityStorePath = isPath
+
+-- | The DHT node secret, if one has been saved.
+identityStoreDHTSecret :: IdentityStore -> IO (Maybe ByteString)
+identityStoreDHTSecret store = readIORef (isDHTSecret store)
+
+-- | Save the DHT node secret (exactly 32 bytes).  The previous value is
+-- kept in memory and on disk if the write fails.
+identityStoreSetDHTSecret :: IdentityStore -> ByteString -> IO (Either StoreError ())
+identityStoreSetDHTSecret store secret
+    | BS.length secret /= dhtSecretLen =
+        pure (Left (StoreCorrupted "DHT node secret must be 32 bytes"))
+    | otherwise = do
+        old <- readIORef (isDHTSecret store)
+        writeIORef (isDHTSecret store) (Just secret)
+        r <- writeStore store
+        case r of
+            Left _ -> writeIORef (isDHTSecret store) old >> pure r
+            Right () -> pure r
 
 ------------------------------------------------------------------------
 -- Contact management
@@ -596,7 +669,8 @@ validateContact c
 writeStore :: IdentityStore -> IO (Either StoreError ())
 writeStore store = do
     contacts <- readIORef (isContacts store)
-    mpayload <- encodeStorePayload (isIdentity store) contacts
+    mDHT <- readIORef (isDHTSecret store)
+    mpayload <- encodeStorePayloadWith (isIdentity store) contacts mDHT
     case mpayload of
         Nothing -> pure (Left StoreTooLarge)
         Just payload

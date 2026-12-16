@@ -20,7 +20,7 @@ import UmbraVox.TUI.Types
 import UmbraVox.TUI.Render (getTermSize, clampSize, calcLayout, clearScreen,
                             withRawMode, render)
 import UmbraVox.TUI.Input (eventLoop)
-import UmbraVox.TUI.RuntimeNetwork (startDHTParticipation, startListenerIfNeeded, startPresenceSync)
+import UmbraVox.TUI.RuntimeNetwork (dhtBootstrapEntry, startDHTParticipation, startListenerIfNeeded, startPresenceSync)
 import UmbraVox.TUI.RuntimeSettings (restartMDNS)
 import UmbraVox.Tools.ReleaseBridge (bridgeCommandNames, runBridgeCommand)
 import UmbraVox.App.State (newCoreState)
@@ -302,7 +302,14 @@ startUiDiscovery cfg st =
                 Left e -> do
                     putStrLn ("  Network: DHT start failed: " ++ e)
                     writeIORef (cfgDHTEnabled cfg) False
-                Right () -> putStrLn "  Network: DHT participation enabled"
+                Right () -> do
+                    putStrLn "  Network: DHT participation enabled"
+                    mEntry <- dhtBootstrapEntry st
+                    case mEntry of
+                        Nothing -> pure ()
+                        Just entry -> do
+                            putStrLn ("  Network: DHT bootstrap entry: " ++ entry)
+                            writeIORef (asStatusMsg st) ("DHT bootstrap entry: " ++ entry)
         startPresenceSync st
 
 -- | Resolve the persistent-storage preference, prompting the user when no

@@ -1,3 +1,23 @@
+A bootstrap node keeps its DHT key, so its entry stays valid (AT-13; 2026-12-16; UNRELEASED)
+- A DHT node made a new key at every start and showed its bootstrap entry nowhere, so no
+  usable entry could be published in the DNS TXT record. A node started with
+  UMBRAVOX_DHT_BOOTSTRAP_NODE=1 now keeps its DHT key in the encrypted identity store (a
+  separate random key, not derived from your identity) and shows and logs its entry
+  (host:port#key, the public key only). Such a node is recognisable across restarts;
+  every other node still makes a new key at each start and is not. Existing stores open
+  as before.
+
+Contacts are reached through their invitation's address (AT-06; 2026-12-16; UNRELEASED)
+- With the DHT and the rendezvous service off, connecting to a verified contact by
+  fingerprint reported "No presence transport enabled", although the contact's
+  invitation carried an address. The invitation's addresses are now tried after any
+  presence addresses, and every one still has to present the contact's pinned identity.
+
+Your own full fingerprint is shown (MVP-07; 2026-12-16; UNRELEASED)
+- Creating an invitation, verifying a contact and connecting all ask for a full
+  fingerprint, but the client never showed yours, so you could not give it to someone
+  inviting you. The identity panel now shows it first.
+
 DHT bootstrap nodes from a DNS TXT record (MVP-NET-DHT; 2026-12-16; UNRELEASED)
 - UMBRAVOX_DHT_BOOTSTRAP_DNS=<domain> adds the bootstrap nodes listed in the TXT records
   of _umbravox-dht.<domain> (one umbravox-dht=host:port#key entry per record, at most 16).

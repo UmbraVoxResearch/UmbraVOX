@@ -43,6 +43,7 @@ runTests = do
         , testStoreCapBounded
         , testRingLookup
         , testEclipseByLyingNeighbour
+        , testEclipseResistedByHonestPath
         ]
     let passed = length (filter id results)
     putStrLn $ "[DHTAdversarial] " ++ show passed ++ "/" ++ show (length results) ++ " passed."
@@ -205,3 +206,46 @@ testEclipseByLyingNeighbour = do
     b <- assertEq "honest neighbour path reaches the target" True
             (dhSelfId st3 `elem` map dhtNodeId discoveredH)
     pure (a && b)
+
+-- | The counterpart of 'testEclipseByLyingNeighbour': eight nodes, node 0
+-- knows a lying neighbour (node 1, which answers FIND_NODE with only
+-- itself) and one honest neighbour (node 2) on the honest chain
+-- 2 -> 3 -> ... -> 7.  The lookup for node 7 still reaches it: one liar
+-- among the known paths does not eclipse a node, which is what multiple
+-- bootstrap entries rely on (AT-13).
+testEclipseResistedByHonestPath :: IO Bool
+testEclipseResistedByHonestPath = do
+    pairs <- replicateM 8 newState
+    let states = map fst pairs
+        nodeOf st = DHTNode
+            { dhtNodeId    = dhSelfId st
+            , dhtPublicKey = BS.empty
+            , dhtAddress   = "ring-node"
+            , dhtLastSeen  = now
+            , dhtRTT       = Nothing
+            }
+    nodesRef <- newIORef Map.empty
+    mapM_ (registerNode nodesRef) states
+    case states of
+        (st0 : st1 : st2 : rest) -> do
+            let chain = st2 : rest
+                target = foldl (\_ x -> x) st2 rest
+            mapM_ (\(a, b) -> insertNode (dhRoutingTable a) (nodeOf b))
+                  (zip chain (drop 1 chain))
+            _ <- insertNode (dhRoutingTable st0) (nodeOf st1)
+            _ <- insertNode (dhRoutingTable st0) (nodeOf st2)
+            let honest :: SendRPC
+                honest = mkLoopbackRPC nodesRef now
+                mixed :: SendRPC
+                mixed node msg = do
+                    mResp <- honest node msg
+                    pure $ case mResp of
+                        Just (FindNodeReply s _) | dhtNodeId node == dhSelfId st1 ->
+                            Just (FindNodeReply s [node])
+                        other -> other
+            discovered <- iterativeFindNode (dhRoutingTable st0) (dhConfig st0) mixed (dhSelfId target)
+            assertEq "one lying neighbour among two does not eclipse the target" True
+                (dhSelfId target `elem` map dhtNodeId discovered)
+        _ -> do
+            putStrLn "  FAIL: eclipse resistance: fewer than 3 states"
+            pure False

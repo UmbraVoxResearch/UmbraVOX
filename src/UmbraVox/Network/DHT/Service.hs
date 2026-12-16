@@ -2,9 +2,12 @@
 -- | Running DHT node: listener, outbound transport, bootstrap and
 -- periodic maintenance (DHT-NET M24.4.1 / M24.4.7, MVP-NET-DHT).
 --
--- The node uses a fresh per-boot Noise IK identity ('genNodeIdentity')
--- whose 'NodeId' is @SHA-256(static public key)@; the 'DHTState' is
--- bound to the same key so inbound 'serveDHTConnection' accepts it.
+-- The node's Noise IK identity is the one the caller passes
+-- ('startDHTServiceWith'; the client keeps it in the identity store, owner
+-- decision 2026-12-16, so its bootstrap entry stays valid across
+-- restarts) or, without one, a fresh per-boot identity ('genNodeIdentity').
+-- Its 'NodeId' is @SHA-256(static public key)@; the 'DHTState' is bound to
+-- the same key so inbound 'serveDHTConnection' accepts it.
 --
 -- Bootstrap nodes are written @host:port#keyhex@ where @keyhex@ is the
 -- 64-hex-character static X25519 public key of the node.  Noise IK
@@ -31,6 +34,7 @@ module UmbraVox.Network.DHT.Service
     , defaultDHTServiceConfig
     , DHTService(..)
     , startDHTService
+    , startDHTServiceWith
     , stopDHTService
     , serviceNodeSpec
     ) where
@@ -235,8 +239,18 @@ startDHTService
     :: DHTServiceConfig
     -> Maybe (DHTState -> DHTTransport -> IO ())
     -> IO (Either String DHTService)
-startDHTService cfg mAnnounce = do
-    ident <- genNodeIdentity
+startDHTService = startDHTServiceWith Nothing
+
+-- | 'startDHTService' with the node identity to use ('Nothing': a fresh
+-- per-boot identity).  The identity is a parameter, not a field of
+-- 'DHTServiceConfig', which is shown in logs and holds no secret.
+startDHTServiceWith
+    :: Maybe DHTNodeIdentity
+    -> DHTServiceConfig
+    -> Maybe (DHTState -> DHTTransport -> IO ())
+    -> IO (Either String DHTService)
+startDHTServiceWith mIdent cfg mAnnounce = do
+    ident <- maybe genNodeIdentity pure mIdent
     st <- newDHTState (dscDHT cfg) (niPublic ident) Nothing
     seeded <- foldM (seed st) (0 :: Int) (dscBootstrapNodes cfg)
     if not (null (dscBootstrapNodes cfg)) && seeded == 0

@@ -34,6 +34,8 @@ runTests = do
         , testTamper path
         , testTruncated path
         , testOversize path
+        , testDHTSecret (dir </> "dht.store") identity
+        , testPayloadVersions identity
         ]
     _ <- try (removeDirectoryRecursive dir) :: IO (Either IOException ())
     pure (and results)
@@ -206,3 +208,65 @@ testOversize path = do
     pw <- fromByteString (strToBS "x")
     eres <- unlockIdentityStore path pw
     expectStoreError "oversized store rejected" StoreTooLarge eres
+
+-- | The DHT node secret (payload version 3, owner decision 2026-12-16):
+-- absent in a new store, kept across unlocks once set, never on disk in
+-- plaintext, and refused unless exactly 32 bytes.
+testDHTSecret :: FilePath -> IdentityKey -> IO Bool
+testDHTSecret path identity = do
+    pw <- fromByteString (strToBS "dht secret store passphrase")
+    eStore <- createIdentityStore path pw identity
+    case eStore of
+        Left e -> putStrLn ("  FAIL: dht store create: " ++ show e) >> pure False
+        Right store -> do
+            none <- identityStoreDHTSecret store
+            a <- assertEq "new store has no DHT secret" Nothing none
+            let secret = BS.pack [77 .. 108]
+            short <- identityStoreSetDHTSecret store (BS.take 31 secret)
+            b <- assertEq "31-byte DHT secret refused" True (either (const True) (const False) short)
+            set <- identityStoreSetDHTSecret store secret
+            c <- assertEq "DHT secret saved" True (either (const False) (const True) set)
+            raw <- BS.readFile path
+            d <- assertEq "DHT secret not on disk in plaintext" False (secret `BS.isInfixOf` raw)
+            pw2 <- fromByteString (strToBS "dht secret store passphrase")
+            eAgain <- unlockIdentityStore path pw2
+            e <- case eAgain of
+                Left err -> putStrLn ("  FAIL: dht store unlock: " ++ show err) >> pure False
+                Right store2 -> do
+                    kept <- identityStoreDHTSecret store2
+                    assertEq "DHT secret survives unlock" (Just secret) kept
+            pure (a && b && c && d && e)
+
+-- | Version 3 payloads carry the DHT secret; version 2 payloads (no DHT
+-- field) still decode; malformed DHT fields and trailing data are refused.
+testPayloadVersions :: IdentityKey -> IO Bool
+testPayloadVersions identity = do
+    let secret = BS.pack [1 .. 32]
+    mWith <- encodeStorePayloadWith identity [] (Just secret)
+    mWithout <- encodeStorePayloadWith identity [] Nothing
+    mBad <- encodeStorePayloadWith identity [] (Just (BS.take 31 secret))
+    a <- assertEq "31-byte DHT secret not encoded" Nothing mBad
+    case (mWith, mWithout) of
+        (Just pWith, Just pWithout) -> do
+            b <- assertEq "version 3 payload" 3 (BS.head pWith)
+            dWith <- decodeStorePayloadWith pWith
+            c <- assertEq "version 3 decodes its DHT secret" (Just (Just secret))
+                    (fmap (\(_, _, m) -> m) dWith)
+            -- A version 2 payload: no DHT field at all.
+            let v2 = BS.cons 2 (BS.init (BS.tail pWithout))
+            d2 <- decodeStorePayloadWith v2
+            d <- assertEq "version 2 payload still decodes, no DHT secret" (Just Nothing)
+                    (fmap (\(_, _, m) -> m) d2)
+            dTrail <- decodeStorePayloadWith (v2 <> BS.singleton 0)
+            e <- assertEq "version 2 with trailing data refused" True (isNothingM dTrail)
+            dShort <- decodeStorePayloadWith (BS.init pWith)
+            f <- assertEq "truncated DHT secret refused" True (isNothingM dShort)
+            dLen <- decodeStorePayloadWith (BS.init pWithout <> BS.singleton 16 <> BS.take 16 secret)
+            g <- assertEq "DHT secret of another length refused" True (isNothingM dLen)
+            dExtra <- decodeStorePayloadWith (pWith <> BS.singleton 0)
+            h <- assertEq "version 3 with trailing data refused" True (isNothingM dExtra)
+            pure (a && b && c && d && e && f && g && h)
+        _ -> putStrLn "  FAIL: payload encode" >> pure False
+  where
+    isNothingM :: Maybe x -> Bool
+    isNothingM = maybe True (const False)

@@ -173,28 +173,43 @@ Before the MVP (R3):
            bootstrap, churn to a new address reached only through DHT presence) written (Go unit
            tests pass on the host); the image needs a seed built from this tree
            (./uv vm build-seed); nothing has run in a VM yet
-       [~] Finding (MVP-07/AT-16, 2026-12-16): the TUI never showed the user's own full
+       [x] Finding (MVP-07/AT-16, 2026-12-16): the TUI never showed the user's own full
            identity fingerprint, which Create Invitation, Verify Contact, Remove Contact
            and the connect prompt ask for, so an invitee could not give it to an
            inviter. Fix written: the identity panel shows it first (Render
-           fullFingerprintLines; tui-render testFullFingerprintLines); not yet run
-       [~] Finding (AT-06, 2026-12-16): connectToContact ignored the endpoints stored
+           fullFingerprintLines; tui-render testFullFingerprintLines). Verified (2026-12-16, worktree dev VM, build 0 warnings: tui-render, hardening-tcp 11/11,
+           dht-adversarial 6/6, dht-service 4/4, identity-store, dht-dns-bootstrap 11/11,
+           presence-sync all passed)
+       [x] Finding (AT-06, 2026-12-16): connectToContact ignored the endpoints stored
            from a contact's invitation; with the DHT and the rendezvous service off it
            reported "No presence transport enabled", so the "Manual" row of
            USABLE-MVP.md (known endpoint/invitation with expected identity, no
            service) was not met. Fix written: the invitation endpoints follow the
            presence endpoints, every one through the pinned handshake
            (hardening-tcp testTUIContactInvitationEndpoints, with a negative case:
-           another identity at the endpoint is refused); not yet run
+           another identity at the endpoint is refused). Verified (same run)
+       [ ] Finding (AT-13/T03 privacy, 2026-12-16): presence records are signed, not
+           encrypted (Network/DHT.hs buildPresenceAnnouncement, DHT/Record.hs
+           SignedRecord): every DHT node that stores or returns one sees the owner's
+           long-term Ed25519 identity key (srOwner) with the plaintext endpoint hints,
+           and the same key in every contact's slot links the slots. The capability
+           only hides the lookup key. Fix to design: payload (and owner key) under
+           AEAD keyed from the capability, signature checked after decryption; needed
+           before any relay token is put in a presence record (T04)
+       [ ] Finding (stale claim, 2026-12-16): Network/DHT.hs says routingPolicy
+           "stem-routes" self-stores and presence announcements; routingPolicy is
+           called only by a test (dht-record) and publishPresence sends straight to
+           the k closest nodes. No Dandelion++ stem routing happens on any path.
+           Correct the comments (and DHTRoutingPolicy's) to the fact
        [ ] noted, not changed: a typed host:port connect runs the unpinned handshake
            (the "address fallback" of SECURE-MVP.md); its session is not tied to a
            contact. Whether the MVP keeps it unpinned is to be decided with AT-06
        [ ] scenarios nat (AT-07), journeys (AT-16); dht with five or more nodes and a
            late joiner; manual's refused-identity case; lan from a launch with discovery
            never on; the strict MVP build as the clients' bundle; installed package later
-       [~] AT-13: dht-adversarial testEclipseResistedByHonestPath (one lying neighbour
-           among two does not eclipse the target); not yet run
-       [~] Finding (AT-13, 2026-12-16): a DHT node made a new Noise key at every start
+       [x] AT-13: dht-adversarial testEclipseResistedByHonestPath (one lying neighbour
+           among two does not eclipse the target). Verified (same run, 6/6)
+       [x] Finding (AT-13, 2026-12-16): a DHT node made a new Noise key at every start
            and showed its bootstrap entry nowhere, so no usable entry could be put in
            the DNS TXT record. Owner decisions 2026-12-16 ("DHT node key in the identity
            store", OWNER-DECISIONS.md): a node started with UMBRAVOX_DHT_BOOTSTRAP_NODE=1
@@ -203,7 +218,8 @@ Before the MVP (R3):
            keeps a per-boot key. Written (Store.hs, DHT/Service.hs
            startDHTServiceWith, Discovery.hs, RuntimeNetwork.hs storedNodeIdentity and
            announceNodeSpec); tests identity-store testDHTSecret and
-           testPayloadVersions, dht-service lifecycle with a given identity; not yet run.
+           testPayloadVersions, dht-service lifecycle with a given identity. Verified
+           (same run).
            The launch (app/umbravox/Main.hs) and the discovery toggle show the entry;
            the testnet dht scenario drives the switch end to end (not yet run)
   [ ] M45.3 T04 live relay (MVP-NET-02, relay half of MVP-NET-03; kept in the MVP by S1/S2)

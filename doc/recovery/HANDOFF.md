@@ -191,24 +191,22 @@ In progress:
   (nftables counter on the network VM, positive control first), eviction;
   helpers shared with `manual`. The `dht` scenario needs the uncommitted
   bootstrap-node change below.
-- **Uncommitted, run started (second worktree `build/worktrees/wt2`, 6 GB,
-  1 core, logs `build/worktrees/wt2/build/vm-output/fgate-many/`):** three
-  findings of 2026-12-16 with their fixes and tests (TODO M45.2):
-  the user's own full fingerprint is shown nowhere (Render
-  `fullFingerprintLines`); connecting to a contact ignored its invitation
-  endpoints (RuntimeNetwork `connectToContact`, hardening-tcp
-  `testTUIContactInvitationEndpoints`); the DHT node key is per boot and
-  its entry shown nowhere (owner decisions 2026-12-16 "DHT node key in the
-  identity store": only a node with `UMBRAVOX_DHT_BOOTSTRAP_NODE=1` keeps a
-  key, in `identity.store` payload version 3). Plus
-  `testEclipseResistedByHonestPath` (AT-13). The first try (main checkout,
-  17:04) did not build: an ambiguous literal in the new render test, fixed;
-  its suite results were of the old binary and do not count. The worktree
-  job was restarted at about 17:55 with the final sources (the launch in
-  `app/umbravox/Main.hs` and the discovery toggle show the bootstrap
-  entry). Suites run:
-  tui-render, hardening-tcp, dht-adversarial, dht-service, identity-store,
-  dht-dns-bootstrap, presence-sync. Commit only after they pass.
+- **Committed and verified (2026-12-16, worktree dev VM, build 0
+  warnings; suites tui-render, hardening-tcp 11/11, dht-adversarial 6/6,
+  dht-service 4/4, identity-store, dht-dns-bootstrap 11/11, presence-sync
+  all passed):** three findings with their fixes (TODO M45.2): the user's
+  own full fingerprint is shown (Render `fullFingerprintLines`); connecting
+  to a contact uses its invitation's endpoints through the pinned handshake
+  (`connectToContact`, hardening-tcp `testTUIContactInvitationEndpoints`
+  with the refused-identity case); a node with
+  `UMBRAVOX_DHT_BOOTSTRAP_NODE=1` keeps its DHT key in `identity.store`
+  (payload version 3) and shows its entry. Plus
+  `testEclipseResistedByHonestPath` (AT-13). Register rows AT-06 and AT-13
+  updated.
+- **New findings, open (TODO M45.2):** presence records are signed, not
+  encrypted: storers see the owner's identity key with the endpoints; the
+  "stem-routes" comments in `Network/DHT.hs` are false (`routingPolicy` is
+  called only by a test). Both bear on T04.
 - The worktree `wt2` held leftovers of 2026-12-15 (an earlier copy of the
   T13/M36E.1/T14 work that main has since committed); they are saved in
   `build/test-tmp/wt2-leftovers-0141ba00/` and the worktree was reset to main.
@@ -217,10 +215,9 @@ In progress:
 
 ## 3. Next, in order
 
-0. **Read the two running jobs** (main checkout: the F\* gate,
-   `build/vm-output/fgate-many/`; `wt2`: the suites). Commit the findings'
-   fixes only with their suites passing (fix: with Finding/Vulnerability/
-   Fix/Verified), then update the register rows AT-06 and AT-13.
+0. **Read the SHA512 diagnostic** (`build/vm-output/sha512-var/`, VAR
+   lines); a variant that passes goes through the gate alone, then the 7
+   KAT modules.
 1. **The gate on the repaired modules, each alone:**
    `.t09-scratch/fgate-many.sh Spec.SHA256 Impl.SHA256.Core Impl.SHA256.SpecAux
    Impl.SHA256.Low Impl.SHA256.Api Spec.SHA512 Spec.HMAC Spec.HKDF

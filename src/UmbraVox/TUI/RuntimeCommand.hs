@@ -36,7 +36,7 @@ import UmbraVox.TUI.RuntimeSettings
     , applyDebugLogPath, clearSelectedHistoryConfirmed
     )
 import UmbraVox.TUI.RuntimeNetwork
-    ( applyListenPort, connectGroupTargets, connectToPeer, startDHTParticipation
+    ( applyListenPort, connectGroupTargets, connectToPeer, dhtBootstrapEntry, startDHTParticipation
     , startListenerOnPort, stopDHTParticipation )
 import UmbraVox.App.Startup
     ( addPersistentContact, markPersistentContactVerified
@@ -494,8 +494,11 @@ toggleDiscoverySource st src = do
                     case r of
                         Left e -> applyRuntimeEvents st
                             [EventSetStatus ("DiscDHT start failed: " ++ e)]
-                        Right () -> applyRuntimeEvents st [EventSetStatus
-                                ("DiscDHT enabled on port " ++ show port)]
+                        Right () -> do
+                            mEntry <- dhtBootstrapEntry st
+                            applyRuntimeEvents st [EventSetStatus
+                                ("DiscDHT enabled on port " ++ show port
+                                 ++ maybe "" ("; bootstrap entry: " ++) mEntry)]
         else do
             modifyIORef' (cfgDiscoverySources cfg) $ \s ->
                 if Set.member src s then Set.delete src s else Set.insert src s

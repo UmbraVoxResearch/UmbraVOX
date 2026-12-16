@@ -5,6 +5,7 @@ module UmbraVox.TUI.Render
     , getTermSize, clampSize, sizeValid, calcLayout
     , showOverlay, padR, isPfx
     , statusBarConnTag
+    , fullFingerprintLines
     ) where
 
 import Control.Monad (forM_, when)
@@ -43,6 +44,7 @@ import UmbraVox.TUI.Dialog (showOverlay, showWarningOverlay, renderHelpOverlay, 
     bridgeContactsOverlayLines, renderBridgeContactsOverlay)
 import UmbraVox.Protocol.QRCode (generateSafetyNumber, renderFingerprint, generateQRCode, renderQRCode)
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
+import UmbraVox.Identity.Pin (formatFingerprint, identityFingerprint)
 import UmbraVox.Version (versionFull)
 import qualified Data.Set as Set
 import qualified UmbraVox.Plugin.Types
@@ -202,8 +204,15 @@ renderContactEntry lw idx sel focus showScrollbar scrollbarChar (_, si) = do
 --   4. Two-column fingerprints: " X25519:" | " Ed25519:", then rows side by side
 --   5. In ephemeral mode: warning "⚠ Ephemeral — verify fingerprint out-of-band"
 --   No blank lines between sections.
-identityPanelLines :: Layout -> Maybe IdentityKey -> Pane -> Bool -> [String]
-identityPanelLines lay mIk _focus isEphemeral =
+--
+-- Finding (MVP-07/AT-16, 2026-12-16): the panel showed the safety number and
+-- the fingerprint of each key, but never the full identity fingerprint that
+-- "Create Invitation", "Verify Contact", "Remove Contact" and the connect
+-- prompt ask for, so a user could not learn the value to give an inviter.
+-- It now comes first (rows of up to four groups), above the QR code, so a
+-- short panel never cuts it off.
+identityPanelLines :: Layout -> Maybe IdentityKey -> Maybe String -> Pane -> Bool -> [String]
+identityPanelLines lay mIk mFull _focus isEphemeral =
     let innerW   = lLeftW lay - 2
         qrStdText = "Standard: X3DH safety number"
         available = lIdentityH lay - 1
@@ -228,7 +237,20 @@ identityPanelLines lay mIk _focus isEphemeral =
                 safetyNum  = generateSafetyNumber (ikX25519Public ik) (ikEd25519Public ik)
                 qrLns      = renderQRCode (generateQRCode safetyNum)
                 body       = identityBody innerW x25519Lns ed25519Lns qrLns qrStdText safetyNum
-            in finalize body
+            in finalize (maybe [] (fullFingerprintLines innerW) mFull ++ body)
+
+-- | The full identity fingerprint ("xxxx:xxxx:..."), headed, in rows of as
+-- many four-digit groups as the panel width holds (at most four).
+fullFingerprintLines :: Int -> String -> [String]
+fullFingerprintLines innerW formatted =
+    padR innerW " Fingerprint (for invitations):"
+        : map (centerText innerW . intercalate ":") (groupN perRow groups)
+  where
+    groups = splitOnColon formatted
+    perRow = max 1 (min 4 ((innerW + 1) `div` 5))
+    splitOnColon str = case break (== ':') str of
+        (g, [])       -> [g]
+        (g, _ : rest) -> g : splitOnColon rest
 
 -- | Content body for the identity panel (Regenerate button not included).
 -- Layout: centered QR code, standard label, safety-number rows,
@@ -371,6 +393,10 @@ renderPaneRowRight lay grid selSi richEnabled focus scroll' row = do
 -- pane chat messages in those rows are preserved).
 renderIdentityPanel :: Layout -> RenderGrid -> AppState -> Maybe IdentityKey -> IO ()
 renderIdentityPanel lay grid st mIk = do
+    mFp <- case mIk of
+        Nothing -> pure Nothing
+        Just ik -> identityFingerprint (ikEd25519Public ik) (ikX25519Public ik)
+    let mFull = fmap formatFingerprint mFp
     focus <- readIORef (asFocus st)
     isEphemeral <- readIORef (cfgEphemeral (asConfig st))
     let lw = lLeftW lay
@@ -378,7 +404,7 @@ renderIdentityPanel lay grid st mIk = do
         contactsH = chatH' - lIdentityH lay
         sepRow = gContentTop grid + contactsH
         innerW = lw - 2
-        panelLines = identityPanelLines lay mIk focus isEphemeral
+        panelLines = identityPanelLines lay mIk mFull focus isEphemeral
         active = focus == IdentityPane
         withPanelFrame action =
             if active

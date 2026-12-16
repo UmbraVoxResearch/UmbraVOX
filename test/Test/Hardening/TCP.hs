@@ -29,7 +29,15 @@ import Test.Harness
     , handshakeClients, clientSend, clientRecv
     )
 import Test.TUI.Sim.Util (mkTestState)
-import Test.Util (assertEq)
+import UmbraVox.App.Startup (addPersistentContact, markPersistentContactVerified)
+import UmbraVox.Crypto.SecureBytes (fromByteString)
+import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
+import UmbraVox.Identity.Pin
+    ( Fingerprint, InvEndpoint(..), formatFingerprint, identityFingerprint
+    , shortFingerprint )
+import UmbraVox.Identity.Store (StoredContact(..), createIdentityStore)
+import System.FilePath ((</>))
+import Test.Util (assertEq, getProjectTmpDir, strToBS)
 import UmbraVox.Network.TransportClass (anyClose)
 import UmbraVox.TUI.Actions.Session (sendCurrentMessage)
 import UmbraVox.TUI.Handshake (genIdentity)
@@ -52,6 +60,7 @@ runTests = do
         , testTUIRuntimeLoggingFallbackProgress
         , testTUIListenerSingleOwner
         , testTUIDisconnectMarksOffline
+        , testTUIContactInvitationEndpoints
         , testTCPReconnectWithStableIdentities
         , testTCPLargePayload
         ]
@@ -648,3 +657,91 @@ acquireFallbackPortSetup ports = go [] ports
                         NS.close sock `catch` \(_ :: SomeException) -> pure ()
                         pure False
                 connect `catch` onErr
+
+-- | A verified contact is reached through the endpoint of its invitation
+-- with discovery and services off ("Manual" row of
+-- doc/recovery/USABLE-MVP.md; AT-06), typed as its full fingerprint into
+-- the connect prompt.  Finding (2026-12-16): the stored invitation
+-- endpoints were never used, so this reported "No presence transport
+-- enabled".  Negative: a contact pinned to another identity, whose
+-- endpoint leads to the same listener, is refused by the pin and no
+-- session is added.
+testTUIContactInvitationEndpoints :: IO Bool
+testTUIContactInvitationEndpoints = do
+    alice <- mkTestState
+    bob <- mkTestState
+    aliceIk <- genIdentity
+    bobIk <- genIdentity
+    carolIk <- genIdentity
+    writeIORef (cfgIdentity (asConfig alice)) (Just aliceIk)
+    writeIORef (cfgIdentity (asConfig bob)) (Just bobIk)
+    tmp <- getProjectTmpDir
+    let dir = tmp </> "tcp-contact-endpoints"
+        storePath = dir </> "bob.store"
+        port = 19412
+    createDirectoryIfMissing True dir
+    removeFile storePath `catch` ignoreError
+    pw <- fromByteString (strToBS "tcp contact endpoint test passphrase")
+    eStore <- createIdentityStore storePath pw bobIk
+    mAliceFp <- fingerprintOf aliceIk
+    mCarolFp <- fingerprintOf carolIk
+    case (eStore, mAliceFp, mCarolFp) of
+        (Right store, Just aliceFp, Just carolFp) -> do
+            writeIORef (cfgIdentityStore (asConfig bob)) (Just store)
+            let endpoint = InvEndpoint "127.0.0.1" (fromIntegral port)
+            okA <- addVerified bob aliceIk aliceFp endpoint
+            -- Carol's pin, with an endpoint where Alice answers.
+            okC <- addVerified bob carolIk carolFp endpoint
+            writeIORef (cfgListenPort (asConfig alice)) port
+            listenerTid <- forkIO (acceptLoopTUI alice aliceIk port)
+            let cleanup = do
+                    cleanupSessions alice
+                    cleanupSessions bob
+                    killThread listenerTid `catch` ignoreError
+                    threadDelay 50000
+            (`finally` cleanup) $ do
+                threadDelay 50000
+                -- Negative first: the pin refuses Alice at Carol's endpoint.
+                connectPrompt bob (formatFingerprint carolFp)
+                refused <- waitForStatusLine bob
+                    ("Endpoints of " ++ shortFingerprint carolFp ++ " did not connect") 10000
+                noSession <- (== 0) . Map.size <$> readIORef (cfgSessions (asConfig bob))
+                connectPrompt bob (formatFingerprint aliceFp)
+                connected <- waitForSessionCount bob 1 10000
+                status <- waitForStatusLine bob "Connected #" 5000
+                a <- assertEq "contacts added and verified" True (okA && okC)
+                b <- assertEq "wrong identity at the endpoint refused by the pin" True
+                    (("Endpoints of " ++ shortFingerprint carolFp ++ " did not connect") `isInfixOf` refused)
+                c <- assertEq "no session for the refused contact" True noSession
+                d <- assertEq "verified contact reached through its invitation endpoint" True connected
+                e <- assertEq "connected status names the contact" True
+                    (("to " ++ shortFingerprint aliceFp) `isInfixOf` status)
+                pure (a && b && c && d && e)
+        _ -> do
+            putStrLn "  FAIL: contact endpoint test: identity store or fingerprints unavailable"
+            pure False
+  where
+    fingerprintOf ik = identityFingerprint (ikEd25519Public ik) (ikX25519Public ik)
+    connectPrompt st fpText = do
+        writeIORef (asDialogMode st) (Just DlgNewConn)
+        handleNewConnDlg st (KeyChar '2')
+        feedPrompt st fpText
+
+addVerified :: AppState -> IdentityKey -> Fingerprint -> InvEndpoint -> IO Bool
+addVerified st ik fp endpoint = do
+    let contact = StoredContact
+            { scFingerprint = fp
+            , scEd25519Public = ikEd25519Public ik
+            , scX25519Public = ikX25519Public ik
+            , scName = Nothing
+            , scVerified = False
+            , scEndpoints = [endpoint]
+            , scCapability = BS.empty
+            }
+    eAdd <- addPersistentContact (asConfig st) contact
+    eVer <- markPersistentContactVerified (asConfig st) fp True
+    case (eAdd, eVer) of
+        (Right (), Right ()) -> pure True
+        _ -> do
+            putStrLn ("  FAIL: add/verify contact: " ++ show (eAdd, eVer))
+            pure False

@@ -11,6 +11,7 @@ module UmbraVox.TUI.RuntimeNetwork
     , applyListenPort
       -- * Opt-in network participation (MVP-NET-DHT / MVP-NET-03)
     , startDHTParticipation
+    , dhtBootstrapEntry
     , stopDHTParticipation
     , startPresenceSync
     , stopPresenceSync
@@ -24,7 +25,9 @@ import qualified Data.ByteString as BS
 import Data.IORef (atomicModifyIORef', modifyIORef', readIORef, writeIORef)
 import qualified Data.Set as Set
 import Data.List (intercalate, nub, stripPrefix)
+import Data.Maybe (fromMaybe)
 import Data.Word (Word8)
+import System.Environment (lookupEnv)
 import System.IO (hPutStrLn, stderr)
 import System.IO.Error (isUserError, ioeGetErrorString)
 import UmbraVox.App.RuntimeLog (logEvent)
@@ -34,11 +37,15 @@ import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
 import UmbraVox.Identity.Pin
     ( Fingerprint, InvEndpoint(..), parseFingerprint, shortFingerprint
     , deriveInvitationCapability )
-import UmbraVox.Identity.Store (StoredContact(..), identityStoreContacts, identityStoreIdentity, lookupContact)
+import UmbraVox.Identity.Store
+    ( IdentityStore, StoredContact(..), identityStoreContacts, identityStoreDHTSecret
+    , identityStoreIdentity, identityStoreSetDHTSecret, lookupContact )
 import UmbraVox.Network.DHT (DHTState)
 import UmbraVox.Network.DHT.DNSBootstrap (lookupBootstrapSpecs)
-import UmbraVox.Network.DHT.Service (DHTService(..), DHTServiceConfig(..), defaultDHTServiceConfig)
-import UmbraVox.Network.DHT.Transport (DHTTransport)
+import UmbraVox.Network.DHT.Service
+    ( DHTService(..), DHTServiceConfig(..), defaultDHTServiceConfig, serviceNodeSpec )
+import UmbraVox.Network.DHT.Transport
+    ( DHTNodeIdentity(..), DHTTransport, genNodeIdentity, mkNodeIdentity )
 import UmbraVox.Network.Discovery (DiscoveryManager(..), DiscoverySource(..), startDHTWith, stopDHT)
 import UmbraVox.Network.PresenceSync
     ( ContactSlot(..), PresenceResolution(..), publishPresenceRound, resolveContactPresence )
@@ -293,10 +300,22 @@ startDHTParticipation st = do
     -- a configured DNS source that fails stops the start (fail closed); its
     -- entries are untrusted until the Noise handshake authenticates them
     fromDNS <- maybe (pure (Right [])) lookupBootstrapSpecs dnsDomain
-    r <- case fromDNS of
-        Left e -> pure (Left e)
-        Right dnsNodes -> startDHTWith (cfgDiscoveryManager cfg)
+    mStore <- readIORef (cfgIdentityStore cfg)
+    bootstrapNode <- isBootstrapNode
+    -- Owner decision 2026-12-16: only a node set up as a bootstrap node keeps
+    -- its key (in the identity store), so its published entry stays valid;
+    -- every other node uses a fresh per-boot key and stays unlinkable across
+    -- restarts.
+    eIdent <- case (bootstrapNode, mStore) of
+        (False, _) -> pure (Right Nothing)
+        (True, Nothing) -> pure (Left "DHT: a bootstrap node needs the unlocked identity store")
+        (True, Just store) -> fmap Just <$> storedNodeIdentity store
+    r <- case (fromDNS, eIdent) of
+        (Left e, _) -> pure (Left e)
+        (_, Left e) -> pure (Left e)
+        (Right dnsNodes, Right mIdent) -> startDHTWith (cfgDiscoveryManager cfg)
             (defaultDHTServiceConfig port) { dscBootstrapNodes = nub (listed ++ dnsNodes) }
+            mIdent
             (Just (presenceAnnounceHook cfg))
     case r of
         Left _ -> pure r
@@ -304,7 +323,52 @@ startDHTParticipation st = do
             writeIORef (cfgDHTEnabled cfg) True
             modifyIORef' (cfgDiscoverySources cfg) (Set.insert DiscDHT)
             stopPresenceSync st
+            when bootstrapNode $ dhtBootstrapEntry st >>= mapM_ (\spec ->
+                logEvent cfg "dht.node" [("bootstrap_entry", spec)])
             pure (Right ())
+
+-- | True when the user set this node up as a DHT bootstrap node
+-- (@UMBRAVOX_DHT_BOOTSTRAP_NODE=1@, owner decision 2026-12-16).
+isBootstrapNode :: IO Bool
+isBootstrapNode = (== Just "1") <$> lookupEnv "UMBRAVOX_DHT_BOOTSTRAP_NODE"
+
+-- | The DHT node identity kept in the identity store (owner decision
+-- 2026-12-16): the saved secret, or a fresh one saved now.  A stored secret
+-- that is not a valid X25519 key, or a save that fails, refuses the start
+-- (fail closed) rather than falling back to a per-boot key whose entry
+-- would silently go stale.
+storedNodeIdentity :: IdentityStore -> IO (Either String DHTNodeIdentity)
+storedNodeIdentity store = do
+    mSecret <- identityStoreDHTSecret store
+    case mSecret of
+        Just secret -> do
+            mIdent <- mkNodeIdentity secret
+            pure (maybe (Left "DHT: the node key in the identity store is invalid") Right mIdent)
+        Nothing -> do
+            ident <- genNodeIdentity
+            saved <- identityStoreSetDHTSecret store (niSecret ident)
+            pure $ case saved of
+                Left e -> Left ("DHT: cannot save the node key: " ++ show e)
+                Right () -> Right ident
+
+-- | This node's bootstrap entry (@host:port#key@, the public key only),
+-- when it runs the DHT as a bootstrap node, so an operator can publish it
+-- (e.g. in the DNS TXT record).  The callers show it; the start logs it.
+-- The host is the first advertised endpoint's; without one the entry names
+-- a placeholder the operator replaces.
+dhtBootstrapEntry :: AppState -> IO (Maybe String)
+dhtBootstrapEntry st = do
+    let cfg = asConfig st
+    bootstrapNode <- isBootstrapNode
+    mSvc <- readIORef (dmDHTService (cfgDiscoveryManager cfg))
+    advertised <- readIORef (cfgAdvertisedEndpoints cfg)
+    pure $ case mSvc of
+        Just dsv | bootstrapNode ->
+            let host = case advertised of
+                    (e : _) -> invHost e
+                    [] -> "<host>"
+            in Just (serviceNodeSpec dsv host)
+        _ -> Nothing
 
 -- | Stop DHT participation and bring back the rendezvous-only presence
 -- timer when a private rendezvous target is configured.
@@ -372,7 +436,8 @@ rendezvousPresenceRound st = do
 -- rendezvous when configured), its owner is pinned to the contact's
 -- Ed25519 key and the handshake then verifies the responder's identity
 -- against the contact's full fingerprint before anything is sent.
--- Endpoints from the record are hints only.
+-- Endpoints from the record are hints only, and so are the endpoints of
+-- the contact's invitation, tried after them (also with no leg enabled).
 connectToContact :: AppState -> Fingerprint -> IO ()
 connectToContact st fp = do
     let cfg = asConfig st
@@ -388,19 +453,29 @@ connectToContact st fp = do
                         emitStatus st "Contact is not verified; compare fingerprints first"
                     | otherwise -> do
                         mHints <- resolveContactHints st fp c
-                        case mHints of
-                            Nothing -> emitStatus st
-                                ("No presence transport enabled for " ++ shortFingerprint fp)
-                            Just [] -> emitStatus st
-                                ("No presence record for " ++ shortFingerprint fp ++ " (peer offline?)")
-                            Just (h : rest) -> do
+                        -- The endpoints of the contact's invitation follow
+                        -- the presence endpoints, so a contact is reachable
+                        -- with discovery and services off ("Manual" row of
+                        -- doc/recovery/USABLE-MVP.md).  Finding (AT-06,
+                        -- 2026-12-16): they were stored but never used.
+                        -- Every endpoint, whatever its source, goes through
+                        -- the pinned handshake.
+                        let stored = scEndpoints c
+                            candidates = nub (fromMaybe [] mHints ++ stored)
+                        case candidates of
+                            [] -> emitStatus st $ case mHints of
+                                Nothing -> "No presence transport enabled and no invitation endpoint for "
+                                    ++ shortFingerprint fp
+                                Just _ -> "No presence record and no invitation endpoint for "
+                                    ++ shortFingerprint fp ++ " (peer offline?)"
+                            (h : rest) -> do
                                 emitStatus st ("Connecting to " ++ shortFingerprint fp
                                     ++ " via " ++ renderHostPort (invHost h) (fromIntegral (invPort h))
                                     ++ "...")
                                 void $ forkIO $ connectToContactEndpoints st fp (h : rest)
   where
     connectToContactEndpoints st' fp' [] =
-        emitStatus st' ("Presence endpoints for " ++ shortFingerprint fp' ++ " did not connect")
+        emitStatus st' ("Endpoints of " ++ shortFingerprint fp' ++ " did not connect")
     connectToContactEndpoints st' fp' (e : rest') = do
         ik <- getOrCreateIdentity (asConfig st')
         r <- try (do

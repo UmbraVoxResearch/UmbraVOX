@@ -9,7 +9,7 @@ import UmbraVox.TUI.Layout (clampSize, sizeValid, calcLayout)
 import UmbraVox.TUI.PaginatedList (pageItemBySlot, pageMaxIndex, slicePage, psItems, psPage, psTotalPages)
 import UmbraVox.TUI.Text (displayWidth, trimToWidth, splitAtWidth)
 import UmbraVox.TUI.Types (Layout(..), ConnectionMode(..))
-import UmbraVox.TUI.Render (statusBarConnTag)
+import UmbraVox.TUI.Render (fullFingerprintLines, statusBarConnTag)
 
 runTests :: IO Bool
 runTests = do
@@ -17,6 +17,7 @@ runTests = do
     putStrLn (replicate 40 '-')
     results <- sequence
         [ testEscBasic
+        , testFullFingerprintLines
         , testEscEmpty
         , testPadRShort
         , testPadRExact
@@ -326,3 +327,22 @@ propSizeValidClampIdempotent = checkProperty "clamped sizes are always valid" 10
 contains :: String -> String -> Bool
 contains needle haystack = any (\i -> take (length needle) (drop i haystack) == needle)
     [0 .. max 0 (length haystack - length needle)]
+
+-- | The identity panel shows the full fingerprint that the invitation,
+-- verify and connect prompts ask for (finding 2026-12-16, MVP-07): every
+-- group appears, in order, within the panel width, at every width.
+testFullFingerprintLines :: IO Bool
+testFullFingerprintLines = do
+    let groups = [ [h, h, h, h] | h <- "0123456789abcdef" ]
+        formatted = foldr1 (\g acc -> g ++ ":" ++ acc) groups
+        check w = let ls = fullFingerprintLines w formatted
+                      body = drop 1 ls
+                      shown = filter (`elem` ("0123456789abcdef" :: String)) (concat body)
+                  in take 1 ls == [padR w " Fingerprint (for invitations):"]
+                     && shown == filter (/= ':') formatted
+                     && all ((<= max w 4) . displayWidth) body
+    a <- assertEq "full fingerprint, width 40: four rows of four groups" 5
+            (length (fullFingerprintLines 40 formatted))
+    b <- assertEq "full fingerprint complete and in order at widths 4..120" True
+            (all check [4 .. 120])
+    pure (a && b)

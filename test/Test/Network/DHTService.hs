@@ -118,7 +118,30 @@ testServiceLifecycle = do
             putStrLn ("  FAIL: port not reusable after stop: " ++ e)
             pure False
         Right dsv -> stopDHTService dsv >> pure True
-    pure (a && b && c && d)
+    -- A given identity is used as is (the client's key from the identity
+    -- store, owner decision 2026-12-16): the same key and entry on every
+    -- start.
+    given <- genNodeIdentity
+    r4 <- startDHTServiceWith (Just given) cfg Nothing
+    e <- case r4 of
+        Left err -> do
+            putStrLn ("  FAIL: start with a given identity failed: " ++ err)
+            pure False
+        Right dsv -> do
+            e1 <- assertEq "given identity used" given (dsvIdentity dsv)
+            e2 <- assertEq "state bound to the given identity" (niNodeId given)
+                    (dhSelfId (dsvState dsv))
+            stopDHTService dsv
+            r5 <- startDHTServiceWith (Just given) cfg Nothing
+            e3 <- case r5 of
+                Left err -> putStrLn ("  FAIL: restart: " ++ err) >> pure False
+                Right dsv2 -> do
+                    same <- assertEq "restart keeps the bootstrap entry"
+                        (serviceNodeSpec dsv "192.0.2.1") (serviceNodeSpec dsv2 "192.0.2.1")
+                    stopDHTService dsv2
+                    pure same
+            pure (e1 && e2 && e3)
+    pure (a && b && c && d && e)
 
 -- | Full stack over real TCP on loopback: TCP connect, Noise IK
 -- handshake, framed DHT payload, server dispatch, response.

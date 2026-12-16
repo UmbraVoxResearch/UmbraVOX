@@ -45,7 +45,8 @@ import System.Environment (lookupEnv)
 import System.IO (hPutStrLn, stderr)
 
 import UmbraVox.Network.DHT (DHTState(..))
-import UmbraVox.Network.DHT.Service (DHTService(..), DHTServiceConfig, startDHTService, stopDHTService)
+import UmbraVox.Network.DHT.Service (DHTService(..), DHTServiceConfig, startDHTServiceWith, stopDHTService)
+import UmbraVox.Network.DHT.Transport (DHTNodeIdentity)
 import UmbraVox.Network.DHT.Transport (DHTTransport)
 import UmbraVox.Network.DHT.RoutingTable (findClosest)
 import UmbraVox.Network.DHT.Types
@@ -205,7 +206,7 @@ discoverDNS _domain = do
 -- already started this is a no-op.  A start failure leaves nothing
 -- running and is returned verbatim.
 startDHT :: DiscoveryManager -> DHTServiceConfig -> IO (Either String ())
-startDHT dm cfg = startDHTWith dm cfg Nothing
+startDHT dm cfg = startDHTWith dm cfg Nothing Nothing
 
 -- | 'startDHT' with an application announce hook.
 --
@@ -217,14 +218,15 @@ startDHT dm cfg = startDHTWith dm cfg Nothing
 startDHTWith
     :: DiscoveryManager
     -> DHTServiceConfig
+    -> Maybe DHTNodeIdentity  -- ^ the node's identity ('Nothing': per boot)
     -> Maybe (DHTState -> DHTTransport -> IO ())
     -> IO (Either String ())
-startDHTWith dm cfg mAnnounce = do
+startDHTWith dm cfg mIdent mAnnounce = do
     existing <- readIORef (dmDHTService dm)
     case existing of
         Just _   -> pure (Right ())  -- already running
         Nothing -> do
-            r <- startDHTService cfg mAnnounce
+            r <- startDHTServiceWith mIdent cfg mAnnounce
             case r of
                 Left e   -> pure (Left e)
                 Right dsv -> do
