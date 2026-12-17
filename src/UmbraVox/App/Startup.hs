@@ -84,7 +84,7 @@ import UmbraVox.Identity.Store
 import UmbraVox.Identity.Pin (Fingerprint, InvEndpoint(..))
 import UmbraVox.Storage.Anthony
     ( AnthonyDB, loadConversations, loadMessages
-    , loadTrustedKeys, openDB, openDBWithKey, saveSetting
+    , openDB, openDBWithKey, saveSetting
     )
 import UmbraVox.Storage.AnthonyAdapter (anthonyStorageHandle)
 import UmbraVox.Storage.Encryption
@@ -136,7 +136,9 @@ newDefaultAppConfig = do
         initialPEX = False
         initialPersistencePref = if pluginEnabled PluginPersistentStorage then Nothing else Just False
         initialAutoSave = pluginEnabled PluginPersistentStorage
-        initialMode = if pluginEnabled PluginConnectionModeSelection then Selective else Chaste
+        -- Chaste (contacts only) is the default in every build (owner
+        -- decision 2026-12-17, the slider).
+        initialMode = Chaste
     -- MVP-NET-DHT / MVP-NET-03 opt-in network configuration.  These are
     -- data, not a trust root: bootstrap nodes are untrusted until the Noise
     -- handshake authenticates them, and nothing is advertised or contacted
@@ -197,9 +199,6 @@ newDefaultAppConfig = do
         <*> newIORef initialAutoSave
         <*> newIORef Nothing
         <*> newIORef initialMode
-        <*> newIORef []
-        <*> newIORef Set.empty
-        <*> newIORef Map.empty  -- cfgTofoAddrKeys: M27.4.2 address→key tracking
         <*> newIORef False  -- cfgEphemeral: off by default
         <*> newIORef initialStorage  -- cfgStorage: starts as in-memory; upgraded to Anthony on DB open
         <*> newIORef defaultPersistencePlugins  -- cfgPluginRegistry: all persistence plugins disabled
@@ -719,8 +718,6 @@ restorePersistentStateAtUnsafe cfg path = do
         rememberPersistencePreferenceAt path True
     saveSetting db persistenceSettingKey "1"
     logEvent cfg "persistence.mode" [("enabled", "true"), ("path", path)]
-    trustedPairs <- loadTrustedKeys db
-    writeIORef (cfgTrustedKeys cfg) (map fst trustedPairs)
     convs <- loadConversations db
     results <- mapM (restoreConversationSafe cfg db) convs
     let failCount = length (filter not results)

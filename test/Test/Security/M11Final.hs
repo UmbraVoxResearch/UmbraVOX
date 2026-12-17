@@ -955,15 +955,17 @@ testIA016VRFIdentityBindingInfo = do
 --             substitutes a crafted file that pre-trusts their key.
 -- Vulnerability: Corrupted trust DB causes Chaste/Selective modes to accept
 --             the attacker's key, breaking authentication.
--- Fix:        Not testable — the current implementation uses in-memory IORef
---             sets with no file persistence.  Future implementation must
---             HMAC-authenticate or encrypt the trust DB file.
--- Verified:   INFO — no file-backed trust store; gap documented.
+-- Fix:        Since 2026-12-17 the inbound policy (Chaste, Selective) trusts
+--             exactly the contacts of the encrypted identity store
+--             (AES-256-GCM over the whole payload); the legacy in-memory
+--             trust sets were removed.
+-- Verified:   INFO here; tamper and truncation of the store are tested by
+--             the identity-store suite, the policy by hardening-tcp
+--             testUnknownPeerRefusedByDefault.
 ------------------------------------------------------------------------
 
 testIA020TrustDBFileIntegrityInfo :: IO Bool
 testIA020TrustDBFileIntegrityInfo = do
-    putStrLn "  INFO: IA-020 Trust DB file integrity — no file-backed trust store implemented yet"
-    putStrLn "  INFO: IA-020 current: in-memory IORef sets (cfgTofoKeys, cfgTrustedKeys)"
-    putStrLn "  INFO: IA-020 future: HMAC-authenticate trust DB file with passphrase-derived key"
+    putStrLn "  INFO: IA-020 the trusted keys are the contacts of the encrypted identity store"
+    putStrLn "  INFO: IA-020 tamper/truncation: identity-store suite; policy: hardening-tcp"
     pure True

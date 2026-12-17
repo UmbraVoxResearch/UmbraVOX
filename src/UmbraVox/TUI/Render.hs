@@ -764,15 +764,18 @@ shortFingerprint bs = concatMap hex2 (BS.unpack (BS.take 4 padded))
     hexC n | n < 10    = toEnum (fromEnum '0' + fromIntegral n)
            | otherwise = toEnum (fromEnum 'a' + fromIntegral n - 10)
 
-statusBarConnTag :: ConnectionMode -> Bool -> Bool -> Bool -> Int -> Int -> String
-statusBarConnTag connMode isEphemeral anyPersistPlugin richEnabled nSessions discCount =
+-- | The status bar's session, storage, discovery and text tags.  Storage is
+-- EPHEMERAL or PERSISTENT by the storage settings alone: the connection
+-- mode no longer turns storage off (2026-12-17), so it is not an input.
+statusBarConnTag :: Bool -> Bool -> Bool -> Int -> Int -> String
+statusBarConnTag isEphemeral anyPersistPlugin richEnabled nSessions discCount =
     sessionCount ++ modeTag ++ discTag ++ richTag ++ " \x25C6 " ++ versionFull
   where
     sessionCount
         | nSessions > 0 = show nSessions ++ " session" ++ (if nSessions > 1 then "s" else "")
         | otherwise = "No sessions"
     modeTag
-        | connMode == Chaste || isEphemeral || not anyPersistPlugin = " \x25C6 EPHEMERAL"
+        | isEphemeral || not anyPersistPlugin = " \x25C6 EPHEMERAL"
         | otherwise = " \x25C6 PERSISTENT"
     discTag = " \x25C6 D:" ++ show discCount
     richTag
@@ -785,7 +788,6 @@ renderStatusBar lay st status richEnabled nSessions = do
     let totalW = lCols lay
         grid = mkRenderGrid lay
     goto (gStatusRow grid) 1; setFg 30; csi "47m"
-    connMode <- readIORef (cfgConnectionMode (asConfig st))
     isEphemeral <- readIORef (cfgEphemeral (asConfig st))
     mIdentity <- readIORef (cfgIdentity (asConfig st))
     pluginReg <- readIORef (cfgPluginRegistry (asConfig st))
@@ -793,7 +795,7 @@ renderStatusBar lay st status richEnabled nSessions = do
     let anyPersistPlugin = any (\pid -> pluginEnabledReg pid pluginReg)
             ["key-persistence", "message-storage", "ratchet-persistence", "runtime-logging", "full-persistence"]
         discCount = Set.size discSources
-        connTag = statusBarConnTag connMode isEphemeral anyPersistPlugin richEnabled nSessions discCount
+        connTag = statusBarConnTag isEphemeral anyPersistPlugin richEnabled nSessions discCount
         -- M17.7.1: show session fingerprint in ephemeral mode when idle
         fpTag = case (isEphemeral, mIdentity) of
             (True, Just ik) -> " [" ++ shortFingerprint (ikX25519Public ik) ++ "]"

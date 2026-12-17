@@ -322,11 +322,23 @@ In progress:
    relay announcement, N2 relay else wait, N3 staged lookup privacy, P2
    certificate in the handshake, P7 signature labels, L1 LAN switch in the MVP,
    S1 all settings in the encrypted store, S2 config files only, no
-   environment variables). Next: implement the
-   slider (replacing the connection modes and Fast/Private; first step:
-   Chaste checks identity-store contacts and becomes the default), then
-   remove the chat-peer PEX and build node exchange and Dandelion++, then
-   W1–W9.
+   environment variables). First slider step done (2026-12-17): Chaste and
+   Selective accept exactly the identity-store contacts (Selective refuses
+   other keys until requests exist), Chaste is the default in every build,
+   a mode no longer changes mDNS or storage, the legacy trust table and
+   source-port TOFU are removed (TODO, CHANGELOG). Verified: build 0
+   warnings; hardening-tcp 13/13 three times (new
+   testUnknownPeerRefusedByDefault), reach-mode, tui-render, app-startup,
+   m11-final, m11-high-smfsia, tui-sim-dialogs, mvp-scope, mvp-gate,
+   relay-runtime, hardening-recovery, ratchet-start, tui-handshake,
+   identity-startup passed; `./uv test secure-mvp-strict` passed. Next, in
+   order: (2) one slider type Selective / Chaste / Private (Promiscuous in
+   development builds only, Swing removed) replacing ConnectionMode and
+   ReachMode; (3) the first-run DHT question kept in the identity store;
+   (4) P2 certificate and P7 labels; (5) W1–W9 requests; (6) remove the
+   chat-peer PEX, node exchange, relay announcement; (7) Dandelion++ with
+   N2/N3; (8) L1 LAN switch; (9) S2 config files; (10) release on the strict
+   profile, retire the chaste-only build.
 
 Owner only (list them, never do them):
 
@@ -443,6 +455,12 @@ either worktree has a VM job.
 ## 5. Pitfalls met (so the next agent does not repeat them)
 
 - `cabal build -v0` hides warnings: never use it as warning evidence.
+- A failed `cabal build all --enable-tests` keeps the previous
+  `umbravox-test` binary, and `cabal list-bin` still finds it: suites run
+  after a failed build test the old code (2026-12-17: hardening-tcp
+  "12/12 passed" on the old binary, while the new test made it 13). Read
+  `FG build rc=0` before any suite line; `.t09-scratch/suites-then-fgate.sh`
+  now stops when the build fails.
 - Stopping a VM job with `kill` on `umbravox-vm` leaves its QEMU running
   (orphaned, still holding the build cache): find it by the source-disk
   name, which carries the job's PID, and stop it too. A second job started

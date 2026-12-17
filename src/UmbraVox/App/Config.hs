@@ -12,7 +12,6 @@ import Control.Concurrent.MVar (MVar)
 import Data.ByteString (ByteString)
 import Data.IORef (IORef)
 import Data.Map.Strict (Map)
-import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
 import UmbraVox.BuildProfile
     ( BuildPlugin, PluginManifest, PackagedPluginRuntime )
@@ -36,11 +35,15 @@ import UmbraVox.Storage.Class (StorageHandle)
 
 type SessionId = Int
 
--- | Connection trust modes, ordered most open to most locked down.
--- Swing:       Accept all + manual PEX (user-initiated) + mDNS on
--- Promiscuous: Accept all connections automatically + mDNS on + PEX off
--- Selective:   Accept with fingerprint confirmation + mDNS on
--- Chaste:      Trusted keys only, silent reject, mDNS off, no persistence unless plugin loaded
+-- | Who may connect in, ordered most open to most locked down.  A mode
+-- decides only that; it changes no discovery or storage setting.
+-- Swing, Promiscuous: accept any key (development builds only; the strict
+--   build cannot select them).
+-- Selective: identity-store contacts, plus requests the user accepts or
+--   blocks (AT-06 W5); until requests exist, other keys are refused.
+-- Chaste (the default): identity-store contacts only.
+-- The slider (owner decision 2026-12-17) will replace this type and
+-- 'ReachMode' with Selective / Chaste / Private.
 data ConnectionMode = Swing | Promiscuous | Selective | Chaste
     deriving stock (Eq, Show, Enum, Bounded)
 
@@ -79,31 +82,6 @@ data AppConfig = AppConfig
     , cfgAnthonyDB        :: IORef (Maybe AnthonyDB) -- DB handle
     -- Security
     , cfgConnectionMode   :: IORef ConnectionMode
-    , cfgTrustedKeys      :: IORef [ByteString]
-    -- Finding: M10.2.13 — Selective mode previously accepted every peer without
-    -- remembering whether a given key had been seen before, making it equivalent
-    -- to Promiscuous.  There was no mechanism to detect a key-change attack where
-    -- a second peer claims the same identity with a different key.
-    --
-    -- Vulnerability: Without a per-session TOFU set an attacker could present an
-    -- arbitrary key and be accepted silently on every connection.  A key-change
-    -- (man-in-the-middle substitution) would also go undetected.
-    --
-    -- Fix: 'cfgTofoKeys' is an IORef holding the set of peer public keys that
-    -- have been accepted under Selective mode in this session.  On first
-    -- connection a key is added; on repeat connection the same key is accepted.
-    -- A different key claiming a previously-seen slot is rejected (see
-    -- 'RuntimeNetwork.hs' trustCheck).
-    --
-    -- Verified: 'newDefaultAppConfig' initialises the set to empty; the trust
-    -- check in 'acceptLoopBoundTUI' inserts on first encounter and rejects
-    -- conflicting keys on subsequent encounters.
-    , cfgTofoKeys         :: IORef (Set.Set ByteString)
-    -- M27.4.2: Selective TOFU address→key tracking.  When a peer address is
-    -- first seen under Selective mode, the presented key is recorded.  If the
-    -- same address reconnects with a *different* key, the connection is
-    -- rejected as a potential key-change (MitM) attack.
-    , cfgTofoAddrKeys     :: IORef (Map.Map String ByteString)
     -- M17.3: ephemeral override — when True all disk writes are skipped
     , cfgEphemeral        :: IORef Bool
     -- M17.2: abstract storage backend (in-memory or Anthony-backed)

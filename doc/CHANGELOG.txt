@@ -1,3 +1,11 @@
+Security: only your contacts can connect to you by default (2026-12-17; UNRELEASED)
+- The default mode of the strict build (Selective) accepted a connection from anyone,
+  and its check for a changed key never fired. Chaste ("contacts only") refused
+  contacts added by invitation, so they could not connect in. Both modes now accept
+  exactly the contacts in your identity store; Selective refuses others until
+  contact requests exist. Chaste is the default.
+- Choosing a mode no longer turns LAN discovery on or off or switches storage off.
+
 Security: the handshake now binds the whole responder identity (2026-12-17; UNRELEASED)
 - An attacker on the path could swap the Ed25519 half of the identity a responder
   presents and still complete the handshake, so a first contact could show (and save)

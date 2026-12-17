@@ -71,7 +71,6 @@ runTests = do
             , testResolvePersistencePreference
             , testRestorePersistentStatePreservesConversationIds
             , testRestoredOfflineSessionsFailClosedOnSend
-            , testRestorePersistentStateTrustedKeys
             , testRestartPreservesIdentityAndHistory
             , testProcessRestartEphemeralIdentity
             , testProcessRestartStoreIdentity
@@ -341,17 +340,6 @@ testRestorePersistentStatePreservesConversationIds =
         ok3 <- assertEq "restore count with sparse ids" 2 restored
         pure (and [ok1, ok2, ok3])
 
-testRestorePersistentStateTrustedKeys :: IO Bool
-testRestorePersistentStateTrustedKeys = withDB "umbravox-startup-trusted.db" $ \dbPath -> do
-    cfg <- mkTestConfig
-    seedPersistentDB dbPath
-    _ <- restorePersistentStateAt cfg dbPath
-    keys <- readIORef (cfgTrustedKeys cfg)
-    let expected = sort [BS.replicate 32 0xaa, BS.replicate 32 0xbb]
-    ok1 <- assertEq "restorePersistentStateAt trusted key count" 2 (length keys)
-    ok2 <- assertEq "restorePersistentStateAt trusted key contents" expected (sort keys)
-    pure (ok1 && ok2)
-
 testRestartPreservesIdentityAndHistory :: IO Bool
 testRestartPreservesIdentityAndHistory = withDB "umbravox-startup-restart.db" $ \dbPath -> do
     tmp <- getProjectTmpDir
@@ -369,7 +357,6 @@ testRestartPreservesIdentityAndHistory = withDB "umbravox-startup-restart.db" $ 
     restored2 <- restorePersistentStateAt cfg2 dbPath
     sessions2 <- readIORef (cfgSessions cfg2)
     histories2 <- restoredHistories sessions2
-    keys2 <- readIORef (cfgTrustedKeys cfg2)
 
     cleanup idPath
 
@@ -379,14 +366,12 @@ testRestartPreservesIdentityAndHistory = withDB "umbravox-startup-restart.db" $ 
             [ ("Alice", ["You: hello", "Alice: world"])
             , ("Bob", ["Bob: ping", "You: pong"])
             ]
-        expectedKeys = sort [BS.replicate 32 0xaa, BS.replicate 32 0xbb]
     ok1 <- assertEq "restart restore first count" 2 restored1
     ok2 <- assertEq "restart restore second count" 2 restored2
     ok3 <- assertEq "restart preserves local identity fingerprint" fp1 fp2
     ok4 <- assertEq "restart restores initial histories" expectedHistories histories1
     ok5 <- assertEq "restart restores histories after reboot" expectedHistories histories2
-    ok6 <- assertEq "restart restores trusted keys after reboot" expectedKeys (sort keys2)
-    pure (and [ok1, ok2, ok3, ok4, ok5, ok6])
+    pure (and [ok1, ok2, ok3, ok4, ok5])
 
 -- | The child environment of the process-restart tests: its own HOME (data
 -- directory @HOME/.umbravox@) and no inherited identity-store settings.

@@ -248,7 +248,12 @@ cycleConnectionMode st = do
             current <- readIORef (cfgConnectionMode cfg)
             let next = nextConnectionMode current
             writeIORef (cfgConnectionMode cfg) next
-            applyConnectionModeSideEffects st next
+            -- A mode decides only who may connect in.  It no longer turns
+            -- mDNS on (Swing, Promiscuous, Selective) or off, nor closes the
+            -- database and turns storage off (Chaste): those were silent
+            -- changes of other settings (second review 2026-12-17; owner
+            -- decision, the slider).  Open sessions are closed, so that a
+            -- stricter mode applies to every peer at once.
             disconnected <- disconnectRemoteSessions st
             logEvent cfg "settings.connection_mode"
                 [ ("mode", show next)
@@ -257,24 +262,6 @@ cycleConnectionMode st = do
             emitStatus st
                 ("Connection mode set to " ++ map toLower (show next)
                     ++ " and applied; reconnect " ++ show disconnected ++ " session(s)")
-
-applyConnectionModeSideEffects :: AppState -> ConnectionMode -> IO ()
-applyConnectionModeSideEffects st mode = do
-    let cfg = asConfig st
-        setDiscovery mdns pex = do
-            writeIORef (cfgMDNSEnabled cfg) mdns
-            writeIORef (cfgPEXEnabled cfg) pex
-            if mdns then restartMDNS st else stopMDNSManager st
-    case mode of
-        Swing -> setDiscovery True False       -- mDNS on; PEX manual (user-initiated, not auto)
-        Promiscuous -> setDiscovery True False  -- mDNS on; PEX disabled
-        Selective -> setDiscovery True False    -- mDNS on; PEX off
-        Chaste -> do
-            setDiscovery False False
-            closeCurrentDB st
-            writeIORef (cfgDBEnabled cfg) False
-            writeIORef (cfgPersistencePreference cfg) (Just False)
-            writeIORef (cfgAutoSaveMessages cfg) False
 
 disconnectRemoteSessions :: AppState -> IO Int
 disconnectRemoteSessions st = do

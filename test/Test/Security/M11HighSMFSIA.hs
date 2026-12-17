@@ -915,6 +915,11 @@ testMT015StealthAddressUnlinkability = do
 -- IA-003: TOFU first-contact MITM — TOFU stores the first-seen key;
 --         cfgTofoKeys IORef is the correct mechanism.
 --
+-- Historical model (2026-12-17): cfgTofoKeys and Selective's automatic TOFU
+-- acceptance were removed; inbound peers are accepted only as identity-store
+-- contacts (hardening-tcp testUnknownPeerRefusedByDefault).  This test
+-- exercises a local set that models the removed logic, not the listener.
+--
 -- Finding:    Trust-On-First-Use (TOFU) stores the peer's public key on
 --             first contact in cfgTofoKeys (App.Config.hs).  A MITM attacker
 --             who intercepts the first handshake can substitute their own
@@ -1189,6 +1194,11 @@ testIA017ContactListPoisoning = do
 --             propagation of injected records to a single hop.
 --             The connection limit (maxInboundConnections = 64) caps the
 --             total attack surface.
+--
+-- Historical model (2026-12-17): cfgTofoKeys, cfgTrustedKeys and Selective's
+-- automatic TOFU acceptance were removed; inbound peers are accepted only as
+-- identity-store contacts (hardening-tcp testUnknownPeerRefusedByDefault).
+-- The checks below exercise local values that model the removed logic.
 --
 -- Verified:   (a) In Chaste mode, a key not in cfgTrustedKeys is rejected
 --             (modeled via list membership).

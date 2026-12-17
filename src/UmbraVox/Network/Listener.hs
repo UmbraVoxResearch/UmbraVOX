@@ -26,9 +26,8 @@ import Control.Exception
 import Control.Monad (forM_, void, when)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
-import Data.IORef (IORef, modifyIORef', newIORef, readIORef, writeIORef)
+import Data.IORef (IORef, newIORef, readIORef, writeIORef)
 import qualified Data.Map.Strict as Map
-import qualified Data.Set as Set
 import Data.List (intercalate, stripPrefix)
 import Data.Word (Word8, Word64)
 import System.IO.Error (isUserError, ioeGetErrorString)
@@ -231,36 +230,48 @@ acceptLoopCore cs cbs ik port connCount ipCount listener = do
                                 lcOnStatus cbs ("Swing: accepted " ++ take 8 (fingerprint peerKey))
                                 pure True
                             Promiscuous -> pure True
-                            Selective   -> do
-                                _tofoKeys <- readIORef (cfgTofoKeys cfg)
-                                let peerAddr = anyInfo at
-                                addrKeys <- readIORef (cfgTofoAddrKeys cfg)
-                                case Map.lookup peerAddr addrKeys of
-                                    Just knownKey
-                                        | constantEq knownKey peerKey -> do
-                                            lcOnStatus cbs ("Selective: known peer " ++ take 8 (fingerprint peerKey))
-                                            pure True
-                                        | otherwise -> do
-                                            -- M27.4.2: key-change detected — reject
-                                            lcOnStatus cbs ("Selective: REJECTED key change for " ++ peerAddr
-                                                           ++ " (was " ++ take 8 (fingerprint knownKey)
-                                                           ++ ", now " ++ take 8 (fingerprint peerKey) ++ ")")
-                                            logEvent cfg "tofu.key_change_rejected"
-                                                [ ("address", peerAddr)
-                                                , ("old_key", take 16 (fingerprint knownKey))
-                                                , ("new_key", take 16 (fingerprint peerKey))
-                                                ]
-                                            pure False
-                                    Nothing -> do
-                                        -- TOFU: first time seeing this address — accept and record
-                                        modifyIORef' (cfgTofoKeys cfg) (Set.insert peerKey)
-                                        modifyIORef' (cfgTofoAddrKeys cfg) (Map.insert peerAddr peerKey)
-                                        lcOnStatus cbs ("Selective: new peer trusted " ++ take 8 (fingerprint peerKey)
-                                                       ++ " at " ++ peerAddr)
-                                        pure True
-                            Chaste      -> do
-                                keys <- readIORef (cfgTrustedKeys cfg)
-                                pure (any (constantEq peerKey) keys)
+                            -- Finding:      (expert review 2026-12-17, T3; the
+                            --               legacy mode table in
+                            --               UNVERIFIED-CONTACTS.md) Selective
+                            --               accepted every unknown key; its
+                            --               key-change check was keyed on the
+                            --               peer's source port, new on every
+                            --               connection, so it never fired.
+                            --               Chaste checked a legacy trust
+                            --               table that invitation contacts are
+                            --               never in, so contacts could not
+                            --               connect in.
+                            -- Vulnerability: the strict build's default mode
+                            --               took sessions from anyone, and the
+                            --               "contacts only" mode refused the
+                            --               user's own contacts.
+                            -- Fix:          both modes accept exactly the
+                            --               identity-store contacts (by the
+                            --               X25519 identity key the handshake
+                            --               authenticated). Selective refuses
+                            --               other keys until requests exist
+                            --               (AT-06 W5): fail closed, never an
+                            --               automatic acceptance. Chaste is
+                            --               the default (owner decision
+                            --               2026-12-17, the slider).
+                            -- Verified:     hardening-tcp
+                            --               testUnknownPeerRefusedByDefault
+                            --               (an unknown key is refused in
+                            --               Chaste and Selective, a contact is
+                            --               accepted).
+                            Selective   -> contactsOnly "Selective" peerKey
+                            Chaste      -> contactsOnly "Chaste" peerKey
+                    contactsOnly :: String -> ByteString -> IO Bool
+                    contactsOnly modeName peerKey = do
+                        known <- isStoredContact cfg peerKey
+                        if known
+                            then pure True
+                            else do
+                                logEvent cfg "listener.unknown_key_refused"
+                                    [("mode", modeName), ("key", take 16 (fingerprint peerKey))]
+                                lcOnStatus cbs ("Refused a connection from an unknown key "
+                                    ++ take 8 (fingerprint peerKey) ++ " (contacts only)")
+                                pure False
                 logEvent cfg "transport.accepted.pre_auth"
                     [("port", show port), ("provider", runtimeProviderLabel)]
                 void $ forkIO $
@@ -298,6 +309,18 @@ acceptLoopCore cs cbs ik port connCount ipCount listener = do
                                 lcOnNewSession cbs
                                 lcOnStatus cbs ("Session #" ++ show sid)
         acceptLoopCore cs cbs ik port connCount ipCount listener
+
+-- | Whether a key is the X25519 identity key of a contact in the unlocked
+-- identity store.  Without an unlocked store there are no contacts, so
+-- nothing is accepted by the contacts-only modes.
+isStoredContact :: AppConfig -> ByteString -> IO Bool
+isStoredContact cfg key = do
+    mStore <- readIORef (cfgIdentityStore cfg)
+    case mStore of
+        Nothing -> pure False
+        Just store -> do
+            contacts <- identityStoreContacts store
+            pure (any (constantEq key . scX25519Public) contacts)
 
 -- | The pinned contact an inbound session is with, by the X25519 identity
 -- key the handshake authenticated: a switch to Private reconnects it by

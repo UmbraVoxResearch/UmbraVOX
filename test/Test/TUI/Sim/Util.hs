@@ -4,6 +4,7 @@
 module Test.TUI.Sim.Util
     ( mkTestState
     , mkTestConfig
+    , addTestContact
     , calcTestLayout
     , addTestSession
     , addTestSessionWithHistory
@@ -15,6 +16,16 @@ module Test.TUI.Sim.Util
     ) where
 
 import Control.Concurrent.MVar (newMVar)
+import Control.Exception (SomeException, catch)
+import System.Directory (createDirectoryIfMissing, removeFile)
+import System.FilePath ((</>))
+import Text.Printf (printf)
+import Test.Util (getProjectTmpDir, strToBS)
+import UmbraVox.App.Startup (addPersistentContact, markPersistentContactVerified)
+import UmbraVox.Crypto.SecureBytes (fromByteString)
+import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
+import UmbraVox.Identity.Pin (identityFingerprint)
+import UmbraVox.Identity.Store (StoredContact(..), createIdentityStore)
 import Data.IORef (newIORef, readIORef, writeIORef)
 import Data.List (isInfixOf)
 import qualified Data.ByteString as BS
@@ -92,6 +103,57 @@ mkTestConfig = do
     -- after the first toggle).
     writeIORef (cfgMDNSEnabled cfg) False
     return cfg
+
+-- | Make @peer@ a verified contact of the app state @st@, giving @st@ an
+-- unlocked identity store of its own first if it has none (its identity
+-- must be set).  The inbound policy accepts only identity-store contacts
+-- (Chaste, the default, and Selective until requests exist), so a test
+-- whose listener takes a session from a peer makes the peer a contact.
+addTestContact :: AppState -> IdentityKey -> IO Bool
+addTestContact st peer = do
+    let cfg = asConfig st
+    mStore <- readIORef (cfgIdentityStore cfg)
+    mOwn <- readIORef (cfgIdentity cfg)
+    haveStore <- case (mStore, mOwn) of
+        (Just _, _) -> pure True
+        (Nothing, Nothing) -> do
+            putStrLn "  FAIL: addTestContact: the app state has no identity"
+            pure False
+        (Nothing, Just own) -> do
+            tmp <- getProjectTmpDir
+            tag <- randomBytes 8
+            let dir = tmp </> "test-contacts"
+                path = dir </> (concatMap (printf "%02x") (BS.unpack tag) ++ ".store")
+            createDirectoryIfMissing True dir
+            removeFile path `catch` (\(_ :: SomeException) -> pure ())
+            pw <- fromByteString (strToBS "test contact store passphrase")
+            e <- createIdentityStore path pw own
+            case e of
+                Left err -> do
+                    putStrLn ("  FAIL: addTestContact: identity store: " ++ show err)
+                    pure False
+                Right store -> do
+                    writeIORef (cfgIdentityStore cfg) (Just store)
+                    pure True
+    mFp <- identityFingerprint (ikEd25519Public peer) (ikX25519Public peer)
+    case (haveStore, mFp) of
+        (True, Just fp) -> do
+            let c = StoredContact
+                    { scFingerprint = fp, scEd25519Public = ikEd25519Public peer
+                    , scX25519Public = ikX25519Public peer, scName = Nothing
+                    , scVerified = False, scEndpoints = [], scCapability = BS.empty
+                    , scRelays = [] }
+            added <- addPersistentContact cfg c
+            verified <- markPersistentContactVerified cfg fp True
+            case (added, verified) of
+                (Right (), Right ()) -> pure True
+                _ -> do
+                    putStrLn ("  FAIL: addTestContact: " ++ show (added, verified))
+                    pure False
+        (True, Nothing) -> do
+            putStrLn "  FAIL: addTestContact: no fingerprint for the peer"
+            pure False
+        _ -> pure False
 
 -- | Add a loopback session with empty history.
 addTestSession :: AppConfig -> String -> IO SessionId

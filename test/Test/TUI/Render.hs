@@ -8,7 +8,7 @@ import UmbraVox.TUI.Terminal (esc, padR, isPfx)
 import UmbraVox.TUI.Layout (clampSize, sizeValid, calcLayout)
 import UmbraVox.TUI.PaginatedList (pageItemBySlot, pageMaxIndex, slicePage, psItems, psPage, psTotalPages)
 import UmbraVox.TUI.Text (displayWidth, trimToWidth, splitAtWidth)
-import UmbraVox.TUI.Types (Layout(..), ConnectionMode(..))
+import UmbraVox.TUI.Types (Layout(..))
 import UmbraVox.TUI.Render (fullFingerprintLines, statusBarConnTag)
 
 runTests :: IO Bool
@@ -252,26 +252,28 @@ testCalcLayoutKeepsSafetyRowsVisible = do
 
 testStatusBarConnTagNormal :: IO Bool
 testStatusBarConnTagNormal = do
-    -- With persistence plugins enabled, non-Chaste non-ephemeral shows PERSISTENT
-    let tag = statusBarConnTag Promiscuous False True True 0 3
+    -- With persistence plugins enabled and not ephemeral, PERSISTENT
+    let tag = statusBarConnTag False True True 0 3
     a <- assertEq "status bar normal mode with plugins shows PERSISTENT"
             True ("PERSISTENT" `contains` tag)
     b <- assertEq "status bar normal mode with plugins omits EPHEMERAL"
             False ("EPHEMERAL" `contains` tag)
     pure (a && b)
 
+-- | Without a persistence plugin the storage tag is EPHEMERAL whatever the
+-- connection mode (the mode stopped turning storage off, 2026-12-17).
 testStatusBarConnTagChaste :: IO Bool
 testStatusBarConnTagChaste = do
-    let tag = statusBarConnTag Chaste False True True 2 3
-    a <- assertEq "status bar chaste shows ephemeral" True ("EPHEMERAL" `contains` tag)
-    b <- assertEq "status bar chaste separates version with diamond" True ("\x25C6 UmbraVOX" `contains` tag)
+    let tag = statusBarConnTag False False True 2 3
+    a <- assertEq "status bar without a persistence plugin shows ephemeral" True ("EPHEMERAL" `contains` tag)
+    b <- assertEq "status bar separates version with diamond" True ("\x25C6 UmbraVOX" `contains` tag)
     pure (a && b)
 
 testStatusBarConnTagExplicitEphemeral :: IO Bool
 testStatusBarConnTagExplicitEphemeral =
     assertEq "status bar explicit ephemeral flag shows tag"
         True
-        ("EPHEMERAL" `contains` statusBarConnTag Promiscuous True True True 0 3)
+        ("EPHEMERAL" `contains` statusBarConnTag True True True 0 3)
 
 testPaginatedSliceClampsPage :: IO Bool
 testPaginatedSliceClampsPage = do

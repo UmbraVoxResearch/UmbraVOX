@@ -123,6 +123,12 @@ control payload below (W2); W5's "waiting for the proof" state goes with it.
 The modes mix three concerns: the inbound policy, discovery (now Fast/Private
 and the discovery toggles) and storage.
 
+Changed 2026-12-17 (first step of the slider): Chaste and Selective accept
+exactly the identity-store contacts; Selective refuses other keys until
+requests exist (W5); Chaste is the default in every build; a mode no longer
+changes mDNS or storage; the legacy trust table and the source-port TOFU
+are removed. Swing and Promiscuous are unchanged (development builds only).
+
 ## Owner questions
 
 - **Q1 (open).** Replace or add? Proposal: replace. Selective's stated

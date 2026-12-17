@@ -29,7 +29,7 @@ import Test.Harness
     , createClientPairWith, createNamedClientPairWith
     , handshakeClients, clientSend, clientRecv
     )
-import Test.TUI.Sim.Util (mkTestState)
+import Test.TUI.Sim.Util (addTestContact, mkTestState)
 import UmbraVox.App.Startup (addPersistentContact, markPersistentContactVerified)
 import UmbraVox.Crypto.SecureBytes (fromByteString)
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
@@ -47,7 +47,7 @@ import UmbraVox.TUI.Handshake (genIdentity)
 import UmbraVox.TUI.Input (handleDialog, handleNewConnDlg)
 import UmbraVox.TUI.RuntimeNetwork (acceptLoopTUI, startListenerIfNeeded)
 import UmbraVox.TUI.Types
-    ( AppState(..), AppConfig(..), DialogMode(..), InputEvent(..)
+    ( AppState(..), AppConfig(..), ConnectionMode(..), DialogMode(..), InputEvent(..)
     , SessionInfo(..), ContactStatus(..), asConfig
     )
 
@@ -67,6 +67,7 @@ runTests = do
         , testTCPReconnectWithStableIdentities
         , testTCPLargePayload
         , testSilentPeersReleased
+        , testUnknownPeerRefusedByDefault
         ]
     let passed = length (filter id results)
         total = length results
@@ -120,6 +121,7 @@ testTUIBidirectionalRuntime = do
     writeIORef (cfgIdentity (asConfig bob)) (Just bobIk)
     writeIORef (cfgListenPort (asConfig alice)) 19406
     writeIORef (cfgListenPort (asConfig bob)) 19407
+    requireContact alice bobIk
     listenerTid <- forkIO (acceptLoopTUI alice aliceIk 19406)
     let cleanup = do
             cleanupSessions alice
@@ -165,6 +167,7 @@ testTUIUtf8Runtime = do
     writeIORef (cfgIdentity (asConfig alice)) (Just aliceIk)
     writeIORef (cfgIdentity (asConfig bob)) (Just bobIk)
     writeIORef (cfgListenPort (asConfig alice)) 19416
+    requireContact alice bobIk
     listenerTid <- forkIO (acceptLoopTUI alice aliceIk 19416)
     let cleanup = do
             cleanupSessions alice
@@ -209,6 +212,7 @@ testTUIRuntimeLogging = do
     writeIORef (cfgIdentity (asConfig alice)) (Just aliceIk)
     writeIORef (cfgIdentity (asConfig bob)) (Just bobIk)
     writeIORef (cfgListenPort (asConfig alice)) 19408
+    requireContact alice bobIk
     listenerTid <- forkIO (acceptLoopTUI alice aliceIk 19408)
     let cleanup = do
             cleanupSessions alice
@@ -278,6 +282,7 @@ testTUIRuntimeLoggingFallbackProgress = do
             writeIORef (cfgIdentity (asConfig alice)) (Just aliceIk)
             writeIORef (cfgIdentity (asConfig bob)) (Just bobIk)
             writeIORef (cfgListenPort (asConfig alice)) alicePort
+            requireContact alice bobIk
             listenerTid <- forkIO (acceptLoopTUI alice aliceIk alicePort)
             let cleanup = do
                     cleanupSessions alice
@@ -339,6 +344,7 @@ testTUIDisconnectMarksOffline = do
     writeIORef (cfgIdentity (asConfig alice)) (Just aliceIk)
     writeIORef (cfgIdentity (asConfig bob)) (Just bobIk)
     writeIORef (cfgListenPort (asConfig alice)) 19409
+    requireContact alice bobIk
     listenerTid <- forkIO (acceptLoopTUI alice aliceIk 19409)
     let cleanup = do
             cleanupSessions alice
@@ -702,6 +708,7 @@ testTUIContactInvitationEndpoints = do
             -- Carol's pin, with an endpoint where Alice answers.
             okC <- addVerified bob carolIk carolFp endpoint
             writeIORef (cfgListenPort (asConfig alice)) port
+            requireContact alice bobIk
             listenerTid <- forkIO (acceptLoopTUI alice aliceIk port)
             let cleanup = do
                     cleanupSessions alice
@@ -736,6 +743,14 @@ testTUIContactInvitationEndpoints = do
         handleNewConnDlg st (KeyChar '2')
         feedPrompt st fpText
 
+-- | Make the connecting peer a contact of the listener: the inbound policy
+-- (Chaste, the default) accepts only identity-store contacts.  Fails the
+-- test by an exception if the contact cannot be added.
+requireContact :: AppState -> IdentityKey -> IO ()
+requireContact listener peer = do
+    ok <- addTestContact listener peer
+    if ok then pure () else ioError (userError "requireContact: contact not added")
+
 addVerified :: AppState -> IdentityKey -> Fingerprint -> InvEndpoint -> IO Bool
 addVerified st ik fp endpoint = do
     let contact = StoredContact
@@ -769,6 +784,7 @@ testSilentPeersReleased = do
     writeIORef (cfgIdentity (asConfig alice)) (Just aliceIk)
     writeIORef (cfgIdentity (asConfig bob)) (Just bobIk)
     let port = 19418
+    requireContact bob aliceIk
     listenerTid <- forkIO (acceptLoopTUI bob bobIk port)
     silentRef <- newIORef []
     let cleanup = do
@@ -793,3 +809,48 @@ testSilentPeersReleased = do
         late <- waitForSessionCount bob 1 10000
         assertEq "silent peers hold their slots only for the handshake bound"
             (False, True) (early, late)
+
+-- | Finding T3 (2026-12-17) and the owner's slider decision: the default
+-- inbound policy is Chaste, contacts only.  An unknown key is refused in
+-- Chaste and in Selective (no requests yet: fail closed, never accepted
+-- automatically); the same peer connects once it is a contact.
+testUnknownPeerRefusedByDefault :: IO Bool
+testUnknownPeerRefusedByDefault = do
+    alice <- mkTestState
+    bob <- mkTestState
+    aliceIk <- genIdentity
+    bobIk <- genIdentity
+    writeIORef (cfgIdentity (asConfig alice)) (Just aliceIk)
+    writeIORef (cfgIdentity (asConfig bob)) (Just bobIk)
+    let port = 19419
+    defaultMode <- readIORef (cfgConnectionMode (asConfig bob))
+    listenerTid <- forkIO (acceptLoopTUI bob bobIk port)
+    let cleanup = do
+            cleanupSessions alice
+            cleanupSessions bob
+            killThread listenerTid `catch` ignoreError
+            threadDelay 50000
+        attempt = do
+            writeIORef (asStatusMsg bob) ""
+            writeIORef (asDialogMode alice) (Just DlgNewConn)
+            handleNewConnDlg alice (KeyChar '2')
+            feedPrompt alice ("127.0.0.1:" ++ show port)
+        refusedOnce = do
+            attempt
+            st <- waitForStatusLine bob "unknown key" 5000
+            n <- Map.size <$> readIORef (cfgSessions (asConfig bob))
+            pure ("unknown key" `isInfixOf` st, n)
+    (`finally` cleanup) $ do
+        threadDelay 100000
+        chaste <- refusedOnce
+        writeIORef (cfgConnectionMode (asConfig bob)) Selective
+        selective <- refusedOnce
+        writeIORef (cfgConnectionMode (asConfig bob)) Chaste
+        requireContact bob aliceIk
+        attempt
+        accepted <- waitForSessionCount bob 1 10000
+        a <- assertEq "the default inbound policy is Chaste" Chaste defaultMode
+        b <- assertEq "Chaste refuses an unknown key, no session" (True, 0) chaste
+        c <- assertEq "Selective refuses an unknown key until requests exist" (True, 0) selective
+        d <- assertEq "the same peer connects once it is a contact" True accepted
+        pure (a && b && c && d)

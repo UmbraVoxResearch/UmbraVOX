@@ -244,13 +244,24 @@ Before the MVP (R3):
            strict build PEX is not in the build and refuses as unavailable first, so
            secure-mvp-strict failed since 23daf4bd (the gate had not been run since).
            The test accepts either refusal; the setting stays off in both
-       [ ] finding (checked): choosing Swing, Promiscuous or Selective silently turns
+       [x] finding (checked): choosing Swing, Promiscuous or Selective silently turns
            mDNS on (applyConnectionModeSideEffects); Chaste turns storage off and
-           leaving it restores nothing; every cycle step disconnects every session;
+           leaving it restores nothing. Fixed 2026-12-17: a mode decides only who
+           may connect in (the side effects are removed; the status bar no longer
+           shows EPHEMERAL because of Chaste). Still open: every cycle step
+           disconnects every session (kept: a stricter mode then applies at once);
            mDNS/PEX have two records (cfgMDNSEnabled/cfgPEXEnabled and
-           cfgDiscoverySources) that can disagree
-       [ ] finding (checked): legacy Selective's key-change check keys on the peer's
-           source port, so it never fires; Selective accepts any key (T3/P4)
+           cfgDiscoverySources) that can disagree (goes with the slider and the PEX
+           removal)
+       [x] finding (checked): legacy Selective's key-change check keys on the peer's
+           source port, so it never fires; Selective accepts any key (T3/P4); and
+           Chaste checked a legacy trust table that invitation contacts are never in.
+           Fixed 2026-12-17 (first slider step): Chaste and Selective accept exactly
+           the identity-store contacts (Listener.hs isStoredContact); Selective
+           refuses other keys until requests exist (W5); Chaste is the default in
+           every build; cfgTrustedKeys, cfgTofoKeys and cfgTofoAddrKeys are removed.
+           Test: hardening-tcp testUnknownPeerRefusedByDefault; the listener tests
+           make the connecting peer a contact (Sim.Util addTestContact)
        [x] finding (checked): the PQXDH handshake bound only the X25519 identity
            keys; an active attacker could swap the responder's Ed25519 key unseen
            (no message readable; a pinned connect refused it, a TOFU pin would have

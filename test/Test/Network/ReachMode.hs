@@ -14,7 +14,7 @@ import qualified Data.Set as Set
 import System.Directory (createDirectoryIfMissing, removeFile)
 import System.FilePath ((</>))
 
-import Test.TUI.Sim.Util (mkTestState)
+import Test.TUI.Sim.Util (addTestContact, mkTestState)
 import Test.Util (assertEq, getProjectTmpDir, strToBS)
 import UmbraVox.App.Startup (addPersistentContact, markPersistentContactVerified)
 import UmbraVox.BuildProfile (BuildPluginId(..), pluginEnabled, pluginUnavailableStatus)
@@ -133,6 +133,8 @@ testDirectRefused = do
     connectToPeer alice "127.0.0.1" (Just 19458)
     s <- status alice
     a <- assertEq "a typed address is refused in Private" True ("relays only" `isInfixOf` s)
+    -- Alice is Bob's contact, so only Private can be what refuses her.
+    contact <- addTestContact bob aliceIk
     listening <- startListenerIfNeeded bob bobIk 19457 "test"
     (do
         _ <- setReachMode alice ReachFast
@@ -140,8 +142,8 @@ testDirectRefused = do
         threadDelay 2000000
         nBob <- Map.size <$> readIORef (cfgSessions (asConfig bob))
         nAlice <- Map.size <$> readIORef (cfgSessions (asConfig alice))
-        b <- assertEq "a Private listener takes no direct connection in" (True, 0, 0)
-            (listening, nBob, nAlice)
+        b <- assertEq "a Private listener takes no direct connection in, even from a contact"
+            (True, True, 0, 0) (contact, listening, nBob, nAlice)
         pure (a && b)) `finally` stopListener bob
 
 stopListener :: AppState -> IO ()
@@ -169,12 +171,14 @@ testSwitchClosesDirect = do
     writeIORef (cfgIdentity (asConfig bob)) (Just bobIk)
     writeIORef (cfgIdentity (asConfig alice)) (Just aliceIk)
     writeIORef (cfgRelayEntries (asConfig alice)) [relay]
+    contact <- addTestContact bob aliceIk
     listening <- startListenerIfNeeded bob bobIk 19456 "test"
     (do
         connectToPeer alice "127.0.0.1" (Just 19456)
         up <- waitFor 10000 ((== 1) . Map.size <$> readIORef (cfgSessions (asConfig alice)))
         labels <- map sessionPathLabel . Map.elems <$> readIORef (cfgSessions (asConfig alice))
-        a <- assertEq "a direct session, shown as direct" (True, True, ["[direct]"]) (listening, up, labels)
+        a <- assertEq "a direct session, shown as direct" (True, True, True, ["[direct]"])
+            (contact, listening, up, labels)
         r <- setReachMode alice ReachPrivate
         sessions <- Map.elems <$> readIORef (cfgSessions (asConfig alice))
         hist <- concat <$> mapM (readIORef . siHistory) sessions
