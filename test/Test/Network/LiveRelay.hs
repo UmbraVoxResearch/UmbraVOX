@@ -18,6 +18,9 @@ import UmbraVox.Network.DHT.Transport (DHTNodeIdentity(..), genNodeIdentity)
 import UmbraVox.Network.LiveRelay.Client
 import UmbraVox.Network.LiveRelay.Protocol
 import UmbraVox.Network.LiveRelay.Server
+import UmbraVox.Identity.Pin (InvEndpoint(..))
+import UmbraVox.Network.PresenceHint
+import UmbraVox.Network.Rendezvous.Client (encodeEndpointPayload)
 import UmbraVox.Network.Transport (connectWithTimeoutUs, recv)
 import UmbraVox.Network.TransportClass (AnyTransport(..), anyClose, anyRecv, anySend)
 import UmbraVox.Protocol.Handshake (genIdentity, handshakeInitiatorPinned, handshakeResponder)
@@ -30,6 +33,7 @@ runTests = do
         [ testCodec
         , testRid
         , testEntry
+        , testHints
         , testCircuit
         , testRefusals
         , testPolicy
@@ -39,6 +43,7 @@ runTests = do
         , testByteBudget
         , testFirstMessageDeadline
         , testPinnedHandshakeThroughRelay
+        , testFastJoin
         ]
     pure (and results)
 
@@ -112,6 +117,32 @@ testEntry = do
         [ "relay.example:7855", "relay.example:7855#00", "relay.example#" ++ replicate 64 '0'
         , "relay.example:0#" ++ replicate 64 '0', "relay.example:7855#" ++ replicate 64 'g' ])
     pure (a && b && c)
+
+-- | Presence hints: round trip of every kind, the direct entry identical
+-- to the invitation/rendezvous endpoint encoding, strict decoding.
+testHints :: IO Bool
+testHints = do
+    let key = BS.pack [0 .. 31]
+        ep = InvEndpoint "198.51.100.4" 7853
+        hs = [ DirectHint ep, ViaRelay (RelayEntry "relay.example" 7855 key)
+             , RelayOffer (RelayEntry "2001:db8::7" 7855 key) ]
+        enc = encodeHints hs
+    a <- assertEq "hints round-trip" (Just hs) (enc >>= decodeHints)
+    b <- assertEq "direct hint is the endpoint encoding" (Just (encodeEndpointPayload ep))
+        (encodeHints [DirectHint ep])
+    c <- assertEq "directEndpoints keeps the addresses" [ep] (directEndpoints hs)
+    let bytes = maybe BS.empty id enc
+        -- byte 5 is the version of the first entry
+        unknownVersion = BS.take 5 bytes <> BS.singleton 9 <> BS.drop 6 bytes
+        bad = [ BS.empty, BS.take (BS.length bytes - 1) bytes, bytes <> BS.pack [0]
+              , unknownVersion ]
+    d <- assertEq "truncated, padded or unknown entries rejected" True
+        (all (isNothing . decodeHints) bad)
+    e <- assertEq "a relay key that is not 32 bytes is not encoded" Nothing
+        (encodeHints [ViaRelay (RelayEntry "r" 1 (BS.pack [1]))])
+    f <- assertEq "an empty host is not encoded" Nothing
+        (encodeHints [DirectHint (InvEndpoint "" 1)])
+    pure (a && b && c && d && e && f)
 
 -- | Park, join, both directions (one write larger than a DATA chunk), and
 -- the end of the circuit when one side closes.
@@ -301,6 +332,48 @@ testPinnedHandshakeThroughRelay = withRelay 19439 RelayPublic defaultRelayLimits
                             Nothing -> False)
                 bobOk <- timeout stepUs (takeMVar bobDone)
                 pure (aliceOk, bobOk == Just True)
+
+-- | Regression for the two ordering findings of 2026-12-17: join the
+-- moment the relay shows the reservation, and have the parked side send as
+-- soon as INCOMING arrives; the reservation must still be acknowledged and
+-- the joiner must still see CONNECTED before any data.  Twenty rounds.
+testFastJoin :: IO Bool
+testFastJoin = withRelay 19440 RelayPublic defaultRelayLimits $ \rs entry -> do
+    oks <- mapM (const (round' rs entry)) [1 .. 20 :: Int]
+    assertEq "20 immediate joins, each acknowledged in order" 20 (length (filter id oks))
+  where
+    round' rs entry = do
+        keys <- freshKeys
+        reserved <- newEmptyMVar
+        _ <- forkIO $ do
+            r <- relayReserve entry keys rid1
+            case r of
+                Left _ -> putMVar reserved False
+                Right rv -> do
+                    putMVar reserved True
+                    m <- awaitCircuit rv
+                    case m of
+                        Just t -> anySend t "hello" >> threadDelay 200000 >> anyClose t
+                        Nothing -> pure ()
+        parked <- waitParked rs (200 :: Int)
+        j <- if parked then relayJoin entry rid1 else pure (Left RelayProtocolError)
+        got <- case j of
+            Right t -> do
+                b <- recvAll t 5
+                anyClose t
+                pure (b == "hello")
+            Left _ -> pure False
+        r <- timeout stepUs (takeMVar reserved)
+        waitGone rs (200 :: Int)
+        pure (got && r == Just True)
+    waitParked _ 0 = pure False
+    waitParked rs n = do
+        (p, _) <- relayCounts rs
+        if p >= 1 then pure True else threadDelay 5000 >> waitParked rs (n - 1)
+    waitGone _ 0 = pure ()
+    waitGone rs n = do
+        (p, c) <- relayCounts rs
+        if p == 0 && c == 0 then pure () else threadDelay 10000 >> waitGone rs (n - 1)
 
 ------------------------------------------------------------------------
 

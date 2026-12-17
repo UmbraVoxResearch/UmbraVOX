@@ -46,6 +46,7 @@ import Data.Word (Word64)
 
 import UmbraVox.Crypto.ConstantTime (constantEq)
 import UmbraVox.Identity.Pin (InvEndpoint(..))
+import UmbraVox.Network.PresenceHint (PresenceHint(..), decodeHints, directEndpoints, encodeHints)
 import UmbraVox.Network.DHT
     ( DHTState, defaultPresenceTTL, publishPresence, resolvePresence )
 import UmbraVox.Network.DHT.Record (SignedRecord(..), signRecord)
@@ -59,7 +60,9 @@ import UmbraVox.Network.Rendezvous.Client
 announceSpacingUs :: Int
 announceSpacingUs = 1000000
 
--- | Encode our advertised endpoints as a record payload.
+-- | Encode direct endpoints as a rendezvous record payload (the rendezvous
+-- leg carries addresses only; relay hints travel only in encrypted DHT
+-- presence).
 presencePayload :: [InvEndpoint] -> ByteString
 presencePayload = BS.concat . map encodeEndpointPayload
 
@@ -69,7 +72,9 @@ endpointsOf record = decodeEndpointPayloads (srPayload record)
 
 -- | Publish one round of presence: for every contact capability, sign a
 -- fresh record (new nonce, current timestamp, 'defaultPresenceTTL') carrying
--- our advertised endpoints and store it under the contact's opaque slot.
+-- our hints and store it under the contact's slot.  The DHT record (presence
+-- v2, encrypted) carries every hint; the rendezvous record carries only the
+-- direct endpoints and is skipped when there are none.
 --
 -- The DHT leg (@Just state@ and @Just transport@) issues 'Store' RPCs to the @k@ closest
 -- known peers via 'publishPresence'; the rendezvous leg (@Just target@)
@@ -82,17 +87,20 @@ publishPresenceRound
     -> Maybe DHTTransport        -- ^ DHT node transport (Nothing: no DHT leg)
     -> Maybe RendezvousTarget    -- ^ opt-in private rendezvous service
     -> ByteString                -- ^ our Ed25519 secret seed (record owner)
-    -> [InvEndpoint]             -- ^ our advertised, reachable endpoints
+    -> [PresenceHint]            -- ^ what our contacts may use to reach us
     -> [ByteString]              -- ^ contact capabilities (32 bytes each)
     -> IO Int                    -- ^ slots announced on at least one leg
-publishPresenceRound mSt mTransport mTarget secret endpoints capabilities
-    | null endpoints || BS.length secret /= 32 = pure 0
-    | otherwise =
-        foldM (announceSlot (presencePayload endpoints)) (0 :: Int)
-            (zip [0 :: Int ..] (dedup (filter validCap capabilities)))
+publishPresenceRound mSt mTransport mTarget secret hints capabilities
+    | null hints || BS.length secret /= 32 = pure 0
+    | otherwise = case encodeHints hints of
+        Nothing -> pure 0
+        Just dhtPayload ->
+            foldM (announceSlot dhtPayload) (0 :: Int)
+                (zip [0 :: Int ..] (dedup (filter validCap capabilities)))
   where
     validCap cap = BS.length cap == 32
     dedup = foldr (\x acc -> if x `elem` acc then acc else x : acc) []
+    direct = directEndpoints hints
     announceSlot payload n (!ix, !cap) = do
         when (ix > 0) (threadDelay announceSpacingUs)
         now <- floor <$> getPOSIXTime :: IO Word64
@@ -102,16 +110,16 @@ publishPresenceRound mSt mTransport mTarget secret endpoints capabilities
                 pure (either (const False) (const True) r)
             _ -> pure False
         renOk <- case mTarget of
-            Nothing -> pure False
-            Just target -> do
+            Just target | not (null direct) -> do
                 er <- signRecord (rtNamespace target) secret now (now + defaultPresenceTTL)
-                    payload
+                    (presencePayload direct)
                 case er of
                     Left _ -> pure False
                     Right record -> do
                         key <- rendezvousLookupKey (rtNamespace target) cap
                         r <- publishRecord target key record
                         pure (either (const False) (const True) r)
+            _ -> pure False
         pure (if dhtOk || renOk then n + 1 else n)
 
 -- | A contact's presence slot: the pinned owner key and the capability
@@ -124,7 +132,7 @@ data ContactSlot = ContactSlot
 -- | Outcome of resolving a contact's presence.
 data PresenceResolution
     = PresenceUnresolved                -- ^ no fresh, owner-signed record found
-    | PresenceEndpoints ![InvEndpoint]  -- ^ hints from the contact's signed record
+    | PresenceHints ![PresenceHint]     -- ^ hints from the contact's record
     deriving stock (Eq, Show)
 
 -- | Resolve a contact's presence on every configured leg and return the
@@ -154,11 +162,11 @@ resolveContactPresence mSt mTransport mTarget slot
                         (dhtSendRPC transport)
 
                 pure $ case er of
-                    Right payload -> decodeEndpointPayloads payload
+                    Right payload -> decodeHints payload
                     Left _ -> Nothing
             _ -> pure Nothing
         case fromDHT of
-            Just eps -> pure (PresenceEndpoints eps)
+            Just hs -> pure (PresenceHints hs)
             Nothing -> case mTarget of
                 Nothing -> pure PresenceUnresolved
                 Just target -> do
@@ -172,4 +180,4 @@ resolveContactPresence mSt mTransport mTarget slot
                             , Just eps <- [endpointsOf r]
                             ] of
                                 [] -> PresenceUnresolved
-                                (eps : _) -> PresenceEndpoints eps
+                                (eps : _) -> PresenceHints (map DirectHint eps)

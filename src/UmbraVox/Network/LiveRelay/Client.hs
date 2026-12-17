@@ -149,8 +149,8 @@ label entry = "relay:" ++ renderHostPort (reHost entry) (rePort entry)
 ------------------------------------------------------------------------
 
 -- | One side of an open circuit.  'thSend' splits into DATA frames;
--- 'thRecv' returns buffered DATA and an empty string at the end of the
--- circuit (any non-DATA message also ends it).
+-- 'thRecv' returns exactly the bytes asked for, fewer only at the end of
+-- the circuit (any non-DATA message also ends it).
 data RelayCircuit = RelayCircuit
     { rcChannel :: !Channel
     , rcBuffer  :: !(IORef ByteString)
@@ -173,21 +173,24 @@ instance TransportHandle RelayCircuit where
         chunks b
             | BS.null b = []
             | otherwise = let (h, t) = BS.splitAt maxDataChunk b in h : chunks t
-    thRecv rc n = withMVar (rcRecv rc) $ \() -> do
-        buf <- readIORef (rcBuffer rc)
-        if not (BS.null buf)
-            then serve buf
-            else do
-                m <- recvMsg (rcChannel rc)
-                case m of
-                    Just (Data bs) -> serve bs
-                    _ -> do
-                        closeChannel (rcChannel rc)
-                        pure BS.empty
+    -- Exactly @n@ bytes unless the circuit ends first, like the TCP
+    -- transport's 'recv', on which the handshake and session framing rely.
+    thRecv rc n = withMVar (rcRecv rc) $ \() -> go (max 0 n) []
       where
-        serve b = do
-            let (h, t) = BS.splitAt (max 1 n) b
-            writeIORef (rcBuffer rc) t
-            pure h
+        go 0 acc = pure (BS.concat (reverse acc))
+        go remaining acc = do
+            buf <- readIORef (rcBuffer rc)
+            if not (BS.null buf)
+                then do
+                    let (h, t) = BS.splitAt remaining buf
+                    writeIORef (rcBuffer rc) t
+                    go (remaining - BS.length h) (h : acc)
+                else do
+                    m <- recvMsg (rcChannel rc)
+                    case m of
+                        Just (Data bs) -> writeIORef (rcBuffer rc) bs >> go remaining acc
+                        _ -> do
+                            closeChannel (rcChannel rc)
+                            pure (BS.concat (reverse acc))
     thClose rc = closeChannel (rcChannel rc)
     thInfo = rcLabel

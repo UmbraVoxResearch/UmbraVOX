@@ -259,8 +259,12 @@ In progress:
    encrypted records, hourly slot keys, storers keep only slot-bound presence
    records); independent review open. Item 2 done in code: the relay core
    (`doc/recovery/LIVE-RELAY.md`, `Network/LiveRelay/`; live-relay 30/30),
-   not yet used by the client. Next: item 3, relaying for contacts
-   (first: presence hints direct / via relay / relay offer). After the decision:
+   and item 3 (relaying for contacts, `TUI/RuntimeRelay.hs`, relay-runtime
+   12/12; `UMBRAVOX_RELAYS`, `UMBRAVOX_RELAY_FOR_CONTACTS`) and item 4
+   (`umbravox relay --key-file PATH`, `Runtime/RelayNode.hs`). Two relay
+   ordering races found and fixed (LIVE-RELAY.md "Server rules"). Next: the
+   Settings controls (3b), item 5 (Fast/Private), then the test-network
+   relay scenarios. After the decision:
    design, implementation, the testnet `nat` scenario (AT-07).
 
 Owner only (list them, never do them):

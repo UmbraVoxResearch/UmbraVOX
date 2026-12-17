@@ -21,6 +21,8 @@ import UmbraVox.TUI.Render (getTermSize, clampSize, calcLayout, clearScreen,
                             withRawMode, render)
 import UmbraVox.TUI.Input (eventLoop)
 import UmbraVox.TUI.RuntimeNetwork (dhtBootstrapEntry, startDHTParticipation, startListenerIfNeeded, startPresenceSync)
+import UmbraVox.TUI.RuntimeRelay (ensureRelayRuntime)
+import UmbraVox.Runtime.RelayNode (parseRelayArgs, relayNodeUsage, runRelayNode)
 import UmbraVox.TUI.RuntimeSettings (restartMDNS)
 import UmbraVox.Tools.ReleaseBridge (bridgeCommandNames, runBridgeCommand)
 import UmbraVox.App.State (newCoreState)
@@ -119,6 +121,17 @@ main = do
         -- UI mode with leading flags (e.g. umbravox --port 9000)
         (a : _) | "--" `isPrefixOf` a ->
             runUi (parseUiFlags args)
+        -- T04 public relay mode: headless, never opens the identity store.
+        ("relay" : rest) -> case parseRelayArgs rest of
+            Left e -> do
+                hPutStrLn stderr e
+                hPutStrLn stderr relayNodeUsage
+                exitWith (ExitFailure 2)
+            Right relayCfg -> do
+                r <- runRelayNode relayCfg
+                case r of
+                    Left e -> hPutStrLn stderr e >> exitWith (ExitFailure 1)
+                    Right () -> pure ()
         ("build" : rest) ->
             exitWith =<< runBridgeCommand "build" rest
         ("test" : rest) ->
@@ -264,6 +277,10 @@ runUi flags = do
     -- reported and the preference cleared; it never blocks the session.
     -- The rendezvous presence timer is a no-op without a configured target.
     startUiDiscovery cfg st
+    -- T04 relays (doc/recovery/LIVE-RELAY.md): parking at configured or
+    -- contact-offered relays and our relay for contacts; a no-op unless
+    -- UMBRAVOX_RELAYS or UMBRAVOX_RELAY_FOR_CONTACTS is set.
+    ensureRelayRuntime st identity
     -- Ask user about persistence mode before attempting DB download
     putStrLn ""
     putStrLn "  UmbraVOX - Post-Quantum Encrypted Messaging"

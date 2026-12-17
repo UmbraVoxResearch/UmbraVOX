@@ -1,0 +1,257 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- | Relays in the client (T04 package 1, item 3): parking per contact slot,
+-- joining through a relay with the pinned handshake, the inbound contact
+-- binding, and relaying for contacts.  Real localhost TCP, real identity
+-- stores, no DHT (presence hints travel in presence-sync).
+module Test.Network.RelayRuntime (runTests) where
+
+import Control.Concurrent (threadDelay)
+import Control.Exception (SomeException, catch, finally)
+import qualified Data.ByteString as BS
+import Data.IORef (readIORef, writeIORef)
+import qualified Data.Map.Strict as Map
+import System.Directory (createDirectoryIfMissing, removeFile)
+import System.FilePath ((</>))
+
+import Test.TUI.Sim.Util (mkTestState)
+import Test.Util (assertEq, getProjectTmpDir, strToBS)
+import UmbraVox.App.Startup (addPersistentContact, markPersistentContactVerified)
+import UmbraVox.Crypto.SecureBytes (fromByteString, toByteString)
+import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
+import UmbraVox.Identity.Pin (Fingerprint, InvEndpoint(..), deriveInvitationCapability, identityFingerprint)
+import UmbraVox.Identity.Store (StoredContact(..), createIdentityStore)
+import UmbraVox.Network.DHT.Transport (DHTNodeIdentity(..), genNodeIdentity)
+import UmbraVox.Network.LiveRelay.Client
+import UmbraVox.Network.LiveRelay.Protocol
+import UmbraVox.Network.LiveRelay.Server
+import UmbraVox.Network.PresenceHint (PresenceHint(..))
+import UmbraVox.Network.TransportClass (anyClose)
+import UmbraVox.Protocol.Handshake (genIdentity)
+import UmbraVox.Runtime.RelayNode
+import UmbraVox.TUI.RuntimeRelay
+import Control.Concurrent (forkIO)
+import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
+import Data.Bits ((.&.))
+import System.Posix.Files (fileMode, getFileStatus, setFileMode)
+import System.Timeout (timeout)
+import UmbraVox.TUI.Types
+
+runTests :: IO Bool
+runTests = do
+    putStrLn "Network.RelayRuntime"
+    putStrLn (replicate 40 '-')
+    a <- testParkAndJoin
+    b <- testRelayForContacts
+    c <- testRelayNode
+    pure (a && b && c)
+
+-- | An app state with an unlocked identity store of its own.
+withStore :: String -> IdentityKey -> IO (Maybe AppState)
+withStore name ik = do
+    st <- mkTestState
+    writeIORef (cfgIdentity (asConfig st)) (Just ik)
+    tmp <- getProjectTmpDir
+    let dir = tmp </> "relay-runtime"
+        path = dir </> (name ++ ".store")
+    createDirectoryIfMissing True dir
+    removeFile path `catch` (\(_ :: SomeException) -> pure ())
+    pw <- fromByteString (strToBS ("relay runtime test passphrase " ++ name))
+    e <- createIdentityStore path pw ik
+    case e of
+        Left err -> do
+            putStrLn ("  FAIL: identity store " ++ name ++ ": " ++ show err)
+            pure Nothing
+        Right store -> do
+            writeIORef (cfgIdentityStore (asConfig st)) (Just store)
+            pure (Just st)
+
+-- | Add a verified contact with the given slot capability.
+addContact :: AppState -> IdentityKey -> Fingerprint -> BS.ByteString -> IO Bool
+addContact st ik fp cap = do
+    let c = StoredContact
+            { scFingerprint = fp, scEd25519Public = ikEd25519Public ik
+            , scX25519Public = ikX25519Public ik, scName = Nothing, scVerified = False
+            , scEndpoints = [], scCapability = cap }
+    a <- addPersistentContact (asConfig st) c
+    v <- markPersistentContactVerified (asConfig st) fp True
+    pure (either (const False) (const True) a && either (const False) (const True) v)
+
+fingerprintOf :: IdentityKey -> IO (Maybe Fingerprint)
+fingerprintOf ik = identityFingerprint (ikEd25519Public ik) (ikX25519Public ik)
+
+sessionCount :: AppState -> IO Int
+sessionCount st = Map.size <$> readIORef (cfgSessions (asConfig st))
+
+-- | Poll a condition for up to @ms@ milliseconds.
+waitFor :: Int -> IO Bool -> IO Bool
+waitFor ms cond = do
+    ok <- cond
+    if ok || ms <= 0 then pure ok else threadDelay 50000 >> waitFor (ms - 50) cond
+
+closeSessions :: AppState -> IO ()
+closeSessions st = do
+    sessions <- readIORef (cfgSessions (asConfig st))
+    mapM_ (\si -> maybe (pure ()) (\t -> anyClose t `catch` (\(_ :: SomeException) -> pure ()))
+            (siTransport si)) (Map.elems sessions)
+
+-- | Bob parks at a relay for his slot with Alice; Alice reaches him only
+-- through it.  Carol, even holding the slot's capability, is refused by
+-- Bob; a pin to another identity fails; Bob parks again after a join.
+testParkAndJoin :: IO Bool
+testParkAndJoin = do
+    alice <- genIdentity
+    bob <- genIdentity
+    carol <- genIdentity
+    mBob <- withStore "bob" bob
+    mAlice <- withStore "alice" alice
+    fps <- mapM fingerprintOf [alice, bob, carol]
+    ident <- genNodeIdentity
+    rs <- newRelayServer ident RelayPublic defaultRelayLimits
+    started <- startRelayService rs 19441
+    case (mBob, mAlice, fps, started) of
+        (Just bobSt, Just aliceSt, [Just aliceFp, Just bobFp, Just carolFp], Right svc) -> do
+            let entry = RelayEntry "127.0.0.1" 19441 (niPublic ident)
+            aliceSeed <- toByteString (ikEd25519Secret alice)
+            cap <- deriveInvitationCapability aliceSeed bobFp
+            okB <- addContact bobSt alice aliceFp cap
+            okA <- addContact aliceSt bob bobFp BS.empty
+            writeIORef (cfgRelayEntries (asConfig bobSt)) [entry]
+            ensureRelayRuntime bobSt bob
+            (`finally` cleanup bobSt aliceSt svc) $ do
+                putStrLn "  ...: parking"
+                parked <- waitFor 10000 ((== 1) . fst <$> relayCounts rs)
+                hints <- relayHints (asConfig bobSt)
+                putStrLn "  ...: joined"
+                joined <- joinViaRelays aliceSt alice bobFp cap [entry]
+                bothSessions <- waitFor 10000 ((&&) <$> ((== 1) <$> sessionCount aliceSt)
+                                                    <*> ((== 1) <$> sessionCount bobSt))
+                reparked <- waitFor 10000 ((== 1) . fst <$> relayCounts rs)
+                carolSt' <- mkTestState
+                putStrLn "  ...: carolJoin"
+                carolJoin <- joinViaRelays carolSt' carol bobFp cap [entry]
+                bobStill <- sessionCount bobSt
+                reparked2 <- waitFor 10000 ((== 1) . fst <$> relayCounts rs)
+                putStrLn "  ...: wrongPin"
+                wrongPin <- joinViaRelays aliceSt alice carolFp cap [entry]
+                a <- assertEq "contacts set up" True (okA && okB)
+                b <- assertEq "Bob parks one reservation for his slot" True parked
+                c <- assertEq "Bob's presence names the relay" [ViaRelay entry] hints
+                d <- assertEq "Alice reaches Bob through the relay" True (isRight joined)
+                e <- assertEq "a session on each side" True bothSessions
+                f <- assertEq "Bob parks again after the join" True reparked
+                g <- assertEq "another identity with the slot's capability is refused" True
+                    (not (isRight carolJoin) && bobStill == 1)
+                h <- assertEq "a pin to another identity fails through the relay" True
+                    (reparked2 && not (isRight wrongPin))
+                pure (a && b && c && d && e && f && g && h)
+        _ -> do
+            putStrLn "  FAIL: setup (stores, fingerprints or relay service)"
+            pure False
+  where
+    cleanup bobSt aliceSt svc = do
+        stopRelayRuntime (asConfig bobSt)
+        closeSessions bobSt
+        closeSessions aliceSt
+        stopRelayService svc
+        threadDelay 100000
+
+-- | Carol relays for her contacts: her presence offers the relay; Bob, her
+-- verified contact, may park there with his identity key; a stranger may
+-- not.
+testRelayForContacts :: IO Bool
+testRelayForContacts = do
+    bob <- genIdentity
+    carol <- genIdentity
+    mCarol <- withStore "carol" carol
+    mBobFp <- fingerprintOf bob
+    case (mCarol, mBobFp) of
+        (Just carolSt, Just bobFp) -> do
+            ok <- addContact carolSt bob bobFp BS.empty
+            writeIORef (cfgAdvertisedEndpoints (asConfig carolSt)) [InvEndpoint "127.0.0.1" 7853]
+            writeIORef (cfgContactRelayPort (asConfig carolSt)) (Just 19442)
+            ensureRelayRuntime carolSt carol
+            (`finally` stopRelayRuntime (asConfig carolSt)) $ do
+                threadDelay 100000
+                hints <- relayHints (asConfig carolSt)
+                case [ e | RelayOffer e <- hints ] of
+                    [offer] -> do
+                        a <- assertEq "contacts set up" True ok
+                        b <- assertEq "the offer names Carol's relay port" 19442 (rePort offer)
+                        stranger <- genNodeIdentity
+                        rStranger <- relayReserve offer (niSecret stranger, niPublic stranger)
+                            (BS.replicate 32 1)
+                        c <- assertEq "a stranger may not park at a contacts relay" True
+                            (refusedNotAllowed rStranger)
+                        bobSecret <- toByteString (ikX25519Secret bob)
+                        rBob <- relayReserve offer (bobSecret, ikX25519Public bob)
+                            (BS.replicate 32 2)
+                        d <- assertEq "a verified contact parks with its identity key" True
+                            (either (const False) (const True) rBob)
+                        either (const (pure ())) cancelReservation rBob
+                        pure (a && b && c && d)
+                    other -> do
+                        putStrLn ("  FAIL: expected one relay offer, got " ++ show other)
+                        pure False
+        _ -> do
+            putStrLn "  FAIL: setup (store or fingerprint)"
+            pure False
+  where
+    refusedNotAllowed (Left (RelayRefusedWith RefuseNotAllowed)) = True
+    refusedNotAllowed _ = False
+
+-- | Public relay mode: arguments, the key file rules, and a relay node that
+-- parks and joins for strangers.
+testRelayNode :: IO Bool
+testRelayNode = do
+    tmp <- getProjectTmpDir
+    let dir = tmp </> "relay-runtime"
+        keyPath = dir </> "relay.key"
+    createDirectoryIfMissing True dir
+    removeFile keyPath `catch` (\(_ :: SomeException) -> pure ())
+    a <- assertEq "arguments parsed with defaults"
+        (Right (RelayNodeConfig 7855 keyPath "<host>")) (parseRelayArgs ["--key-file", keyPath])
+    b <- assertEq "key file required, bad port and unknown flags refused" True
+        (all (either (const True) (const False))
+            [ parseRelayArgs [], parseRelayArgs ["--key-file", keyPath, "--port", "0"]
+            , parseRelayArgs ["--key-file", keyPath, "--bogus"]
+            , parseRelayArgs ["--key-file"] ])
+    first <- loadOrCreateRelayKey keyPath
+    mode <- (\st -> fileMode st .&. 0o777) <$> getFileStatus keyPath
+    second <- loadOrCreateRelayKey keyPath
+    c <- assertEq "key file created with mode 0600" 0o600 mode
+    d <- assertEq "the same key on reload" True
+        (either (const False) (\i1 -> either (const False) ((== niPublic i1) . niPublic) second) first)
+    setFileMode keyPath 0o644
+    loose <- loadOrCreateRelayKey keyPath
+    e <- assertEq "a key file readable by others refused" True (either (const True) (const False) loose)
+    setFileMode keyPath 0o600
+    writeFile keyPath "not-a-key\n"
+    bad <- loadOrCreateRelayKey keyPath
+    f <- assertEq "a malformed key file refused, not overwritten" True
+        (either (const True) (const False) bad)
+    removeFile keyPath
+    started <- startRelayNode (RelayNodeConfig 19443 keyPath "127.0.0.1")
+    case started of
+        Left err -> do
+            putStrLn ("  FAIL: relay node: " ++ err)
+            pure False
+        Right (svc, entry) -> (`finally` stopRelayService svc) $ do
+            threadDelay 50000
+            k <- genNodeIdentity
+            rv <- relayReserve entry (niSecret k, niPublic k) (BS.replicate 32 7)
+            case rv of
+                Left err -> do
+                    putStrLn ("  FAIL: reserve at relay node: " ++ show err)
+                    pure False
+                Right r -> do
+                    done <- newEmptyMVar
+                    _ <- forkIO (awaitCircuit r >>= putMVar done)
+                    j <- relayJoin entry (BS.replicate 32 7)
+                    m <- timeout (10 * 1000000) (takeMVar done)
+                    g <- assertEq "a stranger parks and another joins at the public relay" True
+                        (isRight j && maybe False (maybe False (const True)) m)
+                    either (const (pure ())) anyClose j
+                    pure (a && b && c && d && e && f && g)
+
+isRight :: Either a b -> Bool
+isRight = either (const False) (const True)

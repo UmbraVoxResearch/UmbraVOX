@@ -1,9 +1,26 @@
 # Live relay (T04 package 1, MVP item 2)
 
 Status 2026-12-17: the relay core (protocol, server, client) is written and
-tested over localhost TCP (`live-relay` suite). It is **not yet used by the
-client**: items 3 to 5 of TODO M45.3 (relaying for contacts, public relay
-mode, Fast/Private) wire it in. The independent review is **open** (owner).
+tested over localhost TCP (`live-relay` suite), and the client uses it
+(item 3 of TODO M45.3, `TUI/RuntimeRelay.hs`, `relay-runtime` suite):
+
+- **Presence hints.** `Network/PresenceHint.hs`: direct, via relay, relay
+  offer.
+- **Parking.** One reservation per (relay, verified contact slot), parked
+  again at each epoch.
+- **Joining.** After the direct endpoints fail.
+- **Inbound sessions** are accepted only from the slot's contact.
+- **Relaying for contacts.**
+
+It is configured by `UMBRAVOX_RELAYS` and `UMBRAVOX_RELAY_FOR_CONTACTS`
+(QUICKSTART). Open:
+
+- the Settings screen controls;
+- public relay mode (item 4);
+- Fast/Private (item 5);
+- the test-network scenarios.
+
+The independent review is **open** (owner).
 
 Code: `src/UmbraVox/Network/LiveRelay/{Protocol,Server,Client}.hs`. This is
 not the offline mailbox of `Network/Relay.hs`, which stores messages, uses
@@ -87,6 +104,20 @@ entry, with 64 hex digits for the key.
   chat handshake is pinned.
 - **While parked, the client must send nothing.** Any message ends the
   reservation.
+- **Message order** (findings of 2026-12-17, both found by `relay-runtime`
+  as an intermittent stall and fixed):
+  - RESERVED is sent before the reservation can be joined, so INCOMING
+    never arrives ahead of it.
+  - CONNECTED goes to the joiner before INCOMING goes to the parked side,
+    so the parked side's first DATA never reaches the joiner ahead of
+    CONNECTED.
+
+  `testFastJoin` (20 immediate joins) guards both.
+- **Circuit reads are exact.** A circuit's `recv n` returns exactly `n`
+  bytes unless the circuit ends, like the TCP transport. The handshake and
+  session framing rely on that, and a message larger than one DATA frame
+  would otherwise be read short.
+- **Handshakes through a circuit are bounded at 30 s on both sides.**
 
 ## Limits
 
@@ -136,6 +167,61 @@ floods appear (T04 section 11). Neither is implemented.
 | byte budget | a DATA frame beyond the budget is not forwarded and the circuit ends (a budget spent across several frames is not tested yet) |
 | first-message deadline | a silent connection is closed |
 | pinned handshake | the real PQXDH/pinned handshake succeeds through a circuit; a pin to another identity fails |
+
+## Client tests (`relay-runtime`, real identity stores and TCP)
+
+- Bob parks for his slot with Alice, and his presence names the relay.
+- Alice reaches Bob only through the relay, with a session on each side.
+- Bob parks again after the join.
+- Carol, holding the slot's capability, is refused by Bob's contact
+  binding.
+- A pin to another identity fails.
+- Carol's relay for contacts is offered in her presence. A stranger may
+  not park there; her verified contact may, with his identity key.
+
+Hints travel in presence over the DHT in `presence-sync` (direct endpoints
+and a relay; the rendezvous leg carries the direct endpoints only).
+
+## Public relay mode (item 4)
+
+```
+umbravox relay --key-file PATH [--port N] [--host HOST]
+```
+
+This is the same program, run as a headless relay for anyone who
+configured its entry (`Runtime/RelayNode.hs`, owner decision 2026-12-16,
+T04 section 13).
+
+- **What it does not do.** It never opens or unlocks the identity store,
+  loads no contacts and starts no chat.
+- **Its only secret is the relay key**, kept in its own file:
+  - created with mode 0600 from the first byte (O_CREAT|O_EXCL), never
+    written and then restricted;
+  - a file readable by group or others is refused, so is a malformed one;
+  - an existing key is never overwritten.
+- **It prints its entry** (`host:port#key`, the host from `--host`) for the
+  operator to share. It is announced nowhere.
+- **Policy:** `RelayPublic`, with the default limits.
+- **Limits for strangers.** The per-key limit gives no protection here,
+  since parked clients use fresh keys; the per-address and global limits
+  are what bound a stranger. A proof of work on RESERVE is not
+  implemented (T04 section 11: only if floods appear).
+- **Tests** (`relay-runtime`):
+  - arguments;
+  - the key file is created 0600 and reloads to the same key;
+  - a file readable by others is refused;
+  - a malformed file is refused and not overwritten;
+  - a stranger parks and another joins at a started node.
+
+## Limits of the client integration
+
+- **Parking happens only for verified contacts with a capability.** That is
+  contacts whose invitation we imported; an inviter who never imported the
+  invitee's invitation has no slot to park for, the same rule as presence.
+- **At a contact's relay, at most 64 contacts per client** (its per-key
+  limit), since we park there with our identity key.
+- **A contact relay that is not reachable** is offered but cannot help.
+  The offer uses the first advertised host.
 
 ## Open
 

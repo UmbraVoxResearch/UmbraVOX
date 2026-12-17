@@ -55,6 +55,7 @@ import UmbraVox.App.RuntimeLog (logEvent)
 import UmbraVox.Network.Discovery (newDiscoveryManager)
 import UmbraVox.Network.DHT.Service (parseHostPort)
 import UmbraVox.Network.Rendezvous.Client (RendezvousTarget(..), defaultRendezvousTarget)
+import UmbraVox.Network.LiveRelay.Protocol (parseRelayEntry)
 import UmbraVox.Network.PeerManager (newPeerManager)
 import UmbraVox.BuildProfile
     ( BuildPlugin, BuildPluginId(..), PackagedPluginRuntime(..), PluginManifest
@@ -146,6 +147,8 @@ newDefaultAppConfig = do
     advertisedEnv <- lookupEnv "UMBRAVOX_ADVERTISED_ENDPOINT"
     rendezvousEnv <- lookupEnv "UMBRAVOX_RENDEZVOUS"
     rendezvousNsEnv <- lookupEnv "UMBRAVOX_RENDEZVOUS_NAMESPACE"
+    relaysEnv <- lookupEnv "UMBRAVOX_RELAYS"
+    contactRelayEnv <- lookupEnv "UMBRAVOX_RELAY_FOR_CONTACTS"
     let dhtOn = dhtOptIn == Just "1"
         dhtBootstrapNodes =
             [ spec | spec <- commaList dhtBootstrapEnv, Just _ <- [parseHostPort (takeWhile (/= '#') spec)] ]
@@ -154,6 +157,10 @@ newDefaultAppConfig = do
             | spec <- commaList advertisedEnv
             , Just (host, port) <- [parseHostPort spec]
             ]
+        relayEntries = [ e | spec <- commaList relaysEnv, Just e <- [parseRelayEntry spec] ]
+        contactRelayPort = case contactRelayEnv of
+            Just p | [(n, "")] <- reads p, n >= 1, n <= (65535 :: Int) -> Just n
+            _ -> Nothing
         rendezvousTarget = do
             spec <- rendezvousEnv
             (host, port) <- parseHostPort spec
@@ -214,6 +221,12 @@ newDefaultAppConfig = do
         <*> newIORef advertisedEndpoints -- cfgAdvertisedEndpoints: nothing published unless set
         <*> newIORef rendezvousTarget    -- cfgRendezvousTarget: opt-in private rendezvous
         <*> newIORef Nothing             -- cfgPresenceThread: rendezvous presence timer
+        <*> newIORef relayEntries        -- cfgRelayEntries: configured relays only
+        <*> newIORef contactRelayPort    -- cfgContactRelayPort: off unless set
+        <*> newIORef Nothing             -- cfgContactRelay: started with the runtime
+        <*> newIORef Map.empty           -- cfgRelayOffers: from verified contacts
+        <*> newIORef Map.empty           -- cfgRelayParked: parking workers
+        <*> newIORef Nothing             -- cfgRelayThread: relay runtime loop
 
 initializeLocalIdentity :: AppConfig -> IO IdentityKey
 initializeLocalIdentity cfg = do

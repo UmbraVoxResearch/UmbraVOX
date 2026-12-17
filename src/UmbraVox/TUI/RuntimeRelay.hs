@@ -1,0 +1,250 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- | Relays in the client (T04 package 1, item 3; doc/recovery/LIVE-RELAY.md).
+--
+-- * Parking: for every relay we use (configured in @UMBRAVOX_RELAYS@, or
+--   offered by a verified contact) and every verified contact whose
+--   invitation gave us a slot, one worker keeps a reservation under the
+--   slot's rendezvous id, parks again at each epoch, and accepts a joined
+--   circuit only from that contact's key.  At a contact's relay we park
+--   with our identity key so the relay recognises its contact; elsewhere
+--   with a fresh key.
+-- * Joining: 'joinViaRelays' reaches a contact through the relays its
+--   presence names, with the pinned handshake.
+-- * Relaying for contacts (@UMBRAVOX_RELAY_FOR_CONTACTS=<port>@): a relay
+--   that parks only for our verified contacts' keys, offered to them in our
+--   encrypted presence.
+--
+-- Nothing runs unless the user configured a relay or relaying for contacts,
+-- and nothing is published that the presence settings would not publish.
+module UmbraVox.TUI.RuntimeRelay
+    ( relayHints
+    , ensureRelayRuntime
+    , stopRelayRuntime
+    , joinViaRelays
+    , recordRelayOffers
+    ) where
+
+import Control.Concurrent (forkIO, killThread, threadDelay)
+import Control.Exception (SomeException, try)
+import Control.Monad (forM_, forever, unless, void)
+import Data.ByteString (ByteString)
+import qualified Data.ByteString as BS
+import Data.IORef (atomicModifyIORef', modifyIORef', readIORef, writeIORef)
+import qualified Data.Map.Strict as Map
+import Data.Time.Clock.POSIX (getPOSIXTime)
+import Data.Word (Word64)
+import System.Timeout (timeout)
+
+import UmbraVox.App.RuntimeLog (logEvent)
+import UmbraVox.Crypto.ConstantTime (constantEq)
+import UmbraVox.Crypto.SecureBytes (toByteString)
+import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
+import UmbraVox.Identity.Pin (Fingerprint, InvEndpoint(..), shortFingerprint)
+import UmbraVox.Identity.Store (StoredContact(..), identityStoreContacts)
+import UmbraVox.Network.DHT.Transport (DHTNodeIdentity(..), genNodeIdentity)
+import UmbraVox.Network.LiveRelay.Client
+import UmbraVox.Network.LiveRelay.Protocol
+import UmbraVox.Network.LiveRelay.Server
+import UmbraVox.Network.PresenceHint (PresenceHint(..))
+import UmbraVox.Network.TransportClass (AnyTransport, anyClose)
+import UmbraVox.Protocol.Handshake (handshakeInitiatorPinned, handshakeResponder)
+import UmbraVox.TUI.Actions (addSession)
+import UmbraVox.TUI.RuntimeEvent (RuntimeEvent(..), applyRuntimeEvents)
+import UmbraVox.TUI.Types
+
+emitStatus :: AppState -> String -> IO ()
+emitStatus st msg = applyRuntimeEvents st [EventSetStatus msg]
+
+-- | Bound on the chat handshake through a circuit: a relay or peer that
+-- stalls must not hold the client (or a parking worker) forever.
+relayHandshakeTimeoutUs :: Int
+relayHandshakeTimeoutUs = 30 * 1000000
+
+nowSeconds :: IO Word64
+nowSeconds = floor <$> getPOSIXTime
+
+-- | The relay hints our presence carries: every relay we park at, and our
+-- relay for contacts when it runs.
+relayHints :: AppConfig -> IO [PresenceHint]
+relayHints cfg = do
+    relays <- parkingRelays cfg
+    mOwn <- readIORef (cfgContactRelay cfg)
+    pure (map (ViaRelay . fst) relays ++ maybe [] (\(_, e) -> [RelayOffer e]) mOwn)
+
+-- | Relays to park at, with whether each is a contact's (park with our
+-- identity key) or configured (park with a fresh key).
+parkingRelays :: AppConfig -> IO [(RelayEntry, Bool)]
+parkingRelays cfg = do
+    configured <- readIORef (cfgRelayEntries cfg)
+    offers <- Map.elems <$> readIORef (cfgRelayOffers cfg)
+    let fromOffers = [ (e, True) | e <- offers, reKey e `notElem` map reKey configured ]
+    pure ([ (e, False) | e <- configured ] ++ fromOffers)
+
+-- | Remember the relays verified contacts offer us (from their presence);
+-- an offer from anyone else is ignored.
+recordRelayOffers :: AppConfig -> StoredContact -> [PresenceHint] -> IO ()
+recordRelayOffers cfg c hints
+    | not (scVerified c) = pure ()
+    | otherwise = case [ e | RelayOffer e <- hints ] of
+        (e : _) -> modifyIORef' (cfgRelayOffers cfg) (Map.insert (scEd25519Public c) e)
+        [] -> modifyIORef' (cfgRelayOffers cfg) (Map.delete (scEd25519Public c))
+
+-- | Start the relay runtime when the user configured a relay or relaying
+-- for contacts: our relay for contacts, and the loop that keeps one
+-- parking worker per (relay, contact slot).  Idempotent.
+ensureRelayRuntime :: AppState -> IdentityKey -> IO ()
+ensureRelayRuntime st ik = do
+    let cfg = asConfig st
+    configured <- readIORef (cfgRelayEntries cfg)
+    mPort <- readIORef (cfgContactRelayPort cfg)
+    running <- readIORef (cfgRelayThread cfg)
+    case running of
+        Just _ -> pure ()
+        Nothing -> unless (null configured && mPort == Nothing) $ do
+            mapM_ (startContactRelay st) mPort
+            tid <- forkIO (forever (reconcile st ik >> threadDelay (60 * 1000000)))
+            writeIORef (cfgRelayThread cfg) (Just tid)
+
+stopRelayRuntime :: AppConfig -> IO ()
+stopRelayRuntime cfg = do
+    mTid <- atomicModifyIORef' (cfgRelayThread cfg) (\t -> (Nothing, t))
+    mapM_ killThread mTid
+    workers <- atomicModifyIORef' (cfgRelayParked cfg) (\m -> (Map.empty, m))
+    mapM_ killThread (Map.elems workers)
+    mOwn <- atomicModifyIORef' (cfgContactRelay cfg) (\r -> (Nothing, r))
+    mapM_ (stopRelayService . fst) mOwn
+
+-- | Our relay for contacts: parks only for verified contacts' keys, read
+-- at each request.  Offered with the first advertised host; without one it
+-- runs but is not offered (nobody could reach it).
+startContactRelay :: AppState -> Int -> IO ()
+startContactRelay st port = do
+    let cfg = asConfig st
+    ident <- genNodeIdentity
+    rs <- newRelayServer ident (RelayForKeys (isVerifiedContactKey cfg)) defaultRelayLimits
+    r <- startRelayService rs port
+    advertised <- readIORef (cfgAdvertisedEndpoints cfg)
+    case r of
+        Left e -> do
+            logEvent cfg "relay.contacts.failed" [("reason", e)]
+            emitStatus st ("Relay for contacts did not start: " ++ e)
+        Right svc -> do
+            case advertised of
+                (ep : _) -> do
+                    let entry = RelayEntry (invHost ep) port (niPublic ident)
+                    writeIORef (cfgContactRelay cfg) (Just (svc, entry))
+                    logEvent cfg "relay.contacts.started" [("entry", renderRelayEntry entry)]
+                [] -> do
+                    stopRelayService svc
+                    emitStatus st "Relay for contacts needs an advertised endpoint"
+
+isVerifiedContactKey :: AppConfig -> ByteString -> IO Bool
+isVerifiedContactKey cfg key = do
+    mStore <- readIORef (cfgIdentityStore cfg)
+    case mStore of
+        Nothing -> pure False
+        Just store -> do
+            contacts <- identityStoreContacts store
+            pure (any (\c -> scVerified c && constantEq key (scX25519Public c)) contacts)
+
+-- | One reconciliation: a worker for every (relay, verified contact slot),
+-- none for anything else.
+reconcile :: AppState -> IdentityKey -> IO ()
+reconcile st ik = do
+    let cfg = asConfig st
+    mStore <- readIORef (cfgIdentityStore cfg)
+    contacts <- maybe (pure []) identityStoreContacts mStore
+    relays <- parkingRelays cfg
+    let wanted = Map.fromList
+            [ ((reKey e, scCapability c), (e, viaOffer, c))
+            | (e, viaOffer) <- relays
+            , c <- contacts, scVerified c, BS.length (scCapability c) == 32 ]
+    current <- readIORef (cfgRelayParked cfg)
+    forM_ (Map.toList (Map.difference current wanted)) $ \(k, tid) -> do
+        killThread tid
+        modifyIORef' (cfgRelayParked cfg) (Map.delete k)
+    forM_ (Map.toList (Map.difference wanted current)) $ \(k, (e, viaOffer, c)) -> do
+        tid <- forkIO (parkWorker st ik e viaOffer c)
+        modifyIORef' (cfgRelayParked cfg) (Map.insert k tid)
+
+-- | Keep one reservation for a contact's slot at one relay.
+parkWorker :: AppState -> IdentityKey -> RelayEntry -> Bool -> StoredContact -> IO ()
+parkWorker st ik relay viaOffer c = forever $ do
+    now <- nowSeconds
+    let epoch = relayEpoch now
+        secondsLeft = (epoch + 1) * relayEpochSeconds - now
+    mRid <- deriveRid (scCapability c) (reKey relay) epoch
+    keys <- if viaOffer
+        then (,) <$> toByteString (ikX25519Secret ik) <*> pure (ikX25519Public ik)
+        else (\i -> (niSecret i, niPublic i)) <$> genNodeIdentity
+    case mRid of
+        Nothing -> threadDelay (3600 * 1000000)
+        Just rid -> do
+            r <- relayReserve relay keys rid
+            case r of
+                Left e -> do
+                    logEvent (asConfig st) "relay.park.failed" [("reason", show e)]
+                    threadDelay (30 * 1000000)
+                Right rv -> do
+                    m <- timeout (fromIntegral secondsLeft * 1000000) (awaitCircuit rv)
+                    case m of
+                        Nothing -> cancelReservation rv
+                        Just Nothing -> threadDelay (5 * 1000000)
+                        Just (Just t) -> void (forkIO (acceptRelayed st ik c t))
+
+-- | A joined circuit: run the responder handshake, accepting only the
+-- contact whose slot the reservation was for.
+acceptRelayed :: AppState -> IdentityKey -> StoredContact -> AnyTransport -> IO ()
+acceptRelayed st ik c t = do
+    r <- timeout relayHandshakeTimeoutUs
+        (try (handshakeResponder t ik (\k -> pure (constantEq k (scX25519Public c)))))
+    case r of
+        Nothing -> do
+            logEvent (asConfig st) "relay.inbound.refused" [("reason", "handshake timeout")]
+            void (try (anyClose t) :: IO (Either SomeException ()))
+        Just (Left (e :: SomeException)) -> do
+            logEvent (asConfig st) "relay.inbound.refused" [("reason", show e)]
+            void (try (anyClose t) :: IO (Either SomeException ()))
+        Just (Right session) -> do
+            sid <- addSession (asConfig st) t session "relay"
+            emitStatus st ("Session #" ++ show sid ++ " with "
+                ++ shortFingerprint (scFingerprint c) ++ " (relayed)")
+
+-- | Reach a contact through the relays its presence names: for each relay
+-- the slot's id of the current, next and previous epoch, then the pinned
+-- handshake.  'Right' names the relay used.
+joinViaRelays :: AppState -> IdentityKey -> Fingerprint -> ByteString -> [RelayEntry]
+              -> IO (Either String String)
+joinViaRelays _ _ _ _ [] = pure (Left "no relay")
+joinViaRelays st ik fp cap (relay : rest) = do
+    now <- nowSeconds
+    let e = relayEpoch now
+    r <- tryEpochs [e, e + 1, e - 1]
+    case r of
+        Right lbl -> pure (Right lbl)
+        Left _ -> joinViaRelays st ik fp cap rest
+  where
+    tryEpochs [] = pure (Left "not parked at the relay")
+    tryEpochs (ep : eps) = do
+        mRid <- deriveRid cap (reKey relay) ep
+        case mRid of
+            Nothing -> pure (Left "bad slot")
+            Just rid -> do
+                j <- relayJoin relay rid
+                case j of
+                    Left (RelayRefusedWith RefuseUnavailable) -> tryEpochs eps
+                    Left err -> pure (Left (show err))
+                    Right t -> do
+                        h <- timeout relayHandshakeTimeoutUs
+                            (try (handshakeInitiatorPinned t ik (Just fp)))
+                        case h of
+                            Nothing -> do
+                                void (try (anyClose t) :: IO (Either SomeException ()))
+                                pure (Left "handshake timeout")
+                            Just (Left (ex :: SomeException)) -> do
+                                void (try (anyClose t) :: IO (Either SomeException ()))
+                                pure (Left (show ex))
+                            Just (Right session) -> do
+                                let lbl = "relay " ++ renderRelayEntry relay
+                                _ <- addSession (asConfig st) t session lbl
+                                pure (Right lbl)

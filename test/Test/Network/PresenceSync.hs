@@ -24,6 +24,8 @@ import UmbraVox.Network.DHT.RoutingTable (insertNode)
 import UmbraVox.Network.DHT.Service
 import UmbraVox.Network.DHT.Transport
 import UmbraVox.Network.DHT.Types (DHTMessage(..), DHTNode(..), defaultDHTConfig)
+import UmbraVox.Network.LiveRelay.Protocol (RelayEntry(..))
+import UmbraVox.Network.PresenceHint (PresenceHint(..))
 import UmbraVox.Network.PresenceSync
 import UmbraVox.Network.Rendezvous
 import qualified UmbraVox.Network.Rendezvous.Client as RClient (frameHeaderSize, parseFrameHeader)
@@ -46,6 +48,11 @@ capability = BS.pack [7 .. 38]
 
 ourEndpoints :: [InvEndpoint]
 ourEndpoints = [InvEndpoint "203.0.113.7" 8443, InvEndpoint "198.51.100.4" 7854]
+
+-- | Our hints: the endpoints and a relay that reaches us.
+ourHints :: [PresenceHint]
+ourHints = map DirectHint ourEndpoints
+    ++ [ViaRelay (RelayEntry "relay.example" 7855 (BS.replicate 32 0x42))]
 
 -- | Bound for one leg of the test: a hang is reported, not waited out.
 legLimitUs :: Int
@@ -130,7 +137,7 @@ testDHTLeg = do
             owner <- Ed25519FFI.ed25519PublicKey ownerSecret
             let slot = ContactSlot { csOwner = owner, csCapability = capability }
             mN <- bounded "DHT publish" (publishPresenceRound (Just stPub) (Just pubTransport)
-                    Nothing ownerSecret ourEndpoints [capability, BS.pack [1 .. 15], capability])
+                    Nothing ownerSecret ourHints [capability, BS.pack [1 .. 15], capability])
             a <- case mN of
                 Nothing -> pure False
                 Just n -> assertEq "one slot announced (dedup, short capability skipped)" 1 n
@@ -138,7 +145,7 @@ testDHTLeg = do
                     (Just resTransport) Nothing slot)
             b <- case mRes of
                 Nothing -> pure False
-                Just res -> assertEq "resolved endpoints via DHT" (PresenceEndpoints ourEndpoints) res
+                Just res -> assertEq "resolved hints (endpoints and relay) via DHT" (PresenceHints ourHints) res
             mWrong <- bounded "DHT resolve (wrong owner)" (resolveContactPresence (Just stRes)
                     (Just resTransport) Nothing slot { csOwner = BS.replicate 32 0x99 })
             c <- case mWrong of
@@ -208,14 +215,15 @@ testRendezvousLeg = do
     owner <- Ed25519FFI.ed25519PublicKey ownerSecret
     let slot = ContactSlot { csOwner = owner, csCapability = capability }
     mN <- bounded "rendezvous publish" (publishPresenceRound Nothing Nothing (Just target)
-            ownerSecret ourEndpoints [capability])
+            ownerSecret ourHints [capability])
     a <- case mN of
         Nothing -> pure False
         Just n -> assertEq "one slot announced via rendezvous" 1 n
     mRes <- bounded "rendezvous resolve" (resolveContactPresence Nothing Nothing (Just target) slot)
     b <- case mRes of
         Nothing -> pure False
-        Just res -> assertEq "resolved endpoints via rendezvous" (PresenceEndpoints ourEndpoints) res
+        Just res -> assertEq "rendezvous carries the direct endpoints only"
+            (PresenceHints (map DirectHint ourEndpoints)) res
     mWrong <- bounded "rendezvous resolve (wrong owner)" (resolveContactPresence Nothing Nothing
             (Just target) slot { csOwner = BS.replicate 32 0x99 })
     c <- case mWrong of
@@ -230,7 +238,7 @@ testNoLegs :: IO Bool
 testNoLegs = do
     n0 <- publishPresenceRound Nothing Nothing Nothing ownerSecret [] [capability]
     a <- assertEq "no endpoints: nothing announced" 0 n0
-    n1 <- publishPresenceRound Nothing Nothing Nothing ownerSecret ourEndpoints [capability]
+    n1 <- publishPresenceRound Nothing Nothing Nothing ownerSecret ourHints [capability]
     b <- assertEq "no legs: nothing announced" 0 n1
     owner <- Ed25519FFI.ed25519PublicKey ownerSecret
     res <- resolveContactPresence Nothing Nothing Nothing

@@ -187,26 +187,31 @@ reserve rs ch rid = do
         else do
             st <- newTVarIO Waiting
             let me = Parked ch st
-            mOld <- atomically $ do
+            admitted <- atomically $ do
                 used <- Map.findWithDefault 0 key <$> readTVar (rsPerKey rs)
                 if used >= rlMaxReservationsPerKey lim
-                    then pure Nothing
-                    else do
-                        modifyTVar' (rsPerKey rs) (Map.insertWith (+) key 1)
-                        old <- Map.lookup rid <$> readTVar (rsParked rs)
-                        modifyTVar' (rsParked rs) (Map.insert rid me)
-                        case old of
-                            Just o -> do
-                                s <- readTVar (pkState o)
-                                case s of
-                                    Waiting -> writeTVar (pkState o) Gone >> pure (Just (Just o))
-                                    _ -> pure (Just Nothing)
-                            Nothing -> pure (Just Nothing)
-            case mOld of
-                Nothing -> void (sendMsg ch (Refused RefuseQuota))
-                Just replaced -> do
-                    mapM_ (closeChannel . pkChannel) replaced
-                    parked me `finally` release key me
+                    then pure False
+                    else modifyTVar' (rsPerKey rs) (Map.insertWith (+) key 1) >> pure True
+            if not admitted
+                then void (sendMsg ch (Refused RefuseQuota))
+                else (do
+                    -- RESERVED goes out before the reservation can be joined,
+                    -- so INCOMING can never arrive ahead of it (finding
+                    -- 2026-12-17: a fast join was taken for a protocol error).
+                    ok <- sendMsg ch (Reserved (rlReservationSeconds lim))
+                    when ok $ do
+                        replaced <- atomically $ do
+                            old <- Map.lookup rid <$> readTVar (rsParked rs)
+                            modifyTVar' (rsParked rs) (Map.insert rid me)
+                            case old of
+                                Just o -> do
+                                    s <- readTVar (pkState o)
+                                    case s of
+                                        Waiting -> writeTVar (pkState o) Gone >> pure (Just o)
+                                        _ -> pure Nothing
+                                Nothing -> pure Nothing
+                        mapM_ (closeChannel . pkChannel) replaced
+                        parked me) `finally` release key me
   where
     release key me = atomically $ do
         modifyTVar' (rsPerKey rs) (Map.update (\c -> if c <= 1 then Nothing else Just (c - 1)) key)
@@ -216,19 +221,17 @@ reserve rs ch rid = do
             _ -> pure ()
     parked me = do
         let secs = rlReservationSeconds (rsLimits rs)
-        ok <- sendMsg ch (Reserved secs)
-        when ok $ do
-            expiry <- forkIO $ do
-                threadDelay (fromIntegral secs * 1000000)
-                expired <- atomically $ do
-                    s <- readTVar (pkState me)
-                    case s of
-                        Waiting -> writeTVar (pkState me) Gone >> pure True
-                        _ -> pure False
-                when expired (closeChannel ch)
-            -- This thread reads the parked side: nothing may arrive while
-            -- waiting; once joined it is the parked-to-joiner pump.
-            pumpFrom (pkState me) ch `finally` killThread expiry
+        expiry <- forkIO $ do
+            threadDelay (fromIntegral secs * 1000000)
+            expired <- atomically $ do
+                s <- readTVar (pkState me)
+                case s of
+                    Waiting -> writeTVar (pkState me) Gone >> pure True
+                    _ -> pure False
+            when expired (closeChannel ch)
+        -- This thread reads the parked side: nothing may arrive while
+        -- waiting; once joined it is the parked-to-joiner pump.
+        pumpFrom (pkState me) ch `finally` killThread expiry
 
 -- | Read the parked side.  Before a join any message ends the reservation;
 -- after it, DATA is forwarded to the joiner.
@@ -271,8 +274,11 @@ join rs ch rid = do
     lim = rsLimits rs
     circuit start counters p = do
         let other = pkChannel p
-        ok1 <- sendMsg other Incoming
+        -- CONNECTED before INCOMING: the parked side answers INCOMING with
+        -- DATA, which must not reach the joiner ahead of CONNECTED (finding
+        -- 2026-12-17).
         ok2 <- sendMsg ch Connected
+        ok1 <- if ok2 then sendMsg other Incoming else pure False
         when (ok1 && ok2) $ do
             watchdog <- forkIO (watch start counters other)
             pump counters other `finally` do

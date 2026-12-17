@@ -256,10 +256,24 @@ Before the MVP (R3):
            codec; policy (public / keys); limits; never dials. Verified: live-relay
            30/30 over localhost TCP incl. the pinned handshake through a circuit, build
            with 0 warnings. Not yet used by the client; review open
-       [ ] 3 relaying for contacts: presence hints (direct / via relay / relay offer,
-           next), parking per slot, joining, inbound bound to
-           the slot's contact, the client setting
-       [ ] 4 public relay mode (headless, no identity store, own key file)
+       [x] 3 relaying for contacts (2026-12-17): presence hints (Network/PresenceHint.hs),
+           parking per (relay, verified contact slot), joining after direct endpoints,
+           inbound bound to the slot's contact, relay for contacts
+           (TUI/RuntimeRelay.hs; UMBRAVOX_RELAYS, UMBRAVOX_RELAY_FOR_CONTACTS). Verified:
+           relay-runtime 12/12, live-relay 36/36, presence-sync, hardening-tcp 11/11,
+           dht-record
+       [ ] 3b Settings screen controls for relays and relaying for contacts (the owner's
+           "a setting in the normal client"; today environment variables only)
+       [x] 4 public relay mode (2026-12-17): umbravox relay --key-file PATH [--port]
+           [--host] (Runtime/RelayNode.hs): headless, never opens the identity store;
+           key file 0600 created exclusively, refused if readable by others or
+           malformed, never overwritten. Verified in relay-runtime
+       [x] Findings (2026-12-17, relay-runtime stalled 2 of 4 runs): RESERVED was sent
+           after the reservation became joinable, and INCOMING before CONNECTED, so a
+           fast join was read as a protocol error and the handshake stalled; a circuit
+           read returned short of n; relayed handshakes had no bound. Fixed: message
+           order, exact reads, 30 s bounds; regression testFastJoin (20 rounds).
+           Verified: relay-runtime 5/5 runs
        [ ] 5 Fast/Private in the connection manager, path shown
        [ ] testnet: relay scenarios (two NATed clients via a WAN relay; no id; flood;
            no outbound connection from the relay); a budget spent over several frames

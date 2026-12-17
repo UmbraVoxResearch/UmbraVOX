@@ -47,6 +47,7 @@ import UmbraVox.Network.DHT.Service
 import UmbraVox.Network.DHT.Transport
     ( DHTNodeIdentity(..), DHTTransport, genNodeIdentity, mkNodeIdentity )
 import UmbraVox.Network.Discovery (DiscoveryManager(..), DiscoverySource(..), startDHTWith, stopDHT)
+import UmbraVox.Network.PresenceHint (PresenceHint(..), directEndpoints)
 import UmbraVox.Network.PresenceSync
     ( ContactSlot(..), PresenceResolution(..), publishPresenceRound, resolveContactPresence )
 import UmbraVox.Network.Listener
@@ -62,6 +63,7 @@ import UmbraVox.Protocol.Encoding (defaultPorts, parseHostPort, renderHostPort)
 import UmbraVox.TUI.Actions (addSession, selectLast)
 import UmbraVox.TUI.Handshake (genIdentity, handshakeInitiator, handshakeInitiatorPinned)
 import UmbraVox.TUI.RuntimeEvent (RuntimeEvent(..), applyRuntimeEvents)
+import UmbraVox.TUI.RuntimeRelay (joinViaRelays, recordRelayOffers, relayHints)
 import UmbraVox.TUI.RuntimeSettings (restartMDNS)
 import UmbraVox.TUI.Types
 
@@ -236,20 +238,23 @@ connectToPeer st h mPort =
 data PresenceInputs = PresenceInputs
     { piSecret     :: !ByteString      -- ^ our Ed25519 secret seed
     , piCaps       :: ![ByteString]    -- ^ contact capabilities
-    , piEndpoints  :: ![InvEndpoint]   -- ^ advertised endpoints
+    , piHints      :: ![PresenceHint]  -- ^ advertised endpoints and relays
     }
 
 -- | Gather what a presence round needs; 'Nothing' when nothing may be
--- published (no unlocked store, no advertised endpoint or no contact
--- holding a capability).
+-- published (no unlocked store, neither an advertised endpoint nor a relay,
+-- or no contact holding a capability).  A client behind NAT with only a
+-- relay still publishes: the relay is how its contacts reach it.
 presenceInputs :: AppConfig -> IO (Maybe PresenceInputs)
 presenceInputs cfg = do
     mStore <- readIORef (cfgIdentityStore cfg)
     endpoints <- readIORef (cfgAdvertisedEndpoints cfg)
+    viaRelays <- relayHints cfg
+    let hints = map DirectHint endpoints ++ viaRelays
     case mStore of
         Nothing -> pure Nothing
         Just store
-            | null endpoints -> pure Nothing
+            | null hints -> pure Nothing
             | otherwise -> do
                 contacts <- identityStoreContacts store
                 let caps = [ cap | c <- contacts
@@ -259,7 +264,7 @@ presenceInputs cfg = do
                     else do
                         secret <- toByteString (ikEd25519Secret (identityStoreIdentity store))
                         pure (Just PresenceInputs
-                            { piSecret = secret, piCaps = caps, piEndpoints = endpoints })
+                            { piSecret = secret, piCaps = caps, piHints = hints })
 
 -- | DHT announce hook (MVP-NET-DHT): publish our presence under every
 -- contact's slot, on the DHT and — when configured — on the opt-in
@@ -277,7 +282,7 @@ presenceAnnounceHook cfg st transport = do
         Just inputs -> do
             mTarget <- readIORef (cfgRendezvousTarget cfg)
             n <- publishPresenceRound (Just st) (Just transport) mTarget
-                    (piSecret inputs) (piEndpoints inputs) (piCaps inputs)
+                    (piSecret inputs) (piHints inputs) (piCaps inputs)
             logEvent cfg "presence.announce"
                 [("contacts", show (length (piCaps inputs))), ("announced", show n)]
 
@@ -421,7 +426,7 @@ rendezvousPresenceRound st = do
     case (mTarget, mInputs) of
         (Just target, Just inputs) -> do
             r <- try (publishPresenceRound Nothing Nothing (Just target)
-                        (piSecret inputs) (piEndpoints inputs) (piCaps inputs))
+                        (piSecret inputs) (piHints inputs) (piCaps inputs))
             case r of
                 Left (e :: SomeException) ->
                     logEvent cfg "presence.rendezvous.failed" [("reason", displayException e)]
@@ -453,6 +458,8 @@ connectToContact st fp = do
                         emitStatus st "Contact is not verified; compare fingerprints first"
                     | otherwise -> do
                         mHints <- resolveContactHints st fp c
+                        recordRelayOffers cfg c (fromMaybe [] mHints)
+                        let relays = [ e | ViaRelay e <- fromMaybe [] mHints ]
                         -- The endpoints of the contact's invitation follow
                         -- the presence endpoints, so a contact is reachable
                         -- with discovery and services off ("Manual" row of
@@ -461,8 +468,12 @@ connectToContact st fp = do
                         -- Every endpoint, whatever its source, goes through
                         -- the pinned handshake.
                         let stored = scEndpoints c
-                            candidates = nub (fromMaybe [] mHints ++ stored)
+                            candidates = nub (directEndpoints (fromMaybe [] mHints) ++ stored)
                         case candidates of
+                            [] | not (null relays) -> do
+                                emitStatus st ("Connecting to " ++ shortFingerprint fp
+                                    ++ " through a relay...")
+                                void $ forkIO $ connectToContactEndpoints st fp relays []
                             [] -> emitStatus st $ case mHints of
                                 Nothing -> "No presence transport enabled and no invitation endpoint for "
                                     ++ shortFingerprint fp
@@ -472,11 +483,27 @@ connectToContact st fp = do
                                 emitStatus st ("Connecting to " ++ shortFingerprint fp
                                     ++ " via " ++ renderHostPort (invHost h) (fromIntegral (invPort h))
                                     ++ "...")
-                                void $ forkIO $ connectToContactEndpoints st fp (h : rest)
+                                void $ forkIO $ connectToContactEndpoints st fp relays (h : rest)
   where
-    connectToContactEndpoints st' fp' [] =
-        emitStatus st' ("Endpoints of " ++ shortFingerprint fp' ++ " did not connect")
-    connectToContactEndpoints st' fp' (e : rest') = do
+    -- Direct endpoints first, then the contact's relays.
+    connectToContactEndpoints st' fp' relays' [] =
+        if null relays'
+            then emitStatus st' ("Endpoints of " ++ shortFingerprint fp' ++ " did not connect")
+            else do
+                ik <- getOrCreateIdentity (asConfig st')
+                mCap <- grantedCapability (asConfig st') fp'
+                r <- case mCap of
+                    Nothing -> pure (Left "identity store locked")
+                    Just cap -> joinViaRelays st' ik fp' cap relays'
+                case r of
+                    Right lbl -> do
+                        selectLast st'
+                        emitStatus st' ("Connected to " ++ shortFingerprint fp' ++ " via " ++ lbl)
+                    Left reason -> do
+                        logEvent (asConfig st') "transport.contact.relay.failed" [("reason", reason)]
+                        emitStatus st' ("Endpoints and relays of " ++ shortFingerprint fp'
+                            ++ " did not connect")
+    connectToContactEndpoints st' fp' relays' (e : rest') = do
         ik <- getOrCreateIdentity (asConfig st')
         r <- try (do
             at <- connectWithProvider runtimeProvider (invHost e)
@@ -494,7 +521,18 @@ connectToContact st fp = do
                 logEvent (asConfig st') "transport.contact.connect.failed"
                     [("host", invHost e), ("port", show (invPort e)),
                      ("reason", renderRuntimeError ex)]
-                connectToContactEndpoints st' fp' rest'
+                connectToContactEndpoints st' fp' relays' rest'
+
+-- | The slot capability we granted a contact (see 'resolveContactHints');
+-- 'Nothing' without an unlocked store.
+grantedCapability :: AppConfig -> Fingerprint -> IO (Maybe ByteString)
+grantedCapability cfg fp = do
+    mStore <- readIORef (cfgIdentityStore cfg)
+    case mStore of
+        Nothing -> pure Nothing
+        Just store -> do
+            secret <- toByteString (ikEd25519Secret (identityStoreIdentity store))
+            Just <$> deriveInvitationCapability secret fp
 
 -- | Resolve a contact's presence on the enabled legs.  'Nothing' when no
 -- leg is available (neither DHT participation nor a rendezvous target).
@@ -503,7 +541,7 @@ connectToContact st fp = do
 -- invitation ('deriveInvitationCapability' from our Ed25519 seed and their
 -- full fingerprint), not the contact's stored capability: the stored one is
 -- the slot they granted us, which is where we publish our own presence.
-resolveContactHints :: AppState -> Fingerprint -> StoredContact -> IO (Maybe [InvEndpoint])
+resolveContactHints :: AppState -> Fingerprint -> StoredContact -> IO (Maybe [PresenceHint])
 resolveContactHints st fp c = do
     let cfg = asConfig st
         dm = cfgDiscoveryManager cfg
@@ -525,7 +563,7 @@ resolveContactHints st fp c = do
             pure $ case r of
                 Left (_ :: SomeException) -> Just []
                 Right PresenceUnresolved -> Just []
-                Right (PresenceEndpoints eps) -> Just eps
+                Right (PresenceHints hs) -> Just hs
 
 connectGroupPeers :: AppState -> IdentityKey -> [String] -> Int -> [String] -> IO (Int, [String])
 connectGroupPeers _ _ [] successes failures = pure (successes, reverse failures)

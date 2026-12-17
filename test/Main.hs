@@ -140,6 +140,7 @@ import qualified Test.Network.Rendezvous as Rendezvous
 import qualified Test.Network.RendezvousClient as RendezvousClient
 import qualified Test.Network.PresenceSync as PresenceSync
 import qualified Test.Network.LiveRelay as LiveRelay
+import qualified Test.Network.RelayRuntime as RelayRuntime
 import qualified Test.Network.Dandelion as Dandelion
 import qualified Test.Network.DoSMitigation as DoSMitigation
 import qualified Test.Network.MDNS as MDNS
@@ -565,6 +566,7 @@ coreSuites =
     , Suite "rendezvous-client" RendezvousClient.runTests
     , Suite "presence-sync" PresenceSync.runTests
     , Suite "live-relay" LiveRelay.runTests
+    , Suite "relay-runtime" RelayRuntime.runTests
     , Suite "dos-mitigation" DoSMitigation.runTests
     , Suite "mdns" MDNS.runTests
     , Suite "peer-manager" PeerManager.runTests
@@ -703,6 +705,7 @@ coreNetworkSuites =
     , Suite "rendezvous-client" RendezvousClient.runTests
     , Suite "presence-sync" PresenceSync.runTests
     , Suite "live-relay" LiveRelay.runTests
+    , Suite "relay-runtime" RelayRuntime.runTests
     , Suite "dos-mitigation" DoSMitigation.runTests
     , Suite "peer-exchange" PeerExchange.runTests
     , Suite "peer-manager" PeerManager.runTests
@@ -735,6 +738,7 @@ secureMVPSuites =
     , Suite "rendezvous-client" RendezvousClient.runTests
     , Suite "presence-sync" PresenceSync.runTests
     , Suite "live-relay" LiveRelay.runTests
+    , Suite "relay-runtime" RelayRuntime.runTests
     , Suite "dht" DHT.runTests
     , Suite "mdns" MDNS.runTests
     , Suite "chat-contacts" ChatContacts.runTests
