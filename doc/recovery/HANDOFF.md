@@ -349,9 +349,16 @@ In progress:
    as DHT ON/OFF in the status bar. Verified: build 0 warnings; identity-store,
    dht-consent (twice), tui-render, app-startup, tui-sim-settings-edge,
    tui-sim-dialogs, mvp-gate, dht 39/39, reach-mode, identity-startup passed;
-   secure-mvp-strict passed (654 PASS lines). Open owner question: renaming
-   the slider stops (comparison tables given 2026-12-17; no choice yet).
-   Next, in order: (4) P2 certificate and P7 labels; (5) W1–W9 requests; (6) remove the
+   secure-mvp-strict passed (654 PASS lines). Owner decisions later the
+   same day (`OWNER-DECISIONS.md` "Slider names, defaults and switches"):
+   names Daylight (dev) / Twilight / Dusk (default) / Penumbra, Umbra
+   deferred; no startup decisions, so the first-run question of step 3 goes
+   again (its store settings block stays); DHT and LAN off by default,
+   capped by the stop, no prompts; a Privacy panel (key + status bar click)
+   plus the menus, one record per setting. Next, in order: (3b) rename,
+   remove the startup question, keep stop/DHT/LAN in the store, restore
+   DHT/LAN after Penumbra, status bar `STOP · DHT · LAN`; (3c) the Privacy
+   panel; (4) P2 certificate and P7 labels; (5) W1–W9 requests; (6) remove the
    chat-peer PEX, node exchange, relay announcement; (7) Dandelion++ with
    N2/N3; (8) L1 LAN switch; (9) S2 config files; (10) release on the strict
    profile, retire the chaste-only build.

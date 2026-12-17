@@ -167,7 +167,8 @@ the base:
 - One question at first run: "Let your contacts find you when your
   address changes? (your IP is visible to DHT nodes)". The answer is
   remembered, always shown in the status bar, and can be changed in
-  Settings.
+  Settings. **Superseded the same day** ("Slider names, defaults and
+  switches" below): no question at startup; DHT is off until switched on.
 - Every release is the strict build, with no toggle. Promiscuous exists
   only in development builds.
 - No custom mode in the MVP.
@@ -175,6 +176,46 @@ the base:
   again at restart, a timed request window, request tokens, the quiet
   responder, and LAN announce and browse.
 - PEX: decided 2026-12-17, see "Node exchange and Dandelion++" below.
+
+## Slider names, defaults and switches (DECIDED 2026-12-17)
+
+Owner answers of 2026-12-17, after comparison tables (naming conventions,
+the relay's view, Penumbra as default, prompt behaviours, panel layouts):
+
+- **Names (the "Shadow" convention):** Daylight (anyone; development
+  builds only, was Promiscuous), Twilight (contacts plus requests, was
+  Selective), Dusk (contacts only, direct; was Chaste), Penumbra (contacts
+  through relays; your relay sees your IP, your contacts do not; was
+  Private). Order, strictest first: Penumbra, Dusk, Twilight, Daylight.
+- **Umbra is reserved and deferred** while the owner decides how to hide a
+  user's address and pairing from the relay as well. Options compared
+  2026-12-17 and still open: two relays in a chain, three hops with a
+  middle relay plus constant-rate padding, a contact as first hop, Tor (a
+  reversal of Package 1's "no Tor"), I2P, Nym, an own mixnet, a VPN
+  (document only), relay rotation. Facts recorded: today the relay never
+  reads content and never learns identities (fresh keys, rotating tokens),
+  but sees both addresses, timing and volume, so the pairing by address;
+  Dandelion++ hides who published a DHT record and does not help live
+  sessions; the first stem hop still sees the sender's IP.
+- **Dusk is the default.** Penumbra as default was compared and not taken:
+  without a relay (most new users in the MVP, contacts-only relays) no
+  first contact is possible. Revisit after the MVP with Umbra and N1.
+- **No decisions at startup; everything is off by default.** The first-run
+  DHT question is removed. DHT and LAN announcement (mDNS) are off until
+  the user turns them on.
+- **DHT and LAN are separate switches capped by the stop.** Penumbra
+  refuses both and pauses them; leaving Penumbra restores what the user
+  had set. Moving the slider never turns either on and asks nothing
+  (option C: no prompts). The stop, DHT and LAN are kept in the encrypted
+  identity store (S1).
+- **Where they are switched (1 + 2 + 3 with a key):** a Privacy panel with
+  the slider and both switches under it, each switch saying what it
+  reveals, opened by one key from the main screen and by clicking the
+  status bar; the status bar always shows `STOP · DHT · LAN`; the
+  Settings menu entries stay. Panel, menus and status bar change one
+  record per setting (the old two-record mDNS finding is closed by this).
+  Turning a switch on needs the panel or the menu, never a single key from
+  chat; turning off may be immediate.
 
 ## Node exchange and Dandelion++ (DECIDED 2026-12-17)
 
