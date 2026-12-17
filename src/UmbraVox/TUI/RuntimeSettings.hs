@@ -13,6 +13,8 @@ module UmbraVox.TUI.RuntimeSettings
     , applyDebugLogPath
     , clearSelectedHistoryConfirmed
     , cycleConnectionMode
+    , selectableConnectionModes
+    , nextConnectionMode
     ) where
 
 import Control.Concurrent (killThread, threadDelay, forkIO)
@@ -26,7 +28,7 @@ import Data.Time.Clock.POSIX (getPOSIXTime)
 import UmbraVox.App.Defaults (mdnsPollIntervalUs)
 import UmbraVox.App.RuntimeLog (logEvent)
 import UmbraVox.BuildProfile
-    ( BuildPluginId(..), pluginEnabled, pluginUnavailableStatus
+    ( BuildPluginId(..), mvpStrictProfile, pluginEnabled, pluginUnavailableStatus
     )
 import UmbraVox.App.Startup (restorePersistentState, setPersistencePreference)
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
@@ -210,6 +212,30 @@ clearSelectedHistoryConfirmed st = do
         writeIORef (siHistory si) []
         logEvent cfg "history.clear" [("selected_index", show sel)]
 
+-- | The connection modes this build lets the user select.
+--
+-- Finding (second expert review 2026-12-17, checked): the strict
+-- mvp-profile build cycled into Swing and Promiscuous, which accept any
+-- peer; SECURE-MVP excludes both from that build, and the MVP gate that
+-- flags them runs only in the headless runtime.
+-- Vulnerability: one key press in Settings made a strict build accept
+-- everyone.
+-- Fix: the strict build selects only Selective and Chaste; a current mode
+-- outside the list steps to the first of it.
+-- Verified: mvp-scope testConnectionModes, in both builds.
+selectableConnectionModes :: [ConnectionMode]
+selectableConnectionModes
+    | mvpStrictProfile = [Selective, Chaste]
+    | otherwise = [minBound .. maxBound]
+
+-- | The mode after @current@ in 'selectableConnectionModes', wrapping.
+nextConnectionMode :: ConnectionMode -> ConnectionMode
+nextConnectionMode current =
+    case (dropWhile (/= current) selectableConnectionModes, selectableConnectionModes) of
+        (_ : m : _, _) -> m
+        (_, m : _) -> m
+        (_, []) -> Chaste
+
 cycleConnectionMode :: AppState -> IO ()
 cycleConnectionMode st = do
     let cfg = asConfig st
@@ -219,10 +245,7 @@ cycleConnectionMode st = do
             emitStatus st (pluginUnavailableStatus PluginConnectionModeSelection)
         else do
             current <- readIORef (cfgConnectionMode cfg)
-            let modes = [minBound .. maxBound] :: [ConnectionMode]
-                next = case dropWhile (/= current) modes of
-                    (_:m:_) -> m
-                    _       -> minBound
+            let next = nextConnectionMode current
             writeIORef (cfgConnectionMode cfg) next
             applyConnectionModeSideEffects st next
             disconnected <- disconnectRemoteSessions st

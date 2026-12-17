@@ -621,3 +621,59 @@ on, and is not a modification. "Refused" means the profile keeps it off.
 2. A profile is a ceiling, and the switches stay separate. Recommended by
    the usable-security and privacy reviews.
 3. Independent switches only. The architecture review's preference.
+
+## Third review: fewer modes, "3 modes + custom" (2026-12-17)
+
+The owner wants fewer modes, for ease of use while keeping privacy, ideally
+three modes and a custom mode, and is open to other designs. The same AI
+reviewers (UX/UI, privacy, security) compared options 1–5 (two modes;
+Selective/Chaste/Private; who × path; ceilings plus switches; no profiles)
+with new ones:
+- a privacy slider (like Tor Browser's levels);
+- a first-run question ("How should people reach you?");
+- per-network profiles;
+- behaviour by contact tier;
+- a timed "open for requests" window (like Bluetooth pairing);
+- request tokens (`fingerprint@host:port#token`);
+- a quiet responder that reveals nothing until the caller proves it knows
+  your fingerprint;
+- automatic tightening under a request flood;
+- relay-first, with direct paths only between verified contacts.
+
+Where they agree:
+- Three modes on one scale, each narrower than the next: Selective
+  (contacts + requests), Chaste (contacts only, direct and relays) and
+  Private (contacts only, relays only). That is option 2, shown as a
+  slider.
+- A custom state, Ambivalent, computed and never stored. It is shown with
+  its base mode and what changed, with a reset. It never goes beyond its
+  base mode's ceiling. Promiscuous only in development builds.
+- A timed request window (10–15 minutes, capped) instead of a standing open
+  mode.
+- Announcing on mDNS is off in every mode, because it broadcasts the
+  identity.
+- Strict-build invariants enforced in one pure function and checked again
+  after every change, in the TUI too:
+  - never accept everyone;
+  - PEX compiled out;
+  - Private means no listening socket, no mDNS, no DHT;
+  - relays and presence for verified contacts only;
+  - nothing widens silently;
+  - no silent key change;
+  - Selective and the window not selectable before T2, T4 and P2;
+  - TOFU not before P1.
+- Per-network profiles are rejected: a terminal client cannot reliably tell
+  the network, and a network named "Home" would widen exposure.
+
+They differ on two points:
+- The default for a new install. Security and privacy: Chaste, with
+  discovery off; Selective only once T1's remainder, T2, T4, P1 and P2 are
+  in (the security reviewer would keep Chaste plus the window even then).
+  UX: Selective.
+- Discovery under Selective and Chaste. UX: mDNS browse and DHT presence on
+  after the first-run opt-in. Privacy: DHT off until an explicit, remembered
+  opt-in.
+
+Request tokens (security 5/5, privacy 4/5) and the quiet responder (privacy
+5/5, security 4/5 after the MVP) are protocol work best done with P2.
+Automatic tightening under a flood is low-risk (4/5).

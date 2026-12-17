@@ -17,6 +17,7 @@ import System.FilePath ((</>))
 import Test.TUI.Sim.Util (mkTestState)
 import Test.Util (assertEq, getProjectTmpDir, strToBS)
 import UmbraVox.App.Startup (addPersistentContact, markPersistentContactVerified)
+import UmbraVox.BuildProfile (BuildPluginId(..), pluginEnabled, pluginUnavailableStatus)
 import UmbraVox.Crypto.SecureBytes (fromByteString, toByteString)
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
 import UmbraVox.Identity.Pin
@@ -98,9 +99,15 @@ testPrivateTurnsThingsOff = do
     runRuntimeCommand st (CmdToggleDiscoverySource 0)
     srcs2 <- readIORef (cfgDiscoverySources cfg)
     s3 <- status st
+    -- In a build without peer exchange (the strict mvp-profile build) the
+    -- PEX toggle refuses as unavailable before it reaches the Private check;
+    -- both are refusals, and the setting stays off either way.
+    let refused s = "Private mode:" `isPrefixOf` s
+            || (not (pluginEnabled PluginPeerExchange)
+                && s == pluginUnavailableStatus PluginPeerExchange)
     b <- assertEq "mDNS, PEX and the mDNS source cannot be turned on"
         (False, False, Set.fromList [DiscEnvVar], True)
-        (mdns2, pex2, srcs2, all ("Private mode:" `isPrefixOf`) [s1, s2, s3])
+        (mdns2, pex2, srcs2, all refused [s1, s2, s3])
     dht <- startDHTParticipation st
     c <- assertEq "the DHT cannot start" True (isLeft dht)
     _ <- setReachMode st ReachFast

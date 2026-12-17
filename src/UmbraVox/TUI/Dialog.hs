@@ -43,7 +43,7 @@ import UmbraVox.BuildProfile
     ( BuildPluginId, PackagedPluginRuntime
     , MVPFeature(..), mvpFeatureGate
     , bpId, bpName, buildChasteOnly, disabledPlugins
-    , enabledPlugins, pluginLoadStatusLabel
+    , enabledPlugins, mvpStrictProfile, pluginLoadStatusLabel
     , pluginName, pmStatusTag, pprLoadStatus, pprManifest, pprPlugin
     )
 import UmbraVox.Plugin.Registry (pluginEnabled, resolveEnable)
@@ -766,7 +766,9 @@ settingsFullTab ctx tabIx =
             pure
                 [ " Security"
                 , "   c. Connection mode: [" ++ sctxModeLabel ctx ++ "]"
-                , "   (Swing / Promiscuous / Selective / Chaste)"
+                , if mvpStrictProfile
+                    then "   (Selective / Chaste; this build has no accept-all mode)"
+                    else "   (Swing / Promiscuous / Selective / Chaste)"
                 , ""
                 , " Switching mode renegotiates remote sessions."
                 ]

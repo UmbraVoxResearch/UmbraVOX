@@ -31,6 +31,7 @@ import UmbraVox.Protocol.Group
 import UmbraVox.TUI.Dialog (newConnOverlayLines)
 import UmbraVox.TUI.Input (handleNewConnDlg, handleNormal)
 import UmbraVox.TUI.RuntimeCommand (RuntimeCommand(..), runRuntimeCommand)
+import UmbraVox.TUI.RuntimeSettings (nextConnectionMode, selectableConnectionModes)
 import UmbraVox.TUI.Types
 import UmbraVox.Tools.ReleaseBridge (bridgeCommandNames, runBridgeCommand)
 import UmbraVox.Runtime.Headless (HeadlessConfig(..), parseHeadlessArgs)
@@ -53,6 +54,7 @@ runTests = do
         , testToolingCommands
         , testHeadlessArgs
         , testCoreDumpPolicy
+        , testConnectionModes
         ]
     pure (and results)
 
@@ -232,3 +234,16 @@ testCoreDumpPolicy = do
             a <- assertEq "development build: core-file limits unchanged" before after
             b <- assertEq "development build: dumpable flag unchanged" dumpBefore dumpAfter
             pure (a && b)
+
+-- | Finding (second expert review 2026-12-17): the strict build must not
+-- reach the accept-all modes from Settings; from any mode, the cycle stays
+-- in Selective and Chaste.  A development build still reaches all four.
+testConnectionModes :: IO Bool
+testConnectionModes = do
+    let modes = [minBound .. maxBound] :: [ConnectionMode]
+        reached = [ m | start <- modes, m <- take 8 (iterate nextConnectionMode start), m /= start ]
+        allowed = if mvpStrictProfile then [Selective, Chaste] else modes
+    a <- assertEq "selectable connection modes" allowed selectableConnectionModes
+    b <- assertEq "the mode cycle reaches exactly the selectable modes" allowed
+        [ m | m <- modes, m `elem` reached ]
+    pure (a && b)

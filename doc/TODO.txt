@@ -227,9 +227,17 @@ Before the MVP (R3):
            slot freed; Hardening/TCP testSilentPeersReleased
        [ ] T1/P3 rest: a separate smaller pool for unknown peers, counting per IPv6
            /64, a limit on new connections per prefix per minute (with W5)
-       [ ] finding (checked, second review 2026-12-17): the strict mvp-profile TUI
-           cycles into Swing and Promiscuous (PluginConnectionModeSelection is off only
-           in chaste-build), and validateMVPConfig runs only in the headless runtime
+       [x] finding (checked, second review 2026-12-17): the strict mvp-profile TUI
+           cycled into Swing and Promiscuous (PluginConnectionModeSelection is off only
+           in chaste-build). Fixed: the strict build selects only Selective and Chaste
+           (TUI/RuntimeSettings.hs selectableConnectionModes); mvp-scope
+           testConnectionModes in both builds; secure-mvp-strict passes
+       [ ] validateMVPConfig runs only in the headless runtime: run the MVP gate after
+           every settings change in the TUI too (with the mode redesign)
+       [x] the reach-mode test expected the Private refusal from the PEX toggle; in the
+           strict build PEX is not in the build and refuses as unavailable first, so
+           secure-mvp-strict failed since 23daf4bd (the gate had not been run since).
+           The test accepts either refusal; the setting stays off in both
        [ ] finding (checked): choosing Swing, Promiscuous or Selective silently turns
            mDNS on (applyConnectionModeSideEffects); Chaste turns storage off and
            leaving it restores nothing; every cycle step disconnects every session;

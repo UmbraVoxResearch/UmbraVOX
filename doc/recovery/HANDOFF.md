@@ -300,8 +300,13 @@ In progress:
    live-relay, app-startup, hardening-recovery, ratchet-start passed). A second
    review (discovery attached to the profiles, the owner's "Ambivalent" for
    a modified profile) found the strict TUI can reach Swing/Promiscuous and
-   that mode switches silently turn mDNS on. Owner deciding from tables
-   A, C, D, E and F (that doc). Next: those decisions, then W1–W9 as amended.
+   that mode switches silently turn mDNS on. The first is fixed (the strict
+   build selects only Selective and Chaste; `./uv test secure-mvp-strict`
+   passes, after fixing a reach-mode expectation that failed in the strict
+   build since 23daf4bd). A third review (fewer modes, "3 modes + custom")
+   is recorded; a fourth (privacy slider, strict build vs toggle, PEX/DHT,
+   opt-in re-confirmed at every start) is running. Next: the owner's mode
+   decision, then W1–W9 as amended.
 
 Owner only (list them, never do them):
 
