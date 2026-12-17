@@ -120,6 +120,31 @@ owner said: *"Let's keep fast mode and also add upnp."*
     invitation format change) and from an encrypted message over open
     sessions whenever the relays change.
 
+## Unverified contacts and typed addresses, AT-06 (DECIDED 2026-12-17)
+
+A typed `host:port` connect ran an unpinned handshake: whoever answered was
+accepted and the session was tied to no contact. The owner wants anonymous,
+unverified contacts allowed, asked how that is best handled long term, and
+chose the whole proposed design for the MVP:
+
+1. **Trust on first use (SSH):** a typed `host:port` connect pins the
+   answering identity key as an *unverified contact*; a later connection
+   presenting another key is refused until the user verifies again.
+2. **Requests (Signal):** an unknown peer connecting in arrives as a
+   request the user accepts (it becomes an unverified contact) or blocks;
+   nothing is accepted automatically (SECURE-MVP: no automatic acceptance
+   of unknown peers).
+3. **Marked and restricted:** unverified contacts are marked UNVERIFIED on
+   the session border and in the contact list, and by default get no relay
+   slot, no presence capability, no groups and no files.
+4. **Upgrade:** verifying the fingerprint makes an unverified contact
+   verified, at any time.
+5. **Self-authenticating address:** `fingerprint@host:port` connects pinned
+   without an invitation.
+
+After the MVP: personas or throwaway identities, so that an anonymous
+contact cannot link the user to the main identity (anonymity for the user).
+
 ## Ratchet start: the WireGuard keepalive rule (DECIDED 2026-12-17)
 
 Security finding of 2026-12-17: the responder's Double Ratchet sending chain

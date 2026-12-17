@@ -208,9 +208,17 @@ Before the MVP (R3):
            test, and publication goes straight to the k closest nodes. Comments
            corrected in Network/DHT.hs, doc/MILESTONE-DOCS.md and
            doc/DHT-NETWORK-PLAN.md 4.2; stem routing is MVP2
-       [ ] noted, not changed: a typed host:port connect runs the unpinned handshake
-           (the "address fallback" of SECURE-MVP.md); its session is not tied to a
-           contact. Whether the MVP keeps it unpinned is to be decided with AT-06
+       [ ] AT-06 unverified contacts (owner decision 2026-12-17, all in the MVP;
+           design doc/recovery/UNVERIFIED-CONTACTS.md): a typed host:port connect runs
+           the unpinned handshake and its session is tied to no contact; the strict
+           build's default Selective mode accepts any unknown peer automatically
+           (finding: contradicts SECURE-MVP; its comment claims a fingerprint
+           confirmation the code never does). To do: W1 store v5 blocked list, W2
+           identity-proof control payload, W3 TOFU for host:port, W4
+           fingerprint@host:port, W5 inbound requests, W6 marking, W7 restrictions,
+           W8 upgrade and key change, W9 tests. Q2 decided (first held message as
+           plain text); Q1 (legacy modes: replace or add) open, expert review
+           requested by the owner
        [ ] scenario nat (AT-07) written 2026-12-17 (relay node, two NATed clients,
            Fast then Private), not run; journeys (AT-16); dht with five or more nodes and a
            late joiner; manual's refused-identity case; lan from a launch with discovery

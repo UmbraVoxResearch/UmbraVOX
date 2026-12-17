@@ -287,7 +287,11 @@ In progress:
    of 890ef8a6: 12 of 13 shards passed; `recovery` failed because
    `hardening-recovery` let the responder send first (the refusal works);
    the test now reads the session start first and the shard's five suites
-   pass. A full run of the following commit is next.
+   pass. Full `./uv test` of b84de654: all 13 shards passed (162 suites).
+   AT-06 decided 2026-12-17 (`OWNER-DECISIONS.md` "Unverified contacts and
+   typed addresses"): design `UNVERIFIED-CONTACTS.md`, work items W1–W9.
+   Open: Q1 (the legacy connection modes; the owner asked for an expert
+   review first). Next: Q1, then W1–W9.
 
 Owner only (list them, never do them):
 
