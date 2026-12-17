@@ -1,3 +1,18 @@
+Security: the handshake now binds the whole responder identity (2026-12-17; UNRELEASED)
+- An attacker on the path could swap the Ed25519 half of the identity a responder
+  presents and still complete the handshake, so a first contact could show (and save)
+  a wrong fingerprint. No message was readable. Both sides now confirm the responder's
+  bundle exactly as sent, so a changed bundle fails the handshake. The bundle version
+  is now 2: older builds and this one refuse each other.
+
+Incoming handshakes are limited to 15 seconds (2026-12-17; UNRELEASED)
+- A peer that connected and never spoke held its connection slot for ever, and a few
+  addresses could fill every slot, shutting out contacts too.
+
+The strict build cannot switch to the accept-all modes (2026-12-17; UNRELEASED)
+- Settings offered Swing and Promiscuous in the strict build; it now offers only
+  Selective and Chaste.
+
 Fix: random draws could hang when two threads drew at once (2026-12-17; UNRELEASED)
 - The random generator could end up waiting for another draw to finish one of its
   own; a quiet client could then stall a handshake (seen through a relay). The

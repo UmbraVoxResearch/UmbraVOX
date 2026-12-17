@@ -23,6 +23,9 @@ import UmbraVox.Identity.Pin (identityFingerprint)
 import UmbraVox.Network.Transport.Loopback (newLoopbackPair)
 import UmbraVox.Network.TransportClass (AnyTransport(..), anyClose, anySend, anyRecv)
 import UmbraVox.Protocol.CBOR (encodeMessage)
+import UmbraVox.Crypto.SecureBytes (toByteString)
+import qualified UmbraVox.Crypto.Generated.FFI.Ed25519Extended as Ed25519FFI
+import UmbraVox.Protocol.Handshake (bundleVersion)
 import UmbraVox.TUI.Handshake
     ( serializeBundle, deserializeBundle, recvBundle, putW32BE
     , genIdentity, genSignedPreKey, genPQPreKey
@@ -44,6 +47,7 @@ runTests = do
         , testRecvBundleHugeLengthPrefix
         , testTwoSimultaneousHandshakes
         , testInitiatorPinMismatchAborts
+        , testEd25519SwapDetected
         ]
     pure (and results)
 
@@ -414,6 +418,72 @@ isPinMismatch e = case fromException e of
     Just ioErr | isUserError ioErr ->
         "does not match the pinned contact" `isInfixOf` ioeGetErrorString ioErr
     _ -> False
+
+-- | Owner decision 2026-12-17 (handshake identity binding, finding P1): a
+-- relay that swaps the responder's Ed25519 key for its own and signs the
+-- prekeys again must not complete the handshake.  The bundle is consistent
+-- (every signature verifies under the swapped key), so only the transcript
+-- binding catches it: both sides must fail key confirmation.
+testEd25519SwapDetected :: IO Bool
+testEd25519SwapDetected = do
+    aliceIK   <- genIdentity
+    bobIK     <- genIdentity
+    malloryIK <- genIdentity
+    (a, mA) <- newLoopbackPair "swap-alice"
+    (mB, b) <- newLoopbackPair "swap-bob"
+    let tA = AnyTransport a; tMA = AnyTransport mA
+        tMB = AnyTransport mB; tB = AnyTransport b
+        frame src = do
+            lenBs <- anyRecv src 4
+            payload <- anyRecv src (fromIntegral (getW32BELocal lenBs))
+            pure payload
+        relay src dst = do
+            r <- try (frame src) :: IO (Either SomeException BS.ByteString)
+            case r of
+                Right p | not (BS.null p) -> anySend dst (encodeMessage p) >> relay src dst
+                _ -> anyClose dst
+    doneB <- newEmptyMVar
+    _ <- forkIO $ do
+        r <- try (handshakeResponder tB bobIK (\_ -> pure True))
+                :: IO (Either SomeException ChatSession)
+        anyClose tB
+        putMVar doneB r
+    -- Mallory: take Bob's bundle, put her Ed25519 key in it, sign the
+    -- prekeys again with it, pass it on; relay everything else unchanged.
+    _ <- forkIO $ do
+        bundleBS <- frame tMB
+        case deserializeBundle bundleBS of
+            Nothing -> anyClose tMA
+            Just bundle -> do
+                edSec <- toByteString (ikEd25519Secret malloryIK)
+                let malEd = ikEd25519Public malloryIK
+                    MLKEMEncapKey pqpk = pqpkbPQPreKey bundle
+                spkSig <- Ed25519FFI.ed25519Sign edSec (malEd <> pqpkbSignedPreKey bundle)
+                pqSig <- Ed25519FFI.ed25519Sign edSec pqpk
+                let swapped = BS.concat
+                        [ BS.singleton bundleVersion
+                        , pqpkbIdentityKey bundle, malEd
+                        , pqpkbSignedPreKey bundle, spkSig
+                        , putW32BE (fromIntegral (BS.length pqpk)), pqpk
+                        , pqSig, BS.singleton 0x00 ]
+                anySend tMA (encodeMessage swapped)
+                _ <- forkIO (relay tMB tMA)
+                relay tMA tMB
+    rAlice <- withTimeout (try (handshakeInitiator tA aliceIK)
+                :: IO (Either SomeException ChatSession))
+    anyClose tA
+    anyClose tMB
+    rBob <- withTimeout (takeMVar doneB)
+    -- Bob checks Alice's confirmation first and refuses; Alice then gets no
+    -- confirmation and fails too (before the fix both completed).
+    let bobRefused = case rBob of
+            Just (Left e) -> "key confirmation failed" `isInfixOf` show e
+            _ -> False
+        aliceFailed = case rAlice of
+            Just (Left _) -> True
+            _ -> False
+    assertEq "a swapped responder Ed25519 key fails the handshake on both sides"
+        (True, True) (bobRefused, aliceFailed)
 
 ------------------------------------------------------------------------
 -- Local helpers

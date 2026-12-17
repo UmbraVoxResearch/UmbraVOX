@@ -4,8 +4,9 @@ module UmbraVox.Protocol.Handshake
     , handshakeInitiatorPinned
     , genIdentity, genSignedPreKey, genPQPreKey
     , serializeBundle, deserializeBundle
-    , recvBundle, recvInitialMessage
+    , recvBundle, recvBundleRaw, recvInitialMessage
     , bundleVersion
+    , handshakeTranscriptHash
     , bsSlice, putW32BE, getW32BE, getW32BESafe, fingerprint, timestamp
     -- * MitM protection: key confirmation (M23.1.1j)
     , keyConfirmMAC
@@ -106,8 +107,11 @@ genPQPreKey = do
 -- 229+pqLen  OPK flag+data
 
 -- | Current bundle wire-format version (M23.2.3).
+-- | Version 2 (2026-12-17): the key-confirmation transcript covers the
+-- bundle ('handshakeTranscriptHash'); a version-1 peer is refused here
+-- instead of failing later at key confirmation.
 bundleVersion :: Word8
-bundleVersion = 0x01
+bundleVersion = 0x02
 
 -- TODO(M15.9): CRITICAL — Multiple toByteString calls in this module (serializeBundle,
 -- initiateHandshake, acceptHandshake) create plain ByteString GC-heap copies of
@@ -186,7 +190,7 @@ handshakeInitiator t aliceIK = handshakeInitiatorPinned t aliceIK Nothing
 handshakeInitiatorPinned :: AnyTransport -> IdentityKey -> Maybe Fingerprint
                          -> IO ChatSession
 handshakeInitiatorPinned t aliceIK mPinned = do
-    bundle <- recvBundle t
+    (bundleBS, bundle) <- recvBundleRaw t
     case mPinned of
         Nothing -> pure ()
         Just expected -> do
@@ -195,12 +199,13 @@ handshakeInitiatorPinned t aliceIK mPinned = do
             case mfp of
                 Just fp | fingerprintsEqual fp expected -> pure ()
                 _ -> fail "PQXDH: responder identity does not match the pinned contact"
-    handshakeInitiatorWithBundle t aliceIK bundle
+    handshakeInitiatorWithBundle t aliceIK bundleBS bundle
 
 -- | Initiator handshake after the bundle has been received and pinned.
-handshakeInitiatorWithBundle :: AnyTransport -> IdentityKey -> PQPreKeyBundle
-                             -> IO ChatSession
-handshakeInitiatorWithBundle t aliceIK bundle = do
+-- @bundleBS@ is the bundle exactly as received; it enters the transcript.
+handshakeInitiatorWithBundle :: AnyTransport -> IdentityKey -> BS.ByteString
+                             -> PQPreKeyBundle -> IO ChatSession
+handshakeInitiatorWithBundle t aliceIK bundleBS bundle = do
     ekRand <- randomBytes 32; mlkemRand <- randomBytes 32
     mResult <- pqxdhInitiate aliceIK bundle ekRand mlkemRand
     result <- case mResult of
@@ -230,8 +235,9 @@ handshakeInitiatorWithBundle t aliceIK bundle = do
             , putW32BE (fromIntegral (BS.length ctBS)), ctBS ]
     anySend t . encodeMessage $ initMsg
     -- M27.6.7: Key confirmation — exchange MACs derived from the shared
-    -- secret to detect MitM relay attacks.
-    !transcriptHash <- SHA256FFI.sha256 initMsg
+    -- secret to detect MitM relay attacks.  The transcript covers the bundle
+    -- as received (owner decision 2026-12-17, handshake identity binding).
+    !transcriptHash <- handshakeTranscriptHash bundleBS initMsg
     !ourMAC <- keyConfirmMAC (pqxdhSharedSecret result) "initiator" transcriptHash
     anySend t . encodeMessage $ ourMAC
     peerMACMsg <- anyRecv t 36  -- 4-byte length + 32-byte MAC
@@ -286,7 +292,7 @@ handshakeResponder t bobIK trustCheck = do
         !initMsg = BS.concat
             [ encAliceIK, aliceEKPub
             , putW32BE (fromIntegral (BS.length ctBS)), ctBS ]
-    !transcriptHash <- SHA256FFI.sha256 initMsg
+    !transcriptHash <- handshakeTranscriptHash bundleBS initMsg
     peerMACMsg <- anyRecv t 36  -- 4-byte length + 32-byte MAC
     let !peerMAC = BS.drop 4 peerMACMsg
     ok2 <- verifyKeyConfirmation shared "initiator" transcriptHash peerMAC
@@ -295,8 +301,37 @@ handshakeResponder t bobIK trustCheck = do
     anySend t . encodeMessage $ ourMAC
     initChatSessionBob shared spkSecretBS
 
+-- | The key-confirmation transcript hash:
+-- @SHA-256(domain || len(bundle) || bundle || initMsg)@.
+--
+-- Finding (expert review 2026-12-17, P1): the transcript was
+-- @SHA-256(initMsg)@ and the PQXDH key derivation binds only the two X25519
+-- identity keys, so nothing bound the responder's Ed25519 key.
+-- Vulnerability: an active attacker could replace the bundle's Ed25519 key
+-- with its own and sign the responder's prekeys again; the handshake still
+-- completed with the real responder, and the initiator saw (and a
+-- first-use connect would have pinned) a fingerprint of the attacker's
+-- choosing.  No message was readable: the attacker lacks the X25519 secret.
+-- Fix: both sides hash the bundle exactly as it crossed the wire, so a
+-- changed bundle gives the two sides different transcripts and the key
+-- confirmation fails on both.  The PQXDH key derivation is unchanged.
+-- Verified: tui-handshake-edge testEd25519SwapDetected (a relay that swaps
+-- the Ed25519 key and re-signs the prekeys makes both sides fail).
+handshakeTranscriptHash :: BS.ByteString -> BS.ByteString -> IO BS.ByteString
+handshakeTranscriptHash bundleBS initMsg =
+    SHA256FFI.sha256 $ BS.concat
+        [ transcriptDomain
+        , putW32BE (fromIntegral (BS.length bundleBS)), bundleBS
+        , initMsg ]
+  where
+    transcriptDomain = BS.pack (map (fromIntegral . fromEnum) "UmbraVOX-handshake-transcript-v2")
+
 recvBundle :: AnyTransport -> IO PQPreKeyBundle
-recvBundle t = do
+recvBundle t = snd <$> recvBundleRaw t
+
+-- | Receive the prekey bundle with its bytes exactly as received.
+recvBundleRaw :: AnyTransport -> IO (BS.ByteString, PQPreKeyBundle)
+recvBundleRaw t = do
     lenBs <- anyRecv t 4
     case getW32BESafe lenBs of
         Nothing -> fail "PQXDH: incomplete length header (connection closed)"
@@ -309,7 +344,7 @@ recvBundle t = do
                     payload <- anyRecv t n
                     case deserializeBundle payload of
                         Nothing     -> fail "PQXDH: malformed prekey bundle"
-                        Just bundle -> pure bundle
+                        Just bundle -> pure (payload, bundle)
 
 -- | Receive the PQXDH initial message from the initiator.
 --

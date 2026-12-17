@@ -309,6 +309,14 @@ In progress:
    gate does run at TUI start-up; it is not run again after a change) and
    found that no release tool builds the strict profile. Next: the owner's
    slider decision, then W1–W9 as amended.
+   Owner decisions 2026-12-17 (`OWNER-DECISIONS.md`): the simple design is the
+   base (one slider Selective / Chaste (default) / Private, one first-run DHT
+   question, every release strict, no custom mode in the MVP), and the
+   handshake identity binding is fixed: the key-confirmation transcript covers
+   the bundle, bundle version 2 (`SESSION-CONTROL.md`). PEX is under
+   discussion (proposed: node exchange, never contacts, with Dandelion++ in
+   MVP2). Next: the PEX answer, then implement the slider (replacing the
+   connection modes and Fast/Private), then W1–W9 on it.
 
 Owner only (list them, never do them):
 

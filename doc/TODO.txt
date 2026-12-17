@@ -251,10 +251,21 @@ Before the MVP (R3):
            cfgDiscoverySources) that can disagree
        [ ] finding (checked): legacy Selective's key-change check keys on the peer's
            source port, so it never fires; Selective accepts any key (T3/P4)
-       [ ] finding (checked): the PQXDH handshake binds only the X25519 identity
-           keys; an active attacker can swap the responder's Ed25519 key unseen
-           (no message readable; a pinned connect refuses it, a TOFU pin would be
-           wrong). Fix proposed, owner decision pending (P1)
+       [x] finding (checked): the PQXDH handshake bound only the X25519 identity
+           keys; an active attacker could swap the responder's Ed25519 key unseen
+           (no message readable; a pinned connect refused it, a TOFU pin would have
+           been wrong). Owner decision 2026-12-17: fix it. Fixed: the key-confirmation
+           transcript is SHA-256(domain || len(bundle) || bundle || initMsg)
+           (Protocol/Handshake.hs handshakeTranscriptHash), bundle version 2;
+           tui-handshake-edge testEd25519SwapDetected (fails on the old code)
+       [ ] the initiator's Ed25519 key is still never sent, so the responder cannot
+           show an unknown peer's full fingerprint (needed for requests, W5); the
+           binding certificate (P2) was not chosen; decide with W5
+       [ ] PEX: owner discussion 2026-12-17. The code design shares chat peers
+           (contacts' addresses: wrong, leaks who talks to whom) and sends an empty
+           list today. Proposed: redefine PEX as node exchange (DHT nodes and relays,
+           never contacts), remove the chat-peer stub, build node PEX with
+           Dandelion++ (MVP2); owner answer pending
        [ ] scenario nat (AT-07) written 2026-12-17 (relay node, two NATed clients,
            Fast then Private), not run; journeys (AT-16); dht with five or more nodes and a
            late joiner; manual's refused-identity case; lan from a launch with discovery

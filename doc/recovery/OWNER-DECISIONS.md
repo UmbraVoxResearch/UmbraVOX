@@ -145,6 +145,51 @@ chose the whole proposed design for the MVP:
 After the MVP: personas or throwaway identities, so that an anonymous
 contact cannot link the user to the main identity (anonymity for the user).
 
+## Reach modes: one slider, Selective / Chaste / Private (DECIDED 2026-12-17)
+
+After four rounds of AI reviews (doc/recovery/UNVERIFIED-CONTACTS.md) the
+owner found the options overly complicated and adopted a simple design as
+the base:
+
+| Mode | Who can reach me | How | Finding each other |
+|---|---|---|---|
+| Selective | contacts, plus requests the user accepts or blocks | direct, relay as backup | DHT, if the user said yes |
+| Chaste (default) | contacts only | direct, relay as backup | DHT, if the user said yes |
+| Private | contacts only | relays only | nothing |
+
+- One setting, the slider. It replaces the four connection modes (Swing,
+  Promiscuous, Selective, Chaste) and the separate Fast/Private setting.
+  Private keeps the rules of "Private mode details" above: refused until
+  a relay is configured, switching closes direct sessions and reconnects
+  them by relay, and no mDNS or PEX.
+- One question at first run: "Let your contacts find you when your
+  address changes? (your IP is visible to DHT nodes)". The answer is
+  remembered, always shown in the status bar, and can be changed in
+  Settings.
+- Every release is the strict build, with no toggle. Promiscuous exists
+  only in development builds.
+- No custom mode in the MVP.
+- After the MVP: the custom state (Ambivalent), a fourth stop, asking
+  again at restart, a timed request window, request tokens, the quiet
+  responder, and LAN announce and browse.
+- PEX: open, under discussion.
+
+## Handshake identity binding (DECIDED 2026-12-17)
+
+Finding (expert review 2026-12-17, P1, checked in the code): the PQXDH
+handshake binds only the two X25519 identity keys. `derivePQSecret`'s info
+string holds only those keys, and the key-confirmation transcript is
+`SHA-256(initMsg)`, so the responder's bundle is not covered. An active
+attacker can therefore swap the bundle's Ed25519 key for their own and sign
+the responder's prekeys again. The session completes with the real
+responder, but the initiator sees a wrong fingerprint. No message becomes
+readable, and a pinned connect refuses it. A first-use connect, however,
+would pin the wrong identity.
+
+The owner decided to fix it: both full identities are bound in the
+handshake (the key derivation and the confirmation transcript). The wire
+format changes; nothing has been released.
+
 ## Ratchet start: the WireGuard keepalive rule (DECIDED 2026-12-17)
 
 Security finding of 2026-12-17: the responder's Double Ratchet sending chain

@@ -45,6 +45,46 @@ Independent review: open (the owner's).
 - **Messages already sent this way cannot be protected after the fact.**
   Nothing is released yet (UNRELEASED in the CHANGELOG).
 
+## Finding: the handshake did not bind the responder's Ed25519 key
+
+Expert review 2026-12-17 (P1), checked in the code. Owner decision: fix it
+(`OWNER-DECISIONS.md` "Handshake identity binding").
+
+- **Finding.** The PQXDH key derivation binds only the two X25519 identity
+  keys (`Crypto/Signal/PQXDH.hs` `derivePQSecret`), and the key-confirmation
+  transcript was `SHA-256(initMsg)`. Nothing covered the responder's bundle.
+- **Vulnerability.**
+  - An active attacker replaces the bundle's Ed25519 key with its own and
+    signs the signed prekey and the ML-KEM key again. The bundle is then
+    consistent and every signature verifies.
+  - The handshake completes with the real responder, and the initiator
+    sees the fingerprint `H(Ed_attacker || X_responder)`.
+  - No message is readable: the attacker lacks the X25519 secret.
+  - A pinned connect refuses it; a first-use connect would pin the wrong
+    identity.
+- **Fix.**
+  - The transcript is
+    `SHA-256("UmbraVOX-handshake-transcript-v2" || len(bundle) || bundle || initMsg)`,
+    where the initiator hashes the bundle exactly as received and the
+    responder hashes it exactly as sent (`Protocol/Handshake.hs`
+    `handshakeTranscriptHash`, `recvBundleRaw`).
+  - A changed bundle gives the two sides different transcripts, so the key
+    confirmation fails on both.
+  - The bundle version is 2, so a version-1 peer is refused at the bundle.
+  - The PQXDH key derivation is unchanged.
+- **Verified.**
+  - `tui-handshake-edge` `testEd25519SwapDetected`: a relay in the middle
+    swaps the Ed25519 key and signs again; the responder refuses at key
+    confirmation and the initiator fails.
+  - The same test fails on the previous `Handshake.hs`, where the swapped
+    handshake completed.
+  - The handshake suites pass: `tui-handshake`, `route-token`,
+    `fuzz-inputs`, `hardening-tcp`, `live-relay`, `relay-runtime`,
+    `reach-mode`, `ratchet-start` and `hardening-recovery`.
+- **Not covered.** The initiator's Ed25519 key is still never sent, so the
+  responder learns only its X25519 key. A request from an unknown peer
+  cannot show its full fingerprint until that is decided (W5).
+
 ## Control payloads
 
 Control payloads travel as ordinary encrypted chat payloads, so the
