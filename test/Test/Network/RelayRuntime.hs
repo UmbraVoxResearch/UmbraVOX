@@ -45,7 +45,34 @@ runTests = do
     b <- testRelayForContacts
     c <- testRelayNode
     d <- testRelaySettings
-    pure (a && b && c && d)
+    e <- testNudge
+    pure (a && b && c && d && e)
+
+-- | A contact verified while the relay runtime runs is parked for at once,
+-- not at the loop's next 60 s round (the reconcile nudge).
+testNudge :: IO Bool
+testNudge = do
+    alice <- genIdentity
+    bob <- genIdentity
+    mBob <- withStore "nudge-bob" bob
+    mAliceFp <- fingerprintOf alice
+    ident <- genNodeIdentity
+    rs <- newRelayServer ident RelayPublic defaultRelayLimits
+    started <- startRelayService rs 19447
+    case (mBob, mAliceFp, started) of
+        (Just bobSt, Just aliceFp, Right svc) -> do
+            writeIORef (cfgRelayEntries (asConfig bobSt)) [RelayEntry "127.0.0.1" 19447 (niPublic ident)]
+            ensureRelayRuntime bobSt bob
+            (do
+                -- The loop's first round has found no contact.
+                threadDelay 1000000
+                before <- fst <$> relayCounts rs
+                ok <- addContact bobSt alice aliceFp (BS.replicate 32 5)
+                parked <- waitFor 10000 ((== 1) . fst <$> relayCounts rs)
+                assertEq "no reservation without a contact; one within 10 s of verifying it"
+                    (0, True, True) (before, ok, parked))
+                `finally` (stopRelayRuntime (asConfig bobSt) >> stopRelayService svc >> threadDelay 100000)
+        _ -> assertEq "setup (store, fingerprint, relay on 19447)" True False
 
 -- | An app state with an unlocked identity store of its own.
 withStore :: String -> IdentityKey -> IO (Maybe AppState)

@@ -27,8 +27,8 @@ module UmbraVox.App.Startup
     ) where
 
 import Control.Exception (SomeException, catch)
-import Control.Concurrent.MVar (newMVar)
-import Control.Monad (unless, when)
+import Control.Concurrent.MVar (newMVar, tryPutMVar)
+import Control.Monad (unless, void, when)
 import Data.Char (isSpace, toLower)
 import Data.IORef (newIORef, readIORef, writeIORef, modifyIORef')
 import Data.List (dropWhileEnd, isInfixOf)
@@ -226,7 +226,7 @@ newDefaultAppConfig = do
         <*> newIORef Nothing             -- cfgContactRelay: started with the runtime
         <*> newIORef Map.empty           -- cfgRelayOffers: from verified contacts
         <*> newIORef Map.empty           -- cfgRelayParked: parking workers
-        <*> newIORef Nothing             -- cfgRelayThread: relay runtime loop
+        <*> newIORef Nothing             -- cfgRelayThread: relay runtime loop and its nudge
         <*> newIORef ReachFast           -- cfgReachMode: Private only by choice (UMBRAVOX_REACH)
         <*> newIORef Map.empty           -- cfgContactRelays: learned per contact
         <*> newIORef Map.empty           -- cfgSessionPeers: sessions with pinned contacts
@@ -458,6 +458,7 @@ addPersistentContact cfg c = do
                     Left e -> pure (Left e)
                     Right () -> do
                         writeIORef (cfgContacts cfg) contacts'
+                        nudgeRelayRuntime cfg
                         pure (Right ())
 
 -- | Remove a contact from the unlocked identity store and memory.
@@ -480,6 +481,7 @@ removePersistentContact cfg fp = do
                         case removeContact fp cl of
                             Right cl' -> cl'
                             Left _ -> cl
+                    nudgeRelayRuntime cfg
                     pure (Right ())
 
 -- | Mark a contact verified in the unlocked identity store and memory.
@@ -505,7 +507,16 @@ markPersistentContactVerified cfg fp verified = do
                         case setContactVerified fp verified cl of
                             Right cl' -> cl'
                             Left _ -> cl
+                    nudgeRelayRuntime cfg
                     pure (Right ())
+
+-- | Ask the relay runtime, if it runs, to reconcile its parking workers
+-- now rather than at its next round (up to 60 s): a contact just added or
+-- verified can then reach us through our relays at once.  Only the
+-- runtime's own loop reconciles, so two reconciliations never race.
+nudgeRelayRuntime :: AppConfig -> IO ()
+nudgeRelayRuntime cfg =
+    readIORef (cfgRelayThread cfg) >>= mapM_ (\(_, nudge) -> void (tryPutMVar nudge ()))
 
 -- | Convert a stored contact into the in-memory repository entry.
 toContact :: StoredContact -> Contact

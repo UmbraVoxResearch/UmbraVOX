@@ -27,6 +27,7 @@ module UmbraVox.TUI.RuntimeRelay
     ) where
 
 import Control.Concurrent (forkIO, killThread, threadDelay)
+import Control.Concurrent.MVar (newEmptyMVar, takeMVar)
 import Control.Exception (SomeException, try)
 import Control.Monad (forM_, forever, unless, void)
 import Data.ByteString (ByteString)
@@ -53,6 +54,7 @@ import UmbraVox.Network.LiveRelay.Server
 import UmbraVox.Network.PresenceHint (PresenceHint(..))
 import UmbraVox.Network.TransportClass (AnyTransport, anyClose)
 import UmbraVox.Protocol.Handshake (handshakeInitiatorPinned, handshakeResponder)
+import UmbraVox.TUI.Actions (selectLast)
 import UmbraVox.TUI.Actions.Session (addSessionFor, sendRelayNotice)
 import UmbraVox.TUI.RuntimeEvent (RuntimeEvent(..), applyRuntimeEvents)
 import UmbraVox.TUI.Types
@@ -110,8 +112,11 @@ ensureRelayRuntime st ik = do
         Just _ -> pure ()
         Nothing -> unless (null configured && mPort == Nothing) $ do
             mapM_ (startContactRelay st) mPort
-            tid <- forkIO (forever (reconcile st ik >> threadDelay (60 * 1000000)))
-            writeIORef (cfgRelayThread cfg) (Just tid)
+            -- Every 60 s, or at once when nudged (a contact changed).
+            nudge <- newEmptyMVar
+            tid <- forkIO (forever (reconcile st ik
+                >> void (timeout (60 * 1000000) (takeMVar nudge))))
+            writeIORef (cfgRelayThread cfg) (Just (tid, nudge))
 
 -- | Settings: the relays to use, as comma-separated entries; empty clears
 -- them.  All or nothing: one malformed entry changes nothing.
@@ -168,8 +173,8 @@ restartRelayRuntime st ik = do
 
 stopRelayRuntime :: AppConfig -> IO ()
 stopRelayRuntime cfg = do
-    mTid <- atomicModifyIORef' (cfgRelayThread cfg) (\t -> (Nothing, t))
-    mapM_ killThread mTid
+    mLoop <- atomicModifyIORef' (cfgRelayThread cfg) (\t -> (Nothing, t))
+    mapM_ (killThread . fst) mLoop
     workers <- atomicModifyIORef' (cfgRelayParked cfg) (\m -> (Map.empty, m))
     mapM_ killThread (Map.elems workers)
     mOwn <- atomicModifyIORef' (cfgContactRelay cfg) (\r -> (Nothing, r))
@@ -268,6 +273,8 @@ acceptRelayed st ik c t = do
         Just (Right session) -> do
             let name = fromMaybe (shortFingerprint (scFingerprint c)) (scName c)
             sid <- addSessionFor (asConfig st) t session name (Just (fpBytes (scFingerprint c)))
+            -- As an inbound direct session (the listener's lcOnNewSession).
+            selectLast st
             emitStatus st ("Session #" ++ show sid ++ " with "
                 ++ shortFingerprint (scFingerprint c) ++ " (relayed)")
   where

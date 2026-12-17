@@ -234,3 +234,20 @@ func TestNetworkScriptNamesClientPorts(t *testing.T) {
 		t.Fatal("/run/tn is created after the first port name is written")
 	}
 }
+
+func TestReadRelayEntry(t *testing.T) {
+	key := strings.Repeat("a1", 32)
+	got, err := ReadRelayEntry("Relay entry: 10.77.1.10:7855#" + key + "\nPublic relay running\n")
+	if err != nil || got != "10.77.1.10:7855#"+key {
+		t.Fatalf("got %q, %v", got, err)
+	}
+	for _, bad := range []string{
+		"Relay entry: <host>:7855#" + key,
+		"Relay entry: 10.77.1.10:7855#" + key[:60],
+		"Relay entry: 10.77.1.10:7855#" + key + "ff",
+	} {
+		if _, err := ReadRelayEntry(bad); err == nil {
+			t.Fatalf("accepted %q", bad)
+		}
+	}
+}

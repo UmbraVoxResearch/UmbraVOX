@@ -122,6 +122,38 @@ var tnScenarios = map[string]tnScenario{
 		run:      tnDHT,
 		deadline: 40 * time.Minute,
 	},
+	// AT-07 (T04): b1 behind NAT B and c1 behind NAT C, no DHT. r1 on the
+	// routed LAN a is a public relay (`umbravox relay`). b1 and c1 use it
+	// (UMBRAVOX_RELAYS), pair through invitations, which name the relay
+	// (version 3), and b1 reaches c1 by fingerprint: c1's invitation
+	// address is behind NAT C, so only the relay carries the session. Then
+	// b1 restarts in Private mode and reaches c1 again, through the relay it
+	// keeps for c1, with no direct attempt.
+	"nat": {
+		topo: testnet.Topology{
+			LANs: []testnet.LAN{{Name: "a", Index: 1}, {Name: "b", Index: 2, NAT: true}, {Name: "c", Index: 3, NAT: true}},
+			Clients: []testnet.Client{
+				{Name: "r1", LAN: "a", Host: 10}, {Name: "b1", LAN: "b", Host: 10},
+				{Name: "c1", LAN: "c", Host: 10},
+			},
+		},
+		clients:  tnNATClient,
+		needApp:  true,
+		run:      tnNAT,
+		deadline: 40 * time.Minute,
+	},
+}
+
+// tnNATClient: r1 runs the public relay at boot; b1 and c1 are started by
+// the scenario once r1's entry is known.
+func tnNATClient(c testnet.Client) testnet.ClientOptions {
+	o := tnAppClient(c)
+	if c.Name == "r1" {
+		o.Args = []string{"relay", "--key-file", "/work/data/relay.key", "--host", tnClientAddr["r1"]}
+		return o
+	}
+	o.StartApp = false
+	return o
 }
 
 // tnDHTClient: every client runs the DHT; s1 as the bootstrap node, started
@@ -825,4 +857,89 @@ func tnLAN(r *tnRun) {
 		return
 	}
 	r.step("a1 drops a2 after the eviction time", r.browseShows("a1", a2addr, false, 60*time.Second))
+}
+
+// tnNAT is the AT-07 journey (see the scenario table).
+func tnNAT(r *tnRun) {
+	defer r.dumpScreens()
+	t, err := r.term("r1")
+	if !r.step("r1 terminal", err) {
+		return
+	}
+	var entry string
+	err = t.WaitFor("the relay entry", 90*time.Second, func(s string) bool {
+		e, e2 := testnet.ReadRelayEntry(s + "\n" + t.Screen.Raw())
+		entry = e
+		return e2 == nil
+	})
+	if !r.step("r1 shows its relay entry", err) {
+		return
+	}
+	if !r.step("the entry names r1's address and the relay port", tnExpectPrefix(entry, tnClientAddr["r1"]+":7855#")) {
+		return
+	}
+	// The NATs: no direct route between b1 and c1, both reach r1.
+	if !r.expectCtl(r.clients["b1"], "b1 cannot reach c1's address (NAT C)", "ping -c 2 -W 2 "+tnClientAddr["c1"]+" >/dev/null", 1, 30*time.Second) {
+		return
+	}
+	for _, n := range []string{"b1", "c1"} {
+		if !r.expectCtl(r.clients[n], n+" reaches the relay", "ping -c 2 -W 2 "+tnClientAddr["r1"]+" >/dev/null", 0, 30*time.Second) {
+			return
+		}
+	}
+	relays := "export UMBRAVOX_RELAYS=" + entry
+	for _, n := range []string{"b1", "c1"} {
+		if !r.expectCtl(r.clients[n], n+" starts the client with the relay", relays+"\napp_start", 0, 30*time.Second) {
+			return
+		}
+		if !r.launch(n) {
+			return
+		}
+	}
+	fps := map[string]string{}
+	for _, n := range []string{"b1", "c1"} {
+		fp, ok := r.fingerprint(n)
+		if !ok {
+			return
+		}
+		fps[n] = fp
+	}
+	if !r.pairUp("b1", "c1", fps) {
+		return
+	}
+	if !r.relayChat("b1", "c1", fps["c1"], "fast") {
+		return
+	}
+	// Private: b1 restarts with UMBRAVOX_REACH=private; it may reach c1 only
+	// through a relay it keeps for c1 (from c1's invitation or relay notice).
+	if !r.restartApp("b1", relays+"\nexport UMBRAVOX_REACH=private") {
+		return
+	}
+	r.relayChat("b1", "c1", fps["c1"], "private")
+}
+
+// relayChat: from connects to to by fingerprint and must be connected
+// through a relay; then text goes both ways.
+func (r *tnRun) relayChat(from, to, fp, tag string) bool {
+	tf, tt := r.terms[from], r.terms[to]
+	if !r.step(tag+": "+from+" opens the connect prompt", tf.Type(testnet.KeyCtrlN, "2")) {
+		return false
+	}
+	if !r.step(tag+": "+from+" connects to "+to+" by fingerprint", tf.Prompt("host[:port]", fp)) {
+		return false
+	}
+	// The direct attempt at c1's invitation address times out first.
+	if !r.step(tag+": "+from+" is connected to "+to+" through the relay", tf.WaitText("via relay", 180*time.Second)) {
+		return false
+	}
+	if !r.step(tag+": "+from+" sends text", tnSay(tf, tag+" hello from "+from)) {
+		return false
+	}
+	if !r.step(tag+": "+to+" receives "+from+"'s text", tt.WaitText(tag+" hello from "+from, 30*time.Second)) {
+		return false
+	}
+	if !r.step(tag+": "+to+" replies", tnSay(tt, tag+" reply from "+to)) {
+		return false
+	}
+	return r.step(tag+": "+from+" receives "+to+"'s reply", tf.WaitText(tag+" reply from "+to, 30*time.Second))
 }

@@ -23,12 +23,12 @@ import Test.TUI.Sim.Util (mkTestConfig)
 import UmbraVox.Crypto.KeyStore
     ( openKeyStore, saveIdentityKeyAt, loadIdentityKeyAt )
 import UmbraVox.App.Startup (resolveIdentityAt)
-import UmbraVox.Chat.Session (sendChatMessage)
+import UmbraVox.Chat.Session (recvChatMessage, sendChatMessage)
 import UmbraVox.Crypto.SecureBytes (toByteString)
 import UmbraVox.Crypto.Signal.X3DH
     ( IdentityKey(..), generateIdentityKey )
 import UmbraVox.Network.Transport.Loopback (newLoopbackPair)
-import UmbraVox.Network.TransportClass (AnyTransport(..), anySend, anyClose)
+import UmbraVox.Network.TransportClass (AnyTransport(..), anyClose, anyRecv, anySend)
 import UmbraVox.Protocol.CBOR (encodeMessage)
 import UmbraVox.Storage.Anthony
     ( AnthonyDB, closeDB, openDB
@@ -38,7 +38,7 @@ import UmbraVox.Storage.Anthony
     , saveTrustedKey, loadTrustedKeys, removeTrustedKey
     )
 import UmbraVox.TUI.Actions.Session (addSession)
-import UmbraVox.TUI.Handshake (genIdentity, handshakeInitiator, handshakeResponder)
+import UmbraVox.TUI.Handshake (genIdentity, getW32BE, handshakeInitiator, handshakeResponder)
 import UmbraVox.TUI.Types (AppConfig(..))
 
 runTests :: IO Bool
@@ -183,7 +183,15 @@ testInboundMessagesPersistToAnthony = withDB "umbravox-recovery-inbound.db" $ \d
     bobSession <- takeMVar bobResult
 
     sid <- addSession cfg aliceHandle aliceSession "Bob"
-    sendRes <- sendChatMessage bobSession (BS.replicate 32 0) (BC.pack "persisted inbound") 0
+    -- The responder can send only after the initiator's first message: the
+    -- session start addSession sends (finding 2026-12-17, the WireGuard rule).
+    lenBs <- anyRecv bobHandle 4
+    startFrame <- anyRecv bobHandle (fromIntegral (getW32BE lenBs))
+    started <- recvChatMessage bobSession Nothing startFrame
+    let bobSession1 = case started of
+            Right (Just (s, _, _)) -> s
+            _ -> error "Recovery: the session start did not decrypt"
+    sendRes <- sendChatMessage bobSession1 (BS.replicate 32 0) (BC.pack "persisted inbound") 0
     let (_, wire) = case sendRes of
                         Right r -> r
                         Left _  -> error "Recovery: sendChatMessage returned Left (unexpected)"

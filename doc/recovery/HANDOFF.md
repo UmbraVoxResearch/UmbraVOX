@@ -280,8 +280,14 @@ In progress:
    2026-12-17: a concurrent draw put a second state in, and the holder's
    put-back waited for another draw). Fixed; recorded in TODO and the
    CHANGELOG. The `live-relay` suite gained 40 relayed PQXDH handshakes.
-   Next: the test-network relay scenarios and the testnet `nat` scenario
-   (AT-07).
+   The testnet `nat` scenario (AT-07) is written (`TESTNET.md`), not run:
+   it needs the test-network image (item 2 above). A contact change now
+   nudges the relay runtime to park at once (it waited up to 60 s), and a
+   relayed inbound session is selected like a direct one. Full `./uv test`
+   of 890ef8a6: 12 of 13 shards passed; `recovery` failed because
+   `hardening-recovery` let the responder send first (the refusal works);
+   the test now reads the session start first and the shard's five suites
+   pass. A full run of the following commit is next.
 
 Owner only (list them, never do them):
 

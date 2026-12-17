@@ -211,7 +211,8 @@ Before the MVP (R3):
        [ ] noted, not changed: a typed host:port connect runs the unpinned handshake
            (the "address fallback" of SECURE-MVP.md); its session is not tied to a
            contact. Whether the MVP keeps it unpinned is to be decided with AT-06
-       [ ] scenarios nat (AT-07), journeys (AT-16); dht with five or more nodes and a
+       [ ] scenario nat (AT-07) written 2026-12-17 (relay node, two NATed clients,
+           Fast then Private), not run; journeys (AT-16); dht with five or more nodes and a
            late joiner; manual's refused-identity case; lan from a launch with discovery
            never on; the strict MVP build as the clients' bundle; installed package later
        [x] AT-13: dht-adversarial testEclipseResistedByHonestPath (one lying neighbour
@@ -304,8 +305,12 @@ Before the MVP (R3):
            temporary trace). Not secrecy: every state seeded from OS entropy, each taken and
            put back once. Fixed: one filling under its own lock (Crypto/Random.hs).
            Verified: random (testConcurrentDraws), relay-runtime x40. Review open
-       [ ] testnet: relay scenarios (two NATed clients via a WAN relay; no id; flood;
-           no outbound connection from the relay); a budget spent over several frames
+       [x] a contact added, verified or removed nudges the relay runtime (it parked
+           only at its next 60 s round); a relayed inbound session is selected like a
+           direct one. Verified: relay-runtime testNudge
+       [ ] testnet: relay scenarios (two NATed clients via a WAN relay: the nat scenario,
+           written, not run; no id; flood; no outbound connection from the relay); a
+           budget spent over several frames
 After the MVP (R3.1), each with its full acceptance and review:
   [ ] M45.1 S1 live verified groups: T05 decision, MVP-GRP-01 (normative group state
        machine, reviewed), MVP-GRP-02 (authorized live groups, rekey, removal), group

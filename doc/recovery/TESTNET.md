@@ -1,9 +1,9 @@
 # Integration test network (MVP-09)
 
-Status (2026-12-16): the image definition (`nix/vm-testnet.nix`), the
+Status (2026-12-17): the image definition (`nix/vm-testnet.nix`), the
 build command (`./uv vm build-testnet-image`) and the harness with the
-scenarios `net-smoke`, `manual` (AT-06), `lan` (AT-05) and `dht` (AT-13)
-are written.  The
+scenarios `net-smoke`, `manual` (AT-06), `lan` (AT-05), `dht` (AT-13) and
+`nat` (AT-07, written 2026-12-17) are written.  The
 Go unit tests of the harness pass (`tools/pkg/testnet`).  The image has not been built and
 nothing has run in a VM yet.  The published builder seed
 (`seed-2026.12.05`) refuses the new build target, so the image needs a seed
@@ -135,7 +135,7 @@ the client.
 | `manual` | AT-06 | written: two clients on one LAN exchange invitations, verify each other's full fingerprint and connect by fingerprint through the invitation's endpoint, with the DHT and the rendezvous service off; text both ways. Still to add: a different identity at a pinned endpoint is refused (covered on loopback by `hardening-tcp`) |
 | `lan` | AT-05 | written: two clients on LAN a list each other in Browse (`[mDNS]`, the other's address); the network VM counts a2's mDNS packets on its bridge port (nftables, a positive control first); a2 turns mDNS off in Settings, after which no mDNS packet from a2 is counted in 40 s and a1's list drops a2 after the eviction time. Still to add: a client whose discovery was never on sends nothing from launch (the strict build) |
 | `dht` | AT-13 | written: a bootstrap node `s1` (`UMBRAVOX_DHT_BOOTSTRAP_NODE=1`) on LAN a shows its entry, and the same entry after a restart (its key is in the identity store); the harness publishes it in the TXT record; `u1` (LAN d) and `u2` (LAN e) bootstrap from DNS, pair up, then `u1` moves to a new address and restarts (churn): `u2` reaches it by fingerprint only through its DHT presence record, the invitation's address being gone; text both ways. Still to add: five or more nodes, a node joining late |
-| `nat` | AT-07 | clients behind NAT B and NAT C connect through the DHT presence and the relay path |
+| `nat` | AT-07 | written: `r1` on the routed LAN a runs `umbravox relay` and prints its entry; `b1` behind NAT B and `c1` behind NAT C (no DHT) start with `UMBRAVOX_RELAYS` set to it, after the harness checks that `b1` cannot reach `c1`'s address and both reach `r1`; they pair through invitations, which name the relay (version 3); `b1` reaches `c1` by fingerprint, connected "via relay" (the direct attempt at `c1`'s invitation address fails behind NAT C); text both ways; then `b1` restarts in Private mode (`UMBRAVOX_REACH=private`) and reaches `c1` again through the relay it keeps for it. Still to add: the DHT presence path to the relay (Fast mode with the DHT on) |
 | `journeys` | AT-16 | the register's journey matrix on the same network |
 
 ## Open items

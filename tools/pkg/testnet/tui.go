@@ -100,6 +100,18 @@ func ReadBootstrapEntry(text string) (string, error) {
 	return m[1], nil
 }
 
+var relayEntry = regexp.MustCompile(`Relay entry: ([0-9.]+:[0-9]+#[0-9a-f]{64})\b`)
+
+// ReadRelayEntry returns the entry a public relay node prints at start
+// ("Relay entry: host:port#key"); a placeholder host is not an entry.
+func ReadRelayEntry(text string) (string, error) {
+	m := relayEntry.FindStringSubmatch(text)
+	if m == nil {
+		return "", fmt.Errorf("no relay entry")
+	}
+	return m[1], nil
+}
+
 var groupRun = regexp.MustCompile(`[0-9a-f]{4}(?::[0-9a-f]{4})+`)
 
 // ReadFingerprint returns the full fingerprint the identity panel shows

@@ -152,7 +152,8 @@ data AppConfig = AppConfig
     , cfgContactRelay        :: IORef (Maybe (RelayService, RelayEntry))
     , cfgRelayOffers         :: IORef (Map ByteString RelayEntry)
     , cfgRelayParked         :: IORef (Map (ByteString, ByteString) ThreadId)
-    , cfgRelayThread         :: IORef (Maybe ThreadId)
+    , cfgRelayThread         :: IORef (Maybe (ThreadId, MVar ()))
+      -- ^ the relay runtime's reconcile loop and its nudge (reconcile now)
     , cfgReachMode           :: IORef ReachMode
     , cfgContactRelays       :: IORef (Map ByteString [RelayEntry])
       -- ^ Relays each contact waits at, by full fingerprint bytes, from
