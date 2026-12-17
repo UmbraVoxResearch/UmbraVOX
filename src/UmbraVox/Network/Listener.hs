@@ -32,9 +32,10 @@ import qualified Data.Set as Set
 import Data.List (intercalate, stripPrefix)
 import Data.Word (Word8, Word64)
 import System.IO.Error (isUserError, ioeGetErrorString)
+import System.Timeout (timeout)
 
 import UmbraVox.App.Config (AppConfig(..), ConnectionMode(..), ReachMode(..), SessionId)
-import UmbraVox.App.Defaults (maxInboundConnections)
+import UmbraVox.App.Defaults (inboundHandshakeTimeoutUs, maxInboundConnections)
 import UmbraVox.App.RuntimeLog (logEvent)
 import UmbraVox.App.State (CoreState(..))
 import UmbraVox.BuildProfile (buildSupportsPeerExchange)
@@ -266,15 +267,36 @@ acceptLoopCore cs cbs ik port connCount ipCount listener = do
                     flip finally (atomically (modifyTVar' connCount (subtract 1))
                                   >> decIpCount ipCount peerHost) $ do
                         peerRef <- newIORef Nothing
-                        session <- handshakeResponder at ik
-                            (\k -> writeIORef peerRef (Just k) >> trustCheck k)
-                        let info = anyInfo at
-                            peerLabel = if null info then "peer:" ++ show port else info
-                        mFp <- sessionPeer cfg peerRef
-                        sid <- lcAddSession cbs cfg at session peerLabel mFp
-                        tryPEXExchange cfg at
-                        lcOnNewSession cbs
-                        lcOnStatus cbs ("Session #" ++ show sid)
+                        -- Finding:      (expert review 2026-12-17, T1/P3) the
+                        --               inbound handshake had no time limit.
+                        -- Vulnerability: a peer that connects and never speaks
+                        --               held its slot for ever; about 13
+                        --               addresses (5 each, 64 in all) shut out
+                        --               every inbound peer, contacts included.
+                        -- Fix:          the whole handshake is bounded by
+                        --               inboundHandshakeTimeoutUs; on expiry
+                        --               the connection is closed and its slot
+                        --               freed (the finally below).
+                        -- Verified:     Hardening/TCP testSilentPeersReleased:
+                        --               five silent connections fill the
+                        --               per-address limit, and a real peer
+                        --               connects once the bound has passed.
+                        mSession <- timeout inboundHandshakeTimeoutUs $
+                            handshakeResponder at ik
+                                (\k -> writeIORef peerRef (Just k) >> trustCheck k)
+                        case mSession of
+                            Nothing -> do
+                                logEvent cfg "listener.handshake_timeout"
+                                    [("port", show port), ("ip", peerHost)]
+                                anyClose at
+                            Just session -> do
+                                let info = anyInfo at
+                                    peerLabel = if null info then "peer:" ++ show port else info
+                                mFp <- sessionPeer cfg peerRef
+                                sid <- lcAddSession cbs cfg at session peerLabel mFp
+                                tryPEXExchange cfg at
+                                lcOnNewSession cbs
+                                lcOnStatus cbs ("Session #" ++ show sid)
         acceptLoopCore cs cbs ik port connCount ipCount listener
 
 -- | The pinned contact an inbound session is with, by the X25519 identity

@@ -434,3 +434,190 @@ silently changes mDNS and PEX, and Chaste also turns storage off
 | P2 (b): a static binding certificate `Sig_Ed("UmbraVOX-IdBind-v1" || Ed || X)` inside the encrypted initiator message, plus a version byte | the responder never learns the initiator's Ed25519 key, so it cannot show a request's fingerprint or block by fingerprint | the responder knows the full fingerprint before any PQXDH work (cheaper refusals, blocking by fingerprint); deniable; no extra round trip; removes W5's "waiting for proof" state; a version byte allows future changes | wire format change (encrypted identity grows from 48 to 144 bytes); touches the handshake on both sides | a certificate is replayable, which is harmless only because the handshake also proves the X25519 secret; this reasoning needs the independent review |
 | Alternative to P2: the identity-proof control payload after the handshake (current design W2) | same as P2 | no change to the handshake itself | a signature over the session transcript is not deniable (a publicly checkable proof that A took part); one more message; the full PQXDH work is done for every unknown peer before the policy can decide | must add a role label, the peer's fingerprint and the extended transcript, or it can be misbound |
 | P7: domain strings in the prekey signatures | the prekey signatures have none | the new certificate can never collide with them | one more format change | low |
+
+## Second review: discovery attached to the profiles, "Ambivalent" (2026-12-17)
+
+The owner asked whether network discovery should be attached to the
+profiles, and proposed that a profile whose base settings were changed be
+called **Ambivalent**. Three read-only AI reviews: usable security, privacy
+and threat model, architecture.
+
+### Checked in the code
+
+- **Finding (checked): the strict build reaches the accept-all modes from
+  the TUI.**
+  - `PluginConnectionModeSelection` is on unless `CHASTE_BUILD`
+    (`BuildProfile.hs`), so `cycleConnectionMode` steps through Swing and
+    Promiscuous in the `mvp-profile` build.
+  - `validateMVPConfig` (`App/MVPGate.hs`) is called only by the headless
+    runtime (`Runtime/Headless.hs`), never by the TUI.
+- Nothing saves the connection mode, Fast/Private, mDNS or PEX today.
+  Fast/Private comes from `UMBRAVOX_REACH` only. So there are no saved
+  modes to migrate.
+- mDNS and PEX have two records each: the flags `cfgMDNSEnabled` and
+  `cfgPEXEnabled`, which the mode switch writes, and the set
+  `cfgDiscoverySources`, which the Discovery tab toggles without starting
+  or stopping the workers. The two can disagree.
+- Cycling the mode under Private sets the mDNS flag on although the worker
+  does not run, so Settings shows mDNS ON when it is not.
+- Switching back to Fast restores none of what Private turned off.
+- Chaste closes the database and turns auto-save off; leaving Chaste
+  restores neither.
+- Every step of the cycle disconnects every session.
+- `startMDNS` announces and browses together; they cannot be switched
+  separately.
+- `Chat/API.hs` exposes `show mode`, so renaming modes changes the API's
+  strings.
+- No test covers `cycleConnectionMode` or
+  `applyConnectionModeSideEffects`.
+
+### Usable security
+
+- Presets are the right idea only on one scale, from less exposed to more
+  convenient, like Tor Browser's security levels or Firefox's
+  Standard/Strict/Custom.
+- USABLE-MVP §3 still binds them: publishing, lookups and relaying are
+  separate consents, off by default, and nothing widens silently. So a
+  profile may fix things off, and never turns anything on without asking.
+- On "Ambivalent":
+  - The word means "undecided", and may be read as "the app is unsure
+    about my security".
+  - It must never replace the profile's name: "Chaste · Ambivalent: LAN
+    announce on".
+  - Modified is computed by comparing with the profile's fixed values,
+    never stored as a flag.
+  - "Reset to Chaste" sits next to the label.
+  - Plainer alternatives: "Chaste (modified)" or "Chaste*".
+- On switching:
+  - A picker replaces the cycling key. It shows the changes before
+    applying, with [Apply] / [Cancel].
+  - A switch never disconnects contacts and never touches storage.
+  - Widening (announce, publish, Promiscuous) needs a confirmation naming
+    it; narrowing applies at once with a status line.
+- Under Private, the hidden settings show "off (Private)"; they are not
+  modifications, and are restored on Fast.
+
+### Architecture
+
+- Model:
+  - a preset fixes the inbound policy and default discovery;
+  - user overrides cover discovery only, never the policy;
+  - the effective settings are build, then reach, then override, then
+    preset;
+  - Ambivalent is computed from what the user chose (the overrides that
+    differ from the preset), not from the effective settings. Otherwise
+    Private or the strict build would make every profile Ambivalent.
+- The policy cannot be overridden: a Chaste that accepts requests is a
+  Selective, and calling it Chaste would be a false security label.
+- Relays stay with Fast/Private, and storage stays its own setting.
+- Saved in the encrypted identity store (one preset byte and an override
+  mask, next payload version). In the strict build, an unknown value or
+  Promiscuous refuses to start (exit 2, as `UMBRAVOX_REACH` does). The
+  profile is applied before the listener starts.
+- One pure `effective` function plus a `reconcile old new` step that starts
+  and stops workers from the difference. It replaces the per-mode side
+  effects, and only sessions the new policy would refuse are closed.
+- Tests:
+  - a property over every build × reach × preset × override (strict: never
+    accept-all and never PEX; Private: never mDNS, PEX or DHT; the policy
+    always the preset's);
+  - Ambivalent if and only if the normalised overrides are not empty;
+  - the encoding round trip;
+  - the workers match the effective settings after `reconcile`;
+  - the strict TUI refuses Promiscuous.
+- The reviewer's view: independent switches are simpler. If presets carry
+  discovery, use the model above.
+
+### Privacy and threat model
+
+- **What each feature leaks:**
+  - mDNS announce: presence on the LAN, IP, MAC, port, online times.
+  - mDNS browse: nearly nothing, but today it cannot run without
+    announcing.
+  - PEX: the IP, port and last-seen time of your peers (contact locations,
+    the social graph). It also takes in addresses an attacker chooses
+    (Sybil, eclipse).
+  - DHT publish: IP, timing and roughly the number of contacts.
+  - DHT lookup: your IP tied to a contact's epoch key.
+  - Direct inbound: your identity keys and when you are online, to anyone
+    who connects.
+  - Relays: the operator sees your IP, your peers and your traffic volume.
+  - Storage: a local risk only.
+- **A profile is a ceiling, never a switch that turns things on:**
+  - Chaste: mDNS announce and PEX refused; the rest opt-in.
+  - Selective: announce opt-in with a warning; PEX refused in the strict
+    build.
+  - Promiscuous (development): all opt-in.
+  - Private overrides all of them.
+- **Rules:**
+  - C1: Private: no mDNS, PEX, DHT or direct connections, checked as one
+    rule on every change.
+  - C2: Chaste refuses mDNS announce and PEX.
+  - C3: PEX never involves requests or unverified contacts, and is never in
+    the strict build.
+  - C4: presence capabilities and relay slots are for verified contacts
+    only.
+  - C5: Selective plus Private means no requests can arrive, with a
+    warning.
+  - C6: changing profile never turns a feature on.
+- **Ambivalent** may hold anything the base profile allows, within C1–C4.
+  Going beyond the base means choosing a more open profile, or a refusal.
+- **Findings:**
+  - F1 (high, checked): as above, the strict TUI reaches Swing and
+    Promiscuous.
+  - F2 (high, checked): choosing Swing, Promiscuous or Selective silently
+    turns mDNS on (`TUI/RuntimeSettings.hs`), although the strict build
+    starts with it off.
+  - F3 (medium-high, reported): the mDNS record uses a temporary ID
+    (`Network/MDNS.hs`). That is undone because the responder sends its
+    identity bundle before reading anything, so any LAN host can link the
+    device to its long-term identity.
+  - F4 (medium, reported): `runMDNS` always forks the announce loop.
+  - F5 (low): the false mDNS flag under Private, as above.
+  - F6 (medium, reported): each PEX entry carries a peer's IP, port and
+    last-seen time.
+  - F7 (medium, inferred): DHT publishing, one record per contact from one
+    IP, shows the number of contacts and timing until Dandelion++ (MVP2)
+    or padding.
+- The strict build must enforce, whatever the profile:
+  - no Swing or Promiscuous;
+  - PEX compiled out;
+  - discovery off at start and turned on only by the user;
+  - C1–C4;
+  - `mvpConfigViolations` checked again after every settings change;
+  - T1 in before mDNS announce can be turned on.
+
+### Decision tables D, E and F (for the owner, 2026-12-17)
+
+**D. Per profile, a ceiling.** "Opt-in" means off until the user turns it
+on, and is not a modification. "Refused" means the profile keeps it off.
+
+| Feature | Chaste | Selective (default) | Promiscuous (development) | Private (overrides all) |
+|---|---|---|---|---|
+| mDNS announce | refused | opt-in, warned | opt-in | off |
+| mDNS browse | opt-in | opt-in | opt-in | off |
+| PEX | refused | refused in the strict build | opt-in | off |
+| DHT publish | opt-in | opt-in | opt-in | off |
+| DHT lookup | opt-in | opt-in | opt-in | off |
+| Direct inbound | contacts only | contacts + requests | everyone | off |
+| Relays | verified contacts | verified contacts | verified contacts | the only path |
+| Storage | own setting | own setting | own setting | unchanged |
+
+**E. Ambivalent.**
+- What makes a profile Ambivalent: the user changed a setting the profile
+  leaves open. This is computed against the profile, never stored. Limits
+  imposed by Private or by the build do not count.
+- Shown next to the name, never instead of it: "Chaste · Ambivalent: DHT
+  publish on", with "Reset to Chaste".
+- An Ambivalent profile never goes beyond its profile; going beyond means
+  choosing a more open one.
+- Plainer alternatives: "modified" or "*".
+- Switching profile goes through a picker that lists the changes first.
+  Widening asks for confirmation. Contacts stay connected and storage is
+  never touched.
+
+**F. How to attach discovery.**
+1. A profile turns features on (today): it breaks "no silent widening".
+2. A profile is a ceiling, and the switches stay separate. Recommended by
+   the usable-security and privacy reviews.
+3. Independent switches only. The architecture review's preference.

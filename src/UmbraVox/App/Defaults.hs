@@ -14,6 +14,7 @@ module UmbraVox.App.Defaults
     , defaultPorts
     , defaultDHTPort
     , maxInboundConnections
+    , inboundHandshakeTimeoutUs
       -- * Framing
     , maxFrameSize
       -- * Connection timeouts
@@ -67,6 +68,14 @@ defaultPorts = [7853, 7854, 7855, 9999, 7856, 7857, 7858, 7859, 7860]
 -- Connections beyond this limit are rejected before any authentication work.
 maxInboundConnections :: Int
 maxInboundConnections = 64
+
+-- | Bound on an inbound handshake, from accept to the confirmed session.
+-- Finding (expert review 2026-12-17, T1/P3): without it a peer that
+-- connects and never speaks holds its connection slot for ever, and a few
+-- addresses can fill every slot.  The relay path has its own bound
+-- ('UmbraVox.TUI.RuntimeRelay.relayHandshakeTimeoutUs').
+inboundHandshakeTimeoutUs :: Int
+inboundHandshakeTimeoutUs = 15 * 1000000
 
 ------------------------------------------------------------------------
 -- Framing

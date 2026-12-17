@@ -294,9 +294,14 @@ In progress:
    model), recorded in that doc with three checked findings in today's code:
    no inbound handshake time limit (T1), Selective's key-change check never
    fires (T3), the Ed25519 half of an identity is not bound by the handshake
-   (P1). Owner deciding from "Decision tables" A (the three modes under the
-   kept names), B (discovery) and C (the handshake binding). Next: those
-   decisions, then W1–W9 as amended.
+   (P1). T1 fixed: the inbound handshake is bounded at 15 s
+   (`inboundHandshakeTimeoutUs`, test `testSilentPeersReleased`; VM run: build
+   0 warnings, hardening-tcp 12/12 three times, reach-mode, relay-runtime,
+   live-relay, app-startup, hardening-recovery, ratchet-start passed). A second
+   review (discovery attached to the profiles, the owner's "Ambivalent" for
+   a modified profile) found the strict TUI can reach Swing/Promiscuous and
+   that mode switches silently turn mDNS on. Owner deciding from tables
+   A, C, D, E and F (that doc). Next: those decisions, then W1–W9 as amended.
 
 Owner only (list them, never do them):
 

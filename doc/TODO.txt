@@ -219,11 +219,22 @@ Before the MVP (R3):
            W8 upgrade and key change, W9 tests. Q2 decided (first held message as
            plain text); Q1 (modes) and the handshake binding open, after the
            expert review (UNVERIFIED-CONTACTS.md "Expert review", "Decision tables")
-       [ ] finding (expert review 2026-12-17, checked in the code): the inbound
-           handshake has no time limit (Network/Listener.hs forks handshakeResponder
+       [x] finding (expert review 2026-12-17, checked in the code): the inbound
+           handshake had no time limit (Network/Listener.hs forked handshakeResponder
            with no timeout); about 13 addresses holding half-open connections shut
-           out every inbound peer, contacts included. To fix: a 10-15 s bound and a
-           separate pool for unknown peers (T1/P3)
+           out every inbound peer, contacts included. Fixed: the whole handshake is
+           bounded by inboundHandshakeTimeoutUs (15 s), the connection closed and its
+           slot freed; Hardening/TCP testSilentPeersReleased
+       [ ] T1/P3 rest: a separate smaller pool for unknown peers, counting per IPv6
+           /64, a limit on new connections per prefix per minute (with W5)
+       [ ] finding (checked, second review 2026-12-17): the strict mvp-profile TUI
+           cycles into Swing and Promiscuous (PluginConnectionModeSelection is off only
+           in chaste-build), and validateMVPConfig runs only in the headless runtime
+       [ ] finding (checked): choosing Swing, Promiscuous or Selective silently turns
+           mDNS on (applyConnectionModeSideEffects); Chaste turns storage off and
+           leaving it restores nothing; every cycle step disconnects every session;
+           mDNS/PEX have two records (cfgMDNSEnabled/cfgPEXEnabled and
+           cfgDiscoverySources) that can disagree
        [ ] finding (checked): legacy Selective's key-change check keys on the peer's
            source port, so it never fires; Selective accepts any key (T3/P4)
        [ ] finding (checked): the PQXDH handshake binds only the X25519 identity

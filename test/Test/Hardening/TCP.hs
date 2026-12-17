@@ -41,6 +41,8 @@ import System.FilePath ((</>))
 import Test.Util (assertEq, getProjectTmpDir, strToBS)
 import UmbraVox.Network.TransportClass (anyClose)
 import UmbraVox.TUI.Actions.Session (sendCurrentMessage)
+import UmbraVox.App.Defaults (inboundHandshakeTimeoutUs)
+import qualified UmbraVox.Network.Transport as TCP
 import UmbraVox.TUI.Handshake (genIdentity)
 import UmbraVox.TUI.Input (handleDialog, handleNewConnDlg)
 import UmbraVox.TUI.RuntimeNetwork (acceptLoopTUI, startListenerIfNeeded)
@@ -64,6 +66,7 @@ runTests = do
         , testTUIContactInvitationEndpoints
         , testTCPReconnectWithStableIdentities
         , testTCPLargePayload
+        , testSilentPeersReleased
         ]
     let passed = length (filter id results)
         total = length results
@@ -752,3 +755,41 @@ addVerified st ik fp endpoint = do
         _ -> do
             putStrLn ("  FAIL: add/verify contact: " ++ show (eAdd, eVer))
             pure False
+
+-- | Finding T1/P3 (2026-12-17): a peer that connects and never speaks must
+-- not hold its slot for ever.  Five silent connections fill the per-address
+-- limit, so a real peer from the same address is refused; once the
+-- handshake bound has passed, the slots are free and it connects.
+testSilentPeersReleased :: IO Bool
+testSilentPeersReleased = do
+    alice <- mkTestState
+    bob <- mkTestState
+    aliceIk <- genIdentity
+    bobIk <- genIdentity
+    writeIORef (cfgIdentity (asConfig alice)) (Just aliceIk)
+    writeIORef (cfgIdentity (asConfig bob)) (Just bobIk)
+    let port = 19418
+    listenerTid <- forkIO (acceptLoopTUI bob bobIk port)
+    silentRef <- newIORef []
+    let cleanup = do
+            readIORef silentRef >>= mapM_ (\t -> TCP.close t `catch` ignoreError)
+            cleanupSessions alice
+            cleanupSessions bob
+            killThread listenerTid `catch` ignoreError
+            threadDelay 50000
+        connectAlice = do
+            writeIORef (asDialogMode alice) (Just DlgNewConn)
+            handleNewConnDlg alice (KeyChar '2')
+            feedPrompt alice ("127.0.0.1:" ++ show port)
+    (`finally` cleanup) $ do
+        threadDelay 100000
+        silent <- mapM (const (TCP.connect "127.0.0.1" port)) [1 .. 5 :: Int]
+        writeIORef silentRef silent
+        threadDelay 500000
+        connectAlice
+        early <- waitForSessionCount bob 1 3000
+        threadDelay (inboundHandshakeTimeoutUs + 2000000)
+        connectAlice
+        late <- waitForSessionCount bob 1 10000
+        assertEq "silent peers hold their slots only for the handshake bound"
+            (False, True) (early, late)
