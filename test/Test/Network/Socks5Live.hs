@@ -13,6 +13,7 @@ module Test.Network.Socks5Live (runTests) where
 
 import Control.Concurrent (forkIO, threadDelay, killThread)
 import Control.Exception (SomeException, bracket, catch, try)
+import Control.Monad (void)
 import qualified Data.ByteString as BS
 import qualified Network.Socket as NS
 import qualified Network.Socket.ByteString as NSB
@@ -59,7 +60,10 @@ withMicrosocks :: Int -> IO a -> IO a
 withMicrosocks port action = do
     (_, _, _, ph) <- createProcess (proc "microsocks" ["-p", show port])
     threadDelay 200000  -- 200ms for microsocks to bind
-    action `finally_` terminateProcess ph
+    -- Wait for the proxy to exit: the next test binds the same port, and a
+    -- proxy still closing made it fail with "Address already in use"
+    -- (finding 2026-12-17, full ./uv test).
+    action `finally_` (terminateProcess ph >> void (waitForProcess ph))
   where
     finally_ act cleanup = do
         r <- act `catch` \(e :: SomeException) -> cleanup >> ioError (userError (show e))
