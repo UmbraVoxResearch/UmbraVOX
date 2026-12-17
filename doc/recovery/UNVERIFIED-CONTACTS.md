@@ -111,7 +111,7 @@ MVP). Not implemented yet; work items W1–W9 below, also in TODO M45.3.
 |---|---|---|---|---|---|
 | Swing | accepted automatically | accepted | not detected | mDNS on, PEX manual | accepts anyone |
 | Promiscuous | accepted automatically | accepted | not detected | mDNS on, PEX off | accepts anyone |
-| Selective (strict-build default) | accepted automatically on first contact from an address | accepted at the same address | refused for that address, remembered in memory only (lost on restart) | mDNS on, PEX off | breaks "no automatic acceptance"; its comment promises "fingerprint confirmation" that the code never does (stale claim, `App/Config.hs`) |
+| Selective (strict-build default) | accepted automatically | accepted | never detected: the check is keyed on the peer's source port, new on every connection (T3 below) | mDNS on, PEX off | accepts anyone in practice; breaks "no automatic acceptance"; its comment promises "fingerprint confirmation" that the code never does (stale claim, `App/Config.hs`) |
 | Chaste | refused silently unless the key is in the legacy trust table | legacy table only | n/a | mDNS off, PEX off, persistence off | invitation contacts are never in that table, so they cannot connect in |
 
 The modes mix three concerns: the inbound policy, discovery (now Fast/Private
@@ -130,3 +130,307 @@ and the discovery toggles) and storage.
 - **Q2 (decided 2026-12-17).** The request dialog shows the first held
   message as plain text (never rich, no files), like Signal's message
   requests; the rest only after accepting.
+
+## Expert review (requested by the owner, 2026-12-17)
+
+Three read-only reviews of this design: protocol, usable security, and
+threat model and abuse. AI reviews, not the independent review of WP-15 /
+MVP-11. Each suggestion is a proposal until the owner adopts it.
+
+### Usable security
+
+Seen in the code:
+- One key (`c`, `TUI/Input.hs`) cycles all four modes, including the two
+  that accept everyone. Each step disconnects every session, and Chaste
+  also turns persistence off (`TUI/RuntimeSettings.hs` `cycleConnectionMode`).
+- "Verify contact" (`TUI/RuntimeCommand.hs` `verifyContactByFingerprint`)
+  only confirms a fingerprint that is already pinned. After a key change,
+  the only way back is to remove the contact and add it again.
+- The identity panel (`TUI/Render.hs`) shows four values to compare: the
+  fingerprint, the safety number, its QR code, and separate X25519 and
+  Ed25519 fingerprints.
+- The status tag of a local session is a lock glyph (`App/Types.hs`).
+
+Suggestions (U = usable security):
+- **U1 (must): one value to compare.** Verify with the safety number and
+  its QR code only; the per-key fingerprints go under Advanced. Verifying
+  asks "They match / They don't match" instead of a paste box, because the
+  user can paste the number from the request itself and verify the app
+  against itself. Proposed wording: "Compare this number with Alice in
+  person or on a call. Do not use a number sent in this chat."
+- **U2 (must): trust shown as a mark and a word, never colour alone.**
+  - Contact list: `✓` verified, `?` not verified, `!` key changed.
+  - Blocked contacts are listed under Settings.
+  - "Requests (n)" is a pinned top line.
+  - Session border: "NOT VERIFIED · v to verify", next to the path label.
+  - Headers say "Encrypted. Identity not verified.", because users read
+    "unverified" as "unencrypted".
+  - Red is kept for key changes only.
+  - No modal for unverified contacts.
+  - The lock glyph of local sessions is replaced.
+- **U3 (must): close the "pose as a contact" hole.** W5 matches contacts by
+  key, so an existing contact with a new key arrives as an ordinary
+  request. Accepting it would bypass W8. So the request dialog compares the
+  claimed name and the source address with existing contacts and warns
+  ("Not your contact Alice: Alice's key is different …"). An accepted
+  request never takes an existing contact's name.
+- **U4 (must): the request dialog.**
+  - Title "Message request".
+  - The name the sender chose, labelled as such.
+  - The address, with "the address does not prove identity".
+  - The full fingerprint.
+  - The first message in its own box, labelled as unverified plain text,
+    control characters removed, a few lines at most.
+  - Actions [A]ccept, [B]lock, [L]ater. Enter does nothing and Esc means
+    Later. Block confirms once.
+  - Accepting asks for a name the user chooses; the sender's name is not
+    the default.
+- **U5 (must): "ignore" is "Later".**
+  - The request stays listed; its session closes after the window; held
+    messages are lost on quit. The dialog says "Requests are kept until you
+    quit".
+  - A full request list shows "Requests (16, more refused)".
+  - Add "Block all" and a one-key switch to "Contacts only".
+- **U6 (must): key change and the way back after a reinstall.**
+  - The banner says: messages are blocked; the cause can be a reinstall, a
+    new device or interception; ask for the new number.
+  - Actions: [Compare new number], [Keep blocked], [Remove contact].
+  - Comparing successfully replaces the pin and marks the contact verified.
+  - There is no one-key "accept anyway" (the SSH "yes" habit).
+  - Red and blocking for a verified contact. For a contact never verified,
+    a yellow notice that it now goes through the request flow.
+- **U7 (must, Q1): remove the mode concept.**
+  - Replace it with one setting, chosen explicitly and not cycled: "Who can
+    reach me: [Anyone can send a request] (default) / [Contacts only]".
+  - Switching never disconnects contacts; at most it drops pending requests.
+  - Swing and Promiscuous become a development-only flag, "Accept all peers
+    (insecure, testing)", shown in red in the status bar.
+  - Retire the names Swing, Promiscuous, Selective and Chaste: they are
+    opaque, and Selective's comment makes a promise the code does not keep.
+  - The enum may stay internally. The build-profile label becomes
+    "Contacts only (locked)".
+- **U8 (should):** a typed `host:port` asks "Save as contact? Name: ___ (not
+  verified)", with [Save] / [Chat once], so a typo does not become a
+  contact.
+- **U9 (should):** every restriction gives its reason and the next step
+  (for example "Files are off for contacts that are not verified. Press v
+  to verify Bob, or allow files for Bob in his contact settings").
+- **U10 (could):** a legend of the marks under Help.
+- **U11 (could):** `fingerprint@host:port` asks whether it came from the
+  person directly. The contact is verified only after the number is
+  compared.
+
+### Threat model and abuse
+
+Findings marked "checked" were confirmed in the code by me, after the
+review; the rest are the reviewer's inference.
+
+- **T1 (high, checked): the inbound handshake has no time limit.**
+  - `Network/Listener.hs` `acceptLoopCore` forks `handshakeResponder`
+    without a timeout, and a receive waits for ever.
+  - The only limits are 5 connections per address and 64 in all
+    (`App/Defaults.hs`).
+  - So about 13 addresses holding half-open connections shut out
+    everyone, contacts included. This is in the code today, independent of
+    AT-06.
+  - The relay path has its 30 s bound (`TUI/RuntimeRelay.hs`).
+  - Mitigation:
+    - one bound of 10–15 s on the handshake plus the identity proof;
+    - a smaller separate pool for unknown peers, so they never take
+      contacts' slots;
+    - counting per IPv6 /64;
+    - a limit on new connections per prefix per minute.
+- **T2 (high): 16 requests in all are cheap to fill with fresh identities.**
+  - At most 1–2 pending requests per IPv4 address or IPv6 /64.
+  - When full, evict from the prefix with the most requests, never the
+    newest arrival.
+  - A "requests off" switch.
+  - Later: an optional rotatable request token in
+    `fingerprint@host:port#token`.
+  - Blocking by key does not stop Sybil identities. Blocking by address is
+    kept in memory only and expires.
+- **T3 (high, checked): Selective's key-change check never fires.** It keys
+  on `anyInfo at`, which is `tcp:IP:port` with the peer's *source* port
+  (`Network/Transport.hs` `renderSockAddr`). Every connection comes from a
+  new port, so each one is a first contact. This makes the table above
+  wrong in the "Key change" column (corrected below): Selective accepts any
+  key on every connection.
+- **T4 (medium): a blocked peer can tell it is blocked.** The refusal comes
+  inside `trustCheck`, before key confirmation, while unknown peers finish
+  the handshake. Mitigation:
+  - a shadow block: finish, drop everything, close on the same timer as an
+    ignored request;
+  - no receipts, typing or presence to requests or blocked peers;
+  - Ignore keeps no state; Block persists.
+- **T5 (medium): anyone who connects learns your identity and that you are
+  online.**
+  - The responder sends its bundle with both identity keys before reading
+    anything, and makes an ML-KEM key pair and a signature per connection.
+  - Within SECURE-MVP's non-goals, but the UI should say so.
+  - Later: a quiet mode in which the initiator proves it knows the
+    responder's key first.
+  - Private mode keeps the listening socket and closes each connection,
+    so the port still looks open.
+- **T6 (medium): short fingerprints are forgeable.** Status lines show 8
+  hex digits, and a key that matches them is found in seconds. Requests
+  show only the full fingerprint. A request whose short form matches a
+  contact's is flagged, and its preview is sanitized and bounded.
+- **T7 (medium): store quotas.**
+  - The store is limited to 64 KiB and 256 contacts (`Identity/Store.hs`).
+  - Unverified contacts and 256 blocked entries (about 16 KiB) compete
+    for that space.
+  - Mitigation: separate quotas, a blocked list that evicts its oldest
+    entry and never refuses a block, and a size test with everything full.
+  - A request's address has a random source port and cannot be dialled
+    back. The request session stays open, time-bounded, or the identity
+    proof carries the sender's reachable addresses.
+- **T8 (medium): TOFU on a typed `host:port`.** Anyone on the path at first
+  contact can sit in the middle, unseen until the user verifies.
+  - Proposed wording: "Not verified. Anyone on the network path could be
+    in the middle." The key-change message says the attacker may be there
+    now or may have been there at first contact.
+  - Key-change choices: verify, or save as a new unverified contact; never
+    "accept the new key".
+  - Steer users to `fingerprint@host:port`.
+- **T9 (low): in Private mode no requests arrive and unverified contacts
+  cannot connect.** No direct inbound is allowed, and relay slots are for
+  verified contacts only. The UI says so.
+- **Q1 view:** replace; do not add a fifth mode.
+  - One inbound policy, separate from discovery and storage. The strict
+    build has two values: "Contacts only" (Chaste repaired, keyed on the
+    identity store) and "Contacts + requests".
+  - Contacts + requests becomes the default only once T1, T2 and T4 are
+    in; until then the default is Contacts only.
+  - Delete the legacy trust table (`cfgTrustedKeys`).
+  - A saved legacy mode maps to the safe default in the strict build.
+  - Swing and Promiscuous only in the development build, with negative
+    tests (configuration, command line, wire) proving the strict build
+    cannot select them.
+
+### Protocol
+
+- **P1 (high, checked): the handshake does not bind the Ed25519 half of an
+  identity.**
+  - `derivePQSecret` (`Crypto/Signal/PQXDH.hs`) puts only the two X25519
+    identity keys in its info string. The key-confirmation transcript is
+    `SHA-256(initMsg)` (`Protocol/Handshake.hs`), so the responder's
+    bundle is not in it.
+  - An active attacker can therefore swap the bundle's Ed25519 key for
+    their own, sign the responder's prekeys again and relay everything
+    else. The session completes with the real responder, and the
+    initiator sees the fingerprint `H(Ed_attacker || X_responder)`.
+  - No message becomes readable: the attacker lacks the X25519 secret.
+  - Pinned connects (contacts, `fingerprint@host:port`) refuse it, because
+    the fingerprint does not match.
+  - An unpinned TOFU connect (W3) would pin the wrong identity, so W3
+    depends on this fix.
+  - Fix:
+    - both full fingerprints in the key-derivation info;
+    - transcript `SHA-256(domain || version || bundle || initMsg)`.
+- **P2 (high): a static binding certificate inside the handshake replaces
+  the identity-proof payload of W2.**
+  - What must be proved is only that `Ed_A` and `X_A` belong together; the
+    handshake already proves possession of `X_A`.
+  - `cert_A = Sig_EdA("UmbraVOX-IdBind-v1" || Ed_A || X_A)`, sent with
+    `X_A` and `Ed_A` inside the encrypted identity key (48 to 144 bytes).
+  - It is harmless to replay: whoever replays it still needs `X_A`'s
+    secret.
+  - It is deniable, unlike a signature over the transcript, which would
+    hand the peer a publicly checkable statement that A took part in that
+    session.
+  - The responder learns the full fingerprint in `trustCheck`, before the
+    PQXDH computation. Blocking works by fingerprint, and W5's
+    "waiting for the proof" state disappears.
+  - The initial message gains a version byte (it has none today); nothing
+    is released, so the format change is cheap.
+- **P3 (medium, checked):** the missing handshake time limit, as T1.
+  - Under TCP, a WireGuard-style cookie adds little: the TCP handshake
+    already proves the address. A per-address token bucket for unknown
+    identities fits better.
+  - Under load, a bundle cached and rotated about every minute.
+- **P4 (medium, checked):** Selective's address memory never matches, as
+  T3. Remove it rather than repair it.
+- **P5 (medium):** request spam, as T2. Also bound held messages by bytes,
+  not just count.
+- **P6 (medium): TOFU pins the fingerprint, never the address.**
+  - Addresses are endpoint hints only. DHCP, NAT, port forwards and reused
+    LAN addresses cause false alarms (SSH's `known_hosts` lesson).
+  - Another key at an unverified contact's address: "a different identity
+    answered at this address". The default is cancel, with an option to
+    connect as a new unverified contact; the old contact is never
+    overwritten.
+  - For verified contacts, a refusal.
+  - Key rotation: none today. Later, a statement signed by the old key
+    (like OpenSSH `hostkeys-prove`), which still returns the contact to
+    unverified.
+  - `fingerprint@host:port` takes the full 256-bit fingerprint only.
+- **P7 (low, reported):** the prekey signatures have no domain string. The
+  signed prekey signs `Ed || SPK` (`Crypto/Signal/X3DH.hs`) and the ML-KEM
+  key signs its raw bytes. Add domain strings so the new certificate can
+  never collide with them.
+- **P8 (low):** the responder shows both identity keys to anyone who
+  connects, as T5.
+- **Q1 view:** replace and rename.
+  - "Requests" (the default) and "Contacts only".
+  - Swing and Promiscuous only in the development build.
+  - The names Selective and Chaste are not reused.
+  - Loading an old configuration fails closed: Chaste becomes Contacts
+    only, anything else becomes Requests in the strict build.
+  - The legacy trust table and the address memory are removed.
+
+### Where the three reviews agree
+
+- Replace the legacy modes with two named inbound policies, "Contacts +
+  requests" and "Contacts only", separate from discovery and storage.
+- Swing and Promiscuous only in the development build. The old names are
+  retired.
+- The legacy trust table and the address memory are removed.
+- The handshake gets a time limit and a separate pool for unknown peers
+  (T1, P3; in the code today).
+- Request limits per address prefix (T2, P5).
+- TOFU pins the fingerprint, and a key change is never accepted with one
+  key (U6, T8, P6).
+- They differ on the default before T1, T2 and T4 are in: the threat
+  reviewer says Contacts only until then.
+
+## Decision tables (for the owner, 2026-12-17)
+
+The owner wants to keep the mode names, asked what happens to discovery, and
+asked for the handshake change as a table.
+
+### A. Three modes under the kept names (proposal)
+
+| Name | New meaning | Builds | Replaces |
+|---|---|---|---|
+| Selective | Contacts + requests: contacts connect; unknown peers become requests that the user accepts or blocks; blocked peers refused | all (default) | today's Selective, which accepts anyone |
+| Chaste | Contacts only: identity-store contacts connect, unknown peers refused, no requests | all | today's Chaste, keyed on a legacy table invitation contacts are never in |
+| Promiscuous | Accept all: anyone connects, no requests, shown in red | development only; the strict build refuses it | today's Swing and Promiscuous (the same policy; Swing differed only in manual PEX, which becomes its own switch) |
+
+The name Swing is retired, or kept as a development alias of Promiscuous.
+
+### B. Discovery and the modes (proposal: modes no longer change discovery)
+
+The strict MVP build starts with mDNS off, PEX off and the DHT off
+(`UMBRAVOX_DHT=1` turns it on) (`App/Startup.hs`). Today a mode switch
+silently changes mDNS and PEX, and Chaste also turns storage off
+(`TUI/RuntimeSettings.hs` `applyConnectionModeSideEffects`).
+
+| Feature | What it does | Today, by mode | Fast | Private | Proposal |
+|---|---|---|---|---|---|
+| Direct inbound (listener) | peers connect to your address | every mode | on | refused | the mode decides who; Fast/Private decides whether |
+| mDNS (LAN) | announces you on the LAN, finds LAN peers | Swing, Promiscuous, Selective: on; Chaste: off | user switch, off by default | off, refused | user switch only; under Chaste, announcing is pointless (strangers are refused), so the switch says so |
+| PEX | swaps peer addresses with connected peers | Swing: manual; others: off | user switch, off by default | off, refused | user switch only; with unverified peers, PEX only after accepting |
+| DHT presence | publishes your encrypted presence for contacts, looks up theirs | not tied to modes | opt-in | off | unchanged: only contacts can read presence; unverified contacts get no presence capability (W7) |
+| Relays | park at a relay so contacts can reach you behind NAT | not tied to modes | fallback | the only path | unchanged: verified contacts only; requests and unverified contacts cannot use relays (T9) |
+| Rendezvous service | optional private lookup service | — | post-MVP | off | after the MVP |
+| Persistence (storage) | messages and contacts on disk | Chaste turns it off | own setting | own setting | own setting only; Chaste no longer turns it off |
+| Peers found by mDNS/PEX/DHT | a found address you choose to connect to | accepted by mode | — | — | a found address is like a typed `host:port`: TOFU, saved as an unverified contact only after asking (U8); discovery never authenticates |
+
+### C. The handshake identity binding (P1/P2)
+
+| Item | Issue | Pros | Cons | Risks |
+|---|---|---|---|---|
+| P1 (a): both full fingerprints in the PQXDH key-derivation info; the responder's bundle in the confirmation transcript | today only the X25519 keys are bound; an active attacker can swap the responder's Ed25519 key unseen; a TOFU connect would pin a wrong fingerprint (checked in the code; no message readable) | closes the misbinding for every connect; small change; required before TOFU (W3) can be trusted | changes the key derivation: old and new peers cannot talk (nothing released, so no users affected); crypto-protocol change needs an assurance-matrix entry | an implementation slip breaks all handshakes (caught at once by the tests); the change itself stays unreviewed until the independent review |
+| P2 (b): a static binding certificate `Sig_Ed("UmbraVOX-IdBind-v1" || Ed || X)` inside the encrypted initiator message, plus a version byte | the responder never learns the initiator's Ed25519 key, so it cannot show a request's fingerprint or block by fingerprint | the responder knows the full fingerprint before any PQXDH work (cheaper refusals, blocking by fingerprint); deniable; no extra round trip; removes W5's "waiting for proof" state; a version byte allows future changes | wire format change (encrypted identity grows from 48 to 144 bytes); touches the handshake on both sides | a certificate is replayable, which is harmless only because the handshake also proves the X25519 secret; this reasoning needs the independent review |
+| Alternative to P2: the identity-proof control payload after the handshake (current design W2) | same as P2 | no change to the handshake itself | a signature over the session transcript is not deniable (a publicly checkable proof that A took part); one more message; the full PQXDH work is done for every unknown peer before the policy can decide | must add a role label, the peer's fingerprint and the extended transcript, or it can be misbound |
+| P7: domain strings in the prekey signatures | the prekey signatures have none | the new certificate can never collide with them | one more format change | low |

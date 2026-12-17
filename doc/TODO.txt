@@ -217,8 +217,19 @@ Before the MVP (R3):
            identity-proof control payload, W3 TOFU for host:port, W4
            fingerprint@host:port, W5 inbound requests, W6 marking, W7 restrictions,
            W8 upgrade and key change, W9 tests. Q2 decided (first held message as
-           plain text); Q1 (legacy modes: replace or add) open, expert review
-           requested by the owner
+           plain text); Q1 (modes) and the handshake binding open, after the
+           expert review (UNVERIFIED-CONTACTS.md "Expert review", "Decision tables")
+       [ ] finding (expert review 2026-12-17, checked in the code): the inbound
+           handshake has no time limit (Network/Listener.hs forks handshakeResponder
+           with no timeout); about 13 addresses holding half-open connections shut
+           out every inbound peer, contacts included. To fix: a 10-15 s bound and a
+           separate pool for unknown peers (T1/P3)
+       [ ] finding (checked): legacy Selective's key-change check keys on the peer's
+           source port, so it never fires; Selective accepts any key (T3/P4)
+       [ ] finding (checked): the PQXDH handshake binds only the X25519 identity
+           keys; an active attacker can swap the responder's Ed25519 key unseen
+           (no message readable; a pinned connect refuses it, a TOFU pin would be
+           wrong). Fix proposed, owner decision pending (P1)
        [ ] scenario nat (AT-07) written 2026-12-17 (relay node, two NATed clients,
            Fast then Private), not run; journeys (AT-16); dht with five or more nodes and a
            late joiner; manual's refused-identity case; lan from a launch with discovery

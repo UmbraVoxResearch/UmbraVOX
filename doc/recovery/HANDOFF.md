@@ -290,8 +290,13 @@ In progress:
    pass. Full `./uv test` of b84de654: all 13 shards passed (162 suites).
    AT-06 decided 2026-12-17 (`OWNER-DECISIONS.md` "Unverified contacts and
    typed addresses"): design `UNVERIFIED-CONTACTS.md`, work items W1–W9.
-   Open: Q1 (the legacy connection modes; the owner asked for an expert
-   review first). Next: Q1, then W1–W9.
+   Expert review done (three AI reviews: protocol, usable security, threat
+   model), recorded in that doc with three checked findings in today's code:
+   no inbound handshake time limit (T1), Selective's key-change check never
+   fires (T3), the Ed25519 half of an identity is not bound by the handshake
+   (P1). Owner deciding from "Decision tables" A (the three modes under the
+   kept names), B (discovery) and C (the handshake binding). Next: those
+   decisions, then W1–W9 as amended.
 
 Owner only (list them, never do them):
 
