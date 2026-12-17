@@ -739,6 +739,12 @@ Work it needs:
 
 ### PEX and the DHT
 
+Superseded 2026-12-17 by the owner's decision: PEX becomes node exchange
+(DHT nodes only, never contacts) with Dandelion++ for publication, both in
+the MVP (`OWNER-DECISIONS.md` "Node exchange and Dandelion++",
+`NODE-EXCHANGE.md`). The review below is about the chat-peer PEX, which is
+removed.
+
 - **PEX: never, at any stop, in a release build.**
   - Users gain almost nothing: at best, peers to start the DHT from.
   - It leaks contacts' IPs, ports and last-seen times.

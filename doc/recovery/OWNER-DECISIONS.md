@@ -106,7 +106,9 @@ owner said: *"Let's keep fast mode and also add upnp."*
   - **MVP2:** router port mapping (UPnP-IGD with its conditions,
     NAT-PMP/PCP), own Noise-over-UDP transport with hole punching, and
     Dandelion++ for DHT publication; each with its own acceptance on the
-    test network.
+    test network.  (Changed 2026-12-17: Dandelion++ for DHT publication
+    moved into the MVP with node exchange; see "Node exchange and
+    Dandelion++" below.)
 - **Private mode details** (owner, 2026-12-17, the four recommended
   answers):
   - Private cannot be turned on without a configured relay; the status
@@ -172,7 +174,26 @@ the base:
 - After the MVP: the custom state (Ambivalent), a fourth stop, asking
   again at restart, a timed request window, request tokens, the quiet
   responder, and LAN announce and browse.
-- PEX: open, under discussion.
+- PEX: decided 2026-12-17, see "Node exchange and Dandelion++" below.
+
+## Node exchange and Dandelion++ (DECIDED 2026-12-17)
+
+Owner, 2026-12-17: "I want node exchange in MVP with Dandelion++."
+
+- PEX becomes node exchange: nodes share the DHT nodes they know, inside
+  DHT sessions, never contacts or chat peers. The chat-peer PEX in the tree
+  (it would have sent contacts' addresses to other contacts; today it sends
+  an empty list) is removed.
+- Dandelion++ hides the publisher of a presence record: the record goes
+  through a stem of random DHT nodes before one of them stores it.
+- Both are in the MVP, which moves Dandelion++ out of MVP2.
+- They run when the user said yes to the DHT question (Selective and
+  Chaste); Private uses no DHT.
+- Design and acceptance: doc/recovery/NODE-EXCHANGE.md.
+- Open details for the owner (that doc, section 5): N1 whether public relays
+  are shared too (that would reverse Package 1's "no public DHT relay
+  listings"); N2 what happens with too few nodes for a stem; N3 whether
+  lookups are hidden too.
 
 ## Handshake identity binding (DECIDED 2026-12-17)
 
@@ -525,7 +546,9 @@ modular?"), then decided item by item from the agent's questions.
     `chat-groups` (live groups, S1);
   - `rendezvous`, `rendezvous-client` (S2);
   - `peer-exchange` (PEX is excluded from the MVP: it hands the addresses
-    of known peers to contacts; the DHT bootstraps without it);
+    of known peers to contacts; the DHT bootstraps without it); changed
+    2026-12-17: this chat-peer PEX is removed with its suite, and node
+    exchange takes its place in the MVP ("Node exchange and Dandelion++");
   - `signal-wire-compat`, `signal-compat`, `bridge-signal-registration`,
     `bridge-umbraclaw` (external bridges are excluded);
   - `export` (D03, no portable export); `ratchet-persist` (D04, no session
@@ -533,7 +556,9 @@ modular?"), then decided item by item from the agent's questions.
   - `storage-encryption`, `anthony` (the persistent message store: linked
     into the MVP executable, but the strict profile switches it off and
     `mvp-gate` fails if it is compiled in; the identity store uses neither);
-  - `dandelion` (no MVP client path reaches Dandelion++; R4b).
+  - `dandelion` (no MVP client path reaches Dandelion++; R4b); changed
+    2026-12-17: Dandelion++ for publication is in the MVP, so the suite
+    becomes an MVP suite when the client uses it.
 - **Stay MVP:** `chat-outbound-queue` (owner's choice, without a usage
   check), `presence-sync` (its DHT half is MVP evidence), `signal-session`
   (the core session state), and every security regression suite

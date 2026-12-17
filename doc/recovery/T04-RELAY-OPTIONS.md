@@ -307,7 +307,9 @@ are in all three (owner decision 2026-12-16).
   whom; a network observer can correlate at the relay; two users with no
   relay in common and no mappable router cannot connect (shown, not
   hidden).
-- **MVP:** everything above except Dandelion++ (after the MVP).
+- **MVP:** everything above except Dandelion++ (after the MVP).  Changed
+  by the owner 2026-12-17: Dandelion++ for DHT publication is in the MVP,
+  with node exchange (`NODE-EXCHANGE.md`).
 
 ### Package 2 — Contacts first, public relays for reachability
 

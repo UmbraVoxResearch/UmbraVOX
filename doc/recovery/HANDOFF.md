@@ -313,10 +313,15 @@ In progress:
    base (one slider Selective / Chaste (default) / Private, one first-run DHT
    question, every release strict, no custom mode in the MVP), and the
    handshake identity binding is fixed: the key-confirmation transcript covers
-   the bundle, bundle version 2 (`SESSION-CONTROL.md`). PEX is under
-   discussion (proposed: node exchange, never contacts, with Dandelion++ in
-   MVP2). Next: the PEX answer, then implement the slider (replacing the
-   connection modes and Fast/Private), then W1–W9 on it.
+   the bundle, bundle version 2 (`SESSION-CONTROL.md`). PEX decided
+   2026-12-17: node exchange (DHT nodes only, never contacts) with
+   Dandelion++ for presence publication, both in the MVP
+   (`OWNER-DECISIONS.md` "Node exchange and Dandelion++", design
+   `NODE-EXCHANGE.md`); details N1–N3 asked of the owner. Next: implement the
+   slider (replacing the connection modes and Fast/Private; first step:
+   Chaste checks identity-store contacts and becomes the default), then
+   remove the chat-peer PEX and build node exchange and Dandelion++, then
+   W1–W9.
 
 Owner only (list them, never do them):
 

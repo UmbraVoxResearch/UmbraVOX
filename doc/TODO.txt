@@ -261,11 +261,23 @@ Before the MVP (R3):
        [ ] the initiator's Ed25519 key is still never sent, so the responder cannot
            show an unknown peer's full fingerprint (needed for requests, W5); the
            binding certificate (P2) was not chosen; decide with W5
-       [ ] PEX: owner discussion 2026-12-17. The code design shares chat peers
-           (contacts' addresses: wrong, leaks who talks to whom) and sends an empty
-           list today. Proposed: redefine PEX as node exchange (DHT nodes and relays,
-           never contacts), remove the chat-peer stub, build node PEX with
-           Dandelion++ (MVP2); owner answer pending
+       [x] PEX: owner decision 2026-12-17: node exchange in the MVP with
+           Dandelion++ (OWNER-DECISIONS.md "Node exchange and Dandelion++"; design
+           doc/recovery/NODE-EXCHANGE.md). The chat-peer PEX (it would share
+           contacts' addresses; today it sends an empty list) is removed.
+       [ ] node exchange and Dandelion++ (NODE-EXCHANGE.md): open details N1 (public
+           relays shared too?), N2 (too few nodes for a stem), N3 (lookups too?)
+           asked of the owner 2026-12-17
+       [ ] remove the chat-peer PEX: Network/PeerExchange.hs, tryPEXExchange,
+           the Listener call, CmdTogglePEX, CmdExchangePeers, cfgPEXEnabled, DiscPEX,
+           the PEX contact status, the peer-exchange suite
+       [ ] node exchange: SampleNodes/reply DHT request, random sample of up to 16,
+           ping before insert, rate limit; run after bootstrap and at maintenance
+       [ ] Dandelion++ for presence publication: StemStore DHT request, two stem
+           successors per 10-minute epoch with a per-neighbour mapping, own records
+           to one fixed successor, fluff 0.1, 50-500 ms jitter, fail-safe timer at
+           every hop; mvp-gate, mvpExcludedFeatures and the dandelion suite move
+           into the MVP; a multi-node test that the storer never sees the publisher
        [ ] scenario nat (AT-07) written 2026-12-17 (relay node, two NATed clients,
            Fast then Private), not run; journeys (AT-16); dht with five or more nodes and a
            late joiner; manual's refused-identity case; lan from a launch with discovery
