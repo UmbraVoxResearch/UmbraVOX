@@ -232,8 +232,14 @@ Before the MVP (R3):
            in chaste-build). Fixed: the strict build selects only Selective and Chaste
            (TUI/RuntimeSettings.hs selectableConnectionModes); mvp-scope
            testConnectionModes in both builds; secure-mvp-strict passes
-       [ ] validateMVPConfig runs only in the headless runtime: run the MVP gate after
-           every settings change in the TUI too (with the mode redesign)
+       [ ] validateMVPConfig runs once at start-up (initCoreRuntimeWith, also the TUI's
+           path), never after a change made while running: run the MVP gate after every
+           settings change (with the mode redesign). Corrected 2026-12-17: this item
+           and commit 534cc621 said it ran "only in the headless runtime", which was wrong
+       [ ] finding (fourth review 2026-12-17, checked): no release tool builds the strict
+           profile; only `./uv test secure-mvp-strict` and scratch scripts pass
+           --constraint='UmbraVox +mvp-profile'. AT-10 needs the installed strict
+           profile: the release command must build with mvp-profile
        [x] the reach-mode test expected the Private refusal from the PEX toggle; in the
            strict build PEX is not in the build and refuses as unavailable first, so
            secure-mvp-strict failed since 23daf4bd (the gate had not been run since).

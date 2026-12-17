@@ -217,7 +217,8 @@ clearSelectedHistoryConfirmed st = do
 -- Finding (second expert review 2026-12-17, checked): the strict
 -- mvp-profile build cycled into Swing and Promiscuous, which accept any
 -- peer; SECURE-MVP excludes both from that build, and the MVP gate that
--- flags them runs only in the headless runtime.
+-- flags them runs once at start-up ('initCoreRuntimeWith'), not after a
+-- change made while the app runs.
 -- Vulnerability: one key press in Settings made a strict build accept
 -- everyone.
 -- Fix: the strict build selects only Selective and Chaste; a current mode

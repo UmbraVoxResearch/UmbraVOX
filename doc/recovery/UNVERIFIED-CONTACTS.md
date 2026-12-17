@@ -449,8 +449,12 @@ and threat model, architecture.
   - `PluginConnectionModeSelection` is on unless `CHASTE_BUILD`
     (`BuildProfile.hs`), so `cycleConnectionMode` steps through Swing and
     Promiscuous in the `mvp-profile` build.
-  - `validateMVPConfig` (`App/MVPGate.hs`) is called only by the headless
-    runtime (`Runtime/Headless.hs`), never by the TUI.
+  - `validateMVPConfig` (`App/MVPGate.hs`) runs once at start-up, in
+    `initCoreRuntimeWith` (`Runtime/Headless.hs`), which the TUI also uses
+    (`app/umbravox/Main.hs`). It is never run again after a change made
+    while the app runs. (Corrected 2026-12-17: this said "only by the
+    headless runtime, never by the TUI", which was wrong; the architecture
+    reviewer corrected it, and it was checked in the code.)
 - Nothing saves the connection mode, Fast/Private, mDNS or PEX today.
   Fast/Private comes from `UMBRAVOX_REACH` only. So there are no saved
   modes to migrate.
@@ -677,3 +681,157 @@ They differ on two points:
 Request tokens (security 5/5, privacy 4/5) and the quiet responder (privacy
 5/5, security 4/5 after the MVP) are protocol work best done with P2.
 Automatic tightening under a flood is low-risk (4/5).
+
+## Fourth review: privacy slider, strict build vs toggle, PEX/DHT, re-confirm at start (2026-12-17)
+
+The owner likes the privacy-slider approach and prefers three or four modes.
+The owner asked whether to keep the strict build or make it a toggle, for
+PEX and the DHT to be reviewed again from the user's side, and suggested an
+opt-in that is checked on every restart. Four AI reviews: UX/UI, privacy,
+security, architecture.
+
+Checked in the code:
+- The MVP gate runs at start-up in the TUI too (`initCoreRuntimeWith`).
+  It is never run again after a change made while the app runs. This
+  corrects the earlier claim above.
+- No release tool builds the strict profile; only
+  `./uv test secure-mvp-strict` and scratch scripts do. AT-10 needs the
+  installed strict profile.
+- No lane builds or tests `chaste-build`.
+- The excluded code is compiled and linked in the strict build, and made
+  unreachable by constant guards (`mvpStrictProfile`, 45 uses in 12 files).
+  Only `BuildProfile.hs` has CPP.
+- Start-up order (`app/umbravox/Main.hs`):
+  1. configuration, gate and identity unlock;
+  2. `discoverPeers`, which already queries static sources and DNS SRV;
+  3. reach mode;
+  4. listener and mDNS;
+  5. DHT and presence, relays;
+  6. UI settings from the Anthony database, which is absent in the strict
+     build.
+
+  Nothing asks the user before discovery starts.
+- `UMBRAVOX_DHT=1` turns the DHT on from the environment at every start.
+  One DHT toggle starts the whole node: routing for others is not separate
+  from looking up and publishing.
+
+### Strict build vs toggle
+
+All four recommend the hybrid:
+- every release binary is the strict build;
+- the development build keeps its toggles;
+- the slider runs inside the strict build and can only narrow.
+
+Reasons:
+- AT-10 needs excluded features "not reachable", which a runtime toggle
+  cannot meet.
+- A runtime gate can miss a path (the mode-cycle finding).
+- Strict users all answer the network alike, so they cannot be told apart
+  by behaviour.
+- The attack surface stays the reviewed one.
+
+Work it needs:
+- the release command builds with `mvp-profile`, and refuses a binary that
+  does not report the strict profile;
+- the AT-11 manifest records the cabal flags;
+- the gate runs after every change;
+- `chaste-build` is retired, since the Chaste stop replaces it.
+
+### PEX and the DHT
+
+- **PEX: never, at any stop, in a release build.**
+  - Users gain almost nothing: at best, peers to start the DHT from.
+  - It leaks contacts' IPs, ports and last-seen times.
+  - It takes in addresses an attacker chooses (Sybil, eclipse).
+  - At most it returns after the MVP between verified contacts, with
+    consent on both sides.
+- **DHT presence (publish and lookup) is what lets contacts find you after
+  an address change.**
+  - Without it or a relay, contacts reach you only at the invitation
+    address. If both addresses change, neither side can reach the other
+    until a new invitation.
+  - It costs your IP and online times, visible to DHT nodes. Publishing
+    shows roughly your number of contacts until Dandelion++ or padding.
+  - UX: on in Selective and Chaste after the first-run choice.
+  - Privacy and security: opt-in, never automatic.
+  - Routing for others should be a separate opt-in (USABLE-MVP §3); today
+    one toggle starts the whole node.
+- To check before the review closes: presence records are authenticated
+  under the contact's capability, so DHT poisoning can only deny, never
+  impersonate.
+
+### Three or four stops
+
+- Three stops:
+  - Selective: contacts + requests.
+  - Chaste: contacts only, direct and relays.
+  - Private: relays only, contacts only.
+- Ambivalent, the computed custom state, holds deliberate extras such as
+  LAN announce.
+- Candidates for a fourth stop:
+  - UX: "Outgoing" above Selective (plus mDNS announce). The reviewer
+    rejects it, because people pick it "to be reachable" and broadcast
+    their identity.
+  - Security: "Visible" above Selective (plus mDNS announce and DHT
+    publish), because announcing is the most exposing feature and earns
+    its own stop.
+  - Privacy: "Findable" between Chaste and Selective (DHT presence on).
+    Each stop then adds exactly one kind of exposure.
+  - UX: a fourth stop between Chaste and Private (Chaste without DHT
+    publish). Rejected: contacts losing you after an address change looks
+    like a bug.
+- UX recommends three stops; privacy and security sketch a best four.
+- Promiscuous is a red stop at the end in development builds only.
+
+### Opt-in checked on every restart
+
+- SECURE-MVP ("remembered explicit opt-in"), AT-16 and USABLE-MVP §2
+  ("persistent preference") require the choice to be remembered. Asking
+  again at every start fits if the choice is remembered and the start-up
+  question only confirms it, with No as the default. Not remembering at
+  all would need an owner decision that amends SECURE-MVP.
+- Variants weighed:
+  - ask at every start (fatigue: reflexive "yes");
+  - per feature at every start (worst fatigue);
+  - remembered, plus a banner at every start with one key to turn it off;
+  - remembered for N days (about 30), then asked again;
+  - ask again only after an update that changes a stop, or a network
+    change while announcing.
+- Recommendations:
+  - UX: banner plus re-ask on change.
+  - Privacy: ask at start with "keep for 30 days", 30-day expiry and a
+    status indicator, consent lapsing in long sessions too.
+  - Security: store the choice once in the encrypted identity store (a
+    plain configuration file cannot widen it), a status line at every
+    start, re-ask when the stop or the build changes.
+  - Architecture: remembered choice, a per-run confirmation that is never
+    stored, No by default, no terminal means No.
+- Agreed by all:
+  - Nothing goes onto the network before the answer: the question sits
+    before `discoverPeers`, the listener, mDNS and the DHT.
+  - Dismissed or timed out means off, and the app says what that breaks.
+  - The question names each feature.
+  - Headless starts fail closed: discovery stays off unless consent is in
+    the unlocked store and an explicit flag is given. Environment
+    variables only narrow (`=0` always honoured), and each is logged.
+  - There is no plaintext way to auto-confirm.
+
+### Slider model (architecture, proposal)
+
+- One enum: `Promiscuous | Selective | Chaste | Private`. `stopsFor` offers
+  three in the strict build, and Selective only once T2, T4 and P2 are in.
+- `effective` is the meet of the stop's ceiling, the build ceiling, the gate
+  ceiling and the preferences confirmed for this run.
+- Ambivalent means the preferences differ from the stop's defaults; it is
+  computed, never stored.
+- One `IORef Choice` and one `reconcile` step replace `cfgConnectionMode`,
+  `cfgReachMode`, `cfgMDNSEnabled`, `cfgPEXEnabled` and the duplicate
+  discovery state.
+- Property tests:
+  - the effective settings never exceed the stop's ceiling;
+  - the strict build never accepts all;
+  - Private means no listener, mDNS or DHT;
+  - without confirmation there is no discovery;
+  - Ambivalent holds exactly when the preferences differ.
+- A recording network layer shows that nothing goes out before the
+  confirmation.

@@ -304,9 +304,11 @@ In progress:
    build selects only Selective and Chaste; `./uv test secure-mvp-strict`
    passes, after fixing a reach-mode expectation that failed in the strict
    build since 23daf4bd). A third review (fewer modes, "3 modes + custom")
-   is recorded; a fourth (privacy slider, strict build vs toggle, PEX/DHT,
-   opt-in re-confirmed at every start) is running. Next: the owner's mode
-   decision, then W1–W9 as amended.
+   is recorded, and a fourth (privacy slider, strict build vs toggle,
+   PEX/DHT, opt-in checked at every start), which corrected a claim (the MVP
+   gate does run at TUI start-up; it is not run again after a change) and
+   found that no release tool builds the strict profile. Next: the owner's
+   slider decision, then W1–W9 as amended.
 
 Owner only (list them, never do them):
 
