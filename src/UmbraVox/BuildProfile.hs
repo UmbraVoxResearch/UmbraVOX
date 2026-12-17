@@ -237,7 +237,7 @@ pluginDescriptor pid =
                     (not buildChasteOnly && not mvpStrictProfile)
         PluginConnectionModeSelection ->
             plugin pid Nothing "Connection Mode Selection"
-                "Allow switching between Swing/Promiscuous/Selective/Chaste at runtime."
+                "Allow moving the reach slider (Selective / Chaste / Private) at runtime."
                 ""
                 PluginSecurity PluginOptional PluginSourceBuiltIn Nothing (not buildChasteOnly)
         PluginGroupChat ->

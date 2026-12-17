@@ -24,6 +24,7 @@ import UmbraVox.TUI.Dialog
     ( browseOverlayLines, overlayBounds, overlayCloseBounds, overlayScrollbarBounds, settingsOverlayLines
     , helpOverlayLines, newConnOverlayLines, promptOverlayLines, wrapOverlayLines, overlayButtonAtLine
     )
+import UmbraVox.TUI.RuntimeReach (nextReachMode)
 import UmbraVox.TUI.Types
 import UmbraVox.TUI.Input (handleDialog, handleSettingsDlg, handleNewConnDlg, handleNormal, handleMouseDrag)
 
@@ -575,17 +576,22 @@ testSettingsAutoSaveToggle = do
     after <- readIORef (cfgAutoSaveMessages (asConfig st))
     assertEq "settings '8' toggles auto-save" True (before /= after)
 
+-- | The privacy slider: Selective, then Chaste, then Private, which needs
+-- a relay: without one it is refused and the slider moves on past it.
 testSettingsConnectionModeCycles :: IO Bool
 testSettingsConnectionModeCycles = do
     st <- mkTestState; writeIORef (asDialogMode st) (Just DlgSettings)
-    writeIORef (cfgConnectionMode (asConfig st)) Swing
+    writeIORef (cfgReachMode (asConfig st)) Selective
     handleSettingsDlg st (KeyChar 'c')
-    mode1 <- readIORef (cfgConnectionMode (asConfig st))
+    mode1 <- readIORef (cfgReachMode (asConfig st))
     handleSettingsDlg st (KeyChar 'c')
-    mode2 <- readIORef (cfgConnectionMode (asConfig st))
-    ok1 <- assertEq "settings 'c' first cycle" Promiscuous mode1
-    ok2 <- assertEq "settings 'c' second cycle" Selective mode2
-    pure (ok1 && ok2)
+    mode2 <- readIORef (cfgReachMode (asConfig st))
+    status <- readIORef (asStatusMsg st)
+    ok1 <- assertEq "settings 'c' first step" Chaste mode1
+    ok2 <- assertEq "settings 'c' skips Private without a relay" (nextReachMode Private) mode2
+    ok3 <- assertEq "settings 'c' says Private needs a relay" True
+        ("Private needs a relay first" `isIn` status)
+    pure (ok1 && ok2 && ok3)
 
 testSettingsConnectionModeDisconnectsRemoteSessions :: IO Bool
 testSettingsConnectionModeDisconnectsRemoteSessions = do
@@ -616,6 +622,7 @@ testSettingsConnectionModeDisconnectsRemoteSessions = do
             }
     writeIORef (cfgSessions (asConfig st)) (Map.singleton sid si)
     writeIORef (cfgNextId (asConfig st)) 2
+    writeIORef (cfgReachMode (asConfig st)) Selective
     sessionsBefore <- readIORef (cfgSessions (asConfig st))
     let hadTransport = case Map.lookup sid sessionsBefore of
             Just found -> case siTransport found of
@@ -632,9 +639,9 @@ testSettingsConnectionModeDisconnectsRemoteSessions = do
     status <- readIORef (asStatusMsg st)
     anyClose (AnyTransport txB)
     ok1 <- assertEq "settings 'c' starts from remote session" True hadTransport
-    ok2 <- assertEq "settings 'c' disconnects session for renegotiation" True disconnected
-    ok3 <- assertEq "settings 'c' status mentions reconnect count" True
-        ("reconnect 1 session(s)" `isIn` status)
+    ok2 <- assertEq "a stricter stop closes a session that is not with a contact" True disconnected
+    ok3 <- assertEq "settings 'c' status names the stop and the closed count" True
+        ("CHASTE" `isIn` status && "1 session(s) closed" `isIn` status)
     pure (ok1 && ok2 && ok3)
 
 testSettingsRetentionAppliesAndPrunes :: IO Bool

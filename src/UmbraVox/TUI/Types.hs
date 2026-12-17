@@ -7,7 +7,6 @@ module UmbraVox.TUI.Types
     , SessionCrypto(..)
     , BridgeState(..)
     , Pane(..)
-    , ConnectionMode(..)
     , MenuTab(..)
     , menuTabLabel
     , menuTabUnderlineIndex
@@ -34,7 +33,7 @@ import UmbraVox.BuildProfile
 import UmbraVox.App.Types
     ( ContactStatus(..), statusTag, SessionInfo(..), SessionCrypto(..), BridgeState(..) )
 import UmbraVox.App.Config
-    ( SessionId, ConnectionMode(..), ReachMode(..), AppConfig(..) )
+    ( SessionId, ReachMode(..), AppConfig(..) )
 import UmbraVox.App.State
     ( CoreState(..) )
 

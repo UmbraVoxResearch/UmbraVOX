@@ -20,7 +20,7 @@ import qualified Data.Map.Strict as Map
 import Data.Maybe (isJust)
 import qualified Data.Set as Set
 
-import UmbraVox.App.Config (AppConfig(..), ConnectionMode(..))
+import UmbraVox.App.Config (AppConfig(..), ReachMode(..))
 import UmbraVox.BuildProfile
     ( BuildPluginId(..), mvpStrictProfile, pluginEnabled )
 import UmbraVox.Network.Discovery (DiscoverySource(..))
@@ -38,7 +38,7 @@ mvpConfigViolations cfg
         db <- readIORef (cfgDBEnabled cfg)
         autoSave <- readIORef (cfgAutoSaveMessages cfg)
         persistence <- readIORef (cfgPersistencePreference cfg)
-        mode <- readIORef (cfgConnectionMode cfg)
+        mode <- readIORef (cfgReachMode cfg)
         sources <- readIORef (cfgDiscoverySources cfg)
         rendezvous <- readIORef (cfgRendezvousTarget cfg)
         groups <- readIORef (cfgGroups cfg)
@@ -48,8 +48,8 @@ mvpConfigViolations cfg
             , flag autoSave "message auto-save is enabled (excluded feature)"
             , flag (persistence == Just True)
                 "persistent storage preference is enabled (excluded feature)"
-            , flag (mode == Swing || mode == Promiscuous)
-                "connection mode accepts unverified peers; strict MVP requires Chaste or Selective"
+            , flag (mode == Promiscuous)
+                "reach mode Promiscuous accepts any peer; strict MVP requires Selective, Chaste or Private"
             , flag (pluginEnabled PluginPeerExchange)
                 "peer-exchange plugin is compiled in (excluded feature)"
             , flag (pluginEnabled PluginPersistentStorage)

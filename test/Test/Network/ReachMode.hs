@@ -61,18 +61,18 @@ status :: AppState -> IO String
 status st = readIORef (asStatusMsg st)
 
 testParse :: IO Bool
-testParse = assertEq "fast, private (any case); anything else refused"
-    [Just ReachFast, Just ReachPrivate, Just ReachPrivate, Nothing, Nothing]
-    (map parseReachMode ["fast", "private", "PRIVATE", "", "tor"])
+testParse = assertEq "the slider's stops (any case); anything else, Fast included, refused"
+    [Just Selective, Just Chaste, Just Private, Just Private, Nothing, Nothing, Nothing]
+    (map parseReachMode ["selective", "chaste", "private", "PRIVATE", "fast", "", "tor"])
 
 -- | Owner decision 2026-12-17: Private cannot be turned on without a
 -- configured relay; nothing changes then.
 testPrivateNeedsRelay :: IO Bool
 testPrivateNeedsRelay = do
     st <- mkTestState
-    r <- setReachMode st ReachPrivate
+    r <- setReachMode st Private
     mode <- readIORef (cfgReachMode (asConfig st))
-    assertEq "Private refused without a relay, mode stays Fast" (True, ReachFast) (isLeft r, mode)
+    assertEq "Private refused without a relay, the stop stays Chaste" (True, Chaste) (isLeft r, mode)
 
 -- | Private stops and refuses the DHT, mDNS and peer exchange.
 testPrivateTurnsThingsOff :: IO Bool
@@ -84,7 +84,7 @@ testPrivateTurnsThingsOff = do
     writeIORef (cfgMDNSEnabled cfg) True
     writeIORef (cfgPEXEnabled cfg) True
     writeIORef (cfgDiscoverySources cfg) (Set.fromList [DiscMDNS, DiscPEX, DiscEnvVar])
-    r <- setReachMode st ReachPrivate
+    r <- setReachMode st Private
     mdns <- readIORef (cfgMDNSEnabled cfg)
     pex <- readIORef (cfgPEXEnabled cfg)
     srcs <- readIORef (cfgDiscoverySources cfg)
@@ -110,9 +110,9 @@ testPrivateTurnsThingsOff = do
         (mdns2, pex2, srcs2, all refused [s1, s2, s3])
     dht <- startDHTParticipation st
     c <- assertEq "the DHT cannot start" True (isLeft dht)
-    _ <- setReachMode st ReachFast
+    _ <- setReachMode st Chaste
     mdns3 <- readIORef (cfgMDNSEnabled cfg)
-    d <- assertEq "back to Fast turns nothing on by itself" False mdns3
+    d <- assertEq "back to Chaste turns nothing on by itself" False mdns3
     pure (a && b && c && d)
 
 -- | In Private, a typed address is refused and the listener takes no
@@ -128,8 +128,8 @@ testDirectRefused = do
     writeIORef (cfgIdentity (asConfig alice)) (Just aliceIk)
     writeIORef (cfgRelayEntries (asConfig bob)) [relay]
     writeIORef (cfgRelayEntries (asConfig alice)) [relay]
-    _ <- setReachMode bob ReachPrivate
-    _ <- setReachMode alice ReachPrivate
+    _ <- setReachMode bob Private
+    _ <- setReachMode alice Private
     connectToPeer alice "127.0.0.1" (Just 19458)
     s <- status alice
     a <- assertEq "a typed address is refused in Private" True ("relays only" `isInfixOf` s)
@@ -137,7 +137,7 @@ testDirectRefused = do
     contact <- addTestContact bob aliceIk
     listening <- startListenerIfNeeded bob bobIk 19457 "test"
     (do
-        _ <- setReachMode alice ReachFast
+        _ <- setReachMode alice Chaste
         connectToPeer alice "127.0.0.1" (Just 19457)
         threadDelay 2000000
         nBob <- Map.size <$> readIORef (cfgSessions (asConfig bob))
@@ -179,7 +179,7 @@ testSwitchClosesDirect = do
         labels <- map sessionPathLabel . Map.elems <$> readIORef (cfgSessions (asConfig alice))
         a <- assertEq "a direct session, shown as direct" (True, True, True, ["[direct]"])
             (contact, listening, up, labels)
-        r <- setReachMode alice ReachPrivate
+        r <- setReachMode alice Private
         sessions <- Map.elems <$> readIORef (cfgSessions (asConfig alice))
         hist <- concat <$> mapM (readIORef . siHistory) sessions
         b <- assertEq "switching to Private closes it" (True, [False], True)
@@ -232,7 +232,7 @@ testPrivateInvitation = do
         (Just st, Just (Fingerprint fpb)) -> do
             writeIORef (cfgAdvertisedEndpoints (asConfig st)) [InvEndpoint "198.51.100.7" 7853]
             writeIORef (cfgRelayEntries (asConfig st)) [relay]
-            _ <- setReachMode st ReachPrivate
+            _ <- setReachMode st Private
             runRuntimeCommand st CmdCreateInvitation
             dlg <- readIORef (asDialogMode st)
             case dlg of
@@ -271,7 +271,7 @@ testPrivateReachesByRelay = do
             writeIORef (cfgRelayEntries (asConfig bobSt)) [entry]
             ensureRelayRuntime bobSt bob
             writeIORef (cfgRelayEntries (asConfig aliceSt)) [entry]
-            _ <- setReachMode aliceSt ReachPrivate
+            _ <- setReachMode aliceSt Private
             (do
                 connectToContact aliceSt bobFp
                 s0 <- status aliceSt

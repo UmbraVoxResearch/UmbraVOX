@@ -223,7 +223,7 @@ reconcile st ik = do
     mode <- readIORef (cfgReachMode cfg)
     -- Private parks only at relays the user configured: a relay a contact
     -- runs would show that contact our address.
-    relays <- filter (\(_, viaOffer) -> mode == ReachFast || not viaOffer) <$> parkingRelays cfg
+    relays <- filter (\(_, viaOffer) -> mode /= Private || not viaOffer) <$> parkingRelays cfg
     let wanted = Map.fromList
             [ ((reKey e, scCapability c), (e, viaOffer, c))
             | (e, viaOffer) <- relays

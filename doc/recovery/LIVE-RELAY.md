@@ -17,7 +17,7 @@ It is configured by `UMBRAVOX_RELAYS` and `UMBRAVOX_RELAY_FOR_CONTACTS`
 
 - the Settings screen controls;
 - public relay mode (item 4);
-- Fast/Private (item 5);
+- Fast/Private (item 5; since 2026-12-17 the privacy slider's stops);
 - the test-network scenarios.
 
 The independent review is **open** (owner).
@@ -219,7 +219,13 @@ Owner decisions of 2026-12-16 and 2026-12-17 (`OWNER-DECISIONS.md`, "T04
 connectivity"); code in `TUI/RuntimeReach.hs`, guards in `RuntimeNetwork`,
 `RuntimeCommand`, `RuntimeSettings` and `Network/Listener`.
 
-| | Fast (default) | Private |
+Since 2026-12-17 Fast and Private are stops of one setting, the privacy
+slider (`OWNER-DECISIONS.md` "Reach modes: one slider"): Selective and
+Chaste (the default) reach contacts as "Fast" below, and differ only in who
+may connect in; Private is unchanged. `UMBRAVOX_REACH` takes `selective`,
+`chaste` or `private`; Settings > Security > c moves the slider.
+
+| | Fast (Selective, Chaste) | Private |
 |---|---|---|
 | Reaching a contact | presence (DHT, rendezvous), invitation endpoints, then its relays | only the relays it is known to wait at; no lookup, no endpoint dialled |
 | Presence | published (DHT and rendezvous when on) | nothing published anywhere |
@@ -232,11 +238,14 @@ connectivity"); code in `TUI/RuntimeReach.hs`, guards in `RuntimeNetwork`,
   nothing changes). It stops the DHT, presence, mDNS and peer exchange,
   closes every direct session (a system line in its history says so) and
   reconnects their contacts through relays.
-- **Back to Fast** turns nothing on by itself.
+- **Leaving Private** turns nothing on by itself. Moving to a stricter
+  stop closes the sessions that are not with a contact.
 - **At start:** `UMBRAVOX_REACH=private` applies before any network
-  start. An unknown value, Private without a relay, or a malformed
-  `UMBRAVOX_RELAYS` entry stops the start (status 2), never a silent Fast.
-- **Settings:** Settings > Discovery > p.
+  start. An unknown value, a stop the build does not offer, Private without
+  a relay, or a malformed `UMBRAVOX_RELAYS` entry stops the start
+  (status 2), never a silent wider stop.
+- **Settings:** Settings > Security > c (the slider); without a relay,
+  Private is refused and the slider moves on past it.
 - **The path is shown:** the chat separator reads `[direct]` or
   `[via relay host:port]`, and the contact list marks a relayed session
   `[R]`.
@@ -246,7 +255,7 @@ connectivity"); code in `TUI/RuntimeReach.hs`, guards in `RuntimeNetwork`,
     body; we put our configured relays in every invitation we make;
   - **a relay notice:** sent in every session pinned to a verified
     contact, and again when the relays change (`SESSION-CONTROL.md`);
-  - **its presence**, resolved in Fast mode.
+  - **its presence**, resolved in Selective and Chaste.
 
   The first two are kept per contact in the identity store (payload
   version 4); presence is kept for the run.

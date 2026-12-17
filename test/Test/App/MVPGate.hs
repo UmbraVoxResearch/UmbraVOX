@@ -10,7 +10,7 @@ import Data.IORef (readIORef, writeIORef)
 import qualified Data.Set as Set
 
 import Test.Util (assertEq)
-import UmbraVox.App.Config (AppConfig(..), ConnectionMode(..))
+import UmbraVox.App.Config (AppConfig(..), ReachMode(..))
 import UmbraVox.App.MVPGate (mvpConfigViolations, validateMVPConfig)
 import UmbraVox.App.Startup (newDefaultAppConfig)
 import UmbraVox.BuildProfile (mvpStrictProfile)
@@ -33,13 +33,14 @@ runTests = do
     writeIORef (cfgPEXEnabled cfg) True
     b <- expectViolation cfg "peer exchange"
     writeIORef (cfgPEXEnabled cfg) False
-    -- Promiscuous/Swing accept unverified peers and are excluded.
-    origMode <- readIORef (cfgConnectionMode cfg)
-    writeIORef (cfgConnectionMode cfg) Promiscuous
+    -- Promiscuous accepts any peer and is excluded; the other stops pass.
+    origMode <- readIORef (cfgReachMode cfg)
+    writeIORef (cfgReachMode cfg) Promiscuous
     c <- expectViolation cfg "promiscuous mode"
-    writeIORef (cfgConnectionMode cfg) Swing
-    d <- expectViolation cfg "swing mode"
-    writeIORef (cfgConnectionMode cfg) origMode
+    passes <- mapM (\m -> writeIORef (cfgReachMode cfg) m >> validateMVPConfig cfg)
+        [Selective, Chaste, Private]
+    d <- assertEq "Selective, Chaste and Private pass the gate" True (all (either (const False) (const True)) passes)
+    writeIORef (cfgReachMode cfg) origMode
     -- PEX discovery source is excluded.
     origSources <- readIORef (cfgDiscoverySources cfg)
     writeIORef (cfgDiscoverySources cfg) (Set.insert DiscPEX origSources)

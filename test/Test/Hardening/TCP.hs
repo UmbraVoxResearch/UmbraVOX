@@ -47,7 +47,7 @@ import UmbraVox.TUI.Handshake (genIdentity)
 import UmbraVox.TUI.Input (handleDialog, handleNewConnDlg)
 import UmbraVox.TUI.RuntimeNetwork (acceptLoopTUI, startListenerIfNeeded)
 import UmbraVox.TUI.Types
-    ( AppState(..), AppConfig(..), ConnectionMode(..), DialogMode(..), InputEvent(..)
+    ( AppState(..), AppConfig(..), ReachMode(..), DialogMode(..), InputEvent(..)
     , SessionInfo(..), ContactStatus(..), asConfig
     )
 
@@ -823,7 +823,7 @@ testUnknownPeerRefusedByDefault = do
     writeIORef (cfgIdentity (asConfig alice)) (Just aliceIk)
     writeIORef (cfgIdentity (asConfig bob)) (Just bobIk)
     let port = 19419
-    defaultMode <- readIORef (cfgConnectionMode (asConfig bob))
+    defaultMode <- readIORef (cfgReachMode (asConfig bob))
     listenerTid <- forkIO (acceptLoopTUI bob bobIk port)
     let cleanup = do
             cleanupSessions alice
@@ -843,9 +843,9 @@ testUnknownPeerRefusedByDefault = do
     (`finally` cleanup) $ do
         threadDelay 100000
         chaste <- refusedOnce
-        writeIORef (cfgConnectionMode (asConfig bob)) Selective
+        writeIORef (cfgReachMode (asConfig bob)) Selective
         selective <- refusedOnce
-        writeIORef (cfgConnectionMode (asConfig bob)) Chaste
+        writeIORef (cfgReachMode (asConfig bob)) Chaste
         requireContact bob aliceIk
         attempt
         accepted <- waitForSessionCount bob 1 10000

@@ -12,28 +12,22 @@ module UmbraVox.TUI.RuntimeSettings
     , applyRetentionDays
     , applyDebugLogPath
     , clearSelectedHistoryConfirmed
-    , cycleConnectionMode
-    , selectableConnectionModes
-    , nextConnectionMode
     ) where
 
 import Control.Concurrent (killThread, threadDelay, forkIO)
 import Control.Exception (SomeException, catch, finally)
 import Control.Monad (forever, when)
 import Data.ByteString (ByteString)
-import Data.Char (toLower)
 import Data.IORef (IORef, readIORef, writeIORef, modifyIORef')
 import qualified Data.Map.Strict as Map
-import Data.Time.Clock.POSIX (getPOSIXTime)
 import UmbraVox.App.Defaults (mdnsPollIntervalUs)
 import UmbraVox.App.RuntimeLog (logEvent)
 import UmbraVox.BuildProfile
-    ( BuildPluginId(..), mvpStrictProfile, pluginEnabled, pluginUnavailableStatus
+    ( BuildPluginId(..), pluginEnabled, pluginUnavailableStatus
     )
 import UmbraVox.App.Startup (restorePersistentState, setPersistencePreference)
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
 import UmbraVox.Network.MDNS (startMDNS, stopMDNS, getDiscoveredPeers)
-import UmbraVox.Network.TransportClass (anyClose)
 import UmbraVox.Storage.Anthony (clearConversation, closeDB, pruneMessages)
 import UmbraVox.TUI.RuntimeEvent (RuntimeEvent(..), applyRuntimeEvents)
 import UmbraVox.TUI.Types
@@ -47,7 +41,7 @@ toggleMDNSSetting st = do
     on <- readIORef (cfgMDNSEnabled (asConfig st))
     if not (pluginEnabled PluginDiscovery)
         then emitStatus st (pluginUnavailableStatus PluginDiscovery)
-        else if reach == ReachPrivate && not on
+        else if reach == Private && not on
         then emitStatus st "Private mode: mDNS stays off (relays only)"
         else do
             modifyIORef' (cfgMDNSEnabled (asConfig st)) not
@@ -61,7 +55,7 @@ toggleMDNSSetting st = do
 restartMDNS :: AppState -> IO ()
 restartMDNS st = do
     reach <- readIORef (cfgReachMode (asConfig st))
-    if not (pluginEnabled PluginDiscovery) || reach == ReachPrivate
+    if not (pluginEnabled PluginDiscovery) || reach == Private
         then pure ()
         else do
             stopMDNSManager st
@@ -211,74 +205,3 @@ clearSelectedHistoryConfirmed st = do
         let (_, si) = entries !! sel
         writeIORef (siHistory si) []
         logEvent cfg "history.clear" [("selected_index", show sel)]
-
--- | The connection modes this build lets the user select.
---
--- Finding (second expert review 2026-12-17, checked): the strict
--- mvp-profile build cycled into Swing and Promiscuous, which accept any
--- peer; SECURE-MVP excludes both from that build, and the MVP gate that
--- flags them runs once at start-up ('initCoreRuntimeWith'), not after a
--- change made while the app runs.
--- Vulnerability: one key press in Settings made a strict build accept
--- everyone.
--- Fix: the strict build selects only Selective and Chaste; a current mode
--- outside the list steps to the first of it.
--- Verified: mvp-scope testConnectionModes, in both builds.
-selectableConnectionModes :: [ConnectionMode]
-selectableConnectionModes
-    | mvpStrictProfile = [Selective, Chaste]
-    | otherwise = [minBound .. maxBound]
-
--- | The mode after @current@ in 'selectableConnectionModes', wrapping.
-nextConnectionMode :: ConnectionMode -> ConnectionMode
-nextConnectionMode current =
-    case (dropWhile (/= current) selectableConnectionModes, selectableConnectionModes) of
-        (_ : m : _, _) -> m
-        (_, m : _) -> m
-        (_, []) -> Chaste
-
-cycleConnectionMode :: AppState -> IO ()
-cycleConnectionMode st = do
-    let cfg = asConfig st
-    if not (pluginEnabled PluginConnectionModeSelection)
-        then do
-            writeIORef (cfgConnectionMode cfg) Chaste
-            emitStatus st (pluginUnavailableStatus PluginConnectionModeSelection)
-        else do
-            current <- readIORef (cfgConnectionMode cfg)
-            let next = nextConnectionMode current
-            writeIORef (cfgConnectionMode cfg) next
-            -- A mode decides only who may connect in.  It no longer turns
-            -- mDNS on (Swing, Promiscuous, Selective) or off, nor closes the
-            -- database and turns storage off (Chaste): those were silent
-            -- changes of other settings (second review 2026-12-17; owner
-            -- decision, the slider).  Open sessions are closed, so that a
-            -- stricter mode applies to every peer at once.
-            disconnected <- disconnectRemoteSessions st
-            logEvent cfg "settings.connection_mode"
-                [ ("mode", show next)
-                , ("disconnected_sessions", show disconnected)
-                ]
-            emitStatus st
-                ("Connection mode set to " ++ map toLower (show next)
-                    ++ " and applied; reconnect " ++ show disconnected ++ " session(s)")
-
-disconnectRemoteSessions :: AppState -> IO Int
-disconnectRemoteSessions st = do
-    let cfg = asConfig st
-    sessions <- readIORef (cfgSessions cfg)
-    now <- (round <$> getPOSIXTime) :: IO Int
-    updated <- mapM (disconnectOne now) (Map.toList sessions)
-    writeIORef (cfgSessions cfg) (Map.fromList (map (\(sid, si, _) -> (sid, si)) updated))
-    pure (length [() | (_, _, True) <- updated])
-  where
-    disconnectOne now (sid, si) =
-        case siTransport si of
-            Nothing -> pure (sid, si, False)
-            Just t -> do
-                maybe (pure ()) killThread (siRecvTid si)
-                anyClose t `catch` \(_ :: SomeException) -> pure ()
-                writeIORef (siStatus si) Offline
-                modifyIORef' (siHistory si)
-                    (("[" ++ show now ++ "] [system] Session requires reconnect after security mode change") :)
-                pure (sid, si { siTransport = Nothing, siRecvTid = Nothing }, True)

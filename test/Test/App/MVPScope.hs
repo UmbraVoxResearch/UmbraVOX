@@ -31,7 +31,7 @@ import UmbraVox.Protocol.Group
 import UmbraVox.TUI.Dialog (newConnOverlayLines)
 import UmbraVox.TUI.Input (handleNewConnDlg, handleNormal)
 import UmbraVox.TUI.RuntimeCommand (RuntimeCommand(..), runRuntimeCommand)
-import UmbraVox.TUI.RuntimeSettings (nextConnectionMode, selectableConnectionModes)
+import UmbraVox.TUI.RuntimeReach (nextReachMode, selectableReachModes)
 import UmbraVox.TUI.Types
 import UmbraVox.Tools.ReleaseBridge (bridgeCommandNames, runBridgeCommand)
 import UmbraVox.Runtime.Headless (HeadlessConfig(..), parseHeadlessArgs)
@@ -236,14 +236,14 @@ testCoreDumpPolicy = do
             pure (a && b)
 
 -- | Finding (second expert review 2026-12-17): the strict build must not
--- reach the accept-all modes from Settings; from any mode, the cycle stays
--- in Selective and Chaste.  A development build still reaches all four.
+-- reach the accept-all stop from Settings; from any stop, the slider stays
+-- in Selective, Chaste and Private.  A development build reaches all four.
 testConnectionModes :: IO Bool
 testConnectionModes = do
-    let modes = [minBound .. maxBound] :: [ConnectionMode]
-        reached = [ m | start <- modes, m <- take 8 (iterate nextConnectionMode start), m /= start ]
-        allowed = if mvpStrictProfile then [Selective, Chaste] else modes
-    a <- assertEq "selectable connection modes" allowed selectableConnectionModes
+    let modes = [minBound .. maxBound] :: [ReachMode]
+        reached = [ m | start <- modes, m <- take 8 (iterate nextReachMode start), m /= start ]
+        allowed = if mvpStrictProfile then [Selective, Chaste, Private] else modes
+    a <- assertEq "selectable connection modes" allowed selectableReachModes
     b <- assertEq "the mode cycle reaches exactly the selectable modes" allowed
         [ m | m <- modes, m `elem` reached ]
     pure (a && b)

@@ -922,9 +922,9 @@ testIB024HeadOnEmptyList = do
     --
     -- 4. Crypto/Ed25519.hs:270 — same pattern as Curve25519 above; 32 bytes.
     --
-    -- 5. TUI/RuntimeSettings.hs:220 — `head modes` fallback in connection
-    --    mode parsing.  modes is the list of all ConnectionMode constructors;
-    --    guaranteed non-empty by the type.
+    -- 5. (gone) TUI/RuntimeSettings.hs `head modes` in connection-mode
+    --    parsing; the reach slider (2026-12-17) replaced it with a total
+    --    pattern match (RuntimeReach.nextReachMode).
     --
     -- 6. Tools/ReleaseBridge.hs:806 — `head artifacts` after a `case`
     --    branch that only executes when `not (null artifacts)`.

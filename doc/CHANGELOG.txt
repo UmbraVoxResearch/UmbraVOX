@@ -1,3 +1,11 @@
+One privacy setting: Selective / Chaste / Private (2026-12-17; UNRELEASED)
+- The four connection modes and the separate Fast/Private setting are replaced by
+  one slider (Settings > Security > c; UMBRAVOX_REACH=selective|chaste|private).
+  Chaste is the default. Private still needs a relay; without one the slider moves
+  on past it and says why. Promiscuous exists only in development builds; Swing is
+  gone. A stricter stop closes the sessions that are not with a contact.
+- The status API reports "reachMode" instead of "connectionMode".
+
 Security: only your contacts can connect to you by default (2026-12-17; UNRELEASED)
 - The default mode of the strict build (Selective) accepted a connection from anyone,
   and its check for a changed key never fired. Chaste ("contacts only") refused

@@ -261,9 +261,10 @@ runUi flags = do
                              <*> newIORef ""       -- asInvitationURI
     -- identity already initialized by initCoreRuntime above
     when debugLogging $ logEvent cfg "app.start" []
-    -- T04 item 5: UMBRAVOX_REACH=private before any network start, so
-    -- nothing is announced or published first.  An unknown value, or
-    -- Private without a relay, stops here: never a silent Fast.
+    -- The reach slider from UMBRAVOX_REACH before any network start, so
+    -- nothing is announced or published first.  An unknown value, a stop
+    -- the build does not offer, or Private without a relay stops here:
+    -- never a silent wider stop.
     applyStartupReachMode st
     activeListenPort <- readIORef (cfgListenPort cfg)
     putStrLn ""
@@ -314,8 +315,8 @@ runUi flags = do
             hFlush stdout
     withRawMode (clearScreen >> render st >> eventLoop st) `finally` restoreTerminal
 
--- | Apply @UMBRAVOX_REACH@ (fast or private); exits with status 2 on an
--- unknown value or when Private is refused.
+-- | Apply @UMBRAVOX_REACH@ (selective, chaste or private); exits with
+-- status 2 on an unknown value or a refused stop.
 applyStartupReachMode :: AppState -> IO ()
 applyStartupReachMode st = do
     -- A malformed UMBRAVOX_RELAYS entry stops the start, as in Settings
@@ -332,12 +333,12 @@ applyStartupReachMode st = do
     case reachEnv of
         Nothing -> pure ()
         Just v -> case parseReachMode v of
-            Nothing -> refuse ("UMBRAVOX_REACH must be fast or private, not " ++ show v)
+            Nothing -> refuse ("UMBRAVOX_REACH must be selective, chaste or private, not " ++ show v)
             Just mode -> do
                 r <- setReachMode st mode
                 case r of
                     Left e -> refuse e
-                    Right () -> putStrLn ("  Network: " ++ reachModeLabel mode ++ " mode")
+                    Right _ -> putStrLn ("  Network: privacy " ++ reachModeLabel mode)
   where
     refuse e = do
         hPutStrLn stderr ("umbravox: " ++ e)

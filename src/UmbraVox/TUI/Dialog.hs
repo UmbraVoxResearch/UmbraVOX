@@ -618,10 +618,10 @@ settingsOverlayLines st = do
     let tf True = "ON"; tf False = "OFF"
         ephemeral = case mDb of { Nothing -> True; Just _ -> False }
     storageLines <- settingsStorageLines st tf dbEnabled ephemeral
-    connMode <- readIORef (cfgConnectionMode (asConfig st))
+    reachMode <- readIORef (cfgReachMode (asConfig st))
     packagedPluginRuntimeCatalog <- readIORef (cfgPackagedPluginRuntimeCatalog (asConfig st))
     transportProviderRuntimeCatalog <- readIORef (cfgTransportProviderRuntimeCatalog (asConfig st))
-    let modeLabel = settingsConnModeLabel connMode
+    let modeLabel = map toUpper (show reachMode)
         tabLine = tabRowLine settingsTabLabels tabIx
         ctx = SettingsCtx port name mdns debugLog debugPath modeLabel storageLines
                 packagedPluginRuntimeCatalog transportProviderRuntimeCatalog richText
@@ -653,12 +653,6 @@ data SettingsCtx = SettingsCtx
     , sctxPluginRegistry :: PluginRegistry
     , sctxAppConfig :: AppConfig
     }
-
-settingsConnModeLabel :: ConnectionMode -> String
-settingsConnModeLabel Swing       = "SWING"
-settingsConnModeLabel Promiscuous = "PROMISCUOUS"
-settingsConnModeLabel Selective   = "SELECTIVE"
-settingsConnModeLabel Chaste      = "CHASTE"
 
 settingsStorageLines :: AppState -> (Bool -> String) -> Bool -> Bool -> IO [String]
 settingsStorageLines st tf dbEnabled ephemeral =
@@ -724,16 +718,15 @@ settingsFullTab ctx tabIx =
                 , "   2. Display name:   " ++ sctxName ctx
                 , "   3. mDNS (LAN):    [" ++ tf (sctxMdns ctx) ++ "]"
                 , "   5. Rich text:     [" ++ tf (sctxRichText ctx) ++ "]"
-                , "   c. Connection mode: [" ++ sctxModeLabel ctx ++ "]"
+                , "   c. Privacy:       [" ++ sctxModeLabel ctx ++ "]"
                 ]
         1 -> do
             discSources <- readIORef (cfgDiscoverySources (sctxAppConfig ctx))
-            connMode <- readIORef (cfgConnectionMode (sctxAppConfig ctx))
             relays <- readIORef (cfgRelayEntries (sctxAppConfig ctx))
             reach <- readIORef (cfgReachMode (sctxAppConfig ctx))
             relayPort <- readIORef (cfgContactRelayPort (sctxAppConfig ctx))
             let srcOn src = Set.member src discSources
-                swingMode = connMode == Swing
+                manualPex = reach == Promiscuous
             pure $
                 [ " Discovery Sources"
                 , "   1. mDNS (LAN):    [" ++ tf (srcOn DiscMDNS) ++ "]"
@@ -745,13 +738,12 @@ settingsFullTab ctx tabIx =
                 , ""
                 , " Active: " ++ show (Set.size discSources) ++ " of 6 sources"
                 ]
-                ++ (if swingMode
-                    then [ "", "   d. [Exchange Peers]  (manual PEX, Swing mode)" ]
+                ++ (if manualPex
+                    then [ "", "   d. [Exchange Peers]  (manual PEX, Promiscuous, development build)" ]
                     else [])
                 ++ [ ""
-                   , " Reaching contacts"
-                   , "   p. Mode:          [" ++ (if reach == ReachPrivate then "PRIVATE" else "FAST") ++ "]"
-                   , if reach == ReachPrivate
+                   , " Reaching contacts (Privacy " ++ sctxModeLabel ctx ++ ", Security tab)"
+                   , if reach == Private
                        then "      relays only; your relay sees your address"
                        else "      direct first, then relays"
                    , "   7. Relays:        " ++ show (length relays) ++ " configured"
@@ -765,12 +757,16 @@ settingsFullTab ctx tabIx =
         3 ->
             pure
                 [ " Security"
-                , "   c. Connection mode: [" ++ sctxModeLabel ctx ++ "]"
+                , "   c. Privacy:       [" ++ sctxModeLabel ctx ++ "]"
                 , if mvpStrictProfile
-                    then "   (Selective / Chaste; this build has no accept-all mode)"
-                    else "   (Swing / Promiscuous / Selective / Chaste)"
+                    then "   (Selective / Chaste / Private; this build has no accept-all stop)"
+                    else "   (Promiscuous / Selective / Chaste / Private)"
                 , ""
-                , " Switching mode renegotiates remote sessions."
+                , "   Selective: contacts, plus requests (not built yet: others refused)"
+                , "   Chaste:    only your contacts can connect"
+                , "   Private:   contacts through relays only (needs a relay)"
+                , ""
+                , " A stricter stop closes sessions that are not with a contact."
                 ]
         5 -> pure (pluginsTabLines (sctxPluginRegistry ctx))
         _ -> do

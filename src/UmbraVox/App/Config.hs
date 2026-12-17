@@ -2,7 +2,6 @@
 -- | Domain configuration for UmbraVOX — independent of any TUI layer.
 module UmbraVox.App.Config
     ( SessionId
-    , ConnectionMode(..)
     , ReachMode(..)
     , AppConfig(..)
     ) where
@@ -35,24 +34,25 @@ import UmbraVox.Storage.Class (StorageHandle)
 
 type SessionId = Int
 
--- | Who may connect in, ordered most open to most locked down.  A mode
--- decides only that; it changes no discovery or storage setting.
--- Swing, Promiscuous: accept any key (development builds only; the strict
---   build cannot select them).
--- Selective: identity-store contacts, plus requests the user accepts or
---   blocks (AT-06 W5); until requests exist, other keys are refused.
--- Chaste (the default): identity-store contacts only.
--- The slider (owner decision 2026-12-17) will replace this type and
--- 'ReachMode' with Selective / Chaste / Private.
-data ConnectionMode = Swing | Promiscuous | Selective | Chaste
+-- | The reach slider (owner decision 2026-12-17, OWNER-DECISIONS.md "Reach
+-- modes: one slider").  One setting decides who may connect in and how
+-- contacts are reached; it replaced the four connection modes (Swing,
+-- Promiscuous, Selective, Chaste) and the Fast/Private setting.
+--
+-- * Selective: contacts, plus requests the user accepts or blocks (AT-06
+--   W5; until requests exist, other keys are refused); direct, relays as a
+--   backup; the DHT if the user said yes.
+-- * Chaste (the default): contacts only; otherwise as Selective.
+-- * Private: contacts only, through relays only; nothing is published to or
+--   looked up in the DHT, no mDNS or peer exchange, no direct connection in
+--   or out.  It needs a configured relay.
+-- * Promiscuous: accepts any key; development builds only (the strict build
+--   cannot select it and the MVP gate refuses it).
+--
+-- A stop changes no discovery or storage setting, except that Private stops
+-- discovery while it is on; leaving Private turns nothing on by itself.
+data ReachMode = Promiscuous | Selective | Chaste | Private
     deriving stock (Eq, Show, Enum, Bounded)
-
--- | How contacts are reached (T04 item 5, owner decisions 2026-12-16/17).
--- Fast: LAN, direct, then relays; presence in the DHT.  Private: relays
--- only; nothing published to or looked up in the DHT or a rendezvous
--- service, no mDNS, no peer exchange, no direct connection in or out.
-data ReachMode = ReachFast | ReachPrivate
-    deriving stock (Eq, Show)
 
 data AppConfig = AppConfig
     { cfgListenPort  :: IORef Int
@@ -81,7 +81,6 @@ data AppConfig = AppConfig
     , cfgAutoSaveMessages :: IORef Bool             -- auto-save messages to DB
     , cfgAnthonyDB        :: IORef (Maybe AnthonyDB) -- DB handle
     -- Security
-    , cfgConnectionMode   :: IORef ConnectionMode
     -- M17.3: ephemeral override — when True all disk writes are skipped
     , cfgEphemeral        :: IORef Bool
     -- M17.2: abstract storage backend (in-memory or Anthony-backed)

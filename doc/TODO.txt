@@ -253,6 +253,11 @@ Before the MVP (R3):
            mDNS/PEX have two records (cfgMDNSEnabled/cfgPEXEnabled and
            cfgDiscoverySources) that can disagree (goes with the slider and the PEX
            removal)
+       [x] slider step 2 (2026-12-17): one ReachMode = Promiscuous | Selective | Chaste
+           | Private replaces ConnectionMode and Fast/Private (App/Config.hs,
+           TUI/RuntimeReach.hs); strict build offers Selective/Chaste/Private; Swing
+           removed; a stricter stop closes non-contact sessions; Settings > Security > c;
+           UMBRAVOX_REACH=selective|chaste|private; status API "reachMode"
        [x] finding (checked): legacy Selective's key-change check keys on the peer's
            source port, so it never fires; Selective accepts any key (T3/P4); and
            Chaste checked a legacy trust table that invitation contacts are never in.

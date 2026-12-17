@@ -91,7 +91,7 @@ import UmbraVox.Storage.Encryption
     ( getOrCreateSalt, deriveStorageKey )
 import UmbraVox.Storage.InMemory (newInMemoryStorage)
 import UmbraVox.App.Config
-    ( AppConfig(..), ConnectionMode(..), ReachMode(..) )
+    ( AppConfig(..), ReachMode(..) )
 import UmbraVox.App.Defaults (defaultDHTPort)
 import UmbraVox.Plugin.Registry (defaultPersistencePlugins, enablePlugin, resolveEnable)
 import qualified UmbraVox.Plugin.Registry as Registry
@@ -136,9 +136,6 @@ newDefaultAppConfig = do
         initialPEX = False
         initialPersistencePref = if pluginEnabled PluginPersistentStorage then Nothing else Just False
         initialAutoSave = pluginEnabled PluginPersistentStorage
-        -- Chaste (contacts only) is the default in every build (owner
-        -- decision 2026-12-17, the slider).
-        initialMode = Chaste
     -- MVP-NET-DHT / MVP-NET-03 opt-in network configuration.  These are
     -- data, not a trust root: bootstrap nodes are untrusted until the Noise
     -- handshake authenticates them, and nothing is advertised or contacted
@@ -198,7 +195,6 @@ newDefaultAppConfig = do
         <*> newIORef 30
         <*> newIORef initialAutoSave
         <*> newIORef Nothing
-        <*> newIORef initialMode
         <*> newIORef False  -- cfgEphemeral: off by default
         <*> newIORef initialStorage  -- cfgStorage: starts as in-memory; upgraded to Anthony on DB open
         <*> newIORef defaultPersistencePlugins  -- cfgPluginRegistry: all persistence plugins disabled
@@ -226,7 +222,7 @@ newDefaultAppConfig = do
         <*> newIORef Map.empty           -- cfgRelayOffers: from verified contacts
         <*> newIORef Map.empty           -- cfgRelayParked: parking workers
         <*> newIORef Nothing             -- cfgRelayThread: relay runtime loop and its nudge
-        <*> newIORef ReachFast           -- cfgReachMode: Private only by choice (UMBRAVOX_REACH)
+        <*> newIORef Chaste              -- cfgReachMode: the slider; Chaste (contacts only) is the default
         <*> newIORef Map.empty           -- cfgContactRelays: learned per contact
         <*> newIORef Map.empty           -- cfgSessionPeers: sessions with pinned contacts
         <*> newIORef Map.empty           -- cfgPendingPlain: responder queues before start

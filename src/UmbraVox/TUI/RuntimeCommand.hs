@@ -31,7 +31,7 @@ import UmbraVox.TUI.RuntimeEvent
     ( RuntimeEvent(..), applyRuntimeEvents )
 import UmbraVox.TUI.RuntimeSettings
     ( toggleMDNSSetting, togglePersistentStorage
-    , toggleSettingWithStatus, cycleConnectionMode
+    , toggleSettingWithStatus
     , applyDisplayName, applyDBPath, applyRetentionDays
     , applyDebugLogPath, clearSelectedHistoryConfirmed
     )
@@ -39,7 +39,7 @@ import UmbraVox.TUI.RuntimeNetwork
     ( applyListenPort, connectGroupTargets, connectToPeer, dhtBootstrapEntry, startDHTParticipation
     , startListenerOnPort, stopDHTParticipation, getOrCreateIdentity )
 import UmbraVox.TUI.RuntimeRelay (applyRelaySetting, applyContactRelayPort)
-import UmbraVox.TUI.RuntimeReach (toggleReachMode)
+import UmbraVox.TUI.RuntimeReach (cycleReachMode)
 import UmbraVox.App.Startup
     ( addPersistentContact, markPersistentContactVerified
     , refreshPackagedPluginCatalog
@@ -91,13 +91,12 @@ data RuntimeCommand
     | CmdClearSelectedHistory
     | CmdToggleMDNS
     | CmdSetRelays String
-    | CmdToggleReachMode
+    | CmdCycleReachMode
     | CmdSetContactRelayPort String
     | CmdTogglePEX
     | CmdTogglePersistentStorage
     | CmdToggleAutoSave
     | CmdToggleDebugLogging
-    | CmdCycleConnectionMode
     | CmdTogglePlugin String
     | CmdExportChat
     | CmdImportChat
@@ -190,14 +189,13 @@ runRuntimeCommand st cmd = case cmd of
     CmdSetDebugLogPath val -> applyDebugLogPath st val
     CmdClearSelectedHistory -> clearSelectedHistoryConfirmed st
     CmdToggleMDNS          -> toggleMDNSSetting st
-    CmdToggleReachMode     -> toggleReachMode st
+    CmdCycleReachMode      -> cycleReachMode st
     CmdSetRelays raw       -> getOrCreateIdentity (asConfig st) >>= \ik -> applyRelaySetting st ik raw
     CmdSetContactRelayPort raw -> getOrCreateIdentity (asConfig st) >>= \ik -> applyContactRelayPort st ik raw
     CmdTogglePEX           -> togglePeerExchange st
     CmdTogglePersistentStorage -> togglePersistentStorageSetting st
     CmdToggleAutoSave      -> toggleAutoSaveSetting st
     CmdToggleDebugLogging  -> toggleDebugLoggingSetting st
-    CmdCycleConnectionMode -> cycleConnectionMode st
     CmdTogglePlugin pid    -> togglePluginById st pid
     CmdExportChat          -> exportChatWhenAvailable st
     CmdImportChat          -> runChatImport st
@@ -314,7 +312,7 @@ togglePeerExchange st = do
     on <- readIORef (cfgPEXEnabled (asConfig st))
     if not (pluginEnabled PluginPeerExchange)
         then applyRuntimeEvents st [EventSetStatus (pluginUnavailableStatus PluginPeerExchange)]
-        else if reach == ReachPrivate && not on
+        else if reach == Private && not on
         then applyRuntimeEvents st [EventSetStatus "Private mode: peer exchange stays off (relays only)"]
         else toggleSettingWithStatus st "settings.pex" (cfgPEXEnabled (asConfig st))
             "Peer exchange enabled"
@@ -467,9 +465,9 @@ promptRekeyGroup st =
 -- | Initiate a manual peer exchange, enabling PEX when it is off.
 runManualPeerExchange :: AppState -> IO ()
 runManualPeerExchange st = do
-    connMode <- readIORef (cfgConnectionMode (asConfig st))
-    if connMode /= Swing
-        then applyRuntimeEvents st [EventSetStatus "Manual PEX exchange requires Swing mode"]
+    reach <- readIORef (cfgReachMode (asConfig st))
+    if reach /= Promiscuous
+        then applyRuntimeEvents st [EventSetStatus "Manual PEX exchange requires Promiscuous (development builds)"]
         else do
             pexOn <- readIORef (cfgPEXEnabled (asConfig st))
             if not pexOn
@@ -493,7 +491,7 @@ toggleDiscoverySource st src = do
     let cfg = asConfig st
     currentlyEnabled <- Set.member src <$> readIORef (cfgDiscoverySources cfg)
     reach <- readIORef (cfgReachMode cfg)
-    if reach == ReachPrivate && not currentlyEnabled && src `elem` [DiscDHT, DiscMDNS, DiscPEX]
+    if reach == Private && not currentlyEnabled && src `elem` [DiscDHT, DiscMDNS, DiscPEX]
     then applyRuntimeEvents st [EventSetStatus ("Private mode: " ++ show src ++ " stays off (relays only)")]
     else if src == DiscDHT
         then
@@ -672,7 +670,7 @@ createInvitationFor st raw =
                     advertised <- readIORef (cfgAdvertisedEndpoints (asConfig st))
                     reach <- readIORef (cfgReachMode (asConfig st))
                     -- Private gives no address to anyone, an invitee included.
-                    let endpoints = if reach == ReachPrivate then [] else advertised
+                    let endpoints = if reach == Private then [] else advertised
                     name <- readIORef (cfgDisplayName (asConfig st))
                     let mName = if null name then Nothing else Just name
                     -- The relays we wait at, so the invitee can reach us
@@ -685,7 +683,7 @@ createInvitationFor st raw =
                         Just uri -> do
                             writeIORef (asInvitationURI st) uri
                             writeIORef (asDialogMode st) (Just DlgInvitation)
-                            setStatus st (if reach == ReachPrivate
+                            setStatus st (if reach == Private
                                 then "Invitation created without your address (Private mode); \
                                      \share it through a separate channel"
                                 else if null endpoints

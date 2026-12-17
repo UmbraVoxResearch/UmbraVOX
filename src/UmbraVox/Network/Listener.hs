@@ -33,7 +33,7 @@ import Data.Word (Word8, Word64)
 import System.IO.Error (isUserError, ioeGetErrorString)
 import System.Timeout (timeout)
 
-import UmbraVox.App.Config (AppConfig(..), ConnectionMode(..), ReachMode(..), SessionId)
+import UmbraVox.App.Config (AppConfig(..), ReachMode(..), SessionId)
 import UmbraVox.App.Defaults (inboundHandshakeTimeoutUs, maxInboundConnections)
 import UmbraVox.App.RuntimeLog (logEvent)
 import UmbraVox.App.State (CoreState(..))
@@ -206,7 +206,7 @@ acceptLoopCore cs cbs ik port connCount ipCount listener = do
                 m <- readTVar ipCount
                 pure (Map.findWithDefault 0 peerHost m)
             reach <- readIORef (cfgReachMode cfg)
-            if reach == ReachPrivate
+            if reach == Private
               then do
                 -- T04 item 5: Private takes no direct connection in.
                 logEvent cfg "listener.private_refused" [("port", show port)]
@@ -224,12 +224,11 @@ acceptLoopCore cs cbs ik port connCount ipCount listener = do
                 _ <- incIpCount ipCount peerHost
                 let trustCheck :: ByteString -> IO Bool
                     trustCheck peerKey = do
-                        mode <- readIORef (cfgConnectionMode cfg)
+                        mode <- readIORef (cfgReachMode cfg)
                         case mode of
-                            Swing       -> do
-                                lcOnStatus cbs ("Swing: accepted " ++ take 8 (fingerprint peerKey))
+                            Promiscuous -> do
+                                lcOnStatus cbs ("Promiscuous: accepted " ++ take 8 (fingerprint peerKey))
                                 pure True
-                            Promiscuous -> pure True
                             -- Finding:      (expert review 2026-12-17, T3; the
                             --               legacy mode table in
                             --               UNVERIFIED-CONTACTS.md) Selective
@@ -261,6 +260,10 @@ acceptLoopCore cs cbs ik port connCount ipCount listener = do
                             --               accepted).
                             Selective   -> contactsOnly "Selective" peerKey
                             Chaste      -> contactsOnly "Chaste" peerKey
+                            -- Private takes no direct connection in (refused
+                            -- before the handshake above); contacts only, in
+                            -- case one gets this far.
+                            Private     -> contactsOnly "Private" peerKey
                     contactsOnly :: String -> ByteString -> IO Bool
                     contactsOnly modeName peerKey = do
                         known <- isStoredContact cfg peerKey

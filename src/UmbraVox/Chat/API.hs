@@ -234,12 +234,12 @@ dispatchIO cfg GetStatus req = do
     port <- readIORef (cfgListenPort cfg)
     name <- readIORef (cfgDisplayName cfg)
     sessions <- readIORef (cfgSessions cfg)
-    mode <- readIORef (cfgConnectionMode cfg)
+    mode <- readIORef (cfgReachMode cfg)
     let count = Map.size sessions
     let result = "{\"port\":" ++ show port
               ++ ",\"displayName\":" ++ jsonString name
               ++ ",\"sessions\":" ++ show count
-              ++ ",\"connectionMode\":" ++ jsonString (show mode)
+              ++ ",\"reachMode\":" ++ jsonString (show mode)
               ++ "}"
     pure (formatResult (rpcId req) result)
 

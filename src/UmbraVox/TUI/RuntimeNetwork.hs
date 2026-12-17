@@ -196,7 +196,7 @@ connectToPeer st h mPort
     | Nothing <- mPort, Just fp <- parseFingerprint h = connectToContact st fp
 connectToPeer st h mPort = do
     mode <- readIORef (cfgReachMode (asConfig st))
-    if mode == ReachPrivate
+    if mode == Private
         then emitStatus st privateDirectRefused
         else connectToAddress st h mPort
 
@@ -264,7 +264,7 @@ data PresenceInputs = PresenceInputs
 presenceInputs :: AppConfig -> IO (Maybe PresenceInputs)
 presenceInputs cfg = do
     mode <- readIORef (cfgReachMode cfg)
-    if mode == ReachPrivate then pure Nothing else presenceInputsFast cfg
+    if mode == Private then pure Nothing else presenceInputsFast cfg
 
 -- | 'presenceInputs' in Fast mode.  Private publishes nothing anywhere.
 presenceInputsFast :: AppConfig -> IO (Maybe PresenceInputs)
@@ -321,7 +321,7 @@ presenceAnnounceSeconds = 900
 startDHTParticipation :: AppState -> IO (Either String ())
 startDHTParticipation st = do
     mode <- readIORef (cfgReachMode (asConfig st))
-    if mode == ReachPrivate
+    if mode == Private
         then pure (Left "Private mode publishes nothing to and looks nothing up in the DHT")
         else startDHTParticipationFast st
 
@@ -487,7 +487,7 @@ connectToContact st fp = do
                         emitStatus st "Contact is not verified; compare fingerprints first"
                     | otherwise -> do
                         mode <- readIORef (cfgReachMode cfg)
-                        if mode == ReachPrivate
+                        if mode == Private
                             then connectToContactPrivate st fp c
                             else connectToContactFast st fp c
 
@@ -666,7 +666,7 @@ connectGroupPeers st ik (p:ps) successes failures =
 connectGroupTargets :: AppState -> [String] -> IO ()
 connectGroupTargets st peers = do
     mode <- readIORef (cfgReachMode (asConfig st))
-    if mode == ReachPrivate
+    if mode == Private
         then emitStatus st privateDirectRefused
         else connectGroupDirect st peers
 

@@ -331,10 +331,17 @@ In progress:
    testUnknownPeerRefusedByDefault), reach-mode, tui-render, app-startup,
    m11-final, m11-high-smfsia, tui-sim-dialogs, mvp-scope, mvp-gate,
    relay-runtime, hardening-recovery, ratchet-start, tui-handshake,
-   identity-startup passed; `./uv test secure-mvp-strict` passed. Next, in
-   order: (2) one slider type Selective / Chaste / Private (Promiscuous in
-   development builds only, Swing removed) replacing ConnectionMode and
-   ReachMode; (3) the first-run DHT question kept in the identity store;
+   identity-startup passed; `./uv test secure-mvp-strict` passed. Step 2
+   done the same day: one `ReachMode = Promiscuous | Selective | Chaste |
+   Private` replaces ConnectionMode and Fast/Private (`TUI/RuntimeReach.hs`;
+   Settings > Security > c; `UMBRAVOX_REACH=selective|chaste|private`; a
+   stricter stop closes non-contact sessions). Verified: build 0 warnings;
+   reach-mode (twice), hardening-tcp 13/13, tui-render, tui-sim-dialogs,
+   tui-sim-settings-edge, mvp-scope, mvp-gate, relay-runtime, live-relay,
+   app-startup, chat-api, m11-high-km3, hardening-recovery, ratchet-start,
+   tui-handshake passed; secure-mvp-strict passed (its serial log lost some
+   mDNS lines to the VM shutdown messages; the suite's own line reports the
+   pass). Next, in order: (3) the first-run DHT question kept in the identity store;
    (4) P2 certificate and P7 labels; (5) W1–W9 requests; (6) remove the
    chat-peer PEX, node exchange, relay announcement; (7) Dandelion++ with
    N2/N3; (8) L1 LAN switch; (9) S2 config files; (10) release on the strict

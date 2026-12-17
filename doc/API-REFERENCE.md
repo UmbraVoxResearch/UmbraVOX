@@ -118,7 +118,7 @@ sessions, and connection mode.
 | `port`           | number | Listening port                     |
 | `displayName`    | string | Current display name               |
 | `sessions`       | number | Number of active sessions          |
-| `connectionMode` | string | Current connection mode (e.g. Direct) |
+| `reachMode` | string | The reach slider stop: `Selective`, `Chaste`, `Private` (or `Promiscuous` in development builds) |
 
 **Example request:**
 ```json
@@ -127,7 +127,7 @@ sessions, and connection mode.
 
 **Example response:**
 ```json
-{"jsonrpc":"2.0","result":{"port":9160,"displayName":"node1","sessions":2,"connectionMode":"Direct"},"id":4}
+{"jsonrpc":"2.0","result":{"port":9160,"displayName":"node1","sessions":2,"reachMode":"Chaste"},"id":4}
 ```
 
 ---
