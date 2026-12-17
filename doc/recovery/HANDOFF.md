@@ -341,8 +341,17 @@ In progress:
    app-startup, chat-api, m11-high-km3, hardening-recovery, ratchet-start,
    tui-handshake passed; secure-mvp-strict passed (its serial log lost some
    mDNS lines to the VM shutdown messages; the suite's own line reports the
-   pass). Next, in order: (3) the first-run DHT question kept in the identity store;
-   (4) P2 certificate and P7 labels; (5) W1–W9 requests; (6) remove the
+   pass). Step 3 done the same day: the first-run DHT question
+   (`App/Consent.hs`, asked before the network starts, only with an identity
+   store; only y/yes is yes; no terminal is no and is not kept), kept as the
+   store setting `dht.consent` (identity store payload v5 holds a bounded,
+   canonical settings block, S1), rewritten by the Settings DHT toggle, shown
+   as DHT ON/OFF in the status bar. Verified: build 0 warnings; identity-store,
+   dht-consent (twice), tui-render, app-startup, tui-sim-settings-edge,
+   tui-sim-dialogs, mvp-gate, dht 39/39, reach-mode, identity-startup passed;
+   secure-mvp-strict passed (654 PASS lines). Open owner question: renaming
+   the slider stops (comparison tables given 2026-12-17; no choice yet).
+   Next, in order: (4) P2 certificate and P7 labels; (5) W1–W9 requests; (6) remove the
    chat-peer PEX, node exchange, relay announcement; (7) Dandelion++ with
    N2/N3; (8) L1 LAN switch; (9) S2 config files; (10) release on the strict
    profile, retire the chaste-only build.

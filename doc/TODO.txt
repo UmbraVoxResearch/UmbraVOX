@@ -258,6 +258,13 @@ Before the MVP (R3):
            TUI/RuntimeReach.hs); strict build offers Selective/Chaste/Private; Swing
            removed; a stricter stop closes non-contact sessions; Settings > Security > c;
            UMBRAVOX_REACH=selective|chaste|private; status API "reachMode"
+       [x] slider step 3 (2026-12-17): the first-run DHT question (App/Consent.hs),
+           asked before the network starts, only with an identity store; only y/yes is
+           yes; no terminal or end of input is no and not kept. The answer is the
+           store setting "dht.consent" (identity store payload v5: a bounded, canonical
+           settings block, S1); the Settings DHT toggle rewrites it; the status bar
+           shows DHT ON/OFF. Tests: identity-store, dht-consent, tui-render.
+           Open: UMBRAVOX_DHT=1 still skips the question (removed under S2)
        [x] finding (checked): legacy Selective's key-change check keys on the peer's
            source port, so it never fires; Selective accepts any key (T3/P4); and
            Chaste checked a legacy trust table that invitation contacts are never in.

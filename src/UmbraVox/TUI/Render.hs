@@ -767,9 +767,11 @@ shortFingerprint bs = concatMap hex2 (BS.unpack (BS.take 4 padded))
 -- | The status bar's session, storage, discovery and text tags.  Storage is
 -- EPHEMERAL or PERSISTENT by the storage settings alone: the connection
 -- mode no longer turns storage off (2026-12-17), so it is not an input.
-statusBarConnTag :: Bool -> Bool -> Bool -> Int -> Int -> String
-statusBarConnTag isEphemeral anyPersistPlugin richEnabled nSessions discCount =
-    sessionCount ++ modeTag ++ discTag ++ richTag ++ " \x25C6 " ++ versionFull
+-- DHT ON or OFF is the answer to the first-run DHT question, or the
+-- Settings toggle (owner decision 2026-12-17: shown in the status bar).
+statusBarConnTag :: Bool -> Bool -> Bool -> Bool -> Int -> Int -> String
+statusBarConnTag isEphemeral anyPersistPlugin richEnabled dhtOn nSessions discCount =
+    sessionCount ++ modeTag ++ dhtTag ++ discTag ++ richTag ++ " \x25C6 " ++ versionFull
   where
     sessionCount
         | nSessions > 0 = show nSessions ++ " session" ++ (if nSessions > 1 then "s" else "")
@@ -777,6 +779,7 @@ statusBarConnTag isEphemeral anyPersistPlugin richEnabled nSessions discCount =
     modeTag
         | isEphemeral || not anyPersistPlugin = " \x25C6 EPHEMERAL"
         | otherwise = " \x25C6 PERSISTENT"
+    dhtTag = if dhtOn then " \x25C6 DHT ON" else " \x25C6 DHT OFF"
     discTag = " \x25C6 D:" ++ show discCount
     richTag
         | richEnabled = " \x25C6 RICH"
@@ -792,10 +795,11 @@ renderStatusBar lay st status richEnabled nSessions = do
     mIdentity <- readIORef (cfgIdentity (asConfig st))
     pluginReg <- readIORef (cfgPluginRegistry (asConfig st))
     discSources <- readIORef (cfgDiscoverySources (asConfig st))
+    dhtOn <- readIORef (cfgDHTEnabled (asConfig st))
     let anyPersistPlugin = any (\pid -> pluginEnabledReg pid pluginReg)
             ["key-persistence", "message-storage", "ratchet-persistence", "runtime-logging", "full-persistence"]
         discCount = Set.size discSources
-        connTag = statusBarConnTag isEphemeral anyPersistPlugin richEnabled nSessions discCount
+        connTag = statusBarConnTag isEphemeral anyPersistPlugin richEnabled dhtOn nSessions discCount
         -- M17.7.1: show session fingerprint in ephemeral mode when idle
         fpTag = case (isEphemeral, mIdentity) of
             (True, Just ik) -> " [" ++ shortFingerprint (ikX25519Public ik) ++ "]"
@@ -845,6 +849,7 @@ render st = do
         regenCb <- readIORef (asRegenCheckbox st)
         dlgScroll <- readIORef (asDialogScroll st)
         dialogToken <- dialogTokenLines st dlgBuf regenCb dlg
+        dhtOnNow <- readIORef (cfgDHTEnabled (asConfig st))
         let entries = Map.toList sessions
             chatH' = lChatH lay
             contactsH = max 1 (chatH' - lIdentityH lay)
@@ -874,7 +879,8 @@ render st = do
                 show (rows, cols, sel', scroll', inputScroll, inputCursor, focus, richEnabled, buf,
                       selectedToken, mSelStart)
             chromeToken =
-                show (rows, cols, mOpen, menuIdx, dlg, browsePage, browseFilter, dlgBuf, status, dialogToken, dlgScroll)
+                show (rows, cols, mOpen, menuIdx, dlg, browsePage, browseFilter, dlgBuf, status, dialogToken, dlgScroll,
+                      dhtOnNow)
             token =
                 "ok|L:" ++ show (quickHash leftToken) ++ "|R:" ++ show (quickHash rightToken)
                 ++ "|C:" ++ show (quickHash chromeToken) ++ "|I:" ++ show (quickHash identityToken)

@@ -27,6 +27,14 @@
 -- 32, the X25519 static secret of this user's DHT node.  It is a separate
 -- random key, never derived from the identity.  Versions 1 and 2 still
 -- open (no DHT secret) and are written as version 3 on the next save.
+-- 4 (T04 item 5B): each contact also carries the relays it waits at.
+-- 5 (owner decision 2026-12-17, S1: all settings in the encrypted store):
+-- after the DHT secret, a settings block @count(1)@ then per entry
+-- @keyLen(1) || key || valueLen(2, big-endian) || value@, keys strictly
+-- ascending (canonical, no duplicates), at most 'storeMaxSettings'
+-- entries, keys of 1..32 characters @[a-z0-9._-]@, values of at most
+-- 'storeMaxSettingLen' bytes.  Older versions open with no settings and
+-- are written as version 5 on the next save.
 --
 -- == Key derivation
 --
@@ -71,11 +79,20 @@ module UmbraVox.Identity.Store
       -- * DHT node secret (payload version 3)
     , identityStoreDHTSecret
     , identityStoreSetDHTSecret
+      -- * Settings (payload version 5)
+    , storeMaxSettings
+    , storeMaxSettingLen
+    , validSettingKey
+    , identityStoreSetting
+    , identityStoreSettings
+    , identityStoreSetSetting
       -- * Encoding helpers (exported for tests)
     , encodeStorePayload
     , encodeStorePayloadWith
     , decodeStorePayload
     , decodeStorePayloadWith
+    , encodeStorePayloadFull
+    , decodeStorePayloadFull
     , deriveStoreKey
     ) where
 
@@ -83,7 +100,9 @@ import Control.Exception (IOException, try)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as C8
+import Data.Char (isAsciiLower, isDigit)
 import Data.IORef (IORef, newIORef, readIORef, writeIORef)
+import qualified Data.Map.Strict as Map
 import Data.Word (Word8, Word16)
 import System.Directory
     ( createDirectoryIfMissing, doesDirectoryExist, doesFileExist
@@ -163,6 +182,8 @@ data IdentityStore = IdentityStore
     , isSalt       :: !ByteString
     , isDHTSecret  :: !(IORef (Maybe ByteString))
       -- ^ X25519 static secret of the DHT node (payload version 3)
+    , isSettings   :: !(IORef (Map.Map String ByteString))
+      -- ^ Settings (payload version 5), bounded and validated
     }
 
 -- | Display only; never prints secrets.
@@ -184,7 +205,31 @@ storeVersion :: Word8
 storeVersion = 1
 
 payloadVersion :: Word8
-payloadVersion = 4
+payloadVersion = 5
+
+-- | Version 4 payloads carry per-contact relays and end after the DHT
+-- node secret (no settings).
+relayPayloadVersion :: Word8
+relayPayloadVersion = 4
+
+-- | Maximum number of settings.
+storeMaxSettings :: Int
+storeMaxSettings = 32
+
+-- | Maximum length of one setting value in bytes.
+storeMaxSettingLen :: Int
+storeMaxSettingLen = 512
+
+-- | A setting key: 1..32 characters of @[a-z0-9._-]@.
+validSettingKey :: String -> Bool
+validSettingKey k =
+    not (null k) && length k <= 32 && all (\c -> isAsciiLower c || isDigit c || c `elem` ("._-" :: String)) k
+
+settingsValid :: Map.Map String ByteString -> Bool
+settingsValid m =
+    Map.size m <= storeMaxSettings
+        && all validSettingKey (Map.keys m)
+        && all ((<= storeMaxSettingLen) . BS.length) (Map.elems m)
 
 -- | Version 3 payloads carry no per-contact relays; the DHT node secret
 -- follows the contacts from this version on.
@@ -246,7 +291,15 @@ encodeStorePayload identity contacts = encodeStorePayloadWith identity contacts 
 
 -- | 'encodeStorePayload' with the DHT node secret (32 bytes, or none).
 encodeStorePayloadWith :: IdentityKey -> [StoredContact] -> Maybe ByteString -> IO (Maybe ByteString)
-encodeStorePayloadWith identity contacts mDHT
+encodeStorePayloadWith identity contacts mDHT = encodeStorePayloadFull identity contacts mDHT Map.empty
+
+-- | The current payload (version 5): identity, contacts, the DHT node
+-- secret and the settings.  'Nothing' when anything is out of bounds.
+encodeStorePayloadFull
+    :: IdentityKey -> [StoredContact] -> Maybe ByteString -> Map.Map String ByteString
+    -> IO (Maybe ByteString)
+encodeStorePayloadFull identity contacts mDHT settings
+    | not (settingsValid settings) = pure Nothing
     | length contacts > storeMaxContacts = pure Nothing
     | maybe False ((/= dhtSecretLen) . BS.length) mDHT = pure Nothing
     | otherwise = do
@@ -264,6 +317,7 @@ encodeStorePayloadWith identity contacts mDHT
                     <> word16 (fromIntegral (length contacts))
                     <> BS.concat parts
                     <> maybe (BS.singleton 0) (\d -> BS.singleton (fromIntegral dhtSecretLen) <> d) mDHT
+                    <> encodeSettings settings
   where
     word16 :: Word16 -> ByteString
     word16 w = BS.pack [fromIntegral (w `div` 256), fromIntegral (w `mod` 256)]
@@ -312,10 +366,17 @@ decodeStorePayload bs = fmap (\(i, c, _) -> (i, c)) <$> decodeStorePayloadWith b
 
 -- | 'decodeStorePayload' with the DHT node secret, if the payload has one.
 decodeStorePayloadWith :: ByteString -> IO (Maybe (IdentityKey, [StoredContact], Maybe ByteString))
-decodeStorePayloadWith bs
+decodeStorePayloadWith bs = fmap (\(i, c, d, _) -> (i, c, d)) <$> decodeStorePayloadFull bs
+
+-- | Decode any supported payload version, with its settings (empty before
+-- version 5).
+decodeStorePayloadFull
+    :: ByteString
+    -> IO (Maybe (IdentityKey, [StoredContact], Maybe ByteString, Map.Map String ByteString))
+decodeStorePayloadFull bs
     | BS.null bs = pure Nothing
-    | BS.head bs `notElem` [ payloadVersion, dhtPayloadVersion, capabilityPayloadVersion
-                           , legacyPayloadVersion ] = pure Nothing
+    | BS.head bs `notElem` [ payloadVersion, relayPayloadVersion, dhtPayloadVersion
+                           , capabilityPayloadVersion, legacyPayloadVersion ] = pure Nothing
     | BS.length bs < 1 + 128 + 2 = pure Nothing
     | otherwise = do
         let version = BS.head bs
@@ -335,27 +396,69 @@ decodeStorePayloadWith bs
                     then pure Nothing
                     else case decodeContacts version count (BS.drop 2 afterKeys) of
                         Nothing -> pure Nothing
-                        Just (contacts, rest) -> case decodeDHTSecret version rest of
+                        Just (contacts, rest) -> case decodeTail version rest of
                             Nothing -> pure Nothing
-                            Just mDHT -> do
+                            Just (mDHT, settings) -> do
                                 ok <- contactsConsistent contacts
-                                pure (if ok then Just (identity, contacts, mDHT) else Nothing)
+                                pure (if ok then Just (identity, contacts, mDHT, settings) else Nothing)
 
 -- | The bytes after the contacts: nothing before version 3; from version 3
--- exactly @dhtLen(1) || dhtSecret@ with dhtLen 0 or 32.  Anything else,
--- including trailing data, is malformed.
-decodeDHTSecret :: Word8 -> ByteString -> Maybe (Maybe ByteString)
-decodeDHTSecret version rest
-    | version < dhtPayloadVersion = if BS.null rest then Just Nothing else Nothing
+-- @dhtLen(1) || dhtSecret@ with dhtLen 0 or 32; from version 5 the
+-- settings block after it.  Anything else, including trailing data, is
+-- malformed.
+decodeTail :: Word8 -> ByteString -> Maybe (Maybe ByteString, Map.Map String ByteString)
+decodeTail version rest
+    | version < dhtPayloadVersion = if BS.null rest then Just (Nothing, Map.empty) else Nothing
     | BS.null rest = Nothing
-    | otherwise =
+    | otherwise = do
         let len = fromIntegral (BS.head rest) :: Int
             body = BS.drop 1 rest
-        in if len == 0 && BS.null body
-            then Just Nothing
-            else if len == dhtSecretLen && BS.length body == dhtSecretLen
-                then Just (Just body)
+        (mDHT, afterDHT) <-
+            if len == 0 then Just (Nothing, body)
+            else if len == dhtSecretLen && BS.length body >= dhtSecretLen
+                then Just (Just (BS.take dhtSecretLen body), BS.drop dhtSecretLen body)
                 else Nothing
+        if version < payloadVersion
+            then if BS.null afterDHT then Just (mDHT, Map.empty) else Nothing
+            else do
+                settings <- decodeSettings afterDHT
+                Just (mDHT, settings)
+
+-- | The settings block: canonical (keys strictly ascending), bounded, and
+-- nothing after it.
+encodeSettings :: Map.Map String ByteString -> ByteString
+encodeSettings m =
+    BS.singleton (fromIntegral (Map.size m))
+        <> BS.concat [ BS.singleton (fromIntegral (length k)) <> C8.pack k
+                       <> BS.pack [ fromIntegral (BS.length v `div` 256)
+                                  , fromIntegral (BS.length v `mod` 256) ]
+                       <> v
+                     | (k, v) <- Map.toAscList m ]
+
+decodeSettings :: ByteString -> Maybe (Map.Map String ByteString)
+decodeSettings bs
+    | BS.null bs = Nothing
+    | otherwise =
+        let count = fromIntegral (BS.head bs) :: Int
+        in if count > storeMaxSettings then Nothing else go count [] (BS.drop 1 bs)
+  where
+    go 0 acc rest
+        | BS.null rest =
+            let kvs = reverse acc
+                keys = map fst kvs
+            in if and (zipWith (<) keys (drop 1 keys)) then Just (Map.fromList kvs) else Nothing
+        | otherwise = Nothing
+    go n acc rest = do
+        (kl, r1) <- BS.uncons rest
+        let klen = fromIntegral kl :: Int
+        if BS.length r1 < klen + 2 then Nothing else do
+            let key = C8.unpack (BS.take klen r1)
+                r2 = BS.drop klen r1
+                vlen = fromIntegral (BS.index r2 0) * 256 + fromIntegral (BS.index r2 1) :: Int
+                r3 = BS.drop 2 r2
+            if not (validSettingKey key) || vlen > storeMaxSettingLen || BS.length r3 < vlen
+                then Nothing
+                else go (n - 1 :: Int) ((key, BS.take vlen r3) : acc) (BS.drop vlen r3)
 
 -- | Every stored contact fingerprint must match its own public keys.
 contactsConsistent :: [StoredContact] -> IO Bool
@@ -399,7 +502,7 @@ decodeContacts version n bs
                             else do
                                 (eps, rest) <- decodeEndpoints epCount (BS.drop 2 afterName)
                                 (capability, afterCap) <- decodeCapability version rest
-                                (relays, afterRelays) <- if version >= payloadVersion
+                                (relays, afterRelays) <- if version >= relayPayloadVersion
                                     then parseInvRelays afterCap
                                     else Just ([], afterCap)
                                 (more, remaining) <- decodeContacts version (n - 1) afterRelays
@@ -468,6 +571,7 @@ createIdentityStore path passphrase identity = do
             salt <- randomBytes saltLen
             contactsRef <- newIORef []
             dhtRef <- newIORef Nothing
+            settingsRef <- newIORef Map.empty
             let store = IdentityStore
                     { isPath = path
                     , isPassphrase = passphrase
@@ -475,6 +579,7 @@ createIdentityStore path passphrase identity = do
                     , isContacts = contactsRef
                     , isSalt = salt
                     , isDHTSecret = dhtRef
+                    , isSettings = settingsRef
                     }
             res <- writeStore store
             pure (either Left (const (Right store)) res)
@@ -503,12 +608,13 @@ unlockIdentityStore path passphrase = do
                             case mpt of
                                 Nothing -> pure (Left StoreWrongPassphrase)
                                 Just plaintext -> do
-                                    mdecoded <- decodeStorePayloadWith plaintext
+                                    mdecoded <- decodeStorePayloadFull plaintext
                                     case mdecoded of
                                         Nothing -> pure (Left (StoreCorrupted "malformed payload"))
-                                        Just (identity, contacts, mDHT) -> do
+                                        Just (identity, contacts, mDHT, settings) -> do
                                             ref <- newIORef contacts
                                             dhtRef <- newIORef mDHT
+                                            settingsRef <- newIORef settings
                                             pure (Right IdentityStore
                                                 { isPath = path
                                                 , isPassphrase = passphrase
@@ -516,6 +622,7 @@ unlockIdentityStore path passphrase = do
                                                 , isContacts = ref
                                                 , isSalt = salt
                                                 , isDHTSecret = dhtRef
+                                                , isSettings = settingsRef
                                                 })
 
 -- | Parse the outer envelope.  Strict on magic, version, size and lengths.
@@ -573,6 +680,34 @@ identityStoreSetDHTSecret store secret
         case r of
             Left _ -> writeIORef (isDHTSecret store) old >> pure r
             Right () -> pure r
+
+------------------------------------------------------------------------
+-- Settings (payload version 5)
+------------------------------------------------------------------------
+
+-- | One setting, if set.
+identityStoreSetting :: IdentityStore -> String -> IO (Maybe ByteString)
+identityStoreSetting store k = Map.lookup k <$> readIORef (isSettings store)
+
+-- | All settings.
+identityStoreSettings :: IdentityStore -> IO (Map.Map String ByteString)
+identityStoreSettings store = readIORef (isSettings store)
+
+-- | Set (@Just@) or remove (@Nothing@) a setting and save.  Refused when
+-- the key or value is invalid or the store would hold too many settings;
+-- the previous value is kept in memory and on disk if the write fails.
+identityStoreSetSetting :: IdentityStore -> String -> Maybe ByteString -> IO (Either StoreError ())
+identityStoreSetSetting store k mv = do
+    old <- readIORef (isSettings store)
+    let new = maybe (Map.delete k old) (\v -> Map.insert k v old) mv
+    if not (validSettingKey k) || not (settingsValid new)
+        then pure (Left (StoreCorrupted "invalid setting"))
+        else do
+            writeIORef (isSettings store) new
+            r <- writeStore store
+            case r of
+                Left _ -> writeIORef (isSettings store) old >> pure r
+                Right () -> pure r
 
 ------------------------------------------------------------------------
 -- Contact management
@@ -713,7 +848,8 @@ writeStore :: IdentityStore -> IO (Either StoreError ())
 writeStore store = do
     contacts <- readIORef (isContacts store)
     mDHT <- readIORef (isDHTSecret store)
-    mpayload <- encodeStorePayloadWith (isIdentity store) contacts mDHT
+    settings <- readIORef (isSettings store)
+    mpayload <- encodeStorePayloadFull (isIdentity store) contacts mDHT settings
     case mpayload of
         Nothing -> pure (Left StoreTooLarge)
         Just payload

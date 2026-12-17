@@ -1,3 +1,14 @@
+One question about the DHT at first start (2026-12-17; UNRELEASED)
+- The first start with an identity store asks "Let your contacts find you when your
+  address changes? (your IP is visible to DHT nodes)", before anything goes onto the
+  network. Only y or yes turns the DHT on; Enter or any other answer leaves it off.
+  Without a terminal nothing is asked, the DHT stays off and the question comes again.
+- The answer is kept in the encrypted identity store (store payload version 5, which
+  can hold settings; older stores still open and are upgraded on the next save), shown
+  in the status bar (DHT ON / DHT OFF) and changed in Settings > Discovery (the DHT
+  entry). UMBRAVOX_DHT=1 still turns it on without asking until the environment
+  variables are replaced by config files.
+
 One privacy setting: Selective / Chaste / Private (2026-12-17; UNRELEASED)
 - The four connection modes and the separate Fast/Private setting are replaced by
   one slider (Settings > Security > c; UMBRAVOX_REACH=selective|chaste|private).

@@ -40,6 +40,7 @@ import UmbraVox.TUI.RuntimeNetwork
     , startListenerOnPort, stopDHTParticipation, getOrCreateIdentity )
 import UmbraVox.TUI.RuntimeRelay (applyRelaySetting, applyContactRelayPort)
 import UmbraVox.TUI.RuntimeReach (cycleReachMode)
+import UmbraVox.App.Consent (writeDHTConsent)
 import UmbraVox.App.Startup
     ( addPersistentContact, markPersistentContactVerified
     , refreshPackagedPluginCatalog
@@ -497,10 +498,13 @@ toggleDiscoverySource st src = do
         then
             -- MVP-NET-DHT: the DHT source toggle runs the
             -- Noise IK node (listener, transport, maintenance).
+            -- The toggle is also the answer to the first-run DHT question
+            -- and is kept in the identity store (owner decision 2026-12-17).
             if currentlyEnabled
                 then do
                     stopDHTParticipation st
-                    applyRuntimeEvents st [EventSetStatus "DiscDHT disabled"]
+                    kept <- writeDHTConsent cfg False
+                    applyRuntimeEvents st [EventSetStatus ("DiscDHT disabled" ++ keptNote kept)]
                 else do
                     -- MVP-NET-DHT: starts the Noise IK node with the
                     -- presence announce hook installed.
@@ -511,9 +515,10 @@ toggleDiscoverySource st src = do
                             [EventSetStatus ("DiscDHT start failed: " ++ e)]
                         Right () -> do
                             mEntry <- dhtBootstrapEntry st
+                            kept <- writeDHTConsent cfg True
                             applyRuntimeEvents st [EventSetStatus
                                 ("DiscDHT enabled on port " ++ show port
-                                 ++ maybe "" ("; bootstrap entry: " ++) mEntry)]
+                                 ++ maybe "" ("; bootstrap entry: " ++) mEntry ++ keptNote kept)]
         else do
             modifyIORef' (cfgDiscoverySources cfg) $ \s ->
                 if Set.member src s then Set.delete src s else Set.insert src s
@@ -522,6 +527,10 @@ toggleDiscoverySource st src = do
                 label = show src
             applyRuntimeEvents st
                 [EventSetStatus (label ++ if enabled then " enabled" else " disabled")]
+
+-- | Note added when the DHT answer could not be kept in the store.
+keptNote :: Either String () -> String
+keptNote = either (const " (not kept: no identity store)") (const "")
 
 -- | Open a single-line prompt dialog with an empty input buffer.
 openFormatPrompt :: AppState -> String -> (String -> IO ()) -> IO ()

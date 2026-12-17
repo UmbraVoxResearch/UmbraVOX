@@ -5,6 +5,8 @@ module Test.Identity.Store (runTests) where
 import Control.Exception (IOException, try)
 import Data.Bits (xor, (.&.))
 import qualified Data.ByteString as BS
+import qualified Data.ByteString.Char8 as C8
+import qualified Data.Map.Strict as Map
 import System.Directory
     ( createDirectoryIfMissing, removeDirectoryRecursive )
 import System.FilePath ((</>))
@@ -35,6 +37,7 @@ runTests = do
         , testTruncated path
         , testOversize path
         , testDHTSecret (dir </> "dht.store") identity
+        , testStoreSettings (dir </> "settings.store") identity
         , testPayloadVersions identity
         ]
     _ <- try (removeDirectoryRecursive dir) :: IO (Either IOException ())
@@ -256,9 +259,11 @@ testDHTSecret path identity = do
                     assertEq "DHT secret survives unlock" (Just secret) kept
             pure (a && b && c && d && e)
 
--- | Version 4 payloads carry per-contact relays and the DHT secret; version
--- 3 (no relay field) and version 2 (no DHT field) payloads still decode;
--- malformed DHT fields and trailing data are refused.
+-- | Version 5 payloads end with the settings block; version 4 (no
+-- settings), version 3 (no relay field) and version 2 (no DHT field)
+-- payloads still decode; malformed DHT fields and trailing data are
+-- refused.  With no settings, a version 5 payload is the version 4 bytes
+-- plus one count byte 0.
 testPayloadVersions :: IdentityKey -> IO Bool
 testPayloadVersions identity = do
     let secret = BS.pack [1 .. 32]
@@ -268,29 +273,39 @@ testPayloadVersions identity = do
     a <- assertEq "31-byte DHT secret not encoded" Nothing mBad
     case (mWith, mWithout) of
         (Just pWith, Just pWithout) -> do
-            b <- assertEq "version 4 payload" 4 (BS.head pWith)
+            b <- assertEq "version 5 payload" 5 (BS.head pWith)
             dWith <- decodeStorePayloadWith pWith
-            c <- assertEq "version 4 decodes its DHT secret" (Just (Just secret))
+            c <- assertEq "version 5 decodes its DHT secret" (Just (Just secret))
                     (fmap (\(_, _, m) -> m) dWith)
+            let v4With = BS.cons 4 (BS.init (BS.tail pWith))
+            dV4 <- decodeStorePayloadWith v4With
+            c4 <- assertEq "version 4 payload still decodes its DHT secret" (Just (Just secret))
+                    (fmap (\(_, _, m) -> m) dV4)
             -- A version 2 payload: no DHT field at all.
-            let v2 = BS.cons 2 (BS.init (BS.tail pWithout))
+            let v2 = BS.cons 2 (BS.init (BS.init (BS.tail pWithout)))
             d2 <- decodeStorePayloadWith v2
             d <- assertEq "version 2 payload still decodes, no DHT secret" (Just Nothing)
                     (fmap (\(_, _, m) -> m) d2)
             dTrail <- decodeStorePayloadWith (v2 <> BS.singleton 0)
             e <- assertEq "version 2 with trailing data refused" True (isNothingM dTrail)
-            dShort <- decodeStorePayloadWith (BS.init pWith)
+            dShort <- decodeStorePayloadWith (BS.init v4With)
             f <- assertEq "truncated DHT secret refused" True (isNothingM dShort)
-            dLen <- decodeStorePayloadWith (BS.init pWithout <> BS.singleton 16 <> BS.take 16 secret)
+            dNoSettings <- decodeStorePayloadWith (BS.init pWith)
+            f5 <- assertEq "version 5 without its settings block refused" True (isNothingM dNoSettings)
+            dLen <- decodeStorePayloadWith
+                (BS.init (BS.init pWithout) <> BS.singleton 16 <> BS.take 16 secret <> BS.singleton 0)
             g <- assertEq "DHT secret of another length refused" True (isNothingM dLen)
             dExtra <- decodeStorePayloadWith (pWith <> BS.singleton 0)
-            h <- assertEq "version 4 with trailing data refused" True (isNothingM dExtra)
+            h <- assertEq "version 5 with trailing data refused" True (isNothingM dExtra)
+            dExtra4 <- decodeStorePayloadWith (v4With <> BS.singleton 0)
+            h4 <- assertEq "version 4 with trailing data refused" True (isNothingM dExtra4)
             -- Without contacts versions 3 and 4 differ only in the version byte.
-            d3 <- decodeStorePayloadWith (BS.cons 3 (BS.tail pWith))
+            d3 <- decodeStorePayloadWith (BS.cons 3 (BS.tail v4With))
             i <- assertEq "version 3 payload still decodes its DHT secret" (Just (Just secret))
                     (fmap (\(_, _, m) -> m) d3)
             j <- testV3Contact identity
-            pure (a && b && c && d && e && f && g && h && i && j)
+            k <- testSettingsPayload identity
+            pure (and [a, b, c, c4, d, e, f, f5, g, h, h4, i, j, k])
         _ -> putStrLn "  FAIL: payload encode" >> pure False
   where
     isNothingM :: Maybe x -> Bool
@@ -298,7 +313,8 @@ testPayloadVersions identity = do
 
 -- | A version 3 payload with a contact (no relay field) decodes with no
 -- relays; the same bytes as version 4 are refused (the relay field is
--- missing).
+-- missing).  The version 5 encoding ends with relayCount 0, dhtLen 0 and
+-- the settings count 0.
 testV3Contact :: IdentityKey -> IO Bool
 testV3Contact identity = do
     contactKeys <- generateIdentityKey (BS.pack [201 .. 232]) (BS.pack [100 .. 131])
@@ -311,13 +327,14 @@ testV3Contact identity = do
                     , scX25519Public = ikX25519Public contactKeys, scName = Nothing
                     , scVerified = True, scEndpoints = [], scCapability = BS.pack [70 .. 101]
                     , scRelays = [] }
-            mP4 <- encodeStorePayloadWith identity [contact] Nothing
-            case mP4 of
-                Nothing -> putStrLn "  FAIL: v4 encode" >> pure False
-                Just p4 -> do
+            mP5 <- encodeStorePayloadWith identity [contact] Nothing
+            case mP5 of
+                Nothing -> putStrLn "  FAIL: v5 encode" >> pure False
+                Just p5 -> do
                     -- v4 ends with relayCount 0 then dhtLen 0; v3 has only the dhtLen.
-                    let v3 = BS.cons 3 (BS.init (BS.tail p4))
-                        v4Short = BS.cons 4 (BS.init (BS.tail p4))
+                    let p4 = BS.init (BS.tail p5)
+                        v3 = BS.cons 3 (BS.init p4)
+                        v4Short = BS.cons 4 (BS.init p4)
                     d3 <- decodeStorePayloadWith v3
                     d4 <- decodeStorePayloadWith v4Short
                     a <- assertEq "version 3 contact decodes without relays" (Just [[]])
@@ -325,3 +342,75 @@ testV3Contact identity = do
                     b <- assertEq "version 4 without the relay field refused" True
                         (maybe True (const False) d4)
                     pure (a && b)
+
+-- | Settings (payload version 5, owner decision 2026-12-17 S1): they round
+-- trip; the encoding is canonical and bounded; a settings block in a
+-- version 4 payload, keys out of order or repeated, a bad key, an
+-- oversize value and too many settings are refused.
+testSettingsPayload :: IdentityKey -> IO Bool
+testSettingsPayload identity = do
+    let settings = Map.fromList [("dht.consent", BS.singleton 1), ("reach", C8.pack "chaste")]
+    mP <- encodeStorePayloadFull identity [] Nothing settings
+    mBadKey <- encodeStorePayloadFull identity [] Nothing (Map.singleton "Bad Key" BS.empty)
+    mLong <- encodeStorePayloadFull identity [] Nothing
+        (Map.singleton "x" (BS.replicate (storeMaxSettingLen + 1) 0))
+    mMany <- encodeStorePayloadFull identity [] Nothing
+        (Map.fromList [ ("k" ++ show i, BS.empty) | i <- [1 .. storeMaxSettings + 1] ])
+    a <- assertEq "invalid key, oversize value and too many settings not encoded"
+        (True, True, True) (isNothingM mBadKey, isNothingM mLong, isNothingM mMany)
+    case mP of
+        Nothing -> putStrLn "  FAIL: settings encode" >> pure False
+        Just p -> do
+            d <- decodeStorePayloadFull p
+            b <- assertEq "settings round trip" (Just settings) (fmap (\(_, _, _, m) -> m) d)
+            -- The block: count 2, then "dht.consent" and "reach" in order.
+            let entry k v = BS.singleton (fromIntegral (length k)) <> C8.pack k
+                    <> BS.pack [0, fromIntegral (BS.length v)] <> v
+                e1 = entry "dht.consent" (BS.singleton 1)
+                e2 = entry "reach" (C8.pack "chaste")
+                prefix = BS.take (BS.length p - 1 - BS.length e1 - BS.length e2) p
+            c <- assertEq "the block is count, then entries in key order" True
+                (prefix <> BS.singleton 2 <> e1 <> e2 == p)
+            dSwap <- decodeStorePayloadFull (prefix <> BS.singleton 2 <> e2 <> e1)
+            dDup <- decodeStorePayloadFull (prefix <> BS.singleton 2 <> e1 <> e1)
+            dV4 <- decodeStorePayloadFull (BS.cons 4 (BS.tail p))
+            dShortCount <- decodeStorePayloadFull (prefix <> BS.singleton 3 <> e1 <> e2)
+            e <- assertEq "keys out of order, repeated, in a version 4 payload, or a wrong count refused"
+                (True, True, True, True)
+                (isNothingM dSwap, isNothingM dDup, isNothingM dV4, isNothingM dShortCount)
+            pure (a && b && c && e)
+  where
+    isNothingM :: Maybe x -> Bool
+    isNothingM = maybe True (const False)
+
+-- | Settings in the store (S1): none in a new store; set, kept across an
+-- unlock, removed; never on disk in plaintext; an invalid key refused
+-- with nothing changed.
+testStoreSettings :: FilePath -> IdentityKey -> IO Bool
+testStoreSettings path identity = do
+    pw <- fromByteString (strToBS "settings store passphrase")
+    eStore <- createIdentityStore path pw identity
+    case eStore of
+        Left e -> putStrLn ("  FAIL: settings store create: " ++ show e) >> pure False
+        Right store -> do
+            none <- identityStoreSettings store
+            a <- assertEq "new store has no settings" Map.empty none
+            let marker = C8.pack "settings-plaintext-marker"
+            set1 <- identityStoreSetSetting store "dht.consent" (Just marker)
+            bad <- identityStoreSetSetting store "Not A Key" (Just BS.empty)
+            b <- assertEq "valid key saved, invalid key refused" (True, True)
+                (either (const False) (const True) set1, either (const True) (const False) bad)
+            raw <- BS.readFile path
+            c <- assertEq "setting not on disk in plaintext" False (marker `BS.isInfixOf` raw)
+            pw2 <- fromByteString (strToBS "settings store passphrase")
+            eAgain <- unlockIdentityStore path pw2
+            d <- case eAgain of
+                Left err -> putStrLn ("  FAIL: settings store unlock: " ++ show err) >> pure False
+                Right store2 -> do
+                    kept <- identityStoreSettings store2
+                    r <- identityStoreSetSetting store2 "dht.consent" Nothing
+                    gone <- identityStoreSetting store2 "dht.consent"
+                    assertEq "the setting survives an unlock and can be removed"
+                        (Map.singleton "dht.consent" marker, True, Nothing)
+                        (kept, either (const False) (const True) r, gone)
+            pure (a && b && c && d)

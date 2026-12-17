@@ -15,6 +15,7 @@ import Text.Read (readMaybe)
 
 import Test.Shards (Shard(..), shardsFile, parseShards, shardProblems, scopeName)
 import qualified Test.App.Startup as AppStartup
+import qualified Test.App.Consent as AppConsent
 import qualified Test.App.MVPGate as AppMVPGate
 import qualified Test.App.MVPScope as AppMVPScope
 import qualified Test.App.IdentityStartup as AppIdentityStartup
@@ -578,6 +579,7 @@ coreSuites =
     , Suite "network-protocol" Protocol.runTests
     , Suite "build-profile" BuildProfile.runTests
     , Suite "mvp-gate" AppMVPGate.runTests
+    , Suite "dht-consent" AppConsent.runTests
     , Suite "mvp-scope" AppMVPScope.runTests
     , Suite "identity-startup" AppIdentityStartup.runTests
     , Suite "identity-pin" IdentityPin.runTests
@@ -729,6 +731,7 @@ secureMVPSuites :: [Suite]
 secureMVPSuites =
     [ Suite "build-profile" BuildProfile.runTests
     , Suite "mvp-gate" AppMVPGate.runTests
+    , Suite "dht-consent" AppConsent.runTests
     , Suite "mvp-scope" AppMVPScope.runTests
     , Suite "identity-startup" AppIdentityStartup.runTests
     , Suite "identity-pin" IdentityPin.runTests

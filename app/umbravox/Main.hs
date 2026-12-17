@@ -8,9 +8,13 @@ import Data.List (intercalate, isPrefixOf)
 import qualified Data.ByteString.Char8 as C8
 import System.Environment (getArgs, lookupEnv)
 import System.Exit (ExitCode(..), exitWith)
-import System.IO (hSetBuffering, hSetEncoding, hFlush, hSetEcho, hPutStrLn, stdout, stdin, stderr, utf8, BufferMode(..))
+import System.IO
+    ( hSetBuffering, hSetEncoding, hFlush, hSetEcho, hPutStrLn, hIsTerminalDevice, stdout, stdin, stderr
+    , utf8, BufferMode(..) )
+import System.IO.Error (catchIOError)
 import System.Posix.Signals (installHandler, Handler(Catch))
 import Foreign.C.Types (CInt(..))
+import UmbraVox.App.Consent (dhtQuestion, resolveDHTConsent)
 import UmbraVox.App.RuntimeLog (logEvent, runtimeLoggingEnabled)
 import UmbraVox.Crypto.SecureBytes (SecureBytes, fromByteString)
 import UmbraVox.BuildProfile
@@ -266,6 +270,15 @@ runUi flags = do
     -- the build does not offer, or Private without a relay stops here:
     -- never a silent wider stop.
     applyStartupReachMode st
+    -- The first-run DHT question (owner decision 2026-12-17), before the
+    -- listener, mDNS or the DHT start: nothing goes onto the network first.
+    -- The stored answer is used without asking; no terminal means no.
+    -- UMBRAVOX_DHT=1 (removed with the other variables under S2) is an
+    -- explicit opt-in and skips the question.
+    dhtByEnv <- readIORef (cfgDHTEnabled cfg)
+    when (not dhtByEnv && buildSupportsDiscovery) $ do
+        dhtConsent <- resolveDHTConsent cfg askOnTerminal
+        when dhtConsent (writeIORef (cfgDHTEnabled cfg) True)
     activeListenPort <- readIORef (cfgListenPort cfg)
     putStrLn ""
     putStrLn $ "  Network: starting tcp listener on " ++ show activeListenPort ++ " before storage selection"
@@ -314,6 +327,18 @@ runUi flags = do
             putStr "\ESC[?1000l\ESC[?1006l"
             hFlush stdout
     withRawMode (clearScreen >> render st >> eventLoop st) `finally` restoreTerminal
+
+-- | Ask the DHT question on the terminal; 'Nothing' without a terminal or
+-- at end of input.
+askOnTerminal :: IO (Maybe String)
+askOnTerminal = do
+    tty <- hIsTerminalDevice stdin
+    if not tty
+        then pure Nothing
+        else do
+            putStr ("  " ++ dhtQuestion)
+            hFlush stdout
+            (Just <$> getLine) `catchIOError` const (pure Nothing)
 
 -- | Apply @UMBRAVOX_REACH@ (selective, chaste or private); exits with
 -- status 2 on an unknown value or a refused stop.

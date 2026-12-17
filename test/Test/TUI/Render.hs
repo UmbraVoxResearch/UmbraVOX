@@ -253,27 +253,29 @@ testCalcLayoutKeepsSafetyRowsVisible = do
 testStatusBarConnTagNormal :: IO Bool
 testStatusBarConnTagNormal = do
     -- With persistence plugins enabled and not ephemeral, PERSISTENT
-    let tag = statusBarConnTag False True True 0 3
+    let tag = statusBarConnTag False True True False 0 3
     a <- assertEq "status bar normal mode with plugins shows PERSISTENT"
             True ("PERSISTENT" `contains` tag)
     b <- assertEq "status bar normal mode with plugins omits EPHEMERAL"
             False ("EPHEMERAL" `contains` tag)
-    pure (a && b)
+    c <- assertEq "status bar shows DHT OFF" True ("DHT OFF" `contains` tag)
+    pure (a && b && c)
 
 -- | Without a persistence plugin the storage tag is EPHEMERAL whatever the
 -- connection mode (the mode stopped turning storage off, 2026-12-17).
 testStatusBarConnTagChaste :: IO Bool
 testStatusBarConnTagChaste = do
-    let tag = statusBarConnTag False False True 2 3
+    let tag = statusBarConnTag False False True True 2 3
     a <- assertEq "status bar without a persistence plugin shows ephemeral" True ("EPHEMERAL" `contains` tag)
     b <- assertEq "status bar separates version with diamond" True ("\x25C6 UmbraVOX" `contains` tag)
-    pure (a && b)
+    c <- assertEq "status bar shows DHT ON" True ("DHT ON" `contains` tag)
+    pure (a && b && c)
 
 testStatusBarConnTagExplicitEphemeral :: IO Bool
 testStatusBarConnTagExplicitEphemeral =
     assertEq "status bar explicit ephemeral flag shows tag"
         True
-        ("EPHEMERAL" `contains` statusBarConnTag True True True 0 3)
+        ("EPHEMERAL" `contains` statusBarConnTag True True True False 0 3)
 
 testPaginatedSliceClampsPage :: IO Bool
 testPaginatedSliceClampsPage = do
