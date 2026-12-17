@@ -259,15 +259,37 @@ Before the MVP (R3):
            (Protocol/Handshake.hs handshakeTranscriptHash), bundle version 2;
            tui-handshake-edge testEd25519SwapDetected (fails on the old code)
        [ ] the initiator's Ed25519 key is still never sent, so the responder cannot
-           show an unknown peer's full fingerprint (needed for requests, W5); the
-           binding certificate (P2) was not chosen; decide with W5
+           show an unknown peer's full fingerprint (needed for requests, W5). Owner
+           2026-12-17: P2, a binding certificate inside the encrypted first handshake
+           message (replaces the W2 identity-proof payload), and P7, domain labels in
+           the prekey signatures, in one format change
        [x] PEX: owner decision 2026-12-17: node exchange in the MVP with
            Dandelion++ (OWNER-DECISIONS.md "Node exchange and Dandelion++"; design
            doc/recovery/NODE-EXCHANGE.md). The chat-peer PEX (it would share
            contacts' addresses; today it sends an empty list) is removed.
-       [ ] node exchange and Dandelion++ (NODE-EXCHANGE.md): open details N1 (public
-           relays shared too?), N2 (too few nodes for a stem), N3 (lookups too?)
-           asked of the owner 2026-12-17
+       [x] node exchange details decided 2026-12-17 (NODE-EXCHANGE.md section 5)
+       [ ] relay announcement in the DHT (N1): a relay-mode setting, off by default,
+           with a warning; clients list announced relays and use one only after the
+           user adds it
+       [ ] too few nodes (N2): count distinct networks; publish through the user's
+           relay, else wait, with "not published: network too small" shown
+       [ ] lookups (N3): cache, look up when a reconnect fails, decoy lookups (MVP);
+           through the user's relay (MVP2); onion-routed lookups (research)
+       [ ] LAN discovery (L1): one Settings switch, off by default, Selective and
+           Chaste only, never Private; a LAN peer is like a typed address (TOFU)
+       [ ] settings (S1): all settings in the encrypted identity store; a small
+           plain file only for what is needed before unlock
+       [ ] configuration (S2): files, never environment variables, in every build;
+           `umbravox config init --role bootstrap|relay` writes everything off;
+           refuse a group/world-writable file or one owned by another user. The
+           variables to replace: UMBRAVOX_DATA, _RELAYS, _PEERS, _DEBUG_LOG,
+           _STORE_PASSPHRASE_FILE, _SKIP_CONFIG_VERIFY, _RENDEZVOUS(_NAMESPACE),
+           _RELAY_FOR_CONTACTS, _REACH, _IDENTITY_STORE, _DHT, _DHT_BOOTSTRAP(_NODE,
+           _DNS), _ALLOW_LOOPBACK, _ADVERTISED_ENDPOINT; tests and testnet scripts
+           migrate too. Found in App/ConfigFile.hs on the way: a parse error or an
+           unknown key falls back silently to defaults (must refuse), and
+           config_hash_pin is a hash kept in the file it checks (anyone who edits
+           the file updates it: no protection; remove it with the skip switch)
        [ ] remove the chat-peer PEX: Network/PeerExchange.hs, tryPEXExchange,
            the Listener call, CmdTogglePEX, CmdExchangePeers, cfgPEXEnabled, DiscPEX,
            the PEX contact status, the peer-exchange suite

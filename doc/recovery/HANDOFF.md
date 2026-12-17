@@ -317,7 +317,12 @@ In progress:
    2026-12-17: node exchange (DHT nodes only, never contacts) with
    Dandelion++ for presence publication, both in the MVP
    (`OWNER-DECISIONS.md` "Node exchange and Dandelion++", design
-   `NODE-EXCHANGE.md`); details N1–N3 asked of the owner. Next: implement the
+   `NODE-EXCHANGE.md`). All remaining details decided the same day
+   (`OWNER-DECISIONS.md` "Discovery, handshake and settings details": N1 opt-in
+   relay announcement, N2 relay else wait, N3 staged lookup privacy, P2
+   certificate in the handshake, P7 signature labels, L1 LAN switch in the MVP,
+   S1 all settings in the encrypted store, S2 config files only, no
+   environment variables). Next: implement the
    slider (replacing the connection modes and Fast/Private; first step:
    Chaste checks identity-store contacts and becomes the default), then
    remove the chat-peer PEX and build node exchange and Dandelion++, then

@@ -1,7 +1,7 @@
 # Node exchange and Dandelion++ (MVP, owner decision 2026-12-17)
 
-Status: decided in principle, design below, three details open for the owner
-(section 5). Nothing is implemented yet.
+Status: decided, design below; the details of section 5 were decided by the
+owner on 2026-12-17. Nothing is implemented yet.
 
 ## 1. The decision
 
@@ -77,16 +77,30 @@ a few hops away.
   mapping, and no fail-safe timer; both are added.
   `DHT.routingPolicy` already marks which requests to stem.
 
-## 5. Open for the owner
+## 5. Details (owner, 2026-12-17)
 
-| # | Question | Options | Recommended |
-|---|---|---|---|
-| N1 | What node exchange shares | a) DHT nodes only; relays stay contacts-only, as Package 1 decided. b) DHT nodes and public relays. This reverses "no public DHT relay listings" in Package 1. | a |
-| N2 | Too few nodes for a stem (under 5 known, e.g. a new network) | a) publish directly and show "publication not hidden" in the status. b) do not publish until there are enough nodes; contacts cannot find the user meanwhile. | a |
-| N3 | What Dandelion++ covers | a) publishing your own presence only. b) also your lookups for contacts. A lookup needs a reply path back through the stem, which is a larger protocol. | a |
+- **N1:** node exchange shares DHT nodes only. A public relay (headless
+  relay mode) may announce itself in the DHT, through a setting that is off
+  by default and shown with a warning. Clients list announced relays and
+  use one only after the user adds it, because an attacker could announce
+  many relays to watch who connects when (relays see addresses and timing,
+  not content). In the MVP.
+- **N2:** "enough nodes" counts distinct networks (address prefixes), so
+  several nodes of one attacker on one subnet do not count as many. With
+  too few, the record goes through the user's relay if there is one;
+  otherwise it is not published until there are enough, and the status
+  says "not published: network too small". Connecting out, open sessions,
+  invitation addresses and queued messages are unaffected.
+- **N3:** MVP: publications hidden; fewer lookups (cached, and made when a
+  reconnect fails) and decoy lookups for random keys. MVP2: lookups through
+  the user's relay. Research: onion-routed lookups.
 
 ## 6. Acceptance
 
+- The relay announcement: off by default; a client never uses an announced
+  relay the user has not added; malformed and oversize announcements.
+- The distinct-network count; publication waits (or goes through the relay)
+  below it; decoy lookups are indistinguishable on the wire from real ones.
 - Unit tests: `SampleNodes` and `StemStore` encoding with malformed,
   oversize and truncated input; a received node with a bad key never enters
   the table; the stem graph and the per-neighbour mapping are stable within

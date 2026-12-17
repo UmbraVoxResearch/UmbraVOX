@@ -190,10 +190,48 @@ Owner, 2026-12-17: "I want node exchange in MVP with Dandelion++."
 - They run when the user said yes to the DHT question (Selective and
   Chaste); Private uses no DHT.
 - Design and acceptance: doc/recovery/NODE-EXCHANGE.md.
-- Open details for the owner (that doc, section 5): N1 whether public relays
-  are shared too (that would reverse Package 1's "no public DHT relay
-  listings"); N2 what happens with too few nodes for a stem; N3 whether
-  lookups are hidden too.
+- Details decided the same day (below, "Discovery, handshake and settings
+  details").
+
+## Discovery, handshake and settings details (DECIDED 2026-12-17)
+
+Asked in tables with pros and cons; the owner's answers:
+
+- **N1, relays in the DHT:** node exchange shares DHT nodes only. A public
+  relay may announce itself in the DHT through a relay setting, off by
+  default and shown with a warning. Clients list announced relays, and use
+  one only after the user adds it (no silent widening). In the MVP. This
+  amends Package 1's "no public DHT relay listings" for opt-in public
+  relays only; contacts' relays are unchanged.
+- **N2, too few nodes for a stem:** counted as distinct networks, not raw
+  nodes. With too few, a presence record is published through the user's
+  relay if there is one, otherwise not at all until there are enough, with
+  "not published: network too small" in the status. (Users still connect
+  out and chat; only a contact starting a chat after the user's address
+  changed fails until the user connects.)
+- **N3, lookups:** a staged plan. MVP: publications hidden by Dandelion++,
+  fewer lookups (cached; looked up when a reconnect fails) and decoy
+  lookups. MVP2: lookups through the user's relay when there is one.
+  Research after that: onion-routed lookups.
+- **P2, the initiator's identity:** a binding certificate
+  (Ed25519 signature over the Ed25519 and X25519 identity keys, with a
+  domain label) inside the encrypted first handshake message. It replaces
+  the identity-proof control payload of the AT-06 design (W2).
+- **P7, labels in prekey signatures:** yes, in the same format change as P2.
+- **L1, LAN discovery:** in the MVP as one Settings switch, off by default,
+  in Selective and Chaste, never in Private; a peer found on the LAN is
+  treated like a typed address (trust on first use). AT-05 stays. (The
+  slider decision's "LAN announce and browse after the MVP" means separate
+  announce and browse controls.)
+- **S1, where settings live:** all settings in the one encrypted identity
+  store; a small plain file holds only what is needed before unlock and
+  cannot widen exposure.
+- **S2, configuration:** configuration files, never environment variables,
+  in every build (tests and the test network included). A generator,
+  `umbravox config init --role bootstrap|relay`, writes a file with
+  everything off; a file that is group- or world-writable or owned by
+  another user is refused. The screen client keeps its settings in the
+  identity store (S1).
 
 ## Handshake identity binding (DECIDED 2026-12-17)
 

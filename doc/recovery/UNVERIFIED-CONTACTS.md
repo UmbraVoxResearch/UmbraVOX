@@ -20,6 +20,12 @@ MVP). Not implemented yet; work items W1–W9 below, also in TODO M45.3.
 
 ## Protocol gap: the responder never learns the initiator's fingerprint
 
+Decided 2026-12-17 (owner, P2 and P7 in `OWNER-DECISIONS.md` "Discovery,
+handshake and settings details"): the initiator sends a binding certificate
+inside its encrypted first handshake message, and the prekey signatures get
+domain labels in the same format change. This replaces the identity-proof
+control payload below (W2); W5's "waiting for the proof" state goes with it.
+
 - A fingerprint is `SHA-256(domain || Ed25519 public || X25519 public)`
   (`Identity/Pin.hs`).
 - In the PQXDH handshake, the initiator sends only its X25519 identity key,
