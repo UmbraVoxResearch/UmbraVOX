@@ -37,7 +37,8 @@ import UmbraVox.TUI.RuntimeSettings
     )
 import UmbraVox.TUI.RuntimeNetwork
     ( applyListenPort, connectGroupTargets, connectToPeer, dhtBootstrapEntry, startDHTParticipation
-    , startListenerOnPort, stopDHTParticipation )
+    , startListenerOnPort, stopDHTParticipation, getOrCreateIdentity )
+import UmbraVox.TUI.RuntimeRelay (applyRelaySetting, applyContactRelayPort)
 import UmbraVox.App.Startup
     ( addPersistentContact, markPersistentContactVerified
     , refreshPackagedPluginCatalog
@@ -86,6 +87,8 @@ data RuntimeCommand
     | CmdSetDebugLogPath FilePath
     | CmdClearSelectedHistory
     | CmdToggleMDNS
+    | CmdSetRelays String
+    | CmdSetContactRelayPort String
     | CmdTogglePEX
     | CmdTogglePersistentStorage
     | CmdToggleAutoSave
@@ -183,6 +186,8 @@ runRuntimeCommand st cmd = case cmd of
     CmdSetDebugLogPath val -> applyDebugLogPath st val
     CmdClearSelectedHistory -> clearSelectedHistoryConfirmed st
     CmdToggleMDNS          -> toggleMDNSSetting st
+    CmdSetRelays raw       -> getOrCreateIdentity (asConfig st) >>= \ik -> applyRelaySetting st ik raw
+    CmdSetContactRelayPort raw -> getOrCreateIdentity (asConfig st) >>= \ik -> applyContactRelayPort st ik raw
     CmdTogglePEX           -> togglePeerExchange st
     CmdTogglePersistentStorage -> togglePersistentStorageSetting st
     CmdToggleAutoSave      -> toggleAutoSaveSetting st

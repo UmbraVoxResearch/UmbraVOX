@@ -222,10 +222,16 @@ T04 section 13).
   limit), since we park there with our identity key.
 - **A contact relay that is not reachable** is offered but cannot help.
   The offer uses the first advertised host.
+- **The relay for contacts gets a new relay key at every start** (or change
+  of its port). Contacts learn it from the next presence round, so a
+  contact holding the old offer fails to reach it until then.
+- **Settings** (Settings > Discovery, 7 relays and 8 relay for contacts)
+  apply at once and restart the parking workers; like every setting they
+  last for the session (TODO M45.3 3c).
 
 ## Open
 
-- items 3 to 5 of M45.3;
+- item 5 of M45.3 (Fast/Private) and 3c (persisted settings);
 - the test-network scenarios (two NATed clients through a relay on the
   WAN, a client without the id, a flood within quotas, no outbound
   connection from the relay);

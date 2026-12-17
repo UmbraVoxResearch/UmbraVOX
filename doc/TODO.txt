@@ -262,8 +262,12 @@ Before the MVP (R3):
            (TUI/RuntimeRelay.hs; UMBRAVOX_RELAYS, UMBRAVOX_RELAY_FOR_CONTACTS). Verified:
            relay-runtime 12/12, live-relay 36/36, presence-sync, hardening-tcp 11/11,
            dht-record
-       [ ] 3b Settings screen controls for relays and relaying for contacts (the owner's
-           "a setting in the normal client"; today environment variables only)
+       [x] 3b Settings controls (2026-12-17): Settings > Discovery, 7 relays (entries,
+           all or nothing), 8 relay for contacts (port, empty for off); applied at once.
+           Verified in relay-runtime (testRelaySettings)
+       [ ] 3c The relay settings, like every other setting, last for the session only:
+           the environment variables set them at start. Persisting settings is open for
+           all of them (no settings file is written today)
        [x] 4 public relay mode (2026-12-17): umbravox relay --key-file PATH [--port]
            [--host] (Runtime/RelayNode.hs): headless, never opens the identity store;
            key file 0600 created exclusively, refused if readable by others or

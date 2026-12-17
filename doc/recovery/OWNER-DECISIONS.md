@@ -107,6 +107,18 @@ owner said: *"Let's keep fast mode and also add upnp."*
     NAT-PMP/PCP), own Noise-over-UDP transport with hole punching, and
     Dandelion++ for DHT publication; each with its own acceptance on the
     test network.
+- **Private mode details** (owner, 2026-12-17, the four recommended
+  answers):
+  - Private cannot be turned on without a configured relay; the status
+    says a relay is needed first.
+  - Switching to Private closes open direct sessions and reconnects
+    through a relay; a peer without a relay path stays disconnected, with
+    the reason shown.
+  - Private turns off LAN discovery (mDNS announcements) and peer
+    exchange.
+  - Contacts learn a Private user's relays both from new invitations (an
+    invitation format change) and from an encrypted message over open
+    sessions whenever the relays change.
 
 ## MVP scope reduction S1, S2 (DECIDED 2026-12-15)
 

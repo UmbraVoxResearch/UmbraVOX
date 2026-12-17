@@ -22,12 +22,15 @@ module UmbraVox.TUI.RuntimeRelay
     , stopRelayRuntime
     , joinViaRelays
     , recordRelayOffers
+    , applyRelaySetting
+    , applyContactRelayPort
     ) where
 
 import Control.Concurrent (forkIO, killThread, threadDelay)
 import Control.Exception (SomeException, try)
 import Control.Monad (forM_, forever, unless, void)
 import Data.ByteString (ByteString)
+import Data.Char (isSpace)
 import qualified Data.ByteString as BS
 import Data.IORef (atomicModifyIORef', modifyIORef', readIORef, writeIORef)
 import qualified Data.Map.Strict as Map
@@ -104,6 +107,56 @@ ensureRelayRuntime st ik = do
             mapM_ (startContactRelay st) mPort
             tid <- forkIO (forever (reconcile st ik >> threadDelay (60 * 1000000)))
             writeIORef (cfgRelayThread cfg) (Just tid)
+
+-- | Settings: the relays to use, as comma-separated entries; empty clears
+-- them.  All or nothing: one malformed entry changes nothing.
+applyRelaySetting :: AppState -> IdentityKey -> String -> IO ()
+applyRelaySetting st ik raw =
+    case traverse parseRelayEntry specs of
+        Nothing -> emitStatus st "Invalid relay entry (host:port#key, 64 hex digits); nothing changed"
+        Just entries -> do
+            writeIORef (cfgRelayEntries (asConfig st)) entries
+            restartRelayRuntime st ik
+            logEvent (asConfig st) "settings.relays" [("count", show (length entries))]
+            emitStatus st (show (length entries) ++ " relay(s) configured and applied")
+  where
+    specs = filter (not . null) (map trim (splitOn raw))
+    splitOn str = case break (== ',') str of
+        (a, ',' : rest) -> a : splitOn rest
+        (a, _) -> [a]
+    trim = reverse . dropWhile isSpace . reverse . dropWhile isSpace
+
+-- | Settings: the port of our relay for contacts; empty or "off" turns it
+-- off.
+applyContactRelayPort :: AppState -> IdentityKey -> String -> IO ()
+applyContactRelayPort st ik raw =
+    case parsed of
+        Nothing -> emitStatus st "Invalid port (1-65535, or empty for off); nothing changed"
+        Just mPort -> do
+            writeIORef (cfgContactRelayPort (asConfig st)) mPort
+            restartRelayRuntime st ik
+            logEvent (asConfig st) "settings.relay_for_contacts" [("port", maybe "off" show mPort)]
+            case mPort of
+                Nothing -> emitStatus st "Relay for contacts off"
+                Just _ -> do
+                    mOwn <- readIORef (cfgContactRelay (asConfig st))
+                    case mOwn of
+                        Just (_, entry) -> emitStatus st
+                            ("Relay for contacts on " ++ renderRelayEntry entry)
+                        -- It did not start (startContactRelay said why): the
+                        -- setting must not show a relay that is not running.
+                        Nothing -> writeIORef (cfgContactRelayPort (asConfig st)) Nothing
+  where
+    v = filter (not . isSpace) raw
+    parsed
+        | null v || v == "off" = Just Nothing
+        | [(n, "")] <- reads v, n >= 1, n <= (65535 :: Int) = Just (Just n)
+        | otherwise = Nothing
+
+restartRelayRuntime :: AppState -> IdentityKey -> IO ()
+restartRelayRuntime st ik = do
+    stopRelayRuntime (asConfig st)
+    ensureRelayRuntime st ik
 
 stopRelayRuntime :: AppConfig -> IO ()
 stopRelayRuntime cfg = do

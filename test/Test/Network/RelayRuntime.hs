@@ -35,6 +35,7 @@ import Data.Bits ((.&.))
 import System.Posix.Files (fileMode, getFileStatus, setFileMode)
 import System.Timeout (timeout)
 import UmbraVox.TUI.Types
+import UmbraVox.TUI.Input (handleSettingsDlg)
 
 runTests :: IO Bool
 runTests = do
@@ -43,7 +44,8 @@ runTests = do
     a <- testParkAndJoin
     b <- testRelayForContacts
     c <- testRelayNode
-    pure (a && b && c)
+    d <- testRelaySettings
+    pure (a && b && c && d)
 
 -- | An app state with an unlocked identity store of its own.
 withStore :: String -> IdentityKey -> IO (Maybe AppState)
@@ -255,3 +257,65 @@ testRelayNode = do
 
 isRight :: Either a b -> Bool
 isRight = either (const False) (const True)
+
+-- | Settings controls (item 3b): relay entries are all or nothing; the
+-- relay for contacts starts on a valid port, stops on empty, and an invalid
+-- port changes nothing.
+testRelaySettings :: IO Bool
+testRelaySettings = do
+    ik <- genIdentity
+    st <- mkTestState
+    writeIORef (cfgIdentity (asConfig st)) (Just ik)
+    relayKey <- niPublic <$> genNodeIdentity
+    let good = "relay.example:7855#" ++ hexOf relayKey
+        cfg = asConfig st
+    (do
+        applyRelaySetting st ik (good ++ ", " ++ good)
+        two <- length <$> readIORef (cfgRelayEntries cfg)
+        r1 <- assertEq "two valid relay entries applied" 2 two
+        applyRelaySetting st ik (good ++ ",relay.example:7855#zz")
+        kept <- length <$> readIORef (cfgRelayEntries cfg)
+        msg <- readIORef (asStatusMsg st)
+        r2 <- assertEq "one malformed entry changes nothing" (2, True)
+                (kept, take 21 msg == "Invalid relay entry (")
+        applyRelaySetting st ik "  "
+        none <- length <$> readIORef (cfgRelayEntries cfg)
+        r3 <- assertEq "empty clears the relays" 0 none
+        applyContactRelayPort st ik "19444"
+        notAdvertised <- readIORef (cfgContactRelayPort cfg)
+        r4a <- assertEq "without an advertised endpoint the relay stays off" Nothing notAdvertised
+        writeIORef (cfgAdvertisedEndpoints cfg) [InvEndpoint "127.0.0.1" 19400]
+        applyContactRelayPort st ik "19444"
+        on <- readIORef (cfgContactRelayPort cfg)
+        running <- maybe False (const True) <$> readIORef (cfgContactRelay cfg)
+        r4 <- assertEq "relay for contacts started on the port" (Just 19444, True) (on, running)
+        applyContactRelayPort st ik "70000"
+        still <- readIORef (cfgContactRelayPort cfg)
+        r5 <- assertEq "an invalid port changes nothing" (Just 19444) still
+        applyContactRelayPort st ik ""
+        off <- readIORef (cfgContactRelayPort cfg)
+        stopped <- maybe True (const False) <$> readIORef (cfgContactRelay cfg)
+        r6 <- assertEq "empty turns the relay for contacts off" (Nothing, True) (off, stopped)
+        -- The Discovery tab routes 7 and 8 to these prompts.
+        writeIORef (asDialogTab st) 1
+        writeIORef (asDialogMode st) (Just DlgSettings)
+        handleSettingsDlg st (KeyChar '8')
+        dlg <- readIORef (asDialogMode st)
+        prompted <- case dlg of
+            Just (DlgPrompt title callback) -> do
+                callback "19445"
+                pure (take 19 title == "Relay for contacts:")
+            _ -> pure False
+        viaKey <- readIORef (cfgContactRelayPort cfg)
+        r7 <- assertEq "Discovery tab key 8 sets the relay port" (True, Just 19445) (prompted, viaKey)
+        writeIORef (asDialogMode st) (Just DlgSettings)
+        handleSettingsDlg st (KeyChar '7')
+        dlg7 <- readIORef (asDialogMode st)
+        r8 <- case dlg7 of
+            Just (DlgPrompt title _) -> assertEq "Discovery tab key 7 asks for relays" "Relays" (take 6 title)
+            _ -> assertEq "Discovery tab key 7 asks for relays" True False
+        pure (and [r1, r2, r3, r4a, r4, r5, r6, r7, r8]))
+      `finally` stopRelayRuntime cfg
+  where
+    hexOf = concatMap (\w -> [digit (w `div` 16), digit (w `mod` 16)]) . BS.unpack
+    digit n = "0123456789abcdef" !! fromIntegral n

@@ -13,12 +13,12 @@ import Control.Monad (void, when, unless)
 import Data.Bits ((.&.))
 import qualified Data.ByteString as BS
 import Data.Char (isDigit, toLower, toUpper)
-import Data.List (isPrefixOf, isInfixOf)
+import Data.List (intercalate, isPrefixOf, isInfixOf)
 import Data.IORef (readIORef, writeIORef, modifyIORef')
 import qualified Data.Map.Strict as Map
 import System.IO (stdin, hReady)
 import UmbraVox.BuildProfile
-    ( BuildPluginId(..), MVPFeature(..), mvpFeatureGate, pluginEnabled
+    ( BuildPluginId(..), MVPFeature(..), buildChasteOnly, mvpFeatureGate, pluginEnabled
     , pluginUnavailableStatus )
 import UmbraVox.TUI.Types
 import UmbraVox.TUI.Render (render)
@@ -61,6 +61,7 @@ import UmbraVox.TUI.RichText
 import qualified UmbraVox.TUI.RichText as RichText
 import UmbraVox.Network.MDNS (MDNSPeer(..))
 import UmbraVox.Protocol.Encoding (splitOn, parseHostPort)
+import UmbraVox.Network.LiveRelay.Protocol (renderRelayEntry)
 import UmbraVox.Crypto.SecureBytes (fromByteString)
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
 
@@ -1593,7 +1594,15 @@ handleSettingsDlg st (KeyChar '6') = do
                 unless (null val) $
                     runRuntimeCommand st (CmdSetDBPath val)))
 handleSettingsDlg st (KeyChar '7') = do
-    if not (pluginEnabled PluginPersistentStorage)
+    tabIx <- readIORef (asDialogTab st)
+    if tabIx == 1 && not buildChasteOnly
+        then do
+            current <- readIORef (cfgRelayEntries (asConfig st))
+            writeIORef (asDialogBuf st) (intercalate "," (map renderRelayEntry current))
+            writeIORef (asDialogMode st) (Just (DlgPrompt
+                "Relays (host:port#key, comma-separated; empty for none)"
+                (runRuntimeCommand st . CmdSetRelays)))
+    else if not (pluginEnabled PluginPersistentStorage)
         then setStatus st (pluginUnavailableStatus PluginPersistentStorage)
         else do
             writeIORef (asDialogBuf st) ""
@@ -1603,8 +1612,15 @@ handleSettingsDlg st (KeyChar '7') = do
                         let days = max 0 (d :: Int)
                         runRuntimeCommand st (CmdSetRetentionDays days)
                     _ -> pure () ))
-handleSettingsDlg st (KeyChar '8') =
-    runRuntimeCommand st CmdToggleAutoSave
+handleSettingsDlg st (KeyChar '8') = do
+    tabIx <- readIORef (asDialogTab st)
+    if tabIx == 1 && not buildChasteOnly
+        then do
+            current <- readIORef (cfgContactRelayPort (asConfig st))
+            writeIORef (asDialogBuf st) (maybe "" show current)
+            writeIORef (asDialogMode st) (Just (DlgPrompt "Relay for contacts: port (empty for off)" $ \val ->
+                runRuntimeCommand st (CmdSetContactRelayPort val)))
+        else runRuntimeCommand st CmdToggleAutoSave
 handleSettingsDlg st (KeyChar '9') = do
     writeIORef (asDialogBuf st) ""
     writeIORef (asDialogMode st) (Just (DlgPrompt "Clear history? Type YES to confirm" $ \val ->

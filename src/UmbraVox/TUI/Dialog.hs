@@ -729,6 +729,8 @@ settingsFullTab ctx tabIx =
         1 -> do
             discSources <- readIORef (cfgDiscoverySources (sctxAppConfig ctx))
             connMode <- readIORef (cfgConnectionMode (sctxAppConfig ctx))
+            relays <- readIORef (cfgRelayEntries (sctxAppConfig ctx))
+            relayPort <- readIORef (cfgContactRelayPort (sctxAppConfig ctx))
             let srcOn src = Set.member src discSources
                 swingMode = connMode == Swing
             pure $
@@ -746,7 +748,12 @@ settingsFullTab ctx tabIx =
                     then [ "", "   d. [Exchange Peers]  (manual PEX, Swing mode)" ]
                     else [])
                 ++ [ ""
-                   , " Peer discovery applies immediately."
+                   , " Relays (reach contacts behind NAT)"
+                   , "   7. Relays:        " ++ show (length relays) ++ " configured"
+                   , "   8. Relay for contacts: ["
+                       ++ maybe "OFF" (\p -> "ON, port " ++ show p) relayPort ++ "]"
+                   , ""
+                   , " Peer discovery and relays apply immediately."
                    ]
         2 ->
             pure ([ " Storage" ] ++ drop 1 (sctxStorageLines ctx))
