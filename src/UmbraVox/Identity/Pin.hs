@@ -33,7 +33,11 @@ module UmbraVox.Identity.Pin
       -- * Invitations
     , Invitation(..)
     , InvEndpoint(..)
+    , InvRelay(..)
     , invitationMaxSize
+    , invitationMaxRelays
+    , encodeInvRelays
+    , parseInvRelays
     , invitationMaxNameLength
     , invitationMaxEndpoints
     , invitationCapabilityLen
@@ -42,6 +46,7 @@ module UmbraVox.Identity.Pin
     , decodeInvitation
     , signInvitation
     , signInvitationWith
+    , signInvitationWithRelays
     , verifyInvitation
     , invitationFingerprint
     , invitationURI
@@ -154,6 +159,15 @@ data InvEndpoint = InvEndpoint
     , invPort :: !Word16
     } deriving stock (Eq, Show)
 
+-- | A relay the inviter waits at for the invitee (T04 item 5B, invitation
+-- version 3): host, port and the relay's 32-byte X25519 static key, which
+-- authenticates it.
+data InvRelay = InvRelay
+    { irHost :: !String
+    , irPort :: !Word16
+    , irKey  :: !ByteString
+    } deriving stock (Eq, Show)
+
 -- | A signed, out-of-band invitation.
 data Invitation = Invitation
     { invEd25519Public :: !ByteString   -- ^ 32-byte Ed25519 identity public key
@@ -161,6 +175,7 @@ data Invitation = Invitation
     , invName          :: !(Maybe String) -- ^ optional printable display name
     , invEndpoints     :: ![InvEndpoint]
     , invCapability    :: !ByteString   -- ^ 32-byte presence-slot capability (v2); empty for v1
+    , invRelays        :: ![InvRelay]   -- ^ relays the inviter waits at (v3); empty before
     , invSignature     :: !ByteString   -- ^ 64-byte Ed25519 signature
     } deriving stock (Eq, Show)
 
@@ -188,6 +203,18 @@ invitationVersion = 1
 -- invitations are still decoded, with an empty capability.
 invitationVersion2 :: Word8
 invitationVersion2 = 2
+
+-- | Version 3 adds, after the capability, the relays the inviter waits at
+-- (T04 item 5B): a count byte (1 to 'invitationMaxRelays') and each relay
+-- as a host length byte, the host, a big-endian port and the 32-byte key.
+-- An invitation without relays is version 2, so every invitation has one
+-- encoding.
+invitationVersion3 :: Word8
+invitationVersion3 = 3
+
+-- | Maximum relays carried by one invitation.
+invitationMaxRelays :: Int
+invitationMaxRelays = 4
 
 -- | Length of a presence-slot capability.
 invitationCapabilityLen :: Int
@@ -218,20 +245,28 @@ deriveInvitationCapability inviterEdSecret (Fingerprint fp) = do
 -- yields version 2, which appends the capability after the endpoint list,
 -- inside the signed body.
 invitationBodyWith :: ByteString -> ByteString -> ByteString -> Maybe String
-                   -> [InvEndpoint] -> Maybe ByteString
-invitationBodyWith capability edPub xPub name endpoints
+                   -> [InvEndpoint] -> [InvRelay] -> Maybe ByteString
+invitationBodyWith capability edPub xPub name endpoints relays
     | BS.length edPub /= 32 = Nothing
     | BS.length xPub /= 32 = Nothing
     | length endpoints > invitationMaxEndpoints = Nothing
     | not (BS.null capability || BS.length capability == invitationCapabilityLen) = Nothing
+    | not (null relays) && BS.length capability /= invitationCapabilityLen = Nothing
     | otherwise = do
         namePart <- encodeName name
         eps <- traverse encodeEndpoint endpoints
-        let version = if BS.null capability then invitationVersion else invitationVersion2
+        relayPart <- if null relays then Just BS.empty else encodeInvRelays relays
+        let version
+                | not (null relays) = invitationVersion3
+                | BS.null capability = invitationVersion
+                | otherwise = invitationVersion2
             header = invitationMagic
                 <> BS.singleton version
                 <> BS.singleton (fromIntegral (length endpoints))
-        pure (header <> edPub <> xPub <> namePart <> BS.concat eps <> capability)
+            body = header <> edPub <> xPub <> namePart <> BS.concat eps <> capability <> relayPart
+        -- The whole signed invitation must fit the decoder's bound.
+        guard (BS.length body + 64 <= invitationMaxSize)
+        pure body
   where
     encodeName Nothing = pure (BS.singleton 0)
     encodeName (Just n)
@@ -247,6 +282,54 @@ invitationBodyWith capability edPub xPub name endpoints
         | otherwise =
             let b = C8.pack host
             in Just (BS.singleton (fromIntegral (BS.length b)) <> b <> putWord16BE port)
+
+-- | A non-empty relay list (at most 'invitationMaxRelays'): a count byte,
+-- then each relay as host length, host, big-endian port and 32-byte key.
+-- Also the identity store's per-contact encoding.
+encodeInvRelays :: [InvRelay] -> Maybe ByteString
+encodeInvRelays relays
+    | length relays > invitationMaxRelays = Nothing
+    | otherwise = do
+        parts <- traverse one relays
+        pure (BS.singleton (fromIntegral (length relays)) <> BS.concat parts)
+  where
+    one (InvRelay host port key)
+        | not (relayHostOk host) = Nothing
+        | port == 0 = Nothing
+        | BS.length key /= 32 = Nothing
+        | otherwise =
+            let b = C8.pack host
+            in Just (BS.singleton (fromIntegral (BS.length b)) <> b <> putWord16BE port <> key)
+
+-- | A relay host is a DNS name or an IP address literal: 1 to 255 of
+-- letters, digits, @.@, @-@, @:@ (IPv6) and brackets.  Nothing else, so a
+-- host shown on screen cannot carry terminal control characters.
+relayHostOk :: String -> Bool
+relayHostOk host = not (null host) && length host <= 255 && all ok host
+  where
+    ok ch = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z')
+        || (ch >= '0' && ch <= '9') || ch `elem` (".-:[]" :: String)
+
+-- | Parse what 'encodeInvRelays' writes (the count may be 0 here; the
+-- invitation parser requires at least one), returning the rest.
+parseInvRelays :: ByteString -> Maybe ([InvRelay], ByteString)
+parseInvRelays b = do
+    (n, rest) <- BS.uncons b
+    guard (fromIntegral n <= invitationMaxRelays)
+    go (fromIntegral n :: Int) rest
+  where
+    go 0 r = Just ([], r)
+    go k r = do
+        (hl8, afterLen) <- BS.uncons r
+        let hl = fromIntegral hl8 :: Int
+        guard (hl > 0 && BS.length afterLen >= hl + 2 + 32)
+        let host = C8.unpack (BS.take hl afterLen)
+            port = fromIntegral (BS.index afterLen hl) * 256
+                 + fromIntegral (BS.index afterLen (hl + 1)) :: Int
+            key = BS.take 32 (BS.drop (hl + 2) afterLen)
+        guard (port >= 1 && relayHostOk host)
+        (more, remaining) <- go (k - 1) (BS.drop (hl + 2 + 32) afterLen)
+        pure (InvRelay host (fromIntegral port) key : more, remaining)
 
 -- | Sign a version 1 invitation (no presence capability).
 signInvitation
@@ -268,9 +351,22 @@ signInvitationWith
     -> [InvEndpoint]
     -> ByteString      -- ^ capability (empty or 32 bytes)
     -> IO (Maybe Invitation)
-signInvitationWith edSecret xPub name endpoints capability = do
+signInvitationWith edSecret xPub name endpoints capability =
+    signInvitationWithRelays edSecret xPub name endpoints capability []
+
+-- | Sign an invitation naming the relays the inviter waits at (version 3;
+-- needs the 32-byte capability).  No relays gives 'signInvitationWith'.
+signInvitationWithRelays
+    :: ByteString      -- ^ 32-byte Ed25519 secret key
+    -> ByteString      -- ^ 32-byte X25519 public key
+    -> Maybe String    -- ^ display name
+    -> [InvEndpoint]
+    -> ByteString      -- ^ capability (empty or 32 bytes; 32 with relays)
+    -> [InvRelay]
+    -> IO (Maybe Invitation)
+signInvitationWithRelays edSecret xPub name endpoints capability relays = do
     edPub <- Ed25519FFI.ed25519PublicKey edSecret
-    case invitationBodyWith capability edPub xPub name endpoints of
+    case invitationBodyWith capability edPub xPub name endpoints relays of
         Nothing -> pure Nothing
         Just body -> do
             sig <- Ed25519FFI.ed25519Sign edSecret body
@@ -280,6 +376,7 @@ signInvitationWith edSecret xPub name endpoints capability = do
                 , invName = sanitizeDisplayName =<< name
                 , invEndpoints = endpoints
                 , invCapability = capability
+                , invRelays = relays
                 , invSignature = sig
                 })
 
@@ -287,7 +384,7 @@ signInvitationWith edSecret xPub name endpoints capability = do
 encodeInvitation :: Invitation -> Maybe ByteString
 encodeInvitation inv =
     case invitationBodyWith (invCapability inv) (invEd25519Public inv)
-            (invX25519Public inv) (invName inv) (invEndpoints inv) of
+            (invX25519Public inv) (invName inv) (invEndpoints inv) (invRelays inv) of
         Nothing -> Nothing
         Just body
             | BS.length (invSignature inv) /= 64 -> Nothing
@@ -300,7 +397,7 @@ encodeInvitation inv =
 -- signature, bad signature, or a fingerprint that does not match the keys.
 -- Version 1 invitations decode with an empty capability; version 2
 -- requires exactly 32 capability bytes between the endpoints and the
--- signature.
+-- signature; version 3 follows them with 1 to 'invitationMaxRelays' relays.
 decodeInvitation :: ByteString -> IO (Maybe Invitation)
 decodeInvitation bs = case parseInvitation bs of
     Nothing  -> pure Nothing
@@ -317,7 +414,8 @@ parseInvitation bs = do
     guard (not (BS.null bs) && BS.length bs <= invitationMaxSize)
     guard (magicLen + 1 + 1 + 32 + 32 + 64 <= BS.length bs)
     guard (BS.take magicLen bs == invitationMagic)
-    capLen <- invitationCapabilityLength (BS.index bs magicLen)
+    let version = BS.index bs magicLen
+    capLen <- invitationCapabilityLength version
     let afterMagic = BS.drop (magicLen + 1) bs
         epCount = fromIntegral (BS.index afterMagic 0) :: Int
         rest0 = BS.drop 1 afterMagic
@@ -325,14 +423,22 @@ parseInvitation bs = do
     (name, afterName) <- parseInvitationName (BS.drop 64 rest0)
     (eps, afterEps) <- parseInvitationEndpoints epCount afterName
     let (capability, afterCap) = BS.splitAt capLen afterEps
-        (sig, trailing) = BS.splitAt 64 afterCap
-    guard (BS.length capability == capLen && BS.length sig == 64 && BS.null trailing)
+    guard (BS.length capability == capLen)
+    (relays, afterRelays) <- if version == invitationVersion3
+        then do
+            r@(rs, _) <- parseInvRelays afterCap
+            guard (not (null rs))
+            pure r
+        else Just ([], afterCap)
+    let (sig, trailing) = BS.splitAt 64 afterRelays
+    guard (BS.length sig == 64 && BS.null trailing)
     pure Invitation
         { invEd25519Public = BS.take 32 rest0
         , invX25519Public = BS.take 32 (BS.drop 32 rest0)
         , invName = name
         , invEndpoints = eps
         , invCapability = capability
+        , invRelays = relays
         , invSignature = sig
         }
   where
@@ -342,6 +448,7 @@ parseInvitation bs = do
 -- 'invitationCapabilityLen' in version 2; any other version is refused.
 invitationCapabilityLength :: Word8 -> Maybe Int
 invitationCapabilityLength v
+    | v == invitationVersion3 = Just invitationCapabilityLen
     | v == invitationVersion2 = Just invitationCapabilityLen
     | v == invitationVersion  = Just 0
     | otherwise               = Nothing
@@ -379,7 +486,7 @@ parseInvitationEndpoints n b
 verifyInvitation :: Invitation -> IO Bool
 verifyInvitation inv = do
     case invitationBodyWith (invCapability inv) (invEd25519Public inv)
-            (invX25519Public inv) (invName inv) (invEndpoints inv) of
+            (invX25519Public inv) (invName inv) (invEndpoints inv) (invRelays inv) of
         Nothing -> pure False
         Just body -> Ed25519FFI.ed25519Verify (invEd25519Public inv) body (invSignature inv)
 

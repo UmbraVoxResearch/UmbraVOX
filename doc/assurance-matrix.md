@@ -2,6 +2,29 @@
 
 ## Current Assurance Statement
 
+Revision of 2026-12-17 (two findings in Haskell code around the
+primitives; no primitive, proof or level changes):
+
+- Double Ratchet start (`UmbraVox.Crypto.Signal.DoubleRatchet`,
+  `UmbraVox.Crypto.Signal.Compat`): the responder's sending chain is a zero
+  placeholder until its first received message, and `ratchetEncrypt` and
+  `signalRatchetEncrypt` encrypted with it, so what a responder sent first
+  was readable by anyone. Encryption now fails with `NoSendingChain` until
+  a receiving DH key is known; the initiator sends a session start and the
+  responder queues meanwhile (owner decision 2026-12-17, the WireGuard
+  rule; `doc/recovery/SESSION-CONTROL.md`). Regression: suite
+  `ratchet-start`; `hardening-tcp` checks the refusal.
+- CSPRNG (`UmbraVox.Crypto.Random`): `initCSPRNG` filled the global state
+  whenever its MVar was empty, which it also is while a thread draws, so a
+  concurrent draw put a second state in and the holder's put-back waited
+  for another draw, without bound in a quiet process (a relayed handshake
+  stalled 30 s). Liveness, not secrecy: each state was seeded from OS
+  entropy and taken and put back once, so no output repeated. The state is
+  now filled exactly once, under its own lock. Regression: suite `random`,
+  `testConcurrentDraws`.
+
+Both are corrections of defects; the independent review of both is open.
+
 Revision of 2026-12-15 (D06-B SHA-256; FFI length guard; D06-C; first
 gate run of the SHA-256 proofs; independent oracles).  This table
 describes a developer preview, not a production release.  Changes since

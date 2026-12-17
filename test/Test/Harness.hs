@@ -180,7 +180,7 @@ clientSend client msg = do
                 wallNow <- floor <$> getPOSIXTime :: IO Word64
                 sendResult <- sendChatMessage sess senderId msg wallNow
                 case sendResult of
-                    Left _ -> fail $ tcName client ++ ": ratchet counter exhausted"
+                    Left err -> fail $ tcName client ++ ": ratchet refused: " ++ show err
                     Right (sess', wireBytes) -> do
                         writeIORef (tcSession client) (Just sess')
                         -- Length-prefix the wire bytes and send

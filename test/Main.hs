@@ -123,6 +123,7 @@ import qualified Test.Security.Negative as Negative
 import qualified Test.Security.Regression as Regression
 import qualified Test.Security.RegressionAudit as RegressionAudit
 import qualified Test.Security.RegressionM7 as RegressionM7
+import qualified Test.Security.RatchetStart as RatchetStart
 import qualified Test.Security.RegressionM8 as RegressionM8
 import qualified Test.Security.RegressionNet as RegressionNet
 import qualified Test.Security.Unicode as Unicode
@@ -504,6 +505,7 @@ coreSuites =
     , Suite "chacha20" ChaCha20.runTests
     , Suite "x3dh" X3DH.runTests
     , Suite "double-ratchet" DoubleRatchet.runTests
+    , Suite "ratchet-start" RatchetStart.runTests
     , Suite "ratchet-persist" RatchetPersist.runTests
     , Suite "secure-bytes" SecureBytes.runTests
     , Suite "mlkem" MLKEM.runTests
@@ -652,6 +654,7 @@ coreCryptoSuites =
     , Suite "chacha20" ChaCha20.runTests
     , Suite "x3dh" X3DH.runTests
     , Suite "double-ratchet" DoubleRatchet.runTests
+    , Suite "ratchet-start" RatchetStart.runTests
     , Suite "ratchet-persist" RatchetPersist.runTests
     , Suite "secure-bytes" SecureBytes.runTests
     , Suite "mlkem" MLKEM.runTests

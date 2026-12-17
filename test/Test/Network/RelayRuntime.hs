@@ -73,7 +73,7 @@ addContact st ik fp cap = do
     let c = StoredContact
             { scFingerprint = fp, scEd25519Public = ikEd25519Public ik
             , scX25519Public = ikX25519Public ik, scName = Nothing, scVerified = False
-            , scEndpoints = [], scCapability = cap }
+            , scEndpoints = [], scCapability = cap, scRelays = [] }
     a <- addPersistentContact (asConfig st) c
     v <- markPersistentContactVerified (asConfig st) fp True
     pure (either (const False) (const True) a && either (const False) (const True) v)
@@ -125,6 +125,11 @@ testParkAndJoin = do
                 hints <- relayHints (asConfig bobSt)
                 putStrLn "  ...: joined"
                 joined <- joinViaRelays aliceSt alice bobFp cap [entry]
+                case joined of
+                    Left why -> do
+                        bobStatus <- readIORef (asStatusMsg bobSt)
+                        putStrLn ("  join failed: " ++ why ++ "; Bob's status: " ++ bobStatus)
+                    Right _ -> pure ()
                 bothSessions <- waitFor 10000 ((&&) <$> ((== 1) <$> sessionCount aliceSt)
                                                     <*> ((== 1) <$> sessionCount bobSt))
                 reparked <- waitFor 10000 ((== 1) . fst <$> relayCounts rs)
@@ -143,8 +148,10 @@ testParkAndJoin = do
                 f <- assertEq "Bob parks again after the join" True reparked
                 g <- assertEq "another identity with the slot's capability is refused" True
                     (not (isRight carolJoin) && bobStill == 1)
-                h <- assertEq "a pin to another identity fails through the relay" True
-                    (reparked2 && not (isRight wrongPin))
+                h0 <- assertEq "Bob parks again after Carol's refused join" True reparked2
+                h1 <- assertEq "a pin to another identity fails through the relay" (Left True)
+                    (either (const (Left True)) Right wrongPin)
+                let h = h0 && h1
                 pure (a && b && c && d && e && f && g && h)
         _ -> do
             putStrLn "  FAIL: setup (stores, fingerprints or relay service)"

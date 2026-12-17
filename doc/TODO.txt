@@ -285,10 +285,25 @@ Before the MVP (R3):
            relay; invitations without address; UMBRAVOX_REACH at start (an unknown
            value, Private without relay or a malformed UMBRAVOX_RELAYS stops the
            start); path shown ([direct], [via relay h:p], [R]). Verified: reach-mode
-       [ ] 5B Private learns contacts' relays only from presence resolved in Fast mode,
-           for the session: relays in invitations (format v3), an encrypted session
-           message when they change, and per-contact relays in the identity store
-           (owner decision 2026-12-17)
+       [x] 5B (2026-12-17): relays in invitations (v3, up to 4, signed), a relay notice
+           in every session pinned to a verified contact and on change, per-contact
+           relays in the identity store (payload v4); Private and Fast use them.
+           Verified: identity-pin, identity-store, reach-mode (notice exchange)
+       [x] Finding (2026-12-17, SECURITY): the responder's ratchet sending chain is
+           zero until its first received message, and ratchetEncrypt (and the
+           Signal-compatible encrypt) used it: what a responder sent first was
+           readable by anyone. Fixed (owner decision, the WireGuard keepalive rule):
+           NoSendingChain refusal, initiator session start, responder queue.
+           Verified: ratchet-start; hardening-tcp now checks the refusal.
+           doc/recovery/SESSION-CONTROL.md. Independent review open
+       [x] Finding (2026-12-17, liveness): the CSPRNG was filled again whenever its MVar
+           was empty, which it also is while another thread draws; a concurrent draw put a
+           second state in and the holder's put-back waited for some other draw, without
+           bound in a quiet process. Seen as relay-runtime failing about one run in ten (a
+           relayed handshake stalled 30 s while a parking worker drew a key; found with a
+           temporary trace). Not secrecy: every state seeded from OS entropy, each taken and
+           put back once. Fixed: one filling under its own lock (Crypto/Random.hs).
+           Verified: random (testConcurrentDraws), relay-runtime x40. Review open
        [ ] testnet: relay scenarios (two NATed clients via a WAN relay; no id; flood;
            no outbound connection from the relay); a budget spent over several frames
 After the MVP (R3.1), each with its full acceptance and review:

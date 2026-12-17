@@ -230,6 +230,7 @@ newDefaultAppConfig = do
         <*> newIORef ReachFast           -- cfgReachMode: Private only by choice (UMBRAVOX_REACH)
         <*> newIORef Map.empty           -- cfgContactRelays: learned per contact
         <*> newIORef Map.empty           -- cfgSessionPeers: sessions with pinned contacts
+        <*> newIORef Map.empty           -- cfgPendingPlain: responder queues before start
 
 initializeLocalIdentity :: AppConfig -> IO IdentityKey
 initializeLocalIdentity cfg = do

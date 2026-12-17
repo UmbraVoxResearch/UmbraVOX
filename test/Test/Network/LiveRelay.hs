@@ -44,6 +44,7 @@ runTests = do
         , testFirstMessageDeadline
         , testPinnedHandshakeThroughRelay
         , testFastJoin
+        , testHandshakeRounds
         ]
     pure (and results)
 
@@ -370,6 +371,60 @@ testFastJoin = withRelay 19440 RelayPublic defaultRelayLimits $ \rs entry -> do
     waitParked rs n = do
         (p, _) <- relayCounts rs
         if p >= 1 then pure True else threadDelay 5000 >> waitParked rs (n - 1)
+    waitGone _ 0 = pure ()
+    waitGone rs n = do
+        (p, c) <- relayCounts rs
+        if p == 0 && c == 0 then pure () else threadDelay 10000 >> waitGone rs (n - 1)
+
+-- | 40 rounds of park, join and the full pinned PQXDH handshake, each
+-- round under the step bound: a relayed handshake must never stall
+-- (relay-runtime saw one stall in about seven runs, 2026-12-17).
+testHandshakeRounds :: IO Bool
+testHandshakeRounds = withRelay 19446 RelayPublic defaultRelayLimits $ \rs entry -> do
+    alice <- genIdentity
+    bob <- genIdentity
+    mBobFp <- identityFingerprint (ikEd25519Public bob) (ikX25519Public bob)
+    case mBobFp of
+        Nothing -> failWith "fingerprint unavailable"
+        Just bobFp -> do
+            results <- mapM (round' rs entry alice bob bobFp) [1 .. 40 :: Int]
+            mapM_ (\(i, r) -> putStrLn ("  round " ++ show i ++ ": " ++ r))
+                [ (i, r) | (i, r) <- zip [1 :: Int ..] results, r /= "ok" ]
+            assertEq "40 relayed handshakes, none stalled" 40 (length (filter (== "ok") results))
+  where
+    round' rs entry alice bob bobFp _ = do
+        keys <- freshKeys
+        eRv <- relayReserve entry keys rid2
+        case eRv of
+            Left e -> pure ("reserve: " ++ show e)
+            Right rv -> do
+                bobDone <- newEmptyMVar
+                _ <- forkIO $ do
+                    m <- awaitCircuit rv
+                    r <- case m of
+                        Nothing -> pure "bob: no circuit"
+                        Just t -> do
+                            s <- timeout stepUs (try (handshakeResponder t bob
+                                    (\k -> pure (k == ikX25519Public alice))))
+                            anyClose t
+                            pure (case s of
+                                Nothing -> "bob: stalled"
+                                Just (Left (e :: SomeException)) -> "bob: " ++ show e
+                                Just (Right _) -> "ok")
+                    putMVar bobDone r
+                eJoin <- relayJoin entry rid2
+                a <- case eJoin of
+                    Left e -> pure ("join: " ++ show e)
+                    Right t -> do
+                        s <- timeout stepUs (try (handshakeInitiatorPinned t alice (Just bobFp)))
+                        anyClose t
+                        pure (case s of
+                            Nothing -> "alice: stalled"
+                            Just (Left (e :: SomeException)) -> "alice: " ++ show e
+                            Just (Right _) -> "ok")
+                b <- maybe "bob: no result" id <$> timeout (2 * stepUs) (takeMVar bobDone)
+                waitGone rs (200 :: Int)
+                pure (if a == "ok" && b == "ok" then "ok" else a ++ " / " ++ b)
     waitGone _ 0 = pure ()
     waitGone rs n = do
         (p, c) <- relayCounts rs

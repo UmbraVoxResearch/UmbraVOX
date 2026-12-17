@@ -4,7 +4,8 @@ module Test.Hardening.TCP (runTests) where
 
 import Control.Concurrent (ThreadId, forkIO, killThread, threadDelay)
 import Control.Concurrent.MVar (MVar, newEmptyMVar, putMVar, takeMVar)
-import Control.Exception (SomeException, catch, finally)
+import Control.Exception (SomeException, catch, finally, try)
+import Data.Either (isLeft)
 import Data.Bits ((.&.))
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as BC
@@ -87,19 +88,24 @@ testTCPBidirectional = do
     logRef <- newIORef []
     (alice, bob) <- createClientPairWith logRef (TCPBackend 19402)
     handshakeClients alice bob
+    -- The responder has no sending chain before the initiator's first
+    -- message; it used to encrypt anyway, under keys derived from zeros
+    -- (finding 2026-12-17), which is why this test once let Bob send first.
+    early <- try (clientSend bob (BC.pack "too early")) :: IO (Either SomeException ())
+    ok0 <- assertEq "tcp bidir: the responder cannot send first" True (isLeft early)
     clientSend alice (BC.pack "from-alice")
+    bResult <- newEmptyMVar
+    _ <- forkIO $ putMVar bResult =<< clientRecv bob
+    bMsg <- clientRecvResult "tcp bidir bob" bResult
     clientSend bob (BC.pack "from-bob")
     aResult <- newEmptyMVar
-    bResult <- newEmptyMVar
     _ <- forkIO $ putMVar aResult =<< clientRecv alice
-    _ <- forkIO $ putMVar bResult =<< clientRecv bob
     aMsg <- clientRecvResult "tcp bidir alice" aResult
-    bMsg <- clientRecvResult "tcp bidir bob" bResult
     closeClient alice
     closeClient bob
     ok1 <- assertEq "tcp bidir alice recv" (Just (BC.pack "from-bob")) aMsg
     ok2 <- assertEq "tcp bidir bob recv" (Just (BC.pack "from-alice")) bMsg
-    pure (ok1 && ok2)
+    pure (ok0 && ok1 && ok2)
 
 testTUIBidirectionalRuntime :: IO Bool
 testTUIBidirectionalRuntime = do
@@ -737,6 +743,7 @@ addVerified st ik fp endpoint = do
             , scVerified = False
             , scEndpoints = [endpoint]
             , scCapability = BS.empty
+            , scRelays = []
             }
     eAdd <- addPersistentContact (asConfig st) contact
     eVer <- markPersistentContactVerified (asConfig st) fp True

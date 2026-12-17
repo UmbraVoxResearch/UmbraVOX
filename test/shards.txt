@@ -59,6 +59,7 @@ codegen
 [protocol] scope=mvp deadline=900
 x3dh
 double-ratchet
+ratchet-start
 noise
 pqxdh
 pqxdh-edge

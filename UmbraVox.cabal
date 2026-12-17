@@ -104,6 +104,7 @@ library
     UmbraVox.Crypto.Signal.DoubleRatchet
     -- Pure serialization (WASM-eligible)
     UmbraVox.Protocol.Encoding
+    UmbraVox.Protocol.ControlPayload
     UmbraVox.Protocol.CBOR
     -- Version
     UmbraVox.Version
@@ -731,6 +732,7 @@ test-suite umbravox-test
     Test.Security.M11Protocol
     Test.Security.Regression
     Test.Security.RegressionM7
+    Test.Security.RatchetStart
     Test.Security.RegressionM8
     Test.Security.RegressionNet
     Test.Security.Unicode

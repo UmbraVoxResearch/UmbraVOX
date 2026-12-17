@@ -8,6 +8,7 @@ import qualified Data.ByteString as BS
 
 import Test.Util (assertEq)
 import qualified UmbraVox.Crypto.Generated.FFI.Ed25519Extended as Ed25519FFI
+import UmbraVox.Protocol.ControlPayload
 import UmbraVox.Identity.Pin
 
 -- | Deterministic Ed25519 secret for tests.
@@ -39,6 +40,8 @@ runTests = do
         , testInvitationTooManyEndpoints xPub
         , testInvitationV1HasNoCapability xPub
         , testInvitationV2 edPub xPub
+        , testInvitationV3 xPub
+        , testControlPayloads
         ]
     pure (and results)
 
@@ -232,3 +235,58 @@ splitOn c (x:xs)
     | otherwise = case splitOn c xs of
         (h:t) -> (x : h) : t
         [] -> [[x]]
+
+-- | Invitation v3 (T04 item 5B): the relays the inviter waits at, inside
+-- the signed body; at most 4, each with a host-name host and a 32-byte
+-- key; they need the capability; no relays gives v2.
+testInvitationV3 :: ByteString -> IO Bool
+testInvitationV3 xPub = do
+    let cap = BS.pack [1 .. 32]
+        relay = InvRelay "relay.example" 7855 (BS.replicate 32 9)
+        relay6 = InvRelay "[2001:db8::7]" 443 (BS.replicate 32 3)
+    mInv <- signInvitationWithRelays testSecret xPub (Just "alice") [] cap [relay, relay6]
+    mNoRelays <- signInvitationWithRelays testSecret xPub Nothing [] cap []
+    mNoCap <- signInvitationWithRelays testSecret xPub Nothing [] BS.empty [relay]
+    mFive <- signInvitationWithRelays testSecret xPub Nothing [] cap (replicate 5 relay)
+    mBadHost <- signInvitationWithRelays testSecret xPub Nothing [] cap [relay { irHost = "a b" }]
+    mBadKey <- signInvitationWithRelays testSecret xPub Nothing [] cap [relay { irKey = BS.pack [1] }]
+    a <- assertEq "no relays: version 2; relays need the capability; 5, a bad host or key refused"
+        (Just (Just 2), True, True, True, True)
+        ( fmap (\i -> fmap (`BS.index` 6) (encodeInvitation i)) mNoRelays
+        , isNothing' mNoCap, isNothing' mFive, isNothing' mBadHost, isNothing' mBadKey )
+    case mInv >>= \i -> fmap ((,) i) (encodeInvitation i) of
+        Nothing -> assertEq "v3 signed and encoded" True False
+        Just (inv, bytes) -> do
+            dec <- decodeInvitation bytes
+            okv <- verifyInvitation inv
+            b <- assertEq "v3 version byte, decode roundtrip, signature" (3, Just inv, True)
+                (BS.index bytes 6, dec, okv)
+            -- Flip a byte of the first relay key (just before the second
+            -- relay and the signature): the signature fails.
+            let keyAt = BS.length bytes - 64 - (1 + 13 + 2 + 32) - 5
+                tampered = BS.take keyAt bytes
+                    <> BS.singleton (BS.index bytes keyAt `xor` 1) <> BS.drop (keyAt + 1) bytes
+            dt <- decodeInvitation tampered
+            c <- assertEq "a tampered relay key refused" Nothing dt
+            pure (a && b && c)
+  where
+    isNothing' = maybe True (const False)
+
+-- | Control payloads: 0xFF-prefixed, never valid UTF-8 text; relay
+-- notices decode strictly.
+testControlPayloads :: IO Bool
+testControlPayloads = do
+    let relay = InvRelay "relay.example" 7855 (BS.replicate 32 9)
+        notice = maybe BS.empty id (encodeRelayNotice [relay])
+        empty = maybe BS.empty id (encodeRelayNotice [])
+    a <- assertEq "notice roundtrip, empty notice, session start is control, text is not"
+        (Just [relay], Just [], True, False, False)
+        ( decodeRelayNotice notice, decodeRelayNotice empty
+        , isControlPayload sessionStartPayload && isSessionStart sessionStartPayload
+        , isControlPayload (BS.pack [104, 105])
+        , isRelayNotice sessionStartPayload )
+    b <- assertEq "trailing byte, truncation and 5 relays refused" (Nothing, Nothing, Nothing)
+        ( decodeRelayNotice (notice <> BS.singleton 0)
+        , decodeRelayNotice (BS.init notice)
+        , encodeRelayNotice (replicate 5 relay) )
+    pure (a && b)

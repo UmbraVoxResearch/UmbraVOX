@@ -3,8 +3,12 @@
 -- and randomBytes basic contract tests.
 module Test.Crypto.Random (runTests) where
 
+import Control.Concurrent (forkIO)
+import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
 import qualified Data.ByteString as BS
+import qualified Data.Set as Set
 import Data.Word (Word8)
+import System.Timeout (timeout)
 import Test.Util
 import UmbraVox.Crypto.Random (randomBytes, readEntropy)
 
@@ -25,6 +29,7 @@ runTests = do
         , testRandomBytesSmall
         , testRandomBytesLarge
         , testRandomBytesEntropyQuality
+        , testConcurrentDraws
         ]
     pure (and results)
 
@@ -121,3 +126,22 @@ testRandomBytesEntropyQuality = do
     -- With 256 random bytes, we expect ~163 distinct values on average.
     -- Requiring at least 8 is extremely conservative.
     assertEq "randomBytes 256 has >= 8 distinct byte values" True (distinctCount >= 8)
+
+-- | Finding 2026-12-17: a draw could put a second state into the CSPRNG
+-- while another thread held it, and that thread's put-back then waited for
+-- some other draw, indefinitely in a quiet process.  16 threads draw at
+-- once, then one draws alone; every draw must finish under the bound, and
+-- no 32-byte output may repeat.
+testConcurrentDraws :: IO Bool
+testConcurrentDraws = do
+    let threads = 16 :: Int
+        draws = 400 :: Int
+    dones <- mapM (const newEmptyMVar) [1 .. threads]
+    mapM_ (\done -> forkIO (mapM (const (randomBytes 32)) [1 .. draws] >>= putMVar done)) dones
+    outs <- timeout (60 * 1000000) (mapM takeMVar dones)
+    lone <- timeout (10 * 1000000) (randomBytes 32)
+    let values = maybe [] concat outs
+        distinct = Set.size (Set.fromList values)
+    assertEq "16 threads x 400 draws, then a lone draw, under the bound; no output repeated"
+        (True, True, threads * draws)
+        (outs /= Nothing, fmap BS.length lone == Just 32, distinct)

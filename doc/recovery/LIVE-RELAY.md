@@ -240,11 +240,16 @@ connectivity"); code in `TUI/RuntimeReach.hs`, guards in `RuntimeNetwork`,
 - **The path is shown:** the chat separator reads `[direct]` or
   `[via relay host:port]`, and the contact list marks a relayed session
   `[R]`.
-- **Where Private learns a contact's relays (today):** only from that
-  contact's presence, resolved while in Fast mode, for this session.
-  Invitations and a session message carrying relays (owner decision
-  2026-12-17), and keeping them in the identity store, are item 5B; until
-  then a contact first met in Private cannot be reached.
+- **Where a contact's relays come from (item 5B, owner decision
+  2026-12-17).** Private reaches a contact only through these:
+  - **its invitation:** version 3 carries up to 4 relays, inside the signed
+    body; we put our configured relays in every invitation we make;
+  - **a relay notice:** sent in every session pinned to a verified
+    contact, and again when the relays change (`SESSION-CONTROL.md`);
+  - **its presence**, resolved in Fast mode.
+
+  The first two are kept per contact in the identity store (payload
+  version 4); presence is kept for the run.
 - **Privacy limits, as the UI states them:** the relay sees your address
   and whom you talk to. Joining a contact through the relay it waits at
   shows your address to that relay's operator, whom the contact chose.
@@ -278,8 +283,7 @@ connectivity"); code in `TUI/RuntimeReach.hs`, guards in `RuntimeNetwork`,
 
 ## Open
 
-- item 5B of M45.3 (relays in invitations, in a session message and in
-  the identity store) and 3c (persisted settings);
+- 3c of M45.3 (persisted settings);
 - the test-network scenarios (two NATed clients through a relay on the
   WAN, a client without the id, a flood within quotas, no outbound
   connection from the relay);

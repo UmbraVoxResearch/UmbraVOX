@@ -1,16 +1,17 @@
 -- SPDX-License-Identifier: Apache-2.0
 module UmbraVox.TUI.Actions.Session
-    ( addSession, addLoopbackSession, recvLoopTUI
+    ( addSession, addSessionFor, sendRelayNotice, addLoopbackSession, recvLoopTUI
     , sendToSession, sendCurrentMessage
+    , SendResult(..), sendOrQueue, localSenderId
     , addSecureNotes
     ) where
 
 import Control.Concurrent (forkIO)
-import Control.Concurrent.MVar (MVar, newMVar, withMVar)
+import Control.Concurrent.MVar (MVar, modifyMVar, newMVar, withMVar)
 import Control.Exception (catch, SomeException)
 import Control.Monad (when, unless)
 import qualified Data.ByteString as BS
-import Data.IORef (IORef, newIORef, readIORef, writeIORef, modifyIORef')
+import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef, writeIORef, modifyIORef')
 import qualified Data.Map.Strict as Map
 import Data.Time.Clock.POSIX (getPOSIXTime)
 import Data.Word (Word8, Word64)
@@ -21,24 +22,48 @@ import UmbraVox.Chat.OutboundQueue (newQueue, maxQueueDepth, maxMessageAge, drai
 import UmbraVox.TUI.Types
 import UmbraVox.TUI.Render (isPfx)
 import UmbraVox.Chat.Session
-    (ChatSession, initChatSession, sendChatMessage, recvChatMessage)
+    (ChatSession(..), initChatSession, sendChatMessage, recvChatMessage)
 import UmbraVox.Crypto.Random (randomBytes)
 import qualified UmbraVox.Crypto.Generated.FFI.SHA256 as SHA256FFI
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
 import UmbraVox.Network.TransportClass
     (AnyTransport, anySend, anyRecv)
 import UmbraVox.Protocol.CBOR (encodeMessage)
+import UmbraVox.Protocol.ControlPayload
+    ( decodeRelayNotice, encodeRelayNotice, isControlPayload, isRelayNotice
+    , isSessionStart, sessionStartPayload )
+import UmbraVox.Crypto.Signal.DoubleRatchet (RatchetError(..), RatchetState(..))
+import UmbraVox.Identity.Pin (Fingerprint(..), InvRelay(..), invitationMaxRelays)
+import UmbraVox.Identity.Store
+    ( StoredContact(..), identityStoreContacts, identityStoreSetContactRelays )
+import UmbraVox.Network.LiveRelay.Protocol (RelayEntry(..))
 import UmbraVox.Protocol.UTF8 (encodeStringUtf8, decodeUtf8String)
 import UmbraVox.Storage.Anthony (saveMessage, saveConversation)
 import UmbraVox.TUI.Handshake (getW32BE, timestamp)
 
-data SendResult = SendDelivered | SendStoredLocal | SendUnavailable
+data SendResult = SendDelivered | SendStoredLocal | SendQueued | SendUnavailable
     deriving stock (Eq, Show)
+    -- ^ 'SendQueued': the responder before the initiator's first message;
+    -- sent when it arrives ('sendOrQueue').
+
+-- | Most messages a responder may queue before the initiator's first
+-- message; beyond it a send is refused.
+maxPendingBeforeStart :: Int
+maxPendingBeforeStart = 64
 
 -- | Add a new remote session with a transport and chat session.
 addSession :: AppConfig -> AnyTransport -> ChatSession -> String -> IO SessionId
-addSession cfg t session peerName = do
+addSession cfg t session peerName = addSessionFor cfg t session peerName Nothing
+
+-- | 'addSession' for a session pinned to a known contact (full fingerprint
+-- bytes).  The contact is recorded before the receive loop starts, so a
+-- relay notice arriving first is attributed; we then send ours (T04 item
+-- 5B).
+addSessionFor :: AppConfig -> AnyTransport -> ChatSession -> String -> Maybe BS.ByteString
+              -> IO SessionId
+addSessionFor cfg t session peerName mFp = do
     sid <- readIORef (cfgNextId cfg); writeIORef (cfgNextId cfg) (sid+1)
+    mapM_ (\fp -> modifyIORef' (cfgSessionPeers cfg) (Map.insert sid fp)) mFp
     ref <- newIORef session; histRef <- newIORef []; stRef <- newIORef Online
     lock <- newMVar ()
     tid <- forkIO (recvLoopTUI cfg sid peerName t ref lock histRef)
@@ -71,7 +96,76 @@ addSession cfg t session peerName = do
         [ ("session_id", show sid)
         , ("peer", peerName)
         ]
+    -- The initiator (it knows the responder's ratchet key and has sent
+    -- nothing) gives the responder its sending chain at once.
+    let rs = csRatchet session
+    when (rsDHRecv rs /= Nothing && rsSendN rs == 0 && rsRecvN rs == 0) $ do
+        sId <- localSenderId cfg
+        r <- sendToSession sId si sessionStartPayload
+            `catch` \(_ :: SomeException) -> pure SendUnavailable
+        logEvent cfg "session.start.sent" [("session_id", show sid), ("result", sendResultLabel r)]
+    when (mFp /= Nothing) (sendRelayNotice cfg sid)
     pure sid
+
+sendResultLabel :: SendResult -> String
+sendResultLabel r = case r of
+    SendDelivered -> "delivered"
+    SendStoredLocal -> "stored"
+    SendQueued -> "queued"
+    SendUnavailable -> "unavailable"
+
+-- | Send, or queue while the session has no sending chain yet (the
+-- responder before the initiator's first message); the queue is sent by
+-- 'flushPending' when that message arrives.
+sendOrQueue :: AppConfig -> SessionId -> BS.ByteString -> SessionInfo -> BS.ByteString -> IO SendResult
+sendOrQueue cfg sid sId si msg = do
+    qv <- sessionQueue cfg sid
+    modifyMVar qv $ \q ->
+        if not (null q)
+            -- Behind what already waits, so nothing is overtaken.
+            then pure (enqueue q)
+            else do
+                r <- sendToSessionWith sId si msg
+                case r of
+                    Left NoSendingChain -> pure (enqueue q)
+                    Left _ -> pure (q, SendUnavailable)
+                    Right res -> pure (q, res)
+  where
+    enqueue q
+        | length q >= maxPendingBeforeStart = (q, SendUnavailable)
+        | otherwise = (q ++ [msg], SendQueued)
+
+-- | This session's queue, made on first use.
+sessionQueue :: AppConfig -> SessionId -> IO (MVar [BS.ByteString])
+sessionQueue cfg sid = do
+    fresh <- newMVar []
+    atomicModifyIORef' (cfgPendingPlain cfg) $ \m -> case Map.lookup sid m of
+        Just q -> (m, q)
+        Nothing -> (Map.insert sid fresh m, fresh)
+
+-- | Send what was queued for this session before it had a sending chain,
+-- in order; stops at the first failure and keeps the rest.  Holds the
+-- session's queue throughout, so a message queued meanwhile is neither
+-- lost nor sent ahead.
+flushPending :: AppConfig -> SessionId -> IO ()
+flushPending cfg sid = do
+    mq <- Map.lookup sid <$> readIORef (cfgPendingPlain cfg)
+    sessions <- readIORef (cfgSessions cfg)
+    case (mq, Map.lookup sid sessions) of
+        (Just qv, Just si) -> do
+            sId <- localSenderId cfg
+            sent <- modifyMVar qv $ \pending -> do
+                let go [] = pure []
+                    go (x : rest) = do
+                        r <- sendToSessionWith sId si x
+                        case r of
+                            Right _ -> go rest
+                            Left _ -> pure (x : rest)
+                remaining <- go pending
+                pure (remaining, length pending - length remaining)
+            when (sent > 0) $
+                logEvent cfg "session.pending.flushed" [("session_id", show sid), ("sent", show sent)]
+        _ -> pure ()
 
 -- | Add a local-only loopback session (e.g. Secure Notes).
 addLoopbackSession :: AppConfig -> String -> IO SessionId
@@ -106,16 +200,20 @@ addLoopbackSession cfg label = do
 -- The 32-byte @sId@ (identity key hash) is prepended inside the
 -- encrypted payload per M23.1.1d.
 sendToSession :: BS.ByteString -> SessionInfo -> BS.ByteString -> IO SendResult
-sendToSession sId si msg = case siCrypto si of
-    BridgeCrypto _bs -> putStrLn "warning: BridgeCrypto send not yet implemented" >> pure SendUnavailable
-    RatchetCrypto ref -> do
+sendToSession sId si msg = either (const SendUnavailable) id <$> sendToSessionWith sId si msg
+
+-- | 'sendToSession' reporting the ratchet's refusal.
+sendToSessionWith :: BS.ByteString -> SessionInfo -> BS.ByteString -> IO (Either RatchetError SendResult)
+sendToSessionWith sId si msg = case siCrypto si of
+    BridgeCrypto _bs -> putStrLn "warning: BridgeCrypto send not yet implemented" >> pure (Right SendUnavailable)
+    RatchetCrypto ref ->
       withMVar (siSessionLock si) $ \_ -> do
         session <- readIORef ref
         wallNow <- floor <$> getPOSIXTime :: IO Word64
         sendResult <- sendChatMessage session sId msg wallNow
         case sendResult of
-          Left _ratchetErr -> pure SendUnavailable
-          Right (session', wire) -> do
+          Left ratchetErr -> pure (Left ratchetErr)
+          Right (session', wire) -> Right <$> do
             writeIORef ref session'
             case siTransport si of
               Just t  -> anySend t (encodeMessage wire) >> pure SendDelivered
@@ -136,6 +234,54 @@ sendToSession sId si msg = case siCrypto si of
                     modifyIORef' (siHistory si) (savedLine :)
                     pure SendStoredLocal
                   _ -> pure SendUnavailable
+
+-- | Tell the contact of a pinned session which relays we wait at (our
+-- configured relays; T04 item 5B).  Only to a verified contact; a
+-- session without a recorded contact gets nothing.  Errors are logged.
+sendRelayNotice :: AppConfig -> SessionId -> IO ()
+sendRelayNotice cfg sid = do
+    peers <- readIORef (cfgSessionPeers cfg)
+    sessions <- readIORef (cfgSessions cfg)
+    mStore <- readIORef (cfgIdentityStore cfg)
+    relays <- readIORef (cfgRelayEntries cfg)
+    case (Map.lookup sid peers, Map.lookup sid sessions, mStore) of
+        (Just fpb, Just si, Just store) | maybe False (const True) (siTransport si) -> do
+            contacts <- identityStoreContacts store
+            let verified = any (\c -> scVerified c && scFingerprint c == Fingerprint fpb) contacts
+                inv = [ InvRelay (reHost e) (fromIntegral (rePort e)) (reKey e)
+                      | e <- take invitationMaxRelays relays ]
+            case encodeRelayNotice inv of
+                Just notice | verified -> do
+                    sId <- localSenderId cfg
+                    r <- sendOrQueue cfg sid sId si notice `catch` \(_ :: SomeException) -> pure SendUnavailable
+                    logEvent cfg "relay.notice.sent"
+                        [("session_id", show sid), ("relays", show (length inv))
+                        , ("result", sendResultLabel r)]
+                _ -> pure ()
+        _ -> pure ()
+
+-- | A relay notice from the contact of this session replaces the relays we
+-- know it waits at, in the identity store and for this run.  Refused when
+-- the session has no recorded, verified contact or the notice is
+-- malformed; never shown as a message.
+receiveRelayNotice :: AppConfig -> SessionId -> BS.ByteString -> IO ()
+receiveRelayNotice cfg sid payload = do
+    peers <- readIORef (cfgSessionPeers cfg)
+    mStore <- readIORef (cfgIdentityStore cfg)
+    case (Map.lookup sid peers, mStore, decodeRelayNotice payload) of
+        (Just fpb, Just store, Just relays) -> do
+            contacts <- identityStoreContacts store
+            if any (\c -> scVerified c && scFingerprint c == Fingerprint fpb) contacts
+                then do
+                    r <- identityStoreSetContactRelays store (Fingerprint fpb) relays
+                    modifyIORef' (cfgContactRelays cfg) (Map.insert fpb
+                        [ RelayEntry (irHost x) (fromIntegral (irPort x)) (irKey x) | x <- relays ])
+                    logEvent cfg "relay.notice.received"
+                        [("session_id", show sid), ("relays", show (length relays))
+                        , ("saved", either show (const "yes") r)]
+                else logEvent cfg "relay.notice.refused" [("reason", "contact not verified")]
+        (_, _, Nothing) -> logEvent cfg "relay.notice.refused" [("reason", "malformed")]
+        _ -> logEvent cfg "relay.notice.refused" [("reason", "no pinned contact")]
 
 -- | Derive the 32-byte sender identity hash from the local identity key.
 -- Returns all-zero bytes when no identity is loaded (loopback / test).
@@ -171,11 +317,13 @@ sendCurrentMessage st = do
                         then setStatusLocal st "Access denied: file must be under home or working directory"
                         else do
                             contents <- BS.readFile canonPath
-                            result <- sendToSession sid' si (encodeFilePayload canonPath contents)
+                            result <- sendOrQueue cfg sid sid' si (encodeFilePayload canonPath contents)
                             case result of
                                 SendUnavailable ->
                                     setStatusLocal st ("Session offline; reconnect required for " ++ siPeerName si)
                                 _ -> do
+                                    when (result == SendQueued) $ setStatusLocal st
+                                        ("Queued until " ++ siPeerName si ++ "'s first message")
                                     now <- timestamp
                                     modifyIORef' (siHistory si)
                                         (("["++now++"] You: [sent file "++canonPath++"]"):)
@@ -191,11 +339,13 @@ sendCurrentMessage st = do
                                     persistMessageIfEnabled cfg sid "You" buf
                 else setStatusLocal st "File not found"
             else do
-                result <- sendToSession sid' si (encodeStringUtf8 buf)
+                result <- sendOrQueue cfg sid sid' si (encodeStringUtf8 buf)
                 case result of
                     SendUnavailable ->
                         setStatusLocal st ("Session offline; reconnect required for " ++ siPeerName si)
                     _ -> do
+                        when (result == SendQueued) $ setStatusLocal st
+                            ("Queued until " ++ siPeerName si ++ "'s first message")
                         now <- timestamp
                         modifyIORef' (siHistory si) (("["++now++"] You: "++buf):)
                         logEvent cfg "message.send"
@@ -243,6 +393,13 @@ recvLoopTUI cfg sid peerName t ref lock histRef = go `catch` handler where
                             pure (Just plaintext)
                 case result of
                     Nothing -> modifyIORef' histRef ("  [Decryption failed]":) >> go
+                    Just plaintext | isControlPayload plaintext -> do
+                        if isRelayNotice plaintext
+                            then receiveRelayNotice cfg sid plaintext
+                            else unless (isSessionStart plaintext) $
+                                logEvent cfg "session.control.unknown" [("session_id", show sid)]
+                        flushPending cfg sid
+                        go
                     Just plaintext -> do
                         now <- timestamp
                         let content = either (const "[invalid UTF-8 message]") id (payloadHistoryText plaintext)
@@ -253,6 +410,7 @@ recvLoopTUI cfg sid peerName t ref lock histRef = go `catch` handler where
                             , ("bytes", show (BS.length plaintext))
                             ]
                         persistMessageIfEnabled cfg sid peerName content
+                        flushPending cfg sid
                         go
     handler :: SomeException -> IO ()
     handler _ = markDisconnected "transport.connection_lost" "  [Connection lost]"

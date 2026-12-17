@@ -266,15 +266,28 @@ In progress:
    Settings controls (3b, done: Settings > Discovery 7/8) and item 5A
    (Fast/Private, done: `TUI/RuntimeReach.hs`, suite `reach-mode`, LIVE-RELAY.md
    "Fast and Private"; the four details decided 2026-12-17, OWNER-DECISIONS.md
-   "Private mode details"). Next: 5B (relays in invitations v3, in an
-   encrypted session message, and per contact in the identity store), then
-   the test-network relay scenarios. After the decision:
-   design, implementation, the testnet `nat` scenario (AT-07).
+   "Private mode details") and 5B (2026-12-17: invitations v3 carry up to 4
+   relays, a relay notice runs in every pinned session, contacts' relays
+   are kept in the identity store, payload v4; `SESSION-CONTROL.md`).
+   With 5B, a **security finding** was fixed: the responder's Double Ratchet
+   encrypted under a zero sending chain until its first received message.
+   The fix is the owner's choice of 2026-12-17, the WireGuard rule
+   (`OWNER-DECISIONS.md` "Ratchet start"; suite `ratchet-start`).
+   `relay-runtime` failed about one run in ten after 5A: a relayed
+   handshake stalled for its 30 s bound. A temporary in-memory trace (since
+   removed) showed Alice stopping after receiving the whole bundle; the
+   cause is a CSPRNG liveness flaw (`Crypto/Random.hs`, finding
+   2026-12-17: a concurrent draw put a second state in, and the holder's
+   put-back waited for another draw). Fixed; recorded in TODO and the
+   CHANGELOG. The `live-relay` suite gained 40 relayed PQXDH handshakes.
+   Next: the test-network relay scenarios and the testnet `nat` scenario
+   (AT-07).
 
 Owner only (list them, never do them):
 
 - the independent review: AT-12, WP-15, MVP-11, stage 5 of the AES-256-GCM
-  and SHA-256 chains, and `csrc/process_dumpable.c`;
+  and SHA-256 chains, and `csrc/process_dumpable.c`; the two fixes of
+  2026-12-17 (ratchet start, CSPRNG filling; `doc/assurance-matrix.md`);
 - review of each ledger entry T10.1–T10.9 and T13 (`ASSUMPTIONS.md`);
 - seed publication; issue #1 and the liboqs upstream report.
 
@@ -385,6 +398,14 @@ either worktree has a VM job.
 ## 5. Pitfalls met (so the next agent does not repeat them)
 
 - `cabal build -v0` hides warnings: never use it as warning evidence.
+- Stopping a VM job with `kill` on `umbravox-vm` leaves its QEMU running
+  (orphaned, still holding the build cache): find it by the source-disk
+  name, which carries the job's PID, and stop it too. A second job started
+  meanwhile is refused by the checkout lock ("another stateful command
+  holds this checkout lock") and writes `done.txt` at once: read the
+  wrapper log, not only `done.txt`.
+- A race that a tracing `hPutStrLn stderr` hides (unbuffered stderr slows
+  every event): keep trace lines in memory and print them on failure.
 - A suite that times out beside a second VM may pass alone; record both,
   and treat the full run as the result. The owner wants the full run alone.
 - `$!` of `timeout cmd &` is the `timeout` process, and `$!` of a shell

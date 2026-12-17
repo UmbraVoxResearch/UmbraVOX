@@ -62,7 +62,10 @@ data ListenerCallbacks = ListenerCallbacks
     , lcOnNewSession :: IO ()
       -- ^ Called after a new session is established (e.g. to scroll the TUI
       --   contact list to the last entry, or do nothing in headless mode).
-    , lcAddSession   :: AppConfig -> AnyTransport -> ChatSession -> String -> IO SessionId
+    , lcAddSession   :: AppConfig -> AnyTransport -> ChatSession -> String -> Maybe ByteString
+                     -> IO SessionId
+      -- ^ The last argument: the pinned contact (full fingerprint bytes)
+      -- whose identity key the handshake authenticated, if any.
       -- ^ Register a new session with the application (e.g. via
       --   'UmbraVox.TUI.Actions.Session.addSession' in TUI mode).
     }
@@ -72,7 +75,7 @@ noopCallbacks :: ListenerCallbacks
 noopCallbacks = ListenerCallbacks
     { lcOnStatus     = \_ -> pure ()
     , lcOnNewSession = pure ()
-    , lcAddSession   = \_ _ _ _ -> pure 0
+    , lcAddSession   = \_ _ _ _ _ -> pure 0
     }
 
 --------------------------------------------------------------------------------
@@ -267,27 +270,28 @@ acceptLoopCore cs cbs ik port connCount ipCount listener = do
                             (\k -> writeIORef peerRef (Just k) >> trustCheck k)
                         let info = anyInfo at
                             peerLabel = if null info then "peer:" ++ show port else info
-                        sid <- lcAddSession cbs cfg at session peerLabel
-                        recordSessionPeer cfg sid peerRef
+                        mFp <- sessionPeer cfg peerRef
+                        sid <- lcAddSession cbs cfg at session peerLabel mFp
                         tryPEXExchange cfg at
                         lcOnNewSession cbs
                         lcOnStatus cbs ("Session #" ++ show sid)
         acceptLoopCore cs cbs ik port connCount ipCount listener
 
--- | Remember which pinned contact an inbound session is with (by its
--- X25519 identity key), so a switch to Private can reconnect it by relay.
-recordSessionPeer :: AppConfig -> SessionId -> IORef (Maybe ByteString) -> IO ()
-recordSessionPeer cfg sid peerRef = do
+-- | The pinned contact an inbound session is with, by the X25519 identity
+-- key the handshake authenticated: a switch to Private reconnects it by
+-- relay, and relay notices are exchanged with it.
+sessionPeer :: AppConfig -> IORef (Maybe ByteString) -> IO (Maybe ByteString)
+sessionPeer cfg peerRef = do
     mKey <- readIORef peerRef
     mStore <- readIORef (cfgIdentityStore cfg)
     case (mKey, mStore) of
         (Just key, Just store) -> do
             contacts <- identityStoreContacts store
-            case [ fp | c <- contacts, constantEq key (scX25519Public c)
-                      , let Fingerprint fp = scFingerprint c ] of
-                (fp : _) -> modifyIORef' (cfgSessionPeers cfg) (Map.insert sid fp)
-                [] -> pure ()
-        _ -> pure ()
+            pure $ case [ fp | c <- contacts, constantEq key (scX25519Public c)
+                             , let Fingerprint fp = scFingerprint c ] of
+                (fp : _) -> Just fp
+                [] -> Nothing
+        _ -> pure Nothing
 
 listenerWorkerCore
     :: CoreState

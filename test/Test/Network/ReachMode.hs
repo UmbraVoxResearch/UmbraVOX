@@ -20,9 +20,9 @@ import UmbraVox.App.Startup (addPersistentContact, markPersistentContactVerified
 import UmbraVox.Crypto.SecureBytes (fromByteString, toByteString)
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
 import UmbraVox.Identity.Pin
-    ( Fingerprint(..), InvEndpoint(..), Invitation(..), deriveInvitationCapability
+    ( Fingerprint(..), InvEndpoint(..), InvRelay(..), Invitation(..), deriveInvitationCapability
     , identityFingerprint, parseInvitationURI )
-import UmbraVox.Identity.Store (StoredContact(..), createIdentityStore)
+import UmbraVox.Identity.Store (StoredContact(..), createIdentityStore, identityStoreContacts)
 import UmbraVox.Network.DHT.Transport (DHTNodeIdentity(..), genNodeIdentity)
 import UmbraVox.Network.Discovery (DiscoverySource(..))
 import UmbraVox.Network.LiveRelay.Protocol
@@ -48,7 +48,8 @@ runTests = do
     e <- testSwitchClosesDirect
     f <- testPrivateInvitation
     g <- testPrivateReachesByRelay
-    pure (and [a, b, c, d, e, f, g])
+    h <- testRelayNoticeExchange
+    pure (and [a, b, c, d, e, f, g, h])
 
 someRelay :: IO RelayEntry
 someRelay = do
@@ -202,7 +203,8 @@ addContact st ik fp cap = do
     let c = StoredContact
             { scFingerprint = fp, scEd25519Public = ikEd25519Public ik
             , scX25519Public = ikX25519Public ik, scName = Nothing, scVerified = False
-            , scEndpoints = [InvEndpoint "127.0.0.1" 19455], scCapability = cap }
+            , scEndpoints = [InvEndpoint "127.0.0.1" 19455], scCapability = cap
+            , scRelays = [] }
     a <- addPersistentContact (asConfig st) c
     v <- markPersistentContactVerified (asConfig st) fp True
     pure (either (const False) (const True) a && either (const False) (const True) v)
@@ -227,7 +229,9 @@ testPrivateInvitation = do
                 _ -> pure ()
             uri <- readIORef (asInvitationURI st)
             mInv <- parseInvitationURI uri
-            assertEq "a Private invitation has no endpoint" (Just []) (invEndpoints <$> mInv)
+            assertEq "a Private invitation has no endpoint and names the relay (v3)"
+                (Just ([], [InvRelay (reHost relay) (fromIntegral (rePort relay)) (reKey relay)]))
+                ((\i -> (invEndpoints i, invRelays i)) <$> mInv)
         _ -> assertEq "invitation setup" True False
   where
     hex2 w = [digit (w `div` 16), digit (w `mod` 16)]
@@ -280,3 +284,54 @@ testPrivateReachesByRelay = do
     waitFor ms cond = do
         ok <- cond
         if ok || ms <= (0 :: Int) then pure ok else threadDelay 50000 >> waitFor (ms - 50) cond
+
+-- | T04 item 5B: over a session pinned to each other, each side tells the
+-- other the relays it waits at; they land in the identity store.  The
+-- responder's notice waits for the initiator's session start (the
+-- WireGuard rule) and then goes out.
+testRelayNoticeExchange :: IO Bool
+testRelayNoticeExchange = do
+    alice <- genIdentity
+    bob <- genIdentity
+    mBob <- withStore "n-bob" bob
+    mAlice <- withStore "n-alice" alice
+    fps <- mapM (\ik -> identityFingerprint (ikEd25519Public ik) (ikX25519Public ik)) [alice, bob]
+    relay <- someRelay
+    case (mBob, mAlice, fps) of
+        (Just bobSt, Just aliceSt, [Just aliceFp, Just bobFp]) -> do
+            okB <- addContactAt bobSt alice aliceFp []
+            okA <- addContactAt aliceSt bob bobFp [InvEndpoint "127.0.0.1" 19453]
+            writeIORef (cfgRelayEntries (asConfig bobSt)) [relay]
+            listening <- startListenerIfNeeded bobSt bob 19453 "test"
+            (do
+                connectToContact aliceSt bobFp
+                learned <- waitFor 15000 ((== [relayInv relay]) <$> storedRelays aliceSt bobFp)
+                bobKnows <- waitFor 5000 (sessionsWith bobSt 1)
+                aliceToBob <- storedRelays bobSt aliceFp
+                assertEq "Bob's relays reach Alice's store; Alice (none) tells Bob none"
+                    (True, True, True, True, [])
+                    (okA && okB, listening, learned, bobKnows, aliceToBob))
+                `finally` (stopListener bobSt >> closeAll bobSt >> closeAll aliceSt)
+        _ -> assertEq "setup (stores, fingerprints)" True False
+  where
+    relayInv e = InvRelay (reHost e) (fromIntegral (rePort e)) (reKey e)
+    storedRelays st (Fingerprint fpb) = do
+        mStore <- readIORef (cfgIdentityStore (asConfig st))
+        case mStore of
+            Nothing -> pure []
+            Just store -> concatMap scRelays . filter (\c -> scFingerprint c == Fingerprint fpb)
+                <$> identityStoreContacts store
+    sessionsWith st n = (== n) . Map.size <$> readIORef (cfgSessions (asConfig st))
+    waitFor ms cond = do
+        ok <- cond
+        if ok || ms <= (0 :: Int) then pure ok else threadDelay 50000 >> waitFor (ms - 50) cond
+
+addContactAt :: AppState -> IdentityKey -> Fingerprint -> [InvEndpoint] -> IO Bool
+addContactAt st ik fp eps = do
+    let c = StoredContact
+            { scFingerprint = fp, scEd25519Public = ikEd25519Public ik
+            , scX25519Public = ikX25519Public ik, scName = Nothing, scVerified = False
+            , scEndpoints = eps, scCapability = BS.empty, scRelays = [] }
+    a <- addPersistentContact (asConfig st) c
+    v <- markPersistentContactVerified (asConfig st) fp True
+    pure (either (const False) (const True) a && either (const False) (const True) v)

@@ -15,8 +15,8 @@ import Data.Bits ((.&.), (.|.), rotateL, shiftL, shiftR, xor)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
 import Control.Concurrent.MVar
-    (MVar, newEmptyMVar, isEmptyMVar, modifyMVar, tryPutMVar)
-import Control.Monad (when)
+    (MVar, newEmptyMVar, newMVar, modifyMVar, modifyMVar_, readMVar, tryPutMVar)
+import Control.Monad (unless)
 import Data.Time.Clock.POSIX (getPOSIXTime)
 import Data.Word (Word8, Word32, Word64)
 import System.IO.Unsafe (unsafePerformIO)
@@ -217,22 +217,49 @@ reseedIntervalSecs = 300
 globalCSPRNG :: MVar CSPRNGState
 globalCSPRNG = unsafePerformIO newEmptyMVar
 
+-- | Whether 'globalCSPRNG' has been filled; the lock of its one filling.
+{-# NOINLINE csprngSeeded #-}
+csprngSeeded :: MVar Bool
+csprngSeeded = unsafePerformIO (newMVar False)
+
 -- | Eagerly seed the global CSPRNG from OS entropy.
 --
 -- Call once from application startup (e.g. 'initCoreRuntime').  Safe to
--- call more than once — subsequent calls are no-ops (the MVar is
--- already full).
+-- call more than once, from any thread: the state is filled exactly once.
+--
+-- Finding (2026-12-17): this used to fill 'globalCSPRNG' whenever it was
+-- empty, and 'randomBytes' calls it before every draw.  The MVar is also
+-- empty while another thread is inside 'modifyMVar' drawing, so a
+-- concurrent draw put a second, freshly seeded state in, and the first
+-- thread's put-back then blocked until some other thread drew.
+-- Vulnerability: liveness, not secrecy (each state is still taken and put
+-- back once, and every state is seeded from OS entropy, so no output is
+-- repeated).  A draw, and the handshake waiting on it, could hang
+-- indefinitely in a quiet process: a relayed handshake stalled for its
+-- full 30 s bound while a parking worker drew a key (relay-runtime, about
+-- one run in ten).
+-- Fix: a separate flag, under its own lock, records the one filling; the
+-- state MVar is never filled again.
+-- Verified: suite random, testConcurrentDraws (16 threads drawing at once,
+-- then a lone draw, all under a bound, no output repeated); relay-runtime
+-- repeated 40 times.
 initCSPRNG :: IO ()
 initCSPRNG = do
     -- M40.33c: register the pthread_atfork child handler (idempotent via
     -- pthread_once) so a fork() sets the C-side flag that 'ensureState'
     -- reads to force an immediate reseed in the child.
     Entropy.entropyInit
-    empty <- isEmptyMVar globalCSPRNG
-    when empty $ do
-        st <- seedCSPRNG
-        _ <- tryPutMVar globalCSPRNG st
-        pure ()
+    seeded <- readMVar csprngSeeded
+    unless seeded $ modifyMVar_ csprngSeeded $ \done ->
+        if done
+            then pure True
+            else do
+                st <- seedCSPRNG
+                -- Empty here: only this filling puts a state, and every
+                -- draw waits for it (it calls initCSPRNG first).
+                ok <- tryPutMVar globalCSPRNG st
+                unless ok (error "initCSPRNG: state filled outside its one filling")
+                pure True
 
 -- | Read exactly @n@ bytes of OS entropy with pool-ready (blocking) semantics.
 --

@@ -13,7 +13,7 @@ import System.Posix.Files (fileMode, getFileStatus)
 import Test.Util (assertEq, getProjectTmpDir, strToBS)
 import UmbraVox.Crypto.SecureBytes (fromByteString, toByteString)
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..), generateIdentityKey)
-import UmbraVox.Identity.Pin (InvEndpoint(..), identityFingerprint)
+import UmbraVox.Identity.Pin (InvEndpoint(..), InvRelay(..), identityFingerprint)
 import UmbraVox.Identity.Store
 
 runTests :: IO Bool
@@ -120,6 +120,7 @@ testContacts path _identity = do
                             , scVerified = False
                             , scEndpoints = [InvEndpoint "198.51.100.9" 8443]
                             , scCapability = BS.pack [70 .. 101]
+                            , scRelays = []
                             }
                     eAdd <- identityStoreAddContact store contact
                     a <- assertEq "add contact" (Right ()) eAdd
@@ -145,12 +146,30 @@ testContacts path _identity = do
                             -- The presence capability (payload v2) survives lock/unlock.
                             pure (length cs == 1 && map scVerified cs == [True]
                                 && map scCapability cs == [BS.pack [70 .. 101]])
+                    -- T04 item 5B: relays per contact (payload v4), bounded
+                    -- and validated, survive lock/unlock.
+                    let relay = InvRelay "relay.example" 7855 (BS.replicate 32 7)
+                    eRel <- identityStoreSetContactRelays store fp [relay]
+                    eTooMany <- identityStoreSetContactRelays store fp (replicate 5 relay)
+                    eBadHost <- identityStoreSetContactRelays store fp [relay { irHost = "evil\ESC[2J" }]
+                    eBadKey <- identityStoreSetContactRelays store fp [relay { irKey = BS.replicate 31 7 }]
+                    pw3 <- fromByteString (strToBS "correct horse battery staple")
+                    eRestart3 <- unlockIdentityStore path pw3
+                    relaysKept <- case eRestart3 of
+                        Left _ -> pure []
+                        Right s3 -> concatMap scRelays <$> identityStoreContacts s3
+                    r1 <- assertEq "contact relays set, then 5, a control-character host and a short key refused"
+                        (True, True, True, True)
+                        (eRel == Right (), isLeft' eTooMany, isLeft' eBadHost, isLeft' eBadKey)
+                    r2 <- assertEq "contact relays survive unlock" [relay] relaysKept
                     eRem <- identityStoreRemoveContact store fp
                     g <- assertEq "remove contact" (Right ()) eRem
                     h <- do
                         cs <- identityStoreContacts store
                         assertEq "contact removed" 0 (length cs)
-                    pure (a && b && b2 && c && d && e && f && g && h)
+                    pure (a && b && b2 && c && d && e && f && g && h && r1 && r2)
+  where
+    isLeft' = either (const True) (const False)
 
 testIdentityBinding :: FilePath -> IdentityKey -> IO Bool
 testIdentityBinding path identity = do
@@ -237,8 +256,9 @@ testDHTSecret path identity = do
                     assertEq "DHT secret survives unlock" (Just secret) kept
             pure (a && b && c && d && e)
 
--- | Version 3 payloads carry the DHT secret; version 2 payloads (no DHT
--- field) still decode; malformed DHT fields and trailing data are refused.
+-- | Version 4 payloads carry per-contact relays and the DHT secret; version
+-- 3 (no relay field) and version 2 (no DHT field) payloads still decode;
+-- malformed DHT fields and trailing data are refused.
 testPayloadVersions :: IdentityKey -> IO Bool
 testPayloadVersions identity = do
     let secret = BS.pack [1 .. 32]
@@ -248,9 +268,9 @@ testPayloadVersions identity = do
     a <- assertEq "31-byte DHT secret not encoded" Nothing mBad
     case (mWith, mWithout) of
         (Just pWith, Just pWithout) -> do
-            b <- assertEq "version 3 payload" 3 (BS.head pWith)
+            b <- assertEq "version 4 payload" 4 (BS.head pWith)
             dWith <- decodeStorePayloadWith pWith
-            c <- assertEq "version 3 decodes its DHT secret" (Just (Just secret))
+            c <- assertEq "version 4 decodes its DHT secret" (Just (Just secret))
                     (fmap (\(_, _, m) -> m) dWith)
             -- A version 2 payload: no DHT field at all.
             let v2 = BS.cons 2 (BS.init (BS.tail pWithout))
@@ -264,9 +284,44 @@ testPayloadVersions identity = do
             dLen <- decodeStorePayloadWith (BS.init pWithout <> BS.singleton 16 <> BS.take 16 secret)
             g <- assertEq "DHT secret of another length refused" True (isNothingM dLen)
             dExtra <- decodeStorePayloadWith (pWith <> BS.singleton 0)
-            h <- assertEq "version 3 with trailing data refused" True (isNothingM dExtra)
-            pure (a && b && c && d && e && f && g && h)
+            h <- assertEq "version 4 with trailing data refused" True (isNothingM dExtra)
+            -- Without contacts versions 3 and 4 differ only in the version byte.
+            d3 <- decodeStorePayloadWith (BS.cons 3 (BS.tail pWith))
+            i <- assertEq "version 3 payload still decodes its DHT secret" (Just (Just secret))
+                    (fmap (\(_, _, m) -> m) d3)
+            j <- testV3Contact identity
+            pure (a && b && c && d && e && f && g && h && i && j)
         _ -> putStrLn "  FAIL: payload encode" >> pure False
   where
     isNothingM :: Maybe x -> Bool
     isNothingM = maybe True (const False)
+
+-- | A version 3 payload with a contact (no relay field) decodes with no
+-- relays; the same bytes as version 4 are refused (the relay field is
+-- missing).
+testV3Contact :: IdentityKey -> IO Bool
+testV3Contact identity = do
+    contactKeys <- generateIdentityKey (BS.pack [201 .. 232]) (BS.pack [100 .. 131])
+    mfp <- identityFingerprint (ikEd25519Public contactKeys) (ikX25519Public contactKeys)
+    case mfp of
+        Nothing -> pure False
+        Just fp -> do
+            let contact = StoredContact
+                    { scFingerprint = fp, scEd25519Public = ikEd25519Public contactKeys
+                    , scX25519Public = ikX25519Public contactKeys, scName = Nothing
+                    , scVerified = True, scEndpoints = [], scCapability = BS.pack [70 .. 101]
+                    , scRelays = [] }
+            mP4 <- encodeStorePayloadWith identity [contact] Nothing
+            case mP4 of
+                Nothing -> putStrLn "  FAIL: v4 encode" >> pure False
+                Just p4 -> do
+                    -- v4 ends with relayCount 0 then dhtLen 0; v3 has only the dhtLen.
+                    let v3 = BS.cons 3 (BS.init (BS.tail p4))
+                        v4Short = BS.cons 4 (BS.init (BS.tail p4))
+                    d3 <- decodeStorePayloadWith v3
+                    d4 <- decodeStorePayloadWith v4Short
+                    a <- assertEq "version 3 contact decodes without relays" (Just [[]])
+                        (fmap (\(_, cs, _) -> map scRelays cs) d3)
+                    b <- assertEq "version 4 without the relay field refused" True
+                        (maybe True (const False) d4)
+                    pure (a && b)

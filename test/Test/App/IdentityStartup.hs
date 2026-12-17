@@ -125,6 +125,7 @@ testContactPersistence _storePath = do
                     , scVerified = False
                     , scEndpoints = [InvEndpoint "198.51.100.9" 8443]
                     , scCapability = BS.empty
+                    , scRelays = []
                     }
             eAdd <- addPersistentContact cfg contact
             a <- case eAdd of

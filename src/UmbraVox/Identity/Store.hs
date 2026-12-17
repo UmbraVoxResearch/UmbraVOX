@@ -16,7 +16,8 @@
 --
 -- The additional authenticated data is @magic <> version@.  The payload
 -- contains the long-term identity keys, the verified-contact list and,
--- from payload version 3, the optional DHT node secret.
+-- from payload version 3, the optional DHT node secret; from version 4
+-- each contact also carries the relays it waits at (T04 item 5B).
 --
 -- == Payload versions
 --
@@ -63,6 +64,7 @@ module UmbraVox.Identity.Store
     , identityStoreAddContact
     , identityStoreRemoveContact
     , identityStoreMarkVerified
+    , identityStoreSetContactRelays
     , lookupContact
       -- * Identity binding
     , identityStoreVerifyIdentity
@@ -100,7 +102,8 @@ import UmbraVox.Crypto.Random (randomBytes)
 import UmbraVox.Crypto.SecureBytes (SecureBytes, toByteString)
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..), generateIdentityKey)
 import UmbraVox.Identity.Pin
-    ( Fingerprint(..), InvEndpoint(..), fingerprintFromBytes
+    ( Fingerprint(..), InvEndpoint(..), InvRelay(..), encodeInvRelays, parseInvRelays
+    , invitationMaxRelays, fingerprintFromBytes
     , fingerprintsEqual, identityFingerprint, sanitizeDisplayName )
 
 ------------------------------------------------------------------------
@@ -145,6 +148,9 @@ data StoredContact = StoredContact
       -- ^ Presence-slot capability granted to this contact by our
       -- invitation (32 bytes, 'UmbraVox.Identity.Pin.deriveInvitationCapability'
       -- or received in theirs); empty when none was exchanged.
+    , scRelays        :: ![InvRelay]
+      -- ^ Relays this contact waits at for us (from its invitation or a
+      -- session message; T04 item 5B); at most 'invitationMaxRelays'.
     } deriving stock (Eq, Show)
 
 -- | In-memory handle to an unlocked store.  The passphrase stays in a
@@ -178,7 +184,12 @@ storeVersion :: Word8
 storeVersion = 1
 
 payloadVersion :: Word8
-payloadVersion = 3
+payloadVersion = 4
+
+-- | Version 3 payloads carry no per-contact relays; the DHT node secret
+-- follows the contacts from this version on.
+dhtPayloadVersion :: Word8
+dhtPayloadVersion = 3
 
 -- | Version 2 payloads end after the contacts (no DHT node secret).
 capabilityPayloadVersion :: Word8
@@ -260,9 +271,11 @@ encodeStorePayloadWith identity contacts mDHT
 encodeContact :: StoredContact -> IO (Maybe ByteString)
 encodeContact c = do
     eeps <- traverse (pure . encodeEndpoint) (scEndpoints c)
-    pure $ case sequence eeps of
-        Nothing -> Nothing
-        Just eps -> case scName c of
+    let relayPart = if null (scRelays c) then Just (BS.singleton 0) else encodeInvRelays (scRelays c)
+    pure $ case (sequence eeps, relayPart) of
+        (Nothing, _) -> Nothing
+        (_, Nothing) -> Nothing
+        (Just eps, Just relayBytes) -> case scName c of
             Just n | sanitizeDisplayName n /= Just n -> Nothing
             _ | not (BS.null (scCapability c)
                      || BS.length (scCapability c) == capabilityLen) -> Nothing
@@ -281,6 +294,7 @@ encodeContact c = do
                     <> BS.concat eps
                     <> BS.singleton (fromIntegral (BS.length (scCapability c)))
                     <> scCapability c
+                    <> relayBytes
 
 encodeEndpoint :: InvEndpoint -> Maybe ByteString
 encodeEndpoint (InvEndpoint host port)
@@ -300,7 +314,8 @@ decodeStorePayload bs = fmap (\(i, c, _) -> (i, c)) <$> decodeStorePayloadWith b
 decodeStorePayloadWith :: ByteString -> IO (Maybe (IdentityKey, [StoredContact], Maybe ByteString))
 decodeStorePayloadWith bs
     | BS.null bs = pure Nothing
-    | BS.head bs `notElem` [payloadVersion, capabilityPayloadVersion, legacyPayloadVersion] = pure Nothing
+    | BS.head bs `notElem` [ payloadVersion, dhtPayloadVersion, capabilityPayloadVersion
+                           , legacyPayloadVersion ] = pure Nothing
     | BS.length bs < 1 + 128 + 2 = pure Nothing
     | otherwise = do
         let version = BS.head bs
@@ -331,7 +346,7 @@ decodeStorePayloadWith bs
 -- including trailing data, is malformed.
 decodeDHTSecret :: Word8 -> ByteString -> Maybe (Maybe ByteString)
 decodeDHTSecret version rest
-    | version < payloadVersion = if BS.null rest then Just Nothing else Nothing
+    | version < dhtPayloadVersion = if BS.null rest then Just Nothing else Nothing
     | BS.null rest = Nothing
     | otherwise =
         let len = fromIntegral (BS.head rest) :: Int
@@ -384,7 +399,10 @@ decodeContacts version n bs
                             else do
                                 (eps, rest) <- decodeEndpoints epCount (BS.drop 2 afterName)
                                 (capability, afterCap) <- decodeCapability version rest
-                                (more, remaining) <- decodeContacts version (n - 1) afterCap
+                                (relays, afterRelays) <- if version >= payloadVersion
+                                    then parseInvRelays afterCap
+                                    else Just ([], afterCap)
+                                (more, remaining) <- decodeContacts version (n - 1) afterRelays
                                 Just (StoredContact
                                     { scFingerprint = fp
                                     , scEd25519Public = edPub
@@ -393,6 +411,7 @@ decodeContacts version n bs
                                     , scVerified = verified
                                     , scEndpoints = eps
                                     , scCapability = capability
+                                    , scRelays = relays
                                     } : more, remaining)
 
 -- | Decode the per-contact capability.  Version 1 payloads carry none;
@@ -586,6 +605,26 @@ identityStoreRemoveContact store fp = do
             writeIORef (isContacts store) remaining
             writeStore store
 
+-- | Replace the relays a contact waits at (T04 item 5B).  The caller has
+-- authenticated the source: the contact's own invitation or a message in a
+-- session pinned to it.
+identityStoreSetContactRelays :: IdentityStore -> Fingerprint -> [InvRelay] -> IO (Either StoreError ())
+identityStoreSetContactRelays store fp relays = do
+    contacts <- readIORef (isContacts store)
+    case lookupContact fp contacts of
+        Nothing -> pure (Left (StoreInvalidContact "contact not found"))
+        Just c -> do
+            let updated = c { scRelays = relays }
+            v <- validateContact updated
+            case v of
+                Left e -> pure (Left e)
+                Right () -> do
+                    writeIORef (isContacts store) (map (\x -> if scFingerprint x == fp then updated else x) contacts)
+                    r <- writeStore store
+                    case r of
+                        Left _ -> writeIORef (isContacts store) contacts >> pure r
+                        Right () -> pure r
+
 -- | Mark a contact verified or unverified.
 identityStoreMarkVerified :: IdentityStore -> Fingerprint -> Bool -> IO (Either StoreError ())
 identityStoreMarkVerified store fp verified = do
@@ -637,6 +676,10 @@ validateContact c
         pure (Left (StoreInvalidContact "too many endpoints"))
     | not (BS.null (scCapability c)) && BS.length (scCapability c) /= capabilityLen =
         pure (Left (StoreInvalidContact "capability must be 32 bytes"))
+    | length (scRelays c) > invitationMaxRelays =
+        pure (Left (StoreInvalidContact "too many relays"))
+    | not (null (scRelays c)) && encodeInvRelays (scRelays c) == Nothing =
+        pure (Left (StoreInvalidContact "invalid relay"))
     | otherwise = do
         mfp <- identityFingerprint (scEd25519Public c) (scX25519Public c)
         case mfp of

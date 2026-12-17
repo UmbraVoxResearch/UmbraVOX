@@ -51,11 +51,13 @@ import UmbraVox.Chat.Contacts
 import UmbraVox.Chat.Groups
     ( createGroupWithContacts, inviteMember, rekeyGroup, removeMember )
 import UmbraVox.Identity.Pin
-    ( Fingerprint, fromHex, invCapability, invEd25519Public, invEndpoints, invName
+    ( Fingerprint, fromHex, invCapability, invEd25519Public, invEndpoints, invName, invRelays
     , invX25519Public, invitationFingerprint, parseFingerprint
     , parseInvitationURI, shortFingerprint, toHex, verifyInvitation
-    , deriveInvitationCapability, invitationURI, signInvitationWith )
+    , deriveInvitationCapability, invitationURI, signInvitationWithRelays
+    , InvRelay(..), invitationMaxRelays )
 import UmbraVox.Identity.Store (StoredContact(..), identityStoreIdentity)
+import UmbraVox.Network.LiveRelay.Protocol (RelayEntry(..))
 import UmbraVox.Protocol.Group
     ( GroupId(..), groupStateEpoch, groupStateGroupId, groupStateRoster
     , rosterSize )
@@ -633,6 +635,7 @@ addContactFromInvitation st raw = do
                                     , scVerified = False
                                     , scEndpoints = invEndpoints inv
                                     , scCapability = invCapability inv
+                                    , scRelays = invRelays inv
                                     }
                             r <- addPersistentContact (asConfig st) contact
                             case r of
@@ -641,7 +644,12 @@ addContactFromInvitation st raw = do
                                         ++ shortFingerprint fp)
                                 Left e -> setStatus st ("Add contact failed: " ++ show e)
 
--- | Create a version 2 invitation for a known invitee (MVP-ID-01).
+-- | A relay entry as an invitation carries it.
+relayToInv :: RelayEntry -> InvRelay
+relayToInv e = InvRelay (reHost e) (fromIntegral (rePort e)) (reKey e)
+
+-- | Create a version 2 invitation for a known invitee (MVP-ID-01), version 3
+-- when we wait at relays.
 --
 -- The presence capability granted to the invitee is derived from our
 -- Ed25519 seed and the invitee's full fingerprint, so that slot can always
@@ -667,7 +675,11 @@ createInvitationFor st raw =
                     let endpoints = if reach == ReachPrivate then [] else advertised
                     name <- readIORef (cfgDisplayName (asConfig st))
                     let mName = if null name then Nothing else Just name
-                    mInv <- signInvitationWith edSec (ikX25519Public ik) mName endpoints cap
+                    -- The relays we wait at, so the invitee can reach us
+                    -- there with no lookup (T04 item 5B; Private needs it).
+                    relays <- map relayToInv . take invitationMaxRelays
+                        <$> readIORef (cfgRelayEntries (asConfig st))
+                    mInv <- signInvitationWithRelays edSec (ikX25519Public ik) mName endpoints cap relays
                     case mInv >>= invitationURI of
                         Nothing -> setStatus st "Invitation creation failed"
                         Just uri -> do

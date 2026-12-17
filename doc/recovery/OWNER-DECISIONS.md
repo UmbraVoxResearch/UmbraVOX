@@ -120,6 +120,24 @@ owner said: *"Let's keep fast mode and also add upnp."*
     invitation format change) and from an encrypted message over open
     sessions whenever the relays change.
 
+## Ratchet start: the WireGuard keepalive rule (DECIDED 2026-12-17)
+
+Security finding of 2026-12-17: the responder's Double Ratchet sending chain
+is a zero placeholder until the first received message, and `ratchetEncrypt`
+(and the Signal-compatible `signalRatchetEncrypt`) encrypted with it, under a
+message key and nonce derived from constants, so anyone could read what a
+responder sent before receiving. The owner asked how WireGuard handles this
+(the responder sends nothing until the initiator's first transport packet,
+an empty keepalive if it has no data, and queues meanwhile) and chose all
+three parts:
+
+1. encryption without a receiving chain is refused (`NoSendingChain`);
+2. right after the handshake the initiator sends an encrypted, never shown
+   session-start control payload (`0xFF "UVSS" 0x01`), which gives the
+   responder its sending chain;
+3. what the responder writes before that is queued (at most 64 messages)
+   and sent when it arrives.
+
 ## MVP scope reduction S1, S2 (DECIDED 2026-12-15)
 
 Owner, 2026-12-15, asked how to reach the MVP in one or two weeks; offered

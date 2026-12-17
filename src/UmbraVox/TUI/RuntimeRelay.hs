@@ -34,6 +34,7 @@ import Data.Char (isSpace)
 import qualified Data.ByteString as BS
 import Data.IORef (atomicModifyIORef', modifyIORef', readIORef, writeIORef)
 import Data.Maybe (fromMaybe)
+import Data.List (intercalate)
 import qualified Data.Map.Strict as Map
 import Data.Time.Clock.POSIX (getPOSIXTime)
 import Data.Word (Word64)
@@ -52,7 +53,7 @@ import UmbraVox.Network.LiveRelay.Server
 import UmbraVox.Network.PresenceHint (PresenceHint(..))
 import UmbraVox.Network.TransportClass (AnyTransport, anyClose)
 import UmbraVox.Protocol.Handshake (handshakeInitiatorPinned, handshakeResponder)
-import UmbraVox.TUI.Actions (addSession)
+import UmbraVox.TUI.Actions.Session (addSessionFor, sendRelayNotice)
 import UmbraVox.TUI.RuntimeEvent (RuntimeEvent(..), applyRuntimeEvents)
 import UmbraVox.TUI.Types
 
@@ -121,6 +122,9 @@ applyRelaySetting st ik raw =
         Just entries -> do
             writeIORef (cfgRelayEntries (asConfig st)) entries
             restartRelayRuntime st ik
+            -- Tell every contact with an open session (T04 item 5B).
+            peers <- Map.keys <$> readIORef (cfgSessionPeers (asConfig st))
+            mapM_ (sendRelayNotice (asConfig st)) peers
             logEvent (asConfig st) "settings.relays" [("count", show (length entries))]
             emitStatus st (show (length entries) ++ " relay(s) configured and applied")
   where
@@ -259,18 +263,18 @@ acceptRelayed st ik c t = do
     r <- timeout relayHandshakeTimeoutUs
         (try (handshakeResponder t ik (\k -> pure (constantEq k (scX25519Public c)))))
     case r of
-        Nothing -> do
-            logEvent (asConfig st) "relay.inbound.refused" [("reason", "handshake timeout")]
-            void (try (anyClose t) :: IO (Either SomeException ()))
-        Just (Left (e :: SomeException)) -> do
-            logEvent (asConfig st) "relay.inbound.refused" [("reason", show e)]
-            void (try (anyClose t) :: IO (Either SomeException ()))
+        Nothing -> refused "handshake timeout"
+        Just (Left (e :: SomeException)) -> refused (show e)
         Just (Right session) -> do
             let name = fromMaybe (shortFingerprint (scFingerprint c)) (scName c)
-            sid <- addSession (asConfig st) t session name
-            modifyIORef' (cfgSessionPeers (asConfig st)) (Map.insert sid (fpBytes (scFingerprint c)))
+            sid <- addSessionFor (asConfig st) t session name (Just (fpBytes (scFingerprint c)))
             emitStatus st ("Session #" ++ show sid ++ " with "
                 ++ shortFingerprint (scFingerprint c) ++ " (relayed)")
+  where
+    refused why = do
+        logEvent (asConfig st) "relay.inbound.refused" [("reason", why)]
+        emitStatus st ("Relayed connection refused: " ++ why)
+        void (try (anyClose t) :: IO (Either SomeException ()))
 
 -- | Reach a contact through the relays its presence names: for each relay
 -- the slot's id of the current, next and previous epoch, then the pinned
@@ -278,36 +282,42 @@ acceptRelayed st ik c t = do
 joinViaRelays :: AppState -> IdentityKey -> Fingerprint -> ByteString -> [RelayEntry]
               -> IO (Either String String)
 joinViaRelays _ _ _ _ [] = pure (Left "no relay")
-joinViaRelays st ik fp cap (relay : rest) = do
-    now <- nowSeconds
-    let e = relayEpoch now
-    r <- tryEpochs [e, e + 1, e - 1]
-    case r of
-        Right lbl -> pure (Right lbl)
-        Left _ -> joinViaRelays st ik fp cap rest
+joinViaRelays st ik fp cap relays = go relays []
   where
-    tryEpochs [] = pure (Left "not parked at the relay")
-    tryEpochs (ep : eps) = do
-        mRid <- deriveRid cap (reKey relay) ep
-        case mRid of
-            Nothing -> pure (Left "bad slot")
-            Just rid -> do
-                j <- relayJoin relay rid
-                case j of
-                    Left (RelayRefusedWith RefuseUnavailable) -> tryEpochs eps
-                    Left err -> pure (Left (show err))
-                    Right t -> do
-                        h <- timeout relayHandshakeTimeoutUs
-                            (try (handshakeInitiatorPinned t ik (Just fp)))
-                        case h of
-                            Nothing -> do
-                                void (try (anyClose t) :: IO (Either SomeException ()))
-                                pure (Left "handshake timeout")
-                            Just (Left (ex :: SomeException)) -> do
-                                void (try (anyClose t) :: IO (Either SomeException ()))
-                                pure (Left (show ex))
-                            Just (Right session) -> do
-                                let lbl = "relay " ++ renderRelayEntry relay
-                                sid <- addSession (asConfig st) t session lbl
-                                modifyIORef' (cfgSessionPeers (asConfig st)) (Map.insert sid (fpBytes fp))
-                                pure (Right lbl)
+    -- Every relay in turn; the reasons of all failures are kept.
+    go [] reasons = pure (Left (intercalate "; " (reverse reasons)))
+    go (relay : rest) reasons = do
+        now <- nowSeconds
+        let e = relayEpoch now
+        r <- joinOne relay [e, e + 1, e - 1]
+        case r of
+            Right lbl -> pure (Right lbl)
+            Left why -> go rest ((renderRelayEntry relay ++ ": " ++ why) : reasons)
+
+    joinOne :: RelayEntry -> [Word64] -> IO (Either String String)
+    joinOne relay = tryEpochs
+      where
+        tryEpochs [] = pure (Left "not parked at the relay")
+        tryEpochs (ep : eps) = do
+            mRid <- deriveRid cap (reKey relay) ep
+            case mRid of
+                Nothing -> pure (Left "bad slot")
+                Just rid -> do
+                    j <- relayJoin relay rid
+                    case j of
+                        Left (RelayRefusedWith RefuseUnavailable) -> tryEpochs eps
+                        Left err -> pure (Left (show err))
+                        Right t -> do
+                            h <- timeout relayHandshakeTimeoutUs
+                                (try (handshakeInitiatorPinned t ik (Just fp)))
+                            case h of
+                                Nothing -> do
+                                    void (try (anyClose t) :: IO (Either SomeException ()))
+                                    pure (Left "handshake timeout")
+                                Just (Left (ex :: SomeException)) -> do
+                                    void (try (anyClose t) :: IO (Either SomeException ()))
+                                    pure (Left (show ex))
+                                Just (Right session) -> do
+                                    let lbl = "relay " ++ renderRelayEntry relay
+                                    _ <- addSessionFor (asConfig st) t session lbl (Just (fpBytes fp))
+                                    pure (Right lbl)

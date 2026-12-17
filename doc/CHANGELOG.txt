@@ -1,3 +1,20 @@
+Fix: random draws could hang when two threads drew at once (2026-12-17; UNRELEASED)
+- The random generator could end up waiting for another draw to finish one of its
+  own; a quiet client could then stall a handshake (seen through a relay). The
+  output was never repeated. The generator is now set up exactly once.
+
+Security: a responder's first message was readable by anyone (2026-12-17; UNRELEASED)
+- Until it received a message, the responder of a session encrypted with a key derived
+  from zero bytes. Encryption is now refused until then; the initiator sends an
+  invisible session start right after connecting, and anything written before it
+  arrives is queued and sent then. doc/recovery/SESSION-CONTROL.md.
+
+Contacts learn your relays from invitations and sessions (T04; 2026-12-17; UNRELEASED)
+- New invitations name the relays you wait at, and each session with a verified
+  contact tells it your current relays (again when they change). They are kept with
+  the contact in the identity store, so Private mode can reach contacts it learned
+  that way.
+
 Reach contacts behind NAT through a relay (T04, MVP-NET-02; 2026-12-17; UNRELEASED)
 - UMBRAVOX_RELAYS=host:port#key,... names relays you wait at for your verified contacts;
   your encrypted presence tells them to reach you there, and connecting to a contact

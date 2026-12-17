@@ -216,6 +216,10 @@ signalRatchetEncrypt :: SignalRatchetState
                      -> IO (Either String (SignalRatchetState, SignalRatchetHeader, ByteString, ByteString))
                      -- ^ (updated state, header, ciphertext, MAC)
 signalRatchetEncrypt st plaintext
+    -- Finding 2026-12-17 (as 'UmbraVox.Crypto.Signal.DoubleRatchet.NoSendingChain'):
+    -- the responder's sending chain is a zero placeholder until the first
+    -- received message; encrypting with it was readable by anyone.
+    | Nothing <- srsDHRecv st = pure (Left "no sending chain before the first received message")
     | srsSendN st >= 0xFFFFFFFE = pure (Left "counter exhausted")
     | otherwise = do
         !(newChain, msgKey) <- signalKdfCK (srsSendChain st)

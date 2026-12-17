@@ -61,7 +61,18 @@ import UmbraVox.Crypto.SecureBytes (SecureBytes, fromByteString, toByteString, z
 -- Verified:  Counter-exhaustion tests now check for @Left CounterExhausted@
 --            instead of catching a 'SomeException'.
 data RatchetError
-    = CounterExhausted
+    = NoSendingChain
+      -- ^ Finding (2026-12-17): the responder's sending chain is a zero
+      --   placeholder until the first received message runs its DH
+      --   ratchet step.
+      -- Vulnerability: 'ratchetEncrypt' encrypted with it anyway, under a
+      --   message key and nonce derived from constant zeros: anyone could
+      --   read a message the responder sent before receiving one.
+      -- Fix: refused until a receiving DH key is known (@rsDHRecv@); the
+      --   initiator sends a session-start message right after the
+      --   handshake, and the responder queues until it arrives (owner
+      --   decision 2026-12-17, the WireGuard keepalive rule).
+    | CounterExhausted
       -- ^ Send or receive counter reached 0xFFFFFFFE; the ratchet must
       -- be refreshed via a new DH exchange before further use.
     | DecryptionFailed
@@ -401,8 +412,8 @@ ratchetInitBob sharedSecret bobSPKSecret = do
           -- SAFETY (M7.2.3): Zero placeholder — Bob cannot encrypt until
           -- Alice's first message arrives and triggers dhRatchet, which
           -- derives real send/recv chain keys via kdfRK.  rsDHRecv starts
-          -- as Nothing, so ratchetEncrypt cannot produce valid ciphertext
-          -- with this value.
+          -- as Nothing, and 'ratchetEncrypt' refuses while it is
+          -- ('NoSendingChain'; it did not before 2026-12-17).
         , rsRecvChain   = recvChainSB
           -- SAFETY (M7.2.3): Same as rsSendChain above — overwritten by
           -- dhRatchet before any decryption attempt.
@@ -431,7 +442,11 @@ ratchetInitBob sharedSecret bobSPKSecret = do
 ratchetEncrypt :: RatchetState
                -> ByteString          -- ^ Plaintext
                -> IO (Either RatchetError (RatchetState, RatchetHeader, ByteString, ByteString))
-ratchetEncrypt st plaintext =
+ratchetEncrypt st plaintext
+    -- No sending chain before the first received message (see
+    -- 'NoSendingChain'): the responder's chain is still the zero placeholder.
+    | Nothing <- rsDHRecv st = pure (Left NoSendingChain)
+    | otherwise =
     -- M8.1.1 / M10.2.2: Reject encryption when send counter is exhausted to
     -- prevent counter overflow / nonce reuse.  Callers must perform a DH
     -- ratchet (by exchanging messages) before reaching this limit.

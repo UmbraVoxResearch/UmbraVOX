@@ -37,7 +37,7 @@ import UmbraVox.BuildProfile (buildSupportsPeerExchange)
 import UmbraVox.Crypto.SecureBytes (toByteString)
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
 import UmbraVox.Identity.Pin
-    ( Fingerprint(..), InvEndpoint(..), parseFingerprint, shortFingerprint
+    ( Fingerprint(..), InvEndpoint(..), InvRelay(..), parseFingerprint, shortFingerprint
     , deriveInvitationCapability )
 import UmbraVox.Identity.Store
     ( IdentityStore, StoredContact(..), identityStoreContacts, identityStoreDHTSecret
@@ -63,6 +63,8 @@ import UmbraVox.Network.ProviderRuntime
 import UmbraVox.Network.TransportClass (AnyTransport, anyInfo)
 import UmbraVox.Protocol.Encoding (defaultPorts, parseHostPort, renderHostPort)
 import UmbraVox.TUI.Actions (addSession, selectLast)
+import UmbraVox.TUI.Actions.Session (addSessionFor)
+import UmbraVox.Network.LiveRelay.Protocol (RelayEntry(..))
 import UmbraVox.TUI.Handshake (genIdentity, handshakeInitiator, handshakeInitiatorPinned)
 import UmbraVox.TUI.RuntimeEvent (RuntimeEvent(..), applyRuntimeEvents)
 import UmbraVox.TUI.RuntimeRelay (joinViaRelays, recordRelayOffers, relayHints)
@@ -156,7 +158,7 @@ tuiCallbacks :: AppState -> ListenerCallbacks
 tuiCallbacks st = ListenerCallbacks
     { lcOnStatus     = emitStatus st
     , lcOnNewSession = selectLast st
-    , lcAddSession   = addSession
+    , lcAddSession   = addSessionFor
     }
 
 -- | Thin TUI wrapper around 'Network.Listener.startListener'.
@@ -486,19 +488,32 @@ connectToContact st fp = do
                     | otherwise -> do
                         mode <- readIORef (cfgReachMode cfg)
                         if mode == ReachPrivate
-                            then connectToContactPrivate st fp
+                            then connectToContactPrivate st fp c
                             else connectToContactFast st fp c
+
+-- | The relays a contact waits at: from its invitation or a relay notice
+-- (stored), and from its presence in this run; stored ones first.
+knownContactRelays :: AppConfig -> StoredContact -> IO [RelayEntry]
+knownContactRelays cfg c = do
+    let Fingerprint fpBytes = scFingerprint c
+        stored = [ RelayEntry (irHost r) (fromIntegral (irPort r)) (irKey r) | r <- scRelays c ]
+    learned <- Map.findWithDefault [] fpBytes <$> readIORef (cfgContactRelays cfg)
+    pure (nubByKey [] (stored ++ learned))
+  where
+    nubByKey _ [] = []
+    nubByKey seen (e : es)
+        | reKey e `elem` seen = nubByKey seen es
+        | otherwise = e : nubByKey (reKey e : seen) es
 
 -- | Private: no lookup, no direct endpoint; only the relays the contact is
 -- known to wait at.
-connectToContactPrivate :: AppState -> Fingerprint -> IO ()
-connectToContactPrivate st fp = do
+connectToContactPrivate :: AppState -> Fingerprint -> StoredContact -> IO ()
+connectToContactPrivate st fp c = do
     let cfg = asConfig st
-        Fingerprint fpBytes = fp
-    known <- Map.findWithDefault [] fpBytes <$> readIORef (cfgContactRelays cfg)
+    known <- knownContactRelays cfg c
     if null known
         then emitStatus st ("Private mode: no relay known for " ++ shortFingerprint fp
-            ++ " (learned from its presence in Fast mode)")
+            ++ " (its invitation, a session with it or its presence in Fast mode names them)")
         else do
             emitStatus st ("Connecting to " ++ shortFingerprint fp ++ " through a relay...")
             void $ forkIO $ do
@@ -522,9 +537,10 @@ connectToContactFast st fp c = do
         Fingerprint fpBytes = fp
     mHints <- resolveContactHints st fp c
     recordRelayOffers cfg c (fromMaybe [] mHints)
-    let relays = [ e | ViaRelay e <- fromMaybe [] mHints ]
-    unless (null relays) $
-        modifyIORef' (cfgContactRelays cfg) (Map.insert fpBytes relays)
+    let fromPresence = [ e | ViaRelay e <- fromMaybe [] mHints ]
+    unless (null fromPresence) $
+        modifyIORef' (cfgContactRelays cfg) (Map.insert fpBytes fromPresence)
+    relays <- knownContactRelays cfg c
     -- The endpoints of the contact's invitation follow
     -- the presence endpoints, so a contact is reachable
     -- with discovery and services off ("Manual" row of
@@ -576,8 +592,7 @@ connectToContactFast st fp c = do
             session <- handshakeInitiatorPinned at ik (Just fp')
             let endpoint = transportPeerLabel (anyInfo at)
                 Fingerprint fpb = fp'
-            sid <- addSession (asConfig st') at session endpoint
-            modifyIORef' (cfgSessionPeers (asConfig st')) (Map.insert sid fpb)
+            sid <- addSessionFor (asConfig st') at session endpoint (Just fpb)
             selectLast st'
             pure (sid, endpoint))
         case r of
