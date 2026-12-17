@@ -257,7 +257,10 @@ In progress:
    Dandelion++ (`POST-MVP.md`). Work list: TODO M45.3. Item 1 done in code:
    presence v2 (`doc/recovery/PRESENCE-V2.md`, `Network/DHT/Presence.hs`;
    encrypted records, hourly slot keys, storers keep only slot-bound presence
-   records); independent review open. Next: item 2, the relay core. After the decision:
+   records); independent review open. Item 2 done in code: the relay core
+   (`doc/recovery/LIVE-RELAY.md`, `Network/LiveRelay/`; live-relay 30/30),
+   not yet used by the client. Next: item 3, relaying for contacts
+   (first: presence hints direct / via relay / relay offer). After the decision:
    design, implementation, the testnet `nat` scenario (AT-07).
 
 Owner only (list them, never do them):

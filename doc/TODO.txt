@@ -249,6 +249,20 @@ Before the MVP (R3):
        MVP2: port mapping (UPnP-IGD, NAT-PMP/PCP), Noise-over-UDP hole punching,
        Dandelion++ for DHT publication (POST-MVP.md row MVP2) Then: design, implementation, the testnet
        nat scenario (AT-07: two NATed clients, relay with project services off)
+       [x] 1 encrypted presence records, hourly slot keys: presence v2, 18fd850b
+           (doc/recovery/PRESENCE-V2.md); independent review open
+       [x] 2 relay core (2026-12-17, doc/recovery/LIVE-RELAY.md): Network/LiveRelay/
+           Protocol, Server, Client; rendezvous ids per slot, relay and epoch; strict
+           codec; policy (public / keys); limits; never dials. Verified: live-relay
+           30/30 over localhost TCP incl. the pinned handshake through a circuit, build
+           with 0 warnings. Not yet used by the client; review open
+       [ ] 3 relaying for contacts: presence hints (direct / via relay / relay offer,
+           next), parking per slot, joining, inbound bound to
+           the slot's contact, the client setting
+       [ ] 4 public relay mode (headless, no identity store, own key file)
+       [ ] 5 Fast/Private in the connection manager, path shown
+       [ ] testnet: relay scenarios (two NATed clients via a WAN relay; no id; flood;
+           no outbound connection from the relay); a budget spent over several frames
 After the MVP (R3.1), each with its full acceptance and review:
   [ ] M45.1 S1 live verified groups: T05 decision, MVP-GRP-01 (normative group state
        machine, reviewed), MVP-GRP-02 (authorized live groups, rekey, removal), group

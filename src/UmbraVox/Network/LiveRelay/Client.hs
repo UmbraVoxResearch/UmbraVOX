@@ -1,0 +1,193 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- | Live relay client (T04 package 1, MVP item 2).
+--
+-- 'relayReserve' parks a connection at a relay under a rendezvous id and
+-- 'awaitCircuit' waits until a contact joins it; 'relayJoin' joins one.
+-- Either side then holds a 'RelayCircuit', an ordinary transport over
+-- which the pinned end-to-end chat handshake runs unchanged, so the relay
+-- only ever forwards ciphertext it cannot read.
+--
+-- The relay itself is authenticated by its static key (Noise IK against
+-- the key of the configured entry).  A joiner always uses a fresh key, so
+-- the relay learns nothing about who joins beyond the address.
+module UmbraVox.Network.LiveRelay.Client
+    ( RelayError(..)
+    , Reservation
+    , reservationSeconds
+    , relayReserve
+    , awaitCircuit
+    , cancelReservation
+    , relayJoin
+    , RelayCircuit
+    , relayResponseTimeoutUs
+    ) where
+
+import Control.Concurrent.MVar (MVar, newMVar, withMVar)
+import Control.Exception (SomeException, try)
+import Data.ByteString (ByteString)
+import qualified Data.ByteString as BS
+import Data.IORef (IORef, newIORef, readIORef, writeIORef)
+import Data.Word (Word32)
+import System.Timeout (timeout)
+
+import UmbraVox.Crypto.ConstantTime (constantEq)
+import UmbraVox.Protocol.Encoding (renderHostPort)
+import UmbraVox.Network.DHT.Transport (DHTNodeIdentity(..), genNodeIdentity)
+import UmbraVox.Network.LiveRelay.Protocol
+import UmbraVox.Network.Noise (NoiseState, noiseHandshakeInitiator)
+import UmbraVox.Network.Transport (connectWithTimeoutUs)
+import UmbraVox.Network.TransportClass (AnyTransport(..), TransportHandle(..), anyClose)
+
+-- | Why a relay operation failed.
+data RelayError
+    = RelayUnreachable String
+    | RelayHandshakeFailed
+    | RelayRefusedWith RefuseReason
+    | RelayProtocolError
+    deriving stock (Eq, Show)
+
+-- | Bound on connect, handshake and each relay response.
+relayResponseTimeoutUs :: Int
+relayResponseTimeoutUs = 10 * 1000000
+
+-- | A connection parked at a relay.
+data Reservation = Reservation
+    { rvChannel :: !Channel
+    , rvSeconds :: !Word32
+    , rvLabel   :: !String
+    }
+
+-- | How long the relay holds the reservation.
+reservationSeconds :: Reservation -> Word32
+reservationSeconds = rvSeconds
+
+-- | Connect and authenticate the relay.  The static key pair is ours:
+-- our identity's X25519 key at a relay that serves our contacts, a fresh
+-- key otherwise.
+openRelay :: RelayEntry -> (ByteString, ByteString) -> IO (Either RelayError Channel)
+openRelay entry (sec, pub) = do
+    r <- try (connectWithTimeoutUs relayResponseTimeoutUs (reHost entry) (rePort entry))
+    case r of
+        Left (e :: SomeException) -> pure (Left (RelayUnreachable (show e)))
+        Right tcp -> do
+            let t = AnyTransport tcp
+                trust k = pure (constantEq k (reKey entry))
+            hs <- timeout relayResponseTimeoutUs
+                (try (noiseHandshakeInitiator sec pub (reKey entry) trust t)
+                    :: IO (Either SomeException (Maybe NoiseState)))
+            case hs of
+                Just (Right (Just ns)) -> Right <$> newChannel t ns (reKey entry)
+                _ -> do
+                    _ <- try (anyClose t) :: IO (Either SomeException ())
+                    pure (Left RelayHandshakeFailed)
+
+-- | Send one request and read the answer within the response bound.
+request :: Channel -> RelayMsg -> IO (Maybe RelayMsg)
+request ch msg = do
+    ok <- sendMsg ch msg
+    if not ok then pure Nothing else do
+        r <- timeout relayResponseTimeoutUs (recvMsg ch)
+        pure (maybe Nothing id r)
+
+-- | Park a connection under @rid@.
+relayReserve :: RelayEntry -> (ByteString, ByteString) -> ByteString
+             -> IO (Either RelayError Reservation)
+relayReserve entry keys rid
+    | BS.length rid /= ridLen = pure (Left RelayProtocolError)
+    | otherwise = do
+        eCh <- openRelay entry keys
+        case eCh of
+            Left e -> pure (Left e)
+            Right ch -> do
+                answer <- request ch (Reserve rid)
+                case answer of
+                    Just (Reserved secs) -> pure (Right (Reservation ch secs (label entry)))
+                    other -> do
+                        closeChannel ch
+                        pure (Left (refusal other))
+
+-- | Wait until a contact joins the reservation.  'Nothing' when the relay
+-- ends it (expiry, replacement, shutdown) or sends anything but INCOMING.
+awaitCircuit :: Reservation -> IO (Maybe AnyTransport)
+awaitCircuit rv = do
+    m <- recvMsg (rvChannel rv)
+    case m of
+        Just Incoming -> Just <$> circuitOf (rvChannel rv) (rvLabel rv)
+        _ -> do
+            closeChannel (rvChannel rv)
+            pure Nothing
+
+cancelReservation :: Reservation -> IO ()
+cancelReservation = closeChannel . rvChannel
+
+-- | Join the connection parked under @rid@, with a fresh key.
+relayJoin :: RelayEntry -> ByteString -> IO (Either RelayError AnyTransport)
+relayJoin entry rid
+    | BS.length rid /= ridLen = pure (Left RelayProtocolError)
+    | otherwise = do
+        ephemeral <- genNodeIdentity
+        eCh <- openRelay entry (niSecret ephemeral, niPublic ephemeral)
+        case eCh of
+            Left e -> pure (Left e)
+            Right ch -> do
+                answer <- request ch (Connect rid)
+                case answer of
+                    Just Connected -> Right <$> circuitOf ch (label entry)
+                    other -> do
+                        closeChannel ch
+                        pure (Left (refusal other))
+
+refusal :: Maybe RelayMsg -> RelayError
+refusal (Just (Refused r)) = RelayRefusedWith r
+refusal _ = RelayProtocolError
+
+label :: RelayEntry -> String
+label entry = "relay:" ++ renderHostPort (reHost entry) (rePort entry)
+
+------------------------------------------------------------------------
+-- Circuit transport
+------------------------------------------------------------------------
+
+-- | One side of an open circuit.  'thSend' splits into DATA frames;
+-- 'thRecv' returns buffered DATA and an empty string at the end of the
+-- circuit (any non-DATA message also ends it).
+data RelayCircuit = RelayCircuit
+    { rcChannel :: !Channel
+    , rcBuffer  :: !(IORef ByteString)
+    , rcRecv    :: !(MVar ())
+    , rcLabel   :: !String
+    }
+
+circuitOf :: Channel -> String -> IO AnyTransport
+circuitOf ch lbl = do
+    buf <- newIORef BS.empty
+    lock <- newMVar ()
+    pure (AnyTransport (RelayCircuit ch buf lock lbl))
+
+instance TransportHandle RelayCircuit where
+    thSend rc bytes = mapM_ sendChunk (chunks bytes)
+      where
+        sendChunk c = do
+            ok <- sendMsg (rcChannel rc) (Data c)
+            if ok then pure () else ioError (userError "relay circuit closed")
+        chunks b
+            | BS.null b = []
+            | otherwise = let (h, t) = BS.splitAt maxDataChunk b in h : chunks t
+    thRecv rc n = withMVar (rcRecv rc) $ \() -> do
+        buf <- readIORef (rcBuffer rc)
+        if not (BS.null buf)
+            then serve buf
+            else do
+                m <- recvMsg (rcChannel rc)
+                case m of
+                    Just (Data bs) -> serve bs
+                    _ -> do
+                        closeChannel (rcChannel rc)
+                        pure BS.empty
+      where
+        serve b = do
+            let (h, t) = BS.splitAt (max 1 n) b
+            writeIORef (rcBuffer rc) t
+            pure h
+    thClose rc = closeChannel (rcChannel rc)
+    thInfo = rcLabel

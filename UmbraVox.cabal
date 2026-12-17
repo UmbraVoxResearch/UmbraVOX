@@ -192,6 +192,9 @@ library
       UmbraVox.Network.Dandelion
       UmbraVox.Network.RateLimit
       UmbraVox.Network.Protocol
+      UmbraVox.Network.LiveRelay.Client
+      UmbraVox.Network.LiveRelay.Protocol
+      UmbraVox.Network.LiveRelay.Server
       UmbraVox.Network.MDNS
       UmbraVox.Network.PeerExchange
       UmbraVox.Network.Presence
@@ -679,6 +682,7 @@ test-suite umbravox-test
     Test.Network.Rendezvous
     Test.Network.RendezvousClient
     Test.Network.PresenceSync
+    Test.Network.LiveRelay
     Test.Network.MDNS
     Test.Network.Protocol
     Test.CryptoIntegrity

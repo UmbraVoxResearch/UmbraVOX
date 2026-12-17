@@ -87,6 +87,7 @@ dht-service
 dht-dns-bootstrap
 dht-adversarial
 presence-sync
+live-relay
 dos-mitigation
 mdns
 peer-manager
