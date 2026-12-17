@@ -10,9 +10,14 @@
 --     and is persisted with the contact ('scCapability').  Nothing derived
 --     from a stable fingerprint, display name or address is ever used as a
 --     lookup key.
---   * We publish under every contact's capability (so each contact can find
---     us) and resolve each contact's record with the same capability,
---     pinning the owner to the contact's Ed25519 key.
+--   * A slot is one direction of one invitation and has one writer.  We
+--     publish under the capability each contact granted us (received in
+--     their invitation, 'scCapability'), and resolve a contact under the
+--     capability we granted them (re-derived from our seed and their
+--     fingerprint), pinning the inner signature to the contact's Ed25519
+--     key.  Presence v2 ('UmbraVox.Network.DHT.Presence'): the DHT record
+--     is encrypted, signed by a per-epoch slot key and stored under a key
+--     that rotates every epoch.
 --   * A record is only as trustworthy as its signature and freshness: the
 --     endpoints inside are untrusted hints that still have to pass the
 --     authenticated Noise handshake before anything is trusted.  Nothing
@@ -126,8 +131,9 @@ data PresenceResolution
 -- endpoint hints from the first leg that yields a fresh record signed by
 -- the pinned owner.
 --
--- The DHT leg uses 'resolvePresence' (iterative FIND_VALUE under the
--- capability key, then owner / namespace / freshness verification); the
+-- The DHT leg uses 'resolvePresence' (presence v2: iterative FIND_VALUE
+-- under the slot key of the current, previous and next epoch, then slot
+-- owner, freshness, decryption and the pinned identity's signature); the
 -- rendezvous leg uses 'lookupVerifiedRecords' and additionally pins the
 -- record owner, because the service verifies signatures but cannot know
 -- which owner we expect.  Endpoint hints are never trusted for identity.
@@ -148,7 +154,7 @@ resolveContactPresence mSt mTransport mTarget slot
                         (dhtSendRPC transport)
 
                 pure $ case er of
-                    Right record -> endpointsOf record
+                    Right payload -> decodeEndpointPayloads payload
                     Left _ -> Nothing
             _ -> pure Nothing
         case fromDHT of

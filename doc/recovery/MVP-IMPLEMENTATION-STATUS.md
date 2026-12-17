@@ -228,8 +228,13 @@ No entry is assurance by itself; the release gate is
   Noise key (`dhtPublicKey`, zero-encoded when unknown on the wire);
   `handleMessageWith` drops any message whose sender NodeId is not
   `SHA-256(handshake key)`; `updateSender` preserves learned keys/addresses.
-- Presence announcements (`uv-presence` namespace, capability-gated lookup
-  keys, `publishPresence`/`resolvePresence` with owner pinning).
+- Presence announcements, presence v2 since 2026-12-16
+  (`doc/recovery/PRESENCE-V2.md`). Records in `uv-presence-v2` are encrypted
+  and signed by a per-epoch slot key, under a DHT key that rotates hourly;
+  the inner identity signature is checked against the pinned contact. A
+  storer keeps only a presence record under its own slot key. This replaces
+  v1, whose records carried the identity key and the endpoints in the clear
+  under a fixed key.
 
 ### MVP-NET-DHT — Noise IK transport and running node (M24.4.4 / M24.4.1 / M24.4.7)
 - `src/UmbraVox/Network/DHT/Transport.hs` (new): `AppDHT` payload codec,

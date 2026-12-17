@@ -201,7 +201,8 @@ invitationCapabilityLen = 32
 -- needs no separate persistence on the inviter's side.  The invitee learns
 -- it only from the signed invitation: it is inside the signed body, so it
 -- cannot be altered in transit, and the invitee publishes presence under
--- the opaque key 'UmbraVox.Network.DHT.presenceLookupKey' derives from it.
+-- per-epoch slot keys 'UmbraVox.Network.DHT.Presence.deriveSlotKeys' derives
+-- from it (presence v2).
 deriveInvitationCapability
     :: ByteString      -- ^ inviter Ed25519 secret seed (32 bytes)
     -> Fingerprint     -- ^ invitee full fingerprint

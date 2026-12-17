@@ -17,7 +17,8 @@ import Test.Util (assertEq)
 import Test.Network.DHT (mkLoopbackRPC, registerNode)
 import UmbraVox.Network.DHT (DHTState(..), handleMessage, handleMessageWith, newDHTState)
 import UmbraVox.Network.DHT.Lookup (SendRPC, iterativeFindNode)
-import UmbraVox.Network.DHT.Record (encodeRecord, signRecord)
+import UmbraVox.Network.DHT.Presence (presenceNamespace, slotStorageKey)
+import UmbraVox.Network.DHT.Record (SignedRecord(..), encodeRecord, signRecord)
 import UmbraVox.Network.DHT.RoutingTable (RoutingTable(..), insertNode)
 import UmbraVox.Network.DHT.Store (ValueStore(..), localLookup, localStore)
 import UmbraVox.Network.DHT.Transport (DHTNodeIdentity(..), genNodeIdentity)
@@ -120,15 +121,18 @@ testStoreCapBounded = do
     b <- assertEq "store size bounded at cap" cap (Map.size entries)
     -- Authenticated path with a valid record: dropped at the store.
     sender <- genNodeIdentity
-    eRec <- signRecord "flood-ns" (BS.pack [7 .. 38]) 900 2000 (BS.replicate 32 0x03)
+    -- A record the DHT would otherwise store (presence v2, under its own
+    -- slot key), so only the cap can be what drops it.
+    eRec <- signRecord presenceNamespace (BS.pack [7 .. 38]) 900 2000 (BS.replicate 32 0x03)
     case eRec of
         Left _ -> do
             putStrLn "  FAIL: signRecord failed"
             pure False
         Right record -> do
-            _ <- handleMessageWith st (Store (niNodeId sender) (BS.replicate 16 0xF0)
+            slotKey <- slotStorageKey (srOwner record)
+            _ <- handleMessageWith st (Store (niNodeId sender) slotKey
                     (encodeRecord record)) (Just (niPublic sender)) now
-            mVal <- localLookup vs (BS.replicate 16 0xF0) now
+            mVal <- localLookup vs slotKey now
             c <- assertEq "full store retains no new record" Nothing mVal
             pure (a && b && c)
 

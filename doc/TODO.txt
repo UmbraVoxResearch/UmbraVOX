@@ -188,25 +188,26 @@ Before the MVP (R3):
            presence endpoints, every one through the pinned handshake
            (hardening-tcp testTUIContactInvitationEndpoints, with a negative case:
            another identity at the endpoint is refused). Verified (same run)
-       [ ] Finding (AT-13/T03 privacy, 2026-12-16): presence records are signed, not
-           encrypted (Network/DHT.hs buildPresenceAnnouncement, DHT/Record.hs
-           SignedRecord): every DHT node that stores or returns one sees the owner's
+       [x] Finding (AT-13/T03 privacy, 2026-12-16): presence records were signed, not
+           encrypted: every DHT node that stored or returned one saw the owner's
            long-term Ed25519 identity key (srOwner) with the plaintext endpoint hints,
-           and the same key in every contact's slot links the slots. The capability
-           only hides the lookup key. Fix to design: payload (and owner key) under
-           AEAD keyed from the capability, signature checked after decryption; needed
-           before any relay token is put in a presence record (T04)
-       [ ] Finding (privacy, 2026-12-16): a presence slot's lookup key is
-           SHA-256(label || namespace || capability) (DHT/Record.hs recordLookupKey),
-           fixed for the life of the invitation: the nodes storing a slot can follow it
-           over time and see both the publisher's and each looker's address, which
-           links the two contacts' addresses. Fix to design: an epoch in the key
-           (the unused Network/Presence.hs stealth design rotates per epoch)
-       [ ] Finding (stale claim, 2026-12-16): Network/DHT.hs says routingPolicy
-           "stem-routes" self-stores and presence announcements; routingPolicy is
-           called only by a test (dht-record) and publishPresence sends straight to
-           the k closest nodes. No Dandelion++ stem routing happens on any path.
-           Correct the comments (and DHTRoutingPolicy's) to the fact
+           and the same key in every contact's slot linked the slots. Fixed 2026-12-16
+           by presence v2 (doc/recovery/PRESENCE-V2.md, Network/DHT/Presence.hs):
+           AES-256-GCM under a key from the capability, record signed by a per-epoch
+           slot key, identity signature inside. Verified: dht-record (20 new checks),
+           dht, dht-transport, dht-service, dht-adversarial, rendezvous-client,
+           presence-sync, build with 0 warnings. Independent review open (owner)
+       [x] Finding (privacy, 2026-12-16): a presence slot's lookup key was fixed for the
+           life of the invitation (DHT/Record.hs recordLookupKey), so the nodes storing
+           a slot could follow it over time. Fixed by presence v2: the DHT key is
+           derived from the hourly slot key; resolvers try the current, previous and
+           next epoch (testPresenceEpochBoundary). Storers keep only presence records
+           under their own slot key (testDHTRejectsForeignRecords). Same verification
+       [x] Finding (stale claim, 2026-12-16): Network/DHT.hs said routingPolicy
+           "stem-routes" self-stores and presence announcements; nothing calls it but a
+           test, and publication goes straight to the k closest nodes. Comments
+           corrected in Network/DHT.hs, doc/MILESTONE-DOCS.md and
+           doc/DHT-NETWORK-PLAN.md 4.2; stem routing is MVP2
        [ ] noted, not changed: a typed host:port connect runs the unpinned handshake
            (the "address fallback" of SECURE-MVP.md); its session is not tied to a
            contact. Whether the MVP keeps it unpinned is to be decided with AT-06
@@ -729,10 +730,16 @@ M36E.MVP — before the production MVP (blocks R3)
              query 1 of schedule_low_words_spec, the well-formedness of its val
              (t < Seq.length (schedule block)), never returns; the survey had shown it
              cancelled at its 120 s soft bound, which the summary line did not show.
-             Diagnostic running: option-only variants (the lemma out of the
-             split_queries block, as in Spec.SHA256; or split_queries no for it),
-             .t09-scratch/sha512-var.sh.  Then the 7 KAT modules and a complete
-             ./uv verify
+             Diagnostic (2026-12-16, .t09-scratch/sha512-var.sh): that declaration
+             alone (--admit_except) passes in 16-18 s, 9 queries, in all three
+             variants: unchanged, the lemma out of the split_queries block, and
+             split_queries no. The whole module with #restart-solver before the val
+             (v3) TIMEOUT again at 3600 s, 318 ok, 0 failed, stalled at the same
+             place. So Z3 state accumulated in the session is ruled out; the stall
+             depends on what the full check puts before the val. Next: run the
+             whole module with --log_queries and see which process spins at the
+             stall (fstar.exe or z3), then replay that query alone in z3.  Then the
+             7 KAT modules and a complete ./uv verify
   [ ] Stage 5 (outside review) of every own chain before the MVP: AES-256-GCM, SHA-256
        (owner; recorded open until done)
 

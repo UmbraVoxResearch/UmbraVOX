@@ -7,7 +7,7 @@ module Test.Network.DHTRecord (runTests) where
 import Data.Bits (xor)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
-import Data.IORef (newIORef)
+import Data.IORef (IORef, newIORef)
 import qualified Data.Map.Strict as Map
 import Data.Word (Word64)
 
@@ -19,12 +19,9 @@ import UmbraVox.Network.DHT
     , DHTRoutingPolicy(..)
     , PresenceError(..)
     , announcePresence
-    , buildPresenceAnnouncement
     , handleMessage
     , handleMessageWith
-    , lookupPresence
     , newDHTState
-    , presenceLookupKey
     , presenceNamespace
     , publishPresence
     , resolvePresence
@@ -32,6 +29,9 @@ import UmbraVox.Network.DHT
     )
 import UmbraVox.Network.DHT.RoutingTable (insertNode, lookupNode)
 import UmbraVox.Network.DHT.Record
+import UmbraVox.Network.DHT.Presence
+    ( SlotKeys(..), deriveSlotKeys, openPresence, presenceEpoch
+    , presenceEpochSeconds, presenceMaxEndpoints, sealPresence, slotStorageKey )
 import UmbraVox.Network.DHT.Types
     ( DHTConfig(..), DHTMessage(..), DHTNode(..), NodeId(..), defaultDHTConfig
     , deriveNodeId )
@@ -45,6 +45,22 @@ testCapability = "invite-capability-0123456789abcdef"
 
 now :: Word64
 now = 1_700_000_000
+
+-- | A record the DHT stores: presence namespace, under the slot key of its
+-- owner (here the test seed stands in for a slot seed).
+slotRecord :: Word64 -> Word64 -> IO (Either RecordError (ByteString, SignedRecord))
+slotRecord ts expiry = do
+    er <- signRecord presenceNamespace ownerSecret ts expiry (BS.pack [1, 2, 3])
+    case er of
+        Left e -> pure (Left e)
+        Right r -> do
+            key <- slotStorageKey (srOwner r)
+            pure (Right (key, r))
+
+-- | Two 32-byte capabilities.
+capA, capB :: ByteString
+capA = BS.replicate 32 0x5A
+capB = BS.replicate 32 0xA5
 
 runTests :: IO Bool
 runTests = do
@@ -65,12 +81,15 @@ runTests = do
                 , testMalformed
                 , testLookupKey
                 , testReplayWindow rec
-                , testDHTStore rec
+                , testDHTStore
                 , testDHTRejectsRaw
                 , testDHTRejectsExpired
-                , testDHTRejectsReplay rec
+                , testDHTRejectsReplay
+                , testDHTRejectsForeignRecords rec
+                , testSlotKeys
                 , testPresence rec
-                , testPresenceRound rec
+                , testPresenceRound
+                , testPresenceEpochBoundary
                 , testNodeIdBinding
                 ]
             pure (and results)
@@ -159,26 +178,31 @@ testReplayWindow rec = do
     d <- assertEq "nonce reuse rejected" (Left RecordReplay) e4
     pure (a && b && c && d)
 
-testDHTStore :: SignedRecord -> IO Bool
-testDHTStore rec = do
+testDHTStore :: IO Bool
+testDHTStore = do
     st <- newDHTState defaultDHTConfig { dhtBootstrapNodes = [] }
         (BS.replicate 32 0x11) Nothing
-    key <- recordLookupKey testNamespace testCapability
-    let sender = NodeId (BS.replicate 32 0x22)
-    r1 <- handleMessage st (Store sender key (encodeRecord rec)) now
-    a <- assertEq "authenticated store accepted" Nothing r1
-    r2 <- handleMessage st (FindValue sender key) now
-    b <- case r2 of
-        Just (FindValueReply _ (Right bytes)) ->
-            case decodeRecord bytes of
-                Left e -> do
-                    putStrLn ("  FAIL: stored record decode: " ++ show e)
-                    pure False
-                Right decoded -> assertEq "stored record roundtrip" rec decoded
-        other -> do
-            putStrLn ("  FAIL: FindValue returned " ++ show other)
+    er <- slotRecord now (now + 3600)
+    case er of
+        Left e -> do
+            putStrLn ("  FAIL: slot record: " ++ show e)
             pure False
-    pure (a && b)
+        Right (key, rec) -> do
+            let sender = NodeId (BS.replicate 32 0x22)
+            r1 <- handleMessage st (Store sender key (encodeRecord rec)) now
+            a <- assertEq "authenticated store accepted" Nothing r1
+            r2 <- handleMessage st (FindValue sender key) now
+            b <- case r2 of
+                Just (FindValueReply _ (Right bytes)) ->
+                    case decodeRecord bytes of
+                        Left e -> do
+                            putStrLn ("  FAIL: stored record decode: " ++ show e)
+                            pure False
+                        Right decoded -> assertEq "stored record roundtrip" rec decoded
+                other -> do
+                    putStrLn ("  FAIL: FindValue returned " ++ show other)
+                    pure False
+            pure (a && b)
 
 testDHTRejectsRaw :: IO Bool
 testDHTRejectsRaw = do
@@ -200,15 +224,13 @@ testDHTRejectsExpired :: IO Bool
 testDHTRejectsExpired = do
     st <- newDHTState defaultDHTConfig { dhtBootstrapNodes = [] }
         (BS.replicate 32 0x11) Nothing
-    key <- recordLookupKey testNamespace testCapability
     let sender = NodeId (BS.replicate 32 0x22)
-    mrec <- signRecord testNamespace ownerSecret (now - 7200) (now - 3600)
-        (BS.pack [9])
+    mrec <- slotRecord (now - 7200) (now - 3600)
     case mrec of
         Left e -> do
             putStrLn ("  FAIL: expired sign: " ++ show e)
             pure False
-        Right rec -> do
+        Right (key, rec) -> do
             _ <- handleMessage st (Store sender key (encodeRecord rec)) now
             r <- handleMessage st (FindValue sender key) now
             case r of
@@ -219,84 +241,182 @@ testDHTRejectsExpired = do
                     putStrLn ("  FAIL: expired record stored: " ++ show other)
                     pure False
 
-testDHTRejectsReplay :: SignedRecord -> IO Bool
-testDHTRejectsReplay rec = do
+testDHTRejectsReplay :: IO Bool
+testDHTRejectsReplay = do
     st <- newDHTState defaultDHTConfig { dhtBootstrapNodes = [] }
         (BS.replicate 32 0x11) Nothing
-    key <- recordLookupKey testNamespace testCapability
+    er <- slotRecord now (now + 3600)
+    case er of
+        Left e -> do
+            putStrLn ("  FAIL: slot record: " ++ show e)
+            pure False
+        Right (key, rec) -> do
+            let sender = NodeId (BS.replicate 32 0x22)
+            _ <- handleMessage st (Store sender key (encodeRecord rec)) now
+            _ <- handleMessage st (Store sender key (encodeRecord rec)) now
+            r <- handleMessage st (FindValue sender key) now
+            case r of
+                Just (FindValueReply _ (Right _)) -> do
+                    putStrLn "  PASS: replay did not corrupt stored record"
+                    pure True
+                other -> do
+                    putStrLn ("  FAIL: replay lost record: " ++ show other)
+                    pure False
+
+-- | Presence v2 storage rule: a valid record in another namespace, and a
+-- presence record under a key other than its owner's slot key (an attempt
+-- to write someone else's slot), are not stored.
+testDHTRejectsForeignRecords :: SignedRecord -> IO Bool
+testDHTRejectsForeignRecords other = do
+    st <- newDHTState defaultDHTConfig { dhtBootstrapNodes = [] }
+        (BS.replicate 32 0x11) Nothing
     let sender = NodeId (BS.replicate 32 0x22)
-    _ <- handleMessage st (Store sender key (encodeRecord rec)) now
-    _ <- handleMessage st (Store sender key (encodeRecord rec)) now
-    r <- handleMessage st (FindValue sender key) now
-    case r of
-        Just (FindValueReply _ (Right _)) -> do
-            putStrLn "  PASS: replay did not corrupt stored record"
-            pure True
-        other -> do
-            putStrLn ("  FAIL: replay lost record: " ++ show other)
+    otherKey <- slotStorageKey (srOwner other)
+    _ <- handleMessage st (Store sender otherKey (encodeRecord other)) now
+    a <- notStored "record of another namespace not stored" st sender otherKey
+    er <- slotRecord now (now + 3600)
+    case er of
+        Left e -> do
+            putStrLn ("  FAIL: slot record: " ++ show e)
+            pure False
+        Right (_, rec) -> do
+            victimKey <- slotStorageKey (BS.replicate 32 0x77)
+            _ <- handleMessage st (Store sender victimKey (encodeRecord rec)) now
+            b <- notStored "presence record under another slot's key not stored"
+                st sender victimKey
+            pure (a && b)
+  where
+    notStored label st sender key = do
+        r <- handleMessage st (FindValue sender key) now
+        case r of
+            Just (FindValueReply _ (Left _)) -> do
+                putStrLn ("  PASS: " ++ label)
+                pure True
+            got -> do
+                putStrLn ("  FAIL: " ++ label ++ ": " ++ show got)
+                pure False
+
+-- | Slot keys: deterministic per (capability, epoch), different across
+-- epochs and capabilities, never the identity key, 32-byte capability only.
+testSlotKeys :: IO Bool
+testSlotKeys = do
+    let e = presenceEpoch now
+    m1 <- deriveSlotKeys capA e
+    m2 <- deriveSlotKeys capA e
+    m3 <- deriveSlotKeys capA (e + 1)
+    m4 <- deriveSlotKeys capB e
+    short <- deriveSlotKeys (BS.replicate 31 0x5A) e
+    identityPub <- Ed25519FFI.ed25519PublicKey ownerSecret
+    case (m1, m2, m3, m4) of
+        (Just k1, Just k2, Just k3, Just k4) -> do
+            a <- assertEq "slot key deterministic" (skStorageKey k1) (skStorageKey k2)
+            b <- assertEq "storage key rotates per epoch" True
+                (skStorageKey k1 /= skStorageKey k3 && skSignPub k1 /= skSignPub k3
+                 && skEncKey k1 /= skEncKey k3)
+            c <- assertEq "slots differ by capability" True
+                (skStorageKey k1 /= skStorageKey k4 && skEncKey k1 /= skEncKey k4)
+            d <- assertEq "slot key is not the identity key" True
+                (skSignPub k1 /= identityPub)
+            f <- assertEq "short capability refused" True (maybe True (const False) short)
+            bound <- slotStorageKey (skSignPub k1)
+            g <- assertEq "storage key bound to the slot public key" bound (skStorageKey k1)
+            pure (a && b && c && d && f && g)
+        _ -> do
+            putStrLn "  FAIL: deriveSlotKeys returned Nothing"
             pure False
 
--- | Presence announcements: build, announce, store, resolve, pin owner.
+-- | Presence v2: seal, store, open; owner hidden, endpoints encrypted, and
+-- every tampering or substitution fails closed.
 testPresence :: SignedRecord -> IO Bool
-testPresence rec = do
-    let owner = srOwner rec
-        capability = "presence-capability-0123456789abcdef"
-        payload = BS.pack [0xDE, 0xAD, 0xBE, 0xEF]
-    mAnn <- buildPresenceAnnouncement ownerSecret now 3600 payload
-    case mAnn of
+testPresence other = do
+    identityPub <- Ed25519FFI.ed25519PublicKey ownerSecret
+    let endpoints = BS.pack [0xDE, 0xAD, 0xBE, 0xEF, 0x01, 0x02]
+    sealed <- sealPresence ownerSecret capA now 3600 endpoints
+    zeroTtl <- sealPresence ownerSecret capA now 0 endpoints
+    tooBig <- sealPresence ownerSecret capA now 3600
+        (BS.replicate (presenceMaxEndpoints + 1) 1)
+    shortCap <- sealPresence ownerSecret (BS.replicate 16 1) now 3600 endpoints
+    noEps <- sealPresence ownerSecret capA now 3600 BS.empty
+    p0 <- assertEq "zero TTL, oversized or empty endpoints, short capability refused"
+        True (all isLeft [ fmap fst zeroTtl, fmap fst tooBig, fmap fst shortCap
+                         , fmap fst noEps ])
+    Just keys <- deriveSlotKeys capA (presenceEpoch now)
+    Just keysB <- deriveSlotKeys capB (presenceEpoch now)
+    case sealed of
         Left e -> do
-            putStrLn ("  FAIL: buildPresenceAnnouncement: " ++ show e)
+            putStrLn ("  FAIL: sealPresence: " ++ show e)
             pure False
-        Right ann -> do
+        Right (key, ann) -> do
             a <- assertEq "presence namespace" presenceNamespace (srNamespace ann)
-            b <- assertEq "presence owner" owner (srOwner ann)
-            zeroTtl <- buildPresenceAnnouncement ownerSecret now 0 payload
-            c <- assertEq "zero TTL rejected" True (isLeft zeroTtl)
-            longTtl <- buildPresenceAnnouncement ownerSecret now (recordMaxTTL + 1) payload
-            d <- assertEq "oversized TTL rejected" (Left RecordTTLTooLong) longTtl
+            b <- assertEq "record owner is the slot key, not the identity"
+                (skSignPub keys) (srOwner ann)
+            c <- assertEq "stored under the slot's key" (skStorageKey keys) key
+            d <- assertEq "endpoints not in the clear" False
+                (endpoints `BS.isInfixOf` srPayload ann)
+            g <- assertEq "identity key not in the record" False
+                (identityPub `BS.isInfixOf` encodeRecord ann)
             st <- newDHTState defaultDHTConfig { dhtBootstrapNodes = [] }
                 (BS.replicate 32 0x11) Nothing
-            msg <- announcePresence st capability ann
-            case msg of
-                Store sender key _ -> do
-                    k1 <- assertEq "presence sender is self" (dhSelfId st) sender
-                    expectedKey <- presenceLookupKey capability
-                    k2 <- assertEq "presence key is capability-derived" expectedKey key
-                    _ <- handleMessage st msg now
-                    r <- handleMessage st (FindValue (NodeId (BS.replicate 32 0x22)) key) now
-                    case r of
-                        Just (FindValueReply _ (Right bytes)) -> do
-                            good <- lookupPresence owner now bytes
-                            k3 <- case good of
-                                Right decoded -> assertEq "lookupPresence returns record" ann decoded
-                                Left e -> do
-                                    putStrLn ("  FAIL: lookupPresence: " ++ show e)
-                                    pure False
-                            badOwner <- lookupPresence (BS.replicate 32 0x99) now bytes
-                            k4 <- assertEq "presence owner mismatch rejected"
-                                (Left (RecordMalformed "presence owner mismatch")) badOwner
-                            otherNs <- lookupPresence owner now (encodeRecord rec)
-                            k5 <- assertEq "non-presence record rejected"
-                                (Left (RecordMalformed "not a presence record")) otherNs
-                            pol <- routingPolicy st msg
-                            k6 <- assertEq "presence store stem-routed" DHTStemRoute pol
-                            pure (a && b && c && d && k1 && k2 && k3 && k4 && k5 && k6)
-                        other -> do
-                            putStrLn ("  FAIL: presence FindValue returned " ++ show other)
+            msg <- announcePresence st key ann
+            _ <- handleMessage st msg now
+            r <- handleMessage st (FindValue (NodeId (BS.replicate 32 0x22)) key) now
+            case r of
+                Just (FindValueReply _ (Right bytes)) -> do
+                    good <- openPresence identityPub keys now bytes
+                    k1 <- assertEq "openPresence returns the endpoints" (Right endpoints) good
+                    wrongId <- openPresence (BS.replicate 32 0x99) keys now bytes
+                    k2 <- assertEq "another identity's pin rejected"
+                        (Left RecordBadSignature) wrongId
+                    wrongSlot <- openPresence identityPub keysB now bytes
+                    k3 <- assertEq "another slot's keys rejected"
+                        (Left (RecordMalformed "not this slot")) wrongSlot
+                    otherNs <- openPresence identityPub keys now (encodeRecord other)
+                    k4 <- assertEq "non-presence record rejected"
+                        (Left (RecordMalformed "not a presence record")) otherNs
+                    expired <- openPresence identityPub keys (now + 3600) bytes
+                    k5 <- assertEq "expired record rejected" (Left RecordExpired) expired
+                    -- Ciphertext changed and re-signed with the slot key (a
+                    -- holder of the capability, e.g. the reader itself):
+                    -- the record signature holds, decryption does not.
+                    let p = srPayload ann
+                        flipped = BS.take 20 p <> BS.singleton (BS.index p 20 `xor` 1)
+                                  <> BS.drop 21 p
+                    reSigned <- signRecord presenceNamespace (skSignSeed keys)
+                        (srTimestamp ann) (srExpiry ann) flipped
+                    k6 <- case reSigned of
+                        Left e -> do
+                            putStrLn ("  FAIL: re-sign: " ++ show e)
                             pure False
-                other -> do
-                    putStrLn ("  FAIL: announcePresence produced " ++ show other)
+                        Right forged -> do
+                            o <- openPresence identityPub keys now (encodeRecord forged)
+                            assertEq "altered ciphertext does not open"
+                                (Left (RecordMalformed "presence does not open")) o
+                    -- Same ciphertext under a different timestamp: the GCM
+                    -- AAD holds, the inner identity signature does not.
+                    moved <- signRecord presenceNamespace (skSignSeed keys)
+                        (srTimestamp ann + 1) (srExpiry ann + 1) (srPayload ann)
+                    k7 <- case moved of
+                        Left e -> do
+                            putStrLn ("  FAIL: re-sign: " ++ show e)
+                            pure False
+                        Right forged -> do
+                            o <- openPresence identityPub keys now (encodeRecord forged)
+                            assertEq "re-timed record rejected by the identity signature"
+                                (Left RecordBadSignature) o
+                    pol <- routingPolicy st msg
+                    k8 <- assertEq "presence store classified stem-route" DHTStemRoute pol
+                    pure (p0 && a && b && c && d && g && k1 && k2 && k3 && k4 && k5
+                          && k6 && k7 && k8)
+                got -> do
+                    putStrLn ("  FAIL: presence FindValue returned " ++ show got)
                     pure False
   where
     isLeft (Left _) = True
     isLeft _ = False
 
--- | Presence publish/resolve round over the loopback RPC network.
-testPresenceRound :: SignedRecord -> IO Bool
-testPresenceRound rec = do
-    let owner = srOwner rec
-        capability = "presence-round-capability-0123456789"
-        payload = BS.pack [0xCA, 0xFE]
+-- | Two loopback nodes with A knowing B.
+loopbackPair :: IO (DHTState, SendRPCLike)
+loopbackPair = do
     nodesRef <- newIORef Map.empty
     stA <- newDHTState defaultDHTConfig { dhtBootstrapNodes = [] }
         (BS.replicate 32 0x11) Nothing
@@ -311,24 +431,54 @@ testPresenceRound rec = do
         , dhtLastSeen = now
         , dhtRTT = Nothing
         }
+    pure (stA, SendRPCLike nodesRef)
+
+newtype SendRPCLike = SendRPCLike (IORef (Map.Map ByteString DHTState))
+
+-- | Presence publish/resolve round over the loopback RPC network.
+testPresenceRound :: IO Bool
+testPresenceRound = do
+    owner <- Ed25519FFI.ed25519PublicKey ownerSecret
+    let payload = BS.pack [0xCA, 0xFE]
+    (stA, SendRPCLike nodesRef) <- loopbackPair
     let sendRPC = mkLoopbackRPC nodesRef now
-    pub <- publishPresence stA ownerSecret capability payload now sendRPC
+    pub <- publishPresence stA ownerSecret capA payload now sendRPC
     a <- assertEq "publishPresence contacted one peer" (Right 1) pub
-    res <- resolvePresence stA owner capability now sendRPC
-    b <- case res of
-        Right r -> do
-            b1 <- assertEq "resolved payload" payload (srPayload r)
-            b2 <- assertEq "resolved namespace" presenceNamespace (srNamespace r)
-            pure (b1 && b2)
-        Left e -> do
-            putStrLn ("  FAIL: resolvePresence: " ++ show e)
-            pure False
-    wrong <- resolvePresence stA (BS.replicate 32 0x99) capability now sendRPC
-    c <- assertEq "owner pinning rejects substituted record"
-        (Left (PresenceRecordError (RecordMalformed "presence owner mismatch"))) wrong
-    missing <- resolvePresence stA owner "unknown-capability-xyz" now sendRPC
+    res <- resolvePresence stA owner capA now sendRPC
+    b <- assertEq "resolved payload" (Right payload) res
+    wrong <- resolvePresence stA (BS.replicate 32 0x99) capA now sendRPC
+    c <- assertEq "identity pinning rejects the record"
+        (Left (PresenceRecordError RecordBadSignature)) wrong
+    missing <- resolvePresence stA owner capB now sendRPC
     d <- assertEq "unknown capability not found" (Left PresenceNotFound) missing
-    pure (a && b && c && d)
+    short <- resolvePresence stA owner "short" now sendRPC
+    e <- assertEq "short capability refused"
+        (Left (PresenceRecordError (RecordMalformed "bad capability"))) short
+    pure (a && b && c && d && e)
+
+-- | A record published just before an epoch ends is found just after it
+-- (previous-epoch lookup), and not under the new epoch's key.
+testPresenceEpochBoundary :: IO Bool
+testPresenceEpochBoundary = do
+    owner <- Ed25519FFI.ed25519PublicKey ownerSecret
+    let payload = BS.pack [0xBE, 0xEF]
+        t0 = (presenceEpoch now + 1) * presenceEpochSeconds - 10
+        t1 = t0 + 20
+    (stA, SendRPCLike nodesRef) <- loopbackPair
+    pub <- publishPresence stA ownerSecret capA payload t0 (mkLoopbackRPC nodesRef t0)
+    a <- assertEq "published at the end of the epoch" (Right 1) pub
+    a2 <- assertEq "the lookup crosses an epoch" True
+        (presenceEpoch t1 == presenceEpoch t0 + 1)
+    res <- resolvePresence stA owner capA t1 (mkLoopbackRPC nodesRef t1)
+    b <- assertEq "found after the epoch changed" (Right payload) res
+    Just newKeys <- deriveSlotKeys capA (presenceEpoch t1)
+    r <- handleMessage stA (FindValue (NodeId (BS.replicate 32 0x33))
+            (skStorageKey newKeys)) t1
+    c <- assertEq "nothing under the new epoch's key yet" True
+        (case r of
+            Just (FindValueReply _ (Right _)) -> False
+            _ -> True)
+    pure (a && a2 && b && c)
 
 -- | handleMessageWith binds the sender NodeId to the transport-authenticated
 -- static key (DHT-NET: NodeId == SHA-256(static public key)).

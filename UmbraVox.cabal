@@ -203,6 +203,7 @@ library
       UmbraVox.Network.DHT.Lookup
       UmbraVox.Network.DHT.Store
       UmbraVox.App.MVPGate
+      UmbraVox.Network.DHT.Presence
       UmbraVox.Network.DHT.Record
       UmbraVox.Network.DHT.Transport
       UmbraVox.Network.DHT.DNSBootstrap

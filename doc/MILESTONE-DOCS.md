@@ -159,8 +159,10 @@ Last updated: 2026-05-22
 - Kademlia DHT: core types, routing table, RPC, iterative lookup, store with TTL.
 - Static discovery: env var, DNS SRV/TXT, config file sources.
 - Security model refactor: Chaste/Selective/Promiscuous/Swing modes.
-- DHT integration: transport prefix, bootstrap, Dandelion++ stem-route,
-  PeerManager scoring.
+- DHT integration: transport prefix, bootstrap, PeerManager scoring. A
+  Dandelion++ routing classification (`routingPolicy`) exists, but no path
+  acts on it: nothing is stem-routed (finding 2026-12-16; stem routing of
+  presence publication is MVP2).
 - TUI: discovery settings, peer source tags, manual PEX, dhtStatus/exchangePeers
   API.
 - Security hardening: Sybil/eclipse/spam tests, node ID verification, adaptive

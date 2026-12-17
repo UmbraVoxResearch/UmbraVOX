@@ -170,10 +170,12 @@ In progress:
   Impl.SHA256 modules, Spec.HMAC, HKDF, Poly1305, ChaCha20, ChaChaPoly and
   Ed25519Extended (each alone, none failed; TODO "F* gate findings").
   **TIMEOUT Spec.SHA512** at 3600 s: the val of `schedule_low_words_spec`
-  (its well-formedness query) never returns. Running in the main checkout:
-  `.t09-scratch/sha512-var.sh v1 v2 v0` (option-only variants in
-  `build/test-tmp/sha512-var/`, that one declaration alone, 600 s each; logs
-  `build/vm-output/sha512-var/`). Pitfall: `UMBRAVOX_EXEC_TIMEOUT_MIN`
+  (its well-formedness query) never returns. Diagnostic
+  (`.t09-scratch/sha512-var.sh`, variants in `build/test-tmp/sha512-var/`):
+  the declaration alone passes in 16-18 s in every variant, but the whole
+  module with `#restart-solver` before it (v3) times out again at 3600 s at
+  the same place, so Z3 session state is ruled out (TODO "F* gate
+  findings"). Pitfall: `UMBRAVOX_EXEC_TIMEOUT_MIN`
   above 360 is ignored and the job ends at the 30-minute default; a survey
   summary line can hide a cancelled query (read the failed Query-stats).
 - **MVP-09 test network: code written, nothing run in a VM** (owner
@@ -203,10 +205,10 @@ In progress:
   (payload version 3) and shows its entry. Plus
   `testEclipseResistedByHonestPath` (AT-13). Register rows AT-06 and AT-13
   updated.
-- **New findings, open (TODO M45.2):** presence records are signed, not
-  encrypted: storers see the owner's identity key with the endpoints; the
-  "stem-routes" comments in `Network/DHT.hs` are false (`routingPolicy` is
-  called only by a test). Both bear on T04.
+- **Presence findings fixed 2026-12-16 (TODO M45.2):** presence records were
+  plaintext under a fixed key; presence v2 encrypts them under hourly slot
+  keys (`doc/recovery/PRESENCE-V2.md`); the false "stem-routes" comments are
+  corrected. Verified: the seven DHT/presence suites and a 0-warning build.
 - The worktree `wt2` held leftovers of 2026-12-15 (an earlier copy of the
   T13/M36E.1/T14 work that main has since committed); they are saved in
   `build/test-tmp/wt2-leftovers-0141ba00/` and the worktree was reset to main.
@@ -215,9 +217,10 @@ In progress:
 
 ## 3. Next, in order
 
-0. **Read the SHA512 diagnostic** (`build/vm-output/sha512-var/`, VAR
-   lines); a variant that passes goes through the gate alone, then the 7
-   KAT modules.
+0. **SHA512 stall, next diagnostic:** the whole module with
+   `--log_queries`; at the stall, see which process spins (fstar.exe or
+   z3) and replay the logged query alone in z3. A fix goes through the gate
+   alone, then the 7 KAT modules.
 1. **The gate on the repaired modules, each alone:**
    `.t09-scratch/fgate-many.sh Spec.SHA256 Impl.SHA256.Core Impl.SHA256.SpecAux
    Impl.SHA256.Low Impl.SHA256.Api Spec.SHA512 Spec.HMAC Spec.HKDF
@@ -251,8 +254,10 @@ In progress:
    headless mode without the identity store). MVP: encrypted presence with
    rotating keys, relay core, contacts relaying, public relay mode,
    Fast/Private; MVP2: port mapping incl. UPnP, UDP hole punching,
-   Dandelion++ (`POST-MVP.md`). Work list: TODO M45.3; first: encrypted
-   presence records. After the decision:
+   Dandelion++ (`POST-MVP.md`). Work list: TODO M45.3. Item 1 done in code:
+   presence v2 (`doc/recovery/PRESENCE-V2.md`, `Network/DHT/Presence.hs`;
+   encrypted records, hourly slot keys, storers keep only slot-bound presence
+   records); independent review open. Next: item 2, the relay core. After the decision:
    design, implementation, the testnet `nat` scenario (AT-07).
 
 Owner only (list them, never do them):

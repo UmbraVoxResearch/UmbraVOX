@@ -1,3 +1,15 @@
+Presence records are encrypted and their DHT keys rotate (T04, AT-13; 2026-12-16; UNRELEASED)
+- Your presence record (the addresses at which a contact can reach you) used to be
+  signed with your identity key and stored in the clear under a key that never changed,
+  so the DHT nodes that held it saw your identity key next to your addresses and could
+  follow it over time. Records are now encrypted for the one contact who reads them,
+  signed with a key that is new every hour, and stored under a key that changes every
+  hour; your identity signature is inside the encryption. DHT nodes now store nothing
+  but such records. Nodes of earlier builds and of this build do not exchange presence;
+  contacts still connect through their invitation's addresses. The nodes you publish to
+  still see your address (hiding it is planned after the MVP). Design and its limits:
+  doc/recovery/PRESENCE-V2.md.
+
 A bootstrap node keeps its DHT key, so its entry stays valid (AT-13; 2026-12-16; UNRELEASED)
 - A DHT node made a new key at every start and showed its bootstrap entry nowhere, so no
   usable entry could be published in the DNS TXT record. A node started with

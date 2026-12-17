@@ -364,6 +364,11 @@ that fail node ID verification are immediately banned.
 
 ### 4.2 Dandelion++ Integration
 
+Status 2026-12-16: not implemented. `routingPolicy` classifies messages, but
+no sender uses it, and every store and lookup goes straight to the closest
+nodes. Stem routing of presence publication is MVP2 (owner decision
+2026-12-16, `doc/recovery/POST-MVP.md`). The plan below is the design.
+
 - DHT lookups for our own node ID use stem-phase routing to prevent
   origin-IP correlation.
 - DHT STORE operations for our own address are stem-routed.

@@ -34,9 +34,9 @@ import UmbraVox.Network.DHT.Record
     ( SignedRecord(..)
     , decodeRecord
     , encodeRecord
-    , recordLookupKey
     , signRecord
     )
+import UmbraVox.Network.DHT.Presence (presenceNamespace, slotStorageKey)
 import UmbraVox.Network.DHT.RoutingTable
     ( RoutingTable(..)
     , InsertResult(..)
@@ -423,14 +423,15 @@ testHandleStoreAndFindValue = do
     let cfg = defaultDHTConfig
     st <- newDHTState cfg (strToBS "server-key") Nothing
     senderId <- deriveNodeId (strToBS "client-key")
-    let key = strToBS "test-key"
-        ownerSecret = BS.pack [7 .. 38]
-    er <- signRecord "dht-test" ownerSecret 1000 2000 (strToBS "test-value")
+    let ownerSecret = BS.pack [7 .. 38]
+    er <- signRecord presenceNamespace ownerSecret 1000 2000 (strToBS "test-value")
     case er of
         Left e -> do
             putStrLn ("  FAIL: signRecord: " ++ show e)
             pure False
         Right record -> do
+            -- The DHT stores presence v2 records only, under their slot key.
+            key <- slotStorageKey (srOwner record)
             -- Raw values are rejected; only the signed record is stored.
             rawResp <- handleMessage st (Store senderId key (strToBS "test-value")) 1000
             r0 <- assertEq "raw Store returns Nothing" Nothing rawResp
@@ -840,14 +841,13 @@ testStoreAndRetrieve = do
     let sendRPC = mkLoopbackRPC nodesRef 1000
         ownerSecret = BS.pack [7 .. 38]
         payload     = strToBS "test-store-value"
-    er <- signRecord (strToBS "test-ns") ownerSecret 900 2000 payload
+    er <- signRecord presenceNamespace ownerSecret 900 2000 payload
     case er of
         Left _ -> do
             putStrLn "  FAIL: store-retrieve: signRecord failed"
             pure False
         Right record -> do
-            key <- recordLookupKey (strToBS "test-ns")
-                (strToBS "store-retrieve-capability")
+            key <- slotStorageKey (srOwner record)
             let storeSender = dhSelfId stB
             _ <- handleMessage stA (Store storeSender key (encodeRecord record)) 1000
             -- B knows A so iterativeFindValue can reach it.
