@@ -91,7 +91,7 @@ import UmbraVox.Storage.Encryption
     ( getOrCreateSalt, deriveStorageKey )
 import UmbraVox.Storage.InMemory (newInMemoryStorage)
 import UmbraVox.App.Config
-    ( AppConfig(..), ConnectionMode(..) )
+    ( AppConfig(..), ConnectionMode(..), ReachMode(..) )
 import UmbraVox.App.Defaults (defaultDHTPort)
 import UmbraVox.Plugin.Registry (defaultPersistencePlugins, enablePlugin, resolveEnable)
 import qualified UmbraVox.Plugin.Registry as Registry
@@ -227,6 +227,9 @@ newDefaultAppConfig = do
         <*> newIORef Map.empty           -- cfgRelayOffers: from verified contacts
         <*> newIORef Map.empty           -- cfgRelayParked: parking workers
         <*> newIORef Nothing             -- cfgRelayThread: relay runtime loop
+        <*> newIORef ReachFast           -- cfgReachMode: Private only by choice (UMBRAVOX_REACH)
+        <*> newIORef Map.empty           -- cfgContactRelays: learned per contact
+        <*> newIORef Map.empty           -- cfgSessionPeers: sessions with pinned contacts
 
 initializeLocalIdentity :: AppConfig -> IO IdentityKey
 initializeLocalIdentity cfg = do

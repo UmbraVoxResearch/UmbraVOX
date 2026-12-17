@@ -272,6 +272,7 @@ library
       UmbraVox.TUI.RuntimeEvent
       UmbraVox.TUI.RuntimeNetwork
       UmbraVox.TUI.RuntimeRelay
+      UmbraVox.TUI.RuntimeReach
       UmbraVox.Runtime.RelayNode
       UmbraVox.TUI.RuntimeSettings
       UmbraVox.TUI.Render
@@ -687,6 +688,7 @@ test-suite umbravox-test
     Test.Network.PresenceSync
     Test.Network.LiveRelay
     Test.Network.RelayRuntime
+    Test.Network.ReachMode
     Test.Network.MDNS
     Test.Network.Protocol
     Test.CryptoIntegrity

@@ -213,6 +213,52 @@ T04 section 13).
   - a malformed file is refused and not overwritten;
   - a stranger parks and another joins at a started node.
 
+## Fast and Private (item 5)
+
+Owner decisions of 2026-12-16 and 2026-12-17 (`OWNER-DECISIONS.md`, "T04
+connectivity"); code in `TUI/RuntimeReach.hs`, guards in `RuntimeNetwork`,
+`RuntimeCommand`, `RuntimeSettings` and `Network/Listener`.
+
+| | Fast (default) | Private |
+|---|---|---|
+| Reaching a contact | presence (DHT, rendezvous), invitation endpoints, then its relays | only the relays it is known to wait at; no lookup, no endpoint dialled |
+| Presence | published (DHT and rendezvous when on) | nothing published anywhere |
+| DHT, mDNS, peer exchange | as the user sets them | off; turning them on is refused |
+| Direct connections | in and out | none: typed addresses refused, the listener closes every inbound connection |
+| Parking | configured relays and relays verified contacts offer | configured relays only (a relay a contact runs would show it our address) |
+| Invitation | advertised endpoints | no address |
+
+- **Turning Private on** needs a configured relay (refused otherwise,
+  nothing changes). It stops the DHT, presence, mDNS and peer exchange,
+  closes every direct session (a system line in its history says so) and
+  reconnects their contacts through relays.
+- **Back to Fast** turns nothing on by itself.
+- **At start:** `UMBRAVOX_REACH=private` applies before any network
+  start. An unknown value, Private without a relay, or a malformed
+  `UMBRAVOX_RELAYS` entry stops the start (status 2), never a silent Fast.
+- **Settings:** Settings > Discovery > p.
+- **The path is shown:** the chat separator reads `[direct]` or
+  `[via relay host:port]`, and the contact list marks a relayed session
+  `[R]`.
+- **Where Private learns a contact's relays (today):** only from that
+  contact's presence, resolved while in Fast mode, for this session.
+  Invitations and a session message carrying relays (owner decision
+  2026-12-17), and keeping them in the identity store, are item 5B; until
+  then a contact first met in Private cannot be reached.
+- **Privacy limits, as the UI states them:** the relay sees your address
+  and whom you talk to. Joining a contact through the relay it waits at
+  shows your address to that relay's operator, whom the contact chose.
+- **Tests** (`reach-mode`):
+  - parsing;
+  - Private refused without a relay;
+  - mDNS, peer exchange and the DHT stopped and refused, and nothing
+    turned back on by Fast;
+  - typed addresses refused, and the Private listener takes no connection;
+  - a switch closes the direct session (shown `[direct]` before);
+  - a Private invitation without an address;
+  - Private reaches a contact through its relay (shown
+    `[via relay 127.0.0.1:…]`), and with no relay known it dials nothing.
+
 ## Limits of the client integration
 
 - **Parking happens only for verified contacts with a capability.** That is
@@ -226,12 +272,14 @@ T04 section 13).
   of its port). Contacts learn it from the next presence round, so a
   contact holding the old offer fails to reach it until then.
 - **Settings** (Settings > Discovery, 7 relays and 8 relay for contacts)
-  apply at once and restart the parking workers; like every setting they
-  last for the session (TODO M45.3 3c).
+  apply at once and restart the parking workers; they last for the session
+  (TODO M45.3 3c; only rich text and the persistence choice are saved
+  today).
 
 ## Open
 
-- item 5 of M45.3 (Fast/Private) and 3c (persisted settings);
+- item 5B of M45.3 (relays in invitations, in a session message and in
+  the identity store) and 3c (persisted settings);
 - the test-network scenarios (two NATed clients through a relay on the
   WAN, a client without the id, a flood within quotas, no outbound
   connection from the relay);

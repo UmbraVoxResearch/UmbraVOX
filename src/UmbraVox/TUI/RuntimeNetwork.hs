@@ -3,6 +3,7 @@ module UmbraVox.TUI.RuntimeNetwork
     ( getOrCreateIdentity
     , acceptLoopTUI
     , connectToPeer
+    , connectToContact
     , startListenerIfNeeded
     , restartListener
     , connectGroupPeers
@@ -23,6 +24,7 @@ import Control.Monad (forM_, unless, void, when)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
 import Data.IORef (atomicModifyIORef', modifyIORef', readIORef, writeIORef)
+import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
 import Data.List (intercalate, nub, stripPrefix)
 import Data.Maybe (fromMaybe)
@@ -35,7 +37,7 @@ import UmbraVox.BuildProfile (buildSupportsPeerExchange)
 import UmbraVox.Crypto.SecureBytes (toByteString)
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
 import UmbraVox.Identity.Pin
-    ( Fingerprint, InvEndpoint(..), parseFingerprint, shortFingerprint
+    ( Fingerprint(..), InvEndpoint(..), parseFingerprint, shortFingerprint
     , deriveInvitationCapability )
 import UmbraVox.Identity.Store
     ( IdentityStore, StoredContact(..), identityStoreContacts, identityStoreDHTSecret
@@ -190,7 +192,19 @@ acceptLoopTUI st ik port =
 connectToPeer :: AppState -> String -> Maybe Int -> IO ()
 connectToPeer st h mPort
     | Nothing <- mPort, Just fp <- parseFingerprint h = connectToContact st fp
-connectToPeer st h mPort =
+connectToPeer st h mPort = do
+    mode <- readIORef (cfgReachMode (asConfig st))
+    if mode == ReachPrivate
+        then emitStatus st privateDirectRefused
+        else connectToAddress st h mPort
+
+-- | Shown when Private mode refuses a direct connection.
+privateDirectRefused :: String
+privateDirectRefused =
+    "Private mode connects through relays only: connect to a contact by fingerprint"
+
+connectToAddress :: AppState -> String -> Maybe Int -> IO ()
+connectToAddress st h mPort =
     case mPort of
         Just port -> do
             logEvent (asConfig st) "transport.connect.attempt"
@@ -247,6 +261,12 @@ data PresenceInputs = PresenceInputs
 -- relay still publishes: the relay is how its contacts reach it.
 presenceInputs :: AppConfig -> IO (Maybe PresenceInputs)
 presenceInputs cfg = do
+    mode <- readIORef (cfgReachMode cfg)
+    if mode == ReachPrivate then pure Nothing else presenceInputsFast cfg
+
+-- | 'presenceInputs' in Fast mode.  Private publishes nothing anywhere.
+presenceInputsFast :: AppConfig -> IO (Maybe PresenceInputs)
+presenceInputsFast cfg = do
     mStore <- readIORef (cfgIdentityStore cfg)
     endpoints <- readIORef (cfgAdvertisedEndpoints cfg)
     viaRelays <- relayHints cfg
@@ -298,6 +318,13 @@ presenceAnnounceSeconds = 900
 -- both legs.  A start failure changes nothing.
 startDHTParticipation :: AppState -> IO (Either String ())
 startDHTParticipation st = do
+    mode <- readIORef (cfgReachMode (asConfig st))
+    if mode == ReachPrivate
+        then pure (Left "Private mode publishes nothing to and looks nothing up in the DHT")
+        else startDHTParticipationFast st
+
+startDHTParticipationFast :: AppState -> IO (Either String ())
+startDHTParticipationFast st = do
     let cfg = asConfig st
     port <- readIORef (cfgDHTPort cfg)
     listed <- readIORef (cfgDHTBootstrapNodes cfg)
@@ -457,33 +484,71 @@ connectToContact st fp = do
                     | not (scVerified c) ->
                         emitStatus st "Contact is not verified; compare fingerprints first"
                     | otherwise -> do
-                        mHints <- resolveContactHints st fp c
-                        recordRelayOffers cfg c (fromMaybe [] mHints)
-                        let relays = [ e | ViaRelay e <- fromMaybe [] mHints ]
-                        -- The endpoints of the contact's invitation follow
-                        -- the presence endpoints, so a contact is reachable
-                        -- with discovery and services off ("Manual" row of
-                        -- doc/recovery/USABLE-MVP.md).  Finding (AT-06,
-                        -- 2026-12-16): they were stored but never used.
-                        -- Every endpoint, whatever its source, goes through
-                        -- the pinned handshake.
-                        let stored = scEndpoints c
-                            candidates = nub (directEndpoints (fromMaybe [] mHints) ++ stored)
-                        case candidates of
-                            [] | not (null relays) -> do
-                                emitStatus st ("Connecting to " ++ shortFingerprint fp
-                                    ++ " through a relay...")
-                                void $ forkIO $ connectToContactEndpoints st fp relays []
-                            [] -> emitStatus st $ case mHints of
-                                Nothing -> "No presence transport enabled and no invitation endpoint for "
-                                    ++ shortFingerprint fp
-                                Just _ -> "No presence record and no invitation endpoint for "
-                                    ++ shortFingerprint fp ++ " (peer offline?)"
-                            (h : rest) -> do
-                                emitStatus st ("Connecting to " ++ shortFingerprint fp
-                                    ++ " via " ++ renderHostPort (invHost h) (fromIntegral (invPort h))
-                                    ++ "...")
-                                void $ forkIO $ connectToContactEndpoints st fp relays (h : rest)
+                        mode <- readIORef (cfgReachMode cfg)
+                        if mode == ReachPrivate
+                            then connectToContactPrivate st fp
+                            else connectToContactFast st fp c
+
+-- | Private: no lookup, no direct endpoint; only the relays the contact is
+-- known to wait at.
+connectToContactPrivate :: AppState -> Fingerprint -> IO ()
+connectToContactPrivate st fp = do
+    let cfg = asConfig st
+        Fingerprint fpBytes = fp
+    known <- Map.findWithDefault [] fpBytes <$> readIORef (cfgContactRelays cfg)
+    if null known
+        then emitStatus st ("Private mode: no relay known for " ++ shortFingerprint fp
+            ++ " (learned from its presence in Fast mode)")
+        else do
+            emitStatus st ("Connecting to " ++ shortFingerprint fp ++ " through a relay...")
+            void $ forkIO $ do
+                ik <- getOrCreateIdentity cfg
+                mCap <- grantedCapability cfg fp
+                r <- case mCap of
+                    Nothing -> pure (Left "identity store locked")
+                    Just cap -> joinViaRelays st ik fp cap known
+                case r of
+                    Right lbl -> do
+                        selectLast st
+                        emitStatus st ("Connected to " ++ shortFingerprint fp ++ " via " ++ lbl)
+                    Left reason -> do
+                        logEvent cfg "transport.contact.relay.failed" [("reason", reason)]
+                        emitStatus st ("Relays of " ++ shortFingerprint fp ++ " did not connect")
+
+-- | Fast: presence (DHT, rendezvous), invitation endpoints, then relays.
+connectToContactFast :: AppState -> Fingerprint -> StoredContact -> IO ()
+connectToContactFast st fp c = do
+    let cfg = asConfig st
+        Fingerprint fpBytes = fp
+    mHints <- resolveContactHints st fp c
+    recordRelayOffers cfg c (fromMaybe [] mHints)
+    let relays = [ e | ViaRelay e <- fromMaybe [] mHints ]
+    unless (null relays) $
+        modifyIORef' (cfgContactRelays cfg) (Map.insert fpBytes relays)
+    -- The endpoints of the contact's invitation follow
+    -- the presence endpoints, so a contact is reachable
+    -- with discovery and services off ("Manual" row of
+    -- doc/recovery/USABLE-MVP.md).  Finding (AT-06,
+    -- 2026-12-16): they were stored but never used.
+    -- Every endpoint, whatever its source, goes through
+    -- the pinned handshake.
+    let stored = scEndpoints c
+        candidates = nub (directEndpoints (fromMaybe [] mHints) ++ stored)
+    case candidates of
+        [] | not (null relays) -> do
+            emitStatus st ("Connecting to " ++ shortFingerprint fp
+                ++ " through a relay...")
+            void $ forkIO $ connectToContactEndpoints st fp relays []
+        [] -> emitStatus st $ case mHints of
+            Nothing -> "No presence transport enabled and no invitation endpoint for "
+                ++ shortFingerprint fp
+            Just _ -> "No presence record and no invitation endpoint for "
+                ++ shortFingerprint fp ++ " (peer offline?)"
+        (h : rest) -> do
+            emitStatus st ("Connecting to " ++ shortFingerprint fp
+                ++ " via " ++ renderHostPort (invHost h) (fromIntegral (invPort h))
+                ++ "...")
+            void $ forkIO $ connectToContactEndpoints st fp relays (h : rest)
   where
     -- Direct endpoints first, then the contact's relays.
     connectToContactEndpoints st' fp' relays' [] =
@@ -510,7 +575,9 @@ connectToContact st fp = do
                     (fromIntegral (invPort e))
             session <- handshakeInitiatorPinned at ik (Just fp')
             let endpoint = transportPeerLabel (anyInfo at)
+                Fingerprint fpb = fp'
             sid <- addSession (asConfig st') at session endpoint
+            modifyIORef' (cfgSessionPeers (asConfig st')) (Map.insert sid fpb)
             selectLast st'
             pure (sid, endpoint))
         case r of
@@ -583,6 +650,13 @@ connectGroupPeers st ik (p:ps) successes failures =
 
 connectGroupTargets :: AppState -> [String] -> IO ()
 connectGroupTargets st peers = do
+    mode <- readIORef (cfgReachMode (asConfig st))
+    if mode == ReachPrivate
+        then emitStatus st privateDirectRefused
+        else connectGroupDirect st peers
+
+connectGroupDirect :: AppState -> [String] -> IO ()
+connectGroupDirect st peers = do
     let peers' = filter (not . null) (map (dropWhile (== ' ')) peers)
     emitStatus st ("Connecting via " ++ runtimeProviderLabel ++ " to " ++ show (length peers') ++ " peers...")
     void $ forkIO $ (do

@@ -5,7 +5,10 @@ Reach contacts behind NAT through a relay (T04, MVP-NET-02; 2026-12-17; UNRELEAS
   for your verified contacts. A relay forwards only encrypted traffic: the session is the
   same pinned handshake as a direct one, and a relayed connection is accepted only from
   the contact it was set up for. The relay sees addresses and timing. Both can also be
-  set in Settings > Discovery (7 and 8) for the session. "umbravox relay --key-file PATH" runs a public relay on a server:
+  set in Settings > Discovery (7 and 8) for the session. UMBRAVOX_REACH=private (or
+  Settings > Discovery > p) reaches contacts through relays only and publishes
+  nothing; it needs a relay, closes direct sessions and refuses direct connections,
+  the DHT, mDNS and peer exchange. The chat shows [direct] or [via relay host:port]. "umbravox relay --key-file PATH" runs a public relay on a server:
   headless, without your identity store, contacts or chats; it prints the entry to
   share. Design: doc/recovery/LIVE-RELAY.md.
 

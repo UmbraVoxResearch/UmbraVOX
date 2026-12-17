@@ -6,7 +6,7 @@ import Control.Monad (when)
 import Data.IORef (newIORef, readIORef, writeIORef)
 import Data.List (intercalate, isPrefixOf)
 import qualified Data.ByteString.Char8 as C8
-import System.Environment (getArgs)
+import System.Environment (getArgs, lookupEnv)
 import System.Exit (ExitCode(..), exitWith)
 import System.IO (hSetBuffering, hSetEncoding, hFlush, hSetEcho, hPutStrLn, stdout, stdin, stderr, utf8, BufferMode(..))
 import System.Posix.Signals (installHandler, Handler(Catch))
@@ -22,6 +22,8 @@ import UmbraVox.TUI.Render (getTermSize, clampSize, calcLayout, clearScreen,
 import UmbraVox.TUI.Input (eventLoop)
 import UmbraVox.TUI.RuntimeNetwork (dhtBootstrapEntry, startDHTParticipation, startListenerIfNeeded, startPresenceSync)
 import UmbraVox.TUI.RuntimeRelay (ensureRelayRuntime)
+import UmbraVox.TUI.RuntimeReach (parseReachMode, reachModeLabel, setReachMode)
+import UmbraVox.Network.LiveRelay.Protocol (parseRelayEntry)
 import UmbraVox.Runtime.RelayNode (parseRelayArgs, relayNodeUsage, runRelayNode)
 import UmbraVox.TUI.RuntimeSettings (restartMDNS)
 import UmbraVox.Tools.ReleaseBridge (bridgeCommandNames, runBridgeCommand)
@@ -259,6 +261,10 @@ runUi flags = do
                              <*> newIORef ""       -- asInvitationURI
     -- identity already initialized by initCoreRuntime above
     when debugLogging $ logEvent cfg "app.start" []
+    -- T04 item 5: UMBRAVOX_REACH=private before any network start, so
+    -- nothing is announced or published first.  An unknown value, or
+    -- Private without a relay, stops here: never a silent Fast.
+    applyStartupReachMode st
     activeListenPort <- readIORef (cfgListenPort cfg)
     putStrLn ""
     putStrLn $ "  Network: starting tcp listener on " ++ show activeListenPort ++ " before storage selection"
@@ -307,6 +313,38 @@ runUi flags = do
             putStr "\ESC[?1000l\ESC[?1006l"
             hFlush stdout
     withRawMode (clearScreen >> render st >> eventLoop st) `finally` restoreTerminal
+
+-- | Apply @UMBRAVOX_REACH@ (fast or private); exits with status 2 on an
+-- unknown value or when Private is refused.
+applyStartupReachMode :: AppState -> IO ()
+applyStartupReachMode st = do
+    -- A malformed UMBRAVOX_RELAYS entry stops the start, as in Settings
+    -- (all or nothing): a relay silently dropped would leave the user
+    -- unreachable without saying so.
+    relaysEnv <- lookupEnv "UMBRAVOX_RELAYS"
+    let specs = filter (not . null) (map (filter (/= ' ')) (splitComma (maybe "" id relaysEnv)))
+        bad = [ s | s <- specs, maybe True (const False) (parseRelayEntry s) ]
+    case bad of
+        (s : _) -> refuse ("UMBRAVOX_RELAYS: malformed entry " ++ show s
+            ++ " (host:port#key, 64 hex digits)")
+        [] -> pure ()
+    reachEnv <- lookupEnv "UMBRAVOX_REACH"
+    case reachEnv of
+        Nothing -> pure ()
+        Just v -> case parseReachMode v of
+            Nothing -> refuse ("UMBRAVOX_REACH must be fast or private, not " ++ show v)
+            Just mode -> do
+                r <- setReachMode st mode
+                case r of
+                    Left e -> refuse e
+                    Right () -> putStrLn ("  Network: " ++ reachModeLabel mode ++ " mode")
+  where
+    refuse e = do
+        hPutStrLn stderr ("umbravox: " ++ e)
+        exitWith (ExitFailure 2)
+    splitComma str = case break (== ',') str of
+        (a, ',' : rest) -> a : splitComma rest
+        (a, _) -> [a]
 
 -- | Start opt-in discovery services: DHT participation and presence sync.
 startUiDiscovery :: AppConfig -> AppState -> IO ()

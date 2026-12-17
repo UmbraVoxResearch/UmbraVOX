@@ -16,6 +16,7 @@ module UmbraVox.TUI.Types
     , asConfig
     , asRunning
     , DialogMode(..)
+    , ReachMode(..)
     , AppConfig(..)
     , Layout(..)
     , Rect(..)
@@ -33,7 +34,7 @@ import UmbraVox.BuildProfile
 import UmbraVox.App.Types
     ( ContactStatus(..), statusTag, SessionInfo(..), SessionCrypto(..), BridgeState(..) )
 import UmbraVox.App.Config
-    ( SessionId, ConnectionMode(..), AppConfig(..) )
+    ( SessionId, ConnectionMode(..), ReachMode(..), AppConfig(..) )
 import UmbraVox.App.State
     ( CoreState(..) )
 

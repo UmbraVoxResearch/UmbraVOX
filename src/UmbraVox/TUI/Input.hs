@@ -1626,6 +1626,10 @@ handleSettingsDlg st (KeyChar '9') = do
     writeIORef (asDialogMode st) (Just (DlgPrompt "Clear history? Type YES to confirm" $ \val ->
         when (val == "YES") $
             runRuntimeCommand st CmdClearSelectedHistory))
+handleSettingsDlg st (KeyChar 'p') = do
+    tabIx <- readIORef (asDialogTab st)
+    when (tabIx == 1 && not buildChasteOnly) (runRuntimeCommand st CmdToggleReachMode)
+handleSettingsDlg st (KeyChar 'P') = handleSettingsDlg st (KeyChar 'p')
 handleSettingsDlg st (KeyChar 'a') =
     runRuntimeCommand st CmdToggleDebugLogging
 handleSettingsDlg st (KeyChar 'A') = handleSettingsDlg st (KeyChar 'a')

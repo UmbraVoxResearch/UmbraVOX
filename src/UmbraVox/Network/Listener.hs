@@ -26,20 +26,22 @@ import Control.Exception
 import Control.Monad (forM_, void, when)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
-import Data.IORef (modifyIORef', readIORef, writeIORef)
+import Data.IORef (IORef, modifyIORef', newIORef, readIORef, writeIORef)
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
 import Data.List (intercalate, stripPrefix)
 import Data.Word (Word8, Word64)
 import System.IO.Error (isUserError, ioeGetErrorString)
 
-import UmbraVox.App.Config (AppConfig(..), ConnectionMode(..), SessionId)
+import UmbraVox.App.Config (AppConfig(..), ConnectionMode(..), ReachMode(..), SessionId)
 import UmbraVox.App.Defaults (maxInboundConnections)
 import UmbraVox.App.RuntimeLog (logEvent)
 import UmbraVox.App.State (CoreState(..))
 import UmbraVox.BuildProfile (buildSupportsPeerExchange)
 import UmbraVox.Crypto.ConstantTime (constantEq)
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey)
+import UmbraVox.Identity.Pin (Fingerprint(..))
+import UmbraVox.Identity.Store (StoredContact(..), identityStoreContacts)
 import UmbraVox.Network.PeerExchange (PeerInfo(..), exchangePeers)
 import UmbraVox.Network.ProviderCatalog (TransportProviderId, providerIdLabel)
 import UmbraVox.Network.ProviderRuntime
@@ -200,7 +202,13 @@ acceptLoopCore cs cbs ik port connCount ipCount listener = do
             ipCountForHost <- atomically $ do
                 m <- readTVar ipCount
                 pure (Map.findWithDefault 0 peerHost m)
-            if ipCountForHost >= maxPerIpConnections
+            reach <- readIORef (cfgReachMode cfg)
+            if reach == ReachPrivate
+              then do
+                -- T04 item 5: Private takes no direct connection in.
+                logEvent cfg "listener.private_refused" [("port", show port)]
+                anyClose at
+            else if ipCountForHost >= maxPerIpConnections
               then do
                 logEvent cfg "listener.per_ip_limit"
                     [ ("port",    show port)
@@ -254,14 +262,32 @@ acceptLoopCore cs cbs ik port connCount ipCount listener = do
                 void $ forkIO $
                     flip finally (atomically (modifyTVar' connCount (subtract 1))
                                   >> decIpCount ipCount peerHost) $ do
-                        session <- handshakeResponder at ik trustCheck
+                        peerRef <- newIORef Nothing
+                        session <- handshakeResponder at ik
+                            (\k -> writeIORef peerRef (Just k) >> trustCheck k)
                         let info = anyInfo at
                             peerLabel = if null info then "peer:" ++ show port else info
                         sid <- lcAddSession cbs cfg at session peerLabel
+                        recordSessionPeer cfg sid peerRef
                         tryPEXExchange cfg at
                         lcOnNewSession cbs
                         lcOnStatus cbs ("Session #" ++ show sid)
         acceptLoopCore cs cbs ik port connCount ipCount listener
+
+-- | Remember which pinned contact an inbound session is with (by its
+-- X25519 identity key), so a switch to Private can reconnect it by relay.
+recordSessionPeer :: AppConfig -> SessionId -> IORef (Maybe ByteString) -> IO ()
+recordSessionPeer cfg sid peerRef = do
+    mKey <- readIORef peerRef
+    mStore <- readIORef (cfgIdentityStore cfg)
+    case (mKey, mStore) of
+        (Just key, Just store) -> do
+            contacts <- identityStoreContacts store
+            case [ fp | c <- contacts, constantEq key (scX25519Public c)
+                      , let Fingerprint fp = scFingerprint c ] of
+                (fp : _) -> modifyIORef' (cfgSessionPeers cfg) (Map.insert sid fp)
+                [] -> pure ()
+        _ -> pure ()
 
 listenerWorkerCore
     :: CoreState

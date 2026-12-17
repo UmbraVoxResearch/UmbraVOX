@@ -39,6 +39,7 @@ import UmbraVox.TUI.RuntimeNetwork
     ( applyListenPort, connectGroupTargets, connectToPeer, dhtBootstrapEntry, startDHTParticipation
     , startListenerOnPort, stopDHTParticipation, getOrCreateIdentity )
 import UmbraVox.TUI.RuntimeRelay (applyRelaySetting, applyContactRelayPort)
+import UmbraVox.TUI.RuntimeReach (toggleReachMode)
 import UmbraVox.App.Startup
     ( addPersistentContact, markPersistentContactVerified
     , refreshPackagedPluginCatalog
@@ -88,6 +89,7 @@ data RuntimeCommand
     | CmdClearSelectedHistory
     | CmdToggleMDNS
     | CmdSetRelays String
+    | CmdToggleReachMode
     | CmdSetContactRelayPort String
     | CmdTogglePEX
     | CmdTogglePersistentStorage
@@ -186,6 +188,7 @@ runRuntimeCommand st cmd = case cmd of
     CmdSetDebugLogPath val -> applyDebugLogPath st val
     CmdClearSelectedHistory -> clearSelectedHistoryConfirmed st
     CmdToggleMDNS          -> toggleMDNSSetting st
+    CmdToggleReachMode     -> toggleReachMode st
     CmdSetRelays raw       -> getOrCreateIdentity (asConfig st) >>= \ik -> applyRelaySetting st ik raw
     CmdSetContactRelayPort raw -> getOrCreateIdentity (asConfig st) >>= \ik -> applyContactRelayPort st ik raw
     CmdTogglePEX           -> togglePeerExchange st
@@ -304,9 +307,13 @@ openEmojiPickerDialog st = do
 
 -- | Toggle peer exchange, reporting when the plugin is unavailable.
 togglePeerExchange :: AppState -> IO ()
-togglePeerExchange st =
+togglePeerExchange st = do
+    reach <- readIORef (cfgReachMode (asConfig st))
+    on <- readIORef (cfgPEXEnabled (asConfig st))
     if not (pluginEnabled PluginPeerExchange)
         then applyRuntimeEvents st [EventSetStatus (pluginUnavailableStatus PluginPeerExchange)]
+        else if reach == ReachPrivate && not on
+        then applyRuntimeEvents st [EventSetStatus "Private mode: peer exchange stays off (relays only)"]
         else toggleSettingWithStatus st "settings.pex" (cfgPEXEnabled (asConfig st))
             "Peer exchange enabled"
             "Peer exchange disabled"
@@ -483,7 +490,10 @@ toggleDiscoverySource :: AppState -> DiscoverySource -> IO ()
 toggleDiscoverySource st src = do
     let cfg = asConfig st
     currentlyEnabled <- Set.member src <$> readIORef (cfgDiscoverySources cfg)
-    if src == DiscDHT
+    reach <- readIORef (cfgReachMode cfg)
+    if reach == ReachPrivate && not currentlyEnabled && src `elem` [DiscDHT, DiscMDNS, DiscPEX]
+    then applyRuntimeEvents st [EventSetStatus ("Private mode: " ++ show src ++ " stays off (relays only)")]
+    else if src == DiscDHT
         then
             -- MVP-NET-DHT: the DHT source toggle runs the
             -- Noise IK node (listener, transport, maintenance).
@@ -651,7 +661,10 @@ createInvitationFor st raw =
                     let ik = identityStoreIdentity store
                     edSec <- toByteString (ikEd25519Secret ik)
                     cap <- deriveInvitationCapability edSec fp
-                    endpoints <- readIORef (cfgAdvertisedEndpoints (asConfig st))
+                    advertised <- readIORef (cfgAdvertisedEndpoints (asConfig st))
+                    reach <- readIORef (cfgReachMode (asConfig st))
+                    -- Private gives no address to anyone, an invitee included.
+                    let endpoints = if reach == ReachPrivate then [] else advertised
                     name <- readIORef (cfgDisplayName (asConfig st))
                     let mName = if null name then Nothing else Just name
                     mInv <- signInvitationWith edSec (ikX25519Public ik) mName endpoints cap
@@ -660,7 +673,10 @@ createInvitationFor st raw =
                         Just uri -> do
                             writeIORef (asInvitationURI st) uri
                             writeIORef (asDialogMode st) (Just DlgInvitation)
-                            setStatus st (if null endpoints
+                            setStatus st (if reach == ReachPrivate
+                                then "Invitation created without your address (Private mode); \
+                                     \share it through a separate channel"
+                                else if null endpoints
                                 then "Invitation created (no advertised endpoint configured); \
                                      \share it through a separate channel"
                                 else "Invitation created; share it through a separate channel")

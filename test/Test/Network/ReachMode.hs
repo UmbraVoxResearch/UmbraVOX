@@ -1,0 +1,282 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- | Fast and Private modes (T04 item 5, doc/recovery/LIVE-RELAY.md
+-- "Fast and Private"; owner decisions 2026-12-16/17).
+module Test.Network.ReachMode (runTests) where
+
+import Control.Concurrent (killThread, threadDelay)
+import Control.Exception (SomeException, catch, finally)
+import qualified Data.ByteString as BS
+import Data.Either (isLeft, isRight)
+import Data.IORef (readIORef, writeIORef)
+import Data.List (isInfixOf, isPrefixOf)
+import qualified Data.Map.Strict as Map
+import qualified Data.Set as Set
+import System.Directory (createDirectoryIfMissing, removeFile)
+import System.FilePath ((</>))
+
+import Test.TUI.Sim.Util (mkTestState)
+import Test.Util (assertEq, getProjectTmpDir, strToBS)
+import UmbraVox.App.Startup (addPersistentContact, markPersistentContactVerified)
+import UmbraVox.Crypto.SecureBytes (fromByteString, toByteString)
+import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
+import UmbraVox.Identity.Pin
+    ( Fingerprint(..), InvEndpoint(..), Invitation(..), deriveInvitationCapability
+    , identityFingerprint, parseInvitationURI )
+import UmbraVox.Identity.Store (StoredContact(..), createIdentityStore)
+import UmbraVox.Network.DHT.Transport (DHTNodeIdentity(..), genNodeIdentity)
+import UmbraVox.Network.Discovery (DiscoverySource(..))
+import UmbraVox.Network.LiveRelay.Protocol
+import UmbraVox.Network.LiveRelay.Server
+import UmbraVox.Network.TransportClass (anyClose)
+import UmbraVox.Protocol.Handshake (genIdentity)
+import UmbraVox.TUI.Render (sessionPathLabel)
+import UmbraVox.TUI.RuntimeCommand (RuntimeCommand(..), runRuntimeCommand)
+import UmbraVox.TUI.RuntimeNetwork
+    ( connectToContact, connectToPeer, startDHTParticipation, startListenerIfNeeded )
+import UmbraVox.TUI.RuntimeReach
+import UmbraVox.TUI.RuntimeRelay (ensureRelayRuntime, stopRelayRuntime)
+import UmbraVox.TUI.Types
+
+runTests :: IO Bool
+runTests = do
+    putStrLn "Network.ReachMode"
+    putStrLn (replicate 40 '-')
+    a <- testParse
+    b <- testPrivateNeedsRelay
+    c <- testPrivateTurnsThingsOff
+    d <- testDirectRefused
+    e <- testSwitchClosesDirect
+    f <- testPrivateInvitation
+    g <- testPrivateReachesByRelay
+    pure (and [a, b, c, d, e, f, g])
+
+someRelay :: IO RelayEntry
+someRelay = do
+    ident <- genNodeIdentity
+    pure (RelayEntry "127.0.0.1" 19459 (niPublic ident))
+
+status :: AppState -> IO String
+status st = readIORef (asStatusMsg st)
+
+testParse :: IO Bool
+testParse = assertEq "fast, private (any case); anything else refused"
+    [Just ReachFast, Just ReachPrivate, Just ReachPrivate, Nothing, Nothing]
+    (map parseReachMode ["fast", "private", "PRIVATE", "", "tor"])
+
+-- | Owner decision 2026-12-17: Private cannot be turned on without a
+-- configured relay; nothing changes then.
+testPrivateNeedsRelay :: IO Bool
+testPrivateNeedsRelay = do
+    st <- mkTestState
+    r <- setReachMode st ReachPrivate
+    mode <- readIORef (cfgReachMode (asConfig st))
+    assertEq "Private refused without a relay, mode stays Fast" (True, ReachFast) (isLeft r, mode)
+
+-- | Private stops and refuses the DHT, mDNS and peer exchange.
+testPrivateTurnsThingsOff :: IO Bool
+testPrivateTurnsThingsOff = do
+    st <- mkTestState
+    let cfg = asConfig st
+    relay <- someRelay
+    writeIORef (cfgRelayEntries cfg) [relay]
+    writeIORef (cfgMDNSEnabled cfg) True
+    writeIORef (cfgPEXEnabled cfg) True
+    writeIORef (cfgDiscoverySources cfg) (Set.fromList [DiscMDNS, DiscPEX, DiscEnvVar])
+    r <- setReachMode st ReachPrivate
+    mdns <- readIORef (cfgMDNSEnabled cfg)
+    pex <- readIORef (cfgPEXEnabled cfg)
+    srcs <- readIORef (cfgDiscoverySources cfg)
+    a <- assertEq "Private on with a relay; mDNS, PEX and their sources off, others kept"
+        (True, False, False, Set.fromList [DiscEnvVar]) (isRight r, mdns, pex, srcs)
+    runRuntimeCommand st CmdToggleMDNS
+    mdns2 <- readIORef (cfgMDNSEnabled cfg)
+    s1 <- status st
+    runRuntimeCommand st CmdTogglePEX
+    pex2 <- readIORef (cfgPEXEnabled cfg)
+    s2 <- status st
+    runRuntimeCommand st (CmdToggleDiscoverySource 0)
+    srcs2 <- readIORef (cfgDiscoverySources cfg)
+    s3 <- status st
+    b <- assertEq "mDNS, PEX and the mDNS source cannot be turned on"
+        (False, False, Set.fromList [DiscEnvVar], True)
+        (mdns2, pex2, srcs2, all ("Private mode:" `isPrefixOf`) [s1, s2, s3])
+    dht <- startDHTParticipation st
+    c <- assertEq "the DHT cannot start" True (isLeft dht)
+    _ <- setReachMode st ReachFast
+    mdns3 <- readIORef (cfgMDNSEnabled cfg)
+    d <- assertEq "back to Fast turns nothing on by itself" False mdns3
+    pure (a && b && c && d)
+
+-- | In Private, a typed address is refused and the listener takes no
+-- direct connection in.
+testDirectRefused :: IO Bool
+testDirectRefused = do
+    bob <- mkTestState
+    alice <- mkTestState
+    relay <- someRelay
+    bobIk <- genIdentity
+    aliceIk <- genIdentity
+    writeIORef (cfgIdentity (asConfig bob)) (Just bobIk)
+    writeIORef (cfgIdentity (asConfig alice)) (Just aliceIk)
+    writeIORef (cfgRelayEntries (asConfig bob)) [relay]
+    writeIORef (cfgRelayEntries (asConfig alice)) [relay]
+    _ <- setReachMode bob ReachPrivate
+    _ <- setReachMode alice ReachPrivate
+    connectToPeer alice "127.0.0.1" (Just 19458)
+    s <- status alice
+    a <- assertEq "a typed address is refused in Private" True ("relays only" `isInfixOf` s)
+    listening <- startListenerIfNeeded bob bobIk 19457 "test"
+    (do
+        _ <- setReachMode alice ReachFast
+        connectToPeer alice "127.0.0.1" (Just 19457)
+        threadDelay 2000000
+        nBob <- Map.size <$> readIORef (cfgSessions (asConfig bob))
+        nAlice <- Map.size <$> readIORef (cfgSessions (asConfig alice))
+        b <- assertEq "a Private listener takes no direct connection in" (True, 0, 0)
+            (listening, nBob, nAlice)
+        pure (a && b)) `finally` stopListener bob
+
+stopListener :: AppState -> IO ()
+stopListener st = do
+    mTid <- readIORef (cfgListenerThread (asConfig st))
+    maybe (pure ()) killThread mTid
+    writeIORef (cfgListenerThread (asConfig st)) Nothing
+    threadDelay 100000
+
+closeAll :: AppState -> IO ()
+closeAll st = do
+    sessions <- readIORef (cfgSessions (asConfig st))
+    mapM_ (\si -> maybe (pure ()) (\t -> anyClose t `catch` (\(_ :: SomeException) -> pure ()))
+            (siTransport si)) (Map.elems sessions)
+
+-- | Owner decision 2026-12-17: switching to Private closes direct
+-- sessions; the path of a session is shown.
+testSwitchClosesDirect :: IO Bool
+testSwitchClosesDirect = do
+    bob <- mkTestState
+    alice <- mkTestState
+    relay <- someRelay
+    bobIk <- genIdentity
+    aliceIk <- genIdentity
+    writeIORef (cfgIdentity (asConfig bob)) (Just bobIk)
+    writeIORef (cfgIdentity (asConfig alice)) (Just aliceIk)
+    writeIORef (cfgRelayEntries (asConfig alice)) [relay]
+    listening <- startListenerIfNeeded bob bobIk 19456 "test"
+    (do
+        connectToPeer alice "127.0.0.1" (Just 19456)
+        up <- waitFor 10000 ((== 1) . Map.size <$> readIORef (cfgSessions (asConfig alice)))
+        labels <- map sessionPathLabel . Map.elems <$> readIORef (cfgSessions (asConfig alice))
+        a <- assertEq "a direct session, shown as direct" (True, True, ["[direct]"]) (listening, up, labels)
+        r <- setReachMode alice ReachPrivate
+        sessions <- Map.elems <$> readIORef (cfgSessions (asConfig alice))
+        hist <- concat <$> mapM (readIORef . siHistory) sessions
+        b <- assertEq "switching to Private closes it" (True, [False], True)
+            (isRight r, map (maybe False (const True) . siTransport) sessions,
+             any ("Direct session closed: Private mode" `isInfixOf`) hist)
+        pure (a && b)) `finally` (stopListener bob >> closeAll bob >> closeAll alice)
+  where
+    waitFor ms cond = do
+        ok <- cond
+        if ok || ms <= (0 :: Int) then pure ok else threadDelay 50000 >> waitFor (ms - 50) cond
+
+-- | An app state with an unlocked identity store of its own.
+withStore :: String -> IdentityKey -> IO (Maybe AppState)
+withStore name ik = do
+    st <- mkTestState
+    writeIORef (cfgIdentity (asConfig st)) (Just ik)
+    tmp <- getProjectTmpDir
+    let dir = tmp </> "reach-mode"
+        path = dir </> (name ++ ".store")
+    createDirectoryIfMissing True dir
+    removeFile path `catch` (\(_ :: SomeException) -> pure ())
+    pw <- fromByteString (strToBS ("reach mode test passphrase " ++ name))
+    e <- createIdentityStore path pw ik
+    case e of
+        Left _ -> pure Nothing
+        Right store -> do
+            writeIORef (cfgIdentityStore (asConfig st)) (Just store)
+            pure (Just st)
+
+addContact :: AppState -> IdentityKey -> Fingerprint -> BS.ByteString -> IO Bool
+addContact st ik fp cap = do
+    let c = StoredContact
+            { scFingerprint = fp, scEd25519Public = ikEd25519Public ik
+            , scX25519Public = ikX25519Public ik, scName = Nothing, scVerified = False
+            , scEndpoints = [InvEndpoint "127.0.0.1" 19455], scCapability = cap }
+    a <- addPersistentContact (asConfig st) c
+    v <- markPersistentContactVerified (asConfig st) fp True
+    pure (either (const False) (const True) a && either (const False) (const True) v)
+
+-- | A Private invitation carries no address.
+testPrivateInvitation :: IO Bool
+testPrivateInvitation = do
+    alice <- genIdentity
+    bob <- genIdentity
+    mSt <- withStore "inviter" alice
+    mBobFp <- identityFingerprint (ikEd25519Public bob) (ikX25519Public bob)
+    relay <- someRelay
+    case (mSt, mBobFp) of
+        (Just st, Just (Fingerprint fpb)) -> do
+            writeIORef (cfgAdvertisedEndpoints (asConfig st)) [InvEndpoint "198.51.100.7" 7853]
+            writeIORef (cfgRelayEntries (asConfig st)) [relay]
+            _ <- setReachMode st ReachPrivate
+            runRuntimeCommand st CmdCreateInvitation
+            dlg <- readIORef (asDialogMode st)
+            case dlg of
+                Just (DlgPrompt _ callback) -> callback (concatMap hex2 (BS.unpack fpb))
+                _ -> pure ()
+            uri <- readIORef (asInvitationURI st)
+            mInv <- parseInvitationURI uri
+            assertEq "a Private invitation has no endpoint" (Just []) (invEndpoints <$> mInv)
+        _ -> assertEq "invitation setup" True False
+  where
+    hex2 w = [digit (w `div` 16), digit (w `mod` 16)]
+    digit n = "0123456789abcdef" !! fromIntegral n
+
+-- | Private reaches a contact only through the relay it is known to wait
+-- at: no lookup, no direct endpoint (the contact's invitation endpoint is
+-- not dialled), and the session shows the relay.
+testPrivateReachesByRelay :: IO Bool
+testPrivateReachesByRelay = do
+    alice <- genIdentity
+    bob <- genIdentity
+    mBob <- withStore "p-bob" bob
+    mAlice <- withStore "p-alice" alice
+    fps <- mapM (\ik -> identityFingerprint (ikEd25519Public ik) (ikX25519Public ik)) [alice, bob]
+    ident <- genNodeIdentity
+    rs <- newRelayServer ident RelayPublic defaultRelayLimits
+    started <- startRelayService rs 19454
+    case (mBob, mAlice, fps, started) of
+        (Just bobSt, Just aliceSt, [Just aliceFp, Just bobFp@(Fingerprint bobFpBytes)], Right svc) -> do
+            let entry = RelayEntry "127.0.0.1" 19454 (niPublic ident)
+            aliceSeed <- toByteString (ikEd25519Secret alice)
+            cap <- deriveInvitationCapability aliceSeed bobFp
+            okB <- addContact bobSt alice aliceFp cap
+            okA <- addContact aliceSt bob bobFp BS.empty
+            writeIORef (cfgRelayEntries (asConfig bobSt)) [entry]
+            ensureRelayRuntime bobSt bob
+            writeIORef (cfgRelayEntries (asConfig aliceSt)) [entry]
+            _ <- setReachMode aliceSt ReachPrivate
+            (do
+                connectToContact aliceSt bobFp
+                s0 <- status aliceSt
+                a <- assertEq "no relay known: refused, nothing dialled" True
+                    ("no relay known" `isInfixOf` s0)
+                writeIORef (cfgContactRelays (asConfig aliceSt)) (Map.singleton bobFpBytes [entry])
+                parked <- waitFor 10000 ((== 1) . fst <$> relayCounts rs)
+                connectToContact aliceSt bobFp
+                up <- waitFor 15000 ((== 1) . Map.size <$> readIORef (cfgSessions (asConfig aliceSt)))
+                labels <- map sessionPathLabel . Map.elems <$> readIORef (cfgSessions (asConfig aliceSt))
+                b <- assertEq "Private reaches the contact through its relay, shown as relayed"
+                    (True, True, True, ["[via relay 127.0.0.1:19454]"]) (okA && okB, parked, up, labels)
+                pure (a && b)) `finally` (do
+                    stopRelayRuntime (asConfig bobSt)
+                    closeAll bobSt
+                    closeAll aliceSt
+                    stopRelayService svc
+                    threadDelay 100000)
+        _ -> assertEq "setup (stores, fingerprints or relay service)" True False
+  where
+    waitFor ms cond = do
+        ok <- cond
+        if ok || ms <= (0 :: Int) then pure ok else threadDelay 50000 >> waitFor (ms - 50) cond

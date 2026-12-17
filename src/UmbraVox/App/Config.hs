@@ -3,6 +3,7 @@
 module UmbraVox.App.Config
     ( SessionId
     , ConnectionMode(..)
+    , ReachMode(..)
     , AppConfig(..)
     ) where
 
@@ -42,6 +43,13 @@ type SessionId = Int
 -- Chaste:      Trusted keys only, silent reject, mDNS off, no persistence unless plugin loaded
 data ConnectionMode = Swing | Promiscuous | Selective | Chaste
     deriving stock (Eq, Show, Enum, Bounded)
+
+-- | How contacts are reached (T04 item 5, owner decisions 2026-12-16/17).
+-- Fast: LAN, direct, then relays; presence in the DHT.  Private: relays
+-- only; nothing published to or looked up in the DHT or a rendezvous
+-- service, no mDNS, no peer exchange, no direct connection in or out.
+data ReachMode = ReachFast | ReachPrivate
+    deriving stock (Eq, Show)
 
 data AppConfig = AppConfig
     { cfgListenPort  :: IORef Int
@@ -145,4 +153,11 @@ data AppConfig = AppConfig
     , cfgRelayOffers         :: IORef (Map ByteString RelayEntry)
     , cfgRelayParked         :: IORef (Map (ByteString, ByteString) ThreadId)
     , cfgRelayThread         :: IORef (Maybe ThreadId)
+    , cfgReachMode           :: IORef ReachMode
+    , cfgContactRelays       :: IORef (Map ByteString [RelayEntry])
+      -- ^ Relays each contact waits at, by full fingerprint bytes, from
+      -- their presence (Fast); the path Private uses to reach them.
+    , cfgSessionPeers        :: IORef (Map SessionId ByteString)
+      -- ^ The contact (full fingerprint bytes) of each live session with a
+      -- pinned contact, so a switch to Private can reconnect it by relay.
     }

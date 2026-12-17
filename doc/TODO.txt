@@ -265,9 +265,10 @@ Before the MVP (R3):
        [x] 3b Settings controls (2026-12-17): Settings > Discovery, 7 relays (entries,
            all or nothing), 8 relay for contacts (port, empty for off); applied at once.
            Verified in relay-runtime (testRelaySettings)
-       [ ] 3c The relay settings, like every other setting, last for the session only:
-           the environment variables set them at start. Persisting settings is open for
-           all of them (no settings file is written today)
+       [ ] 3c The relay settings last for the session only: the environment variables
+           set them at start. Only rich text and the persistence choice are saved today
+           (message database settings table, when a database is open); relay entries
+           would belong in the encrypted identity store instead (they name who you use)
        [x] 4 public relay mode (2026-12-17): umbravox relay --key-file PATH [--port]
            [--host] (Runtime/RelayNode.hs): headless, never opens the identity store;
            key file 0600 created exclusively, refused if readable by others or
@@ -278,7 +279,16 @@ Before the MVP (R3):
            read returned short of n; relayed handshakes had no bound. Fixed: message
            order, exact reads, 30 s bounds; regression testFastJoin (20 rounds).
            Verified: relay-runtime 5/5 runs
-       [ ] 5 Fast/Private in the connection manager, path shown
+       [x] 5A Fast/Private (2026-12-17, TUI/RuntimeReach.hs; LIVE-RELAY.md "Fast and
+           Private"): Private needs a relay; stops and refuses DHT, presence, mDNS, PEX;
+           no direct connection in or out; closes direct sessions and reconnects by
+           relay; invitations without address; UMBRAVOX_REACH at start (an unknown
+           value, Private without relay or a malformed UMBRAVOX_RELAYS stops the
+           start); path shown ([direct], [via relay h:p], [R]). Verified: reach-mode
+       [ ] 5B Private learns contacts' relays only from presence resolved in Fast mode,
+           for the session: relays in invitations (format v3), an encrypted session
+           message when they change, and per-contact relays in the identity store
+           (owner decision 2026-12-17)
        [ ] testnet: relay scenarios (two NATed clients via a WAN relay; no id; flood;
            no outbound connection from the relay); a budget spent over several frames
 After the MVP (R3.1), each with its full acceptance and review:

@@ -33,6 +33,7 @@ import Data.ByteString (ByteString)
 import Data.Char (isSpace)
 import qualified Data.ByteString as BS
 import Data.IORef (atomicModifyIORef', modifyIORef', readIORef, writeIORef)
+import Data.Maybe (fromMaybe)
 import qualified Data.Map.Strict as Map
 import Data.Time.Clock.POSIX (getPOSIXTime)
 import Data.Word (Word64)
@@ -42,7 +43,7 @@ import UmbraVox.App.RuntimeLog (logEvent)
 import UmbraVox.Crypto.ConstantTime (constantEq)
 import UmbraVox.Crypto.SecureBytes (toByteString)
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
-import UmbraVox.Identity.Pin (Fingerprint, InvEndpoint(..), shortFingerprint)
+import UmbraVox.Identity.Pin (Fingerprint(..), InvEndpoint(..), shortFingerprint)
 import UmbraVox.Identity.Store (StoredContact(..), identityStoreContacts)
 import UmbraVox.Network.DHT.Transport (DHTNodeIdentity(..), genNodeIdentity)
 import UmbraVox.Network.LiveRelay.Client
@@ -62,6 +63,9 @@ emitStatus st msg = applyRuntimeEvents st [EventSetStatus msg]
 -- stalls must not hold the client (or a parking worker) forever.
 relayHandshakeTimeoutUs :: Int
 relayHandshakeTimeoutUs = 30 * 1000000
+
+fpBytes :: Fingerprint -> ByteString
+fpBytes (Fingerprint b) = b
 
 nowSeconds :: IO Word64
 nowSeconds = floor <$> getPOSIXTime
@@ -207,7 +211,10 @@ reconcile st ik = do
     let cfg = asConfig st
     mStore <- readIORef (cfgIdentityStore cfg)
     contacts <- maybe (pure []) identityStoreContacts mStore
-    relays <- parkingRelays cfg
+    mode <- readIORef (cfgReachMode cfg)
+    -- Private parks only at relays the user configured: a relay a contact
+    -- runs would show that contact our address.
+    relays <- filter (\(_, viaOffer) -> mode == ReachFast || not viaOffer) <$> parkingRelays cfg
     let wanted = Map.fromList
             [ ((reKey e, scCapability c), (e, viaOffer, c))
             | (e, viaOffer) <- relays
@@ -259,7 +266,9 @@ acceptRelayed st ik c t = do
             logEvent (asConfig st) "relay.inbound.refused" [("reason", show e)]
             void (try (anyClose t) :: IO (Either SomeException ()))
         Just (Right session) -> do
-            sid <- addSession (asConfig st) t session "relay"
+            let name = fromMaybe (shortFingerprint (scFingerprint c)) (scName c)
+            sid <- addSession (asConfig st) t session name
+            modifyIORef' (cfgSessionPeers (asConfig st)) (Map.insert sid (fpBytes (scFingerprint c)))
             emitStatus st ("Session #" ++ show sid ++ " with "
                 ++ shortFingerprint (scFingerprint c) ++ " (relayed)")
 
@@ -299,5 +308,6 @@ joinViaRelays st ik fp cap (relay : rest) = do
                                 pure (Left (show ex))
                             Just (Right session) -> do
                                 let lbl = "relay " ++ renderRelayEntry relay
-                                _ <- addSession (asConfig st) t session lbl
+                                sid <- addSession (asConfig st) t session lbl
+                                modifyIORef' (cfgSessionPeers (asConfig st)) (Map.insert sid (fpBytes fp))
                                 pure (Right lbl)

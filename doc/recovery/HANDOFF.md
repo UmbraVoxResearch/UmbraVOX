@@ -263,10 +263,12 @@ In progress:
    12/12; `UMBRAVOX_RELAYS`, `UMBRAVOX_RELAY_FOR_CONTACTS`) and item 4
    (`umbravox relay --key-file PATH`, `Runtime/RelayNode.hs`). Two relay
    ordering races found and fixed (LIVE-RELAY.md "Server rules"). Next: the
-   Settings controls (3b, done: Settings > Discovery 7/8), item 5 (Fast/Private;
-   its four open details decided 2026-12-17, OWNER-DECISIONS.md "Private mode
-   details"), then the test-network
-   relay scenarios. After the decision:
+   Settings controls (3b, done: Settings > Discovery 7/8) and item 5A
+   (Fast/Private, done: `TUI/RuntimeReach.hs`, suite `reach-mode`, LIVE-RELAY.md
+   "Fast and Private"; the four details decided 2026-12-17, OWNER-DECISIONS.md
+   "Private mode details"). Next: 5B (relays in invitations v3, in an
+   encrypted session message, and per contact in the identity store), then
+   the test-network relay scenarios. After the decision:
    design, implementation, the testnet `nat` scenario (AT-07).
 
 Owner only (list them, never do them):

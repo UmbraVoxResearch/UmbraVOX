@@ -89,6 +89,7 @@ dht-adversarial
 presence-sync
 live-relay
 relay-runtime
+reach-mode
 dos-mitigation
 mdns
 peer-manager

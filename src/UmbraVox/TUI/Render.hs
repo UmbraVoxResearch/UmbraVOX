@@ -4,7 +4,7 @@ module UmbraVox.TUI.Render
     , clearScreen, goto, showCursor, hideCursor, withRawMode
     , getTermSize, clampSize, sizeValid, calcLayout
     , showOverlay, padR, isPfx
-    , statusBarConnTag
+    , statusBarConnTag, sessionPathLabel
     , fullFingerprintLines
     ) where
 
@@ -12,7 +12,8 @@ import Control.Monad (forM_, when)
 import Data.Bits (shiftR, (.&.))
 import qualified Data.ByteString as BS
 import Data.IORef (readIORef, writeIORef)
-import Data.List (intercalate, stripPrefix)
+import Data.List (intercalate, isPrefixOf, stripPrefix)
+import UmbraVox.Network.TransportClass (anyInfo)
 import qualified Data.Map.Strict as Map
 import System.IO (hFlush, stdout)
 import UmbraVox.TUI.Types
@@ -142,6 +143,23 @@ sessionPrefix (BridgeCrypto bs)
     | isUmbraClawBridge bs = "[UC] "
     | otherwise            = "[B] "
 
+-- | The path of a live session (T04 item 5, "with the path shown"): the
+-- relay it runs through, or direct.  Empty for sessions without a
+-- transport (restored or bridged).  A relay circuit's transport label is
+-- @relay:host:port@ ('UmbraVox.Network.LiveRelay.Client').
+sessionPathLabel :: SessionInfo -> String
+sessionPathLabel si = case siTransport si of
+    Nothing -> ""
+    Just t -> case stripPrefix "relay:" (anyInfo t) of
+        Just via -> "[via relay " ++ via ++ "]"
+        Nothing -> "[direct]"
+
+-- | Short contact-list mark of a relayed session.
+sessionPathMark :: SessionInfo -> String
+sessionPathMark si = case siTransport si of
+    Just t | "relay:" `isPrefixOf` anyInfo t -> " [R]"
+    _ -> ""
+
 -- | Longer label for bridge sessions shown in the chat separator.
 sessionCryptoLabel :: SessionCrypto -> String
 sessionCryptoLabel (RatchetCrypto _) = ""
@@ -186,7 +204,7 @@ renderContactEntry lw idx sel focus showScrollbar scrollbarChar (_, si) = do
     pending <- queueSize (siOutboundQueue si)
     let pfx = sessionPrefix (siCrypto si)
         mk = if idx == sel then " \x25B8 " else "   "
-        qTag = if pending > 0 then " (" ++ show pending ++ "q)" else ""
+        qTag = sessionPathMark si ++ (if pending > 0 then " (" ++ show pending ++ "q)" else "")
         sbW = if showScrollbar then 1 else 0
         nameW = max 0 (lw - 2 - displayWidth mk - displayWidth tag - displayWidth qTag - sbW)
         cell = mk ++ padR nameW (pfx ++ siPeerName si) ++ qTag ++ tag
@@ -432,7 +450,7 @@ renderMidBorder :: Layout -> RenderGrid -> Maybe SessionInfo -> IO ()
 renderMidBorder lay grid selSi = do
     let lw = lLeftW lay; rw = lRightW lay
         borderRow = gSepRow grid
-        label = maybe "" (sessionCryptoLabel . siCrypto) selSi
+        label = maybe "" (\si -> sessionCryptoLabel (siCrypto si) ++ sessionPathLabel si) selSi
         labelW = displayWidth label
         dashW = max 0 (rw - 1 - labelW)
     goto borderRow 1; setFg 35

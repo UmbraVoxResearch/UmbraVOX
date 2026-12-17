@@ -41,8 +41,12 @@ emitStatus st msg = applyRuntimeEvents st [EventSetStatus msg]
 
 toggleMDNSSetting :: AppState -> IO ()
 toggleMDNSSetting st = do
+    reach <- readIORef (cfgReachMode (asConfig st))
+    on <- readIORef (cfgMDNSEnabled (asConfig st))
     if not (pluginEnabled PluginDiscovery)
         then emitStatus st (pluginUnavailableStatus PluginDiscovery)
+        else if reach == ReachPrivate && not on
+        then emitStatus st "Private mode: mDNS stays off (relays only)"
         else do
             modifyIORef' (cfgMDNSEnabled (asConfig st)) not
             enabled <- readIORef (cfgMDNSEnabled (asConfig st))
@@ -54,7 +58,8 @@ toggleMDNSSetting st = do
 
 restartMDNS :: AppState -> IO ()
 restartMDNS st = do
-    if not (pluginEnabled PluginDiscovery)
+    reach <- readIORef (cfgReachMode (asConfig st))
+    if not (pluginEnabled PluginDiscovery) || reach == ReachPrivate
         then pure ()
         else do
             stopMDNSManager st
