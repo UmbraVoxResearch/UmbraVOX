@@ -50,7 +50,8 @@ import UmbraVox.Crypto.Random (randomBytes)
 import UmbraVox.Crypto.SecureBytes (toByteString)
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
 import UmbraVox.Identity.Pin (Fingerprint(..), InvEndpoint(..), shortFingerprint)
-import UmbraVox.Identity.Store (StoredContact(..), identityStoreContacts)
+import UmbraVox.Identity.Store
+    (ContactState(..), StoredContact(..), identityStoreContacts, storedAccepted)
 import UmbraVox.Network.DHT.Transport (DHTNodeIdentity(..), genNodeIdentity)
 import UmbraVox.Network.LiveRelay.Client
 import UmbraVox.Network.LiveRelay.Protocol
@@ -260,7 +261,9 @@ reconcile st ik = do
     --   count 'relayPadStep' (owner decision 2026-12-18); more contacts
     --   than that give the next multiple of it; none without a contact.
     -- Verified: relay-runtime (16 reservations for one contact).
-    let real = [ c | c <- contacts, scVerified c, BS.length (scCapability c) == 32 ]
+    -- Accepted contacts holding a capability (MVP-S06/S07: accepted,
+    -- verified or not; a pending row never parks, finding WF-03).
+    let real = [ c | c <- contacts, storedAccepted c, BS.length (scCapability c) == 32 ]
         padded = paddedSlotCount (length real)
     decoys <- relayDecoys cfg (padded - length real)
     let wanted = Map.fromList
@@ -308,7 +311,7 @@ relayDecoys cfg k
         pure StoredContact
             { scFingerprint = Fingerprint fp, scEd25519Public = ed, scX25519Public = x
             , scName = Nothing, scVerified = False, scEndpoints = [], scCapability = cap
-            , scRelays = [] }
+            , scRelays = [], scState = ContactPending, scCardToken = BS.empty }
 
 -- | Keep one reservation for a contact's slot at one relay.
 parkWorker :: AppState -> IdentityKey -> RelayEntry -> Bool -> StoredContact -> IO ()

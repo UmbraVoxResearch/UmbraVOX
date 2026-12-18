@@ -14,6 +14,7 @@ import UmbraVox.App.Config (AppConfig(..))
 import UmbraVox.App.Startup (newDefaultAppConfig)
 import UmbraVox.Chat.Contacts
 import UmbraVox.Chat.Groups
+import UmbraVox.Identity.Relationship (ContactState(..))
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..), generateIdentityKey)
 import UmbraVox.Identity.Pin (Fingerprint, identityFingerprint)
 import UmbraVox.Protocol.Group
@@ -34,6 +35,7 @@ mkContact n verified = do
             , contactEndpoints = []
             , contactEd25519 = ikEd25519Public ik
             , contactX25519 = ikX25519Public ik
+            , contactState = ContactAccepted
             }
 
 -- | A config with a local identity and the given in-memory contacts.

@@ -42,6 +42,7 @@ runTests = do
         , testInvitationV2 edPub xPub
         , testInvitationV3 xPub
         , testControlPayloads
+        , testAcceptNotice
         ]
     pure (and results)
 
@@ -290,3 +291,20 @@ testControlPayloads = do
         , decodeRelayNotice (BS.init notice)
         , encodeRelayNotice (replicate 5 relay) )
     pure (a && b)
+
+-- | The acceptance notice (MVP-S05; wire value pending T01/T03 review):
+-- exactly the 6-byte tag and a 32-byte capability; anything else is
+-- refused, and it is a control payload that no other parser takes.
+testAcceptNotice :: IO Bool
+testAcceptNotice = do
+    let cap = BS.replicate 32 7
+        notice = maybe BS.empty id (encodeAcceptNotice cap)
+    assertEq "acceptance notice: 38 bytes round trip; short/long/other caps and truncations refused"
+        ( 38, Just cap, True, True, False, False
+        , (Nothing, Nothing, Nothing, Nothing, Nothing, Nothing) )
+        ( BS.length notice, decodeAcceptNotice notice
+        , isControlPayload notice, isAcceptNotice notice
+        , isRelayNotice notice, isSessionStart notice
+        , ( encodeAcceptNotice (BS.replicate 31 7), encodeAcceptNotice (BS.replicate 33 7)
+          , decodeAcceptNotice (BS.take 37 notice), decodeAcceptNotice (notice <> BS.singleton 0)
+          , decodeAcceptNotice (BS.take 6 notice), decodeAcceptNotice (BS.drop 1 notice) ) )

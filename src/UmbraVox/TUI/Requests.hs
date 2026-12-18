@@ -34,10 +34,11 @@ import UmbraVox.App.Defaults (requestLifetimeSeconds)
 import UmbraVox.App.RuntimeLog (logEvent)
 import UmbraVox.Chat.Session (ChatSession)
 import UmbraVox.Identity.Pin (Fingerprint(..), formatFingerprint, identityFingerprint, shortFingerprint)
-import UmbraVox.App.Startup (addPersistentContact)
-import UmbraVox.Identity.Store (BlockedKey(..), StoredContact(..), identityStoreBlock)
+import UmbraVox.App.Startup (acceptPersistentContact, syncContactsFromStore)
+import UmbraVox.Identity.Store
+    (BlockedKey(..), ContactState(..), StoredContact(..), identityStoreBlock)
 import UmbraVox.Network.TransportClass (AnyTransport, anyClose)
-import UmbraVox.TUI.Actions.Session (addRequestSession)
+import UmbraVox.TUI.Actions.Session (addRequestSession, sendAcceptNotice)
 import UmbraVox.TUI.Types
 
 -- | Register a request and close it when its lifetime ends unanswered.
@@ -63,11 +64,14 @@ closeRequestSession pr = do
     maybe (pure ()) killThread (siRecvTid si)
     maybe (pure ()) (\t -> anyClose t `catch` \(_ :: SomeException) -> pure ()) (siTransport si)
 
--- | Accept: the identity becomes an UNVERIFIED contact (in the store and
--- the in-memory list, so it can be verified at once) and the session moves
--- into the session list with its held messages.  'Left' when there is no
--- such request, or the contact cannot be stored (the request is closed
--- then: nothing is accepted without a contact to pin it to).
+-- | Accept: the identity becomes an accepted, UNVERIFIED contact (in the
+-- store and the in-memory list, so it can be verified at once; a pending
+-- row of the same identity, from crossed requests, is promoted), the
+-- session moves into the session list with its held messages, and the
+-- peer is told at once (acceptance notice, MVP-S04).  The requester's
+-- request was its consent, ours is this, so the relationship is accepted
+-- on both sides.  'Left' when there is no such request, the identity is
+-- blocked, or it cannot be stored (the request is closed then).
 acceptRequest :: AppConfig -> SessionId -> IO (Either String String)
 acceptRequest cfg sid = do
     mr <- takeRequest cfg sid
@@ -76,20 +80,21 @@ acceptRequest cfg sid = do
         (Nothing, _) -> pure (Left "no such request (it may have expired or left)")
         (Just r, Nothing) -> closeRequestSession r >> pure (Left "malformed identity: the request was closed")
         (Just r, Just fp) -> do
-            added <- addPersistentContact cfg (unverifiedContact fp r)
+            added <- acceptPersistentContact cfg (unverifiedContact fp r)
             case added of
                 Left e -> closeRequestSession r >> pure (Left ("could not store the contact: " ++ show e))
                 Right () -> do
                     let Fingerprint fpb = fp
                     atomicModifyIORef' (cfgSessionPeers cfg) (\m -> (Map.insert sid fpb m, ()))
                     atomicModifyIORef' (cfgSessions cfg) (\m -> (Map.insert sid (prSession r) m, ()))
+                    sendAcceptNotice cfg sid
                     held <- length <$> readIORef (siHistory (prSession r))
                     logEvent cfg "request.accepted" [("session_id", show sid)]
-                    pure (Right ("Accepted " ++ shortFingerprint fp ++ " as an UNVERIFIED contact; "
+                    pure (Right ("Accepted " ++ shortFingerprint fp ++ " as a contact (UNVERIFIED); "
                         ++ show held ++ " held message(s) shown; compare the fingerprint to verify"))
 
 -- | The contact an accepted request becomes: no name, no endpoint, no
--- capability or relay, not verified.
+-- capability or relay, accepted, not verified.
 unverifiedContact :: Fingerprint -> PendingRequest -> StoredContact
 unverifiedContact fp r = StoredContact
     { scFingerprint = fp
@@ -100,6 +105,8 @@ unverifiedContact fp r = StoredContact
     , scEndpoints = []
     , scCapability = BS.empty
     , scRelays = []
+    , scState = ContactAccepted
+    , scCardToken = BS.empty
     }
 
 -- | Block: the session closes and the key joins the blocked list.
@@ -111,8 +118,10 @@ blockRequest cfg sid = do
         Just r -> do
             closeRequestSession r
             mStore <- readIORef (cfgIdentityStore cfg)
-            res <- maybe (pure (Left "no identity store")) (\s -> either (Left . show) Right
-                        <$> identityStoreBlock s (BlockedKey (prEd25519 r) (prX25519 r))) mStore
+            res <- maybe (pure (Left "no identity store")) (\s -> do
+                        b <- identityStoreBlock s (BlockedKey (prEd25519 r) (prX25519 r))
+                        syncContactsFromStore cfg s
+                        pure (either (Left . show) Right b)) mStore
             logEvent cfg "request.blocked" [("session_id", show sid)]
             pure (either (\e -> Left ("closed, but not blocked: " ++ e))
                          (const (Right "Blocked; the request is closed")) res)

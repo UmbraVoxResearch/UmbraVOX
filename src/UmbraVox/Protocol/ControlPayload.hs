@@ -16,6 +16,19 @@
 --   of 0 says we wait at none.  Decoding is strict: more than
 --   'UmbraVox.Identity.Pin.invitationMaxRelays' relays, a malformed relay
 --   or trailing bytes refuse the whole notice.
+-- * Acceptance notice, @0xFF "UVRA" 0x01 capability(32)@ (MVP-S04 and
+--   MVP-S05, 2026-12-18; UVS-02/05): "I have accepted you, and this is the
+--   presence capability I issue you" (the sender's
+--   'UmbraVox.Identity.Pin.deriveInvitationCapability' for the receiver: the
+--   receiver publishes its presence and parks at relays under it, the
+--   sender looks it up; one direction per issuer, as with invitations).
+--   Sent at the start of every session pinned to an accepted contact, so an
+--   interrupted acceptance is reconciled at the next session with the exact
+--   peer.  The receiver promotes its pending row of that exact pinned
+--   identity to accepted (its own consent was the request it sent) and
+--   keeps the capability for an accepted row only.  Exactly 38 bytes;
+--   anything else is malformed.  Proposed wire value: T01/T03 review before
+--   the wire is frozen.
 module UmbraVox.Protocol.ControlPayload
     ( isControlPayload
     , sessionStartPayload
@@ -23,6 +36,9 @@ module UmbraVox.Protocol.ControlPayload
     , isRelayNotice
     , encodeRelayNotice
     , decodeRelayNotice
+    , isAcceptNotice
+    , encodeAcceptNotice
+    , decodeAcceptNotice
     ) where
 
 import Data.ByteString (ByteString)
@@ -38,6 +54,25 @@ sessionStartPayload = BS.pack [0xFF, 0x55, 0x56, 0x53, 0x53, 0x01]
 
 isSessionStart :: ByteString -> Bool
 isSessionStart = (== sessionStartPayload)
+
+acceptNoticeTag :: ByteString
+acceptNoticeTag = BS.pack [0xFF, 0x55, 0x56, 0x52, 0x41, 0x01]
+
+isAcceptNotice :: ByteString -> Bool
+isAcceptNotice = BS.isPrefixOf acceptNoticeTag
+
+-- | An acceptance notice carrying the 32-byte capability we issue the peer.
+encodeAcceptNotice :: ByteString -> Maybe ByteString
+encodeAcceptNotice cap
+    | BS.length cap == 32 = Just (acceptNoticeTag <> cap)
+    | otherwise = Nothing
+
+-- | The capability of a well-formed acceptance notice.
+decodeAcceptNotice :: ByteString -> Maybe ByteString
+decodeAcceptNotice bs
+    | isAcceptNotice bs && BS.length bs == BS.length acceptNoticeTag + 32 =
+        Just (BS.drop (BS.length acceptNoticeTag) bs)
+    | otherwise = Nothing
 
 relayNoticeTag :: ByteString
 relayNoticeTag = BS.pack [0xFF, 0x55, 0x56, 0x52, 0x4C, 0x01]

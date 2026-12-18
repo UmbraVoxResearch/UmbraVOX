@@ -30,13 +30,16 @@ import Test.Harness
     , handshakeClients, clientSend, clientRecv
     )
 import Test.TUI.Sim.Util (addTestContact, addTestContactAt, mkTestState)
-import UmbraVox.App.Startup (addPersistentContact, markPersistentContactVerified)
+import UmbraVox.App.Startup
+    ( acceptPersistentContact, addPendingContact, addPersistentContact, markPersistentContactVerified
+    , mergePersistentContact )
 import UmbraVox.Crypto.SecureBytes (fromByteString)
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
 import UmbraVox.Identity.Pin
     ( Fingerprint, InvEndpoint(..), formatFingerprint, identityFingerprint
     , shortFingerprint )
-import UmbraVox.Identity.Store (StoredContact(..), createIdentityStore, identityStoreContacts)
+import UmbraVox.Identity.Store
+    (ContactState(..), StoreError(..), StoredContact(..), createIdentityStore, identityStoreContacts)
 import System.FilePath ((</>))
 import Test.Util (assertEq, getProjectTmpDir, strToBS)
 import UmbraVox.Network.TransportClass (anyClose)
@@ -49,7 +52,8 @@ import UmbraVox.Chat.Contacts (lookupContact)
 import qualified UmbraVox.Network.Transport as TCP
 import UmbraVox.TUI.Handshake (genIdentity)
 import UmbraVox.TUI.Input (handleDialog, handleNewConnDlg)
-import UmbraVox.TUI.RuntimeNetwork (acceptLoopTUI, startListenerIfNeeded)
+import UmbraVox.TUI.RuntimeNetwork
+    (PresenceInputs(..), acceptLoopTUI, connectToContact, presenceInputs, startListenerIfNeeded)
 import UmbraVox.TUI.Types
     ( AppState(..), AppConfig(..), ReachMode(..), DialogMode(..), InputEvent(..)
     , SessionInfo(..), ContactStatus(..), PendingRequest(..), asConfig
@@ -72,6 +76,9 @@ runTests = do
         , testTCPLargePayload
         , testSilentPeersReleased
         , testUnknownPeerRefusedByDefault
+        , testPendingRowNotAContact
+        , testAcceptNoticeOnRequestIgnored
+        , testPendingRowPublishesNothing
         , testDaylightRequestAccepted
         , testRequestBlocked
         , testCardRequestInTwilight
@@ -786,7 +793,16 @@ testDaylightRequestAccepted = do
         c <- assertEq "accepting: a session in the list, an UNVERIFIED contact (stored and in memory), nothing pending"
             (True, 1, 0, Just False, True)
             ("Accepted" `isInfixOf` answer, afterSessions, pending, scVerified <$> contact, inMemory)
-        pure (a && b && c)
+        -- MVP-S04/S05 (UAT-05, UAT-08): Bob's acceptance notice makes Alice's
+        -- pending row (pinned on first use) accepted, and the two sides
+        -- exchange the capabilities each issues the other.
+        bobIk <- maybe (ioError (userError "bob has no identity")) pure =<< readIORef (cfgIdentity (asConfig bob))
+        aliceSide <- waitForStored alice bobIk (\x -> scState x == ContactAccepted && BS.length (scCapability x) == 32) 5000
+        bobSide <- waitForStored bob aliceIk (\x -> BS.length (scCapability x) == 32) 5000
+        d <- assertEq "both sides accepted, each holding the other's capability, neither verified"
+            (Just (ContactAccepted, False), Just (ContactAccepted, False))
+            ((\x -> (scState x, scVerified x)) <$> aliceSide, (\x -> (scState x, scVerified x)) <$> bobSide)
+        pure (a && b && c && d)
 
 -- | Blocking closes the request and refuses the key from then on.
 testRequestBlocked :: IO Bool
@@ -829,7 +845,9 @@ testCardRequestInTwilight = do
         a <- assertEq "Twilight refuses a stranger; a card holder is a request (by card)"
             (True, True, [True])
             ("without a contact's knock" `isInfixOf` stranger, "Contact request from" `isInfixOf` st, byCard)
-        b <- assertEq "the card holder stores the card's identity, UNVERIFIED" (Just False) (scVerified <$> bobOnAlice)
+        b <- assertEq "the card holder stores the card's identity PENDING with the card's token, UNVERIFIED"
+            (Just (ContactPending, False, 16))
+            ((\x -> (scState x, scVerified x, BS.length (scCardToken x))) <$> bobOnAlice)
         c <- assertEq "Dusk closes the card request" 1 closed
         -- Add contact with the card: stored pending (UNVERIFIED).
         carol <- mkTestState
@@ -837,38 +855,62 @@ testCardRequestInTwilight = do
         writeIORef (cfgIdentity (asConfig carol)) (Just carolIk)
         someone <- genIdentity
         requireContact carol someone
+        writeIORef (asStatusMsg bob) ""
         addContactFromCard carol uri
+        threadDelay 300000
+        silent <- readIORef (asStatusMsg bob)
         imported <- storedContactFor carol bobIk
-        d <- assertEq "Add contact with a card stores it pending (UNVERIFIED)" (Just False) (scVerified <$> imported)
-        pure (a && b && c && d)
+        d <- assertEq "Add contact with a card stores it pending with its token; importing sends nothing (UAT-04)"
+            (Just (ContactPending, False, 16), False)
+            ( (\x -> (scState x, scVerified x, BS.length (scCardToken x))) <$> imported
+            , "Contact request from" `isInfixOf` silent )
+        -- Finding WF-01 (UAT-06): connecting to the pending contact sends the
+        -- card request (it used to take the contact path, which refused it).
+        writeIORef (cfgReachMode (asConfig bob)) Twilight
+        mapM_ (connectToContact carol . scFingerprint) imported
+        viaPending <- waitForStatusLine bob "Contact request from" 5000
+        e <- assertEq "a pending card contact connects by sending its card request" True
+            ("Contact request from" `isInfixOf` viaPending)
+        cleanupSessions carol
+        pure (a && b && c && d && e)
 
--- | Trust on first use (CONTACT-CARD.md W3, W6, W7): a typed address that
--- is no contact's endpoint stores the answering identity as an UNVERIFIED
--- contact at that address; the session is marked "[?]" until the user
--- verifies the contact, and gets no file before.
+-- | Trust on first use (CONTACT-CARD.md W3, W6, W7; MVP-S04/S06): a typed
+-- address that is no contact's endpoint pins the answering identity as a
+-- PENDING contact at that address (never accepted by the dial alone); it
+-- cannot be verified while pending.  Glare no longer accepts strangers: the
+-- peer sees a request.  After the peer accepts, the row is accepted and can
+-- be verified; the session is marked "[?]" until then and gets no file.
 testTrustOnFirstUse :: IO Bool
 testTrustOnFirstUse = do
     (alice, bob, bobIk, port, listenerTid) <- requestPair 19428 Glare
     (`finally` requestCleanup alice bob listenerTid) $ do
         dial alice port
         connected <- waitForSessionCount alice 1 5000
-        st <- waitForStatusLine alice "stored on first use" 5000
+        st <- waitForStatusLine alice "pinned on first use" 5000
+        request <- waitForStatusLine bob "Contact request from" 5000
         contact <- storedContactFor alice bobIk
+        bobSessions <- Map.size <$> readIORef (cfgSessions (asConfig bob))
         marked <- markedNames alice
         writeIORef (asSelected alice) 0
         writeIORef (asInputBuf alice) "/file UmbraVox.cabal"
         sendCurrentMessage alice
         fileStatus <- readIORef (asStatusMsg alice)
-        _ <- maybe (pure (Right ()))
+        early <- maybe (pure (Right ()))
             (\c -> markPersistentContactVerified (asConfig alice) (scFingerprint c) True) contact
+        a <- assertEq "TOFU: connected, pinned PENDING at the typed address; Glare gives Bob a request, no session"
+            (True, True, True, 0, Just (ContactPending, False, [InvEndpoint "127.0.0.1" (fromIntegral port)]))
+            ( connected, "pinned on first use" `isInfixOf` st, "Contact request from" `isInfixOf` request
+            , bobSessions, (\c -> (scState c, scVerified c, scEndpoints c)) <$> contact)
+        b <- assertEq "the unverified session is marked [?]; no file goes to it; a pending contact cannot be verified"
+            (True, True, Left StoreNotAccepted)
+            (any ("[?] " `isPrefixOf'`) marked, "Files go only to verified contacts" `isInfixOf` fileStatus, early)
+        _ <- answerRequests (asConfig bob) "1 a"
+        accepted <- waitForStored alice bobIk ((== ContactAccepted) . scState) 5000
+        late <- maybe (pure (Left StoreNotAccepted))
+            (\c -> markPersistentContactVerified (asConfig alice) (scFingerprint c) True) accepted
         afterVerify <- markedNames alice
-        a <- assertEq "TOFU: connected, stored UNVERIFIED at the typed address"
-            (True, True, Just (False, [InvEndpoint "127.0.0.1" (fromIntegral port)]))
-            (connected, "stored on first use" `isInfixOf` st, (\c -> (scVerified c, scEndpoints c)) <$> contact)
-        b <- assertEq "the unverified session is marked [?]; no file goes to it"
-            (True, True)
-            (any ("[?] " `isPrefixOf'`) marked, "Files go only to verified contacts" `isInfixOf` fileStatus)
-        c <- assertEq "after Verify the mark is gone" False (any ("[?] " `isPrefixOf'`) afterVerify)
+        c <- assertEq "after Bob accepts, Alice's row is accepted; Verify works and the mark is gone"
+            (True, Right (), False) (isJust accepted, late, any ("[?] " `isPrefixOf'`) afterVerify)
         pure (a && b && c)
   where
     isPrefixOf' p s = take (length p) s == p
@@ -891,6 +933,95 @@ testKeyChangeRefused = do
         carolStored <- storedContactFor alice carolIk
         assertEq "a different key at a pinned address: refused with a warning, no session, not stored"
             (True, 0, False) ("WARNING: the identity at" `isInfixOf` st, n, isJust carolStored)
+
+-- | Finding WF-04 (UVS-04): a stored but PENDING identity (here an
+-- imported card or invitation) is not a contact.  Its pair knock is not
+-- among Bob's knock entries and the listener does not accept it, in Dusk;
+-- once Bob accepts the relationship the same peer connects (positive
+-- control).
+testPendingRowNotAContact :: IO Bool
+testPendingRowNotAContact = do
+    (alice, bob, bobIk, port, listenerTid) <- requestPair 19449 Dusk
+    (`finally` requestCleanup alice bob listenerTid) $ do
+        aliceIk <- maybe (ioError (userError "alice has no identity")) pure =<< readIORef (cfgIdentity (asConfig alice))
+        requireContactAt alice bobIk port
+        mFp <- identityFingerprint (ikEd25519Public aliceIk) (ikX25519Public aliceIk)
+        fp <- maybe (ioError (userError "alice fingerprint")) pure mFp
+        let row = StoredContact
+                { scFingerprint = fp, scEd25519Public = ikEd25519Public aliceIk
+                , scX25519Public = ikX25519Public aliceIk, scName = Nothing, scVerified = False
+                , scEndpoints = [], scCapability = BS.replicate 32 4, scRelays = []
+                , scState = ContactPending, scCardToken = BS.empty }
+        pend <- addPendingContact (asConfig bob) row
+        dial alice port
+        refused <- waitForStatusLine bob "without a contact's knock" 5000
+        n0 <- Map.size <$> readIORef (cfgSessions (asConfig bob))
+        cleanupSessions alice
+        acc <- acceptPersistentContact (asConfig bob) row
+        dial alice port
+        accepted <- waitForSessionCount bob 1 10000
+        assertEq "a pending row is refused like a stranger; accepted, the same peer connects"
+            (Right (), True, 0, Right (), True)
+            (pend, "without a contact's knock" `isInfixOf` refused, n0, acc, accepted)
+
+-- | Threat A60: an acceptance notice arriving on a session that is only a
+-- request on our side never accepts the sender, even when we hold the
+-- sender's identity pending (an imported card): consent is ours to give.
+-- Alice holds Bob as an accepted contact, so her session start sends Bob
+-- the notice; Bob keeps her a request until he answers it.
+testAcceptNoticeOnRequestIgnored :: IO Bool
+testAcceptNoticeOnRequestIgnored = do
+    (alice, bob, bobIk, port, listenerTid) <- requestPair 19448 Daylight
+    (`finally` requestCleanup alice bob listenerTid) $ do
+        aliceIk <- maybe (ioError (userError "alice has no identity")) pure =<< readIORef (cfgIdentity (asConfig alice))
+        requireContactAt alice bobIk port
+        mFp <- identityFingerprint (ikEd25519Public aliceIk) (ikX25519Public aliceIk)
+        fp <- maybe (ioError (userError "alice fingerprint")) pure mFp
+        pend <- addPendingContact (asConfig bob) StoredContact
+            { scFingerprint = fp, scEd25519Public = ikEd25519Public aliceIk
+            , scX25519Public = ikX25519Public aliceIk, scName = Nothing, scVerified = False
+            , scEndpoints = [], scCapability = BS.empty, scRelays = []
+            , scState = ContactPending, scCardToken = BS.empty }
+        dial alice port
+        st <- waitForStatusLine bob "Contact request from" 5000
+        _ <- waitForSessionCount alice 1 5000
+        threadDelay 700000
+        row <- storedContactFor bob aliceIk
+        pending <- Map.size <$> readIORef (cfgRequests (asConfig bob))
+        a <- assertEq "a notice on a request session: Bob's row stays pending, the request stays open"
+            (Right (), True, Just (ContactPending, BS.empty), 1)
+            (pend, "Contact request from" `isInfixOf` st, (\x -> (scState x, scCapability x)) <$> row, pending)
+        _ <- answerRequests (asConfig bob) "1 a"
+        row2 <- waitForStored bob aliceIk ((== ContactAccepted) . scState) 5000
+        b <- assertEq "Bob's own answer accepts her" True (isJust row2)
+        pure (a && b)
+
+-- | Finding WF-03 (UVS-04/05): a pending row holding a capability (a legacy
+-- or invitation one) publishes no presence; once accepted it does, under
+-- that capability.
+testPendingRowPublishesNothing :: IO Bool
+testPendingRowPublishesNothing = do
+    st <- mkTestState
+    own <- genIdentity
+    peer <- genIdentity
+    other <- genIdentity
+    writeIORef (cfgIdentity (asConfig st)) (Just own)
+    requireContact st other
+    writeIORef (cfgAdvertisedEndpoints (asConfig st)) [InvEndpoint "198.51.100.20" 7000]
+    mFp <- identityFingerprint (ikEd25519Public peer) (ikX25519Public peer)
+    fp <- maybe (ioError (userError "peer fingerprint")) pure mFp
+    let cap = BS.replicate 32 9
+        row = StoredContact
+            { scFingerprint = fp, scEd25519Public = ikEd25519Public peer
+            , scX25519Public = ikX25519Public peer, scName = Nothing, scVerified = False
+            , scEndpoints = [], scCapability = cap, scRelays = []
+            , scState = ContactPending, scCardToken = BS.empty }
+    merged <- mergePersistentContact (asConfig st) row
+    before <- fmap piCaps <$> presenceInputs (asConfig st)
+    acc <- acceptPersistentContact (asConfig st) row
+    after <- fmap piCaps <$> presenceInputs (asConfig st)
+    assertEq "a pending row with a capability publishes nothing; accepted, it publishes under it"
+        (Right (), Nothing, Right (), Just [cap]) (merged, before, acc, after)
 
 -- | Alice (no contacts) and Bob listening on @port@ in @stop@, with an
 -- identity store (made by adding a third, unrelated contact).
@@ -932,6 +1063,16 @@ requestHistory st = do
         [r] -> readIORef (siHistory (prSession r))
         _ -> pure []
 
+-- | The stored contact of @ik@ once it satisfies @ok@, waiting up to
+-- @ms@ milliseconds.
+waitForStored :: AppState -> IdentityKey -> (StoredContact -> Bool) -> Int -> IO (Maybe StoredContact)
+waitForStored st ik ok ms = do
+    c <- storedContactFor st ik
+    case c of
+        Just x | ok x -> pure (Just x)
+        _ | ms <= 0 -> pure Nothing
+        _ -> threadDelay 50000 >> waitForStored st ik ok (ms - 50)
+
 storedContactFor :: AppState -> IdentityKey -> IO (Maybe StoredContact)
 storedContactFor st ik = do
     mStore <- readIORef (cfgIdentityStore (asConfig st))
@@ -966,6 +1107,7 @@ addVerified st ik fp endpoint = do
             , scEndpoints = [endpoint]
             , scCapability = BS.empty
             , scRelays = []
+            , scState = ContactAccepted, scCardToken = BS.empty
             }
     eAdd <- addPersistentContact (asConfig st) contact
     eVer <- markPersistentContactVerified (asConfig st) fp True

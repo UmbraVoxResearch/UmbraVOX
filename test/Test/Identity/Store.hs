@@ -43,6 +43,9 @@ runTests = do
         , testPaddedFile (dir </> "padded.store") identity
         , testBlockedPayload identity
         , testBlockedFile (dir </> "blocked.store") identity
+        , testRelationshipPayload identity
+        , testRelationshipMigration identity
+        , testRelationshipStore (dir </> "relationship.store") identity
         ]
     _ <- try (removeDirectoryRecursive dir) :: IO (Either IOException ())
     pure (and results)
@@ -128,6 +131,7 @@ testContacts path _identity = do
                             , scEndpoints = [InvEndpoint "198.51.100.9" 8443]
                             , scCapability = BS.pack [70 .. 101]
                             , scRelays = []
+                            , scState = ContactAccepted, scCardToken = BS.empty
                             }
                     eAdd <- identityStoreAddContact store contact
                     a <- assertEq "add contact" (Right ()) eAdd
@@ -330,7 +334,7 @@ testV3Contact identity = do
                     { scFingerprint = fp, scEd25519Public = ikEd25519Public contactKeys
                     , scX25519Public = ikX25519Public contactKeys, scName = Nothing
                     , scVerified = True, scEndpoints = [], scCapability = BS.pack [70 .. 101]
-                    , scRelays = [] }
+                    , scRelays = [], scState = ContactAccepted, scCardToken = BS.empty }
             mP5 <- encodeStorePayloadWith identity [contact] Nothing
             case mP5 of
                 Nothing -> putStrLn "  FAIL: v5 encode" >> pure False
@@ -537,3 +541,143 @@ testStoreSettings path identity = do
                         (Map.singleton "dht.consent" marker, True, Nothing)
                         (kept, either (const False) (const True) r, gone)
             pure (a && b && c && d)
+
+
+------------------------------------------------------------------------
+-- Relationship state (MVP-S04/S06, UVS-02; findings WF-01 to WF-04)
+------------------------------------------------------------------------
+
+-- | A contact with keys from @n@, in state @st@.
+relContact :: Int -> ContactState -> Bool -> IO StoredContact
+relContact n st verified = do
+    keys <- generateIdentityKey (BS.replicate 32 (fromIntegral n)) (BS.replicate 32 (fromIntegral (n + 100)))
+    mfp <- identityFingerprint (ikEd25519Public keys) (ikX25519Public keys)
+    case mfp of
+        Nothing -> error "relContact: fingerprint"
+        Just fp -> pure StoredContact
+            { scFingerprint = fp, scEd25519Public = ikEd25519Public keys
+            , scX25519Public = ikX25519Public keys, scName = Nothing, scVerified = verified
+            , scEndpoints = [InvEndpoint "198.51.100.7" 7000], scCapability = BS.empty
+            , scRelays = [], scState = st, scCardToken = BS.empty }
+
+-- | Version 8 keeps the state, the verified flag and the card token; the
+-- flag byte of a verified pending contact, an unknown flag and a card
+-- token of a bad length are malformed; a verified pending contact cannot
+-- be encoded.
+testRelationshipPayload :: IdentityKey -> IO Bool
+testRelationshipPayload identity = do
+    pending <- (\c -> c { scCardToken = BS.replicate cardTokenLen 5 }) <$> relContact 11 ContactPending False
+    accepted <- relContact 12 ContactAccepted False
+    verified <- relContact 13 ContactAccepted True
+    let contacts = [pending, accepted, verified]
+    mP <- encodeStorePayloadV8 identity contacts Nothing Map.empty [] BS.empty
+    mBad <- encodeStorePayloadV8 identity [pending { scVerified = True }] Nothing Map.empty [] BS.empty
+    case mP of
+        Nothing -> putStrLn "  FAIL: v8 encode" >> pure False
+        Just p -> do
+            d <- decodeStorePayloadV7 p
+            a <- assertEq "version 8 round trip keeps state, verification and card token"
+                (Just contacts) (fmap (\(_, cs, _, _, _) -> cs) d)
+            b <- assertEq "verified-but-pending is not encodable" True (maybe True (const False) mBad)
+            -- Corrupt the first contact's status byte: 1 (verified, pending) and 4 (unknown).
+            let body = maybe BS.empty id (unpadV8 p)
+                statusAt = 128 + 2 + 32 + 64 + 1
+                setStatus v = repad (BS.take statusAt body <> BS.singleton v <> BS.drop (statusAt + 1) body)
+            d1 <- decodeStorePayloadV7 (setStatus 1)
+            d4 <- decodeStorePayloadV7 (setStatus 4)
+            d2 <- decodeStorePayloadV7 (setStatus 2)
+            c <- assertEq "status bytes 1 and 4 refused, 2 accepted" (True, True, True)
+                (isNothingD d1, isNothingD d4, not (isNothingD d2))
+            pure (a && b && c)
+  where
+    isNothingD = maybe True (const False)
+    unpadV8 p = let n = foldl (\acc i -> acc * 256 + fromIntegral (BS.index p i)) 0 [1 .. 4 :: Int] :: Int
+                in Just (BS.take n (BS.drop 5 p))
+    repad body = let n = BS.length body
+                     total = 1 + 4 + n
+                     padded = ((total + storePadBlock - 1) `div` storePadBlock) * storePadBlock
+                 in BS.singleton 8 <> BS.pack [ fromIntegral (n `div` 16777216), fromIntegral (n `div` 65536 `mod` 256)
+                                               , fromIntegral (n `div` 256 `mod` 256), fromIntegral (n `mod` 256) ]
+                    <> body <> BS.replicate (padded - total) 0
+
+-- | Migration (FINISH-PRODUCTION-MVP.md section 8): a version 7 store's
+-- verified contact opens accepted and verified; an unverified one opens
+-- pending (never promoted by an upgrade).
+testRelationshipMigration :: IdentityKey -> IO Bool
+testRelationshipMigration identity = do
+    old0 <- relContact 21 ContactAccepted False
+    oldVerified0 <- relContact 22 ContactAccepted True
+    let old = old0 { scCapability = BS.replicate 32 5 }
+        oldVerified = oldVerified0 { scCapability = BS.replicate 32 6 }
+    mP <- encodeStorePayloadV7 identity [old, oldVerified] Nothing Map.empty [] BS.empty
+    case mP of
+        Nothing -> putStrLn "  FAIL: v7 encode" >> pure False
+        Just p -> do
+            d <- decodeStorePayloadV7 p
+            assertEq "version 7: unverified -> pending, verified -> accepted and verified, legacy capabilities dropped"
+                (Just [(ContactPending, False, BS.empty), (ContactAccepted, True, BS.empty)])
+                (fmap (\(_, cs, _, _, _) -> [ (scState c, scVerified c, scCapability c) | c <- cs ]) d)
+
+-- | The store operations: only accepted contacts are listed as accepted,
+-- verification needs acceptance, acceptance promotes a pending row in place
+-- (keeping its name), an invitation refresh keeps the state (WF-02), a
+-- blocked identity cannot be accepted and blocking removes the row, and a
+-- capability is kept for an accepted contact only.  Everything survives an
+-- unlock.
+testRelationshipStore :: FilePath -> IdentityKey -> IO Bool
+testRelationshipStore path identity = do
+    pw <- fromByteString (strToBS "relationship store passphrase")
+    eStore <- createIdentityStore path pw identity
+    case eStore of
+        Left e -> putStrLn ("  FAIL: relationship store create: " ++ show e) >> pure False
+        Right store -> do
+            p0 <- relContact 31 ContactPending False
+            let p = p0 { scName = Just "carol", scCardToken = BS.replicate cardTokenLen 3 }
+            q <- relContact 32 ContactPending False
+            rAddP <- identityStoreAddPending store p
+            rAddQ <- identityStoreAddPending store q { scVerified = True, scState = ContactAccepted }
+            accepted0 <- identityStoreAcceptedContacts store
+            rVerPending <- identityStoreMarkVerified store (scFingerprint p) True
+            rCapPending <- identityStoreSetContactCapability store (scFingerprint p) (BS.replicate 32 8)
+            a <- assertEq "pending rows: none accepted, verify and capability refused"
+                (Right (), Right (), 0, Left StoreNotAccepted, Left StoreNotAccepted)
+                (rAddP, rAddQ, length accepted0, rVerPending, rCapPending)
+            -- Accepting promotes the pending row in place: name kept, token dropped.
+            rAcc <- identityStoreAcceptContact store p { scName = Just "other", scVerified = True }
+            cs1 <- identityStoreContacts store
+            let p' = findFp (scFingerprint p) cs1
+            b <- assertEq "accept promotes in place, keeps the local name, unverified, no token"
+                (Right (), ContactAccepted, Just "carol", False, BS.empty, 2)
+                (rAcc, scState p', scName p', scVerified p', scCardToken p', length cs1)
+            rVer <- identityStoreMarkVerified store (scFingerprint p) True
+            rCap <- identityStoreSetContactCapability store (scFingerprint p) (BS.replicate 32 8)
+            -- An invitation for the accepted identity refreshes its endpoints only.
+            rMerge <- identityStoreMergeContact store p
+                { scEndpoints = [InvEndpoint "203.0.113.5" 7001], scName = Just "mallory" }
+            cs2 <- identityStoreContacts store
+            let p'' = findFp (scFingerprint p) cs2
+            c <- assertEq "invitation refresh keeps state, verification, name and capability"
+                (Right (), Right (), Right (), ContactAccepted, True, Just "carol"
+                , [InvEndpoint "203.0.113.5" 7001], BS.replicate 32 8)
+                (rVer, rCap, rMerge, scState p'', scVerified p'', scName p'', scEndpoints p'', scCapability p'')
+            -- Block q: its row goes; accepting it is refused until unblocked.
+            rBlock <- identityStoreBlock store (BlockedKey (scEd25519Public q) (scX25519Public q))
+            rAccBlocked <- identityStoreAcceptContact store q
+            rAddBlocked <- identityStoreAddPending store q
+            cs3 <- identityStoreContacts store
+            d <- assertEq "block removes the row; a blocked identity cannot be accepted or added"
+                (Right (), Left StoreBlockedContact, Left StoreBlockedContact, [scFingerprint p])
+                (rBlock, rAccBlocked, rAddBlocked, map scFingerprint cs3)
+            pw2 <- fromByteString (strToBS "relationship store passphrase")
+            eAgain <- unlockIdentityStore path pw2
+            e <- case eAgain of
+                Left err -> putStrLn ("  FAIL: relationship unlock: " ++ show err) >> pure False
+                Right again -> do
+                    accepted <- identityStoreAcceptedContacts again
+                    assertEq "accepted and verified state survives an unlock"
+                        [(scFingerprint p, True)] [ (scFingerprint x, scVerified x) | x <- accepted ]
+            pure (a && b && c && d && e)
+  where
+    findFp fp cs = case [ x | x <- cs, scFingerprint x == fp ] of
+        (x : _) -> x
+        [] -> error "relationship test: contact missing"

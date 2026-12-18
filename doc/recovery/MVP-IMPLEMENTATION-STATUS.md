@@ -9,6 +9,31 @@ No entry is assurance by itself; the release gate is
 
 ## Implemented in this candidate
 
+### UVS-02/04 (partial) and UVS-BUILD-01 (started) — relationship state, dist/ (2026-12-18)
+- `src/UmbraVox/Identity/Relationship.hs`, `Identity/Store.hs`: store payload
+  v8 (flags: verified, accepted; per-contact card token); v1–7 migrate
+  verified → accepted+verified, others → pending, stored capabilities dropped.
+  Only accepted contacts reach `App/KnockKeys`, `Network/Listener`
+  (inbound), presence publication/lookup, relay parking and relay notices;
+  verification needs an accepted row; blocking removes the row.
+- `Protocol/ControlPayload.hs`: acceptance notice `0xFF "UVRA" 0x01 cap(32)`
+  (new wire value, open for T01/T03 review before wire freeze);
+  `TUI/Actions/Session.hs` applies it only from a pinned session peer, never
+  on a request session.
+- Findings WF-01..04 fixed with regression tests in `hardening-tcp`
+  (testCardRequestInTwilight, testDaylightRequestAccepted,
+  testTrustOnFirstUse, testPendingRowNotAContact, testPendingRowPublishesNothing,
+  testAcceptNoticeOnRequestIgnored), `identity-store` (v8, migration) and
+  `identity-pin` (testAcceptNotice).
+- `./uv build` → strict build → `scripts/dist-package-linux.sh` (guest) →
+  `tools/pkg/dist` (host validation) → atomic `dist/` with
+  `BUILD-MANIFEST.json`/`SHA256SUMS`; `./uv check dist`. Status
+  `UNSIGNED-DEVELOPMENT-NOT-PRODUCTION`. Open: reproducibility (two builds),
+  release consuming `dist/`, installed-package UAT runs, builder
+  qualification (T08).
+- Evidence: gate results of the commit that lands this are recorded in
+  `doc/recovery/HANDOFF.md` §2 for that commit.
+
 ### MVP-03 — strict profile and runtime gate
 - `src/UmbraVox/BuildProfile.hs`: `mvpStrictProfile` (cabal flag
   `mvp-profile` → `-DMVP_PROFILE`), `MVPFeature`, allowlist/exclusion list,

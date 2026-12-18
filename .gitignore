@@ -41,3 +41,7 @@ tools/vm-smoke
 *.dylib
 *.dll
 *.exe
+
+# Normal-build distributables (MVP-BUILD-01); never committed
+/dist/
+/dist.partial-*/

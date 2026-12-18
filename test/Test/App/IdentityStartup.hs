@@ -30,7 +30,7 @@ import UmbraVox.Chat.Contacts (contactCount, verifiedContacts)
 import UmbraVox.Crypto.SecureBytes (fromByteString, toByteString)
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
 import UmbraVox.Identity.Pin (InvEndpoint(..), identityFingerprint)
-import UmbraVox.Identity.Store (StoredContact(..), identityStoreContacts)
+import UmbraVox.Identity.Store (ContactState(..), StoredContact(..), identityStoreContacts)
 
 runTests :: IO Bool
 runTests = do
@@ -125,6 +125,7 @@ testContactPersistence _storePath = do
                     , scEndpoints = [InvEndpoint "198.51.100.9" 8443]
                     , scCapability = BS.empty
                     , scRelays = []
+                    , scState = ContactAccepted, scCardToken = BS.empty
                     }
             eAdd <- addPersistentContact cfg contact
             a <- case eAdd of

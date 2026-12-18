@@ -45,13 +45,13 @@ import UmbraVox.TUI.RuntimeRelay (applyRelaySetting, applyContactRelayPort)
 import UmbraVox.TUI.RuntimeReach (selectReachMode, toggleOffline, togglePathMode)
 import UmbraVox.App.Switches (dhtKey, saveNote, storeSwitch)
 import UmbraVox.App.Startup
-    ( addPersistentContact, markPersistentContactVerified
+    ( markPersistentContactVerified, mergePersistentContact
     , refreshPackagedPluginCatalog
     , refreshTransportProviderCatalog
     , removePersistentContact
     )
 import UmbraVox.Chat.Contacts
-    ( contactFingerprint, contactListToList, contactVerified, lookupContact )
+    ( Contact(..), contactListToList, lookupContact )
 import UmbraVox.Chat.Groups
     ( createGroupWithContacts, inviteMember, rekeyGroup, removeMember )
 import UmbraVox.Identity.Pin
@@ -60,7 +60,8 @@ import UmbraVox.Identity.Pin
     , parseInvitationURI, shortFingerprint, toHex, verifyInvitation
     , deriveInvitationCapability, invitationURI, signInvitationWithRelays
     , InvRelay(..), invitationMaxRelays )
-import UmbraVox.Identity.Store (IdentityStore, StoredContact(..), identityStoreIdentity)
+import UmbraVox.Identity.Store
+    (ContactState(..), IdentityStore, StoredContact(..), identityStoreIdentity)
 import UmbraVox.Network.LiveRelay.Protocol (RelayEntry(..))
 import UmbraVox.Protocol.Group
     ( GroupId(..), groupStateEpoch, groupStateGroupId, groupStateRoster
@@ -624,9 +625,12 @@ trimSpaces = dropWhile (== ' ') . reverse . dropWhile (== ' ') . reverse
 -- | Add a pending contact from a signed invitation URI.
 --
 -- The invitation signature is verified before anything is stored; a bad
--- signature, malformed URI or key/fingerprint mismatch fails closed.  The
--- contact is stored pending: verification requires the separate
--- 'CmdVerifyContact' journey after an out-of-band fingerprint comparison.
+-- signature, malformed URI or key/fingerprint mismatch fails closed.  A new
+-- identity is stored pending (MVP-S04/S05: an invitation is no acceptance;
+-- the relationship needs a request and its acceptance).  An identity already
+-- stored is refreshed in place (finding WF-02: same keys, so its endpoints,
+-- capability and relays are updated; its state, verification, local name
+-- and card are kept), never duplicated or replaced.
 addContactFromInvitation :: AppState -> String -> IO ()
 addContactFromInvitation st raw = do
     mInv <- parseInvitationURI (trimSpaces raw)
@@ -650,12 +654,14 @@ addContactFromInvitation st raw = do
                                     , scEndpoints = invEndpoints inv
                                     , scCapability = invCapability inv
                                     , scRelays = invRelays inv
+                                    , scState = ContactPending
+                                    , scCardToken = BS.empty
                                     }
-                            r <- addPersistentContact (asConfig st) contact
+                            r <- mergePersistentContact (asConfig st) contact
                             case r of
                                 Right () ->
-                                    setStatus st ("Contact added (pending): "
-                                        ++ shortFingerprint fp)
+                                    setStatus st ("Invitation applied: " ++ shortFingerprint fp
+                                        ++ " (a new identity stays pending until a request is accepted)")
                                 Left e -> setStatus st ("Add contact failed: " ++ show e)
 
 -- | A relay entry as an invitation carries it.
@@ -734,6 +740,9 @@ verifyContactByFingerprint st raw =
             case lookupContact fp cl of
                 Nothing -> setStatus st
                     "No matching contact; add the invitation first"
+                Just c | contactState c /= ContactAccepted -> setStatus st
+                    ("Not verified: " ++ shortFingerprint fp
+                        ++ " is pending; only an accepted contact can be marked verified")
                 Just _ -> do
                     r <- markPersistentContactVerified (asConfig st) fp True
                     case r of

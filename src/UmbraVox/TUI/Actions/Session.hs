@@ -1,6 +1,7 @@
 -- SPDX-License-Identifier: Apache-2.0
 module UmbraVox.TUI.Actions.Session
-    ( addSession, addSessionFor, addRequestSession, sendRelayNotice, addLoopbackSession, recvLoopTUI
+    ( addSession, addSessionFor, addRequestSession, sendRelayNotice, sendAcceptNotice
+    , addLoopbackSession, recvLoopTUI
     , directDialAllowed, refuseDirectInPenumbra
     , withDirectDial, abortDirectDials, DirectDialAborted(..)
     , sendToSession, sendCurrentMessage
@@ -35,12 +36,16 @@ import UmbraVox.Network.TransportClass
     (AnyTransport, anyClose, anyInfo, anySend, anyRecv)
 import UmbraVox.Protocol.CBOR (encodeMessage)
 import UmbraVox.Protocol.ControlPayload
-    ( decodeRelayNotice, encodeRelayNotice, isControlPayload, isRelayNotice
-    , isSessionStart, sessionStartPayload )
+    ( decodeAcceptNotice, decodeRelayNotice, encodeAcceptNotice, encodeRelayNotice, isAcceptNotice
+    , isControlPayload, isRelayNotice, isSessionStart, sessionStartPayload )
+import UmbraVox.App.Startup (acceptPersistentContact)
 import UmbraVox.Crypto.Signal.DoubleRatchet (RatchetError(..), RatchetState(..))
-import UmbraVox.Identity.Pin (Fingerprint(..), InvRelay(..), invitationMaxRelays)
+import UmbraVox.Identity.Pin
+    (Fingerprint(..), InvRelay(..), deriveInvitationCapability, invitationMaxRelays)
+import UmbraVox.Crypto.SecureBytes (toByteString)
 import UmbraVox.Identity.Store
-    ( StoredContact(..), identityStoreContacts, identityStoreSetContactRelays )
+    ( ContactState(..), IdentityStore, StoredContact(..), identityStoreContacts, identityStoreSetContactRelays
+    , identityStoreIdentity, identityStoreSetContactCapability, lookupContact, storedAccepted )
 import UmbraVox.Network.LiveRelay.Protocol (RelayEntry(..))
 import UmbraVox.Protocol.UTF8 (encodeStringUtf8, decodeUtf8String)
 import UmbraVox.Storage.Anthony (saveMessage, saveConversation)
@@ -118,7 +123,7 @@ addSessionFor cfg t session peerName mFp = do
         r <- sendToSession sId si sessionStartPayload
             `catch` \(_ :: SomeException) -> pure SendUnavailable
         logEvent cfg "session.start.sent" [("session_id", show sid), ("result", sendResultLabel r)]
-    when (mFp /= Nothing) (sendRelayNotice cfg sid)
+    when (mFp /= Nothing) (sendRelayNotice cfg sid >> sendAcceptNotice cfg sid)
     pure sid
 
 -- | Register a contact request's session (owner decision 2026-12-18,
@@ -348,8 +353,9 @@ sendToSessionWith sId si msg = case siCrypto si of
                   _ -> pure SendUnavailable
 
 -- | Tell the contact of a pinned session which relays we wait at (our
--- configured relays; T04 item 5B).  Only to a verified contact; a
--- session without a recorded contact gets nothing.  Errors are logged.
+-- configured relays; T04 item 5B).  Only to an accepted contact (MVP-S06:
+-- accepted, verified or not); a session without a recorded contact gets
+-- nothing.  Errors are logged.
 sendRelayNotice :: AppConfig -> SessionId -> IO ()
 sendRelayNotice cfg sid = do
     peers <- readIORef (cfgSessionPeers cfg)
@@ -359,11 +365,11 @@ sendRelayNotice cfg sid = do
     case (Map.lookup sid peers, Map.lookup sid sessions, mStore) of
         (Just fpb, Just si, Just store) | maybe False (const True) (siTransport si) -> do
             contacts <- identityStoreContacts store
-            let verified = any (\c -> scVerified c && scFingerprint c == Fingerprint fpb) contacts
+            let accepted = any (\c -> storedAccepted c && scFingerprint c == Fingerprint fpb) contacts
                 inv = [ InvRelay (reHost e) (fromIntegral (rePort e)) (reKey e)
                       | e <- take invitationMaxRelays relays ]
             case encodeRelayNotice inv of
-                Just notice | verified -> do
+                Just notice | accepted -> do
                     sId <- localSenderId cfg
                     r <- sendOrQueue cfg sid sId si notice `catch` \(_ :: SomeException) -> pure SendUnavailable
                     logEvent cfg "relay.notice.sent"
@@ -383,7 +389,7 @@ receiveRelayNotice cfg sid payload = do
     case (Map.lookup sid peers, mStore, decodeRelayNotice payload) of
         (Just fpb, Just store, Just relays) -> do
             contacts <- identityStoreContacts store
-            if any (\c -> scVerified c && scFingerprint c == Fingerprint fpb) contacts
+            if any (\c -> storedAccepted c && scFingerprint c == Fingerprint fpb) contacts
                 then do
                     r <- identityStoreSetContactRelays store (Fingerprint fpb) relays
                     modifyIORef' (cfgContactRelays cfg) (Map.insert fpb
@@ -391,9 +397,77 @@ receiveRelayNotice cfg sid payload = do
                     logEvent cfg "relay.notice.received"
                         [("session_id", show sid), ("relays", show (length relays))
                         , ("saved", either show (const "yes") r)]
-                else logEvent cfg "relay.notice.refused" [("reason", "contact not verified")]
+                else logEvent cfg "relay.notice.refused" [("reason", "contact not accepted")]
         (_, _, Nothing) -> logEvent cfg "relay.notice.refused" [("reason", "malformed")]
         _ -> logEvent cfg "relay.notice.refused" [("reason", "no pinned contact")]
+
+-- | Tell the contact of a pinned session that we have accepted it (MVP-S04;
+-- 'UmbraVox.Protocol.ControlPayload.acceptNoticePayload').  Sent only in a
+-- session pinned to an accepted contact: at every session start (so an
+-- acceptance interrupted before the peer heard of it is reconciled at the
+-- next session with the exact peer) and when the user accepts a request.
+sendAcceptNotice :: AppConfig -> SessionId -> IO ()
+sendAcceptNotice cfg sid = do
+    peers <- readIORef (cfgSessionPeers cfg)
+    sessions <- readIORef (cfgSessions cfg)
+    mStore <- readIORef (cfgIdentityStore cfg)
+    case (Map.lookup sid peers, Map.lookup sid sessions, mStore) of
+        (Just fpb, Just si, Just store) | isJust (siTransport si) -> do
+            contacts <- identityStoreContacts store
+            secret <- toByteString (ikEd25519Secret (identityStoreIdentity store))
+            issued <- deriveInvitationCapability secret (Fingerprint fpb)
+            case (lookupContact (Fingerprint fpb) contacts, encodeAcceptNotice issued) of
+                (Just c, Just notice) | storedAccepted c -> do
+                    sId <- localSenderId cfg
+                    r <- sendOrQueue cfg sid sId si notice
+                        `catch` \(_ :: SomeException) -> pure SendUnavailable
+                    logEvent cfg "relationship.accept.sent"
+                        [("session_id", show sid), ("result", sendResultLabel r)]
+                _ -> pure ()
+        _ -> pure ()
+
+-- | The peer of this session accepted us.  Our row for that exact pinned
+-- identity becomes accepted only when it is pending, and only on a session
+-- we dialed: our own consent is the request we sent.  A pinned session
+-- with a pending row is always one we dialed (the listener admits only
+-- accepted contacts, WF-04), and an inbound request is not pinned until
+-- we accept it; a notice on a session that is still a request
+-- ('cfgRequests') is refused explicitly as well.  A session with no
+-- pinned identity, or whose identity is not stored or is blocked, changes
+-- nothing; an accepted row stays as it is (idempotent).
+receiveAcceptNotice :: AppConfig -> SessionId -> IORef [String] -> BS.ByteString -> IO ()
+receiveAcceptNotice cfg sid histRef payload = do
+    peers <- readIORef (cfgSessionPeers cfg)
+    mStore <- readIORef (cfgIdentityStore cfg)
+    isRequest <- Map.member sid <$> readIORef (cfgRequests cfg)
+    case (Map.lookup sid peers, mStore, decodeAcceptNotice payload) of
+        (_, _, Nothing) -> logEvent cfg "relationship.accept.refused" [("reason", "malformed")]
+        _ | isRequest -> logEvent cfg "relationship.accept.refused" [("reason", "request session")]
+        (Just fpb, Just store, Just cap) -> do
+            contacts <- identityStoreContacts store
+            case lookupContact (Fingerprint fpb) contacts of
+                Just c | scState c == ContactPending -> do
+                    r <- acceptPersistentContact cfg c
+                    logEvent cfg "relationship.accept.received"
+                        [("session_id", show sid), ("saved", either show (const "yes") r)]
+                    case r of
+                        Right () -> do
+                            keepCapability cfg store sid (Fingerprint fpb) cap
+                            modifyIORef' histRef ("  [Your request was accepted: you are now contacts (UNVERIFIED until you compare fingerprints)]" :)
+                            sendAcceptNotice cfg sid
+                        Left _ -> pure ()
+                Just c | scCapability c /= cap -> keepCapability cfg store sid (Fingerprint fpb) cap
+                Just _ -> pure ()
+                Nothing -> logEvent cfg "relationship.accept.refused" [("reason", "not stored")]
+        _ -> logEvent cfg "relationship.accept.refused" [("reason", "no pinned contact")]
+
+-- | Keep the capability an accepted contact issued us (MVP-S05: the
+-- reciprocal discovery credential, exchanged only after both accepted).
+keepCapability :: AppConfig -> IdentityStore -> SessionId -> Fingerprint -> BS.ByteString -> IO ()
+keepCapability cfg store sid fp cap = do
+    r <- identityStoreSetContactCapability store fp cap
+    logEvent cfg "relationship.capability.received"
+        [("session_id", show sid), ("saved", either show (const "yes") r)]
 
 -- | Derive the 32-byte sender identity hash from the local identity key.
 -- Returns all-zero bytes when no identity is loaded (loopback / test).
@@ -513,6 +587,8 @@ recvLoopTUI cfg sid peerName t ref lock histRef = go `catch` handler where
                     Just plaintext | isControlPayload plaintext -> do
                         if isRelayNotice plaintext
                             then receiveRelayNotice cfg sid plaintext
+                            else if isAcceptNotice plaintext
+                            then receiveAcceptNotice cfg sid histRef plaintext
                             else unless (isSessionStart plaintext) $
                                 logEvent cfg "session.control.unknown" [("session_id", show sid)]
                         flushPending cfg sid

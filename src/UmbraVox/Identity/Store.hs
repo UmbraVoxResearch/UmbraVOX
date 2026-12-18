@@ -42,8 +42,26 @@
 -- body is a version 5 body followed by the blocked list, @count(2,
 -- big-endian)@ then per entry @Ed25519 public(32) || X25519 public(32)@,
 -- at most 'storeMaxBlocked', no X25519 key twice, and the contact-card
--- token, @len(1) || token@ with len 0 or 16.  Every save writes version 7;
--- versions 1 to 6 still open (no blocked keys, no card token).
+-- token, @len(1) || token@ with len 0 or 16.  Versions 1 to 6 still open
+-- (no blocked keys, no card token).
+-- 8 (owner decisions MVP-S04/S06, 2026-12-18; UVS-02, findings WF-01 to
+-- WF-04): laid out as version 7, except that each contact's status byte is
+-- a flag set (bit 0 verified, bit 1 accepted; 0 pending, 2 accepted, 3
+-- accepted and verified; anything else, including verified-but-pending, is
+-- malformed) and each contact ends with @len(1) || card token@ (len 0 or
+-- 16): the card a pending contact was imported from, so a request can be
+-- sent again.  Every save writes version 8, so a binary that predates the
+-- relationship state cannot open the store and read a pending contact as
+-- trusted (COMPAT-01: no downgrade writes).
+-- Migration (FINISH-PRODUCTION-MVP.md section 8): a contact of version 7 or
+-- older that is verified becomes accepted and verified (verification was
+-- only ever done on a mutual invitation or an explicitly accepted
+-- relationship); every other contact becomes pending, never accepted, so a
+-- card import, a typed-address first use or a legacy Glare stranger is not
+-- promoted by an upgrade.  The user re-sends or re-accepts the request.
+-- Every capability of an older store is dropped ('migratedCapability'):
+-- nothing is published or parked under a legacy capability until the two
+-- sides exchange fresh ones after acceptance.
 --
 -- == Key derivation
 --
@@ -65,6 +83,8 @@
 module UmbraVox.Identity.Store
     ( -- * Types
       StoredContact(..)
+    , ContactState(..)
+    , storedAccepted
     , BlockedKey(..)
     , IdentityStore
     , StoreError(..)
@@ -77,12 +97,17 @@ module UmbraVox.Identity.Store
     , identityStoreIdentity
     , identityStoreFingerprint
     , identityStoreContacts
+    , identityStoreAcceptedContacts
     , identityStorePath
       -- * Contact management
     , identityStoreAddContact
     , identityStoreRemoveContact
     , identityStoreMarkVerified
+    , identityStoreAcceptContact
+    , identityStoreAddPending
+    , identityStoreMergeContact
     , identityStoreSetContactRelays
+    , identityStoreSetContactCapability
     , lookupContact
       -- * Identity binding
     , identityStoreVerifyIdentity
@@ -115,6 +140,7 @@ module UmbraVox.Identity.Store
     , decodeStorePayloadFull
     , padStorePayload
     , encodeStorePayloadV7
+    , encodeStorePayloadV8
     , decodeStorePayloadV7
     , storePadBlock
     , deriveStoreKey
@@ -127,6 +153,7 @@ import qualified Data.ByteString.Char8 as C8
 import Data.Char (isAsciiLower, isDigit)
 import Control.Concurrent.MVar (MVar, newMVar, withMVar)
 import Data.IORef (IORef, newIORef, readIORef, writeIORef)
+import UmbraVox.Identity.Relationship (ContactState(..))
 import qualified Data.Map.Strict as Map
 import Data.Word (Word8, Word16)
 import System.Directory
@@ -174,6 +201,10 @@ data StoreError
       -- ^ Contact failed validation.
     | StoreDuplicateContact
       -- ^ Contact fingerprint already present.
+    | StoreBlockedContact
+      -- ^ The identity is on the blocked list.
+    | StoreNotAccepted
+      -- ^ The contact is pending: not an accepted relationship.
     deriving stock (Eq, Show)
 
 ------------------------------------------------------------------------
@@ -195,7 +226,20 @@ data StoredContact = StoredContact
     , scRelays        :: ![InvRelay]
       -- ^ Relays this contact waits at for us (from its invitation or a
       -- session message; T04 item 5B); at most 'invitationMaxRelays'.
+    , scState         :: !ContactState
+      -- ^ The relationship (MVP-S04): only an accepted contact may chat,
+      -- knock, publish or look up presence, park at a relay or be accepted
+      -- inbound.  Verification ('scVerified') is a separate flag and only
+      -- an accepted contact can carry it.
+    , scCardToken     :: !ByteString
+      -- ^ The card token of the card a pending contact came from (16
+      -- bytes), so the request can be sent again; empty otherwise.
     } deriving stock (Eq, Show)
+
+-- | Whether a stored contact is an accepted relationship: the one test
+-- every authorization point uses (UVS-04).
+storedAccepted :: StoredContact -> Bool
+storedAccepted c = scState c == ContactAccepted
 
 -- | A blocked identity: its two public keys (the fingerprint follows from
 -- them).  A blocked key is refused before the PQXDH computation.
@@ -303,6 +347,11 @@ unpadBody bs
 -- token.
 blockedPayloadVersion :: Word8
 blockedPayloadVersion = 7
+
+-- | Version 8: version 7 with the relationship state and card token per
+-- contact (see the module header).
+relationshipPayloadVersion :: Word8
+relationshipPayloadVersion = 8
 
 -- | Maximum number of blocked identities.
 storeMaxBlocked :: Int
@@ -439,12 +488,19 @@ encodeStorePayloadWith identity contacts mDHT = encodeStorePayloadFull identity 
 encodeStorePayloadFull
     :: IdentityKey -> [StoredContact] -> Maybe ByteString -> Map.Map String ByteString
     -> IO (Maybe ByteString)
-encodeStorePayloadFull identity contacts mDHT settings
+encodeStorePayloadFull = encodeStorePayloadAs payloadVersion
+
+-- | 'encodeStorePayloadFull' with the contacts laid out as @layout@ (5 or
+-- 8); the version byte is always 5 (the caller pads it as 7 or 8).
+encodeStorePayloadAs
+    :: Word8 -> IdentityKey -> [StoredContact] -> Maybe ByteString -> Map.Map String ByteString
+    -> IO (Maybe ByteString)
+encodeStorePayloadAs layout identity contacts mDHT settings
     | not (settingsValid settings) = pure Nothing
     | length contacts > storeMaxContacts = pure Nothing
     | maybe False ((/= dhtSecretLen) . BS.length) mDHT = pure Nothing
     | otherwise = do
-        econtacts <- traverse encodeContact contacts
+        econtacts <- traverse (encodeContact layout) contacts
         edSecret <- toByteString (ikEd25519Secret identity)
         xSecret <- toByteString (ikX25519Secret identity)
         pure $ case sequence econtacts of
@@ -469,14 +525,29 @@ encodeStorePayloadFull identity contacts mDHT settings
 encodeStorePayloadV7
     :: IdentityKey -> [StoredContact] -> Maybe ByteString -> Map.Map String ByteString
     -> [BlockedKey] -> ByteString -> IO (Maybe ByteString)
-encodeStorePayloadV7 identity contacts mDHT settings blocked token
+encodeStorePayloadV7 = encodeExtrasPayload blockedPayloadVersion payloadVersion
+
+-- | The payload every save writes (version 8, padded): version 7 with the
+-- relationship state and card token of each contact.
+encodeStorePayloadV8
+    :: IdentityKey -> [StoredContact] -> Maybe ByteString -> Map.Map String ByteString
+    -> [BlockedKey] -> ByteString -> IO (Maybe ByteString)
+encodeStorePayloadV8 = encodeExtrasPayload relationshipPayloadVersion relationshipPayloadVersion
+
+encodeExtrasPayload
+    :: Word8 -> Word8 -> IdentityKey -> [StoredContact] -> Maybe ByteString
+    -> Map.Map String ByteString -> [BlockedKey] -> ByteString -> IO (Maybe ByteString)
+encodeExtrasPayload version layout identity contacts mDHT settings blocked token
     | not (extrasValid (blocked, token)) = pure Nothing
     | otherwise = do
-        mv5 <- encodeStorePayloadFull identity contacts mDHT settings
-        pure (mv5 >>= \v5 -> padBody blockedPayloadVersion (BS.drop 1 v5 <> encodeExtras (blocked, token)))
+        mv5 <- encodeStorePayloadAs layout identity contacts mDHT settings
+        pure (mv5 >>= \v5 -> padBody version (BS.drop 1 v5 <> encodeExtras (blocked, token)))
 
-encodeContact :: StoredContact -> IO (Maybe ByteString)
-encodeContact c = do
+-- | One contact, laid out as @layout@: before version 8 the status byte is
+-- the verified flag alone and there is no card token (the relationship
+-- state is lost: only tests write the old layouts).
+encodeContact :: Word8 -> StoredContact -> IO (Maybe ByteString)
+encodeContact layout c = do
     eeps <- traverse (pure . encodeEndpoint) (scEndpoints c)
     let relayPart = if null (scRelays c) then Just (BS.singleton 0) else encodeInvRelays (scRelays c)
     pure $ case (sequence eeps, relayPart) of
@@ -486,6 +557,7 @@ encodeContact c = do
             Just n | sanitizeDisplayName n /= Just n -> Nothing
             _ | not (BS.null (scCapability c)
                      || BS.length (scCapability c) == capabilityLen) -> Nothing
+            _ | not (contactFlagsValid c) || not (cardTokenValid (scCardToken c)) -> Nothing
             _ -> Just $
                 let Fingerprint fp = scFingerprint c
                     namePart = case scName c of
@@ -496,12 +568,42 @@ encodeContact c = do
                     <> scEd25519Public c
                     <> scX25519Public c
                     <> namePart
-                    <> BS.singleton (if scVerified c then 1 else 0)
+                    <> BS.singleton (statusByte layout c)
                     <> BS.singleton (fromIntegral (length (scEndpoints c)))
                     <> BS.concat eps
                     <> BS.singleton (fromIntegral (BS.length (scCapability c)))
                     <> scCapability c
                     <> relayBytes
+                    <> (if layout >= relationshipPayloadVersion
+                            then BS.singleton (fromIntegral (BS.length (scCardToken c))) <> scCardToken c
+                            else BS.empty)
+
+-- | The status byte: from version 8 bit 0 verified and bit 1 accepted;
+-- before it the verified flag alone.
+statusByte :: Word8 -> StoredContact -> Word8
+statusByte layout c
+    | layout >= relationshipPayloadVersion =
+        (if scVerified c then 1 else 0) + (if storedAccepted c then 2 else 0)
+    | otherwise = if scVerified c then 1 else 0
+
+-- | The status byte read as (state, verified), with the migration of the
+-- layouts before version 8 (module header); 'Nothing' when malformed.
+decodeStatus :: Word8 -> Word8 -> Maybe (ContactState, Bool)
+decodeStatus layout b
+    | layout >= relationshipPayloadVersion = case b of
+        0 -> Just (ContactPending, False)
+        2 -> Just (ContactAccepted, False)
+        3 -> Just (ContactAccepted, True)
+        _ -> Nothing
+    | b == 1 = Just (ContactAccepted, True)
+    | otherwise = Just (ContactPending, False)
+
+-- | Only an accepted contact can be verified.
+contactFlagsValid :: StoredContact -> Bool
+contactFlagsValid c = storedAccepted c || not (scVerified c)
+
+cardTokenValid :: ByteString -> Bool
+cardTokenValid t = BS.null t || BS.length t == cardTokenLen
 
 encodeEndpoint :: InvEndpoint -> Maybe ByteString
 encodeEndpoint (InvEndpoint host port)
@@ -537,6 +639,8 @@ decodeStorePayloadV7 bs
     | BS.null bs = pure Nothing
     | BS.head bs == paddedPayloadVersion = maybe (pure Nothing) (decodeLayout payloadVersion) (unpadBody bs)
     | BS.head bs == blockedPayloadVersion = maybe (pure Nothing) (decodeLayout blockedPayloadVersion) (unpadBody bs)
+    | BS.head bs == relationshipPayloadVersion =
+        maybe (pure Nothing) (decodeLayout relationshipPayloadVersion) (unpadBody bs)
     | BS.head bs `notElem` [ payloadVersion, relayPayloadVersion, dhtPayloadVersion
                            , capabilityPayloadVersion, legacyPayloadVersion ] = pure Nothing
     | otherwise = decodeLayout (BS.head bs) (BS.drop 1 bs)
@@ -590,7 +694,7 @@ decodeTail version rest
             then if BS.null afterDHT then Just (mDHT, Map.empty, noExtras) else Nothing
             else do
                 (settings, afterSettings) <- decodeSettingsRest afterDHT
-                extras <- if version == blockedPayloadVersion
+                extras <- if version >= blockedPayloadVersion
                     then decodeExtras afterSettings
                     else if BS.null afterSettings then Just noExtras else Nothing
                 Just (mDHT, settings, extras)
@@ -665,8 +769,8 @@ decodeContacts version n bs
                 if BS.length afterName < 2
                     then Nothing
                     else do
-                        let verified = BS.index afterName 0 == 1
-                            epCount = fromIntegral (BS.index afterName 1) :: Int
+                        (state, verified) <- decodeStatus version (BS.index afterName 0)
+                        let epCount = fromIntegral (BS.index afterName 1) :: Int
                         if epCount > endpointMaxCount
                             then Nothing
                             else do
@@ -675,7 +779,8 @@ decodeContacts version n bs
                                 (relays, afterRelays) <- if version >= relayPayloadVersion
                                     then parseInvRelays afterCap
                                     else Just ([], afterCap)
-                                (more, remaining) <- decodeContacts version (n - 1) afterRelays
+                                (token, afterToken) <- decodeCardToken version afterRelays
+                                (more, remaining) <- decodeContacts version (n - 1) afterToken
                                 Just (StoredContact
                                     { scFingerprint = fp
                                     , scEd25519Public = edPub
@@ -683,9 +788,35 @@ decodeContacts version n bs
                                     , scName = name
                                     , scVerified = verified
                                     , scEndpoints = eps
-                                    , scCapability = capability
+                                    , scCapability = migratedCapability version capability
                                     , scRelays = relays
+                                    , scState = state
+                                    , scCardToken = token
                                     } : more, remaining)
+
+-- | A capability read from a store older than version 8 is dropped
+-- (FINISH-PRODUCTION-MVP.md section 8: "do not publish or park based
+-- solely on old cap"): it was set one-sidedly by an invitation import,
+-- before any mutual acceptance.  The capability of an accepted contact is
+-- exchanged again by the acceptance notice at the next session with it;
+-- until then it is reached by its addresses (the knock with the empty salt
+-- still names it).
+migratedCapability :: Word8 -> ByteString -> ByteString
+migratedCapability version cap
+    | version < relationshipPayloadVersion = BS.empty
+    | otherwise = cap
+
+-- | A contact's card token: from version 8 @len(1) || token@ (len 0 or
+-- 'cardTokenLen'); none before.
+decodeCardToken :: Word8 -> ByteString -> Maybe (ByteString, ByteString)
+decodeCardToken version bs
+    | version < relationshipPayloadVersion = Just (BS.empty, bs)
+    | otherwise = do
+        (l, rest) <- BS.uncons bs
+        let len = fromIntegral l :: Int
+        if (len /= 0 && len /= cardTokenLen) || BS.length rest < len
+            then Nothing
+            else Just (BS.take len rest, BS.drop len rest)
 
 -- | Decode the per-contact capability.  Version 1 payloads carry none;
 -- | version 2 carries @capLen(1) || capability@ with capLen 0 or 32.
@@ -837,6 +968,11 @@ identityStoreFingerprint store =
 identityStoreContacts :: IdentityStore -> IO [StoredContact]
 identityStoreContacts store = readIORef (isContacts store)
 
+-- | The accepted contacts only: what every authorization point reads
+-- (knock entries, inbound acceptance, presence, relay parking, chat).
+identityStoreAcceptedContacts :: IdentityStore -> IO [StoredContact]
+identityStoreAcceptedContacts store = filter storedAccepted <$> readIORef (isContacts store)
+
 -- | Store path (public metadata only).
 identityStorePath :: IdentityStore -> FilePath
 identityStorePath = isPath
@@ -894,10 +1030,25 @@ identityStoreIsBlocked store x = any ((== x) . bkX25519Public) <$> identityStore
 
 -- | Block an identity and save; blocking a blocked key changes nothing.
 -- Refused when a key is not 32 bytes or 'storeMaxBlocked' are blocked.
+--
+-- Blocking also removes any stored contact with that X25519 key, pending
+-- or accepted, in the same write (MVP-S04: a block revokes the local
+-- relationship, its capability and relays; re-adding needs an unblock and
+-- a fresh request).
 identityStoreBlock :: IdentityStore -> BlockedKey -> IO (Either StoreError ())
-identityStoreBlock store b = changeAndWrite store (isExtras store) $ \(blocked, token) ->
+identityStoreBlock store b = withMVar (isLock store) $ \() -> do
+    oldExtras@(blocked, token) <- readIORef (isExtras store)
+    oldContacts <- readIORef (isContacts store)
     let new = if any ((== bkX25519Public b) . bkX25519Public) blocked then blocked else blocked ++ [b]
-    in if extrasValid (new, token) then Right (new, token) else Left (StoreInvalidContact "cannot block this key")
+    if not (extrasValid (new, token))
+        then pure (Left (StoreInvalidContact "cannot block this key"))
+        else do
+            writeIORef (isExtras store) (new, token)
+            writeIORef (isContacts store) (filter ((/= bkX25519Public b) . scX25519Public) oldContacts)
+            r <- writeStore store
+            case r of
+                Left _ -> writeIORef (isExtras store) oldExtras >> writeIORef (isContacts store) oldContacts >> pure r
+                Right () -> pure r
 
 -- | Remove an X25519 key from the blocked list and save.
 identityStoreUnblock :: IdentityStore -> ByteString -> IO (Either StoreError ())
@@ -935,18 +1086,99 @@ changeAndWrite store ref f = withMVar (isLock store) $ \() -> do
 -- Contact management
 ------------------------------------------------------------------------
 
--- | Validate and add a contact.  Duplicate fingerprints are rejected.
+-- | Validate and add a contact.  Duplicate fingerprints are rejected, and
+-- so is a blocked identity (unblock first).
 identityStoreAddContact :: IdentityStore -> StoredContact -> IO (Either StoreError ())
 identityStoreAddContact store contact = do
     v <- validateContact contact
+    blocked <- identityStoreIsBlocked store (scX25519Public contact)
     case v of
         Left e -> pure (Left e)
+        Right () | blocked -> pure (Left StoreBlockedContact)
         Right () -> changeAndWrite store (isContacts store) $ \contacts ->
             if any ((== scFingerprint contact) . scFingerprint) contacts
                 then Left StoreDuplicateContact
                 else if length contacts >= storeMaxContacts
                     then Left StoreTooLarge
                     else Right (contact : contacts)
+
+-- | Add a pending contact (a card, an invitation, the first use of a typed
+-- address).  An identity already stored is left exactly as it is (never
+-- demoted, renamed or un-verified): 'StoreDuplicateContact'.
+identityStoreAddPending :: IdentityStore -> StoredContact -> IO (Either StoreError ())
+identityStoreAddPending store c =
+    identityStoreAddContact store c { scState = ContactPending, scVerified = False }
+
+-- | Accept a relationship (MVP-S04): both sides consented.  A pending row
+-- of the same identity becomes accepted, keeping its local name, endpoints
+-- and relays and dropping its card token; a new identity is added
+-- accepted and unverified.  The fingerprint is a hash of both keys, so the
+-- same fingerprint is the same key pair: a different key at the same name
+-- or address is another identity and never replaces this one.  A blocked
+-- identity is refused, checked under the store lock.
+identityStoreAcceptContact :: IdentityStore -> StoredContact -> IO (Either StoreError ())
+identityStoreAcceptContact store c0 = do
+    let c = c0 { scState = ContactAccepted, scVerified = False, scCardToken = BS.empty }
+    v <- validateContact c
+    case v of
+        Left e -> pure (Left e)
+        Right () -> withMVar (isLock store) $ \() -> do
+            (blocked, _) <- readIORef (isExtras store)
+            old <- readIORef (isContacts store)
+            case acceptInto blocked c old of
+                Left e -> pure (Left e)
+                Right new -> replaceContacts store old new
+
+acceptInto :: [BlockedKey] -> StoredContact -> [StoredContact] -> Either StoreError [StoredContact]
+acceptInto blocked c contacts
+    | any ((== scX25519Public c) . bkX25519Public) blocked = Left StoreBlockedContact
+    | otherwise = case lookupContact (scFingerprint c) contacts of
+        Just old -> Right (map (\x -> if scFingerprint x == scFingerprint c then promote old else x) contacts)
+        Nothing
+            | length contacts >= storeMaxContacts -> Left StoreTooLarge
+            | otherwise -> Right (c : contacts)
+  where
+    promote old = old { scState = ContactAccepted, scCardToken = BS.empty
+                      , scName = maybe (scName c) Just (scName old)
+                      , scEndpoints = if null (scEndpoints old) then scEndpoints c else scEndpoints old }
+
+-- | Same-key refresh (finding WF-02): an authenticated source (a signed
+-- invitation) for an identity already stored refreshes its endpoints,
+-- capability and relays; the state, verification, local name and card
+-- token are never changed by it.  A new identity is added pending.
+identityStoreMergeContact :: IdentityStore -> StoredContact -> IO (Either StoreError ())
+identityStoreMergeContact store c0 = do
+    let c = c0 { scState = ContactPending, scVerified = False }
+    v <- validateContact c
+    case v of
+        Left e -> pure (Left e)
+        Right () -> withMVar (isLock store) $ \() -> do
+            (blocked, _) <- readIORef (isExtras store)
+            old <- readIORef (isContacts store)
+            if any ((== scX25519Public c) . bkX25519Public) blocked
+                then pure (Left StoreBlockedContact)
+                else case lookupContact (scFingerprint c) old of
+                    Just _ -> replaceContacts store old (map (refresh c) old)
+                    Nothing
+                        | length old >= storeMaxContacts -> pure (Left StoreTooLarge)
+                        | otherwise -> replaceContacts store old (c : old)
+  where
+    refresh new x
+        | scFingerprint x /= scFingerprint new = x
+        | otherwise = x { scEndpoints = scEndpoints new
+                        , scCapability = if BS.null (scCapability new) then scCapability x else scCapability new
+                        , scRelays = if null (scRelays new) then scRelays x else scRelays new
+                        , scName = maybe (scName new) Just (scName x) }
+
+-- | Under the store lock: write a new contact list, putting the old one
+-- back if the write fails.
+replaceContacts :: IdentityStore -> [StoredContact] -> [StoredContact] -> IO (Either StoreError ())
+replaceContacts store old new = do
+    writeIORef (isContacts store) new
+    r <- writeStore store
+    case r of
+        Left _ -> writeIORef (isContacts store) old >> pure r
+        Right () -> pure r
 
 -- | Remove a contact by fingerprint.
 identityStoreRemoveContact :: IdentityStore -> Fingerprint -> IO (Either StoreError ())
@@ -974,12 +1206,28 @@ identityStoreSetContactRelays store fp relays = do
                         Just _ -> Right (map (\x -> if scFingerprint x == fp then x { scRelays = relays } else x)
                                              contacts)
 
--- | Mark a contact verified or unverified.
+-- | Keep the presence capability an accepted contact issued us (MVP-S05;
+-- the acceptance notice of a session pinned to it).  Refused for a pending
+-- or unknown contact and for a capability that is not 32 bytes.
+identityStoreSetContactCapability :: IdentityStore -> Fingerprint -> ByteString -> IO (Either StoreError ())
+identityStoreSetContactCapability store fp cap
+    | BS.length cap /= capabilityLen = pure (Left (StoreInvalidContact "capability must be 32 bytes"))
+    | otherwise = changeAndWrite store (isContacts store) $ \contacts ->
+        case lookupContact fp contacts of
+            Nothing -> Left (StoreInvalidContact "contact not found")
+            Just c | not (storedAccepted c) -> Left StoreNotAccepted
+            Just _ -> Right (map (\x -> if scFingerprint x == fp then x { scCapability = cap } else x) contacts)
+
+-- | Mark a contact verified or unverified.  Only an accepted contact can
+-- be verified (MVP-S06: verification is independent of, and never implies,
+-- acceptance); removing the mark is always allowed.
 identityStoreMarkVerified :: IdentityStore -> Fingerprint -> Bool -> IO (Either StoreError ())
 identityStoreMarkVerified store fp verified = changeAndWrite store (isContacts store) $ \contacts ->
     case lookupContact fp contacts of
         Nothing -> Left (StoreInvalidContact "contact not found")
-        Just c -> Right (c { scVerified = verified } : filter ((/= fp) . scFingerprint) contacts)
+        Just c
+            | verified && not (storedAccepted c) -> Left StoreNotAccepted
+            | otherwise -> Right (c { scVerified = verified } : filter ((/= fp) . scFingerprint) contacts)
 
 lookupContact :: Fingerprint -> [StoredContact] -> Maybe StoredContact
 lookupContact fp = foldr (\c acc -> if scFingerprint c == fp then Just c else acc) Nothing
@@ -1022,6 +1270,10 @@ validateContact c
         pure (Left (StoreInvalidContact "capability must be 32 bytes"))
     | length (scRelays c) > invitationMaxRelays =
         pure (Left (StoreInvalidContact "too many relays"))
+    | not (contactFlagsValid c) =
+        pure (Left (StoreInvalidContact "only an accepted contact can be verified"))
+    | not (cardTokenValid (scCardToken c)) =
+        pure (Left (StoreInvalidContact "card token must be 16 bytes"))
     | not (null (scRelays c)) && encodeInvRelays (scRelays c) == Nothing =
         pure (Left (StoreInvalidContact "invalid relay"))
     | otherwise = do
@@ -1059,7 +1311,7 @@ writeStore store = do
     mDHT <- readIORef (isDHTSecret store)
     settings <- readIORef (isSettings store)
     (blocked, token) <- readIORef (isExtras store)
-    mpayload <- encodeStorePayloadV7 (isIdentity store) contacts mDHT settings blocked token
+    mpayload <- encodeStorePayloadV8 (isIdentity store) contacts mDHT settings blocked token
     case mpayload of
         Nothing -> pure (Left StoreTooLarge)
         Just payload

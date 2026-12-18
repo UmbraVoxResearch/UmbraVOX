@@ -1,3 +1,28 @@
+Relationship state and dist/ packages (2026-12-18; UNRELEASED)
+- Owner decisions MVP-S04/S05/S06 and MVP-BUILD-01. Contacts are pending
+  or accepted; verification stays separate and needs an accepted contact.
+  Only accepted contacts knock, are accepted inbound, publish or look up
+  presence, park at relays or get relay notices. Glare no longer accepts
+  strangers: they are requests. Accepting a request sends an acceptance
+  notice (new control payload UVRA, pending T01/T03 review) that makes the
+  peer's pending row accepted and exchanges presence capabilities.
+- Add contact with a card stores it pending with its card token and sends
+  nothing; connecting to it sends the card request (finding WF-01). An
+  invitation for a known identity refreshes its addresses, capability and
+  relays only (WF-02). A pending row with a capability publishes nothing
+  (WF-03) and is refused inbound like a stranger (WF-04). Blocking removes
+  the contact.
+- Identity store payload version 8 (relationship flags, card token);
+  versions 1-7 migrate: verified contacts accepted, others pending; a
+  capability stored by an older version is dropped (plan section 8: do not
+  publish or park on an old capability alone) and is re-issued by the
+  acceptance notice on the next session.
+- ./uv build writes dist/: the strict-profile Linux x86-64 package,
+  smoke-tested from its extracted archive, with BUILD-MANIFEST.json and
+  SHA256SUMS; a failed build writes no dist/. ./uv check dist verifies it.
+  Packages are unsigned development builds, never published by a build.
+- umbravox --version prints version, profile and build.
+
 Node exchange in the DHT (2026-12-18; UNRELEASED)
 - DHT nodes exchange a random sample of up to 16 dialable nodes
   (SampleNodes, NODE-EXCHANGE.md section 3): once per requester per

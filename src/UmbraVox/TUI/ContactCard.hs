@@ -19,13 +19,13 @@ import UmbraVox.App.RuntimeLog (logEvent)
 import UmbraVox.Crypto.Random (randomBytes)
 import UmbraVox.Crypto.SecureBytes (toByteString)
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
-import UmbraVox.App.Startup (addPersistentContact)
+import UmbraVox.App.Startup (addPendingContact)
 import UmbraVox.Identity.Card
     ( ContactCard(..), cardFingerprint, cardMaxEndpoints, contactCardURI, parseContactCardURI
     , signContactCard )
 import UmbraVox.Identity.Pin (Fingerprint, shortFingerprint)
 import UmbraVox.Identity.Store
-    ( IdentityStore, StoredContact(..), cardTokenLen, identityStoreCardToken, identityStoreIdentity
+    ( ContactState(..), IdentityStore, StoredContact(..), cardTokenLen, identityStoreCardToken, identityStoreIdentity
     , identityStoreSetCardToken )
 import UmbraVox.TUI.RuntimeEvent (RuntimeEvent(..), applyRuntimeEvents)
 import UmbraVox.TUI.Types
@@ -92,27 +92,29 @@ contactCardURIFor st store renew = do
         (_, Nothing) -> Left "The contact card could not be made"
         (_, Just uri) -> Right (uri, length endpoints)
 
--- | The UNVERIFIED contact a card gives: its keys, name and addresses.
+-- | The pending contact a card gives: its keys, name, addresses and the
+-- card's token (so the request can be sent again, finding WF-01).  Pending
+-- until the peer accepts our request: no chat, knock, presence or relay.
 cardStoredContact :: ContactCard -> Fingerprint -> StoredContact
 cardStoredContact card fp = StoredContact
     { scFingerprint = fp, scEd25519Public = ccEd25519Public card, scX25519Public = ccX25519Public card
     , scName = ccName card, scVerified = False, scEndpoints = ccEndpoints card
-    , scCapability = BS.empty, scRelays = [] }
+    , scCapability = BS.empty, scRelays = [], scState = ContactPending, scCardToken = ccToken card }
 
--- | Add contact with a card (CONTACT-CARD.md step 2): the card's identity
--- is stored pending (UNVERIFIED), pinned from now on.  A stored contact
--- keeps no card token, so a request is sent by connecting with the card
--- itself (New connection, 2).
+-- | Add contact with a card: the card's identity is stored pending, pinned
+-- from now on, with the card's token.  Importing never connects (no
+-- automatic network request on import, UAT-04); connecting to the pending
+-- contact sends the request with the card's knock.
 addContactFromCard :: AppState -> String -> IO ()
 addContactFromCard st raw = do
     mCard <- parseContactCardURI raw
     mfp <- maybe (pure Nothing) cardFingerprint mCard
     case (mCard, mfp) of
         (Just card, Just fp) -> do
-            r <- addPersistentContact (asConfig st) (cardStoredContact card fp)
+            r <- addPendingContact (asConfig st) (cardStoredContact card fp)
             status st $ either (\e -> "Add contact failed: " ++ show e)
-                (const ("Contact added from a card (pending, UNVERIFIED): " ++ shortFingerprint fp
-                        ++ "; to send a request, connect with the card (New connection, 2)")) r
+                (const ("Contact added from a card (pending until accepted): " ++ shortFingerprint fp
+                        ++ "; connect to it to send your request")) r
         _ -> status st "Not a valid contact card (umbravox://card#...)"
 
 status :: AppState -> String -> IO ()

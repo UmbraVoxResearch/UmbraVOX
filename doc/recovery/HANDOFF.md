@@ -53,7 +53,49 @@ NODE-EXCHANGE.md section 3, with the routing-table finding fixed).
 
 ## 2. State (existing baseline, with 2026-12-18 amendment)
 
-**Latest owner direction:** MVP-S01–S12 and MVP-BUILD-01 approved; documentation-only handoff update. No code/tests/proofs/packages deployed. New work UVS-00–11, UVS-BUILD-01 and UAT-01–33 OPEN. Static WF-01..10 documented in FINISH-PRODUCTION-MVP.md. Preserve all previous results as historical candidate evidence; current required gates must re-run on exact candidate. Previous state follows.
+**Latest owner direction:** MVP-S01–S12 and MVP-BUILD-01 approved (2026-12-18). New work UVS-00–11, UVS-BUILD-01 and UAT-01–33 OPEN except as stated below. Static WF-01..10 documented in FINISH-PRODUCTION-MVP.md. Preserve all previous results as historical candidate evidence; current required gates must re-run on exact candidate.
+
+**2026-12-18, first implementation step (this commit):**
+
+- **UVS-BUILD-01 (started; UAT-31/33 partial).** `./uv build` now ends with a
+  strict-profile build, packaging per `packaging/targets.json` (required:
+  `linux-x86_64`, builder `dev-vm-linux-x86_64`; research targets listed,
+  not built) by `scripts/dist-package-linux.sh` in the dev VM, a smoke test
+  of the extracted archive in an empty environment, host validation
+  (`tools/pkg/dist`: run token, exact target set, archive structure, ELF),
+  and an atomic `dist/` with `BUILD-MANIFEST.json` and `SHA256SUMS`. A
+  failed build leaves no `dist/` (measured: the first packaging attempt
+  failed its smoke test and wrote none). `./uv check dist` verifies `dist/`
+  against the checkout (also in `./uv check`); a tampered `SHA256SUMS` is
+  refused (measured). Status of every package:
+  `UNSIGNED-DEVELOPMENT-NOT-PRODUCTION`. Open for UVS-BUILD-01: the
+  packaging stage is not yet reproducible-checked (two builds, same
+  digest), the installed-package AT/UAT runs do not yet consume `dist/`,
+  `./uv release secure-mvp` does not yet take its input from `dist/`, and
+  the builder is the dev VM (owner qualification of the build VM for
+  candidates is open, T08).
+- **UVS-02/04 (partial): relationship state.** Store payload version 8
+  (flags byte: verified, accepted; per-contact card token). Migration from
+  1–7: verified → accepted+verified, unverified → pending (decided by the
+  plan's "stored ≠ accepted"; recorded for owner/T01 review); presence
+  capabilities stored by versions 1–7 are dropped (plan §8), so migrated
+  accepted contacts publish nothing until the next acceptance notice
+  re-issues them (direct contact knocks still work: knock entries accept
+  the empty salt). Only accepted
+  contacts knock, are accepted inbound, publish/look up presence, park at
+  relays, get relay notices, or can be verified. Glare no longer
+  auto-accepts (requests instead). New control payload `0xFF "UVRA" 0x01
+  cap(32)` (acceptance notice, carries the capability the sender issues)
+  promotes the peer's pending row and exchanges capabilities: **a new wire
+  value, open for T01/T03 review before wire freeze**. Fixed and covered by
+  regression tests (hardening-tcp, identity-store): WF-01 (pending card
+  contact sends its card request), WF-02 (same-key invitation merge), WF-03
+  (pending row publishes nothing), WF-04 (pending row refused inbound, not
+  in knock entries; Glare bypass removed). Open: WF-05..10, card-scoped
+  rendezvous, S08 simple settings (named stops still present), lock
+  workflow, request rotation/expiry of card tokens, UAT runs.
+
+Previous state follows.
 
 
 Done today (see `MVP-IMPLEMENTATION-STATUS.md` for evidence):
@@ -222,6 +264,14 @@ In progress:
   name and checkout path); `pgrep -f <pattern>` matches the calling shell.
 
 ## 3. Next, in order
+
+**Immediately next (2026-12-18):** (a) S08 simple settings replacing the
+named stops, with their migration (UVS-04/08, WF-10, UAT-02/16/24); (b)
+WF-09 lock workflow (UAT-23); (c) UVS-BUILD-01 reproducibility check of
+`dist/` (two builds, equal digests) and `./uv release secure-mvp` consuming
+`dist/`; (d) UVS-05 LAN/DHT N1–N3 and card-scoped rendezvous (WF-06/08);
+(e) WF-05 relay quota (measured CGNAT case), WF-07 signed bootstrap
+invitations; (f) T01/T03 review record for the UVRA payload and store v8.
 
 **New execution precedence:** 1) reconcile approved decision and source baseline; establish actual trusted VM and prior unresolved evidence. 2) Start UVS-01 crypto/runner and UVS-BUILD-01 independently; implement shared contact state, requests, authorization, discovery/routing and bootstrap in UVS-02..08 with reviewed T01/T03/T04 gates. 3) Add UAT-01..33, execute complete installed AT/UAT and proof tests on exact dist/ artifacts, finish UVS-09..11. 4) Obtain real independent review and exact owner approval; retain R3.1+ roadmap. Do not repeat planning. Previous next-action list below remains applicable where not superseded; resolve open proof/testnet/oracle/release issues rather than discarding them.
 

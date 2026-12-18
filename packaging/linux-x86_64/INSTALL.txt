@@ -1,0 +1,45 @@
+UmbraVOX @VERSION@ for Linux x86-64 (strict profile)
+=====================================================
+
+STATUS: an unsigned development package unless a separately published,
+owner-signed release manifest names this file's SHA-256 digest. Read
+STATUS.txt first.
+
+Verify
+------
+Compare the package's SHA-256 with the line for it in SHA256SUMS of the
+same build (dist/SHA256SUMS), and with BUILD-MANIFEST.json, which names the
+source commit it was built from:
+
+    sha256sum @NAME@.tar.gz
+
+Install (no root needed; nothing is written outside the chosen directory)
+-------------------------------------------------------------------------
+    tar -xzf @NAME@.tar.gz
+    @NAME@/bin/umbravox --version
+
+The package carries its own glibc loader and libraries; it needs a Linux
+x86-64 kernel and a CPU with SSE4.2. It reads no environment variables
+(owner decision S2): options come from DATA/config or --config FILE and
+command switches (bin/umbravox --help).
+
+Run
+---
+    @NAME@/bin/umbravox --data ~/.local/share/umbravox
+
+Choose a long random passphrase for the identity store. A lost passphrase
+cannot be recovered: there is no escrow and no central account.
+
+The same package also contains:
+  bin/umbravox-headless              headless node
+  bin/umbravox relay --key-file PATH public live relay (operator role)
+  bin/umbravox config init --role bootstrap|relay   operator configuration
+
+Uninstall
+---------
+Delete the extracted directory. Your identity store and settings live in
+the --data directory you chose; delete it only if you want to destroy that
+identity permanently.
+
+Documentation: doc/QUICKSTART.md in the source tree of the commit named in
+BUILD-MANIFEST.json.

@@ -19,7 +19,7 @@ import UmbraVox.App.Startup (addPersistentContact, markPersistentContactVerified
 import UmbraVox.Crypto.SecureBytes (fromByteString, toByteString)
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
 import UmbraVox.Identity.Pin (Fingerprint, InvEndpoint(..), deriveInvitationCapability, identityFingerprint)
-import UmbraVox.Identity.Store (StoredContact(..), createIdentityStore)
+import UmbraVox.Identity.Store (ContactState(..), StoredContact(..), createIdentityStore)
 import UmbraVox.Network.DHT.Transport (DHTNodeIdentity(..), genNodeIdentity)
 import UmbraVox.Network.LiveRelay.Client
 import UmbraVox.Network.LiveRelay.Protocol
@@ -102,7 +102,7 @@ addContact st ik fp cap = do
     let c = StoredContact
             { scFingerprint = fp, scEd25519Public = ikEd25519Public ik
             , scX25519Public = ikX25519Public ik, scName = Nothing, scVerified = False
-            , scEndpoints = [], scCapability = cap, scRelays = [] }
+            , scEndpoints = [], scCapability = cap, scRelays = [], scState = ContactAccepted, scCardToken = BS.empty }
     a <- addPersistentContact (asConfig st) c
     v <- markPersistentContactVerified (asConfig st) fp True
     pure (either (const False) (const True) a && either (const False) (const True) v)

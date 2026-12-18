@@ -18,7 +18,7 @@ import (
 
 // runCheck handles: uv check [GATE] [--fix] [--direct]
 // Gates: lint, format, license, complexity, isa-baseline, generated-headers,
-// generated-drift, extracted-drift, provenance, workflows, mvp-reachability, assurance, oracle-assurance, pre-release, sbom
+// generated-drift, extracted-drift, provenance, workflows, mvp-reachability, assurance, oracle-assurance, pre-release, sbom, dist
 // No arg = run all gates.
 // --direct is accepted as a no-op: check already runs on the host.
 // oracle-assurance runs in the dev VM (it builds the vendored liboqs).
@@ -68,8 +68,10 @@ func runCheck(args []string) int {
 			return checkPreRelease()
 		case "sbom":
 			return checkSBOM()
+		case "dist":
+			return runCheckDist()
 		default:
-			fmt.Fprintf(os.Stderr, "Unknown check gate: %s\nAvailable: lint, format, license, complexity, isa-baseline, generated-headers, generated-drift, extracted-drift, provenance, workflows, mvp-reachability, assurance, oracle-assurance, pre-release, sbom\n", gate)
+			fmt.Fprintf(os.Stderr, "Unknown check gate: %s\nAvailable: lint, format, license, complexity, isa-baseline, generated-headers, generated-drift, extracted-drift, provenance, workflows, mvp-reachability, assurance, oracle-assurance, pre-release, sbom, dist\n", gate)
 			return 2
 		}
 	}
@@ -131,6 +133,12 @@ func runCheck(args []string) int {
 		code = c
 	}
 	if c := checkSBOM(); c != 0 {
+		code = c
+	}
+	// MVP-BUILD-01: dist/ is the complete, untampered output of a ./uv
+	// build of this exact checkout and target registry (run ./uv build
+	// first; a missing or stale dist/ fails).
+	if c := runCheckDist(); c != 0 {
 		code = c
 	}
 	if code == 0 {

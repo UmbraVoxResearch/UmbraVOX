@@ -19,6 +19,9 @@ module UmbraVox.TUI.RuntimeNetwork
     , stopDHTParticipation
     , startPresenceSync
     , stopPresenceSync
+      -- * For tests
+    , PresenceInputs(..)
+    , presenceInputs
     ) where
 
 import Control.Concurrent (forkIO, killThread, threadDelay)
@@ -43,8 +46,9 @@ import UmbraVox.Identity.Pin
     , deriveInvitationCapability, identityFingerprint )
 import UmbraVox.Identity.Card (ContactCard(..), cardFingerprint, parseContactCardURI)
 import UmbraVox.Identity.Store
-    ( IdentityStore, StoredContact(..), identityStoreContacts
-    , identityStoreDHTSecret, identityStoreIdentity, identityStoreSetDHTSecret, lookupContact )
+    ( ContactState(..), IdentityStore, StoreError(..), StoredContact(..), identityStoreAcceptedContacts
+    , identityStoreContacts, identityStoreDHTSecret, identityStoreIdentity, identityStoreSetDHTSecret
+    , lookupContact, storedAccepted )
 import UmbraVox.Network.DHT (DHTState)
 import UmbraVox.Network.DHT.DNSBootstrap (lookupBootstrapSpecs)
 import UmbraVox.Network.DHT.Service
@@ -65,7 +69,7 @@ import UmbraVox.Network.ProviderRuntime
 import UmbraVox.Network.TransportClass (AnyTransport, anyInfo)
 import UmbraVox.Protocol.Encoding (defaultPorts, parseHostPort, renderHostPort)
 import UmbraVox.TUI.Actions (addSession, selectLast)
-import UmbraVox.App.Startup (addPersistentContact)
+import UmbraVox.App.Startup (addPendingContact)
 import qualified UmbraVox.Chat.Contacts as Contacts
 import UmbraVox.TUI.Actions.Session (addSessionFor, directDialAllowed, withDirectDial)
 import UmbraVox.Network.LiveRelay.Protocol (RelayEntry(..))
@@ -238,17 +242,23 @@ connectWithCard st raw = do
     mStore <- readIORef (cfgIdentityStore (asConfig st))
     contacts <- maybe (pure []) identityStoreContacts mStore
     case (mCard, mfp) of
+        -- An accepted contact connects as one; a pending or unknown
+        -- identity sends a request with the card (finding WF-01: a pending
+        -- row no longer takes the contact path, which refused it).
         (Just card, Just fp)
-            | Just _ <- lookupContact fp contacts -> connectToContact st fp
+            | Just c <- lookupContact fp contacts, storedAccepted c -> connectToContact st fp
             | null (ccEndpoints card) -> emitStatus st "The contact card has no address to connect to"
             | otherwise -> void (forkIO (dialCard st card fp))
         _ -> emitStatus st "Not a valid contact card (umbravox://card#...)"
 
 -- | Dial a card's addresses in turn with its knock; the first session wins.
+-- The card's identity is stored pending before the first dial (our request
+-- is our consent), so the peer's acceptance notice finds it.
 dialCard :: AppState -> ContactCard -> Fingerprint -> IO ()
 dialCard st card fp = do
     let cfg = asConfig st
-        target = KnockTarget { ktFingerprint = fp, ktX25519 = ccX25519Public card
+    stored <- addPendingContact cfg (cardStoredContact card fp)
+    let target = KnockTarget { ktFingerprint = fp, ktX25519 = ccX25519Public card
                              , ktSalt = BS.empty, ktCardToken = ccToken card }
         Fingerprint fpb = fp
         attempt (InvEndpoint h p) = try $ withDirectDial cfg (requireDirect cfg) h
@@ -262,11 +272,12 @@ dialCard st card fp = do
             case r of
                 Left (ex :: SomeException) -> go es (renderRuntimeError ex)
                 Right sid -> do
-                    stored <- addPersistentContact cfg (cardStoredContact card fp)
                     selectLast st
-                    emitStatus st ("Connected #" ++ show sid ++ " with a contact card: " ++ shortFingerprint fp
-                        ++ " (UNVERIFIED) sees a request unless in Glare; your messages wait until accepted"
-                        ++ either (\why -> " (not stored as a contact: " ++ show why ++ ")") (const "") stored)
+                    emitStatus st ("Request sent #" ++ show sid ++ " with a contact card to " ++ shortFingerprint fp
+                        ++ ": pending until accepted; your messages wait until then"
+                        ++ either (\why -> case why of
+                                            StoreDuplicateContact -> ""
+                                            _ -> " (not stored: " ++ show why ++ ")") (const "") stored)
     emitStatus st ("Connecting with a contact card to " ++ shortFingerprint fp ++ "...")
     go (ccEndpoints card) "no address answered"
 
@@ -329,14 +340,15 @@ trustOnFirstUse cfg h port ed x = do
         Just fp@(Fingerprint fpb)
             | Just _ <- Contacts.lookupContact fp cl -> pure (Just fpb, "")
             | otherwise -> do
-                r <- addPersistentContact cfg StoredContact
+                r <- addPendingContact cfg StoredContact
                     { scFingerprint = fp, scEd25519Public = ed, scX25519Public = x, scName = Nothing
                     , scVerified = False, scEndpoints = [InvEndpoint h (fromIntegral port)]
-                    , scCapability = BS.empty, scRelays = [] }
-                pure (Just fpb, either (\e -> " (UNVERIFIED " ++ shortFingerprint fp ++ ", not stored: "
+                    , scCapability = BS.empty, scRelays = [], scState = ContactPending
+                    , scCardToken = BS.empty }
+                pure (Just fpb, either (\e -> " (" ++ shortFingerprint fp ++ ", not stored: "
                                                 ++ show e ++ ")")
-                    (const (" (UNVERIFIED " ++ shortFingerprint fp ++ ": stored on first use; compare"
-                            ++ " fingerprints, then Verify)")) r)
+                    (const (" (" ++ shortFingerprint fp ++ ": pinned on first use, pending until it"
+                            ++ " accepts your request)")) r)
 
 -- | Connect to a typed address (and port, or the default ports in turn).
 connectToAddress :: AppState -> String -> Maybe Int -> IO ()
@@ -402,7 +414,9 @@ presenceInputsFast cfg = do
         Just store
             | null hints -> pure Nothing
             | otherwise -> do
-                contacts <- identityStoreContacts store
+                -- Accepted contacts only (finding WF-03): a pending row with a
+                -- legacy or invitation capability never publishes.
+                contacts <- identityStoreAcceptedContacts store
                 let caps = [ cap | c <- contacts
                             , let cap = scCapability c, not (BS.null cap) ]
                 if null caps
@@ -607,14 +621,31 @@ connectToContact st fp = do
             contacts <- identityStoreContacts store
             case lookupContact fp contacts of
                 Nothing -> emitStatus st ("No pinned contact " ++ shortFingerprint fp)
+                -- MVP-S06: an accepted contact chats, verified or not; a
+                -- pending one has not accepted us yet, so connecting sends
+                -- its card request again (finding WF-01), or says what is
+                -- missing.
                 Just c
-                    | not (scVerified c) ->
-                        emitStatus st "Contact is not verified; compare fingerprints first"
+                    | not (storedAccepted c) -> requestPendingContact st c
                     | otherwise -> do
                         mode <- readIORef (cfgReachMode cfg)
                         if mode == Penumbra
                             then connectToContactPrivate st fp c
                             else connectToContactFast st fp c
+
+-- | Connect to a pending contact: our request again, with the card it was
+-- imported from (its token and addresses were checked under the card's
+-- signature at import).  Without a card there is no request path.
+requestPendingContact :: AppState -> StoredContact -> IO ()
+requestPendingContact st c
+    | BS.null (scCardToken c) = emitStatus st (shortFingerprint (scFingerprint c)
+        ++ " has not accepted you yet and there is no card to send a request with; import its contact card")
+    | null (scEndpoints c) = emitStatus st (shortFingerprint (scFingerprint c)
+        ++ " is pending and its card has no address; ask for a card with one")
+    | otherwise = void . forkIO $ dialCard st ContactCard
+        { ccEd25519Public = scEd25519Public c, ccX25519Public = scX25519Public c
+        , ccToken = scCardToken c, ccName = scName c, ccEndpoints = scEndpoints c
+        , ccSignature = BS.empty } (scFingerprint c)
 
 -- | The relays a contact waits at: from its invitation or a relay notice
 -- (stored), and from its presence in this run; stored ones first.

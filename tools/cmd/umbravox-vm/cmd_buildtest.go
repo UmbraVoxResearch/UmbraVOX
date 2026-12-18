@@ -77,9 +77,17 @@ func runBuild(args []string) int {
 	}
 
 	var cmd string
+	var dr *distRun
 	if docs {
 		cmd = "cabal haddock --haddock-html 2>&1"
 	} else {
+		// MVP-BUILD-01: every product build also builds, packages and smoke
+		// tests every required target of packaging/targets.json into dist/.
+		var err error
+		if dr, err = newDistRun(); err != nil {
+			log.Fail(tag, "dist: "+err.Error())
+			return 1
+		}
 		// Always run codegen before build to ensure generated C/Haskell/FFI
 		// files are in sync with .spec sources. This provides assurance that
 		// the generated code matches the specifications.
@@ -104,6 +112,12 @@ done
 strip /output/runtime/bin/umbravox
 patchelf --set-interpreter /app/lib/ld-linux-x86-64.so.2 /output/runtime/bin/umbravox
 patchelf --set-rpath /app/lib /output/runtime/bin/umbravox`
+		steps, err := dr.guestSteps()
+		if err != nil {
+			log.Fail(tag, "dist: "+err.Error())
+			return 1
+		}
+		cmd += "\n" + steps
 	}
 	var runtimeDst string
 	if !docs {
@@ -118,7 +132,7 @@ patchelf --set-rpath /app/lib /output/runtime/bin/umbravox`
 			return 1
 		}
 	}
-	code := execInVM(cmd, qemu.ProfileDev, 45*time.Minute)
+	code := execInVM(cmd, qemu.ProfileDev, 120*time.Minute)
 	if code == 0 && !docs {
 		runtimeSrc := filepath.Join(filepath.Dir(runtimeDst), "vm-output", "runtime")
 		if err := publishRuntime(runtimeSrc, runtimeDst); err != nil {
@@ -126,6 +140,13 @@ patchelf --set-rpath /app/lib /output/runtime/bin/umbravox`
 			return 1
 		}
 		log.Info(tag, "Runtime bundle saved to build/runtime/ (research only)")
+		if err := dr.finish(); err != nil {
+			log.Fail(tag, "dist: "+err.Error()+" (no current dist/; build FAILED)")
+			return 1
+		}
+	}
+	if code != 0 && !docs {
+		log.Fail(tag, "dist: not written (the build failed; no current dist/)")
 	}
 	return code
 }

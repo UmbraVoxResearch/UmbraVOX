@@ -26,7 +26,7 @@ import UmbraVox.App.Startup (addPersistentContact, markPersistentContactVerified
 import UmbraVox.Crypto.SecureBytes (fromByteString)
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
 import UmbraVox.Identity.Pin (InvEndpoint, identityFingerprint)
-import UmbraVox.Identity.Store (StoredContact(..), createIdentityStore)
+import UmbraVox.Identity.Store (ContactState(..), StoredContact(..), createIdentityStore)
 import Data.IORef (newIORef, readIORef, writeIORef)
 import Data.List (isInfixOf)
 import qualified Data.ByteString as BS
@@ -148,7 +148,7 @@ addTestContactAt st peer endpoints = do
                     { scFingerprint = fp, scEd25519Public = ikEd25519Public peer
                     , scX25519Public = ikX25519Public peer, scName = Nothing
                     , scVerified = False, scEndpoints = endpoints, scCapability = BS.empty
-                    , scRelays = [] }
+                    , scRelays = [], scState = ContactAccepted, scCardToken = BS.empty }
             added <- addPersistentContact cfg c
             verified <- markPersistentContactVerified cfg fp True
             case (added, verified) of

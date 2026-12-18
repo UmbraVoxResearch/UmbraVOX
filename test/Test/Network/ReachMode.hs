@@ -24,7 +24,7 @@ import UmbraVox.Identity.Pin
     ( Fingerprint(..), InvEndpoint(..), InvRelay(..), Invitation(..), deriveInvitationCapability
     , identityFingerprint, parseInvitationURI )
 import UmbraVox.Identity.Store
-    ( StoredContact(..), createIdentityStore, identityStoreContacts, identityStoreRemoveContact
+    ( ContactState(..), StoredContact(..), createIdentityStore, identityStoreContacts, identityStoreRemoveContact
     , identityStoreSetContactRelays )
 import UmbraVox.Network.DHT.Transport (DHTNodeIdentity(..), genNodeIdentity)
 import UmbraVox.Network.Discovery (DiscoverySource(..))
@@ -305,7 +305,7 @@ addContact st ik fp cap = do
             { scFingerprint = fp, scEd25519Public = ikEd25519Public ik
             , scX25519Public = ikX25519Public ik, scName = Nothing, scVerified = False
             , scEndpoints = [InvEndpoint "127.0.0.1" 19455], scCapability = cap
-            , scRelays = [] }
+            , scRelays = [], scState = ContactAccepted, scCardToken = BS.empty }
     a <- addPersistentContact (asConfig st) c
     v <- markPersistentContactVerified (asConfig st) fp True
     pure (either (const False) (const True) a && either (const False) (const True) v)
@@ -432,7 +432,7 @@ addContactAt st ik fp eps = do
     let c = StoredContact
             { scFingerprint = fp, scEd25519Public = ikEd25519Public ik
             , scX25519Public = ikX25519Public ik, scName = Nothing, scVerified = False
-            , scEndpoints = eps, scCapability = BS.empty, scRelays = [] }
+            , scEndpoints = eps, scCapability = BS.empty, scRelays = [], scState = ContactAccepted, scCardToken = BS.empty }
     a <- addPersistentContact (asConfig st) c
     v <- markPersistentContactVerified (asConfig st) fp True
     pure (either (const False) (const True) a && either (const False) (const True) v)

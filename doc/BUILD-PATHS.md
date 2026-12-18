@@ -40,12 +40,40 @@ All commands share the same disk setup:
 - Working copy at /work/umbravox/ (tmpfs, writable)
 
 ```
-./uv build                        Compile in dev VM
+./uv build                        Compile in dev VM, then package dist/ (MVP-BUILD-01)
+  ├── host: load packaging/targets.json (strict; a required target without a
+  │         qualified builder fails the build), read the source identity
+  │         (commit, tree, dirty digest), make a run token, move any old dist/
+  │         to build/dist-previous/ (marked PREVIOUS-NOT-CURRENT)
   ├── cabal run codegen            (regenerates C + Haskell from .spec)
-  ├── cabal build all --enable-tests
-  └── Extract runtime bundle → build/runtime/
-      ├── bin/umbravox (stripped)
-      └── lib/*.so (ldd closure)
+  ├── cabal build all --enable-tests                     (development profile)
+  ├── Extract runtime bundle → build/runtime/   (internal VM runtime; not a distributable)
+  │   ├── bin/umbravox (stripped)
+  │   └── lib/*.so (ldd closure)
+  ├── cabal build all --enable-tests --builddir=dist-newstyle/mvp-profile
+  │         --constraint='UmbraVox +mvp-profile'          (strict profile; zero warnings)
+  ├── scripts/dist-package-linux.sh  (per required target; linux-x86_64 now)
+  │   ├── libexec/umbravox{,-headless} (strict, stripped, no run path)
+  │   ├── lib/ (bundled glibc loader + ldd closure), bin/ wrappers (bundled loader)
+  │   ├── share/doc/umbravox/{LICENSE,NOTICE,INSTALL.txt,STATUS.txt,BUNDLED-LIBRARIES.txt}
+  │   ├── deterministic tar.gz (sorted, mtime = commit time, uid/gid 0, gzip -n)
+  │   └── smoke test of the EXTRACTED archive, empty environment: --version says
+  │       profile=strict, every library resolves inside the package, tooling
+  │       subcommand refused, headless refuses an unknown option → stage.json
+  └── host: validate the stage (run token, target set exact, names, version,
+            profile, smoke PASS, archive structure: no links/traversal, ELF
+            x86-64), write dist.partial-<token>/ with SHA256SUMS and
+            BUILD-MANIFEST.json, re-verify, rename to dist/.  Any failure: no dist/.
+
+dist/                             UNSIGNED-DEVELOPMENT-NOT-PRODUCTION (never published by a build)
+  ├── BUILD-MANIFEST.json          run token, source commit/tree/dirty, registry sha256,
+  │                                version, toolchain (GHC, cabal, gcc, glibc, VM system),
+  │                                per-target path/size/sha256/smoke checks, research targets
+  ├── SHA256SUMS
+  └── linux-x86_64/umbravox-<version>-linux-x86_64-strict.tar.gz
+
+./uv check dist                   dist/ is the complete untampered output of a build of
+                                  THIS checkout and registry (also part of ./uv check)
 
 ./uv test                         Required gate, sharded, in dev VM
   └── scripts/test-shards.sh <nonce>

@@ -42,7 +42,8 @@ import UmbraVox.App.State (CoreState(..))
 import UmbraVox.Crypto.ConstantTime (constantEq)
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey)
 import UmbraVox.Identity.Pin (Fingerprint(..))
-import UmbraVox.Identity.Store (StoredContact(..), identityStoreContacts, identityStoreIsBlocked)
+import UmbraVox.Identity.Store
+    (StoredContact(..), identityStoreAcceptedContacts, identityStoreIsBlocked)
 import UmbraVox.Network.ProviderCatalog (TransportProviderId, providerIdLabel)
 import UmbraVox.Network.ProviderRuntime
     ( ProviderListener, activeRuntimeProvider, acceptWithProvider
@@ -326,9 +327,10 @@ inboundDecision cfg cbs peer = do
     if blocked then RefuseInbound <$ refuseBlocked cfg cbs (ipX25519 peer)
     else if known then pure AcceptSession
     else case mode of
-        Glare -> do
-            lcOnStatus cbs ("Glare: accepted an UNVERIFIED unknown key " ++ take 8 (fingerprint (ipX25519 peer)))
-            pure AcceptSession
+        -- MVP-S04 (2026-12-18): no automatic acceptance of strangers in the
+        -- first production MVP.  Glare (a stored or migrated setting) is
+        -- answered like Daylight: a request the user accepts or not.
+        Glare -> requestDecision cfg cbs peer
         Daylight -> requestDecision cfg cbs peer
         Twilight | ipKnock peer == KnockedWithCard -> requestDecision cfg cbs peer
         _ -> boolDecision <$> contactsOnly cfg cbs (show mode) (ipX25519 peer)
@@ -394,7 +396,10 @@ isStoredContact cfg key = do
     case mStore of
         Nothing -> pure False
         Just store -> do
-            contacts <- identityStoreContacts store
+            -- Accepted contacts only (UVS-04, finding WF-04): a stored but
+            -- pending identity is not a contact; it can only arrive as a
+            -- request, where the stop allows one.
+            contacts <- identityStoreAcceptedContacts store
             pure (any (constantEq key . scX25519Public) contacts)
 
 -- | The pinned contact an inbound session is with, by the X25519 identity
@@ -406,7 +411,7 @@ sessionPeer cfg peerRef = do
     mStore <- readIORef (cfgIdentityStore cfg)
     case (mKey, mStore) of
         (Just key, Just store) -> do
-            contacts <- identityStoreContacts store
+            contacts <- identityStoreAcceptedContacts store
             pure $ case [ fp | c <- contacts, constantEq key (scX25519Public c)
                              , let Fingerprint fp = scFingerprint c ] of
                 (fp : _) -> Just fp

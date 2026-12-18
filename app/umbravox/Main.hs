@@ -38,6 +38,7 @@ import UmbraVox.App.Startup
 import UmbraVox.Plugin.Registry (pluginEnabled, resolveEnable, enablePlugin)
 import UmbraVox.Storage.Anthony (loadSetting)
 import UmbraVox.App.SwapCheck (swapIsActive)
+import UmbraVox.Version (version)
 
 ------------------------------------------------------------------------
 -- CLI flag parsing
@@ -76,8 +77,15 @@ uiUsage :: String
 uiUsage = unlines $
     [ "usage: umbravox [--data DIR] [--config FILE] [--no-config] [--ephemeral] [--OPTION VALUE ...]"
     , "       umbravox config init --role bootstrap|relay [--data DIR | --config FILE]"
+    , "       umbravox --version | --help"
     , "Options (configuration file key = value, or --key-with-dashes on the command line):" ] ++
     [ "  " ++ okName k ++ (if okFlag k then " (on/off)" else "") ++ ": " ++ okHelp k | k <- optionKeys ]
+
+-- | @umbravox --version@: version, then the compiled profile, one line.
+versionLine :: String
+versionLine = "umbravox " ++ version ++ " profile=" ++
+    (if mvpStrictProfile then "strict" else "development") ++
+    " build=" ++ buildProfileName
 
 readMaybe :: String -> Maybe Int
 readMaybe s = case reads s of
@@ -123,6 +131,9 @@ main = do
     case args of
         [] -> startUi []
         ["--help"] -> putStr uiUsage
+        -- The exact version and profile of these bytes; the dist/ package
+        -- smoke test reads it (UVS-BUILD-01).
+        ["--version"] -> putStrLn versionLine
         -- UI mode with leading flags (e.g. umbravox --port 9000)
         (a : _) | "--" `isPrefixOf` a -> startUi args
         ("config" : rest) -> runConfigCommand rest

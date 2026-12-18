@@ -10,6 +10,10 @@ module UmbraVox.App.Startup
     , identityStorePassphraseGuidance
     , confirmNewPassphrase
     , addPersistentContact
+    , addPendingContact
+    , acceptPersistentContact
+    , mergePersistentContact
+    , syncContactsFromStore
     , removePersistentContact
     , markPersistentContactVerified
     , applyPersistenceAnswer
@@ -76,10 +80,13 @@ import UmbraVox.Crypto.SecureBytes (SecureBytes, fromByteString, toByteString)
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..), ikEd25519Secret)
 import UmbraVox.Chat.Contacts
     ( Contact(..), ContactError(..), ContactList, addContact, emptyContacts
+    , contactListFromList, contactListToList
     , removeContact, setContactVerified )
+import qualified UmbraVox.Chat.Contacts as Contacts
 import UmbraVox.Identity.Store
-    ( StoredContact(..), StoreError(..)
+    ( IdentityStore, StoredContact(..), StoreError(..), ContactState(..)
     , createIdentityStore, identityStoreAddContact, identityStoreContacts
+    , identityStoreAcceptContact, identityStoreAddPending, identityStoreMergeContact
     , identityStoreIdentity, identityStoreMarkVerified
     , identityStoreRemoveContact, unlockIdentityStore )
 import UmbraVox.Identity.Pin (Fingerprint, InvEndpoint(..))
@@ -417,6 +424,7 @@ loadStoredContacts = foldl' step emptyContacts
                 , contactEndpoints = scEndpoints c
                 , contactEd25519 = scEd25519Public c
                 , contactX25519 = scX25519Public c
+                , contactState = scState c
                 } cl of
             Right cl' -> cl'
             Left _ -> cl  -- duplicate or invalid entry: fail closed, keep prior
@@ -521,7 +529,56 @@ toContact c = Contact
     , contactEndpoints = scEndpoints c
     , contactEd25519 = scEd25519Public c
     , contactX25519 = scX25519Public c
+    , contactState = scState c
     }
+
+-- | Reload the in-memory list from the store after a change, so the two
+-- never disagree about a contact's state.
+syncContactsFromStore :: AppConfig -> IdentityStore -> IO ()
+syncContactsFromStore cfg store =
+    identityStoreContacts store >>= writeIORef (cfgContacts cfg) . loadStoredContacts
+
+-- | Run a store change for a contact, then resync memory and nudge the
+-- relay runtime; without a store (a development build's ephemeral
+-- identity) apply @inMemory@ to the in-memory list only.
+contactChange
+    :: AppConfig -> (IdentityStore -> IO (Either StoreError ()))
+    -> (ContactList -> ContactList) -> IO (Either StoreError ())
+contactChange cfg onStore inMemory = do
+    mStore <- readIORef (cfgIdentityStore cfg)
+    case mStore of
+        Nothing -> Right () <$ modifyIORef' (cfgContacts cfg) inMemory
+        Just store -> do
+            r <- onStore store
+            syncContactsFromStore cfg store
+            nudgeRelayRuntime cfg
+            pure r
+
+-- | Accept a relationship (MVP-S04): the identity becomes (or stays) an
+-- accepted, unverified-unless-already-verified contact; refused when
+-- blocked.  See 'identityStoreAcceptContact'.
+acceptPersistentContact :: AppConfig -> StoredContact -> IO (Either StoreError ())
+acceptPersistentContact cfg c =
+    contactChange cfg (`identityStoreAcceptContact` c) (upsertAccepted (toContact c))
+  where
+    upsertAccepted new cl = case Contacts.lookupContact (contactFingerprint new) cl of
+        Just old -> contactListFromList (old { contactState = ContactAccepted }
+                        : filter ((/= contactFingerprint new) . contactFingerprint) (contactListToList cl))
+        Nothing -> either (const cl) id (addContact new { contactState = ContactAccepted, contactVerified = False } cl)
+
+-- | Add a pending contact (card, invitation, first use); an identity
+-- already stored is left as it is ('StoreDuplicateContact').
+addPendingContact :: AppConfig -> StoredContact -> IO (Either StoreError ())
+addPendingContact cfg c0 =
+    let c = c0 { scState = ContactPending, scVerified = False }
+    in contactChange cfg (`identityStoreAddPending` c) (\cl -> either (const cl) id (addContact (toContact c) cl))
+
+-- | Same-key refresh from a signed invitation (finding WF-02): see
+-- 'identityStoreMergeContact'.
+mergePersistentContact :: AppConfig -> StoredContact -> IO (Either StoreError ())
+mergePersistentContact cfg c0 =
+    let c = c0 { scState = ContactPending, scVerified = False }
+    in contactChange cfg (`identityStoreMergeContact` c) (\cl -> either (const cl) id (addContact (toContact c) cl))
 
 applyPersistenceAnswer :: AppConfig -> String -> IO Int
 applyPersistenceAnswer cfg answer = do

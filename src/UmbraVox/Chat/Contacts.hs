@@ -23,6 +23,8 @@ module UmbraVox.Chat.Contacts
     , contactCount
     , verifiedContacts
     , isVerifiedContact
+    , isAcceptedContact
+    , acceptedContacts
       -- * Mutation
     , addContact
     , removeContact
@@ -37,6 +39,7 @@ import qualified Data.Map.Strict as Map
 import Data.ByteString (ByteString)
 
 import UmbraVox.Identity.Pin (Fingerprint(..), InvEndpoint(..))
+import UmbraVox.Identity.Relationship (ContactState(..))
 
 -- | Maximum contacts held in memory (matches the store bound).
 maxContacts :: Int
@@ -56,6 +59,8 @@ data Contact = Contact
       -- ^ 32-byte Ed25519 public key (from the signed invitation).
     , contactX25519      :: !ByteString
       -- ^ 32-byte X25519 public key (from the signed invitation).
+    , contactState       :: !ContactState
+      -- ^ The relationship (MVP-S04): only an accepted contact may chat.
     } deriving stock (Eq, Show)
 
 -- | Contact repository keyed by fingerprint.
@@ -96,6 +101,14 @@ contactCount (ContactList m) = Map.size m
 verifiedContacts :: ContactList -> [Contact]
 verifiedContacts = filter contactVerified . contactListToList
 
+-- | Only accepted contacts (verified or not).
+acceptedContacts :: ContactList -> [Contact]
+acceptedContacts = filter ((== ContactAccepted) . contactState) . contactListToList
+
+-- | Whether a fingerprint belongs to an accepted contact.
+isAcceptedContact :: Fingerprint -> ContactList -> Bool
+isAcceptedContact fp cl = maybe False ((== ContactAccepted) . contactState) (lookupContact fp cl)
+
 -- | Whether a fingerprint belongs to a verified contact.
 isVerifiedContact :: Fingerprint -> ContactList -> Bool
 isVerifiedContact fp cl = maybe False contactVerified (lookupContact fp cl)
@@ -124,4 +137,6 @@ setContactVerified :: Fingerprint -> Bool -> ContactList -> Either ContactError 
 setContactVerified fp verified (ContactList m) =
     case Map.lookup fp m of
         Nothing -> Left ContactNotFound
-        Just c -> Right (ContactList (Map.insert fp (c { contactVerified = verified }) m))
+        Just c
+            | verified && contactState c /= ContactAccepted -> Left ContactNotFound
+            | otherwise -> Right (ContactList (Map.insert fp (c { contactVerified = verified }) m))

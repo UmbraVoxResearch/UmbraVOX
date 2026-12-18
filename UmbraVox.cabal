@@ -127,6 +127,7 @@ library
       -- Canonical identity, verified contacts and authenticated groups (MVP-ID/GRP)
       UmbraVox.Identity.Card
       UmbraVox.Identity.Pin
+      UmbraVox.Identity.Relationship
       UmbraVox.Identity.Store
       UmbraVox.Protocol.Group
       -- Active generated coverage spans the preserved Haskell, C, and FFI

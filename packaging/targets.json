@@ -1,0 +1,26 @@
+{
+  "schema": 1,
+  "revision": "2026-12-18.1",
+  "authority": "Owner decisions D07-A, S1/S2 (2026-12-15) and MVP-BUILD-01 (2026-12-18): the first MVP target is Linux x86-64 terminal. A target becomes required only by an owner-approved change to this file with its builder and installed smoke test (UAT-33).",
+  "targets": [
+    {
+      "id": "linux-x86_64",
+      "os": "linux",
+      "arch": "x86_64",
+      "abi": "ELF x86-64, glibc and its loader bundled; Linux kernel 3.2 or later; SSE4.2 baseline (T09, no AVX/AES-NI)",
+      "profile": "strict",
+      "package": "tar.gz",
+      "artifact": "umbravox-{version}-linux-x86_64-strict.tar.gz",
+      "builder": "dev-vm-linux-x86_64",
+      "roles": ["client-tui", "headless", "relay", "bootstrap"],
+      "smoke": "extract the exact archive in the dev VM with an empty environment; bin/umbravox --version reports profile=strict; every library resolves inside the package; tooling subcommands refused; umbravox-headless refuses an unknown option",
+      "support": "required",
+      "status": "development"
+    },
+    { "id": "linux-arm64", "os": "linux", "arch": "aarch64", "support": "research", "reason": "no qualified VM builder or installed smoke test (charter platform goal, retained)" },
+    { "id": "macos", "os": "darwin", "arch": "x86_64+aarch64", "support": "research", "reason": "native lanes are informational research lanes, not release evidence (AGENTS.md)" },
+    { "id": "windows-x86_64", "os": "windows", "arch": "x86_64", "support": "research", "reason": "native lanes are informational research lanes, not release evidence (AGENTS.md)" },
+    { "id": "freebsd-x86_64", "os": "freebsd", "arch": "x86_64", "support": "research", "reason": "source/placeholder lane only" },
+    { "id": "browser", "os": "browser", "arch": "wasm", "support": "research", "reason": "BROWSER-A: mandatory full-product target, not in the first R3 scope; owner disposition for release recorded as open (FINISH-PRODUCTION-MVP.md section 13)" }
+  ]
+}

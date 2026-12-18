@@ -21,7 +21,7 @@ import UmbraVox.Crypto.SecureBytes (toByteString)
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
 import UmbraVox.Identity.Pin (Fingerprint(..), InvEndpoint(..), deriveInvitationCapability)
 import UmbraVox.Identity.Store
-    (StoredContact(..), identityStoreCardToken, identityStoreContacts, lookupContact)
+    (StoredContact(..), identityStoreAcceptedContacts, identityStoreCardToken, lookupContact)
 import UmbraVox.Protocol.Handshake (KnockPolicy(..), KnockTarget(..))
 import UmbraVox.Protocol.Knock
 
@@ -31,7 +31,9 @@ import UmbraVox.Protocol.Knock
 contactKnockEntries :: AppConfig -> IdentityKey -> IO [KnockEntry]
 contactKnockEntries cfg ik = do
     mStore <- readIORef (cfgIdentityStore cfg)
-    contacts <- maybe (pure []) identityStoreContacts mStore
+    -- Accepted contacts only (UVS-04, finding WF-04): a pending row (an
+    -- imported card, an invitation, a first use) never knocks in.
+    contacts <- maybe (pure []) identityStoreAcceptedContacts mStore
     entries <- catMaybes <$> mapM (contactKnockEntry cfg ik) contacts
     let live = Map.fromList [ (keX25519 e <> keEd25519 e, ()) | e <- entries ]
     atomicModifyIORef' (ksKeys (cfgKnock cfg)) (\m -> (Map.intersection m live, ()))
@@ -101,7 +103,7 @@ knockTargetOf c = KnockTarget
 knockTargetAt :: AppConfig -> String -> Maybe Int -> IO (Maybe KnockTarget)
 knockTargetAt cfg host mPort = do
     mStore <- readIORef (cfgIdentityStore cfg)
-    contacts <- maybe (pure []) identityStoreContacts mStore
+    contacts <- maybe (pure []) identityStoreAcceptedContacts mStore
     let at e = invHost e == host && maybe True (== fromIntegral (invPort e)) mPort
     pure $ case [ c | c <- contacts, any at (scEndpoints c) ] of
         [c] -> Just (knockTargetOf c)
@@ -111,5 +113,5 @@ knockTargetAt cfg host mPort = do
 knockTargetFor :: AppConfig -> Fingerprint -> IO (Maybe KnockTarget)
 knockTargetFor cfg fp = do
     mStore <- readIORef (cfgIdentityStore cfg)
-    contacts <- maybe (pure []) identityStoreContacts mStore
+    contacts <- maybe (pure []) identityStoreAcceptedContacts mStore
     pure (knockTargetOf <$> lookupContact fp contacts)
