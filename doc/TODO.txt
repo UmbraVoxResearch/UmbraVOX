@@ -559,9 +559,49 @@ Before the MVP (R3):
            entered the routing table (only bootstrap nodes and addressless inbound
            senders did); answering nodes are now recorded, replies carry only nodes
            with an address, and a full bucket prefers them
-       [ ] owner decision: self-announcement of a client's DHT listen address (with a
-           dial-back check). Without it only bootstrap-listed nodes are ever dialable,
-           so node exchange and Dandelion++ stem successors draw from those only
+       [x] owner decision: which nodes announce their DHT address. Decided 2026-12-18
+           (OWNER-DECISIONS.md "DHT announcement, leaf listener, bootstrap bundle"):
+           C, after a privacy and a security review (AI agents, not the independent
+           review)
+       [x] DHT review defects (security review 2026-12-18, NODE-EXCHANGE.md section 3,
+           threat model A58/A64), each with a Finding/Vulnerability/Fix/Verified record.
+           Fixed 2026-12-18 (suites node-exchange, dht-record), with three found on the
+           way: the accept loop ended at the first connection over the cap, a refused
+           connection's graceful close stalled the loop up to 5 s, and the outbound
+           handshake had no timeout:
+           (1) sample limiter keyed by the source prefix, not the free node ID;
+           (2) handshake and idle timeouts on inbound DHT connections, a per-prefix
+           inbound cap, the wrong "per-IP capped" comment corrected; (3) no pool lock
+           held while connecting, no retry on a fresh connection, a ping budget per
+           round; (4) one address policy: numeric addresses only when learned from the
+           network, no unspecified/multicast, a learned address never more local than
+           the node that sent it (loopback, LAN), applied to samples and lookups;
+           (5) per-prefix caps in the routing table (/24, /48; 2 per bucket, 10 per
+           table); (6) presence published only to nodes with an address
+       [ ] leaves open no DHT listener (owner 2026-12-18): only standing nodes and
+           clients that opted in to serve listen on 7854
+       [ ] standing nodes announce with a dial-back check (observed source address,
+           Noise IK to the same key, separate connection, one pending per /24 or /48,
+           global budget, failure cache)
+       [ ] the switch to serve the DHT as a client: off by default, warning, never in
+           Penumbra, hard warning in Daylight/Glare, off on a reach-mode change; a new
+           key at every start and IP change (owner confirmation pending: asked "per
+           start and randomly?", answered that mid-run rotation adds little while the
+           IP stays the same)
+       [ ] signed seed list: DNS TXT and bundle lists signed by a publisher key the
+           user pins; a spoofed or altered list fails
+       [ ] bootstrap bundle (owner 2026-12-18, MVP): signed, expiring list of standing
+           nodes and optional relays, umbravox://bootstrap#..., the QR encoder extended
+           to byte mode (about versions 10-13), import with the publisher key pinned
+       [ ] an invitation may carry a bootstrap bundle (opt-in for the inviter, one
+           source, the invitee sees the publisher; never the inviter's own node)
+       [ ] after the MVP (reviewed 2026-12-18, not chosen for the MVP): a seed
+           diversity floor; a cache of standing nodes; the inviter's own node as a
+           hint; a guard first hop or DHT traffic through the user's relay; serving
+           the DHT through a relay
+       [ ] technical defences the security review proposed (no owner decision needed,
+           planned after the defects): disjoint lookups (S/Kademlia, 3 or more paths);
+           eclipse detection (a table held by few prefixes is "network too small")
        [ ] Dandelion++ for presence publication: StemStore DHT request, two stem
            successors per 10-minute epoch with a per-neighbour mapping, own records
            to one fixed successor, fluff 0.1, 50-500 ms jitter, fail-safe timer at

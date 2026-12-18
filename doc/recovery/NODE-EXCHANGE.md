@@ -75,12 +75,77 @@ Two gaps found on the way, fixed in the same change:
   space) with nodes nobody can dial. A node with an address now takes the
   place of the oldest one without.
 
-**Open (owner decision, asked 2026-12-18):** a node that is not in someone's
-bootstrap list still never becomes dialable to others, because nothing
-tells a responder its listen port. Node exchange therefore spreads only
-nodes that are in bootstrap lists or found through them. Making client
-nodes findable needs a self-announcement (and a dial-back check), which
-puts the client's address into other nodes' tables.
+**Decided 2026-12-18 (OWNER-DECISIONS.md, "DHT announcement, leaf
+listener, bootstrap bundle"):** a node that is not in someone's bootstrap
+list never became dialable to others, because nothing told a responder its
+listen port. The owner chose C after a privacy and a security review (AI
+reviewer agents, not the independent review):
+
+- Standing nodes (`dht_bootstrap_node = on`) announce their address; the
+  responder dials back the observed source address over Noise IK to the
+  same key, on a separate connection, with one pending dial-back per /24
+  (IPv4) or /48 (IPv6) and a global budget. Not built.
+- Ordinary clients are leaves and open no DHT listener. A switch lets a
+  client serve: off by default with a warning, never in Penumbra, a hard
+  warning in Daylight and Glare, off on every reach-mode change. A serving
+  client uses a new key at every start and at every IP change (owner
+  confirmation pending). Not built.
+- Bootstrapping is about the same under every option: a client's key is
+  new at every start, so a client entry never serves as a bootstrap entry.
+  A new node joins through a signed seed list or a bootstrap bundle
+  (`umbravox://bootstrap#...` and a QR code) from publishers the user chose
+  and pinned. Not built.
+
+What the reviews found in the code built above (TODO "DHT review
+defects"; threat model A58, A64), all confirmed by reading the code and
+fixed the same day (each fix has its Finding/Vulnerability/Fix/Verified
+record at its test in the node-exchange or dht-record suite):
+
+1. The sample limiter is keyed by the requester's node ID, which is free:
+   1,024 fresh keys a minute fill it and every honest requester is refused,
+   and fresh keys crawl the whole table.
+2. Inbound DHT connections have no handshake or idle timeout: 128 silent
+   connections shut the listener. The comment that the listener caps
+   connections per IP was wrong; there was no such cap.
+3. The pool lock is held while connecting and a failed exchange is retried
+   once: a sample of 16 addresses that never answer blocks every outbound
+   RPC for up to 16 x 2 x 8 s per peer, every round.
+4. The loopback check reads the text of the address: a DNS name, 0.0.0.0
+   and ::ffff:127.0.0.1 pass, LAN ranges are not filtered, and lookups
+   follow FindNode replies to any address.
+5. The buckets have no cap per IP prefix, so one machine on many ports
+   fills them (Sybil).
+6. Presence is published to routing entries that have no address.
+
+The fixes:
+
+1. The limit counts per network (IPv4 /24, IPv6 /48); only a loopback
+   requester, which has no network, counts per node ID.
+2. 10 s for the inbound handshake, 120 s between requests, at most 8
+   inbound connections from one network (128 in all). Found while fixing:
+   the first connection over the cap ended the accept loop, so the
+   listener never accepted again; and closing a refused connection
+   gracefully waited up to 5 s for the peer, stalling the loop. Both fixed:
+   a refused connection is closed at once and the loop goes on.
+3. No pool lock while connecting; the outbound handshake is bounded by
+   the round-trip timeout (found while fixing: it had none, so a peer that
+   accepted and stayed silent held a request for ever); no retry when the
+   session was just opened; at most 8 pings per exchange round; an
+   address that did not answer is skipped for an hour, under any node ID.
+4. One address rule, `Network/DHT/Address.hs`: an address learned from
+   the network must be a numeric IP (an IPv4-mapped IPv6 address read as
+   IPv4) and no more local than the node that sent it (public from
+   public, LAN or public from LAN, any from loopback); unspecified,
+   multicast, reserved and IPv4-compatible addresses never. Node exchange
+   and both lookups apply it. Configured entries may still be DNS names.
+5. One network holds at most 2 places in a bucket and 10 in the table,
+   active and replacement entries counted; loopback is exempt.
+6. `publishPresence` uses the closest nodes with an address.
+
+Residual risks the reviews named, accepted or open: A59 to A64 in the
+threat model (a crawl of serving nodes, the first stem hop of a leaf knows
+it published, colluding standing nodes link contact pairs, seed operators
+see every join, a kept key links locations, Sybil).
 
 ## 4. Dandelion++ for publication
 
@@ -105,6 +170,11 @@ a few hops away.
 - **What a stem node learns:** only that some node published an encrypted
   record under a rotating, opaque key (presence v2). It does not learn whose
   record it is.
+- **What the first hop learns (security review 2026-12-18):** a leaf never
+  forwards stems, so the first hop that receives a `StemStore` from a leaf
+  knows that leaf published it. Dandelion++ hides the publisher from the
+  storer, not from the first hop. The owner kept plain Dandelion++ (a random
+  first hop every epoch, no guard), 2026-12-18; threat model A60.
 - **Code to reuse:** `Network/Dandelion.hs` has the stem/fluff choice, epoch
   rotation and jitter. It has one stem peer, not two with a per-neighbour
   mapping, and no fail-safe timer; both are added.

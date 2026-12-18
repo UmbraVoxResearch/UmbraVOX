@@ -14,7 +14,7 @@
 -- it carries a 32-byte 'dhtPublicKey' whose hash equals its
 -- 'dhtNodeId'; everything else fails closed before any connection is
 -- opened.  On the inbound side the handshake-authenticated peer key
--- is handed to 'handleMessageWith', which drops any message whose
+-- is handed to 'handleMessageFrom', which drops any message whose
 -- claimed sender 'NodeId' does not match the handshake key.
 --
 -- Protocol discipline: one request frame yields exactly one response
@@ -55,10 +55,10 @@ module UmbraVox.Network.DHT.Transport
 
 import Control.Concurrent.MVar (MVar, modifyMVar, newMVar, putMVar, tryTakeMVar, withMVar)
 import Control.Exception (SomeException, try)
-import Control.Monad (void, when)
+import Control.Monad (join, void, when)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
-import Data.List (partition)
+import Data.List (find, partition)
 import Data.Maybe (fromMaybe)
 import Data.Time.Clock.POSIX (getPOSIXTime)
 import Data.Word (Word32, Word64)
@@ -67,7 +67,7 @@ import System.Timeout (timeout)
 import UmbraVox.App.Defaults (maxFrameSize)
 import qualified UmbraVox.Crypto.Generated.FFI.X25519 as X25519FFI
 import UmbraVox.Crypto.Random (randomBytes)
-import UmbraVox.Network.DHT (DHTState(..), handleMessageWith)
+import UmbraVox.Network.DHT (DHTState(..), handleMessageFrom)
 import UmbraVox.Network.DHT.RPC (decodeDHTMessage, encodeDHTMessage, maxDHTMessageSize)
 import UmbraVox.Network.DHT.Types
     ( DHTMessage(..)
@@ -356,10 +356,13 @@ openSession dt node key = do
         Right t -> do
             let ident = dtIdentity dt
                 trustCheck k = pure (k == key)
-            mSt <- try (noiseHandshakeInitiator (niSecret ident) (niPublic ident) key trustCheck t)
-                :: IO (Either SomeException (Maybe NoiseState))
+            -- A peer that accepts the connection but never answers the
+            -- handshake costs one round-trip timeout (defect 3).
+            mSt <- try (timeout (dtcTimeoutUs (dtCfg dt))
+                        (noiseHandshakeInitiator (niSecret ident) (niPublic ident) key trustCheck t))
+                :: IO (Either SomeException (Maybe (Maybe NoiseState)))
             case mSt of
-                Right (Just st) -> do
+                Right (Just (Just st)) -> do
                     v <- newMVar st
                     pure (Just Session { sesTransport = t, sesState = v, sesPeer = dhtNodeId node })
                 _ -> do
@@ -392,23 +395,39 @@ exchange cfg sess msg = modifyMVar (sesState sess) $ \st ->
         | messageSender resp == sesPeer sess = Just resp
         | otherwise                          = Nothing
 
--- | Find a pooled session for the node or establish one.
+-- | Find a pooled session for the node or establish one; 'True' when the
+-- session was just opened.
 --
--- The pool lock is held while connecting so that concurrent lookups
--- share one handshake per peer instead of racing to open several.
--- When the pool is at capacity the idle sessions are closed first; a
--- pool made entirely of busy sessions is allowed to exceed the cap
--- rather than interrupting exchanges in flight.
-acquireSession :: DHTTransport -> DHTNode -> ByteString -> IO (Maybe Session)
-acquireSession dt node key = modifyMVar (dtPool dt) $ \pool ->
-    case filter ((== dhtNodeId node) . sesPeer) pool of
-        (sess : _) -> pure (pool, Just sess)
-        [] -> do
-            pool' <- trimPool (dtcMaxSessions (dtCfg dt)) pool
+-- The pool lock is not held while connecting (security review
+-- 2026-12-18, defect 3): an address that never answers then delays only
+-- the request that dials it, never every other RPC.  Two requests to the
+-- same new peer may both connect; the second to finish uses the pooled
+-- session and closes its own.  When the pool is at capacity the idle
+-- sessions are closed first; a pool made entirely of busy sessions is
+-- allowed to exceed the cap rather than interrupting exchanges in flight.
+acquireSession :: DHTTransport -> DHTNode -> ByteString -> IO (Maybe (Session, Bool))
+acquireSession dt node key = do
+    pooled <- withMVar (dtPool dt) (pure . find ((== dhtNodeId node) . sesPeer))
+    case pooled of
+        Just sess -> pure (Just (sess, False))
+        Nothing -> do
             mSess <- openSession dt node key
             case mSess of
-                Nothing   -> pure (pool', Nothing)
-                Just sess -> pure (sess : pool', Just sess)
+                Nothing   -> pure Nothing
+                Just sess -> Just . (\s' -> (s', True)) <$> addToPool dt sess
+
+-- | Pool a new session, unless a concurrent request pooled one for the
+-- same peer first: then that one is used and the new one closed.
+addToPool :: DHTTransport -> Session -> IO Session
+addToPool dt sess = do
+    (use, extra) <- modifyMVar (dtPool dt) $ \pool ->
+        case find ((== sesPeer sess) . sesPeer) pool of
+            Just other -> pure (pool, (other, Just sess))
+            Nothing -> do
+                pool' <- trimPool (dtcMaxSessions (dtCfg dt)) pool
+                pure (sess : pool', (sess, Nothing))
+    mapM_ closeSession extra
+    pure use
 
 -- | Close idle sessions until the pool is below the cap.
 trimPool :: Int -> [Session] -> IO [Session]
@@ -425,8 +444,9 @@ trimPool cap pool
 -- Fails closed ('Nothing') without connecting when the node has no
 -- address or its static key does not match its 'NodeId'.  An exchange
 -- that fails on a pooled session evicts it and retries exactly once on
--- a fresh connection, so a peer that restarted is survived without
--- doubling the cost of ordinary lookups.
+-- a fresh connection, so a peer that restarted is survived.  A failure on
+-- a session just opened is not retried (security review 2026-12-18,
+-- defect 3): an address that does not answer costs one connect, not two.
 dhtSendRPC :: DHTTransport -> DHTNode -> DHTMessage -> IO (Maybe DHTMessage)
 dhtSendRPC dt node msg = do
     mKey <- verifiedPeerKey node
@@ -435,25 +455,25 @@ dhtSendRPC dt node msg = do
         Just key
             | null (dhtAddress node) -> pure Nothing
             | otherwise -> do
-                first <- attempt key
+                (first, retry) <- attempt key
                 case first of
                     Just resp -> pure (Just resp)
-                    Nothing -> do
-                        evictSession dt (dhtNodeId node)
-                        attempt key
+                    Nothing | retry -> fst <$> attempt key
+                            | otherwise -> pure Nothing
   where
     attempt key = do
         mSess <- acquireSession dt node key
         case mSess of
-            Nothing  -> pure Nothing
-            Just sess -> do
+            Nothing  -> pure (Nothing, False)
+            Just (sess, fresh) -> do
                 r <- try (exchange (dtCfg dt) sess msg)
                     :: IO (Either SomeException (Maybe DHTMessage))
                 case r of
-                    Right (Just resp) -> pure (Just resp)
+                    Right (Just resp) -> pure (Just resp, False)
                     _ -> do
                         evictSession dt (dhtNodeId node)
-                        pure Nothing
+                        pure (Nothing, not fresh)
+
 
 ------------------------------------------------------------------------
 -- Inbound connection server
@@ -461,17 +481,23 @@ dhtSendRPC dt node msg = do
 
 -- | Per-connection limits for the inbound server.
 data DHTServeLimits = DHTServeLimits
-    { slMaxFramesPerConn :: !Int  -- ^ requests served before closing
-    , slMaxStoresPerConn :: !Int  -- ^ STORE requests accepted before closing
+    { slMaxFramesPerConn    :: !Int  -- ^ requests served before closing
+    , slMaxStoresPerConn    :: !Int  -- ^ STORE requests accepted before closing
+    , slHandshakeTimeoutUs  :: !Int  -- ^ time to complete the Noise handshake
+    , slIdleTimeoutUs       :: !Int  -- ^ time to wait for the next request
     } deriving stock (Show, Eq)
 
--- | 256 frames and 10 STOREs per connection (DHT-NET §1.3: 10 stores
--- per minute per source; connections are per-IP capped by the
--- listener).
+-- | 256 frames and 10 STOREs per connection (DHT-NET §1.3: 10 stores per
+-- minute per source), 10 s for the handshake and 120 s between requests
+-- (security review 2026-12-18, defect 2: before, a silent connection held
+-- its slot for ever).  The listener caps connections in all and per
+-- network ('UmbraVox.Network.DHT.Service').
 defaultDHTServeLimits :: DHTServeLimits
 defaultDHTServeLimits = DHTServeLimits
-    { slMaxFramesPerConn = 256
-    , slMaxStoresPerConn = 10
+    { slMaxFramesPerConn   = 256
+    , slMaxStoresPerConn   = 10
+    , slHandshakeTimeoutUs = 10 * 1000000
+    , slIdleTimeoutUs      = 120 * 1000000
     }
 
 -- | Current POSIX time in seconds.
@@ -482,22 +508,28 @@ wallClock = floor <$> getPOSIXTime
 --
 -- Fails closed before any handshake if the state's node id does not
 -- match the identity presented.  After the Noise IK handshake every
--- request is dispatched through 'handleMessageWith' with the
+-- request is dispatched through 'handleMessageFrom' with the
 -- handshake-authenticated peer key, so a message whose claimed sender
 -- 'NodeId' differs from @SHA-256(peer key)@ is dropped without
 -- touching routing or storage.  The connection is closed after the
--- frame or store cap, on any undecryptable or non-DHT payload, or at
--- end-of-stream; the transport is always closed on exit.
-serveDHTConnection :: DHTState -> DHTNodeIdentity -> DHTServeLimits -> AnyTransport -> IO ()
-serveDHTConnection st ident limits t = do
+-- frame or store cap, on any undecryptable or non-DHT payload, at
+-- end-of-stream, when the handshake takes longer than
+-- 'slHandshakeTimeoutUs' or no request comes for 'slIdleTimeoutUs'; the
+-- transport is always closed on exit.  The source network (IPv4 /24, IPv6
+-- /48; 'Nothing' for loopback) is what 'handleMessageFrom' rate-limits
+-- node-exchange requests by.
+serveDHTConnection
+    :: DHTState -> DHTNodeIdentity -> DHTServeLimits -> Maybe String -> AnyTransport -> IO ()
+serveDHTConnection st ident limits mSource t = do
     _ <- try body :: IO (Either SomeException ())
     void (try (anyClose t) :: IO (Either SomeException ()))
   where
     body = do
         bound <- verifyNodeId (dhSelfId st) (niPublic ident)
         when bound $ do
-            mHs <- noiseHandshakeResponder (niSecret ident) (niPublic ident) t
-            case mHs of
+            mHs <- timeout (slHandshakeTimeoutUs limits)
+                (noiseHandshakeResponder (niSecret ident) (niPublic ident) t)
+            case join mHs of
                 Nothing -> pure ()
                 Just (ns0, peerPub) -> do
                     peerId <- deriveNodeId peerPub
@@ -507,14 +539,14 @@ serveDHTConnection st ident limits t = do
     loop sess peerPub frames stores
         | frames >= slMaxFramesPerConn limits = pure ()
         | otherwise = do
-            mPt <- recvDecrypted sess
-            case mPt >>= decodeDHTPayload of
+            mPt <- timeout (slIdleTimeoutUs limits) (recvDecrypted sess)
+            case join mPt >>= decodeDHTPayload of
                 Nothing -> pure ()
                 Just msg
                     | isStoreMessage msg && stores >= slMaxStoresPerConn limits -> pure ()
                     | otherwise -> do
                         now <- wallClock
-                        resp <- handleMessageWith st msg (Just peerPub) now
+                        resp <- handleMessageFrom st msg (Just peerPub) mSource now
                         let reply = fromMaybe (Pong (dhSelfId st)) resp
                         sent <- sendEncrypted sess (encodeDHTPayload reply)
                         when sent $

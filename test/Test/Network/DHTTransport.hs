@@ -59,7 +59,7 @@ loopbackConnector :: DHTState -> DHTNodeIdentity -> DHTServeLimits
                   -> IO (String -> IO AnyTransport)
 loopbackConnector st ident limits = pure $ \_addr -> do
     (a, b) <- newLoopbackPair "dht-transport"
-    _ <- forkIO (serveDHTConnection st ident limits (AnyTransport b))
+    _ <- forkIO (serveDHTConnection st ident limits Nothing (AnyTransport b))
     pure (AnyTransport a)
 
 allPass :: (a -> IO Bool) -> [a] -> IO Bool
@@ -285,7 +285,7 @@ testServerPolicy = do
 
     -- (3) A non-DHT payload terminates the connection: no response.
     (a3, b3) <- newLoopbackPair "non-dht"
-    _ <- forkIO (serveDHTConnection stB identB defaultDHTServeLimits (AnyTransport b3))
+    _ <- forkIO (serveDHTConnection stB identB defaultDHTServeLimits Nothing (AnyTransport b3))
     mSt <- noiseHandshakeInitiator (niSecret identA) (niPublic identA) (niPublic identB)
         (\k -> pure (k == niPublic identB)) (AnyTransport a3)
     f <- case mSt of
@@ -312,7 +312,7 @@ testServerPolicy = do
     identC <- genNodeIdentity
     (_, b4) <- newLoopbackPair "misconfigured"
     served <- timeout 1000000
-        (serveDHTConnection stB identC defaultDHTServeLimits (AnyTransport b4))
+        (serveDHTConnection stB identC defaultDHTServeLimits Nothing (AnyTransport b4))
     g <- assertEq "misconfigured identity refused before handshake" (Just ()) served
 
     pure (a && b && c && d && e && f && g)

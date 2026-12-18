@@ -498,16 +498,33 @@ In progress:
    dht-transport, dht-service, dht-adversarial, dandelion, presence-sync;
    full ./uv test passed (13/13 shards, 4259 PASS, 0 FAIL, 0 warnings);
    secure-mvp-strict passed (744 PASS, 0 FAIL); complexity passed (416
-   files); lint, format, license passed. Open owner decision: self-announcement of a client's
-   DHT address (TODO; without it only bootstrap-listed nodes are dialable).
+   files); lint, format, license passed.
+   DHT announcement decided 2026-12-18 (OWNER-DECISIONS.md "DHT
+   announcement, leaf listener, bootstrap bundle", after an AI privacy and
+   security review): C (standing nodes announce with a dial-back check,
+   clients are leaves with no DHT listener, a client switch to serve), a
+   signed seed list, the bootstrap bundle (URL and QR) in the MVP, a bundle
+   in invitations, plain Dandelion++. Pending owner confirmation: the
+   serving client's key (per start and per IP change). The six defects the
+   security review found are fixed (NODE-EXCHANGE.md section 3; threat
+   model A58, A64; three more found on the way: the accept loop ended at
+   its cap, a refused connection's graceful close stalled it, the
+   outbound handshake had no timeout): node-exchange 17/17 three times
+   with dht 39/39, dht-record, dht-transport, dht-service, dht-adversarial,
+   dht-dns-bootstrap, dandelion, presence-sync; build 0 warnings; full
+   ./uv test passed (13/13 shards, 4275 PASS, 0 test failures); secure-mvp-strict
+   passed (759 PASS, 0 FAIL); complexity passed (417 files); lint, format,
+   license passed. Not run: ./uv verify (no F* change), the rest of ./uv
+   check, the testnet scenarios.
    Finding: the complexity gate never counts guards (TODO; owner decision
-   needed). Next, in order: the live-relay finding (TODO list E has the
-   reason seen 2026-12-18 and the next diagnostics: ss -tan at a failure,
-   SO_REUSEADDR off the connecting socket); a Glare session's peer offered
-   as a contact or blocked; (6) the self-announcement decision, relay
-   announcement (N1); (7) Dandelion++ with N2/N3; (8) L1 LAN
-   switch; (10) release on the strict profile, retire the chaste-only
-   build.
+   needed). Paused 2026-12-18 at the owner's request after this commit.
+   Next, in order: leaves open no DHT listener; standing-node announcement
+   with dial-back; the serve switch; signed seed list; bootstrap bundle
+   (URL, QR byte mode); bundle in invitations; relay announcement (N1);
+   Dandelion++ with N2/N3; the live-relay finding (TODO list E: ss -tan at
+   a failure, SO_REUSEADDR off the connecting socket); a Glare session's
+   peer offered as a contact or blocked; L1 LAN switch; release on the
+   strict profile, retire the chaste-only build.
 
 Owner only (list them, never do them):
 

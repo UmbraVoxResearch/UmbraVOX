@@ -1,3 +1,30 @@
+DHT review defects fixed; announcement and bootstrap decided (2026-12-18; UNRELEASED)
+- Owner decision 2026-12-18 after a privacy and a security review (AI
+  agents, not the independent review): only standing nodes announce their
+  DHT address (with a dial-back check), clients are leaves with no DHT
+  listener, a switch lets a client serve; a signed seed list and a
+  bootstrap bundle (umbravox://bootstrap#... and a QR code), which an
+  invitation may carry; plain Dandelion++. Not built yet (TODO).
+- Fixed, from the security review (NODE-EXCHANGE.md section 3):
+  - the node-exchange limit now counts per network (IPv4 /24, IPv6 /48),
+    not per node ID, which is free;
+  - inbound DHT connections time out (10 s handshake, 120 s idle), at
+    most 8 come from one network, and a connection over the cap no longer
+    ends the accept loop (before, the listener then never accepted again)
+    and is closed at once;
+  - an address that never answers delays only its own request: no pool
+    lock while connecting, the outbound handshake is timed, no retry on a
+    fresh connection, 8 pings per exchange round, failed addresses skipped
+    for an hour;
+  - one address rule (Network/DHT/Address.hs): an address learned from
+    the network must be a numeric IP no more local than the node that sent
+    it (no DNS names, 0.0.0.0, mapped loopback or LAN from a public node),
+    for node exchange and lookups;
+  - one network holds at most 2 places per bucket and 10 in the routing
+    table (loopback exempt);
+  - presence is published only to nodes with an address.
+  Suites node-exchange (17 tests) and dht-record; threat model A58, A64.
+
 Node exchange in the DHT (2026-12-18; UNRELEASED)
 - DHT nodes exchange a random sample of up to 16 dialable nodes
   (SampleNodes, NODE-EXCHANGE.md section 3): once per requester per

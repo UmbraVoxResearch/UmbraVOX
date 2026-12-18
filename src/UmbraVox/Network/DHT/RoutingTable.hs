@@ -7,6 +7,13 @@
 --
 -- Each bucket stores up to k active nodes (default k=20) plus a
 -- replacement cache of up to k candidates.
+--
+-- One network (IPv4 /24, IPv6 /48; 'addressPrefix') holds at most
+-- 'maxPerNetworkInBucket' places in a bucket and 'maxPerNetworkInTable' in
+-- the table, active and replacement entries counted (security review
+-- 2026-12-18, defect 5): node IDs are free, so without this one machine
+-- on many ports fills the buckets (Sybil).  Loopback and addressless
+-- entries have no network and are not capped.
 module UmbraVox.Network.DHT.RoutingTable
     ( RoutingTable(..)
     , InsertResult(..)
@@ -17,6 +24,8 @@ module UmbraVox.Network.DHT.RoutingTable
     , findClosestAddressed
     , lookupNode
     , bucketIndex
+    , maxPerNetworkInBucket
+    , maxPerNetworkInTable
     ) where
 
 import Data.Bits (testBit)
@@ -28,6 +37,7 @@ import Data.Word (Word8)
 
 import qualified Data.ByteString as BS
 
+import UmbraVox.Network.DHT.Address (addressPrefix)
 import UmbraVox.Network.DHT.Types
     ( NodeId(..)
     , DHTNode(..)
@@ -53,6 +63,7 @@ data InsertResult
     | Updated           -- ^ existing node refreshed (lastSeen updated)
     | BucketFull        -- ^ bucket at capacity, node placed in replacement cache
     | SelfIgnored       -- ^ attempted to insert our own node ID
+    | NetworkFull       -- ^ its network already holds its share of the bucket or table
     deriving stock (Show, Eq)
 
 ------------------------------------------------------------------------
@@ -132,11 +143,35 @@ insertNode rt node = do
             buckets <- readIORef (rtBuckets rt)
             let bucket = buckets !! idx
                 k = rtK rt
-            case insertIntoBucket k node bucket of
-                (bucket', result) -> do
-                    let buckets' = replaceAt idx bucket' buckets
-                    writeIORef (rtBuckets rt) buckets'
-                    return result
+            if overNetworkCap node bucket buckets
+                then return NetworkFull
+                else insertAt rt idx buckets (insertIntoBucket k node bucket)
+
+-- | Store the bucket an insert produced.
+insertAt :: RoutingTable -> Int -> [KBucket] -> (KBucket, InsertResult) -> IO InsertResult
+insertAt rt idx buckets (bucket', result) = do
+    writeIORef (rtBuckets rt) (replaceAt idx bucket' buckets)
+    return result
+
+-- | Places one network may hold in a bucket.
+maxPerNetworkInBucket :: Int
+maxPerNetworkInBucket = 2
+
+-- | Places one network may hold in the whole table.
+maxPerNetworkInTable :: Int
+maxPerNetworkInTable = 10
+
+-- | Whether a node not yet in its bucket would exceed its network's share.
+overNetworkCap :: DHTNode -> KBucket -> [KBucket] -> Bool
+overNetworkCap node bucket buckets = case addressPrefix (dhtAddress node) of
+    Nothing -> False
+    Just net
+        | any ((== dhtNodeId node) . dhtNodeId) (held bucket) -> False
+        | otherwise ->
+            count net [bucket] >= maxPerNetworkInBucket || count net buckets >= maxPerNetworkInTable
+  where
+    held b = kbEntries b ++ kbReplacement b
+    count net bs = length [ n | b <- bs, n <- held b, addressPrefix (dhtAddress n) == Just net ]
 
 -- | Insert a node into a single k-bucket, returning the updated bucket
 -- and the result.

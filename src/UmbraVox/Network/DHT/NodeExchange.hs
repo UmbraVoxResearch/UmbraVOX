@@ -8,14 +8,21 @@
 --
 -- * A responder answers 'SampleNodes' with at most 'maxSampleNodes'
 --   dialable nodes picked at random from its routing table (not the nodes
---   closest to anything), at most once per requester per
---   'sampleIntervalSeconds'; a refused request gets an empty sample.
+--   closest to anything), at most once per requester's network (IPv4 /24,
+--   IPv6 /48) per 'sampleIntervalSeconds'; a refused request gets an
+--   empty sample.  Node IDs are free, so they are not the key (security
+--   review 2026-12-18, defect 1); only a loopback requester, which has no
+--   network, is keyed by its node ID.
 -- * A received node enters the routing table only after it answers a ping
 --   over Noise IK to the key whose SHA-256 is its node ID.  A full bucket
 --   keeps its live nodes, which limits how far one liar fills the table.
--- * A node with a loopback address is taken only from a responder that is
---   itself at a loopback address, so a remote node cannot point a client
---   at its own machine.
+-- * A received node is pinged only if its address is learnable from the
+--   peer that sent it ('learnableFrom': a numeric IP no more local than
+--   the peer), so a remote node cannot point a client at its own machine,
+--   its LAN or a DNS name (security review 2026-12-18, defect 4).
+-- * Each round pings at most 'pingsPerRound' candidates and remembers the
+--   ones that did not answer for 'failureMemorySeconds', so a sample of
+--   black-hole addresses costs a bounded time once (defect 3).
 -- * A node that answers any of our requests is recorded with its address
 --   ('recordAnswering'), the ordinary Kademlia rule.
 module UmbraVox.Network.DHT.NodeExchange
@@ -25,10 +32,14 @@ module UmbraVox.Network.DHT.NodeExchange
     , SampleLimiter
     , newSampleLimiter
     , admitSample
+    , sampleKey
     , sampleReply
     , isDialable
-    , isLoopbackAddress
     , recordAnswering
+    , pingsPerRound
+    , failureMemorySeconds
+    , FailedCandidates
+    , newFailedCandidates
     , exchangeNodes
     ) where
 
@@ -37,11 +48,11 @@ import Control.Monad (filterM, foldM)
 import qualified Data.ByteString as BS
 import Data.IORef
 import qualified Data.Map.Strict as Map
-import Data.List (isPrefixOf)
 import Data.Time.Clock.POSIX (getPOSIXTime)
 import Data.Word (Word64)
 
 import UmbraVox.Network.Dandelion (uniformIndex)
+import UmbraVox.Network.DHT.Address (learnableFrom)
 import UmbraVox.Network.DHT.Lookup (SendRPC)
 import UmbraVox.Network.DHT.RoutingTable
     (InsertResult(..), RoutingTable(..), insertNode, lookupNode)
@@ -60,15 +71,20 @@ maxSampleRequesters = 1024
 exchangePeersPerRound :: Int
 exchangePeersPerRound = 3
 
--- | When each requester was last answered.
-newtype SampleLimiter = SampleLimiter (IORef (Map.Map NodeId Word64))
+-- | When each requester network was last answered.
+newtype SampleLimiter = SampleLimiter (IORef (Map.Map String Word64))
 
 -- | An empty limiter.
 newSampleLimiter :: IO SampleLimiter
 newSampleLimiter = SampleLimiter <$> newIORef Map.empty
 
--- | Whether to answer this requester now; records the answer.
-admitSample :: SampleLimiter -> NodeId -> Word64 -> IO Bool
+-- | The limiter key of a requester: its network when it has one, else
+-- (loopback) its node ID.
+sampleKey :: NodeId -> Maybe String -> String
+sampleKey (NodeId requester) = maybe ("id/" ++ show requester) ("net/" ++)
+
+-- | Whether to answer this requester key now; records the answer.
+admitSample :: SampleLimiter -> String -> Word64 -> IO Bool
 admitSample (SampleLimiter ref) requester now = atomicModifyIORef' ref step
   where
     step seen =
@@ -81,10 +97,10 @@ admitSample (SampleLimiter ref) requester now = atomicModifyIORef' ref step
 
 -- | The sample for a 'SampleNodes' request: up to 'maxSampleNodes'
 -- dialable nodes of the table at random, never the requester; empty when
--- the requester asked within the interval.
-sampleReply :: SampleLimiter -> RoutingTable -> NodeId -> Word64 -> IO [DHTNode]
-sampleReply lim rt requester now = do
-    allowed <- admitSample lim requester now
+-- the requester's key ('sampleKey') asked within the interval.
+sampleReply :: SampleLimiter -> RoutingTable -> NodeId -> String -> Word64 -> IO [DHTNode]
+sampleReply lim rt requester key now = do
+    allowed <- admitSample lim key now
     if not allowed
         then pure []
         else do
@@ -99,17 +115,6 @@ isDialable :: DHTNode -> IO Bool
 isDialable n
     | null (dhtAddress n) || BS.length (dhtPublicKey n) /= 32 = pure False
     | otherwise = verifyNodeId (dhtNodeId n) (dhtPublicKey n)
-
--- | A @host:port@ whose host is a loopback name or address.
-isLoopbackAddress :: String -> Bool
-isLoopbackAddress addr =
-    let host = addressHost addr
-    in host == "localhost" || "127." `isPrefixOf` host || host == "::1"
-
--- | The host part of @host:port@ or @[v6]:port@.
-addressHost :: String -> String
-addressHost ('[' : rest) = takeWhile (/= ']') rest
-addressHost addr = reverse (drop 1 (dropWhile (/= ':') (reverse addr)))
 
 -- | Up to @k@ distinct elements at random (CSPRNG, no modular bias).
 randomSample :: Int -> [a] -> IO [a]
@@ -137,49 +142,108 @@ markLive rt node = do
     now <- floor <$> getPOSIXTime
     insertNode rt node { dhtLastSeen = now, dhtRTT = Nothing }
 
+-- | Candidates pinged in one round, across all peers asked.
+pingsPerRound :: Int
+pingsPerRound = 8
+
+-- | How long an address that did not answer a ping is skipped.
+failureMemorySeconds :: Word64
+failureMemorySeconds = 3600
+
+-- | Failed addresses remembered at once (the oldest are dropped first).
+maxFailedCandidates :: Int
+maxFailedCandidates = 4096
+
+-- | Addresses whose candidate did not answer, and when.  Keyed by address,
+-- not node ID: IDs are free, so fresh IDs on the same dead address are
+-- skipped too.
+newtype FailedCandidates = FailedCandidates (IORef (Map.Map String Word64))
+
+-- | An empty failure memory.
+newFailedCandidates :: IO FailedCandidates
+newFailedCandidates = FailedCandidates <$> newIORef Map.empty
+
+-- | What one round works with.
+data Round = Round
+    { rdTable  :: !RoutingTable
+    , rdFailed :: !FailedCandidates
+    , rdBudget :: !(IORef Int)
+    , rdNow    :: !Word64
+    , rdSend   :: SendRPC
+    }
+
 -- | One round: ask up to 'exchangePeersPerRound' random dialable nodes of
--- the table for a sample, ping each new candidate and insert those that
--- answer.  Returns the number of nodes inserted.
-exchangeNodes :: RoutingTable -> SendRPC -> IO Int
-exchangeNodes rt send = do
+-- the table for a sample, ping at most 'pingsPerRound' new candidates in
+-- all and insert those that answer as themselves.  Returns the number of
+-- nodes inserted.
+exchangeNodes :: RoutingTable -> FailedCandidates -> SendRPC -> IO Int
+exchangeNodes rt failed send = do
+    now <- floor <$> getPOSIXTime
+    forgetFailures failed now
     buckets <- readIORef (rtBuckets rt)
     known <- filterM isDialable (concatMap kbEntries buckets)
     peers <- randomSample exchangePeersPerRound known
-    sum <$> mapM (askPeer rt send) peers
+    budget <- newIORef pingsPerRound
+    let rd = Round rt failed budget now send
+    sum <$> mapM (askPeer rd) peers
+
+-- | Drop failures older than 'failureMemorySeconds'.
+forgetFailures :: FailedCandidates -> Word64 -> IO ()
+forgetFailures (FailedCandidates ref) now =
+    modifyIORef' ref (Map.filter (\t -> now < t + failureMemorySeconds))
+
+-- | Remember an address that did not answer.
+rememberFailure :: FailedCandidates -> String -> Word64 -> IO ()
+rememberFailure (FailedCandidates ref) addr now = modifyIORef' ref $ \m ->
+    let m' = Map.insert addr now m
+    in if Map.size m' <= maxFailedCandidates then m' else dropOldest m'
+  where
+    dropOldest m = case Map.toList m of
+        [] -> m
+        entries -> Map.delete (fst (minimumOn snd entries)) m
+    minimumOn f = foldr1 (\a b -> if f a <= f b then a else b)
+
+-- | Take one ping from the round's budget; False when it is spent.
+takeBudget :: IORef Int -> IO Bool
+takeBudget ref = atomicModifyIORef' ref (\n -> if n > 0 then (n - 1, True) else (n, False))
 
 -- | Ask one peer for a sample and try its nodes.
-askPeer :: RoutingTable -> SendRPC -> DHTNode -> IO Int
-askPeer rt send peer = do
-    r <- try (send peer (SampleNodes (rtSelf rt)))
+askPeer :: Round -> DHTNode -> IO Int
+askPeer rd peer = do
+    r <- try (rdSend rd peer (SampleNodes (rtSelf (rdTable rd))))
     case r :: Either SomeException (Maybe DHTMessage) of
         Right (Just (SampleNodesReply sender nodes))
             | sender == dhtNodeId peer ->
-                foldM (tryCandidate rt send peer) 0 (take maxSampleNodes nodes)
+                foldM (tryCandidate rd peer) 0 (take maxSampleNodes nodes)
         _ -> pure 0
 
--- | Ping a candidate from a sample and insert it if it answers as itself.
-tryCandidate :: RoutingTable -> SendRPC -> DHTNode -> Int -> DHTNode -> IO Int
-tryCandidate rt send peer n cand = do
-    ok <- acceptableCandidate rt peer cand
-    if not ok
+-- | Ping a candidate from a sample and insert it if it answers as itself;
+-- remember its address when it does not.
+tryCandidate :: Round -> DHTNode -> Int -> DHTNode -> IO Int
+tryCandidate rd peer n cand = do
+    ok <- acceptableCandidate rd peer cand
+    allowed <- if ok then takeBudget (rdBudget rd) else pure False
+    if not allowed
         then pure n
         else do
-            r <- try (send cand (Ping (rtSelf rt)))
+            r <- try (rdSend rd cand (Ping (rtSelf (rdTable rd))))
             case r :: Either SomeException (Maybe DHTMessage) of
                 Right (Just (Pong nid)) | nid == dhtNodeId cand -> do
-                    res <- markLive rt cand
+                    res <- markLive (rdTable rd) cand
                     pure (if res == Inserted then n + 1 else n)
-                _ -> pure n
+                _ -> rememberFailure (rdFailed rd) (dhtAddress cand) (rdNow rd) >> pure n
 
--- | A candidate worth a ping: not us, not known yet, dialable, and not a
--- loopback address unless the peer that sent it is at one too.
-acceptableCandidate :: RoutingTable -> DHTNode -> DHTNode -> IO Bool
-acceptableCandidate rt peer cand
-    | dhtNodeId cand == rtSelf rt = pure False
-    | isLoopbackAddress (dhtAddress cand)
-        && not (isLoopbackAddress (dhtAddress peer)) = pure False
+-- | A candidate worth a ping: not us, not known yet, dialable, its address
+-- learnable from the peer that sent it, and not one that failed recently.
+acceptableCandidate :: Round -> DHTNode -> DHTNode -> IO Bool
+acceptableCandidate rd peer cand
+    | dhtNodeId cand == rtSelf (rdTable rd) = pure False
+    | not (learnableFrom (dhtAddress peer) (dhtAddress cand)) = pure False
     | otherwise = do
-        known <- lookupNode rt (dhtNodeId cand)
+        known <- lookupNode (rdTable rd) (dhtNodeId cand)
+        let FailedCandidates ref = rdFailed rd
+        failedAt <- Map.member (dhtAddress cand) <$> readIORef ref
         case known of
-            Just _  -> pure False
-            Nothing -> isDialable cand
+            Just _ -> pure False
+            Nothing | failedAt -> pure False
+                    | otherwise -> isDialable cand

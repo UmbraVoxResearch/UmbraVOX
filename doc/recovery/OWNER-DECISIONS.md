@@ -294,6 +294,49 @@ Owner, 2026-12-17: "I want node exchange in MVP with Dandelion++."
 - Details decided the same day (below, "Discovery, handshake and settings
   details").
 
+## DHT announcement, leaf listener, bootstrap bundle (DECIDED 2026-12-18)
+
+Question: which nodes make their DHT address known (so others can dial
+them), and how a new node joins. The owner asked for the pros, cons and
+implications and for a privacy and a security review (two AI reviewer
+agents, 2026-12-18; they are not the independent review WP-15/MVP-11).
+Both recommended C. Their findings are in doc/recovery/NODE-EXCHANGE.md
+section 3 and the threat model (A59 to A63).
+
+Owner, 2026-12-18:
+
+- **Announcement: C.** Standing nodes (`dht_bootstrap_node = on`) announce
+  their address after a dial-back check to the observed source address.
+  Ordinary clients are leaves: no node keeps their address. One switch
+  lets a client serve: off by default, shown with a warning, never in
+  Penumbra, a hard warning in Daylight and Glare, and turned off whenever
+  the reach mode changes. Rejected: A (every client announces: a public
+  list of users' addresses, little help to bootstrapping because a
+  client's key is new at every start) and B (no client can ever serve).
+- **Leaves open no DHT listener** (port 7854). A leaf only makes outbound
+  requests and gets the replies on the same connections.
+- **Bootstrap: a signed seed list.** A seed list is signed by a publisher
+  key the user pins; a spoofed or altered list fails instead of steering
+  the node into an eclipse. Not chosen for the MVP: the diversity floor,
+  a cache of standing nodes, the inviter's own node as a hint in
+  invitations (listed after the MVP in TODO).
+- **Bootstrap bundle, URL and QR, in the MVP.** A signed, expiring list
+  of standing nodes (and optionally relays), shared as
+  `umbravox://bootstrap#...` and as a scannable QR code, which a project
+  page, volunteers or printed codes publish, so a new node joins only
+  through publishers its user chose and makes no DNS query. The QR
+  encoder is extended to byte mode (about versions 10 to 13).
+- **An invitation may carry a bundle**, opt-in for the inviter: a public
+  bundle the inviter trusts, never the inviter's own node; it counts as
+  one source and the invitee sees its publisher.
+- **First Dandelion++ hop: plain Dandelion++** (a random first hop every
+  10-minute epoch, as designed). Not chosen: a guard (fixed first hop),
+  or the user's relay carrying the DHT traffic.
+- **Key of a client that serves:** asked ("per start and randomly?"),
+  answered: a new random key at every start and at every change of IP
+  address; rotation in the middle of a run adds little while the IP stays
+  the same. Not yet confirmed by the owner (TODO).
+
 ## Discovery, handshake and settings details (DECIDED 2026-12-17)
 
 Asked in tables with pros and cons; the owner's answers:
