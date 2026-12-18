@@ -1290,6 +1290,8 @@ handlePrivacyDlg st key = case key of
         | c == 'd' -> runRuntimeCommand st CmdToggleDHT
         | c == 'l' -> runRuntimeCommand st CmdToggleMDNS
         | c == 'p' -> runRuntimeCommand st CmdTogglePath
+        | c == 'r' -> runRuntimeCommand st CmdOpenRequests
+        | c == 'k' -> runRuntimeCommand st CmdShowContactCard
         | c == 'o' -> runRuntimeCommand st CmdToggleOffline
         | c == 'q' -> closeDialog st
     KeyEnter -> closeDialog st
@@ -1703,8 +1705,11 @@ handleNewConnDlg st (KeyChar '1') = do
 -- 2 = Single (connect to one peer via host:port or listen)
 handleNewConnDlg st (KeyChar '2') = do
     writeIORef (asDialogBuf st) ""
-    writeIORef (asDialogMode st) (Just (DlgPrompt "host[:port] (or 'listen' or 'listen:PORT')" $ \val ->
-        if val == "listen" || "listen:" `isPrefixOf` val then do
+    let title = "host[:port], a contact card (umbravox://card#...), or 'listen' or 'listen:PORT'"
+    writeIORef (asDialogMode st) (Just (DlgPrompt title $ \val ->
+        if "umbravox://card#" `isPrefixOf` dropWhile (== ' ') val
+            then runRuntimeCommand st (CmdConnectCard val)
+        else if val == "listen" || "listen:" `isPrefixOf` val then do
             port <- case break (== ':') val of
                 (_, ':':p) -> case reads p of
                     [(n, _)] -> pure (n :: Int)

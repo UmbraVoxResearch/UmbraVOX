@@ -36,19 +36,21 @@ import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
 import UmbraVox.Identity.Pin
     ( Fingerprint, InvEndpoint(..), formatFingerprint, identityFingerprint
     , shortFingerprint )
-import UmbraVox.Identity.Store (StoredContact(..), createIdentityStore)
+import UmbraVox.Identity.Store (StoredContact(..), createIdentityStore, identityStoreContacts)
 import System.FilePath ((</>))
 import Test.Util (assertEq, getProjectTmpDir, strToBS)
 import UmbraVox.Network.TransportClass (anyClose)
 import UmbraVox.TUI.Actions.Session (sendCurrentMessage)
-import UmbraVox.App.Defaults (inboundHandshakeTimeoutUs)
+import UmbraVox.App.Defaults (inboundHandshakeTimeoutUs, maxHeldPerRequest)
+import UmbraVox.TUI.ContactCard (contactCardURIFor)
+import UmbraVox.TUI.Requests (answerRequests, closeAllRequests, closeRequestsFor)
 import qualified UmbraVox.Network.Transport as TCP
 import UmbraVox.TUI.Handshake (genIdentity)
 import UmbraVox.TUI.Input (handleDialog, handleNewConnDlg)
 import UmbraVox.TUI.RuntimeNetwork (acceptLoopTUI, startListenerIfNeeded)
 import UmbraVox.TUI.Types
     ( AppState(..), AppConfig(..), ReachMode(..), DialogMode(..), InputEvent(..)
-    , SessionInfo(..), ContactStatus(..), asConfig
+    , SessionInfo(..), ContactStatus(..), PendingRequest(..), asConfig
     )
 
 runTests :: IO Bool
@@ -68,6 +70,9 @@ runTests = do
         , testTCPLargePayload
         , testSilentPeersReleased
         , testUnknownPeerRefusedByDefault
+        , testDaylightRequestAccepted
+        , testRequestBlocked
+        , testCardRequestInTwilight
         ]
     let passed = length (filter id results)
         total = length results
@@ -748,6 +753,127 @@ testTUIContactInvitationEndpoints = do
         handleNewConnDlg st (KeyChar '2')
         feedPrompt st fpText
 
+-- | Contact requests (owner decision 2026-12-18, CONTACT-CARD.md section 4):
+-- in Daylight an unknown peer becomes a request, out of the session list,
+-- its messages held (at most 'maxHeldPerRequest'); accepting makes it an
+-- UNVERIFIED contact and shows them.
+testDaylightRequestAccepted :: IO Bool
+testDaylightRequestAccepted = do
+    (alice, bob, _, port, listenerTid) <- requestPair 19425 Daylight
+    (`finally` requestCleanup alice bob listenerTid) $ do
+        dial alice port
+        st <- waitForStatusLine bob "Contact request from" 5000
+        _ <- waitForSessionCount alice 1 5000
+        mapM_ (\i -> writeIORef (asInputBuf alice) ("held-" ++ show i) >> sendCurrentMessage alice) [1 .. 10 :: Int]
+        threadDelay 500000
+        listed <- Map.size <$> readIORef (cfgSessions (asConfig bob))
+        held <- requestHistory bob
+        answer <- answerRequests (asConfig bob) "1 a"
+        afterSessions <- Map.size <$> readIORef (cfgSessions (asConfig bob))
+        pending <- Map.size <$> readIORef (cfgRequests (asConfig bob))
+        aliceIk <- maybe (ioError (userError "alice has no identity")) pure =<< readIORef (cfgIdentity (asConfig alice))
+        contact <- storedContactFor bob aliceIk
+        a <- assertEq "Daylight: an unknown peer is a request, not in the session list" (True, 0)
+            ("Contact request from" `isInfixOf` st, listed)
+        b <- assertEq "a request holds at most 8 messages" (maxHeldPerRequest, True)
+            (length held, any ("held-1" `isInfixOf`) held)
+        c <- assertEq "accepting: a session in the list, an UNVERIFIED contact, nothing pending"
+            (True, 1, 0, Just False) ("Accepted" `isInfixOf` answer, afterSessions, pending, scVerified <$> contact)
+        pure (a && b && c)
+
+-- | Blocking closes the request and refuses the key from then on.
+testRequestBlocked :: IO Bool
+testRequestBlocked = do
+    (alice, bob, _, port, listenerTid) <- requestPair 19426 Daylight
+    (`finally` requestCleanup alice bob listenerTid) $ do
+        dial alice port
+        _ <- waitForStatusLine bob "Contact request from" 5000
+        answer <- answerRequests (asConfig bob) "1 b"
+        cleanupSessions alice
+        writeIORef (asStatusMsg bob) ""
+        dial alice port
+        refused <- waitForStatusLine bob "Refused a blocked key" 5000
+        pending <- Map.size <$> readIORef (cfgRequests (asConfig bob))
+        assertEq "blocking closes the request and refuses the key later" (True, True, 0)
+            ("Blocked" `isInfixOf` answer, "Refused a blocked key" `isInfixOf` refused, pending)
+
+-- | Twilight: a stranger is refused, a holder of the card becomes a
+-- request (stored on its side as an UNVERIFIED contact pinned to the
+-- card); moving to Dusk closes the request.
+testCardRequestInTwilight :: IO Bool
+testCardRequestInTwilight = do
+    (alice, bob, bobIk, port, listenerTid) <- requestPair 19427 Twilight
+    (`finally` requestCleanup alice bob listenerTid) $ do
+        Just store <- readIORef (cfgIdentityStore (asConfig bob))
+        writeIORef (cfgAdvertisedEndpoints (asConfig bob)) [InvEndpoint "127.0.0.1" (fromIntegral port)]
+        uri <- either (const "") fst <$> contactCardURIFor bob store False
+        dial alice port
+        stranger <- waitForStatusLine bob "without a contact's knock" 5000
+        writeIORef (asDialogMode alice) (Just DlgNewConn)
+        handleNewConnDlg alice (KeyChar '2')
+        feedPrompt alice uri
+        st <- waitForStatusLine bob "Contact request from" 5000
+        _ <- waitForSessionCount alice 1 5000
+        threadDelay 200000
+        byCard <- map prByCard . Map.elems <$> readIORef (cfgRequests (asConfig bob))
+        bobOnAlice <- storedContactFor alice bobIk
+        writeIORef (cfgReachMode (asConfig bob)) Dusk
+        closed <- closeRequestsFor (asConfig bob) Dusk
+        a <- assertEq "Twilight refuses a stranger; a card holder is a request (by card)"
+            (True, True, [True])
+            ("without a contact's knock" `isInfixOf` stranger, "Contact request from" `isInfixOf` st, byCard)
+        b <- assertEq "the card holder stores the card's identity, UNVERIFIED" (Just False) (scVerified <$> bobOnAlice)
+        c <- assertEq "Dusk closes the card request" 1 closed
+        pure (a && b && c)
+
+-- | Alice (no contacts) and Bob listening on @port@ in @stop@, with an
+-- identity store (made by adding a third, unrelated contact).
+requestPair :: Int -> ReachMode -> IO (AppState, AppState, IdentityKey, Int, ThreadId)
+requestPair port stop = do
+    alice <- mkTestState
+    bob <- mkTestState
+    aliceIk <- genIdentity
+    bobIk <- genIdentity
+    other <- genIdentity
+    writeIORef (cfgIdentity (asConfig alice)) (Just aliceIk)
+    writeIORef (cfgIdentity (asConfig bob)) (Just bobIk)
+    _ <- addTestContact alice other
+    requireContact bob other
+    writeIORef (cfgReachMode (asConfig bob)) stop
+    tid <- forkIO (acceptLoopTUI bob bobIk port)
+    threadDelay 100000
+    pure (alice, bob, bobIk, port, tid)
+
+requestCleanup :: AppState -> AppState -> ThreadId -> IO ()
+requestCleanup alice bob tid = do
+    cleanupSessions alice
+    cleanupSessions bob
+    _ <- closeAllRequests (asConfig bob)
+    killThread tid `catch` ignoreError
+    threadDelay 50000
+
+dial :: AppState -> Int -> IO ()
+dial st port = do
+    writeIORef (asDialogMode st) (Just DlgNewConn)
+    handleNewConnDlg st (KeyChar '2')
+    feedPrompt st ("127.0.0.1:" ++ show port)
+
+-- | The held messages of the only pending request.
+requestHistory :: AppState -> IO [String]
+requestHistory st = do
+    rs <- Map.elems <$> readIORef (cfgRequests (asConfig st))
+    case rs of
+        [r] -> readIORef (siHistory (prSession r))
+        _ -> pure []
+
+storedContactFor :: AppState -> IdentityKey -> IO (Maybe StoredContact)
+storedContactFor st ik = do
+    mStore <- readIORef (cfgIdentityStore (asConfig st))
+    cs <- maybe (pure []) identityStoreContacts mStore
+    pure (case [ c | c <- cs, scX25519Public c == ikX25519Public ik ] of
+        (c : _) -> Just c
+        [] -> Nothing)
+
 -- | Make the connecting peer a contact of the listener: the inbound policy
 -- (Dusk, the default) accepts only identity-store contacts.  Fails the
 -- test by an exception if the contact cannot be added.
@@ -869,6 +995,6 @@ testUnknownPeerRefusedByDefault = do
         accepted <- waitForSessionCount bob 1 10000
         a <- assertEq "the default inbound policy is Dusk" Dusk defaultMode
         b <- assertEq "Dusk refuses an unknown key, no session" (True, 0) chaste
-        c <- assertEq "Twilight refuses an unknown key until requests exist" (True, 0) selective
+        c <- assertEq "Twilight refuses an unknown key without the contact card" (True, 0) selective
         d <- assertEq "the same peer connects once it is a contact" True accepted
         pure (a && b && c && d)

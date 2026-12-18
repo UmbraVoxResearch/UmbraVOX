@@ -24,18 +24,20 @@ import Control.Exception
     ( AsyncException(ThreadKilled), SomeException, bracket, catch, displayException
     , finally, fromException, throwIO, try
     )
-import Control.Monad (forM_, unless, void, when)
+import Control.Monad (forM_, void, when)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
 import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef, writeIORef)
 import qualified Data.Map.Strict as Map
 import Data.List (intercalate, stripPrefix)
+import Data.Time.Clock.POSIX (getPOSIXTime)
 import Data.Word (Word8, Word64)
 import System.IO.Error (isUserError, ioeGetErrorString)
 import System.Timeout (timeout)
 
-import UmbraVox.App.Config (AppConfig(..), ReachMode(..), SessionId)
-import UmbraVox.App.Defaults (inboundHandshakeTimeoutUs, maxInboundConnections)
+import UmbraVox.App.Config (AppConfig(..), PendingRequest(..), ReachMode(..), SessionId)
+import UmbraVox.App.Defaults (inboundHandshakeTimeoutUs, maxInboundConnections, maxPendingRequests)
+import UmbraVox.App.Types (SessionInfo)
 import UmbraVox.App.RuntimeLog (logEvent)
 import UmbraVox.App.State (CoreState(..))
 import UmbraVox.BuildProfile (buildSupportsPeerExchange)
@@ -55,7 +57,7 @@ import UmbraVox.Network.TransportClass (AnyTransport, anyClose, anyInfo)
 import UmbraVox.Chat.Session (ChatSession)
 import UmbraVox.App.KnockKeys (knockPolicyForStop)
 import UmbraVox.Protocol.Handshake
-    (InboundPeer(..), fingerprint, handshakeResponderWith, knockRefused)
+    (InboundPeer(..), KnockKind(..), fingerprint, handshakeResponderWith, knockRefused)
 
 -- | Callbacks supplied by the caller to handle presentation-layer side-effects.
 data ListenerCallbacks = ListenerCallbacks
@@ -71,6 +73,10 @@ data ListenerCallbacks = ListenerCallbacks
       -- whose identity key the handshake authenticated, if any.
       -- ^ Register a new session with the application (e.g. via
       --   'UmbraVox.TUI.Actions.Session.addSession' in TUI mode).
+    , lcAddRequest   :: AppConfig -> AnyTransport -> ChatSession -> String
+                     -> (SessionInfo -> PendingRequest) -> IO SessionId
+      -- ^ Register a contact request (CONTACT-CARD.md section 4), out of
+      --   the session list ('UmbraVox.TUI.Requests.registerRequest').
     }
 
 -- | No-op callbacks suitable for headless / test contexts.
@@ -79,6 +85,7 @@ noopCallbacks = ListenerCallbacks
     { lcOnStatus     = \_ -> pure ()
     , lcOnNewSession = pure ()
     , lcAddSession   = \_ _ _ _ _ -> pure 0
+    , lcAddRequest   = \_ t _ _ _ -> anyClose t >> ioError (userError "no requests here")
     }
 
 --------------------------------------------------------------------------------
@@ -260,9 +267,13 @@ inboundHandshake cfg cbs ik port at peerHost reach = do
     -- our card's) is closed before a byte is sent.  A
     -- failed handshake closes the connection.
     policy <- knockPolicyForStop cfg ik reach
+    decisionRef <- newIORef RefuseInbound
     rSession <- try $ timeout inboundHandshakeTimeoutUs $
-        handshakeResponderWith at ik policy
-            (\p -> writeIORef peerRef (Just (ipX25519 p)) >> inboundTrust cfg cbs p)
+        handshakeResponderWith at ik policy $ \p -> do
+            writeIORef peerRef (Just (ipX25519 p))
+            d <- inboundDecision cfg cbs p
+            writeIORef decisionRef d
+            pure (d /= RefuseInbound)
     case rSession of
         Left (e :: SomeException) -> do
             let refusedKnock = knockRefusal e
@@ -276,7 +287,28 @@ inboundHandshake cfg cbs ik port at peerHost reach = do
             logEvent cfg "listener.handshake_timeout"
                 [("port", show port), ("ip", peerHost)]
             anyClose at
-        Right (Just session) -> registerInbound cfg cbs port at peerRef session
+        Right (Just session) -> do
+            d <- readIORef decisionRef
+            case d of
+                AcceptRequest p -> registerRequestInbound cfg cbs at session p
+                _ -> registerInbound cfg cbs port at peerRef session
+
+-- | Register a contact request: out of the session list, shown in the
+-- Privacy panel (F5, r) for the user to accept, block or ignore.
+registerRequestInbound :: AppConfig -> ListenerCallbacks -> AnyTransport -> ChatSession -> InboundPeer -> IO ()
+registerRequestInbound cfg cbs at session p = do
+    now <- (round <$> getPOSIXTime) :: IO Int
+    let addr = anyInfo at
+        mk si = PendingRequest
+            { prX25519 = ipX25519 p, prEd25519 = ipEd25519 p, prAddress = addr, prSince = now
+            , prByCard = ipKnock p == KnockedWithCard, prSession = si }
+    r <- try (lcAddRequest cbs cfg at session addr mk)
+    case r of
+        Left (e :: SomeException) -> do
+            anyClose at `catch` \(_ :: SomeException) -> pure ()
+            lcOnStatus cbs ("Contact request refused: " ++ displayException e)
+        Right _ -> lcOnStatus cbs ("Contact request from " ++ take 8 (fingerprint (ipX25519 p))
+            ++ ": accept, block or ignore it in the Privacy panel (F5, r)")
 
 -- | Register an authenticated inbound session.
 registerInbound
@@ -310,27 +342,53 @@ registerInbound cfg cbs port at peerRef session = do
 --   and the "contacts only" mode refused the user's own contacts.
 -- Fix: both modes accept exactly the identity-store contacts (by the X25519
 --   identity key the handshake authenticated).  Twilight refuses other keys
---   until requests exist (AT-06 W5): fail closed, never an automatic
---   acceptance.  Dusk is the default (owner decision 2026-12-17, the
+--   unless they knock with the user's contact card, and then they are a
+--   request the user answers (AT-06 W5): never an automatic acceptance
+--   (Glare, chosen after its warning, is the one exception).  Dusk is the default (owner decision 2026-12-17, the
 --   slider).  Penumbra takes no direct connection in (refused before the
 --   handshake); contacts only, in case one gets this far.
 -- Verified: hardening-tcp testUnknownPeerRefusedByDefault (an unknown key is
---   refused in Dusk and Twilight, a contact is accepted).
+--   refused in Dusk and Twilight, a contact is accepted); requests:
+--   testDaylightRequestAccepted, testRequestBlocked, testCardRequestInTwilight.
 -- Owner decision 2026-12-18 (CONTACT-CARD.md): a blocked key is refused in
---   every stop, before the PQXDH computation; Glare accepts an unknown key
---   (marked unverified); Twilight and Daylight will turn one into a
---   request, and refuse it until requests exist.
-inboundTrust :: AppConfig -> ListenerCallbacks -> InboundPeer -> IO Bool
-inboundTrust cfg cbs peer = do
+--   every stop, before the PQXDH computation; a contact is accepted; Glare
+--   accepts an unknown key (marked unverified); Daylight, and Twilight for
+--   a holder of our card, turn one into a request (at most
+--   'maxPendingRequests', one per key); otherwise contacts only.
+inboundDecision :: AppConfig -> ListenerCallbacks -> InboundPeer -> IO InboundDecision
+inboundDecision cfg cbs peer = do
     mode <- readIORef (cfgReachMode cfg)
     blocked <- isBlockedKey cfg (ipX25519 peer)
-    if blocked then refuseBlocked cfg cbs (ipX25519 peer) else case mode of
+    known <- isStoredContact cfg (ipX25519 peer)
+    if blocked then RefuseInbound <$ refuseBlocked cfg cbs (ipX25519 peer)
+    else if known then pure AcceptSession
+    else case mode of
         Glare -> do
-            known <- isStoredContact cfg (ipX25519 peer)
-            unless known $ lcOnStatus cbs
-                ("Glare: accepted an UNVERIFIED unknown key " ++ take 8 (fingerprint (ipX25519 peer)))
-            pure True
-        _ -> contactsOnly cfg cbs (show mode) (ipX25519 peer)
+            lcOnStatus cbs ("Glare: accepted an UNVERIFIED unknown key " ++ take 8 (fingerprint (ipX25519 peer)))
+            pure AcceptSession
+        Daylight -> requestDecision cfg cbs peer
+        Twilight | ipKnock peer == KnockedWithCard -> requestDecision cfg cbs peer
+        _ -> boolDecision <$> contactsOnly cfg cbs (show mode) (ipX25519 peer)
+
+-- | What the listener does with an authenticated initiator.
+data InboundDecision = RefuseInbound | AcceptSession | AcceptRequest !InboundPeer
+    deriving stock (Eq, Show)
+
+boolDecision :: Bool -> InboundDecision
+boolDecision ok = if ok then AcceptSession else RefuseInbound
+
+-- | A request, unless the table is full or this key already waits.
+requestDecision :: AppConfig -> ListenerCallbacks -> InboundPeer -> IO InboundDecision
+requestDecision cfg cbs peer = do
+    pending <- readIORef (cfgRequests cfg)
+    let waiting = any ((== ipX25519 peer) . prX25519) (Map.elems pending)
+    if Map.size pending >= maxPendingRequests || waiting
+        then do
+            logEvent cfg "listener.request_refused" [("reason", if waiting then "pending" else "limit")]
+            lcOnStatus cbs ("Refused a contact request from " ++ take 8 (fingerprint (ipX25519 peer))
+                ++ (if waiting then " (one already waits)" else " (too many pending)"))
+            pure RefuseInbound
+        else pure (AcceptRequest peer)
 
 -- | A blocked key: refused and said so.
 refuseBlocked :: AppConfig -> ListenerCallbacks -> ByteString -> IO Bool

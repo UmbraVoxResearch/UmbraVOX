@@ -5,6 +5,7 @@ module UmbraVox.App.Config
     , ReachMode(..)
     , PathMode(..)
     , AppConfig(..)
+    , PendingRequest(..)
     ) where
 
 import Control.Concurrent (ThreadId)
@@ -49,12 +50,10 @@ type SessionId = Int
 --   from the configuration or a switch, and a stored Glare starts as
 --   Daylight.
 -- * Daylight: contacts, plus requests from anyone (no knock needed); the
---   user's identity is shown to anyone who connects.  Until requests
---   exist, unknown keys are refused.
+--   user's identity is shown to anyone who connects.
 -- * Twilight (was Selective): contacts, plus requests from holders of the
---   user's contact card (doc/recovery/CONTACT-CARD.md; until requests
---   exist, other keys are refused); direct, relays as a backup; the DHT and
---   LAN if switched on.
+--   user's contact card (doc/recovery/CONTACT-CARD.md); direct, relays as a
+--   backup; the DHT and LAN if switched on.
 -- * Dusk (the default, was Chaste): contacts only; otherwise as Twilight.
 -- * Penumbra (was Private): contacts only, through relays only; nothing is published to or
 --   looked up in the DHT, no mDNS or peer exchange, no direct connection in
@@ -73,6 +72,22 @@ data ReachMode = Glare | Daylight | Twilight | Dusk | Penumbra
 -- widens it.
 data PathMode = DirectFirst | DirectOnly
     deriving stock (Eq, Show, Enum, Bounded)
+
+-- | A contact request (owner decision 2026-12-18, CONTACT-CARD.md section
+-- 4): an unknown identity that completed the handshake in Twilight (with
+-- our card) or Daylight.  Its session lives here, out of the session list,
+-- until the user accepts (it moves to 'cfgSessions'), blocks or ignores it;
+-- its messages are held in the session's history, not shown.
+data PendingRequest = PendingRequest
+    { prX25519  :: !ByteString
+    , prEd25519 :: !ByteString
+    , prAddress :: !String
+    , prSince   :: !Int
+      -- ^ POSIX seconds
+    , prByCard  :: !Bool
+      -- ^ came with our contact card's knock
+    , prSession :: !SessionInfo
+    }
 
 data AppConfig = AppConfig
     { cfgListenPort  :: IORef Int
@@ -185,4 +200,6 @@ data AppConfig = AppConfig
     , cfgRelayDecoys         :: IORef [StoredContact]
       -- ^ Decoy slots (random capabilities, this run only) that pad the
       -- reservations at each relay (privacy review 2026-12-17, F9).
+    , cfgRequests            :: IORef (Map SessionId PendingRequest)
+      -- ^ Pending contact requests, at most 'maxPendingRequests'.
     }

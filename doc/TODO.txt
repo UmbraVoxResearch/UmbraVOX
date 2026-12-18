@@ -377,7 +377,16 @@ Before the MVP (R3):
            warning (tui-sim-dialogs), Daylight offered by the reach option in every
            build, the MVP gate refuses Glare at start, a stored Glare starts as
            Daylight (privacy-switches), blocked keys refused in every stop (listener).
-           Twilight and Daylight refuse unknown keys until (5)
+           Done 2026-12-18 (second part): (5) requests (TUI/Requests.hs: Daylight and
+           Twilight with the card make a request out of the session list; 16 pending,
+           one per key, 8 held messages, 10 minutes; Privacy panel r: accept as an
+           UNVERIFIED contact, block, ignore; closed when the stop no longer takes
+           them and on Go offline); the panel offers all five stops; (2) the UI:
+           Privacy panel k shows the card (made on first use, "new" replaces it) and
+           the connect prompt takes a card (dialled with its knock, stored as an
+           UNVERIFIED contact pinned to the card).  Tests: hardening-tcp
+           testDaylightRequestAccepted, testRequestBlocked, testCardRequestInTwilight.
+           Still to do: card import in Add contact; (6), (7), (8)
        [ ] F consequence: a typed address (Connect to address, group peers) has no
                knock key and reaches only a peer in Daylight; contacts are reached by
                fingerprint.  Group peers by address follow with groups (post-MVP)
@@ -427,7 +436,22 @@ Before the MVP (R3):
                now counts why its relay handshakes fail (noiseHandshakeInitiatorWhy,
                LiveRelay.Client relayHandshakeFailures: timeout, exception, no frame,
                wrong length, tag, trust) and the test prints them; 40 runs with them
-               (s2c) passed, so no reason seen yet.  Next: the reason when it recurs
+               (s2c) passed, so no reason seen yet.  2026-12-18 (full test c2e, the
+               requests build): recurred, round 12 of 20; the reason: the client read
+               end of stream before message 2 ("message 2: no frame (closed or
+               malformed)") after 11 ms, while the relay completed its side (it sends
+               message 2 and returns) and then read end of stream too ("first message
+               unreadable"; relay counts 0 parked, 0 circuits).  So both ends saw a
+               clean close (EOF, not a reset or an exception) that neither side's code
+               makes at that point.  TCP recv loops to n bytes; every close goes
+               through the socket's own handle (no raw descriptor anywhere).  Remaining
+               suspects: the previous round's late close (its parked side closes
+               200 ms after "hello", gracefulClose, about when the next round
+               connects), the network package's gracefulClose, and SO_REUSEADDR on
+               the client's connecting socket (Transport.connectWithTimeoutUs; it
+               has no use there) with loopback TIME_WAIT reuse.  Next: the network
+               package version in the VM; ss -tan in the VM at a failure; a run with
+               SO_REUSEADDR off the connecting socket (repeated, then the full test)
            [x] note for list F (wire change): the Noise IK message 2 of the relay and
                DHT channels is the responder's ephemeral key alone, without the
                encrypted payload and tag the Noise specification gives it, so the

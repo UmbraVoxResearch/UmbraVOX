@@ -229,6 +229,7 @@ newDefaultAppConfig = do
         <*> newKnockState                -- cfgKnock: start minute, replay cache, keys
         <*> newIORef Map.empty           -- cfgDirectDials: none in flight
         <*> newIORef []                  -- cfgRelayDecoys: made when first needed
+        <*> newIORef Map.empty           -- cfgRequests: no contact request pending
 
 initializeLocalIdentity :: AppConfig -> IO IdentityKey
 initializeLocalIdentity cfg = do

@@ -37,8 +37,10 @@ import UmbraVox.TUI.RuntimeSettings
     , applyDebugLogPath, clearSelectedHistoryConfirmed
     )
 import UmbraVox.TUI.RuntimeNetwork
-    ( applyListenPort, connectGroupTargets, connectToPeer, dhtBootstrapEntry, startDHTParticipation
+    ( applyListenPort, connectGroupTargets, connectToPeer, connectWithCard, dhtBootstrapEntry, startDHTParticipation
     , startListenerOnPort, stopDHTParticipation, getOrCreateIdentity, syncListener )
+import UmbraVox.TUI.ContactCard (showContactCard)
+import UmbraVox.TUI.Requests (answerRequests, requestsPrompt)
 import UmbraVox.TUI.RuntimeRelay (applyRelaySetting, applyContactRelayPort)
 import UmbraVox.TUI.RuntimeReach (selectReachMode, toggleOffline, togglePathMode)
 import UmbraVox.App.Switches (dhtKey, saveNote, storeSwitch)
@@ -97,6 +99,12 @@ data RuntimeCommand
       -- ^ The Privacy panel (F5, a click on the status bar's privacy
       -- tag, Settings > Security > c).
     | CmdSelectReachMode ReachMode
+    | CmdOpenRequests
+      -- ^ The pending contact requests (Privacy panel, r).
+    | CmdShowContactCard
+      -- ^ The user's contact card (Privacy panel, k).
+    | CmdConnectCard String
+      -- ^ Connect with a contact card (the connect prompt).
     | CmdToggleDHT
     | CmdTogglePath
     | CmdToggleOffline
@@ -203,6 +211,9 @@ runRuntimeCommand st cmd = case cmd of
         writeIORef (asDialogScroll st) 0
         writeIORef (asDialogMode st) (Just DlgPrivacy)
     CmdSelectReachMode m   -> selectReachMode st m
+    CmdOpenRequests        -> openRequests st
+    CmdShowContactCard     -> showContactCard st
+    CmdConnectCard uri     -> unlessOffline st (connectWithCard st uri)
     CmdToggleDHT           -> unlessOffline st (toggleDiscoverySource st DiscDHT >> void (syncListener st "settings"))
     CmdTogglePath          -> togglePathMode st
     CmdToggleOffline       -> toggleOffline st
@@ -729,6 +740,14 @@ invitationCreatedStatus Penumbra _ =
 invitationCreatedStatus _ [] =
     "Invitation created (no advertised endpoint configured); share it through a separate channel"
 invitationCreatedStatus _ _ = "Invitation created; share it through a separate channel"
+
+-- | The request prompt: every pending request; the answer (@1 a@ and so
+-- on) is carried out and reported in the status line.
+openRequests :: AppState -> IO ()
+openRequests st = do
+    text <- requestsPrompt (asConfig st)
+    openFormatPrompt st text $ \answer ->
+        if all (== ' ') answer then pure () else answerRequests (asConfig st) answer >>= setStatus st
 
 -- | Mark an existing contact verified after the user re-enters the full
 -- fingerprint they compared over a separate trusted channel.

@@ -278,6 +278,8 @@ library
       UmbraVox.TUI.RuntimeNetwork
       UmbraVox.TUI.RuntimeRelay
       UmbraVox.TUI.RuntimeReach
+      UmbraVox.TUI.Requests
+      UmbraVox.TUI.ContactCard
       UmbraVox.Runtime.RelayNode
       UmbraVox.TUI.RuntimeSettings
       UmbraVox.TUI.StartupPrivacy

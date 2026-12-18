@@ -108,7 +108,7 @@ mkTestConfig = do
 -- | Make @peer@ a verified contact of the app state @st@, giving @st@ an
 -- unlocked identity store of its own first if it has none (its identity
 -- must be set).  The inbound policy accepts only identity-store contacts
--- (Dusk, the default, and Twilight until requests exist), so a test
+-- (Dusk, the default; Twilight and Daylight take others only as requests), so a test
 -- whose listener takes a session from a peer makes the peer a contact.
 addTestContact :: AppState -> IdentityKey -> IO Bool
 addTestContact st peer = addTestContactAt st peer []

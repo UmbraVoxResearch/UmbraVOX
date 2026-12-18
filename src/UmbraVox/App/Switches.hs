@@ -64,12 +64,10 @@ relaysKey = "relays"
 
 -- | The stops the Privacy panel offers, strictest first (owner decisions
 -- 2026-12-18, "Slider review findings" 5 and "Contact cards, Daylight and
--- Glare"): Twilight and Daylight are hidden until contact requests exist
--- (until then they behave as Dusk); Glare is in every build.  Equal to
--- @filter (`notElem` [Twilight, Daylight]) selectableReachModes@ (test:
--- privacy-switches).
+-- Glare"): all five, in every build, now that contact requests exist.
+-- Equal to 'selectableReachModes' (test: privacy-switches).
 panelReachModes :: [ReachMode]
-panelReachModes = [Penumbra, Dusk, Glare]
+panelReachModes = [Penumbra, Dusk, Twilight, Daylight, Glare]
 
 pathKey :: String
 pathKey = "path"

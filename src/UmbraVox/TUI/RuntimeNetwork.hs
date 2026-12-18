@@ -4,6 +4,7 @@ module UmbraVox.TUI.RuntimeNetwork
     , acceptLoopTUI
     , connectToPeer
     , connectToContact
+    , connectWithCard
     , startListenerIfNeeded
     , inboundPathOpen
     , syncListener
@@ -42,9 +43,10 @@ import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
 import UmbraVox.Identity.Pin
     ( Fingerprint(..), InvEndpoint(..), InvRelay(..), parseFingerprint, shortFingerprint
     , deriveInvitationCapability )
+import UmbraVox.Identity.Card (ContactCard(..), cardFingerprint, parseContactCardURI)
 import UmbraVox.Identity.Store
-    ( IdentityStore, StoredContact(..), identityStoreContacts, identityStoreDHTSecret
-    , identityStoreIdentity, identityStoreSetDHTSecret, lookupContact )
+    ( IdentityStore, StoredContact(..), identityStoreAddContact, identityStoreContacts
+    , identityStoreDHTSecret, identityStoreIdentity, identityStoreSetDHTSecret, lookupContact )
 import UmbraVox.Network.DHT (DHTState)
 import UmbraVox.Network.DHT.DNSBootstrap (lookupBootstrapSpecs)
 import UmbraVox.Network.DHT.Service
@@ -69,7 +71,9 @@ import UmbraVox.TUI.Actions (addSession, selectLast)
 import UmbraVox.TUI.Actions.Session (addSessionFor, directDialAllowed, withDirectDial)
 import UmbraVox.Network.LiveRelay.Protocol (RelayEntry(..))
 import UmbraVox.App.KnockKeys (knockTargetAt, knockTargetFor)
-import UmbraVox.TUI.Handshake (genIdentity, handshakeInitiator, handshakeInitiatorPinned, handshakeInitiatorTo)
+import UmbraVox.TUI.Handshake
+    ( KnockTarget(..), genIdentity, handshakeInitiator, handshakeInitiatorPinned, handshakeInitiatorTo )
+import UmbraVox.TUI.Requests (registerRequest)
 import UmbraVox.TUI.RuntimeEvent (RuntimeEvent(..), applyRuntimeEvents)
 import UmbraVox.TUI.RuntimeRelay (joinViaRelays, recordRelayOffers, relayHints)
 import UmbraVox.TUI.RuntimeSettings (restartMDNS)
@@ -167,6 +171,7 @@ tuiCallbacks st = ListenerCallbacks
     { lcOnStatus     = emitStatus st
     , lcOnNewSession = selectLast st
     , lcAddSession   = addSessionFor
+    , lcAddRequest   = registerRequest
     }
 
 -- | Thin TUI wrapper around 'Network.Listener.startListener'.
@@ -256,6 +261,59 @@ connectToPeer st h mPort = do
     else if mode == Penumbra
         then emitStatus st privateDirectRefused
         else connectToAddress st h mPort
+
+-- | Connect with a contact card (owner decision 2026-12-18, CONTACT-CARD.md
+-- section 6): a card of a contact connects to that contact; otherwise the
+-- card's addresses are dialled with the card's knock, pinned to the card's
+-- identity.  The peer sees a request (Twilight or Daylight); here the card's
+-- identity is stored as an UNVERIFIED contact, so its key is pinned from
+-- now on.
+connectWithCard :: AppState -> String -> IO ()
+connectWithCard st raw = do
+    mCard <- parseContactCardURI raw
+    mfp <- maybe (pure Nothing) cardFingerprint mCard
+    mStore <- readIORef (cfgIdentityStore (asConfig st))
+    contacts <- maybe (pure []) identityStoreContacts mStore
+    case (mCard, mfp) of
+        (Just card, Just fp)
+            | Just _ <- lookupContact fp contacts -> connectToContact st fp
+            | null (ccEndpoints card) -> emitStatus st "The contact card has no address to connect to"
+            | otherwise -> void (forkIO (dialCard st card fp mStore))
+        _ -> emitStatus st "Not a valid contact card (umbravox://card#...)"
+
+-- | Dial a card's addresses in turn with its knock; the first session wins.
+dialCard :: AppState -> ContactCard -> Fingerprint -> Maybe IdentityStore -> IO ()
+dialCard st card fp mStore = do
+    let cfg = asConfig st
+        target = KnockTarget { ktFingerprint = fp, ktX25519 = ccX25519Public card
+                             , ktSalt = BS.empty, ktCardToken = ccToken card }
+        Fingerprint fpb = fp
+        attempt (InvEndpoint h p) = try $ withDirectDial cfg (requireDirect cfg) h
+            (connectWithProvider runtimeProvider h (fromIntegral p)) $ \at -> do
+                ik <- getOrCreateIdentity cfg
+                session <- handshakeInitiatorTo at ik target
+                addSessionFor cfg at session (transportPeerLabel (anyInfo at)) (Just fpb)
+        go [] lastErr = emitStatus st ("Failed: " ++ lastErr)
+        go (e : es) _ = do
+            r <- attempt e
+            case r of
+                Left (ex :: SomeException) -> go es (renderRuntimeError ex)
+                Right sid -> do
+                    stored <- maybe (pure (Left "no identity store")) (fmap (either (Left . show) Right)
+                                . (`identityStoreAddContact` cardContact card fp)) mStore
+                    selectLast st
+                    emitStatus st ("Connected #" ++ show sid ++ " with a contact card: "
+                        ++ shortFingerprint fp ++ " sees a request; your messages wait until accepted"
+                        ++ either (\why -> " (not stored as a contact: " ++ why ++ ")") (const "") stored)
+    emitStatus st ("Connecting with a contact card to " ++ shortFingerprint fp ++ "...")
+    go (ccEndpoints card) "no address answered"
+
+-- | The UNVERIFIED contact a card gives: its keys, name and addresses.
+cardContact :: ContactCard -> Fingerprint -> StoredContact
+cardContact card fp = StoredContact
+    { scFingerprint = fp, scEd25519Public = ccEd25519Public card, scX25519Public = ccX25519Public card
+    , scName = ccName card, scVerified = False, scEndpoints = ccEndpoints card
+    , scCapability = BS.empty, scRelays = [] }
 
 -- | Shown when Go offline refuses a connection.
 offlineRefused :: String

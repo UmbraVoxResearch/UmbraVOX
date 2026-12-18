@@ -18,6 +18,7 @@ module UmbraVox.TUI.Types
     , ReachMode(..)
     , PathMode(..)
     , AppConfig(..)
+    , PendingRequest(..)
     , Layout(..)
     , Rect(..)
     , rectContains
@@ -34,7 +35,7 @@ import UmbraVox.BuildProfile
 import UmbraVox.App.Types
     ( ContactStatus(..), statusTag, SessionInfo(..), SessionCrypto(..), BridgeState(..) )
 import UmbraVox.App.Config
-    ( SessionId, ReachMode(..), PathMode(..), AppConfig(..) )
+    ( SessionId, ReachMode(..), PathMode(..), AppConfig(..), PendingRequest(..) )
 import UmbraVox.App.State
     ( CoreState(..) )
 

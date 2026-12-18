@@ -15,6 +15,9 @@ module UmbraVox.App.Defaults
     , defaultDHTPort
     , maxInboundConnections
     , inboundHandshakeTimeoutUs
+    , maxPendingRequests
+    , maxHeldPerRequest
+    , requestLifetimeSeconds
       -- * Framing
     , maxFrameSize
       -- * Connection timeouts
@@ -76,6 +79,19 @@ maxInboundConnections = 64
 -- ('UmbraVox.TUI.RuntimeRelay.relayHandshakeTimeoutUs').
 inboundHandshakeTimeoutUs :: Int
 inboundHandshakeTimeoutUs = 15 * 1000000
+
+-- | Contact requests (owner decision 2026-12-18, CONTACT-CARD.md section 4):
+-- at most this many pending at once; a further one is refused.
+maxPendingRequests :: Int
+maxPendingRequests = 16
+
+-- | Messages held (not shown) per pending request; more are dropped.
+maxHeldPerRequest :: Int
+maxHeldPerRequest = 8
+
+-- | A request not answered in this time is closed.
+requestLifetimeSeconds :: Int
+requestLifetimeSeconds = 600
 
 ------------------------------------------------------------------------
 -- Framing

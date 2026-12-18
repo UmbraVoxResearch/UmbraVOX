@@ -327,11 +327,11 @@ testStartupOrder dir = do
               <*> (maybe False (const True) <$> readIORef (cfgListenerThread cfg))
 
 -- | Owner decisions 2026-12-18 (list D; contact cards): the panel offers
--- the build's stops without Twilight and Daylight (until requests exist),
+-- the build's stops, all five now that contact requests exist,
 -- strictest first; every build offers all five stops.
 testPanelStops :: IO Bool
-testPanelStops = assertEq "the panel's stops: the build's, without Twilight and Daylight, strictest first"
-    ( filter (`notElem` [Twilight, Daylight]) selectableReachModes, [Penumbra]
+testPanelStops = assertEq "the panel's stops: all five of the build's, strictest first"
+    ( selectableReachModes, [Penumbra]
     , [Penumbra, Dusk, Twilight, Daylight, Glare] )
     (panelReachModes, take 1 panelReachModes, selectableReachModes)
 

@@ -1,3 +1,22 @@
+Contact requests and the card in the UI (2026-12-18; UNRELEASED)
+- Requests (doc/recovery/CONTACT-CARD.md section 4; TUI/Requests.hs): in
+  Daylight an unknown identity, in Twilight one that knocks with the
+  user's card, becomes a request: its session is kept out of the session
+  list, at most 8 of its messages are held unseen, it lasts at most 10
+  minutes, at most 16 wait (one per key). The Privacy panel (F5) shows
+  "[r] Requests: N pending"; r lists each with its full fingerprint,
+  address, card or not, age and held count, answered "<n> a|b|i": accept
+  (an UNVERIFIED contact, the held messages shown), block (closed, the key
+  on the blocked list) or ignore (closed). Requests close when the stop
+  no longer takes them (Twilight keeps card requests) and on Go offline.
+  The panel now offers all five stops.
+- The contact card in the UI: Privacy panel k shows it (made on first
+  use; "new" makes a new one, the old stops working). The connect prompt
+  takes a card: its addresses are dialled with its knock and its identity
+  stored as an UNVERIFIED contact pinned to the card.
+- Still to do: card import in Add contact, TOFU, UNVERIFIED marking, the
+  restrictions (TODO "Contact cards, Daylight and Glare" steps 6 to 8).
+
 Contact cards and the Glare stop, first part (2026-12-18; UNRELEASED)
 - Owner decision 2026-12-18 ("Contact cards, Daylight and Glare";
   doc/recovery/CONTACT-CARD.md): the identity store is payload version 7,

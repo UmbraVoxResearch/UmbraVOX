@@ -761,7 +761,7 @@ settingsFullTab ctx tabIx =
             pure
                 [ " Security"
                 , "   c. Privacy panel:  [" ++ sctxModeLabel ctx ++ "]   (also F5)"
-                , "   (Penumbra / Dusk / Glare)"
+                , "   (Penumbra / Dusk / Twilight / Daylight / Glare)"
                 , ""
                 , "   Penumbra: contacts through relays only (needs a relay);"
                 , "             your relay sees your address, contacts do not"
@@ -1001,6 +1001,7 @@ privacyOverlayLines st = do
     listening <- maybe False (const True) <$> readIORef (cfgListenerThread cfg)
     relays <- length <$> readIORef (cfgRelayEntries cfg)
     advertised <- length <$> readIORef (cfgAdvertisedEndpoints cfg)
+    requests <- Map.size <$> readIORef (cfgRequests cfg)
     let onOff = onOffLabel
         stopLine (i, m) = stopMark (m == stop) ++ "[" ++ show (i :: Int) ++ "] "
             ++ padTo 9 (show m) ++ privacyStopText m
@@ -1013,14 +1014,14 @@ privacyOverlayLines st = do
         [ (if offline then " OFFLINE.  " else " ") ++ "Privacy stop: " ++ map toUpper (show stop)
             ++ "   (strictest first; press its number)" ]
         ++ map stopLine (zip [1 ..] panelReachModes)
-        ++ [ stopMark (stop `elem` [Twilight, Daylight])
-                ++ "Twilight and Daylight (requests) are offered when contact requests exist."
-           , "   Changing the stop turns DHT and LAN off; Penumbra refuses them."
+        ++ [ "   Changing the stop turns DHT and LAN off; Penumbra refuses them."
            , ""
            , " [d] DHT  " ++ onOff dhtOn ++ "  publishes your presence from your IP address to DHT nodes"
            , "               (until Dandelion++), so contacts find you when your address changes"
            , " [l] LAN  " ++ onOff lanOn ++ "  announces you on the local network (mDNS)"
            , " [p] Path      " ++ privacyPathText stop path
+           , " [r] Requests: " ++ show requests ++ " pending (accept, block or ignore)"
+           , " [k] Contact card: show it, or make a new one (its holders can request in Twilight)"
            , " [o] " ++ (if offline then "Go online" else "Go offline")
                 ++ "   (offline: no listener, no connection, no relay; DHT and LAN paused)"
            , ""
@@ -1041,7 +1042,7 @@ stopMark selected = if selected then " * " else "   "
 privacyStopText :: ReachMode -> String
 privacyStopText Penumbra = "contacts through relays only; no address published (needs a relay)"
 privacyStopText Dusk = "only your contacts (default); direct first"
-privacyStopText Twilight = "contacts plus requests from your card's holders (not built yet)"
+privacyStopText Twilight = "contacts plus requests from your contact card's holders (k)"
 privacyStopText Daylight = "contacts plus requests from anyone; anyone sees your identity"
 privacyStopText Glare = "WARNING: anyone gets a chat with you, unasked; asks y/N first"
 

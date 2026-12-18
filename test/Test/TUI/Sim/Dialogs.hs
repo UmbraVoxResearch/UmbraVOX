@@ -586,7 +586,7 @@ loosestStop = case reverse selectableReachModes of
 
 -- | Settings > Security > c opens the Privacy panel (owner decision
 -- 2026-12-18: a stop is selected directly, no cycling through wider stops;
--- Twilight and Daylight hidden until contact requests exist).  Penumbra
+-- all five offered now that contact requests exist).  Penumbra
 -- needs a relay: without one it is refused and nothing changes.  Glare
 -- (the loosest, owner decision 2026-12-18) asks y/N with its warning
 -- first: n keeps the stop, y selects it.
@@ -622,8 +622,10 @@ testSettingsConnectionModeCycles = do
         ( loosestPanelStop, maybe False isGlareQuestion asked, mode2, modeNo
         , "Glare not selected" `isIn` statusNo, modeYes )
     ok4 <- assertEq "a stop is selected by its number" Dusk mode3
-    ok5 <- assertEq "the panel hides Twilight and Daylight and lists the stops" (False, False, True)
-        (Twilight `elem` panelReachModes, Daylight `elem` panelReachModes, any ("[2] Dusk" `isIn`) lns)
+    ok5 <- assertEq "the panel offers Twilight and Daylight, lists the stops, requests and the card"
+        (True, True, True, True, True)
+        ( Twilight `elem` panelReachModes, Daylight `elem` panelReachModes, any ("[2] Dusk" `isIn`) lns
+        , any ("[r] Requests: 0 pending" `isIn`) lns, any ("[k] Contact card" `isIn`) lns )
     pure (ok1 && ok2 && ok3 && ok4 && ok5)
   where
     isGlareQuestion (DlgPrompt q _) = "WARNING Glare" `isIn` q && "(y/N)" `isIn` q

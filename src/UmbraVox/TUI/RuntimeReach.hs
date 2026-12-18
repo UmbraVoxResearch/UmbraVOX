@@ -9,9 +9,9 @@
 -- how contacts are reached:
 --
 -- * Glare, Daylight, Twilight, Dusk: direct first, relays as a backup; the
---   DHT and LAN if switched on.  Twilight and Daylight will also take
---   requests (doc/recovery/CONTACT-CARD.md); Glare accepts anyone, and is
---   selected only after a y/N warning.
+--   DHT and LAN if switched on.  Twilight and Daylight also take requests
+--   (doc/recovery/CONTACT-CARD.md; TUI.Requests); Glare accepts anyone, and
+--   is selected only after a y/N warning.
 -- * Penumbra: relays only, nothing published:
 --
 --   * it cannot be selected without a configured relay;
@@ -66,6 +66,7 @@ import UmbraVox.Identity.Store (StoredContact(..), identityStoreContacts)
 import UmbraVox.Network.Discovery (DiscoverySource(..))
 import UmbraVox.Network.TransportClass (anyClose, anyInfo)
 import UmbraVox.TUI.Actions.Session (abortDirectDials)
+import UmbraVox.TUI.Requests (closeAllRequests, closeRequestsFor)
 import UmbraVox.TUI.RuntimeEvent (RuntimeEvent(..), applyRuntimeEvents)
 import UmbraVox.TUI.RuntimeNetwork
     ( connectToContact, getOrCreateIdentity, startDHTParticipation, startPresenceSync
@@ -85,9 +86,8 @@ reachModeLabel = map toUpper . show
 -- | One line saying what the stop does.
 reachModeSummary :: ReachMode -> String
 reachModeSummary Glare = "WARNING: anyone who connects gets a chat with you, unasked, and sees your identity"
-reachModeSummary Daylight =
-    "contacts, plus requests from anyone (not built yet: others are refused); anyone sees your identity"
-reachModeSummary Twilight = "contacts, plus requests from your card's holders (not built yet: others are refused)"
+reachModeSummary Daylight = "contacts, plus requests from anyone; anyone who connects sees your identity"
+reachModeSummary Twilight = "contacts, plus requests from your contact card's holders (F5, k)"
 reachModeSummary Dusk = "only your contacts can connect"
 reachModeSummary Penumbra = "contacts through relays only; your relay sees your address"
 
@@ -205,6 +205,7 @@ goOffline st = do
     stopRelayRuntime cfg
     taken <- takeSessions cfg (\_ _ -> True)
     closeTaken "Session closed: offline" taken
+    _ <- closeAllRequests cfg
     logEvent cfg "settings.offline" [("closed", show (length taken))]
     status st ("Offline: " ++ show (length taken)
         ++ " session(s) closed; no listener, no connection, no relay; DHT and LAN paused")
@@ -269,6 +270,7 @@ setReachModeFor persist st Penumbra = do
                 (\s -> foldr Set.delete s [DiscDHT, DiscMDNS, DiscPEX])
             -- Every direct session closes; relayed sessions are with
             -- contacts only (RuntimeRelay accepts the expected contact).
+            _ <- closeRequestsFor cfg Penumbra
             closed <- closeDirectSessions st
             -- No listener in Penumbra (privacy review F4).
             _ <- syncListener st "stop"
@@ -283,7 +285,10 @@ setReachModeFor persist st new = do
     let cfg = asConfig st
     old <- readIORef (cfgReachMode cfg)
     writeIORef (cfgReachMode cfg) new
-    closed <- if openness new < openness old then closeNonContactSessions st else pure 0
+    -- Requests the new stop does not take close with it (CONTACT-CARD.md).
+    requestsClosed <- closeRequestsFor cfg new
+    sessionsClosed <- if openness new < openness old then closeNonContactSessions st else pure 0
+    let closed = requestsClosed + sessionsClosed
     when (new /= old) $ do
         switchesOff st
         _ <- syncListener st "stop"

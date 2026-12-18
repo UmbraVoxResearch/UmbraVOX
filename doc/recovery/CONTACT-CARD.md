@@ -113,6 +113,13 @@ restored silently at start: a stored Glare starts as Daylight with a notice
    refused for unverified contacts unless turned on per contact).
 8. **W9 tests**, threat model A53-A57, docs.
 
+Status 2026-12-18: 1, 3, 4 and 5 done; 2 done except the import in Add
+contact (the card is shown from the Privacy panel, `k`, and the connect
+prompt takes one); 6-8 open. Requests are answered from the Privacy panel
+(`r`, `<number> a|b|i`); the request leaves when its session closes, when
+10 minutes pass, when the stop no longer takes it (Twilight keeps card
+requests only; Dusk and Penumbra none) and on Go offline.
+
 ## 8. Threats (threat model rows A53-A57)
 
 | Row | Threat | Treatment |

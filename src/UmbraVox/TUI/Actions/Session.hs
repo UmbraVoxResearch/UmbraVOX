@@ -1,6 +1,6 @@
 -- SPDX-License-Identifier: Apache-2.0
 module UmbraVox.TUI.Actions.Session
-    ( addSession, addSessionFor, sendRelayNotice, addLoopbackSession, recvLoopTUI
+    ( addSession, addSessionFor, addRequestSession, sendRelayNotice, addLoopbackSession, recvLoopTUI
     , directDialAllowed, refuseDirectInPenumbra
     , withDirectDial, abortDirectDials, DirectDialAborted(..)
     , sendToSession, sendCurrentMessage
@@ -19,6 +19,7 @@ import Data.Time.Clock.POSIX (getPOSIXTime)
 import Data.Word (Word8, Word64)
 import System.Directory (doesFileExist, canonicalizePath, getHomeDirectory)
 import Data.List (isPrefixOf)
+import UmbraVox.App.Defaults (maxHeldPerRequest, maxPendingRequests)
 import UmbraVox.App.RuntimeLog (logEvent)
 import UmbraVox.Chat.OutboundQueue (newQueue, maxQueueDepth, maxMessageAge, drainQueue)
 import UmbraVox.TUI.Types
@@ -117,6 +118,42 @@ addSessionFor cfg t session peerName mFp = do
         logEvent cfg "session.start.sent" [("session_id", show sid), ("result", sendResultLabel r)]
     when (mFp /= Nothing) (sendRelayNotice cfg sid)
     pure sid
+
+-- | Register a contact request's session (owner decision 2026-12-18,
+-- CONTACT-CARD.md section 4): in 'cfgRequests', never in the session list,
+-- so nothing of it is shown until the user accepts it.  It is registered
+-- before its receive loop starts, so a message that arrives at once is
+-- held.  Refused (the transport closed) when 'maxPendingRequests' are
+-- pending or the stop forbids the connection.
+addRequestSession :: AppConfig -> AnyTransport -> ChatSession -> String -> (SessionInfo -> PendingRequest)
+                  -> IO SessionId
+addRequestSession cfg t session peerName mkRequest = do
+    refuseDirectInPenumbra cfg t peerName
+    sid <- atomicModifyIORef' (cfgNextId cfg) (\n -> (n + 1, n))
+    ref <- newIORef session; histRef <- newIORef []; stRef <- newIORef Online
+    lock <- newMVar ()
+    oq <- newQueue maxQueueDepth maxMessageAge
+    let si = SessionInfo (Just t) (RatchetCrypto ref) lock Nothing peerName histRef stRef oq
+    added <- atomicModifyIORef' (cfgRequests cfg) $ \m ->
+        if Map.size m >= maxPendingRequests then (m, False) else (Map.insert sid (mkRequest si) m, True)
+    unless added $ do
+        anyClose t `catch` \(_ :: SomeException) -> pure ()
+        logEvent cfg "request.refused" [("reason", "limit")]
+        throwIO (userError ("too many contact requests pending (" ++ show maxPendingRequests ++ ")"))
+    tid <- forkIO (recvLoopTUI cfg sid peerName t ref lock histRef)
+    atomicModifyIORef' (cfgRequests cfg) $ \m ->
+        (Map.adjust (\r -> r { prSession = (prSession r) { siRecvTid = Just tid } }) sid m, ())
+    logEvent cfg "request.pending" [("session_id", show sid)]
+    pure sid
+
+-- | A message of a pending request: held in its history, not shown,
+-- persisted or answered; beyond 'maxHeldPerRequest' it is dropped.
+holdRequestMessage :: AppConfig -> SessionId -> PendingRequest -> String -> IO ()
+holdRequestMessage cfg sid r line = do
+    held <- length <$> readIORef (siHistory (prSession r))
+    if held >= maxHeldPerRequest
+        then logEvent cfg "request.held_dropped" [("session_id", show sid)]
+        else modifyIORef' (siHistory (prSession r)) (line :)
 
 -- | Whether a direct dial may start now: not in Penumbra and not offline.
 -- Checked before every direct dial, so work started before a switch to
@@ -476,14 +513,10 @@ recvLoopTUI cfg sid peerName t ref lock histRef = go `catch` handler where
                     Just plaintext -> do
                         now <- timestamp
                         let content = either (const "[invalid UTF-8 message]") id (payloadHistoryText plaintext)
-                        modifyIORef' histRef (("["++now++"] Peer: "++content):)
-                        logEvent cfg "message.recv"
-                            [ ("session_id", show sid)
-                            , ("peer", peerName)
-                            , ("bytes", show (BS.length plaintext))
-                            ]
-                        persistMessageIfEnabled cfg sid peerName content
-                        flushPending cfg sid
+                            line = "[" ++ now ++ "] Peer: " ++ content
+                        pending <- Map.lookup sid <$> readIORef (cfgRequests cfg)
+                        maybe (receivedLine cfg sid peerName histRef line content (BS.length plaintext))
+                              (\r -> holdRequestMessage cfg sid r line) pending
                         go
     handler :: SomeException -> IO ()
     handler _ = markDisconnected "transport.connection_lost" "  [Connection lost]"
@@ -491,11 +524,26 @@ recvLoopTUI cfg sid peerName t ref lock histRef = go `catch` handler where
     markDisconnected :: String -> String -> IO ()
     markDisconnected eventName banner = do
         markSessionOffline cfg sid
+        -- A request whose peer left is gone.
+        atomicModifyIORef' (cfgRequests cfg) (\m -> (Map.delete sid m, ()))
         logEvent cfg eventName
             [ ("session_id", show sid)
             , ("peer", peerName)
             ]
         modifyIORef' histRef (banner:)
+
+-- | A message of a session in the list: shown, logged, persisted when
+-- enabled, and the responder's queue flushed.
+receivedLine :: AppConfig -> SessionId -> String -> IORef [String] -> String -> String -> Int -> IO ()
+receivedLine cfg sid peerName histRef line content bytes = do
+    modifyIORef' histRef (line :)
+    logEvent cfg "message.recv"
+        [ ("session_id", show sid)
+        , ("peer", peerName)
+        , ("bytes", show bytes)
+        ]
+    persistMessageIfEnabled cfg sid peerName content
+    flushPending cfg sid
 
 -- Internal helpers (duplicated to avoid circular imports) -----------------
 
