@@ -26,6 +26,7 @@ import UmbraVox.Crypto.Ed25519 (ed25519Sign, ed25519Verify, ed25519PublicKey)
 import UmbraVox.Crypto.HMAC (hmacSHA256)
 import UmbraVox.Crypto.MLKEM (mlkemKeyGen, MLKEMEncapKey(..))
 import UmbraVox.Crypto.SHA256 (sha256)
+import UmbraVox.Crypto.Signal.PQXDH (pqKeySignedMessage)
 import UmbraVox.Crypto.Signal.PQXDH
     ( PQPreKeyBundle(..), PQXDHResult(..)
     , pqxdhInitiate
@@ -101,7 +102,7 @@ buildPQBundle bobIK spkSec = do
     let (encapKey, _) = mlkemKeyGen (BS.replicate 32 0xCC) (BS.replicate 32 0xDD)
         MLKEMEncapKey ekBytes = encapKey
     sec <- toByteString (ikEd25519Secret bobIK)
-    let pqSig  = ed25519Sign sec ekBytes
+    let pqSig  = ed25519Sign sec (pqKeySignedMessage (ikEd25519Public bobIK) ekBytes)
     pure PQPreKeyBundle
         { pqpkbIdentityKey     = ikX25519Public bobIK
         , pqpkbSignedPreKey    = kpPublic spk
@@ -317,7 +318,7 @@ testPQ014HybridKEMBinding = do
     let (encapKey2, _) = mlkemKeyGen (BS.replicate 32 0x00) (BS.replicate 32 0x00)
         MLKEMEncapKey ek2Bytes = encapKey2
     sec <- toByteString (ikEd25519Secret bobIK)
-    let pqSig2    = ed25519Sign sec ek2Bytes
+    let pqSig2    = ed25519Sign sec (pqKeySignedMessage (ikEd25519Public bobIK) ek2Bytes)
         bundle2   = bundle { pqpkbPQPreKey = encapKey2
                            , pqpkbPQKeySignature = pqSig2 }
     mAltPQ    <- pqxdhInitiate aliceIK bundle2 ekSec mlkemR

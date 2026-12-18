@@ -53,7 +53,8 @@ import UmbraVox.Network.RateLimit
     ( RateLimiter, newRateLimiter, checkRate, defaultMessageCap )
 import UmbraVox.Network.TransportClass (AnyTransport, anyClose, anyInfo)
 import UmbraVox.Chat.Session (ChatSession)
-import UmbraVox.Protocol.Handshake (fingerprint, handshakeResponder)
+import UmbraVox.App.KnockKeys (knockPolicyFor)
+import UmbraVox.Protocol.Handshake (fingerprint, handshakeResponderWith, knockRefused)
 
 -- | Callbacks supplied by the caller to handle presentation-layer side-effects.
 data ListenerCallbacks = ListenerCallbacks
@@ -223,104 +224,126 @@ acceptLoopCore cs cbs ik port connCount ipCount listener = do
               else do
                 atomically (modifyTVar' connCount (+ 1))
                 _ <- incIpCount ipCount peerHost
-                let trustCheck :: ByteString -> IO Bool
-                    trustCheck peerKey = do
-                        mode <- readIORef (cfgReachMode cfg)
-                        case mode of
-                            Daylight -> do
-                                lcOnStatus cbs ("Daylight: accepted " ++ take 8 (fingerprint peerKey))
-                                pure True
-                            -- Finding:      (expert review 2026-12-17, T3; the
-                            --               legacy mode table in
-                            --               UNVERIFIED-CONTACTS.md) Twilight
-                            --               accepted every unknown key; its
-                            --               key-change check was keyed on the
-                            --               peer's source port, new on every
-                            --               connection, so it never fired.
-                            --               Dusk checked a legacy trust
-                            --               table that invitation contacts are
-                            --               never in, so contacts could not
-                            --               connect in.
-                            -- Vulnerability: the strict build's default mode
-                            --               took sessions from anyone, and the
-                            --               "contacts only" mode refused the
-                            --               user's own contacts.
-                            -- Fix:          both modes accept exactly the
-                            --               identity-store contacts (by the
-                            --               X25519 identity key the handshake
-                            --               authenticated). Twilight refuses
-                            --               other keys until requests exist
-                            --               (AT-06 W5): fail closed, never an
-                            --               automatic acceptance. Dusk is
-                            --               the default (owner decision
-                            --               2026-12-17, the slider).
-                            -- Verified:     hardening-tcp
-                            --               testUnknownPeerRefusedByDefault
-                            --               (an unknown key is refused in
-                            --               Dusk and Twilight, a contact is
-                            --               accepted).
-                            Twilight   -> contactsOnly "Twilight" peerKey
-                            Dusk      -> contactsOnly "Dusk" peerKey
-                            -- Penumbra takes no direct connection in (refused
-                            -- before the handshake above); contacts only, in
-                            -- case one gets this far.
-                            Penumbra     -> contactsOnly "Penumbra" peerKey
-                    contactsOnly :: String -> ByteString -> IO Bool
-                    contactsOnly modeName peerKey = do
-                        known <- isStoredContact cfg peerKey
-                        if known
-                            then pure True
-                            else do
-                                logEvent cfg "listener.unknown_key_refused"
-                                    [("mode", modeName), ("key", take 16 (fingerprint peerKey))]
-                                lcOnStatus cbs ("Refused a connection from an unknown key "
-                                    ++ take 8 (fingerprint peerKey) ++ " (contacts only)")
-                                pure False
                 logEvent cfg "transport.accepted.pre_auth"
                     [("port", show port), ("provider", runtimeProviderLabel)]
                 void $ forkIO $
                     flip finally (atomically (modifyTVar' connCount (subtract 1))
-                                  >> decIpCount ipCount peerHost) $ do
-                        peerRef <- newIORef Nothing
-                        -- Finding:      (expert review 2026-12-17, T1/P3) the
-                        --               inbound handshake had no time limit.
-                        -- Vulnerability: a peer that connects and never speaks
-                        --               held its slot for ever; about 13
-                        --               addresses (5 each, 64 in all) shut out
-                        --               every inbound peer, contacts included.
-                        -- Fix:          the whole handshake is bounded by
-                        --               inboundHandshakeTimeoutUs; on expiry
-                        --               the connection is closed and its slot
-                        --               freed (the finally below).
-                        -- Verified:     Hardening/TCP testSilentPeersReleased:
-                        --               five silent connections fill the
-                        --               per-address limit, and a real peer
-                        --               connects once the bound has passed.
-                        mSession <- timeout inboundHandshakeTimeoutUs $
-                            handshakeResponder at ik
-                                (\k -> writeIORef peerRef (Just k) >> trustCheck k)
-                        case mSession of
-                            Nothing -> do
-                                logEvent cfg "listener.handshake_timeout"
-                                    [("port", show port), ("ip", peerHost)]
-                                anyClose at
-                            Just session -> do
-                                let info = anyInfo at
-                                    peerLabel = if null info then "peer:" ++ show port else info
-                                mFp <- sessionPeer cfg peerRef
-                                -- Registration refuses a direct session in
-                                -- Penumbra (security review H1); the refusal
-                                -- is shown, never thrown out of this thread.
-                                rAdd <- try (lcAddSession cbs cfg at session peerLabel mFp)
-                                case rAdd of
-                                    Left (e :: SomeException) -> do
-                                        anyClose at `catch` \(_ :: SomeException) -> pure ()
-                                        lcOnStatus cbs ("Inbound session refused: " ++ displayException e)
-                                    Right sid -> do
-                                        tryPEXExchange cfg at
-                                        lcOnNewSession cbs
-                                        lcOnStatus cbs ("Session #" ++ show sid)
+                                  >> decIpCount ipCount peerHost) $
+                        inboundHandshake cfg cbs ik port at peerHost reach
         acceptLoopCore cs cbs ik port connCount ipCount listener
+
+-- | The inbound handshake of one accepted connection, bounded in time; a
+-- connection whose handshake fails or times out is closed.
+inboundHandshake
+    :: AppConfig -> ListenerCallbacks -> IdentityKey -> Int -> AnyTransport -> String
+    -> ReachMode -> IO ()
+inboundHandshake cfg cbs ik port at peerHost reach = do
+    peerRef <- newIORef Nothing
+    -- Finding:      (expert review 2026-12-17, T1/P3) the
+    --               inbound handshake had no time limit.
+    -- Vulnerability: a peer that connects and never speaks
+    --               held its slot for ever; about 13
+    --               addresses (5 each, 64 in all) shut out
+    --               every inbound peer, contacts included.
+    -- Fix:          the whole handshake is bounded by
+    --               inboundHandshakeTimeoutUs; on expiry
+    --               the connection is closed and its slot
+    --               freed (the finally in acceptLoopCore).
+    -- Verified:     Hardening/TCP testSilentPeersReleased:
+    --               five silent connections fill the
+    --               per-address limit, and a real peer
+    --               connects once the bound has passed.
+    -- Handshake version 3 (owner decision 2026-12-18,
+    -- F1): unless the stop is Daylight, a first message
+    -- without a contact's knock is closed before a byte
+    -- is sent.  A failed handshake closes the
+    -- connection (it was left open before).
+    policy <- knockPolicyFor cfg ik (reach /= Daylight)
+    rSession <- try $ timeout inboundHandshakeTimeoutUs $
+        handshakeResponderWith at ik policy
+            (\k -> writeIORef peerRef (Just k) >> inboundTrust cfg cbs k)
+    case rSession of
+        Left (e :: SomeException) -> do
+            let refusedKnock = knockRefusal e
+            logEvent cfg (if refusedKnock then "listener.knock_refused"
+                              else "listener.handshake_failed")
+                [("port", show port)]
+            when refusedKnock $ lcOnStatus cbs
+                "Refused a connection without a contact's knock"
+            anyClose at `catch` \(_ :: SomeException) -> pure ()
+        Right Nothing -> do
+            logEvent cfg "listener.handshake_timeout"
+                [("port", show port), ("ip", peerHost)]
+            anyClose at
+        Right (Just session) -> registerInbound cfg cbs port at peerRef session
+
+-- | Register an authenticated inbound session.
+registerInbound
+    :: AppConfig -> ListenerCallbacks -> Int -> AnyTransport -> IORef (Maybe ByteString)
+    -> ChatSession -> IO ()
+registerInbound cfg cbs port at peerRef session = do
+    let info = anyInfo at
+        peerLabel = if null info then "peer:" ++ show port else info
+    mFp <- sessionPeer cfg peerRef
+    -- Registration refuses a direct session in
+    -- Penumbra (security review H1); the refusal
+    -- is shown, never thrown out of this thread.
+    rAdd <- try (lcAddSession cbs cfg at session peerLabel mFp)
+    case rAdd of
+        Left (e :: SomeException) -> do
+            anyClose at `catch` \(_ :: SomeException) -> pure ()
+            lcOnStatus cbs ("Inbound session refused: " ++ displayException e)
+        Right sid -> do
+            tryPEXExchange cfg at
+            lcOnNewSession cbs
+            lcOnStatus cbs ("Session #" ++ show sid)
+
+-- | Which inbound identity keys may connect, by the privacy stop.
+--
+-- Finding (expert review 2026-12-17, T3; the legacy mode table in
+--   UNVERIFIED-CONTACTS.md): Twilight accepted every unknown key; its
+--   key-change check was keyed on the peer's source port, new on every
+--   connection, so it never fired.  Dusk checked a legacy trust table that
+--   invitation contacts are never in, so contacts could not connect in.
+-- Vulnerability: the strict build's default mode took sessions from anyone,
+--   and the "contacts only" mode refused the user's own contacts.
+-- Fix: both modes accept exactly the identity-store contacts (by the X25519
+--   identity key the handshake authenticated).  Twilight refuses other keys
+--   until requests exist (AT-06 W5): fail closed, never an automatic
+--   acceptance.  Dusk is the default (owner decision 2026-12-17, the
+--   slider).  Penumbra takes no direct connection in (refused before the
+--   handshake); contacts only, in case one gets this far.
+-- Verified: hardening-tcp testUnknownPeerRefusedByDefault (an unknown key is
+--   refused in Dusk and Twilight, a contact is accepted).
+inboundTrust :: AppConfig -> ListenerCallbacks -> ByteString -> IO Bool
+inboundTrust cfg cbs peerKey = do
+    mode <- readIORef (cfgReachMode cfg)
+    case mode of
+        Daylight -> do
+            lcOnStatus cbs ("Daylight: accepted " ++ take 8 (fingerprint peerKey))
+            pure True
+        Twilight -> contactsOnly cfg cbs "Twilight" peerKey
+        Dusk -> contactsOnly cfg cbs "Dusk" peerKey
+        Penumbra -> contactsOnly cfg cbs "Penumbra" peerKey
+
+-- | Accept a contact's key only; refuse and say so otherwise.
+contactsOnly :: AppConfig -> ListenerCallbacks -> String -> ByteString -> IO Bool
+contactsOnly cfg cbs modeName peerKey = do
+    known <- isStoredContact cfg peerKey
+    if known
+        then pure True
+        else do
+            logEvent cfg "listener.unknown_key_refused"
+                [("mode", modeName), ("key", take 16 (fingerprint peerKey))]
+            lcOnStatus cbs ("Refused a connection from an unknown key "
+                ++ take 8 (fingerprint peerKey) ++ " (contacts only)")
+            pure False
+
+-- | The responder's own refusal of a first message without a contact's knock.
+knockRefusal :: SomeException -> Bool
+knockRefusal e = case fromException e of
+    Just ioErr | isUserError ioErr -> ioeGetErrorString ioErr == knockRefused
+    _ -> False
 
 -- | Whether a key is the X25519 identity key of a contact in the unlocked
 -- identity store.  Without an unlocked store there are no contacts, so

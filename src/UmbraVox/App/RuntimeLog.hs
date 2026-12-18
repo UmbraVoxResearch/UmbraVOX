@@ -7,7 +7,7 @@
 -- Even with payload redaction and restrictive file permissions,
 -- log files should not be treated as production-safe telemetry.
 -- This facility is intended for troubleshooting only and is
--- disabled by default. Enable via UMBRAVOX_DEBUG_LOG=1.
+-- disabled by default. Enable with debug_log = on (configuration) or --debug-log.
 module UmbraVox.App.RuntimeLog
     ( logEvent
     , runtimeLoggingEnabled
@@ -23,7 +23,7 @@ import Data.IORef (readIORef, writeIORef)
 import Data.Time.Clock (getCurrentTime)
 import Data.Time.Format (defaultTimeLocale, formatTime)
 import System.Directory (createDirectoryIfMissing, doesFileExist)
-import System.Environment (lookupEnv)
+import UmbraVox.App.Options (Options(..), currentOptions)
 import System.FilePath (takeDirectory)
 #ifdef mingw32_HOST_OS
 import System.Directory (setPermissions, emptyPermissions, setOwnerReadable, setOwnerWritable)
@@ -50,11 +50,10 @@ runtimeLoggingEnabled cfg = do
             if ephemeral
                 then pure False
                 else do
-                    env <- lookupEnv "UMBRAVOX_DEBUG_LOG"
-                    case env of
-                        Just raw | raw `elem` ["1", "true", "TRUE", "yes", "YES", "on", "ON"] -> pure True
-                        Just raw | raw `elem` ["0", "false", "FALSE", "no", "NO", "off", "OFF"] -> pure False
-                        _ -> readIORef (cfgDebugLogging cfg)
+                    opts <- currentOptions
+                    case optDebugLog opts of
+                        Just on -> pure on
+                        Nothing -> readIORef (cfgDebugLogging cfg)
 
 logEvent :: AppConfig -> String -> [(String, String)] -> IO ()
 logEvent cfg name fields = do

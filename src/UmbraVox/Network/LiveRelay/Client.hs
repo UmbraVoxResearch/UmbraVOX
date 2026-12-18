@@ -20,13 +20,16 @@ module UmbraVox.Network.LiveRelay.Client
     , relayJoin
     , RelayCircuit
     , relayResponseTimeoutUs
+    , relayHandshakeFailures
     ) where
 
 import Control.Concurrent.MVar (MVar, newMVar, withMVar)
 import Control.Exception (SomeException, try)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
-import Data.IORef (IORef, newIORef, readIORef, writeIORef)
+import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef, writeIORef)
+import qualified Data.Map.Strict as Map
+import System.IO.Unsafe (unsafePerformIO)
 import Data.Word (Word32)
 import System.Timeout (timeout)
 
@@ -34,7 +37,7 @@ import UmbraVox.Crypto.ConstantTime (constantEq)
 import UmbraVox.Protocol.Encoding (renderHostPort)
 import UmbraVox.Network.DHT.Transport (DHTNodeIdentity(..), genNodeIdentity)
 import UmbraVox.Network.LiveRelay.Protocol
-import UmbraVox.Network.Noise (NoiseState, noiseHandshakeInitiator)
+import UmbraVox.Network.Noise (noiseHandshakeInitiatorWhy)
 import UmbraVox.Network.Transport (connectWithTimeoutUs)
 import UmbraVox.Network.TransportClass (AnyTransport(..), TransportHandle(..), anyClose)
 
@@ -73,13 +76,31 @@ openRelay entry (sec, pub) = do
             let t = AnyTransport tcp
                 trust k = pure (constantEq k (reKey entry))
             hs <- timeout relayResponseTimeoutUs
-                (try (noiseHandshakeInitiator sec pub (reKey entry) trust t)
-                    :: IO (Either SomeException (Maybe NoiseState)))
+                (try (noiseHandshakeInitiatorWhy sec pub (reKey entry) trust t))
             case hs of
-                Just (Right (Just ns)) -> Right <$> newChannel t ns (reKey entry)
+                Just (Right (Right ns)) -> Right <$> newChannel t ns (reKey entry)
                 _ -> do
+                    noteHandshakeFailure $ case hs of
+                        Nothing -> "timeout"
+                        Just (Left (e :: SomeException)) ->
+                            "exception: " ++ takeWhile (/= '\n') (show e)
+                        Just (Right (Left why)) -> why
                     _ <- try (anyClose t) :: IO (Either SomeException ())
                     pure (Left RelayHandshakeFailed)
+
+-- | Why this process's handshakes with relays failed, by reason (the
+-- live-relay finding of 2026-12-18, TODO list E: printed by the tests when
+-- a round fails).  Kept in memory, never logged or sent.
+relayHandshakeFailures :: IO (Map.Map String Int)
+relayHandshakeFailures = readIORef handshakeFailureCounts
+
+handshakeFailureCounts :: IORef (Map.Map String Int)
+handshakeFailureCounts = unsafePerformIO (newIORef Map.empty)
+{-# NOINLINE handshakeFailureCounts #-}
+
+noteHandshakeFailure :: String -> IO ()
+noteHandshakeFailure why =
+    atomicModifyIORef' handshakeFailureCounts (\m -> (Map.insertWith (+) why 1 m, ()))
 
 -- | Send one request and read the answer within the response bound.
 request :: Channel -> RelayMsg -> IO (Maybe RelayMsg)

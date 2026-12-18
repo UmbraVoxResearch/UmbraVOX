@@ -5,7 +5,7 @@
 -- The record is @_umbravox-dht.\<domain\>@; each TXT record holds one entry
 -- @umbravox-dht=host:port#keyhex@ (the 'parseBootstrapNode' format; the
 -- strings of one record are joined).  Other TXT records at that name are
--- ignored.  The domain is configured only (@UMBRAVOX_DHT_BOOTSTRAP_DNS@,
+-- ignored.  The domain is configured only (the @dht_bootstrap_dns@ option,
 -- owner decision): without it nothing is queried.
 --
 -- The record is plain, not signed (the owner's choice).  The Noise IK key in

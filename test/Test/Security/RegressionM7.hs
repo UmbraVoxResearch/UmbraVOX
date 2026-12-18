@@ -41,6 +41,7 @@ import UmbraVox.Crypto.Signal.DoubleRatchet
     , ratchetEncrypt, ratchetDecrypt
     )
 import UmbraVox.Crypto.Ed25519 (ed25519Sign)
+import UmbraVox.Crypto.Signal.PQXDH (pqKeySignedMessage)
 import UmbraVox.Crypto.Signal.PQXDH
     ( PQPreKeyBundle(..), PQXDHResult(..), pqxdhInitiate )
 import UmbraVox.Crypto.Signal.X3DH
@@ -587,7 +588,7 @@ testPqxdhSharedSecretNonEmpty = do
         (ekPQ, _dkPQ) = mlkemKeyGen mlkemD mlkemZ
         MLKEMEncapKey ekPQBytes = ekPQ
     bobSec <- toByteString (ikEd25519Secret bobIK)
-    let pqSig = ed25519Sign bobSec ekPQBytes
+    let pqSig = ed25519Sign bobSec (pqKeySignedMessage (ikEd25519Public bobIK) ekPQBytes)
     let bundle = PQPreKeyBundle
             { pqpkbIdentityKey     = ikX25519Public bobIK
             , pqpkbSignedPreKey    = kpPublic spk

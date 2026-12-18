@@ -16,6 +16,7 @@ module UmbraVox.Runtime.RelayNode
     ( RelayNodeConfig(..)
     , parseRelayArgs
     , relayNodeUsage
+    , parseRelayArgsWith
     , loadOrCreateRelayKey
     , startRelayNode
     , runRelayNode
@@ -51,16 +52,23 @@ data RelayNodeConfig = RelayNodeConfig
 
 relayNodeUsage :: String
 relayNodeUsage = unlines
-    [ "usage: umbravox relay --key-file PATH [--port N] [--host HOST]"
+    [ "usage: umbravox relay [--config FILE | --data DIR] --key-file PATH [--port N] [--host HOST]"
     , "  Runs a public relay (headless; no identity store, contacts or chat)."
     , "  --key-file  the relay key (created 0600 if missing; never overwritten)"
     , "  --port      TCP port (default 7855)"
     , "  --host      host shown in the printed entry (default <host>)"
+    , "  relay_key_file, relay_port and relay_host in the configuration file"
+    , "  (umbravox config init --role relay) give the same, the switches win."
     ]
 
 -- | Parse the arguments after @relay@; the key file is required.
 parseRelayArgs :: [String] -> Either String RelayNodeConfig
-parseRelayArgs = go (7855, Nothing, "<host>")
+parseRelayArgs = parseRelayArgsWith (7855, Nothing, "<host>")
+
+-- | 'parseRelayArgs' over defaults (port, key file, host): the
+-- configuration file's relay_port, relay_key_file and relay_host (S2).
+parseRelayArgsWith :: (Int, Maybe FilePath, String) -> [String] -> Either String RelayNodeConfig
+parseRelayArgsWith = go
   where
     go (port, mKey, host) [] = case mKey of
         Nothing -> Left "relay: --key-file is required"

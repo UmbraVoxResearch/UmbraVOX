@@ -31,12 +31,13 @@ import qualified Data.Set as Set
 import Data.List (intercalate, nub, stripPrefix)
 import Data.Maybe (fromMaybe)
 import Data.Word (Word8)
-import System.Environment (lookupEnv)
+import UmbraVox.App.Options (Options(..), currentOptions)
 import System.IO (hPutStrLn, stderr)
 import System.IO.Error (isUserError, ioeGetErrorString)
 import UmbraVox.App.RuntimeLog (logEvent)
 import UmbraVox.BuildProfile (buildSupportsPeerExchange)
 import UmbraVox.Crypto.SecureBytes (toByteString)
+import UmbraVox.Chat.Session (ChatSession)
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
 import UmbraVox.Identity.Pin
     ( Fingerprint(..), InvEndpoint(..), InvRelay(..), parseFingerprint, shortFingerprint
@@ -67,7 +68,8 @@ import UmbraVox.Protocol.Encoding (defaultPorts, parseHostPort, renderHostPort)
 import UmbraVox.TUI.Actions (addSession, selectLast)
 import UmbraVox.TUI.Actions.Session (addSessionFor, directDialAllowed, withDirectDial)
 import UmbraVox.Network.LiveRelay.Protocol (RelayEntry(..))
-import UmbraVox.TUI.Handshake (genIdentity, handshakeInitiator, handshakeInitiatorPinned)
+import UmbraVox.App.KnockKeys (knockTargetAt, knockTargetFor)
+import UmbraVox.TUI.Handshake (genIdentity, handshakeInitiator, handshakeInitiatorPinned, handshakeInitiatorTo)
 import UmbraVox.TUI.RuntimeEvent (RuntimeEvent(..), applyRuntimeEvents)
 import UmbraVox.TUI.RuntimeRelay (joinViaRelays, recordRelayOffers, relayHints)
 import UmbraVox.TUI.RuntimeSettings (restartMDNS)
@@ -272,6 +274,13 @@ privateDirectRefused :: String
 privateDirectRefused =
     "Penumbra connects through relays only: connect to a contact by fingerprint"
 
+-- | The handshake of a typed address: the knock of the one contact this
+-- address belongs to, else a random knock (handshake version 3).
+dialAddress :: AppConfig -> AnyTransport -> IdentityKey -> String -> Maybe Int -> IO ChatSession
+dialAddress cfg at ik h mPort = do
+    mTarget <- knockTargetAt cfg h mPort
+    maybe (handshakeInitiator at ik) (handshakeInitiatorTo at ik) mTarget
+
 connectToAddress :: AppState -> String -> Maybe Int -> IO ()
 connectToAddress st h mPort =
     case mPort of
@@ -283,7 +292,7 @@ connectToAddress st h mPort =
                 ik <- getOrCreateIdentity (asConfig st)
                 (at, sid) <- withDirectDial (asConfig st) (requireDirect (asConfig st)) h
                     (connectWithProvider runtimeProvider h port) $ \at -> do
-                        session <- handshakeInitiator at ik
+                        session <- dialAddress (asConfig st) at ik h (Just port)
                         sid <- addSession (asConfig st) at session (transportPeerLabel (anyInfo at))
                         pure (at, sid)
                 let endpoint = transportPeerLabel (anyInfo at)
@@ -309,7 +318,7 @@ connectToAddress st h mPort =
                                 [("host", h), ("port", show port), ("provider", runtimeProviderLabel)]
                             emitStatus st ("Trying " ++ runtimeProviderLabel ++ " " ++ renderHostPort h port ++ "...")
                 (at, sid) <- withDirectDial (asConfig st) (requireDirect (asConfig st)) h tryPorts $ \at -> do
-                    session <- handshakeInitiator at ik
+                    session <- dialAddress (asConfig st) at ik h Nothing
                     sid <- addSession (asConfig st) at session (transportPeerLabel (anyInfo at))
                     pure (at, sid)
                 let endpoint = transportPeerLabel (anyInfo at)
@@ -433,9 +442,9 @@ startDHTParticipationFast st = do
             pure (Right ())
 
 -- | True when the user set this node up as a DHT bootstrap node
--- (@UMBRAVOX_DHT_BOOTSTRAP_NODE=1@, owner decision 2026-12-16).
+-- (@dht_bootstrap_node = on@ or @--dht-bootstrap-node@, owner decision 2026-12-16).
 isBootstrapNode :: IO Bool
-isBootstrapNode = (== Just "1") <$> lookupEnv "UMBRAVOX_DHT_BOOTSTRAP_NODE"
+isBootstrapNode = (== Just True) . optDHTBootstrapNode <$> currentOptions
 
 -- | The DHT node identity kept in the identity store (owner decision
 -- 2026-12-16): the saved secret, or a fresh one saved now.  A stored secret
@@ -673,7 +682,10 @@ connectToContactFast st fp c = do
         ik <- getOrCreateIdentity (asConfig st')
         r <- try (withDirectDial (asConfig st') (requireDirect (asConfig st')) (invHost e)
                 (connectWithProvider runtimeProvider (invHost e) (fromIntegral (invPort e))) $ \at -> do
-            session <- handshakeInitiatorPinned at ik (Just fp')
+            -- Version 3: the contact's knock (pinned, random knock when
+            -- the fingerprint is not in the store).
+            mTarget <- knockTargetFor (asConfig st') fp'
+            session <- maybe (handshakeInitiatorPinned at ik (Just fp')) (handshakeInitiatorTo at ik) mTarget
             let endpoint = transportPeerLabel (anyInfo at)
                 Fingerprint fpb = fp'
             sid <- addSessionFor (asConfig st') at session endpoint (Just fpb)
@@ -741,7 +753,7 @@ connectGroupPeers st ik (p:ps) successes failures =
             (case mPort of
                 Just port -> connectWithProvider runtimeProvider h port
                 Nothing   -> connectWithProviderTryPorts runtimeProvider h defaultPorts) $ \at -> do
-                session <- handshakeInitiator at ik
+                session <- dialAddress (asConfig st) at ik h mPort
                 void $ addSession (asConfig st) at session (transportPeerLabel (anyInfo at))
                 pure at
         tryPEXExchange (asConfig st) at

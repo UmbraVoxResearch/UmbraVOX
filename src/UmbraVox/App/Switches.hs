@@ -53,7 +53,7 @@ import qualified Data.ByteString.Char8 as C8
 
 import UmbraVox.App.Config (AppConfig(..), PathMode(..), ReachMode(..))
 import UmbraVox.BuildProfile (mvpStrictProfile)
-import UmbraVox.Identity.Store (identityStoreSetSettings, identityStoreSetting)
+import UmbraVox.Identity.Store (IdentityStore, identityStoreSetSettings, identityStoreSetting)
 import UmbraVox.Network.LiveRelay.Protocol (RelayEntry, parseRelayEntry, renderRelayEntry)
 
 -- | Store keys.
@@ -109,63 +109,71 @@ parseReachModeName s =
 loadSwitches :: AppConfig -> [ReachMode] -> IO ([(String, String)], Maybe String)
 loadSwitches cfg allowed = do
     mStore <- readIORef (cfgIdentityStore cfg)
-    case mStore of
+    maybe (pure ([], Nothing)) (loadSwitchesFrom cfg allowed) mStore
+
+loadSwitchesFrom :: AppConfig -> [ReachMode] -> IdentityStore -> IO ([(String, String)], Maybe String)
+loadSwitchesFrom cfg allowed store = do
+    let setting k = fmap (settingText k) <$> identityStoreSetting store k
+    reach <- setting reachKey
+    (r, notice) <- case pickStop allowed reach of
         Nothing -> pure ([], Nothing)
-        Just store -> do
-            reach <- fmap (settingText reachKey) <$> identityStoreSetting store reachKey
-            dht <- fmap (settingText dhtKey) <$> identityStoreSetting store dhtKey
-            lan <- fmap (settingText lanKey) <$> identityStoreSetting store lanKey
-            let strictest = case allowed of
-                    (m : _) -> m
-                    [] -> Dusk
-                pick = case reach of
-                    Nothing -> Nothing
-                    Just v -> case parseReachModeName v of
-                        Just m | m `elem` allowed -> Just (m, Nothing)
-                               | otherwise -> Just (Dusk, Just (map toUpper v
-                                    ++ " is not offered by this build: Dusk instead"))
-                        Nothing -> Just (strictest, Just ("stored privacy stop " ++ show v
-                                    ++ " unknown to this version: " ++ reachModeName strictest ++ " instead"))
-            (r, notice) <- case pick of
-                Nothing -> pure ([], Nothing)
-                Just (m, n) -> do
-                    writeIORef (cfgReachMode cfg) m
-                    pure ([(reachKey, reachModeName m)], n)
-            d <- onOff dht (writeIORef (cfgWantDHT cfg)) dhtKey
-            l <- onOff lan (writeIORef (cfgWantLAN cfg)) lanKey
-            -- The path setting; a value this version cannot read keeps the
-            -- default (direct first: relays only as backup).
-            path <- fmap (settingText pathKey) <$> identityStoreSetting store pathKey
-            pl <- case path >>= parsePathModeName of
-                Just m -> writeIORef (cfgPathMode cfg) m >> pure [(pathKey, pathModeName m)]
-                Nothing -> pure []
-            -- Relays: UMBRAVOX_RELAYS, when set, is for this run; otherwise
-            -- the stored ones.  A stored list this version cannot read is
-            -- ignored whole, with a notice.
-            current <- readIORef (cfgRelayEntries cfg)
-            stored <- fmap (settingText relaysKey) <$> identityStoreSetting store relaysKey
-            (rl, relayNotice) <- case stored of
-                Just v | null current -> case parseRelayList v of
-                    Just es -> writeIORef (cfgRelayEntries cfg) es
-                        >> pure ([(relaysKey, show (length es))], Nothing)
-                    Nothing -> pure ([], Just "stored relays unreadable: none configured")
-                _ -> pure ([], Nothing)
-            -- A stored Penumbra stays Penumbra without a relay (never a
-            -- wider stop); nothing connects until one is added (M5).
-            stopNow <- readIORef (cfgReachMode cfg)
-            relaysNow <- readIORef (cfgRelayEntries cfg)
-            let penumbraNotice
-                    | stopNow == Penumbra && null relaysNow = Just
-                        "Penumbra without a relay: nothing connects until you add one (Settings > Discovery > 7)"
-                    | otherwise = Nothing
-                notices = [ n | Just n <- [notice, relayNotice, penumbraNotice] ]
-            pure ( r ++ d ++ l ++ pl ++ rl
-                 , if null notices then Nothing else Just (intercalate "; " notices) )
+        Just (m, n) -> do
+            writeIORef (cfgReachMode cfg) m
+            pure ([(reachKey, reachModeName m)], n)
+    d <- setting dhtKey >>= \v -> onOffSetting v (writeIORef (cfgWantDHT cfg)) dhtKey
+    l <- setting lanKey >>= \v -> onOffSetting v (writeIORef (cfgWantLAN cfg)) lanKey
+    -- The path setting; a value this version cannot read keeps the
+    -- default (direct first: relays only as backup).
+    path <- setting pathKey
+    pl <- case path >>= parsePathModeName of
+        Just m -> writeIORef (cfgPathMode cfg) m >> pure [(pathKey, pathModeName m)]
+        Nothing -> pure []
+    (rl, relayNotice) <- setting relaysKey >>= loadStoredRelays cfg
+    -- A stored Penumbra stays Penumbra without a relay (never a
+    -- wider stop); nothing connects until one is added (M5).
+    stopNow <- readIORef (cfgReachMode cfg)
+    relaysNow <- readIORef (cfgRelayEntries cfg)
+    let penumbraNotice
+            | stopNow == Penumbra && null relaysNow = Just
+                "Penumbra without a relay: nothing connects until you add one (Settings > Discovery > 7)"
+            | otherwise = Nothing
+        notices = [ n | Just n <- [notice, relayNotice, penumbraNotice] ]
+    pure ( r ++ d ++ l ++ pl ++ rl
+         , if null notices then Nothing else Just (intercalate "; " notices) )
+
+-- | The stop to apply from the stored value, with a notice when it is not
+-- the stored one.
+pickStop :: [ReachMode] -> Maybe String -> Maybe (ReachMode, Maybe String)
+pickStop _ Nothing = Nothing
+pickStop allowed (Just v) = case parseReachModeName v of
+    Just m | m `elem` allowed -> Just (m, Nothing)
+           | otherwise -> Just (Dusk, Just (map toUpper v
+                ++ " is not offered by this build: Dusk instead"))
+    Nothing -> Just (strictest, Just ("stored privacy stop " ++ show v
+                ++ " unknown to this version: " ++ reachModeName strictest ++ " instead"))
   where
-    onOff v set k = case v of
-        Just "on" -> set True >> pure [(k, "on")]
-        Just "off" -> set False >> pure [(k, "off")]
-        _ -> pure []
+    strictest = case allowed of
+        (m : _) -> m
+        [] -> Dusk
+
+-- | Relays: the relays option, when set, is for this run; otherwise the
+-- stored ones.  A stored list this version cannot read is ignored whole,
+-- with a notice.
+loadStoredRelays :: AppConfig -> Maybe String -> IO ([(String, String)], Maybe String)
+loadStoredRelays cfg stored = do
+    current <- readIORef (cfgRelayEntries cfg)
+    case stored of
+        Just v | null current -> case parseRelayList v of
+            Just es -> writeIORef (cfgRelayEntries cfg) es
+                >> pure ([(relaysKey, show (length es))], Nothing)
+            Nothing -> pure ([], Just "stored relays unreadable: none configured")
+        _ -> pure ([], Nothing)
+
+onOffSetting :: Maybe String -> (Bool -> IO ()) -> String -> IO [(String, String)]
+onOffSetting v set k = case v of
+    Just "on" -> set True >> pure [(k, "on")]
+    Just "off" -> set False >> pure [(k, "off")]
+    _ -> pure []
 
 -- | Comma-separated relay entries; 'Nothing' if any is malformed or there
 -- are too many.

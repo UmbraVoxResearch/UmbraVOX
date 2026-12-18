@@ -169,3 +169,37 @@ HKDF/HMAC/X25519 references (different code). Handshake suites: version
 3 round trip, pinned mismatch closes before msg3, contact identity
 mismatch refused, certificate forgery refused, labels (a version 2
 signature refused).
+
+## 8. Implementation (2026-12-18)
+
+| Part | Where |
+|------|-------|
+| Knock message, pair key, knock, window, replay cache, scan, per-process state | `src/UmbraVox/Protocol/Knock.hs` |
+| Version 3 messages, `KnockPolicy`, `KnockTarget`, P2 certificate, transcript | `src/UmbraVox/Protocol/Handshake.hs` (`handshakeInitiatorTo`, `handshakeResponderWith`; `handshakeResponderOpen` requires no knock and is for tests) |
+| P7 labels | `spkSignedMessage` (X3DH), `pqKeySignedMessage` (PQXDH); signer and verifiers use the same function |
+| Keys of the store's contacts, cached and pruned | `src/UmbraVox/App/KnockKeys.hs`, `cfgKnock` |
+| Listener | knock required unless the stop is Daylight; a failed handshake now closes the connection (it was left open) |
+| Relay accept | only the knock of the contact whose slot it is, in every stop |
+| Relay join, contact dial | the contact's `KnockTarget` from the store (salt: the capability it issued to us, else empty) |
+
+Consequences:
+
+- A typed address (Connect to address, group peers) that is an endpoint
+  of exactly one stored contact (host, and port when one is typed) knocks
+  as that contact and is pinned to it (`knockTargetAt`). Any other typed
+  address sends a random knock and reaches only a peer in Daylight; the
+  initiator then reports "no reply (the peer answers only its contacts:
+  connect to a contact by fingerprint)".
+- The listener shows "Refused a connection without a contact's knock" in
+  the status line (it showed the refused key before; it no longer learns
+  one) and logs `listener.knock_refused`.
+- Relay and DHT channels (Noise IK, not this handshake): message 2 now
+  carries the tag of the empty payload under the key after `se`, so the
+  initiator confirms the responder's key instead of seeing a silent close
+  (TODO list F note).
+- R7: the store has no lock action, so the knock keys live in process
+  memory until the process ends; they are pruned to the contact list on
+  every inbound first message.
+- Version 2 and version 3 peers do not connect to each other, and there
+  is no fallback: a fallback to version 2 would give the leak (F1) back
+  to anyone who asks for it.

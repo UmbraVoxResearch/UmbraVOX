@@ -1,12 +1,13 @@
 -- SPDX-License-Identifier: Apache-2.0
 module UmbraVox.Protocol.Handshake
-    ( handshakeInitiator, handshakeResponder
-    , handshakeInitiatorPinned
+    ( handshakeInitiator, handshakeInitiatorPinned, handshakeInitiatorTo
+    , handshakeResponderWith, handshakeResponderOpen
+    , KnockPolicy(..), openKnockPolicy, KnockTarget(..), knockRefused, noReplyWithoutKnock
     , genIdentity, genSignedPreKey, genPQPreKey
     , serializeBundle, deserializeBundle
-    , recvBundle, recvBundleRaw, recvInitialMessage
     , bundleVersion
-    , handshakeTranscriptHash
+    , handshakeTranscriptHash, identityBindingMessage
+    , hs3Keys, aeadSeal, aeadOpen, recvFrameLimited
     , bsSlice, putW32BE, getW32BE, getW32BESafe, fingerprint, timestamp
     -- * MitM protection: key confirmation (M23.1.1j)
     , keyConfirmMAC
@@ -18,14 +19,17 @@ import Data.Bits (shiftL, shiftR, (.&.))
 import Data.Word (Word8, Word32)
 import Data.Time.Clock (getCurrentTime)
 import Data.Time.Format (formatTime, defaultTimeLocale)
-import Control.Monad (unless)
+import Control.Exception (SomeException, try)
+import Control.Monad (unless, when)
+import Data.ByteString (ByteString)
+import Data.Maybe (isNothing)
 import UmbraVox.Chat.Session (ChatSession, initChatSession, initChatSessionBob)
 import UmbraVox.Crypto.ConstantTime (constantEq)
 import UmbraVox.Crypto.MLKEM.Types (MLKEMEncapKey(..), MLKEMDecapKey(..), MLKEMCiphertext(..))
 import qualified UmbraVox.Crypto.Generated.FFI.MLKEM768 as MLKEMFFI
 import UmbraVox.Crypto.Random (randomBytes)
 import UmbraVox.Crypto.Signal.PQXDH
-    (PQPreKeyBundle(..), PQXDHResult(..), pqxdhInitiate, pqxdhRespond)
+    (PQPreKeyBundle(..), PQXDHResult(..), pqKeySignedMessage, pqxdhInitiate, pqxdhRespond)
 import UmbraVox.Identity.Pin (Fingerprint, fingerprintsEqual, identityFingerprint)
 import UmbraVox.Crypto.ChaChaPoly (chachaPolyEncrypt, chachaPolyDecrypt)
 import UmbraVox.Crypto.SecureBytes (toByteString)
@@ -39,6 +43,7 @@ import UmbraVox.Crypto.Signal.X3DH
      signPreKey)
 import UmbraVox.Network.TransportClass (AnyTransport, anySend, anyRecv)
 import UmbraVox.Protocol.CBOR (encodeMessage)
+import UmbraVox.Protocol.Knock
 
 -- Helpers -----------------------------------------------------------------
 timestamp :: IO String
@@ -110,8 +115,11 @@ genPQPreKey = do
 -- | Version 2 (2026-12-17): the key-confirmation transcript covers the
 -- bundle ('handshakeTranscriptHash'); a version-1 peer is refused here
 -- instead of failing later at key confirmation.
+-- | Version 3 (2026-12-18, P7): the prekey signatures carry domain
+-- labels ('spkSignedMessage', 'pqKeySignedMessage'); a version 2 bundle is
+-- refused.
 bundleVersion :: Word8
-bundleVersion = 0x02
+bundleVersion = 0x03
 
 -- TODO(M15.9): CRITICAL — Multiple toByteString calls in this module (serializeBundle,
 -- initiateHandshake, acceptHandshake) create plain ByteString GC-heap copies of
@@ -129,7 +137,7 @@ serializeBundle :: IdentityKey -> BS.ByteString -> BS.ByteString
                 -> MLKEMEncapKey -> Maybe BS.ByteString -> IO BS.ByteString
 serializeBundle ik spkPub spkSig (MLKEMEncapKey pqpk) mOpk = do
     edSec <- toByteString (ikEd25519Secret ik)
-    !pqSig <- Ed25519FFI.ed25519Sign edSec pqpk
+    !pqSig <- Ed25519FFI.ed25519Sign edSec (pqKeySignedMessage (ikEd25519Public ik) pqpk)
     pure $ BS.concat
         [ BS.singleton bundleVersion
         , ikX25519Public ik, ikEd25519Public ik, spkPub, spkSig
@@ -169,232 +177,271 @@ deserializeBundle bs
 
 -- Maximum receive sizes (guard against allocation-bomb attacks) -----------
 maxBundleSize :: Int
-maxBundleSize = 2048  -- ML-KEM bundle is ~1200 bytes
+maxBundleSize = 2048  -- ML-KEM bundle is ~1400 bytes
 
-maxInitialMessageSize :: Int
-maxInitialMessageSize = 2048
+-- | The responder's reply: its ephemeral key, the encrypted bundle, a tag.
+maxReplySize :: Int
+maxReplySize = 32 + maxBundleSize + 16
 
--- PQXDH Handshake ---------------------------------------------------------
-handshakeInitiator :: AnyTransport -> IdentityKey -> IO ChatSession
-handshakeInitiator t aliceIK = handshakeInitiatorPinned t aliceIK Nothing
+-- | The initiator's encrypted identity and PQXDH message.
+maxIdentityMessageSize :: Int
+maxIdentityMessageSize = 2048
 
--- | 'handshakeInitiator' bound to an expected responder identity.
+-- Handshake version 3 -------------------------------------------------------
 --
--- When connecting to a pinned contact (an endpoint learned from a presence
--- record or an invitation is only a hint), the responder's identity in the
--- prekey bundle must match the contact's full fingerprint before anything
--- is sent; a mismatch aborts the handshake fail-closed, so a substituted
--- endpoint can never silently present a different identity.  'Nothing'
--- keeps the unpinned behaviour (the bundle is still checked for internal
--- consistency by 'pqxdhInitiate').
-handshakeInitiatorPinned :: AnyTransport -> IdentityKey -> Maybe Fingerprint
-                         -> IO ChatSession
-handshakeInitiatorPinned t aliceIK mPinned = do
-    (bundleBS, bundle) <- recvBundleRaw t
-    case mPinned of
+-- Owner decisions 2026-12-17 (F1, P2, P7) and 2026-12-18 (knock key option
+-- A); specification doc/recovery/HANDSHAKE-V3.md.
+--
+-- Finding (privacy review 2026-12-17, F1): the responder sent its prekey
+-- bundle, with both identity keys, in the clear before any check, so
+-- anyone who connected, and every relay, learned its fingerprint and IP.
+-- Fix: the initiator speaks first with a knock only a contact can make;
+-- without one (unless the stop is Daylight) the responder closes without a
+-- byte; the bundle and the initiator's identity travel encrypted under the
+-- ephemeral-ephemeral key.
+-- Verified: knock suite; tui-handshake-edge (version 3 cases).
+
+-- | What a responder requires of the first message.
+data KnockPolicy = KnockPolicy
+    { kpRequired    :: !Bool
+      -- ^ no matching knock: close without sending anything
+    , kpEntries     :: IO [KnockEntry]
+      -- ^ the contacts, read when the first message has arrived
+    , kpReplay      :: !ReplayCache
+    , kpStartMinute :: !Word32
+      -- ^ the minute this process started: no older knock is accepted
+    }
+
+-- | No knock required: development Daylight and tests.
+openKnockPolicy :: IO KnockPolicy
+openKnockPolicy = do
+    rc <- newReplayCache
+    pure KnockPolicy { kpRequired = False, kpEntries = pure [], kpReplay = rc, kpStartMinute = 0 }
+
+-- | A contact to knock at: the pin and the knock key inputs.
+data KnockTarget = KnockTarget
+    { ktFingerprint :: !Fingerprint
+    , ktX25519      :: !ByteString
+      -- ^ the contact's X25519 identity key
+    , ktSalt        :: !ByteString
+      -- ^ the capability the contact issued to us, or empty
+    }
+
+-- | Unpinned initiator (a typed address): a random knock.
+handshakeInitiator :: AnyTransport -> IdentityKey -> IO ChatSession
+handshakeInitiator t aliceIK = initiatorV3 t aliceIK Nothing Nothing
+
+-- | Initiator bound to an expected responder identity, without a knock key
+-- (a random knock): the responder's fingerprint must match before the
+-- initiator sends its identity.
+handshakeInitiatorPinned :: AnyTransport -> IdentityKey -> Maybe Fingerprint -> IO ChatSession
+handshakeInitiatorPinned t aliceIK mPinned = initiatorV3 t aliceIK mPinned Nothing
+
+-- | Initiator to a contact: pinned, with the knock.
+handshakeInitiatorTo :: AnyTransport -> IdentityKey -> KnockTarget -> IO ChatSession
+handshakeInitiatorTo t aliceIK target = initiatorV3 t aliceIK (Just (ktFingerprint target)) (Just target)
+
+initiatorV3 :: AnyTransport -> IdentityKey -> Maybe Fingerprint -> Maybe KnockTarget -> IO ChatSession
+initiatorV3 t ik mPin mTarget = do
+    eSec <- randomBytes 32
+    ePub <- orFail "handshake: ephemeral key generation failed"
+                =<< X25519FFI.x25519 eSec X25519FFI.x25519Basepoint
+    minute <- currentMinute
+    knock <- case mTarget of
+        Nothing -> randomBytes 32
+        Just tg -> do
+            xSec <- toByteString (ikX25519Secret ik)
+            mK <- pairKnockKey xSec (ikX25519Public ik) (ktX25519 tg) (ktSalt tg)
+            maybe (randomBytes 32) (\k -> knockMac k (ikX25519Public ik) (ktX25519 tg) minute ePub) mK
+    let !msg1 = encodeKnockMsg (KnockMsg minute ePub knock)
+    anySend t (encodeMessage msg1)
+    -- A connection closed without a reply is what a peer in any stop but
+    -- Daylight does to a knock it does not know: say so when we sent none.
+    msg2 <- recvFrameOr t maxReplySize "the responder's reply"
+        (if isNothing mTarget then noReplyWithoutKnock
+         else "handshake: connection closed before the responder's reply")
+    when (BS.length msg2 < 32 + 16) $ fail "handshake: the responder's reply is too short"
+    let (eR, encBundle) = BS.splitAt 32 msg2
+    ee <- orFail "handshake: ephemeral DH returned all-zero" =<< X25519FFI.x25519 eSec eR
+    (h1, k2, k3) <- hs3Keys msg1 ee
+    bundleBS <- orFail "handshake: the responder's reply does not decrypt" (aeadOpen k2 h1 encBundle)
+    bundle <- orFail "PQXDH: malformed prekey bundle" (deserializeBundle bundleBS)
+    -- A pinned initiator sends nothing about itself to a wrong responder.
+    case mPin of
         Nothing -> pure ()
         Just expected -> do
-            mfp <- identityFingerprint (pqpkbIdentityEd25519 bundle)
-                    (pqpkbIdentityKey bundle)
+            mfp <- identityFingerprint (pqpkbIdentityEd25519 bundle) (pqpkbIdentityKey bundle)
             case mfp of
                 Just fp | fingerprintsEqual fp expected -> pure ()
                 _ -> fail "PQXDH: responder identity does not match the pinned contact"
-    handshakeInitiatorWithBundle t aliceIK bundleBS bundle
-
--- | Initiator handshake after the bundle has been received and pinned.
--- @bundleBS@ is the bundle exactly as received; it enters the transcript.
-handshakeInitiatorWithBundle :: AnyTransport -> IdentityKey -> BS.ByteString
-                             -> PQPreKeyBundle -> IO ChatSession
-handshakeInitiatorWithBundle t aliceIK bundleBS bundle = do
+    h2 <- SHA256FFI.sha256 (h1 <> msg2)
     ekRand <- randomBytes 32; mlkemRand <- randomBytes 32
-    mResult <- pqxdhInitiate aliceIK bundle ekRand mlkemRand
-    result <- case mResult of
-        Nothing -> fail "PQXDH: SPK signature verification failed"
-        Just r  -> pure r
+    result <- orFail "PQXDH: SPK signature verification failed" =<< pqxdhInitiate ik bundle ekRand mlkemRand
     let MLKEMCiphertext ctBS = pqxdhPQCiphertext result
-    -- M27.2.4: Wrap the initiator's identity key using the ephemeral DH
-    -- shared secret so it is not visible in cleartext on the wire.
-    --
-    -- Privacy rationale: Without wrapping, a passive observer can read
-    -- Alice's long-term identity key from the initial PQXDH message and
-    -- correlate her across sessions.  By encrypting IK under DH(ek, SPK),
-    -- only Bob (who holds the SPK secret) can recover Alice's identity.
-    ek <- generateKeyPair ekRand
-    ekSecretBS <- toByteString (kpSecret ek)
-    mDhWrap <- X25519FFI.x25519 ekSecretBS (pqpkbSignedPreKey bundle)
-    encIK <- case mDhWrap of
-        Nothing -> fail "PQXDH: ephemeral DH for IK wrapping returned all-zero"
-        Just dhSecret -> do
-            !wrapKey <- deriveIKWrapKey dhSecret
-            let !wrapNonce = BS.replicate 12 0  -- single-use key, fixed nonce is safe
-                (!ikCt, !ikTag) = chachaPolyEncrypt wrapKey wrapNonce BS.empty
-                                      (ikX25519Public aliceIK)
-            pure (ikCt <> ikTag)
-    let !initMsg = BS.concat
-            [ encIK, pqxdhEphemeralKey result
+    cert <- identityCert ik
+    let !payload3 = BS.concat
+            [ ikX25519Public ik, ikEd25519Public ik, cert, pqxdhEphemeralKey result
             , putW32BE (fromIntegral (BS.length ctBS)), ctBS ]
-    anySend t . encodeMessage $ initMsg
-    -- M27.6.7: Key confirmation — exchange MACs derived from the shared
-    -- secret to detect MitM relay attacks.  The transcript covers the bundle
-    -- as received (owner decision 2026-12-17, handshake identity binding).
-    !transcriptHash <- handshakeTranscriptHash bundleBS initMsg
+    anySend t (encodeMessage (aeadSeal k3 h2 payload3))
+    -- M27.6.7: key confirmation over the whole transcript.
+    !transcriptHash <- handshakeTranscriptHash msg1 msg2 payload3
     !ourMAC <- keyConfirmMAC (pqxdhSharedSecret result) "initiator" transcriptHash
     anySend t . encodeMessage $ ourMAC
     peerMACMsg <- anyRecv t 36  -- 4-byte length + 32-byte MAC
-    let !peerMAC = BS.drop 4 peerMACMsg
-    ok1 <- verifyKeyConfirmation (pqxdhSharedSecret result) "responder"
-                                 transcriptHash peerMAC
+    ok1 <- verifyKeyConfirmation (pqxdhSharedSecret result) "responder" transcriptHash (BS.drop 4 peerMACMsg)
     unless ok1 $ fail "PQXDH: key confirmation failed (possible MitM detected)"
-    xSecretBS <- toByteString (ikX25519Secret aliceIK)
-    mSession <- initChatSession (pqxdhSharedSecret result)
-                                xSecretBS (pqpkbSignedPreKey bundle)
-    case mSession of
-        Nothing -> fail "PQXDH: ratchet init DH returned all-zero (low-order point rejected)"
-        Just s  -> pure s
+    xSecretBS <- toByteString (ikX25519Secret ik)
+    mSession <- initChatSession (pqxdhSharedSecret result) xSecretBS (pqpkbSignedPreKey bundle)
+    orFail "PQXDH: ratchet init DH returned all-zero (low-order point rejected)" mSession
 
-handshakeResponder :: AnyTransport -> IdentityKey -> (BS.ByteString -> IO Bool) -> IO ChatSession
-handshakeResponder t bobIK trustCheck = do
+-- | Responder that requires no knock (development Daylight and tests).
+handshakeResponderOpen :: AnyTransport -> IdentityKey -> (ByteString -> IO Bool) -> IO ChatSession
+handshakeResponderOpen t bobIK trustCheck = do
+    policy <- openKnockPolicy
+    handshakeResponderWith t bobIK policy trustCheck
+
+-- | Shown when an initiator without a knock key gets no reply: a peer in
+-- any stop but Daylight answers only its contacts' knocks.
+noReplyWithoutKnock :: String
+noReplyWithoutKnock =
+    "handshake: no reply (the peer answers only its contacts: connect to a contact by fingerprint)"
+
+-- | Shown when a first message carries no knock of a contact.
+knockRefused :: String
+knockRefused = "handshake: no knock of a contact (closed without a reply)"
+
+-- | Responder.  Without a matching knock under a policy that requires one,
+-- it fails before sending anything (the caller closes the connection) and
+-- before any expensive step.
+handshakeResponderWith :: AnyTransport -> IdentityKey -> KnockPolicy -> (ByteString -> IO Bool) -> IO ChatSession
+handshakeResponderWith t bobIK policy trustCheck = do
+    msg1 <- recvFrameLimited t knockMsgLen "the first message"
+    km <- orFail "handshake: malformed first message" (parseKnockMsg msg1)
+    now <- currentMinute
+    matched <- if not (minuteAcceptable (kpStartMinute policy) now (kmMinute km))
+        then pure Nothing
+        else do
+            entries <- kpEntries policy
+            hit <- scanKnock entries (ikX25519Public bobIK) km
+            case hit of
+                Nothing -> pure Nothing
+                Just e -> do
+                    fresh <- replayFresh (kpReplay policy) now (kmMinute km) (kmEphemeral km)
+                    pure (if fresh then Just e else Nothing)
+    when (kpRequired policy && isNothing matched) $ fail knockRefused
+    eSec <- randomBytes 32
+    ePub <- orFail "handshake: ephemeral key generation failed"
+                =<< X25519FFI.x25519 eSec X25519FFI.x25519Basepoint
+    ee <- orFail "handshake: ephemeral DH returned all-zero" =<< X25519FFI.x25519 eSec (kmEphemeral km)
+    (h1, k2, k3) <- hs3Keys msg1 ee
     (spk, spkSig) <- genSignedPreKey bobIK
     (pqEK, pqDK) <- genPQPreKey
     bundleBS <- serializeBundle bobIK (kpPublic spk) spkSig pqEK Nothing
-    anySend t . encodeMessage $ bundleBS
-    (encAliceIK, aliceEKPub, pqCt) <- recvInitialMessage t
-    -- M27.2.4: Unwrap the initiator's encrypted identity key using
-    -- DH(spkSecret, aliceEphemeralPub).  The identity key was encrypted
-    -- by the initiator to prevent passive observers from learning it.
-    spkSecretBS <- toByteString (kpSecret spk)
-    mDhUnwrap <- X25519FFI.x25519 spkSecretBS aliceEKPub
-    aliceIKPub <- case mDhUnwrap of
-        Nothing -> fail "PQXDH: ephemeral DH for IK unwrapping returned all-zero"
-        Just dhSecret -> do
-            !wrapKey <- deriveIKWrapKey dhSecret
-            let !wrapNonce = BS.replicate 12 0
-                -- encAliceIK is 32 bytes ciphertext + 16 bytes Poly1305 tag
-                !ikCiphertext = BS.take 32 encAliceIK
-                !ikTag = BS.drop 32 encAliceIK
-            case chachaPolyDecrypt wrapKey wrapNonce BS.empty ikCiphertext ikTag of
-                Nothing -> fail "PQXDH: identity key unwrapping failed (auth failure)"
-                Just ik -> pure ik
-    -- M23.3.5: check trust before expensive PQXDH computation
-    trusted <- trustCheck aliceIKPub
+    let !msg2 = ePub <> aeadSeal k2 h1 bundleBS
+    anySend t (encodeMessage msg2)
+    h2 <- SHA256FFI.sha256 (h1 <> msg2)
+    enc3 <- recvFrameLimited t maxIdentityMessageSize "the initiator's identity"
+    payload3 <- orFail "handshake: the initiator's message does not decrypt" (aeadOpen k3 h2 enc3)
+    (xI, edI, certI, ekI, pqCt) <- orFail "handshake: malformed initiator message" (parseIdentityMessage payload3)
+    -- P2: the initiator's two identity keys belong together.
+    certOk <- Ed25519FFI.ed25519Verify edI (identityBindingMessage edI xI) certI
+    unless certOk $ fail "handshake: the initiator's identity certificate does not verify"
+    -- The contact whose knock it was must be the identity that follows.
+    case matched of
+        Just e | not (constantEq xI (keX25519 e) && constantEq edI (keEd25519 e)) ->
+            fail "handshake: the identity differs from the contact that knocked"
+        _ -> pure ()
+    trusted <- trustCheck xI
     unless trusted $ fail "Connection rejected: peer not trusted"
-    mShared <- pqxdhRespond bobIK spkSecretBS Nothing pqDK
-                            aliceIKPub aliceEKPub pqCt
-    shared <- case mShared of
-                  Nothing -> fail "PQXDH: DH returned all-zero (low-order point rejected)"
-                  Just s  -> pure s
-    -- M27.6.7: Key confirmation — reconstruct the transcript from the
-    -- initial message fields and verify the initiator's confirmation MAC,
-    -- then send our own.
-    -- M27.2.4: The transcript uses the encrypted identity key (as sent on
-    -- the wire) so both sides agree on the hash.
-    let !ctBS = let MLKEMCiphertext ct = pqCt in ct
-        !initMsg = BS.concat
-            [ encAliceIK, aliceEKPub
-            , putW32BE (fromIntegral (BS.length ctBS)), ctBS ]
-    !transcriptHash <- handshakeTranscriptHash bundleBS initMsg
+    spkSecretBS <- toByteString (kpSecret spk)
+    shared <- orFail "PQXDH: DH returned all-zero (low-order point rejected)"
+        =<< pqxdhRespond bobIK spkSecretBS Nothing pqDK xI ekI pqCt
+    !transcriptHash <- handshakeTranscriptHash msg1 msg2 payload3
     peerMACMsg <- anyRecv t 36  -- 4-byte length + 32-byte MAC
-    let !peerMAC = BS.drop 4 peerMACMsg
-    ok2 <- verifyKeyConfirmation shared "initiator" transcriptHash peerMAC
+    ok2 <- verifyKeyConfirmation shared "initiator" transcriptHash (BS.drop 4 peerMACMsg)
     unless ok2 $ fail "PQXDH: key confirmation failed (possible MitM detected)"
     !ourMAC <- keyConfirmMAC shared "responder" transcriptHash
     anySend t . encodeMessage $ ourMAC
     initChatSessionBob shared spkSecretBS
 
--- | The key-confirmation transcript hash:
--- @SHA-256(domain || len(bundle) || bundle || initMsg)@.
+-- | @X_I(32) || Ed_I(32) || cert(64) || EK(32) || ctLen(4) || ct@, exact.
+parseIdentityMessage :: ByteString -> Maybe (ByteString, ByteString, ByteString, ByteString, MLKEMCiphertext)
+parseIdentityMessage p
+    | BS.length p < 164 = Nothing
+    | otherwise = do
+        ctLen <- fromIntegral <$> getW32BESafe (bsSlice 160 4 p)
+        if BS.length p /= 164 + ctLen then Nothing
+        else Just (bsSlice 0 32 p, bsSlice 32 32 p, bsSlice 64 64 p, bsSlice 128 32 p
+                  , MLKEMCiphertext (BS.drop 164 p))
+
+-- | P2 (owner decision 2026-12-17): the message the identity binding
+-- certificate signs, @"UmbraVOX-identity-binding-v1" || Ed || X@.
+identityBindingMessage :: ByteString -> ByteString -> ByteString
+identityBindingMessage ed x = label "UmbraVOX-identity-binding-v1" <> ed <> x
+
+-- | Our certificate binding our X25519 identity key to our Ed25519 key.
+identityCert :: IdentityKey -> IO ByteString
+identityCert ik = do
+    edSec <- toByteString (ikEd25519Secret ik)
+    Ed25519FFI.ed25519Sign edSec (identityBindingMessage (ikEd25519Public ik) (ikX25519Public ik))
+
+-- | @h1 = SHA-256(label || msg1)@ and the two message keys from the
+-- ephemeral-ephemeral DH: @k2 || k3 = HKDF-SHA256(h1, ee, label, 64)@.
+hs3Keys :: ByteString -> ByteString -> IO (ByteString, ByteString, ByteString)
+hs3Keys msg1 ee = do
+    h1 <- SHA256FFI.sha256 (label "UmbraVOX-handshake-v3" <> msg1)
+    ks <- HKDFFFI.hkdfSHA256 h1 ee (label "UmbraVOX-hs3-keys") 64
+    pure (h1, BS.take 32 ks, BS.drop 32 ks)
+
+-- | ChaCha20-Poly1305 under a key used for one message (nonce zero).
+aeadSeal :: ByteString -> ByteString -> ByteString -> ByteString
+aeadSeal k aad pt = let (c, tag) = chachaPolyEncrypt k (BS.replicate 12 0) aad pt in c <> tag
+
+aeadOpen :: ByteString -> ByteString -> ByteString -> Maybe ByteString
+aeadOpen k aad ct
+    | BS.length ct < 16 = Nothing
+    | otherwise = let n = BS.length ct - 16
+                  in chachaPolyDecrypt k (BS.replicate 12 0) aad (BS.take n ct) (BS.drop n ct)
+
+-- | The key-confirmation transcript hash (version 3):
+-- @SHA-256(domain || msg1 || len(msg2) || msg2 || msg3 plaintext)@.
 --
--- Finding (expert review 2026-12-17, P1): the transcript was
--- @SHA-256(initMsg)@ and the PQXDH key derivation binds only the two X25519
--- identity keys, so nothing bound the responder's Ed25519 key.
--- Vulnerability: an active attacker could replace the bundle's Ed25519 key
--- with its own and sign the responder's prekeys again; the handshake still
--- completed with the real responder, and the initiator saw (and a
--- first-use connect would have pinned) a fingerprint of the attacker's
--- choosing.  No message was readable: the attacker lacks the X25519 secret.
--- Fix: both sides hash the bundle exactly as it crossed the wire, so a
--- changed bundle gives the two sides different transcripts and the key
--- confirmation fails on both.  The PQXDH key derivation is unchanged.
--- Verified: tui-handshake-edge testEd25519SwapDetected (a relay that swaps
--- the Ed25519 key and re-signs the prekeys makes both sides fail).
-handshakeTranscriptHash :: BS.ByteString -> BS.ByteString -> IO BS.ByteString
-handshakeTranscriptHash bundleBS initMsg =
+-- Finding (expert review 2026-12-17, P1): nothing bound the responder's
+-- Ed25519 key; the transcript now covers every message as it crossed the
+-- wire (the bundle inside msg2), so a changed message on either leg fails
+-- the key confirmation on both sides.
+handshakeTranscriptHash :: ByteString -> ByteString -> ByteString -> IO ByteString
+handshakeTranscriptHash msg1 msg2 payload3 =
     SHA256FFI.sha256 $ BS.concat
-        [ transcriptDomain
-        , putW32BE (fromIntegral (BS.length bundleBS)), bundleBS
-        , initMsg ]
-  where
-    transcriptDomain = BS.pack (map (fromIntegral . fromEnum) "UmbraVOX-handshake-transcript-v2")
+        [ label "UmbraVOX-handshake-transcript-v3", msg1
+        , putW32BE (fromIntegral (BS.length msg2)), msg2, payload3 ]
 
-recvBundle :: AnyTransport -> IO PQPreKeyBundle
-recvBundle t = snd <$> recvBundleRaw t
+-- | One length-prefixed frame of at most @limit@ bytes, exactly.
+recvFrameLimited :: AnyTransport -> Int -> String -> IO ByteString
+recvFrameLimited t limit what = recvFrameOr t limit what ("handshake: connection closed before " ++ what)
 
--- | Receive the prekey bundle with its bytes exactly as received.
-recvBundleRaw :: AnyTransport -> IO (BS.ByteString, PQPreKeyBundle)
-recvBundleRaw t = do
-    lenBs <- anyRecv t 4
-    case getW32BESafe lenBs of
-        Nothing -> fail "PQXDH: incomplete length header (connection closed)"
+-- | 'recvFrameLimited' failing with @closed@ when the connection ends (or
+-- fails) before the length prefix.
+recvFrameOr :: AnyTransport -> Int -> String -> String -> IO ByteString
+recvFrameOr t limit what closed = do
+    rLen <- try (anyRecv t 4)
+    case either (\(_ :: SomeException) -> Nothing) getW32BESafe rLen of
+        Nothing -> fail closed
         Just len -> do
             let !n = fromIntegral len :: Int
-            if n > maxBundleSize
-                then fail $ "PQXDH: bundle size " ++ show n
-                         ++ " exceeds limit " ++ show maxBundleSize
+            if n > limit
+                then fail ("handshake: " ++ what ++ " exceeds " ++ show limit ++ " bytes")
                 else do
                     payload <- anyRecv t n
-                    case deserializeBundle payload of
-                        Nothing     -> fail "PQXDH: malformed prekey bundle"
-                        Just bundle -> pure (payload, bundle)
-
--- | Receive the PQXDH initial message from the initiator.
---
--- M27.2.4: The identity key is now encrypted (48 bytes: 32 ciphertext +
--- 16 Poly1305 tag) instead of sent as a 32-byte cleartext public key.
--- Layout: encIK(48) + ephemeralPub(32) + ctLen(4) + ct(N)
-recvInitialMessage :: AnyTransport -> IO (BS.ByteString, BS.ByteString, MLKEMCiphertext)
-recvInitialMessage t = do
-    lenBs <- anyRecv t 4
-    case getW32BESafe lenBs of
-        Nothing -> fail "PQXDH: incomplete length header (connection closed)"
-        Just len -> do
-            let !n = fromIntegral len :: Int
-            if n > maxInitialMessageSize
-                then fail $ "PQXDH: initial message size " ++ show n
-                         ++ " exceeds limit " ++ show maxInitialMessageSize
-                else do
-                    payload <- anyRecv t n
-                    -- M40.3: anyRecv may return fewer than n bytes (single recv),
-                    -- and the declared length, the fixed prefix (encIK 48 +
-                    -- ephemeralPub 32 + ctLen 4 = 84), and the inner ciphertext
-                    -- length are all peer-controlled.  Validate the framing
-                    -- exactly before slicing so a truncated or inconsistent
-                    -- message cannot silently yield a wrong-length MLKEM ciphertext.
                     if BS.length payload /= n
-                        then fail "PQXDH: truncated initial message (short read)"
-                    else if n < 84
-                        then fail "PQXDH: initial message too short for header"
-                    else case getW32BESafe (bsSlice 80 4 payload) of
-                        Nothing -> fail "PQXDH: incomplete initial message payload"
-                        Just ctLen -> do
-                            let !ct = fromIntegral ctLen :: Int
-                            if 84 + ct /= n
-                                then fail "PQXDH: declared ciphertext length inconsistent with message"
-                                else pure (bsSlice 0 48 payload, bsSlice 48 32 payload,
-                                           MLKEMCiphertext (bsSlice 84 ct payload))
+                        then fail ("handshake: " ++ what ++ " is truncated")
+                        else pure payload
 
-------------------------------------------------------------------------
--- Identity key wrapping (M27.2.4)
-------------------------------------------------------------------------
+orFail :: String -> Maybe a -> IO a
+orFail msg = maybe (fail msg) pure
 
--- | Derive a 32-byte wrapping key for encrypting the initiator's identity
--- key in the PQXDH initial message.
---
--- The key is derived via HKDF-SHA-256 from the ephemeral DH shared secret
--- DH(ephemeralKey, signedPreKey), which is known only to Alice (who holds
--- the ephemeral secret) and Bob (who holds the SPK secret).
-deriveIKWrapKey :: BS.ByteString -> IO BS.ByteString
-deriveIKWrapKey dhSecret =
-    HKDFFFI.hkdfSHA256 (BS.replicate 32 0) dhSecret "UmbraVox_IKWrap_v1" 32
+label :: String -> ByteString
+label = BS.pack . map (fromIntegral . fromEnum)
 
 ------------------------------------------------------------------------
 -- MitM protection: key confirmation MAC (M23.1.1j)

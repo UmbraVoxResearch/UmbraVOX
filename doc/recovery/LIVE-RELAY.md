@@ -12,8 +12,8 @@ tested over localhost TCP (`live-relay` suite), and the client uses it
 - **Inbound sessions** are accepted only from the slot's contact.
 - **Relaying for contacts.**
 
-It is configured by `UMBRAVOX_RELAYS` and `UMBRAVOX_RELAY_FOR_CONTACTS`
-(QUICKSTART). Open:
+It is configured by the `relays` and `relay_for_contacts` options
+(configuration file or switches since S2, 2026-12-18; QUICKSTART). Open:
 
 - the Settings screen controls;
 - public relay mode (item 4);
@@ -224,7 +224,7 @@ slider (`OWNER-DECISIONS.md` "Reach modes: one slider" and "Slider names,
 defaults and switches"): Twilight and Dusk (the default; earlier Selective
 and Chaste) reach contacts as "Fast" below, and differ only in who may
 connect in; Penumbra (earlier Private) is unchanged.
-`UMBRAVOX_REACH` takes `penumbra`, `dusk` or `twilight`; Settings >
+The `reach` option takes `penumbra`, `dusk` or `twilight`; Settings >
 Security > c moves the slider. Umbra is reserved (deferred: hiding the
 address and pairing from the relay too).
 
@@ -244,10 +244,10 @@ address and pairing from the relay too).
 - **Any stop change** turns the DHT and LAN switches off (owner decision
   2026-12-17); leaving Penumbra turns nothing on. Moving to a stricter stop
   closes the sessions that are not with a contact.
-- **At start:** the stored stop, then `UMBRAVOX_REACH=penumbra`, applies
+- **At start:** the stored stop, then the `reach` option, applies
   before any network start. An unknown value, a stop the build does not
   offer, Penumbra without
-  a relay, or a malformed `UMBRAVOX_RELAYS` entry stops the start
+  a relay, or a malformed `relays` entry stops the start
   (status 2), never a silent wider stop.
 - **Settings:** Settings > Security > c (the slider); without a relay,
   Penumbra is refused and the slider moves on past it.

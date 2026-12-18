@@ -192,9 +192,8 @@ Unified discovery manager that combines all six peer sources:
 data DiscoverySource
     = DiscMDNS          -- existing: UmbraVox.Network.MDNS
     | DiscPEX           -- existing: UmbraVox.Network.PeerExchange
-    | DiscEnvVar        -- new: UMBRAVOX_PEERS environment variable
     | DiscDNS           -- new: SRV/TXT records
-    | DiscConfigFile    -- new: ~/.umbravox/peers in config
+    | DiscConfigFile    -- new: the peers option (configuration file or switch)
     | DiscDHT           -- new: Kademlia DHT
     deriving stock (Eq, Ord, Show, Enum, Bounded)
 
@@ -225,7 +224,9 @@ setSourceEnabled :: DiscoveryManager -> DiscoverySource -> Bool -> IO ()
 
 ### 2.2 Source Implementations
 
-**Environment variable** (`DiscEnvVar`):
+**Environment variable** (`DiscEnvVar`, removed by S2 on 2026-12-18: the
+peers come from the `peers` option, `DiscConfigFile`, never an environment
+variable):
 - On startup, read `UMBRAVOX_PEERS` env var.
 - Parse comma-separated `host:port` entries.
 - Add each to PeerManager with `SourceManual`.
@@ -496,12 +497,15 @@ MILESTONE M24: DHT NETWORK + UNIFIED DISCOVERY (v0.4.0)
       done: src/UmbraVox/Network/Discovery.hs — DiscoverySource, DiscoveryManager types
   [x] M24.2.2 Environment variable source: parse UMBRAVOX_PEERS
       done: discoverEnvVar parses UMBRAVOX_PEERS in Discovery.hs
+      removed 2026-12-18 (S2): no environment variables; see M24.2.4
   [x] M24.2.3 DNS SRV/TXT source: _umbravox._tcp.<domain> lookup
       done: discoverDNS in Discovery.hs performs DNS SRV lookup
   [x] M24.2.4 Config file source: ~/.umbravox/peers parser
       done: discoverConfigFile in Discovery.hs parses ~/.umbravox/peers
+      since S2 (2026-12-18) it reads the peers option (DATA/config or --peers)
   [x] M24.2.5 Extend PeerSource with SourceDHT, SourceDNS, SourceEnvVar, SourceConfig
       done: all four variants in PeerManager.hs PeerSource type
+      SourceEnvVar removed 2026-12-18 (S2)
   [x] M24.2.6 Wire DiscoveryManager into AppConfig and startup sequence
       done: newDiscoveryManager called in App/Startup.hs; cfgDiscoverySources in AppConfig
   [ ] M24.2.7 Unit tests for each static source parser

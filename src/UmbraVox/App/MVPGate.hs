@@ -63,7 +63,7 @@ mvpConfigViolations cfg
               -- Owner scope reduction S1/S2 (2026-12-15): the private/project
               -- rendezvous service and live groups follow the first MVP.
             , flag (isJust rendezvous)
-                "private rendezvous is configured (UMBRAVOX_RENDEZVOUS); it follows the MVP in release R3.1"
+                "private rendezvous is configured (the rendezvous option); it follows the MVP in release R3.1"
             , flag (not (Map.null groups))
                 "group state is present; live groups follow the MVP in release R3.1"
             ]

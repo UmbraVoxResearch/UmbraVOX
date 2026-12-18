@@ -58,12 +58,13 @@ pass, so the installed-package probe stays open.
 - **Disk writes.** A first launch (store creation) and a second launch
   (unlock) of the strict headless node, passphrase from a 0600 file, runtime
   logging at its default: the only path the node created or changed anywhere
-  in the VM was `$UMBRAVOX_DATA/identity.store` (mode 0600) and its
+  in the VM was `DATA/identity.store` (mode 0600; data directory then given by `UMBRAVOX_DATA`, now `--data`) and its
   directory. The system journal also changed, written by the VM's own
   services (the node's output went to a file). Script:
   `find / -newer <marker>` over every filesystem except /proc, /sys, /dev,
   /run, /nix and the 9p shares.
-- **Logs.** Runtime logging (`UMBRAVOX_DEBUG_LOG`, config `debugLogging`)
+- **Logs.** Runtime logging (the `debug_log` option, an environment
+  variable until S2 of 2026-12-18; setting `debugLogging`)
   is off by default and off in ephemeral mode; when an operator enables it,
   it appends operational metadata (event names and fields, payload fields
   redacted) to a 0600 file. It is available in the strict profile; the

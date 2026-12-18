@@ -366,7 +366,7 @@ testUnknownKeyKeepsOpen = do
     assertEq "unknown key 'z' keeps settings open" True (isDlgSettings dlg)
 
 ------------------------------------------------------------------------
--- DHT source toggle (Discovery tab, option '6') — MVP-NET-DHT
+-- DHT source toggle (Discovery tab, option '5') — MVP-NET-DHT
 ------------------------------------------------------------------------
 
 -- | Toggling DiscDHT on the Discovery tab starts the Noise IK DHT node
@@ -378,12 +378,12 @@ testDHTToggleStartsAndStopsNode = do
     writeIORef (cfgDHTPort (asConfig st)) 19207
     writeIORef (asDialogTab st) 1
     writeIORef (asDialogMode st) (Just DlgSettings)
-    handleSettingsDlg st (KeyChar '6')
+    handleSettingsDlg st (KeyChar '5')
     on1 <- readIORef (cfgDHTEnabled (asConfig st))
     src1 <- readIORef (cfgDiscoverySources (asConfig st))
     svc1 <- readIORef (dmDHTService (cfgDiscoveryManager (asConfig st)))
     writeIORef (asDialogMode st) (Just DlgSettings)
-    handleSettingsDlg st (KeyChar '6')
+    handleSettingsDlg st (KeyChar '5')
     on2 <- readIORef (cfgDHTEnabled (asConfig st))
     src2 <- readIORef (cfgDiscoverySources (asConfig st))
     svc2 <- readIORef (dmDHTService (cfgDiscoveryManager (asConfig st)))

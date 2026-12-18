@@ -150,7 +150,7 @@ testIgnored dir = do
                 , settingBytes dhtKey "off", settingBytes lanKey "on", settingBytes pathKey "direct-only" ]
             pure (a && b && c && d)
 
--- | Security review 2026-12-17, M4: UMBRAVOX_REACH applies for this run
+-- | Security review 2026-12-17, M4: the reach option applies for this run
 -- only (setReachModeFor False): the stored stop and switches stay.
 testEnvThisRunOnly :: FilePath -> IO Bool
 testEnvThisRunOnly dir = do
@@ -263,7 +263,7 @@ testRelaysKept dir = do
 
 -- | Review-fix list C: the start-up privacy sequence as a library
 -- function.  Nothing stored and no variable: Dusk, DHT and LAN off, no
--- listener, no notice.  The stored settings are applied, UMBRAVOX_REACH
+-- listener, no notice.  The stored settings are applied, the reach option
 -- changes the stop for this run only (and turns DHT and LAN off for it),
 -- and every bad value stops the start instead of widening anything.
 testStartupOrder :: FilePath -> IO Bool
@@ -297,7 +297,7 @@ testStartupOrder dir = do
             r2 <- applyStartupPrivacy st2 noStartupEnv { seReach = Just "dusk" }
             v2 <- snapshot st2
             kept <- identityStoreSetting store reachKey
-            c <- assertEq "UMBRAVOX_REACH: this run only, DHT and LAN off for it"
+            c <- assertEq "reach option: this run only, DHT and LAN off for it"
                 (Right Nothing, (Dusk, False, False, False), Just (BS.singleton 3)) (r2, v2, kept)
             bad <- mapM (\e -> withStoreSt >>= \st -> applyStartupPrivacy st e)
                 [ noStartupEnv { seReach = Just "chaste" }
@@ -307,7 +307,7 @@ testStartupOrder dir = do
                 [True, True, True] (map (either (const True) (const False)) bad)
             noRelay <- mkTestState
             r5 <- applyStartupPrivacy noRelay noStartupEnv { seReach = Just "penumbra" }
-            e <- assertEq "UMBRAVOX_REACH=penumbra without a relay stops the start"
+            e <- assertEq "reach = penumbra without a relay stops the start"
                 True (either (const True) (const False) r5)
             pure (a && b && c && d && e)
   where

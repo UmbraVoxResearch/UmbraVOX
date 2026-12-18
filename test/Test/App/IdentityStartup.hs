@@ -13,7 +13,7 @@ import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as C8
 import System.Directory
     ( createDirectoryIfMissing, doesFileExist, removeDirectoryRecursive )
-import System.Environment (setEnv, unsetEnv)
+import UmbraVox.App.Options (Options(..), currentOptions, setOptions)
 import System.Exit (ExitCode(..))
 import System.FilePath ((</>))
 import System.Posix.Files
@@ -44,8 +44,8 @@ runTests = do
         pwPath = dir </> "passphrase"
     C8.writeFile pwPath "correct horse battery staple\n"
     setFileMode pwPath (ownerReadMode `unionFileModes` ownerWriteMode)
-    setEnv "UMBRAVOX_IDENTITY_STORE" storePath
-    setEnv "UMBRAVOX_STORE_PASSPHRASE_FILE" pwPath
+    saved <- currentOptions
+    setOptions saved { optIdentityStore = Just storePath, optPassphraseFile = Just pwPath }
     results <- withCleanup (sequence
         [ testFirstLaunch storePath
         , testRestartPreservesIdentity storePath
@@ -53,7 +53,7 @@ runTests = do
         , testWrongPassphrase pwPath dir
         , testPassphraseGuidance
         , testConfirmNewPassphrase
-        ]) (cleanup dir)
+        ]) (cleanup saved dir)
     pure (and results)
   where
     withCleanup action cleanupAction = do
@@ -64,9 +64,8 @@ runTests = do
                 putStrLn ("  FAIL: exception: " ++ show e)
                 pure [False]
             Right xs -> pure xs
-    cleanup dir = do
-        unsetEnv "UMBRAVOX_IDENTITY_STORE"
-        unsetEnv "UMBRAVOX_STORE_PASSPHRASE_FILE"
+    cleanup saved dir = do
+        setOptions saved
         _ <- try (removeDirectoryRecursive dir) :: IO (Either SomeException ())
         pure ()
 
@@ -164,11 +163,12 @@ testWrongPassphrase pwPath dir = do
     let badPw = dir </> "bad-passphrase"
     C8.writeFile badPw "wrong passphrase\n"
     setFileMode badPw (ownerReadMode `unionFileModes` ownerWriteMode)
-    setEnv "UMBRAVOX_STORE_PASSPHRASE_FILE" badPw
+    good <- currentOptions
+    setOptions good { optPassphraseFile = Just badPw }
     cfg <- newDefaultAppConfig
     result <- try (initializePersistentIdentity cfg)
         :: IO (Either ExitCode IdentityKey)
-    setEnv "UMBRAVOX_STORE_PASSPHRASE_FILE" pwPath
+    setOptions good { optPassphraseFile = Just pwPath }
     case result of
         Left (ExitFailure _) -> do
             putStrLn "  PASS: wrong passphrase fails closed"

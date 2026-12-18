@@ -734,13 +734,12 @@ settingsFullTab ctx tabIx =
                 [ " Discovery Sources"
                 , "   1. mDNS (LAN):    [" ++ tf (sctxMdns ctx) ++ "]"
                 , "   2. Peer Exchange: [" ++ tf (srcOn DiscPEX) ++ "]"
-                , "   3. Environment:   [" ++ tf (srcOn DiscEnvVar) ++ "]"
-                , "   4. DNS SRV:       [" ++ tf (srcOn DiscDNS) ++ "]"
-                , "   5. Config file:   [" ++ tf (srcOn DiscConfigFile) ++ "]"
-                , "   6. DHT:           [" ++ tf (srcOn DiscDHT) ++ "]"
+                , "   3. DNS SRV:       [" ++ tf (srcOn DiscDNS) ++ "]"
+                , "   4. Peers option:  [" ++ tf (srcOn DiscConfigFile) ++ "]"
+                , "   5. DHT:           [" ++ tf (srcOn DiscDHT) ++ "]"
                 , ""
                 , " Active: " ++ show (Set.size (Set.delete DiscMDNS discSources) + fromEnum (sctxMdns ctx))
-                    ++ " of 6 sources"
+                    ++ " of 5 sources"
                 ]
                 ++ (if manualPex
                     then [ "", "   d. [Exchange Peers]  (manual PEX, Daylight, development build)" ]
@@ -1003,13 +1002,9 @@ privacyOverlayLines st = do
     listening <- maybe False (const True) <$> readIORef (cfgListenerThread cfg)
     relays <- length <$> readIORef (cfgRelayEntries cfg)
     advertised <- length <$> readIORef (cfgAdvertisedEndpoints cfg)
-    let onOff b = if b then "ON " else "OFF"
-        stopLine (i, m) = (if m == stop then " * [" else "   [") ++ show (i :: Int) ++ "] "
-            ++ padTo 9 (show m) ++ stopText m
-        stopText Penumbra = "contacts through relays only; no address published (needs a relay)"
-        stopText Dusk = "only your contacts (default); direct first"
-        stopText Twilight = "contacts plus requests (requests are not built yet)"
-        stopText Daylight = "anyone (development builds only)"
+    let onOff = onOffLabel
+        stopLine (i, m) = stopMark (m == stop) ++ "[" ++ show (i :: Int) ++ "] "
+            ++ padTo 9 (show m) ++ privacyStopText m
         padTo n x = x ++ replicate (n - length x) ' '
         invAddr = if stop == Penumbra then 0 else advertised
         relaysNamed
@@ -1019,17 +1014,14 @@ privacyOverlayLines st = do
         [ (if offline then " OFFLINE.  " else " ") ++ "Privacy stop: " ++ map toUpper (show stop)
             ++ "   (strictest first; press its number)" ]
         ++ map stopLine (zip [1 ..] panelReachModes)
-        ++ [ (if stop == Twilight then " * " else "   ")
+        ++ [ stopMark (stop == Twilight)
                 ++ "Twilight (contacts plus requests) is offered when contact requests exist."
            , "   Changing the stop turns DHT and LAN off; Penumbra refuses them."
            , ""
            , " [d] DHT  " ++ onOff dhtOn ++ "  publishes your presence from your IP address to DHT nodes"
            , "               (until Dandelion++), so contacts find you when your address changes"
            , " [l] LAN  " ++ onOff lanOn ++ "  announces you on the local network (mDNS)"
-           , " [p] Path      " ++ (if stop == Penumbra then "relays only (Penumbra)"
-                                    else case path of
-                                        DirectFirst -> "direct first, relays as backup"
-                                        DirectOnly -> "direct only (no relay)")
+           , " [p] Path      " ++ privacyPathText stop path
            , " [o] " ++ (if offline then "Go online" else "Go offline")
                 ++ "   (offline: no listener, no connection, no relay; DHT and LAN paused)"
            , ""
@@ -1040,6 +1032,23 @@ privacyOverlayLines st = do
            , "   " ++ show invAddr ++ " address(es) and " ++ show relaysNamed ++ " relay(s)."
            , ""
            , "[ Close ]" ]
+
+onOffLabel :: Bool -> String
+onOffLabel b = if b then "ON " else "OFF"
+
+stopMark :: Bool -> String
+stopMark selected = if selected then " * " else "   "
+
+privacyStopText :: ReachMode -> String
+privacyStopText Penumbra = "contacts through relays only; no address published (needs a relay)"
+privacyStopText Dusk = "only your contacts (default); direct first"
+privacyStopText Twilight = "contacts plus requests (requests are not built yet)"
+privacyStopText Daylight = "anyone (development builds only)"
+
+privacyPathText :: ReachMode -> PathMode -> String
+privacyPathText Penumbra _ = "relays only (Penumbra)"
+privacyPathText _ DirectFirst = "direct first, relays as backup"
+privacyPathText _ DirectOnly = "direct only (no relay)"
 
 encodeIdentityHex :: IdentityKey -> IO String
 encodeIdentityHex ik = do
@@ -1350,7 +1359,6 @@ renderBridgeContactsOverlay lay scrollOff =
 discoverySourceLabel :: DiscoverySource -> String
 discoverySourceLabel DiscMDNS       = "mDNS"
 discoverySourceLabel DiscPEX        = "PEX"
-discoverySourceLabel DiscEnvVar     = "EnvVar"
 discoverySourceLabel DiscDNS        = "DNS"
 discoverySourceLabel DiscConfigFile = "Config"
 discoverySourceLabel DiscDHT        = "DHT"
@@ -1363,7 +1371,6 @@ peerSourceTag SourceBootstrap = "[Boot]"
 peerSourceTag SourceManual    = "[Manual]"
 peerSourceTag SourceDHT       = "[DHT]"
 peerSourceTag SourceDNS       = "[DNS]"
-peerSourceTag SourceEnvVar    = "[Env]"
 peerSourceTag SourceConfig    = "[Cfg]"
 
 -- | Render a dropdown menu below its tab position

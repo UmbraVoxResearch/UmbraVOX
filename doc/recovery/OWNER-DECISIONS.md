@@ -353,6 +353,8 @@ owner, 2026-12-18: "A, build now. R1-R8 and A1-A8".
   (R8). A-3 (retroactive linkability after a key compromise) and A-8 have
   no fix without changing knock keys: recorded in the threat model.
 - Design: doc/recovery/HANDSHAKE-V3.md.
+- Built 2026-12-18 (HANDSHAKE-V3.md section 8). A-2, A-3, A-4 and A-8 are
+  threat model rows A48 to A51.
 
 ## Configuration amendment (DECIDED 2026-12-18)
 
@@ -361,6 +363,30 @@ command switches." S2 is amended: configuration comes from configuration
 files and command-line switches, never from environment variables, in
 every build. Order (owner, 2026-12-18): S2 is built right after list F
 (the version 3 handshake), before the W1-W9 requests.
+
+Built 2026-12-18 (`App/Options.hs`; QUICKSTART "Configuration file and
+switches"). Choices made in the build, within the decision (the owner may
+revise any of them):
+
+- One file, `DATA/config` (or `--config FILE`), `key = value` lines; every
+  key is also a switch with dashes, and a switch wins over the file. The
+  data directory is a switch only (`--data`, default `~/.umbravox`).
+- Strict reading: an unknown key, a key twice, a malformed line or a bad
+  value refuses the start (exit 2); so does a file owned by another user or
+  writable by group or others. A missing default file means everything
+  off; a missing file named by `--config` refuses the start.
+- The old hash pin (`config_hash_pin`, `--skip-config-verify`) is removed:
+  it was kept in the file it checked. Its key is refused by name.
+- `umbravox config init --role bootstrap|relay` writes every option of the
+  role present and off, and the others commented, mode 0600, never over an
+  existing file. `umbravox relay` reads `relay_port`, `relay_key_file` and
+  `relay_host` from the file.
+- The `reach` and `relays` options apply to each start that sets them and
+  are not written to the store (as the variables were "for this run").
+- Only test-runner and build-tool variables remain (`UMBRAVOX_SUITE_TIMEOUT`,
+  `UMBRAVOX_TEST_TMPDIR`, `UMBRAVOX_VM`, the `./uv` VM settings,
+  `FSTAR_ULIB` of the F* tool); the application reads none (suite
+  `options` checks `src` and `app/umbravox`).
 
 ## Handshake identity binding (DECIDED 2026-12-17)
 

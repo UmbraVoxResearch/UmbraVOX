@@ -38,7 +38,7 @@ import Test.Util (retryConnect)
 import UmbraVox.Network.Transport (connect, listen)
 import UmbraVox.Network.TransportClass (AnyTransport(..), anySend, anyRecv, anyClose)
 import UmbraVox.Protocol.Encoding (putWord32BE, getWord32BE)
-import UmbraVox.TUI.Handshake (handshakeInitiator, handshakeResponder, genIdentity)
+import UmbraVox.TUI.Handshake (handshakeInitiator, handshakeResponderOpen, genIdentity)
 
 -- | Transport choices for integration scenarios.
 data TransportBackend
@@ -152,7 +152,7 @@ handshakeClients alice bob = do
     resultVar <- newEmptyMVar :: IO (MVar ChatSession)
     _ <- forkIO $ do
         putMVar readyVar ()
-        sess <- handshakeResponder (tcTransport bob) (tcIdentity bob) (\_ -> pure True)
+        sess <- handshakeResponderOpen (tcTransport bob) (tcIdentity bob) (\_ -> pure True)
         putMVar resultVar sess
 
     -- Wait until the responder thread has started before initiating.

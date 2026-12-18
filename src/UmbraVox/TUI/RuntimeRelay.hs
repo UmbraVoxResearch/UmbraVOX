@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: Apache-2.0
 -- | Relays in the client (T04 package 1, item 3; doc/recovery/LIVE-RELAY.md).
 --
--- * Parking: for every relay we use (configured in @UMBRAVOX_RELAYS@, or
+-- * Parking: for every relay we use (configured in the @relays@ option, or
 --   offered by a verified contact) and every verified contact whose
 --   invitation gave us a slot, one worker keeps a reservation under the
 --   slot's rendezvous id, parks again at each epoch, and accepts a joined
@@ -10,7 +10,7 @@
 --   with a fresh key.
 -- * Joining: 'joinViaRelays' reaches a contact through the relays its
 --   presence names, with the pinned handshake.
--- * Relaying for contacts (@UMBRAVOX_RELAY_FOR_CONTACTS=<port>@): a relay
+-- * Relaying for contacts (the @relay_for_contacts = <port>@ option): a relay
 --   that parks only for our verified contacts' keys, offered to them in our
 --   encrypted presence.
 --
@@ -56,8 +56,11 @@ import UmbraVox.Network.LiveRelay.Client
 import UmbraVox.Network.LiveRelay.Protocol
 import UmbraVox.Network.LiveRelay.Server
 import UmbraVox.Network.PresenceHint (PresenceHint(..))
+import UmbraVox.Chat.Session (ChatSession)
 import UmbraVox.Network.TransportClass (AnyTransport, anyClose)
-import UmbraVox.Protocol.Handshake (handshakeInitiatorPinned, handshakeResponder)
+import UmbraVox.App.KnockKeys (contactKnockEntry, knockPolicyFor, knockTargetFor)
+import UmbraVox.Protocol.Handshake
+    (KnockPolicy(..), handshakeInitiatorPinned, handshakeInitiatorTo, handshakeResponderWith)
 import UmbraVox.TUI.Actions (selectLast)
 import UmbraVox.TUI.Actions.Session (addSessionFor, sendRelayNotice)
 import UmbraVox.TUI.RuntimeEvent (RuntimeEvent(..), applyRuntimeEvents)
@@ -336,8 +339,12 @@ parkWorker st ik relay viaOffer c = forever $ do
 -- contact whose slot the reservation was for.
 acceptRelayed :: AppState -> IdentityKey -> StoredContact -> AnyTransport -> IO ()
 acceptRelayed st ik c t = do
+    -- Version 3: the circuit is for this contact's slot, so only its knock
+    -- opens it, whatever the stop.
+    policy0 <- knockPolicyFor (asConfig st) ik True
+    let policy = policy0 { kpEntries = maybe [] pure <$> contactKnockEntry (asConfig st) ik c }
     r <- timeout relayHandshakeTimeoutUs
-        (try (handshakeResponder t ik (\k -> pure (constantEq k (scX25519Public c)))))
+        (try (handshakeResponderWith t ik policy (\k -> pure (constantEq k (scX25519Public c)))))
     case r of
         Nothing -> refused "handshake timeout"
         Just (Left (e :: SomeException)) -> refused (show e)
@@ -362,20 +369,24 @@ joinViaRelays :: AppState -> IdentityKey -> Fingerprint -> ByteString -> [RelayE
 joinViaRelays _ _ _ _ [] = pure (Left "no relay")
 joinViaRelays st ik fp cap relays = do
     offline <- readIORef (cfgOffline (asConfig st))
-    if offline then pure (Left "offline") else go relays []
+    -- The contact's knock (version 3); pinned with a random knock when the
+    -- fingerprint is not in the store (the responder then refuses it).
+    mTarget <- knockTargetFor (asConfig st) fp
+    let handshake t = maybe (handshakeInitiatorPinned t ik (Just fp)) (handshakeInitiatorTo t ik) mTarget
+    if offline then pure (Left "offline") else go handshake relays []
   where
     -- Every relay in turn; the reasons of all failures are kept.
-    go [] reasons = pure (Left (intercalate "; " (reverse reasons)))
-    go (relay : rest) reasons = do
+    go _ [] reasons = pure (Left (intercalate "; " (reverse reasons)))
+    go handshake (relay : rest) reasons = do
         now <- nowSeconds
         let e = relayEpoch now
-        r <- joinOne relay [e, e + 1, e - 1]
+        r <- joinOne handshake relay [e, e + 1, e - 1]
         case r of
             Right lbl -> pure (Right lbl)
-            Left why -> go rest ((renderRelayEntry relay ++ ": " ++ why) : reasons)
+            Left why -> go handshake rest ((renderRelayEntry relay ++ ": " ++ why) : reasons)
 
-    joinOne :: RelayEntry -> [Word64] -> IO (Either String String)
-    joinOne relay = tryEpochs
+    joinOne :: (AnyTransport -> IO ChatSession) -> RelayEntry -> [Word64] -> IO (Either String String)
+    joinOne handshake relay = tryEpochs
       where
         tryEpochs [] = pure (Left "not parked at the relay")
         tryEpochs (ep : eps) = do
@@ -389,7 +400,7 @@ joinViaRelays st ik fp cap relays = do
                         Left err -> pure (Left (show err))
                         Right t -> do
                             h <- timeout relayHandshakeTimeoutUs
-                                (try (handshakeInitiatorPinned t ik (Just fp)))
+                                (try (handshake t))
                             case h of
                                 Nothing -> do
                                     void (try (anyClose t) :: IO (Either SomeException ()))

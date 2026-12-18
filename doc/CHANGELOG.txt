@@ -1,3 +1,78 @@
+Options from a configuration file and switches, no environment (S2; 2026-12-18; UNRELEASED)
+- Owner decision S2, amended 2026-12-18: "there should be no environment
+  value only config and command switches". UmbraVOX reads no UMBRAVOX_*
+  environment variable any more. The options come from DATA/config (or
+  --config FILE; DATA is --data, default ~/.umbravox) and from switches,
+  which win over the file: every key is also a switch (debug_log is
+  --debug-log). UI flags and switches mix in any order; an unknown argument
+  stops the start (it was ignored). umbravox --help lists the options.
+- Finding: App/ConfigFile.hs fell back to the defaults in silence on a parse
+  error or an unknown key, and its config_hash_pin was a hash kept in the
+  file it checked (whoever edits the file updates it). Fix: the file is read
+  strictly (unknown key, key twice, malformed line or bad value refuse the
+  start, exit 2); a file owned by another user or writable by group or
+  others is refused; App/ConfigFile.hs, config_hash_pin and
+  --skip-config-verify are removed (the key is refused by name).
+- umbravox config init --role bootstrap|relay [--data DIR | --config FILE]
+  writes a file with every option present and off, mode 0600, never over an
+  existing one. umbravox relay takes --data/--config and reads relay_port,
+  relay_key_file and relay_host from the file; its switches win.
+- The environment peers source is gone (Discovery: five sources; Settings >
+  Discovery: 1 mDNS, 2 PEX, 3 DNS, 4 peers option, 5 DHT; the DHT moved
+  from 6 to 5). The nix shells no longer export UMBRAVOX_DATA; tests run
+  with their own data directory under the test temp directory, the
+  process-restart tests pass options as switches, and the testnet writes
+  each client's configuration file (conf_set changes it between restarts).
+- Threat model A52. New suite options (strict parser, unsafe file, missing
+  named file, config init, no environment read in src or app/umbravox).
+- The complexity gate (cyclomatic complexity <= 8) failed on nine functions,
+  six of them from earlier commits: each is split into top-level helpers,
+  with no change of behaviour (Listener, LiveRelay.Server, Noise.Handshake,
+  App.Switches, TUI.Dialog, TUI.RuntimeCommand, TUI.StartupPrivacy and the
+  live-relay tests).
+- Verified (VM): see the commit.
+
+Live relay: a reservation is in the table before RESERVED (2026-12-18; UNRELEASED)
+- Finding: the relay sent RESERVED before it put the reservation in its
+  table, so a join (or a count of parked connections) right after RESERVED
+  could miss it. The full test of 2026-12-18 failed once on it (live-relay
+  "one connection parked": no reservation counted after RESERVED).
+- Fix: a reservation enters the table as Pending before RESERVED is sent and
+  becomes Waiting once it is sent (Gone, and closed, if it was not); a join
+  that finds a Pending reservation waits for it, within the first-message
+  limit.
+- Verified (VM): see the commit.
+
+Handshake version 3: knock, hidden identities, P2, P7 (2026-12-18; UNRELEASED)
+- Finding (privacy review 2026-12-17, F1): the responder sent its prekey
+  bundle, with both identity keys, in the clear to anyone who connected, so a
+  scanner or a relay learned who listens at an address.
+- Fix (owner decision 2026-12-18, option A with R1-R8;
+  doc/recovery/HANDSHAKE-V3.md): the initiator speaks first with a knock, an
+  HMAC under a key only the two contacts can derive (X25519 of the identity
+  keys through HKDF, salted with the capability where one is held), bound to
+  both keys, the minute and its ephemeral key. Unless the stop is Daylight, a
+  first message without a contact's knock is closed before a byte is sent.
+  The bundle travels encrypted under the ephemeral-ephemeral key, the
+  initiator's identity (with P2, a certificate binding its two keys) under the
+  next key; the key confirmation covers all three messages. Knocks are
+  accepted inside +-10 minutes, once, and never from before the process
+  started.
+- P7: the prekey signatures carry domain labels and the PQ key signature
+  binds the identity key; bundle version 3. Version 2 peers do not connect.
+- The listener closes a connection whose handshake fails (it was left open).
+- A typed address knocks as the contact whose stored endpoint it is; any
+  other typed address reaches only a peer in Daylight.
+- Relay and DHT channels: the Noise IK message 2 carries the tag of its empty
+  payload, so a responder with the wrong key fails the handshake instead of
+  closing silently at the first message.
+- Residual risks in the threat model: A48 (a captured knock replayed to
+  another address inside the window gets an unreadable reply), A49 (later
+  compromise links recorded knocks), A50 (quantum linking of empty-salt
+  knocks), A51 (a removed contact gets silence).
+- Verified (VM): see the commit; new suite knock (against the pure-Haskell
+  HKDF, HMAC and X25519 references).
+
 H1 completed: direct dials in flight abort (2026-12-18; UNRELEASED)
 - Finding (security review 2026-12-17, H1, as first fixed): the stop was read
   again at three checkpoints, so a handshake already past the connect kept

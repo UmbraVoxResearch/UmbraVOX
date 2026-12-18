@@ -214,7 +214,7 @@ setReachMode :: AppState -> ReachMode -> IO (Either String Int)
 setReachMode st m = fmap fst <$> setReachModeFor True st m
 
 -- | 'setReachMode' with a choice: @persist@ False applies the stop for this
--- run only and leaves the store alone (UMBRAVOX_REACH; security review
+-- run only and leaves the store alone (the reach option; security review
 -- 2026-12-17, M4).  The 'String' is a note for the status line when a save
 -- failed (M2), else empty.
 setReachModeFor :: Bool -> AppState -> ReachMode -> IO (Either String (Int, String))
@@ -225,7 +225,7 @@ setReachModeFor persist st Penumbra = do
     let cfg = asConfig st
     relays <- readIORef (cfgRelayEntries cfg)
     if null relays
-        then pure (Left "Penumbra needs a relay first (UMBRAVOX_RELAYS or Settings > Discovery > 7)")
+        then pure (Left "Penumbra needs a relay first (relays option or Settings > Discovery > 7)")
         else do
             -- Order: the stop first, so nothing restarted below publishes
             -- and a session that finishes connecting now is refused where

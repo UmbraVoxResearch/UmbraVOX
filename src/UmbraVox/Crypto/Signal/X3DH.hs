@@ -11,6 +11,7 @@ module UmbraVox.Crypto.Signal.X3DH
     , generateKeyPair
     , generateIdentityKey
     , signPreKey
+    , spkSignedMessage
     , x3dhInitiate
     , x3dhRespond
     -- * M23.2.1: OPK depletion protection
@@ -125,7 +126,13 @@ generateIdentityKey edSecret xSecret = do
 signPreKey :: IdentityKey -> ByteString -> IO ByteString
 signPreKey ik spkPub = do
     edSec <- toByteString (ikEd25519Secret ik)
-    Ed25519FFI.ed25519Sign edSec (ikEd25519Public ik <> spkPub)
+    Ed25519FFI.ed25519Sign edSec (spkSignedMessage (ikEd25519Public ik) spkPub)
+
+-- | The message a signed prekey's signature covers (owner decision
+-- 2026-12-17, P7: a domain label in every prekey signature):
+-- @"UmbraVOX-spk-v1" || ikEd25519 || spkPub@.
+spkSignedMessage :: ByteString -> ByteString -> ByteString
+spkSignedMessage ed spkPub = BS.pack (map (fromIntegral . fromEnum) "UmbraVOX-spk-v1") <> ed <> spkPub
 
 ------------------------------------------------------------------------
 -- Protocol info string
@@ -201,7 +208,7 @@ x3dhInitiate :: IdentityKey -> PreKeyBundle -> ByteString -> IO (Maybe X3DHResul
 x3dhInitiate aliceIK bundle ekSecret = do
     -- Step 1: Verify SPK signature (M23.3.1: message = ikEd25519 || spkPub)
     sigOk <- Ed25519FFI.ed25519Verify (pkbIdentityEd25519 bundle)
-                 (pkbIdentityEd25519 bundle <> pkbSignedPreKey bundle)
+                 (spkSignedMessage (pkbIdentityEd25519 bundle) (pkbSignedPreKey bundle))
                  (pkbSPKSignature bundle)
     if not sigOk then pure Nothing
     else do
@@ -425,7 +432,7 @@ x3dhInitiateWithTimestamp aliceIK bundle ekSecret now bundleTs
     | otherwise = do
         -- Step 1: Verify SPK signature (M23.3.1: message = ikEd25519 || spkPub)
         sigOk <- Ed25519FFI.ed25519Verify (pkbIdentityEd25519 bundle)
-                     (pkbIdentityEd25519 bundle <> pkbSignedPreKey bundle)
+                     (spkSignedMessage (pkbIdentityEd25519 bundle) (pkbSignedPreKey bundle))
                      (pkbSPKSignature bundle)
         if not sigOk then pure Nothing
         else do

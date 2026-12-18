@@ -1,17 +1,18 @@
 -- SPDX-License-Identifier: Apache-2.0
 -- | Unified peer discovery manager (M24.2).
 --
--- Combines six peer discovery sources into a single manager that feeds
+-- Combines five peer discovery sources into a single manager that feeds
 -- into 'PeerManager':
 --
 --   * mDNS (existing, via UmbraVox.Network.MDNS)
 --   * PEX  (existing, via UmbraVox.Network.PeerExchange)
---   * Environment variable: @UMBRAVOX_PEERS=host1:port,host2:port@
 --   * DNS SRV: @_umbravox._tcp.\<domain\>@ lookups
---   * Config file: @peers=host1:port,host2:port@ in @~\/.umbravox\/config@
+--   * Configured peers: the @peers@ option (@peers = host1:port,host2:port@
+--     in the configuration file, or @--peers@; never an environment
+--     variable, S2)
 --   * DHT  (Kademlia, M24.3+)
 --
--- Static sources (env var, config file) are one-shot at startup.
+-- The configured peers are one-shot at startup.
 -- DNS is polled periodically.  mDNS and PEX are managed externally.
 -- DHT participation is started/stopped via 'startDHT' / 'stopDHT'.
 module UmbraVox.Network.Discovery
@@ -25,7 +26,6 @@ module UmbraVox.Network.Discovery
     , stopDHT
     , discoverDHT
     -- * Individual source queries
-    , discoverEnvVar
     , discoverConfigFile
     , discoverDNS
     -- * Parsing helpers (exported for testing)
@@ -33,15 +33,12 @@ module UmbraVox.Network.Discovery
     , validatePeerAddress
     ) where
 
-import Control.Exception (SomeException, catch)
 import Data.Char (isDigit, isSpace)
 import Data.IORef
 import Data.List (dropWhileEnd)
 import Text.Read (readMaybe)
-import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
-import System.Directory (doesFileExist, getHomeDirectory)
-import System.Environment (lookupEnv)
+import UmbraVox.App.Options (Options(..), currentOptions)
 import System.IO (hPutStrLn, stderr)
 
 import UmbraVox.Network.DHT (DHTState(..))
@@ -59,9 +56,8 @@ import UmbraVox.Network.PeerManager (PeerManager, PeerSource(..), addPeer)
 data DiscoverySource
     = DiscMDNS          -- ^ existing: UmbraVox.Network.MDNS
     | DiscPEX           -- ^ existing: UmbraVox.Network.PeerExchange
-    | DiscEnvVar        -- ^ UMBRAVOX_PEERS environment variable
     | DiscDNS           -- ^ SRV/TXT record lookup
-    | DiscConfigFile    -- ^ ~/.umbravox/config peers key
+    | DiscConfigFile    -- ^ the peers option (configuration file or switch)
     | DiscDHT           -- ^ Kademlia DHT (M24.3+)
     deriving stock (Eq, Ord, Show, Enum, Bounded)
 
@@ -77,7 +73,7 @@ data DiscoveryManager = DiscoveryManager
 -- | Create a new discovery manager with all static sources enabled.
 newDiscoveryManager :: PeerManager -> IO DiscoveryManager
 newDiscoveryManager pm = do
-    srcRef <- newIORef (Set.fromList [DiscEnvVar, DiscConfigFile, DiscDNS])
+    srcRef <- newIORef (Set.fromList [DiscConfigFile, DiscDNS])
     dnsRef <- newIORef Nothing
     dhtRef <- newIORef Nothing
     dhtSvcRef <- newIORef Nothing
@@ -94,9 +90,6 @@ newDiscoveryManager pm = do
 discoverPeers :: DiscoveryManager -> IO [(String, PeerSource)]
 discoverPeers dm = do
     enabled <- readIORef (dmSources dm)
-    envPeers <- if Set.member DiscEnvVar enabled
-                    then discoverEnvVar
-                    else pure []
     cfgPeers <- if Set.member DiscConfigFile enabled
                     then discoverConfigFile
                     else pure []
@@ -109,72 +102,26 @@ discoverPeers dm = do
     dhtPeers <- if Set.member DiscDHT enabled
                     then discoverDHT dm
                     else pure []
-    let allPeers = envPeers ++ cfgPeers ++ dnsPeers ++ dhtPeers
+    let allPeers = cfgPeers ++ dnsPeers ++ dhtPeers
     mapM_ (\(addr, src) -> addPeer (dmPeerManager dm) addr src) allPeers
     pure allPeers
 
 ------------------------------------------------------------------------
--- Environment variable source
+-- Configured peers
 ------------------------------------------------------------------------
 
--- | Parse UMBRAVOX_PEERS environment variable.
--- Format: @host1:port,host2:port@
--- Returns discovered peers tagged with 'SourceEnvVar'.
--- Malformed or loopback addresses are rejected with a warning.
-discoverEnvVar :: IO [(String, PeerSource)]
-discoverEnvVar = do
-    mVal <- lookupEnv "UMBRAVOX_PEERS"
-    case mVal of
+-- | The peers option (@peers@ in the configuration file, or @--peers@).
+-- Returns discovered peers tagged with 'SourceConfig'.  Malformed or
+-- loopback addresses are rejected with a warning.
+discoverConfigFile :: IO [(String, PeerSource)]
+discoverConfigFile = do
+    opts <- currentOptions
+    case optPeers opts of
         Nothing  -> pure []
         Just val -> do
             allowLoop <- isLoopbackAllowed
-            let raw = parsePeerList val
-            validated <- mapM (\a -> validateAndWarn allowLoop "UMBRAVOX_PEERS" a SourceEnvVar) raw
+            validated <- mapM (\a -> validateAndWarn allowLoop "peers" a SourceConfig) (parsePeerList val)
             pure (concat validated)
-
-------------------------------------------------------------------------
--- Config file source
-------------------------------------------------------------------------
-
--- | Read peers from @~\/.umbravox\/config@ key @peers=host1:port,host2:port@.
--- Returns discovered peers tagged with 'SourceConfig'.
-discoverConfigFile :: IO [(String, PeerSource)]
-discoverConfigFile = (do
-    dataDir <- lookupEnv "UMBRAVOX_DATA" >>= \case
-        Just d  -> pure d
-        Nothing -> (++ "/.umbravox") <$> getHomeDirectory
-    let path = dataDir ++ "/config"
-    exists <- doesFileExist path
-    if not exists
-        then pure []
-        else do
-            contents <- readFile path
-            length contents `seq` pure ()
-            let pairs = [ p | Just p <- map parseLine (lines contents) ]
-                cfg   = Map.fromList pairs
-            case Map.lookup "peers" cfg of
-                Nothing  -> pure []
-                Just val -> do
-                    allowLoop <- isLoopbackAllowed
-                    let raw = parsePeerList val
-                    validated <- mapM (\a -> validateAndWarn allowLoop "config file" a SourceConfig) raw
-                    pure (concat validated)
-    ) `catch` \(e :: SomeException) -> do
-        hPutStrLn stderr $ "Warning: failed to read peer config: " ++ show e
-        pure []
-
--- | Parse a single config line into (key, value).
-parseLine :: String -> Maybe (String, String)
-parseLine raw =
-    let stripped = dropWhile isSpace raw
-    in if null stripped || take 1 stripped == "#"
-        then Nothing
-        else case break (== '=') stripped of
-            (_, [])  -> Nothing
-            (k, _:v) ->
-                let key = dropWhileEnd isSpace (dropWhile isSpace k)
-                    val = dropWhileEnd isSpace (dropWhile isSpace v)
-                in if null key then Nothing else Just (key, val)
 
 ------------------------------------------------------------------------
 -- DNS source
@@ -277,7 +224,7 @@ discoverDHT dm = do
 -- Must be @host:port@ where port is a decimal integer in 1..65535.
 -- Rejects empty host, empty port, non-numeric port, and loopback
 -- addresses (127.0.0.1, ::1, localhost) unless the first argument
--- is 'True' (i.e. @UMBRAVOX_ALLOW_LOOPBACK=1@ is set).
+-- is 'True' (the @allow_loopback@ option is on).
 --
 -- Returns @Just (host, port)@ on success, @Nothing@ on failure.
 validatePeerAddress :: Bool -> String -> Maybe (String, Int)
@@ -309,11 +256,9 @@ validatePeerAddress allowLoopback addr =
 isLoopbackAddr :: String -> Bool
 isLoopbackAddr h = h `elem` ["127.0.0.1", "::1", "localhost", "[::1]"]
 
--- | Check whether UMBRAVOX_ALLOW_LOOPBACK=1 is set.
+-- | Whether the @allow_loopback@ option is on (tests).
 isLoopbackAllowed :: IO Bool
-isLoopbackAllowed = do
-    val <- lookupEnv "UMBRAVOX_ALLOW_LOOPBACK"
-    pure (val == Just "1")
+isLoopbackAllowed = (== Just True) . optAllowLoopback <$> currentOptions
 
 -- | Validate a peer address and log a warning if rejected.
 -- Returns a singleton list on success, empty on failure.

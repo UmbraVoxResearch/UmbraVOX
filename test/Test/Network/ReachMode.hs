@@ -15,7 +15,7 @@ import qualified Data.Set as Set
 import System.Directory (createDirectoryIfMissing, removeFile)
 import System.FilePath ((</>))
 
-import Test.TUI.Sim.Util (addTestContact, mkTestState)
+import Test.TUI.Sim.Util (addTestContact, addTestContactAt, mkTestState)
 import Test.Util (assertEq, getProjectTmpDir, strToBS)
 import UmbraVox.App.Startup (addPersistentContact, markPersistentContactVerified)
 import UmbraVox.BuildProfile (BuildPluginId(..), pluginEnabled, pluginUnavailableStatus)
@@ -36,7 +36,8 @@ import UmbraVox.Network.TransportClass (anyClose)
 import qualified UmbraVox.Network.Transport as TCP
 import System.Timeout (timeout)
 import UmbraVox.TUI.Actions.Session (addSession, directDialAllowed)
-import UmbraVox.TUI.Handshake (handshakeInitiator)
+import UmbraVox.TUI.Handshake (handshakeInitiator, handshakeInitiatorTo)
+import UmbraVox.App.KnockKeys (knockTargetAt)
 import UmbraVox.Protocol.Handshake (genIdentity)
 import UmbraVox.TUI.Render (sessionPathLabel)
 import UmbraVox.TUI.RuntimeCommand (RuntimeCommand(..), runRuntimeCommand)
@@ -100,13 +101,13 @@ testPrivateTurnsThingsOff = do
     writeIORef (cfgRelayEntries cfg) [relay]
     writeIORef (cfgMDNSEnabled cfg) True
     writeIORef (cfgPEXEnabled cfg) True
-    writeIORef (cfgDiscoverySources cfg) (Set.fromList [DiscMDNS, DiscPEX, DiscEnvVar])
+    writeIORef (cfgDiscoverySources cfg) (Set.fromList [DiscMDNS, DiscPEX, DiscConfigFile])
     r <- setReachMode st Penumbra
     mdns <- readIORef (cfgMDNSEnabled cfg)
     pex <- readIORef (cfgPEXEnabled cfg)
     srcs <- readIORef (cfgDiscoverySources cfg)
     a <- assertEq "Penumbra on with a relay; mDNS, PEX and their sources off, others kept"
-        (True, False, False, Set.fromList [DiscEnvVar]) (isRight r, mdns, pex, srcs)
+        (True, False, False, Set.fromList [DiscConfigFile]) (isRight r, mdns, pex, srcs)
     runRuntimeCommand st CmdToggleMDNS
     mdns2 <- readIORef (cfgMDNSEnabled cfg)
     s1 <- status st
@@ -123,7 +124,7 @@ testPrivateTurnsThingsOff = do
             || (not (pluginEnabled PluginPeerExchange)
                 && s == pluginUnavailableStatus PluginPeerExchange)
     b <- assertEq "mDNS, PEX and the mDNS source cannot be turned on"
-        (False, False, Set.fromList [DiscEnvVar], True)
+        (False, False, Set.fromList [DiscConfigFile], True)
         (mdns2, pex2, srcs2, all refused [s1, s2, s3])
     dht <- startDHTParticipation st
     c <- assertEq "the DHT cannot start" True (isLeft dht)
@@ -160,7 +161,9 @@ testDirectRefused = do
     s <- status alice
     a <- assertEq "a typed address is refused in Penumbra" True ("relays only" `isInfixOf` s)
     -- Alice is Bob's contact, so only Penumbra can be what refuses her.
-    contact <- addTestContact bob aliceIk
+    contact0 <- addTestContact bob aliceIk
+    known <- addTestContactAt alice bobIk [InvEndpoint "127.0.0.1" 19457]
+    let contact = contact0 && known
     listening <- startListenerIfNeeded bob bobIk 19457 "test"
     (do
         _ <- setReachMode alice Dusk
@@ -185,12 +188,15 @@ testLateDirectSessionRefused = do
     writeIORef (cfgIdentity (asConfig bob)) (Just bobIk)
     writeIORef (cfgIdentity (asConfig alice)) (Just aliceIk)
     writeIORef (cfgRelayEntries (asConfig alice)) [relay]
-    contact <- addTestContact bob aliceIk
+    contact0 <- addTestContact bob aliceIk
+    known <- addTestContactAt alice bobIk [InvEndpoint "127.0.0.1" 19460]
+    let contact = contact0 && known
     listening <- startListenerIfNeeded bob bobIk 19460 "test"
     (do
         -- The dial and handshake run in Dusk ...
         at <- connectWithProvider activeRuntimeProvider "127.0.0.1" 19460
-        session <- handshakeInitiator at aliceIk
+        mTarget <- knockTargetAt (asConfig alice) "127.0.0.1" (Just 19460)
+        session <- maybe (handshakeInitiator at aliceIk) (handshakeInitiatorTo at aliceIk) mTarget
         -- ... the stop changes before the session registers.
         r <- setReachMode alice Penumbra
         added <- try (addSession (asConfig alice) at session "late") :: IO (Either SomeException SessionId)
@@ -213,7 +219,9 @@ testStricterStopUsesLiveContacts = do
     writeIORef (cfgIdentity (asConfig bob)) (Just bobIk)
     writeIORef (cfgIdentity (asConfig alice)) (Just aliceIk)
     _ <- setReachMode bob Twilight
-    contact <- addTestContact bob aliceIk
+    contact0 <- addTestContact bob aliceIk
+    known <- addTestContactAt alice bobIk [InvEndpoint "127.0.0.1" 19461]
+    let contact = contact0 && known
     listening <- startListenerIfNeeded bob bobIk 19461 "test"
     (do
         connectToPeer alice "127.0.0.1" (Just 19461)
@@ -262,7 +270,9 @@ testSwitchClosesDirect = do
     writeIORef (cfgIdentity (asConfig bob)) (Just bobIk)
     writeIORef (cfgIdentity (asConfig alice)) (Just aliceIk)
     writeIORef (cfgRelayEntries (asConfig alice)) [relay]
-    contact <- addTestContact bob aliceIk
+    contact0 <- addTestContact bob aliceIk
+    known <- addTestContactAt alice bobIk [InvEndpoint "127.0.0.1" 19456]
+    let contact = contact0 && known
     listening <- startListenerIfNeeded bob bobIk 19456 "test"
     (do
         connectToPeer alice "127.0.0.1" (Just 19456)
@@ -505,7 +515,9 @@ testGoOffline = do
             <$> readIORef (cfgSessions (asConfig st))
     writeIORef (cfgListenPort cfg) 19470
     writeIORef (cfgAdvertisedEndpoints cfg) [InvEndpoint "127.0.0.1" 19470]
-    contact <- addTestContact bob aliceIk
+    contact0 <- addTestContact bob aliceIk
+    known <- addTestContactAt alice bobIk [InvEndpoint "127.0.0.1" 19471]
+    let contact = contact0 && known
     listening <- startListenerIfNeeded bob bobIk 19471 "test"
     (do
         open0 <- syncListener alice "test"

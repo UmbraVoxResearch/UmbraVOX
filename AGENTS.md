@@ -81,8 +81,10 @@ and all nix compilation happens inside VMs.
 - VM scratch: `build/vm/` (NOT `/nix/store/`)
 - App data (dev): `.umbravox-data/` (NOT `~/.umbravox/`)
 
-Set `UMBRAVOX_DATA=.umbravox-data` to keep runtime data project-local.
-The nix shells set this automatically.
+Run the client with `--data .umbravox-data` to keep runtime data
+project-local. UmbraVOX reads no environment variables (owner decision S2,
+2026-12-18): its options come from `DATA/config` (or `--config FILE`) and
+command switches (`umbravox --help` lists them).
 
 ## Bootstrap Flow
 

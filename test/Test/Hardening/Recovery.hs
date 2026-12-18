@@ -38,7 +38,7 @@ import UmbraVox.Storage.Anthony
     , saveTrustedKey, loadTrustedKeys, removeTrustedKey
     )
 import UmbraVox.TUI.Actions.Session (addSession)
-import UmbraVox.TUI.Handshake (genIdentity, getW32BE, handshakeInitiator, handshakeResponder)
+import UmbraVox.TUI.Handshake (genIdentity, getW32BE, handshakeInitiator, handshakeResponderOpen)
 import UmbraVox.TUI.Types (AppConfig(..))
 
 runTests :: IO Bool
@@ -178,7 +178,7 @@ testInboundMessagesPersistToAnthony = withDB "umbravox-recovery-inbound.db" $ \d
         bobHandle = AnyTransport bobTransport
 
     bobResult <- newEmptyMVar
-    _ <- forkIO $ handshakeResponder bobHandle bobIk (\_ -> pure True) >>= putMVar bobResult
+    _ <- forkIO $ handshakeResponderOpen bobHandle bobIk (\_ -> pure True) >>= putMVar bobResult
     aliceSession <- handshakeInitiator aliceHandle aliceIk
     bobSession <- takeMVar bobResult
 

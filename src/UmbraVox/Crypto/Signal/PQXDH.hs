@@ -31,6 +31,7 @@ module UmbraVox.Crypto.Signal.PQXDH
     , PQXDHResult(..)
     , pqxdhInitiate
     , pqxdhRespond
+    , pqKeySignedMessage
     ) where
 
 import Data.Bits (shiftR)
@@ -46,7 +47,7 @@ import qualified UmbraVox.Crypto.Generated.FFI.X25519 as X25519FFI
 import UmbraVox.Crypto.MLKEM.Types (MLKEMEncapKey(..), MLKEMDecapKey(..), MLKEMCiphertext(..))
 import qualified UmbraVox.Crypto.Generated.FFI.MLKEM768 as MLKEMFFI
 import UmbraVox.Crypto.SecureBytes (toByteString)
-import UmbraVox.Crypto.Signal.X3DH (KeyPair(..), IdentityKey(..), generateKeyPair)
+import UmbraVox.Crypto.Signal.X3DH (KeyPair(..), IdentityKey(..), generateKeyPair, spkSignedMessage)
 
 ------------------------------------------------------------------------
 -- Data types
@@ -154,7 +155,7 @@ pqxdhInitiate :: IdentityKey      -- ^ Alice's identity key
 pqxdhInitiate aliceIK bundle ekSecret mlkemRand = do
     -- Step 1: Verify SPK signature (M23.3.1: message = ikEd25519 || spkPub)
     spkOk <- Ed25519FFI.ed25519Verify (pqpkbIdentityEd25519 bundle)
-                 (pqpkbIdentityEd25519 bundle <> pqpkbSignedPreKey bundle)
+                 (spkSignedMessage (pqpkbIdentityEd25519 bundle) (pqpkbSignedPreKey bundle))
                  (pqpkbSPKSignature bundle)
     if not spkOk then pure Nothing
     else do
@@ -164,10 +165,17 @@ pqxdhInitiate aliceIK bundle ekSecret mlkemRand = do
         -- transit; a MITM without the responder's Ed25519 secret cannot forge this.
         let MLKEMEncapKey pqBytes = pqpkbPQPreKey bundle
         pqOk <- Ed25519FFI.ed25519Verify (pqpkbIdentityEd25519 bundle)
-                    pqBytes
+                    (pqKeySignedMessage (pqpkbIdentityEd25519 bundle) pqBytes)
                     (pqpkbPQKeySignature bundle)
         if not pqOk then pure Nothing
         else initSession aliceIK bundle ekSecret mlkemRand
+
+-- | The message the PQ prekey's signature covers (owner decision
+-- 2026-12-17, P7): @"UmbraVOX-pqkey-v1" || ikEd25519 || encapsulation key@.
+-- It also binds the signing identity, which the unlabelled version 2
+-- signature (over the key alone) did not.
+pqKeySignedMessage :: ByteString -> ByteString -> ByteString
+pqKeySignedMessage ed pq = BS.pack (map (fromIntegral . fromEnum) "UmbraVOX-pqkey-v1") <> ed <> pq
 
 -- TODO(M15.8): CRITICAL — dh1/dh2/dh3/dh4 (lines ~182-187) and pqSS (line ~191)
 -- are all plain ByteString values on the GC heap once extracted from SecureBytes

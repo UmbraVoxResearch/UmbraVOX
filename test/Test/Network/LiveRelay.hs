@@ -5,7 +5,7 @@
 module Test.Network.LiveRelay (runTests) where
 
 import Control.Concurrent (forkIO, threadDelay)
-import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
+import Control.Concurrent.MVar (MVar, newEmptyMVar, putMVar, takeMVar)
 import Control.Exception (SomeException, finally, try)
 import Control.Monad (unless)
 import qualified Data.ByteString as BS
@@ -15,7 +15,7 @@ import System.Timeout (timeout)
 
 import Test.Util (assertEq)
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
-import UmbraVox.Identity.Pin (identityFingerprint)
+import UmbraVox.Identity.Pin (Fingerprint, identityFingerprint)
 import UmbraVox.Network.DHT.Transport (DHTNodeIdentity(..), genNodeIdentity)
 import UmbraVox.Network.LiveRelay.Client
 import UmbraVox.Network.LiveRelay.Protocol
@@ -25,7 +25,7 @@ import UmbraVox.Network.PresenceHint
 import UmbraVox.Network.Rendezvous.Client (encodeEndpointPayload)
 import UmbraVox.Network.Transport (connectWithTimeoutUs, recv)
 import UmbraVox.Network.TransportClass (AnyTransport(..), anyClose, anyRecv, anySend)
-import UmbraVox.Protocol.Handshake (genIdentity, handshakeInitiatorPinned, handshakeResponder)
+import UmbraVox.Protocol.Handshake (genIdentity, handshakeInitiatorPinned, handshakeResponderOpen)
 
 runTests :: IO Bool
 runTests = do
@@ -72,6 +72,8 @@ withRelay port policy limits act = do
             -- connections without an answer, when a test fails.
             closes <- relayCloseReasons rs
             unless ok (putStrLn ("  relay closes without an answer: " ++ show closes))
+            failures <- relayHandshakeFailures
+            unless ok (putStrLn ("  client handshake failures: " ++ show failures))
             pure ok
 
 freshKeys :: IO (BS.ByteString, BS.ByteString)
@@ -323,7 +325,7 @@ testPinnedHandshakeThroughRelay = withRelay 19439 RelayPublic defaultRelayLimits
                     r <- case m of
                         Nothing -> pure False
                         Just t -> do
-                            s <- try (handshakeResponder t bob
+                            s <- try (handshakeResponderOpen t bob
                                     (\k -> pure (k == ikX25519Public alice)))
                             anyClose t
                             pure (either (\(_ :: SomeException) -> False) (const True) s)
@@ -347,54 +349,61 @@ testPinnedHandshakeThroughRelay = withRelay 19439 RelayPublic defaultRelayLimits
 -- the joiner must still see CONNECTED before any data.  Twenty rounds.
 testFastJoin :: IO Bool
 testFastJoin = withRelay 19440 RelayPublic defaultRelayLimits $ \rs entry -> do
-    results <- mapM (const (round' rs entry)) [1 .. 20 :: Int]
+    results <- mapM (const (fastJoinRound rs entry)) [1 .. 20 :: Int]
     mapM_ (\(i, r) -> putStrLn ("  fast join round " ++ show i ++ ": " ++ r))
         [ (i, r) | (i, r) <- zip [1 :: Int ..] results, r /= "ok" ]
     assertEq "20 immediate joins, each acknowledged in order" 20 (length (filter (== "ok") results))
-  where
-    round' rs entry = do
-        keys <- freshKeys
-        reserved <- newEmptyMVar
-        _ <- forkIO $ do
-            t0 <- getMonotonicTime
-            r <- relayReserve entry keys rid1
-            t1 <- getMonotonicTime
-            counts <- relayCounts rs
-            case r of
-                Left e -> putMVar reserved ("reserve: " ++ show e ++ " after "
-                    ++ show (round ((t1 - t0) * 1000) :: Int) ++ " ms; relay (parked, circuits) "
-                    ++ show counts)
-                Right rv -> do
-                    putMVar reserved "ok"
-                    m <- awaitCircuit rv
-                    case m of
-                        Just t -> anySend t "hello" >> threadDelay 200000 >> anyClose t
-                        Nothing -> pure ()
-        -- The join follows the reservation at once (5 ms polls); the wait
-        -- itself is bounded like every other step (it was 1 s).  A rare
-        -- failure of this test is an open finding (TODO, 2026-12-18): the
-        -- parked side's reserve gets RelayProtocolError.
-        parked <- waitParked rs (stepUs `div` 5000)
-        j <- if parked then relayJoin entry rid1 else pure (Left RelayProtocolError)
-        got <- case j of
-            Right t -> do
-                b <- recvAll t 5
-                anyClose t
-                pure (if b == "hello" then "ok" else "received " ++ show b)
-            Left e -> pure ((if parked then "join: " else "never parked: ") ++ show e)
-        r <- timeout stepUs (takeMVar reserved)
-        waitGone rs (200 :: Int)
-        pure (case (got, r) of
-            ("ok", Just "ok") -> "ok"
-            _ -> "joiner " ++ got ++ "; parked side " ++ maybe "no answer in time" id r)
-    waitParked _ 0 = pure False
-    waitParked rs n = do
-        (p, _) <- relayCounts rs
-        if p >= 1 then pure True else threadDelay 5000 >> waitParked rs (n - 1)
-    waitGone _ 0 = pure ()
-    waitGone rs n = do
-        (p, c) <- relayCounts rs
-        if p == 0 && c == 0 then pure () else threadDelay 10000 >> waitGone rs (n - 1)
+
+-- | One round of 'testFastJoin'.  The join follows the reservation at once
+-- (5 ms polls); the wait itself is bounded like every other step (it was
+-- 1 s).  A rare failure of this test is an open finding (TODO list E).
+fastJoinRound :: RelayServer -> RelayEntry -> IO String
+fastJoinRound rs entry = do
+    keys <- freshKeys
+    reserved <- newEmptyMVar
+    _ <- forkIO (fastJoinParked rs entry keys reserved)
+    parked <- waitParked rs (stepUs `div` 5000)
+    j <- if parked then relayJoin entry rid1 else pure (Left RelayProtocolError)
+    got <- case j of
+        Right t -> do
+            b <- recvAll t 5
+            anyClose t
+            pure (if b == "hello" then "ok" else "received " ++ show b)
+        Left e -> pure ((if parked then "join: " else "never parked: ") ++ show e)
+    r <- timeout stepUs (takeMVar reserved)
+    waitGone rs (200 :: Int)
+    pure (case (got, r) of
+        ("ok", Just "ok") -> "ok"
+        _ -> "joiner " ++ got ++ "; parked side " ++ maybe "no answer in time" id r)
+
+-- | The parked side of a 'fastJoinRound': reserve, then send as soon as
+-- INCOMING arrives.
+fastJoinParked :: RelayServer -> RelayEntry -> (BS.ByteString, BS.ByteString) -> MVar String -> IO ()
+fastJoinParked rs entry keys reserved = do
+    t0 <- getMonotonicTime
+    r <- relayReserve entry keys rid1
+    t1 <- getMonotonicTime
+    counts <- relayCounts rs
+    case r of
+        Left e -> putMVar reserved ("reserve: " ++ show e ++ " after "
+            ++ show (round ((t1 - t0) * 1000) :: Int) ++ " ms; relay (parked, circuits) "
+            ++ show counts)
+        Right rv -> do
+            putMVar reserved "ok"
+            m <- awaitCircuit rv
+            maybe (pure ()) (\t -> anySend t "hello" >> threadDelay 200000 >> anyClose t) m
+
+waitParked :: RelayServer -> Int -> IO Bool
+waitParked _ 0 = pure False
+waitParked rs n = do
+    (p, _) <- relayCounts rs
+    if p >= 1 then pure True else threadDelay 5000 >> waitParked rs (n - 1)
+
+waitGone :: RelayServer -> Int -> IO ()
+waitGone _ 0 = pure ()
+waitGone rs n = do
+    (p, c) <- relayCounts rs
+    if p == 0 && c == 0 then pure () else threadDelay 10000 >> waitGone rs (n - 1)
 
 -- | 40 rounds of park, join and the full pinned PQXDH handshake, each
 -- round under the step bound: a relayed handshake must never stall
@@ -407,48 +416,48 @@ testHandshakeRounds = withRelay 19446 RelayPublic defaultRelayLimits $ \rs entry
     case mBobFp of
         Nothing -> failWith "fingerprint unavailable"
         Just bobFp -> do
-            results <- mapM (round' rs entry alice bob bobFp) [1 .. 40 :: Int]
+            results <- mapM (const (handshakeRound rs entry alice bob bobFp)) [1 .. 40 :: Int]
             mapM_ (\(i, r) -> putStrLn ("  round " ++ show i ++ ": " ++ r))
                 [ (i, r) | (i, r) <- zip [1 :: Int ..] results, r /= "ok" ]
             assertEq "40 relayed handshakes, none stalled" 40 (length (filter (== "ok") results))
-  where
-    round' rs entry alice bob bobFp _ = do
-        keys <- freshKeys
-        eRv <- relayReserve entry keys rid2
-        case eRv of
-            Left e -> pure ("reserve: " ++ show e)
-            Right rv -> do
-                bobDone <- newEmptyMVar
-                _ <- forkIO $ do
-                    m <- awaitCircuit rv
-                    r <- case m of
-                        Nothing -> pure "bob: no circuit"
-                        Just t -> do
-                            s <- timeout stepUs (try (handshakeResponder t bob
-                                    (\k -> pure (k == ikX25519Public alice))))
-                            anyClose t
-                            pure (case s of
-                                Nothing -> "bob: stalled"
-                                Just (Left (e :: SomeException)) -> "bob: " ++ show e
-                                Just (Right _) -> "ok")
-                    putMVar bobDone r
-                eJoin <- relayJoin entry rid2
-                a <- case eJoin of
-                    Left e -> pure ("join: " ++ show e)
-                    Right t -> do
-                        s <- timeout stepUs (try (handshakeInitiatorPinned t alice (Just bobFp)))
-                        anyClose t
-                        pure (case s of
-                            Nothing -> "alice: stalled"
-                            Just (Left (e :: SomeException)) -> "alice: " ++ show e
-                            Just (Right _) -> "ok")
-                b <- maybe "bob: no result" id <$> timeout (2 * stepUs) (takeMVar bobDone)
-                waitGone rs (200 :: Int)
-                pure (if a == "ok" && b == "ok" then "ok" else a ++ " / " ++ b)
-    waitGone _ 0 = pure ()
-    waitGone rs n = do
-        (p, c) <- relayCounts rs
-        if p == 0 && c == 0 then pure () else threadDelay 10000 >> waitGone rs (n - 1)
+
+handshakeRound :: RelayServer -> RelayEntry -> IdentityKey -> IdentityKey -> Fingerprint -> IO String
+handshakeRound rs entry alice bob bobFp = do
+    keys <- freshKeys
+    eRv <- relayReserve entry keys rid2
+    case eRv of
+        Left e -> pure ("reserve: " ++ show e)
+        Right rv -> do
+            bobDone <- newEmptyMVar
+            _ <- forkIO (handshakeBob rv alice bob >>= putMVar bobDone)
+            eJoin <- relayJoin entry rid2
+            a <- either (pure . ("join: " ++) . show) (handshakeAlice alice bobFp) eJoin
+            b <- maybe "bob: no result" id <$> timeout (2 * stepUs) (takeMVar bobDone)
+            waitGone rs (200 :: Int)
+            pure (if a == "ok" && b == "ok" then "ok" else a ++ " / " ++ b)
+
+handshakeBob :: Reservation -> IdentityKey -> IdentityKey -> IO String
+handshakeBob rv alice bob = do
+    m <- awaitCircuit rv
+    case m of
+        Nothing -> pure "bob: no circuit"
+        Just t -> do
+            s <- timeout stepUs (try (handshakeResponderOpen t bob
+                    (\k -> pure (k == ikX25519Public alice))))
+            anyClose t
+            pure (stepResult "bob" s)
+
+handshakeAlice :: IdentityKey -> Fingerprint -> AnyTransport -> IO String
+handshakeAlice alice bobFp t = do
+    s <- timeout stepUs (try (handshakeInitiatorPinned t alice (Just bobFp)))
+    anyClose t
+    pure (stepResult "alice" s)
+
+stepResult :: String -> Maybe (Either SomeException a) -> String
+stepResult who s = case s of
+    Nothing -> who ++ ": stalled"
+    Just (Left e) -> who ++ ": " ++ show e
+    Just (Right _) -> "ok"
 
 ------------------------------------------------------------------------
 

@@ -5,10 +5,19 @@ import System.Environment (getArgs)
 import System.Exit (ExitCode(..), exitWith)
 import System.IO (hPutStrLn, stderr)
 import UmbraVox.Runtime.Headless (parseHeadlessArgs, runHeadlessNode)
+import UmbraVox.App.Options (loadOptions, setOptions)
 
 main :: IO ()
 main = do
     args <- getArgs
+    -- The configuration file (DATA/config, if any); never environment
+    -- variables (S2).  A bad or unsafe file stops the start.
+    opts <- loadOptions True id
+    case opts of
+        Left e -> do
+            hPutStrLn stderr ("umbravox-headless: configuration: " ++ e)
+            exitWith (ExitFailure 2)
+        Right o -> setOptions o
     case parseHeadlessArgs args of
         Left err -> do
             hPutStrLn stderr ("umbravox-headless: " ++ err)

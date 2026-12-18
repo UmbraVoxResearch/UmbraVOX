@@ -28,7 +28,7 @@ No entry is assurance by itself; the release gate is
   `mvpFeatureGate` hides the group items of the Prefs menu and the group
   choice of the New Conversation dialog, refuses Ctrl+G, and guards every
   group command in `runRuntimeCommand`; `MVPGate` rejects a configured
-  rendezvous target (`UMBRAVOX_RENDEZVOUS`) and any group state at startup.
+  rendezvous target (the `rendezvous` option) and any group state at startup.
   Test: `Test.App.MVPScope` (suite `mvp-scope`, in the secure-mvp,
   recovery and network groups), profile-aware in both directions.
 - `./uv test secure-mvp-strict` (new): builds with `+mvp-profile` in its own
@@ -148,7 +148,7 @@ No entry is assurance by itself; the release gate is
   after), of the development node (control) one (0 before, 1 after);
   `mvp-scope` `testCoreDumpPolicy` in both profiles (`./uv test
   secure-mvp-strict`: "All tests passed", status 0).  The same audit
-  measured the node's disk writes: only `$UMBRAVOX_DATA/identity.store`
+  measured the node's disk writes: only `DATA/identity.store` (data directory then `UMBRAVOX_DATA`, now `--data`)
   (0600), at creation and unlock (MVP-09 register, "AT-10 measurements").
 - **MVP-07 / M36E.10: confirm-twice passphrase on creation (2026-12-15).**
   A new store's passphrase was read once, so a typo created a store no one
@@ -202,7 +202,7 @@ No entry is assurance by itself; the release gate is
   AAD, atomic `0600` write with `fsync`+`rename`, `0700` directory only on
   creation, strict payload/size/contact bounds, identity binding check.
 - `src/UmbraVox/App/Startup.hs`: `initializePersistentIdentity` unlock/
-  create path (`UMBRAVOX_IDENTITY_STORE` + `0600` passphrase file),
+  create path (`identity_store` option + `0600` passphrase file; environment variables until S2),
   `addPersistentContact`, `removePersistentContact`,
   `markPersistentContactVerified` (memory-first, disk write, rollback on
   failure). `Runtime.Headless` now uses the persistent path.
@@ -261,8 +261,9 @@ No entry is assurance by itself; the release gate is
   entry per TXT record, at most 16; one malformed entry refuses the answer.
   Plain, not signed (owner's choice; eclipse risk of a spoofed answer
   accepted in `OWNER-DECISIONS.md`).
-- Configured only: `UMBRAVOX_DHT_BOOTSTRAP_DNS` (`cfgDHTBootstrapDNS`);
-  merged with `UMBRAVOX_DHT_BOOTSTRAP` in `startDHTParticipation`; a
+- Configured only: the `dht_bootstrap_dns` option (`cfgDHTBootstrapDNS`;
+  an environment variable until S2, 2026-12-18);
+  merged with `dht_bootstrap` in `startDHTParticipation`; a
   configured lookup that fails stops the DHT start.
 - Suite `dht-dns-bootstrap` (11 checks; parser refusals and loopback
   servers): 11/11 in the dev VM, 2026-12-16.
@@ -320,10 +321,11 @@ No entry is assurance by itself; the release gate is
   presence timer (`startPresenceSync`/`stopPresenceSync`, 900 s, only while
   the DHT node is not running) and `connectToContact`: typing a contact's
   full fingerprint into the connect prompt resolves its presence and
-  connects.  Opt-in inputs are environment data, not a trust root:
-  `UMBRAVOX_DHT=1`, `UMBRAVOX_DHT_BOOTSTRAP=host:port#key,…`,
-  `UMBRAVOX_ADVERTISED_ENDPOINT=host:port,…` (nothing is advertised unless
-  set), `UMBRAVOX_RENDEZVOUS=host:port`, `UMBRAVOX_RENDEZVOUS_NAMESPACE`.
+  connects.  Opt-in inputs are configuration data, not a trust root
+  (environment variables until S2, 2026-12-18; now the configuration file
+  or switches): `dht = on`, `dht_bootstrap = host:port#key,…`,
+  `advertised_endpoint = host:port,…` (nothing is advertised unless
+  set), `rendezvous = host:port`, `rendezvous_namespace`.
   TUI journey: Identity ▸ "Create Invitation" prompts for the invitee's
   full fingerprint (the capability is bound to it), derives the slot and
   shows the signed v2 URI in a read-only overlay (`DlgInvitation`);
@@ -2563,7 +2565,7 @@ No entry is assurance by itself; the release gate is
 ### MVP-07 — TUI journeys (interactive unlock and contacts)
 - `src/UmbraVox/App/Startup.hs`: `initializePersistentIdentityWith` accepts
   an optional interactive passphrase prompt.  The strict profile defaults
-  the store path to `$UMBRAVOX_DATA/identity.store` (or
+  the store path to `DATA/identity.store` (or
   `~/.umbravox/identity.store`) and fails closed when no passphrase is
   available; headless callers keep the passphrase-file path.
 - `src/UmbraVox/Runtime/Headless.hs`: `initCoreRuntimeWith` /

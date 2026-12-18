@@ -8,7 +8,8 @@ documents it points to. It is a map, not evidence: evidence lives in
 `doc/recovery/MVP-IMPLEMENTATION-STATUS.md`, `doc/TODO.txt`,
 `doc/assurance-matrix.md` and the commit messages.
 
-Last updated: 2026-12-16 18:10 (this file's commit).
+Last updated: 2026-12-18 (this file's commit: handshake version 3 (list F),
+S2 options from file and switches, the relay reservation fix).
 
 ## 0. Read first, in this order
 
@@ -399,36 +400,60 @@ In progress:
    lines). live-relay FAILED twice in about 57 runs (one test, "20
    immediate joins"): open finding in TODO list E (the relay closes a
    reservation after the handshake; cause not found; next step there).
-   List F in progress (2026-12-18): src/UmbraVox/Protocol/Knock.hs is a
-   DRAFT committed unbuilt: not in UmbraVox.cabal, never compiled, no
-   test. It holds the first message (KnockMsg, 69 bytes), pairKnockKey
-   (R4/R6, capability salt A-4), knockMac (R1), the minute window with
-   the process start (R2/A-2), the replay cache (R3) and scanKnock (R5).
-   Next steps for F, in order: add it to the cabal file and build; P7
-   labels in X3DH signPreKey / PQXDH verify and the PQ signature (bundle
-   version 3; tests that sign by hand need the labelled messages); the
-   v3 messages in Protocol/Handshake.hs (handshakeResponderWith a
-   KnockPolicy, handshakeResponderOpen for tests, handshakeInitiatorTo a
-   KnockTarget from a StoredContact); App-level knock entries cached per
-   contact (cfg, pruned to the live contact list, R7); Listener (required
-   unless Daylight; close the transport when the handshake throws),
-   RuntimeRelay accept (that contact only) and join, RuntimeNetwork
-   contact dial; a new `knock` suite (R8, against the pure-Haskell
-   HKDF/HMAC/Curve25519 references) in exactly one shard; HandshakeEdge
-   raw-protocol tests rewritten for v3; threat model rows for A-2, A-3,
-   A-4, A-8.
+   List F built 2026-12-18 (handshake version 3, design and section 8
+   of doc/recovery/HANDSHAKE-V3.md): Protocol/Knock.hs; Handshake.hs v3
+   (knock first message, bundle encrypted under ee, identity + P2
+   certificate encrypted, transcript over all three); P7 labels, bundle
+   version 3; App/KnockKeys.hs (keys per contact, pruned, cfgKnock);
+   listener (knock unless Daylight; a failed handshake closes the
+   connection; status "Refused a connection without a contact's knock");
+   relay accept (that contact only), relay join and contact dial knock; a
+   typed address that is one contact's endpoint knocks as it
+   (knockTargetAt), any other reaches only Daylight; Noise IK message 2
+   carries its tag (relay/DHT). New suite `knock` (15 tests, shard
+   protocol). Threat model A48-A51. Verified in the VM: build 0
+   warnings; 26 touched suites and 25 more (list in the commit) passed.
    H1 completed 2026-12-18 (in-flight direct dials abort on Penumbra and
    Go offline; reach-mode passed 3 runs). Owner 2026-12-18: knock key
    option A with R1-R8 and A-1 to A-8, built now (design
    doc/recovery/HANDSHAKE-V3.md); S2 amended: config files and command
-   switches, never environment variables. Next, in order: list F
-   (handshake version 3: Protocol/Knock.hs, P7 labels, bundle v3, the
-   v3 messages, callers, knock suite); then S2 (owner 2026-12-18: right
-   after list F); the live-relay finding; (4) P2 certificate and P7 labels with
-   the identity-hiding handshake (F); (5) W1–W9 requests; (6) remove the
-   chat-peer PEX, node exchange, relay announcement; (7) Dandelion++ with
-   N2/N3; (8) L1 LAN switch; (9) S2 config files; (10) release on the strict
-   profile, retire the chaste-only build.
+   switches, never environment variables. List F verified 2026-12-18:
+   full ./uv test failed only live-relay "one connection parked" (fixed:
+   the relay put the reservation in its table after RESERVED; now Pending
+   first); secure-mvp-strict passed (0 FAIL lines).
+   S2 built 2026-12-18 (App/Options.hs; owner-decision record
+   "Configuration amendment", QUICKSTART "Configuration file and
+   switches"): no UMBRAVOX_* environment variable read by the application;
+   DATA/config or --config, switches win, strict reading, unsafe file
+   refused; ConfigFile.hs and the hash pin removed; config init --role;
+   relay reads relay_*; tests and testnet migrated (testnet not run);
+   threat model A52; suite options. Verified (s2b): build, then options,
+   app-startup, identity-startup, privacy-switches, reach-mode,
+   tui-sim-settings-edge, tui-sim-dialogs, keystore, runtime-log,
+   peer-manager 9/9, m11-high-smfsia 20/20, mvp-gate, relay-runtime, knock,
+   hardening-tcp 13/13, dht-dns-bootstrap 11/11, live-relay passed;
+   live-relay repeated 19 more times: 18 passed, 1 failed ("20 immediate
+   joins", the open finding: the client refused message 2 while the relay
+   completed; TODO list E has the evidence; the client now counts its
+   handshake failure reasons; 40 more runs with them all passed (s2c),
+   with live-relay, noise 4/4, relay-runtime, options, m11-protocol 12/12,
+   dht-transport 6/6). ./uv check 2026-12-18: lint, format, license,
+   ISA baseline, generated headers, generated and extracted drift,
+   provenance, workflows, MVP reachability, assurance, SBOM passed; oracle
+   assurance OK with the accepted UVX-SEC-001 deviations; complexity FAILED
+   (9 functions over 8: three from list F and the relay fix, six from
+   earlier commits that never ran the gate in the VM). Fixed by splitting
+   them into top-level helpers (no behaviour change); ./uv check complexity
+   then passed (411 files), and the build (0 warnings) and 15 touched suites
+   plus 10 live-relay runs passed. On that final tree: full ./uv test
+   passed (all 13 shards, 0 FAIL lines, 0 warnings) and secure-mvp-strict
+   passed (711 PASS, 0 FAIL); go test ./pkg/testnet passed in the VM.
+   Not run: ./uv verify (no F* change), the testnet scenarios. Next, in order: the live-relay finding (read
+   the client reason when it recurs, fix); a full ./uv test and secure-mvp-strict on the
+   S2 tree; (5) W1–W9 requests; (6) remove the chat-peer PEX, node
+   exchange, relay announcement; (7) Dandelion++ with N2/N3; (8) L1 LAN
+   switch; (10) release on the strict profile, retire the chaste-only
+   build.
 
 Owner only (list them, never do them):
 

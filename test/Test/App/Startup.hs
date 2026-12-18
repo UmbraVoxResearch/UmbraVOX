@@ -374,12 +374,11 @@ testRestartPreservesIdentityAndHistory = withDB "umbravox-startup-restart.db" $ 
     pure (and [ok1, ok2, ok3, ok4, ok5])
 
 -- | The child environment of the process-restart tests: its own HOME (data
--- directory @HOME/.umbravox@) and no inherited identity-store settings.
+-- directory @HOME/.umbravox@).  Its options come as switches (S2).
 processChildEnv :: FilePath -> IO [(String, String)]
 processChildEnv homeDir = do
     env0 <- getEnvironment
-    let dropped = ["HOME", "UMBRAVOX_DATA", "UMBRAVOX_IDENTITY_STORE", "UMBRAVOX_STORE_PASSPHRASE_FILE"]
-    pure (("HOME", homeDir) : filter ((`notElem` dropped) . fst) env0)
+    pure (("HOME", homeDir) : filter ((/= "HOME") . fst) env0)
 
 -- | Owner decision D4 of 2026-12-14: without an identity store the
 -- development profile is ephemeral.  Two process boots get two identities
@@ -408,8 +407,8 @@ testProcessRestartEphemeralIdentity = do
                     assertEq "strict profile: boot without identity store fails closed" True
                         (code /= ExitSuccess)
         else do
-            run1 <- runStartupChild exe childEnv "yes"
-            run2 <- runStartupChild exe childEnv "yes"
+            run1 <- runStartupChild exe childEnv [] "yes"
+            run2 <- runStartupChild exe childEnv [] "yes"
             files <- listDirectory dataDir
             cleanupDir homeDir
             case (run1, run2) of
@@ -444,14 +443,13 @@ testProcessRestartStoreIdentity = do
     writeFile badPwPath "not the passphrase\n"
     setFileMode badPwPath ownerOnly
     baseEnv <- processChildEnv homeDir
-    let storeEnv pw = ("UMBRAVOX_IDENTITY_STORE", storePath)
-                      : ("UMBRAVOX_STORE_PASSPHRASE_FILE", pw) : baseEnv
+    let storeArgs pw = ["--identity-store", storePath, "--passphrase-file", pw]
     seedPersistentDB dbPath
-    run1 <- runStartupChild exe (storeEnv pwPath) "yes"
+    run1 <- runStartupChild exe baseEnv (storeArgs pwPath) "yes"
     storeExists <- doesFileExist storePath
-    run2 <- runStartupChild exe (storeEnv pwPath) "yes"
+    run2 <- runStartupChild exe baseEnv (storeArgs pwPath) "yes"
     badRun <- readChildTimed
-        (proc exe ["startup-process-child", "yes"]) { env = Just (storeEnv badPwPath) }
+        (proc exe (["startup-process-child", "yes"] ++ storeArgs badPwPath)) { env = Just baseEnv }
     cleanupDir homeDir
     case (run1, run2) of
         (Just (fp1, restored1, _), Just (fp2, restored2, _)) -> do
@@ -477,7 +475,7 @@ testPromptWaitStartsListenerFirst = do
             ( "  Network: no listener" `isInfixOf` stdoutText
             , "  Network: starting tcp listener on " `isInfixOf` stdoutText )
         pure ok1
-    opened <- promptRun "umbravox-startup-prompt-home" [("UMBRAVOX_ADVERTISED_ENDPOINT", "127.0.0.1:7853")] $
+    opened <- promptRun "umbravox-startup-prompt-home" ["--advertised-endpoint", "127.0.0.1:7853"] $
         \stdoutText -> do
             let mPort = parseStartupListenPort stdoutText
             reachable <- maybe (pure False) canConnectLocalListener mPort
@@ -488,15 +486,14 @@ testPromptWaitStartsListenerFirst = do
             pure (and [ok2, ok3, ok4])
     pure (closed && opened)
   where
-    promptRun home extra check = do
+    promptRun home switches check = do
         binaryPath <- locateUmbravoxBinary
         env0 <- getEnvironment
         tmp <- getProjectTmpDir
         let homeDir = tmp </> home
             dataDir = homeDir </> ".umbravox"
-            drop' = ("HOME" :) (map fst extra)
-            childEnv = ("HOME", homeDir) : extra ++ filter ((`notElem` drop') . fst) env0
-            cp = (proc binaryPath [])
+            childEnv = ("HOME", homeDir) : filter ((/= "HOME") . fst) env0
+            cp = (proc binaryPath switches)
                 { env = Just childEnv
                 , std_in = CreatePipe
                 , std_out = CreatePipe
@@ -665,10 +662,11 @@ prefPath path = path ++ ".pref"
 runStartupChild
     :: FilePath
     -> [(String, String)]
+    -> [String]
     -> String
     -> IO (Maybe (String, Int, Bool))
-runStartupChild exe childEnv answer = do
-    let cp = (proc exe ["startup-process-child", answer]) { env = Just childEnv }
+runStartupChild exe childEnv switches answer = do
+    let cp = (proc exe (["startup-process-child", answer] ++ switches)) { env = Just childEnv }
     mRun <- readChildTimed cp
     case mRun of
         Nothing -> do

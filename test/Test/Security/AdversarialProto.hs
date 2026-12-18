@@ -25,6 +25,7 @@ import UmbraVox.Crypto.MLKEM
     , mlkemKeyGen
     )
 import UmbraVox.Crypto.SecureBytes (toByteString)
+import UmbraVox.Crypto.Signal.PQXDH (pqKeySignedMessage)
 import UmbraVox.Crypto.Signal.PQXDH
     ( PQPreKeyBundle(..), PQXDHResult(..)
     , pqxdhInitiate, pqxdhRespond
@@ -76,7 +77,7 @@ buildBundle respIK spkSecret ekPQ = do
     spkSig <- signPreKey respIK (kpPublic spkKP)
     let MLKEMEncapKey ekBytes = ekPQ
     sec <- toByteString (ikEd25519Secret respIK)
-    let pqSig = ed25519Sign sec ekBytes
+    let pqSig = ed25519Sign sec (pqKeySignedMessage (ikEd25519Public respIK) ekBytes)
     pure PQPreKeyBundle
         { pqpkbIdentityKey     = ikX25519Public respIK
         , pqpkbSignedPreKey    = kpPublic spkKP

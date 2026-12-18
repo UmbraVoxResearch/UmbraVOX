@@ -270,7 +270,7 @@ func listenArgs(addrs []string) string {
 // ClientOptions are what a client VM runs.
 type ClientOptions struct {
 	Rows, Cols int               // terminal size of ttyS1
-	Env        map[string]string // extra environment of the client
+	Config     map[string]string // the client's configuration file (key = value; S2: no environment variables)
 	Args       []string          // client arguments
 	StartApp   bool              // start the client at boot (otherwise only by ctl)
 }
@@ -278,9 +278,11 @@ type ClientOptions struct {
 // ClientScript returns the role script of a client VM: its address, default
 // route and resolver, the application disk, and the client on ttyS1 (a new
 // session with ttyS1 as its controlling terminal, so the TUI has a real
-// /dev/tty). The client's data directory is on the VM's tmpfs; its event log
-// is mirrored to /output once a second. app_start and app_stop are exported
-// for control scripts.
+// /dev/tty). The client's data directory is /work/data on the VM's tmpfs,
+// holding its configuration file (debug_log on, then o.Config); its event
+// log is mirrored to /output once a second. app_start, app_stop and
+// conf_set (change one key of the configuration, or remove it with no
+// value) are exported for control scripts.
 func ClientScript(t Topology, c Client, o ClientOptions) (string, error) {
 	if err := t.Validate(); err != nil {
 		return "", err
@@ -292,18 +294,23 @@ func ClientScript(t Topology, c Client, o ClientOptions) (string, error) {
 	if o.Rows <= 0 || o.Cols <= 0 {
 		o.Rows, o.Cols = 40, 132
 	}
-	var env strings.Builder
-	keys := make([]string, 0, len(o.Env))
-	for k := range o.Env {
+	var conf strings.Builder
+	conf.WriteString("echo 'debug_log = on' > /work/data/config\n")
+	keys := make([]string, 0, len(o.Config))
+	for k := range o.Config {
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
 	for _, k := range keys {
-		if !envName(k) {
-			return "", fmt.Errorf("bad environment name %q", k)
+		if !configKey(k) {
+			return "", fmt.Errorf("bad configuration key %q", k)
 		}
-		fmt.Fprintf(&env, "export %s=%s\n", k, shellQuote(o.Env[k]))
+		if strings.ContainsAny(o.Config[k], "\n\r") {
+			return "", fmt.Errorf("configuration value of %q has a line break", k)
+		}
+		fmt.Fprintf(&conf, "echo %s >> /work/data/config\n", shellQuote(k+" = "+o.Config[k]))
 	}
+	conf.WriteString("chmod 600 /work/data/config\n")
 	var args []string
 	for _, a := range o.Args {
 		args = append(args, shellQuote(a))
@@ -322,19 +329,23 @@ mkdir -p /app
 mount -o ro,exec -t ext4 /dev/vdc /app || exit 4
 set +x
 export LD_LIBRARY_PATH=/app/lib HOME=/root TERM=xterm-256color LANG=C.UTF-8
-export UMBRAVOX_DATA=/work/data UMBRAVOX_DEBUG_LOG=1
-%smkdir -p /work/data && chmod 700 /work/data
-stty -F /dev/ttyS1 rows %d cols %d
+mkdir -p /work/data && chmod 700 /work/data
+%sstty -F /dev/ttyS1 rows %d cols %d
 app_start() {
     ( setsid --ctty --wait /app/bin/umbravox %s </dev/ttyS1 >/dev/ttyS1 2>&1; echo $? > /output/app-exit ) &
     sleep 0.5
     pgrep -f /app/bin/umbravox | head -1 > /run/app.pid
 }
 app_stop() { pkill -TERM -f /app/bin/umbravox; sleep 2; pkill -KILL -f /app/bin/umbravox; true; }
-export -f app_start app_stop say
+conf_set() {
+    grep -v "^$1 = " /work/data/config > /work/data/config.new || true
+    if [ -n "$2" ]; then echo "$1 = $2" >> /work/data/config.new; fi
+    mv -f /work/data/config.new /work/data/config && chmod 600 /work/data/config
+}
+export -f app_start app_stop conf_set say
 ( while :; do cp -f /work/data/umbravox.log /output/umbravox.log 2>/dev/null; sleep 1; done ) &
 ip -br addr > /output/net-addr.txt 2>&1
-`, t.Address(c), l.Gateway(), DNSAddr, env.String(), o.Rows, o.Cols, strings.Join(args, " "))
+`, t.Address(c), l.Gateway(), DNSAddr, conf.String(), o.Rows, o.Cols, strings.Join(args, " "))
 	if o.StartApp {
 		b.WriteString("app_start\n")
 	}
@@ -347,12 +358,12 @@ cp -f /work/data/umbravox.log /output/umbravox.log 2>/dev/null
 	return b.String(), nil
 }
 
-func envName(s string) bool {
+func configKey(s string) bool {
 	if s == "" {
 		return false
 	}
 	for i, r := range s {
-		if !(r == '_' || r >= 'A' && r <= 'Z' || i > 0 && r >= '0' && r <= '9') {
+		if !(r == '_' || r >= 'a' && r <= 'z' || i > 0 && r >= '0' && r <= '9') {
 			return false
 		}
 	}

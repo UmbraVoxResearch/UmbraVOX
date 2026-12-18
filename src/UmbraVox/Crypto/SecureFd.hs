@@ -99,7 +99,7 @@ type CredentialFd = Fd
 -- The returned 'Fd' is suitable for inheritance by a child process: it has
 -- @CLOEXEC@ cleared so it survives @execve(2)@.  The caller should pass the
 -- fd number (obtained via the 'Fd' constructor) to the child, e.g. as an
--- environment variable @UMBRAVOX_CRED_FD@.
+-- command-line argument (never an environment variable, S2).
 --
 -- The backing file is unlinked immediately after creation, so no filesystem
 -- path ever points to the credential data.

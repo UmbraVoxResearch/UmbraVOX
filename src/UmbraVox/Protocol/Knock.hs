@@ -30,6 +30,9 @@ module UmbraVox.Protocol.Knock
       -- * Responder scan (R5)
     , KnockEntry(..)
     , scanKnock
+      -- * Per-process state
+    , KnockState(..)
+    , newKnockState
     ) where
 
 import Data.Bits (shiftL, shiftR, (.&.))
@@ -175,6 +178,24 @@ scanKnock entries xSelf m = do
     pure (case [ e | (e, True) <- zip entries hits ] of
         (e : _) -> Just e
         [] -> Nothing)
+
+------------------------------------------------------------------------
+-- Per-process state
+------------------------------------------------------------------------
+
+-- | What a responder keeps for the run: the minute it started (no older
+-- knock is accepted, A-2), the replay cache (R3) and the knock keys per
+-- contact, keyed by the contact's @X25519 || Ed25519@ keys (R7: pruned to
+-- the live contact list on every use, never logged; there is no lock
+-- action, so they live until the process ends).
+data KnockState = KnockState
+    { ksStartMinute :: !Word32
+    , ksReplay      :: !ReplayCache
+    , ksKeys        :: !(IORef (Map.Map ByteString KnockEntry))
+    }
+
+newKnockState :: IO KnockState
+newKnockState = KnockState <$> currentMinute <*> newReplayCache <*> newIORef Map.empty
 
 ------------------------------------------------------------------------
 -- Helpers

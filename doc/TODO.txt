@@ -264,7 +264,8 @@ Before the MVP (R3):
            store setting "dht.consent" (identity store payload v5: a bounded, canonical
            settings block, S1); the Settings DHT toggle rewrites it; the status bar
            shows DHT ON/OFF. Tests: identity-store, dht-consent, tui-render.
-           Open: UMBRAVOX_DHT=1 still skips the question (removed under S2)
+           Open: UMBRAVOX_DHT=1 still skips the question (removed under S2; done
+           2026-12-18: the dht option, no environment variables)
        [x] slider step 3b (owner 2026-12-17 "Slider names, defaults and switches"):
            rename to Daylight/Twilight/Dusk/Penumbra (Umbra reserved); remove the
            first-run question (no startup decisions); stop, DHT and LAN kept in the
@@ -347,7 +348,20 @@ Before the MVP (R3):
                one NAT address fill it, and a user with more than 32 contacts reaches
                it (as before the padding).  Raising the limit is a relay DoS trade-off:
                decide with the relay limits review (T04)
-           [ ] F wire change (step 4): identity-hiding handshake + knock (F1) with P2/P7
+           [x] F wire change (step 4): identity-hiding handshake + knock (F1) with P2/P7.
+               Done 2026-12-18 (doc/recovery/HANDSHAKE-V3.md section 8): Protocol.Knock
+               (pair key, knock, window, replay cache, constant-work scan);
+               Handshake version 3 (msg1 knock, bundle encrypted under ee, identity
+               and P2 certificate encrypted, transcript over all three); P7 labels
+               (spkSignedMessage, pqKeySignedMessage, bundle version 3);
+               App.KnockKeys; the listener requires a knock unless Daylight and now
+               closes a connection whose handshake fails; relay accept takes only
+               the slot's contact; relay join and contact dial knock.  Tests: knock
+               (15, against the pure-Haskell references), tui-handshake-edge (v3,
+               man in the middle on both legs), fuzz-connection (v3)
+           [ ] F consequence: a typed address (Connect to address, group peers) has no
+               knock key and reaches only a peer in Daylight; contacts are reached by
+               fingerprint.  Group peers by address follow with groups (post-MVP)
            [ ] finding 2026-12-18: live-relay "20 immediate joins, each acknowledged in
                order" fails rarely: 2 failures in about 57 runs (c7b, c7e; about 1,100
                rounds and 2,600 reservations in all, alone and after relay-runtime and
@@ -371,12 +385,30 @@ Before the MVP (R3):
                ChaCha20-Poly1305 bridges (none), the RNG (one MVar).  Next: read
                the counts when it recurs.  Not closed while it
                fails; the full ./uv test will show it
-           [ ] note for list F (wire change): the Noise IK message 2 of the relay and
+               2026-12-18 (full test f1d): "one connection parked" failed once; cause
+               found and fixed: the relay sent RESERVED before the reservation was in
+               its table (now Pending first, LiveRelay.Server).  2026-12-18 (s2b, 20
+               runs, with the Noise message 2 tag of list F): "20 immediate joins"
+               failed once (1 in 20): the parked side's reserve failed the Noise
+               handshake after 9 ms (RelayHandshakeFailed) while the relay completed
+               its side and then counted "first message unreadable" (the client's
+               close).  So the client, not the relay, refused: before the tag it went
+               on and failed at the first message, as seen before.  Read and found
+               sound: the initiator and responder steps, the X25519, SHA-256, HKDF and
+               ChaCha20-Poly1305 bindings (no shared buffer; HACL* copies its inputs),
+               the RNG (copies its key), TCP recv (loops to n bytes).  Done: the client
+               now counts why its relay handshakes fail (noiseHandshakeInitiatorWhy,
+               LiveRelay.Client relayHandshakeFailures: timeout, exception, no frame,
+               wrong length, tag, trust) and the test prints them; 40 runs with them
+               (s2c) passed, so no reason seen yet.  Next: the reason when it recurs
+           [x] note for list F (wire change): the Noise IK message 2 of the relay and
                DHT channels is the responder's ephemeral key alone, without the
                encrypted payload and tag the Noise specification gives it, so the
                initiator gets no key confirmation and a key mismatch shows only as a
-               silent close at the first message (the symptom above).  Add the tag
-               with the step-4 handshake change
+               silent close at the first message (the symptom above).  Done
+               2026-12-18: message 2 is e_R || tag of the empty payload under the key
+               after se; the initiator refuses a tag that does not verify
+               (m11-protocol PL-005 now asserts that a fake responder is refused)
            [x] L5 in the threat model: MVP-00-THREAT-MODEL.md A47 (accepted known
                limitation; post-MVP option: a counter kept outside the file)
        [ ] owner: Umbra, hiding address and pairing from the relay (options compared
@@ -398,11 +430,12 @@ Before the MVP (R3):
            transcript is SHA-256(domain || len(bundle) || bundle || initMsg)
            (Protocol/Handshake.hs handshakeTranscriptHash), bundle version 2;
            tui-handshake-edge testEd25519SwapDetected (fails on the old code)
-       [ ] the initiator's Ed25519 key is still never sent, so the responder cannot
+       [x] the initiator's Ed25519 key is still never sent, so the responder cannot
            show an unknown peer's full fingerprint (needed for requests, W5). Owner
            2026-12-17: P2, a binding certificate inside the encrypted first handshake
            message (replaces the W2 identity-proof payload), and P7, domain labels in
-           the prekey signatures, in one format change
+           the prekey signatures, in one format change.  Done 2026-12-18 with list F:
+           msg3 carries X_I, Ed_I and the certificate; knock testForgedCertificate
        [x] PEX: owner decision 2026-12-17: node exchange in the MVP with
            Dandelion++ (OWNER-DECISIONS.md "Node exchange and Dandelion++"; design
            doc/recovery/NODE-EXCHANGE.md). The chat-peer PEX (it would share
@@ -419,7 +452,7 @@ Before the MVP (R3):
            Chaste only, never Private; a LAN peer is like a typed address (TOFU)
        [ ] settings (S1): all settings in the encrypted identity store; a small
            plain file only for what is needed before unlock
-       [ ] configuration (S2): files, never environment variables, in every build;
+       [x] configuration (S2): files, never environment variables, in every build;
            `umbravox config init --role bootstrap|relay` writes everything off;
            refuse a group/world-writable file or one owned by another user. The
            variables to replace: UMBRAVOX_DATA, _RELAYS, _PEERS, _DEBUG_LOG,
@@ -430,6 +463,13 @@ Before the MVP (R3):
            unknown key falls back silently to defaults (must refuse), and
            config_hash_pin is a hash kept in the file it checks (anyone who edits
            the file updates it: no protection; remove it with the skip switch)
+           Done 2026-12-18: App/Options.hs (DATA/config or --config, switches win,
+           strict reading, unsafe file refused); ConfigFile.hs, the hash pin and
+           --skip-config-verify removed; config init --role; relay reads relay_*;
+           environment peers source removed (Discovery 5 sources, DHT key 6 -> 5);
+           tests (setOptions, child switches) and testnet (configuration file,
+           conf_set) migrated; nix shells no longer export UMBRAVOX_DATA; threat
+           model A52; suite options (9 tests, shard client). Verified: see HANDOFF
        [ ] remove the chat-peer PEX: Network/PeerExchange.hs, tryPEXExchange,
            the Listener call, CmdTogglePEX, CmdExchangePeers, cfgPEXEnabled, DiscPEX,
            the PEX contact status, the peer-exchange suite

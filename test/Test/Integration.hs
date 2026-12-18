@@ -15,6 +15,7 @@ import UmbraVox.Crypto.MLKEM (mlkemKeyGen, MLKEMEncapKey(..), MLKEMDecapKey)
 import UmbraVox.Crypto.Signal.DoubleRatchet
     (RatchetState, ratchetInitAlice, ratchetInitBob,
      ratchetEncrypt, ratchetDecrypt, RatchetHeader)
+import UmbraVox.Crypto.Signal.PQXDH (pqKeySignedMessage)
 import UmbraVox.Crypto.Signal.PQXDH
     (PQPreKeyBundle(..), PQXDHResult(..),
      pqxdhInitiate, pqxdhRespond)
@@ -80,7 +81,7 @@ makeSetup g0 = do
     let (pqEK, pqDK) = mlkemKeyGen mlkemD mlkemZ
         MLKEMEncapKey pqEKBytes = pqEK
     bobEdSec <- toByteString (ikEd25519Secret bobIK)
-    let pqSig   = ed25519Sign bobEdSec pqEKBytes
+    let pqSig   = ed25519Sign bobEdSec (pqKeySignedMessage (ikEd25519Public bobIK) pqEKBytes)
         bundle  = PQPreKeyBundle
             { pqpkbIdentityKey     = ikX25519Public bobIK
             , pqpkbSignedPreKey    = kpPublic spkKP

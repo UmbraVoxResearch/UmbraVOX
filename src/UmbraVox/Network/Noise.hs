@@ -20,6 +20,7 @@ module UmbraVox.Network.Noise
   , noiseDecrypt
     -- * Handshake protocol
   , noiseHandshakeInitiator
+  , noiseHandshakeInitiatorWhy
   , noiseHandshakeResponder
   ) where
 
@@ -29,6 +30,7 @@ import qualified Data.ByteString as BS
 import UmbraVox.Crypto.ChaChaPoly (chachaPolyEncrypt, chachaPolyDecrypt)
 import UmbraVox.Network.Noise.Handshake
     ( noiseHandshakeInitiator
+    , noiseHandshakeInitiatorWhy
     , noiseHandshakeResponder
     )
 import UmbraVox.Network.Noise.State

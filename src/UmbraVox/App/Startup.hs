@@ -37,7 +37,6 @@ import qualified Data.ByteString.Char8 as C8
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
 import System.Directory (createDirectoryIfMissing, doesFileExist, getHomeDirectory)
-import System.Environment (lookupEnv)
 import System.FilePath (takeDirectory)
 import System.IO (hPutStrLn, stderr)
 import System.Exit (exitFailure)
@@ -52,6 +51,8 @@ import Data.Bits ((.&.))
 import qualified Network.Socket as NS
 
 import UmbraVox.App.RuntimeLog (logEvent)
+import UmbraVox.Protocol.Knock (newKnockState)
+import UmbraVox.App.Options (Options(..), currentOptions, dataDirectory)
 import UmbraVox.Network.Discovery (newDiscoveryManager)
 import UmbraVox.Network.DHT.Service (parseHostPort)
 import UmbraVox.Network.Rendezvous.Client (RendezvousTarget(..), defaultRendezvousTarget)
@@ -107,7 +108,7 @@ import UmbraVox.Network.ProviderCatalog
 persistenceSettingKey :: String
 persistenceSettingKey = "storage.persistent.enabled"
 
--- | Split a comma-separated environment value into trimmed, non-empty items.
+-- | Split a comma-separated option value into trimmed, non-empty items.
 commaList :: Maybe String -> [String]
 commaList = maybe [] (filter (not . null) . map (dropWhileEnd isSpace . dropWhile isSpace) . splitComma)
   where
@@ -117,20 +118,18 @@ commaList = maybe [] (filter (not . null) . map (dropWhileEnd isSpace . dropWhil
 
 newDefaultAppConfig :: IO AppConfig
 newDefaultAppConfig = do
+    -- Launch options: the configuration file and the command switches
+    -- (S2; never environment variables).
+    opts <- currentOptions
     randomName <- generatePassphrase 1
-    listenPort <- findAvailablePort defaultPorts
-    dataDir <- lookupEnv "UMBRAVOX_DATA" >>= \case
-        Just d  -> pure d
-        Nothing -> (++ "/.umbravox") <$> getHomeDirectory
+    listenPort <- maybe (findAvailablePort defaultPorts) pure (optPort opts)
+    dataDir <- dataDirectory opts
     let logPath = dataDir ++ "/umbravox.log"
     packagedPluginRuntimeCatalog <- loadPackagedPluginRuntimeCatalog
     let packagedPluginCatalog = map toCatalogEntry packagedPluginRuntimeCatalog
     transportProviderRuntimeCatalog <- loadTransportProviderRuntimeCatalog
     let transportProviderCatalog = map toProviderCatalogEntry transportProviderRuntimeCatalog
-    debugEnv <- lookupEnv "UMBRAVOX_DEBUG_LOG"
-    let debugEnabled = case debugEnv of
-            Just raw -> raw `elem` ["1", "true", "TRUE", "yes", "YES", "on", "ON"]
-            Nothing -> False
+    let debugEnabled = optDebugLog opts == Just True
         initialDebug = if pluginEnabled PluginRuntimeLogging then debugEnabled else False
         -- Owner decision 2026-12-17: everything is off by default, in every build.
         initialMDNS = False
@@ -140,16 +139,14 @@ newDefaultAppConfig = do
     -- MVP-NET-DHT / MVP-NET-03 opt-in network configuration.  These are
     -- data, not a trust root: bootstrap nodes are untrusted until the Noise
     -- handshake authenticates them, and nothing is advertised or contacted
-    -- unless the user set the corresponding variable (or TUI control).
-    dhtOptIn <- lookupEnv "UMBRAVOX_DHT"
-    dhtBootstrapEnv <- lookupEnv "UMBRAVOX_DHT_BOOTSTRAP"
-    dhtBootstrapDNSEnv <- lookupEnv "UMBRAVOX_DHT_BOOTSTRAP_DNS"
-    advertisedEnv <- lookupEnv "UMBRAVOX_ADVERTISED_ENDPOINT"
-    rendezvousEnv <- lookupEnv "UMBRAVOX_RENDEZVOUS"
-    rendezvousNsEnv <- lookupEnv "UMBRAVOX_RENDEZVOUS_NAMESPACE"
-    relaysEnv <- lookupEnv "UMBRAVOX_RELAYS"
-    contactRelayEnv <- lookupEnv "UMBRAVOX_RELAY_FOR_CONTACTS"
-    let dhtOn = dhtOptIn == Just "1"
+    -- unless the user set the corresponding option (or TUI control).
+    let dhtBootstrapEnv = optDHTBootstrap opts
+        dhtBootstrapDNSEnv = optDHTBootstrapDNS opts
+        advertisedEnv = optAdvertised opts
+        rendezvousEnv = optRendezvous opts
+        rendezvousNsEnv = optRendezvousNs opts
+        relaysEnv = optRelays opts
+        dhtOn = optDHT opts == Just True
         dhtBootstrapNodes =
             [ spec | spec <- commaList dhtBootstrapEnv, Just _ <- [parseHostPort (takeWhile (/= '#') spec)] ]
         advertisedEndpoints =
@@ -158,9 +155,7 @@ newDefaultAppConfig = do
             , Just (host, port) <- [parseHostPort spec]
             ]
         relayEntries = [ e | spec <- commaList relaysEnv, Just e <- [parseRelayEntry spec] ]
-        contactRelayPort = case contactRelayEnv of
-            Just p | [(n, "")] <- reads p, n >= 1, n <= (65535 :: Int) -> Just n
-            _ -> Nothing
+        contactRelayPort = optRelayForContacts opts
         rendezvousTarget = do
             spec <- rendezvousEnv
             (host, port) <- parseHostPort spec
@@ -231,6 +226,7 @@ newDefaultAppConfig = do
         <*> newIORef False               -- cfgWantLAN: off unless switched on
         <*> newIORef DirectFirst         -- cfgPathMode: direct first, relays as backup
         <*> newIORef False               -- cfgOffline: online
+        <*> newKnockState                -- cfgKnock: start minute, replay cache, keys
         <*> newIORef Map.empty           -- cfgDirectDials: none in flight
         <*> newIORef []                  -- cfgRelayDecoys: made when first needed
 
@@ -245,11 +241,10 @@ initializeLocalIdentity cfg = do
 --
 -- Configuration is explicit:
 --
---   * @UMBRAVOX_IDENTITY_STORE@ — store file path.
---   * @UMBRAVOX_STORE_PASSPHRASE_FILE@ — @0600@ file holding the
---     passphrase (one trailing newline is stripped).  A file is used
---     instead of an environment variable so the secret is not inherited by
---     child processes or exposed in @\/proc\/\<pid\>\/environ@.
+--   * @identity_store@ (option) — store file path.
+--   * @passphrase_file@ (option) — @0600@ file holding the
+--     passphrase (one trailing newline is stripped).  A file is used so
+--     the secret is not on the command line or in the environment.
 --
 -- When the store exists it is unlocked and its identity and verified
 -- contacts are loaded.  When it does not exist a fresh identity is
@@ -272,8 +267,9 @@ initializePersistentIdentityWith
     -> Maybe (IO (Maybe SecureBytes))
     -> IO IdentityKey
 initializePersistentIdentityWith cfg mPrompt = do
-    mEnvPath <- lookupEnv "UMBRAVOX_IDENTITY_STORE"
-    mPwFile <- lookupEnv "UMBRAVOX_STORE_PASSPHRASE_FILE"
+    opts <- currentOptions
+    let mEnvPath = optIdentityStore opts
+        mPwFile = optPassphraseFile opts
     mPath <- case mEnvPath of
         Just path -> pure (Just path)
         Nothing
@@ -360,7 +356,7 @@ failClosedNoPassphrase = do
     hPutStrLn stderr
         "FATAL: strict MVP profile requires an encrypted identity store."
     hPutStrLn stderr
-        "Set UMBRAVOX_STORE_PASSPHRASE_FILE or run with an interactive terminal."
+        "Set passphrase_file in the configuration (or --passphrase-file) or run with an interactive terminal."
     exitFailure
 
 -- | Unlock the store at @path@, creating it with a fresh identity when it
@@ -386,13 +382,10 @@ unlockOrCreateIdentity cfg path pw = do
             pure identity
 
 -- | Default store location in the strict profile:
--- @$UMBRAVOX_DATA\/identity.store@ or @~\/.umbravox\/identity.store@.
+-- @DATA\/identity.store@ (@--data@, else @~\/.umbravox@).
 defaultIdentityStorePath :: IO FilePath
 defaultIdentityStorePath = do
-    mData <- lookupEnv "UMBRAVOX_DATA"
-    dir <- case mData of
-        Just d -> pure d
-        Nothing -> (++ "/.umbravox") <$> getHomeDirectory
+    dir <- dataDirectory =<< currentOptions
     pure (dir ++ "/identity.store")
 
 -- | Read a passphrase from a @0600@ file, stripping one trailing newline.

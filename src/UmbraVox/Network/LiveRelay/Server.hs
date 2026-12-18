@@ -84,7 +84,14 @@ data Counters = Counters
     , ctLastSeen :: !(IORef Int)   -- ^ time of the last DATA, either way
     }
 
-data ParkState = Waiting | Joined !Channel !Counters | Gone
+-- | 'Pending': in the table, RESERVED not yet sent; a join waits for it.
+data ParkState = Pending | Waiting | Joined !Channel !Counters | Gone
+
+isPending, isWaiting :: ParkState -> Bool
+isPending Pending = True
+isPending _ = False
+isWaiting Waiting = True
+isWaiting _ = False
 
 -- | Count @n@ DATA bytes; 'False' once the budget is spent.
 spend :: Counters -> Int -> IO Bool
@@ -195,61 +202,92 @@ session rs t = do
 reserve :: RelayServer -> Channel -> ByteString -> IO ()
 reserve rs ch rid = do
     let key = channelPeerKey ch
-        lim = rsLimits rs
     allowed <- case rsPolicy rs of
         RelayPublic -> pure True
         RelayForKeys mayPark -> mayPark key
     if not allowed
         then void (sendMsg ch (Refused RefuseNotAllowed))
         else do
-            st <- newTVarIO Waiting
+            st <- newTVarIO Pending
             let me = Parked ch st
-            admitted <- atomically $ do
-                used <- Map.findWithDefault 0 key <$> readTVar (rsPerKey rs)
-                if used >= rlMaxReservationsPerKey lim
-                    then pure False
-                    else modifyTVar' (rsPerKey rs) (Map.insertWith (+) key 1) >> pure True
+            admitted <- atomically (admitKey rs key)
             if not admitted
                 then void (sendMsg ch (Refused RefuseQuota))
-                else (do
-                    -- RESERVED goes out before the reservation can be joined,
-                    -- so INCOMING can never arrive ahead of it (finding
-                    -- 2026-12-17: a fast join was taken for a protocol error).
-                    ok <- sendMsg ch (Reserved (rlReservationSeconds lim))
-                    unless ok (noteClose rs "RESERVED not sent")
-                    when ok $ do
-                        replaced <- atomically $ do
-                            old <- Map.lookup rid <$> readTVar (rsParked rs)
-                            modifyTVar' (rsParked rs) (Map.insert rid me)
-                            case old of
-                                Just o -> do
-                                    s <- readTVar (pkState o)
-                                    case s of
-                                        Waiting -> writeTVar (pkState o) Gone >> pure (Just o)
-                                        _ -> pure Nothing
-                                Nothing -> pure Nothing
-                        mapM_ (closeChannel . pkChannel) replaced
-                        parked me) `finally` release key me
+                else reserveAdmitted rs ch rid me `finally` releaseSlot rs rid key me
+
+-- | Count a reservation against the per-key quota, if it has room.
+admitKey :: RelayServer -> ByteString -> STM Bool
+admitKey rs key = do
+    used <- Map.findWithDefault 0 key <$> readTVar (rsPerKey rs)
+    if used >= rlMaxReservationsPerKey (rsLimits rs)
+        then pure False
+        else modifyTVar' (rsPerKey rs) (Map.insertWith (+) key 1) >> pure True
+
+-- | Finding (2026-12-18, the rare live-relay failures): RESERVED went out
+--   before the reservation was in the table, so a join or a count right
+--   after RESERVED could find nothing ("not parked", a count of 0).
+-- Fix: the reservation enters the table first, Pending; a join waits while
+--   it is Pending; RESERVED goes out, then it becomes Waiting (joinable).
+--   INCOMING still never arrives ahead of RESERVED (finding 2026-12-17).
+-- Verified: live-relay (one connection parked, immediate joins), repeated
+--   runs, and the full ./uv test.
+reserveAdmitted :: RelayServer -> Channel -> ByteString -> Parked -> IO ()
+reserveAdmitted rs ch rid me = do
+    replaced <- atomically (takeSlot rs rid me)
+    mapM_ (closeChannel . pkChannel) replaced
+    ok <- sendMsg ch (Reserved (rlReservationSeconds (rsLimits rs)))
+    unless ok (noteClose rs "RESERVED not sent")
+    joinable <- atomically (markSent (pkState me) ok)
+    if joinable then parkedWait rs me else closeChannel ch
+
+-- | Put @me@ in the table under @rid@; an older reservation still Pending
+-- or Waiting there is ended (Gone) and returned for closing.
+takeSlot :: RelayServer -> ByteString -> Parked -> STM (Maybe Parked)
+takeSlot rs rid me = do
+    old <- Map.lookup rid <$> readTVar (rsParked rs)
+    modifyTVar' (rsParked rs) (Map.insert rid me)
+    case old of
+        Just o -> endIfOpen o
+        Nothing -> pure Nothing
   where
-    release key me = atomically $ do
-        modifyTVar' (rsPerKey rs) (Map.update (\c -> if c <= 1 then Nothing else Just (c - 1)) key)
-        m <- readTVar (rsParked rs)
-        case Map.lookup rid m of
-            Just p | pkState p == pkState me -> modifyTVar' (rsParked rs) (Map.delete rid)
-            _ -> pure ()
-    parked me = do
-        let secs = rlReservationSeconds (rsLimits rs)
-        expiry <- forkIO $ do
-            threadDelay (fromIntegral secs * 1000000)
-            expired <- atomically $ do
-                s <- readTVar (pkState me)
-                case s of
-                    Waiting -> writeTVar (pkState me) Gone >> pure True
-                    _ -> pure False
-            when expired (closeChannel ch)
-        -- This thread reads the parked side: nothing may arrive while
-        -- waiting; once joined it is the parked-to-joiner pump.
-        pumpFrom (pkState me) ch `finally` killThread expiry
+    endIfOpen o = do
+        s <- readTVar (pkState o)
+        if isWaiting s || isPending s
+            then writeTVar (pkState o) Gone >> pure (Just o)
+            else pure Nothing
+
+-- | After RESERVED: Pending becomes Waiting when it was sent, Gone when not.
+markSent :: TVar ParkState -> Bool -> STM Bool
+markSent st ok = do
+    s <- readTVar st
+    if not (isPending s)
+        then pure False
+        else writeTVar st (if ok then Waiting else Gone) >> pure ok
+
+-- | Return the quota and take the reservation out of the table, if it is
+-- still ours.
+releaseSlot :: RelayServer -> ByteString -> ByteString -> Parked -> IO ()
+releaseSlot rs rid key me = atomically $ do
+    modifyTVar' (rsPerKey rs) (Map.update (\c -> if c <= 1 then Nothing else Just (c - 1)) key)
+    m <- readTVar (rsParked rs)
+    case Map.lookup rid m of
+        Just p | pkState p == pkState me -> modifyTVar' (rsParked rs) (Map.delete rid)
+        _ -> pure ()
+
+-- | Wait parked until joined, closed or expired.  This thread reads the
+-- parked side: nothing may arrive while waiting; once joined it is the
+-- parked-to-joiner pump.
+parkedWait :: RelayServer -> Parked -> IO ()
+parkedWait rs me = do
+    let secs = rlReservationSeconds (rsLimits rs)
+        ch = pkChannel me
+    expiry <- forkIO $ do
+        threadDelay (fromIntegral secs * 1000000)
+        expired <- atomically $ do
+            s <- readTVar (pkState me)
+            if isWaiting s then writeTVar (pkState me) Gone >> pure True else pure False
+        when expired (closeChannel ch)
+    pumpFrom (pkState me) ch `finally` killThread expiry
 
 -- | Read the parked side.  Before a join any message ends the reservation;
 -- after it, DATA is forwarded to the joiner.
@@ -271,12 +309,15 @@ join :: RelayServer -> Channel -> ByteString -> IO ()
 join rs ch rid = do
     start <- now
     counters <- Counters <$> newIORef (rlCircuitBytes lim) <*> newIORef start
-    mParked <- atomically $ do
+    -- A reservation still Pending (RESERVED being sent) is waited for,
+    -- within the first-message bound.
+    mmParked <- timeout (rlFirstMessageSeconds lim * 1000000) $ atomically $ do
         m <- readTVar (rsParked rs)
         case Map.lookup rid m of
             Just p -> do
                 s <- readTVar (pkState p)
                 case s of
+                    Pending -> retry
                     Waiting -> do
                         writeTVar (pkState p) (Joined ch counters)
                         modifyTVar' (rsParked rs) (Map.delete rid)
@@ -284,7 +325,7 @@ join rs ch rid = do
                         pure (Just p)
                     _ -> pure Nothing
             Nothing -> pure Nothing
-    case mParked of
+    case maybe Nothing id mmParked of
         Nothing -> void (sendMsg ch (Refused RefuseUnavailable))
         Just p -> circuit start counters p
             `finally` atomically (modifyTVar' (rsCircuits rs) (subtract 1))

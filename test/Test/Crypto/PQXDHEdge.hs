@@ -14,6 +14,7 @@ import qualified Data.ByteString as BS
 import Test.Util
 import UmbraVox.Crypto.Ed25519 (ed25519Sign)
 import UmbraVox.Crypto.SecureBytes (toByteString)
+import UmbraVox.Crypto.Signal.PQXDH (pqKeySignedMessage)
 import UmbraVox.Crypto.Signal.PQXDH
     ( PQPreKeyBundle(..), pqxdhInitiate, pqxdhRespond, PQXDHResult(..) )
 import UmbraVox.Crypto.Signal.X3DH
@@ -74,7 +75,7 @@ mkEdgeBundle mOPKPub = do
     let (ekPQ, dkPQ) = mlkemKeyGen mlkemDSeed mlkemZSeed
         MLKEMEncapKey ekPQBytes = ekPQ
     bobEdSec <- toByteString (ikEd25519Secret bobIK)
-    let pqSig  = ed25519Sign bobEdSec ekPQBytes
+    let pqSig  = ed25519Sign bobEdSec (pqKeySignedMessage (ikEd25519Public bobIK) ekPQBytes)
         bundle = PQPreKeyBundle
             { pqpkbIdentityKey     = ikX25519Public bobIK
             , pqpkbSignedPreKey    = kpPublic spk
@@ -169,7 +170,7 @@ testHybridBinding = do
     let (ekPQ, _dkPQ) = mlkemKeyGen mlkemDSeed mlkemZSeed
         MLKEMEncapKey ekPQBytes = ekPQ
     bobEdSec <- toByteString (ikEd25519Secret bobIK)
-    let pqSig = ed25519Sign bobEdSec ekPQBytes
+    let pqSig = ed25519Sign bobEdSec (pqKeySignedMessage (ikEd25519Public bobIK) ekPQBytes)
 
     let mkBundle pqKey pqS spkPub spkS = PQPreKeyBundle
             { pqpkbIdentityKey     = ikX25519Public bobIK
@@ -187,7 +188,7 @@ testHybridBinding = do
     -- (b) DH-only approximation: different ML-KEM seed => different KEM leg.
     let (ekPQ2, _) = mlkemKeyGen (BS.replicate 32 0x77) (BS.replicate 32 0x88)
         MLKEMEncapKey ekPQBytes2 = ekPQ2
-        pqSig2 = ed25519Sign bobEdSec ekPQBytes2
+        pqSig2 = ed25519Sign bobEdSec (pqKeySignedMessage (ikEd25519Public bobIK) ekPQBytes2)
         bundleDiffKEM = mkBundle ekPQ2 pqSig2 (kpPublic spk) spkSig
 
     -- (c) KEM-only variation: different SPK (different DH leg), same PQ key.

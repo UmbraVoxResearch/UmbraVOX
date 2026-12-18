@@ -103,21 +103,28 @@ func TestNetworkScript(t *testing.T) {
 func TestClientScript(t *testing.T) {
 	topo := smokeTopo()
 	c, _ := topo.Client("b1")
-	s, err := ClientScript(topo, c, ClientOptions{Env: map[string]string{"UMBRAVOX_X": "it's"}, Args: []string{"--port", "7853"}, StartApp: true})
+	s, err := ClientScript(topo, c, ClientOptions{Config: map[string]string{"relay_host": "it's"}, Args: []string{"--port", "7853"}, StartApp: true})
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, want := range []string{
 		"ip addr add 10.77.2.10/24", "ip route add default via 10.77.2.1",
-		"nameserver 203.0.113.53", "export UMBRAVOX_X='it'\\''s'",
+		"nameserver 203.0.113.53", "echo 'relay_host = it'\\''s' >> /work/data/config",
+		"echo 'debug_log = on' > /work/data/config", "conf_set() {",
 		"umbravox '--port' '7853'", "\napp_start\n", "stty -F /dev/ttyS1 rows 40 cols 132",
 	} {
 		if !strings.Contains(s, want) {
 			t.Errorf("client script lacks %q", want)
 		}
 	}
-	if _, err := ClientScript(topo, c, ClientOptions{Env: map[string]string{"bad name": "x"}}); err == nil {
-		t.Error("bad environment name accepted")
+	if _, err := ClientScript(topo, c, ClientOptions{Config: map[string]string{"BAD_KEY": "x"}}); err == nil {
+		t.Error("bad configuration key accepted")
+	}
+	if _, err := ClientScript(topo, c, ClientOptions{Config: map[string]string{"peers": "a\nb"}}); err == nil {
+		t.Error("configuration value with a line break accepted")
+	}
+	if strings.Contains(s, "UMBRAVOX_") {
+		t.Error("client script sets an environment variable")
 	}
 }
 

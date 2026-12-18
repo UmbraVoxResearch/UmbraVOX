@@ -12,23 +12,19 @@ module UmbraVox.Runtime.Headless
     , runHeadlessNode
     , createHeadlessState
     , initCoreRuntime
-    , initCoreRuntimeNoConfig
     , initCoreRuntimeWith
-    , initCoreRuntimeNoConfigWith
     ) where
 
 import Control.Concurrent (threadDelay)
 import Control.Monad (forM_, when)
 import Data.IORef (readIORef, writeIORef)
 import qualified Data.Map.Strict as Map
-import System.Environment (lookupEnv)
 import System.Exit (ExitCode(..), exitFailure)
 import System.IO (hPutStrLn, stderr)
 import Text.Read (readMaybe)
 
 import UmbraVox.App.Config (AppConfig(..))
 import UmbraVox.App.CoreDump (applyCoreDumpPolicy)
-import UmbraVox.App.ConfigFile (loadConfigFile, applyConfigFile, verifyConfigHash)
 import UmbraVox.App.MVPGate (validateMVPConfig)
 import UmbraVox.App.RuntimeLog (logEvent)
 import UmbraVox.App.Startup
@@ -98,46 +94,35 @@ parseHeadlessArgs = go defaultHeadlessConfig
         _ -> Left (opt ++ " needs a non-negative integer, got " ++ show v)
 
 -- | Initialize the core runtime: create config and identity.
--- Both the TUI and headless runtimes share this init path.
+-- Both the TUI and headless runtimes share this init path.  The launch
+-- options (configuration file and switches, 'UmbraVox.App.Options') are
+-- read by the caller before this; 'newDefaultAppConfig' applies them.
 -- Returns an 'AppConfig' for callers that need direct access, plus the
 -- resolved identity key.
-initCoreRuntime :: Maybe Int -> Bool -> IO (AppConfig, IdentityKey)
-initCoreRuntime mPort skipConfigVerify =
-    initCoreRuntimeWith mPort skipConfigVerify Nothing
+initCoreRuntime :: Maybe Int -> IO (AppConfig, IdentityKey)
+initCoreRuntime mPort = initCoreRuntimeWith mPort Nothing
 
 -- | Like 'initCoreRuntime' but with an optional interactive passphrase
 -- prompt for the encrypted identity store.  Headless callers pass
 -- 'Nothing' and fail closed; the TUI passes a no-echo prompt.
+--
+-- Finding (2026-12-18, S2): the old configuration file fell back to the
+-- defaults in silence on any error, and its hash pin was kept in the file
+-- it checked (whoever edits the file updates the pin).  Both are removed:
+-- the options are read strictly, and an unsafe file is refused.
 initCoreRuntimeWith
     :: Maybe Int
-    -> Bool
     -> Maybe (IO (Maybe SecureBytes))
     -> IO (AppConfig, IdentityKey)
-initCoreRuntimeWith mPort skipConfigVerify mPrompt = do
+initCoreRuntimeWith mPort mPrompt = do
     applyCoreDumpPolicy  -- AT-10: strict profile writes no core file
     initCSPRNG
     appCfg <- newDefaultAppConfig
-    -- Layer 1: apply config file (overrides compile-time defaults)
-    fileCfg <- loadConfigFile
-    applyConfigFile fileCfg appCfg
-    -- M20.4.6: verify config file hash pin — fail closed on mismatch.
-    -- Escape hatch: --skip-config-verify flag or UMBRAVOX_SKIP_CONFIG_VERIFY=1.
-    envSkip <- lookupEnv "UMBRAVOX_SKIP_CONFIG_VERIFY"
-    let skip = skipConfigVerify || envSkip == Just "1"
-    hashResult <- verifyConfigHash
-    case hashResult of
-        Left err | skip -> hPutStrLn stderr ("WARNING: " ++ err ++ " (verification skipped)")
-        Left err -> do
-            hPutStrLn stderr ("FATAL: " ++ err)
-            hPutStrLn stderr "Refusing to load config. Use --skip-config-verify or \
-                \UMBRAVOX_SKIP_CONFIG_VERIFY=1 to override."
-            exitFailure
-        Right () -> pure ()
-    -- Layer 2: apply explicit port override from caller (CLI flags etc.)
+    -- An explicit port from the caller (the headless node's --port).
     case mPort of
         Just p  -> writeIORef (cfgListenPort appCfg) p
         Nothing -> pure ()
-    -- Layer 3: strict MVP profile gate (MVP-03).  Fail closed before any
+    -- Strict MVP profile gate (MVP-03).  Fail closed before any
     -- listener, discovery source or storage backend starts.
     mvpGate <- validateMVPConfig appCfg
     case mvpGate of
@@ -147,45 +132,11 @@ initCoreRuntimeWith mPort skipConfigVerify mPrompt = do
             exitFailure
         Right () -> pure ()
     identity <- initializePersistentIdentityWith appCfg mPrompt
-    -- M24.2: run static discovery sources (env var, config file, DNS)
+    -- M24.2: static discovery (the peers option, DNS)
     discovered <- discoverPeers (cfgDiscoveryManager appCfg)
     when (not (null discovered)) $
         logEvent appCfg "discovery.static"
             [("peers_found", show (length discovered))]
-    pure (appCfg, identity)
-
--- | Like 'initCoreRuntime' but skips reading the config file.
--- Used when --no-config is passed on the CLI.
-initCoreRuntimeNoConfig :: Maybe Int -> IO (AppConfig, IdentityKey)
-initCoreRuntimeNoConfig mPort = initCoreRuntimeNoConfigWith mPort Nothing
-
--- | Like 'initCoreRuntimeNoConfig' but with an optional interactive
--- passphrase prompt for the encrypted identity store.
-initCoreRuntimeNoConfigWith
-    :: Maybe Int
-    -> Maybe (IO (Maybe SecureBytes))
-    -> IO (AppConfig, IdentityKey)
-initCoreRuntimeNoConfigWith mPort mPrompt = do
-    applyCoreDumpPolicy  -- AT-10: strict profile writes no core file
-    initCSPRNG
-    appCfg <- newDefaultAppConfig
-    -- Skip config file; hardcoded defaults from newDefaultAppConfig apply.
-    case mPort of
-        Just p  -> writeIORef (cfgListenPort appCfg) p
-        Nothing -> pure ()
-    -- Strict MVP profile gate (MVP-03), fail closed.
-    mvpGate <- validateMVPConfig appCfg
-    case mvpGate of
-        Left violations -> do
-            hPutStrLn stderr "FATAL: configuration violates the strict MVP profile:"
-            mapM_ (\v -> hPutStrLn stderr ("  - " ++ v)) violations
-            exitFailure
-        Right () -> pure ()
-    identity <- initializePersistentIdentityWith appCfg mPrompt
-    -- M24.2: env var discovery still runs (config file source returns nothing
-    -- since --no-config only skips applyConfigFile, not ~/.umbravox/config
-    -- reading by the Discovery module -- but that is harmless)
-    _ <- discoverPeers (cfgDiscoveryManager appCfg)
     pure (appCfg, identity)
 
 -- | Run a headless UmbraVOX node to completion.
@@ -195,7 +146,7 @@ runHeadlessNode cfg = do
             ++ " starting on port " ++ show (hcPort cfg)
 
     -- 1. Shared core init (config + identity)
-    (appCfg, identity) <- initCoreRuntime (Just (hcPort cfg)) False
+    (appCfg, identity) <- initCoreRuntime (Just (hcPort cfg))
     putStrLn "[HEADLESS] identity initialized"
 
     -- 2. Build CoreState — no TUI fields needed

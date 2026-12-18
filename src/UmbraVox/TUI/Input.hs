@@ -1592,26 +1592,27 @@ handleSettingsDlg st (KeyChar '2') = do
 handleSettingsDlg st (KeyChar '3') = do
     tabIx <- readIORef (asDialogTab st)
     case tabIx of
-        1 -> runRuntimeCommand st (CmdToggleDiscoverySource 2)  -- EnvVar
+        1 -> runRuntimeCommand st (CmdToggleDiscoverySource 2)  -- DNS
         5 -> runRuntimeCommand st (CmdTogglePlugin "ratchet-persistence")
         _ -> runRuntimeCommand st CmdToggleMDNS
 handleSettingsDlg st (KeyChar '4') = do
     tabIx <- readIORef (asDialogTab st)
     case tabIx of
-        1 -> runRuntimeCommand st (CmdToggleDiscoverySource 3)  -- DNS
+        1 -> runRuntimeCommand st (CmdToggleDiscoverySource 3)  -- peers option
         5 -> runRuntimeCommand st (CmdTogglePlugin "runtime-logging")
         _ -> runRuntimeCommand st CmdTogglePEX
 handleSettingsDlg st (KeyChar '5') = do
     tabIx <- readIORef (asDialogTab st)
     case tabIx of
         0 -> runRuntimeCommand st CmdToggleRichText
-        1 -> runRuntimeCommand st (CmdToggleDiscoverySource 4)  -- ConfigFile
+        1 -> runRuntimeCommand st (CmdToggleDiscoverySource 4)  -- DHT
         5 -> runRuntimeCommand st (CmdTogglePlugin "full-persistence")
         _ -> runRuntimeCommand st CmdTogglePersistentStorage
 handleSettingsDlg st (KeyChar '6') = do
     tabIx <- readIORef (asDialogTab st)
+    -- Discovery tab: no row 6 (the environment source is removed, S2).
     if tabIx == 1
-        then runRuntimeCommand st (CmdToggleDiscoverySource 5)  -- DHT
+        then pure ()
         else if not (pluginEnabled PluginPersistentStorage)
         then setStatus st (pluginUnavailableStatus PluginPersistentStorage)
         else do

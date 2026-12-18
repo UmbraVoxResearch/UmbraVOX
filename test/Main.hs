@@ -3,7 +3,8 @@ module Main (main) where
 
 import System.Environment (getArgs, lookupEnv)
 import System.Exit (exitFailure, exitSuccess)
-import System.IO (hSetEncoding, hSetBuffering, BufferMode(LineBuffering), stdout, stderr, utf8)
+import System.IO (hPutStrLn, hSetEncoding, hSetBuffering, BufferMode(LineBuffering), stdout, stderr, utf8)
+import System.FilePath ((</>))
 import System.Timeout (timeout)
 import Control.Concurrent (ThreadId, forkIO)
 import GHC.Conc (labelThread, threadStatus)
@@ -16,6 +17,9 @@ import Text.Read (readMaybe)
 import Test.Shards (Shard(..), shardsFile, parseShards, shardProblems, scopeName)
 import qualified Test.App.Startup as AppStartup
 import qualified Test.App.Switches as AppSwitches
+import qualified Test.App.Options as AppOptions
+import UmbraVox.App.Options (Options(..), noOptions, parseSwitches, setOptions)
+import Test.Util (getProjectTmpDir)
 import qualified Test.App.MVPGate as AppMVPGate
 import qualified Test.App.MVPScope as AppMVPScope
 import qualified Test.App.IdentityStartup as AppIdentityStartup
@@ -163,6 +167,7 @@ import qualified Test.Protocol.MessageFormat as MessageFormat
 import qualified Test.Protocol.QRCode as QRCode
 import qualified Test.Protocol.SafetyNumber as SafetyNumber
 import qualified Test.Protocol.RouteToken as RouteToken
+import qualified Test.Protocol.Knock as Knock
 import qualified Test.Protocol.WireFormat as WireFormat
 import qualified Test.Protocol.Group as ProtocolGroup
 import qualified Test.Identity.Pin as IdentityPin
@@ -217,6 +222,16 @@ main = do
     hSetBuffering stdout LineBuffering
     hSetBuffering stderr LineBuffering
     args <- getArgs
+    -- The launch options (S2: never environment variables).  A child of
+    -- the process-restart tests takes them as switches; the suites run
+    -- with a data directory of their own under the test temp directory.
+    case args of
+        ("startup-process-child" : _ : switches) -> case parseSwitches switches of
+            Right (set, []) -> setOptions (set noOptions)
+            _ -> hPutStrLn stderr "startup-process-child: bad switches" >> exitFailure
+        _ -> do
+            tmp <- getProjectTmpDir
+            setOptions noOptions { optData = Just (tmp </> "umbravox-data") }
     ok <- case args of
         ("startup-process-child":answer:_) -> AppStartup.runStartupProcessChild answer
         (x:_) | isShardCommand x -> runShardCommand x
@@ -533,6 +548,7 @@ coreSuites =
     , Suite "message-format" MessageFormat.runTests
     , Suite "wire-format" WireFormat.runTests
     , Suite "route-token" RouteToken.runTests
+    , Suite "knock" Knock.runTests
     , Suite "chat-wire" ChatWire.runTests
     , Suite "pqxdh" PQXDH.runTests
     , Suite "pqxdh-edge" PQXDHEdge.runTests
@@ -580,6 +596,7 @@ coreSuites =
     , Suite "build-profile" BuildProfile.runTests
     , Suite "mvp-gate" AppMVPGate.runTests
     , Suite "privacy-switches" AppSwitches.runTests
+    , Suite "options" AppOptions.runTests
     , Suite "mvp-scope" AppMVPScope.runTests
     , Suite "identity-startup" AppIdentityStartup.runTests
     , Suite "identity-pin" IdentityPin.runTests
@@ -732,6 +749,8 @@ secureMVPSuites =
     [ Suite "build-profile" BuildProfile.runTests
     , Suite "mvp-gate" AppMVPGate.runTests
     , Suite "privacy-switches" AppSwitches.runTests
+    , Suite "options" AppOptions.runTests
+    , Suite "knock" Knock.runTests
     , Suite "mvp-scope" AppMVPScope.runTests
     , Suite "identity-startup" AppIdentityStartup.runTests
     , Suite "identity-pin" IdentityPin.runTests
@@ -769,6 +788,7 @@ coreChatSuites =
     , Suite "message-format" MessageFormat.runTests
     , Suite "wire-format" WireFormat.runTests
     , Suite "route-token" RouteToken.runTests
+    , Suite "knock" Knock.runTests
     , Suite "chat-wire" ChatWire.runTests
     , Suite "chat-outbound-queue" ChatOutboundQueue.runTests
     , Suite "cbor" CBOR.runTests

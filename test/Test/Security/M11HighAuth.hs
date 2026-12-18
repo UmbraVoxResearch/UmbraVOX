@@ -22,6 +22,7 @@ import Test.Util (assertEq, hexDecode, mkPRNG, nextBytes)
 import UmbraVox.Crypto.Ed25519
     ( ed25519PublicKey, ed25519Sign, ed25519Verify )
 import UmbraVox.Crypto.MLKEM (mlkemKeyGen, MLKEMEncapKey(..))
+import UmbraVox.Crypto.Signal.PQXDH (pqKeySignedMessage)
 import UmbraVox.Crypto.Signal.PQXDH
     ( PQPreKeyBundle(..), pqxdhInitiate )
 import UmbraVox.Crypto.SecureBytes (toByteString)
@@ -371,7 +372,7 @@ testIA007PQXDHBundleCompletenessCheck = do
         (ekPQ, _)   = mlkemKeyGen mlkemD mlkemZ
         MLKEMEncapKey ekPQBytes = ekPQ
     bobEdSec <- toByteString (ikEd25519Secret bobIK)
-    let validPQSig  = ed25519Sign bobEdSec ekPQBytes
+    let validPQSig  = ed25519Sign bobEdSec (pqKeySignedMessage (ikEd25519Public bobIK) ekPQBytes)
         zeroPQSig   = BS.replicate 64 0x00
         ekSec       = BS.replicate 32 0xE1
         mlkemRand   = BS.replicate 32 0xE2

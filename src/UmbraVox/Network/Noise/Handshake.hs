@@ -11,6 +11,7 @@
 -- See: doc/spec/network.md
 module UmbraVox.Network.Noise.Handshake
   ( noiseHandshakeInitiator
+  , noiseHandshakeInitiatorWhy
   , noiseHandshakeResponder
   -- * Helpers (exported for testing)
   , hkdfCK
@@ -62,7 +63,16 @@ noiseHandshakeInitiator
     -> (ByteString -> IO Bool) -- ^ Trust check: verify responder's static key
     -> AnyTransport    -- ^ Network transport
     -> IO (Maybe NoiseState)
-noiseHandshakeInitiator iStaticSec iStaticPub rStaticPub trustCheck transport = do
+noiseHandshakeInitiator iStaticSec iStaticPub rStaticPub trustCheck transport =
+    either (const Nothing) Just
+        <$> noiseHandshakeInitiatorWhy iStaticSec iStaticPub rStaticPub trustCheck transport
+
+-- | 'noiseHandshakeInitiator' with the reason of a failure (diagnostics:
+-- the live-relay finding of 2026-12-18, TODO list E).
+noiseHandshakeInitiatorWhy
+    :: ByteString -> ByteString -> ByteString -> (ByteString -> IO Bool) -> AnyTransport
+    -> IO (Either String NoiseState)
+noiseHandshakeInitiatorWhy iStaticSec iStaticPub rStaticPub trustCheck transport = do
     -- M7.1.3 Identity binding: Both parties' static keys are bound into the
     -- handshake hash early, per the Noise IK pattern:
     --   - Responder's static key: mixed into h as a pre-message (h2 below)
@@ -83,7 +93,7 @@ noiseHandshakeInitiator iStaticSec iStaticPub rStaticPub trustCheck transport = 
     eSec <- randomBytes 32
     mEPub <- X25519FFI.x25519 eSec X25519FFI.x25519Basepoint
     case mEPub of
-      Nothing   -> pure Nothing
+      Nothing   -> pure (Left "ephemeral key")
       Just !ePub -> do
         -- -> e: send ephemeral public, mix into hash
         let !h3 = mixHash h2 ePub
@@ -91,7 +101,7 @@ noiseHandshakeInitiator iStaticSec iStaticPub rStaticPub trustCheck transport = 
         -- -> es: DH(e, rs); reject all-zero (low-order point)
         mDhES <- X25519FFI.x25519 eSec rStaticPub
         case mDhES of
-          Nothing    -> pure Nothing
+          Nothing    -> pure (Left "es all zero")
           Just !dhES -> do
             (!ck1, !k1) <- hkdfCK ck0 dhES
 
@@ -102,7 +112,7 @@ noiseHandshakeInitiator iStaticSec iStaticPub rStaticPub trustCheck transport = 
             -- -> ss: DH(s, rs); reject all-zero (low-order point)
             mDhSS <- X25519FFI.x25519 iStaticSec rStaticPub
             case mDhSS of
-              Nothing    -> pure Nothing
+              Nothing    -> pure (Left "ss all zero")
               Just !dhSS -> do
                 (!ck2, !_k2) <- hkdfCK ck1 dhSS
 
@@ -110,74 +120,100 @@ noiseHandshakeInitiator iStaticSec iStaticPub rStaticPub trustCheck transport = 
                 let !msg1 = ePub <> encStaticPub
                 sendFrame transport msg1
 
-                -- Receive message 2: rEPub
-                mMsg2 <- recvFrame transport
-                case mMsg2 of
-                  Nothing -> pure Nothing
-                  Just msg2
-                    -- Validate message length: msg2 must be exactly 32 bytes (responder ephemeral key).
-                    -- Reject short messages and trailing bytes that could indicate injection.
-                    | BS.length msg2 /= 32 -> pure Nothing
-                    | otherwise -> do
-                        let !rEPub = BS.take 32 msg2
+                initiatorMessage2 iStaticSec rStaticPub trustCheck transport eSec h4 ck2
 
-                        -- <- e: mix responder ephemeral into hash
-                        -- M10.1.6: h5 is the final handshake hash; carried into
-                        -- transport phase as channel-binding associated data.
-                        let !h5 = mixHash h4 rEPub
+-- | The initiator's second half: message 2 (the responder's ephemeral key
+-- and the tag of the empty payload), ee, se, the trust check and the keys.
+initiatorMessage2
+    :: ByteString -> ByteString -> (ByteString -> IO Bool) -> AnyTransport
+    -> ByteString -> ByteString -> ByteString -> IO (Either String NoiseState)
+initiatorMessage2 iStaticSec rStaticPub trustCheck transport eSec h4 ck2 = do
+    -- Receive message 2: rEPub
+    mMsg2 <- recvFrame transport
+    case mMsg2 of
+      Nothing -> pure (Left "message 2: no frame (closed or malformed)")
+      Just msg2
+        -- Validate message length: msg2 is exactly the responder's
+        -- ephemeral key and the tag of the empty payload.
+        -- Reject short messages and trailing bytes that could indicate injection.
+        | BS.length msg2 /= 32 + hsTagLen -> pure (Left "message 2: wrong length")
+        | otherwise -> do
+            let !rEPub = BS.take 32 msg2
 
-                        -- <- ee: DH(e_i, e_r); reject all-zero
-                        mDhEE <- X25519FFI.x25519 eSec rEPub
-                        case mDhEE of
-                          Nothing    -> pure Nothing
-                          Just !dhEE -> do
-                            (!ck3, !_k3) <- hkdfCK ck2 dhEE
+            -- <- e: mix responder ephemeral into hash
+            -- M10.1.6: h5, then h6 with the tag of message 2, is the final hash; carried into
+            -- transport phase as channel-binding associated data.
+            let !h5 = mixHash h4 rEPub
 
-                            -- Finding: Noise IK `se` leg used the wrong keys, computing
-                            --   DH(e_i, s_r) instead of the spec-required DH(s_i, e_r).
-                            --   This produced the same DH output as the `es` leg (modulo
-                            --   key-role symmetry), collapsing two independent DH
-                            --   contributions into one, weakening the handshake's
-                            --   forward-secrecy and identity-binding guarantees.
-                            -- Vulnerability: Because ck4 was derived from a duplicate DH
-                            --   value rather than a fresh independent one, an adversary who
-                            --   learns the initiator's static secret can recover ck4 without
-                            --   knowledge of the initiator's ephemeral secret.  This breaks
-                            --   the mutual-auth property of Noise IK: the session keys no
-                            --   longer cryptographically bind both the initiator's static and
-                            --   ephemeral keys to the transcript.
-                            -- Fix: Compute se = DH(s_i, e_r) = x25519 iStaticSec rEPub,
-                            --   where iStaticSec is the initiator's static secret (available
-                            --   throughout the initiator path) and rEPub is the responder's
-                            --   ephemeral public key extracted from msg2 above.  This matches
-                            --   the Noise IK spec: the `se` token always means "initiator
-                            --   static x responder ephemeral" from the initiator's perspective.
-                            -- Verified: matches noiseHandshakeResponder which correctly
-                            --   computes x25519 rStaticSec iEPub (= DH(s_r, e_i)), the same
-                            --   value from the responder's side.
-                            -- Low-order point: also reject all-zero DH (x25519 returns Maybe).
-                            mDhSE <- X25519FFI.x25519 iStaticSec rEPub
-                            case mDhSE of
-                              Nothing    -> pure Nothing
-                              Just !dhSE -> do
-                                (!ck4, !_k4) <- hkdfCK ck3 dhSE
+            -- <- ee: DH(e_i, e_r); reject all-zero
+            mDhEE <- X25519FFI.x25519 eSec rEPub
+            case mDhEE of
+              Nothing    -> pure (Left "ee all zero")
+              Just !dhEE -> do
+                (!ck3, !_k3) <- hkdfCK ck2 dhEE
 
-                                -- Verify responder identity before committing to session keys.
-                                -- In IK pattern the responder's static key is pre-known, but the
-                                -- trust callback lets the caller enforce pinning / TOFU policy.
-                                trusted <- trustCheck rStaticPub
-                                if not trusted
-                                  then pure Nothing
-                                  else do
-                                    -- Derive final send/recv keys (one per direction)
-                                    (!sendEncKey, !recvEncKey) <- splitKeys ck4
-                                    pure (Just NoiseState
-                                        { nsSendEncKey    = sendEncKey
-                                        , nsRecvEncKey    = recvEncKey
-                                        , nsSendN         = 0
-                                        , nsRecvN         = 0
-                                        , nsHandshakeHash = h5
-                                        })
+                -- Finding: Noise IK `se` leg used the wrong keys, computing
+                --   DH(e_i, s_r) instead of the spec-required DH(s_i, e_r).
+                --   This produced the same DH output as the `es` leg (modulo
+                --   key-role symmetry), collapsing two independent DH
+                --   contributions into one, weakening the handshake's
+                --   forward-secrecy and identity-binding guarantees.
+                -- Vulnerability: Because ck4 was derived from a duplicate DH
+                --   value rather than a fresh independent one, an adversary who
+                --   learns the initiator's static secret can recover ck4 without
+                --   knowledge of the initiator's ephemeral secret.  This breaks
+                --   the mutual-auth property of Noise IK: the session keys no
+                --   longer cryptographically bind both the initiator's static and
+                --   ephemeral keys to the transcript.
+                -- Fix: Compute se = DH(s_i, e_r) = x25519 iStaticSec rEPub,
+                --   where iStaticSec is the initiator's static secret (available
+                --   throughout the initiator path) and rEPub is the responder's
+                --   ephemeral public key extracted from msg2 above.  This matches
+                --   the Noise IK spec: the `se` token always means "initiator
+                --   static x responder ephemeral" from the initiator's perspective.
+                -- Verified: matches noiseHandshakeResponder which correctly
+                --   computes x25519 rStaticSec iEPub (= DH(s_r, e_i)), the same
+                --   value from the responder's side.
+                -- Low-order point: also reject all-zero DH (x25519 returns Maybe).
+                mDhSE <- X25519FFI.x25519 iStaticSec rEPub
+                case mDhSE of
+                  Nothing    -> pure (Left "se all zero")
+                  Just !dhSE -> do
+                    (!ck4, !k4) <- hkdfCK ck3 dhSE
+
+                    -- Finding (2026-12-18, list F): message 2 was the
+                    --   responder's ephemeral key alone, without the
+                    --   payload the Noise specification gives it.
+                    -- Vulnerability: the initiator got no key
+                    --   confirmation; a responder with another
+                    --   static key (or none) showed only as a silent
+                    --   close at the first transport message.
+                    -- Fix: message 2 carries the empty payload
+                    --   encrypted under the key after se; the
+                    --   initiator refuses a tag that does not verify.
+                    -- Verified: m11-protocol PL-005 (a fake
+                    --   responder is refused), noise suite.
+                    let !tag2 = BS.drop 32 msg2
+                        !h6 = mixHash h5 tag2
+                    if decryptAndVerify k4 h5 tag2 /= Just BS.empty
+                      then pure (Left "message 2: tag does not verify")
+                      else do
+                    -- Verify responder identity before committing to session keys.
+                    -- In IK pattern the responder's static key is pre-known, but the
+                    -- trust callback lets the caller enforce pinning / TOFU policy.
+                      trusted <- trustCheck rStaticPub
+                      if not trusted
+                        then pure (Left "responder key not trusted")
+                        else do
+                          -- Derive final send/recv keys (one per direction)
+                          (!sendEncKey, !recvEncKey) <- splitKeys ck4
+                          pure (Right NoiseState
+                              { nsSendEncKey    = sendEncKey
+                              , nsRecvEncKey    = recvEncKey
+                              , nsSendN         = 0
+                              , nsRecvN         = 0
+                              , nsHandshakeHash = h6
+                              })
 
 ------------------------------------------------------------------------
 -- Handshake: Responder
@@ -240,7 +276,7 @@ noiseHandshakeResponder rStaticSec rStaticPub transport = do
                           Nothing    -> pure Nothing
                           Just !ePub -> do
                             -- <- e: send ephemeral public, mix into hash
-                            -- M10.1.6: h5 is the final handshake hash; carried into
+                            -- M10.1.6: h5, then h6 with the tag of message 2, is the final hash; carried into
                             -- transport phase as channel-binding associated data.
                             let !h5 = mixHash h4 ePub
 
@@ -259,10 +295,13 @@ noiseHandshakeResponder rStaticSec rStaticPub transport = do
                                 case mDhSE of
                                   Nothing    -> pure Nothing
                                   Just !dhSE -> do
-                                    (!ck4, !_k4) <- hkdfCK ck3 dhSE
+                                    (!ck4, !k4) <- hkdfCK ck3 dhSE
 
-                                    -- Send message 2: ePub
-                                    sendFrame transport ePub
+                                    -- Send message 2: ePub || tag of the empty
+                                    -- payload under the key after se.
+                                    let !tag2 = encryptAndTag k4 h5 BS.empty
+                                        !h6 = mixHash h5 tag2
+                                    sendFrame transport (ePub <> tag2)
 
                                     -- Derive final send/recv keys (one per direction).
                                     -- Responder's send = initiator's recv and vice versa.
@@ -272,7 +311,7 @@ noiseHandshakeResponder rStaticSec rStaticPub transport = do
                                             , nsRecvEncKey    = iSendEncKey
                                             , nsSendN         = 0
                                             , nsRecvN         = 0
-                                            , nsHandshakeHash = h5
+                                            , nsHandshakeHash = h6
                                             }
                                     pure (Just (noiseState, iStaticPub))
 

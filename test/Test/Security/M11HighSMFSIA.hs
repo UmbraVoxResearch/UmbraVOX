@@ -795,7 +795,7 @@ testMT007LogMetadataLeakage = do
     ok5 <- assertEq "MT-007 'session_id' is redacted (prevents session correlation)"
                True ("session_id" `elem` redactedFieldKeys)
 
-    putStrLn "  INFO: MT-007 debug logging disabled by default; enabled via UMBRAVOX_DEBUG_LOG=1"
+    putStrLn "  INFO: MT-007 debug logging disabled by default; enabled with the debug_log option"
     pure (ok1 && ok2 && ok3 && ok4 && ok5)
 
 ------------------------------------------------------------------------

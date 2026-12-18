@@ -8,7 +8,7 @@ import Data.List (intercalate, isPrefixOf)
 import qualified Data.ByteString.Char8 as C8
 import System.Environment (getArgs)
 import System.Exit (ExitCode(..), exitWith)
-import System.IO (hSetBuffering, hSetEncoding, hFlush, hSetEcho, hPutStrLn, stdout, stdin, stderr, utf8, BufferMode(..))
+import System.IO (hSetBuffering, hSetEncoding, hFlush, hSetEcho, hPutStr, hPutStrLn, stdout, stdin, stderr, utf8, BufferMode(..))
 import System.Posix.Signals (installHandler, Handler(Catch))
 import Foreign.C.Types (CInt(..))
 import UmbraVox.App.RuntimeLog (logEvent, runtimeLoggingEnabled)
@@ -24,12 +24,13 @@ import UmbraVox.TUI.RuntimeNetwork
     (dhtBootstrapEntry, inboundPathOpen, startDHTParticipation, startListenerIfNeeded, startPresenceSync)
 import UmbraVox.TUI.RuntimeRelay (ensureRelayRuntime)
 import UmbraVox.TUI.StartupPrivacy (applyStartupPrivacy, startupEnvFromProcess)
-import UmbraVox.Runtime.RelayNode (parseRelayArgs, relayNodeUsage, runRelayNode)
+import UmbraVox.Runtime.RelayNode (parseRelayArgsWith, relayNodeUsage, runRelayNode)
+import UmbraVox.App.Options
 import UmbraVox.TUI.RuntimeSettings (restartMDNS)
 import UmbraVox.Tools.ReleaseBridge (bridgeCommandNames, runBridgeCommand)
 import UmbraVox.App.State (newCoreState)
 import UmbraVox.Runtime.Headless
-    ( initCoreRuntimeWith, initCoreRuntimeNoConfigWith )
+    ( initCoreRuntimeWith )
 import UmbraVox.App.Startup
     ( applyPersistenceAnswer
     , resolvePersistencePreference
@@ -42,37 +43,41 @@ import UmbraVox.App.SwapCheck (swapIsActive)
 -- CLI flag parsing
 ------------------------------------------------------------------------
 
--- | Parsed CLI flags for the UI mode.
+-- | Parsed CLI flags for the UI mode (the launch options, such as
+-- @--port@ or @--relays@, are 'UmbraVox.App.Options' switches).
 data UiFlags = UiFlags
-    { uiPort              :: Maybe Int
-    , uiMaxConnections    :: Maybe Int
+    { uiMaxConnections    :: Maybe Int
     , uiEphemeral         :: Bool        -- ^ --ephemeral: skip all disk writes
-    , uiNoConfig          :: Bool        -- ^ --no-config: ignore config file
-    , uiSkipConfigVerify  :: Bool        -- ^ --skip-config-verify: skip hash pin check
+    , uiNoConfig          :: Bool        -- ^ --no-config: ignore the configuration file
     , uiEnablePlugins     :: [String]    -- ^ --enable-plugin <name>: enable named plugins
     }
 
 defaultUiFlags :: UiFlags
-defaultUiFlags = UiFlags Nothing Nothing False False False []
+defaultUiFlags = UiFlags Nothing False False []
 
--- | Consume recognised flags from the front of the args list.
--- Stops as soon as it encounters an unrecognised token.
-parseUiFlags :: [String] -> UiFlags
-parseUiFlags = go defaultUiFlags
+-- | The UI flags and the option switches, in any order.  Anything else is
+-- refused (S2: unknown arguments were ignored in silence before).
+parseUiArgs :: [String] -> Either String (UiFlags, Options -> Options)
+parseUiArgs = go defaultUiFlags id
   where
-    go flags ("--port" : v : rest)
-        | Just n <- readMaybe v = go flags{ uiPort = Just n } rest
-    go flags ("--max-connections" : v : rest)
-        | Just n <- readMaybe v = go flags{ uiMaxConnections = Just n } rest
-    go flags ("--ephemeral" : rest) =
-        go flags{ uiEphemeral = True } rest
-    go flags ("--no-config" : rest) =
-        go flags{ uiNoConfig = True } rest
-    go flags ("--skip-config-verify" : rest) =
-        go flags{ uiSkipConfigVerify = True } rest
-    go flags ("--enable-plugin" : name : rest) =
-        go flags{ uiEnablePlugins = uiEnablePlugins flags ++ [name] } rest
-    go flags _ = flags
+    go flags sw args = case args of
+        [] -> Right (flags, sw)
+        ("--max-connections" : v : rest)
+            | Just n <- readMaybe v -> go flags{ uiMaxConnections = Just n } sw rest
+        ("--ephemeral" : rest) -> go flags{ uiEphemeral = True } sw rest
+        ("--no-config" : rest) -> go flags{ uiNoConfig = True } sw rest
+        ("--enable-plugin" : name : rest) ->
+            go flags{ uiEnablePlugins = uiEnablePlugins flags ++ [name] } sw rest
+        _ -> maybe (Left ("unknown or incomplete argument " ++ unwords (take 1 args)))
+                   (>>= \(set, rest) -> go flags (set . sw) rest)
+                   (parseSwitch args)
+
+uiUsage :: String
+uiUsage = unlines $
+    [ "usage: umbravox [--data DIR] [--config FILE] [--no-config] [--ephemeral] [--OPTION VALUE ...]"
+    , "       umbravox config init --role bootstrap|relay [--data DIR | --config FILE]"
+    , "Options (configuration file key = value, or --key-with-dashes on the command line):" ] ++
+    [ "  " ++ okName k ++ (if okFlag k then " (on/off)" else "") ++ ": " ++ okHelp k | k <- optionKeys ]
 
 readMaybe :: String -> Maybe Int
 readMaybe s = case reads s of
@@ -82,9 +87,6 @@ readMaybe s = case reads s of
 -- | Apply parsed CLI flags on top of an already-initialised 'AppConfig'.
 applyUiFlags :: UiFlags -> AppConfig -> IO ()
 applyUiFlags flags appCfg = do
-    case uiPort flags of
-        Just p -> writeIORef (cfgListenPort appCfg) p
-        Nothing -> pure ()
     when (uiEphemeral flags) $
         writeIORef (cfgEphemeral appCfg) True
     -- --enable-plugin: resolve dependencies and enable in runtime registry
@@ -119,21 +121,29 @@ main :: IO ()
 main = do
     args <- getArgs
     case args of
-        [] -> runUi defaultUiFlags
+        [] -> startUi []
+        ["--help"] -> putStr uiUsage
         -- UI mode with leading flags (e.g. umbravox --port 9000)
-        (a : _) | "--" `isPrefixOf` a ->
-            runUi (parseUiFlags args)
+        (a : _) | "--" `isPrefixOf` a -> startUi args
+        ("config" : rest) -> runConfigCommand rest
         -- T04 public relay mode: headless, never opens the identity store.
-        ("relay" : rest) -> case parseRelayArgs rest of
-            Left e -> do
-                hPutStrLn stderr e
-                hPutStrLn stderr relayNodeUsage
-                exitWith (ExitFailure 2)
-            Right relayCfg -> do
-                r <- runRelayNode relayCfg
-                case r of
-                    Left e -> hPutStrLn stderr e >> exitWith (ExitFailure 1)
-                    Right () -> pure ()
+        -- Its relay_* settings may come from the configuration file.
+        ("relay" : rest) -> do
+            let (fileArgs, relayArgs) = splitFileSwitches rest
+            set <- case parseSwitches fileArgs of
+                Right (f, []) -> pure f
+                _ -> hPutStrLn stderr relayNodeUsage >> exitWith (ExitFailure 2)
+            opts <- loadOrExit True set
+            case parseRelayArgsWith (relayDefaults opts) relayArgs of
+                Left e -> do
+                    hPutStrLn stderr e
+                    hPutStrLn stderr relayNodeUsage
+                    exitWith (ExitFailure 2)
+                Right relayCfg -> do
+                    r <- runRelayNode relayCfg
+                    case r of
+                        Left e -> hPutStrLn stderr e >> exitWith (ExitFailure 1)
+                        Right () -> pure ()
         ("build" : rest) ->
             exitWith =<< runBridgeCommand "build" rest
         ("test" : rest) ->
@@ -193,6 +203,67 @@ main = do
                 else "Try: " ++ intercalate ", " bridgeCommandNames
             exitWith (ExitFailure 64)
 
+-- | Parse the arguments, read the configuration file (unless
+-- --no-config) and start the UI; a bad argument or file stops here.
+startUi :: [String] -> IO ()
+startUi args = case parseUiArgs args of
+    Left e -> do
+        hPutStrLn stderr ("umbravox: " ++ e)
+        hPutStr stderr uiUsage
+        exitWith (ExitFailure 2)
+    Right (flags, switches) -> do
+        _ <- loadOrExit (not (uiNoConfig flags)) switches
+        runUi flags
+
+-- | 'loadOptions', kept for the run; an error stops the start (status 2).
+loadOrExit :: Bool -> (Options -> Options) -> IO Options
+loadOrExit readFileToo switches = do
+    r <- loadOptions readFileToo switches
+    case r of
+        Left e -> do
+            hPutStrLn stderr ("umbravox: configuration: " ++ e)
+            exitWith (ExitFailure 2)
+        Right opts -> setOptions opts >> pure opts
+
+-- | @--data DIR@ and @--config FILE@ out of an argument list, anywhere.
+splitFileSwitches :: [String] -> ([String], [String])
+splitFileSwitches = go [] []
+  where
+    go f o (k : v : rest) | k `elem` ["--data", "--config"] = go (f ++ [k, v]) o rest
+    go f o (a : rest) = go f (o ++ [a]) rest
+    go f o [] = (f, o)
+
+-- | The relay's defaults from the options (relay_port, relay_key_file,
+-- relay_host); its own switches override them.
+relayDefaults :: Options -> (Int, Maybe FilePath, String)
+relayDefaults o =
+    (maybe 7855 id (optRelayPort o), optRelayKeyFile o, maybe "<host>" id (optRelayHost o))
+
+-- | @umbravox config init --role bootstrap|relay [--data DIR | --config FILE]@:
+-- write a configuration file with everything off (owner decision S2),
+-- mode 0600, never over an existing file.
+runConfigCommand :: [String] -> IO ()
+runConfigCommand args = case args of
+    ("init" : rest) -> do
+        let (fileArgs, other) = splitFileSwitches rest
+        role <- case other of
+            ["--role", r] | Just role <- parseRole r -> pure role
+            _ -> usageExit
+        set <- case parseSwitches fileArgs of
+            Right (f, []) -> pure f
+            _ -> usageExit
+        path <- configPath (set noOptions)
+        r <- writeConfigInit path role
+        case r of
+            Left e -> hPutStrLn stderr ("umbravox: " ++ e) >> exitWith (ExitFailure 1)
+            Right () -> putStrLn ("wrote " ++ path ++ " (everything off; edit it, then start)")
+    _ -> usageExit
+  where
+    usageExit :: IO a
+    usageExit = do
+        hPutStrLn stderr "usage: umbravox config init --role bootstrap|relay [--data DIR | --config FILE]"
+        exitWith (ExitFailure 2)
+
 -- | Prompt for the identity-store passphrase with no echo (MVP-07).
 --
 -- Returns 'Nothing' when the terminal cannot provide a passphrase (EOF,
@@ -221,12 +292,8 @@ runUi flags = do
     -- Layer 1+2: defaults → config file (skipped when --no-config).
     -- Layer 3: CLI flags override config file values.
     -- The identity store passphrase is prompted with no echo; headless
-    -- deployments instead set UMBRAVOX_STORE_PASSPHRASE_FILE.
-    (cfg, identity) <-
-        if uiNoConfig flags
-            then initCoreRuntimeNoConfigWith Nothing (Just promptPassphrase)
-            else initCoreRuntimeWith Nothing (uiSkipConfigVerify flags)
-                    (Just promptPassphrase)
+    -- deployments instead set passphrase_file (configuration).
+    (cfg, identity) <- initCoreRuntimeWith Nothing (Just promptPassphrase)
     applyUiFlags flags cfg
     debugLogging <- runtimeLoggingEnabled cfg
     (initRows, initCols) <- getTermSize
@@ -296,13 +363,13 @@ runUi flags = do
     mdnsOn <- readIORef (cfgMDNSEnabled cfg)
     when (buildSupportsDiscovery && mdnsOn) (restartMDNS st)
     -- MVP-NET-DHT / MVP-NET-03: opt-in participation starts with the app
-    -- when the user enabled it (UMBRAVOX_DHT=1).  A DHT start failure is
+    -- when the user enabled it (the dht option).  A DHT start failure is
     -- reported and the preference cleared; it never blocks the session.
     -- The rendezvous presence timer is a no-op without a configured target.
     startUiDiscovery cfg st
     -- T04 relays (doc/recovery/LIVE-RELAY.md): parking at configured or
     -- contact-offered relays and our relay for contacts; a no-op unless
-    -- UMBRAVOX_RELAYS or UMBRAVOX_RELAY_FOR_CONTACTS is set.
+    -- relays or relay_for_contacts is set (or the store holds relays).
     ensureRelayRuntime st identity
     -- Ask user about persistence mode before attempting DB download
     putStrLn ""

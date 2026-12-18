@@ -65,7 +65,7 @@ details.
 
 - `App/` -- application configuration, startup, and runtime support:
   - `App.Config` -- `AppConfig` with plugin registry, storage handles, ephemeral mode.
-  - `App.ConfigFile` -- config file parsing (`~/.umbravox/config`) with SHA-256 hash pinning.
+  - `App.Options` -- launch options: the strict configuration file (`DATA/config` or `--config`) and command switches, never environment variables (S2, 2026-12-18; replaced `App.ConfigFile` and its hash pin).
   - `App.Startup` -- identity resolution, persistence preference, disk-write guards.
   - `App.SwapCheck` -- Linux swap detection for ephemeral mode warnings.
   - `App.RuntimeLog` -- redacted runtime logging (15 sensitive fields filtered).

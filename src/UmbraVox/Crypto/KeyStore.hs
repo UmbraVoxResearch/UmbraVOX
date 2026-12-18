@@ -27,8 +27,8 @@ module UmbraVox.Crypto.KeyStore
 
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
-import System.Directory (createDirectoryIfMissing, doesFileExist, getHomeDirectory)
-import System.Environment (lookupEnv)
+import System.Directory (createDirectoryIfMissing, doesFileExist)
+import UmbraVox.App.Options (currentOptions, dataDirectory)
 import System.FilePath ((</>), takeDirectory)
 import System.Posix.Files (ownerReadMode, ownerWriteMode, setFileMode, unionFileModes)
 
@@ -253,9 +253,7 @@ loadIdentityKeyWithPassphrase path passphrase = do
 
 defaultIdentityPath :: IO FilePath
 defaultIdentityPath = do
-    dataDir <- lookupEnv "UMBRAVOX_DATA" >>= \case
-        Just d  -> pure d
-        Nothing -> (</> ".umbravox") <$> getHomeDirectory
+    dataDir <- dataDirectory =<< currentOptions
     pure (dataDir </> "identity.key")
 
 encodeIdentityKey :: IdentityKey -> IO ByteString

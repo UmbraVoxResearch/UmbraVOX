@@ -221,7 +221,6 @@ library
       UmbraVox.Network.Listener
       -- App / Config
       UmbraVox.App.Config
-      UmbraVox.App.ConfigFile
       UmbraVox.App.Defaults
       UmbraVox.App.State
       UmbraVox.App.Types
@@ -257,6 +256,9 @@ library
       UmbraVox.Protocol.RouteToken
       UmbraVox.Protocol.WireFormat
       UmbraVox.Protocol.Handshake
+      UmbraVox.Protocol.Knock
+      UmbraVox.App.KnockKeys
+      UmbraVox.App.Options
       -- TUI
       UmbraVox.TUI.Types
       UmbraVox.TUI.Constants
@@ -668,6 +670,8 @@ test-suite umbravox-test
     Test.Protocol.MessageFormat
     Test.Protocol.WireFormat
     Test.Protocol.RouteToken
+    Test.Protocol.Knock
+    Test.App.Options
     Test.Crypto.PQXDH
     Test.Crypto.PQXDHEdge
     Test.Crypto.Random

@@ -19,6 +19,7 @@ import UmbraVox.App.Types (SessionInfo)
 import UmbraVox.Chat.Contacts (ContactList)
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey)
 import UmbraVox.Identity.Store (IdentityStore, StoredContact)
+import UmbraVox.Protocol.Knock (KnockState)
 import UmbraVox.Identity.Pin (InvEndpoint(..))
 import UmbraVox.Network.Rendezvous.Client (RendezvousTarget(..))
 import UmbraVox.Network.LiveRelay.Protocol (RelayEntry(..))
@@ -168,6 +169,9 @@ data AppConfig = AppConfig
     , cfgOffline             :: IORef Bool
       -- ^ Go offline (this run only): no listener, no dial, no relay, DHT
       -- and LAN paused; the switches keep their values.
+    , cfgKnock               :: KnockState
+      -- ^ Knock keys, replay cache and start minute of the version 3
+      -- handshake (owner decision 2026-12-18; HANDSHAKE-V3.md).
     , cfgDirectDials         :: IORef (Map ThreadId ())
       -- ^ Direct dials in flight, aborted when the stop becomes Penumbra
       -- or the user goes offline (security review 2026-12-17, H1).

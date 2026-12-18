@@ -14,6 +14,7 @@ import qualified Data.ByteString as BS
 import Test.Util
 import UmbraVox.Crypto.Ed25519 (ed25519Sign)
 import UmbraVox.Crypto.SecureBytes (toByteString)
+import UmbraVox.Crypto.Signal.PQXDH (pqKeySignedMessage)
 import UmbraVox.Crypto.Signal.PQXDH
     ( PQPreKeyBundle(..), pqxdhInitiate, pqxdhRespond, PQXDHResult(..) )
 import UmbraVox.Crypto.Signal.X3DH
@@ -62,7 +63,7 @@ testPQXDHAgreement = do
     -- Bob prekey bundle
     let MLKEMEncapKey ekPQBytes = ekPQ
     bobEdSec <- toByteString (ikEd25519Secret bobIK)
-    let pqSig = ed25519Sign bobEdSec ekPQBytes
+    let pqSig = ed25519Sign bobEdSec (pqKeySignedMessage (ikEd25519Public bobIK) ekPQBytes)
     let bundle = PQPreKeyBundle
             { pqpkbIdentityKey     = ikX25519Public bobIK
             , pqpkbSignedPreKey    = kpPublic spk
@@ -116,7 +117,7 @@ testInvalidSPKReturnsNothing = do
         (ekPQ, _) = mlkemKeyGen mlkemD mlkemZ
         MLKEMEncapKey ekPQBytes2 = ekPQ
     bobEdSec <- toByteString (ikEd25519Secret bobIK)
-    let pqSig2 = ed25519Sign bobEdSec ekPQBytes2
+    let pqSig2 = ed25519Sign bobEdSec (pqKeySignedMessage (ikEd25519Public bobIK) ekPQBytes2)
     let bundle = PQPreKeyBundle
             { pqpkbIdentityKey     = ikX25519Public bobIK
             , pqpkbSignedPreKey    = kpPublic spk
@@ -151,7 +152,7 @@ testPQXDHPQKeySigVerification = do
         (ekPQ, _) = mlkemKeyGen mlkemD mlkemZ
         MLKEMEncapKey ekPQBytes = ekPQ
     bobEdSec <- toByteString (ikEd25519Secret bobIK)
-    let validPQSig = ed25519Sign bobEdSec ekPQBytes
+    let validPQSig = ed25519Sign bobEdSec (pqKeySignedMessage (ikEd25519Public bobIK) ekPQBytes)
         zeroPQSig  = BS.replicate 64 0x00
     let mkBundle pqSig = PQPreKeyBundle
             { pqpkbIdentityKey     = ikX25519Public bobIK
@@ -210,7 +211,7 @@ mkDeterministicBundle mOPKPub = do
     let (ekPQ, _dkPQ) = mlkemKeyGen mlkemDSeed mlkemZSeed
         MLKEMEncapKey ekPQBytes = ekPQ
     bobEdSec <- toByteString (ikEd25519Secret bobIK)
-    let pqSig  = ed25519Sign bobEdSec ekPQBytes
+    let pqSig  = ed25519Sign bobEdSec (pqKeySignedMessage (ikEd25519Public bobIK) ekPQBytes)
         bundle = PQPreKeyBundle
             { pqpkbIdentityKey     = ikX25519Public bobIK
             , pqpkbSignedPreKey    = kpPublic spk

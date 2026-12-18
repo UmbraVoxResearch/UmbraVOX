@@ -37,10 +37,13 @@ import UmbraVox.Crypto.Signal.DoubleRatchet (RatchetError(..))
 import UmbraVox.Network.Transport.Loopback (newLoopbackPair)
 import UmbraVox.Network.TransportClass
     (TransportHandle(..), AnyTransport(..), anySend, anyRecv)
+import UmbraVox.Crypto.Random (randomBytes)
+import qualified UmbraVox.Crypto.Generated.FFI.X25519 as X25519FFI
 import UmbraVox.Protocol.CBOR (encodeMessage)
 import UmbraVox.Protocol.Encoding (putWord32BE, getWord32BE)
+import UmbraVox.Protocol.Knock (KnockMsg(..), currentMinute, encodeKnockMsg)
 import UmbraVox.TUI.Handshake
-    ( handshakeInitiator, handshakeResponder, genIdentity
+    ( handshakeInitiator, handshakeResponderOpen, genIdentity
     , deserializeBundle
     )
 
@@ -57,10 +60,12 @@ oversizedTimeoutMicros :: Int
 oversizedTimeoutMicros = 120 * 1000000
 
 -- | A handshake rejected its input with its own error: the user IOError of
--- 'fail' with a "PQXDH:" message.  Anything else is a crash or a bug.
+-- 'fail' with a "PQXDH:" or (version 3) "handshake:" message.  Anything
+-- else is a crash or a bug.
 isHandshakeRejection :: SomeException -> Bool
 isHandshakeRejection e = case fromException e :: Maybe IOException of
-    Just ioe -> isUserError ioe && "PQXDH:" `isPrefixOf` ioeGetErrorString ioe
+    Just ioe -> isUserError ioe
+        && any (`isPrefixOf` ioeGetErrorString ioe) ["PQXDH:", "handshake:"]
     Nothing  -> False
 
 -- | The verdict of a handshake run fed garbage: only its own rejection
@@ -156,28 +161,20 @@ testFuzzNoiseHandshakeMsg1 = do
         -- Fork responder
         resultVar <- newEmptyMVar
         _ <- forkIO $ do
-            r <- try (handshakeResponder atB bobIK (\_ -> pure True))
+            r <- try (handshakeResponderOpen atB bobIK (\_ -> pure True))
                     :: IO (Either SomeException ChatSession)
             putMVar resultVar r
-        -- Send garbage as "bundle" first (responder sends bundle, then reads initial msg)
-        -- Actually, responder sends bundle first. So we need to recv the bundle, then send garbage.
+        -- Version 3: the initiator speaks first.  Garbage as the first
+        -- message, then end of stream (a garbage message that happens to
+        -- parse gets a reply and then the end instead of an identity).
         let atA = AnyTransport a
-        -- Recv the bundle the responder sends
-        bundleResult <- timeout timeoutMicros $ do
-            lenBs <- anyRecv atA 4
-            let len = fromIntegral (getWord32BE lenBs)
-            anyRecv atA len
-        case bundleResult of
-            Nothing -> putStrLn "  FAIL: noise msg1: responder sent no bundle" >> pure False
-            Just _bundlePayload -> do
-                -- Now send garbage as "initial message"
-                let (garbageLen', g1) = nextWord32 g0
-                    garbageLen = fromIntegral (garbageLen' `mod` 501)
-                    (garbage, _) = nextBytes garbageLen g1
-                -- Length-prefix it like a real message
-                anySend atA (encodeMessage garbage)
-                r <- timeout timeoutMicros (takeMVar resultVar)
-                handshakeRejected "noise msg1 garbage" r
+            (garbageLen', g1) = nextWord32 g0
+            garbageLen = fromIntegral (garbageLen' `mod` 501)
+            (garbage, _) = nextBytes garbageLen g1
+        anySend atA (encodeMessage garbage)
+        anySend atA BS.empty
+        r <- timeout timeoutMicros (takeMVar resultVar)
+        handshakeRejected "noise msg1 garbage" r
 
 ------------------------------------------------------------------------
 -- 3. Fuzz PQXDH bundle with garbage
@@ -229,17 +226,26 @@ testFuzzInitialMsgAfterBundle = do
         -- Bob (responder) runs in a thread
         resultVar <- newEmptyMVar
         _ <- forkIO $ do
-            r <- try (handshakeResponder atB bobIK (\_ -> pure True))
+            r <- try (handshakeResponderOpen atB bobIK (\_ -> pure True))
                     :: IO (Either SomeException ChatSession)
             putMVar resultVar r
-        -- Alice side: recv real bundle from Bob
-        bundleResult <- timeout timeoutMicros $ do
-            lenBs <- anyRecv atA 4
-            let len = fromIntegral (getWord32BE lenBs)
-            anyRecv atA len
-        case bundleResult of
-            Nothing -> putStrLn "  FAIL: initial msg: responder sent no bundle" >> pure False
-            Just _ -> do
+        -- Alice side: a valid first message (random knock), then Bob's
+        -- encrypted reply.
+        eSec <- randomBytes 32
+        mEPub <- X25519FFI.x25519 eSec X25519FFI.x25519Basepoint
+        knock <- randomBytes 32
+        minute <- currentMinute
+        case mEPub of
+            Nothing -> putStrLn "  FAIL: initial msg: ephemeral key" >> pure False
+            Just ePub -> do
+              anySend atA (encodeMessage (encodeKnockMsg (KnockMsg minute ePub knock)))
+              bundleResult <- timeout timeoutMicros $ do
+                lenBs <- anyRecv atA 4
+                let len = fromIntegral (getWord32BE lenBs)
+                anyRecv atA len
+              case bundleResult of
+               Nothing -> putStrLn "  FAIL: initial msg: responder sent no reply" >> pure False
+               Just _ -> do
                 -- Send random garbage as "initial message" instead of real PQXDH output
                 let (garbageLen', g1) = nextWord32 g0
                     garbageLen = fromIntegral (garbageLen' `mod` 501)

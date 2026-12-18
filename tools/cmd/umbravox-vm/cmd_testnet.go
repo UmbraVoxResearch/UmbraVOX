@@ -103,10 +103,10 @@ var tnScenarios = map[string]tnScenario{
 		deadline: 20 * time.Minute,
 	},
 	// AT-13: an independent DHT on three routed networks, no rendezvous
-	// service. s1 is the bootstrap node (UMBRAVOX_DHT_BOOTSTRAP_NODE=1): its
+	// service. s1 is the bootstrap node (dht_bootstrap_node = on): its
 	// entry is the same after a restart (owner decision 2026-12-16, key in
 	// the identity store) and is published in the test DNS zone; u1 and u2
-	// find it there (UMBRAVOX_DHT_BOOTSTRAP_DNS), pair up, then u1 moves to
+	// find it there (dht_bootstrap_dns), pair up, then u1 moves to
 	// a new address and restarts (churn): u2 reaches it only through its
 	// DHT presence record, because the invitation's address is gone.
 	"dht": {
@@ -124,7 +124,7 @@ var tnScenarios = map[string]tnScenario{
 	},
 	// AT-07 (T04): b1 behind NAT B and c1 behind NAT C, no DHT. r1 on the
 	// routed LAN a is a public relay (`umbravox relay`). b1 and c1 use it
-	// (UMBRAVOX_RELAYS), pair through invitations, which name the relay
+	// (relays), pair through invitations, which name the relay
 	// (version 3), and b1 reaches c1 by fingerprint: c1's invitation
 	// address is behind NAT C, so only the relay carries the session. Then
 	// b1 restarts in Penumbra (was Private mode) and reaches c1 again, through the relay it
@@ -149,7 +149,7 @@ var tnScenarios = map[string]tnScenario{
 func tnNATClient(c testnet.Client) testnet.ClientOptions {
 	o := tnAppClient(c)
 	if c.Name == "r1" {
-		o.Args = []string{"relay", "--key-file", "/work/data/relay.key", "--host", tnClientAddr["r1"]}
+		o.Args = []string{"relay", "--data", "/work/data", "--key-file", "/work/data/relay.key", "--host", tnClientAddr["r1"]}
 		return o
 	}
 	o.StartApp = false
@@ -161,12 +161,12 @@ func tnNATClient(c testnet.Client) testnet.ClientOptions {
 // the scenario once the record exists.
 func tnDHTClient(c testnet.Client) testnet.ClientOptions {
 	o := tnAppClient(c)
-	o.Env["UMBRAVOX_DHT"] = "1"
+	o.Config["dht"] = "on"
 	if c.Name == "s1" {
-		o.Env["UMBRAVOX_DHT_BOOTSTRAP_NODE"] = "1"
+		o.Config["dht_bootstrap_node"] = "on"
 		return o
 	}
-	o.Env["UMBRAVOX_DHT_BOOTSTRAP_DNS"] = testnet.Zone
+	o.Config["dht_bootstrap_dns"] = testnet.Zone
 	o.StartApp = false
 	return o
 }
@@ -175,7 +175,8 @@ func tnDHTClient(c testnet.Client) testnet.ClientOptions {
 func tnAppClient(c testnet.Client) testnet.ClientOptions {
 	return testnet.ClientOptions{
 		Rows: tnRows, Cols: tnCols, StartApp: true,
-		Env: map[string]string{"UMBRAVOX_ADVERTISED_ENDPOINT": tnClientAddr[c.Name] + ":7853"},
+		Config: map[string]string{"advertised_endpoint": tnClientAddr[c.Name] + ":7853"},
+		Args:   []string{"--data", "/work/data"},
 	}
 }
 
@@ -698,7 +699,7 @@ func tnDHT(r *tnRun) {
 		"ip addr add " + newAddr + "/24 dev \"$i\"",
 		"ip addr del " + oldAddr + "/24 dev \"$i\"",
 		"ip route replace default via " + l + ".1",
-		"export UMBRAVOX_ADVERTISED_ENDPOINT=" + newAddr + ":7853",
+		"conf_set advertised_endpoint " + newAddr + ":7853",
 	}, "\n")
 	if !r.restartApp("u1", move) {
 		return
@@ -887,7 +888,7 @@ func tnNAT(r *tnRun) {
 			return
 		}
 	}
-	relays := "export UMBRAVOX_RELAYS=" + entry
+	relays := "conf_set relays '" + entry + "'"
 	for _, n := range []string{"b1", "c1"} {
 		if !r.expectCtl(r.clients[n], n+" starts the client with the relay", relays+"\napp_start", 0, 30*time.Second) {
 			return
@@ -910,9 +911,9 @@ func tnNAT(r *tnRun) {
 	if !r.relayChat("b1", "c1", fps["c1"], "fast") {
 		return
 	}
-	// Penumbra: b1 restarts with UMBRAVOX_REACH=penumbra; it may reach c1 only
+	// Penumbra: b1 restarts with reach = penumbra; it may reach c1 only
 	// through a relay it keeps for c1 (from c1's invitation or relay notice).
-	if !r.restartApp("b1", relays+"\nexport UMBRAVOX_REACH=penumbra") {
+	if !r.restartApp("b1", "conf_set reach penumbra") {
 		return
 	}
 	r.relayChat("b1", "c1", fps["c1"], "penumbra")

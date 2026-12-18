@@ -48,8 +48,7 @@ data PeerSource
   | SourceManual
   | SourceDHT          -- ^ discovered via Kademlia DHT (M24.3+)
   | SourceDNS          -- ^ discovered via DNS SRV/TXT records
-  | SourceEnvVar       -- ^ parsed from UMBRAVOX_PEERS env var
-  | SourceConfig       -- ^ loaded from ~/.umbravox/config peers key
+  | SourceConfig       -- ^ the peers option (configuration file or switch)
   deriving stock (Show, Eq, Ord)
 
 -- | Manages peer connections, scoring, and banning.

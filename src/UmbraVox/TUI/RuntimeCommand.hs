@@ -58,7 +58,7 @@ import UmbraVox.Identity.Pin
     , parseInvitationURI, shortFingerprint, toHex, verifyInvitation
     , deriveInvitationCapability, invitationURI, signInvitationWithRelays
     , InvRelay(..), invitationMaxRelays )
-import UmbraVox.Identity.Store (StoredContact(..), identityStoreIdentity)
+import UmbraVox.Identity.Store (IdentityStore, StoredContact(..), identityStoreIdentity)
 import UmbraVox.Network.LiveRelay.Protocol (RelayEntry(..))
 import UmbraVox.Protocol.Group
     ( GroupId(..), groupStateEpoch, groupStateGroupId, groupStateRoster
@@ -695,38 +695,40 @@ createInvitationFor st raw =
         Nothing -> setStatus st "Invalid contact fingerprint"
         Just fp -> do
             mStore <- readIORef (cfgIdentityStore (asConfig st))
-            case mStore of
-                Nothing -> setStatus st "Unlock the identity store first"
-                Just store -> do
-                    let ik = identityStoreIdentity store
-                    edSec <- toByteString (ikEd25519Secret ik)
-                    cap <- deriveInvitationCapability edSec fp
-                    advertised <- readIORef (cfgAdvertisedEndpoints (asConfig st))
-                    reach <- readIORef (cfgReachMode (asConfig st))
-                    -- Penumbra gives no address to anyone, an invitee included.
-                    let endpoints = if reach == Penumbra then [] else advertised
-                    name <- readIORef (cfgDisplayName (asConfig st))
-                    let mName = if null name then Nothing else Just name
-                    -- The relays we wait at, so the invitee can reach us
-                    -- there with no lookup (T04 item 5B; Penumbra needs it).
-                    -- Direct only parks at no relay, so it names none.
-                    path <- readIORef (cfgPathMode (asConfig st))
-                    relays <- if path == DirectOnly && reach /= Penumbra then pure []
-                        else map relayToInv . take invitationMaxRelays
-                            <$> readIORef (cfgRelayEntries (asConfig st))
-                    mInv <- signInvitationWithRelays edSec (ikX25519Public ik) mName endpoints cap relays
-                    case mInv >>= invitationURI of
-                        Nothing -> setStatus st "Invitation creation failed"
-                        Just uri -> do
-                            writeIORef (asInvitationURI st) uri
-                            writeIORef (asDialogMode st) (Just DlgInvitation)
-                            setStatus st (if reach == Penumbra
-                                then "Invitation created without your address (Penumbra); \
-                                     \share it through a separate channel"
-                                else if null endpoints
-                                then "Invitation created (no advertised endpoint configured); \
-                                     \share it through a separate channel"
-                                else "Invitation created; share it through a separate channel")
+            maybe (setStatus st "Unlock the identity store first") (createInvitationWith st fp) mStore
+
+createInvitationWith :: AppState -> Fingerprint -> IdentityStore -> IO ()
+createInvitationWith st fp store = do
+    let ik = identityStoreIdentity store
+    edSec <- toByteString (ikEd25519Secret ik)
+    cap <- deriveInvitationCapability edSec fp
+    advertised <- readIORef (cfgAdvertisedEndpoints (asConfig st))
+    reach <- readIORef (cfgReachMode (asConfig st))
+    -- Penumbra gives no address to anyone, an invitee included.
+    let endpoints = if reach == Penumbra then [] else advertised
+    name <- readIORef (cfgDisplayName (asConfig st))
+    let mName = if null name then Nothing else Just name
+    -- The relays we wait at, so the invitee can reach us there with no
+    -- lookup (T04 item 5B; Penumbra needs it).  Direct only parks at no
+    -- relay, so it names none.
+    path <- readIORef (cfgPathMode (asConfig st))
+    relays <- if path == DirectOnly && reach /= Penumbra then pure []
+        else map relayToInv . take invitationMaxRelays
+            <$> readIORef (cfgRelayEntries (asConfig st))
+    mInv <- signInvitationWithRelays edSec (ikX25519Public ik) mName endpoints cap relays
+    case mInv >>= invitationURI of
+        Nothing -> setStatus st "Invitation creation failed"
+        Just uri -> do
+            writeIORef (asInvitationURI st) uri
+            writeIORef (asDialogMode st) (Just DlgInvitation)
+            setStatus st (invitationCreatedStatus reach endpoints)
+
+invitationCreatedStatus :: ReachMode -> [a] -> String
+invitationCreatedStatus Penumbra _ =
+    "Invitation created without your address (Penumbra); share it through a separate channel"
+invitationCreatedStatus _ [] =
+    "Invitation created (no advertised endpoint configured); share it through a separate channel"
+invitationCreatedStatus _ _ = "Invitation created; share it through a separate channel"
 
 -- | Mark an existing contact verified after the user re-enters the full
 -- fingerprint they compared over a separate trusted channel.

@@ -26,12 +26,36 @@ Use fresh guest evidence; retain exit status and logs. If seed, VM or toolchain 
 
 The owner-approved MVP must provide an installed-client guide with first launch, identity creation/unlock (if durable mode selected), discoverability consent, find/add/invite, out-of-band full identity verification, authenticated chat and delivery indicators, reconnect, lock/exit and remove/reset contact. LAN and independent DHT discovery plus optional private rendezvous/live relay and protected durable identities are required. Ship documented self-hostable/project-opt-in service deployment with actual cross-network evidence and no mandatory project dependency. Group create/invite/verify/join/leave/remove/rekey and live delivery are required. Never treat discovered endpoints as verified contacts. No offline delivery, history or media in MVP. See the user journey and threat boundaries in recovery/USABLE-MVP.md. Install/update/uninstall and operator instructions become release requirements under MVP-10; do not invent commands for nonexistent runtime features.
 
+## Configuration file and switches (owner decision S2, 2026-12-18)
+
+UmbraVOX reads no environment variables. Its launch options come from a
+configuration file and from command switches; a switch wins over the file.
+
+- **Data directory:** `--data DIR`, default `~/.umbravox`. For development
+  keep it in the project: `umbravox --data .umbravox-data`.
+- **Configuration file:** `DATA/config`, or `--config FILE`. A missing
+  default file is fine (everything off); a missing file named by `--config`
+  stops the start. `--no-config` ignores the file.
+- **Format:** one `key = value` per line, `#` starts a comment, on/off
+  options take `on` or `off`, an empty value means unset. The file is read
+  strictly: an unknown key, a key given twice, a line that is not
+  `key = value` or a bad value stops the start (exit 2), and so does a file
+  that is not yours or that others can write. The old `config_hash_pin` key
+  is refused (it was kept in the file it checked, so it checked nothing).
+- **Switches:** every key is also a switch, with dashes: `debug_log` is
+  `--debug-log`; an on/off switch alone means on (`--dht`). `umbravox --help`
+  lists them. An unknown argument stops the start.
+- **A server's file:** `umbravox config init --role bootstrap` or
+  `--role relay` (with `--data DIR` or `--config FILE`) writes a file with
+  every option present and off, mode 0600, never over an existing one;
+  edit it, then start.
+
 ## Identity store passphrase (read before creating one)
 
 In the strict MVP profile the identity and contacts live in an encrypted
-store (`$UMBRAVOX_DATA/identity.store`, or `UMBRAVOX_IDENTITY_STORE`),
-unlocked by a passphrase typed with no echo or read from a mode-0600 file
-named by `UMBRAVOX_STORE_PASSPHRASE_FILE`.
+store (`DATA/identity.store`, or the `identity_store` option), unlocked by
+a passphrase typed with no echo or read from a mode-0600 file named by the
+`passphrase_file` option.
 
 **Known weakness (owner decision T15, 2026-12-15; threat model A02b):** the
 store key is one HKDF-SHA256 of the passphrase. There is no slow key
@@ -45,30 +69,32 @@ store's passphrase twice: if the two entries differ it asks again, and after
 three mismatches it creates nothing and stops. A passphrase file is read
 once, so check its content before the first launch.
 
-| Variable | Meaning |
+| Option (file key / switch) | Meaning |
 |----------|---------|
-| `UMBRAVOX_IDENTITY_STORE=path` | Store location (strict profile default: `$UMBRAVOX_DATA/identity.store`). |
-| `UMBRAVOX_STORE_PASSPHRASE_FILE=path` | Mode-0600 file with the passphrase, for headless use; never an environment variable. |
+| `identity_store = path` / `--identity-store` | Store location (strict profile default: `DATA/identity.store`). |
+| `passphrase_file = path` / `--passphrase-file` | Mode-0600 file with the passphrase, for headless use; never an environment variable. |
 
 ## Opt-in network participation (development builds, M40.50)
 
-Nothing below is enabled unless the user sets it; a bootstrap list is data,
-not a trust root, and no setting is remembered yet (the settings dialog is
-follow-up work).
+Nothing below is enabled unless the user sets it (configuration file or
+switch, above); a bootstrap list is data, not a trust root.
 
-| Variable | Meaning |
+| Option (file key; switch `--key-with-dashes`) | Meaning |
 |----------|---------|
-| `UMBRAVOX_DHT=1` | Start DHT participation (Noise IK node) with the app. The TUI discovery toggle starts/stops it at runtime. |
-| `UMBRAVOX_DHT_BOOTSTRAP=host:port#keyhex,…` | Bootstrap nodes seeded into the routing table. Untrusted until the handshake authenticates them. |
-| `UMBRAVOX_DHT_BOOTSTRAP_DNS=<domain>` | Also take bootstrap nodes from the TXT records of `_umbravox-dht.<domain>`, one `umbravox-dht=host:port#keyhex` entry per record (at most 16). Unset: nothing is queried. The record is not signed: the key in each entry stops impersonation of a listed node, but a spoofed DNS answer can point the node at other nodes, and the query tells your resolver you run UmbraVOX. A configured lookup that fails stops the DHT start. |
-| `UMBRAVOX_DHT_BOOTSTRAP_NODE=1` | Run this node as a bootstrap node for others: its DHT key is kept in the encrypted identity store (a separate random key, not derived from your identity), so its entry stays the same across restarts, and it prints and logs that entry (`host:port#keyhex`, host from the first advertised endpoint) for you to publish. Such a node is recognisable across restarts; without this variable a node makes a new DHT key at every start. Needs the identity store. |
-| `UMBRAVOX_ADVERTISED_ENDPOINT=host:port,…` | Reachable endpoints published in presence records and invitations. Nothing is advertised while unset. The chat listener opens only when something tells others where to reach you: an advertised endpoint, or LAN (mDNS) on; never in Penumbra. The status bar shows it (`IN ON` / `IN OFF`). |
-| `UMBRAVOX_RELAYS=host:port#keyhex,…` | Relays you use to stay reachable behind NAT: the client keeps a waiting connection there for each verified contact whose invitation you imported, and your encrypted presence tells those contacts to reach you through it. The relay sees your address and when you talk with whom, never the content; the key in the entry authenticates it. At most 4. None while unset. Also Settings > Discovery > 7, which keeps them in your encrypted identity store; the variable is for this run only. In Penumbra the last relay cannot be removed, and only relays you configured are joined, never one only a contact names. |
-| `umbravox relay --key-file PATH [--port N] [--host HOST]` | Public relay mode, for a server: relays for anyone who configured its entry, printed at start (`host:port#key`). Headless; it never opens your identity store, contacts or chats. Its key file is created mode 0600 and refused if others can read it. It carries strangers' traffic and sees their addresses and timing, never content. |
-| `UMBRAVOX_REACH=penumbra\|dusk\|twilight` | The privacy slider, strictest first. Penumbra: contacts through relays only; nothing published to or looked up in the DHT, no mDNS, no peer exchange, no direct connection in or out, invitations without your address; it needs a relay (`UMBRAVOX_RELAYS` or a stored one): `UMBRAVOX_REACH=penumbra` without one stops the start, and a stored Penumbra without one stays Penumbra and says so; your relay sees your address and whom you talk to, your contacts do not (they reach you only through relays you configured). Until the identity-hiding handshake (step 4), a relay also learns your identity key. Dusk (default): only your contacts can connect; direct paths first, then relays. Twilight: as Dusk, plus contact requests (not built yet: others are refused). Daylight (anyone) exists only in development builds. Nothing is asked at start; DHT and LAN (mDNS) stay off until you turn them on (Settings > Discovery > 6 and 1); changing the stop turns both off, and Penumbra refuses them. The stop and both switches are kept in your encrypted identity store; the status bar shows them (`DUSK · DHT OFF · LAN OFF · IN OFF`). Also the Privacy panel (F5, a click on the status bar, or Settings > Security > c): a stop by its number (Twilight is offered once contact requests exist), DHT (d), LAN (l), the path (p: direct first with relays as backup, or direct only; kept in the store) and Go offline (o: every session and the listener closed, nothing connects, for this run). A malformed `UMBRAVOX_RELAYS` entry also stops the start. |
-| `UMBRAVOX_RELAY_FOR_CONTACTS=<port>` | Relay for your verified contacts on this TCP port (only they may wait at it; anyone they gave the slot to can join them there). Offered to them in your encrypted presence with your first advertised host; it needs an advertised endpoint. It carries their traffic and sees their addresses, never content. Off while unset. Also Settings > Discovery > 8, for the session. |
-| `UMBRAVOX_RENDEZVOUS=host:port` | Opt-in private rendezvous service (self-hosted or project-operated). Not part of the first MVP profile (S2, 2026-12-15); returns in R3.1. |
-| `UMBRAVOX_RENDEZVOUS_NAMESPACE=name` | Record namespace expected from that service (default `rendezvous`). |
+| `port = N` | The chat listener's TCP port. |
+| `peers = host:port,…` | Peers connected to at start (Settings > Discovery > 4 turns the source off). Loopback addresses are refused unless `allow_loopback = on` (tests). |
+| `debug_log = on` | Write the runtime log (development builds; the strict build writes none). |
+| `dht = on` | Start DHT participation (Noise IK node) with the app. The TUI discovery toggle starts/stops it at runtime. |
+| `dht_bootstrap = host:port#keyhex,…` | Bootstrap nodes seeded into the routing table. Untrusted until the handshake authenticates them. |
+| `dht_bootstrap_dns = <domain>` | Also take bootstrap nodes from the TXT records of `_umbravox-dht.<domain>`, one `umbravox-dht=host:port#keyhex` entry per record (at most 16). Unset: nothing is queried. The record is not signed: the key in each entry stops impersonation of a listed node, but a spoofed DNS answer can point the node at other nodes, and the query tells your resolver you run UmbraVOX. A configured lookup that fails stops the DHT start. |
+| `dht_bootstrap_node = on` | Run this node as a bootstrap node for others: its DHT key is kept in the encrypted identity store (a separate random key, not derived from your identity), so its entry stays the same across restarts, and it prints and logs that entry (`host:port#keyhex`, host from the first advertised endpoint) for you to publish. Such a node is recognisable across restarts; without this option a node makes a new DHT key at every start. Needs the identity store. |
+| `advertised_endpoint = host:port,…` | Reachable endpoints published in presence records and invitations. Nothing is advertised while unset. The chat listener opens only when something tells others where to reach you: an advertised endpoint, or LAN (mDNS) on; never in Penumbra. The status bar shows it (`IN ON` / `IN OFF`). |
+| `relays = host:port#keyhex,…` | Relays you use to stay reachable behind NAT: the client keeps a waiting connection there for each verified contact whose invitation you imported, and your encrypted presence tells those contacts to reach you through it. The relay sees your address and when you talk with whom, never the content; the key in the entry authenticates it. At most 4. None while unset. Also Settings > Discovery > 7, which keeps them in your encrypted identity store; the option applies to each start that sets it and is not stored. In Penumbra the last relay cannot be removed, and only relays you configured are joined, never one only a contact names. |
+| `umbravox relay [--data DIR \| --config FILE] --key-file PATH [--port N] [--host HOST]` | Public relay mode, for a server: relays for anyone who configured its entry, printed at start (`host:port#key`). Headless; it never opens your identity store, contacts or chats. Its key file is created mode 0600 and refused if others can read it. It carries strangers' traffic and sees their addresses and timing, never content. `relay_key_file`, `relay_port` and `relay_host` in its configuration file give the same; the switches win. |
+| `reach = penumbra\|dusk\|twilight` | The privacy slider, strictest first. Penumbra: contacts through relays only; nothing published to or looked up in the DHT, no mDNS, no peer exchange, no direct connection in or out, invitations without your address; it needs a relay (`relays` or a stored one): `reach = penumbra` without one stops the start, and a stored Penumbra without one stays Penumbra and says so; your relay sees your address and whom you talk to, your contacts do not (they reach you only through relays you configured). Until the identity-hiding handshake (step 4), a relay also learns your identity key. Dusk (default): only your contacts can connect; direct paths first, then relays. Twilight: as Dusk, plus contact requests (not built yet: others are refused). Daylight (anyone) exists only in development builds. Nothing is asked at start; DHT and LAN (mDNS) stay off until you turn them on (Settings > Discovery > 5 and 1); changing the stop turns both off, and Penumbra refuses them. The stop and both switches are kept in your encrypted identity store; the status bar shows them (`DUSK · DHT OFF · LAN OFF · IN OFF`). Also the Privacy panel (F5, a click on the status bar, or Settings > Security > c): a stop by its number (Twilight is offered once contact requests exist), DHT (d), LAN (l), the path (p: direct first with relays as backup, or direct only; kept in the store) and Go offline (o: every session and the listener closed, nothing connects, for this run). A malformed `relays` entry also stops the start. The option applies to each start that sets it and is not stored. |
+| `relay_for_contacts = <port>` | Relay for your verified contacts on this TCP port (only they may wait at it; anyone they gave the slot to can join them there). Offered to them in your encrypted presence with your first advertised host; it needs an advertised endpoint. It carries their traffic and sees their addresses, never content. Off while unset. Also Settings > Discovery > 8, for the session. |
+| `rendezvous = host:port` | Opt-in private rendezvous service (self-hosted or project-operated). Not part of the first MVP profile (S2, 2026-12-15); returns in R3.1. |
+| `rendezvous_namespace = name` | Record namespace expected from that service (default `rendezvous`). |
 
 Presence is invitation-scoped: a contact can find you only after importing
 the invitation v2 you sent them (`umbravox://invite#…`), and you can find

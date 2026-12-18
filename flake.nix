@@ -119,7 +119,6 @@
           buildInputs = vmTools;
           shellHook = ''
             export UMBRAVOX_ROOT="$(pwd)"
-            export UMBRAVOX_DATA="$UMBRAVOX_ROOT/.umbravox-data"
             export PATH="$UMBRAVOX_ROOT/scripts:$PATH"
             echo "UmbraVOX VM shell ready (minimal). For full toolchain: nix develop .#full"
           '';
@@ -135,7 +134,6 @@
           KRML_HOME = karamelHome;
           shellHook = ''
             export UMBRAVOX_ROOT="$(pwd)"
-            export UMBRAVOX_DATA="$UMBRAVOX_ROOT/.umbravox-data"
             export PATH="$UMBRAVOX_ROOT/scripts:$PATH"
             echo "UmbraVOX full dev shell ready: use ./uv build/test/verify/release"
             ${pkgs.lib.optionalString (karamelHome != null) ''

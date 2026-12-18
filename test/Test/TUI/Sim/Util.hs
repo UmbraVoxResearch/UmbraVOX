@@ -5,6 +5,7 @@ module Test.TUI.Sim.Util
     ( mkTestState
     , mkTestConfig
     , addTestContact
+    , addTestContactAt
     , calcTestLayout
     , addTestSession
     , addTestSessionWithHistory
@@ -24,7 +25,7 @@ import Test.Util (getProjectTmpDir, strToBS)
 import UmbraVox.App.Startup (addPersistentContact, markPersistentContactVerified)
 import UmbraVox.Crypto.SecureBytes (fromByteString)
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
-import UmbraVox.Identity.Pin (identityFingerprint)
+import UmbraVox.Identity.Pin (InvEndpoint, identityFingerprint)
 import UmbraVox.Identity.Store (StoredContact(..), createIdentityStore)
 import Data.IORef (newIORef, readIORef, writeIORef)
 import Data.List (isInfixOf)
@@ -110,7 +111,12 @@ mkTestConfig = do
 -- (Dusk, the default, and Twilight until requests exist), so a test
 -- whose listener takes a session from a peer makes the peer a contact.
 addTestContact :: AppState -> IdentityKey -> IO Bool
-addTestContact st peer = do
+addTestContact st peer = addTestContactAt st peer []
+
+-- | 'addTestContact' with the contact's endpoints: a typed address that is
+-- one of them knocks as that contact (handshake version 3).
+addTestContactAt :: AppState -> IdentityKey -> [InvEndpoint] -> IO Bool
+addTestContactAt st peer endpoints = do
     let cfg = asConfig st
     mStore <- readIORef (cfgIdentityStore cfg)
     mOwn <- readIORef (cfgIdentity cfg)
@@ -141,7 +147,7 @@ addTestContact st peer = do
             let c = StoredContact
                     { scFingerprint = fp, scEd25519Public = ikEd25519Public peer
                     , scX25519Public = ikX25519Public peer, scName = Nothing
-                    , scVerified = False, scEndpoints = [], scCapability = BS.empty
+                    , scVerified = False, scEndpoints = endpoints, scCapability = BS.empty
                     , scRelays = [] }
             added <- addPersistentContact cfg c
             verified <- markPersistentContactVerified cfg fp True

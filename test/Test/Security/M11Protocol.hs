@@ -51,6 +51,7 @@ import UmbraVox.Crypto.Signal.DoubleRatchet
     , ratchetInitAlice, ratchetInitBob
     , ratchetEncrypt, ratchetDecrypt
     )
+import UmbraVox.Crypto.Signal.PQXDH (pqKeySignedMessage)
 import UmbraVox.Crypto.Signal.PQXDH
     ( PQPreKeyBundle(..), PQXDHResult(..)
     , pqxdhInitiate
@@ -363,7 +364,7 @@ testPL004PQDowngrade = do
 
     let MLKEMEncapKey bobPQEncapBytes = bobPQEncap
     bobEdSec' <- toByteString (ikEd25519Secret bobIK)
-    let bobPQSig = ed25519Sign bobEdSec' bobPQEncapBytes
+    let bobPQSig = ed25519Sign bobEdSec' (pqKeySignedMessage (ikEd25519Public bobIK) bobPQEncapBytes)
     let !legitBundle = PQPreKeyBundle
             { pqpkbIdentityKey     = ikX25519Public bobIK
             , pqpkbSignedPreKey    = kpPublic bobSPK
@@ -457,8 +458,9 @@ testPL005KCI = do
         let len = fromIntegral (getWord32BE lenBS) :: Int
         _msg1 <- anyRecv transportA len  -- captured but not used for se
 
-        -- Send a fake 32-byte msg2 (adversary cannot derive correct keys)
-        let fakePub = BS.replicate 32 0xEE
+        -- Send a fake msg2 of the right size (ephemeral key and tag); the
+        -- adversary cannot derive the key after se, so the tag is wrong.
+        let fakePub = BS.replicate 32 0xEE <> BS.replicate 16 0
             fakeLen = fromIntegral (BS.length fakePub) :: Word32
         anySend transportA (putWord32BE fakeLen <> fakePub)
 
@@ -466,8 +468,12 @@ testPL005KCI = do
     -- The trustCheck rejects any key that differs from the expected rStaticPub.
     let strictTrustCheck k = pure (k == rStaticPub)
 
-    _result <- noiseHandshakeInitiator iStaticSec iStaticPub rStaticPub
+    result1 <- noiseHandshakeInitiator iStaticSec iStaticPub rStaticPub
                    strictTrustCheck transportI
+    -- Since 2026-12-18 message 2 carries a tag under the key after se,
+    -- which the adversary cannot compute: the initiator refuses it.
+    ok1 <- assertEq "PL-005 KCI: initiator refuses a responder that cannot compute se"
+             True (isNothing result1)
 
     -- The initiator should succeed at the protocol level (it derives keys from
     -- the *known* rStaticPub), but the fake msg2 produces a different ck4.
@@ -499,8 +505,9 @@ testPL005KCI = do
     result2 <- noiseHandshakeInitiator iStaticSec iStaticPub rStaticPub
                    selfTrustCheck transportI2
 
-    assertEq "PL-005 KCI: initiator rejects fake responder (trust check fails)"
+    ok2 <- assertEq "PL-005 KCI: initiator rejects fake responder (trust check fails)"
              True (isNothing result2)
+    pure (ok1 && ok2)
 
 ------------------------------------------------------------------------
 -- PL-007: Double Ratchet message replay (same counter)
@@ -688,7 +695,7 @@ testPL010PQXDHPrekeyReuse = do
         pure (mlkemKeyGen d z)
     let MLKEMEncapKey bobPQEncapBytes2 = bobPQEncap
     bobEdSec2' <- toByteString (ikEd25519Secret bobIK)
-    let bobPQSig2 = ed25519Sign bobEdSec2' bobPQEncapBytes2
+    let bobPQSig2 = ed25519Sign bobEdSec2' (pqKeySignedMessage (ikEd25519Public bobIK) bobPQEncapBytes2)
 
     let !bundle = PQPreKeyBundle
             { pqpkbIdentityKey     = ikX25519Public bobIK
@@ -905,7 +912,7 @@ testPL022PQXDHSignatureBypass = do
         pure (mlkemKeyGen d z)
     let MLKEMEncapKey bobPQEncapBytes3 = bobPQEncap
     bobEdSec3' <- toByteString (ikEd25519Secret bobIK)
-    let validPQSig3 = ed25519Sign bobEdSec3' bobPQEncapBytes3
+    let validPQSig3 = ed25519Sign bobEdSec3' (pqKeySignedMessage (ikEd25519Public bobIK) bobPQEncapBytes3)
 
     let !bundleValidSig = PQPreKeyBundle
             { pqpkbIdentityKey     = ikX25519Public bobIK

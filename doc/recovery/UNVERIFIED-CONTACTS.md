@@ -423,7 +423,7 @@ The name Swing is retired, or kept as a development alias of Promiscuous.
 ### B. Discovery and the modes (proposal: modes no longer change discovery)
 
 The strict MVP build starts with mDNS off, PEX off and the DHT off
-(`UMBRAVOX_DHT=1` turns it on) (`App/Startup.hs`). Today a mode switch
+(`UMBRAVOX_DHT=1` turned it on; since S2, 2026-12-18, the `dht` option) (`App/Startup.hs`). Today a mode switch
 silently changes mDNS and PEX, and Chaste also turns storage off
 (`TUI/RuntimeSettings.hs` `applyConnectionModeSideEffects`).
 
@@ -468,7 +468,7 @@ and threat model, architecture.
     headless runtime, never by the TUI", which was wrong; the architecture
     reviewer corrected it, and it was checked in the code.)
 - Nothing saves the connection mode, Fast/Private, mDNS or PEX today.
-  Fast/Private comes from `UMBRAVOX_REACH` only. So there are no saved
+  Fast/Private came from `UMBRAVOX_REACH` only (now the `reach` option). So there are no saved
   modes to migrate.
 - mDNS and PEX have two records each: the flags `cfgMDNSEnabled` and
   `cfgPEXEnabled`, which the mode switch writes, and the set
@@ -528,7 +528,7 @@ and threat model, architecture.
 - Relays stay with Fast/Private, and storage stays its own setting.
 - Saved in the encrypted identity store (one preset byte and an override
   mask, next payload version). In the strict build, an unknown value or
-  Promiscuous refuses to start (exit 2, as `UMBRAVOX_REACH` does). The
+  Promiscuous refuses to start (exit 2, as a bad `reach` option does). The
   profile is applied before the listener starts.
 - One pure `effective` function plus a `reconcile old new` step that starts
   and stops workers from the difference. It replaces the per-mode side
@@ -723,7 +723,7 @@ Checked in the code:
      build.
 
   Nothing asks the user before discovery starts.
-- `UMBRAVOX_DHT=1` turns the DHT on from the environment at every start.
+- `UMBRAVOX_DHT=1` turned the DHT on from the environment at every start (since S2, 2026-12-18: the `dht` option of the configuration file or `--dht`).
   One DHT toggle starts the whole node: routing for others is not separate
   from looking up and publishing.
 

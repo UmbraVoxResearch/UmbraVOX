@@ -26,7 +26,7 @@ import UmbraVox.Crypto.Signal.DoubleRatchet
 import UmbraVox.Network.Transport.Loopback (newLoopbackPair)
 import UmbraVox.Network.TransportClass (AnyTransport(..), anyRecv, anySend)
 import UmbraVox.Protocol.CBOR (encodeMessage)
-import UmbraVox.Protocol.Handshake (genIdentity, handshakeInitiator, handshakeResponder)
+import UmbraVox.Protocol.Handshake (genIdentity, handshakeInitiator, handshakeResponderOpen)
 import UmbraVox.TUI.Actions.Session
     ( SendResult(..), addSessionFor, localSenderId, sendOrQueue )
 import UmbraVox.TUI.Handshake (getW32BE)
@@ -103,7 +103,7 @@ testResponderSendsAtOnce = do
     let ta = AnyTransport la
         tb = AnyTransport lb
     bobDone <- newEmptyMVar
-    _ <- forkIO (handshakeResponder tb bobIk (const (pure True)) >>= putMVar bobDone)
+    _ <- forkIO (handshakeResponderOpen tb bobIk (const (pure True)) >>= putMVar bobDone)
     mA <- timeout 20000000 (handshakeInitiator ta aliceIk)
     mB <- timeout 20000000 (takeMVar bobDone)
     case (mA, mB) of
@@ -133,7 +133,7 @@ testResponderQueues = do
     let ta = AnyTransport la
         tb = AnyTransport lb
     bobDone <- newEmptyMVar
-    _ <- forkIO (handshakeResponder tb bobIk (const (pure True)) >>= putMVar bobDone)
+    _ <- forkIO (handshakeResponderOpen tb bobIk (const (pure True)) >>= putMVar bobDone)
     mA <- timeout 20000000 (handshakeInitiator ta aliceIk)
     mB <- timeout 20000000 (takeMVar bobDone)
     case (mA, mB) of

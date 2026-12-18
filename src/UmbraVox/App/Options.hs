@@ -1,0 +1,297 @@
+-- SPDX-License-Identifier: Apache-2.0
+{-# LANGUAGE CPP #-}
+-- | Launch options: a configuration file and command-line switches, never
+-- environment variables (owner decision S2, amended 2026-12-18: "there
+-- should be no environment value only config and command switches").
+--
+-- The file is @key = value@ per line; @#@ starts a comment line.  It is
+-- read strictly: an unknown key, a malformed line, a bad value or a key
+-- given twice refuses the start (it fell back to defaults in silence
+-- before).  A file that is group- or world-writable or owned by another
+-- user is refused.  A switch overrides the file; @--key value@, or
+-- @--key@ alone for an on/off key.  @--data DIR@ and @--config FILE@ are
+-- switches only.
+--
+-- The options are read once at start and kept for the run ('setOptions');
+-- the modules that read environment variables before read them here.
+module UmbraVox.App.Options
+    ( Options(..)
+    , noOptions
+    , currentOptions
+    , setOptions
+    , OptionKey(..)
+    , optionKeys
+    , parseConfigText
+    , parseSwitches
+    , parseSwitch
+    , loadOptions
+    , configFileSafe
+    , ConfigRole(..)
+    , parseRole
+    , configInitText
+    , writeConfigInit
+    , dataDirectory
+    , configPath
+    ) where
+
+import Control.Exception (SomeException, try)
+import Data.Char (isDigit, isSpace, toLower)
+import Data.IORef (IORef, newIORef, readIORef, writeIORef)
+import Data.List (dropWhileEnd, isPrefixOf)
+import System.Directory (createDirectoryIfMissing, doesFileExist, getHomeDirectory)
+import System.FilePath ((</>), takeDirectory)
+import System.IO (IOMode(..), hPutStr, withFile)
+import System.IO.Unsafe (unsafePerformIO)
+#ifndef mingw32_HOST_OS
+import Data.Bits ((.&.), (.|.))
+import System.Posix.Files
+    ( fileMode, fileOwner, getFileStatus, groupWriteMode, otherWriteMode
+    , ownerReadMode, ownerWriteMode, setFileMode )
+import System.Posix.User (getEffectiveUserID)
+#endif
+
+-- | Every launch option; 'Nothing' is "not set" (the built-in default).
+data Options = Options
+    { optData               :: Maybe FilePath  -- ^ @--data@: the data directory
+    , optConfig             :: Maybe FilePath  -- ^ @--config@: the file (default DATA/config)
+    , optPort               :: Maybe Int
+    , optDebugLog           :: Maybe Bool
+    , optPeers              :: Maybe String
+    , optAllowLoopback      :: Maybe Bool
+    , optDHT                :: Maybe Bool
+    , optDHTBootstrap       :: Maybe String
+    , optDHTBootstrapDNS    :: Maybe String
+    , optDHTBootstrapNode   :: Maybe Bool
+    , optAdvertised         :: Maybe String
+    , optRendezvous         :: Maybe String
+    , optRendezvousNs       :: Maybe String
+    , optRelays             :: Maybe String
+    , optRelayForContacts   :: Maybe Int
+    , optReach              :: Maybe String
+    , optIdentityStore      :: Maybe FilePath
+    , optPassphraseFile     :: Maybe FilePath
+    , optRelayKeyFile       :: Maybe FilePath
+    , optRelayPort          :: Maybe Int
+    , optRelayHost          :: Maybe String
+    } deriving stock (Eq, Show)
+
+noOptions :: Options
+noOptions = Options Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing
+    Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing
+
+{-# NOINLINE optionsRef #-}
+optionsRef :: IORef Options
+optionsRef = unsafePerformIO (newIORef noOptions)
+
+-- | The options of this run ('noOptions' until 'setOptions').
+currentOptions :: IO Options
+currentOptions = readIORef optionsRef
+
+setOptions :: Options -> IO ()
+setOptions = writeIORef optionsRef
+
+-- | One key: its name in the file (the switch is @--@ and the name with
+-- dashes), whether it is on/off, and how a value sets it.
+data OptionKey = OptionKey
+    { okName  :: String
+    , okFlag  :: Bool
+    , okHelp  :: String
+    , okSet   :: String -> Either String (Options -> Options)
+    }
+
+optionKeys :: [OptionKey]
+optionKeys =
+    [ int "port" "listening port" (\v o -> o { optPort = v }) 1 65535
+    , flag "debug_log" "write the runtime log (development builds)" (\v o -> o { optDebugLog = v })
+    , str "peers" "host:port,... to connect to at start" (\v o -> o { optPeers = v })
+    , flag "allow_loopback" "accept loopback addresses in peers (tests)" (\v o -> o { optAllowLoopback = v })
+    , flag "dht" "take part in the DHT for this run" (\v o -> o { optDHT = v })
+    , str "dht_bootstrap" "host:port#key,... DHT bootstrap nodes" (\v o -> o { optDHTBootstrap = v })
+    , str "dht_bootstrap_dns" "DNS name of the bootstrap TXT records" (\v o -> o { optDHTBootstrapDNS = v })
+    , flag "dht_bootstrap_node" "run as a DHT bootstrap node" (\v o -> o { optDHTBootstrapNode = v })
+    , str "advertised_endpoint" "host:port,... published as our endpoints" (\v o -> o { optAdvertised = v })
+    , str "rendezvous" "host:port of a private rendezvous service" (\v o -> o { optRendezvous = v })
+    , str "rendezvous_namespace" "namespace at the rendezvous service" (\v o -> o { optRendezvousNs = v })
+    , str "relays" "host:port#key,... relays to park at" (\v o -> o { optRelays = v })
+    , int "relay_for_contacts" "port of our relay for contacts" (\v o -> o { optRelayForContacts = v }) 1 65535
+    , str "reach" "penumbra, dusk or twilight, for this run only" (\v o -> o { optReach = v })
+    , str "identity_store" "identity store file" (\v o -> o { optIdentityStore = v })
+    , str "passphrase_file" "file (0600) holding the store passphrase" (\v o -> o { optPassphraseFile = v })
+    , str "relay_key_file" "umbravox relay: the relay key file" (\v o -> o { optRelayKeyFile = v })
+    , int "relay_port" "umbravox relay: TCP port" (\v o -> o { optRelayPort = v }) 1 65535
+    , str "relay_host" "umbravox relay: host shown in the entry" (\v o -> o { optRelayHost = v })
+    ]
+  where
+    str n h set = OptionKey n False h $ \v ->
+        Right (set (if null v then Nothing else Just v))
+    flag n h set = OptionKey n True h $ \v -> case map toLower v of
+        x | x `elem` ["on", "1", "true", "yes"] -> Right (set (Just True))
+          | x `elem` ["off", "0", "false", "no"] -> Right (set (Just False))
+          | otherwise -> Left (n ++ ": on or off, not " ++ show v)
+    int :: String -> String -> (Maybe Int -> Options -> Options) -> Int -> Int -> OptionKey
+    int n h set lo hi = OptionKey n False h $ \v ->
+        let x = read v :: Int
+        in if null v then Right (set Nothing)
+        else if all isDigit v && length v <= 9 && x >= lo && x <= hi
+            then Right (set (Just x))
+            else Left (n ++ ": a number from " ++ show lo ++ " to " ++ show hi ++ ", not " ++ show v)
+
+lookupKey :: String -> Maybe OptionKey
+lookupKey n = case filter ((== n) . okName) optionKeys of
+    (k : _) -> Just k
+    [] -> Nothing
+
+-- | The settings of a configuration file, strictly: every line is blank,
+-- a comment or @key = value@ with a known key, each key at most once.
+parseConfigText :: String -> Either String (Options -> Options)
+parseConfigText text = go [] id (zip [1 :: Int ..] (lines text))
+  where
+    go _ acc [] = Right acc
+    go seen acc ((n, raw) : rest)
+        | null s || "#" `isPrefixOf` s = go seen acc rest
+        | otherwise = case break (== '=') s of
+            (_, []) -> Left (at n "not key = value")
+            (k0, _ : v0) -> do
+                let k = trim k0; v = trim v0
+                key <- maybe (Left (at n (unknown k))) Right (lookupKey k)
+                if k `elem` seen then Left (at n (k ++ " is given twice")) else do
+                    set <- either (Left . at n) Right (okSet key v)
+                    go (k : seen) (set . acc) rest
+      where s = trim raw
+    at n e = "line " ++ show n ++ ": " ++ e
+    unknown k
+        | k == "config_hash_pin" = "config_hash_pin is removed (it protected nothing): delete the line"
+        | otherwise = "unknown key " ++ show k
+
+-- | The switches at the front of the arguments; the first argument that
+-- is not an option switch ends them.  @Left@ for a missing or bad value.
+parseSwitches :: [String] -> Either String (Options -> Options, [String])
+parseSwitches = go id
+  where
+    go acc args = case parseSwitch args of
+        Nothing -> Right (acc, args)
+        Just (Left e) -> Left e
+        Just (Right (set, rest)) -> go (set . acc) rest
+
+-- | One option switch at the front of the arguments: 'Nothing' when the
+-- first argument is not one (another flag of the caller, or no switch).
+parseSwitch :: [String] -> Maybe (Either String (Options -> Options, [String]))
+parseSwitch args = case args of
+    ("--data" : d : rest) -> Just (Right (\o -> o { optData = Just d }, rest))
+    ("--config" : f : rest) -> Just (Right (\o -> o { optConfig = Just f }, rest))
+    [a] | a `elem` ["--data", "--config"] -> Just (Left (a ++ " needs a value"))
+    (a : rest) | "--" `isPrefixOf` a, Just key <- lookupKey (switchKey a) -> Just $
+        if okFlag key
+            then (\set -> (set, rest)) <$> okSet key "on"
+            else case rest of
+                (v : rest') -> (\set -> (set, rest')) <$> okSet key v
+                [] -> Left (a ++ " needs a value")
+    _ -> Nothing
+  where
+    switchKey = map (\c -> if c == '-' then '_' else c) . drop 2
+
+-- | The data directory: @--data@, else @~/.umbravox@.
+dataDirectory :: Options -> IO FilePath
+dataDirectory o = maybe ((</> ".umbravox") <$> getHomeDirectory) pure (optData o)
+
+-- | The configuration file: @--config@, else DATA/config.
+configPath :: Options -> IO FilePath
+configPath o = maybe ((</> "config") <$> dataDirectory o) pure (optConfig o)
+
+-- | The options of this start: the file (when it exists, or when
+-- @--config@ names it), then the switches over it.  @Left@ refuses the
+-- start.  The caller passes the switches it parsed with 'parseSwitches'.
+loadOptions :: Bool -> (Options -> Options) -> IO (Either String Options)
+loadOptions readFileToo switches = do
+    let fromSwitches = switches noOptions
+    path <- configPath fromSwitches
+    exists <- doesFileExist path
+    if not readFileToo || (not exists && optConfig fromSwitches == Nothing)
+        then pure (Right fromSwitches)
+        else if not exists
+            then pure (Left (path ++ ": no such configuration file"))
+            else do
+                safe <- configFileSafe path
+                case safe of
+                    Left e -> pure (Left e)
+                    Right () -> do
+                        r <- try (readFile path >>= \t -> length t `seq` pure t)
+                        pure $ case r of
+                            Left (e :: SomeException) -> Left (path ++ ": " ++ show e)
+                            Right text -> case parseConfigText text of
+                                Left e -> Left (path ++ ", " ++ e)
+                                Right fromFile -> Right (switches (fromFile noOptions))
+
+-- | Refuse a file that another user could change: group- or
+-- world-writable, or owned by another user.
+configFileSafe :: FilePath -> IO (Either String ())
+#ifndef mingw32_HOST_OS
+configFileSafe path = do
+    r <- try (getFileStatus path)
+    case r of
+        Left (e :: SomeException) -> pure (Left (path ++ ": " ++ show e))
+        Right st -> do
+            me <- getEffectiveUserID
+            let writable = fileMode st .&. (groupWriteMode .|. otherWriteMode)
+            pure $ if fileOwner st /= me
+                then Left (path ++ ": owned by another user; refused")
+                else if writable /= 0
+                    then Left (path ++ ": group- or world-writable; refused (chmod go-w)")
+                    else Right ()
+#else
+configFileSafe _ = pure (Right ())
+#endif
+
+-- | What @umbravox config init --role@ writes.
+data ConfigRole = RoleBootstrap | RoleRelay
+    deriving stock (Eq, Show)
+
+parseRole :: String -> Maybe ConfigRole
+parseRole r = case r of
+    "bootstrap" -> Just RoleBootstrap
+    "relay" -> Just RoleRelay
+    _ -> Nothing
+
+-- | A configuration file with everything off: the keys of the role first,
+-- each with its meaning, empty or off; then every other key, commented.
+configInitText :: ConfigRole -> String
+configInitText role = unlines $
+    [ "# UmbraVOX configuration (" ++ roleName ++ "), written by umbravox config init."
+    , "# Everything is off.  Set what this node needs; an unknown key or a bad"
+    , "# value refuses the start.  Keep this file writable by you only."
+    , "" ] ++ concatMap entry roleKeys ++
+    [ "", "# Other keys (unused by this role):" ] ++
+    [ "# " ++ okName k ++ " = " ++ off k | k <- optionKeys, okName k `notElem` roleKeys ]
+  where
+    roleName = case role of
+        RoleBootstrap -> "DHT bootstrap node"
+        RoleRelay -> "public relay"
+    roleKeys = case role of
+        RoleBootstrap -> ["dht", "dht_bootstrap_node", "advertised_endpoint", "port", "dht_bootstrap"]
+        RoleRelay -> ["relay_key_file", "relay_port", "relay_host"]
+    entry n = case lookupKey n of
+        Nothing -> []
+        Just k -> ["# " ++ okHelp k, okName k ++ " = " ++ off k, ""]
+    off k = if okFlag k then "off" else ""
+
+-- | Write 'configInitText' at @path@: never over an existing file; the
+-- file is made mode 0600 before anything is written to it.
+writeConfigInit :: FilePath -> ConfigRole -> IO (Either String ())
+writeConfigInit path role = do
+    exists <- doesFileExist path
+    if exists
+        then pure (Left (path ++ " exists; not overwritten"))
+        else do
+            r <- try $ do
+                createDirectoryIfMissing True (takeDirectory path)
+                withFile path WriteMode $ \_ -> pure ()
+#ifndef mingw32_HOST_OS
+                setFileMode path (ownerReadMode .|. ownerWriteMode)
+#endif
+                withFile path WriteMode $ \h -> hPutStr h (configInitText role)
+            pure $ case r of
+                Left (e :: SomeException) -> Left (path ++ ": " ++ show e)
+                Right () -> Right ()
+
+trim :: String -> String
+trim = dropWhileEnd isSpace . dropWhile isSpace

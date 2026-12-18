@@ -29,7 +29,7 @@ import Test.Harness
     , createClientPairWith, createNamedClientPairWith
     , handshakeClients, clientSend, clientRecv
     )
-import Test.TUI.Sim.Util (addTestContact, mkTestState)
+import Test.TUI.Sim.Util (addTestContact, addTestContactAt, mkTestState)
 import UmbraVox.App.Startup (addPersistentContact, markPersistentContactVerified)
 import UmbraVox.Crypto.SecureBytes (fromByteString)
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
@@ -122,6 +122,7 @@ testTUIBidirectionalRuntime = do
     writeIORef (cfgListenPort (asConfig alice)) 19406
     writeIORef (cfgListenPort (asConfig bob)) 19407
     requireContact alice bobIk
+    requireContactAt bob aliceIk 19406
     listenerTid <- forkIO (acceptLoopTUI alice aliceIk 19406)
     let cleanup = do
             cleanupSessions alice
@@ -168,6 +169,7 @@ testTUIUtf8Runtime = do
     writeIORef (cfgIdentity (asConfig bob)) (Just bobIk)
     writeIORef (cfgListenPort (asConfig alice)) 19416
     requireContact alice bobIk
+    requireContactAt bob aliceIk 19416
     listenerTid <- forkIO (acceptLoopTUI alice aliceIk 19416)
     let cleanup = do
             cleanupSessions alice
@@ -213,6 +215,7 @@ testTUIRuntimeLogging = do
     writeIORef (cfgIdentity (asConfig bob)) (Just bobIk)
     writeIORef (cfgListenPort (asConfig alice)) 19408
     requireContact alice bobIk
+    requireContactAt bob aliceIk 19408
     listenerTid <- forkIO (acceptLoopTUI alice aliceIk 19408)
     let cleanup = do
             cleanupSessions alice
@@ -283,6 +286,7 @@ testTUIRuntimeLoggingFallbackProgress = do
             writeIORef (cfgIdentity (asConfig bob)) (Just bobIk)
             writeIORef (cfgListenPort (asConfig alice)) alicePort
             requireContact alice bobIk
+            requireContactAt bob aliceIk alicePort
             listenerTid <- forkIO (acceptLoopTUI alice aliceIk alicePort)
             let cleanup = do
                     cleanupSessions alice
@@ -345,6 +349,7 @@ testTUIDisconnectMarksOffline = do
     writeIORef (cfgIdentity (asConfig bob)) (Just bobIk)
     writeIORef (cfgListenPort (asConfig alice)) 19409
     requireContact alice bobIk
+    requireContactAt bob aliceIk 19409
     listenerTid <- forkIO (acceptLoopTUI alice aliceIk 19409)
     let cleanup = do
             cleanupSessions alice
@@ -746,6 +751,13 @@ testTUIContactInvitationEndpoints = do
 -- | Make the connecting peer a contact of the listener: the inbound policy
 -- (Dusk, the default) accepts only identity-store contacts.  Fails the
 -- test by an exception if the contact cannot be added.
+-- | The dialer's side (handshake version 3): the listener is a contact at
+-- 127.0.0.1 and this port, so a typed address knocks as that contact.
+requireContactAt :: AppState -> IdentityKey -> Int -> IO ()
+requireContactAt dialer peer port = do
+    ok <- addTestContactAt dialer peer [InvEndpoint "127.0.0.1" (fromIntegral port)]
+    if ok then pure () else ioError (userError "requireContactAt: contact not added")
+
 requireContact :: AppState -> IdentityKey -> IO ()
 requireContact listener peer = do
     ok <- addTestContact listener peer
@@ -785,6 +797,7 @@ testSilentPeersReleased = do
     writeIORef (cfgIdentity (asConfig bob)) (Just bobIk)
     let port = 19418
     requireContact bob aliceIk
+    requireContactAt alice bobIk port
     listenerTid <- forkIO (acceptLoopTUI bob bobIk port)
     silentRef <- newIORef []
     let cleanup = do
@@ -813,7 +826,9 @@ testSilentPeersReleased = do
 -- | Finding T3 (2026-12-17) and the owner's slider decision: the default
 -- inbound policy is Dusk, contacts only.  An unknown key is refused in
 -- Dusk and in Twilight (no requests yet: fail closed, never accepted
--- automatically); the same peer connects once it is a contact.
+-- automatically); the same peer connects once it is a contact.  Since
+-- handshake version 3 the refusal comes at the first message: a knock
+-- that is not a contact's, before any key is sent.
 testUnknownPeerRefusedByDefault :: IO Bool
 testUnknownPeerRefusedByDefault = do
     alice <- mkTestState
@@ -823,6 +838,9 @@ testUnknownPeerRefusedByDefault = do
     writeIORef (cfgIdentity (asConfig alice)) (Just aliceIk)
     writeIORef (cfgIdentity (asConfig bob)) (Just bobIk)
     let port = 19419
+    -- Alice knows Bob (her knock is his contact's knock only once he adds
+    -- her); handshake version 3 refuses her before her key is seen.
+    requireContactAt alice bobIk port
     defaultMode <- readIORef (cfgReachMode (asConfig bob))
     listenerTid <- forkIO (acceptLoopTUI bob bobIk port)
     let cleanup = do
@@ -837,9 +855,9 @@ testUnknownPeerRefusedByDefault = do
             feedPrompt alice ("127.0.0.1:" ++ show port)
         refusedOnce = do
             attempt
-            st <- waitForStatusLine bob "unknown key" 5000
+            st <- waitForStatusLine bob "without a contact's knock" 5000
             n <- Map.size <$> readIORef (cfgSessions (asConfig bob))
-            pure ("unknown key" `isInfixOf` st, n)
+            pure ("without a contact's knock" `isInfixOf` st, n)
     (`finally` cleanup) $ do
         threadDelay 100000
         chaste <- refusedOnce

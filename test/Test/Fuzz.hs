@@ -31,6 +31,7 @@ import UmbraVox.Crypto.Signal.DoubleRatchet
 import UmbraVox.Crypto.Signal.X3DH
     (generateKeyPair, generateIdentityKey, signPreKey,
      KeyPair(..), IdentityKey(..))
+import UmbraVox.Crypto.Signal.PQXDH (pqKeySignedMessage)
 import UmbraVox.Crypto.Signal.PQXDH
     (PQPreKeyBundle(..), PQXDHResult(..),
      pqxdhInitiate, pqxdhRespond)
@@ -345,7 +346,7 @@ fuzzPQXDH = checkPropertyIO "PQXDH: initiate/respond derive same secret" iterati
         bobEdSec' <- toByteString (ikEd25519Secret bobIK)
         spkSec'   <- toByteString (kpSecret spk)
         opkSec'   <- toByteString (kpSecret opk)
-        let pqSig   = ed25519Sign bobEdSec' ekBytes
+        let pqSig   = ed25519Sign bobEdSec' (pqKeySignedMessage (ikEd25519Public bobIK) ekBytes)
             bundle = PQPreKeyBundle
                 { pqpkbIdentityKey     = ikX25519Public bobIK
                 , pqpkbSignedPreKey    = kpPublic spk

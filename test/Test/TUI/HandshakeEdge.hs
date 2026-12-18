@@ -1,7 +1,8 @@
 -- SPDX-License-Identifier: Apache-2.0
 -- | Failure-path / edge-case tests for the PQXDH handshake.
 -- Exercises deserializeBundle with malformed input, transport-level faults,
--- concurrency isolation, and the recvBundle length-prefix parser.
+-- concurrency isolation, the reply length limit and (handshake version 3,
+-- doc/recovery/HANDSHAKE-V3.md) a full man in the middle on both legs.
 module Test.TUI.HandshakeEdge (runTests) where
 
 import Control.Concurrent (forkIO)
@@ -17,19 +18,22 @@ import System.Timeout (timeout)
 import Test.Util (PRNG, assertEq, mkPRNG, nextBytes, nextWord32)
 import UmbraVox.Chat.Session (ChatSession)
 import UmbraVox.Crypto.MLKEM (MLKEMEncapKey(..))
-import UmbraVox.Crypto.Signal.PQXDH (PQPreKeyBundle(..))
-import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..), KeyPair(..), generateIdentityKey)
+import UmbraVox.Crypto.Signal.PQXDH (PQPreKeyBundle(..), pqKeySignedMessage)
+import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..), KeyPair(..), generateIdentityKey, spkSignedMessage)
 import UmbraVox.Identity.Pin (identityFingerprint)
 import UmbraVox.Network.Transport.Loopback (newLoopbackPair)
 import UmbraVox.Network.TransportClass (AnyTransport(..), anyClose, anySend, anyRecv)
 import UmbraVox.Protocol.CBOR (encodeMessage)
 import UmbraVox.Crypto.SecureBytes (toByteString)
 import qualified UmbraVox.Crypto.Generated.FFI.Ed25519Extended as Ed25519FFI
-import UmbraVox.Protocol.Handshake (bundleVersion)
+import qualified UmbraVox.Crypto.Generated.FFI.SHA256 as SHA256FFI
+import qualified UmbraVox.Crypto.Generated.FFI.X25519 as X25519FFI
+import UmbraVox.Crypto.Random (randomBytes)
+import UmbraVox.Protocol.Handshake (aeadOpen, aeadSeal, bundleVersion, hs3Keys)
 import UmbraVox.TUI.Handshake
-    ( serializeBundle, deserializeBundle, recvBundle, putW32BE
+    ( serializeBundle, deserializeBundle, putW32BE
     , genIdentity, genSignedPreKey, genPQPreKey
-    , handshakeInitiator, handshakeInitiatorPinned, handshakeResponder )
+    , handshakeInitiator, handshakeInitiatorPinned, handshakeResponderOpen )
 
 runTests :: IO Bool
 runTests = do
@@ -122,8 +126,8 @@ testResponderSendsGarbage = do
     r <- withTimeout (try (handshakeInitiator tA aliceIK) :: IO (Either SomeException ChatSession))
     case r of
         Nothing        -> putStrLn "  FAIL: initiator hung on garbage bundle" >> pure False
-        Just (Left e)  -> expectHandshakeError "initiator rejects garbage bundle"
-                              "PQXDH: malformed prekey bundle" e
+        Just (Left e)  -> expectHandshakeError "initiator rejects a garbage reply"
+                              "handshake: the responder's reply does not decrypt" e
         Just (Right _) -> putStrLn "  FAIL: initiator should have failed on garbage bundle" >> pure False
 
 ------------------------------------------------------------------------
@@ -141,15 +145,10 @@ testInitiatorSendsGarbage = do
     -- Run the responder in a thread
     done <- newEmptyMVar
     _ <- forkIO $ do
-        r <- try (handshakeResponder tB bobIK (\_ -> pure True)) :: IO (Either SomeException ChatSession)
+        r <- try (handshakeResponderOpen tB bobIK (\_ -> pure True)) :: IO (Either SomeException ChatSession)
         putMVar done r
 
-    -- Consume the bundle that responder sends (4-byte length prefix + payload)
-    lenBs <- anyRecv tA 4
-    let len = fromIntegral (getW32BELocal lenBs) :: Int
-    _ <- anyRecv tA len
-
-    -- Send garbage as the "initial message" (length-prefixed)
+    -- Version 3: the initiator speaks first; garbage as the first message.
     let garbageMsg = BS.replicate 10 0xDE
     anySend tA (encodeMessage garbageMsg)
 
@@ -157,7 +156,7 @@ testInitiatorSendsGarbage = do
     case r of
         Nothing        -> putStrLn "  FAIL: responder timed out on garbage init msg" >> pure False
         Just (Left e)  -> expectHandshakeError "responder rejects garbage init msg"
-                              "PQXDH: initial message too short for header" e
+                              "handshake: malformed first message" e
         Just (Right _) -> putStrLn "  FAIL: responder should have failed on garbage init msg" >> pure False
 
 ------------------------------------------------------------------------
@@ -173,16 +172,20 @@ testTransportClosedAfterBundle = do
     bobIK <- genIdentity
     (spk, spkSig) <- genSignedPreKey bobIK
     (pqEK, _pqDK) <- genPQPreKey
-
-    -- Send a valid bundle from Bob's side
     bundleBS <- serializeBundle bobIK (kpPublic spk) spkSig pqEK Nothing
-    anySend tB (encodeMessage bundleBS)
 
-    -- Signal EOF by sending empty bytestring (loopback treats this as EOF)
-    anySend tB BS.empty
+    -- Bob's side by hand: a valid encrypted reply to Alice's first message,
+    -- then end of stream.
+    _ <- forkIO $ do
+        msg1 <- frameOf tB
+        eSec <- randomBytes 32
+        Just ePub <- X25519FFI.x25519 eSec X25519FFI.x25519Basepoint
+        Just ee <- X25519FFI.x25519 eSec (BS.take 32 (BS.drop 5 msg1))
+        (h1, k2, _k3) <- hs3Keys msg1 ee
+        anySend tB (encodeMessage (ePub <> aeadSeal k2 h1 bundleBS))
+        anySend tB BS.empty
 
     aliceIK <- genIdentity
-    -- Alice tries the handshake; it should fail (bad signature or transport EOF)
     r <- withTimeout (try (handshakeInitiator tA aliceIK) :: IO (Either SomeException ChatSession))
     case r of
         Nothing        -> putStrLn "  FAIL: initiator hung after transport closed" >> pure False
@@ -259,7 +262,7 @@ propDeserializeRandomNeverCrashes = go 0 (mkPRNG 12345)
                 Right _ -> go (i + 1) g2
 
 ------------------------------------------------------------------------
--- 9. recvBundle with length prefix claiming 1MB but only 10 bytes ->
+-- 9. A reply length prefix claiming 1MB but only 10 bytes ->
 --    error not hang
 ------------------------------------------------------------------------
 
@@ -269,19 +272,18 @@ testRecvBundleHugeLengthPrefix = do
     let tA = AnyTransport a
         tB = AnyTransport b
 
-    -- Send a length prefix claiming 1MB
+    -- The reply claims 1 MiB and carries 10 bytes, then end of stream.
     anySend tB (putW32BE (1024 * 1024))
-    -- Send only 10 bytes of actual data then EOF
     anySend tB (BS.replicate 10 0x42)
     anySend tB BS.empty
 
-    -- recvBundle should either error or return short (we give it 2 seconds)
-    r <- timeout 2000000 (try (recvBundle tA) :: IO (Either SomeException PQPreKeyBundle))
+    aliceIK <- genIdentity
+    r <- timeout 2000000 (try (handshakeInitiator tA aliceIK) :: IO (Either SomeException ChatSession))
     case r of
-        Nothing        -> putStrLn "  FAIL: recvBundle hung on huge length prefix (2s timeout)" >> pure False
-        Just (Left e)  -> expectHandshakeError "recvBundle refuses a 1 MiB length prefix"
-                              "PQXDH: bundle size 1048576 exceeds limit 2048" e
-        Just (Right _) -> putStrLn "  FAIL: recvBundle should not succeed with 10 bytes for 1MB" >> pure False
+        Nothing        -> putStrLn "  FAIL: initiator hung on a huge length prefix (2s timeout)" >> pure False
+        Just (Left e)  -> expectHandshakeError "the initiator refuses a 1 MiB reply length"
+                              "handshake: the responder's reply exceeds 2096 bytes" e
+        Just (Right _) -> putStrLn "  FAIL: initiator should not succeed with 10 bytes for 1MB" >> pure False
 
 ------------------------------------------------------------------------
 -- 10. Two simultaneous handshakes on separate loopback pairs
@@ -309,7 +311,7 @@ testTwoSimultaneousHandshakes = do
 
     -- Handshake 1
     _ <- forkIO $ do
-        r <- try (handshakeResponder tB1 bobIK1 (\_ -> pure True)) :: IO (Either SomeException ChatSession)
+        r <- try (handshakeResponderOpen tB1 bobIK1 (\_ -> pure True)) :: IO (Either SomeException ChatSession)
         putMVar done1R r
     _ <- forkIO $ do
         r <- try (handshakeInitiator tA1 aliceIK1) :: IO (Either SomeException ChatSession)
@@ -317,7 +319,7 @@ testTwoSimultaneousHandshakes = do
 
     -- Handshake 2
     _ <- forkIO $ do
-        r <- try (handshakeResponder tB2 bobIK2 (\_ -> pure True)) :: IO (Either SomeException ChatSession)
+        r <- try (handshakeResponderOpen tB2 bobIK2 (\_ -> pure True)) :: IO (Either SomeException ChatSession)
         putMVar done2R r
     _ <- forkIO $ do
         r <- try (handshakeInitiator tA2 aliceIK2) :: IO (Either SomeException ChatSession)
@@ -360,7 +362,7 @@ testInitiatorPinMismatchAborts = do
             let tA1 = AnyTransport a1
                 tB1 = AnyTransport b1
             _ <- forkIO $ do
-                _ <- try (handshakeResponder tB1 bobIK (\_ -> pure True))
+                _ <- try (handshakeResponderOpen tB1 bobIK (\_ -> pure True))
                         :: IO (Either SomeException ChatSession)
                 pure ()
             rNeg <- withTimeout (try (handshakeInitiatorPinned tA1 aliceIK (Just malFp))
@@ -381,7 +383,7 @@ testInitiatorPinMismatchAborts = do
                 tB2 = AnyTransport b2
             doneR <- newEmptyMVar
             _ <- forkIO $ do
-                r <- try (handshakeResponder tB2 bobIK (\_ -> pure True))
+                r <- try (handshakeResponderOpen tB2 bobIK (\_ -> pure True))
                         :: IO (Either SomeException ChatSession)
                 putMVar doneR r
             rPos <- withTimeout $ do
@@ -419,11 +421,13 @@ isPinMismatch e = case fromException e of
         "does not match the pinned contact" `isInfixOf` ioeGetErrorString ioErr
     _ -> False
 
--- | Owner decision 2026-12-17 (handshake identity binding, finding P1): a
--- relay that swaps the responder's Ed25519 key for its own and signs the
--- prekeys again must not complete the handshake.  The bundle is consistent
--- (every signature verifies under the swapped key), so only the transcript
--- binding catches it: both sides must fail key confirmation.
+-- | Owner decision 2026-12-17 (handshake identity binding, finding P1),
+-- version 3: Mallory sits on both legs.  She answers Alice with her own
+-- ephemeral key and Bob's bundle with her Ed25519 key in it (prekeys signed
+-- again with it), talks to Bob with another ephemeral key, and carries
+-- Alice's identity message across, decrypted and encrypted again.  Every
+-- message she sends is well formed, so only the transcript binding catches
+-- her: both sides must fail key confirmation.
 testEd25519SwapDetected :: IO Bool
 testEd25519SwapDetected = do
     aliceIK   <- genIdentity
@@ -433,57 +437,79 @@ testEd25519SwapDetected = do
     (mB, b) <- newLoopbackPair "swap-bob"
     let tA = AnyTransport a; tMA = AnyTransport mA
         tMB = AnyTransport mB; tB = AnyTransport b
-        frame src = do
-            lenBs <- anyRecv src 4
-            payload <- anyRecv src (fromIntegral (getW32BELocal lenBs))
-            pure payload
         relay src dst = do
-            r <- try (frame src) :: IO (Either SomeException BS.ByteString)
+            r <- try (frameOf src) :: IO (Either SomeException BS.ByteString)
             case r of
                 Right p | not (BS.null p) -> anySend dst (encodeMessage p) >> relay src dst
                 _ -> anyClose dst
+        ephemeral = do
+            sec <- randomBytes 32
+            Just pub <- X25519FFI.x25519 sec X25519FFI.x25519Basepoint
+            pure (sec, pub)
     doneB <- newEmptyMVar
     _ <- forkIO $ do
-        r <- try (handshakeResponder tB bobIK (\_ -> pure True))
+        r <- try (handshakeResponderOpen tB bobIK (\_ -> pure True))
                 :: IO (Either SomeException ChatSession)
         anyClose tB
         putMVar doneB r
-    -- Mallory: take Bob's bundle, put her Ed25519 key in it, sign the
-    -- prekeys again with it, pass it on; relay everything else unchanged.
     _ <- forkIO $ do
-        bundleBS <- frame tMB
-        case deserializeBundle bundleBS of
+        msg1A <- frameOf tMA
+        (mSec1, mPub1) <- ephemeral
+        knock <- randomBytes 32
+        let msg1M = BS.take 5 msg1A <> mPub1 <> knock
+        anySend tMB (encodeMessage msg1M)
+        msg2B <- frameOf tMB
+        Just eeMB <- X25519FFI.x25519 mSec1 (BS.take 32 msg2B)
+        (h1MB, k2MB, k3MB) <- hs3Keys msg1M eeMB
+        case aeadOpen k2MB h1MB (BS.drop 32 msg2B) >>= deserializeBundle of
             Nothing -> anyClose tMA
             Just bundle -> do
                 edSec <- toByteString (ikEd25519Secret malloryIK)
                 let malEd = ikEd25519Public malloryIK
                     MLKEMEncapKey pqpk = pqpkbPQPreKey bundle
-                spkSig <- Ed25519FFI.ed25519Sign edSec (malEd <> pqpkbSignedPreKey bundle)
-                pqSig <- Ed25519FFI.ed25519Sign edSec pqpk
+                spkSig <- Ed25519FFI.ed25519Sign edSec (spkSignedMessage malEd (pqpkbSignedPreKey bundle))
+                pqSig <- Ed25519FFI.ed25519Sign edSec (pqKeySignedMessage malEd pqpk)
                 let swapped = BS.concat
                         [ BS.singleton bundleVersion
                         , pqpkbIdentityKey bundle, malEd
                         , pqpkbSignedPreKey bundle, spkSig
                         , putW32BE (fromIntegral (BS.length pqpk)), pqpk
                         , pqSig, BS.singleton 0x00 ]
-                anySend tMA (encodeMessage swapped)
-                _ <- forkIO (relay tMB tMA)
-                relay tMA tMB
+                (mSec2, mPub2) <- ephemeral
+                Just eeAM <- X25519FFI.x25519 mSec2 (BS.take 32 (BS.drop 5 msg1A))
+                (h1AM, k2AM, k3AM) <- hs3Keys msg1A eeAM
+                let msg2M = mPub2 <> aeadSeal k2AM h1AM swapped
+                anySend tMA (encodeMessage msg2M)
+                h2AM <- SHA256FFI.sha256 (h1AM <> msg2M)
+                h2MB <- SHA256FFI.sha256 (h1MB <> msg2B)
+                enc3 <- frameOf tMA
+                case aeadOpen k3AM h2AM enc3 of
+                    Nothing -> anyClose tMB
+                    Just payload3 -> do
+                        anySend tMB (encodeMessage (aeadSeal k3MB h2MB payload3))
+                        _ <- forkIO (relay tMB tMA)
+                        relay tMA tMB
     rAlice <- withTimeout (try (handshakeInitiator tA aliceIK)
                 :: IO (Either SomeException ChatSession))
     anyClose tA
     anyClose tMB
     rBob <- withTimeout (takeMVar doneB)
     -- Bob checks Alice's confirmation first and refuses; Alice then gets no
-    -- confirmation and fails too (before the fix both completed).
+    -- confirmation and fails too.
     let bobRefused = case rBob of
             Just (Left e) -> "key confirmation failed" `isInfixOf` show e
             _ -> False
         aliceFailed = case rAlice of
             Just (Left _) -> True
             _ -> False
-    assertEq "a swapped responder Ed25519 key fails the handshake on both sides"
+    assertEq "a man in the middle with a swapped Ed25519 key fails on both sides"
         (True, True) (bobRefused, aliceFailed)
+
+-- | One length-prefixed frame.
+frameOf :: AnyTransport -> IO BS.ByteString
+frameOf src = do
+    lenBs <- anyRecv src 4
+    anyRecv src (fromIntegral (getW32BELocal lenBs))
 
 ------------------------------------------------------------------------
 -- Local helpers

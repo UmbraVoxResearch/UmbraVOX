@@ -45,7 +45,7 @@ import qualified UmbraVox.Crypto.SHA256 as SHA256
 import qualified UmbraVox.Crypto.SHA512 as SHA512
 import UmbraVox.Crypto.Ed25519 (ed25519Sign)
 import UmbraVox.Crypto.SecureBytes (toByteString)
-import UmbraVox.Crypto.Signal.PQXDH (PQPreKeyBundle(..))
+import UmbraVox.Crypto.Signal.PQXDH (PQPreKeyBundle(..), pqKeySignedMessage)
 import UmbraVox.Crypto.Signal.X3DH
     (IdentityKey(..), generateIdentityKey, generateKeyPair,
      KeyPair(..), signPreKey)
@@ -181,7 +181,7 @@ serializeBundle :: IdentityKey -> ByteString -> ByteString
                -> MLKEMEncapKey -> Maybe ByteString -> IO ByteString
 serializeBundle ik spkPub spkSig (MLKEMEncapKey pqpk) mOpk = do
     edSec <- toByteString (ikEd25519Secret ik)
-    let pqSig = ed25519Sign edSec pqpk
+    let pqSig = ed25519Sign edSec (pqKeySignedMessage (ikEd25519Public ik) pqpk)
     pure $ BS.concat
         [ ikX25519Public ik, ikEd25519Public ik
         , spkPub, spkSig

@@ -70,6 +70,7 @@ safety-number
 message-format
 wire-format
 route-token
+knock
 chat-wire
 cbor
 bip39
@@ -102,6 +103,7 @@ network-protocol
 build-profile
 mvp-gate
 privacy-switches
+options
 mvp-scope
 identity-startup
 identity-pin
