@@ -22,6 +22,7 @@ import Test.Util (assertEq, getProjectTmpDir, strToBS)
 import UmbraVox.App.Config (AppConfig(..), ReachMode(..))
 import UmbraVox.App.Startup (newDefaultAppConfig)
 import UmbraVox.App.Switches
+import UmbraVox.BuildProfile (buildSupportsDiscovery)
 import UmbraVox.Crypto.SecureBytes (fromByteString)
 import UmbraVox.Crypto.Signal.X3DH (generateIdentityKey)
 import UmbraVox.Identity.Store
@@ -32,7 +33,8 @@ import UmbraVox.Network.LiveRelay.Protocol (RelayEntry(..))
 import UmbraVox.TUI.Handshake (genIdentity)
 import UmbraVox.TUI.RuntimeReach (setReachMode, setReachModeFor)
 import UmbraVox.TUI.RuntimeRelay (applyRelaySetting)
-import UmbraVox.TUI.Types (asConfig, asStatusMsg)
+import UmbraVox.TUI.StartupPrivacy (StartupEnv(..), applyStartupPrivacy, noStartupEnv)
+import UmbraVox.TUI.Types (AppState, asConfig, asStatusMsg)
 import Test.TUI.Sim.Util (mkTestState)
 
 runTests :: IO Bool
@@ -45,7 +47,7 @@ runTests = do
     createDirectoryIfMissing True dir
     results <- sequence
         [ testDefaults, testNames, testNoStore, testRoundTrip dir, testIgnored dir, testEnvThisRunOnly dir
-        , testConcurrentSaves dir, testAllOrNothing dir, testRelaysKept dir ]
+        , testConcurrentSaves dir, testAllOrNothing dir, testRelaysKept dir, testStartupOrder dir ]
     _ <- try (removeDirectoryRecursive dir) :: IO (Either IOException ())
     pure (and results)
 
@@ -235,4 +237,61 @@ testRelaysKept dir = do
             c <- assertEq "Penumbra keeps its last relay"
                 ([relay], True) (kept, "Penumbra needs a relay" `isPrefixOf` msg)
             pure (a && b && c)
+
+-- | Review-fix list C: the start-up privacy sequence as a library
+-- function.  Nothing stored and no variable: Dusk, DHT and LAN off, no
+-- listener, no notice.  The stored settings are applied, UMBRAVOX_REACH
+-- changes the stop for this run only (and turns DHT and LAN off for it),
+-- and every bad value stops the start instead of widening anything.
+testStartupOrder :: FilePath -> IO Bool
+testStartupOrder dir = do
+    fresh <- mkTestState
+    r0 <- applyStartupPrivacy fresh noStartupEnv
+    v0 <- snapshot fresh
+    a <- assertEq "nothing stored, no variable: Dusk, all off, nothing open"
+        (Right Nothing, (Dusk, False, False, False)) (r0, v0)
+    mStore <- newStore dir "startup.store"
+    case mStore of
+        Nothing -> pure False
+        Just store -> do
+            k1 <- niPublic <$> genNodeIdentity
+            let relay = RelayEntry "127.0.0.1" 19468 k1
+            seed <- newDefaultAppConfig
+            writeIORef (cfgIdentityStore seed) (Just store)
+            _ <- storeRelays seed [relay]
+            _ <- storeSettings seed [(reachKey, "twilight"), (dhtKey, "on"), (lanKey, "on")]
+            let withStoreSt = do
+                    st <- mkTestState
+                    writeIORef (cfgIdentityStore (asConfig st)) (Just store)
+                    writeIORef (cfgRelayEntries (asConfig st)) []
+                    pure st
+            st1 <- withStoreSt
+            r1 <- applyStartupPrivacy st1 noStartupEnv
+            v1 <- snapshot st1
+            b <- assertEq "stored stop and switches applied (both may run in Twilight)"
+                (Right Nothing, (Twilight, buildSupportsDiscovery, buildSupportsDiscovery, False)) (r1, v1)
+            st2 <- withStoreSt
+            r2 <- applyStartupPrivacy st2 noStartupEnv { seReach = Just "dusk" }
+            v2 <- snapshot st2
+            kept <- identityStoreSetting store reachKey
+            c <- assertEq "UMBRAVOX_REACH: this run only, DHT and LAN off for it"
+                (Right Nothing, (Dusk, False, False, False), Just (C8.pack "twilight")) (r2, v2, kept)
+            bad <- mapM (\e -> withStoreSt >>= \st -> applyStartupPrivacy st e)
+                [ noStartupEnv { seReach = Just "chaste" }
+                , noStartupEnv { seReach = Just "daylight-please" }
+                , noStartupEnv { seRelays = Just "relay.example:7855#zz" } ]
+            d <- assertEq "an unknown stop or a malformed relay stops the start"
+                [True, True, True] (map (either (const True) (const False)) bad)
+            noRelay <- mkTestState
+            r5 <- applyStartupPrivacy noRelay noStartupEnv { seReach = Just "penumbra" }
+            e <- assertEq "UMBRAVOX_REACH=penumbra without a relay stops the start"
+                True (either (const True) (const False) r5)
+            pure (a && b && c && d && e)
+  where
+    snapshot :: AppState -> IO (ReachMode, Bool, Bool, Bool)
+    snapshot st = do
+        let cfg = asConfig st
+        (,,,) <$> readIORef (cfgReachMode cfg) <*> readIORef (cfgDHTEnabled cfg)
+              <*> readIORef (cfgMDNSEnabled cfg)
+              <*> (maybe False (const True) <$> readIORef (cfgListenerThread cfg))
 

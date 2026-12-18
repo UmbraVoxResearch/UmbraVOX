@@ -481,10 +481,10 @@ testPromptWaitStartsListenerFirst = do
         \stdoutText -> do
             let mPort = parseStartupListenPort stdoutText
             reachable <- maybe (pure False) canConnectLocalListener mPort
-            ok2 <- assertEq "startup announces listener before prompt" True
+            ok2 <- assertEq "startup announces listener before storage" True
                 (listenerAppearsBeforePrompt stdoutText)
             ok3 <- assertEq "startup prompt listener port parsed" True (maybe False (> 0) mPort)
-            ok4 <- assertEq "startup listener reachable before prompt answer" True reachable
+            ok4 <- assertEq "startup listener reachable at the storage step" True reachable
             pure (and [ok2, ok3, ok4])
     pure (closed && opened)
   where
@@ -504,9 +504,12 @@ testPromptWaitStartsListenerFirst = do
                 }
         createDirectoryIfMissing True dataDir
         result <- withPromptProcess cp $ \stdoutH ph -> do
-            stdoutText <- readUntilContains stdoutH "Enable persistent storage?" (8 * 1000000)
-            ok1 <- assertEq "startup prompt still appears" True
-                ("Enable persistent storage?" `isInfixOf` stdoutText)
+            -- No question at start (owner decision 2026-12-17): the
+            -- storage line is the marker that start-up reached storage.
+            stdoutText <- readUntilContains stdoutH "  Storage: ephemeral mode" (8 * 1000000)
+            ok1 <- assertEq "startup reaches storage without asking" (True, False)
+                ( "  Storage: ephemeral mode" `isInfixOf` stdoutText
+                , "Enable persistent storage?" `isInfixOf` stdoutText )
             ok2 <- check stdoutText
             terminateProcess ph
             _ <- waitForProcess ph
@@ -747,7 +750,7 @@ parseStartupListenPort output = do
 listenerAppearsBeforePrompt :: String -> Bool
 listenerAppearsBeforePrompt output =
     case (findIndexOf "  Network: starting tcp listener on " output,
-          findIndexOf "Enable persistent storage?" output) of
+          findIndexOf "  Storage: " output) of
         (Just listenerIx, Just promptIx) -> listenerIx < promptIx
         _ -> False
 

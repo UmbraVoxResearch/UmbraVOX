@@ -1,3 +1,13 @@
+Nothing asked at start, also about storage (2026-12-18; UNRELEASED)
+- Development builds no longer ask "Enable persistent storage?" at start: storage
+  stays off until you turn it on in Settings > Storage (owner decision: no startup
+  decisions, everything off by default). A choice made earlier is still used.
+- The start-up privacy sequence (stored stop, switches and relays; then
+  UMBRAVOX_RELAYS, UMBRAVOX_REACH and UMBRAVOX_DHT; then the strict-profile check)
+  is one library function with its own tests (privacy-switches
+  testStartupOrder): nothing goes onto the network before it, and a bad value
+  stops the start instead of widening anything.
+
 Security and privacy: slider review fixes, part B (2026-12-18; UNRELEASED)
 - Finding (M5/F6): the relays were not kept, so a stored Penumbra started
   without one. Fix: relays set in Settings are kept in the encrypted identity

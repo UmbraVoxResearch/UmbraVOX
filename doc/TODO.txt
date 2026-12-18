@@ -277,13 +277,14 @@ Before the MVP (R3):
        [ ] slider step 3d: the path setting, decided 2026-12-18 in its reduced form
            (direct first or direct only; relay-only is Penumbra; Go offline action);
            built in review-fix list D below
-       [ ] finding (checked 2026-12-17): development builds with persistent storage
+       [x] finding (checked 2026-12-17): development builds with persistent storage
            still ask "Enable persistent storage? [y/N]" at start (Main.hs
            resolveStorageMode) when no preference is stored, which the owner's "no
            startup decisions" rules out; it also reads with getLine, so end of input
            (no terminal) ends the start with an exception. The strict build is
            compile-time ephemeral and never asks. Decided 2026-12-18: default off, no
-           question, switched on in Settings > Storage (review-fix list C below)
+           question, switched on in Settings > Storage (review-fix list C below). Fixed
+           2026-12-18 (the question and its getLine are gone)
        [ ] slider step 3c: the Privacy panel (slider + DHT + LAN, what each reveals),
            one key from the main screen and a status-bar click; menu entries kept;
            one record per setting (closes the two-record mDNS/PEX finding for mDNS)
@@ -309,8 +310,13 @@ Before the MVP (R3):
                Tests: reach-mode testPenumbraJoinsOnlyConfiguredRelays,
                testListenerOnlyWithInboundPath; privacy-switches testRelaysKept;
                tui-sim-settings-edge port change with and without an inbound path
-           [ ] C start-up: the start-up sequence as a library function with tests; no
-               persistent-storage question at start (dev builds)
+           [x] C start-up: the start-up sequence as a library function with tests; no
+               persistent-storage question at start (dev builds). Done 2026-12-18:
+               TUI/StartupPrivacy.hs applyStartupPrivacy (variables passed in, so the
+               tests set none); Main exits 2 on its Left; storage without a stored
+               choice is ephemeral with a pointer to Settings > Storage. Tests:
+               privacy-switches testStartupOrder; app-startup (no question, no
+               listener by default, listener before storage with an endpoint)
            [ ] D panel: Privacy panel, direct stop selection, Twilight hidden until W5;
                path setting (direct-first / direct-only), Go offline; F10/F11 texts
            [ ] E store: one-byte setting values, padded payload (F7 part); F9 padded

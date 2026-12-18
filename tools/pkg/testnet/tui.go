@@ -52,7 +52,8 @@ func (t *Term) TypeText(s string) error {
 
 // Startup answers the launch prompts of a client: the passphrase of the
 // identity store (asked twice when the store is new, once to unlock it)
-// and, in a build that asks, the storage question (answered no). It
+// and the storage question of builds before 2026-12-18 (answered no;
+// since then nothing is asked at start). It
 // returns when the main screen shows. Before a restart on the same
 // terminal, reset the screen (Screen.Reset) so the old main screen does not
 // count.

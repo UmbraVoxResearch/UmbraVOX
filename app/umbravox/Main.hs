@@ -6,13 +6,11 @@ import Control.Monad (void, when)
 import Data.IORef (newIORef, readIORef, writeIORef)
 import Data.List (intercalate, isPrefixOf)
 import qualified Data.ByteString.Char8 as C8
-import System.Environment (getArgs, lookupEnv)
+import System.Environment (getArgs)
 import System.Exit (ExitCode(..), exitWith)
 import System.IO (hSetBuffering, hSetEncoding, hFlush, hSetEcho, hPutStrLn, stdout, stdin, stderr, utf8, BufferMode(..))
 import System.Posix.Signals (installHandler, Handler(Catch))
 import Foreign.C.Types (CInt(..))
-import UmbraVox.App.MVPGate (validateMVPConfig)
-import UmbraVox.App.Switches (loadSwitches)
 import UmbraVox.App.RuntimeLog (logEvent, runtimeLoggingEnabled)
 import UmbraVox.Crypto.SecureBytes (SecureBytes, fromByteString)
 import UmbraVox.BuildProfile
@@ -25,8 +23,7 @@ import UmbraVox.TUI.Input (eventLoop)
 import UmbraVox.TUI.RuntimeNetwork
     (dhtBootstrapEntry, inboundPathOpen, startDHTParticipation, startListenerIfNeeded, startPresenceSync)
 import UmbraVox.TUI.RuntimeRelay (ensureRelayRuntime)
-import UmbraVox.TUI.RuntimeReach (parseReachMode, reachModeLabel, selectableReachModes, setReachModeFor)
-import UmbraVox.Network.LiveRelay.Protocol (parseRelayEntry)
+import UmbraVox.TUI.StartupPrivacy (applyStartupPrivacy, startupEnvFromProcess)
 import UmbraVox.Runtime.RelayNode (parseRelayArgs, relayNodeUsage, runRelayNode)
 import UmbraVox.TUI.RuntimeSettings (restartMDNS)
 import UmbraVox.Tools.ReleaseBridge (bridgeCommandNames, runBridgeCommand)
@@ -35,7 +32,7 @@ import UmbraVox.Runtime.Headless
     ( initCoreRuntimeWith, initCoreRuntimeNoConfigWith )
 import UmbraVox.App.Startup
     ( applyPersistenceAnswer
-    , resolvePersistencePreference, persistenceAnswerEnables
+    , resolvePersistencePreference
     )
 import UmbraVox.Plugin.Registry (pluginEnabled, resolveEnable, enablePlugin)
 import UmbraVox.Storage.Anthony (loadSetting)
@@ -264,41 +261,21 @@ runUi flags = do
                              <*> newIORef ""       -- asInvitationURI
     -- identity already initialized by initCoreRuntime above
     when debugLogging $ logEvent cfg "app.start" []
-    -- The stored stop and switches (owner decisions 2026-12-17: no question
-    -- at startup, everything off by default, kept in the identity store),
-    -- then UMBRAVOX_REACH, before any network start, so nothing is
-    -- announced or published first.  An unknown value, a stop the build
-    -- does not offer, or Penumbra without a relay stops here: never a
-    -- silent wider stop.
-    (loaded, notice) <- loadSwitches cfg selectableReachModes
-    when debugLogging $ logEvent cfg "settings.loaded" loaded
-    case notice of
-        Nothing -> pure ()
-        Just n -> do
-            putStrLn ("  Privacy: " ++ n)
-            writeIORef (asStatusMsg st) n
-    applyStartupReachMode st
-    -- DHT and LAN run only if switched on and the stop allows them
-    -- (Penumbra pauses both).  UMBRAVOX_DHT=1 (removed with the other
-    -- variables under S2) switches the DHT on for this run.
-    stopNow <- readIORef (cfgReachMode cfg)
-    dhtEnv <- lookupEnv "UMBRAVOX_DHT"
-    when (dhtEnv == Just "1") (writeIORef (cfgWantDHT cfg) True)
-    wantDHT <- readIORef (cfgWantDHT cfg)
-    wantLAN <- readIORef (cfgWantLAN cfg)
-    writeIORef (cfgDHTEnabled cfg) (wantDHT && stopNow /= Penumbra && buildSupportsDiscovery)
-    writeIORef (cfgMDNSEnabled cfg) (wantLAN && stopNow /= Penumbra && buildSupportsDiscovery)
-    -- The strict MVP gate again, now that the stored stop and
-    -- UMBRAVOX_REACH are applied (security review 2026-12-17, L6): the gate
-    -- in initCoreRuntime ran before them.  Fail closed before any listener
-    -- or discovery start.
-    gateAgain <- validateMVPConfig cfg
-    case gateAgain of
-        Left violations -> do
-            hPutStrLn stderr "FATAL: configuration violates the strict MVP profile:"
-            mapM_ (\v -> hPutStrLn stderr ("  - " ++ v)) violations
+    -- The stored stop, switches and relays, then the run-only variables,
+    -- before any network start, so nothing is announced or published first
+    -- (TUI.StartupPrivacy).  An unknown value, a stop the build does not
+    -- offer, Penumbra without a relay or a strict-profile violation stops
+    -- here: never a silent wider stop.
+    privacy <- applyStartupPrivacy st =<< startupEnvFromProcess
+    case privacy of
+        Left e -> do
+            hPutStrLn stderr ("umbravox: " ++ e)
             exitWith (ExitFailure 2)
-        Right () -> pure ()
+        Right notice -> case notice of
+            Nothing -> pure ()
+            Just n -> do
+                putStrLn ("  Privacy: " ++ n)
+                writeIORef (asStatusMsg st) n
     activeListenPort <- readIORef (cfgListenPort cfg)
     putStrLn ""
     -- A listener only with an inbound path, never in Penumbra (privacy
@@ -354,40 +331,6 @@ runUi flags = do
             hFlush stdout
     withRawMode (clearScreen >> render st >> eventLoop st) `finally` restoreTerminal
 
--- | Apply @UMBRAVOX_REACH@ (penumbra, dusk or twilight); exits with
--- status 2 on an unknown value or a refused stop.
-applyStartupReachMode :: AppState -> IO ()
-applyStartupReachMode st = do
-    -- A malformed UMBRAVOX_RELAYS entry stops the start, as in Settings
-    -- (all or nothing): a relay silently dropped would leave the user
-    -- unreachable without saying so.
-    relaysEnv <- lookupEnv "UMBRAVOX_RELAYS"
-    let specs = filter (not . null) (map (filter (/= ' ')) (splitComma (maybe "" id relaysEnv)))
-        bad = [ s | s <- specs, maybe True (const False) (parseRelayEntry s) ]
-    case bad of
-        (s : _) -> refuse ("UMBRAVOX_RELAYS: malformed entry " ++ show s
-            ++ " (host:port#key, 64 hex digits)")
-        [] -> pure ()
-    reachEnv <- lookupEnv "UMBRAVOX_REACH"
-    case reachEnv of
-        Nothing -> pure ()
-        Just v -> case parseReachMode v of
-            Nothing -> refuse ("UMBRAVOX_REACH must be penumbra, dusk or twilight, not " ++ show v)
-            Just mode -> do
-                -- For this run only: the variable never changes the store
-                -- (security review 2026-12-17, M4).
-                r <- setReachModeFor False st mode
-                case r of
-                    Left e -> refuse e
-                    Right _ -> putStrLn ("  Network: privacy " ++ reachModeLabel mode)
-  where
-    refuse e = do
-        hPutStrLn stderr ("umbravox: " ++ e)
-        exitWith (ExitFailure 2)
-    splitComma str = case break (== ',') str of
-        (a, ',' : rest) -> a : splitComma rest
-        (a, _) -> [a]
-
 -- | Start opt-in discovery services: DHT participation and presence sync.
 startUiDiscovery :: AppConfig -> AppState -> IO ()
 startUiDiscovery cfg st =
@@ -428,22 +371,10 @@ resolveStorageMode cfg =
                 Just False -> do
                     _ <- applyPersistenceAnswer cfg "no"
                     putStrLn "  Storage: ephemeral mode"
-                Nothing -> do
-                    putStr "  Enable persistent storage? (requires sqlite3 from nix-shell) [y/N]: "
-                    hFlush stdout
-                    answer <- getLine
-                    if persistenceAnswerEnables answer
-                        then do
-                            putStrLn "  Initializing database..."
-                            nRestored <- applyPersistenceAnswer cfg answer
-                            dbEnabled <- readIORef (cfgDBEnabled cfg)
-                            if dbEnabled
-                                then putStrLn $ "  Storage: persistent mode ("
-                                    ++ show nRestored ++ " conversations restored)"
-                                else putStrLn "  Storage: ephemeral mode (DB unavailable)"
-                        else do
-                            _ <- applyPersistenceAnswer cfg answer
-                            putStrLn "  Storage: ephemeral mode"
+                -- No question at start (owner decision 2026-12-17, "no
+                -- startup decisions"): storage stays off until it is
+                -- switched on in Settings > Storage.
+                Nothing -> putStrLn "  Storage: ephemeral mode (persistent storage off; Settings > Storage turns it on)"
 
 -- | Print the active plugins from the runtime plugin registry.
 printActivePlugins :: AppConfig -> IO ()

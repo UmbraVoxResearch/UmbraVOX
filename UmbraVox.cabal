@@ -277,6 +277,7 @@ library
       UmbraVox.TUI.RuntimeReach
       UmbraVox.Runtime.RelayNode
       UmbraVox.TUI.RuntimeSettings
+      UmbraVox.TUI.StartupPrivacy
       UmbraVox.TUI.Render
       UmbraVox.TUI.Input
       UmbraVox.TUI.Actions

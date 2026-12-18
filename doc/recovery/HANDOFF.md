@@ -376,7 +376,15 @@ In progress:
    tui-sim-settings-edge, app-startup, privacy-switches, reach-mode (3
    times), tui-sim-dialogs, mdns, hardening-tcp 13/13, tui-render,
    relay-runtime, live-relay, chat-api 31/31 passed; secure-mvp-strict
-   passed (667 PASS lines). Next, in order: review-fix lists C (start-up), D (Privacy panel, path, Go offline),
+   passed (667 PASS lines). List C (start-up privacy sequence as
+   `TUI/StartupPrivacy.hs` with tests; no storage question at start) done
+   2026-12-18: build 0 warnings; privacy-switches, app-startup (twice),
+   reach-mode, identity-startup, tui-sim-settings-edge, mvp-gate, mvp-scope
+   passed; secure-mvp-strict passed (672 PASS lines). Testnet scenarios
+   (`./uv testnet`) are not rerun since the listener became gated: clients
+   that are dialled directly must set UMBRAVOX_ADVERTISED_ENDPOINT, as the
+   current scenarios do. Next, in order: review-fix lists D (Privacy panel,
+   path, Go offline),
    E (store padding, reservations); (4) P2 certificate and P7 labels with
    the identity-hiding handshake (F); (5) W1–W9 requests; (6) remove the
    chat-peer PEX, node exchange, relay announcement; (7) Dandelion++ with
