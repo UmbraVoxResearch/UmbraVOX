@@ -1168,7 +1168,7 @@ M36E.MVP — before the production MVP (blocks R3)
              query 1 of schedule_low_words_spec, the well-formedness of its val
              (t < Seq.length (schedule block)), never returns; the survey had shown it
              cancelled at its 120 s soft bound, which the summary line did not show.
-             Diagnostic (2026-12-16, .t09-scratch/sha512-var.sh): that declaration
+             Diagnostic (2026-12-16, scripts/dev/sha512-var.sh): that declaration
              alone (--admit_except) passes in 16-18 s, 9 queries, in all three
              variants: unchanged, the lemma out of the split_queries block, and
              split_queries no. The whole module with #restart-solver before the val

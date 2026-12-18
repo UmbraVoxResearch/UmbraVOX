@@ -25,6 +25,9 @@ NODE-EXCHANGE.md section 3, with the routing-table finding fixed).
 4. `doc/recovery/MVP-09-ACCEPTANCE-REGISTER.md` (AT-01 to AT-16) and
    `doc/recovery/EXECUTION-AND-ACCEPTANCE.md` (acceptance matrix).
 5. This file, section 3, for the next actions.
+6. `doc/recovery/AGENT-PIPELINE.md`: how the work is run since 2026-12-18
+   (goose lanes A and B, fast checks per package, full gates per batch before
+   push, `scripts/agent-pipeline/`, helpers in `scripts/dev/`).
 
 ## 1. Lines not to cross
 
@@ -194,7 +197,7 @@ In progress:
   `on_curve_ext_implies_on_curve_affine` had no real proof and now have
   one. No statement changed, no assumption added.
 - **`Spec.StealthAddress` passes the gate alone** (09:34 UTC, 29 queries,
-  none failed, 53 s; `.t09-scratch/fgate-mod.sh <Module>` runs a build and
+  none failed, 53 s; `scripts/dev/fgate-mod.sh <Module>` runs a build and
   the gate on one module). `Spec.VRF` (post-MVP) is not run yet.
 - **`Spec.Ed25519KAT`** (new, the six RFC 8032 KAT lemmas moved unchanged,
   Seq exposed, listed in `seqExposingModules`): not passed. Diagnostic
@@ -210,7 +213,7 @@ In progress:
 - **Every other red F\* module repaired, survey only** (TODO "F* gate
   findings", 2026-12-16 list): Spec.SHA256, SHA512, HMAC, HKDF, Poly1305,
   ChaCha20, ChaChaPoly and Ed25519Extended pass the F\* survey
-  (`.t09-scratch/survey-many.sh <modules>`: 120 s soft Z3 bound per query; a
+  (`scripts/dev/survey-many.sh <modules>`: 120 s soft Z3 bound per query; a
   diagnostic, **not the gate**). No statement changed, no assumption added.
   The KATs of SHA-512, HMAC, HKDF, ChaCha20 and Poly1305 moved to `*KAT`
   modules (Seq exposed), not yet run.
@@ -219,7 +222,7 @@ In progress:
   Ed25519Extended (each alone, none failed; TODO "F* gate findings").
   **TIMEOUT Spec.SHA512** at 3600 s: the val of `schedule_low_words_spec`
   (its well-formedness query) never returns. Diagnostic
-  (`.t09-scratch/sha512-var.sh`, variants in `build/test-tmp/sha512-var/`):
+  (`scripts/dev/sha512-var.sh`, variants in `build/test-tmp/sha512-var/`):
   the declaration alone passes in 16-18 s in every variant, but the whole
   module with `#restart-solver` before it (v3) times out again at 3600 s at
   the same place, so Z3 session state is ruled out (TODO "F* gate
@@ -260,7 +263,7 @@ In progress:
 - The worktree `wt2` held leftovers of 2026-12-15 (an earlier copy of the
   T13/M36E.1/T14 work that main has since committed); they are saved in
   `build/test-tmp/wt2-leftovers-0141ba00/` and the worktree was reset to main.
-- Pitfall: stop a VM job only with `.t09-scratch/stopvm.sh` (by command
+- Pitfall: stop a VM job only with `scripts/dev/stopvm.sh` (by command
   name and checkout path); `pgrep -f <pattern>` matches the calling shell.
 
 ## 3. Next, in order
@@ -273,6 +276,14 @@ WF-09 lock workflow (UAT-23); (c) UVS-BUILD-01 reproducibility check of
 (e) WF-05 relay quota (measured CGNAT case), WF-07 signed bootstrap
 invitations; (f) T01/T03 review record for the UVRA payload and store v8.
 
+**How it is worked (2026-12-18):** goose lanes per `doc/recovery/AGENT-PIPELINE.md`.
+Lane A (main checkout) takes the items above in order except (c). The step-1 work
+is `a752d418`; S08 (a) was in progress in the main checkout (uncommitted) when the
+pipeline was committed.
+Lane B (parallel worktree, branch lane-b): doc/recovery/HANDOFF-LANE-B.md. It owns
+(c) and items 0–1 below (F* SHA512 and the F* gate); item 2 (test network) waits
+until the lanes end.
+
 **New execution precedence:** 1) reconcile approved decision and source baseline; establish actual trusted VM and prior unresolved evidence. 2) Start UVS-01 crypto/runner and UVS-BUILD-01 independently; implement shared contact state, requests, authorization, discovery/routing and bootstrap in UVS-02..08 with reviewed T01/T03/T04 gates. 3) Add UAT-01..33, execute complete installed AT/UAT and proof tests on exact dist/ artifacts, finish UVS-09..11. 4) Obtain real independent review and exact owner approval; retain R3.1+ roadmap. Do not repeat planning. Previous next-action list below remains applicable where not superseded; resolve open proof/testnet/oracle/release issues rather than discarding them.
 
 
@@ -281,7 +292,7 @@ invitations; (f) T01/T03 review record for the UVRA payload and store v8.
    z3) and replay the logged query alone in z3. A fix goes through the gate
    alone, then the 7 KAT modules.
 1. **The gate on the repaired modules, each alone:**
-   `.t09-scratch/fgate-many.sh Spec.SHA256 Impl.SHA256.Core Impl.SHA256.SpecAux
+   `scripts/dev/fgate-many.sh Spec.SHA256 Impl.SHA256.Core Impl.SHA256.SpecAux
    Impl.SHA256.Low Impl.SHA256.Api Spec.SHA512 Spec.HMAC Spec.HKDF
    Spec.Poly1305 Spec.ChaCha20 Spec.ChaChaPoly Spec.Ed25519Extended`, then the
    7 KAT modules (`Spec.SHA256KAT`, `Spec.SHA512KAT`, `Spec.Ed25519KAT`,
@@ -686,7 +697,7 @@ either worktree has a VM job.
   `umbravox-test` binary, and `cabal list-bin` still finds it: suites run
   after a failed build test the old code (2026-12-17: hardening-tcp
   "12/12 passed" on the old binary, while the new test made it 13). Read
-  `FG build rc=0` before any suite line; `.t09-scratch/suites-then-fgate.sh`
+  `FG build rc=0` before any suite line; `scripts/dev/suites-then-fgate.sh`
   now stops when the build fails.
 - Stopping a VM job with `kill` on `umbravox-vm` leaves its QEMU running
   (orphaned, still holding the build cache): find it by the source-disk

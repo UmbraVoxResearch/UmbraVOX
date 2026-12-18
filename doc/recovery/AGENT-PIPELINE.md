@@ -1,0 +1,88 @@
+# Agent pipeline: how the MVP work is run (living document)
+
+Owner direction (2026-12-18): Claude directs and reviews; goose (a CLI agent) does the development; use
+as few lead tokens as possible; maximise wall-clock speed without wasting machine time. This file is
+the method, so any agent can continue it. The scripts and briefs it names are in
+`scripts/agent-pipeline/` (tracked); the helpers they call are in `scripts/dev/` (tracked).
+
+## Roles
+
+| Who | Does | Model |
+|---|---|---|
+| Lead agent (Claude) | writes and corrects briefs, spot-checks reports and `git log`, handles `BLOCKED.md`, keeps this file true | Claude |
+| goose `impl` | implements one work package: code, tests, docs; runs the fast checks | z.ai GLM-5.4, effort high |
+| goose `fix` | fixes failing checks or blocking review findings (root cause, never weakens a test) | GLM-5.4, high |
+| goose `review` | read-only review of the change: correctness, authorization bypasses, weakened tests, rule violations | GLM-5.4, medium |
+| goose `commit` | stages explicit paths, commits as `cyanitol` (no attribution trailer), never pushes | GLM-5.3-flash, low |
+| `gates.sh` | the full gates, no model tokens; judged from the real logs | none |
+| driver | chains the above, integrates lane B, pushes after the full gates | none |
+
+Provider: `zai_coding_plan` for both models (the `custom_z_ai` provider failed a probe on 2026-12-18).
+The rules every goose run obeys are `scripts/agent-pipeline/RULES.md` (copied by the driver to
+`build/test-tmp/goose/RULES.md`); they restate AGENTS.md for goose (VM-only builds, zero warnings, log
+checks, no edits to generated/extracted C or proofs, fail closed, docs in every package).
+
+## Two tiers of checks (the methodology)
+
+The first driver ran the full gates (`./uv build`, all 158 suites, `./uv test secure-mvp-strict`,
+every `./uv check` gate) after every package and again after every fix and every review fix. That cost
+hours of VM time per package and is what made a larger machine seem necessary. It was wrong. Measured
+2026-12-18 (phase 0 of S08): an incremental build, the three affected suites and the complexity gate
+took 8 minutes.
+
+1. **Per package (fast, inside `impl` and `fix`):** `./uv exec -- bash scripts/dev/devbuild.sh` (zero
+   errors and warnings), the affected suites (`./uv exec -- bash scripts/dev/suites.sh <suites>`) and
+   `./uv check complexity`. Then the review, then a local commit.
+2. **Per batch (full, `gates.sh`):** every `BATCH` (default 3) local commits, the full gates run once on
+   the exact tree. Only a batch that passes is pushed. A failure goes to `fix`, its fix is reviewed and
+   committed, and the gates run again (three attempts, then `BLOCKED.md`).
+
+Consequence (recorded trade-off): every pushed tree passed the full AGENTS.md gates; a commit inside a
+batch passed only the fast checks. `BATCH=1` restores per-commit full gates at the old cost.
+
+## Two lanes (owner approval 2026-12-18)
+
+One checkout runs one VM job at a time, so parallel work needs a second checkout (AGENTS.md "Two VM
+jobs at once"). Two lanes is the limit of the current host (5 vCPUs, 23 GB).
+
+| | Lane A | Lane B |
+|---|---|---|
+| checkout | main checkout, branch `main` | worktree `build/worktrees/lane-b`, branch `lane-b` |
+| driver | `scripts/agent-pipeline/driver.sh` | `scripts/agent-pipeline/driver-b.sh` |
+| work | HANDOFF section 3 "Immediately next" and FINISH-PRODUCTION-MVP sections 10-12 (Haskell app) | its own list in `impl-brief-b.md`: B1 UVS-BUILD-01 reproducibility and `./uv release secure-mvp`; B2 the F* SHA512 stall and F* gate. MVP-09 testnet waits until the lanes end (it needs many VMs) |
+| VM | 11264 MB, 3 cores | 8192 MB, 2 cores, after `vmwait.sh` |
+| shared docs | owns HANDOFF, CHANGELOG, TODO, status register, threat model, QUICKSTART | writes `doc/recovery/HANDOFF-LANE-B.md` instead; folded into the shared docs when the lanes end |
+| push | after the full gates on each batch | never; lane A's driver cherry-picks `lane-b` into main before its full gates; lane B's driver rebases `lane-b` onto main between packages |
+
+Lane B never runs image builds or `./uv clean` (the dev image is shared through a symlink; AGENTS.md).
+A cherry-pick that does not apply is skipped and left for lane B's rebase; a rebase that does not apply
+stops lane B with `BLOCKED.md`.
+
+## Running it
+
+```bash
+# lane A (waits first for a goose run named in build/test-tmp/goose/vm-wait-for, if any)
+bash scripts/agent-pipeline/driver.sh 40 >> build/test-tmp/goose/driver.log 2>&1 &
+# lane B (creates the worktree if missing)
+bash scripts/agent-pipeline/driver-b.sh 20 >> build/test-tmp/goose/driver-b.log 2>&1 &
+```
+
+- Reports: `build/test-tmp/goose/report-<commit>.md` (lane A) and the same path under the worktree
+  (lane B); goose transcripts `log-<step>-<time>.txt`; full-gate logs `gate-*.log`, result
+  `gates-result.txt`, failure excerpts `gates-fail.txt`.
+- Stop conditions: `BLOCKED.md` in the lane's `build/test-tmp/goose/`, an `impl` run that changes
+  nothing, a commit or push that does not complete, the run limit; lane B also stops on `DONE.md`.
+- To unblock: read `BLOCKED.md` and the last `log-*.txt`, correct the brief or the tree, delete
+  `BLOCKED.md`, start the driver again. A dirty tree at start is reviewed and committed first.
+- Stop a lane: kill its driver, then its `goose run` process, then `scripts/dev/stopvm.sh` for a VM
+  (run in the lane's checkout).
+- Package briefs for larger items go in `scripts/agent-pipeline/packages/` (e.g. `WF-09-lock.md`);
+  the implement brief uses one when it exists.
+- Owner-only items (independent review, T08 release authorization, signing, builder qualification,
+  publication) are recorded as owner items and never attempted.
+
+## Lead agent checklist
+
+- On a driver exit: `tail build/test-tmp/goose/driver*.log`, `BLOCKED.md`, `git log --oneline -5`.
+- Spot-check a pushed batch: the reports and `gate-*.log` against the commit messages.
+- Keep this file, the briefs and `RULES.md` in step; change them in a commit like any other source.
