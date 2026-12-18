@@ -268,11 +268,38 @@ Before the MVP (R3):
        [ ] slider step 3b (owner 2026-12-17 "Slider names, defaults and switches"):
            rename to Daylight/Twilight/Dusk/Penumbra (Umbra reserved); remove the
            first-run question (no startup decisions); stop, DHT and LAN kept in the
-           encrypted store; Penumbra pauses DHT/LAN and leaving it restores them
-           (today leaving Private does not restart the DHT); status bar STOP · DHT · LAN
+           encrypted store; any stop change turns DHT and LAN off (owner, replacing
+           "leaving Penumbra restores them"); status bar STOP · DHT · LAN
+       [ ] slider step 3d: the path setting, decided 2026-12-18 in its reduced form
+           (direct first or direct only; relay-only is Penumbra; Go offline action);
+           built in review-fix list D below
+       [ ] finding (checked 2026-12-17): development builds with persistent storage
+           still ask "Enable persistent storage? [y/N]" at start (Main.hs
+           resolveStorageMode) when no preference is stored, which the owner's "no
+           startup decisions" rules out; it also reads with getLine, so end of input
+           (no terminal) ends the start with an exception. The strict build is
+           compile-time ephemeral and never asks. Decided 2026-12-18: default off, no
+           question, switched on in Settings > Storage (review-fix list C below)
        [ ] slider step 3c: the Privacy panel (slider + DHT + LAN, what each reveals),
            one key from the main screen and a status-bar click; menu entries kept;
            one record per setting (closes the two-record mDNS/PEX finding for mDNS)
+       [ ] slider review fixes, all in the MVP (OWNER-DECISIONS "Slider review findings",
+           2026-12-18), in this order:
+           [ ] A security: H1 Penumbra at registration and dial + stop generation; M1 atomic
+               session removal; M3 store write lock, one write for reach/dht/lan; L1 mDNS
+               worker under bracket; L3 live contact check; L6 gate after start-up stop
+           [ ] B relays and listener: M5/F6 relays in the store, stored Penumbra without a
+               relay, last relay kept; F2 Penumbra joins only configured relays; F3/F4/L2
+               listener only with an inbound path, none in Penumbra, IN in the status bar;
+               F8 relay nudge
+           [ ] C start-up: the start-up sequence as a library function with tests; no
+               persistent-storage question at start (dev builds)
+           [ ] D panel: Privacy panel, direct stop selection, Twilight hidden until W5;
+               path setting (direct-first / direct-only), Go offline; F10/F11 texts
+           [ ] E store: one-byte setting values, padded payload (F7 part); F9 padded
+               reservations
+           [ ] F wire change (step 4): identity-hiding handshake + knock (F1) with P2/P7
+           [ ] L5 in the threat model
        [ ] owner: Umbra, hiding address and pairing from the relay (options compared
            2026-12-17: two-relay chain, three hops + padding, contact first hop, Tor,
            I2P, Nym, own mixnet, VPN, relay rotation); deferred

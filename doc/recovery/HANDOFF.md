@@ -355,7 +355,10 @@ In progress:
    deferred; no startup decisions, so the first-run question of step 3 goes
    again (its store settings block stays); DHT and LAN off by default,
    capped by the stop, no prompts; a Privacy panel (key + status bar click)
-   plus the menus, one record per setting. Next, in order: (3b) rename,
+   plus the menus, one record per setting. Expert privacy and security
+   reviews 2026-12-17; owner 2026-12-18 "Fix all issues in this MVP"
+   (`OWNER-DECISIONS.md` "Slider review findings"; TODO lists A-F). Next,
+   in order: (3b) rename,
    remove the startup question, keep stop/DHT/LAN in the store, restore
    DHT/LAN after Penumbra, status bar `STOP · DHT · LAN`; (3c) the Privacy
    panel; (4) P2 certificate and P7 labels; (5) W1–W9 requests; (6) remove the

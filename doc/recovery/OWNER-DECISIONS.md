@@ -193,8 +193,10 @@ the relay's view, Penumbra as default, prompt behaviours, panel layouts):
   middle relay plus constant-rate padding, a contact as first hop, Tor (a
   reversal of Package 1's "no Tor"), I2P, Nym, an own mixnet, a VPN
   (document only), relay rotation. Facts recorded: today the relay never
-  reads content and never learns identities (fresh keys, rotating tokens),
-  but sees both addresses, timing and volume, so the pairing by address;
+  reads content; the claim that it never learns identities was wrong (the
+  responder's handshake bundle travels in the clear inside the circuit:
+  finding F1 of 2026-12-17, fixed in the MVP, see "Slider review
+  findings"); it sees both addresses, timing and volume, so the pairing by address;
   Dandelion++ hides who published a DHT record and does not help live
   sessions; the first stem hop still sees the sender's IP.
 - **Dusk is the default.** Penumbra as default was compared and not taken:
@@ -204,10 +206,14 @@ the relay's view, Penumbra as default, prompt behaviours, panel layouts):
   DHT question is removed. DHT and LAN announcement (mDNS) are off until
   the user turns them on.
 - **DHT and LAN are separate switches capped by the stop.** Penumbra
-  refuses both and pauses them; leaving Penumbra restores what the user
-  had set. Moving the slider never turns either on and asks nothing
-  (option C: no prompts). The stop, DHT and LAN are kept in the encrypted
-  identity store (S1).
+  refuses both. Moving the slider never turns either on and asks nothing
+  (option C: no prompts). **Changing the stop turns both off** (owner,
+  2026-12-17, replacing "leaving Penumbra restores them"). The stop, DHT
+  and LAN are kept in the encrypted identity store (S1).
+- **Paths (owner, 2026-12-17):** Dusk, Twilight and Daylight let the user
+  choose direct, relay, both or none, and which is primary when both. The
+  open details were settled 2026-12-18 in a reduced form ("Slider review
+  findings" below, decision 4).
 - **Where they are switched (1 + 2 + 3 with a key):** a Privacy panel with
   the slider and both switches under it, each switch saying what it
   reveals, opened by one key from the main screen and by clicking the
@@ -216,6 +222,60 @@ the relay's view, Penumbra as default, prompt behaviours, panel layouts):
   record per setting (the old two-record mDNS finding is closed by this).
   Turning a switch on needs the panel or the menu, never a single key from
   chat; turning off may be immediate.
+
+## Slider review findings: fix all in the MVP (DECIDED 2026-12-18)
+
+Two expert reviews (privacy and security, 2026-12-17) of the slider plan
+and its working tree; the owner: "Fix all issues in this MVP". Checked
+against the code before recording: F1, F2, F3/F4, M4 confirmed; F5 not
+confirmed (non-bootstrap nodes already use a fresh DHT key per start,
+`RuntimeNetwork.hs` startDHTParticipationFast). Decisions 1-5 put to the
+owner the same day are taken as recommended:
+
+1. **F1, identity-hiding handshake (high):** the responder sends its
+   identity keys in the clear before any check (`Handshake.hs`
+   handshakeResponder), so anyone who connects, and every relay (Penumbra
+   included), learns fingerprint plus IP. Fix in the step-4 wire change
+   (with P2/P7): the initiator speaks first, the responder's static key is
+   only ever sent encrypted, and in contacts-only stops a peer must first
+   send a knock derived from the invitation capability; no reply without
+   it. "The relay never learns identities" was wrong and is corrected.
+2. **F2, Penumbra relays (high):** Penumbra joins only relays the user
+   configured (two Penumbra users share a relay); a relay a contact names
+   is not joined in Penumbra. The text "your contacts do not see your IP"
+   holds only with this fix.
+3. **F3/F4/L2, listener (high/medium):** no chat listener unless an inbound
+   path exists (an advertised endpoint, LAN or DHT presence that publishes
+   an address); none in Penumbra; the status bar shows the inbound state.
+4. **Path setting, reduced:** direct first with relay as backup (default)
+   or direct only; relay-only is Penumbra (Dusk relay-only is not
+   offered); "none" is a separate Go offline action (no listener, no dial,
+   no parking, no DHT or LAN); one setting for all stops; a stop change
+   never widens it; never an automatic fallback from relay to direct.
+5. **Stop selection:** the Privacy panel selects a stop directly (no
+   cycling through wider stops); Twilight is hidden until contact
+   requests exist (AT-06 W5).
+
+Also fixed in the MVP: H1 (Penumbra enforced where a session registers
+and before every dial, with a stop generation so in-flight work aborts),
+M1 (atomic session removal on a stop change), M2/L4 (failed saves shown),
+M3 (one lock for every store write; stop, DHT and LAN saved in one write),
+M4 (UMBRAVOX_REACH for this run only), M5/F6 (relays kept in the store; a
+stored Penumbra without a relay stays Penumbra with the listener off and a
+clear status; the last relay cannot be removed in Penumbra), M6 (an
+unreadable stored stop gives the strictest stop offered), L1 (mDNS worker
+started safely), L3 (live contact check on a stricter stop), L6 (MVP gate
+again after the start-up stop), F7 in part (one-byte setting values and a
+padded payload; scrypt stays on T15, after the MVP, as D06-C and T15
+decided), F8 (relay runtime nudged on a stop change), F9 (reservations
+padded to a fixed count), F10/F11 (the UI says what an invitation carries
+and that the DHT switch publishes from the user's IP until Dandelion++),
+the test gaps both reviews listed (start-up order as a library function,
+failed and concurrent saves, malformed settings blocks, mid-switch
+dials), and the persistent-storage question at start in development
+builds (no startup decisions: off by default, switched on in Settings).
+L5 (an old store file copied back) has no fix without outside state: it
+is recorded in the threat model. Umbra stays deferred.
 
 ## Node exchange and Dandelion++ (DECIDED 2026-12-17)
 
