@@ -352,10 +352,13 @@ Before the MVP (R3):
                the first transport message does not decrypt or decode, the first
                message times out (10 s) or RESERVED cannot be sent.  Not the cause:
                the test's 1 s wait for the reservation (now the 20 s step bound).
-               Next: the relay records why it closes a connection (a counter per
-               reason that the test reads) and the reserve's duration (now printed);
-               loop the suite until it recurs.  Not closed while it fails; the full
-               ./uv test will show it
+               Done since: the relay counts why it closes a connection without an
+               answer (LiveRelay.Server relayCloseReasons: handshake failed, first
+               message unreadable or timed out, RESERVED not sent, over the limits,
+               exception) and the test prints the counts and the reserve's duration
+               on a failed round; 40 more runs with them passed (2 failures in about
+               97 runs).  Next: read the counts when it recurs.  Not closed while it
+               fails; the full ./uv test will show it
            [ ] note for list F (wire change): the Noise IK message 2 of the relay and
                DHT channels is the responder's ephemeral key alone, without the
                encrypted payload and tag the Noise specification gives it, so the

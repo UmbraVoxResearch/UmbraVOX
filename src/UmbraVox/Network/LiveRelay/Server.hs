@@ -22,6 +22,7 @@ module UmbraVox.Network.LiveRelay.Server
     , relayServerKey
     , serveRelayConnection
     , relayCounts
+    , relayCloseReasons
       -- * Listening service
     , RelayService
     , startRelayService
@@ -107,12 +108,14 @@ data RelayServer = RelayServer
     , rsPerAddr  :: !(TVar (Map.Map String Int))
     , rsPerKey   :: !(TVar (Map.Map ByteString Int))
     , rsCircuits :: !(TVar Int)
+    , rsCloses   :: !(TVar (Map.Map String Int))
+      -- ^ connections the relay closed without an answer, by reason
     }
 
 newRelayServer :: DHTNodeIdentity -> RelayPolicy -> RelayLimits -> IO RelayServer
 newRelayServer ident policy limits =
     RelayServer ident policy limits <$> newTVarIO Map.empty <*> newTVarIO 0
-        <*> newTVarIO Map.empty <*> newTVarIO Map.empty <*> newTVarIO 0
+        <*> newTVarIO Map.empty <*> newTVarIO Map.empty <*> newTVarIO 0 <*> newTVarIO Map.empty
 
 -- | The relay's static public key (the key of its entry).
 relayServerKey :: RelayServer -> ByteString
@@ -121,6 +124,15 @@ relayServerKey = niPublic . rsIdentity
 -- | (parked connections, open circuits), for tests and status.
 relayCounts :: RelayServer -> IO (Int, Int)
 relayCounts rs = atomically ((,) <$> (Map.size <$> readTVar (rsParked rs)) <*> readTVar (rsCircuits rs))
+
+-- | How many connections the relay closed without an answer, by reason
+-- (finding 2026-12-18: a reservation closed after the handshake; for
+-- tests and status, never with an address).
+relayCloseReasons :: RelayServer -> IO (Map.Map String Int)
+relayCloseReasons = readTVarIO . rsCloses
+
+noteClose :: RelayServer -> String -> IO ()
+noteClose rs why = atomically (modifyTVar' (rsCloses rs) (Map.insertWith (+) why 1))
 
 now :: IO Int
 now = floor <$> getPOSIXTime
@@ -146,8 +158,12 @@ serveRelayConnection rs t = do
                 modifyTVar' (rsPerAddr rs) (Map.insertWith (+) addr 1)
                 pure True
     if not admitted
-        then void (try (anyClose t) :: IO (Either SomeException ()))
-        else (void (try (session rs t) :: IO (Either SomeException ())))
+        then noteClose rs "over the connection limits" >> void (try (anyClose t) :: IO (Either SomeException ()))
+        else (do
+                r <- try (session rs t)
+                case r of
+                    Left (e :: SomeException) -> noteClose rs ("exception: " ++ takeWhile (/= '\n') (show e))
+                    Right () -> pure ())
             `finally` do
                 void (try (anyClose t) :: IO (Either SomeException ()))
                 atomically $ do
@@ -161,16 +177,17 @@ session rs t = do
     first <- timeout firstUs $ do
         mHs <- noiseHandshakeResponder (niSecret ident) (niPublic ident) t
         case mHs of
-            Nothing -> pure Nothing
+            Nothing -> pure (Left "handshake failed")
             Just (ns, peerKey) -> do
                 ch <- newChannel t ns peerKey
                 mMsg <- recvMsg ch
-                pure (fmap (\m -> (ch, m)) mMsg)
+                pure (maybe (Left "first message unreadable") (\m -> Right (ch, m)) mMsg)
     case first of
-        Just (Just (ch, Reserve rid)) -> reserve rs ch rid
-        Just (Just (ch, Connect rid)) -> join rs ch rid
-        Just (Just (ch, _)) -> void (sendMsg ch (Refused RefuseProtocol))
-        _ -> pure ()
+        Just (Right (ch, Reserve rid)) -> reserve rs ch rid
+        Just (Right (ch, Connect rid)) -> join rs ch rid
+        Just (Right (ch, _)) -> void (sendMsg ch (Refused RefuseProtocol))
+        Just (Left why) -> noteClose rs why
+        Nothing -> noteClose rs "first message timeout"
 
 -- | Park this connection under @rid@ until it is joined, it closes or the
 -- reservation expires.  The newest reservation for an id replaces an older
@@ -199,6 +216,7 @@ reserve rs ch rid = do
                     -- so INCOMING can never arrive ahead of it (finding
                     -- 2026-12-17: a fast join was taken for a protocol error).
                     ok <- sendMsg ch (Reserved (rlReservationSeconds lim))
+                    unless ok (noteClose rs "RESERVED not sent")
                     when ok $ do
                         replaced <- atomically $ do
                             old <- Map.lookup rid <$> readTVar (rsParked rs)
