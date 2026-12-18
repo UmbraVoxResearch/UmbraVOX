@@ -1584,7 +1584,7 @@ handleSettingsDlg st (KeyChar '1') = do
 handleSettingsDlg st (KeyChar '2') = do
     tabIx <- readIORef (asDialogTab st)
     case tabIx of
-        1 -> runRuntimeCommand st (CmdToggleDiscoverySource 1)  -- PEX
+        1 -> pure ()  -- was peer exchange (removed 2026-12-18, NODE-EXCHANGE.md)
         5 -> runRuntimeCommand st (CmdTogglePlugin "message-storage")
         _ -> do
             writeIORef (asDialogBuf st) ""
@@ -1594,20 +1594,20 @@ handleSettingsDlg st (KeyChar '2') = do
 handleSettingsDlg st (KeyChar '3') = do
     tabIx <- readIORef (asDialogTab st)
     case tabIx of
-        1 -> runRuntimeCommand st (CmdToggleDiscoverySource 2)  -- DNS
+        1 -> runRuntimeCommand st (CmdToggleDiscoverySource 1)  -- DNS
         5 -> runRuntimeCommand st (CmdTogglePlugin "ratchet-persistence")
         _ -> runRuntimeCommand st CmdToggleMDNS
 handleSettingsDlg st (KeyChar '4') = do
     tabIx <- readIORef (asDialogTab st)
     case tabIx of
-        1 -> runRuntimeCommand st (CmdToggleDiscoverySource 3)  -- peers option
+        1 -> runRuntimeCommand st (CmdToggleDiscoverySource 2)  -- peers option
         5 -> runRuntimeCommand st (CmdTogglePlugin "runtime-logging")
-        _ -> runRuntimeCommand st CmdTogglePEX
+        _ -> pure ()  -- was the peer-exchange switch (removed 2026-12-18)
 handleSettingsDlg st (KeyChar '5') = do
     tabIx <- readIORef (asDialogTab st)
     case tabIx of
         0 -> runRuntimeCommand st CmdToggleRichText
-        1 -> runRuntimeCommand st (CmdToggleDiscoverySource 4)  -- DHT
+        1 -> runRuntimeCommand st (CmdToggleDiscoverySource 3)  -- DHT
         5 -> runRuntimeCommand st (CmdTogglePlugin "full-persistence")
         _ -> runRuntimeCommand st CmdTogglePersistentStorage
 handleSettingsDlg st (KeyChar '6') = do
@@ -1669,10 +1669,6 @@ handleSettingsDlg st (KeyChar 'b') = do
 handleSettingsDlg st (KeyChar 'B') = handleSettingsDlg st (KeyChar 'b')
 handleSettingsDlg st (KeyChar 'c') = runRuntimeCommand st CmdOpenPrivacy
 handleSettingsDlg st (KeyChar 'C') = handleSettingsDlg st (KeyChar 'c')
-handleSettingsDlg st (KeyChar 'd') = do
-    tabIx <- readIORef (asDialogTab st)
-    when (tabIx == 1) $ runRuntimeCommand st CmdExchangePeers
-handleSettingsDlg st (KeyChar 'D') = handleSettingsDlg st (KeyChar 'd')
 handleSettingsDlg _ _ = pure ()
 
 shiftSettingsTab :: AppState -> Int -> IO ()

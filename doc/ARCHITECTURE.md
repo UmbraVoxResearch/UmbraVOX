@@ -86,10 +86,9 @@ details.
   - `Network.Transport.UDP` -- UDP with sequence-number reliability.
   - `Network.Noise` -- Noise_IK authenticated key exchange.
   - `Network.MDNS` -- mDNS LAN peer discovery.
-  - `Network.PeerExchange` -- PEX gossip.
   - `Network.PeerManager` -- peer scoring and banning.
   - `Network.Dandelion` -- Dandelion++ stem/fluff privacy routing.
-  - `Network.Discovery` -- unified discovery manager (mDNS, PEX, DNS SRV, the peers option, DHT).
+  - `Network.Discovery` -- unified discovery manager (mDNS, DNS SRV, the peers option, DHT; the chat-peer PEX was removed 2026-12-18, NODE-EXCHANGE.md).
   - `Network.DHT` -- Kademlia-style DHT network (6 modules):
     - `DHT.Types` -- NodeId, DHTNode, DHTMessage, DHTConfig.
     - `DHT.RoutingTable` -- k-bucket routing table with XOR distance.

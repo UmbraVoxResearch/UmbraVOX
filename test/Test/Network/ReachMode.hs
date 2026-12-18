@@ -18,7 +18,6 @@ import System.FilePath ((</>))
 import Test.TUI.Sim.Util (addTestContact, addTestContactAt, mkTestState)
 import Test.Util (assertEq, getProjectTmpDir, strToBS)
 import UmbraVox.App.Startup (addPersistentContact, markPersistentContactVerified)
-import UmbraVox.BuildProfile (BuildPluginId(..), pluginEnabled, pluginUnavailableStatus)
 import UmbraVox.Crypto.SecureBytes (fromByteString, toByteString)
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
 import UmbraVox.Identity.Pin
@@ -92,7 +91,7 @@ testPrivateNeedsRelay = do
     mode <- readIORef (cfgReachMode (asConfig st))
     assertEq "Penumbra refused without a relay, the stop stays Dusk" (True, Dusk) (isLeft r, mode)
 
--- | Penumbra stops and refuses the DHT, mDNS and peer exchange.
+-- | Penumbra stops and refuses the DHT and mDNS.
 testPrivateTurnsThingsOff :: IO Bool
 testPrivateTurnsThingsOff = do
     st <- mkTestState
@@ -100,32 +99,22 @@ testPrivateTurnsThingsOff = do
     relay <- someRelay
     writeIORef (cfgRelayEntries cfg) [relay]
     writeIORef (cfgMDNSEnabled cfg) True
-    writeIORef (cfgPEXEnabled cfg) True
-    writeIORef (cfgDiscoverySources cfg) (Set.fromList [DiscMDNS, DiscPEX, DiscConfigFile])
+    writeIORef (cfgDiscoverySources cfg) (Set.fromList [DiscMDNS, DiscDHT, DiscConfigFile])
     r <- setReachMode st Penumbra
     mdns <- readIORef (cfgMDNSEnabled cfg)
-    pex <- readIORef (cfgPEXEnabled cfg)
     srcs <- readIORef (cfgDiscoverySources cfg)
-    a <- assertEq "Penumbra on with a relay; mDNS, PEX and their sources off, others kept"
-        (True, False, False, Set.fromList [DiscConfigFile]) (isRight r, mdns, pex, srcs)
+    a <- assertEq "Penumbra on with a relay; mDNS, the DHT and their sources off, others kept"
+        (True, False, Set.fromList [DiscConfigFile]) (isRight r, mdns, srcs)
     runRuntimeCommand st CmdToggleMDNS
     mdns2 <- readIORef (cfgMDNSEnabled cfg)
     s1 <- status st
-    runRuntimeCommand st CmdTogglePEX
-    pex2 <- readIORef (cfgPEXEnabled cfg)
-    s2 <- status st
     runRuntimeCommand st (CmdToggleDiscoverySource 0)
     srcs2 <- readIORef (cfgDiscoverySources cfg)
     s3 <- status st
-    -- In a build without peer exchange (the strict mvp-profile build) the
-    -- PEX toggle refuses as unavailable before it reaches the Penumbra check;
-    -- both are refusals, and the setting stays off either way.
     let refused s = "Penumbra:" `isPrefixOf` s
-            || (not (pluginEnabled PluginPeerExchange)
-                && s == pluginUnavailableStatus PluginPeerExchange)
-    b <- assertEq "mDNS, PEX and the mDNS source cannot be turned on"
-        (False, False, Set.fromList [DiscConfigFile], True)
-        (mdns2, pex2, srcs2, all refused [s1, s2, s3])
+    b <- assertEq "mDNS and the mDNS source cannot be turned on"
+        (False, Set.fromList [DiscConfigFile], True)
+        (mdns2, srcs2, all refused [s1, s3])
     dht <- startDHTParticipation st
     c <- assertEq "the DHT cannot start" True (isLeft dht)
     _ <- setReachMode st Dusk

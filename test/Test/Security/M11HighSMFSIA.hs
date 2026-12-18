@@ -1190,8 +1190,9 @@ testIA017ContactListPoisoning = do
 --             saturate its connection pool with handshakes to hostile nodes.
 --
 -- Fix:        cfgTofoKeys / cfgTrustedKeys gate which peers are accepted
---             AFTER the handshake.  The PEX 1-hop rule (M7.3.5) limits
---             propagation of injected records to a single hop.
+--             AFTER the handshake.  The chat-peer exchange (PEX), and with
+--             it that injection path, was removed 2026-12-18
+--             (NODE-EXCHANGE.md).
 --             The connection limit (maxInboundConnections = 64) caps the
 --             total attack surface.
 --
@@ -1238,7 +1239,7 @@ testIA018PeerDiscoveryInjection = do
     ok4 <- assertEq "IA-018 maxInboundConnections = 64 (caps attack surface)"
                64 maxInboundConnections
 
-    putStrLn "  INFO: IA-018 PEX 1-hop rule (M7.3.5) prevents injected peers from propagating"
+    putStrLn "  INFO: IA-018 chat-peer exchange removed (2026-12-18): no peer records arrive from peers"
     putStrLn "  INFO: IA-018 TOFU injection risk mitigated by safety number verification"
     pure (ok1 && ok2 && ok3 && ok4)
 

@@ -23,7 +23,7 @@ module UmbraVox.TUI.RuntimeNetwork
 
 import Control.Concurrent (forkIO, killThread, threadDelay)
 import Control.Exception (IOException, SomeException, catch, displayException, fromException, throwIO, try)
-import Control.Monad (forM_, unless, void, when)
+import Control.Monad (unless, void, when)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
 import Data.IORef (atomicModifyIORef', modifyIORef', newIORef, readIORef, writeIORef)
@@ -31,12 +31,10 @@ import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
 import Data.List (intercalate, isInfixOf, nub, stripPrefix)
 import Data.Maybe (fromMaybe)
-import Data.Word (Word8)
 import UmbraVox.App.Options (Options(..), currentOptions)
 import System.IO (hPutStrLn, stderr)
 import System.IO.Error (isUserError, ioeGetErrorString)
 import UmbraVox.App.RuntimeLog (logEvent)
-import UmbraVox.BuildProfile (buildSupportsPeerExchange)
 import UmbraVox.Crypto.SecureBytes (toByteString)
 import UmbraVox.Chat.Session (ChatSession)
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
@@ -59,7 +57,6 @@ import UmbraVox.Network.PresenceSync
     ( ContactSlot(..), PresenceResolution(..), publishPresenceRound, resolveContactPresence )
 import UmbraVox.Network.Listener
     ( ListenerCallbacks(..), closeListener, startListener, runAcceptLoop )
-import UmbraVox.Network.PeerExchange (PeerInfo(..), exchangePeers)
 import UmbraVox.Network.ProviderCatalog (TransportProviderId, providerIdLabel)
 import UmbraVox.Network.ProviderRuntime
     ( activeRuntimeProvider, connectWithProvider
@@ -129,44 +126,6 @@ applyListenPort st p = do
     emitStatus st ("Listen port set to " ++ show p ++ if open
         then " and applied via " ++ runtimeProviderLabel
         else " (no listener open: no advertised endpoint and LAN off)")
-
--- | Attempt PEX exchange after a successful handshake.
---   Guarded by build plugin and runtime setting; failures are logged
---   but never propagate (PEX is best-effort).
-tryPEXExchange :: AppConfig -> AnyTransport -> IO ()
-tryPEXExchange cfg at =
-    when buildSupportsPeerExchange $ do
-        pexOn <- readIORef (cfgPEXEnabled cfg)
-        when pexOn $
-            (do received <- exchangePeers at []
-                logEvent cfg "pex.exchange"
-                    [ ("sent",     "0")
-                    , ("received", show (length received))
-                    ]
-                -- Log each received peer for diagnostics.
-                -- Auto-connect is future work (requires AppState threading).
-                forM_ received $ \peer -> do
-                    let ip   = ipBytesToString (piIP peer)
-                        port = piPort peer
-                    when (not (null ip) && port > 0) $
-                        logEvent cfg "pex.peer_received"
-                            [ ("ip",   ip)
-                            , ("port", show port)
-                            ]
-            ) `catch` (\(e :: SomeException) ->
-                logEvent cfg "pex.exchange.failed"
-                    [("reason", renderRuntimeError e)])
-
--- | Convert raw IPv4 bytes to a dotted-quad string.
---   Returns empty string for non-IPv4 addresses (IPv6 not yet supported).
-ipBytesToString :: ByteString -> String
-ipBytesToString bs
-    | BS.length bs == 4 =
-        intercalate "." (map (show . octet) (BS.unpack bs))
-    | otherwise = ""
-  where
-    octet :: Word8 -> Int
-    octet = fromIntegral
 
 -- | Build 'ListenerCallbacks' that write to the TUI status bar and
 --   scroll the contact list to the last entry.
@@ -408,7 +367,6 @@ connectToAddress st h mPort = do
             (session, mFp, note) <- dialAddress cfg at ik h port
             sid <- addSessionFor cfg at session (transportPeerLabel (anyInfo at)) mFp
             pure (at, sid, note)
-        tryPEXExchange cfg at
         selectLast st
         emitStatus st ("Connected #" ++ show sid ++ " via " ++ transportPeerLabel (anyInfo at) ++ note)
         ) `catch` (\(e :: SomeException) -> do
@@ -835,7 +793,7 @@ connectGroupPeers st ik (p:ps) successes failures =
     ((do
         let peer = dropWhile (== ' ') p
             (h, mPort) = parseHostPort peer
-        at <- withDirectDial (asConfig st) (requireDirect (asConfig st)) h
+        _ <- withDirectDial (asConfig st) (requireDirect (asConfig st)) h
             (case mPort of
                 Just port -> connectWithProvider runtimeProvider h port
                 Nothing   -> connectWithProviderTryPorts runtimeProvider h defaultPorts) $ \at -> do
@@ -845,7 +803,6 @@ connectGroupPeers st ik (p:ps) successes failures =
                 session <- maybe (handshakeInitiator at ik) (handshakeInitiatorTo at ik) mTarget
                 void $ addSession (asConfig st) at session (transportPeerLabel (anyInfo at))
                 pure at
-        tryPEXExchange (asConfig st) at
         connectGroupPeers st ik ps (successes + 1) failures
         ) `catch` (\(_ :: SomeException) -> connectGroupPeers st ik ps successes (groupFailureLabel p : failures)))
 

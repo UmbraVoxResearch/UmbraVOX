@@ -34,7 +34,6 @@ mvpConfigViolations :: AppConfig -> IO [String]
 mvpConfigViolations cfg
     | not mvpStrictProfile = pure []
     | otherwise = do
-        pex <- readIORef (cfgPEXEnabled cfg)
         db <- readIORef (cfgDBEnabled cfg)
         autoSave <- readIORef (cfgAutoSaveMessages cfg)
         persistence <- readIORef (cfgPersistencePreference cfg)
@@ -43,21 +42,16 @@ mvpConfigViolations cfg
         rendezvous <- readIORef (cfgRendezvousTarget cfg)
         groups <- readIORef (cfgGroups cfg)
         pure $ concat
-            [ flag pex "peer exchange is enabled (excluded feature)"
-            , flag db "message history database is enabled (excluded feature)"
+            [ flag db "message history database is enabled (excluded feature)"
             , flag autoSave "message auto-save is enabled (excluded feature)"
             , flag (persistence == Just True)
                 "persistent storage preference is enabled (excluded feature)"
             , flag (mode == Glare)
                 "privacy stop Glare at start: it is selected only in Settings, after its warning"
-            , flag (pluginEnabled PluginPeerExchange)
-                "peer-exchange plugin is compiled in (excluded feature)"
             , flag (pluginEnabled PluginPersistentStorage)
                 "persistent message storage plugin is compiled in (excluded feature)"
             , flag (pluginEnabled PluginChatTransfer)
                 "chat export/import plugin is compiled in (excluded feature)"
-            , flag (Set.member DiscPEX sources)
-                "peer-exchange discovery source is active (excluded feature)"
             , flag (Set.member DiscDNS sources)
                 "DNS discovery source is active (excluded feature)"
               -- Owner scope reduction S1/S2 (2026-12-15): the private/project

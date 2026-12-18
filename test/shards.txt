@@ -206,7 +206,6 @@ vector-integrity
 [post-mvp-net] scope=post-mvp deadline=900
 rendezvous
 rendezvous-client
-peer-exchange
 dandelion
 
 # POST-MVP (owner decision 2026-12-16): VRF (T14), live groups (S1), the

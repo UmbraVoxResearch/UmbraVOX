@@ -8,8 +8,8 @@ documents it points to. It is a map, not evidence: evidence lives in
 `doc/recovery/MVP-IMPLEMENTATION-STATUS.md`, `doc/TODO.txt`,
 `doc/assurance-matrix.md` and the commit messages.
 
-Last updated: 2026-12-18 (this file's commit: Add contact with a card,
-the request-limit test, contact-card docs; step 8 done but the review).
+Last updated: 2026-12-18 (this file's commit: the chat-peer PEX removed,
+NODE-EXCHANGE.md section 2).
 
 ## 0. Read first, in this order
 
@@ -488,12 +488,17 @@ In progress:
    fix the network shard's 19 suites passed and socks5-live 8 times.
    secure-mvp-strict passed (725 PASS, 0 FAIL); complexity passed (416
    files); lint, format, license passed.
+   PEX removal 2026-12-18 (NODE-EXCHANGE.md section 2; TODO lists what):
+   build 0 warnings; the 21 touched suites passed; full ./uv test passed
+   (13/13 shards, 4239 PASS, 0 FAIL, 0 warnings); secure-mvp-strict
+   passed (724 PASS, 0 FAIL: the removed PEX gate check is the one fewer);
+   complexity passed (414 files); lint, format, license passed.
    Finding: the complexity gate never counts guards (TODO; owner decision
    needed). Next, in order: the live-relay finding (TODO list E has the
    reason seen 2026-12-18 and the next diagnostics: ss -tan at a failure,
    SO_REUSEADDR off the connecting socket); a Glare session's peer offered
-   as a contact or blocked; (6) remove the chat-peer PEX, node
-   exchange, relay announcement; (7) Dandelion++ with N2/N3; (8) L1 LAN
+   as a contact or blocked; (6) node exchange (SampleNodes), relay
+   announcement (N1); (7) Dandelion++ with N2/N3; (8) L1 LAN
    switch; (10) release on the strict profile, retire the chaste-only
    build.
 

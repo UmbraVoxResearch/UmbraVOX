@@ -24,7 +24,6 @@
 -- __Implementation Bug tests (IB-*)__
 --
 -- * 'testIB001FrameLenMaxRejected' — frame with len = 65536 (maxFrameSize) is rejected
--- * 'testIB002PexIpLenCap'         — PEX ipLen = 255 rejected (cross-ref RegressionM7/M8)
 -- * 'testIB005RatchetCounterNearMax' — ratchet counter 0xFFFFFFFE raises error
 -- * 'testIB010X25519AllZero'        — x25519 with all-zero u-coord raises error (AS-002)
 -- * 'testIB013SqlInjectionMessage'  — '; DROP TABLE--' in message content is blocked
@@ -61,7 +60,6 @@ import UmbraVox.Crypto.Signal.X3DH
     , PreKeyBundle(..)
     )
 import UmbraVox.Network.Noise.Handshake (splitKeys)
-import UmbraVox.Network.PeerExchange (decodePeerList)
 
 ------------------------------------------------------------------------
 -- Top-level runner
@@ -83,7 +81,6 @@ runTests = do
         , testKM022SessionKeyNonZero
           -- Implementation Bugs
         , testIB001FrameLenMaxRejected
-        , testIB002PexIpLenCap
         , testIB005RatchetCounterNearMax
         , testIB010X25519AllZero
         , testIB013SqlInjectionMessage
@@ -494,39 +491,6 @@ testIB001FrameLenMaxRejected = do
     ok4 <- assertEq "IB-001 len = 65537 is also rejected by >= guard"
                True  (rejectedByGuard 65537)
     pure (ok1 && ok2 && ok3 && ok4)
-
-------------------------------------------------------------------------
--- IB-002: PEX ipLen = 255 — cap at 16 bytes
---
--- Finding:     The PEX decoder read ipLen from the wire and consumed that
---              many bytes as the IP address without validating the value.
---              An ipLen of 255 caused 255 bytes to be consumed as an IP
---              address, corrupting alignment for all subsequent entries.
--- Vulnerability: Arbitrary memory consumption and parser alignment errors
---              on malformed PEX payloads, potentially exploitable for
---              out-of-bounds reads or denial-of-service.
--- Fix:         decodePeerList rejects ipLen > 16 and returns [] immediately
---              (PeerExchange.hs, M7.1.4 / M8.2.1 fix).
--- Verified:    Cross-reference: Test.Security.RegressionM7.testPexIpLenOver16Rejected
---              and Test.Security.RegressionM8.testM821IpLenExceeds16Rejected.
---              This test re-verifies the extreme case (ipLen = 255) to
---              confirm the cap covers the full hostile input range.
-------------------------------------------------------------------------
-
-testIB002PexIpLenCap :: IO Bool
-testIB002PexIpLenCap = do
-    -- Craft a PEX payload with count = 1 and ipLen = 255 (far over the cap).
-    let payload = BS.pack [0x00, 0x01]   -- count = 1
-               <> BS.singleton 255        -- ipLen = 255 (hostile)
-               <> BS.replicate 255 0xAA   -- fake IP bytes
-               <> BS.pack [0x1E, 0x8B]    -- port
-               <> BS.replicate 32 0xBB    -- pubkey
-               <> BS.replicate 8  0x00    -- timestamp
-    -- Cross-reference: RegressionM7.testPexIpLenOver16Rejected (M7.1.4)
-    -- Cross-reference: RegressionM8.testM821IpLenExceeds16Rejected (M8.2.1)
-    assertEq "IB-002 PEX ipLen=255 rejected -> empty peer list (cross-ref M7.1.4, M8.2.1)"
-        0
-        (length (decodePeerList payload))
 
 ------------------------------------------------------------------------
 -- IB-005: Ratchet counter near-max must error

@@ -13,7 +13,6 @@
 -- * M8.1.1 – DoubleRatchet send counter overflow guard
 -- * M8.1.2 – Poly1305 key clamping mask
 -- * M8.1.4 – SQL newline/tab bypass in @containsDangerousSQL@
--- * M8.2.1 – PEX ipLen cap at 16 bytes
 -- * M8.3.1 – Zero-length ciphertext rejection in @decodeWire@
 -- * M8.3.4 – Keccak rate validation
 -- * M8.3.5 – HMAC empty key no longer crashes
@@ -47,7 +46,6 @@ import UmbraVox.Crypto.Signal.DoubleRatchet
     , ratchetInitAlice
     , ratchetEncrypt
     )
-import UmbraVox.Network.PeerExchange (decodePeerList)
 
 ------------------------------------------------------------------------
 -- Top-level runner
@@ -67,10 +65,6 @@ runTests = do
           -- M8.1.4 – SQL newline/tab bypass
         , testM814NewlineDropDetected
         , testM814TabSemicolonDetected
-
-          -- M8.2.1 – PEX ipLen cap
-        , testM821IpLenExceeds16Rejected
-        , testM821IpLen16Accepted
 
           -- M8.3.1 – Zero-length ciphertext rejection
         , testM831ZeroLengthCiphertextRejected
@@ -238,46 +232,6 @@ testM814TabSemicolonDetected =
     assertEq "M8.1.4 \"safe_value\\t;\" detected as dangerous SQL"
         True
         (containsDangerousSQLLocal "safe_value\t;")
-
-------------------------------------------------------------------------
--- M8.2.1 – PEX: ipLen > 16 must cause entry rejection
---
--- Finding:   The PEX decoder read ipLen from the wire and called BS.take
---            without checking the maximum value.  An attacker could send
---            ipLen = 255, causing the decoder to consume 255 bytes as an
---            IP address and corrupt alignment for all subsequent entries.
--- Fix:       decodeEntries checks ipLen > 16 and returns [] immediately
---            (PeerExchange.hs:129).
--- This test: (1) Crafts a raw PEX payload with ipLen = 17 (one over the cap)
---            and verifies decodePeerList returns an empty list.
---            (2) Verifies ipLen = 16 (maximum valid IPv6 length) is accepted.
-------------------------------------------------------------------------
-
-testM821IpLenExceeds16Rejected :: IO Bool
-testM821IpLenExceeds16Rejected = do
-    -- count = 1, then one entry with ipLen = 17
-    let payload = BS.pack [0x00, 0x01]           -- count = 1
-               <> BS.singleton 17                 -- ipLen = 17
-               <> BS.replicate 17 0xAA            -- fake IP (17 bytes)
-               <> BS.pack [0x1E, 0x8B]            -- port = 7819
-               <> BS.replicate 32 0xBB            -- pubkey
-               <> BS.replicate 8  0x00            -- timestamp
-    assertEq "M8.2.1 PEX ipLen=17 rejected -> empty peer list"
-        0
-        (length (decodePeerList payload))
-
-testM821IpLen16Accepted :: IO Bool
-testM821IpLen16Accepted = do
-    -- A valid IPv6-length (16-byte) address must pass through.
-    let payload = BS.pack [0x00, 0x01]
-               <> BS.singleton 16
-               <> BS.replicate 16 0xFE
-               <> BS.pack [0x1E, 0x8B]
-               <> BS.replicate 32 0xBB
-               <> BS.replicate 8  0x00
-    assertEq "M8.2.1 PEX ipLen=16 accepted -> one peer decoded"
-        1
-        (length (decodePeerList payload))
 
 ------------------------------------------------------------------------
 -- M8.3.1 – Wire: zero-length ciphertext must be rejected

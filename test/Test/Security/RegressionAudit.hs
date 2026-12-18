@@ -32,11 +32,6 @@ import UmbraVox.Crypto.Signal.Session
     , serializeSession
     , deserializeSession
     )
-import UmbraVox.Network.PeerExchange
-    ( PeerInfo(..)
-    , encodePeerList
-    , decodePeerList
-    )
 import UmbraVox.Network.RateLimit
     ( newRateLimiter
     , checkRate
@@ -50,7 +45,6 @@ runTests = do
         [ testCVE1Ed25519RuntimeIsHacl
         , testCVE3SessionSeenDHKeysPreserved
         , testCVE6AeadFirstByte02
-        , testCVE7PexTimestampQuantized
         , testCVE11RateLimiterAtomic
         , testCVE12PqEncryptReturnsIO
         ]
@@ -222,56 +216,6 @@ testCVE6AeadFirstByte02 = do
                Nothing
                mTampered
     pure (ok1 && ok2)
-
-------------------------------------------------------------------------
--- CVE-7: PEX timestamp is quantized to multiples of 3600
---
--- Finding    — PeerExchange encoded the raw POSIX timestamp from
---              'piLastSeen', allowing observers to correlate peer
---              activity at second-level resolution.
---
--- Vulnerability — Precise last-seen timestamps are a metadata
---              side-channel enabling activity-pattern de-anonymization.
---
--- Fix        — 'encodePeer' quantises to 1-hour buckets:
---              @ts = (piLastSeen `div` 3600) * 3600@.
---
--- Verified   — Build a peer with a non-round timestamp, encode it,
---              decode it, and assert the decoded timestamp is a multiple
---              of 3600 equal to the floor-rounded hour.
-------------------------------------------------------------------------
-
-testCVE7PexTimestampQuantized :: IO Bool
-testCVE7PexTimestampQuantized = do
-    let rawTs = 1714000000 + 1799   -- not a multiple of 3600
-        peer  = PeerInfo
-            { piIP       = BS.pack [10, 0, 0, 1]
-            , piPort     = 7853
-            , piPubkey   = BS.replicate 32 0x42
-            , piLastSeen = rawTs
-            , piIndirect = False    -- direct: will be encoded
-            }
-        wire    = encodePeerList [peer]
-        decoded = decodePeerList wire
-    case decoded of
-        [] -> do
-            putStrLn "  FAIL: CVE-7 decodePeerList returned [] (expected 1 peer)"
-            pure False
-        (p : _) -> do
-            let ts = piLastSeen p
-            ok1 <- assertEq
-                       "CVE-7 PEX: decoded timestamp is a multiple of 3600"
-                       0
-                       (ts `mod` 3600)
-            ok2 <- assertEq
-                       "CVE-7 PEX: raw timestamp is NOT stored verbatim"
-                       True
-                       (ts /= rawTs)
-            ok3 <- assertEq
-                       "CVE-7 PEX: decoded timestamp equals floor-rounded hour"
-                       (rawTs `div` 3600 * 3600)
-                       ts
-            pure (ok1 && ok2 && ok3)
 
 ------------------------------------------------------------------------
 -- CVE-11: Rate limiter is atomic

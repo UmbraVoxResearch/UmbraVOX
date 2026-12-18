@@ -1,3 +1,14 @@
+The chat-peer exchange removed (2026-12-18; UNRELEASED)
+- Owner decision 2026-12-17 ("Node exchange and Dandelion++",
+  doc/recovery/NODE-EXCHANGE.md section 2): the chat-peer exchange (PEX),
+  built to send a client's chat peers to each peer it chats with, is
+  removed from every build: Network/PeerExchange.hs, its calls after a
+  handshake, the PEX switch and [Exchange Peers], the exchangePeers API
+  method, the PEX discovery source, contact status and plugin, and its
+  suite and security tests. It sent an empty list and only logged what it
+  received, so nothing had leaked. Nodes will be exchanged only inside DHT
+  sessions (node exchange, next). The Discovery tab keeps its keys.
+
 Contact cards finished: Add contact with a card, request limit test (2026-12-18; UNRELEASED)
 - Add contact takes a contact card (umbravox://card#...): its identity is
   stored pending (UNVERIFIED); a request is sent by connecting with the

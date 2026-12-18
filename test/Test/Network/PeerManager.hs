@@ -75,7 +75,7 @@ testAddRemovePeer = do
 testBanPeerExcluded :: IO Bool
 testBanPeerExcluded = do
     pm <- newPeerManager
-    addPeer pm "peer-A:1000" SourcePEX
+    addPeer pm "peer-A:1000" SourceDHT
     addPeer pm "peer-B:2000" SourceMDNS
     banPeer pm "peer-A:1000" 3600 1000
     active <- getActivePeers pm

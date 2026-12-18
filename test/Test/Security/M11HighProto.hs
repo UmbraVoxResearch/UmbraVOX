@@ -4,8 +4,8 @@
 -- | M11 High-priority protocol attack tests — batch 2.
 --
 -- Covers deeper protocol-layer findings from the PL category, exercising
--- identity binding in X3DH transcripts, Noise handshake truncation, PEX
--- injection/amplification, session fixation, half-open handshake state,
+-- identity binding in X3DH transcripts, Noise handshake truncation (the
+-- PEX injection/amplification tests went with PEX, 2026-12-18), session fixation, half-open handshake state,
 -- Double Ratchet out-of-order delivery, and SOCKS5 auth rejection.
 --
 -- Every test carries the standard Finding/Vulnerability/Fix/Verified block.
@@ -30,8 +30,6 @@ import UmbraVox.Crypto.Signal.X3DH
     )
 import UmbraVox.Network.Noise.Handshake (noiseHandshakeResponder)
 import UmbraVox.Network.Noise (NoiseState(..), noiseEncrypt, noiseDecrypt)
-import UmbraVox.Network.PeerExchange
-    ( PeerInfo(..), encodePeerList, decodePeerList )
 import UmbraVox.Network.Transport.Loopback (newLoopbackPair)
 import UmbraVox.Network.TransportClass
     ( AnyTransport(..), anySend, anyRecv, anyClose )
@@ -51,11 +49,7 @@ runTests = do
           -- PL-012: Noise handshake truncation
         , testPL012NoiseTruncatedMsg1
 
-          -- PL-014: PEX injection — hostile IPs filtered by 1-hop rule
-        , testPL014PEXHostileIPsFiltered
 
-          -- PL-015: PEX amplification — response <= request size
-        , testPL015PEXNoAmplification
 
           -- PL-017: Session fixation — reuse of completed NoiseState
         , testPL017SessionFixation
@@ -306,169 +300,6 @@ testPL012NoiseTruncatedMsg1 = do
                     Right (Just _) -> False -- must not succeed
                     Left _         -> True  -- exception acceptable for garbage input
         assertEq "PL-012 80-byte garbage msg1 does not produce valid session" True ok
-
-    pure (ok1 && ok2 && ok3 && ok4)
-
-------------------------------------------------------------------------
--- PL-014: PEX injection — hostile IPs filtered by 1-hop rule
---
--- Finding:     A peer list received via PEX could contain hostile IPv4
---              addresses: RFC 1918 private ranges (10.x, 172.16-31.x,
---              192.168.x), loopback (127.x), and IPv4 multicast (224-239.x).
---              Forwarding such addresses would allow a remote adversary to
---              direct new nodes toward attacker-controlled infrastructure
---              or loop-back to the local node, enabling SSRF-style attacks.
---
--- Vulnerability: Without a 1-hop restriction, malicious PEX entries
---              containing loopback or RFC 1918 addresses could be relayed
---              as first-class peers, bypassing network topology expectations.
---
--- Fix:         encodePeerList (PeerExchange.hs line 60) filters out any
---              peer whose piIndirect flag is True before encoding.
---              decodePeerList (line 69) sets piIndirect = True for ALL
---              received entries, so peers learned via PEX are never
---              re-forwarded.  The 1-hop rule applies uniformly regardless
---              of the IP address content.
---
--- Verified:    (a) Hostile PeerInfo entries with private/loopback/multicast
---              IPs are accepted at decode time (we record the data), but
---              when passed to encodePeerList they are excluded because
---              piIndirect = True (set by decodePeerList).
---              (b) A direct (piIndirect = False) peer with a routable IP
---              IS forwarded.
---              (c) A direct peer with a private IP is forwarded (the 1-hop
---              rule is the sole guard, not IP-address filtering), confirming
---              our model: topology control is the defence.
-------------------------------------------------------------------------
-
-testPL014PEXHostileIPsFiltered :: IO Bool
-testPL014PEXHostileIPsFiltered = do
-    -- Craft hostile PeerInfo entries that would be received via PEX
-    let hostileIPs =
-            [ BS.pack [10, 0, 0, 1]          -- RFC 1918 Class A
-            , BS.pack [172, 16, 0, 1]        -- RFC 1918 Class B
-            , BS.pack [192, 168, 1, 1]       -- RFC 1918 Class C
-            , BS.pack [127, 0, 0, 1]         -- loopback
-            , BS.pack [224, 0, 0, 1]         -- multicast
-            ]
-        mkPeer ip = PeerInfo
-            { piIP       = ip
-            , piPort     = 4567
-            , piPubkey   = BS.replicate 32 0xAA
-            , piLastSeen = 1000000
-            , piIndirect = True  -- as set by decodePeerList
-            }
-        hostilePeers = map mkPeer hostileIPs
-
-    -- (a) encodePeerList should exclude all indirect (PEX-received) peers
-    let encoded = encodePeerList hostilePeers
-        -- The encoded list has a 2-byte count prefix.  Count should be 0.
-        _decodedBack = decodePeerList (BS.drop 0 encoded)  -- full encoded
-    ok1 <- assertEq "PL-014 hostile PEX peers: re-encoding excludes all (1-hop)"
-               0 (fromIntegral (BS.index encoded 0) * 256 + fromIntegral (BS.index encoded 1) :: Int)
-
-    -- (b) A direct peer with a routable IP is forwarded
-    let directPeer = PeerInfo
-            { piIP       = BS.pack [1, 2, 3, 4]
-            , piPort     = 4567
-            , piPubkey   = BS.replicate 32 0xBB
-            , piLastSeen = 1000000
-            , piIndirect = False
-            }
-        encodedDirect = encodePeerList [directPeer]
-        countDirect = fromIntegral (BS.index encodedDirect 0) * 256
-                    + fromIntegral (BS.index encodedDirect 1) :: Int
-    ok2 <- assertEq "PL-014 direct peer with routable IP is forwarded" 1 countDirect
-
-    -- (c) Decode-then-re-encode round-trip: received peers are always indirect
-    let rawList = encodePeerList [directPeer]  -- 1 direct entry
-        received = decodePeerList (BS.drop 2 rawList)  -- skip 2-byte prefix
-    ok3 <- assertEq "PL-014 decoded peers have piIndirect = True"
-               True (all piIndirect received)
-    let reEncoded = encodePeerList received
-        reCount = fromIntegral (BS.index reEncoded 0) * 256
-                + fromIntegral (BS.index reEncoded 1) :: Int
-    ok4 <- assertEq "PL-014 re-encoding received peers excludes all (1-hop)" 0 reCount
-
-    pure (ok1 && ok2 && ok3 && ok4)
-
-------------------------------------------------------------------------
--- PL-015: PEX amplification — response size <= request size
---
--- Finding:     A PEX amplification attack exploits a service that responds
---              to a small request with a response significantly larger than
---              the request.  If a small "please send peers" message triggers
---              a large peer list response, an attacker can use the UmbraVox
---              node as a traffic amplifier in a reflection/amplification DDoS.
---
--- Vulnerability: Without a cap on the encoded peer list size, a node with
---              many known peers could respond with kilobytes of data to a
---              handful of request bytes, achieving high amplification factors.
---
--- Fix:         PeerExchange.hs enforces a 4096-byte cap on the incoming
---              PEX payload (line 93: if payloadLen > 4096 then pure []).
---              encodePeerList also filters indirect peers, which naturally
---              limits the forwarded set to the node's direct connections.
---              The wire format itself caps at 65535 peers (2-byte count),
---              but the 4096-byte application cap is the first defence.
---
--- Verified:    (a) Encoding a list of 100 direct peers produces at most
---              100 * (1+16+2+32+8) = 5900 bytes; a 4096-byte cap at the
---              receiver side would reject this.  We verify the model:
---              encodedSize <= count * maxEntrySize.
---              (b) A list of 50 direct peers with 4-byte IPs produces
---              exactly 2 + 50 * (1+4+2+32+8) = 2350 bytes, below 4096.
---              (c) Response size is bounded by input peer count, not by
---              request message size: no amplification beyond 1× per peer.
-------------------------------------------------------------------------
-
-testPL015PEXNoAmplification :: IO Bool
-testPL015PEXNoAmplification = do
-    -- (a) 100 direct peers; verify encoded size <= count * maxEntry
-    let peers100 = [ PeerInfo
-                { piIP       = BS.pack [1, 2, 3, (fromIntegral i)]
-                , piPort     = 4567
-                , piPubkey   = BS.replicate 32 (fromIntegral i)
-                , piLastSeen = i
-                , piIndirect = False
-                } | i <- [1..100 :: Int] ]
-        encoded100 = encodePeerList peers100
-        maxEntrySize = 1 + 16 + 2 + 32 + 8  -- ipLen + maxIP + port + pubkey + ts
-        maxTotal100  = 2 + 100 * maxEntrySize
-    ok1 <- assertEq "PL-015 100-peer encoding <= count * maxEntrySize"
-               True (BS.length encoded100 <= maxTotal100)
-
-    -- (b) 50 direct peers with 4-byte IPs; exact size check
-    let peers50 = [ PeerInfo
-                { piIP       = BS.pack [10, 0, 0, (fromIntegral i)]
-                , piPort     = 4567
-                , piPubkey   = BS.replicate 32 (fromIntegral i)
-                , piLastSeen = i
-                , piIndirect = False
-                } | i <- [1..50 :: Int] ]
-        encoded50 = encodePeerList peers50
-        -- Each entry: 1 (ipLen=4) + 4 (ip) + 2 (port) + 32 (pubkey) + 8 (ts) = 47
-        expectedSize50 = 2 + 50 * (1 + 4 + 2 + 32 + 8)
-    ok2 <- assertEq "PL-015 50-peer 4-byte-IP encoding is exact size"
-               expectedSize50 (BS.length encoded50)
-
-    -- (c) Encoded size is determined by peer count, not by a small request;
-    -- verifying the response cannot be larger than the peer-list data itself.
-    let encodedEmpty = encodePeerList []
-    ok3 <- assertEq "PL-015 empty list encodes to 2 bytes (count=0 header)"
-               2 (BS.length encodedEmpty)
-
-    -- Indirect peers add zero bytes (1-hop filter)
-    let indirectPeers = [ PeerInfo
-                { piIP       = BS.pack [1, 2, 3, 4]
-                , piPort     = 4567
-                , piPubkey   = BS.replicate 32 0xFF
-                , piLastSeen = 0
-                , piIndirect = True
-                } | _ <- [1..10 :: Int] ]
-        encodedIndirect = encodePeerList indirectPeers
-    ok4 <- assertEq "PL-015 indirect peers contribute 0 bytes to forwarded list"
-               2 (BS.length encodedIndirect)
 
     pure (ok1 && ok2 && ok3 && ok4)
 

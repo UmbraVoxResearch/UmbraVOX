@@ -1,7 +1,8 @@
 # Node exchange and Dandelion++ (MVP, owner decision 2026-12-17)
 
 Status: decided, design below; the details of section 5 were decided by the
-owner on 2026-12-17. Nothing is implemented yet.
+owner on 2026-12-17. Section 2 (removing the chat-peer PEX) is done
+(2026-12-18); sections 3 to 5 are not implemented yet.
 
 ## 1. The decision
 

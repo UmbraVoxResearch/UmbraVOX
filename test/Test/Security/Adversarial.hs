@@ -2,7 +2,7 @@
 -- | Adversarial security tests: attack simulation and fuzzing.
 --
 -- Validates M7/M8/M9 hardening fixes against crafted and random inputs
--- targeting wire parsing, PEX decoding, CBOR framing, ratchet counter
+-- targeting wire parsing, CBOR framing, ratchet counter
 -- bounds, and SQL injection defences.
 --
 -- __M9 finding cross-reference__
@@ -10,14 +10,11 @@
 -- Each test below is linked to the specific M9 finding it covers:
 --
 -- * 'testZeroLengthCiphertext'  — M9.1: zero-length ciphertext oracle
--- * 'testOversizedPEXEntry'     — M9.2: PEX ipLen field exceeds IPv6 cap
 -- * 'testSQLInjectionContent'   — M9.3: SQL injection via Anthony quote
 -- * 'testRatchetCounterMax'     — M9.4: DoubleRatchet Word32 counter overflow
 -- * 'testWireFormatFuzz'        — M9.6: wire-format crash resistance (fuzz)
--- * 'testPEXFuzz'               — M9.6: PEX crash resistance (fuzz)
 -- * 'testCBORFuzz'              — M9.6: CBOR crash resistance (fuzz)
 -- * 'testTruncatedWireMessages' — M9.7: truncated wire-message boundary handling
--- * 'testMalformedPEXCounts'    — M9.2: malformed PEX count header
 -- * 'testEmptyInputs'           — M9.8: empty input handling across all parsers
 module Test.Security.Adversarial (runTests) where
 
@@ -29,7 +26,6 @@ import Test.Util (assertEq, checkPropertyIO,
                   nextWord32, nextBytes)
 import UmbraVox.Chat.Wire (decodeWire, headerSize, tagSize)
 import UmbraVox.Crypto.Signal.DoubleRatchet (RatchetHeader(..))
-import UmbraVox.Network.PeerExchange (decodePeerList)
 import UmbraVox.Protocol.CBOR (decodeMessage)
 
 runTests :: IO Bool
@@ -37,14 +33,11 @@ runTests = do
     putStrLn "[Security/Adversarial] Running adversarial tests..."
     results <- sequence
         [ testZeroLengthCiphertext
-        , testOversizedPEXEntry
         , testSQLInjectionContent
         , testRatchetCounterMax
         , testWireFormatFuzz
-        , testPEXFuzz
         , testCBORFuzz
         , testTruncatedWireMessages
-        , testMalformedPEXCounts
         , testEmptyInputs
         ]
     let passed = length (filter id results)
@@ -79,37 +72,6 @@ testZeroLengthCiphertext = do
         wire       = fakeHeader <> fakeTag
     assertEq "zero-length ciphertext rejected"
              Nothing (decodeWire wire)
-
-------------------------------------------------------------------------
--- 2. Oversized PEX entry (M9.2)
---
--- Finding:    M9.2 — The PEX entry parser read an ipLen byte from the
---             payload and then attempted to consume that many bytes as the
---             IP address, without validating that ipLen was within the
---             maximum legal range (4 bytes for IPv4, 16 bytes for IPv6).
---             An ipLen of 255 caused the parser to read 255 bytes, pulling
---             arbitrary data into the piIP field and potentially causing
---             out-of-bounds reads in downstream code.
---
--- Fix:        decodePeerList validates ipLen before reading: any value
---             exceeding 16 causes the entry to be discarded and decoding
---             of subsequent entries to stop for that payload.
---
--- Verified:   A payload with count=1 and ipLen=255 returns an empty list.
-------------------------------------------------------------------------
-
--- | M9.2: An ipLen field of 255 (exceeding the IPv6 maximum of 16) must
--- cause the PEX entry to be discarded and an empty list to be returned.
-testOversizedPEXEntry :: IO Bool
-testOversizedPEXEntry = do
-    -- PEX header: count=1 (2 bytes), then entry with ipLen=255
-    let countBytes = BS.pack [0x00, 0x01]
-        ipLenByte = BS.singleton 0xFF  -- 255, exceeds 16-byte cap
-        padding   = BS.replicate 300 0x00
-        payload   = countBytes <> ipLenByte <> padding
-        result    = decodePeerList payload
-    assertEq "oversized PEX ipLen rejected (empty list)"
-             [] result
 
 ------------------------------------------------------------------------
 -- 3. SQL injection content (M9.3)
@@ -244,34 +206,6 @@ testWireFormatFuzz =
             Just (_, ct, tg) -> ct `seq` tg `seq` pure True
 
 ------------------------------------------------------------------------
--- 6. PEX fuzz (M9.6)
---
--- Finding:    M9.6 — The same fuzz pass that found wire-format crashes
---             also discovered that decodePeerList could enter an infinite
---             loop or exhaust memory on inputs where the count header and
---             entry data were mutually inconsistent.
---
--- Fix:        decodePeerList is now a pure, lazy fold that terminates as
---             soon as the ByteString is exhausted.  It cannot loop
---             indefinitely because each iteration strictly decreases the
---             remaining input length.
---
--- Verified:   1,000 random ByteStrings of up to 256 bytes each are fed to
---             decodePeerList; the full result list spine is forced with
---             'length' to ensure no lazy crash is hidden.
-------------------------------------------------------------------------
-
--- | M9.6: 1,000 random ByteStrings must not crash or loop in decodePeerList.
-testPEXFuzz :: IO Bool
-testPEXFuzz =
-    checkPropertyIO "PEX format fuzz (1000 random inputs)" 1000 $ \prng -> do
-        let (!len, !prng') = nextWord32 prng
-            (!bs, _) = nextBytes (fromIntegral (len `mod` 257)) prng'
-        -- Force the full list spine to surface any crash in decoding.
-        let !n = length (decodePeerList bs)
-        n `seq` pure True
-
-------------------------------------------------------------------------
 -- 7. CBOR fuzz (M9.6)
 --
 -- Finding:    M9.6 — The CBOR message decoder used unsafeIndex in an
@@ -329,37 +263,6 @@ testTruncatedWireMessages = do
     pure (and results)
 
 ------------------------------------------------------------------------
--- 9. Malformed PEX counts (M9.2)
---
--- Finding:    M9.2 — Same root cause as the oversized-ipLen finding.
---             A PEX count header of 65,535 with only 10 bytes of entry
---             data caused the original decoder to allocate and iterate
---             over a 65,535-element list, consuming significant CPU even
---             though only a fraction of that data existed.
---
--- Fix:        The lazy parse strategy described under M9.2 naturally
---             handles malformed counts: the decoder stops as soon as the
---             data is exhausted, so the result list length is bounded by
---             the number of complete entries in the payload.
---
--- Verified:   A payload with count=65535 and 10 bytes of entry data
---             returns a list whose length is far less than 65535.
-------------------------------------------------------------------------
-
--- | M9.2: A PEX count header of 65,535 with only 10 bytes of entry data
--- must produce far fewer than 65,535 decoded entries.
-testMalformedPEXCounts :: IO Bool
-testMalformedPEXCounts = do
-    -- count = 65535 (0xFFFF), but only 10 bytes of entry data
-    let countBytes = BS.pack [0xFF, 0xFF]
-        entryData  = BS.replicate 10 0x00
-        payload    = countBytes <> entryData
-        result     = decodePeerList payload
-    -- Should return empty or partial list, not crash
-    let ok = length result < 65535
-    assertEq "malformed PEX counts: graceful handling" True ok
-
-------------------------------------------------------------------------
 -- 10. Empty inputs to all parsers (M9.8)
 --
 -- Finding:    M9.8 — Several parsers were not exercised against an empty
@@ -367,7 +270,8 @@ testMalformedPEXCounts = do
 --             that one CBOR path called 'head' on an empty list when the
 --             input was empty, crashing the process.
 --
--- Fix:        All three parsers (decodeWire, decodePeerList, decodeMessage)
+-- Fix:        The parsers (decodeWire, decodeMessage; and the removed PEX
+--             decoder)
 --             now begin with an explicit empty-input guard that returns the
 --             appropriate zero-result value (Nothing or []) immediately.
 --
@@ -381,9 +285,8 @@ testEmptyInputs :: IO Bool
 testEmptyInputs = do
     let empty = BS.empty
     ok1 <- assertEq "empty decodeWire"    Nothing (decodeWire empty)
-    ok2 <- assertEq "empty decodePeerList" []     (decodePeerList empty)
     ok3 <- assertEq "empty decodeMessage" Nothing (decodeMessage empty)
-    pure (ok1 && ok2 && ok3)
+    pure (ok1 && ok3)
 
 ------------------------------------------------------------------------
 -- Helpers

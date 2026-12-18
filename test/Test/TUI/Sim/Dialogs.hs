@@ -76,7 +76,6 @@ runTests = do
         -- Settings dialog
         , testSettingsPortPrompt
         , testSettingsMDNSToggle
-        , testSettingsPEXToggle
         , testSettingsAutoSaveToggle
         , testSettingsConnectionModeCycles
         , testRequestLimit
@@ -565,14 +564,6 @@ testSettingsMDNSToggle = do
     after <- readIORef (cfgMDNSEnabled (asConfig st))
     assertEq "settings '3' toggles mDNS" True (before /= after)
 
-testSettingsPEXToggle :: IO Bool
-testSettingsPEXToggle = do
-    st <- mkTestState; writeIORef (asDialogMode st) (Just DlgSettings)
-    before <- readIORef (cfgPEXEnabled (asConfig st))
-    handleSettingsDlg st (KeyChar '4')
-    after <- readIORef (cfgPEXEnabled (asConfig st))
-    assertEq "settings '4' toggles PEX" True (before /= after)
-
 testSettingsAutoSaveToggle :: IO Bool
 testSettingsAutoSaveToggle = do
     st <- mkTestState; writeIORef (asDialogMode st) (Just DlgSettings)
@@ -764,8 +755,8 @@ testSettingsTabRightSwitchesOverlay = do
     lines' <- settingsOverlayLines st
     let hasLine needle = any (needle `prefixOf`) lines'
     ok1 <- assertEq "settings Right switches to discovery tab" 1 tabIx
-    ok2 <- assertEq "settings discovery tab shows peer exchange control" True
-        (hasLine "   2. Peer Exchange:")
+    ok2 <- assertEq "settings discovery tab shows the sources, no peer exchange" (True, False)
+        (hasLine "   1. mDNS (LAN):", hasLine "   2. Peer Exchange:")
     pure (ok1 && ok2)
 
 testSettingsTabMouseSwitchesOverlay :: IO Bool

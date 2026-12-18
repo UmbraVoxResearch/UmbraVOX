@@ -34,7 +34,6 @@ runTests = do
         , testDBToggleSetsRestartStatus
         , testMDNSToggleThreeTimes
         , testMDNSToggleSetsRestartStatus
-        , testPEXToggle
         , testAutoSaveToggle
         , testDebugLoggingToggle
         -- DB path
@@ -244,16 +243,6 @@ testMDNSToggleSetsRestartStatus = do
     assertEq "mDNS toggle status applied immediately; LAN opens and closes the listener"
         ("mDNS enabled and applied (for this run only: no identity store)", True, True)
         (status, open, closed)
-
-testPEXToggle :: IO Bool
-testPEXToggle = do
-    st <- mkTestState
-    let ref = cfgPEXEnabled (asConfig st)
-    before <- readIORef ref
-    writeIORef (asDialogMode st) (Just DlgSettings)
-    handleSettingsDlg st (KeyChar '4')
-    after <- readIORef ref
-    assertEq "PEX toggle flipped" (not before) after
 
 testAutoSaveToggle :: IO Bool
 testAutoSaveToggle = do

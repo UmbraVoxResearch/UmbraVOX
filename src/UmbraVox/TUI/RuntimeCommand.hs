@@ -109,7 +109,6 @@ data RuntimeCommand
     | CmdTogglePath
     | CmdToggleOffline
     | CmdSetContactRelayPort String
-    | CmdTogglePEX
     | CmdTogglePersistentStorage
     | CmdToggleAutoSave
     | CmdToggleDebugLogging
@@ -129,7 +128,6 @@ data RuntimeCommand
     | CmdRemoveGroupMember
     | CmdRekeyGroup
     | CmdNewBridgeChat
-    | CmdExchangePeers
     | CmdToggleDiscoverySource Int
     | CmdQuit
     deriving stock (Eq, Show)
@@ -219,7 +217,6 @@ runRuntimeCommand st cmd = case cmd of
     CmdToggleOffline       -> toggleOffline st
     CmdSetRelays raw       -> getOrCreateIdentity (asConfig st) >>= \ik -> applyRelaySetting st ik raw
     CmdSetContactRelayPort raw -> getOrCreateIdentity (asConfig st) >>= \ik -> applyContactRelayPort st ik raw
-    CmdTogglePEX           -> togglePeerExchange st
     CmdTogglePersistentStorage -> togglePersistentStorageSetting st
     CmdToggleAutoSave      -> toggleAutoSaveSetting st
     CmdToggleDebugLogging  -> toggleDebugLoggingSetting st
@@ -239,7 +236,6 @@ runRuntimeCommand st cmd = case cmd of
     CmdRemoveGroupMember   -> groupCommand st (promptRemoveGroupMember st)
     CmdRekeyGroup          -> groupCommand st (promptRekeyGroup st)
     CmdNewBridgeChat       -> applyRuntimeEvents st [EventSetDialog (Just DlgBridgeSelect)]
-    CmdExchangePeers       -> runManualPeerExchange st
     CmdToggleDiscoverySource srcIx ->
         unlessOffline st (toggleDiscoverySourceByIndex st srcIx >> void (syncListener st "settings"))
     CmdQuit                -> quitApp st
@@ -332,19 +328,6 @@ openEmojiPickerDialog st = do
     writeIORef (asEmojiCategory st) 0
     writeIORef (asEmojiPage st) 0
     applyRuntimeEvents st [EventSetDialog (Just DlgEmojiPicker)]
-
--- | Toggle peer exchange, reporting when the plugin is unavailable.
-togglePeerExchange :: AppState -> IO ()
-togglePeerExchange st = do
-    reach <- readIORef (cfgReachMode (asConfig st))
-    on <- readIORef (cfgPEXEnabled (asConfig st))
-    if not (pluginEnabled PluginPeerExchange)
-        then applyRuntimeEvents st [EventSetStatus (pluginUnavailableStatus PluginPeerExchange)]
-        else if reach == Penumbra && not on
-        then applyRuntimeEvents st [EventSetStatus "Penumbra: peer exchange stays off (relays only)"]
-        else toggleSettingWithStatus st "settings.pex" (cfgPEXEnabled (asConfig st))
-            "Peer exchange enabled"
-            "Peer exchange disabled"
 
 -- | Toggle persistent storage, reporting when the plugin is unavailable.
 togglePersistentStorageSetting :: AppState -> IO ()
@@ -492,20 +475,6 @@ promptRekeyGroup st =
                 setStatus st (either (\e -> "Rekey failed: " ++ show e)
                     (\gs -> "Rekeyed; epoch " ++ show (groupStateEpoch gs)) r)
 
--- | Initiate a manual peer exchange, enabling PEX when it is off.
-runManualPeerExchange :: AppState -> IO ()
-runManualPeerExchange st = do
-    reach <- readIORef (cfgReachMode (asConfig st))
-    if reach /= Daylight
-        then applyRuntimeEvents st [EventSetStatus "Manual PEX exchange requires Daylight (development builds)"]
-        else do
-            pexOn <- readIORef (cfgPEXEnabled (asConfig st))
-            if not pexOn
-                then do
-                    writeIORef (cfgPEXEnabled (asConfig st)) True
-                    applyRuntimeEvents st [EventSetStatus "PEX enabled; exchange initiated"]
-                else applyRuntimeEvents st [EventSetStatus "PEX exchange initiated"]
-
 -- | Toggle the discovery source at the given index in the bounded source list.
 toggleDiscoverySourceByIndex :: AppState -> Int -> IO ()
 toggleDiscoverySourceByIndex st srcIx = do
@@ -529,7 +498,7 @@ toggleDiscoverySource st src = do
     let cfg = asConfig st
     currentlyEnabled <- Set.member src <$> readIORef (cfgDiscoverySources cfg)
     reach <- readIORef (cfgReachMode cfg)
-    if reach == Penumbra && not currentlyEnabled && src `elem` [DiscDHT, DiscMDNS, DiscPEX]
+    if reach == Penumbra && not currentlyEnabled && src `elem` [DiscDHT, DiscMDNS]
     then applyRuntimeEvents st [EventSetStatus ("Penumbra: " ++ show src ++ " stays off (relays only)")]
     -- One record for LAN (owner decision 2026-12-17): the Discovery entry is
     -- the same switch as Settings > Simple > 3 and the Privacy panel.

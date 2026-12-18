@@ -265,9 +265,8 @@ setReachModeFor persist st Penumbra = do
             _ <- abortDirectDials cfg
             switchesOff st
             stopPresenceSync st
-            writeIORef (cfgPEXEnabled cfg) False
             modifyIORef' (cfgDiscoverySources cfg)
-                (\s -> foldr Set.delete s [DiscDHT, DiscMDNS, DiscPEX])
+                (\s -> foldr Set.delete s [DiscDHT, DiscMDNS])
             -- Every direct session closes; relayed sessions are with
             -- contacts only (RuntimeRelay accepts the expected contact).
             _ <- closeRequestsFor cfg Penumbra

@@ -24,14 +24,13 @@ import Control.Exception
     ( AsyncException(ThreadKilled), SomeException, bracket, catch, displayException
     , finally, fromException, throwIO, try
     )
-import Control.Monad (forM_, void, when)
+import Control.Monad (void, when)
 import Data.ByteString (ByteString)
-import qualified Data.ByteString as BS
 import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef, writeIORef)
 import qualified Data.Map.Strict as Map
-import Data.List (intercalate, stripPrefix)
+import Data.List (stripPrefix)
 import Data.Time.Clock.POSIX (getPOSIXTime)
-import Data.Word (Word8, Word64)
+import Data.Word (Word64)
 import System.IO.Error (isUserError, ioeGetErrorString)
 import System.Timeout (timeout)
 
@@ -40,12 +39,10 @@ import UmbraVox.App.Defaults (inboundHandshakeTimeoutUs, maxInboundConnections, 
 import UmbraVox.App.Types (SessionInfo)
 import UmbraVox.App.RuntimeLog (logEvent)
 import UmbraVox.App.State (CoreState(..))
-import UmbraVox.BuildProfile (buildSupportsPeerExchange)
 import UmbraVox.Crypto.ConstantTime (constantEq)
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey)
 import UmbraVox.Identity.Pin (Fingerprint(..))
 import UmbraVox.Identity.Store (StoredContact(..), identityStoreContacts, identityStoreIsBlocked)
-import UmbraVox.Network.PeerExchange (PeerInfo(..), exchangePeers)
 import UmbraVox.Network.ProviderCatalog (TransportProviderId, providerIdLabel)
 import UmbraVox.Network.ProviderRuntime
     ( ProviderListener, activeRuntimeProvider, acceptWithProvider
@@ -105,16 +102,6 @@ runtimeProvider = activeRuntimeProvider
 runtimeProviderLabel :: String
 runtimeProviderLabel = providerIdLabel runtimeProvider
 
--- | Convert raw IPv4 bytes to a dotted-quad string.
-ipBytesToString :: ByteString -> String
-ipBytesToString bs
-    | BS.length bs == 4 =
-        intercalate "." (map (show . octet) (BS.unpack bs))
-    | otherwise = ""
-  where
-    octet :: Word8 -> Int
-    octet = fromIntegral
-
 -- | Extract the host (IP) portion from a "host:port" address string.
 -- For IPv4 "1.2.3.4:5678" returns "1.2.3.4".
 -- For IPv6 "[::1]:5678" returns "::1".
@@ -132,29 +119,6 @@ extractHost s = case stripPrefix "[" s of
 -- | Maximum number of simultaneous connections allowed from a single remote IP.
 maxPerIpConnections :: Int
 maxPerIpConnections = 5
-
--- | Attempt PEX exchange after a successful handshake (best-effort).
-tryPEXExchange :: AppConfig -> AnyTransport -> IO ()
-tryPEXExchange cfg at =
-    when buildSupportsPeerExchange $ do
-        pexOn <- readIORef (cfgPEXEnabled cfg)
-        when pexOn $
-            (do received <- exchangePeers at []
-                logEvent cfg "pex.exchange"
-                    [ ("sent",     "0")
-                    , ("received", show (length received))
-                    ]
-                forM_ received $ \peer -> do
-                    let ip   = ipBytesToString (piIP peer)
-                        port = piPort peer
-                    when (not (null ip) && port > 0) $
-                        logEvent cfg "pex.peer_received"
-                            [ ("ip",   ip)
-                            , ("port", show port)
-                            ]
-            ) `catch` (\(e :: SomeException) ->
-                logEvent cfg "pex.exchange.failed"
-                    [("reason", renderRuntimeError e)])
 
 --------------------------------------------------------------------------------
 -- Accept loop
@@ -327,7 +291,6 @@ registerInbound cfg cbs port at peerRef session = do
             anyClose at `catch` \(_ :: SomeException) -> pure ()
             lcOnStatus cbs ("Inbound session refused: " ++ displayException e)
         Right sid -> do
-            tryPEXExchange cfg at
             lcOnNewSession cbs
             lcOnStatus cbs ("Session #" ++ show sid)
 

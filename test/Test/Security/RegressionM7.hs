@@ -9,12 +9,10 @@
 --
 -- Summary of findings covered:
 --   M7.1.1  KeyStore: identity key file permissions must be 0600
---   M7.1.4  PEX: peer count > 255 or ipLen > 16 is safe (bounds checked)
 --   M7.2.2  GCM: constant-time GHASH (round-trip verifies correctness)
 --   M7.3.1  Random: CSPRNG seeded via HKDF-Extract (sanity: length, non-zero)
 --   M7.3.2  Random: fork detection via PID (sanity: output is usable)
 --   M7.3.3  Export: 100K-iteration PBKDF2-style KDF (key size + differentiation)
---   M7.3.5  PEX: 1-hop enforcement (indirect peers not re-forwarded)
 --   M7.3.6  DoubleRatchet: maxTotalSkipped cap at 5000
 --   M7.3.8  Startup: expandHome rejects ".." in path
 --   M7.4.1  PQXDH: ciphertext hash binding (initiate returns non-empty secret)
@@ -49,7 +47,6 @@ import UmbraVox.Crypto.Signal.X3DH
     , IdentityKey(..), KeyPair(..)
     )
 import UmbraVox.Crypto.MLKEM (mlkemKeyGen, MLKEMEncapKey(..))
-import UmbraVox.Network.PeerExchange (PeerInfo(..), encodePeerList, decodePeerList)
 
 -- Posix file stat for permission checking
 import System.Posix.Files (getFileStatus, fileMode)
@@ -62,9 +59,6 @@ runTests = do
     results <- sequence
         [ -- M7.1.1: KeyStore file permissions
           testKeyStoreFilePermissions
-          -- M7.1.4: PEX bounds checking
-        , testPexHighPeerCountSafe
-        , testPexIpLenOver16Rejected
           -- M7.2.2: GCM constant-time GHASH (round-trip)
         , testGcmEncryptDecryptRoundTrip
         , testGcmWrongKeyFails
@@ -77,8 +71,6 @@ runTests = do
         , testExportDeriveKeyLength
         , testExportDifferentPassphrasesDifferentKeys
         , testExportRoundTrip
-          -- M7.3.5: PEX 1-hop enforcement
-        , testPexIndirectPeersNotForwarded
           -- M7.3.6: DoubleRatchet skipped key cap
         , testDoubleRatchetMaxTotalSkipped
           -- M7.3.8: Startup path traversal rejection
@@ -130,54 +122,6 @@ testKeyStoreFilePermissions = do
     assertEq "M7.1.1 KeyStore: identity key file mode is 0600"
         ownerRWOnly
         mode
-
-------------------------------------------------------------------------
--- M7.1.4: PEX bounds checking on peer count and IP length
---
--- Vulnerability: Before the fix, decodePeerList called BS.index without
--- first validating that ipLen (a remote-controlled byte) was within
--- a safe range.  An attacker could send ipLen = 255 to trigger an
--- out-of-bounds read (crash or memory disclosure).  Similarly, a large
--- peer count could cause unbounded memory allocation.
---
--- Fix (M7.1.4 + M8.2.1): decodeEntries now:
---   1. Rejects any ipLen > 16 (max IPv6 = 16 bytes) — returns [].
---   2. Validates `needed` bytes are present before any BS.index.
--- encodePeerList uses a 2-byte count field, so count is limited to 65535.
--- exchangePeers additionally caps the payload at 4096 bytes.
---
--- These tests verify the bounds-checking behaviour of the wire decoder.
-------------------------------------------------------------------------
-
-testPexHighPeerCountSafe :: IO Bool
-testPexHighPeerCountSafe = do
-    -- Craft a wire buffer claiming count = 300 peers but containing zero
-    -- actual entry bytes.  decodePeerList must return [] without crashing.
-    let countHigh = 300 :: Int
-        header    = BS.pack [ fromIntegral ((countHigh `div` 256) .&. 0xFF)
-                            , fromIntegral (countHigh .&. 0xFF) ]
-        -- No entry bytes follow — every entry attempt sees an empty buffer.
-        wire      = header
-        peers     = decodePeerList wire
-    -- M7.1.4: Decoder must return [] when there are no bytes for entries.
-    assertEq "M7.1.4 PEX: count=300 with no entry bytes returns []"
-        []
-        peers
-
-testPexIpLenOver16Rejected :: IO Bool
-testPexIpLenOver16Rejected = do
-    -- Craft a wire entry with ipLen = 17 (one above IPv6 max).
-    -- The decoder must treat this as malformed and return [].
-    let countOne  = BS.pack [0x00, 0x01]   -- 1 peer
-        ipLen17   = BS.singleton 17         -- ipLen field = 17 (invalid)
-        -- Pad with enough bytes that bounds checks don't fire first.
-        padding   = BS.replicate 60 0x00
-        wire      = countOne <> ipLen17 <> padding
-        peers     = decodePeerList wire
-    -- M7.1.4 / M8.2.1: ipLen > 16 must be rejected; result must be [].
-    assertEq "M7.1.4 PEX: ipLen=17 (> 16) is rejected, returns []"
-        []
-        peers
 
 ------------------------------------------------------------------------
 -- M7.2.2: Constant-time GHASH multiplication in GCM
@@ -362,53 +306,6 @@ testExportRoundTrip = do
         Nothing ->
             assertEq "M7.3.3 Export: correct passphrase recovers plaintext"
                 True False
-
-------------------------------------------------------------------------
--- M7.3.5: PEX 1-hop enforcement
---
--- Vulnerability: Without hop-count enforcement, a malicious peer could
--- relay PEX lists received from other nodes, causing unbounded transitive
--- peer discovery.  This breaks the privacy model (exposing more of the
--- network topology than intended) and could be exploited for eclipse
--- attacks by flooding the peer list with attacker-controlled addresses.
---
--- Fix: encodePeerList filters out peers with piIndirect = True before
--- encoding.  decodePeerList marks all decoded peers as piIndirect = True.
--- Together these ensure that peers received via PEX can never be
--- re-forwarded (1-hop maximum).
---
--- This test: builds a list of 3 indirect peers and 2 direct peers, calls
--- encodePeerList, decodes the result, and verifies that only the 2 direct
--- peers appear in the encoded payload (indirect peers are dropped).
-------------------------------------------------------------------------
-
-makePeer :: Int -> Bool -> PeerInfo
-makePeer n indirect = PeerInfo
-    { piIP       = BS.pack [10, 0, 0, fromIntegral n]
-    , piPort     = 1234 + n
-    , piPubkey   = BS.replicate 32 (fromIntegral n)
-    , piLastSeen = 1000 + n
-    , piIndirect = indirect
-    }
-
-testPexIndirectPeersNotForwarded :: IO Bool
-testPexIndirectPeersNotForwarded = do
-    -- Build a mixed list: 3 indirect + 2 direct.
-    let indirectPeers = map (\n -> makePeer n True)  [1, 2, 3]
-        directPeers   = map (\n -> makePeer n False) [4, 5]
-        allPeers      = indirectPeers ++ directPeers
-    -- encodePeerList must exclude indirect peers.
-    let wire   = encodePeerList allPeers
-        decoded = decodePeerList wire
-    -- M7.3.5: Only direct peers appear in the encoded wire format.
-    -- The decoded list should contain exactly 2 entries.
-    ok1 <- assertEq "M7.3.5 PEX: only 2 direct peers encoded"
-               2 (length decoded)
-    -- M7.3.5: Decoded peers are always marked indirect (cannot re-forward).
-    let allIndirect = all piIndirect decoded
-    ok2 <- assertEq "M7.3.5 PEX: decoded peers are marked indirect"
-               True allIndirect
-    pure (ok1 && ok2)
 
 ------------------------------------------------------------------------
 -- M7.3.6: Double ratchet skipped key cap at 5000

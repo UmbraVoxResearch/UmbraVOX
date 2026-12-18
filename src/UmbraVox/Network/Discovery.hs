@@ -5,7 +5,6 @@
 -- into 'PeerManager':
 --
 --   * mDNS (existing, via UmbraVox.Network.MDNS)
---   * PEX  (existing, via UmbraVox.Network.PeerExchange)
 --   * DNS SRV: @_umbravox._tcp.\<domain\>@ lookups
 --   * Configured peers: the @peers@ option (@peers = host1:port,host2:port@
 --     in the configuration file, or @--peers@; never an environment
@@ -13,7 +12,7 @@
 --   * DHT  (Kademlia, M24.3+)
 --
 -- The configured peers are one-shot at startup.
--- DNS is polled periodically.  mDNS and PEX are managed externally.
+-- DNS is polled periodically.  mDNS is managed externally.
 -- DHT participation is started/stopped via 'startDHT' / 'stopDHT'.
 module UmbraVox.Network.Discovery
     ( DiscoverySource(..)
@@ -55,7 +54,6 @@ import UmbraVox.Network.PeerManager (PeerManager, PeerSource(..), addPeer)
 -- | Discovery source identifiers.
 data DiscoverySource
     = DiscMDNS          -- ^ existing: UmbraVox.Network.MDNS
-    | DiscPEX           -- ^ existing: UmbraVox.Network.PeerExchange
     | DiscDNS           -- ^ SRV/TXT record lookup
     | DiscConfigFile    -- ^ the peers option (configuration file or switch)
     | DiscDHT           -- ^ Kademlia DHT (M24.3+)

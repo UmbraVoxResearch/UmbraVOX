@@ -133,7 +133,6 @@ newDefaultAppConfig = do
         initialDebug = if pluginEnabled PluginRuntimeLogging then debugEnabled else False
         -- Owner decision 2026-12-17: everything is off by default, in every build.
         initialMDNS = False
-        initialPEX = False
         initialPersistencePref = if pluginEnabled PluginPersistentStorage then Nothing else Just False
         initialAutoSave = pluginEnabled PluginPersistentStorage
     -- MVP-NET-DHT / MVP-NET-03 opt-in network configuration.  These are
@@ -177,7 +176,6 @@ newDefaultAppConfig = do
         <*> newIORef initialDebug
         <*> newIORef logPath
         <*> newIORef initialMDNS
-        <*> newIORef initialPEX
         <*> newIORef False
         <*> newIORef (dataDir ++ "/umbravox.db")
         <*> newIORef initialPersistencePref

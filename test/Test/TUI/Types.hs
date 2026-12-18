@@ -39,7 +39,6 @@ runTests = do
     p3 <- testStatusTagLocal
     p4 <- testStatusTagGroup
     p5 <- testStatusTagLAN
-    p6 <- testStatusTagPEX
     p6b <- testStatusTagBridge
     p7 <- testCalcLayoutDimensions
     p8 <- testCalcLayoutMinSize
@@ -52,7 +51,7 @@ runTests = do
     p15 <- testDropdownAnchorTracksRightJustifiedTabs
     p16 <- testBuildPluginRegistry
     p17 <- testTransportProviderRegistry
-    pure (p1 && p2 && p3 && p4 && p5 && p6 && p6b && p7 && p8 && p9 && p10 && p11 && p12
+    pure (p1 && p2 && p3 && p4 && p5 && p6b && p7 && p8 && p9 && p10 && p11 && p12
         && p13 && p14 && p15 && p16 && p17)
 
 testStatusTagOnline :: IO Bool
@@ -69,9 +68,6 @@ testStatusTagGroup = assertEq "statusTag Group"  " \x1F465"   (statusTag Group)
 
 testStatusTagLAN :: IO Bool
 testStatusTagLAN = assertEq "statusTag LAN"    " \x1F5A7"   (statusTag LAN)
-
-testStatusTagPEX :: IO Bool
-testStatusTagPEX = assertEq "statusTag PEX"    " \x1F517"   (statusTag PEX)
 
 testStatusTagBridge :: IO Bool
 testStatusTagBridge = assertEq "statusTag Bridge" " \x21C4"  (statusTag Bridge)
@@ -166,12 +162,13 @@ testBuildPluginRegistry :: IO Bool
 testBuildPluginRegistry = do
     let names = map bpName buildPluginRegistry
         prefsItems = menuTabItems MenuPrefs
-    a <- assertEq "build plugin registry size" 7 (length buildPluginRegistry)
+    -- Six since the peer-exchange plugin was removed (2026-12-18, NODE-EXCHANGE.md).
+    a <- assertEq "build plugin registry size" 6 (length buildPluginRegistry)
     b <- assertEq "persistent storage plugin label" "Persistent Storage" (pluginName PluginPersistentStorage)
     c <- assertEq "persistent storage plugin enabled in standard test build" True
         (pluginEnabled PluginPersistentStorage)
     d <- assertEq "chat transfer plugin present" True ("Chat Export/Import" `elem` names)
-    e <- assertEq "all plugins enabled in standard build" 7 (length enabledPlugins)
+    e <- assertEq "all plugins enabled in standard build" 6 (length enabledPlugins)
     f <- assertEq "no disabled plugins in standard build" 0 (length disabledPlugins)
     g <- assertEq "prefs menu omits discovery toggle" False ("mDNS Toggle" `elem` prefsItems)
     h <- assertEq "prefs menu shows export from registry" True ("Export Chat" `elem` prefsItems)

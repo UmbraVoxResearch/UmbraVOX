@@ -29,10 +29,6 @@ runTests = do
         Left vs -> do
             putStrLn ("  FAIL: default configuration rejected: " ++ show vs)
             pure False
-    -- Peer exchange must be rejected under the strict profile.
-    writeIORef (cfgPEXEnabled cfg) True
-    b <- expectViolation cfg "peer exchange"
-    writeIORef (cfgPEXEnabled cfg) False
     -- Glare is selected only in Settings after its warning, so the gate
     -- refuses it at start; every other stop passes (owner decision
     -- 2026-12-18: Daylight in every build).
@@ -44,12 +40,12 @@ runTests = do
     d <- assertEq "Daylight, Twilight, Dusk and Penumbra pass the gate" True
         (all (either (const False) (const True)) passes)
     writeIORef (cfgReachMode cfg) origMode
-    -- PEX discovery source is excluded.
+    -- The DNS discovery source is excluded.
     origSources <- readIORef (cfgDiscoverySources cfg)
-    writeIORef (cfgDiscoverySources cfg) (Set.insert DiscPEX origSources)
-    e <- expectViolation cfg "PEX discovery source"
+    writeIORef (cfgDiscoverySources cfg) (Set.insert DiscDNS origSources)
+    e <- expectViolation cfg "DNS discovery source"
     writeIORef (cfgDiscoverySources cfg) origSources
-    pure (a && b && c && d && e)
+    pure (a && c && d && e)
 
 -- | Assert that the gate reports a violation in a strict build and none in
 -- a development build.

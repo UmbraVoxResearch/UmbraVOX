@@ -537,9 +537,16 @@ Before the MVP (R3):
            tests (setOptions, child switches) and testnet (configuration file,
            conf_set) migrated; nix shells no longer export UMBRAVOX_DATA; threat
            model A52; suite options (9 tests, shard client). Verified: see HANDOFF
-       [ ] remove the chat-peer PEX: Network/PeerExchange.hs, tryPEXExchange,
+       [x] remove the chat-peer PEX: Network/PeerExchange.hs, tryPEXExchange,
            the Listener call, CmdTogglePEX, CmdExchangePeers, cfgPEXEnabled, DiscPEX,
-           the PEX contact status, the peer-exchange suite
+           the PEX contact status, the peer-exchange suite.  Done 2026-12-18; also the
+           PluginPeerExchange plugin id, the exchangePeers API method, SourcePEX and
+           the PEX tests of the removed decoder in the security suites (M7.1.4, M7.3.5,
+           M8.2.1, IB-002, IB-004, PL-014, PL-015, MT-004, CVE-7, M10.4.3, M9.2, M9.6,
+           SM-014: they tested code that no longer exists).  The Discovery tab keeps its
+           keys (1 mDNS, 3 DNS, 4 the peers option, 5 DHT; 2 does nothing).
+           "peer-exchange" stays in mvpExcludedFeatures, so the name is still refused
+           at the configuration and switch boundaries
        [ ] node exchange: SampleNodes/reply DHT request, random sample of up to 16,
            ping before insert, rate limit; run after bootstrap and at maintenance
        [ ] Dandelion++ for presence publication: StemStore DHT request, two stem

@@ -42,7 +42,6 @@ module UmbraVox.BuildProfile
     , buildAllowsIdentityPersistence
     , buildSupportsPersistentStorage
     , buildSupportsDiscovery
-    , buildSupportsPeerExchange
     , buildSupportsRuntimeLogging
     , buildSupportsChatTransfer
     , buildSupportsConnectionModeSelection
@@ -70,7 +69,6 @@ data BuildPluginId
     = PluginIdentityPersistence
     | PluginPersistentStorage
     | PluginDiscovery
-    | PluginPeerExchange
     | PluginRuntimeLogging
     | PluginChatTransfer
     | PluginConnectionModeSelection
@@ -218,12 +216,6 @@ pluginDescriptor pid =
                 "Enable mDNS/LAN discovery and related browse UI."
                 ""
                 PluginNetworking PluginOptional PluginSourceBuiltIn Nothing (not buildChasteOnly)
-        PluginPeerExchange ->
-            plugin pid Nothing "Peer Exchange"
-                "Advertise and consume peer referrals from connected peers."
-                ""
-                PluginNetworking PluginOptional PluginSourceBuiltIn Nothing
-                    (not buildChasteOnly && not mvpStrictProfile)
         PluginRuntimeLogging ->
             plugin pid Nothing "Runtime Logging"
                 "Write troubleshooting and operational metadata to local log files."
@@ -608,9 +600,6 @@ buildSupportsPersistentStorage = pluginEnabled PluginPersistentStorage
 buildSupportsDiscovery :: Bool
 buildSupportsDiscovery = pluginEnabled PluginDiscovery
 
-buildSupportsPeerExchange :: Bool
-buildSupportsPeerExchange = pluginEnabled PluginPeerExchange
-
 buildSupportsRuntimeLogging :: Bool
 buildSupportsRuntimeLogging = pluginEnabled PluginRuntimeLogging
 
@@ -639,8 +628,8 @@ unavailableInBuildStatus feature
 -- follow in release R3.1 (owner scope reduction S1/S2, 2026-12-15) and are
 -- excluded until then ('mvpDeferredFeatures').
 --
--- Deliberately excluded and rejected at config/CLI boundaries: peer
--- exchange (PEX), the legacy offline mailbox, external bridge plugins,
+-- Deliberately excluded and rejected at config/CLI boundaries: chat-peer
+-- exchange (removed from every build), the legacy offline mailbox, external bridge plugins,
 -- history, chat export/import, attachments/media and every non-required
 -- plugin.  Discovery remains opt-in and OFF by default at runtime; this
 -- profile only controls reachability, never consent.
@@ -702,7 +691,8 @@ mvpAllowlistedFeatures = filter mvpFeatureAllowed [minBound .. maxBound]
 -- 'requireMVPFeature' when the profile is active.
 mvpExcludedFeatures :: [(String, String)]
 mvpExcludedFeatures =
-    [ ("peer-exchange", "excluded from the production MVP profile; no transitive automatic PEX")
+    [ ("peer-exchange", "chat-peer exchange removed from every build (owner decision 2026-12-17,"
+        ++ " NODE-EXCHANGE.md); nodes are exchanged only inside DHT sessions")
     , ("offline-mailbox", "legacy Network.Relay offline mailbox; MVP allows bounded live relay only")
     , ("external-bridge", "external bridge plugins are excluded from the first production profile")
     , ("history", "no message history or session persistence in the MVP profile")

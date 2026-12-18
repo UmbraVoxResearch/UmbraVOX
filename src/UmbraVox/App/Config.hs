@@ -99,7 +99,6 @@ data AppConfig = AppConfig
     , cfgDebugLogPath :: IORef FilePath
     -- Discovery settings
     , cfgMDNSEnabled :: IORef Bool
-    , cfgPEXEnabled  :: IORef Bool
     , cfgDBEnabled   :: IORef Bool
     , cfgDBPath      :: IORef String
     , cfgPersistencePreference :: IORef (Maybe Bool)

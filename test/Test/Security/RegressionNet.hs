@@ -7,7 +7,6 @@
 --
 -- __Scope__
 --
--- * M10.4.3  – PEX (Peer Exchange) oversized-payload handling
 -- * M10.4.5  – Anthony SQL injection via the internal @quote@ function
 -- * M10.4.13 – mDNS peer-name sanitization (control chars, length cap)
 -- * M10.4.14 – Port-string parsing (shared with Regression.hs, network view)
@@ -35,11 +34,6 @@ import UmbraVox.Network.MDNS
     , buildAnnouncementWithName
     , parseAnnouncement
     )
-import UmbraVox.Network.PeerExchange
-    ( PeerInfo(..)
-    , encodePeerList
-    , decodePeerList
-    )
 import UmbraVox.Protocol.Encoding (safeReadPort, defaultPorts)
 import UmbraVox.Storage.Anthony
     ( AnthonyDB
@@ -53,10 +47,7 @@ runTests :: IO Bool
 runTests = do
     putStrLn "[Security/RegressionNet] Running network/protocol regression tests..."
     results <- sequence
-        [ testPEXValidRoundTrip
-        , testPEXOversizedPayload
-        , testPEXEmptyByteString
-        , testSQLNormalString
+        [ testSQLNormalString
         , testSQLSingleQuoteEscaped
         , testSQLCommentRejected
         , testSQLDropRejected
@@ -73,87 +64,6 @@ runTests = do
         total  = length results
     putStrLn $ "[Security/RegressionNet] " ++ show passed ++ "/" ++ show total ++ " passed."
     pure (and results)
-
-------------------------------------------------------------------------
--- M10.4.3  PEX oversized payload
---
--- Finding:    The Peer Exchange decoder read a 16-bit peer count from the
---             payload header and then attempted to allocate that many
---             entry structures before reading any entry data.  A crafted
---             PEX message claiming 65,535 peers but containing only a few
---             bytes of data caused the decoder to loop over missing bytes,
---             consuming unbounded CPU and potentially crashing the process.
---
--- Fix:        decodePeerList now parses entries lazily: it reads the count
---             header but then consumes entry bytes one at a time, stopping
---             as soon as the ByteString is exhausted.  The result list
---             cannot be longer than the available data, regardless of what
---             the count field claims.  Additionally, an ipLen field
---             exceeding the maximum IP address length (16 bytes for IPv6)
---             causes the entry to be discarded rather than read past the
---             buffer boundary.
---
--- Verified:   (a) a valid 3-peer list round-trips correctly (baseline),
---             (b) a payload claiming 65,535 peers but containing only 100
---             bytes produces far fewer than 65,535 decoded entries without
---             crashing, (c) an empty ByteString returns an empty list.
-------------------------------------------------------------------------
-
--- | M10.4.3: A valid encoded peer list (3 direct peers) decodes correctly
--- (baseline sanity check before exercising the oversized-payload guard).
-testPEXValidRoundTrip :: IO Bool
-testPEXValidRoundTrip = do
-    let mkPeer ipOctets port tag = PeerInfo
-            { piIP       = BS.pack ipOctets
-            , piPort     = port
-            , piPubkey   = BS.replicate 32 tag
-            , piLastSeen = 1700000000
-            , piIndirect = False
-            }
-        peers =
-            [ mkPeer [192, 168, 1, 1] 7853 0x01
-            , mkPeer [192, 168, 1, 2] 7854 0x02
-            , mkPeer [10,  0,   0, 1] 7855 0x03
-            ]
-        encoded = encodePeerList peers
-        decoded = decodePeerList encoded
-    r1 <- assertEq "PEX valid round-trip: count" 3 (length decoded)
-    r2 <- case decoded of
-        (p1:p2:p3:_) -> do
-            a <- assertEq "PEX valid: peer1 IP"   (piIP (peers !! 0)) (piIP p1)
-            b <- assertEq "PEX valid: peer2 IP"   (piIP (peers !! 1)) (piIP p2)
-            c <- assertEq "PEX valid: peer3 IP"   (piIP (peers !! 2)) (piIP p3)
-            d <- assertEq "PEX valid: peer1 port" 7853 (piPort p1)
-            e <- assertEq "PEX valid: peer2 port" 7854 (piPort p2)
-            f <- assertEq "PEX valid: peer3 port" 7855 (piPort p3)
-            g <- assertEq "PEX valid: all decoded indirect" True (all piIndirect [p1, p2, p3])
-            pure (a && b && c && d && e && f && g)
-        _ -> putStrLn "  FAIL: PEX valid round-trip: wrong structure" >> pure False
-    pure (r1 && r2)
-
--- | M10.4.3: A ByteString with a count header claiming 65535 entries but
--- only minimal data must be handled gracefully — result count is far fewer
--- than 65535 and no exception is thrown.
-testPEXOversizedPayload :: IO Bool
-testPEXOversizedPayload = do
-    let countBytes = BS.pack [0xFF, 0xFF]   -- claim 65535 peers
-        entryData  = BS.replicate 100 0x00   -- only 100 bytes of data
-        payload    = countBytes <> entryData
-        result     = decodePeerList payload
-    r1 <- assertEq "PEX oversized 100-byte payload: count < 65535"
-                   True (length result < 65535)
-    -- Larger garbage payload: still no crash, still sane count.
-    let bigPayload = BS.pack [0xFF, 0xFF] <> BS.replicate 50000 0x00
-        bigResult  = decodePeerList bigPayload
-    r2 <- assertEq "PEX oversized 50k payload: count < 65535"
-                   True (length bigResult < 65535)
-    pure (r1 && r2)
-
--- | M10.4.3: An empty ByteString must return an empty peer list without
--- crashing (no partial-read from a zero-length buffer).
-testPEXEmptyByteString :: IO Bool
-testPEXEmptyByteString =
-    assertEq "PEX empty ByteString: empty result" [] (decodePeerList BS.empty)
 
 ------------------------------------------------------------------------
 -- M10.4.5  Anthony SQL injection

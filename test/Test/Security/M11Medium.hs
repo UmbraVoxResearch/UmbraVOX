@@ -94,7 +94,6 @@ runTests = do
 
         -- CAT-9: STATE MACHINE (Medium items)
         , testSM013GossipDeduplicationInfo
-        , testSM014PEXStateAfterDisconnectInfo
         , testSM015MDNSStalePeerEviction
         , testSM016UDPReliabilityResetInfo
         , testSM017SyncCheckpointInfo
@@ -648,15 +647,6 @@ testSM013GossipDeduplicationInfo = do
     -- Deduplication state requires a running gossip network. INFO.
     putStrLn "  INFO: SM-013 Gossip deduplication: Gossip module is stub; N/A."
     assertEq "SM-013 Gossip dedup INFO: pass" True True
-
--- SM-014: PEX state after disconnect — partial PEX exchange requires live network; INFO.
-testSM014PEXStateAfterDisconnectInfo :: IO Bool
-testSM014PEXStateAfterDisconnectInfo = do
-    -- SM-014: PEX partial state cleanup on disconnect requires live TCP connections.
-    -- The PEX module does not maintain session-level state; partial frames are
-    -- discarded by the caller on disconnect. Documented as INFO.
-    putStrLn "  INFO: SM-014 PEX state after disconnect: PEX is stateless on the receiver side."
-    assertEq "SM-014 PEX state INFO: pass" True True
 
 -- SM-015: mDNS stale peer eviction — verify eviction logic exists in updatePeerList.
 testSM015MDNSStalePeerEviction :: IO Bool

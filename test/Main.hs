@@ -152,7 +152,6 @@ import qualified Test.Network.Dandelion as Dandelion
 import qualified Test.Network.DoSMitigation as DoSMitigation
 import qualified Test.Network.MDNS as MDNS
 import qualified Test.Network.Noise as Noise
-import qualified Test.Network.PeerExchange as PeerExchange
 import qualified Test.Network.PeerManager as PeerManager
 import qualified Test.Network.Presence as Presence
 import qualified Test.Network.Protocol as Protocol
@@ -544,7 +543,6 @@ coreSuites =
     , Suite "noise" Noise.runTests
     , Suite "chat-session" ChatSession.runTests
     , Suite "stealth-address" StealthAddress.runTests
-    , Suite "peer-exchange" PeerExchange.runTests
     , Suite "safety-number" SafetyNumber.runTests
     , Suite "message-format" MessageFormat.runTests
     , Suite "wire-format" WireFormat.runTests
@@ -734,7 +732,6 @@ coreNetworkSuites =
     , Suite "relay-runtime" RelayRuntime.runTests
     , Suite "reach-mode" ReachMode.runTests
     , Suite "dos-mitigation" DoSMitigation.runTests
-    , Suite "peer-exchange" PeerExchange.runTests
     , Suite "peer-manager" PeerManager.runTests
     , Suite "presence" Presence.runTests
     , Suite "mdns" MDNS.runTests

@@ -31,7 +31,6 @@ import UmbraVox.Crypto.StealthAddress
     ( deriveStealthAddress, generateStealthKeys
     , skScanPublic, skSpendPublic, saAddress, isValidStealthAddress
     )
-import UmbraVox.Network.PeerExchange (PeerInfo(..), encodePeerList, decodePeerList)
 
 ------------------------------------------------------------------------
 -- Top-level runner
@@ -52,7 +51,6 @@ runTests = do
         , testMT001CiphertextLength
         , testMT002MessageTimingInfo
         , testMT003NonceNotSequential
-        , testMT004PEXOneHopFiltering
         , testMT005StealthAddressUnlinkability
         ]
     let passed = length (filter id results)
@@ -654,81 +652,6 @@ testMT003NonceNotSequential = do
                                                True seqRelated
                                     pure (ok1 && ok2 && ok3)
                         _ -> putStrLn "  FAIL: MT-003 encrypt failed" >> pure False
-
-------------------------------------------------------------------------
--- MT-004: PEX doesn't reveal full peer list — 1-hop filtering works
---
--- Finding:    The Peer Exchange (PEX) protocol encodes direct peers for
---             transmission and excludes indirect peers (those received via
---             a previous PEX exchange).  Without this filter, a node would
---             relay its PEX-received peers to further nodes, building a
---             transitive peer graph that enables traffic analysis.
---
--- Vulnerability: Forwarding indirect peers creates a global peer map:
---             an adversary controlling multiple nodes can correlate PEX
---             responses to infer the full network topology and identify
---             communication endpoints.
---
--- Fix (M7.3.5): encodePeerList (PeerExchange.hs) filters out peers with
---             piIndirect = True before encoding.  All peers decoded from
---             a remote PEX message (decodePeerList) are marked
---             piIndirect = True and are therefore never re-forwarded.
---
--- Verified:   (a) A list containing one direct and one indirect peer
---             encodes to a payload containing exactly one entry (the direct
---             peer).
---             (b) The encoded payload decoded back yields one peer, and that
---             peer is marked as indirect (it was received from a peer).
---             (c) A list of only indirect peers encodes to an empty payload.
-------------------------------------------------------------------------
-
-testMT004PEXOneHopFiltering :: IO Bool
-testMT004PEXOneHopFiltering = do
-    let directPeer = PeerInfo
-            { piIP       = BS.pack [10, 0, 0, 1]
-            , piPort     = 7000
-            , piPubkey   = BS.replicate 32 0xAA
-            , piLastSeen = 1700000000
-            , piIndirect = False
-            }
-        indirectPeer = PeerInfo
-            { piIP       = BS.pack [10, 0, 0, 2]
-            , piPort     = 7001
-            , piPubkey   = BS.replicate 32 0xBB
-            , piLastSeen = 1700000001
-            , piIndirect = True
-            }
-    -- (a) One direct + one indirect -> only direct is encoded
-    let encoded = encodePeerList [directPeer, indirectPeer]
-        decoded = decodePeerList encoded
-    ok1 <- assertEq "MT-004 one direct + one indirect: only 1 peer encoded"
-               1 (length decoded)
-    ok2 <- case decoded of
-        [p] -> assertEq "MT-004 encoded peer has direct IP"
-                   (piIP directPeer) (piIP p)
-        _   -> pure False
-
-    -- (b) All decoded peers are marked indirect (1-hop enforcement)
-    ok3 <- case decoded of
-        [p] -> assertEq "MT-004 decoded peer is marked indirect (will not be forwarded)"
-                   True (piIndirect p)
-        _   -> pure False
-
-    -- (c) All-indirect list encodes to zero entries
-    let encodedIndirect = encodePeerList [indirectPeer]
-        decodedIndirect = decodePeerList encodedIndirect
-    ok4 <- assertEq "MT-004 all-indirect list: 0 peers encoded"
-               0 (length decodedIndirect)
-
-    -- (d) Two-hop scenario: if we receive the encoded peer list from the
-    --     peer and then try to re-encode it, the decoded peers (all indirect)
-    --     will be filtered out.
-    let reEncoded = encodePeerList decoded   -- decoded has piIndirect = True
-        reDecoded = decodePeerList reEncoded
-    ok5 <- assertEq "MT-004 re-encoding received peers yields 0 entries (1-hop enforced)"
-               0 (length reDecoded)
-
-    pure (ok1 && ok2 && ok3 && ok4 && ok5)
 
 ------------------------------------------------------------------------
 -- MT-005: Stealth address unlinkability — two derivations from the same

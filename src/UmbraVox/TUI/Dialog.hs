@@ -729,21 +729,16 @@ settingsFullTab ctx tabIx =
             reach <- readIORef (cfgReachMode (sctxAppConfig ctx))
             relayPort <- readIORef (cfgContactRelayPort (sctxAppConfig ctx))
             let srcOn src = Set.member src discSources
-                manualPex = reach == Daylight
             pure $
                 [ " Discovery Sources"
                 , "   1. mDNS (LAN):    [" ++ tf (sctxMdns ctx) ++ "]"
-                , "   2. Peer Exchange: [" ++ tf (srcOn DiscPEX) ++ "]"
                 , "   3. DNS SRV:       [" ++ tf (srcOn DiscDNS) ++ "]"
                 , "   4. Peers option:  [" ++ tf (srcOn DiscConfigFile) ++ "]"
                 , "   5. DHT:           [" ++ tf (srcOn DiscDHT) ++ "]"
                 , ""
                 , " Active: " ++ show (Set.size (Set.delete DiscMDNS discSources) + fromEnum (sctxMdns ctx))
-                    ++ " of 5 sources"
+                    ++ " of 4 sources"
                 ]
-                ++ (if manualPex
-                    then [ "", "   d. [Exchange Peers]  (manual PEX, Daylight, development build)" ]
-                    else [])
                 ++ [ ""
                    , " Reaching contacts (Privacy " ++ sctxModeLabel ctx ++ ", Security tab)"
                    , if reach == Penumbra
@@ -1082,7 +1077,6 @@ browseOverlayLines st = do
     query <- readIORef (asBrowseFilter st)
     page <- readIORef (asBrowsePage st)
     mdnsOn <- readIORef (cfgMDNSEnabled (asConfig st))
-    pexOn  <- readIORef (cfgPEXEnabled (asConfig st))
     discSources <- readIORef (cfgDiscoverySources (asConfig st))
     pmPeers <- getActivePeers (cfgPeerManager (asConfig st))
     let filtered = filter (browseMatches query) peers
@@ -1096,7 +1090,6 @@ browseOverlayLines st = do
                  , "  Provider: " ++ providerIdLabel runtimeProvider
                     ++ "  |  Endpoint: " ++ providerEndpointSchema runtimeProvider
                  , "  mDNS: " ++ (if mdnsOn then "ON" else "OFF")
-                    ++ "  |  PEX: " ++ (if pexOn then "ON" else "OFF")
                  , "  Search: " ++ if null query then "(none)" else query
                  , "  Page: " ++ show (page' + 1) ++ "/" ++ show totalPages
                  , "" ]
@@ -1359,7 +1352,6 @@ renderBridgeContactsOverlay lay scrollOff =
 -- | Short label for a DiscoverySource, used in settings and status displays.
 discoverySourceLabel :: DiscoverySource -> String
 discoverySourceLabel DiscMDNS       = "mDNS"
-discoverySourceLabel DiscPEX        = "PEX"
 discoverySourceLabel DiscDNS        = "DNS"
 discoverySourceLabel DiscConfigFile = "Config"
 discoverySourceLabel DiscDHT        = "DHT"
@@ -1367,7 +1359,6 @@ discoverySourceLabel DiscDHT        = "DHT"
 -- | Short tag for a PeerSource, shown next to peers in the browse overlay.
 peerSourceTag :: PeerSource -> String
 peerSourceTag SourceMDNS      = "[mDNS]"
-peerSourceTag SourcePEX       = "[PEX]"
 peerSourceTag SourceBootstrap = "[Boot]"
 peerSourceTag SourceManual    = "[Manual]"
 peerSourceTag SourceDHT       = "[DHT]"

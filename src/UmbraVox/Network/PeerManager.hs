@@ -43,7 +43,6 @@ data PeerInfo = PeerInfo
 -- | How a peer was discovered.
 data PeerSource
   = SourceMDNS
-  | SourcePEX
   | SourceBootstrap
   | SourceManual
   | SourceDHT          -- ^ discovered via Kademlia DHT (M24.3+)

@@ -19,7 +19,6 @@
 -- __Implementation Bug tests (IB-*)__
 --
 -- * 'testIB003IntegerOverflowMsgLen'   — wire msg with near-maxBound length → safe
--- * 'testIB004PexCountFieldOverflow'   — PEX count=255 with < 255 entries → no crash
 -- * 'testIB006CBORMajorTypeConfusion'  — wrong CBOR type → graceful Nothing
 -- * 'testIB007HandshakeMsgTooShort'    — < 32-byte msg1 → rejected
 -- * 'testIB008EmptyByteStringCrypto'  — BS.empty to sha256/hmacSHA256/gcmEncrypt → no crash
@@ -40,7 +39,6 @@ import UmbraVox.Crypto.HMAC (hmacSHA256)
 import UmbraVox.Crypto.Random (randomBytes)
 import UmbraVox.Crypto.SHA256 (sha256)
 import UmbraVox.Crypto.StealthAddress (generateStealthKeys, skScanPublic, skSpendPublic)
-import UmbraVox.Network.PeerExchange (decodePeerList)
 import UmbraVox.Protocol.CBOR (decodeMessage)
 import UmbraVox.Crypto.Export (encryptExport, decryptExport)
 import UmbraVox.Storage.Encryption (decodeHexStrict)
@@ -61,7 +59,6 @@ runTests = do
         , testKM015ExportPassphraseDiffs
           -- Implementation Bugs
         , testIB003IntegerOverflowMsgLen
-        , testIB004PexCountFieldOverflow
         , testIB006CBORMajorTypeConfusion
         , testIB007HandshakeMsgTooShort
         , testIB008EmptyByteStringCrypto
@@ -343,60 +340,6 @@ testIB003IntegerOverflowMsgLen = do
             pure False
 
     pure (ok1 && ok2 && ok3)
-
-------------------------------------------------------------------------
--- IB-004: PEX count field overflow
---
--- Finding:     decodePeerList reads a 2-byte big-endian count field and
---              then calls decodeEntries count rest.  If count = 255 but
---              the payload only contains 0 complete entries, decodeEntries
---              must gracefully return [] rather than reading past the end
---              of the buffer.  An adversary sending count = 255 with a
---              truncated payload must not cause a crash or an infinite loop.
--- Vulnerability: Without a bounds check in decodeEntries, a hostile
---              count field could trigger out-of-bounds ByteString indexing
---              or divergence.
--- Fix:         decodeEntries (PeerExchange.hs) checks BS.length bs < needed
---              before any index operation, and returns [] if the buffer is
---              too short.  All entry loops therefore terminate safely.
--- Verified:    (a) count = 255 with an empty body returns [].
---              (b) count = 255 with a single truncated entry returns [].
---              (c) No exception is raised in either case.
-------------------------------------------------------------------------
-
-testIB004PexCountFieldOverflow :: IO Bool
-testIB004PexCountFieldOverflow = do
-    -- (a) count = 255, body = empty
-    let countOnly = BS.pack [0x00, 0xFF]   -- count = 255, BE
-    result1 <- try (evaluate (length (decodePeerList countOnly)))
-               :: IO (Either SomeException Int)
-    ok1 <- case result1 of
-        Left ex -> do
-            putStrLn $ "  FAIL: IB-004 count=255/empty body threw: " ++ show ex
-            pure False
-        Right n -> do
-            if n == 0
-                then putStrLn "  PASS: IB-004 count=255 with empty body -> [] (no crash)"
-                else putStrLn $ "  FAIL: IB-004 expected 0 peers, got " ++ show n
-            pure (n == 0)
-
-    -- (b) count = 255, body = single truncated entry (only 5 bytes, not the full 43)
-    let truncated = BS.pack [0x00, 0xFF]          -- count = 255
-                 <> BS.singleton 4                 -- ipLen = 4
-                 <> BS.replicate 4 0xC0            -- ip = 4 bytes (truncated; missing port/pubkey/ts)
-    result2 <- try (evaluate (length (decodePeerList truncated)))
-               :: IO (Either SomeException Int)
-    ok2 <- case result2 of
-        Left ex -> do
-            putStrLn $ "  FAIL: IB-004 count=255/truncated entry threw: " ++ show ex
-            pure False
-        Right n -> do
-            if n == 0
-                then putStrLn "  PASS: IB-004 count=255 with truncated entry -> [] (no crash)"
-                else putStrLn $ "  FAIL: IB-004 expected 0 peers from truncated entry, got " ++ show n
-            pure (n == 0)
-
-    pure (ok1 && ok2)
 
 ------------------------------------------------------------------------
 -- IB-006: CBOR major type confusion
