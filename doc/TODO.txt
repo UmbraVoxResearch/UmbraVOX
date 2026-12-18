@@ -393,9 +393,15 @@ Before the MVP (R3):
            accepted requests and card contacts go to the in-memory list too (Verify
            works at once); (7) "[?]" and "[UNVERIFIED]" marks (App/SessionTrust.hs),
            no file to an unverified peer.  Tests: hardening-tcp testTrustOnFirstUse,
-           testKeyChangeRefused.  Still to do: card import in Add contact; Glare
-           sessions offered as contacts; (8) the pending-limit test, threat rows
-           A53-A57 closure
+           testKeyChangeRefused.  Done 2026-12-18 (fourth part): card import in Add
+           contact (pending, UNVERIFIED); (8) the pending-limit test (tui-sim-dialogs
+           testRequestLimit), threat rows A53-A57 updated, QUICKSTART.  Open: a
+           Glare session's peer offered as a contact or blocked from the session;
+           the separate pool for unknown peers (T1/P3 rest); the review (owner)
+       [x] finding 2026-12-18 (full test c4b): socks5-live aborted with "Connection
+           refused": it waited a fixed 200 ms for microsocks to bind.  Fixed: it waits
+           until the port accepts, at most 10 s (a proxy that never binds still fails);
+           the network shard passed and socks5-live passed 8 runs
        [ ] F consequence: a typed address (Connect to address, group peers) has no
                knock key and reaches only a peer in Daylight; contacts are reached by
                fingerprint.  Group peers by address follow with groups (post-MVP)

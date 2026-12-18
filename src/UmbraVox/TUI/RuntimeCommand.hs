@@ -19,7 +19,7 @@ import UmbraVox.Crypto.SecureBytes (toByteString)
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
 import Control.Monad (void)
 import Data.IORef (readIORef, writeIORef, modifyIORef')
-import Data.List (nub)
+import Data.List (isPrefixOf, nub)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as C8
 import qualified Data.Set as Set
@@ -39,7 +39,7 @@ import UmbraVox.TUI.RuntimeSettings
 import UmbraVox.TUI.RuntimeNetwork
     ( applyListenPort, connectGroupTargets, connectToPeer, connectWithCard, dhtBootstrapEntry, startDHTParticipation
     , startListenerOnPort, stopDHTParticipation, getOrCreateIdentity, syncListener )
-import UmbraVox.TUI.ContactCard (showContactCard)
+import UmbraVox.TUI.ContactCard (addContactFromCard, showContactCard)
 import UmbraVox.TUI.Requests (answerRequests, requestsPrompt)
 import UmbraVox.TUI.RuntimeRelay (applyRelaySetting, applyContactRelayPort)
 import UmbraVox.TUI.RuntimeReach (selectReachMode, toggleOffline, togglePathMode)
@@ -430,8 +430,10 @@ toggleKeyInfoDisplay st = do
 -- | Prompt for an invitation URI and add the contact it contains.
 promptAddContact :: AppState -> IO ()
 promptAddContact st =
-    openFormatPrompt st "Add contact: invitation URI (umbravox://invite#...)" $
-        \val -> addContactFromInvitation st val
+    openFormatPrompt st "Add contact: invitation (umbravox://invite#...) or contact card (umbravox://card#...)" $
+        \val -> if "umbravox://card#" `isPrefixOf` trimSpaces val
+            then addContactFromCard st val
+            else addContactFromInvitation st val
 
 -- | Prompt for a full fingerprint and mark that contact verified.
 promptVerifyContact :: AppState -> IO ()

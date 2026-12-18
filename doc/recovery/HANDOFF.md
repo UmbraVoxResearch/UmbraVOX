@@ -8,8 +8,8 @@ documents it points to. It is a map, not evidence: evidence lives in
 `doc/recovery/MVP-IMPLEMENTATION-STATUS.md`, `doc/TODO.txt`,
 `doc/assurance-matrix.md` and the commit messages.
 
-Last updated: 2026-12-18 (this file's commit: trust on first use, the
-UNVERIFIED mark, no file to an unverified peer).
+Last updated: 2026-12-18 (this file's commit: Add contact with a card,
+the request-limit test, contact-card docs; step 8 done but the review).
 
 ## 0. Read first, in this order
 
@@ -479,12 +479,20 @@ In progress:
    passed (725 PASS, 0 FAIL); ./uv check complexity passed (416 files);
    lint, format, license passed. Not run: ./uv verify (no F* change), the
    rest of ./uv check, the testnet scenarios.
+   Fourth part 2026-12-18 (Add contact with a card, the request-limit
+   test, docs): build 0 warnings; touched suites passed (hardening-tcp
+   18/18 twice, tui-sim-dialogs with testRequestLimit); full ./uv test:
+   12 of 13 shards passed, network failed: socks5-live aborted with
+   "Connection refused" (the test waited a fixed 200 ms for microsocks to
+   bind; it now waits until the port accepts, at most 10 s); after the
+   fix the network shard's 19 suites passed and socks5-live 8 times.
+   secure-mvp-strict passed (725 PASS, 0 FAIL); complexity passed (416
+   files); lint, format, license passed.
    Finding: the complexity gate never counts guards (TODO; owner decision
-   needed). Next, in order: step 8 (the pending-limit test, threat rows
-   A53-A57), card import in Add contact, Glare sessions offered as
-   contacts; the live-relay finding (read
-   the client reason when it recurs, fix); a full ./uv test and secure-mvp-strict on the
-   S2 tree; (5) the contact-card steps (were W1–W9); (6) remove the chat-peer PEX, node
+   needed). Next, in order: the live-relay finding (TODO list E has the
+   reason seen 2026-12-18 and the next diagnostics: ss -tan at a failure,
+   SO_REUSEADDR off the connecting socket); a Glare session's peer offered
+   as a contact or blocked; (6) remove the chat-peer PEX, node
    exchange, relay announcement; (7) Dandelion++ with N2/N3; (8) L1 LAN
    switch; (10) release on the strict profile, retire the chaste-only
    build.

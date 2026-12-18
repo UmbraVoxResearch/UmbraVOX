@@ -76,6 +76,7 @@ import UmbraVox.App.KnockKeys (knockTargetAt, knockTargetFor)
 import UmbraVox.TUI.Handshake
     ( KnockTarget(..), genIdentity, handshakeInitiator, handshakeInitiatorLearn, handshakeInitiatorPinned
     , handshakeInitiatorTo )
+import UmbraVox.TUI.ContactCard (cardStoredContact)
 import UmbraVox.TUI.Requests (registerRequest)
 import UmbraVox.TUI.RuntimeEvent (RuntimeEvent(..), applyRuntimeEvents)
 import UmbraVox.TUI.RuntimeRelay (joinViaRelays, recordRelayOffers, relayHints)
@@ -302,20 +303,13 @@ dialCard st card fp = do
             case r of
                 Left (ex :: SomeException) -> go es (renderRuntimeError ex)
                 Right sid -> do
-                    stored <- addPersistentContact cfg (cardContact card fp)
+                    stored <- addPersistentContact cfg (cardStoredContact card fp)
                     selectLast st
                     emitStatus st ("Connected #" ++ show sid ++ " with a contact card: " ++ shortFingerprint fp
                         ++ " (UNVERIFIED) sees a request unless in Glare; your messages wait until accepted"
                         ++ either (\why -> " (not stored as a contact: " ++ show why ++ ")") (const "") stored)
     emitStatus st ("Connecting with a contact card to " ++ shortFingerprint fp ++ "...")
     go (ccEndpoints card) "no address answered"
-
--- | The UNVERIFIED contact a card gives: its keys, name and addresses.
-cardContact :: ContactCard -> Fingerprint -> StoredContact
-cardContact card fp = StoredContact
-    { scFingerprint = fp, scEd25519Public = ccEd25519Public card, scX25519Public = ccX25519Public card
-    , scName = ccName card, scVerified = False, scEndpoints = ccEndpoints card
-    , scCapability = BS.empty, scRelays = [] }
 
 -- | Shown when Go offline refuses a connection.
 offlineRefused :: String

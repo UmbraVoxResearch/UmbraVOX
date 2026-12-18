@@ -1,3 +1,10 @@
+Contact cards finished: Add contact with a card, request limit test (2026-12-18; UNRELEASED)
+- Add contact takes a contact card (umbravox://card#...): its identity is
+  stored pending (UNVERIFIED); a request is sent by connecting with the
+  card (New connection, 2).
+- Test: at most 16 requests wait, the 17th is refused (tui-sim-dialogs).
+- QUICKSTART describes requests, the card, the marks and trust on first use.
+
 Trust on first use and the UNVERIFIED mark (2026-12-18; UNRELEASED)
 - A typed address that is no contact's endpoint: the answering identity is
   stored as an UNVERIFIED contact at that address (trust on first use), so

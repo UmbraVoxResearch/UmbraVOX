@@ -59,7 +59,14 @@ microsocksAvailable = do
 withMicrosocks :: Int -> IO a -> IO a
 withMicrosocks port action = do
     (_, _, _, ph) <- createProcess (proc "microsocks" ["-p", show port])
-    threadDelay 200000  -- 200ms for microsocks to bind
+    -- Finding (full ./uv test 2026-12-18): a fixed 200 ms wait for the
+    -- proxy to bind was too short under load ("Connection refused").  The
+    -- test now waits until the port accepts, at most 10 s; a proxy that
+    -- never binds still fails the test.
+    ready <- waitForListener port 200
+    if ready then pure () else do
+        terminateProcess ph >> void (waitForProcess ph)
+        ioError (userError ("microsocks did not listen on port " ++ show port ++ " within 10 s"))
     -- Wait for the proxy to exit: the next test binds the same port, and a
     -- proxy still closing made it fail with "Address already in use"
     -- (finding 2026-12-17, full ./uv test).
@@ -69,6 +76,22 @@ withMicrosocks port action = do
         r <- act `catch` \(e :: SomeException) -> cleanup >> ioError (userError (show e))
         _ <- cleanup
         pure r
+
+-- | Whether something accepts on 127.0.0.1:@port@ within @tries@ x 50 ms.
+waitForListener :: Int -> Int -> IO Bool
+waitForListener _ 0 = pure False
+waitForListener port tries = do
+    r <- try probe :: IO (Either SomeException ())
+    case r of
+        Right () -> pure True
+        Left _ -> threadDelay 50000 >> waitForListener port (tries - 1)
+  where
+    probe = do
+        addrs <- NS.getAddrInfo (Just NS.defaultHints { NS.addrSocketType = NS.Stream })
+                    (Just "127.0.0.1") (Just (show port))
+        case addrs of
+            [] -> ioError (userError "no address")
+            (addr : _) -> bracket (NS.openSocket addr) NS.close (\s -> NS.connect s (NS.addrAddress addr))
 
 -- | Start a TCP echo server on a given port, returning cleanup action.
 withEchoServer :: Int -> IO a -> IO a

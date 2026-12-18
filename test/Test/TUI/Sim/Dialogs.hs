@@ -3,7 +3,7 @@
 module Test.TUI.Sim.Dialogs (runTests) where
 
 import qualified Data.ByteString as BS
-import Control.Exception (SomeException, catch)
+import Control.Exception (SomeException, catch, try)
 import Control.Concurrent.MVar (newMVar)
 import Data.IORef (newIORef, readIORef, writeIORef)
 import qualified Data.Map.Strict as Map
@@ -26,6 +26,8 @@ import UmbraVox.TUI.Dialog
     , privacyOverlayLines
     )
 import UmbraVox.App.Switches (panelReachModes)
+import UmbraVox.App.Defaults (maxPendingRequests)
+import UmbraVox.TUI.Requests (closeAllRequests, registerRequest)
 import UmbraVox.TUI.RuntimeReach (selectableReachModes)
 import UmbraVox.TUI.Types
 import UmbraVox.TUI.Input (handleDialog, handleSettingsDlg, handleNewConnDlg, handleNormal, handleMouseDrag)
@@ -77,6 +79,7 @@ runTests = do
         , testSettingsPEXToggle
         , testSettingsAutoSaveToggle
         , testSettingsConnectionModeCycles
+        , testRequestLimit
         , testSettingsConnectionModeDisconnectsRemoteSessions
         , testSettingsRetentionAppliesAndPrunes
         , testSettingsOverlayNumbering
@@ -630,6 +633,35 @@ testSettingsConnectionModeCycles = do
   where
     isGlareQuestion (DlgPrompt q _) = "WARNING Glare" `isIn` q && "(y/N)" `isIn` q
     isGlareQuestion _ = False
+
+-- | At most 'maxPendingRequests' requests wait (CONTACT-CARD.md section 4,
+-- threat A55): the next is refused and its transport closed; the panel's
+-- Requests line counts them; Go offline closes them all.
+testRequestLimit :: IO Bool
+testRequestLimit = do
+    st <- mkTestState
+    rs <- mapM (const (oneRequest st)) [1 .. maxPendingRequests + 1]
+    lns <- privacyOverlayLines st
+    closed <- closeAllRequests (asConfig st)
+    left <- Map.size <$> readIORef (cfgRequests (asConfig st))
+    let accepted = length [ () | Right _ <- rs ]
+    assertEq "16 requests wait, the 17th is refused; the panel counts them; all close"
+        (maxPendingRequests, 1, True, maxPendingRequests, 0)
+        ( accepted, length rs - accepted
+        , any (("[r] Requests: " ++ show maxPendingRequests ++ " pending") `isIn`) lns, closed, left )
+  where
+    oneRequest st = do
+        (txA, _txB) <- newLoopbackPair "request"
+        secret <- randomBytes 32
+        dhSecret <- randomBytes 32
+        peerPub <- randomBytes 32
+        mSession <- initChatSession secret dhSecret peerPub
+        case mSession of
+            Nothing -> pure (Left "initChatSession returned Nothing")
+            Just session -> do
+                r <- try (registerRequest (asConfig st) (AnyTransport txA) session "peer"
+                        (\si -> PendingRequest (BS.replicate 32 1) (BS.replicate 32 2) "peer" 0 False si))
+                pure (either (\(e :: SomeException) -> Left (show e)) Right r)
 
 -- | The loosest stop the panel offers.
 loosestPanelStop :: ReachMode

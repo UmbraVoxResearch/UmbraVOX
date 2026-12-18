@@ -7,6 +7,8 @@ module UmbraVox.TUI.ContactCard
     ( showContactCard
     , contactCardText
     , contactCardURIFor
+    , cardStoredContact
+    , addContactFromCard
     ) where
 
 import qualified Data.ByteString as BS
@@ -17,9 +19,13 @@ import UmbraVox.App.RuntimeLog (logEvent)
 import UmbraVox.Crypto.Random (randomBytes)
 import UmbraVox.Crypto.SecureBytes (toByteString)
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
-import UmbraVox.Identity.Card (cardMaxEndpoints, contactCardURI, signContactCard)
+import UmbraVox.App.Startup (addPersistentContact)
+import UmbraVox.Identity.Card
+    ( ContactCard(..), cardFingerprint, cardMaxEndpoints, contactCardURI, parseContactCardURI
+    , signContactCard )
+import UmbraVox.Identity.Pin (Fingerprint, shortFingerprint)
 import UmbraVox.Identity.Store
-    ( IdentityStore, cardTokenLen, identityStoreCardToken, identityStoreIdentity
+    ( IdentityStore, StoredContact(..), cardTokenLen, identityStoreCardToken, identityStoreIdentity
     , identityStoreSetCardToken )
 import UmbraVox.TUI.RuntimeEvent (RuntimeEvent(..), applyRuntimeEvents)
 import UmbraVox.TUI.Types
@@ -85,6 +91,29 @@ contactCardURIFor st store renew = do
         (Left e, _) -> Left ("The contact card could not be saved: " ++ show e)
         (_, Nothing) -> Left "The contact card could not be made"
         (_, Just uri) -> Right (uri, length endpoints)
+
+-- | The UNVERIFIED contact a card gives: its keys, name and addresses.
+cardStoredContact :: ContactCard -> Fingerprint -> StoredContact
+cardStoredContact card fp = StoredContact
+    { scFingerprint = fp, scEd25519Public = ccEd25519Public card, scX25519Public = ccX25519Public card
+    , scName = ccName card, scVerified = False, scEndpoints = ccEndpoints card
+    , scCapability = BS.empty, scRelays = [] }
+
+-- | Add contact with a card (CONTACT-CARD.md step 2): the card's identity
+-- is stored pending (UNVERIFIED), pinned from now on.  A stored contact
+-- keeps no card token, so a request is sent by connecting with the card
+-- itself (New connection, 2).
+addContactFromCard :: AppState -> String -> IO ()
+addContactFromCard st raw = do
+    mCard <- parseContactCardURI raw
+    mfp <- maybe (pure Nothing) cardFingerprint mCard
+    case (mCard, mfp) of
+        (Just card, Just fp) -> do
+            r <- addPersistentContact (asConfig st) (cardStoredContact card fp)
+            status st $ either (\e -> "Add contact failed: " ++ show e)
+                (const ("Contact added from a card (pending, UNVERIFIED): " ++ shortFingerprint fp
+                        ++ "; to send a request, connect with the card (New connection, 2)")) r
+        _ -> status st "Not a valid contact card (umbravox://card#...)"
 
 status :: AppState -> String -> IO ()
 status st m = applyRuntimeEvents st [EventSetStatus m]

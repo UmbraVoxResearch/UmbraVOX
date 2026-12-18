@@ -42,7 +42,7 @@ import Test.Util (assertEq, getProjectTmpDir, strToBS)
 import UmbraVox.Network.TransportClass (anyClose)
 import UmbraVox.TUI.Actions.Session (sendCurrentMessage)
 import UmbraVox.App.Defaults (inboundHandshakeTimeoutUs, maxHeldPerRequest)
-import UmbraVox.TUI.ContactCard (contactCardURIFor)
+import UmbraVox.TUI.ContactCard (addContactFromCard, contactCardURIFor)
 import UmbraVox.TUI.Requests (answerRequests, closeAllRequests, closeRequestsFor)
 import UmbraVox.App.SessionTrust (markUnverified)
 import UmbraVox.Chat.Contacts (lookupContact)
@@ -831,7 +831,16 @@ testCardRequestInTwilight = do
             ("without a contact's knock" `isInfixOf` stranger, "Contact request from" `isInfixOf` st, byCard)
         b <- assertEq "the card holder stores the card's identity, UNVERIFIED" (Just False) (scVerified <$> bobOnAlice)
         c <- assertEq "Dusk closes the card request" 1 closed
-        pure (a && b && c)
+        -- Add contact with the card: stored pending (UNVERIFIED).
+        carol <- mkTestState
+        carolIk <- genIdentity
+        writeIORef (cfgIdentity (asConfig carol)) (Just carolIk)
+        someone <- genIdentity
+        requireContact carol someone
+        addContactFromCard carol uri
+        imported <- storedContactFor carol bobIk
+        d <- assertEq "Add contact with a card stores it pending (UNVERIFIED)" (Just False) (scVerified <$> imported)
+        pure (a && b && c && d)
 
 -- | Trust on first use (CONTACT-CARD.md W3, W6, W7): a typed address that
 -- is no contact's endpoint stores the answering identity as an UNVERIFIED
