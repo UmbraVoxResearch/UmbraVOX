@@ -1,5 +1,7 @@
 # Integration test network (MVP-09)
 
+> **Owner amendment 2026-12-18 — MVP-S01–S12 and MVP-BUILD-01:** Extend the existing isolated testnet to every UAT-01–33 scenario and exact dist/ artifacts, including independent project-offline, two-NAT first contact, card/relay/pair flows, metadata/consent captures, stale output/failed supported-target packaging. All new scenarios OPEN; existing historical results retained. [Binding execution plan](FINISH-PRODUCTION-MVP.md). Existing technical/historical content below is retained; it is not evidence of new implementation.
+
 Status (2026-12-17): the image definition (`nix/vm-testnet.nix`), the
 build command (`./uv vm build-testnet-image`) and the harness with the
 scenarios `net-smoke`, `manual` (AT-06), `lan` (AT-05), `dht` (AT-13) and

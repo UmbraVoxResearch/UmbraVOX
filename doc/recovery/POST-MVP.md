@@ -1,5 +1,7 @@
 # Full charter continuation — mandatory after production MVP
 
+> **Owner amendment 2026-12-18 — MVP-S01–S12 and MVP-BUILD-01:** R3 first MVP changes per MVP-S01–S12 and MVP-BUILD-01. All R3.1+ targets and the full charter remain binding, including groups, private/project rendezvous, all own extractions and platform goals. Do not remove deferred work or conflate first Linux target with full-product browser/other platforms. [Binding execution plan](FINISH-PRODUCTION-MVP.md). Existing technical/historical content below is retained; it is not evidence of new implementation.
+
 Owner instruction D11 (2026-12-03): after the MVP is fully production-ready, continue development and preserve every original goal. MVP is not final charter or end of development. Original PROJECT-CHARTER.md, IMPLEMENTATION-PLAN.md, TODO.txt, TODO-DEFERRED.txt, MILESTONE-DOCS.md, CHANGELOG.txt, architecture, DHT and encrypted envelope designs, plugin and platform docs remain in tree. Retain all prior tasks and completed history; reconcile stale claims with evidence rather than deleting. No new owner approval needed to plan ongoing work; consequential design choices follow review/approval register.
 
 ## Release sequence (milestone IDs, not SemVer promises)

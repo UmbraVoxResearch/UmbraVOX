@@ -148,7 +148,7 @@ testRingLookup = do
     let nodeOf st = DHTNode
             { dhtNodeId    = dhSelfId st
             , dhtPublicKey = BS.empty
-            , dhtAddress   = "198.51.100.7:7854"  -- lookups follow numeric addresses only
+            , dhtAddress   = "ring-node"
             , dhtLastSeen  = now
             , dhtRTT       = Nothing
             }
@@ -186,7 +186,7 @@ testEclipseByLyingNeighbour = do
     let nodeOf st = DHTNode
             { dhtNodeId    = dhSelfId st
             , dhtPublicKey = BS.empty
-            , dhtAddress   = "198.51.100.7:7854"  -- lookups follow numeric addresses only
+            , dhtAddress   = "ring-node"
             , dhtLastSeen  = now
             , dhtRTT       = Nothing
             }
@@ -224,7 +224,7 @@ testEclipseResistedByHonestPath = do
         nodeOf st = DHTNode
             { dhtNodeId    = dhSelfId st
             , dhtPublicKey = BS.empty
-            , dhtAddress   = "198.51.100.7:7854"  -- lookups follow numeric addresses only
+            , dhtAddress   = "ring-node"
             , dhtLastSeen  = now
             , dhtRTT       = Nothing
             }

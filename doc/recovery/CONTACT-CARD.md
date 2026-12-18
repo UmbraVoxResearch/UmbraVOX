@@ -1,5 +1,7 @@
 # Contact cards, requests and the stops (AT-06 rebuilt on the knock)
 
+> **Owner amendment 2026-12-18 — MVP-S01–S12 and MVP-BUILD-01:** Historical v1 card/stops and W1–W9 are implementation context. MVP-S03–S06/S08 supersede inconsistent behavior: one card, explicit acceptance, accepted/pinned chat, separate verification, reciprocal private capabilities, no Glare auto-accept. All knock/transcript and review requirements retained. Use the new plan; do not implement a legacy exception as the first MVP. [Binding execution plan](FINISH-PRODUCTION-MVP.md). Existing technical/historical content below is retained; it is not evidence of new implementation.
+
 Status: design, 2026-12-18. Owner decisions: `OWNER-DECISIONS.md` "Contact
 cards, Daylight and Glare (DECIDED 2026-12-18)". Replaces the work items
 W2-W5 of `UNVERIFIED-CONTACTS.md` where they assumed a responder that

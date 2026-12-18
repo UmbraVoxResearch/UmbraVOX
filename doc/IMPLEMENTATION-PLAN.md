@@ -1,5 +1,7 @@
 # UmbraVOX Implementation Plan
 
+> **Owner amendment 2026-12-18 — MVP-S01–S12 and MVP-BUILD-01:** The first production MVP is Linux x86-64 terminal, live one-to-one text, locally generated identity, accepted/pinned contacts with separate optional independent verification, unified signed card/QR/link and explicit requests, reciprocal discovery, opt-in LAN/DHT, automatic permitted direct/relay, simple settings, replaceable signed bootstrap and no central registry. Normal product builds must generate validated distributables for every supported target in repository-root `dist/`, without automatically publishing. The later decisions supersede conflicting earlier first-MVP UX/authorization instructions; D06-C, prior technical/assurance rules, deferred scope and all original charter goals remain.  [Binding execution plan](recovery/FINISH-PRODUCTION-MVP.md). Existing technical/historical content below is retained; it is not evidence of new implementation.
+
 > **Status:** Existing technical/historical material retained. Owner-approved recovery scope/release sequencing in SECURE-MVP.md and recovery/OWNER-DECISIONS.md takes precedence. D06-B requires full extraction before production MVP; no interim production provider. DHT and groups required, continued charter after MVP. Verify current status from candidate evidence.
 
 This document turns the current highest-value backlog into a concrete

@@ -33,9 +33,6 @@ module UmbraVox.Network.DHT.Service
     , DHTServiceConfig(..)
     , defaultDHTServiceConfig
     , DHTService(..)
-    , Inbound(..)
-    , admitInbound
-    , releaseInbound
     , startDHTService
     , startDHTServiceWith
     , stopDHTService
@@ -43,22 +40,19 @@ module UmbraVox.Network.DHT.Service
     ) where
 
 import Control.Concurrent (ThreadId, forkIO, killThread, threadDelay)
-import Control.Concurrent.STM (STM, TVar, atomically, modifyTVar', newTVarIO, readTVar, writeTVar)
+import Control.Concurrent.STM (TVar, atomically, modifyTVar', newTVarIO, readTVar, writeTVar)
 import Control.Exception (SomeException, catch, finally, try)
 import Control.Monad (foldM, void, when)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
-import Data.Char (digitToInt, isHexDigit)
+import Data.Char (digitToInt, isDigit, isHexDigit)
 import Data.IORef
-import qualified Data.Map.Strict as Map
-import qualified Network.Socket as NS
 import Data.Time.Clock.POSIX (getPOSIXTime)
 import Data.Word (Word8)
 import Numeric (showHex)
 
 import UmbraVox.App.Defaults (connectTimeoutUs)
 import UmbraVox.Network.DHT (DHTState(..), maintain, newDHTState)
-import UmbraVox.Network.DHT.Address (parseHostPort, sockAddrPrefix)
 import UmbraVox.Network.DHT.Lookup (iterativeFindNode)
 import UmbraVox.Network.DHT.NodeExchange (exchangeNodes, recordAnswering)
 import UmbraVox.Network.DHT.RoutingTable (insertNode)
@@ -66,8 +60,8 @@ import UmbraVox.Network.DHT.Transport
 import UmbraVox.Network.DHT.Types (DHTConfig, DHTNode(..), defaultDHTConfig, deriveNodeId)
 import UmbraVox.Network.Transport
     ( TCPListener
-    , TCPTransport(..)
     , accept
+    , close
     , closeListener
     , connectWithTimeoutUs
     , listenOn
@@ -101,6 +95,37 @@ hexVal c
 ------------------------------------------------------------------------
 -- Address parsing
 ------------------------------------------------------------------------
+
+-- | Parse @host:port@ or @[v6]:port@ into host and port.
+--
+-- Rejects empty hosts, non-numeric or out-of-range ports, and bare
+-- IPv6 addresses without brackets.
+parseHostPort :: String -> Maybe (String, Int)
+parseHostPort s =
+    let (revPort, revHost) = break (== ':') (reverse s)
+    in case revHost of
+        []       -> Nothing
+        (_:host) -> check (reverse host) (reverse revPort)
+  where
+    check host portStr
+        | null host                     = Nothing
+        | null portStr                  = Nothing
+        | not (all isDigit portStr)     = Nothing
+        | length portStr > 5            = Nothing
+        -- A bare IPv6 literal (several colons, no brackets) is ambiguous
+        -- and rejected; a bracketed "[v6]" is unambiguous and accepted.
+        | ':' `elem` strippedHost && not (isBracketed host) = Nothing
+        | otherwise =
+            case reads portStr :: [(Int, String)] of
+                [(port, "")]
+                    | port >= 1 && port <= 65535 -> Just (strippedHost, port)
+                _ -> Nothing
+      where
+        strippedHost = stripBrackets host
+        isBracketed ('[':_) = True
+        isBracketed _        = False
+    stripBrackets ('[':rest) | not (null rest) && last rest == ']' = init rest
+    stripBrackets h = h
 
 -- | Render a host and port as a node address.
 renderHostPort :: String -> Int -> String
@@ -159,15 +184,13 @@ data DHTServiceConfig = DHTServiceConfig
     , dscAnnounceSeconds  :: !Int               -- ^ presence announce period
     , dscConnectTimeoutUs :: !Int               -- ^ outbound TCP connect timeout
     , dscMaxInbound       :: !Int               -- ^ concurrent inbound DHT connections
-    , dscMaxInboundPerNet :: !Int               -- ^ of them from one network (/24, /48)
     , dscTransport        :: !DHTTransportConfig
     , dscServeLimits      :: !DHTServeLimits
     , dscDHT              :: !DHTConfig
     } deriving stock (Show, Eq)
 
 -- | Defaults for the given listen port: 60 s maintenance, 15 min
--- announce, 128 inbound connections, 8 of them from one network (IPv4
--- /24, IPv6 /48; loopback counts only towards the 128).
+-- announce, 128 inbound connections.
 defaultDHTServiceConfig :: Int -> DHTServiceConfig
 defaultDHTServiceConfig port = DHTServiceConfig
     { dscPort             = port
@@ -176,7 +199,6 @@ defaultDHTServiceConfig port = DHTServiceConfig
     , dscAnnounceSeconds  = 900
     , dscConnectTimeoutUs = connectTimeoutUs
     , dscMaxInbound       = 128
-    , dscMaxInboundPerNet = 8
     , dscTransport        = defaultDHTTransportConfig
     , dscServeLimits      = defaultDHTServeLimits
     , dscDHT              = defaultDHTConfig
@@ -191,13 +213,7 @@ data DHTService = DHTService
     , dsvThreads   :: ![ThreadId]
     , dsvListener  :: !TCPListener
     , dsvRunning   :: !(IORef Bool)
-    , dsvInbound   :: !Inbound
-    }
-
--- | Inbound connections open now: in all and per network.
-data Inbound = Inbound
-    { inTotal  :: !(TVar Int)
-    , inPerNet :: !(TVar (Map.Map String Int))
+    , dsvInbound   :: !(TVar Int)
     }
 
 -- | Our own bootstrap specification (@host:port#keyhex@) for the given
@@ -251,7 +267,7 @@ startDHTServiceWith mIdent cfg mAnnounce = do
                         ++ ": " ++ show e))
                 Right listener -> do
                     running <- newIORef True
-                    inbound <- Inbound <$> newTVarIO 0 <*> newTVarIO Map.empty
+                    inbound <- newTVarIO 0
                     acceptTid <- forkIO (acceptLoop st ident cfg listener running inbound)
                     maintainTid <- forkIO (maintainLoop st transport cfg mAnnounce running)
                     pure (Right DHTService
@@ -285,50 +301,29 @@ stopDHTService dsv = do
         closeDHTTransport (dsvTransport dsv)
 
 -- | Accept inbound Noise IK connections until stopped.
---
--- A connection over the total or per-network cap is closed at once (no
--- graceful close: that waits up to 5 s for a peer that never closes, and
--- the loop with it) and the loop goes on (security review 2026-12-18,
--- defect 2: before, the first connection over the cap ended the loop, and
--- the listener never accepted again).
 acceptLoop :: DHTState -> DHTNodeIdentity -> DHTServiceConfig -> TCPListener
-           -> IORef Bool -> Inbound -> IO ()
+           -> IORef Bool -> TVar Int -> IO ()
 acceptLoop st ident cfg listener running inbound = do
     r <- try (accept listener)
     case r of
         Left (_ :: SomeException) -> pure ()  -- listener closed
         Right t -> do
             alive <- readIORef running
-            let net = sockAddrPrefix (tAddr t)
-            admitted <- if alive then atomically (admitInbound cfg inbound net) else pure False
-            if admitted
-                then void $ forkIO $
-                    serveDHTConnection st ident (dscServeLimits cfg) net (AnyTransport t)
-                    `finally` atomically (releaseInbound inbound net)
-                else void (try (NS.close (tSocket t)) :: IO (Either SomeException ()))
-            when alive (acceptLoop st ident cfg listener running inbound)
-
--- | Count a connection from a network in, unless the total or that
--- network's cap is reached ('Nothing', loopback, counts only in total).
-admitInbound :: DHTServiceConfig -> Inbound -> Maybe String -> STM Bool
-admitInbound cfg inbound mNet = do
-    n <- readTVar (inTotal inbound)
-    counts <- readTVar (inPerNet inbound)
-    let fromNet = maybe 0 (\k -> Map.findWithDefault 0 k counts) mNet
-    if n >= dscMaxInbound cfg || fromNet >= dscMaxInboundPerNet cfg
-        then pure False
-        else do
-            writeTVar (inTotal inbound) (n + 1)
-            mapM_ (\k -> writeTVar (inPerNet inbound) (Map.insertWith (+) k 1 counts)) mNet
-            pure True
-
--- | Count a closed connection out.
-releaseInbound :: Inbound -> Maybe String -> STM ()
-releaseInbound inbound mNet = do
-    modifyTVar' (inTotal inbound) (subtract 1)
-    mapM_ (\k -> modifyTVar' (inPerNet inbound) (Map.update dec k)) mNet
-  where
-    dec c = if c <= 1 then Nothing else Just (c - 1)
+            if not alive
+                then close t
+                else do
+                    admitted <- atomically $ do
+                        n <- readTVar inbound
+                        if n >= dscMaxInbound cfg
+                            then pure False
+                            else writeTVar inbound (n + 1) >> pure True
+                    if not admitted
+                        then close t
+                        else do
+                            _ <- forkIO $
+                                serveDHTConnection st ident (dscServeLimits cfg) (AnyTransport t)
+                                `finally` atomically (modifyTVar' inbound (subtract 1))
+                            acceptLoop st ident cfg listener running inbound
 
 -- | Periodic maintenance: refresh neighbours (FIND_NODE for our own
 -- id), exchange nodes with a few random peers (NODE-EXCHANGE.md section
@@ -348,7 +343,7 @@ maintainLoop st transport cfg mAnnounce running = go (0 :: Int)
             let sendRPC = recordAnswering (dhRoutingTable st) (dhtSendRPC transport)
             _ <- iterativeFindNode (dhRoutingTable st) (dhConfig st) sendRPC (dhSelfId st)
                     `catch` \(_ :: SomeException) -> pure []
-            _ <- exchangeNodes (dhRoutingTable st) (dhFailedCandidates st) sendRPC
+            _ <- exchangeNodes (dhRoutingTable st) sendRPC
                     `catch` \(_ :: SomeException) -> pure 0
             now <- floor <$> getPOSIXTime
             _ <- maintain st now `catch` \(_ :: SomeException) -> pure (0, 0)

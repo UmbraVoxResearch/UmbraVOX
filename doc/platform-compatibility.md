@@ -1,5 +1,7 @@
 # Platform Compatibility Audit — UmbraVOX Haskell Codebase
 
+> **Owner amendment 2026-12-18 — MVP-S01–S12 and MVP-BUILD-01:** MVP-BUILD-01 requires every normal product build to generate validated native distributions in dist/ for every owner-qualified supported target. Historical build/runtime and build/releases outputs, source-only/scaffold lanes or native research hosts do not satisfy this requirement. Linux x86-64 terminal first; preserve all future platforms. See §15; actual implementation is OPEN. No host builds or premature signing/publishing. [Binding execution plan](recovery/FINISH-PRODUCTION-MVP.md). Existing technical/historical content below is retained; it is not evidence of new implementation.
+
 **Audit scope:** `src/` and `app/` directories, all `.hs` files  
 **Audit date:** 2026-05-10  
 **Milestone:** M14.8.1-8.7

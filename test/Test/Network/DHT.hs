@@ -778,7 +778,7 @@ testTwoNodeBootstrap = do
     let nodeB = DHTNode
             { dhtNodeId    = dhSelfId stB
             , dhtPublicKey = BS.empty
-            , dhtAddress   = "198.51.100.2:7854"
+            , dhtAddress   = "loopback-B"
             , dhtLastSeen  = 1000
             , dhtRTT       = Nothing
             }
@@ -810,10 +810,10 @@ testThreeNodeLookup = do
     registerNode nodesRef stC
     let sendRPC = mkLoopbackRPC nodesRef 1000
     -- A knows B.
-    let nodeB = DHTNode (dhSelfId stB) BS.empty "198.51.100.2:7854" 1000 Nothing
+    let nodeB = DHTNode (dhSelfId stB) BS.empty "loopback-B" 1000 Nothing
     _ <- insertNode (dhRoutingTable stA) nodeB
     -- B knows C.
-    let nodeC = DHTNode (dhSelfId stC) BS.empty "198.51.100.3:7854" 1000 Nothing
+    let nodeC = DHTNode (dhSelfId stC) BS.empty "loopback-C" 1000 Nothing
     _ <- insertNode (dhRoutingTable stB) nodeC
     -- A does iterativeFindNode for C's NodeId.
     discovered <- iterativeFindNode
@@ -851,7 +851,7 @@ testStoreAndRetrieve = do
             let storeSender = dhSelfId stB
             _ <- handleMessage stA (Store storeSender key (encodeRecord record)) 1000
             -- B knows A so iterativeFindValue can reach it.
-            let nodeA = DHTNode (dhSelfId stA) BS.empty "198.51.100.1:7854" 1000 Nothing
+            let nodeA = DHTNode (dhSelfId stA) BS.empty "loopback-A" 1000 Nothing
             _ <- insertNode (dhRoutingTable stB) nodeA
             -- B does iterativeFindValue for the key.
             result <- iterativeFindValue
@@ -884,7 +884,7 @@ testStoreRejectsRawValue = do
         storeSender = dhSelfId stB
     resp <- handleMessage stA (Store storeSender key value) 1000
     r0 <- assertEq "raw-store: no response" Nothing resp
-    let nodeA = DHTNode (dhSelfId stA) BS.empty "198.51.100.1:7854" 1000 Nothing
+    let nodeA = DHTNode (dhSelfId stA) BS.empty "loopback-A" 1000 Nothing
     _ <- insertNode (dhRoutingTable stB) nodeA
     result <- iterativeFindValue
         (dhRoutingTable stB) (dhConfig stB) sendRPC key

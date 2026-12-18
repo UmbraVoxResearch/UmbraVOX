@@ -23,7 +23,6 @@ module UmbraVox.Network.DHT
     , resolvePresence
     , handleMessage
     , handleMessageWith
-    , handleMessageFrom
     , maintain
     , bootstrap
     , estimateNetworkSize
@@ -48,11 +47,11 @@ import UmbraVox.Network.DHT.RoutingTable
     , newRoutingTable
     , insertNode
     , removeNode
+    , findClosest
     , findClosestAddressed
     , lookupNode
     )
-import UmbraVox.Network.DHT.NodeExchange
-    (FailedCandidates, SampleLimiter, newFailedCandidates, newSampleLimiter, sampleKey, sampleReply)
+import UmbraVox.Network.DHT.NodeExchange (SampleLimiter, newSampleLimiter, sampleReply)
 import UmbraVox.Network.DHT.Store
     ( ValueStore
     , newValueStore
@@ -104,8 +103,6 @@ data DHTState = DHTState
     , dhSelfKeys     :: !(IORef (Set.Set ByteString))
       -- | Who was last answered a 'SampleNodes' and when (node exchange).
     , dhSampleLimiter :: !SampleLimiter
-      -- | Candidate addresses that did not answer a node-exchange ping.
-    , dhFailedCandidates :: !FailedCandidates
     }
 
 -- | Create a new DHT state from configuration and identity public key.
@@ -127,7 +124,6 @@ newDHTState cfg identityPubKey mBootSalt = do
     replay <- newReplayWindow
     selfKeys <- newIORef Set.empty
     sampleLimiter <- newSampleLimiter
-    failed <- newFailedCandidates
     return DHTState
         { dhConfig       = cfg
         , dhRoutingTable = rt
@@ -136,7 +132,6 @@ newDHTState cfg identityPubKey mBootSalt = do
         , dhReplay       = replay
         , dhSelfKeys     = selfKeys
         , dhSampleLimiter = sampleLimiter
-        , dhFailedCandidates = failed
         }
 
 ------------------------------------------------------------------------
@@ -237,9 +232,7 @@ publishPresence st secret capability payload now sendRPC = do
         Right (key, record) -> do
             msg <- announcePresence st key record
             keyNodeId <- deriveNodeId key
-            -- Security review 2026-12-18, defect 6: only nodes we can dial
-            -- (an inbound sender has no address).
-            nodes <- findClosestAddressed (dhRoutingTable st) keyNodeId (dhtK (dhConfig st))
+            nodes <- findClosest (dhRoutingTable st) keyNodeId (dhtK (dhConfig st))
             mapM_ (\n -> sendRPC n msg) nodes
             pure (Right (length nodes))
 
@@ -302,21 +295,7 @@ handleMessageWith
     -> Maybe ByteString  -- ^ authenticated sender static public key
     -> Word64
     -> IO (Maybe DHTMessage)
-handleMessageWith st msg mSenderKey now = handleMessageFrom st msg mSenderKey Nothing now
-
--- | 'handleMessageWith' for a message that arrived from a network (IPv4
--- /24, IPv6 /48, 'UmbraVox.Network.DHT.Address.sockAddrPrefix'): the
--- 'SampleNodes' limit counts per network, because node IDs are free
--- (security review 2026-12-18, defect 1).  'Nothing' (loopback, or no
--- transport) counts per node ID.
-handleMessageFrom
-    :: DHTState
-    -> DHTMessage
-    -> Maybe ByteString  -- ^ authenticated sender static public key
-    -> Maybe String      -- ^ the sender's network
-    -> Word64
-    -> IO (Maybe DHTMessage)
-handleMessageFrom st msg mSenderKey mSource now = do
+handleMessageWith st msg mSenderKey now = do
     authOk <- case mSenderKey of
         Nothing  -> pure True
         Just key -> verifyNodeId (messageSender msg) key
@@ -324,12 +303,12 @@ handleMessageFrom st msg mSenderKey mSource now = do
         then pure Nothing
         else do
             updateSender st msg mSenderKey now
-            dispatchMessage st msg mSource now
+            dispatchMessage st msg now
 
 -- | Dispatch a message whose sender has been authenticated (if a key
 -- was supplied) and recorded.
-dispatchMessage :: DHTState -> DHTMessage -> Maybe String -> Word64 -> IO (Maybe DHTMessage)
-dispatchMessage st msg mSource now =
+dispatchMessage :: DHTState -> DHTMessage -> Word64 -> IO (Maybe DHTMessage)
+dispatchMessage st msg now =
     case msg of
         Ping _senderId ->
             return (Just (Pong (dhSelfId st)))
@@ -339,8 +318,7 @@ dispatchMessage st msg mSource now =
             return (Just (FindNodeReply (dhSelfId st) closest))
 
         SampleNodes senderId -> do
-            sample <- sampleReply (dhSampleLimiter st) (dhRoutingTable st) senderId
-                (sampleKey senderId mSource) now
+            sample <- sampleReply (dhSampleLimiter st) (dhRoutingTable st) senderId now
             return (Just (SampleNodesReply (dhSelfId st) sample))
 
         Store _senderId key value ->

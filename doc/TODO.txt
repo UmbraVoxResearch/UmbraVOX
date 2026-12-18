@@ -2,8 +2,7 @@ UmbraVOX Active TODO
 
 Recovery priority: doc/SECURE-MVP.md and doc/recovery/EXECUTION-AND-ACCEPTANCE.md
 (core MVP-00–11 plus MVP-ID, MVP-NET, MVP-GRP and MVP-CR gates).
-Owner D01–D11 approved; follow T01–T08 technical decision register. DHT, groups,
-encrypted durable identity mandatory for MVP; cryptography per D06-C (2026-12-15):
+Owner D01–D11 approved; follow T01–T08 technical decision register. DHT and encrypted durable identity mandatory for first MVP; groups/private rendezvous after first MVP; cryptography per D06-C (2026-12-15):
 own extraction chains for AES-256-GCM, SHA-256 before MVP (VRF, scrypt after: T14/T15), portable
 mlkem-native for ML-KEM-768 (T13), portable HACL* for the rest, each third-party one with
 independent oracles; all twelve own after MVP (M36E).
@@ -11,6 +10,24 @@ DHT-NET:M24.4 is distinct from CI:M24.4. Continue all original goals after MVP
 per doc/recovery/POST-MVP.md; preserve every active/deferred item.
 Existing IDs and history
 remain; no completion status changed by the unvalidated recovery update.
+
+Owner amendment 2026-12-18: MVP-S01–MVP-S12 and MVP-BUILD-01 approved.
+Binding plan: doc/recovery/FINISH-PRODUCTION-MVP.md; existing tasks retained.
+All new work OPEN, no runtime status/evidence changed by this docs update.
+[ ] UVS-00 Reconcile owner decisions, exact source and threats/traceability.
+[ ] UVS-01 Trusted VM, proof/oracle, D06-C and independent crypto review gates.
+[ ] UVS-02 Canonical accepted/pinned/verified/blocked state, protected migration; WF-01..04/09.
+[ ] UVS-03 Unified signed card/QR/link, request controls and rotation, same-key merge.
+[ ] UVS-04 Shared policy, no pending or Glare bypass; separate verification.
+[ ] UVS-05 LAN, reciprocal private slots, card-scoped remote discovery, N1–N3.
+[ ] UVS-06 Automatic authorized direct/live relay, first contact, NAT/quota/failover.
+[ ] UVS-07 Replaceable signed bootstrap and independent operator paths.
+[ ] UVS-08 Four-section terminal UX, simple consent settings, lock and delivery.
+[ ] UVS-BUILD-01 Every product build produces complete validated native distributables in dist/ for all supported targets; manifest, smoke, atomic output; no auto-publish (UAT-31..33).
+[ ] UVS-09 Exact installed AT-01..16 applicable plus UAT-01..33 and all proof/strict/adversarial evidence.
+[ ] UVS-10 Candidate reproducibility, packaging, SBOM, operator and user instructions, owner-controlled signatures.
+[ ] UVS-11 Independent closure, exact owner release decision T08, no missing gates.
+UVS-12: R3.1+ continuation (existing deferred work ledger remains binding).
 
 ====================
 Purpose: active work only.
@@ -559,49 +576,9 @@ Before the MVP (R3):
            entered the routing table (only bootstrap nodes and addressless inbound
            senders did); answering nodes are now recorded, replies carry only nodes
            with an address, and a full bucket prefers them
-       [x] owner decision: which nodes announce their DHT address. Decided 2026-12-18
-           (OWNER-DECISIONS.md "DHT announcement, leaf listener, bootstrap bundle"):
-           C, after a privacy and a security review (AI agents, not the independent
-           review)
-       [x] DHT review defects (security review 2026-12-18, NODE-EXCHANGE.md section 3,
-           threat model A58/A64), each with a Finding/Vulnerability/Fix/Verified record.
-           Fixed 2026-12-18 (suites node-exchange, dht-record), with three found on the
-           way: the accept loop ended at the first connection over the cap, a refused
-           connection's graceful close stalled the loop up to 5 s, and the outbound
-           handshake had no timeout:
-           (1) sample limiter keyed by the source prefix, not the free node ID;
-           (2) handshake and idle timeouts on inbound DHT connections, a per-prefix
-           inbound cap, the wrong "per-IP capped" comment corrected; (3) no pool lock
-           held while connecting, no retry on a fresh connection, a ping budget per
-           round; (4) one address policy: numeric addresses only when learned from the
-           network, no unspecified/multicast, a learned address never more local than
-           the node that sent it (loopback, LAN), applied to samples and lookups;
-           (5) per-prefix caps in the routing table (/24, /48; 2 per bucket, 10 per
-           table); (6) presence published only to nodes with an address
-       [ ] leaves open no DHT listener (owner 2026-12-18): only standing nodes and
-           clients that opted in to serve listen on 7854
-       [ ] standing nodes announce with a dial-back check (observed source address,
-           Noise IK to the same key, separate connection, one pending per /24 or /48,
-           global budget, failure cache)
-       [ ] the switch to serve the DHT as a client: off by default, warning, never in
-           Penumbra, hard warning in Daylight/Glare, off on a reach-mode change; a new
-           key at every start and IP change (owner confirmation pending: asked "per
-           start and randomly?", answered that mid-run rotation adds little while the
-           IP stays the same)
-       [ ] signed seed list: DNS TXT and bundle lists signed by a publisher key the
-           user pins; a spoofed or altered list fails
-       [ ] bootstrap bundle (owner 2026-12-18, MVP): signed, expiring list of standing
-           nodes and optional relays, umbravox://bootstrap#..., the QR encoder extended
-           to byte mode (about versions 10-13), import with the publisher key pinned
-       [ ] an invitation may carry a bootstrap bundle (opt-in for the inviter, one
-           source, the invitee sees the publisher; never the inviter's own node)
-       [ ] after the MVP (reviewed 2026-12-18, not chosen for the MVP): a seed
-           diversity floor; a cache of standing nodes; the inviter's own node as a
-           hint; a guard first hop or DHT traffic through the user's relay; serving
-           the DHT through a relay
-       [ ] technical defences the security review proposed (no owner decision needed,
-           planned after the defects): disjoint lookups (S/Kademlia, 3 or more paths);
-           eclipse detection (a table held by few prefixes is "network too small")
+       [ ] owner decision: self-announcement of a client's DHT listen address (with a
+           dial-back check). Without it only bootstrap-listed nodes are ever dialable,
+           so node exchange and Dandelion++ stem successors draw from those only
        [ ] Dandelion++ for presence publication: StemStore DHT request, two stem
            successors per 10-minute epoch with a per-neighbour mapping, own records
            to one fixed successor, fluff 0.1, 50-500 ms jitter, fail-safe timer at

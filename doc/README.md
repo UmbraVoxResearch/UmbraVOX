@@ -1,11 +1,16 @@
 # UmbraVOX Active Documentation
 
+> **Owner amendment 2026-12-18 — MVP-S01–S12 and MVP-BUILD-01:** The first production MVP is Linux x86-64 terminal, live one-to-one text, locally generated identity, accepted/pinned contacts with separate optional independent verification, unified signed card/QR/link and explicit requests, reciprocal discovery, opt-in LAN/DHT, automatic permitted direct/relay, simple settings, replaceable signed bootstrap and no central registry. Normal product builds must generate validated distributables for every supported target in repository-root `dist/`, without automatically publishing. The later decisions supersede conflicting earlier first-MVP UX/authorization instructions; D06-C, prior technical/assurance rules, deferred scope and all original charter goals remain.  [Binding execution plan](recovery/FINISH-PRODUCTION-MVP.md). Existing technical/historical content below is retained; it is not evidence of new implementation.
+
 This `doc/` tree is the fresh active documentation set for the current
 messaging application. The owner-approved MVP and full continuation roadmap govern
 current work; older design and milestone docs preserve technical context, not
 release authorization.
 
 ## Governing recovery plan
+
+- [Finish production MVP](recovery/FINISH-PRODUCTION-MVP.md) — latest binding product/build amendment, implementation, UAT-01–33 and release gates
+- [Agent execution prompt](recovery/agent-prompt.md) — implement, test, prepare exact gated candidate
 
 - [SECURE-MVP.md](SECURE-MVP.md) — approved first production release scope and critical path
 - [Owner decisions](recovery/OWNER-DECISIONS.md) — D01–D11 and technical decision register

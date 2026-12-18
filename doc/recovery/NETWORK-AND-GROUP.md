@@ -1,5 +1,7 @@
 # Network, rendezvous and group engineering contracts
 
+> **Owner amendment 2026-12-18 — MVP-S01–S12 and MVP-BUILD-01:** The first production MVP is Linux x86-64 terminal, live one-to-one text, locally generated identity, accepted/pinned contacts with separate optional independent verification, unified signed card/QR/link and explicit requests, reciprocal discovery, opt-in LAN/DHT, automatic permitted direct/relay, simple settings, replaceable signed bootstrap and no central registry. Normal product builds must generate validated distributables for every supported target in repository-root `dist/`, without automatically publishing. The later decisions supersede conflicting earlier first-MVP UX/authorization instructions; D06-C, prior technical/assurance rules, deferred scope and all original charter goals remain.  [Binding execution plan](FINISH-PRODUCTION-MVP.md). Existing technical/historical content below is retained; it is not evidence of new implementation.
+
 > **Scope reduction S1/S2 (owner, 2026-12-15):** MVP-GRP-01/02 and the private/project rendezvous service follow after the first MVP; NAT traversal and the live relay stay in it. Both contracts below remain the target for the release that adds them (TODO M45).
 
 Owner decisions D01-C+, D02-B, D05-B, D08-A, D10-B. All implementation statuses OPEN. Use existing sources as audited starting points, not evidence. Protocol formats, algorithms, numbers and performance budgets are design outputs under T01/T03–T07; no invented normative wire bytes. Review protocol before freezing.

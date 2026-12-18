@@ -1,5 +1,7 @@
 # UmbraVOX
 
+> **Owner amendment 2026-12-18 — MVP-S01–S12 and MVP-BUILD-01:** The first production MVP is Linux x86-64 terminal, live one-to-one text, locally generated identity, accepted/pinned contacts with separate optional independent verification, unified signed card/QR/link and explicit requests, reciprocal discovery, opt-in LAN/DHT, automatic permitted direct/relay, simple settings, replaceable signed bootstrap and no central registry. Normal product builds must generate validated distributables for every supported target in repository-root `dist/`, without automatically publishing. The later decisions supersede conflicting earlier first-MVP UX/authorization instructions; D06-C, prior technical/assurance rules, deferred scope and all original charter goals remain.  [Binding execution plan](doc/recovery/FINISH-PRODUCTION-MVP.md). Existing technical/historical content below is retained; it is not evidence of new implementation.
+
 Post-quantum encrypted peer-to-peer messaging.
 
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
@@ -15,13 +17,17 @@ Post-quantum encrypted peer-to-peer messaging.
 > jurisdiction. Users are responsible for compliance with all applicable
 > laws and regulations.
 
+## Finish production MVP
+
+Start with [START-HERE.md](START-HERE.md), then use the [agent execution prompt](doc/recovery/agent-prompt.md). Product and build implementation remain open. Successful normal product builds must produce distributables in `dist/` for all supported platforms; see the [build and release contract](doc/recovery/FINISH-PRODUCTION-MVP.md#15-owner-approved-builddistribution-amendment-mvp-build-01-2026-12-18). No production release authorized.
+
 ## Development recovery
 
 The [secure MVP execution baseline](doc/SECURE-MVP.md) governs the current
 recovery branch. It does not replace the final charter or establish readiness.
 Research preview only; do not deploy for sensitive use.
 The owner-approved production MVP requires decentralized DHT and optional private
-rendezvous, persistent verified identities/contacts, direct and group live text
+rendezvous, persistent local identities and accepted/pinned contacts with optional independent verification, direct and group live text
 (owner scope reduction 2026-12-15: the first MVP is one-to-one live text without the
 private rendezvous service; groups and rendezvous follow after it),
 and verified cryptography under owner decision D06-C: our own extracted code for

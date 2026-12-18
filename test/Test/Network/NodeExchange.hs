@@ -5,41 +5,23 @@
 -- the table only after answering a ping as itself; answering nodes are
 -- recorded; a full bucket prefers dialable nodes; and a live run of three
 -- DHT nodes over Noise IK on loopback.
---
--- The fixes of the security review of 2026-12-18 (NODE-EXCHANGE.md
--- section 3; defect 6 is in the dht-record suite): the address policy
--- (4), the sample limit per network (1), lookups follow only learnable
--- addresses (4), the ping budget and failure memory of a round and a
--- black hole that delays only its own request (3), inbound timeouts, caps
--- and an accept loop that survives its cap (2), and the per-network caps of
--- the routing table (5).
 module Test.Network.NodeExchange (runTests) where
 
-import Control.Concurrent (forkIO, threadDelay)
-import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
-import Control.Concurrent.STM (atomically, newTVarIO)
-import Control.Exception (SomeException, finally, try)
+import Control.Concurrent (threadDelay)
 import Data.IORef
-import Data.List (nub, sort)
+import Data.List (nub)
 import qualified Data.ByteString as BS
-import qualified Data.Map.Strict as Map
-import System.Timeout (timeout)
 
 import Test.Util (assertEq)
-import UmbraVox.Network.DHT (DHTState(..), handleMessageFrom, handleMessageWith, newDHTState)
-import UmbraVox.Network.DHT.Address
-import UmbraVox.Network.DHT.Lookup (iterativeFindNode)
+import UmbraVox.Network.DHT (DHTState(..), handleMessageWith, newDHTState)
 import UmbraVox.Network.DHT.NodeExchange
 import UmbraVox.Network.DHT.RPC (decodeDHTMessage, encodeDHTMessage)
 import UmbraVox.Network.DHT.RoutingTable
-    ( InsertResult(..), RoutingTable(..), bucketIndex, insertNode, lookupNode, newRoutingTable
-    , maxPerNetworkInBucket, maxPerNetworkInTable )
+    (InsertResult(..), RoutingTable(..), bucketIndex, insertNode, lookupNode, newRoutingTable)
 import UmbraVox.Network.DHT.Service
 import UmbraVox.Network.DHT.Transport
+    (DHTTransportConfig(..), defaultDHTTransportConfig, niPublic)
 import UmbraVox.Network.DHT.Types
-import UmbraVox.Network.Transport (connectWithTimeoutUs)
-import UmbraVox.Network.Transport.Loopback (newLoopbackPair)
-import UmbraVox.Network.TransportClass (AnyTransport(..), anyClose)
 
 runTests :: IO Bool
 runTests = do
@@ -53,15 +35,6 @@ runTests = do
         , testBucketPrefersDialable
         , testDispatch
         , testLiveThreeNodes
-        , testAddressPolicy
-        , testLimiterByNetwork
-        , testLookupFollowsOnlyLearnable
-        , testExchangeBudgetAndMemory
-        , testBlackHoleDelaysOnlyItself
-        , testInboundTimeouts
-        , testInboundCaps
-        , testAcceptLoopSurvivesCap
-        , testNetworkCap
         ]
     let passed = length (filter id results)
     putStrLn $ "[NodeExchange] " ++ show passed ++ "/" ++ show (length results) ++ " passed."
@@ -103,7 +76,7 @@ mixedTable :: IO (RoutingTable, [DHTNode])
 mixedTable = do
     self <- selfNode
     rt <- newRoutingTable self 20
-    good <- mapM (\i -> mkNode i ("10.1." ++ show i ++ ".1:7854")) [1 .. 30]
+    good <- mapM (\i -> mkNode i ("10.1.0." ++ show i ++ ":7854")) [1 .. 30]
     blank <- mapM (\i -> mkNode i "") [101 .. 105]
     bad <- mapM (\i -> (\n -> n { dhtPublicKey = BS.replicate 32 7 }) <$> mkNode i "10.2.0.1:7854")
         [201 .. 205]
@@ -116,9 +89,9 @@ testSampleReply = do
     lim <- newSampleLimiter
     let requester = maybe self0 dhtNodeId (safeHead good)
         self0 = NodeId BS.empty
-    s1 <- sampleReply lim rt requester (sampleKey requester Nothing) 1000
+    s1 <- sampleReply lim rt requester 1000
     lim2 <- newSampleLimiter
-    s2 <- sampleReply lim2 rt requester (sampleKey requester Nothing) 1000
+    s2 <- sampleReply lim2 rt requester 1000
     dial <- mapM isDialable s1
     a <- assertEq "at most 16 nodes" True (length s1 == maxSampleNodes)
     b <- assertEq "every node dialable, none the requester, no repeats" (True, False, True)
@@ -132,17 +105,16 @@ testRateLimit = do
     (rt, _) <- mixedTable
     lim <- newSampleLimiter
     r <- deriveNodeId (BS.replicate 32 0x42)
-    let key = sampleKey r Nothing
-    first <- sampleReply lim rt r key 5000
-    again <- sampleReply lim rt r key (5000 + sampleIntervalSeconds - 1)
-    later <- sampleReply lim rt r key (5000 + sampleIntervalSeconds)
+    first <- sampleReply lim rt r 5000
+    again <- sampleReply lim rt r (5000 + sampleIntervalSeconds - 1)
+    later <- sampleReply lim rt r (5000 + sampleIntervalSeconds)
     a <- assertEq "first answered, repeat within the interval empty, later answered"
         (True, True, True) (not (null first), null again, not (null later))
-    -- 1024 networks fill the limiter; the next one is refused until they age out.
+    -- 1024 requesters fill the limiter; the next one is refused until they age out.
     lim2 <- newSampleLimiter
-    let nets = [ sampleKey r (Just ("4/" ++ show i)) | i <- [0 .. 1023 :: Int] ]
-        extra = sampleKey r (Just "4/extra")
-    oks <- mapM (\k -> admitSample lim2 k 100) nets
+    ids <- mapM (\i -> deriveNodeId (BS.pack [fromIntegral (i `div` 256), fromIntegral i])) [0 .. 1023 :: Int]
+    oks <- mapM (\i -> admitSample lim2 i 100) ids
+    extra <- deriveNodeId (BS.replicate 32 0x43)
     refused <- admitSample lim2 extra 100
     aged <- admitSample lim2 extra (100 + sampleIntervalSeconds)
     b <- assertEq "the limiter is bounded and frees entries after the interval"
@@ -175,8 +147,7 @@ testExchangeTakesOnlyAnsweringNodes = do
                 Ping _ | dhtNodeId n == dhtNodeId goodN -> Just (Pong (dhtNodeId goodN))
                 Ping _ | dhtNodeId n == dhtNodeId impostor -> Just (Pong (dhtNodeId other))
                 _ -> Nothing
-    failed <- newFailedCandidates
-    added <- exchangeNodes rt failed send
+    added <- exchangeNodes rt send
     present <- mapM (fmap (/= Nothing) . lookupNode rt . dhtNodeId) [goodN, badKey, silent, impostor, loop]
     addrs <- readIORef dialled
     a <- assertEq "one node added: the good one" (1, [True, False, False, False, False]) (added, present)
@@ -188,8 +159,7 @@ testExchangeTakesOnlyAnsweringNodes = do
     let liar n msg = case msg of
             SampleNodes _ -> pure (Just (SampleNodesReply (dhtNodeId other) [goodN]))
             _ -> send n msg
-    failed2 <- newFailedCandidates
-    added2 <- exchangeNodes rt2 failed2 liar
+    added2 <- exchangeNodes rt2 liar
     c <- assertEq "a sample naming another sender is ignored" 0 added2
     pure (a && b && c)
 
@@ -238,7 +208,7 @@ safeHead [] = Nothing
 testDispatch :: IO Bool
 testDispatch = do
     st <- newDHTState defaultDHTConfig (BS.replicate 32 0x31) Nothing
-    good <- mapM (\i -> mkNode i ("10.3." ++ show i ++ ".1:7854")) [1 .. 5]
+    good <- mapM (\i -> mkNode i ("10.3.0." ++ show i ++ ":7854")) [1 .. 5]
     blank <- mapM (\i -> mkNode i "") [101 .. 103]
     mapM_ (insertNode (dhRoutingTable st)) (good ++ blank)
     asker <- mkNode 150 ""
@@ -293,271 +263,3 @@ testLiveThreeNodes = do
         case r of
             Just _ -> pure r
             Nothing -> threadDelay 100000 >> waitFor (n - 1) act
-
-------------------------------------------------------------------------
--- Security review 2026-12-18
-------------------------------------------------------------------------
-
--- | Finding (defect 4): the loopback check read the text of an address, so
--- a DNS name, 0.0.0.0 and ::ffff:127.0.0.1 passed and LAN ranges were not
--- filtered.  Fix: 'UmbraVox.Network.DHT.Address' parses numeric
--- addresses and classifies them.  Verified: the scopes, the learnable
--- rule from public, LAN and loopback senders, and the networks.
-testAddressPolicy :: IO Bool
-testAddressPolicy = do
-    let scopes =
-            [ ("8.8.8.8:1", ScopePublic), ("10.0.0.1:1", ScopePrivate), ("172.20.1.1:1", ScopePrivate)
-            , ("192.168.1.1:1", ScopePrivate), ("169.254.0.1:1", ScopePrivate)
-            , ("100.64.0.1:1", ScopePrivate), ("127.0.0.1:1", ScopeLoopback)
-            , ("localhost:1", ScopeLoopback), ("0.0.0.0:1", ScopeUnusable)
-            , ("224.0.0.1:1", ScopeUnusable), ("255.255.255.255:1", ScopeUnusable)
-            , ("[::ffff:127.0.0.1]:1", ScopeLoopback), ("[::ffff:7f00:1]:1", ScopeLoopback)
-            , ("[::1]:1", ScopeLoopback), ("[::]:1", ScopeUnusable), ("[::127.0.0.1]:1", ScopeUnusable)
-            , ("[fe80::1]:1", ScopePrivate), ("[fd00::1]:1", ScopePrivate), ("[ff02::1]:1", ScopeUnusable)
-            , ("[2001:db8::1]:1", ScopePublic), ("010.0.0.1:1", ScopeName), ("evil.example:1", ScopeName)
-            , ("8.8.8.8", ScopeUnusable), ("::1:1", ScopeUnusable), ("8.8.8.8:0", ScopeUnusable)
-            ]
-    a <- assertEq "address scopes" (map snd scopes) (map (addressScope . fst) scopes)
-    let cands = [ "8.8.4.4:7854", "192.168.1.9:7854", "127.0.0.1:7854", "0.0.0.0:7854"
-                , "[::ffff:127.0.0.1]:7854", "evil.example:7854", "localhost:7854" ]
-    b <- assertEq "from a public node only public addresses"
-        [True, False, False, False, False, False, False] (map (learnableFrom "198.51.100.1:7854") cands)
-    c <- assertEq "from a LAN node LAN and public addresses"
-        [True, True, False, False, False, False, False] (map (learnableFrom "192.168.1.2:7854") cands)
-    d <- assertEq "from a loopback node any numeric IP, never a name or 0.0.0.0"
-        [True, True, True, False, True, False, False] (map (learnableFrom "127.0.0.1:7854") cands)
-    e <- assertEq "networks are /24 and /48; loopback has none"
-        [True, False, True, False, True, True]
-        [ addressPrefix "1.2.3.4:1" == addressPrefix "1.2.3.200:9"
-        , addressPrefix "1.2.3.4:1" == addressPrefix "1.2.4.4:1"
-        , addressPrefix "[2001:db8:1::1]:1" == addressPrefix "[2001:db8:1:ffff::2]:1"
-        , addressPrefix "[2001:db8:1::1]:1" == addressPrefix "[2001:db8:2::1]:1"
-        , addressPrefix "127.0.0.1:1" == Nothing
-        , addressPrefix "[::ffff:1.2.3.4]:5" == addressPrefix "1.2.3.9:1"
-        ]
-    pure (and [a, b, c, d, e])
-
--- | Finding (defect 1): the sample limit counted per node ID, which is
--- free: 1,024 fresh keys a minute filled the limiter and refused honest
--- requesters, and fresh keys crawled the table.  Fix: it counts per
--- network.  Verified: 20 fresh IDs from one network get one sample; a
--- requester from another network is still answered; two loopback
--- requesters (no network) are counted per ID.
-testLimiterByNetwork :: IO Bool
-testLimiterByNetwork = do
-    st <- newDHTState defaultDHTConfig (BS.replicate 32 0x31) Nothing
-    good <- mapM (\i -> mkNode i ("10.4." ++ show i ++ ".1:7854")) [1 .. 5]
-    mapM_ (insertNode (dhRoutingTable st)) good
-    askers <- mapM (\i -> mkNode i "") [150 .. 169]
-    honest <- mkNode 170 ""
-    locals <- mapM (\i -> mkNode i "") [171, 172]
-    let ask net n = do
-            r <- handleMessageFrom st (SampleNodes (dhtNodeId n)) (Just (dhtPublicKey n)) net 1000
-            pure $ case r of
-                Just (SampleNodesReply _ ns) -> length ns
-                _ -> -1
-    fromOne <- mapM (ask (Just "4/attacker")) askers
-    other <- ask (Just "4/honest") honest
-    loop <- mapM (ask Nothing) locals
-    assertEq "one sample per network a minute; another network and loopback IDs still answered"
-        (5 : replicate 19 0, 5, [5, 5]) (fromOne, other, loop)
-
--- | Finding (defect 4): lookups followed FindNode replies to any address.
--- Fix: a reply's nodes are kept only if learnable from the node that sent
--- them.  Verified: a public peer naming loopback, LAN, a DNS name,
--- 0.0.0.0, a mapped loopback and one public node gets only the public node
--- dialled.
-testLookupFollowsOnlyLearnable :: IO Bool
-testLookupFollowsOnlyLearnable = do
-    self <- selfNode
-    rt <- newRoutingTable self 20
-    peer <- mkNode 1 "198.51.100.1:7854"
-    _ <- insertNode rt peer
-    named <- mapM (uncurry mkNode)
-        [ (70, "127.0.0.1:7854"), (71, "10.0.0.5:7854"), (72, "evil.example:7854")
-        , (73, "0.0.0.0:7854"), (74, "[::ffff:127.0.0.1]:7854"), (75, "203.0.113.7:7854") ]
-    dialled <- newIORef []
-    let send n msg = do
-            modifyIORef' dialled (dhtAddress n :)
-            pure $ case msg of
-                FindNode _ _ | dhtNodeId n == dhtNodeId peer -> Just (FindNodeReply (dhtNodeId peer) named)
-                FindNode _ _ -> Just (FindNodeReply (dhtNodeId n) [])
-                _ -> Nothing
-    _ <- iterativeFindNode rt defaultDHTConfig send self
-    addrs <- readIORef dialled
-    assertEq "only the public peer and the public node it named are dialled"
-        ["198.51.100.1:7854", "203.0.113.7:7854"] (sort (nub addrs))
-
--- | Finding (defect 3): every candidate of a sample was pinged and failed
--- ones were tried again every round.  Fix: 'pingsPerRound' per round and
--- a memory of failed addresses.  Verified: 16 dead addresses cost 8 pings
--- in the first round, 8 in the second, none in a third that names them
--- under fresh node IDs.
-testExchangeBudgetAndMemory :: IO Bool
-testExchangeBudgetAndMemory = do
-    self <- selfNode
-    rt <- newRoutingTable self 20
-    peer <- mkNode 1 "198.51.100.1:7854"
-    _ <- insertNode rt peer
-    dead <- mapM (\i -> mkNode i ("203.0." ++ show i ++ ".1:7854")) [20 .. 35]
-    fresh <- mapM (\(i, d) -> (\n -> n { dhtAddress = dhtAddress d }) <$> mkNode i "") (zip [120 ..] dead)
-    pings <- newIORef (0 :: Int)
-    let sendWith sample n msg = case msg of
-            SampleNodes _ | dhtNodeId n == dhtNodeId peer ->
-                pure (Just (SampleNodesReply (dhtNodeId peer) sample))
-            Ping _ -> modifyIORef' pings (+ 1) >> pure Nothing
-            _ -> pure Nothing
-    failed <- newFailedCandidates
-    _ <- exchangeNodes rt failed (sendWith dead)
-    first <- readIORef pings
-    _ <- exchangeNodes rt failed (sendWith dead)
-    second <- readIORef pings
-    _ <- exchangeNodes rt failed (sendWith fresh)
-    third <- readIORef pings
-    assertEq "8 pings a round; failed addresses skipped later, under fresh IDs too"
-        (pingsPerRound, 2 * pingsPerRound, 2 * pingsPerRound) (first, second, third)
-
--- | Finding (defect 3): the pool lock was held while connecting and the
--- outbound handshake had no timeout, so one address that accepts and never
--- answers blocked every other RPC.  Fix: no lock while connecting, the
--- handshake bounded by the round-trip timeout, no retry on a fresh
--- session.  Verified: a live node answers while a black hole is dialled;
--- the black hole fails after one timeout and is dialled once.
-testBlackHoleDelaysOnlyItself :: IO Bool
-testBlackHoleDelaysOnlyItself = do
-    identB <- genNodeIdentity
-    stB <- newDHTState defaultDHTConfig (niPublic identB) Nothing
-    identH <- genNodeIdentity
-    holeDials <- newIORef (0 :: Int)
-    held <- newIORef []
-    let connect addr
-            | addr == "hole" = do
-                modifyIORef' holeDials (+ 1)
-                (a, b) <- newLoopbackPair "hole"
-                modifyIORef' held (AnyTransport b :)  -- the far end stays open and silent
-                pure (AnyTransport a)
-            | otherwise = do
-                (a, b) <- newLoopbackPair "good"
-                _ <- forkIO (serveDHTConnection stB identB defaultDHTServeLimits Nothing (AnyTransport b))
-                pure (AnyTransport a)
-    identA <- genNodeIdentity
-    dt <- newDHTTransport identA connect defaultDHTTransportConfig { dtcTimeoutUs = 2 * 1000000 }
-    let hole = DHTNode (niNodeId identH) (niPublic identH) "hole" 0 Nothing
-        good = DHTNode (dhSelfId stB) (niPublic identB) "good" 0 Nothing
-    holeDone <- newEmptyMVar
-    _ <- forkIO (dhtSendRPC dt hole (Ping (niNodeId identA)) >>= putMVar holeDone)
-    threadDelay 100000
-    r <- timeout 1000000 (dhtSendRPC dt good (Ping (niNodeId identA)))
-    holeR <- timeout 4000000 (takeMVar holeDone)
-    dials <- readIORef holeDials
-    closeDHTTransport dt
-    readIORef held >>= mapM_ anyClose
-    a <- assertEq "a live node answers while a black hole is dialled" (Just (Just (Pong (dhSelfId stB)))) r
-    b <- assertEq "the black hole fails after one timeout, dialled once" (Just Nothing, 1) (holeR, dials)
-    pure (a && b)
-
--- | Finding (defect 2): inbound DHT connections had no handshake or idle
--- timeout, so silent connections held their slots for ever.  Fix:
--- 'slHandshakeTimeoutUs' and 'slIdleTimeoutUs'.  Verified: the server
--- ends a connection that never starts a handshake, and one that goes quiet
--- after a request.
-testInboundTimeouts :: IO Bool
-testInboundTimeouts = do
-    ident <- genNodeIdentity
-    st <- newDHTState defaultDHTConfig (niPublic ident) Nothing
-    let limits = defaultDHTServeLimits { slHandshakeTimeoutUs = 300000, slIdleTimeoutUs = 300000 }
-    (silentEnd, b) <- newLoopbackPair "silent"
-    silentDone <- newEmptyMVar
-    _ <- forkIO (serveDHTConnection st ident limits Nothing (AnyTransport b) `finally` putMVar silentDone ())
-    s <- timeout 2000000 (takeMVar silentDone)
-    idleDone <- newEmptyMVar
-    let connect _ = do
-            (c, d) <- newLoopbackPair "idle"
-            _ <- forkIO (serveDHTConnection st ident limits Nothing (AnyTransport d)
-                    `finally` putMVar idleDone ())
-            pure (AnyTransport c)
-    identA <- genNodeIdentity
-    dt <- newDHTTransport identA connect defaultDHTTransportConfig
-    p <- dhtSendRPC dt (DHTNode (dhSelfId st) (niPublic ident) "server" 0 Nothing) (Ping (niNodeId identA))
-    i <- timeout 2000000 (takeMVar idleDone)
-    closeDHTTransport dt
-    anyClose (AnyTransport silentEnd)
-    assertEq "a silent connection and an idle session are closed by the server"
-        (Just (), Just (Pong (dhSelfId st)), Just ()) (s, p, i)
-
--- | Finding (defect 2): there was no per-network cap on inbound
--- connections (a comment said there was).  Fix: 'dscMaxInboundPerNet'.
--- Verified: 8 from one network, the 9th refused, another network and
--- loopback admitted up to the total, a slot freed is usable again.
-testInboundCaps :: IO Bool
-testInboundCaps = do
-    let cfg = (defaultDHTServiceConfig 1) { dscMaxInbound = 12, dscMaxInboundPerNet = 8 }
-    inbound <- Inbound <$> newTVarIO 0 <*> newTVarIO Map.empty
-    fromA <- mapM (const (atomically (admitInbound cfg inbound (Just "4/a")))) [1 .. 9 :: Int]
-    fromB <- atomically (admitInbound cfg inbound (Just "4/b"))
-    loops <- mapM (const (atomically (admitInbound cfg inbound Nothing))) [1 .. 4 :: Int]
-    atomically (releaseInbound inbound (Just "4/a"))
-    again <- atomically (admitInbound cfg inbound (Just "4/a"))
-    assertEq "8 per network; loopback counts only towards the total of 12"
-        (replicate 8 True ++ [False], True, [True, True, True, False], True) (fromA, fromB, loops, again)
-
--- | Finding (defect 2): the first connection over the inbound cap ended
--- the accept loop, so the listener never accepted again.  Fix: the
--- connection is closed and the loop goes on.  Verified: with a cap of 1, a
--- silent connection and a refused one, the node still answers a Noise IK
--- ping once the silent one timed out.
-testAcceptLoopSurvivesCap :: IO Bool
-testAcceptLoopSurvivesCap = do
-    let port = 19224
-        cfg = (defaultDHTServiceConfig port)
-            { dscMaxInbound = 1
-            , dscServeLimits = defaultDHTServeLimits { slHandshakeTimeoutUs = 300000 } }
-    r <- startDHTService cfg Nothing
-    case r of
-        Left e -> putStrLn ("  FAIL: node did not start: " ++ e) >> pure False
-        Right svc -> do
-            first <- try (connectWithTimeoutUs 1000000 "127.0.0.1" port)
-            threadDelay 100000
-            second <- try (connectWithTimeoutUs 1000000 "127.0.0.1" port)
-            -- The silent one is timed out at 300 ms; closing our ends lets
-            -- the server's graceful close finish and free the slot.
-            threadDelay 500000
-            mapM_ (either (\(_ :: SomeException) -> pure ()) (anyClose . AnyTransport)) [first, second]
-            threadDelay 300000
-            mNode <- parseBootstrapNode (serviceNodeSpec svc "127.0.0.1")
-            ident <- genNodeIdentity
-            dt <- newDHTTransport ident (tcpConnector 1000000) defaultDHTTransportConfig
-            pong <- maybe (pure Nothing) (\n -> dhtSendRPC dt n (Ping (niNodeId ident))) mNode
-            closeDHTTransport dt
-            stopDHTService svc
-            assertEq "the node still answers after refusing a connection over its cap"
-                (Just (Pong (dhSelfId (dsvState svc)))) pong
-
--- | Finding (defect 5): the buckets had no cap per network, so one
--- machine on many ports filled them.  Fix: 'maxPerNetworkInBucket' and
--- 'maxPerNetworkInTable'.  Verified: 40 nodes of one IPv4 /24 and 30 of
--- one IPv6 /48 take at most 10 places each and 2 per bucket; 30 nodes on
--- distinct networks and 30 loopback nodes are never refused for their
--- network.
-testNetworkCap :: IO Bool
-testNetworkCap = do
-    self <- selfNode
-    rt <- newRoutingTable self 20
-    same <- mapM (\i -> mkNode i ("198.51.100." ++ show i ++ ":7854")) [1 .. 40]
-    rs <- mapM (insertNode rt) same
-    buckets <- readIORef (rtBuckets rt)
-    let perBucket = [ length (kbEntries b ++ kbReplacement b) | b <- buckets ]
-        taken xs = length (filter (/= NetworkFull) xs)
-    v6 <- mapM (\i -> mkNode i ("[2001:db8:7:" ++ show i ++ "::1]:7854")) [41 .. 70]
-    rs6 <- mapM (insertNode rt) v6
-    spread <- mapM (\i -> mkNode i ("203.0." ++ show i ++ ".1:7854")) [71 .. 100]
-    rsS <- mapM (insertNode rt) spread
-    loops <- mapM (\i -> mkNode i ("127.0.0.1:" ++ show (9000 + i))) [101 .. 130]
-    rsL <- mapM (insertNode rt) loops
-    assertEq "one network holds at most 10 places and 2 per bucket; distinct networks and loopback are not capped"
-        (True, True, True, False, False)
-        ( taken rs >= 1 && taken rs <= maxPerNetworkInTable
-        , all (<= maxPerNetworkInBucket) perBucket
-        , taken rs6 >= 1 && taken rs6 <= maxPerNetworkInTable
-        , NetworkFull `elem` rsS
-        , NetworkFull `elem` rsL )

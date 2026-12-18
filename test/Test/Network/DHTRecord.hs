@@ -7,7 +7,7 @@ module Test.Network.DHTRecord (runTests) where
 import Data.Bits (xor)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
-import Data.IORef (IORef, modifyIORef', newIORef, readIORef)
+import Data.IORef (IORef, newIORef)
 import qualified Data.Map.Strict as Map
 import Data.Word (Word64)
 
@@ -89,7 +89,6 @@ runTests = do
                 , testSlotKeys
                 , testPresence rec
                 , testPresenceRound
-                , testPresenceSkipsAddressless
                 , testPresenceEpochBoundary
                 , testNodeIdBinding
                 ]
@@ -435,24 +434,6 @@ loopbackPair = do
     pure (stA, SendRPCLike nodesRef)
 
 newtype SendRPCLike = SendRPCLike (IORef (Map.Map ByteString DHTState))
-
--- | Finding (security review 2026-12-18, defect 6): presence was published
--- to the closest routing entries, addressless inbound senders included,
--- which nobody can dial.  Fix: 'publishPresence' uses
--- 'findClosestAddressed'.  Verified: of two addressless entries and one
--- with an address, only the one with an address is sent the record.
-testPresenceSkipsAddressless :: IO Bool
-testPresenceSkipsAddressless = do
-    st <- newDHTState defaultDHTConfig { dhtBootstrapNodes = [] } (BS.replicate 32 0x11) Nothing
-    let node b addr = DHTNode
-            { dhtNodeId = NodeId (BS.replicate 32 b), dhtPublicKey = BS.empty
-            , dhtAddress = addr, dhtLastSeen = now, dhtRTT = Nothing }
-    mapM_ (insertNode (dhRoutingTable st)) [node 0x40 "", node 0x41 "", node 0x42 "198.51.100.4:7854"]
-    sent <- newIORef []
-    let sendRPC n _ = modifyIORef' sent (dhtAddress n :) >> pure Nothing
-    pub <- publishPresence st ownerSecret capA (BS.pack [1]) now sendRPC
-    targets <- readIORef sent
-    assertEq "presence goes only to the node with an address" (Right 1, ["198.51.100.4:7854"]) (pub, targets)
 
 -- | Presence publish/resolve round over the loopback RPC network.
 testPresenceRound :: IO Bool

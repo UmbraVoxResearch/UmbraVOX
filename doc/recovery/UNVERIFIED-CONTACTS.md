@@ -1,5 +1,7 @@
 # Unverified contacts, requests and typed addresses (AT-06)
 
+> **Owner amendment 2026-12-18 — MVP-S01–S12 and MVP-BUILD-01:** Historical v1 card/stops and W1–W9 are implementation context. MVP-S03–S06/S08 supersede inconsistent behavior: one card, explicit acceptance, accepted/pinned chat, separate verification, reciprocal private capabilities, no Glare auto-accept. All knock/transcript and review requirements retained. Use the new plan; do not implement a legacy exception as the first MVP. [Binding execution plan](FINISH-PRODUCTION-MVP.md). Existing technical/historical content below is retained; it is not evidence of new implementation.
+
 Superseded in part, 2026-12-18: the version 3 handshake's knock means a
 stranger cannot reach a knock-protected user, so W2-W5 below are replaced by
 `CONTACT-CARD.md` (contact cards, requests in Twilight and Daylight, the

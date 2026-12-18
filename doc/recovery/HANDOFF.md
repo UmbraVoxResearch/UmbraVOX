@@ -1,5 +1,7 @@
 # Handoff — current state and how to continue (living document)
 
+> **Owner amendment 2026-12-18 — MVP-S01–S12 and MVP-BUILD-01:** The first production MVP is Linux x86-64 terminal, live one-to-one text, locally generated identity, accepted/pinned contacts with separate optional independent verification, unified signed card/QR/link and explicit requests, reciprocal discovery, opt-in LAN/DHT, automatic permitted direct/relay, simple settings, replaceable signed bootstrap and no central registry. Normal product builds must generate validated distributables for every supported target in repository-root `dist/`, without automatically publishing. The later decisions supersede conflicting earlier first-MVP UX/authorization instructions; D06-C, prior technical/assurance rules, deferred scope and all original charter goals remain.  [Binding execution plan](FINISH-PRODUCTION-MVP.md). Existing technical/historical content below is retained; it is not evidence of new implementation.
+
 **Keep this file current.** Any agent that changes the state of the work
 (a commit, a decision, a job started or finished, a finding) updates the
 "State" and "Next" sections in the same commit. Another agent must be
@@ -49,7 +51,10 @@ NODE-EXCHANGE.md section 3, with the routing-table finding fixed).
 - Nothing is written outside the project directory (scratch in
   `build/test-tmp/` or an excluded scratch directory).
 
-## 2. State (2026-12-15, evening)
+## 2. State (existing baseline, with 2026-12-18 amendment)
+
+**Latest owner direction:** MVP-S01–S12 and MVP-BUILD-01 approved; documentation-only handoff update. No code/tests/proofs/packages deployed. New work UVS-00–11, UVS-BUILD-01 and UAT-01–33 OPEN. Static WF-01..10 documented in FINISH-PRODUCTION-MVP.md. Preserve all previous results as historical candidate evidence; current required gates must re-run on exact candidate. Previous state follows.
+
 
 Done today (see `MVP-IMPLEMENTATION-STATUS.md` for evidence):
 
@@ -217,6 +222,9 @@ In progress:
   name and checkout path); `pgrep -f <pattern>` matches the calling shell.
 
 ## 3. Next, in order
+
+**New execution precedence:** 1) reconcile approved decision and source baseline; establish actual trusted VM and prior unresolved evidence. 2) Start UVS-01 crypto/runner and UVS-BUILD-01 independently; implement shared contact state, requests, authorization, discovery/routing and bootstrap in UVS-02..08 with reviewed T01/T03/T04 gates. 3) Add UAT-01..33, execute complete installed AT/UAT and proof tests on exact dist/ artifacts, finish UVS-09..11. 4) Obtain real independent review and exact owner approval; retain R3.1+ roadmap. Do not repeat planning. Previous next-action list below remains applicable where not superseded; resolve open proof/testnet/oracle/release issues rather than discarding them.
+
 
 0. **SHA512 stall, next diagnostic:** the whole module with
    `--log_queries`; at the stall, see which process spins (fstar.exe or
@@ -498,33 +506,16 @@ In progress:
    dht-transport, dht-service, dht-adversarial, dandelion, presence-sync;
    full ./uv test passed (13/13 shards, 4259 PASS, 0 FAIL, 0 warnings);
    secure-mvp-strict passed (744 PASS, 0 FAIL); complexity passed (416
-   files); lint, format, license passed.
-   DHT announcement decided 2026-12-18 (OWNER-DECISIONS.md "DHT
-   announcement, leaf listener, bootstrap bundle", after an AI privacy and
-   security review): C (standing nodes announce with a dial-back check,
-   clients are leaves with no DHT listener, a client switch to serve), a
-   signed seed list, the bootstrap bundle (URL and QR) in the MVP, a bundle
-   in invitations, plain Dandelion++. Pending owner confirmation: the
-   serving client's key (per start and per IP change). The six defects the
-   security review found are fixed (NODE-EXCHANGE.md section 3; threat
-   model A58, A64; three more found on the way: the accept loop ended at
-   its cap, a refused connection's graceful close stalled it, the
-   outbound handshake had no timeout): node-exchange 17/17 three times
-   with dht 39/39, dht-record, dht-transport, dht-service, dht-adversarial,
-   dht-dns-bootstrap, dandelion, presence-sync; build 0 warnings; full
-   ./uv test passed (13/13 shards, 4275 PASS, 0 test failures); secure-mvp-strict
-   passed (759 PASS, 0 FAIL); complexity passed (417 files); lint, format,
-   license passed. Not run: ./uv verify (no F* change), the rest of ./uv
-   check, the testnet scenarios.
+   files); lint, format, license passed. Open owner decision: self-announcement of a client's
+   DHT address (TODO; without it only bootstrap-listed nodes are dialable).
    Finding: the complexity gate never counts guards (TODO; owner decision
-   needed). Paused 2026-12-18 at the owner's request after this commit.
-   Next, in order: leaves open no DHT listener; standing-node announcement
-   with dial-back; the serve switch; signed seed list; bootstrap bundle
-   (URL, QR byte mode); bundle in invitations; relay announcement (N1);
-   Dandelion++ with N2/N3; the live-relay finding (TODO list E: ss -tan at
-   a failure, SO_REUSEADDR off the connecting socket); a Glare session's
-   peer offered as a contact or blocked; L1 LAN switch; release on the
-   strict profile, retire the chaste-only build.
+   needed). Next, in order: the live-relay finding (TODO list E has the
+   reason seen 2026-12-18 and the next diagnostics: ss -tan at a failure,
+   SO_REUSEADDR off the connecting socket); a Glare session's peer offered
+   as a contact or blocked; (6) the self-announcement decision, relay
+   announcement (N1); (7) Dandelion++ with N2/N3; (8) L1 LAN
+   switch; (10) release on the strict profile, retire the chaste-only
+   build.
 
 Owner only (list them, never do them):
 

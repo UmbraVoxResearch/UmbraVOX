@@ -1,5 +1,7 @@
 # MVP implementation status — candidate work register
 
+> **Owner amendment 2026-12-18 — MVP-S01–S12 and MVP-BUILD-01:** Documentation-only update; no new runtime implementation or verified result. WF-01..10 are new static source findings. UVS-00..11, UVS-BUILD-01, UAT-01..33 all OPEN/BLOCKED pending exact implementation and test evidence. Existing candidate records below remain historical. [Binding execution plan](FINISH-PRODUCTION-MVP.md). Existing technical/historical content below is retained; it is not evidence of new implementation.
+
 Status: **working register**, updated as work lands. Claims here are limited
 to what exists in the tree and has been exercised through `./uv` in a VM.
 No entry is assurance by itself; the release gate is

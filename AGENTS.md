@@ -1,5 +1,9 @@
 # Agent Development Guide
 
+## Binding 2026-12-18 production completion amendment
+
+The first production MVP is Linux x86-64 terminal, live one-to-one text, locally generated identity, accepted/pinned contacts with separate optional independent verification, unified signed card/QR/link and explicit requests, reciprocal discovery, opt-in LAN/DHT, automatic permitted direct/relay, simple settings, replaceable signed bootstrap and no central registry. Normal product builds must generate validated distributables for every supported target in repository-root `dist/`, without automatically publishing. The later decisions supersede conflicting earlier first-MVP UX/authorization instructions; D06-C, prior technical/assurance rules, deferred scope and all original charter goals remain. Read [START-HERE.md](START-HERE.md), [agent completion prompt](doc/recovery/agent-prompt.md), and [FINISH-PRODUCTION-MVP.md](doc/recovery/FINISH-PRODUCTION-MVP.md). All UVS and applicable AT/UAT gates are required. Normal `./uv build` output contract is `dist/` for all supported targets, with packages constructed in approved VMs; development packages are not authorized releases. The implementation is OPEN. Do not bypass the existing instructions below.
+
 Instructions for AI agents working on UmbraVOX. All build, test, and
 verification MUST happen inside NixOS VMs. The host system's nix store
 should never be touched by compilation.

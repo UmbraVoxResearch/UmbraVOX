@@ -1,5 +1,7 @@
 # Owner-approved work orders and release acceptance
 
+> **Owner amendment 2026-12-18 — MVP-S01–S12 and MVP-BUILD-01:** The first production MVP is Linux x86-64 terminal, live one-to-one text, locally generated identity, accepted/pinned contacts with separate optional independent verification, unified signed card/QR/link and explicit requests, reciprocal discovery, opt-in LAN/DHT, automatic permitted direct/relay, simple settings, replaceable signed bootstrap and no central registry. Normal product builds must generate validated distributables for every supported target in repository-root `dist/`, without automatically publishing. The later decisions supersede conflicting earlier first-MVP UX/authorization instructions; D06-C, prior technical/assurance rules, deferred scope and all original charter goals remain.  [Binding execution plan](FINISH-PRODUCTION-MVP.md). Existing technical/historical content below is retained; it is not evidence of new implementation.
+
 All work OPEN unless exact candidate evidence recorded. Read `../SECURE-MVP.md`, OWNER-DECISIONS.md, USABLE-MVP.md, NETWORK-AND-GROUP.md, CRYPTO-EXTRACTION.md, POST-MVP.md. Decisions D01–D11 approved; technical T01–T08 remain open. Owners below are roles, not staffing commitments. Design/research/test drafting parallel; implementation and acceptance follow dependency gates. No unapproved scope cuts.
 
 | ID | Owner role | Dependencies (acceptance) | Deliverables / exit evidence |
@@ -31,6 +33,9 @@ All work OPEN unless exact candidate evidence recorded. Read `../SECURE-MVP.md`,
 | MVP-11 | independent reviewers/owner | starts 02/GRP-01/NET-02/ID-02, final 09/10 | proof + protocol/implementation/service/operations/build audit, no applicable critical/high open; retest, T08 authorization |
 
 Interfaces and oracle-only research integration can precede MVP-05, but not production activation. CR-01/02 hard primitive work starts early; 01b and QA design parallel. DHT and group design begin as soon as authenticated dispatch/identity contracts defined; no duplicate patch of unsafe reference crypto for production. Review individual proof batches and protocol designs early. No release until all required work converges. Lean D09-A stays complementary; all in-scope F*/Coq obligations and actual runtime evidence remain mandatory.
+
+## Binding added production work orders
+Use UVS-00–11 and UVS-BUILD-01 from FINISH-PRODUCTION-MVP.md §10/15 as required child orders of the existing work packages; no existing applicable work or gate waived. Acceptance AT-03 concerns accepted/pinned authenticated peers (independent verification tested separately). Candidate/pending/blocked must fail. AT-05/06/07/08/09/10/11/13/15/16 extend to the unified workflow and dist/ output. UAT-01–33 are mandatory additional minimums for R3; AT-14 and private/project rendezvous portions remain R3.1. UVS-BUILD-01 must pass before installed QA and release; exact artifacts from dist/ are the smoke/acceptance artifacts. All new work is OPEN, not evidence.
 
 ## Acceptance matrix — minimum, all required unless explicitly noted
 

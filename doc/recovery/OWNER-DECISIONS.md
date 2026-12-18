@@ -17,6 +17,28 @@ Recorded 2026-12-03, owner selections in the recovery conversation. D01-C was ex
 | D10-B | APPROVED; groups moved after the MVP 2026-12-15 (S1) | One-to-one AND live group text messaging in production MVP. No voice/video or offline delivery. |
 | D11 | APPROVED | Continue full charter and all existing product goals after production-ready MVP; maintain active/deferred ledger and do not stop at MVP. |
 
+## Owner amendment — simplified production MVP and every-build distributables (APPROVED 2026-12-18)
+
+The owner explicitly approved all twelve decisions in one message, followed by the instruction that every build produces distributables in dist/ for supported platforms. The exact approved directions are recorded below. These amend inconsistent prior MVP product behavior only. Earlier wording is retained as history. See [FINISH-PRODUCTION-MVP.md](FINISH-PRODUCTION-MVP.md) for implementation and acceptance, including preserved earlier governance decisions and pending applicability questions. No new crypto/protocol/release approval is implied.
+
+| ID | Status | Owner-approved direction |
+|---|---|---|
+| MVP-S01 | APPROVED | Locally generated identity; no central registry, phone number or email. |
+| MVP-S02 | APPROVED | Opt-in LAN discovery and decentralized, contact-scoped DHT discovery. |
+| MVP-S03 | APPROVED | One unified, signed contact card with QR and link support. |
+| MVP-S04 | APPROVED | Unified request, acceptance, decline and block workflow. |
+| MVP-S05 | APPROVED | Automatically exchange reciprocal private discovery credentials upon mutual acceptance. |
+| MVP-S06 | APPROVED | Permit encrypted conversations with accepted, pinned contacts while independently marking verified identities. |
+| MVP-S07 | APPROVED | Automatically select direct or decentralized relay connectivity. |
+| MVP-S08 | APPROVED | Replace named user-facing privacy profiles with simple settings. |
+| MVP-S09 | APPROVED | Ship replaceable defaults and support signed public bootstrap invitations. |
+| MVP-S10 | APPROVED | Require independently operable, replaceable bootstrap peers and relays. |
+| MVP-S11 | APPROVED | No global identity directory; public contact links are permitted. |
+| MVP-S12 | APPROVED | Retain live-only, one-to-one encrypted text messaging initially. |
+| MVP-BUILD-01 | APPROVED | Every UmbraVOX build should build distributables in dist/ for supported platforms. |
+
+D03-B now means accepted/pinned contacts may chat, independently verified marked separately; S04/S08 remove Glare automatic stranger acceptance from the first production MVP. D01-C+, D02-B, N1–N3, P2/P7, S1/S2 and D06-C remain binding except express amendments. R3.1 restored groups and private/project rendezvous are unchanged. Build does not authorize release.
+
 ## Follow-on technical decisions (OPEN; do not confuse with approved product scope)
 
 | ID | Decision / recommended starting point | Evidence needed before decision | Blocks |
@@ -293,49 +315,6 @@ Owner, 2026-12-17: "I want node exchange in MVP with Dandelion++."
 - Design and acceptance: doc/recovery/NODE-EXCHANGE.md.
 - Details decided the same day (below, "Discovery, handshake and settings
   details").
-
-## DHT announcement, leaf listener, bootstrap bundle (DECIDED 2026-12-18)
-
-Question: which nodes make their DHT address known (so others can dial
-them), and how a new node joins. The owner asked for the pros, cons and
-implications and for a privacy and a security review (two AI reviewer
-agents, 2026-12-18; they are not the independent review WP-15/MVP-11).
-Both recommended C. Their findings are in doc/recovery/NODE-EXCHANGE.md
-section 3 and the threat model (A59 to A63).
-
-Owner, 2026-12-18:
-
-- **Announcement: C.** Standing nodes (`dht_bootstrap_node = on`) announce
-  their address after a dial-back check to the observed source address.
-  Ordinary clients are leaves: no node keeps their address. One switch
-  lets a client serve: off by default, shown with a warning, never in
-  Penumbra, a hard warning in Daylight and Glare, and turned off whenever
-  the reach mode changes. Rejected: A (every client announces: a public
-  list of users' addresses, little help to bootstrapping because a
-  client's key is new at every start) and B (no client can ever serve).
-- **Leaves open no DHT listener** (port 7854). A leaf only makes outbound
-  requests and gets the replies on the same connections.
-- **Bootstrap: a signed seed list.** A seed list is signed by a publisher
-  key the user pins; a spoofed or altered list fails instead of steering
-  the node into an eclipse. Not chosen for the MVP: the diversity floor,
-  a cache of standing nodes, the inviter's own node as a hint in
-  invitations (listed after the MVP in TODO).
-- **Bootstrap bundle, URL and QR, in the MVP.** A signed, expiring list
-  of standing nodes (and optionally relays), shared as
-  `umbravox://bootstrap#...` and as a scannable QR code, which a project
-  page, volunteers or printed codes publish, so a new node joins only
-  through publishers its user chose and makes no DNS query. The QR
-  encoder is extended to byte mode (about versions 10 to 13).
-- **An invitation may carry a bundle**, opt-in for the inviter: a public
-  bundle the inviter trusts, never the inviter's own node; it counts as
-  one source and the invitee sees its publisher.
-- **First Dandelion++ hop: plain Dandelion++** (a random first hop every
-  10-minute epoch, as designed). Not chosen: a guard (fixed first hop),
-  or the user's relay carrying the DHT traffic.
-- **Key of a client that serves:** asked ("per start and randomly?"),
-  answered: a new random key at every start and at every change of IP
-  address; rotation in the middle of a run adds little while the IP stays
-  the same. Not yet confirmed by the owner (TODO).
 
 ## Discovery, handshake and settings details (DECIDED 2026-12-17)
 

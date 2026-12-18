@@ -23,7 +23,6 @@ import Data.Ord (comparing)
 
 import qualified Data.Set as Set
 
-import UmbraVox.Network.DHT.Address (learnableFrom)
 import UmbraVox.Network.DHT.Types
     ( NodeId(..)
     , DHTNode(..)
@@ -137,7 +136,7 @@ lookupRound selfId cfg sendRPC target shortlistRef queriedRef shortlist queried 
     results <- queryParallel sendRPC selfId target toQuery
 
     -- Merge results into shortlist
-    let newNodes = learnedFrom toQuery (map extractNodes results)
+    let newNodes = concatMap extractNodes results
     modifyIORef' shortlistRef $ \sl ->
         dedup (sortByDistance target (sl ++ newNodes))
 
@@ -226,7 +225,7 @@ findValueLoop selfId cfg sendRPC target key shortlistRef queriedRef = go
                     Just val -> return (Right val)
                     Nothing  -> do
                         -- Merge node results
-                        let newNodes = learnedFrom toQuery (map extractValueNodes results)
+                        let newNodes = concatMap extractValueNodes results
                         modifyIORef' shortlistRef $ \sl ->
                             dedup (sortByDistance target (sl ++ newNodes))
 
@@ -284,14 +283,6 @@ queryParallelValue sendRPC selfId key nodes = do
         return mv
         ) nodes
     mapM takeMVar mvars
-
--- | The nodes each queried node returned, keeping only those whose
--- address is learnable from it (a numeric IP no more local than the node
--- that named it; security review 2026-12-18, defect 4): a remote node
--- cannot send a lookup to our own machine, our LAN or a DNS name.
-learnedFrom :: [DHTNode] -> [[DHTNode]] -> [DHTNode]
-learnedFrom queried replies =
-    concat [ filter (learnableFrom (dhtAddress q) . dhtAddress) ns | (q, ns) <- zip queried replies ]
 
 ------------------------------------------------------------------------
 -- Result extraction

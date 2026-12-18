@@ -1,5 +1,7 @@
 # MVP-09 Acceptance Register (AT-01–AT-16)
 
+> **Owner amendment 2026-12-18 — MVP-S01–S12 and MVP-BUILD-01:** Existing coverage is historical candidate evidence. AT-03 now requires accepted/pinned chat and separate OOB verification. The added UAT-01–33 register in FINISH-PRODUCTION-MVP.md §§11/15 is entirely OPEN; bind exact dist/ artifacts and actual candidate logs. No prior requirement waived or counted as passed without candidate evidence. [Binding execution plan](FINISH-PRODUCTION-MVP.md). Existing technical/historical content below is retained; it is not evidence of new implementation.
+
 Status: **DRAFT — candidate not yet bound.** This register maps each
 acceptance gate in `EXECUTION-AND-ACCEPTANCE.md` to the test suites that
 currently exercise its protocol-level positive and negative cases, and
