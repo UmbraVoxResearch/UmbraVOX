@@ -66,8 +66,13 @@ withRelay port policy limits act = do
             pure False
         Right svc -> do
             threadDelay 50000
-            act rs (RelayEntry "127.0.0.1" port (niPublic ident))
+            ok <- act rs (RelayEntry "127.0.0.1" port (niPublic ident))
                 `finally` stopRelayService svc
+            -- Open finding 2026-12-18 (TODO list E): why the relay closed
+            -- connections without an answer, when a test fails.
+            closes <- relayCloseReasons rs
+            unless ok (putStrLn ("  relay closes without an answer: " ++ show closes))
+            pure ok
 
 freshKeys :: IO (BS.ByteString, BS.ByteString)
 freshKeys = do
@@ -345,8 +350,6 @@ testFastJoin = withRelay 19440 RelayPublic defaultRelayLimits $ \rs entry -> do
     results <- mapM (const (round' rs entry)) [1 .. 20 :: Int]
     mapM_ (\(i, r) -> putStrLn ("  fast join round " ++ show i ++ ": " ++ r))
         [ (i, r) | (i, r) <- zip [1 :: Int ..] results, r /= "ok" ]
-    closes <- relayCloseReasons rs
-    unless (all (== "ok") results) (putStrLn ("  relay closes without an answer: " ++ show closes))
     assertEq "20 immediate joins, each acknowledged in order" 20 (length (filter (== "ok") results))
   where
     round' rs entry = do

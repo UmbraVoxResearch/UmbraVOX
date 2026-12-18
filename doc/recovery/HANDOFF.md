@@ -399,7 +399,13 @@ In progress:
    lines). live-relay FAILED twice in about 57 runs (one test, "20
    immediate joins"): open finding in TODO list E (the relay closes a
    reservation after the handshake; cause not found; next step there).
-   Next, in order: that finding; (4) P2 certificate and P7 labels with
+   H1 completed 2026-12-18 (in-flight direct dials abort on Penumbra and
+   Go offline; reach-mode passed 3 runs). Owner 2026-12-18: knock key
+   option A with R1-R8 and A-1 to A-8, built now (design
+   doc/recovery/HANDSHAKE-V3.md); S2 amended: config files and command
+   switches, never environment variables. Next, in order: list F
+   (handshake version 3: Protocol/Knock.hs, P7 labels, bundle v3, the
+   v3 messages, callers, knock suite); the live-relay finding; (4) P2 certificate and P7 labels with
    the identity-hiding handshake (F); (5) W1–W9 requests; (6) remove the
    chat-peer PEX, node exchange, relay announcement; (7) Dandelion++ with
    N2/N3; (8) L1 LAN switch; (9) S2 config files; (10) release on the strict

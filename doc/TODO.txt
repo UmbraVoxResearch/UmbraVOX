@@ -294,10 +294,16 @@ Before the MVP (R3):
            [x] A security: H1 Penumbra at registration and dial + stop generation; M1 atomic
                session removal; M3 store write lock, one write for reach/dht/lan; L1 mDNS
                worker under bracket; L3 live contact check; L6 gate after start-up stop.
-               Done 2026-12-18. H1 reads the stop again at each step (before a direct
-               dial, after it connects, where the session registers) instead of a
-               generation counter: Penumbra is the only stop that forbids a direct
-               path. Tests: reach-mode testLateDirectSessionRefused,
+               Done 2026-12-18. H1 first read the stop again at each step (before a
+               direct dial, after it connects, where the session registers); that
+               let a handshake in flight keep exchanging packets for seconds after a
+               switch to Penumbra, short of the decision ("in-flight work aborts").
+               Corrected 2026-12-18: every direct dial registers its thread
+               (withDirectDial, cfgDirectDials) and a switch to Penumbra or Go
+               offline aborts them all at once and closes their connections
+               (abortDirectDials); the checkpoints stay.  A TCP connect already sent
+               cannot be called back.  Tests: reach-mode testInFlightDialAborted
+               (Penumbra, Go offline); reach-mode testLateDirectSessionRefused,
                testStricterStopUsesLiveContacts; privacy-switches testConcurrentSaves,
                testAllOrNothing
            [x] B relays and listener: M5/F6 relays in the store, stored Penumbra without a
@@ -357,7 +363,13 @@ Before the MVP (R3):
                message unreadable or timed out, RESERVED not sent, over the limits,
                exception) and the test prints the counts and the reserve's duration
                on a failed round; 40 more runs with them passed (2 failures in about
-               97 runs).  Next: read the counts when it recurs.  Not closed while it
+               97 runs).  2026-12-18, strict gate on the H1 build: "join reaches the
+               newest reservation" failed once (same suite, same family: a relay
+               connection that ends without its answer; that test printed no
+               counts).  Every live-relay test now prints the counts when it fails.
+               Checked and ruled out by reading: static buffers in the X25519 and
+               ChaCha20-Poly1305 bridges (none), the RNG (one MVar).  Next: read
+               the counts when it recurs.  Not closed while it
                fails; the full ./uv test will show it
            [ ] note for list F (wire change): the Noise IK message 2 of the relay and
                DHT channels is the responder's ephemeral key alone, without the

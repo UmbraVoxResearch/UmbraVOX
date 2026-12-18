@@ -1,3 +1,18 @@
+H1 completed: direct dials in flight abort (2026-12-18; UNRELEASED)
+- Finding (security review 2026-12-17, H1, as first fixed): the stop was read
+  again at three checkpoints, so a handshake already past the connect kept
+  exchanging packets with the peer for seconds after a switch to Penumbra or Go
+  offline; the owner decision asked that in-flight work abort.
+- Fix: every direct dial registers its thread; a switch to Penumbra or Go
+  offline aborts every registered dial at once and closes its connection. The
+  stop is written before the registry is read and the dial registers before it
+  reads the stop, so each dial either sees the new stop or is aborted.
+- Verified (VM): reach-mode testInFlightDialAborted (Penumbra, Go offline),
+  three runs.
+- Handshake version 3 designed (doc/recovery/HANDSHAKE-V3.md): knock (owner
+  decision 2026-12-18, option A with R1-R8 and A-1 to A-8), hidden identities,
+  P2, P7. Not built yet.
+
 Store padding and padded relay reservations (2026-12-18; UNRELEASED)
 - Finding (privacy review 2026-12-17, F7 in part): the identity store file's
   length followed the settings and every contact, so a copy of the file showed

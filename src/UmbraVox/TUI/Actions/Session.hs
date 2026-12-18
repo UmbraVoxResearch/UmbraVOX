@@ -2,14 +2,15 @@
 module UmbraVox.TUI.Actions.Session
     ( addSession, addSessionFor, sendRelayNotice, addLoopbackSession, recvLoopTUI
     , directDialAllowed, refuseDirectInPenumbra
+    , withDirectDial, abortDirectDials, DirectDialAborted(..)
     , sendToSession, sendCurrentMessage
     , SendResult(..), sendOrQueue, localSenderId
     , addSecureNotes
     ) where
 
-import Control.Concurrent (forkIO)
+import Control.Concurrent (forkIO, myThreadId, throwTo)
 import Control.Concurrent.MVar (MVar, modifyMVar, newMVar, withMVar)
-import Control.Exception (catch, SomeException, throwIO)
+import Control.Exception (Exception, bracket_, catch, onException, SomeException, throwIO)
 import Control.Monad (when, unless)
 import qualified Data.ByteString as BS
 import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef, writeIORef, modifyIORef')
@@ -126,6 +127,42 @@ directDialAllowed cfg = do
     stop <- readIORef (cfgReachMode cfg)
     offline <- readIORef (cfgOffline cfg)
     pure (stop /= Penumbra && not offline)
+
+-- | A direct dial thrown out of flight by 'abortDirectDials'.
+data DirectDialAborted = DirectDialAborted
+
+instance Show DirectDialAborted where
+    show DirectDialAborted =
+        "the privacy stop became Penumbra or offline: the direct connection was aborted"
+
+instance Exception DirectDialAborted
+
+-- | Run a direct dial registered as in flight (security review 2026-12-17,
+-- H1; owner decision "a stop generation so in-flight work aborts"):
+-- @check@ refuses before dialling, @connect@ dials, @k@ runs the handshake
+-- and registers the session.  The dial is registered before @check@ reads
+-- the stop and the switch writes the stop before 'abortDirectDials' reads
+-- the registry, so every dial either sees the new stop or is aborted.
+-- The transport closes on any exception, an abort included.
+withDirectDial :: AppConfig -> IO () -> String -> IO AnyTransport -> (AnyTransport -> IO a) -> IO a
+withDirectDial cfg check peerName connect k = do
+    tid <- myThreadId
+    bracket_ (atomicModifyIORef' (cfgDirectDials cfg) (\m -> (Map.insert tid () m, ())))
+             (atomicModifyIORef' (cfgDirectDials cfg) (\m -> (Map.delete tid m, ()))) $ do
+        check
+        t <- connect
+        (refuseDirectInPenumbra cfg t peerName >> k t)
+            `onException` (anyClose t `catch` \(_ :: SomeException) -> pure ())
+
+-- | Abort every direct dial in flight (not the calling thread); the caller
+-- has already set the stop to Penumbra or gone offline.  Returns how many.
+abortDirectDials :: AppConfig -> IO Int
+abortDirectDials cfg = do
+    self <- myThreadId
+    tids <- filter (/= self) . Map.keys <$> readIORef (cfgDirectDials cfg)
+    mapM_ (`throwTo` DirectDialAborted) tids
+    unless (null tids) (logEvent cfg "connect.direct.aborted" [("count", show (length tids))])
+    pure (length tids)
 
 -- | Close and refuse a direct transport while the stop is Penumbra (a relay
 -- circuit passes).  Called after a dial connects, before the handshake,

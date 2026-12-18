@@ -168,6 +168,9 @@ data AppConfig = AppConfig
     , cfgOffline             :: IORef Bool
       -- ^ Go offline (this run only): no listener, no dial, no relay, DHT
       -- and LAN paused; the switches keep their values.
+    , cfgDirectDials         :: IORef (Map ThreadId ())
+      -- ^ Direct dials in flight, aborted when the stop becomes Penumbra
+      -- or the user goes offline (security review 2026-12-17, H1).
     , cfgRelayDecoys         :: IORef [StoredContact]
       -- ^ Decoy slots (random capabilities, this run only) that pad the
       -- reservations at each relay (privacy review 2026-12-17, F9).

@@ -62,6 +62,7 @@ import UmbraVox.Identity.Pin (Fingerprint(..))
 import UmbraVox.Identity.Store (StoredContact(..), identityStoreContacts)
 import UmbraVox.Network.Discovery (DiscoverySource(..))
 import UmbraVox.Network.TransportClass (anyClose, anyInfo)
+import UmbraVox.TUI.Actions.Session (abortDirectDials)
 import UmbraVox.TUI.RuntimeEvent (RuntimeEvent(..), applyRuntimeEvents)
 import UmbraVox.TUI.RuntimeNetwork
     ( connectToContact, getOrCreateIdentity, startDHTParticipation, startPresenceSync
@@ -165,6 +166,7 @@ goOffline st = do
     let cfg = asConfig st
     -- The flag first: every dial, join and registration checks it.
     writeIORef (cfgOffline cfg) True
+    _ <- abortDirectDials cfg
     dhtOn <- readIORef (cfgDHTEnabled cfg)
     when dhtOn (stopDHTParticipation st)
     stopPresenceSync st
@@ -229,6 +231,8 @@ setReachModeFor persist st Penumbra = do
             -- and a session that finishes connecting now is refused where
             -- it registers ('addSessionFor', security review H1).
             writeIORef (cfgReachMode cfg) Penumbra
+            -- Direct dials in flight abort now, not where they register.
+            _ <- abortDirectDials cfg
             switchesOff st
             stopPresenceSync st
             writeIORef (cfgPEXEnabled cfg) False

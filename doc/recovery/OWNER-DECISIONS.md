@@ -334,6 +334,33 @@ Asked in tables with pros and cons; the owner's answers:
   another user is refused. The screen client keeps its settings in the
   identity store (S1).
 
+## Knock key (DECIDED 2026-12-18)
+
+The step-4 handshake (F1) requires a knock before a contacts-only
+responder replies. Options put to the owner: A, a pair key from the two
+X25519 identity keys; B, the invitation capability (the earlier wording);
+C, both; D, a pair key set up in the first chat. After a security and
+privacy analysis of A (findings A-1 to A-8, requirements R1 to R8), the
+owner, 2026-12-18: "A, build now. R1-R8 and A1-A8".
+
+- The knock key is the pair key (A), with the invitation capability mixed
+  in as the HKDF salt where the pair has one (A-4).
+- Directional knock (A-1, R1); minute timestamp, a window of 10 minutes
+  and no knock older than the process start (A-2, R2); replay cache (R3);
+  HKDF-only use of the DH (A-5, R4); constant-work scan, knock checked
+  first, silent close (A-6, R5); no key for a low-order contact key (R6);
+  cache follows the contact list and is never logged (A-7, R7); tests
+  (R8). A-3 (retroactive linkability after a key compromise) and A-8 have
+  no fix without changing knock keys: recorded in the threat model.
+- Design: doc/recovery/HANDSHAKE-V3.md.
+
+## Configuration amendment (DECIDED 2026-12-18)
+
+Owner, 2026-12-18: "there should be no environment value only config and
+command switches." S2 is amended: configuration comes from configuration
+files and command-line switches, never from environment variables, in
+every build. The order of the S2 work is asked separately.
+
 ## Handshake identity binding (DECIDED 2026-12-17)
 
 Finding (expert review 2026-12-17, P1, checked in the code): the PQXDH

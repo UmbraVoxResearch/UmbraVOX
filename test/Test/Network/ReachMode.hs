@@ -3,7 +3,8 @@
 -- doc/recovery/LIVE-RELAY.md; owner decisions 2026-12-16/17).
 module Test.Network.ReachMode (runTests) where
 
-import Control.Concurrent (killThread, threadDelay)
+import Control.Concurrent (forkIO, killThread, threadDelay)
+import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
 import Control.Exception (SomeException, catch, finally, try)
 import qualified Data.ByteString as BS
 import Data.Either (isLeft, isRight)
@@ -32,6 +33,8 @@ import UmbraVox.Network.LiveRelay.Protocol
 import UmbraVox.Network.LiveRelay.Server
 import UmbraVox.Network.ProviderRuntime (activeRuntimeProvider, connectWithProvider)
 import UmbraVox.Network.TransportClass (anyClose)
+import qualified UmbraVox.Network.Transport as TCP
+import System.Timeout (timeout)
 import UmbraVox.TUI.Actions.Session (addSession, directDialAllowed)
 import UmbraVox.TUI.Handshake (handshakeInitiator)
 import UmbraVox.Protocol.Handshake (genIdentity)
@@ -62,7 +65,9 @@ runTests = do
     l <- testListenerOnlyWithInboundPath
     m <- testGoOffline
     n <- testDirectOnlyJoinsNoRelay
-    pure (and [a, b, c, d, e, f, g, h, i, j, k, l, m, n])
+    o <- testInFlightDialAborted True
+    p <- testInFlightDialAborted False
+    pure (and [a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p])
 
 someRelay :: IO RelayEntry
 someRelay = do
@@ -541,4 +546,45 @@ testDirectOnlyJoinsNoRelay = do
                 (True, True, False, True)
                 (added, setR, "through a relay" `isInfixOf` s, "no invitation endpoint" `isInfixOf` s)
         _ -> putStrLn "  FAIL: direct-only test setup" >> pure False
+
+-- | Security review 2026-12-17, H1 (owner decision: in-flight work
+-- aborts): a direct dial waiting in its handshake is aborted the moment
+-- the stop becomes Penumbra (@True@) or the user goes offline (@False@),
+-- and its connection closes; the peer sees the close at once, not when
+-- the dial would have registered.
+testInFlightDialAborted :: Bool -> IO Bool
+testInFlightDialAborted toPenumbra = do
+    alice <- mkTestState
+    aliceIk <- genIdentity
+    relay <- someRelay
+    writeIORef (cfgIdentity (asConfig alice)) (Just aliceIk)
+    writeIORef (cfgRelayEntries (asConfig alice)) [relay]
+    let port = if toPenumbra then 19473 else 19474
+    lst <- TCP.listenOn port
+    seenClose <- newEmptyMVar
+    -- A peer that accepts and never answers: the dial waits in its handshake.
+    server <- forkIO $ do
+        t <- TCP.accept lst
+        b <- try (TCP.recv t 4096) :: IO (Either SomeException BS.ByteString)
+        let waitEnd = do
+                more <- try (TCP.recv t 4096) :: IO (Either SomeException BS.ByteString)
+                case more of
+                    Right c | not (BS.null c) -> waitEnd
+                    _ -> putMVar seenClose ()
+        either (const (putMVar seenClose ())) (\c -> if BS.null c then putMVar seenClose () else waitEnd) b
+        -- As a real peer: close our side too (the dialer's close lingers up
+        -- to 5 s for it).
+        _ <- try (TCP.close t) :: IO (Either SomeException ())
+        pure ()
+    (do
+        connectToPeer alice "127.0.0.1" (Just port)
+        inFlight <- waitUntil 10000 ((== 1) . Map.size <$> readIORef (cfgDirectDials (asConfig alice)))
+        if toPenumbra then () <$ setReachMode alice Penumbra else goOffline alice
+        closed <- timeout 3000000 (takeMVar seenClose)
+        left <- waitUntil 8000 (Map.null <$> readIORef (cfgDirectDials (asConfig alice)))
+        n <- Map.size <$> readIORef (cfgSessions (asConfig alice))
+        assertEq ("a dial in flight is aborted and its connection closed: "
+                    ++ (if toPenumbra then "Penumbra" else "Go offline"))
+            (True, Just (), True, 0) (inFlight, closed, left, n))
+        `finally` (killThread server >> TCP.closeListener lst >> closeAll alice)
 

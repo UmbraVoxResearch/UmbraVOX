@@ -65,7 +65,7 @@ import UmbraVox.Network.ProviderRuntime
 import UmbraVox.Network.TransportClass (AnyTransport, anyInfo)
 import UmbraVox.Protocol.Encoding (defaultPorts, parseHostPort, renderHostPort)
 import UmbraVox.TUI.Actions (addSession, selectLast)
-import UmbraVox.TUI.Actions.Session (addSessionFor, directDialAllowed, refuseDirectInPenumbra)
+import UmbraVox.TUI.Actions.Session (addSessionFor, directDialAllowed, withDirectDial)
 import UmbraVox.Network.LiveRelay.Protocol (RelayEntry(..))
 import UmbraVox.TUI.Handshake (genIdentity, handshakeInitiator, handshakeInitiatorPinned)
 import UmbraVox.TUI.RuntimeEvent (RuntimeEvent(..), applyRuntimeEvents)
@@ -281,12 +281,12 @@ connectToAddress st h mPort =
             emitStatus st ("Connecting via " ++ runtimeProviderLabel ++ " to " ++ renderHostPort h port ++ "...")
             void $ forkIO $ (do
                 ik <- getOrCreateIdentity (asConfig st)
-                requireDirect (asConfig st)
-                at <- connectWithProvider runtimeProvider h port
-                refuseDirectInPenumbra (asConfig st) at h
-                session <- handshakeInitiator at ik
+                (at, sid) <- withDirectDial (asConfig st) (requireDirect (asConfig st)) h
+                    (connectWithProvider runtimeProvider h port) $ \at -> do
+                        session <- handshakeInitiator at ik
+                        sid <- addSession (asConfig st) at session (transportPeerLabel (anyInfo at))
+                        pure (at, sid)
                 let endpoint = transportPeerLabel (anyInfo at)
-                sid <- addSession (asConfig st) at session endpoint
                 tryPEXExchange (asConfig st) at
                 selectLast st
                 emitStatus st ("Connected #" ++ show sid ++ " via " ++ endpoint)
@@ -303,16 +303,16 @@ connectToAddress st h mPort =
                     ++ " (trying default ports: " ++ defaultPortListLabel ++ ")...")
             void $ forkIO $ (do
                 ik <- getOrCreateIdentity (asConfig st)
-                requireDirect (asConfig st)
-                at <- connectWithProviderTryPortsProgress runtimeProvider h defaultPorts $ \port ->
-                    do
-                        logEvent (asConfig st) "transport.connect.try_port"
-                            [("host", h), ("port", show port), ("provider", runtimeProviderLabel)]
-                        emitStatus st ("Trying " ++ runtimeProviderLabel ++ " " ++ renderHostPort h port ++ "...")
-                refuseDirectInPenumbra (asConfig st) at h
-                session <- handshakeInitiator at ik
+                let tryPorts = connectWithProviderTryPortsProgress runtimeProvider h defaultPorts $ \port ->
+                        do
+                            logEvent (asConfig st) "transport.connect.try_port"
+                                [("host", h), ("port", show port), ("provider", runtimeProviderLabel)]
+                            emitStatus st ("Trying " ++ runtimeProviderLabel ++ " " ++ renderHostPort h port ++ "...")
+                (at, sid) <- withDirectDial (asConfig st) (requireDirect (asConfig st)) h tryPorts $ \at -> do
+                    session <- handshakeInitiator at ik
+                    sid <- addSession (asConfig st) at session (transportPeerLabel (anyInfo at))
+                    pure (at, sid)
                 let endpoint = transportPeerLabel (anyInfo at)
-                sid <- addSession (asConfig st) at session endpoint
                 tryPEXExchange (asConfig st) at
                 selectLast st
                 emitStatus st ("Connected #" ++ show sid ++ " via " ++ endpoint)
@@ -671,11 +671,8 @@ connectToContactFast st fp c = do
                             ++ " did not connect")
     connectToContactEndpoints st' fp' relays' (e : rest') = do
         ik <- getOrCreateIdentity (asConfig st')
-        r <- try (do
-            requireDirect (asConfig st')
-            at <- connectWithProvider runtimeProvider (invHost e)
-                    (fromIntegral (invPort e))
-            refuseDirectInPenumbra (asConfig st') at (invHost e)
+        r <- try (withDirectDial (asConfig st') (requireDirect (asConfig st')) (invHost e)
+                (connectWithProvider runtimeProvider (invHost e) (fromIntegral (invPort e))) $ \at -> do
             session <- handshakeInitiatorPinned at ik (Just fp')
             let endpoint = transportPeerLabel (anyInfo at)
                 Fingerprint fpb = fp'
@@ -740,14 +737,13 @@ connectGroupPeers st ik (p:ps) successes failures =
     ((do
         let peer = dropWhile (== ' ') p
             (h, mPort) = parseHostPort peer
-        requireDirect (asConfig st)
-        at <- case mPort of
-            Just port -> connectWithProvider runtimeProvider h port
-            Nothing   -> connectWithProviderTryPorts runtimeProvider h defaultPorts
-        refuseDirectInPenumbra (asConfig st) at h
-        session <- handshakeInitiator at ik
-        let endpoint = transportPeerLabel (anyInfo at)
-        void $ addSession (asConfig st) at session endpoint
+        at <- withDirectDial (asConfig st) (requireDirect (asConfig st)) h
+            (case mPort of
+                Just port -> connectWithProvider runtimeProvider h port
+                Nothing   -> connectWithProviderTryPorts runtimeProvider h defaultPorts) $ \at -> do
+                session <- handshakeInitiator at ik
+                void $ addSession (asConfig st) at session (transportPeerLabel (anyInfo at))
+                pure at
         tryPEXExchange (asConfig st) at
         connectGroupPeers st ik ps (successes + 1) failures
         ) `catch` (\(_ :: SomeException) -> connectGroupPeers st ik ps successes (groupFailureLabel p : failures)))
