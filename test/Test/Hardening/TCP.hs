@@ -744,7 +744,7 @@ testTUIContactInvitationEndpoints = do
         feedPrompt st fpText
 
 -- | Make the connecting peer a contact of the listener: the inbound policy
--- (Chaste, the default) accepts only identity-store contacts.  Fails the
+-- (Dusk, the default) accepts only identity-store contacts.  Fails the
 -- test by an exception if the contact cannot be added.
 requireContact :: AppState -> IdentityKey -> IO ()
 requireContact listener peer = do
@@ -811,8 +811,8 @@ testSilentPeersReleased = do
             (False, True) (early, late)
 
 -- | Finding T3 (2026-12-17) and the owner's slider decision: the default
--- inbound policy is Chaste, contacts only.  An unknown key is refused in
--- Chaste and in Selective (no requests yet: fail closed, never accepted
+-- inbound policy is Dusk, contacts only.  An unknown key is refused in
+-- Dusk and in Twilight (no requests yet: fail closed, never accepted
 -- automatically); the same peer connects once it is a contact.
 testUnknownPeerRefusedByDefault :: IO Bool
 testUnknownPeerRefusedByDefault = do
@@ -843,14 +843,14 @@ testUnknownPeerRefusedByDefault = do
     (`finally` cleanup) $ do
         threadDelay 100000
         chaste <- refusedOnce
-        writeIORef (cfgReachMode (asConfig bob)) Selective
+        writeIORef (cfgReachMode (asConfig bob)) Twilight
         selective <- refusedOnce
-        writeIORef (cfgReachMode (asConfig bob)) Chaste
+        writeIORef (cfgReachMode (asConfig bob)) Dusk
         requireContact bob aliceIk
         attempt
         accepted <- waitForSessionCount bob 1 10000
-        a <- assertEq "the default inbound policy is Chaste" Chaste defaultMode
-        b <- assertEq "Chaste refuses an unknown key, no session" (True, 0) chaste
-        c <- assertEq "Selective refuses an unknown key until requests exist" (True, 0) selective
+        a <- assertEq "the default inbound policy is Dusk" Dusk defaultMode
+        b <- assertEq "Dusk refuses an unknown key, no session" (True, 0) chaste
+        c <- assertEq "Twilight refuses an unknown key until requests exist" (True, 0) selective
         d <- assertEq "the same peer connects once it is a contact" True accepted
         pure (a && b && c && d)

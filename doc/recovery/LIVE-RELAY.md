@@ -220,42 +220,47 @@ connectivity"); code in `TUI/RuntimeReach.hs`, guards in `RuntimeNetwork`,
 `RuntimeCommand`, `RuntimeSettings` and `Network/Listener`.
 
 Since 2026-12-17 Fast and Private are stops of one setting, the privacy
-slider (`OWNER-DECISIONS.md` "Reach modes: one slider"): Selective and
-Chaste (the default) reach contacts as "Fast" below, and differ only in who
-may connect in; Private is unchanged. `UMBRAVOX_REACH` takes `selective`,
-`chaste` or `private`; Settings > Security > c moves the slider.
+slider (`OWNER-DECISIONS.md` "Reach modes: one slider" and "Slider names,
+defaults and switches"): Twilight and Dusk (the default; earlier Selective
+and Chaste) reach contacts as "Fast" below, and differ only in who may
+connect in; Penumbra (earlier Private) is unchanged.
+`UMBRAVOX_REACH` takes `penumbra`, `dusk` or `twilight`; Settings >
+Security > c moves the slider. Umbra is reserved (deferred: hiding the
+address and pairing from the relay too).
 
-| | Fast (Selective, Chaste) | Private |
+| | Fast (Twilight, Dusk) | Penumbra |
 |---|---|---|
 | Reaching a contact | presence (DHT, rendezvous), invitation endpoints, then its relays | only the relays it is known to wait at; no lookup, no endpoint dialled |
 | Presence | published (DHT and rendezvous when on) | nothing published anywhere |
-| DHT, mDNS, peer exchange | as the user sets them | off; turning them on is refused |
+| DHT, mDNS, peer exchange | off until the user turns them on | paused; turning them on is refused |
 | Direct connections | in and out | none: typed addresses refused, the listener closes every inbound connection |
 | Parking | configured relays and relays verified contacts offer | configured relays only (a relay a contact runs would show it our address) |
 | Invitation | advertised endpoints | no address |
 
-- **Turning Private on** needs a configured relay (refused otherwise,
+- **Turning Penumbra on** needs a configured relay (refused otherwise,
   nothing changes). It stops the DHT, presence, mDNS and peer exchange,
   closes every direct session (a system line in its history says so) and
   reconnects their contacts through relays.
-- **Leaving Private** turns nothing on by itself. Moving to a stricter
-  stop closes the sessions that are not with a contact.
-- **At start:** `UMBRAVOX_REACH=private` applies before any network
-  start. An unknown value, a stop the build does not offer, Private without
+- **Any stop change** turns the DHT and LAN switches off (owner decision
+  2026-12-17); leaving Penumbra turns nothing on. Moving to a stricter stop
+  closes the sessions that are not with a contact.
+- **At start:** the stored stop, then `UMBRAVOX_REACH=penumbra`, applies
+  before any network start. An unknown value, a stop the build does not
+  offer, Penumbra without
   a relay, or a malformed `UMBRAVOX_RELAYS` entry stops the start
   (status 2), never a silent wider stop.
 - **Settings:** Settings > Security > c (the slider); without a relay,
-  Private is refused and the slider moves on past it.
+  Penumbra is refused and the slider moves on past it.
 - **The path is shown:** the chat separator reads `[direct]` or
   `[via relay host:port]`, and the contact list marks a relayed session
   `[R]`.
 - **Where a contact's relays come from (item 5B, owner decision
-  2026-12-17).** Private reaches a contact only through these:
+  2026-12-17).** Penumbra reaches a contact only through these:
   - **its invitation:** version 3 carries up to 4 relays, inside the signed
     body; we put our configured relays in every invitation we make;
   - **a relay notice:** sent in every session pinned to a verified
     contact, and again when the relays change (`SESSION-CONTROL.md`);
-  - **its presence**, resolved in Selective and Chaste.
+  - **its presence**, resolved in Twilight and Dusk.
 
   The first two are kept per contact in the identity store (payload
   version 4); presence is kept for the run.
@@ -264,13 +269,13 @@ may connect in; Private is unchanged. `UMBRAVOX_REACH` takes `selective`,
   shows your address to that relay's operator, whom the contact chose.
 - **Tests** (`reach-mode`):
   - parsing;
-  - Private refused without a relay;
-  - mDNS, peer exchange and the DHT stopped and refused, and nothing
-    turned back on by Fast;
-  - typed addresses refused, and the Private listener takes no connection;
+  - Penumbra refused without a relay;
+  - mDNS, peer exchange and the DHT stopped and refused; a stop change
+    turns the LAN and DHT switches off;
+  - typed addresses refused, and the Penumbra listener takes no connection;
   - a switch closes the direct session (shown `[direct]` before);
-  - a Private invitation without an address;
-  - Private reaches a contact through its relay (shown
+  - a Penumbra invitation without an address;
+  - Penumbra reaches a contact through its relay (shown
     `[via relay 127.0.0.1:…]`), and with no relay known it dials nothing.
 
 ## Limits of the client integration

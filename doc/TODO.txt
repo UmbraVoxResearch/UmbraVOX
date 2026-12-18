@@ -265,11 +265,15 @@ Before the MVP (R3):
            settings block, S1); the Settings DHT toggle rewrites it; the status bar
            shows DHT ON/OFF. Tests: identity-store, dht-consent, tui-render.
            Open: UMBRAVOX_DHT=1 still skips the question (removed under S2)
-       [ ] slider step 3b (owner 2026-12-17 "Slider names, defaults and switches"):
+       [x] slider step 3b (owner 2026-12-17 "Slider names, defaults and switches"):
            rename to Daylight/Twilight/Dusk/Penumbra (Umbra reserved); remove the
            first-run question (no startup decisions); stop, DHT and LAN kept in the
            encrypted store; any stop change turns DHT and LAN off (owner, replacing
-           "leaving Penumbra restores them"); status bar STOP · DHT · LAN
+           "leaving Penumbra restores them"); status bar STOP · DHT · LAN. Done 2026-12-18
+           (App/Switches.hs; LAN one record; mDNS off by default in every build), with
+           review fixes M2/L4 (failed saves shown), M4 (UMBRAVOX_REACH for this run
+           only) and M6 (unreadable stored stop -> strictest). Tests: privacy-switches,
+           reach-mode, tui-render, tui-sim-dialogs, mvp-scope
        [ ] slider step 3d: the path setting, decided 2026-12-18 in its reduced form
            (direct first or direct only; relay-only is Penumbra; Go offline action);
            built in review-fix list D below

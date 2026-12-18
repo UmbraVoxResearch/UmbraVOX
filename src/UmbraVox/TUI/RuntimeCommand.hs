@@ -40,7 +40,7 @@ import UmbraVox.TUI.RuntimeNetwork
     , startListenerOnPort, stopDHTParticipation, getOrCreateIdentity )
 import UmbraVox.TUI.RuntimeRelay (applyRelaySetting, applyContactRelayPort)
 import UmbraVox.TUI.RuntimeReach (cycleReachMode)
-import UmbraVox.App.Consent (writeDHTConsent)
+import UmbraVox.App.Switches (dhtKey, saveNote, storeSwitch)
 import UmbraVox.App.Startup
     ( addPersistentContact, markPersistentContactVerified
     , refreshPackagedPluginCatalog
@@ -313,8 +313,8 @@ togglePeerExchange st = do
     on <- readIORef (cfgPEXEnabled (asConfig st))
     if not (pluginEnabled PluginPeerExchange)
         then applyRuntimeEvents st [EventSetStatus (pluginUnavailableStatus PluginPeerExchange)]
-        else if reach == Private && not on
-        then applyRuntimeEvents st [EventSetStatus "Private mode: peer exchange stays off (relays only)"]
+        else if reach == Penumbra && not on
+        then applyRuntimeEvents st [EventSetStatus "Penumbra: peer exchange stays off (relays only)"]
         else toggleSettingWithStatus st "settings.pex" (cfgPEXEnabled (asConfig st))
             "Peer exchange enabled"
             "Peer exchange disabled"
@@ -467,8 +467,8 @@ promptRekeyGroup st =
 runManualPeerExchange :: AppState -> IO ()
 runManualPeerExchange st = do
     reach <- readIORef (cfgReachMode (asConfig st))
-    if reach /= Promiscuous
-        then applyRuntimeEvents st [EventSetStatus "Manual PEX exchange requires Promiscuous (development builds)"]
+    if reach /= Daylight
+        then applyRuntimeEvents st [EventSetStatus "Manual PEX exchange requires Daylight (development builds)"]
         else do
             pexOn <- readIORef (cfgPEXEnabled (asConfig st))
             if not pexOn
@@ -492,19 +492,23 @@ toggleDiscoverySource st src = do
     let cfg = asConfig st
     currentlyEnabled <- Set.member src <$> readIORef (cfgDiscoverySources cfg)
     reach <- readIORef (cfgReachMode cfg)
-    if reach == Private && not currentlyEnabled && src `elem` [DiscDHT, DiscMDNS, DiscPEX]
-    then applyRuntimeEvents st [EventSetStatus ("Private mode: " ++ show src ++ " stays off (relays only)")]
+    if reach == Penumbra && not currentlyEnabled && src `elem` [DiscDHT, DiscMDNS, DiscPEX]
+    then applyRuntimeEvents st [EventSetStatus ("Penumbra: " ++ show src ++ " stays off (relays only)")]
+    -- One record for LAN (owner decision 2026-12-17): the Discovery entry is
+    -- the same switch as Settings > Simple > 3 and the Privacy panel.
+    else if src == DiscMDNS then toggleMDNSSetting st
     else if src == DiscDHT
         then
             -- MVP-NET-DHT: the DHT source toggle runs the
             -- Noise IK node (listener, transport, maintenance).
-            -- The toggle is also the answer to the first-run DHT question
-            -- and is kept in the identity store (owner decision 2026-12-17).
+            -- The DHT switch: kept in the identity store (owner decision
+            -- 2026-12-17, "Slider names, defaults and switches").
             if currentlyEnabled
                 then do
                     stopDHTParticipation st
-                    kept <- writeDHTConsent cfg False
-                    applyRuntimeEvents st [EventSetStatus ("DiscDHT disabled" ++ keptNote kept)]
+                    writeIORef (cfgWantDHT cfg) False
+                    kept <- storeSwitch cfg dhtKey False
+                    applyRuntimeEvents st [EventSetStatus ("DiscDHT disabled" ++ saveNote kept)]
                 else do
                     -- MVP-NET-DHT: starts the Noise IK node with the
                     -- presence announce hook installed.
@@ -515,10 +519,11 @@ toggleDiscoverySource st src = do
                             [EventSetStatus ("DiscDHT start failed: " ++ e)]
                         Right () -> do
                             mEntry <- dhtBootstrapEntry st
-                            kept <- writeDHTConsent cfg True
+                            writeIORef (cfgWantDHT cfg) True
+                            kept <- storeSwitch cfg dhtKey True
                             applyRuntimeEvents st [EventSetStatus
                                 ("DiscDHT enabled on port " ++ show port
-                                 ++ maybe "" ("; bootstrap entry: " ++) mEntry ++ keptNote kept)]
+                                 ++ maybe "" ("; bootstrap entry: " ++) mEntry ++ saveNote kept)]
         else do
             modifyIORef' (cfgDiscoverySources cfg) $ \s ->
                 if Set.member src s then Set.delete src s else Set.insert src s
@@ -527,10 +532,6 @@ toggleDiscoverySource st src = do
                 label = show src
             applyRuntimeEvents st
                 [EventSetStatus (label ++ if enabled then " enabled" else " disabled")]
-
--- | Note added when the DHT answer could not be kept in the store.
-keptNote :: Either String () -> String
-keptNote = either (const " (not kept: no identity store)") (const "")
 
 -- | Open a single-line prompt dialog with an empty input buffer.
 openFormatPrompt :: AppState -> String -> (String -> IO ()) -> IO ()
@@ -678,12 +679,12 @@ createInvitationFor st raw =
                     cap <- deriveInvitationCapability edSec fp
                     advertised <- readIORef (cfgAdvertisedEndpoints (asConfig st))
                     reach <- readIORef (cfgReachMode (asConfig st))
-                    -- Private gives no address to anyone, an invitee included.
-                    let endpoints = if reach == Private then [] else advertised
+                    -- Penumbra gives no address to anyone, an invitee included.
+                    let endpoints = if reach == Penumbra then [] else advertised
                     name <- readIORef (cfgDisplayName (asConfig st))
                     let mName = if null name then Nothing else Just name
                     -- The relays we wait at, so the invitee can reach us
-                    -- there with no lookup (T04 item 5B; Private needs it).
+                    -- there with no lookup (T04 item 5B; Penumbra needs it).
                     relays <- map relayToInv . take invitationMaxRelays
                         <$> readIORef (cfgRelayEntries (asConfig st))
                     mInv <- signInvitationWithRelays edSec (ikX25519Public ik) mName endpoints cap relays
@@ -692,8 +693,8 @@ createInvitationFor st raw =
                         Just uri -> do
                             writeIORef (asInvitationURI st) uri
                             writeIORef (asDialogMode st) (Just DlgInvitation)
-                            setStatus st (if reach == Private
-                                then "Invitation created without your address (Private mode); \
+                            setStatus st (if reach == Penumbra
+                                then "Invitation created without your address (Penumbra); \
                                      \share it through a separate channel"
                                 else if null endpoints
                                 then "Invitation created (no advertised endpoint configured); \

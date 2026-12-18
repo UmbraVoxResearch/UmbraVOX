@@ -8,13 +8,10 @@ import Data.List (intercalate, isPrefixOf)
 import qualified Data.ByteString.Char8 as C8
 import System.Environment (getArgs, lookupEnv)
 import System.Exit (ExitCode(..), exitWith)
-import System.IO
-    ( hSetBuffering, hSetEncoding, hFlush, hSetEcho, hPutStrLn, hIsTerminalDevice, stdout, stdin, stderr
-    , utf8, BufferMode(..) )
-import System.IO.Error (catchIOError)
+import System.IO (hSetBuffering, hSetEncoding, hFlush, hSetEcho, hPutStrLn, stdout, stdin, stderr, utf8, BufferMode(..))
 import System.Posix.Signals (installHandler, Handler(Catch))
 import Foreign.C.Types (CInt(..))
-import UmbraVox.App.Consent (dhtQuestion, resolveDHTConsent)
+import UmbraVox.App.Switches (loadSwitches)
 import UmbraVox.App.RuntimeLog (logEvent, runtimeLoggingEnabled)
 import UmbraVox.Crypto.SecureBytes (SecureBytes, fromByteString)
 import UmbraVox.BuildProfile
@@ -26,7 +23,7 @@ import UmbraVox.TUI.Render (getTermSize, clampSize, calcLayout, clearScreen,
 import UmbraVox.TUI.Input (eventLoop)
 import UmbraVox.TUI.RuntimeNetwork (dhtBootstrapEntry, startDHTParticipation, startListenerIfNeeded, startPresenceSync)
 import UmbraVox.TUI.RuntimeRelay (ensureRelayRuntime)
-import UmbraVox.TUI.RuntimeReach (parseReachMode, reachModeLabel, setReachMode)
+import UmbraVox.TUI.RuntimeReach (parseReachMode, reachModeLabel, selectableReachModes, setReachModeFor)
 import UmbraVox.Network.LiveRelay.Protocol (parseRelayEntry)
 import UmbraVox.Runtime.RelayNode (parseRelayArgs, relayNodeUsage, runRelayNode)
 import UmbraVox.TUI.RuntimeSettings (restartMDNS)
@@ -265,20 +262,30 @@ runUi flags = do
                              <*> newIORef ""       -- asInvitationURI
     -- identity already initialized by initCoreRuntime above
     when debugLogging $ logEvent cfg "app.start" []
-    -- The reach slider from UMBRAVOX_REACH before any network start, so
-    -- nothing is announced or published first.  An unknown value, a stop
-    -- the build does not offer, or Private without a relay stops here:
-    -- never a silent wider stop.
+    -- The stored stop and switches (owner decisions 2026-12-17: no question
+    -- at startup, everything off by default, kept in the identity store),
+    -- then UMBRAVOX_REACH, before any network start, so nothing is
+    -- announced or published first.  An unknown value, a stop the build
+    -- does not offer, or Penumbra without a relay stops here: never a
+    -- silent wider stop.
+    (loaded, notice) <- loadSwitches cfg selectableReachModes
+    when debugLogging $ logEvent cfg "settings.loaded" loaded
+    case notice of
+        Nothing -> pure ()
+        Just n -> do
+            putStrLn ("  Privacy: " ++ n)
+            writeIORef (asStatusMsg st) n
     applyStartupReachMode st
-    -- The first-run DHT question (owner decision 2026-12-17), before the
-    -- listener, mDNS or the DHT start: nothing goes onto the network first.
-    -- The stored answer is used without asking; no terminal means no.
-    -- UMBRAVOX_DHT=1 (removed with the other variables under S2) is an
-    -- explicit opt-in and skips the question.
-    dhtByEnv <- readIORef (cfgDHTEnabled cfg)
-    when (not dhtByEnv && buildSupportsDiscovery) $ do
-        dhtConsent <- resolveDHTConsent cfg askOnTerminal
-        when dhtConsent (writeIORef (cfgDHTEnabled cfg) True)
+    -- DHT and LAN run only if switched on and the stop allows them
+    -- (Penumbra pauses both).  UMBRAVOX_DHT=1 (removed with the other
+    -- variables under S2) switches the DHT on for this run.
+    stopNow <- readIORef (cfgReachMode cfg)
+    dhtEnv <- lookupEnv "UMBRAVOX_DHT"
+    when (dhtEnv == Just "1") (writeIORef (cfgWantDHT cfg) True)
+    wantDHT <- readIORef (cfgWantDHT cfg)
+    wantLAN <- readIORef (cfgWantLAN cfg)
+    writeIORef (cfgDHTEnabled cfg) (wantDHT && stopNow /= Penumbra && buildSupportsDiscovery)
+    writeIORef (cfgMDNSEnabled cfg) (wantLAN && stopNow /= Penumbra && buildSupportsDiscovery)
     activeListenPort <- readIORef (cfgListenPort cfg)
     putStrLn ""
     putStrLn $ "  Network: starting tcp listener on " ++ show activeListenPort ++ " before storage selection"
@@ -328,19 +335,7 @@ runUi flags = do
             hFlush stdout
     withRawMode (clearScreen >> render st >> eventLoop st) `finally` restoreTerminal
 
--- | Ask the DHT question on the terminal; 'Nothing' without a terminal or
--- at end of input.
-askOnTerminal :: IO (Maybe String)
-askOnTerminal = do
-    tty <- hIsTerminalDevice stdin
-    if not tty
-        then pure Nothing
-        else do
-            putStr ("  " ++ dhtQuestion)
-            hFlush stdout
-            (Just <$> getLine) `catchIOError` const (pure Nothing)
-
--- | Apply @UMBRAVOX_REACH@ (selective, chaste or private); exits with
+-- | Apply @UMBRAVOX_REACH@ (penumbra, dusk or twilight); exits with
 -- status 2 on an unknown value or a refused stop.
 applyStartupReachMode :: AppState -> IO ()
 applyStartupReachMode st = do
@@ -358,9 +353,11 @@ applyStartupReachMode st = do
     case reachEnv of
         Nothing -> pure ()
         Just v -> case parseReachMode v of
-            Nothing -> refuse ("UMBRAVOX_REACH must be selective, chaste or private, not " ++ show v)
+            Nothing -> refuse ("UMBRAVOX_REACH must be penumbra, dusk or twilight, not " ++ show v)
             Just mode -> do
-                r <- setReachMode st mode
+                -- For this run only: the variable never changes the store
+                -- (security review 2026-12-17, M4).
+                r <- setReachModeFor False st mode
                 case r of
                     Left e -> refuse e
                     Right _ -> putStrLn ("  Network: privacy " ++ reachModeLabel mode)

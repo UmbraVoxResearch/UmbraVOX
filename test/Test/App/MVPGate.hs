@@ -33,13 +33,13 @@ runTests = do
     writeIORef (cfgPEXEnabled cfg) True
     b <- expectViolation cfg "peer exchange"
     writeIORef (cfgPEXEnabled cfg) False
-    -- Promiscuous accepts any peer and is excluded; the other stops pass.
+    -- Daylight accepts any peer and is excluded; the other stops pass.
     origMode <- readIORef (cfgReachMode cfg)
-    writeIORef (cfgReachMode cfg) Promiscuous
+    writeIORef (cfgReachMode cfg) Daylight
     c <- expectViolation cfg "promiscuous mode"
     passes <- mapM (\m -> writeIORef (cfgReachMode cfg) m >> validateMVPConfig cfg)
-        [Selective, Chaste, Private]
-    d <- assertEq "Selective, Chaste and Private pass the gate" True (all (either (const False) (const True)) passes)
+        [Twilight, Dusk, Penumbra]
+    d <- assertEq "Twilight, Dusk and Penumbra pass the gate" True (all (either (const False) (const True)) passes)
     writeIORef (cfgReachMode cfg) origMode
     -- PEX discovery source is excluded.
     origSources <- readIORef (cfgDiscoverySources cfg)

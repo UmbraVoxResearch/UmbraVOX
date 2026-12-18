@@ -349,7 +349,7 @@ testV3Contact identity = do
 -- oversize value and too many settings are refused.
 testSettingsPayload :: IdentityKey -> IO Bool
 testSettingsPayload identity = do
-    let settings = Map.fromList [("dht.consent", BS.singleton 1), ("reach", C8.pack "chaste")]
+    let settings = Map.fromList [("dht.consent", BS.singleton 1), ("reach", C8.pack "dusk")]
     mP <- encodeStorePayloadFull identity [] Nothing settings
     mBadKey <- encodeStorePayloadFull identity [] Nothing (Map.singleton "Bad Key" BS.empty)
     mLong <- encodeStorePayloadFull identity [] Nothing
@@ -367,7 +367,7 @@ testSettingsPayload identity = do
             let entry k v = BS.singleton (fromIntegral (length k)) <> C8.pack k
                     <> BS.pack [0, fromIntegral (BS.length v)] <> v
                 e1 = entry "dht.consent" (BS.singleton 1)
-                e2 = entry "reach" (C8.pack "chaste")
+                e2 = entry "reach" (C8.pack "dusk")
                 prefix = BS.take (BS.length p - 1 - BS.length e1 - BS.length e2) p
             c <- assertEq "the block is count, then entries in key order" True
                 (prefix <> BS.singleton 2 <> e1 <> e2 == p)

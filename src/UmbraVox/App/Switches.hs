@@ -1,0 +1,119 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- | The privacy switches kept in the encrypted identity store (owner
+-- decisions 2026-12-17, OWNER-DECISIONS.md "Slider names, defaults and
+-- switches"; S1: all settings in the encrypted store).
+--
+-- Three settings: the slider stop ('reachKey'), the DHT switch ('dhtKey')
+-- and the LAN (mDNS) switch ('lanKey').  Nothing is asked at startup and
+-- everything is off by default: without a stored value the stop is Dusk and
+-- both switches are off.  Only a change the user makes is stored; a value
+-- this version did not write is ignored (the default stays).
+--
+-- 'loadSwitches' only sets the configuration; the caller starts nothing
+-- before it has run and starts the DHT and mDNS only when the stop allows
+-- them (Penumbra refuses both).
+module UmbraVox.App.Switches
+    ( reachKey
+    , dhtKey
+    , lanKey
+    , reachModeName
+    , parseReachModeName
+    , SaveProblem(..)
+    , saveNote
+    , loadSwitches
+    , storeReachMode
+    , storeSwitch
+    ) where
+
+import Data.Char (toLower, toUpper)
+import Data.IORef (readIORef, writeIORef)
+import qualified Data.ByteString.Char8 as C8
+
+import UmbraVox.App.Config (AppConfig(..), ReachMode(..))
+import UmbraVox.Identity.Store (identityStoreSetSetting, identityStoreSetting)
+
+-- | Store keys.
+reachKey, dhtKey, lanKey :: String
+reachKey = "reach"
+dhtKey = "dht"
+lanKey = "lan"
+
+-- | The lower-case name of a stop, as stored and as configured.
+reachModeName :: ReachMode -> String
+reachModeName = map toLower . show
+
+-- | A stop by its name (any case).
+parseReachModeName :: String -> Maybe ReachMode
+parseReachModeName s =
+    case [ m | m <- [minBound .. maxBound], reachModeName m == map toLower s ] of
+        [m] -> Just m
+        _ -> Nothing
+
+-- | Read the stored stop and switches into the configuration.  @allowed@
+-- lists the stops this build offers, strictest first.  A stored stop this
+-- build knows but does not offer (Daylight opened by the strict build)
+-- gives Dusk, which is narrower.  A stored stop this version cannot read
+-- (written by a newer one, e.g. the reserved Umbra) gives the strictest
+-- stop offered, never a wider one (security review 2026-12-17, M6); the
+-- notice says so.  Returns what was applied, for the log, and the notice.
+loadSwitches :: AppConfig -> [ReachMode] -> IO ([(String, String)], Maybe String)
+loadSwitches cfg allowed = do
+    mStore <- readIORef (cfgIdentityStore cfg)
+    case mStore of
+        Nothing -> pure ([], Nothing)
+        Just store -> do
+            reach <- fmap C8.unpack <$> identityStoreSetting store reachKey
+            dht <- fmap C8.unpack <$> identityStoreSetting store dhtKey
+            lan <- fmap C8.unpack <$> identityStoreSetting store lanKey
+            let strictest = case allowed of
+                    (m : _) -> m
+                    [] -> Dusk
+                pick = case reach of
+                    Nothing -> Nothing
+                    Just v -> case parseReachModeName v of
+                        Just m | m `elem` allowed -> Just (m, Nothing)
+                               | otherwise -> Just (Dusk, Just (map toUpper v
+                                    ++ " is not offered by this build: Dusk instead"))
+                        Nothing -> Just (strictest, Just ("stored privacy stop " ++ show v
+                                    ++ " unknown to this version: " ++ reachModeName strictest ++ " instead"))
+            (r, notice) <- case pick of
+                Nothing -> pure ([], Nothing)
+                Just (m, n) -> do
+                    writeIORef (cfgReachMode cfg) m
+                    pure ([(reachKey, reachModeName m)], n)
+            d <- onOff dht (writeIORef (cfgWantDHT cfg)) dhtKey
+            l <- onOff lan (writeIORef (cfgWantLAN cfg)) lanKey
+            pure (r ++ d ++ l, notice)
+  where
+    onOff v set k = case v of
+        Just "on" -> set True >> pure [(k, "on")]
+        Just "off" -> set False >> pure [(k, "off")]
+        _ -> pure []
+
+-- | Why a setting was not kept.
+data SaveProblem
+    = NoStore          -- ^ no identity store: the change lasts this run
+    | SaveFailed String  -- ^ the store could not be written
+    deriving stock (Eq, Show)
+
+-- | The note a status line gets after a save (security review 2026-12-17,
+-- M2/L4: a failed save is shown, never reported as success).
+saveNote :: Either SaveProblem () -> String
+saveNote (Right ()) = ""
+saveNote (Left NoStore) = " (for this run only: no identity store)"
+saveNote (Left (SaveFailed e)) = " (NOT SAVED: " ++ e ++ "; a restart would bring back the old setting)"
+
+-- | Keep the stop in the store.
+storeReachMode :: AppConfig -> ReachMode -> IO (Either SaveProblem ())
+storeReachMode cfg m = put cfg reachKey (reachModeName m)
+
+-- | Keep a switch ('dhtKey' or 'lanKey') in the store.
+storeSwitch :: AppConfig -> String -> Bool -> IO (Either SaveProblem ())
+storeSwitch cfg k on = put cfg k (if on then "on" else "off")
+
+put :: AppConfig -> String -> String -> IO (Either SaveProblem ())
+put cfg k v = do
+    mStore <- readIORef (cfgIdentityStore cfg)
+    case mStore of
+        Nothing -> pure (Left NoStore)
+        Just store -> either (Left . SaveFailed . show) Right <$> identityStoreSetSetting store k (Just (C8.pack v))

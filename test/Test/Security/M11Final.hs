@@ -955,7 +955,7 @@ testIA016VRFIdentityBindingInfo = do
 --             substitutes a crafted file that pre-trusts their key.
 -- Vulnerability: Corrupted trust DB causes Chaste/Selective modes to accept
 --             the attacker's key, breaking authentication.
--- Fix:        Since 2026-12-17 the inbound policy (Chaste, Selective) trusts
+-- Fix:        Since 2026-12-17 the inbound policy (Dusk, Twilight; then named Chaste, Selective) trusts
 --             exactly the contacts of the encrypted identity store
 --             (AES-256-GCM over the whole payload); the legacy in-memory
 --             trust sets were removed.

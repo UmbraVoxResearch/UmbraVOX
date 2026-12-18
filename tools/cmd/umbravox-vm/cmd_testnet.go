@@ -127,7 +127,7 @@ var tnScenarios = map[string]tnScenario{
 	// (UMBRAVOX_RELAYS), pair through invitations, which name the relay
 	// (version 3), and b1 reaches c1 by fingerprint: c1's invitation
 	// address is behind NAT C, so only the relay carries the session. Then
-	// b1 restarts in Private mode and reaches c1 again, through the relay it
+	// b1 restarts in Penumbra (was Private mode) and reaches c1 again, through the relay it
 	// keeps for c1, with no direct attempt.
 	"nat": {
 		topo: testnet.Topology{
@@ -910,12 +910,12 @@ func tnNAT(r *tnRun) {
 	if !r.relayChat("b1", "c1", fps["c1"], "fast") {
 		return
 	}
-	// Private: b1 restarts with UMBRAVOX_REACH=private; it may reach c1 only
+	// Penumbra: b1 restarts with UMBRAVOX_REACH=penumbra; it may reach c1 only
 	// through a relay it keeps for c1 (from c1's invitation or relay notice).
-	if !r.restartApp("b1", relays+"\nexport UMBRAVOX_REACH=private") {
+	if !r.restartApp("b1", relays+"\nexport UMBRAVOX_REACH=penumbra") {
 		return
 	}
-	r.relayChat("b1", "c1", fps["c1"], "private")
+	r.relayChat("b1", "c1", fps["c1"], "penumbra")
 }
 
 // relayChat: from connects to to by fingerprint and must be connected

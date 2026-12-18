@@ -1,4 +1,17 @@
-One question about the DHT at first start (2026-12-17; UNRELEASED)
+Privacy slider renamed; nothing asked at start; everything off by default (2026-12-17; UNRELEASED)
+- The stops are now, strictest first: Penumbra (contacts through relays only; your
+  relay sees your address, your contacts do not), Dusk (the default: only your
+  contacts), Twilight (contacts plus requests) and, in development builds only,
+  Daylight (anyone). They were Private, Chaste, Selective and Promiscuous.
+  UMBRAVOX_REACH takes penumbra, dusk or twilight.
+- The first-start DHT question of the previous entry is gone: nothing is asked at
+  start. DHT and LAN announcement (mDNS) stay off until you turn them on, in every
+  build (mDNS used to start on in development builds). Changing the stop turns
+  both off; Penumbra refuses them. The stop and both
+  switches are kept in the encrypted identity store; the status bar shows them, e.g.
+  DUSK · DHT OFF · LAN OFF. LAN is one setting wherever Settings shows it.
+
+One question about the DHT at first start (2026-12-17; UNRELEASED; replaced by the entry above)
 - The first start with an identity store asks "Let your contacts find you when your
   address changes? (your IP is visible to DHT nodes)", before anything goes onto the
   network. Only y or yes turns the DHT on; Enter or any other answer leaves it off.

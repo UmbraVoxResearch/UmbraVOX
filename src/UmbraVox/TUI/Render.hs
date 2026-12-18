@@ -4,12 +4,13 @@ module UmbraVox.TUI.Render
     , clearScreen, goto, showCursor, hideCursor, withRawMode
     , getTermSize, clampSize, sizeValid, calcLayout
     , showOverlay, padR, isPfx
-    , statusBarConnTag, sessionPathLabel
+    , statusBarConnTag, privacyTag, sessionPathLabel
     , fullFingerprintLines
     ) where
 
 import Control.Monad (forM_, when)
 import Data.Bits (shiftR, (.&.))
+import Data.Char (toUpper)
 import qualified Data.ByteString as BS
 import Data.IORef (readIORef, writeIORef)
 import Data.List (intercalate, isPrefixOf, stripPrefix)
@@ -767,11 +768,10 @@ shortFingerprint bs = concatMap hex2 (BS.unpack (BS.take 4 padded))
 -- | The status bar's session, storage, discovery and text tags.  Storage is
 -- EPHEMERAL or PERSISTENT by the storage settings alone: the connection
 -- mode no longer turns storage off (2026-12-17), so it is not an input.
--- DHT ON or OFF is the answer to the first-run DHT question, or the
--- Settings toggle (owner decision 2026-12-17: shown in the status bar).
-statusBarConnTag :: Bool -> Bool -> Bool -> Bool -> Int -> Int -> String
-statusBarConnTag isEphemeral anyPersistPlugin richEnabled dhtOn nSessions discCount =
-    sessionCount ++ modeTag ++ dhtTag ++ discTag ++ richTag ++ " \x25C6 " ++ versionFull
+-- The privacy part is 'privacyTag'.
+statusBarConnTag :: Bool -> Bool -> Bool -> String -> Int -> Int -> String
+statusBarConnTag isEphemeral anyPersistPlugin richEnabled privacy nSessions discCount =
+    sessionCount ++ modeTag ++ " \x25C6 " ++ privacy ++ discTag ++ richTag ++ " \x25C6 " ++ versionFull
   where
     sessionCount
         | nSessions > 0 = show nSessions ++ " session" ++ (if nSessions > 1 then "s" else "")
@@ -779,11 +779,18 @@ statusBarConnTag isEphemeral anyPersistPlugin richEnabled dhtOn nSessions discCo
     modeTag
         | isEphemeral || not anyPersistPlugin = " \x25C6 EPHEMERAL"
         | otherwise = " \x25C6 PERSISTENT"
-    dhtTag = if dhtOn then " \x25C6 DHT ON" else " \x25C6 DHT OFF"
     discTag = " \x25C6 D:" ++ show discCount
     richTag
         | richEnabled = " \x25C6 RICH"
         | otherwise   = " \x25C6 PLAIN"
+
+-- | The stop and whether the DHT and LAN announcement run now, always shown
+-- (owner decision 2026-12-17): e.g. @DUSK · DHT OFF · LAN OFF@.
+privacyTag :: ReachMode -> Bool -> Bool -> String
+privacyTag stop dhtOn lanOn =
+    map toUpper (show stop) ++ " \x00B7 DHT " ++ onOff dhtOn ++ " \x00B7 LAN " ++ onOff lanOn
+  where
+    onOff b = if b then "ON" else "OFF"
 
 -- | Status bar: absolute last row, full width, inverted colors.
 renderStatusBar :: Layout -> AppState -> String -> Bool -> Int -> IO ()
@@ -796,10 +803,13 @@ renderStatusBar lay st status richEnabled nSessions = do
     pluginReg <- readIORef (cfgPluginRegistry (asConfig st))
     discSources <- readIORef (cfgDiscoverySources (asConfig st))
     dhtOn <- readIORef (cfgDHTEnabled (asConfig st))
+    lanOn <- readIORef (cfgMDNSEnabled (asConfig st))
+    stop <- readIORef (cfgReachMode (asConfig st))
     let anyPersistPlugin = any (\pid -> pluginEnabledReg pid pluginReg)
             ["key-persistence", "message-storage", "ratchet-persistence", "runtime-logging", "full-persistence"]
         discCount = Set.size discSources
-        connTag = statusBarConnTag isEphemeral anyPersistPlugin richEnabled dhtOn nSessions discCount
+        connTag = statusBarConnTag isEphemeral anyPersistPlugin richEnabled (privacyTag stop dhtOn lanOn)
+            nSessions discCount
         -- M17.7.1: show session fingerprint in ephemeral mode when idle
         fpTag = case (isEphemeral, mIdentity) of
             (True, Just ik) -> " [" ++ shortFingerprint (ikX25519Public ik) ++ "]"
@@ -850,6 +860,8 @@ render st = do
         dlgScroll <- readIORef (asDialogScroll st)
         dialogToken <- dialogTokenLines st dlgBuf regenCb dlg
         dhtOnNow <- readIORef (cfgDHTEnabled (asConfig st))
+        lanOnNow <- readIORef (cfgMDNSEnabled (asConfig st))
+        stopNow <- readIORef (cfgReachMode (asConfig st))
         let entries = Map.toList sessions
             chatH' = lChatH lay
             contactsH = max 1 (chatH' - lIdentityH lay)
@@ -880,7 +892,7 @@ render st = do
                       selectedToken, mSelStart)
             chromeToken =
                 show (rows, cols, mOpen, menuIdx, dlg, browsePage, browseFilter, dlgBuf, status, dialogToken, dlgScroll,
-                      dhtOnNow)
+                      privacyTag stopNow dhtOnNow lanOnNow)
             token =
                 "ok|L:" ++ show (quickHash leftToken) ++ "|R:" ++ show (quickHash rightToken)
                 ++ "|C:" ++ show (quickHash chromeToken) ++ "|I:" ++ show (quickHash identityToken)

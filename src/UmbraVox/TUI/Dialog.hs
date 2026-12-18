@@ -726,24 +726,25 @@ settingsFullTab ctx tabIx =
             reach <- readIORef (cfgReachMode (sctxAppConfig ctx))
             relayPort <- readIORef (cfgContactRelayPort (sctxAppConfig ctx))
             let srcOn src = Set.member src discSources
-                manualPex = reach == Promiscuous
+                manualPex = reach == Daylight
             pure $
                 [ " Discovery Sources"
-                , "   1. mDNS (LAN):    [" ++ tf (srcOn DiscMDNS) ++ "]"
+                , "   1. mDNS (LAN):    [" ++ tf (sctxMdns ctx) ++ "]"
                 , "   2. Peer Exchange: [" ++ tf (srcOn DiscPEX) ++ "]"
                 , "   3. Environment:   [" ++ tf (srcOn DiscEnvVar) ++ "]"
                 , "   4. DNS SRV:       [" ++ tf (srcOn DiscDNS) ++ "]"
                 , "   5. Config file:   [" ++ tf (srcOn DiscConfigFile) ++ "]"
                 , "   6. DHT:           [" ++ tf (srcOn DiscDHT) ++ "]"
                 , ""
-                , " Active: " ++ show (Set.size discSources) ++ " of 6 sources"
+                , " Active: " ++ show (Set.size (Set.delete DiscMDNS discSources) + fromEnum (sctxMdns ctx))
+                    ++ " of 6 sources"
                 ]
                 ++ (if manualPex
-                    then [ "", "   d. [Exchange Peers]  (manual PEX, Promiscuous, development build)" ]
+                    then [ "", "   d. [Exchange Peers]  (manual PEX, Daylight, development build)" ]
                     else [])
                 ++ [ ""
                    , " Reaching contacts (Privacy " ++ sctxModeLabel ctx ++ ", Security tab)"
-                   , if reach == Private
+                   , if reach == Penumbra
                        then "      relays only; your relay sees your address"
                        else "      direct first, then relays"
                    , "   7. Relays:        " ++ show (length relays) ++ " configured"
@@ -759,14 +760,17 @@ settingsFullTab ctx tabIx =
                 [ " Security"
                 , "   c. Privacy:       [" ++ sctxModeLabel ctx ++ "]"
                 , if mvpStrictProfile
-                    then "   (Selective / Chaste / Private; this build has no accept-all stop)"
-                    else "   (Promiscuous / Selective / Chaste / Private)"
+                    then "   (Penumbra / Dusk / Twilight; this build has no accept-all stop)"
+                    else "   (Penumbra / Dusk / Twilight / Daylight)"
                 , ""
-                , "   Selective: contacts, plus requests (not built yet: others refused)"
-                , "   Chaste:    only your contacts can connect"
-                , "   Private:   contacts through relays only (needs a relay)"
+                , "   Penumbra: contacts through relays only (needs a relay);"
+                , "             your relay sees your address, contacts do not"
+                , "   Dusk:     only your contacts can connect; they see your address"
+                , "   Twilight: contacts, plus requests (not built yet: others refused)"
                 , ""
                 , " A stricter stop closes sessions that are not with a contact."
+                , " DHT and LAN (Discovery tab) stay off until you turn them on;"
+                , " changing the stop turns both off; Penumbra refuses them."
                 ]
         5 -> pure (pluginsTabLines (sctxPluginRegistry ctx))
         _ -> do

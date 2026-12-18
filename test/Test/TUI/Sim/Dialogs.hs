@@ -24,7 +24,7 @@ import UmbraVox.TUI.Dialog
     ( browseOverlayLines, overlayBounds, overlayCloseBounds, overlayScrollbarBounds, settingsOverlayLines
     , helpOverlayLines, newConnOverlayLines, promptOverlayLines, wrapOverlayLines, overlayButtonAtLine
     )
-import UmbraVox.TUI.RuntimeReach (nextReachMode)
+import UmbraVox.TUI.RuntimeReach (nextReachMode, selectableReachModes)
 import UmbraVox.TUI.Types
 import UmbraVox.TUI.Input (handleDialog, handleSettingsDlg, handleNewConnDlg, handleNormal, handleMouseDrag)
 
@@ -576,21 +576,29 @@ testSettingsAutoSaveToggle = do
     after <- readIORef (cfgAutoSaveMessages (asConfig st))
     assertEq "settings '8' toggles auto-save" True (before /= after)
 
--- | The privacy slider: Selective, then Chaste, then Private, which needs
--- a relay: without one it is refused and the slider moves on past it.
+-- | The loosest stop this build offers.
+loosestStop :: ReachMode
+loosestStop = case reverse selectableReachModes of
+    (m : _) -> m
+    [] -> Dusk
+
+-- | The privacy slider, strictest first: Penumbra, Dusk, Twilight (and
+-- Daylight in development builds), wrapping.  Penumbra needs a relay:
+-- without one it is refused and the slider moves on past it.
 testSettingsConnectionModeCycles :: IO Bool
 testSettingsConnectionModeCycles = do
     st <- mkTestState; writeIORef (asDialogMode st) (Just DlgSettings)
-    writeIORef (cfgReachMode (asConfig st)) Selective
+    writeIORef (cfgReachMode (asConfig st)) Dusk
     handleSettingsDlg st (KeyChar 'c')
     mode1 <- readIORef (cfgReachMode (asConfig st))
+    writeIORef (cfgReachMode (asConfig st)) loosestStop
     handleSettingsDlg st (KeyChar 'c')
     mode2 <- readIORef (cfgReachMode (asConfig st))
     status <- readIORef (asStatusMsg st)
-    ok1 <- assertEq "settings 'c' first step" Chaste mode1
-    ok2 <- assertEq "settings 'c' skips Private without a relay" (nextReachMode Private) mode2
-    ok3 <- assertEq "settings 'c' says Private needs a relay" True
-        ("Private needs a relay first" `isIn` status)
+    ok1 <- assertEq "settings 'c' first step" Twilight mode1
+    ok2 <- assertEq "settings 'c' skips Penumbra without a relay" (nextReachMode Penumbra) mode2
+    ok3 <- assertEq "settings 'c' says Penumbra needs a relay" True
+        ("Penumbra needs a relay first" `isIn` status)
     pure (ok1 && ok2 && ok3)
 
 testSettingsConnectionModeDisconnectsRemoteSessions :: IO Bool
@@ -622,7 +630,9 @@ testSettingsConnectionModeDisconnectsRemoteSessions = do
             }
     writeIORef (cfgSessions (asConfig st)) (Map.singleton sid si)
     writeIORef (cfgNextId (asConfig st)) 2
-    writeIORef (cfgReachMode (asConfig st)) Selective
+    -- The loosest stop of this build; 'c' wraps to Penumbra (refused
+    -- without a relay) and moves on to Dusk, which is stricter.
+    writeIORef (cfgReachMode (asConfig st)) loosestStop
     sessionsBefore <- readIORef (cfgSessions (asConfig st))
     let hadTransport = case Map.lookup sid sessionsBefore of
             Just found -> case siTransport found of
@@ -641,7 +651,7 @@ testSettingsConnectionModeDisconnectsRemoteSessions = do
     ok1 <- assertEq "settings 'c' starts from remote session" True hadTransport
     ok2 <- assertEq "a stricter stop closes a session that is not with a contact" True disconnected
     ok3 <- assertEq "settings 'c' status names the stop and the closed count" True
-        ("CHASTE" `isIn` status && "1 session(s) closed" `isIn` status)
+        ("DUSK" `isIn` status && "1 session(s) closed" `isIn` status)
     pure (ok1 && ok2 && ok3)
 
 testSettingsRetentionAppliesAndPrunes :: IO Bool

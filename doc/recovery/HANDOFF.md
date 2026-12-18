@@ -357,11 +357,17 @@ In progress:
    capped by the stop, no prompts; a Privacy panel (key + status bar click)
    plus the menus, one record per setting. Expert privacy and security
    reviews 2026-12-17; owner 2026-12-18 "Fix all issues in this MVP"
-   (`OWNER-DECISIONS.md` "Slider review findings"; TODO lists A-F). Next,
-   in order: (3b) rename,
-   remove the startup question, keep stop/DHT/LAN in the store, restore
-   DHT/LAN after Penumbra, status bar `STOP · DHT · LAN`; (3c) the Privacy
-   panel; (4) P2 certificate and P7 labels; (5) W1–W9 requests; (6) remove the
+   (`OWNER-DECISIONS.md` "Slider review findings"; TODO lists A-F). Step 3b
+   done 2026-12-18: rename, no startup question, stop/DHT/LAN in the store
+   (`App/Switches.hs`), a stop change turns DHT and LAN off, status bar
+   `STOP · DHT · LAN`, review fixes M2/M4/M6. Verified: build 0 warnings;
+   privacy-switches (twice), reach-mode, tui-sim-settings-edge,
+   tui-sim-dialogs, mvp-scope, tui-render, hardening-tcp 13/13,
+   identity-store, app-startup, relay-runtime passed; secure-mvp-strict
+   passed (657 PASS lines). Next, in order: review-fix lists A (security),
+   B (relays, listener), C (start-up), D (Privacy panel, path, Go offline),
+   E (store padding, reservations); (4) P2 certificate and P7 labels with
+   the identity-hiding handshake (F); (5) W1–W9 requests; (6) remove the
    chat-peer PEX, node exchange, relay announcement; (7) Dandelion++ with
    N2/N3; (8) L1 LAN switch; (9) S2 config files; (10) release on the strict
    profile, retire the chaste-only build.

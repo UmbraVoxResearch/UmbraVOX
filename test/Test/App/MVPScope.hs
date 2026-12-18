@@ -237,13 +237,13 @@ testCoreDumpPolicy = do
 
 -- | Finding (second expert review 2026-12-17): the strict build must not
 -- reach the accept-all stop from Settings; from any stop, the slider stays
--- in Selective, Chaste and Private.  A development build reaches all four.
+-- in Twilight, Dusk and Penumbra.  A development build reaches all four.
 testConnectionModes :: IO Bool
 testConnectionModes = do
     let modes = [minBound .. maxBound] :: [ReachMode]
         reached = [ m | start <- modes, m <- take 8 (iterate nextReachMode start), m /= start ]
-        allowed = if mvpStrictProfile then [Selective, Chaste, Private] else modes
-    a <- assertEq "selectable connection modes" allowed selectableReachModes
-    b <- assertEq "the mode cycle reaches exactly the selectable modes" allowed
-        [ m | m <- modes, m `elem` reached ]
+        allowed = if mvpStrictProfile then [Penumbra, Dusk, Twilight] else [Penumbra, Dusk, Twilight, Daylight]
+    a <- assertEq "selectable stops, strictest first" allowed selectableReachModes
+    b <- assertEq "the slider reaches exactly the selectable stops"
+        (filter (`elem` allowed) modes) (filter (`elem` reached) modes)
     pure (a && b)

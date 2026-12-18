@@ -101,7 +101,7 @@ network-protocol
 [client] scope=mvp deadline=900
 build-profile
 mvp-gate
-dht-consent
+privacy-switches
 mvp-scope
 identity-startup
 identity-pin

@@ -196,14 +196,14 @@ connectToPeer st h mPort
     | Nothing <- mPort, Just fp <- parseFingerprint h = connectToContact st fp
 connectToPeer st h mPort = do
     mode <- readIORef (cfgReachMode (asConfig st))
-    if mode == Private
+    if mode == Penumbra
         then emitStatus st privateDirectRefused
         else connectToAddress st h mPort
 
--- | Shown when Private mode refuses a direct connection.
+-- | Shown when Penumbra refuses a direct connection.
 privateDirectRefused :: String
 privateDirectRefused =
-    "Private mode connects through relays only: connect to a contact by fingerprint"
+    "Penumbra connects through relays only: connect to a contact by fingerprint"
 
 connectToAddress :: AppState -> String -> Maybe Int -> IO ()
 connectToAddress st h mPort =
@@ -264,9 +264,9 @@ data PresenceInputs = PresenceInputs
 presenceInputs :: AppConfig -> IO (Maybe PresenceInputs)
 presenceInputs cfg = do
     mode <- readIORef (cfgReachMode cfg)
-    if mode == Private then pure Nothing else presenceInputsFast cfg
+    if mode == Penumbra then pure Nothing else presenceInputsFast cfg
 
--- | 'presenceInputs' in Fast mode.  Private publishes nothing anywhere.
+-- | 'presenceInputs' in Fast mode.  Penumbra publishes nothing anywhere.
 presenceInputsFast :: AppConfig -> IO (Maybe PresenceInputs)
 presenceInputsFast cfg = do
     mStore <- readIORef (cfgIdentityStore cfg)
@@ -321,8 +321,8 @@ presenceAnnounceSeconds = 900
 startDHTParticipation :: AppState -> IO (Either String ())
 startDHTParticipation st = do
     mode <- readIORef (cfgReachMode (asConfig st))
-    if mode == Private
-        then pure (Left "Private mode publishes nothing to and looks nothing up in the DHT")
+    if mode == Penumbra
+        then pure (Left "Penumbra publishes nothing to and looks nothing up in the DHT")
         else startDHTParticipationFast st
 
 startDHTParticipationFast :: AppState -> IO (Either String ())
@@ -487,7 +487,7 @@ connectToContact st fp = do
                         emitStatus st "Contact is not verified; compare fingerprints first"
                     | otherwise -> do
                         mode <- readIORef (cfgReachMode cfg)
-                        if mode == Private
+                        if mode == Penumbra
                             then connectToContactPrivate st fp c
                             else connectToContactFast st fp c
 
@@ -505,14 +505,14 @@ knownContactRelays cfg c = do
         | reKey e `elem` seen = nubByKey seen es
         | otherwise = e : nubByKey (reKey e : seen) es
 
--- | Private: no lookup, no direct endpoint; only the relays the contact is
+-- | Penumbra: no lookup, no direct endpoint; only the relays the contact is
 -- known to wait at.
 connectToContactPrivate :: AppState -> Fingerprint -> StoredContact -> IO ()
 connectToContactPrivate st fp c = do
     let cfg = asConfig st
     known <- knownContactRelays cfg c
     if null known
-        then emitStatus st ("Private mode: no relay known for " ++ shortFingerprint fp
+        then emitStatus st ("Penumbra: no relay known for " ++ shortFingerprint fp
             ++ " (its invitation, a session with it or its presence in Fast mode names them)")
         else do
             emitStatus st ("Connecting to " ++ shortFingerprint fp ++ " through a relay...")
@@ -666,7 +666,7 @@ connectGroupPeers st ik (p:ps) successes failures =
 connectGroupTargets :: AppState -> [String] -> IO ()
 connectGroupTargets st peers = do
     mode <- readIORef (cfgReachMode (asConfig st))
-    if mode == Private
+    if mode == Penumbra
         then emitStatus st privateDirectRefused
         else connectGroupDirect st peers
 

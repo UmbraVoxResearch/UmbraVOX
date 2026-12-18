@@ -132,7 +132,8 @@ newDefaultAppConfig = do
             Just raw -> raw `elem` ["1", "true", "TRUE", "yes", "YES", "on", "ON"]
             Nothing -> False
         initialDebug = if pluginEnabled PluginRuntimeLogging then debugEnabled else False
-        initialMDNS = pluginEnabled PluginDiscovery && not mvpStrictProfile
+        -- Owner decision 2026-12-17: everything is off by default, in every build.
+        initialMDNS = False
         initialPEX = False
         initialPersistencePref = if pluginEnabled PluginPersistentStorage then Nothing else Just False
         initialAutoSave = pluginEnabled PluginPersistentStorage
@@ -222,10 +223,12 @@ newDefaultAppConfig = do
         <*> newIORef Map.empty           -- cfgRelayOffers: from verified contacts
         <*> newIORef Map.empty           -- cfgRelayParked: parking workers
         <*> newIORef Nothing             -- cfgRelayThread: relay runtime loop and its nudge
-        <*> newIORef Chaste              -- cfgReachMode: the slider; Chaste (contacts only) is the default
+        <*> newIORef Dusk              -- cfgReachMode: the slider; Dusk (contacts only) is the default
         <*> newIORef Map.empty           -- cfgContactRelays: learned per contact
         <*> newIORef Map.empty           -- cfgSessionPeers: sessions with pinned contacts
         <*> newIORef Map.empty           -- cfgPendingPlain: responder queues before start
+        <*> newIORef (dhtOn && pluginEnabled PluginDiscovery)  -- cfgWantDHT: off unless switched on
+        <*> newIORef False               -- cfgWantLAN: off unless switched on
 
 initializeLocalIdentity :: AppConfig -> IO IdentityKey
 initializeLocalIdentity cfg = do

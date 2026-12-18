@@ -34,24 +34,27 @@ import UmbraVox.Storage.Class (StorageHandle)
 
 type SessionId = Int
 
--- | The reach slider (owner decision 2026-12-17, OWNER-DECISIONS.md "Reach
--- modes: one slider").  One setting decides who may connect in and how
--- contacts are reached; it replaced the four connection modes (Swing,
--- Promiscuous, Selective, Chaste) and the Fast/Private setting.
+-- | The reach slider (owner decisions 2026-12-17, OWNER-DECISIONS.md "Reach
+-- modes: one slider" and "Slider names, defaults and switches").  One
+-- setting decides who may connect in and how contacts are reached; it
+-- replaced the four connection modes (Swing, Promiscuous, Selective,
+-- Chaste) and the Fast/Private setting.  Strictest first: Penumbra, Dusk,
+-- Twilight, Daylight; Umbra is reserved.
 --
--- * Selective: contacts, plus requests the user accepts or blocks (AT-06
---   W5; until requests exist, other keys are refused); direct, relays as a
---   backup; the DHT if the user said yes.
--- * Chaste (the default): contacts only; otherwise as Selective.
--- * Private: contacts only, through relays only; nothing is published to or
+-- * Twilight (was Selective): contacts, plus requests the user accepts or
+--   blocks (AT-06 W5; until requests exist, other keys are refused);
+--   direct, relays as a backup; the DHT and LAN if switched on.
+-- * Dusk (the default, was Chaste): contacts only; otherwise as Twilight.
+-- * Penumbra (was Private): contacts only, through relays only; nothing is published to or
 --   looked up in the DHT, no mDNS or peer exchange, no direct connection in
 --   or out.  It needs a configured relay.
--- * Promiscuous: accepts any key; development builds only (the strict build
---   cannot select it and the MVP gate refuses it).
+-- * Daylight (was Promiscuous): accepts any key; development builds only
+--   (the strict build cannot select it and the MVP gate refuses it).
 --
--- A stop changes no discovery or storage setting, except that Private stops
--- discovery while it is on; leaving Private turns nothing on by itself.
-data ReachMode = Promiscuous | Selective | Chaste | Private
+-- Changing the stop turns the DHT and LAN switches off ('cfgWantDHT',
+-- 'cfgWantLAN'; owner decision 2026-12-17); Penumbra refuses both while it
+-- is on; moving the slider never turns either on.
+data ReachMode = Daylight | Twilight | Dusk | Penumbra
     deriving stock (Eq, Show, Enum, Bounded)
 
 data AppConfig = AppConfig
@@ -134,14 +137,21 @@ data AppConfig = AppConfig
     , cfgReachMode           :: IORef ReachMode
     , cfgContactRelays       :: IORef (Map ByteString [RelayEntry])
       -- ^ Relays each contact waits at, by full fingerprint bytes, from
-      -- their presence (Fast); the path Private uses to reach them.
+      -- their presence (Fast); the path Penumbra uses to reach them.
     , cfgSessionPeers        :: IORef (Map SessionId ByteString)
       -- ^ The contact (full fingerprint bytes) of each live session with a
-      -- pinned contact, so a switch to Private can reconnect it by relay.
+      -- pinned contact, so a switch to Penumbra can reconnect it by relay.
     , cfgPendingPlain        :: IORef (Map SessionId (MVar [ByteString]))
       -- ^ per session, the responder's messages before its sending chain;
       -- each MVar is held across a send and a flush of that session only,
       -- so none is lost or reordered and other sessions never wait
       -- ^ What a responder queued before the initiator's first message
       -- (no sending chain yet), sent when it arrives.
+    , cfgWantDHT             :: IORef Bool
+      -- ^ The user's DHT switch (off by default; kept in the identity
+      -- store; a stop change turns it off).  'cfgDHTEnabled' is whether it
+      -- runs now.
+    , cfgWantLAN             :: IORef Bool
+      -- ^ The user's LAN (mDNS) switch, as 'cfgWantDHT'; 'cfgMDNSEnabled'
+      -- is whether it runs now.
     }

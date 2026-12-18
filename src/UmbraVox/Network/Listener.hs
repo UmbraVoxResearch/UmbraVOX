@@ -206,9 +206,9 @@ acceptLoopCore cs cbs ik port connCount ipCount listener = do
                 m <- readTVar ipCount
                 pure (Map.findWithDefault 0 peerHost m)
             reach <- readIORef (cfgReachMode cfg)
-            if reach == Private
+            if reach == Penumbra
               then do
-                -- T04 item 5: Private takes no direct connection in.
+                -- T04 item 5: Penumbra takes no direct connection in.
                 logEvent cfg "listener.private_refused" [("port", show port)]
                 anyClose at
             else if ipCountForHost >= maxPerIpConnections
@@ -226,17 +226,17 @@ acceptLoopCore cs cbs ik port connCount ipCount listener = do
                     trustCheck peerKey = do
                         mode <- readIORef (cfgReachMode cfg)
                         case mode of
-                            Promiscuous -> do
-                                lcOnStatus cbs ("Promiscuous: accepted " ++ take 8 (fingerprint peerKey))
+                            Daylight -> do
+                                lcOnStatus cbs ("Daylight: accepted " ++ take 8 (fingerprint peerKey))
                                 pure True
                             -- Finding:      (expert review 2026-12-17, T3; the
                             --               legacy mode table in
-                            --               UNVERIFIED-CONTACTS.md) Selective
+                            --               UNVERIFIED-CONTACTS.md) Twilight
                             --               accepted every unknown key; its
                             --               key-change check was keyed on the
                             --               peer's source port, new on every
                             --               connection, so it never fired.
-                            --               Chaste checked a legacy trust
+                            --               Dusk checked a legacy trust
                             --               table that invitation contacts are
                             --               never in, so contacts could not
                             --               connect in.
@@ -247,23 +247,23 @@ acceptLoopCore cs cbs ik port connCount ipCount listener = do
                             -- Fix:          both modes accept exactly the
                             --               identity-store contacts (by the
                             --               X25519 identity key the handshake
-                            --               authenticated). Selective refuses
+                            --               authenticated). Twilight refuses
                             --               other keys until requests exist
                             --               (AT-06 W5): fail closed, never an
-                            --               automatic acceptance. Chaste is
+                            --               automatic acceptance. Dusk is
                             --               the default (owner decision
                             --               2026-12-17, the slider).
                             -- Verified:     hardening-tcp
                             --               testUnknownPeerRefusedByDefault
                             --               (an unknown key is refused in
-                            --               Chaste and Selective, a contact is
+                            --               Dusk and Twilight, a contact is
                             --               accepted).
-                            Selective   -> contactsOnly "Selective" peerKey
-                            Chaste      -> contactsOnly "Chaste" peerKey
-                            -- Private takes no direct connection in (refused
+                            Twilight   -> contactsOnly "Twilight" peerKey
+                            Dusk      -> contactsOnly "Dusk" peerKey
+                            -- Penumbra takes no direct connection in (refused
                             -- before the handshake above); contacts only, in
                             -- case one gets this far.
-                            Private     -> contactsOnly "Private" peerKey
+                            Penumbra     -> contactsOnly "Penumbra" peerKey
                     contactsOnly :: String -> ByteString -> IO Bool
                     contactsOnly modeName peerKey = do
                         known <- isStoredContact cfg peerKey
@@ -326,7 +326,7 @@ isStoredContact cfg key = do
             pure (any (constantEq key . scX25519Public) contacts)
 
 -- | The pinned contact an inbound session is with, by the X25519 identity
--- key the handshake authenticated: a switch to Private reconnects it by
+-- key the handshake authenticated: a switch to Penumbra reconnects it by
 -- relay, and relay notices are exchanged with it.
 sessionPeer :: AppConfig -> IORef (Maybe ByteString) -> IO (Maybe ByteString)
 sessionPeer cfg peerRef = do

@@ -214,8 +214,9 @@ testMDNSToggleSetsRestartStatus = do
     writeIORef (asDialogMode st) (Just DlgSettings)
     handleSettingsDlg st (KeyChar '3')
     status <- readIORef (asStatusMsg st)
+    -- The test state has no identity store, so the switch lasts this run.
     assertEq "mDNS toggle status applied immediately"
-        "mDNS enabled and applied"
+        "mDNS enabled and applied (for this run only: no identity store)"
         status
 
 testPEXToggle :: IO Bool

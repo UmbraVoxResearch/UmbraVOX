@@ -22,6 +22,7 @@ import Data.IORef (IORef, readIORef, writeIORef, modifyIORef')
 import qualified Data.Map.Strict as Map
 import UmbraVox.App.Defaults (mdnsPollIntervalUs)
 import UmbraVox.App.RuntimeLog (logEvent)
+import UmbraVox.App.Switches (lanKey, saveNote, storeSwitch)
 import UmbraVox.BuildProfile
     ( BuildPluginId(..), pluginEnabled, pluginUnavailableStatus
     )
@@ -41,21 +42,26 @@ toggleMDNSSetting st = do
     on <- readIORef (cfgMDNSEnabled (asConfig st))
     if not (pluginEnabled PluginDiscovery)
         then emitStatus st (pluginUnavailableStatus PluginDiscovery)
-        else if reach == Private && not on
-        then emitStatus st "Private mode: mDNS stays off (relays only)"
+        else if reach == Penumbra && not on
+        then emitStatus st "Penumbra: mDNS stays off (relays only)"
         else do
+            -- The LAN switch (owner decision 2026-12-17): one record, kept
+            -- in the identity store; 'cfgMDNSEnabled' is whether it runs.
             modifyIORef' (cfgMDNSEnabled (asConfig st)) not
             enabled <- readIORef (cfgMDNSEnabled (asConfig st))
+            writeIORef (cfgWantLAN (asConfig st)) enabled
+            kept <- storeSwitch (asConfig st) lanKey enabled
             if enabled
                 then restartMDNS st
                 else stopMDNSManager st
             logEvent (asConfig st) "settings.mdns" [("enabled", show enabled)]
-            emitStatus st (if enabled then "mDNS enabled and applied" else "mDNS disabled and applied")
+            emitStatus st ((if enabled then "mDNS enabled and applied" else "mDNS disabled and applied")
+                ++ saveNote kept)
 
 restartMDNS :: AppState -> IO ()
 restartMDNS st = do
     reach <- readIORef (cfgReachMode (asConfig st))
-    if not (pluginEnabled PluginDiscovery) || reach == Private
+    if not (pluginEnabled PluginDiscovery) || reach == Penumbra
         then pure ()
         else do
             stopMDNSManager st
