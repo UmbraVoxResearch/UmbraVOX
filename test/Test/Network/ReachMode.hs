@@ -24,7 +24,8 @@ import UmbraVox.Identity.Pin
     ( Fingerprint(..), InvEndpoint(..), InvRelay(..), Invitation(..), deriveInvitationCapability
     , identityFingerprint, parseInvitationURI )
 import UmbraVox.Identity.Store
-    (StoredContact(..), createIdentityStore, identityStoreContacts, identityStoreRemoveContact)
+    ( StoredContact(..), createIdentityStore, identityStoreContacts, identityStoreRemoveContact
+    , identityStoreSetContactRelays )
 import UmbraVox.Network.DHT.Transport (DHTNodeIdentity(..), genNodeIdentity)
 import UmbraVox.Network.Discovery (DiscoverySource(..))
 import UmbraVox.Network.LiveRelay.Protocol
@@ -37,7 +38,7 @@ import UmbraVox.Protocol.Handshake (genIdentity)
 import UmbraVox.TUI.Render (sessionPathLabel)
 import UmbraVox.TUI.RuntimeCommand (RuntimeCommand(..), runRuntimeCommand)
 import UmbraVox.TUI.RuntimeNetwork
-    ( connectToContact, connectToPeer, startDHTParticipation, startListenerIfNeeded )
+    ( connectToContact, connectToPeer, startDHTParticipation, startListenerIfNeeded, syncListener )
 import UmbraVox.TUI.RuntimeReach
 import UmbraVox.TUI.RuntimeRelay (ensureRelayRuntime, stopRelayRuntime)
 import UmbraVox.TUI.RuntimeSettings (stopMDNSManager)
@@ -57,7 +58,9 @@ runTests = do
     h <- testRelayNoticeExchange
     i <- testLateDirectSessionRefused
     j <- testStricterStopUsesLiveContacts
-    pure (and [a, b, c, d, e, f, g, h, i, j])
+    k <- testPenumbraJoinsOnlyConfiguredRelays
+    l <- testListenerOnlyWithInboundPath
+    pure (and [a, b, c, d, e, f, g, h, i, j, k, l])
 
 someRelay :: IO RelayEntry
 someRelay = do
@@ -427,3 +430,54 @@ addContactAt st ik fp eps = do
     a <- addPersistentContact (asConfig st) c
     v <- markPersistentContactVerified (asConfig st) fp True
     pure (either (const False) (const True) a && either (const False) (const True) v)
+
+-- | Privacy review 2026-12-17, F2: Penumbra joins only the relays the user
+-- configured, never one only a contact names (it could be the contact's
+-- own and would show it our address).
+testPenumbraJoinsOnlyConfiguredRelays :: IO Bool
+testPenumbraJoinsOnlyConfiguredRelays = do
+    alice <- genIdentity
+    bob <- genIdentity
+    mSt <- withStore "f2-alice" alice
+    mBobFp <- identityFingerprint (ikEd25519Public bob) (ikX25519Public bob)
+    ours <- someRelay
+    theirs <- (\i -> InvRelay "127.0.0.1" 19462 (niPublic i)) <$> genNodeIdentity
+    case (mSt, mBobFp) of
+        (Just st, Just fp) -> do
+            writeIORef (cfgRelayEntries (asConfig st)) [ours]
+            added <- addContactAt st bob fp []
+            mStore <- readIORef (cfgIdentityStore (asConfig st))
+            setR <- maybe (pure False) (\store -> isRight <$> identityStoreSetContactRelays store fp [theirs]) mStore
+            r <- setReachMode st Penumbra
+            connectToContact st fp
+            s <- status st
+            assertEq "Penumbra does not join a relay only the contact names"
+                (True, True, True, True) (added, setR, isRight r, "you have not configured" `isInfixOf` s)
+        _ -> putStrLn "  FAIL: F2 test setup" >> pure False
+
+-- | Privacy review 2026-12-17, F3/F4: no chat listener without an inbound
+-- path (an advertised endpoint or LAN), and none in Penumbra.
+testListenerOnlyWithInboundPath :: IO Bool
+testListenerOnlyWithInboundPath = do
+    st <- mkTestState
+    ik <- genIdentity
+    relay <- someRelay
+    let cfg = asConfig st
+    writeIORef (cfgIdentity cfg) (Just ik)
+    writeIORef (cfgRelayEntries cfg) [relay]
+    writeIORef (cfgListenPort cfg) 19463
+    let running = maybe False (const True) <$> readIORef (cfgListenerThread cfg)
+    (do
+        none <- syncListener st "test"
+        r0 <- running
+        writeIORef (cfgAdvertisedEndpoints cfg) [InvEndpoint "127.0.0.1" 19463]
+        opened <- syncListener st "test"
+        r1 <- running
+        p <- setReachMode st Penumbra
+        r2 <- running
+        d <- setReachMode st Dusk
+        r3 <- running
+        assertEq "a listener only with an advertised endpoint, never in Penumbra"
+            (False, False, True, True, True, False, True, True)
+            (none, r0, opened, r1, isRight p, r2, isRight d, r3)) `finally` stopListener st
+

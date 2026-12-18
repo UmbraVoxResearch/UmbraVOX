@@ -469,34 +469,50 @@ testProcessRestartStoreIdentity = do
 
 testPromptWaitStartsListenerFirst :: IO Bool
 testPromptWaitStartsListenerFirst = do
-    binaryPath <- locateUmbravoxBinary
-    env0 <- getEnvironment
-    tmp <- getProjectTmpDir
-    let homeDir = tmp </> "umbravox-startup-prompt-home"
-        dataDir = homeDir </> ".umbravox"
-        childEnv = ("HOME", homeDir) : filter ((/= "HOME") . fst) env0
-        cp = (proc binaryPath [])
-            { env = Just childEnv
-            , std_in = CreatePipe
-            , std_out = CreatePipe
-            , std_err = CreatePipe
-            }
-    createDirectoryIfMissing True dataDir
-    result <- withPromptProcess cp $ \stdoutH ph -> do
-        stdoutText <- readUntilContains stdoutH "Enable persistent storage?" (8 * 1000000)
-        let mPort = parseStartupListenPort stdoutText
-        reachable <- maybe (pure False) canConnectLocalListener mPort
-        ok1 <- assertEq "startup prompt still appears" True
-            ("Enable persistent storage?" `isInfixOf` stdoutText)
-        ok2 <- assertEq "startup announces listener before prompt" True
-            (listenerAppearsBeforePrompt stdoutText)
-        ok3 <- assertEq "startup prompt listener port parsed" True (maybe False (> 0) mPort)
-        ok4 <- assertEq "startup listener reachable before prompt answer" True reachable
-        terminateProcess ph
-        _ <- waitForProcess ph
-        pure (and [ok1, ok2, ok3, ok4])
-    cleanupDir homeDir
-    pure result
+    -- Privacy review 2026-12-17, F3/F4: by default nothing tells anyone
+    -- where to reach us, so no listener opens; with an advertised endpoint
+    -- it opens before the storage prompt.
+    closed <- promptRun "umbravox-startup-prompt-closed" [] $ \stdoutText -> do
+        ok1 <- assertEq "startup without an inbound path opens no listener" (True, False)
+            ( "  Network: no listener" `isInfixOf` stdoutText
+            , "  Network: starting tcp listener on " `isInfixOf` stdoutText )
+        pure ok1
+    opened <- promptRun "umbravox-startup-prompt-home" [("UMBRAVOX_ADVERTISED_ENDPOINT", "127.0.0.1:7853")] $
+        \stdoutText -> do
+            let mPort = parseStartupListenPort stdoutText
+            reachable <- maybe (pure False) canConnectLocalListener mPort
+            ok2 <- assertEq "startup announces listener before prompt" True
+                (listenerAppearsBeforePrompt stdoutText)
+            ok3 <- assertEq "startup prompt listener port parsed" True (maybe False (> 0) mPort)
+            ok4 <- assertEq "startup listener reachable before prompt answer" True reachable
+            pure (and [ok2, ok3, ok4])
+    pure (closed && opened)
+  where
+    promptRun home extra check = do
+        binaryPath <- locateUmbravoxBinary
+        env0 <- getEnvironment
+        tmp <- getProjectTmpDir
+        let homeDir = tmp </> home
+            dataDir = homeDir </> ".umbravox"
+            drop' = ("HOME" :) (map fst extra)
+            childEnv = ("HOME", homeDir) : extra ++ filter ((`notElem` drop') . fst) env0
+            cp = (proc binaryPath [])
+                { env = Just childEnv
+                , std_in = CreatePipe
+                , std_out = CreatePipe
+                , std_err = CreatePipe
+                }
+        createDirectoryIfMissing True dataDir
+        result <- withPromptProcess cp $ \stdoutH ph -> do
+            stdoutText <- readUntilContains stdoutH "Enable persistent storage?" (8 * 1000000)
+            ok1 <- assertEq "startup prompt still appears" True
+                ("Enable persistent storage?" `isInfixOf` stdoutText)
+            ok2 <- check stdoutText
+            terminateProcess ph
+            _ <- waitForProcess ph
+            pure (ok1 && ok2)
+        cleanupDir homeDir
+        pure result
 
 testLiveTerminalBootPath :: IO Bool
 testLiveTerminalBootPath = do

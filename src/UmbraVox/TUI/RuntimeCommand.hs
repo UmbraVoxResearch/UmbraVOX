@@ -17,6 +17,7 @@ import UmbraVox.TUI.Actions
     )
 import UmbraVox.Crypto.SecureBytes (toByteString)
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
+import Control.Monad (void)
 import Data.IORef (readIORef, writeIORef, modifyIORef')
 import Data.List (nub)
 import qualified Data.ByteString as BS
@@ -37,7 +38,7 @@ import UmbraVox.TUI.RuntimeSettings
     )
 import UmbraVox.TUI.RuntimeNetwork
     ( applyListenPort, connectGroupTargets, connectToPeer, dhtBootstrapEntry, startDHTParticipation
-    , startListenerOnPort, stopDHTParticipation, getOrCreateIdentity )
+    , startListenerOnPort, stopDHTParticipation, getOrCreateIdentity, syncListener )
 import UmbraVox.TUI.RuntimeRelay (applyRelaySetting, applyContactRelayPort)
 import UmbraVox.TUI.RuntimeReach (cycleReachMode)
 import UmbraVox.App.Switches (dhtKey, saveNote, storeSwitch)
@@ -189,7 +190,9 @@ runRuntimeCommand st cmd = case cmd of
     CmdSetRetentionDays n  -> applyRetentionDays st n
     CmdSetDebugLogPath val -> applyDebugLogPath st val
     CmdClearSelectedHistory -> clearSelectedHistoryConfirmed st
-    CmdToggleMDNS          -> toggleMDNSSetting st
+    -- LAN on opens the listener, LAN off closes it unless an advertised
+    -- endpoint keeps it open (privacy review F3/F4).
+    CmdToggleMDNS          -> toggleMDNSSetting st >> void (syncListener st "settings")
     CmdCycleReachMode      -> cycleReachMode st
     CmdSetRelays raw       -> getOrCreateIdentity (asConfig st) >>= \ik -> applyRelaySetting st ik raw
     CmdSetContactRelayPort raw -> getOrCreateIdentity (asConfig st) >>= \ik -> applyContactRelayPort st ik raw
@@ -214,7 +217,7 @@ runRuntimeCommand st cmd = case cmd of
     CmdRekeyGroup          -> groupCommand st (promptRekeyGroup st)
     CmdNewBridgeChat       -> applyRuntimeEvents st [EventSetDialog (Just DlgBridgeSelect)]
     CmdExchangePeers       -> runManualPeerExchange st
-    CmdToggleDiscoverySource srcIx -> toggleDiscoverySourceByIndex st srcIx
+    CmdToggleDiscoverySource srcIx -> toggleDiscoverySourceByIndex st srcIx >> void (syncListener st "settings")
     CmdQuit                -> quitApp st
 
 -- | Refresh the plugin and transport catalogs, then open the settings dialog.

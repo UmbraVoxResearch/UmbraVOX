@@ -1,3 +1,29 @@
+Security and privacy: slider review fixes, part B (2026-12-18; UNRELEASED)
+- Finding (M5/F6): the relays were not kept, so a stored Penumbra started
+  without one. Fix: relays set in Settings are kept in the encrypted identity
+  store (at most 4; UMBRAVOX_RELAYS is for this run only); a stored Penumbra
+  without a relay stays Penumbra and says so; in Penumbra the last relay
+  cannot be removed.
+- Finding (F2): Penumbra joined any relay a contact named, so a contact running
+  its own relay saw your address. Fix: Penumbra joins only the relays you
+  configured.
+- Finding (F3/F4/L2): the chat listener was always open, also in Penumbra and
+  with nothing published. Fix: it opens only when something tells others where
+  to reach you (an advertised endpoint, or LAN on), never in Penumbra; the
+  status bar shows IN ON / IN OFF.
+- Finding (F8): a stop change reached the relay parking only at the next
+  minute. Fix: it is applied at once.
+- Finding (found by the strict gate while testing the above): a listener that
+  was closed and reopened at once could fail to bind (the old port was not yet
+  closed), and the old listener's clean-up could erase the new one's entry, so
+  it could not be closed again. Fix: closing waits until the old listener has
+  closed its port, and a clean-up clears only its own entry.
+- Verified: new tests reach-mode testPenumbraJoinsOnlyConfiguredRelays and
+  testListenerOnlyWithInboundPath, privacy-switches testRelaysKept,
+  tui-sim-settings-edge (port change and LAN with and without an inbound
+  path), app-startup (no listener by default); 11 suites and the strict gate
+  passed in the VM.
+
 Security: privacy slider review fixes, part A (2026-12-18; UNRELEASED)
 - Finding (H1): a connection begun before a switch to Penumbra (a typed address,
   a contact's endpoint after a lookup, a group) could finish after it and add a

@@ -10,6 +10,7 @@ import Control.Concurrent (forkIO)
 import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
 import Control.Exception (IOException, try)
 import Control.Monad (forM)
+import Data.List (isPrefixOf)
 import qualified Data.Map.Strict as Map
 import Data.IORef (readIORef, writeIORef)
 import qualified Data.ByteString as BS
@@ -26,8 +27,12 @@ import UmbraVox.Crypto.Signal.X3DH (generateIdentityKey)
 import UmbraVox.Identity.Store
     ( IdentityStore, createIdentityStore, identityStoreSetSetting, identityStoreSetSettings
     , identityStoreSetting, identityStoreSettings, unlockIdentityStore )
+import UmbraVox.Network.DHT.Transport (DHTNodeIdentity(..), genNodeIdentity)
+import UmbraVox.Network.LiveRelay.Protocol (RelayEntry(..))
+import UmbraVox.TUI.Handshake (genIdentity)
 import UmbraVox.TUI.RuntimeReach (setReachMode, setReachModeFor)
-import UmbraVox.TUI.Types (asConfig)
+import UmbraVox.TUI.RuntimeRelay (applyRelaySetting)
+import UmbraVox.TUI.Types (asConfig, asStatusMsg)
 import Test.TUI.Sim.Util (mkTestState)
 
 runTests :: IO Bool
@@ -40,7 +45,7 @@ runTests = do
     createDirectoryIfMissing True dir
     results <- sequence
         [ testDefaults, testNames, testNoStore, testRoundTrip dir, testIgnored dir, testEnvThisRunOnly dir
-        , testConcurrentSaves dir, testAllOrNothing dir ]
+        , testConcurrentSaves dir, testAllOrNothing dir, testRelaysKept dir ]
     _ <- try (removeDirectoryRecursive dir) :: IO (Either IOException ())
     pure (and results)
 
@@ -188,3 +193,46 @@ testAllOrNothing dir = do
             assertEq "a batch is written whole, and refused whole"
                 (True, True, Map.fromList [(dhtKey, C8.pack "on"), (reachKey, C8.pack "dusk")])
                 (either (const False) (const True) ok, either (const True) (const False) bad, after)
+
+-- | Security review 2026-12-17, M5/F6: the configured relays are kept in
+-- the store and read back; a stored Penumbra without a relay stays
+-- Penumbra with a notice; Penumbra's last relay cannot be removed.
+testRelaysKept :: FilePath -> IO Bool
+testRelaysKept dir = do
+    mStore <- newStore dir "relays.store"
+    case mStore of
+        Nothing -> pure False
+        Just store -> do
+            k1 <- niPublic <$> genNodeIdentity
+            let relay = RelayEntry "127.0.0.1" 19464 k1
+            cfg <- newDefaultAppConfig
+            writeIORef (cfgIdentityStore cfg) (Just store)
+            saved <- storeRelays cfg [relay]
+            _ <- storeReachMode cfg Penumbra
+            cfg2 <- newDefaultAppConfig
+            writeIORef (cfgIdentityStore cfg2) (Just store)
+            writeIORef (cfgRelayEntries cfg2) []
+            (_, n1) <- loadSwitches cfg2 [Penumbra, Dusk, Twilight]
+            back <- readIORef (cfgRelayEntries cfg2)
+            a <- assertEq "stored relays are read back, no notice"
+                (Right (), [relay], Nothing) (saved, back, n1)
+            _ <- storeRelays cfg []
+            cfg3 <- newDefaultAppConfig
+            writeIORef (cfgIdentityStore cfg3) (Just store)
+            writeIORef (cfgRelayEntries cfg3) []
+            (_, n2) <- loadSwitches cfg3 [Penumbra, Dusk, Twilight]
+            m3 <- readIORef (cfgReachMode cfg3)
+            b <- assertEq "a stored Penumbra without a relay stays Penumbra, with a notice"
+                (Penumbra, True) (m3, maybe False ("Penumbra without a relay" `isPrefixOf`) n2)
+            st <- mkTestState
+            ik <- genIdentity
+            writeIORef (cfgIdentity (asConfig st)) (Just ik)
+            writeIORef (cfgRelayEntries (asConfig st)) [relay]
+            _ <- setReachMode st Penumbra
+            applyRelaySetting st ik ""
+            kept <- readIORef (cfgRelayEntries (asConfig st))
+            msg <- readIORef (asStatusMsg st)
+            c <- assertEq "Penumbra keeps its last relay"
+                ([relay], True) (kept, "Penumbra needs a relay" `isPrefixOf` msg)
+            pure (a && b && c)
+

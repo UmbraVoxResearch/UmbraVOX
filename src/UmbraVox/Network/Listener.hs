@@ -7,6 +7,7 @@
 -- with no-op or stdout callbacks.
 module UmbraVox.Network.Listener
     ( startListener
+    , closeListener
     , runAcceptLoop
     , ListenerCallbacks(..)
     , noopCallbacks
@@ -16,17 +17,17 @@ module UmbraVox.Network.Listener
     , checkSessionRate
     ) where
 
-import Control.Concurrent (forkIO)
+import Control.Concurrent (ThreadId, forkIO, killThread, myThreadId, threadDelay)
 import Control.Concurrent.MVar (MVar, newEmptyMVar, putMVar, takeMVar)
 import Control.Concurrent.STM (TVar, atomically, newTVarIO, readTVar, modifyTVar')
 import Control.Exception
-    ( SomeException, bracket, catch, displayException
+    ( AsyncException(ThreadKilled), SomeException, bracket, catch, displayException
     , finally, fromException, throwIO, try
     )
 import Control.Monad (forM_, void, when)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
-import Data.IORef (IORef, newIORef, readIORef, writeIORef)
+import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef, writeIORef)
 import qualified Data.Map.Strict as Map
 import Data.List (intercalate, stripPrefix)
 import Data.Word (Word8, Word64)
@@ -373,8 +374,35 @@ listenerWorkerCore cs cbs ik port started = do
                         , ("provider", runtimeProviderLabel)
                         , ("reason",   renderRuntimeError e)
                         ]
-                    lcOnStatus cbs ("Listener stopped: " ++ renderRuntimeError e)))
-                `finally` writeIORef (cfgListenerThread cfg) Nothing
+                    -- A deliberate close ('closeListener') is shown by the
+                    -- status bar (IN OFF), not as a failure.
+                    case fromException e of
+                        Just ThreadKilled -> pure ()
+                        _ -> lcOnStatus cbs ("Listener stopped: " ++ renderRuntimeError e)))
+                `finally` (myThreadId >>= clearListenerEntry cfg)
+
+-- | Forget the listener thread @tid@, only if it is still the recorded one:
+-- a stopped listener's clean-up never erases a newer listener's entry.
+clearListenerEntry :: AppConfig -> ThreadId -> IO ()
+clearListenerEntry cfg tid =
+    atomicModifyIORef' (cfgListenerThread cfg) (\m -> (if m == Just tid then Nothing else m, ()))
+
+-- | Close the listener and wait (at most 2 s) until its port is closed, so
+-- that a listener started next can bind it (the privacy switches close and
+-- reopen it; review 2026-12-17, F3/F4).
+closeListener :: AppConfig -> IO ()
+closeListener cfg = do
+    mTid <- readIORef (cfgListenerThread cfg)
+    case mTid of
+        Nothing -> pure ()
+        Just tid -> do
+            killThread tid
+            let wait :: Int -> IO ()
+                wait n = do
+                    cur <- readIORef (cfgListenerThread cfg)
+                    if cur == Just tid && n > 0 then threadDelay 10000 >> wait (n - 1) else pure ()
+            wait 200
+            clearListenerEntry cfg tid
 
 --------------------------------------------------------------------------------
 -- Public API

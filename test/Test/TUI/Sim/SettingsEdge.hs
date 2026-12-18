@@ -3,12 +3,14 @@
 -- Covers all 10 settings options and DlgPrompt callback paths.
 module Test.TUI.Sim.SettingsEdge (runTests) where
 
+import Control.Concurrent (killThread)
 import Data.IORef (readIORef, writeIORef)
 import qualified Data.Map.Strict as Map
 import Data.Maybe (isJust, isNothing)
 import qualified Data.Set as Set
 import Test.Util (assertEq)
 import Test.TUI.Sim.Util
+import UmbraVox.Identity.Pin (InvEndpoint(..))
 import UmbraVox.Network.Discovery (DiscoveryManager(..), DiscoverySource(..))
 import UmbraVox.TUI.Types
 import UmbraVox.TUI.Input (handleSettingsDlg, handleDialog)
@@ -102,7 +104,20 @@ testPortChangeSetsRestartStatus = do
     handleSettingsDlg st (KeyChar '1')
     feedPrompt st "8081"
     status <- readIORef (asStatusMsg st)
-    assertEq "port change status applied immediately" "Listen port set to 8081 and applied via tcp" status
+    -- Privacy review F3/F4: no listener without an inbound path.
+    a <- assertEq "port change without an inbound path opens no listener"
+        "Listen port set to 8081 (no listener open: no advertised endpoint and LAN off)" status
+    st2 <- mkTestState
+    writeIORef (cfgAdvertisedEndpoints (asConfig st2)) [InvEndpoint "127.0.0.1" 8082]
+    writeIORef (asDialogMode st2) (Just DlgSettings)
+    handleSettingsDlg st2 (KeyChar '1')
+    feedPrompt st2 "8082"
+    status2 <- readIORef (asStatusMsg st2)
+    open <- maybe False (const True) <$> readIORef (cfgListenerThread (asConfig st2))
+    readIORef (cfgListenerThread (asConfig st2)) >>= mapM_ killThread
+    b <- assertEq "port change with an advertised endpoint is applied"
+        ("Listen port set to 8082 and applied via tcp", True) (status2, open)
+    pure (a && b)
 
 ------------------------------------------------------------------------
 -- Name change (option '2')
@@ -192,6 +207,7 @@ testDBToggleSetsRestartStatus = do
 testMDNSToggleThreeTimes :: IO Bool
 testMDNSToggleThreeTimes = do
     st <- mkTestState
+    writeIORef (cfgListenPort (asConfig st)) 19467
     let ref = cfgMDNSEnabled (asConfig st)
     v0 <- readIORef ref
     writeIORef (asDialogMode st) (Just DlgSettings)
@@ -206,18 +222,28 @@ testMDNSToggleThreeTimes = do
     r1 <- assertEq "mDNS toggle 1: flipped"  (not v0) v1
     r2 <- assertEq "mDNS toggle 2: back"     v0       v2
     r3 <- assertEq "mDNS toggle 3: flipped"  (not v0) v3
+    readIORef (cfgListenerThread (asConfig st)) >>= mapM_ killThread
     pure (r1 && r2 && r3)
 
 testMDNSToggleSetsRestartStatus :: IO Bool
 testMDNSToggleSetsRestartStatus = do
     st <- mkTestState
+    -- LAN on is an inbound path: the listener opens (privacy review F3),
+    -- here on a free test port.
+    writeIORef (cfgListenPort (asConfig st)) 19466
     writeIORef (asDialogMode st) (Just DlgSettings)
     handleSettingsDlg st (KeyChar '3')
     status <- readIORef (asStatusMsg st)
+    open <- isJust <$> readIORef (cfgListenerThread (asConfig st))
+    -- LAN off again closes it.
+    writeIORef (asDialogMode st) (Just DlgSettings)
+    handleSettingsDlg st (KeyChar '3')
+    closed <- isNothing <$> readIORef (cfgListenerThread (asConfig st))
+    readIORef (cfgListenerThread (asConfig st)) >>= mapM_ killThread
     -- The test state has no identity store, so the switch lasts this run.
-    assertEq "mDNS toggle status applied immediately"
-        "mDNS enabled and applied (for this run only: no identity store)"
-        status
+    assertEq "mDNS toggle status applied immediately; LAN opens and closes the listener"
+        ("mDNS enabled and applied (for this run only: no identity store)", True, True)
+        (status, open, closed)
 
 testPEXToggle :: IO Bool
 testPEXToggle = do

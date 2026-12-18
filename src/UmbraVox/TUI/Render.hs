@@ -784,11 +784,14 @@ statusBarConnTag isEphemeral anyPersistPlugin richEnabled privacy nSessions disc
         | richEnabled = " \x25C6 RICH"
         | otherwise   = " \x25C6 PLAIN"
 
--- | The stop and whether the DHT and LAN announcement run now, always shown
--- (owner decision 2026-12-17): e.g. @DUSK · DHT OFF · LAN OFF@.
-privacyTag :: ReachMode -> Bool -> Bool -> String
-privacyTag stop dhtOn lanOn =
+-- | The stop, whether the DHT and LAN announcement run now, and whether a
+-- port is open for direct connections in (IN; privacy review 2026-12-17,
+-- L2), always shown (owner decision 2026-12-17): e.g.
+-- @DUSK · DHT OFF · LAN OFF · IN OFF@.
+privacyTag :: ReachMode -> Bool -> Bool -> Bool -> String
+privacyTag stop dhtOn lanOn inOn =
     map toUpper (show stop) ++ " \x00B7 DHT " ++ onOff dhtOn ++ " \x00B7 LAN " ++ onOff lanOn
+        ++ " \x00B7 IN " ++ onOff inOn
   where
     onOff b = if b then "ON" else "OFF"
 
@@ -805,10 +808,11 @@ renderStatusBar lay st status richEnabled nSessions = do
     dhtOn <- readIORef (cfgDHTEnabled (asConfig st))
     lanOn <- readIORef (cfgMDNSEnabled (asConfig st))
     stop <- readIORef (cfgReachMode (asConfig st))
+    inOn <- maybe False (const True) <$> readIORef (cfgListenerThread (asConfig st))
     let anyPersistPlugin = any (\pid -> pluginEnabledReg pid pluginReg)
             ["key-persistence", "message-storage", "ratchet-persistence", "runtime-logging", "full-persistence"]
         discCount = Set.size discSources
-        connTag = statusBarConnTag isEphemeral anyPersistPlugin richEnabled (privacyTag stop dhtOn lanOn)
+        connTag = statusBarConnTag isEphemeral anyPersistPlugin richEnabled (privacyTag stop dhtOn lanOn inOn)
             nSessions discCount
         -- M17.7.1: show session fingerprint in ephemeral mode when idle
         fpTag = case (isEphemeral, mIdentity) of
@@ -857,6 +861,7 @@ render st = do
         browseFilter <- readIORef (asBrowseFilter st)
         mIk <- readIORef (cfgIdentity (asConfig st))
         regenCb <- readIORef (asRegenCheckbox st)
+        inOnNow <- maybe False (const True) <$> readIORef (cfgListenerThread (asConfig st))
         dlgScroll <- readIORef (asDialogScroll st)
         dialogToken <- dialogTokenLines st dlgBuf regenCb dlg
         dhtOnNow <- readIORef (cfgDHTEnabled (asConfig st))
@@ -892,7 +897,7 @@ render st = do
                       selectedToken, mSelStart)
             chromeToken =
                 show (rows, cols, mOpen, menuIdx, dlg, browsePage, browseFilter, dlgBuf, status, dialogToken, dlgScroll,
-                      privacyTag stopNow dhtOnNow lanOnNow)
+                      privacyTag stopNow dhtOnNow lanOnNow inOnNow)
             token =
                 "ok|L:" ++ show (quickHash leftToken) ++ "|R:" ++ show (quickHash rightToken)
                 ++ "|C:" ++ show (quickHash chromeToken) ++ "|I:" ++ show (quickHash identityToken)

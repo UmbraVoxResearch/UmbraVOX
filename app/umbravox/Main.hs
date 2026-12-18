@@ -2,7 +2,7 @@
 module Main (main) where
 
 import Control.Exception (SomeException, finally, try)
-import Control.Monad (when)
+import Control.Monad (void, when)
 import Data.IORef (newIORef, readIORef, writeIORef)
 import Data.List (intercalate, isPrefixOf)
 import qualified Data.ByteString.Char8 as C8
@@ -22,7 +22,8 @@ import UmbraVox.TUI.Types
 import UmbraVox.TUI.Render (getTermSize, clampSize, calcLayout, clearScreen,
                             withRawMode, render)
 import UmbraVox.TUI.Input (eventLoop)
-import UmbraVox.TUI.RuntimeNetwork (dhtBootstrapEntry, startDHTParticipation, startListenerIfNeeded, startPresenceSync)
+import UmbraVox.TUI.RuntimeNetwork
+    (dhtBootstrapEntry, inboundPathOpen, startDHTParticipation, startListenerIfNeeded, startPresenceSync)
 import UmbraVox.TUI.RuntimeRelay (ensureRelayRuntime)
 import UmbraVox.TUI.RuntimeReach (parseReachMode, reachModeLabel, selectableReachModes, setReachModeFor)
 import UmbraVox.Network.LiveRelay.Protocol (parseRelayEntry)
@@ -300,15 +301,21 @@ runUi flags = do
         Right () -> pure ()
     activeListenPort <- readIORef (cfgListenPort cfg)
     putStrLn ""
-    putStrLn $ "  Network: starting tcp listener on " ++ show activeListenPort ++ " before storage selection"
-    let primaryPort = case defaultPorts of
-            (p:_) -> Just p
-            [] -> Nothing
-    when (Just activeListenPort /= primaryPort) $ case primaryPort of
-        Just p -> putStrLn $ "  Network: primary port " ++ show p
-            ++ " unavailable; using " ++ show activeListenPort
-        Nothing -> pure ()
-    _ <- startListenerIfNeeded st identity activeListenPort "startup"
+    -- A listener only with an inbound path, never in Penumbra (privacy
+    -- review 2026-12-17, F3/F4).
+    inbound <- inboundPathOpen cfg
+    if not inbound
+        then putStrLn "  Network: no listener (no advertised endpoint, LAN off, or Penumbra)"
+        else do
+            putStrLn $ "  Network: starting tcp listener on " ++ show activeListenPort
+            let primaryPort = case defaultPorts of
+                    (p:_) -> Just p
+                    [] -> Nothing
+            when (Just activeListenPort /= primaryPort) $ case primaryPort of
+                Just p -> putStrLn $ "  Network: primary port " ++ show p
+                    ++ " unavailable; using " ++ show activeListenPort
+                Nothing -> pure ()
+            void (startListenerIfNeeded st identity activeListenPort "startup")
     mdnsOn <- readIORef (cfgMDNSEnabled cfg)
     when (buildSupportsDiscovery && mdnsOn) (restartMDNS st)
     -- MVP-NET-DHT / MVP-NET-03: opt-in participation starts with the app

@@ -57,7 +57,8 @@ import UmbraVox.Identity.Store (StoredContact(..), identityStoreContacts)
 import UmbraVox.Network.Discovery (DiscoverySource(..))
 import UmbraVox.Network.TransportClass (anyClose, anyInfo)
 import UmbraVox.TUI.RuntimeEvent (RuntimeEvent(..), applyRuntimeEvents)
-import UmbraVox.TUI.RuntimeNetwork (connectToContact, stopDHTParticipation, stopPresenceSync)
+import UmbraVox.TUI.RuntimeNetwork (connectToContact, stopDHTParticipation, stopPresenceSync, syncListener)
+import UmbraVox.TUI.RuntimeRelay (nudgeRelayRuntime)
 import UmbraVox.TUI.RuntimeSettings (stopMDNSManager)
 import UmbraVox.TUI.Types
 
@@ -166,6 +167,9 @@ setReachModeFor persist st Penumbra = do
             -- Every direct session closes; relayed sessions are with
             -- contacts only (RuntimeRelay accepts the expected contact).
             closed <- closeDirectSessions st
+            -- No listener in Penumbra (privacy review F4).
+            _ <- syncListener st "stop"
+            nudgeRelayRuntime cfg
             saved <- if persist then saveStopOff cfg Penumbra else pure (Right ())
             logEvent cfg "settings.reach" [("mode", "penumbra"), ("closed", show (length closed))]
             -- Reconnect the contacts of the closed sessions by relay; each
@@ -177,7 +181,10 @@ setReachModeFor persist st new = do
     old <- readIORef (cfgReachMode cfg)
     writeIORef (cfgReachMode cfg) new
     closed <- if openness new < openness old then closeNonContactSessions st else pure 0
-    when (new /= old) (switchesOff st)
+    when (new /= old) $ do
+        switchesOff st
+        _ <- syncListener st "stop"
+        nudgeRelayRuntime cfg
     saved <- if not persist then pure (Right ())
              else if new /= old then saveStopOff cfg new
              else storeReachMode cfg new

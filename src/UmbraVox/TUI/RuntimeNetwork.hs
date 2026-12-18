@@ -5,6 +5,8 @@ module UmbraVox.TUI.RuntimeNetwork
     , connectToPeer
     , connectToContact
     , startListenerIfNeeded
+    , inboundPathOpen
+    , syncListener
     , restartListener
     , connectGroupPeers
     , startListenerOnPort
@@ -53,7 +55,7 @@ import UmbraVox.Network.PresenceHint (PresenceHint(..), directEndpoints)
 import UmbraVox.Network.PresenceSync
     ( ContactSlot(..), PresenceResolution(..), publishPresenceRound, resolveContactPresence )
 import UmbraVox.Network.Listener
-    ( ListenerCallbacks(..), startListener, runAcceptLoop )
+    ( ListenerCallbacks(..), closeListener, startListener, runAcceptLoop )
 import UmbraVox.Network.PeerExchange (PeerInfo(..), exchangePeers)
 import UmbraVox.Network.ProviderCatalog (TransportProviderId, providerIdLabel)
 import UmbraVox.Network.ProviderRuntime
@@ -107,12 +109,16 @@ getOrCreateIdentity cfg = do
 applyListenPort :: AppState -> Int -> IO ()
 applyListenPort st p = do
     writeIORef (cfgListenPort (asConfig st)) p
-    ik <- getOrCreateIdentity (asConfig st)
-    _ <- restartListener st ik p
+    -- The listener moves to the new port only if it is open, and stays
+    -- closed without an inbound path (privacy review F3/F4).
+    closeListener (asConfig st)
+    open <- syncListener st "settings"
     mdnsOn <- readIORef (cfgMDNSEnabled (asConfig st))
     when mdnsOn (restartMDNS st)
     logEvent (asConfig st) "settings.listen_port" [("port", show p), ("provider", runtimeProviderLabel)]
-    emitStatus st ("Listen port set to " ++ show p ++ " and applied via " ++ runtimeProviderLabel)
+    emitStatus st ("Listen port set to " ++ show p ++ if open
+        then " and applied via " ++ runtimeProviderLabel
+        else " (no listener open: no advertised endpoint and LAN off)")
 
 -- | Attempt PEX exchange after a successful handshake.
 --   Guarded by build plugin and runtime setting; failures are logged
@@ -167,17 +173,63 @@ startListenerIfNeeded :: AppState -> IdentityKey -> Int -> String -> IO Bool
 startListenerIfNeeded st ik port source =
     startListener (asCoreState st) (tuiCallbacks st) ik port source
 
+-- | Whether anything tells anyone where to reach us directly: an
+-- advertised endpoint (invitations and presence carry it) or LAN
+-- announcement; never in Penumbra.
+--
+-- Finding (privacy review 2026-12-17, F3/F4/L2): the chat listener was
+--   always open, also in Penumbra and with nothing published, so a scan
+--   found the user (the listener answers with its identity, F1) and the
+--   status bar did not say a port was open.
+-- Fix: the listener opens only with an inbound path and never in
+--   Penumbra ('syncListener', after every change of the stop, LAN or the
+--   DHT); the status bar shows IN ON / IN OFF.
+-- Verified: reach-mode testListenerOnlyWithInboundPath.
+inboundPathOpen :: AppConfig -> IO Bool
+inboundPathOpen cfg = do
+    stop <- readIORef (cfgReachMode cfg)
+    advertised <- readIORef (cfgAdvertisedEndpoints cfg)
+    lan <- readIORef (cfgMDNSEnabled cfg)
+    pure (stop /= Penumbra && (not (null advertised) || lan))
+
+-- | Open or close the chat listener to match 'inboundPathOpen'; returns
+-- whether it is open afterwards.
+syncListener :: AppState -> String -> IO Bool
+syncListener st source = do
+    let cfg = asConfig st
+    want <- inboundPathOpen cfg
+    running <- maybe False (const True) <$> readIORef (cfgListenerThread cfg)
+    case (want, running) of
+        (True, False) -> do
+            port <- readIORef (cfgListenPort cfg)
+            ik <- getOrCreateIdentity cfg
+            -- The status bar shows IN ON; the line keeps what the caller
+            -- reported, plus a failure if the port could not be opened.
+            before <- readIORef (asStatusMsg st)
+            ok <- startListenerIfNeeded st ik port source
+            after <- readIORef (asStatusMsg st)
+            unless (null before) $
+                emitStatus st (if ok then before else before ++ "; " ++ after)
+            pure ok
+        (False, True) -> do
+            closeListener cfg
+            logEvent cfg "listener.closed" [("source", source)]
+            pure False
+        _ -> pure running
+
 restartListener :: AppState -> IdentityKey -> Int -> IO Bool
 restartListener st ik port = do
-    mTid <- readIORef (cfgListenerThread (asConfig st))
-    maybe (pure ()) killThread mTid
-    writeIORef (cfgListenerThread (asConfig st)) Nothing
+    closeListener (asConfig st)
     startListenerIfNeeded st ik port "settings"
 
 startListenerOnPort :: AppState -> Int -> String -> IO ()
 startListenerOnPort st port source = do
-    ik <- getOrCreateIdentity (asConfig st)
-    void (startListenerIfNeeded st ik port source)
+    stop <- readIORef (cfgReachMode (asConfig st))
+    if stop == Penumbra
+        then emitStatus st "Penumbra takes no direct connection in: no listener"
+        else do
+            ik <- getOrCreateIdentity (asConfig st)
+            void (startListenerIfNeeded st ik port source)
 
 -- | Blocking accept loop for the TUI, kept for callers that manage the
 --   thread lifetime directly (e.g. tests using 'forkIO' + 'killThread').
@@ -522,10 +574,21 @@ knownContactRelays cfg c = do
 connectToContactPrivate :: AppState -> Fingerprint -> StoredContact -> IO ()
 connectToContactPrivate st fp c = do
     let cfg = asConfig st
-    known <- knownContactRelays cfg c
+    contactRelays <- knownContactRelays cfg c
+    -- Finding (privacy review 2026-12-17, F2): Penumbra joined any relay
+    --   the contact named, so a contact running its own relay saw our
+    --   address, which Penumbra promises it does not.
+    -- Fix: Penumbra joins only relays the user configured; two Penumbra
+    --   users meet at a relay both configured.
+    -- Verified: reach-mode testPenumbraJoinsOnlyConfiguredRelays.
+    configured <- map reKey <$> readIORef (cfgRelayEntries cfg)
+    let known = [ e | e <- contactRelays, reKey e `elem` configured ]
     if null known
-        then emitStatus st ("Penumbra: no relay known for " ++ shortFingerprint fp
-            ++ " (its invitation, a session with it or its presence in Fast mode names them)")
+        then emitStatus st $ if null contactRelays
+            then "Penumbra: no relay known for " ++ shortFingerprint fp
+                ++ " (its invitation or a session with it names them)"
+            else "Penumbra: " ++ shortFingerprint fp
+                ++ " waits only at relays you have not configured; add one of them to reach it"
         else do
             emitStatus st ("Connecting to " ++ shortFingerprint fp ++ " through a relay...")
             void $ forkIO $ do

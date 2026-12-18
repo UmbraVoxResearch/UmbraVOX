@@ -369,8 +369,14 @@ In progress:
    identity-store, tui-sim-settings-edge, tui-sim-dialogs, mdns,
    hardening-tcp 13/13, relay-runtime, live-relay, app-startup, mvp-gate,
    chat-api 31/31, identity-startup passed; secure-mvp-strict passed (662
-   PASS lines). Next, in order: review-fix
-   lists B (relays, listener), C (start-up), D (Privacy panel, path, Go offline),
+   PASS lines). List B (M5/F6 relays in the store, F2 Penumbra joins only
+   configured relays, F3/F4/L2 listener only with an inbound path and IN in
+   the status bar, F8 relay nudge, plus a listener close/reopen race the
+   strict gate found) done 2026-12-18: build 0 warnings;
+   tui-sim-settings-edge, app-startup, privacy-switches, reach-mode (3
+   times), tui-sim-dialogs, mdns, hardening-tcp 13/13, tui-render,
+   relay-runtime, live-relay, chat-api 31/31 passed; secure-mvp-strict
+   passed (667 PASS lines). Next, in order: review-fix lists C (start-up), D (Privacy panel, path, Go offline),
    E (store padding, reservations); (4) P2 certificate and P7 labels with
    the identity-hiding handshake (F); (5) W1–W9 requests; (6) remove the
    chat-peer PEX, node exchange, relay announcement; (7) Dandelion++ with

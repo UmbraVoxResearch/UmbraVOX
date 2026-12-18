@@ -24,10 +24,11 @@ module UmbraVox.TUI.RuntimeRelay
     , recordRelayOffers
     , applyRelaySetting
     , applyContactRelayPort
+    , nudgeRelayRuntime
     ) where
 
 import Control.Concurrent (forkIO, killThread, threadDelay)
-import Control.Concurrent.MVar (newEmptyMVar, takeMVar)
+import Control.Concurrent.MVar (newEmptyMVar, takeMVar, tryPutMVar)
 import Control.Exception (SomeException, try)
 import Control.Monad (forM_, forever, unless, void)
 import Data.ByteString (ByteString)
@@ -42,6 +43,7 @@ import Data.Word (Word64)
 import System.Timeout (timeout)
 
 import UmbraVox.App.RuntimeLog (logEvent)
+import UmbraVox.App.Switches (maxConfiguredRelays, saveNote, storeRelays)
 import UmbraVox.Crypto.ConstantTime (constantEq)
 import UmbraVox.Crypto.SecureBytes (toByteString)
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
@@ -118,21 +120,37 @@ ensureRelayRuntime st ik = do
                 >> void (timeout (60 * 1000000) (takeMVar nudge))))
             writeIORef (cfgRelayThread cfg) (Just (tid, nudge))
 
+-- | Re-plan the parking at once (security review 2026-12-17, F8): a stop
+-- change takes effect now, not at the next minute; a switch to Penumbra
+-- stops parking at relays contacts offered.
+nudgeRelayRuntime :: AppConfig -> IO ()
+nudgeRelayRuntime cfg = readIORef (cfgRelayThread cfg) >>= mapM_ (\(_, n) -> void (tryPutMVar n ()))
+
 -- | Settings: the relays to use, as comma-separated entries; empty clears
 -- them.  All or nothing: one malformed entry changes nothing.
 applyRelaySetting :: AppState -> IdentityKey -> String -> IO ()
-applyRelaySetting st ik raw =
+applyRelaySetting st ik raw = do
+    stop <- readIORef (cfgReachMode (asConfig st))
     case traverse parseRelayEntry specs of
         Nothing -> emitStatus st "Invalid relay entry (host:port#key, 64 hex digits); nothing changed"
-        Just entries -> do
+        Just entries
+            | length entries > maxConfiguredRelays -> emitStatus st
+                ("At most " ++ show maxConfiguredRelays ++ " relays; nothing changed")
+            -- Security review 2026-12-17, M5: Penumbra reaches contacts
+            -- only through a relay, so its last relay stays.
+            | null entries && stop == Penumbra -> emitStatus st
+                "Penumbra needs a relay: keep one, or choose another stop first; nothing changed"
+            | otherwise -> applyEntries entries
+  where
+    applyEntries entries = do
             writeIORef (cfgRelayEntries (asConfig st)) entries
+            saved <- storeRelays (asConfig st) entries
             restartRelayRuntime st ik
             -- Tell every contact with an open session (T04 item 5B).
             peers <- Map.keys <$> readIORef (cfgSessionPeers (asConfig st))
             mapM_ (sendRelayNotice (asConfig st)) peers
             logEvent (asConfig st) "settings.relays" [("count", show (length entries))]
-            emitStatus st (show (length entries) ++ " relay(s) configured and applied")
-  where
+            emitStatus st (show (length entries) ++ " relay(s) configured and applied" ++ saveNote saved)
     specs = filter (not . null) (map trim (splitOn raw))
     splitOn str = case break (== ',') str of
         (a, ',' : rest) -> a : splitOn rest

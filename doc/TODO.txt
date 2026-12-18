@@ -298,10 +298,17 @@ Before the MVP (R3):
                path. Tests: reach-mode testLateDirectSessionRefused,
                testStricterStopUsesLiveContacts; privacy-switches testConcurrentSaves,
                testAllOrNothing
-           [ ] B relays and listener: M5/F6 relays in the store, stored Penumbra without a
+           [x] B relays and listener: M5/F6 relays in the store, stored Penumbra without a
                relay, last relay kept; F2 Penumbra joins only configured relays; F3/F4/L2
                listener only with an inbound path, none in Penumbra, IN in the status bar;
-               F8 relay nudge
+               F8 relay nudge. Done 2026-12-18: relays key "relays" (at most 4, text
+               entries; UMBRAVOX_RELAYS for this run only); inbound path = advertised
+               endpoint or LAN on (DHT presence carries only advertised endpoints, so
+               the DHT alone opens nothing); syncListener after every stop, LAN, DHT or
+               port change; an explicit "start listener" is refused in Penumbra only.
+               Tests: reach-mode testPenumbraJoinsOnlyConfiguredRelays,
+               testListenerOnlyWithInboundPath; privacy-switches testRelaysKept;
+               tui-sim-settings-edge port change with and without an inbound path
            [ ] C start-up: the start-up sequence as a library function with tests; no
                persistent-storage question at start (dev builds)
            [ ] D panel: Privacy panel, direct stop selection, Twilight hidden until W5;

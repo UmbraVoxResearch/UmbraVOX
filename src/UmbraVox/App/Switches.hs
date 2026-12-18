@@ -3,8 +3,10 @@
 -- decisions 2026-12-17, OWNER-DECISIONS.md "Slider names, defaults and
 -- switches"; S1: all settings in the encrypted store).
 --
--- Three settings: the slider stop ('reachKey'), the DHT switch ('dhtKey')
--- and the LAN (mDNS) switch ('lanKey').  Nothing is asked at startup and
+-- Four settings: the slider stop ('reachKey'), the DHT switch ('dhtKey'),
+-- the LAN (mDNS) switch ('lanKey') and the configured relays ('relaysKey';
+-- security review 2026-12-17, M5/F6: Penumbra depends on them, so they are
+-- kept like the stop).  Nothing is asked at startup and
 -- everything is off by default: without a stored value the stop is Dusk and
 -- both switches are off.  Only a change the user makes is stored; a value
 -- this version did not write is ignored (the default stays).
@@ -16,6 +18,8 @@ module UmbraVox.App.Switches
     ( reachKey
     , dhtKey
     , lanKey
+    , relaysKey
+    , maxConfiguredRelays
     , reachModeName
     , parseReachModeName
     , SaveProblem(..)
@@ -24,20 +28,28 @@ module UmbraVox.App.Switches
     , storeReachMode
     , storeSwitch
     , storeSettings
+    , storeRelays
     ) where
 
 import Data.Char (toLower, toUpper)
+import Data.List (intercalate)
 import Data.IORef (readIORef, writeIORef)
 import qualified Data.ByteString.Char8 as C8
 
 import UmbraVox.App.Config (AppConfig(..), ReachMode(..))
 import UmbraVox.Identity.Store (identityStoreSetSettings, identityStoreSetting)
+import UmbraVox.Network.LiveRelay.Protocol (RelayEntry, parseRelayEntry, renderRelayEntry)
 
 -- | Store keys.
-reachKey, dhtKey, lanKey :: String
+reachKey, dhtKey, lanKey, relaysKey :: String
 reachKey = "reach"
 dhtKey = "dht"
 lanKey = "lan"
+relaysKey = "relays"
+
+-- | Most relays the user may configure (the number an invitation carries).
+maxConfiguredRelays :: Int
+maxConfiguredRelays = 4
 
 -- | The lower-case name of a stop, as stored and as configured.
 reachModeName :: ReachMode -> String
@@ -84,12 +96,50 @@ loadSwitches cfg allowed = do
                     pure ([(reachKey, reachModeName m)], n)
             d <- onOff dht (writeIORef (cfgWantDHT cfg)) dhtKey
             l <- onOff lan (writeIORef (cfgWantLAN cfg)) lanKey
-            pure (r ++ d ++ l, notice)
+            -- Relays: UMBRAVOX_RELAYS, when set, is for this run; otherwise
+            -- the stored ones.  A stored list this version cannot read is
+            -- ignored whole, with a notice.
+            current <- readIORef (cfgRelayEntries cfg)
+            stored <- fmap C8.unpack <$> identityStoreSetting store relaysKey
+            (rl, relayNotice) <- case stored of
+                Just v | null current -> case parseRelayList v of
+                    Just es -> writeIORef (cfgRelayEntries cfg) es
+                        >> pure ([(relaysKey, show (length es))], Nothing)
+                    Nothing -> pure ([], Just "stored relays unreadable: none configured")
+                _ -> pure ([], Nothing)
+            -- A stored Penumbra stays Penumbra without a relay (never a
+            -- wider stop); nothing connects until one is added (M5).
+            stopNow <- readIORef (cfgReachMode cfg)
+            relaysNow <- readIORef (cfgRelayEntries cfg)
+            let penumbraNotice
+                    | stopNow == Penumbra && null relaysNow = Just
+                        "Penumbra without a relay: nothing connects until you add one (Settings > Discovery > 7)"
+                    | otherwise = Nothing
+                notices = [ n | Just n <- [notice, relayNotice, penumbraNotice] ]
+            pure ( r ++ d ++ l ++ rl
+                 , if null notices then Nothing else Just (intercalate "; " notices) )
   where
     onOff v set k = case v of
         Just "on" -> set True >> pure [(k, "on")]
         Just "off" -> set False >> pure [(k, "off")]
         _ -> pure []
+
+-- | Comma-separated relay entries; 'Nothing' if any is malformed or there
+-- are too many.
+parseRelayList :: String -> Maybe [RelayEntry]
+parseRelayList v
+    | null v = Just []
+    | otherwise = do
+        es <- traverse parseRelayEntry (splitComma v)
+        if length es > maxConfiguredRelays then Nothing else Just es
+  where
+    splitComma str = case break (== ',') str of
+        (a, ',' : rest) -> a : splitComma rest
+        (a, _) -> [a]
+
+-- | Keep the configured relays (M5/F6).
+storeRelays :: AppConfig -> [RelayEntry] -> IO (Either SaveProblem ())
+storeRelays cfg es = storeSettings cfg [(relaysKey, intercalate "," (map renderRelayEntry es))]
 
 -- | Why a setting was not kept.
 data SaveProblem
