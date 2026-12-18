@@ -34,8 +34,8 @@ import UmbraVox.App.Defaults (requestLifetimeSeconds)
 import UmbraVox.App.RuntimeLog (logEvent)
 import UmbraVox.Chat.Session (ChatSession)
 import UmbraVox.Identity.Pin (Fingerprint(..), formatFingerprint, identityFingerprint, shortFingerprint)
-import UmbraVox.Identity.Store
-    ( BlockedKey(..), StoredContact(..), identityStoreAddContact, identityStoreBlock )
+import UmbraVox.App.Startup (addPersistentContact)
+import UmbraVox.Identity.Store (BlockedKey(..), StoredContact(..), identityStoreBlock)
 import UmbraVox.Network.TransportClass (AnyTransport, anyClose)
 import UmbraVox.TUI.Actions.Session (addRequestSession)
 import UmbraVox.TUI.Types
@@ -63,21 +63,20 @@ closeRequestSession pr = do
     maybe (pure ()) killThread (siRecvTid si)
     maybe (pure ()) (\t -> anyClose t `catch` \(_ :: SomeException) -> pure ()) (siTransport si)
 
--- | Accept: the identity becomes an UNVERIFIED contact and the session
--- moves into the session list with its held messages.  'Left' when there
--- is no such request or no unlocked identity store (the request is closed
+-- | Accept: the identity becomes an UNVERIFIED contact (in the store and
+-- the in-memory list, so it can be verified at once) and the session moves
+-- into the session list with its held messages.  'Left' when there is no
+-- such request, or the contact cannot be stored (the request is closed
 -- then: nothing is accepted without a contact to pin it to).
 acceptRequest :: AppConfig -> SessionId -> IO (Either String String)
 acceptRequest cfg sid = do
     mr <- takeRequest cfg sid
-    mStore <- readIORef (cfgIdentityStore cfg)
     mfp <- maybe (pure Nothing) (\r -> identityFingerprint (prEd25519 r) (prX25519 r)) mr
-    case (mr, mStore, mfp) of
-        (Nothing, _, _) -> pure (Left "no such request (it may have expired or left)")
-        (Just r, Nothing, _) -> closeRequestSession r >> pure (Left "no identity store: the request was closed")
-        (Just r, _, Nothing) -> closeRequestSession r >> pure (Left "malformed identity: the request was closed")
-        (Just r, Just store, Just fp) -> do
-            added <- identityStoreAddContact store (unverifiedContact fp r)
+    case (mr, mfp) of
+        (Nothing, _) -> pure (Left "no such request (it may have expired or left)")
+        (Just r, Nothing) -> closeRequestSession r >> pure (Left "malformed identity: the request was closed")
+        (Just r, Just fp) -> do
+            added <- addPersistentContact cfg (unverifiedContact fp r)
             case added of
                 Left e -> closeRequestSession r >> pure (Left ("could not store the contact: " ++ show e))
                 Right () -> do

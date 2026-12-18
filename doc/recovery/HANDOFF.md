@@ -8,8 +8,8 @@ documents it points to. It is a map, not evidence: evidence lives in
 `doc/recovery/MVP-IMPLEMENTATION-STATUS.md`, `doc/TODO.txt`,
 `doc/assurance-matrix.md` and the commit messages.
 
-Last updated: 2026-12-18 (this file's commit: contact requests, the card
-in the Privacy panel and the connect prompt, all five stops in the panel).
+Last updated: 2026-12-18 (this file's commit: trust on first use, the
+UNVERIFIED mark, no file to an unverified peer).
 
 ## 0. Read first, in this order
 
@@ -473,9 +473,16 @@ In progress:
    in TODO). Known gap: an accepted request or a card contact went to the
    store only, not the in-memory list, so Verify said "No matching
    contact" until a restart; fixed in the next commit.
+   Third part 2026-12-18 (step 6, 7 in part, the fix): build 0 warnings;
+   touched suites passed, hardening-tcp 18/18 three times; full ./uv test
+   passed (13 shards, 0 FAIL, 4296 PASS, 0 warnings); secure-mvp-strict
+   passed (725 PASS, 0 FAIL); ./uv check complexity passed (416 files);
+   lint, format, license passed. Not run: ./uv verify (no F* change), the
+   rest of ./uv check, the testnet scenarios.
    Finding: the complexity gate never counts guards (TODO; owner decision
-   needed). Next, in order: card import in Add contact; steps 6 (TOFU, key
-   change, Verify), 7 (marking, restrictions), 8; the live-relay finding (read
+   needed). Next, in order: step 8 (the pending-limit test, threat rows
+   A53-A57), card import in Add contact, Glare sessions offered as
+   contacts; the live-relay finding (read
    the client reason when it recurs, fix); a full ./uv test and secure-mvp-strict on the
    S2 tree; (5) the contact-card steps (were W1–W9); (6) remove the chat-peer PEX, node
    exchange, relay announcement; (7) Dandelion++ with N2/N3; (8) L1 LAN

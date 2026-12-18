@@ -44,6 +44,8 @@ import UmbraVox.TUI.Actions.Session (sendCurrentMessage)
 import UmbraVox.App.Defaults (inboundHandshakeTimeoutUs, maxHeldPerRequest)
 import UmbraVox.TUI.ContactCard (contactCardURIFor)
 import UmbraVox.TUI.Requests (answerRequests, closeAllRequests, closeRequestsFor)
+import UmbraVox.App.SessionTrust (markUnverified)
+import UmbraVox.Chat.Contacts (lookupContact)
 import qualified UmbraVox.Network.Transport as TCP
 import UmbraVox.TUI.Handshake (genIdentity)
 import UmbraVox.TUI.Input (handleDialog, handleNewConnDlg)
@@ -73,6 +75,8 @@ runTests = do
         , testDaylightRequestAccepted
         , testRequestBlocked
         , testCardRequestInTwilight
+        , testTrustOnFirstUse
+        , testKeyChangeRefused
         ]
     let passed = length (filter id results)
         total = length results
@@ -777,8 +781,11 @@ testDaylightRequestAccepted = do
             ("Contact request from" `isInfixOf` st, listed)
         b <- assertEq "a request holds at most 8 messages" (maxHeldPerRequest, True)
             (length held, any ("held-1" `isInfixOf`) held)
-        c <- assertEq "accepting: a session in the list, an UNVERIFIED contact, nothing pending"
-            (True, 1, 0, Just False) ("Accepted" `isInfixOf` answer, afterSessions, pending, scVerified <$> contact)
+        inMemory <- maybe (pure False)
+            (\c -> isJust . lookupContact (scFingerprint c) <$> readIORef (cfgContacts (asConfig bob))) contact
+        c <- assertEq "accepting: a session in the list, an UNVERIFIED contact (stored and in memory), nothing pending"
+            (True, 1, 0, Just False, True)
+            ("Accepted" `isInfixOf` answer, afterSessions, pending, scVerified <$> contact, inMemory)
         pure (a && b && c)
 
 -- | Blocking closes the request and refuses the key from then on.
@@ -825,6 +832,56 @@ testCardRequestInTwilight = do
         b <- assertEq "the card holder stores the card's identity, UNVERIFIED" (Just False) (scVerified <$> bobOnAlice)
         c <- assertEq "Dusk closes the card request" 1 closed
         pure (a && b && c)
+
+-- | Trust on first use (CONTACT-CARD.md W3, W6, W7): a typed address that
+-- is no contact's endpoint stores the answering identity as an UNVERIFIED
+-- contact at that address; the session is marked "[?]" until the user
+-- verifies the contact, and gets no file before.
+testTrustOnFirstUse :: IO Bool
+testTrustOnFirstUse = do
+    (alice, bob, bobIk, port, listenerTid) <- requestPair 19428 Glare
+    (`finally` requestCleanup alice bob listenerTid) $ do
+        dial alice port
+        connected <- waitForSessionCount alice 1 5000
+        st <- waitForStatusLine alice "stored on first use" 5000
+        contact <- storedContactFor alice bobIk
+        marked <- markedNames alice
+        writeIORef (asSelected alice) 0
+        writeIORef (asInputBuf alice) "/file UmbraVox.cabal"
+        sendCurrentMessage alice
+        fileStatus <- readIORef (asStatusMsg alice)
+        _ <- maybe (pure (Right ()))
+            (\c -> markPersistentContactVerified (asConfig alice) (scFingerprint c) True) contact
+        afterVerify <- markedNames alice
+        a <- assertEq "TOFU: connected, stored UNVERIFIED at the typed address"
+            (True, True, Just (False, [InvEndpoint "127.0.0.1" (fromIntegral port)]))
+            (connected, "stored on first use" `isInfixOf` st, (\c -> (scVerified c, scEndpoints c)) <$> contact)
+        b <- assertEq "the unverified session is marked [?]; no file goes to it"
+            (True, True)
+            (any ("[?] " `isPrefixOf'`) marked, "Files go only to verified contacts" `isInfixOf` fileStatus)
+        c <- assertEq "after Verify the mark is gone" False (any ("[?] " `isPrefixOf'`) afterVerify)
+        pure (a && b && c)
+  where
+    isPrefixOf' p s = take (length p) s == p
+    markedNames st =
+        map siPeerName . Map.elems <$> (markUnverified (asConfig st) =<< readIORef (cfgSessions (asConfig st)))
+
+-- | A typed address that is a contact's endpoint is pinned to that contact:
+-- another identity answering there is refused with a key-change warning,
+-- never stored (CONTACT-CARD.md W8).
+testKeyChangeRefused :: IO Bool
+testKeyChangeRefused = do
+    (alice, carol, _, port, listenerTid) <- requestPair 19429 Glare
+    (`finally` requestCleanup alice carol listenerTid) $ do
+        pinned <- genIdentity
+        requireContactAt alice pinned port
+        dial alice port
+        st <- waitForStatusLine alice "WARNING: the identity at" 5000
+        n <- Map.size <$> readIORef (cfgSessions (asConfig alice))
+        carolIk <- maybe (ioError (userError "carol has no identity")) pure =<< readIORef (cfgIdentity (asConfig carol))
+        carolStored <- storedContactFor alice carolIk
+        assertEq "a different key at a pinned address: refused with a warning, no session, not stored"
+            (True, 0, False) ("WARNING: the identity at" `isInfixOf` st, n, isJust carolStored)
 
 -- | Alice (no contacts) and Bob listening on @port@ in @stop@, with an
 -- identity store (made by adding a third, unrelated contact).

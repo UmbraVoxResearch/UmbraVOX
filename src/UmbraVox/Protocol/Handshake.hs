@@ -1,6 +1,6 @@
 -- SPDX-License-Identifier: Apache-2.0
 module UmbraVox.Protocol.Handshake
-    ( handshakeInitiator, handshakeInitiatorPinned, handshakeInitiatorTo
+    ( handshakeInitiator, handshakeInitiatorPinned, handshakeInitiatorTo, handshakeInitiatorLearn
     , handshakeResponderWith, handshakeResponderOpen
     , KnockPolicy(..), openKnockPolicy, KnockTarget(..), KnockKind(..), InboundPeer(..)
     , knockRefused, noReplyWithoutKnock
@@ -261,8 +261,19 @@ handshakeInitiatorPinned t aliceIK mPinned = initiatorV3 t aliceIK mPinned Nothi
 handshakeInitiatorTo :: AnyTransport -> IdentityKey -> KnockTarget -> IO ChatSession
 handshakeInitiatorTo t aliceIK target = initiatorV3 t aliceIK (Just (ktFingerprint target)) (Just target)
 
+-- | Initiator to a typed address that is no contact's endpoint (random
+-- knock, not pinned): also returns the responder's identity keys
+-- (Ed25519, X25519), authenticated by the handshake (the prekey signature
+-- and key confirmation), for trust on first use (CONTACT-CARD.md W3).
+handshakeInitiatorLearn :: AnyTransport -> IdentityKey -> IO (ChatSession, (ByteString, ByteString))
+handshakeInitiatorLearn t aliceIK = initiatorV3Keys t aliceIK Nothing Nothing
+
 initiatorV3 :: AnyTransport -> IdentityKey -> Maybe Fingerprint -> Maybe KnockTarget -> IO ChatSession
-initiatorV3 t ik mPin mTarget = do
+initiatorV3 t ik mPin mTarget = fst <$> initiatorV3Keys t ik mPin mTarget
+
+initiatorV3Keys :: AnyTransport -> IdentityKey -> Maybe Fingerprint -> Maybe KnockTarget
+                -> IO (ChatSession, (ByteString, ByteString))
+initiatorV3Keys t ik mPin mTarget = do
     eSec <- randomBytes 32
     ePub <- orFail "handshake: ephemeral key generation failed"
                 =<< X25519FFI.x25519 eSec X25519FFI.x25519Basepoint
@@ -315,7 +326,8 @@ initiatorV3 t ik mPin mTarget = do
     unless ok1 $ fail "PQXDH: key confirmation failed (possible MitM detected)"
     xSecretBS <- toByteString (ikX25519Secret ik)
     mSession <- initChatSession (pqxdhSharedSecret result) xSecretBS (pqpkbSignedPreKey bundle)
-    orFail "PQXDH: ratchet init DH returned all-zero (low-order point rejected)" mSession
+    session <- orFail "PQXDH: ratchet init DH returned all-zero (low-order point rejected)" mSession
+    pure (session, (pqpkbIdentityEd25519 bundle, pqpkbIdentityKey bundle))
 
 -- | Responder that requires no knock (development Daylight and tests).
 handshakeResponderOpen :: AnyTransport -> IdentityKey -> (ByteString -> IO Bool) -> IO ChatSession

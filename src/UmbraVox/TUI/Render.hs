@@ -18,6 +18,7 @@ import UmbraVox.Network.TransportClass (anyInfo)
 import qualified Data.Map.Strict as Map
 import System.IO (hFlush, stdout)
 import UmbraVox.TUI.Types
+import UmbraVox.App.SessionTrust (isMarkedUnverified, markUnverified)
 import UmbraVox.TUI.Terminal (csi, goto, clearScreen, hideCursor, showCursor,
     setFg, resetSGR, bold, padR, getTermSize, withRawMode)
 import UmbraVox.TUI.Layout (clampSize, sizeValid, calcLayout)
@@ -154,6 +155,10 @@ sessionPathLabel si = case siTransport si of
     Just t -> case stripPrefix "relay:" (anyInfo t) of
         Just via -> "[via relay " ++ via ++ "]"
         Nothing -> "[direct]"
+
+-- | The separator's mark of a session whose peer is not verified.
+unverifiedLabel :: SessionInfo -> String
+unverifiedLabel si = if isMarkedUnverified si then "[UNVERIFIED]" else ""
 
 -- | Short contact-list mark of a relayed session.
 sessionPathMark :: SessionInfo -> String
@@ -451,7 +456,7 @@ renderMidBorder :: Layout -> RenderGrid -> Maybe SessionInfo -> IO ()
 renderMidBorder lay grid selSi = do
     let lw = lLeftW lay; rw = lRightW lay
         borderRow = gSepRow grid
-        label = maybe "" (\si -> sessionCryptoLabel (siCrypto si) ++ sessionPathLabel si) selSi
+        label = maybe "" (\si -> unverifiedLabel si ++ sessionCryptoLabel (siCrypto si) ++ sessionPathLabel si) selSi
         labelW = displayWidth label
         dashW = max 0 (rw - 1 - labelW)
     goto borderRow 1; setFg 35
@@ -847,7 +852,8 @@ render st = do
             grid = mkRenderGrid lay
         writeIORef (asLayout st) lay
         focus <- readIORef (asFocus st); sel <- readIORef (asSelected st)
-        sessions <- readIORef (cfgSessions (asConfig st))
+        -- Unverified peers are marked for display (CONTACT-CARD.md W6).
+        sessions <- markUnverified (asConfig st) =<< readIORef (cfgSessions (asConfig st))
         buf <- readIORef (asInputBuf st)
         inputCursor <- readIORef (asInputCursor st)
         scroll <- readIORef (asChatScroll st)

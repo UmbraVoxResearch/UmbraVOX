@@ -115,7 +115,14 @@ restored silently at start: a stored Glare starts as Daylight with a notice
 
 Status 2026-12-18: 1, 3, 4 and 5 done; 2 done except the import in Add
 contact (the card is shown from the Privacy panel, `k`, and the connect
-prompt takes one); 6-8 open. Requests are answered from the Privacy panel
+prompt takes one); 6 done (trust on first use stores the identity at the
+typed address; a pinned address answered by another key is refused with
+a warning; Verify works on unverified contacts); 7 done in part (`[?]`
+before the session's name and `[UNVERIFIED]` on the separator, computed
+each frame; files refused to unverified peers; relay parking and the
+presence capability were already verified-only: an unverified contact has
+no capability); 8 open (the threat rows' closure, the pending-limit test,
+the remaining restrictions' tests). Requests are answered from the Privacy panel
 (`r`, `<number> a|b|i`); the request leaves when its session closes, when
 10 minutes pass, when the stop no longer takes it (Twilight keeps card
 requests only; Dusk and Penumbra none) and on Go offline.

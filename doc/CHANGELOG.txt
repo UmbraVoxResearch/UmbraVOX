@@ -1,3 +1,16 @@
+Trust on first use and the UNVERIFIED mark (2026-12-18; UNRELEASED)
+- A typed address that is no contact's endpoint: the answering identity is
+  stored as an UNVERIFIED contact at that address (trust on first use), so
+  it is pinned from then on; another key answering a pinned address is
+  refused with a key-change warning, never stored. Group peers by address
+  (post-MVP) keep the old behaviour.
+- A remote session whose peer is not a verified contact shows "[?]" before
+  its name and "[UNVERIFIED]" on the separator (computed each frame, gone
+  once the contact is verified); /file is refused to it.
+- Fix: an accepted request or a card contact was stored but not added to
+  the in-memory contact list, so Verify answered "No matching contact"
+  until a restart.
+
 Contact requests and the card in the UI (2026-12-18; UNRELEASED)
 - Requests (doc/recovery/CONTACT-CARD.md section 4; TUI/Requests.hs): in
   Daylight an unknown identity, in Twilight one that knocks with the

@@ -22,14 +22,14 @@ module UmbraVox.TUI.RuntimeNetwork
     ) where
 
 import Control.Concurrent (forkIO, killThread, threadDelay)
-import Control.Exception (SomeException, catch, displayException, fromException, throwIO, try)
+import Control.Exception (IOException, SomeException, catch, displayException, fromException, throwIO, try)
 import Control.Monad (forM_, unless, void, when)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
-import Data.IORef (atomicModifyIORef', modifyIORef', readIORef, writeIORef)
+import Data.IORef (atomicModifyIORef', modifyIORef', newIORef, readIORef, writeIORef)
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
-import Data.List (intercalate, nub, stripPrefix)
+import Data.List (intercalate, isInfixOf, nub, stripPrefix)
 import Data.Maybe (fromMaybe)
 import Data.Word (Word8)
 import UmbraVox.App.Options (Options(..), currentOptions)
@@ -42,10 +42,10 @@ import UmbraVox.Chat.Session (ChatSession)
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
 import UmbraVox.Identity.Pin
     ( Fingerprint(..), InvEndpoint(..), InvRelay(..), parseFingerprint, shortFingerprint
-    , deriveInvitationCapability )
+    , deriveInvitationCapability, identityFingerprint )
 import UmbraVox.Identity.Card (ContactCard(..), cardFingerprint, parseContactCardURI)
 import UmbraVox.Identity.Store
-    ( IdentityStore, StoredContact(..), identityStoreAddContact, identityStoreContacts
+    ( IdentityStore, StoredContact(..), identityStoreContacts
     , identityStoreDHTSecret, identityStoreIdentity, identityStoreSetDHTSecret, lookupContact )
 import UmbraVox.Network.DHT (DHTState)
 import UmbraVox.Network.DHT.DNSBootstrap (lookupBootstrapSpecs)
@@ -68,11 +68,14 @@ import UmbraVox.Network.ProviderRuntime
 import UmbraVox.Network.TransportClass (AnyTransport, anyInfo)
 import UmbraVox.Protocol.Encoding (defaultPorts, parseHostPort, renderHostPort)
 import UmbraVox.TUI.Actions (addSession, selectLast)
+import UmbraVox.App.Startup (addPersistentContact)
+import qualified UmbraVox.Chat.Contacts as Contacts
 import UmbraVox.TUI.Actions.Session (addSessionFor, directDialAllowed, withDirectDial)
 import UmbraVox.Network.LiveRelay.Protocol (RelayEntry(..))
 import UmbraVox.App.KnockKeys (knockTargetAt, knockTargetFor)
 import UmbraVox.TUI.Handshake
-    ( KnockTarget(..), genIdentity, handshakeInitiator, handshakeInitiatorPinned, handshakeInitiatorTo )
+    ( KnockTarget(..), genIdentity, handshakeInitiator, handshakeInitiatorLearn, handshakeInitiatorPinned
+    , handshakeInitiatorTo )
 import UmbraVox.TUI.Requests (registerRequest)
 import UmbraVox.TUI.RuntimeEvent (RuntimeEvent(..), applyRuntimeEvents)
 import UmbraVox.TUI.RuntimeRelay (joinViaRelays, recordRelayOffers, relayHints)
@@ -278,12 +281,12 @@ connectWithCard st raw = do
         (Just card, Just fp)
             | Just _ <- lookupContact fp contacts -> connectToContact st fp
             | null (ccEndpoints card) -> emitStatus st "The contact card has no address to connect to"
-            | otherwise -> void (forkIO (dialCard st card fp mStore))
+            | otherwise -> void (forkIO (dialCard st card fp))
         _ -> emitStatus st "Not a valid contact card (umbravox://card#...)"
 
 -- | Dial a card's addresses in turn with its knock; the first session wins.
-dialCard :: AppState -> ContactCard -> Fingerprint -> Maybe IdentityStore -> IO ()
-dialCard st card fp mStore = do
+dialCard :: AppState -> ContactCard -> Fingerprint -> IO ()
+dialCard st card fp = do
     let cfg = asConfig st
         target = KnockTarget { ktFingerprint = fp, ktX25519 = ccX25519Public card
                              , ktSalt = BS.empty, ktCardToken = ccToken card }
@@ -299,12 +302,11 @@ dialCard st card fp mStore = do
             case r of
                 Left (ex :: SomeException) -> go es (renderRuntimeError ex)
                 Right sid -> do
-                    stored <- maybe (pure (Left "no identity store")) (fmap (either (Left . show) Right)
-                                . (`identityStoreAddContact` cardContact card fp)) mStore
+                    stored <- addPersistentContact cfg (cardContact card fp)
                     selectLast st
-                    emitStatus st ("Connected #" ++ show sid ++ " with a contact card: "
-                        ++ shortFingerprint fp ++ " sees a request; your messages wait until accepted"
-                        ++ either (\why -> " (not stored as a contact: " ++ why ++ ")") (const "") stored)
+                    emitStatus st ("Connected #" ++ show sid ++ " with a contact card: " ++ shortFingerprint fp
+                        ++ " (UNVERIFIED) sees a request unless in Glare; your messages wait until accepted"
+                        ++ either (\why -> " (not stored as a contact: " ++ show why ++ ")") (const "") stored)
     emitStatus st ("Connecting with a contact card to " ++ shortFingerprint fp ++ "...")
     go (ccEndpoints card) "no address answered"
 
@@ -334,59 +336,91 @@ privateDirectRefused =
 
 -- | The handshake of a typed address: the knock of the one contact this
 -- address belongs to, else a random knock (handshake version 3).
-dialAddress :: AppConfig -> AnyTransport -> IdentityKey -> String -> Maybe Int -> IO ChatSession
-dialAddress cfg at ik h mPort = do
-    mTarget <- knockTargetAt cfg h mPort
-    maybe (handshakeInitiator at ik) (handshakeInitiatorTo at ik) mTarget
+-- | Dial a typed address.  An endpoint of one contact knocks as that
+-- contact and is pinned to it: another key answering there is refused with
+-- a key-change warning, never taken (CONTACT-CARD.md W8).  Any other
+-- address is trust on first use (W3): the answering identity is stored as
+-- an UNVERIFIED contact at that address, so it is pinned from then on.
+-- Returns the session, the peer's fingerprint bytes and a status note.
+dialAddress :: AppConfig -> AnyTransport -> IdentityKey -> String -> Int
+            -> IO (ChatSession, Maybe ByteString, String)
+dialAddress cfg at ik h port = do
+    mTarget <- knockTargetAt cfg h (Just port)
+    case mTarget of
+        Just tg -> do
+            session <- handshakeInitiatorTo at ik tg `catch` keyChanged (renderHostPort h port)
+            let Fingerprint fpb = ktFingerprint tg
+            pure (session, Just fpb, "")
+        Nothing -> do
+            (session, (ed, x)) <- handshakeInitiatorLearn at ik
+            (mFp, note) <- trustOnFirstUse cfg h port ed x
+            pure (session, mFp, note)
 
+-- | A pinned dial answered by another identity: refused with a warning.
+keyChanged :: String -> IOException -> IO a
+keyChanged addr e
+    | "does not match the pinned contact" `isInfixOf` show e = ioError (userError
+        ("WARNING: the identity at " ++ addr ++ " is not the contact pinned there (its key changed, or"
+         ++ " someone else answers): refused. Compare fingerprints out of band; remove the contact to"
+         ++ " accept a new key"))
+    | otherwise = throwIO e
+
+-- | Trust on first use: a known identity is pinned as that contact; an
+-- unknown one is stored as an UNVERIFIED contact at this address.
+trustOnFirstUse :: AppConfig -> String -> Int -> ByteString -> ByteString -> IO (Maybe ByteString, String)
+trustOnFirstUse cfg h port ed x = do
+    mfp <- identityFingerprint ed x
+    cl <- readIORef (cfgContacts cfg)
+    case mfp of
+        Nothing -> pure (Nothing, " (UNVERIFIED: malformed identity, not stored)")
+        Just fp@(Fingerprint fpb)
+            | Just _ <- Contacts.lookupContact fp cl -> pure (Just fpb, "")
+            | otherwise -> do
+                r <- addPersistentContact cfg StoredContact
+                    { scFingerprint = fp, scEd25519Public = ed, scX25519Public = x, scName = Nothing
+                    , scVerified = False, scEndpoints = [InvEndpoint h (fromIntegral port)]
+                    , scCapability = BS.empty, scRelays = [] }
+                pure (Just fpb, either (\e -> " (UNVERIFIED " ++ shortFingerprint fp ++ ", not stored: "
+                                                ++ show e ++ ")")
+                    (const (" (UNVERIFIED " ++ shortFingerprint fp ++ ": stored on first use; compare"
+                            ++ " fingerprints, then Verify)")) r)
+
+-- | Connect to a typed address (and port, or the default ports in turn).
 connectToAddress :: AppState -> String -> Maybe Int -> IO ()
-connectToAddress st h mPort =
-    case mPort of
+connectToAddress st h mPort = do
+    let cfg = asConfig st
+        portField = maybe [] (\p -> [("port", show p)]) mPort
+    portRef <- newIORef (fromMaybe 0 mPort)
+    connect <- case mPort of
         Just port -> do
-            logEvent (asConfig st) "transport.connect.attempt"
+            logEvent cfg "transport.connect.attempt"
                 [("host", h), ("port", show port), ("provider", runtimeProviderLabel)]
             emitStatus st ("Connecting via " ++ runtimeProviderLabel ++ " to " ++ renderHostPort h port ++ "...")
-            void $ forkIO $ (do
-                ik <- getOrCreateIdentity (asConfig st)
-                (at, sid) <- withDirectDial (asConfig st) (requireDirect (asConfig st)) h
-                    (connectWithProvider runtimeProvider h port) $ \at -> do
-                        session <- dialAddress (asConfig st) at ik h (Just port)
-                        sid <- addSession (asConfig st) at session (transportPeerLabel (anyInfo at))
-                        pure (at, sid)
-                let endpoint = transportPeerLabel (anyInfo at)
-                tryPEXExchange (asConfig st) at
-                selectLast st
-                emitStatus st ("Connected #" ++ show sid ++ " via " ++ endpoint)
-                ) `catch` (\(e :: SomeException) -> do
-                    logEvent (asConfig st) "transport.connect.failed"
-                        [("host", h), ("port", show port), ("provider", runtimeProviderLabel),
-                         ("reason", renderRuntimeError e)]
-                    emitStatus st ("Failed: " ++ renderRuntimeError e))
+            pure (connectWithProvider runtimeProvider h port)
         Nothing -> do
-            logEvent (asConfig st) "transport.connect.attempt_defaults"
-                [("host", h), ("provider", runtimeProviderLabel)]
+            logEvent cfg "transport.connect.attempt_defaults" [("host", h), ("provider", runtimeProviderLabel)]
             emitStatus st
                 ("Connecting via " ++ runtimeProviderLabel ++ " to " ++ renderHostOnly h
                     ++ " (trying default ports: " ++ defaultPortListLabel ++ ")...")
-            void $ forkIO $ (do
-                ik <- getOrCreateIdentity (asConfig st)
-                let tryPorts = connectWithProviderTryPortsProgress runtimeProvider h defaultPorts $ \port ->
-                        do
-                            logEvent (asConfig st) "transport.connect.try_port"
-                                [("host", h), ("port", show port), ("provider", runtimeProviderLabel)]
-                            emitStatus st ("Trying " ++ runtimeProviderLabel ++ " " ++ renderHostPort h port ++ "...")
-                (at, sid) <- withDirectDial (asConfig st) (requireDirect (asConfig st)) h tryPorts $ \at -> do
-                    session <- dialAddress (asConfig st) at ik h Nothing
-                    sid <- addSession (asConfig st) at session (transportPeerLabel (anyInfo at))
-                    pure (at, sid)
-                let endpoint = transportPeerLabel (anyInfo at)
-                tryPEXExchange (asConfig st) at
-                selectLast st
-                emitStatus st ("Connected #" ++ show sid ++ " via " ++ endpoint)
-                ) `catch` (\(e :: SomeException) -> do
-                    logEvent (asConfig st) "transport.connect.failed"
-                        [("host", h), ("provider", runtimeProviderLabel), ("reason", renderRuntimeError e)]
-                    emitStatus st ("Failed: " ++ renderRuntimeError e))
+            pure $ connectWithProviderTryPortsProgress runtimeProvider h defaultPorts $ \port -> do
+                writeIORef portRef port
+                logEvent cfg "transport.connect.try_port"
+                    [("host", h), ("port", show port), ("provider", runtimeProviderLabel)]
+                emitStatus st ("Trying " ++ runtimeProviderLabel ++ " " ++ renderHostPort h port ++ "...")
+    void $ forkIO $ (do
+        ik <- getOrCreateIdentity cfg
+        (at, sid, note) <- withDirectDial cfg (requireDirect cfg) h connect $ \at -> do
+            port <- readIORef portRef
+            (session, mFp, note) <- dialAddress cfg at ik h port
+            sid <- addSessionFor cfg at session (transportPeerLabel (anyInfo at)) mFp
+            pure (at, sid, note)
+        tryPEXExchange cfg at
+        selectLast st
+        emitStatus st ("Connected #" ++ show sid ++ " via " ++ transportPeerLabel (anyInfo at) ++ note)
+        ) `catch` (\(e :: SomeException) -> do
+            logEvent cfg "transport.connect.failed"
+                ([("host", h)] ++ portField ++ [("provider", runtimeProviderLabel), ("reason", renderRuntimeError e)])
+            emitStatus st ("Failed: " ++ renderRuntimeError e))
 
 -- | Presence publication inputs read at call time.
 data PresenceInputs = PresenceInputs
@@ -811,7 +845,10 @@ connectGroupPeers st ik (p:ps) successes failures =
             (case mPort of
                 Just port -> connectWithProvider runtimeProvider h port
                 Nothing   -> connectWithProviderTryPorts runtimeProvider h defaultPorts) $ \at -> do
-                session <- dialAddress (asConfig st) at ik h mPort
+                -- Group peers by address (post-MVP): a contact's endpoint
+                -- knocks as that contact; no trust on first use here.
+                mTarget <- knockTargetAt (asConfig st) h mPort
+                session <- maybe (handshakeInitiator at ik) (handshakeInitiatorTo at ik) mTarget
                 void $ addSession (asConfig st) at session (transportPeerLabel (anyInfo at))
                 pure at
         tryPEXExchange (asConfig st) at

@@ -279,6 +279,7 @@ library
       UmbraVox.TUI.RuntimeRelay
       UmbraVox.TUI.RuntimeReach
       UmbraVox.TUI.Requests
+      UmbraVox.App.SessionTrust
       UmbraVox.TUI.ContactCard
       UmbraVox.Runtime.RelayNode
       UmbraVox.TUI.RuntimeSettings

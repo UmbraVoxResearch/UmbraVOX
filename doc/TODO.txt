@@ -386,7 +386,16 @@ Before the MVP (R3):
            the connect prompt takes a card (dialled with its knock, stored as an
            UNVERIFIED contact pinned to the card).  Tests: hardening-tcp
            testDaylightRequestAccepted, testRequestBlocked, testCardRequestInTwilight.
-           Still to do: card import in Add contact; (6), (7), (8)
+           Done 2026-12-18 (third part): (6) trust on first use (a typed address that
+           is no contact's endpoint stores the answering identity as an UNVERIFIED
+           contact at that address, Handshake handshakeInitiatorLearn); a pinned
+           address answered by another key is refused with a key-change warning;
+           accepted requests and card contacts go to the in-memory list too (Verify
+           works at once); (7) "[?]" and "[UNVERIFIED]" marks (App/SessionTrust.hs),
+           no file to an unverified peer.  Tests: hardening-tcp testTrustOnFirstUse,
+           testKeyChangeRefused.  Still to do: card import in Add contact; Glare
+           sessions offered as contacts; (8) the pending-limit test, threat rows
+           A53-A57 closure
        [ ] F consequence: a typed address (Connect to address, group peers) has no
                knock key and reaches only a peer in Daylight; contacts are reached by
                fingerprint.  Group peers by address follow with groups (post-MVP)
@@ -450,7 +459,8 @@ Before the MVP (R3):
                connects), the network package's gracefulClose, and SO_REUSEADDR on
                the client's connecting socket (Transport.connectWithTimeoutUs; it
                has no use there) with loopback TIME_WAIT reuse.  Next: the network
-               package version in the VM; ss -tan in the VM at a failure; a run with
+               package version in the VM (read 2026-12-18: network-3.2.8.0, a recent
+               release); ss -tan in the VM at a failure; a run with
                SO_REUSEADDR off the connecting socket (repeated, then the full test)
            [x] note for list F (wire change): the Noise IK message 2 of the relay and
                DHT channels is the responder's ephemeral key alone, without the

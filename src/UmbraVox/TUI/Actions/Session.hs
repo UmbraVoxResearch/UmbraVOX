@@ -19,6 +19,8 @@ import Data.Time.Clock.POSIX (getPOSIXTime)
 import Data.Word (Word8, Word64)
 import System.Directory (doesFileExist, canonicalizePath, getHomeDirectory)
 import Data.List (isPrefixOf)
+import Data.Maybe (isJust)
+import UmbraVox.App.SessionTrust (sessionPeerVerified)
 import UmbraVox.App.Defaults (maxHeldPerRequest, maxPendingRequests)
 import UmbraVox.App.RuntimeLog (logEvent)
 import UmbraVox.Chat.OutboundQueue (newQueue, maxQueueDepth, maxMessageAge, drainQueue)
@@ -414,7 +416,12 @@ sendCurrentMessage st = do
         let entries = Map.toList sessions
         when (sel < length entries) $ do
             let (sid, si) = entries !! sel
-            if isPfx "/file " buf then do
+            verified <- sessionPeerVerified cfg sid
+            if isPfx "/file " buf && isJust (siTransport si) && not verified then
+                -- Owner decision 2026-12-18 (CONTACT-CARD.md W7): no file
+                -- goes to an UNVERIFIED peer.
+                setStatusLocal st "Files go only to verified contacts: compare fingerprints, then Verify"
+            else if isPfx "/file " buf then do
                 let path = drop 6 buf
                 exists <- doesFileExist path
                 if exists then do
