@@ -686,9 +686,12 @@ license | format | provenance | assurance | workflows | mvp-reachability`.
 must also touch `doc/assurance-matrix.md`.
 
 **Second worktree** (AGENTS.md "Two VM jobs at once"):
-`build/worktrees/wt2`. Sync changed files with `cp`, then `cmp`. Its logs
-are in its own `build/vm-output/`. Never rebuild `build/vm/image` while
-either worktree has a VM job.
+`build/worktrees/lane-b` (branch `lane-b`), lane B of
+`doc/recovery/AGENT-PIPELINE.md`; its commits reach main by cherry-pick,
+never by copying files. Its logs are in its own `build/vm-output/`. Never
+rebuild `build/vm/image` while either worktree has a VM job. (The earlier
+`build/worktrees/wt2` was removed 2026-12-18 after review: its uncommitted
+work was already in `ce151054` and `f2ccac3f` or superseded.)
 
 ## 5. Pitfalls met (so the next agent does not repeat them)
 
