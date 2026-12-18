@@ -52,7 +52,6 @@ import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as C8
 
 import UmbraVox.App.Config (AppConfig(..), PathMode(..), ReachMode(..))
-import UmbraVox.BuildProfile (mvpStrictProfile)
 import UmbraVox.Identity.Store (IdentityStore, identityStoreSetSettings, identityStoreSetting)
 import UmbraVox.Network.LiveRelay.Protocol (RelayEntry, parseRelayEntry, renderRelayEntry)
 
@@ -63,13 +62,14 @@ dhtKey = "dht"
 lanKey = "lan"
 relaysKey = "relays"
 
--- | The stops the Privacy panel offers, strictest first (owner decision
--- 2026-12-18, "Slider review findings" 5): Twilight is hidden until
--- contact requests exist (AT-06 W5; until then it behaves as Dusk) and
--- Daylight exists only in development builds.  Equal to
--- @filter (/= Twilight) selectableReachModes@ (test: privacy-switches).
+-- | The stops the Privacy panel offers, strictest first (owner decisions
+-- 2026-12-18, "Slider review findings" 5 and "Contact cards, Daylight and
+-- Glare"): Twilight and Daylight are hidden until contact requests exist
+-- (until then they behave as Dusk); Glare is in every build.  Equal to
+-- @filter (`notElem` [Twilight, Daylight]) selectableReachModes@ (test:
+-- privacy-switches).
 panelReachModes :: [ReachMode]
-panelReachModes = [Penumbra, Dusk] ++ [ Daylight | not mvpStrictProfile ]
+panelReachModes = [Penumbra, Dusk, Glare]
 
 pathKey :: String
 pathKey = "path"
@@ -146,6 +146,8 @@ loadSwitchesFrom cfg allowed store = do
 pickStop :: [ReachMode] -> Maybe String -> Maybe (ReachMode, Maybe String)
 pickStop _ Nothing = Nothing
 pickStop allowed (Just v) = case parseReachModeName v of
+    Just Glare | Daylight `elem` allowed -> Just (Daylight, Just
+        "Glare is not restored at start: Daylight instead (select Glare in Settings > Privacy)")
     Just m | m `elem` allowed -> Just (m, Nothing)
            | otherwise -> Just (Dusk, Just (map toUpper v
                 ++ " is not offered by this build: Dusk instead"))
@@ -249,7 +251,8 @@ settingText k b = case BS.unpack b of
 settingCodes :: String -> [(String, Word8)]
 settingCodes k
     | k == reachKey = [ (reachModeName Penumbra, 1), (reachModeName Dusk, 2)
-                      , (reachModeName Twilight, 3), (reachModeName Daylight, 4) ]
+                      , (reachModeName Twilight, 3), (reachModeName Daylight, 4)
+                      , (reachModeName Glare, 5) ]
     | k == dhtKey || k == lanKey = [("off", 0), ("on", 1)]
     | k == pathKey = [(pathModeName DirectFirst, 0), (pathModeName DirectOnly, 1)]
     | otherwise = []

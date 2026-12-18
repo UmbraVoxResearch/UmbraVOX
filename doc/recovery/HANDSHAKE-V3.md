@@ -19,12 +19,13 @@ The prekey signatures carry no domain label (P7).
 Version 3:
 
 - The initiator speaks first. Its first message carries a **knock**: a
-  MAC under a key only the two contacts can compute. Unless the stop is
-  Daylight, a responder that finds no matching knock closes the
+  MAC under a key only the two contacts can compute (or, since
+  2026-12-18, the key of the responder's current contact card,
+  CONTACT-CARD.md). Unless the stop is Daylight or Glare, a responder that finds no matching knock closes the
   connection without sending a byte.
 - The responder's bundle travels encrypted under the ephemeral-ephemeral
   key: no observer and no relay reads it; a stranger never gets it
-  outside Daylight.
+  outside Daylight and Glare.
 - The initiator's identity (both keys) travels encrypted, with a binding
   certificate (P2).
 - Every signature carries a domain label (P7).
@@ -84,7 +85,7 @@ typed address, no contact) sends 32 random bytes.
    the `e_I` of matched knocks for the accepted window (21 minutes) and
    at most 4096 of them; full after pruning means no match (refused, and
    logged without key material).
-5. Policy: unless the stop is Daylight, no match closes the connection
+5. Policy: unless the stop is Daylight or Glare, no match closes the connection
    without sending anything (and nothing expensive ran: no prekey, no
    ML-KEM).
 
@@ -131,7 +132,8 @@ secret's, as today.
 |---|---|
 | Passive observer, relay | Random-looking bytes; nothing linkable between connections |
 | Stranger who connects (not Daylight) | That a TCP port is open; no byte back |
-| Stranger in Daylight (development builds only) | The responder's bundle (identity) |
+| Stranger in Daylight or Glare (every build since 2026-12-18) | The responder's bundle (identity) |
+| Holder of the responder's current contact card, in Twilight (CONTACT-CARD.md) | The bundle; the handshake completes and the holder is identified |
 | A contact | What a contact knows today |
 | Someone with a captured knock | Nothing after the responder saw it (cache) or after a restart (start minute); before that, inside the window, a reply it cannot read |
 
@@ -178,7 +180,7 @@ signature refused).
 | Version 3 messages, `KnockPolicy`, `KnockTarget`, P2 certificate, transcript | `src/UmbraVox/Protocol/Handshake.hs` (`handshakeInitiatorTo`, `handshakeResponderWith`; `handshakeResponderOpen` requires no knock and is for tests) |
 | P7 labels | `spkSignedMessage` (X3DH), `pqKeySignedMessage` (PQXDH); signer and verifiers use the same function |
 | Keys of the store's contacts, cached and pruned | `src/UmbraVox/App/KnockKeys.hs`, `cfgKnock` |
-| Listener | knock required unless the stop is Daylight; a failed handshake now closes the connection (it was left open) |
+| Listener | knock required unless the stop is Daylight or Glare (Twilight also takes the current card's knock, CONTACT-CARD.md); a failed handshake now closes the connection (it was left open) |
 | Relay accept | only the knock of the contact whose slot it is, in every stop |
 | Relay join, contact dial | the contact's `KnockTarget` from the store (salt: the capability it issued to us, else empty) |
 

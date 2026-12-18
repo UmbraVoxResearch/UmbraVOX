@@ -366,10 +366,29 @@ Before the MVP (R3):
            in every build, MVP gate, Glare y/N warning, panel and status text;
            (5) W5 requests (16 pending, 8 held, 10 min; accept/block/ignore);
            (6) W3 TOFU on typed addresses, W8 key change and Verify for unverified;
-           (7) W6 marking, W7 restrictions; (8) W9 tests, threat model A53-A57, docs
+           (7) W6 marking, W7 restrictions; (8) W9 tests, threat model A53-A57, docs.
+           Done 2026-12-18 (first part): (1) store version 7 (Identity/Store.hs: blocked
+           list, card token; identity-store tests); (2) the card format only
+           (Identity/Card.hs, suite contact-card; show/new/import in the UI still to
+           do); (3) card knock key and entry, KnockTarget ktCardToken, the responder
+           reports the initiator's keys and knock kind (InboundPeer), per-stop policy
+           (KnockKeys knockPolicyForStop; knock tests card key reference, card holder
+           completes, revoked card refused); (4) Glare in every build with the y/N
+           warning (tui-sim-dialogs), Daylight offered by the reach option in every
+           build, the MVP gate refuses Glare at start, a stored Glare starts as
+           Daylight (privacy-switches), blocked keys refused in every stop (listener).
+           Twilight and Daylight refuse unknown keys until (5)
        [ ] F consequence: a typed address (Connect to address, group peers) has no
                knock key and reaches only a peer in Daylight; contacts are reached by
                fingerprint.  Group peers by address follow with groups (post-MVP)
+           [ ] finding 2026-12-18 (tooling, checked on the host by reading the code):
+               the complexity gate never counts guards.  Tools/Complexity.hs
+               countDecisionPoints passes the line already stripped of its indent to
+               isGuardLine, which needs the indent, so only case and if are counted;
+               its header says guards count.  Functions with many guards (for example
+               Chat/API.hs isPrivateAddress, 15 guards) pass.  Fixing it makes many
+               functions fail the ceiling of 8: owner decision needed (fix the
+               counter and refactor, or document guards as not counted)
            [ ] finding 2026-12-18: live-relay "20 immediate joins, each acknowledged in
                order" fails rarely: 2 failures in about 57 runs (c7b, c7e; about 1,100
                rounds and 2,600 reservations in all, alone and after relay-runtime and

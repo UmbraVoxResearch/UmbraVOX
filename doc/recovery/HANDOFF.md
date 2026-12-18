@@ -8,8 +8,8 @@ documents it points to. It is a map, not evidence: evidence lives in
 `doc/recovery/MVP-IMPLEMENTATION-STATUS.md`, `doc/TODO.txt`,
 `doc/assurance-matrix.md` and the commit messages.
 
-Last updated: 2026-12-18 (this file's commit: handshake version 3 (list F),
-S2 options from file and switches, the relay reservation fix).
+Last updated: 2026-12-18 (this file's commit: contact cards and Glare,
+first part: store version 7, card format, card knock, the Glare stop).
 
 ## 0. Read first, in this order
 
@@ -453,8 +453,21 @@ In progress:
    knock; decided B, contact cards; Daylight (requests) and a new stop Glare
    (strangers accepted, y/N warning) in every build; SECURE-MVP amended.
    Design doc/recovery/CONTACT-CARD.md, TODO "Contact cards, Daylight and
-   Glare" (eight steps). Next, in order: those eight steps (they replace
-   the W1-W9 item below); the live-relay finding (read
+   Glare" (eight steps). First part built 2026-12-18 (steps 1, 3, 4 and
+   the card format of 2; TODO lists exactly what): build 0 warnings; the
+   14 touched suites passed (identity-store, contact-card, knock,
+   privacy-switches, mvp-gate, mvp-scope, tui-sim-dialogs, reach-mode,
+   hardening-tcp 13/13, relay-runtime, tui-handshake-edge, app-startup,
+   tui-sim-settings-edge, live-relay); full ./uv test passed (13 shards,
+   0 FAIL, 0 warnings); secure-mvp-strict passed (725 PASS, 0 FAIL);
+   ./uv check complexity passed (413 files). Twilight and Daylight refuse unknown keys until
+   requests (step 5), so the panel offers Penumbra, Dusk and Glare.
+   Finding: the complexity gate never counts guards (TODO; owner decision
+   needed). Next, in order: steps 5 (requests: cfgRequests, the request
+   session hidden from the list, 8 held messages, 10 minutes, accept /
+   block / ignore from the Privacy panel), 2's UI (show, new, import a
+   card; connect with a card), 6 (TOFU, key change, Verify), 7 (marking,
+   restrictions), 8; the live-relay finding (read
    the client reason when it recurs, fix); a full ./uv test and secure-mvp-strict on the
    S2 tree; (5) the contact-card steps (were W1–W9); (6) remove the chat-peer PEX, node
    exchange, relay announcement; (7) Dandelion++ with N2/N3; (8) L1 LAN

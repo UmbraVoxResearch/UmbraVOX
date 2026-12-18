@@ -44,7 +44,7 @@ import UmbraVox.BuildProfile
     ( BuildPluginId, PackagedPluginRuntime
     , MVPFeature(..), mvpFeatureGate
     , bpId, bpName, buildChasteOnly, disabledPlugins
-    , enabledPlugins, mvpStrictProfile, pluginLoadStatusLabel
+    , enabledPlugins, pluginLoadStatusLabel
     , pluginName, pmStatusTag, pprLoadStatus, pprManifest, pprPlugin
     )
 import UmbraVox.Plugin.Registry (pluginEnabled, resolveEnable)
@@ -761,13 +761,12 @@ settingsFullTab ctx tabIx =
             pure
                 [ " Security"
                 , "   c. Privacy panel:  [" ++ sctxModeLabel ctx ++ "]   (also F5)"
-                , if mvpStrictProfile
-                    then "   (Penumbra / Dusk; this build has no accept-all stop)"
-                    else "   (Penumbra / Dusk / Daylight)"
+                , "   (Penumbra / Dusk / Glare)"
                 , ""
                 , "   Penumbra: contacts through relays only (needs a relay);"
                 , "             your relay sees your address, contacts do not"
                 , "   Dusk:     only your contacts can connect; they see your address"
+                , "   Glare:    WARNING anyone gets a chat with you, unasked (asks y/N)"
                 , ""
                 , " A stricter stop closes sessions that are not with a contact."
                 , " DHT and LAN (Discovery tab, Privacy panel) stay off until you turn"
@@ -1014,8 +1013,8 @@ privacyOverlayLines st = do
         [ (if offline then " OFFLINE.  " else " ") ++ "Privacy stop: " ++ map toUpper (show stop)
             ++ "   (strictest first; press its number)" ]
         ++ map stopLine (zip [1 ..] panelReachModes)
-        ++ [ stopMark (stop == Twilight)
-                ++ "Twilight (contacts plus requests) is offered when contact requests exist."
+        ++ [ stopMark (stop `elem` [Twilight, Daylight])
+                ++ "Twilight and Daylight (requests) are offered when contact requests exist."
            , "   Changing the stop turns DHT and LAN off; Penumbra refuses them."
            , ""
            , " [d] DHT  " ++ onOff dhtOn ++ "  publishes your presence from your IP address to DHT nodes"
@@ -1042,8 +1041,9 @@ stopMark selected = if selected then " * " else "   "
 privacyStopText :: ReachMode -> String
 privacyStopText Penumbra = "contacts through relays only; no address published (needs a relay)"
 privacyStopText Dusk = "only your contacts (default); direct first"
-privacyStopText Twilight = "contacts plus requests (requests are not built yet)"
-privacyStopText Daylight = "anyone (development builds only)"
+privacyStopText Twilight = "contacts plus requests from your card's holders (not built yet)"
+privacyStopText Daylight = "contacts plus requests from anyone; anyone sees your identity"
+privacyStopText Glare = "WARNING: anyone gets a chat with you, unasked; asks y/N first"
 
 privacyPathText :: ReachMode -> PathMode -> String
 privacyPathText Penumbra _ = "relays only (Penumbra)"

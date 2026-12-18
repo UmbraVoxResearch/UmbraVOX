@@ -1,3 +1,29 @@
+Contact cards and the Glare stop, first part (2026-12-18; UNRELEASED)
+- Owner decision 2026-12-18 ("Contact cards, Daylight and Glare";
+  doc/recovery/CONTACT-CARD.md): the identity store is payload version 7,
+  with the blocked list (at most 256 identities) and the contact-card token;
+  versions 1 to 6 still open. New Identity/Card.hs: a signed contact card
+  (umbravox://card#<hex>, at most 512 bytes, signature under the domain
+  label "UmbraVOX-card-v1", strict decoding).
+- Handshake: the card knock (HKDF of the card token, salted with the
+  owner's key; the knock MAC with an empty initiator key). The responder
+  now tells the listener the initiator's two keys and how it knocked
+  (contact, card, none) before the PQXDH computation. The knock policy
+  depends on the stop: Penumbra and Dusk a contact's knock; Twilight also
+  the current card's; Daylight and Glare none.
+- New stop Glare in every build: anyone who connects gets a session,
+  marked unverified in the status line; selected only in the Privacy
+  panel after a y/N warning (anything but y or yes keeps the stop); the
+  reach option refuses it, a stored Glare starts as Daylight, and the MVP
+  gate refuses it at start. SECURE-MVP amended for it. Daylight is
+  offered in every build (the reach option); Twilight and Daylight refuse
+  unknown keys until requests exist, so the panel shows Penumbra, Dusk and
+  Glare. A blocked key is refused in every stop.
+- Not built yet: showing, renewing and importing a card in the UI;
+  requests; TOFU; UNVERIFIED marking; the restrictions (TODO "Contact
+  cards, Daylight and Glare" steps 2 and 5 to 8).
+- Finding (tooling): the complexity gate never counts guards (TODO).
+
 Options from a configuration file and switches, no environment (S2; 2026-12-18; UNRELEASED)
 - Owner decision S2, amended 2026-12-18: "there should be no environment
   value only config and command switches". UmbraVOX reads no UMBRAVOX_*

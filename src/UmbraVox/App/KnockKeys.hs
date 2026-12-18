@@ -5,6 +5,7 @@ module UmbraVox.App.KnockKeys
     ( contactKnockEntries
     , contactKnockEntry
     , knockPolicyFor
+    , knockPolicyForStop
     , knockTargetFor
     , knockTargetOf
     , knockTargetAt
@@ -15,11 +16,12 @@ import Data.IORef (atomicModifyIORef', readIORef)
 import qualified Data.Map.Strict as Map
 import Data.Maybe (catMaybes)
 
-import UmbraVox.App.Config (AppConfig(..))
+import UmbraVox.App.Config (AppConfig(..), ReachMode(..))
 import UmbraVox.Crypto.SecureBytes (toByteString)
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
 import UmbraVox.Identity.Pin (Fingerprint(..), InvEndpoint(..), deriveInvitationCapability)
-import UmbraVox.Identity.Store (StoredContact(..), identityStoreContacts, lookupContact)
+import UmbraVox.Identity.Store
+    (StoredContact(..), identityStoreCardToken, identityStoreContacts, lookupContact)
 import UmbraVox.Protocol.Handshake (KnockPolicy(..), KnockTarget(..))
 import UmbraVox.Protocol.Knock
 
@@ -66,6 +68,22 @@ knockPolicyFor cfg ik required = pure KnockPolicy
     , kpStartMinute = ksStartMinute (cfgKnock cfg)
     }
 
+-- | The responder's policy for a stop (owner decision 2026-12-18,
+-- CONTACT-CARD.md section 2): Penumbra and Dusk require a contact's knock;
+-- Twilight a contact's or our current card's; Daylight and Glare require
+-- none (a contact's knock still names it; a card's is also recognised).
+knockPolicyForStop :: AppConfig -> IdentityKey -> ReachMode -> IO KnockPolicy
+knockPolicyForStop cfg ik stop = do
+    base <- knockPolicyFor cfg ik (stop `notElem` [Daylight, Glare])
+    pure $ if stop `elem` [Twilight, Daylight, Glare]
+        then base { kpEntries = (++) <$> kpEntries base <*> cardEntries }
+        else base
+  where
+    cardEntries = do
+        mStore <- readIORef (cfgIdentityStore cfg)
+        token <- maybe (pure BS.empty) identityStoreCardToken mStore
+        if BS.null token then pure [] else maybe [] pure <$> cardKnockEntry token (ikX25519Public ik)
+
 -- | The knock target of a contact: its X25519 key, and the capability it
 -- issued to us as the salt when we hold one.
 knockTargetOf :: StoredContact -> KnockTarget
@@ -73,6 +91,7 @@ knockTargetOf c = KnockTarget
     { ktFingerprint = scFingerprint c
     , ktX25519 = scX25519Public c
     , ktSalt = if BS.length (scCapability c) == 32 then scCapability c else BS.empty
+    , ktCardToken = BS.empty
     }
 
 -- | A typed address (and port, when given) that is an endpoint of exactly

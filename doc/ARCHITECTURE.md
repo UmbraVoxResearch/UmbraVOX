@@ -69,6 +69,11 @@ details.
   - `App.Startup` -- identity resolution, persistence preference, disk-write guards.
   - `App.SwapCheck` -- Linux swap detection for ephemeral mode warnings.
   - `App.RuntimeLog` -- redacted runtime logging (15 sensitive fields filtered).
+  - `App.KnockKeys` -- the knock keys of the store's contacts and the responder's knock policy per privacy stop (contacts; the current contact card in Twilight, Daylight and Glare; no knock required in Daylight and Glare).
+- `Identity/` -- the encrypted identity store and contact pins:
+  - `Identity.Store` -- identity keys, contacts, DHT node secret, settings, blocked keys and the contact-card token (payload version 7).
+  - `Identity.Pin` -- fingerprints and invitations.
+  - `Identity.Card` -- contact cards: signed, strict, `umbravox://card#<hex>` (doc/recovery/CONTACT-CARD.md).
 - `Crypto/` and `Crypto/Signal/` implement the messaging cryptography:
   - `Crypto.SecureBytes` -- pinned, zeroed, mlock'd key buffers with C FFI.
   - `Crypto.StealthAddress` -- stealth addressing for unlinkable recipient IDs.
@@ -84,7 +89,7 @@ details.
   - `Network.PeerExchange` -- PEX gossip.
   - `Network.PeerManager` -- peer scoring and banning.
   - `Network.Dandelion` -- Dandelion++ stem/fluff privacy routing.
-  - `Network.Discovery` -- unified discovery manager (env, DNS SRV, config file, DHT).
+  - `Network.Discovery` -- unified discovery manager (mDNS, PEX, DNS SRV, the peers option, DHT).
   - `Network.DHT` -- Kademlia-style DHT network (6 modules):
     - `DHT.Types` -- NodeId, DHTNode, DHTMessage, DHTConfig.
     - `DHT.RoutingTable` -- k-bucket routing table with XOR distance.

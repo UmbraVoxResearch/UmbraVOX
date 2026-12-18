@@ -171,6 +171,7 @@ import qualified Test.Protocol.Knock as Knock
 import qualified Test.Protocol.WireFormat as WireFormat
 import qualified Test.Protocol.Group as ProtocolGroup
 import qualified Test.Identity.Pin as IdentityPin
+import qualified Test.Identity.Card as IdentityCard
 import qualified Test.Identity.Store as IdentityStore
 import qualified Test.BuildProfile as BuildProfile
 import qualified Test.Security as Security
@@ -601,6 +602,7 @@ coreSuites =
     , Suite "identity-startup" AppIdentityStartup.runTests
     , Suite "identity-pin" IdentityPin.runTests
     , Suite "identity-store" IdentityStore.runTests
+    , Suite "contact-card" IdentityCard.runTests
     , Suite "protocol-group" ProtocolGroup.runTests
     , Suite "group-session" GroupSession.runTests
     , Suite "chat-message" ChatMessage.runTests
@@ -755,6 +757,7 @@ secureMVPSuites =
     , Suite "identity-startup" AppIdentityStartup.runTests
     , Suite "identity-pin" IdentityPin.runTests
     , Suite "identity-store" IdentityStore.runTests
+    , Suite "contact-card" IdentityCard.runTests
     , Suite "protocol-group" ProtocolGroup.runTests
     , Suite "group-session" GroupSession.runTests
     , Suite "dht-record" DHTRecord.runTests
@@ -782,6 +785,7 @@ coreChatSuites =
     , Suite "chat-groups" ChatGroups.runTests
     , Suite "identity-pin" IdentityPin.runTests
     , Suite "identity-store" IdentityStore.runTests
+    , Suite "contact-card" IdentityCard.runTests
     , Suite "protocol-group" ProtocolGroup.runTests
     , Suite "group-session" GroupSession.runTests
     , Suite "chat-api" ChatAPI.runTests

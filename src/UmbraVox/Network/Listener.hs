@@ -24,7 +24,7 @@ import Control.Exception
     ( AsyncException(ThreadKilled), SomeException, bracket, catch, displayException
     , finally, fromException, throwIO, try
     )
-import Control.Monad (forM_, void, when)
+import Control.Monad (forM_, unless, void, when)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
 import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef, writeIORef)
@@ -42,7 +42,7 @@ import UmbraVox.BuildProfile (buildSupportsPeerExchange)
 import UmbraVox.Crypto.ConstantTime (constantEq)
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey)
 import UmbraVox.Identity.Pin (Fingerprint(..))
-import UmbraVox.Identity.Store (StoredContact(..), identityStoreContacts)
+import UmbraVox.Identity.Store (StoredContact(..), identityStoreContacts, identityStoreIsBlocked)
 import UmbraVox.Network.PeerExchange (PeerInfo(..), exchangePeers)
 import UmbraVox.Network.ProviderCatalog (TransportProviderId, providerIdLabel)
 import UmbraVox.Network.ProviderRuntime
@@ -53,8 +53,9 @@ import UmbraVox.Network.RateLimit
     ( RateLimiter, newRateLimiter, checkRate, defaultMessageCap )
 import UmbraVox.Network.TransportClass (AnyTransport, anyClose, anyInfo)
 import UmbraVox.Chat.Session (ChatSession)
-import UmbraVox.App.KnockKeys (knockPolicyFor)
-import UmbraVox.Protocol.Handshake (fingerprint, handshakeResponderWith, knockRefused)
+import UmbraVox.App.KnockKeys (knockPolicyForStop)
+import UmbraVox.Protocol.Handshake
+    (InboundPeer(..), fingerprint, handshakeResponderWith, knockRefused)
 
 -- | Callbacks supplied by the caller to handle presentation-layer side-effects.
 data ListenerCallbacks = ListenerCallbacks
@@ -254,14 +255,14 @@ inboundHandshake cfg cbs ik port at peerHost reach = do
     --               per-address limit, and a real peer
     --               connects once the bound has passed.
     -- Handshake version 3 (owner decision 2026-12-18,
-    -- F1): unless the stop is Daylight, a first message
-    -- without a contact's knock is closed before a byte
-    -- is sent.  A failed handshake closes the
-    -- connection (it was left open before).
-    policy <- knockPolicyFor cfg ik (reach /= Daylight)
+    -- F1): unless the stop is Daylight or Glare, a first
+    -- message without a contact's knock (or, in Twilight,
+    -- our card's) is closed before a byte is sent.  A
+    -- failed handshake closes the connection.
+    policy <- knockPolicyForStop cfg ik reach
     rSession <- try $ timeout inboundHandshakeTimeoutUs $
         handshakeResponderWith at ik policy
-            (\k -> writeIORef peerRef (Just k) >> inboundTrust cfg cbs k)
+            (\p -> writeIORef peerRef (Just (ipX25519 p)) >> inboundTrust cfg cbs p)
     case rSession of
         Left (e :: SomeException) -> do
             let refusedKnock = knockRefusal e
@@ -315,16 +316,34 @@ registerInbound cfg cbs port at peerRef session = do
 --   handshake); contacts only, in case one gets this far.
 -- Verified: hardening-tcp testUnknownPeerRefusedByDefault (an unknown key is
 --   refused in Dusk and Twilight, a contact is accepted).
-inboundTrust :: AppConfig -> ListenerCallbacks -> ByteString -> IO Bool
-inboundTrust cfg cbs peerKey = do
+-- Owner decision 2026-12-18 (CONTACT-CARD.md): a blocked key is refused in
+--   every stop, before the PQXDH computation; Glare accepts an unknown key
+--   (marked unverified); Twilight and Daylight will turn one into a
+--   request, and refuse it until requests exist.
+inboundTrust :: AppConfig -> ListenerCallbacks -> InboundPeer -> IO Bool
+inboundTrust cfg cbs peer = do
     mode <- readIORef (cfgReachMode cfg)
-    case mode of
-        Daylight -> do
-            lcOnStatus cbs ("Daylight: accepted " ++ take 8 (fingerprint peerKey))
+    blocked <- isBlockedKey cfg (ipX25519 peer)
+    if blocked then refuseBlocked cfg cbs (ipX25519 peer) else case mode of
+        Glare -> do
+            known <- isStoredContact cfg (ipX25519 peer)
+            unless known $ lcOnStatus cbs
+                ("Glare: accepted an UNVERIFIED unknown key " ++ take 8 (fingerprint (ipX25519 peer)))
             pure True
-        Twilight -> contactsOnly cfg cbs "Twilight" peerKey
-        Dusk -> contactsOnly cfg cbs "Dusk" peerKey
-        Penumbra -> contactsOnly cfg cbs "Penumbra" peerKey
+        _ -> contactsOnly cfg cbs (show mode) (ipX25519 peer)
+
+-- | A blocked key: refused and said so.
+refuseBlocked :: AppConfig -> ListenerCallbacks -> ByteString -> IO Bool
+refuseBlocked cfg cbs peerKey = do
+    logEvent cfg "listener.blocked_key_refused" [("key", take 16 (fingerprint peerKey))]
+    lcOnStatus cbs ("Refused a blocked key " ++ take 8 (fingerprint peerKey))
+    pure False
+
+-- | Whether an X25519 identity key is on the unlocked store's blocked list.
+isBlockedKey :: AppConfig -> ByteString -> IO Bool
+isBlockedKey cfg key = do
+    mStore <- readIORef (cfgIdentityStore cfg)
+    maybe (pure False) (`identityStoreIsBlocked` key) mStore
 
 -- | Accept a contact's key only; refuse and say so otherwise.
 contactsOnly :: AppConfig -> ListenerCallbacks -> String -> ByteString -> IO Bool

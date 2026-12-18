@@ -586,8 +586,10 @@ loosestStop = case reverse selectableReachModes of
 
 -- | Settings > Security > c opens the Privacy panel (owner decision
 -- 2026-12-18: a stop is selected directly, no cycling through wider stops;
--- Twilight hidden until contact requests exist).  Penumbra needs a relay:
--- without one it is refused and nothing changes.
+-- Twilight and Daylight hidden until contact requests exist).  Penumbra
+-- needs a relay: without one it is refused and nothing changes.  Glare
+-- (the loosest, owner decision 2026-12-18) asks y/N with its warning
+-- first: n keeps the stop, y selects it.
 testSettingsConnectionModeCycles :: IO Bool
 testSettingsConnectionModeCycles = do
     st <- mkTestState; writeIORef (asDialogMode st) (Just DlgSettings)
@@ -597,18 +599,35 @@ testSettingsConnectionModeCycles = do
     handleDialog st (KeyChar '1')
     mode1 <- readIORef (cfgReachMode (asConfig st))
     status1 <- readIORef (asStatusMsg st)
-    handleDialog st (KeyChar (last (show (length panelReachModes))))
+    let glareKey = KeyChar (last (show (length panelReachModes)))
+    handleDialog st glareKey
+    asked <- readIORef (asDialogMode st)
     mode2 <- readIORef (cfgReachMode (asConfig st))
+    handleDialog st (KeyChar 'n') >> handleDialog st KeyEnter
+    modeNo <- readIORef (cfgReachMode (asConfig st))
+    statusNo <- readIORef (asStatusMsg st)
+    writeIORef (asDialogMode st) (Just DlgPrivacy)
+    handleDialog st glareKey
+    handleDialog st (KeyChar 'y') >> handleDialog st KeyEnter
+    modeYes <- readIORef (cfgReachMode (asConfig st))
+    writeIORef (asDialogMode st) (Just DlgPrivacy)
     handleDialog st (KeyChar '2')
     mode3 <- readIORef (cfgReachMode (asConfig st))
     lns <- privacyOverlayLines st
     ok1 <- assertEq "settings 'c' opens the Privacy panel" (Just DlgPrivacy) dlg
     ok2 <- assertEq "Penumbra without a relay is refused, nothing changes" (Dusk, True)
         (mode1, "Penumbra needs a relay first" `isIn` status1)
-    ok3 <- assertEq "a stop is selected by its number" (loosestPanelStop, Dusk) (mode2, mode3)
-    ok4 <- assertEq "the panel hides Twilight and lists the stops" (False, True)
-        (Twilight `elem` panelReachModes, any ("[2] Dusk" `isIn`) lns)
-    pure (ok1 && ok2 && ok3 && ok4)
+    ok3 <- assertEq "Glare asks y/N with a warning first; n keeps Dusk, y selects Glare"
+        (Glare, True, Dusk, Dusk, True, Glare)
+        ( loosestPanelStop, maybe False isGlareQuestion asked, mode2, modeNo
+        , "Glare not selected" `isIn` statusNo, modeYes )
+    ok4 <- assertEq "a stop is selected by its number" Dusk mode3
+    ok5 <- assertEq "the panel hides Twilight and Daylight and lists the stops" (False, False, True)
+        (Twilight `elem` panelReachModes, Daylight `elem` panelReachModes, any ("[2] Dusk" `isIn`) lns)
+    pure (ok1 && ok2 && ok3 && ok4 && ok5)
+  where
+    isGlareQuestion (DlgPrompt q _) = "WARNING Glare" `isIn` q && "(y/N)" `isIn` q
+    isGlareQuestion _ = False
 
 -- | The loosest stop the panel offers.
 loosestPanelStop :: ReachMode

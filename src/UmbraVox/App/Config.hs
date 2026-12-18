@@ -41,22 +41,29 @@ type SessionId = Int
 -- setting decides who may connect in and how contacts are reached; it
 -- replaced the four connection modes (Swing, Promiscuous, Selective,
 -- Chaste) and the Fast/Private setting.  Strictest first: Penumbra, Dusk,
--- Twilight, Daylight; Umbra is reserved.
+-- Twilight, Daylight, Glare; Umbra is reserved.  Every build offers every
+-- stop (owner decision 2026-12-18, "Contact cards, Daylight and Glare").
 --
--- * Twilight (was Selective): contacts, plus requests the user accepts or
---   blocks (AT-06 W5; until requests exist, other keys are refused);
---   direct, relays as a backup; the DHT and LAN if switched on.
+-- * Glare: anyone; an unknown peer's session is accepted at once, marked
+--   unverified.  Selected only in Settings, after a y/N warning; never
+--   from the configuration or a switch, and a stored Glare starts as
+--   Daylight.
+-- * Daylight: contacts, plus requests from anyone (no knock needed); the
+--   user's identity is shown to anyone who connects.  Until requests
+--   exist, unknown keys are refused.
+-- * Twilight (was Selective): contacts, plus requests from holders of the
+--   user's contact card (doc/recovery/CONTACT-CARD.md; until requests
+--   exist, other keys are refused); direct, relays as a backup; the DHT and
+--   LAN if switched on.
 -- * Dusk (the default, was Chaste): contacts only; otherwise as Twilight.
 -- * Penumbra (was Private): contacts only, through relays only; nothing is published to or
 --   looked up in the DHT, no mDNS or peer exchange, no direct connection in
 --   or out.  It needs a configured relay.
--- * Daylight (was Promiscuous): accepts any key; development builds only
---   (the strict build cannot select it and the MVP gate refuses it).
 --
 -- Changing the stop turns the DHT and LAN switches off ('cfgWantDHT',
 -- 'cfgWantLAN'; owner decision 2026-12-17); Penumbra refuses both while it
 -- is on; moving the slider never turns either on.
-data ReachMode = Daylight | Twilight | Dusk | Penumbra
+data ReachMode = Glare | Daylight | Twilight | Dusk | Penumbra
     deriving stock (Eq, Show, Enum, Bounded)
 
 -- | Which paths reach a contact outside Penumbra (owner decision

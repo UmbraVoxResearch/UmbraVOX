@@ -48,8 +48,8 @@ mvpConfigViolations cfg
             , flag autoSave "message auto-save is enabled (excluded feature)"
             , flag (persistence == Just True)
                 "persistent storage preference is enabled (excluded feature)"
-            , flag (mode == Daylight)
-                "reach mode Daylight accepts any peer; strict MVP requires Twilight, Dusk or Penumbra"
+            , flag (mode == Glare)
+                "privacy stop Glare at start: it is selected only in Settings, after its warning"
             , flag (pluginEnabled PluginPeerExchange)
                 "peer-exchange plugin is compiled in (excluded feature)"
             , flag (pluginEnabled PluginPersistentStorage)

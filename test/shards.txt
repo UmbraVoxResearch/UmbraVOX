@@ -108,6 +108,7 @@ mvp-scope
 identity-startup
 identity-pin
 identity-store
+contact-card
 chat-session
 chat-message
 chat-contacts

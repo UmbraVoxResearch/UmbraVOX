@@ -144,11 +144,19 @@ testIgnored dir = do
             v4 <- (,) <$> readIORef (cfgReachMode cfg4) <*> readIORef (cfgWantDHT cfg4)
             c <- assertEq "an unknown code gives the strictest; earlier text values still read"
                 ((Dusk, True), (Twilight, True)) ((m3, maybe False (const True) n3), v4)
+            -- A stored Glare starts as Daylight, with a notice (CONTACT-CARD.md 5).
+            _ <- identityStoreSetSetting store reachKey (Just (BS.singleton 5))
+            cfg5 <- newDefaultAppConfig
+            writeIORef (cfgIdentityStore cfg5) (Just store)
+            (_, n5) <- loadSwitches cfg5 [Penumbra, Dusk, Twilight, Daylight, Glare]
+            m5 <- readIORef (cfgReachMode cfg5)
+            e <- assertEq "a stored Glare (code 5) starts as Daylight, with a notice"
+                (Daylight, True) (m5, maybe False ("Glare is not restored" `isPrefixOf`) n5)
             d <- assertEq "values are one byte: stop, switches, path"
                 [BS.singleton 1, BS.singleton 2, BS.singleton 0, BS.singleton 1, BS.singleton 1]
                 [ settingBytes reachKey "penumbra", settingBytes reachKey "dusk"
                 , settingBytes dhtKey "off", settingBytes lanKey "on", settingBytes pathKey "direct-only" ]
-            pure (a && b && c && d)
+            pure (a && b && c && d && e)
 
 -- | Security review 2026-12-17, M4: the reach option applies for this run
 -- only (setReachModeFor False): the stored stop and switches stay.
@@ -318,11 +326,14 @@ testStartupOrder dir = do
               <*> readIORef (cfgMDNSEnabled cfg)
               <*> (maybe False (const True) <$> readIORef (cfgListenerThread cfg))
 
--- | Owner decision 2026-12-18 (list D): the panel offers the build's stops
--- without Twilight, strictest first.
+-- | Owner decisions 2026-12-18 (list D; contact cards): the panel offers
+-- the build's stops without Twilight and Daylight (until requests exist),
+-- strictest first; every build offers all five stops.
 testPanelStops :: IO Bool
-testPanelStops = assertEq "the panel's stops: the build's, without Twilight, strictest first"
-    (filter (/= Twilight) selectableReachModes, [Penumbra]) (panelReachModes, take 1 panelReachModes)
+testPanelStops = assertEq "the panel's stops: the build's, without Twilight and Daylight, strictest first"
+    ( filter (`notElem` [Twilight, Daylight]) selectableReachModes, [Penumbra]
+    , [Penumbra, Dusk, Twilight, Daylight, Glare] )
+    (panelReachModes, take 1 panelReachModes, selectableReachModes)
 
 -- | The path setting is kept and read back; the default is direct first.
 testPathKept :: FilePath -> IO Bool

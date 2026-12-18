@@ -1,14 +1,17 @@
 -- SPDX-License-Identifier: Apache-2.0
--- | The reach slider: Penumbra / Dusk / Twilight, and Daylight in
--- development builds (owner decisions 2026-12-17, OWNER-DECISIONS.md "Reach
--- modes: one slider" and "Slider names, defaults and switches"; T04 item 5
--- and "Private mode details", Private being Penumbra's earlier name).
+-- | The reach slider: Penumbra / Dusk / Twilight / Daylight / Glare, in
+-- every build (owner decisions 2026-12-17, OWNER-DECISIONS.md "Reach modes:
+-- one slider" and "Slider names, defaults and switches"; 2026-12-18
+-- "Contact cards, Daylight and Glare"; T04 item 5 and "Private mode
+-- details", Private being Penumbra's earlier name).
 --
 -- The stops differ in who may connect in (Listener's trust check) and in
 -- how contacts are reached:
 --
--- * Twilight, Dusk: direct first, relays as a backup; the DHT and LAN if
---   switched on.  Twilight will also take requests (AT-06 W5).
+-- * Glare, Daylight, Twilight, Dusk: direct first, relays as a backup; the
+--   DHT and LAN if switched on.  Twilight and Daylight will also take
+--   requests (doc/recovery/CONTACT-CARD.md); Glare accepts anyone, and is
+--   selected only after a y/N warning.
 -- * Penumbra: relays only, nothing published:
 --
 --   * it cannot be selected without a configured relay;
@@ -45,7 +48,7 @@ import Control.Concurrent (killThread)
 import Control.Exception (SomeException, catch)
 import Control.Monad (forM_, when)
 import Data.ByteString (ByteString)
-import Data.Char (toUpper)
+import Data.Char (toLower, toUpper)
 import Data.List (isPrefixOf)
 import Data.IORef (atomicModifyIORef', modifyIORef', readIORef, writeIORef)
 import qualified Data.Map.Strict as Map
@@ -57,7 +60,7 @@ import UmbraVox.App.Switches
     ( SaveProblem(..), dhtKey, lanKey, panelReachModes, parseReachModeName, reachKey, reachModeName, saveNote
     , storePathMode, storeReachMode, storeSettings )
 import UmbraVox.BuildProfile
-    ( BuildPluginId(..), buildSupportsDiscovery, mvpStrictProfile, pluginEnabled, pluginUnavailableStatus )
+    ( BuildPluginId(..), buildSupportsDiscovery, pluginEnabled, pluginUnavailableStatus )
 import UmbraVox.Identity.Pin (Fingerprint(..))
 import UmbraVox.Identity.Store (StoredContact(..), identityStoreContacts)
 import UmbraVox.Network.Discovery (DiscoverySource(..))
@@ -81,8 +84,10 @@ reachModeLabel = map toUpper . show
 
 -- | One line saying what the stop does.
 reachModeSummary :: ReachMode -> String
-reachModeSummary Daylight = "anyone can connect (development build)"
-reachModeSummary Twilight = "contacts, plus requests (not built yet: others are refused)"
+reachModeSummary Glare = "WARNING: anyone who connects gets a chat with you, unasked, and sees your identity"
+reachModeSummary Daylight =
+    "contacts, plus requests from anyone (not built yet: others are refused); anyone sees your identity"
+reachModeSummary Twilight = "contacts, plus requests from your card's holders (not built yet: others are refused)"
 reachModeSummary Dusk = "only your contacts can connect"
 reachModeSummary Penumbra = "contacts through relays only; your relay sees your address"
 
@@ -98,10 +103,11 @@ reachModeSummary Penumbra = "contacts through relays only; your relay sees your 
 -- Fix: the strict build offers only Twilight, Dusk and Penumbra;
 -- 'setReachMode' refuses any other stop (Swing is gone with the slider).
 -- Verified: mvp-scope testConnectionModes, in both builds.
+-- Owner decision 2026-12-18 ("Contact cards, Daylight and Glare"; SECURE-MVP
+-- amended): every build offers Daylight (requests) and Glare (anyone),
+-- Glare only after a y/N warning ('selectReachMode').
 selectableReachModes :: [ReachMode]
-selectableReachModes
-    | mvpStrictProfile = [Penumbra, Dusk, Twilight]
-    | otherwise = [Penumbra, Dusk, Twilight, Daylight]
+selectableReachModes = [Penumbra, Dusk, Twilight, Daylight, Glare]
 
 -- | The stop after @current@ in 'selectableReachModes', wrapping.
 nextReachMode :: ReachMode -> ReachMode
@@ -111,9 +117,11 @@ nextReachMode current =
         (_, m : _) -> m
         (_, []) -> Dusk
 
--- | How many peers a stop lets in, for "stricter": Daylight lets in
--- anyone, Twilight contacts and requests, Dusk and Penumbra contacts.
+-- | How many peers a stop lets in, for "stricter": Glare lets in anyone,
+-- Daylight anyone's requests, Twilight card holders' requests, Dusk and
+-- Penumbra contacts.
 openness :: ReachMode -> Int
+openness Glare = 3
 openness Daylight = 2
 openness Twilight = 1
 openness Dusk = 0
@@ -121,20 +129,41 @@ openness Penumbra = 0
 
 -- | The Privacy panel: select a stop directly (no cycling through wider
 -- stops), reporting the outcome.  Refused (nothing changes) for a stop the
--- build does not offer or Penumbra without a relay.
+-- build does not offer or Penumbra without a relay.  Glare asks first: a
+-- separate y/N question with its warning (owner decision 2026-12-18);
+-- anything but y or yes keeps the stop.
 selectReachMode :: AppState -> ReachMode -> IO ()
 selectReachMode st m
     | not (pluginEnabled PluginConnectionModeSelection) = do
         _ <- setReachMode st Dusk
         status st (pluginUnavailableStatus PluginConnectionModeSelection)
-    | otherwise = do
+    | m == Glare = do
         old <- readIORef (cfgReachMode (asConfig st))
-        r <- setReachModeFor True st m
-        status st $ case r of
-            Left e -> e
-            Right (n, note) -> reachModeLabel m ++ ": " ++ reachModeSummary m
-                ++ (if n > 0 then "; " ++ show n ++ " session(s) closed" else "")
-                ++ (if m /= old then "; DHT and LAN off" else "") ++ note
+        if old == Glare then applyReachMode st m else do
+            writeIORef (asDialogBuf st) ""
+            writeIORef (asDialogMode st) (Just (DlgPrompt glareQuestion (glareAnswer st)))
+    | otherwise = applyReachMode st m
+
+-- | The y/N question before Glare.
+glareQuestion :: String
+glareQuestion =
+    "WARNING Glare: anyone who connects gets a chat with you, unasked, and sees your identity. Select Glare? (y/N)"
+
+-- | Only y or yes selects Glare.
+glareAnswer :: AppState -> String -> IO ()
+glareAnswer st answer
+    | map toLower (filter (/= ' ') answer) `elem` ["y", "yes"] = applyReachMode st Glare
+    | otherwise = status st "Glare not selected: the stop is unchanged"
+
+applyReachMode :: AppState -> ReachMode -> IO ()
+applyReachMode st m = do
+    old <- readIORef (cfgReachMode (asConfig st))
+    r <- setReachModeFor True st m
+    status st $ case r of
+        Left e -> e
+        Right (n, note) -> reachModeLabel m ++ ": " ++ reachModeSummary m
+            ++ (if n > 0 then "; " ++ show n ++ " session(s) closed" else "")
+            ++ (if m /= old then "; DHT and LAN off" else "") ++ note
 
 status :: AppState -> String -> IO ()
 status st m = applyRuntimeEvents st [EventSetStatus m]

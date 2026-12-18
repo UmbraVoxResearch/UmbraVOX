@@ -84,7 +84,8 @@ malformedRelay v =
 applyStartupReach :: AppState -> Maybe String -> IO (Either String ())
 applyStartupReach _ Nothing = pure (Right ())
 applyStartupReach st (Just v) = case parseReachMode v of
-    Nothing -> pure (Left ("reach must be penumbra, dusk or twilight, not " ++ show v))
+    Nothing -> pure (Left ("reach must be penumbra, dusk, twilight or daylight, not " ++ show v))
+    Just Glare -> pure (Left "reach glare is refused: Glare is selected only in Settings > Privacy, after its warning")
     Just mode -> fmap (const ()) <$> setReachModeFor False st mode
 
 -- | DHT and LAN run only if switched on and the stop allows them (Penumbra

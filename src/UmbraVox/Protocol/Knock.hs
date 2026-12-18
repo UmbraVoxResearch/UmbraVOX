@@ -17,6 +17,7 @@ module UmbraVox.Protocol.Knock
     , parseKnockMsg
       -- * Keys and the knock
     , pairKnockKey
+    , cardKnockKey
     , knockMac
       -- * Time window (R2)
     , currentMinute
@@ -29,6 +30,8 @@ module UmbraVox.Protocol.Knock
     , replayFresh
       -- * Responder scan (R5)
     , KnockEntry(..)
+    , isCardEntry
+    , cardKnockEntry
     , scanKnock
       -- * Per-process state
     , KnockState(..)
@@ -104,6 +107,19 @@ pairKnockKey xSecret xSelf xContact salt
             Just dh -> Just <$> HKDFFFI.hkdfSHA256 salt dh
                 (C8.pack "UmbraVOX-knock-key-v1" <> min xSelf xContact <> max xSelf xContact) 32
 
+-- | The knock key of a contact card (owner decision 2026-12-18, option B;
+-- doc/recovery/CONTACT-CARD.md): @HKDF-SHA256(X_R, token, label, 32)@.
+-- Whoever holds the card can compute it: a card knock proves only that,
+-- and the knock under it is made with an empty initiator key (the
+-- responder does not know the holder yet).  'Nothing' on a malformed input.
+cardKnockKey
+    :: ByteString   -- ^ the card's 16-byte token
+    -> ByteString   -- ^ the card owner's X25519 identity public key
+    -> IO (Maybe ByteString)
+cardKnockKey token xOwner
+    | BS.length token /= 16 || BS.length xOwner /= 32 = pure Nothing
+    | otherwise = Just <$> HKDFFFI.hkdfSHA256 xOwner token (C8.pack "UmbraVOX-card-knock-v1") 32
+
 -- | The knock: @HMAC-SHA256(K, label || X_I || X_R || minute || e_I)@.
 -- The initiator's key first makes it directional (R1, A-1).
 knockMac :: ByteString -> ByteString -> ByteString -> Word32 -> ByteString -> IO ByteString
@@ -158,12 +174,25 @@ replayFresh (ReplayCache ref) now minute ephemeral = atomicModifyIORef' ref $ \m
 ------------------------------------------------------------------------
 
 -- | A contact as the responder knows it: its identity keys and its knock
--- keys (one or two: empty salt, and the capability we issued to it).
+-- keys (one or two: empty salt, and the capability we issued to it).  The
+-- entry of our current contact card has empty identity keys and the card
+-- knock key: whoever knocks with it is not known yet ('isCardEntry').
 data KnockEntry = KnockEntry
     { keX25519  :: !ByteString
     , keEd25519 :: !ByteString
     , keKeys    :: ![ByteString]
     }
+
+-- | Whether an entry is the contact card's (no identity keys).
+isCardEntry :: KnockEntry -> Bool
+isCardEntry e = BS.null (keX25519 e)
+
+-- | The entry of a contact card: our current token, under our key.
+-- 'Nothing' without a token.
+cardKnockEntry :: ByteString -> ByteString -> IO (Maybe KnockEntry)
+cardKnockEntry token xSelf =
+    fmap (\k -> KnockEntry { keX25519 = BS.empty, keEd25519 = BS.empty, keKeys = [k] })
+        <$> cardKnockKey token xSelf
 
 -- | The contact whose knock this is, if any.  Every key of every entry is
 -- computed and compared ('constantEq'), with no early exit: constant work

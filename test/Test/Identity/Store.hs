@@ -41,6 +41,8 @@ runTests = do
         , testPayloadVersions identity
         , testPaddedPayload identity
         , testPaddedFile (dir </> "padded.store") identity
+        , testBlockedPayload identity
+        , testBlockedFile (dir </> "blocked.store") identity
         ]
     _ <- try (removeDirectoryRecursive dir) :: IO (Either IOException ())
     pure (and results)
@@ -411,6 +413,80 @@ testPaddedPayload identity = do
             pure (a && b && c)
   where
     strip (_, cs, d, m) = (length cs, d, m)
+
+-- | Version 7 (contact cards): the blocked list and the card token round
+-- trip; a version 6 payload opens with neither; a repeated key, a short
+-- token, a wrong count or trailing bytes are refused.
+testBlockedPayload :: IdentityKey -> IO Bool
+testBlockedPayload identity = do
+    let bk i = BlockedKey (BS.replicate 32 i) (BS.replicate 32 (i + 100))
+        token = BS.replicate cardTokenLen 7
+        settings = Map.fromList [("reach", BS.singleton 1)]
+    m7 <- encodeStorePayloadV7 identity [] Nothing settings [bk 1, bk 2] token
+    m6 <- (>>= padStorePayload) <$> encodeStorePayloadFull identity [] Nothing settings
+    case (m7, m6) of
+        (Just p7, Just p6) -> do
+            d7 <- decodeStorePayloadV7 p7
+            d6 <- decodeStorePayloadV7 p6
+            a <- assertEq "version 7: blocked keys and token kept, one 4 KiB step"
+                (Just ([bk 1, bk 2], token), 7, storePadBlock)
+                (fmap extras d7, BS.head p7, BS.length p7)
+            b <- assertEq "version 6 opens with no blocked keys and no token"
+                (Just ([], BS.empty)) (fmap extras d6)
+            dup <- encodeStorePayloadV7 identity [] Nothing settings [bk 1, bk 1] token
+            short <- encodeStorePayloadV7 identity [] Nothing settings [] (BS.take 8 token)
+            c <- assertEq "a repeated blocked key or a short token is not written"
+                (True, True) (isNothing' dup, isNothing' short)
+            let n = fromIntegral (BS.index p7 4) + fromIntegral (BS.index p7 3) * 256 :: Int
+                body = BS.take n (BS.drop 5 p7)
+                cnt = BS.length body - (2 + 2 * 64 + 1 + cardTokenLen)
+                badCount = BS.take cnt body <> BS.pack [0, 3] <> BS.drop (cnt + 2) body
+                trailing = body <> BS.singleton 0
+                repad b' = padStorePayloadAs7 b'
+            bad <- mapM decodeStorePayloadV7 (maybe [] pure (repad badCount) ++ maybe [] pure (repad trailing))
+            d <- assertEq "a wrong blocked count or trailing bytes refused"
+                [True, True] (map isNothing' bad)
+            pure (a && b && c && d)
+        _ -> putStrLn "  FAIL: version 7 payload encode" >> pure False
+  where
+    extras (_, _, _, _, x) = x
+    isNothing' :: Maybe x -> Bool
+    isNothing' = maybe True (const False)
+    -- A body padded as version 7, the way 'encodeStorePayloadV7' pads.
+    padStorePayloadAs7 b' = fmap (\p -> BS.cons 7 (BS.drop 1 p)) (padStorePayload (BS.cons 5 b'))
+
+-- | Blocking and the card token in a file: kept across an unlock, a key
+-- blocked twice listed once, unblocked, the token replaced.
+testBlockedFile :: FilePath -> IdentityKey -> IO Bool
+testBlockedFile path identity = do
+    pw <- fromByteString (strToBS "blocked store passphrase")
+    eStore <- createIdentityStore path pw identity
+    case eStore of
+        Left e -> putStrLn ("  FAIL: blocked store create: " ++ show e) >> pure False
+        Right store -> do
+            let k1 = BlockedKey (BS.replicate 32 1) (BS.replicate 32 2)
+                k2 = BlockedKey (BS.replicate 32 3) (BS.replicate 32 4)
+            r1 <- identityStoreBlock store k1
+            r2 <- identityStoreBlock store k1
+            r3 <- identityStoreBlock store k2
+            r4 <- identityStoreSetCardToken store (BS.replicate cardTokenLen 9)
+            rBad <- identityStoreSetCardToken store (BS.replicate 3 9)
+            pw2 <- fromByteString (strToBS "blocked store passphrase")
+            eAgain <- unlockIdentityStore path pw2
+            case eAgain of
+                Left e -> putStrLn ("  FAIL: blocked store unlock: " ++ show e) >> pure False
+                Right again -> do
+                    blocked <- identityStoreBlocked again
+                    token <- identityStoreCardToken again
+                    isB <- identityStoreIsBlocked again (BS.replicate 32 4)
+                    _ <- identityStoreUnblock again (BS.replicate 32 2)
+                    after <- identityStoreBlocked again
+                    a <- assertEq "blocked keys and token kept across an unlock"
+                        ([k1, k2], BS.replicate cardTokenLen 9, True) (blocked, token, isB)
+                    b <- assertEq "blocking twice, unblocking, a bad token refused"
+                        ([Right (), Right (), Right (), Right ()], [k2], True)
+                        ([r1, r2, r3, r4], after, either (const True) (const False) rBad)
+                    pure (a && b)
 
 -- | The file's length does not follow a setting or its value (F7 in part).
 testPaddedFile :: FilePath -> IdentityKey -> IO Bool

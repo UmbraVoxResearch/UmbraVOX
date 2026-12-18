@@ -33,13 +33,16 @@ runTests = do
     writeIORef (cfgPEXEnabled cfg) True
     b <- expectViolation cfg "peer exchange"
     writeIORef (cfgPEXEnabled cfg) False
-    -- Daylight accepts any peer and is excluded; the other stops pass.
+    -- Glare is selected only in Settings after its warning, so the gate
+    -- refuses it at start; every other stop passes (owner decision
+    -- 2026-12-18: Daylight in every build).
     origMode <- readIORef (cfgReachMode cfg)
-    writeIORef (cfgReachMode cfg) Daylight
-    c <- expectViolation cfg "promiscuous mode"
+    writeIORef (cfgReachMode cfg) Glare
+    c <- expectViolation cfg "Glare at start"
     passes <- mapM (\m -> writeIORef (cfgReachMode cfg) m >> validateMVPConfig cfg)
-        [Twilight, Dusk, Penumbra]
-    d <- assertEq "Twilight, Dusk and Penumbra pass the gate" True (all (either (const False) (const True)) passes)
+        [Daylight, Twilight, Dusk, Penumbra]
+    d <- assertEq "Daylight, Twilight, Dusk and Penumbra pass the gate" True
+        (all (either (const False) (const True)) passes)
     writeIORef (cfgReachMode cfg) origMode
     -- PEX discovery source is excluded.
     origSources <- readIORef (cfgDiscoverySources cfg)

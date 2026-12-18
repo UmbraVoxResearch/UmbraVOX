@@ -125,6 +125,7 @@ library
       UmbraVox.Crypto.Signal.GroupSession
       UmbraVox.Protocol.SignalWire
       -- Canonical identity, verified contacts and authenticated groups (MVP-ID/GRP)
+      UmbraVox.Identity.Card
       UmbraVox.Identity.Pin
       UmbraVox.Identity.Store
       UmbraVox.Protocol.Group
@@ -702,6 +703,7 @@ test-suite umbravox-test
     Test.CryptoIntegrity
     Test.BuildProfile
     Test.Identity.Pin
+    Test.Identity.Card
     Test.Identity.Store
     Test.Protocol.Group
     Test.Crypto.Signal.GroupSession

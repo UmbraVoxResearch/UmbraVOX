@@ -2,7 +2,8 @@
 module UmbraVox.Protocol.Handshake
     ( handshakeInitiator, handshakeInitiatorPinned, handshakeInitiatorTo
     , handshakeResponderWith, handshakeResponderOpen
-    , KnockPolicy(..), openKnockPolicy, KnockTarget(..), knockRefused, noReplyWithoutKnock
+    , KnockPolicy(..), openKnockPolicy, KnockTarget(..), KnockKind(..), InboundPeer(..)
+    , knockRefused, noReplyWithoutKnock
     , genIdentity, genSignedPreKey, genPQPreKey
     , serializeBundle, deserializeBundle
     , bundleVersion
@@ -225,7 +226,26 @@ data KnockTarget = KnockTarget
       -- ^ the contact's X25519 identity key
     , ktSalt        :: !ByteString
       -- ^ the capability the contact issued to us, or empty
+    , ktCardToken   :: !ByteString
+      -- ^ a contact card's token: knock with the card knock key instead
+      -- of the pair key (CONTACT-CARD.md); empty for a contact
     }
+
+-- | How the initiator of an inbound handshake got in.
+data KnockKind
+    = KnockedAsContact   -- ^ a contact's knock (its identity checked)
+    | KnockedWithCard    -- ^ the knock of our current contact card
+    | NoKnock            -- ^ none (Daylight and Glare)
+    deriving stock (Eq, Show)
+
+-- | The initiator of an inbound handshake, as the responder learns it
+-- before the PQXDH computation: its identity keys (bound by the P2
+-- certificate) and how it knocked.
+data InboundPeer = InboundPeer
+    { ipX25519  :: !ByteString
+    , ipEd25519 :: !ByteString
+    , ipKnock   :: !KnockKind
+    } deriving stock (Eq, Show)
 
 -- | Unpinned initiator (a typed address): a random knock.
 handshakeInitiator :: AnyTransport -> IdentityKey -> IO ChatSession
@@ -251,8 +271,11 @@ initiatorV3 t ik mPin mTarget = do
         Nothing -> randomBytes 32
         Just tg -> do
             xSec <- toByteString (ikX25519Secret ik)
-            mK <- pairKnockKey xSec (ikX25519Public ik) (ktX25519 tg) (ktSalt tg)
-            maybe (randomBytes 32) (\k -> knockMac k (ikX25519Public ik) (ktX25519 tg) minute ePub) mK
+            mK <- if BS.null (ktCardToken tg)
+                then pairKnockKey xSec (ikX25519Public ik) (ktX25519 tg) (ktSalt tg)
+                else cardKnockKey (ktCardToken tg) (ktX25519 tg)
+            let xI = if BS.null (ktCardToken tg) then ikX25519Public ik else BS.empty
+            maybe (randomBytes 32) (\k -> knockMac k xI (ktX25519 tg) minute ePub) mK
     let !msg1 = encodeKnockMsg (KnockMsg minute ePub knock)
     anySend t (encodeMessage msg1)
     -- A connection closed without a reply is what a peer in any stop but
@@ -298,7 +321,7 @@ initiatorV3 t ik mPin mTarget = do
 handshakeResponderOpen :: AnyTransport -> IdentityKey -> (ByteString -> IO Bool) -> IO ChatSession
 handshakeResponderOpen t bobIK trustCheck = do
     policy <- openKnockPolicy
-    handshakeResponderWith t bobIK policy trustCheck
+    handshakeResponderWith t bobIK policy (trustCheck . ipX25519)
 
 -- | Shown when an initiator without a knock key gets no reply: a peer in
 -- any stop but Daylight answers only its contacts' knocks.
@@ -313,7 +336,7 @@ knockRefused = "handshake: no knock of a contact (closed without a reply)"
 -- | Responder.  Without a matching knock under a policy that requires one,
 -- it fails before sending anything (the caller closes the connection) and
 -- before any expensive step.
-handshakeResponderWith :: AnyTransport -> IdentityKey -> KnockPolicy -> (ByteString -> IO Bool) -> IO ChatSession
+handshakeResponderWith :: AnyTransport -> IdentityKey -> KnockPolicy -> (InboundPeer -> IO Bool) -> IO ChatSession
 handshakeResponderWith t bobIK policy trustCheck = do
     msg1 <- recvFrameLimited t knockMsgLen "the first message"
     km <- orFail "handshake: malformed first message" (parseKnockMsg msg1)
@@ -346,12 +369,14 @@ handshakeResponderWith t bobIK policy trustCheck = do
     -- P2: the initiator's two identity keys belong together.
     certOk <- Ed25519FFI.ed25519Verify edI (identityBindingMessage edI xI) certI
     unless certOk $ fail "handshake: the initiator's identity certificate does not verify"
-    -- The contact whose knock it was must be the identity that follows.
+    -- The contact whose knock it was must be the identity that follows; a
+    -- card knock names no identity.
     case matched of
-        Just e | not (constantEq xI (keX25519 e) && constantEq edI (keEd25519 e)) ->
+        Just e | not (isCardEntry e)
+               , not (constantEq xI (keX25519 e) && constantEq edI (keEd25519 e)) ->
             fail "handshake: the identity differs from the contact that knocked"
         _ -> pure ()
-    trusted <- trustCheck xI
+    trusted <- trustCheck (InboundPeer xI edI (knockKindOf matched))
     unless trusted $ fail "Connection rejected: peer not trusted"
     spkSecretBS <- toByteString (kpSecret spk)
     shared <- orFail "PQXDH: DH returned all-zero (low-order point rejected)"
@@ -363,6 +388,10 @@ handshakeResponderWith t bobIK policy trustCheck = do
     !ourMAC <- keyConfirmMAC shared "responder" transcriptHash
     anySend t . encodeMessage $ ourMAC
     initChatSessionBob shared spkSecretBS
+
+knockKindOf :: Maybe KnockEntry -> KnockKind
+knockKindOf Nothing = NoKnock
+knockKindOf (Just e) = if isCardEntry e then KnockedWithCard else KnockedAsContact
 
 -- | @X_I(32) || Ed_I(32) || cert(64) || EK(32) || ctLen(4) || ct@, exact.
 parseIdentityMessage :: ByteString -> Maybe (ByteString, ByteString, ByteString, ByteString, MLKEMCiphertext)

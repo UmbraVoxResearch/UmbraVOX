@@ -12,7 +12,7 @@
 module Test.Protocol.Knock (runTests) where
 
 import Control.Concurrent (forkIO)
-import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
+import Control.Concurrent.MVar (newEmptyMVar, newMVar, putMVar, swapMVar, takeMVar)
 import Control.Exception (SomeException, fromException, try)
 import Data.Bits (shiftR)
 import qualified Data.ByteString as BS
@@ -59,6 +59,9 @@ runTests = do
         , testIdentityMismatch
         , testForgedCertificate
         , testKnockBeforeStart
+        , testCardKeyReference
+        , testCardKnockCompletes
+        , testRevokedCardRefused
         ]
     pure (and results)
 
@@ -293,7 +296,7 @@ testForgedCertificate = do
     let tx = AnyTransport x; ty = AnyTransport y
     done <- newEmptyMVar
     _ <- forkIO $ do
-        r <- try (handshakeResponderOpen ty b trustAll) :: IO (Either SomeException ChatSession)
+        r <- try (handshakeResponderOpen ty b (\_ -> pure True)) :: IO (Either SomeException ChatSession)
         closeQuietly ty
         putMVar done r
     eSec <- randomBytes 32
@@ -361,7 +364,7 @@ knockFrom from to salt = do
 targetOf :: IdentityKey -> BS.ByteString -> IO KnockTarget
 targetOf c salt = do
     Just fp <- fingerprintOf c
-    pure KnockTarget { ktFingerprint = fp, ktX25519 = ikX25519Public c, ktSalt = salt }
+    pure KnockTarget { ktFingerprint = fp, ktX25519 = ikX25519Public c, ktSalt = salt, ktCardToken = BS.empty }
 
 fingerprintOf :: IdentityKey -> IO (Maybe Fingerprint)
 fingerprintOf c = identityFingerprint (ikEd25519Public c) (ikX25519Public c)
@@ -370,8 +373,57 @@ requiredPolicy :: [KnockEntry] -> ReplayCache -> KnockPolicy
 requiredPolicy entries rc =
     KnockPolicy { kpRequired = True, kpEntries = pure entries, kpReplay = rc, kpStartMinute = 0 }
 
-trustAll :: BS.ByteString -> IO Bool
+trustAll :: InboundPeer -> IO Bool
 trustAll _ = pure True
+
+------------------------------------------------------------------------
+-- Contact cards (owner decision 2026-12-18, CONTACT-CARD.md)
+------------------------------------------------------------------------
+
+-- | The card knock key is HKDF(X_owner, token, label) by the pure-Haskell
+-- reference; a wrong token length or key length gives none.
+testCardKeyReference :: IO Bool
+testCardKeyReference = do
+    b <- genIdentity
+    token <- randomBytes 16
+    k <- cardKnockKey token (ikX25519Public b)
+    let ref = RefHKDF.hkdfSHA256 (ikX25519Public b) token (C8.pack "UmbraVOX-card-knock-v1") 32
+    short <- cardKnockKey (BS.take 8 token) (ikX25519Public b)
+    assertEq "card knock key equals the reference; malformed inputs give none"
+        (Just ref, Nothing) (k, short)
+
+-- | A stranger holding the card completes the handshake with a responder
+-- that requires a knock; the responder learns the stranger's identity and
+-- that it came with the card.
+testCardKnockCompletes :: IO Bool
+testCardKnockCompletes = do
+    b <- genIdentity
+    m <- genIdentity
+    token <- randomBytes 16
+    Just entry <- cardKnockEntry token (ikX25519Public b)
+    policy <- requiredPolicy [entry] <$> newReplayCache
+    target <- (\tg -> tg { ktCardToken = token }) <$> targetOf b BS.empty
+    seen <- newMVar Nothing
+    let record p = swapMVar seen (Just p) >> pure True
+    r <- runHandshake (\t -> handshakeInitiatorTo t m target) (\t -> handshakeResponderWith t b policy record)
+    p <- swapMVar seen Nothing
+    assertEq "a card holder completes; the responder sees its key and a card knock"
+        (Just (True, True), Just (ikX25519Public m, ikEd25519Public m, KnockedWithCard))
+        (both r, fmap (\x -> (ipX25519 x, ipEd25519 x, ipKnock x)) p)
+
+-- | A new card revokes the old: its holder is closed before any reply.
+testRevokedCardRefused :: IO Bool
+testRevokedCardRefused = do
+    b <- genIdentity
+    m <- genIdentity
+    old <- randomBytes 16
+    new <- randomBytes 16
+    Just entry <- cardKnockEntry new (ikX25519Public b)
+    policy <- requiredPolicy [entry] <$> newReplayCache
+    target <- (\tg -> tg { ktCardToken = old }) <$> targetOf b BS.empty
+    r <- runHandshake (\t -> handshakeInitiatorTo t m target) (\t -> handshakeResponderWith t b policy trustAll)
+    assertEq "an old card's knock is refused like a stranger's"
+        (Just (Just knockRefused)) (fmap (\(_, rr) -> either userErr (const Nothing) rr) r)
 
 -- | Initiator and responder over a loopback pair; the responder closes its
 -- side when it returns (as the listener does).

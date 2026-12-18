@@ -36,8 +36,14 @@
 -- 'storeMaxSettingLen' bytes.  Older versions open with no settings.
 -- 6 (privacy review 2026-12-17, F7 in part): a version 5 payload padded
 -- with zeros to a multiple of 'storePadBlock' (@6 || bodyLen(4) || body ||
--- zeros@), so the file's length moves only in 4 KiB steps.  Every save
--- writes version 6; versions 1 to 5 still open.
+-- zeros@), so the file's length moves only in 4 KiB steps.
+-- 7 (owner decision 2026-12-18, contact cards; doc/recovery/CONTACT-CARD.md):
+-- padded like version 6 (@7 || bodyLen(4) || body || zeros@), where the
+-- body is a version 5 body followed by the blocked list, @count(2,
+-- big-endian)@ then per entry @Ed25519 public(32) || X25519 public(32)@,
+-- at most 'storeMaxBlocked', no X25519 key twice, and the contact-card
+-- token, @len(1) || token@ with len 0 or 16.  Every save writes version 7;
+-- versions 1 to 6 still open (no blocked keys, no card token).
 --
 -- == Key derivation
 --
@@ -59,6 +65,7 @@
 module UmbraVox.Identity.Store
     ( -- * Types
       StoredContact(..)
+    , BlockedKey(..)
     , IdentityStore
     , StoreError(..)
       -- * Bounds
@@ -79,6 +86,15 @@ module UmbraVox.Identity.Store
     , lookupContact
       -- * Identity binding
     , identityStoreVerifyIdentity
+      -- * Blocked keys and the contact card (payload version 7)
+    , storeMaxBlocked
+    , cardTokenLen
+    , identityStoreBlocked
+    , identityStoreBlock
+    , identityStoreUnblock
+    , identityStoreIsBlocked
+    , identityStoreCardToken
+    , identityStoreSetCardToken
       -- * DHT node secret (payload version 3)
     , identityStoreDHTSecret
     , identityStoreSetDHTSecret
@@ -98,6 +114,8 @@ module UmbraVox.Identity.Store
     , encodeStorePayloadFull
     , decodeStorePayloadFull
     , padStorePayload
+    , encodeStorePayloadV7
+    , decodeStorePayloadV7
     , storePadBlock
     , deriveStoreKey
     ) where
@@ -179,6 +197,13 @@ data StoredContact = StoredContact
       -- session message; T04 item 5B); at most 'invitationMaxRelays'.
     } deriving stock (Eq, Show)
 
+-- | A blocked identity: its two public keys (the fingerprint follows from
+-- them).  A blocked key is refused before the PQXDH computation.
+data BlockedKey = BlockedKey
+    { bkEd25519Public :: !ByteString
+    , bkX25519Public  :: !ByteString
+    } deriving stock (Eq, Show)
+
 -- | In-memory handle to an unlocked store.  The passphrase stays in a
 -- pinned, zeroed-on-free buffer and is used only to re-encrypt on save.
 data IdentityStore = IdentityStore
@@ -191,6 +216,8 @@ data IdentityStore = IdentityStore
       -- ^ X25519 static secret of the DHT node (payload version 3)
     , isSettings   :: !(IORef (Map.Map String ByteString))
       -- ^ Settings (payload version 5), bounded and validated
+    , isExtras     :: !(IORef StoreExtras)
+      -- ^ Blocked identities and the contact-card token (version 7)
     , isLock       :: !(MVar ())
       -- ^ Held across every change and its write (and the restore when the
       -- write fails), so two writers never lose each other's change
@@ -242,31 +269,84 @@ storeMaxPayload = storeMaxSize - (8 + 1 + saltLen + nonceLen + tagLen)
 padStorePayload :: ByteString -> Maybe ByteString
 padStorePayload p
     | BS.null p || BS.head p /= payloadVersion = Nothing
+    | otherwise = padBody paddedPayloadVersion (BS.drop 1 p)
+
+-- | @version || bodyLen(4) || body || zeros@ to the next 'storePadBlock'
+-- (or the largest payload that fits); 'Nothing' when it does not fit.
+padBody :: Word8 -> ByteString -> Maybe ByteString
+padBody version body
     | total > storeMaxPayload = Nothing
-    | otherwise = Just (BS.singleton paddedPayloadVersion <> be32 n <> body
+    | otherwise = Just (BS.singleton version <> be32 n <> body
                         <> BS.replicate (padded - total) 0)
   where
-    body = BS.drop 1 p
     n = BS.length body
     total = 1 + 4 + n
     padded = min storeMaxPayload (((total + storePadBlock - 1) `div` storePadBlock) * storePadBlock)
     be32 x = BS.pack [ fromIntegral (x `div` 16777216), fromIntegral (x `div` 65536 `mod` 256)
                      , fromIntegral (x `div` 256 `mod` 256), fromIntegral (x `mod` 256) ]
 
--- | The version 5 payload inside a version 6 one: the length in bounds,
--- the padding all zeros and of the length 'padStorePayload' gives.
-unpadStorePayload :: ByteString -> Maybe ByteString
-unpadStorePayload bs
+-- | The body inside a padded payload (version 6 or 7): the length in
+-- bounds, the padding all zeros and of the length 'padBody' gives.
+unpadBody :: ByteString -> Maybe ByteString
+unpadBody bs
     | BS.length bs < 5 || BS.length bs > storeMaxPayload = Nothing
     | n > BS.length bs - 5 = Nothing
     | BS.any (/= 0) pad = Nothing
-    | fmap BS.length (padStorePayload inner) /= Just (BS.length bs) = Nothing
-    | otherwise = Just inner
+    | fmap BS.length (padBody (BS.head bs) body) /= Just (BS.length bs) = Nothing
+    | otherwise = Just body
   where
     n = foldl (\acc i -> acc * 256 + fromIntegral (BS.index bs i)) 0 [1 .. 4] :: Int
     body = BS.take n (BS.drop 5 bs)
     pad = BS.drop (5 + n) bs
-    inner = BS.singleton payloadVersion <> body
+
+-- | Version 7: padded; the body ends with the blocked list and the card
+-- token.
+blockedPayloadVersion :: Word8
+blockedPayloadVersion = 7
+
+-- | Maximum number of blocked identities.
+storeMaxBlocked :: Int
+storeMaxBlocked = 256
+
+-- | Length of a contact-card token.
+cardTokenLen :: Int
+cardTokenLen = 16
+
+-- | Blocked keys and the card token (empty before version 7).
+type StoreExtras = ([BlockedKey], ByteString)
+
+noExtras :: StoreExtras
+noExtras = ([], BS.empty)
+
+-- | Each key 32 bytes, at most 'storeMaxBlocked', no X25519 key twice; the
+-- token empty or 'cardTokenLen' bytes.
+extrasValid :: StoreExtras -> Bool
+extrasValid (blocked, token) =
+    length blocked <= storeMaxBlocked
+        && all (\b -> BS.length (bkEd25519Public b) == 32 && BS.length (bkX25519Public b) == 32) blocked
+        && Map.size (Map.fromList [(bkX25519Public b, ()) | b <- blocked]) == length blocked
+        && (BS.null token || BS.length token == cardTokenLen)
+
+encodeExtras :: StoreExtras -> ByteString
+encodeExtras (blocked, token) =
+    BS.pack [fromIntegral (length blocked `div` 256), fromIntegral (length blocked `mod` 256)]
+        <> BS.concat [bkEd25519Public b <> bkX25519Public b | b <- blocked]
+        <> BS.singleton (fromIntegral (BS.length token)) <> token
+
+-- | The blocked list and the card token, and nothing after them.
+decodeExtras :: ByteString -> Maybe StoreExtras
+decodeExtras bs
+    | BS.length bs < 3 = Nothing
+    | BS.length bs < 2 + 64 * count + 1 = Nothing
+    | BS.length rest /= 1 + fromIntegral (BS.head rest) = Nothing
+    | not (extrasValid extras) = Nothing
+    | otherwise = Just extras
+  where
+    count = fromIntegral (BS.index bs 0) * 256 + fromIntegral (BS.index bs 1) :: Int
+    rest = BS.drop (2 + 64 * count) bs
+    extras = ( [ BlockedKey (BS.take 32 e) (BS.drop 32 e)
+               | i <- [0 .. count - 1], let e = BS.take 64 (BS.drop (2 + 64 * i) bs) ]
+             , BS.drop 1 rest )
 
 -- | Version 4 payloads carry per-contact relays and end after the DHT
 -- node secret (no settings).
@@ -383,6 +463,18 @@ encodeStorePayloadFull identity contacts mDHT settings
     word16 :: Word16 -> ByteString
     word16 w = BS.pack [fromIntegral (w `div` 256), fromIntegral (w `mod` 256)]
 
+-- | The payload every save writes (version 7, padded): the version 5
+-- body, the blocked list and the card token.  'Nothing' when anything is
+-- out of bounds or it does not fit the file.
+encodeStorePayloadV7
+    :: IdentityKey -> [StoredContact] -> Maybe ByteString -> Map.Map String ByteString
+    -> [BlockedKey] -> ByteString -> IO (Maybe ByteString)
+encodeStorePayloadV7 identity contacts mDHT settings blocked token
+    | not (extrasValid (blocked, token)) = pure Nothing
+    | otherwise = do
+        mv5 <- encodeStorePayloadFull identity contacts mDHT settings
+        pure (mv5 >>= \v5 -> padBody blockedPayloadVersion (BS.drop 1 v5 <> encodeExtras (blocked, token)))
+
 encodeContact :: StoredContact -> IO (Maybe ByteString)
 encodeContact c = do
     eeps <- traverse (pure . encodeEndpoint) (scEndpoints c)
@@ -434,16 +526,29 @@ decodeStorePayloadWith bs = fmap (\(i, c, d, _) -> (i, c, d)) <$> decodeStorePay
 decodeStorePayloadFull
     :: ByteString
     -> IO (Maybe (IdentityKey, [StoredContact], Maybe ByteString, Map.Map String ByteString))
-decodeStorePayloadFull bs
+decodeStorePayloadFull bs = fmap (\(i, c, d, st, _) -> (i, c, d, st)) <$> decodeStorePayloadV7 bs
+
+-- | Decode any supported payload version with everything it holds: the
+-- blocked keys and the card token are empty before version 7.
+decodeStorePayloadV7
+    :: ByteString
+    -> IO (Maybe (IdentityKey, [StoredContact], Maybe ByteString, Map.Map String ByteString, StoreExtras))
+decodeStorePayloadV7 bs
     | BS.null bs = pure Nothing
-    | BS.head bs == paddedPayloadVersion = maybe (pure Nothing) decodeStorePayloadFull (unpadStorePayload bs)
+    | BS.head bs == paddedPayloadVersion = maybe (pure Nothing) (decodeLayout payloadVersion) (unpadBody bs)
+    | BS.head bs == blockedPayloadVersion = maybe (pure Nothing) (decodeLayout blockedPayloadVersion) (unpadBody bs)
     | BS.head bs `notElem` [ payloadVersion, relayPayloadVersion, dhtPayloadVersion
                            , capabilityPayloadVersion, legacyPayloadVersion ] = pure Nothing
-    | BS.length bs < 1 + 128 + 2 = pure Nothing
+    | otherwise = decodeLayout (BS.head bs) (BS.drop 1 bs)
+
+-- | Decode the bytes after the version byte, laid out as @version@.
+decodeLayout
+    :: Word8 -> ByteString
+    -> IO (Maybe (IdentityKey, [StoredContact], Maybe ByteString, Map.Map String ByteString, StoreExtras))
+decodeLayout version afterVersion
+    | BS.length afterVersion < 128 + 2 = pure Nothing
     | otherwise = do
-        let version = BS.head bs
-            afterVersion = BS.drop 1 bs
-            edSecret = BS.take 32 afterVersion
+        let edSecret = BS.take 32 afterVersion
             edPub = BS.take 32 (BS.drop 32 afterVersion)
             xSecret = BS.take 32 (BS.drop 64 afterVersion)
             xPub = BS.take 32 (BS.drop 96 afterVersion)
@@ -460,17 +565,18 @@ decodeStorePayloadFull bs
                         Nothing -> pure Nothing
                         Just (contacts, rest) -> case decodeTail version rest of
                             Nothing -> pure Nothing
-                            Just (mDHT, settings) -> do
+                            Just (mDHT, settings, extras) -> do
                                 ok <- contactsConsistent contacts
-                                pure (if ok then Just (identity, contacts, mDHT, settings) else Nothing)
+                                pure (if ok then Just (identity, contacts, mDHT, settings, extras) else Nothing)
 
 -- | The bytes after the contacts: nothing before version 3; from version 3
 -- @dhtLen(1) || dhtSecret@ with dhtLen 0 or 32; from version 5 the
--- settings block after it.  Anything else, including trailing data, is
+-- settings block after it; from version 7 the blocked list and the card
+-- token after that.  Anything else, including trailing data, is
 -- malformed.
-decodeTail :: Word8 -> ByteString -> Maybe (Maybe ByteString, Map.Map String ByteString)
+decodeTail :: Word8 -> ByteString -> Maybe (Maybe ByteString, Map.Map String ByteString, StoreExtras)
 decodeTail version rest
-    | version < dhtPayloadVersion = if BS.null rest then Just (Nothing, Map.empty) else Nothing
+    | version < dhtPayloadVersion = if BS.null rest then Just (Nothing, Map.empty, noExtras) else Nothing
     | BS.null rest = Nothing
     | otherwise = do
         let len = fromIntegral (BS.head rest) :: Int
@@ -481,10 +587,13 @@ decodeTail version rest
                 then Just (Just (BS.take dhtSecretLen body), BS.drop dhtSecretLen body)
                 else Nothing
         if version < payloadVersion
-            then if BS.null afterDHT then Just (mDHT, Map.empty) else Nothing
+            then if BS.null afterDHT then Just (mDHT, Map.empty, noExtras) else Nothing
             else do
-                settings <- decodeSettings afterDHT
-                Just (mDHT, settings)
+                (settings, afterSettings) <- decodeSettingsRest afterDHT
+                extras <- if version == blockedPayloadVersion
+                    then decodeExtras afterSettings
+                    else if BS.null afterSettings then Just noExtras else Nothing
+                Just (mDHT, settings, extras)
 
 -- | The settings block: canonical (keys strictly ascending), bounded, and
 -- nothing after it.
@@ -497,19 +606,18 @@ encodeSettings m =
                        <> v
                      | (k, v) <- Map.toAscList m ]
 
-decodeSettings :: ByteString -> Maybe (Map.Map String ByteString)
-decodeSettings bs
+-- | The settings block and the bytes after it.
+decodeSettingsRest :: ByteString -> Maybe (Map.Map String ByteString, ByteString)
+decodeSettingsRest bs
     | BS.null bs = Nothing
     | otherwise =
         let count = fromIntegral (BS.head bs) :: Int
         in if count > storeMaxSettings then Nothing else go count [] (BS.drop 1 bs)
   where
-    go 0 acc rest
-        | BS.null rest =
-            let kvs = reverse acc
-                keys = map fst kvs
-            in if and (zipWith (<) keys (drop 1 keys)) then Just (Map.fromList kvs) else Nothing
-        | otherwise = Nothing
+    go 0 acc rest =
+        let kvs = reverse acc
+            keys = map fst kvs
+        in if and (zipWith (<) keys (drop 1 keys)) then Just (Map.fromList kvs, rest) else Nothing
     go n acc rest = do
         (kl, r1) <- BS.uncons rest
         let klen = fromIntegral kl :: Int
@@ -634,6 +742,7 @@ createIdentityStore path passphrase identity = do
             contactsRef <- newIORef []
             dhtRef <- newIORef Nothing
             settingsRef <- newIORef Map.empty
+            extrasRef <- newIORef noExtras
             lock <- newMVar ()
             let store = IdentityStore
                     { isPath = path
@@ -643,6 +752,7 @@ createIdentityStore path passphrase identity = do
                     , isSalt = salt
                     , isDHTSecret = dhtRef
                     , isSettings = settingsRef
+                    , isExtras = extrasRef
                     , isLock = lock
                     }
             res <- writeStore store
@@ -672,13 +782,14 @@ unlockIdentityStore path passphrase = do
                             case mpt of
                                 Nothing -> pure (Left StoreWrongPassphrase)
                                 Just plaintext -> do
-                                    mdecoded <- decodeStorePayloadFull plaintext
+                                    mdecoded <- decodeStorePayloadV7 plaintext
                                     case mdecoded of
                                         Nothing -> pure (Left (StoreCorrupted "malformed payload"))
-                                        Just (identity, contacts, mDHT, settings) -> do
+                                        Just (identity, contacts, mDHT, settings, extras) -> do
                                             ref <- newIORef contacts
                                             dhtRef <- newIORef mDHT
                                             settingsRef <- newIORef settings
+                                            extrasRef <- newIORef extras
                                             lock <- newMVar ()
                                             pure (Right IdentityStore
                                                 { isPath = path
@@ -688,6 +799,7 @@ unlockIdentityStore path passphrase = do
                                                 , isSalt = salt
                                                 , isDHTSecret = dhtRef
                                                 , isSettings = settingsRef
+                                                , isExtras = extrasRef
                                                 , isLock = lock
                                                 })
 
@@ -767,6 +879,41 @@ identityStoreSetSettings store changes = changeAndWrite store (isSettings store)
     in if all (validSettingKey . fst) changes && settingsValid new
         then Right new
         else Left (StoreCorrupted "invalid setting")
+
+------------------------------------------------------------------------
+-- Blocked keys and the contact card (payload version 7)
+------------------------------------------------------------------------
+
+-- | The blocked identities.
+identityStoreBlocked :: IdentityStore -> IO [BlockedKey]
+identityStoreBlocked store = fst <$> readIORef (isExtras store)
+
+-- | Whether an X25519 identity key is blocked.
+identityStoreIsBlocked :: IdentityStore -> ByteString -> IO Bool
+identityStoreIsBlocked store x = any ((== x) . bkX25519Public) <$> identityStoreBlocked store
+
+-- | Block an identity and save; blocking a blocked key changes nothing.
+-- Refused when a key is not 32 bytes or 'storeMaxBlocked' are blocked.
+identityStoreBlock :: IdentityStore -> BlockedKey -> IO (Either StoreError ())
+identityStoreBlock store b = changeAndWrite store (isExtras store) $ \(blocked, token) ->
+    let new = if any ((== bkX25519Public b) . bkX25519Public) blocked then blocked else blocked ++ [b]
+    in if extrasValid (new, token) then Right (new, token) else Left (StoreInvalidContact "cannot block this key")
+
+-- | Remove an X25519 key from the blocked list and save.
+identityStoreUnblock :: IdentityStore -> ByteString -> IO (Either StoreError ())
+identityStoreUnblock store x = changeAndWrite store (isExtras store) $ \(blocked, token) ->
+    Right (filter ((/= x) . bkX25519Public) blocked, token)
+
+-- | The current contact-card token (16 bytes), or empty when no card was
+-- made.
+identityStoreCardToken :: IdentityStore -> IO ByteString
+identityStoreCardToken store = snd <$> readIORef (isExtras store)
+
+-- | Replace the card token (16 bytes, or empty to withdraw the card) and
+-- save; the old token no longer knocks.
+identityStoreSetCardToken :: IdentityStore -> ByteString -> IO (Either StoreError ())
+identityStoreSetCardToken store token = changeAndWrite store (isExtras store) $ \(blocked, _) ->
+    if extrasValid (blocked, token) then Right (blocked, token) else Left (StoreCorrupted "card token must be 16 bytes")
 
 -- | Under the store lock: change one part of the store, write it, and put
 -- the old value back if the write fails, so memory never differs from the
@@ -911,7 +1058,8 @@ writeStore store = do
     contacts <- readIORef (isContacts store)
     mDHT <- readIORef (isDHTSecret store)
     settings <- readIORef (isSettings store)
-    mpayload <- (>>= padStorePayload) <$> encodeStorePayloadFull (isIdentity store) contacts mDHT settings
+    (blocked, token) <- readIORef (isExtras store)
+    mpayload <- encodeStorePayloadV7 (isIdentity store) contacts mDHT settings blocked token
     case mpayload of
         Nothing -> pure (Left StoreTooLarge)
         Just payload

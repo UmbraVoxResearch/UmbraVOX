@@ -60,7 +60,7 @@ import UmbraVox.Chat.Session (ChatSession)
 import UmbraVox.Network.TransportClass (AnyTransport, anyClose)
 import UmbraVox.App.KnockKeys (contactKnockEntry, knockPolicyFor, knockTargetFor)
 import UmbraVox.Protocol.Handshake
-    (KnockPolicy(..), handshakeInitiatorPinned, handshakeInitiatorTo, handshakeResponderWith)
+    (InboundPeer(..), KnockPolicy(..), handshakeInitiatorPinned, handshakeInitiatorTo, handshakeResponderWith)
 import UmbraVox.TUI.Actions (selectLast)
 import UmbraVox.TUI.Actions.Session (addSessionFor, sendRelayNotice)
 import UmbraVox.TUI.RuntimeEvent (RuntimeEvent(..), applyRuntimeEvents)
@@ -344,7 +344,7 @@ acceptRelayed st ik c t = do
     policy0 <- knockPolicyFor (asConfig st) ik True
     let policy = policy0 { kpEntries = maybe [] pure <$> contactKnockEntry (asConfig st) ik c }
     r <- timeout relayHandshakeTimeoutUs
-        (try (handshakeResponderWith t ik policy (\k -> pure (constantEq k (scX25519Public c)))))
+        (try (handshakeResponderWith t ik policy (\p -> pure (constantEq (ipX25519 p) (scX25519Public c)))))
     case r of
         Nothing -> refused "handshake timeout"
         Just (Left (e :: SomeException)) -> refused (show e)

@@ -32,19 +32,22 @@ in Daylight and Glare the user's identity keys (the bundle), by choice.
 
 ## 3. The contact card
 
-A card is a signed, shareable object: `umbravox://card#<base64url>`.
+A card is a signed, shareable object: `umbravox://card#<hex>` (hex, like
+invitations; `Identity/Card.hs`).
 
 ```
+"UVCARD" (6)                magic
 0x01                        version
 Ed25519 public key (32)
 X25519 public key (32)
 token (16)                  random; a new card revokes the old one
-name length (1) || name     UTF-8, at most 64 bytes
-endpoint count (1)          at most 4; each: length (1) || "host:port"
+name length (1) || name     printable ASCII, at most 64 bytes (as invitations)
+endpoint count (1)          at most 4; each: hostLen (1) || host || port (2, big-endian)
 signature (64)              Ed25519 over "UmbraVOX-card-v1" || all of the above
 ```
 
-At most 512 bytes. The importer checks the signature and the lengths and
+At most 512 bytes; decoding is strict (a re-encoding must give the same
+bytes). The importer checks the signature and the lengths and
 computes the fingerprint from the two keys. The user has one current card;
 "New contact card" makes a new token, and a card with an older token no
 longer knocks (revocation).
@@ -53,8 +56,8 @@ longer knocks (revocation).
 "UmbraVOX-card-knock-v1")`, 32 bytes. The knock is the existing `knockMac`
 under `cardKey`, with the initiator's identity key left empty (the
 responder does not know it yet; the card is a bearer token). The responder
-holds the current card as one more knock entry while its stop is Twilight
-or Daylight, so the scan stays constant-work (R5) and a card knock is
+holds the current card as one more knock entry while its stop is Twilight,
+Daylight or Glare, so the scan stays constant-work (R5) and a card knock is
 replay-checked and time-checked like any other (R2, R3).
 
 **What a card gives.** A request, nothing more: the holder's identity comes
