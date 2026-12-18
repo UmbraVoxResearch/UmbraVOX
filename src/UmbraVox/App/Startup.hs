@@ -231,6 +231,7 @@ newDefaultAppConfig = do
         <*> newIORef False               -- cfgWantLAN: off unless switched on
         <*> newIORef DirectFirst         -- cfgPathMode: direct first, relays as backup
         <*> newIORef False               -- cfgOffline: online
+        <*> newIORef []                  -- cfgRelayDecoys: made when first needed
 
 initializeLocalIdentity :: AppConfig -> IO IdentityKey
 initializeLocalIdentity cfg = do

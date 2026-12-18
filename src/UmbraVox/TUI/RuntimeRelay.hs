@@ -25,6 +25,7 @@ module UmbraVox.TUI.RuntimeRelay
     , applyRelaySetting
     , applyContactRelayPort
     , nudgeRelayRuntime
+    , paddedSlotCount
     ) where
 
 import Control.Concurrent (forkIO, killThread, threadDelay)
@@ -45,6 +46,7 @@ import System.Timeout (timeout)
 import UmbraVox.App.RuntimeLog (logEvent)
 import UmbraVox.App.Switches (maxConfiguredRelays, saveNote, storeRelays)
 import UmbraVox.Crypto.ConstantTime (constantEq)
+import UmbraVox.Crypto.Random (randomBytes)
 import UmbraVox.Crypto.SecureBytes (toByteString)
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
 import UmbraVox.Identity.Pin (Fingerprint(..), InvEndpoint(..), shortFingerprint)
@@ -248,10 +250,20 @@ reconcile st ik = do
     let parkNowhere = offline || (path == DirectOnly && mode /= Penumbra)
     relays <- if parkNowhere then pure []
         else filter (\(_, viaOffer) -> mode /= Penumbra || not viaOffer) <$> parkingRelays cfg
+    -- Finding (privacy review 2026-12-17, F9): one reservation per contact
+    --   at each relay, so a relay counted the user's contacts.
+    -- Fix: the slots at each relay are padded with decoys (random
+    --   capabilities, this run only; nobody can join them) to the fixed
+    --   count 'relayPadStep' (owner decision 2026-12-18); more contacts
+    --   than that give the next multiple of it; none without a contact.
+    -- Verified: relay-runtime (16 reservations for one contact).
+    let real = [ c | c <- contacts, scVerified c, BS.length (scCapability c) == 32 ]
+        padded = paddedSlotCount (length real)
+    decoys <- relayDecoys cfg (padded - length real)
     let wanted = Map.fromList
             [ ((reKey e, scCapability c), (e, viaOffer, c))
             | (e, viaOffer) <- relays
-            , c <- contacts, scVerified c, BS.length (scCapability c) == 32 ]
+            , c <- real ++ decoys ]
     current <- readIORef (cfgRelayParked cfg)
     forM_ (Map.toList (Map.difference current wanted)) $ \(k, tid) -> do
         killThread tid
@@ -259,6 +271,41 @@ reconcile st ik = do
     forM_ (Map.toList (Map.difference wanted current)) $ \(k, (e, viaOffer, c)) -> do
         tid <- forkIO (parkWorker st ik e viaOffer c)
         modifyIORef' (cfgRelayParked cfg) (Map.insert k tid)
+
+-- | The fixed number of reservations at one relay (F9).  The relay limit
+-- per address is 32, so two steps fit: a user with more than 32 contacts
+-- reaches the relay's limit (as before the padding).
+relayPadStep :: Int
+relayPadStep = 16
+
+-- | The number of slots parked at a relay for @n@ contacts: @n@ rounded up
+-- to a multiple of 'relayPadStep'; nothing without a contact.
+paddedSlotCount :: Int -> Int
+paddedSlotCount n
+    | n <= 0 = 0
+    | otherwise = ((n + relayPadStep - 1) `div` relayPadStep) * relayPadStep
+
+-- | The first @k@ decoy slots, made when first needed and kept for the run,
+-- so the same decoys stay parked.  A decoy's keys are random: a join
+-- reaching one fails its handshake check.
+relayDecoys :: AppConfig -> Int -> IO [StoredContact]
+relayDecoys cfg k
+    | k <= 0 = pure []
+    | otherwise = do
+        have <- readIORef (cfgRelayDecoys cfg)
+        if length have >= k then pure (take k have) else do
+            new <- mapM (const decoy) [length have + 1 .. k]
+            atomicModifyIORef' (cfgRelayDecoys cfg) (\cur -> let all' = cur ++ new in (all', take k all'))
+  where
+    decoy = do
+        fp <- randomBytes 32
+        ed <- randomBytes 32
+        x <- randomBytes 32
+        cap <- randomBytes 32
+        pure StoredContact
+            { scFingerprint = Fingerprint fp, scEd25519Public = ed, scX25519Public = x
+            , scName = Nothing, scVerified = False, scEndpoints = [], scCapability = cap
+            , scRelays = [] }
 
 -- | Keep one reservation for a contact's slot at one relay.
 parkWorker :: AppState -> IdentityKey -> RelayEntry -> Bool -> StoredContact -> IO ()

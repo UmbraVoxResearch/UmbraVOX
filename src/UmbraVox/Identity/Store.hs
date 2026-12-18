@@ -33,8 +33,11 @@
 -- @keyLen(1) || key || valueLen(2, big-endian) || value@, keys strictly
 -- ascending (canonical, no duplicates), at most 'storeMaxSettings'
 -- entries, keys of 1..32 characters @[a-z0-9._-]@, values of at most
--- 'storeMaxSettingLen' bytes.  Older versions open with no settings and
--- are written as version 5 on the next save.
+-- 'storeMaxSettingLen' bytes.  Older versions open with no settings.
+-- 6 (privacy review 2026-12-17, F7 in part): a version 5 payload padded
+-- with zeros to a multiple of 'storePadBlock' (@6 || bodyLen(4) || body ||
+-- zeros@), so the file's length moves only in 4 KiB steps.  Every save
+-- writes version 6; versions 1 to 5 still open.
 --
 -- == Key derivation
 --
@@ -94,6 +97,8 @@ module UmbraVox.Identity.Store
     , decodeStorePayloadWith
     , encodeStorePayloadFull
     , decodeStorePayloadFull
+    , padStorePayload
+    , storePadBlock
     , deriveStoreKey
     ) where
 
@@ -212,6 +217,56 @@ storeVersion = 1
 
 payloadVersion :: Word8
 payloadVersion = 5
+
+-- | Version 6 is version 5 padded: @6 || bodyLen(4, big-endian) || body ||
+-- zeros@, where @5 || body@ is a version 5 payload and the whole is a
+-- multiple of 'storePadBlock' (or the largest payload that fits).
+-- Finding (privacy review 2026-12-17, F7 in part): the file's length
+-- followed the settings and every contact, so a copy of the file told
+-- the stop and a contact added.  Fix: 'writeStore' writes version 6.
+-- Verified: identity-store (padded lengths, round trip, malformed padding).
+paddedPayloadVersion :: Word8
+paddedPayloadVersion = 6
+
+-- | The padding step of a written store payload.
+storePadBlock :: Int
+storePadBlock = 4096
+
+-- | The largest payload that fits the file: 'storeMaxSize' less the
+-- envelope (magic, version, salt, nonce, tag).
+storeMaxPayload :: Int
+storeMaxPayload = storeMaxSize - (8 + 1 + saltLen + nonceLen + tagLen)
+
+-- | A version 5 payload padded as version 6; 'Nothing' when it does not
+-- fit the file.
+padStorePayload :: ByteString -> Maybe ByteString
+padStorePayload p
+    | BS.null p || BS.head p /= payloadVersion = Nothing
+    | total > storeMaxPayload = Nothing
+    | otherwise = Just (BS.singleton paddedPayloadVersion <> be32 n <> body
+                        <> BS.replicate (padded - total) 0)
+  where
+    body = BS.drop 1 p
+    n = BS.length body
+    total = 1 + 4 + n
+    padded = min storeMaxPayload (((total + storePadBlock - 1) `div` storePadBlock) * storePadBlock)
+    be32 x = BS.pack [ fromIntegral (x `div` 16777216), fromIntegral (x `div` 65536 `mod` 256)
+                     , fromIntegral (x `div` 256 `mod` 256), fromIntegral (x `mod` 256) ]
+
+-- | The version 5 payload inside a version 6 one: the length in bounds,
+-- the padding all zeros and of the length 'padStorePayload' gives.
+unpadStorePayload :: ByteString -> Maybe ByteString
+unpadStorePayload bs
+    | BS.length bs < 5 || BS.length bs > storeMaxPayload = Nothing
+    | n > BS.length bs - 5 = Nothing
+    | BS.any (/= 0) pad = Nothing
+    | fmap BS.length (padStorePayload inner) /= Just (BS.length bs) = Nothing
+    | otherwise = Just inner
+  where
+    n = foldl (\acc i -> acc * 256 + fromIntegral (BS.index bs i)) 0 [1 .. 4] :: Int
+    body = BS.take n (BS.drop 5 bs)
+    pad = BS.drop (5 + n) bs
+    inner = BS.singleton payloadVersion <> body
 
 -- | Version 4 payloads carry per-contact relays and end after the DHT
 -- node secret (no settings).
@@ -381,6 +436,7 @@ decodeStorePayloadFull
     -> IO (Maybe (IdentityKey, [StoredContact], Maybe ByteString, Map.Map String ByteString))
 decodeStorePayloadFull bs
     | BS.null bs = pure Nothing
+    | BS.head bs == paddedPayloadVersion = maybe (pure Nothing) decodeStorePayloadFull (unpadStorePayload bs)
     | BS.head bs `notElem` [ payloadVersion, relayPayloadVersion, dhtPayloadVersion
                            , capabilityPayloadVersion, legacyPayloadVersion ] = pure Nothing
     | BS.length bs < 1 + 128 + 2 = pure Nothing
@@ -855,7 +911,7 @@ writeStore store = do
     contacts <- readIORef (isContacts store)
     mDHT <- readIORef (isDHTSecret store)
     settings <- readIORef (isSettings store)
-    mpayload <- encodeStorePayloadFull (isIdentity store) contacts mDHT settings
+    mpayload <- (>>= padStorePayload) <$> encodeStorePayloadFull (isIdentity store) contacts mDHT settings
     case mpayload of
         Nothing -> pure (Left StoreTooLarge)
         Just payload

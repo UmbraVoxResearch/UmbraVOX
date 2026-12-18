@@ -390,8 +390,16 @@ In progress:
    reach-mode (twice), tui-render, tui-sim-dialogs, tui-sim-settings-edge,
    relay-runtime, live-relay, hardening-tcp 13/13, mvp-scope, mvp-gate,
    app-startup, chat-api 31/31, mdns passed; secure-mvp-strict passed (677
-   PASS lines). Next, in order: review-fix list E (store padding,
-   reservations); (4) P2 certificate and P7 labels with
+   PASS lines). List E (store payload version 6 padded to 4 KiB, one-byte
+   setting values, relay reservations padded with decoys to 16) and L5
+   (threat model A47) done 2026-12-18: build 0 warnings; identity-store,
+   privacy-switches, relay-runtime, reach-mode, app-startup,
+   identity-startup, tui-sim-settings-edge, tui-sim-dialogs, chat-api 31/31,
+   mvp-gate, hardening-tcp 13/13 passed; secure-mvp-strict passed (684 PASS
+   lines). live-relay FAILED twice in about 57 runs (one test, "20
+   immediate joins"): open finding in TODO list E (the relay closes a
+   reservation after the handshake; cause not found; next step there).
+   Next, in order: that finding; (4) P2 certificate and P7 labels with
    the identity-hiding handshake (F); (5) W1–W9 requests; (6) remove the
    chat-peer PEX, node exchange, relay announcement; (7) Dandelion++ with
    N2/N3; (8) L1 LAN switch; (9) S2 config files; (10) release on the strict

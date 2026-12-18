@@ -12,6 +12,10 @@
 -- both switches are off.  Only a change the user makes is stored; a value
 -- this version did not write is ignored (the default stays).
 --
+-- The stop, the switches and the path are stored as one byte each
+-- ('settingBytes'; privacy review 2026-12-17, F7 in part); the names
+-- earlier builds stored are still read ('settingText').
+--
 -- 'loadSwitches' only sets the configuration; the caller starts nothing
 -- before it has run and starts the DHT and mDNS only when the stop allows
 -- them (Penumbra refuses both).
@@ -34,12 +38,17 @@ module UmbraVox.App.Switches
     , storeReachMode
     , storeSwitch
     , storeSettings
+    , settingBytes
+    , settingText
     , storeRelays
     ) where
 
 import Data.Char (toLower, toUpper)
 import Data.List (intercalate)
+import Data.Word (Word8)
 import Data.IORef (readIORef, writeIORef)
+import Data.ByteString (ByteString)
+import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as C8
 
 import UmbraVox.App.Config (AppConfig(..), PathMode(..), ReachMode(..))
@@ -103,9 +112,9 @@ loadSwitches cfg allowed = do
     case mStore of
         Nothing -> pure ([], Nothing)
         Just store -> do
-            reach <- fmap C8.unpack <$> identityStoreSetting store reachKey
-            dht <- fmap C8.unpack <$> identityStoreSetting store dhtKey
-            lan <- fmap C8.unpack <$> identityStoreSetting store lanKey
+            reach <- fmap (settingText reachKey) <$> identityStoreSetting store reachKey
+            dht <- fmap (settingText dhtKey) <$> identityStoreSetting store dhtKey
+            lan <- fmap (settingText lanKey) <$> identityStoreSetting store lanKey
             let strictest = case allowed of
                     (m : _) -> m
                     [] -> Dusk
@@ -126,7 +135,7 @@ loadSwitches cfg allowed = do
             l <- onOff lan (writeIORef (cfgWantLAN cfg)) lanKey
             -- The path setting; a value this version cannot read keeps the
             -- default (direct first: relays only as backup).
-            path <- fmap C8.unpack <$> identityStoreSetting store pathKey
+            path <- fmap (settingText pathKey) <$> identityStoreSetting store pathKey
             pl <- case path >>= parsePathModeName of
                 Just m -> writeIORef (cfgPathMode cfg) m >> pure [(pathKey, pathModeName m)]
                 Nothing -> pure []
@@ -134,7 +143,7 @@ loadSwitches cfg allowed = do
             -- the stored ones.  A stored list this version cannot read is
             -- ignored whole, with a notice.
             current <- readIORef (cfgRelayEntries cfg)
-            stored <- fmap C8.unpack <$> identityStoreSetting store relaysKey
+            stored <- fmap (settingText relaysKey) <$> identityStoreSetting store relaysKey
             (rl, relayNotice) <- case stored of
                 Just v | null current -> case parseRelayList v of
                     Just es -> writeIORef (cfgRelayEntries cfg) es
@@ -212,4 +221,27 @@ storeSettings cfg kvs = do
     case mStore of
         Nothing -> pure (Left NoStore)
         Just store -> either (Left . SaveFailed . show) Right
-            <$> identityStoreSetSettings store [ (k, Just (C8.pack v)) | (k, v) <- kvs ]
+            <$> identityStoreSetSettings store [ (k, Just (settingBytes k v)) | (k, v) <- kvs ]
+
+-- | One byte per value for the stop, the switches and the path; the
+-- relays as text.  A name without a code is stored as text (none is).
+settingBytes :: String -> String -> ByteString
+settingBytes k v = maybe (C8.pack v) BS.singleton (lookup v (settingCodes k))
+
+-- | The name of a stored value: a one-byte code, or the text earlier
+-- builds stored.  An unknown code reads as no name this version knows.
+settingText :: String -> ByteString -> String
+settingText k b = case BS.unpack b of
+    [c] | Just v <- lookup c [ (code, name) | (name, code) <- settingCodes k ] -> v
+        | not (null (settingCodes k)) -> "code " ++ show c
+    _ -> C8.unpack b
+
+-- | The fixed codes; never renumbered (a store written once is read by
+-- every later build).
+settingCodes :: String -> [(String, Word8)]
+settingCodes k
+    | k == reachKey = [ (reachModeName Penumbra, 1), (reachModeName Dusk, 2)
+                      , (reachModeName Twilight, 3), (reachModeName Daylight, 4) ]
+    | k == dhtKey || k == lanKey = [("off", 0), ("on", 1)]
+    | k == pathKey = [(pathModeName DirectFirst, 0), (pathModeName DirectOnly, 1)]
+    | otherwise = []

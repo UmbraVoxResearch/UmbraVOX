@@ -46,7 +46,9 @@ runTests = do
     c <- testRelayNode
     d <- testRelaySettings
     e <- testNudge
-    pure (a && b && c && d && e)
+    f <- assertEq "reservations padded to 16 (F9), then steps of 16; none without a contact"
+        [0, 16, 16, 32, 32] (map paddedSlotCount [0, 1, 16, 17, 32])
+    pure (a && b && c && d && e && f)
 
 -- | A contact verified while the relay runtime runs is parked for at once,
 -- not at the loop's next 60 s round (the reconcile nudge).
@@ -68,8 +70,8 @@ testNudge = do
                 threadDelay 1000000
                 before <- fst <$> relayCounts rs
                 ok <- addContact bobSt alice aliceFp (BS.replicate 32 5)
-                parked <- waitFor 10000 ((== 1) . fst <$> relayCounts rs)
-                assertEq "no reservation without a contact; one within 10 s of verifying it"
+                parked <- waitFor 10000 ((== paddedSlotCount 1) . fst <$> relayCounts rs)
+                assertEq "no reservation without a contact; the padded 16 within 10 s of verifying it"
                     (0, True, True) (before, ok, parked))
                 `finally` (stopRelayRuntime (asConfig bobSt) >> stopRelayService svc >> threadDelay 100000)
         _ -> assertEq "setup (store, fingerprint, relay on 19447)" True False
@@ -148,7 +150,7 @@ testParkAndJoin = do
             ensureRelayRuntime bobSt bob
             (`finally` cleanup bobSt aliceSt svc) $ do
                 putStrLn "  ...: parking"
-                parked <- waitFor 10000 ((== 1) . fst <$> relayCounts rs)
+                parked <- waitFor 10000 ((== paddedSlotCount 1) . fst <$> relayCounts rs)
                 hints <- relayHints (asConfig bobSt)
                 putStrLn "  ...: joined"
                 joined <- joinViaRelays aliceSt alice bobFp cap [entry]
@@ -159,16 +161,16 @@ testParkAndJoin = do
                     Right _ -> pure ()
                 bothSessions <- waitFor 10000 ((&&) <$> ((== 1) <$> sessionCount aliceSt)
                                                     <*> ((== 1) <$> sessionCount bobSt))
-                reparked <- waitFor 10000 ((== 1) . fst <$> relayCounts rs)
+                reparked <- waitFor 10000 ((== paddedSlotCount 1) . fst <$> relayCounts rs)
                 carolSt' <- mkTestState
                 putStrLn "  ...: carolJoin"
                 carolJoin <- joinViaRelays carolSt' carol bobFp cap [entry]
                 bobStill <- sessionCount bobSt
-                reparked2 <- waitFor 10000 ((== 1) . fst <$> relayCounts rs)
+                reparked2 <- waitFor 10000 ((== paddedSlotCount 1) . fst <$> relayCounts rs)
                 putStrLn "  ...: wrongPin"
                 wrongPin <- joinViaRelays aliceSt alice carolFp cap [entry]
                 a <- assertEq "contacts set up" True (okA && okB)
-                b <- assertEq "Bob parks one reservation for his slot" True parked
+                b <- assertEq "Bob parks his slot, padded with decoys to 16" True parked
                 c <- assertEq "Bob's presence names the relay" [ViaRelay entry] hints
                 d <- assertEq "Alice reaches Bob through the relay" True (isRight joined)
                 e <- assertEq "a session on each side" True bothSessions

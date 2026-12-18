@@ -128,7 +128,27 @@ testIgnored dir = do
             m2 <- readIORef (cfgReachMode cfg2)
             b <- assertEq "an unreadable stored stop gives the strictest offered, with a notice"
                 (Penumbra, True) (m2, maybe False (const True) n2)
-            pure (a && b)
+            -- F7 in part: one-byte values; a code this version does not
+            -- know is unreadable (strictest); the names earlier builds
+            -- stored are still read.
+            _ <- identityStoreSetSetting store reachKey (Just (BS.singleton 9))
+            cfg3 <- newDefaultAppConfig
+            writeIORef (cfgIdentityStore cfg3) (Just store)
+            (_, n3) <- loadSwitches cfg3 [Dusk, Twilight]
+            m3 <- readIORef (cfgReachMode cfg3)
+            _ <- identityStoreSetSetting store reachKey (Just (C8.pack "twilight"))
+            _ <- identityStoreSetSetting store dhtKey (Just (C8.pack "on"))
+            cfg4 <- newDefaultAppConfig
+            writeIORef (cfgIdentityStore cfg4) (Just store)
+            _ <- loadSwitches cfg4 [Penumbra, Dusk, Twilight]
+            v4 <- (,) <$> readIORef (cfgReachMode cfg4) <*> readIORef (cfgWantDHT cfg4)
+            c <- assertEq "an unknown code gives the strictest; earlier text values still read"
+                ((Dusk, True), (Twilight, True)) ((m3, maybe False (const True) n3), v4)
+            d <- assertEq "values are one byte: stop, switches, path"
+                [BS.singleton 1, BS.singleton 2, BS.singleton 0, BS.singleton 1, BS.singleton 1]
+                [ settingBytes reachKey "penumbra", settingBytes reachKey "dusk"
+                , settingBytes dhtKey "off", settingBytes lanKey "on", settingBytes pathKey "direct-only" ]
+            pure (a && b && c && d)
 
 -- | Security review 2026-12-17, M4: UMBRAVOX_REACH applies for this run
 -- only (setReachModeFor False): the stored stop and switches stay.
@@ -148,13 +168,13 @@ testEnvThisRunOnly dir = do
             reach <- identityStoreSetting store reachKey
             dht <- identityStoreSetting store dhtKey
             a <- assertEq "a run-only stop changes the stop, not the store"
-                (True, Twilight, Just (C8.pack "dusk"), Just (C8.pack "on"))
+                (True, Twilight, Just (BS.singleton 2), Just (BS.singleton 1))
                 (either (const False) (const True) r, now, reach, dht)
             r2 <- setReachMode st Dusk
             reach2 <- identityStoreSetting store reachKey
             dht2 <- identityStoreSetting store dhtKey
             b <- assertEq "a stop the user selects is stored, and the switches stored off"
-                (True, Just (C8.pack "dusk"), Just (C8.pack "off"))
+                (True, Just (BS.singleton 2), Just (BS.singleton 0))
                 (either (const False) (const True) r2, reach2, dht2)
             pure (a && b)
 
@@ -278,7 +298,7 @@ testStartupOrder dir = do
             v2 <- snapshot st2
             kept <- identityStoreSetting store reachKey
             c <- assertEq "UMBRAVOX_REACH: this run only, DHT and LAN off for it"
-                (Right Nothing, (Dusk, False, False, False), Just (C8.pack "twilight")) (r2, v2, kept)
+                (Right Nothing, (Dusk, False, False, False), Just (BS.singleton 3)) (r2, v2, kept)
             bad <- mapM (\e -> withStoreSt >>= \st -> applyStartupPrivacy st e)
                 [ noStartupEnv { seReach = Just "chaste" }
                 , noStartupEnv { seReach = Just "daylight-please" }

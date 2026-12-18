@@ -18,7 +18,7 @@ import UmbraVox.BuildProfile
 import UmbraVox.App.Types (SessionInfo)
 import UmbraVox.Chat.Contacts (ContactList)
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey)
-import UmbraVox.Identity.Store (IdentityStore)
+import UmbraVox.Identity.Store (IdentityStore, StoredContact)
 import UmbraVox.Identity.Pin (InvEndpoint(..))
 import UmbraVox.Network.Rendezvous.Client (RendezvousTarget(..))
 import UmbraVox.Network.LiveRelay.Protocol (RelayEntry(..))
@@ -168,4 +168,7 @@ data AppConfig = AppConfig
     , cfgOffline             :: IORef Bool
       -- ^ Go offline (this run only): no listener, no dial, no relay, DHT
       -- and LAN paused; the switches keep their values.
+    , cfgRelayDecoys         :: IORef [StoredContact]
+      -- ^ Decoy slots (random capabilities, this run only) that pad the
+      -- reservations at each relay (privacy review 2026-12-17, F9).
     }

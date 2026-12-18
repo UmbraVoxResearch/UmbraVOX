@@ -329,10 +329,41 @@ Before the MVP (R3):
                privacy-switches testPanelStops, testPathKept, testInvitationCarries;
                reach-mode testGoOffline, testDirectOnlyJoinsNoRelay; tui-sim-dialogs;
                tui-render
-           [ ] E store: one-byte setting values, padded payload (F7 part); F9 padded
-               reservations
+           [x] E store: one-byte setting values, padded payload (F7 part); F9 padded
+               reservations.  Done 2026-12-18: Identity.Store payload version 6
+               (padStorePayload: 4 KiB steps, written on every save); App.Switches
+               settingBytes/settingText (one byte for stop, switches, path; earlier
+               text still read); RuntimeRelay paddedSlotCount (decoys to a fixed 16,
+               then the next multiple of 16).  Tests: identity-store testPaddedPayload,
+               testPaddedFile; privacy-switches testIgnored c/d; relay-runtime.
+           [ ] E note: a relay allows 32 connections per source address
+               (rlMaxPerAddress), and each user now parks 16 at it: two users behind
+               one NAT address fill it, and a user with more than 32 contacts reaches
+               it (as before the padding).  Raising the limit is a relay DoS trade-off:
+               decide with the relay limits review (T04)
            [ ] F wire change (step 4): identity-hiding handshake + knock (F1) with P2/P7
-           [ ] L5 in the threat model
+           [ ] finding 2026-12-18: live-relay "20 immediate joins, each acknowledged in
+               order" fails rarely: 2 failures in about 57 runs (c7b, c7e; about 1,100
+               rounds and 2,600 reservations in all, alone and after relay-runtime and
+               reach-mode).  The diagnostics added then name the leg: the parked side's
+               relayReserve got RelayProtocolError, so the Noise handshake completed
+               and the relay then closed or stayed silent (an unadmitted connection
+               would fail the handshake instead).  The relay closes silently only if
+               the first transport message does not decrypt or decode, the first
+               message times out (10 s) or RESERVED cannot be sent.  Not the cause:
+               the test's 1 s wait for the reservation (now the 20 s step bound).
+               Next: the relay records why it closes a connection (a counter per
+               reason that the test reads) and the reserve's duration (now printed);
+               loop the suite until it recurs.  Not closed while it fails; the full
+               ./uv test will show it
+           [ ] note for list F (wire change): the Noise IK message 2 of the relay and
+               DHT channels is the responder's ephemeral key alone, without the
+               encrypted payload and tag the Noise specification gives it, so the
+               initiator gets no key confirmation and a key mismatch shows only as a
+               silent close at the first message (the symptom above).  Add the tag
+               with the step-4 handshake change
+           [x] L5 in the threat model: MVP-00-THREAT-MODEL.md A47 (accepted known
+               limitation; post-MVP option: a counter kept outside the file)
        [ ] owner: Umbra, hiding address and pairing from the relay (options compared
            2026-12-17: two-relay chain, three hops + padding, contact first hop, Tor,
            I2P, Nym, own mixnet, VPN, relay rotation); deferred

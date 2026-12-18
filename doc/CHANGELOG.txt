@@ -1,3 +1,30 @@
+Store padding and padded relay reservations (2026-12-18; UNRELEASED)
+- Finding (privacy review 2026-12-17, F7 in part): the identity store file's
+  length followed the settings and every contact, so a copy of the file showed
+  the stop or a contact added. Fix: every save writes payload version 6, the
+  version 5 payload padded with zeros to a multiple of 4 KiB (the last step is
+  the largest payload the 64 KiB file holds); the stop, the switches and the
+  path are one byte each. Versions 1 to 5 and the text values earlier builds
+  stored still open. Verified: identity-store (padded round trip, non-zero or
+  wrong-size padding refused, file length unchanged by a setting);
+  privacy-switches (one-byte values, unknown code gives the strictest stop,
+  text values still read).
+- Finding (F9): one reservation per contact at each relay, so a relay counted
+  the user's contacts. Fix: the reservations at each relay are padded with
+  decoys (random capabilities, this run only; a join to one fails) to a fixed
+  16; more than 16 contacts give 32 (the next multiple). Verified:
+  relay-runtime (16 reservations for one contact; the count rule).
+- Consequence: a relay allows 32 connections per source address, so two users
+  behind one NAT address fill it (TODO list E note).
+- L5 (an older store file copied back) recorded in the threat model (A47): an
+  accepted known limitation in the MVP.
+- Open finding: live-relay "20 immediate joins" fails rarely (2 in about 57
+  runs); the relay closes a reservation after the handshake. Diagnostics added;
+  cause not found (TODO).
+- Verified (VM): build 0 warnings; identity-store, privacy-switches,
+  relay-runtime, reach-mode, app-startup, identity-startup, tui-sim-settings-edge,
+  tui-sim-dialogs, chat-api, mvp-gate, hardening-tcp; secure-mvp-strict.
+
 Privacy panel, path setting and Go offline (2026-12-18; UNRELEASED)
 - F5 (or a click on the status bar, or Settings > Security > c) opens the Privacy
   panel: the stop, chosen directly by its number (no more cycling through wider

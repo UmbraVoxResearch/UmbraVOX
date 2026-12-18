@@ -40,7 +40,7 @@ import UmbraVox.TUI.RuntimeCommand (RuntimeCommand(..), runRuntimeCommand)
 import UmbraVox.TUI.RuntimeNetwork
     ( connectToContact, connectToPeer, startDHTParticipation, startListenerIfNeeded, syncListener )
 import UmbraVox.TUI.RuntimeReach
-import UmbraVox.TUI.RuntimeRelay (ensureRelayRuntime, stopRelayRuntime)
+import UmbraVox.TUI.RuntimeRelay (ensureRelayRuntime, paddedSlotCount, stopRelayRuntime)
 import UmbraVox.TUI.RuntimeSettings (stopMDNSManager)
 import UmbraVox.TUI.Types
 
@@ -364,7 +364,7 @@ testPrivateReachesByRelay = do
                 a <- assertEq "no relay known: refused, nothing dialled" True
                     ("no relay known" `isInfixOf` s0)
                 writeIORef (cfgContactRelays (asConfig aliceSt)) (Map.singleton bobFpBytes [entry])
-                parked <- waitFor 10000 ((== 1) . fst <$> relayCounts rs)
+                parked <- waitFor 10000 ((== paddedSlotCount 1) . fst <$> relayCounts rs)
                 connectToContact aliceSt bobFp
                 up <- waitFor 15000 ((== 1) . Map.size <$> readIORef (cfgSessions (asConfig aliceSt)))
                 labels <- map sessionPathLabel . Map.elems <$> readIORef (cfgSessions (asConfig aliceSt))

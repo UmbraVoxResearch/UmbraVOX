@@ -39,6 +39,8 @@ runTests = do
         , testDHTSecret (dir </> "dht.store") identity
         , testStoreSettings (dir </> "settings.store") identity
         , testPayloadVersions identity
+        , testPaddedPayload identity
+        , testPaddedFile (dir </> "padded.store") identity
         ]
     _ <- try (removeDirectoryRecursive dir) :: IO (Either IOException ())
     pure (and results)
@@ -382,6 +384,51 @@ testSettingsPayload identity = do
   where
     isNothingM :: Maybe x -> Bool
     isNothingM = maybe True (const False)
+
+-- | Version 6 (F7 in part): a payload padded to 4 KiB steps decodes as
+-- its version 5 content; non-zero padding, a wrong length or a wrong pad
+-- size is refused.
+testPaddedPayload :: IdentityKey -> IO Bool
+testPaddedPayload identity = do
+    let settings = Map.fromList [("dht", BS.singleton 1), ("reach", BS.singleton 1)]
+    mP <- encodeStorePayloadFull identity [] Nothing settings
+    case mP >>= \p -> (,) p <$> padStorePayload p of
+        Nothing -> putStrLn "  FAIL: padded payload encode" >> pure False
+        Just (p, padded) -> do
+            want <- decodeStorePayloadFull p
+            got <- decodeStorePayloadFull padded
+            let flipLast = BS.init padded <> BS.singleton 1
+                lenPlus = BS.take 4 padded <> BS.singleton (BS.index padded 4 + 1) <> BS.drop 5 padded
+                cut = BS.take (BS.length padded - 1) padded
+                extra = padded <> BS.replicate storePadBlock 0
+            bad <- mapM decodeStorePayloadFull [flipLast, lenPlus, cut, extra]
+            a <- assertEq "padded payload: version 6, one 4 KiB step, same content"
+                (6, storePadBlock, True) (BS.head padded, BS.length padded, fmap strip got == fmap strip want)
+            b <- assertEq "non-zero pad, wrong length, short or long padding refused"
+                [True, True, True, True] (map (maybe True (const False)) bad)
+            c <- assertEq "a payload too large for the file is not padded" Nothing
+                (padStorePayload (BS.cons 5 (BS.replicate storeMaxSize 0)))
+            pure (a && b && c)
+  where
+    strip (_, cs, d, m) = (length cs, d, m)
+
+-- | The file's length does not follow a setting or its value (F7 in part).
+testPaddedFile :: FilePath -> IdentityKey -> IO Bool
+testPaddedFile path identity = do
+    pw <- fromByteString (strToBS "padded store passphrase")
+    eStore <- createIdentityStore path pw identity
+    case eStore of
+        Left e -> putStrLn ("  FAIL: padded store create: " ++ show e) >> pure False
+        Right store -> do
+            size0 <- BS.length <$> BS.readFile path
+            _ <- identityStoreSetSetting store "reach" (Just (BS.singleton 2))
+            _ <- identityStoreSetSetting store "relays" (Just (C8.pack (replicate 300 'r')))
+            size1 <- BS.length <$> BS.readFile path
+            pw2 <- fromByteString (strToBS "padded store passphrase")
+            eAgain <- unlockIdentityStore path pw2
+            kept <- either (const (pure Nothing)) (`identityStoreSetting` "reach") eAgain
+            assertEq "file length unchanged by settings; the setting kept"
+                (size0, Just (BS.singleton 2)) (size1, kept)
 
 -- | Settings in the store (S1): none in a new store; set, kept across an
 -- unlock, removed; never on disk in plaintext; an invalid key refused

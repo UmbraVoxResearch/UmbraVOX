@@ -9,6 +9,7 @@ import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
 import Control.Exception (SomeException, finally, try)
 import qualified Data.ByteString as BS
 import Data.Maybe (isJust, isNothing)
+import GHC.Clock (getMonotonicTime)
 import System.Timeout (timeout)
 
 import Test.Util (assertEq)
@@ -340,33 +341,46 @@ testPinnedHandshakeThroughRelay = withRelay 19439 RelayPublic defaultRelayLimits
 -- the joiner must still see CONNECTED before any data.  Twenty rounds.
 testFastJoin :: IO Bool
 testFastJoin = withRelay 19440 RelayPublic defaultRelayLimits $ \rs entry -> do
-    oks <- mapM (const (round' rs entry)) [1 .. 20 :: Int]
-    assertEq "20 immediate joins, each acknowledged in order" 20 (length (filter id oks))
+    results <- mapM (const (round' rs entry)) [1 .. 20 :: Int]
+    mapM_ (\(i, r) -> putStrLn ("  fast join round " ++ show i ++ ": " ++ r))
+        [ (i, r) | (i, r) <- zip [1 :: Int ..] results, r /= "ok" ]
+    assertEq "20 immediate joins, each acknowledged in order" 20 (length (filter (== "ok") results))
   where
     round' rs entry = do
         keys <- freshKeys
         reserved <- newEmptyMVar
         _ <- forkIO $ do
+            t0 <- getMonotonicTime
             r <- relayReserve entry keys rid1
+            t1 <- getMonotonicTime
+            counts <- relayCounts rs
             case r of
-                Left _ -> putMVar reserved False
+                Left e -> putMVar reserved ("reserve: " ++ show e ++ " after "
+                    ++ show (round ((t1 - t0) * 1000) :: Int) ++ " ms; relay (parked, circuits) "
+                    ++ show counts)
                 Right rv -> do
-                    putMVar reserved True
+                    putMVar reserved "ok"
                     m <- awaitCircuit rv
                     case m of
                         Just t -> anySend t "hello" >> threadDelay 200000 >> anyClose t
                         Nothing -> pure ()
-        parked <- waitParked rs (200 :: Int)
+        -- The join follows the reservation at once (5 ms polls); the wait
+        -- itself is bounded like every other step (it was 1 s).  A rare
+        -- failure of this test is an open finding (TODO, 2026-12-18): the
+        -- parked side's reserve gets RelayProtocolError.
+        parked <- waitParked rs (stepUs `div` 5000)
         j <- if parked then relayJoin entry rid1 else pure (Left RelayProtocolError)
         got <- case j of
             Right t -> do
                 b <- recvAll t 5
                 anyClose t
-                pure (b == "hello")
-            Left _ -> pure False
+                pure (if b == "hello" then "ok" else "received " ++ show b)
+            Left e -> pure ((if parked then "join: " else "never parked: ") ++ show e)
         r <- timeout stepUs (takeMVar reserved)
         waitGone rs (200 :: Int)
-        pure (got && r == Just True)
+        pure (case (got, r) of
+            ("ok", Just "ok") -> "ok"
+            _ -> "joiner " ++ got ++ "; parked side " ++ maybe "no answer in time" id r)
     waitParked _ 0 = pure False
     waitParked rs n = do
         (p, _) <- relayCounts rs
