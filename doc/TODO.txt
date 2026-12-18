@@ -359,7 +359,15 @@ Before the MVP (R3):
                the slot's contact; relay join and contact dial knock.  Tests: knock
                (15, against the pure-Haskell references), tui-handshake-edge (v3,
                man in the middle on both legs), fuzz-connection (v3)
-           [ ] F consequence: a typed address (Connect to address, group peers) has no
+           [ ] Contact cards, Daylight and Glare (owner 2026-12-18; design
+           doc/recovery/CONTACT-CARD.md, replaces W2-W5 of AT-06): (1) W1 store payload
+           version 7, blocked list and card token; (2) card format, show, new, import;
+           (3) card knock and per-stop knock policy; (4) Glare stop, Daylight and Glare
+           in every build, MVP gate, Glare y/N warning, panel and status text;
+           (5) W5 requests (16 pending, 8 held, 10 min; accept/block/ignore);
+           (6) W3 TOFU on typed addresses, W8 key change and Verify for unverified;
+           (7) W6 marking, W7 restrictions; (8) W9 tests, threat model A53-A57, docs
+       [ ] F consequence: a typed address (Connect to address, group peers) has no
                knock key and reaches only a peer in Daylight; contacts are reached by
                fingerprint.  Group peers by address follow with groups (post-MVP)
            [ ] finding 2026-12-18: live-relay "20 immediate joins, each acknowledged in

@@ -356,6 +356,30 @@ owner, 2026-12-18: "A, build now. R1-R8 and A1-A8".
 - Built 2026-12-18 (HANDSHAKE-V3.md section 8). A-2, A-3, A-4 and A-8 are
   threat model rows A48 to A51.
 
+## Contact cards, Daylight and Glare (DECIDED 2026-12-18)
+
+Conflict found 2026-12-18: AT-06 (2026-12-17: TOFU on a typed `host:port`,
+requests from unknown peers, `fingerprint@host:port`) cannot work with the
+knock of list F (a first message without a contact's knock gets zero bytes
+unless the stop is Daylight; a stranger has no knock key and a fingerprint
+is a hash). Options put to the owner: A, Twilight answers without a knock;
+B, a contact card whose holder can knock; C, defer requests and TOFU.
+
+Owner, 2026-12-18:
+- "B. Also put Daylight into all builds not just development."
+- Daylight in the strict build: "Daylight uses requests. Add another one
+  that accepts strangers." Name chosen from suggestions (Zenith, Noon,
+  Glare, Floodlight, Limelight): "Glare. Panel text carries the warning.
+  also requires a separate y/N prompt after selecting with a warning."
+- Glare is offered in "Every build"; SECURE-MVP is amended for it.
+
+So: Twilight = contacts plus requests from holders of the user's current
+contact card; Daylight = contacts plus requests from anyone (no knock
+needed), every build; Glare = anyone, accepted at once, every build, only
+after a y/N warning. Design and the choices made within it (card format,
+card knock key, request limits, Glare not restored silently at start):
+`CONTACT-CARD.md`. Threat model rows A53-A57.
+
 ## Configuration amendment (DECIDED 2026-12-18)
 
 Owner, 2026-12-18: "there should be no environment value only config and

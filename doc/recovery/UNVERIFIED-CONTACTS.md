@@ -1,5 +1,11 @@
 # Unverified contacts, requests and typed addresses (AT-06)
 
+Superseded in part, 2026-12-18: the version 3 handshake's knock means a
+stranger cannot reach a knock-protected user, so W2-W5 below are replaced by
+`CONTACT-CARD.md` (contact cards, requests in Twilight and Daylight, the
+Glare stop); W1 and W6-W9 continue there, adjusted. The rest of this file is
+the design history.
+
 Status: design, 2026-12-17. Owner decision: `OWNER-DECISIONS.md`
 "Unverified contacts and typed addresses, AT-06" (the whole design in the
 MVP). Not implemented yet; work items W1–W9 below, also in TODO M45.3.

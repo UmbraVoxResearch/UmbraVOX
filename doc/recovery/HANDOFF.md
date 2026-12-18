@@ -448,9 +448,15 @@ In progress:
    plus 10 live-relay runs passed. On that final tree: full ./uv test
    passed (all 13 shards, 0 FAIL lines, 0 warnings) and secure-mvp-strict
    passed (711 PASS, 0 FAIL); go test ./pkg/testnet passed in the VM.
-   Not run: ./uv verify (no F* change), the testnet scenarios. Next, in order: the live-relay finding (read
+   Not run: ./uv verify (no F* change), the testnet scenarios.
+   Owner 2026-12-18 (after the push of 36deb106): AT-06 conflicts with the
+   knock; decided B, contact cards; Daylight (requests) and a new stop Glare
+   (strangers accepted, y/N warning) in every build; SECURE-MVP amended.
+   Design doc/recovery/CONTACT-CARD.md, TODO "Contact cards, Daylight and
+   Glare" (eight steps). Next, in order: those eight steps (they replace
+   the W1-W9 item below); the live-relay finding (read
    the client reason when it recurs, fix); a full ./uv test and secure-mvp-strict on the
-   S2 tree; (5) W1–W9 requests; (6) remove the chat-peer PEX, node
+   S2 tree; (5) the contact-card steps (were W1–W9); (6) remove the chat-peer PEX, node
    exchange, relay announcement; (7) Dandelion++ with N2/N3; (8) L1 LAN
    switch; (10) release on the strict profile, retire the chaste-only
    build.

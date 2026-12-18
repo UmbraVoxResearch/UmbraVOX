@@ -1,0 +1,121 @@
+# Contact cards, requests and the stops (AT-06 rebuilt on the knock)
+
+Status: design, 2026-12-18. Owner decisions: `OWNER-DECISIONS.md` "Contact
+cards, Daylight and Glare (DECIDED 2026-12-18)". Replaces the work items
+W2-W5 of `UNVERIFIED-CONTACTS.md` where they assumed a responder that
+answers strangers; W1 and W6-W9 stand, adjusted below.
+
+## 1. Why
+
+The version 3 handshake (list F, `HANDSHAKE-V3.md`) closes a first message
+without a contact's knock before a byte is sent, unless the stop is
+Daylight. AT-06 (2026-12-17) wanted strangers to reach a user: TOFU on a
+typed `host:port`, contact requests, `fingerprint@host:port`. A stranger has
+no knock key, and a fingerprint is a hash, so none of these could reach a
+knock-protected user. Owner, 2026-12-18: option B (a contact card) for the
+stranger who was given one; Daylight in every build with requests; a new
+stop, Glare, in every build, that accepts strangers automatically.
+
+## 2. The stops (strictest first)
+
+| Stop | Who can reach me | Unknown peer | Builds |
+|---|---|---|---|
+| Umbra | reserved (deferred) | | none |
+| Penumbra | contacts, through relays only | refused | all |
+| Dusk (default) | contacts | refused (no reply without a contact's knock) | all |
+| Twilight | contacts, plus holders of my current card | a card holder arrives as a **request** | all |
+| Daylight | contacts, plus anyone | anyone arrives as a **request**; no knock needed | all (was development only) |
+| Glare | anyone | **accepted at once**, marked UNVERIFIED | all; selecting it asks y/N with a warning |
+
+What a scanner learns: in Penumbra, Dusk and Twilight nothing (zero bytes);
+in Daylight and Glare the user's identity keys (the bundle), by choice.
+
+## 3. The contact card
+
+A card is a signed, shareable object: `umbravox://card#<base64url>`.
+
+```
+0x01                        version
+Ed25519 public key (32)
+X25519 public key (32)
+token (16)                  random; a new card revokes the old one
+name length (1) || name     UTF-8, at most 64 bytes
+endpoint count (1)          at most 4; each: length (1) || "host:port"
+signature (64)              Ed25519 over "UmbraVOX-card-v1" || all of the above
+```
+
+At most 512 bytes. The importer checks the signature and the lengths and
+computes the fingerprint from the two keys. The user has one current card;
+"New contact card" makes a new token, and a card with an older token no
+longer knocks (revocation).
+
+**Card knock.** `cardKey = HKDF-SHA256(ikm = token, salt = X_R, info =
+"UmbraVOX-card-knock-v1")`, 32 bytes. The knock is the existing `knockMac`
+under `cardKey`, with the initiator's identity key left empty (the
+responder does not know it yet; the card is a bearer token). The responder
+holds the current card as one more knock entry while its stop is Twilight
+or Daylight, so the scan stays constant-work (R5) and a card knock is
+replay-checked and time-checked like any other (R2, R3).
+
+**What a card gives.** A request, nothing more: the holder's identity comes
+in message 3 (with the P2 certificate), and the user decides. A card does
+not carry a presence capability or relays: requests go direct only.
+
+## 4. Requests (W5, rebuilt)
+
+- In Twilight (card knock) and Daylight (any first message), an unknown
+  identity completes the handshake under the per-address and connection
+  limits and becomes a request. A blocked key is refused at once (after
+  message 3, before the PQXDH work: it is known from the P2 certificate).
+- At most 16 requests pending; at most 8 messages held per request, not
+  shown; a request lasts while its session is open, at most 10 minutes.
+- Accept: the peer becomes an unverified contact; held messages are shown.
+  Block: the session closes and the key joins the blocked list. Ignore: the
+  session closes.
+
+## 5. Glare
+
+An unknown peer's session is accepted at once, marked UNVERIFIED on the
+session border; it is not added to the contacts (the user may add it as an
+unverified contact, or block it). Selecting Glare asks a separate y/N
+question with a warning ("anyone who connects gets a chat session with you,
+unasked; your identity is shown to anyone who connects"); anything but y or
+yes keeps the old stop. The panel text carries the warning too. Glare is not
+restored silently at start: a stored Glare starts as Daylight with a notice
+(choice made in the build, revisable).
+
+## 6. Outbound
+
+| Connect to | Knock | Result |
+|---|---|---|
+| a contact (fingerprint, or a typed address that is its endpoint) | pair key | session, pinned |
+| a card (imported, or pasted into the connect prompt) | card key | the peer sees a request; we store it as an unverified contact pinned to the card's keys |
+| a typed `host:port` that is no contact's endpoint | random | reaches only Daylight (request) or Glare (session) peers; TOFU (W3): the answering identity is stored as an unverified contact with that address; another key there later is refused with a key-change warning |
+
+## 7. Work items
+
+1. **W1 store:** payload version 7: the blocked list (fingerprint and X25519
+   key, at most 256) and the card token; versions 1-6 still open.
+2. **Card:** format, signing, parsing; "Show contact card", "New contact
+   card"; import in Add contact and the connect prompt.
+3. **Knock:** card knock key and entry; policy per stop (Twilight: contacts
+   and card; Daylight, Glare: no knock required).
+4. **Stops:** Glare added; Daylight and Glare offered in every build; the
+   MVP gate allows them; Glare's y/N confirmation; panel and status text.
+5. **W5 requests:** pending table, limits, held messages, accept/block/ignore.
+6. **W3 TOFU** on typed addresses; **W8** key-change refusal and "Verify" on
+   unverified contacts.
+7. **W6 marking** (UNVERIFIED, `[?]`, Requests line, request dialog);
+   **W7 restrictions** (relay parking and presence verified-only; files
+   refused for unverified contacts unless turned on per contact).
+8. **W9 tests**, threat model A53-A57, docs.
+
+## 8. Threats (threat model rows A53-A57)
+
+| Row | Threat | Treatment |
+|---|---|---|
+| A53 | A card is forwarded or leaked: anyone with it can send requests | Requests only, never a session; a new card revokes the old; blocking by key |
+| A54 | Daylight and Glare reveal the user's identity to anyone who connects (scanners) | The user's explicit choice; panel and status text say so |
+| A55 | Request flooding (many identities, many connections) | 16 pending, 8 held messages each, 10 minutes, the per-address and connection limits; the separate pool for unknown peers (T1/P3 rest) |
+| A56 | Glare: any stranger gets a session unasked | Every build, but only by explicit choice with a y/N warning; marked UNVERIFIED; text only (W7); not restored silently at start |
+| A57 | First contact by card or TOFU is not authenticated by anything but the card or the network path | The contact stays UNVERIFIED until the fingerprint is compared out of band (W8); a later key change is refused |
