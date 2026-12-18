@@ -24,11 +24,13 @@ fullgates() { integrate; [ "$(ahead)" = 0 ] && return 0
     clean && stop "full gates failing and the fix changed nothing: $(cat $G/gates-result.txt)"
     review; commit; done
   stop "full gates still failing after 3 fix attempts: $(cat $G/gates-result.txt)"; }
-waitfor "$PWD"; rm -f $G/vm-wait-for; clean || adopt_report
+waitfor "$PWD"; rm -f $G/vm-wait-for
 for i in $(seq 1 "${1:-40}"); do
   blocked
-  if clean; then big impl impl-brief.md; blocked
-    clean && { log "impl made no change; full gates on what is left, then stop"; fullgates; exit 1; }; fi
+  # a dirty tree without a report is an unfinished package: the implement run continues it
+  if clean || [ ! -e $G/pkg-report.md ]; then big impl impl-brief.md; blocked
+    clean && { log "impl made no change; full gates on what is left, then stop"; fullgates; exit 1; }
+    [ -e $G/pkg-report.md ] || stop "impl ended without pkg-report.md; the unfinished change stays in the tree"; fi
   review; commit
   [ "$(ahead)" -ge "$BATCH" ] && fullgates
 done

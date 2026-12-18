@@ -4,6 +4,10 @@ Read and obey build/test-tmp/goose/RULES.md, except: do NOT run full `./uv build
 batch of commits; another step commits). Save tokens: read only the files you need; wait for a VM
 command with ONE blocking call, e.g.
 `timeout 1500 bash -c 'until grep -q "rc=" build/test-tmp/goose/x.log; do sleep 30; done'`, not repeated polls.
+0. If the working tree already holds uncommitted changes, they are an unfinished run of the current
+   package (a run that ended early, e.g. on a provider error): read `git status` and `git diff`, continue
+   and finish it; do not start over. ONE package per run: when it is complete, write the report and
+   stop; never start the next package in the same run.
 1. Package: the first item of doc/recovery/HANDOFF.md section 3 "Immediately next" that is not lane B's
    (use a brief in scripts/agent-pipeline/packages/ if one exists for it, e.g. WF-09-lock.md). If none
    is left, the next agent-doable open item of doc/recovery/FINISH-PRODUCTION-MVP.md sections 10-12.

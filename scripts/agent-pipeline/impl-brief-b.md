@@ -2,6 +2,10 @@
 Read and obey build/test-tmp/goose/RULES.md (it ends with the "Lane B" section, which overrides).
 Do NOT run full `./uv build`, `./uv test`, `./uv test secure-mvp-strict` or `./uv check` except where
 a package below requires a build, and do NOT commit. Wait for a VM command with ONE blocking call.
+0. If the working tree already holds uncommitted changes, they are an unfinished run of the current
+   package (a run that ended early, e.g. on a provider error): read `git status` and `git diff`, continue
+   and finish it; do not start over. ONE package per run: when it is complete, write the report and
+   stop; never start the next package in the same run.
 1. Package: the first of this list whose id is not in build/test-tmp/goose/lane-b-done.txt:
    B1. UVS-BUILD-01 (doc/recovery/FINISH-PRODUCTION-MVP.md, HANDOFF section 3 "Immediately next" (c)):
        a reproducibility check of dist/ (two builds of the same tree, equal digests, the check itself

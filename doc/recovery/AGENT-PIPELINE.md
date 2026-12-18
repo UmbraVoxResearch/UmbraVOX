@@ -71,7 +71,12 @@ bash scripts/agent-pipeline/driver-b.sh 20 >> build/test-tmp/goose/driver-b.log 
   (lane B); goose transcripts `log-<step>-<time>.txt`; full-gate logs `gate-*.log`, result
   `gates-result.txt`, failure excerpts `gates-fail.txt`.
 - Stop conditions: `BLOCKED.md` in the lane's `build/test-tmp/goose/`, an `impl` run that changes
-  nothing, a commit or push that does not complete, the run limit; lane B also stops on `DONE.md`.
+  nothing or ends without `pkg-report.md`, a commit or push that does not complete, the run limit;
+  lane B also stops on `DONE.md`.
+- Provider errors (z.ai stream/network errors, rate limits, 5xx) end a goose run; the driver starts it
+  again (4 tries, 2 min apart). A dirty tree without `pkg-report.md` is an unfinished package: the next
+  `impl` run continues it and never commits it half done (2026-12-18: the S08 run died on a z.ai
+  stream decode error and left `Config.hs`/`Startup.hs` half changed). One package per run.
 - To unblock: read `BLOCKED.md` and the last `log-*.txt`, correct the brief or the tree, delete
   `BLOCKED.md`, start the driver again. A dirty tree at start is reviewed and committed first.
 - Stop a lane: kill its driver, then its `goose run` process, then `scripts/dev/stopvm.sh` for a VM
@@ -83,6 +88,16 @@ bash scripts/agent-pipeline/driver-b.sh 20 >> build/test-tmp/goose/driver-b.log 
 
 ## Lead agent checklist
 
+The owner requires the lead to watch the lanes until the work completes (2026-12-18), without
+wasting tokens or leaving shells behind:
+
+- Always keep `bash scripts/agent-pipeline/watch.sh A B` running in the background beside the drivers.
+  It exits with a reason when a lane needs attention (driver gone, `BLOCKED.md`, nothing written for
+  90 min, a stopped pipeline process); act on it and start it again. Never poll in between.
+- Shells: exactly one background shell per driver plus the watchdog. After stopping anything, check
+  that no stopped (`T`) or wrapper shell of it is left: a stopped wrapper holding a goose command line
+  kept the lanes waiting for 1 h 45 min on 2026-12-18. Never `pkill -f` a pattern your own command
+  line contains.
 - On a driver exit: `tail build/test-tmp/goose/driver*.log`, `BLOCKED.md`, `git log --oneline -5`.
 - Spot-check a pushed batch: the reports and `gate-*.log` against the commit messages.
 - Keep this file, the briefs and `RULES.md` in step; change them in a commit like any other source.

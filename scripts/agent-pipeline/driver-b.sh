@@ -18,9 +18,13 @@ for i in $(seq 1 "${1:-20}"); do
     git "${ident[@]}" rebase -q main || { git rebase --abort; echo "lane-b does not rebase onto main" > $G/BLOCKED.md; exit 1; }
     { cat $P/RULES.md $P/RULES-lane-b.md; } \
       | sed 's/UMBRAVOX_VM_MEM_MB=11264 UMBRAVOX_VM_CORES=3/UMBRAVOX_VM_MEM_MB=8192 UMBRAVOX_VM_CORES=2/g' > $G/RULES.md
-    . $P/lib.sh
+  fi
+  . $P/lib.sh
+  # a dirty tree without a report is an unfinished package: the implement run continues it
+  if clean || [ ! -e "$G/pkg-report.md" ]; then
     big impl impl-brief-b.md; blocked; [ -e "$G/DONE.md" ] && clean && { log "lane B list done"; exit 0; }
     clean && stop "impl made no change"
-  else . $P/lib.sh; adopt_report; fi
+    [ -e "$G/pkg-report.md" ] || stop "impl ended without pkg-report.md; the unfinished change stays in the tree"
+  fi
   review; commit
 done
