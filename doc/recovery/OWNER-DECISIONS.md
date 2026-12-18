@@ -359,7 +359,8 @@ owner, 2026-12-18: "A, build now. R1-R8 and A1-A8".
 Owner, 2026-12-18: "there should be no environment value only config and
 command switches." S2 is amended: configuration comes from configuration
 files and command-line switches, never from environment variables, in
-every build. The order of the S2 work is asked separately.
+every build. Order (owner, 2026-12-18): S2 is built right after list F
+(the version 3 handshake), before the W1-W9 requests.
 
 ## Handshake identity binding (DECIDED 2026-12-17)
 

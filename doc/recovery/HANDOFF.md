@@ -399,13 +399,32 @@ In progress:
    lines). live-relay FAILED twice in about 57 runs (one test, "20
    immediate joins"): open finding in TODO list E (the relay closes a
    reservation after the handshake; cause not found; next step there).
+   List F in progress (2026-12-18): src/UmbraVox/Protocol/Knock.hs is a
+   DRAFT committed unbuilt: not in UmbraVox.cabal, never compiled, no
+   test. It holds the first message (KnockMsg, 69 bytes), pairKnockKey
+   (R4/R6, capability salt A-4), knockMac (R1), the minute window with
+   the process start (R2/A-2), the replay cache (R3) and scanKnock (R5).
+   Next steps for F, in order: add it to the cabal file and build; P7
+   labels in X3DH signPreKey / PQXDH verify and the PQ signature (bundle
+   version 3; tests that sign by hand need the labelled messages); the
+   v3 messages in Protocol/Handshake.hs (handshakeResponderWith a
+   KnockPolicy, handshakeResponderOpen for tests, handshakeInitiatorTo a
+   KnockTarget from a StoredContact); App-level knock entries cached per
+   contact (cfg, pruned to the live contact list, R7); Listener (required
+   unless Daylight; close the transport when the handshake throws),
+   RuntimeRelay accept (that contact only) and join, RuntimeNetwork
+   contact dial; a new `knock` suite (R8, against the pure-Haskell
+   HKDF/HMAC/Curve25519 references) in exactly one shard; HandshakeEdge
+   raw-protocol tests rewritten for v3; threat model rows for A-2, A-3,
+   A-4, A-8.
    H1 completed 2026-12-18 (in-flight direct dials abort on Penumbra and
    Go offline; reach-mode passed 3 runs). Owner 2026-12-18: knock key
    option A with R1-R8 and A-1 to A-8, built now (design
    doc/recovery/HANDSHAKE-V3.md); S2 amended: config files and command
    switches, never environment variables. Next, in order: list F
    (handshake version 3: Protocol/Knock.hs, P7 labels, bundle v3, the
-   v3 messages, callers, knock suite); the live-relay finding; (4) P2 certificate and P7 labels with
+   v3 messages, callers, knock suite); then S2 (owner 2026-12-18: right
+   after list F); the live-relay finding; (4) P2 certificate and P7 labels with
    the identity-hiding handshake (F); (5) W1–W9 requests; (6) remove the
    chat-peer PEX, node exchange, relay announcement; (7) Dandelion++ with
    N2/N3; (8) L1 LAN switch; (9) S2 config files; (10) release on the strict

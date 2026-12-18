@@ -1,0 +1,188 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- | The knock of the version 3 chat handshake (owner decision 2026-12-18,
+-- option A with R1-R8 and A-1 to A-8; doc/recovery/HANDSHAKE-V3.md).
+--
+-- A knock proves, in the initiator's first message, that the sender is a
+-- contact of the responder, under a key only the two of them can compute:
+-- the pair key from their X25519 identity keys, with the invitation
+-- capability as the HKDF salt where the pair has one (A-4).  Unless the
+-- stop is Daylight, a responder that finds no knock closes the connection
+-- without sending a byte.
+module UmbraVox.Protocol.Knock
+    ( -- * First message
+      KnockMsg(..)
+    , knockMsgVersion
+    , knockMsgLen
+    , encodeKnockMsg
+    , parseKnockMsg
+      -- * Keys and the knock
+    , pairKnockKey
+    , knockMac
+      -- * Time window (R2)
+    , currentMinute
+    , knockWindowMinutes
+    , minuteAcceptable
+      -- * Replay cache (R3)
+    , ReplayCache
+    , newReplayCache
+    , replayCacheMax
+    , replayFresh
+      -- * Responder scan (R5)
+    , KnockEntry(..)
+    , scanKnock
+    ) where
+
+import Data.Bits (shiftL, shiftR, (.&.))
+import Data.ByteString (ByteString)
+import qualified Data.ByteString as BS
+import qualified Data.ByteString.Char8 as C8
+import Data.IORef (IORef, atomicModifyIORef', newIORef)
+import qualified Data.Map.Strict as Map
+import Data.Time.Clock.POSIX (getPOSIXTime)
+import Data.Word (Word8, Word32)
+
+import UmbraVox.Crypto.ConstantTime (constantEq)
+import qualified UmbraVox.Crypto.Generated.FFI.HKDF as HKDFFFI
+import qualified UmbraVox.Crypto.Generated.FFI.HMAC as HMACFFI
+import qualified UmbraVox.Crypto.Generated.FFI.X25519 as X25519FFI
+
+------------------------------------------------------------------------
+-- First message
+------------------------------------------------------------------------
+
+-- | The initiator's first message: @0x03 || minute(4) || e_I(32) || knock(32)@.
+data KnockMsg = KnockMsg
+    { kmMinute    :: !Word32      -- ^ floor(unix time / 60) at the initiator
+    , kmEphemeral :: !ByteString  -- ^ the initiator's ephemeral X25519 key
+    , kmKnock     :: !ByteString  -- ^ the knock, or 32 random bytes
+    } deriving stock (Eq, Show)
+
+knockMsgVersion :: Word8
+knockMsgVersion = 0x03
+
+knockMsgLen :: Int
+knockMsgLen = 1 + 4 + 32 + 32
+
+encodeKnockMsg :: KnockMsg -> ByteString
+encodeKnockMsg m = BS.concat [BS.singleton knockMsgVersion, be32 (kmMinute m), kmEphemeral m, kmKnock m]
+
+-- | Strict: exactly 'knockMsgLen' bytes of version 3.
+parseKnockMsg :: ByteString -> Maybe KnockMsg
+parseKnockMsg bs
+    | BS.length bs /= knockMsgLen = Nothing
+    | BS.head bs /= knockMsgVersion = Nothing
+    | otherwise = Just KnockMsg
+        { kmMinute = getBe32 (BS.take 4 (BS.drop 1 bs))
+        , kmEphemeral = BS.take 32 (BS.drop 5 bs)
+        , kmKnock = BS.drop 37 bs
+        }
+
+------------------------------------------------------------------------
+-- Keys and the knock
+------------------------------------------------------------------------
+
+-- | The pair key with one contact:
+-- @HKDF-SHA256(salt, X25519(x_self, X_c), label || min(X) || max(X), 32)@.
+-- The DH output is used only here (R4, A-5).  'Nothing' when the DH is
+-- all-zero (a low-order contact key, R6) or an input is malformed.
+pairKnockKey
+    :: ByteString   -- ^ our X25519 identity secret
+    -> ByteString   -- ^ our X25519 identity public key
+    -> ByteString   -- ^ the contact's X25519 identity public key
+    -> ByteString   -- ^ salt: empty, or a 32-byte invitation capability
+    -> IO (Maybe ByteString)
+pairKnockKey xSecret xSelf xContact salt
+    | BS.length xSelf /= 32 || BS.length xContact /= 32 = pure Nothing
+    | not (BS.null salt || BS.length salt == 32) = pure Nothing
+    | otherwise = do
+        mDh <- X25519FFI.x25519 xSecret xContact
+        case mDh of
+            Nothing -> pure Nothing
+            Just dh -> Just <$> HKDFFFI.hkdfSHA256 salt dh
+                (C8.pack "UmbraVOX-knock-key-v1" <> min xSelf xContact <> max xSelf xContact) 32
+
+-- | The knock: @HMAC-SHA256(K, label || X_I || X_R || minute || e_I)@.
+-- The initiator's key first makes it directional (R1, A-1).
+knockMac :: ByteString -> ByteString -> ByteString -> Word32 -> ByteString -> IO ByteString
+knockMac k xInitiator xResponder minute ephemeral =
+    HMACFFI.hmacSHA256 k (BS.concat
+        [C8.pack "UmbraVOX-knock-v1", xInitiator, xResponder, be32 minute, ephemeral])
+
+------------------------------------------------------------------------
+-- Time window (R2, A-2)
+------------------------------------------------------------------------
+
+currentMinute :: IO Word32
+currentMinute = (\t -> fromIntegral (floor t `div` (60 :: Integer))) <$> getPOSIXTime
+
+-- | Minutes a knock may be off the responder's clock either way.
+knockWindowMinutes :: Word32
+knockWindowMinutes = 10
+
+-- | A knock's minute is accepted when it is within the window of now and
+-- not before the responder's process started: a knock captured before a
+-- restart is never accepted after it (A-2).
+minuteAcceptable :: Word32 -> Word32 -> Word32 -> Bool
+minuteAcceptable start now m =
+    m >= start && (if m >= now then m - now else now - m) <= knockWindowMinutes
+
+------------------------------------------------------------------------
+-- Replay cache (R3)
+------------------------------------------------------------------------
+
+-- | Ephemeral keys of accepted knocks with their minute.
+newtype ReplayCache = ReplayCache (IORef (Map.Map ByteString Word32))
+
+newReplayCache :: IO ReplayCache
+newReplayCache = ReplayCache <$> newIORef Map.empty
+
+-- | At most this many accepted knocks are remembered; a full cache refuses.
+replayCacheMax :: Int
+replayCacheMax = 4096
+
+-- | 'True' when @e_I@ was not seen in the window: it is remembered from now
+-- on.  'False' when it was seen, or when the cache is full after dropping
+-- what has left the window (fail closed).
+replayFresh :: ReplayCache -> Word32 -> Word32 -> ByteString -> IO Bool
+replayFresh (ReplayCache ref) now minute ephemeral = atomicModifyIORef' ref $ \m ->
+    let live = Map.filter (\t -> t + knockWindowMinutes >= now) m
+    in if Map.member ephemeral live || Map.size live >= replayCacheMax
+        then (live, False)
+        else (Map.insert ephemeral minute live, True)
+
+------------------------------------------------------------------------
+-- Responder scan (R5, A-6)
+------------------------------------------------------------------------
+
+-- | A contact as the responder knows it: its identity keys and its knock
+-- keys (one or two: empty salt, and the capability we issued to it).
+data KnockEntry = KnockEntry
+    { keX25519  :: !ByteString
+    , keEd25519 :: !ByteString
+    , keKeys    :: ![ByteString]
+    }
+
+-- | The contact whose knock this is, if any.  Every key of every entry is
+-- computed and compared ('constantEq'), with no early exit: constant work
+-- in the number of contacts (not proved constant time).
+scanKnock :: [KnockEntry] -> ByteString -> KnockMsg -> IO (Maybe KnockEntry)
+scanKnock entries xSelf m = do
+    hits <- mapM (\e -> do
+        oks <- mapM (\k -> do
+            expected <- knockMac k (keX25519 e) xSelf (kmMinute m) (kmEphemeral m)
+            pure (constantEq expected (kmKnock m))) (keKeys e)
+        pure (or oks)) entries
+    pure (case [ e | (e, True) <- zip entries hits ] of
+        (e : _) -> Just e
+        [] -> Nothing)
+
+------------------------------------------------------------------------
+-- Helpers
+------------------------------------------------------------------------
+
+be32 :: Word32 -> ByteString
+be32 w = BS.pack [ fromIntegral (w `shiftR` 24 .&. 0xff), fromIntegral (w `shiftR` 16 .&. 0xff)
+                 , fromIntegral (w `shiftR` 8 .&. 0xff), fromIntegral (w .&. 0xff) ]
+
+getBe32 :: ByteString -> Word32
+getBe32 b = foldl (\acc x -> (acc `shiftL` 8) + fromIntegral x) 0 (BS.unpack b)
