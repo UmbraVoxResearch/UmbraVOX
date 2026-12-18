@@ -289,9 +289,15 @@ Before the MVP (R3):
            one record per setting (closes the two-record mDNS/PEX finding for mDNS)
        [ ] slider review fixes, all in the MVP (OWNER-DECISIONS "Slider review findings",
            2026-12-18), in this order:
-           [ ] A security: H1 Penumbra at registration and dial + stop generation; M1 atomic
+           [x] A security: H1 Penumbra at registration and dial + stop generation; M1 atomic
                session removal; M3 store write lock, one write for reach/dht/lan; L1 mDNS
-               worker under bracket; L3 live contact check; L6 gate after start-up stop
+               worker under bracket; L3 live contact check; L6 gate after start-up stop.
+               Done 2026-12-18. H1 reads the stop again at each step (before a direct
+               dial, after it connects, where the session registers) instead of a
+               generation counter: Penumbra is the only stop that forbids a direct
+               path. Tests: reach-mode testLateDirectSessionRefused,
+               testStricterStopUsesLiveContacts; privacy-switches testConcurrentSaves,
+               testAllOrNothing
            [ ] B relays and listener: M5/F6 relays in the store, stored Penumbra without a
                relay, last relay kept; F2 Penumbra joins only configured relays; F3/F4/L2
                listener only with an inbound path, none in Penumbra, IN in the status bar;

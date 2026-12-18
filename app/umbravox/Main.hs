@@ -11,6 +11,7 @@ import System.Exit (ExitCode(..), exitWith)
 import System.IO (hSetBuffering, hSetEncoding, hFlush, hSetEcho, hPutStrLn, stdout, stdin, stderr, utf8, BufferMode(..))
 import System.Posix.Signals (installHandler, Handler(Catch))
 import Foreign.C.Types (CInt(..))
+import UmbraVox.App.MVPGate (validateMVPConfig)
 import UmbraVox.App.Switches (loadSwitches)
 import UmbraVox.App.RuntimeLog (logEvent, runtimeLoggingEnabled)
 import UmbraVox.Crypto.SecureBytes (SecureBytes, fromByteString)
@@ -286,6 +287,17 @@ runUi flags = do
     wantLAN <- readIORef (cfgWantLAN cfg)
     writeIORef (cfgDHTEnabled cfg) (wantDHT && stopNow /= Penumbra && buildSupportsDiscovery)
     writeIORef (cfgMDNSEnabled cfg) (wantLAN && stopNow /= Penumbra && buildSupportsDiscovery)
+    -- The strict MVP gate again, now that the stored stop and
+    -- UMBRAVOX_REACH are applied (security review 2026-12-17, L6): the gate
+    -- in initCoreRuntime ran before them.  Fail closed before any listener
+    -- or discovery start.
+    gateAgain <- validateMVPConfig cfg
+    case gateAgain of
+        Left violations -> do
+            hPutStrLn stderr "FATAL: configuration violates the strict MVP profile:"
+            mapM_ (\v -> hPutStrLn stderr ("  - " ++ v)) violations
+            exitWith (ExitFailure 2)
+        Right () -> pure ()
     activeListenPort <- readIORef (cfgListenPort cfg)
     putStrLn ""
     putStrLn $ "  Network: starting tcp listener on " ++ show activeListenPort ++ " before storage selection"

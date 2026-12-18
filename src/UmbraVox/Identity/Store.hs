@@ -86,6 +86,7 @@ module UmbraVox.Identity.Store
     , identityStoreSetting
     , identityStoreSettings
     , identityStoreSetSetting
+    , identityStoreSetSettings
       -- * Encoding helpers (exported for tests)
     , encodeStorePayload
     , encodeStorePayloadWith
@@ -101,6 +102,7 @@ import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as C8
 import Data.Char (isAsciiLower, isDigit)
+import Control.Concurrent.MVar (MVar, newMVar, withMVar)
 import Data.IORef (IORef, newIORef, readIORef, writeIORef)
 import qualified Data.Map.Strict as Map
 import Data.Word (Word8, Word16)
@@ -184,6 +186,10 @@ data IdentityStore = IdentityStore
       -- ^ X25519 static secret of the DHT node (payload version 3)
     , isSettings   :: !(IORef (Map.Map String ByteString))
       -- ^ Settings (payload version 5), bounded and validated
+    , isLock       :: !(MVar ())
+      -- ^ Held across every change and its write (and the restore when the
+      -- write fails), so two writers never lose each other's change
+      -- (security review 2026-12-17, M3).
     }
 
 -- | Display only; never prints secrets.
@@ -572,6 +578,7 @@ createIdentityStore path passphrase identity = do
             contactsRef <- newIORef []
             dhtRef <- newIORef Nothing
             settingsRef <- newIORef Map.empty
+            lock <- newMVar ()
             let store = IdentityStore
                     { isPath = path
                     , isPassphrase = passphrase
@@ -580,6 +587,7 @@ createIdentityStore path passphrase identity = do
                     , isSalt = salt
                     , isDHTSecret = dhtRef
                     , isSettings = settingsRef
+                    , isLock = lock
                     }
             res <- writeStore store
             pure (either Left (const (Right store)) res)
@@ -615,6 +623,7 @@ unlockIdentityStore path passphrase = do
                                             ref <- newIORef contacts
                                             dhtRef <- newIORef mDHT
                                             settingsRef <- newIORef settings
+                                            lock <- newMVar ()
                                             pure (Right IdentityStore
                                                 { isPath = path
                                                 , isPassphrase = passphrase
@@ -623,6 +632,7 @@ unlockIdentityStore path passphrase = do
                                                 , isSalt = salt
                                                 , isDHTSecret = dhtRef
                                                 , isSettings = settingsRef
+                                                , isLock = lock
                                                 })
 
 -- | Parse the outer envelope.  Strict on magic, version, size and lengths.
@@ -673,13 +683,7 @@ identityStoreSetDHTSecret :: IdentityStore -> ByteString -> IO (Either StoreErro
 identityStoreSetDHTSecret store secret
     | BS.length secret /= dhtSecretLen =
         pure (Left (StoreCorrupted "DHT node secret must be 32 bytes"))
-    | otherwise = do
-        old <- readIORef (isDHTSecret store)
-        writeIORef (isDHTSecret store) (Just secret)
-        r <- writeStore store
-        case r of
-            Left _ -> writeIORef (isDHTSecret store) old >> pure r
-            Right () -> pure r
+    | otherwise = changeAndWrite store (isDHTSecret store) (const (Right (Just secret)))
 
 ------------------------------------------------------------------------
 -- Settings (payload version 5)
@@ -697,16 +701,31 @@ identityStoreSettings store = readIORef (isSettings store)
 -- the key or value is invalid or the store would hold too many settings;
 -- the previous value is kept in memory and on disk if the write fails.
 identityStoreSetSetting :: IdentityStore -> String -> Maybe ByteString -> IO (Either StoreError ())
-identityStoreSetSetting store k mv = do
-    old <- readIORef (isSettings store)
-    let new = maybe (Map.delete k old) (\v -> Map.insert k v old) mv
-    if not (validSettingKey k) || not (settingsValid new)
-        then pure (Left (StoreCorrupted "invalid setting"))
-        else do
-            writeIORef (isSettings store) new
+identityStoreSetSetting store k mv = identityStoreSetSettings store [(k, mv)]
+
+-- | Several settings in one write: all are kept or none (M3: the stop and
+-- the switches are saved together).
+identityStoreSetSettings :: IdentityStore -> [(String, Maybe ByteString)] -> IO (Either StoreError ())
+identityStoreSetSettings store changes = changeAndWrite store (isSettings store) $ \old ->
+    let new = foldl (\m (k, mv) -> maybe (Map.delete k m) (\v -> Map.insert k v m) mv) old changes
+    in if all (validSettingKey . fst) changes && settingsValid new
+        then Right new
+        else Left (StoreCorrupted "invalid setting")
+
+-- | Under the store lock: change one part of the store, write it, and put
+-- the old value back if the write fails, so memory never differs from the
+-- disk and no other writer's change is lost (security review 2026-12-17,
+-- M3).
+changeAndWrite :: IdentityStore -> IORef a -> (a -> Either StoreError a) -> IO (Either StoreError ())
+changeAndWrite store ref f = withMVar (isLock store) $ \() -> do
+    old <- readIORef ref
+    case f old of
+        Left e -> pure (Left e)
+        Right new -> do
+            writeIORef ref new
             r <- writeStore store
             case r of
-                Left _ -> writeIORef (isSettings store) old >> pure r
+                Left _ -> writeIORef ref old >> pure r
                 Right () -> pure r
 
 ------------------------------------------------------------------------
@@ -719,58 +738,45 @@ identityStoreAddContact store contact = do
     v <- validateContact contact
     case v of
         Left e -> pure (Left e)
-        Right () -> do
-            contacts <- readIORef (isContacts store)
+        Right () -> changeAndWrite store (isContacts store) $ \contacts ->
             if any ((== scFingerprint contact) . scFingerprint) contacts
-                then pure (Left StoreDuplicateContact)
+                then Left StoreDuplicateContact
                 else if length contacts >= storeMaxContacts
-                    then pure (Left StoreTooLarge)
-                    else do
-                        writeIORef (isContacts store) (contact : contacts)
-                        writeStore store
+                    then Left StoreTooLarge
+                    else Right (contact : contacts)
 
 -- | Remove a contact by fingerprint.
 identityStoreRemoveContact :: IdentityStore -> Fingerprint -> IO (Either StoreError ())
-identityStoreRemoveContact store fp = do
-    contacts <- readIORef (isContacts store)
+identityStoreRemoveContact store fp = changeAndWrite store (isContacts store) $ \contacts ->
     let remaining = filter ((/= fp) . scFingerprint) contacts
-    if length remaining == length contacts
-        then pure (Left (StoreInvalidContact "contact not found"))
-        else do
-            writeIORef (isContacts store) remaining
-            writeStore store
+    in if length remaining == length contacts
+        then Left (StoreInvalidContact "contact not found")
+        else Right remaining
 
 -- | Replace the relays a contact waits at (T04 item 5B).  The caller has
 -- authenticated the source: the contact's own invitation or a message in a
 -- session pinned to it.
 identityStoreSetContactRelays :: IdentityStore -> Fingerprint -> [InvRelay] -> IO (Either StoreError ())
 identityStoreSetContactRelays store fp relays = do
-    contacts <- readIORef (isContacts store)
-    case lookupContact fp contacts of
+    contacts0 <- readIORef (isContacts store)
+    case lookupContact fp contacts0 of
         Nothing -> pure (Left (StoreInvalidContact "contact not found"))
         Just c -> do
-            let updated = c { scRelays = relays }
-            v <- validateContact updated
+            v <- validateContact c { scRelays = relays }
             case v of
                 Left e -> pure (Left e)
-                Right () -> do
-                    writeIORef (isContacts store) (map (\x -> if scFingerprint x == fp then updated else x) contacts)
-                    r <- writeStore store
-                    case r of
-                        Left _ -> writeIORef (isContacts store) contacts >> pure r
-                        Right () -> pure r
+                Right () -> changeAndWrite store (isContacts store) $ \contacts ->
+                    case lookupContact fp contacts of
+                        Nothing -> Left (StoreInvalidContact "contact not found")
+                        Just _ -> Right (map (\x -> if scFingerprint x == fp then x { scRelays = relays } else x)
+                                             contacts)
 
 -- | Mark a contact verified or unverified.
 identityStoreMarkVerified :: IdentityStore -> Fingerprint -> Bool -> IO (Either StoreError ())
-identityStoreMarkVerified store fp verified = do
-    contacts <- readIORef (isContacts store)
+identityStoreMarkVerified store fp verified = changeAndWrite store (isContacts store) $ \contacts ->
     case lookupContact fp contacts of
-        Nothing -> pure (Left (StoreInvalidContact "contact not found"))
-        Just c -> do
-            let updated = c { scVerified = verified }
-                remaining = filter ((/= fp) . scFingerprint) contacts
-            writeIORef (isContacts store) (updated : remaining)
-            writeStore store
+        Nothing -> Left (StoreInvalidContact "contact not found")
+        Just c -> Right (c { scVerified = verified } : filter ((/= fp) . scFingerprint) contacts)
 
 lookupContact :: Fingerprint -> [StoredContact] -> Maybe StoredContact
 lookupContact fp = foldr (\c acc -> if scFingerprint c == fp then Just c else acc) Nothing

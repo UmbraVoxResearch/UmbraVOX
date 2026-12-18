@@ -307,10 +307,18 @@ acceptLoopCore cs cbs ik port connCount ipCount listener = do
                                 let info = anyInfo at
                                     peerLabel = if null info then "peer:" ++ show port else info
                                 mFp <- sessionPeer cfg peerRef
-                                sid <- lcAddSession cbs cfg at session peerLabel mFp
-                                tryPEXExchange cfg at
-                                lcOnNewSession cbs
-                                lcOnStatus cbs ("Session #" ++ show sid)
+                                -- Registration refuses a direct session in
+                                -- Penumbra (security review H1); the refusal
+                                -- is shown, never thrown out of this thread.
+                                rAdd <- try (lcAddSession cbs cfg at session peerLabel mFp)
+                                case rAdd of
+                                    Left (e :: SomeException) -> do
+                                        anyClose at `catch` \(_ :: SomeException) -> pure ()
+                                        lcOnStatus cbs ("Inbound session refused: " ++ displayException e)
+                                    Right sid -> do
+                                        tryPEXExchange cfg at
+                                        lcOnNewSession cbs
+                                        lcOnStatus cbs ("Session #" ++ show sid)
         acceptLoopCore cs cbs ik port connCount ipCount listener
 
 -- | Whether a key is the X25519 identity key of a contact in the unlocked

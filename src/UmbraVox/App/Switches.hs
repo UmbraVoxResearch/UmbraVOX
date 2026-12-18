@@ -23,6 +23,7 @@ module UmbraVox.App.Switches
     , loadSwitches
     , storeReachMode
     , storeSwitch
+    , storeSettings
     ) where
 
 import Data.Char (toLower, toUpper)
@@ -30,7 +31,7 @@ import Data.IORef (readIORef, writeIORef)
 import qualified Data.ByteString.Char8 as C8
 
 import UmbraVox.App.Config (AppConfig(..), ReachMode(..))
-import UmbraVox.Identity.Store (identityStoreSetSetting, identityStoreSetting)
+import UmbraVox.Identity.Store (identityStoreSetSettings, identityStoreSetting)
 
 -- | Store keys.
 reachKey, dhtKey, lanKey :: String
@@ -105,15 +106,22 @@ saveNote (Left (SaveFailed e)) = " (NOT SAVED: " ++ e ++ "; a restart would brin
 
 -- | Keep the stop in the store.
 storeReachMode :: AppConfig -> ReachMode -> IO (Either SaveProblem ())
-storeReachMode cfg m = put cfg reachKey (reachModeName m)
+storeReachMode cfg m = storeSettings cfg [(reachKey, reachModeName m)]
 
 -- | Keep a switch ('dhtKey' or 'lanKey') in the store.
 storeSwitch :: AppConfig -> String -> Bool -> IO (Either SaveProblem ())
-storeSwitch cfg k on = put cfg k (if on then "on" else "off")
+storeSwitch cfg k on = storeSettings cfg [(k, onOffName on)]
 
-put :: AppConfig -> String -> String -> IO (Either SaveProblem ())
-put cfg k v = do
+onOffName :: Bool -> String
+onOffName on = if on then "on" else "off"
+
+-- | Keep several settings in one write: all or none (security review
+-- 2026-12-17, M3; a stop change saves the stop and both switches
+-- together).
+storeSettings :: AppConfig -> [(String, String)] -> IO (Either SaveProblem ())
+storeSettings cfg kvs = do
     mStore <- readIORef (cfgIdentityStore cfg)
     case mStore of
         Nothing -> pure (Left NoStore)
-        Just store -> either (Left . SaveFailed . show) Right <$> identityStoreSetSetting store k (Just (C8.pack v))
+        Just store -> either (Left . SaveFailed . show) Right
+            <$> identityStoreSetSettings store [ (k, Just (C8.pack v)) | (k, v) <- kvs ]

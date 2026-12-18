@@ -15,7 +15,7 @@ module UmbraVox.TUI.RuntimeSettings
     ) where
 
 import Control.Concurrent (killThread, threadDelay, forkIO)
-import Control.Exception (SomeException, catch, finally)
+import Control.Exception (SomeException, bracket, catch)
 import Control.Monad (forever, when)
 import Data.ByteString (ByteString)
 import Data.IORef (IORef, readIORef, writeIORef, modifyIORef')
@@ -82,13 +82,16 @@ stopMDNSManager st = do
     writeIORef (cfgMDNSPeers (asConfig st)) []
 
 mdnsManagerWorker :: AppState -> Int -> String -> ByteString -> IO ()
-mdnsManagerWorker st port name pubkey = do
-    (peersRef, mdnsTid) <- startMDNS port name pubkey
-    (forever $ do
-        peers <- getDiscoveredPeers peersRef
-        writeIORef (cfgMDNSPeers (asConfig st)) peers
-        threadDelay mdnsPollIntervalUs)
-        `finally` stopMDNS mdnsTid
+mdnsManagerWorker st port name pubkey =
+    -- Security review 2026-12-17, L1: 'bracket' masks the start, so a kill
+    -- (LAN turned off, a stop change) that arrives while mDNS starts still
+    -- stops the announcing thread; with 'finally' after the start, a kill
+    -- in between left it announcing.
+    bracket (startMDNS port name pubkey) (stopMDNS . snd) $ \(peersRef, _) ->
+        forever $ do
+            peers <- getDiscoveredPeers peersRef
+            writeIORef (cfgMDNSPeers (asConfig st)) peers
+            threadDelay mdnsPollIntervalUs
 
 togglePersistentStorage :: AppState -> IO ()
 togglePersistentStorage st = do

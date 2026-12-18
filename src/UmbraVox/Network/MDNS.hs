@@ -50,7 +50,7 @@ module UmbraVox.Network.MDNS
 
 import Control.Concurrent (ThreadId, forkIO, killThread, threadDelay)
 import Control.Concurrent.MVar (MVar, newMVar, readMVar, modifyMVar, modifyMVar_)
-import Control.Exception (SomeException, bracket, catch)
+import Control.Exception (AsyncException, SomeException, bracket, catch, fromException, throwIO)
 import Control.Monad (forever, void)
 import Data.Bits (shiftL, shiftR, (.&.))
 import Data.ByteString (ByteString)
@@ -183,14 +183,20 @@ getDiscoveredPeers = readMVar
 -- | Main mDNS loop: announce and listen on a shared UDP multicast socket.
 runMDNS :: Int -> ByteString -> MVar [MDNSPeer] -> IO ()
 runMDNS ourPort ourId peersRef =
-    bracket openMulticastSocket NS.close $ \sock -> do
-        _ <- forkIO (announceLoop sock ourPort ourId)
-        listenLoop sock peersRef ourPort ourId
-  `catch` \e -> do
-      -- Worker failures must be visible; a silently dead discovery thread
-      -- looks like "no peers" and misleads the user.
-      hPutStrLn stderr ("mDNS worker failed: " ++ show (e :: SomeException))
-      ioError (userError "mDNS worker terminated")
+    bracket openMulticastSocket NS.close $ \sock ->
+        -- The announcing thread stops with this one (security review
+        -- 2026-12-17, L1): before, a stopped mDNS left it running until its
+        -- next send failed on the closed socket.
+        bracket (forkIO (announceLoop sock ourPort ourId)) killThread $ \_ ->
+            listenLoop sock peersRef ourPort ourId
+  `catch` \e -> case fromException e of
+      -- Being stopped is not a failure: rethrow without a message.
+      Just (_ :: AsyncException) -> throwIO e
+      Nothing -> do
+          -- Worker failures must be visible; a silently dead discovery
+          -- thread looks like "no peers" and misleads the user.
+          hPutStrLn stderr ("mDNS worker failed: " ++ show (e :: SomeException))
+          ioError (userError "mDNS worker terminated")
 
 -- | Open a UDP socket and join the mDNS multicast group.
 openMulticastSocket :: IO NS.Socket

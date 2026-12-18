@@ -1,6 +1,7 @@
 -- SPDX-License-Identifier: Apache-2.0
 module UmbraVox.TUI.Actions.Session
     ( addSession, addSessionFor, sendRelayNotice, addLoopbackSession, recvLoopTUI
+    , directDialAllowed, refuseDirectInPenumbra
     , sendToSession, sendCurrentMessage
     , SendResult(..), sendOrQueue, localSenderId
     , addSecureNotes
@@ -8,7 +9,7 @@ module UmbraVox.TUI.Actions.Session
 
 import Control.Concurrent (forkIO)
 import Control.Concurrent.MVar (MVar, modifyMVar, newMVar, withMVar)
-import Control.Exception (catch, SomeException)
+import Control.Exception (catch, SomeException, throwIO)
 import Control.Monad (when, unless)
 import qualified Data.ByteString as BS
 import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef, writeIORef, modifyIORef')
@@ -27,7 +28,7 @@ import UmbraVox.Crypto.Random (randomBytes)
 import qualified UmbraVox.Crypto.Generated.FFI.SHA256 as SHA256FFI
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
 import UmbraVox.Network.TransportClass
-    (AnyTransport, anySend, anyRecv)
+    (AnyTransport, anyClose, anyInfo, anySend, anyRecv)
 import UmbraVox.Protocol.CBOR (encodeMessage)
 import UmbraVox.Protocol.ControlPayload
     ( decodeRelayNotice, encodeRelayNotice, isControlPayload, isRelayNotice
@@ -62,14 +63,23 @@ addSession cfg t session peerName = addSessionFor cfg t session peerName Nothing
 addSessionFor :: AppConfig -> AnyTransport -> ChatSession -> String -> Maybe BS.ByteString
               -> IO SessionId
 addSessionFor cfg t session peerName mFp = do
-    sid <- readIORef (cfgNextId cfg); writeIORef (cfgNextId cfg) (sid+1)
-    mapM_ (\fp -> modifyIORef' (cfgSessionPeers cfg) (Map.insert sid fp)) mFp
+    -- Finding (security review 2026-12-17, H1): a handshake or dial that
+    --   started before a switch to Penumbra could finish after it and add
+    --   a direct session, which Penumbra forbids.
+    -- Fix: the stop is checked where every session registers; in Penumbra
+    --   only a relay circuit registers, anything else is closed and
+    --   refused (the caller reports the failure).  The switch writes the
+    --   stop before it closes sessions, so nothing slips between the two.
+    -- Verified: reach-mode testLateDirectSessionRefused.
+    refuseDirectInPenumbra cfg t peerName
+    sid <- atomicModifyIORef' (cfgNextId cfg) (\n -> (n + 1, n))
+    mapM_ (\fp -> atomicModifyIORef' (cfgSessionPeers cfg) (\m -> (Map.insert sid fp m, ()))) mFp
     ref <- newIORef session; histRef <- newIORef []; stRef <- newIORef Online
     lock <- newMVar ()
     tid <- forkIO (recvLoopTUI cfg sid peerName t ref lock histRef)
     oq <- newQueue maxQueueDepth maxMessageAge
     let si = SessionInfo (Just t) (RatchetCrypto ref) lock (Just tid) peerName histRef stRef oq
-    modifyIORef' (cfgSessions cfg) (Map.insert sid si)
+    atomicModifyIORef' (cfgSessions cfg) (\m -> (Map.insert sid si m, ()))
     -- Persist conversation to DB (graceful on failure)
     mDb <- readIORef (cfgAnthonyDB cfg)
     case mDb of
@@ -106,6 +116,23 @@ addSessionFor cfg t session peerName mFp = do
         logEvent cfg "session.start.sent" [("session_id", show sid), ("result", sendResultLabel r)]
     when (mFp /= Nothing) (sendRelayNotice cfg sid)
     pure sid
+
+-- | Whether a direct dial may start now: not in Penumbra.  Checked before
+-- every direct dial, so work started before a switch to Penumbra does not
+-- dial afterwards (security review 2026-12-17, H1).
+directDialAllowed :: AppConfig -> IO Bool
+directDialAllowed cfg = (/= Penumbra) <$> readIORef (cfgReachMode cfg)
+
+-- | Close and refuse a direct transport while the stop is Penumbra (a relay
+-- circuit passes).  Called after a dial connects, before the handshake,
+-- and where every session registers (H1).
+refuseDirectInPenumbra :: AppConfig -> AnyTransport -> String -> IO ()
+refuseDirectInPenumbra cfg t peerName = do
+    stop <- readIORef (cfgReachMode cfg)
+    when (stop == Penumbra && not ("relay:" `isPrefixOf` anyInfo t)) $ do
+        anyClose t `catch` \(_ :: SomeException) -> pure ()
+        logEvent cfg "session.refused.penumbra" [("peer", peerName)]
+        throwIO (userError "Penumbra: a direct connection is refused (the privacy stop changed while it connected)")
 
 sendResultLabel :: SendResult -> String
 sendResultLabel r = case r of

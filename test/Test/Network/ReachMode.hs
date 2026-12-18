@@ -4,7 +4,7 @@
 module Test.Network.ReachMode (runTests) where
 
 import Control.Concurrent (killThread, threadDelay)
-import Control.Exception (SomeException, catch, finally)
+import Control.Exception (SomeException, catch, finally, try)
 import qualified Data.ByteString as BS
 import Data.Either (isLeft, isRight)
 import Data.IORef (readIORef, writeIORef)
@@ -23,12 +23,16 @@ import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
 import UmbraVox.Identity.Pin
     ( Fingerprint(..), InvEndpoint(..), InvRelay(..), Invitation(..), deriveInvitationCapability
     , identityFingerprint, parseInvitationURI )
-import UmbraVox.Identity.Store (StoredContact(..), createIdentityStore, identityStoreContacts)
+import UmbraVox.Identity.Store
+    (StoredContact(..), createIdentityStore, identityStoreContacts, identityStoreRemoveContact)
 import UmbraVox.Network.DHT.Transport (DHTNodeIdentity(..), genNodeIdentity)
 import UmbraVox.Network.Discovery (DiscoverySource(..))
 import UmbraVox.Network.LiveRelay.Protocol
 import UmbraVox.Network.LiveRelay.Server
+import UmbraVox.Network.ProviderRuntime (activeRuntimeProvider, connectWithProvider)
 import UmbraVox.Network.TransportClass (anyClose)
+import UmbraVox.TUI.Actions.Session (addSession, directDialAllowed)
+import UmbraVox.TUI.Handshake (handshakeInitiator)
 import UmbraVox.Protocol.Handshake (genIdentity)
 import UmbraVox.TUI.Render (sessionPathLabel)
 import UmbraVox.TUI.RuntimeCommand (RuntimeCommand(..), runRuntimeCommand)
@@ -51,7 +55,9 @@ runTests = do
     f <- testPrivateInvitation
     g <- testPrivateReachesByRelay
     h <- testRelayNoticeExchange
-    pure (and [a, b, c, d, e, f, g, h])
+    i <- testLateDirectSessionRefused
+    j <- testStricterStopUsesLiveContacts
+    pure (and [a, b, c, d, e, f, g, h, i, j])
 
 someRelay :: IO RelayEntry
 someRelay = do
@@ -155,6 +161,71 @@ testDirectRefused = do
         b <- assertEq "a Penumbra listener takes no direct connection in, even from a contact"
             (True, True, 0, 0) (contact, listening, nBob, nAlice)
         pure (a && b)) `finally` stopListener bob
+
+-- | Security review 2026-12-17, H1: a direct connection that finishes its
+-- handshake after a switch to Penumbra is refused where it registers, and
+-- a dial that would start after the switch is refused before it connects.
+testLateDirectSessionRefused :: IO Bool
+testLateDirectSessionRefused = do
+    bob <- mkTestState
+    alice <- mkTestState
+    relay <- someRelay
+    bobIk <- genIdentity
+    aliceIk <- genIdentity
+    writeIORef (cfgIdentity (asConfig bob)) (Just bobIk)
+    writeIORef (cfgIdentity (asConfig alice)) (Just aliceIk)
+    writeIORef (cfgRelayEntries (asConfig alice)) [relay]
+    contact <- addTestContact bob aliceIk
+    listening <- startListenerIfNeeded bob bobIk 19460 "test"
+    (do
+        -- The dial and handshake run in Dusk ...
+        at <- connectWithProvider activeRuntimeProvider "127.0.0.1" 19460
+        session <- handshakeInitiator at aliceIk
+        -- ... the stop changes before the session registers.
+        r <- setReachMode alice Penumbra
+        added <- try (addSession (asConfig alice) at session "late") :: IO (Either SomeException SessionId)
+        n <- Map.size <$> readIORef (cfgSessions (asConfig alice))
+        a <- assertEq "a direct session finishing after the switch is refused"
+            (True, True, True, True, 0) (contact, listening, isRight r, isLeft added, n)
+        allowed <- directDialAllowed (asConfig alice)
+        b <- assertEq "no direct dial starts in Penumbra" False allowed
+        pure (a && b)) `finally` (stopListener bob >> closeAll bob >> closeAll alice)
+
+-- | Security review 2026-12-17, L3: a stricter stop closes a session with
+-- someone who is no longer a contact, by the contact list now, not the
+-- one recorded when the session started.
+testStricterStopUsesLiveContacts :: IO Bool
+testStricterStopUsesLiveContacts = do
+    bob <- mkTestState
+    alice <- mkTestState
+    bobIk <- genIdentity
+    aliceIk <- genIdentity
+    writeIORef (cfgIdentity (asConfig bob)) (Just bobIk)
+    writeIORef (cfgIdentity (asConfig alice)) (Just aliceIk)
+    _ <- setReachMode bob Twilight
+    contact <- addTestContact bob aliceIk
+    listening <- startListenerIfNeeded bob bobIk 19461 "test"
+    (do
+        connectToPeer alice "127.0.0.1" (Just 19461)
+        up <- waitUntil 10000 ((== 1) . Map.size <$> readIORef (cfgSessions (asConfig bob)))
+        mStore <- readIORef (cfgIdentityStore (asConfig bob))
+        removed <- case mStore of
+            Nothing -> pure False
+            Just store -> do
+                cs <- identityStoreContacts store
+                rs <- mapM (identityStoreRemoveContact store . scFingerprint) cs
+                pure (not (null cs) && all isRight rs)
+        r <- setReachMode bob Dusk
+        live <- length . filter (maybe False (const True) . siTransport) . Map.elems
+            <$> readIORef (cfgSessions (asConfig bob))
+        assertEq "a stricter stop closes a session with a removed contact"
+            (True, True, True, True, Right 1, 0)
+            (contact, listening, up, removed, r, live)) `finally` (stopListener bob >> closeAll bob >> closeAll alice)
+
+waitUntil :: Int -> IO Bool -> IO Bool
+waitUntil ms cond = do
+    ok <- cond
+    if ok || ms <= 0 then pure ok else threadDelay 50000 >> waitUntil (ms - 50) cond
 
 stopListener :: AppState -> IO ()
 stopListener st = do

@@ -1,3 +1,25 @@
+Security: privacy slider review fixes, part A (2026-12-18; UNRELEASED)
+- Finding (H1): a connection begun before a switch to Penumbra (a typed address,
+  a contact's endpoint after a lookup, a group) could finish after it and add a
+  direct session. Fix: Penumbra is checked before every direct dial, after it
+  connects and where every session registers; a late one is closed and refused.
+- Finding (M1): switching stops rewrote the whole session list, so a session
+  added at that moment could be lost. Fix: sessions are taken out in one step.
+- Finding (M3): two saves at once could lose one of them. Fix: one lock for every
+  change to the identity store and its write; the stop and both switches are
+  saved in one write.
+- Finding (L1): stopping LAN announcement while it started could leave it
+  announcing. Fix: start and stop are paired, and the announcing thread stops with
+  the listener.
+- Finding (L3): a stricter stop kept a session with someone removed from the
+  contacts. Fix: it checks the contact list as it is now.
+- Finding (L6): the strict build checked its profile before the stored stop and
+  UMBRAVOX_REACH were applied. Fix: the check runs again after them, before
+  anything starts.
+- Verified: new tests reach-mode testLateDirectSessionRefused and
+  testStricterStopUsesLiveContacts, privacy-switches testConcurrentSaves and
+  testAllOrNothing; 13 suites and the strict gate passed in the VM.
+
 Privacy slider renamed; nothing asked at start; everything off by default (2026-12-17; UNRELEASED)
 - The stops are now, strictest first: Penumbra (contacts through relays only; your
   relay sees your address, your contacts do not), Dusk (the default: only your

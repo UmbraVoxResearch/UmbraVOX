@@ -19,7 +19,7 @@ module UmbraVox.TUI.RuntimeNetwork
     ) where
 
 import Control.Concurrent (forkIO, killThread, threadDelay)
-import Control.Exception (SomeException, catch, displayException, fromException, try)
+import Control.Exception (SomeException, catch, displayException, fromException, throwIO, try)
 import Control.Monad (forM_, unless, void, when)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
@@ -63,7 +63,7 @@ import UmbraVox.Network.ProviderRuntime
 import UmbraVox.Network.TransportClass (AnyTransport, anyInfo)
 import UmbraVox.Protocol.Encoding (defaultPorts, parseHostPort, renderHostPort)
 import UmbraVox.TUI.Actions (addSession, selectLast)
-import UmbraVox.TUI.Actions.Session (addSessionFor)
+import UmbraVox.TUI.Actions.Session (addSessionFor, directDialAllowed, refuseDirectInPenumbra)
 import UmbraVox.Network.LiveRelay.Protocol (RelayEntry(..))
 import UmbraVox.TUI.Handshake (genIdentity, handshakeInitiator, handshakeInitiatorPinned)
 import UmbraVox.TUI.RuntimeEvent (RuntimeEvent(..), applyRuntimeEvents)
@@ -200,6 +200,14 @@ connectToPeer st h mPort = do
         then emitStatus st privateDirectRefused
         else connectToAddress st h mPort
 
+-- | Refuse a direct dial that would start in Penumbra (security review
+-- 2026-12-17, H1): work begun before a switch to Penumbra (a lookup, a
+-- port list, a group) checks again at each dial.
+requireDirect :: AppConfig -> IO ()
+requireDirect cfg = do
+    ok <- directDialAllowed cfg
+    unless ok (throwIO (userError privateDirectRefused))
+
 -- | Shown when Penumbra refuses a direct connection.
 privateDirectRefused :: String
 privateDirectRefused =
@@ -214,7 +222,9 @@ connectToAddress st h mPort =
             emitStatus st ("Connecting via " ++ runtimeProviderLabel ++ " to " ++ renderHostPort h port ++ "...")
             void $ forkIO $ (do
                 ik <- getOrCreateIdentity (asConfig st)
+                requireDirect (asConfig st)
                 at <- connectWithProvider runtimeProvider h port
+                refuseDirectInPenumbra (asConfig st) at h
                 session <- handshakeInitiator at ik
                 let endpoint = transportPeerLabel (anyInfo at)
                 sid <- addSession (asConfig st) at session endpoint
@@ -234,11 +244,13 @@ connectToAddress st h mPort =
                     ++ " (trying default ports: " ++ defaultPortListLabel ++ ")...")
             void $ forkIO $ (do
                 ik <- getOrCreateIdentity (asConfig st)
+                requireDirect (asConfig st)
                 at <- connectWithProviderTryPortsProgress runtimeProvider h defaultPorts $ \port ->
                     do
                         logEvent (asConfig st) "transport.connect.try_port"
                             [("host", h), ("port", show port), ("provider", runtimeProviderLabel)]
                         emitStatus st ("Trying " ++ runtimeProviderLabel ++ " " ++ renderHostPort h port ++ "...")
+                refuseDirectInPenumbra (asConfig st) at h
                 session <- handshakeInitiator at ik
                 let endpoint = transportPeerLabel (anyInfo at)
                 sid <- addSession (asConfig st) at session endpoint
@@ -587,8 +599,10 @@ connectToContactFast st fp c = do
     connectToContactEndpoints st' fp' relays' (e : rest') = do
         ik <- getOrCreateIdentity (asConfig st')
         r <- try (do
+            requireDirect (asConfig st')
             at <- connectWithProvider runtimeProvider (invHost e)
                     (fromIntegral (invPort e))
+            refuseDirectInPenumbra (asConfig st') at (invHost e)
             session <- handshakeInitiatorPinned at ik (Just fp')
             let endpoint = transportPeerLabel (anyInfo at)
                 Fingerprint fpb = fp'
@@ -653,9 +667,11 @@ connectGroupPeers st ik (p:ps) successes failures =
     ((do
         let peer = dropWhile (== ' ') p
             (h, mPort) = parseHostPort peer
+        requireDirect (asConfig st)
         at <- case mPort of
             Just port -> connectWithProvider runtimeProvider h port
             Nothing   -> connectWithProviderTryPorts runtimeProvider h defaultPorts
+        refuseDirectInPenumbra (asConfig st) at h
         session <- handshakeInitiator at ik
         let endpoint = transportPeerLabel (anyInfo at)
         void $ addSession (asConfig st) at session endpoint

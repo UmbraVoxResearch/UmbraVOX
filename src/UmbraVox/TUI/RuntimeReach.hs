@@ -37,22 +37,23 @@ module UmbraVox.TUI.RuntimeReach
 
 import Control.Concurrent (killThread)
 import Control.Exception (SomeException, catch)
-import Control.Monad (forM, forM_, when)
+import Control.Monad (forM_, when)
 import Data.ByteString (ByteString)
 import Data.Char (toUpper)
 import Data.List (isPrefixOf)
-import Data.IORef (modifyIORef', readIORef, writeIORef)
+import Data.IORef (atomicModifyIORef', modifyIORef', readIORef, writeIORef)
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
 import Data.Time.Clock.POSIX (getPOSIXTime)
 
 import UmbraVox.App.RuntimeLog (logEvent)
 import UmbraVox.App.Switches
-    ( SaveProblem(..), dhtKey, lanKey, parseReachModeName, reachModeName, saveNote, storeReachMode
-    , storeSwitch )
+    ( SaveProblem(..), dhtKey, lanKey, parseReachModeName, reachKey, reachModeName, saveNote
+    , storeReachMode, storeSettings )
 import UmbraVox.BuildProfile
     ( BuildPluginId(..), mvpStrictProfile, pluginEnabled, pluginUnavailableStatus )
 import UmbraVox.Identity.Pin (Fingerprint(..))
+import UmbraVox.Identity.Store (StoredContact(..), identityStoreContacts)
 import UmbraVox.Network.Discovery (DiscoverySource(..))
 import UmbraVox.Network.TransportClass (anyClose, anyInfo)
 import UmbraVox.TUI.RuntimeEvent (RuntimeEvent(..), applyRuntimeEvents)
@@ -153,9 +154,11 @@ setReachModeFor persist st Penumbra = do
     if null relays
         then pure (Left "Penumbra needs a relay first (UMBRAVOX_RELAYS or Settings > Discovery > 7)")
         else do
+            -- Order: the stop first, so nothing restarted below publishes
+            -- and a session that finishes connecting now is refused where
+            -- it registers ('addSessionFor', security review H1).
             writeIORef (cfgReachMode cfg) Penumbra
-            -- Order: the mode first, so nothing restarted below publishes.
-            saved1 <- switchesOff persist st
+            switchesOff st
             stopPresenceSync st
             writeIORef (cfgPEXEnabled cfg) False
             modifyIORef' (cfgDiscoverySources cfg)
@@ -163,33 +166,38 @@ setReachModeFor persist st Penumbra = do
             -- Every direct session closes; relayed sessions are with
             -- contacts only (RuntimeRelay accepts the expected contact).
             closed <- closeDirectSessions st
-            saved2 <- if persist then storeReachMode cfg Penumbra else pure (Right ())
+            saved <- if persist then saveStopOff cfg Penumbra else pure (Right ())
             logEvent cfg "settings.reach" [("mode", "penumbra"), ("closed", show (length closed))]
             -- Reconnect the contacts of the closed sessions by relay; each
             -- reports its own outcome in the status line.
             forM_ closed (connectToContact st . Fingerprint)
-            pure (Right (length closed, failedNote (saved2 : saved1)))
+            pure (Right (length closed, failedNote saved))
 setReachModeFor persist st new = do
     let cfg = asConfig st
     old <- readIORef (cfgReachMode cfg)
     writeIORef (cfgReachMode cfg) new
     closed <- if openness new < openness old then closeNonContactSessions st else pure 0
-    saved1 <- if new /= old then switchesOff persist st else pure []
-    saved2 <- if persist then storeReachMode cfg new else pure (Right ())
+    when (new /= old) (switchesOff st)
+    saved <- if not persist then pure (Right ())
+             else if new /= old then saveStopOff cfg new
+             else storeReachMode cfg new
     logEvent cfg "settings.reach" [("mode", reachModeName new), ("closed", show closed)]
-    pure (Right (closed, failedNote (saved2 : saved1)))
+    pure (Right (closed, failedNote saved))
 
--- | The status note for the saves that failed; nothing for "no store".
-failedNote :: [Either SaveProblem ()] -> String
-failedNote rs = case [ r | r@(Left (SaveFailed _)) <- rs ] of
-    (r : _) -> saveNote r
-    [] -> ""
+-- | The stop and both switches off, in one write (security review M3).
+saveStopOff :: AppConfig -> ReachMode -> IO (Either SaveProblem ())
+saveStopOff cfg m = storeSettings cfg [(reachKey, reachModeName m), (dhtKey, "off"), (lanKey, "off")]
 
--- | A stop change: the DHT and LAN switches go off, running and (with
--- @persist@) stored (owner decision 2026-12-17); the user turns them on
--- again for the new stop.  Returns the save results.
-switchesOff :: Bool -> AppState -> IO [Either SaveProblem ()]
-switchesOff persist st = do
+-- | The status note when the save failed; nothing for "no store".
+failedNote :: Either SaveProblem () -> String
+failedNote r@(Left (SaveFailed _)) = saveNote r
+failedNote _ = ""
+
+-- | A stop change: the DHT and LAN switches go off, running and in memory
+-- (owner decision 2026-12-17); the caller saves them with the stop.  The
+-- user turns them on again for the new stop.
+switchesOff :: AppState -> IO ()
+switchesOff st = do
     let cfg = asConfig st
     dhtOn <- readIORef (cfgDHTEnabled cfg)
     when dhtOn (stopDHTParticipation st)
@@ -197,29 +205,41 @@ switchesOff persist st = do
     stopMDNSManager st
     writeIORef (cfgWantDHT cfg) False
     writeIORef (cfgWantLAN cfg) False
-    if persist
-        then sequence [storeSwitch cfg dhtKey False, storeSwitch cfg lanKey False]
-        else pure []
 
--- | Close every live session that is not with an identity-store contact
--- (no pinned peer recorded for it); returns how many were closed.
+-- | Take the live sessions @pick@ selects out of the session map in one
+-- atomic step (their transport and receive thread cleared), so a session
+-- added at the same moment is never lost from the map (security review
+-- 2026-12-17, M1); the caller then closes what it took.
+takeSessions :: AppConfig -> (SessionId -> SessionInfo -> Bool) -> IO [(SessionId, SessionInfo)]
+takeSessions cfg pick = atomicModifyIORef' (cfgSessions cfg) $ \m ->
+    let taken = [ (sid, si) | (sid, si) <- Map.toList m, Just _ <- [siTransport si], pick sid si ]
+        cleared = foldr (Map.adjust (\si -> si { siTransport = Nothing, siRecvTid = Nothing }) . fst) m taken
+    in (cleared, taken)
+
+-- | Close what 'takeSessions' took, with a line in each history.
+closeTaken :: String -> [(SessionId, SessionInfo)] -> IO ()
+closeTaken why taken = do
+    now <- (round <$> getPOSIXTime) :: IO Int
+    forM_ taken $ \(_, si) -> do
+        maybe (pure ()) killThread (siRecvTid si)
+        maybe (pure ()) (\t -> anyClose t `catch` \(_ :: SomeException) -> pure ()) (siTransport si)
+        writeIORef (siStatus si) Offline
+        modifyIORef' (siHistory si) (("[" ++ show now ++ "] [system] " ++ why) :)
+
+-- | Close every live session that is not with a contact now in the
+-- identity store (security review L3: the live list, not the one recorded
+-- when the session started); returns how many were closed.
 closeNonContactSessions :: AppState -> IO Int
 closeNonContactSessions st = do
     let cfg = asConfig st
-    sessions <- readIORef (cfgSessions cfg)
     peers <- readIORef (cfgSessionPeers cfg)
-    now <- (round <$> getPOSIXTime) :: IO Int
-    results <- forM (Map.toList sessions) $ \(sid, si) -> case siTransport si of
-        Just t | not (Map.member sid peers) -> do
-            maybe (pure ()) killThread (siRecvTid si)
-            anyClose t `catch` \(_ :: SomeException) -> pure ()
-            writeIORef (siStatus si) Offline
-            modifyIORef' (siHistory si)
-                (("[" ++ show now ++ "] [system] Session closed: not a contact") :)
-            pure ((sid, si { siTransport = Nothing, siRecvTid = Nothing }), True)
-        _ -> pure ((sid, si), False)
-    writeIORef (cfgSessions cfg) (Map.fromList (map fst results))
-    pure (length (filter snd results))
+    mStore <- readIORef (cfgIdentityStore cfg)
+    contacts <- maybe (pure []) identityStoreContacts mStore
+    let isContact fpb = any (\c -> let Fingerprint b = scFingerprint c in b == fpb) contacts
+        notContact sid _ = maybe True (not . isContact) (Map.lookup sid peers)
+    taken <- takeSessions cfg notContact
+    closeTaken "Session closed: not a contact" taken
+    pure (length taken)
 
 -- | Close every live direct session (any transport that is not a relay
 -- circuit); returns the contacts (fingerprint bytes) they were with, when
@@ -227,20 +247,10 @@ closeNonContactSessions st = do
 closeDirectSessions :: AppState -> IO [ByteString]
 closeDirectSessions st = do
     let cfg = asConfig st
-    sessions <- readIORef (cfgSessions cfg)
     peers <- readIORef (cfgSessionPeers cfg)
-    now <- (round <$> getPOSIXTime) :: IO Int
-    results <- forM (Map.toList sessions) $ \(sid, si) -> case siTransport si of
-        Just t | not ("relay:" `isPrefixOf` anyInfo t) -> do
-            maybe (pure ()) killThread (siRecvTid si)
-            anyClose t `catch` \(_ :: SomeException) -> pure ()
-            writeIORef (siStatus si) Offline
-            modifyIORef' (siHistory si)
-                (("[" ++ show now ++ "] [system] Direct session closed: Penumbra") :)
-            pure ((sid, si { siTransport = Nothing, siRecvTid = Nothing }), Just (Map.lookup sid peers))
-        _ -> pure ((sid, si), Nothing)
-    writeIORef (cfgSessions cfg) (Map.fromList (map fst results))
-    let closed = [ m | (_, Just m) <- results ]
+    taken <- takeSessions cfg (\_ si -> maybe False (not . ("relay:" `isPrefixOf`) . anyInfo) (siTransport si))
+    closeTaken "Direct session closed: Penumbra" taken
+    let closed = [ Map.lookup sid peers | (sid, _) <- taken ]
     applyRuntimeEvents st [EventSetStatus
         ("Penumbra on: " ++ show (length closed)
             ++ " direct session(s) closed; reconnecting their contacts through relays")]

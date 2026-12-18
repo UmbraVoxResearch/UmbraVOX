@@ -364,8 +364,13 @@ In progress:
    privacy-switches (twice), reach-mode, tui-sim-settings-edge,
    tui-sim-dialogs, mvp-scope, tui-render, hardening-tcp 13/13,
    identity-store, app-startup, relay-runtime passed; secure-mvp-strict
-   passed (657 PASS lines). Next, in order: review-fix lists A (security),
-   B (relays, listener), C (start-up), D (Privacy panel, path, Go offline),
+   passed (657 PASS lines). List A (H1, M1, M3, L1, L3, L6) done
+   2026-12-18: build 0 warnings; privacy-switches, reach-mode (twice),
+   identity-store, tui-sim-settings-edge, tui-sim-dialogs, mdns,
+   hardening-tcp 13/13, relay-runtime, live-relay, app-startup, mvp-gate,
+   chat-api 31/31, identity-startup passed; secure-mvp-strict passed (662
+   PASS lines). Next, in order: review-fix
+   lists B (relays, listener), C (start-up), D (Privacy panel, path, Go offline),
    E (store padding, reservations); (4) P2 certificate and P7 labels with
    the identity-hiding handshake (F); (5) W1–W9 requests; (6) remove the
    chat-peer PEX, node exchange, relay announcement; (7) Dandelion++ with

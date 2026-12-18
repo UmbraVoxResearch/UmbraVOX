@@ -6,7 +6,11 @@
 -- are ignored; old stop names are not accepted.
 module Test.App.Switches (runTests) where
 
+import Control.Concurrent (forkIO)
+import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
 import Control.Exception (IOException, try)
+import Control.Monad (forM)
+import qualified Data.Map.Strict as Map
 import Data.IORef (readIORef, writeIORef)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as C8
@@ -20,7 +24,8 @@ import UmbraVox.App.Switches
 import UmbraVox.Crypto.SecureBytes (fromByteString)
 import UmbraVox.Crypto.Signal.X3DH (generateIdentityKey)
 import UmbraVox.Identity.Store
-    ( IdentityStore, createIdentityStore, identityStoreSetSetting, identityStoreSetting )
+    ( IdentityStore, createIdentityStore, identityStoreSetSetting, identityStoreSetSettings
+    , identityStoreSetting, identityStoreSettings, unlockIdentityStore )
 import UmbraVox.TUI.RuntimeReach (setReachMode, setReachModeFor)
 import UmbraVox.TUI.Types (asConfig)
 import Test.TUI.Sim.Util (mkTestState)
@@ -34,7 +39,8 @@ runTests = do
     _ <- try (removeDirectoryRecursive dir) :: IO (Either IOException ())
     createDirectoryIfMissing True dir
     results <- sequence
-        [testDefaults, testNames, testNoStore, testRoundTrip dir, testIgnored dir, testEnvThisRunOnly dir]
+        [ testDefaults, testNames, testNoStore, testRoundTrip dir, testIgnored dir, testEnvThisRunOnly dir
+        , testConcurrentSaves dir, testAllOrNothing dir ]
     _ <- try (removeDirectoryRecursive dir) :: IO (Either IOException ())
     pure (and results)
 
@@ -141,3 +147,44 @@ testEnvThisRunOnly dir = do
                 (True, Just (C8.pack "dusk"), Just (C8.pack "off"))
                 (either (const False) (const True) r2, reach2, dht2)
             pure (a && b)
+
+-- | Security review 2026-12-17, M3: saves from several threads at once
+-- all reach the disk; none is lost to another writer.
+testConcurrentSaves :: FilePath -> IO Bool
+testConcurrentSaves dir = do
+    mStore <- newStore dir "concurrent.store"
+    case mStore of
+        Nothing -> pure False
+        Just store -> do
+            let keys = [ "k" ++ show i | i <- [0 .. 7 :: Int] ]
+            dones <- forM keys $ \k -> do
+                done <- newEmptyMVar
+                _ <- forkIO $ do
+                    rs <- forM [1 .. 4 :: Int] $ \n ->
+                        identityStoreSetSetting store k (Just (C8.pack (show n)))
+                    putMVar done (all (either (const False) (const True)) rs)
+                pure done
+            oks <- mapM takeMVar dones
+            pw <- fromByteString (strToBS "switches test passphrase")
+            reopened <- unlockIdentityStore (dir </> "concurrent.store") pw
+            onDisk <- case reopened of
+                Left e -> putStrLn ("  FAIL: reopen: " ++ show e) >> pure Map.empty
+                Right s2 -> identityStoreSettings s2
+            assertEq "concurrent saves all reach the disk"
+                (True, Map.fromList [ (k, C8.pack "4") | k <- keys ])
+                (and oks, onDisk)
+
+-- | Several settings in one write are kept together or not at all: one
+-- invalid key refuses the whole change (M3).
+testAllOrNothing :: FilePath -> IO Bool
+testAllOrNothing dir = do
+    mStore <- newStore dir "batch.store"
+    case mStore of
+        Nothing -> pure False
+        Just store -> do
+            ok <- identityStoreSetSettings store [(reachKey, Just (C8.pack "dusk")), (dhtKey, Just (C8.pack "on"))]
+            bad <- identityStoreSetSettings store [(lanKey, Just (C8.pack "on")), ("Bad Key", Just (C8.pack "x"))]
+            after <- identityStoreSettings store
+            assertEq "a batch is written whole, and refused whole"
+                (True, True, Map.fromList [(dhtKey, C8.pack "on"), (reachKey, C8.pack "dusk")])
+                (either (const False) (const True) ok, either (const True) (const False) bad, after)
