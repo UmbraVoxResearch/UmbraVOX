@@ -48,8 +48,10 @@ import UmbraVox.Network.DHT.RoutingTable
     , insertNode
     , removeNode
     , findClosest
+    , findClosestAddressed
     , lookupNode
     )
+import UmbraVox.Network.DHT.NodeExchange (SampleLimiter, newSampleLimiter, sampleReply)
 import UmbraVox.Network.DHT.Store
     ( ValueStore
     , newValueStore
@@ -99,6 +101,8 @@ data DHTState = DHTState
       -- lookup goes straight to the closest nodes (finding 2026-12-16;
       -- Dandelion++ for publication is MVP2).
     , dhSelfKeys     :: !(IORef (Set.Set ByteString))
+      -- | Who was last answered a 'SampleNodes' and when (node exchange).
+    , dhSampleLimiter :: !SampleLimiter
     }
 
 -- | Create a new DHT state from configuration and identity public key.
@@ -119,6 +123,7 @@ newDHTState cfg identityPubKey mBootSalt = do
     vs <- newValueStore 2048
     replay <- newReplayWindow
     selfKeys <- newIORef Set.empty
+    sampleLimiter <- newSampleLimiter
     return DHTState
         { dhConfig       = cfg
         , dhRoutingTable = rt
@@ -126,6 +131,7 @@ newDHTState cfg identityPubKey mBootSalt = do
         , dhSelfId       = selfId
         , dhReplay       = replay
         , dhSelfKeys     = selfKeys
+        , dhSampleLimiter = sampleLimiter
         }
 
 ------------------------------------------------------------------------
@@ -308,8 +314,12 @@ dispatchMessage st msg now =
             return (Just (Pong (dhSelfId st)))
 
         FindNode _senderId target -> do
-            closest <- findClosest (dhRoutingTable st) target (dhtK (dhConfig st))
+            closest <- findClosestAddressed (dhRoutingTable st) target (dhtK (dhConfig st))
             return (Just (FindNodeReply (dhSelfId st) closest))
+
+        SampleNodes senderId -> do
+            sample <- sampleReply (dhSampleLimiter st) (dhRoutingTable st) senderId now
+            return (Just (SampleNodesReply (dhSelfId st) sample))
 
         Store _senderId key value ->
             -- M40 closure: only authenticated, fresh, non-replayed records
@@ -343,13 +353,14 @@ dispatchMessage st msg now =
                     return (Just (FindValueReply (dhSelfId st) (Right val)))
                 Nothing -> do
                     keyNodeId <- deriveNodeId key
-                    closest <- findClosest (dhRoutingTable st) keyNodeId (dhtK (dhConfig st))
+                    closest <- findClosestAddressed (dhRoutingTable st) keyNodeId (dhtK (dhConfig st))
                     return (Just (FindValueReply (dhSelfId st) (Left closest)))
 
         -- Responses to our outgoing queries: no reply needed.
         Pong _           -> return Nothing
         FindNodeReply _ _ -> return Nothing
         FindValueReply _ _ -> return Nothing
+        SampleNodesReply _ _ -> return Nothing
 
 -- | Update the routing table with the sender's node information.
 --
@@ -384,6 +395,8 @@ messageSender (FindNodeReply nid _) = nid
 messageSender (Store nid _ _)      = nid
 messageSender (FindValue nid _)    = nid
 messageSender (FindValueReply nid _) = nid
+messageSender (SampleNodes nid)    = nid
+messageSender (SampleNodesReply nid _) = nid
 
 ------------------------------------------------------------------------
 -- Periodic maintenance

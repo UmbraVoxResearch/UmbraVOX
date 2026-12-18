@@ -22,6 +22,7 @@ module UmbraVox.Network.Dandelion
   , rotateStemPeer
   , checkEpoch
   , effectiveFluffProb
+  , uniformIndex
   ) where
 
 import Data.ByteString (ByteString)

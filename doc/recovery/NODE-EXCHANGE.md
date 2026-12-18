@@ -2,7 +2,8 @@
 
 Status: decided, design below; the details of section 5 were decided by the
 owner on 2026-12-17. Section 2 (removing the chat-peer PEX) is done
-(2026-12-18); sections 3 to 5 are not implemented yet.
+(2026-12-18), and so is section 3 (node exchange, 2026-12-18: "Built" at
+its end); sections 4 and 5 are not implemented yet.
 
 ## 1. The decision
 
@@ -49,6 +50,37 @@ removed:
   peers.
 - **Who runs it:** a client that said yes to the DHT question, in Selective
   and Chaste. Private uses no DHT, so it runs no node exchange.
+
+**Built (2026-12-18), `Network/DHT/NodeExchange.hs`, suite `node-exchange`:**
+`SampleNodes` (type byte 0x08) and `SampleNodesReply` (0x09, at most 16
+nodes; a longer list is refused before it is read). The responder samples
+its routing table at random (CSPRNG, `Dandelion.uniformIndex`), only
+dialable nodes (an address and a key whose SHA-256 is the ID), never the
+requester, once per requester per 60 s (1024 requesters remembered; past
+that, refused until entries age out). Each maintenance round, the first
+right after start, asks 3 random dialable peers; a candidate is pinged only
+if it is new, dialable and not ours, and a loopback one only when the peer
+is at loopback too; it enters the table only when it answers as itself.
+
+Two gaps found on the way, fixed in the same change:
+
+- No node learned in a lookup ever entered the routing table: only bootstrap
+  nodes and inbound senders did, and an inbound sender has no address we can
+  dial (its source port is not its listen port). Now every dialable node that
+  answers one of our requests is recorded with its address
+  (`recordAnswering`, the ordinary Kademlia rule), and FindNode/FindValue
+  replies carry only nodes with an address.
+- A full bucket kept addressless inbound entries, so about 20 inbound
+  connections with fresh keys could fill the farthest bucket (half the ID
+  space) with nodes nobody can dial. A node with an address now takes the
+  place of the oldest one without.
+
+**Open (owner decision, asked 2026-12-18):** a node that is not in someone's
+bootstrap list still never becomes dialable to others, because nothing
+tells a responder its listen port. Node exchange therefore spreads only
+nodes that are in bootstrap lists or found through them. Making client
+nodes findable needs a self-announcement (and a dial-back check), which
+puts the client's address into other nodes' tables.
 
 ## 4. Dandelion++ for publication
 

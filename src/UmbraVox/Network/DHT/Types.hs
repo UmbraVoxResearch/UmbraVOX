@@ -18,6 +18,7 @@ module UmbraVox.Network.DHT.Types
     , emptyKBucket
       -- * Messages
     , DHTMessage(..)
+    , maxSampleNodes
       -- * Configuration
     , DHTConfig(..)
     , defaultDHTConfig
@@ -119,7 +120,14 @@ data DHTMessage
     | FindValue     !NodeId !ByteString         -- ^ sender, key
     | FindValueReply !NodeId !(Either [DHTNode] ByteString)
                                                 -- ^ sender, nodes or value
+    | SampleNodes   !NodeId                     -- ^ sender (node exchange)
+    | SampleNodesReply !NodeId ![DHTNode]       -- ^ sender, at most 'maxSampleNodes'
     deriving stock (Show, Eq)
+
+-- | Most nodes in a 'SampleNodesReply'; a longer reply does not decode
+-- (doc/recovery/NODE-EXCHANGE.md section 3).
+maxSampleNodes :: Int
+maxSampleNodes = 16
 
 ------------------------------------------------------------------------
 -- Configuration

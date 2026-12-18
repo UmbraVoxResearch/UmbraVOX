@@ -54,6 +54,7 @@ import Numeric (showHex)
 import UmbraVox.App.Defaults (connectTimeoutUs)
 import UmbraVox.Network.DHT (DHTState(..), maintain, newDHTState)
 import UmbraVox.Network.DHT.Lookup (iterativeFindNode)
+import UmbraVox.Network.DHT.NodeExchange (exchangeNodes, recordAnswering)
 import UmbraVox.Network.DHT.RoutingTable (insertNode)
 import UmbraVox.Network.DHT.Transport
 import UmbraVox.Network.DHT.Types (DHTConfig, DHTNode(..), defaultDHTConfig, deriveNodeId)
@@ -325,8 +326,10 @@ acceptLoop st ident cfg listener running inbound = do
                             acceptLoop st ident cfg listener running inbound
 
 -- | Periodic maintenance: refresh neighbours (FIND_NODE for our own
--- id), expire stored values and evict stale routing entries, then run
--- the announce hook once per announce period.  The first round runs
+-- id), exchange nodes with a few random peers (NODE-EXCHANGE.md section
+-- 3), expire stored values and evict stale routing entries, then run
+-- the announce hook once per announce period.  Every node that answers
+-- one of these requests is recorded with its address.  The first round runs
 -- immediately so a freshly started node bootstraps before its first
 -- lookup.
 maintainLoop :: DHTState -> DHTTransport -> DHTServiceConfig
@@ -337,9 +340,11 @@ maintainLoop st transport cfg mAnnounce running = go (0 :: Int)
     go ticks = do
         alive <- readIORef running
         when alive $ do
-            let sendRPC = dhtSendRPC transport
+            let sendRPC = recordAnswering (dhRoutingTable st) (dhtSendRPC transport)
             _ <- iterativeFindNode (dhRoutingTable st) (dhConfig st) sendRPC (dhSelfId st)
                     `catch` \(_ :: SomeException) -> pure []
+            _ <- exchangeNodes (dhRoutingTable st) sendRPC
+                    `catch` \(_ :: SomeException) -> pure 0
             now <- floor <$> getPOSIXTime
             _ <- maintain st now `catch` \(_ :: SomeException) -> pure (0, 0)
             case mAnnounce of

@@ -206,6 +206,7 @@ library
       UmbraVox.Network.DHT.RoutingTable
       UmbraVox.Network.DHT.RPC
       UmbraVox.Network.DHT.Lookup
+      UmbraVox.Network.DHT.NodeExchange
       UmbraVox.Network.DHT.Store
       UmbraVox.App.MVPGate
       UmbraVox.App.Switches
@@ -692,6 +693,7 @@ test-suite umbravox-test
     Test.Network.DHTRecord
     Test.Network.DHTTransport
     Test.Network.DHTService
+    Test.Network.NodeExchange
     Test.Network.DHTAdversarial
     Test.Network.Rendezvous
     Test.Network.RendezvousClient

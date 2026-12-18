@@ -86,6 +86,7 @@ dht
 dht-record
 dht-transport
 dht-service
+node-exchange
 dht-dns-bootstrap
 dht-adversarial
 presence-sync

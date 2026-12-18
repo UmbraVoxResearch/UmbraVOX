@@ -14,6 +14,7 @@ module UmbraVox.Network.DHT.RoutingTable
     , insertNode
     , removeNode
     , findClosest
+    , findClosestAddressed
     , lookupNode
     , bucketIndex
     ) where
@@ -152,6 +153,13 @@ insertIntoBucket k node bucket =
         -- Node not in bucket and room available: append
         [] | length entries < k ->
             (bucket { kbEntries = entries ++ [node] }, Inserted)
+        -- Bucket full: a node with an address takes the place of the
+        -- oldest entry without one (an inbound sender we cannot dial), so
+        -- inbound connections with fresh keys cannot crowd dialable nodes
+        -- out of a bucket.
+        [] | hasAddress node
+           , (before, _ : after) <- break (not . hasAddress) entries ->
+            (bucket { kbEntries = before ++ after ++ [node] }, Inserted)
         -- Bucket full: add to replacement cache (bounded to k)
         [] ->
             let repl = kbReplacement bucket
@@ -213,6 +221,19 @@ findClosest rt target n = do
     let allNodes = concatMap kbEntries buckets
         sorted = sortBy (comparing (\node -> xorDistance (dhtNodeId node) target)) allNodes
     return (take n sorted)
+
+-- | 'findClosest' among the nodes with an address: what a reply to another
+-- node carries (an entry without one cannot be dialled).
+findClosestAddressed :: RoutingTable -> NodeId -> Int -> IO [DHTNode]
+findClosestAddressed rt target n = do
+    buckets <- readIORef (rtBuckets rt)
+    let addressed = filter hasAddress (concatMap kbEntries buckets)
+        sorted = sortBy (comparing (\node -> xorDistance (dhtNodeId node) target)) addressed
+    return (take n sorted)
+
+-- | A node with a known address.
+hasAddress :: DHTNode -> Bool
+hasAddress = not . null . dhtAddress
 
 -- | Look up a node by its 'NodeId'.
 --

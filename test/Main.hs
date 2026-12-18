@@ -140,6 +140,7 @@ import qualified Test.Network.DHT as DHT
 import qualified Test.Network.DHTRecord as DHTRecord
 import qualified Test.Network.DHTTransport as DHTTransport
 import qualified Test.Network.DHTService as DHTService
+import qualified Test.Network.NodeExchange as NodeExchange
 import qualified Test.Network.DNSBootstrap as DNSBootstrap
 import qualified Test.Network.DHTAdversarial as DHTAdversarial
 import qualified Test.Network.Rendezvous as Rendezvous
@@ -579,6 +580,7 @@ coreSuites =
     , Suite "dht-record" DHTRecord.runTests
     , Suite "dht-transport" DHTTransport.runTests
     , Suite "dht-service" DHTService.runTests
+    , Suite "node-exchange" NodeExchange.runTests
     , Suite "dht-dns-bootstrap" DNSBootstrap.runTests
     , Suite "dht-adversarial" DHTAdversarial.runTests
     , Suite "rendezvous" Rendezvous.runTests
@@ -723,6 +725,7 @@ coreNetworkSuites =
     , Suite "dht-record" DHTRecord.runTests
     , Suite "dht-transport" DHTTransport.runTests
     , Suite "dht-service" DHTService.runTests
+    , Suite "node-exchange" NodeExchange.runTests
     , Suite "dht-dns-bootstrap" DNSBootstrap.runTests
     , Suite "dht-adversarial" DHTAdversarial.runTests
     , Suite "rendezvous" Rendezvous.runTests
@@ -760,6 +763,7 @@ secureMVPSuites =
     , Suite "dht-record" DHTRecord.runTests
     , Suite "dht-transport" DHTTransport.runTests
     , Suite "dht-service" DHTService.runTests
+    , Suite "node-exchange" NodeExchange.runTests
     , Suite "dht-dns-bootstrap" DNSBootstrap.runTests
     , Suite "dht-adversarial" DHTAdversarial.runTests
     , Suite "rendezvous" Rendezvous.runTests

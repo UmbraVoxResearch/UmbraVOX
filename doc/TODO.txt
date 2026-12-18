@@ -467,7 +467,12 @@ Before the MVP (R3):
                has no use there) with loopback TIME_WAIT reuse.  Next: the network
                package version in the VM (read 2026-12-18: network-3.2.8.0, a recent
                release); ss -tan in the VM at a failure; a run with
-               SO_REUSEADDR off the connecting socket (repeated, then the full test)
+               SO_REUSEADDR off the connecting socket (repeated, then the full test).
+               Suspect added 2026-12-18: a stale close acting on a reused descriptor
+               number (the hazard D5 found for UDP, Transport/UDP.hs recvLoop): a
+               close(2) of the client's new socket by an old holder would give the
+               relay a FIN after message 2 and the client an error read as "no
+               frame"; test it by logging descriptor numbers at connect and close
            [x] note for list F (wire change): the Noise IK message 2 of the relay and
                DHT channels is the responder's ephemeral key alone, without the
                encrypted payload and tag the Noise specification gives it, so the
@@ -547,8 +552,16 @@ Before the MVP (R3):
            keys (1 mDNS, 3 DNS, 4 the peers option, 5 DHT; 2 does nothing).
            "peer-exchange" stays in mvpExcludedFeatures, so the name is still refused
            at the configuration and switch boundaries
-       [ ] node exchange: SampleNodes/reply DHT request, random sample of up to 16,
-           ping before insert, rate limit; run after bootstrap and at maintenance
+       [x] node exchange: SampleNodes/reply DHT request, random sample of up to 16,
+           ping before insert, rate limit; run after bootstrap and at maintenance.
+           Done 2026-12-18 (NODE-EXCHANGE.md section 3 "Built"; suite node-exchange,
+           threat model A58). Finding fixed with it: nodes learned in lookups never
+           entered the routing table (only bootstrap nodes and addressless inbound
+           senders did); answering nodes are now recorded, replies carry only nodes
+           with an address, and a full bucket prefers them
+       [ ] owner decision: self-announcement of a client's DHT listen address (with a
+           dial-back check). Without it only bootstrap-listed nodes are ever dialable,
+           so node exchange and Dandelion++ stem successors draw from those only
        [ ] Dandelion++ for presence publication: StemStore DHT request, two stem
            successors per 10-minute epoch with a per-neighbour mapping, own records
            to one fixed successor, fluff 0.1, 50-500 ms jitter, fail-safe timer at

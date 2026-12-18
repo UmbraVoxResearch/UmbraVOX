@@ -8,8 +8,8 @@ documents it points to. It is a map, not evidence: evidence lives in
 `doc/recovery/MVP-IMPLEMENTATION-STATUS.md`, `doc/TODO.txt`,
 `doc/assurance-matrix.md` and the commit messages.
 
-Last updated: 2026-12-18 (this file's commit: the chat-peer PEX removed,
-NODE-EXCHANGE.md section 2).
+Last updated: 2026-12-18 (this file's commit: node exchange,
+NODE-EXCHANGE.md section 3, with the routing-table finding fixed).
 
 ## 0. Read first, in this order
 
@@ -493,11 +493,18 @@ In progress:
    (13/13 shards, 4239 PASS, 0 FAIL, 0 warnings); secure-mvp-strict
    passed (724 PASS, 0 FAIL: the removed PEX gate check is the one fewer);
    complexity passed (414 files); lint, format, license passed.
+   Node exchange 2026-12-18 (NODE-EXCHANGE.md section 3 "Built"; threat
+   model A58): node-exchange 8/8 three times with dht, dht-record,
+   dht-transport, dht-service, dht-adversarial, dandelion, presence-sync;
+   full ./uv test passed (13/13 shards, 4259 PASS, 0 FAIL, 0 warnings);
+   secure-mvp-strict passed (744 PASS, 0 FAIL); complexity passed (416
+   files); lint, format, license passed. Open owner decision: self-announcement of a client's
+   DHT address (TODO; without it only bootstrap-listed nodes are dialable).
    Finding: the complexity gate never counts guards (TODO; owner decision
    needed). Next, in order: the live-relay finding (TODO list E has the
    reason seen 2026-12-18 and the next diagnostics: ss -tan at a failure,
    SO_REUSEADDR off the connecting socket); a Glare session's peer offered
-   as a contact or blocked; (6) node exchange (SampleNodes), relay
+   as a contact or blocked; (6) the self-announcement decision, relay
    announcement (N1); (7) Dandelion++ with N2/N3; (8) L1 LAN
    switch; (10) release on the strict profile, retire the chaste-only
    build.

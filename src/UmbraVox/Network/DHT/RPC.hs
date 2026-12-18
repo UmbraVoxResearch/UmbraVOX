@@ -14,6 +14,8 @@
 -- > 0x05 Store
 -- > 0x06 FindValue
 -- > 0x07 FindValueReply
+-- > 0x08 SampleNodes       (node exchange, NODE-EXCHANGE.md section 3)
+-- > 0x09 SampleNodesReply  (at most 'maxSampleNodes' nodes)
 --
 -- See: doc/DHT-NETWORK-PLAN.md section 1.3
 module UmbraVox.Network.DHT.RPC
@@ -29,7 +31,7 @@ import Data.Word (Word64)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as BC
 
-import UmbraVox.Network.DHT.Types (DHTMessage(..), DHTNode(..), NodeId(..))
+import UmbraVox.Network.DHT.Types (DHTMessage(..), DHTNode(..), NodeId(..), maxSampleNodes)
 
 ------------------------------------------------------------------------
 -- Constants
@@ -74,6 +76,12 @@ encodeDHTMessage msg = case msg of
             Left nodes -> BS.singleton 0x00 <> encodeNodeList nodes
             Right val  -> BS.singleton 0x01 <> encodeBytes val
 
+    SampleNodes sender ->
+        BS.singleton 0x08 <> encodeNodeId sender
+
+    SampleNodesReply sender nodes ->
+        BS.singleton 0x09 <> encodeNodeId sender <> encodeNodeList (take maxSampleNodes nodes)
+
 ------------------------------------------------------------------------
 -- Decoding
 ------------------------------------------------------------------------
@@ -94,7 +102,29 @@ decodeDHTMessage bs
         0x05 -> decodeStore (BS.drop 1 bs)
         0x06 -> decodeFindValue (BS.drop 1 bs)
         0x07 -> decodeFindValueReply (BS.drop 1 bs)
+        0x08 -> decodeSampleNodes (BS.drop 1 bs)
+        0x09 -> decodeSampleNodesReply (BS.drop 1 bs)
         _    -> Nothing
+
+-- | Decode SampleNodes: NodeId(32).
+decodeSampleNodes :: ByteString -> Maybe DHTMessage
+decodeSampleNodes bs = do
+    (sender, rest) <- takeNodeId bs
+    guardEmpty rest
+    Just (SampleNodes sender)
+
+-- | Decode SampleNodesReply: NodeId(32) + [DHTNode], at most
+-- 'maxSampleNodes' nodes (a longer list is refused before it is read).
+decodeSampleNodesReply :: ByteString -> Maybe DHTMessage
+decodeSampleNodesReply bs = do
+    (sender, rest1) <- takeNodeId bs
+    count <- getBE16Safe rest1 0
+    if count > maxSampleNodes
+        then Nothing
+        else do
+            (nodes, rest2) <- takeNodeList rest1
+            guardEmpty rest2
+            Just (SampleNodesReply sender nodes)
 
 -- | Decode Ping: NodeId(32).
 decodePing :: ByteString -> Maybe DHTMessage

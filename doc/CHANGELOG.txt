@@ -1,3 +1,13 @@
+Node exchange in the DHT (2026-12-18; UNRELEASED)
+- DHT nodes exchange a random sample of up to 16 dialable nodes
+  (SampleNodes, NODE-EXCHANGE.md section 3): once per requester per
+  minute, three peers per maintenance round, a received node taken only
+  after it answers a ping as itself. Nodes that answer our requests are
+  now recorded with their address (before, a lookup's nodes never entered
+  the routing table), replies carry only nodes with an address, and a
+  full bucket gives an addressless inbound entry's place to a dialable
+  node. Suite node-exchange; threat model A58.
+
 The chat-peer exchange removed (2026-12-18; UNRELEASED)
 - Owner decision 2026-12-17 ("Node exchange and Dandelion++",
   doc/recovery/NODE-EXCHANGE.md section 2): the chat-peer exchange (PEX),

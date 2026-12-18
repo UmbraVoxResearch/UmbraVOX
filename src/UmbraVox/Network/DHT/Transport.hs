@@ -242,6 +242,8 @@ messageSender (FindNodeReply nid _)  = nid
 messageSender (Store nid _ _)        = nid
 messageSender (FindValue nid _)      = nid
 messageSender (FindValueReply nid _) = nid
+messageSender (SampleNodes nid)        = nid
+messageSender (SampleNodesReply nid _) = nid
 
 isStoreMessage :: DHTMessage -> Bool
 isStoreMessage Store{} = True
