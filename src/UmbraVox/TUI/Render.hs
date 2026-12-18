@@ -38,7 +38,7 @@ import UmbraVox.TUI.Dialog (showOverlay, showWarningOverlay, renderHelpOverlay, 
     helpOverlayLines, aboutOverlayLines, newConnOverlayLines, keysOverlayLines,
     verifyOverlayLines, promptOverlayLines, settingsOverlayLines, browseOverlayLines,
     regenKeyOverlayLines, exportWarnOverlayLines, exportKeysOverlayLines,
-    invitationOverlayLines,
+    invitationOverlayLines, privacyOverlayLines, showOverlayScrolled,
     insertLinkOverlayLines, renderInsertLinkOverlay,
     emojiPickerOverlayLines, renderEmojiPickerOverlay,
     bridgeSelectOverlayLines, renderBridgeSelectOverlay,
@@ -787,10 +787,12 @@ statusBarConnTag isEphemeral anyPersistPlugin richEnabled privacy nSessions disc
 -- | The stop, whether the DHT and LAN announcement run now, and whether a
 -- port is open for direct connections in (IN; privacy review 2026-12-17,
 -- L2), always shown (owner decision 2026-12-17): e.g.
--- @DUSK · DHT OFF · LAN OFF · IN OFF@.
-privacyTag :: ReachMode -> Bool -> Bool -> Bool -> String
-privacyTag stop dhtOn lanOn inOn =
-    map toUpper (show stop) ++ " \x00B7 DHT " ++ onOff dhtOn ++ " \x00B7 LAN " ++ onOff lanOn
+-- @DUSK · DHT OFF · LAN OFF · IN OFF@; prefixed with @OFFLINE@ after Go
+-- offline.
+privacyTag :: ReachMode -> Bool -> Bool -> Bool -> Bool -> String
+privacyTag stop dhtOn lanOn inOn offline =
+    (if offline then "OFFLINE \x00B7 " else "") ++ map toUpper (show stop)
+        ++ " \x00B7 DHT " ++ onOff dhtOn ++ " \x00B7 LAN " ++ onOff lanOn
         ++ " \x00B7 IN " ++ onOff inOn
   where
     onOff b = if b then "ON" else "OFF"
@@ -809,10 +811,11 @@ renderStatusBar lay st status richEnabled nSessions = do
     lanOn <- readIORef (cfgMDNSEnabled (asConfig st))
     stop <- readIORef (cfgReachMode (asConfig st))
     inOn <- maybe False (const True) <$> readIORef (cfgListenerThread (asConfig st))
+    offline <- readIORef (cfgOffline (asConfig st))
     let anyPersistPlugin = any (\pid -> pluginEnabledReg pid pluginReg)
             ["key-persistence", "message-storage", "ratchet-persistence", "runtime-logging", "full-persistence"]
         discCount = Set.size discSources
-        connTag = statusBarConnTag isEphemeral anyPersistPlugin richEnabled (privacyTag stop dhtOn lanOn inOn)
+        connTag = statusBarConnTag isEphemeral anyPersistPlugin richEnabled (privacyTag stop dhtOn lanOn inOn offline)
             nSessions discCount
         -- M17.7.1: show session fingerprint in ephemeral mode when idle
         fpTag = case (isEphemeral, mIdentity) of
@@ -862,6 +865,7 @@ render st = do
         mIk <- readIORef (cfgIdentity (asConfig st))
         regenCb <- readIORef (asRegenCheckbox st)
         inOnNow <- maybe False (const True) <$> readIORef (cfgListenerThread (asConfig st))
+        offlineNow <- readIORef (cfgOffline (asConfig st))
         dlgScroll <- readIORef (asDialogScroll st)
         dialogToken <- dialogTokenLines st dlgBuf regenCb dlg
         dhtOnNow <- readIORef (cfgDHTEnabled (asConfig st))
@@ -897,7 +901,7 @@ render st = do
                       selectedToken, mSelStart)
             chromeToken =
                 show (rows, cols, mOpen, menuIdx, dlg, browsePage, browseFilter, dlgBuf, status, dialogToken, dlgScroll,
-                      privacyTag stopNow dhtOnNow lanOnNow inOnNow)
+                      privacyTag stopNow dhtOnNow lanOnNow inOnNow offlineNow)
             token =
                 "ok|L:" ++ show (quickHash leftToken) ++ "|R:" ++ show (quickHash rightToken)
                 ++ "|C:" ++ show (quickHash chromeToken) ++ "|I:" ++ show (quickHash identityToken)
@@ -953,6 +957,7 @@ dialogTokenLines st dlgBuf regenCb dlg =
         Just DlgExportWarn -> pure (exportWarnOverlayLines regenCb)
         Just DlgExportKeys -> exportKeysOverlayLines st
         Just DlgInvitation -> invitationOverlayLines st
+        Just DlgPrivacy -> privacyOverlayLines st
         Just DlgInsertLink -> do
             txt   <- readIORef (asLinkText st)
             url   <- readIORef (asLinkUrl st)
@@ -1009,6 +1014,9 @@ renderOpenDialog st lay dlgBuf dlgScroll regenCb dlg =
         Just DlgInvitation -> do
             lns <- invitationOverlayLines st
             showOverlay lay "Create Invitation" lns
+        Just DlgPrivacy -> do
+            lns <- privacyOverlayLines st
+            showOverlayScrolled lay "Privacy (F5)" lns dlgScroll
         Just DlgInsertLink   -> renderInsertLinkOverlay lay st dlgScroll
         Just DlgEmojiPicker  -> renderEmojiPickerOverlay lay st dlgScroll
         Just DlgBridgeSelect   -> renderBridgeSelectOverlay lay dlgScroll

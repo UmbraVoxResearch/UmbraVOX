@@ -17,6 +17,7 @@ module UmbraVox.TUI.Dialog
     , settingsOverlayLines, browseOverlayLines
     , regenKeyOverlayLines, renderRegenKeyOverlay
     , exportWarnOverlayLines, exportKeysOverlayLines, invitationOverlayLines
+    , privacyOverlayLines, invitationCarries
     , renderPromptOverlay
     , renderDropdown
     , insertLinkOverlayLines
@@ -79,6 +80,8 @@ import UmbraVox.Network.MDNS (MDNSPeer(..))
 import qualified Data.Map.Strict as Map
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as C8
+import UmbraVox.App.Switches (panelReachModes)
+import UmbraVox.Identity.Pin (Invitation(..), parseInvitationURI)
 
 -- Overlays ----------------------------------------------------------------
 overlayBounds :: Layout -> Int -> (Int, Int, Int, Int)
@@ -758,19 +761,18 @@ settingsFullTab ctx tabIx =
         3 ->
             pure
                 [ " Security"
-                , "   c. Privacy:       [" ++ sctxModeLabel ctx ++ "]"
+                , "   c. Privacy panel:  [" ++ sctxModeLabel ctx ++ "]   (also F5)"
                 , if mvpStrictProfile
-                    then "   (Penumbra / Dusk / Twilight; this build has no accept-all stop)"
-                    else "   (Penumbra / Dusk / Twilight / Daylight)"
+                    then "   (Penumbra / Dusk; this build has no accept-all stop)"
+                    else "   (Penumbra / Dusk / Daylight)"
                 , ""
                 , "   Penumbra: contacts through relays only (needs a relay);"
                 , "             your relay sees your address, contacts do not"
                 , "   Dusk:     only your contacts can connect; they see your address"
-                , "   Twilight: contacts, plus requests (not built yet: others refused)"
                 , ""
                 , " A stricter stop closes sessions that are not with a contact."
-                , " DHT and LAN (Discovery tab) stay off until you turn them on;"
-                , " changing the stop turns both off; Penumbra refuses them."
+                , " DHT and LAN (Discovery tab, Privacy panel) stay off until you turn"
+                , " them on; changing the stop turns both off; Penumbra refuses them."
                 ]
         5 -> pure (pluginsTabLines (sctxPluginRegistry ctx))
         _ -> do
@@ -958,15 +960,86 @@ exportKeysOverlayLines st = do
 invitationOverlayLines :: AppState -> IO [String]
 invitationOverlayLines st = do
     uri <- readIORef (asInvitationURI st)
+    mInv <- if null uri then pure Nothing else parseInvitationURI uri
     pure $ if null uri
         then [ "No invitation created.", "", "[ Close ]" ]
         else [ "Invitation (share through a separate trusted channel):"
              , "  " ++ uri
-             , ""
+             , "" ]
+             ++ maybe [] invitationCarries mInv
+             ++ [ ""
              , "The invitee's app publishes its presence under this invitation's"
              , "capability.  Add their invitation back to pin them; then type their"
              , "full fingerprint into the connect prompt to reach them."
              , "", "[ Close ]" ]
+
+-- | What an invitation carries, said plainly (privacy review 2026-12-17,
+-- F10): whoever holds it learns all of this.
+invitationCarries :: Invitation -> [String]
+invitationCarries inv =
+    [ "It carries: " ++ maybe "no name" (\n -> "your name (" ++ n ++ ")") (invName inv)
+        ++ ", your public keys, a presence capability,"
+    , "  " ++ count (length (invEndpoints inv)) "address" "addresses"
+        ++ (if null (invEndpoints inv) then "" else " (where you can be reached)")
+        ++ " and " ++ count (length (invRelays inv)) "relay" "relays" ++ "." ]
+  where
+    count :: Int -> String -> String -> String
+    count 0 _ many = "no " ++ many
+    count 1 one _ = "1 " ++ one
+    count n _ many = show n ++ " " ++ many
+
+-- | The Privacy panel (owner decisions 2026-12-17/18; review-fix list D):
+-- the stop, selected directly; the DHT and LAN switches with what each
+-- reveals; the path setting; Go offline; the listener; what an invitation
+-- carries.
+privacyOverlayLines :: AppState -> IO [String]
+privacyOverlayLines st = do
+    let cfg = asConfig st
+    stop <- readIORef (cfgReachMode cfg)
+    dhtOn <- readIORef (cfgDHTEnabled cfg)
+    lanOn <- readIORef (cfgMDNSEnabled cfg)
+    path <- readIORef (cfgPathMode cfg)
+    offline <- readIORef (cfgOffline cfg)
+    listening <- maybe False (const True) <$> readIORef (cfgListenerThread cfg)
+    relays <- length <$> readIORef (cfgRelayEntries cfg)
+    advertised <- length <$> readIORef (cfgAdvertisedEndpoints cfg)
+    let onOff b = if b then "ON " else "OFF"
+        stopLine (i, m) = (if m == stop then " * [" else "   [") ++ show (i :: Int) ++ "] "
+            ++ padTo 9 (show m) ++ stopText m
+        stopText Penumbra = "contacts through relays only; no address published (needs a relay)"
+        stopText Dusk = "only your contacts (default); direct first"
+        stopText Twilight = "contacts plus requests (requests are not built yet)"
+        stopText Daylight = "anyone (development builds only)"
+        padTo n x = x ++ replicate (n - length x) ' '
+        invAddr = if stop == Penumbra then 0 else advertised
+        relaysNamed
+            | path == DirectOnly && stop /= Penumbra = 0
+            | otherwise = min 4 relays
+    pure $
+        [ (if offline then " OFFLINE.  " else " ") ++ "Privacy stop: " ++ map toUpper (show stop)
+            ++ "   (strictest first; press its number)" ]
+        ++ map stopLine (zip [1 ..] panelReachModes)
+        ++ [ (if stop == Twilight then " * " else "   ")
+                ++ "Twilight (contacts plus requests) is offered when contact requests exist."
+           , "   Changing the stop turns DHT and LAN off; Penumbra refuses them."
+           , ""
+           , " [d] DHT  " ++ onOff dhtOn ++ "  publishes your presence from your IP address to DHT nodes"
+           , "               (until Dandelion++), so contacts find you when your address changes"
+           , " [l] LAN  " ++ onOff lanOn ++ "  announces you on the local network (mDNS)"
+           , " [p] Path      " ++ (if stop == Penumbra then "relays only (Penumbra)"
+                                    else case path of
+                                        DirectFirst -> "direct first, relays as backup"
+                                        DirectOnly -> "direct only (no relay)")
+           , " [o] " ++ (if offline then "Go online" else "Go offline")
+                ++ "   (offline: no listener, no connection, no relay; DHT and LAN paused)"
+           , ""
+           , " IN (listener) " ++ onOff listening
+                ++ "  open only with an advertised endpoint or LAN on; never in Penumbra"
+           , " Relays: " ++ show relays ++ " configured (Settings > Discovery > 7)"
+           , " An invitation from you now carries your name, public keys, a capability,"
+           , "   " ++ show invAddr ++ " address(es) and " ++ show relaysNamed ++ " relay(s)."
+           , ""
+           , "[ Close ]" ]
 
 encodeIdentityHex :: IdentityKey -> IO String
 encodeIdentityHex ik = do

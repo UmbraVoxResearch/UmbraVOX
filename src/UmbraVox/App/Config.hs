@@ -3,6 +3,7 @@
 module UmbraVox.App.Config
     ( SessionId
     , ReachMode(..)
+    , PathMode(..)
     , AppConfig(..)
     ) where
 
@@ -55,6 +56,14 @@ type SessionId = Int
 -- 'cfgWantLAN'; owner decision 2026-12-17); Penumbra refuses both while it
 -- is on; moving the slider never turns either on.
 data ReachMode = Daylight | Twilight | Dusk | Penumbra
+    deriving stock (Eq, Show, Enum, Bounded)
+
+-- | Which paths reach a contact outside Penumbra (owner decision
+-- 2026-12-18, "Slider review findings" 4): direct first with relays as
+-- backup (the default), or direct only (no relay joined, none parked at).
+-- Relay-only is Penumbra; one setting for every stop; a stop change never
+-- widens it.
+data PathMode = DirectFirst | DirectOnly
     deriving stock (Eq, Show, Enum, Bounded)
 
 data AppConfig = AppConfig
@@ -154,4 +163,9 @@ data AppConfig = AppConfig
     , cfgWantLAN             :: IORef Bool
       -- ^ The user's LAN (mDNS) switch, as 'cfgWantDHT'; 'cfgMDNSEnabled'
       -- is whether it runs now.
+    , cfgPathMode            :: IORef PathMode
+      -- ^ Direct first or direct only (kept in the identity store).
+    , cfgOffline             :: IORef Bool
+      -- ^ Go offline (this run only): no listener, no dial, no relay, DHT
+      -- and LAN paused; the switches keep their values.
     }

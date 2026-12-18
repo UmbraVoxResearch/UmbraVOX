@@ -60,7 +60,9 @@ runTests = do
     j <- testStricterStopUsesLiveContacts
     k <- testPenumbraJoinsOnlyConfiguredRelays
     l <- testListenerOnlyWithInboundPath
-    pure (and [a, b, c, d, e, f, g, h, i, j, k, l])
+    m <- testGoOffline
+    n <- testDirectOnlyJoinsNoRelay
+    pure (and [a, b, c, d, e, f, g, h, i, j, k, l, m, n])
 
 someRelay :: IO RelayEntry
 someRelay = do
@@ -480,4 +482,63 @@ testListenerOnlyWithInboundPath = do
         assertEq "a listener only with an advertised endpoint, never in Penumbra"
             (False, False, True, True, True, False, True, True)
             (none, r0, opened, r1, isRight p, r2, isRight d, r3)) `finally` stopListener st
+
+-- | Owner decision 2026-12-18 (list D): Go offline closes every session
+-- and the listener and refuses every dial; going online reopens what the
+-- stop and switches allow.
+testGoOffline :: IO Bool
+testGoOffline = do
+    bob <- mkTestState
+    alice <- mkTestState
+    bobIk <- genIdentity
+    aliceIk <- genIdentity
+    writeIORef (cfgIdentity (asConfig bob)) (Just bobIk)
+    writeIORef (cfgIdentity (asConfig alice)) (Just aliceIk)
+    let cfg = asConfig alice
+        running = maybe False (const True) <$> readIORef (cfgListenerThread cfg)
+        live st = length . filter (maybe False (const True) . siTransport) . Map.elems
+            <$> readIORef (cfgSessions (asConfig st))
+    writeIORef (cfgListenPort cfg) 19470
+    writeIORef (cfgAdvertisedEndpoints cfg) [InvEndpoint "127.0.0.1" 19470]
+    contact <- addTestContact bob aliceIk
+    listening <- startListenerIfNeeded bob bobIk 19471 "test"
+    (do
+        open0 <- syncListener alice "test"
+        connectToPeer alice "127.0.0.1" (Just 19471)
+        up <- waitUntil 10000 ((== 1) <$> live alice)
+        goOffline alice
+        r1 <- running
+        n1 <- live alice
+        dial <- directDialAllowed cfg
+        connectToPeer alice "127.0.0.1" (Just 19471)
+        s1 <- status alice
+        goOnline alice
+        r2 <- running
+        off <- readIORef (cfgOffline cfg)
+        assertEq "offline: no session, no listener, no dial; online: the listener is back"
+            (True, True, True, True, False, 0, False, True, True, False)
+            (contact, listening, open0, up, r1, n1, dial, "Offline" `isPrefixOf` s1, r2, off))
+        `finally` (stopListener bob >> stopListener alice >> closeAll bob >> closeAll alice)
+
+-- | Owner decision 2026-12-18 (list D): direct only joins no relay, even
+-- for a contact reachable only through one.
+testDirectOnlyJoinsNoRelay :: IO Bool
+testDirectOnlyJoinsNoRelay = do
+    alice <- genIdentity
+    bob <- genIdentity
+    mSt <- withStore "direct-only-alice" alice
+    mBobFp <- identityFingerprint (ikEd25519Public bob) (ikX25519Public bob)
+    theirs <- (\i -> InvRelay "127.0.0.1" 19472 (niPublic i)) <$> genNodeIdentity
+    case (mSt, mBobFp) of
+        (Just st, Just fp) -> do
+            added <- addContactAt st bob fp []
+            mStore <- readIORef (cfgIdentityStore (asConfig st))
+            setR <- maybe (pure False) (\store -> isRight <$> identityStoreSetContactRelays store fp [theirs]) mStore
+            writeIORef (cfgPathMode (asConfig st)) DirectOnly
+            connectToContact st fp
+            s <- status st
+            assertEq "direct only: no relay joined for a relay-only contact"
+                (True, True, False, True)
+                (added, setR, "through a relay" `isInfixOf` s, "no invitation endpoint" `isInfixOf` s)
+        _ -> putStrLn "  FAIL: direct-only test setup" >> pure False
 

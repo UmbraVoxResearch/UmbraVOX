@@ -3,10 +3,11 @@
 -- decisions 2026-12-17, OWNER-DECISIONS.md "Slider names, defaults and
 -- switches"; S1: all settings in the encrypted store).
 --
--- Four settings: the slider stop ('reachKey'), the DHT switch ('dhtKey'),
--- the LAN (mDNS) switch ('lanKey') and the configured relays ('relaysKey';
+-- Five settings: the slider stop ('reachKey'), the DHT switch ('dhtKey'),
+-- the LAN (mDNS) switch ('lanKey'), the configured relays ('relaysKey';
 -- security review 2026-12-17, M5/F6: Penumbra depends on them, so they are
--- kept like the stop).  Nothing is asked at startup and
+-- kept like the stop) and the path setting ('pathKey': direct first or
+-- direct only; owner decision 2026-12-18).  Nothing is asked at startup and
 -- everything is off by default: without a stored value the stop is Dusk and
 -- both switches are off.  Only a change the user makes is stored; a value
 -- this version did not write is ignored (the default stays).
@@ -19,7 +20,12 @@ module UmbraVox.App.Switches
     , dhtKey
     , lanKey
     , relaysKey
+    , pathKey
+    , pathModeName
+    , parsePathModeName
+    , storePathMode
     , maxConfiguredRelays
+    , panelReachModes
     , reachModeName
     , parseReachModeName
     , SaveProblem(..)
@@ -36,7 +42,8 @@ import Data.List (intercalate)
 import Data.IORef (readIORef, writeIORef)
 import qualified Data.ByteString.Char8 as C8
 
-import UmbraVox.App.Config (AppConfig(..), ReachMode(..))
+import UmbraVox.App.Config (AppConfig(..), PathMode(..), ReachMode(..))
+import UmbraVox.BuildProfile (mvpStrictProfile)
 import UmbraVox.Identity.Store (identityStoreSetSettings, identityStoreSetting)
 import UmbraVox.Network.LiveRelay.Protocol (RelayEntry, parseRelayEntry, renderRelayEntry)
 
@@ -46,6 +53,27 @@ reachKey = "reach"
 dhtKey = "dht"
 lanKey = "lan"
 relaysKey = "relays"
+
+-- | The stops the Privacy panel offers, strictest first (owner decision
+-- 2026-12-18, "Slider review findings" 5): Twilight is hidden until
+-- contact requests exist (AT-06 W5; until then it behaves as Dusk) and
+-- Daylight exists only in development builds.  Equal to
+-- @filter (/= Twilight) selectableReachModes@ (test: privacy-switches).
+panelReachModes :: [ReachMode]
+panelReachModes = [Penumbra, Dusk] ++ [ Daylight | not mvpStrictProfile ]
+
+pathKey :: String
+pathKey = "path"
+
+-- | The stored name of a path setting.
+pathModeName :: PathMode -> String
+pathModeName DirectFirst = "direct-first"
+pathModeName DirectOnly = "direct-only"
+
+parsePathModeName :: String -> Maybe PathMode
+parsePathModeName v = case [ m | m <- [minBound .. maxBound], pathModeName m == v ] of
+    (m : _) -> Just m
+    [] -> Nothing
 
 -- | Most relays the user may configure (the number an invitation carries).
 maxConfiguredRelays :: Int
@@ -96,6 +124,12 @@ loadSwitches cfg allowed = do
                     pure ([(reachKey, reachModeName m)], n)
             d <- onOff dht (writeIORef (cfgWantDHT cfg)) dhtKey
             l <- onOff lan (writeIORef (cfgWantLAN cfg)) lanKey
+            -- The path setting; a value this version cannot read keeps the
+            -- default (direct first: relays only as backup).
+            path <- fmap C8.unpack <$> identityStoreSetting store pathKey
+            pl <- case path >>= parsePathModeName of
+                Just m -> writeIORef (cfgPathMode cfg) m >> pure [(pathKey, pathModeName m)]
+                Nothing -> pure []
             -- Relays: UMBRAVOX_RELAYS, when set, is for this run; otherwise
             -- the stored ones.  A stored list this version cannot read is
             -- ignored whole, with a notice.
@@ -116,7 +150,7 @@ loadSwitches cfg allowed = do
                         "Penumbra without a relay: nothing connects until you add one (Settings > Discovery > 7)"
                     | otherwise = Nothing
                 notices = [ n | Just n <- [notice, relayNotice, penumbraNotice] ]
-            pure ( r ++ d ++ l ++ rl
+            pure ( r ++ d ++ l ++ pl ++ rl
                  , if null notices then Nothing else Just (intercalate "; " notices) )
   where
     onOff v set k = case v of
@@ -136,6 +170,10 @@ parseRelayList v
     splitComma str = case break (== ',') str of
         (a, ',' : rest) -> a : splitComma rest
         (a, _) -> [a]
+
+-- | Keep the path setting.
+storePathMode :: AppConfig -> PathMode -> IO (Either SaveProblem ())
+storePathMode cfg m = storeSettings cfg [(pathKey, pathModeName m)]
 
 -- | Keep the configured relays (M5/F6).
 storeRelays :: AppConfig -> [RelayEntry] -> IO (Either SaveProblem ())

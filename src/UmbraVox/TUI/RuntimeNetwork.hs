@@ -188,9 +188,10 @@ startListenerIfNeeded st ik port source =
 inboundPathOpen :: AppConfig -> IO Bool
 inboundPathOpen cfg = do
     stop <- readIORef (cfgReachMode cfg)
+    offline <- readIORef (cfgOffline cfg)
     advertised <- readIORef (cfgAdvertisedEndpoints cfg)
     lan <- readIORef (cfgMDNSEnabled cfg)
-    pure (stop /= Penumbra && (not (null advertised) || lan))
+    pure (stop /= Penumbra && not offline && (not (null advertised) || lan))
 
 -- | Open or close the chat listener to match 'inboundPathOpen'; returns
 -- whether it is open afterwards.
@@ -248,9 +249,15 @@ connectToPeer st h mPort
     | Nothing <- mPort, Just fp <- parseFingerprint h = connectToContact st fp
 connectToPeer st h mPort = do
     mode <- readIORef (cfgReachMode (asConfig st))
-    if mode == Penumbra
+    offline <- readIORef (cfgOffline (asConfig st))
+    if offline then emitStatus st offlineRefused
+    else if mode == Penumbra
         then emitStatus st privateDirectRefused
         else connectToAddress st h mPort
+
+-- | Shown when Go offline refuses a connection.
+offlineRefused :: String
+offlineRefused = "Offline: nothing connects (go online in the Privacy panel, F5)"
 
 -- | Refuse a direct dial that would start in Penumbra (security review
 -- 2026-12-17, H1): work begun before a switch to Penumbra (a lookup, a
@@ -540,7 +547,8 @@ connectToContact :: AppState -> Fingerprint -> IO ()
 connectToContact st fp = do
     let cfg = asConfig st
     mStore <- readIORef (cfgIdentityStore cfg)
-    case mStore of
+    offline <- readIORef (cfgOffline cfg)
+    if offline then emitStatus st offlineRefused else case mStore of
         Nothing -> emitStatus st "Unlock the identity store first"
         Just store -> do
             contacts <- identityStoreContacts store
@@ -615,7 +623,9 @@ connectToContactFast st fp c = do
     let fromPresence = [ e | ViaRelay e <- fromMaybe [] mHints ]
     unless (null fromPresence) $
         modifyIORef' (cfgContactRelays cfg) (Map.insert fpBytes fromPresence)
-    relays <- knownContactRelays cfg c
+    -- Direct only (owner decision 2026-12-18): no relay is joined.
+    path <- readIORef (cfgPathMode cfg)
+    relays <- if path == DirectOnly then pure [] else knownContactRelays cfg c
     -- The endpoints of the contact's invitation follow
     -- the presence endpoints, so a contact is reachable
     -- with discovery and services off ("Manual" row of

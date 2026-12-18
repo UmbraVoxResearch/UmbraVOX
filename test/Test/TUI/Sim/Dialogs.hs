@@ -23,8 +23,10 @@ import UmbraVox.TUI.Layout (calcLayout)
 import UmbraVox.TUI.Dialog
     ( browseOverlayLines, overlayBounds, overlayCloseBounds, overlayScrollbarBounds, settingsOverlayLines
     , helpOverlayLines, newConnOverlayLines, promptOverlayLines, wrapOverlayLines, overlayButtonAtLine
+    , privacyOverlayLines
     )
-import UmbraVox.TUI.RuntimeReach (nextReachMode, selectableReachModes)
+import UmbraVox.App.Switches (panelReachModes)
+import UmbraVox.TUI.RuntimeReach (selectableReachModes)
 import UmbraVox.TUI.Types
 import UmbraVox.TUI.Input (handleDialog, handleSettingsDlg, handleNewConnDlg, handleNormal, handleMouseDrag)
 
@@ -582,24 +584,35 @@ loosestStop = case reverse selectableReachModes of
     (m : _) -> m
     [] -> Dusk
 
--- | The privacy slider, strictest first: Penumbra, Dusk, Twilight (and
--- Daylight in development builds), wrapping.  Penumbra needs a relay:
--- without one it is refused and the slider moves on past it.
+-- | Settings > Security > c opens the Privacy panel (owner decision
+-- 2026-12-18: a stop is selected directly, no cycling through wider stops;
+-- Twilight hidden until contact requests exist).  Penumbra needs a relay:
+-- without one it is refused and nothing changes.
 testSettingsConnectionModeCycles :: IO Bool
 testSettingsConnectionModeCycles = do
     st <- mkTestState; writeIORef (asDialogMode st) (Just DlgSettings)
     writeIORef (cfgReachMode (asConfig st)) Dusk
     handleSettingsDlg st (KeyChar 'c')
+    dlg <- readIORef (asDialogMode st)
+    handleDialog st (KeyChar '1')
     mode1 <- readIORef (cfgReachMode (asConfig st))
-    writeIORef (cfgReachMode (asConfig st)) loosestStop
-    handleSettingsDlg st (KeyChar 'c')
+    status1 <- readIORef (asStatusMsg st)
+    handleDialog st (KeyChar (last (show (length panelReachModes))))
     mode2 <- readIORef (cfgReachMode (asConfig st))
-    status <- readIORef (asStatusMsg st)
-    ok1 <- assertEq "settings 'c' first step" Twilight mode1
-    ok2 <- assertEq "settings 'c' skips Penumbra without a relay" (nextReachMode Penumbra) mode2
-    ok3 <- assertEq "settings 'c' says Penumbra needs a relay" True
-        ("Penumbra needs a relay first" `isIn` status)
-    pure (ok1 && ok2 && ok3)
+    handleDialog st (KeyChar '2')
+    mode3 <- readIORef (cfgReachMode (asConfig st))
+    lns <- privacyOverlayLines st
+    ok1 <- assertEq "settings 'c' opens the Privacy panel" (Just DlgPrivacy) dlg
+    ok2 <- assertEq "Penumbra without a relay is refused, nothing changes" (Dusk, True)
+        (mode1, "Penumbra needs a relay first" `isIn` status1)
+    ok3 <- assertEq "a stop is selected by its number" (loosestPanelStop, Dusk) (mode2, mode3)
+    ok4 <- assertEq "the panel hides Twilight and lists the stops" (False, True)
+        (Twilight `elem` panelReachModes, any ("[2] Dusk" `isIn`) lns)
+    pure (ok1 && ok2 && ok3 && ok4)
+
+-- | The loosest stop the panel offers.
+loosestPanelStop :: ReachMode
+loosestPanelStop = last panelReachModes
 
 testSettingsConnectionModeDisconnectsRemoteSessions :: IO Bool
 testSettingsConnectionModeDisconnectsRemoteSessions = do
@@ -630,8 +643,8 @@ testSettingsConnectionModeDisconnectsRemoteSessions = do
             }
     writeIORef (cfgSessions (asConfig st)) (Map.singleton sid si)
     writeIORef (cfgNextId (asConfig st)) 2
-    -- The loosest stop of this build; 'c' wraps to Penumbra (refused
-    -- without a relay) and moves on to Dusk, which is stricter.
+    -- The loosest stop of this build; the panel selects Dusk, which is
+    -- stricter.
     writeIORef (cfgReachMode (asConfig st)) loosestStop
     sessionsBefore <- readIORef (cfgSessions (asConfig st))
     let hadTransport = case Map.lookup sid sessionsBefore of
@@ -640,6 +653,7 @@ testSettingsConnectionModeDisconnectsRemoteSessions = do
                 Nothing -> False
             Nothing -> False
     handleSettingsDlg st (KeyChar 'c')
+    handleDialog st (KeyChar '2')
     sessionsAfter <- readIORef (cfgSessions (asConfig st))
     let disconnected = case Map.lookup sid sessionsAfter of
             Just found -> case siTransport found of
@@ -648,9 +662,9 @@ testSettingsConnectionModeDisconnectsRemoteSessions = do
             Nothing -> False
     status <- readIORef (asStatusMsg st)
     anyClose (AnyTransport txB)
-    ok1 <- assertEq "settings 'c' starts from remote session" True hadTransport
+    ok1 <- assertEq "the panel starts from a remote session" True hadTransport
     ok2 <- assertEq "a stricter stop closes a session that is not with a contact" True disconnected
-    ok3 <- assertEq "settings 'c' status names the stop and the closed count" True
+    ok3 <- assertEq "the panel's status names the stop and the closed count" True
         ("DUSK" `isIn` status && "1 session(s) closed" `isIn` status)
     pure (ok1 && ok2 && ok3)
 

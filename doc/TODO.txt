@@ -274,7 +274,7 @@ Before the MVP (R3):
            review fixes M2/L4 (failed saves shown), M4 (UMBRAVOX_REACH for this run
            only) and M6 (unreadable stored stop -> strictest). Tests: privacy-switches,
            reach-mode, tui-render, tui-sim-dialogs, mvp-scope
-       [ ] slider step 3d: the path setting, decided 2026-12-18 in its reduced form
+       [x] slider step 3d: the path setting, decided 2026-12-18 in its reduced form
            (direct first or direct only; relay-only is Penumbra; Go offline action);
            built in review-fix list D below
        [x] finding (checked 2026-12-17): development builds with persistent storage
@@ -285,9 +285,10 @@ Before the MVP (R3):
            compile-time ephemeral and never asks. Decided 2026-12-18: default off, no
            question, switched on in Settings > Storage (review-fix list C below). Fixed
            2026-12-18 (the question and its getLine are gone)
-       [ ] slider step 3c: the Privacy panel (slider + DHT + LAN, what each reveals),
+       [x] slider step 3c: the Privacy panel (slider + DHT + LAN, what each reveals),
            one key from the main screen and a status-bar click; menu entries kept;
-           one record per setting (closes the two-record mDNS/PEX finding for mDNS)
+           one record per setting (closes the two-record mDNS/PEX finding for mDNS).
+           Done 2026-12-18 with review-fix list D below
        [ ] slider review fixes, all in the MVP (OWNER-DECISIONS "Slider review findings",
            2026-12-18), in this order:
            [x] A security: H1 Penumbra at registration and dial + stop generation; M1 atomic
@@ -317,8 +318,17 @@ Before the MVP (R3):
                choice is ephemeral with a pointer to Settings > Storage. Tests:
                privacy-switches testStartupOrder; app-startup (no question, no
                listener by default, listener before storage with an endpoint)
-           [ ] D panel: Privacy panel, direct stop selection, Twilight hidden until W5;
-               path setting (direct-first / direct-only), Go offline; F10/F11 texts
+           [x] D panel: Privacy panel, direct stop selection, Twilight hidden until W5;
+               path setting (direct-first / direct-only), Go offline; F10/F11 texts.
+               Done 2026-12-18: DlgPrivacy (F5, status-bar click, Settings > Security >
+               c; the slider cycle is gone); App.Switches panelReachModes; PathMode and
+               cfgPathMode ("path" in the store; direct only parks at, joins and names
+               no relay); cfgOffline (run only; dials, joins, registrations and the
+               listener check it); Dialog invitationCarries. Twilight stays accepted
+               from the store and UMBRAVOX_REACH (it behaves as Dusk until W5). Tests:
+               privacy-switches testPanelStops, testPathKept, testInvitationCarries;
+               reach-mode testGoOffline, testDirectOnlyJoinsNoRelay; tui-sim-dialogs;
+               tui-render
            [ ] E store: one-byte setting values, padded payload (F7 part); F9 padded
                reservations
            [ ] F wire change (step 4): identity-hiding handshake + knock (F1) with P2/P7

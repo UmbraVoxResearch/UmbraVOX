@@ -32,7 +32,13 @@ module UmbraVox.TUI.RuntimeReach
     , nextReachMode
     , setReachMode
     , setReachModeFor
-    , cycleReachMode
+    , panelReachModes
+    , selectReachMode
+    , togglePathMode
+    , pathModeLabel
+    , goOffline
+    , goOnline
+    , toggleOffline
     ) where
 
 import Control.Concurrent (killThread)
@@ -48,18 +54,20 @@ import Data.Time.Clock.POSIX (getPOSIXTime)
 
 import UmbraVox.App.RuntimeLog (logEvent)
 import UmbraVox.App.Switches
-    ( SaveProblem(..), dhtKey, lanKey, parseReachModeName, reachKey, reachModeName, saveNote
-    , storeReachMode, storeSettings )
+    ( SaveProblem(..), dhtKey, lanKey, panelReachModes, parseReachModeName, reachKey, reachModeName, saveNote
+    , storePathMode, storeReachMode, storeSettings )
 import UmbraVox.BuildProfile
-    ( BuildPluginId(..), mvpStrictProfile, pluginEnabled, pluginUnavailableStatus )
+    ( BuildPluginId(..), buildSupportsDiscovery, mvpStrictProfile, pluginEnabled, pluginUnavailableStatus )
 import UmbraVox.Identity.Pin (Fingerprint(..))
 import UmbraVox.Identity.Store (StoredContact(..), identityStoreContacts)
 import UmbraVox.Network.Discovery (DiscoverySource(..))
 import UmbraVox.Network.TransportClass (anyClose, anyInfo)
 import UmbraVox.TUI.RuntimeEvent (RuntimeEvent(..), applyRuntimeEvents)
-import UmbraVox.TUI.RuntimeNetwork (connectToContact, stopDHTParticipation, stopPresenceSync, syncListener)
-import UmbraVox.TUI.RuntimeRelay (nudgeRelayRuntime)
-import UmbraVox.TUI.RuntimeSettings (stopMDNSManager)
+import UmbraVox.TUI.RuntimeNetwork
+    ( connectToContact, getOrCreateIdentity, startDHTParticipation, startPresenceSync
+    , stopDHTParticipation, stopPresenceSync, syncListener )
+import UmbraVox.TUI.RuntimeRelay (ensureRelayRuntime, nudgeRelayRuntime, stopRelayRuntime)
+import UmbraVox.TUI.RuntimeSettings (restartMDNS, stopMDNSManager)
 import UmbraVox.TUI.Types
 
 -- | @penumbra@, @dusk@, @twilight@ or @daylight@ (any case).  Whether the
@@ -110,29 +118,91 @@ openness Twilight = 1
 openness Dusk = 0
 openness Penumbra = 0
 
--- | Settings: move the slider one stop, reporting the outcome.  Penumbra
--- without a relay is refused and the slider moves on past it, saying why.
-cycleReachMode :: AppState -> IO ()
-cycleReachMode st
+-- | The Privacy panel: select a stop directly (no cycling through wider
+-- stops), reporting the outcome.  Refused (nothing changes) for a stop the
+-- build does not offer or Penumbra without a relay.
+selectReachMode :: AppState -> ReachMode -> IO ()
+selectReachMode st m
     | not (pluginEnabled PluginConnectionModeSelection) = do
         _ <- setReachMode st Dusk
-        status (pluginUnavailableStatus PluginConnectionModeSelection)
+        status st (pluginUnavailableStatus PluginConnectionModeSelection)
     | otherwise = do
-        current <- readIORef (cfgReachMode (asConfig st))
-        let next = nextReachMode current
-        r <- setReachModeFor True st next
-        case r of
-            Right n -> status (describe next n)
-            Left e -> do
-                let after = nextReachMode next
-                r2 <- if after == current then pure (Right (0, "")) else setReachModeFor True st after
-                now <- readIORef (cfgReachMode (asConfig st))
-                status (e ++ "; " ++ either id (describe now) r2)
-  where
-    status m = applyRuntimeEvents st [EventSetStatus m]
-    describe m (n, note) = reachModeLabel m ++ ": " ++ reachModeSummary m
-        ++ (if n > 0 then "; " ++ show n ++ " session(s) closed" else "")
-        ++ "; DHT and LAN off" ++ note
+        old <- readIORef (cfgReachMode (asConfig st))
+        r <- setReachModeFor True st m
+        status st $ case r of
+            Left e -> e
+            Right (n, note) -> reachModeLabel m ++ ": " ++ reachModeSummary m
+                ++ (if n > 0 then "; " ++ show n ++ " session(s) closed" else "")
+                ++ (if m /= old then "; DHT and LAN off" else "") ++ note
+
+status :: AppState -> String -> IO ()
+status st m = applyRuntimeEvents st [EventSetStatus m]
+
+-- | The path setting as the panel shows it.
+pathModeLabel :: PathMode -> String
+pathModeLabel DirectFirst = "direct first, relays as backup"
+pathModeLabel DirectOnly = "direct only (no relay)"
+
+-- | Direct first <-> direct only, kept in the store; applied to the relay
+-- parking at once.  Penumbra is relay-only whatever this says.
+togglePathMode :: AppState -> IO ()
+togglePathMode st = do
+    let cfg = asConfig st
+    old <- readIORef (cfgPathMode cfg)
+    let new = if old == DirectFirst then DirectOnly else DirectFirst
+    writeIORef (cfgPathMode cfg) new
+    saved <- storePathMode cfg new
+    nudgeRelayRuntime cfg
+    stop <- readIORef (cfgReachMode cfg)
+    status st ("Path: " ++ pathModeLabel new
+        ++ (if stop == Penumbra then " (Penumbra stays relays only)" else "") ++ saveNote saved)
+
+-- | Go offline (owner decision 2026-12-18, "Slider review findings" 4):
+-- every session closed, no listener, no dial, no relay, DHT and LAN paused.
+-- For this run only; the switches keep their values for 'goOnline'.
+goOffline :: AppState -> IO ()
+goOffline st = do
+    let cfg = asConfig st
+    -- The flag first: every dial, join and registration checks it.
+    writeIORef (cfgOffline cfg) True
+    dhtOn <- readIORef (cfgDHTEnabled cfg)
+    when dhtOn (stopDHTParticipation st)
+    stopPresenceSync st
+    writeIORef (cfgMDNSEnabled cfg) False
+    stopMDNSManager st
+    _ <- syncListener st "offline"
+    stopRelayRuntime cfg
+    taken <- takeSessions cfg (\_ _ -> True)
+    closeTaken "Session closed: offline" taken
+    logEvent cfg "settings.offline" [("closed", show (length taken))]
+    status st ("Offline: " ++ show (length taken)
+        ++ " session(s) closed; no listener, no connection, no relay; DHT and LAN paused")
+
+-- | Back online: the listener, DHT, LAN and relays as the stop and the
+-- switches allow.
+goOnline :: AppState -> IO ()
+goOnline st = do
+    let cfg = asConfig st
+    writeIORef (cfgOffline cfg) False
+    stop <- readIORef (cfgReachMode cfg)
+    wantDHT <- readIORef (cfgWantDHT cfg)
+    wantLAN <- readIORef (cfgWantLAN cfg)
+    let allowed = stop /= Penumbra && buildSupportsDiscovery
+    when (wantLAN && allowed) $ do
+        writeIORef (cfgMDNSEnabled cfg) True
+        restartMDNS st
+    dht <- if wantDHT && allowed then startDHTParticipation st else pure (Right ())
+    startPresenceSync st
+    _ <- syncListener st "online"
+    ik <- getOrCreateIdentity cfg
+    ensureRelayRuntime st ik
+    logEvent cfg "settings.online" []
+    status st ("Online" ++ either ("; DHT start failed: " ++) (const "") dht)
+
+toggleOffline :: AppState -> IO ()
+toggleOffline st = do
+    offline <- readIORef (cfgOffline (asConfig st))
+    if offline then goOnline st else goOffline st
 
 -- | Select a stop and keep it in the store.  'Right' with the number of
 -- sessions it closed; 'Left' with the reason when refused (a stop the build

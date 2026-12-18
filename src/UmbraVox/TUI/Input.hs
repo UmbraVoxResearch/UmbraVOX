@@ -24,6 +24,7 @@ import UmbraVox.TUI.Types
 import UmbraVox.TUI.Render (render)
 import UmbraVox.TUI.Menu (toggleMenu, handleMenu, openMenu, closeMenu, executeMenuItem)
 import UmbraVox.TUI.RuntimeCommand (runRuntimeCommand, RuntimeCommand(..), wrapSelectionMarkersLink)
+import UmbraVox.App.Switches (panelReachModes)
 import UmbraVox.TUI.PaginatedList (pageItemBySlot, pageMaxIndex, slicePage, psPage)
 import UmbraVox.TUI.Dialog
     ( browseOverlayLines, overlayBounds, overlayButtonAtLine, overlayCloseBounds
@@ -31,7 +32,7 @@ import UmbraVox.TUI.Dialog
     , helpOverlayLines, aboutOverlayLines, newConnOverlayLines
     , verifyOverlayLines, keysOverlayLines, promptOverlayLines, settingsTabLabels
     , regenKeyOverlayLines, exportWarnOverlayLines, exportKeysOverlayLines
-    , invitationOverlayLines
+    , invitationOverlayLines, privacyOverlayLines
     , wrapOverlayLines, insertLinkOverlayLines, emojiPickerOverlayLines
     , bridgeSelectOverlayLines, bridgeAuthOverlayLines
     , bridgeContactsOverlayLines
@@ -303,7 +304,9 @@ handleNormal st key = do
         KeyF2    -> toggleMenu st MenuPrefs
         KeyF3    -> toggleMenu st MenuIdentity
         KeyF4    -> toggleMenu st MenuIdentity
-        KeyF5    -> pure ()
+        -- The Privacy panel (owner decision 2026-12-17: one key from the
+        -- main screen and a status-bar click).
+        KeyF5    -> runRuntimeCommand st CmdOpenPrivacy
         KeyEscape -> do
             dlg <- readIORef (asDialogMode st)
             case dlg of
@@ -328,6 +331,7 @@ dialogLineCount st DlgRegenKey = do
 dialogLineCount _ DlgExportWarn = pure (length (exportWarnOverlayLines False))
 dialogLineCount st DlgExportKeys = length <$> exportKeysOverlayLines st
 dialogLineCount st DlgInvitation = length <$> invitationOverlayLines st
+dialogLineCount st DlgPrivacy = length <$> privacyOverlayLines st
 dialogLineCount st DlgInsertLink = do
     txt   <- readIORef (asLinkText st)
     url   <- readIORef (asLinkUrl st)
@@ -361,6 +365,7 @@ dialogLines st DlgExportWarn = do
     pure (exportWarnOverlayLines checked)
 dialogLines st DlgExportKeys = exportKeysOverlayLines st
 dialogLines st DlgInvitation = invitationOverlayLines st
+dialogLines st DlgPrivacy = privacyOverlayLines st
 dialogLines st DlgInsertLink = do
     txt   <- readIORef (asLinkText st)
     url   <- readIORef (asLinkUrl st)
@@ -452,7 +457,10 @@ handleMouseClick st row col = do
             let rows = dialogRenderedLines lay rawLines
             handleDialogMouseClick st lay mode rows rawLines row col
         Nothing -> do
-            if row == 1
+            if row == lRows lay
+                -- A click on the status bar opens the Privacy panel.
+                then runRuntimeCommand st CmdOpenPrivacy
+            else if row == 1
                 then handleMenuBarClick st lay col
                 else do
                     mOpen <- readIORef (asMenuOpen st)
@@ -552,6 +560,7 @@ closeOnlyLines st DlgRegenKey = do
 closeOnlyLines _  DlgExportWarn = pure (exportWarnOverlayLines False)
 closeOnlyLines st DlgExportKeys = exportKeysOverlayLines st
 closeOnlyLines st DlgInvitation = invitationOverlayLines st
+closeOnlyLines st DlgPrivacy = privacyOverlayLines st
 closeOnlyLines _  DlgBridgeAuth = pure bridgeAuthOverlayLines
 closeOnlyLines _  DlgBridgeContacts = pure bridgeContactsOverlayLines
 closeOnlyLines _  _          = pure []
@@ -1255,6 +1264,7 @@ handleDialog st key = do
         Just DlgExportWarn -> handleScrollableInteractive st key (handleExportWarnDlg st key)
         Just DlgExportKeys -> handleScrollableReadOnly st key DlgExportKeys
         Just DlgInvitation -> handleScrollableReadOnly st key DlgInvitation
+        Just DlgPrivacy    -> handleScrollableInteractive st key (handlePrivacyDlg st key)
         Just DlgInsertLink   -> handleInsertLinkDlg st key
         Just DlgEmojiPicker  -> handleEmojiPickerDlg st key
         Just DlgBridgeSelect   -> handleBridgeSelectDlg st key
@@ -1268,6 +1278,22 @@ handleDialog st key = do
                 KeyBackspace -> modifyIORef' (asDialogBuf st) (\s -> if null s then s else init s)
                 _            -> pure ()
         _ -> closeDialog st
+
+-- | The Privacy panel: a stop by its number (no cycling through wider
+-- stops), d DHT, l LAN, p path, o Go offline/online; Enter or q closes.
+-- The panel stays open, showing the result.
+handlePrivacyDlg :: AppState -> InputEvent -> IO ()
+handlePrivacyDlg st key = case key of
+    KeyChar c
+        | c >= '1' && c <= '9', i <- fromEnum c - fromEnum '1', i < length panelReachModes ->
+            runRuntimeCommand st (CmdSelectReachMode (panelReachModes !! i))
+        | c == 'd' -> runRuntimeCommand st CmdToggleDHT
+        | c == 'l' -> runRuntimeCommand st CmdToggleMDNS
+        | c == 'p' -> runRuntimeCommand st CmdTogglePath
+        | c == 'o' -> runRuntimeCommand st CmdToggleOffline
+        | c == 'q' -> closeDialog st
+    KeyEnter -> closeDialog st
+    _ -> pure ()
 
 -- | Handle key input for a read-only scrollable dialog.
 -- Scroll keys (Up/Down/PageUp/PageDown) scroll the overlay;
@@ -1638,7 +1664,7 @@ handleSettingsDlg st (KeyChar 'b') = do
                 unless (null val) $
                     runRuntimeCommand st (CmdSetDebugLogPath val)))
 handleSettingsDlg st (KeyChar 'B') = handleSettingsDlg st (KeyChar 'b')
-handleSettingsDlg st (KeyChar 'c') = runRuntimeCommand st CmdCycleReachMode
+handleSettingsDlg st (KeyChar 'c') = runRuntimeCommand st CmdOpenPrivacy
 handleSettingsDlg st (KeyChar 'C') = handleSettingsDlg st (KeyChar 'c')
 handleSettingsDlg st (KeyChar 'd') = do
     tabIx <- readIORef (asDialogTab st)

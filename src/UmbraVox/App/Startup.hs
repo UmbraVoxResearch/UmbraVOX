@@ -91,7 +91,7 @@ import UmbraVox.Storage.Encryption
     ( getOrCreateSalt, deriveStorageKey )
 import UmbraVox.Storage.InMemory (newInMemoryStorage)
 import UmbraVox.App.Config
-    ( AppConfig(..), ReachMode(..) )
+    ( AppConfig(..), PathMode(..), ReachMode(..) )
 import UmbraVox.App.Defaults (defaultDHTPort)
 import UmbraVox.Plugin.Registry (defaultPersistencePlugins, enablePlugin, resolveEnable)
 import qualified UmbraVox.Plugin.Registry as Registry
@@ -229,6 +229,8 @@ newDefaultAppConfig = do
         <*> newIORef Map.empty           -- cfgPendingPlain: responder queues before start
         <*> newIORef (dhtOn && pluginEnabled PluginDiscovery)  -- cfgWantDHT: off unless switched on
         <*> newIORef False               -- cfgWantLAN: off unless switched on
+        <*> newIORef DirectFirst         -- cfgPathMode: direct first, relays as backup
+        <*> newIORef False               -- cfgOffline: online
 
 initializeLocalIdentity :: AppConfig -> IO IdentityKey
 initializeLocalIdentity cfg = do

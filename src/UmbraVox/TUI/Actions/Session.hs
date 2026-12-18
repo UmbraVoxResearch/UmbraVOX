@@ -117,11 +117,15 @@ addSessionFor cfg t session peerName mFp = do
     when (mFp /= Nothing) (sendRelayNotice cfg sid)
     pure sid
 
--- | Whether a direct dial may start now: not in Penumbra.  Checked before
--- every direct dial, so work started before a switch to Penumbra does not
--- dial afterwards (security review 2026-12-17, H1).
+-- | Whether a direct dial may start now: not in Penumbra and not offline.
+-- Checked before every direct dial, so work started before a switch to
+-- Penumbra (or Go offline) does not dial afterwards (security review
+-- 2026-12-17, H1).
 directDialAllowed :: AppConfig -> IO Bool
-directDialAllowed cfg = (/= Penumbra) <$> readIORef (cfgReachMode cfg)
+directDialAllowed cfg = do
+    stop <- readIORef (cfgReachMode cfg)
+    offline <- readIORef (cfgOffline cfg)
+    pure (stop /= Penumbra && not offline)
 
 -- | Close and refuse a direct transport while the stop is Penumbra (a relay
 -- circuit passes).  Called after a dial connects, before the handshake,
@@ -129,10 +133,15 @@ directDialAllowed cfg = (/= Penumbra) <$> readIORef (cfgReachMode cfg)
 refuseDirectInPenumbra :: AppConfig -> AnyTransport -> String -> IO ()
 refuseDirectInPenumbra cfg t peerName = do
     stop <- readIORef (cfgReachMode cfg)
-    when (stop == Penumbra && not ("relay:" `isPrefixOf` anyInfo t)) $ do
-        anyClose t `catch` \(_ :: SomeException) -> pure ()
-        logEvent cfg "session.refused.penumbra" [("peer", peerName)]
-        throwIO (userError "Penumbra: a direct connection is refused (the privacy stop changed while it connected)")
+    offline <- readIORef (cfgOffline cfg)
+    let refuse why = do
+            anyClose t `catch` \(_ :: SomeException) -> pure ()
+            logEvent cfg "session.refused" [("peer", peerName), ("reason", why)]
+            throwIO (userError why)
+    -- Offline refuses every session, relayed ones too.
+    when offline (refuse "Offline: a connection is refused (go online first)")
+    when (stop == Penumbra && not ("relay:" `isPrefixOf` anyInfo t)) $
+        refuse "Penumbra: a direct connection is refused (the privacy stop changed while it connected)"
 
 sendResultLabel :: SendResult -> String
 sendResultLabel r = case r of

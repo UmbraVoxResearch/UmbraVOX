@@ -19,7 +19,7 @@ import System.Directory (createDirectoryIfMissing, removeDirectoryRecursive)
 import System.FilePath ((</>))
 
 import Test.Util (assertEq, getProjectTmpDir, strToBS)
-import UmbraVox.App.Config (AppConfig(..), ReachMode(..))
+import UmbraVox.App.Config (AppConfig(..), PathMode(..), ReachMode(..))
 import UmbraVox.App.Startup (newDefaultAppConfig)
 import UmbraVox.App.Switches
 import UmbraVox.BuildProfile (buildSupportsDiscovery)
@@ -31,7 +31,9 @@ import UmbraVox.Identity.Store
 import UmbraVox.Network.DHT.Transport (DHTNodeIdentity(..), genNodeIdentity)
 import UmbraVox.Network.LiveRelay.Protocol (RelayEntry(..))
 import UmbraVox.TUI.Handshake (genIdentity)
-import UmbraVox.TUI.RuntimeReach (setReachMode, setReachModeFor)
+import UmbraVox.TUI.Dialog (invitationCarries)
+import UmbraVox.Identity.Pin (InvEndpoint(..), InvRelay(..), Invitation(..))
+import UmbraVox.TUI.RuntimeReach (selectableReachModes, setReachMode, setReachModeFor)
 import UmbraVox.TUI.RuntimeRelay (applyRelaySetting)
 import UmbraVox.TUI.StartupPrivacy (StartupEnv(..), applyStartupPrivacy, noStartupEnv)
 import UmbraVox.TUI.Types (AppState, asConfig, asStatusMsg)
@@ -47,7 +49,8 @@ runTests = do
     createDirectoryIfMissing True dir
     results <- sequence
         [ testDefaults, testNames, testNoStore, testRoundTrip dir, testIgnored dir, testEnvThisRunOnly dir
-        , testConcurrentSaves dir, testAllOrNothing dir, testRelaysKept dir, testStartupOrder dir ]
+        , testConcurrentSaves dir, testAllOrNothing dir, testRelaysKept dir, testStartupOrder dir
+        , testPanelStops, testPathKept dir, testInvitationCarries ]
     _ <- try (removeDirectoryRecursive dir) :: IO (Either IOException ())
     pure (and results)
 
@@ -294,4 +297,47 @@ testStartupOrder dir = do
         (,,,) <$> readIORef (cfgReachMode cfg) <*> readIORef (cfgDHTEnabled cfg)
               <*> readIORef (cfgMDNSEnabled cfg)
               <*> (maybe False (const True) <$> readIORef (cfgListenerThread cfg))
+
+-- | Owner decision 2026-12-18 (list D): the panel offers the build's stops
+-- without Twilight, strictest first.
+testPanelStops :: IO Bool
+testPanelStops = assertEq "the panel's stops: the build's, without Twilight, strictest first"
+    (filter (/= Twilight) selectableReachModes, [Penumbra]) (panelReachModes, take 1 panelReachModes)
+
+-- | The path setting is kept and read back; the default is direct first.
+testPathKept :: FilePath -> IO Bool
+testPathKept dir = do
+    mStore <- newStore dir "path.store"
+    case mStore of
+        Nothing -> pure False
+        Just store -> do
+            cfg <- newDefaultAppConfig
+            d0 <- readIORef (cfgPathMode cfg)
+            writeIORef (cfgIdentityStore cfg) (Just store)
+            saved <- storePathMode cfg DirectOnly
+            cfg2 <- newDefaultAppConfig
+            writeIORef (cfgIdentityStore cfg2) (Just store)
+            _ <- loadSwitches cfg2 [Penumbra, Dusk, Twilight]
+            back <- readIORef (cfgPathMode cfg2)
+            assertEq "path: direct first by default; direct only kept and read back"
+                (DirectFirst, Right (), DirectOnly, [Just DirectFirst, Just DirectOnly, Nothing])
+                (d0, saved, back, map parsePathModeName ["direct-first", "direct-only", "relay-only"])
+
+-- | Privacy review 2026-12-17, F10: the invitation dialog says what an
+-- invitation carries.
+testInvitationCarries :: IO Bool
+testInvitationCarries = do
+    let inv n eps rs = Invitation (BS.replicate 32 1) (BS.replicate 32 2) n eps (BS.replicate 32 3) rs BS.empty
+        text = unwords . invitationCarries
+        relay = InvRelay "127.0.0.1" 19469 (BS.replicate 32 4)
+    assertEq "an invitation says its name, addresses and relays"
+        (True, True, True)
+        ( "no addresses and 1 relay" `isInfix` text (inv Nothing [] [relay])
+        , "your name (ann)" `isInfix` text (inv (Just "ann") [InvEndpoint "198.51.100.7" 7853] [])
+        , "1 address (where you can be reached) and no relays"
+            `isInfix` text (inv Nothing [InvEndpoint "198.51.100.7" 7853] []) )
+  where
+    isInfix needle hay = any (needle `isPrefixOf`) (tails' hay)
+    tails' [] = [[]]
+    tails' xs@(_ : rest) = xs : tails' rest
 

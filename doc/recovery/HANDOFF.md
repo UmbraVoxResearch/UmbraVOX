@@ -383,9 +383,15 @@ In progress:
    passed; secure-mvp-strict passed (672 PASS lines). Testnet scenarios
    (`./uv testnet`) are not rerun since the listener became gated: clients
    that are dialled directly must set UMBRAVOX_ADVERTISED_ENDPOINT, as the
-   current scenarios do. Next, in order: review-fix lists D (Privacy panel,
-   path, Go offline),
-   E (store padding, reservations); (4) P2 certificate and P7 labels with
+   current scenarios do. List D (Privacy panel F5 / status-bar click /
+   Settings > Security > c; stops selected directly, Twilight hidden until
+   W5; path setting direct first or direct only; Go offline; invitation and
+   DHT texts) done 2026-12-18: build 0 warnings; privacy-switches,
+   reach-mode (twice), tui-render, tui-sim-dialogs, tui-sim-settings-edge,
+   relay-runtime, live-relay, hardening-tcp 13/13, mvp-scope, mvp-gate,
+   app-startup, chat-api 31/31, mdns passed; secure-mvp-strict passed (677
+   PASS lines). Next, in order: review-fix list E (store padding,
+   reservations); (4) P2 certificate and P7 labels with
    the identity-hiding handshake (F); (5) W1–W9 requests; (6) remove the
    chat-peer PEX, node exchange, relay announcement; (7) Dandelion++ with
    N2/N3; (8) L1 LAN switch; (9) S2 config files; (10) release on the strict

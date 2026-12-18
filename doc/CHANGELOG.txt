@@ -1,3 +1,24 @@
+Privacy panel, path setting and Go offline (2026-12-18; UNRELEASED)
+- F5 (or a click on the status bar, or Settings > Security > c) opens the Privacy
+  panel: the stop, chosen directly by its number (no more cycling through wider
+  stops); DHT (d) and LAN (l) with what each reveals; the path (p); Go offline (o);
+  the listener; and what an invitation from you carries.
+- Twilight is no longer offered until contact requests exist (until then it worked
+  as Dusk); a stored or UMBRAVOX_REACH Twilight still works.
+- Path: direct first with relays as backup (default), or direct only (no relay
+  joined or parked at, and invitations name none). Kept in the identity store.
+  Penumbra stays relays only. A stop change never widens it.
+- Go offline closes every session and the listener, stops the relays, pauses DHT
+  and LAN and refuses every connection until you go online again; for this run
+  only. The status bar shows OFFLINE.
+- The invitation dialog says what the invitation carries (name, keys, capability,
+  addresses, relays); the panel says the DHT publishes from your IP address until
+  Dandelion++ (privacy review F10, F11).
+- Verified: privacy-switches testPanelStops, testPathKept, testInvitationCarries;
+  reach-mode testGoOffline, testDirectOnlyJoinsNoRelay; tui-sim-dialogs (the panel
+  from Settings); tui-render (OFFLINE); 13 suites and the strict gate passed
+  in the VM.
+
 Nothing asked at start, also about storage (2026-12-18; UNRELEASED)
 - Development builds no longer ask "Enable persistent storage?" at start: storage
   stays off until you turn it on in Settings > Storage (owner decision: no startup

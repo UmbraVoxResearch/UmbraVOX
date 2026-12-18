@@ -40,7 +40,7 @@ import UmbraVox.TUI.RuntimeNetwork
     ( applyListenPort, connectGroupTargets, connectToPeer, dhtBootstrapEntry, startDHTParticipation
     , startListenerOnPort, stopDHTParticipation, getOrCreateIdentity, syncListener )
 import UmbraVox.TUI.RuntimeRelay (applyRelaySetting, applyContactRelayPort)
-import UmbraVox.TUI.RuntimeReach (cycleReachMode)
+import UmbraVox.TUI.RuntimeReach (selectReachMode, toggleOffline, togglePathMode)
 import UmbraVox.App.Switches (dhtKey, saveNote, storeSwitch)
 import UmbraVox.App.Startup
     ( addPersistentContact, markPersistentContactVerified
@@ -93,7 +93,13 @@ data RuntimeCommand
     | CmdClearSelectedHistory
     | CmdToggleMDNS
     | CmdSetRelays String
-    | CmdCycleReachMode
+    | CmdOpenPrivacy
+      -- ^ The Privacy panel (F5, a click on the status bar's privacy
+      -- tag, Settings > Security > c).
+    | CmdSelectReachMode ReachMode
+    | CmdToggleDHT
+    | CmdTogglePath
+    | CmdToggleOffline
     | CmdSetContactRelayPort String
     | CmdTogglePEX
     | CmdTogglePersistentStorage
@@ -192,8 +198,14 @@ runRuntimeCommand st cmd = case cmd of
     CmdClearSelectedHistory -> clearSelectedHistoryConfirmed st
     -- LAN on opens the listener, LAN off closes it unless an advertised
     -- endpoint keeps it open (privacy review F3/F4).
-    CmdToggleMDNS          -> toggleMDNSSetting st >> void (syncListener st "settings")
-    CmdCycleReachMode      -> cycleReachMode st
+    CmdToggleMDNS          -> unlessOffline st (toggleMDNSSetting st >> void (syncListener st "settings"))
+    CmdOpenPrivacy         -> do
+        writeIORef (asDialogScroll st) 0
+        writeIORef (asDialogMode st) (Just DlgPrivacy)
+    CmdSelectReachMode m   -> selectReachMode st m
+    CmdToggleDHT           -> unlessOffline st (toggleDiscoverySource st DiscDHT >> void (syncListener st "settings"))
+    CmdTogglePath          -> togglePathMode st
+    CmdToggleOffline       -> toggleOffline st
     CmdSetRelays raw       -> getOrCreateIdentity (asConfig st) >>= \ik -> applyRelaySetting st ik raw
     CmdSetContactRelayPort raw -> getOrCreateIdentity (asConfig st) >>= \ik -> applyContactRelayPort st ik raw
     CmdTogglePEX           -> togglePeerExchange st
@@ -217,7 +229,8 @@ runRuntimeCommand st cmd = case cmd of
     CmdRekeyGroup          -> groupCommand st (promptRekeyGroup st)
     CmdNewBridgeChat       -> applyRuntimeEvents st [EventSetDialog (Just DlgBridgeSelect)]
     CmdExchangePeers       -> runManualPeerExchange st
-    CmdToggleDiscoverySource srcIx -> toggleDiscoverySourceByIndex st srcIx >> void (syncListener st "settings")
+    CmdToggleDiscoverySource srcIx ->
+        unlessOffline st (toggleDiscoverySourceByIndex st srcIx >> void (syncListener st "settings"))
     CmdQuit                -> quitApp st
 
 -- | Refresh the plugin and transport catalogs, then open the settings dialog.
@@ -488,6 +501,14 @@ toggleDiscoverySourceByIndex st srcIx = do
         then toggleDiscoverySource st (sources !! srcIx)
         else pure ()
 
+-- | Offline: the switches wait until the user goes online.
+unlessOffline :: AppState -> IO () -> IO ()
+unlessOffline st act = do
+    offline <- readIORef (cfgOffline (asConfig st))
+    if offline
+        then applyRuntimeEvents st [EventSetStatus "Offline: go online first (o in the Privacy panel, F5)"]
+        else act
+
 -- | Toggle one discovery source: the DHT entry starts or stops node
 -- participation, every other entry flips its stored preference.
 toggleDiscoverySource :: AppState -> DiscoverySource -> IO ()
@@ -688,8 +709,11 @@ createInvitationFor st raw =
                     let mName = if null name then Nothing else Just name
                     -- The relays we wait at, so the invitee can reach us
                     -- there with no lookup (T04 item 5B; Penumbra needs it).
-                    relays <- map relayToInv . take invitationMaxRelays
-                        <$> readIORef (cfgRelayEntries (asConfig st))
+                    -- Direct only parks at no relay, so it names none.
+                    path <- readIORef (cfgPathMode (asConfig st))
+                    relays <- if path == DirectOnly && reach /= Penumbra then pure []
+                        else map relayToInv . take invitationMaxRelays
+                            <$> readIORef (cfgRelayEntries (asConfig st))
                     mInv <- signInvitationWithRelays edSec (ikX25519Public ik) mName endpoints cap relays
                     case mInv >>= invitationURI of
                         Nothing -> setStatus st "Invitation creation failed"

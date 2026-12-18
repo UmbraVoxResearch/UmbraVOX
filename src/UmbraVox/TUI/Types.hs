@@ -16,6 +16,7 @@ module UmbraVox.TUI.Types
     , asRunning
     , DialogMode(..)
     , ReachMode(..)
+    , PathMode(..)
     , AppConfig(..)
     , Layout(..)
     , Rect(..)
@@ -33,7 +34,7 @@ import UmbraVox.BuildProfile
 import UmbraVox.App.Types
     ( ContactStatus(..), statusTag, SessionInfo(..), SessionCrypto(..), BridgeState(..) )
 import UmbraVox.App.Config
-    ( SessionId, ReachMode(..), AppConfig(..) )
+    ( SessionId, ReachMode(..), PathMode(..), AppConfig(..) )
 import UmbraVox.App.State
     ( CoreState(..) )
 
@@ -142,6 +143,7 @@ data DialogMode = DlgHelp | DlgAbout | DlgSettings | DlgVerify | DlgNewConn
     | DlgKeys | DlgBrowse | DlgRegenKey | DlgExportWarn | DlgExportKeys
     | DlgInsertLink | DlgEmojiPicker | DlgInvitation
     | DlgBridgeSelect | DlgBridgeAuth | DlgBridgeContacts
+    | DlgPrivacy
     | DlgPrompt String (String -> IO ())
 
 instance Eq DialogMode where
@@ -161,6 +163,7 @@ instance Eq DialogMode where
     DlgBridgeSelect   == DlgBridgeSelect   = True
     DlgBridgeAuth     == DlgBridgeAuth     = True
     DlgBridgeContacts == DlgBridgeContacts = True
+    DlgPrivacy        == DlgPrivacy        = True
     DlgPrompt a _ == DlgPrompt b _ = a == b
     _             == _             = False
 
@@ -178,6 +181,7 @@ instance Show DialogMode where
     show DlgInsertLink   = "DlgInsertLink"
     show DlgEmojiPicker  = "DlgEmojiPicker"
     show DlgInvitation   = "DlgInvitation"
+    show DlgPrivacy      = "DlgPrivacy"
     show DlgBridgeSelect   = "DlgBridgeSelect"
     show DlgBridgeAuth     = "DlgBridgeAuth"
     show DlgBridgeContacts = "DlgBridgeContacts"

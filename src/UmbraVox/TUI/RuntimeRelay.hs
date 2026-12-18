@@ -239,9 +239,15 @@ reconcile st ik = do
     mStore <- readIORef (cfgIdentityStore cfg)
     contacts <- maybe (pure []) identityStoreContacts mStore
     mode <- readIORef (cfgReachMode cfg)
+    offline <- readIORef (cfgOffline cfg)
+    path <- readIORef (cfgPathMode cfg)
     -- Penumbra parks only at relays the user configured: a relay a contact
-    -- runs would show that contact our address.
-    relays <- filter (\(_, viaOffer) -> mode /= Penumbra || not viaOffer) <$> parkingRelays cfg
+    -- runs would show that contact our address.  Offline parks nowhere;
+    -- direct only parks nowhere outside Penumbra (owner decision
+    -- 2026-12-18; Penumbra is relay-only whatever the path setting).
+    let parkNowhere = offline || (path == DirectOnly && mode /= Penumbra)
+    relays <- if parkNowhere then pure []
+        else filter (\(_, viaOffer) -> mode /= Penumbra || not viaOffer) <$> parkingRelays cfg
     let wanted = Map.fromList
             [ ((reKey e, scCapability c), (e, viaOffer, c))
             | (e, viaOffer) <- relays
@@ -307,7 +313,9 @@ acceptRelayed st ik c t = do
 joinViaRelays :: AppState -> IdentityKey -> Fingerprint -> ByteString -> [RelayEntry]
               -> IO (Either String String)
 joinViaRelays _ _ _ _ [] = pure (Left "no relay")
-joinViaRelays st ik fp cap relays = go relays []
+joinViaRelays st ik fp cap relays = do
+    offline <- readIORef (cfgOffline (asConfig st))
+    if offline then pure (Left "offline") else go relays []
   where
     -- Every relay in turn; the reasons of all failures are kept.
     go [] reasons = pure (Left (intercalate "; " (reverse reasons)))
