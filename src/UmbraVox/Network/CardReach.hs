@@ -22,6 +22,15 @@
 -- The label differs from the card knock's ('UmbraVox.Protocol.Knock.cardKnockKey'):
 -- a knock key is never a lookup key, and the other way round.
 --
+-- The same capability is the card's relay slot (A5, 2026-12-19): the owner
+-- parks one reservation under it at each relay the user configured
+-- ('UmbraVox.TUI.RuntimeRelay'), the record names those relays, and a
+-- holder joins the slot there and knocks with the card.  Every holder of
+-- the card can compute the slot, so a holder can also park in it: that
+-- only keeps the owner's own reservation from being reached (a denial of
+-- service against the owner, by someone the owner gave the card), never
+-- an impersonation, since the handshake is pinned to the card's keys.
+--
 -- What the capability does not give: the private presence of the owner's
 -- contacts (pairwise capabilities, exchanged on acceptance, under another
 -- derivation) or a trusted address.  A holder shares the slot's signing
@@ -33,7 +42,7 @@
 --
 -- Publication is the owner's choice ('UmbraVox.TUI.RuntimeNetwork.cardReachInputs'):
 -- nothing is stored unless the user runs the DHT, accepts card requests,
--- has made a card and advertises an address.
+-- has made a card and has an address or a relay to name.
 module UmbraVox.Network.CardReach
     ( cardReachLabel
     , cardReachCapability
@@ -47,7 +56,6 @@ import Data.Word (Word64)
 
 import qualified UmbraVox.Crypto.Generated.FFI.HKDF as HKDFFFI
 import UmbraVox.Identity.Card (ContactCard(..))
-import UmbraVox.Identity.Pin (InvEndpoint(..))
 import UmbraVox.Network.DHT (DHTState, PresenceError(..), publishPresence, resolvePresence)
 import UmbraVox.Network.DHT.Lookup (SendRPC)
 import UmbraVox.Network.DHT.Record (RecordError(..))
@@ -65,25 +73,27 @@ cardReachCapability token xOwner
     | BS.length token /= 16 || BS.length xOwner /= 32 = pure Nothing
     | otherwise = Just <$> HKDFFFI.hkdfSHA256 xOwner token cardReachLabel 32
 
--- | Store the owner's current direct addresses under the card's slot (one
--- presence v2 record, 'UmbraVox.Network.DHT.publishPresence'); returns the
--- number of peers asked to store it.  Refuses an empty address list (a
--- record must carry one) and a malformed token or key.
+-- | Store the owner's reachability for card holders under the card's slot
+-- (one presence v2 record, 'UmbraVox.Network.DHT.publishPresence'): the
+-- current direct addresses and the relays the card's slot is parked at
+-- (A5, 2026-12-19); returns the number of peers asked to store it.
+-- Refuses an empty hint list (a record must carry one) and a malformed
+-- token or key.
 publishCardReach
     :: DHTState
     -> BS.ByteString      -- ^ owner identity Ed25519 secret seed (32 bytes)
     -> BS.ByteString      -- ^ the card's 16-byte token
     -> BS.ByteString      -- ^ the owner's X25519 identity public key (32 bytes)
-    -> [InvEndpoint]      -- ^ the addresses to publish
+    -> [PresenceHint]     -- ^ the addresses and relays to publish
     -> Word64             -- ^ now (POSIX seconds)
     -> SendRPC
     -> IO (Either RecordError Int)
-publishCardReach st secret token xOwner endpoints now sendRPC = do
+publishCardReach st secret token xOwner hints now sendRPC = do
     mCap <- cardReachCapability token xOwner
-    case (mCap, encodeHints (map DirectHint endpoints)) of
+    case (mCap, encodeHints hints) of
         (Just cap, Just payload)
-            | not (null endpoints) -> publishPresence st secret cap payload now sendRPC
-        _ -> pure (Left (RecordMalformed "card reach: bad token, key or addresses"))
+            | not (null hints) -> publishPresence st secret cap payload now sendRPC
+        _ -> pure (Left (RecordMalformed "card reach: bad token, key or hints"))
 
 -- | Look up a card's reach record: the slot of the card's token, opened
 -- with the card's Ed25519 key as the pinned owner ('UmbraVox.Network.DHT.resolvePresence'

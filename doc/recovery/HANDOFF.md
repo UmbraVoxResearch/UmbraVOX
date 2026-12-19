@@ -552,9 +552,11 @@ part; CONTACT-CARD.md section 3):**
   one only with Internet discovery on and requests set to card), and the
   card carries no address"; in relay-only, "Relay-only sends no card
   request: it takes no direct path, and a card's owner publishes no address
-  to it". `TUI/ContactCard.hs`: the card prompt says that the advertised
-  address is published under the card while requests are CARD and Internet
-  discovery is on, and that a new card ends that for the old one.
+  to it" (replaced by part 2, next entry: relay-only now sends a card
+  request through a configured relay). `TUI/ContactCard.hs`: the card
+  prompt says that the advertised address is published under the card
+  while requests are CARD and Internet discovery is on, and that a new
+  card ends that for the old one.
 - **Tests.** New suite `card-reach` (`test/Test/Network/CardReach.hs`;
   `coreSuites`, `coreNetworkSuites`, `secureMVPSuites`, shard `network`):
   the capability (32 bytes, deterministic, another for another token or
@@ -593,11 +595,12 @@ part; CONTACT-CARD.md section 3):**
   Haskell files (max complexity 8)", VM_RESULT=PASS (console
   `a5-complexity.log`, `a5-complexity-vm-exec.log`). Not run by this task:
   `./uv build`, `./uv test`, `secure-mvp-strict`, `./uv check` as a whole,
-  the strict build dir, UAT-13/15/16/19 on an installed package.
+  the strict build dir, UAT-13/15/16/18/19 on an installed package.
 - **Open (A5 remainder, in order).** The relay path of a card request: a
   card slot parked at the owner's relays, a circuit accepted with the card
   knock and taken as a request, relay-only first contact (T04 values open;
-  WF-06 "relay-only first contact can fail"). WF-08: a learned address for
+  WF-06 "relay-only first contact can fail") — done the same day, part 2
+  (next entry). WF-08: a learned address for
   the record (self-announcement, dial-back) so an owner without an
   advertised endpoint is found too. Dandelion++ publication, N1 relay
   announcements, N2 distinct-network count, N3 cached and decoy lookups
@@ -605,6 +608,140 @@ part; CONTACT-CARD.md section 3):**
   independent review; REV-05/REV-07 on the installed package. The
   N2 status "not published: network too small" would replace the
   `presence.card.not_stored` log line.
+
+**A5 Card requests through a relay, part 2 (lane A; implemented
+2026-12-19, in the main checkout, uncommitted when written; review R03,
+WF-06 "relay-only first contact can fail"; T04; CONTACT-CARD.md section 3
+"The card's slot", LIVE-RELAY.md "The card's slot"):**
+
+- **The gap.** Part 1 gave a card's record addresses a holder can dial;
+  behind NAT or in relay-only there is none, and relay-only refused a card
+  request outright. This part is the relay path; A5 stays `[ ]` in the
+  queue (WF-08 and Dandelion++/N1-N3 remain).
+- **The card's slot (`TUI/RuntimeRelay.hs`).** `ParkSlot` (a contact's
+  slot or the card's), `cardParkInputs` (requests set to card and a card
+  made), `reconcile` parks it at each relay the user configured by the same
+  worker (fresh key), counted in the F9 padding (`paddedSlotCount
+  (contacts + 1)`: a card with no contact parks the padded 16; at a
+  contact's relay a decoy takes its place, so the count is the same). The
+  slot capability is the card reach capability; the rid is `deriveRid`
+  with it. **T04 value open: the rid derivation reused with the card
+  capability.** Offline, locked and direct only park nothing, as for
+  contacts; relay-only parks it (configured relays only). A new card
+  nudges the parking (`TUI/ContactCard.hs`).
+- **Accepting (`acceptCardRelayed`).** The responder handshake under the
+  current card's knock alone (a circuit of a replaced card meets no entry:
+  refused before a byte is sent), then `Network/Listener.hs
+  `inboundDecision`, now exported and read from the request setting instead
+  of the reach mode (relay-only with requests card takes a card request
+  through a relay; the direct listener takes none there, before the
+  handshake), and the listener's registration (`registerRequestInbound`,
+  `registerInboundPeer`) through `tuiCallbacks`, which moved from
+  RuntimeNetwork to RuntimeRelay (re-exported). Blocked key refused,
+  contact a session, else a request (16 pending, one per key), else
+  refused; nothing registers across a lock (generation read first).
+- **The holder (`dialCard` → `cardDirect`, then `cardViaRelays`;
+  `joinCardViaRelays`, `joinSlot` shared with `joinViaRelays`).** The
+  record's addresses, the card's addresses, then the relays: those the
+  record names (Fast only) and those the user configured; relay-only joins
+  only its own and takes no direct path (relay-only first contact: two
+  users meet at a relay both configured); direct only joins none. The
+  card reach record carries the owner's configured relays as `ViaRelay`
+  hints (`CardReach.hs` `publishCardReach` takes hints; `cardReachInputs`:
+  an address or a relay, none in direct only). `TUI/Requests.hs`
+  `requestTakenBy` takes the request setting: a card request stays when
+  relay-only is turned on if it came through a relay; a direct one closes
+  (`RuntimeReach.enterRelayOnly`). Statuses: "Request sent #N with a
+  contact card to X via relay host:port: pending until accepted ...";
+  relay-only without a relay: "... add one (Settings, F2: Discovery, 7) or
+  turn relay-only off (Privacy panel, F5, 2)"; no relay connected: "No
+  relay connected for a request to X: its owner waits at the relays it
+  configured, so share one ..., or try again later" (reasons in the log
+  `connect.card.relay.failed`).
+- **Residual (threat model A66).** Every card holder can compute the slot,
+  so one can park in it (newest reservation wins) and keep the owner's
+  reservation from being joined: denial of service against that owner's
+  card reach by someone the owner gave the card, never impersonation.
+  A67: the slot escapes no limit (the relay's, the 30 s handshake bound,
+  the request limits, the lock generation).
+- **Tests.** `relay-runtime` `testCardSlot` (new, relay on 19451): a card
+  without an address and requests none parks nothing; requests card parks
+  the padded 16 with no contact, at the configured relay (named in the
+  relay hints); a stranger with the slot's capability and a random knock
+  is refused, no request; a relay-only holder without a relay gets the
+  status; relay-only on both sides: the request arrives by card, out of
+  the session list, the holder's row pending with the card's token;
+  blocking closes it and the key gets none again; accepting makes the
+  holder's row accepted through the circuit; parked again after the joins.
+  `card-reach`: the record names the relays, relays alone are a record,
+  an empty record is refused, a relay with no address publishes, direct
+  only names none. `tui-sim-dialogs`
+  `testRelayOnlyKeepsRelayedCardRequests` (new).
+- **Run on this tree (per-package checks; the full gates are the
+  driver's).** `UMBRAVOX_VM_MEM_MB=11264 UMBRAVOX_VM_CORES=3 ./uv exec --
+  bash scripts/dev/devbuild.sh`: rc=0, 0 error and 0 warning lines
+  (`build/vm-output/devbuild-errors.txt` empty; six earlier runs were red:
+  a `go` applied to too few arguments, a `timeout`/`Either` mismatch in
+  `acceptCardRelayed` (rewritten as an empty knock entry), an unused
+  `sessionPeer` and three unused imports, `closeRequestsWhere` imported
+  from the wrong module, a literal `\n` before a new test, a nested
+  `Either` and a `LoopbackTransport`/`AnyTransport` mix in the tests).
+  `./uv exec -- bash scripts/dev/suites.sh card-reach relay-runtime
+  reach-mode live-relay contact-card privacy-switches lock-workflow
+  tui-sim-dialogs tui-sim-settings-edge presence-sync hardening-tcp`:
+  in-VM status 0 on both runs (before and after the relay-only request
+  rule of `enterRelayOnly` was added); every suite rc=0: card-reach 24
+  PASS, relay-runtime 41 PASS, reach-mode 27, live-relay 38, contact-card
+  4, privacy-switches 32, lock-workflow 12, tui-sim-dialogs 80,
+  tui-sim-settings-edge 36, presence-sync 11, hardening-tcp 70, 0 FAIL,
+  each "All tests passed" (logs `build/test-tmp/goose/a5p2-logs/`, console
+  `a5p2-suites.log`, `a5p2-suites2.log`). `./uv check complexity`:
+  "Checked 426 Haskell files (max complexity 8)", VM_RESULT=PASS, twice
+  (`a5p2-complexity.log`, `a5p2-complexity2.log`). Not run by this task:
+  `./uv build`, `./uv test`, `secure-mvp-strict`, `./uv check` as a whole,
+  the strict build dir, UAT-13/15/16/18/19 on an installed package.
+- **Review of A5 part 2, B1 — fixed 2026-12-19 (same working tree, still
+  uncommitted).** The review found the dialogs test of the relay-only
+  request rule unable to fail: both of its requests were made by card, so
+  `map prByCard left == [True]` only said "one request remains", and an
+  inverted rule (the direct one kept, the relayed one closed) passed it.
+  Fix in `test/Test/TUI/Sim/Dialogs.hs` only: the assertion names the
+  request that stayed (`map prAddress left == ["relayed-request"]`), keeps
+  `length left == 1` explicit and still checks the card flag. No product
+  change (`RuntimeReach.enterRelayOnly` is right). **Mutation check:** with
+  the rule inverted in `RuntimeReach.hs` (keep the direct one) the suite
+  fails, `got: (2,1,["direct-request"],[True],True,0)`, i.e. the old
+  assertion would have passed (`a5b1-mutation2.log`,
+  `a5b1-mutation-suite-tui-sim-dialogs.log`; `a5b1-mutation.log` is a
+  first attempt whose mutated line had a parenthesis unbalanced, a parse
+  error); the file was restored byte-identical (sha256 and the diff
+  against HEAD compared) before the final run. Found on the way: the same
+  change had 12 lines over 120 columns in `Dialogs.hs`, `CardReach.hs`
+  and `RelayRuntime.hs` (none in HEAD), which `./uv check lint` refuses
+  (the gate's own grep); wrapped, no token changed. Review N7: the two
+  "UAT-13/15/16/19" of the part-1 and part-2 entries read 18/19 as the
+  rest does. Run on this tree (one VM job,
+  `build/test-tmp/goose/a5b1-check.sh` inline to `./uv exec`; console
+  `a5b1-check2.log`, copies in `a5b1-logs/`; `a5b1-check.log` is the same
+  job before the wrapping): `devbuild.sh` rc=0, 0 error and 0 warning
+  lines (the three test modules recompiled); `suites.sh` with the 11
+  suites of part 2: every rc=0, 0 FAIL, tui-sim-dialogs 80 PASS,
+  privacy-switches 32, reach-mode 27, lock-workflow 12, relay-runtime 41,
+  card-reach 24, contact-card 4, tui-sim-settings-edge 36, live-relay 38,
+  presence-sync 11, hardening-tcp 70; `cabal run check-complexity`:
+  "Checked 426 Haskell files (max complexity 8)". Not run: `./uv build`,
+  `./uv test`, `secure-mvp-strict`, `./uv check` as a whole (the
+  driver's). Left for the lead, non-blocking: N2 (relays chosen at the
+  start of a dial: relay-only switched on meanwhile joins record-named
+  relays), N3 (status for a record of relays only in direct only), N4 (one
+  status not generation-guarded), N5 (`cardRelayFailed` text for offline
+  and a refused handshake), N6 (LIVE-RELAY.md "verified contacts with a
+  capability").
+- **Open (A5 remainder, in order).** WF-08: a learned address for the
+  record (self-announcement, dial-back). Dandelion++ publication, N1 relay
+  announcements, N2 distinct-network count, N3 cached and decoy lookups.
+  T01/T03 review of the label; **T04 review of the card slot rid**; the
+  independent review; REV-05/REV-07 on the installed package.
 
 **2026-12-18, first implementation step (this commit):**
 
@@ -817,11 +954,12 @@ In progress:
 ## 3. Next, in order
 
 **Immediately next (2026-12-19):** (a) the remainder of A5, the next `[ ]`
-of the review queue, section 5, in this order: the relay path of a card
-request (a card slot parked at the owner's relays, a circuit accepted with
-the card knock; relay-only first contact; T04 values open), WF-08
-self-announcement and a learned address for the card reach record, Dandelion++
-publication and N1–N3 (UAT-13/15/16/18/19 on the installed package); after it
+of the review queue, section 5, in this order: WF-08 self-announcement and
+a learned address for the card reach record, Dandelion++ publication and
+N1–N3 (UAT-13/15/16/18/19 on the installed package); T04 review of the card
+slot rid is an owner item (section 2, "A5 Card requests through a relay,
+part 2"); the relay path of a card request and relay-only first contact
+are built (A5 part 2, see below); after it
 the queue in order (A6, A7, ...), then the exit warning "live messages are
 not saved" left by A3 (section 2, "A3 Lock");
 (b)
@@ -835,8 +973,18 @@ UVRA payload, store v8, the S08 settings keys and the card reach label
 advertised addresses under the card's slot on the DHT, published only under
 the owner's consents; a holder finds them before the card's own addresses)
 is in the main checkout, uncommitted when written (2026-12-19): section 2,
-"A5 Card reach record (part 1)"; the driver commits it and its full gates
-run with the batch. S08 (simple settings
+"A5 Card reach record (part 1)"; A5 part 2 (the relay path of a card
+request: the card's slot parked at the owner's configured relays, a
+circuit accepted under the card's knock then the listener's own decision,
+the holder joining the relays the record names and its own; relay-only
+first contact; T04: the rid derivation reused with the card capability is
+open) is in the main checkout, uncommitted when written (2026-12-19):
+section 2, "A5 Card requests through a relay, part 2"; the blocking
+finding B1 of its review (the dialogs test did not name the request that
+stayed) and the over-long test lines of the same change are fixed in the
+same working tree (2026-12-19; section 2, "Review of A5 part 2, B1 —
+fixed"); the driver commits them and their full gates run with the batch.
+S08 (simple settings
 replacing the named stops; UVS-04/08, WF-10, UAT-02/16/24) is committed
 locally in the main checkout (2026-12-19, not pushed): section 2, "S08
 simple settings"; its full gates run with the batch before push. A2
@@ -860,8 +1008,9 @@ tree before the push.
 
 **How it is worked (2026-12-18):** goose lanes per `doc/recovery/AGENT-PIPELINE.md`.
 Lane A (main checkout) takes the review queue's section 5 in order (A1 S08,
-A2, A3 lock, A4 passphrase policy and A5 part 1 done; the remainder of A5
-next) and, when it is empty, the items above in order except (b). The step-1 work is `a752d418`; S08 and A2 are in the main checkout
+A2, A3 lock, A4 passphrase policy and A5 parts 1 and 2 done; the remainder
+of A5, WF-08 and Dandelion++/N1–N3, next) and, when it is empty, the items
+above in order except (b). The step-1 work is `a752d418`; S08 and A2 are in the main checkout
 (2026-12-19, not pushed).
 Lane B (parallel worktree, branch lane-b): doc/recovery/HANDOFF-LANE-B.md. It owns
 (b) and items 0–1 below (F* SHA512 and the F* gate); item 2 (test network) waits

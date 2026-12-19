@@ -15,7 +15,7 @@ import UmbraVox.Chat.OutboundQueue (newQueue, maxQueueDepth, maxMessageAge)
 import UmbraVox.Chat.Session (initChatSession)
 import UmbraVox.Network.MDNS (MDNSPeer(..))
 import UmbraVox.Network.Transport.Loopback (newLoopbackPair)
-import UmbraVox.Network.TransportClass (AnyTransport(..), anyClose)
+import UmbraVox.Network.TransportClass (AnyTransport(..), anyClose, anyRecv, anySend, TransportHandle(..))
 import UmbraVox.Crypto.Random (randomBytes)
 import UmbraVox.Storage.Anthony (openDB, closeDB, saveMessage, messageCount)
 import UmbraVox.TUI.Actions (startBrowse, startSettings)
@@ -79,6 +79,7 @@ runTests = do
         , testSettingsAutoSaveToggle
         , testSettingsPrivacyPanel
         , testRequestLimit
+        , testRelayOnlyKeepsRelayedCardRequests
         , testSettingsConnectionModeDisconnectsRemoteSessions
         , testSettingsRetentionAppliesAndPrunes
         , testSettingsOverlayNumbering
@@ -644,6 +645,61 @@ testRequestLimit = do
                 r <- try (registerRequest (asConfig st) (AnyTransport txA) session "peer"
                         (\si -> PendingRequest (BS.replicate 32 1) (BS.replicate 32 2) "peer" 0 False si))
                 pure (either (\(e :: SomeException) -> Left (show e)) Right r)
+
+-- | A5 (2026-12-19): with relay-only on and requests set to card, a card
+-- request that came through a relay stays (it is how first contact works
+-- in relay-only); one that came in through a direct connection closes with
+-- the direct sessions.  With requests none every request closes.
+testRelayOnlyKeepsRelayedCardRequests :: IO Bool
+testRelayOnlyKeepsRelayedCardRequests = do
+    st <- mkTestState; writeIORef (asDialogMode st) (Just DlgSettings)
+    handleSettingsDlg st (KeyChar 'c')
+    handleDialog st (KeyChar '1')        -- requests: none -> card
+    k1 <- niPublic <$> genNodeIdentity
+    writeIORef (cfgRelayEntries (asConfig st)) [RelayEntry "127.0.0.1" 19469 k1]
+    direct <- oneCardRequest st "direct-request" False
+    relayed <- oneCardRequest st "relayed-request" True
+    let cfg = asConfig st
+    before <- Map.elems <$> readIORef (cfgRequests cfg)
+    handleDialog st (KeyChar '2')        -- relay-only: on
+    left <- Map.elems <$> readIORef (cfgRequests cfg)
+    handleDialog st (KeyChar '1')        -- requests: card -> none
+    noneLeft <- Map.size <$> readIORef (cfgRequests cfg)
+    _ <- closeAllRequests cfg
+    -- Both requests came by card, so the card flag says which kind they
+    -- are, not which one stayed: the label of the one left does (review
+    -- B1 of A5 part 2: an inverted rule, the direct one kept, must fail).
+    ok <- assertEq ("relay-only keeps a card request that came through a relay, closes a direct one; "
+                    ++ "requests none closes all")
+            (2, 1, ["relayed-request"], [True], True, 0)
+            (length before, length left, map prAddress left, map prByCard left
+            , isRight' relayed && isRight' direct, noneLeft)
+    pure ok
+  where
+    isRight' = either (const False) (const True)
+    oneCardRequest st label viaRelay = do
+        (txA, _txB) <- newLoopbackPair label
+        secret <- randomBytes 32
+        dhSecret <- randomBytes 32
+        peerPub <- randomBytes 32
+        mSession <- initChatSession secret dhSecret peerPub
+        case mSession of
+            Nothing -> pure (Left "initChatSession returned Nothing")
+            Just session -> do
+                let t = if viaRelay then AnyTransport (RelayLabelled (AnyTransport txA)) else AnyTransport txA
+                r <- try (registerRequest (asConfig st) t session label
+                        (\si -> PendingRequest (BS.replicate 32 1) (BS.replicate 32 2) label 0 True si))
+                pure (either (\(e :: SomeException) -> Left (show e)) (const (Right ())) r)
+
+-- | A transport labelled like a relay circuit (the label is what the
+-- registration checks; the bytes travel a loopback pair).
+newtype RelayLabelled = RelayLabelled AnyTransport
+
+instance TransportHandle RelayLabelled where
+    thSend (RelayLabelled t) = anySend t
+    thRecv (RelayLabelled t) = anyRecv t
+    thClose (RelayLabelled t) = anyClose t
+    thInfo _ = "relay:127.0.0.1:19451"
 
 testSettingsConnectionModeDisconnectsRemoteSessions :: IO Bool
 testSettingsConnectionModeDisconnectsRemoteSessions = do

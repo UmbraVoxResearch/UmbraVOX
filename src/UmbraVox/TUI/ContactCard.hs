@@ -11,6 +11,7 @@ module UmbraVox.TUI.ContactCard
     , addContactFromCard
     ) where
 
+import Control.Monad (when)
 import qualified Data.ByteString as BS
 import Data.Char (isSpace, toLower)
 import Data.IORef (readIORef, writeIORef)
@@ -28,6 +29,7 @@ import UmbraVox.Identity.Store
     ( ContactState(..), IdentityStore, StoredContact(..), cardTokenLen, identityStoreCardToken, identityStoreIdentity
     , identityStoreSetCardToken )
 import UmbraVox.TUI.RuntimeEvent (RuntimeEvent(..), applyRuntimeEvents)
+import UmbraVox.TUI.RuntimeRelay (nudgeRelayRuntime)
 import UmbraVox.TUI.Types
 
 -- | Open the card prompt: the card, what it carries, and "new" to replace
@@ -70,9 +72,11 @@ contactCardText st store renew = do
         ++ " (with requests NONE only your contacts connect); share it only with people you want"
         ++ " requests from. It carries " ++ (if null name then "no name" else "your name")
         ++ ", your public keys and " ++ show n ++ " address(es): " ++ uri
-        ++ "   While requests are CARD and Internet discovery is on, your advertised address is also"
-        ++ " published under this card on the discovery network, so a holder finds you after your"
-        ++ " address changes; a new card ends that for the old one."
+        ++ "   While requests are CARD and Internet discovery is on, your advertised address and your"
+        ++ " configured relays are also published under this card on the discovery network, so a holder"
+        ++ " finds you after your address changes; with a relay configured (Settings, F2: Discovery, 7)"
+        ++ " a holder's request also reaches you through it, behind NAT and in relay-only, where only"
+        ++ " a relay you both configured does; a new card ends all that for the old one."
         ++ "   Type new and Enter for a new card (the old one stops working at once); Enter closes.") r
 
 -- | The card's URI and how many addresses it carries.
@@ -82,6 +86,9 @@ contactCardURIFor st store renew = do
     old <- identityStoreCardToken store
     token <- if renew || BS.null old then randomBytes cardTokenLen else pure old
     saved <- if token == old then pure (Right ()) else identityStoreSetCardToken store token
+    -- A new card is a new slot at the relays (A5, 2026-12-19): park it now,
+    -- not at the parking loop's next round.
+    when (token /= old) (either (const (pure ())) (const (nudgeRelayRuntime cfg)) saved)
     relayOnly <- readIORef (cfgRelayOnly cfg)
     advertised <- readIORef (cfgAdvertisedEndpoints cfg)
     name <- readIORef (cfgDisplayName cfg)

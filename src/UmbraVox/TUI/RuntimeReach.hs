@@ -52,7 +52,7 @@ import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
 
 import UmbraVox.App.RuntimeLog (logEvent)
-import UmbraVox.App.Shutdown (closeTaken, lockedRefused, takeSessions)
+import UmbraVox.App.Shutdown (closeRequestsWhere, closeTaken, lockedRefused, takeSessions)
 import UmbraVox.App.Switches
     ( SaveProblem(..), dhtKey, lanKey, requestsKey, relayOnlyKey, requestPolicyName, saveNote
     , storePathMode, storeSettings )
@@ -158,9 +158,10 @@ setPrivacyFor persist st policy relayOnly = do
         else do
             writeIORef (cfgRequestPolicy cfg) policy
             writeIORef (cfgRelayOnly cfg) relayOnly
-            -- Requests the new settings do not take close with them
-            -- (CONTACT-CARD.md).
-            requestsClosed <- closeRequestsFor cfg (reachModeOf policy relayOnly)
+            -- Requests the new setting does not take close with it
+            -- (CONTACT-CARD.md); with requests set to card a card request
+            -- stays, relay-only or not (it arrives through a relay there).
+            requestsClosed <- closeRequestsFor cfg policy
             (closed, reconnect) <-
                 if entering then enterRelayOnly st else do
                     n <- if takesRequests oldPolicy && not (takesRequests policy)
@@ -188,9 +189,11 @@ onOffName on = if on then "on" else "off"
 
 -- | Relay-only turned on: direct dials in flight abort now, not where they
 -- register; the DHT, LAN and their sources stop; presence stops; every
--- direct session closes (relayed sessions are with contacts only,
--- RuntimeRelay accepts the expected contact); no listener (privacy review
--- F4).  Returns how many closed and the contacts they were with.
+-- direct session closes (a relayed session is with a contact or, since
+-- A5 (2026-12-19), a card request on the card's slot, which RuntimeRelay
+-- and the listener's 'inboundDecision' decide); no listener (privacy
+-- review F4).  Requests the request setting does not take were closed by
+-- the caller.  Returns how many closed and the contacts they were with.
 enterRelayOnly :: AppState -> IO (Int, [ByteString])
 enterRelayOnly st = do
     let cfg = asConfig st
@@ -199,7 +202,11 @@ enterRelayOnly st = do
     stopPresenceSync st
     modifyIORef' (cfgDiscoverySources cfg)
         (\s -> foldr Set.delete s [DiscDHT, DiscMDNS])
-    _ <- closeRequestsFor cfg Penumbra
+    -- A card request that came in through a direct connection does not
+    -- survive relay-only (no direct connection stays); one that came
+    -- through a relay does (A5, 2026-12-19).
+    _ <- closeRequestsWhere cfg
+        (maybe True (not . ("relay:" `isPrefixOf`) . anyInfo) . siTransport . prSession)
     peers <- closeDirectSessions st
     _ <- syncListener st "stop"
     pure (length peers, peers)

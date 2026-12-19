@@ -34,6 +34,7 @@ import UmbraVox.Network.DHT.RoutingTable (insertNode)
 import UmbraVox.Network.DHT.Service
 import UmbraVox.Network.DHT.Transport
 import UmbraVox.Network.DHT.Types (DHTNode(..), defaultDHTConfig)
+import UmbraVox.Network.LiveRelay.Protocol (RelayEntry(..))
 import UmbraVox.Network.PresenceHint (PresenceHint(..), decodeHints, encodeHints)
 import UmbraVox.Protocol.Knock (cardKnockKey)
 import UmbraVox.TUI.Handshake (genIdentity)
@@ -175,7 +176,8 @@ testDHTLeg = do
                 card <- cardOf ownerSecret ownerX token
                 now <- floor <$> getPOSIXTime :: IO Word64
                 mPub <- bounded "publish under the card's slot"
-                    (publishCardReach stPub ownerSecret token ownerX ourEndpoints now (dhtSendRPC tpPub))
+                    (publishCardReach stPub ownerSecret token ownerX (map DirectHint ourEndpoints) now
+                        (dhtSendRPC tpPub))
                 a <- assertEq "published under the card's slot (at least one peer asked)"
                     "stored" (case mPub of
                         Just (Right n) | n > 0 -> "stored"
@@ -213,18 +215,38 @@ testDHTLeg = do
                 -- record at the pin, so nothing is dialled.
                 _ <- bounded "a forged record in the same slot" $ do
                     _ <- publishCardReach stBad otherSecret token ownerX
-                        [InvEndpoint "203.0.113.99" 9] (now + 5) (dhtSendRPC tpBad)
+                        [DirectHint (InvEndpoint "203.0.113.99" 9)] (now + 5) (dhtSendRPC tpBad)
                     threadDelay 300000
                 f <- assertEq "a forged record gives nothing (the address is not dialled)" (Just False)
                     =<< found "resolve with the card after the forgery"
                         (resolveCardReach stRes card now (dhtSendRPC tpRes))
-                pure (a && b && c && d && e1 && e2 && e3 && f)
+                -- A5 (2026-12-19): the record also names the relays the
+                -- card's slot is parked at; a holder finds them with the
+                -- addresses, and a record of relays alone is a record.
+                let relay = RelayEntry "192.0.2.9" 19451 (BS.pack [50 .. 81])
+                    withRelays = map DirectHint ourEndpoints ++ [ViaRelay relay]
+                _ <- bounded "publish addresses and a relay" (threadDelay 300000
+                    >> publishCardReach stPub ownerSecret token ownerX withRelays (now + 10) (dhtSendRPC tpPub))
+                g <- assertEq "the holder finds the addresses and the relay" (Just (Right withRelays))
+                    =<< bounded "resolve with the card (relays)" (resolveCardReach stRes card now (dhtSendRPC tpRes))
+                _ <- bounded "publish relays alone" (threadDelay 300000
+                    >> publishCardReach stPub ownerSecret token ownerX [ViaRelay relay] (now + 20)
+                        (dhtSendRPC tpPub))
+                h <- assertEq "a record of relays alone is found" (Just (Right [ViaRelay relay]))
+                    =<< bounded "resolve with the card (relay alone)"
+                        (resolveCardReach stRes card now (dhtSendRPC tpRes))
+                i0 <- bounded "publish an empty record"
+                    (publishCardReach stPub ownerSecret token ownerX [] now (dhtSendRPC tpPub))
+                i <- assertEq "an empty record is refused"
+                    (Just (Left (RecordMalformed "card reach: bad token, key or hints"))) i0
+                pure (a && b && c && d && e1 && e2 && e3 && f && g && h && i)
 
 -- | The owner's consents: nothing is published by default (requests none),
--- nor without an advertised address, nor without a card, nor with
--- relay-only, offline or a lock; with all of them the inputs name the
--- advertised addresses.  One round over a real service stores a record
--- only then.
+-- nor without an advertised address or a relay, nor without a card, nor
+-- with relay-only, offline or a lock; with all of them the inputs name the
+-- advertised addresses and the relays the card's slot is parked at (none
+-- in direct only).  One round over a real service stores a record only
+-- then.
 testInputs :: IO Bool
 testInputs = do
     st <- mkTestState
@@ -234,18 +256,29 @@ testInputs = do
     _ <- addTestContact st other
     let cfg = asConfig st
         endpoints = [InvEndpoint "198.51.100.9" 7854]
+        relay = RelayEntry "192.0.2.9" 19451 (BS.pack [1 .. 32])
         inputs = cardReachInputs cfg
+        shown = fmap (fmap (\i -> (criEndpoints i, criRelays i, criToken i, criX25519 i)))
     a <- assertEq "requests none (the default): nothing is published for card holders"
         (Left "requests are not set to card") =<< inputs
     writeIORef (cfgRequestPolicy cfg) RequestsCard
-    b <- assertEq "requests card without an advertised address: nothing" (Left "no advertised endpoint") =<< inputs
-    writeIORef (cfgAdvertisedEndpoints cfg) endpoints
-    c <- assertEq "requests card without a card made: nothing" (Left "no contact card made yet") =<< inputs
+    b <- assertEq "requests card without an advertised address or a relay: nothing"
+        (Left "no advertised endpoint and no relay") =<< inputs
+    writeIORef (cfgRelayEntries cfg) [relay]
+    c <- assertEq "requests card with a relay but no card made: nothing" (Left "no contact card made yet") =<< inputs
     Just store <- readIORef (cfgIdentityStore cfg)
     _ <- identityStoreSetCardToken store token
-    given <- fmap (fmap (\i -> (criEndpoints i, criToken i, criX25519 i))) inputs
-    d <- assertEq "all consents given: the advertised addresses, the token and the owner's key"
-        (Right (endpoints, token, ikX25519Public ik)) given
+    c2 <- assertEq "a relay and no address: the record names the relay" (Right ([], [relay], token, ikX25519Public ik))
+        =<< shown inputs
+    writeIORef (cfgAdvertisedEndpoints cfg) endpoints
+    d <- assertEq "all consents given: the advertised addresses, the relay, the token and the owner's key"
+        (Right (endpoints, [relay], token, ikX25519Public ik)) =<< shown inputs
+    writeIORef (cfgPathMode cfg) DirectOnly
+    writeIORef (cfgAdvertisedEndpoints cfg) []
+    d2 <- assertEq "direct only: no relay is named (nothing is parked); with no address, nothing"
+        (Left "no advertised endpoint and no relay") =<< inputs
+    writeIORef (cfgPathMode cfg) DirectFirst
+    writeIORef (cfgAdvertisedEndpoints cfg) endpoints
     writeIORef (cfgRelayOnly cfg) True
     e <- assertEq "relay-only: nothing goes to the DHT" (Left "relay-only") =<< inputs
     writeIORef (cfgRelayOnly cfg) False
@@ -270,4 +303,4 @@ testInputs = do
                 i <- bounded "publish round (requests none)" (publishCardReachRound cfg stNode tpNode)
                 j <- assertEq "a round stores a record with the consents and nothing without"
                     (Just True, Just False) (h, i)
-                pure (a && b && c && d && e && f && g && j)
+                pure (a && b && c && c2 && d && d2 && e && f && g && j)

@@ -8,8 +8,18 @@
 --   circuit only from that contact's key.  At a contact's relay we park
 --   with our identity key so the relay recognises its contact; elsewhere
 --   with a fresh key.
+-- * The card's slot (A5, 2026-12-19; doc/recovery/CONTACT-CARD.md section
+--   3): with requests set to card and a card made, one more reservation
+--   per relay the user configured (never one a contact offered: it would
+--   see our identity and card holders joining it), under the card reach
+--   capability's rendezvous id, counted in the padding.  A joined circuit
+--   is the responder handshake under the card's knock alone, then the
+--   listener's own decision ('UmbraVox.Network.Listener.inboundDecision'):
+--   a blocked key refused, a contact a session, otherwise a request when
+--   requests are set to card, else refused.
 -- * Joining: 'joinViaRelays' reaches a contact through the relays its
---   presence names, with the pinned handshake.
+--   presence names, with the pinned handshake; 'joinCardViaRelays' joins
+--   the card's slot and knocks with the card, pinned to the card's keys.
 -- * Relaying for contacts (the @relay_for_contacts = <port>@ option): a relay
 --   that parks only for our verified contacts' keys, offered to them in our
 --   encrypted presence.
@@ -23,55 +33,89 @@ module UmbraVox.TUI.RuntimeRelay
     , stopRelayRuntime
       -- ^ lives in "UmbraVox.App.Shutdown" since WF-09 (re-exported)
     , joinViaRelays
+    , joinCardViaRelays
     , recordRelayOffers
     , applyRelaySetting
     , applyContactRelayPort
     , nudgeRelayRuntime
     , paddedSlotCount
+    , ParkSlot(..)
+    , cardParkInputs
+    , tuiCallbacks
     ) where
 
 import Control.Concurrent (forkIO, killThread, threadDelay)
 import Control.Concurrent.MVar (newEmptyMVar, takeMVar, tryPutMVar)
 import Control.Exception (SomeException, try)
-import Control.Monad (forM_, forever, unless, void)
+import Control.Monad (forM_, forever, unless, void, when)
 import Data.ByteString (ByteString)
 import Data.Char (isSpace)
 import qualified Data.ByteString as BS
-import Data.IORef (atomicModifyIORef', modifyIORef', readIORef, writeIORef)
-import Data.Maybe (fromMaybe)
+import Data.IORef (atomicModifyIORef', modifyIORef', newIORef, readIORef, writeIORef)
 import Data.List (intercalate)
+import Data.Maybe (fromMaybe)
 import qualified Data.Map.Strict as Map
 import Data.Time.Clock.POSIX (getPOSIXTime)
 import Data.Word (Word64)
 import System.Timeout (timeout)
 
 import UmbraVox.App.RuntimeLog (logEvent)
-import UmbraVox.App.Shutdown (networkEpoch, refuseStale, stopRelayRuntime)
+import UmbraVox.App.Shutdown (epochCurrent, networkEpoch, refuseStale, stopRelayRuntime)
 import UmbraVox.App.Switches (maxConfiguredRelays, saveNote, storeRelays)
 import UmbraVox.Crypto.ConstantTime (constantEq)
+import UmbraVox.Identity.Card (ContactCard(..))
+import UmbraVox.Identity.Store (identityStoreCardToken)
 import UmbraVox.Crypto.Random (randomBytes)
 import UmbraVox.Crypto.SecureBytes (toByteString)
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
 import UmbraVox.Identity.Pin (Fingerprint(..), InvEndpoint(..), shortFingerprint)
 import UmbraVox.Identity.Store
     (ContactState(..), StoredContact(..), identityStoreContacts, storedAccepted)
+import UmbraVox.Network.CardReach (cardReachCapability)
 import UmbraVox.Network.DHT.Transport (DHTNodeIdentity(..), genNodeIdentity)
+import UmbraVox.Network.Listener (InboundDecision(..), ListenerCallbacks(..), inboundDecision, registerInboundPeer
+    , registerRequestInbound)
 import UmbraVox.Network.LiveRelay.Client
 import UmbraVox.Network.LiveRelay.Protocol
 import UmbraVox.Network.LiveRelay.Server
 import UmbraVox.Network.PresenceHint (PresenceHint(..))
-import UmbraVox.Chat.Session (ChatSession)
 import UmbraVox.Network.TransportClass (AnyTransport, anyClose)
+import UmbraVox.Chat.Session (ChatSession)
 import UmbraVox.App.KnockKeys (contactKnockEntry, knockPolicyFor, knockTargetFor)
 import UmbraVox.Protocol.Handshake
-    (InboundPeer(..), KnockPolicy(..), handshakeInitiatorPinned, handshakeInitiatorTo, handshakeResponderWith)
+    ( InboundPeer(..), KnockPolicy(..), KnockTarget(..), handshakeInitiatorPinned
+    , handshakeInitiatorTo, handshakeResponderWith )
+import UmbraVox.Protocol.Knock (cardKnockEntry)
 import UmbraVox.TUI.Actions (selectLast)
 import UmbraVox.TUI.Actions.Session (addSessionFor, sendRelayNotice)
+import UmbraVox.TUI.Requests (registerRequest)
 import UmbraVox.TUI.RuntimeEvent (RuntimeEvent(..), applyRuntimeEvents)
 import UmbraVox.TUI.Types
 
 emitStatus :: AppState -> String -> IO ()
 emitStatus st msg = applyRuntimeEvents st [EventSetStatus msg]
+
+-- | The listener's callbacks in the TUI: a status is shown and a session
+--   selected only while the lock generation of the listener is current; a
+--   handshake thread that finishes after a lock (also after the unlock)
+--   shows nothing, selects nothing and registers nothing (WF-09;
+--   'refuseStale').  The relayed card slot registers through the same
+--   callbacks (A5, 2026-12-19).  Lives here since A5 (it was in
+--   "UmbraVox.TUI.RuntimeNetwork", which imports this module).
+tuiCallbacks :: AppState -> IO ListenerCallbacks
+tuiCallbacks st = do
+    let cfg = asConfig st
+    g <- networkEpoch cfg
+    let whenCurrent act = do
+            ok <- epochCurrent cfg g
+            when ok act
+        stale t = refuseStale cfg g t >> pure ()
+    pure ListenerCallbacks
+        { lcOnStatus     = \m -> whenCurrent (emitStatus st m)
+        , lcOnNewSession = whenCurrent (selectLast st)
+        , lcAddSession   = \c t s n fp -> stale t >> addSessionFor c t s n fp
+        , lcAddRequest   = \c t s n mk -> stale t >> registerRequest c t s n mk
+        }
 
 -- | Bound on the chat handshake through a circuit: a relay or peer that
 -- stalls must not hold the client (or a parking worker) forever.
@@ -235,8 +279,34 @@ isVerifiedContactKey cfg key = do
             contacts <- identityStoreContacts store
             pure (any (\c -> scVerified c && constantEq key (scX25519Public c)) contacts)
 
--- | One reconciliation: a worker for every (relay, verified contact slot),
--- none for anything else.
+-- | What is parked at a relay: a contact's slot, or the card's slot.
+data ParkSlot
+    = ParkContact StoredContact
+    | ParkCard !ByteString !ByteString   -- ^ the card's token and its slot capability
+
+slotCapability :: ParkSlot -> ByteString
+slotCapability (ParkContact c) = scCapability c
+slotCapability (ParkCard _ cap) = cap
+
+-- | The card's slot, parked when the user takes card requests and made a
+-- card: the card's token and the capability every holder of the card
+-- derives ('UmbraVox.Network.CardReach.cardReachCapability').  'Nothing'
+-- otherwise (the user's setting, not an event).  Offline, locked and
+-- direct-only park nowhere, as for contacts ('reconcile').
+cardParkInputs :: AppConfig -> IdentityKey -> IO (Maybe (ByteString, ByteString))
+cardParkInputs cfg ik = do
+    policy <- readIORef (cfgRequestPolicy cfg)
+    mStore <- readIORef (cfgIdentityStore cfg)
+    case mStore of
+        Just store | policy == RequestsCard -> do
+            token <- identityStoreCardToken store
+            if BS.null token then pure Nothing else do
+                mCap <- cardReachCapability token (ikX25519Public ik)
+                pure ((,) token <$> mCap)
+        _ -> pure Nothing
+
+-- | One reconciliation: a worker for every (relay, slot), where a slot is
+-- a verified contact's or the card's; none for anything else.
 reconcile :: AppState -> IdentityKey -> IO ()
 reconcile st ik = do
     let cfg = asConfig st
@@ -263,19 +333,33 @@ reconcile st ik = do
     -- Verified: relay-runtime (16 reservations for one contact).
     -- Accepted contacts holding a capability (MVP-S06/S07: accepted,
     -- verified or not; a pending row never parks, finding WF-03).
-    let real = [ c | c <- contacts, storedAccepted c, BS.length (scCapability c) == 32 ]
-        padded = paddedSlotCount (length real)
-    decoys <- relayDecoys cfg (padded - length real)
+    -- The card's slot counts as one (A5, 2026-12-19): a user with no
+    -- contact and a card parks the padded 16 too, so the count still
+    -- tells nothing; it parks only at relays the user configured (never
+    -- one a contact offered: that contact would see card holders join it,
+    -- and we park there with our identity key).
+    mCard <- cardParkInputs cfg ik
+    let cardSlots = maybe [] (\(token, cap) -> [ParkCard token cap]) mCard
+        real = [ c | c <- contacts, storedAccepted c, BS.length (scCapability c) == 32 ]
+        nReal = length real
+        nCard = length cardSlots
+        padded = paddedSlotCount (nReal + nCard)
+    decoys <- relayDecoys cfg (padded - nReal)
+    -- At a contact's relay a decoy takes the card slot's place, so the
+    -- count of reservations is the same at every relay.
+    let slotsAt viaOffer =
+            map ParkContact (real ++ take (padded - nReal - (if viaOffer then 0 else nCard)) decoys)
+            ++ (if viaOffer then [] else cardSlots)
     let wanted = Map.fromList
-            [ ((reKey e, scCapability c), (e, viaOffer, c))
+            [ ((reKey e, slotCapability s), (e, viaOffer, s))
             | (e, viaOffer) <- relays
-            , c <- real ++ decoys ]
+            , s <- slotsAt viaOffer ]
     current <- readIORef (cfgRelayParked cfg)
     forM_ (Map.toList (Map.difference current wanted)) $ \(k, tid) -> do
         killThread tid
         modifyIORef' (cfgRelayParked cfg) (Map.delete k)
-    forM_ (Map.toList (Map.difference wanted current)) $ \(k, (e, viaOffer, c)) -> do
-        tid <- forkIO (parkWorker st ik e viaOffer c)
+    forM_ (Map.toList (Map.difference wanted current)) $ \(k, (e, viaOffer, s)) -> do
+        tid <- forkIO (parkWorker st ik e viaOffer s)
         modifyIORef' (cfgRelayParked cfg) (Map.insert k tid)
 
 -- | The fixed number of reservations at one relay (F9).  The relay limit
@@ -313,13 +397,14 @@ relayDecoys cfg k
             , scName = Nothing, scVerified = False, scEndpoints = [], scCapability = cap
             , scRelays = [], scState = ContactPending, scCardToken = BS.empty }
 
--- | Keep one reservation for a contact's slot at one relay.
-parkWorker :: AppState -> IdentityKey -> RelayEntry -> Bool -> StoredContact -> IO ()
-parkWorker st ik relay viaOffer c = forever $ do
+-- | Keep one reservation for a slot (a contact's, or the card's) at one
+-- relay; a joined circuit is accepted for that slot only.
+parkWorker :: AppState -> IdentityKey -> RelayEntry -> Bool -> ParkSlot -> IO ()
+parkWorker st ik relay viaOffer slot = forever $ do
     now <- nowSeconds
     let epoch = relayEpoch now
         secondsLeft = (epoch + 1) * relayEpochSeconds - now
-    mRid <- deriveRid (scCapability c) (reKey relay) epoch
+    mRid <- deriveRid (slotCapability slot) (reKey relay) epoch
     keys <- if viaOffer
         then (,) <$> toByteString (ikX25519Secret ik) <*> pure (ikX25519Public ik)
         else (\i -> (niSecret i, niPublic i)) <$> genNodeIdentity
@@ -336,15 +421,18 @@ parkWorker st ik relay viaOffer c = forever $ do
                     case m of
                         Nothing -> cancelReservation rv
                         Just Nothing -> threadDelay (5 * 1000000)
-                        Just (Just t) -> void (forkIO (acceptRelayed st ik c t))
+                        Just (Just t) -> void (forkIO (acceptRelayed st ik slot t))
 
--- | A joined circuit: run the responder handshake, accepting only the
--- contact whose slot the reservation was for.
-acceptRelayed :: AppState -> IdentityKey -> StoredContact -> AnyTransport -> IO ()
-acceptRelayed st ik c t = do
-    -- Version 3: the circuit is for this contact's slot, so only its knock
-    -- opens it, whatever the stop.  A handshake that spans a lock
-    -- registers nothing (WF-09: the generation is read first).
+-- | A joined circuit: the responder handshake for the slot it joined.
+acceptRelayed :: AppState -> IdentityKey -> ParkSlot -> AnyTransport -> IO ()
+acceptRelayed st ik (ParkContact c) t = acceptContactRelayed st ik c t
+acceptRelayed st ik (ParkCard token _) t = acceptCardRelayed st ik token t
+
+-- | A contact's slot: the circuit is for this contact's slot, so only its
+-- knock opens it, whatever the stop.  A handshake that spans a lock
+-- registers nothing (WF-09: the generation is read first).
+acceptContactRelayed :: AppState -> IdentityKey -> StoredContact -> AnyTransport -> IO ()
+acceptContactRelayed st ik c t = do
     g <- networkEpoch (asConfig st)
     policy0 <- knockPolicyFor (asConfig st) ik True
     let policy = policy0 { kpEntries = maybe [] pure <$> contactKnockEntry (asConfig st) ik c }
@@ -367,33 +455,117 @@ acceptRelayed st ik c t = do
         emitStatus st ("Relayed connection refused: " ++ why)
         void (try (anyClose t) :: IO (Either SomeException ()))
 
+-- | The card's slot (A5, 2026-12-19): the responder handshake under the
+-- current card's knock alone (a circuit that joined the slot of a card
+-- replaced since is refused), then the listener's own decision on the
+-- peer that knocked ('UmbraVox.Network.Listener.inboundDecision', taken
+-- after message 3 and before the PQXDH work): a blocked key is refused, a
+-- contact becomes a session, anything else is a request when requests
+-- are set to card, and refused otherwise.  Registered as the listener
+-- registers it, with its callbacks; nothing registers across a lock.
+acceptCardRelayed :: AppState -> IdentityKey -> ByteString -> AnyTransport -> IO ()
+acceptCardRelayed st ik token t = do
+    let cfg = asConfig st
+    g <- networkEpoch cfg
+    cbs <- tuiCallbacks st
+    current <- readIORef (cfgIdentityStore cfg) >>= maybe (pure BS.empty) identityStoreCardToken
+    -- Only the current card's knock opens the slot: a circuit that joined
+    -- the slot of a card replaced since meets no entry and is refused
+    -- before a byte is sent.
+    entry <- if token == current then cardKnockEntry token (ikX25519Public ik) else pure Nothing
+    policy0 <- knockPolicyFor cfg ik True
+    let policy = policy0 { kpEntries = pure (maybe [] pure entry) }
+    peerRef <- newIORef Nothing
+    decisionRef <- newIORef RefuseInbound
+    r <- timeout relayHandshakeTimeoutUs $ try $ handshakeResponderWith t ik policy $ \p -> do
+        writeIORef peerRef (Just (ipX25519 p))
+        d <- inboundDecision cfg cbs p
+        writeIORef decisionRef d
+        pure (d /= RefuseInbound)
+    case r of
+        Nothing -> refused "handshake timeout"
+        Just (Left (e :: SomeException)) -> refused (show e)
+        Just (Right session) -> do
+            d <- readIORef decisionRef
+            case d of
+                AcceptRequest p -> refuseStale cfg g t >> registerRequestInbound cfg cbs t session p
+                _ -> refuseStale cfg g t
+                    >> (readIORef peerRef >>= \k -> registerInboundPeer cfg cbs 0 t k session)
+  where
+    refused why = do
+        logEvent (asConfig st) "relay.inbound.refused" [("reason", why)]
+        emitStatus st ("Relayed connection refused: " ++ why)
+        void (try (anyClose t) :: IO (Either SomeException ()))
+
 -- | Reach a contact through the relays its presence names: for each relay
 -- the slot's id of the current, next and previous epoch, then the pinned
--- handshake.  'Right' names the relay used.
+-- handshake with the contact's knock.  'Right' names the relay used.
 joinViaRelays :: AppState -> IdentityKey -> Fingerprint -> ByteString -> [RelayEntry]
               -> IO (Either String String)
-joinViaRelays _ _ _ _ [] = pure (Left "no relay")
 joinViaRelays st ik fp cap relays = do
-    g <- networkEpoch (asConfig st)
-    offline <- readIORef (cfgOffline (asConfig st))
+    let cfg = asConfig st
+        Fingerprint fpb = fp
+    g <- networkEpoch cfg
     -- The contact's knock (version 3); pinned with a random knock when the
     -- fingerprint is not in the store (the responder then refuses it).
-    mTarget <- knockTargetFor (asConfig st) fp
+    mTarget <- knockTargetFor cfg fp
     let handshake t = maybe (handshakeInitiatorPinned t ik (Just fp)) (handshakeInitiatorTo t ik) mTarget
-    if offline then pure (Left "offline") else go handshake g relays []
+    r <- joinSlot cfg cap relays handshake
+    case r of
+        Left why -> pure (Left why)
+        Right (t, session, lbl) -> do
+            refuseStale cfg g t
+            _ <- addSessionFor cfg t session lbl (Just fpb)
+            pure (Right lbl)
+
+-- | Reach the owner of a contact card through a relay (A5, 2026-12-19):
+-- join the card's slot ('UmbraVox.Network.CardReach.cardReachCapability'
+-- as the slot capability) and knock with the card, pinned to the card's
+-- keys; the owner sees a request.  The card's identity is the caller's to
+-- store ('dialCard' stores it pending first).  'Right' names the relay and
+-- the session.  Fails with the reasons of every relay tried.
+joinCardViaRelays :: AppState -> IdentityKey -> ContactCard -> Fingerprint -> [RelayEntry]
+                  -> IO (Either String (String, SessionId))
+joinCardViaRelays st ik card fp relays = do
+    let cfg = asConfig st
+        Fingerprint fpb = fp
+        target = KnockTarget { ktFingerprint = fp, ktX25519 = ccX25519Public card
+                             , ktSalt = BS.empty, ktCardToken = ccToken card }
+    g <- networkEpoch cfg
+    mCap <- cardReachCapability (ccToken card) (ccX25519Public card)
+    case mCap of
+        Nothing -> pure (Left "bad contact card")
+        Just cap -> do
+            r <- joinSlot cfg cap relays (\t -> handshakeInitiatorTo t ik target)
+            case r of
+                Left why -> pure (Left why)
+                Right (t, session, lbl) -> do
+                    refuseStale cfg g t
+                    sid <- addSessionFor cfg t session lbl (Just fpb)
+                    pure (Right (lbl, sid))
+
+-- | Join a slot at the relays that park it: for each relay in turn the
+-- slot's id of the current, next and previous epoch, then the handshake
+-- through the circuit (bounded).  'Left' names every failure; a circuit
+-- whose handshake fails is closed.  Registration is the caller's.
+joinSlot :: AppConfig -> ByteString -> [RelayEntry] -> (AnyTransport -> IO ChatSession)
+         -> IO (Either String (AnyTransport, ChatSession, String))
+joinSlot _ _ [] _ = pure (Left "no relay")
+joinSlot cfg cap relays handshake = do
+    offline <- readIORef (cfgOffline cfg)
+    if offline then pure (Left "offline") else go relays []
   where
     -- Every relay in turn; the reasons of all failures are kept.
-    go _ _ [] reasons = pure (Left (intercalate "; " (reverse reasons)))
-    go handshake g (relay : rest) reasons = do
+    go [] reasons = pure (Left (intercalate "; " (reverse reasons)))
+    go (relay : rest) reasons = do
         now <- nowSeconds
         let e = relayEpoch now
-        r <- joinOne handshake g relay [e, e + 1, e - 1]
+        r <- joinOne relay [e, e + 1, e - 1]
         case r of
-            Right lbl -> pure (Right lbl)
-            Left why -> go handshake g rest ((renderRelayEntry relay ++ ": " ++ why) : reasons)
+            Right x -> pure (Right x)
+            Left why -> go rest ((renderRelayEntry relay ++ ": " ++ why) : reasons)
 
-    joinOne :: (AnyTransport -> IO ChatSession) -> Int -> RelayEntry -> [Word64] -> IO (Either String String)
-    joinOne handshake g relay = tryEpochs
+    joinOne relay = tryEpochs
       where
         tryEpochs [] = pure (Left "not parked at the relay")
         tryEpochs (ep : eps) = do
@@ -406,17 +578,12 @@ joinViaRelays st ik fp cap relays = do
                         Left (RelayRefusedWith RefuseUnavailable) -> tryEpochs eps
                         Left err -> pure (Left (show err))
                         Right t -> do
-                            h <- timeout relayHandshakeTimeoutUs
-                                (try (handshake t))
+                            h <- timeout relayHandshakeTimeoutUs (try (handshake t))
                             case h of
-                                Nothing -> do
-                                    void (try (anyClose t) :: IO (Either SomeException ()))
-                                    pure (Left "handshake timeout")
-                                Just (Left (ex :: SomeException)) -> do
-                                    void (try (anyClose t) :: IO (Either SomeException ()))
-                                    pure (Left (show ex))
-                                Just (Right session) -> do
-                                    let lbl = "relay " ++ renderRelayEntry relay
-                                    refuseStale (asConfig st) g t
-                                    _ <- addSessionFor (asConfig st) t session lbl (Just (fpBytes fp))
-                                    pure (Right lbl)
+                                Nothing -> closed t "handshake timeout"
+                                Just (Left (ex :: SomeException)) -> closed t (show ex)
+                                Just (Right session) ->
+                                    pure (Right (t, session, "relay " ++ renderRelayEntry relay))
+        closed t why = do
+            void (try (anyClose t) :: IO (Either SomeException ()))
+            pure (Left why)

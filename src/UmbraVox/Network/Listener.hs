@@ -11,6 +11,12 @@ module UmbraVox.Network.Listener
     , runAcceptLoop
     , ListenerCallbacks(..)
     , noopCallbacks
+      -- * Inbound authorization, shared with the relayed card slot
+      --   ("UmbraVox.TUI.RuntimeRelay"; one state machine, review R14)
+    , InboundDecision(..)
+    , inboundDecision
+    , registerRequestInbound
+    , registerInboundPeer
       -- * Per-peer rate limiting (M23.1.1h)
     , SessionRateLimiter
     , newSessionRateLimiter
@@ -34,7 +40,8 @@ import Data.Word (Word64)
 import System.IO.Error (isUserError, ioeGetErrorString)
 import System.Timeout (timeout)
 
-import UmbraVox.App.Config (AppConfig(..), PendingRequest(..), ReachMode(..), SessionId, currentReachMode)
+import UmbraVox.App.Config (AppConfig(..), PendingRequest(..), ReachMode(..), RequestPolicy(..), SessionId
+    , currentReachMode, reachModeOf)
 import UmbraVox.App.Defaults (inboundHandshakeTimeoutUs, maxInboundConnections, maxPendingRequests)
 import UmbraVox.App.Types (SessionInfo)
 import UmbraVox.App.RuntimeLog (logEvent)
@@ -280,9 +287,18 @@ registerInbound
     :: AppConfig -> ListenerCallbacks -> Int -> AnyTransport -> IORef (Maybe ByteString)
     -> ChatSession -> IO ()
 registerInbound cfg cbs port at peerRef session = do
+    mKey <- readIORef peerRef
+    registerInboundPeer cfg cbs port at mKey session
+
+-- | 'registerInbound' for a peer known by the X25519 key the handshake
+--   authenticated: the listener's, or a relayed circuit's
+--   ("UmbraVox.TUI.RuntimeRelay").
+registerInboundPeer
+    :: AppConfig -> ListenerCallbacks -> Int -> AnyTransport -> Maybe ByteString -> ChatSession -> IO ()
+registerInboundPeer cfg cbs port at mKey session = do
     let info = anyInfo at
         peerLabel = if null info then "peer:" ++ show port else info
-    mFp <- sessionPeer cfg peerRef
+    mFp <- sessionPeerKey cfg mKey
     -- Registration refuses a direct session in
     -- relay-only (security review H1); the refusal
     -- is shown, never thrown out of this thread.
@@ -322,15 +338,24 @@ registerInbound cfg cbs port at peerRef session = do
 --   request (at most 'maxPendingRequests', one per key); every other
 --   unknown key is refused.  No setting accepts a stranger, and none takes
 --   a request from anyone or from nearby users.
+--
+-- The same decision is taken for a circuit that joined the card's slot at
+-- a relay (A5, 2026-12-19; "UmbraVox.TUI.RuntimeRelay.acceptCardRelayed"),
+-- so the rule is read from the request setting, not from the reach mode:
+-- with relay-only on and requests set to card, a card request arrives
+-- through a relay (the direct listener takes none there, before the
+-- handshake).  The mode is only named in the refusal.
 inboundDecision :: AppConfig -> ListenerCallbacks -> InboundPeer -> IO InboundDecision
 inboundDecision cfg cbs peer = do
-    mode <- currentReachMode cfg
+    policy <- readIORef (cfgRequestPolicy cfg)
+    relayOnly <- readIORef (cfgRelayOnly cfg)
     blocked <- isBlockedKey cfg (ipX25519 peer)
     known <- isStoredContact cfg (ipX25519 peer)
+    let mode = reachModeOf policy relayOnly
     if blocked then RefuseInbound <$ refuseBlocked cfg cbs (ipX25519 peer)
     else if known then pure AcceptSession
-    else case mode of
-        Twilight | ipKnock peer == KnockedWithCard -> requestDecision cfg cbs peer
+    else case policy of
+        RequestsCard | ipKnock peer == KnockedWithCard -> requestDecision cfg cbs peer
         _ -> boolDecision <$> contactsOnly cfg cbs (show mode) (ipX25519 peer)
 
 -- | What the listener does with an authenticated initiator.
@@ -403,9 +428,8 @@ isStoredContact cfg key = do
 -- | The pinned contact an inbound session is with, by the X25519 identity
 -- key the handshake authenticated: a switch to relay-only reconnects it by
 -- relay, and relay notices are exchanged with it.
-sessionPeer :: AppConfig -> IORef (Maybe ByteString) -> IO (Maybe ByteString)
-sessionPeer cfg peerRef = do
-    mKey <- readIORef peerRef
+sessionPeerKey :: AppConfig -> Maybe ByteString -> IO (Maybe ByteString)
+sessionPeerKey cfg mKey = do
     mStore <- readIORef (cfgIdentityStore cfg)
     case (mKey, mStore) of
         (Just key, Just store) -> do

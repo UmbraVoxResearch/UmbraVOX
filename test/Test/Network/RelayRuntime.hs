@@ -1,14 +1,17 @@
 -- SPDX-License-Identifier: Apache-2.0
 -- | Relays in the client (T04 package 1, item 3): parking per contact slot,
 -- joining through a relay with the pinned handshake, the inbound contact
--- binding, and relaying for contacts.  Real localhost TCP, real identity
--- stores, no DHT (presence hints travel in presence-sync).
+-- binding, relaying for contacts, and the card's slot (A5, 2026-12-19: a
+-- card request through a relay, relay-only first contact).  Real localhost
+-- TCP, real identity stores, no DHT (presence hints travel in
+-- presence-sync).
 module Test.Network.RelayRuntime (runTests) where
 
 import Control.Concurrent (threadDelay)
 import Control.Exception (SomeException, catch, finally)
 import qualified Data.ByteString as BS
 import Data.IORef (readIORef, writeIORef)
+import Data.List (isInfixOf)
 import qualified Data.Map.Strict as Map
 import System.Directory (createDirectoryIfMissing, removeFile)
 import System.FilePath ((</>))
@@ -19,7 +22,10 @@ import UmbraVox.App.Startup (addPersistentContact, markPersistentContactVerified
 import UmbraVox.Crypto.SecureBytes (fromByteString, toByteString)
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
 import UmbraVox.Identity.Pin (Fingerprint, InvEndpoint(..), deriveInvitationCapability, identityFingerprint)
-import UmbraVox.Identity.Store (ContactState(..), StoredContact(..), createIdentityStore)
+import UmbraVox.Identity.Store
+    ( ContactState(..), StoredContact(..), createIdentityStore, identityStoreCardToken
+    , identityStoreContacts )
+import UmbraVox.Network.CardReach (cardReachCapability)
 import UmbraVox.Network.DHT.Transport (DHTNodeIdentity(..), genNodeIdentity)
 import UmbraVox.Network.LiveRelay.Client
 import UmbraVox.Network.LiveRelay.Protocol
@@ -28,6 +34,9 @@ import UmbraVox.Network.PresenceHint (PresenceHint(..))
 import UmbraVox.Network.TransportClass (anyClose)
 import UmbraVox.Protocol.Handshake (genIdentity)
 import UmbraVox.Runtime.RelayNode
+import UmbraVox.TUI.ContactCard (contactCardURIFor)
+import UmbraVox.TUI.Requests (answerRequests, closeAllRequests)
+import UmbraVox.TUI.RuntimeNetwork (connectWithCard)
 import UmbraVox.TUI.RuntimeRelay
 import Control.Concurrent (forkIO)
 import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
@@ -48,7 +57,8 @@ runTests = do
     e <- testNudge
     f <- assertEq "reservations padded to 16 (F9), then steps of 16; none without a contact"
         [0, 16, 16, 32, 32] (map paddedSlotCount [0, 1, 16, 17, 32])
-    pure (a && b && c && d && e && f)
+    g <- testCardSlot
+    pure (a && b && c && d && e && f && g)
 
 -- | A contact verified while the relay runtime runs is parked for at once,
 -- not at the loop's next 60 s round (the reconcile nudge).
@@ -355,3 +365,162 @@ testRelaySettings = do
   where
     hexOf = concatMap (\w -> [digit (w `div` 16), digit (w `mod` 16)]) . BS.unpack
     digit n = "0123456789abcdef" !! fromIntegral n
+-- | The card's slot (A5, 2026-12-19; review R03, CONTACT-CARD.md section
+-- 3): with requests set to card and a card made, Bob parks one more slot
+-- at his configured relay (still the padded 16, with no contact); with
+-- requests none nothing is parked for it.  Alice, who holds the card and
+-- configured the same relay, sends her request through it: a request on
+-- Bob's side (by card, out of the session list) and a pending session on
+-- Alice's; accepting it makes Alice's row accepted through the circuit.
+-- A relay-only holder without a relay is refused with a status; in
+-- relay-only on both sides the request still comes.  A stranger holding
+-- the slot's capability but no card knock is refused, and a blocked key
+-- does not get a request again.
+testCardSlot :: IO Bool
+testCardSlot = do
+    alice <- genIdentity
+    bob <- genIdentity
+    carol <- genIdentity
+    mBob <- withStore "card-bob" bob
+    mAlice <- withStore "card-alice" alice
+    mCarol <- withStore "card-carol" carol
+    ident <- genNodeIdentity
+    rs <- newRelayServer ident RelayPublic defaultRelayLimits
+    started <- startRelayService rs 19451
+    case (mBob, mAlice, mCarol, started) of
+        (Just bobSt, Just aliceSt, Just carolSt, Right svc) -> do
+            let entry = RelayEntry "127.0.0.1" 19451 (niPublic ident)
+                bobCfg = asConfig bobSt
+                aliceCfg = asConfig aliceSt
+                carolCfg = asConfig carolSt
+            Just store <- readIORef (cfgIdentityStore bobCfg)
+            writeIORef (cfgAdvertisedEndpoints bobCfg) []
+            uriOrErr <- contactCardURIFor bobSt store False
+            case uriOrErr of
+                Left e -> do
+                    putStrLn ("  FAIL: card: " ++ e)
+                    cleanup bobSt aliceSt carolSt svc
+                    pure False
+                Right (uri, nAddresses) -> do
+                    writeIORef (cfgRelayEntries bobCfg) [entry]
+                    writeIORef (cfgRelayEntries aliceCfg) [entry]
+                    writeIORef (cfgRelayEntries carolCfg) [entry]
+                    ensureRelayRuntime bobSt bob
+                    (`finally` cleanup bobSt aliceSt carolSt svc) $ do
+                        -- Requests none (the default): a card alone parks nothing.
+                        threadDelay 1500000
+                        noneParked <- fst <$> relayCounts rs
+                        -- Requests card: the card's slot, padded to 16.
+                        writeIORef (cfgRequestPolicy bobCfg) RequestsCard
+                        nudgeRelayRuntime bobCfg
+                        parked <- waitFor 10000 ((== paddedSlotCount 1) . fst <$> relayCounts rs)
+                        hints <- relayHints bobCfg
+                        -- A stranger with the slot's capability and no card knock.
+                        token <- identityStoreCardToken store
+                        mCap <- cardReachCapability token (ikX25519Public bob)
+                        mBobFp <- fingerprintOf bob
+                        carolJoin <- case (mCap, mBobFp) of
+                            (Just cap, Just fp) -> joinViaRelays carolSt carol fp cap [entry]
+                            _ -> pure (Left "setup: no capability or fingerprint")
+                        noRequests <- (== 0) . Map.size <$> readIORef (cfgRequests bobCfg)
+                        -- Relay-only on both sides: the first contact still comes.
+                        writeIORef (cfgRelayOnly aliceCfg) True
+                        writeIORef (cfgRelayEntries aliceCfg) []
+                        writeIORef (asStatusMsg aliceSt) ""
+                        connectWithCard aliceSt uri
+                        refused <- waitForStatus aliceSt
+                            "Relay-only sends a card request only through a relay you configured" 5000
+                        writeIORef (cfgRelayEntries aliceCfg) [entry]
+                        writeIORef (cfgRelayOnly bobCfg) True
+                        writeIORef (asStatusMsg bobSt) ""
+                        connectWithCard aliceSt uri
+                        arrived <- waitForStatus bobSt "Contact request from" 15000
+                        sent <- waitForStatus aliceSt "Request sent #" 5000
+                        reqs <- Map.elems <$> readIORef (cfgRequests bobCfg)
+                        bobSessions <- sessionCount bobSt
+                        aliceSessions <- waitFor 10000 ((== 1) <$> sessionCount aliceSt)
+                        aliceRow <- storedContactOf aliceSt bob
+                        -- Block: Carol's card request is blocked, and she does not get in again.
+                        writeIORef (asStatusMsg bobSt) ""
+                        connectWithCard carolSt uri
+                        _ <- waitForStatus bobSt "Contact request from" 15000
+                        answer <- answerRequests bobCfg "2 b"
+                        writeIORef (asStatusMsg bobSt) ""
+                        connectWithCard carolSt uri
+                        _ <- waitForStatus carolSt "No relay connected for a request to" 15000
+                        stillOne <- Map.size <$> readIORef (cfgRequests bobCfg)
+                        -- Accept Alice: her pending row becomes accepted through the circuit.
+                        writeIORef (cfgRelayOnly bobCfg) False
+                        writeIORef (cfgRelayOnly aliceCfg) False
+                        accepted <- answerRequests bobCfg "1 a"
+                        aliceAccepted <- waitForStoredContact aliceSt bob ((== ContactAccepted) . scState) 10000
+                        reparked <- waitFor 10000 ((== paddedSlotCount 1) . fst <$> relayCounts rs)
+                        checks <- sequence
+                            [ assertEq "a card without an address; requests none: nothing parked for it"
+                                (0, 0) (nAddresses, noneParked)
+                            , assertEq "requests card: the card's slot parked, padded to 16, with no contact" (True, 16)
+                                (parked, paddedSlotCount 1)
+                            , assertEq "the card's slot is parked at the configured relay (named in the relay hints)"
+                                [ViaRelay entry] hints
+                            , assertEq "a stranger with the slot's capability and no card knock: refused, no request"
+                                (True, True) (not (isRight' carolJoin), noRequests)
+                            , assertEq "relay-only holder without a relay: refused with a status" True
+                                ("Relay-only sends a card request only through a relay you configured"
+                                    `isInfixOf` refused)
+                            , assertEq "relay-only on both sides: a request by card, out of the session list"
+                                (True, True, 1, 0, [True])
+                                ( "Contact request from" `isInfixOf` arrived, "Request sent #" `isInfixOf` sent
+                                , length reqs, bobSessions, map prByCard reqs )
+                            , assertEq "the holder's row is PENDING with the card's token, UNVERIFIED"
+                                (Just (ContactPending, False, 16))
+                                (fmap (\x -> (scState x, scVerified x, BS.length (scCardToken x))) aliceRow)
+                            , assertEq ("blocking closes Carol's request; a blocked key gets none again "
+                                        ++ "(Alice's stays)") (True, 1)
+                                ("Blocked" `isInfixOf` answer, stillOne)
+                            , assertEq "accepting: the holder's row becomes accepted through the circuit" True
+                                (isJust' aliceAccepted && "Accepted" `isInfixOf` accepted)
+                            , assertEq "the card's slot is parked again after the joins" True reparked ]
+                        pure (aliceSessions && and checks)
+        _ -> do
+            putStrLn "  FAIL: setup (stores or relay service on 19451)"
+            pure False
+  where
+    isRight' = either (const False) (const True)
+    isJust' = maybe False (const True)
+    cleanup bobSt aliceSt carolSt svc = do
+        _ <- stopRelayRuntime (asConfig bobSt)
+        closeSessions bobSt
+        closeSessions aliceSt
+        closeSessions carolSt
+        _ <- closeAllRequests (asConfig bobSt)
+        stopRelayService svc
+        threadDelay 100000
+
+-- | Poll the status line for a text, up to @ms@ milliseconds.
+waitForStatus :: AppState -> String -> Int -> IO String
+waitForStatus st needle ms
+    | ms <= 0 = readIORef (asStatusMsg st)
+    | otherwise = do
+        status <- readIORef (asStatusMsg st)
+        if needle `isInfixOf` status
+            then pure status
+            else threadDelay 20000 >> waitForStatus st needle (ms - 20)
+
+-- | The stored contact of @ik@.
+storedContactOf :: AppState -> IdentityKey -> IO (Maybe StoredContact)
+storedContactOf st ik = do
+    mStore <- readIORef (cfgIdentityStore (asConfig st))
+    cs <- maybe (pure []) identityStoreContacts mStore
+    pure (case [ c | c <- cs, scX25519Public c == ikX25519Public ik ] of
+        (c : _) -> Just c
+        [] -> Nothing)
+
+-- | The stored contact of @ik@ once it satisfies @ok@, waiting up to @ms@.
+waitForStoredContact :: AppState -> IdentityKey -> (StoredContact -> Bool) -> Int -> IO (Maybe StoredContact)
+waitForStoredContact st ik ok ms = do
+    c <- storedContactOf st ik
+    case c of
+        Just x | ok x -> pure (Just x)
+        _ | ms <= 0 -> pure Nothing
+        _ -> threadDelay 50000 >> waitForStoredContact st ik ok (ms - 50)
+

@@ -1,3 +1,57 @@
+Card requests through a relay: the card's slot, relay-only first contact (review R03; queue A5, part 2; 2026-12-19; UNRELEASED)
+- Review of v0.7.0 R03 and the queue's remainder of A5: a card's owner
+  behind NAT, or in relay-only, had no address a holder could dial or
+  publish, and relay-only refused a card request outright.
+- The relay path of a card request (T04). With requests set to card and a
+  card made, the owner parks the card's slot at each relay the user
+  configured (`TUI/RuntimeRelay.hs`: `ParkSlot`, `cardParkInputs`; the
+  card reach capability as the slot capability, the rid derivation of
+  every presence slot; **the rid derivation reused with the card
+  capability is a T04 value open for review**), counted in the F9 padding
+  (a decoy takes its place at a contact's relay). A joined circuit runs
+  the responder handshake under the current card's knock alone (a
+  circuit of a replaced card meets no entry), then the listener's own
+  rule: `Network/Listener.hs` `inboundDecision` is now read from the
+  request setting, not the reach mode, and exported with
+  `registerRequestInbound` and `registerInboundPeer`; `tuiCallbacks`
+  moved to RuntimeRelay (re-exported by RuntimeNetwork). A contact is a
+  session, a blocked key refused, anything else a request when requests
+  are set to card, else refused.
+- The holder (`dialCard`): the record's addresses, the card's addresses,
+  then the relays (`joinCardViaRelays`): those the record names (Fast
+  only) and those the user configured; relay-only joins only its own and
+  takes no direct path (first contact in relay-only: two users meet at a
+  relay both configured); direct only joins none. Relay-only with
+  requests card keeps card requests (`TUI/Requests.hs` `requestTakenBy`
+  takes the request setting; `RuntimeReach` follows). The card reach
+  record now carries the owner's configured relays as `ViaRelay` hints
+  (`CardReach.hs` `publishCardReach` takes hints; a relay alone is a
+  record; `cardReachInputs`: an address or a relay, none in direct only).
+  Statuses name what is off and where to add a relay, never a weaker
+  setting. A new card replans the parking at once.
+- Residual (threat model A66): every card holder can compute the slot, so
+  one can park in it to keep the owner's reservation from being joined:
+  denial of service against that owner's card reach, never impersonation.
+  A67: the relay slot escapes no limit (the relay's, the handshake bound,
+  the request limits, the lock generation).
+- Tests: `relay-runtime` `testCardSlot` (new: nothing parked with requests
+  none; the padded 16 with the card; a stranger with the capability and
+  no card knock refused; relay-only on both sides, the request by card;
+  a relay-only holder without a relay refused with a status; blocking
+  then refusing the key again; accepting through the circuit; parked
+  again). `card-reach`: the record names the relays, relays alone are a
+  record, an empty record is refused, the consents (a relay with no
+  address publishes; direct only names none). `tui-sim-dialogs`: relay-only
+  keeps a card request that came through a relay and closes a direct one
+  (the assertion names the one that stayed; review B1).
+- Docs: CONTACT-CARD.md (section 2 relay-only rows, section 3 "The card's
+  slot", section 6), LIVE-RELAY.md ("The card's slot", limits, client
+  tests), QUICKSTART (card through a relay; the `relays` row), threat
+  model A66/A67.
+- Open, A5 remainder (first in HANDOFF "Immediately next"): a learned
+  address (WF-08 self-announcement), Dandelion++ publication and N1-N3,
+  UAT-13/15/16/18/19 on the installed package.
+
 Card-scoped first contact: the card reach record (review R03, WF-06; queue A5, part 1; 2026-12-19; UNRELEASED)
 - Review of v0.7.0 R03: a card without an advertised address could not
   start a request ("no address to connect to"). A card's addresses are

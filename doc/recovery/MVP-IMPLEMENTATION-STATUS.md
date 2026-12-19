@@ -9,6 +9,32 @@ No entry is assurance by itself; the release gate is
 
 ## Implemented in this candidate
 
+### A5 (part 2) — Card requests through a relay: the card's slot, relay-only first contact (review R03; T04) (2026-12-19)
+- `TUI/RuntimeRelay.hs`: `ParkSlot` (a contact's slot or the card's),
+  `cardParkInputs` (requests card and a card made), the card's slot parked
+  at each configured relay by the same worker (`reconcile`, counted in
+  the F9 padding; a decoy takes its place at a contact's relay);
+  `acceptCardRelayed` (the handshake under the current card's knock alone,
+  then `Network.Listener.inboundDecision`, `registerRequestInbound` /
+  `registerInboundPeer` through `tuiCallbacks`, now here and re-exported
+  by RuntimeNetwork); `joinCardViaRelays` and `joinSlot` (shared with
+  `joinViaRelays`).
+- `Network/Listener.hs`: `inboundDecision` read from the request setting
+  (relay-only with requests card takes a card request through a relay; the
+  direct listener still takes none there), exported with the registration
+  functions. `TUI/Requests.hs`: `requestTakenBy` takes the request
+  setting; `RuntimeReach` follows. `Network/CardReach.hs`: the record
+  carries hints (addresses and relays). `TUI/RuntimeNetwork.hs`:
+  `dialCard` → `cardDirect` then `cardViaRelays`; `cardReachInputs` names
+  the configured relays (none in direct only; an address or a relay is
+  enough). `TUI/ContactCard.hs`: a new card replans the parking; the
+  prompt says so.
+- Tests: `relay-runtime` `testCardSlot` (new); `card-reach` (relays in
+  the record, relays alone, an empty record refused, the consents).
+- T04 open: the rid derivation reused with the card capability. Residual:
+  threat model A66 (a card holder can park the slot: denial of service
+  only), A67 (no limit escaped).
+
 ### A5 (part 1) — Card-scoped first contact: the card reach record (review R03, WF-06) (2026-12-19)
 - `UmbraVox/Network/CardReach.hs` (new): the owner's advertised addresses
   stored under a slot every holder of the card can compute, as a presence

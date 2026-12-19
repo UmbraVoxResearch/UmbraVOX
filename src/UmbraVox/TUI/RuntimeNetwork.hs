@@ -43,8 +43,7 @@ import Data.Time.Clock.POSIX (getPOSIXTime)
 import Data.Word (Word64)
 import System.Timeout (timeout)
 import UmbraVox.App.Options (Options(..), currentOptions)
-import UmbraVox.App.Shutdown
-    ( epochCurrent, isStaleWork, lockedRefused, networkEpoch, refuseStale, stopPresenceRuntime )
+import UmbraVox.App.Shutdown (epochCurrent, isStaleWork, lockedRefused, networkEpoch, stopPresenceRuntime)
 import System.IO (hPutStrLn, stderr)
 import System.IO.Error (isUserError, ioeGetErrorString)
 import UmbraVox.App.RuntimeLog (logEvent)
@@ -71,7 +70,7 @@ import UmbraVox.Network.PresenceHint (PresenceHint(..), directEndpoints)
 import UmbraVox.Network.PresenceSync
     ( ContactSlot(..), PresenceResolution(..), publishPresenceRound, resolveContactPresence )
 import UmbraVox.Network.Listener
-    ( ListenerCallbacks(..), closeListener, startListener, runAcceptLoop )
+    ( closeListener, startListener, runAcceptLoop )
 import UmbraVox.Network.ProviderCatalog (TransportProviderId, providerIdLabel)
 import UmbraVox.Network.ProviderRuntime
     ( activeRuntimeProvider, connectWithProvider
@@ -89,9 +88,8 @@ import UmbraVox.TUI.Handshake
     ( KnockTarget(..), genIdentity, handshakeInitiator, handshakeInitiatorLearn, handshakeInitiatorPinned
     , handshakeInitiatorTo )
 import UmbraVox.TUI.ContactCard (cardStoredContact)
-import UmbraVox.TUI.Requests (registerRequest)
 import UmbraVox.TUI.RuntimeEvent (RuntimeEvent(..), applyRuntimeEvents)
-import UmbraVox.TUI.RuntimeRelay (joinViaRelays, recordRelayOffers, relayHints)
+import UmbraVox.TUI.RuntimeRelay (joinCardViaRelays, joinViaRelays, recordRelayOffers, relayHints, tuiCallbacks)
 import UmbraVox.TUI.RuntimeSettings (restartMDNS)
 import UmbraVox.TUI.Types
 
@@ -154,26 +152,9 @@ applyListenPort st p = do
         then " and applied via " ++ runtimeProviderLabel
         else " (no listener open: no advertised endpoint and LAN off)")
 
--- | Build 'ListenerCallbacks' that write to the TUI status bar and
---   scroll the contact list to the last entry.
--- | The lock generation the listener is started under is read once here:
--- a handshake thread of this listener that finishes after a lock (also
--- after the unlock) shows nothing, selects nothing and registers nothing
--- (WF-09; 'refuseStale').
-tuiCallbacks :: AppState -> IO ListenerCallbacks
-tuiCallbacks st = do
-    let cfg = asConfig st
-    g <- networkEpoch cfg
-    let whenCurrent act = do
-            ok <- epochCurrent cfg g
-            when ok act
-        stale t = refuseStale cfg g t >> pure ()
-    pure ListenerCallbacks
-        { lcOnStatus     = \m -> whenCurrent (emitStatus st m)
-        , lcOnNewSession = whenCurrent (selectLast st)
-        , lcAddSession   = \c t s n fp -> stale t >> addSessionFor c t s n fp
-        , lcAddRequest   = \c t s n mk -> stale t >> registerRequest c t s n mk
-        }
+-- 'tuiCallbacks' lives in "UmbraVox.TUI.RuntimeRelay" since A5 (2026-12-19:
+-- the relayed card slot registers through the same callbacks) and is
+-- re-exported from here.
 
 -- | Thin TUI wrapper around 'Network.Listener.startListener'.
 --   Supplies TUI-specific callbacks for status updates and session selection.
@@ -272,9 +253,11 @@ connectToPeer st h mPort = do
 -- section 6): a card of a contact connects to that contact; otherwise a
 -- request is sent with the card: to the address its owner publishes under
 -- the card's slot (WF-06, 'dialCard'), then to the card's own addresses,
--- always with the card's knock, pinned to the card's identity.  The peer
--- sees a request (with requests set to card); here the card's identity is
--- stored as an UNVERIFIED contact, so its key is pinned from now on.
+-- then through a relay (A5: the card's slot at the relays the record
+-- names and the user configured), always with the card's knock, pinned to
+-- the card's identity.  The peer sees a request (with requests set to
+-- card); here the card's identity is stored as an UNVERIFIED contact, so
+-- its key is pinned from now on.
 connectWithCard :: AppState -> String -> IO ()
 connectWithCard st raw = do
     mCard <- parseContactCardURI raw
@@ -290,63 +273,123 @@ connectWithCard st raw = do
             | otherwise -> void (forkIO (dialCard st card fp))
         _ -> emitStatus st "Not a valid contact card (umbravox://card#...)"
 
--- | Shown when relay-only refuses a card request (WF-06: the relay path
--- of a card request is not built; relay-only runs no DHT, so no card
--- record is looked up either).
+-- | Shown when relay-only has no relay for a card request (A5, 2026-12-19:
+-- relay-only sends a card request only through a relay the user
+-- configured: it takes no direct path, looks no record up, and joins no
+-- relay a record names).
 cardRelayOnlyRefused :: String
 cardRelayOnlyRefused =
-    "Relay-only sends no card request: it takes no direct path, and a card's owner publishes no address to it"
+    "Relay-only sends a card request only through a relay you configured, and there is none: add one"
+    ++ " (Settings, F2: Discovery, 7) or turn relay-only off (Privacy panel, F5, 2)"
 
--- | Dial a card's addresses in turn with its knock; the first session wins.
--- The card's identity is stored pending before the first dial (our request
--- is our consent), so the peer's acceptance notice finds it.  The lock
--- generation is read first: once a lock happened, the dial says nothing
--- and its connection is refused where it registers (WF-09).
---
--- Review R03 / WF-06 (2026-12-19): the owner's current address is looked
--- up under the card's slot first ('cardReachHints'), on the DHT the user
--- runs; the card's own addresses follow it.  Every address, whatever its
--- source, goes through the handshake pinned to the card's keys.
+-- | Send a request with a card (owner decision 2026-12-18, CONTACT-CARD.md
+-- section 6; WF-06 and its relay path, review R03, A5 2026-12-19): to the
+-- address its owner publishes under the card's slot ('cardReachHints'),
+-- then to the card's own addresses, each with the card's knock through the
+-- handshake pinned to the card's keys; when none connects, through a relay
+-- ('joinCardViaRelays'): the card's slot is joined at the relays the
+-- owner's record names and at those the user configured.  Relay-only takes
+-- no direct path and joins only the user's own relays (finding F2);
+-- direct only joins none.  The card's identity is stored pending before
+-- the first dial (our request is our consent), so the peer's acceptance
+-- notice finds it.  The lock generation is read first: once a lock
+-- happened, the dial says nothing and its connection is refused where it
+-- registers (WF-09).
 dialCard :: AppState -> ContactCard -> Fingerprint -> IO ()
 dialCard st card fp = do
     let cfg = asConfig st
     g <- networkEpoch cfg
     mode <- currentReachMode cfg
-    if mode == Penumbra
-        then emitStatusIfCurrent st g cardRelayOnlyRefused
-        else do
+    path <- readIORef (cfgPathMode cfg)
+    mReach <- cardReachHints st card
+    configured <- readIORef (cfgRelayEntries cfg)
+    let recordRelays = [ e | ViaRelay e <- fromMaybe [] mReach ]
+        candidates = nub (directEndpoints (fromMaybe [] mReach) ++ ccEndpoints card)
+        relays
+            | mode == Penumbra = configured
+            | path == DirectOnly = []
+            | otherwise = nub (recordRelays ++ configured)
+    case (mode, relays) of
+        (Penumbra, []) -> emitStatusIfCurrent st g cardRelayOnlyRefused
+        _ -> do
             stored <- addPendingContact cfg (cardStoredContact card fp)
-            mReach <- cardReachHints st card
-            let target = KnockTarget { ktFingerprint = fp, ktX25519 = ccX25519Public card
-                                     , ktSalt = BS.empty, ktCardToken = ccToken card }
-                Fingerprint fpb = fp
-                candidates = nub (directEndpoints (fromMaybe [] mReach) ++ ccEndpoints card)
-                attempt (InvEndpoint h p) = try $ withDirectDial cfg (requireDirect cfg) h
-                    (connectWithProvider runtimeProvider h (fromIntegral p)) $ \at -> do
-                    ik <- getOrCreateIdentity cfg
-                    session <- handshakeInitiatorTo at ik target
-                    addSessionFor cfg at session (transportPeerLabel (anyInfo at)) (Just fpb)
-                go [] lastErr = emitStatusIfCurrent st g ("Failed: " ++ lastErr)
-                go (e : es) _ = do
-                    r <- attempt e
-                    case r of
-                        Left (ex :: SomeException)
-                            | isStaleWork ex -> logEvent cfg "connect.card.ignored" [("reason", "lock")]
-                            | otherwise -> go es (renderRuntimeError ex)
-                        Right sid -> do
-                            current <- epochCurrent cfg g
-                            when current (selectLast st)
-                            emitStatusIfCurrent st g ("Request sent #" ++ show sid ++ " with a contact card to "
-                                ++ shortFingerprint fp
-                                ++ ": pending until accepted; your messages wait until then"
-                                ++ either (\why -> case why of
-                                                    StoreDuplicateContact -> ""
-                                                    _ -> " (not stored: " ++ show why ++ ")") (const "") stored)
-            case candidates of
-                [] -> emitStatusIfCurrent st g (noCardAddressStatus mReach)
-                _ -> do
+            case (mode == Penumbra, candidates) of
+                (True, _) -> cardViaRelays st card fp g relays stored
+                (_, []) | null relays -> emitStatusIfCurrent st g (noCardAddressStatus mReach)
+                        | otherwise -> cardViaRelays st card fp g relays stored
+                (_, _) -> do
                     emitStatus st ("Connecting with a contact card to " ++ shortFingerprint fp ++ "...")
-                    go candidates "no address answered"
+                    cardDirect st card fp g relays stored candidates
+
+-- | The status of a request sent with a card: session @sid@ to the card's
+-- identity through @via@, and whether the pending row could be stored.
+cardRequestStatus :: Fingerprint -> String -> SessionId -> Either StoreError () -> String
+cardRequestStatus fp via sid stored =
+    "Request sent #" ++ show sid ++ " with a contact card to " ++ shortFingerprint fp
+    ++ " via " ++ via ++ ": pending until accepted; your messages wait until then"
+    ++ either (\why -> case why of
+                    StoreDuplicateContact -> ""
+                    _ -> " (not stored: " ++ show why ++ ")") (const "") stored
+
+-- | Dial a card's direct addresses in turn with its knock; the first
+-- session wins.  When none connects, the request goes through a relay
+-- ('cardViaRelays').
+cardDirect :: AppState -> ContactCard -> Fingerprint -> Int -> [RelayEntry] -> Either StoreError ()
+           -> [InvEndpoint] -> IO ()
+cardDirect st card fp g relays stored candidates = go candidates "no address answered"
+  where
+    cfg = asConfig st
+    target = KnockTarget { ktFingerprint = fp, ktX25519 = ccX25519Public card
+                         , ktSalt = BS.empty, ktCardToken = ccToken card }
+    Fingerprint fpb = fp
+    attempt (InvEndpoint h p) = try $ withDirectDial cfg (requireDirect cfg) h
+        (connectWithProvider runtimeProvider h (fromIntegral p)) $ \at -> do
+        ik <- getOrCreateIdentity cfg
+        session <- handshakeInitiatorTo at ik target
+        sid <- addSessionFor cfg at session (transportPeerLabel (anyInfo at)) (Just fpb)
+        pure (sid, transportPeerLabel (anyInfo at))
+    go [] lastErr
+        | null relays = emitStatusIfCurrent st g ("Failed: " ++ lastErr)
+        | otherwise = cardViaRelays st card fp g relays stored
+    go (e : es) _ = do
+        r <- attempt e
+        case r of
+            Left (ex :: SomeException)
+                | isStaleWork ex -> logEvent cfg "connect.card.ignored" [("reason", "lock")]
+                | otherwise -> go es (renderRuntimeError ex)
+            Right (sid, via) -> do
+                current <- epochCurrent cfg g
+                when current (selectLast st)
+                emitStatusIfCurrent st g (cardRequestStatus fp via sid stored)
+
+-- | A card request through a relay (A5): the card's slot is joined at
+-- @relays@ with the card's knock, pinned to the card's keys; the peer sees
+-- a request.  Nothing of a dial that spans a lock is shown (WF-09).
+cardViaRelays :: AppState -> ContactCard -> Fingerprint -> Int -> [RelayEntry] -> Either StoreError ()
+              -> IO ()
+cardViaRelays st card fp g relays stored = do
+    let cfg = asConfig st
+    emitStatus st ("Connecting with a contact card to " ++ shortFingerprint fp ++ " through a relay...")
+    ik <- getOrCreateIdentity cfg
+    r <- try (joinCardViaRelays st ik card fp relays)
+    case r of
+        Right (Right (lbl, sid)) -> do
+            current <- epochCurrent cfg g
+            when current (selectLast st)
+            emitStatusIfCurrent st g (cardRequestStatus fp lbl sid stored)
+        Right (Left why) -> do
+            logEvent cfg "connect.card.relay.failed" [("reason", why)]
+            emitStatusIfCurrent st g (cardRelayFailed fp)
+        Left (ex :: SomeException)
+            | isStaleWork ex -> logEvent cfg "connect.card.ignored" [("reason", "lock")]
+            | otherwise -> emitStatusIfCurrent st g ("Failed: " ++ renderRuntimeError ex)
+
+-- | Shown when no relay connected for a card request (the reasons are in
+-- the log: a relay's entry names its key, which stays out of the status).
+cardRelayFailed :: Fingerprint -> String
+cardRelayFailed fp =
+    "No relay connected for a request to " ++ shortFingerprint fp
+    ++ ": its owner waits at the relays it configured, so share one (Settings, F2: Discovery, 7), or try again later"
 
 -- | The owner's published address for a card: looked up under the card's
 -- slot on the DHT node the user runs.  'Just' the hints the record carried
@@ -378,17 +421,15 @@ cardReachLookupUs :: Int
 cardReachLookupUs = 10 * 1000000
 
 -- | Why a card gave nothing to dial (guidance that never suggests
--- weakening a setting: it states what is off).
+-- weakening a setting: it states what is off).  A record that names only
+-- relays does not come here: the request goes through them.
 noCardAddressStatus :: Maybe [PresenceHint] -> String
 noCardAddressStatus Nothing =
     "The contact card has no address to connect to, and Internet discovery is off (a card's owner publishes"
     ++ " a current address there)"
-noCardAddressStatus (Just hs)
-    | null hs =
-        "No current address was found for this contact card under Internet discovery (its owner publishes one"
-        ++ " only with Internet discovery on and requests set to card), and the card carries no address"
-    | otherwise =
-        "The address record of this contact card names no direct address, and the card carries none"
+noCardAddressStatus (Just _) =
+    "No current address was found for this contact card under Internet discovery (its owner publishes one"
+    ++ " only with Internet discovery on and requests set to card), and the card carries no address"
 
 -- | Shown when Go offline refuses a connection.
 offlineRefused :: String
@@ -571,26 +612,31 @@ data CardReachInputs = CardReachInputs
     , criToken     :: !ByteString     -- ^ the current card's token (16 bytes)
     , criX25519    :: !ByteString     -- ^ our X25519 identity public key
     , criEndpoints :: ![InvEndpoint]  -- ^ the advertised addresses
+    , criRelays    :: ![RelayEntry]   -- ^ the relays the card's slot is parked at
     } deriving stock (Eq, Show)
 
 -- | Whether and what to publish for card holders.  'Left' the reason
 -- unless every consent is given: online, unlocked (store open, not
 -- locked), relay-only off (nothing goes to the DHT), requests set to card
 -- (a holder would be refused otherwise), a card made (its token) and an
--- address advertised.  Only direct addresses: relays are not published to
--- card holders (WF-06, the relay path of a card request is not built).
+-- address advertised or a relay configured.  The relays are those the
+-- card's slot is parked at (the user's configured ones, unless the path is
+-- direct only; 'UmbraVox.TUI.RuntimeRelay.reconcile'), so a holder who
+-- reads the record finds a relay where the owner waits (A5, 2026-12-19).
 cardReachInputs :: AppConfig -> IO (Either String CardReachInputs)
 cardReachInputs cfg = do
     offline <- readIORef (cfgOffline cfg)
     locked <- readIORef (cfgLocked cfg)
     relayOnly <- readIORef (cfgRelayOnly cfg)
     requests <- readIORef (cfgRequestPolicy cfg)
+    path <- readIORef (cfgPathMode cfg)
     advertised <- readIORef (cfgAdvertisedEndpoints cfg)
+    relays <- if path == DirectOnly then pure [] else readIORef (cfgRelayEntries cfg)
     mStore <- readIORef (cfgIdentityStore cfg)
     let refusals =
             [ ("offline", offline), ("locked", locked), ("relay-only", relayOnly)
             , ("requests are not set to card", requests /= RequestsCard)
-            , ("no advertised endpoint", null advertised) ]
+            , ("no advertised endpoint and no relay", null advertised && null relays) ]
     case [ why | (why, True) <- refusals ] of
         (why : _) -> pure (Left why)
         [] -> case mStore of
@@ -604,7 +650,7 @@ cardReachInputs cfg = do
                         secret <- toByteString (ikEd25519Secret ik)
                         pure (Right CardReachInputs
                             { criSecret = secret, criToken = token, criX25519 = ikX25519Public ik
-                            , criEndpoints = advertised })
+                            , criEndpoints = advertised, criRelays = relays })
 
 -- | One card reach publication round: 'True' when a record was stored at
 -- at least one peer.  A refusal ('cardReachInputs') stores nothing and
@@ -617,8 +663,9 @@ publishCardReachRound cfg st transport = do
         Left _ -> pure False
         Right inputs -> do
             now <- floor <$> getPOSIXTime :: IO Word64
+            let hints = map DirectHint (criEndpoints inputs) ++ map ViaRelay (criRelays inputs)
             er <- try (publishCardReach st (criSecret inputs) (criToken inputs) (criX25519 inputs)
-                    (criEndpoints inputs) now (dhtSendRPC transport))
+                    hints now (dhtSendRPC transport))
             case er of
                 Left (e :: SomeException) -> failed (displayException e)
                 Right (Left e) -> failed (show e)
@@ -627,7 +674,8 @@ publishCardReachRound cfg st transport = do
                     pure False
                 Right (Right n) -> do
                     logEvent cfg "presence.card.announce"
-                        [("endpoints", show (length (criEndpoints inputs))), ("peers", show n)]
+                        [ ("endpoints", show (length (criEndpoints inputs)))
+                        , ("relays", show (length (criRelays inputs))), ("peers", show n) ]
                     pure True
   where
     failed why = do

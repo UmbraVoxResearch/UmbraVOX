@@ -9,9 +9,14 @@ tested over localhost TCP (`live-relay` suite), and the client uses it
 - **Presence hints.** `Network/PresenceHint.hs`: direct, via relay, relay
   offer.
 - **Parking.** One reservation per (relay, verified contact slot), parked
-  again at each epoch.
-- **Joining.** After the direct endpoints fail.
-- **Inbound sessions** are accepted only from the slot's contact.
+  again at each epoch; and, with requests set to card and a card made, one
+  per configured relay for the card's slot (A5, 2026-12-19; "The card's
+  slot" below).
+- **Joining.** After the direct endpoints fail; a card request joins the
+  card's slot at the relays its record names and those the user configured.
+- **Inbound sessions** are accepted only from the slot's contact; a
+  circuit on the card's slot only with the card's knock, then as the
+  listener decides (a contact a session, otherwise a request).
 - **Relaying for contacts.**
 
 It is configured by the `relays` and `relay_for_contacts` options
@@ -184,6 +189,20 @@ floods appear (T04 section 11). Neither is implemented.
 Hints travel in presence over the DHT in `presence-sync` (direct endpoints
 and a relay; the rendezvous leg carries the direct endpoints only).
 
+The card's slot (A5, `testCardSlot`, relay on 19451):
+
+- requests none (the default): a card alone parks nothing; requests card:
+  the card's slot, padded to 16, with no contact, at the configured relay;
+- a stranger holding the slot's capability but not the card (a random
+  knock) is refused and no request appears;
+- a relay-only holder without a relay is refused with a status; with the
+  relay configured, in relay-only on both sides, the request arrives by
+  card, out of the session list, and the holder's row is pending with the
+  card's token;
+- blocking a card request closes it, and the blocked key gets none again;
+- accepting makes the holder's row accepted through the circuit; the slot
+  is parked again after the joins.
+
 ## Public relay mode (item 4)
 
 ```
@@ -280,11 +299,48 @@ address and pairing from the relay too).
   - Penumbra reaches a contact through its relay (shown
     `[via relay 127.0.0.1:…]`), and with no relay known it dials nothing.
 
+## The card's slot (A5, part 2, 2026-12-19)
+
+The relay path of a card request (`CONTACT-CARD.md` section 3, "The card's
+slot"; review R03). Design and code:
+
+- **Slot.** The card reach capability (every holder of the card derives
+  it) used with the rid derivation above: `rid = deriveRid C_card relayKey
+  epoch`. **A T04 value open for review.** A holder joins it and knocks
+  with the card; the relay learns what it learns of any circuit.
+- **Parking** (`RuntimeRelay.reconcile`, `cardParkInputs`): with requests
+  set to card and a card made, at each relay the user configured (never
+  one a contact offered: a decoy takes the slot's place there, so the
+  count stays the same), with a fresh key, counted in the padding
+  (`paddedSlotCount (contacts + 1)`). Replanned at once when a card is
+  made (`nudgeRelayRuntime` from the card prompt).
+- **Accepting** (`acceptCardRelayed`): the handshake under the current
+  card's knock alone; a circuit of a replaced card meets no entry. Then
+  `Network.Listener.inboundDecision`, the listener's rule (blocked key
+  refused, contact a session, else a request when requests are set to
+  card, else refused), and the listener's registration
+  (`registerRequestInbound`, `registerInboundPeer`) through the TUI
+  callbacks, under the lock generation. The rule is read from the request
+  setting, not the reach mode, so relay-only with requests card takes card
+  requests through relays (its listener takes no direct connection).
+- **Joining** (`joinCardViaRelays`, `dialCard` → `cardViaRelays`): the
+  relays of the card's reach record (Fast only) and those the user
+  configured; relay-only joins only its own; direct only joins none. The
+  circuit's handshake is the card's knock, pinned to the card's keys.
+- **Residual:** a card holder can park in the card's slot too (newest
+  reservation wins): denial of service against the owner by someone the
+  owner gave the card, never impersonation (threat model A66).
+
 ## Limits of the client integration
 
-- **Parking happens only for verified contacts with a capability.** That is
-  contacts whose invitation we imported; an inviter who never imported the
+- **Parking happens only for verified contacts with a capability, and for
+  the card's slot with requests set to card and a card made.** A contact
+  is one whose invitation we imported; an inviter who never imported the
   invitee's invitation has no slot to park for, the same rule as presence.
+- **The card's slot parks at configured relays only** and is joined by a
+  holder only at the relays the record names or the holder configured:
+  two relay-only users meet at a relay both configured (none is shared by
+  default until A6's replaceable defaults exist).
 - **At a contact's relay, at most 64 contacts per client** (its per-key
   limit), since we park there with our identity key.
 - **A contact relay that is not reachable** is offered but cannot help.

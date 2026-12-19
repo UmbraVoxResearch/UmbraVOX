@@ -3,7 +3,9 @@
 > **Owner amendment 2026-12-18 — MVP-S01–S12 and MVP-BUILD-01:** Historical v1 card/stops and W1–W9 are implementation context. MVP-S03–S06/S08 supersede inconsistent behavior: one card, explicit acceptance, accepted/pinned chat, separate verification, reciprocal private capabilities, no Glare auto-accept. All knock/transcript and review requirements retained. Use the new plan; do not implement a legacy exception as the first MVP. [Binding execution plan](FINISH-PRODUCTION-MVP.md). Existing technical/historical content below is retained; it is not evidence of new implementation.
 
 Status: design, 2026-12-18; the card reach record of section 3 built
-2026-12-19 (A5, part 1; lane A, uncommitted when written). Owner decisions:
+2026-12-19 (A5, part 1) and its relay path, the card's slot (A5, part 2:
+a card request through a relay, relay-only first contact; lane A,
+uncommitted when written). Owner decisions:
 `OWNER-DECISIONS.md` "Contact cards, Daylight and Glare (DECIDED
 2026-12-18)".
 
@@ -45,7 +47,8 @@ The two settings (MVP-S08): `requests` none | card, `relay-only` off | on.
 |---|---|---|
 | requests none (default), relay-only off | contacts | refused (no reply without a contact's knock) |
 | requests card, relay-only off | contacts, plus holders of my current card | a card holder arrives as a **request**; anyone else refused |
-| relay-only on (either requests value) | contacts, through relays only; no direct connection in | refused |
+| relay-only on, requests none | contacts, through relays only; no direct connection in | refused |
+| relay-only on, requests card (since A5, 2026-12-19) | contacts through relays only, plus holders of my current card through a relay I configured (the card's slot, section 3); no direct connection in | a card holder arrives as a **request** through the relay; anyone else refused |
 
 There is no setting for requests from anyone or from nearby users. The
 former table:
@@ -94,9 +97,11 @@ replay-checked and time-checked like any other (R2, R3).
 
 **What a card gives.** A request, nothing more: the holder's identity comes
 in message 3 (with the P2 certificate), and the user decides. A card does
-not carry a presence capability or relays: a request goes to the card's
-addresses, and since 2026-12-19 also to the address its owner publishes
-under the card's reach record (next paragraph).
+not carry a presence capability or relays: a request goes to the address
+its owner publishes under the card's reach record (next paragraph), then
+to the card's addresses, then (since A5, 2026-12-19) through a relay: the
+card's slot below, at the relays the record names and those the holder
+configured (in relay-only, only the holder's own).
 
 **Card reach record (WF-06, review R03; A5, 2026-12-19).** A card's
 addresses are fixed when it is made, and a card made without one (no
@@ -119,11 +124,12 @@ from the card knock's, so a knock key is never a lookup key.
 
 - The owner publishes (`UmbraVox.TUI.RuntimeNetwork.cardReachInputs`) only
   when all of these hold: Internet discovery (DHT) on, requests set to
-  card, a card made, an address advertised, not relay-only, not offline,
-  not locked. It happens in the presence announce round
-  (`presence.card.announce`; `presence.card.not_stored` when no DHT peer is
-  known). Only direct addresses are published: no relay is offered to card
-  holders yet.
+  card, a card made, an address advertised or a relay configured, not
+  relay-only, not offline, not locked. It happens in the presence announce
+  round (`presence.card.announce`; `presence.card.not_stored` when no DHT
+  peer is known). The record carries the advertised addresses and the
+  relays the user configured, which are where the card's slot is parked
+  (below; none in direct only, where nothing is parked).
 - The holder looks the record up before dialling the card's own addresses
   (`dialCard`, `connect.card.reach` in the log), only with Internet
   discovery on; every address, whatever its source, goes through the
@@ -133,18 +139,88 @@ from the card knock's, so a knock key is never a lookup key.
   fail.
 - A new card (a new token) is another slot: the old record expires with its
   lifetime (one hour), and the old card no longer knocks anyway.
-- Statuses: with discovery off and no address in the card, "The contact
-  card has no address to connect to, and Internet discovery is off (a card's
-  owner publishes a current address there)"; with discovery on and nothing
-  found, "No current address was found for this contact card under Internet
-  discovery (its owner publishes one only with Internet discovery on and
-  requests set to card), and the card carries no address"; in relay-only,
-  "Relay-only sends no card request: it takes no direct path, and a card's
-  owner publishes no address to it".
-- Open (A5, remainder): the relay path of a card request (a card slot
-  parked at the owner's relays, a circuit accepted with the card knock; the
-  relay-only first contact), a learned address instead of the advertised
-  one (WF-08 self-announcement), Dandelion++ publication and N1–N3.
+- Statuses: with discovery off, no address in the card and no relay to
+  try, "The contact card has no address to connect to, and Internet
+  discovery is off (a card's owner publishes a current address there)";
+  with discovery on and nothing found, "No current address was found for
+  this contact card under Internet discovery (its owner publishes one only
+  with Internet discovery on and requests set to card), and the card
+  carries no address". A record that names relays, or a configured relay,
+  sends the request through them instead (next block).
+
+**The card's slot (the relay path of a card request; A5, part 2,
+2026-12-19; review R03, REV-05/REV-07; T04).** Behind NAT, or in
+relay-only, a card's owner has no address a holder can dial; the request
+now goes through a relay:
+
+- **The slot.** The card reach capability `C` (above) is used as a relay
+  slot capability: at relay `R` in epoch `E` the rendezvous id is
+  `deriveRid C (key R) E`, the derivation of every presence slot
+  (`LIVE-RELAY.md`), bound to that relay and epoch and unrelated to the
+  knock key and to the DHT slot key. **The reuse of the rid derivation
+  with the card capability is a T04 value open for review.** Every holder
+  of the card can compute it; that is the point (a holder joins it), and
+  also the residual (below).
+- **Parking (`UmbraVox.TUI.RuntimeRelay.reconcile`).** With requests set
+  to card and a card made, one more reservation per relay the user
+  configured (the same worker as a contact's slot, parked with a fresh
+  key), counted in the padding of F9: a user with a card and no contact
+  parks the padded 16, and at a contact's relay, where the card's slot
+  never parks (that contact would see card holders join it, and we park
+  there with our identity key), a decoy takes its place. Offline, locked
+  and direct only park nothing, as for contacts; relay-only parks it (at
+  the configured relays, the only ones relay-only uses). A new card is a
+  new slot: the parking is replanned at once (`nudgeRelayRuntime`), and a
+  circuit that joined the old slot meets no knock entry and is refused
+  before a byte is sent.
+- **Accepting a circuit (`acceptCardRelayed`).** The responder handshake
+  under the current card's knock alone (replay- and time-checked as
+  any knock); then the listener's own decision
+  (`UmbraVox.Network.Listener.inboundDecision`, after message 3, before
+  the PQXDH work): a blocked key is refused, a contact becomes a session,
+  anything else is a request when requests are set to card (at most
+  `maxPendingRequests`, one per key), and refused otherwise. The request
+  is registered as the listener registers one (`registerRequestInbound`:
+  held messages, 10 minutes, accept/block/ignore in the Privacy panel);
+  its address reads `relay:host:port`. The rule is read from the request
+  setting, not the reach mode, so with relay-only on and requests set to
+  card a card request arrives through a relay (the direct listener takes
+  none there, before the handshake) and stays while relay-only is on
+  (`requestTakenBy`).
+- **The holder (`dialCard`, `joinCardViaRelays`).** The record's
+  addresses, then the card's addresses, then the relays: those the record
+  names (Fast only: joining shows our address to a relay the owner chose,
+  as for a contact) and those we configured; relay-only joins only our
+  own (finding F2) and takes no direct path; direct only joins none. The
+  handshake is the card's knock, pinned to the card's keys, through the
+  circuit. Statuses: "Request sent #N with a contact card to X via relay
+  host:port: pending until accepted ..."; with relay-only and no relay
+  configured, "Relay-only sends a card request only through a relay you
+  configured, and there is none: add one (Settings, F2: Discovery, 7) or
+  turn relay-only off (Privacy panel, F5, 2)"; when no relay connected,
+  "No relay connected for a request to X: its owner waits at the relays
+  it configured, so share one (Settings, F2: Discovery, 7), or try again
+  later" (the reasons are in the log; a relay entry names its key).
+- **What a relay learns:** as for any circuit (`LIVE-RELAY.md`): the two
+  addresses, timing and sizes, and which reservation was joined. The
+  parked side of the card's slot uses a fresh key, so the relay does not
+  link it to the owner's identity; the knock is a MAC it cannot read.
+- **Residual.** Every holder of the card can compute the slot, so a
+  holder can also park in it and keep the owner's reservation from being
+  reached (the relay's "newest reservation wins"): a denial of service by
+  someone the owner gave the card, never an impersonation, since the
+  handshake is pinned to the card's keys (threat model A66). A public
+  relay's limits bound strangers; the request limits bound holders.
+- Tests: `relay-runtime` (`testCardSlot`: nothing parked with requests
+  none, the padded 16 with requests card, a stranger with the slot's
+  capability but no card knock refused, relay-only on both sides, a
+  relay-only holder without a relay refused with a status, blocking then
+  refusing the key again, accepting through the circuit, parked again
+  after the joins); `card-reach` (the record names the relays; relays
+  alone are a record; an empty record refused; the consents).
+- Open (A5, remainder): a learned address instead of the advertised one
+  (WF-08 self-announcement), Dandelion++ publication and N1–N3; the
+  test-network scenarios on the installed package (UAT-13/15/16/18/19).
 
 ## 4. Requests (W5, rebuilt)
 
@@ -174,7 +250,7 @@ restored silently at start: a stored Glare starts as Daylight with a notice
 | Connect to | Knock | Result |
 |---|---|---|
 | a contact (fingerprint, or a typed address that is its endpoint) | pair key | session, pinned |
-| a card (imported, or pasted into the connect prompt) | card key | the peer sees a request; we store it as an unverified contact pinned to the card's keys |
+| a card (imported, or pasted into the connect prompt) | card key | the peer sees a request; we store it as an unverified contact pinned to the card's keys; dialled at the record's addresses, then the card's, then through the relays the record names and those we configured (relay-only: our own only; section 3) |
 | a typed `host:port` that is no contact's endpoint | random | refused in every setting since MVP-S08 (no peer answers a random knock; the dialer-side TOFU code is unreachable). Before: TOFU (W3): the answering identity is stored as an unverified contact with that address; another key there later is refused with a key-change warning |
 
 ## 7. Work items

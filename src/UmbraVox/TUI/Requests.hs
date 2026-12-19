@@ -132,15 +132,17 @@ ignoreRequest cfg sid = do
             logEvent cfg "request.ignored" [("session_id", show sid)]
             pure (Right "Ignored; the request is closed")
 
--- | Whether the settings take a request: with requests set to card
--- (Twilight) one that came with our card; otherwise none.
-requestTakenBy :: ReachMode -> PendingRequest -> Bool
-requestTakenBy Twilight r = prByCard r
-requestTakenBy _ _ = False
+-- | Whether the request setting takes a request: with requests set to
+-- card one that came with our card, relay-only or not (a card request
+-- arrives through a relay in relay-only since A5, 2026-12-19; the direct
+-- listener takes none there); otherwise none.
+requestTakenBy :: RequestPolicy -> PendingRequest -> Bool
+requestTakenBy RequestsCard r = prByCard r
+requestTakenBy RequestsNone _ = False
 
--- | Close the requests the new settings do not take; returns how many.
-closeRequestsFor :: AppConfig -> ReachMode -> IO Int
-closeRequestsFor cfg stop = closeRequestsWhere cfg (not . requestTakenBy stop)
+-- | Close the requests the new setting does not take; returns how many.
+closeRequestsFor :: AppConfig -> RequestPolicy -> IO Int
+closeRequestsFor cfg policy = closeRequestsWhere cfg (not . requestTakenBy policy)
 
 -- | Close every request (going offline); returns how many.
 closeAllRequests :: AppConfig -> IO Int
