@@ -20,7 +20,7 @@ for i in $(seq 1 "${1:-20}"); do
     { cat $P/RULES.md $P/RULES-lane-b.md; } \
       | sed 's/UMBRAVOX_VM_MEM_MB=11264 UMBRAVOX_VM_CORES=3/UMBRAVOX_VM_MEM_MB=8192 UMBRAVOX_VM_CORES=2/g' > $G/RULES.md
   fi
-  . $P/lib.sh
+  . "$M/$P/lib.sh"   # the main checkout's copy: a pipeline fix reaches lane B without a rebase
   # a dirty tree without a report is an unfinished package: the implement run continues it
   if clean || [ ! -e "$G/pkg-report.md" ]; then
     big impl impl-brief-b.md; blocked; [ -e "$G/DONE.md" ] && clean && { log "lane B list done"; exit 0; }

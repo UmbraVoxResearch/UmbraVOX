@@ -73,8 +73,10 @@ bash scripts/agent-pipeline/driver-b.sh 20 >> build/test-tmp/goose/driver-b.log 
 - Stop conditions: `BLOCKED.md` in the lane's `build/test-tmp/goose/`, an `impl` run that changes
   nothing or ends without `pkg-report.md`, a commit or push that does not complete, the run limit;
   lane B also stops on `DONE.md`.
-- Provider errors (z.ai stream/network errors, rate limits, 5xx) end a goose run; the driver starts it
-  again (4 tries, 2 min apart). A dirty tree without `pkg-report.md` is an unfinished package: the next
+- Provider errors (z.ai stream/network errors, 5xx) end a goose run; the driver starts it again (4 tries,
+  2 min apart). z.ai quota exhaustion ("Usage limit reached", 2026-12-19) is retried every 15 min for up
+  to 12 h with a heartbeat file (`quota-wait`) for the watchdog; the full gates need no model and still
+  run and push. A dirty tree without `pkg-report.md` is an unfinished package: the next
   `impl` run continues it and never commits it half done (2026-12-18: the S08 run died on a z.ai
   stream decode error and left `Config.hs`/`Startup.hs` half changed). One package per run.
 - To unblock: read `BLOCKED.md` and the last `log-*.txt`, correct the brief or the tree, delete
