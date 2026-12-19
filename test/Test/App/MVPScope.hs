@@ -31,7 +31,7 @@ import UmbraVox.Protocol.Group
 import UmbraVox.TUI.Dialog (newConnOverlayLines)
 import UmbraVox.TUI.Input (handleNewConnDlg, handleNormal)
 import UmbraVox.TUI.RuntimeCommand (RuntimeCommand(..), runRuntimeCommand)
-import UmbraVox.TUI.RuntimeReach (nextReachMode, selectableReachModes)
+import UmbraVox.App.Switches (parseRequestPolicyName)
 import UmbraVox.TUI.Types
 import UmbraVox.Tools.ReleaseBridge (bridgeCommandNames, runBridgeCommand)
 import UmbraVox.Runtime.Headless (HeadlessConfig(..), parseHeadlessArgs)
@@ -235,16 +235,23 @@ testCoreDumpPolicy = do
             b <- assertEq "development build: dumpable flag unchanged" dumpBefore dumpAfter
             pure (a && b)
 
--- | Finding (second expert review 2026-12-17): the strict build must not
--- reach the accept-all stop from Settings.  Owner decision 2026-12-18
--- (contact cards, SECURE-MVP amended): every build offers all five stops;
--- Glare only after its y/N warning (tui-sim-dialogs).
+-- | Finding (second expert review 2026-12-17): no build may reach an
+-- accept-all setting from Settings.  Owner decision MVP-S08 (2026-12-18):
+-- the named stops are replaced by two settings (requests none/card,
+-- relay-only off/on); the internal reach mode is derived from them and
+-- neither build offers requests from anyone or from nearby users.
 testConnectionModes :: IO Bool
 testConnectionModes = do
-    let modes = [minBound .. maxBound] :: [ReachMode]
-        reached = [ m | start <- modes, m <- take 8 (iterate nextReachMode start), m /= start ]
-        allowed = [Penumbra, Dusk, Twilight, Daylight, Glare]
-    a <- assertEq "selectable stops, strictest first" allowed selectableReachModes
-    b <- assertEq "the slider reaches exactly the selectable stops"
-        (filter (`elem` allowed) modes) (filter (`elem` reached) modes)
-    pure (a && b)
+    let policies = [minBound .. maxBound] :: [RequestPolicy]
+        modes = [ reachModeOf p r | p <- policies, r <- [False, True] ]
+    a <- assertEq "two request policies: none and card" [RequestsNone, RequestsCard] policies
+    b <- assertEq "the reach mode is derived from the two settings"
+        [Dusk, Penumbra, Twilight, Penumbra] modes
+    c <- assertEq "their stored names; anything else, including the old stops, is refused"
+        (Just RequestsNone, Just RequestsCard, Nothing, Nothing, Nothing, Nothing)
+        (parseRequestPolicyName "none", parseRequestPolicyName "CARD"
+        , parseRequestPolicyName "anyone", parseRequestPolicyName "nearby"
+        , parseRequestPolicyName "daylight", parseRequestPolicyName "glare")
+    d <- assertEq "the reach mode has no accept-all stop" [Penumbra, Dusk, Twilight]
+        ([minBound .. maxBound] :: [ReachMode])
+    pure (a && b && c && d)

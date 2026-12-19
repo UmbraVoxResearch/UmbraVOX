@@ -1,9 +1,10 @@
 -- SPDX-License-Identifier: Apache-2.0
 -- | Contact requests (owner decision 2026-12-18, "Contact cards, Daylight
--- and Glare"; doc/recovery/CONTACT-CARD.md section 4).
+-- and Glare", as replaced by MVP-S08; doc/recovery/CONTACT-CARD.md section
+-- 4).
 --
--- An unknown identity that completes the handshake in Twilight (with our
--- contact card's knock) or in Daylight becomes a request: its session waits
+-- With requests set to card, an unknown identity that completes the
+-- handshake with our contact card's knock (Twilight) becomes a request: its session waits
 -- in 'cfgRequests', out of the session list, with at most
 -- 'maxHeldPerRequest' messages held unseen, for at most
 -- 'requestLifetimeSeconds'.  The user accepts it (an UNVERIFIED contact,
@@ -137,16 +138,13 @@ ignoreRequest cfg sid = do
             logEvent cfg "request.ignored" [("session_id", show sid)]
             pure (Right "Ignored; the request is closed")
 
--- | Whether a stop takes a request: Daylight and Glare any, Twilight only
--- one that came with our card, the others none.
+-- | Whether the settings take a request: with requests set to card
+-- (Twilight) one that came with our card; otherwise none.
 requestTakenBy :: ReachMode -> PendingRequest -> Bool
-requestTakenBy stop r = case stop of
-    Glare -> True
-    Daylight -> True
-    Twilight -> prByCard r
-    _ -> False
+requestTakenBy Twilight r = prByCard r
+requestTakenBy _ _ = False
 
--- | Close the requests a new stop does not take; returns how many.
+-- | Close the requests the new settings do not take; returns how many.
 closeRequestsFor :: AppConfig -> ReachMode -> IO Int
 closeRequestsFor cfg stop = closeWhere cfg (not . requestTakenBy stop)
 

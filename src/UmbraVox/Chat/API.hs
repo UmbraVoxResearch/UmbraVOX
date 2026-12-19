@@ -38,6 +38,7 @@ import qualified Data.ByteString.Char8 as BS8
 import System.IO (hPutStrLn, stderr)
 
 import UmbraVox.App.Config (AppConfig(..))
+import UmbraVox.App.Switches (requestPolicyName)
 import UmbraVox.Crypto.ConstantTime (constantEq)
 import UmbraVox.Crypto.Random (randomBytes)
 
@@ -232,12 +233,14 @@ dispatchIO cfg GetStatus req = do
     port <- readIORef (cfgListenPort cfg)
     name <- readIORef (cfgDisplayName cfg)
     sessions <- readIORef (cfgSessions cfg)
-    mode <- readIORef (cfgReachMode cfg)
+    policy <- readIORef (cfgRequestPolicy cfg)
+    relayOnly <- readIORef (cfgRelayOnly cfg)
     let count = Map.size sessions
     let result = "{\"port\":" ++ show port
               ++ ",\"displayName\":" ++ jsonString name
               ++ ",\"sessions\":" ++ show count
-              ++ ",\"reachMode\":" ++ jsonString (show mode)
+              ++ ",\"requests\":" ++ jsonString (requestPolicyName policy)
+              ++ ",\"relayOnly\":" ++ (if relayOnly then "true" else "false")
               ++ "}"
     pure (formatResult (rpcId req) result)
 

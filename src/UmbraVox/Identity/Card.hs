@@ -3,7 +3,7 @@
 -- doc/recovery/CONTACT-CARD.md).
 --
 -- A card lets someone the user gave it to knock on the user's node and
--- send a contact request (Twilight and Daylight).  It carries the user's
+-- send a contact request (with requests set to card).  It carries the user's
 -- two public identity keys, the current card token, an optional name and
 -- up to 'cardMaxEndpoints' endpoints, signed with the Ed25519 identity key
 -- under the domain label 'cardSignatureLabel'.  A new card (a new token)

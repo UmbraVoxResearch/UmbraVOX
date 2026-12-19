@@ -3,7 +3,24 @@
 > **Owner amendment 2026-12-18 — MVP-S01–S12 and MVP-BUILD-01:** Historical v1 card/stops and W1–W9 are implementation context. MVP-S03–S06/S08 supersede inconsistent behavior: one card, explicit acceptance, accepted/pinned chat, separate verification, reciprocal private capabilities, no Glare auto-accept. All knock/transcript and review requirements retained. Use the new plan; do not implement a legacy exception as the first MVP. [Binding execution plan](FINISH-PRODUCTION-MVP.md). Existing technical/historical content below is retained; it is not evidence of new implementation.
 
 Status: design, 2026-12-18. Owner decisions: `OWNER-DECISIONS.md` "Contact
-cards, Daylight and Glare (DECIDED 2026-12-18)". Replaces the work items
+cards, Daylight and Glare (DECIDED 2026-12-18)".
+
+> **MVP-S08 (2026-12-18), implemented:** the named stops are replaced by two
+> settings kept in the encrypted identity store: `requests` none (default) |
+> card, and `relay-only` off (default) | on (the old Penumbra, every
+> protection kept). The internal reach mode is derived from them (relay-only
+> is Penumbra, card requests Twilight, none Dusk). Daylight and Glare are
+> gone (sections 2 and 5 below are history): a knock is required in every
+> setting, a stranger with neither a contact's nor the card's knock is
+> refused before a byte is sent, and a typed address that is no contact's is
+> refused everywhere (no trust on first use). A stored stop migrates once:
+> penumbra -> relay-only on, dusk -> none, twilight -> card, daylight and
+> glare -> none with a one-time notice, unknown -> the default with a
+> notice. Tests: `privacy-switches` (migration, names, codes),
+> `reach-mode` (relay-only is the old Penumbra), `hardening-tcp`
+> (testCardRequestAccepted, testRequestBlocked, testCardRequestInTwilight,
+> testTrustOnFirstUse, testKeyChangeRefused, testUnknownPeerRefusedByDefault),
+> `tui-sim-dialogs` (the Privacy panel). Replaces the work items
 W2-W5 of `UNVERIFIED-CONTACTS.md` where they assumed a responder that
 answers strangers; W1 and W6-W9 stand, adjusted below.
 
@@ -18,7 +35,18 @@ knock-protected user. Owner, 2026-12-18: option B (a contact card) for the
 stranger who was given one; Daylight in every build with requests; a new
 stop, Glare, in every build, that accepts strangers automatically.
 
-## 2. The stops (strictest first)
+## 2. The stops (strictest first) — history since MVP-S08
+
+The two settings (MVP-S08): `requests` none | card, `relay-only` off | on.
+
+| Setting | Who can reach me | Unknown peer |
+|---|---|---|
+| requests none (default), relay-only off | contacts | refused (no reply without a contact's knock) |
+| requests card, relay-only off | contacts, plus holders of my current card | a card holder arrives as a **request**; anyone else refused |
+| relay-only on (either requests value) | contacts, through relays only; no direct connection in | refused |
+
+There is no setting for requests from anyone or from nearby users. The
+former table:
 
 | Stop | Who can reach me | Unknown peer | Builds |
 |---|---|---|---|
@@ -29,8 +57,8 @@ stop, Glare, in every build, that accepts strangers automatically.
 | Daylight | contacts, plus anyone | anyone arrives as a **request**; no knock needed | all (was development only) |
 | Glare | anyone | **accepted at once**, marked UNVERIFIED | all; selecting it asks y/N with a warning |
 
-What a scanner learns: in Penumbra, Dusk and Twilight nothing (zero bytes);
-in Daylight and Glare the user's identity keys (the bundle), by choice.
+What a scanner learns: nothing in any setting (zero bytes without a
+contact's or the card's knock; the Daylight and Glare bundle is gone).
 
 ## 3. The contact card
 
@@ -58,8 +86,8 @@ longer knocks (revocation).
 "UmbraVOX-card-knock-v1")`, 32 bytes. The knock is the existing `knockMac`
 under `cardKey`, with the initiator's identity key left empty (the
 responder does not know it yet; the card is a bearer token). The responder
-holds the current card as one more knock entry while its stop is Twilight,
-Daylight or Glare, so the scan stays constant-work (R5) and a card knock is
+holds the current card as one more knock entry while requests are set to
+card (Twilight), so the scan stays constant-work (R5) and a card knock is
 replay-checked and time-checked like any other (R2, R3).
 
 **What a card gives.** A request, nothing more: the holder's identity comes
@@ -78,7 +106,7 @@ not carry a presence capability or relays: requests go direct only.
   Block: the session closes and the key joins the blocked list. Ignore: the
   session closes.
 
-## 5. Glare
+## 5. Glare — removed by MVP-S08 (2026-12-18); history
 
 An unknown peer's session is accepted at once, marked UNVERIFIED on the
 session border; it is not added to the contacts (the user may add it as an
@@ -95,7 +123,7 @@ restored silently at start: a stored Glare starts as Daylight with a notice
 |---|---|---|
 | a contact (fingerprint, or a typed address that is its endpoint) | pair key | session, pinned |
 | a card (imported, or pasted into the connect prompt) | card key | the peer sees a request; we store it as an unverified contact pinned to the card's keys |
-| a typed `host:port` that is no contact's endpoint | random | reaches only Daylight (request) or Glare (session) peers; TOFU (W3): the answering identity is stored as an unverified contact with that address; another key there later is refused with a key-change warning |
+| a typed `host:port` that is no contact's endpoint | random | refused in every setting since MVP-S08 (no peer answers a random knock; the dialer-side TOFU code is unreachable). Before: TOFU (W3): the answering identity is stored as an unverified contact with that address; another key there later is refused with a key-change warning |
 
 ## 7. Work items
 
@@ -128,8 +156,8 @@ listed in threat rows A53-A57, the pending-limit test (tui-sim-dialogs).
 Open: a Glare session's peer offered as a contact (or blocked) from the
 session; the separate connection pool for unknown peers (T1/P3 rest). Requests are answered from the Privacy panel
 (`r`, `<number> a|b|i`); the request leaves when its session closes, when
-10 minutes pass, when the stop no longer takes it (Twilight keeps card
-requests only; Dusk and Penumbra none) and on Go offline.
+10 minutes pass, when the settings no longer take it (requests card keeps
+card requests only; requests none and relay-only none) and on Go offline.
 
 ## 8. Threats (threat model rows A53-A57)
 

@@ -20,11 +20,12 @@ All new work OPEN, no runtime status/evidence changed by this docs update.
       2026-12-18: store v8 + migration, WF-01..04 fixed with regression tests; open: WF-09 lock, T01 review of v8/migration.
 [ ] UVS-03 Unified signed card/QR/link, request controls and rotation, same-key merge.
 [~] UVS-04 Shared policy, no pending or Glare bypass; separate verification.
-      2026-12-18: Glare/pending bypass removed, verify needs accepted; UVRA accept notice (T01/T03 review open); open: S08 settings.
+      2026-12-18: Glare/pending bypass removed, verify needs accepted; UVRA accept notice (T01/T03 review open); S08 settings built 2026-12-18 (UVS-08).
 [ ] UVS-05 LAN, reciprocal private slots, card-scoped remote discovery, N1–N3.
 [ ] UVS-06 Automatic authorized direct/live relay, first contact, NAT/quota/failover.
 [ ] UVS-07 Replaceable signed bootstrap and independent operator paths.
 [ ] UVS-08 Four-section terminal UX, simple consent settings, lock and delivery.
+      2026-12-18: MVP-S08 simple settings built (requests none|card, relay-only, migration of the stored stop; lane A, uncommitted when written); open: T01/T03 review of the two store keys, independent review, WF-09 lock, four-section UX, delivery.
 [~] UVS-BUILD-01 Every product build produces complete validated native distributables in dist/ for all supported targets; manifest, smoke, atomic output; no auto-publish (UAT-31..33).
       2026-12-18: ./uv build -> dist/ (linux-x86_64 strict), ./uv check dist; open: reproducibility check, release consuming dist/, builder qualification (T08).
 [ ] UVS-09 Exact installed AT-01..16 applicable plus UAT-01..33 and all proof/strict/adversarial evidence.

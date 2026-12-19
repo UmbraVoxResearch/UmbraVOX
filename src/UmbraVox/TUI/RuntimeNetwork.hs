@@ -149,19 +149,19 @@ startListenerIfNeeded st ik port source =
 
 -- | Whether anything tells anyone where to reach us directly: an
 -- advertised endpoint (invitations and presence carry it) or LAN
--- announcement; never in Penumbra.
+-- announcement; never with relay-only on (the Penumbra reach mode).
 --
 -- Finding (privacy review 2026-12-17, F3/F4/L2): the chat listener was
 --   always open, also in Penumbra and with nothing published, so a scan
 --   found the user (the listener answers with its identity, F1) and the
 --   status bar did not say a port was open.
 -- Fix: the listener opens only with an inbound path and never in
---   Penumbra ('syncListener', after every change of the stop, LAN or the
---   DHT); the status bar shows IN ON / IN OFF.
+--   Penumbra ('syncListener', after every change of the settings, LAN or
+--   the DHT); the status bar shows IN ON / IN OFF.
 -- Verified: reach-mode testListenerOnlyWithInboundPath.
 inboundPathOpen :: AppConfig -> IO Bool
 inboundPathOpen cfg = do
-    stop <- readIORef (cfgReachMode cfg)
+    stop <- currentReachMode (cfg)
     offline <- readIORef (cfgOffline cfg)
     advertised <- readIORef (cfgAdvertisedEndpoints cfg)
     lan <- readIORef (cfgMDNSEnabled cfg)
@@ -199,9 +199,9 @@ restartListener st ik port = do
 
 startListenerOnPort :: AppState -> Int -> String -> IO ()
 startListenerOnPort st port source = do
-    stop <- readIORef (cfgReachMode (asConfig st))
+    stop <- currentReachMode ((asConfig st))
     if stop == Penumbra
-        then emitStatus st "Penumbra takes no direct connection in: no listener"
+        then emitStatus st "Relay-only takes no direct connection in: no listener"
         else do
             ik <- getOrCreateIdentity (asConfig st)
             void (startListenerIfNeeded st ik port source)
@@ -222,7 +222,7 @@ connectToPeer :: AppState -> String -> Maybe Int -> IO ()
 connectToPeer st h mPort
     | Nothing <- mPort, Just fp <- parseFingerprint h = connectToContact st fp
 connectToPeer st h mPort = do
-    mode <- readIORef (cfgReachMode (asConfig st))
+    mode <- currentReachMode ((asConfig st))
     offline <- readIORef (cfgOffline (asConfig st))
     if offline then emitStatus st offlineRefused
     else if mode == Penumbra
@@ -232,7 +232,7 @@ connectToPeer st h mPort = do
 -- | Connect with a contact card (owner decision 2026-12-18, CONTACT-CARD.md
 -- section 6): a card of a contact connects to that contact; otherwise the
 -- card's addresses are dialled with the card's knock, pinned to the card's
--- identity.  The peer sees a request (Twilight or Daylight); here the card's
+-- identity.  The peer sees a request (with requests set to card); here the card's
 -- identity is stored as an UNVERIFIED contact, so its key is pinned from
 -- now on.
 connectWithCard :: AppState -> String -> IO ()
@@ -285,18 +285,18 @@ dialCard st card fp = do
 offlineRefused :: String
 offlineRefused = "Offline: nothing connects (go online in the Privacy panel, F5)"
 
--- | Refuse a direct dial that would start in Penumbra (security review
--- 2026-12-17, H1): work begun before a switch to Penumbra (a lookup, a
--- port list, a group) checks again at each dial.
+-- | Refuse a direct dial that would start with relay-only on (security
+-- review 2026-12-17, H1): work begun before relay-only was turned on (a
+-- lookup, a port list, a group) checks again at each dial.
 requireDirect :: AppConfig -> IO ()
 requireDirect cfg = do
     ok <- directDialAllowed cfg
     unless ok (throwIO (userError privateDirectRefused))
 
--- | Shown when Penumbra refuses a direct connection.
+-- | Shown when relay-only refuses a direct connection.
 privateDirectRefused :: String
 privateDirectRefused =
-    "Penumbra connects through relays only: connect to a contact by fingerprint"
+    "Relay-only connects through relays only: connect to a contact by fingerprint"
 
 -- | The handshake of a typed address: the knock of the one contact this
 -- address belongs to, else a random knock (handshake version 3).
@@ -399,10 +399,10 @@ data PresenceInputs = PresenceInputs
 -- relay still publishes: the relay is how its contacts reach it.
 presenceInputs :: AppConfig -> IO (Maybe PresenceInputs)
 presenceInputs cfg = do
-    mode <- readIORef (cfgReachMode cfg)
+    mode <- currentReachMode (cfg)
     if mode == Penumbra then pure Nothing else presenceInputsFast cfg
 
--- | 'presenceInputs' in Fast mode.  Penumbra publishes nothing anywhere.
+-- | 'presenceInputs' in Fast mode.  Relay-only publishes nothing anywhere.
 presenceInputsFast :: AppConfig -> IO (Maybe PresenceInputs)
 presenceInputsFast cfg = do
     mStore <- readIORef (cfgIdentityStore cfg)
@@ -458,9 +458,9 @@ presenceAnnounceSeconds = 900
 -- both legs.  A start failure changes nothing.
 startDHTParticipation :: AppState -> IO (Either String ())
 startDHTParticipation st = do
-    mode <- readIORef (cfgReachMode (asConfig st))
+    mode <- currentReachMode ((asConfig st))
     if mode == Penumbra
-        then pure (Left "Penumbra publishes nothing to and looks nothing up in the DHT")
+        then pure (Left "Relay-only publishes nothing to and looks nothing up in the DHT")
         else startDHTParticipationFast st
 
 startDHTParticipationFast :: AppState -> IO (Either String ())
@@ -628,7 +628,7 @@ connectToContact st fp = do
                 Just c
                     | not (storedAccepted c) -> requestPendingContact st c
                     | otherwise -> do
-                        mode <- readIORef (cfgReachMode cfg)
+                        mode <- currentReachMode (cfg)
                         if mode == Penumbra
                             then connectToContactPrivate st fp c
                             else connectToContactFast st fp c
@@ -661,8 +661,8 @@ knownContactRelays cfg c = do
         | reKey e `elem` seen = nubByKey seen es
         | otherwise = e : nubByKey (reKey e : seen) es
 
--- | Penumbra: no lookup, no direct endpoint; only the relays the contact is
--- known to wait at.
+-- | Relay-only (Penumbra): no lookup, no direct endpoint; only the relays
+-- the contact is known to wait at.
 connectToContactPrivate :: AppState -> Fingerprint -> StoredContact -> IO ()
 connectToContactPrivate st fp c = do
     let cfg = asConfig st
@@ -677,9 +677,9 @@ connectToContactPrivate st fp c = do
     let known = [ e | e <- contactRelays, reKey e `elem` configured ]
     if null known
         then emitStatus st $ if null contactRelays
-            then "Penumbra: no relay known for " ++ shortFingerprint fp
+            then "Relay-only: no relay known for " ++ shortFingerprint fp
                 ++ " (its invitation or a session with it names them)"
-            else "Penumbra: " ++ shortFingerprint fp
+            else "Relay-only: " ++ shortFingerprint fp
                 ++ " waits only at relays you have not configured; add one of them to reach it"
         else do
             emitStatus st ("Connecting to " ++ shortFingerprint fp ++ " through a relay...")
@@ -839,7 +839,7 @@ connectGroupPeers st ik (p:ps) successes failures =
 
 connectGroupTargets :: AppState -> [String] -> IO ()
 connectGroupTargets st peers = do
-    mode <- readIORef (cfgReachMode (asConfig st))
+    mode <- currentReachMode ((asConfig st))
     if mode == Penumbra
         then emitStatus st privateDirectRefused
         else connectGroupDirect st peers

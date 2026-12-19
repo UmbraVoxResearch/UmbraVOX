@@ -99,7 +99,7 @@ import UmbraVox.Storage.Encryption
     ( getOrCreateSalt, deriveStorageKey )
 import UmbraVox.Storage.InMemory (newInMemoryStorage)
 import UmbraVox.App.Config
-    ( AppConfig(..), PathMode(..), ReachMode(..) )
+    ( AppConfig(..), PathMode(..), RequestPolicy(..) )
 import UmbraVox.App.Defaults (defaultDHTPort)
 import UmbraVox.Plugin.Registry (defaultPersistencePlugins, enablePlugin, resolveEnable)
 import qualified UmbraVox.Plugin.Registry as Registry
@@ -223,7 +223,8 @@ newDefaultAppConfig = do
         <*> newIORef Map.empty           -- cfgRelayOffers: from verified contacts
         <*> newIORef Map.empty           -- cfgRelayParked: parking workers
         <*> newIORef Nothing             -- cfgRelayThread: relay runtime loop and its nudge
-        <*> newIORef Dusk              -- cfgReachMode: the slider; Dusk (contacts only) is the default
+        <*> newIORef RequestsNone     -- cfgRequestPolicy: requests none (contacts only) is the default
+        <*> newIORef False             -- cfgRelayOnly: direct first, relays as backup
         <*> newIORef Map.empty           -- cfgContactRelays: learned per contact
         <*> newIORef Map.empty           -- cfgSessionPeers: sessions with pinned contacts
         <*> newIORef Map.empty           -- cfgPendingPlain: responder queues before start

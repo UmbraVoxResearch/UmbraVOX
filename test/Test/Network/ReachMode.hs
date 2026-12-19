@@ -1,6 +1,7 @@
 -- SPDX-License-Identifier: Apache-2.0
--- | The slider's Penumbra stop (was Private mode; T04 item 5,
--- doc/recovery/LIVE-RELAY.md; owner decisions 2026-12-16/17).
+-- | Relay-only (the Penumbra reach mode of the MVP-S08 settings; was
+-- Private mode; T04 item 5, doc/recovery/LIVE-RELAY.md; owner decisions
+-- 2026-12-16/17 and MVP-S08 of 2026-12-18).
 module Test.Network.ReachMode (runTests) where
 
 import Control.Concurrent (forkIO, killThread, threadDelay)
@@ -51,7 +52,7 @@ runTests :: IO Bool
 runTests = do
     putStrLn "Network.ReachMode"
     putStrLn (replicate 40 '-')
-    a <- testParse
+    a <- testSettingsToggle
     b <- testPrivateNeedsRelay
     c <- testPrivateTurnsThingsOff
     d <- testDirectRefused
@@ -77,21 +78,41 @@ someRelay = do
 status :: AppState -> IO String
 status st = readIORef (asStatusMsg st)
 
-testParse :: IO Bool
-testParse = assertEq "the slider's stops (any case); old names, Umbra and anything else refused"
-    [Just Twilight, Just Dusk, Just Penumbra, Just Penumbra, Just Daylight, Nothing, Nothing, Nothing, Nothing]
-    (map parseReachMode ["twilight", "dusk", "penumbra", "PENUMBRA", "Daylight", "chaste", "private", "umbra", ""])
+-- | Owner decision MVP-S08 (2026-12-18): the two settings replace the
+-- stops; the internal reach mode is derived from them and nothing else
+-- can be set (no stop for requests from anyone or from nearby users).
+testSettingsToggle :: IO Bool
+testSettingsToggle = do
+    st <- mkTestState
+    let cfg = asConfig st
+    r0 <- setRequestPolicy st RequestsCard
+    m0 <- currentReachMode cfg
+    a <- assertEq "requests card is Twilight" (Right (0, ""), Twilight) (r0, m0)
+    relay <- someRelay
+    writeIORef (cfgRelayEntries cfg) [relay]
+    r1 <- setRelayOnly st True
+    m1 <- currentReachMode cfg
+    b <- assertEq "relay-only on (with a relay) is Penumbra" (Right (0, ""), Penumbra) (r1, m1)
+    r2 <- setRequestPolicy st RequestsNone
+    m2 <- currentReachMode cfg
+    c <- assertEq "requests none under relay-only stays Penumbra" (Right (0, ""), Penumbra) (r2, m2)
+    r3 <- setRelayOnly st False
+    m3 <- currentReachMode cfg
+    d <- assertEq "relay-only off then is Dusk" (Right (0, ""), Dusk) (r3, m3)
+    pure (a && b && c && d)
 
--- | Owner decision 2026-12-17: Penumbra cannot be turned on without a
--- configured relay; nothing changes then.
+-- | Owner decision 2026-12-17: relay-only (Penumbra) cannot be turned on
+-- without a configured relay; nothing changes then.
 testPrivateNeedsRelay :: IO Bool
 testPrivateNeedsRelay = do
     st <- mkTestState
-    r <- setReachMode st Penumbra
-    mode <- readIORef (cfgReachMode (asConfig st))
-    assertEq "Penumbra refused without a relay, the stop stays Dusk" (True, Dusk) (isLeft r, mode)
+    r <- setRelayOnly st True
+    mode <- currentReachMode (asConfig st)
+    relayOnly <- readIORef (cfgRelayOnly (asConfig st))
+    assertEq "relay-only refused without a relay, the settings stay (Dusk)" (True, Dusk, False)
+        (isLeft r, mode, relayOnly)
 
--- | Penumbra stops and refuses the DHT and mDNS.
+-- | Relay-only (Penumbra) stops and refuses the DHT and mDNS.
 testPrivateTurnsThingsOff :: IO Bool
 testPrivateTurnsThingsOff = do
     st <- mkTestState
@@ -100,10 +121,10 @@ testPrivateTurnsThingsOff = do
     writeIORef (cfgRelayEntries cfg) [relay]
     writeIORef (cfgMDNSEnabled cfg) True
     writeIORef (cfgDiscoverySources cfg) (Set.fromList [DiscMDNS, DiscDHT, DiscConfigFile])
-    r <- setReachMode st Penumbra
+    r <- setRelayOnly st True
     mdns <- readIORef (cfgMDNSEnabled cfg)
     srcs <- readIORef (cfgDiscoverySources cfg)
-    a <- assertEq "Penumbra on with a relay; mDNS, the DHT and their sources off, others kept"
+    a <- assertEq "Relay-only on with a relay; mDNS, the DHT and their sources off, others kept"
         (True, False, Set.fromList [DiscConfigFile]) (isRight r, mdns, srcs)
     runRuntimeCommand st CmdToggleMDNS
     mdns2 <- readIORef (cfgMDNSEnabled cfg)
@@ -111,28 +132,28 @@ testPrivateTurnsThingsOff = do
     runRuntimeCommand st (CmdToggleDiscoverySource 0)
     srcs2 <- readIORef (cfgDiscoverySources cfg)
     s3 <- status st
-    let refused s = "Penumbra:" `isPrefixOf` s
+    let refused s = "Relay-only:" `isPrefixOf` s
     b <- assertEq "mDNS and the mDNS source cannot be turned on"
         (False, Set.fromList [DiscConfigFile], True)
         (mdns2, srcs2, all refused [s1, s3])
     dht <- startDHTParticipation st
     c <- assertEq "the DHT cannot start" True (isLeft dht)
-    _ <- setReachMode st Dusk
+    _ <- setRelayOnly st False
     mdns3 <- readIORef (cfgMDNSEnabled cfg)
-    d <- assertEq "back to Dusk turns nothing on by itself (LAN switch off)" False mdns3
-    -- Owner decision 2026-12-17: any stop change turns the DHT and LAN
+    d <- assertEq "back from relay-only turns nothing on by itself (LAN switch off)" False mdns3
+    -- Owner decision 2026-12-17: any setting change turns the DHT and LAN
     -- switches off (running and stored); nothing is turned back on.
     writeIORef (cfgWantLAN cfg) True
     writeIORef (cfgWantDHT cfg) True
     writeIORef (cfgMDNSEnabled cfg) True
-    _ <- setReachMode st Twilight
+    _ <- setRequestPolicy st RequestsCard
     after <- (,,) <$> readIORef (cfgMDNSEnabled cfg) <*> readIORef (cfgWantLAN cfg) <*> readIORef (cfgWantDHT cfg)
     stopMDNSManager st
-    e <- assertEq "a stop change turns LAN and DHT off" (False, False, False) after
+    e <- assertEq "a setting change turns LAN and DHT off" (False, False, False) after
     pure (a && b && c && d && e)
 
--- | In Penumbra, a typed address is refused and the listener takes no
--- direct connection in.
+-- | With relay-only on, a typed address is refused and the listener takes
+-- no direct connection in.
 testDirectRefused :: IO Bool
 testDirectRefused = do
     bob <- mkTestState
@@ -144,28 +165,28 @@ testDirectRefused = do
     writeIORef (cfgIdentity (asConfig alice)) (Just aliceIk)
     writeIORef (cfgRelayEntries (asConfig bob)) [relay]
     writeIORef (cfgRelayEntries (asConfig alice)) [relay]
-    _ <- setReachMode bob Penumbra
-    _ <- setReachMode alice Penumbra
+    _ <- setRelayOnly bob True
+    _ <- setRelayOnly alice True
     connectToPeer alice "127.0.0.1" (Just 19458)
     s <- status alice
-    a <- assertEq "a typed address is refused in Penumbra" True ("relays only" `isInfixOf` s)
-    -- Alice is Bob's contact, so only Penumbra can be what refuses her.
+    a <- assertEq "a typed address is refused with relay-only on" True ("relays only" `isInfixOf` s)
+    -- Alice is Bob's contact, so only relay-only can be what refuses her.
     contact0 <- addTestContact bob aliceIk
     known <- addTestContactAt alice bobIk [InvEndpoint "127.0.0.1" 19457]
     let contact = contact0 && known
     listening <- startListenerIfNeeded bob bobIk 19457 "test"
     (do
-        _ <- setReachMode alice Dusk
+        _ <- setRelayOnly alice False
         connectToPeer alice "127.0.0.1" (Just 19457)
         threadDelay 2000000
         nBob <- Map.size <$> readIORef (cfgSessions (asConfig bob))
         nAlice <- Map.size <$> readIORef (cfgSessions (asConfig alice))
-        b <- assertEq "a Penumbra listener takes no direct connection in, even from a contact"
+        b <- assertEq "a relay-only listener takes no direct connection in, even from a contact"
             (True, True, 0, 0) (contact, listening, nBob, nAlice)
         pure (a && b)) `finally` stopListener bob
 
 -- | Security review 2026-12-17, H1: a direct connection that finishes its
--- handshake after a switch to Penumbra is refused where it registers, and
+-- handshake after relay-only is turned on is refused where it registers, and
 -- a dial that would start after the switch is refused before it connects.
 testLateDirectSessionRefused :: IO Bool
 testLateDirectSessionRefused = do
@@ -186,19 +207,19 @@ testLateDirectSessionRefused = do
         at <- connectWithProvider activeRuntimeProvider "127.0.0.1" 19460
         mTarget <- knockTargetAt (asConfig alice) "127.0.0.1" (Just 19460)
         session <- maybe (handshakeInitiator at aliceIk) (handshakeInitiatorTo at aliceIk) mTarget
-        -- ... the stop changes before the session registers.
-        r <- setReachMode alice Penumbra
+        -- ... relay-only is turned on before the session registers.
+        r <- setRelayOnly alice True
         added <- try (addSession (asConfig alice) at session "late") :: IO (Either SomeException SessionId)
         n <- Map.size <$> readIORef (cfgSessions (asConfig alice))
         a <- assertEq "a direct session finishing after the switch is refused"
             (True, True, True, True, 0) (contact, listening, isRight r, isLeft added, n)
         allowed <- directDialAllowed (asConfig alice)
-        b <- assertEq "no direct dial starts in Penumbra" False allowed
+        b <- assertEq "no direct dial starts with relay-only on" False allowed
         pure (a && b)) `finally` (stopListener bob >> closeAll bob >> closeAll alice)
 
--- | Security review 2026-12-17, L3: a stricter stop closes a session with
--- someone who is no longer a contact, by the contact list now, not the
--- one recorded when the session started.
+-- | Security review 2026-12-17, L3: a stricter setting (requests off)
+-- closes a session with someone who is no longer a contact, by the
+-- contact list now, not the one recorded when the session started.
 testStricterStopUsesLiveContacts :: IO Bool
 testStricterStopUsesLiveContacts = do
     bob <- mkTestState
@@ -207,7 +228,7 @@ testStricterStopUsesLiveContacts = do
     aliceIk <- genIdentity
     writeIORef (cfgIdentity (asConfig bob)) (Just bobIk)
     writeIORef (cfgIdentity (asConfig alice)) (Just aliceIk)
-    _ <- setReachMode bob Twilight
+    _ <- setRequestPolicy bob RequestsCard
     contact0 <- addTestContact bob aliceIk
     known <- addTestContactAt alice bobIk [InvEndpoint "127.0.0.1" 19461]
     let contact = contact0 && known
@@ -222,11 +243,11 @@ testStricterStopUsesLiveContacts = do
                 cs <- identityStoreContacts store
                 rs <- mapM (identityStoreRemoveContact store . scFingerprint) cs
                 pure (not (null cs) && all isRight rs)
-        r <- setReachMode bob Dusk
+        r <- setRequestPolicy bob RequestsNone
         live <- length . filter (maybe False (const True) . siTransport) . Map.elems
             <$> readIORef (cfgSessions (asConfig bob))
-        assertEq "a stricter stop closes a session with a removed contact"
-            (True, True, True, True, Right 1, 0)
+        assertEq "turning requests off closes a session with a removed contact"
+            (True, True, True, True, Right (1, ""), 0)
             (contact, listening, up, removed, r, live)) `finally` (stopListener bob >> closeAll bob >> closeAll alice)
 
 waitUntil :: Int -> IO Bool -> IO Bool
@@ -247,7 +268,7 @@ closeAll st = do
     mapM_ (\si -> maybe (pure ()) (\t -> anyClose t `catch` (\(_ :: SomeException) -> pure ()))
             (siTransport si)) (Map.elems sessions)
 
--- | Owner decision 2026-12-17: switching to Penumbra closes direct
+-- | Owner decision 2026-12-17: turning relay-only on closes direct
 -- sessions; the path of a session is shown.
 testSwitchClosesDirect :: IO Bool
 testSwitchClosesDirect = do
@@ -269,12 +290,12 @@ testSwitchClosesDirect = do
         labels <- map sessionPathLabel . Map.elems <$> readIORef (cfgSessions (asConfig alice))
         a <- assertEq "a direct session, shown as direct" (True, True, True, ["[direct]"])
             (contact, listening, up, labels)
-        r <- setReachMode alice Penumbra
+        r <- setRelayOnly alice True
         sessions <- Map.elems <$> readIORef (cfgSessions (asConfig alice))
         hist <- concat <$> mapM (readIORef . siHistory) sessions
-        b <- assertEq "switching to Penumbra closes it" (True, [False], True)
+        b <- assertEq "turning relay-only on closes it" (True, [False], True)
             (isRight r, map (maybe False (const True) . siTransport) sessions,
-             any ("Direct session closed: Penumbra" `isInfixOf`) hist)
+             any ("Direct session closed: relay-only" `isInfixOf`) hist)
         pure (a && b)) `finally` (stopListener bob >> closeAll bob >> closeAll alice)
   where
     waitFor ms cond = do
@@ -310,7 +331,7 @@ addContact st ik fp cap = do
     v <- markPersistentContactVerified (asConfig st) fp True
     pure (either (const False) (const True) a && either (const False) (const True) v)
 
--- | A Penumbra invitation carries no address.
+-- | A relay-only (Penumbra) invitation carries no address.
 testPrivateInvitation :: IO Bool
 testPrivateInvitation = do
     alice <- genIdentity
@@ -322,7 +343,7 @@ testPrivateInvitation = do
         (Just st, Just (Fingerprint fpb)) -> do
             writeIORef (cfgAdvertisedEndpoints (asConfig st)) [InvEndpoint "198.51.100.7" 7853]
             writeIORef (cfgRelayEntries (asConfig st)) [relay]
-            _ <- setReachMode st Penumbra
+            _ <- setRelayOnly st True
             runRuntimeCommand st CmdCreateInvitation
             dlg <- readIORef (asDialogMode st)
             case dlg of
@@ -330,7 +351,7 @@ testPrivateInvitation = do
                 _ -> pure ()
             uri <- readIORef (asInvitationURI st)
             mInv <- parseInvitationURI uri
-            assertEq "a Penumbra invitation has no endpoint and names the relay (v3)"
+            assertEq "a relay-only invitation has no endpoint and names the relay (v3)"
                 (Just ([], [InvRelay (reHost relay) (fromIntegral (rePort relay)) (reKey relay)]))
                 ((\i -> (invEndpoints i, invRelays i)) <$> mInv)
         _ -> assertEq "invitation setup" True False
@@ -338,7 +359,7 @@ testPrivateInvitation = do
     hex2 w = [digit (w `div` 16), digit (w `mod` 16)]
     digit n = "0123456789abcdef" !! fromIntegral n
 
--- | Penumbra reaches a contact only through the relay it is known to wait
+-- | Relay-only (Penumbra) reaches a contact only through the relay it is known to wait
 -- at: no lookup, no direct endpoint (the contact's invitation endpoint is
 -- not dialled), and the session shows the relay.
 testPrivateReachesByRelay :: IO Bool
@@ -361,7 +382,7 @@ testPrivateReachesByRelay = do
             writeIORef (cfgRelayEntries (asConfig bobSt)) [entry]
             ensureRelayRuntime bobSt bob
             writeIORef (cfgRelayEntries (asConfig aliceSt)) [entry]
-            _ <- setReachMode aliceSt Penumbra
+            _ <- setRelayOnly aliceSt True
             (do
                 connectToContact aliceSt bobFp
                 s0 <- status aliceSt
@@ -372,7 +393,7 @@ testPrivateReachesByRelay = do
                 connectToContact aliceSt bobFp
                 up <- waitFor 15000 ((== 1) . Map.size <$> readIORef (cfgSessions (asConfig aliceSt)))
                 labels <- map sessionPathLabel . Map.elems <$> readIORef (cfgSessions (asConfig aliceSt))
-                b <- assertEq "Penumbra reaches the contact through its relay, shown as relayed"
+                b <- assertEq "Relay-only reaches the contact through its relay, shown as relayed"
                     (True, True, True, ["[via relay 127.0.0.1:19454]"]) (okA && okB, parked, up, labels)
                 pure (a && b)) `finally` (do
                     stopRelayRuntime (asConfig bobSt)
@@ -454,10 +475,10 @@ testPenumbraJoinsOnlyConfiguredRelays = do
             added <- addContactAt st bob fp []
             mStore <- readIORef (cfgIdentityStore (asConfig st))
             setR <- maybe (pure False) (\store -> isRight <$> identityStoreSetContactRelays store fp [theirs]) mStore
-            r <- setReachMode st Penumbra
+            r <- setRelayOnly st True
             connectToContact st fp
             s <- status st
-            assertEq "Penumbra does not join a relay only the contact names"
+            assertEq "Relay-only does not join a relay only the contact names"
                 (True, True, True, True) (added, setR, isRight r, "you have not configured" `isInfixOf` s)
         _ -> putStrLn "  FAIL: F2 test setup" >> pure False
 
@@ -479,17 +500,17 @@ testListenerOnlyWithInboundPath = do
         writeIORef (cfgAdvertisedEndpoints cfg) [InvEndpoint "127.0.0.1" 19463]
         opened <- syncListener st "test"
         r1 <- running
-        p <- setReachMode st Penumbra
+        p <- setRelayOnly st True
         r2 <- running
-        d <- setReachMode st Dusk
+        d <- setRelayOnly st False
         r3 <- running
-        assertEq "a listener only with an advertised endpoint, never in Penumbra"
+        assertEq "a listener only with an advertised endpoint, never with relay-only on"
             (False, False, True, True, True, False, True, True)
             (none, r0, opened, r1, isRight p, r2, isRight d, r3)) `finally` stopListener st
 
 -- | Owner decision 2026-12-18 (list D): Go offline closes every session
 -- and the listener and refuses every dial; going online reopens what the
--- stop and switches allow.
+-- settings and switches allow.
 testGoOffline :: IO Bool
 testGoOffline = do
     bob <- mkTestState
@@ -550,17 +571,17 @@ testDirectOnlyJoinsNoRelay = do
 
 -- | Security review 2026-12-17, H1 (owner decision: in-flight work
 -- aborts): a direct dial waiting in its handshake is aborted the moment
--- the stop becomes Penumbra (@True@) or the user goes offline (@False@),
+-- relay-only is turned on (@True@) or the user goes offline (@False@),
 -- and its connection closes; the peer sees the close at once, not when
 -- the dial would have registered.
 testInFlightDialAborted :: Bool -> IO Bool
-testInFlightDialAborted toPenumbra = do
+testInFlightDialAborted toRelayOnly = do
     alice <- mkTestState
     aliceIk <- genIdentity
     relay <- someRelay
     writeIORef (cfgIdentity (asConfig alice)) (Just aliceIk)
     writeIORef (cfgRelayEntries (asConfig alice)) [relay]
-    let port = if toPenumbra then 19473 else 19474
+    let port = if toRelayOnly then 19473 else 19474
     lst <- TCP.listenOn port
     seenClose <- newEmptyMVar
     -- A peer that accepts and never answers: the dial waits in its handshake.
@@ -580,12 +601,12 @@ testInFlightDialAborted toPenumbra = do
     (do
         connectToPeer alice "127.0.0.1" (Just port)
         inFlight <- waitUntil 10000 ((== 1) . Map.size <$> readIORef (cfgDirectDials (asConfig alice)))
-        if toPenumbra then () <$ setReachMode alice Penumbra else goOffline alice
+        if toRelayOnly then () <$ setRelayOnly alice True else goOffline alice
         closed <- timeout 3000000 (takeMVar seenClose)
         left <- waitUntil 8000 (Map.null <$> readIORef (cfgDirectDials (asConfig alice)))
         n <- Map.size <$> readIORef (cfgSessions (asConfig alice))
         assertEq ("a dial in flight is aborted and its connection closed: "
-                    ++ (if toPenumbra then "Penumbra" else "Go offline"))
+                    ++ (if toRelayOnly then "relay-only" else "Go offline"))
             (True, Just (), True, 0) (inFlight, closed, left, n))
         `finally` (killThread server >> TCP.closeListener lst >> closeAll alice)
 

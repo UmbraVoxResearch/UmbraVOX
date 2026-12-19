@@ -17,7 +17,7 @@ module UmbraVox.TUI.Dialog
     , settingsOverlayLines, browseOverlayLines
     , regenKeyOverlayLines, renderRegenKeyOverlay
     , exportWarnOverlayLines, exportKeysOverlayLines, invitationOverlayLines
-    , privacyOverlayLines, invitationCarries
+    , privacyOverlayLines, invitationCarries, privacySettingLabel
     , renderPromptOverlay
     , renderDropdown
     , insertLinkOverlayLines
@@ -80,7 +80,6 @@ import UmbraVox.Network.MDNS (MDNSPeer(..))
 import qualified Data.Map.Strict as Map
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as C8
-import UmbraVox.App.Switches (panelReachModes)
 import UmbraVox.Identity.Pin (Invitation(..), parseInvitationURI)
 
 -- Overlays ----------------------------------------------------------------
@@ -621,10 +620,10 @@ settingsOverlayLines st = do
     let tf True = "ON"; tf False = "OFF"
         ephemeral = case mDb of { Nothing -> True; Just _ -> False }
     storageLines <- settingsStorageLines st tf dbEnabled ephemeral
-    reachMode <- readIORef (cfgReachMode (asConfig st))
+    reachMode <- currentReachMode (asConfig st)
     packagedPluginRuntimeCatalog <- readIORef (cfgPackagedPluginRuntimeCatalog (asConfig st))
     transportProviderRuntimeCatalog <- readIORef (cfgTransportProviderRuntimeCatalog (asConfig st))
-    let modeLabel = map toUpper (show reachMode)
+    let modeLabel = privacySettingLabel reachMode
         tabLine = tabRowLine settingsTabLabels tabIx
         ctx = SettingsCtx port name mdns debugLog debugPath modeLabel storageLines
                 packagedPluginRuntimeCatalog transportProviderRuntimeCatalog richText
@@ -695,7 +694,7 @@ settingsChasteTab ctx tabIx =
         1 ->
             [ " Security"
             , "   Build profile:     CHASTE"
-            , "   Connection mode:   [" ++ sctxModeLabel ctx ++ "]"
+            , "   Privacy:          [" ++ sctxModeLabel ctx ++ "]"
             , ""
             , " Persistent storage is compile-time locked OFF."
             , " Mode changes are compile-time locked OFF."
@@ -726,7 +725,7 @@ settingsFullTab ctx tabIx =
         1 -> do
             discSources <- readIORef (cfgDiscoverySources (sctxAppConfig ctx))
             relays <- readIORef (cfgRelayEntries (sctxAppConfig ctx))
-            reach <- readIORef (cfgReachMode (sctxAppConfig ctx))
+            relayOnly <- readIORef (cfgRelayOnly (sctxAppConfig ctx))
             relayPort <- readIORef (cfgContactRelayPort (sctxAppConfig ctx))
             let srcOn src = Set.member src discSources
             pure $
@@ -740,8 +739,8 @@ settingsFullTab ctx tabIx =
                     ++ " of 4 sources"
                 ]
                 ++ [ ""
-                   , " Reaching contacts (Privacy " ++ sctxModeLabel ctx ++ ", Security tab)"
-                   , if reach == Penumbra
+                   , " Reaching contacts (" ++ sctxModeLabel ctx ++ ", Security tab)"
+                   , if relayOnly
                        then "      relays only; your relay sees your address"
                        else "      direct first, then relays"
                    , "   7. Relays:        " ++ show (length relays) ++ " configured"
@@ -756,16 +755,16 @@ settingsFullTab ctx tabIx =
             pure
                 [ " Security"
                 , "   c. Privacy panel:  [" ++ sctxModeLabel ctx ++ "]   (also F5)"
-                , "   (Penumbra / Dusk / Twilight / Daylight / Glare)"
+                , "   Requests: none (default) or card; relay-only: off (default) or on"
                 , ""
-                , "   Penumbra: contacts through relays only (needs a relay);"
-                , "             your relay sees your address, contacts do not"
-                , "   Dusk:     only your contacts can connect; they see your address"
-                , "   Glare:    WARNING anyone gets a chat with you, unasked (asks y/N)"
+                , "   Requests card: contacts, plus requests from holders of your contact card (k);"
+                , "             a request waits until you answer it; nothing is accepted for you"
+                , "   Relay-only: contacts through relays only (needs a relay); your relay"
+                , "             sees your address, contacts do not; no LAN, no DHT, no direct connection"
                 , ""
-                , " A stricter stop closes sessions that are not with a contact."
+                , " Turning requests off closes sessions that are not with a contact."
                 , " DHT and LAN (Discovery tab, Privacy panel) stay off until you turn"
-                , " them on; changing the stop turns both off; Penumbra refuses them."
+                , " them on; changing either setting turns both off; relay-only refuses them."
                 ]
         5 -> pure (pluginsTabLines (sctxPluginRegistry ctx))
         _ -> do
@@ -981,14 +980,23 @@ invitationCarries inv =
     count 1 one _ = "1 " ++ one
     count n _ many = show n ++ " " ++ many
 
--- | The Privacy panel (owner decisions 2026-12-17/18; review-fix list D):
--- the stop, selected directly; the DHT and LAN switches with what each
--- reveals; the path setting; Go offline; the listener; what an invitation
--- carries.
+-- | The privacy settings as the status bar and the Settings tab show them
+-- (owner decision MVP-S08): the two settings, never a stop name.
+privacySettingLabel :: ReachMode -> String
+privacySettingLabel Penumbra = "RELAY ONLY"
+privacySettingLabel Dusk = "REQUESTS: NONE"
+privacySettingLabel Twilight = "REQUESTS: CARD"
+
+-- | The Privacy panel (owner decisions 2026-12-17/18; MVP-S08; review-fix
+-- list D): the two settings, changed by their number; the DHT and LAN
+-- switches with what each reveals; the path setting; Go offline; the
+-- listener; what an invitation carries.
 privacyOverlayLines :: AppState -> IO [String]
 privacyOverlayLines st = do
     let cfg = asConfig st
-    stop <- readIORef (cfgReachMode cfg)
+    policy <- readIORef (cfgRequestPolicy cfg)
+    relayOnly <- readIORef (cfgRelayOnly cfg)
+    stop <- currentReachMode cfg
     dhtOn <- readIORef (cfgDHTEnabled cfg)
     lanOn <- readIORef (cfgMDNSEnabled cfg)
     path <- readIORef (cfgPathMode cfg)
@@ -998,30 +1006,29 @@ privacyOverlayLines st = do
     advertised <- length <$> readIORef (cfgAdvertisedEndpoints cfg)
     requests <- Map.size <$> readIORef (cfgRequests cfg)
     let onOff = onOffLabel
-        stopLine (i, m) = stopMark (m == stop) ++ "[" ++ show (i :: Int) ++ "] "
-            ++ padTo 9 (show m) ++ privacyStopText m
-        padTo n x = x ++ replicate (n - length x) ' '
-        invAddr = if stop == Penumbra then 0 else advertised
+        invAddr = if relayOnly then 0 else advertised
         relaysNamed
-            | path == DirectOnly && stop /= Penumbra = 0
+            | path == DirectOnly && not relayOnly = 0
             | otherwise = min 4 relays
     pure $
-        [ (if offline then " OFFLINE.  " else " ") ++ "Privacy stop: " ++ map toUpper (show stop)
-            ++ "   (strictest first; press its number)" ]
-        ++ map stopLine (zip [1 ..] panelReachModes)
-        ++ [ "   Changing the stop turns DHT and LAN off; Penumbra refuses them."
+        [ (if offline then " OFFLINE.  " else " ") ++ "Privacy settings   (press a number to change it; "
+            ++ privacySettingLabel stop ++ ")" ]
+        ++ [ requestsLine policy
+           , relayOnlyLine relayOnly
+           , "   A change turns DHT and LAN off; relay-only refuses them and needs a relay"
+           , "   (Settings > Discovery > 7)."
            , ""
            , " [d] DHT  " ++ onOff dhtOn ++ "  publishes your presence from your IP address to DHT nodes"
            , "               (until Dandelion++), so contacts find you when your address changes"
            , " [l] LAN  " ++ onOff lanOn ++ "  announces you on the local network (mDNS)"
            , " [p] Path      " ++ privacyPathText stop path
            , " [r] Requests: " ++ show requests ++ " pending (accept, block or ignore)"
-           , " [k] Contact card: show it, or make a new one (its holders can request in Twilight)"
+           , " [k] Contact card: show it, or make a new one (its holders can send a request when requests are CARD)"
            , " [o] " ++ (if offline then "Go online" else "Go offline")
                 ++ "   (offline: no listener, no connection, no relay; DHT and LAN paused)"
            , ""
            , " IN (listener) " ++ onOff listening
-                ++ "  open only with an advertised endpoint or LAN on; never in Penumbra"
+                ++ "  open only with an advertised endpoint or LAN on; never with relay-only on"
            , " Relays: " ++ show relays ++ " configured (Settings > Discovery > 7)"
            , " An invitation from you now carries your name, public keys, a capability,"
            , "   " ++ show invAddr ++ " address(es) and " ++ show relaysNamed ++ " relay(s)."
@@ -1031,18 +1038,27 @@ privacyOverlayLines st = do
 onOffLabel :: Bool -> String
 onOffLabel b = if b then "ON " else "OFF"
 
-stopMark :: Bool -> String
-stopMark selected = if selected then " * " else "   "
+-- | The panel's entry for a setting: its number, name, value and meaning.
+panelSetting :: Int -> String -> String -> String -> String
+panelSetting i name value text =
+    " [" ++ show i ++ "] " ++ padTo 12 name ++ padTo 5 value ++ text
+  where
+    padTo n x = x ++ replicate (n - length x) ' '
 
-privacyStopText :: ReachMode -> String
-privacyStopText Penumbra = "contacts through relays only; no address published (needs a relay)"
-privacyStopText Dusk = "only your contacts (default); direct first"
-privacyStopText Twilight = "contacts plus requests from your contact card's holders (k)"
-privacyStopText Daylight = "contacts plus requests from anyone; anyone sees your identity"
-privacyStopText Glare = "WARNING: anyone gets a chat with you, unasked; asks y/N first"
+-- | The panel's requests line (entry 1).
+requestsLine :: RequestPolicy -> String
+requestsLine RequestsNone = panelSetting 1 "Requests:" "NONE" "only your contacts can connect (default)"
+requestsLine RequestsCard =
+    panelSetting 1 "Requests:" "CARD" "contacts, plus requests from holders of your contact card (k)"
+
+-- | The panel's relay-only line (entry 2).
+relayOnlyLine :: Bool -> String
+relayOnlyLine True = panelSetting 2 "Relay-only:" "ON"
+    "contacts through relays only; no LAN, no DHT, no direct connection (needs a relay)"
+relayOnlyLine False = panelSetting 2 "Relay-only:" "OFF" "direct first, relays as a backup (default)"
 
 privacyPathText :: ReachMode -> PathMode -> String
-privacyPathText Penumbra _ = "relays only (Penumbra)"
+privacyPathText Penumbra _ = "relays only (relay-only)"
 privacyPathText _ DirectFirst = "direct first, relays as backup"
 privacyPathText _ DirectOnly = "direct only (no relay)"
 

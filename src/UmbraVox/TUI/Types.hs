@@ -15,7 +15,9 @@ module UmbraVox.TUI.Types
     , asConfig
     , asRunning
     , DialogMode(..)
+    , RequestPolicy(..)
     , ReachMode(..)
+    , reachModeOf, currentReachMode
     , PathMode(..)
     , AppConfig(..)
     , PendingRequest(..)
@@ -35,7 +37,8 @@ import UmbraVox.BuildProfile
 import UmbraVox.App.Types
     ( ContactStatus(..), statusTag, SessionInfo(..), SessionCrypto(..), BridgeState(..) )
 import UmbraVox.App.Config
-    ( SessionId, ReachMode(..), PathMode(..), AppConfig(..), PendingRequest(..) )
+    ( SessionId, RequestPolicy(..), ReachMode(..), reachModeOf, currentReachMode, PathMode(..), AppConfig(..)
+    , PendingRequest(..) )
 import UmbraVox.App.State
     ( CoreState(..) )
 

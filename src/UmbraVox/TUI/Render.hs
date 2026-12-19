@@ -10,7 +10,6 @@ module UmbraVox.TUI.Render
 
 import Control.Monad (forM_, when)
 import Data.Bits (shiftR, (.&.))
-import Data.Char (toUpper)
 import qualified Data.ByteString as BS
 import Data.IORef (readIORef, writeIORef)
 import Data.List (intercalate, isPrefixOf, stripPrefix)
@@ -33,7 +32,7 @@ import UmbraVox.TUI.RichText
     , richShowScrollbar, richContentW, richMaxScroll
     , renderRichCharsPaddedSel, renderMarkdownLinePadded
     )
-import UmbraVox.TUI.Dialog (showOverlay, showWarningOverlay, renderHelpOverlay, renderAboutOverlay, renderKeysOverlay,
+import UmbraVox.TUI.Dialog (privacySettingLabel, showOverlay, showWarningOverlay, renderHelpOverlay, renderAboutOverlay, renderKeysOverlay,
     renderSettingsOverlay, renderNewConnOverlay, renderVerifyOverlay,
     renderBrowseOverlay, renderPromptOverlay, renderRegenKeyOverlay, renderDropdown,
     helpOverlayLines, aboutOverlayLines, newConnOverlayLines, keysOverlayLines,
@@ -789,14 +788,14 @@ statusBarConnTag isEphemeral anyPersistPlugin richEnabled privacy nSessions disc
         | richEnabled = " \x25C6 RICH"
         | otherwise   = " \x25C6 PLAIN"
 
--- | The stop, whether the DHT and LAN announcement run now, and whether a
--- port is open for direct connections in (IN; privacy review 2026-12-17,
--- L2), always shown (owner decision 2026-12-17): e.g.
--- @DUSK · DHT OFF · LAN OFF · IN OFF@; prefixed with @OFFLINE@ after Go
--- offline.
+-- | The privacy settings, whether the DHT and LAN announcement run now,
+-- and whether a port is open for direct connections in (IN; privacy review
+-- 2026-12-17, L2), always shown (owner decision 2026-12-17): e.g.
+-- @REQUESTS: NONE · DHT OFF · LAN OFF · IN OFF@, or @RELAY ONLY · ...@ with
+-- relay-only on (MVP-S08); prefixed with @OFFLINE@ after Go offline.
 privacyTag :: ReachMode -> Bool -> Bool -> Bool -> Bool -> String
 privacyTag stop dhtOn lanOn inOn offline =
-    (if offline then "OFFLINE \x00B7 " else "") ++ map toUpper (show stop)
+    (if offline then "OFFLINE \x00B7 " else "") ++ privacySettingLabel stop
         ++ " \x00B7 DHT " ++ onOff dhtOn ++ " \x00B7 LAN " ++ onOff lanOn
         ++ " \x00B7 IN " ++ onOff inOn
   where
@@ -814,7 +813,7 @@ renderStatusBar lay st status richEnabled nSessions = do
     discSources <- readIORef (cfgDiscoverySources (asConfig st))
     dhtOn <- readIORef (cfgDHTEnabled (asConfig st))
     lanOn <- readIORef (cfgMDNSEnabled (asConfig st))
-    stop <- readIORef (cfgReachMode (asConfig st))
+    stop <- currentReachMode (asConfig st)
     inOn <- maybe False (const True) <$> readIORef (cfgListenerThread (asConfig st))
     offline <- readIORef (cfgOffline (asConfig st))
     let anyPersistPlugin = any (\pid -> pluginEnabledReg pid pluginReg)
@@ -876,7 +875,7 @@ render st = do
         dialogToken <- dialogTokenLines st dlgBuf regenCb dlg
         dhtOnNow <- readIORef (cfgDHTEnabled (asConfig st))
         lanOnNow <- readIORef (cfgMDNSEnabled (asConfig st))
-        stopNow <- readIORef (cfgReachMode (asConfig st))
+        stopNow <- currentReachMode (asConfig st)
         let entries = Map.toList sessions
             chatH' = lChatH lay
             contactsH = max 1 (chatH' - lIdentityH lay)

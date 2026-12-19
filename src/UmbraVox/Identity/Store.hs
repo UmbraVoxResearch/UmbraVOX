@@ -57,7 +57,7 @@
 -- older that is verified becomes accepted and verified (verification was
 -- only ever done on a mutual invitation or an explicitly accepted
 -- relationship); every other contact becomes pending, never accepted, so a
--- card import, a typed-address first use or a legacy Glare stranger is not
+-- card import, a typed-address first use or a stranger of an earlier build is not
 -- promoted by an upgrade.  The user re-sends or re-accepts the request.
 -- Every capability of an older store is dropped ('migratedCapability'):
 -- nothing is published or parked under a legacy capability until the two

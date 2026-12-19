@@ -10,7 +10,7 @@ import Data.IORef (readIORef, writeIORef)
 import qualified Data.Set as Set
 
 import Test.Util (assertEq)
-import UmbraVox.App.Config (AppConfig(..), ReachMode(..))
+import UmbraVox.App.Config (AppConfig(..), RequestPolicy(..))
 import UmbraVox.App.MVPGate (mvpConfigViolations, validateMVPConfig)
 import UmbraVox.App.Startup (newDefaultAppConfig)
 import UmbraVox.BuildProfile (mvpStrictProfile)
@@ -29,23 +29,26 @@ runTests = do
         Left vs -> do
             putStrLn ("  FAIL: default configuration rejected: " ++ show vs)
             pure False
-    -- Glare is selected only in Settings after its warning, so the gate
-    -- refuses it at start; every other stop passes (owner decision
-    -- 2026-12-18: Daylight in every build).
-    origMode <- readIORef (cfgReachMode cfg)
-    writeIORef (cfgReachMode cfg) Glare
-    c <- expectViolation cfg "Glare at start"
-    passes <- mapM (\m -> writeIORef (cfgReachMode cfg) m >> validateMVPConfig cfg)
-        [Daylight, Twilight, Dusk, Penumbra]
-    d <- assertEq "Daylight, Twilight, Dusk and Penumbra pass the gate" True
+    -- Owner decision MVP-S08 (2026-12-18): the named stops are gone; every
+    -- combination of the two settings passes the gate (relay-only without
+    -- a relay is refused by the start, not by the gate; app-startup).
+    origPolicy <- readIORef (cfgRequestPolicy cfg)
+    origRelayOnly <- readIORef (cfgRelayOnly cfg)
+    passes <- mapM (\(p, r) -> do
+            writeIORef (cfgRequestPolicy cfg) p
+            writeIORef (cfgRelayOnly cfg) r
+            validateMVPConfig cfg)
+        [ (p, r) | p <- [RequestsNone, RequestsCard], r <- [False, True] ]
+    d <- assertEq "requests none/card and relay-only off/on pass the gate" True
         (all (either (const False) (const True)) passes)
-    writeIORef (cfgReachMode cfg) origMode
+    writeIORef (cfgRequestPolicy cfg) origPolicy
+    writeIORef (cfgRelayOnly cfg) origRelayOnly
     -- The DNS discovery source is excluded.
     origSources <- readIORef (cfgDiscoverySources cfg)
     writeIORef (cfgDiscoverySources cfg) (Set.insert DiscDNS origSources)
     e <- expectViolation cfg "DNS discovery source"
     writeIORef (cfgDiscoverySources cfg) origSources
-    pure (a && c && d && e)
+    pure (a && d && e)
 
 -- | Assert that the gate reports a violation in a strict build and none in
 -- a development build.

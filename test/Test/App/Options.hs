@@ -41,25 +41,30 @@ isLeftWith s r = case r of
     Right _ -> False
 
 -- | An unknown key, a malformed line, a key twice, a bad value and the
--- removed hash pin each refuse the file (they fell back to defaults).
+-- removed keys (the hash pin, and since MVP-S08 the privacy stop) each
+-- refuse the file (they fell back to defaults).
 testFileStrict :: IO Bool
 testFileStrict = assertEq "a bad file is refused, with the line"
-    [True, True, True, True, True, True]
+    [True, True, True, True, True, True, True, True, True]
     [ isLeftWith "line 2: unknown key \"max_connections\"" (parsed "port = 7853\nmax_connections = 9\n")
     , isLeftWith "line 1: not key = value" (parsed "relays\n")
     , isLeftWith "line 2: dht is given twice" (parsed "dht = on\ndht = off\n")
     , isLeftWith "dht: on or off" (parsed "dht = maybe\n")
     , isLeftWith "port: a number from 1 to 65535" (parsed "port = 70000\n")
-    , isLeftWith "config_hash_pin is removed" (parsed "config_hash_pin = abc\n") ]
+    , isLeftWith "config_hash_pin is removed" (parsed "config_hash_pin = abc\n")
+    , isLeftWith "line 2: reach is removed (the named privacy stops): use requests = none|card and relay_only = on|off"
+        (parsed "port = 7853\nreach = dusk\n")
+    , isLeftWith "requests: none or card" (parsed "requests = twilight\n")
+    , isLeftWith "relay_only: on or off" (parsed "relay_only = maybe\n") ]
 
 testFileValues :: IO Bool
 testFileValues = do
     let r = parsed $ unlines
             [ "# comment", "", "  relays = r.example:7855#" ++ replicate 64 'a'
-            , "dht = on", "reach = penumbra", "port = 9000", "advertised_endpoint =" ]
-        view o = (optRelays o, optDHT o, optReach o, optPort o, optAdvertised o)
-    assertEq "a file sets its keys; an empty value is not set"
-        (Right (Just ("r.example:7855#" ++ replicate 64 'a'), Just True, Just "penumbra", Just 9000, Nothing))
+            , "dht = on", "requests = CARD", "relay_only = yes", "port = 9000", "advertised_endpoint =" ]
+        view o = (optRelays o, optDHT o, optRequests o, optRelayOnly o, optPort o, optAdvertised o)
+    assertEq "a file sets its keys (requests in lower case); an empty value is not set"
+        (Right (Just ("r.example:7855#" ++ replicate 64 'a'), Just True, Just "card", Just True, Just 9000, Nothing))
         (view <$> r)
 
 testSwitches :: IO Bool
@@ -72,7 +77,13 @@ testSwitches = do
         (Right (Just "d", Just "x:1#k", Just True, Just 9000, ["--ephemeral", "--dht"])) (view <$> r)
     b <- assertEq "a switch without its value, or a bad value, is refused" (True, True)
         (isLeftWith "needs a value" bad, isLeftWith "a number" badV)
-    pure (a && b)
+    let privacy = parseSwitches ["--requests", "none", "--relay-only"]
+        privacyView res = (\(set, rest) -> (optRequests (set noOptions), optRelayOnly (set noOptions), rest)) <$> res
+    c <- assertEq "--requests takes none or card; --relay-only is a flag"
+        (Right (Just "none", Just True, [])) (privacyView privacy)
+    d <- assertEq "a bad requests value is refused" True
+        (isLeftWith "requests: none or card" (parseSwitches ["--requests", "daylight"]))
+    pure (a && b && c && d)
 
 switchesOf :: [String] -> Options -> Options
 switchesOf xs = either error fst (parseSwitches xs)
@@ -90,11 +101,11 @@ withFile name text k = do
     pure r
 
 testSwitchOverridesFile :: IO Bool
-testSwitchOverridesFile = withFile "override.conf" "reach = twilight\ndht = on\n" $ \path -> do
-    let set = switchesOf ["--config", path, "--reach", "penumbra"]
+testSwitchOverridesFile = withFile "override.conf" "requests = card\ndht = on\n" $ \path -> do
+    let set = switchesOf ["--config", path, "--requests", "none"]
     r <- loadOptions True set
     assertEq "a switch overrides the file; the file's other keys stay"
-        (Right (Just "penumbra", Just True)) ((\o -> (optReach o, optDHT o)) <$> r)
+        (Right (Just "none", Just True)) ((\o -> (optRequests o, optDHT o)) <$> r)
 
 testUnsafeFileRefused :: IO Bool
 testUnsafeFileRefused = withFile "unsafe.conf" "dht = on\n" $ \path -> do

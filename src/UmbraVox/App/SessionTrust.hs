@@ -3,7 +3,7 @@
 -- doc/recovery/CONTACT-CARD.md, W6 and W7): a session is verified when it
 -- is pinned to a contact ('cfgSessionPeers') whose fingerprint the user
 -- compared and marked verified.  Every other remote session (an accepted
--- request, a card, trust on first use, Glare) is UNVERIFIED: marked in the
+-- request, a card, trust on first use) is UNVERIFIED: marked in the
 -- session list and on the separator, and it gets no file.
 module UmbraVox.App.SessionTrust
     ( sessionPeerVerified

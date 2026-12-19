@@ -69,6 +69,8 @@ parseUiArgs = go defaultUiFlags id
         ("--no-config" : rest) -> go flags{ uiNoConfig = True } sw rest
         ("--enable-plugin" : name : rest) ->
             go flags{ uiEnablePlugins = uiEnablePlugins flags ++ [name] } sw rest
+        ("--reach" : _) -> Left
+            "reach is removed (the named privacy stops): use --requests none|card and --relay-only on|off"
         _ -> maybe (Left ("unknown or incomplete argument " ++ unwords (take 1 args)))
                    (>>= \(set, rest) -> go flags (set . sw) rest)
                    (parseSwitch args)
@@ -339,11 +341,11 @@ runUi flags = do
                              <*> newIORef ""       -- asInvitationURI
     -- identity already initialized by initCoreRuntime above
     when debugLogging $ logEvent cfg "app.start" []
-    -- The stored stop, switches and relays, then the run-only variables,
+    -- The stored settings, switches and relays, then the run-only options,
     -- before any network start, so nothing is announced or published first
-    -- (TUI.StartupPrivacy).  An unknown value, a stop the build does not
-    -- offer, Penumbra without a relay or a strict-profile violation stops
-    -- here: never a silent wider stop.
+    -- (TUI.StartupPrivacy).  An unknown value, relay-only without a relay
+    -- or a strict-profile violation stops here: never a silent wider
+    -- setting.
     privacy <- applyStartupPrivacy st =<< startupEnvFromProcess
     case privacy of
         Left e -> do
@@ -356,11 +358,11 @@ runUi flags = do
                 writeIORef (asStatusMsg st) n
     activeListenPort <- readIORef (cfgListenPort cfg)
     putStrLn ""
-    -- A listener only with an inbound path, never in Penumbra (privacy
-    -- review 2026-12-17, F3/F4).
+    -- A listener only with an inbound path, never with relay-only on
+    -- (privacy review 2026-12-17, F3/F4).
     inbound <- inboundPathOpen cfg
     if not inbound
-        then putStrLn "  Network: no listener (no advertised endpoint, LAN off, or Penumbra)"
+        then putStrLn "  Network: no listener (no advertised endpoint, LAN off, or relay-only on)"
         else do
             putStrLn $ "  Network: starting tcp listener on " ++ show activeListenPort
             let primaryPort = case defaultPorts of

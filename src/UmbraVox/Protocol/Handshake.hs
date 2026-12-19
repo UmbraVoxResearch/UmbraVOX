@@ -197,8 +197,9 @@ maxIdentityMessageSize = 2048
 -- bundle, with both identity keys, in the clear before any check, so
 -- anyone who connected, and every relay, learned its fingerprint and IP.
 -- Fix: the initiator speaks first with a knock only a contact can make;
--- without one (unless the stop is Daylight) the responder closes without a
--- byte; the bundle and the initiator's identity travel encrypted under the
+-- without one the responder closes without a byte (every setting of the
+-- app requires a knock since MVP-S08; no app setting accepts a stranger);
+-- the bundle and the initiator's identity travel encrypted under the
 -- ephemeral-ephemeral key.
 -- Verified: knock suite; tui-handshake-edge (version 3 cases).
 
@@ -213,7 +214,8 @@ data KnockPolicy = KnockPolicy
       -- ^ the minute this process started: no older knock is accepted
     }
 
--- | No knock required: development Daylight and tests.
+-- | No knock required: tests and development only (no setting of the app
+-- uses it; a stranger is refused in every setting).
 openKnockPolicy :: IO KnockPolicy
 openKnockPolicy = do
     rc <- newReplayCache
@@ -235,7 +237,7 @@ data KnockTarget = KnockTarget
 data KnockKind
     = KnockedAsContact   -- ^ a contact's knock (its identity checked)
     | KnockedWithCard    -- ^ the knock of our current contact card
-    | NoKnock            -- ^ none (Daylight and Glare)
+    | NoKnock            -- ^ none (an open test responder only)
     deriving stock (Eq, Show)
 
 -- | The initiator of an inbound handshake, as the responder learns it
@@ -289,8 +291,8 @@ initiatorV3Keys t ik mPin mTarget = do
             maybe (randomBytes 32) (\k -> knockMac k xI (ktX25519 tg) minute ePub) mK
     let !msg1 = encodeKnockMsg (KnockMsg minute ePub knock)
     anySend t (encodeMessage msg1)
-    -- A connection closed without a reply is what a peer in any stop but
-    -- Daylight does to a knock it does not know: say so when we sent none.
+    -- A connection closed without a reply is what a peer does to a knock
+    -- it does not know: say so when we sent none.
     msg2 <- recvFrameOr t maxReplySize "the responder's reply"
         (if isNothing mTarget then noReplyWithoutKnock
          else "handshake: connection closed before the responder's reply")
@@ -329,14 +331,16 @@ initiatorV3Keys t ik mPin mTarget = do
     session <- orFail "PQXDH: ratchet init DH returned all-zero (low-order point rejected)" mSession
     pure (session, (pqpkbIdentityEd25519 bundle, pqpkbIdentityKey bundle))
 
--- | Responder that requires no knock (development Daylight and tests).
+-- | Responder that requires no knock (tests and development only; the app
+-- never runs it: every setting requires a knock).
 handshakeResponderOpen :: AnyTransport -> IdentityKey -> (ByteString -> IO Bool) -> IO ChatSession
 handshakeResponderOpen t bobIK trustCheck = do
     policy <- openKnockPolicy
     handshakeResponderWith t bobIK policy (trustCheck . ipX25519)
 
--- | Shown when an initiator without a knock key gets no reply: a peer in
--- any stop but Daylight answers only its contacts' knocks.
+-- | Shown when an initiator without a knock key gets no reply: a peer
+-- answers only its contacts' knocks (and, with requests set to card, its
+-- card holders').
 noReplyWithoutKnock :: String
 noReplyWithoutKnock =
     "handshake: no reply (the peer answers only its contacts: connect to a contact by fingerprint)"

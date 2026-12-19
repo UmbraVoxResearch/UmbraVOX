@@ -126,9 +126,9 @@ ensureRelayRuntime st ik = do
                 >> void (timeout (60 * 1000000) (takeMVar nudge))))
             writeIORef (cfgRelayThread cfg) (Just (tid, nudge))
 
--- | Re-plan the parking at once (security review 2026-12-17, F8): a stop
--- change takes effect now, not at the next minute; a switch to Penumbra
--- stops parking at relays contacts offered.
+-- | Re-plan the parking at once (security review 2026-12-17, F8): a
+-- setting change takes effect now, not at the next minute; turning
+-- relay-only on stops parking at relays contacts offered.
 nudgeRelayRuntime :: AppConfig -> IO ()
 nudgeRelayRuntime cfg = readIORef (cfgRelayThread cfg) >>= mapM_ (\(_, n) -> void (tryPutMVar n ()))
 
@@ -136,16 +136,16 @@ nudgeRelayRuntime cfg = readIORef (cfgRelayThread cfg) >>= mapM_ (\(_, n) -> voi
 -- them.  All or nothing: one malformed entry changes nothing.
 applyRelaySetting :: AppState -> IdentityKey -> String -> IO ()
 applyRelaySetting st ik raw = do
-    stop <- readIORef (cfgReachMode (asConfig st))
+    relayOnly <- readIORef (cfgRelayOnly (asConfig st))
     case traverse parseRelayEntry specs of
         Nothing -> emitStatus st "Invalid relay entry (host:port#key, 64 hex digits); nothing changed"
         Just entries
             | length entries > maxConfiguredRelays -> emitStatus st
                 ("At most " ++ show maxConfiguredRelays ++ " relays; nothing changed")
-            -- Security review 2026-12-17, M5: Penumbra reaches contacts
+            -- Security review 2026-12-17, M5: relay-only reaches contacts
             -- only through a relay, so its last relay stays.
-            | null entries && stop == Penumbra -> emitStatus st
-                "Penumbra needs a relay: keep one, or choose another stop first; nothing changed"
+            | null entries && relayOnly -> emitStatus st
+                "Relay-only needs a relay: keep one, or turn relay-only off first (Privacy panel, F5, 2); nothing changed"
             | otherwise -> applyEntries entries
   where
     applyEntries entries = do
@@ -244,13 +244,14 @@ reconcile st ik = do
     let cfg = asConfig st
     mStore <- readIORef (cfgIdentityStore cfg)
     contacts <- maybe (pure []) identityStoreContacts mStore
-    mode <- readIORef (cfgReachMode cfg)
+    mode <- currentReachMode cfg
     offline <- readIORef (cfgOffline cfg)
     path <- readIORef (cfgPathMode cfg)
-    -- Penumbra parks only at relays the user configured: a relay a contact
-    -- runs would show that contact our address.  Offline parks nowhere;
-    -- direct only parks nowhere outside Penumbra (owner decision
-    -- 2026-12-18; Penumbra is relay-only whatever the path setting).
+    -- Relay-only (Penumbra) parks only at relays the user configured: a
+    -- relay a contact runs would show that contact our address.  Offline
+    -- parks nowhere; direct only parks nowhere outside relay-only (owner
+    -- decision 2026-12-18; relay-only is relays only whatever the path
+    -- setting).
     let parkNowhere = offline || (path == DirectOnly && mode /= Penumbra)
     relays <- if parkNowhere then pure []
         else filter (\(_, viaOffer) -> mode /= Penumbra || not viaOffer) <$> parkingRelays cfg

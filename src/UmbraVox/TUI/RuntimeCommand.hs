@@ -42,7 +42,7 @@ import UmbraVox.TUI.RuntimeNetwork
 import UmbraVox.TUI.ContactCard (addContactFromCard, showContactCard)
 import UmbraVox.TUI.Requests (answerRequests, requestsPrompt)
 import UmbraVox.TUI.RuntimeRelay (applyRelaySetting, applyContactRelayPort)
-import UmbraVox.TUI.RuntimeReach (selectReachMode, toggleOffline, togglePathMode)
+import UmbraVox.TUI.RuntimeReach (toggleOffline, togglePathMode, toggleRelayOnly, toggleRequestPolicy)
 import UmbraVox.App.Switches (dhtKey, saveNote, storeSwitch)
 import UmbraVox.App.Startup
     ( markPersistentContactVerified, mergePersistentContact
@@ -99,7 +99,11 @@ data RuntimeCommand
     | CmdOpenPrivacy
       -- ^ The Privacy panel (F5, a click on the status bar's privacy
       -- tag, Settings > Security > c).
-    | CmdSelectReachMode ReachMode
+    | CmdToggleRequests
+      -- ^ Privacy panel 1: who may send a request, none or card (kept in
+      -- the identity store).
+    | CmdToggleRelayOnly
+      -- ^ Privacy panel 2: contacts through relays only (needs a relay).
     | CmdOpenRequests
       -- ^ The pending contact requests (Privacy panel, r).
     | CmdShowContactCard
@@ -209,7 +213,8 @@ runRuntimeCommand st cmd = case cmd of
     CmdOpenPrivacy         -> do
         writeIORef (asDialogScroll st) 0
         writeIORef (asDialogMode st) (Just DlgPrivacy)
-    CmdSelectReachMode m   -> selectReachMode st m
+    CmdToggleRequests      -> toggleRequestPolicy st
+    CmdToggleRelayOnly     -> toggleRelayOnly st
     CmdOpenRequests        -> openRequests st
     CmdShowContactCard     -> showContactCard st
     CmdConnectCard uri     -> unlessOffline st (connectWithCard st uri)
@@ -498,9 +503,9 @@ toggleDiscoverySource :: AppState -> DiscoverySource -> IO ()
 toggleDiscoverySource st src = do
     let cfg = asConfig st
     currentlyEnabled <- Set.member src <$> readIORef (cfgDiscoverySources cfg)
-    reach <- readIORef (cfgReachMode cfg)
-    if reach == Penumbra && not currentlyEnabled && src `elem` [DiscDHT, DiscMDNS]
-    then applyRuntimeEvents st [EventSetStatus ("Penumbra: " ++ show src ++ " stays off (relays only)")]
+    relayOnly <- readIORef (cfgRelayOnly cfg)
+    if relayOnly && not currentlyEnabled && src `elem` [DiscDHT, DiscMDNS]
+    then applyRuntimeEvents st [EventSetStatus ("Relay-only: " ++ show src ++ " stays off (relays only)")]
     -- One record for LAN (owner decision 2026-12-17): the Discovery entry is
     -- the same switch as Settings > Simple > 3 and the Privacy panel.
     else if src == DiscMDNS then toggleMDNSSetting st
@@ -691,16 +696,16 @@ createInvitationWith st fp store = do
     edSec <- toByteString (ikEd25519Secret ik)
     cap <- deriveInvitationCapability edSec fp
     advertised <- readIORef (cfgAdvertisedEndpoints (asConfig st))
-    reach <- readIORef (cfgReachMode (asConfig st))
-    -- Penumbra gives no address to anyone, an invitee included.
-    let endpoints = if reach == Penumbra then [] else advertised
+    relayOnly <- readIORef (cfgRelayOnly (asConfig st))
+    -- Relay-only gives no address to anyone, an invitee included.
+    let endpoints = if relayOnly then [] else advertised
     name <- readIORef (cfgDisplayName (asConfig st))
     let mName = if null name then Nothing else Just name
     -- The relays we wait at, so the invitee can reach us there with no
-    -- lookup (T04 item 5B; Penumbra needs it).  Direct only parks at no
+    -- lookup (T04 item 5B; relay-only needs it).  Direct only parks at no
     -- relay, so it names none.
     path <- readIORef (cfgPathMode (asConfig st))
-    relays <- if path == DirectOnly && reach /= Penumbra then pure []
+    relays <- if path == DirectOnly && not relayOnly then pure []
         else map relayToInv . take invitationMaxRelays
             <$> readIORef (cfgRelayEntries (asConfig st))
     mInv <- signInvitationWithRelays edSec (ikX25519Public ik) mName endpoints cap relays
@@ -709,11 +714,11 @@ createInvitationWith st fp store = do
         Just uri -> do
             writeIORef (asInvitationURI st) uri
             writeIORef (asDialogMode st) (Just DlgInvitation)
-            setStatus st (invitationCreatedStatus reach endpoints)
+            setStatus st (invitationCreatedStatus relayOnly endpoints)
 
-invitationCreatedStatus :: ReachMode -> [a] -> String
-invitationCreatedStatus Penumbra _ =
-    "Invitation created without your address (Penumbra); share it through a separate channel"
+invitationCreatedStatus :: Bool -> [a] -> String
+invitationCreatedStatus True _ =
+    "Invitation created without your address (relay-only); share it through a separate channel"
 invitationCreatedStatus _ [] =
     "Invitation created (no advertised endpoint configured); share it through a separate channel"
 invitationCreatedStatus _ _ = "Invitation created; share it through a separate channel"

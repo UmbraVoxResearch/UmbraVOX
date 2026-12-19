@@ -66,8 +66,8 @@ contactCardText st store renew = do
     r <- contactCardURIFor st store renew
     name <- readIORef (cfgDisplayName (asConfig st))
     pure $ fmap (\(uri, n) ->
-        "Your contact card. Whoever holds it can send you a contact request while your stop is Twilight"
-        ++ " or Daylight (Dusk and Penumbra answer contacts only); share it only with people you want"
+        "Your contact card. Whoever holds it can send you a contact request while requests are CARD"
+        ++ " (with requests NONE only your contacts connect); share it only with people you want"
         ++ " requests from. It carries " ++ (if null name then "no name" else "your name")
         ++ ", your public keys and " ++ show n ++ " address(es): " ++ uri
         ++ "   Type new and Enter for a new card (the old one stops working at once); Enter closes.") r
@@ -79,11 +79,11 @@ contactCardURIFor st store renew = do
     old <- identityStoreCardToken store
     token <- if renew || BS.null old then randomBytes cardTokenLen else pure old
     saved <- if token == old then pure (Right ()) else identityStoreSetCardToken store token
-    stop <- readIORef (cfgReachMode cfg)
+    relayOnly <- readIORef (cfgRelayOnly cfg)
     advertised <- readIORef (cfgAdvertisedEndpoints cfg)
     name <- readIORef (cfgDisplayName cfg)
-    -- Penumbra gives no address to anyone.
-    let endpoints = if stop == Penumbra then [] else take cardMaxEndpoints advertised
+    -- Relay-only gives no address to anyone.
+    let endpoints = if relayOnly then [] else take cardMaxEndpoints advertised
         ik = identityStoreIdentity store
     edSec <- toByteString (ikEd25519Secret ik)
     mCard <- signContactCard edSec (ikX25519Public ik) token (if null name then Nothing else Just name) endpoints

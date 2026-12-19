@@ -24,7 +24,6 @@ import UmbraVox.TUI.Types
 import UmbraVox.TUI.Render (render)
 import UmbraVox.TUI.Menu (toggleMenu, handleMenu, openMenu, closeMenu, executeMenuItem)
 import UmbraVox.TUI.RuntimeCommand (runRuntimeCommand, RuntimeCommand(..), wrapSelectionMarkersLink)
-import UmbraVox.App.Switches (panelReachModes)
 import UmbraVox.TUI.PaginatedList (pageItemBySlot, pageMaxIndex, slicePage, psPage)
 import UmbraVox.TUI.Dialog
     ( browseOverlayLines, overlayBounds, overlayButtonAtLine, overlayCloseBounds
@@ -1279,14 +1278,14 @@ handleDialog st key = do
                 _            -> pure ()
         _ -> closeDialog st
 
--- | The Privacy panel: a stop by its number (no cycling through wider
--- stops), d DHT, l LAN, p path, o Go offline/online; Enter or q closes.
--- The panel stays open, showing the result.
+-- | The Privacy panel: 1 requests (none or card), 2 relay-only, d DHT,
+-- l LAN, p path, o Go offline/online; Enter or q closes.  The panel stays
+-- open, showing the result.
 handlePrivacyDlg :: AppState -> InputEvent -> IO ()
 handlePrivacyDlg st key = case key of
     KeyChar c
-        | c >= '1' && c <= '9', i <- fromEnum c - fromEnum '1', i < length panelReachModes ->
-            runRuntimeCommand st (CmdSelectReachMode (panelReachModes !! i))
+        | c == '1' -> runRuntimeCommand st CmdToggleRequests
+        | c == '2' -> runRuntimeCommand st CmdToggleRelayOnly
         | c == 'd' -> runRuntimeCommand st CmdToggleDHT
         | c == 'l' -> runRuntimeCommand st CmdToggleMDNS
         | c == 'p' -> runRuntimeCommand st CmdTogglePath

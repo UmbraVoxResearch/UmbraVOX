@@ -34,7 +34,7 @@ import Data.Word (Word64)
 import System.IO.Error (isUserError, ioeGetErrorString)
 import System.Timeout (timeout)
 
-import UmbraVox.App.Config (AppConfig(..), PendingRequest(..), ReachMode(..), SessionId)
+import UmbraVox.App.Config (AppConfig(..), PendingRequest(..), ReachMode(..), SessionId, currentReachMode)
 import UmbraVox.App.Defaults (inboundHandshakeTimeoutUs, maxInboundConnections, maxPendingRequests)
 import UmbraVox.App.Types (SessionInfo)
 import UmbraVox.App.RuntimeLog (logEvent)
@@ -180,10 +180,10 @@ acceptLoopCore cs cbs ik port connCount ipCount listener = do
             ipCountForHost <- atomically $ do
                 m <- readTVar ipCount
                 pure (Map.findWithDefault 0 peerHost m)
-            reach <- readIORef (cfgReachMode cfg)
+            reach <- currentReachMode cfg
             if reach == Penumbra
               then do
-                -- T04 item 5: Penumbra takes no direct connection in.
+                -- T04 item 5: relay-only takes no direct connection in.
                 logEvent cfg "listener.private_refused" [("port", show port)]
                 anyClose at
             else if ipCountForHost >= maxPerIpConnections
@@ -227,10 +227,10 @@ inboundHandshake cfg cbs ik port at peerHost reach = do
     --               per-address limit, and a real peer
     --               connects once the bound has passed.
     -- Handshake version 3 (owner decision 2026-12-18,
-    -- F1): unless the stop is Daylight or Glare, a first
-    -- message without a contact's knock (or, in Twilight,
-    -- our card's) is closed before a byte is sent.  A
-    -- failed handshake closes the connection.
+    -- F1; MVP-S08): in every setting a first message
+    -- without a contact's knock (or, with requests set to
+    -- card, our card's) is closed before a byte is sent.
+    -- A failed handshake closes the connection.
     policy <- knockPolicyForStop cfg ik reach
     decisionRef <- newIORef RefuseInbound
     rSession <- try $ timeout inboundHandshakeTimeoutUs $
@@ -284,7 +284,7 @@ registerInbound cfg cbs port at peerRef session = do
         peerLabel = if null info then "peer:" ++ show port else info
     mFp <- sessionPeer cfg peerRef
     -- Registration refuses a direct session in
-    -- Penumbra (security review H1); the refusal
+    -- relay-only (security review H1); the refusal
     -- is shown, never thrown out of this thread.
     rAdd <- try (lcAddSession cbs cfg at session peerLabel mFp)
     case rAdd of
@@ -295,7 +295,8 @@ registerInbound cfg cbs port at peerRef session = do
             lcOnNewSession cbs
             lcOnStatus cbs ("Session #" ++ show sid)
 
--- | Which inbound identity keys may connect, by the privacy stop.
+-- | Which inbound identity keys may connect, by the reach mode the two
+-- privacy settings mean (MVP-S08: requests none or card, relay-only).
 --
 -- Finding (expert review 2026-12-17, T3; the legacy mode table in
 --   UNVERIFIED-CONTACTS.md): Twilight accepted every unknown key; its
@@ -307,31 +308,28 @@ registerInbound cfg cbs port at peerRef session = do
 -- Fix: both modes accept exactly the identity-store contacts (by the X25519
 --   identity key the handshake authenticated).  Twilight refuses other keys
 --   unless they knock with the user's contact card, and then they are a
---   request the user answers (AT-06 W5): never an automatic acceptance
---   (Glare, chosen after its warning, is the one exception).  Dusk is the default (owner decision 2026-12-17, the
---   slider).  Penumbra takes no direct connection in (refused before the
---   handshake); contacts only, in case one gets this far.
+--   request the user answers (AT-06 W5): never an automatic acceptance.
+--   Requests none is the default (owner decision 2026-12-17, the slider).
+--   Relay-only (Penumbra) takes no direct connection in (refused before
+--   the handshake); contacts only, in case one gets this far.
 -- Verified: hardening-tcp testUnknownPeerRefusedByDefault (an unknown key is
---   refused in Dusk and Twilight, a contact is accepted); requests:
---   testDaylightRequestAccepted, testRequestBlocked, testCardRequestInTwilight.
--- Owner decision 2026-12-18 (CONTACT-CARD.md): a blocked key is refused in
---   every stop, before the PQXDH computation; a contact is accepted; Glare
---   accepts an unknown key (marked unverified); Daylight, and Twilight for
---   a holder of our card, turn one into a request (at most
---   'maxPendingRequests', one per key); otherwise contacts only.
+--   refused with requests none and card, a contact is accepted); requests:
+--   testCardRequestAccepted, testRequestBlocked, testCardRequestInTwilight,
+--   testTrustOnFirstUse (no setting takes a stranger without our card).
+-- Owner decision 2026-12-18 (CONTACT-CARD.md; MVP-S04/S08): a blocked key
+--   is refused in every setting, before the PQXDH computation; a contact is
+--   accepted; with requests set to card, a holder of our card becomes a
+--   request (at most 'maxPendingRequests', one per key); every other
+--   unknown key is refused.  No setting accepts a stranger, and none takes
+--   a request from anyone or from nearby users.
 inboundDecision :: AppConfig -> ListenerCallbacks -> InboundPeer -> IO InboundDecision
 inboundDecision cfg cbs peer = do
-    mode <- readIORef (cfgReachMode cfg)
+    mode <- currentReachMode cfg
     blocked <- isBlockedKey cfg (ipX25519 peer)
     known <- isStoredContact cfg (ipX25519 peer)
     if blocked then RefuseInbound <$ refuseBlocked cfg cbs (ipX25519 peer)
     else if known then pure AcceptSession
     else case mode of
-        -- MVP-S04 (2026-12-18): no automatic acceptance of strangers in the
-        -- first production MVP.  Glare (a stored or migrated setting) is
-        -- answered like Daylight: a request the user accepts or not.
-        Glare -> requestDecision cfg cbs peer
-        Daylight -> requestDecision cfg cbs peer
         Twilight | ipKnock peer == KnockedWithCard -> requestDecision cfg cbs peer
         _ -> boolDecision <$> contactsOnly cfg cbs (show mode) (ipX25519 peer)
 
@@ -403,7 +401,7 @@ isStoredContact cfg key = do
             pure (any (constantEq key . scX25519Public) contacts)
 
 -- | The pinned contact an inbound session is with, by the X25519 identity
--- key the handshake authenticated: a switch to Penumbra reconnects it by
+-- key the handshake authenticated: a switch to relay-only reconnects it by
 -- relay, and relay notices are exchanged with it.
 sessionPeer :: AppConfig -> IORef (Maybe ByteString) -> IO (Maybe ByteString)
 sessionPeer cfg peerRef = do

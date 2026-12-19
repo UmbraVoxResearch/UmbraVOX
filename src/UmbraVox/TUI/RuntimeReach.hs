@@ -1,42 +1,41 @@
 -- SPDX-License-Identifier: Apache-2.0
--- | The reach slider: Penumbra / Dusk / Twilight / Daylight / Glare, in
--- every build (owner decisions 2026-12-17, OWNER-DECISIONS.md "Reach modes:
--- one slider" and "Slider names, defaults and switches"; 2026-12-18
--- "Contact cards, Daylight and Glare"; T04 item 5 and "Private mode
--- details", Private being Penumbra's earlier name).
+-- | The privacy settings (owner decision MVP-S08, 2026-12-18: the named
+-- stops are replaced by simple settings; owner decisions 2026-12-17,
+-- OWNER-DECISIONS.md "Slider names, defaults and switches"; T04 item 5 and
+-- "Private mode details").
 --
--- The stops differ in who may connect in (Listener's trust check) and in
--- how contacts are reached:
+-- Two settings, kept in the encrypted identity store:
 --
--- * Glare, Daylight, Twilight, Dusk: direct first, relays as a backup; the
---   DHT and LAN if switched on.  Twilight and Daylight also take requests
---   (doc/recovery/CONTACT-CARD.md; TUI.Requests); Glare accepts anyone, and
---   is selected only after a y/N warning.
--- * Penumbra: relays only, nothing published:
+-- * requests: none (the default: only contacts connect) or card (contacts,
+--   plus a holder of the user's current contact card arrives as a request
+--   the user answers; doc/recovery/CONTACT-CARD.md; TUI.Requests).
+-- * relay-only: off (the default: direct first, relays as a backup; the DHT
+--   and LAN if switched on) or on:
 --
---   * it cannot be selected without a configured relay;
---   * selecting it stops DHT participation, presence publication, mDNS and
+--   * it cannot be turned on without a configured relay;
+--   * turning it on stops DHT participation, presence publication, mDNS and
 --     peer exchange, closes every direct session and reconnects those
 --     contacts through the relays they are known to wait at;
 --   * while it is on, direct connections in and out, DHT participation,
 --     mDNS and peer exchange are refused (see the guards in RuntimeNetwork,
 --     RuntimeCommand and Network.Listener).
 --
--- Changing the stop turns the DHT and LAN switches off and stores them off
--- (owner decision 2026-12-17); moving the slider never turns a switch on
--- and asks nothing (no prompts).  Moving to a stricter stop closes the
--- sessions that are not with a contact, so the new stop applies to every
--- peer at once.  Every stop the user selects is kept in the identity store.
+-- The two settings give the internal reach mode ('reachModeOf'): relay-only
+-- is Penumbra, card requests Twilight, none Dusk.  No setting, configuration
+-- line or switch makes the listener accept or queue a stranger, and no
+-- interface names a stop (the status bar shows the settings).
+--
+-- Changing either setting turns the DHT and LAN switches off and stores them
+-- off (owner decision 2026-12-17); no change ever turns a switch on and
+-- asks nothing (no prompts).  Turning requests off closes the sessions that
+-- are not with a contact, so the setting applies to every peer at once.
+-- Every change the user makes is kept in the identity store.
 module UmbraVox.TUI.RuntimeReach
-    ( parseReachMode
-    , reachModeLabel
-    , reachModeSummary
-    , selectableReachModes
-    , nextReachMode
-    , setReachMode
-    , setReachModeFor
-    , panelReachModes
-    , selectReachMode
+    ( setRequestPolicy
+    , setRelayOnly
+    , setPrivacyFor
+    , toggleRequestPolicy
+    , toggleRelayOnly
     , togglePathMode
     , pathModeLabel
     , goOffline
@@ -48,7 +47,6 @@ import Control.Concurrent (killThread)
 import Control.Exception (SomeException, catch)
 import Control.Monad (forM_, when)
 import Data.ByteString (ByteString)
-import Data.Char (toLower, toUpper)
 import Data.List (isPrefixOf)
 import Data.IORef (atomicModifyIORef', modifyIORef', readIORef, writeIORef)
 import qualified Data.Map.Strict as Map
@@ -57,8 +55,8 @@ import Data.Time.Clock.POSIX (getPOSIXTime)
 
 import UmbraVox.App.RuntimeLog (logEvent)
 import UmbraVox.App.Switches
-    ( SaveProblem(..), dhtKey, lanKey, panelReachModes, parseReachModeName, reachKey, reachModeName, saveNote
-    , storePathMode, storeReachMode, storeSettings )
+    ( SaveProblem(..), dhtKey, lanKey, requestsKey, relayOnlyKey, requestPolicyName, saveNote
+    , storePathMode, storeSettings )
 import UmbraVox.BuildProfile
     ( BuildPluginId(..), buildSupportsDiscovery, pluginEnabled, pluginUnavailableStatus )
 import UmbraVox.Identity.Pin (Fingerprint(..))
@@ -75,98 +73,148 @@ import UmbraVox.TUI.RuntimeRelay (ensureRelayRuntime, nudgeRelayRuntime, stopRel
 import UmbraVox.TUI.RuntimeSettings (restartMDNS, stopMDNSManager)
 import UmbraVox.TUI.Types
 
--- | @penumbra@, @dusk@, @twilight@ or @daylight@ (any case).  Whether the
--- build allows the stop is 'setReachMode's decision.
-parseReachMode :: String -> Maybe ReachMode
-parseReachMode = parseReachModeName
-
-reachModeLabel :: ReachMode -> String
-reachModeLabel = map toUpper . show
-
--- | One line saying what the stop does.
-reachModeSummary :: ReachMode -> String
-reachModeSummary Glare = "WARNING: anyone who connects gets a chat with you, unasked, and sees your identity"
-reachModeSummary Daylight = "contacts, plus requests from anyone; anyone who connects sees your identity"
-reachModeSummary Twilight = "contacts, plus requests from your contact card's holders (F5, k)"
-reachModeSummary Dusk = "only your contacts can connect"
-reachModeSummary Penumbra = "contacts through relays only; your relay sees your address"
-
--- | The stops this build lets the user select, strictest first.
---
--- Finding (second expert review 2026-12-17, checked): the strict
--- mvp-profile build cycled into Swing and Daylight, which accept any
--- peer; SECURE-MVP excludes both from that build, and the MVP gate that
--- flags them runs once at start-up ('initCoreRuntimeWith'), not after a
--- change made while the app runs.
--- Vulnerability: one key press in Settings made a strict build accept
--- everyone.
--- Fix: the strict build offers only Twilight, Dusk and Penumbra;
--- 'setReachMode' refuses any other stop (Swing is gone with the slider).
--- Verified: mvp-scope testConnectionModes, in both builds.
--- Owner decision 2026-12-18 ("Contact cards, Daylight and Glare"; SECURE-MVP
--- amended): every build offers Daylight (requests) and Glare (anyone),
--- Glare only after a y/N warning ('selectReachMode').
-selectableReachModes :: [ReachMode]
-selectableReachModes = [Penumbra, Dusk, Twilight, Daylight, Glare]
-
--- | The stop after @current@ in 'selectableReachModes', wrapping.
-nextReachMode :: ReachMode -> ReachMode
-nextReachMode current =
-    case (dropWhile (/= current) selectableReachModes, selectableReachModes) of
-        (_ : m : _, _) -> m
-        (_, m : _) -> m
-        (_, []) -> Dusk
-
--- | How many peers a stop lets in, for "stricter": Glare lets in anyone,
--- Daylight anyone's requests, Twilight card holders' requests, Dusk and
--- Penumbra contacts.
-openness :: ReachMode -> Int
-openness Glare = 3
-openness Daylight = 2
-openness Twilight = 1
-openness Dusk = 0
-openness Penumbra = 0
-
--- | The Privacy panel: select a stop directly (no cycling through wider
--- stops), reporting the outcome.  Refused (nothing changes) for a stop the
--- build does not offer or Penumbra without a relay.  Glare asks first: a
--- separate y/N question with its warning (owner decision 2026-12-18);
--- anything but y or yes keeps the stop.
-selectReachMode :: AppState -> ReachMode -> IO ()
-selectReachMode st m
-    | not (pluginEnabled PluginConnectionModeSelection) = do
-        _ <- setReachMode st Dusk
-        status st (pluginUnavailableStatus PluginConnectionModeSelection)
-    | m == Glare = do
-        old <- readIORef (cfgReachMode (asConfig st))
-        if old == Glare then applyReachMode st m else do
-            writeIORef (asDialogBuf st) ""
-            writeIORef (asDialogMode st) (Just (DlgPrompt glareQuestion (glareAnswer st)))
-    | otherwise = applyReachMode st m
-
--- | The y/N question before Glare.
-glareQuestion :: String
-glareQuestion =
-    "WARNING Glare: anyone who connects gets a chat with you, unasked, and sees your identity. Select Glare? (y/N)"
-
--- | Only y or yes selects Glare.
-glareAnswer :: AppState -> String -> IO ()
-glareAnswer st answer
-    | map toLower (filter (/= ' ') answer) `elem` ["y", "yes"] = applyReachMode st Glare
-    | otherwise = status st "Glare not selected: the stop is unchanged"
-
-applyReachMode :: AppState -> ReachMode -> IO ()
-applyReachMode st m = do
-    old <- readIORef (cfgReachMode (asConfig st))
-    r <- setReachModeFor True st m
-    status st $ case r of
-        Left e -> e
-        Right (n, note) -> reachModeLabel m ++ ": " ++ reachModeSummary m
-            ++ (if n > 0 then "; " ++ show n ++ " session(s) closed" else "")
-            ++ (if m /= old then "; DHT and LAN off" else "") ++ note
-
 status :: AppState -> String -> IO ()
 status st m = applyRuntimeEvents st [EventSetStatus m]
+
+-- | The Privacy panel's entry 1: requests none <-> card.
+toggleRequestPolicy :: AppState -> IO ()
+toggleRequestPolicy st = do
+    old <- readIORef (cfgRequestPolicy (asConfig st))
+    let new = if old == RequestsNone then RequestsCard else RequestsNone
+    applyFromPanel st (setRequestPolicy st new) (requestPolicyStatus new)
+
+-- | The Privacy panel's entry 2: relay-only off <-> on.  Without a relay
+-- it is refused and nothing changes.
+toggleRelayOnly :: AppState -> IO ()
+toggleRelayOnly st = do
+    old <- readIORef (cfgRelayOnly (asConfig st))
+    let new = not old
+    applyFromPanel st (setRelayOnly st new) (relayOnlyStatus new)
+
+-- | One line saying what the request policy does.
+requestPolicyStatus :: RequestPolicy -> String
+requestPolicyStatus RequestsNone = "REQUESTS: NONE: only your contacts can connect"
+requestPolicyStatus RequestsCard =
+    "REQUESTS: CARD: contacts, plus requests from holders of your contact card (k)"
+
+-- | One line saying what relay-only does.
+relayOnlyStatus :: Bool -> String
+relayOnlyStatus True = "RELAY-ONLY: ON: contacts through relays only; no LAN, no DHT, no direct connection"
+relayOnlyStatus False = "RELAY-ONLY: OFF: direct first, relays as a backup"
+
+-- | A change from the Privacy panel.  A build without runtime selection of
+-- the privacy settings applies the defaults instead and says so; otherwise
+-- the change is applied and reported: the setting, the sessions it closed,
+-- the switches it turned off and a failed save.
+applyFromPanel :: AppState -> IO (Either String (Int, String)) -> String -> IO ()
+applyFromPanel st change what
+    | not (pluginEnabled PluginConnectionModeSelection) = do
+        _ <- setPrivacyFor True st RequestsNone False
+        status st (pluginUnavailableStatus PluginConnectionModeSelection)
+    | otherwise = do
+        r <- change
+        status st $ case r of
+            Left e -> e
+            Right (n, note) -> what
+                ++ (if n > 0 then "; " ++ show n ++ " session(s) closed" else "")
+                ++ "; DHT and LAN off" ++ note
+
+-- | Select who may send a request and keep it; 'Right' with the number of
+-- requests and sessions the change closed, 'Left' with the reason when
+-- refused, and nothing changes then.
+setRequestPolicy :: AppState -> RequestPolicy -> IO (Either String (Int, String))
+setRequestPolicy st policy = do
+    relayOnly <- readIORef (cfgRelayOnly (asConfig st))
+    setPrivacyFor True st policy relayOnly
+
+-- | Turn relay-only on or off and keep it; as 'setRequestPolicy'.  On
+-- without a configured relay is refused.
+setRelayOnly :: AppState -> Bool -> IO (Either String (Int, String))
+setRelayOnly st relayOnly = do
+    policy <- readIORef (cfgRequestPolicy (asConfig st))
+    setPrivacyFor True st policy relayOnly
+
+-- | Apply the two privacy settings with every side effect.  @persist@
+-- False applies them for this run only and leaves the store alone (the
+-- requests and relay-only options; security review 2026-12-17, M4).  The
+-- 'String' is a note for the status line when a save failed (M2), else
+-- empty.  'Left' with the reason when refused (relay-only without a
+-- configured relay), and nothing changes then.
+--
+-- Order: the settings first, so nothing restarted below publishes and a
+-- session that finishes connecting now is refused where it registers
+-- ('addSessionFor', security review H1).
+setPrivacyFor :: Bool -> AppState -> RequestPolicy -> Bool -> IO (Either String (Int, String))
+setPrivacyFor persist st policy relayOnly = do
+    let cfg = asConfig st
+    oldPolicy <- readIORef (cfgRequestPolicy cfg)
+    oldRelayOnly <- readIORef (cfgRelayOnly cfg)
+    relays <- readIORef (cfgRelayEntries cfg)
+    let changed = (policy, relayOnly) /= (oldPolicy, oldRelayOnly)
+        entering = relayOnly && not oldRelayOnly
+    if not changed then pure (Right (0, ""))
+    else if entering && null relays
+        then pure (Left "Relay-only needs a relay first (relays option or Settings > Discovery > 7)")
+        else do
+            writeIORef (cfgRequestPolicy cfg) policy
+            writeIORef (cfgRelayOnly cfg) relayOnly
+            -- Requests the new settings do not take close with them
+            -- (CONTACT-CARD.md).
+            requestsClosed <- closeRequestsFor cfg (reachModeOf policy relayOnly)
+            (closed, reconnect) <-
+                if entering then enterRelayOnly st else do
+                    n <- if takesRequests oldPolicy && not (takesRequests policy)
+                            then closeNonContactSessions st else pure 0
+                    switchesOff st
+                    _ <- syncListener st "stop"
+                    pure (n, [])
+            nudgeRelayRuntime cfg
+            saved <- if persist then savePrivacyOff cfg policy relayOnly else pure (Right ())
+            logEvent cfg "settings.privacy"
+                [ ("requests", requestPolicyName policy), ("relay_only", onOffName relayOnly)
+                , ("closed", show (requestsClosed + closed)) ]
+            -- Reconnect the contacts of the closed sessions by relay; each
+            -- reports its own outcome in the status line.
+            forM_ reconnect (connectToContact st . Fingerprint)
+            pure (Right (requestsClosed + closed, failedNote saved))
+
+-- | Whether a request policy takes requests at all.
+takesRequests :: RequestPolicy -> Bool
+takesRequests RequestsNone = False
+takesRequests RequestsCard = True
+
+onOffName :: Bool -> String
+onOffName on = if on then "on" else "off"
+
+-- | Relay-only turned on: direct dials in flight abort now, not where they
+-- register; the DHT, LAN and their sources stop; presence stops; every
+-- direct session closes (relayed sessions are with contacts only,
+-- RuntimeRelay accepts the expected contact); no listener (privacy review
+-- F4).  Returns how many closed and the contacts they were with.
+enterRelayOnly :: AppState -> IO (Int, [ByteString])
+enterRelayOnly st = do
+    let cfg = asConfig st
+    _ <- abortDirectDials cfg
+    switchesOff st
+    stopPresenceSync st
+    modifyIORef' (cfgDiscoverySources cfg)
+        (\s -> foldr Set.delete s [DiscDHT, DiscMDNS])
+    _ <- closeRequestsFor cfg Penumbra
+    peers <- closeDirectSessions st
+    _ <- syncListener st "stop"
+    pure (length peers, peers)
+
+-- | The privacy settings and both switches off, in one write (security
+-- review 2026-12-17, M3).
+savePrivacyOff :: AppConfig -> RequestPolicy -> Bool -> IO (Either SaveProblem ())
+savePrivacyOff cfg policy relayOnly = storeSettings cfg
+    [ (requestsKey, requestPolicyName policy), (relayOnlyKey, onOffName relayOnly)
+    , (dhtKey, "off"), (lanKey, "off") ]
+
+-- | The status note when the save failed; nothing for "no store".
+failedNote :: Either SaveProblem () -> String
+failedNote r@(Left (SaveFailed _)) = saveNote r
+failedNote _ = ""
 
 -- | The path setting as the panel shows it.
 pathModeLabel :: PathMode -> String
@@ -174,7 +222,7 @@ pathModeLabel DirectFirst = "direct first, relays as backup"
 pathModeLabel DirectOnly = "direct only (no relay)"
 
 -- | Direct first <-> direct only, kept in the store; applied to the relay
--- parking at once.  Penumbra is relay-only whatever this says.
+-- parking at once.  Relay-only is relays only whatever this says.
 togglePathMode :: AppState -> IO ()
 togglePathMode st = do
     let cfg = asConfig st
@@ -183,9 +231,9 @@ togglePathMode st = do
     writeIORef (cfgPathMode cfg) new
     saved <- storePathMode cfg new
     nudgeRelayRuntime cfg
-    stop <- readIORef (cfgReachMode cfg)
+    relayOnly <- readIORef (cfgRelayOnly cfg)
     status st ("Path: " ++ pathModeLabel new
-        ++ (if stop == Penumbra then " (Penumbra stays relays only)" else "") ++ saveNote saved)
+        ++ (if relayOnly then " (relay-only stays relays only)" else "") ++ saveNote saved)
 
 -- | Go offline (owner decision 2026-12-18, "Slider review findings" 4):
 -- every session closed, no listener, no dial, no relay, DHT and LAN paused.
@@ -210,16 +258,16 @@ goOffline st = do
     status st ("Offline: " ++ show (length taken)
         ++ " session(s) closed; no listener, no connection, no relay; DHT and LAN paused")
 
--- | Back online: the listener, DHT, LAN and relays as the stop and the
+-- | Back online: the listener, DHT, LAN and relays as the settings and the
 -- switches allow.
 goOnline :: AppState -> IO ()
 goOnline st = do
     let cfg = asConfig st
     writeIORef (cfgOffline cfg) False
-    stop <- readIORef (cfgReachMode cfg)
+    relayOnly <- readIORef (cfgRelayOnly cfg)
     wantDHT <- readIORef (cfgWantDHT cfg)
     wantLAN <- readIORef (cfgWantLAN cfg)
-    let allowed = stop /= Penumbra && buildSupportsDiscovery
+    let allowed = not relayOnly && buildSupportsDiscovery
     when (wantLAN && allowed) $ do
         writeIORef (cfgMDNSEnabled cfg) True
         restartMDNS st
@@ -236,80 +284,9 @@ toggleOffline st = do
     offline <- readIORef (cfgOffline (asConfig st))
     if offline then goOnline st else goOffline st
 
--- | Select a stop and keep it in the store.  'Right' with the number of
--- sessions it closed; 'Left' with the reason when refused (a stop the build
--- does not offer, or Penumbra without a configured relay), and nothing
--- changes then.
-setReachMode :: AppState -> ReachMode -> IO (Either String Int)
-setReachMode st m = fmap fst <$> setReachModeFor True st m
-
--- | 'setReachMode' with a choice: @persist@ False applies the stop for this
--- run only and leaves the store alone (the reach option; security review
--- 2026-12-17, M4).  The 'String' is a note for the status line when a save
--- failed (M2), else empty.
-setReachModeFor :: Bool -> AppState -> ReachMode -> IO (Either String (Int, String))
-setReachModeFor _ _ new
-    | new `notElem` selectableReachModes =
-        pure (Left (reachModeLabel new ++ " is not available in this build"))
-setReachModeFor persist st Penumbra = do
-    let cfg = asConfig st
-    relays <- readIORef (cfgRelayEntries cfg)
-    if null relays
-        then pure (Left "Penumbra needs a relay first (relays option or Settings > Discovery > 7)")
-        else do
-            -- Order: the stop first, so nothing restarted below publishes
-            -- and a session that finishes connecting now is refused where
-            -- it registers ('addSessionFor', security review H1).
-            writeIORef (cfgReachMode cfg) Penumbra
-            -- Direct dials in flight abort now, not where they register.
-            _ <- abortDirectDials cfg
-            switchesOff st
-            stopPresenceSync st
-            modifyIORef' (cfgDiscoverySources cfg)
-                (\s -> foldr Set.delete s [DiscDHT, DiscMDNS])
-            -- Every direct session closes; relayed sessions are with
-            -- contacts only (RuntimeRelay accepts the expected contact).
-            _ <- closeRequestsFor cfg Penumbra
-            closed <- closeDirectSessions st
-            -- No listener in Penumbra (privacy review F4).
-            _ <- syncListener st "stop"
-            nudgeRelayRuntime cfg
-            saved <- if persist then saveStopOff cfg Penumbra else pure (Right ())
-            logEvent cfg "settings.reach" [("mode", "penumbra"), ("closed", show (length closed))]
-            -- Reconnect the contacts of the closed sessions by relay; each
-            -- reports its own outcome in the status line.
-            forM_ closed (connectToContact st . Fingerprint)
-            pure (Right (length closed, failedNote saved))
-setReachModeFor persist st new = do
-    let cfg = asConfig st
-    old <- readIORef (cfgReachMode cfg)
-    writeIORef (cfgReachMode cfg) new
-    -- Requests the new stop does not take close with it (CONTACT-CARD.md).
-    requestsClosed <- closeRequestsFor cfg new
-    sessionsClosed <- if openness new < openness old then closeNonContactSessions st else pure 0
-    let closed = requestsClosed + sessionsClosed
-    when (new /= old) $ do
-        switchesOff st
-        _ <- syncListener st "stop"
-        nudgeRelayRuntime cfg
-    saved <- if not persist then pure (Right ())
-             else if new /= old then saveStopOff cfg new
-             else storeReachMode cfg new
-    logEvent cfg "settings.reach" [("mode", reachModeName new), ("closed", show closed)]
-    pure (Right (closed, failedNote saved))
-
--- | The stop and both switches off, in one write (security review M3).
-saveStopOff :: AppConfig -> ReachMode -> IO (Either SaveProblem ())
-saveStopOff cfg m = storeSettings cfg [(reachKey, reachModeName m), (dhtKey, "off"), (lanKey, "off")]
-
--- | The status note when the save failed; nothing for "no store".
-failedNote :: Either SaveProblem () -> String
-failedNote r@(Left (SaveFailed _)) = saveNote r
-failedNote _ = ""
-
--- | A stop change: the DHT and LAN switches go off, running and in memory
--- (owner decision 2026-12-17); the caller saves them with the stop.  The
--- user turns them on again for the new stop.
+-- | A setting change: the DHT and LAN switches go off, running and in
+-- memory (owner decision 2026-12-17); the caller saves them with the
+-- settings.  The user turns them on again afterwards.
 switchesOff :: AppState -> IO ()
 switchesOff st = do
     let cfg = asConfig st
@@ -363,9 +340,9 @@ closeDirectSessions st = do
     let cfg = asConfig st
     peers <- readIORef (cfgSessionPeers cfg)
     taken <- takeSessions cfg (\_ si -> maybe False (not . ("relay:" `isPrefixOf`) . anyInfo) (siTransport si))
-    closeTaken "Direct session closed: Penumbra" taken
+    closeTaken "Direct session closed: relay-only" taken
     let closed = [ Map.lookup sid peers | (sid, _) <- taken ]
     applyRuntimeEvents st [EventSetStatus
-        ("Penumbra on: " ++ show (length closed)
+        ("Relay-only on: " ++ show (length closed)
             ++ " direct session(s) closed; reconnecting their contacts through relays")]
     pure [ fp | Just fp <- closed ]

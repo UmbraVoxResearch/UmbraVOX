@@ -3,11 +3,11 @@
 -- (owner decisions 2026-12-17 and 2026-12-18; review-fix list C: the
 -- start-up order as a library function with tests).
 --
--- In order: the stored stop, switches and relays ('loadSwitches'); the
--- run-only options (@relays@ checked, @reach@ for this run only, @dht@ on;
--- configuration file or switches, S2); which of the DHT and LAN may run now (never
--- in Penumbra); and the strict MVP gate again on the result (security
--- review L6).  Nothing here starts a listener, the DHT, mDNS or a relay:
+-- In order: the stored settings, switches and relays ('loadSwitches'); the
+-- run-only options (@relays@ checked, @requests@ and @relay_only@ for this
+-- run only, @dht@ on; configuration file or switches, S2); which of the
+-- DHT and LAN may run now (never with relay-only on); and the strict MVP
+-- gate again on the result (security review L6).  Nothing here starts a listener, the DHT, mDNS or a relay:
 -- the caller starts them afterwards, only as the result allows.  Nothing is
 -- asked.
 module UmbraVox.TUI.StartupPrivacy
@@ -20,42 +20,44 @@ module UmbraVox.TUI.StartupPrivacy
 import Control.Monad (when)
 import Data.IORef (readIORef, writeIORef)
 import Data.List (intercalate)
+import Data.Maybe (fromMaybe)
 import UmbraVox.App.Options (Options(..), currentOptions)
+import UmbraVox.App.Switches (loadSwitches, parseRequestPolicyName)
 
 import UmbraVox.App.MVPGate (validateMVPConfig)
 import UmbraVox.App.RuntimeLog (logEvent)
-import UmbraVox.App.Switches (loadSwitches)
 import UmbraVox.BuildProfile (buildSupportsDiscovery)
 import UmbraVox.Network.LiveRelay.Protocol (parseRelayEntry)
-import UmbraVox.TUI.RuntimeReach (parseReachMode, selectableReachModes, setReachModeFor)
+import UmbraVox.TUI.RuntimeReach (setPrivacyFor)
 import UmbraVox.TUI.Types
 
 -- | The launch options the start-up reads (configuration file and
 -- switches; never environment variables, S2).
 data StartupEnv = StartupEnv
-    { seReach  :: Maybe String   -- ^ @reach@
-    , seRelays :: Maybe String   -- ^ @relays@
-    , seDHT    :: Maybe String   -- ^ @dht@: @"1"@ when on
+    { seRequests  :: Maybe String   -- ^ @requests@: none or card
+    , seRelayOnly :: Maybe Bool     -- ^ @relay_only@
+    , seRelays    :: Maybe String   -- ^ @relays@
+    , seDHT       :: Maybe String   -- ^ @dht@: @"1"@ when on
     } deriving stock (Eq, Show)
 
--- | No variable set.
+-- | No option set.
 noStartupEnv :: StartupEnv
-noStartupEnv = StartupEnv Nothing Nothing Nothing
+noStartupEnv = StartupEnv Nothing Nothing Nothing Nothing
 
 startupEnvFromProcess :: IO StartupEnv
 startupEnvFromProcess = do
     o <- currentOptions
     pure StartupEnv
-        { seReach = optReach o, seRelays = optRelays o
+        { seRequests = optRequests o, seRelayOnly = optRelayOnly o, seRelays = optRelays o
         , seDHT = if optDHT o == Just True then Just "1" else Nothing }
 
--- | Apply the stored settings and the variables.  @Left@: the start must
--- stop (exit status 2), with the reason; never a silent wider stop.
+-- | Apply the stored settings and the options.  @Left@: the start must
+-- stop (exit status 2), with the reason; never a silent wider setting.
 -- @Right@: a notice for the status line, if any.
 applyStartupPrivacy :: AppState -> StartupEnv -> IO (Either String (Maybe String))
 applyStartupPrivacy st env = do
     let cfg = asConfig st
-    (loaded, notice) <- loadSwitches cfg selectableReachModes
+    (loaded, notice) <- loadSwitches cfg
     logEvent cfg "settings.loaded" loaded
     -- A malformed relays entry stops the start, as in Settings
     -- (all or nothing): a relay silently dropped would leave the user
@@ -64,8 +66,8 @@ applyStartupPrivacy st env = do
         Just s -> pure (Left ("relays: malformed entry " ++ show s
             ++ " (host:port#key, 64 hex digits)"))
         Nothing -> do
-            reach <- applyStartupReach st (seReach env)
-            either (pure . Left) (const (applyStartupDiscovery st env notice)) reach
+            applied <- applyStartupOptions st env
+            either (pure . Left) (const (applyStartupDiscovery st env notice)) applied
 
 -- | The first malformed entry of a relays option, if any.
 malformedRelay :: Maybe String -> Maybe String
@@ -79,27 +81,38 @@ malformedRelay v =
         (a, ',' : rest) -> a : splitComma rest
         (a, _) -> [a]
 
--- | The reach option, for this run only: it never changes the store
--- (security review 2026-12-17, M4).
-applyStartupReach :: AppState -> Maybe String -> IO (Either String ())
-applyStartupReach _ Nothing = pure (Right ())
-applyStartupReach st (Just v) = case parseReachMode v of
-    Nothing -> pure (Left ("reach must be penumbra, dusk, twilight or daylight, not " ++ show v))
-    Just Glare -> pure (Left "reach glare is refused: Glare is selected only in Settings > Privacy, after its warning")
-    Just mode -> fmap (const ()) <$> setReachModeFor False st mode
+-- | The requests and relay-only options, for this run only: they never
+-- change the store (security review 2026-12-17, M4).  An unknown value
+-- stops the start, and so does relay-only without a relay (as the reach
+-- option penumbra did).
+applyStartupOptions :: AppState -> StartupEnv -> IO (Either String ())
+applyStartupOptions st env = case (seRequests env, seRelayOnly env) of
+    (Nothing, Nothing) -> pure (Right ())
+    _ -> do
+        policy <- case seRequests env of
+            Nothing -> pure (Right Nothing)
+            Just v -> pure (maybe (Left ("requests must be none or card, not " ++ show v))
+                (Right . Just) (parseRequestPolicyName v))
+        either (pure . Left) (\mp -> do
+            old <- readIORef (cfgRequestPolicy (asConfig st))
+            -- An option left out keeps what the store gave (a run with
+            -- --requests alone never turns a stored relay-only off).
+            oldRelayOnly <- readIORef (cfgRelayOnly (asConfig st))
+            fmap (fmap (const ())) (setPrivacyFor False st (fromMaybe old mp)
+                (fromMaybe oldRelayOnly (seRelayOnly env)))) policy
 
--- | DHT and LAN run only if switched on and the stop allows them (Penumbra
--- refuses both); then the strict MVP gate again, now that the stored stop
--- and the reach option are applied (security review L6): the gate in
+-- | DHT and LAN run only if switched on and relay-only is off (it refuses
+-- both); then the strict MVP gate again, now that the stored settings and
+-- the options are applied (security review L6): the gate in
 -- initCoreRuntime ran before them.
 applyStartupDiscovery :: AppState -> StartupEnv -> Maybe String -> IO (Either String (Maybe String))
 applyStartupDiscovery st env notice = do
     let cfg = asConfig st
-    stopNow <- readIORef (cfgReachMode cfg)
+    relayOnly <- readIORef (cfgRelayOnly cfg)
     when (seDHT env == Just "1") (writeIORef (cfgWantDHT cfg) True)
     wantDHT <- readIORef (cfgWantDHT cfg)
     wantLAN <- readIORef (cfgWantLAN cfg)
-    let allowed = stopNow /= Penumbra && buildSupportsDiscovery
+    let allowed = not relayOnly && buildSupportsDiscovery
     writeIORef (cfgDHTEnabled cfg) (wantDHT && allowed)
     writeIORef (cfgMDNSEnabled cfg) (wantLAN && allowed)
     gate <- validateMVPConfig cfg

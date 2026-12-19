@@ -10,8 +10,8 @@ documents it points to. It is a map, not evidence: evidence lives in
 `doc/recovery/MVP-IMPLEMENTATION-STATUS.md`, `doc/TODO.txt`,
 `doc/assurance-matrix.md` and the commit messages.
 
-Last updated: 2026-12-18 (this file's commit: node exchange,
-NODE-EXCHANGE.md section 3, with the routing-table finding fixed).
+Last updated: 2026-12-19 (this commit: S08 simple settings, committed
+locally, not pushed; full gates run on the batch before push).
 
 ## 0. Read first, in this order
 
@@ -57,6 +57,59 @@ NODE-EXCHANGE.md section 3, with the routing-table finding fixed).
 ## 2. State (existing baseline, with 2026-12-18 amendment)
 
 **Latest owner direction:** MVP-S01–S12 and MVP-BUILD-01 approved (2026-12-18). New work UVS-00–11, UVS-BUILD-01 and UAT-01–33 OPEN except as stated below. Static WF-01..10 documented in FINISH-PRODUCTION-MVP.md. Preserve all previous results as historical candidate evidence; current required gates must re-run on exact candidate.
+
+**S08 simple settings (lane A; implemented 2026-12-18, committed locally
+2026-12-19, not pushed):**
+
+- **MVP-S08 built (UVS-04/08, WF-10, UAT-02/16/24).** The named stops
+  (Glare, Daylight, Twilight, Dusk, Penumbra) are replaced by two settings
+  in the encrypted identity store (`App/Switches.hs`): `requests` = none
+  (default) or card, `relay_only` = off (default) or on. The internal
+  `ReachMode` is derived (`reachModeOf` in `App/Config.hs`): relay-only on
+  → Penumbra; else card → Twilight; else Dusk. Nothing reaches Glare or
+  Daylight: a contact's knock is required in every setting and a typed
+  address that is not a contact is refused in every setting.
+- **Migration.** A stored `reach` value is read once, while neither new key
+  is present: penumbra → relay-only on, requests none; twilight → requests
+  card; dusk → none; daylight, glare → none, with a notice that requests
+  from anyone are no longer offered; unknown → the default, with a notice.
+  The two keys are then written and `reach` is not read again; no
+  discovery switch is turned on. A stored relay-only without a relay stays
+  on and says so in the status line (M5); `--relay-only` or
+  `relay_only = on` without a relay stops the start.
+- **Options.** Config keys `requests = none|card`, `relay_only = on|off`;
+  switches `--requests none|card`, `--relay-only on|off` for this run only.
+  `reach = ...` and `--reach` are refused with the new names.
+- **UI.** Settings > Security > `c` opens the Privacy panel: `1` Requests,
+  `2` Relay-only (refused without a relay). The status bar shows
+  `REQUESTS: NONE` or `REQUESTS: CARD`, and `RELAY ONLY` when on. A
+  narrower setting keeps its side effects: pending requests close,
+  sessions that are not with contacts close, relay-only closes direct
+  sessions and reconnects those contacts by relay.
+- **Tests.** `test/Test/Network/ReachMode.hs`, `App/MVPScope.hs`,
+  `App/MVPGate.hs`, `App/Options.hs`, `App/Switches.hs`,
+  `Hardening/TCP.hs`, `TUI/Render.hs`, `TUI/Sim/Dialogs.hs` adapted to the
+  two settings. hardening-tcp 21/21 now asserts the stronger property that
+  a stranger's knock never opens (testTrustOnFirstUse,
+  testKeyChangeRefused: "Refused a connection without a contact's knock").
+- **Run on this tree (lane A per-package checks only):** `./uv exec -- bash
+  scripts/dev/devbuild.sh` 198 modules, 0 errors, 0 warnings;
+  `./uv exec -- bash scripts/dev/suites.sh ...` rc=0 for reach-mode,
+  hardening-tcp, privacy-switches, tui-sim-dialogs,
+  tui-sim-settings-edge, tui-render, tui-input, app-startup, mvp-gate,
+  mvp-scope, options, identity-startup, identity-pin, identity-store,
+  relay-runtime, live-relay, knock, contact-card (logs
+  `build/test-tmp/goose/s08-suites.log`, `s08-suites2.log`, `s08-suites3.log`);
+  `./uv check complexity` passed (417 files, max 8). NOT run by lane A
+  (the driver runs them per batch): `./uv build`, `./uv test`,
+  `./uv test secure-mvp-strict`, `./uv check`.
+- **Open for T01/T03 review before wire freeze:** store keys `requests`
+  (byte 0 = none, 1 = card) and `relay_only` (0 = off, 1 = on); the `reach`
+  key (codes 1–5) is read once for the migration and no longer written;
+  log event `settings.privacy` (requests, relay_only, closed) replaces
+  `settings.reach`; chat API `GetStatus` fields `requests` and `relayOnly`
+  replace `reachMode`. No protocol wire value changed.
+- **Owner items:** independent review of MVP-S08; the T01/T03 review record.
 
 **2026-12-18, first implementation step (this commit):**
 
@@ -268,20 +321,22 @@ In progress:
 
 ## 3. Next, in order
 
-**Immediately next (2026-12-18):** (a) S08 simple settings replacing the
-named stops, with their migration (UVS-04/08, WF-10, UAT-02/16/24); (b)
-WF-09 lock workflow (UAT-23); (c) UVS-BUILD-01 reproducibility check of
-`dist/` (two builds, equal digests) and `./uv release secure-mvp` consuming
-`dist/`; (d) UVS-05 LAN/DHT N1–N3 and card-scoped rendezvous (WF-06/08);
-(e) WF-05 relay quota (measured CGNAT case), WF-07 signed bootstrap
-invitations; (f) T01/T03 review record for the UVRA payload and store v8.
+**Immediately next (2026-12-18):** (a) WF-09 lock workflow (UAT-23); (b)
+UVS-BUILD-01 reproducibility check of `dist/` (two builds, equal digests) and
+`./uv release secure-mvp` consuming `dist/`; (c) UVS-05 LAN/DHT N1–N3 and
+card-scoped rendezvous (WF-06/08); (d) WF-05 relay quota (measured CGNAT
+case), WF-07 signed bootstrap invitations; (e) T01/T03 review record for the
+UVRA payload, store v8 and the S08 settings keys. S08 (simple settings
+replacing the named stops; UVS-04/08, WF-10, UAT-02/16/24) is committed
+locally in the main checkout (2026-12-19, not pushed): section 2, "S08
+simple settings"; its full gates run with the batch before push.
 
 **How it is worked (2026-12-18):** goose lanes per `doc/recovery/AGENT-PIPELINE.md`.
-Lane A (main checkout) takes the items above in order except (c). The step-1 work
-is `a752d418`; S08 (a) was in progress in the main checkout (uncommitted) when the
-pipeline was committed.
+Lane A (main checkout) takes the items above in order except (b). The step-1 work
+is `a752d418`; S08 is committed locally in the main checkout (2026-12-19,
+not pushed).
 Lane B (parallel worktree, branch lane-b): doc/recovery/HANDOFF-LANE-B.md. It owns
-(c) and items 0–1 below (F* SHA512 and the F* gate); item 2 (test network) waits
+(b) and items 0–1 below (F* SHA512 and the F* gate); item 2 (test network) waits
 until the lanes end.
 
 **New execution precedence:** 1) reconcile approved decision and source baseline; establish actual trusted VM and prior unresolved evidence. 2) Start UVS-01 crypto/runner and UVS-BUILD-01 independently; implement shared contact state, requests, authorization, discovery/routing and bootstrap in UVS-02..08 with reviewed T01/T03/T04 gates. 3) Add UAT-01..33, execute complete installed AT/UAT and proof tests on exact dist/ artifacts, finish UVS-09..11. 4) Obtain real independent review and exact owner approval; retain R3.1+ roadmap. Do not repeat planning. Previous next-action list below remains applicable where not superseded; resolve open proof/testnet/oracle/release issues rather than discarding them.

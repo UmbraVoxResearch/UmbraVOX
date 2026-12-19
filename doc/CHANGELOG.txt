@@ -1,3 +1,29 @@
+Simple privacy settings: requests and relay-only (2026-12-18; UNRELEASED)
+- Owner decision MVP-S08. The named privacy stops (Glare, Daylight,
+  Twilight, Dusk, Penumbra) are replaced by two settings kept in the
+  encrypted identity store: `requests` = none (default) or card (holders
+  of your contact card can send you a request), and `relay_only` = off
+  (default) or on (contacts through relays only; the former Penumbra).
+  Config keys `requests = none|card` and `relay_only = on|off`; switches
+  `--requests` and `--relay-only` apply for one run. `reach` and `--reach`
+  are refused with the new names. A stop an earlier version stored is
+  migrated once: penumbra → relay-only on, dusk → none, twilight → card,
+  daylight and glare → none with a one-time notice that requests from
+  anyone are no longer offered; an unknown one gives the default with a
+  notice. Settings > Security > c (Privacy panel): 1 requests, 2 relay-only
+  (needs a relay). Status bar: `REQUESTS: NONE` / `REQUESTS: CARD`, and
+  `RELAY ONLY` with relay-only on.
+- No setting accepts a stranger's connection or dials a typed address: a
+  contact's knock is required in every setting, and a different key at a
+  contact's address is refused (hardening-tcp testTrustOnFirstUse,
+  testKeyChangeRefused).
+- Stored format, open for T01/T03 review before wire freeze: store keys
+  `requests` (0 none, 1 card) and `relay_only` (0 off, 1 on); `reach` is
+  read once for the migration and no longer written. Log event
+  `settings.privacy` (requests, relay_only, closed) replaces
+  `settings.reach`; chat API GetStatus fields `requests` and `relayOnly`
+  replace `reachMode`. No protocol wire value changed.
+
 Relationship state and dist/ packages (2026-12-18; UNRELEASED)
 - Owner decisions MVP-S04/S05/S06 and MVP-BUILD-01. Contacts are pending
   or accepted; verification stays separate and needs an accepted contact.

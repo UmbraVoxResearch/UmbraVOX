@@ -20,7 +20,7 @@ import qualified Data.Map.Strict as Map
 import Data.Maybe (isJust)
 import qualified Data.Set as Set
 
-import UmbraVox.App.Config (AppConfig(..), ReachMode(..))
+import UmbraVox.App.Config (AppConfig(..))
 import UmbraVox.BuildProfile
     ( BuildPluginId(..), mvpStrictProfile, pluginEnabled )
 import UmbraVox.Network.Discovery (DiscoverySource(..))
@@ -37,7 +37,6 @@ mvpConfigViolations cfg
         db <- readIORef (cfgDBEnabled cfg)
         autoSave <- readIORef (cfgAutoSaveMessages cfg)
         persistence <- readIORef (cfgPersistencePreference cfg)
-        mode <- readIORef (cfgReachMode cfg)
         sources <- readIORef (cfgDiscoverySources cfg)
         rendezvous <- readIORef (cfgRendezvousTarget cfg)
         groups <- readIORef (cfgGroups cfg)
@@ -46,8 +45,6 @@ mvpConfigViolations cfg
             , flag autoSave "message auto-save is enabled (excluded feature)"
             , flag (persistence == Just True)
                 "persistent storage preference is enabled (excluded feature)"
-            , flag (mode == Glare)
-                "privacy stop Glare at start: it is selected only in Settings, after its warning"
             , flag (pluginEnabled PluginPersistentStorage)
                 "persistent message storage plugin is compiled in (excluded feature)"
             , flag (pluginEnabled PluginChatTransfer)

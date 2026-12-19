@@ -37,7 +37,7 @@ module UmbraVox.App.Options
 import Control.Exception (SomeException, try)
 import Data.Char (isDigit, isSpace, toLower)
 import Data.IORef (IORef, newIORef, readIORef, writeIORef)
-import Data.List (dropWhileEnd, isPrefixOf)
+import Data.List (dropWhileEnd, intercalate, isPrefixOf)
 import System.Directory (createDirectoryIfMissing, doesFileExist, getHomeDirectory)
 import System.FilePath ((</>), takeDirectory)
 import System.IO (IOMode(..), hPutStr, withFile)
@@ -67,7 +67,8 @@ data Options = Options
     , optRendezvousNs       :: Maybe String
     , optRelays             :: Maybe String
     , optRelayForContacts   :: Maybe Int
-    , optReach              :: Maybe String
+    , optRequests           :: Maybe String
+    , optRelayOnly          :: Maybe Bool
     , optIdentityStore      :: Maybe FilePath
     , optPassphraseFile     :: Maybe FilePath
     , optRelayKeyFile       :: Maybe FilePath
@@ -77,7 +78,7 @@ data Options = Options
 
 noOptions :: Options
 noOptions = Options Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing
-    Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing
+    Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing
 
 {-# NOINLINE optionsRef #-}
 optionsRef :: IORef Options
@@ -114,7 +115,9 @@ optionKeys =
     , str "rendezvous_namespace" "namespace at the rendezvous service" (\v o -> o { optRendezvousNs = v })
     , str "relays" "host:port#key,... relays to park at" (\v o -> o { optRelays = v })
     , int "relay_for_contacts" "port of our relay for contacts" (\v o -> o { optRelayForContacts = v }) 1 65535
-    , str "reach" "penumbra, dusk or twilight, for this run only" (\v o -> o { optReach = v })
+    , oneOf "requests" "none or card: who may send you a contact request, for this run only"
+        ["none", "card"] (\v o -> o { optRequests = v })
+    , flag "relay_only" "contacts through relays only (needs a relay), for this run only" (\v o -> o { optRelayOnly = v })
     , str "identity_store" "identity store file" (\v o -> o { optIdentityStore = v })
     , str "passphrase_file" "file (0600) holding the store passphrase" (\v o -> o { optPassphraseFile = v })
     , str "relay_key_file" "umbravox relay: the relay key file" (\v o -> o { optRelayKeyFile = v })
@@ -135,6 +138,12 @@ optionKeys =
         else if all isDigit v && length v <= 9 && x >= lo && x <= hi
             then Right (set (Just x))
             else Left (n ++ ": a number from " ++ show lo ++ " to " ++ show hi ++ ", not " ++ show v)
+    -- A key with a fixed set of names (lower case), or nothing when empty.
+    oneOf :: String -> String -> [String] -> (Maybe String -> Options -> Options) -> OptionKey
+    oneOf n h names set = OptionKey n False h $ \v ->
+        if null v then Right (set Nothing)
+        else if map toLower v `elem` names then Right (set (Just (map toLower v)))
+        else Left (n ++ ": " ++ intercalate " or " names ++ ", not " ++ show v)
 
 lookupKey :: String -> Maybe OptionKey
 lookupKey n = case filter ((== n) . okName) optionKeys of
@@ -161,6 +170,7 @@ parseConfigText text = go [] id (zip [1 :: Int ..] (lines text))
     at n e = "line " ++ show n ++ ": " ++ e
     unknown k
         | k == "config_hash_pin" = "config_hash_pin is removed (it protected nothing): delete the line"
+        | k == "reach" = "reach is removed (the named privacy stops): use requests = none|card and relay_only = on|off"
         | otherwise = "unknown key " ++ show k
 
 -- | The switches at the front of the arguments; the first argument that

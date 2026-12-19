@@ -25,10 +25,10 @@ import UmbraVox.TUI.Dialog
     , helpOverlayLines, newConnOverlayLines, promptOverlayLines, wrapOverlayLines, overlayButtonAtLine
     , privacyOverlayLines
     )
-import UmbraVox.App.Switches (panelReachModes)
 import UmbraVox.App.Defaults (maxPendingRequests)
 import UmbraVox.TUI.Requests (closeAllRequests, registerRequest)
-import UmbraVox.TUI.RuntimeReach (selectableReachModes)
+import UmbraVox.Network.DHT.Transport (DHTNodeIdentity(..), genNodeIdentity)
+import UmbraVox.Network.LiveRelay.Protocol (RelayEntry(..))
 import UmbraVox.TUI.Types
 import UmbraVox.TUI.Input (handleDialog, handleSettingsDlg, handleNewConnDlg, handleNormal, handleMouseDrag)
 
@@ -77,7 +77,7 @@ runTests = do
         , testSettingsPortPrompt
         , testSettingsMDNSToggle
         , testSettingsAutoSaveToggle
-        , testSettingsConnectionModeCycles
+        , testSettingsPrivacyPanel
         , testRequestLimit
         , testSettingsConnectionModeDisconnectsRemoteSessions
         , testSettingsRetentionAppliesAndPrunes
@@ -572,58 +572,49 @@ testSettingsAutoSaveToggle = do
     after <- readIORef (cfgAutoSaveMessages (asConfig st))
     assertEq "settings '8' toggles auto-save" True (before /= after)
 
--- | The loosest stop this build offers.
-loosestStop :: ReachMode
-loosestStop = case reverse selectableReachModes of
-    (m : _) -> m
-    [] -> Dusk
-
 -- | Settings > Security > c opens the Privacy panel (owner decision
--- 2026-12-18: a stop is selected directly, no cycling through wider stops;
--- all five offered now that contact requests exist).  Penumbra
--- needs a relay: without one it is refused and nothing changes.  Glare
--- (the loosest, owner decision 2026-12-18) asks y/N with its warning
--- first: n keeps the stop, y selects it.
-testSettingsConnectionModeCycles :: IO Bool
-testSettingsConnectionModeCycles = do
+-- MVP-S08, 2026-12-18: the two settings by their number; no stop is
+-- named).  Relay-only needs a relay: without one it is refused and nothing
+-- changes.
+testSettingsPrivacyPanel :: IO Bool
+testSettingsPrivacyPanel = do
     st <- mkTestState; writeIORef (asDialogMode st) (Just DlgSettings)
-    writeIORef (cfgReachMode (asConfig st)) Dusk
     handleSettingsDlg st (KeyChar 'c')
     dlg <- readIORef (asDialogMode st)
-    handleDialog st (KeyChar '1')
-    mode1 <- readIORef (cfgReachMode (asConfig st))
-    status1 <- readIORef (asStatusMsg st)
-    let glareKey = KeyChar (last (show (length panelReachModes)))
-    handleDialog st glareKey
-    asked <- readIORef (asDialogMode st)
-    mode2 <- readIORef (cfgReachMode (asConfig st))
-    handleDialog st (KeyChar 'n') >> handleDialog st KeyEnter
-    modeNo <- readIORef (cfgReachMode (asConfig st))
-    statusNo <- readIORef (asStatusMsg st)
-    writeIORef (asDialogMode st) (Just DlgPrivacy)
-    handleDialog st glareKey
-    handleDialog st (KeyChar 'y') >> handleDialog st KeyEnter
-    modeYes <- readIORef (cfgReachMode (asConfig st))
-    writeIORef (asDialogMode st) (Just DlgPrivacy)
     handleDialog st (KeyChar '2')
-    mode3 <- readIORef (cfgReachMode (asConfig st))
+    status1 <- readIORef (asStatusMsg st)
+    relayOnly1 <- readIORef (cfgRelayOnly (asConfig st))
+    mode1 <- currentReachMode (asConfig st)
+    handleDialog st (KeyChar '1')
+    policy1 <- readIORef (cfgRequestPolicy (asConfig st))
+    status2 <- readIORef (asStatusMsg st)
     lns <- privacyOverlayLines st
+    handleDialog st (KeyChar '1')
+    policy2 <- readIORef (cfgRequestPolicy (asConfig st))
+    status3 <- readIORef (asStatusMsg st)
+    k1 <- niPublic <$> genNodeIdentity
+    writeIORef (cfgRelayEntries (asConfig st)) [RelayEntry "127.0.0.1" 19469 k1]
+    handleDialog st (KeyChar '2')
+    relayOnly2 <- readIORef (cfgRelayOnly (asConfig st))
+    mode2 <- currentReachMode (asConfig st)
+    status4 <- readIORef (asStatusMsg st)
+    lns2 <- privacyOverlayLines st
     ok1 <- assertEq "settings 'c' opens the Privacy panel" (Just DlgPrivacy) dlg
-    ok2 <- assertEq "Penumbra without a relay is refused, nothing changes" (Dusk, True)
-        (mode1, "Penumbra needs a relay first" `isIn` status1)
-    ok3 <- assertEq "Glare asks y/N with a warning first; n keeps Dusk, y selects Glare"
-        (Glare, True, Dusk, Dusk, True, Glare)
-        ( loosestPanelStop, maybe False isGlareQuestion asked, mode2, modeNo
-        , "Glare not selected" `isIn` statusNo, modeYes )
-    ok4 <- assertEq "a stop is selected by its number" Dusk mode3
-    ok5 <- assertEq "the panel offers Twilight and Daylight, lists the stops, requests and the card"
+    ok2 <- assertEq "relay-only without a relay is refused, nothing changes" (Dusk, False, True)
+        (mode1, relayOnly1, "Relay-only needs a relay first" `isIn` status1)
+    ok3 <- assertEq "1 toggles requests: none -> card -> none"
+        (RequestsCard, RequestsNone, True, True)
+        (policy1, policy2, "REQUESTS: CARD" `isIn` status2, "REQUESTS: NONE" `isIn` status3)
+    ok4 <- assertEq "the panel shows the settings by number, requests and the card, and names no stop"
         (True, True, True, True, True)
-        ( Twilight `elem` panelReachModes, Daylight `elem` panelReachModes, any ("[2] Dusk" `isIn`) lns
-        , any ("[r] Requests: 0 pending" `isIn`) lns, any ("[k] Contact card" `isIn`) lns )
+        ( any (\l -> "[1] Requests:" `isIn` l && "CARD" `isIn` l) lns
+        , any ("[2] Relay-only: OFF" `isIn`) lns
+        , any ("[r] Requests: 0 pending" `isIn`) lns
+        , any ("[k] Contact card" `isIn`) lns
+        , not (any (\w -> any (w `isIn`) lns) ["Penumbra", "Dusk", "Twilight", "Daylight", "Glare"]) )
+    ok5 <- assertEq "2 turns relay-only on once a relay is configured" (Penumbra, True, True, True)
+        (mode2, relayOnly2, "RELAY-ONLY: ON" `isIn` status4, any ("[2] Relay-only: ON" `isIn`) lns2)
     pure (ok1 && ok2 && ok3 && ok4 && ok5)
-  where
-    isGlareQuestion (DlgPrompt q _) = "WARNING Glare" `isIn` q && "(y/N)" `isIn` q
-    isGlareQuestion _ = False
 
 -- | At most 'maxPendingRequests' requests wait (CONTACT-CARD.md section 4,
 -- threat A55): the next is refused and its transport closed; the panel's
@@ -654,10 +645,6 @@ testRequestLimit = do
                         (\si -> PendingRequest (BS.replicate 32 1) (BS.replicate 32 2) "peer" 0 False si))
                 pure (either (\(e :: SomeException) -> Left (show e)) Right r)
 
--- | The loosest stop the panel offers.
-loosestPanelStop :: ReachMode
-loosestPanelStop = last panelReachModes
-
 testSettingsConnectionModeDisconnectsRemoteSessions :: IO Bool
 testSettingsConnectionModeDisconnectsRemoteSessions = do
     st <- mkTestState; writeIORef (asDialogMode st) (Just DlgSettings)
@@ -687,9 +674,10 @@ testSettingsConnectionModeDisconnectsRemoteSessions = do
             }
     writeIORef (cfgSessions (asConfig st)) (Map.singleton sid si)
     writeIORef (cfgNextId (asConfig st)) 2
-    -- The loosest stop of this build; the panel selects Dusk, which is
-    -- stricter.
-    writeIORef (cfgReachMode (asConfig st)) loosestStop
+    -- Requests are on (card), so the session's peer may not be a contact
+    -- (the test state has no store); the panel's entry 1 turns requests
+    -- off, which closes every session that is not with a contact.
+    writeIORef (cfgRequestPolicy (asConfig st)) RequestsCard
     sessionsBefore <- readIORef (cfgSessions (asConfig st))
     let hadTransport = case Map.lookup sid sessionsBefore of
             Just found -> case siTransport found of
@@ -697,7 +685,7 @@ testSettingsConnectionModeDisconnectsRemoteSessions = do
                 Nothing -> False
             Nothing -> False
     handleSettingsDlg st (KeyChar 'c')
-    handleDialog st (KeyChar '2')
+    handleDialog st (KeyChar '1')
     sessionsAfter <- readIORef (cfgSessions (asConfig st))
     let disconnected = case Map.lookup sid sessionsAfter of
             Just found -> case siTransport found of
@@ -707,9 +695,9 @@ testSettingsConnectionModeDisconnectsRemoteSessions = do
     status <- readIORef (asStatusMsg st)
     anyClose (AnyTransport txB)
     ok1 <- assertEq "the panel starts from a remote session" True hadTransport
-    ok2 <- assertEq "a stricter stop closes a session that is not with a contact" True disconnected
-    ok3 <- assertEq "the panel's status names the stop and the closed count" True
-        ("DUSK" `isIn` status && "1 session(s) closed" `isIn` status)
+    ok2 <- assertEq "turning requests off closes a session that is not with a contact" True disconnected
+    ok3 <- assertEq "the panel's status names the setting and the closed count" True
+        ("REQUESTS: NONE" `isIn` status && "1 session(s) closed" `isIn` status)
     pure (ok1 && ok2 && ok3)
 
 testSettingsRetentionAppliesAndPrunes :: IO Bool

@@ -5,9 +5,9 @@
 -- A knock proves, in the initiator's first message, that the sender is a
 -- contact of the responder, under a key only the two of them can compute:
 -- the pair key from their X25519 identity keys, with the invitation
--- capability as the HKDF salt where the pair has one (A-4).  Unless the
--- stop is Daylight, a responder that finds no knock closes the connection
--- without sending a byte.
+-- capability as the HKDF salt where the pair has one (A-4).  A responder
+-- that finds no knock closes the connection without sending a byte (every
+-- setting of the app requires one since MVP-S08).
 module UmbraVox.Protocol.Knock
     ( -- * First message
       KnockMsg(..)

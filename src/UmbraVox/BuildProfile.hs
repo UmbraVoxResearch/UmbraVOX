@@ -229,7 +229,7 @@ pluginDescriptor pid =
                     (not buildChasteOnly && not mvpStrictProfile)
         PluginConnectionModeSelection ->
             plugin pid Nothing "Connection Mode Selection"
-                "Allow moving the reach slider (Penumbra / Dusk / Twilight / Daylight / Glare) at runtime."
+                "Allow changing the privacy settings (requests, relay-only) at runtime."
                 ""
                 PluginSecurity PluginOptional PluginSourceBuiltIn Nothing (not buildChasteOnly)
         PluginGroupChat ->

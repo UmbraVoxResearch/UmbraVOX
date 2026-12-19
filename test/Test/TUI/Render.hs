@@ -259,8 +259,8 @@ testStatusBarConnTagNormal = do
             True ("PERSISTENT" `contains` tag)
     b <- assertEq "status bar normal mode with plugins omits EPHEMERAL"
             False ("EPHEMERAL" `contains` tag)
-    c <- assertEq "status bar shows DUSK \x00B7 DHT OFF \x00B7 LAN OFF \x00B7 IN OFF" True
-            ("DUSK \x00B7 DHT OFF \x00B7 LAN OFF \x00B7 IN OFF" `contains` tag)
+    c <- assertEq "status bar shows REQUESTS: NONE \x00B7 DHT OFF \x00B7 LAN OFF \x00B7 IN OFF" True
+            ("REQUESTS: NONE \x00B7 DHT OFF \x00B7 LAN OFF \x00B7 IN OFF" `contains` tag)
     pure (a && b && c)
 
 -- | Without a persistence plugin the storage tag is EPHEMERAL whatever the
@@ -270,11 +270,13 @@ testStatusBarConnTagChaste = do
     let tag = statusBarConnTag False False True (privacyTag Penumbra True False False False) 2 3
     a <- assertEq "status bar without a persistence plugin shows ephemeral" True ("EPHEMERAL" `contains` tag)
     b <- assertEq "status bar separates version with diamond" True ("\x25C6 UmbraVOX" `contains` tag)
-    c <- assertEq "status bar shows the stop and the switches" True
-            ("PENUMBRA \x00B7 DHT ON \x00B7 LAN OFF \x00B7 IN OFF" `contains` tag)
+    c <- assertEq "status bar shows the privacy setting and the switches (no stop name)" True
+            ("RELAY ONLY \x00B7 DHT ON \x00B7 LAN OFF \x00B7 IN OFF" `contains` tag)
     d <- assertEq "status bar shows OFFLINE first after Go offline" True
-            ("OFFLINE \x00B7 DUSK \x00B7 " `contains` privacyTag Dusk False False False True)
-    pure (a && b && c && d)
+            ("OFFLINE \x00B7 REQUESTS: NONE \x00B7 " `contains` privacyTag Dusk False False False True)
+    e <- assertEq "status bar shows REQUESTS: CARD with card requests" True
+            ("REQUESTS: CARD \x00B7 DHT OFF \x00B7 LAN OFF \x00B7 IN OFF" `contains` privacyTag Twilight False False False False)
+    pure (a && b && c && d && e)
 
 testStatusBarConnTagExplicitEphemeral :: IO Bool
 testStatusBarConnTagExplicitEphemeral =

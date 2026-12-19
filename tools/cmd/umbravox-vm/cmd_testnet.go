@@ -911,9 +911,10 @@ func tnNAT(r *tnRun) {
 	if !r.relayChat("b1", "c1", fps["c1"], "fast") {
 		return
 	}
-	// Penumbra: b1 restarts with reach = penumbra; it may reach c1 only
-	// through a relay it keeps for c1 (from c1's invitation or relay notice).
-	if !r.restartApp("b1", "conf_set reach penumbra") {
+	// Relay-only (MVP-S08): b1 restarts with relay_only = on; it may reach
+	// c1 only through a relay it keeps for c1 (from c1's invitation or relay
+	// notice).
+	if !r.restartApp("b1", "conf_set relay_only on") {
 		return
 	}
 	r.relayChat("b1", "c1", fps["c1"], "penumbra")

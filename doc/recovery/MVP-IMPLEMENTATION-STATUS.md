@@ -9,6 +9,42 @@ No entry is assurance by itself; the release gate is
 
 ## Implemented in this candidate
 
+### MVP-S08 — simple settings: requests and relay-only (2026-12-18)
+- Owner decision MVP-S08 (FINISH-PRODUCTION-MVP.md section 8; UVS-04/08,
+  WF-10, UAT-02/16/24). `App/Switches.hs` stores `requests` (none, the
+  default, or card) and `relay_only` (off, the default, or on) as one byte
+  each and migrates a stored `reach` value once (penumbra → relay-only on;
+  twilight → card; dusk, daylight, glare → none; unknown → the default;
+  daylight, glare and an unknown value give a notice; no switch is turned
+  on). `App/Config.hs` derives the internal reach mode (`reachModeOf`).
+  `App/Options.hs` and `Main.hs` refuse `reach` and `--reach`;
+  `--requests` and `--relay-only` apply for one run (`TUI/StartupPrivacy.hs`).
+  `TUI/Dialog.hs`, `TUI/Input.hs`, `TUI/RuntimeCommand.hs`,
+  `TUI/RuntimeReach.hs`: the Privacy panel's entries 1 and 2, the status
+  bar line, and the side effects of a narrower setting (requests closed,
+  sessions not with contacts closed, relay-only closes direct sessions).
+- `Network/Listener.hs`, `App/KnockKeys.hs`: a contact's knock is required
+  in every setting; with `requests` = card our card's knock makes the
+  connection a request; a typed address that is not a contact is refused
+  in every setting, so Glare and Daylight (TOFU) are unreachable.
+- Tests: `test/Test/Network/ReachMode.hs`, `App/MVPScope.hs`,
+  `App/MVPGate.hs`, `App/Options.hs`, `App/Switches.hs` (migration,
+  unreadable values, run-only options), `Hardening/TCP.hs`
+  (testCardRequestAccepted, testCardRequestInTwilight,
+  testTrustOnFirstUse, testKeyChangeRefused: refused without a contact's
+  knock), `TUI/Render.hs`, `TUI/Sim/Dialogs.hs` (testSettingsPrivacyPanel,
+  testSettingsConnectionModeDisconnectsRemoteSessions).
+- Per-package checks run by lane A on the uncommitted tree: devbuild 198
+  modules, 0 errors, 0 warnings; suites rc=0 for reach-mode,
+  hardening-tcp, privacy-switches, tui-sim-dialogs,
+  tui-sim-settings-edge, tui-render, tui-input, app-startup, mvp-gate,
+  mvp-scope, options, identity-startup, relay-runtime, live-relay, knock,
+  contact-card, identity-pin, identity-store; `./uv check complexity`
+  passed (417 files, max 8). Full gates (`./uv build`,
+  `./uv test`, `./uv test secure-mvp-strict`, `./uv check`) are the
+  driver's for the batch. Open: T01/T03 review of the two store keys and
+  the `settings.privacy` log event; independent review.
+
 ### UVS-02/04 (partial) and UVS-BUILD-01 (started) — relationship state, dist/ (2026-12-18)
 - `src/UmbraVox/Identity/Relationship.hs`, `Identity/Store.hs`: store payload
   v8 (flags: verified, accepted; per-contact card token); v1–7 migrate
@@ -21,7 +57,7 @@ No entry is assurance by itself; the release gate is
   `TUI/Actions/Session.hs` applies it only from a pinned session peer, never
   on a request session.
 - Findings WF-01..04 fixed with regression tests in `hardening-tcp`
-  (testCardRequestInTwilight, testDaylightRequestAccepted,
+  (testCardRequestInTwilight, testCardRequestAccepted,
   testTrustOnFirstUse, testPendingRowNotAContact, testPendingRowPublishesNothing,
   testAcceptNoticeOnRequestIgnored), `identity-store` (v8, migration) and
   `identity-pin` (testAcceptNotice).

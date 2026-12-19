@@ -70,14 +70,14 @@ knockPolicyFor cfg ik required = pure KnockPolicy
     , kpStartMinute = ksStartMinute (cfgKnock cfg)
     }
 
--- | The responder's policy for a stop (owner decision 2026-12-18,
--- CONTACT-CARD.md section 2): Penumbra and Dusk require a contact's knock;
--- Twilight a contact's or our current card's; Daylight and Glare require
--- none (a contact's knock still names it; a card's is also recognised).
+-- | The responder's policy for a reach mode (owner decision 2026-12-18,
+-- CONTACT-CARD.md section 2; MVP-S08): a knock is required in every
+-- setting, so a stranger without one is closed before a byte is sent;
+-- with requests set to card our current card is one more entry (Twilight).
 knockPolicyForStop :: AppConfig -> IdentityKey -> ReachMode -> IO KnockPolicy
 knockPolicyForStop cfg ik stop = do
-    base <- knockPolicyFor cfg ik (stop `notElem` [Daylight, Glare])
-    pure $ if stop `elem` [Twilight, Daylight, Glare]
+    base <- knockPolicyFor cfg ik True
+    pure $ if stop == Twilight
         then base { kpEntries = (++) <$> kpEntries base <*> cardEntries }
         else base
   where
@@ -98,8 +98,8 @@ knockTargetOf c = KnockTarget
 
 -- | A typed address (and port, when given) that is an endpoint of exactly
 -- one stored contact: that contact's knock target, so the dial knocks and
--- is pinned to it.  Otherwise 'Nothing': the dial sends a random knock and
--- reaches only a peer in Daylight (HANDSHAKE-V3.md section 8).
+-- is pinned to it.  Otherwise 'Nothing': the dial sends a random knock,
+-- which no setting of the app answers (HANDSHAKE-V3.md section 8).
 knockTargetAt :: AppConfig -> String -> Maybe Int -> IO (Maybe KnockTarget)
 knockTargetAt cfg host mPort = do
     mStore <- readIORef (cfgIdentityStore cfg)

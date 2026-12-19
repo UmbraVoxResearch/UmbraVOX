@@ -38,12 +38,12 @@ emitStatus st msg = applyRuntimeEvents st [EventSetStatus msg]
 
 toggleMDNSSetting :: AppState -> IO ()
 toggleMDNSSetting st = do
-    reach <- readIORef (cfgReachMode (asConfig st))
+    relayOnly <- readIORef (cfgRelayOnly (asConfig st))
     on <- readIORef (cfgMDNSEnabled (asConfig st))
     if not (pluginEnabled PluginDiscovery)
         then emitStatus st (pluginUnavailableStatus PluginDiscovery)
-        else if reach == Penumbra && not on
-        then emitStatus st "Penumbra: mDNS stays off (relays only)"
+        else if relayOnly && not on
+        then emitStatus st "Relay-only: mDNS stays off (relays only)"
         else do
             -- The LAN switch (owner decision 2026-12-17): one record, kept
             -- in the identity store; 'cfgMDNSEnabled' is whether it runs.
@@ -60,8 +60,8 @@ toggleMDNSSetting st = do
 
 restartMDNS :: AppState -> IO ()
 restartMDNS st = do
-    reach <- readIORef (cfgReachMode (asConfig st))
-    if not (pluginEnabled PluginDiscovery) || reach == Penumbra
+    relayOnly <- readIORef (cfgRelayOnly (asConfig st))
+    if not (pluginEnabled PluginDiscovery) || relayOnly
         then pure ()
         else do
             stopMDNSManager st

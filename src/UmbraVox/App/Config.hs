@@ -3,6 +3,9 @@
 module UmbraVox.App.Config
     ( SessionId
     , ReachMode(..)
+    , RequestPolicy(..)
+    , reachModeOf
+    , currentReachMode
     , PathMode(..)
     , AppConfig(..)
     , PendingRequest(..)
@@ -11,7 +14,7 @@ module UmbraVox.App.Config
 import Control.Concurrent (ThreadId)
 import Control.Concurrent.MVar (MVar)
 import Data.ByteString (ByteString)
-import Data.IORef (IORef)
+import Data.IORef (IORef, readIORef)
 import Data.Map.Strict (Map)
 import qualified Data.Set as Set
 import UmbraVox.BuildProfile
@@ -37,47 +40,62 @@ import UmbraVox.Storage.Class (StorageHandle)
 
 type SessionId = Int
 
--- | The reach slider (owner decisions 2026-12-17, OWNER-DECISIONS.md "Reach
--- modes: one slider" and "Slider names, defaults and switches").  One
--- setting decides who may connect in and how contacts are reached; it
--- replaced the four connection modes (Swing, Promiscuous, Selective,
--- Chaste) and the Fast/Private setting.  Strictest first: Penumbra, Dusk,
--- Twilight, Daylight, Glare; Umbra is reserved.  Every build offers every
--- stop (owner decision 2026-12-18, "Contact cards, Daylight and Glare").
+-- | Who may send a contact request (owner decision MVP-S08, 2026-12-18:
+-- named privacy stops are replaced by simple settings).  The user's
+-- setting, kept in the encrypted identity store ('cfgRequestPolicy').
 --
--- * Glare: anyone; an unknown peer's session is accepted at once, marked
---   unverified.  Selected only in Settings, after a y/N warning; never
---   from the configuration or a switch, and a stored Glare starts as
---   Daylight.
--- * Daylight: contacts, plus requests from anyone (no knock needed); the
---   user's identity is shown to anyone who connects.
--- * Twilight (was Selective): contacts, plus requests from holders of the
---   user's contact card (doc/recovery/CONTACT-CARD.md); direct, relays as a
---   backup; the DHT and LAN if switched on.
--- * Dusk (the default, was Chaste): contacts only; otherwise as Twilight.
--- * Penumbra (was Private): contacts only, through relays only; nothing is published to or
---   looked up in the DHT, no mDNS or peer exchange, no direct connection in
---   or out.  It needs a configured relay.
+-- * 'RequestsNone' (the default): only contacts connect; a stranger is
+--   refused, whatever knock they send.
+-- * 'RequestsCard': contacts, plus a holder of the user's current contact
+--   card (doc/recovery/CONTACT-CARD.md) can send a request the user
+--   accepts, blocks or ignores; never an automatic acceptance.
 --
--- Changing the stop turns the DHT and LAN switches off ('cfgWantDHT',
--- 'cfgWantLAN'; owner decision 2026-12-17); Penumbra refuses both while it
--- is on; moving the slider never turns either on.
-data ReachMode = Glare | Daylight | Twilight | Dusk | Penumbra
+-- Requests from anyone, and requests from nearby users, are not offered:
+-- there is no setting, configuration line or switch for them.
+data RequestPolicy = RequestsNone | RequestsCard
     deriving stock (Eq, Show, Enum, Bounded)
 
--- | Which paths reach a contact outside Penumbra (owner decision
+-- | The internal reach mode, derived from the two privacy settings
+-- ('reachModeOf'); it is not a user setting and no stop is named in the
+-- interface.  Strictest first.
+--
+-- * Penumbra: relay-only on.  Contacts only, through relays only; nothing
+--   is published to or looked up in the DHT, no mDNS or peer exchange, no
+--   direct connection in or out.  It needs a configured relay.
+-- * Dusk: requests none (the default).  Only contacts connect; direct
+--   first, relays as backup; the DHT and LAN if switched on.
+-- * Twilight: requests card.  As Dusk, plus requests from holders of the
+--   user's contact card.
+--
+-- A change of either setting turns the DHT and LAN switches off
+-- ('cfgWantDHT', 'cfgWantLAN'; owner decision 2026-12-17); relay-only
+-- refuses both while it is on; no change ever turns either on.
+data ReachMode = Penumbra | Dusk | Twilight
+    deriving stock (Eq, Show, Enum, Bounded)
+
+-- | The reach mode the two settings mean.
+reachModeOf :: RequestPolicy -> Bool -> ReachMode
+reachModeOf _ True = Penumbra
+reachModeOf RequestsCard False = Twilight
+reachModeOf RequestsNone False = Dusk
+
+-- | The reach mode now in force.
+currentReachMode :: AppConfig -> IO ReachMode
+currentReachMode cfg = reachModeOf <$> readIORef (cfgRequestPolicy cfg) <*> readIORef (cfgRelayOnly cfg)
+
+-- | Which paths reach a contact outside relay-only (owner decision
 -- 2026-12-18, "Slider review findings" 4): direct first with relays as
 -- backup (the default), or direct only (no relay joined, none parked at).
--- Relay-only is Penumbra; one setting for every stop; a stop change never
+-- One setting whatever the privacy settings are; a change of them never
 -- widens it.
 data PathMode = DirectFirst | DirectOnly
     deriving stock (Eq, Show, Enum, Bounded)
 
 -- | A contact request (owner decision 2026-12-18, CONTACT-CARD.md section
 -- 4): an unknown identity that completed the handshake in Twilight (with
--- our card) or Daylight.  Its session lives here, out of the session list,
--- until the user accepts (it moves to 'cfgSessions'), blocks or ignores it;
--- its messages are held in the session's history, not shown.
+-- our card).  Its session lives here, out of the session list, until the
+-- user accepts (it moves to 'cfgSessions'), blocks or ignores it; its
+-- messages are held in the session's history, not shown.
 data PendingRequest = PendingRequest
     { prX25519  :: !ByteString
     , prEd25519 :: !ByteString
@@ -165,10 +183,17 @@ data AppConfig = AppConfig
     , cfgRelayParked         :: IORef (Map (ByteString, ByteString) ThreadId)
     , cfgRelayThread         :: IORef (Maybe (ThreadId, MVar ()))
       -- ^ the relay runtime's reconcile loop and its nudge (reconcile now)
-    , cfgReachMode           :: IORef ReachMode
+    , cfgRequestPolicy       :: IORef RequestPolicy
+      -- ^ The user's request setting (requests: none or card; kept in the
+      -- identity store; none by default).  With 'cfgRelayOnly' it derives
+      -- the reach mode ('currentReachMode').
+    , cfgRelayOnly           :: IORef Bool
+      -- ^ The user's relay-only setting (kept in the identity store; off
+      -- by default).  On means the Penumbra reach mode: no direct
+      -- connection in or out, no LAN, no DHT; it needs a configured relay.
     , cfgContactRelays       :: IORef (Map ByteString [RelayEntry])
       -- ^ Relays each contact waits at, by full fingerprint bytes, from
-      -- their presence (Fast); the path Penumbra uses to reach them.
+      -- their presence (Fast); the path relay-only uses to reach them.
     , cfgSessionPeers        :: IORef (Map SessionId ByteString)
       -- ^ The contact (full fingerprint bytes) of each live session with a
       -- pinned contact, so a switch to Penumbra can reconnect it by relay.
@@ -180,7 +205,7 @@ data AppConfig = AppConfig
       -- (no sending chain yet), sent when it arrives.
     , cfgWantDHT             :: IORef Bool
       -- ^ The user's DHT switch (off by default; kept in the identity
-      -- store; a stop change turns it off).  'cfgDHTEnabled' is whether it
+      -- store; a change of the privacy settings turns it off).  'cfgDHTEnabled' is whether it
       -- runs now.
     , cfgWantLAN             :: IORef Bool
       -- ^ The user's LAN (mDNS) switch, as 'cfgWantDHT'; 'cfgMDNSEnabled'

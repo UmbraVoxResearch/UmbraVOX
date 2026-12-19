@@ -73,8 +73,8 @@ addSessionFor :: AppConfig -> AnyTransport -> ChatSession -> String -> Maybe BS.
               -> IO SessionId
 addSessionFor cfg t session peerName mFp = do
     -- Finding (security review 2026-12-17, H1): a handshake or dial that
-    --   started before a switch to Penumbra could finish after it and add
-    --   a direct session, which Penumbra forbids.
+    --   started before relay-only was turned on could finish after it and
+    --   add a direct session, which relay-only forbids.
     -- Fix: the stop is checked where every session registers; in Penumbra
     --   only a relay circuit registers, anything else is closed and
     --   refused (the caller reports the failure).  The switch writes the
@@ -162,22 +162,22 @@ holdRequestMessage cfg sid r line = do
         then logEvent cfg "request.held_dropped" [("session_id", show sid)]
         else modifyIORef' (siHistory (prSession r)) (line :)
 
--- | Whether a direct dial may start now: not in Penumbra and not offline.
--- Checked before every direct dial, so work started before a switch to
--- Penumbra (or Go offline) does not dial afterwards (security review
--- 2026-12-17, H1).
+-- | Whether a direct dial may start now: not with relay-only on and not
+-- offline.  Checked before every direct dial, so work started before
+-- relay-only was turned on (or Go offline) does not dial afterwards
+-- (security review 2026-12-17, H1).
 directDialAllowed :: AppConfig -> IO Bool
 directDialAllowed cfg = do
-    stop <- readIORef (cfgReachMode cfg)
+    relayOnly <- readIORef (cfgRelayOnly cfg)
     offline <- readIORef (cfgOffline cfg)
-    pure (stop /= Penumbra && not offline)
+    pure (not relayOnly && not offline)
 
 -- | A direct dial thrown out of flight by 'abortDirectDials'.
 data DirectDialAborted = DirectDialAborted
 
 instance Show DirectDialAborted where
     show DirectDialAborted =
-        "the privacy stop became Penumbra or offline: the direct connection was aborted"
+        "relay-only was turned on or the user went offline: the direct connection was aborted"
 
 instance Exception DirectDialAborted
 
@@ -199,7 +199,7 @@ withDirectDial cfg check peerName connect k = do
             `onException` (anyClose t `catch` \(_ :: SomeException) -> pure ())
 
 -- | Abort every direct dial in flight (not the calling thread); the caller
--- has already set the stop to Penumbra or gone offline.  Returns how many.
+-- has already turned relay-only on or gone offline.  Returns how many.
 abortDirectDials :: AppConfig -> IO Int
 abortDirectDials cfg = do
     self <- myThreadId
@@ -208,12 +208,12 @@ abortDirectDials cfg = do
     unless (null tids) (logEvent cfg "connect.direct.aborted" [("count", show (length tids))])
     pure (length tids)
 
--- | Close and refuse a direct transport while the stop is Penumbra (a relay
+-- | Close and refuse a direct transport while relay-only is on (a relay
 -- circuit passes).  Called after a dial connects, before the handshake,
 -- and where every session registers (H1).
 refuseDirectInPenumbra :: AppConfig -> AnyTransport -> String -> IO ()
 refuseDirectInPenumbra cfg t peerName = do
-    stop <- readIORef (cfgReachMode cfg)
+    relayOnly <- readIORef (cfgRelayOnly cfg)
     offline <- readIORef (cfgOffline cfg)
     let refuse why = do
             anyClose t `catch` \(_ :: SomeException) -> pure ()
@@ -221,8 +221,8 @@ refuseDirectInPenumbra cfg t peerName = do
             throwIO (userError why)
     -- Offline refuses every session, relayed ones too.
     when offline (refuse "Offline: a connection is refused (go online first)")
-    when (stop == Penumbra && not ("relay:" `isPrefixOf` anyInfo t)) $
-        refuse "Penumbra: a direct connection is refused (the privacy stop changed while it connected)"
+    when (relayOnly && not ("relay:" `isPrefixOf` anyInfo t)) $
+        refuse "Relay-only: a direct connection is refused (the setting changed while it connected)"
 
 sendResultLabel :: SendResult -> String
 sendResultLabel r = case r of
