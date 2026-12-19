@@ -1,0 +1,405 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- | Dandelion++ for the publication of presence records: the stem graph,
+-- the fail-safes and the relay limit (owner decision 2026-12-17;
+-- doc/recovery/NODE-EXCHANGE.md section 4).
+--
+-- The node that stores a presence record would otherwise see the address
+-- of the publisher.  With a stem the publisher sends its record as a
+-- 'StemStore' to one of two stem successors of the epoch; a node that
+-- receives one forwards it to the successor mapped from the sender, or
+-- fluffs it (keeps it and stores it at the closest nodes) with probability
+-- 'stemFluffProbability', at 'maxStemHops', or when no node is dialable.
+-- The record itself is encrypted (presence v2) and its key rotates every
+-- epoch, so a stem node learns only that some node published a record.
+--
+-- This module holds the state and the decisions; what a node does with a
+-- record ("UmbraVox.Network.DHT": relaying, fluffing, publishing, running
+-- the fail-safes) is there, next to the store and the routing table.
+--
+-- * Stem graph: every 'stemEpochSeconds' the node picks
+--   'stemSuccessorCount' distinct dialable nodes at random; each incoming
+--   stem neighbour is mapped to one of them for the epoch, so a path does
+--   not change inside an epoch.  The rotation and the mapping draws run
+--   under one lock ('ssLock'), so a mapping is never drawn against the
+--   successors of an epoch that has just ended, and two rotations cannot
+--   interleave.  Each of the node's own records goes to either of them,
+--   chosen per record ('ownOrder': Dandelion++ chooses per transaction,
+--   so no successor can count on carrying them all), to the other when
+--   that one does not acknowledge.
+-- * Fail-safe: a node keeps the record with a timer drawn in the
+--   fail-safe window from the moment its successor acknowledged it
+--   ('stemNow', the stem's clock); when the timer ends and this very
+--   record is not found under its key, that node stores it itself.  A
+--   stem node that drops records therefore cannot hide a user.  The timer
+--   does not start when the record is sent: a successor that is gone
+--   holds the send for the transport's connect and exchange timeouts,
+--   longer than the window, and a timer started at the send would end
+--   while the record was still on its way, so the node would store it
+--   from its own address and count it stemmed (review of A5 part 4, B2).
+--   A node whose successor does not acknowledge fluffs instead and
+--   registers nothing.  The fail-safes of one record owner settle oldest
+--   record first ('dueFailSafes'): the replay window refuses a record
+--   older than the last one kept of its owner, so a newer record settling
+--   first would make every node refuse the older one.  The check is a
+--   lookup from the node's own address, so the closest nodes, the
+--   storers, see one from every node of the path that does not hold the
+--   record, the publisher first (threat model A69; the owner decides how
+--   the check is made).
+-- * Limits: a sender may bring at most 'publishBudget' records through
+--   this node per 'relayWindowSeconds', whatever hop count it claims (the
+--   hop count of a 'StemStore' is the sender's claim and selects nothing:
+--   review of A5 part 4, B1); nothing is routed past it.
+--   'maxRelaySenders' senders are remembered, and a sender not among them
+--   is refused while the table is full (threat model A69, residual).
+module UmbraVox.Network.DHT.Stem
+    ( -- * Parameters
+      stemEpochSeconds
+    , stemSuccessorCount
+    , stemFluffProbability
+    , failSafeMinSeconds
+    , failSafeMaxSeconds
+    , maxFailSafes
+    , publishBudget
+    , relayWindowSeconds
+    , maxRelaySenders
+      -- * State
+    , StemState(..)
+    , newStemState
+    , setStemCoin
+    , setStemClock
+    , installStemSender
+      -- * The stem graph
+    , dialableNodes
+    , rotateIfDue
+    , stemSuccessors
+    , successorFor
+    , ownOrder
+    , shouldFluff
+      -- * Fail-safes
+    , stemNow
+    , addFailSafe
+    , failSafesRoom
+    , dueFailSafes
+      -- * Limits
+    , admitRelay
+      -- * Counts
+    , countStemmed
+    , countDirect
+    , stemCounts
+    ) where
+
+import Control.Concurrent.MVar (MVar, newMVar, withMVar)
+import Control.Monad (filterM)
+import qualified Data.ByteString as BS
+import Data.IORef
+import Data.List (partition, sortOn)
+import qualified Data.Map.Strict as Map
+import Data.Maybe (fromMaybe)
+import Data.Time.Clock.POSIX (getPOSIXTime)
+import Data.Word (Word64)
+
+import UmbraVox.Network.Dandelion (coinFlip, uniformIndex)
+import UmbraVox.Network.DHT.Lookup (SendRPC)
+import UmbraVox.Network.DHT.NodeExchange (isDialable, randomSample)
+import UmbraVox.Network.DHT.Record (SignedRecord(..), decodeRecord)
+import UmbraVox.Network.DHT.RoutingTable (RoutingTable(..))
+import UmbraVox.Network.DHT.Types (DHTNode(..), KBucket(..), NodeId(..))
+
+------------------------------------------------------------------------
+-- Parameters
+------------------------------------------------------------------------
+
+-- | Epoch length: the stem successors are picked again after this many
+-- seconds (the Dandelion epoch).
+stemEpochSeconds :: Word64
+stemEpochSeconds = 600
+
+-- | Stem successors picked per epoch (Dandelion++: two, so a path can
+-- avoid going back to where it came from).
+stemSuccessorCount :: Int
+stemSuccessorCount = 2
+
+-- | Probability that a node receiving a 'StemStore' fluffs it instead of
+-- forwarding it.
+stemFluffProbability :: Double
+stemFluffProbability = 0.1
+
+-- | Shortest fail-safe timer, in seconds from the moment the successor
+-- acknowledged the record (a stem hop waits 50-500 ms, at most
+-- 'maxStemHops' of them, and each hop's round trip is bounded).
+failSafeMinSeconds :: Word64
+failSafeMinSeconds = 8
+
+-- | Longest fail-safe timer, in seconds.
+failSafeMaxSeconds :: Word64
+failSafeMaxSeconds = 14
+
+-- | Records whose fail-safe timer runs at once per node; past it, a
+-- record is stored at once instead of being waited for.
+maxFailSafes :: Int
+maxFailSafes = 256
+
+-- | Records a sender may bring through this node per window, at any hop:
+-- a publication round is one record per contact, a second apart, so at
+-- most 'relayWindowSeconds' records of a round fall in one window; twice
+-- that leaves room for a round run twice.  One budget for every hop: the
+-- hop count of a 'StemStore' is the sender's claim, so a budget selected
+-- by it would bind honest relays only (review of A5 part 4, B1).  The
+-- transport's per-connection caps bound a sender as well.
+publishBudget :: Int
+publishBudget = 120
+
+-- | The window of the relay limit, in seconds.
+relayWindowSeconds :: Word64
+relayWindowSeconds = 60
+
+-- | Senders remembered by the relay limit; a sender not among them is
+-- refused while the table is full, until entries age out (fail closed,
+-- bounded memory; threat model A69, residual).
+maxRelaySenders :: Int
+maxRelaySenders = 1024
+
+------------------------------------------------------------------------
+-- State
+------------------------------------------------------------------------
+
+-- | The Dandelion++ state of one node.
+data StemState = StemState
+    { ssEpochStart :: !(IORef Word64)
+        -- ^ when the current epoch began (0: none picked yet)
+    , ssSuccessors :: !(IORef [DHTNode])
+        -- ^ the epoch's successors (fewer than 'stemSuccessorCount'
+        --   when fewer nodes are dialable), never this node
+    , ssMapping :: !(IORef (Map.Map NodeId Int))
+        -- ^ each incoming stem neighbour's successor, for the epoch
+    , ssLock :: !(MVar ())
+        -- ^ held by 'rotateIfDue' and by the mapping draw of 'successorFor'
+    , ssCoin :: !(IORef (IO Bool))
+        -- ^ the fluff coin (True: fluff); the random one unless a test
+        --   sets another ('setStemCoin')
+    , ssClock :: !(IORef (IO Word64))
+        -- ^ the clock the fail-safe timers start from ('stemNow'): the
+        --   wall clock unless a test sets another ('setStemClock')
+    , ssSend :: !(IORef (Maybe SendRPC))
+        -- ^ how this node sends an RPC of its own ('installStemSender')
+    , ssFailSafes :: !(IORef [(Word64, BS.ByteString, BS.ByteString)])
+        -- ^ records a successor acknowledged: (deadline, key, value)
+    , ssRelayed :: !(IORef (Map.Map NodeId [Word64]))
+        -- ^ when each sender last brought a record through this node (its
+        --   own or a relayed one): the budget is counted on it
+    , ssCounts :: !(IORef (Int, Int))
+        -- ^ own records stemmed, own records stored without a stem
+    }
+
+-- | An empty state with the random coin, the wall clock and no sender.
+newStemState :: IO StemState
+newStemState = StemState
+    <$> newIORef 0 <*> newIORef [] <*> newIORef Map.empty <*> newMVar ()
+    <*> newIORef (coinFlip stemFluffProbability) <*> newIORef wallClock
+    <*> newIORef Nothing <*> newIORef [] <*> newIORef Map.empty <*> newIORef (0, 0)
+
+-- | The wall clock, in POSIX seconds.
+wallClock :: IO Word64
+wallClock = floor <$> getPOSIXTime
+
+-- | Replace the fluff coin (tests make the stem deterministic).
+setStemCoin :: StemState -> IO Bool -> IO ()
+setStemCoin ss coin = writeIORef (ssCoin ss) coin
+
+-- | Replace the clock (tests fix the time of an acknowledgement).
+setStemClock :: StemState -> IO Word64 -> IO ()
+setStemClock ss clock = writeIORef (ssClock ss) clock
+
+-- | Now, by the stem's clock: the time a fail-safe timer starts from.
+stemNow :: StemState -> IO Word64
+stemNow ss = readIORef (ssClock ss) >>= id
+
+-- | How this node sends an RPC of its own: forwarding a stem, storing
+-- at the closest nodes, checking a fail-safe.  The service installs its
+-- transport; a node without one fluffs only into its own store.
+installStemSender :: StemState -> SendRPC -> IO ()
+installStemSender ss send = writeIORef (ssSend ss) (Just send)
+
+------------------------------------------------------------------------
+-- The stem graph
+------------------------------------------------------------------------
+
+-- | The nodes of a routing table this node can dial: an address and a
+-- 32-byte key whose SHA-256 is the node ID, never this node itself.
+dialableNodes :: RoutingTable -> IO [DHTNode]
+dialableNodes rt = do
+    buckets <- readIORef (rtBuckets rt)
+    filterM isDialable [n | b <- buckets, n <- kbEntries b, dhtNodeId n /= rtSelf rt]
+
+-- | Pick the epoch's successors when one is due: at the first call, when
+-- the epoch ended, or when none could be picked and a node is dialable
+-- now.  The successors are distinct dialable nodes at random and every
+-- neighbour mapping is cleared, all under 'ssLock': a caller that saw
+-- the epoch due before another rotated it finds it not due inside the
+-- lock, and no mapping is drawn between the three writes.  True when
+-- picked.
+rotateIfDue :: StemState -> [DHTNode] -> Word64 -> IO Bool
+rotateIfDue ss nodes now = withMVar (ssLock ss) $ \_ -> do
+    start <- readIORef (ssEpochStart ss)
+    current <- readIORef (ssSuccessors ss)
+    let due = start == 0 || now >= start + stemEpochSeconds
+            || (null current && not (null nodes))
+    if not due
+        then pure False
+        else do
+            picked <- randomSample stemSuccessorCount nodes
+            writeIORef (ssEpochStart ss) now
+            writeIORef (ssSuccessors ss) picked
+            writeIORef (ssMapping ss) Map.empty
+            pure True
+
+-- | The successors of the current epoch (the epoch is rotated first when
+-- due; @nodes@ are this node's dialable nodes).
+stemSuccessors :: StemState -> [DHTNode] -> Word64 -> IO [DHTNode]
+stemSuccessors ss nodes now = do
+    _ <- rotateIfDue ss nodes now
+    readIORef (ssSuccessors ss)
+
+-- | The order to ask the epoch's successors in for one own record: each
+-- of them first with equal probability, the others after it (the list
+-- rotated).  Dandelion++ chooses per transaction, so the records of a round
+-- are spread over both successors and neither can count on carrying them
+-- all; a successor that does not acknowledge makes the publisher ask the
+-- next ('UmbraVox.Network.DHT' 'publishOwn').
+ownOrder :: [DHTNode] -> IO [DHTNode]
+ownOrder [] = pure []
+ownOrder sucs@(_ : _) = do
+    i <- uniformIndex (length sucs)
+    pure (drop i sucs ++ take i sucs)
+
+-- | Where a relayed record from @sender@ goes: the successor mapped from
+-- that neighbour (drawn once per epoch, so a path does not change inside
+-- an epoch), never the sender itself (the other successor then).  Nothing
+-- when there is no such node, and the caller fluffs.
+successorFor :: StemState -> [DHTNode] -> Word64 -> NodeId -> IO (Maybe DHTNode)
+successorFor ss nodes now sender = do
+    _ <- rotateIfDue ss nodes now
+    withMVar (ssLock ss) $ \_ -> do
+        sucs <- readIORef (ssSuccessors ss)
+        case sucs of
+            [] -> pure Nothing
+            _  -> do
+                idx <- mappedIndex ss (length sucs) sender
+                let chosen = atMay sucs idx
+                if fmap dhtNodeId chosen == Just sender
+                    then pure (otherThan sucs idx)
+                    else pure chosen
+
+-- | The successor index of @sender@: the one mapped for the epoch, or a
+-- fresh draw inserted once (the caller holds 'ssLock', and the
+-- lookup-or-insert is one atomic step, so relays of one sender that
+-- arrive together all get the same successor).
+mappedIndex :: StemState -> Int -> NodeId -> IO Int
+mappedIndex ss n sender = do
+    drawn <- uniformIndex n
+    atomicModifyIORef' (ssMapping ss) $ \mapping ->
+        case Map.lookup sender mapping of
+            Just i  -> (mapping, i)
+            Nothing -> (Map.insert sender drawn mapping, drawn)
+
+-- | The element at an index, if there is one.
+atMay :: [a] -> Int -> Maybe a
+atMay xs i
+    | i < 0 || i >= length xs = Nothing
+    | otherwise = Just (xs !! i)
+
+-- | The first successor that is not the one at @idx@.
+otherThan :: [DHTNode] -> Int -> Maybe DHTNode
+otherThan sucs idx = case [s | (i, s) <- zip [0 :: Int ..] sucs, i /= idx] of
+    (s : _) -> Just s
+    []      -> Nothing
+
+-- | The fluff coin of this node: True (fluff here) with probability
+-- 'stemFluffProbability'.
+shouldFluff :: StemState -> IO Bool
+shouldFluff ss = readIORef (ssCoin ss) >>= id
+
+------------------------------------------------------------------------
+-- Fail-safes
+------------------------------------------------------------------------
+
+-- | Keep a record whose successor acknowledged it, with a timer drawn at
+-- random in the fail-safe window from @ackedAt@ (the time of the
+-- acknowledgement).  False when the list is full: the caller stores the
+-- record itself now (a record is never dropped for the lack of a slot).
+addFailSafe :: StemState -> BS.ByteString -> BS.ByteString -> Word64 -> IO Bool
+addFailSafe ss key value ackedAt = do
+    spread <- uniformIndex (fromIntegral (failSafeMaxSeconds - failSafeMinSeconds) + 1)
+    let deadline = ackedAt + failSafeMinSeconds + fromIntegral spread
+    atomicModifyIORef' (ssFailSafes ss) $ \xs ->
+        if length xs >= maxFailSafes
+            then (xs, False)
+            else (xs ++ [(deadline, key, value)], True)
+
+-- | Whether 'addFailSafe' has room now.  A caller that would have to
+-- store the record itself anyway does not stem it.
+failSafesRoom :: StemState -> IO Bool
+failSafesRoom ss = (\xs -> length xs < maxFailSafes) <$> readIORef (ssFailSafes ss)
+
+-- | Remove and return the records whose timer ended by @now@, oldest
+-- record timestamp first: (key, value).  A due record whose owner has a
+-- record still waiting with an older timestamp stays in the list until
+-- that one is due: the replay window refuses a record older than the last
+-- one kept of its owner, so the fail-safes of one owner settle oldest
+-- first (the wait ends with the older record's timer; review of A5 part
+-- 4, B1).  A value that is not a record waits for nothing.
+dueFailSafes :: StemState -> Word64 -> IO [(BS.ByteString, BS.ByteString)]
+dueFailSafes ss now = atomicModifyIORef' (ssFailSafes ss) $ \xs ->
+    let (due, rest) = partition (\(t, _, _) -> t <= now) xs
+        waiting = [s | (_, _, v) <- rest, Just s <- [recordStamp v]]
+        (ready, later) = partition (settlesNow waiting) due
+    in (rest ++ later, [(k, v) | (_, k, v) <- sortOn stampOf ready])
+  where
+    settlesNow waiting (_, _, v) = case recordStamp v of
+        Nothing -> True
+        Just (owner, ts) -> not (any (\(o, t) -> o == owner && t < ts) waiting)
+    stampOf (_, _, v) = maybe 0 snd (recordStamp v)
+
+-- | The replay-window key of a fail-safe's record and its timestamp:
+-- (namespace, owner) and 'srTimestamp', which 'UmbraVox.Network.DHT.Record'
+-- 'checkAndRecord' compares with the last timestamp kept of that owner.
+-- Nothing for a value that is not a record.
+recordStamp :: BS.ByteString -> Maybe ((BS.ByteString, BS.ByteString), Word64)
+recordStamp value = case decodeRecord value of
+    Left _ -> Nothing
+    Right r -> Just ((srNamespace r, srOwner r), srTimestamp r)
+
+------------------------------------------------------------------------
+-- Limits
+------------------------------------------------------------------------
+
+-- | Whether @sender@ may send another record through this node at @now@:
+-- at most 'publishBudget' records per 'relayWindowSeconds', at every hop
+-- (the hop count is the sender's claim and is not asked for);
+-- 'maxRelaySenders' senders remembered, a new one past that refused.
+-- An admitted record is recorded.
+admitRelay :: StemState -> NodeId -> Word64 -> IO Bool
+admitRelay ss sender now = atomicModifyIORef' (ssRelayed ss) $ \seen ->
+    let fresh = Map.filter (not . null)
+            (Map.map (filter (\t -> now < t + relayWindowSeconds)) seen)
+        stamps = fromMaybe [] (Map.lookup sender fresh)
+        known = Map.member sender fresh
+    in if length stamps >= publishBudget || (Map.size fresh >= maxRelaySenders && not known)
+        then (fresh, False)
+        else (Map.insert sender (now : stamps) fresh, True)
+
+------------------------------------------------------------------------
+-- Counts
+------------------------------------------------------------------------
+
+-- | One own record went through a stem.
+countStemmed :: StemState -> IO ()
+countStemmed ss = atomicModifyIORef' (ssCounts ss) (\(a, b) -> ((a + 1, b), ()))
+
+-- | One own record was stored without a stem.
+countDirect :: StemState -> IO ()
+countDirect ss = atomicModifyIORef' (ssCounts ss) (\(a, b) -> ((a, b + 1), ()))
+
+-- | The counts since the node started: (stemmed, direct).
+stemCounts :: StemState -> IO (Int, Int)
+stemCounts ss = readIORef (ssCounts ss)

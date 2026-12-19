@@ -9,6 +9,189 @@ No entry is assurance by itself; the release gate is
 
 ## Implemented in this candidate
 
+### A5 (part 4) — Dandelion++ publication of presence records (owner decision 2026-12-17) (2026-12-19)
+- The node that stores a presence record no longer receives the `Store`
+  from the publisher: it comes from the node that fluffed. The publisher
+  sends its record in the new DHT request `StemStore` (0x0C:
+  NodeId(32), len(4)+key, len(4)+value, hops(1); T01/T03 open) to one of
+  two stem successors drawn per 10-minute epoch from its dialable nodes,
+  either chosen per record; each node forwards it to the successor mapped
+  from its sender or fluffs
+  it (probability 0.1, at 10 hops, no dialable node, fail-safe list full):
+  keeps it and stores it at the closest nodes with a normal `Store`.
+  Each relay holds a relayed record for its 50-500 ms jitter draw before
+  it forwards it (fifth review B1, 2026-12-19: the draw was discarded and
+  every relayed record left at once).
+  Every node that stems or forwards keeps the record, once its successor
+  acknowledged it, with a timer of 8-14 s from that acknowledgement and
+  stores it itself when this very record is not under its key at the end
+  (third review B2, 2026-12-19: the timer used to start at the send, and
+  ended while a gone successor still held it); the fail-safes of one
+  record owner settle oldest record first. A relay takes only a checked
+  presence v2 record (under its own slot key, well signed, fresh; the
+  replay window is not written at a relay that forwards) from a
+  transport-authenticated sender, within its budget: 120 records per
+  sender per 60 s at every hop (third review B1: the hop count is the
+  sender's claim and selects nothing); a record under a key of the node's
+  own slot is refused outright (fourth review B1: a stem path can come
+  back to the publisher). A direct publication reports `Left
+  RecordReplay` when its own replay window refuses the record as a replay,
+  and a full window still sends the record to the peers (fourth review
+  N1: neither kept nor sent was reported announced).
+- `Network/DHT/Stem.hs` (new): `newStemState`, `rotateIfDue`,
+  `stemSuccessors`, `successorFor`, `ownOrder`, `shouldFluff`,
+  `addFailSafe`, `dueFailSafes`, `admitRelay`, `stemNow`, `stemCounts`. `Network/DHT.hs`: `publishOwn` (`publishPresence` goes
+  through it), `relayStem`, `routeRecord`, `forwardStep`, `fluffRecord`,
+  `fluffHere`, `runDueFailSafes`; `DHT/Service.hs`: `ownSender`,
+  `stemLoop`; `DHT/Transport.hs`: `isStoreMessage` counts a `StemStore`.
+  With no dialable successor the record is stored directly (that path
+  shows the storers this node's address); `presence.announce` logs
+  `stemmed_total` and `direct_total`.
+- Residual (threat model A69): the epoch's successor sees the publisher's
+  address (one hop); **the fail-safe lookup shows the storers the stem**
+  (review of A5 part 4, 2026-12-19): 8-14 s after a record passes, every
+  node of the stem that does not hold it, the publisher first, looks its
+  key up from its own address, the iterative lookup converges on the
+  closest nodes (the storers), and they can time those lookups against the
+  store; the stem hides the publisher from the storers for the `Store`
+  only (owner decision open, NODE-EXCHANGE.md section 4); one dialable
+  node is first hop and storer; no dialable node, two silent successors or
+  a fail-safe store from the node's own address; lookups still go direct
+  (N3 open). Review B2 (2026-12-19): with no dialable node, when the
+  fail-safe list is full, when a successor acknowledges but refuses or
+  drops the record (then 8-14 s later through the fail-safe), when both
+  successors are silent or at a fail-safe, the record is stored from the
+  node's own address; `stemmed_total` counts the records handed to a stem
+  successor, refused and dropped ones included, `direct_total` those
+  stored without one. A stem path can come back to the publisher in a
+  small network (fourth review B1, 2026-12-19: three nodes that all know
+  each other send it back at hop 2 every time): the publisher refuses its
+  own record and the fail-safes of the path then store it, each from its
+  own address, so there the stem hides nothing for the `Store` either
+  (open, NODE-EXCHANGE.md section 4).
+- Review of A5 part 4, B1 of the fifth review fixed 2026-12-19 (same
+  working tree): the hop jitter was drawn and never waited. `stemJitter`
+  returns the delay and does not sleep; `forwardStep` read `_ <-
+  stemJitter`, so every relayed `StemStore` left at once while every
+  document said each hop waits 50-500 ms, and `testForwardStep` (called
+  synchronously, its log read after the return) held either way. Now
+  `forwardStep` waits the draw before the send (`stemJitter >>=
+  threadDelay`). Tests: `testForwardStepWaitsJitter` (new: a sender
+  stamping each message with the monotonic clock; the `StemStore` reaches
+  the successor no sooner than 50 ms after the call began and the call
+  returns no sooner, within a second of the longest draw);
+  `testRelayHopLimit` reads "no `StemStore` leaves" past the longest
+  jitter; `testRelayRefusals` compares its two forwarded records by hop
+  count (each forward draws its own jitter, so the order is drawn). The
+  suite has 20 tests (14 new). Mutation check (in the same VM job, on the
+  VM's copy of the source: the draw discarded again): 19/20, failing
+  exactly the two new assertions. Checks of the fix: see the HANDOFF
+  entry "Review of A5 part 4, B1 of the fifth review — fixed" (devbuild,
+  16 suites, complexity; logs `fix-a5p4-r5-*` and `r5-logs/` in
+  `build/test-tmp/goose/`). The review's non-blocking N1-N6 are items in
+  TODO.txt.
+- Review of A5 part 4, B1 of the fourth review fixed 2026-12-19 (same
+  working tree): the publisher accepted its own record when a stem path
+  came back to it (a valid record of its own slot, the sender
+  authenticated, the budget admitting), and with the coin set to fluff it
+  kept the record and fanned `Store`s out to the closest nodes from the
+  publisher's address, counted stemmed; `relayStem` now refuses a
+  `StemStore` under a key of `dhSelfKeys` (registered before the record
+  is published), nothing consumed, and the transport's acknowledgement
+  keeps the previous hop's fail-safe. Also the review's non-blocking N1
+  (a direct publication whose own replay window refused the record kept
+  nothing, sent nothing and was reported `Right 0`, counted announced:
+  `fluffKeeping` returns the window's error, a full window still sends
+  to the peers, a replay is `Left RecordReplay`, neither counted as
+  stored), N2 (three assertions that did not test what they said:
+  `testForwardStep`'s silent successor logged nothing; `testRelayRefusals`
+  read the log before a wrong forward would have left after the jitter;
+  `testFailSafe` counted a lookup answered "not found" as "left alone")
+  and N3 (stale text). Tests: `testOwnRecordReturning` (new),
+  `testDirectPublicationRefusals` (new); the suite has 19 tests. The
+  mutation check (the refusal removed; the fan-out for a kept record
+  only) fails the suite. Checks of the fix: see the HANDOFF entry
+  "Review of A5 part 4, B1 of the fourth review — fixed" (devbuild, 16
+  suites, complexity; logs `fix-a5p4-r4-*` and `mut-r4-*` in
+  `build/test-tmp/goose/`).
+- Review of A5 part 4, B1 and B2 of the third review fixed 2026-12-19
+  (same working tree): B1, the admission budget was keyed on the wire hop
+  count, the sender's claim (120 at hop 0, 10 at hops 1-10): one budget
+  (`publishBudget`, 120 per sender per 60 s) at every hop, `relayBudget`
+  removed, the parameter lists swept. B2, the fail-safe timer started at
+  the send and ended while a gone successor still held it (the record was
+  stored from the publisher's own address and counted stemmed): the
+  fail-safe is registered at the acknowledgement, with its time (`stemNow`;
+  `trySuccessors` returns it at the publisher, `forwardStep` registers
+  after the ack at a relay); no acknowledgement: one fluff, nothing
+  registered. Also the stem rotation and the mapping draw under one lock,
+  `fluffRecord` the fan-out only (a replay-refused record is not sent on),
+  each due fail-safe settled on its own, stale text, the Privacy panel's
+  DHT line, and the full sender table named as a residual and an owner
+  item. Tests: `testPublisherRound` (F admits all eleven from R, S holds
+  all eleven), `testRelayRefusals` (one budget through the relay: hop 0
+  refused no later than hop 3), `testPublisherPaths` (a first successor
+  gone past the window: no `Store`, no `FindValue`, counted stemmed, the
+  timer from the acknowledgement; no fail-safe without an ack),
+  `testRelaySlowSuccessor` (new), `testForwardStep`, `testFailSafe`
+  (a refused record not sent on), `testStemGraph` (concurrent draw). A
+  mutation check (the two defects put back) fails the suite (12/17).
+  Checks of the fix: see the HANDOFF entry "Review of A5 part 4, B1 and
+  B2 of the third review — fixed" (devbuild, 16 suites, complexity; logs
+  `fix-a5p4-r3-*` and `mut-r3-*` in `build/test-tmp/goose/`).
+- Tests: suite `dandelion` (an MVP suite of the `network` shard now; 20
+  tests, 14 new, in-process networks with a recording sender: the codec,
+  the stem graph, the relay refusals and the one budget, the hop limit, the
+  forward step and its waited jitter, a gone successor at a relay, the
+  publisher's paths and
+  their replay-window refusals, the fail-safe, the fail-safe order of one
+  owner, a round through one and over two successors, a path back to the
+  publisher, and
+  `testFluffNodeStoresNotPublisher`: the storer's `Store` is F's, none of
+  its messages before the fail-safe is P's, and the storer sees P's
+  fail-safe lookup; renamed from `testStorerDoesNotSeePublisher` on review
+  2026-12-19); `dht-transport` `testServerPolicy`.
+- Review of A5 part 4, B1 fixed 2026-12-19 (same working tree): the docs
+  (A69, HANDOFF, CHANGELOG, this entry, NODE-EXCHANGE section 4 and its
+  status list) said the storers do not see the publisher, which the
+  fail-safe lookup makes untrue; they say what happens now, and how the
+  check is made is an owner item. Checks of the fix:
+  `devbuild.sh` rc=0 with an empty `devbuild-errors.txt`
+  (`fix-a5p4-b1-devbuild.log`); suite `dandelion` rc=0, 14/14, "All tests
+  passed." (`fix-a5p4-b1-suite-dandelion.log`); `cabal run check-complexity`
+  rc=0, "Checked 428 Haskell files (max complexity 8)"
+  (`fix-a5p4-b1-complexity.log`); the three in one VM job
+  (`fix-a5p4-b1-run.log`); logs in `build/test-tmp/goose/`.
+- Review of A5 part 4, B1 and B2 fixed 2026-12-19 (same working tree; its
+  second budget, keyed on the wire hop count, was removed by the third
+  review, previous entry):
+  B1, the fail-safes of one owner settled out of order (the newer record
+  first, then the older one refused by the replay window everywhere and
+  reported stored): `dueFailSafes` keeps a due record while its owner has
+  an older one waiting and settles oldest first, `settle` returns whether
+  the record was kept, and a record held locally skips the lookup; test
+  `testFailSafeOrder`. In presence v2 the record owner is the slot's
+  signing key, so two records of one owner are two records of one slot
+  (the newer supersedes the older under the same key); the records of one
+  round have different owners. B2, the relay budget (10 per sender per
+  60 s) refused the eleventh and later records of every round at hop 0,
+  acknowledged as taken and counted stemmed: the first hop has its own
+  budget (`publishBudget`, 120 per 60 s), the relay-forwarding budget (10)
+  is a recorded T01/T03 parameter with its consequence, and own records
+  go to either successor per record (`ownOrder`; the design's fixed own
+  successor is an open owner item); tests `testPublisherRound`,
+  `testRelayRefusals`, `testStemGraph`. The residual lists and the
+  counts' meaning are corrected in CHANGELOG, A69, NODE-EXCHANGE section
+  4, HANDOFF and here. Checks of the fix: see the HANDOFF entry "Review
+  of A5 part 4, B1 and B2 — fixed" (devbuild, suites `dandelion`, `dht`,
+  `dht-transport`, `dht-service`, `presence-sync`, complexity; logs
+  `fix-a5p4-b1b2-*` in `build/test-tmp/goose/`).
+- Checks: `devbuild.sh` rc=0 with an empty `devbuild-errors.txt` (`a5p4-devbuild10.log`); suites rc=0 (`a5p4-suites4.log`, `a5p4-suites5.log`): `dandelion` 14/14, `dht`, `dht-record`, `dht-transport`, `dht-service`, `node-exchange`, `dht-adversarial`, `presence-sync`, `card-reach`, `dos-mitigation`, `hardening-tcp`, `tui-sim-dialogs`, `reach-mode`, `lock-workflow`, `relay-runtime`, `tui-sim-settings-edge`, `mvp-scope`, `build-profile`, `privacy-switches`, `dht-dns-bootstrap`, `tui-sim-contacts`, `network-protocol`, `presence`, `mdns`, `tui-handshake`, `chat-contacts`, `identity-startup`; the suites' build log has 0 warnings (`a5p4-suites-build.log`); `cabal run check-complexity`: "Checked 428 Haskell files (max complexity 8)" (`a5p4-complexity-run2.log`). Not run: `./uv build`, `./uv test`, `secure-mvp-strict`, `./uv check` as a whole, UAT on an installed package.
+- Not in this part (A5 remainder): N1 relay announcement, N2 distinct
+  networks, N3 cached and decoy lookups; UAT-13/15/16/18/19 on the
+  installed package; the test-network `dht` scenario with a dropping stem
+  node.
+
 ### A5 (part 3) — A learned address for the card reach record (review R03, WF-08) (2026-12-19)
 - `Network/AddressLearn.hs` (new): `learnAddress` (ask up to three
   dialable DHT peers at random what address they see us at; a publishable
@@ -102,9 +285,9 @@ No entry is assurance by itself; the release gate is
   owner once the record is published (a request on the owner's side, a
   pending session on the dialer's); nothing published, nothing sent;
   Internet discovery off, the status says so.
-- Not in this part (A5 remainder): the relay path of a card request
-  (relay-only first contact), a learned address (WF-08), Dandelion++
-  publication, N1–N3; UAT-13/15/16/19 on the installed package.
+- Not in this part (A5 remainder; the relay path, the learned address
+  (WF-08) and Dandelion++ publication are built, parts 2 to 4 above):
+  N1–N3; UAT-13/15/16/19 on the installed package.
 
 ### A4 — Passphrase policy (REV-D2, review R05) (2026-12-19)
 - Review of v0.7.0 R05 ("x" accepted) and owner decision REV-D2.

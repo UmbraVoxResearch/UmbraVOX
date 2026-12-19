@@ -19,6 +19,7 @@ module UmbraVox.Network.DHT.Types
       -- * Messages
     , DHTMessage(..)
     , maxSampleNodes
+    , maxStemHops
       -- * Configuration
     , DHTConfig(..)
     , defaultDHTConfig
@@ -125,12 +126,21 @@ data DHTMessage
     | ObservedAddr  !NodeId                     -- ^ sender: what address do you see me at? (WF-08)
     | ObservedAddrReply !NodeId !ByteString     -- ^ sender, the requester's address as the
                                                 --   responder saw it ('UmbraVox.Network.DHT.RPC.encodeObservedAddr')
+    | StemStore     !NodeId !ByteString !ByteString !Int
+                                                -- ^ sender, key, value, hops taken so far
+                                                --   (Dandelion++ publication, at most 'maxStemHops')
     deriving stock (Show, Eq)
 
 -- | Most nodes in a 'SampleNodesReply'; a longer reply does not decode
 -- (doc/recovery/NODE-EXCHANGE.md section 3).
 maxSampleNodes :: Int
 maxSampleNodes = 16
+
+-- | Stem hops a 'StemStore' may name; a node that receives one at the limit
+-- fluffs it (stores it) instead of forwarding it, so a stem cannot loop
+-- (doc/recovery/NODE-EXCHANGE.md section 4).
+maxStemHops :: Int
+maxStemHops = 10
 
 ------------------------------------------------------------------------
 -- Configuration

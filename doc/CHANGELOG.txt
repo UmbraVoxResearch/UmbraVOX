@@ -1,3 +1,247 @@
+Dandelion++ publication of presence records (owner decision 2026-12-17; queue A5, part 4; 2026-12-19; UNRELEASED)
+- The node that stores a presence record saw the address of the publisher:
+  the publisher stored its record at the closest nodes itself.
+- The stem (NODE-EXCHANGE.md section 4). The publisher sends its record in
+  the new DHT request `StemStore` (type byte 0x0C) to one stem successor
+  of the epoch. A node that receives one forwards it to the successor
+  mapped from its sender, or fluffs it: with probability 0.1, at 10 hops,
+  with no dialable node or when its fail-safe list is full, it keeps the
+  record and stores it at the closest nodes with the normal `Store`.
+- Stem graph (`Network/DHT/Stem.hs`, new): every 10 minutes a node draws
+  two distinct dialable nodes of its routing table at random; each
+  incoming stem neighbour is mapped to one of the two for the epoch, and
+  each of the node's own records goes to either of the two, chosen per
+  record (Dandelion++ chooses per transaction; review B2, 2026-12-19: one
+  fixed successor made every record of a round pass through one node), the
+  other when that one does not acknowledge. Each hop waits
+  50-500 ms (the existing jitter; review of A5 part 4, B1 of the fifth
+  review, 2026-12-19: a relay drew it and discarded it, it is waited
+  now, below); a relayed request is acknowledged at
+  once and the forwarding runs on in the background.
+- What a node relays: only a presence v2 record under its own slot key,
+  well signed and fresh (the `Store` checks; the replay window is not
+  written at a relay that forwards; one that fluffs keeps the record and
+  writes it), only from a transport-authenticated sender (Noise
+  IK), at most 10 hops, and at most 120 records per sender per 60 s at
+  every hop (a round is one record per contact, a second apart; review of
+  A5 part 4, B2 and B1, 2026-12-19: the first build's one budget of 10
+  refused the eleventh record of every round of a user with more than ten
+  contacts; the second's budget keyed on the wire hop count was the
+  sender's claim, so whoever wrote 0 got 120 where an honest relay at hop
+  1 got 10, and the relay of a round was refused from its eleventh record
+  on). In `DHT/Transport.hs` a `StemStore` counts against the
+  per-connection store cap and is acknowledged with `Pong`, also when it
+  was refused; a raw value is never kept.  A node refuses a `StemStore`
+  under a key of its own slot (`dhSelfKeys`): that is its own record
+  coming back through a stem (fourth review, B1, below), and the
+  acknowledgement makes the previous hop keep its fail-safe.
+- The publisher (`DHT.hs` `publishOwn`): it stems when a dialable
+  successor exists; with no dialable node, or when neither successor
+  acknowledges, it fluffs directly (kept here and stored at the closest
+  nodes: that path shows those nodes this node's address), and when its
+  fail-safe list is full (256). The event `presence.announce` logs
+  `stemmed_total` (records handed to a stem successor) and `direct_total`
+  (records stored without one). A successor that acknowledges but refuses
+  a record (a relay over its budget) or drops it is not told apart: the
+  record is counted stemmed and reaches the DHT through this node's
+  fail-safe, from this node's address. The fail-safe is registered when a
+  successor acknowledges, with the time of the acknowledgement, not when
+  the record is sent (review B2, 2026-12-19: a timer started at the send
+  ended while a gone successor still held the send for the transport's
+  connect and exchange timeouts, past the window, so the publisher looked
+  the key up and stored the record from its own address while the stem
+  send was still in flight, then counted it stemmed). A node without a
+  dialable successor keeps the record before it answers, so the
+  single-node tests keep their behaviour. A direct publication that its
+  own replay window refuses as a replay (a newer record of its owner is
+  kept here) is neither kept nor sent and is reported `Left
+  RecordReplay`, so the announce round does not count it announced; a
+  window that is full keeps nothing here but still sends the record to
+  the peers, and only a record kept or sent is counted `direct_total`
+  (fourth review, N1, below).
+- Fail-safe: every node that stems or forwards a record keeps it with a
+  timer of 8-14 s (at most 256 records) that starts when the successor it
+  sent the record to acknowledged it; when the timer ends and this very
+  record is not under its key locally or in the DHT, that node stores it
+  itself and at the closest nodes (`Service.hs` `stemLoop`, every second).
+  A stem node that drops records therefore cannot hide a user. A node
+  whose successor does not acknowledge fluffs once instead and registers
+  nothing (the relay used to fluff, then store the record a second time
+  through its fail-safe, from its own address). The fail-safes of one
+  record owner settle oldest record first, and a record the replay window
+  refuses is not reported as stored (review B1, 2026-12-19: with
+  independent timers the newer record of an owner could settle first, and
+  every node then refused the older one); such a refused record is no
+  longer sent to the closest nodes either, and one settlement that throws
+  no longer costs the other due records of that tick theirs.
+- **T01/T03 open before the wire freeze:** the `StemStore` type byte
+  (0x0C) and layout (NodeId(32), len(4)+key, len(4)+value, hops(1)); the
+  parameters (epoch 600 s, 2 successors, fluff probability 0.1, 10 hops,
+  fail-safe 8-14 s from the acknowledgement, 256 fail-safes, one budget of
+  120 records per sender per 60 s at every hop, 1024 senders remembered:
+  a sender that brings more has the surplus refused, acknowledged as
+  taken, and kept by its own fail-safe from its own address; the wire hop
+  count selects nothing. With all 1024 senders taken, a new one is
+  refused the same way until entries age out (an anonymity denial of
+  service against one node; threat model A69).
+- Residual (threat model A69): the epoch's successor sees the publisher's
+  address (one hop). The `Store` the storers receive comes from the node
+  that fluffed, but **the fail-safe lookup shows them the stem**: 8-14 s
+  after a record passes, every node of the stem that does not hold it, the
+  publisher first, looks its key up from its own address, the iterative
+  lookup converges on the closest nodes (the storers), and they can time
+  those lookups against the store. The stem hides the publisher from the
+  storers for the `Store` only (review of A5 part 4, 2026-12-19; the
+  owner decides how the check is made: as built, relayed through the stem
+  successor, a longer randomised window, or no check at the publisher).
+  With one dialable node that node is the first hop and the storer; with
+  no dialable node, when both successors are silent, when the fail-safe
+  list is full (a path an authenticated peer can force), when a successor
+  acknowledges but refuses or drops the record (then 8-14 s later, through
+  the fail-safe), or at a fail-safe, the record is stored from the node's
+  own address. `stemmed_total` counts the records handed to a stem
+  successor and `direct_total` those stored without one; the first also
+  counts the refused and dropped ones, which the fail-safe stores from the
+  node's own address. Lookups still go straight to the closest nodes (N3
+  is not built). No promise against a global observer. **A stem path can
+  come back to the publisher** (fourth review, B1, 2026-12-19: a
+  successor is never the sender itself, but with two successors and few
+  dialable nodes the path is a walk over the same nodes; in a three-node
+  clique it is back at hop 2): the publisher refuses its own record, and
+  it then reaches the DHT through the fail-safes of the path, each from
+  its own address, so in a network that small the stem hides nothing for
+  the `Store` either (an owner item until seen: NODE-EXCHANGE.md section 4).
+- Review of A5 part 4, B1 and B2 (2026-12-19, fixed in the same tree): the
+  fail-safes of one owner settle oldest record first and `settle` says
+  whether the record was kept (B1); a round is spread over both
+  successors, and the residual lists and the counts say what happens to a
+  refused record (B2; its second budget, keyed on the hop count, was
+  removed by the next review).
+- Review of A5 part 4, B1 and B2 of the third review (2026-12-19, fixed
+  in the same tree): **B1** the admission budget was selected by the wire
+  hop count, which is the sender's claim: one budget (`publishBudget`,
+  120 per sender per 60 s) at every hop, `relayBudget` removed, and
+  `fluffRecord` is the fan-out only (`fluffKeeping` keeps, and fans out
+  only when the replay window kept the record). **B2** the fail-safe
+  timer started when the record was sent: it now starts when the
+  successor acknowledges (`Stem.hs` `stemNow`, the stem's clock, the wall
+  clock unless a test sets another), at the publisher (`trySuccessors`
+  returns the time of the acknowledgement) and at every relay
+  (`forwardStep`); a successor that does not acknowledge makes the node
+  fluff once and nothing is registered. Also: the stem rotation and the
+  neighbour mapping draw run under one lock (`ssLock`), so a mapping is
+  never drawn against the successors of an epoch that has just ended and
+  sixteen relays of one sender arriving together draw once;
+  `runDueFailSafes` settles each due record on its own (one that throws
+  is counted as not kept, the others still run); the Privacy panel's DHT
+  line says what holds (the storers still see a check from this address;
+  with no other node known the record goes from this address). Tests:
+  `testPublisherRound` asserts that F admitted all eleven from R and S
+  holds all eleven; `testRelayRefusals` asserts the one budget through
+  the relay (the last slot admitted at hop 3, then a claim of hop 0 and
+  one of hop 3 both refused, admitted again after the window) and on the
+  sender table; `testPublisherPaths` gains a first successor that is gone
+  (its send returns only past the fail-safe window, the stem loop's tick
+  runs in the wait): no `Store`, no `FindValue` from the publisher, counted
+  stemmed, the timer due in the window from the acknowledgement; neither
+  successor acknowledging leaves no fail-safe; `testRelaySlowSuccessor`
+  (new) does the same at a relay: one `StemStore` with hop 1, then one
+  `Store` fan-out, no fail-safe left; `testForwardStep` asserts the
+  fail-safe registered at the acknowledgement and none without one;
+  `testFailSafe` asserts that a record the replay window refuses is not
+  sent on; `testStemGraph` the concurrent draw. Suite `dandelion` had 17
+  tests after this review (11 new). `dht-transport` `testServerPolicy` shows "nothing
+  relayed" (the node's stem sender is asked for nothing).
+- Review of A5 part 4, B1 of the fourth review (2026-12-19, fixed in the
+  same tree): a stem path could come back to the publisher. A successor
+  is never the sender itself, but with two successors and few dialable
+  nodes the path is a walk over the same nodes (in a three-node clique it
+  is back at hop 2, deterministically); the publisher accepted its own
+  record (a valid record of its own slot, the sender authenticated, the
+  budget admitting), drew the coin and fluffed it: kept it and fanned
+  `Store`s out to the closest nodes from the publisher's address, while
+  it had counted the record stemmed; with the other outcome of the coin
+  it forwarded its own record on and registered a fail-safe as a relay of
+  it. Now `relayStem` refuses a `StemStore` under a key of the node's own
+  slot (`dhSelfKeys`, registered by `announcePresence` before the record
+  is published): nothing kept, nothing relayed, nothing fanned out, no
+  budget consumed. The transport acknowledges the refusal, so the
+  previous hop registers its fail-safe and the record reaches the DHT
+  through it, from that node's address (the residual above). No wire or
+  stored value changed. Also fixed, the same review's non-blocking
+  findings: **N1** a direct publication whose own replay window refused
+  the record kept nothing, sent nothing and was still reported `Right 0`,
+  which the announce round counts as announced (the record existed
+  nowhere): `fluffKeeping` returns the window's error (`keepRecordE`), a
+  full window keeps nothing here but still sends the record to the peers,
+  a record refused as a replay is `Left RecordReplay` and neither is
+  counted as stored; **N2** three assertions did not test what they said
+  (`testForwardStep`'s silent successor logged nothing, so its count was
+  always 1; `testRelayRefusals` read the log before a wrong forward would
+  have left after the jitter; `testFailSafe` counted a lookup answered
+  "not found" as "left alone"): each now asserts what its name says;
+  **N3** stale text (the test counts, `announcePresence`'s "the policy is
+  not acted on yet", and "the replay window is not written at a relay",
+  which holds for a relay that forwards). Tests: `testOwnRecordReturning`
+  (new: three nodes that all know each other, P's coin set to fluff; the
+  path P to X to Y back to P; P keeps nothing and sends nothing but its
+  hop-0 `StemStore`; P, X and Y each hold a fail-safe; Y's budget
+  untouched at P; Y's fail-safe stores the record with `Store`s that
+  carry Y's sender to P and X; P's and X's fail-safes then store
+  nothing), `testDirectPublicationRefusals` (new: a full window sends to
+  the peer and keeps nothing, counted; a replay is `Left RecordReplay`,
+  nothing sent, not counted). Suite `dandelion` has 19 tests (13 new).
+  Mutation check: with the refusal removed and the fan-out again for a
+  kept record only, the suite fails on exactly these assertions.
+- Review of A5 part 4, B1 of the fifth review (2026-12-19, fixed in the
+  same tree): the hop jitter was drawn and never waited. `stemJitter`
+  returns the delay in microseconds and does not sleep, and `forwardStep`
+  read `_ <- stemJitter`, so every relayed `StemStore` left at once after
+  its 50-500 ms draw was dropped, while every document said each hop
+  waits. Now `forwardStep` waits the draw before the send
+  (`stemJitter >>= threadDelay`, as the legacy router does): a relay
+  holds a relayed record 50-500 ms before it forwards it, and a stem
+  path of n hops takes up to half a second a hop, which the fail-safe
+  window (8-14 s from the acknowledgement) was sized for. Tests:
+  `testForwardStepWaitsJitter` (new: a sender that stamps each message
+  with the monotonic clock; the `StemStore` with the next hop count
+  reaches the successor no sooner than 50 ms after the call began, and
+  the call returns no sooner than that and within a second of the
+  longest draw; the fail-safe is registered at the acknowledgement);
+  `testRelayHopLimit` reads its "no `StemStore` leaves" past the longest
+  jitter (it read as soon as the `Store` appeared); `testRelayRefusals`
+  compares its two forwarded records by hop count, not by order (each
+  forward draws its own jitter, so which leaves first is drawn). Suite
+  `dandelion` has 20 tests (14 new). Mutation check: with the draw
+  discarded again, the suite is 19/20 and fails on exactly the new
+  assertions. The non-blocking findings of the review (N1-N6) are items
+  in TODO.txt, not changed here.
+  Tests of the earlier reviews: suite `dandelion` is now an MVP suite of the `network` shard (it
+  was in `post-mvp-net`): its 6 existing tests of `Network/Dandelion.hs`
+  and 14 new ones (`testStemCodec`, `testStemGraph`, `testRelayRefusals`,
+  `testRelayHopLimit`, `testForwardStep`, `testForwardStepWaitsJitter`
+  (the fifth review, above), `testRelaySlowSuccessor`,
+  `testPublisherPaths`, `testDirectPublicationRefusals` and
+  `testOwnRecordReturning` (the fourth review, above),
+  `testFailSafe`, `testFailSafeOrder` (two records of one owner, the newer
+  one's timer first: it waits, then both are kept, the older first),
+  `testPublisherRound` (eleven records through one successor are all
+  relayed; forty through two are spread over both),
+  `testFluffNodeStoresNotPublisher`: P, R, F, S in a line;
+  the storer's value is the one P's `StemStore` carried, which S can only
+  have got from F; S's only message before the fail-safe is F's `Store`;
+  the storer sees P's fail-safe lookup for the key. Renamed on review
+  2026-12-19 from `testStorerDoesNotSeePublisher`, which claimed more
+  than it showed). `dht-transport` `testServerPolicy`: a `StemStore` is
+  acknowledged and a raw value is not kept.
+- Docs: NODE-EXCHANGE.md section 4 ("Built") and section 6, threat model
+  A69, DHT-NETWORK-PLAN.md 4.2, POST-MVP.md (the item moved into the MVP),
+  HANDOFF, TODO. The Privacy panel's DHT line no longer says "until
+  Dandelion++".
+- Open, A5 remainder (first in HANDOFF "Immediately next"): N1 relay
+  announcement, N2 distinct networks, N3 cached and decoy lookups;
+  UAT-13/15/16/18/19 on the installed package.
+
 A learned address for the card reach record (review R03, WF-08; queue A5, part 3; 2026-12-19; UNRELEASED)
 - Review of v0.7.0 R03, the remainder of A5 after the record and its relay
   path: a card's owner who set no `advertised_endpoint` (an advanced

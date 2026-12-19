@@ -6,15 +6,18 @@
 -- identity).
 module Test.Network.DHTTransport (runTests) where
 
-import Control.Concurrent (forkIO)
+import Control.Concurrent (forkIO, threadDelay)
 import Control.Exception (SomeException, try)
 import qualified Data.ByteString as BS
+import Data.IORef (modifyIORef, newIORef, readIORef)
 import System.Timeout (timeout)
 
 import Test.Util (assertEq, strToBS)
 import UmbraVox.Network.DHT (DHTState(..), newDHTState)
 import UmbraVox.Network.DHT.RPC (encodeDHTMessage)
 import UmbraVox.Network.DHT.RoutingTable (lookupNode)
+import UmbraVox.Network.DHT.Stem (installStemSender)
+import UmbraVox.Network.DHT.Store (localLookup)
 import UmbraVox.Network.DHT.Transport
 import UmbraVox.Network.DHT.Types
     ( DHTConfig(..)
@@ -281,6 +284,20 @@ testServerPolicy = do
     s2 <- dhtSendRPC dt2 peer (Store senderA (strToBS "k2") (strToBS "v2"))
     e <- assertEq "store over cap answered by retried fresh session"
             (Just (Pong (dhSelfId stB))) s2
+    -- A StemStore is acknowledged the same way (Dandelion++); a raw value
+    -- is refused: nothing is kept, and nothing relayed.  The node's stem
+    -- sender is installed for the check (a routed record would be fluffed
+    -- or forwarded through it); it is asked for nothing, also after the
+    -- jitter a forward would wait.
+    stemLog <- newIORef []
+    installStemSender (dhStem stB) (\_ m -> modifyIORef stemLog (m :) >> pure Nothing)
+    s3 <- dhtSendRPC dt2 peer (StemStore senderA (strToBS "k3") (strToBS "v3") 0)
+    e2 <- assertEq "StemStore acknowledged" (Just (Pong (dhSelfId stB))) s3
+    kept <- localLookup (dhStore stB) (strToBS "k3") 1
+    e3 <- assertEq "a raw StemStore value is not kept" Nothing kept
+    threadDelay 600000
+    relayed <- readIORef stemLog
+    e4 <- assertEq "a raw StemStore value is relayed nowhere" ([] :: [DHTMessage]) relayed
     closeDHTTransport dt2
 
     -- (3) A non-DHT payload terminates the connection: no response.
@@ -315,4 +332,4 @@ testServerPolicy = do
         (serveDHTConnection stB identC defaultDHTServeLimits (AnyTransport b4))
     g <- assertEq "misconfigured identity refused before handshake" (Just ()) served
 
-    pure (a && b && c && d && e && f && g)
+    pure (a && b && c && d && e && e2 && e3 && e4 && f && g)

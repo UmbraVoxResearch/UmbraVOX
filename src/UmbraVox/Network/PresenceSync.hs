@@ -76,8 +76,13 @@ endpointsOf record = decodeEndpointPayloads (srPayload record)
 -- v2, encrypted) carries every hint; the rendezvous record carries only the
 -- direct endpoints and is skipped when there are none.
 --
--- The DHT leg (@Just state@ and @Just transport@) issues 'Store' RPCs to the @k@ closest
--- known peers via 'publishPresence'; the rendezvous leg (@Just target@)
+-- The DHT leg (@Just state@ and @Just transport@) publishes the record through a
+-- Dandelion++ stem when a node is dialable, else with 'Store' RPCs to the @k@ closest
+-- known peers ('UmbraVox.Network.DHT' 'publishPresence'; NODE-EXCHANGE.md section 4);
+-- a record the node's own replay window refuses as a replay (a newer one of its
+-- owner is kept here) is 'Left' there, so the leg counts as failed (fourth review
+-- of A5 part 4, N1: it used to count as announced with nothing kept or sent); the
+-- rendezvous leg (@Just target@)
 -- registers the same record under the rendezvous key for the target's
 -- namespace.  Either leg may be absent.  Returns the number of slots that
 -- were announced on at least one leg; failures of individual legs are

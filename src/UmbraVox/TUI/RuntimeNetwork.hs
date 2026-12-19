@@ -66,6 +66,7 @@ import UmbraVox.Network.AddressLearn (LearnInputs(..), learnAddress, observersOf
 import UmbraVox.Network.CardReach (publishCardReach, resolveCardReach)
 import UmbraVox.Network.DHT (DHTState(..), PresenceError)
 import UmbraVox.Network.DHT.DNSBootstrap (lookupBootstrapSpecs)
+import UmbraVox.Network.DHT.Stem (stemCounts)
 import UmbraVox.Network.DHT.Service
     ( DHTService(..), DHTServiceConfig(..), defaultDHTServiceConfig, serviceNodeSpec )
 import UmbraVox.Network.DHT.Transport
@@ -611,8 +612,14 @@ presenceAnnounceHook cfg st transport = do
             mTarget <- readIORef (cfgRendezvousTarget cfg)
             n <- publishPresenceRound (Just st) (Just transport) mTarget
                     (piSecret inputs) (piHints inputs) (piCaps inputs)
+            (stemmed, direct) <- stemCounts (dhStem st)
+            -- Dandelion++ (A5, 2026-12-19): own records go through a stem
+            -- when a node is dialable; "direct" counts those stored from
+            -- this address (no successor answered, or none known).  Both
+            -- since the node started.
             logEvent cfg "presence.announce"
-                [("contacts", show (length (piCaps inputs))), ("announced", show n)]
+                [ ("contacts", show (length (piCaps inputs))), ("announced", show n)
+                , ("stemmed_total", show stemmed), ("direct_total", show direct) ]
     -- The card's slot is published in the same round, under its own consents
     -- (a user with no contact yet can still be found by a card).
     _ <- publishCardReachRound cfg st transport

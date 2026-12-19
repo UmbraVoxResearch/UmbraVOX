@@ -52,10 +52,11 @@ import Data.Word (Word8)
 import Numeric (showHex)
 
 import UmbraVox.App.Defaults (connectTimeoutUs)
-import UmbraVox.Network.DHT (DHTState(..), maintain, newDHTState)
-import UmbraVox.Network.DHT.Lookup (iterativeFindNode)
+import UmbraVox.Network.DHT (DHTState(..), maintain, newDHTState, runDueFailSafes)
+import UmbraVox.Network.DHT.Lookup (SendRPC, iterativeFindNode)
 import UmbraVox.Network.DHT.NodeExchange (exchangeNodes, recordAnswering)
 import UmbraVox.Network.DHT.RoutingTable (insertNode)
+import UmbraVox.Network.DHT.Stem (installStemSender)
 import UmbraVox.Network.DHT.Transport
     ( DHTNodeIdentity(..), DHTServeLimits(..), DHTTransport, DHTTransportConfig(..)
     , closeDHTTransport, defaultDHTServeLimits, defaultDHTTransportConfig, dhtSendRPC
@@ -239,7 +240,10 @@ serviceNodeSpec dsv host =
 -- state and transport, letting the application publish presence
 -- records under its own capabilities.  The first maintenance round
 -- runs immediately in the background so startup never blocks on the
--- network.
+-- network.  The transport is also the node's own sender for the
+-- Dandelion++ stem (forwarding, storing at the closest nodes) and a
+-- thread runs the fail-safes of the records that passed through
+-- ('stemLoop').
 startDHTService
     :: DHTServiceConfig
     -> Maybe (DHTState -> DHTTransport -> IO ())
@@ -272,14 +276,16 @@ startDHTServiceWith mIdent cfg mAnnounce = do
                 Right listener -> do
                     running <- newIORef True
                     inbound <- newTVarIO 0
+                    installStemSender (dhStem st) (ownSender st transport)
                     acceptTid <- forkIO (acceptLoop st ident cfg listener running inbound)
                     maintainTid <- forkIO (maintainLoop st transport cfg mAnnounce running)
+                    stemTid <- forkIO (stemLoop st transport running)
                     pure (Right DHTService
                         { dsvConfig    = cfg
                         , dsvState     = st
                         , dsvIdentity  = ident
                         , dsvTransport = transport
-                        , dsvThreads   = [acceptTid, maintainTid]
+                        , dsvThreads   = [acceptTid, maintainTid, stemTid]
                         , dsvListener  = listener
                         , dsvRunning   = running
                         , dsvInbound   = inbound
@@ -360,3 +366,23 @@ maintainLoop st transport cfg mAnnounce running = go (0 :: Int)
                 _ -> pure ()
             threadDelay (max 1 (dscMaintainSeconds cfg) * 1000000)
             go (ticks + 1)
+
+-- | How the node sends an RPC of its own (Dandelion++: forwarding a stem,
+-- storing at the closest nodes, checking a fail-safe): the outbound
+-- transport, every node that answers recorded with its address.
+ownSender :: DHTState -> DHTTransport -> SendRPC
+ownSender st transport = recordAnswering (dhRoutingTable st) (dhtSendRPC transport)
+
+-- | The fail-safes of the records this node published or relayed
+-- (Dandelion++, NODE-EXCHANGE.md section 4): each second, a record whose
+-- timer ended and is not found under its key is stored here and at the
+-- closest nodes, so a stem node that drops records cannot hide a user.
+stemLoop :: DHTState -> DHTTransport -> IORef Bool -> IO ()
+stemLoop st transport running = do
+    alive <- readIORef running
+    when alive $ do
+        now <- floor <$> getPOSIXTime
+        _ <- runDueFailSafes st (ownSender st transport) now
+                `catch` \(_ :: SomeException) -> pure 0
+        threadDelay 1000000
+        stemLoop st transport running

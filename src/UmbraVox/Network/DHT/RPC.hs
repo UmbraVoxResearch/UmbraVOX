@@ -18,6 +18,7 @@
 -- > 0x09 SampleNodesReply  (at most 'maxSampleNodes' nodes)
 -- > 0x0A ObservedAddr      (WF-08: the address the responder sees the requester at)
 -- > 0x0B ObservedAddrReply (NodeId + addrLen(1) + addr; NODE-EXCHANGE.md section 3)
+-- > 0x0C StemStore         (NodeId + key + value + hops(1); NODE-EXCHANGE.md section 4)
 --
 -- See: doc/DHT-NETWORK-PLAN.md section 1.3
 module UmbraVox.Network.DHT.RPC
@@ -38,7 +39,8 @@ import Data.Word (Word64, Word8)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as BC
 
-import UmbraVox.Network.DHT.Types (DHTMessage(..), DHTNode(..), NodeId(..), maxSampleNodes)
+import UmbraVox.Network.DHT.Types
+    ( DHTMessage(..), DHTNode(..), NodeId(..), maxSampleNodes, maxStemHops )
 
 ------------------------------------------------------------------------
 -- Constants
@@ -126,6 +128,10 @@ encodeDHTMessage msg = case msg of
         BS.singleton 0x0B <> encodeNodeId sender
             <> BS.singleton (fromIntegral (BS.length addr)) <> addr
 
+    StemStore sender key value hops ->
+        BS.singleton 0x0C <> encodeNodeId sender
+            <> encodeBytes key <> encodeBytes value <> BS.singleton (fromIntegral hops)
+
 ------------------------------------------------------------------------
 -- Decoding
 ------------------------------------------------------------------------
@@ -150,7 +156,20 @@ decodeDHTMessage bs
         0x09 -> decodeSampleNodesReply (BS.drop 1 bs)
         0x0A -> decodeObservedAddrMsg (BS.drop 1 bs)
         0x0B -> decodeObservedAddrReply (BS.drop 1 bs)
+        0x0C -> decodeStemStore (BS.drop 1 bs)
         _    -> Nothing
+
+-- | Decode StemStore: NodeId(32) + key + value + hops(1).  A hop count
+-- past 'maxStemHops' and trailing bytes do not decode.
+decodeStemStore :: ByteString -> Maybe DHTMessage
+decodeStemStore bs = do
+    (sender, rest1) <- takeNodeId bs
+    (key, rest2)    <- takeBytes rest1
+    (value, rest3)  <- takeBytes rest2
+    (hopsB, rest4)  <- BS.uncons rest3
+    guardEmpty rest4
+    let hops = fromIntegral hopsB :: Int
+    if hops > maxStemHops then Nothing else Just (StemStore sender key value hops)
 
 -- | Decode SampleNodes: NodeId(32).
 decodeSampleNodes :: ByteString -> Maybe DHTMessage

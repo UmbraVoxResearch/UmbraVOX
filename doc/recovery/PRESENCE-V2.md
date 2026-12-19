@@ -73,10 +73,13 @@ base.
 
 ## What a storer, a looker or an observer still sees
 
-- **The publishing node.** Its node id and IP address are seen by the k
-  nodes it stores to. There is no stem routing: Dandelion++ for publication
-  is MVP2. The node id is ephemeral per start unless the node is a bootstrap
-  node.
+- **The publishing node.** Its record goes through a Dandelion++ stem
+  since 2026-12-19 (`NODE-EXCHANGE.md` section 4): the k nodes that store
+  it receive the `Store` from the node that fluffed, not from the
+  publisher. They do see its fail-safe lookup, a `FindValue` from its own
+  address 8-14 s after the record passed, and can time it against the
+  store (threat model A69; how the check is made is an owner item). The
+  node id is ephemeral per start unless the node is a bootstrap node.
 - **The looking node.** Its node id and address are seen by the nodes on the
   lookup path.
 - **Within one epoch,** a slot's key, its record times, the ciphertext length

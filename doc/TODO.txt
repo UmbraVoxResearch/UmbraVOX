@@ -36,7 +36,61 @@ All new work OPEN, no runtime status/evidence changed by this docs update.
       hardening-tcp; threat model A68; CONTACT-CARD.md section 3). Residual: the probe comes from
       the own host (a firewall may admit what the Internet cannot reach); the pairwise presence of
       contacts does not use it; the DHT listen address self-announcement with a dial-back check is
-      the owner's decision (below). Left in A5: Dandelion++ publication and N1-N3.
+      the owner's decision (below). Left in A5: N1-N3.
+      2026-12-19: A5 part 4 built (owner decision 2026-12-17, NODE-EXCHANGE.md section 4: the
+      presence record goes in the new StemStore request (0x0C, T01/T03 open) through a stem of
+      DHT nodes (two successors per 10-minute epoch, mapped per neighbour, fluff 0.1, 10 hops,
+      fail-safe 8-14 s from the acknowledgement, one budget of 120 records per sender per 60 s at
+      every hop) before it is stored; Network/DHT/Stem.hs, new;
+      suite dandelion 14/14, now an MVP suite of the network shard; threat model A69; lane A,
+      uncommitted when written). Residual: the epoch's successor and any node that fluffs see
+      the sender's address; the fail-safe lookup shows the storers the stem (review B1 fixed
+      2026-12-19: docs and test scoped to what holds; how the check is made is an owner item);
+      second review B1/B2 fixed 2026-12-19: the fail-safes of one owner settle oldest first and
+      a refused record is not reported stored; the publisher's first hop has the budget of a
+      round and own records go to either successor per record (the design said one fixed
+      successor: owner item; the relay-forwarding limit and its consequence are T01/T03
+      values, until the third review made the budget one); a refused or dropped record is counted stemmed and stored by the fail-safe from
+      the node's own address. Third review B1/B2 fixed 2026-12-19: one admission budget at every
+      hop (the wire hop count is the sender's claim and selects nothing); the fail-safe starts
+      at the acknowledgement, not at the send (a gone successor made the record go out from the
+      node's own address while the stem send was still in flight, counted stemmed); the stem
+      rotation and mapping under one lock; the fan-out only for a kept record; the full sender
+      table (1024) named as an anonymity-DoS residual and an owner item. Suite dandelion 17/17;
+      the mutation check (both defects back) fails it. Lookups still go direct. Fourth review B1
+      fixed 2026-12-19: a stem path can come back to the publisher (three nodes that all know each
+      other: back at hop 2), which used to fluff its own record from its own address, counted
+      stemmed; the publisher now refuses a StemStore under its own slot keys (nothing kept, fanned
+      out or consumed; the previous hop's fail-safe stores the record from its address: an open
+      owner item, NODE-EXCHANGE.md section 4); N1 (a direct publication its own replay window
+      refuses as a replay is reported not announced; a full window still sends the record to the
+      peers), N2 (three assertions that did not test what they said), N3 (stale text). Suite
+      dandelion 19/19; the mutation check fails it. Fifth review B1 fixed 2026-12-19: forwardStep
+      drew the 50-500 ms stemJitter and discarded it, so every relayed record left at once while
+      the documents said each hop waits; the draw is waited before the send now (the new
+      testForwardStepWaitsJitter measures it with the monotonic clock; testRelayHopLimit reads past
+      the longest jitter; testRelayRefusals compares its two forwards by hop count, since each
+      draws its own jitter). Suite dandelion 20/20; the mutation check (the draw discarded again)
+      fails it. Open, the fifth review's non-blocking findings (lead direction 2: items here, not
+      in the package): R5-N1 DHT.hs publishOwn, the comment at the full fail-safe list says
+      "counted stemmed" where withoutStem counts direct_total (the behaviour is the conservative
+      one: fix the comment, or count both and say so in the residual lists); R5-N2 relayStem's
+      own-key refusal returns before checkedPresence, so a probe StemStore under the node's own
+      slot key costs no Ed25519 verify where any other key costs one (a peer holding a slot key
+      can confirm which node publishes under it by timing the Pong; run checkedPresence first and
+      keep the refusal before admitRelay, or name it in A69's residual); R5-N3 (pre-existing) the
+      fluff's Stores go to the k closest by deriveNodeId key while iterativeFindValue targets
+      NodeId key, so a lookup that misses makes settle store from the node's own address, the
+      publisher included (not verified, the in-process tests mock the lookup: MVP-09 testnet);
+      R5-N4 runDueFailSafes settles the due records one after the other behind the transport's
+      timeouts, so after a dropped batch later due records wait minutes (liveness); R5-N5
+      dhSelfKeys keeps the slot key of every (capability, epoch) of every announce round and never
+      drops one (unbounded on a node that does not restart); R5-N6
+      doc/recovery/REVIEW-2026-12-18-v0.7.0.md "Part 4 done" says "dandelion 17/17" (the suite has
+      20 tests). For T01/T03, with the jitter waited: a stem path of n hops takes up to 0.5 n s
+      before the fluff stores the record, against the fail-safe's shortest window of 8 s.
+      Left in A5: N1
+      relay announcement, N2 distinct networks, N3 cached and decoy lookups.
 [ ] UVS-06 Automatic authorized direct/live relay, first contact, NAT/quota/failover.
 [ ] UVS-07 Replaceable signed bootstrap and independent operator paths.
 [ ] UVS-08 Four-section terminal UX, simple consent settings, lock and delivery.
@@ -609,9 +663,13 @@ Before the MVP (R3):
            address also serves the pairwise presence of contacts
        [ ] Dandelion++ for presence publication: StemStore DHT request, two stem
            successors per 10-minute epoch with a per-neighbour mapping, own records
-           to one fixed successor, fluff 0.1, 50-500 ms jitter, fail-safe timer at
+           to either per record (review B2; the fixed successor is an owner item), fluff 0.1,
+           50-500 ms jitter, fail-safe timer at
            every hop; mvp-gate, mvpExcludedFeatures and the dandelion suite move
-           into the MVP; a multi-node test that the storer never sees the publisher
+           into the MVP; a multi-node test that the storer never sees the publisher (built
+           2026-12-19 as `testFluffNodeStoresNotPublisher`: the storer's `Store` is the fluff
+           node's; it does see the fail-safe lookup of the stem, the publisher first, so the
+           line as written is an owner item, NODE-EXCHANGE.md section 4)
        [ ] scenario nat (AT-07) written 2026-12-17 (relay node, two NATed clients,
            Fast then Private), not run; journeys (AT-16); dht with five or more nodes and a
            late joiner; manual's refused-identity case; lan from a launch with discovery

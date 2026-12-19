@@ -770,6 +770,7 @@ secureMVPSuites =
     , Suite "dht-transport" DHTTransport.runTests
     , Suite "dht-service" DHTService.runTests
     , Suite "node-exchange" NodeExchange.runTests
+    , Suite "dandelion" Dandelion.runTests
     , Suite "dht-dns-bootstrap" DNSBootstrap.runTests
     , Suite "dht-adversarial" DHTAdversarial.runTests
     , Suite "rendezvous" Rendezvous.runTests

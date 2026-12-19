@@ -1183,8 +1183,10 @@ privacyOverlayLines st = do
            , "   A change turns DHT and LAN off; relay-only refuses them and needs a relay"
            , "   (Settings > Discovery > 7)."
            , ""
-           , " [d] DHT  " ++ onOff dhtOn ++ "  publishes your presence from your IP address to DHT nodes"
-           , "               (until Dandelion++), so contacts find you when your address changes"
+           , " [d] DHT  " ++ onOff dhtOn ++ "  publishes your presence to DHT nodes through other nodes first"
+           , "               (Dandelion++), so contacts find you when your address changes; the nodes that"
+           , "               keep it still see a check from this address, and with no other node known it goes"
+           , "               from this address"
            , " [l] LAN  " ++ onOff lanOn ++ "  announces you on the local network (mDNS)"
            , " [p] Path      " ++ privacyPathText stop path
            , " [r] Requests: " ++ show requests ++ " pending (accept, block or ignore)"

@@ -21,9 +21,12 @@
 --
 -- Protocol discipline: one request frame yields exactly one response
 -- frame.  A request the DHT layer answers with 'Nothing' (an accepted
--- 'Store', or a message dropped by policy) is acknowledged with a
--- 'Pong' carrying the responder's own 'NodeId', so the initiator never
--- waits out its timeout and never learns whether a store was accepted.
+-- 'Store', a 'StemStore' whether it is relayed or refused, or a message
+-- dropped by policy) is acknowledged with a 'Pong' carrying the
+-- responder's own 'NodeId', so the initiator never waits out its
+-- timeout and never learns whether a store was accepted.  The relay of a
+-- 'StemStore' (Dandelion++, "UmbraVox.Network.DHT.Stem") runs on in the
+-- background after that acknowledgement.
 -- Any frame that fails to decrypt, decode, or carry the 'AppDHT'
 -- prefix terminates the connection (the Noise counters can no longer
 -- be trusted to be in step).
@@ -257,10 +260,15 @@ messageSender (SampleNodes nid)        = nid
 messageSender (SampleNodesReply nid _) = nid
 messageSender (ObservedAddr nid)       = nid
 messageSender (ObservedAddrReply nid _) = nid
+messageSender (StemStore nid _ _ _)     = nid
 
+-- | A request that carries a record to store: a 'Store', or a 'StemStore'
+-- (Dandelion++, NODE-EXCHANGE.md section 4) whether this node keeps it or
+-- relays it.  Both count against the per-connection store cap.
 isStoreMessage :: DHTMessage -> Bool
-isStoreMessage Store{} = True
-isStoreMessage _       = False
+isStoreMessage Store{}     = True
+isStoreMessage StemStore{} = True
+isStoreMessage _           = False
 
 -- | Encrypt and send one application payload, advancing the session's
 -- send counter.  Returns 'False' (state unchanged) if the nonce space

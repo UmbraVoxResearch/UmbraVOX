@@ -367,10 +367,16 @@ that fail node ID verification are immediately banned.
 
 ### 4.2 Dandelion++ Integration
 
-Status 2026-12-16: not implemented. `routingPolicy` classifies messages, but
-no sender uses it, and every store and lookup goes straight to the closest
-nodes. Stem routing of presence publication is MVP2 (owner decision
-2026-12-16, `doc/recovery/POST-MVP.md`). The plan below is the design.
+Status 2026-12-19: presence publication is stem-routed. The owner brought
+Dandelion++ into the MVP on 2026-12-17 (`doc/recovery/NODE-EXCHANGE.md`
+section 4, "Built" 2026-12-19: `Network/DHT/Stem.hs`, the `StemStore`
+request 0x0C, two successors per epoch, the fail-safe timer). Every
+lookup, self-lookup included, still goes straight to the closest nodes
+(N3, cached and decoy lookups: open); the fail-safe's lookup among them,
+so the storers see a lookup from every node of the stem, the publisher
+first, 8-14 s after the record passed (threat model A69; how the check
+is made is an owner item, NODE-EXCHANGE.md section 4); `routingPolicy`
+classifies messages but no sender uses it. The plan below is the design.
 
 - DHT lookups for our own node ID use stem-phase routing to prevent
   origin-IP correlation.
@@ -538,7 +544,9 @@ MILESTONE M24: DHT NETWORK + UNIFIED DISCOVERY (v0.4.0)
   [ ] M24.4.1 Wire DHT into DiscoveryManager as DiscDHT source
       not done: DiscoveryManager in Discovery.hs does not include DHT source
   [ ] M24.4.2 Dandelion++ integration: stem-route self-lookups and self-stores
-      not done: Dandelion.hs not wired to DHT
+      partly done 2026-12-19: presence self-stores go through a stem (StemStore,
+      Network/DHT/Stem.hs, NODE-EXCHANGE.md section 4); lookups still go direct
+      (N3 open)
   [x] M24.4.3 PeerManager integration: SourceDHT scoring and ban propagation
       done: SourceDHT variant in PeerManager.hs; peerSourceTag "[DHT]" in TUI/Dialog.hs
   [ ] M24.4.4 Transport integration: DHT message type prefix in Noise payload

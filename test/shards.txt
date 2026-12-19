@@ -89,6 +89,7 @@ dht-service
 node-exchange
 dht-dns-bootstrap
 dht-adversarial
+dandelion
 presence-sync
 card-reach
 live-relay
@@ -204,12 +205,12 @@ crypto-integrity
 vector-integrity
 
 # POST-MVP (owner decision 2026-12-16): network features that follow the
-# first MVP: the rendezvous service (S2), peer exchange (excluded; R4b) and
-# Dandelion++ (unreachable in the MVP client; R4b).
+# first MVP: the rendezvous service (S2) and peer exchange (excluded; R4b).
+# Dandelion++ publication is in the MVP (owner decision 2026-12-17); its
+# suite moved to [network] on 2026-12-19.
 [post-mvp-net] scope=post-mvp deadline=900
 rendezvous
 rendezvous-client
-dandelion
 
 # POST-MVP (owner decision 2026-12-16): VRF (T14), live groups (S1), the
 # external bridges, export/import, session persistence and the persistent
