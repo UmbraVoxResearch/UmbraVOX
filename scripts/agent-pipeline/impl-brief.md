@@ -8,17 +8,22 @@ command with ONE blocking call, e.g.
    package (a run that ended early, e.g. on a provider error): read `git status` and `git diff`, continue
    and finish it; do not start over. ONE package per run: when it is complete, write the report and
    stop; never start the next package in the same run.
-1. Package: the first item of doc/recovery/HANDOFF.md section 3 "Immediately next" that is not lane B's
-   (use a brief in scripts/agent-pipeline/packages/ if one exists for it, e.g. WF-09-lock.md). If none
-   is left, the next agent-doable open item of doc/recovery/FINISH-PRODUCTION-MVP.md sections 10-12.
+1. Package: the first open item (`[ ]`) of the lane A work queue, section 5 of
+   doc/recovery/REVIEW-2026-12-18-v0.7.0.md (it supersedes the order of HANDOFF section 3 "Immediately
+   next"; its UX contract, section 3, and owner decisions REV-D1..D4 are binding). Use a brief in
+   scripts/agent-pipeline/packages/ if one exists for it (e.g. WF-09-lock.md for A3). Mark the item `[x]`
+   with the date in that file when it is complete. If the queue is empty, the next agent-doable open item
+   of doc/recovery/FINISH-PRODUCTION-MVP.md sections 10-12.
    Lane B (a parallel goose, doc/recovery/HANDOFF-LANE-B.md) owns: UVS-BUILD-01 reproducibility of
    dist/ and `./uv release secure-mvp`; the F* SHA512 stall and F* gate (HANDOFF section 3 items 0-1);
-   MVP-09 testnet (deferred until the lanes end). Do not take those, and do not edit tools/pkg/dist,
+   MVP-09 testnet (deferred until the lanes end); the launcher, PIE/RELRO, SBOM and license packaging
+   (B3-B5). Do not take those, and do not edit tools/pkg/dist,
    tools/cmd/umbravox-vm/cmd_dist.go, cmd_release*.go, scripts/dist-*, packaging/ or
    test/evidence/formal-proofs/. Owner-only items (human independent review, T08 release authorization,
    signing, builder qualification, publication): record as owner items, skip. Keep it to what one run
    can finish; leave the rest first in "Immediately next". HANDOFF section 3 must keep the line
-   "Lane B (parallel worktree, branch lane-b): doc/recovery/HANDOFF-LANE-B.md"; add it if missing.
+   "Lane B (parallel worktree, branch lane-b): doc/recovery/HANDOFF-LANE-B.md" and the line
+   "Review of v0.7.0 and the work queue: doc/recovery/REVIEW-2026-12-18-v0.7.0.md"; add them if missing.
 2. Implement code, tests and docs (RULES.md "Docs"). Check with `./uv exec -- bash scripts/dev/devbuild.sh`
    (zero errors and warnings), the affected suites (`./uv exec -- bash scripts/dev/suites.sh <suites>`),
    all rc=0, and `./uv check complexity` (max 8). These are the only per-package checks.

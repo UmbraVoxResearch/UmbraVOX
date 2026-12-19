@@ -17,6 +17,19 @@ Recorded 2026-12-03, owner selections in the recovery conversation. D01-C was ex
 | D10-B | APPROVED; groups moved after the MVP 2026-12-15 (S1) | One-to-one AND live group text messaging in production MVP. No voice/video or offline delivery. |
 | D11 | APPROVED | Continue full charter and all existing product goals after production-ready MVP; maintain active/deferred ledger and do not stop at MVP. |
 
+## v0.7.0 strict review: UX contract, passphrase, notes, hardening (DECIDED 2026-12-19)
+
+The owner answered four questions on the 2026-12-18 critical review of the v0.7.0 strict
+distributable (findings, assessment and work queue: [REVIEW-2026-12-18-v0.7.0.md](REVIEW-2026-12-18-v0.7.0.md)).
+No crypto, protocol, wire or release approval is implied; D03-B, D04-A, D06-C and T15 are unchanged.
+
+| ID | Status | Owner-approved direction |
+|---|---|---|
+| REV-D1 | APPROVED | The review's terminal UX contract (menus, modals, flows 1-7, REV-01..12) is the binding MVP UX baseline. A moderated usability study (both mouse-first and keyboard-only, at least 8 first-time users per formative round, repeated until no critical blocker remains) is a release gate. The review's quantitative targets (90 % task completion, 100 % on the safety distinctions) are its proposals; the owner confirms the numbers with the study protocol. |
+| REV-D2 | APPROVED | Passphrase policy (R05): reject weak passphrases by a minimum-strength rule and offer a locally generated passphrase. T15 is unchanged (scrypt after the MVP); the offline-guessing residual risk of the fast derivation is recorded in the threat model. |
+| REV-D3 | APPROVED | Secure Notes (R19) stay in the strict MVP as a session-only feature: labelled as not saved, no persistence implication, the duplicate rows fixed. |
+| REV-D4 | APPROVED | Package hardening (R09-R11) for the MVP: the launcher resolves symlinks and clears the dynamic loader's environment variables; the binaries are PIE with full RELRO (BIND_NOW) if the pinned GHC toolchain supports it, otherwise a documented exception reviewed with the release. |
+
 ## Owner amendment — simplified production MVP and every-build distributables (APPROVED 2026-12-18)
 
 The owner explicitly approved all twelve decisions in one message, followed by the instruction that every build produces distributables in dist/ for supported platforms. The exact approved directions are recorded below. These amend inconsistent prior MVP product behavior only. Earlier wording is retained as history. See [FINISH-PRODUCTION-MVP.md](FINISH-PRODUCTION-MVP.md) for implementation and acceptance, including preserved earlier governance decisions and pending applicability questions. No new crypto/protocol/release approval is implied.

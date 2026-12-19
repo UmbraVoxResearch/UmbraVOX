@@ -49,7 +49,7 @@ jobs at once"). Two lanes is the limit of the current host (5 vCPUs, 23 GB).
 |---|---|---|
 | checkout | main checkout, branch `main` | worktree `build/worktrees/lane-b`, branch `lane-b` |
 | driver | `scripts/agent-pipeline/driver.sh` | `scripts/agent-pipeline/driver-b.sh` |
-| work | HANDOFF section 3 "Immediately next" and FINISH-PRODUCTION-MVP sections 10-12 (Haskell app) | its own list in `impl-brief-b.md`: B1 UVS-BUILD-01 reproducibility and `./uv release secure-mvp`; B2 the F* SHA512 stall and F* gate. MVP-09 testnet waits until the lanes end (it needs many VMs) |
+| work | the lane A work queue A1-A12 of `REVIEW-2026-12-18-v0.7.0.md` section 5 (since 2026-12-19; it holds the former "Immediately next" items), then FINISH-PRODUCTION-MVP sections 10-12 (Haskell app) | its own list in `impl-brief-b.md`: B1 UVS-BUILD-01 reproducibility and `./uv release secure-mvp`; B2 the F* SHA512 stall and F* gate; B3 launcher; B4 PIE/full RELRO; B5 SBOM/licenses in the package. MVP-09 testnet waits until the lanes end (it needs many VMs) |
 | VM | 11264 MB, 3 cores | 8192 MB, 2 cores, after `vmwait.sh` |
 | shared docs | owns HANDOFF, CHANGELOG, TODO, status register, threat model, QUICKSTART | writes `doc/recovery/HANDOFF-LANE-B.md` instead; folded into the shared docs when the lanes end |
 | push | after the full gates on each batch | never; lane A's driver cherry-picks `lane-b` into main before its full gates; lane B's driver rebases `lane-b` onto main between packages |

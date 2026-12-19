@@ -17,6 +17,17 @@ a package below requires a build, and do NOT commit. Wait for a VM command with 
        or --lax, never raise the 3600 s per-module bound, never relax a gate. Then the gate on the
        repaired modules each alone (scripts/dev/fgate-many.sh), the 7 KAT modules, then `./uv verify`.
        F* may need more memory than your VM: a killed guest is a failed run; report it in BLOCKED.md.
+   B3. Launcher (doc/recovery/REVIEW-2026-12-18-v0.7.0.md R09, R10; owner decision REV-D4): the package
+       launchers resolve their real location through symlinks and clear the dynamic loader variables
+       (LD_PRELOAD, LD_LIBRARY_PATH, LD_AUDIT and the other LD_* the loader reads) before exec; tests:
+       symlinked launcher, path with spaces, relocated package, inert LD_PRELOAD has no effect.
+   B4. PIE and full RELRO (R11, REV-D4): find whether the pinned GHC toolchain links the strict
+       executables as PIE with -z now/-z relro; if yes build them so and check with readelf in the dist
+       smoke; if not, write the documented exception with the evidence. UmbraVox.cabal may be edited
+       for this (say so in the report).
+   B5. Package provenance (R08, R12): ship the generated SBOM, NOTICE and third-party license texts in
+       each package and bind the package to its manifest (source commit, dirty flag, profile, target);
+       the dist smoke checks they are present.
    When every id is done, write build/test-tmp/goose/DONE.md and stop.
 2. Implement code, tests and docs (Lane B docs rule). Checks: host Go tests of tools/ (RULES.md),
    `./uv exec -- bash scripts/dev/devbuild.sh` when Haskell or the build changed, the affected suites,
