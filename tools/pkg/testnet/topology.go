@@ -18,7 +18,20 @@ const (
 	DNSAddr    = WANPrefix + ".53"
 	Zone       = "umbravox.test"
 	DHTRecord  = "_umbravox-dht." + Zone
+
+	// tnTable is the nftables table (bridge family) of the network VM's
+	// counters (CounterScript).
+	tnTable = "tn"
 )
+
+// nftKeywords are words of nft's grammar that a chain of the role scripts
+// or of a counter script must not be named after: a keyword is a syntax
+// error there ("fwd" was one, 2026-12-19), and so is a quoted name.
+var nftKeywords = map[string]bool{
+	"nat": true, "filter": true, "forward": true, "prerouting": true, "postrouting": true,
+	"input": true, "output": true, "fwd": true, "masquerade": true, "counter": true,
+	"bridge": true,
+}
 
 // LAN is one segment. A public LAN is routed to the WAN by the network VM;
 // a NAT LAN sits behind its own NAT router (a network namespace in the
@@ -273,20 +286,26 @@ func listenArgs(addrs []string) string {
 
 // ClientOptions are what a client VM runs.
 type ClientOptions struct {
-	Rows, Cols int               // terminal size of ttyS1
+	Rows, Cols int               // terminal size of the console
 	Config     map[string]string // the client's configuration file (key = value; S2: no environment variables)
 	Args       []string          // client arguments
 	StartApp   bool              // start the client at boot (otherwise only by ctl)
 }
 
 // ClientScript returns the role script of a client VM: its address, default
-// route and resolver, the application disk, and the client on ttyS1 (a new
-// session with ttyS1 as its controlling terminal, so the TUI has a real
-// /dev/tty). The client's data directory is /work/data on the VM's tmpfs,
+// route and resolver, the application disk, and the client on its virtio
+// console /dev/hvc0 (a new session with the console as its controlling
+// terminal, so the TUI has a real /dev/tty; the kernel module is loaded
+// at boot by the image and probed again here, and the role fails when the
+// console is missing). The client's data directory is /work/data on the VM's tmpfs,
 // holding its configuration file (debug_log on, then o.Config); its event
 // log is mirrored to /output once a second. app_start, app_stop and
 // conf_set (change one key of the configuration, or remove it with no
-// value) are exported for control scripts.
+// value) are exported for control scripts. app_start sets the terminal
+// size on the client's own stdin after the tty is opened: a serial
+// port's window size lives in its tty, which is released when the last
+// descriptor closes, so a stty before the start did not reach the client
+// ("Terminal size: 0x0", the lan run of 2026-12-19).
 func ClientScript(t Topology, c Client, o ClientOptions) (string, error) {
 	if err := t.Validate(); err != nil {
 		return "", err
@@ -334,9 +353,12 @@ mount -o ro,exec -t ext4 /dev/vdc /app || exit 4
 set +x
 export LD_LIBRARY_PATH=/app/lib HOME=/root TERM=xterm-256color LANG=C.UTF-8
 mkdir -p /work/data && chmod 700 /work/data
-%sstty -F /dev/ttyS1 rows %d cols %d
-app_start() {
-    ( setsid --ctty --wait /app/bin/umbravox %s </dev/ttyS1 >/dev/ttyS1 2>&1; echo $? > /output/app-exit ) &
+modprobe virtio_console 2>/dev/null
+for i in 1 2 3 4 5 6 7 8 9 10; do [ -e /dev/hvc0 ] && break; sleep 1; done
+[ -e /dev/hvc0 ] || { echo "no /dev/hvc0: the virtio console is missing" >&2; exit 5; }
+systemctl stop serial-getty@hvc0.service 2>/dev/null || true
+%sapp_start() {
+    ( setsid --ctty --wait sh -c 'stty rows %d cols %d && exec "$@"' umbravox /app/bin/umbravox %s </dev/hvc0 >/dev/hvc0 2>&1; echo $? > /output/app-exit ) &
     sleep 0.5
     pgrep -f /app/bin/umbravox | head -1 > /run/app.pid
 }

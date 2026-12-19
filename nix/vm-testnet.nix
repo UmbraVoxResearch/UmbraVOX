@@ -11,7 +11,7 @@
 #            (dnsmasq, authoritative for umbravox.test only, listening only
 #            on the test networks);
 #   client   the UmbraVOX client from the application disk, on the second
-#            serial port (ttyS1), which the harness drives.
+#            virtio console (hvc0), which the harness drives.
 #
 # The image runs no network service by itself.  At boot one service mounts
 # the per-VM configuration disk (/dev/vdb, ext2, read-only), the output share
@@ -34,10 +34,24 @@ let
       "virtio_pci" "virtio_blk" "virtio_net" "9p" "9pnet" "9pnet_virtio" "ext4"
     ];
     # Bridges, veth pairs, namespaces and NAT are configured by the role script.
-    boot.kernelModules = [ "bridge" "veth" "nf_tables" "nft_nat" "nft_masq" "nft_chain_nat" ];
-    # The kernel console is ttyS0 (the harness logs it); ttyS1 carries the
-    # client's terminal and has no getty.
+    # virtio_console: the client's terminal (/dev/hvc0, the harness's socket
+    # through a virtconsole); the ISA UART of ttyS1 moved the client's
+    # full-screen redraws at about 9.5 KB/s (MVP-09, 2026-12-19).
+    boot.kernelModules = [ "bridge" "veth" "nf_tables" "nft_nat" "nft_masq" "nft_chain_nat" "virtio_console" ];
+    # The kernel console is ttyS0 (the harness logs it); ttyS1 has no getty.
     boot.kernelParams = lib.mkForce [ "console=ttyS0" "panic=1" ];
+    # No getty on the client's console: systemd-getty-generator starts
+    # serial-getty@hvc0 for the virtio console, and its agetty/login took
+    # the tty from the client about a second after the client started on
+    # it (the client died of SIGHUP, exit 129, both clients of the manual
+    # run of 2026-12-19). The role script stops the unit too.
+    systemd.services."serial-getty@hvc0".enable = false;
+    # No time synchronisation: timesyncd resolved the four NTP pool names
+    # of the default configuration through the test DNS server (40 queries
+    # in the first 30 seconds of a client, 2026-12-19), which the
+    # first-launch step of AT-16 counts as the client's egress. The VMs
+    # take the host's clock.
+    services.timesyncd.enable = false;
 
     networking.hostName = "umbravox-testnet";
     # Every address, route and filter comes from the role script; the test

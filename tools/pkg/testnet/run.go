@@ -110,6 +110,38 @@ func (vm *VM) Ctl(script string, timeout time.Duration) (int, string, error) {
 	return rc, string(out), nil
 }
 
+// LastLines returns the last n lines of a control script's output, joined
+// with " | " (the end of a step's detail).
+func LastLines(s string, n int) string {
+	l := strings.Split(strings.TrimRight(s, "\n"), "\n")
+	if len(l) > n {
+		l = l[len(l)-n:]
+	}
+	return strings.Join(l, " | ")
+}
+
+// RefusedCtl judges the result of a control script that must not succeed
+// (expectCtlFails): rc and out are what Ctl returned once the script ran,
+// want is the text the refusal itself prints. A script that did not run as
+// intended is not a refusal: exit 0; 126 or 127 (not executable, command
+// not found); 128 or more (killed by a signal, or out of range); or a
+// failure whose output does not show want (it failed for another reason).
+// Ctl's own error (a timeout, a lost share, a VM that ended: no status at
+// all) is the caller's failure and never comes here: a check that could
+// not run is never a passed refusal (review of B9, 2026-12-19: a script
+// that timed out or never ran was recorded as a passed refusal).
+func RefusedCtl(rc int, out, want string) error {
+	switch {
+	case rc == 0:
+		return fmt.Errorf("exit 0, expected a failure: %s", LastLines(out, 4))
+	case rc >= 126:
+		return fmt.Errorf("exit %d: the script itself did not run (126 not executable, 127 not found, 128 or more killed): %s", rc, LastLines(out, 4))
+	case !strings.Contains(out, want):
+		return fmt.Errorf("exit %d, but not the expected failure %q: %s", rc, want, LastLines(out, 4))
+	}
+	return nil
+}
+
 // Stop asks the guest to end (the control file "stop"), waits for QEMU to
 // exit and kills it after the grace period. It reports whether the VM ended
 // on its own.
@@ -129,11 +161,22 @@ func (vm *VM) Stop(grace time.Duration) bool {
 	}
 }
 
-// Term is the harness end of a client's ttyS1.
+// Term is the harness end of a client's console (its virtio console).
 type Term struct {
 	conn   net.Conn
 	Screen *Screen
 	closed chan struct{}
+
+	// arrivals is when (milliseconds since the connection) and how much
+	// the client wrote: the cost of its redraws on the emulated serial
+	// line (WriteTiming).
+	timesMu sync.Mutex
+	times   []arrival
+	started time.Time
+}
+
+type arrival struct {
+	ms, n int
 }
 
 // DialTerm connects to a client's terminal socket, retrying until QEMU has
@@ -152,13 +195,16 @@ func DialTerm(path string, rows, cols int, timeout time.Duration) (*Term, error)
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
-	t := &Term{conn: conn, Screen: NewScreen(rows, cols), closed: make(chan struct{})}
+	t := &Term{conn: conn, Screen: NewScreen(rows, cols), closed: make(chan struct{}), started: time.Now()}
 	go func() {
 		buf := make([]byte, 4096)
 		for {
 			n, err := conn.Read(buf)
 			if n > 0 {
 				_, _ = t.Screen.Write(buf[:n])
+				t.timesMu.Lock()
+				t.times = append(t.times, arrival{int(time.Since(t.started) / time.Millisecond), n})
+				t.timesMu.Unlock()
 			}
 			if err != nil {
 				close(t.closed)
@@ -186,14 +232,14 @@ func (t *Term) WaitFor(what string, timeout time.Duration, cond func(screen stri
 			return nil
 		}
 		if time.Now().After(deadline) {
-			return fmt.Errorf("%w waiting for %s", ErrTimeout, what)
+			return fmt.Errorf("%w waiting for %s; the status line shows %q", ErrTimeout, what, t.Screen.StatusLine())
 		}
 		select {
 		case <-t.closed:
 			if cond(t.Screen.Text()) {
 				return nil
 			}
-			return fmt.Errorf("terminal closed waiting for %s", what)
+			return fmt.Errorf("terminal closed waiting for %s; the status line shows %q", what, t.Screen.StatusLine())
 		case <-time.After(200 * time.Millisecond):
 		}
 	}
@@ -206,6 +252,20 @@ func (t *Term) WaitText(text string, timeout time.Duration) error {
 
 // Close ends the connection.
 func (t *Term) Close() { _ = t.conn.Close() }
+
+// WriteTiming writes when the client's output arrived (milliseconds since
+// the connection, bytes per read, one line each) to path: a full redraw
+// of the client's screen is about 10 KB, so the gaps between bursts are
+// what a redraw costs, and a steady trickle is the serial line's speed.
+func (t *Term) WriteTiming(path string) error {
+	t.timesMu.Lock()
+	defer t.timesMu.Unlock()
+	var b strings.Builder
+	for _, a := range t.times {
+		fmt.Fprintf(&b, "%d\t%d\n", a.ms, a.n)
+	}
+	return os.WriteFile(path, []byte(b.String()), 0o644)
+}
 
 // Keys the TUI understands.
 const (

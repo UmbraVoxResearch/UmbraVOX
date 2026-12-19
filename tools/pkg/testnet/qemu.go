@@ -15,7 +15,7 @@ type VMFiles struct {
 	App      string // ext2 application disk (clients only)
 	Output   string // directory shared as 9p tag "output"
 	Console  string // ttyS0 log file
-	TUI      string // unix socket of ttyS1 (clients only)
+	TUI      string // unix socket of the client's console (hvc0)
 	LinkSock string // unix socket of the client's link (clients only)
 }
 
@@ -56,15 +56,27 @@ func NetworkArgs(t Topology, f VMFiles, r Resources, sockDir string) []string {
 
 // ClientArgs returns the QEMU arguments of client i: the application disk,
 // its link socket (connecting to the network VM, retried until it listens)
-// and ttyS1 on a listening unix socket for the harness.
+// and its virtio console (hvc0) on a listening unix socket for the harness.
 func ClientArgs(i int, f VMFiles, r Resources) []string {
 	args := common(f, r)
 	args = append(args,
 		"-drive", "if=virtio,format=raw,readonly=on,file="+f.App,
 		"-netdev", fmt.Sprintf("stream,id=l0,server=off,reconnect-ms=500,addr.type=unix,addr.path=%s", f.LinkSock),
 		"-device", fmt.Sprintf("virtio-net-pci,netdev=l0,mac=%s", MAC(i, false)),
-		"-chardev", fmt.Sprintf("socket,id=tui,path=%s,server=on,wait=off", f.TUI),
-		"-serial", "chardev:tui",
+		// wait=on: QEMU holds the guest until the harness is connected,
+		// so nothing the client writes to its console (its first prompt is
+		// printed within a second of the role script starting it) is
+		// dropped. The harness dials every client's terminal right
+		// after starting its VM (tnRun.start).
+		// The client's terminal is a virtio console (/dev/hvc0 in the
+		// guest), not the ISA 16550 of ttyS1: the client redraws its
+		// whole screen (about 10 KB) for every key, and the emulated
+		// UART moved it one byte per exit at about 9.5 KB/s (measured
+		// 2026-12-19: a 24-character fingerprint took half a minute),
+		// where the virtqueue carries a redraw in a few writes.
+		"-chardev", fmt.Sprintf("socket,id=tui,path=%s,server=on,wait=on", f.TUI),
+		"-device", "virtio-serial-pci,id=vser",
+		"-device", "virtconsole,chardev=tui,name=umbravox-tui",
 	)
 	return args
 }

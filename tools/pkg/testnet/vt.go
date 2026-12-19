@@ -43,7 +43,12 @@ const (
 
 // NewScreen returns a blank screen of the given size.
 func NewScreen(rows, cols int) *Screen {
-	s := &Screen{rows: rows, cols: cols, rawLimit: 4 << 20}
+	// The client redraws its whole screen (about 10 KB) for every key: a
+	// scenario that types invitations and cards produces tens of
+	// megabytes, and the raw stream is where a dialog title that the
+	// rendered screen cannot show (the contact card) is read from. The
+	// 4 MB of the first runs cut the stream before the card (2026-12-19).
+	s := &Screen{rows: rows, cols: cols, rawLimit: 256 << 20}
 	s.cells = make([][]rune, rows)
 	for i := range s.cells {
 		s.cells[i] = blankRow(cols)
@@ -270,6 +275,17 @@ func (s *Screen) Text() string {
 	return strings.Join(lines, "\n")
 }
 
+// StatusLine returns the last row of the screen, the client's status line:
+// what a wait that timed out last saw there.
+func (s *Screen) StatusLine() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.cells) == 0 {
+		return ""
+	}
+	return strings.TrimSpace(string(s.cells[len(s.cells)-1]))
+}
+
 // Contains reports whether the current screen shows text on one line.
 func (s *Screen) Contains(text string) bool {
 	return strings.Contains(s.Text(), text)
@@ -315,7 +331,7 @@ func (s *Screen) RawSince(mark int) string {
 	return r[mark:]
 }
 
-// Raw returns the output received so far (capped at 4 MiB).
+// Raw returns the output received so far (the rawLimit of NewScreen: 256 MB).
 func (s *Screen) Raw() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()

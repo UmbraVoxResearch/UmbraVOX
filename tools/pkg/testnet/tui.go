@@ -13,6 +13,7 @@ import (
 const (
 	KeyF2    = "\x1bOQ"
 	KeyF3    = "\x1bOR"
+	KeyF5    = "\x1b[15~" // xterm's F5 (Input.hs reads ESC [ 15 ~): the Privacy panel
 	KeyCtrlN = "\x0e"
 	KeyCtrlQ = "\x11"
 )
@@ -20,23 +21,53 @@ const (
 // Preferences menu items (menuTabItems MenuPrefs).
 const MenuSettings = 0
 
-// Identity menu items (src/UmbraVox/TUI/Types.hs, menuTabItems MenuIdentity).
+// Identity menu items (src/UmbraVox/TUI/Types.hs, allMenuEntries
+// MenuIdentity, every item: the development profile refuses none; the
+// Lock item of WF-09 moved the lower three down by one on 2026-12-19).
+// TestMenuItemsMatchSource reads the list and fails when it moves again.
 const (
-	MenuAddContact       = 4
-	MenuVerifyContact    = 5
-	MenuCreateInvitation = 7
+	MenuAddContact       = 5
+	MenuVerifyContact    = 6
+	MenuCreateInvitation = 8
 )
 
 // Type sends keys one at a time with a short pause, so that escape
 // sequences and characters reach the TUI's reader as separate events.
+// A lone Esc is followed by Settle: the TUI's reader (Input.hs readKey)
+// takes an ESC as a sequence start whenever another byte is already
+// waiting, and it reads keys in a loop that sleeps 250 ms when nothing
+// is waiting, so an Esc sent 60 ms before the next escape sequence was
+// swallowed with it (the Browse dialog never reopened in the lan run of
+// 2026-12-19). Only when the screen has settled is the next key sent.
 func (t *Term) Type(keys ...string) error {
 	for _, k := range keys {
 		if err := t.Send(k); err != nil {
 			return err
 		}
+		if k == KeyEsc {
+			t.Settle(400*time.Millisecond, 15*time.Second)
+			continue
+		}
 		time.Sleep(60 * time.Millisecond)
 	}
 	return nil
+}
+
+// Settle returns when the client's output has stopped for quiet (it has
+// finished redrawing what the last key made it change), or at timeout.
+func (t *Term) Settle(quiet, timeout time.Duration) {
+	deadline := time.Now().Add(timeout)
+	last, changed := t.Screen.RawLen(), time.Now()
+	for time.Now().Before(deadline) {
+		time.Sleep(100 * time.Millisecond)
+		if n := t.Screen.RawLen(); n != last {
+			last, changed = n, time.Now()
+			continue
+		}
+		if time.Since(changed) >= quiet {
+			return
+		}
+	}
 }
 
 // TypeText sends text character by character.
@@ -111,6 +142,28 @@ func ReadRelayEntry(text string) (string, error) {
 		return "", fmt.Errorf("no relay entry")
 	}
 	return m[1], nil
+}
+
+// CardURI is a contact card as the client writes it: the prefix and the
+// hex of the signed card (at most 512 bytes; Identity/Card.hs).
+type CardURI struct{ URI, Hex string }
+
+var cardURI = regexp.MustCompile(`umbravox://card#([0-9a-f]+)`)
+
+// ReadCardURI returns the first contact card (umbravox://card#<hex>) in
+// text, as the client's terminal output or screen shows it. A run of hex
+// that is cut short (an odd count, or under the card's minimum of the
+// magic, version, two keys, token, counts and signature, 144 bytes) is
+// not a card.
+func ReadCardURI(text string) (CardURI, error) {
+	m := cardURI.FindStringSubmatch(text)
+	if m == nil {
+		return CardURI{}, fmt.Errorf("no contact card")
+	}
+	if len(m[1]) < 2*144 || len(m[1]) > 1024 || len(m[1])%2 != 0 {
+		return CardURI{}, fmt.Errorf("contact card with %d hex digits", len(m[1]))
+	}
+	return CardURI{URI: m[0], Hex: m[1]}, nil
 }
 
 var groupRun = regexp.MustCompile(`[0-9a-f]{4}(?::[0-9a-f]{4})+`)
@@ -200,7 +253,12 @@ func (t *Term) Click(text string) error {
 	if !ok {
 		return fmt.Errorf("%q not on screen", text)
 	}
-	x, y := col+len([]rune(text))/2+1, row+1
+	return t.ClickAt(col+len([]rune(text))/2+1, row+1)
+}
+
+// ClickAt clicks a 1-based terminal column and row (the client's mouse
+// coordinates, Types.hs KeyMouseLeft).
+func (t *Term) ClickAt(x, y int) error {
 	return t.Type(fmt.Sprintf("\x1b[<0;%d;%dM", x, y), fmt.Sprintf("\x1b[<0;%d;%dm", x, y))
 }
 
@@ -225,7 +283,12 @@ func (t *Term) menu(key string, index int) error {
 }
 
 // Prompt waits for a prompt whose title contains title, types value and
-// submits it.
+// submits it. The client redraws its whole screen for every character
+// typed into a prompt (Render.hs: the prompt's buffer is part of the
+// render token), which costs it about a second a character on the
+// emulated serial line: Prompt waits until the client has consumed the
+// value (its output stopped) before it submits, so a long value is not
+// cut short by a submit the caller then times out on.
 func (t *Term) Prompt(title, value string) error {
 	if err := t.WaitText(title, 15*time.Second); err != nil {
 		return err
@@ -233,5 +296,38 @@ func (t *Term) Prompt(title, value string) error {
 	if err := t.TypeText(value); err != nil {
 		return err
 	}
+	t.Settle(3*time.Second, time.Duration(3*(len(value)+4))*time.Second+30*time.Second)
 	return t.Type(KeyEnter)
 }
+
+// OpenPrivacy opens the Privacy panel (F5) and waits for it.
+func (t *Term) OpenPrivacy() error {
+	if err := t.Type(KeyF5); err != nil {
+		return err
+	}
+	return t.WaitText("Privacy settings", 15*time.Second)
+}
+
+// PanelSetting brings the Privacy panel's line that starts with marker to
+// show want (the panel's own value, e.g. "[1] Requests:  " with "CARD", or
+// "[l] LAN  " with "ON "): the key is pressed only when the value differs,
+// since the panel's keys toggle (a second press would undo the change).
+// The panel stays open.
+func (t *Term) PanelSetting(marker, want, key string) error {
+	if !strings.Contains(t.Screen.Text(), marker+want) {
+		if err := t.Type(key); err != nil {
+			return err
+		}
+	}
+	return t.WaitText(marker+want, 15*time.Second)
+}
+
+// The Privacy panel's lines (Dialog.hs, privacyOverlayLines): the two
+// settings by number, the DHT and LAN switches by letter.
+const (
+	// " [n] " ++ name padded to 12 ++ value padded to 5 (panelSetting):
+	// "Requests:" padded to 12 leaves three spaces before the value.
+	PanelRequests = "[1] Requests:   "
+	PanelDHT      = "[d] DHT  "
+	PanelLAN      = "[l] LAN  "
+)

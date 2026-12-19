@@ -7,6 +7,119 @@ lanes end.
 
 ## State
 
+- 2026-12-19 17:18–18:20 UTC, **B9 review fix (blocking findings 1 and 2 of the review of 17:18 UTC, its
+  non-blocking findings 3–6, and one more silent-pass check found while finishing it) — done in the working
+  tree; nothing committed.** Final runs on the final code: `lan` run 8 **18 of 21**, `journeys` run 4
+  **77 of 80**, `manual` run 7 **56 of 57** (`dht` 1 and `nat` 1 unchanged: 67 of 68, 66 of 67); every
+  functional step passes, the failing checks are the same product findings (A7/A10, the mDNS eviction).
+  The first fix run (17:18–17:36) was cut off by the provider's usage limit before it could write its
+  report; the second (18:06–18:20) verified its tree and finished it.
+  - **Finding 1 (fail-open refusal):** `expectCtlFails` took `Ctl`'s own error (the script never ran: a
+    timeout, a stuck share, a VM that ended) and any non-zero status as a passed refusal. Now
+    `testnet.RefusedCtl` (`run.go`): a control script that must fail is the expected refusal only when
+    it ran and failed as intended (the output shows the refusal's own text; exit 0, 126, 127, a signal
+    or another failure is not one), and a script that did not run fails the step. J4's "a2 cannot resolve
+    the test zone" requires ldns `drill`'s "error sending query". Tests: `TestRefusedCtl`,
+    `TestExpectCtlFailsFailsClosed`.
+  - **Finding 2 (the counters were late):** J1's and `lan`'s "sends/announces nothing" counters were
+    installed after the launches, so the start-up burst they exist to catch was outside them. Now the
+    counted clients are not started at boot (`tnCountedClient`: `StartApp` off), the counter goes up on
+    the client's bridge port first, then `app_start` and the launch: J1 counts a1's IPv4 TCP/UDP from its
+    first byte to 30 s after a2's launch, `lan`'s pre-opt-in quiet counts a2's mDNS from its first byte.
+    Test: `TestEgressCountersPrecedeTheLaunch`.
+  - **Non-blocking:** `TestEvictionWindowCoversPeerEviction` measured the 25 s pre-opt-in quiet instead of
+    the 40 s opt-out quiet (anchored on the step's text now); `Screen.Raw`'s comment said 4 MiB for the
+    256 MB cap; the register's `manual` row and TESTNET.md's scenario row under-reported the refusal steps
+    and said "still to add"; the evidence paths pointed at a directory the next `./uv` command rotates.
+  - **Found by the second run:** `manual`'s "a2's status line shows no session with the other identity"
+    passed silently (its `r.step` was inside the error branch only), so the summary said 55 of 56 for
+    what were 57 steps. A passing check is a recorded step now; `TestScenarioChecksAreRecordedSteps`
+    refuses a step recorded only on failure in every scenario (checked by mutation: the old code fails it
+    on both parts). Not changed: `net-smoke`'s "write the DNS record" is likewise recorded only on
+    failure (B8's reviewed code; the next steps verify the record).
+  - **Runs (each `vmwait.sh` then `UMBRAVOX_VM_MEM_MB=8192 UMBRAVOX_VM_CORES=2 ./uv vm testnet <s>`, one
+    VM job at a time; logs `…/b9/`, outputs copied to `…/b9/evidence-<scenario>-<run>/` because
+    `build/vm-output/` rotates):** `journeys` run 4, 17:24–17:29 (`testnet-journeys-4.log`): J1–J4 pass,
+    J1 with the early counter; fails the tag (twice) and the card check. `lan` run 8, 17:29–17:33
+    (`testnet-lan-8.log`): 18 of 21; the counter 0 before the opt-in, 5 at the control, 5 after the
+    opt-out; fails the tag (twice) and the eviction (a1 still lists a2 about 105 s after a2's opt-out).
+    `manual` run 7, 18:12–18:13 (`testnet-manual-7.log`): 56 of 57, the refusal steps recorded; fails the
+    card check. `./uv check complexity` 17:35 and 18:14–18:15 (`…/b9/fix-check-complexity*.log`,
+    `…/fix2-check-complexity*.log`): VM exec status 0, "Checked 427 Haskell files (max complexity 8)",
+    generated C no branches, the known shell warning. Host Go (RULES form): `gofmt -l` clean, `go vet`
+    ok, `go build ./...` ok, `go test ./pkg/...` ok.
+  - **Docs:** `doc/recovery/MVP-09-ACCEPTANCE-REGISTER.md` (AT-05/06/16 rows; "Test-network scenarios":
+    the final runs, the rotation of the output directory and the evidence copies, the two review defects);
+  `doc/recovery/TESTNET.md` (status table, evidence copies, the two review fixes and the recorded-step
+  fix in the harness list, the scenario rows with the refusal steps and the J1 count, finding 3 with run
+  8). No lane A document edited.
+- 2026-12-19 14:40–17:20 UTC, **B9: the MVP-09 test-network scenarios `manual` (AT-06), `lan` (AT-05),
+  `dht` (AT-13), `nat` (AT-07) and the new `journeys` (AT-16) run end to end in VMs on built clients —
+  done; no row is a pass of its gate: five checks fail on product behaviour (lane A's), the rest passes.**
+  Nothing committed (the brief forbids it). Worktree `build/worktrees/lane-b` on `7b6cec86` (B8); the tree
+  was clean at the start. Results (logs `build/test-tmp/goose/b9/testnet-*.log`, outputs
+  `build/vm-output/testnet/<scenario>/`; the table with each failing step is in
+  `doc/recovery/MVP-09-ACCEPTANCE-REGISTER.md`, "Test-network scenarios"):
+  `manual` 55 of 56, `dht` 67 of 68, `nat` 66 of 67 (each: the card-readability check fails → waits for
+  A7/A10); `lan` 16 of 19 (the `[mDNS]` tag is cut, twice → A10; **a1 does not drop a2 after the eviction
+  time — a product finding**); `journeys` 75 of 78 (J1 first-launch egress 0 packets in 30 s, J2 LAN
+  opt-in/discovery/opt-out, J3 DHT opt-in and opt-out each remembered across a restart, J4 DNS server
+  stopped and no DHT/LAN/rendezvous: request, acceptance, both verifications, text both ways — all pass;
+  the tag cut twice and the card check fail). Ten earlier runs of the day failed on harness or image
+  defects, each fixed and named in TESTNET.md (18 runs in all).
+  - **Product findings for lane A** (TESTNET.md "Findings"; none fixed here, the harness never turns one
+    into a pass): (1) the contact card is not readable on the rendered screen (its text, the URI
+    included, is the box title of the prompt; A7/A10); (2) the Browse list's `[mDNS]` tag is cut by the
+    80-column overlay (A10); (3) **new, not in A6–A10: a silent mDNS peer is not evicted after
+    `mdnsPeerEvictionSeconds` (30 s)** — `MDNS.hs` prunes the list only in `updatePeerList`, when another
+    peer's announcement arrives; `prunePeers` is called by the tests only; `lan` runs 6 and 7: a1 still
+    listed a2 108 s after a2's last announcement while the bridge counter saw no mDNS packet from a2
+    (the ttyS1 runs 4 and 5 had passed the step on a half-drawn screen; the harness now reads the list
+    after the redraw, `TestBrowseListReadAfterSettle`); (4) a typed character in a prompt redraws the
+    whole screen, about 9.6 KB (the prompt's buffer is in the chrome token; UX/performance); (5) by code
+    reading, a card-only accepted contact behind NAT has no relay fallback in Fast mode (cards carry no
+    relays; no relay notice on the request session) — with A6; the `nat` scenario pairs by invitation.
+  - **Why `./uv build` ran** (the package required it: `build/runtime` was the lead's 05:23 build, and
+    the scenarios need the current application): 14:49–14:57, `…/b9/build.log`: the VM build passed
+    (`VM_RESULT=PASS`, inner cabal logs clean, "Runtime bundle saved to build/runtime/") and the host
+    dist step **refused by design**: "dist: the source changed during the build (commit 7b6cec86 →
+    7b6cec86); dist/ not written (no current dist/; build FAILED)", rc 1 — tools/ was edited while it
+    ran. Not a tree defect; B9 needs no `dist/` (B10 does, and the lead's full build regenerates it).
+  - **Image rebuilt twice** (`nix/vm-testnet.nix`; `…/b9/testnet-image-2.log` 15:43–15:59,
+    `…/b9/testnet-image-3.log` 16:29–16:45, each "Build succeeded", about 16 min, warm scratch): the
+    `virtio_console` module (the client's terminal is `/dev/hvc0`, no longer `ttyS1`), then
+    `serial-getty@hvc0` disabled (systemd-getty-generator started it on the console and its `login`
+    took the tty from the client a second after its start: SIGHUP, exit 129) and
+    `services.timesyncd.enable = false` (it resolved the NTP pool names through the test DNS: 40 UDP/53
+    queries in 30 s, counted as the client's first-launch egress). `manual`/`dht`/`nat` ran on the
+    second image, `lan` (runs 6, 7) and `journeys` (run 3) on the final one.
+  - **Harness changes** (`tools/` only; each has its test in `tools/pkg/testnet/testnet_test.go`):
+    `qemu.go` — the client's terminal is a virtio console (`virtio-serial-pci` + `virtconsole`,
+    chardev `server=on,wait=on`; the 16550 UART delivered one byte per read, 9.5 KB/s, so a 24-character
+    fingerprint took half a minute); `run.go` — every terminal is dialled in `start()` before the guest
+    boots, arrival timing per read (`terminal.timing`), a wait's timeout reports the status line;
+    `topology.go` — the client role waits for `/dev/hvc0`, stops the getty, and sets the terminal size
+    on the open tty inside the client's session (`setsid --ctty sh -c 'stty rows R cols C && exec "$@"'`;
+    a serial tty's size is lost when its last descriptor closes); `tui.go` — `Type` settles after a lone
+    Esc (the TUI reads it as a sequence start when another byte waits), `Settle`, `Prompt` waits for the
+    value to be consumed, `ClickAt`, `PanelRequests` (three spaces: `panelSetting` pads to 12);
+    `vt.go` — raw cap 256 MB (a run typing cards exceeded 4 MB), `StatusLine`; `counters.go` (new) —
+    `ChainRuleCounts`, the per-port breakdown of the first-launch count; `cmd_testnet.go` —
+    `identity_store` in the client configuration (a development build keeps an ephemeral identity
+    without it), `browseShows` closes an open dialog, checks the full tag and reads after the redraw,
+    `card()` closes the panel, `tnSay` clicks the composer to focus it (Tab from the chat pane opened
+    "Reset identity"), `dumpScreens` keeps `app-exit`, `terminal.timing`, per-port diagnostics, and the
+    new `journeys` scenario (J1–J4).
+  - **Checks run:** host Go (`gofmt -l` clean, `go vet ./pkg/testnet/ ./cmd/umbravox-vm/`, `go build
+    ./...`, `go test ./pkg/... ./cmd/...`: all ok, 17:00 UTC); `./uv check complexity` (17:04–17:08, VM
+    exec status 0: "Checked 427 Haskell files (max complexity 8)", generated C no branches; the shell
+    warning is the known one) — `…/b9/check-complexity.log`. No Haskell, cabal or shard change, so no
+    `devbuild.sh` and no suite. Not run (forbidden by the brief): `./uv test`, `./uv test
+    secure-mvp-strict`, `./uv check` (full), verify.
+  - **Docs:** `doc/recovery/TESTNET.md` (status of B9, the image and harness as they are now, the
+    scenario table with results, "Findings", the open items); `doc/recovery/MVP-09-ACCEPTANCE-REGISTER.md`
+    ("Test-network scenarios" with log paths and the "waits for" of each; the AT-05/06/07/13/16 rows no
+    longer say "written, not yet run"). No lane A document edited.
 - 2026-12-19 13:07–14:30 UTC, **B8: MVP-09 test network, stage 1 — done: the test-network image is built in
   this worktree and `./uv vm testnet net-smoke` passes in VMs (17 of 17 steps, 75 s, on the final tree).**
   Nothing committed (the brief forbids it). Worktree `build/worktrees/lane-b` on `8b61e2dd`; the tree was
@@ -779,17 +892,25 @@ lanes end.
 
 ## Next (lane B, in order)
 
-1. B1–B8 are done (`build/test-tmp/goose/lane-b-done.txt`); the lead extended the list with B8-B12 on
-   2026-12-19 (brief of 13:07 UTC), so `DONE.md` is not written yet: the next package is **B9** (the
-   test-network scenarios `manual` (AT-06), `lan` (AT-05), `dht` (AT-13), `nat` (AT-07), and write and run
-   `journeys` (AT-16); each result with its log path in
-   `doc/recovery/MVP-09-ACCEPTANCE-REGISTER.md`; a scenario that needs a lane A queue item not yet on main
-   is recorded "waits for A<n>", never as a pass). B8's state for that run: the image and the local seed are
-   in this worktree (`build/vm/testnet-image`, `build/vm/builder-image`, version `local`; warm scratch
-   4.7 GB), the client bundle is `build/runtime` (the development profile, built 2026-12-19 05:23 by the
-   lead's build — the scenarios of B9 need the current application, so the first step of B9 is to check
-   whether `build/runtime` matches the tree; if lane A's queue items A5-A10 are not in it, the harness says
-   so and the rows wait). Where B1-B7 are (2026-12-19 13:00 UTC; `git ls-remote origin
+1. B1–B9 are done (`build/test-tmp/goose/lane-b-done.txt`); the lead extended the list with B8-B12 on
+   2026-12-19 (brief of 13:07 UTC), so `DONE.md` is not written yet: the next package is **B10** (the
+   installed-package runs consume `dist/`: the test network and the installed-package UAT runs
+   (UAT-13/15/16/18/19, the AT-10 probe) install the `dist/` package of their target instead of
+   `build/runtime`, and refuse a missing or unverified `dist/` (`./uv check dist`)). B9's state for that
+   run: the image (final: virtio console, getty masked, timesyncd off) and the local seed are in this
+   worktree (`build/vm/testnet-image`, `build/vm/builder-image`, version `local`); this worktree's
+   `dist/` is stale/absent (the B9 `./uv build` refused the dist step by design because tools/ changed
+   during it), so B10 needs the lead's full build of the tree first or a `./uv build` of its own; the
+   harness's `tnAppClient` runs `/app/bin/umbravox` of `build/runtime` with `--data /work/data` and the
+   `identity_store` key, and says at the start of every run that it runs built clients; the five
+   product findings of B9 (TESTNET.md "Findings") keep their failing checks until lane A fixes them —
+   B10 does not touch them. Two properties of the harness that B10 must keep when it consumes `dist/`
+   (both are source-anchored tests of `tools/pkg/testnet`): a "sends nothing" counter goes up before the
+   client starts (`tnCountedClient`, `TestEgressCountersPrecedeTheLaunch`), and a control script that must
+   fail is a refusal only when it ran and failed as intended (`testnet.RefusedCtl`,
+   `TestExpectCtlFailsFailsClosed`). Open from B8, unchanged: the published seed stays the owner's;
+   `Logrotate configuration check` fails at boot in the image (harmless for the roles).
+   Where B1-B7 are (2026-12-19 13:00 UTC; `git ls-remote origin
    refs/heads/main` read `74b91fbf`; `git log origin/main..HEAD` and `git status` in the worktree):
    - On `origin/main`, moved there by the lead's driver: B1-B4 with the review fix of B3 — `e0134687` (B1,
      B2), `772c52bd` (B3 and its review fix of 05:40–06:05), `65d0bee8` (B4); the pipeline rule
@@ -866,12 +987,43 @@ lanes end.
    cache (Impl.AES256GCM.GCM alone is about an hour cold).
 7. MVP-09 test network, stage 1 (B8) is done (State entry of 13:07–14:25 UTC): seed `local`, image built,
    `net-smoke` 17 of 17. Still open from it: `Logrotate configuration check` fails at boot in the image
-   (harmless for the roles); the terminal over the serial line (fixed-size render without a resize event)
-   is first exercised by B9; the published seed stays the owner's (the local seed is never published from
-   here). The installed-package runs consume `dist/` in B10.
+   (harmless for the roles); the terminal (fixed-size render without a resize event) was exercised by B9 (the client
+   renders at the size set on its tty); the published seed stays the owner's (the local seed is never
+   published from here). The installed-package runs consume `dist/` in B10.
 
 ## Lines for the shared docs (to fold in)
 
+- HANDOFF.md section 2 (State): "2026-12-19, lane B — MVP-09 test-network scenarios run in VMs on built
+  clients (development profile of `build/runtime`, not the installed package, which is B10): `manual` 56
+  of 57, `dht` 67 of 68, `nat` 66 of 67, `lan` 18 of 21, `journeys` (new: AT-16 first-launch egress counted
+  from the client's first byte, LAN, DHT opt-in/opt-out remembered, services down) 77 of 80; every
+  functional step passes, the failing checks are product behaviour for lane A: the contact card is
+  unreadable on the rendered screen (A7/A10), the Browse
+  list's `[mDNS]` tag is cut by the 80-column overlay (A10), a silent mDNS peer is not evicted after the
+  30 s eviction time (`MDNS.hs` prunes only on another peer's announcement; `lan`), a typed character in a
+  prompt redraws the whole screen, and a card-only accepted contact behind NAT has no relay fallback in
+  Fast mode (with A6). The register rows say 'waits for A<n>', never pass. Harness: the client's terminal is
+  a virtio console (`/dev/hvc0`), dialled before boot; image: getty masked, timesyncd off."
+- HANDOFF.md section 3 (item 2, MVP-09 test network): the terminal-driven scenarios are run on built
+  clients (B9); what remains of the item: "the installed-package runs consume `dist/` (B10); the register
+  rows wait for lane A's A7/A10 and the mDNS eviction fix."
+- CHANGELOG.txt (UNRELEASED): "test network: scenarios `manual`, `lan`, `dht`, `nat` and the new
+  `journeys` (AT-16) run in VMs on built clients; the client's terminal is a virtio console dialled before
+  boot (`/dev/hvc0`, about 1 MB in 10 s against the UART's 9.5 KB/s); the terminal size is set inside the
+  client's session; the harness settles after Esc, typed values and redraws, keeps each client's raw
+  stream (256 MB cap), arrival timing, last screen and exit status, and counts first-launch packets per
+  port (the counters go up before the client starts, so the count is its whole first launch); a control
+  script that must fail is a refusal only when it ran and failed as intended (a script that did not run
+  fails the step); every check is a recorded step, passed or failed; the test image masks
+  `serial-getty@hvc0` and disables timesyncd."
+- TODO.txt (M45.2): "[x] test-network scenarios on built clients (2026-12-19, lane B B9); [ ] lane A: the
+  contact card readable on screen (A7/A10), the `[mDNS]` tag cut (A10), mDNS eviction by time
+  (`MDNS.hs`: call `prunePeers` on a timer or in `getDiscoveredPeers`; `lan` step 'a1 drops a2 after the
+  eviction time'), the per-keystroke redraw, the card-only relay fallback behind NAT (A6); [ ] the
+  installed-package runs consume `dist/` (B10)."
+- MVP-IMPLEMENTATION-STATUS.md ("Implemented in this candidate"): "`./uv vm testnet {manual,lan,dht,nat,
+  journeys}` run in VMs on built clients (results in MVP-09-ACCEPTANCE-REGISTER.md, "Test-network
+  scenarios"; no gate passes on them: built clients, and five product checks fail)."
 - HANDOFF.md section 2 (State): "2026-12-19, lane B — MVP-09 test network, stage 1 done in the lane B worktree:
   `./uv vm build-seed` (the published seed seed-2026.12.05 built its successor from this tree in the builder VM,
   restricted network; recorded local, never published), `./uv vm build-testnet-image` (1.4 GB apparent, 824 MB
