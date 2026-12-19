@@ -9,8 +9,9 @@ Read first: AGENTS.md, doc/recovery/HANDOFF.md (sections 2 and 3), doc/recovery/
 - NEVER run cabal, ghc, nix-build, nix-shell or any compiler on the host. Everything builds and tests
   inside the VM through `./uv`. Prefix every VM command with
   `UMBRAVOX_VM_MEM_MB=11264 UMBRAVOX_VM_CORES=3`. Host Go tests of tools/ are allowed only as
-  `cd tools && GOTOOLCHAIN=local GOPROXY=off GOFLAGS= GOMODCACHE=$PWD/../build/go/mod
-  GOCACHE=$PWD/../build/go/cache GOTMPDIR=$PWD/../build/test-tmp TMPDIR=$PWD/../build/test-tmp go test ./pkg/...`.
+  `cd tools && R=$(git rev-parse --show-toplevel) && GOTOOLCHAIN=local GOPROXY=off GOFLAGS= GOMODCACHE=$R/build/go/mod
+  GOCACHE=$R/build/go/cache GOTMPDIR=$R/build/test-tmp TMPDIR=$R/build/test-tmp go test ./pkg/...` (never a go/ dir
+  at the root: 2026-12-19 a review's cache there blocked a commit).
 - Only ONE `./uv` VM command at a time (the checkout has one lock; never create worktrees). They are long
   (build 15–40 min, full test 30–60 min). Run each in the background and poll, e.g.
   `nohup env UMBRAVOX_VM_MEM_MB=11264 UMBRAVOX_VM_CORES=3 ./uv build > build/test-tmp/goose/build.log 2>&1; echo rc=$? >> build/test-tmp/goose/build.log &`
