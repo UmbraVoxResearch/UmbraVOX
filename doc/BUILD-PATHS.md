@@ -75,6 +75,37 @@ dist/                             UNSIGNED-DEVELOPMENT-NOT-PRODUCTION (never pub
 ./uv check dist                   dist/ is the complete untampered output of a build of
                                   THIS checkout and registry (also part of ./uv check)
 
+./uv dist reproducible            Reproducibility check of dist/ (UVS-BUILD-01, UAT-32)
+  ├── host: dist/ verified against THIS checkout (as ./uv check dist); its
+  │         BUILD-MANIFEST.json sha256 is the digest the record is bound to
+  ├── dev VM, one boot: refuse an existing build directory; need 2.5 GB free
+  │         on the cache disk; cabal build all --enable-tests
+  │         --builddir=dist-newstyle/mvp-profile-repro-<token> (FRESH directory:
+  │         nothing compiled by the first build is reused; log
+  │         build/vm-output/cabal-build-repro.log); the same
+  │         scripts/dist-package-linux.sh with that directory; the directory is
+  │         removed again whatever the outcome
+  ├── host: the log must show the library and both executables built and at
+  │         least one module compiled, never "Up to date"; the stage is
+  │         validated like a build's; every package's path, size, sha256,
+  │         version line and toolchain compared with dist/
+  └── build/dist-reproducibility/<manifest sha256>.json (+ the second build's
+            packages beside it): REPRODUCIBLE or NOT-REPRODUCIBLE; exit 0 only
+            for REPRODUCIBLE. Same VM image and dependency store as the first
+            build: an independent-machine build (UAT-32) is not this check.
+
+./uv release secure-mvp          Fail-closed candidate gate; consumes dist/, never an
+                                  alternate packaging path. Refuses: no dist/ of
+                                  THIS checkout, no reproducibility record bound
+                                  to the exact manifest digest, NOT-REPRODUCIBLE.
+                                  Then lists what is still open (independent-
+                                  machine build, installed AT/UAT on the exact
+                                  bytes, full test/check/verify on this tree,
+                                  independent review, owner authorization T08)
+                                  and exits 1. Never signs, tags, releases or
+                                  publishes; dist/ stays UNSIGNED-DEVELOPMENT-
+                                  NOT-PRODUCTION.
+
 ./uv test                         Required gate, sharded, in dev VM
   └── scripts/test-shards.sh <nonce>
       ├── cabal build all --enable-tests  (cached from build → instant)

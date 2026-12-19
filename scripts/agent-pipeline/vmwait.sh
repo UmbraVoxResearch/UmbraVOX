@@ -6,7 +6,10 @@
 W=$(cd "$(dirname "$(readlink -f "$0")")/../.." && pwd) || exit 2
 M=$(dirname "$(cd "$W" && git rev-parse --path-format=absolute --git-common-dir)")
 f=$M/build/test-tmp/goose/vm-wait-for
-while [ -s "$f" ] && pgrep -f "$(cat "$f")" >/dev/null; do sleep 60; done
+# The pattern is anchored to the command name: unanchored, it also matched the wrapper shells
+# that launched the run and outlived it (measured 2026-12-18: a run that crashed left two
+# bash -c shells holding its command line, and this wait never returned).
+while [ -s "$f" ] && pgrep -f "^$(cat "$f")" >/dev/null; do sleep 60; done
 if [ "$W" != "$M" ] && [ ! -e "$W/build/vm/build-cache.qcow2" ] && [ -e "$M/build/vm/build-cache.qcow2" ]; then
   flock "$M" cp --sparse=always "$M/build/vm/build-cache.qcow2" "$W/build/vm/build-cache.qcow2.part" \
     && mv "$W/build/vm/build-cache.qcow2.part" "$W/build/vm/build-cache.qcow2"

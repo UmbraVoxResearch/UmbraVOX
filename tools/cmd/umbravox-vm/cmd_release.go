@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/UmbraVoxResearch/UmbraVOX/tools/pkg/dist"
 	"github.com/UmbraVoxResearch/UmbraVOX/tools/pkg/log"
 	"github.com/UmbraVoxResearch/UmbraVOX/tools/pkg/qemu"
 	"github.com/UmbraVoxResearch/UmbraVOX/tools/pkg/repo"
@@ -17,6 +18,8 @@ import (
 func runRelease(args []string) int {
 	if len(args) == 0 {
 		fmt.Println("BLOCKED: candidate application release packaging not implemented")
+		fmt.Println("The candidate gate is `./uv release secure-mvp`: it consumes dist/ (./uv build)")
+		fmt.Println("and its reproducibility record (./uv dist reproducible) of this checkout.")
 		fmt.Println("Legacy diagnostic flags only:")
 		fmt.Println("Platforms: linux, windows, macos, bsd, freedos, source,")
 		fmt.Println("           freebsd, openbsd, netbsd, illumos, arm64, appimage, all")
@@ -29,21 +32,7 @@ func runRelease(args []string) int {
 	// only ever exit non-zero until every required gate exists and passes
 	// for the exact candidate digest.  It is never a skip or a warning.
 	if args[0] == "secure-mvp" {
-		log.Fail(tag, "BLOCKED: secure-mvp release gate is not satisfiable")
-		fmt.Println("Required before a production MVP candidate can be released:")
-		fmt.Println("  1. D06-C: AES-256-GCM and SHA-256 complete")
-		fmt.Println("     the five-stage extraction chain (F* pure spec, Low* equivalence/CT,")
-		fmt.Println("     KaRaMeL extraction, CryptoGen FFI, independent expert review); the")
-		fmt.Println("     other primitives run portable HACL* only (ML-KEM-768: portable")
-		fmt.Println("     mlkem-native, T13), each with an independent oracle suite and")
-		fmt.Println("     its ledger entries (T10, T13).")
-		fmt.Println("  2. ./uv test secure-mvp passes for the exact candidate digest.")
-		fmt.Println("  3. ./uv check passes (lint, format, license, complexity,")
-		fmt.Println("     generated headers/drift, assurance, pre-release).")
-		fmt.Println("  4. AT-01..AT-16 adversarial integration evidence exists with no skips.")
-		fmt.Println("  5. Two independent clean builds and a signed manifest/SBOM/NOTICE.")
-		fmt.Println("  6. Independent review closure and owner exact-digest acceptance (AT-12).")
-		return 1
+		return secureMvpRelease()
 	}
 
 	if args[0] != "--smoke" && args[0] != "--compliance" {
@@ -67,6 +56,97 @@ func runRelease(args []string) int {
 	}
 
 	return 2
+}
+
+// secureMvpRelease is `./uv release secure-mvp` (MVP-BUILD-01 item 6,
+// UVS-BUILD-01): it consumes the validated distributable of THIS checkout,
+// never an alternate packaging path, and fails closed in this order:
+//
+//  1. dist/ is the complete, untampered output of a build of this checkout
+//     and registry (the verification of `./uv check dist`).
+//  2. dist/ has a REPRODUCIBLE record bound to its exact manifest digest
+//     (`./uv dist reproducible`); a missing, foreign or negative record
+//     refuses the candidate.
+//  3. The gates this tool cannot produce — the installed AT/UAT runs on the
+//     exact bytes, the full test and check gates on this tree, a build on
+//     an independent machine, the independent review and the owner's
+//     authorization of the exact digest (T08, RELEASE-A, SIGN-01) — are
+//     open until their reviewed evidence exists. Until then the gate is
+//     BLOCKED and exits 1.
+//
+// Nothing here signs, tags, releases or publishes; dist/ stays
+// UNSIGNED-DEVELOPMENT-NOT-PRODUCTION whatever this command prints.
+func secureMvpRelease() int {
+	root, err := repo.Root()
+	if err != nil {
+		log.Fail(tag, err.Error())
+		return 1
+	}
+	reg, err := dist.LoadRegistry(filepath.Join(root, dist.RegistryPath))
+	if err != nil {
+		log.Fail(tag, err.Error())
+		return 1
+	}
+	src, err := dist.SourceIdentity(root)
+	if err != nil {
+		log.Fail(tag, err.Error())
+		return 1
+	}
+	m, err := dist.Verify(root, reg, src)
+	if err != nil {
+		log.Fail(tag, "no validated distributable: "+err.Error()+" (./uv build produces dist/)")
+		return 1
+	}
+	digest, err := dist.ManifestDigest(root)
+	if err != nil {
+		log.Fail(tag, err.Error())
+		return 1
+	}
+	rec, err := dist.LoadReproRecord(root, digest)
+	if err != nil {
+		log.Fail(tag, err.Error()+" (./uv dist reproducible compares a second build with dist/)")
+		return 1
+	}
+	if err := rec.Binds(m, digest); err != nil {
+		log.Fail(tag, "reproducibility record: "+err.Error())
+		return 1
+	}
+	log.OK(tag, fmt.Sprintf("dist/ %s: run %s of %s (dirty=%v), %d required target(s), status %s",
+		digest, m.RunToken, m.Source.Commit, m.Source.Dirty, len(m.Targets), m.Status))
+	for _, a := range m.Targets {
+		log.OK(tag, fmt.Sprintf("dist/%s  %s  %d bytes", a.Path, a.SHA256, a.Size))
+	}
+	if rec.Status != dist.ReproReproducible {
+		for _, t := range rec.Targets {
+			if !t.Equal {
+				log.Fail(tag, fmt.Sprintf("%s: dist/ %s, second build %s", t.Path, t.SHA256, t.SHA256Repro))
+			}
+		}
+		log.Fail(tag, fmt.Sprintf("dist/ is NOT reproducible (record run %s): the candidate is refused", rec.ReproRunToken))
+		return 1
+	}
+	log.OK(tag, fmt.Sprintf("dist/ is reproducible in the dev VM (second build run %s, %d modules compiled in a fresh directory)",
+		rec.ReproRunToken, rec.ReproCompiled))
+	if rec.Source.Dirty {
+		log.Warn(tag, "the candidate was built from a dirty working tree (recorded in BUILD-MANIFEST.json)")
+	}
+	log.Fail(tag, "BLOCKED: secure-mvp release gate is not satisfiable for this candidate")
+	fmt.Printf("Candidate: manifest sha256 %s (%s, %s)\n", digest, m.Version, m.Source.Commit)
+	fmt.Println("Open before a production MVP candidate can be released (none is produced by this tool):")
+	fmt.Println("  1. An independent clean build of the same commit on an independent machine")
+	fmt.Println("     with the same digests (UAT-32); the dev-VM record above is not independent.")
+	fmt.Println("  2. Installed AT and UAT runs on the exact dist/ bytes, including the")
+	fmt.Println("     installed strict client and the bootstrap/relay roles (UVS-09/10, UAT-01..33).")
+	fmt.Println("  3. ./uv test (every shard), ./uv test secure-mvp-strict, ./uv check and")
+	fmt.Println("     ./uv verify passing on this exact tree, recorded against this digest.")
+	fmt.Println("  4. D06-C closure: AES-256-GCM and SHA-256 extraction chain reviewed; every")
+	fmt.Println("     primitive on its approved provider with an independent oracle suite")
+	fmt.Println("     (T09, T10, T13); no critical or high finding open.")
+	fmt.Println("  5. Independent review closure (AT-12, charter stage 5) by qualified reviewers.")
+	fmt.Println("  6. The owner's authorization of this exact digest (T08, RELEASE-A) and the")
+	fmt.Println("     owner-held release signature (SIGN-01). This tool never signs, tags,")
+	fmt.Println("     releases or publishes.")
+	return 1
 }
 
 // Legacy research packaging, not called by the recovery CLI.

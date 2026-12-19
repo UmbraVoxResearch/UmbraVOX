@@ -189,6 +189,16 @@ func NewManifest(token, version string, src Source, reg *Registry) Manifest {
 	}
 }
 
+// Artifact returns the package of target in the manifest.
+func (m *Manifest) Artifact(target string) (Artifact, bool) {
+	for _, a := range m.Targets {
+		if a.Target == target {
+			return a, true
+		}
+	}
+	return Artifact{}, false
+}
+
 func copyVerified(src, dst, want string) error {
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 		return err

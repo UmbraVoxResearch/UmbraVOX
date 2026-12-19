@@ -171,11 +171,32 @@ The VM ensures identical build environment (same Nix store, same
 toolchain, no host state leakage). Nix's content-addressing guarantees
 that the same inputs produce the same outputs.
 
-Current status: infrastructure is in place via the two-stage VM build.
-Formal automated comparison (build twice, diff artifacts) is tracked
-as future work.
+Current status: the normal build's distributable (`dist/`, MVP-BUILD-01) has
+its reproducibility check in `./uv dist reproducible` (2026-12-18): a second
+build of the same tree in the dev VM, in a fresh build directory, must stage
+packages with the SHA-256 of `dist/`; the verdict is recorded per dist/
+manifest digest under `build/dist-reproducibility/`. That check shares the
+VM image and the dependency store with the first build; a build on an
+independent machine from a fresh environment remains required before a
+production candidate (UAT-32) and is not claimed. The historical
+`./uv vm smoke` procedure below predates `dist/` and is not the check.
 
-To verify reproducibility manually:
+## Candidate gate (MVP-BUILD-01)
+
+`./uv release secure-mvp` is the fail-closed candidate gate. It takes the
+validated distributable of the current checkout (`dist/`, produced by
+`./uv build`) and the reproducibility record bound to its exact
+`BUILD-MANIFEST.json` digest (`./uv dist reproducible`); it has no packaging
+path of its own. Without either it refuses the candidate. With both it prints
+the candidate digest and the gates that are still open — the independent
+clean build, the installed AT/UAT runs on the exact bytes, the full test,
+check and proof gates on this tree, the independent review and the owner's
+authorization of the digest (T08) — and exits non-zero until reviewed
+evidence for each exists for that digest. It never signs, tags, releases or
+publishes; `dist/` stays `UNSIGNED-DEVELOPMENT-NOT-PRODUCTION`. See
+`doc/BUILD-PATHS.md` for the exact steps.
+
+To verify reproducibility manually (historical, `build/releases/` path):
 ```bash
 ./uv vm smoke  # produces build/releases/umbravox-*.tar.gz
 sha256sum build/releases/umbravox-*-linux-x86_64.tar.gz > /tmp/hash1.txt

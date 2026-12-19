@@ -57,6 +57,8 @@ func run(args []string) int {
 		return runCoverage(rest)
 	case "release":
 		return runRelease(rest)
+	case "dist":
+		return runDist(rest)
 	case "vm":
 		return runVM(rest)
 	case "evidence":
@@ -96,8 +98,13 @@ Commands:
   dev [--gui]         Interactive VM development shell
   verify              F* formal verification (17 modules)
   verify vectors      F* test vector evaluation (M18.2.3)
-  check [GATE]        Static quality gates (lint, format, license, complexity, isa-baseline, generated-headers, generated-drift, extracted-drift, provenance, workflows, mvp-reachability, assurance, oracle-assurance, pre-release, sbom)
+  check [GATE]        Static quality gates (lint, format, license, complexity, isa-baseline, generated-headers, generated-drift, extracted-drift, provenance, workflows, mvp-reachability, assurance, oracle-assurance, pre-release, sbom, dist)
   coverage [FLAGS]    HPC coverage report (--check, --mcdc)
+  dist reproducible   Build the same tree a second time in the VM (fresh build
+                      directory) and compare every dist/ package digest; writes
+                      build/dist-reproducibility/<manifest>.json (UVS-BUILD-01)
+  release secure-mvp  Fail-closed candidate gate: consumes dist/ and its reproducibility
+                      record of THIS checkout; never signs, tags or publishes
   release [PLATFORM]  BLOCKED: candidate release gates not implemented
   vm <action>         VM infrastructure (build-image, smoke, signal)
   build-runtime-image  Build lightweight runtime VM image (QEMU)

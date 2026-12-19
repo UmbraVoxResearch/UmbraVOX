@@ -582,6 +582,8 @@ scripts/                       VM orchestration + test scripts
 ./uv test soak                        # longer stress suite
 ./uv test secure-mvp                  # MVP capability gate (development build)
 ./uv test secure-mvp-strict           # same gate on the strict mvp-profile build (own build dir)
+./uv dist reproducible                # second, clean build of this tree in the VM; every dist/ package digest must match
+./uv release secure-mvp               # fail-closed candidate gate: consumes dist/ and its reproducibility record; never signs or publishes
 ```
 
 `./uv test` prints a table of shards: passed, failed, timed out or not run.

@@ -102,6 +102,11 @@ Verification); several specification modules still fail there.
 - Padding with 128-bit length field for 1024-bit blocks
 - All structural properties analogous to SHA-256
 - KAT vectors: `""` and `"abc"`
+- Gate result (2026-12-19, lane B, dev VM): the module passes alone (`scripts/dev/fgate-many.sh
+  Spec.SHA512`: 373 s, 201 queries, none failed) and in the complete `./uv verify` run (`[PASS]`).
+  The 3600 s TIMEOUT of 2026-12-16 was the wildcard case of `initial_schedule_prefix_index` under
+  `--split_queries always` (found with `--log_queries`: the one query Z3 4.13.3 never answered);
+  that region now runs with `--split_queries no`. No statement or assumption changed.
 
 ### Spec.HMAC.fst
 - Generic HMAC construction parameterized over hash function

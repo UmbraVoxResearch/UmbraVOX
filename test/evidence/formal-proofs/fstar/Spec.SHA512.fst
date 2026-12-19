@@ -856,8 +856,16 @@ let round_step_words_64bit wv t w i =
    and each 16-word chunk (the proof of Spec.SHA256, 2026-12-15).  Every
    step is a non-recursive definition, so no fuel is needed; the previous
    proof carried the index through all 64 snoc steps at fuel 4 and did not
-   finish (F* survey 2026-12-16: four queries cancelled at 120 s). *)
-#push-options "--fuel 0 --ifuel 1 --split_queries always"
+   finish (F* survey 2026-12-16: four queries cancelled at 120 s).
+   No query splitting (the gate's 2026-12-18 stall, HANDOFF section 3 item 0):
+   with "--split_queries always" the one query that never returned was the
+   wildcard case of initial_schedule_prefix_index below (its last query,
+   found with --log_queries and replayed alone in z3-4.13.3: no result in
+   240 s; the same contradiction in a lemma of its own did not finish
+   either).  With "--split_queries no" every query of this region passes
+   (whole module: 201 queries, none failed, 356 s).  Spec.SHA256 never
+   split here.  No statement or assumption changed. *)
+#push-options "--fuel 0 --ifuel 1 --split_queries no"
 val extend_schedule_prefix_keeps : prefix:seq UInt64.t
     -> t:nat{16 <= t /\ t < 80 /\ Seq.length prefix = t}
     -> i:nat{i < t}

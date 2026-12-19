@@ -1,0 +1,199 @@
+// SPDX-License-Identifier: Apache-2.0
+package dist
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+)
+
+// reproStepResult is what a run of the second-build guest step left behind.
+type reproStepResult struct {
+	code     int
+	out      string
+	buildDir bool   // the fresh build directory still exists
+	log      string // the second build's cabal log
+	staged   string // arguments the packaging script received
+	stageDir string // the guest's /output in this run
+}
+
+// runReproStep runs reproGuestSteps in a temporary working copy with a
+// fake cabal (prints a cold build log, exits cabalRC), a fake df (always
+// freeMB free) and a fake packaging script that records its arguments.
+func runReproStep(t *testing.T, preexisting bool, cabalRC, freeMB int) reproStepResult {
+	t.Helper()
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "bin")
+	for _, d := range []string{bin, filepath.Join(dir, "scripts"), filepath.Join(dir, "cache")} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const cold = "Building library for UmbraVox-0.7.0...\n[  1 of 203] Compiling UmbraVox.Version ( src/UmbraVox/Version.hs, b/UmbraVox/Version.o )\n" +
+		"Building executable 'umbravox-headless' for UmbraVox-0.7.0...\nBuilding executable 'umbravox' for UmbraVox-0.7.0...\n"
+	write := func(p, s string) {
+		if err := os.WriteFile(p, []byte(s), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(filepath.Join(dir, "cold.log"), cold)
+	write(filepath.Join(bin, "cabal"), "#!/usr/bin/env bash\ncat '"+filepath.Join(dir, "cold.log")+"'\nargs=(\"$@\")\nfor a in \"${args[@]}\"; do case \"$a\" in --builddir=*) mkdir -p \"${a#--builddir=}\";; esac; done\nexit "+strconv.Itoa(cabalRC)+"\n")
+	write(filepath.Join(bin, "df"), "#!/usr/bin/env bash\necho Avail\necho "+strconv.Itoa(freeMB)+"\n")
+	write(filepath.Join(dir, "scripts", "dist-package-linux.sh"), "#!/usr/bin/env bash\necho \"$*\" > '"+filepath.Join(dir, "packaging-args.txt")+"'\nmkdir -p \"$5/linux-x86_64\"\n")
+	buildDir := ReproBuildDir("tok")
+	if preexisting {
+		if err := os.MkdirAll(filepath.Join(dir, buildDir), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	step := ReproGuestSteps("tok", buildDir, 1797626067, "v0.7.0")
+	step = strings.ReplaceAll(step, "/output", dir)
+	step = strings.ReplaceAll(step, "/cache", filepath.Join(dir, "cache"))
+	cmd := exec.Command("bash", "-c", step)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"))
+	out, err := cmd.CombinedOutput()
+	res := reproStepResult{out: string(out), stageDir: strings.Replace(ReproStageGuestDir, "/output", dir, 1)}
+	if err != nil {
+		ee, ok := err.(*exec.ExitError)
+		if !ok {
+			t.Fatal(err)
+		}
+		res.code = ee.ExitCode()
+	}
+	_, statErr := os.Stat(filepath.Join(dir, buildDir))
+	res.buildDir = statErr == nil
+	if data, err := os.ReadFile(filepath.Join(dir, ReproBuildLog)); err == nil {
+		res.log = string(data)
+	}
+	if data, err := os.ReadFile(filepath.Join(dir, "packaging-args.txt")); err == nil {
+		res.staged = strings.TrimSpace(string(data))
+	}
+	return res
+}
+
+// The positive control: a clean second build runs cabal in the fresh
+// directory, packages with the same script and removes the directory.
+func TestReproStepCleanBuild(t *testing.T) {
+	r := runReproStep(t, false, 0, 4000)
+	if r.code != 0 {
+		t.Fatalf("clean second build failed (%d): %s", r.code, r.out)
+	}
+	if !strings.Contains(r.log, "Building library for UmbraVox") || !strings.Contains(r.log, "Compiling UmbraVox.Version") {
+		t.Fatalf("cabal log not kept: %q", r.log)
+	}
+	if r.buildDir {
+		t.Fatal("the second build's directory was left on the cache disk")
+	}
+	want := "tok 1797626067 v0.7.0 " + ReproBuildDir("tok") + " " + r.stageDir
+	if r.staged != want {
+		t.Fatalf("packaging got %q, want %q", r.staged, want)
+	}
+}
+
+// Fault controls: an existing build directory, a failing build and a full
+// cache disk each stop the step before anything can pass for a second build.
+func TestReproStepRefuses(t *testing.T) {
+	cases := map[string]struct {
+		pre bool
+		rc  int
+		mb  int
+		in  string
+	}{
+		"existing build directory": {pre: true, rc: 0, mb: 4000, in: "fresh build directory"},
+		"cabal failed":             {pre: false, rc: 1, mb: 4000, in: "strict profile build failed (exit 1)"},
+		"cache disk full":          {pre: false, rc: 0, mb: 100, in: "free"},
+	}
+	for name, c := range cases {
+		r := runReproStep(t, c.pre, c.rc, c.mb)
+		if r.code == 0 {
+			t.Errorf("%s: passed: %s", name, r.out)
+		}
+		if !strings.Contains(r.out, c.in) {
+			t.Errorf("%s: reason %q not reported: %s", name, c.in, r.out)
+		}
+		if !c.pre && r.staged != "" {
+			t.Errorf("%s: packaging ran", name)
+		}
+		if !c.pre && r.buildDir {
+			t.Errorf("%s: build directory left behind", name)
+		}
+	}
+	// A pre-existing directory is refused before cabal runs and is not removed.
+	if r := runReproStep(t, true, 0, 4000); !r.buildDir || r.log != "" {
+		t.Errorf("existing directory: cabal ran (log %q) or directory removed", r.log)
+	}
+}
+
+func TestReproBuildDir(t *testing.T) {
+	if got := ReproBuildDir("ab12"); got != "dist-newstyle/mvp-profile-repro-ab12" {
+		t.Fatalf("build dir %q", got)
+	}
+	if ReproBuildDir("ab12") == StrictProfileBuildDir || ReproBuildDir("ab12") == "dist-newstyle" {
+		t.Fatal("the second build shares a build directory with the first")
+	}
+}
+
+// runStrictStep runs StrictBuildStep with a fake cabal that prints log and
+// exits rc, the guest /output redirected to a temporary directory.
+func runStrictStep(t *testing.T, log string, rc int) (int, string) {
+	t.Helper()
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "bin")
+	if err := os.MkdirAll(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	logFile := filepath.Join(dir, "fake.log")
+	if err := os.WriteFile(logFile, []byte(log), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fake := "#!/usr/bin/env bash\ncat " + logFile + "\nexit " + strconv.Itoa(rc) + "\n"
+	if err := os.WriteFile(filepath.Join(bin, "cabal"), []byte(fake), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	step := "set -euo pipefail\n" + strings.ReplaceAll(StrictBuildStep(StrictProfileBuildDir, "/output/strict.log"), "/output", dir)
+	cmd := exec.Command("bash", "-c", step)
+	cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"))
+	out, err := cmd.CombinedOutput()
+	if err == nil {
+		return 0, string(out)
+	}
+	if ee, ok := err.(*exec.ExitError); ok {
+		return ee.ExitCode(), string(out)
+	}
+	t.Fatal(err)
+	return -1, ""
+}
+
+// The strict step carries the strict constraint, its own build directory and
+// log, and the zero-warning rule of the normal build.
+func TestStrictBuildStep(t *testing.T) {
+	step := StrictBuildStep(StrictProfileBuildDir, "/output/strict.log")
+	for _, want := range []string{
+		"cabal build all --enable-tests --builddir=dist-newstyle/mvp-profile --constraint='UmbraVox +mvp-profile' > /output/strict.log",
+		"grep -c 'warning: \\[' /output/strict.log",
+	} {
+		if !strings.Contains(step, want) {
+			t.Errorf("step lacks %q", want)
+		}
+	}
+	other := StrictBuildStep("dist-newstyle/mvp-profile-repro-tok", "/output/cabal-build-repro.log")
+	if !strings.Contains(other, "--builddir=dist-newstyle/mvp-profile-repro-tok --constraint='UmbraVox +mvp-profile' > /output/cabal-build-repro.log") ||
+		strings.Contains(other, StrictProfileBuildDir+" ") {
+		t.Errorf("second build step does not use its own directory and log: %s", other)
+	}
+	const built = "[  1 of 203] Compiling UmbraVox.Version ( src/UmbraVox/Version.hs, b/UmbraVox/Version.o )\nBuilding executable 'umbravox' for UmbraVox-0.7.0...\n"
+	if code, out := runStrictStep(t, built, 0); code != 0 {
+		t.Fatalf("clean strict build failed (%d): %s", code, out)
+	}
+	warn := built + "src/A.hs:3:1: warning: [GHC-66111] [-Wunused-imports]\n"
+	if code, out := runStrictStep(t, warn, 0); code == 0 || !strings.Contains(out, "1 compiler warning(s)") {
+		t.Fatalf("a strict build with a warning passed (code %d): %s", code, out)
+	}
+	if code, out := runStrictStep(t, "src/A.hs:1:1: error: [GHC-88464]\n", 1); code != 1 || !strings.Contains(out, "strict profile build failed (exit 1)") {
+		t.Fatalf("failed strict build: code %d: %s", code, out)
+	}
+}
