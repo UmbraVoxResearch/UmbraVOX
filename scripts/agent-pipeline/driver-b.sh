@@ -13,7 +13,8 @@ P=scripts/agent-pipeline; G=build/test-tmp/goose; mkdir -p $G
 ident=(-c user.name=cyanitol -c user.email=gitnoreply@cyanitol.com)
 for i in $(seq 1 "${1:-20}"); do
   [ -e "$G/BLOCKED.md" ] && { echo "lane B BLOCKED: $(head -3 $G/BLOCKED.md)"; exit 1; }
-  [ -e "$G/DONE.md" ] && { echo "lane B list done"; exit 0; }
+  # done only with nothing left to review and commit (2026-12-19: B7 sat uncommitted behind DONE.md)
+  [ -e "$G/DONE.md" ] && [ -z "$(git status --porcelain)" ] && { echo "lane B list done"; exit 0; }
   if [ -z "$(git status --porcelain)" ]; then
     git "${ident[@]}" rebase -q main || { git rebase --abort; echo "lane-b does not rebase onto main" > $G/BLOCKED.md; exit 1; }
     { cat $P/RULES.md $P/RULES-lane-b.md; } \
