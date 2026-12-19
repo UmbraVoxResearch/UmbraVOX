@@ -177,6 +177,15 @@ serveRelayConnection rs t = do
                     modifyTVar' (rsConns rs) (subtract 1)
                     modifyTVar' (rsPerAddr rs) (Map.update (\c -> if c <= 1 then Nothing else Just (c - 1)) addr)
 
+-- | One connection, read and closed by this thread only (finding
+-- 2026-12-19, the rare failure of the live-relay fast-join rounds).  The
+-- other side's thread, the expiry of a reservation and the circuit's
+-- watchdog end a connection with 'shutdownChannel', never by closing it:
+-- a socket closed under its reader can have its descriptor number reused,
+-- and the reader, woken, then reads the new connection (D5 for UDP,
+-- "UmbraVox.Network.Transport.UDP").  Before the first message is read no
+-- other thread holds the connection, so 'serveRelayConnection' may close
+-- it when this returns early.
 session :: RelayServer -> AnyTransport -> IO ()
 session rs t = do
     let ident = rsIdentity rs
@@ -190,11 +199,14 @@ session rs t = do
                 mMsg <- recvMsg ch
                 pure (maybe (Left "first message unreadable") (\m -> Right (ch, m)) mMsg)
     case first of
-        Just (Right (ch, Reserve rid)) -> reserve rs ch rid
-        Just (Right (ch, Connect rid)) -> join rs ch rid
-        Just (Right (ch, _)) -> void (sendMsg ch (Refused RefuseProtocol))
+        Just (Right (ch, Reserve rid)) -> owning ch (reserve rs ch rid)
+        Just (Right (ch, Connect rid)) -> owning ch (join rs ch rid)
+        Just (Right (ch, _)) -> owning ch (void (sendMsg ch (Refused RefuseProtocol)))
         Just (Left why) -> noteClose rs why
         Nothing -> noteClose rs "first message timeout"
+  where
+    -- @act@ reads @ch@; this thread closes it afterwards, once.
+    owning ch act = act `finally` closeChannel ch
 
 -- | Park this connection under @rid@ until it is joined, it closes or the
 -- reservation expires.  The newest reservation for an id replaces an older
@@ -231,17 +243,22 @@ admitKey rs key = do
 --   INCOMING still never arrives ahead of RESERVED (finding 2026-12-17).
 -- Verified: live-relay (one connection parked, immediate joins), repeated
 --   runs, and the full ./uv test.
+-- Since 2026-12-19 a reservation this one replaces is ended with
+--   'shutdownChannel' by this thread and closed by its own; a reservation
+--   whose RESERVED could not go out returns and is closed by its own
+--   thread too ('session').
 reserveAdmitted :: RelayServer -> Channel -> ByteString -> Parked -> IO ()
 reserveAdmitted rs ch rid me = do
     replaced <- atomically (takeSlot rs rid me)
-    mapM_ (closeChannel . pkChannel) replaced
+    mapM_ (shutdownChannel . pkChannel) replaced
     ok <- sendMsg ch (Reserved (rlReservationSeconds (rsLimits rs)))
     unless ok (noteClose rs "RESERVED not sent")
     joinable <- atomically (markSent (pkState me) ok)
-    if joinable then parkedWait rs me else closeChannel ch
+    if joinable then parkedWait rs me else pure ()
 
 -- | Put @me@ in the table under @rid@; an older reservation still Pending
--- or Waiting there is ended (Gone) and returned for closing.
+-- or Waiting there is ended (Gone) and returned, to be ended with
+-- 'shutdownChannel' (its own thread closes it).
 takeSlot :: RelayServer -> ByteString -> Parked -> STM (Maybe Parked)
 takeSlot rs rid me = do
     old <- Map.lookup rid <$> readTVar (rsParked rs)
@@ -286,11 +303,13 @@ parkedWait rs me = do
         expired <- atomically $ do
             s <- readTVar (pkState me)
             if isWaiting s then writeTVar (pkState me) Gone >> pure True else pure False
-        when expired (closeChannel ch)
+        when expired (shutdownChannel ch)
     pumpFrom (pkState me) ch `finally` killThread expiry
 
 -- | Read the parked side.  Before a join any message ends the reservation;
--- after it, DATA is forwarded to the joiner.
+-- after it, DATA is forwarded to the joiner.  When the joiner's side has to
+-- end (this side's stream ended, or a forward failed), this thread ends it
+-- with 'shutdownChannel'; the joiner's own thread closes it.
 pumpFrom :: TVar ParkState -> Channel -> IO ()
 pumpFrom st ch = do
     m <- recvMsg ch
@@ -299,8 +318,8 @@ pumpFrom st ch = do
         (Just (Data bs), Joined other counters) -> do
             inBudget <- spend counters (BS.length bs)
             ok <- if inBudget then sendMsg other (Data bs) else pure False
-            if ok then pumpFrom st ch else closeChannel other
-        (_, Joined other _) -> closeChannel other
+            if ok then pumpFrom st ch else shutdownChannel other
+        (_, Joined other _) -> shutdownChannel other
         _ -> atomically (writeTVar st Gone)
 
 -- | Join the connection parked under @rid@, then forward joiner-to-parked
@@ -342,9 +361,8 @@ join rs ch rid = do
             watchdog <- forkIO (watch start counters other)
             pump counters other `finally` do
                 killThread watchdog
-                closeChannel other
-                closeChannel ch
-        unless (ok1 && ok2) (closeChannel other)
+                shutdownChannel other
+        unless (ok1 && ok2) (shutdownChannel other)
     pump counters other = do
         m <- recvMsg ch
         case m of
@@ -354,14 +372,15 @@ join rs ch rid = do
                     ok <- sendMsg other (Data bs)
                     when ok (pump counters other)
             _ -> pure ()
-    -- Lifetime and idle time of the circuit; either closes both sides.
+    -- Lifetime and idle time of the circuit; either ends both sides, each
+    -- of which its own thread then closes.
     watch start counters other = forever $ do
         threadDelay 1000000
         t <- now
         seen <- readIORef (ctLastSeen counters)
         when (t - start > rlCircuitSeconds lim || t - seen > rlIdleSeconds lim) $ do
-            closeChannel other
-            closeChannel ch
+            shutdownChannel other
+            shutdownChannel ch
 
 ------------------------------------------------------------------------
 -- Listening service

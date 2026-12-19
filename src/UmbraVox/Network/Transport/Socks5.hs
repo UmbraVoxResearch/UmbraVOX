@@ -8,7 +8,7 @@ module UmbraVox.Network.Transport.Socks5
     , defaultSocks5Proxy
     ) where
 
-import Control.Exception (onException, throwIO)
+import Control.Exception (SomeException, onException, throwIO, try)
 import Control.Monad (void)
 import Data.Bits (shiftR, (.&.))
 import qualified Data.ByteString as BS
@@ -42,6 +42,11 @@ instance TransportHandle Socks5Transport where
     thSend  = s5Send
     thRecv  = s5Recv
     thClose = s5Close
+    -- A tunnelled TCP connection: end it from another thread as for
+    -- 'TCPTransport' (its reader sees the end of the stream; the thread
+    -- that reads it still closes it, once).
+    thShutdown t = void (try (NS.shutdown (s5Socket t) NS.ShutdownBoth)
+                        :: IO (Either SomeException ()))
     thInfo t = "socks5:" ++ s5ProxyAddr t ++ "->" ++ s5DestAddr t
 
 -- | Connect to a destination through a SOCKS5 proxy.

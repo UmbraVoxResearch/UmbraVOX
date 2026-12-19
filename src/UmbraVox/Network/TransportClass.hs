@@ -9,7 +9,7 @@
 module UmbraVox.Network.TransportClass
     ( TransportHandle(..)
     , AnyTransport(..)
-    , anySend, anyRecv, anyClose, anyInfo
+    , anySend, anyRecv, anyClose, anyShutdown, anyInfo
     ) where
 
 import Data.ByteString (ByteString)
@@ -20,6 +20,18 @@ class TransportHandle t where
     thRecv  :: t -> Int -> IO ByteString
     thClose :: t -> IO ()
     thInfo  :: t -> String
+
+    -- | End the connection while another thread may be blocked in 'thRecv':
+    -- that reader then sees the end of the stream, and a send in progress
+    -- fails.  The thread that reads the transport still closes it with
+    -- 'thClose', once.  Never 'thClose' from here while a reader may be
+    -- blocked: a socket closed under its reader can have its descriptor
+    -- number reused, and the reader, woken, then reads the new connection
+    -- (D5, "UmbraVox.Network.Transport.UDP"; the live relay finding of
+    -- 2026-12-19, "UmbraVox.Network.LiveRelay.Server").  The default,
+    -- 'thClose', is right only for a transport no other thread reads.
+    thShutdown :: t -> IO ()
+    thShutdown = thClose
 
 -- | Existential wrapper for polymorphic transport usage.
 data AnyTransport = forall t. TransportHandle t => AnyTransport t
@@ -32,6 +44,9 @@ anyRecv (AnyTransport t) = thRecv t
 
 anyClose :: AnyTransport -> IO ()
 anyClose (AnyTransport t) = thClose t
+
+anyShutdown :: AnyTransport -> IO ()
+anyShutdown (AnyTransport t) = thShutdown t
 
 anyInfo :: AnyTransport -> String
 anyInfo (AnyTransport t) = thInfo t

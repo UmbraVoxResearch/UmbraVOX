@@ -1,3 +1,30 @@
+Live relay: a connection is closed only by its own thread (TODO list E; 2026-12-19; UNRELEASED)
+- Finding: live-relay "20 immediate joins, each acknowledged in order"
+  failed in the strict gate of the batch (18 of 20 rounds), as it had
+  rarely since 2026-12-18. The relay closed a connection from a thread
+  other than its reader (the join's finally, the parked pump, a replaced
+  reservation, the expiry thread, the watchdog); a reader the IO manager
+  had already woken, or a sender in progress, then used a descriptor
+  number that the close had freed and the next connection had reused, and
+  read or wrote the new connection's bytes ("first message unreadable" at
+  the relay, "message 2: no frame" at the client). The hazard D5 found
+  for UDP.
+- Fix: the session thread is the only one that reads and closes a relay
+  connection; the other threads end it with the new shutdownChannel
+  (shutdown(SHUT_RDWR): a blocked reader sees the end of the stream, a
+  blocked send fails, the socket stays open for its owner).
+  closeChannel holds the channel's send lock. TransportHandle gains
+  thShutdown (default thClose, no behaviour change elsewhere; shutdown
+  for TCP and SOCKS5, delegated by the intercept transport,
+  shutdownChannel for a relay circuit).
+- Test: testShutdownWakesReader (live-relay) pins the contract on a real
+  TCP pair. Run: devbuild 0 errors 0 warnings; 16 affected suites 622
+  PASS 0 FAIL; 40 live-relay runs passed; the complexity gate 428 files;
+  the strict-profile test binary built with 0 warnings and 10 runs of its
+  relay suites passed (168 PASS each). Not run: ./uv build, ./uv test,
+  secure-mvp-strict, ./uv check as a whole.
+- No wire or stored value changed; nothing user-visible.
+
 Dandelion++ publication of presence records (owner decision 2026-12-17; queue A5, part 4; 2026-12-19; UNRELEASED)
 - The node that stores a presence record saw the address of the publisher:
   the publisher stored its record at the closest nodes itself.

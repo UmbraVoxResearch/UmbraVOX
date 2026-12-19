@@ -137,6 +137,88 @@ uncommitted):**
   it red on origin/main. Left as is; for the lead to decide (a fixed
   locale in `checkLint`, or wrapping those 42 lines).
 
+**Live relay: a connection is closed only by its own thread (goose fix task,
+2026-12-19; in the main checkout, uncommitted when written; TODO list E;
+LIVE-RELAY.md "Server rules"):**
+
+- **The failure.** The batch's `./uv test secure-mvp-strict` (2026-12-19,
+  on e8c3a131) failed on live-relay "20 immediate joins, each acknowledged
+  in order": 18 of 20 rounds (`build/test-tmp/goose/gates-fail.txt`,
+  `gate-strict.clean.txt`). Round 2: the parked side's reserve got
+  RelayProtocolError after 27 ms and the relay counted "first message
+  unreadable" twice; round 16: the client read end of stream before the
+  Noise message 2 ("message 2: no frame") while the relay completed its
+  handshake and then read end of stream. The same family as the open
+  finding of 2026-12-18 (TODO list E).
+- **Cause (read, with the network library's source: in network-3.2.8.0 a
+  `Socket` is `Socket (IORef CInt)`; `close` runs `closeFdWith`, which
+  wakes a thread blocked in `threadWaitRead` with EBADF).** The relay
+  closed a connection from a thread other than its reader: the join's
+  `finally` closed the parked side, `pumpFrom` the joiner's, `takeSlot` a
+  replaced reservation, the expiry thread and the watchdog both. A reader
+  that the IO manager had already woken (data or FIN ready), and a sender
+  between its `withFdSocket` and `send(2)`, still use the descriptor
+  number they captured; once the close freed it and the next round's
+  connect or accept reused it, the stale thread read or wrote the new
+  connection's bytes (a stolen handshake frame gives the relay "first
+  message unreadable" and the client "no frame"). This is the hazard D5
+  found for UDP (`Transport/UDP.hs`: the receive loop is the socket's
+  only closer), as list E suspected on 2026-12-18. Ruled out before:
+  short reads, shared crypto buffers, the waits and timeouts.
+- **Fix.** A connection is read and closed by one thread, its session
+  thread (`Server.hs` `session`: `owning ch act = act `finally`
+  closeChannel ch`); every other thread that ends a connection calls the
+  new `shutdownChannel` (`shutdown(SHUT_RDWR)`: a blocked reader gets the
+  end of the stream, a blocked send fails; the socket stays open until its
+  owner closes it): `takeSlot` on a replaced reservation, `parkedWait`'s
+  expiry, `pumpFrom` on the joiner's side, the join's `finally` and the
+  watchdog. `closeChannel` takes the channel's send lock, so a send in
+  progress from another thread has ended before the socket goes.
+  `TransportHandle` gets `thShutdown` (default `thClose`: no behaviour
+  change for the ten other instances, seven in `src/`, three in tests);
+  `TCPTransport` and `Socks5Transport` override it with
+  `shutdown ShutdownBoth`, `InterceptTransport` delegates, `RelayCircuit`
+  calls `shutdownChannel`; `anyShutdown` is exported. `shutdownChannel`
+  takes no lock on purpose: the watchdog must end a send blocked on a full
+  send buffer. The remaining window, a `shutdown` whose descriptor read
+  precedes the owner's close and whose system call follows it, has no
+  scheduling point in between (unlike the reader's, which had the IO
+  manager's wake-up in it).
+- **Tests.** New `testShutdownWakesReader` (live-relay): a real TCP pair
+  with the protocol's channels; from another thread `shutdownChannel` wakes
+  a reader blocked in `recvMsg` with the end of the stream, that reader's
+  next send fails, the peer sees the end of the stream, the socket is
+  still open, and the owner's `closeChannel` then closes it. The race
+  itself is not reproduced deterministically (it needs a descriptor reuse
+  between a wake-up and a system call); the test pins the contract the fix
+  rests on. No test was weakened or removed; no wire or stored value
+  changed.
+- **Run (one VM job, after two compile-only iterations of the new test;
+  `build/test-tmp/goose/fix-lr1-logs/`).** `devbuild.sh` rc=0, 0 error and
+  0 warning lines (runs 1 and 2 stopped at type errors in the new test:
+  an `Either String Channel` matched as `Channel`, an ambiguous `try`).
+  `suites.sh` with 16 suites: every rc=0, 622 PASS 0 FAIL (live-relay 44
+  including the 5 new, relay-runtime 41, reach-mode 27, card-reach 46,
+  presence-sync 11, transport-class 18, transport 17, hardening-tcp 76,
+  socks5-live 2, transport-edge 127, fuzz-connection 10, hardening-fault
+  6, crypto-integrity 11, tui-sim-dialogs 80, mvp-scope 74,
+  privacy-switches 32). 40 runs of `umbravox-test live-relay`: all rc=0,
+  "All tests passed", 0 FAIL, 8-9 s each. `cabal run check-complexity`:
+  "Checked 428 Haskell files (max complexity 8)". The strict-profile
+  build of `umbravox-test` (`dist-newstyle/mvp-profile`): rc=0, 0 error
+  and 0 warning lines; 10 runs there of
+  `suites:card-reach,live-relay,relay-runtime,reach-mode,presence-sync`:
+  168 PASS 0 FAIL, "All tests passed" each. Host side: `./uv check lint`,
+  `format` and `license` passed. Not run: `./uv build`, `./uv test`,
+  `secure-mvp-strict` as a whole, `./uv check` as a whole (the driver's
+  full gates on the batch close the finding).
+- **Left open.** Where a transport that keeps `thShutdown = thClose` is
+  read by one thread and closed by another, the same hazard applies
+  (IPC, Loopback, UDP and the four bridge transports; for the owner to
+  weigh). `cancelReservation` still closes: both of its callers run in
+  the reader's thread (after a `timeout` ended its `awaitCircuit`, or with
+  no awaiter at all).
+
 **S08 simple settings (lane A; implemented 2026-12-18, committed locally
 2026-12-19, not pushed):**
 
@@ -1709,7 +1791,11 @@ shards) and `secure-mvp-strict` passed; `./uv check` failed on lint and
 assurance, both fixed uncommitted in the main checkout (section 2, "Full
 gates of the 4-commit batch"). The lead commits that fix (the assurance
 gate compares commit times) and `./uv check` runs again on the committed
-tree before the push.
+tree before the push. The live-relay finding of TODO list E ("20 immediate
+joins", which failed the next batch's `secure-mvp-strict` on 2026-12-19)
+is fixed uncommitted in the main checkout (section 2, "Live relay: a
+connection is closed only by its own thread"); the full gates of the
+batch close it.
 
 **How it is worked (2026-12-18):** goose lanes per `doc/recovery/AGENT-PIPELINE.md`.
 Lane A (main checkout) takes the review queue's section 5 in order (A1 S08,

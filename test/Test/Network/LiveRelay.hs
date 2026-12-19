@@ -7,8 +7,9 @@ module Test.Network.LiveRelay (runTests) where
 import Control.Concurrent (forkIO, threadDelay)
 import Control.Concurrent.MVar (MVar, newEmptyMVar, putMVar, takeMVar)
 import Control.Exception (SomeException, finally, try)
-import Control.Monad (unless)
+import Control.Monad (unless, void)
 import qualified Data.ByteString as BS
+import qualified Network.Socket as NS
 import Data.Maybe (isJust, isNothing)
 import GHC.Clock (getMonotonicTime)
 import System.Timeout (timeout)
@@ -20,10 +21,12 @@ import UmbraVox.Network.DHT.Transport (DHTNodeIdentity(..), genNodeIdentity)
 import UmbraVox.Network.LiveRelay.Client
 import UmbraVox.Network.LiveRelay.Protocol
 import UmbraVox.Network.LiveRelay.Server
+import UmbraVox.Network.Noise (noiseHandshakeInitiatorWhy, noiseHandshakeResponder)
 import UmbraVox.Identity.Pin (InvEndpoint(..))
 import UmbraVox.Network.PresenceHint
 import UmbraVox.Network.Rendezvous.Client (encodeEndpointPayload)
-import UmbraVox.Network.Transport (connectWithTimeoutUs, recv)
+import UmbraVox.Network.Transport
+    (TCPListener, TCPTransport(..), accept, closeListener, connectWithTimeoutUs, listenOn, recv)
 import UmbraVox.Network.TransportClass (AnyTransport(..), anyClose, anyRecv, anySend)
 import UmbraVox.Protocol.Handshake (genIdentity, handshakeInitiatorPinned, handshakeResponderOpen)
 
@@ -47,6 +50,7 @@ runTests = do
         , testPinnedHandshakeThroughRelay
         , testFastJoin
         , testHandshakeRounds
+        , testShutdownWakesReader
         ]
     pure (and results)
 
@@ -458,6 +462,106 @@ stepResult who s = case s of
     Nothing -> who ++ ": stalled"
     Just (Left e) -> who ++ ": " ++ show e
     Just (Right _) -> "ok"
+
+-- | Finding 2026-12-19 (the rare failures of the fast-join rounds): a
+-- connection is closed by the thread that reads it, and another thread
+-- ends it with 'shutdownChannel' (the relay's other side, a replacement,
+-- the expiry, the watchdog).  On a real TCP pair with the protocol's
+-- channel: a reader blocked in 'recvMsg' is woken with the end of the
+-- stream, its next send fails, the peer sees the end of the stream, and
+-- the owner's 'closeChannel' still runs.  Before, the relay closed a
+-- connection from the other side's thread: a reader woken after that
+-- close could read a new connection that had reused the descriptor
+-- number (the hazard D5 found for UDP).
+testShutdownWakesReader :: IO Bool
+testShutdownWakesReader = withPair 19447 $ \srv cli -> do
+    let tS = AnyTransport srv
+        tC = AnyTransport cli
+    ready <- newEmptyMVar
+    seen <- newEmptyMVar
+    closed <- newEmptyMVar
+    (sec, pub) <- freshKeys
+    _ <- forkIO (shutdownOwner tS sec pub ready seen closed)
+    eChC <- initiatorChannel tC pub
+    case eChC of
+        Left e -> failWith e
+        Right chC -> do
+            mCh <- timeout stepUs (takeMVar ready)
+            case mCh of
+                Nothing -> failWith "the owner's handshake did not complete"
+                Just (Left e) -> failWith e
+                Just (Right ch) -> do
+                    shutdownChannel ch
+                    a <- assertEq "shutdownChannel ends the session, not the socket"
+                        True =<< socketOpen srv
+                    r <- timeout stepUs (takeMVar seen)
+                    b <- assertEq "a reader blocked in recvMsg is woken with the end of the stream"
+                            (Just (Nothing, False)) r
+                    eoc <- timeout stepUs (recvMsg chC)
+                    c <- assertEq "the peer sees the end of the stream" (Just Nothing) eoc
+                    -- The initiator closes first, so the owner's close (a
+                    -- graceful one: it waits for the peer's FIN) is short.
+                    closeChannel chC
+                    done <- timeout stepUs (takeMVar closed)
+                    d <- assertEq "the owner still closes its channel" (Just ()) done
+                    e <- assertEq "the owner's close closed the socket" False =<< socketOpen srv
+                    pure (a && b && c && d && e)
+
+-- | The responder's thread, the owner of its channel: handshake, hand the
+-- channel to the test, read (blocked until the test ends the session),
+-- try a send (it must fail), close once.
+shutdownOwner :: AnyTransport -> BS.ByteString -> BS.ByteString
+              -> MVar (Either String Channel) -> MVar (Maybe RelayMsg, Bool)
+              -> MVar () -> IO ()
+shutdownOwner t sec pub ready seen closed = do
+    mHs <- noiseHandshakeResponder sec pub t
+    case mHs of
+        Nothing -> putMVar ready (Left "responder handshake failed")
+        Just (ns, peer) -> do
+            ch <- newChannel t ns peer
+            putMVar ready (Right ch)
+            m <- recvMsg ch
+            ok <- sendMsg ch Connected
+            putMVar seen (m, ok)
+            closeChannel ch
+            putMVar closed ()
+
+-- | The initiator's channel over @t@, trusting the given responder key.
+initiatorChannel :: AnyTransport -> BS.ByteString -> IO (Either String Channel)
+initiatorChannel t responderKey = do
+    (sec, pub) <- freshKeys
+    hs <- noiseHandshakeInitiatorWhy sec pub responderKey (\_ -> pure True) t
+    case hs of
+        Left why -> pure (Left ("initiator handshake: " ++ why))
+        Right ns -> Right <$> newChannel t ns responderKey
+
+-- | Whether a TCP transport's socket is still open (the network library
+-- sets the descriptor of a closed socket to -1).
+socketOpen :: TCPTransport -> IO Bool
+socketOpen t = (>= 0) <$> NS.withFdSocket (tSocket t) pure
+
+-- | A TCP pair over localhost: @act@ gets the accepted side and the
+-- connected side; both are closed afterwards.
+withPair :: Int -> (TCPTransport -> TCPTransport -> IO Bool) -> IO Bool
+withPair port act = do
+    r <- try (listenOn port) :: IO (Either SomeException TCPListener)
+    case r of
+        Left e -> failWith ("listen on " ++ show port ++ ": " ++ show e)
+        Right listener -> do
+            accepted <- newEmptyMVar
+            _ <- forkIO $ do
+                a <- try (accept listener) :: IO (Either SomeException TCPTransport)
+                putMVar accepted a
+            eC <- try (connectWithTimeoutUs stepUs "127.0.0.1" port)
+                    :: IO (Either SomeException TCPTransport)
+            a <- takeMVar accepted
+            closeListener listener
+            case (eC, a) of
+                (Right c, Right srv) -> do
+                    ok <- act srv c `finally` mapM_ (\t -> void (try (anyClose t)
+                            :: IO (Either SomeException ()))) [AnyTransport srv, AnyTransport c]
+                    pure ok
+                _ -> failWith "TCP pair"
 
 ------------------------------------------------------------------------
 

@@ -9,6 +9,30 @@ No entry is assurance by itself; the release gate is
 
 ## Implemented in this candidate
 
+### Live relay — a connection is closed only by its own thread (TODO list E) (2026-12-19)
+- Finding: live-relay "20 immediate joins, each acknowledged in order"
+  failed in the strict gate of the batch (18 of 20 rounds). The relay
+  closed a connection from a thread other than its reader; a reader the
+  IO manager had already woken, or a sender in progress, then used a
+  descriptor number the close had freed and the next connection had
+  reused, and read or wrote the new connection's bytes (the hazard D5
+  found for UDP).
+- Fix (`Network/LiveRelay/Server.hs`, `Protocol.hs`, `Client.hs`,
+  `TransportClass.hs`, `Transport.hs`, `Transport/Socks5.hs`,
+  `Transport/Intercept.hs`): the session thread alone reads and closes a
+  relay connection; the other threads end it with the new
+  `shutdownChannel` (`shutdown(SHUT_RDWR)`); `closeChannel` holds the
+  channel's send lock; `TransportHandle.thShutdown` (default `thClose`,
+  no behaviour change elsewhere; shutdown for TCP and SOCKS5, delegated
+  by the intercept transport, `shutdownChannel` for a relay circuit).
+- Exercised: `testShutdownWakesReader` (live-relay) on a real TCP pair;
+  in the dev VM, devbuild 0 errors 0 warnings, 16 affected suites 622
+  PASS 0 FAIL, 40 live-relay runs passed, the complexity gate (428
+  files), the strict-profile test binary built with 0 warnings and 10
+  runs of its relay suites passed (168 PASS each). Not run by the fix
+  task: `./uv build`, `./uv test`, `secure-mvp-strict` as a whole,
+  `./uv check` as a whole. No wire or stored value changed.
+
 ### A5 (part 4) — Dandelion++ publication of presence records (owner decision 2026-12-17) (2026-12-19)
 - The node that stores a presence record no longer receives the `Store`
   from the publisher: it comes from the node that fluffed. The publisher

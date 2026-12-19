@@ -566,6 +566,28 @@ Before the MVP (R3):
                close(2) of the client's new socket by an old holder would give the
                relay a FIN after message 2 and the client an error read as "no
                frame"; test it by logging descriptor numbers at connect and close
+               2026-12-19 (the strict gate of batch e8c3a131, 18 of 20 rounds): cause
+               found and fixed, the suspect above.  The relay closed a connection
+               from a thread other than its reader (the join's finally, pumpFrom,
+               takeSlot, the expiry thread, the watchdog).  A reader the IO manager
+               had already woken, or a sender in progress, keeps the descriptor
+               number it captured; the next round's connect or accept reused the
+               freed number, and the stale thread read or wrote the new connection
+               (a stolen handshake frame: "first message unreadable" at the relay,
+               "message 2: no frame" at the client; in network-3.2.8.0 close runs
+               closeFdWith, which wakes only a thread still blocked in
+               threadWaitRead).  Fix: the session thread alone reads and closes a
+               connection (LiveRelay.Server session); every other thread ends it
+               with shutdownChannel, shutdown(SHUT_RDWR), never close;
+               closeChannel holds the send lock; TransportHandle.thShutdown (default
+               thClose, unchanged elsewhere; shutdown for TCP and SOCKS5, delegated
+               by Intercept, shutdownChannel for RelayCircuit).  New test
+               testShutdownWakesReader pins the contract (the race itself is not
+               reproducible deterministically).  Run: devbuild 0 errors 0 warnings;
+               16 suites 622 PASS 0 FAIL; 40 live-relay runs passed; complexity gate
+               428 files; the strict-profile test binary built with 0 warnings and
+               10 runs of its relay suites passed.  Box kept open until the full
+               gates (./uv test and secure-mvp-strict) pass on the committed tree
            [x] note for list F (wire change): the Noise IK message 2 of the relay and
                DHT channels is the responder's ephemeral key alone, without the
                encrypted payload and tag the Noise specification gives it, so the

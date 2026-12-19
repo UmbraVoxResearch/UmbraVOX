@@ -43,6 +43,7 @@ module UmbraVox.Network.LiveRelay.Protocol
     , channelPeerKey
     , sendMsg
     , recvMsg
+    , shutdownChannel
     , closeChannel
     ) where
 
@@ -59,7 +60,7 @@ import UmbraVox.Network.DHT.Service (decodeHex, encodeHex, parseHostPort)
 import UmbraVox.Protocol.Encoding (renderHostPort)
 import UmbraVox.Network.DHT.Transport (recvFrame, sendFrame)
 import UmbraVox.Network.Noise (NoiseState, noiseDecrypt, noiseEncrypt)
-import UmbraVox.Network.TransportClass (AnyTransport, anyClose)
+import UmbraVox.Network.TransportClass (AnyTransport, anyClose, anyShutdown)
 
 ------------------------------------------------------------------------
 -- Messages
@@ -185,7 +186,11 @@ renderRelayEntry e = renderHostPort (reHost e) (rePort e) ++ "#" ++ encodeHex (r
 
 -- | A Noise session over one connection.  Sends are serialised by a lock
 -- held across encryption and write, so frames leave in counter order;
--- receives must come from one thread at a time.
+-- receives must come from one thread at a time.  The thread that receives
+-- is the one that closes ('closeChannel'); any other thread that must end
+-- the session calls 'shutdownChannel' (finding 2026-12-19, the live relay:
+-- a socket closed under its reader can have its descriptor number reused,
+-- and the woken reader then reads the new connection; D5 for UDP).
 data Channel = Channel
     { chTransport :: !AnyTransport
     , chState     :: !(MVar NoiseState)
@@ -231,5 +236,17 @@ recvMsg ch = do
             pure (mPt >>= decodeRelayMsg)
         _ -> pure Nothing
 
+-- | End the session for a thread blocked in 'recvMsg' on this channel in
+-- another thread: it sees the end of the stream, and a send in progress
+-- fails.  The thread that reads the channel still closes it, once, with
+-- 'closeChannel'.
+shutdownChannel :: Channel -> IO ()
+shutdownChannel ch =
+    void (try (anyShutdown (chTransport ch)) :: IO (Either SomeException ()))
+
+-- | Close the session, once, from the thread that reads it: under the send
+-- lock, so a send in progress from another thread has ended before the
+-- socket goes (one that starts later finds the socket closed and fails).
 closeChannel :: Channel -> IO ()
-closeChannel ch = void (try (anyClose (chTransport ch)) :: IO (Either SomeException ()))
+closeChannel ch = withMVar (chSendLock ch) $ \() ->
+    void (try (anyClose (chTransport ch)) :: IO (Either SomeException ()))

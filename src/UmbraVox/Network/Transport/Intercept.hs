@@ -14,7 +14,7 @@ import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
 import Data.IORef (IORef, readIORef, modifyIORef')
 import UmbraVox.Network.TransportClass
-    (TransportHandle(..), AnyTransport, anySend, anyRecv, anyClose)
+    (TransportHandle(..), AnyTransport, anySend, anyRecv, anyClose, anyShutdown)
 
 -- | A single logged traffic entry.
 data TrafficEntry = TrafficEntry
@@ -52,6 +52,7 @@ instance TransportHandle InterceptTransport where
     thRecv t n = anyRecv (itInner t) n
 
     thClose t = anyClose (itInner t)
+    thShutdown t = anyShutdown (itInner t)
 
     thInfo t = "intercept:" ++ itName t
 

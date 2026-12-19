@@ -120,6 +120,19 @@ entry, with 64 hex digits for the key.
     CONNECTED.
 
   `testFastJoin` (20 immediate joins) guards both.
+- **A connection is closed only by its own thread** (finding of
+  2026-12-19, TODO list E: the rare failures of the fast-join rounds).
+  The session thread that reads a connection is the one that closes it;
+  every other thread that ends a connection (the other side's pump, a
+  replacement reservation, the expiry of a reservation, the circuit's
+  watchdog) calls `shutdownChannel`: `shutdown(SHUT_RDWR)`, which wakes a
+  blocked reader with the end of the stream and fails a blocked send,
+  and leaves the socket open for its owner. A socket closed under its
+  reader can have its descriptor number reused, and the reader, woken
+  by the IO manager, then reads the new connection (the hazard D5 found
+  for UDP). `closeChannel` holds the channel's send lock, so a send in
+  progress from another thread has ended before the socket goes.
+  `TransportHandle.thShutdown` is the transport's side of this rule.
 - **Circuit reads are exact.** A circuit's `recv n` returns exactly `n`
   bytes unless the circuit ends, like the TCP transport. The handshake and
   session framing rely on that, and a message larger than one DATA frame
@@ -174,6 +187,7 @@ floods appear (T04 section 11). Neither is implemented.
 | byte budget | a DATA frame beyond the budget is not forwarded and the circuit ends (a budget spent across several frames is not tested yet) |
 | first-message deadline | a silent connection is closed |
 | pinned handshake | the real PQXDH/pinned handshake succeeds through a circuit; a pin to another identity fails |
+| shutdown wakes the reader | from another thread, `shutdownChannel` wakes a reader blocked in `recvMsg` with the end of the stream, its next send fails, the peer sees the end of the stream, the socket stays open until its owner's `closeChannel` closes it (the rule of 2026-12-19 above) |
 
 ## Client tests (`relay-runtime`, real identity stores and TCP)
 

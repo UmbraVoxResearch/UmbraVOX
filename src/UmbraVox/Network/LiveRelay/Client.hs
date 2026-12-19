@@ -214,4 +214,7 @@ instance TransportHandle RelayCircuit where
                             closeChannel (rcChannel rc)
                             pure (BS.concat (reverse acc))
     thClose rc = closeChannel (rcChannel rc)
+    -- From another thread: end the circuit for a thread blocked in
+    -- 'thRecv' (it returns what it has); that thread still closes it.
+    thShutdown rc = shutdownChannel (rcChannel rc)
     thInfo = rcLabel

@@ -23,7 +23,7 @@ import Control.Concurrent.MVar (MVar, newEmptyMVar, takeMVar, tryPutMVar)
 import qualified Data.ByteString as BS
 import Data.ByteString (ByteString)
 import Control.Exception (SomeException, bracketOnError, catch, onException, throwIO, try)
-import Control.Monad (forM, when)
+import Control.Monad (forM, void, when)
 import qualified Network.Socket as NS
 import qualified Network.Socket.ByteString as NSB
 import System.Timeout (timeout)
@@ -49,6 +49,16 @@ instance TransportHandle TCPTransport where
     thSend  = send
     thRecv  = recv
     thClose = close
+    -- End the connection from another thread ('thShutdown'): a reader
+    -- blocked in 'recv' sees the end of the stream and a blocked send
+    -- fails, while the socket stays open for the thread that closes it,
+    -- once.  Closing it here instead, under the reader, is unsafe (the
+    -- network library's 'close' documentation; D5 for UDP): the descriptor
+    -- number can be reused, and the woken reader then reads, or a woken
+    -- sender writes, the new connection.  This was the rare failure of the
+    -- live relay (2026-12-19, Server.hs).
+    thShutdown t = void (try (NS.shutdown (tSocket t) NS.ShutdownBoth)
+                        :: IO (Either SomeException ()))
     thInfo t = "tcp:" ++ renderSockAddr (tAddr t)
 
 -- | Listen on the given port and accept one incoming connection.
