@@ -14,7 +14,7 @@ import System.IO (hSetBuffering, hSetEncoding, hFlush, hSetEcho, hPutStr, hPutSt
 import System.Posix.Signals (installHandler, Handler(Catch))
 import Foreign.C.Types (CInt(..))
 import UmbraVox.App.RuntimeLog (logEvent, runtimeLoggingEnabled)
-import UmbraVox.Crypto.SecureBytes (SecureBytes, fromByteString)
+import UmbraVox.Crypto.SecureBytes (fromByteString)
 import UmbraVox.BuildProfile
     (buildProfileName, buildSupportsDiscovery, buildSupportsPersistentStorage, mvpStrictProfile
     , releaseProfileName)
@@ -37,6 +37,7 @@ import UmbraVox.Runtime.Headless
 import UmbraVox.App.Startup
     ( applyPersistenceAnswer
     , resolvePersistencePreference
+    , PassphraseEntry(..)
     )
 import UmbraVox.Plugin.Registry (pluginEnabled, resolveEnable, enablePlugin)
 import UmbraVox.Storage.Anthony (loadSetting)
@@ -231,21 +232,23 @@ runConfigCommand args = case args of
 
 -- | Prompt for the identity-store passphrase with no echo (MVP-07).
 --
--- Returns 'Nothing' when the terminal cannot provide a passphrase (EOF,
--- empty input or a non-interactive stdin); the caller fails closed in the
--- strict MVP profile.  The passphrase never transits an environment
--- variable or a world-readable file.
-promptPassphrase :: IO (Maybe SecureBytes)
+-- An empty line asks for a generated passphrase (REV-D2; only the
+-- creation of a new store acts on it).  Returns 'Nothing' when the
+-- terminal cannot provide a passphrase (EOF or a non-interactive stdin);
+-- the caller fails closed in the strict MVP profile.  The passphrase
+-- never transits an environment variable or a world-readable file.
+promptPassphrase :: IO (Maybe PassphraseEntry)
 promptPassphrase = do
-    putStr "  Identity store passphrase (no echo): "
+    putStr "  Identity store passphrase (no echo; leave empty for a generated one): "
     hFlush stdout
     _ <- try (hSetEcho stdin False) :: IO (Either SomeException ())
     result <- try getLine :: IO (Either SomeException String)
     _ <- try (hSetEcho stdin True) :: IO (Either SomeException ())
     putStrLn ""
     case result of
-        Right line | not (null line) -> Just <$> fromByteString (C8.pack line)
-        _ -> pure Nothing
+        Right "" -> pure (Just GeneratePassphrase)
+        Right line -> Just . TypedPassphrase <$> fromByteString (C8.pack line)
+        Left _ -> pure Nothing
 
 runUi :: UiFlags -> IO ()
 runUi flags = do

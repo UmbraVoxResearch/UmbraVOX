@@ -32,9 +32,8 @@ import UmbraVox.App.MVPGate (validateMVPConfig)
 import UmbraVox.App.RuntimeLog (logEvent)
 import UmbraVox.App.Shutdown (releaseSecrets, shutdownNetworking)
 import UmbraVox.App.Startup
-    ( newDefaultAppConfig, initializePersistentIdentityWith )
+    ( newDefaultAppConfig, initializePersistentIdentityWith, PassphrasePrompt )
 import UmbraVox.Crypto.Random (initCSPRNG)
-import UmbraVox.Crypto.SecureBytes (SecureBytes)
 import UmbraVox.Network.Discovery (discoverPeers)
 import UmbraVox.App.State (CoreState(..), newCoreState)
 import UmbraVox.App.Types (SessionInfo(..))
@@ -135,7 +134,7 @@ initCoreRuntime mPort = initCoreRuntimeWith mPort Nothing
 -- the options are read strictly, and an unsafe file is refused.
 initCoreRuntimeWith
     :: Maybe Int
-    -> Maybe (IO (Maybe SecureBytes))
+    -> Maybe PassphrasePrompt
     -> IO (AppConfig, IdentityKey)
 initCoreRuntimeWith mPort mPrompt = do
     applyCoreDumpPolicy  -- AT-10: strict profile writes no core file

@@ -415,7 +415,12 @@ testCommandsRefusedWhileLocked = withLockStore "commands" $ \alice _ _ -> do
 testLockReachable :: IO Bool
 testLockReachable = withLockStore "reachable" $ \alice _ pass -> do
     let cfg = asConfig alice
-        menu = commandForMenuItem MenuIdentity 4
+        -- The Lock entry's position in the Identity menu as this profile
+        -- offers it (the strict profile lists no export or import).
+        lockItem = case [i | (i, (_, cmd)) <- zip [0 ..] (menuTabEntries MenuIdentity), cmd == CmdLock] of
+            (i : _) -> i
+            [] -> 0   -- no Lock entry offered: the assertion below fails
+        menu = commandForMenuItem MenuIdentity lockItem
         screenLines = lockScreenLines False
         tag = statusBarConnTag True False True (privacyTag Dusk False False False False) 0 0
     writeIORef (asDialogMode alice) (Just DlgPrivacy)

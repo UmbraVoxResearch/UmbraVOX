@@ -3,11 +3,16 @@
 --
 -- Exercises the exact startup path: first launch creates the store, a
 -- restart unlocks the same identity and contacts, and a wrong passphrase
--- fails closed (the process would exit).
+-- fails closed (the process would exit).  The passphrase policy (owner
+-- decision REV-D2, review R05) is tested on its own and on both routes:
+-- the estimate, the generated passphrase, the interactive prompt (weak
+-- entries refused, the generated passphrase confirmed, a wrong passphrase
+-- at the unlock asked again with nothing changed) and the passphrase file.
 module Test.App.IdentityStartup (runTests) where
 
 import Control.Exception (SomeException, try)
-import Data.IORef (atomicModifyIORef', newIORef, readIORef)
+import Control.Monad (replicateM)
+import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef)
 import Data.List (isInfixOf)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as C8
@@ -22,12 +27,15 @@ import System.Posix.Files
 import Test.Util (assertEq, getProjectTmpDir)
 import UmbraVox.App.Config (AppConfig(..))
 import UmbraVox.App.Startup
-    ( addPersistentContact, confirmNewPassphrase, identityStorePassphraseGuidance
-    , initializePersistentIdentity
+    ( addPersistentContact, identityStorePassphraseGuidance
+    , initializePersistentIdentity, initializePersistentIdentityWith
     , markPersistentContactVerified, newDefaultAppConfig
-    , removePersistentContact )
+    , removePersistentContact, chooseNewPassphrase, PassphraseEntry(..) )
 import UmbraVox.Chat.Contacts (contactCount, verifiedContacts)
 import UmbraVox.Crypto.SecureBytes (fromByteString, toByteString)
+import UmbraVox.Identity.Passphrase
+    ( PassphraseVerdict(..), PassphraseWeakness(..), assessPassphrase
+    , generatedPassphraseWords, generateStorePassphrase, minPassphraseBits )
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
 import UmbraVox.Identity.Pin (InvEndpoint(..), identityFingerprint)
 import UmbraVox.Identity.Store (ContactState(..), StoredContact(..), identityStoreContacts)
@@ -42,7 +50,7 @@ runTests = do
     createDirectoryIfMissing True dir
     let storePath = dir </> "identity.store"
         pwPath = dir </> "passphrase"
-    C8.writeFile pwPath "correct horse battery staple\n"
+    writeFile pwPath (sixWords ++ "\n")
     setFileMode pwPath (ownerReadMode `unionFileModes` ownerWriteMode)
     saved <- currentOptions
     setOptions saved { optIdentityStore = Just storePath, optPassphraseFile = Just pwPath }
@@ -52,7 +60,11 @@ runTests = do
         , testContactPersistence storePath
         , testWrongPassphrase pwPath dir
         , testPassphraseGuidance
-        , testConfirmNewPassphrase
+        , testPassphrasePolicy
+        , testGeneratedPassphrase
+        , testChooseNewPassphrase
+        , testWeakPassphraseFileRefused dir
+        , testWrongPassphraseRetry pwPath storePath
         ]) (cleanup saved dir)
     pure (and results)
   where
@@ -68,6 +80,24 @@ runTests = do
         setOptions saved
         _ <- try (removeDirectoryRecursive dir) :: IO (Either SomeException ())
         pure ()
+
+-- | A passphrase of six random words (the shape the guidance names).
+sixWords :: String
+sixWords = "cinder canvas otter ladder meadow violet"
+
+-- | Four words with one accent ("mon chèvre est beau") as the passphrase
+-- file holds it (UTF-8, 0xC3 0xA8) and as the prompt keeps it ('C8.pack'
+-- of 'getLine' truncates the character to 0xE8); six words with two
+-- accents; "пароль" ("password") as UTF-8.  Review B1 (2026-12-19): by
+-- byte class alone the first was 66 bits and the last 84, both accepted.
+accentedFourUtf8, accentedFourPrompt, accentedSix, cyrillicWord :: BS.ByteString
+accentedFourUtf8 = C8.pack "mon ch" <> BS.pack [0xC3, 0xA8] <> C8.pack "vre est beau"
+accentedFourPrompt = C8.pack "mon ch" <> BS.pack [0xE8] <> C8.pack "vre est beau"
+accentedSix =
+    C8.pack "mon petit ch" <> BS.pack [0xC3, 0xA8] <> C8.pack "vre est tr"
+        <> BS.pack [0xC3, 0xA8] <> C8.pack "s beau"
+cyrillicWord =
+    BS.pack [0xD0, 0xBF, 0xD0, 0xB0, 0xD1, 0x80, 0xD0, 0xBE, 0xD0, 0xBB, 0xD1, 0x8C]
 
 -- | First launch creates the store and installs the identity.
 testFirstLaunch :: FilePath -> IO Bool
@@ -192,30 +222,207 @@ testPassphraseGuidance = do
         (has "offline" && has "copies the store file" && has "six random diceware words"
             && has "cannot be recovered")
 
--- | MVP-07 / M36E.10: a new store's passphrase is read twice.  Equal
--- entries give the passphrase; a mismatch asks again; three mismatches, an
--- empty entry or an unreadable terminal give Nothing (fail closed).
-testConfirmNewPassphrase :: IO Bool
-testConfirmNewPassphrase = do
-    let run answers = do
-            ref <- newIORef answers
-            asked <- newIORef (0 :: Int)
-            let prompt = do
-                    atomicModifyIORef' asked (\n -> (n + 1, ()))
-                    next <- atomicModifyIORef' ref (\xs -> case xs of
-                        (x : rest) -> (rest, x)
-                        []         -> ([], Nothing))
-                    traverse (fromByteString . C8.pack) next
-            r <- confirmNewPassphrase 3 prompt (const (pure ()))
-            n <- readIORef asked
-            v <- traverse toByteString r
-            pure (v, n)
-    a <- run [Just "correct horse", Just "correct horse"]
-    t1 <- assertEq "equal entries accepted" (Just (C8.pack "correct horse"), 2) a
-    b <- run [Just "secret one", Just "secret 0ne", Just "secret one", Just "secret one"]
-    t2 <- assertEq "a mismatch asks again" (Just (C8.pack "secret one"), 4) b
-    c <- run (concat (replicate 3 [Just "aaaa", Just "bbbb"]) ++ [Just "aaaa", Just "aaaa"])
-    t3 <- assertEq "three mismatches give no passphrase" (Nothing, 6) c
-    d <- run [Just "only once", Nothing]
-    t4 <- assertEq "an unreadable confirmation gives no passphrase" (Nothing, 2) d
-    pure (and [t1, t2, t3, t4])
+-- | A prompt that returns scripted answers in order ('Nothing' once they
+-- are used up; an empty string is an entry left empty for a generated
+-- passphrase) and counts how many times it was asked.
+scriptedPrompt :: [Maybe String] -> IO (IORef Int, IO (Maybe PassphraseEntry))
+scriptedPrompt answers = do
+    ref <- newIORef answers
+    asked <- newIORef (0 :: Int)
+    let prompt = do
+            atomicModifyIORef' asked (\n -> (n + 1, ()))
+            next <- atomicModifyIORef' ref (\xs -> case xs of
+                (x : rest) -> (rest, x)
+                []         -> ([], Nothing))
+            case next of
+                Nothing   -> pure Nothing
+                Just ""   -> pure (Just GeneratePassphrase)
+                Just text -> Just . TypedPassphrase <$> fromByteString (C8.pack text)
+    pure (asked, prompt)
+
+typed :: String -> IO (Maybe PassphraseEntry)
+typed text = Just . TypedPassphrase <$> fromByteString (C8.pack text)
+
+record :: IORef [String] -> String -> IO ()
+record ref line = atomicModifyIORef' ref (\l -> (l ++ [line], ()))
+
+-- | Whether a passphrase passes the policy.
+passesBytes :: BS.ByteString -> Bool
+passesBytes bytes = case assessPassphrase bytes of
+    PassphraseStrong _ -> True
+    PassphraseWeak _ -> False
+
+isNothingV :: Maybe a -> Bool
+isNothingV = maybe True (const False)
+
+-- | The phrase of the generated-passphrase line that was said.
+generatedPhrase :: [String] -> String
+generatedPhrase said = case filter ("Generated passphrase" `isInfixOf`) said of
+    (line : _) -> drop 2 (dropWhile (/= ':') line)
+    [] -> ""
+
+-- | REV-D2: the estimate refuses what an offline attacker tries first (a
+-- common password, a repeated byte, a sequence, four words, one long
+-- word, all digits) and passes the generated shape and the two the
+-- guidance names; six words are at or above the floor in bits.  A word
+-- is a run of letter bytes in every script (review B1, 2026-12-19): four
+-- accented words, as the file and as the prompt hold them, and a single
+-- word of another script are refused by the estimate, and six accented
+-- words pass.
+testPassphrasePolicy :: IO Bool
+testPassphrasePolicy = do
+    let verdict text = assessPassphrase (C8.pack text)
+        passes text = passesBytes (C8.pack text)
+        refused =
+            [ "x", "P@ssw0rd", "aaaaaaaaaaaaaaaa", "abcdefghij1234567890"
+            , "correct horse battery staple", "antidisestablishmentarianism"
+            , "12345678901234567890" ]
+        accepted = ["kV9mQ2xL7pR4zW8n", "kV9#mQ2$xL7!pR4&zW8(", sixWords]
+        common = ["Password2024", "welcome12345678", "sunshine2024"]
+        strong bytes = case assessPassphrase bytes of
+            PassphraseStrong bits -> bits >= minPassphraseBits
+            PassphraseWeak _ -> False
+    a <- assertEq "weak passphrases are refused" (replicate (length refused) True)
+        (map (not . passes) refused)
+    b <- assertEq "the shapes the guidance names pass" (replicate (length accepted) True)
+        (map passes accepted)
+    c <- assertEq "common passwords are named common" (replicate (length common) True)
+        (map (\t -> verdict t == PassphraseWeak WeakCommon) common)
+    d <- assertEq "six words reach the floor in bits" True (strong (C8.pack sixWords))
+    e <- assertEq "four accented words are four words (file bytes, prompt bytes)"
+        [PassphraseWeak (WeakLowBits 50), PassphraseWeak (WeakLowBits 50)]
+        (map assessPassphrase [accentedFourUtf8, accentedFourPrompt])
+    f <- assertEq "four words outside the common list are refused by the estimate"
+        (PassphraseWeak (WeakLowBits 50)) (verdict "cinder canvas otter ladder")
+    g <- assertEq "a word in another script is one word, not twelve random bytes"
+        (PassphraseWeak (WeakLowBits 11)) (assessPassphrase cyrillicWord)
+    h <- assertEq "six words with accents reach the floor" True (strong accentedSix)
+    pure (and [a, b, c, d, e, f, g, h])
+
+-- | REV-D2: the generated passphrase passes the policy every time (eight
+-- words of the BIP39 list, 88 bits).
+testGeneratedPassphrase :: IO Bool
+testGeneratedPassphrase = do
+    oks <- replicateM 20 $ do
+        pw <- generateStorePassphrase
+        bytes <- toByteString pw
+        pure (passesBytes bytes && length (words (C8.unpack bytes)) == generatedPassphraseWords)
+    assertEq "generated passphrases pass the policy" (replicate 20 True) oks
+
+-- | REV-D2 at the prompt: a weak entry is refused with the reason and
+-- asked again; a strong one is confirmed by the second entry; three weak
+-- entries give nothing; a confirmation that differs starts over; an empty
+-- entry gives a generated passphrase that is shown once and typed back;
+-- three wrong confirmations give nothing.  What is said never holds a
+-- typed passphrase.
+testChooseNewPassphrase :: IO Bool
+testChooseNewPassphrase = do
+    (asked1, prompt1) <- scriptedPrompt [Just "x", Just sixWords, Just sixWords]
+    said1 <- newIORef []
+    r1 <- chooseNewPassphrase 3 prompt1 (record said1)
+    n1 <- readIORef asked1
+    l1 <- readIORef said1
+    v1 <- traverse toByteString r1
+    a <- assertEq "a weak entry is refused and asked again" (Just (C8.pack sixWords), 3) (v1, n1)
+    b <- assertEq "the refusal gives the reason and the remedy, never the entry" True
+        (any ("too short" `isInfixOf`) l1 && any ("generated passphrase" `isInfixOf`) l1
+            && not (any (sixWords `isInfixOf`) l1))
+    (asked2, prompt2) <- scriptedPrompt (replicate 3 (Just "x"))
+    r2 <- chooseNewPassphrase 3 prompt2 (const (pure ()))
+    n2 <- readIORef asked2
+    c <- assertEq "three weak entries give no passphrase" (True, 3) (isNothingV r2, n2)
+    (asked3, prompt3) <- scriptedPrompt [Just sixWords, Just "another phrase entirely", Just "x"]
+    r3 <- chooseNewPassphrase 3 prompt3 (const (pure ()))
+    n3 <- readIORef asked3
+    -- The differing confirmation uses one attempt, the weak "x" the next;
+    -- the fourth prompt gives nothing.
+    d <- assertEq "a confirmation that differs starts over" (True, 4) (isNothingV r3, n3)
+    -- The generated passphrase: the second entry is what was said, as a
+    -- user who wrote the phrase down types it.
+    said4 <- newIORef []
+    count4 <- newIORef (0 :: Int)
+    let prompt4 = do
+            k <- atomicModifyIORef' count4 (\n -> (n + 1, n))
+            if k == 0
+                then pure (Just GeneratePassphrase)
+                else do
+                    l <- readIORef said4
+                    typed (generatedPhrase l)
+    r4 <- chooseNewPassphrase 3 prompt4 (record said4)
+    l4 <- readIORef said4
+    e <- case r4 of
+        Nothing -> assertEq "an empty entry gives the generated passphrase" True False
+        Just pw -> do
+            bytes <- toByteString pw
+            assertEq "an empty entry gives the generated passphrase, shown once"
+                (True, 1, True)
+                (C8.pack (generatedPhrase l4) == bytes
+                    , length (filter ("Generated passphrase" `isInfixOf`) l4)
+                    , passesBytes bytes)
+    -- A generated passphrase that is never typed back correctly: shown
+    -- again on each of the three confirmations, then nothing.
+    said5 <- newIORef []
+    count5 <- newIORef (0 :: Int)
+    let prompt5 = do
+            k <- atomicModifyIORef' count5 (\n -> (n + 1, n))
+            if k == 0 then pure (Just GeneratePassphrase) else typed "not the phrase"
+    r5 <- chooseNewPassphrase 3 prompt5 (record said5)
+    l5 <- readIORef said5
+    n5 <- readIORef count5
+    f <- assertEq "three wrong confirmations of a generated passphrase give nothing" (True, 4, 3)
+        (isNothingV r5, n5, length (filter ("Generated passphrase" `isInfixOf`) l5))
+    pure (and [a, b, c, d, e, f])
+
+-- | REV-D2 on the file route: a weak passphrase in the passphrase file
+-- does not create a store; the start exits instead.
+testWeakPassphraseFileRefused :: FilePath -> IO Bool
+testWeakPassphraseFileRefused dir = do
+    let weakPw = dir </> "weak-passphrase"
+        weakStore = dir </> "weak-identity.store"
+    C8.writeFile weakPw "x\n"
+    setFileMode weakPw (ownerReadMode `unionFileModes` ownerWriteMode)
+    good <- currentOptions
+    setOptions good { optIdentityStore = Just weakStore, optPassphraseFile = Just weakPw }
+    cfg <- newDefaultAppConfig
+    result <- try (initializePersistentIdentity cfg) :: IO (Either ExitCode IdentityKey)
+    setOptions good
+    exists <- doesFileExist weakStore
+    case result of
+        Left (ExitFailure _) -> assertEq "a weak passphrase file creates no store" False exists
+        _ -> do
+            putStrLn "  FAIL: a weak passphrase file was accepted"
+            pure False
+
+-- | REV-08 at the start: a wrong passphrase at the prompt is asked again
+-- and changes nothing; the right one unlocks the same identity (no
+-- reset); three wrong entries stop the start after three prompts and
+-- leave the store file as it was.
+testWrongPassphraseRetry :: FilePath -> FilePath -> IO Bool
+testWrongPassphraseRetry pwPath storePath = do
+    good <- currentOptions
+    right <- C8.takeWhile (/= '\n') <$> BS.readFile pwPath
+    before <- BS.readFile storePath
+    let rightText = C8.unpack right
+    (asked, prompt) <- scriptedPrompt [Just "", Just "wrong one", Just rightText]
+    setOptions good { optPassphraseFile = Nothing }
+    cfg <- newDefaultAppConfig
+    ik <- initializePersistentIdentityWith cfg (Just prompt)
+    n <- readIORef asked
+    after <- BS.readFile storePath
+    a <- assertEq "an empty entry, a wrong one, then the right one unlock after three prompts"
+        (3, before) (n, after)
+    setOptions good
+    cfgFile <- newDefaultAppConfig
+    ikFile <- initializePersistentIdentity cfgFile
+    b <- assertEq "the unlocked identity is the store's (no reset)" (ikEd25519Public ikFile) (ikEd25519Public ik)
+    (asked', prompt') <- scriptedPrompt (replicate 3 (Just "wrong"))
+    setOptions good { optPassphraseFile = Nothing }
+    cfg2 <- newDefaultAppConfig
+    result <- try (initializePersistentIdentityWith cfg2 (Just prompt')) :: IO (Either ExitCode IdentityKey)
+    n' <- readIORef asked'
+    after' <- BS.readFile storePath
+    setOptions good
+    c <- assertEq "three wrong entries stop the start after three prompts" (True, 3)
+        (either (/= ExitSuccess) (const False) result, n')
+    d <- assertEq "the store file is unchanged by a refused start" before after'
+    pure (and [a, b, c, d])

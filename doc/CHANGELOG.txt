@@ -1,3 +1,66 @@
+Passphrase policy for the identity store: REV-D2, review R05 (A4; 2026-12-19; UNRELEASED)
+- Review of v0.7.0, R05 (passphrase "x" accepted; fast derivation, T15)
+  and owner decision REV-D2. A new store refuses a weak passphrase on
+  every route (`UmbraVox/Identity/Passphrase.hs`, new): the entry must
+  reach an estimated 60 bits (at least six random words, or 16 or more
+  random characters mixing letters with digits or symbols; a run of
+  three or more letters counts as one dictionary word), and a common
+  password or an obvious pattern (one repeated byte, one sequence) is
+  refused whatever its length. The estimate is a heuristic floor, in
+  tenths of a bit with every class rounded down, not a measure.
+- Review of this policy, B1 (2026-12-19): the dictionary-word rule was
+  ASCII-only, so one accented letter let a four-word phrase pass at the
+  prompt ("mon chèvre est beau", 66 bits) and any non-ASCII word of
+  twelve bytes passed from a passphrase file ("84 bits"). A letter byte
+  of the phrase model is now an ASCII letter or any byte at or above
+  0x80: a word in every script is one word whatever its encoding (UTF-8
+  in a file, the prompt's one truncated byte per character), and the
+  random model counts the second byte of such a run as a pattern. Only
+  estimates fall. Tests (identity-startup): the accented four-word
+  phrase in both encodings and a Cyrillic word are refused by the
+  estimate, six accented words pass, and four words outside the common
+  list are refused by the estimate.
+- The interactive prompt offers a generated passphrase: an empty entry
+  gives eight words of the BIP39 list from the project's CSPRNG (88
+  bits), shown once (the terminal keeps a scrollback) and typed back
+  with no echo to confirm. A typed passphrase is asked twice; three
+  refusals or mismatches create nothing. A passphrase file must pass
+  the same rule: the start stops before the store is written. An
+  existing store's passphrase is never judged again.
+- Wrong passphrase (REV-08: the remedy is to enter it again, never a
+  reset). At the start a wrong entry changes nothing and is asked again
+  (three entries at the prompt; a passphrase file, a headless node or a
+  third wrong entry stops with the same message): nothing was changed,
+  there is no reset, the store file must not be deleted. The locked
+  screen says the same and keeps the prompt. The prompt type of the
+  start is `PassphrasePrompt` (`IO (Maybe PassphraseEntry)`: a typed
+  entry, an empty entry for a generated one, or nothing); the texts the
+  testnet driver waits for ("Identity store passphrase", "Enter the same
+  passphrase again") are unchanged.
+- Tests (suite identity-startup): testPassphrasePolicy (refused,
+  accepted and common lists; six words reach the floor),
+  testGeneratedPassphrase (twenty generated phrases pass and have eight
+  words), testChooseNewPassphrase (a weak entry refused with the reason
+  and asked again, the said lines never hold the entry, three weak
+  entries give nothing, a differing confirmation starts over, the
+  generated passphrase shown once and typed back, three wrong
+  confirmations give nothing), testWeakPassphraseFileRefused (no store
+  written), testWrongPassphraseRetry (an empty entry and a wrong one
+  asked again, the store bytes unchanged, the unlocked identity is the
+  store's, three wrong entries stop the start after three prompts).
+  Changed fixtures because the task refuses what they held: the
+  identity-startup and startup suites created stores with four-word
+  passphrases ("correct horse battery staple", "d4 process restart
+  passphrase"), now six and eight words.
+- Docs: doc/QUICKSTART.md "Identity store passphrase" (policy, wrong
+  passphrase); threat model A02b (the policy and the T15 residual:
+  unchanged derivation, about a thousand million guesses per second on
+  one GPU, a heuristic estimate), A33 (the generated passphrase shown
+  once), new A63 (a wrong passphrase never handled as a lost store).
+- Per-package checks: see HANDOFF section 2 "A4 Passphrase policy" and
+  build/test-tmp/goose/pkg-report.md. T15 (scrypt after the MVP,
+  M36E.BF.17) is unchanged.
+
 Lock, unlock and quit: WF-09, UAT-23 (review queue A3; 2026-12-19; UNRELEASED)
 - Review of v0.7.0, A3 and R06. The lock is its own state beside Go
   offline: Ctrl+L, F3 > Identity > Lock (the fifth entry) or x in the

@@ -11,7 +11,10 @@ module UmbraVox.App.Startup
     , reopenIdentityStore
     , installUnlockedStore
     , identityStorePassphraseGuidance
-    , confirmNewPassphrase
+    , PassphraseEntry(..)
+    , PassphrasePrompt
+    , chooseNewPassphrase
+    , unlockAttempts
     , addPersistentContact
     , addPendingContact
     , acceptPersistentContact
@@ -79,7 +82,7 @@ import UmbraVox.Crypto.KeyStore
 import UmbraVox.Storage.Class (StorageHandle(..))
 import UmbraVox.Crypto.Random (randomBytes)
 import UmbraVox.Crypto.ConstantTime (constantEq)
-import UmbraVox.Crypto.SecureBytes (SecureBytes, fromByteString, toByteString)
+import UmbraVox.Crypto.SecureBytes (SecureBytes, fromByteString, toByteString, zeroAndFree)
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..), ikEd25519Secret)
 import UmbraVox.Chat.Contacts
     ( Contact(..), ContactError(..), ContactList, addContact, emptyContacts
@@ -92,6 +95,7 @@ import UmbraVox.Identity.Store
     , identityStoreAcceptContact, identityStoreAddPending, identityStoreMergeContact
     , identityStoreIdentity, identityStoreMarkVerified
     , identityStoreRemoveContact, unlockIdentityStore )
+import qualified UmbraVox.Identity.Passphrase as Policy
 import UmbraVox.Identity.Pin (Fingerprint, InvEndpoint(..))
 import UmbraVox.Storage.Anthony
     ( AnthonyDB, loadConversations, loadMessages
@@ -266,6 +270,21 @@ initializeLocalIdentity cfg = do
 initializePersistentIdentity :: AppConfig -> IO IdentityKey
 initializePersistentIdentity cfg = initializePersistentIdentityWith cfg Nothing
 
+-- | One answer of the interactive passphrase prompt.
+data PassphraseEntry
+    = TypedPassphrase SecureBytes
+    -- ^ A passphrase typed with no echo.
+    | GeneratePassphrase
+    -- ^ An empty entry: the user asks for a generated passphrase (REV-D2).
+
+-- | An interactive passphrase prompt: 'Nothing' when the terminal gives
+-- nothing (EOF, a non-interactive stdin); the strict profile fails closed.
+type PassphrasePrompt = IO (Maybe PassphraseEntry)
+
+-- | How many entries an unlock at the start takes before it stops.
+unlockAttempts :: Int
+unlockAttempts = 3
+
 -- | Like 'initializePersistentIdentity', but accepts an optional
 -- interactive passphrase prompt.
 --
@@ -274,9 +293,14 @@ initializePersistentIdentity cfg = initializePersistentIdentityWith cfg Nothing
 -- node supplies 'Nothing' and therefore fails closed.  In the strict MVP
 -- profile a missing store path defaults to @\<data-dir\>/identity.store@
 -- so interactive use needs no environment setup.
+--
+-- A new store takes the passphrase policy on every route (REV-D2):
+-- 'chooseNewPassphrase' at the prompt, 'createStore' for a passphrase
+-- file.  An existing store is unlocked, and a wrong passphrase is asked
+-- again at the prompt ('unlockInteractive'); nothing here resets a store.
 initializePersistentIdentityWith
     :: AppConfig
-    -> Maybe (IO (Maybe SecureBytes))
+    -> Maybe PassphrasePrompt
     -> IO IdentityKey
 initializePersistentIdentityWith cfg mPrompt = do
     opts <- currentOptions
@@ -293,62 +317,166 @@ initializePersistentIdentityWith cfg mPrompt = do
                 Just prompt -> do
                     isNew <- not <$> doesFileExist path
                     noteNewStore path
-                    mPw <- if isNew
-                        then confirmNewPassphrase 3 prompt (hPutStrLn stderr)
-                        else prompt
-                    case mPw of
-                        Just pw -> unlockOrCreateIdentity cfg path pw
-                        Nothing
-                            | mvpStrictProfile -> failClosedNoPassphrase
-                            | otherwise -> initializeLocalIdentity cfg
-                Nothing
-                    | mvpStrictProfile -> failClosedNoPassphrase
-                    | otherwise -> initializeLocalIdentity cfg
+                    if isNew
+                        then newStoreInteractive cfg path prompt
+                        else unlockInteractive cfg path 1 prompt
+                Nothing -> withoutPassphrase cfg
+  where
+    withoutPassphrase cfg'
+        | mvpStrictProfile = failClosedNoPassphrase
+        | otherwise = initializeLocalIdentity cfg'
+
+-- | A new store from the prompt: the passphrase is chosen under the
+-- policy; no choice (an unreadable terminal, three refusals) fails closed.
+newStoreInteractive :: AppConfig -> FilePath -> PassphrasePrompt -> IO IdentityKey
+newStoreInteractive cfg path prompt = do
+    mPw <- chooseNewPassphrase unlockAttempts prompt (hPutStrLn stderr)
+    case mPw of
+        Just pw -> unlockOrCreateIdentity cfg path pw
+        Nothing
+            | mvpStrictProfile -> failClosedNoPassphrase
+            | otherwise -> initializeLocalIdentity cfg
+
+-- | Unlock an existing store from the prompt.  A wrong passphrase
+-- changes nothing and is asked again with the remedy while attempts
+-- remain (REV-08: a wrong passphrase is remedied by entering it again,
+-- never by a reset); then the start stops.
+unlockInteractive :: AppConfig -> FilePath -> Int -> PassphrasePrompt -> IO IdentityKey
+unlockInteractive cfg path attempt prompt = do
+    mEntry <- prompt
+    case mEntry of
+        Just (TypedPassphrase pw) -> do
+            estore <- unlockIdentityStore path pw
+            case estore of
+                Right store -> installUnlockedStore cfg store
+                Left StoreWrongPassphrase | attempt < unlockAttempts -> do
+                    zeroAndFree pw
+                    hPutStrLn stderr (wrongPassphraseRemedy attempt)
+                    unlockInteractive cfg path (attempt + 1) prompt
+                Left e -> passphraseOrStoreFatal e
+        Just GeneratePassphrase | attempt < unlockAttempts -> do
+            -- An empty entry is not a passphrase for an existing store: it
+            -- is a refused entry, never a creation.
+            hPutStrLn stderr (wrongPassphraseRemedy attempt)
+            unlockInteractive cfg path (attempt + 1) prompt
+        _ -> wrongPassphraseFatal
+
+-- | The remedy for a wrong passphrase at the start, shown before the next
+-- entry.  The store is untouched; nothing offers a reset.
+wrongPassphraseRemedy :: Int -> String
+wrongPassphraseRemedy attempt =
+    "  Wrong passphrase: nothing was changed. Enter it again (entry "
+    ++ show (attempt + 1) ++ " of " ++ show unlockAttempts ++ ")."
+
+-- | A wrong passphrase at the start when no entry is left or none can be
+-- asked for (a passphrase file, a headless node): the start stops, and the
+-- message is the remedy, never a reset (REV-08).
+wrongPassphraseFatal :: IO a
+wrongPassphraseFatal = do
+    mapM_ (hPutStrLn stderr)
+        [ "FATAL: wrong passphrase for the identity store. Nothing was changed:"
+        , "the store and the identity in it are untouched. Run again and enter the"
+        , "passphrase (a passphrase file holds it on its first line). There is no"
+        , "reset: without the passphrase the identity cannot be recovered, so do"
+        , "not delete the store file."
+        ]
+    exitFailure
+
+-- | A store error at the start: a wrong passphrase gets the remedy, any
+-- other error the store's words.
+passphraseOrStoreFatal :: StoreError -> IO a
+passphraseOrStoreFatal StoreWrongPassphrase = wrongPassphraseFatal
+passphraseOrStoreFatal e = storeFatal e
 
 -- | What a user must know before choosing the passphrase of a new identity
--- store (decision T15, TODO M36E.10).  Until scrypt replaces it after the
--- MVP (M36E.BF.17), the store key is one HKDF-SHA256 of the passphrase:
--- whoever copies the store file can test passphrases offline at hash speed,
--- so its strength is the passphrase's alone.  Threat model row A02b.
+-- store (decision T15, TODO M36E.10; policy REV-D2).  Until scrypt
+-- replaces it after the MVP (M36E.BF.17), the store key is one
+-- HKDF-SHA256 of the passphrase: whoever copies the store file can test
+-- passphrases offline at hash speed, so its strength is the passphrase's
+-- alone.  Threat model row A02b.  The policy that refuses a weak entry
+-- and offers a generated passphrase is 'UmbraVox.Identity.Passphrase'.
 identityStorePassphraseGuidance :: [String]
 identityStorePassphraseGuidance =
     [ "  Creating a new encrypted identity store."
     , "  Its key is derived from the passphrase by a single fast hash (no slow"
     , "  key stretching until a later release), so anyone who copies the store"
-    , "  file can try passphrases offline very quickly. Choose a long random"
-    , "  passphrase: at least six random diceware words or 20 random characters."
+    , "  file can try passphrases offline very quickly. A weak passphrase is"
+    , "  refused: use the generated one (leave the entry empty) or at least six"
+    , "  random diceware words, never a phrase you have read or used."
     , "  It cannot be recovered: losing it loses this identity."
     ]
 
--- | Read the passphrase of a new identity store twice (MVP-07, TODO
--- M36E.10): a typo at creation would lose the identity, since the store
--- cannot be opened without the exact passphrase.  A mismatch asks again,
--- up to @attempts@ times; then, like a prompt that gives no passphrase, it
--- returns 'Nothing' (the strict profile fails closed).  Only the
--- interactive prompt confirms; a passphrase file is read once.
-confirmNewPassphrase
-    :: Int -> IO (Maybe SecureBytes) -> (String -> IO ()) -> IO (Maybe SecureBytes)
-confirmNewPassphrase attempts prompt say
-    | attempts <= 0 = do
-        say "  Passphrases did not match; no identity store was created."
-        pure Nothing
+-- | Read the passphrase of a new identity store under the passphrase
+-- policy (REV-D2; MVP-07, TODO M36E.10).  A weak entry is refused with
+-- the reason and asked again.  An empty entry gives a locally generated
+-- passphrase, shown once and typed back to confirm ('confirmGenerated').
+-- A typed passphrase is read twice: a typo at creation would lose the
+-- identity, since the store cannot be opened without the exact passphrase
+-- ('confirmTyped').  Each refusal or mismatch uses one of @attempts@;
+-- then, like a prompt that gives no passphrase, 'Nothing' (the strict
+-- profile fails closed).  Nothing is written here.
+chooseNewPassphrase
+    :: Int -> PassphrasePrompt -> (String -> IO ()) -> IO (Maybe SecureBytes)
+chooseNewPassphrase attempts prompt say
+    | attempts <= 0 = Nothing <$ say "  No passphrase was chosen; no identity store was created."
     | otherwise = do
-        mFirst <- prompt
-        case mFirst of
-            Nothing -> pure Nothing
-            Just first -> do
-                say "  Enter the same passphrase again to confirm."
-                mSecond <- prompt
-                case mSecond of
-                    Nothing -> pure Nothing
-                    Just second -> do
-                        a <- toByteString first
-                        b <- toByteString second
-                        if constantEq a b
-                            then pure (Just first)
-                            else do
-                                say "  The passphrases differ; enter it again."
-                                confirmNewPassphrase (attempts - 1) prompt say
+        mEntry <- prompt
+        case mEntry of
+            Nothing -> Nothing <$ say "  No passphrase was given; no identity store was created."
+            Just GeneratePassphrase -> do
+                pw <- Policy.generateStorePassphrase
+                confirmGenerated pw attempts prompt say
+            Just (TypedPassphrase pw) -> do
+                bytes <- toByteString pw
+                case Policy.assessPassphrase bytes of
+                    Policy.PassphraseWeak why -> do
+                        zeroAndFree pw
+                        say ("  Refused: " ++ Policy.weaknessText why ++ ". " ++ Policy.passphraseRemedy)
+                        chooseNewPassphrase (attempts - 1) prompt say
+                    Policy.PassphraseStrong _ -> confirmTyped pw attempts prompt say
+
+-- | Confirm a typed passphrase: the second entry must equal it.
+confirmTyped :: SecureBytes -> Int -> PassphrasePrompt -> (String -> IO ()) -> IO (Maybe SecureBytes)
+confirmTyped pw attempts prompt say = do
+    say "  Enter the same passphrase again to confirm."
+    same <- entryEquals pw =<< prompt
+    if same
+        then pure (Just pw)
+        else do
+            zeroAndFree pw
+            say "  The passphrases differ; enter it again."
+            chooseNewPassphrase (attempts - 1) prompt say
+
+-- | Confirm the generated passphrase @pw@: it is shown once (never
+-- written anywhere) and must be typed back, so a misread copy is caught
+-- before the store exists.  A mismatch shows the same phrase again; when
+-- no attempt is left the phrase is released and nothing is created.
+confirmGenerated :: SecureBytes -> Int -> PassphrasePrompt -> (String -> IO ()) -> IO (Maybe SecureBytes)
+confirmGenerated pw attempts prompt say
+    | attempts <= 0 = Nothing <$ zeroAndFree pw
+    | otherwise = do
+        phrase <- C8.unpack <$> toByteString pw
+        say (generatedPassphraseLine phrase)
+        say "  Type it to confirm (no echo)."
+        same <- entryEquals pw =<< prompt
+        if same
+            then pure (Just pw)
+            else do
+                say "  That is not the generated passphrase; here it is again."
+                confirmGenerated pw (attempts - 1) prompt say
+
+generatedPassphraseLine :: String -> String
+generatedPassphraseLine phrase =
+    "  Generated passphrase (shown once; write it down, a terminal keeps a"
+    ++ " scrollback): " ++ phrase
+
+-- | Whether a prompt answer is a typed passphrase equal to @pw@.
+entryEquals :: SecureBytes -> Maybe PassphraseEntry -> IO Bool
+entryEquals pw (Just (TypedPassphrase other)) = do
+    a <- toByteString pw
+    b <- toByteString other
+    pure (constantEq a b)
+entryEquals _ _ = pure False
 
 -- | Print 'identityStorePassphraseGuidance' when the store at @path@ does
 -- not exist yet, i.e. when the passphrase about to be read will create it.
@@ -371,15 +499,41 @@ failClosedNoPassphrase = do
 unlockOrCreateIdentity :: AppConfig -> FilePath -> SecureBytes -> IO IdentityKey
 unlockOrCreateIdentity cfg path pw = do
     exists <- doesFileExist path
-    estore <-
-        if exists
-            then unlockIdentityStore path pw
-            else do
-                identity <- genIdentity
-                createIdentityStore path pw identity
+    if exists
+        then unlockExisting cfg path pw
+        else createStore cfg path pw
+
+-- | Unlock an existing store; a wrong passphrase stops with the remedy
+-- (never a reset), any other error with the store's words.
+unlockExisting :: AppConfig -> FilePath -> SecureBytes -> IO IdentityKey
+unlockExisting cfg path pw = do
+    estore <- unlockIdentityStore path pw
     case estore of
-        Left e -> storeFatal e
+        Left e -> passphraseOrStoreFatal e
         Right store -> installUnlockedStore cfg store
+
+-- | Create the store at @path@ with a fresh identity.  The passphrase
+-- policy (REV-D2) applies on this route before anything is written: the
+-- prompt refused weak entries earlier, so a weak passphrase here comes
+-- from a passphrase file, and the start stops.
+createStore :: AppConfig -> FilePath -> SecureBytes -> IO IdentityKey
+createStore cfg path pw = do
+    bytes <- toByteString pw
+    case Policy.assessPassphrase bytes of
+        Policy.PassphraseWeak why -> do
+            zeroAndFree pw
+            hPutStrLn stderr
+                ("FATAL: the passphrase is too weak for a new identity store ("
+                 ++ Policy.weaknessText why ++ ").")
+            hPutStrLn stderr ("  " ++ Policy.passphraseFileRemedy)
+            hPutStrLn stderr "  No identity store was created."
+            exitFailure
+        Policy.PassphraseStrong _ -> do
+            identity <- genIdentity
+            estore <- createIdentityStore path pw identity
+            case estore of
+                Left e -> storeFatal e
+                Right store -> installUnlockedStore cfg store
 
 -- | An unlocked store becomes the app's: its identity, its handle and
 -- its contacts are set, and the event is logged (the start and the

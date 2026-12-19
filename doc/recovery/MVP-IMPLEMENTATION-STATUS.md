@@ -9,6 +9,57 @@ No entry is assurance by itself; the release gate is
 
 ## Implemented in this candidate
 
+### A4 — Passphrase policy (REV-D2, review R05) (2026-12-19)
+- Review of v0.7.0 R05 ("x" accepted) and owner decision REV-D2.
+  `UmbraVox/Identity/Passphrase.hs` (new): `assessPassphrase` refuses a
+  new store's passphrase below an estimated 60 bits (`minPassphraseBits`),
+  below 12 characters, a common password (a small list, case-insensitive,
+  trailing digits ignored) or a whole string of one repeated byte or one
+  sequence. The estimate is the cheaper of a random-character model
+  (class sizes rounded down, runs and sequences at one bit) and a phrase
+  model (a run of three or more letter bytes is one word of 11 bits — an
+  ASCII letter or any byte ≥ 0x80, so a word in every script is one word
+  whatever its encoding; review B1 of 2026-12-19 fixed the ASCII-only
+  rule, by which an accented four-word phrase passed at 66 bits and a
+  twelve-byte non-ASCII word at 84); a
+  heuristic floor, not a measure. `generateStorePassphrase` is eight
+  words of the BIP39 list from the project's CSPRNG (88 bits).
+- `App/Startup.hs`: the prompt is `PassphrasePrompt` (`TypedPassphrase`,
+  `GeneratePassphrase` for an empty entry, nothing). `chooseNewPassphrase`
+  refuses a weak entry with the reason and the remedy and asks again,
+  shows a generated passphrase once and has it typed back
+  (`confirmGenerated`), reads a typed passphrase twice (`confirmTyped`);
+  three refusals or mismatches give nothing. `createStore` applies the
+  policy to the passphrase-file route before anything is written.
+  `unlockInteractive` asks again after a wrong or empty entry (three in
+  all); `wrongPassphraseFatal` is the message of every refused start:
+  nothing was changed, there is no reset, do not delete the store file.
+  `TUI/RuntimeLock.hs` `unlockRefused` says the same on the locked screen.
+  `Runtime/Headless.hs` and `app/umbravox/Main.hs` take the new prompt
+  type (an empty line asks for a generated passphrase).
+- Tests (suite `identity-startup`): `testPassphrasePolicy`,
+  `testGeneratedPassphrase`, `testChooseNewPassphrase`,
+  `testWeakPassphraseFileRefused`, `testWrongPassphraseRetry`; fixtures
+  of `identity-startup` and `startup` changed to passphrases that pass
+  the floor. Fixed on the way (strict build dir only): `lock-workflow`
+  `testLockReachable` finds the Lock entry by command (the strict menu
+  has no export/import since A2), `app-startup`
+  `testProcessRestartStoreIdentity` expects no restored history in
+  strict. Threat model: A02b (policy and T15 residual), A33, A63.
+- Per-package checks (dev VM, one job each; after the B1 fix):
+  devbuild 0 errors 0 warnings; identity-startup 31, app-startup 73,
+  lock-workflow 12 PASS, 0 FAIL; strict build dir: 131 PASS, 0 FAIL over
+  identity-startup, app-startup, lock-workflow, mvp-gate, build-profile;
+  complexity 424 files, max 8.
+  See HANDOFF section 2 "A4 Passphrase policy" and
+  build/test-tmp/goose/pkg-report.md.
+- Residual: T15 unchanged (one HKDF-SHA256 per guess; a passphrase that
+  passes is guessable offline at hash speed); the estimate is a heuristic
+  (a sentence from a book passes); the generated passphrase is shown on
+  the terminal once (scrollback); no throttle on wrong passphrases at the
+  start or at unlock; `packaging/linux-x86_64/INSTALL.txt` (lane B's
+  packaging) still says only "choose a long random passphrase".
+
 ### A3 — Lock, unlock and quit (WF-09, UAT-23) (2026-12-19)
 - Review of v0.7.0 R06 and the UX contract "Lock / Reset / Exit" (section
   3). Lock is its own state beside Go offline: `App/Config.hs`

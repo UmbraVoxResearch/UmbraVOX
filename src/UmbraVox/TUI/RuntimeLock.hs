@@ -45,7 +45,7 @@ import UmbraVox.App.Shutdown
 import UmbraVox.App.Startup (identityStorePathFromOptions, reopenIdentityStore)
 import UmbraVox.Crypto.SecureBytes (fromByteString, zeroAndFree)
 import UmbraVox.Identity.Store
-    ( StoreError, identityStoreIdentity, identityStoreReplaceIdentity, unlockIdentityStore )
+    ( StoreError(..), identityStoreIdentity, identityStoreReplaceIdentity, unlockIdentityStore )
 import UmbraVox.Network.Listener (closeListener)
 import UmbraVox.TUI.Handshake (genIdentity)
 import UmbraVox.TUI.RuntimeEvent (RuntimeEvent(..), applyRuntimeEvents)
@@ -144,9 +144,15 @@ tryUnlock st pass = do
                                         ++ maybe "" ("; " ++) notice)]
                             pure False
 
--- | Why an unlock was refused, in the store's words (never the passphrase).
+-- | Why an unlock was refused, in the store's words (never the
+-- passphrase), with the remedy: a wrong passphrase is entered again and
+-- never resets anything (REV-08); an unreadable store is not a passphrase
+-- problem and says so.
 unlockRefused :: StoreError -> String
-unlockRefused e = "Wrong passphrase or an unreadable store (" ++ show e ++ "): still locked"
+unlockRefused StoreWrongPassphrase =
+    "Wrong passphrase: still locked, nothing changed; enter it again (a wrong passphrase never resets the identity)"
+unlockRefused e =
+    "The store could not be read (" ++ show e ++ "): still locked, nothing changed"
 
 -- | What the screen showed of the conversations and the identity goes.
 clearTuiState :: AppState -> IO ()

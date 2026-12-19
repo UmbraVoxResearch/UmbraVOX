@@ -80,13 +80,34 @@ the reason in the status line or at the start.
 store key is one HKDF-SHA256 of the passphrase. There is no slow key
 stretching until scrypt arrives after the MVP (TODO M36E.BF.17), so anyone
 who copies the store file can test passphrases offline at hash speed. The
-store is only as strong as the passphrase: use at least six random diceware
-words or 20 random characters, never a reused or memorable phrase. The
+store is only as strong as the passphrase: use the generated one, or at
+least six random diceware words, or random characters mixed with digits or
+symbols (the policy below); never a reused or memorable phrase. The
 passphrase cannot be recovered; losing it loses the identity. The client
-prints this guidance before it creates a new store, and asks for a new
-store's passphrase twice: if the two entries differ it asks again, and after
-three mismatches it creates nothing and stops. A passphrase file is read
-once, so check its content before the first launch.
+prints this guidance before it creates a new store.
+
+**Passphrase policy (REV-D2).** A new store refuses a weak passphrase on
+every route. The entry must reach an estimated 60 bits: at least six
+random words, or 16 or more random characters mixing letters with digits
+or symbols (a run of three or more letters counts as one dictionary word,
+in every script; a common password or an obvious pattern is refused
+whatever its length).
+The estimate is a floor against the obvious choices, not a measure: a
+sentence from a book passes it and is still weak. Leave the entry empty
+and the client generates a passphrase (eight words of its own word list,
+88 bits, drawn from the system's random source and shown once); write it
+down, because the terminal keeps a scrollback, and type it back to
+confirm. A typed passphrase is asked twice; after three refusals or
+mismatches nothing is created. A passphrase file must hold a passphrase
+that passes the same rule (the start stops otherwise, before the store is
+written); it is read once, so check its content before the first launch.
+An existing store is never judged again.
+
+**Wrong passphrase.** At the start and on the locked screen a wrong
+passphrase changes nothing and is asked again (three entries at the
+start); the message never offers a reset, because there is none: without
+the passphrase the identity in the store cannot be recovered, and the
+store file must not be deleted.
 
 | Option (file key / switch) | Meaning |
 |----------|---------|

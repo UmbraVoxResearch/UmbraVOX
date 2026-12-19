@@ -438,7 +438,7 @@ testProcessRestartStoreIdentity = do
         ownerOnly = ownerReadMode `unionFileModes` ownerWriteMode
     cleanupDir homeDir
     createDirectoryIfMissing True dataDir
-    writeFile pwPath "d4 process restart passphrase\n"
+    writeFile pwPath "d4 process restart passphrase seven random words here\n"
     setFileMode pwPath ownerOnly
     writeFile badPwPath "not the passphrase\n"
     setFileMode badPwPath ownerOnly
@@ -455,7 +455,9 @@ testProcessRestartStoreIdentity = do
         (Just (fp1, restored1, _), Just (fp2, restored2, _)) -> do
             ok1 <- assertEq "store boot: process restart preserves fingerprint" fp1 fp2
             ok2 <- assertEq "store boot: the store file was created" True storeExists
-            ok3 <- assertEq "store boot: restore counts" (2, 2) (restored1, restored2)
+            -- In the strict profile nothing is saved, so nothing is restored.
+            let wantRestored = if mvpStrictProfile then (0 :: Int, 0) else (2, 2)
+            ok3 <- assertEq "store boot: restore counts (strict saves nothing)" wantRestored (restored1, restored2)
             -- A timeout is not a fail-closed exit (audit M18).
             ok4 <- assertEq "store boot: wrong passphrase fails closed" True
                        (case badRun of

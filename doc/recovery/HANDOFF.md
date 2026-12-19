@@ -366,6 +366,143 @@ contract "Lock / Reset / Exit"):**
   effort: heap copies, swap, core dumps, scrollback are outside our
   control); the usability study of the locked screen.
 
+**A4 Passphrase policy (lane A; implemented 2026-12-19, in the main
+checkout, uncommitted when written; REV-D2, review R05, REV-08):**
+
+- **The policy (`UmbraVox/Identity/Passphrase.hs`, new).** A new store
+  refuses a passphrase below an estimated 60 bits (`minPassphraseBits`),
+  below 12 characters, a common password (a small list,
+  case-insensitive, trailing digits ignored) or a whole string of one
+  repeated byte or one consecutive sequence. The estimate is the cheaper
+  of a random-character model (class sizes rounded down to tenths of a
+  bit: letters 4.7, digits 3.3, symbols 5, a byte ≥ 0x80 7, a separator
+  2; the third of a run of equal bytes and the fourth of a sequence
+  count as one bit) and a phrase model (a run of three or more letter
+  bytes is one dictionary word of 11 bits — an ASCII letter or any byte
+  ≥ 0x80, so a word in every script is one word whatever its encoding
+  (review B1, below); two letters 9.4; one 4.7). It is a
+  heuristic floor against the obvious choices, not a measure: a
+  sentence from a book passes it. Examples: "x", "P@ssw0rd", four
+  words, one long word and all digits are refused; six random words,
+  16 letters and digits, or 20 random characters with symbols pass.
+  `generateStorePassphrase`: eight words of the BIP39 list from the
+  project's CSPRNG (88 bits).
+- **Routes (`App/Startup.hs`).** The prompt is `PassphrasePrompt`
+  (`IO (Maybe PassphraseEntry)`: a typed entry, `GeneratePassphrase` for
+  an empty entry, nothing). `chooseNewPassphrase`: a weak entry is
+  refused with the reason and the remedy and asked again; an empty entry
+  gives the generated passphrase, shown once ("write it down, a terminal
+  keeps a scrollback") and typed back with no echo to confirm
+  (`confirmGenerated`; a mismatch shows it again); a typed passphrase is
+  read twice (`confirmTyped`); three refusals or mismatches give
+  nothing (strict: fail closed). `createStore` applies the same rule to
+  the passphrase-file route before anything is written (the start
+  stops with the file remedy). An existing store's passphrase is never
+  judged again. `Runtime/Headless.hs` and `app/umbravox/Main.hs` take
+  the new prompt type; the prompt texts the testnet driver waits for
+  are unchanged ("Identity store passphrase", "Enter the same passphrase
+  again").
+- **Wrong passphrase without reset (REV-08).** At the start
+  `unlockInteractive` asks again after a wrong or empty entry (three in
+  all, "Wrong passphrase: nothing was changed. Enter it again (entry n
+  of 3)"); a passphrase file, a headless node or a third wrong entry
+  stops with `wrongPassphraseFatal`: nothing was changed, there is no
+  reset, the identity cannot be recovered without the passphrase, do
+  not delete the store file. The locked screen's refusal
+  (`TUI/RuntimeLock.hs` `unlockRefused`) says "still locked, nothing
+  changed; enter it again (a wrong passphrase never resets the
+  identity)"; an unreadable store says so separately. A new identity is
+  generated only when no store file exists.
+- **Tests (suite `identity-startup`):** `testPassphrasePolicy`,
+  `testGeneratedPassphrase` (twenty generated phrases pass, eight words
+  each), `testChooseNewPassphrase` (weak entry refused and asked again,
+  the said lines never hold the entry, three weak entries give nothing,
+  a differing confirmation starts over, the generated passphrase shown
+  once and typed back, three wrong confirmations give nothing),
+  `testWeakPassphraseFileRefused` (no store written),
+  `testWrongPassphraseRetry` (an empty entry and a wrong one asked
+  again, the store bytes unchanged, the unlocked identity is the
+  store's, three wrong entries stop the start after three prompts).
+  Changed because the task refuses what they held: the fixtures of
+  `identity-startup` ("correct horse battery staple", four words) and
+  `startup` ("d4 process restart passphrase") are six and eight words
+  now.
+- **Found on the way (both in the strict build dir only; fixed in the
+  tests, no product change).** `lock-workflow` `testLockReachable` took
+  the Identity menu's item 4 as Lock; since A2 the strict menu has no
+  export or import, so item 4 is Verify there (the entry is now looked
+  up by command). `app-startup` `testProcessRestartStoreIdentity`
+  expected two restored histories; the strict profile saves nothing and
+  restores nothing (expected counts are 0 there now). Both passed only
+  in the development build before.
+- **Review of A4, B1 — fixed 2026-12-19 (same working tree, still
+  uncommitted).** The review found the dictionary-word rule ASCII-only:
+  to the estimate a non-ASCII letter was a 7-bit "symbol", so one accent
+  let four words pass at the prompt ("mon chèvre est beau": 66 bits; the
+  prompt's `C8.pack` keeps U+00E8 as byte 0xE8) and any non-ASCII word of
+  twelve bytes passed from a passphrase file ("пароль": "84 bits", every
+  byte ≥ 0x80). Fix in `Passphrase.hs`: a letter byte of the phrase model
+  (`isLetterByte`) is an ASCII letter or any byte ≥ 0x80, so a word in
+  every script is one run of one word whatever its encoding (UTF-8 from a
+  file, the prompt's one truncated byte per character); the random model
+  counts the second byte of such a run as a pattern. The change only
+  lowers estimates. Tests added to `testPassphrasePolicy`: the accented
+  four-word phrase in both encodings → `WeakLowBits 50`; the Cyrillic
+  word → `WeakLowBits 11`; six accented words pass (76); and, since the
+  earlier four-word case was masked by the common list (review N1), four
+  words outside it ("cinder canvas otter ladder") → `WeakLowBits 50`.
+  Run on this tree (one VM job, `build/test-tmp/goose/b1-check.sh` passed
+  inline to `./uv exec`; console `b1-check.log`, copies
+  `b1-vm-exec.log`, `b1-suite-identity-startup.log`, `b1-strict-suites.log`,
+  `b1-complexity.log`): `bash scripts/dev/devbuild.sh` rc=0, 0 error and
+  0 warning lines; `bash scripts/dev/suites.sh identity-startup
+  app-startup lock-workflow` rc=0 (31, 73 and 12 PASS, 0 FAIL); the
+  strict build dir (`+mvp-profile`): `Passphrase.hs` and the test module
+  compiled with 0 warnings, `suites:identity-startup,app-startup,lock-workflow,mvp-gate,build-profile`
+  131 PASS, 0 FAIL, "Test suite umbravox-test: PASS"; `cabal run
+  check-complexity`: "Checked 424 Haskell files (max complexity 8)". NOT
+  run (the driver runs them per batch): `./uv build`, `./uv test`,
+  `./uv test secure-mvp-strict`, `./uv check`.
+- **Run on the tree before the B1 fix (lane A per-package checks only;
+  one VM job,
+  `build/test-tmp/goose/a4-check2.sh` passed inline to `./uv exec`;
+  logs `a4-check3.log`, `a4-check3-vm-exec.log`, copies
+  `a4-strict-suites.log`, `a4-complexity.log`):** `bash
+  scripts/dev/devbuild.sh` rc=0, 0 error and 0 warning lines; `bash
+  scripts/dev/suites.sh identity-startup app-startup lock-workflow` rc=0
+  (27, 73 and 12 PASS, 0 FAIL); the strict build of the test suite in
+  `dist-newstyle/mvp-profile` with `+mvp-profile` 0 warnings, then
+  `suites:identity-startup,app-startup,lock-workflow,mvp-gate,build-profile`
+  there: 127 PASS, 0 FAIL, "Test suite umbravox-test: PASS";
+  `cabal run check-complexity`: "Checked 424 Haskell files (max
+  complexity 8)". The gate's own host greps on the changed files (tabs,
+  lines over 120, trailing whitespace, SPDX header) match nothing.
+  NOT run by lane A (the driver runs them per batch): `./uv build`,
+  `./uv test`, `./uv test secure-mvp-strict`, `./uv check`.
+- **Open for T01/T03 review:** no wire value or stored format changed.
+  Policy values for the owner's confirmation: the floor (60 bits
+  estimated), the minimum length (12), the generated passphrase (8 BIP39
+  words, 88 bits), the per-word assumption (11 bits; a word is a run of
+  letter bytes in any script, review B1) and the refusal of
+  a passphrase file's weak passphrase for a new store.
+- **Residual (threat model A02b, A33, A63):** T15 unchanged (one
+  HKDF-SHA256 per guess; a passphrase that passes is guessable offline
+  at hash speed); the estimate is a heuristic; the generated passphrase
+  is shown on the terminal once (scrollback); no throttle on wrong
+  passphrases; `packaging/linux-x86_64/INSTALL.txt` (lane B) still says
+  only "choose a long random passphrase".
+- **Owner items:** independent review of the policy and its numbers
+  (the review of 2026-12-19 found B1, fixed above; its non-blocking
+  items N2–N7 are open for the lead: the remedy text names shapes the
+  estimate does not guarantee — "Abc1Def2Ghi3Jkl4" is refused —, the
+  unlock prompt offers a generated passphrase, the phrase is shown again
+  after a mistyped confirmation while the docs say "once", the MVP-07
+  entry of MVP-IMPLEMENTATION-STATUS names the removed
+  `confirmNewPassphrase`, the assessment copies of a typed entry are not
+  zeroed, and the three-mismatch typed path is untested); REV-08 on the
+  installed strict package. The new rule above (a word in any script is
+  one word) is recorded for the owner with the other policy values.
+
 **2026-12-18, first implementation step (this commit):**
 
 - **UVS-BUILD-01 (started; UAT-31/33 partial).** `./uv build` now ends with a
@@ -576,8 +713,8 @@ In progress:
 
 ## 3. Next, in order
 
-**Immediately next (2026-12-19):** (a) A4 passphrase policy (the next `[ ]`
-of the review queue, section 5; after it the queue in order), then the
+**Immediately next (2026-12-19):** (a) A5 card-scoped first contact (the next
+`[ ]` of the review queue, section 5; after it the queue in order), then the
 exit warning "live messages are not saved" left by A3 (section 2, "A3 Lock");
 (b)
 UVS-BUILD-01 reproducibility check of `dist/` (two builds, equal digests) and
@@ -593,7 +730,11 @@ checkout, committed by the driver (2026-12-19, not pushed): section 2, "A2
 strict surface allowlist"; its full gates run with the batch before push.
 A3 (Lock, unlock and quit; WF-09, UAT-23, R06) is in the main checkout,
 uncommitted when written (2026-12-19): section 2, "A3 Lock, unlock and quit";
-the driver commits it and its full gates run with the batch.
+A4 (passphrase policy; REV-D2, R05, REV-08) is in the main checkout,
+uncommitted when written (2026-12-19): section 2, "A4 Passphrase policy";
+the blocking finding B1 of its review (non-ASCII words counted as random
+bytes) is fixed in the same working tree (2026-12-19; section 2, "Review
+of A4, B1"); the driver commits them and their full gates run with the batch.
 Review of v0.7.0 and the work queue: doc/recovery/REVIEW-2026-12-18-v0.7.0.md.
 The batch's full gates (2026-12-19 02:20–02:58): build, `./uv test` (13
 shards) and `secure-mvp-strict` passed; `./uv check` failed on lint and
@@ -604,8 +745,8 @@ tree before the push.
 
 **How it is worked (2026-12-18):** goose lanes per `doc/recovery/AGENT-PIPELINE.md`.
 Lane A (main checkout) takes the review queue's section 5 in order (A1 S08,
-A2 and A3 lock done; A4 next) and, when it is empty, the items above in order
-except (b). The step-1 work is `a752d418`; S08 and A2 are in the main checkout
+A2, A3 lock and A4 passphrase policy done; A5 next) and, when it is empty, the
+items above in order except (b). The step-1 work is `a752d418`; S08 and A2 are in the main checkout
 (2026-12-19, not pushed).
 Lane B (parallel worktree, branch lane-b): doc/recovery/HANDOFF-LANE-B.md. It owns
 (b) and items 0–1 below (F* SHA512 and the F* gate); item 2 (test network) waits
