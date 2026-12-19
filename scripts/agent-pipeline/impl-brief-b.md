@@ -33,6 +33,26 @@ a package below requires a build, and do NOT commit. Wait for a VM command with 
    B7. Queue item A12: doc/recovery/UX-STUDY.md, the usability study protocol and materials of owner
        decision REV-D1 (tasks, participant profiles, measures, both input modes, consent, synthetic
        identities). The study itself is the owner's.
+   B8. MVP-09 test network, stage 1 (doc/recovery/TESTNET.md; HANDOFF "Next" item 2; owner decision
+       "MVP-09 integration test network"): in this worktree `./uv vm build-seed` (a local seed: never
+       pack, push or publish it; restricted network, never UMBRAVOX_BUILDER_UNRESTRICTED), then
+       `./uv vm build-testnet-image`, then `./uv vm testnet net-smoke` until it passes; fix tools/,
+       nix/, scripts/ as needed; update TESTNET.md's status with what ran.
+   B9. MVP-09 scenarios `manual` (AT-06), `lan` (AT-05), `dht` (AT-13), `nat` (AT-07), and write and
+       run `journeys` (AT-16). Record each result with its log path in
+       doc/recovery/MVP-09-ACCEPTANCE-REGISTER.md. A scenario that needs a lane A queue item not yet
+       on main (doc/recovery/REVIEW-2026-12-18-v0.7.0.md section 5: A6 relay quota and signed
+       bootstrap, A7, A8 nearby requests, A9, A10) is recorded "waits for A<n>", never as a pass.
+   B10. The installed-package runs consume dist/ (HANDOFF: "the installed-package AT/UAT runs do not
+       yet consume dist/"; TESTNET.md open item): the test network and the installed-package UAT runs
+       (UAT-13/15/16/18/19, the AT-10 probe) install the dist/ package of their target instead of
+       build/runtime, and refuse a missing or unverified dist/ (`./uv check dist`).
+   B11. The warning gate for the builds of `./uv test`, `./uv check` and `./uv verify` (HANDOFF "Next"
+       item 4: today only `./uv build` fails on a GHC warning), with a fault control.
+   B12. Early evidence on the current tree: `./uv verify` (the full F* gate) and
+       `./uv check oracle-assurance`; record the results in HANDOFF-LANE-B.md. Fix only what lies in
+       lane B's files; never relax a gate, never edit a proof. A failure you cannot fix so goes to
+       BLOCKED.md with the log path (a killed guest is a failed run).
    When every id is done, write build/test-tmp/goose/DONE.md and stop.
 2. Implement code, tests and docs (Lane B docs rule). Checks: host Go tests of tools/ (RULES.md),
    `./uv exec -- bash scripts/dev/devbuild.sh` when Haskell or the build changed, the affected suites,
