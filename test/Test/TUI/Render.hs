@@ -253,22 +253,24 @@ testCalcLayoutKeepsSafetyRowsVisible = do
 
 testStatusBarConnTagNormal :: IO Bool
 testStatusBarConnTagNormal = do
-    -- With persistence plugins enabled and not ephemeral, PERSISTENT
-    let tag = statusBarConnTag False True True (privacyTag Dusk False False False False) 0 3
-    a <- assertEq "status bar normal mode with plugins shows PERSISTENT"
-            True ("PERSISTENT" `contains` tag)
-    b <- assertEq "status bar normal mode with plugins omits EPHEMERAL"
-            False ("EPHEMERAL" `contains` tag)
+    -- Identity stored and messages saved are two words (review R06; the
+    -- one word EPHEMERAL/PERSISTENT is gone since WF-09).
+    let tag = statusBarConnTag True True True (privacyTag Dusk False False False False) 0 3
+    a <- assertEq "status bar with a stored identity and saved messages says both"
+            True ("IDENTITY STORED ON THIS DEVICE" `contains` tag && "MESSAGES SAVED" `contains` tag)
+    b <- assertEq "status bar no longer says EPHEMERAL or PERSISTENT"
+            False ("EPHEMERAL" `contains` tag || "PERSISTENT" `contains` tag)
     c <- assertEq "status bar shows REQUESTS: NONE \x00B7 DHT OFF \x00B7 LAN OFF \x00B7 IN OFF" True
             ("REQUESTS: NONE \x00B7 DHT OFF \x00B7 LAN OFF \x00B7 IN OFF" `contains` tag)
     pure (a && b && c)
 
--- | Without a persistence plugin the storage tag is EPHEMERAL whatever the
--- connection mode (the mode stopped turning storage off, 2026-12-17).
+-- | Without a store and without saved messages the two words say so
+-- (a development build's ephemeral identity).
 testStatusBarConnTagChaste :: IO Bool
 testStatusBarConnTagChaste = do
     let tag = statusBarConnTag False False True (privacyTag Penumbra True False False False) 2 3
-    a <- assertEq "status bar without a persistence plugin shows ephemeral" True ("EPHEMERAL" `contains` tag)
+    a <- assertEq "status bar without a store or saved messages says both" True
+            ("IDENTITY NOT STORED" `contains` tag && "MESSAGES NOT SAVED" `contains` tag)
     b <- assertEq "status bar separates version with diamond" True ("\x25C6 UmbraVOX" `contains` tag)
     c <- assertEq "status bar shows the privacy setting and the switches (no stop name)" True
             ("RELAY ONLY \x00B7 DHT ON \x00B7 LAN OFF \x00B7 IN OFF" `contains` tag)
@@ -280,10 +282,11 @@ testStatusBarConnTagChaste = do
     pure (a && b && c && d && e)
 
 testStatusBarConnTagExplicitEphemeral :: IO Bool
-testStatusBarConnTagExplicitEphemeral =
-    assertEq "status bar explicit ephemeral flag shows tag"
+testStatusBarConnTagExplicitEphemeral = do
+    let tag = statusBarConnTag True False True (privacyTag Dusk True True True True) 0 3
+    assertEq "status bar with a stored identity but no saved messages says so"
         True
-        ("EPHEMERAL" `contains` statusBarConnTag True True True (privacyTag Dusk True True True True) 0 3)
+        ("IDENTITY STORED ON THIS DEVICE" `contains` tag && "MESSAGES NOT SAVED" `contains` tag)
 
 testPaginatedSliceClampsPage :: IO Bool
 testPaginatedSliceClampsPage = do

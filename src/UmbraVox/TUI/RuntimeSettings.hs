@@ -14,7 +14,7 @@ module UmbraVox.TUI.RuntimeSettings
     , clearSelectedHistoryConfirmed
     ) where
 
-import Control.Concurrent (killThread, threadDelay, forkIO)
+import Control.Concurrent (threadDelay, forkIO)
 import Control.Exception (SomeException, bracket, catch)
 import Control.Monad (forever, when)
 import Data.ByteString (ByteString)
@@ -22,6 +22,7 @@ import Data.IORef (IORef, readIORef, writeIORef, modifyIORef')
 import qualified Data.Map.Strict as Map
 import UmbraVox.App.Defaults (mdnsPollIntervalUs)
 import UmbraVox.App.RuntimeLog (logEvent)
+import UmbraVox.App.Shutdown (stopMDNSRuntime)
 import UmbraVox.App.Switches (lanKey, saveNote, storeSwitch)
 import UmbraVox.BuildProfile
     ( BuildPluginId(..), pluginEnabled, pluginUnavailableStatus
@@ -74,12 +75,10 @@ restartMDNS st = do
                     managerTid <- forkIO (mdnsManagerWorker st port name (ikX25519Public ik))
                     writeIORef (cfgMDNSThread (asConfig st)) (Just managerTid)
 
+-- | The mDNS manager stops through 'stopMDNSRuntime' (App.Shutdown,
+-- shared with the lock and Quit since WF-09).
 stopMDNSManager :: AppState -> IO ()
-stopMDNSManager st = do
-    mTid <- readIORef (cfgMDNSThread (asConfig st))
-    maybe (pure ()) killThread mTid
-    writeIORef (cfgMDNSThread (asConfig st)) Nothing
-    writeIORef (cfgMDNSPeers (asConfig st)) []
+stopMDNSManager = stopMDNSRuntime . asConfig
 
 mdnsManagerWorker :: AppState -> Int -> String -> ByteString -> IO ()
 mdnsManagerWorker st port name pubkey =

@@ -3,7 +3,8 @@ module UmbraVox.TUI.Input
     ( readKey, readCSI, readSS3, drainSeq
     , eventLoop
     , handleNormal, handleContact, handleChat, handleDialog, handleMouseDrag
-    , handleSettingsDlg, handleNewConnDlg
+    , handleSettingsDlg, handleNewConnDlg, handlePrivacyDlg
+    , handleLockedInput, handleLockedClick, openUnlockPrompt
     , closeDialog, scrollDialog
     , strip'
     ) where
@@ -21,7 +22,7 @@ import UmbraVox.App.Capabilities (Capability(..), requireCapability)
 import UmbraVox.BuildProfile
     ( BuildPluginId(..), buildChasteOnly, pluginEnabled, pluginUnavailableStatus )
 import UmbraVox.TUI.Types
-import UmbraVox.TUI.Render (render)
+import UmbraVox.TUI.Render (render, lockScreenLines, messagesSavedFlag)
 import UmbraVox.TUI.Menu (toggleMenu, handleMenu, openMenu, closeMenu, executeMenuItem)
 import UmbraVox.TUI.RuntimeCommand (runRuntimeCommand, wrapSelectionMarkersLink)
 import UmbraVox.TUI.PaginatedList (pageItemBySlot, pageMaxIndex, slicePage, psPage)
@@ -30,6 +31,7 @@ import UmbraVox.TUI.Dialog
     , overlayScrollbarBounds, settingsOverlayLines
     , helpOverlayLines, aboutOverlayLines, newConnOverlayLines
     , verifyOverlayLines, keysOverlayLines, promptOverlayLines
+    , passphraseOverlayLines, lockBoxLines, lockButtonAtLine
     , SettingsTab(..), settingsTabAt, settingsTabLabels
     , regenKeyOverlayLines, exportWarnOverlayLines, exportKeysOverlayLines
     , invitationOverlayLines, privacyOverlayLines
@@ -43,7 +45,8 @@ import UmbraVox.TUI.EmojiPicker
     )
 import UmbraVox.TUI.Constants (maxInputLen, maxDialogBufLen, minDropdownW)
 import UmbraVox.TUI.Actions (addSecureNotes, sendCurrentMessage,
-    setStatus, adjustContactScroll, openRegenKeyDialog, regenIdentityKey)
+    setStatus, adjustContactScroll)
+import UmbraVox.TUI.RuntimeLock (resetIdentityKey, tryUnlock)
 import UmbraVox.TUI.Layout (dropdownCol)
 import qualified UmbraVox.TUI.Layout as Layout
 import UmbraVox.TUI.InputBuffer
@@ -128,6 +131,7 @@ readKey = do
         '\x04' -> pure KeyCtrlD
         '\x02' -> pure KeyCtrlB
         '\x0B' -> pure KeyCtrlK
+        '\x0C' -> pure KeyCtrlL
         '\x15' -> pure KeyCtrlU
         '\ESC' -> do
             ready <- hReady stdin
@@ -257,8 +261,12 @@ eventLoop st = do
         if ready
             then do
                 key <- readKey
+                -- The locked screen (WF-09) takes every key and click: only
+                -- Unlock and Quit.
+                locked <- readIORef (cfgLocked (asConfig st))
                 case key of
                     KeyIgnored -> pure ()
+                    _ | locked -> handleLockedInput st key
                     KeyMouseLeft row col -> handleMouseClick st row col
                     KeyMouseDrag row col -> handleMouseDrag st row col
                     KeyMouseRelease _ _ -> pure ()
@@ -305,6 +313,7 @@ handleNormal st key = do
         -- The Privacy panel (owner decision 2026-12-17: one key from the
         -- main screen and a status-bar click).
         KeyF5    -> runRuntimeCommand st CmdOpenPrivacy
+        KeyCtrlL -> runRuntimeCommand st CmdLock
         KeyEscape -> do
             dlg <- readIORef (asDialogMode st)
             case dlg of
@@ -346,6 +355,9 @@ dialogLineCount _ DlgBridgeContacts = pure (length bridgeContactsOverlayLines)
 dialogLineCount st (DlgPrompt title _) = do
     buf <- readIORef (asDialogBuf st)
     pure (length (promptOverlayLines title buf))
+dialogLineCount st (DlgPassphrase title _) = do
+    n <- length <$> readIORef (asDialogBuf st)
+    pure (length (passphraseOverlayLines title n))
 
 dialogLines :: AppState -> DialogMode -> IO [String]
 dialogLines _  DlgHelp = pure helpOverlayLines
@@ -380,6 +392,9 @@ dialogLines _  DlgBridgeContacts = pure bridgeContactsOverlayLines
 dialogLines st (DlgPrompt title _) = do
     buf <- readIORef (asDialogBuf st)
     pure (promptOverlayLines title buf)
+dialogLines st (DlgPassphrase title _) = do
+    n <- length <$> readIORef (asDialogBuf st)
+    pure (passphraseOverlayLines title n)
 
 dialogRenderedLines :: Layout -> [String] -> [String]
 dialogRenderedLines lay rawLines =
@@ -530,6 +545,7 @@ handleDialogMouseClick st lay dlg rows rawLines row col = do
                 DlgNewConn       -> handleDlgNewConnClick st lay lineCount rows rawLines row col
                 DlgKeys          -> handleDlgKeysClick st lay lineCount rows rawLines row col
                 DlgPrompt title cb -> handleDlgPromptClick st lay lineCount rows rawLines row col title cb
+                DlgPassphrase title cb -> handleDlgPassphraseClick st lay lineCount row col title cb
                 DlgRegenKey      -> handleDlgRegenKeyClick st lay lineCount rows rawLines row col
                 DlgExportWarn    -> handleDlgExportWarnClick st lay lineCount rows row col
                 DlgExportKeys    -> handleDlgCloseOnly st lay DlgExportKeys lineCount rows rawLines row col
@@ -633,7 +649,7 @@ handleDlgKeysClick st lay lineCount _rows _rawLines row col = do
     let footerIx = lineCount - 1
         btn = overlayButtonHit lay lineCount row col footerIx _rows
     case lookup True
-            [ (btn "regenerate (f5)", openRegenKeyDialog st)
+            [ (btn "regenerate (f5)", runRuntimeCommand st CmdOpenRegenKey)
             , (btn "export keys", runRuntimeCommand st CmdOpenExportWarn)
             , (btn "import keys", runRuntimeCommand st CmdOpenImportKey)
             , (btn "close", closeDialog st)
@@ -670,7 +686,7 @@ handleDlgRegenKeyClick st lay lineCount rows _rawLines row col = do
                 else pure ()
         _ -> pure ()
     -- Buttons
-    case lookup True [ (btn "yes, regenerate", regenIdentityKey st)
+    case lookup True [ (btn "yes, regenerate", resetIdentityKey st)
                      , (btn "cancel",          closeDialog st)
                      ] of
         Just action -> action
@@ -1035,7 +1051,7 @@ handlePaneDrag st lay row col = do
 
 handleIdentity :: AppState -> InputEvent -> IO ()
 handleIdentity st key = case key of
-    KeyEnter -> openRegenKeyDialog st
+    KeyEnter -> runRuntimeCommand st CmdOpenRegenKey
     _        -> pure ()
 
 currentInputLayout :: Layout -> String -> InputBuffer.InputBufferLayout
@@ -1224,6 +1240,11 @@ cursorForLineAndColumn inputLayout lineIx textCol =
 -- | Close the current dialog and reset the dialog scroll position.
 closeDialog :: AppState -> IO ()
 closeDialog st = do
+    -- The typed passphrase never outlives its prompt (WF-09).
+    dlg <- readIORef (asDialogMode st)
+    case dlg of
+        Just (DlgPassphrase _ _) -> writeIORef (asDialogBuf st) ""
+        _ -> pure ()
     writeIORef (asDialogMode st) Nothing
     writeIORef (asDialogScroll st) 0
 
@@ -1267,6 +1288,7 @@ handleDialog st key = do
         Just DlgBridgeSelect   -> handleBridgeSelectDlg st key
         Just DlgBridgeAuth     -> handleBridgeAuthDlg st key
         Just DlgBridgeContacts -> handleScrollableReadOnly st key DlgBridgeContacts
+        Just (DlgPassphrase _ cb) -> handlePassphraseDlg st key cb
         Just (DlgPrompt _ cb) ->
             handleScrollableInteractive st key $ case key of
                 KeyEnter     -> submitPrompt st cb
@@ -1277,11 +1299,12 @@ handleDialog st key = do
         _ -> closeDialog st
 
 -- | The Privacy panel: 1 requests (none or card), 2 relay-only, d DHT,
--- l LAN, p path, o Go offline/online; Enter or q closes.  The panel stays
--- open, showing the result.
+-- l LAN, p path, r requests, k contact card, o Go offline/online, x Lock
+-- (WF-09); Enter or q closes.  The panel stays open, showing the result.
 handlePrivacyDlg :: AppState -> InputEvent -> IO ()
 handlePrivacyDlg st key = case key of
     KeyChar c
+        | c == 'x' -> runRuntimeCommand st CmdLock
         | c == '1' -> runRuntimeCommand st CmdToggleRequests
         | c == '2' -> runRuntimeCommand st CmdToggleRelayOnly
         | c == 'd' -> runRuntimeCommand st CmdToggleDHT
@@ -1293,6 +1316,109 @@ handlePrivacyDlg st key = case key of
         | c == 'q' -> closeDialog st
     KeyEnter -> closeDialog st
     _ -> pure ()
+
+-- | The locked screen (WF-09): q, Ctrl+Q or Ctrl+D quit (the same teardown
+-- as the lock); Enter or u asks for the passphrase; every other key does
+-- nothing.  With the passphrase prompt open its keys apply; Esc returns to
+-- the locked screen.
+handleLockedInput :: AppState -> InputEvent -> IO ()
+handleLockedInput st key = do
+    dlg <- readIORef (asDialogMode st)
+    case dlg of
+        Just (DlgPassphrase _ cb) -> handlePassphraseDlg st key cb
+        Just _ -> do
+            -- Nothing else opens while locked; a dialog of the unlocked
+            -- screen left here is closed without running anything.
+            writeIORef (asDialogBuf st) ""
+            closeDialog st
+        Nothing -> case key of
+            KeyCtrlQ -> runRuntimeCommand st CmdQuit
+            KeyCtrlD -> runRuntimeCommand st CmdQuit
+            KeyChar c | c == 'q' || c == 'Q' -> runRuntimeCommand st CmdQuit
+            KeyEnter -> openUnlockPrompt st
+            KeyChar c | c == 'u' || c == 'U' -> openUnlockPrompt st
+            KeyMouseLeft row col -> handleLockedClick st row col
+            _ -> pure ()
+
+-- | Open the unlock prompt on the locked screen: the typed text is not
+-- echoed and goes only to the unlock.
+openUnlockPrompt :: AppState -> IO ()
+openUnlockPrompt st = do
+    writeIORef (asDialogBuf st) ""
+    writeIORef (asDialogScroll st) 0
+    writeIORef (asDialogMode st) (Just (DlgPassphrase "Unlock: enter the passphrase"
+        (\pass -> do
+            stillLocked <- tryUnlock st pass
+            pure stillLocked)))
+
+-- | A click on the locked screen: Unlock asks for the passphrase, Quit
+-- quits; the passphrase prompt's own buttons are handled like a dialog's.
+handleLockedClick :: AppState -> Int -> Int -> IO ()
+handleLockedClick st row col = do
+    lay <- readIORef (asLayout st)
+    saved <- messagesSavedFlag st
+    let lns = lockScreenLines saved
+        lineIx = length (lockBoxLines lay lns) - 1
+    if lockButtonHit lay lns lineIx row col "unlock"
+        then openUnlockPrompt st
+        else when (lockButtonHit lay lns lineIx row col "quit") (runRuntimeCommand st CmdQuit)
+
+lockButtonHit :: Layout -> [String] -> Int -> Int -> Int -> String -> Bool
+lockButtonHit lay lns lineIx row col target =
+    case lockButtonAtLine lay lns lineIx row col of
+        Just label -> map toLower label == target
+        Nothing -> False
+
+-- | A secret prompt (WF-09): the typed text is kept in the dialog buffer
+-- and shown as dots only.  Enter hands it to the callback, which says
+-- whether what is open stays open (a wrong passphrase keeps the prompt;
+-- 'False' closes it).  Esc closes the prompt and clears the buffer.
+handlePassphraseDlg :: AppState -> InputEvent -> (String -> IO Bool) -> IO ()
+handlePassphraseDlg st key cb = case key of
+    KeyEnter -> do
+        pass <- readIORef (asDialogBuf st)
+        writeIORef (asDialogBuf st) ""
+        keep <- cb pass
+        unless keep (closeDialog st)
+    KeyChar c
+        | c == '\t' -> pure ()
+        | otherwise -> modifyIORef' (asDialogBuf st) (\s ->
+            if length s >= maxDialogBufLen then s else s ++ [c])
+    KeyBackspace -> modifyIORef' (asDialogBuf st) (\s -> if null s then s else init s)
+    KeyCtrlU -> writeIORef (asDialogBuf st) ""
+    KeyEscape -> writeIORef (asDialogBuf st) "" >> closeDialog st
+    KeyMouseLeft row col -> handleLockedPassphraseClick st row col
+    _ -> pure ()
+
+handleDlgPassphraseClick :: AppState -> Layout -> Int -> Int -> Int -> String -> (String -> IO Bool) -> IO ()
+handleDlgPassphraseClick st lay lineCount row col title cb = do
+    n <- length <$> readIORef (asDialogBuf st)
+    let lns = passphraseOverlayLines title n
+        footerIx = lineCount - 1
+        hit = overlayButtonHit lay lineCount row col footerIx lns
+    if hit "unlock" || hit "ok"
+        then handlePassphraseDlg st KeyEnter cb
+        else when (hit "cancel") $ do
+            writeIORef (asDialogBuf st) ""
+            closeDialog st
+
+-- | A click on the passphrase prompt of the locked screen (the prompt's
+-- own geometry, 'lockOverlayBounds').
+handleLockedPassphraseClick :: AppState -> Int -> Int -> IO ()
+handleLockedPassphraseClick st row col = do
+    lay <- readIORef (asLayout st)
+    dlg <- readIORef (asDialogMode st)
+    case dlg of
+        Just (DlgPassphrase title cb) -> do
+            n <- length <$> readIORef (asDialogBuf st)
+            let lns = passphraseOverlayLines title n
+                lineIx = length (lockBoxLines lay lns) - 1
+            if lockButtonHit lay lns lineIx row col "unlock"
+                then handlePassphraseDlg st KeyEnter cb
+                else when (lockButtonHit lay lns lineIx row col "cancel") $ do
+                    writeIORef (asDialogBuf st) ""
+                    closeDialog st
+        _ -> pure ()
 
 -- | Handle key input for a read-only scrollable dialog.
 -- Scroll keys (Up/Down/PageUp/PageDown) scroll the overlay;
@@ -1332,7 +1458,7 @@ handleRegenKeyDlg st (KeyChar 'X') =
     modifyIORef' (asRegenCheckbox st) not
 handleRegenKeyDlg st KeyEnter = do
     checked <- readIORef (asRegenCheckbox st)
-    when checked (regenIdentityKey st)
+    when checked (resetIdentityKey st)
 handleRegenKeyDlg _ _ = pure ()
 
 -- | The keys dialog: regenerate, and export or import only where the
@@ -1340,8 +1466,8 @@ handleRegenKeyDlg _ _ = pure ()
 -- refuses them here exactly as it refuses the menu item (D03-B in the
 -- strict profile: the status line says so and nothing opens).
 handleKeysDlg :: AppState -> InputEvent -> IO ()
-handleKeysDlg st (KeyChar 'r') = openRegenKeyDialog st
-handleKeysDlg st (KeyChar 'R') = openRegenKeyDialog st
+handleKeysDlg st (KeyChar 'r') = runRuntimeCommand st CmdOpenRegenKey
+handleKeysDlg st (KeyChar 'R') = runRuntimeCommand st CmdOpenRegenKey
 handleKeysDlg st (KeyChar 'e') = runRuntimeCommand st CmdOpenExportWarn
 handleKeysDlg st (KeyChar 'E') = handleKeysDlg st (KeyChar 'e')
 handleKeysDlg st (KeyChar 'x') = closeDialog st

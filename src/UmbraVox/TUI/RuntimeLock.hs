@@ -1,0 +1,253 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- | Lock and unlock (WF-09, UAT-23; the owner plan's "Lock or quit").
+--
+-- The lock is its own state ('cfgLocked'), separate from Go offline
+-- ("UmbraVox.TUI.RuntimeReach"), which is the weaker action: offline stops
+-- the networking and keeps the identity unlocked.  Locking:
+--
+--   * sets the flag and moves the lock generation first, so every dial,
+--     handshake and relay circuit in flight is refused where it would
+--     register ('refuseStale') and says nothing in the interface;
+--   * runs the one teardown the quit and the headless exit share
+--     ('shutdownNetworking': listener, DHT, presence, mDNS, relays, dials,
+--     sessions, requests) and releases the secrets ('releaseSecrets');
+--   * clears what the screen showed: input, drafts, dialogs, menus,
+--     selection, the invitation and card text, the scroll positions.
+--
+-- The locked screen offers Unlock and Quit only.  The unlock goes through
+-- the store's own unlock path ('reopenIdentityStore', never a creation): a
+-- wrong passphrase changes nothing and keeps the user locked; the right one
+-- installs the same identity and contacts, re-reads the stored settings and
+-- switches ('applyStartupPrivacy', as the start does) and restarts only
+-- what they allow ('resumeNetworking').  Go offline keeps its value over a
+-- lock: a user who was offline is still offline after the unlock.
+--
+-- Locking needs an identity store to unlock against: a development build
+-- running an ephemeral identity (no store path) refuses to lock, because
+-- the identity could not be restored.
+module UmbraVox.TUI.RuntimeLock
+    ( lockApp
+    , tryUnlock
+    , askResetPassphrase
+    , resetIdentityKey
+    , lockedStatus
+    , lockNoStore
+    ) where
+
+import Control.Monad (unless, void, when)
+import qualified Data.ByteString.Char8 as C8
+import Data.IORef (modifyIORef', readIORef, writeIORef)
+import qualified Data.Map.Strict as Map
+import UmbraVox.App.RuntimeLog (logEvent)
+import UmbraVox.App.Shutdown
+    ( ShutdownReport(..), closeTaken, releaseSecrets, shutdownNetworking, takeSessions, wipeIdentity
+    , wipeStore )
+import UmbraVox.App.Startup (identityStorePathFromOptions, reopenIdentityStore)
+import UmbraVox.Crypto.SecureBytes (fromByteString, zeroAndFree)
+import UmbraVox.Identity.Store
+    ( StoreError, identityStoreIdentity, identityStoreReplaceIdentity, unlockIdentityStore )
+import UmbraVox.Network.Listener (closeListener)
+import UmbraVox.TUI.Handshake (genIdentity)
+import UmbraVox.TUI.RuntimeEvent (RuntimeEvent(..), applyRuntimeEvents)
+import UmbraVox.TUI.RuntimeNetwork
+    ( startDHTParticipation, stopDHTParticipation, syncListener )
+import UmbraVox.TUI.RuntimeReach (resumeNetworking)
+import UmbraVox.TUI.RuntimeRelay (restartRelayRuntime)
+import UmbraVox.TUI.StartupPrivacy (applyStartupPrivacy, startupEnvFromProcess)
+import UmbraVox.TUI.Types
+
+-- | Shown when there is no identity store to unlock against.
+lockNoStore :: String
+lockNoStore = "Lock needs an identity store (start with --identity-store FILE): "
+    ++ "without one the identity could not be restored"
+
+-- | The status line of the locked screen (written directly: a status of
+-- the runtime is not shown while locked, 'applyRuntimeEvent').
+lockedStatus :: AppState -> String -> IO ()
+lockedStatus st = writeIORef (asStatusMsg st)
+
+-- | Lock the client (WF-09).  Idempotent; without an identity store it
+-- refuses and nothing changes.
+lockApp :: AppState -> IO ()
+lockApp st = do
+    let cfg = asConfig st
+    locked <- readIORef (cfgLocked cfg)
+    unless locked $ do
+        mPath <- identityStorePathFromOptions
+        case mPath of
+            Nothing -> lockedStatus st lockNoStore
+            Just _ -> do
+                -- The flag and the generation first: a thread that starts
+                -- from here on reads the new generation and is refused
+                -- after the next lock; one that runs already is refused
+                -- where it registers.
+                writeIORef (cfgLocked cfg) True
+                modifyIORef' (cfgLockGeneration cfg) (+ 1)
+                r <- shutdownNetworking cfg "Session closed: locked"
+                released <- releaseSecrets cfg
+                clearTuiState st
+                logEvent cfg "lock"
+                    [ ("count", show (srSessionsClosed r)), ("drained", show released)
+                    , ("result", "locked") ]
+                lockedStatus st ("Locked: " ++ show (srSessionsClosed r)
+                    ++ " session(s) closed, " ++ show (srRequestsClosed r)
+                    ++ " request(s) closed; enter the passphrase to unlock")
+
+-- | Try the passphrase typed on the locked screen.  Returns whether the
+-- client is still locked (the prompt then stays open).  A wrong passphrase
+-- makes no change: the store is untouched, nothing starts, one log line
+-- without the passphrase says so.
+tryUnlock :: AppState -> String -> IO Bool
+tryUnlock st pass = do
+    let cfg = asConfig st
+    mPath <- identityStorePathFromOptions
+    case mPath of
+        Nothing -> True <$ lockedStatus st lockNoStore
+        Just path -> do
+            -- The same bytes the start's prompt produces for typed input.
+            pw <- fromByteString (C8.pack pass)
+            r <- reopenIdentityStore cfg path pw
+            zeroAndFree pw
+            case r of
+                Left e -> do
+                    logEvent cfg "identity.unlock" [("result", "refused")]
+                    True <$ lockedStatus st (unlockRefused e)
+                Right ik -> do
+                    writeIORef (cfgLocked cfg) False
+                    -- The stored settings, switches and relays again, as at
+                    -- the start: nothing runs from what was in memory.
+                    privacy <- applyStartupPrivacy st =<< startupEnvFromProcess
+                    case privacy of
+                        Left e -> do
+                            -- A configuration the start would refuse too:
+                            -- stay locked, with the reason.
+                            _ <- releaseSecrets cfg
+                            writeIORef (cfgLocked cfg) True
+                            logEvent cfg "identity.unlock" [("result", "refused")]
+                            True <$ lockedStatus st ("Cannot unlock: " ++ e)
+                        Right notice -> do
+                            offline <- readIORef (cfgOffline cfg)
+                            if offline
+                                then do
+                                    -- Offline keeps its meaning: nothing runs, and
+                                    -- the flags say so although the stored
+                                    -- switches allow it.
+                                    writeIORef (cfgDHTEnabled cfg) False
+                                    writeIORef (cfgMDNSEnabled cfg) False
+                                    logEvent cfg "identity.unlock" [("result", "ok"), ("mode", "offline")]
+                                    lockedStatus st "Unlocked; still offline (Go online, Privacy panel o)"
+                                else do
+                                    dht <- resumeNetworking st ik "unlock"
+                                    logEvent cfg "identity.unlock" [("result", "ok")]
+                                    applyRuntimeEvents st [EventSetStatus ("Unlocked"
+                                        ++ either ("; DHT start failed: " ++) (const "") dht
+                                        ++ maybe "" ("; " ++) notice)]
+                            pure False
+
+-- | Why an unlock was refused, in the store's words (never the passphrase).
+unlockRefused :: StoreError -> String
+unlockRefused e = "Wrong passphrase or an unreadable store (" ++ show e ++ "): still locked"
+
+-- | What the screen showed of the conversations and the identity goes.
+clearTuiState :: AppState -> IO ()
+clearTuiState st = do
+    writeIORef (asInputBuf st) ""
+    writeIORef (asInputCursor st) 0
+    writeIORef (asDialogBuf st) ""
+    writeIORef (asStatusMsg st) ""
+    writeIORef (asDialogMode st) Nothing
+    writeIORef (asDialogScroll st) 0
+    writeIORef (asDialogTab st) 0
+    writeIORef (asMenuOpen st) Nothing
+    writeIORef (asMenuIndex st) 0
+    writeIORef (asSelected st) 0
+    writeIORef (asChatScroll st) 0
+    writeIORef (asInputScroll st) 0
+    writeIORef (asContactScroll st) 0
+    writeIORef (asSelectionStart st) Nothing
+    writeIORef (asLinkText st) ""
+    writeIORef (asLinkUrl st) ""
+    writeIORef (asEmojiSearch st) ""
+    writeIORef (asInvitationURI st) ""
+    writeIORef (asBrowseFilter st) ""
+    writeIORef (asLastRenderToken st) Nothing
+
+-- | Ask for the passphrase before the Reset dialog (review R06: "Reset
+-- needs re-authentication").  A development build without a store has
+-- nothing to re-authenticate against: the dialog opens directly.  The
+-- passphrase is checked with the store's own unlock path on a separate
+-- handle that is dropped again; the live store is untouched.
+askResetPassphrase :: AppState -> IO ()
+askResetPassphrase st = do
+    mPath <- identityStorePathFromOptions
+    case mPath of
+        Nothing -> openResetDialog st
+        Just path -> applyRuntimeEvents st
+            [EventSetDialog (Just (DlgPassphrase "Reset identity: enter the passphrase"
+                (checkResetPassphrase st path)))]
+
+-- | The prompt's callback: 'True' keeps what is open as it is (a wrong
+-- passphrase keeps the prompt, the right one has opened the Reset dialog).
+checkResetPassphrase :: AppState -> FilePath -> String -> IO Bool
+checkResetPassphrase st path pass = do
+    pw <- fromByteString (C8.pack pass)
+    r <- unlockIdentityStore path pw
+    zeroAndFree pw
+    case r of
+        Left e -> do
+            logEvent (asConfig st) "identity.reset" [("result", "refused")]
+            applyRuntimeEvents st [EventSetStatus ("Reset refused: wrong passphrase (" ++ show e ++ ")")]
+            pure True
+        Right probe -> do
+            -- The probe holds a copy of the keys and the passphrase: drop it.
+            wipeStore probe
+            wipeIdentity (identityStoreIdentity probe)
+            openResetDialog st
+            pure True
+
+openResetDialog :: AppState -> IO ()
+openResetDialog st = do
+    writeIORef (asRegenCheckbox st) False
+    writeIORef (asDialogScroll st) 0
+    writeIORef (asDialogMode st) (Just DlgRegenKey)
+
+-- | Reset the identity (the Reset dialog's confirmed action, review R06):
+-- a new key pair replaces the old one in memory and in the identity store
+-- (the contacts, the DHT secret, the settings and the blocked list stay);
+-- every session ends, the listener and the relays move to the new identity,
+-- the DHT node restarts under it.  A store write failure changes nothing.
+resetIdentityKey :: AppState -> IO ()
+resetIdentityKey st = do
+    let cfg = asConfig st
+    newIk <- genIdentity
+    mStore <- readIORef (cfgIdentityStore cfg)
+    stored <- case mStore of
+        Nothing -> pure (Right Nothing)
+        Just store -> fmap (fmap Just) (identityStoreReplaceIdentity store newIk)
+    case stored of
+        Left e -> do
+            wipeIdentity newIk
+            logEvent cfg "identity.reset" [("result", "failed")]
+            applyRuntimeEvents st [EventSetStatus ("Reset refused: the store could not be written ("
+                ++ show e ++ "); the identity is unchanged")]
+        Right mStore' -> do
+            mOld <- readIORef (cfgIdentity cfg)
+            maybe (pure ()) wipeIdentity mOld
+            writeIORef (cfgIdentity cfg) (Just newIk)
+            maybe (pure ()) (\s' -> writeIORef (cfgIdentityStore cfg) (Just s')) mStore'
+            taken <- takeSessions cfg (\_ _ -> True)
+            closeTaken "Session closed: identity reset" taken
+            writeIORef (cfgSessions cfg) Map.empty
+            closeListener cfg
+            _ <- syncListener st "reset"
+            dhtOn <- readIORef (cfgDHTEnabled cfg)
+            when dhtOn $ do
+                stopDHTParticipation st
+                void (startDHTParticipation st)
+            restartRelayRuntime st newIk
+            logEvent cfg "identity.reset" [("result", "ok")]
+            writeIORef (asDialogMode st) Nothing
+            writeIORef (asDialogScroll st) 0
+            writeIORef (asRegenCheckbox st) False
+            applyRuntimeEvents st [EventSetStatus "Identity reset. All sessions ended."]
+

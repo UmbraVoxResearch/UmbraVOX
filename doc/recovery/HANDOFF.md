@@ -256,6 +256,116 @@ main checkout, committed by the driver, not pushed):**
 - **Owner items:** independent review of A2; REV-02/REV-03 on the
   installed strict package; confirm the runtime log stays in strict.
 
+**A3 Lock, unlock and quit (lane A; implemented 2026-12-19, in the main
+checkout, uncommitted when written; WF-09, UAT-23, review R06 and the UX
+contract "Lock / Reset / Exit"):**
+
+- **The lock is its own state beside Go offline** (`cfgLocked`,
+  `cfgLockGeneration`, `App/Config.hs`). Go offline keeps its meaning and
+  its tests: the network off, the identity unlocked.
+- **One teardown and one secret release (`App/Shutdown.hs`, new).**
+  `shutdownNetworking` stops the listener, the DHT node, presence, mDNS,
+  the relay runtime (reconcile loop, parking workers, our relay for
+  contacts), the direct dials in flight, the sessions and the pending
+  requests; `releaseSecrets` zeroes the identity's private keys, the store
+  with its passphrase (`IdentityStore.identityStoreRelease`, new), every
+  session's ratchet keys, and drops the knock cache, the contacts, the
+  relay offers and decoys, the responder queues and the groups. Lock,
+  Quit (`TUI/Actions.hs`) and the headless exit (`Runtime/Headless.hs`)
+  run both; idempotent. The helpers the TUI had moved there and are
+  re-exported (`takeSessions`, `closeTaken`, `closeRequestsWhere`,
+  `abortDirectDials`, `stopRelayRuntime`, `stopMDNSRuntime`,
+  `stopPresenceRuntime`).
+- **Lock generation.** Set first, bumped per lock. Every direct dial
+  (`withDirectDial`), listener callback (`tuiCallbacks`), relay join
+  (`joinViaRelays`, `acceptRelayed`) and contact dial thread reads it at
+  its start; `refuseStale` closes the transport, logs
+  `session.refused reason=lock` and throws `StaleWork` where the work
+  would register; dial threads of an older generation show nothing
+  (`emitStatusIfCurrent`), `RuntimeEvent` drops statuses while locked,
+  `getOrCreateIdentity` never generates while locked. A handshake, dial or
+  circuit in flight at the lock therefore registers nothing later, also
+  after the unlock.
+- **Locked screen and unlock (`TUI/RuntimeLock.hs`, new).** Reach: Ctrl+L
+  (`KeyCtrlL`; `\x0C` had no binding), F3 > Identity > Lock (item 4),
+  Privacy panel x, Help. `lockApp` clears the screen state (input,
+  drafts, dialogs, menus, selection, invitation and card text) and shows
+  a box without [X] with Unlock and Quit only (`renderLockedScreen`,
+  `lockScreenLines`); the keys q/Ctrl+Q/Ctrl+D quit, Enter/u open the
+  passphrase prompt (`DlgPassphrase`, zero echo, buffer cleared on Enter
+  and Esc). `tryUnlock` goes through `reopenIdentityStore` (the store's
+  own unlock path, never a creation): a wrong passphrase changes nothing
+  and keeps the prompt; the right one installs the same identity and
+  contacts, re-reads the stored settings and switches
+  (`applyStartupPrivacy`, as the start does) and restarts only what they
+  allow (`RuntimeReach.resumeNetworking`, shared with Go online; offline
+  kept, nothing that was off is turned on). The dispatcher refuses every
+  command but Quit and Lock while locked; `unlessOffline` refuses too. A
+  development build without an identity store refuses to lock.
+- **Reset (R06).** F3 > Regenerate Key asks for the passphrase first
+  (checked on a separate store handle that is released again), then the
+  irreversible confirmation; `resetIdentityKey` writes the new identity to
+  the store (`identityStoreReplaceIdentity`, new; contacts, DHT secret,
+  settings and blocked list stay), ends every session and moves the
+  listener, the relays and the DHT node to it. A store write failure
+  changes nothing.
+- **Status wording (R06).** The status bar says `IDENTITY STORED ON THIS
+  DEVICE` or `IDENTITY NOT STORED` and `MESSAGES SAVED` or `MESSAGES NOT
+  SAVED` (auto-save with an open database) instead of
+  EPHEMERAL/PERSISTENT; the locked screen's status bar says LOCKED.
+- **Tests** (suite `lock-workflow`, `Test/App/LockWorkflow.hs`, shard
+  client, also in `secureMVPSuites`): `testLockClosesEverything` (real
+  TCP on loopback: after the lock the port refuses, the peer's session
+  ended, the request, the dial, the relay worker and the DHT flag are
+  gone, identity, store, contacts and knock cache released, draft
+  cleared, one generation for two locks), `testLateCallbackRefused`
+  (the old listener's callbacks throw `StaleWork`, register nothing and
+  show nothing, before and after the unlock), `testWrongThenRightPassphrase`,
+  `testOfflineStaysOffline`, `testQuitRunsTeardown`,
+  `testRuntimeLogHasNoSecrets`, `testCommandsRefusedWhileLocked`,
+  `testLockReachable`, `testLockWithoutUsableStore` (strict-aware).
+  Changed because the task changes what they encoded: `tui-sim-invitation`
+  `testMenuEntry` (nine Identity entries; Create Invitation item 8),
+  `tui-render` status bar tests (the two storage words).
+- **Docs:** doc/QUICKSTART.md "Lock, unlock and quit" (+ the Privacy panel
+  list); threat model row A62; CHANGELOG, TODO (UVS-02, UVS-08),
+  MVP-IMPLEMENTATION-STATUS "A3"; REVIEW-2026-12-18-v0.7.0.md A3 `[x]`.
+- **Run on this tree (lane A per-package checks only):**
+  `./uv exec -- bash scripts/dev/devbuild.sh` rc=0, 0 errors, 0 warnings
+  (build/test-tmp/goose/a3-devbuild14.log and a3-devbuild15.log on the
+  final tree); `./uv exec -- bash scripts/dev/suites.sh` on 34 affected
+  suites (lock-workflow, identity-startup, identity-store, identity-pin,
+  app-startup, privacy-switches, mvp-gate, mvp-scope, build-profile,
+  options, runtime-log, tui-types, tui-render, tui-input, tui-actions,
+  tui-handshake, tui-paths, reach-mode, relay-runtime, live-relay,
+  hardening-tcp, tui-handshake-edge, transport-edge, fuzz-connection,
+  hardening-fault, dos-mitigation, integration, ephemeral-integration,
+  hardening-recovery, chat-session, chat-api, audit-key-lifecycle,
+  audit-boundary, regression): 33 rc=0 at once (1318 PASS lines);
+  lock-workflow failed once on its own setup (the dialing test state
+  had no endpoint for the listening one, so the dial was an
+  unauthenticated address): fixed in the test only, rerun alone rc=0,
+  12 PASS 0 FAIL (build/test-tmp/goose/a3-suites-34-vm-exec.log,
+  a3-suite-lock-workflow.log); `./uv check complexity`: 423 Haskell
+  files, max complexity 8 (a3-complexity.log).
+  NOT run by lane A (the driver runs them per batch): `./uv build`,
+  `./uv test`, `./uv test secure-mvp-strict`, `./uv check`.
+- **Open for T01/T03 review:** no wire value changed. Stored format
+  unchanged: `identityStoreReplaceIdentity` rewrites the identity in the
+  same envelope. New log events: `lock` (count, drained, result),
+  `network.shutdown` (listener, dht, mdns, relay, dials, sessions,
+  requests — field values redacted unless the key is in the safe list),
+  `secrets.released`, `session.refused reason=lock`, `connect.card.ignored`
+  / `connect.contact.ignored reason=lock`, `identity.unlock result=ok|refused`
+  (`mode=offline`), `identity.reset result=ok|refused|failed`, `app.quit`.
+- **Left for "Immediately next":** the exit warning "live messages are not
+  saved" (UX contract "Exit warns ..."; Quit is immediate as before), a
+  throttle of wrong passphrases at unlock (T15 residual), the four-section
+  UX (A7+).
+- **Owner items:** independent review of the lock (memory clearing is best
+  effort: heap copies, swap, core dumps, scrollback are outside our
+  control); the usability study of the locked screen.
+
 **2026-12-18, first implementation step (this commit):**
 
 - **UVS-BUILD-01 (started; UAT-31/33 partial).** `./uv build` now ends with a
@@ -466,8 +576,10 @@ In progress:
 
 ## 3. Next, in order
 
-**Immediately next (2026-12-19):** (a) WF-09 lock workflow (UAT-23; A3 of
-the review queue, brief `scripts/agent-pipeline/packages/WF-09-lock.md`); (b)
+**Immediately next (2026-12-19):** (a) A4 passphrase policy (the next `[ ]`
+of the review queue, section 5; after it the queue in order), then the
+exit warning "live messages are not saved" left by A3 (section 2, "A3 Lock");
+(b)
 UVS-BUILD-01 reproducibility check of `dist/` (two builds, equal digests) and
 `./uv release secure-mvp` consuming `dist/`; (c) UVS-05 LAN/DHT N1–N3 and
 card-scoped rendezvous (WF-06/08); (d) WF-05 relay quota (measured CGNAT
@@ -479,6 +591,9 @@ simple settings"; its full gates run with the batch before push. A2
 (strict surface allowlist; R02/R04/R07/R13, REV-02/REV-03) is in the main
 checkout, committed by the driver (2026-12-19, not pushed): section 2, "A2
 strict surface allowlist"; its full gates run with the batch before push.
+A3 (Lock, unlock and quit; WF-09, UAT-23, R06) is in the main checkout,
+uncommitted when written (2026-12-19): section 2, "A3 Lock, unlock and quit";
+the driver commits it and its full gates run with the batch.
 Review of v0.7.0 and the work queue: doc/recovery/REVIEW-2026-12-18-v0.7.0.md.
 The batch's full gates (2026-12-19 02:20–02:58): build, `./uv test` (13
 shards) and `secure-mvp-strict` passed; `./uv check` failed on lint and
@@ -488,9 +603,9 @@ gate compares commit times) and `./uv check` runs again on the committed
 tree before the push.
 
 **How it is worked (2026-12-18):** goose lanes per `doc/recovery/AGENT-PIPELINE.md`.
-Lane A (main checkout) takes the review queue's section 5 in order (A1 S08 and
-A2 done; A3 lock next) and, when it is empty, the items above in order except
-(b). The step-1 work is `a752d418`; S08 and A2 are in the main checkout
+Lane A (main checkout) takes the review queue's section 5 in order (A1 S08,
+A2 and A3 lock done; A4 next) and, when it is empty, the items above in order
+except (b). The step-1 work is `a752d418`; S08 and A2 are in the main checkout
 (2026-12-19, not pushed).
 Lane B (parallel worktree, branch lane-b): doc/recovery/HANDOFF-LANE-B.md. It owns
 (b) and items 0–1 below (F* SHA512 and the F* gate); item 2 (test network) waits

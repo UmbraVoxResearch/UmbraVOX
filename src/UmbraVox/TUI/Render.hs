@@ -6,6 +6,7 @@ module UmbraVox.TUI.Render
     , showOverlay, padR, isPfx
     , statusBarConnTag, privacyTag, sessionPathLabel
     , fullFingerprintLines
+    , messagesSavedFlag, lockScreenLines
     ) where
 
 import Control.Monad (forM_, when)
@@ -13,6 +14,7 @@ import Data.Bits (shiftR, (.&.))
 import qualified Data.ByteString as BS
 import Data.IORef (readIORef, writeIORef)
 import Data.List (intercalate, isPrefixOf, stripPrefix)
+import Data.Maybe (isJust)
 import UmbraVox.Network.TransportClass (anyInfo)
 import qualified Data.Map.Strict as Map
 import System.IO (hFlush, stdout)
@@ -43,13 +45,13 @@ import UmbraVox.TUI.Dialog (privacySettingLabel, showOverlay, showWarningOverlay
     emojiPickerOverlayLines, renderEmojiPickerOverlay,
     bridgeSelectOverlayLines, renderBridgeSelectOverlay,
     bridgeAuthOverlayLines, renderBridgeAuthOverlay,
-    bridgeContactsOverlayLines, renderBridgeContactsOverlay)
+    bridgeContactsOverlayLines, renderBridgeContactsOverlay,
+    lockOverlayBounds, lockBoxLines, passphraseOverlayLines, showBareOverlay)
 import UmbraVox.Protocol.QRCode (generateSafetyNumber, renderFingerprint, generateQRCode, renderQRCode)
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
 import UmbraVox.Identity.Pin (formatFingerprint, identityFingerprint)
 import UmbraVox.Version (versionFull)
 import qualified Data.Set as Set
-import qualified UmbraVox.Plugin.Types
 import UmbraVox.Network.ProviderCatalog (TransportProviderId(ProviderUmbraClaw))
 import UmbraVox.Chat.OutboundQueue (queueSize)
 
@@ -769,20 +771,22 @@ shortFingerprint bs = concatMap hex2 (BS.unpack (BS.take 4 padded))
     hexC n | n < 10    = toEnum (fromEnum '0' + fromIntegral n)
            | otherwise = toEnum (fromEnum 'a' + fromIntegral n - 10)
 
--- | The status bar's session, storage, discovery and text tags.  Storage is
--- EPHEMERAL or PERSISTENT by the storage settings alone: the connection
--- mode no longer turns storage off (2026-12-17), so it is not an input.
--- The privacy part is 'privacyTag'.
+-- | The status bar's session, identity, storage, discovery and text tags.
+-- The identity and the messages are two dimensions (review of v0.7.0,
+-- R06; the one word EPHEMERAL said neither): IDENTITY STORED ON THIS
+-- DEVICE or IDENTITY NOT STORED (a development build's ephemeral
+-- identity), and MESSAGES SAVED or MESSAGES NOT SAVED (the auto-save
+-- setting with an open database).  Locked is its own screen
+-- ('renderLockedScreen').  The privacy part is 'privacyTag'.
 statusBarConnTag :: Bool -> Bool -> Bool -> String -> Int -> Int -> String
-statusBarConnTag isEphemeral anyPersistPlugin richEnabled privacy nSessions discCount =
+statusBarConnTag identityStored messagesSaved richEnabled privacy nSessions discCount =
     sessionCount ++ modeTag ++ " \x25C6 " ++ privacy ++ discTag ++ richTag ++ " \x25C6 " ++ versionFull
   where
     sessionCount
         | nSessions > 0 = show nSessions ++ " session" ++ (if nSessions > 1 then "s" else "")
         | otherwise = "No sessions"
-    modeTag
-        | isEphemeral || not anyPersistPlugin = " \x25C6 EPHEMERAL"
-        | otherwise = " \x25C6 PERSISTENT"
+    modeTag = " \x25C6 " ++ (if identityStored then "IDENTITY STORED ON THIS DEVICE" else "IDENTITY NOT STORED")
+        ++ " \x25C6 " ++ (if messagesSaved then "MESSAGES SAVED" else "MESSAGES NOT SAVED")
     discTag = " \x25C6 D:" ++ show discCount
     richTag
         | richEnabled = " \x25C6 RICH"
@@ -809,17 +813,16 @@ renderStatusBar lay st status richEnabled nSessions = do
     goto (gStatusRow grid) 1; setFg 30; csi "47m"
     isEphemeral <- readIORef (cfgEphemeral (asConfig st))
     mIdentity <- readIORef (cfgIdentity (asConfig st))
-    pluginReg <- readIORef (cfgPluginRegistry (asConfig st))
+    identityStored <- isJust <$> readIORef (cfgIdentityStore (asConfig st))
+    messagesSaved <- messagesSavedFlag st
     discSources <- readIORef (cfgDiscoverySources (asConfig st))
     dhtOn <- readIORef (cfgDHTEnabled (asConfig st))
     lanOn <- readIORef (cfgMDNSEnabled (asConfig st))
     stop <- currentReachMode (asConfig st)
     inOn <- maybe False (const True) <$> readIORef (cfgListenerThread (asConfig st))
     offline <- readIORef (cfgOffline (asConfig st))
-    let anyPersistPlugin = any (\pid -> pluginEnabledReg pid pluginReg)
-            ["key-persistence", "message-storage", "ratchet-persistence", "runtime-logging", "full-persistence"]
-        discCount = Set.size discSources
-        connTag = statusBarConnTag isEphemeral anyPersistPlugin richEnabled (privacyTag stop dhtOn lanOn inOn offline)
+    let discCount = Set.size discSources
+        connTag = statusBarConnTag identityStored messagesSaved richEnabled (privacyTag stop dhtOn lanOn inOn offline)
             nSessions discCount
         -- M17.7.1: show session fingerprint in ephemeral mode when idle
         fpTag = case (isEphemeral, mIdentity) of
@@ -830,14 +833,21 @@ renderStatusBar lay st status richEnabled nSessions = do
     putStr (padR totalW (leftInfo ++ replicate gap ' ' ++ connTag ++ " "))
     resetSGR
 
-pluginEnabledReg :: String -> UmbraVox.Plugin.Types.PluginRegistry -> Bool
-pluginEnabledReg pid reg =
-    maybe False UmbraVox.Plugin.Types.pdEnabled (Map.lookup pid reg)
-
+-- | The locked screen (WF-09) replaces everything; otherwise the usual
+-- screen.  After an unlock the screen is cleared first (the locked screen's
+-- box must not stay under the redraw).
 render :: AppState -> IO ()
 render st = do
+    locked <- readIORef (cfgLocked (asConfig st))
+    if locked then renderLockedScreen st else renderUnlocked st
+
+renderUnlocked :: AppState -> IO ()
+renderUnlocked st = do
     (rawRows, rawCols) <- readIORef (asTermSize st)
     lastToken <- readIORef (asLastRenderToken st)
+    case lastToken of
+        Just t | "lock|" `isPrefixOf` t -> clearScreen
+        _ -> pure ()
     if not (sizeValid rawRows rawCols) then do
         let warnToken = "warn|" ++ show rawRows ++ "|" ++ show rawCols
         when (lastToken /= Just warnToken) $ do
@@ -947,6 +957,87 @@ render st = do
             renderOpenDialog st lay dlgBuf dlgScroll regenCb dlg
             hFlush stdout
 
+-- | Whether messages are saved to the database now: the auto-save setting
+-- with an open database (the status bar's and the locked screen's wording).
+messagesSavedFlag :: AppState -> IO Bool
+messagesSavedFlag st = do
+    auto <- readIORef (cfgAutoSaveMessages (asConfig st))
+    mDb <- readIORef (cfgAnthonyDB (asConfig st))
+    pure (auto && isJust mDb)
+
+-- | The locked screen's text (WF-09): what stopped, what the lock cannot
+-- promise, the two ways out.  Nothing of the conversations, the contacts
+-- or the identity is on it.
+lockScreenLines :: Bool -> [String]
+lockScreenLines saved =
+    [ "The identity store is locked."
+    , ""
+    , "Every session, request and dial is closed; the listener,"
+    , "the DHT, LAN, presence and the relays are stopped.  The"
+    , "identity's keys and the session keys are cleared from"
+    , "memory as far as the program can (a copy may remain in"
+    , "RAM, swap or the terminal's scrollback)."
+    , ""
+    , "  identity stored on this device"
+    , "  " ++ (if saved then "messages saved to the database" else "messages not saved")
+    , ""
+    , "Enter or u: unlock with the passphrase     q: quit"
+    , ""
+    , "[ Unlock ]  [ Quit ]"
+    ]
+
+-- | The locked screen (WF-09): a cleared screen with one box centred on
+-- it, the passphrase prompt in the same place when open, and a status bar
+-- that says LOCKED.  Its render token is prefixed @lock|@, so the unlocked
+-- screen redraws fully after an unlock.
+renderLockedScreen :: AppState -> IO ()
+renderLockedScreen st = do
+    (rawRows, rawCols) <- readIORef (asTermSize st)
+    lastToken <- readIORef (asLastRenderToken st)
+    if not (sizeValid rawRows rawCols) then do
+        let warnToken = "lock|warn|" ++ show rawRows ++ "|" ++ show rawCols
+        when (lastToken /= Just warnToken) $ do
+            writeIORef (asLastRenderToken st) (Just warnToken)
+            renderSizeWarning rawRows rawCols
+    else do
+        let (rows, cols) = clampSize rawRows rawCols
+            lay = calcLayout rows cols
+        writeIORef (asLayout st) lay
+        status <- readIORef (asStatusMsg st)
+        saved <- messagesSavedFlag st
+        dlg <- readIORef (asDialogMode st)
+        dlgBuf <- readIORef (asDialogBuf st)
+        let lns = lockScreenLines saved
+            boxLines = lockBoxLines lay lns
+            !token = "lock|" ++ show (rows, cols, status, saved, dlg, length dlgBuf)
+        when (lastToken /= Just token) $ do
+            writeIORef (asLastRenderToken st) (Just token)
+            clearScreen
+            case dlg of
+                Just (DlgPassphrase title _) ->
+                    showBareOverlay (lockOverlayBounds lay 4) title
+                        (passphraseOverlayLines title (length dlgBuf))
+                _ -> pure ()
+            when (dlg == Nothing) $
+                showBareOverlay (lockOverlayBounds lay (length boxLines)) "LOCKED" lns
+            renderLockedStatusBar lay status saved
+            hFlush stdout
+
+-- | The locked screen's status bar: LOCKED and the status (the result of
+-- the lock or of the last passphrase) on the left, the two storage words
+-- on the right.
+renderLockedStatusBar :: Layout -> String -> Bool -> IO ()
+renderLockedStatusBar lay status saved = do
+    let totalW = lCols lay
+        grid = mkRenderGrid lay
+        left = if null status then " LOCKED" else " LOCKED \x00B7 " ++ status
+        right = "identity stored on this device \x00B7 "
+            ++ (if saved then "messages saved" else "messages not saved")
+        gap = max 1 (totalW - displayWidth left - displayWidth right - 1)
+    goto (gStatusRow grid) 1; setFg 30; csi "47m"
+    putStr (padR totalW (left ++ replicate gap ' ' ++ right ++ " "))
+    resetSGR
+
 -- | Overlay lines of the open dialog, used to build the chrome change token.
 dialogTokenLines :: AppState -> String -> Bool -> Maybe DialogMode -> IO [String]
 dialogTokenLines st dlgBuf regenCb dlg =
@@ -977,6 +1068,7 @@ dialogTokenLines st dlgBuf regenCb dlg =
         Just DlgBridgeAuth -> pure bridgeAuthOverlayLines
         Just DlgBridgeContacts -> pure bridgeContactsOverlayLines
         Just (DlgPrompt title _) -> pure (promptOverlayLines title dlgBuf)
+        Just (DlgPassphrase title _) -> pure (passphraseOverlayLines title (length dlgBuf))
         Nothing -> pure []
 
 -- | History line count of the selected session, 0 when no session is selected.
@@ -1029,6 +1121,8 @@ renderOpenDialog st lay dlgBuf dlgScroll regenCb dlg =
         Just DlgBridgeContacts -> renderBridgeContactsOverlay lay dlgScroll
         Just (DlgPrompt title _) ->
             renderPromptOverlay lay title dlgBuf dlgScroll
+        Just (DlgPassphrase title _) ->
+            showOverlayScrolled lay title (passphraseOverlayLines title (length dlgBuf)) dlgScroll
         Nothing -> pure ()
 
 sessionRenderToken :: (SessionId, SessionInfo) -> IO String

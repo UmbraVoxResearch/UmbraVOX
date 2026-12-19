@@ -4,6 +4,11 @@ module UmbraVox.TUI.Dialog
     , overlayCloseBounds
     , overlayButtonAt
     , overlayButtonAtLine
+    , lockOverlayBounds
+    , lockBoxLines
+    , lockButtonAtLine
+    , showBareOverlay
+    , passphraseOverlayLines
     , overlayScrollbarBounds
     , wrapOverlayLines
     , SettingsTab(..)
@@ -128,10 +133,46 @@ overlayButtonAt lay lns row col = do
     overlayButtonAtLine lay lns lineIx row col
 
 overlayButtonAtLine :: Layout -> [String] -> Int -> Int -> Int -> Maybe String
-overlayButtonAtLine lay lns lineIx row col
+overlayButtonAtLine lay lns lineIx row col =
+    buttonAtLineWith (overlayBounds lay (length wrapped)) lay lns lineIx row col
+  where
+    wrapped = wrapOverlayLines (wrapWidth lay) lns
+
+-- | The box of the locked screen and of its passphrase prompt (WF-09):
+-- centred on the whole screen, since nothing else is shown.  Same
+-- geometry as 'overlayBounds' otherwise (a line count, four border rows).
+lockOverlayBounds :: Layout -> Int -> (Int, Int, Int, Int)
+lockOverlayBounds lay lineCount =
+    let pageR0 = 2
+        pageH = max 1 (lRows lay - 2)
+        w = max 1 (min (max 1 (lCols lay - 2)) maxOverlayW)
+        h = max 1 (min (pageH - 2) (lineCount + 4))
+        r0 = pageR0 + max 0 ((pageH - h) `div` 2)
+        c0 = 1 + max 0 ((lCols lay - w) `div` 2)
+    in (r0, c0, w, h)
+
+-- | The text width of the locked screen's box ('lockOverlayBounds').
+lockTextWidth :: Layout -> Int
+lockTextWidth lay = let (_, _, w, _) = lockOverlayBounds lay 0 in max 1 (w - 3)
+
+-- | The locked screen's lines wrapped to its box ('showBareOverlay' draws
+-- these; 'lockButtonAtLine' finds their buttons).  The line count for the
+-- bounds is the length of this list.
+lockBoxLines :: Layout -> [String] -> [String]
+lockBoxLines lay = wrapOverlayLines (lockTextWidth lay)
+
+-- | 'overlayButtonAtLine' for the locked screen's box ('lockOverlayBounds').
+lockButtonAtLine :: Layout -> [String] -> Int -> Int -> Int -> Maybe String
+lockButtonAtLine lay lns lineIx row col =
+    buttonAtLineWith (lockOverlayBounds lay (length wrapped)) lay lns lineIx row col
+  where
+    wrapped = lockBoxLines lay lns
+
+buttonAtLineWith :: (Int, Int, Int, Int) -> Layout -> [String] -> Int -> Int -> Int -> Maybe String
+buttonAtLineWith bounds lay lns lineIx row col
     | lineIx < 0 || lineIx >= length wrapped = Nothing
     | otherwise =
-        let (r0, c0, _, _) = overlayBounds lay (length wrapped)
+        let (r0, c0, _, _) = bounds
             line = wrapped !! lineIx
             targetRow = r0 + 1 + lineIx
             relCol = col - (c0 + 2)
@@ -304,6 +345,24 @@ showOverlayColoredScrolled lay title lns scrollOff color = do
                 else csi "2m" >> setFg 37 >> putStr "\x2502" >> resetSGR  -- dim track │
     hFlush stdout
 
+-- | A box at @bounds@ without the [X] of a dialog (WF-09: the locked
+-- screen has nothing to close; its ways out are Unlock and Quit).  The
+-- lines are wrapped to the box as 'lockBoxLines' does, and the rows have
+-- the overlay's geometry, so 'lockButtonAtLine' finds the buttons.
+showBareOverlay :: (Int, Int, Int, Int) -> String -> [String] -> IO ()
+showBareOverlay (r0, c0, w, h) title lns = do
+    let innerW = w - 2
+        textW = innerW - 1
+        wrapped = wrapOverlayLines (max 1 (w - 3)) lns
+        titleSeg = "\x2500 " ++ title ++ " "
+        top = "\x250C" ++ titleSeg ++ replicate (max 0 (innerW - displayWidth titleSeg)) '\x2500' ++ "\x2510"
+        bot = "\x2514" ++ replicate innerW '\x2500' ++ "\x2518"
+        content = take (h - 2) (map (\l -> "\x2502 " ++ padR textW (trimToWidth textW l) ++ "\x2502")
+                              (wrapped ++ repeat ""))
+    forM_ (zip [0 :: Int ..] (top : content ++ [bot])) $ \(i, line) ->
+        goto (r0 + i) c0 >> setFg 31 >> bold >> putStr line >> resetSGR
+    hFlush stdout
+
 wrapOverlayLines :: Int -> [String] -> [String]
 wrapOverlayLines width = concatMap (wrapOverlayLine width)
 
@@ -374,6 +433,11 @@ helpOverlayLines =
     , "   F2 / P           Preferences  (settings, toggle rich text)"
     , "   F3 / I           " ++ identityMenuHelp
     , "   Q                Quit UmbraVOX"
+    , ""
+    , " Lock"
+    , "   Ctrl+L / F3 > Lock / Privacy panel x"
+    , "                    Stop the network, close every session and clear the"
+    , "                    keys until the passphrase is entered again"
     , "   Left / Right     Navigate open menu items"
     , ""
     , " Keyboard shortcuts"
@@ -386,8 +450,8 @@ helpOverlayLines =
     , "[ Close ]" ]
   where
     identityMenuHelp
-        | capabilityAllowed CapIdentityExport = "Identity menu  (regen key, export, toggle info)"
-        | otherwise = "Identity menu  (my identity, regen key, contacts)"
+        | capabilityAllowed CapIdentityExport = "Identity menu  (regen key, export, lock, contacts)"
+        | otherwise = "Identity menu  (my identity, regen key, lock, contacts)"
 
 renderHelpOverlay :: Layout -> Int -> IO ()
 renderHelpOverlay lay scrollOff = showOverlayScrolled lay "Help" helpOverlayLines scrollOff
@@ -1134,6 +1198,9 @@ privacyOverlayLines st = do
            , " An invitation from you now carries your name, public keys, a capability,"
            , "   " ++ show invAddr ++ " address(es) and " ++ show relaysNamed ++ " relay(s)."
            , ""
+           , " [x] Lock   close everything and clear the keys until the passphrase is"
+           , "               entered again (sessions and live messages are gone; Ctrl+L)"
+           , ""
            , "[ Close ]" ]
 
 onOffLabel :: Bool -> String
@@ -1261,6 +1328,16 @@ pubkeyHex = concatMap byteHex . BS.unpack . mdnsPubkey
 promptOverlayLines :: String -> String -> [String]
 promptOverlayLines _ buf =
     ["Enter value:", "\x25B8 " ++ buf ++ "\x2588", "", "[ OK ]  [ Cancel ]"]
+
+-- | A secret prompt (WF-09): the typed text is shown as one dot per
+-- character (at most 32) and never echoed; the buttons are Unlock (OK)
+-- and Cancel.
+passphraseOverlayLines :: String -> Int -> [String]
+passphraseOverlayLines _ n =
+    [ "Enter the identity store passphrase (not shown):"
+    , "\x25B8 " ++ replicate (min 32 n) '\x25CF' ++ "\x2588"
+    , ""
+    , "[ Unlock ]  [ Cancel ]" ]
 
 renderPromptOverlay :: Layout -> String -> String -> Int -> IO ()
 renderPromptOverlay lay title buf scrollOff =

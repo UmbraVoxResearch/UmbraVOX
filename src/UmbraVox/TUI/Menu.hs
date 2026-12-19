@@ -58,6 +58,7 @@ handleMenu st key = case key of
     KeyF5      -> pure ()
     -- Ctrl shortcuts pass through
     KeyCtrlQ   -> closeMenu st >> runRuntimeCommand st CmdQuit
+    KeyCtrlL   -> closeMenu st >> runRuntimeCommand st CmdLock
     KeyCtrlD   -> closeMenu st >> runRuntimeCommand st CmdQuit
     KeyCtrlN   -> closeMenu st >> runRuntimeCommand st CmdOpenNewConversation
     KeyCtrlG   -> closeMenu st >> setStatus st menuCtrlGStatus

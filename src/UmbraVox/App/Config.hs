@@ -226,4 +226,14 @@ data AppConfig = AppConfig
       -- reservations at each relay (privacy review 2026-12-17, F9).
     , cfgRequests            :: IORef (Map SessionId PendingRequest)
       -- ^ Pending contact requests, at most 'maxPendingRequests'.
+    , cfgLocked              :: IORef Bool
+      -- ^ Locked (WF-09, UAT-23): the identity store is closed and every
+      -- secret in reach is cleared; nothing connects, registers, publishes
+      -- or starts until the passphrase unlocks the store again
+      -- ('UmbraVox.TUI.RuntimeLock').  'cfgOffline' stays the user's own,
+      -- weaker Go offline.
+    , cfgLockGeneration      :: IORef Int
+      -- ^ One more with every lock: network work begun under an older
+      -- generation ('networkEpoch') registers nothing and shows nothing
+      -- afterwards, also once unlocked ('UmbraVox.App.Shutdown').
     }

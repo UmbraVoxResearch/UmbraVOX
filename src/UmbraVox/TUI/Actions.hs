@@ -12,9 +12,8 @@ module UmbraVox.TUI.Actions
     , quitApp, setStatus
     ) where
 
-import Control.Concurrent (killThread)
 import Control.Exception (catch, SomeException)
-import Control.Monad (when, unless, forM_, void)
+import Control.Monad (when, unless, void)
 import Data.IORef (readIORef, writeIORef, modifyIORef')
 import qualified Data.Map.Strict as Map
 import System.IO (hFlush, stdout, stdin, hSetBuffering, hSetEcho, BufferMode(..))
@@ -23,7 +22,8 @@ import UmbraVox.TUI.Types
 import UmbraVox.TUI.Render (clearScreen, goto, showCursor)
 import UmbraVox.TUI.Handshake (genIdentity)
 import UmbraVox.TUI.RuntimeEvent (RuntimeEvent(..), applyRuntimeEvents)
-import UmbraVox.Network.TransportClass (anyClose)
+import UmbraVox.App.RuntimeLog (logEvent)
+import UmbraVox.App.Shutdown (releaseSecrets, shutdownNetworking)
 
 -- Re-export submodules for backward compatibility
 import UmbraVox.TUI.Actions.Session
@@ -116,16 +116,22 @@ adjustContactScroll st visRows = do
 setStatus :: AppState -> String -> IO ()
 setStatus st msg = writeIORef (asStatusMsg st) msg
 
+-- | Quit (WF-09: "Lock or quit"): the same teardown as the lock, then the
+-- end.  The generation moves first, so a late callback of the stopped
+-- work says nothing; the listener, the DHT, presence, mDNS, the relays,
+-- the dials, the sessions and the requests are stopped
+-- ('shutdownNetworking') and the in-memory secrets released
+-- ('releaseSecrets') before the terminal is restored.  Idempotent after a
+-- lock.  The identity store on disk is untouched; live messages that were
+-- not saved are gone (the status bar says whether messages are saved).
 quitApp :: AppState -> IO ()
 quitApp st = do
+    let cfg = asConfig st
     writeIORef (asRunning st) False
-    mListenerTid <- readIORef (cfgListenerThread (asConfig st))
-    maybe (pure ()) killThread mListenerTid
-    writeIORef (cfgListenerThread (asConfig st)) Nothing
-    sessions <- readIORef (cfgSessions (asConfig st))
-    forM_ (Map.elems sessions) $ \si -> do
-        maybe (pure ()) killThread (siRecvTid si)
-        maybe (pure ()) anyClose (siTransport si)
+    modifyIORef' (cfgLockGeneration cfg) (+ 1)
+    _ <- shutdownNetworking cfg "Session closed: quit"
+    _ <- releaseSecrets cfg
+    logEvent cfg "app.quit" [("result", "quit")]
     -- Restore terminal to sane state before exiting
     clearScreen; goto 1 1; showCursor
     hSetBuffering stdin LineBuffering

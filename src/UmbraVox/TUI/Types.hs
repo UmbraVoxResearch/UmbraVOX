@@ -88,6 +88,9 @@ allMenuEntries MenuPrefs =
 allMenuEntries MenuIdentity =
     [ ("Regenerate Key", CmdOpenRegenKey), ("Export Keys", CmdOpenExportWarn)
     , ("Import Keys", CmdOpenImportKey), ("Toggle Key Info", CmdToggleKeyInfo)
+    , ("Lock", CmdLock)
+      -- ^ WF-09: close everything and release the secrets until the
+      -- passphrase is entered again (Ctrl+L, F3 > Lock, Privacy panel x).
     , ("Add Contact", CmdAddContact), ("Verify Contact", CmdVerifyContact)
     , ("Remove Contact", CmdRemoveContact), ("Create Invitation", CmdCreateInvitation)
     ]
@@ -140,6 +143,9 @@ data RuntimeCommand
     | CmdToggleDHT
     | CmdTogglePath
     | CmdToggleOffline
+    | CmdLock
+      -- ^ Lock the client (WF-09, UAT-23): the networking stops, the
+      -- secrets go and the locked screen asks for the passphrase.
     | CmdSetContactRelayPort String
     | CmdTogglePersistentStorage
     | CmdToggleAutoSave
@@ -268,6 +274,12 @@ data DialogMode = DlgHelp | DlgAbout | DlgSettings | DlgVerify | DlgNewConn
     | DlgBridgeSelect | DlgBridgeAuth | DlgBridgeContacts
     | DlgPrivacy
     | DlgPrompt String (String -> IO ())
+    | DlgPassphrase String (String -> IO Bool)
+      -- ^ A secret prompt (WF-09: the unlock, the passphrase check before
+      -- Reset): the typed text is not echoed, only its length as dots.  The
+      -- callback gets the typed text and returns whether what is open stays
+      -- open as it is (a wrong passphrase keeps the prompt); 'False' closes
+      -- the prompt.
 
 instance Eq DialogMode where
     DlgHelp       == DlgHelp       = True
@@ -288,6 +300,7 @@ instance Eq DialogMode where
     DlgBridgeContacts == DlgBridgeContacts = True
     DlgPrivacy        == DlgPrivacy        = True
     DlgPrompt a _ == DlgPrompt b _ = a == b
+    DlgPassphrase a _ == DlgPassphrase b _ = a == b
     _             == _             = False
 
 instance Show DialogMode where
@@ -309,6 +322,7 @@ instance Show DialogMode where
     show DlgBridgeAuth     = "DlgBridgeAuth"
     show DlgBridgeContacts = "DlgBridgeContacts"
     show (DlgPrompt s _) = "DlgPrompt " ++ show s ++ " <callback>"
+    show (DlgPassphrase s _) = "DlgPassphrase " ++ show s ++ " <callback>"
 
 data Layout = Layout
     { lCols :: Int        -- ^ total terminal columns
@@ -338,6 +352,8 @@ data InputEvent = KeyChar Char | KeyEnter | KeyTab | KeyBackspace | KeyEscape
     | KeyShiftLeft | KeyShiftRight | KeyShiftHome | KeyShiftEnd
     | KeyCtrlN | KeyCtrlG | KeyCtrlQ | KeyCtrlD
     | KeyCtrlB | KeyCtrlI | KeyCtrlU | KeyCtrlK
+    | KeyCtrlL
+      -- ^ Ctrl+L: lock (WF-09; no other binding reads \x0C).
     | KeyMouseLeft Int Int        -- row, col (1-based terminal coordinates)
     | KeyMouseDrag Int Int        -- row, col (drag with button held)
     | KeyMouseRelease Int Int     -- row, col (mouse release)

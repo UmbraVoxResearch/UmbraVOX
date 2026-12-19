@@ -23,6 +23,7 @@ import Test.Util (getProjectTmpDir)
 import qualified Test.App.MVPGate as AppMVPGate
 import qualified Test.App.MVPScope as AppMVPScope
 import qualified Test.App.IdentityStartup as AppIdentityStartup
+import qualified Test.App.LockWorkflow as AppLockWorkflow
 import qualified Test.Chat.API as ChatAPI
 import qualified Test.Chat.Contacts as ChatContacts
 import qualified Test.Chat.Groups as ChatGroups
@@ -600,6 +601,7 @@ coreSuites =
     , Suite "options" AppOptions.runTests
     , Suite "mvp-scope" AppMVPScope.runTests
     , Suite "identity-startup" AppIdentityStartup.runTests
+    , Suite "lock-workflow" AppLockWorkflow.runTests
     , Suite "identity-pin" IdentityPin.runTests
     , Suite "identity-store" IdentityStore.runTests
     , Suite "contact-card" IdentityCard.runTests
@@ -755,6 +757,7 @@ secureMVPSuites =
     , Suite "knock" Knock.runTests
     , Suite "mvp-scope" AppMVPScope.runTests
     , Suite "identity-startup" AppIdentityStartup.runTests
+    , Suite "lock-workflow" AppLockWorkflow.runTests
     , Suite "identity-pin" IdentityPin.runTests
     , Suite "identity-store" IdentityStore.runTests
     , Suite "contact-card" IdentityCard.runTests

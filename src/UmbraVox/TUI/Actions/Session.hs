@@ -4,14 +4,16 @@ module UmbraVox.TUI.Actions.Session
     , addLoopbackSession, recvLoopTUI
     , directDialAllowed, refuseDirectInPenumbra
     , withDirectDial, abortDirectDials, DirectDialAborted(..)
+      -- ^ 'abortDirectDials' and 'DirectDialAborted' live in
+      -- "UmbraVox.App.Shutdown" since WF-09 (re-exported here).
     , sendToSession, sendCurrentMessage
     , SendResult(..), sendOrQueue, localSenderId
     , addSecureNotes
     ) where
 
-import Control.Concurrent (forkIO, myThreadId, throwTo)
+import Control.Concurrent (forkIO, myThreadId)
 import Control.Concurrent.MVar (MVar, modifyMVar, newMVar, withMVar)
-import Control.Exception (Exception, bracket_, catch, onException, SomeException, throwIO)
+import Control.Exception (bracket_, catch, onException, SomeException, throwIO)
 import Control.Monad (when, unless)
 import qualified Data.ByteString as BS
 import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef, writeIORef, modifyIORef')
@@ -24,6 +26,8 @@ import Data.Maybe (isJust)
 import UmbraVox.App.SessionTrust (sessionPeerVerified)
 import UmbraVox.App.Defaults (maxHeldPerRequest, maxPendingRequests)
 import UmbraVox.App.RuntimeLog (logEvent)
+import UmbraVox.App.Shutdown
+    ( DirectDialAborted(..), abortDirectDials, lockedRefused, networkEpoch, refuseStale )
 import UmbraVox.Chat.OutboundQueue (newQueue, maxQueueDepth, maxMessageAge, drainQueue)
 import UmbraVox.TUI.Types
 import UmbraVox.TUI.Render (isPfx)
@@ -162,24 +166,16 @@ holdRequestMessage cfg sid r line = do
         then logEvent cfg "request.held_dropped" [("session_id", show sid)]
         else modifyIORef' (siHistory (prSession r)) (line :)
 
--- | Whether a direct dial may start now: not with relay-only on and not
--- offline.  Checked before every direct dial, so work started before
--- relay-only was turned on (or Go offline) does not dial afterwards
--- (security review 2026-12-17, H1).
+-- | Whether a direct dial may start now: not with relay-only on, not
+-- offline and not locked (WF-09).  Checked before every direct dial, so
+-- work started before relay-only was turned on, the user went offline or
+-- locked does not dial afterwards (security review 2026-12-17, H1).
 directDialAllowed :: AppConfig -> IO Bool
 directDialAllowed cfg = do
     relayOnly <- readIORef (cfgRelayOnly cfg)
     offline <- readIORef (cfgOffline cfg)
-    pure (not relayOnly && not offline)
-
--- | A direct dial thrown out of flight by 'abortDirectDials'.
-data DirectDialAborted = DirectDialAborted
-
-instance Show DirectDialAborted where
-    show DirectDialAborted =
-        "relay-only was turned on or the user went offline: the direct connection was aborted"
-
-instance Exception DirectDialAborted
+    locked <- readIORef (cfgLocked cfg)
+    pure (not relayOnly && not offline && not locked)
 
 -- | Run a direct dial registered as in flight (security review 2026-12-17,
 -- H1; owner decision "a stop generation so in-flight work aborts"):
@@ -187,38 +183,37 @@ instance Exception DirectDialAborted
 -- and registers the session.  The dial is registered before @check@ reads
 -- the stop and the switch writes the stop before 'abortDirectDials' reads
 -- the registry, so every dial either sees the new stop or is aborted.
--- The transport closes on any exception, an abort included.
+-- The lock generation is read with the registration ('networkEpoch') and
+-- checked once the transport exists ('refuseStale'): a dial that connected
+-- across a lock registers nothing (WF-09).  The transport closes on any
+-- exception, an abort included.
 withDirectDial :: AppConfig -> IO () -> String -> IO AnyTransport -> (AnyTransport -> IO a) -> IO a
 withDirectDial cfg check peerName connect k = do
     tid <- myThreadId
     bracket_ (atomicModifyIORef' (cfgDirectDials cfg) (\m -> (Map.insert tid () m, ())))
              (atomicModifyIORef' (cfgDirectDials cfg) (\m -> (Map.delete tid m, ()))) $ do
+        g <- networkEpoch cfg
         check
         t <- connect
-        (refuseDirectInPenumbra cfg t peerName >> k t)
+        (refuseStale cfg g t >> refuseDirectInPenumbra cfg t peerName >> k t)
             `onException` (anyClose t `catch` \(_ :: SomeException) -> pure ())
 
--- | Abort every direct dial in flight (not the calling thread); the caller
--- has already turned relay-only on or gone offline.  Returns how many.
-abortDirectDials :: AppConfig -> IO Int
-abortDirectDials cfg = do
-    self <- myThreadId
-    tids <- filter (/= self) . Map.keys <$> readIORef (cfgDirectDials cfg)
-    mapM_ (`throwTo` DirectDialAborted) tids
-    unless (null tids) (logEvent cfg "connect.direct.aborted" [("count", show (length tids))])
-    pure (length tids)
-
 -- | Close and refuse a direct transport while relay-only is on (a relay
--- circuit passes).  Called after a dial connects, before the handshake,
--- and where every session registers (H1).
+-- circuit passes), and refuse every transport while offline or locked
+-- (WF-09: a handshake that completed before the lock registers nothing).
+-- Called after a dial connects, before the handshake, and where every
+-- session registers (H1).
 refuseDirectInPenumbra :: AppConfig -> AnyTransport -> String -> IO ()
 refuseDirectInPenumbra cfg t peerName = do
     relayOnly <- readIORef (cfgRelayOnly cfg)
     offline <- readIORef (cfgOffline cfg)
+    locked <- readIORef (cfgLocked cfg)
     let refuse why = do
             anyClose t `catch` \(_ :: SomeException) -> pure ()
             logEvent cfg "session.refused" [("peer", peerName), ("reason", why)]
             throwIO (userError why)
+    -- Locked refuses every session, before offline and relay-only.
+    when locked (refuse lockedRefused)
     -- Offline refuses every session, relayed ones too.
     when offline (refuse "Offline: a connection is refused (go online first)")
     when (relayOnly && not ("relay:" `isPrefixOf` anyInfo t)) $

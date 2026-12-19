@@ -22,8 +22,7 @@ module UmbraVox.TUI.Requests
     , requestTakenBy
     ) where
 
-import Control.Concurrent (forkIO, killThread, threadDelay)
-import Control.Exception (SomeException, catch)
+import Control.Concurrent (forkIO, threadDelay)
 import Control.Monad (void)
 import qualified Data.ByteString as BS
 import Data.Char (isDigit, isSpace, toLower)
@@ -33,12 +32,13 @@ import Data.Time.Clock.POSIX (getPOSIXTime)
 
 import UmbraVox.App.Defaults (requestLifetimeSeconds)
 import UmbraVox.App.RuntimeLog (logEvent)
+import UmbraVox.App.Shutdown (closeRequestSession, closeRequestsWhere)
 import UmbraVox.Chat.Session (ChatSession)
 import UmbraVox.Identity.Pin (Fingerprint(..), formatFingerprint, identityFingerprint, shortFingerprint)
 import UmbraVox.App.Startup (acceptPersistentContact, syncContactsFromStore)
 import UmbraVox.Identity.Store
     (BlockedKey(..), ContactState(..), StoredContact(..), identityStoreBlock)
-import UmbraVox.Network.TransportClass (AnyTransport, anyClose)
+import UmbraVox.Network.TransportClass (AnyTransport)
 import UmbraVox.TUI.Actions.Session (addRequestSession, sendAcceptNotice)
 import UmbraVox.TUI.Types
 
@@ -58,12 +58,6 @@ registerRequest cfg t session peerName mkRequest = do
 -- | Take a request out of the table, if it is still there.
 takeRequest :: AppConfig -> SessionId -> IO (Maybe PendingRequest)
 takeRequest cfg sid = atomicModifyIORef' (cfgRequests cfg) $ \m -> (Map.delete sid m, Map.lookup sid m)
-
-closeRequestSession :: PendingRequest -> IO ()
-closeRequestSession pr = do
-    let si = prSession pr
-    maybe (pure ()) killThread (siRecvTid si)
-    maybe (pure ()) (\t -> anyClose t `catch` \(_ :: SomeException) -> pure ()) (siTransport si)
 
 -- | Accept: the identity becomes an accepted, UNVERIFIED contact (in the
 -- store and the in-memory list, so it can be verified at once; a pending
@@ -146,17 +140,14 @@ requestTakenBy _ _ = False
 
 -- | Close the requests the new settings do not take; returns how many.
 closeRequestsFor :: AppConfig -> ReachMode -> IO Int
-closeRequestsFor cfg stop = closeWhere cfg (not . requestTakenBy stop)
+closeRequestsFor cfg stop = closeRequestsWhere cfg (not . requestTakenBy stop)
 
 -- | Close every request (going offline); returns how many.
 closeAllRequests :: AppConfig -> IO Int
-closeAllRequests cfg = closeWhere cfg (const True)
+closeAllRequests cfg = closeRequestsWhere cfg (const True)
 
-closeWhere :: AppConfig -> (PendingRequest -> Bool) -> IO Int
-closeWhere cfg pick = do
-    taken <- atomicModifyIORef' (cfgRequests cfg) (Map.partition (not . pick))
-    mapM_ closeRequestSession (Map.elems taken)
-    pure (Map.size taken)
+-- 'closeRequestSession' lives in "UmbraVox.App.Shutdown" since WF-09
+-- (the lock and Quit close the requests through it).
 
 -- | The request prompt: every pending request with its full fingerprint,
 -- address, how it came, its age and its held messages, and how to answer.

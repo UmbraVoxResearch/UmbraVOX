@@ -19,7 +19,9 @@
 module UmbraVox.TUI.RuntimeRelay
     ( relayHints
     , ensureRelayRuntime
+    , restartRelayRuntime
     , stopRelayRuntime
+      -- ^ lives in "UmbraVox.App.Shutdown" since WF-09 (re-exported)
     , joinViaRelays
     , recordRelayOffers
     , applyRelaySetting
@@ -44,6 +46,7 @@ import Data.Word (Word64)
 import System.Timeout (timeout)
 
 import UmbraVox.App.RuntimeLog (logEvent)
+import UmbraVox.App.Shutdown (networkEpoch, refuseStale, stopRelayRuntime)
 import UmbraVox.App.Switches (maxConfiguredRelays, saveNote, storeRelays)
 import UmbraVox.Crypto.ConstantTime (constantEq)
 import UmbraVox.Crypto.Random (randomBytes)
@@ -193,17 +196,11 @@ applyContactRelayPort st ik raw =
 
 restartRelayRuntime :: AppState -> IdentityKey -> IO ()
 restartRelayRuntime st ik = do
-    stopRelayRuntime (asConfig st)
+    _ <- stopRelayRuntime (asConfig st)
     ensureRelayRuntime st ik
 
-stopRelayRuntime :: AppConfig -> IO ()
-stopRelayRuntime cfg = do
-    mLoop <- atomicModifyIORef' (cfgRelayThread cfg) (\t -> (Nothing, t))
-    mapM_ (killThread . fst) mLoop
-    workers <- atomicModifyIORef' (cfgRelayParked cfg) (\m -> (Map.empty, m))
-    mapM_ killThread (Map.elems workers)
-    mOwn <- atomicModifyIORef' (cfgContactRelay cfg) (\r -> (Nothing, r))
-    mapM_ (stopRelayService . fst) mOwn
+-- 'stopRelayRuntime' lives in "UmbraVox.App.Shutdown" since WF-09 (the
+-- lock and Quit stop the relays through it); re-exported above.
 
 -- | Our relay for contacts: parks only for verified contacts' keys, read
 -- at each request.  Offered with the first advertised host; without one it
@@ -247,13 +244,14 @@ reconcile st ik = do
     contacts <- maybe (pure []) identityStoreContacts mStore
     mode <- currentReachMode cfg
     offline <- readIORef (cfgOffline cfg)
+    locked <- readIORef (cfgLocked cfg)
     path <- readIORef (cfgPathMode cfg)
     -- Relay-only (Penumbra) parks only at relays the user configured: a
     -- relay a contact runs would show that contact our address.  Offline
-    -- parks nowhere; direct only parks nowhere outside relay-only (owner
-    -- decision 2026-12-18; relay-only is relays only whatever the path
-    -- setting).
-    let parkNowhere = offline || (path == DirectOnly && mode /= Penumbra)
+    -- and locked park nowhere (WF-09); direct only parks nowhere outside
+    -- relay-only (owner decision 2026-12-18; relay-only is relays only
+    -- whatever the path setting).
+    let parkNowhere = offline || locked || (path == DirectOnly && mode /= Penumbra)
     relays <- if parkNowhere then pure []
         else filter (\(_, viaOffer) -> mode /= Penumbra || not viaOffer) <$> parkingRelays cfg
     -- Finding (privacy review 2026-12-17, F9): one reservation per contact
@@ -345,7 +343,9 @@ parkWorker st ik relay viaOffer c = forever $ do
 acceptRelayed :: AppState -> IdentityKey -> StoredContact -> AnyTransport -> IO ()
 acceptRelayed st ik c t = do
     -- Version 3: the circuit is for this contact's slot, so only its knock
-    -- opens it, whatever the stop.
+    -- opens it, whatever the stop.  A handshake that spans a lock
+    -- registers nothing (WF-09: the generation is read first).
+    g <- networkEpoch (asConfig st)
     policy0 <- knockPolicyFor (asConfig st) ik True
     let policy = policy0 { kpEntries = maybe [] pure <$> contactKnockEntry (asConfig st) ik c }
     r <- timeout relayHandshakeTimeoutUs
@@ -355,6 +355,7 @@ acceptRelayed st ik c t = do
         Just (Left (e :: SomeException)) -> refused (show e)
         Just (Right session) -> do
             let name = fromMaybe (shortFingerprint (scFingerprint c)) (scName c)
+            refuseStale (asConfig st) g t
             sid <- addSessionFor (asConfig st) t session name (Just (fpBytes (scFingerprint c)))
             -- As an inbound direct session (the listener's lcOnNewSession).
             selectLast st
@@ -373,25 +374,26 @@ joinViaRelays :: AppState -> IdentityKey -> Fingerprint -> ByteString -> [RelayE
               -> IO (Either String String)
 joinViaRelays _ _ _ _ [] = pure (Left "no relay")
 joinViaRelays st ik fp cap relays = do
+    g <- networkEpoch (asConfig st)
     offline <- readIORef (cfgOffline (asConfig st))
     -- The contact's knock (version 3); pinned with a random knock when the
     -- fingerprint is not in the store (the responder then refuses it).
     mTarget <- knockTargetFor (asConfig st) fp
     let handshake t = maybe (handshakeInitiatorPinned t ik (Just fp)) (handshakeInitiatorTo t ik) mTarget
-    if offline then pure (Left "offline") else go handshake relays []
+    if offline then pure (Left "offline") else go handshake g relays []
   where
     -- Every relay in turn; the reasons of all failures are kept.
-    go _ [] reasons = pure (Left (intercalate "; " (reverse reasons)))
-    go handshake (relay : rest) reasons = do
+    go _ _ [] reasons = pure (Left (intercalate "; " (reverse reasons)))
+    go handshake g (relay : rest) reasons = do
         now <- nowSeconds
         let e = relayEpoch now
-        r <- joinOne handshake relay [e, e + 1, e - 1]
+        r <- joinOne handshake g relay [e, e + 1, e - 1]
         case r of
             Right lbl -> pure (Right lbl)
-            Left why -> go handshake rest ((renderRelayEntry relay ++ ": " ++ why) : reasons)
+            Left why -> go handshake g rest ((renderRelayEntry relay ++ ": " ++ why) : reasons)
 
-    joinOne :: (AnyTransport -> IO ChatSession) -> RelayEntry -> [Word64] -> IO (Either String String)
-    joinOne handshake relay = tryEpochs
+    joinOne :: (AnyTransport -> IO ChatSession) -> Int -> RelayEntry -> [Word64] -> IO (Either String String)
+    joinOne handshake g relay = tryEpochs
       where
         tryEpochs [] = pure (Left "not parked at the relay")
         tryEpochs (ep : eps) = do
@@ -415,5 +417,6 @@ joinViaRelays st ik fp cap relays = do
                                     pure (Left (show ex))
                                 Just (Right session) -> do
                                     let lbl = "relay " ++ renderRelayEntry relay
+                                    refuseStale (asConfig st) g t
                                     _ <- addSessionFor (asConfig st) t session lbl (Just (fpBytes fp))
                                     pure (Right lbl)

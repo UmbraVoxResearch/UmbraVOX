@@ -396,7 +396,7 @@ testPrivateReachesByRelay = do
                 b <- assertEq "Relay-only reaches the contact through its relay, shown as relayed"
                     (True, True, True, ["[via relay 127.0.0.1:19454]"]) (okA && okB, parked, up, labels)
                 pure (a && b)) `finally` (do
-                    stopRelayRuntime (asConfig bobSt)
+                    _ <- stopRelayRuntime (asConfig bobSt)
                     closeAll bobSt
                     closeAll aliceSt
                     stopRelayService svc

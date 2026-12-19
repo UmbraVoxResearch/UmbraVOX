@@ -187,7 +187,7 @@ testParkAndJoin = do
             pure False
   where
     cleanup bobSt aliceSt svc = do
-        stopRelayRuntime (asConfig bobSt)
+        _ <- stopRelayRuntime (asConfig bobSt)
         closeSessions bobSt
         closeSessions aliceSt
         stopRelayService svc

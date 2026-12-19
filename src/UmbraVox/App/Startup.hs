@@ -7,6 +7,9 @@ module UmbraVox.App.Startup
     , initializePersistentIdentity
     , initializePersistentIdentityWith
     , defaultIdentityStorePath
+    , identityStorePathFromOptions
+    , reopenIdentityStore
+    , installUnlockedStore
     , identityStorePassphraseGuidance
     , confirmNewPassphrase
     , addPersistentContact
@@ -236,6 +239,8 @@ newDefaultAppConfig = do
         <*> newIORef Map.empty           -- cfgDirectDials: none in flight
         <*> newIORef []                  -- cfgRelayDecoys: made when first needed
         <*> newIORef Map.empty           -- cfgRequests: no contact request pending
+        <*> newIORef False               -- cfgLocked: unlocked (WF-09)
+        <*> newIORef 0                   -- cfgLockGeneration: no lock yet
 
 initializeLocalIdentity :: AppConfig -> IO IdentityKey
 initializeLocalIdentity cfg = do
@@ -275,13 +280,8 @@ initializePersistentIdentityWith
     -> IO IdentityKey
 initializePersistentIdentityWith cfg mPrompt = do
     opts <- currentOptions
-    let mEnvPath = optIdentityStore opts
-        mPwFile = optPassphraseFile opts
-    mPath <- case mEnvPath of
-        Just path -> pure (Just path)
-        Nothing
-            | mvpStrictProfile -> Just <$> defaultIdentityStorePath
-            | otherwise -> pure Nothing
+    let mPwFile = optPassphraseFile opts
+    mPath <- identityStorePathFromOptions
     case mPath of
         Nothing -> initializeLocalIdentity cfg
         Just path -> case mPwFile of
@@ -379,14 +379,32 @@ unlockOrCreateIdentity cfg path pw = do
                 createIdentityStore path pw identity
     case estore of
         Left e -> storeFatal e
-        Right store -> do
-            let identity = identityStoreIdentity store
-            contacts <- identityStoreContacts store
-            writeIORef (cfgIdentity cfg) (Just identity)
-            writeIORef (cfgIdentityStore cfg) (Just store)
-            writeIORef (cfgContacts cfg) (loadStoredContacts contacts)
-            logEvent cfg "identity.store.unlocked" []
-            pure identity
+        Right store -> installUnlockedStore cfg store
+
+-- | An unlocked store becomes the app's: its identity, its handle and
+-- its contacts are set, and the event is logged (the start and the
+-- unlock after a lock share this step).
+installUnlockedStore :: AppConfig -> IdentityStore -> IO IdentityKey
+installUnlockedStore cfg store = do
+    let identity = identityStoreIdentity store
+    contacts <- identityStoreContacts store
+    writeIORef (cfgIdentity cfg) (Just identity)
+    writeIORef (cfgIdentityStore cfg) (Just store)
+    writeIORef (cfgContacts cfg) (loadStoredContacts contacts)
+    logEvent cfg "identity.store.unlocked" []
+    pure identity
+
+-- | Unlock the store at @path@ again after a lock (WF-09, UAT-23).  A
+-- store is never created here: a missing file, a wrong passphrase or any
+-- other store error is 'Left', and the caller stays locked (the start
+-- exits instead).  A wrong passphrase makes no change at all.
+reopenIdentityStore
+    :: AppConfig -> FilePath -> SecureBytes -> IO (Either StoreError IdentityKey)
+reopenIdentityStore cfg path pw = do
+    estore <- unlockIdentityStore path pw
+    case estore of
+        Left e -> pure (Left e)
+        Right store -> Right <$> installUnlockedStore cfg store
 
 -- | Default store location in the strict profile:
 -- @DATA\/identity.store@ (@--data@, else @~\/.umbravox@).
@@ -394,6 +412,19 @@ defaultIdentityStorePath :: IO FilePath
 defaultIdentityStorePath = do
     dir <- dataDirectory =<< currentOptions
     pure (dir ++ "/identity.store")
+
+-- | Where the identity store is: the @identity_store@ option, else
+-- @DATA\/identity.store@ in the strict MVP profile, else nowhere (a
+-- development build's ephemeral identity).  The start and the unlock
+-- after a lock ('reopenIdentityStore') agree through this function.
+identityStorePathFromOptions :: IO (Maybe FilePath)
+identityStorePathFromOptions = do
+    opts <- currentOptions
+    case optIdentityStore opts of
+        Just path -> pure (Just path)
+        Nothing
+            | mvpStrictProfile -> Just <$> defaultIdentityStorePath
+            | otherwise -> pure Nothing
 
 -- | Read a passphrase from a @0600@ file, stripping one trailing newline.
 -- Fails closed on an unreadable, empty or world/group-readable file.

@@ -9,6 +9,66 @@ No entry is assurance by itself; the release gate is
 
 ## Implemented in this candidate
 
+### A3 — Lock, unlock and quit (WF-09, UAT-23) (2026-12-19)
+- Review of v0.7.0 R06 and the UX contract "Lock / Reset / Exit" (section
+  3). Lock is its own state beside Go offline: `App/Config.hs`
+  `cfgLocked`, `cfgLockGeneration`. `App/Shutdown.hs` (new) holds the one
+  teardown and the secret release: `shutdownNetworking` (listener, DHT
+  node, presence, mDNS, relay runtime and parking, direct dials, sessions,
+  requests) and `releaseSecrets` (identity private keys and the store with
+  its passphrase zeroed where the type allows — `IdentityStore.identityStoreRelease`
+  is new —, every session's ratchet keys, knock cache, contacts, relay
+  offers and decoys, responder queues, groups), plus the lock generation
+  (`networkEpoch`, `epochCurrent`, `refuseStale` throwing `StaleWork`,
+  `isStaleWork`); the helpers the TUI had (`takeSessions`, `closeTaken`,
+  `closeRequestsWhere`, `abortDirectDials`, `stopRelayRuntime`,
+  `stopMDNSRuntime`, `stopPresenceRuntime`) moved there and are
+  re-exported. Every dial, listener callback, relay join and parked
+  handshake reads the generation at its start and is refused where it
+  registers; a dial thread of an older generation shows nothing
+  (`emitStatusIfCurrent`), `RuntimeEvent` drops statuses while locked.
+- `TUI/RuntimeLock.hs` (new): `lockApp`, `tryUnlock` (the store's own
+  unlock path, never a creation; wrong passphrase keeps the lock; the
+  right one re-reads the stored settings through `applyStartupPrivacy` and
+  restarts only what they allow via `RuntimeReach.resumeNetworking`, which
+  Go online shares; offline is kept), `askResetPassphrase` /
+  `resetIdentityKey` (R06: the passphrase is checked on a separate store
+  handle, the new identity replaces the old one in the store through the
+  new `identityStoreReplaceIdentity`, sessions end, listener and relays
+  move to it). `RuntimeCommand`: `CmdLock`; every command but Quit and
+  Lock is refused while locked; `unlessOffline` refuses when locked.
+  `Actions.quitApp` and `Runtime/Headless.hs` run the same teardown.
+  `TUI/Input.hs`: Ctrl+L (`KeyCtrlL`, no collision), the Privacy panel's
+  x, F3 > Identity > Lock (menu item 4); the locked screen's keys
+  (q/Ctrl+Q/Ctrl+D quit, Enter/u the passphrase prompt `DlgPassphrase`
+  with zero echo); `TUI/Render.hs`: `renderLockedScreen` (own box without
+  [X], `lockScreenLines`), the status bar says `IDENTITY STORED ON THIS
+  DEVICE` / `IDENTITY NOT STORED` and `MESSAGES SAVED` / `MESSAGES NOT
+  SAVED` instead of EPHEMERAL/PERSISTENT (`statusBarConnTag`).
+  `RuntimeNetwork.getOrCreateIdentity` refuses to generate while locked.
+  A development build without an identity store refuses to lock.
+- Tests: suite `lock-workflow` (shard client; also in secureMVPSuites),
+  9 tests: `testLockClosesEverything` (real TCP: port refuses after the
+  lock, the peer's session ends, request, dial, relay worker and DHT flag
+  gone, identity, store, contacts, knock cache released, draft cleared,
+  one generation for two locks), `testLateCallbackRefused` (the old
+  listener's callbacks throw `StaleWork`, register nothing and show
+  nothing, before and after the unlock), `testWrongThenRightPassphrase`,
+  `testOfflineStaysOffline`, `testQuitRunsTeardown`,
+  `testRuntimeLogHasNoSecrets`, `testCommandsRefusedWhileLocked`,
+  `testLockReachable`, `testLockWithoutUsableStore` (strict-aware).
+  Changed: `tui-sim-invitation` (the Identity menu has nine entries since
+  Lock is item 4; Create Invitation is item 8), `tui-render` (the status
+  bar tests assert the two storage words; EPHEMERAL/PERSISTENT no longer
+  exist).
+- Per-package checks: see HANDOFF section 2 "A3 Lock" and
+  build/test-tmp/goose/pkg-report.md.
+- Residual: memory clearing is best effort (heap copies, swap, core dumps,
+  scrollback; doc/QUICKSTART.md "Lock, unlock and quit"); no throttle on
+  wrong passphrases at unlock (T15 residual, the same as at start); the
+  exit warning "live messages are not saved" of the UX contract is not
+  built (Quit is immediate as before).
+
 ### A2 — strict surface allowlist (2026-12-19)
 - Review of v0.7.0 R02, R04, R07, R13 (REV-02, REV-03). One capability
   table, `App/Capabilities.hs` (`Capability`, `capabilityAllowed`,

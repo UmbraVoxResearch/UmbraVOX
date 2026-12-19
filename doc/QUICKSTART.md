@@ -111,7 +111,7 @@ switch, above); a bootstrap list is data, not a trust root.
 | `relays = host:port#keyhex,…` | Relays you use to stay reachable behind NAT: the client keeps a waiting connection there for each verified contact whose invitation you imported, and your encrypted presence tells those contacts to reach you through it. The relay sees your address and when you talk with whom, never the content; the key in the entry authenticates it. At most 4. None while unset. Also Settings > Discovery > 7, which keeps them in your encrypted identity store; the option applies to each start that sets it and is not stored. With relay-only on the last relay cannot be removed, and only relays you configured are joined, never one only a contact names. |
 | `umbravox relay [--data DIR \| --config FILE] --key-file PATH [--port N] [--host HOST]` | Public relay mode, for a server: relays for anyone who configured its entry, printed at start (`host:port#key`). Headless; it never opens your identity store, contacts or chats. Its key file is created mode 0600 and refused if others can read it. It carries strangers' traffic and sees their addresses and timing, never content. `relay_key_file`, `relay_port` and `relay_host` in its configuration file give the same; the switches win. |
 | `requests = none\|card` | Who may send you a contact request, for this run (owner decision MVP-S08, 2026-12-18: the named privacy stops are replaced by two settings; the Privacy panel, F5, 1 changes it and keeps it in your encrypted identity store). `none` (default): only your contacts can connect. `card`: contacts, plus a holder of your contact card (Privacy panel k shows it; "new" makes a new one and the old stops working) arrives as a request. A request is not a session: it waits (at most 16, 10 minutes, 8 messages held unseen) until you answer it in the Privacy panel (r, then `1 a`, `1 b` or `1 i`: accept, block, ignore). Accepting makes the peer an accepted contact (UNVERIFIED until you compare fingerprints) and tells the peer at once; the peer's side becomes accepted when that notice arrives, and the two sides exchange their presence capabilities then (owner decisions MVP-S04/S05, 2026-12-18). There is no setting for requests from anyone or from nearby users: a stranger without a contact's or your card's knock is refused before a byte of your identity is sent, in every setting. A blocked key is refused in every setting. A session whose peer you have not verified shows `[?]` before its name and `[UNVERIFIED]` above the input, and gets no file. **Contacts are pending or accepted.** Only an accepted contact can chat as a contact, knock, be accepted inbound, publish or look up presence, or park at a relay; only an accepted contact can be marked verified (verification stays a separate, optional step). Add contact with a card (`umbravox://card#...`) stores the card's identity **pending** with the card, and sends nothing; connecting to that pending contact (or New connection 2 with the card) sends your request with the card's knock, and the contact becomes accepted when the peer accepts. Connecting to a typed address that is no contact's is refused in every setting (a contact's knock or your card's is always required, handshake version 3); a different key at a contact's address never answers, so nothing is taken from it. An invitation for an identity you already have refreshes its addresses, capability and relays and changes nothing else; a new one is stored pending. Blocking removes the contact. A store written by an earlier version opens with its verified contacts accepted and every other contact pending (send or accept a request again), and without the presence capabilities it stored (accepted contacts exchange new ones in their next session); the store is then written in a format the earlier version cannot open. The options apply to each start that sets them and are not stored. |
-| `relay_only = on\|off` | Contacts through relays only, for this run (Privacy panel, F5, 2 changes it and keeps it): nothing published to or looked up in the DHT, no mDNS, no direct connection in or out, invitations without your address; it needs a relay (`relays` or a stored one): `relay_only = on` without one stops the start, and a stored relay-only without one stays on and says so; your relay sees your address and whom you talk to, your contacts do not (they reach you only through relays you configured). Until the identity-hiding handshake (step 4), a relay also learns your identity key. With relay-only on the last relay cannot be removed, and only relays you configured are joined, never one only a contact names. Nothing is asked at start; DHT and LAN (mDNS) stay off until you turn them on (Settings > Discovery > 5 and 1); changing either setting turns both off, and relay-only refuses them. The two settings and both switches are kept in your encrypted identity store; the status bar shows them (`REQUESTS: NONE · DHT OFF · LAN OFF · IN OFF`, and `RELAY ONLY · …` with relay-only on). Also the Privacy panel (F5, a click on the status bar, or Settings > Security > c): requests (1), relay-only (2), requests pending (r), your contact card (k), DHT (d), LAN (l), the path (p: direct first with relays as backup, or direct only; kept in the store) and Go offline (o: every session and the listener closed, nothing connects, for this run). A malformed `relays` entry also stops the start. A `reach = …` line (the named privacy stops, replaced by the two settings) stops the start; a stop an earlier version stored is migrated once to the two settings (penumbra is relay-only on, dusk none, twilight card; daylight and glare become none with a one-time notice). |
+| `relay_only = on\|off` | Contacts through relays only, for this run (Privacy panel, F5, 2 changes it and keeps it): nothing published to or looked up in the DHT, no mDNS, no direct connection in or out, invitations without your address; it needs a relay (`relays` or a stored one): `relay_only = on` without one stops the start, and a stored relay-only without one stays on and says so; your relay sees your address and whom you talk to, your contacts do not (they reach you only through relays you configured). Until the identity-hiding handshake (step 4), a relay also learns your identity key. With relay-only on the last relay cannot be removed, and only relays you configured are joined, never one only a contact names. Nothing is asked at start; DHT and LAN (mDNS) stay off until you turn them on (Settings > Discovery > 5 and 1); changing either setting turns both off, and relay-only refuses them. The two settings and both switches are kept in your encrypted identity store; the status bar shows them (`REQUESTS: NONE · DHT OFF · LAN OFF · IN OFF`, and `RELAY ONLY · …` with relay-only on). Also the Privacy panel (F5, a click on the status bar, or Settings > Security > c): requests (1), relay-only (2), requests pending (r), your contact card (k), DHT (d), LAN (l), the path (p: direct first with relays as backup, or direct only; kept in the store), Go offline (o: every session and the listener closed, nothing connects, for this run; the identity stays unlocked) and Lock (x; see "Lock, unlock and quit" below). A malformed `relays` entry also stops the start. A `reach = …` line (the named privacy stops, replaced by the two settings) stops the start; a stop an earlier version stored is migrated once to the two settings (penumbra is relay-only on, dusk none, twilight card; daylight and glare become none with a one-time notice). |
 | `relay_for_contacts = <port>` | Relay for your verified contacts on this TCP port (only they may wait at it; anyone they gave the slot to can join them there). Offered to them in your encrypted presence with your first advertised host; it needs an advertised endpoint. It carries their traffic and sees their addresses, never content. Off while unset. Also Settings > Discovery > 8, for the session. |
 | `rendezvous = host:port` | Opt-in private rendezvous service (self-hosted or project-operated). Not part of the first MVP profile (S2, 2026-12-15; the strict build refuses the key from the file and as a switch, and lists it nowhere); returns in R3.1. |
 | `rendezvous_namespace = name` | Record namespace expected from that service (default `rendezvous`); refused in the strict build like `rendezvous`. |
@@ -121,6 +121,58 @@ the invitation v2 you sent them (`umbravox://invite#…`), and you can find
 them by typing their full fingerprint into the connect prompt. The
 handshake verifies the responder against that fingerprint before anything
 is sent; an address never authenticates anything by itself.
+
+## Lock, unlock and quit (WF-09)
+
+Lock stops everything and releases what the program holds of your secrets
+until you enter the passphrase again. It is the stronger action beside Go
+offline: offline only stops the network and keeps the identity unlocked.
+
+Reach it with **Ctrl+L**, **F3 > Identity > Lock**, or **x** in the Privacy
+panel. In the strict profile it needs the identity store; a development
+build started without `identity_store` refuses to lock (it could not
+restore the identity) and says so.
+
+Locking closes every session (contacts and requests alike), every pending
+outgoing dial and incoming request, stops the listener, the DHT node, the
+LAN announcement, presence publication and the relays (parking and
+relaying for contacts), clears the screen (drafts, transcripts shown,
+dialog text, the invitation and card text) and drops what it can reach of
+your secrets in memory: the identity's private keys, the unlocked store
+with its passphrase, every session's ratchet keys, the knock and
+capability caches and the contact list. Work that was in flight when you
+locked (a handshake, a dial, a relay circuit) registers nothing afterwards,
+also after you unlock again; one log line without secrets says so.
+
+The locked screen offers **Unlock** (Enter or u) and **Quit** (q) only.
+Unlock reopens the store with the passphrase: a wrong passphrase keeps you
+locked and changes nothing; the right one restores the same identity and
+contacts and restarts only what your stored settings allow (the listener
+only with an inbound path, DHT and LAN only if their switches are on;
+nothing that was off is turned on). A client that was offline before the
+lock is still offline after the unlock (Go online with Privacy panel o).
+
+**Reset** (F3 > Identity > Regenerate Key) asks for the passphrase first
+(review R06), then confirms irreversibly: a new identity replaces the old
+one in the store (your contacts stay), every session ends, the listener
+and the relays move to the new identity.
+
+Quit (Ctrl+Q, the menu bar's Q > Quit, or q on the locked screen; the
+headless node at the end of its scenario) runs the same teardown: nothing keeps running
+and the in-memory secrets are released. Live messages that were not saved
+are gone; the status bar says whether messages are saved
+(`MESSAGES SAVED` / `MESSAGES NOT SAVED`) and whether the identity is in a
+store (`IDENTITY STORED ON THIS DEVICE` / `IDENTITY NOT STORED`).
+
+**What a lock cannot promise.** Clearing memory is best effort, not a
+guarantee: the program zeroes the key buffers it owns, but copies the
+runtime made, the Haskell heap, RAM, swap, core dumps and the terminal's
+scrollback are outside its control (threat model row A62). To reduce them:
+turn swap off or encrypt it (the start warns in ephemeral mode when swap
+is active), keep core dumps off (the strict profile sets the core-file
+limits to zero and marks the process non-dumpable at start, AT-10; a
+development build does not), use a terminal without scrollback and clear
+it before you lock, and prefer Quit over Lock when you leave the machine.
 
 ## Release posture
 

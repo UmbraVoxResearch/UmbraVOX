@@ -85,9 +85,10 @@ ourEndpoints = [InvEndpoint "203.0.113.7" 8443]
 
 testMenuEntry :: IO Bool
 testMenuEntry = do
-    a <- assertEq "identity menu has eight entries" 8 (length (menuTabItems MenuIdentity))
-    b <- assertEq "identity menu item 7 creates an invitation"
-        (Just CmdCreateInvitation) (commandForMenuItem MenuIdentity 7)
+    -- Nine since WF-09: Lock follows Toggle Key Info (item 4).
+    a <- assertEq "identity menu has nine entries (Lock since WF-09)" 9 (length (menuTabItems MenuIdentity))
+    b <- assertEq "identity menu item 8 creates an invitation (Lock is item 4)"
+        (Just CmdCreateInvitation) (commandForMenuItem MenuIdentity 8)
     pure (a && b)
 
 -- | Create an invitation on the inviter's side, check its signed content,

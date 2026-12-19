@@ -40,29 +40,29 @@ module UmbraVox.TUI.RuntimeReach
     , pathModeLabel
     , goOffline
     , goOnline
+    , resumeNetworking
     , toggleOffline
     ) where
 
-import Control.Concurrent (killThread)
-import Control.Exception (SomeException, catch)
 import Control.Monad (forM_, when)
 import Data.ByteString (ByteString)
 import Data.List (isPrefixOf)
-import Data.IORef (atomicModifyIORef', modifyIORef', readIORef, writeIORef)
+import Data.IORef (modifyIORef', readIORef, writeIORef)
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
-import Data.Time.Clock.POSIX (getPOSIXTime)
 
 import UmbraVox.App.RuntimeLog (logEvent)
+import UmbraVox.App.Shutdown (closeTaken, lockedRefused, takeSessions)
 import UmbraVox.App.Switches
     ( SaveProblem(..), dhtKey, lanKey, requestsKey, relayOnlyKey, requestPolicyName, saveNote
     , storePathMode, storeSettings )
 import UmbraVox.BuildProfile
     ( BuildPluginId(..), buildSupportsDiscovery, pluginEnabled, pluginUnavailableStatus )
+import UmbraVox.Crypto.Signal.X3DH (IdentityKey)
 import UmbraVox.Identity.Pin (Fingerprint(..))
 import UmbraVox.Identity.Store (StoredContact(..), identityStoreContacts)
 import UmbraVox.Network.Discovery (DiscoverySource(..))
-import UmbraVox.Network.TransportClass (anyClose, anyInfo)
+import UmbraVox.Network.TransportClass (anyInfo)
 import UmbraVox.TUI.Actions.Session (abortDirectDials)
 import UmbraVox.TUI.Requests (closeAllRequests, closeRequestsFor)
 import UmbraVox.TUI.RuntimeEvent (RuntimeEvent(..), applyRuntimeEvents)
@@ -250,7 +250,7 @@ goOffline st = do
     writeIORef (cfgMDNSEnabled cfg) False
     stopMDNSManager st
     _ <- syncListener st "offline"
-    stopRelayRuntime cfg
+    _ <- stopRelayRuntime cfg
     taken <- takeSessions cfg (\_ _ -> True)
     closeTaken "Session closed: offline" taken
     _ <- closeAllRequests cfg
@@ -263,7 +263,28 @@ goOffline st = do
 goOnline :: AppState -> IO ()
 goOnline st = do
     let cfg = asConfig st
+    -- The lock is not Go offline: nothing starts while the store is closed
+    -- (WF-09); the offline flag keeps its value for the unlock.
+    locked <- readIORef (cfgLocked cfg)
+    if locked then status st lockedRefused else goOnlineUnlocked st
+
+goOnlineUnlocked :: AppState -> IO ()
+goOnlineUnlocked st = do
+    let cfg = asConfig st
     writeIORef (cfgOffline cfg) False
+    ik <- getOrCreateIdentity cfg
+    dht <- resumeNetworking st ik "online"
+    logEvent cfg "settings.online" []
+    status st ("Online" ++ either ("; DHT start failed: " ++) (const "") dht)
+
+-- | Start what the settings and the switches allow now: the LAN
+-- announcement, DHT participation, presence publication, the listener (only
+-- with an inbound path) and the relay runtime.  Go online and the unlock
+-- after a lock (WF-09) share it; the offline flag is the caller's, and
+-- nothing here turns a switch on.  Returns the DHT start result.
+resumeNetworking :: AppState -> IdentityKey -> String -> IO (Either String ())
+resumeNetworking st ik source = do
+    let cfg = asConfig st
     relayOnly <- readIORef (cfgRelayOnly cfg)
     wantDHT <- readIORef (cfgWantDHT cfg)
     wantLAN <- readIORef (cfgWantLAN cfg)
@@ -273,11 +294,9 @@ goOnline st = do
         restartMDNS st
     dht <- if wantDHT && allowed then startDHTParticipation st else pure (Right ())
     startPresenceSync st
-    _ <- syncListener st "online"
-    ik <- getOrCreateIdentity cfg
+    _ <- syncListener st source
     ensureRelayRuntime st ik
-    logEvent cfg "settings.online" []
-    status st ("Online" ++ either ("; DHT start failed: " ++) (const "") dht)
+    pure dht
 
 toggleOffline :: AppState -> IO ()
 toggleOffline st = do
@@ -297,25 +316,8 @@ switchesOff st = do
     writeIORef (cfgWantDHT cfg) False
     writeIORef (cfgWantLAN cfg) False
 
--- | Take the live sessions @pick@ selects out of the session map in one
--- atomic step (their transport and receive thread cleared), so a session
--- added at the same moment is never lost from the map (security review
--- 2026-12-17, M1); the caller then closes what it took.
-takeSessions :: AppConfig -> (SessionId -> SessionInfo -> Bool) -> IO [(SessionId, SessionInfo)]
-takeSessions cfg pick = atomicModifyIORef' (cfgSessions cfg) $ \m ->
-    let taken = [ (sid, si) | (sid, si) <- Map.toList m, Just _ <- [siTransport si], pick sid si ]
-        cleared = foldr (Map.adjust (\si -> si { siTransport = Nothing, siRecvTid = Nothing }) . fst) m taken
-    in (cleared, taken)
-
--- | Close what 'takeSessions' took, with a line in each history.
-closeTaken :: String -> [(SessionId, SessionInfo)] -> IO ()
-closeTaken why taken = do
-    now <- (round <$> getPOSIXTime) :: IO Int
-    forM_ taken $ \(_, si) -> do
-        maybe (pure ()) killThread (siRecvTid si)
-        maybe (pure ()) (\t -> anyClose t `catch` \(_ :: SomeException) -> pure ()) (siTransport si)
-        writeIORef (siStatus si) Offline
-        modifyIORef' (siHistory si) (("[" ++ show now ++ "] [system] " ++ why) :)
+-- 'takeSessions' and 'closeTaken' live in "UmbraVox.App.Shutdown" since
+-- WF-09 (the lock and the quit use them too).
 
 -- | Close every live session that is not with a contact now in the
 -- identity store (security review L3: the live list, not the one recorded

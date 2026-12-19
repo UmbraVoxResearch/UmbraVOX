@@ -8,10 +8,11 @@ module UmbraVox.TUI.RuntimeCommand
 
 import UmbraVox.TUI.Types
 import UmbraVox.App.Capabilities (requireCapability)
+import UmbraVox.App.Shutdown (lockedRefused)
 import UmbraVox.BuildProfile (BuildPluginId(..), pluginEnabled, pluginUnavailableStatus)
 import UmbraVox.TUI.Actions
     ( startExport, startImport, renameContact
-    , sendCurrentMessage, quitApp, setStatus, openRegenKeyDialog
+    , sendCurrentMessage, quitApp, setStatus
     )
 import UmbraVox.Crypto.SecureBytes (toByteString)
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
@@ -42,6 +43,7 @@ import UmbraVox.TUI.Requests (answerRequests, requestsPrompt)
 import UmbraVox.TUI.IdentityPayload (decodeIdentityHex)
 import UmbraVox.TUI.RuntimeRelay (applyRelaySetting, applyContactRelayPort)
 import UmbraVox.TUI.RuntimeReach (toggleOffline, togglePathMode, toggleRelayOnly, toggleRequestPolicy)
+import UmbraVox.TUI.RuntimeLock (askResetPassphrase, lockApp, lockedStatus)
 import UmbraVox.App.Switches (dhtKey, saveNote, storeSwitch)
 import UmbraVox.App.Startup
     ( markPersistentContactVerified, mergePersistentContact
@@ -89,10 +91,16 @@ commandForMenuItem tab idx = case menuTabEntries tab !!? idx of
 -- refusal is the status line ('capabilityRefusal').  Rendering leaves the
 -- same commands out ('menuTabEntries').
 runRuntimeCommand :: AppState -> RuntimeCommand -> IO ()
-runRuntimeCommand st cmd =
-    case maybe (Right ()) requireCapability (commandCapability cmd) of
-        Left reason -> setStatus st reason
-        Right () -> dispatchCommand st cmd
+runRuntimeCommand st cmd = do
+    locked <- readIORef (cfgLocked (asConfig st))
+    -- While locked (WF-09) nothing runs but Quit (the same teardown as the
+    -- lock) and Lock itself (idempotent); the refusal is the locked
+    -- screen's status line.
+    if locked && cmd /= CmdQuit && cmd /= CmdLock
+        then lockedStatus st lockedRefused
+        else case maybe (Right ()) requireCapability (commandCapability cmd) of
+            Left reason -> setStatus st reason
+            Right () -> dispatchCommand st cmd
 
 dispatchCommand :: AppState -> RuntimeCommand -> IO ()
 dispatchCommand st cmd = case cmd of
@@ -136,6 +144,7 @@ dispatchCommand st cmd = case cmd of
     CmdToggleDHT           -> unlessOffline st (toggleDiscoverySource st DiscDHT >> void (syncListener st "settings"))
     CmdTogglePath          -> togglePathMode st
     CmdToggleOffline       -> toggleOffline st
+    CmdLock                -> lockApp st
     CmdSetRelays raw       -> getOrCreateIdentity (asConfig st) >>= \ik -> applyRelaySetting st ik raw
     CmdSetContactRelayPort raw -> getOrCreateIdentity (asConfig st) >>= \ik -> applyContactRelayPort st ik raw
     CmdTogglePersistentStorage -> togglePersistentStorageSetting st
@@ -144,7 +153,7 @@ dispatchCommand st cmd = case cmd of
     CmdTogglePlugin pid    -> togglePluginById st pid
     CmdExportChat          -> exportChatWhenAvailable st
     CmdImportChat          -> runChatImport st
-    CmdOpenRegenKey        -> openRegenKeyDialog st
+    CmdOpenRegenKey        -> askResetPassphrase st
     CmdOpenExportWarn      -> openExportWarnDialog st
     CmdOpenImportKey       -> openImportKeyDialog st
     CmdToggleKeyInfo       -> toggleKeyInfoDisplay st
@@ -412,10 +421,16 @@ toggleDiscoverySourceByIndex st srcIx = do
 -- | Offline: the switches wait until the user goes online.
 unlessOffline :: AppState -> IO () -> IO ()
 unlessOffline st act = do
+    -- Locked refuses first (WF-09): the dispatcher already refuses every
+    -- command but Quit; this keeps the network-only paths closed whatever
+    -- reaches them.
+    locked <- readIORef (cfgLocked (asConfig st))
     offline <- readIORef (cfgOffline (asConfig st))
-    if offline
-        then applyRuntimeEvents st [EventSetStatus "Offline: go online first (o in the Privacy panel, F5)"]
-        else act
+    if locked
+        then applyRuntimeEvents st [EventSetStatus lockedRefused]
+        else if offline
+            then applyRuntimeEvents st [EventSetStatus "Offline: go online first (o in the Privacy panel, F5)"]
+            else act
 
 -- | Toggle one discovery source: the DHT entry starts or stops node
 -- participation, every other entry flips its stored preference.

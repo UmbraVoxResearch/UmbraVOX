@@ -8,6 +8,7 @@ module UmbraVox.TUI.RuntimeNetwork
     , startListenerIfNeeded
     , inboundPathOpen
     , syncListener
+    , tuiCallbacks
     , restartListener
     , connectGroupPeers
     , startListenerOnPort
@@ -24,17 +25,19 @@ module UmbraVox.TUI.RuntimeNetwork
     , presenceInputs
     ) where
 
-import Control.Concurrent (forkIO, killThread, threadDelay)
+import Control.Concurrent (forkIO, threadDelay)
 import Control.Exception (IOException, SomeException, catch, displayException, fromException, throwIO, try)
 import Control.Monad (unless, void, when)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
-import Data.IORef (atomicModifyIORef', modifyIORef', newIORef, readIORef, writeIORef)
+import Data.IORef (modifyIORef', newIORef, readIORef, writeIORef)
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
 import Data.List (intercalate, isInfixOf, nub, stripPrefix)
 import Data.Maybe (fromMaybe)
 import UmbraVox.App.Options (Options(..), currentOptions)
+import UmbraVox.App.Shutdown
+    ( epochCurrent, isStaleWork, lockedRefused, networkEpoch, refuseStale, stopPresenceRuntime )
 import System.IO (hPutStrLn, stderr)
 import System.IO.Error (isUserError, ioeGetErrorString)
 import UmbraVox.App.RuntimeLog (logEvent)
@@ -87,6 +90,14 @@ import UmbraVox.TUI.Types
 emitStatus :: AppState -> String -> IO ()
 emitStatus st msg = applyRuntimeEvents st [EventSetStatus msg]
 
+-- | A status of network work that began under lock generation @g@: shown
+-- only while that generation is current (WF-09: a late callback of a
+-- pre-lock thread says nothing).
+emitStatusIfCurrent :: AppState -> Int -> String -> IO ()
+emitStatusIfCurrent st g msg = do
+    current <- epochCurrent (asConfig st) g
+    when current (emitStatus st msg)
+
 renderRuntimeError :: SomeException -> String
 renderRuntimeError err =
     case fromException err of
@@ -113,6 +124,10 @@ getOrCreateIdentity cfg = do
     case mIk of
         Just ik -> pure ik
         Nothing -> do
+            -- A cleared identity is not replaced while the store is closed
+            -- (WF-09): the unlock installs the stored one.
+            locked <- readIORef (cfgLocked cfg)
+            when locked (throwIO (userError lockedRefused))
             ik <- genIdentity
             writeIORef (cfgIdentity cfg) (Just ik)
             pure ik
@@ -133,19 +148,31 @@ applyListenPort st p = do
 
 -- | Build 'ListenerCallbacks' that write to the TUI status bar and
 --   scroll the contact list to the last entry.
-tuiCallbacks :: AppState -> ListenerCallbacks
-tuiCallbacks st = ListenerCallbacks
-    { lcOnStatus     = emitStatus st
-    , lcOnNewSession = selectLast st
-    , lcAddSession   = addSessionFor
-    , lcAddRequest   = registerRequest
-    }
+-- | The lock generation the listener is started under is read once here:
+-- a handshake thread of this listener that finishes after a lock (also
+-- after the unlock) shows nothing, selects nothing and registers nothing
+-- (WF-09; 'refuseStale').
+tuiCallbacks :: AppState -> IO ListenerCallbacks
+tuiCallbacks st = do
+    let cfg = asConfig st
+    g <- networkEpoch cfg
+    let whenCurrent act = do
+            ok <- epochCurrent cfg g
+            when ok act
+        stale t = refuseStale cfg g t >> pure ()
+    pure ListenerCallbacks
+        { lcOnStatus     = \m -> whenCurrent (emitStatus st m)
+        , lcOnNewSession = whenCurrent (selectLast st)
+        , lcAddSession   = \c t s n fp -> stale t >> addSessionFor c t s n fp
+        , lcAddRequest   = \c t s n mk -> stale t >> registerRequest c t s n mk
+        }
 
 -- | Thin TUI wrapper around 'Network.Listener.startListener'.
 --   Supplies TUI-specific callbacks for status updates and session selection.
 startListenerIfNeeded :: AppState -> IdentityKey -> Int -> String -> IO Bool
-startListenerIfNeeded st ik port source =
-    startListener (asCoreState st) (tuiCallbacks st) ik port source
+startListenerIfNeeded st ik port source = do
+    cbs <- tuiCallbacks st
+    startListener (asCoreState st) cbs ik port source
 
 -- | Whether anything tells anyone where to reach us directly: an
 -- advertised endpoint (invitations and presence carry it) or LAN
@@ -163,9 +190,10 @@ inboundPathOpen :: AppConfig -> IO Bool
 inboundPathOpen cfg = do
     stop <- currentReachMode (cfg)
     offline <- readIORef (cfgOffline cfg)
+    locked <- readIORef (cfgLocked cfg)
     advertised <- readIORef (cfgAdvertisedEndpoints cfg)
     lan <- readIORef (cfgMDNSEnabled cfg)
-    pure (stop /= Penumbra && not offline && (not (null advertised) || lan))
+    pure (stop /= Penumbra && not offline && not locked && (not (null advertised) || lan))
 
 -- | Open or close the chat listener to match 'inboundPathOpen'; returns
 -- whether it is open afterwards.
@@ -210,8 +238,9 @@ startListenerOnPort st port source = do
 --   thread lifetime directly (e.g. tests using 'forkIO' + 'killThread').
 --   Delegates to 'Network.Listener.runAcceptLoop' with TUI callbacks.
 acceptLoopTUI :: AppState -> IdentityKey -> Int -> IO ()
-acceptLoopTUI st ik port =
-    runAcceptLoop (asCoreState st) (tuiCallbacks st) ik port
+acceptLoopTUI st ik port = do
+    cbs <- tuiCallbacks st
+    runAcceptLoop (asCoreState st) cbs ik port
 
 -- | Connect to a peer by @host[:port]@, or — when the user typed a full
 -- 64-hex fingerprint — to a pinned contact via its presence record
@@ -224,7 +253,9 @@ connectToPeer st h mPort
 connectToPeer st h mPort = do
     mode <- currentReachMode ((asConfig st))
     offline <- readIORef (cfgOffline (asConfig st))
-    if offline then emitStatus st offlineRefused
+    locked <- readIORef (cfgLocked (asConfig st))
+    if locked then emitStatus st lockedRefused
+    else if offline then emitStatus st offlineRefused
     else if mode == Penumbra
         then emitStatus st privateDirectRefused
         else connectToAddress st h mPort
@@ -253,10 +284,13 @@ connectWithCard st raw = do
 
 -- | Dial a card's addresses in turn with its knock; the first session wins.
 -- The card's identity is stored pending before the first dial (our request
--- is our consent), so the peer's acceptance notice finds it.
+-- is our consent), so the peer's acceptance notice finds it.  The lock
+-- generation is read first: once a lock happened, the dial says nothing
+-- and its connection is refused where it registers (WF-09).
 dialCard :: AppState -> ContactCard -> Fingerprint -> IO ()
 dialCard st card fp = do
     let cfg = asConfig st
+    g <- networkEpoch cfg
     stored <- addPendingContact cfg (cardStoredContact card fp)
     let target = KnockTarget { ktFingerprint = fp, ktX25519 = ccX25519Public card
                              , ktSalt = BS.empty, ktCardToken = ccToken card }
@@ -266,14 +300,18 @@ dialCard st card fp = do
                 ik <- getOrCreateIdentity cfg
                 session <- handshakeInitiatorTo at ik target
                 addSessionFor cfg at session (transportPeerLabel (anyInfo at)) (Just fpb)
-        go [] lastErr = emitStatus st ("Failed: " ++ lastErr)
+        go [] lastErr = emitStatusIfCurrent st g ("Failed: " ++ lastErr)
         go (e : es) _ = do
             r <- attempt e
             case r of
-                Left (ex :: SomeException) -> go es (renderRuntimeError ex)
+                Left (ex :: SomeException)
+                    | isStaleWork ex -> logEvent cfg "connect.card.ignored" [("reason", "lock")]
+                    | otherwise -> go es (renderRuntimeError ex)
                 Right sid -> do
-                    selectLast st
-                    emitStatus st ("Request sent #" ++ show sid ++ " with a contact card to " ++ shortFingerprint fp
+                    current <- epochCurrent cfg g
+                    when current (selectLast st)
+                    emitStatusIfCurrent st g ("Request sent #" ++ show sid ++ " with a contact card to "
+                        ++ shortFingerprint fp
                         ++ ": pending until accepted; your messages wait until then"
                         ++ either (\why -> case why of
                                             StoreDuplicateContact -> ""
@@ -373,18 +411,23 @@ connectToAddress st h mPort = do
                     [("host", h), ("port", show port), ("provider", runtimeProviderLabel)]
                 emitStatus st ("Trying " ++ runtimeProviderLabel ++ " " ++ renderHostPort h port ++ "...")
     void $ forkIO $ (do
+        g <- networkEpoch cfg
         ik <- getOrCreateIdentity cfg
         (at, sid, note) <- withDirectDial cfg (requireDirect cfg) h connect $ \at -> do
             port <- readIORef portRef
             (session, mFp, note) <- dialAddress cfg at ik h port
             sid <- addSessionFor cfg at session (transportPeerLabel (anyInfo at)) mFp
             pure (at, sid, note)
-        selectLast st
-        emitStatus st ("Connected #" ++ show sid ++ " via " ++ transportPeerLabel (anyInfo at) ++ note)
+        -- A lock since the dial began: nothing is shown (WF-09); the
+        -- connection itself was refused where it registered.
+        current <- epochCurrent cfg g
+        when current $ do
+            selectLast st
+            emitStatus st ("Connected #" ++ show sid ++ " via " ++ transportPeerLabel (anyInfo at) ++ note)
         ) `catch` (\(e :: SomeException) -> do
             logEvent cfg "transport.connect.failed"
                 ([("host", h)] ++ portField ++ [("provider", runtimeProviderLabel), ("reason", renderRuntimeError e)])
-            emitStatus st ("Failed: " ++ renderRuntimeError e))
+            unless (isStaleWork e) (emitStatus st ("Failed: " ++ renderRuntimeError e)))
 
 -- | Presence publication inputs read at call time.
 data PresenceInputs = PresenceInputs
@@ -578,11 +621,10 @@ startPresenceSync st = do
         loop
 
 -- | Stop the rendezvous-only presence timer.  Idempotent.
+-- | The presence timer stops through 'stopPresenceRuntime' (App.Shutdown,
+-- shared with the lock and Quit since WF-09).
 stopPresenceSync :: AppState -> IO ()
-stopPresenceSync st = do
-    let cfg = asConfig st
-    mTid <- atomicModifyIORef' (cfgPresenceThread cfg) (\t -> (Nothing, t))
-    maybe (pure ()) killThread mTid
+stopPresenceSync = stopPresenceRuntime . asConfig
 
 -- | One rendezvous-only presence round; errors are logged, never thrown.
 rendezvousPresenceRound :: AppState -> IO ()
@@ -615,7 +657,9 @@ connectToContact st fp = do
     let cfg = asConfig st
     mStore <- readIORef (cfgIdentityStore cfg)
     offline <- readIORef (cfgOffline cfg)
-    if offline then emitStatus st offlineRefused else case mStore of
+    locked <- readIORef (cfgLocked cfg)
+    if locked then emitStatus st lockedRefused
+    else if offline then emitStatus st offlineRefused else case mStore of
         Nothing -> emitStatus st "Unlock the identity store first"
         Just store -> do
             contacts <- identityStoreContacts store
@@ -683,25 +727,16 @@ connectToContactPrivate st fp c = do
                 ++ " waits only at relays you have not configured; add one of them to reach it"
         else do
             emitStatus st ("Connecting to " ++ shortFingerprint fp ++ " through a relay...")
-            void $ forkIO $ do
-                ik <- getOrCreateIdentity cfg
-                mCap <- grantedCapability cfg fp
-                r <- case mCap of
-                    Nothing -> pure (Left "identity store locked")
-                    Just cap -> joinViaRelays st ik fp cap known
-                case r of
-                    Right lbl -> do
-                        selectLast st
-                        emitStatus st ("Connected to " ++ shortFingerprint fp ++ " via " ++ lbl)
-                    Left reason -> do
-                        logEvent cfg "transport.contact.relay.failed" [("reason", reason)]
-                        emitStatus st ("Relays of " ++ shortFingerprint fp ++ " did not connect")
+            g <- networkEpoch cfg
+            void $ forkIO (contactDialThread st
+                (joinContactRelays st g fp known ("Relays of " ++ shortFingerprint fp ++ " did not connect")))
 
 -- | Fast: presence (DHT, rendezvous), invitation endpoints, then relays.
 connectToContactFast :: AppState -> Fingerprint -> StoredContact -> IO ()
 connectToContactFast st fp c = do
     let cfg = asConfig st
         Fingerprint fpBytes = fp
+    g <- networkEpoch cfg
     mHints <- resolveContactHints st fp c
     recordRelayOffers cfg c (fromMaybe [] mHints)
     let fromPresence = [ e | ViaRelay e <- fromMaybe [] mHints ]
@@ -719,11 +754,14 @@ connectToContactFast st fp c = do
     -- the pinned handshake.
     let stored = scEndpoints c
         candidates = nub (directEndpoints (fromMaybe [] mHints) ++ stored)
+    -- Each dial runs in its own thread under the lock generation now; once
+    -- a lock happened, it says nothing more and its connection is refused
+    -- where it registers (WF-09).
     case candidates of
         [] | not (null relays) -> do
             emitStatus st ("Connecting to " ++ shortFingerprint fp
                 ++ " through a relay...")
-            void $ forkIO $ connectToContactEndpoints st fp relays []
+            void $ forkIO (contactDialThread st (connectToContactEndpoints st g fp relays []))
         [] -> emitStatus st $ case mHints of
             Nothing -> "No presence transport enabled and no invitation endpoint for "
                 ++ shortFingerprint fp
@@ -733,27 +771,16 @@ connectToContactFast st fp c = do
             emitStatus st ("Connecting to " ++ shortFingerprint fp
                 ++ " via " ++ renderHostPort (invHost h) (fromIntegral (invPort h))
                 ++ "...")
-            void $ forkIO $ connectToContactEndpoints st fp relays (h : rest)
+            void $ forkIO (contactDialThread st (connectToContactEndpoints st g fp relays (h : rest)))
   where
     -- Direct endpoints first, then the contact's relays.
-    connectToContactEndpoints st' fp' relays' [] =
+    connectToContactEndpoints :: AppState -> Int -> Fingerprint -> [RelayEntry] -> [InvEndpoint] -> IO ()
+    connectToContactEndpoints st' g fp' relays' [] =
         if null relays'
-            then emitStatus st' ("Endpoints of " ++ shortFingerprint fp' ++ " did not connect")
-            else do
-                ik <- getOrCreateIdentity (asConfig st')
-                mCap <- grantedCapability (asConfig st') fp'
-                r <- case mCap of
-                    Nothing -> pure (Left "identity store locked")
-                    Just cap -> joinViaRelays st' ik fp' cap relays'
-                case r of
-                    Right lbl -> do
-                        selectLast st'
-                        emitStatus st' ("Connected to " ++ shortFingerprint fp' ++ " via " ++ lbl)
-                    Left reason -> do
-                        logEvent (asConfig st') "transport.contact.relay.failed" [("reason", reason)]
-                        emitStatus st' ("Endpoints and relays of " ++ shortFingerprint fp'
-                            ++ " did not connect")
-    connectToContactEndpoints st' fp' relays' (e : rest') = do
+            then emitStatusIfCurrent st' g ("Endpoints of " ++ shortFingerprint fp' ++ " did not connect")
+            else joinContactRelays st' g fp' relays'
+                ("Endpoints and relays of " ++ shortFingerprint fp' ++ " did not connect")
+    connectToContactEndpoints st' g fp' relays' (e : rest') = do
         ik <- getOrCreateIdentity (asConfig st')
         r <- try (withDirectDial (asConfig st') (requireDirect (asConfig st')) (invHost e)
                 (connectWithProvider runtimeProvider (invHost e) (fromIntegral (invPort e))) $ \at -> do
@@ -764,17 +791,52 @@ connectToContactFast st fp c = do
             let endpoint = transportPeerLabel (anyInfo at)
                 Fingerprint fpb = fp'
             sid <- addSessionFor (asConfig st') at session endpoint (Just fpb)
-            selectLast st'
             pure (sid, endpoint))
+        current <- epochCurrent (asConfig st') g
+        when current (selectLast st')
         case r of
             Right (sid, endpoint) ->
-                emitStatus st' ("Connected #" ++ show sid ++ " to " ++ shortFingerprint fp'
+                emitStatusIfCurrent st' g ("Connected #" ++ show sid ++ " to " ++ shortFingerprint fp'
                     ++ " via " ++ endpoint)
-            Left (ex :: SomeException) -> do
-                logEvent (asConfig st') "transport.contact.connect.failed"
-                    [("host", invHost e), ("port", show (invPort e)),
-                     ("reason", renderRuntimeError ex)]
-                connectToContactEndpoints st' fp' relays' rest'
+            Left (ex :: SomeException)
+                | isStaleWork ex -> logEvent (asConfig st') "connect.contact.ignored" [("reason", "lock")]
+                | otherwise -> do
+                    logEvent (asConfig st') "transport.contact.connect.failed"
+                        [("host", invHost e), ("port", show (invPort e)),
+                         ("reason", renderRuntimeError ex)]
+                    connectToContactEndpoints st' g fp' relays' rest'
+
+-- | Join the relays @relays@ for contact @fp@ from a dial thread started
+-- under lock generation @g@ (WF-09): after a lock the thread says nothing,
+-- and 'joinViaRelays' throwing 'StaleWork' past a lock ends it silently.
+-- @failed@ is the status when no relay connected.
+joinContactRelays :: AppState -> Int -> Fingerprint -> [RelayEntry] -> String -> IO ()
+joinContactRelays st g fp relays failed = do
+    let cfg = asConfig st
+    r <- try $ do
+        ik <- getOrCreateIdentity cfg
+        mCap <- grantedCapability cfg fp
+        case mCap of
+            Nothing -> pure (Left "identity store locked")
+            Just cap -> joinViaRelays st ik fp cap relays
+    case r of
+        Right (Right lbl) -> do
+            current <- epochCurrent cfg g
+            when current (selectLast st)
+            emitStatusIfCurrent st g ("Connected to " ++ shortFingerprint fp ++ " via " ++ lbl)
+        Right (Left reason) -> do
+            logEvent cfg "transport.contact.relay.failed" [("reason", reason)]
+            emitStatusIfCurrent st g failed
+        Left (ex :: SomeException)
+            | isStaleWork ex -> logEvent cfg "connect.contact.ignored" [("reason", "lock")]
+            | otherwise -> emitStatusIfCurrent st g ("Failed: " ++ renderRuntimeError ex)
+
+-- | A contact's dial thread: what it reports goes through the generation
+-- it started under, so nothing of a pre-lock dial is shown after a lock
+-- (WF-09).
+contactDialThread :: AppState -> IO () -> IO ()
+contactDialThread st act = act `catch` \(e :: SomeException) ->
+    unless (isStaleWork e) (emitStatus st ("Failed: " ++ renderRuntimeError e))
 
 -- | The slot capability we granted a contact (see 'resolveContactHints');
 -- 'Nothing' without an unlocked store.

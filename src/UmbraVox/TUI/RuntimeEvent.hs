@@ -5,8 +5,8 @@ module UmbraVox.TUI.RuntimeEvent
     , applyRuntimeEvents
     ) where
 
-import Control.Monad (forM_)
-import Data.IORef (writeIORef)
+import Control.Monad (forM_, unless)
+import Data.IORef (readIORef, writeIORef)
 import UmbraVox.TUI.Types
 
 data RuntimeEvent
@@ -20,8 +20,11 @@ data RuntimeEvent
 applyRuntimeEvent :: AppState -> RuntimeEvent -> IO ()
 applyRuntimeEvent st evt =
     case evt of
-        EventSetStatus msg ->
-            writeIORef (asStatusMsg st) msg
+        EventSetStatus msg -> do
+            -- A status from before the lock (a thread that ended late)
+            -- never reaches the locked screen (WF-09).
+            locked <- readIORef (cfgLocked (asConfig st))
+            unless locked (writeIORef (asStatusMsg st) msg)
         EventSetDialog mode -> do
             writeIORef (asDialogMode st) mode
             writeIORef (asDialogScroll st) 0

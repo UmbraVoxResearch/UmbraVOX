@@ -229,6 +229,7 @@ library
       -- Chat
       UmbraVox.App.RuntimeLog
       UmbraVox.App.Startup
+      UmbraVox.App.Shutdown
       UmbraVox.App.CoreDump
       UmbraVox.App.SwapCheck
       UmbraVox.BuildProfile
@@ -287,6 +288,7 @@ library
       UmbraVox.TUI.ContactCard
       UmbraVox.Runtime.RelayNode
       UmbraVox.TUI.RuntimeSettings
+      UmbraVox.TUI.RuntimeLock
       UmbraVox.TUI.StartupPrivacy
       UmbraVox.TUI.Render
       UmbraVox.TUI.Input
@@ -603,6 +605,7 @@ test-suite umbravox-test
     Test.App.MVPGate
     Test.App.MVPScope
     Test.App.IdentityStartup
+    Test.App.LockWorkflow
     Test.App.RuntimeLog
     Test.Harness
     Test.EndToEnd

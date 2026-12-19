@@ -107,6 +107,7 @@ privacy-switches
 options
 mvp-scope
 identity-startup
+lock-workflow
 identity-pin
 identity-store
 contact-card

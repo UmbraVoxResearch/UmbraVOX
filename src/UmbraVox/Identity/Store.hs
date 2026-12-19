@@ -95,6 +95,8 @@ module UmbraVox.Identity.Store
     , createIdentityStore
     , unlockIdentityStore
     , identityStoreIdentity
+    , identityStoreReplaceIdentity
+    , identityStoreRelease
     , identityStoreFingerprint
     , identityStoreContacts
     , identityStoreAcceptedContacts
@@ -170,7 +172,7 @@ import System.Posix.Unistd (fileSynchronise)
 import qualified UmbraVox.Crypto.Generated.FFI.GCM as GCMFFI
 import qualified UmbraVox.Crypto.Generated.FFI.HKDF as HKDFFFI
 import UmbraVox.Crypto.Random (randomBytes)
-import UmbraVox.Crypto.SecureBytes (SecureBytes, toByteString)
+import UmbraVox.Crypto.SecureBytes (SecureBytes, toByteString, zeroAndFree)
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..), generateIdentityKey)
 import UmbraVox.Identity.Pin
     ( Fingerprint(..), InvEndpoint(..), InvRelay(..), encodeInvRelays, parseInvRelays
@@ -958,6 +960,33 @@ parseEnvelope raw
 -- | The stored identity.
 identityStoreIdentity :: IdentityStore -> IdentityKey
 identityStoreIdentity = isIdentity
+
+-- | Release the handle's secrets (WF-09, UAT-23: the lock and Quit): the
+-- passphrase is zeroed and the record emptied (contacts, DHT secret,
+-- settings, extras), under the store's lock, so nothing can be saved or
+-- re-encrypted with it afterwards.  The identity it holds is the app's
+-- ('cfgIdentity') and is zeroed by the caller.  The file is untouched.
+identityStoreRelease :: IdentityStore -> IO ()
+identityStoreRelease store = withMVar (isLock store) $ \_ -> do
+    zeroAndFree (isPassphrase store)
+    writeIORef (isContacts store) []
+    writeIORef (isDHTSecret store) Nothing
+    writeIORef (isSettings store) Map.empty
+    writeIORef (isExtras store) ([], mempty)
+
+-- | Replace the stored identity (Reset Identity; review of v0.7.0, R06:
+-- re-authentication and an irreversible confirmation come first, in the
+-- interface).  The contacts, the DHT node secret, the settings, the
+-- blocked list and the card token stay; contacts see the new key as a
+-- changed identity and verify again.  The caller uses the returned
+-- handle (the old one keeps the old identity in memory); a failed write
+-- changes nothing on disk.
+identityStoreReplaceIdentity
+    :: IdentityStore -> IdentityKey -> IO (Either StoreError IdentityStore)
+identityStoreReplaceIdentity store ik = do
+    let store' = store { isIdentity = ik }
+    r <- withMVar (isLock store) $ \() -> writeStore store'
+    pure (either Left (const (Right store')) r)
 
 -- | Full fingerprint of the stored identity.
 identityStoreFingerprint :: IdentityStore -> IO (Maybe Fingerprint)

@@ -1,3 +1,50 @@
+Lock, unlock and quit: WF-09, UAT-23 (review queue A3; 2026-12-19; UNRELEASED)
+- Review of v0.7.0, A3 and R06. The lock is its own state beside Go
+  offline: Ctrl+L, F3 > Identity > Lock (the fifth entry) or x in the
+  Privacy panel closes every session, request, dial and parked relay
+  worker, stops the listener, the DHT, LAN discovery, presence and the
+  relays, releases the identity, the store handle, the contacts, the
+  session keys and the knock cache, and clears what the screen showed
+  (draft, dialogs, menus, selection). The locked screen offers Unlock
+  and Quit only; every other command is refused. A development build
+  running an identity without a store refuses to lock, because the
+  identity could not be restored.
+- Work in flight when the lock happens is refused where it would
+  register (a lock generation read at the start of each dial, listener
+  callback and relay circuit) and says nothing in the interface, also
+  after the unlock; a status of the pre-lock threads is not shown while
+  locked.
+- Unlock asks for the passphrase and goes through the store's own
+  unlock path (never a creation): a wrong passphrase keeps the user
+  locked and changes nothing; the right one installs the same identity
+  and contacts, applies the stored settings and switches again and
+  restarts only what they allow. Go offline keeps its value over a
+  lock: a user who was offline is still offline after the unlock.
+  Reset identity asks for the passphrase first (R06); the new key pair
+  replaces the old one in the store, ends every session and moves the
+  listener and the relays to it.
+- Quit (Ctrl+Q, the menu bar, q on the locked screen) and the headless
+  node's exit run the same teardown (App/Shutdown.hs).
+- The status bar's storage words are two dimensions now: IDENTITY
+  STORED ON THIS DEVICE / IDENTITY NOT STORED and MESSAGES SAVED /
+  MESSAGES NOT SAVED (EPHEMERAL and PERSISTENT are gone).
+- New suite lock-workflow (9 tests, shard [client]): the port refuses
+  after the lock and the peer's session ends; a late callback registers
+  nothing before and after the unlock; wrong then right passphrase;
+  offline stays offline; Quit runs the teardown; the runtime log holds
+  no passphrase, key or message body; commands refused while locked;
+  reachability (menu, Privacy x, Ctrl+L, the locked screen's keys, Esc,
+  q, the status words); no store to unlock against. Changed because the
+  task changes what they encoded: tui-sim-invitation testMenuEntry
+  (nine Identity entries; Create Invitation is item 8) and the
+  tui-render status bar tests (the two storage words).
+- Per-package checks on the dev VM: devbuild rc=0 (0 errors, 0
+  warnings); the 34 affected suites pass (lock-workflow 12 PASS 0
+  FAIL); `./uv check complexity`: 423 files, max 8. The full gates run
+  with the batch. Left: the exit warning "live messages are not saved",
+  a throttle on wrong passphrases at unlock (T15), the independent
+  review.
+
 Full gates of the 2026-12-19 batch: lint and assurance fixes (2026-12-19; UNRELEASED)
 - `./uv check` on 2d3214f0..41815adc failed two gates. Lint: fifteen
   lines over 120 characters, eleven from this batch and four from

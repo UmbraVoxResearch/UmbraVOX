@@ -18,6 +18,7 @@ module UmbraVox.Runtime.Headless
     ) where
 
 import Control.Concurrent (threadDelay)
+import Control.Exception (finally)
 import Control.Monad (forM_, when)
 import Data.IORef (readIORef, writeIORef)
 import qualified Data.Map.Strict as Map
@@ -29,6 +30,7 @@ import UmbraVox.App.Config (AppConfig(..))
 import UmbraVox.App.CoreDump (applyCoreDumpPolicy)
 import UmbraVox.App.MVPGate (validateMVPConfig)
 import UmbraVox.App.RuntimeLog (logEvent)
+import UmbraVox.App.Shutdown (releaseSecrets, shutdownNetworking)
 import UmbraVox.App.Startup
     ( newDefaultAppConfig, initializePersistentIdentityWith )
 import UmbraVox.Crypto.Random (initCSPRNG)
@@ -185,13 +187,20 @@ runHeadlessNode cfg = do
         (_ : _, _) -> do
             hPutStrLn stderr "[HEADLESS] seed peers are not implemented; refusing"
             pure (ExitFailure 64)
-        (_, "listen") -> runListenScenario cs cfg >> done
-        (_, "exchange") -> runExchangeScenario cs cfg >> done
+        -- WF-09: the exit runs the quit's teardown (the listener, the
+        -- sessions and requests closed, the in-memory secrets released),
+        -- also when the scenario fails.
+        (_, "listen") -> runThenStop cs (runListenScenario cs cfg) >> done
+        (_, "exchange") -> runThenStop cs (runExchangeScenario cs cfg) >> done
         (_, other) -> do
             hPutStrLn stderr ("[HEADLESS] unknown scenario " ++ show other ++ "; refusing")
             pure (ExitFailure 64)
   where
     done = putStrLn "[HEADLESS] done" >> pure ExitSuccess
+    runThenStop cs act = finally act $ do
+        _ <- shutdownNetworking (csConfig cs) "Session closed: quit"
+        _ <- releaseSecrets (csConfig cs)
+        pure ()
 
 -- | Return the 'CoreState' as-is.  Kept for API compatibility with callers
 -- that previously needed a dummy 'AppState'; now that 'startListener' accepts
