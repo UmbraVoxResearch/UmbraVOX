@@ -69,17 +69,23 @@ func (d *distRun) guestSteps() (string, error) {
 			continue
 		}
 		built[t.Builder] = true
-		steps = append(steps, builder(d))
+		step, err := builder(d)
+		if err != nil {
+			return "", fmt.Errorf("required target %s: %w", t.ID, err)
+		}
+		steps = append(steps, step)
 	}
 	return strings.Join(steps, "\n"), nil
 }
 
 // distGuestBuilders maps registry builders to their guest commands.
-var distGuestBuilders = map[string]func(*distRun) string{
-	"dev-vm-linux-x86_64": func(d *distRun) string {
-		return strictBuildStep + "\n" + fmt.Sprintf(
-			"bash scripts/dist-package-linux.sh %s %d %s %s %s",
-			d.token, d.src.CommitTime, d.version, strictProfileBuildDir, dist.StageGuestDir)
+var distGuestBuilders = map[string]func(*distRun) (string, error){
+	"dev-vm-linux-x86_64": func(d *distRun) (string, error) {
+		pack, err := dist.PackagingStep(d.token, dist.StageGuestDir, d.src.CommitTime, d.version, strictProfileBuildDir, d.src, d.reg)
+		if err != nil {
+			return "", err
+		}
+		return strictBuildStep + "\n" + pack, nil
 	},
 }
 
@@ -144,7 +150,12 @@ func runDistReproducible() int {
 		log.Info(tag, fmt.Sprintf("dist/%s  %s  (run %s)", a.Path, a.SHA256, m.RunToken))
 	}
 	log.Info(tag, fmt.Sprintf("second build: run %s, fresh build directory %s, dev VM", token, buildDir))
-	code := execInVM(dist.ReproGuestSteps(token, buildDir, src.CommitTime, version), qemu.ProfileDev, 120*time.Minute)
+	steps, err := dist.ReproGuestSteps(token, buildDir, src, reg, src.CommitTime, version)
+	if err != nil {
+		log.Fail(tag, err.Error())
+		return 1
+	}
+	code := execInVM(steps, qemu.ProfileDev, 120*time.Minute)
 	if code != 0 {
 		log.Fail(tag, "the second build failed; no reproducibility record written")
 		return 1
@@ -166,7 +177,7 @@ func runDistReproducible() int {
 		return 1
 	}
 	stage := filepath.Join(root, "build", "vm-output", filepath.Base(dist.ReproStageGuestDir))
-	second, err := dist.ValidateStage(stage, reg, token, version)
+	second, err := dist.ValidateStage(stage, reg, token, version, src)
 	if err != nil {
 		log.Fail(tag, "second build: "+err.Error())
 		return 1
@@ -227,7 +238,7 @@ func (d *distRun) finish() error {
 		return fmt.Errorf("the source changed during the build (commit %s -> %s); dist/ not written", d.src.Commit, now.Commit)
 	}
 	stage := filepath.Join(d.root, "build", "vm-output", "dist-stage")
-	arts, err := dist.ValidateStage(stage, d.reg, d.token, d.version)
+	arts, err := dist.ValidateStage(stage, d.reg, d.token, d.version, d.src)
 	if err != nil {
 		return err
 	}

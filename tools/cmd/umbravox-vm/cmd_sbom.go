@@ -11,59 +11,25 @@ import (
 	"strings"
 	"time"
 
+	"github.com/UmbraVoxResearch/UmbraVOX/tools/pkg/dist"
 	"github.com/UmbraVoxResearch/UmbraVOX/tools/pkg/log"
 	"github.com/UmbraVoxResearch/UmbraVOX/tools/pkg/repo"
 )
 
-// CycloneDX 1.5 JSON structures — hand-built, no external library.
+type (
+	cdxBOM      = dist.CDXBOM
+	cdxMetadata = dist.CDXMetadata
+	cdxTool     = dist.CDXTool
+	cdxMetaComp = dist.CDXMetaComponent
+	cdxComp     = dist.CDXComponent
+	cdxHash     = dist.CDXHash
+	cdxLicWrap  = dist.CDXLicenseChoice
+	cdxLicense  = dist.CDXLicense
+)
 
-type cdxBOM struct {
-	BOMFormat   string      `json:"bomFormat"`
-	SpecVersion string      `json:"specVersion"`
-	Version     int         `json:"version"`
-	Metadata    cdxMetadata `json:"metadata"`
-	Components  []cdxComp   `json:"components"`
-}
-
-type cdxMetadata struct {
-	Timestamp string      `json:"timestamp"`
-	Tools     []cdxTool   `json:"tools"`
-	Component cdxMetaComp `json:"component"`
-}
-
-type cdxTool struct {
-	Name    string `json:"name"`
-	Version string `json:"version"`
-}
-
-type cdxMetaComp struct {
-	Type    string `json:"type"`
-	Name    string `json:"name"`
-	Version string `json:"version"`
-}
-
-type cdxComp struct {
-	Type        string       `json:"type"`
-	Name        string       `json:"name"`
-	Version     string       `json:"version"`
-	Description string       `json:"description,omitempty"`
-	Hashes      []cdxHash    `json:"hashes,omitempty"`
-	Licenses    []cdxLicWrap `json:"licenses,omitempty"`
-	PURL        string       `json:"purl,omitempty"`
-}
-
-type cdxHash struct {
-	Alg     string `json:"alg"`
-	Content string `json:"content"`
-}
-
-type cdxLicWrap struct {
-	License cdxLicense `json:"license"`
-}
-
-type cdxLicense struct {
-	ID string `json:"id"`
-}
+// CycloneDX 1.5 JSON structures are tools/pkg/dist's (CDXBOM, CDXComponent),
+// shared with the package SBOM; the component readers below read the
+// build's dependency set (the package SBOM reads what a package holds).
 
 func runSBOM(_ []string) int {
 	root, err := repo.Root()
@@ -74,50 +40,40 @@ func runSBOM(_ []string) int {
 
 	var components []cdxComp
 	licenses := map[string]bool{}
-
-	// --- 1. Haskell deps from cabal.project.freeze ---
-	hsComps := scanCabalFreeze(root)
-	components = append(components, hsComps...)
-	for _, c := range hsComps {
-		for _, lw := range c.Licenses {
-			licenses[lw.License.ID] = true
+	note := func(comps []cdxComp) {
+		components = append(components, comps...)
+		for _, c := range comps {
+			for _, lw := range c.Licenses {
+				if lw.License != nil {
+					licenses[lw.License.ID] = true
+				}
+				if lw.Expression != "" {
+					licenses[lw.Expression] = true
+				}
+			}
 		}
 	}
+
+	// --- 1. Haskell deps from cabal.project.freeze ---
+	note(scanCabalFreeze(root))
 
 	// --- 2. C linked into the library, from csrc/PROVENANCE.tsv ---
 	// Since 2026-12-15 (M36D.PROV) the C components are what the registry
 	// says is linked (roles runtime and link-probe), checked against the
 	// cabal file by `./uv check provenance`; files compiled nowhere are not
 	// components.  A registry that cannot be read fails the SBOM.
-	cComps, err := scanProvenance(root)
+	cComps, err := dist.ProvenanceComponents(root)
 	if err != nil {
-		log.Fail("sbom", fmt.Sprintf("csrc/PROVENANCE.tsv: %v", err))
+		log.Fail("sbom", fmt.Sprintf("%s: %v", dist.ProvenancePath, err))
 		return 1
 	}
-	components = append(components, cComps...)
-	for _, c := range cComps {
-		for _, lw := range c.Licenses {
-			licenses[lw.License.ID] = true
-		}
-	}
+	note(cComps)
 
 	// --- 5. Go deps from tools/go.mod ---
-	goComps := scanGoMod(root)
-	components = append(components, goComps...)
-	for _, c := range goComps {
-		for _, lw := range c.Licenses {
-			licenses[lw.License.ID] = true
-		}
-	}
+	note(scanGoMod(root))
 
 	// --- 6. Nix deps from flake.lock ---
-	nixComps := scanFlakeLock(root)
-	components = append(components, nixComps...)
-	for _, c := range nixComps {
-		for _, lw := range c.Licenses {
-			licenses[lw.License.ID] = true
-		}
-	}
+	note(scanFlakeLock(root))
 
 	// --- 7. Read VERSION ---
 	version := readVersion(root)
@@ -198,122 +154,22 @@ func scanCabalFreeze(root string) []cdxComp {
 	return comps
 }
 
-// hackageLicense returns the SPDX license ID for well-known Haskell packages.
-// GHC boot libraries are BSD-3-Clause; common Hackage packages have known licenses.
+// hackageLicense returns the license of a Haskell package of the freeze
+// file from the table the package SBOM shares (tools/pkg/dist/licenses.go).
+// A package outside the table is listed without one: `./uv sbom` is an
+// inventory and does not stop for it, while the package SBOM does
+// (HaskellComponents returns an error for it). The table holds the GHC
+// boot libraries and network, the packages of today's freeze file; the
+// fourteen Hackage packages the former table of this file knew (aeson,
+// attoparsec, vector, hashable, crypton, memory, ...) are not in it, so one
+// of them in the freeze file would be listed unlicensed here — add it to
+// licenses.go with its license text when that happens.
 func hackageLicense(pkg string) []cdxLicWrap {
-	// GHC boot libraries (all BSD-3-Clause).
-	ghcBoot := map[string]bool{
-		"array": true, "base": true, "binary": true, "bytestring": true,
-		"containers": true, "deepseq": true, "directory": true, "exceptions": true,
-		"filepath": true, "ghc-bignum": true, "ghc-boot": true, "ghc-boot-th": true,
-		"ghc-compact": true, "ghc-heap": true, "ghc-prim": true, "ghci": true,
-		"hpc": true, "integer-gmp": true, "mtl": true, "parsec": true,
-		"pretty": true, "process": true, "stm": true, "template-haskell": true,
-		"text": true, "time": true, "transformers": true, "unix": true,
-		"Win32": true, "xhtml": true, "Cabal": true, "Cabal-syntax": true,
-	}
-	if ghcBoot[pkg] {
-		return []cdxLicWrap{{License: cdxLicense{ID: "BSD-3-Clause"}}}
-	}
-	// Well-known packages with known licenses.
-	known := map[string]string{
-		"aeson": "BSD-3-Clause", "attoparsec": "BSD-3-Clause",
-		"network": "BSD-3-Clause", "vector": "BSD-3-Clause",
-		"unordered-containers": "BSD-3-Clause", "hashable": "BSD-3-Clause",
-		"scientific": "BSD-3-Clause", "primitive": "BSD-3-Clause",
-		"crypton": "BSD-3-Clause", "memory": "BSD-3-Clause",
-		"async": "BSD-3-Clause", "random": "BSD-3-Clause",
-		"sqlite-simple": "BSD-3-Clause", "direct-sqlite": "BSD-3-Clause",
-	}
-	if lic, ok := known[pkg]; ok {
-		return []cdxLicWrap{{License: cdxLicense{ID: lic}}}
-	}
-	return nil
-}
-
-// scanProvenance emits one component per linked C source of our own making
-// (extracted C with its adapter, CryptoGen link-probe stubs) and one per
-// vendored library that has a linked file (HACL*, mlkem-native, fiat-crypto, krmllib).
-// Every extracted or krmllib file carries its SHA-256.
-func scanProvenance(root string) ([]cdxComp, error) {
-	rows, problems, err := readProvenance(root)
+	l, err := dist.HaskellLicense(pkg)
 	if err != nil {
-		return nil, err
+		return nil
 	}
-	if len(problems) > 0 {
-		return nil, fmt.Errorf("%d malformed row(s), first: %s", len(problems), problems[0])
-	}
-	apache := []cdxLicWrap{{License: cdxLicense{ID: "Apache-2.0"}}}
-	mit := []cdxLicWrap{{License: cdxLicense{ID: "MIT"}}}
-	var comps []cdxComp
-	vendored := map[string]bool{}
-	for _, r := range rows {
-		if r.Role == "unused" || r.Role == "test-oracle" { // not in a shipped executable
-			continue
-		}
-		switch r.Origin {
-		case "extracted", "adapter", "krmllib":
-			h, err := fileSHA256(filepath.Join(root, r.Path))
-			if err != nil {
-				return nil, err
-			}
-			name := "umbravox-" + r.Origin + "-" + strings.TrimSuffix(filepath.Base(r.Path), filepath.Ext(r.Path))
-			lic := apache
-			desc := r.Origin + " C, " + r.Path
-			if r.Origin == "krmllib" {
-				name = "karamel-krmllib-" + strings.TrimSuffix(filepath.Base(r.Path), ".c")
-				desc = "KaRaMeL runtime, vendored (csrc/krml/KRMLLIB.txt), " + r.Path
-			}
-			if r.Origin == "extracted" {
-				desc = "C extracted by KaRaMeL from verified Low* (csrc/extracted/MANIFEST.txt), " + r.Path
-			}
-			comps = append(comps, cdxComp{Type: "library", Name: name, Version: "0.0.0",
-				Description: desc, Hashes: []cdxHash{{Alg: "SHA-256", Content: h}}, Licenses: lic})
-		case "cryptogen":
-			comps = append(comps, cdxComp{Type: "library",
-				Name: "cryptogen-" + strings.TrimSuffix(filepath.Base(r.Path), ".c"), Version: "0.0.0",
-				Description: r.Role + ", " + r.Path, Licenses: apache})
-		case "hacl", "fiat", "mlkem-native":
-			vendored[r.Origin] = true
-		case "unverified":
-			// Labelled third-party but not shown to be (csrc/PROVENANCE.tsv):
-			// listed by its own hash, never under the claimed upstream's name.
-			h, err := fileSHA256(filepath.Join(root, r.Path))
-			if err != nil {
-				return nil, err
-			}
-			comps = append(comps, cdxComp{Type: "library",
-				Name: "unverified-" + strings.TrimSuffix(filepath.Base(r.Path), filepath.Ext(r.Path)), Version: "0.0.0",
-				Description: "origin unverified (labelled third-party but not shown to be; see csrc/PROVENANCE.tsv), " + r.Role + ", " + r.Path,
-				Hashes:      []cdxHash{{Alg: "SHA-256", Content: h}}})
-		}
-	}
-	if vendored["hacl"] {
-		// Source: https://github.com/hacl-star/hacl-star commit 504c298 (dist/gcc-compatible/).
-		comps = append(comps, cdxComp{Type: "library", Name: "hacl-star", Version: "504c298",
-			Description: "interim runtime C (csrc/hacl/); linked files: csrc/PROVENANCE.tsv",
-			Licenses:    mit, PURL: "pkg:github/hacl-star/hacl-star@504c298"})
-	}
-	if vendored["mlkem-native"] {
-		// Source: https://github.com/pq-code-package/mlkem-native commit d2cae2be
-		// (mlkem/src, as imported by liboqs; decision T13).  Upstream licence:
-		// Apache-2.0 OR ISC OR MIT; the SPDX identifier recorded here is the
-		// option UmbraVOX uses, Apache-2.0 (doc/THIRD_PARTY_LICENSES.md).
-		comps = append(comps, cdxComp{Type: "library", Name: "mlkem-native", Version: "d2cae2be",
-			Description: "ML-KEM-768 runtime C (csrc/mlkem-native/mlkem, unmodified); linked files: csrc/PROVENANCE.tsv",
-			Licenses:    apache, PURL: "pkg:github/pq-code-package/mlkem-native@d2cae2be522a67bfae26100fdb520576f1b2ef90"})
-	}
-	if vendored["fiat"] {
-		// Source: https://github.com/mit-plv/fiat-crypto (fiat-c/src/curve25519_64.c),
-		// tag v0.1.6, commit 9d068246; byte-identical (csrc/fiat/SHA256SUMS, M36E.2a).
-		// Upstream licence: MIT OR Apache-2.0 OR BSD-1-Clause; recorded: MIT.
-		// Emitted only for a linked row of origin fiat; there is none (the file
-		// is a test oracle, so the SBOM of the shipped executables omits it).
-		comps = append(comps, cdxComp{Type: "library", Name: "fiat-crypto", Version: "v0.1.6",
-			Description: "field arithmetic (csrc/fiat/); linked files: csrc/PROVENANCE.tsv",
-			Licenses:    mit, PURL: "pkg:github/mit-plv/fiat-crypto@9d0682462646bf645cba7409fa45794dee0418aa"})
-	}
-	return comps, nil
+	return l
 }
 
 // scanGoMod parses tools/go.mod for require directives.
@@ -377,9 +233,9 @@ func goLicense(mod string) []cdxLicWrap {
 	// Go stdlib-adjacent and common modules.
 	switch {
 	case strings.HasPrefix(mod, "golang.org/x/"):
-		return []cdxLicWrap{{License: cdxLicense{ID: "BSD-3-Clause"}}}
+		return []cdxLicWrap{{License: &cdxLicense{ID: "BSD-3-Clause"}}}
 	case strings.HasPrefix(mod, "github.com/golang/"):
-		return []cdxLicWrap{{License: cdxLicense{ID: "BSD-3-Clause"}}}
+		return []cdxLicWrap{{License: &cdxLicense{ID: "BSD-3-Clause"}}}
 	default:
 		return nil
 	}
@@ -426,7 +282,7 @@ func scanFlakeLock(root string) []cdxComp {
 			Name:    name,
 			Version: rev[:12], // short rev as version
 			Licenses: []cdxLicWrap{
-				{License: cdxLicense{ID: "MIT"}}, // nixpkgs is MIT
+				{License: &cdxLicense{ID: "MIT"}}, // nixpkgs is MIT
 			},
 			PURL: purl,
 		})

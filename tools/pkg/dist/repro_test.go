@@ -107,6 +107,9 @@ func TestCompareArtifacts(t *testing.T) {
 	oneDiff(func(x *Artifact) {
 		x.Hardening = map[string]ELFHardening{"libexec/umbravox": {PIE: true, RELRO: RelroFull, NX: true}}
 	})
+	// Review R08/R12: a second build whose provenance record differs (here:
+	// one license text fewer) is not the same package.
+	oneDiff(func(x *Artifact) { x.Provenance.LicenseTexts++ })
 	// A target missing from or extra in the second build is never reproducible.
 	if ts, all := CompareArtifacts([]Artifact{a}, nil); all || ts[0].SHA256Repro != "" {
 		t.Fatalf("missing target accepted: %+v", ts)
@@ -124,11 +127,11 @@ func TestReproRecord(t *testing.T) {
 	reg := mustRegistry(t, testRegistry)
 	stage := filepath.Join(root, "stage")
 	stageGood(t, stage, "tok", nil)
-	first, err := ValidateStage(stage, reg, "tok", testVersion)
+	first, err := ValidateStage(stage, reg, "tok", testVersion, testSource)
 	if err != nil {
 		t.Fatal(err)
 	}
-	m := NewManifest("tok", testVersion, Source{Commit: "c1", Tree: "t1"}, reg)
+	m := NewManifest("tok", testVersion, testSource, reg)
 	m.Targets = first
 	const digest = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 
@@ -207,7 +210,7 @@ func TestReproRecord(t *testing.T) {
 		t.Error("record bound to another manifest digest")
 	}
 	other := m
-	other.Source.Commit = "c2"
+	other.Source.Commit = strings.Repeat("c", 40)
 	if err := got.Binds(&other, digest); err == nil {
 		t.Error("record bound to another source")
 	}
@@ -241,8 +244,11 @@ func TestManifestDigest(t *testing.T) {
 	}
 	stageGood(t, filepath.Join(root, "stage"), "tok", nil)
 	reg := mustRegistry(t, testRegistry)
-	arts, _ := ValidateStage(filepath.Join(root, "stage"), reg, "tok", testVersion)
-	if err := Finalize(root, NewManifest("tok", testVersion, Source{}, reg), arts); err != nil {
+	arts, err := ValidateStage(filepath.Join(root, "stage"), reg, "tok", testVersion, testSource)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Finalize(root, NewManifest("tok", testVersion, testSource, reg), arts); err != nil {
 		t.Fatal(err)
 	}
 	d, err := ManifestDigest(root)
@@ -267,7 +273,7 @@ func TestKeepSecondBuild(t *testing.T) {
 	stage := filepath.Join(root, "stage")
 	stageGood(t, stage, "tok2", nil)
 	reg := mustRegistry(t, testRegistry)
-	second, err := ValidateStage(stage, reg, "tok2", testVersion)
+	second, err := ValidateStage(stage, reg, "tok2", testVersion, testSource)
 	if err != nil {
 		t.Fatal(err)
 	}

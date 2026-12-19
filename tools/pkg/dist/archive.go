@@ -35,6 +35,9 @@ var requiredMembers = []string{
 	"share/doc/umbravox/STATUS.txt",
 	"share/doc/umbravox/HARDENING.txt",
 	"share/doc/umbravox/BUNDLED-LIBRARIES.txt",
+	"share/doc/umbravox/BUILD-INFO.json",
+	"share/doc/umbravox/sbom.cdx.json",
+	"share/doc/umbravox/THIRD-PARTY-NOTICES.txt",
 }
 
 // elfMembers must be 64-bit x86-64 ELF executables.
@@ -65,11 +68,22 @@ type ELFHardening struct {
 // smoke test exercises that, here only the form is checked).
 var launcherShebang = []byte("#!/bin/sh\n")
 
+// PackageInfo is what the host reads from a package.
+type PackageInfo struct {
+	// Hardening of each executable, read from its ELF (REV-D4).
+	Hardening map[string]ELFHardening
+	// ProvenanceRef of the package's SBOM, notices and license texts
+	// (review R08/R12), as its BUILD-INFO.json and the bytes beside it show.
+	Provenance ProvenanceRef
+}
+
 // CheckArchive inspects a package without extracting it: every entry lies
 // under root/, is a regular file or directory (no links, devices or fifos),
-// has a clean relative name, the required members exist and the
-// executables are x86-64 ELF with full RELRO and a non-executable stack
-// (owner decision REV-D4). It never writes to disk.
+// has a clean relative name, the required members exist, the executables
+// are x86-64 ELF with full RELRO and a non-executable stack (owner
+// decision REV-D4), and the provenance members are consistent in
+// themselves (the digests in BUILD-INFO.json match the bytes beside it).
+// It never writes to disk.
 func CheckArchive(file, root string) error {
 	_, err := InspectArchive(file, root)
 	return err
@@ -78,64 +92,135 @@ func CheckArchive(file, root string) error {
 // InspectArchive is CheckArchive that also returns the hardening read from
 // each executable's ELF (see ELFHardening), keyed by the member's name.
 func InspectArchive(file, root string) (map[string]ELFHardening, error) {
-	st, err := os.Lstat(file)
+	info, err := inspect(file, root)
 	if err != nil {
 		return nil, err
 	}
+	_, err = info.provenance.checkSelf()
+	return info.hardening, err
+}
+
+// InspectPackage is InspectArchive that also binds the package to the
+// build it must belong to: BUILD-INFO.json must name want's version,
+// target, profile, source identity and registry (checkBinding).
+func InspectPackage(file, root string, want Binding) (PackageInfo, error) {
+	var out PackageInfo
+	ins, err := inspect(file, root)
+	if err != nil {
+		return out, err
+	}
+	out.Hardening = ins.hardening
+	out.Provenance, err = ins.provenance.Validate(want)
+	return out, err
+}
+
+type inspected struct {
+	hardening  map[string]ELFHardening
+	provenance PackageProvenance
+}
+
+func inspect(file, root string) (inspected, error) {
+	var out inspected
+	st, err := os.Lstat(file)
+	if err != nil {
+		return out, err
+	}
 	if !st.Mode().IsRegular() {
-		return nil, fmt.Errorf("%s: not a regular file", file)
+		return out, fmt.Errorf("%s: not a regular file", file)
 	}
 	if st.Size() == 0 || st.Size() > maxArchiveBytes {
-		return nil, fmt.Errorf("%s: size %d out of bounds", file, st.Size())
+		return out, fmt.Errorf("%s: size %d out of bounds", file, st.Size())
 	}
 	f, err := os.Open(file)
 	if err != nil {
-		return nil, err
+		return out, err
 	}
 	defer f.Close()
 	gz, err := gzip.NewReader(f)
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w", file, err)
+		return out, fmt.Errorf("%s: %w", file, err)
 	}
 	defer gz.Close()
-	seen, hardened, err := scanTar(tar.NewReader(gz), root)
+	seen, err := scanTar(tar.NewReader(gz), root, &out)
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w", file, err)
+		return out, fmt.Errorf("%s: %w", file, err)
 	}
 	for _, m := range requiredMembers {
 		if _, ok := seen[m]; !ok {
-			return nil, fmt.Errorf("%s: required member %s missing", file, m)
+			return out, fmt.Errorf("%s: required member %s missing", file, m)
 		}
 	}
-	return hardened, nil
+	return out, nil
 }
 
-func scanTar(tr *tar.Reader, root string) (map[string]bool, map[string]ELFHardening, error) {
+func scanTar(tr *tar.Reader, root string, out *inspected) (map[string]bool, error) {
 	seen := map[string]bool{}
-	hardened := map[string]ELFHardening{}
+	out.hardening = map[string]ELFHardening{}
+	out.provenance = PackageProvenance{Texts: map[string][]byte{}}
 	for n := 0; ; n++ {
 		if n > maxEntries {
-			return nil, nil, errors.New("too many entries")
+			return nil, errors.New("too many entries")
 		}
 		h, err := tr.Next()
 		if err == io.EOF {
-			return seen, hardened, nil
+			return seen, nil
 		}
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 		rel, err := memberName(h.Name, root)
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 		if seen[rel] {
-			return nil, nil, fmt.Errorf("duplicate entry %s", h.Name)
+			return nil, fmt.Errorf("duplicate entry %s", h.Name)
 		}
-		if err := checkEntry(tr, h, rel, hardened); err != nil {
-			return nil, nil, err
+		if err := checkEntry(tr, h, rel, out.hardening); err != nil {
+			return nil, err
+		}
+		if err := readProvenanceMember(tr, h, rel, &out.provenance); err != nil {
+			return nil, err
 		}
 		seen[rel] = true
 	}
+}
+
+// isProvenanceMember reports whether rel is one of the package's
+// provenance members (BUILD-INFO.json, the SBOM, the notices, a license
+// text); the directory entries are left to checkEntry.
+func isProvenanceMember(rel string) bool {
+	return rel == BuildInfoFile || rel == SBOMFile || rel == NoticesFile || strings.HasPrefix(rel, PackageLicensesDir+"/")
+}
+
+// readProvenanceMember keeps the bytes of a provenance member (the
+// entry's type and size were checked by checkEntry).
+func readProvenanceMember(tr *tar.Reader, h *tar.Header, rel string, p *PackageProvenance) error {
+	switch {
+	case !isProvenanceMember(rel) || h.Typeflag != tar.TypeReg:
+		return nil
+	}
+	body, err := io.ReadAll(io.LimitReader(tr, maxEntryBytes+1))
+	if err != nil {
+		return fmt.Errorf("entry %s: unreadable: %w", h.Name, err)
+	}
+	switch rel {
+	case BuildInfoFile:
+		p.Info, err = parseBuildInfo(body)
+		if err != nil {
+			return fmt.Errorf("entry %s: %w", h.Name, err)
+		}
+	case SBOMFile:
+		p.SBOM = body
+	case NoticesFile:
+		p.Notices = body
+	default:
+		name := strings.TrimPrefix(rel, PackageLicensesDir+"/")
+		if _, dup := p.Texts[name]; dup {
+			return fmt.Errorf("entry %s: listed twice", h.Name)
+		}
+		p.Texts[name] = body
+	}
+	return nil
 }
 
 // memberName returns the entry's name relative to root, rejecting

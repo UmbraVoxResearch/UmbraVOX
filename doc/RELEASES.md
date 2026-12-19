@@ -301,6 +301,63 @@ starts its interpreter with the user's environment before the script clears `LD_
 A compiled launcher would close it; owner decision. ASLR of the two executables is
 the part of review R11 that remains open.
 
+## Package provenance (review R08, R12)
+
+R08: "no manifest, signed digest, SBOM or source commit with the
+tarball"; R12: "no SPDX/CycloneDX SBOM or third-party license bundle in
+the archive". Each Linux package now carries, under
+`share/doc/umbravox/` (work package B5, `doc/BUILD-PATHS.md`):
+
+- `BUILD-INFO.json`: the package bound to its build. Status
+  (`UNSIGNED-DEVELOPMENT-NOT-PRODUCTION`), version, target, profile, the
+  source identity (commit, tree, dirty flag, the digest of a dirty tree,
+  commit time), the target registry (path, revision, SHA-256), the
+  toolchain (GHC, cabal, GCC, glibc, VM system) and the SHA-256 of the
+  SBOM, the notices and every license text beside it.
+- `sbom.cdx.json`: the package SBOM, CycloneDX 1.5 (the Haskell closure
+  of the build's plan, the C components of `csrc/PROVENANCE.tsv`: the
+  extracted C, its two adapters and krmllib by file hash, the CryptoGen
+  stubs, HACL* and mlkem-native one each, with the package URL of the
+  commit the tree holds; the bundled shared libraries with
+  their store paths), deterministic: the timestamp is SOURCE_DATE_EPOCH,
+  which is the commit time. A linked registry row of an origin without a
+  component rule stops the packaging; it is never skipped.
+- `THIRD-PARTY-NOTICES.txt`: every third-party component with its
+  license, its copyright and the texts that apply to it.
+- `licenses/`: the license texts (`packaging/licenses/`), each named by
+  the notices and hashed in `BUILD-INFO.json`.
+
+How it is made and checked:
+
+1. The guest's packaging step (`scripts/dist-package-linux.sh`) builds
+   `umbravox-vm` in the VM (offline; `go.mod`/`go.sum` must be unchanged),
+   runs `umbravox-vm provenance generate`, and copies the members into the
+   package before the smoke.
+2. The smoke reads them back from the extracted package with
+   `umbravox-vm provenance verify`, the same code the host uses, and runs
+   three refusal controls every time: a record that names another commit,
+   a copy without a listed text, and a copy with an altered SBOM are each
+   refused by name. The registry's smoke string requires these checks
+   (`packaging/targets.json`).
+3. The host (`tools/pkg/dist`, `InspectPackage`) reads the same members
+   from the archive. The record must equal the build's version, target,
+   profile, source identity (commit, tree, dirty flag and digest, commit
+   time) and registry (path, revision and SHA-256); the digests must match
+   the bytes beside them; the
+   SBOM must be the document of this version and build time. `stage.json`
+   and `dist/BUILD-MANIFEST.json` carry the provenance record (the SBOM
+   digest, the notices digest, the number of texts), which must equal the
+   host's measurement; the reproducibility check compares it between the
+   two builds.
+
+A package cannot hold its own archive digest: `dist/BUILD-MANIFEST.json`
+holds the package digest and the same source identity, which is the
+binding. Still open: the owner's signature over the manifest (the packages
+stay UNSIGNED-DEVELOPMENT-NOT-PRODUCTION); the full `./uv build` that
+regenerates `dist/` with these members (the committed `dist/` predates
+B5 and `./uv dist` reports it stale); the legal review of the license
+bundle and of the LGPL notice practice (`doc/LICENSING.md` section 3.8).
+
 ## Linux Binary Portability
 
 The raw executable produced by:

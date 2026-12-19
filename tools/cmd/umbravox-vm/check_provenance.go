@@ -2,7 +2,6 @@
 package main
 
 import (
-	"bufio"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -12,6 +11,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/UmbraVoxResearch/UmbraVOX/tools/pkg/dist"
 	"github.com/UmbraVoxResearch/UmbraVOX/tools/pkg/log"
 	"github.com/UmbraVoxResearch/UmbraVOX/tools/pkg/repo"
 )
@@ -23,18 +23,16 @@ import (
 // unaccounted for, a stale role, an unlisted extraction or a missing test,
 // ISA rule or assurance entry is caught by `./uv check`, not by a reader.
 
-const provenancePath = "csrc/PROVENANCE.tsv"
+// The registry itself (rows, origins, roles, parser) lives in
+// tools/pkg/dist, which the package SBOM and the license bundle read it
+// through (review R08/R12); this gate judges it against the tree.
+type provRow = dist.ProvenanceRow
 
-type provRow struct {
-	Path, Origin, Role, Primitive, Suite, Note string
-	Line                                       int
-}
+const provenancePath = dist.ProvenancePath
 
 var (
-	provOrigins = map[string]bool{"extracted": true, "adapter": true, "krmllib": true,
-		"cryptogen": true, "hacl": true, "fiat": true, "pqclean": true, "mlkem-native": true, "monocypher": true,
-		"own": true, "unverified": true}
-	provRoles = map[string]bool{"runtime": true, "link-probe": true, "test-oracle": true, "unused": true}
+	provOrigins = dist.ProvenanceOrigins
+	provRoles   = dist.ProvenanceRoles
 )
 
 func checkProvenance() int {
@@ -60,42 +58,10 @@ func checkProvenance() int {
 	return 0
 }
 
-// readProvenance parses the registry.  Malformed rows are problems, not
-// silently skipped.
+// readProvenance parses the registry (tools/pkg/dist).  Malformed rows
+// are problems, not silently skipped.
 func readProvenance(root string) ([]provRow, []string, error) {
-	f, err := os.Open(filepath.Join(root, provenancePath))
-	if err != nil {
-		return nil, nil, err
-	}
-	defer f.Close()
-	var rows []provRow
-	var problems []string
-	sc := bufio.NewScanner(f)
-	n := 0
-	for sc.Scan() {
-		n++
-		line := sc.Text()
-		if strings.TrimSpace(line) == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-		c := strings.Split(line, "\t")
-		if len(c) != 6 {
-			problems = append(problems, fmt.Sprintf("%s:%d: %d columns, want 6 (tab-separated)", provenancePath, n, len(c)))
-			continue
-		}
-		r := provRow{c[0], c[1], c[2], c[3], c[4], c[5], n}
-		if !provOrigins[r.Origin] {
-			problems = append(problems, fmt.Sprintf("%s:%d: unknown origin %q", provenancePath, n, r.Origin))
-		}
-		if !provRoles[r.Role] {
-			problems = append(problems, fmt.Sprintf("%s:%d: unknown role %q", provenancePath, n, r.Role))
-		}
-		if r.Role == "unused" && strings.TrimSpace(r.Note) == "" {
-			problems = append(problems, fmt.Sprintf("%s:%d: %s is unused without a note saying why", provenancePath, n, r.Path))
-		}
-		rows = append(rows, r)
-	}
-	return rows, problems, sc.Err()
+	return dist.ReadProvenance(root)
 }
 
 // cabalSources returns the csrc paths listed in the c-sources and

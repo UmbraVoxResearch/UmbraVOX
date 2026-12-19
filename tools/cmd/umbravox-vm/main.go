@@ -69,6 +69,8 @@ func run(args []string) int {
 		return runClean(rest)
 	case "sbom":
 		return runSBOM(rest)
+	case "provenance":
+		return runProvenance(rest)
 	case "exec":
 		return runExec(rest)
 	case "help", "-h", "--help":

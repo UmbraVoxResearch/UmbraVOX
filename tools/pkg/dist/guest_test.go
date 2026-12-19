@@ -49,7 +49,10 @@ func runReproStep(t *testing.T, preexisting bool, cabalRC, freeMB int) reproStep
 			t.Fatal(err)
 		}
 	}
-	step := ReproGuestSteps("tok", buildDir, 1797626067, "v0.7.0")
+	step, err := ReproGuestSteps("tok", buildDir, testSource, mustRegistry(t, testRegistry), 1797626067, "v0.7.0")
+	if err != nil {
+		t.Fatal(err)
+	}
 	step = strings.ReplaceAll(step, "/output", dir)
 	step = strings.ReplaceAll(step, "/cache", filepath.Join(dir, "cache"))
 	cmd := exec.Command("bash", "-c", step)
@@ -88,7 +91,9 @@ func TestReproStepCleanBuild(t *testing.T) {
 	if r.buildDir {
 		t.Fatal("the second build's directory was left on the cache disk")
 	}
-	want := "tok 1797626067 v0.7.0 " + ReproBuildDir("tok") + " " + r.stageDir
+	want := "tok 1797626067 v0.7.0 " + ReproBuildDir("tok") + " " + r.stageDir +
+		" --commit " + testCommit + " --tree " + testTree + " --dirty 0 --dirty-digest  --commit-time " +
+		strconv.FormatInt(testSource.CommitTime, 10) + " --registry-revision t1 --registry-sha256 " + mustRegistry(t, testRegistry).SHA256
 	if r.staged != want {
 		t.Fatalf("packaging got %q, want %q", r.staged, want)
 	}
@@ -134,6 +139,62 @@ func TestReproBuildDir(t *testing.T) {
 	}
 	if ReproBuildDir("ab12") == StrictProfileBuildDir || ReproBuildDir("ab12") == "dist-newstyle" {
 		t.Fatal("the second build shares a build directory with the first")
+	}
+}
+
+// The packaging step carries the build's identity to the guest as plain
+// shell words: a dirty source passes its digest, a clean one an empty word
+// (quoted, so the shell keeps it one argument), and an identity that is
+// not a plain word is refused before any command is built.
+func TestPackagingStep(t *testing.T) {
+	reg := mustRegistry(t, testRegistry)
+	step, err := PackagingStep("tok", "/output/dist-stage", 1797626067, testVersion, StrictProfileBuildDir, testSource, reg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"bash scripts/dist-package-linux.sh tok 1797626067 v0.7.0 " + StrictProfileBuildDir + " /output/dist-stage --commit " + testCommit,
+		" --tree " + testTree + " --dirty 0 --dirty-digest '' --commit-time " + strconv.FormatInt(testSource.CommitTime, 10) + " ",
+	} {
+		if !strings.Contains(step, want) {
+			t.Errorf("step lacks %q: %s", want, step)
+		}
+	}
+	if !strings.HasSuffix(step, " --registry-revision t1 --registry-sha256 "+reg.SHA256) {
+		t.Errorf("step does not end with the registry: %s", step)
+	}
+	dirty := testSource
+	dirty.Dirty, dirty.DirtyDigest = true, strings.Repeat("d", 64)
+	dstep, err := PackagingStep("tok", "/output/dist-stage", 1797626067, testVersion, StrictProfileBuildDir, dirty, reg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(dstep, " --dirty 1 --dirty-digest "+dirty.DirtyDigest+" ") || strings.Contains(dstep, "''") {
+		t.Errorf("dirty source not passed with its digest: %s", dstep)
+	}
+	for name, bad := range map[string]func(Source, *Registry) (string, error){
+		"version with a space": func(s Source, r *Registry) (string, error) {
+			return PackagingStep("tok", "/output/dist-stage", 1, "v0.7.0 x", StrictProfileBuildDir, s, r)
+		},
+		"commit that the shell would expand": func(s Source, r *Registry) (string, error) {
+			s.Commit = "$(id)"
+			return PackagingStep("tok", "/output/dist-stage", 1, testVersion, StrictProfileBuildDir, s, r)
+		},
+		"token with a quote": func(s Source, r *Registry) (string, error) {
+			return PackagingStep("ab'c", "/output/dist-stage", 1, testVersion, StrictProfileBuildDir, s, r)
+		},
+		"registry revision with a semicolon": func(s Source, r *Registry) (string, error) {
+			c := *r
+			c.Revision = "t1;id"
+			return PackagingStep("tok", "/output/dist-stage", 1, testVersion, StrictProfileBuildDir, s, &c)
+		},
+		"build directory with a newline": func(s Source, r *Registry) (string, error) {
+			return PackagingStep("tok", "/output/dist-stage", 1, testVersion, "dist-newstyle/x\ny", s, r)
+		},
+	} {
+		if step, err := bad(testSource, reg); err == nil {
+			t.Errorf("%s: built %q", name, step)
+		}
 	}
 }
 

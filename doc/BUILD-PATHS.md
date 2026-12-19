@@ -60,6 +60,25 @@ All commands share the same disk setup:
   │   │   removed before the bundled loader starts; REV-D4)
   │   ├── share/doc/umbravox/{LICENSE,NOTICE,INSTALL.txt,STATUS.txt,HARDENING.txt,
   │   │                          BUNDLED-LIBRARIES.txt}
+  │   ├── share/doc/umbravox/{BUILD-INFO.json,sbom.cdx.json,THIRD-PARTY-NOTICES.txt,
+  │   │                          licenses/}   the package's provenance (review R08/R12):
+  │   │   tools/cmd/umbravox-vm is built in the dev VM from this tree (Go of the
+  │   │   image, offline) and `umbravox-vm provenance generate` writes them from the
+  │   │   host-supplied identity flags (--commit --tree --dirty --dirty-digest
+  │   │   --commit-time --registry-revision --registry-sha256), the cabal plan
+  │   │   (cache/plan.json closure of the two executables), the bundled library
+  │   │   list (sha256  soname  store path) and csrc/PROVENANCE.tsv:
+  │   │   BUILD-INFO.json binds the package to its build (status, version, target,
+  │   │   profile, source commit/tree/dirty/digest/commit time, registry, toolchain,
+  │   │   sha256 of the SBOM, the notices and every license text); sbom.cdx.json is
+  │   │   CycloneDX 1.5, timestamp = SOURCE_DATE_EPOCH, components sorted (so two
+  │   │   builds of one tree write the same bytes; no run token in the package);
+  │   │   THIRD-PARTY-NOTICES.txt indexes every component with its license and the
+  │   │   texts under licenses/ (packaging/licenses, csrc/krml and csrc/fiat license
+  │   │   files). A component without a license entry in tools/pkg/dist/licenses.go,
+  │   │   a missing text, or a linked registry row of an origin without a component
+  │   │   rule (only `own` is deliberately not a component) fails the packaging. The
+  │   │   go build must leave go.mod and go.sum unchanged.
   │   ├── hardening of both executables read with readelf BEFORE archiving (REV-D4,
   │   │   review R11): full RELRO (GNU_RELRO + BIND_NOW, linked in UmbraVox.cabal)
   │   │   and a non-executable stack required; PIE recorded, not required (the
@@ -74,21 +93,38 @@ All commands share the same disk setup:
   │       bin directory and a moved package, and hand the bundled loader no LD_*
   │       (with a control showing the loader honours them without the launcher);
   │       the hardening measured again on the extracted executables must equal
-  │       the packaged measurement and HARDENING.txt must state it
+  │       the packaged measurement and HARDENING.txt must state it; the
+  │       provenance of the extracted package is read back with
+  │       `umbravox-vm provenance verify` (the code the host reads the archive
+  │       with) against the build's identity, after refusal controls: read as
+  │       built from another commit, a copy without a listed license text, a
+  │       copy with an altered SBOM are each refused and the refusal names the
+  │       cause; the SBOM, notices digests and text count measured on the
+  │       extracted package go into stage.json (provenance)
   │       → stage.json
   └── host: validate the stage (run token, target set exact, names, version,
             profile, smoke PASS, archive structure: no links/traversal, ELF
             x86-64, bin/ launchers executable #!/bin/sh, executables full RELRO and
             non-executable stack read from the ELF's program headers and PT_DYNAMIC
             by tools/pkg/dist itself, the stage's hardening record equal to that
-            measurement), write dist.partial-<token>/ with SHA256SUMS and
-            BUILD-MANIFEST.json, re-verify, rename to dist/.  Any failure: no dist/.
+            measurement; the provenance members read from the archive
+            (InspectPackage): BUILD-INFO.json consistent in itself (digests against
+            the bytes beside it, the SBOM a CycloneDX 1.5 document of this version
+            and build time, every listed text present and named in the notices,
+            nothing unlisted), bound to THIS build (version, target, profile, commit,
+            tree, dirty flag and digest, commit time, registry), and the stage's
+            provenance record equal to what was measured), write dist.partial-<token>/
+            with SHA256SUMS and BUILD-MANIFEST.json, re-verify, rename to dist/.
+            Any failure: no dist/.
 
 dist/                             UNSIGNED-DEVELOPMENT-NOT-PRODUCTION (never published by a build)
   ├── BUILD-MANIFEST.json          run token, source commit/tree/dirty, registry sha256,
   │                                version, toolchain (GHC, cabal, gcc, glibc, VM system),
   │                                per-target path/size/sha256/smoke checks/hardening
-  │                                (pie, relro, nx per executable), research targets
+  │                                (pie, relro, nx per executable)/provenance (sbom
+  │                                sha256, notices sha256, license text count; the same
+  │                                record the package's BUILD-INFO.json yields), research
+  │                                targets
   ├── SHA256SUMS
   └── linux-x86_64/umbravox-<version>-linux-x86_64-strict.tar.gz
 
@@ -103,12 +139,16 @@ dist/                             UNSIGNED-DEVELOPMENT-NOT-PRODUCTION (never pub
   │         --builddir=dist-newstyle/mvp-profile-repro-<token> (FRESH directory:
   │         nothing compiled by the first build is reused; log
   │         build/vm-output/cabal-build-repro.log); the same
-  │         scripts/dist-package-linux.sh with that directory; the directory is
+  │         scripts/dist-package-linux.sh with that directory and the same
+  │         identity flags (the package's BUILD-INFO.json names the same source
+  │         and registry as the first build's; the SBOM is the same document
+  │         because its timestamp is the commit's time); the directory is
   │         removed again whatever the outcome
   ├── host: the log must show the library and both executables built and at
   │         least one module compiled, never "Up to date"; the stage is
   │         validated like a build's; every package's path, size, sha256,
-  │         version line, toolchain and hardening record compared with dist/
+  │         version line, toolchain, hardening record and provenance record
+  │         compared with dist/
   └── build/dist-reproducibility/<manifest sha256>.json (+ the second build's
             packages beside it): REPRODUCIBLE or NOT-REPRODUCIBLE; exit 0 only
             for REPRODUCIBLE. Same VM image and dependency store as the first

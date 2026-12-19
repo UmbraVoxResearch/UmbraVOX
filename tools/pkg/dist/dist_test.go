@@ -5,8 +5,10 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"crypto/sha256"
 	"debug/elf"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -16,6 +18,92 @@ import (
 )
 
 const testVersion = "v0.7.0"
+
+// The build a test package belongs to: a source identity with the shape
+// the binding checks (40-hex commit and tree, commit time) and the
+// registry of testRegistry.
+var (
+	testCommit = strings.Repeat("0", 39) + "1"
+	testTree   = strings.Repeat("a", 40)
+	testSource = Source{Commit: testCommit, Tree: testTree, CommitTime: 1797655550}
+)
+
+func testToolchain() map[string]string {
+	return map[string]string{"ghc": "9.14.1", "cabal": "3.16.0.0", "gcc": "15.2.0", "glibc": "glibc-2.42-61", "vm_system": "/nix/store/" + strings.Repeat("b", 32) + "-nixos-system"}
+}
+
+func testBinding(reg *Registry) Binding {
+	return bindingOf(testVersion, reg.Required()[0], testSource, reg)
+}
+
+// testComponents is a package's third-party components: a bundled library
+// (vendored text), a GHC boot library (vendored text) and krmllib (a text
+// taken from the tree), from the real tables.
+func testComponents() []Component {
+	glibc, err := BundledComponents([]BundledLibrary{{SHA256: strings.Repeat("c", 64), Name: "libc.so.6",
+		StorePath: "/nix/store/" + strings.Repeat("d", 32) + "-glibc-2.42-61/lib/libc.so.6"}})
+	if err != nil {
+		panic(err)
+	}
+	ghc, err := HaskellComponents([]byte(`{"install-plan":[
+		{"id":"base-4.22.0.0-9f07","type":"pre-existing","pkg-name":"base","pkg-version":"4.22.0.0"},
+		{"id":"UmbraVox-0.7.0-inplace","type":"configured","pkg-name":"UmbraVox","pkg-version":"0.7.0","depends":["base-4.22.0.0-9f07"]},
+		{"id":"UmbraVox-0.7.0-inplace-umbravox","type":"configured","pkg-name":"UmbraVox","pkg-version":"0.7.0","component-name":"exe:umbravox","depends":["UmbraVox-0.7.0-inplace"]}]}`), "exe:umbravox")
+	if err != nil {
+		panic(err)
+	}
+	kr := Component{CDX: CDXComponent{Type: "library", Name: "karamel-krmllib-prims", Version: "0.0.0", Licenses: originLicenses["krmllib"].choices()},
+		Group: "C component", License: originLicenses["krmllib"].expression(), Texts: originLicenses["krmllib"].Texts, Copyright: originLicenses["krmllib"].Copyright}
+	return append(append(glibc, ghc...), kr)
+}
+
+// provenanceFixture writes the provenance of a test package the way the
+// guest does (WriteProvenance) and returns its members as archive entries
+// and the record the stage and the manifest carry.
+func provenanceFixture(t *testing.T, reg *Registry, root string) ([]entry, ProvenanceRef) {
+	t.Helper()
+	dir := t.TempDir()
+	_, ref, err := WriteProvenance(repositoryRoot(t), dir, testBinding(reg), testComponents(), testSource.CommitTime, testToolchain())
+	if err != nil {
+		t.Fatalf("provenance fixture: %v", err)
+	}
+	var es []entry
+	add := func(rel string, body []byte) {
+		mode := int64(0o644)
+		es = append(es, entry{name: root + "/" + rel, typ: tar.TypeReg, mode: mode, body: body})
+	}
+	doc := filepath.Join(dir, "share", "doc", "umbravox")
+	for _, n := range []string{"BUILD-INFO.json", "sbom.cdx.json", "THIRD-PARTY-NOTICES.txt"} {
+		body, err := os.ReadFile(filepath.Join(doc, n))
+		if err != nil {
+			t.Fatal(err)
+		}
+		add("share/doc/umbravox/"+n, body)
+	}
+	names, err := filepath.Glob(filepath.Join(doc, "licenses", "*"))
+	if err != nil || len(names) == 0 {
+		t.Fatalf("provenance fixture: no license text written (%v)", err)
+	}
+	for _, n := range names {
+		body, err := os.ReadFile(n)
+		if err != nil {
+			t.Fatal(err)
+		}
+		add(PackageLicensesDir+"/"+filepath.Base(n), body)
+	}
+	return es, ref
+}
+
+// repositoryRoot is the repository the tests run in (packaging/ and csrc/
+// are read from it, like the registry in TestRepositoryRegistryValid).
+func repositoryRoot(t *testing.T) string {
+	t.Helper()
+	root, err := filepath.Abs(filepath.Join("..", "..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return root
+}
 
 const testRegistry = `{
   "schema": 1, "revision": "t1", "authority": "test",
@@ -133,7 +221,8 @@ type entry struct {
 	body []byte
 }
 
-func goodEntries(root string) []entry {
+func goodEntries(t *testing.T, root string) []entry {
+	t.Helper()
 	es := []entry{{name: root + "/", typ: tar.TypeDir, mode: 0o755}}
 	for _, m := range requiredMembers {
 		e := entry{name: root + "/" + m, typ: tar.TypeReg, mode: 0o644, body: []byte("x")}
@@ -145,9 +234,14 @@ func goodEntries(root string) []entry {
 		if strings.HasPrefix(m, "bin/") {
 			e.mode, e.body = 0o755, []byte("#!/bin/sh\nexec true\n")
 		}
+		switch m {
+		case BuildInfoFile, SBOMFile, NoticesFile:
+			continue // written by the provenance fixture below
+		}
 		es = append(es, e)
 	}
-	return es
+	prov, _ := provenanceFixture(t, mustRegistry(t, testRegistry), root)
+	return append(es, prov...)
 }
 
 func writeArchive(t *testing.T, file string, es []entry) {
@@ -223,41 +317,83 @@ func TestCheckArchive(t *testing.T) {
 	root := "umbravox-v0.7.0-linux-x86_64-strict"
 	dir := t.TempDir()
 	good := filepath.Join(dir, "good.tar.gz")
-	writeArchive(t, good, goodEntries(root))
+	writeArchive(t, good, goodEntries(t, root))
 	if err := CheckArchive(good, root); err != nil {
 		t.Fatalf("good archive: %v", err)
 	}
 	bad := map[string][]entry{
-		"traversal":      append(goodEntries(root), entry{name: root + "/../evil", typ: tar.TypeReg, mode: 0o644, body: []byte("x")}),
-		"absolute":       append(goodEntries(root), entry{name: "/etc/evil", typ: tar.TypeReg, mode: 0o644, body: []byte("x")}),
-		"outside root":   append(goodEntries(root), entry{name: "other/file", typ: tar.TypeReg, mode: 0o644, body: []byte("x")}),
-		"symlink":        append(goodEntries(root), entry{name: root + "/lib/link", typ: tar.TypeSymlink, mode: 0o777}),
-		"missing member": goodEntries(root)[:len(goodEntries(root))-1],
-		"duplicate":      append(goodEntries(root), entry{name: root + "/bin/umbravox", typ: tar.TypeReg, mode: 0o755, body: []byte("y")}),
-		"wrong arch": withELF(goodEntries(root), root,
+		"traversal":      append(goodEntries(t, root), entry{name: root + "/../evil", typ: tar.TypeReg, mode: 0o644, body: []byte("x")}),
+		"absolute":       append(goodEntries(t, root), entry{name: "/etc/evil", typ: tar.TypeReg, mode: 0o644, body: []byte("x")}),
+		"outside root":   append(goodEntries(t, root), entry{name: "other/file", typ: tar.TypeReg, mode: 0o644, body: []byte("x")}),
+		"symlink":        append(goodEntries(t, root), entry{name: root + "/lib/link", typ: tar.TypeSymlink, mode: 0o777}),
+		"missing member": withoutMember(goodEntries(t, root), root+"/share/doc/umbravox/INSTALL.txt"),
+		"duplicate":      append(goodEntries(t, root), entry{name: root + "/bin/umbravox", typ: tar.TypeReg, mode: 0o755, body: []byte("y")}),
+		"wrong arch": withELF(goodEntries(t, root), root,
 			hardenedELF(elfState{relro: true, bindNow: true, machine: elf.EM_AARCH64}), 0o755),
-		"not elf":            withELF(goodEntries(root), root, []byte("#!/bin/sh\n"), 0o755),
-		"not executable":     withELF(goodEntries(root), root, goodELF(), 0o644),
-		"no program headers": withELF(goodEntries(root), root, elfHeader(elf.EM_X86_64), 0o755),
+		"not elf":            withELF(goodEntries(t, root), root, []byte("#!/bin/sh\n"), 0o755),
+		"not executable":     withELF(goodEntries(t, root), root, goodELF(), 0o644),
+		"no program headers": withELF(goodEntries(t, root), root, elfHeader(elf.EM_X86_64), 0o755),
 		// REV-D4: full RELRO and a non-executable stack are required of every
 		// executable; the fault controls cover each missing part.
-		"no relro segment": withELF(goodEntries(root), root,
+		"no relro segment": withELF(goodEntries(t, root), root,
 			hardenedELF(elfState{bindNow: true, machine: elf.EM_X86_64}), 0o755),
-		"partial relro (no bind now)": withELF(goodEntries(root), root,
+		"partial relro (no bind now)": withELF(goodEntries(t, root), root,
 			hardenedELF(elfState{relro: true, machine: elf.EM_X86_64}), 0o755),
-		"executable stack": withELF(goodEntries(root), root,
+		"executable stack": withELF(goodEntries(t, root), root,
 			hardenedELF(elfState{relro: true, bindNow: true, execStack: true, machine: elf.EM_X86_64}), 0o755),
-		"shared object (DYN, no interpreter)": withELF(goodEntries(root), root, sharedObject(), 0o755),
-		"headless without relro": withMember(goodEntries(root), root+"/libexec/umbravox-headless",
+		"shared object (DYN, no interpreter)": withELF(goodEntries(t, root), root, sharedObject(), 0o755),
+		"headless without relro": withMember(goodEntries(t, root), root+"/libexec/umbravox-headless",
 			hardenedELF(elfState{machine: elf.EM_X86_64}), 0o755),
-		"wrong root (mix)": goodEntries("umbravox-v0.6.0-linux-x86_64-strict"),
-		"launcher not executable": withMember(goodEntries(root), root+"/bin/umbravox-headless",
+		"wrong root (mix)": goodEntries(t, "umbravox-v0.6.0-linux-x86_64-strict"),
+		"launcher not executable": withMember(goodEntries(t, root), root+"/bin/umbravox-headless",
 			[]byte("#!/bin/sh\nexec true\n"), 0o644),
-		"launcher not sh": withMember(goodEntries(root), root+"/bin/umbravox",
+		"launcher not sh": withMember(goodEntries(t, root), root+"/bin/umbravox",
 			[]byte("#!/bin/bash\nexec true\n"), 0o755),
-		"launcher empty": withMember(goodEntries(root), root+"/bin/umbravox", nil, 0o755),
-		"extra bin file not a script": append(goodEntries(root),
+		"launcher empty": withMember(goodEntries(t, root), root+"/bin/umbravox", nil, 0o755),
+		"extra bin file not a script": append(goodEntries(t, root),
 			entry{name: root + "/bin/tool", typ: tar.TypeReg, mode: 0o755, body: []byte("x")}),
+		// Review R08/R12: the provenance members must be present, consistent
+		// in themselves (digests against the bytes beside them) and a valid
+		// document; the binding to the build is judged by InspectPackage
+		// (TestInspectPackage).
+		"no BUILD-INFO.json":         withoutMember(goodEntries(t, root), root+"/"+BuildInfoFile),
+		"no SBOM":                    withoutMember(goodEntries(t, root), root+"/"+SBOMFile),
+		"no notices":                 withoutMember(goodEntries(t, root), root+"/"+NoticesFile),
+		"no license texts":           withoutPrefix(goodEntries(t, root), root+"/"+PackageLicensesDir+"/"),
+		"no SBOM content":            withMember(goodEntries(t, root), root+"/"+SBOMFile, nil, 0o644),
+		"status production":          withBuildInfo(t, goodEntries(t, root), root, func(b *BuildInfo) { b.Status = "PRODUCTION" }),
+		"dirty build without digest": withBuildInfo(t, goodEntries(t, root), root, func(b *BuildInfo) { b.Source.Dirty = true }),
+		"clean build with a digest": withBuildInfo(t, goodEntries(t, root), root, func(b *BuildInfo) {
+			b.Source.DirtyDigest = strings.Repeat("d", 64)
+		}),
+		"short commit":            withBuildInfo(t, goodEntries(t, root), root, func(b *BuildInfo) { b.Source.Commit = "abc" }),
+		"no toolchain":            withBuildInfo(t, goodEntries(t, root), root, func(b *BuildInfo) { b.Toolchain = nil }),
+		"SBOM path elsewhere":     withBuildInfo(t, goodEntries(t, root), root, func(b *BuildInfo) { b.SBOM.Path = "sbom.json" }),
+		"no texts listed":         withBuildInfo(t, goodEntries(t, root), root, func(b *BuildInfo) { b.Licenses.Texts = nil }),
+		"SBOM digest is not ours": withBuildInfo(t, goodEntries(t, root), root, func(b *BuildInfo) { b.SBOM.SHA256 = strings.Repeat("e", 64) }),
+		"notices digest is not ours": withBuildInfo(t, goodEntries(t, root), root, func(b *BuildInfo) {
+			b.Notices.SHA256 = strings.Repeat("e", 64)
+		}),
+		"a listed text's digest is wrong": withBuildInfo(t, goodEntries(t, root), root, func(b *BuildInfo) {
+			b.Licenses.Texts[0].SHA256 = strings.Repeat("e", 64)
+		}),
+		"a listed text is missing": withoutMember(goodEntries(t, root),
+			root+"/"+PackageLicensesDir+"/LGPL-2.1.txt"),
+		"a text is not listed": withBuildInfo(t, goodEntries(t, root), root, func(b *BuildInfo) {
+			b.Licenses.Texts = b.Licenses.Texts[1:]
+		}),
+		"the SBOM is not JSON": withMember(withBuildInfo(t, goodEntries(t, root), root, func(b *BuildInfo) {
+			b.SBOM.SHA256 = sha256Hex([]byte("not json"))
+		}), root+"/"+SBOMFile, []byte("not json"), 0o644),
+		"the SBOM names another version": withMember(withBuildInfo(t, goodEntries(t, root), root, func(b *BuildInfo) {
+			b.SBOM.SHA256 = sha256Hex(mustSBOM(t, "v0.6.0"))
+		}), root+"/"+SBOMFile, mustSBOM(t, "v0.6.0"), 0o644),
+		"the SBOM has another timestamp": withMember(withBuildInfo(t, goodEntries(t, root), root, func(b *BuildInfo) {
+			b.SBOM.SHA256 = sha256Hex(mustSBOMAt(t, testSource.CommitTime+1))
+		}), root+"/"+SBOMFile, mustSBOMAt(t, testSource.CommitTime+1), 0o644),
+		"the notices do not name a text": withMember(withBuildInfo(t, goodEntries(t, root), root, func(b *BuildInfo) {
+			b.Notices.SHA256 = sha256Hex([]byte("UmbraVOX v0.7.0 (linux-x86_64, strict profile)\nLicense: LGPL-2.1-or-later\n"))
+		}), root+"/"+NoticesFile, []byte("UmbraVOX v0.7.0 (linux-x86_64, strict profile)\nLicense: LGPL-2.1-or-later\n"), 0o644),
 	}
 	for name, es := range bad {
 		f := filepath.Join(dir, strings.ReplaceAll(name, " ", "-")+".tar.gz")
@@ -282,7 +418,7 @@ func TestInspectArchive(t *testing.T) {
 	root := "umbravox-v0.7.0-linux-x86_64-strict"
 	dir := t.TempDir()
 	file := filepath.Join(dir, "good.tar.gz")
-	writeArchive(t, file, goodEntries(root))
+	writeArchive(t, file, goodEntries(t, root))
 	h, err := InspectArchive(file, root)
 	if err != nil {
 		t.Fatalf("good archive: %v", err)
@@ -303,7 +439,7 @@ func TestInspectArchive(t *testing.T) {
 		t.Errorf("record equal to the measurement refused: %v", err)
 	}
 	// A PIE build (if the toolchain ever links one) is accepted and recorded.
-	pie := withMember(goodEntries(root), root+"/libexec/umbravox",
+	pie := withMember(goodEntries(t, root), root+"/libexec/umbravox",
 		hardenedELF(elfState{pie: true, relro: true, bindNow: true, machine: elf.EM_X86_64}), 0o755)
 	writeArchive(t, file, pie)
 	h, err = InspectArchive(file, root)
@@ -389,7 +525,7 @@ func stageGood(t *testing.T, stage, token string, mutate func(*StageFile)) {
 	t.Helper()
 	reg := mustRegistry(t, testRegistry)
 	tg := reg.Required()[0]
-	writeArchive(t, filepath.Join(stage, tg.ID, tg.ArtifactName(testVersion)), goodEntries(tg.RootDir(testVersion)))
+	writeArchive(t, filepath.Join(stage, tg.ID, tg.ArtifactName(testVersion)), goodEntries(t, tg.RootDir(testVersion)))
 	writeStage(t, stage, token, mutate)
 }
 
@@ -399,6 +535,7 @@ func writeStage(t *testing.T, stage, token string, mutate func(*StageFile)) {
 	reg := mustRegistry(t, testRegistry)
 	tg := reg.Required()[0]
 	dir := filepath.Join(stage, tg.ID)
+	_, ref := provenanceFixture(t, reg, tg.RootDir(testVersion))
 	sf := StageFile{
 		RunToken: token, Target: tg.ID, Artifact: tg.ArtifactName(testVersion),
 		Version: testVersion, Profile: "strict",
@@ -409,6 +546,7 @@ func writeStage(t *testing.T, stage, token string, mutate func(*StageFile)) {
 			"libexec/umbravox":          {RELRO: RelroFull, NX: true},
 			"libexec/umbravox-headless": {RELRO: RelroFull, NX: true},
 		},
+		Provenance: &ref,
 	}
 	if mutate != nil {
 		mutate(&sf)
@@ -423,9 +561,12 @@ func TestValidateStage(t *testing.T) {
 	reg := mustRegistry(t, testRegistry)
 	stage := t.TempDir()
 	stageGood(t, stage, "tok", nil)
-	arts, err := ValidateStage(stage, reg, "tok", testVersion)
+	arts, err := ValidateStage(stage, reg, "tok", testVersion, testSource)
 	if err != nil || len(arts) != 1 {
 		t.Fatalf("good stage: %v %v", arts, err)
+	}
+	if arts[0].Provenance.LicenseTexts == 0 || arts[0].Provenance.SBOMSHA256 == "" {
+		t.Fatalf("the artifact carries no provenance: %+v", arts[0].Provenance)
 	}
 	bad := map[string]func(string){
 		"stale token":     func(s string) { stageGood(t, s, "old", nil) },
@@ -446,10 +587,33 @@ func TestValidateStage(t *testing.T) {
 		"hardening record lacks the headless executable": func(s string) {
 			stageGood(t, s, "tok", func(f *StageFile) { delete(f.Hardening, "libexec/umbravox-headless") })
 		},
+		// Review R08/R12: the stage record must carry the provenance the
+		// package holds, and the package must name this build's source.
+		"no provenance record": func(s string) { stageGood(t, s, "tok", func(f *StageFile) { f.Provenance = nil }) },
+		"other SBOM in the record": func(s string) {
+			stageGood(t, s, "tok", func(f *StageFile) { f.Provenance.SBOMSHA256 = strings.Repeat("e", 64) })
+		},
+		"one text fewer in the record": func(s string) {
+			stageGood(t, s, "tok", func(f *StageFile) { f.Provenance.LicenseTexts-- })
+		},
+		"package names another source": func(s string) {
+			reg := mustRegistry(t, testRegistry)
+			tg := reg.Required()[0]
+			root := tg.RootDir(testVersion)
+			writeArchive(t, filepath.Join(s, tg.ID, tg.ArtifactName(testVersion)), withBuildInfo(t, goodEntries(t, root), root, func(b *BuildInfo) { b.Source.Commit = strings.Repeat("f", 40) }))
+			writeStage(t, s, "tok", nil)
+		},
+		"package names another registry": func(s string) {
+			reg := mustRegistry(t, testRegistry)
+			tg := reg.Required()[0]
+			root := tg.RootDir(testVersion)
+			writeArchive(t, filepath.Join(s, tg.ID, tg.ArtifactName(testVersion)), withBuildInfo(t, goodEntries(t, root), root, func(b *BuildInfo) { b.Registry.SHA256 = strings.Repeat("e", 64) }))
+			writeStage(t, s, "tok", nil)
+		},
 		"archive without RELRO under a full record": func(s string) {
 			reg := mustRegistry(t, testRegistry)
 			tg := reg.Required()[0]
-			writeArchive(t, filepath.Join(s, tg.ID, tg.ArtifactName(testVersion)), withMember(goodEntries(tg.RootDir(testVersion)),
+			writeArchive(t, filepath.Join(s, tg.ID, tg.ArtifactName(testVersion)), withMember(goodEntries(t, tg.RootDir(testVersion)),
 				tg.RootDir(testVersion)+"/libexec/umbravox", hardenedELF(elfState{machine: elf.EM_X86_64}), 0o755))
 			writeStage(t, s, "tok", nil)
 		},
@@ -482,7 +646,7 @@ func TestValidateStage(t *testing.T) {
 	for name, setup := range bad {
 		s := t.TempDir()
 		setup(s)
-		if _, err := ValidateStage(s, reg, "tok", testVersion); err == nil {
+		if _, err := ValidateStage(s, reg, "tok", testVersion, testSource); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
 	}
@@ -493,11 +657,11 @@ func TestFinalizeAndVerify(t *testing.T) {
 	root := t.TempDir()
 	stage := filepath.Join(root, "stage")
 	stageGood(t, stage, "tok", nil)
-	arts, err := ValidateStage(stage, reg, "tok", testVersion)
+	arts, err := ValidateStage(stage, reg, "tok", testVersion, testSource)
 	if err != nil {
 		t.Fatal(err)
 	}
-	src := Source{Commit: "c1", Tree: "t1"}
+	src := testSource
 	m := NewManifest("tok", testVersion, src, reg)
 	if err := Finalize(root, m, arts); err != nil {
 		t.Fatalf("finalize: %v", err)
@@ -506,11 +670,29 @@ func TestFinalizeAndVerify(t *testing.T) {
 		t.Fatalf("verify: %v", err)
 	}
 	// Stale source, dirty tree, changed registry.
-	if _, err := Verify(root, reg, Source{Commit: "c2"}); err == nil {
+	if _, err := Verify(root, reg, Source{Commit: strings.Repeat("f", 40), Tree: testTree, CommitTime: testSource.CommitTime}); err == nil {
 		t.Error("other commit accepted")
 	}
-	if _, err := Verify(root, reg, Source{Commit: "c1", Dirty: true, DirtyDigest: "d"}); err == nil {
+	if _, err := Verify(root, reg, Source{Commit: testCommit, Tree: testTree, CommitTime: testSource.CommitTime, Dirty: true, DirtyDigest: strings.Repeat("d", 64)}); err == nil {
 		t.Error("changed working tree accepted")
+	}
+	// Review R08/R12: the manifest's provenance record must be what the
+	// package holds.
+	manifestPath := filepath.Join(root, "dist", "BUILD-MANIFEST.json")
+	data, _ := os.ReadFile(manifestPath)
+	var m2 Manifest
+	json.Unmarshal(data, &m2)
+	m2.Targets[0].Provenance.NoticesSHA256 = strings.Repeat("e", 64)
+	data, _ = json.MarshalIndent(m2, "", "  ")
+	os.WriteFile(manifestPath, append(data, '\n'), 0o644)
+	if _, err := Verify(root, reg, src); err == nil {
+		t.Error("a manifest with another provenance record accepted")
+	}
+	m2.Targets[0].Provenance = arts[0].Provenance
+	data, _ = json.MarshalIndent(m2, "", "  ")
+	os.WriteFile(manifestPath, append(data, '\n'), 0o644)
+	if _, err := Verify(root, reg, src); err != nil {
+		t.Errorf("the manifest with the package's record refused: %v", err)
 	}
 	if _, err := Verify(root, mustRegistry(t, strings.Replace(testRegistry, `"t1"`, `"t2"`, 1)), src); err == nil {
 		t.Error("changed registry accepted")
@@ -551,5 +733,156 @@ func TestQuarantine(t *testing.T) {
 	}
 	if _, err := Verify(root, mustRegistry(t, testRegistry), Source{}); err == nil {
 		t.Error("verify passed without a current dist/")
+	}
+}
+
+// withBuildInfo replaces BUILD-INFO.json with the result of mutate on the
+// good record (the digests are not recomputed: a changed field that the
+// check reads is the fault under test).
+func withBuildInfo(t *testing.T, es []entry, root string, mutate func(*BuildInfo)) []entry {
+	t.Helper()
+	for i := range es {
+		if es[i].name != root+"/"+BuildInfoFile {
+			continue
+		}
+		bi, err := parseBuildInfo(es[i].body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		mutate(&bi)
+		data, err := json.MarshalIndent(bi, "", "  ")
+		if err != nil {
+			t.Fatal(err)
+		}
+		es[i].body = append(data, '\n')
+		return es
+	}
+	t.Fatalf("no %s in the entries", BuildInfoFile)
+	return nil
+}
+
+// withoutMember drops the entry named name.
+func withoutMember(es []entry, name string) []entry {
+	out := es[:0]
+	for _, e := range es {
+		if e.name != name {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+// withoutPrefix drops every entry whose name has the prefix p.
+func withoutPrefix(es []entry, p string) []entry {
+	out := es[:0]
+	for _, e := range es {
+		if !strings.HasPrefix(e.name, p) {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+func sha256Hex(b []byte) string {
+	s := sha256.Sum256(b)
+	return hex.EncodeToString(s[:])
+}
+
+func mustSBOM(t *testing.T, version string) []byte {
+	t.Helper()
+	b, err := PackageSBOM(version, testSource.CommitTime, testComponents())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+func mustSBOMAt(t *testing.T, epoch int64) []byte {
+	t.Helper()
+	b, err := PackageSBOM(testVersion, epoch, testComponents())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+// TestInspectPackage: the package bound to its build (review R08). The
+// good package is accepted and its provenance recorded as the fixture's;
+// a package whose BUILD-INFO.json names another version, target, profile,
+// source, dirty state, commit time or registry is refused.
+func TestInspectPackage(t *testing.T) {
+	reg := mustRegistry(t, testRegistry)
+	root := reg.Required()[0].RootDir(testVersion)
+	dir := t.TempDir()
+	file := filepath.Join(dir, "good.tar.gz")
+	_, ref := provenanceFixture(t, reg, root)
+	writeArchive(t, file, goodEntries(t, root))
+	info, err := InspectPackage(file, root, testBinding(reg))
+	if err != nil {
+		t.Fatalf("good package: %v", err)
+	}
+	if info.Provenance != ref || len(info.Hardening) != 2 {
+		t.Fatalf("measured %+v, want %+v", info, ref)
+	}
+	bad := map[string]Binding{
+		"version":       {Version: "v0.6.0", Target: "linux-x86_64", Profile: "strict", Source: testSource, Registry: testBinding(reg).Registry},
+		"target":        {Version: testVersion, Target: "linux-aarch64", Profile: "strict", Source: testSource, Registry: testBinding(reg).Registry},
+		"profile":       {Version: testVersion, Target: "linux-x86_64", Profile: "development", Source: testSource, Registry: testBinding(reg).Registry},
+		"commit":        {Version: testVersion, Target: "linux-x86_64", Profile: "strict", Source: Source{Commit: strings.Repeat("f", 40), Tree: testTree, CommitTime: testSource.CommitTime}, Registry: testBinding(reg).Registry},
+		"tree":          {Version: testVersion, Target: "linux-x86_64", Profile: "strict", Source: Source{Commit: testCommit, Tree: strings.Repeat("f", 40), CommitTime: testSource.CommitTime}, Registry: testBinding(reg).Registry},
+		"dirty":         {Version: testVersion, Target: "linux-x86_64", Profile: "strict", Source: Source{Commit: testCommit, Tree: testTree, CommitTime: testSource.CommitTime, Dirty: true, DirtyDigest: strings.Repeat("d", 64)}, Registry: testBinding(reg).Registry},
+		"commit time":   {Version: testVersion, Target: "linux-x86_64", Profile: "strict", Source: Source{Commit: testCommit, Tree: testTree, CommitTime: testSource.CommitTime + 1}, Registry: testBinding(reg).Registry},
+		"registry":      {Version: testVersion, Target: "linux-x86_64", Profile: "strict", Source: testSource, Registry: RegistryRef{Revision: "t1", SHA256: strings.Repeat("e", 64)}},
+		"registry rev":  {Version: testVersion, Target: "linux-x86_64", Profile: "strict", Source: testSource, Registry: RegistryRef{Revision: "t2", SHA256: testBinding(reg).Registry.SHA256}},
+		"registry path": {Version: testVersion, Target: "linux-x86_64", Profile: "strict", Source: testSource, Registry: RegistryRef{Path: "packaging/other.json", Revision: testBinding(reg).Registry.Revision, SHA256: testBinding(reg).Registry.SHA256}},
+		"no source":     {Version: testVersion, Target: "linux-x86_64", Profile: "strict"},
+	}
+	for name, want := range bad {
+		if _, err := InspectPackage(file, root, want); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	// Without a binding (InspectArchive) the package is judged on its own
+	// terms only; a broken record is still refused (TestInspectPackageRecordFaults).
+	if _, err := InspectArchive(file, root); err != nil {
+		t.Fatalf("good package on its own terms: %v", err)
+	}
+}
+
+// A package whose every member is present but whose BUILD-INFO.json is at
+// fault is refused for the record's fault, by name, both against the
+// build's binding and (where the fault is the record's own) without one:
+// a source commit that is not a git object name; a registry path that is
+// not the build's (the registry is bound by its path as well as by its
+// revision and digest — review of the B5 fix, note 2: the path was written
+// but never compared), which only the binding can tell, since the record
+// is complete in itself; and no registry path at all, which is the
+// record's own fault. (Before, the "broken record" case was an archive of
+// the provenance members alone, refused for a missing executable whatever
+// the record said.)
+func TestInspectPackageRecordFaults(t *testing.T) {
+	reg := mustRegistry(t, testRegistry)
+	root := reg.Required()[0].RootDir(testVersion)
+	file := filepath.Join(t.TempDir(), "fault.tar.gz")
+	for name, c := range map[string]struct {
+		mutate  func(*BuildInfo)
+		binding string // a word of the refusal against the binding
+		self    string // a word of the refusal without a binding; "" = accepted
+	}{
+		"source commit not an object name": {mutate: func(b *BuildInfo) { b.Source.Commit = "short" }, binding: "source commit", self: "source commit"},
+		"another registry path":            {mutate: func(b *BuildInfo) { b.Registry.Path = "packaging/other-targets.json" }, binding: "packaging/other-targets.json"},
+		"no registry path":                 {mutate: func(b *BuildInfo) { b.Registry.Path = "" }, binding: "registry path", self: "registry path"},
+	} {
+		writeArchive(t, file, withBuildInfo(t, goodEntries(t, root), root, c.mutate))
+		if _, err := InspectPackage(file, root, testBinding(reg)); err == nil || !strings.Contains(err.Error(), c.binding) {
+			t.Errorf("%s: against the build's binding %v, want a refusal naming %q", name, err, c.binding)
+		}
+		_, err := InspectArchive(file, root)
+		switch {
+		case c.self == "" && err != nil:
+			t.Errorf("%s: refused without a binding, which cannot tell: %v", name, err)
+		case c.self != "" && (err == nil || !strings.Contains(err.Error(), c.self)):
+			t.Errorf("%s: without a binding %v, want a refusal naming %q", name, err, c.self)
+		}
 	}
 }

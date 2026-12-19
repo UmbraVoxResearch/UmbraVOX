@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 package dist
 
-import "fmt"
+import (
+	"fmt"
+	"regexp"
+	"strings"
+)
 
 const (
 	// StrictProfileBuildDir is the build directory of the strict mvp-profile
@@ -41,6 +45,50 @@ if [ "$strict_warn" -ne 0 ]; then
 fi`
 }
 
+// PackagingStep is the guest command that packages the strict profile of
+// buildDir with scripts/dist-package-linux.sh and stages the result under
+// stageDir. The package's BUILD-INFO.json (review R08) is bound to the
+// source identity and the registry of the run, so the guest gets them as
+// arguments; every argument is a single shell word of a closed character
+// set, or the step is not built.
+func PackagingStep(token, stageDir string, epoch int64, version, buildDir string, src Source, reg *Registry) (string, error) {
+	dirty := "0"
+	if src.Dirty {
+		dirty = "1"
+	}
+	args := []string{"bash", "scripts/dist-package-linux.sh", token, fmt.Sprint(epoch), version, buildDir, stageDir,
+		"--commit", src.Commit, "--tree", src.Tree, "--dirty", dirty, "--dirty-digest", src.DirtyDigest,
+		"--commit-time", fmt.Sprint(src.CommitTime), "--registry-revision", reg.Revision, "--registry-sha256", reg.SHA256}
+	words := make([]string, len(args))
+	for i, a := range args {
+		w, err := shellArg(a)
+		if err != nil {
+			return "", fmt.Errorf("packaging step: %w", err)
+		}
+		words[i] = w
+	}
+	return strings.Join(words, " "), nil
+}
+
+// shellWord is a word the guest shell reads as one argument: no quoting
+// needed, nothing it would expand.
+var shellWord = regexp.MustCompile(`^[A-Za-z0-9_./:=+-]*$`)
+
+// shellArg renders one argument for a bash command line: a plain word is
+// written as is, the empty word as ” (an empty string in a joined command
+// would otherwise vanish and the next flag would become the value), and
+// anything else is refused rather than quoted: the caller's arguments are
+// identities and digests, and one that needs quoting is not what it claims.
+func shellArg(a string) (string, error) {
+	if a == "" {
+		return "''", nil
+	}
+	if !shellWord.MatchString(a) {
+		return "", fmt.Errorf("argument %q is not a plain shell word", a)
+	}
+	return a, nil
+}
+
 // ReproBuildDir is the fresh build directory of the second build.
 func ReproBuildDir(token string) string {
 	return "dist-newstyle/mvp-profile-repro-" + token
@@ -51,7 +99,11 @@ func ReproBuildDir(token string) string {
 // requires room on the cache disk, builds the strict profile from scratch
 // with the same step as the first build, packages with the same script,
 // and removes the build directory again whatever the outcome.
-func ReproGuestSteps(token, buildDir string, epoch int64, version string) string {
+func ReproGuestSteps(token, buildDir string, src Source, reg *Registry, epoch int64, version string) (string, error) {
+	pack, err := PackagingStep(token, ReproStageGuestDir, epoch, version, buildDir, src, reg)
+	if err != nil {
+		return "", err
+	}
 	return "set -euo pipefail\n" + fmt.Sprintf(`if [ -e %[1]s ]; then
   echo "=== %[1]s exists: the second build must start from a fresh build directory ==="
   exit 1
@@ -67,6 +119,5 @@ trap cleanup EXIT
 		StrictBuildStep(buildDir, "/output/"+ReproBuildLog) + fmt.Sprintf(`
 rm -rf %[1]s
 mkdir -p %[1]s
-bash scripts/dist-package-linux.sh %[2]s %[3]d %[4]s %[5]s %[1]s
-`, ReproStageGuestDir, token, epoch, version, buildDir)
+`, ReproStageGuestDir) + pack + "\n", nil
 }

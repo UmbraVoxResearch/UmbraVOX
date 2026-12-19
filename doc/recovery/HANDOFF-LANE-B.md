@@ -7,6 +7,230 @@ lanes end.
 
 ## State
 
+- 2026-12-19 07:26–08:35 UTC, **B5 package provenance (review R08, R12): done — every Linux package carries its
+  provenance under `share/doc/umbravox/` (`BUILD-INFO.json`, `sbom.cdx.json`, `THIRD-PARTY-NOTICES.txt`,
+  `licenses/` with 19 texts), bound to its build (status, version, target, profile, source commit, tree, dirty
+  flag and digest, commit time, target registry, toolchain) and to the bytes beside it (the SHA-256 of the SBOM,
+  the notices and every text); the dist smoke writes them in the guest, reads them back on the extracted package
+  with the host's code and refuses three tampered copies by name; the host reads the same members from the
+  archive and refuses a package that names another source, target, profile, version or registry, or whose
+  digests do not match; `stage.json` and `BUILD-MANIFEST.json` carry the provenance record, compared by the
+  reproducibility check. The dist smoke has 16 checks (was 14). The packages stay
+  UNSIGNED-DEVELOPMENT-NOT-PRODUCTION. Nothing committed (the brief forbids it).**
+  - **Design.** The guest's packaging step builds `umbravox-vm` in the VM (offline: `GOPROXY=off GOSUMDB=off
+    GOWORK=off GOFLAGS= GOTOOLCHAIN=local`, fails when the digest of `go.mod`/`go.sum` changed), runs the hidden
+    subcommand `umbravox-vm provenance generate` (`tools/cmd/umbravox-vm/cmd_provenance.go`), which writes
+    `share/doc/umbravox/` under the work directory from `tools/pkg/dist`: `WriteProvenance` judges what it wrote
+    as the host judges the archive (`PackageProvenance.Validate`), so nothing short of a complete provenance is
+    written. The SBOM (`PackageSBOM`, CycloneDX 1.5, deterministic: timestamp = SOURCE_DATE_EPOCH = commit
+    time, components sorted) has three groups: the Haskell closure from the build's `plan.json` (25 packages of
+    the strict profile), the C components of `csrc/PROVENANCE.tsv` with role `runtime`/`link-probe` (20 since the
+    review fix below: the extracted C, its two hand-written adapters and krmllib by file hash, the CryptoGen
+    stubs, HACL* and mlkem-native one each; the `own` rows, our other hand-written C, are not components), and
+    the bundled shared libraries from the library list (17 files, 11 nix packages) — 62 components (60 in the
+    runs below, before the fix); any component without a license entry is an error
+    (`nixLicenses`, keyed by the package name of the store path). The license texts are vendored in
+    `packaging/licenses/` (20 texts; the VM's nix store has no license files), `SOURCES.txt` records each with
+    its SHA-256 and origin (krmllib and fiat from the tree, the rest downloaded; recorded in `SOURCES.txt`),
+    `TestLicenseBundleIntegrity` checks the table against the directory. No run token in the package: the token
+    of a staged package is in `stage.json` only.
+  - **`scripts/dist-package-linux.sh`.** Usage is now `RUN_TOKEN SOURCE_DATE_EPOCH VERSION BUILDDIR STAGE_DIR
+    --commit C --tree T --dirty 0|1 --dirty-digest D --commit-time N --registry-revision R --registry-sha256 S`
+    (validated: 40-hex commit and tree, dirty 0|1, a 64-hex digest only when dirty, commit time = EPOCH,
+    registry revision `[A-Za-z0-9._-]+`, 64-hex registry digest; a violation exits 2 before any work directory
+    is made). The library list is `sha256  name  store path` (the digest of the packaged bytes), which
+    `BUNDLED-LIBRARIES.txt` now carries; two store paths for one library name are refused on the deduplicated
+    list (ldd lists the loader itself with `=>` on this glibc). Section 4b writes the provenance; section 6
+    runs `provenance verify` on the extracted package after three refusal controls (a record that names another
+    commit, a copy without `licenses/LGPL-2.1.txt`, a copy with an altered `sbom.cdx.json`), then measures the
+    SBOM digest, the notices digest and the number of texts; section 7 puts them into `stage.json` as
+    `provenance`. `packaging/targets.json`: revision `2026-12-19.2`, registry sha256 `d22bd75d…`, smoke string
+    extended.
+  - **Host (`tools/pkg/dist`).** New: `buildinfo.go` (`BuildInfo`, `PackageProvenance.Validate`: `checkRecord`,
+    `checkFiles`, `checkTexts`, `checkBinding`; `ReadPackageDir`; `WriteProvenance`), `sbom.go` (moved from
+    `cmd_sbom.go`'s package SBOM: `PackageSBOM`, `ValidatePackageSBOM`, `Notices`, `HaskellComponents`,
+    `BundledComponents`, `ParseStorePath`, `ParseBundledLibraries`), `licenses.go` (the table, `WriteLicenseBundle`),
+    `provenance.go` (`ReadProvenance` of an archive). `InspectPackage` reads the members from the archive
+    (`readProvenanceMember`) and returns the provenance with the binding (version, target, profile, source,
+    registry); `ValidateStage`, `Finalize` and `Verify` refuse a stage or manifest record that lacks or
+    contradicts the measurement (`ValidateProvenanceRecord`); `CompareArtifacts` compares it; `PackagingStep`
+    passes the identity as validated arguments and quotes each for the guest shell (`shellArg`: an empty word
+    becomes `''`). `ParseStorePath` was wrong for real store paths (anchored at `$`, hex-only hash): fixed to the
+    nix base32 hash with a subpath, which had hidden a swallowed error in the tests (`testComponents` panics now).
+  - **Tests.** `provenance_test.go` (new, 12 tests, on the real library list of the B4 package): `TestParseStorePath`,
+    `TestParseBundledLibraries`, `TestBundledComponents` (11 packages), `TestHaskellComponents` (the closure of a
+    plan without test-only libraries and without UmbraVox; refusals), `TestPackageSBOM` (deterministic, sorted,
+    CycloneDX 1.5, tool and application metadata), `TestValidatePackageSBOM` (struct-based faults), `TestNotices`,
+    `TestLicenseBundleIntegrity` (SOURCES.txt digests, every table entry has its texts, `WriteLicenseBundle`
+    names unique), `TestRepositoryCComponents` (20 since the review fix below; the count derived from the
+    registry rows by the test's own origin table; no `unverified-`; since the second review fix below: the
+    package URL, version and one recorded license of `hacl-star` and `mlkem-native`, no package URL on any other
+    C component), `TestCComponentsRefuseLinkedOriginWithoutRule`
+    (new, review fix), `TestCComponentsVendoredLibraries` (new, second review fix: a synthetic registry with
+    linked `hacl`, `mlkem-native` and `fiat` rows, the records of all three vendored libraries),
+    `TestRepositoryPackageProvenance` (two runs in reversed order, the same record),
+    `TestWriteProvenanceRefuses`.
+    `TestInspectPackage` (archive with the members; refusals: a record naming another source, a missing member
+    (since the review fix below the required `INSTALL.txt`, before it the last entry, a listed text), a broken
+    digest, an unlisted text, a pre-B5 archive; since the second review fix: a binding that expects another
+    registry path), `TestInspectPackageRecordFaults` (new, second review fix: a full archive whose record has a
+    source commit that is not an object name, another registry path or none, refused by the cause's name, with
+    and without a binding), `TestPackagingStep` (quoting; refusals), stage,
+    manifest and reproducibility fault cases for the record.
+  - **Ran (lane B VM, 2 cores, 8192 MB, after `vmwait.sh`).** Run 1 (`b5/pkg1.log`, 08:09): FAILED by its own
+    check, `dist: FAIL two bundled libraries have one name: ld-linux-x86-64.so.2` (the duplicate check on the raw
+    list; fixed as above). Run 2 (`b5/pkg2.log`, 08:10–08:14): PKG1 rc 0 (70 s), PKG2 rc 0 (69 s), both archives
+    `f734405d…`, 16/16 PASS. Run 3, the final tree (`b5/pkg3.log`, `b5/pkg3-vm-exec.log`, 08:23–08:28): `bash -n`
+    rc 0; the five argument controls (bad commit, dirty without digest, commit time ≠ EPOCH, missing options, no
+    options) each rc 2 and no work directory left; `go.mod`+`go.sum` digest `41bd9b8c…` before and after the
+    tool build; PKG1 rc 0 (72 s), PKG2 rc 0 (70 s); both archives sha256
+    `b06d7131c77912ee1ab2d598afb1bd21ced05a8c6926c7bc41d1b6fd9030d9a2` (7,408,069 bytes) and both `stage.json`
+    `988be1e5…`: byte-identical; 16 `dist: PASS` per run, 0 FAIL; SBOM `93fb430a…`, notices `d709519b…`, 19
+    texts, timestamp 2026-12-19T07:24:06Z, toolchain GHC 9.14.1, cabal 3.16.1.0, gcc 15.2.0, glibc
+    `…-glibc-2.42-61`, VM system `nixos-system-umbravox-vm-26.05pre-git`. Section 8 of the run compared every
+    bundled library with its store file: each packaged file is byte for byte the store file after
+    `patchelf --remove-rpath`; the six glibc files (no run-path entry) are byte-identical to the store. Run 4
+    (`b5/lib.log`, 08:28–08:29, `b5/inner-lib.sh`): patchelf 0.15.2 on libz, libdw, libsqlite3 — the same
+    size, and every differing byte (104, 108, 98) inside the `.dynamic` section (file offsets: libz
+    117776–118216 in `.dynamic` at 117744+560; libdw 729192–729633 in 729032+688; libsqlite3 1660408–1660817
+    in 1660360+544), `.text` and `.rodata` unchanged. Host copies of run 3: `b5/stage-host3/`, `b5/stage-host4/`.
+    Probe before the package was written (`b5/probe1.sh`, run as `./uv exec -- bash -c` at 07:28–07:30, `b5/probe1.log`), the
+    measurement `doc/LICENSING.md` 3.8, `packaging/licenses/SOURCES.txt` and `README.txt` cite ("measured 2026-12-19"):
+    under none of the eleven bundled libraries' store paths is a file named `*licen*`, `COPYING*`, `copyright*` or
+    `AUTHORS*` (to depth 3, and nothing under `share/doc`, `share/licenses`, `share/info`, `nix-support` except zstd's
+    `share/doc/zstd/zstd_manual.html`); the same probe read GHC's global package db, the strict build's `plan.json`
+    (the GHC boot libraries and `network` only), and the strict executable's `ldd` (the bundled set).
+  - **Host validation (temporary Go test, deleted after the run).** Run 2's stage (`b5/host-validate-run1.log`)
+    and run 3's stage (`b5/host-validate-run2.log`): `ValidateStage` OK (sha256, 16 smoke checks, the provenance
+    record); the second run the same archive and record; refused by name: a clean source against a package of a
+    dirty tree, another dirty digest, another commit, another commit time, another version, another registry
+    revision; `Finalize` → `Verify` OK with the manifest's artifact record carrying `provenance`; the pre-B5
+    package (`b4/stage-host3`) refused: "required member share/doc/umbravox/BUILD-INFO.json missing";
+    `InspectArchive` OK.
+  - **Gates.** `cd tools && … go test -count=1 ./pkg/...`: all ok (`b5/go-test-1.log`, `b5/go-test-final.log`);
+    `gofmt -l pkg cmd` empty, `go vet ./pkg/dist/ ./cmd/umbravox-vm/` clean. `./uv check complexity`: passed,
+    rc 0 (`b5/check-complexity.log`: "Checked 424 Haskell files (max complexity 8)"; its shell warning names the
+    same three long functions in other scripts as before — `fstar-eval-vectors.sh`, `check-isa-baseline.sh`,
+    `release-package-platform.sh` — none of B5). `./uv check license`: passed, rc 0 (`b5/check-license.log`).
+    gocyclo on the B5 files with the host's binary (a measurement, not a gate): the highest function of
+    the B5 files is `checkRecord` (22; `checkSelf` was split into `checkRecord`, `checkFiles`, `checkTexts`),
+    `ValidatePackageSBOM` 13 after a split; the repository's existing functions reach 66
+    (`check_provenance.go:provenanceProblems`).
+    `go -C tools run ./cmd/umbravox-vm check dist` on the host, once: rc 1, "stale: built with target registry
+    `b0b6aa87…`, current registry is `d22bd75d…`" (fail-closed as designed: the worktree's `dist/` predates B5).
+    Not run (no Haskell, suite or shard change; the brief limits the full gates): full `./uv build`, `./uv test`,
+    `./uv test secure-mvp-strict`, `./uv check` as a whole, `devbuild.sh`.
+  - **Docs.** `doc/BUILD-PATHS.md` (the dist tree with the four members, their generation, the smoke's checks,
+    the host validation, the manifest and reproducibility record); `doc/SBOM.md` (network row, SQLite row, the
+    bundled-library table 3.1b, new 5b "The package SBOM", section 6 corrected); `doc/LICENSING.md` (matrix
+    rows, HACL* MIT OR Apache-2.0 used under MIT, 3.1 and 3.5–3.7 rewritten or new, 3.8 the LGPL libraries with
+    the measurement above, section 4 checklist mapped to the shipped files and tests, section 5 the license
+    directory); `doc/RELEASES.md` (new "Package provenance (review R08, R12)": what ships, how it is made and
+    checked, what stays open); `packaging/licenses/README.txt`, `SOURCES.txt`.
+  - **Review fix, 08:46–08:58 UTC (the read-only review of this tree, `build/test-tmp/goose/review.md`, finding 1
+    BLOCKING; logs `build/test-tmp/goose/fix/b5-review/`).** The reader moved from `cmd_sbom.go` had lost
+    HEAD's `case "adapter"`: `csrc/extracted/aesgcm.c` and `sha256.c`, the hand-written adapters of the runtime
+    AES-256-GCM/SHA-256 path, were silently dropped from `build/sbom.cdx.json` and from every package SBOM, and
+    `TestRepositoryCComponents` derived its expectation with the same switch, so its count still matched. Fixed
+    in `tools/pkg/dist/sbom.go` (`CComponents`): `"adapter"` restored, as at HEAD (components
+    `umbravox-adapter-aesgcm` and `umbravox-adapter-sha256`, Apache-2.0, the file's SHA-256); `case "own"` is
+    documented as the one origin of a linked row that is deliberately not a component; `default` returns
+    `linked row of origin %q has no component rule`, so a linked `pqclean` or `monocypher` row (test oracles
+    today) stops the SBOM instead of vanishing. `TestRepositoryCComponents` now derives the expectation from
+    its own three origin tables (per file, per library, `own`), fails on a linked origin outside them, keeps the
+    count (20), requires the names of the two extracted files, the two adapters and `cryptogen-aes256`, and
+    checks the hash and the license of the four AES-GCM/SHA-256 runtime files; new
+    `TestCComponentsRefuseLinkedOriginWithoutRule` (linked `pqclean`/`monocypher` refused in `CComponents` and
+    `ProvenanceComponents`; oracle, unused and `own` rows give no component and no error). Two mutations run by
+    hand and caught (adapter removed: the error names `PROVENANCE.tsv:42`; adapter removed and `default` a
+    no-op: 18 components against 20 and the refusal test fails). The non-blocking notes taken: 5 (the
+    `TestCheckArchive` case "missing member" now drops the required `INSTALL.txt` instead of the last entry, a
+    listed text, so its label is true; the listed-text refusal stays its own case) and 6 (the script's
+    library-list comment says what is checked where: no separate presence check, an empty digest refused by
+    `ParseBundledLibraries`). Not taken, open: 2 (the host does not hash the
+    archive's `lib/*` against the SBOM components), 3 (`Notices` hardcodes "strict profile"), 4 (sqlite
+    `blessing` as a CycloneDX `license.id`). Docs: `doc/SBOM.md` 5b, `doc/LICENSING.md` 4, `doc/BUILD-PATHS.md`,
+    `doc/RELEASES.md`, `packaging/licenses/README.txt`. **Ran:** host, sanctioned form, `cd tools && … go
+    test -count=1 ./pkg/...` all ok (`go-test-final.log`), `go vet ./pkg/dist/ ./cmd/umbravox-vm/` clean,
+    `gofmt -l pkg cmd` empty, `bash -n scripts/dist-package-linux.sh` rc 0; lane B VM after `vmwait.sh`
+    (2 cores, 8192 MB): `./uv check complexity` passed, rc 0 (`check-complexity.log`: "Checked 424 Haskell
+    files (max complexity 8)", the same three shell warnings as before, none of B5) and `./uv check license`
+    passed, rc 0 (`check-license.log`). Not run: the dist smoke in the VM (the lead's full `./uv build` runs
+    it on the regenerated packages); no Haskell source changed. **Consequence:** the `dist/` of run 3 above is
+    stale against this tree: its package SBOM has 60 components (digest `93fb430a…`); a package built from this
+    tree has 62 and another SBOM digest, so its `BUILD-INFO.json`, `stage.json` provenance record and
+    `BUILD-MANIFEST.json` differ until the lead regenerates `dist/`; `build/sbom.cdx.json` likewise at the next
+    `./uv sbom`.
+  - **Review fix 2, 09:05–09:25 UTC (the second read-only review of this tree, `build/test-tmp/goose/review.md`,
+    finding 1 BLOCKING; logs `build/test-tmp/goose/fix/b5-review2/`).** The reader moved from `cmd_sbom.go` had
+    also dropped the package URLs of the vendored libraries: HEAD's `scanProvenance` gave `hacl-star`
+    `pkg:github/hacl-star/hacl-star@504c298`, `mlkem-native`
+    `pkg:github/pq-code-package/mlkem-native@d2cae2be…` and `fiat-crypto` `pkg:github/mit-plv/fiat-crypto@9d068246…`,
+    `CComponents` set none, so `build/sbom.cdx.json` and every package SBOM lost them and `doc/SBOM.md` 3/5
+    said what was no longer true; `TestRepositoryCComponents` checked hash and license only. The same move had
+    also changed mlkem-native's record from the single `Apache-2.0` ("the option UmbraVOX uses", as its own
+    comment still said) to the three alternatives in the CycloneDX `licenses` array. Fixed in
+    `tools/pkg/dist/sbom.go` (`CComponents`: the three PURLs restored as literals beside their sources, the
+    comment says why a vendored library has one and a file of our own making has none; the stale
+    `doc/THIRD_PARTY_LICENSES.md` reference now points at `doc/LICENSING.md`) and `tools/pkg/dist/licenses.go`
+    (mlkem-native recorded under `Apache-2.0` alone again, as at HEAD and as the notices say UmbraVOX uses it;
+    the alternatives stay in its note and the upstream LICENSE file with the three texts still ships; texts
+    and their digests unchanged, so the license bundle is the same 19 files). Tests: `TestRepositoryCComponents`
+    requires the PURL, the version and the one recorded license of `hacl-star` and `mlkem-native` and that no
+    other C component carries a PURL; new `TestCComponentsVendoredLibraries` (synthetic registry with linked
+    `hacl`, `mlkem-native` and `fiat` rows: one component each, whatever the number of files, with the PURL,
+    the license and its texts, no file hash; `ProvenanceComponents` gives the same components — the only
+    place `fiat-crypto`'s record is reached, the repository's fiat row being a test oracle); the two share
+    `vendoredRecords`/`checkVendoredRecord`, and the four-file check moved into `checkFileComponent`
+    (`TestRepositoryCComponents` 27, was 29). Mutations run by hand, each caught by name (file restored byte
+    for byte, `cmp` against a kept copy; `fix/b5-review2/mutations.log`): the three PURLs removed → `purl "",
+    want …` in both tests; mlkem-native back to three identifiers → `license Apache-2.0 OR ISC OR MIT (3
+    choices), want Apache-2.0 alone`. Non-blocking notes of the same review taken: 2 (`checkBinding` compares
+    `registry.path` too, and `checkRecord` refuses a record without one; new `TestInspectPackageRecordFaults`
+    on a full archive — the old "broken record" case was an archive of the provenance members alone, refused
+    for a missing executable whatever the record said, and is replaced by cases that name the cause; the
+    unused `provenanceEntries` helper is gone; mutations: the comparison removed → `registry path: accepted`,
+    the record check removed → `no registry path … <nil>`), 3 (`WriteProvenance`'s comment says the members are
+    written before they are judged and that the caller must not package a refused directory), 4
+    (`hackageLicense`'s comment no longer says "as before": the former table of `cmd_sbom.go` knew fourteen
+    Hackage packages that the shared table does not, none in today's freeze file), 6 (the probe row above).
+    Not taken, for owner item 2 (review note 5): the alternatives of gmp, elfutils, zstd, krmllib and
+    monocypher are one `licenses` entry each; mlkem-native now follows the "chosen license alone" form.
+    Docs: `doc/SBOM.md` 5b (the package URLs, the tests, mlkem-native's record), `doc/LICENSING.md` 4 (the
+    same and the registry path binding). **Ran:** host, sanctioned form, `cd tools && … go test -count=1
+    ./pkg/...` all ok (`fix/b5-review2/go-test-final.log`), `go vet ./pkg/dist/ ./cmd/umbravox-vm/` clean,
+    `gofmt -l pkg cmd` empty; lane B VM after `vmwait.sh` (2 cores, 8192 MB): `./uv check complexity` passed,
+    rc 0 (`fix/b5-review2/check-complexity.log`: "Checked 424 Haskell files (max complexity 8)", the same
+    three shell warnings, none of B5; its `FAILED`/`error:` lines are GRUB and the logrotate boot unit) and
+    `./uv check license` passed, rc 0 (`fix/b5-review2/check-license.log`). gocyclo on the host as a
+    measurement: `CComponents` 20 (unchanged), `checkBinding` 12, `checkVendoredRecord` 14
+    (`fix/b5-review2/gocyclo.log`). Not run: the dist smoke in the VM (the lead's full `./uv build` runs it on
+    the regenerated packages); no Haskell source changed. **Consequence:** the package SBOM differs from
+    the staged packages' in the PURLs of two components and in mlkem-native's license entry as well as in the
+    62 components, so what the first review fix said of `dist/` stands (regenerate; SBOM digest and
+    provenance record change); `build/sbom.cdx.json` regains the two PURLs at the next `./uv sbom`. One rule
+    slip, for the record: `python3 -` with an empty here-document was typed once by accident while editing the
+    report (no effect); the edit was made with the editing tool.
+  - **Owner items.** (1) Legal review of the license bundle and of the LGPL-2.1 §6 / LGPL-3.0 §4 notice
+    practice for the bundled libraries (the per-file notices of the FSF-owned works, elfutils and numactl are in
+    their sources, not reproduced in the package). (2) The license statements follow nixpkgs' metadata at the
+    pinned revision where it differs from upstream (xz/liblzma 0BSD; GMP LGPL-3.0 OR GPL-2.0; elfutils
+    GPL-2.0-only OR LGPL-3.0-or-later; sqlite "blessing"): to confirm. Where a component offers alternatives
+    (GMP, elfutils, zstd, krmllib, monocypher) the SBOM lists them as one `licenses` entry each and the notices
+    say UmbraVOX distributes under the first named; a CycloneDX array does not say whether its entries are
+    alternatives or cumulative, so the form — an `expression` ("A OR B") or the chosen license alone with the
+    alternatives in the notice, which is mlkem-native's, as at HEAD — is for that review to choose (review of
+    2026-12-19 09:05, note 5). (3) HACL* is MIT OR Apache-2.0; we
+    state MIT (every vendored file carries the MIT notice) and ship the MIT text. (4) New stored formats, open
+    for T01/T03 review before a wire freeze: `BUILD-INFO.json`, the `provenance` record of `stage.json` and
+    `BUILD-MANIFEST.json`, the package SBOM `sbom.cdx.json`, the three-column `BUNDLED-LIBRARIES.txt`.
+    (5) `./uv check complexity`'s Go part cannot fail: `gocyclo` exits 1 when it lists functions and the
+    output is read only on a zero exit (`cmd_check.go`); the shell function-length part warns only.
+    (6) The VM runs used a synthetic dirty digest (`1111…`) for a tree that is in fact dirty; the lead's
+    full `./uv build` measures the real one and regenerates `dist/` and its reproducibility record.
+    (7) Two rule slips of this run, for the record: a scratch file was written to `/tmp` for a moment
+    (removed at once), and `python3 --version` was typed once by accident (no effect); the `check dist` run
+    above compiled the wrapper's package on the host once.
 - 2026-12-19 06:16–07:15 UTC, **B4 PIE and full RELRO (review R11, owner decision REV-D4): done — both package
   executables are full RELRO (GNU_RELRO and BIND_NOW) with a non-executable stack, measured three ways (guest
   `readelf` before archiving, guest `readelf` on the extracted package, host read of the archive's ELF), recorded
@@ -314,23 +538,83 @@ lanes end.
 
 ## Next (lane B, in order)
 
-1. B1, B2, B3 and B4 are done, and the review fix of B3 (2026-12-19 05:40–06:05, above) is in the worktree
-   too; the next package is B5 (package provenance, R08/R12). Nothing was committed (the brief forbids it): the
-   lead reviews and commits the worktree's changes (`git status` in the worktree; B4 edited `UmbraVox.cabal`,
-   link flags only). The lead's full `./uv build` regenerates the worktree's `dist/` (stale: registry revision
-   `2026-12-19.1`; the smoke has 14 checks now) and its reproducibility record.
-2. For the owner / the lead (from B4): the PIE exception is documented with its evidence (`doc/RELEASES.md`
+1. B1–B5 are done, the review fix of B3 (2026-12-19 05:40–06:05, above), the review fix of B5 (08:46–08:58,
+   finding 1 of `build/test-tmp/goose/review.md`: the two adapters are C components again and a linked row
+   without a component rule is an error) and the second review fix of B5 (09:05–09:25, finding 1 of the
+   review of that tree: the vendored libraries carry their package URLs again, mlkem-native is recorded under
+   Apache-2.0 as at HEAD, and the package is bound to the registry's path; its notes 2, 3, 4 and 6 taken) are
+   in the worktree too; the next package is B6 (the T01/T03 review
+   record for the UVRA payload and identity store v8, documentation only), then B7
+   (`doc/recovery/UX-STUDY.md`). Nothing was committed (the brief forbids it): the lead reviews and commits
+   the worktree's changes (`git status` in the worktree; B4 edited `UmbraVox.cabal`, link flags only; B5 adds
+   `packaging/licenses/`, six Go files under `tools/` and edits the packaging script). The lead's full
+   `./uv build` regenerates the worktree's `dist/` (stale: registry revision `2026-12-19.2`; the smoke has 16
+   checks now; every package carries `BUILD-INFO.json`, `sbom.cdx.json`, `THIRD-PARTY-NOTICES.txt` and
+   `licenses/`; and since the B5 review fixes the package SBOM has 62 components, not the 60 of the staged
+   packages, with the package URLs of HACL* and mlkem-native and mlkem-native under Apache-2.0, so their SBOM
+   digest and provenance record change) and its reproducibility record; its `dist/`
+   record then carries the real dirty digest. Open from the B5 reviews, not blocking (the first review's
+   notes 2, 3, 4; the second's 5): the
+   host does not hash the archive's `lib/*` against the SBOM components; `Notices` hardcodes "strict profile";
+   sqlite `blessing` is not an SPDX id in `license.id`; the form of the license alternatives in the SBOM
+   (owner item 2).
+2. For the owner (from B5): the license bundle (`packaging/licenses/`, the package's `licenses/` and
+   `THIRD-PARTY-NOTICES.txt`) and the LGPL notice practice of the bundled libraries (`doc/LICENSING.md` 3.8)
+   are for the legal review; the nixpkgs-metadata license statements and the HACL* MIT choice are to confirm;
+   the new stored formats (`BUILD-INFO.json`, the `provenance` record of `stage.json` and
+   `BUILD-MANIFEST.json`, `sbom.cdx.json`, `BUNDLED-LIBRARIES.txt`) are open for T01/T03 review; the Go part
+   of `./uv check complexity` cannot fail (owner item 5 of the B5 entry). The signed digest of the manifest
+   stays the owner's (the packages are UNSIGNED-DEVELOPMENT-NOT-PRODUCTION).
+3. For the owner / the lead (from B4): the PIE exception is documented with its evidence (`doc/RELEASES.md`
    "Package hardening"); the decision whether to take GHC's dynamic way (the library compiled twice, about 30 more
    bundled Haskell `.so`, ISA scan and licence list to extend), a toolchain with PIC static libraries, or keep the
    exception at the release review (REV-D4) is theirs. The compiled launcher (B3 residual) stays an owner question.
-3. For the survey / the lead (outside B2's edit scope), from the complete `./uv verify` of 2026-12-19:
+4. For the survey / the lead (outside B2's edit scope), from the complete `./uv verify` of 2026-12-19:
    Spec.Ed25519 (TIMEOUT in the gate in the lane B VM, F*-side time), the red modules Spec.SHA256KAT,
    Spec.Ed25519KAT, Spec.ChaCha20KAT, Spec.MessageFormat, Spec.SHA256.Refinement; Spec.VRF (never finished);
    and the complete `./uv verify`, which cannot finish inside the wrapper's 120-minute VM bound with a cold
    cache (Impl.AES256GCM.GCM alone is about an hour cold).
-4. After the lanes end (not lane B's while lane A runs): MVP-09 test network.
+5. After the lanes end (not lane B's while lane A runs): MVP-09 test network.
 
 ## Lines for the shared docs (to fold in)
+
+- HANDOFF.md section 2 (State): "2026-12-19, lane B — package provenance (review R08/R12): every Linux package
+  carries `share/doc/umbravox/BUILD-INFO.json` (status, version, target, profile, source commit, tree, dirty
+  flag and digest, commit time, target registry, toolchain, and the SHA-256 of the SBOM, the notices and every
+  license text), `sbom.cdx.json` (CycloneDX 1.5; Haskell closure, C components, bundled libraries), and
+  `THIRD-PARTY-NOTICES.txt` with 19 license texts under `licenses/`. Written in the guest by the packaging
+  step (`umbravox-vm provenance generate`), read back from the extracted package with the host's code after
+  three refusal controls (another commit, a missing text, an altered SBOM; 16 smoke checks), read from the
+  archive by tools/pkg/dist, which refuses a package naming another source, target, profile, version or
+  registry or with a digest that does not match its bytes; the record (SBOM digest, notices digest, number
+  of texts) is in stage.json and BUILD-MANIFEST.json and compared by the reproducibility check; a pre-change
+  package is refused by name. Two packaging runs of one tree: byte-identical archives. The C components of
+  the SBOM are the extracted C, its two adapters and krmllib by file hash, the CryptoGen stubs, HACL* and
+  mlkem-native one each, with the package URL of the commit the tree holds (the second review fix of
+  2026-12-19 restored them; mlkem-native is recorded under Apache-2.0, the option UmbraVOX uses); a linked
+  registry row of an origin without a component rule is an error, never a
+  silent omission (review fix of 2026-12-19). Packages stay UNSIGNED-DEVELOPMENT-NOT-PRODUCTION."
+- HANDOFF.md section 3: under "Release packaging": R08/R12 done (B5); keep the owner's signature over
+  `BUILD-MANIFEST.json`; add the owner questions "legal review of the license bundle and the LGPL notice
+  practice (doc/LICENSING.md 3.8)", "T01/T03 review of BUILD-INFO.json and the provenance record before a wire
+  freeze" and "the Go part of `./uv check complexity` cannot fail".
+- CHANGELOG.txt (UNRELEASED): "Package provenance (review R08/R12): each Linux package ships BUILD-INFO.json,
+  a CycloneDX 1.5 SBOM (sbom.cdx.json), THIRD-PARTY-NOTICES.txt and the third-party license texts, bound to
+  the build's source commit, dirty flag, profile, target and registry and to the bytes beside them. The dist
+  smoke writes and reads them back with refusal controls; the host reads the same members from the archive
+  and refuses an inconsistent or foreign package; stage.json and BUILD-MANIFEST.json carry the provenance
+  record. A linked row of csrc/PROVENANCE.tsv whose origin has no component rule stops the SBOM (never a
+  silent omission); the extracted C's adapters are components again, and the vendored libraries keep their
+  package URL (second review fix). The packages stay
+  UNSIGNED-DEVELOPMENT-NOT-PRODUCTION."
+- TODO.txt (R08, R12): "[x] R08/R12: SBOM, notices, license texts and a package-bound build record in each
+  package, checked in the smoke and by the host (2026-12-19, lane B). [ ] Owner: sign dist/BUILD-MANIFEST.json
+  at a release; legal review of the license bundle and the LGPL notice practice; T01/T03 review of the new
+  stored formats."
+- MVP-IMPLEMENTATION-STATUS.md ("Implemented in this candidate"): "Each Linux package carries its provenance
+  (BUILD-INFO.json binding it to the source commit, dirty flag, profile, target and registry; a deterministic
+  CycloneDX 1.5 SBOM; third-party notices and license texts), checked in the dist smoke (16 checks) and by
+  the host's archive validation, and recorded in stage.json and BUILD-MANIFEST.json."
 
 - HANDOFF.md section 2 (State): "2026-12-19, lane B — package hardening (REV-D4, review R11): both package
   executables are full RELRO (BIND_NOW; linked in `UmbraVox.cabal` with `-z relro -z now`) with a

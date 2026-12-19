@@ -29,6 +29,10 @@ type StageFile struct {
 	// Hardening of each executable as the guest's readelf saw it (REV-D4,
 	// review R11); it must equal what the host reads from the archive.
 	Hardening map[string]ELFHardening `json:"hardening,omitempty"`
+	// Provenance of the extracted package as the guest measured it (review
+	// R08/R12: the digests of the SBOM and the notices, the number of license
+	// texts); it must equal what the host reads from the archive.
+	Provenance *ProvenanceRef `json:"provenance,omitempty"`
 }
 
 // Artifact is one validated package.
@@ -45,17 +49,22 @@ type Artifact struct {
 	Toolchain   map[string]string `json:"toolchain"`
 	// Hardening read from the executables' ELF by the host (ELFHardening);
 	// equal to the guest's record, which ValidateStage requires.
-	Hardening  map[string]ELFHardening `json:"hardening,omitempty"`
+	Hardening map[string]ELFHardening `json:"hardening,omitempty"`
+	// Provenance read from the package's BUILD-INFO.json and the bytes
+	// beside it (review R08/R12); equal to the guest's record.
+	Provenance ProvenanceRef `json:"provenance"`
 	stagedFile string
 }
 
 // ValidateStage checks the guest's staging directory against the registry:
 // exactly one directory per required target, each holding exactly its
 // stage.json and its package; the run token, target, artifact name,
-// version and profile match; the guest's installed smoke test passed; and
-// the archive passes CheckArchive. Missing, extra, partial, foreign or
-// stale entries are errors.
-func ValidateStage(stageDir string, reg *Registry, token, version string) ([]Artifact, error) {
+// version and profile match; the guest's installed smoke test passed; the
+// archive passes CheckArchive; and the package's BUILD-INFO.json names
+// this build's source identity and registry (src, reg: review R08, the
+// package bound to its build). Missing, extra, partial, foreign or stale
+// entries are errors.
+func ValidateStage(stageDir string, reg *Registry, token, version string, src Source) ([]Artifact, error) {
 	if err := checkNoLinks(stageDir); err != nil {
 		return nil, err
 	}
@@ -75,7 +84,7 @@ func ValidateStage(stageDir string, reg *Registry, token, version string) ([]Art
 	}
 	var out []Artifact
 	for _, t := range required {
-		a, err := validateTarget(filepath.Join(stageDir, t.ID), t, token, version)
+		a, err := validateTarget(filepath.Join(stageDir, t.ID), t, token, version, src, reg)
 		if err != nil {
 			return nil, fmt.Errorf("target %s: %w", t.ID, err)
 		}
@@ -84,7 +93,7 @@ func ValidateStage(stageDir string, reg *Registry, token, version string) ([]Art
 	return out, nil
 }
 
-func validateTarget(dir string, t Target, token, version string) (Artifact, error) {
+func validateTarget(dir string, t Target, token, version string, src Source, reg *Registry) (Artifact, error) {
 	name := t.ArtifactName(version)
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -101,14 +110,20 @@ func validateTarget(dir string, t Target, token, version string) (Artifact, erro
 		return Artifact{}, err
 	}
 	file := filepath.Join(dir, name)
-	measured, err := InspectArchive(file, t.RootDir(version))
+	info, err := InspectPackage(file, t.RootDir(version), bindingOf(version, t, src, reg))
 	if err != nil {
 		return Artifact{}, err
 	}
+	measured := info.Hardening
 	// The guest's readelf verdict and the host's own read of the same
 	// bytes must agree (REV-D4): a record without the hardening of every
 	// executable, or with another state than the ELF shows, is refused.
 	if err := ValidateHardening(sf.Hardening, measured); err != nil {
+		return Artifact{}, err
+	}
+	// The guest's measurement of the extracted package's provenance must
+	// equal the host's read of the archive (review R08/R12).
+	if err := ValidateProvenanceRecord(sf.Provenance, info.Provenance); err != nil {
 		return Artifact{}, err
 	}
 	size, sum, err := fileDigest(file)
@@ -122,8 +137,16 @@ func validateTarget(dir string, t Target, token, version string) (Artifact, erro
 		Validation:  "vm-extracted-smoke+host-archive-check",
 		SmokeChecks: sf.SmokeChecks, Toolchain: sf.Toolchain,
 		Hardening:  measured,
+		Provenance: info.Provenance,
 		stagedFile: file,
 	}, nil
+}
+
+// bindingOf is what a package of target t built from src with registry reg
+// must say in its BUILD-INFO.json.
+func bindingOf(version string, t Target, src Source, reg *Registry) Binding {
+	return Binding{Version: version, Target: t.ID, Profile: t.Profile, Source: src,
+		Registry: RegistryRef{Path: RegistryPath, Revision: reg.Revision, SHA256: reg.SHA256}}
 }
 
 func readStageFile(p string) (StageFile, error) {

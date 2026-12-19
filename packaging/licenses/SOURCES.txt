@@ -1,0 +1,67 @@
+Sources of the third-party license texts in this directory (fetched 2026-12-19)
+
+Each file is the upstream text, byte for byte as fetched (trailing whitespace and line endings
+included). These texts are copied into every package's share/doc/umbravox/licenses/ by
+tools/pkg/dist (license bundle, review R12); tools/pkg/dist/licenses.go records which component
+uses which text. Refresh: fetch again from the same URL (or the new upstream version), compare
+the sha256 below, update this file and the Go table in the same change.
+
+SPDX license-list-data, commit 8ef412df51e71cd92dafdf837676973375627222 (text/<ID>.txt):
+  https://github.com/spdx/license-list-data
+074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff  Apache-2.0.txt
+            https://raw.githubusercontent.com/spdx/license-list-data/8ef412df51e71cd92dafdf837676973375627222/text/Apache-2.0.txt
+b05785f9f18e6716bab63424b11454513b9943a222595b70411009202fc592b5  MIT.txt
+            https://raw.githubusercontent.com/spdx/license-list-data/8ef412df51e71cd92dafdf837676973375627222/text/MIT.txt (SPDX template: <year> <copyright holders> are the component's)
+f32fb3b417a194167cfad068223fc975ba96c5960513a10f66a3c28720aec1df  BSD-2-Clause.txt
+            https://raw.githubusercontent.com/spdx/license-list-data/8ef412df51e71cd92dafdf837676973375627222/text/BSD-2-Clause.txt (SPDX template)
+5a93d5831e1297ab10fe643e1a631e83be392896da14ee2951285a79012df69d  BSD-3-Clause.txt
+            https://raw.githubusercontent.com/spdx/license-list-data/8ef412df51e71cd92dafdf837676973375627222/text/BSD-3-Clause.txt (SPDX template)
+e3f18c71e10d673590eb9856c1d79dd3b4b0d65404efb5e8584dbede7edd608b  0BSD.txt
+            https://raw.githubusercontent.com/spdx/license-list-data/8ef412df51e71cd92dafdf837676973375627222/text/0BSD.txt (SPDX template)
+592db1199aab67aafe4515db9808b420db122083807c5329b2f061951e79acbe  SQLite-blessing.txt
+            https://raw.githubusercontent.com/spdx/license-list-data/8ef412df51e71cd92dafdf837676973375627222/text/blessing.txt (SQLite's public-domain dedication, sqlite.org/copyright.html)
+
+GNU licenses, from the FSF (the version each component names):
+edaef632cbb643e4e7a221717a6c441a4c1a7c918e6e4d56debc3d8739b233f6  GPL-2.0.txt
+            https://www.gnu.org/licenses/old-licenses/gpl-2.0.txt
+3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986  GPL-3.0.txt
+            https://www.gnu.org/licenses/gpl-3.0.txt
+dc626520dcd53a22f727af3ee42c770e56c97a64fe3adb063799d8ab032fe551  LGPL-2.1.txt
+            glibc 2.42 COPYING.LIB (the GNU LGPL version 2.1 text), https://raw.githubusercontent.com/bminor/glibc/glibc-2.42/COPYING.LIB -- byte-equal (modulo trailing whitespace) to numactl 2.0.18 LICENSE.LGPL2.1
+a853c2ffec17057872340eee242ae4d96cbf2b520ae27d903e1b2fef1a5f9d1c  LGPL-3.0.txt
+            GMP 6.3.0 COPYING.LESSERv3 (the GNU LGPL version 3 text), https://gmplib.org/download/gmp/gmp-6.3.0.tar.xz -- byte-equal (modulo leading blanks) to elfutils 0.194 COPYING-LGPLV3
+9d6b43ce4d8de0c878bf16b54d8e7a10d9bd42b75178153e3af6a815bdc90f74  GCC-Runtime-Library-Exception-3.1.txt
+            GCC 15.2.0 COPYING.RUNTIME, https://raw.githubusercontent.com/gcc-mirror/gcc/releases/gcc-15.2.0/COPYING.RUNTIME (applies to libatomic and the other GCC runtime libraries)
+
+Components' own license files, at the version the dev VM image (nixpkgs b3da656039dc7a6240f27b2ef8cc6a3ef3bccae7) ships:
+c6dbbf828498be844a89eaa3b84adbab3199e342eb5cb2ed2f0d4ba7ec0f38a3  bzip2-1.0.8-LICENSE.txt
+            https://raw.githubusercontent.com/libarchive/bzip2/bzip2-1.0.8/LICENSE (libbz2.so.1; the bzip2-1.0.6 license text with its copyright line)
+e32ff4e00d9d94930537635291da39e7e612703334bf6fde8c7f1686fe8a45a2  zlib-1.3.2-LICENSE.txt
+            https://raw.githubusercontent.com/madler/zlib/v1.3.2/LICENSE (libz.so.1; the Zlib license with its copyright notice)
+7055266497633c9025b777c78eb7235af13922117480ed5c674677adc381c9d8  zstd-1.5.7-LICENSE.txt
+            https://raw.githubusercontent.com/facebook/zstd/v1.5.7/LICENSE (libzstd.so.1; BSD-3-Clause with its copyright notice, or GPL-2.0)
+d5699fa516968e3a1550e6c902b7441c78856f2603d61bedd0b0662a26655366  libffi-3.5.2-LICENSE.txt
+            https://raw.githubusercontent.com/libffi/libffi/v3.5.2/LICENSE (libffi.so.8; MIT with its copyright line)
+616a3ad264ce29b8f1cb97e53037b139d406899ca8d1f799651e17bfa09830b8  xz-5.8.3-COPYING.txt
+            https://raw.githubusercontent.com/tukaani-project/xz/v5.8.3/COPYING (liblzma.so.5 is 0BSD; this is upstream's licensing summary, which names the copyright line; the 0BSD text is 0BSD.txt)
+e06c13b8a117652621781c15d622bd4c62c568307954f7136955b4b656d14ec1  GHC-9.14.1-LICENSE.txt
+            https://gitlab.haskell.org/ghc/ghc/-/raw/ghc-9.14.1-release/LICENSE (GHC 9.14.1 and its boot libraries: base, bytestring, containers, array, stm, text, directory, filepath, time, process, unix, rts, ghc-prim, ghc-internal, ghc-bignum, integer-gmp, template-haskell, mtl, transformers, parsec, deepseq, exceptions, file-io, os-string, pretty, binary, ghc-boot-th)
+52b7b34c66e567678e498103d010a1bd163ef8b06e7e044016b04286a08db982  network-3.2.8.0-LICENSE.txt
+            https://hackage.haskell.org/package/network-3.2.8.0/network-3.2.8.0.tar.gz LICENSE (the one Haskell library of the executables that is not a GHC boot library; BSD-3-Clause)
+
+Vendored C components, at the commit the tree holds:
+6393331d41b9fed47a9e18d21b9b844ae8e76bcad8b6da45604c132ae13f3029  mlkem-native-LICENSE.txt
+            https://raw.githubusercontent.com/pq-code-package/mlkem-native/d2cae2be522a67bfae26100fdb520576f1b2ef90/LICENSE (Apache-2.0 OR ISC OR MIT; UmbraVOX uses Apache-2.0; the file reproduces the three texts)
+998ce04fb8ad9dedb0bc1b44938f8c3dcf1089780fa105ce1c8c30fb5554d78c  hacl-star-MIT-NOTICE.txt
+            the leading comment block of csrc/hacl/Hacl_Hash_SHA3.c (HACL* 504c2987452f87fe44bce9b9f12e19d6e051761f, every vendored file carries it): MIT with its copyright lines
+
+Taken from the tree at package time, not copied here (a text that the tree already holds is read from where the tree keeps it; tools/pkg/dist/licenses.go names the path):
+csrc/krml/LICENSE-APACHE and csrc/krml/LICENSE-MIT
+            KaRaMeL krmllib (the runtime of the extracted C, csrc/krml/KRMLLIB.txt): copyright (c) 2024 Eurydice Contributors; the package ships them as krmllib-LICENSE-APACHE.txt and krmllib-LICENSE-MIT.txt
+csrc/fiat/LICENSE-MIT
+            fiat-crypto v0.1.6 (csrc/fiat/VENDORING.md, MIT OR Apache-2.0 OR BSD-1-Clause, used under MIT); shipped as fiat-crypto-LICENSE-MIT.txt only for a linked row of origin fiat (there is none today)
+contrib/oracles/src/hacl-star/LICENSE is HACL*'s Apache-2.0 text; the package names MIT for HACL* (hacl-star-MIT-NOTICE.txt) and ships no Apache text for it beyond its own.
+
+Not vendored: the nix store paths of the bundled shared libraries in the dev VM image carry no license or copyright files (measured 2026-12-19: glibc, gcc-15.2.0-lib, bzip2, elfutils, libffi, gmp, xz, numactl, sqlite and zlib have none; zstd ships only its manual), and neither does the GHC store path. The texts above are therefore the upstream texts, named per component in tools/pkg/dist/licenses.go; the per-file copyright notices of the FSF-owned works (glibc, GMP, the GCC runtime library) and of elfutils and numactl are in their sources, which the nixpkgs revision pinned in flake.lock names.
+
+nixpkgs metadata at the pinned revision, for the record (pkgs/*/default.nix or by-name package.nix, meta.license): glibc lgpl21Plus; gcc gpl3Plus (the runtime libraries carry GCC-Runtime-Library-Exception-3.1); bzip2 bzip2; elfutils gpl2Only, lgpl3Plus, gpl3Plus (the libraries: GPL-2.0-only OR LGPL-3.0-or-later); libffi mit; gmp lgpl3Only, gpl2Only; xz gpl2Plus, lgpl21Plus (upstream 5.8.3: liblzma is 0BSD, see xz-5.8.3-COPYING.txt); numactl gpl2Only, lgpl21 (libnuma: LGPL-2.1); sqlite publicDomain; zlib zlib; zstd bsd3 (or, at your option, GPL-2.0-only); GHC bsd3.
