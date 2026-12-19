@@ -28,6 +28,10 @@ Read first: AGENTS.md, doc/recovery/HANDOFF.md (sections 2 and 3), doc/recovery/
   with "All tests passed" and 0 FAIL. `./uv check` must pass every gate. Run `./uv check complexity`
   after code changes. A new suite goes into exactly one shard in test/shards.txt.
 - Write nothing outside the project directory; scratch files only in build/test-tmp/goose/.
+- Never cd to /tmp or any directory outside the project (2026-12-19: a review ran experiments in /tmp).
+  Never kill a process you did not start by name or pattern: no pkill, killall or pkill -f; stop your own
+  test processes by the PIDs you recorded when you started them (a review's `pkill -f "sleep 30"`
+  killed the lead's watchdog and the drivers' waits).
 
 ## Code and security
 - Never tag, sign, release or publish. No git reset/checkout/restore/stash/worktree/clean/rebase,

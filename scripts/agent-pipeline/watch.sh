@@ -8,7 +8,8 @@ M=$(cd "$(dirname "$(readlink -f "$0")")/../.." && pwd) || exit 2
 STALL=${STALL:-90}; lanes=${*:-A B}
 dir() { [ "$1" = A ] && echo "$M" || echo "$M/build/worktrees/lane-b"; }
 drv() { [ "$1" = A ] && echo driver.sh || echo driver-b.sh; }
-while sleep 300; do
+# sleep is restarted when killed from outside (2026-12-19 18:2x: a stray kill ended the watchdog)
+while :; do sleep 300 || sleep 300 || true
   for l in $lanes; do d=$(dir $l); g=$d/build/test-tmp/goose
     pgrep -f "^bash scripts/agent-pipeline/$(drv $l)" >/dev/null || { echo "lane $l: driver not running"; exit 1; }
     [ -e "$g/BLOCKED.md" ] && { echo "lane $l BLOCKED: $(head -3 "$g/BLOCKED.md" | tr '\n' ' ')"; exit 1; }
