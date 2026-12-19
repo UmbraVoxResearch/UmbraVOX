@@ -58,6 +58,25 @@ locally, not pushed; full gates run on the batch before push).
 
 **Latest owner direction:** MVP-S01–S12 and MVP-BUILD-01 approved (2026-12-18). New work UVS-00–11, UVS-BUILD-01 and UAT-01–33 OPEN except as stated below. Static WF-01..10 documented in FINISH-PRODUCTION-MVP.md. Preserve all previous results as historical candidate evidence; current required gates must re-run on exact candidate.
 
+**Wrap-up 2026-12-19 22:30 UTC (owner: approaching limits; pipeline stopped, nothing running):**
+- Lane A (main checkout): review queue (`REVIEW-2026-12-18-v0.7.0.md` section 5) A1-A4 done; A5 parts
+  1-4 done and on main (card reach record, card requests through a relay, learned address, Dandelion++
+  publication). A5 part 5 (N1 relay announcements in the DHT) is unfinished on branch
+  `wip/lane-a-a5-part5` (42b81a98: package report and last review in `doc/recovery/wip/`; mid fix round,
+  not reviewed clean, not gated). A6-A10 open.
+- Lane B (worktree `build/worktrees/lane-b`, branch `lane-b`): B1-B10 done and on main. B11 (warning gate
+  for the builds of `./uv test`, `check`, `verify`) is unfinished on branch `wip/lane-b-b11` (c648cbb3);
+  B12 (early full `./uv verify` and `./uv check oracle-assurance`) not started. Lane B's state entries
+  and the CHANGELOG/TODO/status lines not yet folded into the shared docs: `HANDOFF-LANE-B.md`.
+- Test network (B9, `MVP-09-ACCEPTANCE-REGISTER.md`, built clients): manual 56/57, dht 67/68, nat 66/67,
+  lan 18/21, journeys 77/80. Every failing step is screen layout (the card is not readable on the
+  rendered screen; the `[mDNS]` tag is cut): queue items A7 and A10. B10: the runs install `dist/`.
+- Queue gaps found by the B7 review: A8 requests from nearby users (the third request option); A7 the
+  key-change warning on every dial path.
+- Pipeline lessons (`AGENT-PIPELINE.md`, `scripts/agent-pipeline/RULES.md`): every fix is reviewed (3
+  reviews, 2 fixes); z.ai quota exhaustion is waited out; no /tmp and no pattern kills in goose runs;
+  Go test caches named from the repository root.
+
 **Full gates of the 4-commit batch (2026-12-19 02:20–02:58; run by the
 driver on 2d3214f0..41815adc; the fix is in the main checkout,
 uncommitted):**
@@ -1704,6 +1723,16 @@ In progress:
   name and checkout path); `pgrep -f <pattern>` matches the calling shell.
 
 ## 3. Next, in order
+
+**Resume after the 2026-12-19 wrap-up:** (1) restore each WIP branch as uncommitted changes (its commit
+message says how; lane A: on main, with `doc/recovery/wip/A5-part5-report.md` as
+`build/test-tmp/goose/pkg-report.md`; lane B: on `lane-b`), or drop it and redo the package; (2) start
+the pipeline from the main checkout: `bash scripts/agent-pipeline/driver.sh 40 >>
+build/test-tmp/goose/driver.log 2>&1 &`, `bash scripts/agent-pipeline/driver-b.sh 20 >>
+build/test-tmp/goose/driver-b.log 2>&1 &` and `bash scripts/agent-pipeline/watch.sh A B &`; (3) lane A:
+A5 N1-N3, then A6-A10; lane B: B11, B12, then fold `HANDOFF-LANE-B.md` into the shared docs; (4) after
+A10 rerun the test-network scenarios (the card and tag failures), then the final evidence runs and
+`./uv release secure-mvp`.
 
 **Immediately next (2026-12-19):** (a) the remainder of A5, the next `[ ]`
 of the review queue, section 5, in this order: N1 relay announcement, N2
