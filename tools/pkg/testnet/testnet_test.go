@@ -5,11 +5,13 @@ package testnet
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestScreenPositioningAndErase(t *testing.T) {
@@ -133,10 +135,13 @@ func checkNFTChains(t *testing.T, s string) {
 	}
 }
 
+// testPackage is a dist/ package the role script installs.
+var testPackage = Package{Target: "linux-x86_64", File: "umbravox-v0.7.0-linux-x86_64-strict.tar.gz", Root: "umbravox-v0.7.0-linux-x86_64-strict", SHA256: strings.Repeat("ab", 32)}
+
 func TestClientScript(t *testing.T) {
 	topo := smokeTopo()
 	c, _ := topo.Client("b1")
-	s, err := ClientScript(topo, c, ClientOptions{Config: map[string]string{"relay_host": "it's"}, Args: []string{"--port", "7853"}, StartApp: true})
+	s, err := ClientScript(topo, c, ClientOptions{Package: testPackage, Config: map[string]string{"relay_host": "it's"}, Args: []string{"--port", "7853"}, StartApp: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -144,19 +149,56 @@ func TestClientScript(t *testing.T) {
 		"ip addr add 10.77.2.10/24", "ip route add default via 10.77.2.1",
 		"nameserver 203.0.113.53", "echo 'relay_host = it'\\''s' >> /work/data/config",
 		"echo 'debug_log = on' > /work/data/config", "conf_set() {",
-		"umbravox '--port' '7853'", "\napp_start\n",
-		// The size is set on the open tty, in the session that keeps it open.
-		"sh -c 'stty rows 40 cols 132 && exec \"$@\"' umbravox /app/bin/umbravox '--port' '7853' </dev/hvc0 >/dev/hvc0 2>&1",
+		// The package disk is read-only; the package is installed from it.
+		"mount -o ro -t ext4 /dev/vdc /app || exit 4",
+		"pkg_install 'linux-x86_64' 'umbravox-v0.7.0-linux-x86_64-strict.tar.gz' '" + strings.Repeat("ab", 32) + "' 'umbravox-v0.7.0-linux-x86_64-strict' || { rc=$?; echo \"TESTNET_INSTALL=FAIL rc=$rc\" >&2; exit $rc; }\n",
+		`[ -r /app/SHA256SUMS ] && [ -r "/app/$1/$2" ] ||`,
+		`[ "$got" = "$3" ] || {`,
+		`(cd /app && sha256sum --check --strict --status SHA256SUMS) ||`,
+		`tar -C /opt/umbravox -xzf "/app/$1/$2" ||`,
+		`"/opt/umbravox/$4/bin/umbravox" --version > /output/installed-version.txt 2>&1 ||`,
+		`printf '%s  %s\n' "$got" "$1/$2" > /output/installed-sha256.txt`,
+		"cp /app/INSTALL.json /output/INSTALL.json",
+		// The client is the installed launcher, through the package's own
+		// loader (the launcher passes --library-path; no LD_LIBRARY_PATH).
+		"sh -c 'stty rows 40 cols 132 && exec \"$@\"' umbravox '/opt/umbravox/umbravox-v0.7.0-linux-x86_64-strict/bin/umbravox' '--port' '7853' </dev/hvc0 >/dev/hvc0 2>&1",
+		"pgrep -f '/opt/umbravox/umbravox-v0.7.0-linux-x86_64-strict/bin/umbravox' | head -1 > /run/app.pid",
+		"pkill -TERM -f '/opt/umbravox/umbravox-v0.7.0-linux-x86_64-strict/bin/umbravox'",
+		"\napp_start\n",
 		"modprobe virtio_console", "[ -e /dev/hvc0 ] ||", "systemctl stop serial-getty@hvc0.service",
 	} {
 		if !strings.Contains(s, want) {
 			t.Errorf("client script lacks %q", want)
 		}
 	}
-	if _, err := ClientScript(topo, c, ClientOptions{Config: map[string]string{"BAD_KEY": "x"}}); err == nil {
+	for _, unwanted := range []string{"LD_LIBRARY_PATH", "/app/bin/umbravox", "build/runtime"} {
+		if strings.Contains(s, unwanted) {
+			t.Errorf("client script still names %q", unwanted)
+		}
+	}
+	// Without a package there is no client: the role installs the verified
+	// dist/ package, never a built bundle.
+	if _, err := ClientScript(topo, c, ClientOptions{StartApp: true}); err != ErrNoPackage {
+		t.Errorf("a client without a package: %v", err)
+	}
+	for name, bad := range map[string]Package{
+		"target":   {Target: "../x", File: testPackage.File, Root: testPackage.Root, SHA256: testPackage.SHA256},
+		"file":     {Target: testPackage.Target, File: "a b;rm -rf/.tar.gz", Root: testPackage.Root, SHA256: testPackage.SHA256},
+		"root":     {Target: testPackage.Target, File: testPackage.File, Root: "/etc", SHA256: testPackage.SHA256},
+		"digest":   {Target: testPackage.Target, File: testPackage.File, Root: testPackage.Root, SHA256: "nothex"},
+		"traverse": {Target: testPackage.Target, File: testPackage.File, Root: testPackage.Root, SHA256: testPackage.SHA256},
+	} {
+		if name == "traverse" {
+			bad.File = "../../etc/umbravox.tar.gz"
+		}
+		if _, err := ClientScript(topo, c, ClientOptions{Package: bad}); err == nil {
+			t.Errorf("an unsafe package (%s) accepted", name)
+		}
+	}
+	if _, err := ClientScript(topo, c, ClientOptions{Package: testPackage, Config: map[string]string{"BAD_KEY": "x"}}); err == nil {
 		t.Error("bad configuration key accepted")
 	}
-	if _, err := ClientScript(topo, c, ClientOptions{Config: map[string]string{"peers": "a\nb"}}); err == nil {
+	if _, err := ClientScript(topo, c, ClientOptions{Package: testPackage, Config: map[string]string{"peers": "a\nb"}}); err == nil {
 		t.Error("configuration value with a line break accepted")
 	}
 	if strings.Contains(s, "UMBRAVOX_") {
@@ -167,6 +209,44 @@ func TestClientScript(t *testing.T) {
 	// on every clean stop of the first run, 2026-12-19).
 	if !strings.HasSuffix(s, "cp -f /work/data/umbravox.log /output/umbravox.log 2>/dev/null || true\n") {
 		t.Errorf("client script does not end with the tolerating log copy:\n%q", s[len(s)-120:])
+	}
+}
+
+func TestPackageNames(t *testing.T) {
+	p := testPackage
+	if p.Path() != "/app/linux-x86_64/umbravox-v0.7.0-linux-x86_64-strict.tar.gz" || p.Installed() != "/opt/umbravox/umbravox-v0.7.0-linux-x86_64-strict" {
+		t.Errorf("paths: %s %s", p.Path(), p.Installed())
+	}
+	for _, bad := range []Package{{}, {Target: "linux-x86_64", File: "x.tar.gz", Root: "x.tar.gz", SHA256: strings.Repeat("ab", 32)}} {
+		if err := bad.validate(); err == nil {
+			t.Errorf("accepted %+v", bad)
+		}
+	}
+}
+
+// WaitReady fails at once when the role ended before it was ready (its
+// status and the last lines of its log), and returns when "ready" appears.
+func TestWaitReady(t *testing.T) {
+	dir := t.TempDir()
+	vm := &VM{Name: "a1", Files: VMFiles{Output: dir}, done: make(chan struct{})}
+	defer close(vm.done)
+	go func() {
+		time.Sleep(300 * time.Millisecond)
+		os.WriteFile(filepath.Join(dir, "role.log"), []byte("l1\nl2\nTESTNET_INSTALL=FAIL rc=7\n"), 0o644)
+		os.WriteFile(filepath.Join(dir, "role-exit"), []byte("7\n"), 0o644)
+	}()
+	err := vm.WaitReady(10 * time.Second)
+	if err == nil || !strings.Contains(err.Error(), "status 7") || !strings.Contains(err.Error(), "TESTNET_INSTALL=FAIL rc=7") {
+		t.Errorf("a role that ended was not reported: %v", err)
+	}
+	os.WriteFile(filepath.Join(dir, "ready"), nil, 0o644)
+	if err := vm.WaitReady(time.Second); err != nil {
+		t.Errorf("ready: %v", err)
+	}
+	vm2 := &VM{Name: "a2", Files: VMFiles{Output: t.TempDir()}, done: make(chan struct{})}
+	defer close(vm2.done)
+	if err := vm2.WaitReady(50 * time.Millisecond); err == nil || !strings.Contains(err.Error(), "not ready") {
+		t.Errorf("a role that never became ready was not reported: %v", err)
 	}
 }
 
@@ -367,6 +447,39 @@ func TestMenuItemsMatchSource(t *testing.T) {
 	if !strings.Contains(source(t, "src/UmbraVox/App/Capabilities.hs"), "CapIdentityExport  -> not mvpStrictProfile") {
 		t.Error("CapIdentityExport is no longer allowed outside the strict profile: the Identity menu indices move")
 	}
+	// The harness's indices are the positions in the list of each profile:
+	// every item in the development profile, the same without the items of
+	// CapIdentityExport in the strict one (the installed package; the
+	// `manual` run of 2026-12-19 opened "Remove contact" at the
+	// development index of "Add contact").
+	strict := []string{}
+	for _, m := range items {
+		c := regexp.MustCompile(`\b` + m[2] + `\b\s*->\s*Just CapIdentityExport\b`).FindString(caps[1])
+		if c == "" {
+			strict = append(strict, m[1])
+		}
+	}
+	for profile, list := range map[bool][]string{false: labelsOf(items), true: strict} {
+		for label, want := range identityMenu[profile] {
+			at := -1
+			for i, l := range list {
+				if l == label {
+					at = i
+				}
+			}
+			if at != want {
+				t.Errorf("%s is item %d of the Identity menu with strict=%t, the harness uses %d", label, at, profile, want)
+			}
+		}
+	}
+}
+
+func labelsOf(items [][]string) []string {
+	out := make([]string, len(items))
+	for i, m := range items {
+		out[i] = m[1]
+	}
+	return out
 }
 
 // The strings the harness waits for in the Privacy panel, Settings and the
@@ -752,14 +865,14 @@ func TestEgressCountersPrecedeTheLaunch(t *testing.T) {
 // status line shows no session with the other identity" recorded only when
 // it failed).
 func TestScenarioChecksAreRecordedSteps(t *testing.T) {
-	src := source(t, "tools/cmd/umbravox-vm/cmd_testnet.go")
+	src := source(t, "tools/cmd/umbravox-vm/cmd_testnet.go") + source(t, "tools/cmd/umbravox-vm/cmd_testnet_at10.go")
 	// A step recorded on failure only: r.step(name, err) as the whole
 	// body of an `if err != nil {` branch, not followed by the same step
 	// recorded on pass. The scenario functions are tnManual, tnLAN,
 	// tnDHT, tnNAT and tnJourneys.
 	branch := regexp.MustCompile(`(?m)^\t+if (?:[a-z][A-Za-z0-9]* :?= .*; )?err != nil \{\n\t+r\.step\("([^"]+)", err\)\n\t+return\n\t\}\n`)
 	passed := regexp.MustCompile(`^\t+r\.step\("([^"]+)", nil\)`)
-	for _, fn := range []string{"tnManual", "tnLAN", "tnDHT", "tnNAT", "tnJourneys"} {
+	for _, fn := range []string{"tnManual", "tnLAN", "tnDHT", "tnNAT", "tnJourneys", "tnAT10"} {
 		i := strings.Index(src, "func "+fn+"(r *tnRun) {\n")
 		if i < 0 {
 			t.Fatalf("%s not found", fn)
@@ -794,6 +907,197 @@ func TestScenarioChecksAreRecordedSteps(t *testing.T) {
 	} {
 		if !strings.Contains(body, `!r.step("`+name+`"`) && !strings.Contains(body, "\n\tr.step(\""+name+"\",") {
 			t.Errorf("tnManual: %q is not a step that stops the scenario (r.step through !r.step, or the function's result)", name)
+		}
+	}
+}
+
+// The harness installs the verified dist/ package: the verification
+// (tools/pkg/dist.OpenVerified, the `./uv check dist` gate) precedes every
+// VM start and refuses the run without it, the package disk is built from
+// the staged package, and what each client VM reports of its installation
+// is a recorded step before any scenario step. No built bundle of the
+// checkout is run any more.
+func TestTestnetInstallsVerifiedDist(t *testing.T) {
+	src := source(t, "tools/cmd/umbravox-vm/cmd_testnet.go")
+	open := strings.Index(src, "pkg, err := dist.OpenVerified(repoRoot, dist.InstallTarget)")
+	refuse := strings.Index(src, `log.Fail(tag, "no installed package to run: "+err.Error()`)
+	stage := strings.Index(src, "pkg.Stage(stage)")
+	start := strings.Index(src, "r.start(ctx, image, stage, sc)")
+	disk := strings.Index(src, "CreateAppDisk(stage,")
+	installed := strings.Index(src, `r.step(c.Name+" installed the verified package", r.installed(c.Name))`)
+	scenario := strings.Index(src, "sc.run(r)")
+	if open < 0 || refuse < open || stage < refuse || start < stage || disk < 0 || installed < 0 || scenario < start {
+		t.Errorf("the verified package must be opened (refusing without it), staged, made the package disk, and the clients started before a scenario runs: open %d refuse %d stage %d start %d disk %d installed %d scenario %d", open, refuse, stage, start, disk, installed, scenario)
+	}
+	// Inside start(): every client's installation is a recorded step after
+	// its ready line and before start() returns.
+	fn := src[strings.Index(src, "func (r *tnRun) start("):]
+	ready := strings.Index(fn, "r.clients[c.Name].WaitReady(5*time.Minute)")
+	if ready < 0 {
+		t.Fatal("start() no longer waits for ready")
+	}
+	inst := strings.Index(fn, `r.step(c.Name+" installed the verified package", r.installed(c.Name))`)
+	ret := strings.Index(fn, "\n\treturn true\n}")
+	if inst < ready || ret < inst {
+		t.Errorf("the installation check must follow ready and precede start()'s success: ready %d installed %d return %d", ready, inst, ret)
+	}
+	if strings.Contains(src, "\"build\", \"runtime\"") || strings.Contains(src, "CreateAppDisk(bundle") {
+		t.Error("the harness still names build/runtime or a bundle")
+	}
+	// The clients' launcher is the installed package's, through the
+	// package the role installs (ClientScript), with the record's names.
+	if !strings.Contains(src, "co.Package = testnet.Package{Target: r.pkg.Target, File: filepath.Base(r.pkg.Artifact), Root: r.pkg.RootDir, SHA256: r.pkg.SHA256}") {
+		t.Error("the client options no longer carry the verified package")
+	}
+	// installed() compares both the digest the VM computed and the version
+	// line it saw with the record's.
+	i := strings.Index(src, "func (r *tnRun) installed(name string) error {")
+	body := src[i:]
+	if end := strings.Index(body[1:], "\nfunc "); end > 0 {
+		body = body[:end+1]
+	}
+	for _, want := range []string{`r.pkg.SHA256, r.pkg.Artifact`, `r.pkg.VersionLine`, "installed-sha256.txt", "installed-version.txt"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("installed() lacks %q", want)
+		}
+	}
+}
+
+// The tooling subcommands the AT-10 probe refuses are those the client's
+// CLI dispatches: read from the source, so a renamed or added command fails
+// here, not in a VM run.
+func TestAT10ToolingCommandsMatchSource(t *testing.T) {
+	hs := source(t, "src/UmbraVox/Tools/ReleaseBridge.hs")
+	i := strings.Index(hs, "bridgeCommandNames =\n")
+	if i < 0 {
+		t.Fatal("bridgeCommandNames not found")
+	}
+	list := hs[i:]
+	if end := strings.Index(list[1:], "\n\n"); end > 0 {
+		list = list[:end+1]
+	}
+	names := regexp.MustCompile(`"([a-z0-9-]+)"`).FindAllStringSubmatch(list, -1)
+	var want []string
+	for _, m := range names {
+		want = append(want, m[1])
+	}
+	if len(want) != 25 {
+		t.Fatalf("25 tooling commands expected in the source, found %d: %v", len(want), want)
+	}
+	if strings.Join(want, " ") != strings.Join(ToolingCommands, " ") {
+		t.Errorf("ToolingCommands differ from bridgeCommandNames:\n got %v\nwant %v", ToolingCommands, want)
+	}
+	// The probe script refuses each of them and counts them.
+	s := AT10ToolingScript("/opt/umbravox/x")
+	for _, c := range want {
+		if !strings.Contains(s, " '"+c+"' ") && !strings.Contains(s, " '"+c+"';") {
+			t.Errorf("the probe script does not refuse %q", c)
+		}
+	}
+	if !strings.Contains(s, "refused $n of 28 commands") {
+		t.Error("the probe script's count changed: 25 tooling subcommands plus release-bridge build, release-bridge and an unknown command")
+	}
+}
+
+// Every AT-10 script parses as bash, carries its positive control (so a
+// check cannot pass because nothing was measured) and its refusal path,
+// and passes the installed package's path as data.
+func TestAT10Scripts(t *testing.T) {
+	P := "/opt/umbravox/umbravox-v0.7.0-linux-x86_64-strict"
+	scripts := map[string]string{
+		"tooling": AT10ToolingScript(P), "headless": AT10HeadlessScript(P), "start": AT10StartScript(P),
+		"limits": AT10LimitsScript(), "dumpable": AT10DumpableScript(), "audit": AT10AuditScript(),
+		"end": AT10EndScript(), "launcher": AT10LauncherScript(P),
+	}
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Fatal("bash: the AT-10 scripts are bash and must parse here")
+	}
+	controls := map[string]string{
+		"tooling":  `"$P/bin/umbravox" --help >` + AT10Dir + `/out`,
+		"headless": `"$H" --help >` + AT10Dir + `/out`,
+		"dumpable": "setpriv --reuid=65534 --regid=65534 --clear-groups sleep 30 &",
+		"audit":    "touch /var/tmp/at10-control",
+		"launcher": `LD_DEBUG=libs '` + P + `/lib/ld-linux-x86-64.so.2' --inhibit-cache --library-path`,
+	}
+	for name, s := range scripts {
+		if strings.Contains(s, "UMBRAVOX_") {
+			t.Errorf("%s: sets an environment variable", name)
+		}
+		cmd := exec.Command(bash, "-n")
+		cmd.Stdin = strings.NewReader(s)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Errorf("%s: bash -n: %v: %s", name, err, out)
+		}
+		if c, ok := controls[name]; ok && !strings.Contains(s, c) {
+			t.Errorf("%s: lacks its control %q", name, c)
+		}
+		// Every script creates the probe's scratch first: the control
+		// channel runs each one as a new shell (run 1 of 2026-12-19: the
+		// scripts wrote into a directory nobody had made).
+		if !strings.HasPrefix(s, "mkdir -p "+AT10Dir+"\n") {
+			t.Errorf("%s: does not create %s first", name, AT10Dir)
+		}
+		if !strings.Contains(s, "exit 1") {
+			t.Errorf("%s: no refusal path", name)
+		}
+	}
+	// The start script writes the node's data directory before the marker
+	// of the audit and finds the node by its executable (the package's
+	// loader) and its exact command-line argument, never by a name pattern
+	// of a process it did not start nor by the owner of /proc/<pid> (which
+	// is root for the non-dumpable node: run 1 of 2026-12-19).
+	st := scripts["start"]
+	marker := "touch " + AT10Dir + "/marker"
+	for _, order := range [][2]string{{`mkdir -p "$D"`, marker}, {marker, "--timeout 60"}, {`printf 'passphrase_file`, marker}} {
+		if a, b := strings.Index(st, order[0]), strings.Index(st, order[1]); a < 0 || b < a {
+			t.Errorf("start script: %q must precede %q", order[0], order[1])
+		}
+	}
+	if strings.Contains(st, "pkill") || strings.Contains(st, "killall") || strings.Contains(st, "pgrep") {
+		t.Error("start script finds or signals processes by pattern")
+	}
+	if !strings.Contains(st, "--timeout 60") {
+		t.Error("the node must end by itself")
+	}
+	for _, want := range []string{`[ "$(readlink "$p/exe" 2>/dev/null)" = '` + P + `/lib/ld-linux-x86-64.so.2' ] || continue`, `tr '\0' '\n' < "$p/cmdline" 2>/dev/null | grep -qx '` + P + `/libexec/umbravox-headless'`} {
+		if !strings.Contains(st, want) {
+			t.Errorf("start script does not find the node by %q", want)
+		}
+	}
+	if strings.Contains(st, `stat -c %u "$p"`) {
+		t.Error("start script selects the node by the owner of /proc/<pid> (root's for a non-dumpable process)")
+	}
+	// The audit covers every mount of the VM but the kernel's
+	// pseudo-filesystems and the 9p shares (/work, DATA's filesystem, is
+	// a tmpfs of its own: run 7 of 2026-12-19 found that `find / -xdev`
+	// never entered it), requires /work in its audited set, excludes /nix
+	// and the journal (counted) by name, and its marker is in the scratch
+	// (/run: tmpfs), so no audited directory changes with it; its expected
+	// set is DATA, its identity store and the control's own directory
+	// (/var/tmp) by name.
+	au := scripts["audit"]
+	if strings.Contains(au, "/work/at10/marker") {
+		t.Error("the audit's marker is on the audited filesystem")
+	}
+	if strings.Contains(au, "find / -xdev") {
+		t.Error("the audit walks the root filesystem only (/work is a tmpfs of its own)")
+	}
+	for _, want := range []string{"mounts=$(audited)", `findmnt -rno TARGET,FSTYPE | awk '$2 != "9p" && $1 !~ /^\/(proc|sys|dev|run)(\/|$)/ { print $1 }'`, `echo "$mounts" | grep -qx /work ||`, "find $mounts -xdev -newer " + AT10Dir + "/marker", "grep -v '^/nix/'", "grep -v '^/var/log/journal/'", "grep -v -x -e /var/log/wtmp -e /var/log/btmp -e /var/lib/lastlog -e /var/lib/lastlog/lastlog2.db", "last -n 3 -F", "D=" + AT10Data + "\n", `"$D/identity.store" /var/tmp > `, "written outside DATA since the marker"} {
+		if !strings.Contains(au, want) {
+			t.Errorf("audit script lacks %q", want)
+		}
+	}
+	// The node is the installed headless launcher, run as nobody with an
+	// empty environment and the data directory's config naming the
+	// passphrase file (S2: no environment variable carries a secret).
+	if !strings.Contains(st, `env -i HOME=/work/at10/home PATH=/run/current-system/sw/bin`) || !strings.Contains(st, P+"/bin/umbravox-headless") {
+		t.Error("start script does not run the installed headless launcher as nobody with an empty environment")
+	}
+	// The installed package's path is data in the scripts (quoted).
+	for name, s := range scripts {
+		if strings.Contains(s, "; rm") || strings.Contains(s, "$(id)") {
+			t.Errorf("%s: unexpected command", name)
 		}
 	}
 }

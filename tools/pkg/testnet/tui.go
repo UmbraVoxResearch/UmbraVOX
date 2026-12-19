@@ -22,14 +22,29 @@ const (
 const MenuSettings = 0
 
 // Identity menu items (src/UmbraVox/TUI/Types.hs, allMenuEntries
-// MenuIdentity, every item: the development profile refuses none; the
-// Lock item of WF-09 moved the lower three down by one on 2026-12-19).
-// TestMenuItemsMatchSource reads the list and fails when it moves again.
+// MenuIdentity).  Development profile: every item is offered (the Lock
+// item of WF-09 moved the lower three down by one on 2026-12-19).  Strict
+// profile: menuTabEntries leaves out the key export and import items
+// (CapIdentityExport is not allowed there), so the items below them are
+// two lower.  TestMenuItemsMatchSource reads both lists from the source
+// and fails when one moves again.
 const (
 	MenuAddContact       = 5
 	MenuVerifyContact    = 6
 	MenuCreateInvitation = 8
+
+	MenuAddContactStrict       = 3
+	MenuVerifyContactStrict    = 4
+	MenuCreateInvitationStrict = 6
 )
+
+// identityMenu is the Identity menu's index of each item the harness
+// opens, by the client's profile (Term.Strict).  A label that is not here
+// is an error, never a key press on another item.
+var identityMenu = map[bool]map[string]int{
+	false: {"Add Contact": MenuAddContact, "Verify Contact": MenuVerifyContact, "Create Invitation": MenuCreateInvitation},
+	true:  {"Add Contact": MenuAddContactStrict, "Verify Contact": MenuVerifyContactStrict, "Create Invitation": MenuCreateInvitationStrict},
+}
 
 // Type sends keys one at a time with a short pause, so that escape
 // sequences and characters reach the TUI's reader as separate events.
@@ -240,8 +255,19 @@ func hexRun(rs []rune) string {
 	return string(rs[:n])
 }
 
-// IdentityMenu opens the Identity menu and activates item index.
-func (t *Term) IdentityMenu(index int) error { return t.menu(KeyF3, index) }
+// IdentityMenu opens the Identity menu and activates the item of label in
+// the client's profile: the installed strict package offers two items
+// fewer than the development build (the `manual` run of 2026-12-19 on the
+// installed package opened "Remove contact" at the development index of
+// "Add contact").  A label the harness does not know for the profile is
+// an error.
+func (t *Term) IdentityMenu(label string) error {
+	ix, ok := identityMenu[t.Strict][label]
+	if !ok {
+		return fmt.Errorf("%q is not an Identity menu item the harness knows for the strict=%t profile", label, t.Strict)
+	}
+	return t.menu(KeyF3, ix)
+}
 
 // PrefsMenu opens the Preferences menu and activates item index.
 func (t *Term) PrefsMenu(index int) error { return t.menu(KeyF2, index) }

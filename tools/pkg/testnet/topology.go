@@ -146,8 +146,8 @@ func MAC(i int, networkSide bool) string {
 	return fmt.Sprintf("52:54:00:77:%02x:%02x", side, i)
 }
 
-// shellQuote quotes a string for bash.
-func shellQuote(s string) string {
+// ShellQuote quotes a string for bash.
+func ShellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
@@ -290,25 +290,35 @@ type ClientOptions struct {
 	Config     map[string]string // the client's configuration file (key = value; S2: no environment variables)
 	Args       []string          // client arguments
 	StartApp   bool              // start the client at boot (otherwise only by ctl)
+	Package    Package           // the dist/ package the VM installs and runs (required)
 }
 
 // ClientScript returns the role script of a client VM: its address, default
-// route and resolver, the application disk, and the client on its virtio
-// console /dev/hvc0 (a new session with the console as its controlling
-// terminal, so the TUI has a real /dev/tty; the kernel module is loaded
-// at boot by the image and probed again here, and the role fails when the
-// console is missing). The client's data directory is /work/data on the VM's tmpfs,
-// holding its configuration file (debug_log on, then o.Config); its event
-// log is mirrored to /output once a second. app_start, app_stop and
-// conf_set (change one key of the configuration, or remove it with no
-// value) are exported for control scripts. app_start sets the terminal
-// size on the client's own stdin after the tty is opened: a serial
-// port's window size lives in its tty, which is released when the last
-// descriptor closes, so a stty before the start did not reach the client
-// ("Terminal size: 0x0", the lan run of 2026-12-19).
+// route and resolver, the package disk, the installation of the package
+// the harness verified in dist/ (pkg_install: the archive's digest
+// against the build's SHA256SUMS, unpacked under InstallDir, the
+// installed launcher's version line to the output share), and the
+// client on its virtio console /dev/hvc0 (a new session with the console
+// as its controlling terminal, so the TUI has a real /dev/tty; the kernel
+// module is loaded at boot by the image and probed again here, and the
+// role fails when the console is missing). The client's data directory is
+// /work/data, holding its configuration file (debug_log on, then
+// o.Config); its event log is mirrored to /output once a second.
+// app_start, app_stop and conf_set (change one key of the configuration,
+// or remove it with no value) are exported for control scripts. app_start
+// sets the terminal size on the client's own stdin after the tty is
+// opened: a serial port's window size lives in its tty, which is released
+// when the last descriptor closes, so a stty before the start did not
+// reach the client ("Terminal size: 0x0", the lan run of 2026-12-19).
 func ClientScript(t Topology, c Client, o ClientOptions) (string, error) {
 	if err := t.Validate(); err != nil {
 		return "", err
+	}
+	if err := o.Package.validate(); err != nil {
+		if o.Package == (Package{}) {
+			return "", ErrNoPackage
+		}
+		return "", fmt.Errorf("package: %w", err)
 	}
 	l, ok := t.lan(c.LAN)
 	if !ok {
@@ -331,12 +341,12 @@ func ClientScript(t Topology, c Client, o ClientOptions) (string, error) {
 		if strings.ContainsAny(o.Config[k], "\n\r") {
 			return "", fmt.Errorf("configuration value of %q has a line break", k)
 		}
-		fmt.Fprintf(&conf, "echo %s >> /work/data/config\n", shellQuote(k+" = "+o.Config[k]))
+		fmt.Fprintf(&conf, "echo %s >> /work/data/config\n", ShellQuote(k+" = "+o.Config[k]))
 	}
 	conf.WriteString("chmod 600 /work/data/config\n")
 	var args []string
 	for _, a := range o.Args {
-		args = append(args, shellQuote(a))
+		args = append(args, ShellQuote(a))
 	}
 	var b strings.Builder
 	b.WriteString(commonPrelude)
@@ -349,20 +359,41 @@ ip route add default via %s
 rm -f /etc/resolv.conf
 echo "nameserver %s" > /etc/resolv.conf
 mkdir -p /app
-mount -o ro,exec -t ext4 /dev/vdc /app || exit 4
+mount -o ro -t ext4 /dev/vdc /app || exit 4
 set +x
-export LD_LIBRARY_PATH=/app/lib HOME=/root TERM=xterm-256color LANG=C.UTF-8
+# pkg_install TARGET FILE SHA256 ROOT installs the package the harness
+# verified in dist/ (packaging/linux-x86_64/INSTALL.txt): the package disk
+# (/app) carries the build's SHA256SUMS and the archive at TARGET/FILE; the
+# archive's digest must be SHA256 and the line SHA256SUMS holds for it;
+# then it is unpacked under /opt/umbravox into ROOT, whose launcher must
+# run. The digest the VM computed and the installed version line go to
+# the output share: the harness compares them with the manifest's.
+pkg_install() {
+    [ -r /app/SHA256SUMS ] && [ -r "/app/$1/$2" ] || { echo "no package on the package disk: $1/$2" >&2; return 6; }
+    got=$(sha256sum "/app/$1/$2" | cut -d' ' -f1) || return 7
+    [ "$got" = "$3" ] || { echo "package digest $got, the verified package is $3" >&2; return 7; }
+    (cd /app && sha256sum --check --strict --status SHA256SUMS) || { echo "the build's SHA256SUMS does not match the package disk" >&2; return 7; }
+    mkdir -p %s
+    tar -C %s -xzf "/app/$1/$2" || { echo "unpacking the package failed" >&2; return 8; }
+    [ -x "%s/$4/bin/umbravox" ] && [ -x "%s/$4/libexec/umbravox" ] || { echo "the installed package lacks its program" >&2; return 9; }
+    "%s/$4/bin/umbravox" --version > /output/installed-version.txt 2>&1 || { echo "the installed launcher failed:" >&2; cat /output/installed-version.txt >&2; return 10; }
+    printf '%%s  %%s\n' "$got" "$1/$2" > /output/installed-sha256.txt
+    cp /app/INSTALL.json /output/INSTALL.json
+    echo "installed $1/$2 (sha256 $got) as %s/$4: $(cat /output/installed-version.txt)"
+}
+export HOME=/root TERM=xterm-256color LANG=C.UTF-8
 mkdir -p /work/data && chmod 700 /work/data
 modprobe virtio_console 2>/dev/null
 for i in 1 2 3 4 5 6 7 8 9 10; do [ -e /dev/hvc0 ] && break; sleep 1; done
 [ -e /dev/hvc0 ] || { echo "no /dev/hvc0: the virtio console is missing" >&2; exit 5; }
 systemctl stop serial-getty@hvc0.service 2>/dev/null || true
+pkg_install %s %s %s %s || { rc=$?; echo "TESTNET_INSTALL=FAIL rc=$rc" >&2; exit $rc; }
 %sapp_start() {
-    ( setsid --ctty --wait sh -c 'stty rows %d cols %d && exec "$@"' umbravox /app/bin/umbravox %s </dev/hvc0 >/dev/hvc0 2>&1; echo $? > /output/app-exit ) &
+    ( setsid --ctty --wait sh -c 'stty rows %d cols %d && exec "$@"' umbravox %s %s </dev/hvc0 >/dev/hvc0 2>&1; echo $? > /output/app-exit ) &
     sleep 0.5
-    pgrep -f /app/bin/umbravox | head -1 > /run/app.pid
+    pgrep -f %s | head -1 > /run/app.pid
 }
-app_stop() { pkill -TERM -f /app/bin/umbravox; sleep 2; pkill -KILL -f /app/bin/umbravox; true; }
+app_stop() { pkill -TERM -f %s; sleep 2; pkill -KILL -f %s; true; }
 conf_set() {
     grep -v "^$1 = " /work/data/config > /work/data/config.new || true
     if [ -n "$2" ]; then echo "$1 = $2" >> /work/data/config.new; fi
@@ -371,7 +402,11 @@ conf_set() {
 export -f app_start app_stop conf_set say
 ( while :; do cp -f /work/data/umbravox.log /output/umbravox.log 2>/dev/null; sleep 1; done ) &
 ip -br addr > /output/net-addr.txt 2>&1
-`, t.Address(c), l.Gateway(), DNSAddr, conf.String(), o.Rows, o.Cols, strings.Join(args, " "))
+`, t.Address(c), l.Gateway(), DNSAddr, InstallDir, InstallDir, InstallDir, InstallDir, InstallDir, InstallDir,
+		ShellQuote(o.Package.Target), ShellQuote(o.Package.File), ShellQuote(o.Package.SHA256), ShellQuote(o.Package.Root),
+		conf.String(), o.Rows, o.Cols, ShellQuote(o.Package.Installed()+"/bin/umbravox"), strings.Join(args, " "),
+		ShellQuote(o.Package.Installed()+"/bin/umbravox"),
+		ShellQuote(o.Package.Installed()+"/bin/umbravox"), ShellQuote(o.Package.Installed()+"/bin/umbravox"))
 	if o.StartApp {
 		b.WriteString("app_start\n")
 	}

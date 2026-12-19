@@ -216,6 +216,21 @@ Requires `./uv build` first (populates build/runtime/).
 
 QEMU is the only supported runtime hypervisor.
 
+## Integration Test Network (nix/vm-testnet.nix, doc/recovery/TESTNET.md)
+
+Requires `./uv build` first (a verified `dist/` of this checkout) and the
+test-network image (`./uv vm build-testnet-image`).
+
+```
+./uv vm testnet <scenario>       net-smoke, at-10, manual, lan, dht, nat, journeys
+  ├── Verifies dist/ as ./uv check dist does; refuses (no VM starts) when
+  │  dist/ is missing, stale or tampered. No fallback to build/runtime/
+  ├── Builds the package disk from the verified package bytes
+  └── Boots one network VM and the scenario's client VMs on overlays of
+     build/vm/testnet-image/; each client installs the package under
+     /opt/umbravox with the documented command and runs its launchers
+```
+
 ## Quality Gates (host-side)
 
 ```
@@ -285,6 +300,8 @@ QEMU is the only supported runtime hypervisor.
 | `build/vm/runtime-image/` | (unused, legacy) | Until rebuild |
 | `build/vm/runtime-qemu-image/` | QEMU runtime image (~1.6GB) | Until rebuild |
 | `build/runtime/` | Extracted binary + libs | Each `./uv build` |
+| `dist/` | The packages of the last build, bound to its tree | Until the next `./uv build` (stale after any edit) |
+| `build/vm/testnet-image/` | Test-network image (~1.4 GB) | Until `./uv vm clean-image --testnet` |
 | `build/signal-server-jar/` | Signal Server fat JAR | Each `./uv vm signal build-jar` |
 | `build/tools/` | Compiled Go binaries | Until `./uv clean` |
 

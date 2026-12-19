@@ -7,15 +7,20 @@ package main
 //
 // Every VM boots from a qcow2 overlay of the test-network image
 // (./uv vm build-testnet-image). The network VM bridges the LANs, runs the
-// NAT routers and the test-only DNS server; the client VMs run the client
-// from build/runtime/ on a virtio console (hvc0), which the harness drives. The links are QEMU
-// stream sockets under build/vm/tmp/tn/: no TAP device, no host network.
+// NAT routers and the test-only DNS server; the client VMs install the
+// distributable the harness verified in dist/ (tools/pkg/dist.OpenVerified,
+// the `./uv check dist` gate: no run without a current, untampered dist/ of
+// this checkout; never the built clients of build/runtime) from the package
+// disk and run the installed strict package on a virtio console (hvc0),
+// which the harness drives. The links are QEMU stream sockets under
+// build/vm/tmp/tn/: no TAP device, no host network.
 //
 // Every step of a scenario is reported as passed, failed or not run; the
 // command fails unless every step passed (fail closed).
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/signal"
@@ -26,6 +31,7 @@ import (
 	"time"
 
 	"github.com/UmbraVoxResearch/UmbraVOX/tools/pkg/disk"
+	"github.com/UmbraVoxResearch/UmbraVOX/tools/pkg/dist"
 	"github.com/UmbraVoxResearch/UmbraVOX/tools/pkg/log"
 	"github.com/UmbraVoxResearch/UmbraVOX/tools/pkg/repo"
 	"github.com/UmbraVoxResearch/UmbraVOX/tools/pkg/testnet"
@@ -41,8 +47,9 @@ type tnStep struct {
 type tnRun struct {
 	repoRoot string
 	topo     testnet.Topology
-	tmp      string // build/vm/tmp/tn
-	out      string // build/vm-output/testnet/<scenario>
+	tmp      string             // build/vm/tmp/tn
+	out      string             // build/vm-output/testnet/<scenario>
+	pkg      dist.InstallRecord // the dist/ package every client VM installs
 	net      *testnet.VM
 	clients  map[string]*testnet.VM
 	terms    map[string]*testnet.Term
@@ -53,7 +60,6 @@ type tnRun struct {
 type tnScenario struct {
 	topo     testnet.Topology
 	clients  func(c testnet.Client) testnet.ClientOptions
-	needApp  bool
 	run      func(r *tnRun)
 	deadline time.Duration
 }
@@ -82,7 +88,6 @@ var tnScenarios = map[string]tnScenario{
 			Clients: []testnet.Client{{Name: "a1", LAN: "a", Host: 10}, {Name: "a2", LAN: "a", Host: 11}},
 		},
 		clients:  tnAppClient,
-		needApp:  true,
 		run:      tnManual,
 		deadline: 20 * time.Minute,
 	},
@@ -100,7 +105,6 @@ var tnScenarios = map[string]tnScenario{
 			Clients: []testnet.Client{{Name: "a1", LAN: "a", Host: 10}, {Name: "a2", LAN: "a", Host: 11}},
 		},
 		clients:  tnCountedClient,
-		needApp:  true,
 		run:      tnLAN,
 		deadline: 20 * time.Minute,
 	},
@@ -122,7 +126,6 @@ var tnScenarios = map[string]tnScenario{
 			},
 		},
 		clients:  tnDHTClient,
-		needApp:  true,
 		run:      tnDHT,
 		deadline: 40 * time.Minute,
 	},
@@ -144,7 +147,6 @@ var tnScenarios = map[string]tnScenario{
 			},
 		},
 		clients:  tnNATClient,
-		needApp:  true,
 		run:      tnNAT,
 		deadline: 40 * time.Minute,
 	},
@@ -162,9 +164,23 @@ var tnScenarios = map[string]tnScenario{
 			},
 		},
 		clients:  tnJourneyClient,
-		needApp:  true,
 		run:      tnJourneys,
 		deadline: 40 * time.Minute,
+	},
+	// AT-10 (the installed-package probe, cmd_testnet_at10.go): on the
+	// package a1 installed from dist/ (strict profile): the CLI surface,
+	// the headless node's refusals, core files forbidden, the node not
+	// dumpable (as nobody, with a control), the disk writes of a first
+	// launch (with a control), logging off, the launcher through a link
+	// with LD_* set.
+	"at-10": {
+		topo: testnet.Topology{
+			LANs:    []testnet.LAN{{Name: "a", Index: 1}},
+			Clients: []testnet.Client{{Name: "a1", LAN: "a", Host: 10}},
+		},
+		clients:  tnAT10Client,
+		run:      tnAT10,
+		deadline: 15 * time.Minute,
 	},
 }
 
@@ -232,11 +248,9 @@ func tnDHTClient(c testnet.Client) testnet.ClientOptions {
 }
 
 // tnAppClient starts the client at boot, advertising its LAN address.
-// The identity store is configured explicitly: a development build keeps
-// an ephemeral identity (no passphrase prompt, a new key at every start)
-// unless identity_store names the file; the strict profile would default
-// it to <data>/identity.store. The built clients are development builds
-// (build/runtime), so the harness names it.
+// The identity store is configured explicitly (/work/data/identity.store;
+// the strict profile would default it to <data>/identity.store): the
+// scenarios restart clients and expect the same identity.
 func tnAppClient(c testnet.Client) testnet.ClientOptions {
 	return testnet.ClientOptions{
 		Rows: tnRows, Cols: tnCols, StartApp: true,
@@ -282,9 +296,13 @@ func vmTestnet(args []string) int {
 		log.Fail(tag, "No test-network image; run ./uv vm build-testnet-image first.")
 		return 1
 	}
-	bundle := filepath.Join(repoRoot, "build", "runtime")
-	if _, err := os.Stat(filepath.Join(bundle, "bin", "umbravox")); err != nil {
-		log.Fail(tag, "No client bundle in build/runtime; run ./uv build first.")
+	// The clients run the installed dist/ package of this checkout, never
+	// a built bundle: the verification is `./uv check dist` (the same
+	// code), so a missing, stale or tampered dist/ refuses the run before
+	// any VM starts.
+	pkg, err := dist.OpenVerified(repoRoot, dist.InstallTarget)
+	if err != nil {
+		log.Fail(tag, "no installed package to run: "+err.Error()+" (./uv build produces dist/; ./uv check dist verifies it)")
 		return 1
 	}
 	vmTmp := filepath.Join(repoRoot, "build", "vm", "tmp")
@@ -308,6 +326,20 @@ func vmTestnet(args []string) int {
 			return 1
 		}
 	}
+	// The package disk: the build's manifest and sums and the package, the
+	// verified bytes; the record of what runs goes to the run's output.
+	stage := filepath.Join(r.tmp, "pkg")
+	if r.pkg, err = pkg.Stage(stage); err != nil {
+		log.Fail(tag, "staging the package: "+err.Error())
+		return 1
+	}
+	if data, err := json.MarshalIndent(r.pkg, "", "  "); err == nil {
+		if err := os.WriteFile(filepath.Join(r.out, "installed-package.json"), append(data, '\n'), 0o644); err != nil {
+			log.Fail(tag, err.Error())
+			return 1
+		}
+	}
+	log.Info(tag, tnPackageLine(r.pkg))
 	ctx, cancel := context.WithTimeout(context.Background(), sc.deadline)
 	defer cancel()
 	sig := make(chan os.Signal, 1)
@@ -323,8 +355,7 @@ func vmTestnet(args []string) int {
 	for _, c := range sc.topo.Clients {
 		tnClientAddr[c.Name] = sc.topo.Address(c)
 	}
-	log.Warn(tag, "Test network: built clients (build/runtime, development profile), not the installed strict package")
-	if r.start(ctx, image, bundle, sc) {
+	if r.start(ctx, image, stage, sc) {
 		sc.run(r)
 	}
 	r.stopAll()
@@ -399,13 +430,21 @@ func (r *tnRun) configDisk(name, script, path string) error {
 	return (&vmctl.DiskManager{}).CreateSourceDisk(dir, path, 1024)
 }
 
-func (r *tnRun) start(ctx context.Context, image, bundle string, sc tnScenario) bool {
+// tnPackageLine names the package the clients install, as the log and the
+// summary state it.
+func tnPackageLine(rec dist.InstallRecord) string {
+	return fmt.Sprintf("Installed package: dist/%s  sha256 %s  %s  (%s; manifest %s, run %s of %s, dirty=%v, target %s, profile %s)",
+		rec.Artifact, rec.SHA256, rec.VersionLine, rec.Status, rec.ManifestSHA256,
+		rec.RunToken, rec.Source.Commit, rec.Source.Dirty, rec.Target, rec.Profile)
+}
+
+func (r *tnRun) start(ctx context.Context, image, stage string, sc tnScenario) bool {
 	base, err := filepath.EvalSymlinks(image)
 	if err != nil {
 		return r.step("prepare", err)
 	}
-	if err := (&vmctl.DiskManager{}).CreateAppDisk(bundle, filepath.Join(r.tmp, "app.ext2")); err != nil {
-		return r.step("prepare", fmt.Errorf("application disk: %w", err))
+	if err := (&vmctl.DiskManager{}).CreateAppDisk(stage, filepath.Join(r.tmp, "app.ext2")); err != nil {
+		return r.step("prepare", fmt.Errorf("package disk: %w", err))
 	}
 	netScript, err := testnet.NetworkScript(r.topo)
 	if err != nil {
@@ -432,7 +471,9 @@ func (r *tnRun) start(ctx context.Context, image, bundle string, sc tnScenario) 
 		if err != nil {
 			return r.step("prepare", err)
 		}
-		script, err := testnet.ClientScript(r.topo, c, sc.clients(c))
+		co := sc.clients(c)
+		co.Package = testnet.Package{Target: r.pkg.Target, File: filepath.Base(r.pkg.Artifact), Root: r.pkg.RootDir, SHA256: r.pkg.SHA256}
+		script, err := testnet.ClientScript(r.topo, c, co)
 		if err != nil {
 			return r.step("prepare", err)
 		}
@@ -452,7 +493,7 @@ func (r *tnRun) start(ctx context.Context, image, bundle string, sc tnScenario) 
 		// The terminal socket waits for this connection before the guest
 		// boots (ClientArgs: wait=on): every byte the client writes to
 		// console from its first prompt on reaches the harness.
-		rows, cols := sc.clients(c).Rows, sc.clients(c).Cols
+		rows, cols := co.Rows, co.Cols
 		if rows <= 0 || cols <= 0 {
 			rows, cols = tnRows, tnCols
 		}
@@ -460,17 +501,45 @@ func (r *tnRun) start(ctx context.Context, image, bundle string, sc tnScenario) 
 		if err != nil {
 			return r.step(c.Name+" terminal", err)
 		}
+		t.Strict = r.pkg.Profile == "strict"
 		r.terms[c.Name] = t
 	}
-	if !r.step("network VM ready", r.net.WaitFile("ready", 5*time.Minute)) {
+	if !r.step("network VM ready", r.net.WaitReady(5*time.Minute)) {
 		return false
 	}
 	for _, c := range r.topo.Clients {
-		if !r.step(c.Name+" ready", r.clients[c.Name].WaitFile("ready", 5*time.Minute)) {
+		if !r.step(c.Name+" ready", r.clients[c.Name].WaitReady(5*time.Minute)) {
+			return false
+		}
+		if !r.step(c.Name+" installed the verified package", r.installed(c.Name)) {
 			return false
 		}
 	}
 	return true
+}
+
+// installed checks what a client VM reports of the package it installed:
+// the digest its sha256sum computed and the version line its installed
+// launcher printed must be those of the verified package, so the bytes
+// that run are the bytes dist/ holds.
+func (r *tnRun) installed(name string) error {
+	dir := filepath.Join(r.out, name)
+	got, err := os.ReadFile(filepath.Join(dir, "installed-sha256.txt"))
+	if err != nil {
+		return fmt.Errorf("no installed-sha256.txt: %w", err)
+	}
+	want := fmt.Sprintf("%s  %s\n", r.pkg.SHA256, r.pkg.Artifact)
+	if string(got) != want {
+		return fmt.Errorf("the VM installed %q, the verified package is %q", strings.TrimSpace(string(got)), strings.TrimSuffix(want, "\n"))
+	}
+	ver, err := os.ReadFile(filepath.Join(dir, "installed-version.txt"))
+	if err != nil {
+		return fmt.Errorf("no installed-version.txt: %w", err)
+	}
+	if v := strings.TrimSpace(string(ver)); v != r.pkg.VersionLine {
+		return fmt.Errorf("the installed package reports %q, the manifest records %q", v, r.pkg.VersionLine)
+	}
+	return nil
 }
 
 func (r *tnRun) stopAll() {
@@ -507,6 +576,7 @@ func (r *tnRun) cleanup() {
 
 func (r *tnRun) report(scenario string) int {
 	fmt.Printf("\nTest network %s (outputs: %s)\n", scenario, r.out)
+	fmt.Println("  " + tnPackageLine(r.pkg))
 	pass := 0
 	for _, s := range r.steps {
 		line := fmt.Sprintf("  %-8s %s", s.status, s.name)
@@ -583,6 +653,7 @@ func (r *tnRun) term(name string) (*testnet.Term, error) {
 	if err != nil {
 		return nil, err
 	}
+	t.Strict = r.pkg.Profile == "strict"
 	r.terms[name] = t
 	return t, nil
 }
@@ -638,7 +709,7 @@ func (r *tnRun) fingerprint(n string) (string, bool) {
 func (r *tnRun) pairUp(x, y string, fps map[string]string) bool {
 	invite := func(from, to string) bool {
 		t := r.terms[from]
-		if !r.step(from+" opens Create Invitation", t.IdentityMenu(testnet.MenuCreateInvitation)) {
+		if !r.step(from+" opens Create Invitation", t.IdentityMenu("Create Invitation")) {
 			return false
 		}
 		if !r.step(from+" creates an invitation for "+to, t.Prompt("Create invitation", fps[to])) {
@@ -655,7 +726,7 @@ func (r *tnRun) pairUp(x, y string, fps map[string]string) bool {
 		}
 		_ = t.Type(testnet.KeyEsc)
 		dst := r.terms[to]
-		if !r.step(to+" opens Add Contact", dst.IdentityMenu(testnet.MenuAddContact)) {
+		if !r.step(to+" opens Add Contact", dst.IdentityMenu("Add Contact")) {
 			return false
 		}
 		if !r.step(to+" adds "+from+"'s invitation", dst.Prompt("Add contact", uri)) {
@@ -676,7 +747,7 @@ func (r *tnRun) pairUp(x, y string, fps map[string]string) bool {
 	}
 	for _, p := range [][2]string{{x, y}, {y, x}} {
 		t := r.terms[p[0]]
-		if !r.step(p[0]+" opens Verify Contact", t.IdentityMenu(testnet.MenuVerifyContact)) {
+		if !r.step(p[0]+" opens Verify Contact", t.IdentityMenu("Verify Contact")) {
 			return false
 		}
 		if !r.step(p[0]+" verifies "+p[1], t.Prompt("Verify contact", fps[p[1]])) {

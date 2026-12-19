@@ -76,6 +76,31 @@ func (vm *VM) WaitFile(name string, timeout time.Duration) error {
 	return fmt.Errorf("%s: no %s after %s", vm.Name, name, timeout)
 }
 
+// WaitReady waits until the guest's role script has written "ready" in
+// its output share. A role that ended first (its exit status and the last
+// lines of its log: a failed installation, a missing console) is an
+// error at once, not a wait until the deadline; so is a VM that ended.
+func (vm *VM) WaitReady(timeout time.Duration) error {
+	deadline := time.Now().Add(timeout)
+	ready := filepath.Join(vm.Files.Output, "ready")
+	for {
+		if _, err := os.Stat(ready); err == nil {
+			return nil
+		}
+		if st, err := os.ReadFile(filepath.Join(vm.Files.Output, "role-exit")); err == nil {
+			lg, _ := os.ReadFile(filepath.Join(vm.Files.Output, "role.log"))
+			return fmt.Errorf("%s: the role ended with status %s before it was ready: %s", vm.Name, strings.TrimSpace(string(st)), LastLines(string(lg), 8))
+		}
+		if vm.Exited() {
+			return fmt.Errorf("%s: VM ended before it was ready (%v)", vm.Name, vm.err)
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("%s: not ready after %s", vm.Name, timeout)
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+}
+
 // Ctl runs a bash script in the guest through the control channel and
 // returns its exit status and output. A script that does not finish in
 // time, or a VM that ends, is an error, never a status.
@@ -166,6 +191,10 @@ type Term struct {
 	conn   net.Conn
 	Screen *Screen
 	closed chan struct{}
+
+	// Strict: the client is the installed strict package, whose Identity
+	// menu offers two items fewer than the development build (IdentityMenu).
+	Strict bool
 
 	// arrivals is when (milliseconds since the connection) and how much
 	// the client wrote: the cost of its redraws on the emulated serial

@@ -10,8 +10,11 @@
 #            namespaces with nftables masquerade) and the DNS server
 #            (dnsmasq, authoritative for umbravox.test only, listening only
 #            on the test networks);
-#   client   the UmbraVOX client from the application disk, on the second
-#            virtio console (hvc0), which the harness drives.
+#   client   the UmbraVOX client, installed from the package disk (the
+#            dist/ package the harness verified; its digest is checked
+#            against the build's SHA256SUMS and it is unpacked under
+#            /opt/umbravox), on the second virtio console (hvc0), which
+#            the harness drives.
 #
 # The image runs no network service by itself.  At boot one service mounts
 # the per-VM configuration disk (/dev/vdb, ext2, read-only), the output share
@@ -70,6 +73,12 @@ let
       gnugrep
       gnused
       findutils
+      # The client role installs the dist/ package from the package disk
+      # with the documented command (packaging/linux-x86_64/INSTALL.txt:
+      # sha256sum, tar -xzf), after checking the archive's digest against
+      # the build's SHA256SUMS (MVP-09, B10).
+      gnutar
+      gzip
     ];
 
     systemd.services.umbravox-testnet-role = {

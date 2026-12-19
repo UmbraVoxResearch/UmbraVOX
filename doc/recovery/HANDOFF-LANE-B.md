@@ -7,6 +7,27 @@ lanes end.
 
 ## State
 
+- 2026-12-19 18:33–21:15 UTC, **B10 done (uncommitted in the working tree; the lead commits and
+  reviews).** The test network consumes `dist/`: the harness verifies it as `./uv check dist` does
+  (`tools/pkg/dist/install.go`: `OpenVerified`, `Stage`) before any VM starts and refuses a missing, stale
+  or tampered `dist/` (no fallback to `build/runtime`; refusals on record: no manifest; "stale: the working
+  tree changed since this build"); every client VM installs the package from the package disk with the
+  documented command (`tools/pkg/testnet/topology.go`: digest against `SHA256SUMS`, `tar -xzf` under
+  `/opt/umbravox`, the launcher's `--version`, `INSTALL.json`) and the harness compares digest and version
+  line with the manifest (step "installed the verified package"; `installed-package.json`). New: the
+  scenario `at-10` (`tools/pkg/testnet/at10.go`, `tools/cmd/umbravox-vm/cmd_testnet_at10.go`),
+  `tools/pkg/testnet/package.go`; `nix/vm-testnet.nix` adds `gnutar` and `gzip` (the image was rebuilt
+  18:59–19:18 UTC); `tui.go`: `Term.IdentityMenu(label)` by the client's profile (the strict Identity menu
+  has two items fewer; the `manual` run 1 opened "Remove contact"). Runs on the final tree (`./uv build`
+  20:47–20:50 UTC, cabal logs clean, `./uv check dist` rc 0, package sha256 `6b0e115a…`, run
+  `0f3e6692…` of `a4ed9eaa` dirty): `at-10` 11 of 11 (rc 0), `net-smoke` 21 of 21 (rc 0), `manual` 58 of
+  59, `lan` 20 of 23, `dht` 70 of 71, `nat` 69 of 70, `journeys` 80 of 83 — the same product findings as
+  B9 (lane A's A7/A10, the mDNS eviction), recorded "waits for A<n>", never a pass. Results:
+  `TESTNET.md` (B10 status, "Findings (B10)", open items), the register ("Installed-package runs"; rows
+  AT-05/06/07/10/13/16). Evidence: `build/test-tmp/goose/b10/` (logs, `evidence-*`); report
+  `build/test-tmp/goose/pkg-report.md`. `dist/` is stale since the results were written (expected: the
+  next `./uv build` makes it current). Host checks: Go tests, vet, gofmt, `./uv check
+  lint/format/license`.
 - 2026-12-19 17:18–18:20 UTC, **B9 review fix (blocking findings 1 and 2 of the review of 17:18 UTC, its
   non-blocking findings 3–6, and one more silent-pass check found while finishing it) — done in the working
   tree; nothing committed.** Final runs on the final code: `lan` run 8 **18 of 21**, `journeys` run 4
@@ -893,22 +914,20 @@ lanes end.
 ## Next (lane B, in order)
 
 1. B1–B9 are done (`build/test-tmp/goose/lane-b-done.txt`); the lead extended the list with B8-B12 on
-   2026-12-19 (brief of 13:07 UTC), so `DONE.md` is not written yet: the next package is **B10** (the
-   installed-package runs consume `dist/`: the test network and the installed-package UAT runs
-   (UAT-13/15/16/18/19, the AT-10 probe) install the `dist/` package of their target instead of
-   `build/runtime`, and refuse a missing or unverified `dist/` (`./uv check dist`)). B9's state for that
-   run: the image (final: virtio console, getty masked, timesyncd off) and the local seed are in this
-   worktree (`build/vm/testnet-image`, `build/vm/builder-image`, version `local`); this worktree's
-   `dist/` is stale/absent (the B9 `./uv build` refused the dist step by design because tools/ changed
-   during it), so B10 needs the lead's full build of the tree first or a `./uv build` of its own; the
-   harness's `tnAppClient` runs `/app/bin/umbravox` of `build/runtime` with `--data /work/data` and the
-   `identity_store` key, and says at the start of every run that it runs built clients; the five
-   product findings of B9 (TESTNET.md "Findings") keep their failing checks until lane A fixes them —
-   B10 does not touch them. Two properties of the harness that B10 must keep when it consumes `dist/`
-   (both are source-anchored tests of `tools/pkg/testnet`): a "sends nothing" counter goes up before the
-   client starts (`tnCountedClient`, `TestEgressCountersPrecedeTheLaunch`), and a control script that must
-   fail is a refusal only when it ran and failed as intended (`testnet.RefusedCtl`,
-   `TestExpectCtlFailsFailsClosed`). Open from B8, unchanged: the published seed stays the owner's;
+   2026-12-19 (brief of 13:07 UTC), so `DONE.md` is not written yet: the next package is **B11** (the warning gate for the
+   builds of `./uv test`, `./uv check` and `./uv verify`, with a fault control), then B12.
+   **B10 is done** (2026-12-19 21:15 UTC, State): the test network consumes `dist/` (verified before any
+   VM, installed on every client VM; `at-10` 11 of 11; results in the register, "Installed-package
+   runs"). State for the next run: the test-network image (final: virtio console, getty masked,
+   timesyncd off, `gnutar`/`gzip`) and the local seed are in this worktree (`build/vm/testnet-image`,
+   `build/vm/builder-image`, version `local`); this worktree's `dist/` is stale (the B10 results were
+   written after its runs: a scenario run needs `./uv build` first; B11's and B12's commands need no
+   `dist/`); the five product findings of B9 (TESTNET.md "Findings") keep their failing checks until
+   lane A fixes them (they reproduce on the strict installed package). Two properties of the harness
+   that B10 kept (both are source-anchored tests of `tools/pkg/testnet`): a "sends nothing" counter
+   goes up before the client starts (`tnCountedClient`, `TestEgressCountersPrecedeTheLaunch`), and a
+   control script that must fail is a refusal only when it ran and failed as intended
+   (`testnet.RefusedCtl`, `TestExpectCtlFailsFailsClosed`). Open from B8, unchanged: the published seed stays the owner's;
    `Logrotate configuration check` fails at boot in the image (harmless for the roles).
    Where B1-B7 are (2026-12-19 13:00 UTC; `git ls-remote origin
    refs/heads/main` read `74b91fbf`; `git log origin/main..HEAD` and `git status` in the worktree):
@@ -993,6 +1012,37 @@ lanes end.
 
 ## Lines for the shared docs (to fold in)
 
+- HANDOFF.md section 2 (State): "2026-12-19, lane B — the installed-package runs consume `dist/` (B10):
+  `./uv vm testnet <scenario>` verifies `dist/` as `./uv check dist` does before any VM starts (a
+  missing, stale or tampered `dist/` refuses the run; no fallback to `build/runtime`) and every client VM
+  installs the `dist/` package of its target with the documented command (`linux-x86_64`, strict). New
+  scenario `at-10` (the installed-package AT-10 probe): 11 of 11 steps, rc 0. On the final tree:
+  `net-smoke` 21 of 21, `manual` 58 of 59, `lan` 20 of 23, `dht` 70 of 71, `nat` 69 of 70, `journeys`
+  80 of 83 — the same product findings as B9 (A7/A10, the mDNS eviction), never a pass (the register,
+  'Installed-package runs'). Harness fixes found by the runs: `/work` is a tmpfs (0700; the audit walks
+  every mount), the strict Identity menu has two items fewer (`IdentityMenu` by profile), the headless
+  node's output is block-buffered (the listener is read from /proc/net/tcp). Image: `gnutar`, `gzip`
+  added (the main checkout's image needs a rebuild)."
+- HANDOFF.md section 3 (item 2, MVP-09 test network): "the installed-package runs consume `dist/`
+  (B10, done); what remains: the other registry targets have no package in `dist/`; UAT-15 and UAT-18
+  have no scenario (lane A's features); no scenario on the runtime image of `./uv run`; the register
+  rows wait for lane A's A7/A10 and the mDNS eviction fix."
+- CHANGELOG.txt (UNRELEASED): "test network: every scenario installs the `dist/` package of its target
+  from the package disk (digest against SHA256SUMS, `tar -xzf`, the launcher's `--version`) and refuses
+  a missing, stale or tampered `dist/` before any VM starts; new scenario `at-10` (the installed-package
+  AT-10 probe: tooling refusals, the strict headless node as nobody with core files forbidden and the
+  process not dumpable, a disk-write audit of every filesystem of the VM, the launcher's `LD_*`
+  hygiene); the Identity menu is addressed by label in the client's profile; the test image ships
+  `gnutar` and `gzip`."
+- TODO.txt (M45.2): "[x] the installed-package runs consume `dist/` (2026-12-19, lane B B10); [ ] lane
+  A: A7/A10 (the card on screen, the `[mDNS]` tag), the mDNS eviction by time (they reproduce on the
+  strict installed package); [ ] the other registry targets have no package in `dist/`; [ ] UAT-15 and
+  UAT-18 have no scenario; [ ] rebuild the main checkout's test-network image (`gnutar`, `gzip`)."
+- MVP-IMPLEMENTATION-STATUS.md ("Implemented in this candidate"): "`./uv vm testnet {net-smoke, at-10,
+  manual, lan, dht, nat, journeys}` run in VMs on the installed `dist/` package of every client (strict
+  profile; results in MVP-09-ACCEPTANCE-REGISTER.md, 'Installed-package runs'; `at-10` passes on the
+  development package, UNSIGNED-DEVELOPMENT-NOT-PRODUCTION; the terminal scenarios keep five failing
+  product checks, so no gate passes on them)."
 - HANDOFF.md section 2 (State): "2026-12-19, lane B — MVP-09 test-network scenarios run in VMs on built
   clients (development profile of `build/runtime`, not the installed package, which is B10): `manual` 56
   of 57, `dht` 67 of 68, `nat` 66 of 67, `lan` 18 of 21, `journeys` (new: AT-16 first-launch egress counted

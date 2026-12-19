@@ -2,6 +2,45 @@
 
 > **Owner amendment 2026-12-18 — MVP-S01–S12 and MVP-BUILD-01:** Extend the existing isolated testnet to every UAT-01–33 scenario and exact dist/ artifacts, including independent project-offline, two-NAT first contact, card/relay/pair flows, metadata/consent captures, stale output/failed supported-target packaging. All new scenarios OPEN; existing historical results retained. [Binding execution plan](FINISH-PRODUCTION-MVP.md). Existing technical/historical content below is retained; it is not evidence of new implementation.
 
+Status (2026-12-19, lane B package B10): **every scenario installs the
+`dist/` package of its target (the strict profile) and the run refuses a
+missing, stale or tampered `dist/` before any VM starts.**  The design is
+under "Image", "Harness" and the `at-10` row of the scenario table.  The
+final runs were on the final tree, with the `dist/` of `./uv build` of
+20:47–20:50 UTC (`./uv check dist` rc 0: package
+`umbravox-v0.7.0-linux-x86_64-strict.tar.gz`, sha256
+`6b0e115affcd9c36d8b8951083190713e301156efcd4ee41c2c96c446a5f7077`,
+version line `umbravox v0.7.0 profile=strict build=standard`, run
+`0f3e669241a36a2ff63dc09cee4a0862` of `a4ed9eaa`, dirty; the record is
+`installed-package.json` in each run's output directory).  Logs under
+`build/test-tmp/goose/b10/` of the lane-b worktree, copies of the outputs
+under `build/test-tmp/goose/b10/evidence-<scenario>-<n>/`
+(`build/vm-output/testnet/<scenario>/` is rotated by the next `./uv`
+command):
+
+| Scenario | Run | Steps | Fails |
+|---|---|---|---|
+| `net-smoke` | `testnet-net-smoke-2.log` | 21 of 21 | none (rc 0) |
+| `at-10` | `testnet-at-10-9.log` (`evidence-at-10-9/`) | 11 of 11 | none (rc 0): the installed strict package passes the AT-10 probe |
+| `manual` | `testnet-manual-2.log` | 58 of 59 | the card is not readable on the rendered screen |
+| `lan` | `testnet-lan-2.log` | 20 of 23 | the `[mDNS]` tag is cut (twice); a1 does not drop a2 after the eviction time |
+| `dht` | `testnet-dht-2.log` | 70 of 71 | the card |
+| `nat` | `testnet-nat-2.log` | 69 of 70 | the card |
+| `journeys` | `testnet-journeys-2.log` | 80 of 83 | the tag (twice); the card |
+
+Every functional step passes on the strict installed package as it did on
+the development build (B9); the failing checks are the same product
+findings, unchanged (lane A's).  The register says "waits for A<n>", never
+pass ("Installed-package runs" in `MVP-09-ACCEPTANCE-REGISTER.md`).
+Three steps more per client than in B9: the package install per client VM
+and the two recorded steps of the harness.  What the runs found in the
+harness and the image is under "Findings (B10)".  Refusals on record
+(before `dist/` existed, and after a tracked edit without a rebuild):
+`./uv check dist` rc 1 "dist: no current build manifest"; `./uv vm testnet
+net-smoke` rc 1 "no installed package to run: ..."; `dht`, `nat` and
+`journeys` runs 1 rc 1 "stale: the working tree changed since this
+build", no VM started.
+
 Status (2026-12-19, lane B package B9): **the five terminal-driven
 scenarios run end to end in VMs, on built clients of `build/runtime/`
 (development profile; not the installed strict package, which is B10).**
@@ -245,12 +284,27 @@ the client.
   ext2, read-only, made by the harness).  It runs the role script from
   that disk: `network` or `client`.
 - In the client role:
-  - the application disk (`/dev/vdc`, the same layout as the runtime
-    image's) is mounted at `/app`;
+  - the package disk (`/dev/vdc`, ext2, read-only, made by the harness
+    from the verified bytes of `dist/`: the build's `SHA256SUMS`, every
+    package at its `dist/` path, `INSTALL.json`) is mounted at `/app`;
+  - the role script installs the package with the documented command
+    (`packaging/linux-x86_64/INSTALL.txt`; `gnutar` and `gzip` are in
+    the image for it): the archive's SHA-256 must equal the digest the
+    harness verified and its line in `SHA256SUMS`
+    (`sha256sum --check --strict`), then `tar -C /opt/umbravox -xzf`
+    unpacks it into `/opt/umbravox/<package name>`, whose launcher must
+    run (`bin/umbravox --version`).  The digest the VM computed, the
+    version line it read and `INSTALL.json` go to the output share
+    (`installed-sha256.txt`, `installed-version.txt`); the harness
+    compares the first two with the build's manifest and records the
+    step per client.  A failed install ends the role (no client runs);
   - the client runs on a **virtio console**, `/dev/hvc0`
     (`virtio_console` is a kernel module of the image), through
-    `setsid --ctty` with the terminal size set on the open tty inside the
-    client's session;
+    `setsid --ctty` with the terminal size set on the open tty inside
+    the client's session, from the installed package's launcher
+    (`/opt/umbravox/<package name>/bin/umbravox --data /work/data`) as
+    root for the terminal scenarios; the `at-10` probes run the
+    installed programs themselves (the headless node as `nobody`);
   - the first serial port stays the console log;
   - no getty runs on the client's console (`serial-getty@hvc0` is
     disabled in the image and stopped by the role script) and timesyncd
@@ -259,6 +313,7 @@ the client.
 - The per-VM output share (9p, `/output`) receives:
   - the client's data directory and event log;
   - the role script's log;
+  - the installed package's digest and version line;
   - a result file.
 - The image is separate from the runtime image (`./uv run`), which stays
   unchanged.
@@ -267,16 +322,29 @@ the client.
 
 `./uv vm testnet <scenario>` (Go, `tools/cmd/umbravox-vm/cmd_testnet.go`):
 
-1. Checks the test-network image and the client bundle.  The bundle is
-   `build/runtime/` until release packaging exists, then the installed
-   package.
+1. Verifies `dist/` of this checkout with the code of `./uv check dist`
+   (`tools/pkg/dist.OpenVerified`: the registry's binding, the source
+   commit and the dirty digest, the sums, the package of the required
+   target) and refuses before any VM starts when `dist/` is missing,
+   stale (the tree changed since the build) or tampered: "no installed
+   package to run: ...".  There is no fallback to `build/runtime/`.  The
+   verified bytes (the manifest, `SHA256SUMS`, every package,
+   `INSTALL.json`) are staged for the package disk, and the run's record
+   of the package (`installed-package.json` in the output directory)
+   names the artifact, its digest, the version line, the manifest digest
+   and the source commit.
 2. For each VM, creates:
    - a qcow2 overlay of the image;
    - the configuration disk;
+   - for a client, the package disk from the staged bytes;
    - the output directory;
    - the socket paths.
 3. Starts the network VM, waits for its ready line on the console, then
-   starts the clients.
+   starts the clients.  A client is ready when its role script has
+   installed the package (a role that ends before, or a VM that dies,
+   fails the run with the role log's last lines); the harness then
+   records "installed the verified package" per client: the digest the
+   VM computed and the version line it read equal the build's manifest's.
 4. Drives each client's terminal over its socket (the virtio console is
    a QEMU `socket` chardev with `server=on,wait=on`; the harness dials it
    before the guest boots): it sends keystrokes and reads the screen.
@@ -288,14 +356,15 @@ the client.
    reports every step as passed, failed or not run, and anything but
    passed fails (fail-closed, AGENTS.md).  A `check` is a step that does
    not stop the scenario; its failure still fails the run.
-6. Shuts every VM down, deletes the overlays, configuration and application
+6. Shuts every VM down, deletes the overlays, configuration and package
    disks and sockets, and keeps the outputs under
    `build/vm-output/testnet/<scenario>/`, which the next `./uv` command
    rotates into `build/vm-output-history/` (copy what must survive): each
    VM's console log, role script and log, addresses, control scripts with
-   their output and status, the DNS log and configuration, the client's
-   event log, its last screen, the raw terminal stream with its arrival
-   timing, and its exit status.
+   their output and status, the DNS log and configuration, the installed
+   package's digest, version line and `INSTALL.json`, the run's
+   `installed-package.json`, the client's event log, its last screen, the
+   raw terminal stream with its arrival timing, and its exit status.
 
 ## Scenarios (first set)
 
@@ -303,10 +372,11 @@ the client.
 |----------|------|---------------|
 | `net-smoke` | (harness) | LANs, NAT and DNS work: ping within a LAN, no direct route across NATs, the TXT record resolves, a foreign name is refused |
 | `manual` | AT-06 | two clients on one LAN exchange invitations, verify each other's full fingerprint and connect by fingerprint through the invitation's endpoint, with the DHT and the rendezvous service off; text both ways. Then a1 restarts with a new identity store (another identity at the same address) and a2, which still pins a1's old fingerprint there, dials it: the dial fails, a2's status line shows no session, and the other identity logs that it refused a connection without a contact's knock (the network form of the loopback case in `hardening-tcp`). 2026-12-19: 56 of 57 (the card-readability check fails) |
-| `lan` | AT-05 | two clients on LAN a list each other in Browse (`[mDNS]`, the other's address); the network VM counts a2's mDNS packets on its bridge port (nftables, a positive control first; the counter is installed before a2 starts, so the pre-opt-in quiet counts a2's whole first launch); a2 turns mDNS off in Settings, after which no mDNS packet from a2 is counted in 40 s and a1's list must drop a2 after the eviction time. 2026-12-19: 18 of 21 (the `[mDNS]` tag is cut, twice; a1 does not drop a2: a product finding, "Findings"). Still to add: the same count on the strict installed build (B10) |
-| `dht` | AT-13 | a bootstrap node `s1` (`dht_bootstrap_node = on`) on LAN a shows its entry, and the same entry after a restart (its key is in the identity store); the harness publishes it in the TXT record; `u1` (LAN d) and `u2` (LAN e) bootstrap from DNS, pair up, then `u1` moves to a new address and restarts (churn): `u2` reaches it by fingerprint only through its DHT presence record, the invitation's address being gone; text both ways. 2026-12-19: 67 of 68 (the card-readability check fails). Still to add: five or more nodes, a node joining late |
-| `nat` | AT-07 | `r1` on the routed LAN a runs `umbravox relay` and prints its entry; `b1` behind NAT B and `c1` behind NAT C (no DHT) start with `relays` set to it in their configuration file, after the harness checks that `b1` cannot reach `c1`'s address and both reach `r1`; they pair through invitations, which name the relay (version 3); `b1` reaches `c1` by fingerprint, connected "via relay" (the direct attempt at `c1`'s invitation address fails behind NAT C); text both ways; then `b1` restarts in Penumbra (`reach = penumbra` in its configuration file; earlier Private mode) and reaches `c1` again through the relay it keeps for it. 2026-12-19: 66 of 67 (the card-readability check fails). Still to add: the DHT presence path to the relay (Fast mode with the DHT on) |
+| `lan` | AT-05 | two clients on LAN a list each other in Browse (`[mDNS]`, the other's address); the network VM counts a2's mDNS packets on its bridge port (nftables, a positive control first; the counter is installed before a2 starts, so the pre-opt-in quiet counts a2's whole first launch); a2 turns mDNS off in Settings, after which no mDNS packet from a2 is counted in 40 s and a1's list must drop a2 after the eviction time. 2026-12-19: 18 of 21 on built clients (B9), 20 of 23 on the installed strict package (B10; the same three: the `[mDNS]` tag is cut, twice; a1 does not drop a2: a product finding, "Findings") |
+| `dht` | AT-13 | a bootstrap node `s1` (`dht_bootstrap_node = on`) on LAN a shows its entry, and the same entry after a restart (its key is in the identity store); the harness publishes it in the TXT record; `u1` (LAN d) and `u2` (LAN e) bootstrap from DNS, pair up, then `u1` moves to a new address and restarts (churn): `u2` reaches it by fingerprint only through its DHT presence record, the invitation's address being gone; text both ways. 2026-12-19: 67 of 68 on built clients (B9), 70 of 71 on the installed strict package (B10; the card-readability check fails). Still to add: five or more nodes, a node joining late |
+| `nat` | AT-07 | `r1` on the routed LAN a runs `umbravox relay` and prints its entry; `b1` behind NAT B and `c1` behind NAT C (no DHT) start with `relays` set to it in their configuration file, after the harness checks that `b1` cannot reach `c1`'s address and both reach `r1`; they pair through invitations, which name the relay (version 3); `b1` reaches `c1` by fingerprint, connected "via relay" (the direct attempt at `c1`'s invitation address fails behind NAT C); text both ways; then `b1` restarts with `relay_only = on` in its configuration file (the relay-only reach of MVP-S08; the step is named "penumbra") and reaches `c1` again through the relay it keeps for it. 2026-12-19: 66 of 67 on built clients (B9), 69 of 70 on the installed strict package (B10; the card-readability check fails; `umbravox relay` is not a tooling command and runs on the strict package). Still to add: the DHT presence path to the relay (Fast mode with the DHT on) |
 | `journeys` | AT-16 | the register's journey matrix on one network, each journey the shortest form of its claim. J1, first launch: every switch is off, nothing leaves the client (per-port IPv4 TCP/UDP counters on a1's bridge port, installed before a1 starts: 0 packets from its first byte to 30 s after a2's launch). J2, LAN: opt-in, discovery both ways, opt-out without a packet. J3, DHT: the opt-in bootstraps from the DNS record; the opt-in and a later opt-out are each remembered across a restart. J4, services down: the DNS server is stopped (the client cannot resolve the zone), no DHT, no LAN, no rendezvous; an invitation's endpoint and the pinned handshake carry the request, the acceptance, both verifications and text both ways. 2026-12-19: 77 of 80 (the `[mDNS]` tag is cut, twice; the card is not readable) |
+| `at-10` | AT-10 | the installed-package probe on one client (`a1` on LAN a; no client started at boot; `tools/pkg/testnet/at10.go`), each check a recorded step run through the control channel: the strict `umbravox` refuses its 25 tooling subcommands, `release-bridge build`, `release-bridge` alone and an unknown command with exit 64 and the strict profile's message (`--help` and `--version` run: the positive controls); `umbravox-headless` refuses seven malformed command lines with exit 64 (`--help` prints its usage, exit 0); the strict headless node starts as `nobody` from the installed launcher, with an empty environment (`HOME` only) and a 0600 passphrase file named in `DATA/config`, and listens; its core-file limits are 0 and 0; it is not dumpable (`/proc/<pid>/mem` is root's and its environment is unreadable to `nobody`; a plain `nobody` process is the control); its first launch changed only `DATA` and `DATA/identity.store` on every filesystem of the VM but the kernel's pseudo-filesystems (`/proc`, `/sys`, `/dev`, `/run`) and the 9p output share (`find <every other mount> -xdev -newer <marker>`; `/work`, `DATA`'s filesystem, is a tmpfs of its own, which `find / -xdev` does not enter; `/nix`, the journal (counted) and the VM's own session accounting are excluded by name; the audited set must hold `/work` and is printed; a file the probe writes under `/var/tmp` must be listed: the control); it ends with status 0 after its timeout and wrote no runtime log (`debug_log` off); the launcher through a symbolic link with `LD_PRELOAD`, `LD_LIBRARY_PATH`, `LD_AUDIT` and `LD_DEBUG` set reports the installed version and no `LD_DEBUG` line names the package (the bundled loader run directly honours `LD_DEBUG`: the control) |
 
 ## Findings (2026-12-19, B9)
 
@@ -351,6 +421,51 @@ the client's console (exit 129), timesyncd's pool queries counted as
 egress, the UART's throughput, the dropped first output, the terminal
 size, the ESC/keystroke merging, the 4 MB raw cap (Status above).
 
+## Findings (2026-12-19, B10)
+
+Harness and image facts the installed-package runs found, each fixed and
+re-run (the run that found it is kept under `build/test-tmp/goose/b10/
+evidence-at-10-<n>/`; `TestAT10Scripts` asserts the probe's scripts):
+
+1. **`/work` is a tmpfs of its own** (`nix/vm-base.nix`: `mode=0700`,
+   root only; the test image imports it through `nix/tiers/base.nix`).
+   `nobody` could not reach its home under it (at-10 run 4: the strict
+   node found no passphrase and failed closed), so the probe opens the
+   path (`chmod 755 /work /work/at10 /work/at10/home`) and checks the
+   precondition as `nobody`.  And `find / -xdev` never enters it: the
+   disk-write audit of the root filesystem alone listed nothing of `DATA`
+   (run 7).  The audit now walks every mount of the VM but the kernel's
+   pseudo-filesystems (`/proc`, `/sys`, `/dev`, `/run`) and the 9p shares,
+   requires `/work` in that set and prints it (`/ (ext4) /nix/store
+   (ext4) /work (tmpfs) /cfg (ext2) /app (ext4)`); a mount of a type the
+   script does not know is audited, never skipped.
+2. **The VM's own session accounting is written during the probe**: the
+   root autologin on tty1 (`lastlog2`) and `systemd-update-utmp` (`wtmp`,
+   about 15 s after boot; run 6).  The audit excludes those files by exact
+   name and shows them (`last`, `lastlog2`), as it does the journal; none
+   is writable by `nobody`.  The autologin on tty1 is not needed by the
+   roles (the clients are driven on hvc0): owner item.
+3. **The strict Identity menu has two items fewer than the development
+   build** (`menuTabEntries` leaves out the key export and import items:
+   `CapIdentityExport` is not allowed in the strict profile), so the
+   harness opened "Remove contact" at the development index of "Add
+   contact" (`manual` run 1: 15 of 16).  `Term.IdentityMenu` takes the
+   item's label and uses the index of the client's profile (`Term.Strict`,
+   from the installed package's profile); `TestMenuItemsMatchSource` reads
+   both lists from `Types.hs` and fails when one moves.
+4. **The headless node's standard output is block-buffered in a file**:
+   its "listening" line appeared in the log only at its exit (run 5: the
+   node was found at its exit, 42 s late).  The probe reads the listener
+   from `/proc/net/tcp{,6}` (port 7854, state `0A`) and finds the process
+   by its executable (the package's loader) and its exact command-line
+   argument.
+5. **The control channel runs each script as a new shell**: the probe's
+   scripts create their scratch (`/run/at10`, tmpfs) first (run 1).
+6. **`gnutar` and `gzip` were missing from the image** for the documented
+   install command (`packaging/linux-x86_64/INSTALL.txt`); added in
+   `nix/vm-testnet.nix` and the image rebuilt (`build/test-tmp/goose/b10/
+   testnet-image-1.log`, 18:59–19:18 UTC, 13 derivations).
+
 ## Open items
 
 - ~~Driving the terminal over the serial line needs the client to render to
@@ -362,16 +477,27 @@ size, the ESC/keystroke merging, the 4 MB raw cap (Status above).
   (new), the per-keystroke redraw, the card-only relay fallback behind NAT
   (with A6). The scenarios keep their failing checks until they are fixed.
 - The first-launch egress count (J1) is taken on the test image, whose
-  own services are now silent (timesyncd off). On the installed package's
-  runtime image the OS's services are part of the measurement: B10 must
-  count them apart, or the count is not the client's.
+  own services are now silent (timesyncd off), with the installed
+  package since B10.  It is not taken on the runtime image of `./uv run`
+  (whose own services are part of the measurement there): a count on
+  that image would have to count the OS's services apart.
 - The DHT TXT record names bootstrap nodes' keys.  A bootstrap node keeps
   its key in its identity store and prints its entry at launch (owner
   decision 2026-12-16); the `dht` scenario starts it first, reads the entry
   from its terminal, then writes the record and reloads dnsmasq.
-- The installed-package run: the harness still runs the built clients of
-  `build/runtime/` and says so at the start of every run; consuming the
-  `dist/` package instead (AT-10/AT-11) is lane B's package B10.
+- The installed-package run (B10): every scenario installs the `dist/`
+  package of its target (the strict profile) and the run refuses a
+  missing, stale or tampered `dist/`; the terminal scenarios therefore
+  run the strict client, whose product findings above are unchanged
+  until lane A fixes them.  Still open: the other targets of the
+  registry have no package in `dist/` (the harness runs
+  `linux-x86_64`, `dist.InstallTarget`); a scenario on the runtime
+  image of `./uv run` is not written; UAT-15 (card rotate/revoke) and
+  UAT-18 (Dandelion++) have no scenario (lane A's features); the
+  test-network image of the main checkout must be rebuilt for the
+  install command (`gnutar`, `gzip`); `dist/` is stale after any
+  tracked edit that follows the build (the results in this document
+  were written after the runs).
 - `Logrotate configuration check` fails at boot in the image (2026-12-19,
   console `[FAILED]`); the roles do not depend on it, and it is left as it
   is until someone reads `systemctl status logrotate-checkconf` in the VM.
