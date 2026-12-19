@@ -15,5 +15,8 @@ strings $G/gate-test.log | grep -aq "required group: every shard passed" && [ $r
 step strict ./uv test secure-mvp-strict; rc=$?
 strings $G/gate-strict-vm.log | grep -aq "^All tests passed" && [ $rc -eq 0 ] || { { echo "rc=$rc"; strings $G/gate-strict-vm.log | grep -aE "FAIL|Exception" | head -40; } | fail strict; exit 1; }
 step check ./uv check; rc=$?
-[ $rc -eq 0 ] && ! strings $G/gate-check.log | tail -300 | grep -aqE "\bFAIL" || { { echo "rc=$rc"; strings $G/gate-check.log | grep -aE "FAIL|error" | head -40; } | fail check; exit 1; }
+# VM boot noise (systemd "FAILED", boot loader "video mode") is not a gate result; red [UV] lines are.
+noise="video mode|Failed to start|\[0;1;31mFAILED|^FAILED$"
+fails=$(strings $G/gate-check.log | tail -300 | grep -aE "\bFAIL" | grep -avE "$noise")
+[ $rc -eq 0 ] && [ -z "$fails" ] || { { echo "rc=$rc"; strings $G/gate-check.log | grep -a -F -A5 "[0;31m[UV]" | grep -avE "$noise|^--$" | head -40; echo "$fails" | head -5; } | fail check; exit 1; }
 echo "PASS tree=$tree $(date +%F' '%T)" > $G/gates-result.txt
