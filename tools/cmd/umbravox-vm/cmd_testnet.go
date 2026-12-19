@@ -260,6 +260,7 @@ func vmTestnet(args []string) int {
 		sc.run(r)
 	}
 	r.stopAll()
+	r.cleanup()
 	return r.report(args[0])
 }
 
@@ -296,13 +297,18 @@ func (r *tnRun) vmFiles(name string) (testnet.VMFiles, error) {
 	}, nil
 }
 
-// configDisk writes the role script and the VM's name into an ext2 image.
+// configDisk writes the role script and the VM's name into an ext2 image; a
+// copy of the script goes to the VM's output directory, as the record of
+// what the VM ran.
 func (r *tnRun) configDisk(name, script, path string) error {
 	dir := filepath.Join(r.tmp, name+".cfg")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
 	if err := os.WriteFile(filepath.Join(dir, "role.sh"), []byte(script), 0o644); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(r.out, name, "role.sh"), []byte(script), 0o644); err != nil {
 		return err
 	}
 	if err := os.WriteFile(filepath.Join(dir, "name"), []byte(name+"\n"), 0o644); err != nil {
@@ -384,6 +390,24 @@ func (r *tnRun) stopAll() {
 	}
 	if r.net != nil && !r.net.Stop(60*time.Second) {
 		log.Warn(tag, "network VM did not power off; killed")
+	}
+}
+
+// cleanup removes the per-run disks and sockets of the stopped VMs (the
+// overlays, the configuration and application disks, the link and terminal
+// sockets). The role scripts stay under <tmp>/<vm>.cfg and in each VM's
+// output directory; the next VM command sweeps build/vm/tmp anyway.
+func (r *tnRun) cleanup() {
+	for _, p := range []string{"vm-overlay.*.qcow2", "*.cfg.ext2", "app.ext2", "*.tui", "*.link"} {
+		matches, err := filepath.Glob(filepath.Join(r.tmp, p))
+		if err != nil {
+			continue
+		}
+		for _, m := range matches {
+			if err := os.Remove(m); err != nil {
+				log.Warn(tag, fmt.Sprintf("could not remove %s: %v", m, err))
+			}
+		}
 	}
 }
 

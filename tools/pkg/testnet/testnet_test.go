@@ -3,6 +3,7 @@
 package testnet
 
 import (
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -59,6 +60,14 @@ func smokeTopo() Topology {
 	}
 }
 
+// nftKeywords are words of nft's grammar that appear in the role scripts; a
+// chain named after one of them is a syntax error ("fwd" was, 2026-12-19).
+var nftKeywords = map[string]bool{
+	"nat": true, "filter": true, "forward": true, "prerouting": true, "postrouting": true,
+	"input": true, "output": true, "fwd": true, "masquerade": true, "counter": true,
+	"bridge": true,
+}
+
 func TestTopologyValidate(t *testing.T) {
 	if err := smokeTopo().Validate(); err != nil {
 		t.Fatal(err)
@@ -98,6 +107,31 @@ func TestNetworkScript(t *testing.T) {
 	if strings.Contains(s, "--listen-address=10.77.2.1") {
 		t.Error("DNS must not listen inside a NAT LAN")
 	}
+	checkNFTChains(t, s)
+}
+
+// checkNFTChains: the NAT router's chains are plain identifiers, since nft
+// takes neither a keyword ("fwd" is its forward statement) nor a quoted name
+// there (2026-12-19: both were syntax errors and no NAT LAN reached the WAN).
+func checkNFTChains(t *testing.T, s string) {
+	t.Helper()
+	for _, chain := range regexp.MustCompile(`(?m)^[ \t]*chain (\S+)`).FindAllStringSubmatch(s, -1) {
+		if !regexp.MustCompile(`^[a-z][a-z0-9-]*$`).MatchString(chain[1]) {
+			t.Errorf("nft chain %s is not a plain identifier", chain[1])
+		}
+		if nftKeywords[chain[1]] {
+			t.Errorf("nft chain %s is a keyword of nft's grammar", chain[1])
+		}
+	}
+	for _, want := range []string{
+		`chain wan-nat { type nat hook postrouting priority 100; oifname "vb" masquerade; }`,
+		`chain lan-filter { type filter hook forward priority 0; policy drop;`,
+		"ct state established,related accept\n        iifname \"br-b\" accept",
+	} {
+		if !strings.Contains(s, want) {
+			t.Errorf("network script lacks %q", want)
+		}
+	}
 }
 
 func TestClientScript(t *testing.T) {
@@ -125,6 +159,12 @@ func TestClientScript(t *testing.T) {
 	}
 	if strings.Contains(s, "UMBRAVOX_") {
 		t.Error("client script sets an environment variable")
+	}
+	// The role's exit status is the role's, not an optional log copy's (a
+	// client that never ran the application has no log: role-exit was 1
+	// on every clean stop of the first run, 2026-12-19).
+	if !strings.HasSuffix(s, "cp -f /work/data/umbravox.log /output/umbravox.log 2>/dev/null || true\n") {
+		t.Errorf("client script does not end with the tolerating log copy:\n%q", s[len(s)-120:])
 	}
 }
 

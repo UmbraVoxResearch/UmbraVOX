@@ -208,10 +208,14 @@ ip -n %[1]s link set %[5]s up
 ip netns exec %[1]s sysctl -qw net.ipv4.ip_forward=1
 ip netns exec %[1]s nft -f - <<'NFT'
 table ip nat {
-    chain post { type nat hook postrouting priority 100; oifname "%[2]s" masquerade; }
+    chain wan-nat { type nat hook postrouting priority 100; oifname "%[2]s" masquerade; }
 }
 table ip filter {
-    chain fwd { type filter hook forward priority 0; policy drop;
+    # The chain names are plain identifiers that are not words of nft's
+    # grammar: a keyword such as "fwd" (the forward statement) is a syntax
+    # error there, and a quoted name is refused as well (observed
+    # 2026-12-19: an unquoted "fwd" failed and no NAT LAN reached the WAN).
+    chain lan-filter { type filter hook forward priority 0; policy drop;
         ct state established,related accept
         iifname "%[5]s" accept
     }
@@ -353,7 +357,7 @@ ip -br addr > /output/net-addr.txt 2>&1
 say "client ready"
 ctl_loop
 app_stop
-cp -f /work/data/umbravox.log /output/umbravox.log 2>/dev/null
+cp -f /work/data/umbravox.log /output/umbravox.log 2>/dev/null || true
 `)
 	return b.String(), nil
 }

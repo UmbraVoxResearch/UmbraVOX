@@ -7,6 +7,80 @@ lanes end.
 
 ## State
 
+- 2026-12-19 13:07–14:30 UTC, **B8: MVP-09 test network, stage 1 — done: the test-network image is built in
+  this worktree and `./uv vm testnet net-smoke` passes in VMs (17 of 17 steps, 75 s, on the final tree).**
+  Nothing committed (the brief forbids it). Worktree `build/worktrees/lane-b` on `8b61e2dd`; the tree was
+  clean at the start (no unfinished run to continue).
+  - Own resources checked first (RULES Lane B): `build/vm/builder-image`, `nix-cache.qcow2` and
+    `testnet-image` did not exist here (nothing symlinked into the main checkout except the shared, never
+    replaced `build/vm/image`); `./uv vm info`: 83 GB free; disk preflights: 83 GB free / 71 GB needed (seed),
+    77 GB free / 29 GB needed (image, warm scratch), 83 GB / 82 GB (`./uv check complexity`).
+  - `./uv vm build-seed` (13:17–13:46, one blocking call, `build/test-tmp/goose/b8/build-seed.log`): the
+    published seed `seed-2026.12.05` was downloaded into this worktree (SHA-256 checked against the sidecar
+    and the pin `bdb114e8…`) and built its successor from this tree inside the builder VM: restricted
+    network (`[BUILDER] Network: proxy`; `UMBRAVOX_BUILDER_UNRESTRICTED` never set), 833 paths from
+    cache.nixos.org, `nix build .#vm-image` 24 min, "Build succeeded", scratch 4.6 GB (4.7 GB once warm — the Next item's
+    figure). The seed is recorded
+    `local` here (`build/vm/builder-image/version`); it was not packed, pushed or published.
+  - `./uv vm build-testnet-image` (13:46–14:02, `…/b8/build-testnet-image.log`): 498 paths from the cache,
+    `nix build .#testnet-image` 13 min, "Build succeeded"; `build/vm/testnet-image/nixos.img` 1.4 GB
+    apparent, 824 MB on disk. `nix/vm-testnet.nix` needed no change.
+  - `./uv vm testnet net-smoke`, five runs (`…/b8/testnet-net-smoke-{1..5}.log`; outputs under
+    `build/vm-output/testnet/net-smoke/`): run 1 **14 of 17** — no NAT LAN reached the WAN. Cause, read in
+    `net/role.log`: the NAT routers' nftables filter named its chain `fwd`, a keyword of nft's grammar, so
+    `nft -f -` failed ("syntax error, unexpected fwd") and the router had no filter. (Everything else
+    passed in run 1: both NATs' addresses and routes, the DNS server on the public LAN and the WAN, the TXT
+    record, REFUSED for a foreign name, NXDOMAIN in the zone.) Run 2, with the chain name quoted: **14 of
+    17** ("unexpected quoted string") — nft takes neither a keyword nor a quoted name. Run 3 and run 4 (the
+    final harness code): **17 of 17**, 77 s each; `dns.log` shows b1's query arriving from `203.0.113.102` (its
+    NAT's outside address: masquerade works); every VM `role-exit` 0, powered off on its own. After two
+    more tool edits the harness does not execute (`./uv vm info` lists the test-network image; `./uv vm
+    clean-image --testnet`), run 5 (14:24–14:26, `…/b8/testnet-net-smoke-5.log`) on the final tree:
+    **17 of 17**, 75 s, every VM `role-exit` 0.
+  - **Fixes** (`tools/` only): `tools/pkg/testnet/topology.go` — the chains are `wan-nat` and `lan-filter`;
+    the client role's last line (`cp` of an optional log) no longer decides its exit status (every client
+    wrote `role-exit` 1 on a clean stop of run 1). `tools/cmd/umbravox-vm/cmd_testnet.go` — after the
+    stop the harness deletes the overlays, disks and sockets (TESTNET.md said so; they were left in
+    `build/vm/tmp/tn/`) and copies each VM's `role.sh` into its output directory. `tools/pkg/disk/
+    source.go` + `tools/cmd/umbravox-vm/cmd_image.go` — **worktree finding**: a git worktree's `.git` is a
+    pointer file to the main checkout, which the builder guest does not have, and nix would fail to open the
+    flake as a Git tree; `createBuilderSourceDisk` now removes that pointer from the export
+    (`disk.PlainFlakeTree`, "nix reads the tree as a path flake" in both build logs); a real `.git`
+    directory (the main checkout) is kept, so the main checkout's image builds are unchanged.  Also in
+    `cmd_image.go`: `./uv vm info` lists the test-network image and its footprint, and `./uv vm
+    clean-image --testnet` removes it (lane B never runs that command here; the flag is for the main
+    checkout).
+  - **Tests:** `tools/pkg/disk/flake_test.go` (new: the pointer is removed, a tree without `.git` is left
+    alone, a repository directory stays); `tools/pkg/testnet/testnet_test.go` (`TestNetworkScript` now also
+    requires every `chain` of the network script to be a plain identifier that is not one of nft's keywords
+    and the two exact chain definitions; `TestClientScript` requires the tolerating final copy). The chain
+    check fails on the script of run 1 (`fwd` is a keyword) and on the quoted form of run 2.
+  - **Checks run:** host Go tests of tools/ (`go test ./pkg/...` per RULES: all ok), `go vet` and `gofmt`
+    clean on the changed packages, `gocyclo` on the changed files (no new function over 8; `go test
+    ./cmd/umbravox-vm/` passed once on the host as a compile check of the package `./uv` builds — outside
+    the RULES' `./pkg/...` form, named here); `./uv check complexity` (14:16–14:20, VM exec status 0:
+    "Checked 427 Haskell files (max complexity 8)", generated C no branches; the shell warning is the
+    known one) — `…/b8/check-complexity.log`. No Haskell, cabal or shard change, so no `devbuild.sh` and
+    no suite. Not run (forbidden by the brief): `./uv build`, `./uv test`, `./uv check` (full), verify.
+  - **Docs:** `doc/recovery/TESTNET.md` — status of what ran, the harness's cleanup, the open items
+    (the installed-package run is B10; `Logrotate configuration check` fails at boot in the image, the
+    roles do not depend on it; the nft chain-name rule). No lane A document edited.
+  - **Lead review of the uncommitted change** (14:28 UTC, `build/test-tmp/goose/review.md`): **BLOCKING:
+    none**, five non-blocking findings, reported to the lead. Applied here at the commit step, this file
+    only (the B7 precedent): finding 5's wording slips — five runs; runs 3 and 4 "the final harness code"
+    (as TESTNET.md already reads); the scratch figure labelled (4.6 GB after the seed build, 4.7 GB once
+    warm — the Next item quotes the warm state). Open for the lead, not applied (they touch the reviewed
+    tree): (1) TESTNET.md's nft rule is wider than what the script and `checkNFTChains` check (the table
+    names `nat`/`filter` are nft words; the `nftKeywords` list is not complete); (2) a client's
+    `role-exit` 0 no longer says much — cite the step table or `/output/app-exit` in B9's scenarios;
+    (3) the `PlainFlakeTree` comment should say a path flake also carries untracked and ignored files of
+    the export, and "including .git for flake eval" at `cmd_image.go:447`, `:1180`, `:1196` is stale;
+    (4) the output copy of `role.sh` is guest-writable, not a protected record. The brief deletes
+    `review.md`; this bullet is the record.
+  - **Observed, not changed:** the builder VM ran with 4 vCPU (the floor of `vm-defs/builder.yaml` overrides
+    `UMBRAVOX_VM_CORES=2`) and 8 GB; the harness's own 5 VMs (512 MB + 4 × 768 MB, 1 vCPU each) take no
+    VM size variables. The VMs of a test-network run have no `-accel` fallback: KVM only, as designed.
+  - No wire value, no stored format. Nothing under `src/`, `app/`, `test/`, `nix/`, `scripts/`.
 - 2026-12-19 11:20–11:55 UTC, **B7 third review fix, under the lead's direction for B7 of 11:20 UTC (the
   third review of the two uncommitted B7 files, `build/test-tmp/goose/review.md`: 2 blocking and 1 other
   finding): all three fixed — documentation only, no source file changed, nothing committed. It
@@ -705,8 +779,17 @@ lanes end.
 
 ## Next (lane B, in order)
 
-1. B1–B7 are done: the package list of the brief is complete (`build/test-tmp/goose/DONE.md`), and there is
-   no next package for lane B. Where the work is (2026-12-19 13:00 UTC; `git ls-remote origin
+1. B1–B8 are done (`build/test-tmp/goose/lane-b-done.txt`); the lead extended the list with B8-B12 on
+   2026-12-19 (brief of 13:07 UTC), so `DONE.md` is not written yet: the next package is **B9** (the
+   test-network scenarios `manual` (AT-06), `lan` (AT-05), `dht` (AT-13), `nat` (AT-07), and write and run
+   `journeys` (AT-16); each result with its log path in
+   `doc/recovery/MVP-09-ACCEPTANCE-REGISTER.md`; a scenario that needs a lane A queue item not yet on main
+   is recorded "waits for A<n>", never as a pass). B8's state for that run: the image and the local seed are
+   in this worktree (`build/vm/testnet-image`, `build/vm/builder-image`, version `local`; warm scratch
+   4.7 GB), the client bundle is `build/runtime` (the development profile, built 2026-12-19 05:23 by the
+   lead's build — the scenarios of B9 need the current application, so the first step of B9 is to check
+   whether `build/runtime` matches the tree; if lane A's queue items A5-A10 are not in it, the harness says
+   so and the rows wait). Where B1-B7 are (2026-12-19 13:00 UTC; `git ls-remote origin
    refs/heads/main` read `74b91fbf`; `git log origin/main..HEAD` and `git status` in the worktree):
    - On `origin/main`, moved there by the lead's driver: B1-B4 with the review fix of B3 — `e0134687` (B1,
      B2), `772c52bd` (B3 and its review fix of 05:40–06:05), `65d0bee8` (B4); the pipeline rule
@@ -781,10 +864,42 @@ lanes end.
    Spec.Ed25519KAT, Spec.ChaCha20KAT, Spec.MessageFormat, Spec.SHA256.Refinement; Spec.VRF (never finished);
    and the complete `./uv verify`, which cannot finish inside the wrapper's 120-minute VM bound with a cold
    cache (Impl.AES256GCM.GCM alone is about an hour cold).
-7. After the lanes end (not lane B's while lane A runs): MVP-09 test network.
+7. MVP-09 test network, stage 1 (B8) is done (State entry of 13:07–14:25 UTC): seed `local`, image built,
+   `net-smoke` 17 of 17. Still open from it: `Logrotate configuration check` fails at boot in the image
+   (harmless for the roles); the terminal over the serial line (fixed-size render without a resize event)
+   is first exercised by B9; the published seed stays the owner's (the local seed is never published from
+   here). The installed-package runs consume `dist/` in B10.
 
 ## Lines for the shared docs (to fold in)
 
+- HANDOFF.md section 2 (State): "2026-12-19, lane B — MVP-09 test network, stage 1 done in the lane B worktree:
+  `./uv vm build-seed` (the published seed seed-2026.12.05 built its successor from this tree in the builder VM,
+  restricted network; recorded local, never published), `./uv vm build-testnet-image` (1.4 GB apparent, 824 MB
+  on disk), `./uv vm testnet net-smoke` 17 of 17 steps in 75 s on the final tree. Two findings fixed: the NAT
+  routers' nftables filter named its chain `fwd`, a keyword of nft's grammar (syntax error, no filter, no NAT
+  LAN reached the WAN; now `wan-nat` and `lan-filter`, with a test), and a git worktree's `.git` pointer file is
+  removed from the builder's export, where nix would fail to open the flake as a Git tree (it reads a path flake;
+  a real `.git` directory is kept). Also: the client role's exit status, the harness's cleanup after a run. The
+  terminal-driven scenarios (`manual`, `lan`, `dht`, `nat`, `journeys`) are not run (lane B's B9)."
+- HANDOFF.md section 3 (item 2, MVP-09 test network): the first three steps are done (`./uv vm build-seed`,
+  `./uv vm build-testnet-image`, `./uv vm testnet net-smoke` passing); what remains of the item: "then the
+  terminal-driven scenarios `manual` (AT-06), `lan` (AT-05), `dht` (AT-13, DNS TXT bootstrap), `nat` (AT-07),
+  `journeys` (AT-16), and the register rows. The seed publication stays the owner's."
+- CHANGELOG.txt (UNRELEASED): "test network: `./uv vm testnet net-smoke` passes in VMs (17 of 17 steps: LAN
+  reachability, both NATs to the WAN, isolation of the private addresses across NATs, the DNS TXT record on the
+  public LAN and through a NAT, REFUSED for a foreign name, NXDOMAIN in the zone, the client resolver). The NAT
+  routers' nftables chains are named `wan-nat` and `lan-filter` (`fwd` was a keyword of nft's grammar: the
+  filter never loaded). The builder's source export drops a git worktree's `.git` pointer file (nix reads a path
+  flake). The client role's exit status no longer depends on an optional log copy; the harness deletes its
+  overlays, disks and sockets after a run and keeps each VM's role script in its output directory."
+- TODO.txt (M45.2): after the `[~]` line "…nothing has run in a VM yet" replace that clause with: "seed built
+  locally, image built and `net-smoke` 17 of 17 in the lane B worktree (2026-12-19); the terminal-driven
+  scenarios are not run yet (lane B's B9)".
+- MVP-IMPLEMENTATION-STATUS.md ("Implemented in this candidate"): "`./uv vm testnet net-smoke` passes on VMs
+  (17 of 17 steps, 75 s): ping within a LAN, both NAT LANs to the WAN through their routers, no route to a
+  private address across NATs, the DHT TXT record resolved on the public LAN and through a NAT, a foreign name
+  REFUSED, an unknown name NXDOMAIN, the client resolver is the test DNS server (2026-12-19; built clients of
+  build/runtime, not the installed package)."
 - HANDOFF.md section 2 (State): "2026-12-19, lane B — usability study protocol and materials of owner decision
   REV-D1 (review queue A12): `doc/recovery/UX-STUDY.md`. Moderated, think-aloud sessions with first-time users
   in four profiles (first-time terminal users, proficient P2P users, privacy-sensitive users,

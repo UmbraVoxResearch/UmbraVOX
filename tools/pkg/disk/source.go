@@ -120,6 +120,32 @@ func CreateSourceDisk(repoRoot, tmpDir, initScript, execCmd string) (string, err
 	return diskPath, nil
 }
 
+// PlainFlakeTree makes an exported tree a plain Nix flake when its .git is a
+// worktree pointer file rather than a repository. The file names the main
+// checkout's .git/worktrees/<name>, a directory the guest does not have, and
+// nix would refuse to open the flake as a Git tree there. Without .git nix
+// copies the directory as a path flake: the same flake.lock, every file of
+// the export. A real .git directory (the main checkout) is kept, so the
+// builder's Git-tree semantics are unchanged there. It reports whether a
+// pointer file was removed.
+func PlainFlakeTree(srcDir string) (bool, error) {
+	g := filepath.Join(srcDir, ".git")
+	fi, err := os.Lstat(g)
+	if os.IsNotExist(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if fi.IsDir() {
+		return false, nil
+	}
+	if err := os.Remove(g); err != nil {
+		return false, fmt.Errorf("remove the worktree pointer %s: %w", g, err)
+	}
+	return true, nil
+}
+
 // sourceDiskBlocks calculates the ext2 block count (1 KB blocks) needed to
 // hold srcDir.  It walks the directory, sums file sizes, and adds 50%
 // headroom plus 64 MB for filesystem metadata and inodes.  The minimum

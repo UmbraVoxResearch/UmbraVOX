@@ -127,7 +127,7 @@ Actions:
   build-runtime-image [--keep-scratch] Build the runtime VM image (needs a seed with build-target support)
   build-testnet-image [--keep-scratch] Build the MVP-09 test-network image (needs a seed that knows the target)
   testnet SCENARIO                Run an MVP-09 test-network scenario (doc/recovery/TESTNET.md)
-  clean-image [--image|--runtime|--builder|--scratch|--output]
+  clean-image [--image|--runtime|--testnet|--builder|--scratch|--output]
                                   Remove the selected cached image(s); no flag removes all of them
   build-seed                      Build the next builder seed inside the current one (self-hosting)
   seed-pack                       Pack the builder seed for publication (image + SHA-256 sidecar)
@@ -1222,6 +1222,15 @@ func createBuilderSourceDisk(repoRoot, tmpDir string, overlay sourceOverlay) (st
 	if err := tarExtract.Wait(); err != nil {
 		return "", fmt.Errorf("tar extract: %w", err)
 	}
+	// A git worktree's .git is a pointer to a directory of the main
+	// checkout, which the guest does not have: nix would fail to open the
+	// flake as a Git tree. Without the pointer it reads the export as a path
+	// flake (disk.PlainFlakeTree). The worktree itself is never modified.
+	if removed, err := disk.PlainFlakeTree(srcDir); err != nil {
+		return "", err
+	} else if removed {
+		log.Info(tag, "Exported tree: .git is a worktree pointer whose target is not in the guest; removed, nix reads the tree as a path flake")
+	}
 	if overlay != nil {
 		if err := overlay(srcDir); err != nil {
 			return "", fmt.Errorf("source overlay: %w", err)
@@ -1279,6 +1288,7 @@ func vmCleanImage(args []string) int {
 	items := []item{
 		{"--image", "image", "dev VM image (./uv build/test/verify/exec/dev); rebuild with ./uv vm build-image"},
 		{"--runtime", "runtime-qemu-image", "runtime VM image (./uv run)"},
+		{"--testnet", "testnet-image", "test-network VM image (./uv vm testnet); rebuild with ./uv vm build-testnet-image"},
 		{"--builder", "builder-image", "builder seed; downloaded again on the next image build"},
 		{"--scratch", "nix-cache.qcow2", "builder scratch cache; the next image build runs cold"},
 		{"--output", "vm-output", "builder/exec output share"},
@@ -1287,11 +1297,11 @@ func vmCleanImage(args []string) int {
 	selected := map[string]bool{}
 	for _, a := range args {
 		switch a {
-		case "--image", "--runtime", "--builder", "--scratch", "--output":
+		case "--image", "--runtime", "--testnet", "--builder", "--scratch", "--output":
 			selected[a] = true
 		default:
 			log.Fail(tag, fmt.Sprintf("Unknown clean-image option %q", a))
-			log.Info(tag, "Usage: ./uv vm clean-image [--image|--runtime|--builder|--scratch|--output]   (no flag: all)")
+			log.Info(tag, "Usage: ./uv vm clean-image [--image|--runtime|--testnet|--builder|--scratch|--output]   (no flag: all)")
 			return 2
 		}
 	}
@@ -1601,6 +1611,7 @@ func vmInfo() int {
 	rows := []entry{
 		{"dev VM image", "vm/image"},
 		{"runtime VM image", "vm/runtime-qemu-image"},
+		{"test-network VM image", "vm/testnet-image"},
 		{"builder seed", "vm/builder-image"},
 		{"builder scratch cache", "vm/nix-cache.qcow2"},
 		{"cabal store cache", "vm/build-cache.qcow2"},
