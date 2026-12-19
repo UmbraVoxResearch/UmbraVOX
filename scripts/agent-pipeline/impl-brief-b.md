@@ -28,6 +28,11 @@ a package below requires a build, and do NOT commit. Wait for a VM command with 
    B5. Package provenance (R08, R12): ship the generated SBOM, NOTICE and third-party license texts in
        each package and bind the package to its manifest (source commit, dirty flag, profile, target);
        the dist smoke checks they are present.
+   B6. Queue item A11 of doc/recovery/REVIEW-2026-12-18-v0.7.0.md: the T01/T03 review record for the
+       UVRA payload and identity store v8 (documentation for the independent reviewers; no code).
+   B7. Queue item A12: doc/recovery/UX-STUDY.md, the usability study protocol and materials of owner
+       decision REV-D1 (tasks, participant profiles, measures, both input modes, consent, synthetic
+       identities). The study itself is the owner's.
    When every id is done, write build/test-tmp/goose/DONE.md and stop.
 2. Implement code, tests and docs (Lane B docs rule). Checks: host Go tests of tools/ (RULES.md),
    `./uv exec -- bash scripts/dev/devbuild.sh` when Haskell or the build changed, the affected suites,
