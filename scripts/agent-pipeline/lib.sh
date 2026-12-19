@@ -21,10 +21,13 @@ stop() { echo "$1" > "$G/BLOCKED.md"; blocked; }
 # holding its command line (2026-12-18).
 waitfor() { local f="$1/build/test-tmp/goose/vm-wait-for"
   while [ -s "$f" ] && pgrep -f "^$(cat "$f")" >/dev/null; do sleep 60; done; }
-review() { for r in 1 2; do rm -f "$G/review.md"; run review zai_coding_plan glm-5.4 medium review-brief.md 120; blocked
+# Every fix is reviewed: up to 3 reviews with 2 fixes between them (2026-12-19: the old loop stopped
+# after a second fix that was never reviewed).
+review() { for r in 1 2 3; do rm -f "$G/review.md"; run review zai_coding_plan glm-5.4 medium review-brief.md 120; blocked
   head -1 "$G/review.md" 2>/dev/null | grep -q "^BLOCKING: none" && { log "review clean"; return 0; }
-  log "review: $(head -1 "$G/review.md" 2>/dev/null)"; rm -f "$G/gates-fail.txt"; big fix fix-brief.md; blocked; done
-  stop "review still blocking after 2 rounds"; }
+  log "review: $(head -1 "$G/review.md" 2>/dev/null)"; [ $r = 3 ] && break
+  rm -f "$G/gates-fail.txt"; big fix fix-brief.md; blocked; done
+  stop "review still blocking after 2 fixes (3 reviews)"; }
 commit() { local before; before=$(git rev-parse HEAD); small commit commit-brief.md
   [ "$(git rev-parse HEAD)" != "$before" ] && clean \
     || stop "local commit incomplete: HEAD $(git rev-parse --short HEAD), $(git status --porcelain | wc -l) files dirty"
