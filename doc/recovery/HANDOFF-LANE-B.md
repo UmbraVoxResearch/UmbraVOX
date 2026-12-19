@@ -7,6 +7,107 @@ lanes end.
 
 ## State
 
+- 2026-12-19 05:40–06:05 UTC, **B3 review fix (one blocking finding, two not blocking): done — the dist smoke's
+  "libraries resolve inside the package" check is fail-closed again and controlled; the `LD_*` leak check covers
+  the moved package; the R10 control asserts the `LD_LIBRARY_PATH` its pass line names; `INSTALL.txt` states the
+  interpreter residual. Nothing committed (the brief forbids it).**
+  - **Blocking finding 1 (`scripts/dist-package-linux.sh`).** The space-safe parser of the bundled loader's
+    `--list` output (`sed -n 's/^[^=]*=> \(.*\) (0x[0-9a-f]*)$/\1/p'`) emitted only lines ending in ` (0x…)`;
+    `name => not found` — a library the bundled loader cannot find — was dropped silently and the check passed
+    with "libraries resolve inside the package only" (the old `awk '{print $3}'` yielded `not` and failed).
+    Reproduced on the host with a synthetic listing: the old pipeline gave `[]`. Fix: a judge
+    `unresolved LISTING ROOT` refuses every `=>` line that does not end in ` (0x…)` before it judges the paths;
+    a control on synthetic listings proves that it refuses `=> not found` and a library outside the package and
+    accepts one under `lib/` (new `dist: PASS control: the library check refuses a '=> not found' line and a
+    library outside the package`; 11 smoke checks now, was 10).
+  - **Finding 2 (leak check vacuous for the moved package).** The `LD_*` leak check grepped the launcher's stderr
+    for `$P/`; through `$L/to-moved` the package lives under `$R`, so it could not fire there. It greps `$WORK/`
+    now: both trees lie under it, and the interpreter's own start-up lines name the system's store, never `$WORK`.
+  - **Finding 3 (pass line without assertion; docs).** The R10 control's pass line named `LD_LIBRARY_PATH`, which
+    the control did not assert. A first attempt (`grep -q ldpath` on the control's stderr) FAILED in the VM
+    (run 1, `dist: FAIL control: LD_LIBRARY_PATH not honoured by the direct run`): the control passes
+    `--library-path`, which overrides `LD_LIBRARY_PATH` (ld.so(8)), so the variable is not visible in that run.
+    Now a second direct run without `--library-path`, `LD_LIBRARY_PATH="$P/lib"`, must list every library under
+    `lib/` (the judge refuses a listing that does not: found in the system, or `not found`). `INSTALL.txt` states
+    the interpreter residual in one sentence (the package report's line claiming it was documented there was
+    wrong before); "(the bundled loader printed nothing)" in the B3 entry corrected; the B3 entry's clock
+    corrected (it read 05:35, written at 05:31).
+  - **Ran (lane B VM, 2 cores, 8192 MB, after `vmwait.sh`).** The packaging and smoke alone
+    (`./uv exec -- bash -c "... bash scripts/dist-package-linux.sh f1f1… 1797655550 v0.7.0
+    dist-newstyle/mvp-profile /tmp/b3fix-stage ..."`, `build/test-tmp/goose/fix/inner.sh`) three times:
+    run 1 (`fix/pkg-alone-run1.log`) failed on my own too-strict `ldpath` grep (finding 3), PKG rc=1, the seven
+    checks before it PASS; run 2 (`fix/pkg-alone-run2.log`) and run 3 on the final script (`fix/pkg-alone.log`;
+    script sha256 `37654421…`) PKG rc=0, in-VM status 0, 11/11 `dist: PASS`, staged archive sha256
+    `55019fedef95c55990b9ba67258c48f1fc8812c6848e496fd5e243ac05469f0b` in both (only the script comment differs
+    between them), its `INSTALL.txt` carrying the new sentence. Host probe of the judge on synthetic listings
+    (`fix/probe-judge.sh`, `fix/probe-judge.log`): `not found` rejected, outside rejected (also a sibling
+    directory with the package root as prefix), inside under a path with spaces accepted, vDSO-only accepted,
+    mixed rejected. `./uv check complexity`: passed (420 Haskell files, max 8; the same three long functions in
+    other scripts warned; 0 error and warning lines in `build/vm-output/vm-exec.log`;
+    `fix/check-complexity.log`).
+  - Not run (no Haskell, Go, cabal or shard change; the brief limits the full gates): `devbuild.sh`, suites,
+    `./uv build`, `./uv test`, `./uv check` as a whole. The worktree's `dist/` (archive `3d189df8…`) is stale
+    against the tree after this fix; the lead's full `./uv build` regenerates it.
+- 2026-12-19 05:31 UTC, **B3 Launcher (owner decision REV-D4; review R09, R10): done — the package launchers find
+  the package through their real location, symbolic links followed, and remove every `LD_*` variable before the
+  bundled loader starts; the dist smoke tests it (measured).** (The entry first carried 05:35, written ahead of
+  the clock; corrected to the file's write time, 05:31.)
+  - **Launcher.** New reviewed template `packaging/linux-x86_64/launcher.sh` (`scripts/dist-package-linux.sh`
+    fills `@VERSION@`, `@TARGET@`, `@EXE@`; the heredoc in the script is gone). POSIX sh plus `readlink`, the only
+    external command, started after the clearing. In order: (1) every `LD_*` variable is unset (`for entry in
+    $(set)` with globbing off; pattern `LD_=*|LD_<identifier>=*`), so nothing the launcher starts gets one, the
+    bundled loader included; (2) the launcher's own symlink chain is followed with `readlink` (at most 40 hops,
+    absolute and relative targets); (3) the package root is the physical parent of the launcher's directory,
+    `cd -P` + `pwd -P`: dash, bash and busybox sh strip a `..` after a symbolic link to a directory *lexically*
+    (`cd link/..` leaves the package), which the old launcher shared — a linked `bin/` directory gave exit 127
+    besides the linked launcher of R09; (4) the exec is unchanged (`--inhibit-cache --library-path "$here/lib"
+    --argv0 "$0" libexec/<exe>`), the rest of the environment passed on. `dirname` is a parameter expansion now,
+    so no external command's output is captured before the clearing.
+  - **Found by the tests while writing them.** With `LD_SHOW_AUXV=1` in the environment the external `dirname`
+    printed the auxv block into the captured `$(dirname …)` and the launcher broke ("File name too long"); the
+    order above and the builtin fix it. `umbravox-headless` has no `--version` (it refuses unknown options with
+    its usage line and exit 64): the headless launcher is probed that way.
+  - **Residual, written into the template and `packaging/linux-x86_64/INSTALL.txt`.** The launcher is a
+    `#!/bin/sh` script, so the system's loader starts its interpreter with the user's environment before the
+    script runs: `LD_TRACE_LOADED_OBJECTS=1` stops every script on the system, and `LD_DEBUG`, `LD_SHOW_AUXV`,
+    `LD_PRELOAD` print their lines for the interpreter's own start-up. The launcher controls what the bundled
+    loader and UmbraVOX receive, nothing before. A compiled launcher would close it (owner decision; not in
+    REV-D4).
+  - **Dist smoke** (`scripts/dist-package-linux.sh` section 6, now extracting under `ex tract/`): the existing
+    "libraries resolve inside the package" check split the loader's `--list` lines on whitespace (`awk '{print
+    $3}'`) and failed under the space; it parses `=> path (address)` now. New: R09 — both launchers through an
+    absolute link, a relative link, a chain of two, a link to `bin/` itself, a moved copy of the package under
+    `relo cated/moved pkg`, a link into it, and a relative path from inside the package. R10 — a control in which
+    the bundled loader run directly honours `LD_PRELOAD`, `LD_DEBUG`, `LD_TRACE_LOADED_OBJECTS` and
+    `LD_LIBRARY_PATH` (preload warning, `find library=` lines, `=>` listing), so the launcher checks cannot pass
+    vacuously; through the launchers with `LD_PRELOAD, LD_LIBRARY_PATH, LD_AUDIT, LD_DEBUG, LD_BIND_NOW,
+    LD_VERBOSE, LD_WARN, LD_, LD_MULTI` set the version line is intact and no stderr line names the package
+    (the bundled loader printed no debug line; the interpreter's own start-up lines, which name the system's
+    store, are not judged); and the shipped launcher file in a test package whose loader is a
+    script that reports its arguments, every `LD_*` it sees and the environment it keeps: fixed options, program
+    and arguments exact, `UMBRAVOX_KEEP=yes HOME=…` passed on, no `LD_*` at all — under the full set including
+    `LD_SHOW_AUXV`, `LD_DEBUG_OUTPUT`, `LD_PROFILE*`, `LD_ORIGIN_PATH`, `LD_POINTER_GUARD`. stage.json and
+    BUILD-MANIFEST.json list the checks.
+  - **Host.** `tools/pkg/dist/archive.go`: `CheckArchive` also requires every `bin/` member to be an executable
+    `#!/bin/sh` script (fault controls in `dist_test.go`: not executable, not sh, empty, an extra non-script
+    under bin/). `go test ./pkg/...` passes.
+  - **Host scratch harness** (shell only, `build/test-tmp/goose/b3/scratch/t/`, not a gate): the new launcher
+    under dash, bash and busybox sh, five invocation forms each (direct, absolute link, chain, relative link,
+    linked `bin/` directory) — all reach the fake loader with no `LD_*` and `UMBRAVOX_KEEP=yes`. The old launcher
+    from `dist/`: direct, it hands `LD_DEBUG, LD_LIBRARY_PATH, LD_PRELOAD` on; all four link forms exit 127.
+    R09 and R10 reproduced, then fixed.
+  - **`./uv build`** (lane B VM, 05:16–05:26 UTC): 0 errors and 0 warnings in `cabal-build.log` and
+    `cabal-build-strict.log`; every smoke check PASS in the VM (`build/test-tmp/goose/b3/build2.log`,
+    `build/vm-output/vm-exec.log`); `dist/linux-x86_64/umbravox-v0.7.0-linux-x86_64-strict.tar.gz` sha256
+    `3d189df82aac7253c4eaacff40a63fd9f0a7450c53bdebdb478a209509b19d21` (7,327,098 bytes), run
+    `52132fbfd8b11ae51c84c95ff770d0dd`, commit `94684a59` dirty digest `3be0279a…`; `./uv check dist` rc 0.
+    UNSIGNED-DEVELOPMENT-NOT-PRODUCTION. `./uv check complexity`: passed (420 Haskell files, max 8; gocyclo
+    over tools/: nothing over 8; its shell warning names three long functions in other scripts, none of B3).
+  - **For the lead.** The first `./uv build` of this run was killed by the goose tool's 300-second bound
+    mid-compile and left zero-byte `TUI/IdentityPayload.{o,dyn_o}` beside valid `.hi` files in
+    `dist-newstyle/mvp-profile` on the lane B cache disk; the next build's strict step failed in `ld.gold`
+    ("file is empty"). The four files were removed in the VM and the build re-run (green above). Nothing else
+    was touched. The lane B cache disk is otherwise as B1 left it.
 - 2026-12-19 04:35 UTC, **B2 F* SHA512 stall (HANDOFF section 3 items 0-1): found with `--log_queries`,
   repaired, gate PASS alone and in the complete run (done; the complete run is red for other reasons, below).**
   - **Finding.** `--log_queries` on the whole module with the gate's flags (`.t09-scratch/sha512-logq2.sh`,
@@ -117,8 +218,10 @@ lanes end.
 
 ## Next (lane B, in order)
 
-1. B1 and B2 are done (`build/test-tmp/goose/DONE.md`); no package is open. Nothing was committed (the brief
-   forbids it): the lead reviews and commits the worktree's changes (`git status` in the worktree).
+1. B1, B2 and B3 are done, and the review fix of B3 (2026-12-19 05:40–06:05, above) is in the worktree too; the
+   next package is B4 (PIE and full RELRO, R11). Nothing was committed (the brief forbids it): the lead reviews
+   and commits the worktree's changes (`git status` in the worktree). The lead's full `./uv build` regenerates
+   the worktree's `dist/` (stale since the fix; the smoke has 11 checks now).
 2. For the survey / the lead (outside B2's edit scope), from the complete `./uv verify` of 2026-12-19:
    Spec.Ed25519 (TIMEOUT in the gate in the lane B VM, F*-side time), the red modules Spec.SHA256KAT,
    Spec.Ed25519KAT, Spec.ChaCha20KAT, Spec.MessageFormat, Spec.SHA256.Refinement; Spec.VRF (never finished);
@@ -127,6 +230,40 @@ lanes end.
 3. After the lanes end (not lane B's while lane A runs): MVP-09 test network.
 
 ## Lines for the shared docs (to fold in)
+
+- HANDOFF.md section 2 (State): "2026-12-19, lane B — package launchers (REV-D4, review R09/R10): the launchers
+  find the package through their real location (symbolic links followed, a linked bin directory included) and
+  remove every LD_* variable before the bundled loader starts; the dist smoke tests links, a moved package, paths
+  with spaces and the environment, with a control showing the loader honours LD_* without the launcher.
+  Residual: a #!/bin/sh launcher cannot control its interpreter's own start (LD_TRACE_LOADED_OBJECTS stops
+  every script); a compiled launcher is an owner decision. Review fix of 2026-12-19: the dist smoke's
+  "libraries resolve inside the package" check failed open for a `=> not found` line after it was made safe
+  for paths with spaces; it is fail-closed again and a control on synthetic listings proves it (11 smoke
+  checks)."
+- HANDOFF.md section 3: under "Release packaging" (B3 done): remove R09/R10 from the open items; keep R11 (B4)
+  and R08/R12 (B5); add the compiled-launcher residual as an owner question.
+- CHANGELOG.txt (UNRELEASED): "Package launchers (REV-D4, review R09/R10): they resolve their real location
+  through symbolic links (also a linked bin directory) and remove every LD_* variable (LD_PRELOAD,
+  LD_LIBRARY_PATH, LD_AUDIT, LD_DEBUG, ...) before starting the bundled loader; the rest of the environment is
+  passed on. The dist smoke checks links, a moved package, a path with spaces and the loader environment, with
+  a control, and fails closed on a library the bundled loader cannot find; the archive check requires executable
+  #!/bin/sh launchers; INSTALL.txt describes it, the interpreter residual included."
+- TODO.txt (REV-D4): "[x] R09/R10 launcher: symlink resolution and LD_* clearing, dist smoke checks with a
+  control (2026-12-19, lane B). [ ] Owner: a compiled (static) launcher to close the interpreter's own start
+  (LD_TRACE_LOADED_OBJECTS stops every #!/bin/sh script; LD_DEBUG/LD_SHOW_AUXV print for the interpreter)."
+- MVP-IMPLEMENTATION-STATUS.md ("Implemented in this candidate"): "Package launchers resolve symbolic links
+  and clear every LD_* variable before the bundled loader starts (REV-D4); smoke-tested in the dist build:
+  absolute, relative and chained links, a linked bin directory, a moved package under a path with spaces, and
+  LD_PRELOAD/LD_LIBRARY_PATH/LD_AUDIT/LD_DEBUG have no effect (control without the launcher)."
+- MVP-00-THREAT-MODEL.md (row, S2 family): "Loader environment (R10): LD_PRELOAD, LD_LIBRARY_PATH, LD_AUDIT or
+  another LD_* variable in the user's environment reaching the bundled loader before UmbraVOX starts | the
+  launcher removes every LD_* variable before exec; the dist smoke proves the bundled loader receives none
+  (control without the launcher) | dist smoke (launcher checks, every build) | Mitigated for the bundled loader
+  and the program; residual: the launcher's own interpreter is started by the system's loader with the user's
+  environment (a compiled launcher would close it; owner decision); control of the user's environment remains
+  a compromise of that account."
+- QUICKSTART.md (install): "You may symlink bin/umbravox (or bin/umbravox-headless) into a directory on your
+  PATH and move the extracted package; the launchers follow links and ignore LD_PRELOAD and other LD_* variables."
 
 - HANDOFF.md section 2 (State): "2026-12-19, lane B — F* SHA512 stall found and repaired: with `--log_queries`
   the query Z3 never answered was the wildcard case of `initial_schedule_prefix_index` under

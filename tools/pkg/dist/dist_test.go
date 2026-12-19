@@ -64,6 +64,9 @@ func goodEntries(root string) []entry {
 				e.mode, e.body = 0o755, elfHeader(elf.EM_X86_64)
 			}
 		}
+		if strings.HasPrefix(m, "bin/") {
+			e.mode, e.body = 0o755, []byte("#!/bin/sh\nexec true\n")
+		}
 		es = append(es, e)
 	}
 	return es
@@ -157,6 +160,13 @@ func TestCheckArchive(t *testing.T) {
 		"not elf":          withELF(goodEntries(root), root, []byte("#!/bin/sh\n"), 0o755),
 		"not executable":   withELF(goodEntries(root), root, elfHeader(elf.EM_X86_64), 0o644),
 		"wrong root (mix)": goodEntries("umbravox-v0.6.0-linux-x86_64-strict"),
+		"launcher not executable": withMember(goodEntries(root), root+"/bin/umbravox-headless",
+			[]byte("#!/bin/sh\nexec true\n"), 0o644),
+		"launcher not sh": withMember(goodEntries(root), root+"/bin/umbravox",
+			[]byte("#!/bin/bash\nexec true\n"), 0o755),
+		"launcher empty": withMember(goodEntries(root), root+"/bin/umbravox", nil, 0o755),
+		"extra bin file not a script": append(goodEntries(root),
+			entry{name: root + "/bin/tool", typ: tar.TypeReg, mode: 0o755, body: []byte("x")}),
 	}
 	for name, es := range bad {
 		f := filepath.Join(dir, strings.ReplaceAll(name, " ", "-")+".tar.gz")
@@ -176,6 +186,16 @@ func TestCheckArchive(t *testing.T) {
 func withELF(es []entry, root string, body []byte, mode int64) []entry {
 	for i := range es {
 		if es[i].name == root+"/libexec/umbravox" {
+			es[i].body, es[i].mode = body, mode
+		}
+	}
+	return es
+}
+
+// withMember replaces the body and mode of the entry named name.
+func withMember(es []entry, name string, body []byte, mode int64) []entry {
+	for i := range es {
+		if es[i].name == name {
 			es[i].body, es[i].mode = body, mode
 		}
 	}
@@ -213,12 +233,14 @@ func TestValidateStage(t *testing.T) {
 		t.Fatalf("good stage: %v %v", arts, err)
 	}
 	bad := map[string]func(string){
-		"stale token":       func(s string) { stageGood(t, s, "old", nil) },
-		"smoke failed":      func(s string) { stageGood(t, s, "tok", func(f *StageFile) { f.Smoke = "FAIL" }) },
-		"no smoke checks":   func(s string) { stageGood(t, s, "tok", func(f *StageFile) { f.SmokeChecks = nil }) },
-		"development build": func(s string) { stageGood(t, s, "tok", func(f *StageFile) { f.VersionLine = "umbravox v0.7.0 profile=development" }) },
-		"wrong version":     func(s string) { stageGood(t, s, "tok", func(f *StageFile) { f.Version = "v0.6.0" }) },
-		"missing target":    func(s string) {},
+		"stale token":     func(s string) { stageGood(t, s, "old", nil) },
+		"smoke failed":    func(s string) { stageGood(t, s, "tok", func(f *StageFile) { f.Smoke = "FAIL" }) },
+		"no smoke checks": func(s string) { stageGood(t, s, "tok", func(f *StageFile) { f.SmokeChecks = nil }) },
+		"development build": func(s string) {
+			stageGood(t, s, "tok", func(f *StageFile) { f.VersionLine = "umbravox v0.7.0 profile=development" })
+		},
+		"wrong version":  func(s string) { stageGood(t, s, "tok", func(f *StageFile) { f.Version = "v0.6.0" }) },
+		"missing target": func(s string) {},
 		"extra target": func(s string) {
 			stageGood(t, s, "tok", nil)
 			os.MkdirAll(filepath.Join(s, "macos"), 0o755)

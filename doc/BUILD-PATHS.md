@@ -54,15 +54,22 @@ All commands share the same disk setup:
   │         --constraint='UmbraVox +mvp-profile'          (strict profile; zero warnings)
   ├── scripts/dist-package-linux.sh  (per required target; linux-x86_64 now)
   │   ├── libexec/umbravox{,-headless} (strict, stripped, no run path)
-  │   ├── lib/ (bundled glibc loader + ldd closure), bin/ wrappers (bundled loader)
+  │   ├── lib/ (bundled glibc loader + ldd closure), bin/ launchers from
+  │   │   packaging/linux-x86_64/launcher.sh (POSIX sh: the package found through
+  │   │   the launcher's real path, symbolic links followed; every LD_* variable
+  │   │   removed before the bundled loader starts; REV-D4)
   │   ├── share/doc/umbravox/{LICENSE,NOTICE,INSTALL.txt,STATUS.txt,BUNDLED-LIBRARIES.txt}
   │   ├── deterministic tar.gz (sorted, mtime = commit time, uid/gid 0, gzip -n)
-  │   └── smoke test of the EXTRACTED archive, empty environment: --version says
-  │       profile=strict, every library resolves inside the package, tooling
-  │       subcommand refused, headless refuses an unknown option → stage.json
+  │   └── smoke test of the EXTRACTED archive, empty environment, under a path with
+  │       spaces: --version says profile=strict, every library resolves inside the
+  │       package, tooling subcommand refused, headless refuses an unknown option,
+  │       launchers start through absolute/relative/chained symbolic links, a linked
+  │       bin directory and a moved package, and hand the bundled loader no LD_*
+  │       (with a control showing the loader honours them without the launcher)
+  │       → stage.json
   └── host: validate the stage (run token, target set exact, names, version,
             profile, smoke PASS, archive structure: no links/traversal, ELF
-            x86-64), write dist.partial-<token>/ with SHA256SUMS and
+            x86-64, bin/ launchers executable #!/bin/sh), write dist.partial-<token>/ with SHA256SUMS and
             BUILD-MANIFEST.json, re-verify, rename to dist/.  Any failure: no dist/.
 
 dist/                             UNSIGNED-DEVELOPMENT-NOT-PRODUCTION (never published by a build)

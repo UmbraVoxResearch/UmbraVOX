@@ -38,6 +38,12 @@ var requiredMembers = []string{
 // elfMembers must be 64-bit x86-64 ELF executables.
 var elfMembers = []string{"libexec/umbravox", "libexec/umbravox-headless"}
 
+// The launchers under bin/ are executable POSIX sh scripts (owner decision
+// REV-D4: they locate the package through their real path and remove every
+// LD_* variable before starting the bundled loader; the guest's installed
+// smoke test exercises that, here only the form is checked).
+var launcherShebang = []byte("#!/bin/sh\n")
+
 // CheckArchive inspects a package without extracting it: every entry lies
 // under root/, is a regular file or directory (no links, devices or fifos),
 // has a clean relative name, the required members exist and the
@@ -139,6 +145,23 @@ func checkEntry(tr *tar.Reader, h *tar.Header, rel string) error {
 		if rel == m {
 			return checkELF(tr, h)
 		}
+	}
+	if strings.HasPrefix(rel, "bin/") {
+		return checkLauncher(tr, h)
+	}
+	return nil
+}
+
+func checkLauncher(r io.Reader, h *tar.Header) error {
+	if h.Mode&0o111 == 0 {
+		return fmt.Errorf("entry %s: launcher not executable", h.Name)
+	}
+	head := make([]byte, len(launcherShebang))
+	if _, err := io.ReadFull(r, head); err != nil {
+		return fmt.Errorf("entry %s: launcher unreadable: %w", h.Name, err)
+	}
+	if !bytes.Equal(head, launcherShebang) {
+		return fmt.Errorf("entry %s: launcher is not a %q script", h.Name, launcherShebang)
 	}
 	return nil
 }
