@@ -1,8 +1,11 @@
 # Session start and control payloads (2026-12-17)
 
 Status: implemented on `main` (owner decisions 2026-12-17,
-`OWNER-DECISIONS.md` "Ratchet start" and "Private mode details").
-Independent review: open (the owner's).
+`OWNER-DECISIONS.md` "Ratchet start" and "Private mode details"; the
+acceptance notice 2026-12-18, MVP-S04/S05). Independent review: open (the
+owner's). The acceptance notice is a new wire value open for T01/T03 review
+before the wire is frozen; its review record is
+[T01-T03-REVIEW-UVRA-STORE-V8.md](T01-T03-REVIEW-UVRA-STORE-V8.md).
 
 ## Finding: the responder could send under a key derived from zeros
 
@@ -96,7 +99,8 @@ A receiver never shows a control payload, and drops one it does not know
 | Payload | Bytes | Sent by | Effect |
 |---|---|---|---|
 | Session start | `0xFF "UVSS" 0x01` | the initiator, once, right after the handshake | gives the responder its sending chain; the responder's queue is sent |
-| Relay notice | `0xFF "UVRL" 0x01 count(1) relay*` | both sides of a session pinned to a verified contact: when it opens, and to every open session when the relays change | replaces the relays we know the contact waits at, in the identity store and for the run |
+| Relay notice | `0xFF "UVRL" 0x01 count(1) relay*` | both sides of a session pinned to an accepted contact (verified or not, MVP-S06): when it opens, and to every open session when the relays change | replaces the relays we know the contact waits at, in the identity store and for the run |
+| Acceptance notice | `0xFF "UVRA" 0x01 capability(32)` (38 bytes; owner decisions MVP-S04/S05, 2026-12-18; **open for T01/T03 review before the wire is frozen**) | the side that accepted: when the user accepts a request, and at the start of every session pinned to an accepted contact (so an interrupted acceptance is reconciled at the next session with the exact peer) | acts on the receiver's row for that exact pinned identity only: a pending row becomes accepted (its own request was its consent) and keeps the capability, the slot the sender issued it (MVP-S05); an accepted row only receives the capability (a repeat re-asserts the same one); never on a session that is still a request, never for an identity that is not stored |
 
 - **Relay notice encoding:** each relay is as in invitation version 3 (host
   length, host, big-endian port, 32-byte key). Rules:
@@ -105,6 +109,17 @@ A receiver never shows a control payload, and drops one it does not know
   - hosts limited to host-name characters;
   - strict decoding: a malformed relay or trailing bytes refuse the whole
     notice.
-- **Acceptance:** a notice is accepted only from a session recorded as
-  pinned to a verified contact (`cfgSessionPeers`, set before the receive
-  loop starts).
+- **Acceptance:** a relay notice is accepted only from a session recorded
+  as pinned to an accepted contact (`cfgSessionPeers`, set before the
+  receive loop starts); an acceptance notice only when its bytes are exactly
+  the 38 above, and only from such a session that is not an incoming
+  request and whose pinned identity is stored (a pending row is promoted;
+  an accepted row keeps or receives the capability; nothing else changes;
+  every refusal is logged as `relationship.accept.refused` with its
+  reason). The fingerprint is never taken from the payload.
+  A control payload this build does not know is dropped and logged
+  (`session.control.unknown`).
+- **Review record:** the acceptance notice and identity store payload
+  version 8 are documented for the independent reviewers in
+  [T01-T03-REVIEW-UVRA-STORE-V8.md](T01-T03-REVIEW-UVRA-STORE-V8.md)
+  (2026-12-19): bytes, call graph, refusals, migration, tests, questions.

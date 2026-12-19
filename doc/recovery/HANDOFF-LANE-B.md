@@ -7,6 +7,51 @@ lanes end.
 
 ## State
 
+- 2026-12-19 09:33–10:10 UTC, **B6 T01/T03 review record for the UVRA payload and identity store v8 (review
+  queue A11; HANDOFF section 3, item (e), its part for the UVRA payload and store v8): done — documentation
+  only, no source file changed.
+  New `doc/recovery/T01-T03-REVIEW-UVRA-STORE-V8.md` (699 lines) for the independent reviewers and the
+  owner's T01/T03 decision; it decides nothing.** Contents: the exact bytes of the acceptance notice
+  (`FF 55 56 52 41 01 || cap(32)`, 38 bytes, inside a ratchet frame) and of store payload v8 (envelope,
+  body, contact layout, status byte, bounds); the direction convention of the capability (stored: the one the
+  peer issued us, under which we publish; derived: the one we issued the peer, under which we look it up);
+  the runtime call graph (producers: `Requests.acceptRequest`, `Session.addSessionFor` at every pinned
+  session start, `receiveAcceptNotice`; consumer: `recvLoopTUI` → `receiveAcceptNotice` with every refusal
+  and its log reason by order of check); what authenticates the pinned fingerprint on each side (handshake
+  v3, `sessionPeer`, the card); the argument for substitution, reflection, cross-contact and in-session
+  replay, downgrade, mixed epochs, freshness, deniability; reconciliation after an interruption (two store
+  writes on the requesting side); versioning (no negotiation; nothing released; the store exists only in
+  development builds since 2026-12-04, v0.6.3 of 2026-05-26 predates it); the store operations and guards,
+  the authorization points that read accepted contacts only, lock and failure atomicity; the migration
+  table v1–v8 with the evidence that the verified bit had one writer since the store's first commit
+  (`git grep` at `83a7bc59`, `adf73048`, `a752d418`, `3bb7d77f`); the standards mapping with the runtime
+  code of each primitive; threat rows A47/A59/A60 and the tests behind them; what no test covers today
+  (malformed/refused branches on the network, blocked sender, idempotence and replacement branches,
+  dropped first notice, installed runs); 19 numbered questions (T01: encoding, binding by session,
+  reconciliation rule, two writes, self rows, versioning, the `Invitation` label and the `scCapability`
+  comment, Ed25519 seed as HKDF IKM, direction convention; store: the migration's trust reading, Reset
+  keeping accepted rows with stale capabilities, status byte, card token lifetime, envelope version;
+  T03: one capability for three domains, no relationship-level rotation, authenticated ownership, privacy
+  residual); six observations (SESSION-CONTROL.md corrected here; the `scCapability` comment and
+  `decodeStorePayloadV7` name; an old binary reads a v8 store as "malformed payload", not "unsupported";
+  CONTACT-CARD.md sections 4/6 still say "unverified contact" for a pending row; A60's untested branches;
+  the relationship events' `session_id`/`saved` fields are `[redacted]` by the log's safe list); and a
+  register of the other T01/T03 values open (S08 settings keys, card reach label, card, handshake v3,
+  UVSS/UVRL, presence v2, relay rid, B5's package records).
+  - `doc/recovery/SESSION-CONTROL.md` (lane B's area): the acceptance notice is now in the control payload
+    table (bytes, senders, effect); the relay notice's and the acceptance rule's "verified contact" is
+    "accepted contact" (since MVP-S06, store v8); a pointer to the record.
+  - **Ran (lane B VM, 2 cores, 8192 MB, after `vmwait.sh`; tree `3bb7d77f` + these docs).**
+    `UMBRAVOX_VM_MEM_MB=8192 UMBRAVOX_VM_CORES=2 ./uv exec -- bash scripts/dev/suites.sh identity-pin
+    identity-store hardening-tcp`: in-VM status 0, `VM_RESULT=PASS`; `identity-pin` rc 0 (37 PASS, 0 FAIL),
+    `identity-store` rc 0 (65 PASS, 0 FAIL), `hardening-tcp` rc 0 (98 s; 70 PASS, 0 FAIL), each "All tests
+    passed."; the test build log has no error or warning line. The console log's one `FAILED` is the VM's
+    own "Logrotate configuration check" unit at boot. Logs `build/test-tmp/goose/b6-suites.log`,
+    `b6-suite-identity-pin.log`, `b6-suite-identity-store.log`, `b6-suite-hardening-tcp.log`,
+    `b6-vm-exec.log` (local). Not run: `devbuild.sh` (no Haskell change), `./uv check complexity` (no code),
+    `./uv build`, `./uv test`, `./uv test secure-mvp-strict`, `./uv check` (the driver's). Host Go tests: not
+    applicable (nothing under `tools/` changed).
+  - Nothing committed (the brief forbids it). No `src/`, `test/` or `UmbraVox.cabal` edit was needed.
 - 2026-12-19 07:26–08:35 UTC, **B5 package provenance (review R08, R12): done — every Linux package carries its
   provenance under `share/doc/umbravox/` (`BUILD-INFO.json`, `sbom.cdx.json`, `THIRD-PARTY-NOTICES.txt`,
   `licenses/` with 19 texts), bound to its build (status, version, target, profile, source commit, tree, dirty
@@ -538,16 +583,19 @@ lanes end.
 
 ## Next (lane B, in order)
 
-1. B1–B5 are done, the review fix of B3 (2026-12-19 05:40–06:05, above), the review fix of B5 (08:46–08:58,
+1. B1–B6 are done, the review fix of B3 (2026-12-19 05:40–06:05, above), the review fix of B5 (08:46–08:58,
    finding 1 of `build/test-tmp/goose/review.md`: the two adapters are C components again and a linked row
    without a component rule is an error) and the second review fix of B5 (09:05–09:25, finding 1 of the
    review of that tree: the vendored libraries carry their package URLs again, mlkem-native is recorded under
    Apache-2.0 as at HEAD, and the package is bound to the registry's path; its notes 2, 3, 4 and 6 taken) are
-   in the worktree too; the next package is B6 (the T01/T03 review
-   record for the UVRA payload and identity store v8, documentation only), then B7
-   (`doc/recovery/UX-STUDY.md`). Nothing was committed (the brief forbids it): the lead reviews and commits
-   the worktree's changes (`git status` in the worktree; B4 edited `UmbraVox.cabal`, link flags only; B5 adds
-   `packaging/licenses/`, six Go files under `tools/` and edits the packaging script). The lead's full
+   in the worktree too; the next package is B7 (`doc/recovery/UX-STUDY.md`, the usability study protocol
+   and materials of REV-D1), the last of the list. B6 (the T01/T03 review record,
+   `doc/recovery/T01-T03-REVIEW-UVRA-STORE-V8.md`, and the SESSION-CONTROL.md correction) is in the
+   worktree uncommitted with the rest. Nothing was committed (the brief forbids it): the lead reviews and
+   commits the worktree's changes (`git status` in the worktree: B4 edited `UmbraVox.cabal`, link flags only;
+   B5 adds `packaging/licenses/`, six Go files under `tools/` and edits the packaging script; B6 adds one
+   document, `doc/recovery/T01-T03-REVIEW-UVRA-STORE-V8.md`, and edits `SESSION-CONTROL.md` and this file;
+   all documentation, no gate applies to it). The lead's full
    `./uv build` regenerates the worktree's `dist/` (stale: registry revision `2026-12-19.2`; the smoke has 16
    checks now; every package carries `BUILD-INFO.json`, `sbom.cdx.json`, `THIRD-PARTY-NOTICES.txt` and
    `licenses/`; and since the B5 review fixes the package SBOM has 62 components, not the 60 of the staged
@@ -565,18 +613,66 @@ lanes end.
    `BUILD-MANIFEST.json`, `sbom.cdx.json`, `BUNDLED-LIBRARIES.txt`) are open for T01/T03 review; the Go part
    of `./uv check complexity` cannot fail (owner item 5 of the B5 entry). The signed digest of the manifest
    stays the owner's (the packages are UNSIGNED-DEVELOPMENT-NOT-PRODUCTION).
-3. For the owner / the lead (from B4): the PIE exception is documented with its evidence (`doc/RELEASES.md`
+3. For the owner and the independent reviewers (from B6): the T01/T03 decision on the acceptance notice and
+   identity store payload v8 rests on `doc/recovery/T01-T03-REVIEW-UVRA-STORE-V8.md` (19 questions, its
+   section 8). The most consequential: question 10 (the migration's trust reading, verified → accepted, rests
+   on the verified bit having had one writer; checked in git at four commits), question 11 (Reset keeps every
+   accepted row with its capability), question 5 (a row for the user's own identity is not refused), question 7
+   (the `Invitation` label of the capability's derivation; the `scCapability` comment), question 14 (an old
+   binary reads a v8 store as "malformed payload", not "unsupported") and questions 16–19 (one capability for
+   three domains; no relationship-level rotation). The branches no suite tests are in its section 7.4. For the
+   lead / lane A: CONTACT-CARD.md sections 4 and 6 still call a pending row an "unverified contact"; the
+   relationship events log `session_id` and `saved` as `[redacted]` (observation 6); the S08 settings keys and
+   the card reach label stay open T01/T03 items (record section 10).
+4. For the owner / the lead (from B4): the PIE exception is documented with its evidence (`doc/RELEASES.md`
    "Package hardening"); the decision whether to take GHC's dynamic way (the library compiled twice, about 30 more
    bundled Haskell `.so`, ISA scan and licence list to extend), a toolchain with PIC static libraries, or keep the
    exception at the release review (REV-D4) is theirs. The compiled launcher (B3 residual) stays an owner question.
-4. For the survey / the lead (outside B2's edit scope), from the complete `./uv verify` of 2026-12-19:
+5. For the survey / the lead (outside B2's edit scope), from the complete `./uv verify` of 2026-12-19:
    Spec.Ed25519 (TIMEOUT in the gate in the lane B VM, F*-side time), the red modules Spec.SHA256KAT,
    Spec.Ed25519KAT, Spec.ChaCha20KAT, Spec.MessageFormat, Spec.SHA256.Refinement; Spec.VRF (never finished);
    and the complete `./uv verify`, which cannot finish inside the wrapper's 120-minute VM bound with a cold
    cache (Impl.AES256GCM.GCM alone is about an hour cold).
-5. After the lanes end (not lane B's while lane A runs): MVP-09 test network.
+6. After the lanes end (not lane B's while lane A runs): MVP-09 test network.
 
 ## Lines for the shared docs (to fold in)
+
+- HANDOFF.md section 2 (State): "2026-12-19, lane B — T01/T03 review record for the acceptance notice (UVRA) and
+  identity store payload v8 (review queue A11): `doc/recovery/T01-T03-REVIEW-UVRA-STORE-V8.md`, prepared for the
+  independent reviewers and the owner's T01/T03 decisions; it decides nothing. It gives the exact bytes of both
+  values, the capability's direction convention (one stored, the peer's to us; one derived, ours to the peer) and
+  its three domains, the runtime call graph (producers, consumer, every refusal with its log reason, what
+  authenticates the pinned fingerprint on each side), the properties argument (substitution, reflection,
+  cross-contact and in-session replay, downgrade, mixed epochs, freshness, deniability), reconciliation after an
+  interruption, versioning, the store operations, guards and authorization points, the migration v1–v8 with the
+  evidence that the verified bit had one writer, the standards mapping, threat rows A47/A59/A60 with their tests,
+  what no test covers today, 19 numbered questions and six observations, and a register of the other open T01/T03
+  values. `SESSION-CONTROL.md` now lists the acceptance notice and states the rule as 'accepted contact' (it said
+  'verified'). Documentation only: no source file, no wire or stored value changed."
+- HANDOFF.md section 3, item (e): the UVRA payload and store v8 part is done (A11, the record above); what stays
+  open in that item: the S08 settings keys and the card reach label `UmbraVOX-card-reach-v1` (each registered in
+  section 10 of the record and documented where it is built: `App/Switches.hs`; `Network/CardReach.hs` and
+  CONTACT-CARD.md section 3). Owner items to add: the independent protocol review of the record and the T01/T03
+  decision on both values before any freeze (19 questions); tests for the branches its section 7.4 lists (a
+  malformed or refused notice on the network, a blocked sender, the idempotence and replacement branches, a
+  dropped first notice).
+- REVIEW-2026-12-18-v0.7.0.md (queue A11): "[x] done by lane B 2026-12-19:
+  doc/recovery/T01-T03-REVIEW-UVRA-STORE-V8.md." (lane B does not edit the queue.)
+- CHANGELOG.txt (UNRELEASED): "Review record for the acceptance notice (UVRA) and identity store payload version 8
+  for the independent reviewers (doc/recovery/T01-T03-REVIEW-UVRA-STORE-V8.md): bytes, runtime call graph,
+  refusals, migration and version plan, standards mapping, threat rows, tests and the open questions.
+  SESSION-CONTROL.md lists the acceptance notice and states the rule as 'accepted contact'. Documentation only; no
+  wire or stored value changed."
+- TODO.txt (UVS-02, UVS-04; review queue A11): "[x] A11: T01/T03 review record for the UVRA payload and store v8
+  (2026-12-19, lane B). [ ] Owner: independent protocol review of the record and the T01/T03 decision on both
+  values (19 questions; before any value is frozen); tests for the branches its section 7.4 lists."
+- MVP-IMPLEMENTATION-STATUS.md ("Implemented in this candidate"): "Review record for the acceptance notice and
+  identity store payload v8 (doc/recovery/T01-T03-REVIEW-UVRA-STORE-V8.md: exact bytes, runtime call graph,
+  standards mapping, migration plan, threat rows, tests, questions). T01/T03 review of both values and the
+  independent review remain open."
+- MVP-00-THREAT-MODEL.md (rows A59, A60): point the status at the record; A60 gains as explicit open items the
+  branches of the record's section 7.4 that no test covers.
+- QUICKSTART.md: nothing (no user-visible change).
 
 - HANDOFF.md section 2 (State): "2026-12-19, lane B — package provenance (review R08/R12): every Linux package
   carries `share/doc/umbravox/BUILD-INFO.json` (status, version, target, profile, source commit, tree, dirty
