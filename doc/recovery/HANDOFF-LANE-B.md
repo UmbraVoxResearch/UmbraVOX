@@ -7,6 +7,128 @@ lanes end.
 
 ## State
 
+- 2026-12-19 11:20–11:55 UTC, **B7 third review fix, under the lead's direction for B7 of 11:20 UTC (the
+  third review of the two uncommitted B7 files, `build/test-tmp/goose/review.md`: 2 blocking and 1 other
+  finding): all three fixed — documentation only, no source file changed, nothing committed. It
+  supersedes the request-policy statements of the two entries below (`requests = card` pre-set by the
+  lab, "no first-run step asks"): the protocol no longer pre-sets the request scope.**
+  - Blocking 1 (the protocol was written against the current build): `doc/recovery/UX-STUDY.md` is now
+    written against the target UX contract as the candidate behaves once queue items A5-A10 are in the
+    build (section 1: "How the tasks are written"; the "state of the work when written" paragraph is
+    deleted). The first-run scoped consent is the participant's own act in A1 (card goal, success
+    criterion, a recorded comprehension item on what "requests from card holders" means, a rule for a
+    decline: a separate recorded step, or the dependent tasks N with the reason); the lab pre-sets
+    nothing the candidate asks the user for, and what remains lab setup (the advertised endpoints, the
+    relay) is stated as the lab's route (4.4, M6, M12); B6 is the Contact Identity Changed path on
+    every dial path (the connection and the impostor's request under Dana's name; 4.3, 5.3, B6, M6,
+    M11); C1 states the contract's two behaviours below 80x24 and no longer quotes the current warning;
+    C3 takes the exit warning as present; B3 takes the Internet opt-in as the participant's act; the
+    rounds table requires A5-A10 in every round's build (8); sections 10-12 say that REV-04 binds the
+    first run; section 11 keeps the earlier code readings as a dated history note only.
+  - Blocking 2 (no queue items named, no precondition, a missing feature non-blocking for C): 4.3 has a
+    "Queue items (review section 5)" column and the precondition sentence (run only when the candidate
+    implements them; a missing feature is a blocking finding, not a skipped task); the same per task in
+    M7 (facilitator's corner of every card), in M11 (a per-task table: queue items, present, runnable)
+    and in 7.5; D1-D3 name A10. 4.5 makes a not-runnable task blocking for A, B and C alike; 5.5's
+    Critical row names it, its Major row loses "a diagnostic task not runnable", and the pass rule
+    requires no N in C6 and C1 as well; 5.1's N names an absent queue item.
+  - The other (C6's "a yes is a Critical miss" was in no severity definition): the belief is in 5.5's
+    Critical row, and section 12 item 4 asks whether it becomes a seventh 100 % item.
+  - Also in `HANDOFF-LANE-B.md`: the two lines that repeated the removed statements (Next item 2 and
+    the HANDOFF.md section 2 line) now say that REV-04 binds the first run and that the protocol is
+    written against the target contract.
+  - **Ran:** nothing in a VM (documentation only: no build, no suite; the brief forbids the full gates).
+    Host, read-only: every queue item named in the protocol is one of the review's section 5 (A5-A10,
+    A3, WF-05/WF-07); the contract text of each modal and flow used was read in the review's section 3;
+    prose lines at most 120 characters (table rows excepted), no trailing whitespace, no tab, in both
+    files.
+  - Nothing committed (the brief forbids it). No edit under `src/`, `app/`, `test/`, `tools/`,
+    `scripts/`, the lane A documents or `OWNER-DECISIONS.md`. No wire value, no stored format.
+- 2026-12-19 10:56–11:03 UTC, **B7 second review fix (the second review of the two uncommitted B7 files,
+  `build/test-tmp/goose/review.md`: 1 blocking and 3 other findings): all four fixed — documentation
+  only, no source file changed, nothing committed.**
+  - Blocking (D3 of `doc/recovery/UX-STUDY.md` read as a reduced task set for a screen-reader
+    participant, which 5.3, 5.5 and 6.3 made either unsatisfiable or untested): D3 now has a P4c
+    participant run every task the others run (A1-A4, B1-B6, C6, C1; 5.2, 5.3 and 5.5 count that
+    participant unchanged), names A1-A4, B1 and B5 as the tasks whose spoken output the moderator
+    transcribes, and makes what the reader cannot read or the participant cannot operate F or N with a
+    finding, never skipped; whether a reduced set should exist is the owner's open question (section 12,
+    item 4).
+  - The three others: Jo's station takes the participant's request of B2 and needs `requests = card`
+    (4.4); the card of `from-dana.txt` does not expire — a new card revokes the old one (M6, A2;
+    `CONTACT-CARD.md` section 3); `build/test-tmp/goose/DONE.md` states the real git state (B1-B4 on
+    `origin/main`; `94e99e97`, `3bb7d77f`, `814ccbee` on `lane-b` only).
+  - **Ran:** nothing in a VM (documentation only: no build, no suite; no gate of the repository reads
+    these files; the brief forbids the full gates). Host, read-only: the facts above read in the tree
+    (`CONTACT-CARD.md` section 3; `doc/QUICKSTART.md`, `requests`; `git ls-remote origin refs/heads/main`
+    read `65d0bee8`); every relative link resolves; no prose line added over 120 characters (the one
+    longer line of this file, :227, is in HEAD's B5 entry); no trailing whitespace, no tab, in both files.
+  - Nothing committed (the brief forbids it). No edit under `src/`, `app/`, `test/`, `tools/`,
+    `scripts/`, the lane A documents or `OWNER-DECISIONS.md`. No wire value, no stored format.
+- 2026-12-19 10:34–10:48 UTC, **B7 review fix (lane B's review of the two uncommitted B7 files,
+  `build/test-tmp/goose/review.md`: 2 blocking and 8 other findings): all ten fixed in the two worktree
+  files — documentation only, no source file changed.**
+  - Blocking 1 (the "Next" item 1 below named a worktree state that was not true): it now states where the
+    work is — B1-B4 with the review fix of B3 are on `origin/main` (`65d0bee8` and earlier); `94e99e97`
+    (pipeline rule), `3bb7d77f` (B5 with its two review fixes) and `814ccbee` (B6) are on `lane-b` only;
+    only B7's two files are uncommitted (`git status`; `git ls-remote origin refs/heads/main` read
+    `65d0bee8`). The list of B4-B6 changes and "all documentation, no gate applies to it" are gone.
+  - Blocking 2 (`doc/recovery/UX-STUDY.md` never established the incoming request policy, and the build's
+    default refuses exactly the requests its tasks depend on): the protocol now states the default
+    (`requests = none`), the lab's `requests = card` in each station's `DATA/config` (run-only: read at
+    every start and unlock, never stored; the file's owner and permission check), the stations that need
+    it, what A1 then shows, and that no first-run step asks for it (A9 open) — in 4.3 (the A1, A3, B1,
+    B4, B6 rows), 4.4, A1, M6, M11, M12, M14 and sections 10-12.
+  - The eight others: C1 quotes the contract's two behaviours below 80x24 (4.3, C1); B5's card forecloses
+    quitting and a quit makes the Lock item N (B5); B6 reproduces the identity-change path (the impostor
+    at Dana's address after Dana stops), scores "not verified, nothing deleted, refuses the candidate",
+    makes acceptance of a plain same-named request a Major finding and a path the build cannot present
+    `not exercised`, never a pass (4.3, 4.4, 5.3, B6, M6, M11, M15); the route preconditions of A2-A4
+    and the lab relay of B3 (4.3, 4.4, B3, M11, M12); the session length (115 at the limits, about 100 in
+    practice; 3.3); the mode quota before alternation (6.3); the end time of the B7 entry (10:27, when its
+    last file was written) and of the pkg-report; the two missing rows of M10.
+  - **Ran:** nothing in a VM (documentation only: no build, no suite; the brief forbids the full gates).
+    Host, read-only: every fact the revision states was read in the tree (UX-STUDY.md section 11 lists
+    the files); the git state above; prose lines at most 120 characters, no trailing whitespace, no tab,
+    in both files.
+  - Nothing committed (the brief forbids it). No edit under `src/`, `app/`, `test/`, `tools/`, `scripts/`,
+    the lane A documents or `OWNER-DECISIONS.md`. No wire value, no stored format.
+- 2026-12-19 10:10–10:27 UTC, **B7 usability study protocol and materials (review queue A12; owner decision
+  REV-D1): done — documentation only, one new file, no source file changed.**
+  New `doc/recovery/UX-STUDY.md` (about 950 lines): the protocol of the moderated study that REV-D1 makes a
+  release gate; the study itself is the owner's. Contents: authority and scope (REV-D1 and the review's
+  paragraph quoted word for word; what the study does and does not measure; the build under test: a
+  development build for formative rounds, the exact `dist/` candidate for the release-gate round; every
+  package UNSIGNED-DEVELOPMENT-NOT-PRODUCTION); terms; method (one participant at a time, think-aloud,
+  the input mode between participants — mouse-first or keyboard-only — with a parity rule; a session of
+  about 100 minutes, hard limit 120, stop rules; the hint ladder H0-H4; the partner station and the
+  out-of-band channel; recording; synthetic identities and data protection); build qualification before
+  every round (the build's identity from `dist/SHA256SUMS` and `dist/BUILD-MANIFEST.json`, the control map
+  from the build's own Help, the contract items each task needs, the lab, the verdict: a core or safety
+  task not runnable makes the round not passable); measures with the review's two numbers made operational
+  (90 % core completion per task and for the chain A1-A4 without an endpoint typed, with the arithmetic at
+  n = 8; 100 % on six safety items, each with an observed outcome and a comprehension question; severity
+  scale; the verdict of a round; deviations); participants (the first-time rule, the four profiles P1-P4
+  with their screener criteria, quotas of at least 8 with at least 4 per mode, returning participants,
+  recruitment and accessibility, the synthetic roster); tasks A1-A4 (core: create, add from a card, accept,
+  chat), B1-B6 (safety: verified vs request, Nearby without Internet, relay-only, block and decline, lock
+  and the locked screen, identity change), C1-C8 (diagnostic: share, resize, no route, quit, reset, notes,
+  bootstrap invitation, alias) and D1-D3 (monochrome, large print, screen reader), each with its card,
+  success criteria, comprehension question and time limit; a traceability table (contract, flows, REV,
+  UAT); rounds (pilot, formative, release gate) and what a pass does and does not authorize; the materials
+  M1-M15 (screener, information sheet, consent form, pre-session questionnaire, facilitator script, partner
+  station script, cards, observation sheet, SEQ, SUS and mental-model questions, control map, build
+  qualification checklist, lab checklist, findings log, round report, synthetic identity roster);
+  limitations; the checks made for the page; owner items; the record.
+  - The numbers are proposals for the owner to confirm (REV-D1: "the owner confirms the numbers with the
+    study protocol"). Nothing in the page is a result; no study was run, no participant was recruited.
+  - **Ran:** nothing in a VM (documentation only: no build, no suite; the brief forbids the full gates).
+    Host, read-only: both quoted passages compared with the sources (match word for word); every relative
+    link resolves; every backticked path of the tree exists; the REV and UAT numbers used exist; prose
+    lines at most 120 characters; no trailing whitespace, no tab.
+  - Nothing committed (the brief forbids it). No edit under `src/`, `test/`, `UmbraVox.cabal`, `tools/`,
+    `scripts/` or the lane A documents.
+  - `build/test-tmp/goose/DONE.md` written: B1-B7 are all done; lane B's package list is complete.
 - 2026-12-19 09:33–10:10 UTC, **B6 T01/T03 review record for the UVRA payload and identity store v8 (review
   queue A11; HANDOFF section 3, item (e), its part for the UVRA payload and store v8): done — documentation
   only, no source file changed.
@@ -583,37 +705,63 @@ lanes end.
 
 ## Next (lane B, in order)
 
-1. B1–B6 are done, the review fix of B3 (2026-12-19 05:40–06:05, above), the review fix of B5 (08:46–08:58,
-   finding 1 of `build/test-tmp/goose/review.md`: the two adapters are C components again and a linked row
-   without a component rule is an error) and the second review fix of B5 (09:05–09:25, finding 1 of the
-   review of that tree: the vendored libraries carry their package URLs again, mlkem-native is recorded under
-   Apache-2.0 as at HEAD, and the package is bound to the registry's path; its notes 2, 3, 4 and 6 taken) are
-   in the worktree too; the next package is B7 (`doc/recovery/UX-STUDY.md`, the usability study protocol
-   and materials of REV-D1), the last of the list. B6 (the T01/T03 review record,
-   `doc/recovery/T01-T03-REVIEW-UVRA-STORE-V8.md`, and the SESSION-CONTROL.md correction) is in the
-   worktree uncommitted with the rest. Nothing was committed (the brief forbids it): the lead reviews and
-   commits the worktree's changes (`git status` in the worktree: B4 edited `UmbraVox.cabal`, link flags only;
-   B5 adds `packaging/licenses/`, six Go files under `tools/` and edits the packaging script; B6 adds one
-   document, `doc/recovery/T01-T03-REVIEW-UVRA-STORE-V8.md`, and edits `SESSION-CONTROL.md` and this file;
-   all documentation, no gate applies to it). The lead's full
-   `./uv build` regenerates the worktree's `dist/` (stale: registry revision `2026-12-19.2`; the smoke has 16
-   checks now; every package carries `BUILD-INFO.json`, `sbom.cdx.json`, `THIRD-PARTY-NOTICES.txt` and
-   `licenses/`; and since the B5 review fixes the package SBOM has 62 components, not the 60 of the staged
-   packages, with the package URLs of HACL* and mlkem-native and mlkem-native under Apache-2.0, so their SBOM
-   digest and provenance record change) and its reproducibility record; its `dist/`
-   record then carries the real dirty digest. Open from the B5 reviews, not blocking (the first review's
-   notes 2, 3, 4; the second's 5): the
-   host does not hash the archive's `lib/*` against the SBOM components; `Notices` hardcodes "strict profile";
+1. B1–B7 are done: the package list of the brief is complete (`build/test-tmp/goose/DONE.md`), and there is
+   no next package for lane B. Where the work is (2026-12-19 13:00 UTC; `git ls-remote origin
+   refs/heads/main` read `74b91fbf`; `git log origin/main..HEAD` and `git status` in the worktree):
+   - On `origin/main`, moved there by the lead's driver: B1-B4 with the review fix of B3 — `e0134687` (B1,
+     B2), `772c52bd` (B3 and its review fix of 05:40–06:05), `65d0bee8` (B4); the pipeline rule
+     `94e99e97` (every review fix is reviewed before a lane stops; an ancestor, hash unchanged); and,
+     rebased onto main under new hashes, `1f7f29a4` (B5: `packaging/licenses/`, the Go files under
+     `tools/`, the packaging script and its docs, with its two review fixes of 08:46–08:58 and
+     09:05–09:25; was `3bb7d77f`) and `6e4a1709` (B6: `doc/recovery/T01-T03-REVIEW-UVRA-STORE-V8.md`,
+     the `SESSION-CONTROL.md` correction and this file; was `814ccbee`), with the driver's `74b91fbf`
+     (quota-wait infra) on top. The local branch keeps the old hashes until the driver rebases it:
+     `git log origin/main..HEAD` still lists `3bb7d77f` and `814ccbee`; lane-b holds nothing that main
+     lacks.
+   - Committed on `lane-b` by this commit (the pipeline's commit step): the only two entries of
+     `git status` before it, B7's `doc/recovery/UX-STUDY.md` (new) and this file (State, Next, lines
+     for the shared docs; with the review fixes of 10:34, 10:56 and the one under the lead's direction
+     of 11:20, above). Both are documentation. The fourth review (13:00 UTC) found no blocking finding;
+     not pushed: the driver pushes the batch only after the full gates pass on it.
+   The lead's full `./uv build` regenerates the worktree's `dist/` (stale: registry revision
+   `2026-12-19.2`; the smoke has 16 checks now; every package carries `BUILD-INFO.json`, `sbom.cdx.json`,
+   `THIRD-PARTY-NOTICES.txt` and `licenses/`; and since the B5 review fixes the package SBOM has 62
+   components, not the 60 of the staged packages, with the package URLs of HACL* and mlkem-native and
+   mlkem-native under Apache-2.0, so their SBOM digest and provenance record change) and its
+   reproducibility record; its `dist/` record then carries the real dirty digest. Open from the B5
+   reviews, not blocking (the first review's notes 2, 3, 4; the second's 5): the host does not hash the
+   archive's `lib/*` against the SBOM components; `Notices` hardcodes "strict profile";
    sqlite `blessing` is not an SPDX id in `license.id`; the form of the license alternatives in the SBOM
    (owner item 2).
-2. For the owner (from B5): the license bundle (`packaging/licenses/`, the package's `licenses/` and
+2. For the owner (from B7, `doc/recovery/UX-STUDY.md` section 12): the numbers of the REV-D1 gate (the 90 %
+   rule and n — at n = 8 the target admits no failure — and the reading of the 100 % rule: C plus a correct
+   comprehension answer, an assisted completion a Major miss); the study itself (who moderates, recruitment
+   and compensation, the lab — B3 needs two NATs and a relay, B2 and C2 an isolated LAN, C7 the signed
+   invitation of WF-07 — the assistive technology for P4, where the round reports and evidence live, the
+   retention period, whether a release-gate round without a screen-reader participant may pass); the review
+   of the protocol by the independent UX/accessibility reviewer before the first counted round; the open
+   protocol questions (C6 scored or not, and whether its belief — a private key in the card — becomes a
+   seventh 100 % item of 5.3; whether A1's request-scope comprehension becomes a 100 % item or stays a
+   recorded Major; B2 (b)'s severity, returning sessions for parity, a SUS or SEQ
+   target, the hint ladder's timing, a whole or reduced task set for a screen-reader participant — D3
+   has the whole set, a reduced one would need 5.3's scope and 5.5 to say how such a participant is
+   counted), and the lab's pre-set options (4.4 of the protocol: the advertised endpoints, the lab
+   relay). The request scope is not among them: REV-04 binds the first run to ask the scoped consent
+   (queue A9), and A1 of the protocol measures that act. The fourth review's non-blocking findings 2-6
+   (in `doc/recovery/UX-STUDY.md`: the decline rule of 4.4 attributing a failed step to the participant,
+   B3's Internet opt-in against 4.4's route, three N causes missing from 5.1, the 7.5 rows of A2/C6 and
+   the missing C8 row, section 11's two present-tense readings) are open for the protocol review; their
+   full text is in `build/test-tmp/goose/log-review-1219-125133.txt`. The commit step committed the two
+   B7 worktree files on `lane-b` (item 1) and did not push: the driver pushes the batch only after the
+   full gates pass on it.
+3. For the owner (from B5): the license bundle (`packaging/licenses/`, the package's `licenses/` and
    `THIRD-PARTY-NOTICES.txt`) and the LGPL notice practice of the bundled libraries (`doc/LICENSING.md` 3.8)
    are for the legal review; the nixpkgs-metadata license statements and the HACL* MIT choice are to confirm;
    the new stored formats (`BUILD-INFO.json`, the `provenance` record of `stage.json` and
    `BUILD-MANIFEST.json`, `sbom.cdx.json`, `BUNDLED-LIBRARIES.txt`) are open for T01/T03 review; the Go part
    of `./uv check complexity` cannot fail (owner item 5 of the B5 entry). The signed digest of the manifest
    stays the owner's (the packages are UNSIGNED-DEVELOPMENT-NOT-PRODUCTION).
-3. For the owner and the independent reviewers (from B6): the T01/T03 decision on the acceptance notice and
+4. For the owner and the independent reviewers (from B6): the T01/T03 decision on the acceptance notice and
    identity store payload v8 rests on `doc/recovery/T01-T03-REVIEW-UVRA-STORE-V8.md` (19 questions, its
    section 8). The most consequential: question 10 (the migration's trust reading, verified → accepted, rests
    on the verified bit having had one writer; checked in git at four commits), question 11 (Reset keeps every
@@ -624,19 +772,56 @@ lanes end.
    lead / lane A: CONTACT-CARD.md sections 4 and 6 still call a pending row an "unverified contact"; the
    relationship events log `session_id` and `saved` as `[redacted]` (observation 6); the S08 settings keys and
    the card reach label stay open T01/T03 items (record section 10).
-4. For the owner / the lead (from B4): the PIE exception is documented with its evidence (`doc/RELEASES.md`
+5. For the owner / the lead (from B4): the PIE exception is documented with its evidence (`doc/RELEASES.md`
    "Package hardening"); the decision whether to take GHC's dynamic way (the library compiled twice, about 30 more
    bundled Haskell `.so`, ISA scan and licence list to extend), a toolchain with PIC static libraries, or keep the
    exception at the release review (REV-D4) is theirs. The compiled launcher (B3 residual) stays an owner question.
-5. For the survey / the lead (outside B2's edit scope), from the complete `./uv verify` of 2026-12-19:
+6. For the survey / the lead (outside B2's edit scope), from the complete `./uv verify` of 2026-12-19:
    Spec.Ed25519 (TIMEOUT in the gate in the lane B VM, F*-side time), the red modules Spec.SHA256KAT,
    Spec.Ed25519KAT, Spec.ChaCha20KAT, Spec.MessageFormat, Spec.SHA256.Refinement; Spec.VRF (never finished);
    and the complete `./uv verify`, which cannot finish inside the wrapper's 120-minute VM bound with a cold
    cache (Impl.AES256GCM.GCM alone is about an hour cold).
-6. After the lanes end (not lane B's while lane A runs): MVP-09 test network.
+7. After the lanes end (not lane B's while lane A runs): MVP-09 test network.
 
 ## Lines for the shared docs (to fold in)
 
+- HANDOFF.md section 2 (State): "2026-12-19, lane B — usability study protocol and materials of owner decision
+  REV-D1 (review queue A12): `doc/recovery/UX-STUDY.md`. Moderated, think-aloud sessions with first-time users
+  in four profiles (first-time terminal users, proficient P2P users, privacy-sensitive users,
+  keyboard/low-vision/screen-reader users), mouse-first and keyboard-only, synthetic identities only. Tasks:
+  the core chain (create an identity, add a contact from a card, accept a request, chat), six safety
+  distinctions (request vs verified, relay-only, live-only limits, block, lock, identity change), diagnostic
+  tasks (share a card, resize, no route, quit, reset, notes, a bootstrap invitation, an alias) and the
+  variants (monochrome, large print, screen reader). A build qualification makes a round passable only on a
+  build that has the contract items its tasks need; the review's two numbers are made operational (90 % core
+  completion per task and for the chain without an endpoint typed; 100 % on the six safety items) for the
+  owner to confirm. Materials M1-M15: screener, information sheet, consent form, facilitator and partner
+  scripts, observation sheet, questionnaires, control map, build and lab checklists, findings log, round
+  report, synthetic identity roster. The protocol is written against the target UX contract as the
+  candidate behaves once queue items A5-A10 are in the build; every task names the queue items it depends
+  on, no round runs before they are in the build, and a task whose feature is missing is a blocking study
+  finding, never a skipped task. The stations start with the lab's configuration file (advertised
+  endpoints, the lab relay): the name, the passphrase and the request scope are the participant's own
+  acts in the candidate's first run (REV-04; queue A9). Documentation only: no study was run, nothing
+  was measured; the study and its results are the owner's."
+- HANDOFF.md section 3: owner items to add — confirm the numbers of the REV-D1 gate (90 %, n, the reading of
+  the 100 %); appoint the moderator; recruitment and compensation; the lab (B3 needs two NATs and a relay;
+  every station starts with the lab's pre-set configuration file, protocol 4.4);
+  the assistive technology; the retention period; the review of the protocol by the independent
+  UX/accessibility reviewer. "The usability study of the locked screen" (A3's owner items) is task B5 of the
+  protocol.
+- REVIEW-2026-12-18-v0.7.0.md (queue A12): "[x] done by lane B 2026-12-19: doc/recovery/UX-STUDY.md."
+  (lane B does not edit the queue.)
+- CHANGELOG.txt (UNRELEASED): "UX study protocol (`doc/recovery/UX-STUDY.md`): the protocol and materials of
+  the REV-D1 usability gate — profiles, both input modes, tasks, measures, consent, synthetic identities;
+  the study itself is the owner's and has not been run."
+- TODO.txt: "[x] A12 (B7) UX study protocol written 2026-12-19 (lane B). [ ] Owner confirms the numbers.
+  [ ] UX/accessibility review of the protocol. [ ] Pilot. [ ] Formative rounds (≥ 8 first-time users each,
+  both modes) until no critical blocker remains. [ ] Release-gate round on the exact candidate (UAT-27,
+  UAT-29, the locked screen of UAT-23)."
+- MVP-IMPLEMENTATION-STATUS.md: "Prepared, not run: the usability study protocol of REV-D1
+  (`doc/recovery/UX-STUDY.md`); UAT-27 and UAT-29 stay OPEN."
+- Threat model, QUICKSTART.md: nothing (no security-relevant change, no user-visible change).
 - HANDOFF.md section 2 (State): "2026-12-19, lane B — T01/T03 review record for the acceptance notice (UVRA) and
   identity store payload v8 (review queue A11): `doc/recovery/T01-T03-REVIEW-UVRA-STORE-V8.md`, prepared for the
   independent reviewers and the owner's T01/T03 decisions; it decides nothing. It gives the exact bytes of both
