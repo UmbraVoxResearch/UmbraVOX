@@ -489,6 +489,10 @@ acceptCardRelayed st ik token t = do
             d <- readIORef decisionRef
             case d of
                 AcceptRequest p -> refuseStale cfg g t >> registerRequestInbound cfg cbs t session p
+                -- Our own identity through a circuit: nothing registers
+                -- (the listener's rule, WF-08); the circuit closes.
+                CompleteAndClose -> refuseStale cfg g t
+                    >> void (try (anyClose t) :: IO (Either SomeException ()))
                 _ -> refuseStale cfg g t
                     >> (readIORef peerRef >>= \k -> registerInboundPeer cfg cbs 0 t k session)
   where

@@ -16,17 +16,24 @@
 -- > 0x07 FindValueReply
 -- > 0x08 SampleNodes       (node exchange, NODE-EXCHANGE.md section 3)
 -- > 0x09 SampleNodesReply  (at most 'maxSampleNodes' nodes)
+-- > 0x0A ObservedAddr      (WF-08: the address the responder sees the requester at)
+-- > 0x0B ObservedAddrReply (NodeId + addrLen(1) + addr; NODE-EXCHANGE.md section 3)
 --
 -- See: doc/DHT-NETWORK-PLAN.md section 1.3
 module UmbraVox.Network.DHT.RPC
     ( encodeDHTMessage
     , decodeDHTMessage
     , maxDHTMessageSize
+      -- * The address of an 'ObservedAddrReply' (WF-08)
+    , observedAddrV4
+    , observedAddrV6
+    , encodeObservedAddr
+    , decodeObservedAddr
     ) where
 
 import Data.Bits (shiftL, shiftR, (.&.), (.|.))
 import Data.ByteString (ByteString)
-import Data.Word (Word64)
+import Data.Word (Word64, Word8)
 
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as BC
@@ -40,6 +47,36 @@ import UmbraVox.Network.DHT.Types (DHTMessage(..), DHTNode(..), NodeId(..), maxS
 -- | Maximum DHT message size in bytes.
 maxDHTMessageSize :: Int
 maxDHTMessageSize = 4096
+
+-- | The family byte of an IPv4 address in an 'ObservedAddrReply'.
+observedAddrV4 :: Word8
+observedAddrV4 = 0x04
+
+-- | The family byte of an IPv6 address in an 'ObservedAddrReply'.
+observedAddrV6 :: Word8
+observedAddrV6 = 0x06
+
+-- | The address an 'ObservedAddrReply' carries: @family(1) || raw bytes@,
+-- 4 bytes for IPv4 ('observedAddrV4') and 16 for IPv6 ('observedAddrV6').
+-- Nothing else is a valid address: no name is ever resolved from a peer's
+-- answer, and no port travels (the responder sees a NAT's mapped port,
+-- which is not the requester's listen port).
+encodeObservedAddr :: Word8 -> ByteString -> ByteString
+encodeObservedAddr family raw = BS.cons family raw
+
+-- | 'encodeObservedAddr' backwards: the family byte must be one of the two
+-- known ones and the raw part exactly its length.
+decodeObservedAddr :: ByteString -> Maybe (Word8, ByteString)
+decodeObservedAddr bs
+    | BS.null bs = Nothing
+    | otherwise =
+        let family = BS.head bs
+            raw = BS.tail bs
+            len = case family of
+                f | f == observedAddrV4 -> 4
+                  | f == observedAddrV6 -> 16
+                  | otherwise -> -1
+        in if BS.length raw == len then Just (family, raw) else Nothing
 
 ------------------------------------------------------------------------
 -- Encoding
@@ -82,6 +119,13 @@ encodeDHTMessage msg = case msg of
     SampleNodesReply sender nodes ->
         BS.singleton 0x09 <> encodeNodeId sender <> encodeNodeList (take maxSampleNodes nodes)
 
+    ObservedAddr sender ->
+        BS.singleton 0x0A <> encodeNodeId sender
+
+    ObservedAddrReply sender addr ->
+        BS.singleton 0x0B <> encodeNodeId sender
+            <> BS.singleton (fromIntegral (BS.length addr)) <> addr
+
 ------------------------------------------------------------------------
 -- Decoding
 ------------------------------------------------------------------------
@@ -104,6 +148,8 @@ decodeDHTMessage bs
         0x07 -> decodeFindValueReply (BS.drop 1 bs)
         0x08 -> decodeSampleNodes (BS.drop 1 bs)
         0x09 -> decodeSampleNodesReply (BS.drop 1 bs)
+        0x0A -> decodeObservedAddrMsg (BS.drop 1 bs)
+        0x0B -> decodeObservedAddrReply (BS.drop 1 bs)
         _    -> Nothing
 
 -- | Decode SampleNodes: NodeId(32).
@@ -112,6 +158,26 @@ decodeSampleNodes bs = do
     (sender, rest) <- takeNodeId bs
     guardEmpty rest
     Just (SampleNodes sender)
+
+-- | Decode ObservedAddr: NodeId(32).
+decodeObservedAddrMsg :: ByteString -> Maybe DHTMessage
+decodeObservedAddrMsg bs = do
+    (sender, rest) <- takeNodeId bs
+    guardEmpty rest
+    Just (ObservedAddr sender)
+
+-- | Decode ObservedAddrReply: NodeId(32) + len(1) + addr, the addr exactly
+-- as long as the length byte says (at most 255) and a well-formed observed
+-- address; trailing bytes are refused.
+decodeObservedAddrReply :: ByteString -> Maybe DHTMessage
+decodeObservedAddrReply bs = do
+    (sender, rest1) <- takeNodeId bs
+    (lenB, rest2) <- BS.uncons rest1
+    let len = fromIntegral lenB :: Int
+        addr = BS.take len rest2
+    guardEmpty (BS.drop len rest2)
+    _ <- decodeObservedAddr addr
+    Just (ObservedAddrReply sender addr)
 
 -- | Decode SampleNodesReply: NodeId(32) + [DHTNode], at most
 -- 'maxSampleNodes' nodes (a longer list is refused before it is read).

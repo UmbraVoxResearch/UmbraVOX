@@ -155,6 +155,19 @@ A holder's status says what is off: "The contact card has no address to
 connect to, and Internet discovery is off" means the holder's discovery
 switch is off, the card carries no address and no relay is there to try.
 
+You need not know your own address (2026-12-19): with `requests = card`,
+a card made, discovery on and no `advertised_endpoint`, the program asks
+the discovery network's nodes what address they see you at and checks
+that the address is your own listener before publishing it under the
+card (every 15 minutes; the listener must be open, which needs LAN on or
+an advertised endpoint). Behind a NAT without a port forward this
+normally finds nothing, and the record then names your relays; a port
+forward with another external port is still named by
+`advertised_endpoint`. The check does not prove that the Internet can
+reach the address (a firewall that admits only your own connections
+lets one through); a holder whose dial fails falls back to the card's
+addresses and the relays.
+
 A card request also goes through a relay (2026-12-19): while `requests =
 card` and you have a card, the program keeps the card's slot parked at each
 relay you configured (`relays`, Settings > Discovery > 7), like a contact's

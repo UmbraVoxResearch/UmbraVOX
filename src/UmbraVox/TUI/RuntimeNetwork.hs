@@ -27,10 +27,14 @@ module UmbraVox.TUI.RuntimeNetwork
     , CardReachInputs(..)
     , cardReachInputs
     , publishCardReachRound
+      -- * A learned address (WF-08)
+    , learnCardReachAddress
+    , probeOwnListener
+    , forgetLearnedAddress
     ) where
 
 import Control.Concurrent (forkIO, threadDelay)
-import Control.Exception (IOException, SomeException, catch, displayException, fromException, throwIO, try)
+import Control.Exception (IOException, SomeException, catch, displayException, finally, fromException, throwIO, try)
 import Control.Monad (unless, void, when)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
@@ -58,14 +62,15 @@ import UmbraVox.Identity.Store
     ( ContactState(..), IdentityStore, StoreError(..), StoredContact(..), identityStoreAcceptedContacts
     , identityStoreCardToken, identityStoreContacts, identityStoreDHTSecret, identityStoreIdentity
     , identityStoreSetDHTSecret, lookupContact, storedAccepted )
+import UmbraVox.Network.AddressLearn (LearnInputs(..), learnAddress, observersOf)
 import UmbraVox.Network.CardReach (publishCardReach, resolveCardReach)
-import UmbraVox.Network.DHT (DHTState, PresenceError)
+import UmbraVox.Network.DHT (DHTState(..), PresenceError)
 import UmbraVox.Network.DHT.DNSBootstrap (lookupBootstrapSpecs)
 import UmbraVox.Network.DHT.Service
     ( DHTService(..), DHTServiceConfig(..), defaultDHTServiceConfig, serviceNodeSpec )
 import UmbraVox.Network.DHT.Transport
     ( DHTNodeIdentity(..), DHTTransport, dhtSendRPC, genNodeIdentity, mkNodeIdentity )
-import UmbraVox.Network.Discovery (DiscoveryManager(..), DiscoverySource(..), startDHTWith, stopDHT)
+import UmbraVox.Network.Discovery (DiscoveryManager(..), DiscoverySource(..), isLoopbackAllowed, startDHTWith, stopDHT)
 import UmbraVox.Network.PresenceHint (PresenceHint(..), directEndpoints)
 import UmbraVox.Network.PresenceSync
     ( ContactSlot(..), PresenceResolution(..), publishPresenceRound, resolveContactPresence )
@@ -76,7 +81,7 @@ import UmbraVox.Network.ProviderRuntime
     ( activeRuntimeProvider, connectWithProvider
     , connectWithProviderTryPorts, connectWithProviderTryPortsProgress
     )
-import UmbraVox.Network.TransportClass (AnyTransport, anyInfo)
+import UmbraVox.Network.TransportClass (AnyTransport, anyClose, anyInfo)
 import UmbraVox.Protocol.Encoding (defaultPorts, parseHostPort, renderHostPort)
 import UmbraVox.TUI.Actions (addSession, selectLast)
 import UmbraVox.App.Startup (addPendingContact)
@@ -87,6 +92,7 @@ import UmbraVox.App.KnockKeys (knockTargetAt, knockTargetFor)
 import UmbraVox.TUI.Handshake
     ( KnockTarget(..), genIdentity, handshakeInitiator, handshakeInitiatorLearn, handshakeInitiatorPinned
     , handshakeInitiatorTo )
+import UmbraVox.Protocol.Handshake (handshakeProbe)
 import UmbraVox.TUI.ContactCard (cardStoredContact)
 import UmbraVox.TUI.RuntimeEvent (RuntimeEvent(..), applyRuntimeEvents)
 import UmbraVox.TUI.RuntimeRelay (joinCardViaRelays, joinViaRelays, recordRelayOffers, relayHints, tuiCallbacks)
@@ -160,6 +166,9 @@ applyListenPort st p = do
 --   Supplies TUI-specific callbacks for status updates and session selection.
 startListenerIfNeeded :: AppState -> IdentityKey -> Int -> String -> IO Bool
 startListenerIfNeeded st ik port source = do
+    -- A listener that starts afresh may be on another port or network: an
+    -- address learned before is not ours until verified again (WF-08).
+    forgetLearnedAddress (asConfig st)
     cbs <- tuiCallbacks st
     startListener (asCoreState st) cbs ik port source
 
@@ -591,6 +600,10 @@ presenceInputsFast cfg = do
 -- an unlocked store and an advertised endpoint.
 presenceAnnounceHook :: AppConfig -> DHTState -> DHTTransport -> IO ()
 presenceAnnounceHook cfg st transport = do
+    -- WF-08: first the address others see us at, so that this round's card
+    -- reach record can name one when none is advertised (bounded; a
+    -- round that fails leaves the record without it).
+    _ <- learnCardReachAddress cfg st transport
     mInputs <- presenceInputs cfg
     case mInputs of
         Nothing -> pure ()
@@ -619,7 +632,8 @@ data CardReachInputs = CardReachInputs
 -- unless every consent is given: online, unlocked (store open, not
 -- locked), relay-only off (nothing goes to the DHT), requests set to card
 -- (a holder would be refused otherwise), a card made (its token) and an
--- address advertised or a relay configured.  The relays are those the
+-- address (advertised, or learned from the DHT: WF-08) or a relay
+-- configured.  The relays are those the
 -- card's slot is parked at (the user's configured ones, unless the path is
 -- direct only; 'UmbraVox.TUI.RuntimeRelay.reconcile'), so a holder who
 -- reads the record finds a relay where the owner waits (A5, 2026-12-19).
@@ -631,12 +645,16 @@ cardReachInputs cfg = do
     requests <- readIORef (cfgRequestPolicy cfg)
     path <- readIORef (cfgPathMode cfg)
     advertised <- readIORef (cfgAdvertisedEndpoints cfg)
+    learned <- readIORef (cfgLearnedEndpoint cfg)
     relays <- if path == DirectOnly then pure [] else readIORef (cfgRelayEntries cfg)
     mStore <- readIORef (cfgIdentityStore cfg)
-    let refusals =
+    -- An advertised endpoint wins; otherwise the address learned from the
+    -- DHT (WF-08), when the last round verified it against our listener.
+    let endpoints = if null advertised then maybe [] pure learned else advertised
+        refusals =
             [ ("offline", offline), ("locked", locked), ("relay-only", relayOnly)
             , ("requests are not set to card", requests /= RequestsCard)
-            , ("no advertised endpoint and no relay", null advertised && null relays) ]
+            , ("no address to publish and no relay", null endpoints && null relays) ]
     case [ why | (why, True) <- refusals ] of
         (why : _) -> pure (Left why)
         [] -> case mStore of
@@ -650,7 +668,7 @@ cardReachInputs cfg = do
                         secret <- toByteString (ikEd25519Secret ik)
                         pure (Right CardReachInputs
                             { criSecret = secret, criToken = token, criX25519 = ikX25519Public ik
-                            , criEndpoints = advertised, criRelays = relays })
+                            , criEndpoints = endpoints, criRelays = relays })
 
 -- | One card reach publication round: 'True' when a record was stored at
 -- at least one peer.  A refusal ('cardReachInputs') stores nothing and
@@ -681,6 +699,95 @@ publishCardReachRound cfg st transport = do
     failed why = do
         logEvent cfg "presence.card.failed" [("reason", why)]
         pure False
+
+-- | Forget the learned address ('cfgLearnedEndpoint'): the listener
+-- restarted, the DHT stopped.  Nothing publishes it until a round
+-- verified a fresh one.
+forgetLearnedAddress :: AppConfig -> IO ()
+forgetLearnedAddress cfg = writeIORef (cfgLearnedEndpoint cfg) Nothing
+
+-- | One learning round (WF-08, 'UmbraVox.Network.AddressLearn'): asks the
+-- DHT peers what address they see us at and verifies the first
+-- publishable answer against our own listener ('probeOwnListener').
+-- 'Right (Just ep)' when an address was learned and is kept in
+-- 'cfgLearnedEndpoint'; 'Right Nothing' when none was (one learned before
+-- is forgotten: it did not verify, or nothing was seen); 'Left' why
+-- nothing was tried, a setting (an advertised endpoint: the user's own
+-- address wins; offline, locked, relay-only, requests not card, no store
+-- or no card), in which case a learned address is kept for the round that
+-- has the consents.  Nothing here throws (the announce hook must go on).
+learnCardReachAddress
+    :: AppConfig -> DHTState -> DHTTransport -> IO (Either String (Maybe InvEndpoint))
+learnCardReachAddress cfg st transport = do
+    offline <- readIORef (cfgOffline cfg)
+    locked <- readIORef (cfgLocked cfg)
+    relayOnly <- readIORef (cfgRelayOnly cfg)
+    requests <- readIORef (cfgRequestPolicy cfg)
+    advertised <- readIORef (cfgAdvertisedEndpoints cfg)
+    mStore <- readIORef (cfgIdentityStore cfg)
+    let refusals =
+            [ ("offline", offline), ("locked", locked), ("relay-only", relayOnly)
+            , ("requests are not set to card", requests /= RequestsCard)
+            , ("an endpoint is advertised", not (null advertised)) ]
+    case [why | (why, True) <- refusals] of
+        (why : _) -> pure (Left why)
+        [] -> case mStore of
+            Nothing -> pure (Left "no unlocked identity store")
+            Just store -> do
+                token <- identityStoreCardToken store
+                if BS.null token then pure (Left "no contact card made yet") else do
+                    allowLoop <- isLoopbackAllowed
+                    port <- readIORef (cfgListenPort cfg)
+                    observers <- observersOf st
+                    let ik = identityStoreIdentity store
+                        inputs = LearnInputs { liSelfId = dhSelfId st, liPort = port, liAllowLoopback = allowLoop }
+                        oneRound = learnAddress inputs observers (dhtSendRPC transport) (probeOwnListener cfg ik token)
+                    r <- timeout learnRoundTimeoutUs oneRound
+                    let result = case r of
+                            Nothing -> Left "the round did not finish in time"
+                            Just res -> res
+                    writeIORef (cfgLearnedEndpoint cfg) (either (const Nothing) Just result)
+                    case result of
+                        Left why -> do
+                            logEvent cfg "address.learn.failed"
+                                [("reason", why), ("observers", show (length observers))]
+                            pure (Right Nothing)
+                        Right ep -> do
+                            logEvent cfg "address.learned" [("observers", show (length observers))]
+                            pure (Right (Just ep))
+
+-- | Bound on a learning round (asks with their own timeouts, then probes).
+learnRoundTimeoutUs :: Int
+learnRoundTimeoutUs = 45 * 1000000
+
+-- | The probe of a candidate address (WF-08): dial it as a holder would
+-- (the provider, a bounded connect, after the direct-dial checks), run the
+-- handshake of our own identity with our card's knock pinned to our own
+-- identity, through the responder's key confirmation
+-- ('UmbraVox.Protocol.Handshake.handshakeProbe'), and close.  'Right' only
+-- when our own listener answered: our listener completes such a handshake
+-- and registers nothing; any other server fails the confirmation.
+probeOwnListener :: AppConfig -> IdentityKey -> ByteString -> InvEndpoint -> IO (Either String ())
+probeOwnListener cfg ik token ep = do
+    mFp <- identityFingerprint (ikEd25519Public ik) (ikX25519Public ik)
+    case mFp of
+        Nothing -> pure (Left "our identity has no fingerprint")
+        Just fp -> do
+            let target = KnockTarget
+                    { ktFingerprint = fp, ktX25519 = ikX25519Public ik, ktSalt = BS.empty, ktCardToken = token }
+                h = invHost ep
+            r <- timeout probeTimeoutUs . try $
+                withDirectDial cfg (requireDirect cfg) h
+                    (connectWithProvider runtimeProvider h (fromIntegral (invPort ep))) $ \at ->
+                        handshakeProbe at ik target `finally` void (try (anyClose at) :: IO (Either SomeException ()))
+            pure $ case r of
+                Nothing -> Left "the probe did not finish in time"
+                Just (Left (e :: SomeException)) -> Left (renderRuntimeError e)
+                Just (Right res) -> res
+
+-- | Bound on one probe (the connect has its own, 'connectTimeoutUs').
+probeTimeoutUs :: Int
+probeTimeoutUs = 20 * 1000000
 
 -- | Rendezvous-only presence period (seconds); the DHT leg uses the
 -- service's own announce period.
@@ -783,6 +890,8 @@ dhtBootstrapEntry st = do
 stopDHTParticipation :: AppState -> IO ()
 stopDHTParticipation st = do
     let cfg = asConfig st
+    -- Nothing re-verifies a learned address once the DHT is off (WF-08).
+    forgetLearnedAddress cfg
     stopDHT (cfgDiscoveryManager cfg)
     writeIORef (cfgDHTEnabled cfg) False
     modifyIORef' (cfgDiscoverySources cfg) (Set.delete DiscDHT)

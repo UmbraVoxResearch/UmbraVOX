@@ -47,10 +47,10 @@ import UmbraVox.App.Types (SessionInfo)
 import UmbraVox.App.RuntimeLog (logEvent)
 import UmbraVox.App.State (CoreState(..))
 import UmbraVox.Crypto.ConstantTime (constantEq)
-import UmbraVox.Crypto.Signal.X3DH (IdentityKey)
+import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
 import UmbraVox.Identity.Pin (Fingerprint(..))
 import UmbraVox.Identity.Store
-    (StoredContact(..), identityStoreAcceptedContacts, identityStoreIsBlocked)
+    (StoredContact(..), identityStoreAcceptedContacts, identityStoreIdentity, identityStoreIsBlocked)
 import UmbraVox.Network.ProviderCatalog (TransportProviderId, providerIdLabel)
 import UmbraVox.Network.ProviderRuntime
     ( ProviderListener, activeRuntimeProvider, acceptWithProvider
@@ -263,6 +263,11 @@ inboundHandshake cfg cbs ik port at peerHost reach = do
             d <- readIORef decisionRef
             case d of
                 AcceptRequest p -> registerRequestInbound cfg cbs at session p
+                -- The user's own identity completed a handshake: the probe
+                -- of a learned address (WF-08).  Nothing is registered.
+                CompleteAndClose -> do
+                    logEvent cfg "listener.own_probe" [("port", show port)]
+                    anyClose at `catch` \(_ :: SomeException) -> pure ()
                 _ -> registerInbound cfg cbs port at peerRef session
 
 -- | Register a contact request: out of the session list, shown in the
@@ -349,17 +354,27 @@ inboundDecision :: AppConfig -> ListenerCallbacks -> InboundPeer -> IO InboundDe
 inboundDecision cfg cbs peer = do
     policy <- readIORef (cfgRequestPolicy cfg)
     relayOnly <- readIORef (cfgRelayOnly cfg)
+    own <- isOwnKey cfg (ipX25519 peer)
     blocked <- isBlockedKey cfg (ipX25519 peer)
     known <- isStoredContact cfg (ipX25519 peer)
     let mode = reachModeOf policy relayOnly
-    if blocked then RefuseInbound <$ refuseBlocked cfg cbs (ipX25519 peer)
+    -- Our own identity: never a session and never a request with ourselves.
+    -- Only a peer holding our identity secret completes the handshake (the
+    -- key confirmation), which is our own probe of a learned address; it
+    -- is answered, then closed.
+    if own then pure CompleteAndClose
+    else if blocked then RefuseInbound <$ refuseBlocked cfg cbs (ipX25519 peer)
     else if known then pure AcceptSession
     else case policy of
         RequestsCard | ipKnock peer == KnockedWithCard -> requestDecision cfg cbs peer
         _ -> boolDecision <$> contactsOnly cfg cbs (show mode) (ipX25519 peer)
 
 -- | What the listener does with an authenticated initiator.
-data InboundDecision = RefuseInbound | AcceptSession | AcceptRequest !InboundPeer
+-- 'CompleteAndClose': the handshake runs to the responder's key
+-- confirmation, then the connection is closed and nothing is registered
+-- (the user's own identity, which only the user's own probe of a learned
+-- address presents; WF-08, CONTACT-CARD.md section 3).
+data InboundDecision = RefuseInbound | AcceptSession | AcceptRequest !InboundPeer | CompleteAndClose
     deriving stock (Eq, Show)
 
 boolDecision :: Bool -> InboundDecision
@@ -409,6 +424,15 @@ knockRefusal :: SomeException -> Bool
 knockRefusal e = case fromException e of
     Just ioErr | isUserError ioErr -> ioeGetErrorString ioErr == knockRefused
     _ -> False
+
+-- | Whether a key is the user's own X25519 identity key (the unlocked
+-- store's identity); without a store it is nobody's.
+isOwnKey :: AppConfig -> ByteString -> IO Bool
+isOwnKey cfg key = do
+    mStore <- readIORef (cfgIdentityStore cfg)
+    pure $ case mStore of
+        Nothing -> False
+        Just store -> constantEq key (ikX25519Public (identityStoreIdentity store))
 
 -- | Whether a key is the X25519 identity key of a contact in the unlocked
 -- identity store.  Without an unlocked store there are no contacts, so

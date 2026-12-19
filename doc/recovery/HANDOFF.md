@@ -738,10 +738,105 @@ WF-06 "relay-only first contact can fail"; T04; CONTACT-CARD.md section 3
   and a refused handshake), N6 (LIVE-RELAY.md "verified contacts with a
   capability").
 - **Open (A5 remainder, in order).** WF-08: a learned address for the
-  record (self-announcement, dial-back). Dandelion++ publication, N1 relay
+  record (self-announcement, dial-back) — the learned address is built
+  (part 3, below); the DHT self-announcement with dial-back is the owner's
+  decision. Dandelion++ publication, N1 relay
   announcements, N2 distinct-network count, N3 cached and decoy lookups.
   T01/T03 review of the label; **T04 review of the card slot rid**; the
   independent review; REV-05/REV-07 on the installed package.
+
+**A5 A learned address for the card reach record, part 3 (lane A;
+implemented 2026-12-19, in the main checkout, uncommitted when written;
+review R03, WF-08; CONTACT-CARD.md section 3):**
+
+- **The gap (WF-08).** A card made without an address could name one in its
+  reach record only when the owner advertised an endpoint ("no advertised
+  endpoint and no relay" otherwise): a user who does not know their own
+  address had nothing to publish. The self-announcement of a client's DHT
+  listen address with a dial-back check is the owner's decision (TODO,
+  NODE-EXCHANGE.md) and is not built; this part learns the address for the
+  record only.
+- **Design (CONTACT-CARD.md section 3, "A learned address").** Observe: a
+  new DHT request `ObservedAddr` (type byte 0x0A) answered by
+  `ObservedAddrReply` (0x0B: NodeId + len(1) + family(1) || raw(4|16)) with
+  the source address of the request's TCP connection
+  (`DHT.Transport.serveDHTConnectionObserved`, `observedAddrOf`;
+  `DHT.handleMessageObserved`; a transport that knows no address answers
+  nothing). Refuse: `UmbraVox/Network/AddressLearn.hs` (new) takes only
+  global unicast addresses (`publicObservedHost`: loopback unless
+  allow_loopback, private, CGNAT, link-local, documentation, multicast and
+  reserved IPv4 refused; IPv6 `::`, `::1`, v4-mapped, fc00::/7, fe80::/10,
+  2001:db8::/32, ff00::/8 refused). Verify: a self-probe —
+  `Protocol.Handshake.handshakeProbe` dials IP:listenPort as a holder
+  would (the card's knock, pinned to the user's own fingerprint) through
+  the responder's key confirmation (msg4); only the user's own listener
+  completes it (`Network.Listener.inboundDecision` returns
+  `CompleteAndClose` for its own X25519 key: nothing registered, event
+  `listener.own_probe`; the same in `RuntimeRelay.acceptCardRelayed`).
+  Publish: `TUI.RuntimeNetwork.learnCardReachAddress`, first in
+  `presenceAnnounceHook` (every 15 minutes; round bounded at 45 s, probe
+  at 20 s), keeps the address in `cfgLearnedEndpoint`, forgotten when the
+  listener restarts or the DHT stops; `cardReachInputs` names it when
+  nothing is advertised (an advertised endpoint wins); the refusal text is
+  now "no address to publish and no relay". The consents are part 1's
+  (online, unlocked, relay-only off, requests card, a card made), plus
+  nothing advertised.
+- **Rejected.** A peer dial-back with TCP-level evidence (a lying peer can
+  dial the true address after naming a false one; a port-scan vector);
+  msg2 alone (a replayable bundle); two agreeing peers (Sybil); a fresh
+  probe identity with a probe knock kind (more invasive). The user's own
+  identity in the probe exposes nothing beyond what a card holder has:
+  identity to address is what presence and the record publish.
+- **Residual (threat model A68).** The probe comes from the user's own
+  host: a host firewall or a NAT may admit what the Internet cannot reach
+  (a holder falls back to the card's addresses and the relays); behind NAT
+  without a port forward the probe normally fails and nothing is
+  published; the learned address is not used for the pairwise presence of
+  contacts (open); whether Internet discovery with a card should open the
+  listener is the owner's decision (`inboundPathOpen` unchanged).
+- **Open for T01/T03.** The type bytes 0x0A and 0x0B and the reply layout
+  (NodeId(32) + len(1) + family(1) + raw(4|16)).
+- **Tests.** `card-reach` (46 PASS): `testObservedCodec` (round trips,
+  five malformed or oversize inputs, the reply through
+  `handleMessageObserved`, `observedAddrOf`/`observedAddrHost`, an IPv6
+  host rendered and parsed back), `testLearnPolicy` (the refused ranges,
+  loopback only where allowed, the reply's sender and shape, one round
+  with a fake peer and a fake probe: the order asked, the fallback after a
+  refused answer or a failed probe, the reasons), `testDHTLeg` b2 (the
+  real service node answers 127.0.0.1), `testInputs` (a learned address
+  is named, an advertised one wins, the new refusal text).
+  `hardening-tcp` (76 PASS): `testLearnedAddressPublished` (the
+  application's round refuses the loopback observation; with loopback
+  allowed the round learns the listener's address through the real probe;
+  nothing is registered on the listener; a closed port and a listener
+  without the card knock fail the probe; another identity at the address
+  fails the pin; the record names the learned address and a card request
+  whose card has no address arrives through it).
+- **Run (one VM job each; `build/test-tmp/goose/a5p3-*`).** `devbuild.sh`
+  rc=0, 0 error and 0 warning lines (`a5p3-devbuild11.log`,
+  `a5p3-devbuild11-errors.txt`; runs 1 to 10 are the iterations: names out
+  of scope after refactoring (`ikX25519Public`, `tAddr`, `dhSelfId`,
+  `cardReachInputs`), partial `head`/`!!`, an unused import, a shadowed
+  `round`, test type errors, two string gaps without their closing
+  backslash, and an IPv6 host rendered with four digits per group, now
+  `showHex`). `suites.sh` with 28 suites (`a5p3-suites.log`): every rc=0
+  but `card-reach` then (three assertions on the IPv6 rendering and an
+  expected byte string, fixed) and `end-to-end` (soak group) rc=1, "bob:
+  ratchet refused: NoSendingChain" — pre-existing: that soak test has the
+  responder send first, which 890ef8a6 (2026-12-17) refuses, and the test
+  last changed 2026-12-04; it is in no required shard; left for the soak
+  lane. After the fix (`a5p3-suites3.log`): card-reach, dht-transport, dht
+  and hardening-tcp rc=0. `cabal run check-complexity`: "Checked 427
+  Haskell files (max complexity 8)" (`a5p3-complexity-run.log`). Not run:
+  `./uv build`, `./uv test`, `secure-mvp-strict`, `./uv check` as a whole,
+  UAT on an installed package.
+- **Owner items.** The DHT listen-address self-announcement with
+  dial-back; whether Internet discovery with a card should open the
+  listener; a peer dial-back for external reachability evidence; the
+  learned address for the pairwise presence of contacts; the independent
+  review; UAT-13/17 on the installed package.
+- **Left (A5 remainder).** Dandelion++ publication and N1–N3
+  (UAT-13/15/16/18/19 on the installed package).
 
 **2026-12-18, first implementation step (this commit):**
 
@@ -954,10 +1049,12 @@ In progress:
 ## 3. Next, in order
 
 **Immediately next (2026-12-19):** (a) the remainder of A5, the next `[ ]`
-of the review queue, section 5, in this order: WF-08 self-announcement and
-a learned address for the card reach record, Dandelion++ publication and
-N1–N3 (UAT-13/15/16/18/19 on the installed package); T04 review of the card
-slot rid is an owner item (section 2, "A5 Card requests through a relay,
+of the review queue, section 5, in this order: Dandelion++ publication and
+N1–N3 (UAT-13/15/16/18/19 on the installed package); the learned address
+for the card reach record is built (A5 part 3, section 2, "A5 A learned
+address for the card reach record, part 3"), and WF-08's DHT
+self-announcement with dial-back is the owner's decision; T04 review of the
+card slot rid is an owner item (section 2, "A5 Card requests through a relay,
 part 2"); the relay path of a card request and relay-only first contact
 are built (A5 part 2, see below); after it
 the queue in order (A6, A7, ...), then the exit warning "live messages are
@@ -965,15 +1062,22 @@ not saved" left by A3 (section 2, "A3 Lock");
 (b)
 UVS-BUILD-01 reproducibility check of `dist/` (two builds, equal digests) and
 `./uv release secure-mvp` consuming `dist/`; (c) UVS-05 LAN/DHT N1–N3 and
-WF-08 (the card-scoped rendezvous record, WF-06, is built: section 2, "A5
-Card reach record"); (d) WF-05 relay quota (measured CGNAT
+WF-08 (the card-scoped rendezvous record, WF-06, and the learned address
+for it are built: section 2, "A5 Card reach record" and "A5 A learned
+address for the card reach record, part 3"); (d) WF-05 relay quota (measured CGNAT
 case), WF-07 signed bootstrap invitations; (e) T01/T03 review record for the
 UVRA payload, store v8, the S08 settings keys and the card reach label
 (`UmbraVOX-card-reach-v1`). A5 part 1 (the card reach record: the owner's
 advertised addresses under the card's slot on the DHT, published only under
 the owner's consents; a holder finds them before the card's own addresses)
 is in the main checkout, uncommitted when written (2026-12-19): section 2,
-"A5 Card reach record (part 1)"; A5 part 2 (the relay path of a card
+"A5 Card reach record (part 1)"; A5 part 3 (the learned address, WF-08:
+the owner's DHT node asks up to three peers what address they see it at,
+a global unicast answer is verified by a probe of the user's own listener
+pinned to the user's own identity, and the record names it when nothing
+is advertised) is in the main checkout, uncommitted when written
+(2026-12-19): section 2, "A5 A learned address for the card reach record,
+part 3"; A5 part 2 (the relay path of a card
 request: the card's slot parked at the owner's configured relays, a
 circuit accepted under the card's knock then the listener's own decision,
 the holder joining the relays the record names and its own; relay-only

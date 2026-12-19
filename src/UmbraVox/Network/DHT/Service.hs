@@ -57,6 +57,9 @@ import UmbraVox.Network.DHT.Lookup (iterativeFindNode)
 import UmbraVox.Network.DHT.NodeExchange (exchangeNodes, recordAnswering)
 import UmbraVox.Network.DHT.RoutingTable (insertNode)
 import UmbraVox.Network.DHT.Transport
+    ( DHTNodeIdentity(..), DHTServeLimits(..), DHTTransport, DHTTransportConfig(..)
+    , closeDHTTransport, defaultDHTServeLimits, defaultDHTTransportConfig, dhtSendRPC
+    , genNodeIdentity, newDHTTransport, observedAddrOf, serveDHTConnectionObserved )
 import UmbraVox.Network.DHT.Types (DHTConfig, DHTNode(..), defaultDHTConfig, deriveNodeId)
 import UmbraVox.Network.Transport
     ( TCPListener
@@ -65,6 +68,7 @@ import UmbraVox.Network.Transport
     , closeListener
     , connectWithTimeoutUs
     , listenOn
+    , tAddr
     )
 import UmbraVox.Network.TransportClass (AnyTransport(..))
 
@@ -320,8 +324,11 @@ acceptLoop st ident cfg listener running inbound = do
                     if not admitted
                         then close t
                         else do
+                            -- The peer's address (WF-08) answers an ObservedAddr
+                            -- request; nothing else is told it.
+                            let observed = observedAddrOf (tAddr t)
                             _ <- forkIO $
-                                serveDHTConnection st ident (dscServeLimits cfg) (AnyTransport t)
+                                serveDHTConnectionObserved st ident (dscServeLimits cfg) observed (AnyTransport t)
                                 `finally` atomically (modifyTVar' inbound (subtract 1))
                             acceptLoop st ident cfg listener running inbound
 

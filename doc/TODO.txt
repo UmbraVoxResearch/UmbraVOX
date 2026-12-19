@@ -26,6 +26,17 @@ All new work OPEN, no runtime status/evidence changed by this docs update.
 [ ] UVS-05 LAN, reciprocal private slots, card-scoped remote discovery, N1–N3.
       2026-12-19: A5 part 1 built (card reach record, review R03/WF-06: the owner's advertised addresses under the card's slot on the DHT as a presence v2 record, published only under its own consents (discovery on, requests card, a card made, an address advertised; never relay-only, offline or locked); a holder looks it up before the card's own addresses and every address is pinned to the card's keys; suites card-reach and hardening-tcp; threat model A64/A65; lane A, uncommitted when written); open: the relay path of a card request (relay-only first contact), WF-08 self-announcement and a learned address, Dandelion++ publication, N1-N3, T01/T03 review of the card reach label, independent review.
       2026-12-19: A5 part 2 built (the relay path of a card request, T04: with requests card and a card made, the card's slot parked at each configured relay (the card reach capability as the slot capability, rid derivation reused: T04 open; counted in the F9 padding); a circuit is accepted under the current card's knock alone, then the listener's own decision (inboundDecision, read from the request setting): blocked key refused, contact a session, else a request; the holder dials the record's addresses, the card's, then joins the relays the record names and its own (relay-only: its own only, no direct path: relay-only first contact; direct only: none); the record carries the configured relays as ViaRelay hints; relay-only with requests card keeps card requests; suite relay-runtime testCardSlot, card-reach extended; threat model A66/A67; lane A, uncommitted when written); open: WF-08 self-announcement and a learned address, Dandelion++ publication, N1-N3, T01/T03 review of the card reach label, T04 review of the card slot rid, UAT-13/15/16/18/19 on the installed package, independent review.
+      2026-12-19: A5 part 3 built (WF-08, a learned address: under the card reach consents and
+      with no advertised endpoint, the DHT node asks up to three peers with the new ObservedAddr
+      request (0x0A/0x0B, T01/T03 open) what address they see it at, refuses every non-global
+      address, and verifies the candidate on the listen port with handshakeProbe (the handshake of
+      the own identity with the card knock, pinned, through the responder's key confirmation; the
+      listener takes its own identity as neither session nor request); cardReachInputs names the
+      learned address; Network/AddressLearn.hs, cfgLearnedEndpoint; suites card-reach and
+      hardening-tcp; threat model A68; CONTACT-CARD.md section 3). Residual: the probe comes from
+      the own host (a firewall may admit what the Internet cannot reach); the pairwise presence of
+      contacts does not use it; the DHT listen address self-announcement with a dial-back check is
+      the owner's decision (below). Left in A5: Dandelion++ publication and N1-N3.
 [ ] UVS-06 Automatic authorized direct/live relay, first contact, NAT/quota/failover.
 [ ] UVS-07 Replaceable signed bootstrap and independent operator paths.
 [ ] UVS-08 Four-section terminal UX, simple consent settings, lock and delivery.
@@ -589,7 +600,13 @@ Before the MVP (R3):
            with an address, and a full bucket prefers them
        [ ] owner decision: self-announcement of a client's DHT listen address (with a
            dial-back check). Without it only bootstrap-listed nodes are ever dialable,
-           so node exchange and Dandelion++ stem successors draw from those only
+           so node exchange and Dandelion++ stem successors draw from those only.
+           2026-12-19: the observe step exists (ObservedAddr, 0x0A/0x0B, built for a card
+           owner's learned address, CONTACT-CARD.md section 3); the dial-back check on the
+           DHT port and the announcement itself are not built. Also open: whether turning on
+           Internet discovery with a card should open the chat listener so that an address
+           can be learned (it widens the listener's rule F3/F4), and whether the learned
+           address also serves the pairwise presence of contacts
        [ ] Dandelion++ for presence publication: StemStore DHT request, two stem
            successors per 10-minute epoch with a per-neighbour mapping, own records
            to one fixed successor, fluff 0.1, 50-500 ms jitter, fail-safe timer at

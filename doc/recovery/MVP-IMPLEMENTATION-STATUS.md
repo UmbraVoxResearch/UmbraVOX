@@ -9,6 +9,46 @@ No entry is assurance by itself; the release gate is
 
 ## Implemented in this candidate
 
+### A5 (part 3) — A learned address for the card reach record (review R03, WF-08) (2026-12-19)
+- `Network/AddressLearn.hs` (new): `learnAddress` (ask up to three
+  dialable DHT peers at random what address they see us at; a publishable
+  answer is verified by the caller's probe, the first that passes wins;
+  `Left` says why nothing was), `askObservedAddress` (the reply must come
+  from the peer itself with a well-formed address), `publicObservedHost`
+  (global unicast only: loopback unless allow_loopback, private, CGNAT,
+  link-local, documentation, multicast and reserved IPv4; `::`, `::1`,
+  v4-mapped, fc00::/7, fe80::/10, 2001:db8::/32, ff00::/8 IPv6).
+- `Network/DHT`: the request `ObservedAddr` (0x0A) and `ObservedAddrReply`
+  (0x0B: NodeId + len + family || raw; T01/T03 open), answered with the
+  source address of the request's TCP connection (`Transport.hs`:
+  `serveDHTConnectionObserved`, `observedAddrOf`, `observedAddrHost`;
+  `DHT.hs`: `handleMessageObserved`; `Service.hs` passes the accepted
+  transport's peer address; `NodeExchange.randomSample` exported).
+- `Protocol/Handshake.hs`: `handshakeProbe` — the handshake of the given
+  identity with a knock target through the responder's key confirmation,
+  no session kept (`firstMessage`, `openReply` factored out of
+  `initiatorV3Keys`, which is unchanged in behaviour). `Network/Listener.hs`:
+  `inboundDecision` returns `CompleteAndClose` for the user's own X25519
+  key (nothing registered; event `listener.own_probe`); `RuntimeRelay.hs`
+  the same on a relay circuit.
+- `TUI/RuntimeNetwork.hs`: `learnCardReachAddress` (first in the announce
+  hook, every 15 minutes; consents of part 1 plus nothing advertised;
+  round 45 s, probe 20 s; events `address.learned`, `address.learn.failed`),
+  `probeOwnListener` (dials IP:listenPort through the provider and the
+  direct-dial checks with the card's knock, pinned to the user's own
+  fingerprint), `forgetLearnedAddress` (listener restart, DHT stop).
+  `App/Config.hs`: `cfgLearnedEndpoint`. `cardReachInputs` names the
+  learned address when none is advertised ("no address to publish and no
+  relay").
+- Tests: `card-reach` `testObservedCodec`, `testLearnPolicy`, `testDHTLeg`
+  b2, `testInputs` (learned address); `hardening-tcp`
+  `testLearnedAddressPublished` (real probe, nothing registered, closed
+  port, no card knock, the pin, the record and a request through it).
+- Residual: threat model A68 (the probe comes from the user's own host:
+  a firewall or NAT may admit what the Internet cannot reach; NAT without
+  port forward learns nothing). Open: the DHT self-announcement with
+  dial-back (owner), the learned address for pairwise presence.
+
 ### A5 (part 2) — Card requests through a relay: the card's slot, relay-only first contact (review R03; T04) (2026-12-19)
 - `TUI/RuntimeRelay.hs`: `ParkSlot` (a contact's slot or the card's),
   `cardParkInputs` (requests card and a card made), the card's slot parked
@@ -45,8 +85,8 @@ No entry is assurance by itself; the release gate is
   existing one. `publishCardReach`, `resolveCardReach` (pinned to the
   card's Ed25519 key; fails closed).
 - `TUI/RuntimeNetwork.hs`: `cardReachInputs` (online, unlocked, relay-only
-  off, requests card, a card made, an address advertised; direct addresses
-  only), `publishCardReachRound` (called by `presenceAnnounceHook`;
+  off, requests card, a card made, an address advertised — or, since part
+  3, learned from the DHT; direct addresses only), `publishCardReachRound` (called by `presenceAnnounceHook`;
   events `presence.card.announce`, `presence.card.not_stored`,
   `presence.card.failed`), `cardReachHints` (lookup on the user's DHT
   node, bounded at 10 s; `connect.card.reach`), `dialCard` dials the

@@ -169,6 +169,12 @@ data AppConfig = AppConfig
     -- advertised until the user configures a reachable endpoint; the
     -- rendezvous service is opt-in and never required.
     , cfgAdvertisedEndpoints :: IORef [InvEndpoint]
+    -- WF-08 (2026-12-19): the address others see this client at, learned
+    -- from DHT peers and verified against our own listener, published
+    -- under the card when no endpoint is advertised.  Volatile: cleared
+    -- when the listener restarts or the DHT stops, re-learned every
+    -- announce round ('UmbraVox.Network.AddressLearn').
+    , cfgLearnedEndpoint    :: IORef (Maybe InvEndpoint)
     , cfgRendezvousTarget    :: IORef (Maybe RendezvousTarget)
     , cfgPresenceThread      :: IORef (Maybe ThreadId)
     -- T04 package 1 (doc/recovery/LIVE-RELAY.md): relays this client parks

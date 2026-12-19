@@ -122,6 +122,9 @@ data DHTMessage
                                                 -- ^ sender, nodes or value
     | SampleNodes   !NodeId                     -- ^ sender (node exchange)
     | SampleNodesReply !NodeId ![DHTNode]       -- ^ sender, at most 'maxSampleNodes'
+    | ObservedAddr  !NodeId                     -- ^ sender: what address do you see me at? (WF-08)
+    | ObservedAddrReply !NodeId !ByteString     -- ^ sender, the requester's address as the
+                                                --   responder saw it ('UmbraVox.Network.DHT.RPC.encodeObservedAddr')
     deriving stock (Show, Eq)
 
 -- | Most nodes in a 'SampleNodesReply'; a longer reply does not decode

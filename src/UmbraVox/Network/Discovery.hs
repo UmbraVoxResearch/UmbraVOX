@@ -30,6 +30,7 @@ module UmbraVox.Network.Discovery
     -- * Parsing helpers (exported for testing)
     , parsePeerList
     , validatePeerAddress
+    , isLoopbackAllowed
     ) where
 
 import Data.Char (isDigit, isSpace)

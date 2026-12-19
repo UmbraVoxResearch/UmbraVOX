@@ -1,6 +1,7 @@
 -- SPDX-License-Identifier: Apache-2.0
 module UmbraVox.Protocol.Handshake
     ( handshakeInitiator, handshakeInitiatorPinned, handshakeInitiatorTo, handshakeInitiatorLearn
+    , handshakeProbe
     , handshakeResponderWith, handshakeResponderOpen
     , KnockPolicy(..), openKnockPolicy, KnockTarget(..), KnockKind(..), InboundPeer(..)
     , knockRefused, noReplyWithoutKnock
@@ -20,10 +21,11 @@ import Data.Bits (shiftL, shiftR, (.&.))
 import Data.Word (Word8, Word32)
 import Data.Time.Clock (getCurrentTime)
 import Data.Time.Format (formatTime, defaultTimeLocale)
-import Control.Exception (SomeException, try)
+import Control.Exception (SomeException, displayException, fromException, try)
 import Control.Monad (unless, when)
 import Data.ByteString (ByteString)
 import Data.Maybe (isNothing)
+import System.IO.Error (ioeGetErrorString, isUserError)
 import UmbraVox.Chat.Session (ChatSession, initChatSession, initChatSessionBob)
 import UmbraVox.Crypto.ConstantTime (constantEq)
 import UmbraVox.Crypto.MLKEM.Types (MLKEMEncapKey(..), MLKEMDecapKey(..), MLKEMCiphertext(..))
@@ -276,6 +278,76 @@ initiatorV3 t ik mPin mTarget = fst <$> initiatorV3Keys t ik mPin mTarget
 initiatorV3Keys :: AnyTransport -> IdentityKey -> Maybe Fingerprint -> Maybe KnockTarget
                 -> IO (ChatSession, (ByteString, ByteString))
 initiatorV3Keys t ik mPin mTarget = do
+    (eSec, msg1) <- firstMessage ik mTarget
+    anySend t (encodeMessage msg1)
+    -- A connection closed without a reply is what a peer does to a knock
+    -- it does not know: say so when we sent none.
+    msg2 <- recvFrameOr t maxReplySize "the responder's reply"
+        (if isNothing mTarget then noReplyWithoutKnock
+         else "handshake: connection closed before the responder's reply")
+    (opened, result) <- openReply ik eSec msg1 msg2 mPin
+    let MLKEMCiphertext ctBS = pqxdhPQCiphertext result
+    cert <- identityCert ik
+    let !payload3 = BS.concat
+            [ ikX25519Public ik, ikEd25519Public ik, cert, pqxdhEphemeralKey result
+            , putW32BE (fromIntegral (BS.length ctBS)), ctBS ]
+    anySend t (encodeMessage (aeadSeal (orK3 opened) (orH2 opened) payload3))
+    -- M27.6.7: key confirmation over the whole transcript.
+    !transcriptHash <- handshakeTranscriptHash msg1 (orMsg2 opened) payload3
+    !ourMAC <- keyConfirmMAC (pqxdhSharedSecret result) "initiator" transcriptHash
+    anySend t . encodeMessage $ ourMAC
+    peerMACMsg <- anyRecv t 36  -- 4-byte length + 32-byte MAC
+    ok1 <- verifyKeyConfirmation (pqxdhSharedSecret result) "responder" transcriptHash (BS.drop 4 peerMACMsg)
+    unless ok1 $ fail "PQXDH: key confirmation failed (possible MitM detected)"
+    xSecretBS <- toByteString (ikX25519Secret ik)
+    mSession <- initChatSession (pqxdhSharedSecret result) xSecretBS (pqpkbSignedPreKey (orBundle opened))
+    session <- orFail "PQXDH: ratchet init DH returned all-zero (low-order point rejected)" mSession
+    pure (session, (pqpkbIdentityEd25519 (orBundle opened), pqpkbIdentityKey (orBundle opened)))
+
+-- | Whether a listener at this address is the identity @target@ pins
+-- (WF-08, a learned address, CONTACT-CARD.md section 3): the handshake of
+-- @ik@ through the responder's key confirmation, then 'Right'.  The
+-- confirmation is what authenticates the responder (its identity, signed
+-- prekey and PQ decap keys all enter the shared secret; the reply alone
+-- could be a replayed bundle), so a server at a wrong address, or a peer
+-- that answers for another identity, gives 'Left'.  No session is kept:
+-- the caller closes the connection.  The responder sees a handshake of
+-- @ik@ that ends after its confirmation; a listener recognising its own
+-- identity in it registers nothing ("UmbraVox.Network.Listener.inboundDecision").
+handshakeProbe :: AnyTransport -> IdentityKey -> KnockTarget -> IO (Either String ())
+handshakeProbe t ik target = do
+    r <- try body
+    pure $ case r of
+        Left e -> Left (probeError e)
+        Right () -> Right ()
+  where
+    body = do
+        (eSec, msg1) <- firstMessage ik (Just target)
+        anySend t (encodeMessage msg1)
+        msg2 <- recvFrameOr t maxReplySize "the responder's reply"
+            "handshake: connection closed before the responder's reply"
+        (opened, result) <- openReply ik eSec msg1 msg2 (Just (ktFingerprint target))
+        let MLKEMCiphertext ctBS = pqxdhPQCiphertext result
+        cert <- identityCert ik
+        let !payload3 = BS.concat
+                [ ikX25519Public ik, ikEd25519Public ik, cert, pqxdhEphemeralKey result
+                , putW32BE (fromIntegral (BS.length ctBS)), ctBS ]
+        anySend t (encodeMessage (aeadSeal (orK3 opened) (orH2 opened) payload3))
+        !transcriptHash <- handshakeTranscriptHash msg1 (orMsg2 opened) payload3
+        !ourMAC <- keyConfirmMAC (pqxdhSharedSecret result) "initiator" transcriptHash
+        anySend t . encodeMessage $ ourMAC
+        peerMACMsg <- anyRecv t 36  -- 4-byte length + 32-byte MAC
+        ok <- verifyKeyConfirmation (pqxdhSharedSecret result) "responder" transcriptHash (BS.drop 4 peerMACMsg)
+        unless ok $ fail "PQXDH: key confirmation failed (possible MitM detected)"
+    probeError e = case fromException e of
+        Just ioErr | isUserError ioErr -> ioeGetErrorString ioErr
+        _ -> displayException e
+
+-- | The first message of a handshake, and the secret of the ephemeral key
+-- it names: the knock of @mTarget@ under that key (a random one without a
+-- target).
+firstMessage :: IdentityKey -> Maybe KnockTarget -> IO (ByteString, ByteString)
+firstMessage ik mTarget = do
     eSec <- randomBytes 32
     ePub <- orFail "handshake: ephemeral key generation failed"
                 =<< X25519FFI.x25519 eSec X25519FFI.x25519Basepoint
@@ -289,20 +361,32 @@ initiatorV3Keys t ik mPin mTarget = do
                 else cardKnockKey (ktCardToken tg) (ktX25519 tg)
             let xI = if BS.null (ktCardToken tg) then ikX25519Public ik else BS.empty
             maybe (randomBytes 32) (\k -> knockMac k xI (ktX25519 tg) minute ePub) mK
-    let !msg1 = encodeKnockMsg (KnockMsg minute ePub knock)
-    anySend t (encodeMessage msg1)
-    -- A connection closed without a reply is what a peer does to a knock
-    -- it does not know: say so when we sent none.
-    msg2 <- recvFrameOr t maxReplySize "the responder's reply"
-        (if isNothing mTarget then noReplyWithoutKnock
-         else "handshake: connection closed before the responder's reply")
+    pure (eSec, encodeKnockMsg (KnockMsg minute ePub knock))
+
+-- | The responder's reply, once opened: its bundle, the key of the third
+-- message and @h2@ (what that message is encrypted under), and the reply
+-- itself (in the transcript).
+data OpenedReply = OpenedReply
+    { orBundle :: !PQPreKeyBundle
+    , orK3     :: !ByteString
+    , orH2     :: !ByteString
+    , orMsg2   :: !ByteString
+    }
+
+-- | Open the responder's reply to @msg1@: the bundle must decrypt, be well
+-- formed, carry the pinned identity (when one is given; a pinned initiator
+-- sends nothing about itself to a wrong responder) and a signed prekey
+-- signed by that identity; then the PQXDH up to the ciphertext.  Fails
+-- otherwise.
+openReply :: IdentityKey -> ByteString -> ByteString -> ByteString -> Maybe Fingerprint
+          -> IO (OpenedReply, PQXDHResult)
+openReply ik eSec msg1 msg2 mPin = do
     when (BS.length msg2 < 32 + 16) $ fail "handshake: the responder's reply is too short"
     let (eR, encBundle) = BS.splitAt 32 msg2
     ee <- orFail "handshake: ephemeral DH returned all-zero" =<< X25519FFI.x25519 eSec eR
     (h1, k2, k3) <- hs3Keys msg1 ee
     bundleBS <- orFail "handshake: the responder's reply does not decrypt" (aeadOpen k2 h1 encBundle)
     bundle <- orFail "PQXDH: malformed prekey bundle" (deserializeBundle bundleBS)
-    -- A pinned initiator sends nothing about itself to a wrong responder.
     case mPin of
         Nothing -> pure ()
         Just expected -> do
@@ -310,26 +394,10 @@ initiatorV3Keys t ik mPin mTarget = do
             case mfp of
                 Just fp | fingerprintsEqual fp expected -> pure ()
                 _ -> fail "PQXDH: responder identity does not match the pinned contact"
-    h2 <- SHA256FFI.sha256 (h1 <> msg2)
     ekRand <- randomBytes 32; mlkemRand <- randomBytes 32
     result <- orFail "PQXDH: SPK signature verification failed" =<< pqxdhInitiate ik bundle ekRand mlkemRand
-    let MLKEMCiphertext ctBS = pqxdhPQCiphertext result
-    cert <- identityCert ik
-    let !payload3 = BS.concat
-            [ ikX25519Public ik, ikEd25519Public ik, cert, pqxdhEphemeralKey result
-            , putW32BE (fromIntegral (BS.length ctBS)), ctBS ]
-    anySend t (encodeMessage (aeadSeal k3 h2 payload3))
-    -- M27.6.7: key confirmation over the whole transcript.
-    !transcriptHash <- handshakeTranscriptHash msg1 msg2 payload3
-    !ourMAC <- keyConfirmMAC (pqxdhSharedSecret result) "initiator" transcriptHash
-    anySend t . encodeMessage $ ourMAC
-    peerMACMsg <- anyRecv t 36  -- 4-byte length + 32-byte MAC
-    ok1 <- verifyKeyConfirmation (pqxdhSharedSecret result) "responder" transcriptHash (BS.drop 4 peerMACMsg)
-    unless ok1 $ fail "PQXDH: key confirmation failed (possible MitM detected)"
-    xSecretBS <- toByteString (ikX25519Secret ik)
-    mSession <- initChatSession (pqxdhSharedSecret result) xSecretBS (pqpkbSignedPreKey bundle)
-    session <- orFail "PQXDH: ratchet init DH returned all-zero (low-order point rejected)" mSession
-    pure (session, (pqpkbIdentityEd25519 bundle, pqpkbIdentityKey bundle))
+    h2 <- SHA256FFI.sha256 (h1 <> msg2)
+    pure (OpenedReply { orBundle = bundle, orK3 = k3, orH2 = h2, orMsg2 = msg2 }, result)
 
 -- | Responder that requires no knock (tests and development only; the app
 -- never runs it: every setting requires a knock).

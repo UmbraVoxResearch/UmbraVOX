@@ -6,14 +6,23 @@
 -- ('cardReachInputs') and one publication round.  The request itself, sent
 -- to an address that is in no card, is hardening-tcp
 -- (testCardRequestViaReachRecord).
+--
+-- WF-08 (2026-12-19): a learned address.  The @ObservedAddr@ request and
+-- its reply (codec, malformed input, the reply over a real service node),
+-- which observed addresses may be published, and one learning round with a
+-- fake peer and a fake probe.  The probe itself, against a real listener,
+-- and the record carrying the learned address are hardening-tcp
+-- (testLearnedAddressPublished).
 module Test.Network.CardReach (runTests) where
 
 import Control.Concurrent (threadDelay)
 import Control.Exception (finally)
 import qualified Data.ByteString as BS
-import Data.IORef (readIORef, writeIORef)
+import Data.IORef (IORef, modifyIORef', newIORef, readIORef, writeIORef)
+import qualified Data.Map.Strict as Map
+import qualified Network.Socket as NS
 import Data.Time.Clock.POSIX (getPOSIXTime)
-import Data.Word (Word64)
+import Data.Word (Word64, Word8)
 import System.Exit (ExitCode(..), exitWith)
 import System.IO (hSetBuffering, stdout, BufferMode(..))
 import System.Timeout (timeout)
@@ -26,14 +35,18 @@ import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
 import UmbraVox.Identity.Card (ContactCard(..), signContactCard)
 import UmbraVox.Identity.Pin (InvEndpoint(..))
 import UmbraVox.Identity.Store (identityStoreSetCardToken)
+import UmbraVox.Network.AddressLearn
+    ( LearnInputs(..), askObservedAddress, learnAddress, publicObservedHost )
 import UmbraVox.Network.CardReach
 import UmbraVox.Network.DHT
-    ( DHTState(..), PresenceError, newDHTState, publishPresence, resolvePresence )
+    ( DHTState(..), PresenceError, handleMessage, handleMessageObserved, newDHTState
+    , publishPresence, resolvePresence )
 import UmbraVox.Network.DHT.Record (RecordError(..))
+import UmbraVox.Network.DHT.RPC
 import UmbraVox.Network.DHT.RoutingTable (insertNode)
 import UmbraVox.Network.DHT.Service
 import UmbraVox.Network.DHT.Transport
-import UmbraVox.Network.DHT.Types (DHTNode(..), defaultDHTConfig)
+import UmbraVox.Network.DHT.Types (DHTMessage(..), DHTNode(..), NodeId(..), defaultDHTConfig, deriveNodeId)
 import UmbraVox.Network.LiveRelay.Protocol (RelayEntry(..))
 import UmbraVox.Network.PresenceHint (PresenceHint(..), decodeHints, encodeHints)
 import UmbraVox.Protocol.Knock (cardKnockKey)
@@ -92,7 +105,9 @@ runTests = do
     putStrLn (replicate 40 '-')
     results <- sequence
         [ testCapability
+        , testObservedCodec
         , testDHTLeg
+        , testLearnPolicy
         , testInputs
         ]
     pure (and results)
@@ -184,6 +199,12 @@ testDHTLeg = do
                         other -> "not stored: " ++ show other)
                 b <- assertEq "the holder finds the owner's addresses" (Just (Right (map DirectHint ourEndpoints)))
                     =<< bounded "resolve with the card" (resolveCardReach stRes card now (dhtSendRPC tpRes))
+                -- WF-08: over the real service, the node answers with the
+                -- address it saw the client come from (loopback here).
+                mObs <- bounded "ask the observed address"
+                    (askObservedAddress (dhSelfId stRes) (dhtSendRPC tpRes) (serviceNode dsv))
+                b2 <- assertEq "the service answers with the loopback address it saw the client at"
+                    (Just "127.0.0.1") (mObs >>= maybe Nothing observedAddrHost)
                 wrongPin <- cardOf otherSecret ownerX token
                 c <- assertEq "a card naming another identity opens nothing (pin refused)" (Just False)
                     =<< found "resolve with another identity's key"
@@ -239,7 +260,138 @@ testDHTLeg = do
                     (publishCardReach stPub ownerSecret token ownerX [] now (dhtSendRPC tpPub))
                 i <- assertEq "an empty record is refused"
                     (Just (Left (RecordMalformed "card reach: bad token, key or hints"))) i0
-                pure (a && b && c && d && e1 && e2 && e3 && f && g && h && i)
+                pure (a && b && b2 && c && d && e1 && e2 && e3 && f && g && h && i)
+
+-- | A peer of a fake routing table: its id is the hash of its key, so it is
+-- dialable, and the round may ask it.
+peerOf :: Word8 -> IO DHTNode
+peerOf n = do
+    let key = BS.replicate 32 n
+    nid <- deriveNodeId key
+    pure DHTNode
+        { dhtNodeId = nid, dhtPublicKey = key, dhtAddress = "192.0.2." ++ show n ++ ":1"
+        , dhtLastSeen = 0, dhtRTT = Nothing }
+
+-- | A fake sender: answers 'ObservedAddr' from @answers@ (anything else,
+-- and a peer with no answer, gets nothing) and records who was asked.
+fakeSend :: Map.Map NodeId BS.ByteString -> IORef [NodeId] -> DHTNode -> DHTMessage -> IO (Maybe DHTMessage)
+fakeSend answers asked peer msg = do
+    modifyIORef' asked (++ [dhtNodeId peer])
+    pure $ case msg of
+        ObservedAddr _ -> ObservedAddrReply (dhtNodeId peer) <$> Map.lookup (dhtNodeId peer) answers
+        _ -> Nothing
+
+-- | The learning policy with a fake peer and a fake probe: what is asked,
+-- what is refused before any dial, what is probed and in which order.
+testLearnPolicy :: IO Bool
+testLearnPolicy = do
+    p1 <- peerOf 1
+    p2 <- peerOf 2
+    p3 <- peerOf 3
+    let self = NodeId (BS.replicate 32 9)
+        inputs = LearnInputs { liSelfId = self, liPort = 7777, liAllowLoopback = False }
+        v4 a b c d = encodeObservedAddr observedAddrV4 (BS.pack [a, b, c, d])
+        v6 = encodeObservedAddr observedAddrV6
+        pub = v4 8 8 8 8
+        answersFor = Map.fromList . zip (map dhtNodeId [p1, p2, p3])
+    -- Which observed addresses may be published.
+    let host = publicObservedHost False
+        hostL = publicObservedHost True
+        v6bytes = BS.pack
+    a <- assertEq "a public IPv4 address is a candidate" (Just "8.8.8.8") (host pub)
+    a2 <- assertEq "an IPv6 address is rendered in eight groups" (Just "2001:4860:4860:0:0:0:0:8888")
+        (host (v6 (v6bytes [0x20, 0x01, 0x48, 0x60, 0x48, 0x60, 0, 0, 0, 0, 0, 0, 0, 0, 0x88, 0x88])))
+    b <- assertEq "private, CGNAT, link-local, documentation and multicast addresses are refused"
+        (replicate 7 Nothing)
+        (map host [ v4 10 1 2 3, v4 192 168 1 5, v4 100 64 1 1, v4 169 254 1 1, v4 192 0 2 1
+                  , v4 203 0 113 7, v4 224 0 0 1 ])
+    c <- assertEq "loopback, unique-local, link-local, documentation and multicast IPv6 are refused; :: and ::1 too"
+        (replicate 6 Nothing)
+        (map host [ v6 (v6bytes ([0xfe, 0x80] ++ replicate 14 1)), v6 (v6bytes ([0xfc, 0x00] ++ replicate 14 1))
+                  , v6 (v6bytes ([0x20, 0x01, 0x0d, 0xb8] ++ replicate 12 0)), v6 (v6bytes (0xff : replicate 15 1))
+                  , v6 (BS.replicate 16 0), v6 (v6bytes (replicate 15 0 ++ [1])) ])
+    d <- assertEq "loopback only where allowed (tests)" (Nothing, Just "127.0.0.1", Nothing)
+        (host (v4 127 0 0 1), hostL (v4 127 0 0 1), hostL (v4 10 0 0 1))
+    e <- assertEq "a malformed observed address is no candidate" (Nothing, Nothing)
+        (host (BS.pack [0x04, 1, 2, 3]), host (BS.pack [0x07, 1, 2, 3, 4]))
+    -- The request and its parsing.
+    let askWith reply = askObservedAddress self (\_ _ -> pure (Just reply)) p1
+    f1 <- askWith (ObservedAddrReply (dhtNodeId p1) pub)
+    f2 <- askWith (ObservedAddrReply self pub)
+    f3 <- askWith (ObservedAddrReply (dhtNodeId p1) (BS.pack [0x04, 1]))
+    f <- assertEq "a reply from the peer itself with a well-formed address is taken; another sender or a bad one is not"
+        (Just pub, Nothing, Nothing) (f1, f2, f3)
+    -- One round.
+    probed <- newIORef []
+    asked <- newIORef []
+    let probe ep = modifyIORef' probed (++ [invHost ep]) >> pure (Right ())
+        probeFail ep = modifyIORef' probed (++ [invHost ep]) >> pure (Left "connection refused")
+        run as = learnAddress inputs [p1, p2, p3] (fakeSend as asked)
+    g0 <- run (answersFor [v4 10 1 2 3, v4 203 0 113 7, pub]) probe
+    g0p <- readIORef probed
+    g <- assertEq "two refused answers, then the public one probed and learned on our port"
+        (Right (InvEndpoint "8.8.8.8" 7777), ["8.8.8.8"]) (g0, g0p)
+    writeIORef probed []
+    h0 <- run (answersFor [pub, v4 1 1 1 1, v4 9 9 9 9]) probeFail
+    h0p <- readIORef probed
+    h <- assertEq "a probe failure tries the next observer; all failed says why, nothing learned"
+        (Left "the address did not verify: connection refused", ["8.8.8.8", "1.1.1.1", "9.9.9.9"]) (h0, h0p)
+    writeIORef probed []
+    i0 <- run (answersFor [pub `BS.append` BS.singleton 0]) probe
+    i0p <- readIORef probed
+    i <- assertEq "an address with trailing bytes is refused by the codec before any probe"
+        (Left "no publishable address was observed", []) (i0, i0p)
+    j0 <- learnAddress inputs [] (fakeSend Map.empty asked) probe
+    j <- assertEq "no peer to ask" (Left "no DHT peer to ask") j0
+    k0 <- learnAddress inputs { liAllowLoopback = True } [p1] (fakeSend (answersFor [v4 127 0 0 1]) asked) probe
+    k <- assertEq "with loopback allowed (tests) the loopback observation is a candidate"
+        (Right (InvEndpoint "127.0.0.1" 7777)) k0
+    askedAll <- readIORef asked
+    l <- assertEq "every round asked its observers in turn, stopping at the address learned"
+        (concatMap (map dhtNodeId) [[p1, p2, p3], [p1, p2, p3], [p1, p2, p3], [p1]]) askedAll
+    pure (a && a2 && b && c && d && e && f && g && h && i && j && k && l)
+
+-- | WF-08: the @ObservedAddr@ request and its reply: round trips, malformed
+-- and oversize input, the reply a transport without an address gives, and
+-- the address of a TCP peer rendered and refused by shape.
+testObservedCodec :: IO Bool
+testObservedCodec = do
+    let nid = NodeId (BS.replicate 32 5)
+        v4 = encodeObservedAddr observedAddrV4 (BS.pack [198, 51, 100, 4])
+        v6 = encodeObservedAddr observedAddrV6 (BS.pack ([0x20, 0x01, 0x48, 0x60] ++ replicate 12 0xab))
+        roundTrip m = decodeDHTMessage (encodeDHTMessage m)
+    a <- assertEq "ObservedAddr and its reply (v4, v6) round trip"
+        [ Just (ObservedAddr nid), Just (ObservedAddrReply nid v4), Just (ObservedAddrReply nid v6) ]
+        (map roundTrip [ObservedAddr nid, ObservedAddrReply nid v4, ObservedAddrReply nid v6])
+    b <- assertEq "a bad family, a wrong length, trailing bytes, a short message and an oversize one do not decode"
+        (replicate 5 Nothing)
+        ( [ decodeDHTMessage (BS.pack (0x0B : replicate 32 5 ++ [5, 0x07, 1, 2, 3, 4]))
+          , decodeDHTMessage (BS.pack (0x0B : replicate 32 5 ++ [3, 0x04, 1, 2, 3]))
+          , decodeDHTMessage (BS.pack (0x0B : replicate 32 5 ++ [5, 0x04, 1, 2, 3, 4, 0]))
+          , decodeDHTMessage (BS.pack (0x0A : replicate 31 5))
+          , decodeDHTMessage (BS.concat [encodeDHTMessage (ObservedAddr nid), BS.replicate 4096 0]) ] )
+    st <- newDHTState defaultDHTConfig (BS.replicate 32 1) Nothing
+    c0 <- handleMessageObserved st (ObservedAddr (dhSelfId st)) Nothing (Just v4) 1000
+    c1 <- handleMessageObserved st (ObservedAddr (dhSelfId st)) Nothing Nothing 1000
+    c2 <- handleMessage st (ObservedAddr (dhSelfId st)) 1000
+    c <- assertEq "a transport that knows the address answers it; one that does not, and handleMessage, answer nothing"
+        (Just (ObservedAddrReply (dhSelfId st) v4), Nothing, Nothing) (c0, c1, c2)
+    d0 <- handleMessageObserved st (ObservedAddrReply (dhSelfId st) v4) Nothing (Just v4) 1000
+    d <- assertEq "a reply needs no reply" Nothing d0
+    let sockV4 = NS.SockAddrInet 5000 (NS.tupleToHostAddress (203, 0, 113, 9))
+        sockV6 = NS.SockAddrInet6 5000 0 (NS.tupleToHostAddress6 (0x2001, 0x4860, 0, 0, 0, 0, 0, 0x8888)) 0
+        sockUnix = NS.SockAddrUnix "/tmp/x"
+    e <- assertEq "a peer's address: its raw bytes; rendered as an IP literal; other families are nothing"
+        ( Just (ObservedAddrReply nid (encodeObservedAddr observedAddrV4 (BS.pack [203, 0, 113, 9])))
+        , Just "203.0.113.9", Just "2001:4860:0:0:0:0:0:8888", Nothing )
+        ( (\raw -> ObservedAddrReply nid raw) <$> observedAddrOf sockV4
+        , observedAddrOf sockV4 >>= observedAddrHost
+        , observedAddrOf sockV6 >>= observedAddrHost
+        , observedAddrOf sockUnix )
+    let v6host = maybe "?" id (observedAddrOf sockV6 >>= observedAddrHost)
+    f <- assertEq "a rendered IPv6 host parses back as a bracketed address" (Just ("2001:4860:0:0:0:0:0:8888", 7777))
+        (parseHostPort ("[" ++ v6host ++ "]:7777"))
+    pure (a && b && c && d && e && f)
 
 -- | The owner's consents: nothing is published by default (requests none),
 -- nor without an advertised address or a relay, nor without a card, nor
@@ -262,21 +414,34 @@ testInputs = do
     a <- assertEq "requests none (the default): nothing is published for card holders"
         (Left "requests are not set to card") =<< inputs
     writeIORef (cfgRequestPolicy cfg) RequestsCard
-    b <- assertEq "requests card without an advertised address or a relay: nothing"
-        (Left "no advertised endpoint and no relay") =<< inputs
+    b <- assertEq "requests card without an advertised or learned address or a relay: nothing"
+        (Left "no address to publish and no relay") =<< inputs
     writeIORef (cfgRelayEntries cfg) [relay]
     c <- assertEq "requests card with a relay but no card made: nothing" (Left "no contact card made yet") =<< inputs
     Just store <- readIORef (cfgIdentityStore cfg)
     _ <- identityStoreSetCardToken store token
     c2 <- assertEq "a relay and no address: the record names the relay" (Right ([], [relay], token, ikX25519Public ik))
         =<< shown inputs
+    -- WF-08: an address learned from the DHT is published when none is
+    -- advertised; an advertised one wins over it.
+    let learned = InvEndpoint "198.51.100.10" 7855
+    writeIORef (cfgLearnedEndpoint cfg) (Just learned)
+    c3 <- assertEq "a learned address and no advertised one: the record names it"
+        (Right ([learned], [relay], token, ikX25519Public ik)) =<< shown inputs
     writeIORef (cfgAdvertisedEndpoints cfg) endpoints
-    d <- assertEq "all consents given: the advertised addresses, the relay, the token and the owner's key"
+    d <- assertEq "all consents given: the advertised addresses (over a learned one), the relay, the token and \
+\the owner's key"
         (Right (endpoints, [relay], token, ikX25519Public ik)) =<< shown inputs
+    writeIORef (cfgLearnedEndpoint cfg) Nothing
     writeIORef (cfgPathMode cfg) DirectOnly
     writeIORef (cfgAdvertisedEndpoints cfg) []
+    let learnedOnly = InvEndpoint "198.51.100.10" 7855
+    writeIORef (cfgLearnedEndpoint cfg) (Just learnedOnly)
+    d1 <- assertEq "direct only with a learned address: it is named, no relay"
+        (Right ([learnedOnly], [], token, ikX25519Public ik)) =<< shown inputs
+    writeIORef (cfgLearnedEndpoint cfg) Nothing
     d2 <- assertEq "direct only: no relay is named (nothing is parked); with no address, nothing"
-        (Left "no advertised endpoint and no relay") =<< inputs
+        (Left "no address to publish and no relay") =<< inputs
     writeIORef (cfgPathMode cfg) DirectFirst
     writeIORef (cfgAdvertisedEndpoints cfg) endpoints
     writeIORef (cfgRelayOnly cfg) True
@@ -303,4 +468,4 @@ testInputs = do
                 i <- bounded "publish round (requests none)" (publishCardReachRound cfg stNode tpNode)
                 j <- assertEq "a round stores a record with the consents and nothing without"
                     (Just True, Just False) (h, i)
-                pure (a && b && c && c2 && d && d2 && e && f && g && j)
+                pure (a && b && c && c2 && c3 && d && d1 && d2 && e && f && g && j)

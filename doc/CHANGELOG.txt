@@ -1,3 +1,58 @@
+A learned address for the card reach record (review R03, WF-08; queue A5, part 3; 2026-12-19; UNRELEASED)
+- Review of v0.7.0 R03, the remainder of A5 after the record and its relay
+  path: a card's owner who set no `advertised_endpoint` (an advanced
+  fallback) had no direct address to publish under the card, so the
+  record named relays only or nothing was published.
+- `UmbraVox/Network/AddressLearn.hs` (new): in every announce round of the
+  DHT node the user runs (first at its start), under the record's own
+  consents (online, unlocked, not relay-only, requests set to card, a card
+  made) and only when no endpoint is advertised, up to three dialable
+  peers of the routing table are asked with the new DHT request
+  `ObservedAddr` (0x0A; reply `ObservedAddrReply` 0x0B: the source address
+  of the request's TCP connection, IPv4 or IPv6, no port). Only a global
+  unicast address is a candidate (loopback, private, CGNAT, link-local,
+  documentation, multicast and reserved ranges refused before any dial).
+  Each candidate is verified on the user's listen port by
+  `UmbraVox.Protocol.Handshake.handshakeProbe` (new): the handshake of the
+  user's own identity with the card's knock, pinned to that identity,
+  through the responder's key confirmation; only the user's own listener
+  completes it, so an address a liar named fails whatever it answered.
+  The listener takes its own identity as neither a session nor a request
+  (`Network/Listener.hs` `inboundDecision`: `CompleteAndClose`, nothing
+  registered, `listener.own_probe`; `RuntimeRelay.acceptCardRelayed` the
+  same for a circuit). `TUI/RuntimeNetwork.hs`: `learnCardReachAddress`
+  (bounded round; a failure forgets an address learned before; events
+  `address.learned`, `address.learn.failed`), `probeOwnListener` (the
+  provider, `withDirectDial`, a bounded connect), `forgetLearnedAddress`
+  (listener start, DHT stop); `cardReachInputs` names the learned address
+  when none is advertised. `AppConfig.cfgLearnedEndpoint`.
+- `Network/DHT.hs`: `handleMessageObserved` (the transport's observed
+  address answers `ObservedAddr`); `Network/DHT/Transport.hs`:
+  `serveDHTConnectionObserved`, `observedAddrOf`, `observedAddrHost`; the
+  service's accept loop passes the peer's address. `initiatorV3Keys` shares
+  `firstMessage`/`openReply` with the probe (no change to the handshake).
+- **T01/T03 open before the wire freeze:** the `ObservedAddr` and
+  `ObservedAddrReply` type bytes (0x0A, 0x0B) and layout.
+- Residual (threat model A68): the probe comes from the user's own host,
+  so a firewall or provider that admits the host's own connections and
+  refuses others' lets an address through that a holder cannot dial (the
+  holder falls back to the card's addresses and the relays); reachability
+  from the Internet is not claimed. The learned address does not serve the
+  pairwise presence of contacts (open). The DHT listen address
+  self-announcement with a dial-back check (making ordinary client nodes
+  dialable) stays the owner's decision.
+- Tests: `card-reach` `testObservedCodec` and `testLearnPolicy` (new),
+  `testDHTLeg` asks the real service for the observed address,
+  `testInputs` names the learned address and the advertised one over it;
+  `hardening-tcp` `testLearnedAddressPublished` (new). The refusal text of
+  `cardReachInputs` without any address reads "no address to publish and
+  no relay" (the test's expected string changed with it).
+- Docs: CONTACT-CARD.md (section 3 "A learned address"), NODE-EXCHANGE.md
+  (section 3, the observed address), QUICKSTART ("You need not know your
+  own address"), threat model A68, HANDOFF, TODO.
+- Open, A5 remainder (first in HANDOFF "Immediately next"): Dandelion++
+  publication and N1-N3, UAT-13/15/16/18/19 on the installed package.
+
 Card requests through a relay: the card's slot, relay-only first contact (review R03; queue A5, part 2; 2026-12-19; UNRELEASED)
 - Review of v0.7.0 R03 and the queue's remainder of A5: a card's owner
   behind NAT, or in relay-only, had no address a holder could dial or

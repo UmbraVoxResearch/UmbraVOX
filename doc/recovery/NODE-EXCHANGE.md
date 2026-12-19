@@ -82,7 +82,21 @@ bootstrap list still never becomes dialable to others, because nothing
 tells a responder its listen port. Node exchange therefore spreads only
 nodes that are in bootstrap lists or found through them. Making client
 nodes findable needs a self-announcement (and a dial-back check), which
-puts the client's address into other nodes' tables.
+puts the client's address into other nodes's tables.
+
+**Observed address (WF-08, built 2026-12-19; `ObservedAddr`, type byte
+0x0A, and `ObservedAddrReply`, 0x0B).** The observe step of a
+self-announcement exists for one use, a card owner's learned address
+(CONTACT-CARD.md section 3): a node asks a peer what address it sees the
+request come from, and the responder answers with the source address of
+the request's TCP connection (`observedAddrOf`: IPv4 or IPv6 as raw bytes
+under a family byte, no port; a transport that knows none answers with
+the usual acknowledgement). The claimed sender is bound to the handshake
+key as for every request; the reply carries a length byte and nothing
+else decodes. A peer learns nothing from the request that it did not see
+(the source of the connection). The DHT listen address self-announcement
+itself, with a dial-back check on the DHT port that makes an ordinary
+client node dialable, is still the owner's decision: it is not built.
 
 ## 4. Dandelion++ for publication
 

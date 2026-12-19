@@ -204,6 +204,7 @@ library
       UmbraVox.Network.PresenceHint
       UmbraVox.Network.PresenceSync
       UmbraVox.Network.CardReach
+      UmbraVox.Network.AddressLearn
       UmbraVox.Network.Discovery
       UmbraVox.Network.DHT.Types
       UmbraVox.Network.DHT.RoutingTable

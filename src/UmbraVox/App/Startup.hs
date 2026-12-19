@@ -222,6 +222,7 @@ newDefaultAppConfig = do
         <*> newIORef Nothing           -- cfgIdentityStore: MVP-ID-02 (set on unlock)
         <*> newIORef Map.empty         -- cfgGroups: MVP-GRP-01 (live, memory-only)
         <*> newIORef advertisedEndpoints -- cfgAdvertisedEndpoints: nothing published unless set
+        <*> newIORef Nothing             -- cfgLearnedEndpoint: learned from the DHT (WF-08), nothing yet
         <*> newIORef rendezvousTarget    -- cfgRendezvousTarget: opt-in private rendezvous
         <*> newIORef Nothing             -- cfgPresenceThread: rendezvous presence timer
         <*> newIORef relayEntries        -- cfgRelayEntries: configured relays only

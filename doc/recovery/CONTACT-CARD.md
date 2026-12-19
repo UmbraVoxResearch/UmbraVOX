@@ -218,9 +218,67 @@ now goes through a relay:
   refusing the key again, accepting through the circuit, parked again
   after the joins); `card-reach` (the record names the relays; relays
   alone are a record; an empty record refused; the consents).
-- Open (A5, remainder): a learned address instead of the advertised one
-  (WF-08 self-announcement), Dandelion++ publication and N1–N3; the
-  test-network scenarios on the installed package (UAT-13/15/16/18/19).
+**A learned address (WF-08, 2026-12-19; review R03).** The record
+needs an address, and setting `advertised_endpoint` is an advanced
+fallback: a card's owner who never set one had no direct address to
+publish, so the record named relays only, or nothing was published. The
+owner's DHT node now learns the address others see it at and verifies it
+(`UmbraVox.Network.AddressLearn`, run first in every announce round of
+the DHT node the user runs, so every 15 minutes and at its start):
+
+- **Observe.** Up to three dialable peers of the routing table are asked
+  with the DHT request `ObservedAddr` (type byte 0x0A; the reply 0x0B
+  carries the address the responder saw the request come from, IPv4 or
+  IPv6, no port: a NAT's mapped port is not the listen port). The peer
+  learns nothing it did not see (the source of the DHT connection).
+- **Refuse what must not be published.** Only a global unicast address
+  is a candidate: loopback, private, shared (CGNAT), link-local,
+  documentation, multicast and reserved ranges are refused before any
+  dial, so a peer on the same network gives no candidate and no private
+  address ever reaches the DHT.
+- **Verify.** The candidate, on the port of the user's own listener, is
+  dialled with the card's knock through a handshake pinned to the user's
+  own identity, up to the responder's key confirmation
+  (`UmbraVox.Protocol.Handshake.handshakeProbe`). Only the user's own
+  listener completes it (the confirmation needs the identity, signed
+  prekey and PQ decap secrets; the reply alone could be a replayed
+  bundle), so an address a liar named fails whatever it answered, and an
+  address that no longer leads to the user fails too. The listener takes
+  its own identity as neither a session nor a request
+  (`inboundDecision`): the handshake completes, nothing registers, the
+  connection closes (event `listener.own_probe`).
+- **Publish.** `cardReachInputs` names the learned address when none is
+  advertised (an advertised one always wins); a failed round forgets an
+  address learned before, and so do a listener restart and the DHT
+  stopping (`forgetLearnedAddress`). Events: `address.learned`,
+  `address.learn.failed` (the reason; never the address). The learned
+  address is not used for the pairwise presence of contacts (open, below).
+
+The consents are those of the record itself (online, unlocked, not
+relay-only, requests set to card, a card made), read at every round; the
+listener must be open for the probe to succeed (LAN on, or an advertised
+endpoint, which makes learning moot): whether turning on Internet
+discovery with a card should open the listener so that an address can be
+learned is an owner decision (it widens the listener's rule F3/F4).
+Behind a NAT without a port forward the probe normally fails (nothing
+answers at the public address), and behind a firewall or provider that
+admits the host's own connections but not others' an address may pass
+that a holder cannot dial; the holder's dial then fails as any address
+that does not answer and falls back to the card's addresses and the
+relays. Reachability from the Internet is not claimed; the manual
+`advertised_endpoint` remains the way to name a port forward's external
+port.
+
+**T01/T03 values open for review before the wire freeze:** the
+`ObservedAddr`/`ObservedAddrReply` type bytes (0x0A, 0x0B) and layout
+(NodeId, then a length byte and `family(1) || raw(4 | 16)`).
+
+- Open (A5, remainder): Dandelion++ publication and N1–N3; the
+  test-network scenarios on the installed package (UAT-13/15/16/18/19);
+  whether the learned address also serves the pairwise presence of
+  contacts; whether a DHT peer may be asked to dial the address back
+  (evidence that the Internet reaches it; an owner decision, with the
+  DHT self-announcement, NODE-EXCHANGE.md section 3).
 
 ## 4. Requests (W5, rebuilt)
 

@@ -14,8 +14,10 @@
 -- it carries a 32-byte 'dhtPublicKey' whose hash equals its
 -- 'dhtNodeId'; everything else fails closed before any connection is
 -- opened.  On the inbound side the handshake-authenticated peer key
--- is handed to 'handleMessageWith', which drops any message whose
--- claimed sender 'NodeId' does not match the handshake key.
+-- is handed to 'handleMessageObserved', which drops any message whose
+-- claimed sender 'NodeId' does not match the handshake key.  The peer's
+-- address as the listener saw it answers an 'ObservedAddr' request
+-- (WF-08: a client learns the address others see it at).
 --
 -- Protocol discipline: one request frame yields exactly one response
 -- frame.  A request the DHT layer answers with 'Nothing' (an accepted
@@ -51,24 +53,33 @@ module UmbraVox.Network.DHT.Transport
     , DHTServeLimits(..)
     , defaultDHTServeLimits
     , serveDHTConnection
+    , serveDHTConnectionObserved
+      -- * The address a peer is seen at (WF-08)
+    , observedAddrOf
+    , observedAddrHost
     ) where
 
 import Control.Concurrent.MVar (MVar, modifyMVar, newMVar, putMVar, tryTakeMVar, withMVar)
 import Control.Exception (SomeException, try)
 import Control.Monad (void, when)
+import Data.Bits (shiftR, (.&.))
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
-import Data.List (partition)
+import Data.List (intercalate, partition)
+import Numeric (showHex)
 import Data.Maybe (fromMaybe)
 import Data.Time.Clock.POSIX (getPOSIXTime)
 import Data.Word (Word32, Word64)
 import System.Timeout (timeout)
+import qualified Network.Socket as NS
 
 import UmbraVox.App.Defaults (maxFrameSize)
 import qualified UmbraVox.Crypto.Generated.FFI.X25519 as X25519FFI
 import UmbraVox.Crypto.Random (randomBytes)
-import UmbraVox.Network.DHT (DHTState(..), handleMessageWith)
-import UmbraVox.Network.DHT.RPC (decodeDHTMessage, encodeDHTMessage, maxDHTMessageSize)
+import UmbraVox.Network.DHT (DHTState(..), handleMessageObserved)
+import UmbraVox.Network.DHT.RPC
+    ( decodeDHTMessage, decodeObservedAddr, encodeDHTMessage, encodeObservedAddr
+    , maxDHTMessageSize, observedAddrV4, observedAddrV6 )
 import UmbraVox.Network.DHT.Types
     ( DHTMessage(..)
     , DHTNode(..)
@@ -244,6 +255,8 @@ messageSender (FindValue nid _)      = nid
 messageSender (FindValueReply nid _) = nid
 messageSender (SampleNodes nid)        = nid
 messageSender (SampleNodesReply nid _) = nid
+messageSender (ObservedAddr nid)       = nid
+messageSender (ObservedAddrReply nid _) = nid
 
 isStoreMessage :: DHTMessage -> Bool
 isStoreMessage Store{} = True
@@ -478,18 +491,54 @@ defaultDHTServeLimits = DHTServeLimits
 wallClock :: IO Word64
 wallClock = floor <$> getPOSIXTime
 
+-- | Serve DHT requests on one accepted connection whose address the
+-- listener does not know (no 'ObservedAddr' answer: the requester gets the
+-- usual acknowledgement).
+serveDHTConnection :: DHTState -> DHTNodeIdentity -> DHTServeLimits -> AnyTransport -> IO ()
+serveDHTConnection st ident limits t = serveDHTConnectionObserved st ident limits Nothing t
+
+-- | The address a TCP peer came from, as an 'ObservedAddrReply' carries it
+-- ('encodeObservedAddr'): the raw IPv4 or IPv6 address, no port.  'Nothing'
+-- for any other socket family; a name is never looked up.
+observedAddrOf :: NS.SockAddr -> Maybe ByteString
+observedAddrOf (NS.SockAddrInet _ host) =
+    let (a, b, c, d) = NS.hostAddressToTuple host
+    in Just (encodeObservedAddr observedAddrV4 (BS.pack [a, b, c, d]))
+observedAddrOf (NS.SockAddrInet6 _ _ host _) =
+    let (a, b, c, d, e, f, g, h) = NS.hostAddress6ToTuple host
+        w16 w = [fromIntegral (w `shiftR` 8), fromIntegral (w .&. 0xff)]
+    in Just (encodeObservedAddr observedAddrV6 (BS.pack (concatMap w16 [a, b, c, d, e, f, g, h])))
+observedAddrOf _ = Nothing
+
+-- | The host an observed address names, rendered as an IP literal (IPv4
+-- dotted, IPv6 in eight groups): what a dial and a presence hint carry.
+-- 'Nothing' unless it is a well-formed observed address.
+observedAddrHost :: ByteString -> Maybe String
+observedAddrHost bs = do
+    (family, raw) <- decodeObservedAddr bs
+    if family == observedAddrV4
+        then pure (intercalate "." (map show (BS.unpack raw)))
+        else pure (drop 1 (concatMap (\w -> ':' : showHex w "") (words16 raw)))
+  where
+    words16 :: ByteString -> [Int]
+    words16 s
+        | BS.length s < 2 = []
+        | otherwise = fromIntegral (BS.index s 0) * 256 + fromIntegral (BS.index s 1) : words16 (BS.drop 2 s)
+
 -- | Serve DHT requests on one accepted connection.
 --
 -- Fails closed before any handshake if the state's node id does not
 -- match the identity presented.  After the Noise IK handshake every
--- request is dispatched through 'handleMessageWith' with the
--- handshake-authenticated peer key, so a message whose claimed sender
--- 'NodeId' differs from @SHA-256(peer key)@ is dropped without
--- touching routing or storage.  The connection is closed after the
--- frame or store cap, on any undecryptable or non-DHT payload, or at
--- end-of-stream; the transport is always closed on exit.
-serveDHTConnection :: DHTState -> DHTNodeIdentity -> DHTServeLimits -> AnyTransport -> IO ()
-serveDHTConnection st ident limits t = do
+-- request is dispatched through 'handleMessageObserved' with the
+-- handshake-authenticated peer key and the address the peer came from
+-- (WF-08), so a message whose claimed sender 'NodeId' differs from
+-- @SHA-256(peer key)@ is dropped without touching routing or storage.
+-- The connection is closed after the frame or store cap, on any
+-- undecryptable or non-DHT payload, or at end-of-stream; the transport
+-- is always closed on exit.
+serveDHTConnectionObserved
+    :: DHTState -> DHTNodeIdentity -> DHTServeLimits -> Maybe ByteString -> AnyTransport -> IO ()
+serveDHTConnectionObserved st ident limits observed t = do
     _ <- try body :: IO (Either SomeException ())
     void (try (anyClose t) :: IO (Either SomeException ()))
   where
@@ -514,7 +563,7 @@ serveDHTConnection st ident limits t = do
                     | isStoreMessage msg && stores >= slMaxStoresPerConn limits -> pure ()
                     | otherwise -> do
                         now <- wallClock
-                        resp <- handleMessageWith st msg (Just peerPub) now
+                        resp <- handleMessageObserved st msg (Just peerPub) observed now
                         let reply = fromMaybe (Pong (dhSelfId st)) resp
                         sent <- sendEncrypted sess (encodeDHTPayload reply)
                         when sent $

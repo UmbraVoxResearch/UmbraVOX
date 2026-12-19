@@ -23,6 +23,7 @@ module UmbraVox.Network.DHT
     , resolvePresence
     , handleMessage
     , handleMessageWith
+    , handleMessageObserved
     , maintain
     , bootstrap
     , estimateNetworkSize
@@ -295,7 +296,20 @@ handleMessageWith
     -> Maybe ByteString  -- ^ authenticated sender static public key
     -> Word64
     -> IO (Maybe DHTMessage)
-handleMessageWith st msg mSenderKey now = do
+handleMessageWith st msg mSenderKey now = handleMessageObserved st msg mSenderKey Nothing now
+
+-- | 'handleMessageWith' with the address the transport saw the sender at
+-- (WF-08, an 'ObservedAddr' request): the only message that uses it is
+-- that request, answered with the address as the responder saw it; a
+-- sender whose claimed 'NodeId' is not the handshake key's gets nothing.
+handleMessageObserved
+    :: DHTState
+    -> DHTMessage
+    -> Maybe ByteString  -- ^ authenticated sender static public key
+    -> Maybe ByteString  -- ^ the sender's address as the transport saw it
+    -> Word64
+    -> IO (Maybe DHTMessage)
+handleMessageObserved st msg mSenderKey mObserved now = do
     authOk <- case mSenderKey of
         Nothing  -> pure True
         Just key -> verifyNodeId (messageSender msg) key
@@ -303,15 +317,21 @@ handleMessageWith st msg mSenderKey now = do
         then pure Nothing
         else do
             updateSender st msg mSenderKey now
-            dispatchMessage st msg now
+            dispatchMessage st msg mObserved now
 
 -- | Dispatch a message whose sender has been authenticated (if a key
 -- was supplied) and recorded.
-dispatchMessage :: DHTState -> DHTMessage -> Word64 -> IO (Maybe DHTMessage)
-dispatchMessage st msg now =
+dispatchMessage :: DHTState -> DHTMessage -> Maybe ByteString -> Word64 -> IO (Maybe DHTMessage)
+dispatchMessage st msg mObserved now =
     case msg of
         Ping _senderId ->
             return (Just (Pong (dhSelfId st)))
+
+        -- WF-08: what address the responder sees the sender at; a
+        -- transport that knows it answers, anything else (no address
+        -- known) answers with the usual acknowledgement.
+        ObservedAddr _senderId ->
+            return (ObservedAddrReply (dhSelfId st) <$> mObserved)
 
         FindNode _senderId target -> do
             closest <- findClosestAddressed (dhRoutingTable st) target (dhtK (dhConfig st))
@@ -361,6 +381,7 @@ dispatchMessage st msg now =
         FindNodeReply _ _ -> return Nothing
         FindValueReply _ _ -> return Nothing
         SampleNodesReply _ _ -> return Nothing
+        ObservedAddrReply _ _ -> return Nothing
 
 -- | Update the routing table with the sender's node information.
 --
@@ -397,6 +418,8 @@ messageSender (FindValue nid _)    = nid
 messageSender (FindValueReply nid _) = nid
 messageSender (SampleNodes nid)    = nid
 messageSender (SampleNodesReply nid _) = nid
+messageSender (ObservedAddr nid)   = nid
+messageSender (ObservedAddrReply nid _) = nid
 
 ------------------------------------------------------------------------
 -- Periodic maintenance
