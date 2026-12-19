@@ -26,6 +26,9 @@ type StageFile struct {
 	Smoke       string            `json:"smoke"`
 	SmokeChecks []string          `json:"smoke_checks"`
 	Toolchain   map[string]string `json:"toolchain"`
+	// Hardening of each executable as the guest's readelf saw it (REV-D4,
+	// review R11); it must equal what the host reads from the archive.
+	Hardening map[string]ELFHardening `json:"hardening,omitempty"`
 }
 
 // Artifact is one validated package.
@@ -40,7 +43,10 @@ type Artifact struct {
 	Validation  string            `json:"validation"`
 	SmokeChecks []string          `json:"smoke_checks"`
 	Toolchain   map[string]string `json:"toolchain"`
-	stagedFile  string
+	// Hardening read from the executables' ELF by the host (ELFHardening);
+	// equal to the guest's record, which ValidateStage requires.
+	Hardening  map[string]ELFHardening `json:"hardening,omitempty"`
+	stagedFile string
 }
 
 // ValidateStage checks the guest's staging directory against the registry:
@@ -95,7 +101,14 @@ func validateTarget(dir string, t Target, token, version string) (Artifact, erro
 		return Artifact{}, err
 	}
 	file := filepath.Join(dir, name)
-	if err := CheckArchive(file, t.RootDir(version)); err != nil {
+	measured, err := InspectArchive(file, t.RootDir(version))
+	if err != nil {
+		return Artifact{}, err
+	}
+	// The guest's readelf verdict and the host's own read of the same
+	// bytes must agree (REV-D4): a record without the hardening of every
+	// executable, or with another state than the ELF shows, is refused.
+	if err := ValidateHardening(sf.Hardening, measured); err != nil {
 		return Artifact{}, err
 	}
 	size, sum, err := fileDigest(file)
@@ -108,6 +121,7 @@ func validateTarget(dir string, t Target, token, version string) (Artifact, erro
 		VersionLine: sf.VersionLine,
 		Validation:  "vm-extracted-smoke+host-archive-check",
 		SmokeChecks: sf.SmokeChecks, Toolchain: sf.Toolchain,
+		Hardening:  measured,
 		stagedFile: file,
 	}, nil
 }

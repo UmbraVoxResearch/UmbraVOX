@@ -207,6 +207,100 @@ sha256sum build/releases/umbravox-*-linux-x86_64.tar.gz > /tmp/hash2.txt
 diff /tmp/hash1.txt /tmp/hash2.txt
 ```
 
+## Package hardening (owner decision REV-D4, review R11)
+
+The Linux package's two executables (`libexec/umbravox`, `libexec/umbravox-headless`)
+are **full RELRO** with a **non-executable stack**. They are **not PIE**: a documented
+exception, to be reviewed with the release (REV-D4: "the binaries are PIE with full
+RELRO (BIND_NOW) if the pinned GHC toolchain supports it, otherwise a documented
+exception reviewed with the release"). Measured 2026-12-19 (lane B, package B4).
+
+### What is enforced
+
+- `UmbraVox.cabal` links both executables with `-optl-Wl,-z,relro -optl-Wl,-z,now`
+  (common stanza `hardened-link`): the `GNU_RELRO` segment and `BIND_NOW`, so the
+  loader resolves every PLT slot before `main` and the GOT is read-only afterwards.
+  The flags reach the link step only; no compiled code and no object file changes.
+- The dist smoke (`scripts/dist-package-linux.sh`, section 2b) reads the state with
+  `readelf` from the files that go into the archive (judge `hardening`), requires
+  full RELRO and a non-executable stack of both executables (`require_hardened`),
+  writes the package's `HARDENING.txt` from these measurements and records them in
+  `stage.json` (`hardening`: `pie`, `relro`, `nx` per executable). It measures the
+  extracted package again (section 6) and fails on any difference. Controls built
+  with `gcc` in the same run (partial RELRO, no RELRO, full RELRO without and with
+  PIE, an executable stack) show that the judge reads each state as built and that
+  the requirement refuses the ones that are not full RELRO.
+- The host reads the same bytes itself (`tools/pkg/dist/archive.go`:
+  `InspectArchive`, `readHardening`, `dynamicBindsNow`): the program headers and the
+  `PT_DYNAMIC` array (not a section header, which a stripped file need not keep) must
+  show `PT_GNU_RELRO`, `BIND_NOW` (`DT_BIND_NOW`, or the flag in `DT_FLAGS` or
+  `DT_FLAGS_1`) and a `PT_GNU_STACK` without execute. `ValidateStage` and `Verify`
+  refuse a stage record or a manifest whose hardening record is missing or differs
+  from the measured ELF; `BUILD-MANIFEST.json` carries `hardening` per target and the
+  reproducibility comparison includes it. `./uv check dist` and `./uv release
+  secure-mvp` therefore refuse a package whose executables are not full RELRO,
+  whatever its smoke record says. The package built before this change (2026-12-19
+  05:26 UTC, partial RELRO) is refused by it: measured on the host.
+
+### The exception: not PIE, and why
+
+The pinned toolchain (the dev VM image; recorded in every `BUILD-MANIFEST.json`):
+GHC 9.14.1 (`ghc-9.14.1-with-packages`), gcc wrapper 15.2.0, binutils 2.46 (GHC links
+with `-fuse-ld=gold`), glibc 2.42-61. Measured in the dev VM on 2026-12-19 (the
+three probe logs `build/test-tmp/goose/b4/probe*-vm-exec.log`, local evidence of
+the run, not in the tree):
+
+1. GHC 9.14.1 knows `-pie`, `-no-pie`, `-fPIC` and `-fPIE`. Its default link passes
+   `-no-pie` and compiles with `-fno-PIC`; `ghc -fPIC -pie Hello.hs` compiles
+   position-independent Haskell code (the object keeps only `PC32`, `PLT32` and `64`
+   relocations; without the flag it has `R_X86_64_32S`) and passes `-pie` to the
+   linker. The driver supports PIE.
+2. The link fails on GHC's own shipped static libraries. Both executables link the
+   Haskell runtime and libraries statically (no `libHS*` entry in their `NEEDED`
+   lists), and the pinned GHC ships those static libraries as position-dependent
+   code. `objdump -r` over the whole archives counts `R_X86_64_32`/`R_X86_64_32S`
+   relocations: `libHSghc-internal-9.1401.0-7f87.a` 114,430 (285 members),
+   `libHSbase-4.22.0.0-9f07.a` 17,407, `libHSunix-2.8.8.0-fc96.a` 5,844,
+   `libHSrts-1.0.3.a` 2,499, `libHStemplate-haskell-2.24.0.0-e5a3.a` 1,579,
+   `libHSinteger-gmp-1.1-e91c.a` 153. `ld.gold` refuses them: "requires unsupported
+   dynamic reloc 11; recompile with -fPIC" (11 is `R_X86_64_32S`); `ld.bfd`
+   (`-optl-fuse-ld=bfd`) refuses the same objects: "relocation R_X86_64_32S against
+   `.data.the_ghc_hs_iface' can not be used when making a PIE object; recompile with
+   -fPIE" (`libHSghc-internal-…a(RtsIface.o)`), then 406 further errors, the first in
+   `libHSrts-1.0.3.a` (`BuiltinClosures.o`, `Capability.o`, `CloneStack.o`). A
+   statically linked PIE of these executables is not possible with the pinned GHC; it
+   needs a GHC whose static libraries are built as position-independent code, i.e. a
+   change of the pinned toolchain (the dev VM image), not of this tree.
+3. The dynamic way works: `ghc -dynamic -fPIC -pie` links a PIE executable against
+   the shared libraries GHC ships (`libHSrts`, `libHSbase`, `libHSghc-internal`, ...:
+   98 `.so` files in its package database) and against the store's
+   `libHSnetwork-3.2.8.0-…-ghc9.14.1.so` (a program importing `Network.Socket`: PIE,
+   30 `NEEDED` entries, ran). UmbraVox's only dependency outside GHC's boot libraries
+   is `network` (`cabal.project.freeze`), so PIE is reachable by linking the strict
+   executables dynamically. It was not done in B4: it changes the package's linking
+   model and the build's cost, which is an owner/lead decision:
+   - the strict build step gets `--enable-shared --enable-executable-dynamic`, so the
+     UmbraVox library is compiled a second time in the dynamic way (about 420 modules
+     more per strict build, hence also per reproducibility check);
+   - the package carries the Haskell runtime's shared libraries (rts, base,
+     ghc-internal, ghc-prim, integer-gmp, bytestring, containers, text, array, stm,
+     network, unix, directory, filepath, process, time, transformers, ...) beside the
+     system libraries; the launchers and the "libraries resolve inside the package"
+     smoke already cover them; the size has not been measured;
+   - `scripts/check-isa-baseline.sh` must scan the new shared objects, and the SBOM
+     and licence bundle (B5) must list the Haskell libraries' licences;
+   - runtime cost of position-independent code and of the dynamic Haskell way: not
+     measured.
+
+Until that decision the record says `pie=false` and this section is the exception.
+
+### Residual
+
+The launcher is a `#!/bin/sh` script (REV-D4, review R09/R10): the system's loader
+starts its interpreter with the user's environment before the script clears `LD_*`.
+A compiled launcher would close it; owner decision. ASLR of the two executables is
+the part of review R11 that remains open.
+
 ## Linux Binary Portability
 
 The raw executable produced by:

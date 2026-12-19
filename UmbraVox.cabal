@@ -506,8 +506,25 @@ library
   if flag(wasm)
     cpp-options: -DWASM_BUILD
 
+-- Hardening of the two executables the Linux package ships (owner decision
+-- REV-D4, review R11): full RELRO, i.e. the GNU_RELRO segment and BIND_NOW
+-- (-z relro -z now), so the GOT and the PLT slot table are resolved before
+-- main and read-only afterwards.  PIE is NOT linked: the pinned GHC 9.14.1
+-- links its own static libraries (rts, base, ghc-internal, ...) into these
+-- executables and they are not position-independent (ld.gold: "requires
+-- unsupported dynamic reloc 11; recompile with -fPIC"; ld.bfd: "relocation
+-- R_X86_64_32S ... can not be used when making a PIE object"), a measured
+-- exception documented in doc/RELEASES.md ("Package hardening") and in the
+-- package's HARDENING.txt.  The dist smoke reads the result with readelf and
+-- the host archive check reads it from the ELF (tools/pkg/dist); both record
+-- pie=false with relro=full in stage.json and BUILD-MANIFEST.json.
+-- -optl flags reach the link step only; they change no compiled code and
+-- no object file, so vm-init's cc-options sync is not involved.
+common hardened-link
+  ghc-options:      -optl-Wl,-z,relro -optl-Wl,-z,now
+
 executable umbravox
-  import:           warnings, lang
+  import:           warnings, lang, hardened-link
   main-is:          Main.hs
   hs-source-dirs:   app/umbravox
   build-depends:
@@ -520,7 +537,7 @@ executable umbravox
   ghc-options:      -threaded -rtsopts "-with-rtsopts=-N"
 
 executable umbravox-headless
-  import:           warnings, lang
+  import:           warnings, lang, hardened-link
   main-is:          Headless.hs
   hs-source-dirs:   app/umbravox
   build-depends:

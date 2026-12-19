@@ -33,6 +33,44 @@ checks=()
 pass() { checks+=("$1"); echo "dist: PASS $1"; }
 fail() { echo "dist: FAIL $1" >&2; exit 1; }
 
+# hardening FILE sets PIE (yes|no), RELRO (full|partial|none) and NX (yes|no)
+# in the caller's shell from the headers readelf prints (owner decision
+# REV-D4, review R11):
+#  * PIE: readelf -h calls the type "DYN (Position-Independent Executable
+#    ...)"; an ordinary executable is "EXEC (Executable file)" and a shared
+#    object "DYN (Shared object file)", which is refused;
+#  * RELRO: the GNU_RELRO program header (readelf -lW), full only when the
+#    dynamic section binds everything now (readelf -dW: DT_BIND_NOW, or the
+#    NOW flag in DT_FLAGS or DT_FLAGS_1; "BIND_NOW" in FLAGS is that flag),
+#    partial without it (the PLT slots stay writable), none without the
+#    segment;
+#  * NX: the GNU_STACK header carries no execute flag.
+# The function is never run in a command substitution on the requirement
+# path: a fail inside one would not stop the script (review 2026-12-19).
+hardening() {
+  local f=$1 relro=no now=no flags
+  PIE=no RELRO=none NX=no
+  case $(readelf -h "$f" | sed -n 's/^  Type: *//p') in
+    'DYN (Position-Independent Executable'*) PIE=yes ;;
+    'EXEC (Executable file)') PIE=no ;;
+    *) fail "$f: not an executable ELF (readelf -h)" ;;
+  esac
+  readelf -lW "$f" | grep -q '^  GNU_RELRO ' && relro=yes
+  readelf -dW "$f" | grep -Eq '\(BIND_NOW\)|\((FLAGS|FLAGS_1)\) +.*\b(BIND_NOW|NOW)\b' && now=yes
+  case $relro/$now in yes/yes) RELRO=full ;; yes/no) RELRO=partial ;; esac
+  flags=$(readelf -lW "$f" | awk '$1 == "GNU_STACK" { print $(NF - 1) }')
+  case $flags in ''|*E*) NX=no ;; *) NX=yes ;; esac
+}
+
+# require_hardened FILE is the requirement of REV-D4 on one executable:
+# full RELRO and a non-executable stack. PIE is recorded, not required
+# (documented exception, doc/RELEASES.md "Package hardening").
+require_hardened() {
+  hardening "$1"
+  [ "$RELRO" = full ] || fail "$1: $RELRO RELRO: full RELRO (GNU_RELRO and BIND_NOW) is required (owner decision REV-D4)"
+  [ "$NX" = yes ] || fail "$1: executable stack: a non-executable stack is required (owner decision REV-D4)"
+}
+
 # 1. The strict executables of this build.
 for exe in umbravox umbravox-headless; do
   bin=$("${CABAL[@]}" list-bin "exe:$exe")
@@ -67,6 +105,59 @@ for f in "$ROOT"/libexec/* "$ROOT"/lib/*; do
 done
 strip "$ROOT"/libexec/*
 
+# 2b. Hardening of the executables as packaged (owner decision REV-D4, review
+#     R11): full RELRO (GNU_RELRO and BIND_NOW; UmbraVox.cabal links the two
+#     executables with -z relro -z now) and a non-executable stack are
+#     required of both; PIE is recorded, not required (documented exception:
+#     the pinned GHC 9.14.1 ships its static libraries as position-dependent
+#     code, doc/RELEASES.md "Package hardening"). The measurements are made
+#     on the files that go into the archive, written into HARDENING.txt and
+#     stage.json, measured again on the extracted package (section 6) and
+#     read a third time by the host from the archive (tools/pkg/dist); all
+#     three must agree.
+#     Controls first, built here with gcc with known properties (the cc
+#     wrapper of the dev VM links PIE by default, hence -no-pie): the judge
+#     must read each as it was built, and the requirement must refuse the
+#     ones that are not full RELRO or have an executable stack, so the
+#     checks below cannot pass vacuously.
+declare -A H_PIE H_RELRO H_NX
+printf 'int main(void){return 0;}\n' > "$WORK/hl.c"
+gcc -no-pie "$WORK/hl.c" -o "$WORK/hl-partial" || fail "control: gcc -no-pie"
+gcc -no-pie -Wl,-z,norelro -Wl,-z,now "$WORK/hl.c" -o "$WORK/hl-norelro" || fail "control: gcc -z norelro"
+gcc -no-pie -Wl,-z,relro,-z,now "$WORK/hl.c" -o "$WORK/hl-full" || fail "control: gcc -z now"
+gcc -fPIE -pie -Wl,-z,relro,-z,now "$WORK/hl.c" -o "$WORK/hl-pie" || fail "control: gcc -pie -z now"
+gcc -fPIE -pie -z execstack -Wl,-z,relro,-z,now "$WORK/hl.c" -o "$WORK/hl-execstack" || fail "control: gcc -z execstack"
+hardening "$WORK/hl-partial"
+[ "$PIE" = no ] && [ "$RELRO" = partial ] && [ "$NX" = yes ] || fail "control: -no-pie read as pie=$PIE relro=$RELRO nx=$NX"
+hardening "$WORK/hl-norelro"
+[ "$PIE" = no ] && [ "$RELRO" = none ] && [ "$NX" = yes ] || fail "control: -z norelro read as pie=$PIE relro=$RELRO nx=$NX"
+hardening "$WORK/hl-full"
+[ "$PIE" = no ] && [ "$RELRO" = full ] && [ "$NX" = yes ] || fail "control: -no-pie -z now read as pie=$PIE relro=$RELRO nx=$NX"
+hardening "$WORK/hl-pie"
+[ "$PIE" = yes ] && [ "$RELRO" = full ] && [ "$NX" = yes ] || fail "control: -pie -z now read as pie=$PIE relro=$RELRO nx=$NX"
+hardening "$WORK/hl-execstack"
+[ "$PIE" = yes ] && [ "$RELRO" = full ] && [ "$NX" = no ] || fail "control: -z execstack read as pie=$PIE relro=$RELRO nx=$NX"
+for c in hl-partial:partial hl-norelro:none; do
+  if msg=$(require_hardened "$WORK/${c%%:*}" 2>&1); then fail "control: ${c%%:*} passed the requirement"; fi
+  case $msg in *"${c##*:} RELRO"*) ;; *) fail "control: the refusal of ${c%%:*} does not name its RELRO state: $msg";; esac
+done
+if msg=$(require_hardened "$WORK/hl-execstack" 2>&1); then fail "control: an executable stack passed the requirement"; fi
+case $msg in *"executable stack"*) ;; *) fail "control: the refusal of the executable stack does not name it: $msg";; esac
+pass "control: the hardening judge reads gcc-built executables as built (partial RELRO, no RELRO, full RELRO without and with PIE, an executable stack), and the requirement refuses partial RELRO, no RELRO and an executable stack"
+
+for exe in umbravox umbravox-headless; do
+  require_hardened "$ROOT/libexec/$exe"
+  H_PIE[$exe]=$PIE H_RELRO[$exe]=$RELRO H_NX[$exe]=$NX
+done
+pass "hardening: both executables are full RELRO (GNU_RELRO and BIND_NOW) with a non-executable stack; PIE umbravox=${H_PIE[umbravox]} umbravox-headless=${H_PIE[umbravox-headless]} (recorded; PIE is the documented exception of REV-D4 when it reads no)"
+meas=""
+for exe in umbravox umbravox-headless; do
+  meas="$meas$(printf '  %-26s %s' "libexec/$exe" "PIE: ${H_PIE[$exe]}    RELRO: ${H_RELRO[$exe]}    NX stack: ${H_NX[$exe]}")"$'\n'
+done
+awk -v m="$meas" '{ if ($0 == "@MEASUREMENTS@") printf "%s", m; else print }' "$SRC/packaging/linux-x86_64/HARDENING.txt" \
+  | sed "s/@VERSION@/$VERSION/g; s/@TARGET@/$TARGET/g" > "$ROOT/share/doc/umbravox/HARDENING.txt"
+grep -q '@[A-Z][A-Z]*@' "$ROOT/share/doc/umbravox/HARDENING.txt" && fail "HARDENING.txt: a placeholder was not replaced"
+
 # 3. Entry points: run through the bundled loader with only bundled libraries.
 #    packaging/linux-x86_64/launcher.sh is the reviewed template (owner
 #    decision REV-D4: the package is found through the launcher's real path,
@@ -82,6 +173,8 @@ done
 cp "$SRC/LICENSE" "$SRC/NOTICE" "$ROOT/share/doc/umbravox/"
 sed "s/@VERSION@/$VERSION/g; s/@NAME@/$NAME/g" "$SRC/packaging/linux-x86_64/INSTALL.txt" \
   > "$ROOT/share/doc/umbravox/INSTALL.txt"
+# HARDENING.txt was written in section 2b from the measurements made on the
+# packaged executables (so it cannot describe another state).
 cat > "$ROOT/share/doc/umbravox/STATUS.txt" <<EOF
 UmbraVOX $VERSION, $TARGET, strict profile.
 
@@ -93,7 +186,8 @@ production release requires every acceptance gate, independent expert
 review and the owner's authorisation of its exact SHA-256 digest
 (doc/recovery/FINISH-PRODUCTION-MVP.md, T08).
 EOF
-{
+# bundled_libraries writes share/doc/umbravox/BUNDLED-LIBRARIES.txt to stdout.
+bundled_libraries() {
   echo "Libraries bundled with UmbraVOX $VERSION ($TARGET), with their build origin."
   echo "Their licences: glibc (LGPL-2.1-or-later), GMP (LGPL-3.0-or-later or"
   echo "GPL-2.0-or-later), libffi (MIT) and others as named by the origin path."
@@ -102,7 +196,8 @@ EOF
   sort -u "$WORK/libs.txt" | while read -r base origin; do
     printf '%s  %s  %s\n' "$(sha256sum "$ROOT/lib/$base" | cut -d' ' -f1)" "$base" "$origin"
   done
-} > "$ROOT/share/doc/umbravox/BUNDLED-LIBRARIES.txt"
+}
+bundled_libraries > "$ROOT/share/doc/umbravox/BUNDLED-LIBRARIES.txt"
 
 # 5. Deterministic archive.
 find "$WORK/pkg" -type d -exec chmod 0755 {} +
@@ -165,6 +260,17 @@ for exe in umbravox umbravox-headless; do
   readelf -h "$P/libexec/$exe" | grep -q 'Machine:.*X86-64' || fail "$exe is not x86-64"
 done
 pass "libraries resolve inside the package only; no run path; x86-64"
+
+# The hardening of the extracted executables equals the measurement made
+# before archiving (section 2b), and HARDENING.txt states it.
+for exe in umbravox umbravox-headless; do
+  hardening "$P/libexec/$exe"
+  { [ "$PIE" = "${H_PIE[$exe]}" ] && [ "$RELRO" = "${H_RELRO[$exe]}" ] && [ "$NX" = "${H_NX[$exe]}" ]; } \
+    || fail "$exe: extracted executable is pie=$PIE relro=$RELRO nx=$NX, packaged as pie=${H_PIE[$exe]} relro=${H_RELRO[$exe]} nx=${H_NX[$exe]}"
+  grep -qx "  libexec/$exe  *PIE: $PIE    RELRO: $RELRO    NX stack: $NX" "$P/share/doc/umbravox/HARDENING.txt" \
+    || fail "HARDENING.txt does not state the measured state of $exe (pie=$PIE relro=$RELRO nx=$NX)"
+done
+pass "hardening measured again on the extracted executables with readelf: equal to the packaged measurement; HARDENING.txt states it"
 
 # The strict profile refuses tooling subcommands (AT-10).
 if run "$P/bin/umbravox" release-sbom-generate > "$WORK/refuse.txt" 2>&1; then
@@ -307,18 +413,30 @@ grep -qx "LOADER-ARGS:--inhibit-cache --library-path $F/lib --argv0 $F/bin/umbra
 pass "launcher hands the bundled loader its fixed options, the program and the arguments, the rest of the environment, and no LD_* variable at all"
 
 # 7. The stage record (JSON written by hand: every value is checked above).
+#    The hardening record is keyed by the member name (libexec/<exe>), as the
+#    host keys its own measurement of the archive; ValidateStage refuses a
+#    record that lacks or contradicts it.
 json_str() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'; }
-{
+json_bool() { [ "$1" = yes ] && echo true || echo false; }
+# stage_record writes stage.json to stdout.
+stage_record() {
   printf '{\n  "run_token": "%s",\n  "target": "%s",\n  "artifact": "%s",\n' "$TOKEN" "$TARGET" "$ARTIFACT"
   printf '  "version": "%s",\n  "profile": "strict",\n  "version_line": "%s",\n' "$VERSION" "$(json_str "$line")"
   printf '  "smoke": "PASS",\n  "smoke_checks": ['
   sep=""
   for c in "${checks[@]}"; do printf '%s"%s"' "$sep" "$(json_str "$c")"; sep=", "; done
-  printf '],\n  "toolchain": {\n'
+  printf '],\n  "hardening": {\n'
+  sep=""
+  for exe in umbravox umbravox-headless; do
+    printf '%s    "libexec/%s": {"pie": %s, "relro": "%s", "nx": %s}' "$sep" "$exe" "$(json_bool "${H_PIE[$exe]}")" "${H_RELRO[$exe]}" "$(json_bool "${H_NX[$exe]}")"
+    sep=$',\n'
+  done
+  printf '\n  },\n  "toolchain": {\n'
   printf '    "ghc": "%s",\n' "$(ghc --numeric-version)"
   printf '    "cabal": "%s",\n' "$(cabal --numeric-version)"
   printf '    "gcc": "%s",\n' "$(json_str "$(gcc -dumpfullversion)")"
   printf '    "glibc": "%s",\n' "$(json_str "$(basename "$(dirname "$(dirname "$(readlink -f "$interp")")")")")"
   printf '    "vm_system": "%s"\n  }\n}\n' "$(json_str "$(readlink -f /run/current-system)")"
-} > "$STAGE/$TARGET/stage.json"
+}
+stage_record > "$STAGE/$TARGET/stage.json"
 echo "dist: staged $TARGET/$ARTIFACT ($(sha256sum "$STAGE/$TARGET/$ARTIFACT" | cut -d' ' -f1))"

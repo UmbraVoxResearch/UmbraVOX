@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -36,7 +37,78 @@ func mustRegistry(t *testing.T, s string) *Registry {
 	return r
 }
 
-// elfHeader is a minimal 64-bit little-endian ELF header for machine m.
+// hardenedELF is a synthetic 64-bit little-endian executable for machine
+// m with the hardening state the caller asks for (REV-D4): an ELF header,
+// the program headers the hardening is read from and a PT_DYNAMIC array.
+// pie: ET_DYN with an interpreter (otherwise ET_EXEC; a shared object is
+// ET_DYN without one); relro: a PT_GNU_RELRO segment; bindNow: DT_FLAGS
+// with DF_BIND_NOW (full RELRO needs both); execStack: execute on the
+// GNU_STACK header. Everything else a loader wants is absent: the file
+// exists only to be read by readHardening.
+type elfState struct {
+	pie, relro, bindNow, execStack bool
+	machine                        elf.Machine
+}
+
+func hardenedELF(st elfState) []byte {
+	const phentsize, phnum = 56, 4
+	dynOff := 64 + phentsize*phnum
+	dyn := make([]byte, 32) // Elf64_Dyn DT_FLAGS, Elf64_Dyn DT_NULL
+	binary.LittleEndian.PutUint64(dyn[0:], uint64(elf.DT_FLAGS))
+	if st.bindNow {
+		binary.LittleEndian.PutUint64(dyn[8:], uint64(elf.DF_BIND_NOW))
+	}
+	typ := uint16(elf.ET_EXEC)
+	if st.pie {
+		typ = uint16(elf.ET_DYN)
+	}
+	b := make([]byte, dynOff+len(dyn))
+	copy(b, "\x7fELF")
+	b[4], b[5], b[6] = 2, 1, 1 // ELFCLASS64, little endian, version
+	binary.LittleEndian.PutUint16(b[16:], typ)
+	binary.LittleEndian.PutUint16(b[18:], uint16(st.machine))
+	binary.LittleEndian.PutUint32(b[20:], 1)
+	binary.LittleEndian.PutUint64(b[32:], 64)        // e_phoff
+	binary.LittleEndian.PutUint16(b[52:], 64)        // e_ehsize
+	binary.LittleEndian.PutUint16(b[54:], phentsize) // e_phentsize
+	binary.LittleEndian.PutUint16(b[56:], phnum)     // e_phnum
+	binary.LittleEndian.PutUint16(b[58:], 64)        // e_shentsize
+	ph := func(i int, typ elf.ProgType, flags elf.ProgFlag, off, size uint64) {
+		o := 64 + i*phentsize
+		binary.LittleEndian.PutUint32(b[o:], uint32(typ))
+		binary.LittleEndian.PutUint32(b[o+4:], uint32(flags))
+		binary.LittleEndian.PutUint64(b[o+8:], off)
+		binary.LittleEndian.PutUint64(b[o+16:], off)  // p_vaddr
+		binary.LittleEndian.PutUint64(b[o+24:], off)  // p_paddr
+		binary.LittleEndian.PutUint64(b[o+32:], size) // p_filesz
+		binary.LittleEndian.PutUint64(b[o+40:], size) // p_memsz
+		binary.LittleEndian.PutUint64(b[o+48:], 8)    // p_align
+	}
+	stack := elf.PF_R | elf.PF_W
+	if st.execStack {
+		stack |= elf.PF_X
+	}
+	ph(0, elf.PT_DYNAMIC, elf.PF_R|elf.PF_W, uint64(dynOff), uint64(len(dyn)))
+	ph(1, elf.PT_INTERP, elf.PF_R, 0, 0)
+	ph(2, elf.PT_GNU_STACK, stack, 0, 0)
+	ph(3, elf.PT_GNU_RELRO, elf.PF_R, 0, 0x100)
+	if !st.relro {
+		binary.LittleEndian.PutUint32(b[64+3*phentsize:], uint32(elf.PT_NULL))
+	}
+	copy(b[dynOff:], dyn)
+	return b
+}
+
+// sharedObject is the PIE form without the interpreter: what readHardening
+// must refuse as "not an executable".
+func sharedObject() []byte {
+	b := hardenedELF(elfState{pie: true, relro: true, bindNow: true, machine: elf.EM_X86_64})
+	binary.LittleEndian.PutUint32(b[64+56:], uint32(elf.PT_NULL))
+	return b
+}
+
+// elfHeader is a bare 64-bit little-endian ELF header for machine m (no
+// program headers: the hardening checks refuse it).
 func elfHeader(m elf.Machine) []byte {
 	b := make([]byte, 64)
 	copy(b, "\x7fELF")
@@ -46,6 +118,12 @@ func elfHeader(m elf.Machine) []byte {
 	binary.LittleEndian.PutUint32(b[20:], 1)
 	binary.LittleEndian.PutUint16(b[52:], 64) // e_ehsize
 	return b
+}
+
+// goodELF is the shipped executables' state: full RELRO, non-executable
+// stack, not PIE (the documented exception).
+func goodELF() []byte {
+	return hardenedELF(elfState{relro: true, bindNow: true, machine: elf.EM_X86_64})
 }
 
 type entry struct {
@@ -61,7 +139,7 @@ func goodEntries(root string) []entry {
 		e := entry{name: root + "/" + m, typ: tar.TypeReg, mode: 0o644, body: []byte("x")}
 		for _, x := range elfMembers {
 			if m == x {
-				e.mode, e.body = 0o755, elfHeader(elf.EM_X86_64)
+				e.mode, e.body = 0o755, goodELF()
 			}
 		}
 		if strings.HasPrefix(m, "bin/") {
@@ -150,15 +228,28 @@ func TestCheckArchive(t *testing.T) {
 		t.Fatalf("good archive: %v", err)
 	}
 	bad := map[string][]entry{
-		"traversal":        append(goodEntries(root), entry{name: root + "/../evil", typ: tar.TypeReg, mode: 0o644, body: []byte("x")}),
-		"absolute":         append(goodEntries(root), entry{name: "/etc/evil", typ: tar.TypeReg, mode: 0o644, body: []byte("x")}),
-		"outside root":     append(goodEntries(root), entry{name: "other/file", typ: tar.TypeReg, mode: 0o644, body: []byte("x")}),
-		"symlink":          append(goodEntries(root), entry{name: root + "/lib/link", typ: tar.TypeSymlink, mode: 0o777}),
-		"missing member":   goodEntries(root)[:len(goodEntries(root))-1],
-		"duplicate":        append(goodEntries(root), entry{name: root + "/bin/umbravox", typ: tar.TypeReg, mode: 0o755, body: []byte("y")}),
-		"wrong arch":       withELF(goodEntries(root), root, elfHeader(elf.EM_AARCH64), 0o755),
-		"not elf":          withELF(goodEntries(root), root, []byte("#!/bin/sh\n"), 0o755),
-		"not executable":   withELF(goodEntries(root), root, elfHeader(elf.EM_X86_64), 0o644),
+		"traversal":      append(goodEntries(root), entry{name: root + "/../evil", typ: tar.TypeReg, mode: 0o644, body: []byte("x")}),
+		"absolute":       append(goodEntries(root), entry{name: "/etc/evil", typ: tar.TypeReg, mode: 0o644, body: []byte("x")}),
+		"outside root":   append(goodEntries(root), entry{name: "other/file", typ: tar.TypeReg, mode: 0o644, body: []byte("x")}),
+		"symlink":        append(goodEntries(root), entry{name: root + "/lib/link", typ: tar.TypeSymlink, mode: 0o777}),
+		"missing member": goodEntries(root)[:len(goodEntries(root))-1],
+		"duplicate":      append(goodEntries(root), entry{name: root + "/bin/umbravox", typ: tar.TypeReg, mode: 0o755, body: []byte("y")}),
+		"wrong arch": withELF(goodEntries(root), root,
+			hardenedELF(elfState{relro: true, bindNow: true, machine: elf.EM_AARCH64}), 0o755),
+		"not elf":            withELF(goodEntries(root), root, []byte("#!/bin/sh\n"), 0o755),
+		"not executable":     withELF(goodEntries(root), root, goodELF(), 0o644),
+		"no program headers": withELF(goodEntries(root), root, elfHeader(elf.EM_X86_64), 0o755),
+		// REV-D4: full RELRO and a non-executable stack are required of every
+		// executable; the fault controls cover each missing part.
+		"no relro segment": withELF(goodEntries(root), root,
+			hardenedELF(elfState{bindNow: true, machine: elf.EM_X86_64}), 0o755),
+		"partial relro (no bind now)": withELF(goodEntries(root), root,
+			hardenedELF(elfState{relro: true, machine: elf.EM_X86_64}), 0o755),
+		"executable stack": withELF(goodEntries(root), root,
+			hardenedELF(elfState{relro: true, bindNow: true, execStack: true, machine: elf.EM_X86_64}), 0o755),
+		"shared object (DYN, no interpreter)": withELF(goodEntries(root), root, sharedObject(), 0o755),
+		"headless without relro": withMember(goodEntries(root), root+"/libexec/umbravox-headless",
+			hardenedELF(elfState{machine: elf.EM_X86_64}), 0o755),
 		"wrong root (mix)": goodEntries("umbravox-v0.6.0-linux-x86_64-strict"),
 		"launcher not executable": withMember(goodEntries(root), root+"/bin/umbravox-headless",
 			[]byte("#!/bin/sh\nexec true\n"), 0o644),
@@ -180,6 +271,98 @@ func TestCheckArchive(t *testing.T) {
 	}
 	if err := CheckArchive(filepath.Join(dir, "corrupt.tar.gz"), root); err == nil {
 		t.Error("corrupt archive accepted")
+	}
+}
+
+// TestInspectArchive: the hardening read from the archive (REV-D4). A PIE
+// executable with full RELRO passes and is recorded as pie=true; the
+// shipped state (not PIE, full RELRO) passes as pie=false. Both executables
+// are judged.
+func TestInspectArchive(t *testing.T) {
+	root := "umbravox-v0.7.0-linux-x86_64-strict"
+	dir := t.TempDir()
+	file := filepath.Join(dir, "good.tar.gz")
+	writeArchive(t, file, goodEntries(root))
+	h, err := InspectArchive(file, root)
+	if err != nil {
+		t.Fatalf("good archive: %v", err)
+	}
+	want := map[string]ELFHardening{
+		"libexec/umbravox":          {PIE: false, RELRO: RelroFull, NX: true},
+		"libexec/umbravox-headless": {PIE: false, RELRO: RelroFull, NX: true},
+	}
+	if len(h) != len(want) {
+		t.Fatalf("measured %v, want %v", h, want)
+	}
+	for m, w := range want {
+		if h[m] != w {
+			t.Errorf("%s: measured %+v, want %+v", m, h[m], w)
+		}
+	}
+	if err := ValidateHardening(want, h); err != nil {
+		t.Errorf("record equal to the measurement refused: %v", err)
+	}
+	// A PIE build (if the toolchain ever links one) is accepted and recorded.
+	pie := withMember(goodEntries(root), root+"/libexec/umbravox",
+		hardenedELF(elfState{pie: true, relro: true, bindNow: true, machine: elf.EM_X86_64}), 0o755)
+	writeArchive(t, file, pie)
+	h, err = InspectArchive(file, root)
+	if err != nil {
+		t.Fatalf("PIE archive: %v", err)
+	}
+	if !h["libexec/umbravox"].PIE || h["libexec/umbravox-headless"].PIE {
+		t.Errorf("PIE not read as measured: %+v", h)
+	}
+	// The record must say exactly what the bytes say.
+	for name, rec := range map[string]map[string]ELFHardening{
+		"nil":            nil,
+		"empty":          {},
+		"claims PIE":     {"libexec/umbravox": {PIE: true, RELRO: RelroFull, NX: true}, "libexec/umbravox-headless": {RELRO: RelroFull, NX: true}},
+		"claims partial": {"libexec/umbravox": {RELRO: RelroPartial, NX: true}, "libexec/umbravox-headless": {RELRO: RelroFull, NX: true}},
+		"claims no nx":   {"libexec/umbravox": {RELRO: RelroFull}, "libexec/umbravox-headless": {RELRO: RelroFull, NX: true}},
+		"one executable": {"libexec/umbravox": {RELRO: RelroFull, NX: true}},
+		"foreign member": {"libexec/umbravox": {RELRO: RelroFull, NX: true}, "libexec/umbravox-headless": {RELRO: RelroFull, NX: true}, "libexec/other": {RELRO: RelroFull, NX: true}},
+	} {
+		if err := ValidateHardening(rec, want); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	if err := ValidateHardening(want, nil); err == nil {
+		t.Error("no measurement accepted")
+	}
+}
+
+// TestHardeningRealELF runs the reader on a real ELF: this test binary.
+// It checks only that the program headers parse and the RELRO verdict is
+// one of the three states (the toolchain that built Go decides which).
+func TestHardeningRealELF(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("ELF executables are Linux")
+	}
+	self, err := os.Executable()
+	if err != nil {
+		t.Skip(err)
+	}
+	data, err := os.ReadFile(self)
+	if err != nil {
+		t.Skip(err)
+	}
+	ef, err := elf.NewFile(bytes.NewReader(data))
+	if err != nil {
+		t.Skip("test binary is not ELF: ", err)
+	}
+	defer ef.Close()
+	hd, err := readHardening(ef, data)
+	if err != nil {
+		t.Fatalf("this test binary: %v", err)
+	}
+	switch hd.RELRO {
+	case RelroFull, RelroPartial, RelroNone:
+	default:
+		t.Fatalf("RELRO %q is not a state", hd.RELRO)
+	}
+	if !hd.NX {
+		t.Logf("test binary has an executable stack (%+v)", hd)
 	}
 }
 
@@ -206,14 +389,26 @@ func stageGood(t *testing.T, stage, token string, mutate func(*StageFile)) {
 	t.Helper()
 	reg := mustRegistry(t, testRegistry)
 	tg := reg.Required()[0]
+	writeArchive(t, filepath.Join(stage, tg.ID, tg.ArtifactName(testVersion)), goodEntries(tg.RootDir(testVersion)))
+	writeStage(t, stage, token, mutate)
+}
+
+// writeStage writes the stage record of the good stage, mutated by mutate.
+func writeStage(t *testing.T, stage, token string, mutate func(*StageFile)) {
+	t.Helper()
+	reg := mustRegistry(t, testRegistry)
+	tg := reg.Required()[0]
 	dir := filepath.Join(stage, tg.ID)
-	writeArchive(t, filepath.Join(dir, tg.ArtifactName(testVersion)), goodEntries(tg.RootDir(testVersion)))
 	sf := StageFile{
 		RunToken: token, Target: tg.ID, Artifact: tg.ArtifactName(testVersion),
 		Version: testVersion, Profile: "strict",
 		VersionLine: "umbravox v0.7.0 profile=strict build=standard",
 		Smoke:       "PASS", SmokeChecks: []string{"version"},
 		Toolchain: map[string]string{"ghc": "9"},
+		Hardening: map[string]ELFHardening{
+			"libexec/umbravox":          {RELRO: RelroFull, NX: true},
+			"libexec/umbravox-headless": {RELRO: RelroFull, NX: true},
+		},
 	}
 	if mutate != nil {
 		mutate(&sf)
@@ -236,6 +431,28 @@ func TestValidateStage(t *testing.T) {
 		"stale token":     func(s string) { stageGood(t, s, "old", nil) },
 		"smoke failed":    func(s string) { stageGood(t, s, "tok", func(f *StageFile) { f.Smoke = "FAIL" }) },
 		"no smoke checks": func(s string) { stageGood(t, s, "tok", func(f *StageFile) { f.SmokeChecks = nil }) },
+		// REV-D4: the stage record must carry the hardening the archive shows.
+		"no hardening record": func(s string) { stageGood(t, s, "tok", func(f *StageFile) { f.Hardening = nil }) },
+		"hardening record claims PIE": func(s string) {
+			stageGood(t, s, "tok", func(f *StageFile) {
+				f.Hardening["libexec/umbravox"] = ELFHardening{PIE: true, RELRO: RelroFull, NX: true}
+			})
+		},
+		"hardening record claims partial RELRO": func(s string) {
+			stageGood(t, s, "tok", func(f *StageFile) {
+				f.Hardening["libexec/umbravox-headless"] = ELFHardening{RELRO: RelroPartial, NX: true}
+			})
+		},
+		"hardening record lacks the headless executable": func(s string) {
+			stageGood(t, s, "tok", func(f *StageFile) { delete(f.Hardening, "libexec/umbravox-headless") })
+		},
+		"archive without RELRO under a full record": func(s string) {
+			reg := mustRegistry(t, testRegistry)
+			tg := reg.Required()[0]
+			writeArchive(t, filepath.Join(s, tg.ID, tg.ArtifactName(testVersion)), withMember(goodEntries(tg.RootDir(testVersion)),
+				tg.RootDir(testVersion)+"/libexec/umbravox", hardenedELF(elfState{machine: elf.EM_X86_64}), 0o755))
+			writeStage(t, s, "tok", nil)
+		},
 		"development build": func(s string) {
 			stageGood(t, s, "tok", func(f *StageFile) { f.VersionLine = "umbravox v0.7.0 profile=development" })
 		},

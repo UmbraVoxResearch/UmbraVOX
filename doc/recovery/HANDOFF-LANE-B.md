@@ -7,6 +7,102 @@ lanes end.
 
 ## State
 
+- 2026-12-19 06:16–07:15 UTC, **B4 PIE and full RELRO (review R11, owner decision REV-D4): done — both package
+  executables are full RELRO (GNU_RELRO and BIND_NOW) with a non-executable stack, measured three ways (guest
+  `readelf` before archiving, guest `readelf` on the extracted package, host read of the archive's ELF), recorded
+  in `HARDENING.txt`, `stage.json` and `BUILD-MANIFEST.json`, and refused when absent or contradicted. PIE is
+  not linkable with the pinned GHC for these statically linked executables: the documented exception, with the
+  evidence in `doc/RELEASES.md` "Package hardening". `UmbraVox.cabal` was edited (the brief allows it for B4):
+  link flags only. Nothing committed (the brief forbids it).**
+  - **Finding (three VM probes, `build/test-tmp/goose/b4/probe{,2,3}.sh`, logs `probe*-vm-exec.log`).** The dev VM's
+    toolchain: GHC 9.14.1 (`ghc-9.14.1-with-packages`), gcc wrapper 15.2.0 (links PIE by default; no
+    `NIX_HARDENING_ENABLE`), binutils 2.46 (GHC links with `-fuse-ld=gold`), glibc 2.42-61. The driver knows
+    `-pie`, `-no-pie`, `-fPIC`, `-fPIE`; its default link passes `-no-pie` and compiles `-fno-PIC`; with `-fPIC`
+    the native-code object is position-independent (only `PC32`/`PLT32`/`64` relocations; without it 19
+    `R_X86_64_32S`). The PIE link fails on GHC's shipped static libraries, which the two executables link (no
+    `libHS*` entry in their `NEEDED` lists): `objdump -r` over the whole archives counts `R_X86_64_32`/`32S`
+    relocations — `libHSghc-internal-9.1401.0-7f87.a` 114,430, `libHSbase-4.22.0.0-9f07.a` 17,407,
+    `libHSunix-2.8.8.0-fc96.a` 5,844, `libHSrts-1.0.3.a` 2,499, `libHStemplate-haskell-2.24.0.0-e5a3.a` 1,579,
+    `libHSinteger-gmp-1.1-e91c.a` 153. `ld.gold`: "requires unsupported dynamic reloc 11; recompile with -fPIC"
+    (11 is `R_X86_64_32S`); `ld.bfd` (`-optl-fuse-ld=bfd`): "relocation R_X86_64_32S against
+    `.data.the_ghc_hs_iface' can not be used when making a PIE object; recompile with -fPIE"
+    (`libHSghc-internal-…a(RtsIface.o)`), then 406 further errors, the first in `libHSrts-1.0.3.a`. A statically
+    linked PIE needs a toolchain whose static libraries are PIC, i.e. a change of the pinned dev VM image. The
+    dynamic way works: `ghc -dynamic -fPIC -pie` links a PIE against GHC's 98 shipped `.so` and the store's
+    `libHSnetwork-3.2.8.0-…-ghc9.14.1.so` (30 `NEEDED`, ran); UmbraVox's only dependency outside GHC's boot
+    libraries is `network`. Not adopted in B4: it changes the package's linking model (the library compiled twice,
+    about 30 more bundled Haskell `.so`, ISA scan of new objects, B5 licences). Recorded as the route to lift the
+    exception; an owner/lead decision.
+  - **Link flags (`UmbraVox.cabal`).** Common stanza `hardened-link` (`ghc-options: -optl-Wl,-z,relro
+    -optl-Wl,-z,now`), imported by `executable umbravox` and `executable umbravox-headless`. `-optl` flags reach
+    the link step only: no object changes, `vm-init`'s cc-options sync is not involved, `./uv check isa-baseline`
+    is unchanged (OK, 505 objects, 10 executables). Before: `EXEC`, partial RELRO (GNU_RELRO without BIND_NOW);
+    now: `FLAGS BIND_NOW` and `FLAGS_1 NOW`, GNU_RELRO covering `.got`/`.got.plt` (umbravox `0x98fc70+0x1390` →
+    `0x991000` with `.got` `0x990768` and `.got.plt` `0x990780+0x880`; headless `0x7dfe10+0x11f0` → `0x7e1000`
+    with `.got.plt` `0x7e07c0+0x838`).
+  - **Dist smoke (`scripts/dist-package-linux.sh`).** Judge `hardening FILE` (`readelf`: PIE when the type is
+    "DYN (Position-Independent Executable"; RELRO full only with `GNU_RELRO` and `BIND_NOW`/`FLAGS* NOW`; NX when
+    `GNU_STACK` carries no `E`); requirement `require_hardened` (full RELRO and NX stack, else FAIL; PIE
+    recorded). Section 2b, before the archive: five gcc-built controls (`-no-pie`; `-z norelro -z now`;
+    `-z relro -z now`; `-pie -z relro -z now`; `-z execstack`) with asserted verdicts and refusal controls, then
+    both executables required; the package's `HARDENING.txt` is generated from
+    `packaging/linux-x86_64/HARDENING.txt` with the measured lines. Section 6: measured again on the extracted
+    executables, equal to the packaged state, and `HARDENING.txt` must state it. Section 7: `stage.json` gains
+    `hardening`, keyed by member name (`libexec/<exe>`: `pie`, `relro`, `nx`). 14 smoke checks (was 11). The two
+    `{ … } > file` groups became the functions `bundled_libraries()` and `stage_record()`: the complexity gate's
+    awk reads a group closer as the end of the last function defined and reported `require_hardened() (125 lines)`.
+  - **Host (`tools/pkg/dist`).** `InspectArchive` returns the hardening read from the ELF of each executable
+    member: `PT_GNU_RELRO`, `BIND_NOW` from the `PT_DYNAMIC` array (`DT_BIND_NOW`, `DT_FLAGS & DF_BIND_NOW`,
+    `DT_FLAGS_1 & DF_1_NOW`; not a section header, which a stripped file need not keep), `PT_GNU_STACK` without
+    `PF_X`, PIE = `ET_DYN` with `PT_INTERP` (an `ET_DYN` without an interpreter is refused). `CheckArchive`
+    requires full RELRO and NX of both; `ValidateHardening` refuses a stage record or a manifest record that lacks
+    or contradicts the measurement; `ValidateStage` and `Verify` (hence `./uv check dist` and `./uv release
+    secure-mvp`) call it; `BUILD-MANIFEST.json` carries `hardening` per target; the reproducibility comparison
+    includes it (`sameHardening`). Tests: a synthetic ELF per state (`hardenedELF`, `sharedObject`),
+    `CheckArchive` fault controls (no program headers, no RELRO, partial RELRO, executable stack, shared object,
+    the headless executable without RELRO), `TestInspectArchive` (PIE accepted and recorded; a record refused
+    when nil, empty, claiming PIE, claiming partial RELRO, claiming no NX, lacking one executable, naming a
+    foreign member), stage and manifest fault cases, `CompareArtifacts` unequal on a hardening difference.
+    `go test ./pkg/...` passes (`b4/go-test-final.log`); `gofmt -l` and `go vet` clean.
+  - **Ran (lane B VM, 2 cores, 8192 MB, after `vmwait.sh`).** Run 1 (06:40–06:46 UTC, `b4/inner-build.sh`,
+    `build.log`, `build-vm-exec.log`, `devbuild.log`, `cabal-build-strict.log`): `devbuild.sh` rc 0 (no error or
+    warning line); the strict step `cabal build all --enable-tests --builddir=dist-newstyle/mvp-profile
+    --constraint='UmbraVox +mvp-profile'` rc 0, 0 errors, 0 warnings (the executables relinked, "Library
+    changed"); packaging alone PKG rc 0, 14/14 `dist: PASS`; `readelf` of the built strict executables before
+    strip: full RELRO. Run 2 (06:49–06:50, `b4/inner-pkg2.sh`, `pkg2.log`): after the stage.json key fix 14/14,
+    and the standard-profile executables (`dist-newstyle/build`) are full RELRO too. Run 3 (07:03–07:04,
+    `b4/inner-pkg3.sh`, `pkg3.log`): the refactored script, `bash -n` OK, 14/14, PKG rc 0. All three staged
+    `umbravox-v0.7.0-linux-x86_64-strict.tar.gz` with sha256
+    `ecb4eee5f8e0549d4858ce12a0b72df8ce263d87fad2299268c0a4af1a1553d8` (7,361,591 bytes; the pre-B4 archive was
+    `3d189df8…`, 7,327,098 bytes); the package's `HARDENING.txt` states `PIE: no RELRO: full NX stack: yes` for
+    both executables; `BUNDLED-LIBRARIES.txt` 22 lines as before. Host copy of run 3's stage: `b4/stage-host3/`.
+  - **Host validation (temporary Go tests, deleted after the run; `ValidateStage` → `Finalize` → `Verify`).** On
+    run 3's stage (`b4/host-validate-run3.log`): accepted, 14 smoke checks, hardening `{libexec/umbravox: pie=false
+    relro=full nx=true, libexec/umbravox-headless: the same}`, `BUILD-MANIFEST.json` carrying it; the same manifest
+    with `pie=true` refused ("the hardening record's entry for libexec/umbravox … differs from the archive's
+    ELF"). The worktree's pre-B4 `dist/` archive refused (`b4/host-refuse-pre-b4.log`): "entry …/libexec/umbravox:
+    partial RELRO, want full (GNU_RELRO segment and BIND_NOW; owner decision REV-D4)". Host scratch harness of the
+    judge on gcc-built controls and on the old package (`b4/scratch/`, not a gate): `-no-pie` → partial; `-z
+    norelro` → none; `-z now` → full; `-pie -z now` → PIE, full; `-z execstack` → NX no; the three bad ones
+    refused; the old package `pie=no relro=partial nx=yes` refused.
+  - **Gates.** `./uv check isa-baseline`: OK (505 objects, 10 executables), rc 0 (`b4/check-isa.log`; 18 leftover
+    objects of removed sources and 1 delisted source in `dist-newstyle/build`, not linked, as before). `./uv check
+    complexity` on the final tree: passed, rc 0 (`b4/check-complexity2.log`; its shell warning names the same three
+    long functions in other scripts, none of B4; the only "Warning" lines of the VM log are cabal's offline
+    "No remote package servers"). `./uv check dist` on the worktree's `dist/`: rc 1, "stale: built with target
+    registry `b0b6aa87…`, current registry is `51fe7f56…`" (fail-closed as designed; `b4/check-dist-stale.log`).
+    Not run (no Haskell source, suite or shard change; the brief limits the full gates): full `./uv build`,
+    `./uv test`, `./uv test secure-mvp-strict`, `./uv check` as a whole.
+  - **Docs.** `doc/RELEASES.md` "Package hardening (owner decision REV-D4, review R11)": what is enforced, the
+    exception and its evidence, the dynamic-way route and its cost, the residual (the launcher's interpreter; ASLR
+    of the two executables open). `doc/BUILD-PATHS.md`: the dist tree with `HARDENING.txt`, the hardening read
+    before archiving, the host validation, the manifest and the reproducibility record.
+    `packaging/linux-x86_64/INSTALL.txt` one sentence; `packaging/linux-x86_64/HARDENING.txt` (new template);
+    `packaging/targets.json` (smoke string; revision `2026-12-19.1`, registry sha256 `51fe7f56…`).
+  - **Owner items.** (1) Review the PIE exception with the release (REV-D4) on the recorded evidence. (2) Decide
+    whether to take the dynamic way (PIE) with its recorded cost, a toolchain with PIC static libraries, or keep
+    the exception. (3) The compiled launcher (B3) stays the residual of the interpreter's own start. (4) The lead's
+    full `./uv build` regenerates `dist/` and its reproducibility record.
 - 2026-12-19 05:40–06:05 UTC, **B3 review fix (one blocking finding, two not blocking): done — the dist smoke's
   "libraries resolve inside the package" check is fail-closed again and controlled; the `LD_*` leak check covers
   the moved package; the R10 control asserts the `LD_LIBRARY_PATH` its pass line names; `INSTALL.txt` states the
@@ -218,19 +314,61 @@ lanes end.
 
 ## Next (lane B, in order)
 
-1. B1, B2 and B3 are done, and the review fix of B3 (2026-12-19 05:40–06:05, above) is in the worktree too; the
-   next package is B4 (PIE and full RELRO, R11). Nothing was committed (the brief forbids it): the lead reviews
-   and commits the worktree's changes (`git status` in the worktree). The lead's full `./uv build` regenerates
-   the worktree's `dist/` (stale since the fix; the smoke has 11 checks now).
-2. For the survey / the lead (outside B2's edit scope), from the complete `./uv verify` of 2026-12-19:
+1. B1, B2, B3 and B4 are done, and the review fix of B3 (2026-12-19 05:40–06:05, above) is in the worktree
+   too; the next package is B5 (package provenance, R08/R12). Nothing was committed (the brief forbids it): the
+   lead reviews and commits the worktree's changes (`git status` in the worktree; B4 edited `UmbraVox.cabal`,
+   link flags only). The lead's full `./uv build` regenerates the worktree's `dist/` (stale: registry revision
+   `2026-12-19.1`; the smoke has 14 checks now) and its reproducibility record.
+2. For the owner / the lead (from B4): the PIE exception is documented with its evidence (`doc/RELEASES.md`
+   "Package hardening"); the decision whether to take GHC's dynamic way (the library compiled twice, about 30 more
+   bundled Haskell `.so`, ISA scan and licence list to extend), a toolchain with PIC static libraries, or keep the
+   exception at the release review (REV-D4) is theirs. The compiled launcher (B3 residual) stays an owner question.
+3. For the survey / the lead (outside B2's edit scope), from the complete `./uv verify` of 2026-12-19:
    Spec.Ed25519 (TIMEOUT in the gate in the lane B VM, F*-side time), the red modules Spec.SHA256KAT,
    Spec.Ed25519KAT, Spec.ChaCha20KAT, Spec.MessageFormat, Spec.SHA256.Refinement; Spec.VRF (never finished);
    and the complete `./uv verify`, which cannot finish inside the wrapper's 120-minute VM bound with a cold
    cache (Impl.AES256GCM.GCM alone is about an hour cold).
-3. After the lanes end (not lane B's while lane A runs): MVP-09 test network.
+4. After the lanes end (not lane B's while lane A runs): MVP-09 test network.
 
 ## Lines for the shared docs (to fold in)
 
+- HANDOFF.md section 2 (State): "2026-12-19, lane B — package hardening (REV-D4, review R11): both package
+  executables are full RELRO (BIND_NOW; linked in `UmbraVox.cabal` with `-z relro -z now`) with a
+  non-executable stack; measured three ways (guest readelf before archiving, guest readelf on the extracted
+  package, host read of the archive's ELF by tools/pkg/dist) with gcc-built controls, recorded in the package's
+  HARDENING.txt, stage.json and BUILD-MANIFEST.json, and refused when absent or contradicted (`./uv check dist`,
+  `./uv release secure-mvp`, the reproducibility comparison); the pre-change package is refused. PIE is not
+  linkable with the pinned GHC 9.14.1 for the statically linked executables (its static libraries are
+  position-dependent; ld.gold and ld.bfd refuse them): the documented exception with its evidence in
+  doc/RELEASES.md 'Package hardening'; GHC's dynamic way is the route (owner/lead decision). 14 smoke checks."
+- HANDOFF.md section 3: under "Release packaging" (B4 done): remove R11 from the open items; keep R08/R12 (B5);
+  add the owner question "PIE: GHC's dynamic way (cost recorded in doc/RELEASES.md), a toolchain with PIC static
+  libraries, or keep the documented exception at the release review (REV-D4)".
+- CHANGELOG.txt (UNRELEASED): "Package hardening (REV-D4, review R11): the Linux package's two executables are
+  linked with full RELRO (`-z relro -z now`, BIND_NOW) and have a non-executable stack. The dist smoke reads the
+  state with readelf on gcc-built controls and on both executables, records it in the package's HARDENING.txt and
+  in stage.json, and measures the extracted package again; the host reads it from the archive's ELF (program
+  headers and PT_DYNAMIC) and refuses a package, a stage record or a manifest that lacks or contradicts it. PIE
+  is not linked: a documented exception with its evidence (doc/RELEASES.md, 'Package hardening')."
+- TODO.txt (REV-D4, R11): "[x] R11: full RELRO and non-executable stack of both package executables, measured
+  three ways and refused when absent (2026-12-19, lane B). [ ] Owner: PIE — GHC's dynamic way (cost recorded in
+  doc/RELEASES.md 'Package hardening'), a toolchain with PIC static libraries, or keep the documented exception
+  at the release review."
+- MVP-IMPLEMENTATION-STATUS.md ("Implemented in this candidate"): "The Linux package's executables are full RELRO
+  (BIND_NOW) with a non-executable stack, measured in the dist smoke (gcc-built controls), recorded in
+  HARDENING.txt, stage.json and BUILD-MANIFEST.json, and verified by the host from the archive's ELF; a package
+  without them is refused. PIE: documented exception (the pinned GHC's static libraries are not
+  position-independent)."
+- MVP-00-THREAT-MODEL.md (row, hardening of the shipped executables, R11): "GOT/PLT overwrite and an executable
+  stack in a shipped executable | full RELRO (BIND_NOW) and a non-executable stack linked in UmbraVox.cabal;
+  measured in the dist smoke on gcc-built controls and both executables, read by the host from the archive's ELF,
+  refused otherwise; recorded in HARDENING.txt, stage.json, BUILD-MANIFEST.json | dist smoke and host archive
+  check, every build | Mitigated: GOT overwrite (full RELRO), stack execution (NX). Open: PIE/ASLR of the two
+  executables — not linkable with the pinned GHC (static libraries not position-independent); documented
+  exception reviewed with the release (owner decision REV-D4); the launcher's own interpreter start (compiled
+  launcher: owner decision)."
+- QUICKSTART.md (install): "The two executables are built with full RELRO and a non-executable stack; they are not
+  position-independent (PIE), a documented exception — see HARDENING.txt in the package (owner decision REV-D4)."
 - HANDOFF.md section 2 (State): "2026-12-19, lane B — package launchers (REV-D4, review R09/R10): the launchers
   find the package through their real location (symbolic links followed, a linked bin directory included) and
   remove every LD_* variable before the bundled loader starts; the dist smoke tests links, a moved package, paths

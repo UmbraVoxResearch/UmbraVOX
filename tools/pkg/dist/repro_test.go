@@ -102,6 +102,11 @@ func TestCompareArtifacts(t *testing.T) {
 	oneDiff(func(x *Artifact) { x.Size = 11 })
 	oneDiff(func(x *Artifact) { x.VersionLine = "other" })
 	oneDiff(func(x *Artifact) { x.Toolchain["gcc"] = "15" })
+	// REV-D4: a second build whose executables hardened differently (here:
+	// PIE in one and not in the other) is not the same package.
+	oneDiff(func(x *Artifact) {
+		x.Hardening = map[string]ELFHardening{"libexec/umbravox": {PIE: true, RELRO: RelroFull, NX: true}}
+	})
 	// A target missing from or extra in the second build is never reproducible.
 	if ts, all := CompareArtifacts([]Artifact{a}, nil); all || ts[0].SHA256Repro != "" {
 		t.Fatalf("missing target accepted: %+v", ts)

@@ -110,7 +110,8 @@ func CompareArtifacts(first, second []Artifact) ([]ReproTarget, bool) {
 		delete(byID, a.Target)
 		t := ReproTarget{Target: a.Target, Path: a.Path, SHA256: a.SHA256, SHA256Repro: b.SHA256, SizeDiff: b.Size - a.Size}
 		t.Equal = a.Path == b.Path && a.Size == b.Size && a.SHA256 == b.SHA256 &&
-			a.VersionLine == b.VersionLine && a.Profile == b.Profile && sameToolchain(a.Toolchain, b.Toolchain)
+			a.VersionLine == b.VersionLine && a.Profile == b.Profile && sameToolchain(a.Toolchain, b.Toolchain) &&
+			sameHardening(a.Hardening, b.Hardening)
 		all = all && t.Equal
 		out = append(out, t)
 	}

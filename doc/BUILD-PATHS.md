@@ -58,24 +58,37 @@ All commands share the same disk setup:
   │   │   packaging/linux-x86_64/launcher.sh (POSIX sh: the package found through
   │   │   the launcher's real path, symbolic links followed; every LD_* variable
   │   │   removed before the bundled loader starts; REV-D4)
-  │   ├── share/doc/umbravox/{LICENSE,NOTICE,INSTALL.txt,STATUS.txt,BUNDLED-LIBRARIES.txt}
+  │   ├── share/doc/umbravox/{LICENSE,NOTICE,INSTALL.txt,STATUS.txt,HARDENING.txt,
+  │   │                          BUNDLED-LIBRARIES.txt}
+  │   ├── hardening of both executables read with readelf BEFORE archiving (REV-D4,
+  │   │   review R11): full RELRO (GNU_RELRO + BIND_NOW, linked in UmbraVox.cabal)
+  │   │   and a non-executable stack required; PIE recorded, not required (the
+  │   │   documented exception, doc/RELEASES.md "Package hardening"); gcc-built
+  │   │   controls show the judge and the requirement are not vacuous; the
+  │   │   measurements go into HARDENING.txt and stage.json (hardening)
   │   ├── deterministic tar.gz (sorted, mtime = commit time, uid/gid 0, gzip -n)
   │   └── smoke test of the EXTRACTED archive, empty environment, under a path with
   │       spaces: --version says profile=strict, every library resolves inside the
   │       package, tooling subcommand refused, headless refuses an unknown option,
   │       launchers start through absolute/relative/chained symbolic links, a linked
   │       bin directory and a moved package, and hand the bundled loader no LD_*
-  │       (with a control showing the loader honours them without the launcher)
+  │       (with a control showing the loader honours them without the launcher);
+  │       the hardening measured again on the extracted executables must equal
+  │       the packaged measurement and HARDENING.txt must state it
   │       → stage.json
   └── host: validate the stage (run token, target set exact, names, version,
             profile, smoke PASS, archive structure: no links/traversal, ELF
-            x86-64, bin/ launchers executable #!/bin/sh), write dist.partial-<token>/ with SHA256SUMS and
+            x86-64, bin/ launchers executable #!/bin/sh, executables full RELRO and
+            non-executable stack read from the ELF's program headers and PT_DYNAMIC
+            by tools/pkg/dist itself, the stage's hardening record equal to that
+            measurement), write dist.partial-<token>/ with SHA256SUMS and
             BUILD-MANIFEST.json, re-verify, rename to dist/.  Any failure: no dist/.
 
 dist/                             UNSIGNED-DEVELOPMENT-NOT-PRODUCTION (never published by a build)
   ├── BUILD-MANIFEST.json          run token, source commit/tree/dirty, registry sha256,
   │                                version, toolchain (GHC, cabal, gcc, glibc, VM system),
-  │                                per-target path/size/sha256/smoke checks, research targets
+  │                                per-target path/size/sha256/smoke checks/hardening
+  │                                (pie, relro, nx per executable), research targets
   ├── SHA256SUMS
   └── linux-x86_64/umbravox-<version>-linux-x86_64-strict.tar.gz
 
@@ -95,7 +108,7 @@ dist/                             UNSIGNED-DEVELOPMENT-NOT-PRODUCTION (never pub
   ├── host: the log must show the library and both executables built and at
   │         least one module compiled, never "Up to date"; the stage is
   │         validated like a build's; every package's path, size, sha256,
-  │         version line and toolchain compared with dist/
+  │         version line, toolchain and hardening record compared with dist/
   └── build/dist-reproducibility/<manifest sha256>.json (+ the second build's
             packages beside it): REPRODUCIBLE or NOT-REPRODUCIBLE; exit 0 only
             for REPRODUCIBLE. Same VM image and dependency store as the first

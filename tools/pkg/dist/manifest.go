@@ -319,8 +319,16 @@ func (m *Manifest) checkTargets(dir string, reg *Registry) error {
 		if a.Path != t.ID+"/"+t.ArtifactName(m.Version) || a.Profile != t.Profile {
 			return fmt.Errorf("target %s: path %q profile %q do not match the registry", t.ID, a.Path, a.Profile)
 		}
-		if err := CheckArchive(filepath.Join(dir, filepath.FromSlash(a.Path)), t.RootDir(m.Version)); err != nil {
+		file := filepath.Join(dir, filepath.FromSlash(a.Path))
+		measured, err := InspectArchive(file, t.RootDir(m.Version))
+		if err != nil {
 			return err
+		}
+		// The manifest's hardening record must be what the package's ELF
+		// says (REV-D4): a record that claims a state the bytes do not
+		// have is refused like a wrong digest.
+		if err := ValidateHardening(a.Hardening, measured); err != nil {
+			return fmt.Errorf("%s: %w", a.Path, err)
 		}
 		delete(byID, t.ID)
 	}

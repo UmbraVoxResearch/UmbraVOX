@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "revision": "2026-12-18.1",
+  "revision": "2026-12-19.1",
   "authority": "Owner decisions D07-A, S1/S2 (2026-12-15) and MVP-BUILD-01 (2026-12-18): the first MVP target is Linux x86-64 terminal. A target becomes required only by an owner-approved change to this file with its builder and installed smoke test (UAT-33).",
   "targets": [
     {
@@ -13,7 +13,7 @@
       "artifact": "umbravox-{version}-linux-x86_64-strict.tar.gz",
       "builder": "dev-vm-linux-x86_64",
       "roles": ["client-tui", "headless", "relay", "bootstrap"],
-      "smoke": "extract the exact archive in the dev VM with an empty environment; bin/umbravox --version reports profile=strict; every library resolves inside the package; tooling subcommands refused; umbravox-headless refuses an unknown option",
+      "smoke": "extract the exact archive in the dev VM with an empty environment; bin/umbravox --version reports profile=strict; every library resolves inside the package; tooling subcommands refused; umbravox-headless refuses an unknown option; both executables full RELRO and non-executable stack (readelf; REV-D4), PIE recorded",
       "support": "required",
       "status": "development"
     },
