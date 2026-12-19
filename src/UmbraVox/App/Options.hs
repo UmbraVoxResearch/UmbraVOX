@@ -21,6 +21,9 @@ module UmbraVox.App.Options
     , setOptions
     , OptionKey(..)
     , optionKeys
+    , availableOptionKeys
+    , optionAvailable
+    , requireOptionKey
     , parseConfigText
     , parseSwitches
     , parseSwitch
@@ -42,6 +45,7 @@ import System.Directory (createDirectoryIfMissing, doesFileExist, getHomeDirecto
 import System.FilePath ((</>), takeDirectory)
 import System.IO (IOMode(..), hPutStr, withFile)
 import System.IO.Unsafe (unsafePerformIO)
+import UmbraVox.App.Capabilities (Capability(..), capabilityAllowed, requireCapability)
 #ifndef mingw32_HOST_OS
 import Data.Bits ((.&.), (.|.))
 import System.Posix.Files
@@ -92,63 +96,97 @@ setOptions :: Options -> IO ()
 setOptions = writeIORef optionsRef
 
 -- | One key: its name in the file (the switch is @--@ and the name with
--- dashes), whether it is on/off, and how a value sets it.
+-- dashes), whether it is on/off, how a value sets it, and the capability
+-- it needs when the active profile may refuse it (the one capability
+-- table, 'UmbraVox.App.Capabilities'): a refused key is refused when it
+-- is parsed, from the file or the command line, and is not listed in the
+-- usage text.
 data OptionKey = OptionKey
     { okName  :: String
     , okFlag  :: Bool
     , okHelp  :: String
     , okSet   :: String -> Either String (Options -> Options)
+    , okCapability :: Maybe Capability
     }
 
 optionKeys :: [OptionKey]
 optionKeys =
-    [ int "port" "listening port" (\v o -> o { optPort = v }) 1 65535
-    , flag "debug_log" "write the runtime log (development builds)" (\v o -> o { optDebugLog = v })
-    , str "peers" "host:port,... to connect to at start" (\v o -> o { optPeers = v })
-    , flag "allow_loopback" "accept loopback addresses in peers (tests)" (\v o -> o { optAllowLoopback = v })
-    , flag "dht" "take part in the DHT for this run" (\v o -> o { optDHT = v })
-    , str "dht_bootstrap" "host:port#key,... DHT bootstrap nodes" (\v o -> o { optDHTBootstrap = v })
-    , str "dht_bootstrap_dns" "DNS name of the bootstrap TXT records" (\v o -> o { optDHTBootstrapDNS = v })
-    , flag "dht_bootstrap_node" "run as a DHT bootstrap node" (\v o -> o { optDHTBootstrapNode = v })
-    , str "advertised_endpoint" "host:port,... published as our endpoints" (\v o -> o { optAdvertised = v })
-    , str "rendezvous" "host:port of a private rendezvous service" (\v o -> o { optRendezvous = v })
-    , str "rendezvous_namespace" "namespace at the rendezvous service" (\v o -> o { optRendezvousNs = v })
-    , str "relays" "host:port#key,... relays to park at" (\v o -> o { optRelays = v })
-    , int "relay_for_contacts" "port of our relay for contacts" (\v o -> o { optRelayForContacts = v }) 1 65535
-    , oneOf "requests" "none or card: who may send you a contact request, for this run only"
+    [ intKey "port" "listening port" (\v o -> o { optPort = v }) 1 65535
+    , flagKey "debug_log" "write the runtime log to DATA/umbravox.log (off by default; event names, no content)"
+        (\v o -> o { optDebugLog = v })
+    , strKey "peers" "host:port,... to connect to at start" (\v o -> o { optPeers = v })
+    , flagKey "allow_loopback" "accept loopback addresses in peers (tests)" (\v o -> o { optAllowLoopback = v })
+    , flagKey "dht" "take part in the DHT for this run" (\v o -> o { optDHT = v })
+    , strKey "dht_bootstrap" "host:port#key,... DHT bootstrap nodes" (\v o -> o { optDHTBootstrap = v })
+    , strKey "dht_bootstrap_dns" "DNS name of the bootstrap TXT records" (\v o -> o { optDHTBootstrapDNS = v })
+    , flagKey "dht_bootstrap_node" "run as a DHT bootstrap node" (\v o -> o { optDHTBootstrapNode = v })
+    , strKey "advertised_endpoint" "host:port,... published as our endpoints" (\v o -> o { optAdvertised = v })
+    , (strKey "rendezvous" "host:port of a private rendezvous service" (\v o -> o { optRendezvous = v }))
+        `needs` CapRendezvous
+    , (strKey "rendezvous_namespace" "namespace at the rendezvous service" (\v o -> o { optRendezvousNs = v }))
+        `needs` CapRendezvous
+    , strKey "relays" "host:port#key,... relays to park at" (\v o -> o { optRelays = v })
+    , intKey "relay_for_contacts" "port of our relay for contacts" (\v o -> o { optRelayForContacts = v }) 1 65535
+    , oneOfKey "requests" "none or card: who may send you a contact request, for this run only"
         ["none", "card"] (\v o -> o { optRequests = v })
-    , flag "relay_only" "contacts through relays only (needs a relay), for this run only" (\v o -> o { optRelayOnly = v })
-    , str "identity_store" "identity store file" (\v o -> o { optIdentityStore = v })
-    , str "passphrase_file" "file (0600) holding the store passphrase" (\v o -> o { optPassphraseFile = v })
-    , str "relay_key_file" "umbravox relay: the relay key file" (\v o -> o { optRelayKeyFile = v })
-    , int "relay_port" "umbravox relay: TCP port" (\v o -> o { optRelayPort = v }) 1 65535
-    , str "relay_host" "umbravox relay: host shown in the entry" (\v o -> o { optRelayHost = v })
+    , flagKey "relay_only" "contacts through relays only (needs a relay), for this run only" (\v o -> o { optRelayOnly = v })
+    , strKey "identity_store" "identity store file" (\v o -> o { optIdentityStore = v })
+    , strKey "passphrase_file" "file (0600) holding the store passphrase" (\v o -> o { optPassphraseFile = v })
+    , strKey "relay_key_file" "umbravox relay: the relay key file" (\v o -> o { optRelayKeyFile = v })
+    , intKey "relay_port" "umbravox relay: TCP port" (\v o -> o { optRelayPort = v }) 1 65535
+    , strKey "relay_host" "umbravox relay: host shown in the entry" (\v o -> o { optRelayHost = v })
     ]
-  where
-    str n h set = OptionKey n False h $ \v ->
-        Right (set (if null v then Nothing else Just v))
-    flag n h set = OptionKey n True h $ \v -> case map toLower v of
-        x | x `elem` ["on", "1", "true", "yes"] -> Right (set (Just True))
-          | x `elem` ["off", "0", "false", "no"] -> Right (set (Just False))
-          | otherwise -> Left (n ++ ": on or off, not " ++ show v)
-    int :: String -> String -> (Maybe Int -> Options -> Options) -> Int -> Int -> OptionKey
-    int n h set lo hi = OptionKey n False h $ \v ->
-        let x = read v :: Int
-        in if null v then Right (set Nothing)
-        else if all isDigit v && length v <= 9 && x >= lo && x <= hi
-            then Right (set (Just x))
-            else Left (n ++ ": a number from " ++ show lo ++ " to " ++ show hi ++ ", not " ++ show v)
-    -- A key with a fixed set of names (lower case), or nothing when empty.
-    oneOf :: String -> String -> [String] -> (Maybe String -> Options -> Options) -> OptionKey
-    oneOf n h names set = OptionKey n False h $ \v ->
-        if null v then Right (set Nothing)
-        else if map toLower v `elem` names then Right (set (Just (map toLower v)))
-        else Left (n ++ ": " ++ intercalate " or " names ++ ", not " ++ show v)
+
+-- | A string key: nothing when the value is empty.
+strKey :: String -> String -> (Maybe String -> Options -> Options) -> OptionKey
+strKey n h set = OptionKey n False h (\v ->
+    Right (set (if null v then Nothing else Just v))) Nothing
+
+-- | An on/off key.
+flagKey :: String -> String -> (Maybe Bool -> Options -> Options) -> OptionKey
+flagKey n h set = OptionKey n True h (\v -> case map toLower v of
+    x | x `elem` ["on", "1", "true", "yes"] -> Right (set (Just True))
+      | x `elem` ["off", "0", "false", "no"] -> Right (set (Just False))
+      | otherwise -> Left (n ++ ": on or off, not " ++ show v)) Nothing
+
+-- | An integer key within a range.
+intKey :: String -> String -> (Maybe Int -> Options -> Options) -> Int -> Int -> OptionKey
+intKey n h set lo hi = OptionKey n False h (\v ->
+    let x = read v :: Int
+    in if null v then Right (set Nothing)
+    else if all isDigit v && length v <= 9 && x >= lo && x <= hi
+        then Right (set (Just x))
+        else Left (n ++ ": a number from " ++ show lo ++ " to " ++ show hi ++ ", not " ++ show v)) Nothing
+
+-- | A key with a fixed set of names (lower case), or nothing when empty.
+oneOfKey :: String -> String -> [String] -> (Maybe String -> Options -> Options) -> OptionKey
+oneOfKey n h names set = OptionKey n False h (\v ->
+    if null v then Right (set Nothing)
+    else if map toLower v `elem` names then Right (set (Just (map toLower v)))
+    else Left (n ++ ": " ++ intercalate " or " names ++ ", not " ++ show v)) Nothing
+
+-- | The capability a key needs, if the profile may refuse it.
+needs :: OptionKey -> Capability -> OptionKey
+needs key cap = key { okCapability = Just cap }
 
 lookupKey :: String -> Maybe OptionKey
 lookupKey n = case filter ((== n) . okName) optionKeys of
     (k : _) -> Just k
     [] -> Nothing
+
+-- | Whether the active profile offers a key.
+optionAvailable :: OptionKey -> Bool
+optionAvailable key = maybe True capabilityAllowed (okCapability key)
+
+-- | Every key the active profile offers (the usage text and the
+-- generated configuration file list only these).
+availableOptionKeys :: [OptionKey]
+availableOptionKeys = filter optionAvailable optionKeys
+
+-- | Fail closed for a key the profile refuses: 'Right' when it is
+-- offered, 'Left' with the capability's reason otherwise.
+requireOptionKey :: OptionKey -> Either String ()
+requireOptionKey key = maybe (Right ()) requireCapability (okCapability key)
 
 -- | The settings of a configuration file, strictly: every line is blank,
 -- a comment or @key = value@ with a known key, each key at most once.
@@ -164,6 +202,7 @@ parseConfigText text = go [] id (zip [1 :: Int ..] (lines text))
                 let k = trim k0; v = trim v0
                 key <- maybe (Left (at n (unknown k))) Right (lookupKey k)
                 if k `elem` seen then Left (at n (k ++ " is given twice")) else do
+                    either (Left . at n) Right (requireOptionKey key)
                     set <- either (Left . at n) Right (okSet key v)
                     go (k : seen) (set . acc) rest
       where s = trim raw
@@ -190,15 +229,20 @@ parseSwitch args = case args of
     ("--data" : d : rest) -> Just (Right (\o -> o { optData = Just d }, rest))
     ("--config" : f : rest) -> Just (Right (\o -> o { optConfig = Just f }, rest))
     [a] | a `elem` ["--data", "--config"] -> Just (Left (a ++ " needs a value"))
-    (a : rest) | "--" `isPrefixOf` a, Just key <- lookupKey (switchKey a) -> Just $
-        if okFlag key
-            then (\set -> (set, rest)) <$> okSet key "on"
-            else case rest of
-                (v : rest') -> (\set -> (set, rest')) <$> okSet key v
-                [] -> Left (a ++ " needs a value")
+    (a : rest) | "--" `isPrefixOf` a, Just key <- lookupKey (switchKey a) ->
+        Just (either Left (\() -> switchValue a key rest) (requireOptionKey key))
     _ -> Nothing
   where
     switchKey = map (\c -> if c == '-' then '_' else c) . drop 2
+
+-- | A switch's value: none for an on/off key, the next argument for the
+-- others.
+switchValue :: String -> OptionKey -> [String] -> Either String (Options -> Options, [String])
+switchValue a key rest
+    | okFlag key = (\set -> (set, rest)) <$> okSet key "on"
+    | otherwise = case rest of
+        (v : rest') -> (\set -> (set, rest')) <$> okSet key v
+        [] -> Left (a ++ " needs a value")
 
 -- | The data directory: @--data@, else @~/.umbravox@.
 dataDirectory :: Options -> IO FilePath
@@ -271,7 +315,8 @@ configInitText role = unlines $
     , "# value refuses the start.  Keep this file writable by you only."
     , "" ] ++ concatMap entry roleKeys ++
     [ "", "# Other keys (unused by this role):" ] ++
-    [ "# " ++ okName k ++ " = " ++ off k | k <- optionKeys, okName k `notElem` roleKeys ]
+    [ "# " ++ okName k ++ " = " ++ off k
+    | k <- availableOptionKeys, okName k `notElem` roleKeys ]
   where
     roleName = case role of
         RoleBootstrap -> "DHT bootstrap node"

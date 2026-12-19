@@ -27,8 +27,7 @@ import UmbraVox.Identity.Store
     ( createIdentityStore, identityStoreContacts, scCapability
     , scEd25519Public, scVerified )
 import UmbraVox.TUI.Input (handleDialog)
-import UmbraVox.TUI.RuntimeCommand
-    ( RuntimeCommand(..), commandForMenuItem, runRuntimeCommand )
+import UmbraVox.TUI.RuntimeCommand (commandForMenuItem, runRuntimeCommand)
 import UmbraVox.TUI.Types
 
 invitationURIPrefix :: String
@@ -141,7 +140,9 @@ invitationRoundTrip stA stB inviter inviteeFp = do
             closed <- assertEq "add contact prompt closes" Nothing modeB
             stored <- checkInviteeContact stB inviter inviteeFp
             statusB <- readIORef (asStatusMsg stB)
-            let addedPrefix = "Contact added (pending): "
+            -- Since a752d418 (WF-02) an invitation URI reports that it was
+            -- applied; the pending state is checked on the stored contact above.
+            let addedPrefix = "Invitation applied: "
             statusOk <- assertEq "add contact status" addedPrefix
                 (take (length addedPrefix) statusB)
             pure (shown && prefixOk && checked && closed && stored && statusOk)

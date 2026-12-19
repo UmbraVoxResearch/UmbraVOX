@@ -14,6 +14,7 @@ module UmbraVox.BuildProfile
     , BuildPlugin(..)
     , buildChasteOnly
     , buildProfileName
+    , releaseProfileName
     , buildPluginRegistry
     , extensionPluginRegistry
     , allKnownPlugins
@@ -163,6 +164,20 @@ buildProfileName :: String
 buildProfileName
     | buildChasteOnly = "chaste-only"
     | otherwise = "standard"
+
+-- | The release profile of these bytes: @strict@ (cabal flag
+-- @mvp-profile@, the production MVP) or @development@.
+--
+-- Wording (critical review of v0.7.0, R07): /profile/ always means this
+-- release profile and /build/ always means the compile flavour
+-- ('buildProfileName').  The version line (@profile=... build=...@, kept
+-- for the package smoke test), the start-up text and the Settings and
+-- About dialogs use the two words the same way; a surface that shows one
+-- of them labels it as such.
+releaseProfileName :: String
+releaseProfileName
+    | mvpStrictProfile = "strict"
+    | otherwise = "development"
 
 allPluginIds :: [BuildPluginId]
 allPluginIds = [minBound .. maxBound]

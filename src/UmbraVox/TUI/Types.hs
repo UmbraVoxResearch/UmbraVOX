@@ -10,7 +10,10 @@ module UmbraVox.TUI.Types
     , MenuTab(..)
     , menuTabLabel
     , menuTabUnderlineIndex
+    , menuTabEntries
     , menuTabItems
+    , RuntimeCommand(..)
+    , commandCapability
     , AppState(..)
     , asConfig
     , asRunning
@@ -29,8 +32,8 @@ module UmbraVox.TUI.Types
 
 import Data.IORef (IORef)
 
-import UmbraVox.BuildProfile
-    ( BuildPluginId(..), MVPFeature(..), mvpFeatureGate, pluginEnabled )
+import UmbraVox.App.Capabilities (Capability(..), capabilityAllowed)
+import UmbraVox.Network.Discovery (DiscoverySource(..))
 
 -- Re-export domain types from their new neutral namespaces.
 -- Existing imports of UmbraVox.TUI.Types continue to work unchanged.
@@ -57,22 +60,138 @@ menuTabUnderlineIndex :: MenuTab -> Maybe Int
 menuTabUnderlineIndex MenuQuit = Just 1
 menuTabUnderlineIndex _        = Nothing
 
+-- | Every menu item with the command it runs: one list per tab, so the
+-- rendered label and the dispatched command can never disagree.  The
+-- items the active profile refuses ('commandCapability') are left out here
+-- and in 'menuTabItems' alike (one capability source of truth,
+-- 'UmbraVox.App.Capabilities'; review of v0.7.0, R02/R04/R07).
+menuTabEntries :: MenuTab -> [(String, RuntimeCommand)]
+menuTabEntries tab =
+    [(label, cmd) | (label, cmd) <- allMenuEntries tab, offered cmd]
+  where
+    offered cmd = maybe True capabilityAllowed (commandCapability cmd)
+
 menuTabItems :: MenuTab -> [String]
-menuTabItems MenuHelp     = ["Help", "About"]
-menuTabItems MenuPrefs
-    = ["Settings", "Toggle Rich Text"]
-    ++ (if pluginEnabled PluginChatTransfer then ["Export Chat", "Import Chat"] else [])
-    ++ [ "New Bridge Chat" ]
-    -- Groups are excluded from the strict MVP profile until R3.1 (S1); the
-    -- items stay in step with RuntimeCommand.menuPrefsCommands.
-    ++ (if either (const False) (const True) (mvpFeatureGate MVPGroupMessaging)
-            then ["Create Group", "Invite To Group", "Remove From Group", "Rekey Group"]
-            else [])
-menuTabItems MenuIdentity =
-    [ "Regenerate Key", "Export Keys", "Import Keys", "Toggle Key Info"
-    , "Add Contact", "Verify Contact", "Remove Contact", "Create Invitation"
+menuTabItems = map fst . menuTabEntries
+
+-- | Every item of every tab, whatever the profile.
+allMenuEntries :: MenuTab -> [(String, RuntimeCommand)]
+allMenuEntries MenuHelp =
+    [ ("Help", CmdShowHelp), ("About", CmdShowAbout) ]
+allMenuEntries MenuPrefs =
+    [ ("Settings", CmdOpenSettings), ("Toggle Rich Text", CmdToggleRichText)
+    , ("Export Chat", CmdExportChat), ("Import Chat", CmdImportChat)
+    , ("New Bridge Chat", CmdNewBridgeChat)
+    , ("Create Group", CmdCreateGroup), ("Invite To Group", CmdInviteGroupMember)
+    , ("Remove From Group", CmdRemoveGroupMember), ("Rekey Group", CmdRekeyGroup)
     ]
-menuTabItems MenuQuit     = ["Quit"]
+allMenuEntries MenuIdentity =
+    [ ("Regenerate Key", CmdOpenRegenKey), ("Export Keys", CmdOpenExportWarn)
+    , ("Import Keys", CmdOpenImportKey), ("Toggle Key Info", CmdToggleKeyInfo)
+    , ("Add Contact", CmdAddContact), ("Verify Contact", CmdVerifyContact)
+    , ("Remove Contact", CmdRemoveContact), ("Create Invitation", CmdCreateInvitation)
+    ]
+allMenuEntries MenuQuit =
+    [ ("Quit", CmdQuit) ]
+
+-- | A command the interface dispatches (menu, shortcut, mouse, prompt).
+data RuntimeCommand
+    = CmdOpenNewConversation
+    | CmdOpenBrowse
+    | CmdOpenVerify
+    | CmdShowHelp
+    | CmdShowAbout
+    | CmdOpenSettings
+    | CmdOpenKeys
+    | CmdRenameContact
+    | CmdToggleRichText
+    | CmdInsertBold
+    | CmdInsertItalic
+    | CmdInsertColor
+    | CmdInsertLink
+    | CmdInsertEmoji
+    | CmdSendCurrentMessage
+    | CmdClearInput
+    | CmdSetListenPort Int
+    | CmdStartListener Int
+    | CmdConnectPeer String (Maybe Int)
+    | CmdConnectGroup [String]
+    | CmdSetDisplayName String
+    | CmdSetDBPath FilePath
+    | CmdSetRetentionDays Int
+    | CmdSetDebugLogPath FilePath
+    | CmdClearSelectedHistory
+    | CmdToggleMDNS
+    | CmdSetRelays String
+    | CmdOpenPrivacy
+      -- ^ The Privacy panel (F5, a click on the status bar's privacy
+      -- tag, Settings > Security > c).
+    | CmdToggleRequests
+      -- ^ Privacy panel 1: who may send a request, none or card (kept in
+      -- the identity store).
+    | CmdToggleRelayOnly
+      -- ^ Privacy panel 2: contacts through relays only (needs a relay).
+    | CmdOpenRequests
+      -- ^ The pending contact requests (Privacy panel, r).
+    | CmdShowContactCard
+      -- ^ The user's contact card (Privacy panel, k).
+    | CmdConnectCard String
+      -- ^ Connect with a contact card (the connect prompt).
+    | CmdToggleDHT
+    | CmdTogglePath
+    | CmdToggleOffline
+    | CmdSetContactRelayPort String
+    | CmdTogglePersistentStorage
+    | CmdToggleAutoSave
+    | CmdToggleDebugLogging
+    | CmdTogglePlugin String
+    | CmdExportChat
+    | CmdImportChat
+    | CmdOpenRegenKey
+    | CmdOpenExportWarn
+    | CmdOpenImportKey
+    | CmdToggleKeyInfo
+    | CmdAddContact
+    | CmdVerifyContact
+    | CmdRemoveContact
+    | CmdCreateInvitation
+    | CmdCreateGroup
+    | CmdInviteGroupMember
+    | CmdRemoveGroupMember
+    | CmdRekeyGroup
+    | CmdNewBridgeChat
+    | CmdToggleDiscoverySource Int
+      -- ^ The discovery source at the index in @[minBound .. maxBound]@ of
+      -- 'DiscoverySource'.
+    | CmdQuit
+    deriving stock (Eq, Show)
+
+-- | The capability a command needs, when it needs one.  This one table
+-- decides what is rendered ('menuTabEntries', the Help and About text, the
+-- Settings tabs, the keys dialog buttons) and what 'runRuntimeCommand'
+-- dispatches; a command without a capability is offered in every profile.
+commandCapability :: RuntimeCommand -> Maybe Capability
+commandCapability cmd = case cmd of
+    CmdOpenExportWarn -> Just CapIdentityExport
+    CmdOpenImportKey -> Just CapIdentityExport
+    CmdExportChat -> Just CapChatTransfer
+    CmdImportChat -> Just CapChatTransfer
+    CmdNewBridgeChat -> Just CapBridge
+    CmdTogglePersistentStorage -> Just CapStorageSettings
+    CmdToggleAutoSave -> Just CapStorageSettings
+    CmdSetDBPath _ -> Just CapStorageSettings
+    CmdSetRetentionDays _ -> Just CapStorageSettings
+    CmdClearSelectedHistory -> Just CapStorageSettings
+    CmdTogglePlugin _ -> Just CapPluginSettings
+    CmdToggleDiscoverySource ix
+        | ix == fromEnum DiscDNS -> Just CapDNSDiscovery
+        | otherwise -> Nothing
+    CmdConnectGroup _ -> Just CapGroups
+    CmdCreateGroup -> Just CapGroups
+    CmdInviteGroupMember -> Just CapGroups
+    CmdRemoveGroupMember -> Just CapGroups
+    CmdRekeyGroup -> Just CapGroups
+    _ -> Nothing
 
 -- | Full application state: domain state wrapped in 'CoreState' plus
 -- TUI-only presentation fields.

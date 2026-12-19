@@ -1,3 +1,28 @@
+Strict surface allowlist: one capability table (2026-12-19; UNRELEASED)
+- Review of v0.7.0, R02, R04, R07, R13 (REV-02, REV-03). One capability
+  table (`App/Capabilities.hs`) says what the strict profile refuses:
+  identity export and import, chat export and import, the Signal bridge,
+  storage settings, plugin settings, DNS SRV discovery, groups, the
+  rendezvous service and `--ephemeral`. The menus, Help, About and the
+  Preferences tabs (no Storage or Plugins tab in strict) are rendered from
+  it, and the dispatcher refuses a command again before it runs, so a
+  shortcut, a click or a stale index cannot reach a refused one. The
+  command line refuses `--ephemeral` and `--enable-plugin` when parsed;
+  the `rendezvous` and `rendezvous_namespace` keys are refused from the
+  file and as switches and are not in the usage text.
+- `umbravox-headless --help` and `-h` print the usage on stdout and exit
+  0 (before: exit 64). `umbravox --version` keeps
+  `umbravox <version> profile=<strict|development> build=<standard|chaste-only>`:
+  `profile` is the release profile, `build` the compile flavour; About and
+  the Advanced tab name the release profile. In strict the start prints
+  "Storage: messages are live only and not saved".
+- Tests: suite mvp-scope (both profiles) gains the capability table,
+  menu agreement, identity export/import, keys dialog, bridge, storage and
+  plugin settings, settings tabs, Help and About, DNS SRV, CLI flags,
+  option keys, headless help and profile wording checks. The stale
+  status expectation in tui-sim-invitation is corrected. No wire or
+  stored value changed; the `--version` line format is unchanged.
+
 Simple privacy settings: requests and relay-only (2026-12-18; UNRELEASED)
 - Owner decision MVP-S08. The named privacy stops (Glare, Daylight,
   Twilight, Dusk, Penumbra) are replaced by two settings kept in the

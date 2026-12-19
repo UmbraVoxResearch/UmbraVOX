@@ -9,6 +9,8 @@ module UmbraVox.Runtime.Headless
     , defaultHeadlessConfig
     , parseHeadlessArgs
     , headlessScenarios
+    , headlessUsage
+    , headlessHelpRequested
     , runHeadlessNode
     , createHeadlessState
     , initCoreRuntime
@@ -59,6 +61,25 @@ defaultHeadlessConfig = HeadlessConfig
 -- | The scenarios 'runHeadlessNode' implements.
 headlessScenarios :: [String]
 headlessScenarios = ["listen", "exchange"]
+
+-- | The usage text of @umbravox-headless@ (@--help@ or @-h@, on stdout,
+-- exit 0; review of v0.7.0, R13: @--help@ was refused as an unknown
+-- option before).
+headlessUsage :: String
+headlessUsage = unlines
+    [ "usage: umbravox-headless [--port N] [--agent-id N] [--timeout SECONDS]"
+    , "                               [--scenario listen|exchange] [--help]"
+    , "  --port N          listening port (default 7853)"
+    , "  --agent-id N      agent index, for the log (default 0)"
+    , "  --timeout SECONDS how long the scenario waits (default 60)"
+    , "  --scenario NAME   listen (default) or exchange"
+    , "The configuration file (DATA/config, or --config) is read at start;"
+    , "nothing is read from the environment."
+    ]
+
+-- | Whether the command line asks for the usage text.
+headlessHelpRequested :: [String] -> Bool
+headlessHelpRequested args = "--help" `elem` args || "-h" `elem` args
 
 -- | Parse the command line of @umbravox-headless@.
 --

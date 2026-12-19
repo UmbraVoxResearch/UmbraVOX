@@ -5,10 +5,10 @@ module UmbraVox.TUI.Menu
     ) where
 
 import Data.IORef (readIORef, writeIORef, modifyIORef')
+import UmbraVox.App.Capabilities (Capability(..), requireCapability)
 import UmbraVox.TUI.Types
 import UmbraVox.TUI.Actions (setStatus)
-import UmbraVox.TUI.RuntimeCommand
-    ( commandForMenuItem, runRuntimeCommand, RuntimeCommand(CmdOpenNewConversation, CmdQuit) )
+import UmbraVox.TUI.RuntimeCommand (commandForMenuItem, runRuntimeCommand)
 
 -- Menu handling -----------------------------------------------------------
 
@@ -60,9 +60,16 @@ handleMenu st key = case key of
     KeyCtrlQ   -> closeMenu st >> runRuntimeCommand st CmdQuit
     KeyCtrlD   -> closeMenu st >> runRuntimeCommand st CmdQuit
     KeyCtrlN   -> closeMenu st >> runRuntimeCommand st CmdOpenNewConversation
-    KeyCtrlG   -> closeMenu st >> setStatus st "Use Ctrl+G from the main screen to start a group chat"
+    KeyCtrlG   -> closeMenu st >> setStatus st menuCtrlGStatus
     -- All other keys (including KeyChar) are ignored
     _          -> pure ()
+
+-- | What Ctrl+G says while a menu is open: the shortcut's hint where
+-- groups are offered, the capability's refusal where they are not.
+menuCtrlGStatus :: String
+menuCtrlGStatus = case requireCapability CapGroups of
+    Left reason -> reason
+    Right () -> "Use Ctrl+G from the main screen to start a group chat"
 
 -- | Move between menu tabs with left/right arrows
 moveMenuTab :: AppState -> Int -> IO ()

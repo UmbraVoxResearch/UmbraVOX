@@ -6,6 +6,8 @@ import Control.Monad (void, when)
 import Data.IORef (newIORef, readIORef, writeIORef)
 import Data.List (intercalate, isPrefixOf)
 import qualified Data.ByteString.Char8 as C8
+import UmbraVox.App.Capabilities (Capability(..), capabilityAllowed)
+import UmbraVox.App.Cli (UiFlags(..), parseUiArgs, uiUsage, versionLine)
 import System.Environment (getArgs)
 import System.Exit (ExitCode(..), exitWith)
 import System.IO (hSetBuffering, hSetEncoding, hFlush, hSetEcho, hPutStr, hPutStrLn, stdout, stdin, stderr, utf8, BufferMode(..))
@@ -14,7 +16,8 @@ import Foreign.C.Types (CInt(..))
 import UmbraVox.App.RuntimeLog (logEvent, runtimeLoggingEnabled)
 import UmbraVox.Crypto.SecureBytes (SecureBytes, fromByteString)
 import UmbraVox.BuildProfile
-    (buildProfileName, buildSupportsDiscovery, buildSupportsPersistentStorage, mvpStrictProfile)
+    (buildProfileName, buildSupportsDiscovery, buildSupportsPersistentStorage, mvpStrictProfile
+    , releaseProfileName)
 import UmbraVox.Protocol.Encoding (defaultPorts)
 import UmbraVox.TUI.Types
 import UmbraVox.TUI.Render (getTermSize, clampSize, calcLayout, clearScreen,
@@ -38,61 +41,10 @@ import UmbraVox.App.Startup
 import UmbraVox.Plugin.Registry (pluginEnabled, resolveEnable, enablePlugin)
 import UmbraVox.Storage.Anthony (loadSetting)
 import UmbraVox.App.SwapCheck (swapIsActive)
-import UmbraVox.Version (version)
 
 ------------------------------------------------------------------------
 -- CLI flag parsing
 ------------------------------------------------------------------------
-
--- | Parsed CLI flags for the UI mode (the launch options, such as
--- @--port@ or @--relays@, are 'UmbraVox.App.Options' switches).
-data UiFlags = UiFlags
-    { uiMaxConnections    :: Maybe Int
-    , uiEphemeral         :: Bool        -- ^ --ephemeral: skip all disk writes
-    , uiNoConfig          :: Bool        -- ^ --no-config: ignore the configuration file
-    , uiEnablePlugins     :: [String]    -- ^ --enable-plugin <name>: enable named plugins
-    }
-
-defaultUiFlags :: UiFlags
-defaultUiFlags = UiFlags Nothing False False []
-
--- | The UI flags and the option switches, in any order.  Anything else is
--- refused (S2: unknown arguments were ignored in silence before).
-parseUiArgs :: [String] -> Either String (UiFlags, Options -> Options)
-parseUiArgs = go defaultUiFlags id
-  where
-    go flags sw args = case args of
-        [] -> Right (flags, sw)
-        ("--max-connections" : v : rest)
-            | Just n <- readMaybe v -> go flags{ uiMaxConnections = Just n } sw rest
-        ("--ephemeral" : rest) -> go flags{ uiEphemeral = True } sw rest
-        ("--no-config" : rest) -> go flags{ uiNoConfig = True } sw rest
-        ("--enable-plugin" : name : rest) ->
-            go flags{ uiEnablePlugins = uiEnablePlugins flags ++ [name] } sw rest
-        ("--reach" : _) -> Left
-            "reach is removed (the named privacy stops): use --requests none|card and --relay-only on|off"
-        _ -> maybe (Left ("unknown or incomplete argument " ++ unwords (take 1 args)))
-                   (>>= \(set, rest) -> go flags (set . sw) rest)
-                   (parseSwitch args)
-
-uiUsage :: String
-uiUsage = unlines $
-    [ "usage: umbravox [--data DIR] [--config FILE] [--no-config] [--ephemeral] [--OPTION VALUE ...]"
-    , "       umbravox config init --role bootstrap|relay [--data DIR | --config FILE]"
-    , "       umbravox --version | --help"
-    , "Options (configuration file key = value, or --key-with-dashes on the command line):" ] ++
-    [ "  " ++ okName k ++ (if okFlag k then " (on/off)" else "") ++ ": " ++ okHelp k | k <- optionKeys ]
-
--- | @umbravox --version@: version, then the compiled profile, one line.
-versionLine :: String
-versionLine = "umbravox " ++ version ++ " profile=" ++
-    (if mvpStrictProfile then "strict" else "development") ++
-    " build=" ++ buildProfileName
-
-readMaybe :: String -> Maybe Int
-readMaybe s = case reads s of
-    ((n, "") : _) -> Just n
-    _             -> Nothing
 
 -- | Apply parsed CLI flags on top of an already-initialised 'AppConfig'.
 applyUiFlags :: UiFlags -> AppConfig -> IO ()
@@ -388,7 +340,10 @@ runUi flags = do
     putStrLn ""
     putStrLn "  UmbraVOX - Post-Quantum Encrypted Messaging"
     putStrLn ""
-    putStrLn $ "  Build profile: " ++ buildProfileName
+    -- "profile" is the release profile, "build" the compile flavour
+    -- (review of v0.7.0, R07); the version line uses the same words.
+    putStrLn $ "  Profile: " ++ releaseProfileName
+        ++ " (build flavour " ++ buildProfileName ++ ")"
     resolveStorageMode cfg
     printActivePlugins cfg
     loadPersistedUiSettings cfg st
@@ -435,10 +390,15 @@ startUiDiscovery cfg st =
 -- | Resolve the persistent-storage preference, prompting the user when no
 -- persisted preference exists.
 resolveStorageMode :: AppConfig -> IO ()
-resolveStorageMode cfg =
-    if not buildSupportsPersistentStorage
-        then putStrLn "  Storage: ephemeral mode (compile-time locked)"
-        else do
+resolveStorageMode cfg
+    -- The strict profile has no storage setting to offer (REV-03): the
+    -- identity and contacts are in the encrypted store, messages are not
+    -- saved, and no line suggests a mode to choose.
+    | mvpStrictProfile =
+        putStrLn "  Storage: messages are live only and not saved (the identity and contacts are in the encrypted store)"
+    | not buildSupportsPersistentStorage =
+        putStrLn "  Storage: ephemeral mode (compile-time locked)"
+    | otherwise = do
             persistedPreference <- resolvePersistencePreference cfg
             case persistedPreference of
                 Just True -> do
@@ -458,7 +418,10 @@ resolveStorageMode cfg =
 
 -- | Print the active plugins from the runtime plugin registry.
 printActivePlugins :: AppConfig -> IO ()
-printActivePlugins cfg = do
+printActivePlugins cfg
+    -- No plugin line where the profile has no plugin settings (REV-03).
+    | not (capabilityAllowed CapPluginSettings) = pure ()
+    | otherwise = do
     -- Print active plugins from the runtime plugin registry
     pluginReg <- readIORef (cfgPluginRegistry cfg)
     let activePluginIds =

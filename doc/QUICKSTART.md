@@ -48,7 +48,14 @@ configuration file and from command switches; a switch wins over the file.
   is refused (it was kept in the file it checked, so it checked nothing).
 - **Switches:** every key is also a switch, with dashes: `debug_log` is
   `--debug-log`; an on/off switch alone means on (`--dht`). `umbravox --help`
-  lists them. An unknown argument stops the start.
+  lists them. An unknown argument stops the start. The strict build also
+  stops the start on `--ephemeral` and `--enable-plugin NAME` (development
+  build options: the strict profile keeps its identity store and has no
+  plugin settings), naming the flag and the reason; `umbravox --version`
+  prints `umbravox <version> profile=<strict|development>
+  build=<standard|chaste-only>` (`profile` is the release profile, `build`
+  the compile flavour). `umbravox-headless --help` (or `-h`) prints its
+  usage and exits 0.
 - **A server's file:** `umbravox config init --role bootstrap` or
   `--role relay` (with `--data DIR` or `--config FILE`) writes a file with
   every option present and off, mode 0600, never over an existing one;
@@ -60,6 +67,14 @@ In the strict MVP profile the identity and contacts live in an encrypted
 store (`DATA/identity.store`, or the `identity_store` option), unlocked by
 a passphrase typed with no echo or read from a mode-0600 file named by the
 `passphrase_file` option.
+
+The strict build offers one surface on every route: no identity export or
+import (the identity never leaves the store), no chat export or import, no
+bridge chats, no storage or plugin preferences, no DNS SRV discovery, no
+groups and no rendezvous service. The menus, Help, About and the
+Preferences tabs (Simple, Discovery, Security, Advanced) do not list them,
+and the key, click, command or flag that would reach one is refused with
+the reason in the status line or at the start.
 
 **Known weakness (owner decision T15, 2026-12-15; threat model A02b):** the
 store key is one HKDF-SHA256 of the passphrase. There is no slow key
@@ -87,7 +102,7 @@ switch, above); a bootstrap list is data, not a trust root.
 |----------|---------|
 | `port = N` | The chat listener's TCP port. |
 | `peers = host:port,…` | Peers connected to at start (Settings > Discovery > 4 turns the source off). Loopback addresses are refused unless `allow_loopback = on` (tests). |
-| `debug_log = on` | Write the runtime log (development builds; the strict build writes none). |
+| `debug_log = on` | Write the runtime log `DATA/umbravox.log` (off by default; event names, no content; available in every profile). |
 | `dht = on` | Start DHT participation (Noise IK node) with the app. The TUI discovery toggle starts/stops it at runtime. |
 | `dht_bootstrap = host:port#keyhex,…` | Bootstrap nodes seeded into the routing table. Untrusted until the handshake authenticates them. |
 | `dht_bootstrap_dns = <domain>` | Also take bootstrap nodes from the TXT records of `_umbravox-dht.<domain>`, one `umbravox-dht=host:port#keyhex` entry per record (at most 16). Unset: nothing is queried. The record is not signed: the key in each entry stops impersonation of a listed node, but a spoofed DNS answer can point the node at other nodes, and the query tells your resolver you run UmbraVOX. A configured lookup that fails stops the DHT start. |
@@ -98,8 +113,8 @@ switch, above); a bootstrap list is data, not a trust root.
 | `requests = none\|card` | Who may send you a contact request, for this run (owner decision MVP-S08, 2026-12-18: the named privacy stops are replaced by two settings; the Privacy panel, F5, 1 changes it and keeps it in your encrypted identity store). `none` (default): only your contacts can connect. `card`: contacts, plus a holder of your contact card (Privacy panel k shows it; "new" makes a new one and the old stops working) arrives as a request. A request is not a session: it waits (at most 16, 10 minutes, 8 messages held unseen) until you answer it in the Privacy panel (r, then `1 a`, `1 b` or `1 i`: accept, block, ignore). Accepting makes the peer an accepted contact (UNVERIFIED until you compare fingerprints) and tells the peer at once; the peer's side becomes accepted when that notice arrives, and the two sides exchange their presence capabilities then (owner decisions MVP-S04/S05, 2026-12-18). There is no setting for requests from anyone or from nearby users: a stranger without a contact's or your card's knock is refused before a byte of your identity is sent, in every setting. A blocked key is refused in every setting. A session whose peer you have not verified shows `[?]` before its name and `[UNVERIFIED]` above the input, and gets no file. **Contacts are pending or accepted.** Only an accepted contact can chat as a contact, knock, be accepted inbound, publish or look up presence, or park at a relay; only an accepted contact can be marked verified (verification stays a separate, optional step). Add contact with a card (`umbravox://card#...`) stores the card's identity **pending** with the card, and sends nothing; connecting to that pending contact (or New connection 2 with the card) sends your request with the card's knock, and the contact becomes accepted when the peer accepts. Connecting to a typed address that is no contact's is refused in every setting (a contact's knock or your card's is always required, handshake version 3); a different key at a contact's address never answers, so nothing is taken from it. An invitation for an identity you already have refreshes its addresses, capability and relays and changes nothing else; a new one is stored pending. Blocking removes the contact. A store written by an earlier version opens with its verified contacts accepted and every other contact pending (send or accept a request again), and without the presence capabilities it stored (accepted contacts exchange new ones in their next session); the store is then written in a format the earlier version cannot open. The options apply to each start that sets them and are not stored. |
 | `relay_only = on\|off` | Contacts through relays only, for this run (Privacy panel, F5, 2 changes it and keeps it): nothing published to or looked up in the DHT, no mDNS, no direct connection in or out, invitations without your address; it needs a relay (`relays` or a stored one): `relay_only = on` without one stops the start, and a stored relay-only without one stays on and says so; your relay sees your address and whom you talk to, your contacts do not (they reach you only through relays you configured). Until the identity-hiding handshake (step 4), a relay also learns your identity key. With relay-only on the last relay cannot be removed, and only relays you configured are joined, never one only a contact names. Nothing is asked at start; DHT and LAN (mDNS) stay off until you turn them on (Settings > Discovery > 5 and 1); changing either setting turns both off, and relay-only refuses them. The two settings and both switches are kept in your encrypted identity store; the status bar shows them (`REQUESTS: NONE · DHT OFF · LAN OFF · IN OFF`, and `RELAY ONLY · …` with relay-only on). Also the Privacy panel (F5, a click on the status bar, or Settings > Security > c): requests (1), relay-only (2), requests pending (r), your contact card (k), DHT (d), LAN (l), the path (p: direct first with relays as backup, or direct only; kept in the store) and Go offline (o: every session and the listener closed, nothing connects, for this run). A malformed `relays` entry also stops the start. A `reach = …` line (the named privacy stops, replaced by the two settings) stops the start; a stop an earlier version stored is migrated once to the two settings (penumbra is relay-only on, dusk none, twilight card; daylight and glare become none with a one-time notice). |
 | `relay_for_contacts = <port>` | Relay for your verified contacts on this TCP port (only they may wait at it; anyone they gave the slot to can join them there). Offered to them in your encrypted presence with your first advertised host; it needs an advertised endpoint. It carries their traffic and sees their addresses, never content. Off while unset. Also Settings > Discovery > 8, for the session. |
-| `rendezvous = host:port` | Opt-in private rendezvous service (self-hosted or project-operated). Not part of the first MVP profile (S2, 2026-12-15); returns in R3.1. |
-| `rendezvous_namespace = name` | Record namespace expected from that service (default `rendezvous`). |
+| `rendezvous = host:port` | Opt-in private rendezvous service (self-hosted or project-operated). Not part of the first MVP profile (S2, 2026-12-15; the strict build refuses the key from the file and as a switch, and lists it nowhere); returns in R3.1. |
+| `rendezvous_namespace = name` | Record namespace expected from that service (default `rendezvous`); refused in the strict build like `rendezvous`. |
 
 Presence is invitation-scoped: a contact can find you only after importing
 the invitation v2 you sent them (`umbravox://invite#…`), and you can find

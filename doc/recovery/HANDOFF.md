@@ -111,6 +111,72 @@ locally, not pushed; full gates run on the batch before push).
   replace `reachMode`. No protocol wire value changed.
 - **Owner items:** independent review of MVP-S08; the T01/T03 review record.
 
+**A2 strict surface allowlist (lane A; implemented 2026-12-19, in the
+main checkout, committed by the driver, not pushed):**
+
+- **One capability table (`App/Capabilities.hs`).** `Capability` names
+  what the strict profile refuses: identity export/import, chat
+  export/import, the Signal bridge, storage settings, plugin settings,
+  DNS SRV discovery, groups, the rendezvous service, `--ephemeral`.
+  `capabilityAllowed` is compile-time (profile, build flavour, the
+  group/rendezvous gate); `requireCapability` gives the refusal text.
+- **Rendering and dispatch read it (R02).** The menu is one list of label
+  and command per tab (`menuTabEntries`, `TUI/Types.hs`, with
+  `commandCapability`); `commandForMenuItem` and `runRuntimeCommand` use
+  that list and the dispatcher refuses a command again before it runs, so
+  a shortcut, a click or a stale index cannot reach it. Help, About, the
+  Preferences tabs (Simple, Discovery, Security, Advanced in strict; no
+  Storage or Plugins tab), the Discovery tab's DNS SRV row, the keys
+  dialog's action row and the Ctrl+G text come from the same predicates.
+- **CLI and configuration (R04, R13).** `App/Cli.hs` (library, so the CLI
+  is testable): `--ephemeral` and `--enable-plugin` are refused when
+  parsed in strict; the option keys `rendezvous` and
+  `rendezvous_namespace` need the rendezvous capability and are refused
+  from the file and as switches; the usage text lists only offered keys.
+  `umbravox-headless --help` and `-h` print the usage on stdout and exit
+  0 before anything is read.
+- **Wording (R07).** `profile` is the release profile (strict or
+  development), `build` the compile flavour (standard or chaste-only):
+  `--version` keeps `umbravox <version> profile=<p> build=<b>` (the
+  package smoke test greps it); About and the Advanced tab say "Release
+  profile"; the start prints "Profile:" and, in strict, "Storage:
+  messages are live only and not saved".
+- **Kept, for the lead to confirm:** the runtime log (`debug_log`) stays
+  offered in strict (MVP-09-ACCEPTANCE-REGISTER says it is available);
+  the QUICKSTART row that said the strict build writes none is corrected.
+- **Tests** (`App/MVPScope.hs`, suite mvp-scope, run in both profiles):
+  capability table, menu entries agree, identity export/import refused
+  (dispatcher and keys dialog), keys dialog action row, bridge refused,
+  storage and plugin settings refused (registry, preference and DB flags
+  unchanged, no prompt), settings tabs, Help and About claims, DNS SRV
+  refused, CLI flags, option keys, headless help, profile wording: 74
+  checks in the development build, all pass in the strict build dir too
+  (`suites:mvp-scope,build-profile,mvp-gate,options`). Found on the way:
+  `settingsTabAt` sent an index past the end to the first tab (now the
+  last tab), and `TUI/Sim/Invitation.hs` expected the status a752d418
+  replaced ("Invitation applied"; that suite is outside the required
+  group) – both fixed.
+- **Run on this tree (lane A per-package checks only):** devbuild 0
+  errors 0 warnings (development and strict build dir); `./uv exec --
+  bash scripts/dev/suites.sh ...` rc=0 for mvp-scope, mvp-gate, options,
+  build-profile, tui-types, tui-render, tui-input, tui-sim-dialogs,
+  tui-sim-menu, tui-sim-settings-edge, tui-sim-shortcuts,
+  tui-sim-invitation, tui-sim-workflows, tui-sim-runtime, app-startup,
+  identity-startup; the complexity gate passed (420 files, max 8;
+  `./uv check complexity` and the same check inside the job; logs
+  `build/test-tmp/goose/a2-check2.log`, `a2-complexity2.log`). NOT run by
+  lane A (the driver runs them per batch): `./uv build`, `./uv test`,
+  `./uv test secure-mvp-strict`, `./uv check`.
+- **Open for T01/T03 review:** no wire or stored value changed. New
+  user-visible refusals: `--ephemeral: a run without disk writes
+  (--ephemeral) is a development-build option; ...`; `--enable-plugin x:
+  Plugin settings are not available in the strict profile`; the
+  rendezvous keys' `... follows the first MVP in release R3.1 ...`; the
+  status-line refusals of the menu commands. `--version` line format
+  unchanged.
+- **Owner items:** independent review of A2; REV-02/REV-03 on the
+  installed strict package; confirm the runtime log stays in strict.
+
 **2026-12-18, first implementation step (this commit):**
 
 - **UVS-BUILD-01 (started; UAT-31/33 partial).** `./uv build` now ends with a
@@ -321,7 +387,8 @@ In progress:
 
 ## 3. Next, in order
 
-**Immediately next (2026-12-18):** (a) WF-09 lock workflow (UAT-23); (b)
+**Immediately next (2026-12-19):** (a) WF-09 lock workflow (UAT-23; A3 of
+the review queue, brief `scripts/agent-pipeline/packages/WF-09-lock.md`); (b)
 UVS-BUILD-01 reproducibility check of `dist/` (two builds, equal digests) and
 `./uv release secure-mvp` consuming `dist/`; (c) UVS-05 LAN/DHT N1–N3 and
 card-scoped rendezvous (WF-06/08); (d) WF-05 relay quota (measured CGNAT
@@ -329,12 +396,17 @@ case), WF-07 signed bootstrap invitations; (e) T01/T03 review record for the
 UVRA payload, store v8 and the S08 settings keys. S08 (simple settings
 replacing the named stops; UVS-04/08, WF-10, UAT-02/16/24) is committed
 locally in the main checkout (2026-12-19, not pushed): section 2, "S08
-simple settings"; its full gates run with the batch before push.
+simple settings"; its full gates run with the batch before push. A2
+(strict surface allowlist; R02/R04/R07/R13, REV-02/REV-03) is in the main
+checkout, committed by the driver (2026-12-19, not pushed): section 2, "A2
+strict surface allowlist"; its full gates run with the batch before push.
+Review of v0.7.0 and the work queue: doc/recovery/REVIEW-2026-12-18-v0.7.0.md.
 
 **How it is worked (2026-12-18):** goose lanes per `doc/recovery/AGENT-PIPELINE.md`.
-Lane A (main checkout) takes the items above in order except (b). The step-1 work
-is `a752d418`; S08 is committed locally in the main checkout (2026-12-19,
-not pushed).
+Lane A (main checkout) takes the review queue's section 5 in order (A1 S08 and
+A2 done; A3 lock next) and, when it is empty, the items above in order except
+(b). The step-1 work is `a752d418`; S08 and A2 are in the main checkout
+(2026-12-19, not pushed).
 Lane B (parallel worktree, branch lane-b): doc/recovery/HANDOFF-LANE-B.md. It owns
 (b) and items 0–1 below (F* SHA512 and the F* gate); item 2 (test network) waits
 until the lanes end.

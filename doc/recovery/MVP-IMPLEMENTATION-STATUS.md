@@ -9,6 +9,37 @@ No entry is assurance by itself; the release gate is
 
 ## Implemented in this candidate
 
+### A2 — strict surface allowlist (2026-12-19)
+- Review of v0.7.0 R02, R04, R07, R13 (REV-02, REV-03). One capability
+  table, `App/Capabilities.hs` (`Capability`, `capabilityAllowed`,
+  `requireCapability`), compile-time per profile, names the refused
+  surface: identity export/import, chat export/import, the Signal bridge,
+  storage settings, plugin settings, DNS SRV discovery, groups, the
+  rendezvous service, `--ephemeral`. `TUI/Types.hs` holds one list of
+  label and command per menu tab (`menuTabEntries`, `commandCapability`);
+  `TUI/RuntimeCommand.hs` dispatches from it and refuses again before a
+  command runs; `TUI/Dialog.hs` (new `SettingsTab`, `settingsTabs`,
+  `settingsTabAt`: Simple, Discovery, Security, Advanced in strict) renders
+  Help, About, the tabs, the Discovery rows and the keys dialog's action
+  row from the same predicates; `TUI/Input.hs` handles each tab by its
+  kind (a settings key on another tab cannot reach a refused command);
+  `TUI/Menu.hs` gives Ctrl+G in a menu the group refusal.
+  `App/Cli.hs` (new, library): `--ephemeral` and `--enable-plugin` refused
+  at parse in strict, usage lists only offered keys; `App/Options.hs`:
+  option keys carry `okCapability`, the rendezvous keys are refused from
+  the file and as switches (`requireOptionKey`), `availableOptionKeys`.
+  `Runtime/Headless.hs`: `headlessHelpRequested`, `headlessUsage`;
+  `umbravox-headless --help` exits 0. `BuildProfile.releaseProfileName`:
+  `profile` (release) and `build` (flavour) wording; `--version` format
+  unchanged. New `TUI/IdentityPayload.hs` (the export/import codec, apart
+  from the dialogs). The private identity codecs moved there unchanged.
+- Tests: suite `mvp-scope` (both profiles), 74 checks, listed in HANDOFF
+  section 2 "A2 strict surface allowlist"; strict build dir
+  `suites:mvp-scope,build-profile,mvp-gate,options` all pass.
+- Per-package checks run: devbuild (0 errors, 0 warnings, development and
+  strict build dir), 16 affected suites rc=0, `./uv check complexity`
+  passed. Full gates: the driver's, per batch.
+
 ### MVP-S08 — simple settings: requests and relay-only (2026-12-18)
 - Owner decision MVP-S08 (FINISH-PRODUCTION-MVP.md section 8; UVS-04/08,
   WF-10, UAT-02/16/24). `App/Switches.hs` stores `requests` (none, the

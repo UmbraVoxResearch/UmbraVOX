@@ -43,7 +43,7 @@ flag wasm
   manual:      True
 
 flag mvp-profile
-  description: Compile the strict production MVP feature profile. Only the allowlisted MVP capabilities (identity persistence, verified contacts, LAN/DHT/private discovery, live groups) are reachable; PEX, offline mailbox, bridges, history/export, attachments and non-required plugins are compiled out and rejected at config/CLI boundaries.
+  description: Compile the strict production MVP feature profile. Only the allowlisted MVP capabilities (encrypted persistent identity, verified contacts, opt-in LAN/DHT discovery, live relay, one-to-one text) are reachable; groups, the private rendezvous service, PEX, the offline mailbox, bridges, private key export/import, storage and plugin preferences, history/export, attachments and non-required plugins are left out of every surface (one capability table: rendering and dispatch) and rejected at config/CLI boundaries.
   default:     False
   manual:      True
 
@@ -261,6 +261,8 @@ library
       UmbraVox.Protocol.Knock
       UmbraVox.App.KnockKeys
       UmbraVox.App.Options
+      UmbraVox.App.Capabilities
+      UmbraVox.App.Cli
       -- TUI
       UmbraVox.TUI.Types
       UmbraVox.TUI.Constants
@@ -272,6 +274,7 @@ library
       UmbraVox.TUI.Layout
       UmbraVox.TUI.LayoutGrid
       UmbraVox.TUI.Dialog
+      UmbraVox.TUI.IdentityPayload
       UmbraVox.TUI.EmojiPicker
       UmbraVox.TUI.Menu
       UmbraVox.TUI.RuntimeCommand

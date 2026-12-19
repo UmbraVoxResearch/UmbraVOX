@@ -6,6 +6,9 @@ module UmbraVox.TUI.Dialog
     , overlayButtonAtLine
     , overlayScrollbarBounds
     , wrapOverlayLines
+    , SettingsTab(..)
+    , settingsTabs
+    , settingsTabAt
     , settingsTabLabels
     , showOverlay
     , showWarningOverlay
@@ -40,12 +43,13 @@ import Data.IORef (readIORef)
 import Data.Char (toLower, toUpper, isSpace)
 import Data.List (dropWhileEnd, intercalate)
 import System.IO (hFlush, stdout)
+import UmbraVox.App.Capabilities (Capability(..), capabilityAllowed)
 import UmbraVox.BuildProfile
     ( BuildPluginId, PackagedPluginRuntime
-    , MVPFeature(..), mvpFeatureGate
-    , bpId, bpName, buildChasteOnly, disabledPlugins
+    , bpId, bpName, buildChasteOnly, buildProfileName, disabledPlugins
     , enabledPlugins, pluginLoadStatusLabel
     , pluginName, pmStatusTag, pprLoadStatus, pprManifest, pprPlugin
+    , releaseProfileName
     )
 import UmbraVox.Plugin.Registry (pluginEnabled, resolveEnable)
 import UmbraVox.Plugin.Types (PluginRegistry)
@@ -68,7 +72,7 @@ import UmbraVox.TUI.PaginatedList (slicePage, psItems, psPage, psTotalPages)
 import UmbraVox.TUI.Text (displayWidth, trimToWidth, splitAtWidth)
 import UmbraVox.Protocol.QRCode (generateSafetyNumber, renderSafetyNumber,
                                     renderFingerprint, generateQRCode, renderQRCode)
-import UmbraVox.Crypto.SecureBytes (toByteString)
+import UmbraVox.TUI.IdentityPayload (encodeIdentityHex, encodeIdentityNumeric)
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
 import UmbraVox.Chat.Session (ChatSession(..))
 import UmbraVox.Crypto.Signal.DoubleRatchet (RatchetState(..))
@@ -79,7 +83,6 @@ import UmbraVox.TUI.EmojiPicker
 import UmbraVox.Network.MDNS (MDNSPeer(..))
 import qualified Data.Map.Strict as Map
 import qualified Data.ByteString as BS
-import qualified Data.ByteString.Char8 as C8
 import UmbraVox.Identity.Pin (Invitation(..), parseInvitationURI)
 
 -- Overlays ----------------------------------------------------------------
@@ -182,10 +185,44 @@ tabRowLine labels activeIx =
         | ix == activeIx = "*[" ++ label ++ "]*"
         | otherwise = "[" ++ label ++ "]"
 
+-- | A tab of the Preferences dialog.
+data SettingsTab
+    = TabSimple
+    | TabDiscovery
+    | TabStorage
+    | TabSecurity
+    | TabAdvanced
+    | TabPlugins
+    deriving stock (Eq, Ord, Show, Enum, Bounded)
+
+settingsTabLabel :: SettingsTab -> String
+settingsTabLabel TabSimple = "Simple"
+settingsTabLabel TabDiscovery = "Discovery"
+settingsTabLabel TabStorage = "Storage"
+settingsTabLabel TabSecurity = "Security"
+settingsTabLabel TabAdvanced = "Advanced"
+settingsTabLabel TabPlugins = "Plugins"
+
+-- | The tabs the active profile offers.  The Storage tab needs the storage
+-- settings and the Plugins tab the plugin settings
+-- ('UmbraVox.App.Capabilities'): in the strict profile neither is offered,
+-- so the Preferences dialog shows no storage or plugin item (review of
+-- v0.7.0, R07; REV-03).  The chaste flavour keeps its three tabs.
+settingsTabs :: [SettingsTab]
+settingsTabs
+    | buildChasteOnly = [TabSimple, TabSecurity, TabAdvanced]
+    | otherwise =
+        [TabSimple, TabDiscovery]
+        ++ [TabStorage | capabilityAllowed CapStorageSettings]
+        ++ [TabSecurity, TabAdvanced]
+        ++ [TabPlugins | capabilityAllowed CapPluginSettings]
+
 settingsTabLabels :: [String]
-settingsTabLabels
-    | buildChasteOnly = ["Simple", "Security", "Advanced"]
-    | otherwise = ["Simple", "Discovery", "Storage", "Security", "Advanced", "Plugins"]
+settingsTabLabels = map settingsTabLabel settingsTabs
+
+-- | The tab at a stored index; an index past the end is the last tab.
+settingsTabAt :: Int -> SettingsTab
+settingsTabAt ix = settingsTabs !! min (max 0 ix) (length settingsTabs - 1)
 
 showOverlay :: Layout -> String -> [String] -> IO ()
 showOverlay lay title lns = showOverlayScrolled lay title lns 0
@@ -319,6 +356,9 @@ breakLine width s = go 0 [] Nothing s
 
     trimRight = dropWhileEnd isSpace
 
+-- | The Help text lists only what the active profile offers (review of
+-- v0.7.0, R07; REV-03 "Help accurate"): the group shortcut and the
+-- identity export appear only where 'capabilityAllowed' offers them.
 helpOverlayLines :: [String]
 helpOverlayLines =
     [ " Navigation"
@@ -332,36 +372,60 @@ helpOverlayLines =
     , " Menu bar  (F-keys or underlined letter)"
     , "   F1 / H           Help overlay (this screen)"
     , "   F2 / P           Preferences  (settings, toggle rich text)"
-    , "   F3 / I           Identity menu  (regen key, export, toggle info)"
+    , "   F3 / I           " ++ identityMenuHelp
     , "   Q                Quit UmbraVOX"
     , "   Left / Right     Navigate open menu items"
     , ""
     , " Keyboard shortcuts"
     , "   Ctrl+N           Start a new connection"
-    , "   Ctrl+G           Open group chat"
-    , "   Ctrl+Q           Quit immediately"
+    ]
+    ++ ["   Ctrl+G           Open group chat" | capabilityAllowed CapGroups]
+    ++
+    [ "   Ctrl+Q           Quit immediately"
     , ""
     , "[ Close ]" ]
+  where
+    identityMenuHelp
+        | capabilityAllowed CapIdentityExport = "Identity menu  (regen key, export, toggle info)"
+        | otherwise = "Identity menu  (my identity, regen key, contacts)"
 
 renderHelpOverlay :: Layout -> Int -> IO ()
 renderHelpOverlay lay scrollOff = showOverlayScrolled lay "Help" helpOverlayLines scrollOff
 
+-- | The About text claims only what the active profile offers (UX
+-- contract, REV-D1: "claims limited to the strict profile"), and names the
+-- release profile and the build flavour in those words.
 aboutOverlayLines :: [String]
 aboutOverlayLines =
     [ " UmbraVOX  \x2014  Post-Quantum Encrypted Messaging"
     , " " ++ UmbraVox.Version.versionFull
+    , " Release profile: " ++ releaseProfileName
+        ++ " (build flavour " ++ buildProfileName ++ ")"
     , ""
     , " Copyright (c) 2026 Cyanitol and the UmbraVOX contributors"
     , ""
-    , " Research-oriented encrypted messaging MVP featuring:"
-    , "   \x2022  Signal Double Ratchet + ML-KEM-768 post-quantum key encapsulation"
-    , "   \x2022  X3DH key agreement with Ed25519 / X25519 identity keys"
-    , "   \x2022  Pluggable transport providers (direct, overlay, bridge)"
-    , "   \x2022  Optional ephemeral-only mode  \x2014  no on-disk persistence"
-    , ""
+    ] ++ featureLines ++
+    [ ""
     ] ++ apacheLicenseLines ++
     [ ""
     , "[ Close ]" ]
+  where
+    featureLines
+        | capabilityAllowed CapBridge =
+            [ " Research-oriented encrypted messaging MVP featuring:"
+            , "   \x2022  Signal Double Ratchet + ML-KEM-768 post-quantum key encapsulation"
+            , "   \x2022  X3DH key agreement with Ed25519 / X25519 identity keys"
+            , "   \x2022  Pluggable transport providers (direct, overlay, bridge)"
+            , "   \x2022  Optional ephemeral-only mode  \x2014  no on-disk persistence"
+            ]
+        | otherwise =
+            [ " Strict MVP profile featuring:"
+            , "   \x2022  Signal Double Ratchet + ML-KEM-768 post-quantum key encapsulation"
+            , "   \x2022  X3DH key agreement with Ed25519 / X25519 identity keys"
+            , "   \x2022  Encrypted identity store and contacts on this device"
+            , "   \x2022  Live one-to-one text; messages are not saved"
+            , "   \x2022  LAN and DHT discovery (opt-in) and relay fallback"
+            ]
 
 -- | Full Apache 2.0 license text for display in the About overlay.
 apacheLicenseLines :: [String]
@@ -553,7 +617,7 @@ newConnOverlayLines =
         else [ ""
              , "[ Private ]  [ Single ]  [ Cancel ]" ])
   where
-    groupsOffered = either (const False) (const True) (mvpFeatureGate MVPGroupMessaging)
+    groupsOffered = capabilityAllowed CapGroups
 
 renderNewConnOverlay :: Layout -> Int -> IO ()
 renderNewConnOverlay lay scrollOff = showOverlayScrolled lay "New Conversation" newConnOverlayLines scrollOff
@@ -628,10 +692,11 @@ settingsOverlayLines st = do
         ctx = SettingsCtx port name mdns debugLog debugPath modeLabel storageLines
                 packagedPluginRuntimeCatalog transportProviderRuntimeCatalog richText
                 pluginReg (asConfig st)
+        tab = settingsTabAt tabIx
     tabBody <-
         if buildChasteOnly
-            then pure (settingsChasteTab ctx tabIx)
-            else settingsFullTab ctx tabIx
+            then pure (settingsChasteTab ctx tab)
+            else settingsFullTab ctx tab
     pure $
         [ tabLine
         , ""
@@ -678,11 +743,11 @@ settingsStorageLines st tf dbEnabled ephemeral =
                  , "   8. Auto-save msgs: [" ++ tf autoSave ++ "]"
                  , "   9. Clear history..." ]
 
-settingsChasteTab :: SettingsCtx -> Int -> [String]
-settingsChasteTab ctx tabIx =
+settingsChasteTab :: SettingsCtx -> SettingsTab -> [String]
+settingsChasteTab ctx tab =
     let tf True = "ON"; tf False = "OFF"
-    in case tabIx of
-        0 ->
+    in case tab of
+        TabSimple ->
             [ " Simple"
             , "   1. Listen port:    " ++ show (sctxPort ctx)
             , "   2. Display name:   " ++ sctxName ctx
@@ -691,7 +756,7 @@ settingsChasteTab ctx tabIx =
             , " Discovery, storage, export/import, and logs"
             , " are compile-time disabled in this build."
             ]
-        1 ->
+        TabSecurity ->
             [ " Security"
             , "   Build profile:     CHASTE"
             , "   Privacy:          [" ++ sctxModeLabel ctx ++ "]"
@@ -709,11 +774,11 @@ settingsChasteTab ctx tabIx =
                , " in memory only."
                ]
 
-settingsFullTab :: SettingsCtx -> Int -> IO [String]
-settingsFullTab ctx tabIx =
+settingsFullTab :: SettingsCtx -> SettingsTab -> IO [String]
+settingsFullTab ctx tab =
     let tf True = "ON"; tf False = "OFF"
-    in case tabIx of
-        0 ->
+    in case tab of
+        TabSimple ->
             pure
                 [ " Simple"
                 , "   1. Listen port:    " ++ show (sctxPort ctx)
@@ -722,36 +787,10 @@ settingsFullTab ctx tabIx =
                 , "   5. Rich text:     [" ++ tf (sctxRichText ctx) ++ "]"
                 , "   c. Privacy:       [" ++ sctxModeLabel ctx ++ "]"
                 ]
-        1 -> do
-            discSources <- readIORef (cfgDiscoverySources (sctxAppConfig ctx))
-            relays <- readIORef (cfgRelayEntries (sctxAppConfig ctx))
-            relayOnly <- readIORef (cfgRelayOnly (sctxAppConfig ctx))
-            relayPort <- readIORef (cfgContactRelayPort (sctxAppConfig ctx))
-            let srcOn src = Set.member src discSources
-            pure $
-                [ " Discovery Sources"
-                , "   1. mDNS (LAN):    [" ++ tf (sctxMdns ctx) ++ "]"
-                , "   3. DNS SRV:       [" ++ tf (srcOn DiscDNS) ++ "]"
-                , "   4. Peers option:  [" ++ tf (srcOn DiscConfigFile) ++ "]"
-                , "   5. DHT:           [" ++ tf (srcOn DiscDHT) ++ "]"
-                , ""
-                , " Active: " ++ show (Set.size (Set.delete DiscMDNS discSources) + fromEnum (sctxMdns ctx))
-                    ++ " of 4 sources"
-                ]
-                ++ [ ""
-                   , " Reaching contacts (" ++ sctxModeLabel ctx ++ ", Security tab)"
-                   , if relayOnly
-                       then "      relays only; your relay sees your address"
-                       else "      direct first, then relays"
-                   , "   7. Relays:        " ++ show (length relays) ++ " configured"
-                   , "   8. Relay for contacts: ["
-                       ++ maybe "OFF" (\p -> "ON, port " ++ show p) relayPort ++ "]"
-                   , ""
-                   , " Peer discovery and relays apply immediately."
-                   ]
-        2 ->
+        TabDiscovery -> settingsDiscoveryTab ctx
+        TabStorage ->
             pure ([ " Storage" ] ++ drop 1 (sctxStorageLines ctx))
-        3 ->
+        TabSecurity ->
             pure
                 [ " Security"
                 , "   c. Privacy panel:  [" ++ sctxModeLabel ctx ++ "]   (also F5)"
@@ -766,17 +805,71 @@ settingsFullTab ctx tabIx =
                 , " DHT and LAN (Discovery tab, Privacy panel) stay off until you turn"
                 , " them on; changing either setting turns both off; relay-only refuses them."
                 ]
-        5 -> pure (pluginsTabLines (sctxPluginRegistry ctx))
-        _ -> do
+        TabPlugins -> pure (pluginsTabLines (sctxPluginRegistry ctx))
+        TabAdvanced -> settingsAdvancedTab ctx
+
+-- | The Discovery tab: the sources the profile offers (the DNS SRV source
+-- is refused in the strict profile, as by the configuration gate) and the
+-- relays.
+settingsDiscoveryTab :: SettingsCtx -> IO [String]
+settingsDiscoveryTab ctx = do
+    let tf True = "ON"; tf False = "OFF"
+    discSources <- readIORef (cfgDiscoverySources (sctxAppConfig ctx))
+    relays <- readIORef (cfgRelayEntries (sctxAppConfig ctx))
+    relayOnly <- readIORef (cfgRelayOnly (sctxAppConfig ctx))
+    relayPort <- readIORef (cfgContactRelayPort (sctxAppConfig ctx))
+    let srcOn src = Set.member src discSources
+        offered = [DiscMDNS] ++ [DiscDNS | capabilityAllowed CapDNSDiscovery]
+            ++ [DiscConfigFile, DiscDHT]
+        active = length (filter srcOn offered)
+    pure $
+        [ " Discovery Sources"
+        , "   1. mDNS (LAN):    [" ++ tf (sctxMdns ctx) ++ "]"
+        ]
+        ++ ["   3. DNS SRV:       [" ++ tf (srcOn DiscDNS) ++ "]"
+            | capabilityAllowed CapDNSDiscovery]
+        ++
+        [ "   4. Peers option:  [" ++ tf (srcOn DiscConfigFile) ++ "]"
+        , "   5. DHT:           [" ++ tf (srcOn DiscDHT) ++ "]"
+        , ""
+        , " Active: " ++ show active ++ " of " ++ show (length offered) ++ " sources"
+        , ""
+        , " Reaching contacts (" ++ sctxModeLabel ctx ++ ", Security tab)"
+        , if relayOnly
+            then "      relays only; your relay sees your address"
+            else "      direct first, then relays"
+        , "   7. Relays:        " ++ show (length relays) ++ " configured"
+        , "   8. Relay for contacts: ["
+            ++ maybe "OFF" (\p -> "ON, port " ++ show p) relayPort ++ "]"
+        , ""
+        , " Peer discovery and relays apply immediately."
+        ]
+
+-- | The Advanced tab: the runtime log (off by default; allowed in every
+-- profile), the release profile in its own words, and, only where plugin
+-- settings are offered, the compiled and packaged plugins and the
+-- transport providers.
+settingsAdvancedTab :: SettingsCtx -> IO [String]
+settingsAdvancedTab ctx = do
+    let tf True = "ON"; tf False = "OFF"
+        headLines =
+            [ " Advanced"
+            , "   a. Debug logging:  [" ++ tf (sctxDebugLog ctx) ++ "]"
+            , "   b. Log path:       " ++ sctxDebugPath ctx
+            , ""
+            , "   Release profile:  " ++ releaseProfileName
+                ++ " (build flavour " ++ buildProfileName ++ ")"
+            ]
+    if not (capabilityAllowed CapPluginSettings)
+        then pure headLines
+        else do
             let packagedPluginLines = summarizePackagedPlugins (sctxPackagedPlugins ctx)
                 providerLines = summarizeTransportProviders (sctxTransportProviders ctx)
             pure $
-                [ " Advanced"
-                , "   a. Debug logging:  [" ++ tf (sctxDebugLog ctx) ++ "]"
-                , "   b. Log path:       " ++ sctxDebugPath ctx
-                , ""
-                , "   Compiled built-ins:"
-                ]
+                headLines
+                ++ [ ""
+                   , "   Compiled built-ins:"
+                   ]
                 ++ summarizeBuiltInPlugins enabledPluginIds
                 ++ [ ""
                    , "   Packaged feature slots:"
@@ -910,9 +1003,17 @@ keysOverlayLines st = do
                 [ "X25519 fingerprint:" ] ++ x25519Lines ++
                 [ "", "Ed25519 fingerprint:" ] ++ ed25519Lines ++
                 [ "", "QR Code (X25519):" ] ++ map ("  " ++) qrLines ++
-                [ ""
-                , "[ Regenerate (F5) ]  [ Export Keys ]  [ Import Keys ]  [ Close ]"
-                ]
+                [ "" ]
+                ++ keysDialogActions
+
+-- | The action row of the keys dialog: export and import only where the
+-- profile offers them (D03-B: never in the strict profile).
+keysDialogActions :: [String]
+keysDialogActions
+    | capabilityAllowed CapIdentityExport =
+        ["[ Regenerate (F5) ]  [ Export Keys ]  [ Import Keys ]  [ Close ]"]
+    | otherwise =
+        ["[ Regenerate (F5) ]  [ Close ]"]
 
 exportWarnOverlayLines :: Bool -> [String]
 exportWarnOverlayLines checked =
@@ -1061,31 +1162,6 @@ privacyPathText :: ReachMode -> PathMode -> String
 privacyPathText Penumbra _ = "relays only (relay-only)"
 privacyPathText _ DirectFirst = "direct first, relays as backup"
 privacyPathText _ DirectOnly = "direct only (no relay)"
-
-encodeIdentityHex :: IdentityKey -> IO String
-encodeIdentityHex ik = do
-    edSec <- toByteString (ikEd25519Secret ik)
-    xSec  <- toByteString (ikX25519Secret ik)
-    let bytes = BS.concat
-            [ edSec
-            , ikEd25519Public ik
-            , xSec
-            , ikX25519Public ik
-            ]
-    pure $ C8.unpack (hexLower bytes)
-  where
-    hexLower = BS.concatMap (\b -> BS.pack [hexNibble (b `div` 16), hexNibble (b `mod` 16)])
-    hexNibble n
-        | n < 10 = 48 + n
-        | otherwise = 87 + n
-encodeIdentityNumeric :: String -> String
-encodeIdentityNumeric = concatMap enc
-  where
-    enc c
-        | c >= '0' && c <= '9' = ['0', c]
-        | c >= 'a' && c <= 'f' = ['1', toEnum (fromEnum '0' + fromEnum c - fromEnum 'a')]
-        | c >= 'A' && c <= 'F' = enc (toEnum (fromEnum c + 32))
-        | otherwise = "99"
 
 browseOverlayLines :: AppState -> IO [String]
 browseOverlayLines st = do

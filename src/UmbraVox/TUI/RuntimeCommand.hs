@@ -7,10 +7,8 @@ module UmbraVox.TUI.RuntimeCommand
     ) where
 
 import UmbraVox.TUI.Types
-import UmbraVox.BuildProfile
-    ( BuildPluginId(..), MVPFeature(..), mvpFeatureGate, pluginEnabled
-    , pluginUnavailableStatus
-    )
+import UmbraVox.App.Capabilities (requireCapability)
+import UmbraVox.BuildProfile (BuildPluginId(..), pluginEnabled, pluginUnavailableStatus)
 import UmbraVox.TUI.Actions
     ( startExport, startImport, renameContact
     , sendCurrentMessage, quitApp, setStatus, openRegenKeyDialog
@@ -41,6 +39,7 @@ import UmbraVox.TUI.RuntimeNetwork
     , startListenerOnPort, stopDHTParticipation, getOrCreateIdentity, syncListener )
 import UmbraVox.TUI.ContactCard (addContactFromCard, showContactCard)
 import UmbraVox.TUI.Requests (answerRequests, requestsPrompt)
+import UmbraVox.TUI.IdentityPayload (decodeIdentityHex)
 import UmbraVox.TUI.RuntimeRelay (applyRelaySetting, applyContactRelayPort)
 import UmbraVox.TUI.RuntimeReach (toggleOffline, togglePathMode, toggleRelayOnly, toggleRequestPolicy)
 import UmbraVox.App.Switches (dhtKey, saveNote, storeSwitch)
@@ -68,110 +67,13 @@ import UmbraVox.Protocol.Group
     , rosterSize )
 import UmbraVox.Storage.Anthony (saveSetting)
 
-data RuntimeCommand
-    = CmdOpenNewConversation
-    | CmdOpenBrowse
-    | CmdOpenVerify
-    | CmdShowHelp
-    | CmdShowAbout
-    | CmdOpenSettings
-    | CmdOpenKeys
-    | CmdRenameContact
-    | CmdToggleRichText
-    | CmdInsertBold
-    | CmdInsertItalic
-    | CmdInsertColor
-    | CmdInsertLink
-    | CmdInsertEmoji
-    | CmdSendCurrentMessage
-    | CmdClearInput
-    | CmdSetListenPort Int
-    | CmdStartListener Int
-    | CmdConnectPeer String (Maybe Int)
-    | CmdConnectGroup [String]
-    | CmdSetDisplayName String
-    | CmdSetDBPath FilePath
-    | CmdSetRetentionDays Int
-    | CmdSetDebugLogPath FilePath
-    | CmdClearSelectedHistory
-    | CmdToggleMDNS
-    | CmdSetRelays String
-    | CmdOpenPrivacy
-      -- ^ The Privacy panel (F5, a click on the status bar's privacy
-      -- tag, Settings > Security > c).
-    | CmdToggleRequests
-      -- ^ Privacy panel 1: who may send a request, none or card (kept in
-      -- the identity store).
-    | CmdToggleRelayOnly
-      -- ^ Privacy panel 2: contacts through relays only (needs a relay).
-    | CmdOpenRequests
-      -- ^ The pending contact requests (Privacy panel, r).
-    | CmdShowContactCard
-      -- ^ The user's contact card (Privacy panel, k).
-    | CmdConnectCard String
-      -- ^ Connect with a contact card (the connect prompt).
-    | CmdToggleDHT
-    | CmdTogglePath
-    | CmdToggleOffline
-    | CmdSetContactRelayPort String
-    | CmdTogglePersistentStorage
-    | CmdToggleAutoSave
-    | CmdToggleDebugLogging
-    | CmdTogglePlugin String
-    | CmdExportChat
-    | CmdImportChat
-    | CmdOpenRegenKey
-    | CmdOpenExportWarn
-    | CmdOpenImportKey
-    | CmdToggleKeyInfo
-    | CmdAddContact
-    | CmdVerifyContact
-    | CmdRemoveContact
-    | CmdCreateInvitation
-    | CmdCreateGroup
-    | CmdInviteGroupMember
-    | CmdRemoveGroupMember
-    | CmdRekeyGroup
-    | CmdNewBridgeChat
-    | CmdToggleDiscoverySource Int
-    | CmdQuit
-    deriving stock (Eq, Show)
-
+-- | The command behind a menu item: the same list the menu renders
+-- ('menuTabEntries'), so an item the profile refuses has no command to
+-- reach by index either.
 commandForMenuItem :: MenuTab -> Int -> Maybe RuntimeCommand
-commandForMenuItem MenuHelp 0     = Just CmdShowHelp
-commandForMenuItem MenuHelp 1     = Just CmdShowAbout
-commandForMenuItem MenuIdentity 0 = Just CmdOpenRegenKey
-commandForMenuItem MenuIdentity 1 = Just CmdOpenExportWarn
-commandForMenuItem MenuIdentity 2 = Just CmdOpenImportKey
-commandForMenuItem MenuIdentity 3 = Just CmdToggleKeyInfo
-commandForMenuItem MenuIdentity 4 = Just CmdAddContact
-commandForMenuItem MenuIdentity 5 = Just CmdVerifyContact
-commandForMenuItem MenuIdentity 6 = Just CmdRemoveContact
-commandForMenuItem MenuIdentity 7 = Just CmdCreateInvitation
-commandForMenuItem MenuPrefs idx  = case menuPrefsCommands !!? idx of
-    Just cmd -> Just cmd
+commandForMenuItem tab idx = case menuTabEntries tab !!? idx of
+    Just (_, cmd) -> Just cmd
     Nothing -> Nothing
-commandForMenuItem MenuQuit 0     = Just CmdQuit
-commandForMenuItem _ _            = Nothing
-
-menuPrefsCommands :: [RuntimeCommand]
-menuPrefsCommands =
-    [CmdOpenSettings, CmdToggleRichText]
-    ++ (if pluginEnabled PluginChatTransfer then [CmdExportChat, CmdImportChat] else [])
-    ++ [ CmdNewBridgeChat ]
-    ++ (if groupsReachable
-            then [CmdCreateGroup, CmdInviteGroupMember, CmdRemoveGroupMember, CmdRekeyGroup]
-            else [])
-
--- | Groups are excluded from the strict MVP profile until release R3.1 (S1).
-groupsReachable :: Bool
-groupsReachable = either (const False) (const True) (mvpFeatureGate MVPGroupMessaging)
-
--- | Every group command passes this gate, whatever path reached it.
-groupCommand :: AppState -> IO () -> IO ()
-groupCommand st act = case mvpFeatureGate MVPGroupMessaging of
-    Left reason -> setStatus st reason
-    Right () -> act
 
 (!!?) :: [a] -> Int -> Maybe a
 (!!?) [] _ = Nothing
@@ -179,8 +81,21 @@ groupCommand st act = case mvpFeatureGate MVPGroupMessaging of
 (!!?) (_:xs) n = (!!?) xs (n - 1)
 
 -- | Dispatch a runtime command to its top-level handler.
+--
+-- Every route (menu, shortcut, mouse click, prompt callback, toolbar)
+-- comes through here, so this is where a capability the profile refuses
+-- fails closed whatever path reached the command: the command's
+-- capability ('commandCapability') is required before it runs, and the
+-- refusal is the status line ('capabilityRefusal').  Rendering leaves the
+-- same commands out ('menuTabEntries').
 runRuntimeCommand :: AppState -> RuntimeCommand -> IO ()
-runRuntimeCommand st cmd = case cmd of
+runRuntimeCommand st cmd =
+    case maybe (Right ()) requireCapability (commandCapability cmd) of
+        Left reason -> setStatus st reason
+        Right () -> dispatchCommand st cmd
+
+dispatchCommand :: AppState -> RuntimeCommand -> IO ()
+dispatchCommand st cmd = case cmd of
     CmdOpenNewConversation -> applyRuntimeEvents st [EventSetDialog (Just DlgNewConn)]
     CmdOpenBrowse          -> applyRuntimeEvents st [EventResetBrowse, EventSetDialog (Just DlgBrowse)]
     CmdOpenVerify          -> applyRuntimeEvents st [EventSetDialog (Just DlgVerify)]
@@ -201,7 +116,7 @@ runRuntimeCommand st cmd = case cmd of
     CmdSetListenPort p     -> applyListenPort st p
     CmdStartListener p     -> startListenerOnPort st p "dialog"
     CmdConnectPeer h mPort -> connectToPeer st h mPort
-    CmdConnectGroup peers  -> groupCommand st (connectGroupTargets st peers)
+    CmdConnectGroup peers  -> connectGroupTargets st peers
     CmdSetDisplayName val  -> applyDisplayName st val
     CmdSetDBPath val       -> applyDBPath st val
     CmdSetRetentionDays n  -> applyRetentionDays st n
@@ -237,10 +152,10 @@ runRuntimeCommand st cmd = case cmd of
     CmdVerifyContact       -> promptVerifyContact st
     CmdRemoveContact       -> promptRemoveContact st
     CmdCreateInvitation    -> promptCreateInvitation st
-    CmdCreateGroup         -> groupCommand st (promptCreateGroup st)
-    CmdInviteGroupMember   -> groupCommand st (promptInviteGroupMember st)
-    CmdRemoveGroupMember   -> groupCommand st (promptRemoveGroupMember st)
-    CmdRekeyGroup          -> groupCommand st (promptRekeyGroup st)
+    CmdCreateGroup         -> promptCreateGroup st
+    CmdInviteGroupMember   -> promptInviteGroupMember st
+    CmdRemoveGroupMember   -> promptRemoveGroupMember st
+    CmdRekeyGroup          -> promptRekeyGroup st
     CmdNewBridgeChat       -> applyRuntimeEvents st [EventSetDialog (Just DlgBridgeSelect)]
     CmdToggleDiscoverySource srcIx ->
         unlessOffline st (toggleDiscoverySourceByIndex st srcIx >> void (syncListener st "settings"))
@@ -401,12 +316,17 @@ openExportWarnDialog st = do
     writeIORef (asDialogMode st) (Just DlgExportWarn)
     writeIORef (asDialogScroll st) 0
 
--- | Clear the dialog buffer and open the import-key dialog.
+-- | Open the import-key prompt (development builds: the dispatcher
+-- refused the command already in the strict profile).  A payload that
+-- does not decode to a full identity key is refused and nothing changes.
 openImportKeyDialog :: AppState -> IO ()
-openImportKeyDialog st = do
-    writeIORef (asDialogBuf st) ""
-    writeIORef (asDialogMode st) (Just DlgKeys)
-    writeIORef (asDialogScroll st) 0
+openImportKeyDialog st = openFormatPrompt st "Import Identity Key (hex payload)" $ \val -> do
+    mIk <- decodeIdentityHex val
+    case mIk of
+        Just ik -> do
+            writeIORef (cfgIdentity (asConfig st)) (Just ik)
+            setStatus st "Identity key imported."
+        Nothing -> setStatus st "Invalid key payload."
 
 -- | Toggle the identity key info display.
 toggleKeyInfoDisplay :: AppState -> IO ()

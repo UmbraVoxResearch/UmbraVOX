@@ -71,7 +71,9 @@ details.
   - `App.Startup` -- identity resolution, persistence preference, disk-write guards.
   - `App.SwapCheck` -- Linux swap detection for ephemeral mode warnings.
   - `App.RuntimeLog` -- redacted runtime logging (15 sensitive fields filtered).
-  - `App.KnockKeys` -- the knock keys of the store's contacts and the responder's knock policy per privacy stop (contacts; the current contact card in Twilight, Daylight and Glare; no knock required in Daylight and Glare).
+  - `App.Capabilities` -- the one capability table of the strict surface: what the active profile refuses (identity export/import, chat export/import, bridge, storage and plugin settings, DNS SRV, groups, rendezvous, `--ephemeral`); read by rendering and by dispatch (A2, 2026-12-19).
+  - `App.Cli` -- the command line: `--data`, `--config`, `--no-config`, the option switches; refuses a flag the profile refuses when parsed; the usage and version lines.
+  - `App.KnockKeys` -- the knock entries of the store's accepted contacts and the responder's knock policy: a contact's knock is required in every setting since MVP-S08 (handshake version 3, doc/recovery/HANDSHAKE-V3.md).
 - `Identity/` -- the encrypted identity store and contact pins:
   - `Identity.Store` -- identity keys, contacts, DHT node secret, settings, blocked keys and the contact-card token (payload version 7).
   - `Identity.Pin` -- fingerprints and invitations.

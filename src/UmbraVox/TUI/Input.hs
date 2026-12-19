@@ -17,19 +17,20 @@ import Data.List (intercalate, isPrefixOf, isInfixOf)
 import Data.IORef (readIORef, writeIORef, modifyIORef')
 import qualified Data.Map.Strict as Map
 import System.IO (stdin, hReady)
+import UmbraVox.App.Capabilities (Capability(..), requireCapability)
 import UmbraVox.BuildProfile
-    ( BuildPluginId(..), MVPFeature(..), buildChasteOnly, mvpFeatureGate, pluginEnabled
-    , pluginUnavailableStatus )
+    ( BuildPluginId(..), buildChasteOnly, pluginEnabled, pluginUnavailableStatus )
 import UmbraVox.TUI.Types
 import UmbraVox.TUI.Render (render)
 import UmbraVox.TUI.Menu (toggleMenu, handleMenu, openMenu, closeMenu, executeMenuItem)
-import UmbraVox.TUI.RuntimeCommand (runRuntimeCommand, RuntimeCommand(..), wrapSelectionMarkersLink)
+import UmbraVox.TUI.RuntimeCommand (runRuntimeCommand, wrapSelectionMarkersLink)
 import UmbraVox.TUI.PaginatedList (pageItemBySlot, pageMaxIndex, slicePage, psPage)
 import UmbraVox.TUI.Dialog
     ( browseOverlayLines, overlayBounds, overlayButtonAtLine, overlayCloseBounds
     , overlayScrollbarBounds, settingsOverlayLines
     , helpOverlayLines, aboutOverlayLines, newConnOverlayLines
-    , verifyOverlayLines, keysOverlayLines, promptOverlayLines, settingsTabLabels
+    , verifyOverlayLines, keysOverlayLines, promptOverlayLines
+    , SettingsTab(..), settingsTabAt, settingsTabLabels
     , regenKeyOverlayLines, exportWarnOverlayLines, exportKeysOverlayLines
     , invitationOverlayLines, privacyOverlayLines
     , wrapOverlayLines, insertLinkOverlayLines, emojiPickerOverlayLines
@@ -62,8 +63,6 @@ import qualified UmbraVox.TUI.RichText as RichText
 import UmbraVox.Network.MDNS (MDNSPeer(..))
 import UmbraVox.Protocol.Encoding (splitOn, parseHostPort)
 import UmbraVox.Network.LiveRelay.Protocol (renderRelayEntry)
-import UmbraVox.Crypto.SecureBytes (fromByteString)
-import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
 
 data GridRegion = RegionContacts | RegionActions | RegionChat | RegionOverlay
     deriving stock (Eq, Show)
@@ -635,9 +634,8 @@ handleDlgKeysClick st lay lineCount _rows _rawLines row col = do
         btn = overlayButtonHit lay lineCount row col footerIx _rows
     case lookup True
             [ (btn "regenerate (f5)", openRegenKeyDialog st)
-            , (btn "export keys", writeIORef (asRegenCheckbox st) False
-                >> writeIORef (asDialogMode st) (Just DlgExportWarn))
-            , (btn "import keys", handleKeysDlg st (KeyChar 'i'))
+            , (btn "export keys", runRuntimeCommand st CmdOpenExportWarn)
+            , (btn "import keys", runRuntimeCommand st CmdOpenImportKey)
             , (btn "close", closeDialog st)
             ] of
         Just action -> action
@@ -1337,21 +1335,18 @@ handleRegenKeyDlg st KeyEnter = do
     when checked (regenIdentityKey st)
 handleRegenKeyDlg _ _ = pure ()
 
+-- | The keys dialog: regenerate, and export or import only where the
+-- profile offers them.  The two go through the dispatcher, so the profile
+-- refuses them here exactly as it refuses the menu item (D03-B in the
+-- strict profile: the status line says so and nothing opens).
 handleKeysDlg :: AppState -> InputEvent -> IO ()
 handleKeysDlg st (KeyChar 'r') = openRegenKeyDialog st
 handleKeysDlg st (KeyChar 'R') = openRegenKeyDialog st
-handleKeysDlg st (KeyChar 'e') =
-    writeIORef (asRegenCheckbox st) False >> writeIORef (asDialogMode st) (Just DlgExportWarn)
+handleKeysDlg st (KeyChar 'e') = runRuntimeCommand st CmdOpenExportWarn
 handleKeysDlg st (KeyChar 'E') = handleKeysDlg st (KeyChar 'e')
 handleKeysDlg st (KeyChar 'x') = closeDialog st
 handleKeysDlg st (KeyChar 'X') = closeDialog st
-handleKeysDlg st (KeyChar 'i') = do
-    writeIORef (asDialogBuf st) ""
-    writeIORef (asDialogMode st) (Just (DlgPrompt "Import Identity Key (hex payload)" $ \val -> do
-        mIk <- decodeIdentityHex val
-        case mIk of
-            Just ik -> writeIORef (cfgIdentity (asConfig st)) (Just ik) >> setStatus st "Identity key imported."
-            Nothing -> setStatus st "Invalid key payload."))
+handleKeysDlg st (KeyChar 'i') = runRuntimeCommand st CmdOpenImportKey
 handleKeysDlg st (KeyChar 'I') = handleKeysDlg st (KeyChar 'i')
 handleKeysDlg _ _ = pure ()
 
@@ -1520,140 +1515,70 @@ handleBridgeSelectDlg st (KeyChar '1') = do
     writeIORef (asDialogScroll st) 0
 handleBridgeSelectDlg _ _ = pure ()
 
-decodeIdentityHex :: String -> IO (Maybe IdentityKey)
-decodeIdentityHex input = do
-    let compact = filter (/= ' ') input
-        mBytes = do
-            hexText <- if all isDigit compact && even (length compact)
-                then decodeIdentityNumeric compact
-                else Just (map toLower compact)
-            fromHex hexText
-    case mBytes of
-        Nothing -> pure Nothing
-        Just bytes
-            | BS.length bytes /= 128 -> pure Nothing
-            | otherwise -> do
-                sbEdSecret <- fromByteString (BS.take 32 bytes)
-                sbXSecret  <- fromByteString (BS.take 32 (BS.drop 64 bytes))
-                pure $ Just IdentityKey
-                    { ikEd25519Secret = sbEdSecret
-                    , ikEd25519Public = BS.take 32 (BS.drop 32 bytes)
-                    , ikX25519Secret  = sbXSecret
-                    , ikX25519Public  = BS.drop 96 bytes
-                    }
-  where
-    fromHex [] = Just BS.empty
-    fromHex [_] = Nothing
-    fromHex (a:b:rest) = do
-        hi <- nibble a
-        lo <- nibble b
-        tailBs <- fromHex rest
-        pure (BS.cons (fromIntegral (hi * 16 + lo)) tailBs)
-    nibble c
-        | c >= '0' && c <= '9' = Just (fromEnum c - fromEnum '0')
-        | c >= 'a' && c <= 'f' = Just (10 + fromEnum c - fromEnum 'a')
-        | otherwise = Nothing
-
-decodeIdentityNumeric :: String -> Maybe String
-decodeIdentityNumeric [] = Just []
-decodeIdentityNumeric [_] = Nothing
-decodeIdentityNumeric (a:b:rest) = do
-    ch <- case a of
-        '0' | b >= '0' && b <= '9' -> Just b
-        '1' | b >= '0' && b <= '5' -> Just (toEnum (fromEnum 'a' + fromEnum b - fromEnum '0'))
-        _ -> Nothing
-    tailTxt <- decodeIdentityNumeric rest
-    pure (ch : tailTxt)
-
+-- | The Preferences dialog.  A key acts on the tab shown; the tab comes
+-- from 'settingsTabs', so a tab the profile does not offer (Storage,
+-- Plugins in the strict profile) has no key to act on, and a command
+-- behind a refused capability is refused again by the dispatcher.
 handleSettingsDlg :: AppState -> InputEvent -> IO ()
 handleSettingsDlg st KeyLeft = shiftSettingsTab st (-1)
 handleSettingsDlg st KeyRight = shiftSettingsTab st 1
 handleSettingsDlg st (KeyChar '1') = do
-    tabIx <- readIORef (asDialogTab st)
-    case tabIx of
-        1 -> runRuntimeCommand st (CmdToggleDiscoverySource 0)  -- mDNS
-        5 -> runRuntimeCommand st (CmdTogglePlugin "key-persistence")
-        _ -> do
-            writeIORef (asDialogBuf st) ""
-            writeIORef (asDialogMode st) (Just (DlgPrompt "Set Port" $ \val ->
-                case reads val of
-                    [(p,_)] ->
-                        runRuntimeCommand st (CmdSetListenPort (p :: Int))
-                    _ -> pure ()))
+    tab <- currentSettingsTab st
+    case tab of
+        TabDiscovery -> runRuntimeCommand st (CmdToggleDiscoverySource 0)  -- mDNS
+        TabPlugins -> runRuntimeCommand st (CmdTogglePlugin "key-persistence")
+        _ -> promptListenPort st
 handleSettingsDlg st (KeyChar '2') = do
-    tabIx <- readIORef (asDialogTab st)
-    case tabIx of
-        1 -> pure ()  -- was peer exchange (removed 2026-12-18, NODE-EXCHANGE.md)
-        5 -> runRuntimeCommand st (CmdTogglePlugin "message-storage")
-        _ -> do
-            writeIORef (asDialogBuf st) ""
-            writeIORef (asDialogMode st) (Just (DlgPrompt "Set Display Name" $ \val ->
-                unless (null val) $
-                    runRuntimeCommand st (CmdSetDisplayName val)))
+    tab <- currentSettingsTab st
+    case tab of
+        TabDiscovery -> pure ()  -- was peer exchange (removed 2026-12-18, NODE-EXCHANGE.md)
+        TabPlugins -> runRuntimeCommand st (CmdTogglePlugin "message-storage")
+        _ -> promptDisplayName st
 handleSettingsDlg st (KeyChar '3') = do
-    tabIx <- readIORef (asDialogTab st)
-    case tabIx of
-        1 -> runRuntimeCommand st (CmdToggleDiscoverySource 1)  -- DNS
-        5 -> runRuntimeCommand st (CmdTogglePlugin "ratchet-persistence")
+    tab <- currentSettingsTab st
+    case tab of
+        TabDiscovery -> runRuntimeCommand st (CmdToggleDiscoverySource 1)  -- DNS
+        TabPlugins -> runRuntimeCommand st (CmdTogglePlugin "ratchet-persistence")
         _ -> runRuntimeCommand st CmdToggleMDNS
 handleSettingsDlg st (KeyChar '4') = do
-    tabIx <- readIORef (asDialogTab st)
-    case tabIx of
-        1 -> runRuntimeCommand st (CmdToggleDiscoverySource 2)  -- peers option
-        5 -> runRuntimeCommand st (CmdTogglePlugin "runtime-logging")
+    tab <- currentSettingsTab st
+    case tab of
+        TabDiscovery -> runRuntimeCommand st (CmdToggleDiscoverySource 2)  -- peers option
+        TabPlugins -> runRuntimeCommand st (CmdTogglePlugin "runtime-logging")
         _ -> pure ()  -- was the peer-exchange switch (removed 2026-12-18)
 handleSettingsDlg st (KeyChar '5') = do
-    tabIx <- readIORef (asDialogTab st)
-    case tabIx of
-        0 -> runRuntimeCommand st CmdToggleRichText
-        1 -> runRuntimeCommand st (CmdToggleDiscoverySource 3)  -- DHT
-        5 -> runRuntimeCommand st (CmdTogglePlugin "full-persistence")
+    tab <- currentSettingsTab st
+    case tab of
+        TabSimple -> runRuntimeCommand st CmdToggleRichText
+        TabDiscovery -> runRuntimeCommand st (CmdToggleDiscoverySource 3)  -- DHT
+        TabPlugins -> runRuntimeCommand st (CmdTogglePlugin "full-persistence")
         _ -> runRuntimeCommand st CmdTogglePersistentStorage
 handleSettingsDlg st (KeyChar '6') = do
-    tabIx <- readIORef (asDialogTab st)
+    tab <- currentSettingsTab st
     -- Discovery tab: no row 6 (the environment source is removed, S2).
-    if tabIx == 1
+    if tab == TabDiscovery
         then pure ()
         else if not (pluginEnabled PluginPersistentStorage)
         then setStatus st (pluginUnavailableStatus PluginPersistentStorage)
-        else do
-            writeIORef (asDialogBuf st) ""
-            writeIORef (asDialogMode st) (Just (DlgPrompt "Set DB Path" $ \val ->
-                unless (null val) $
-                    runRuntimeCommand st (CmdSetDBPath val)))
+        else promptDbPath st
 handleSettingsDlg st (KeyChar '7') = do
-    tabIx <- readIORef (asDialogTab st)
-    if tabIx == 1 && not buildChasteOnly
-        then do
-            current <- readIORef (cfgRelayEntries (asConfig st))
-            writeIORef (asDialogBuf st) (intercalate "," (map renderRelayEntry current))
-            writeIORef (asDialogMode st) (Just (DlgPrompt
-                "Relays (host:port#key, comma-separated; empty for none)"
-                (runRuntimeCommand st . CmdSetRelays)))
-    else if not (pluginEnabled PluginPersistentStorage)
+    tab <- currentSettingsTab st
+    if tab == TabDiscovery && not buildChasteOnly
+        then promptRelays st
+        else if not (pluginEnabled PluginPersistentStorage)
         then setStatus st (pluginUnavailableStatus PluginPersistentStorage)
-        else do
-            writeIORef (asDialogBuf st) ""
-            writeIORef (asDialogMode st) (Just (DlgPrompt "Retention (days, 0=forever)" $ \val ->
-                case reads val of
-                    [(d,_)] -> do
-                        let days = max 0 (d :: Int)
-                        runRuntimeCommand st (CmdSetRetentionDays days)
-                    _ -> pure () ))
+        else promptRetention st
 handleSettingsDlg st (KeyChar '8') = do
-    tabIx <- readIORef (asDialogTab st)
-    if tabIx == 1 && not buildChasteOnly
-        then do
-            current <- readIORef (cfgContactRelayPort (asConfig st))
-            writeIORef (asDialogBuf st) (maybe "" show current)
-            writeIORef (asDialogMode st) (Just (DlgPrompt "Relay for contacts: port (empty for off)" $ \val ->
-                runRuntimeCommand st (CmdSetContactRelayPort val)))
+    tab <- currentSettingsTab st
+    if tab == TabDiscovery && not buildChasteOnly
+        then promptContactRelayPort st
         else runRuntimeCommand st CmdToggleAutoSave
-handleSettingsDlg st (KeyChar '9') = do
-    writeIORef (asDialogBuf st) ""
-    writeIORef (asDialogMode st) (Just (DlgPrompt "Clear history? Type YES to confirm" $ \val ->
-        when (val == "YES") $
-            runRuntimeCommand st CmdClearSelectedHistory))
+handleSettingsDlg st (KeyChar '9') =
+    -- Message storage: offered only where the profile offers it; the
+    -- command behind the prompt is refused again by the dispatcher.
+    case requireCapability CapStorageSettings of
+        Left reason -> setStatus st reason
+        Right () -> promptClearHistory st
 handleSettingsDlg st (KeyChar 'a') =
     runRuntimeCommand st CmdToggleDebugLogging
 handleSettingsDlg st (KeyChar 'A') = handleSettingsDlg st (KeyChar 'a')
@@ -1669,6 +1594,67 @@ handleSettingsDlg st (KeyChar 'B') = handleSettingsDlg st (KeyChar 'b')
 handleSettingsDlg st (KeyChar 'c') = runRuntimeCommand st CmdOpenPrivacy
 handleSettingsDlg st (KeyChar 'C') = handleSettingsDlg st (KeyChar 'c')
 handleSettingsDlg _ _ = pure ()
+
+-- | The tab the Preferences dialog shows (the stored index in the tabs
+-- the profile offers).
+currentSettingsTab :: AppState -> IO SettingsTab
+currentSettingsTab st = settingsTabAt <$> readIORef (asDialogTab st)
+
+promptListenPort :: AppState -> IO ()
+promptListenPort st = do
+    writeIORef (asDialogBuf st) ""
+    writeIORef (asDialogMode st) (Just (DlgPrompt "Set Port" $ \val ->
+        case reads val of
+            [(p,_)] ->
+                runRuntimeCommand st (CmdSetListenPort (p :: Int))
+            _ -> pure ()))
+
+promptDisplayName :: AppState -> IO ()
+promptDisplayName st = do
+    writeIORef (asDialogBuf st) ""
+    writeIORef (asDialogMode st) (Just (DlgPrompt "Set Display Name" $ \val ->
+        unless (null val) $
+            runRuntimeCommand st (CmdSetDisplayName val)))
+
+promptDbPath :: AppState -> IO ()
+promptDbPath st = do
+    writeIORef (asDialogBuf st) ""
+    writeIORef (asDialogMode st) (Just (DlgPrompt "Set DB Path" $ \val ->
+        unless (null val) $
+            runRuntimeCommand st (CmdSetDBPath val)))
+
+promptRelays :: AppState -> IO ()
+promptRelays st = do
+    current <- readIORef (cfgRelayEntries (asConfig st))
+    writeIORef (asDialogBuf st) (intercalate "," (map renderRelayEntry current))
+    writeIORef (asDialogMode st) (Just (DlgPrompt
+        "Relays (host:port#key, comma-separated; empty for none)"
+        (runRuntimeCommand st . CmdSetRelays)))
+
+promptRetention :: AppState -> IO ()
+promptRetention st = do
+    writeIORef (asDialogBuf st) ""
+    writeIORef (asDialogMode st) (Just (DlgPrompt "Retention (days, 0=forever)" $ \val ->
+        case reads val of
+            [(d,_)] -> do
+                let days = max 0 (d :: Int)
+                runRuntimeCommand st (CmdSetRetentionDays days)
+            _ -> pure () ))
+
+promptContactRelayPort :: AppState -> IO ()
+promptContactRelayPort st = do
+    current <- readIORef (cfgContactRelayPort (asConfig st))
+    writeIORef (asDialogBuf st) (maybe "" show current)
+    writeIORef (asDialogMode st) (Just (DlgPrompt "Relay for contacts: port (empty for off)" $ \val ->
+        runRuntimeCommand st (CmdSetContactRelayPort val)))
+
+-- | The confirmation prompt of "Clear history": the command runs only on
+-- an explicit YES, and the dispatcher refuses it where the profile does.
+promptClearHistory :: AppState -> IO ()
+promptClearHistory st = do
+    writeIORef (asDialogBuf st) ""
+    writeIORef (asDialogMode st) (Just (DlgPrompt "Clear history? Type YES to confirm" $ \val ->
+        when (val == "YES") $ runRuntimeCommand st CmdClearSelectedHistory))
 
 shiftSettingsTab :: AppState -> Int -> IO ()
 shiftSettingsTab st delta = do
@@ -1720,9 +1706,9 @@ handleNewConnDlg st (KeyChar '3') = startGroupPrompt st
 handleNewConnDlg _ _ = pure ()
 
 -- | Groups are unreachable in the strict MVP profile (S1, release R3.1):
--- the gate refuses before any prompt opens.
+-- the capability gate refuses before any prompt opens.
 startGroupPrompt :: AppState -> IO ()
-startGroupPrompt st = case mvpFeatureGate MVPGroupMessaging of
+startGroupPrompt st = case requireCapability CapGroups of
     Left reason -> closeDialog st >> setStatus st reason
     Right () -> openGroupPrompt st
 

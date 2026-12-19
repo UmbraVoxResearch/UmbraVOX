@@ -40,7 +40,7 @@ import UmbraVox.TUI.Handshake (handshakeInitiator, handshakeInitiatorTo)
 import UmbraVox.App.KnockKeys (knockTargetAt)
 import UmbraVox.Protocol.Handshake (genIdentity)
 import UmbraVox.TUI.Render (sessionPathLabel)
-import UmbraVox.TUI.RuntimeCommand (RuntimeCommand(..), runRuntimeCommand)
+import UmbraVox.TUI.RuntimeCommand (runRuntimeCommand)
 import UmbraVox.TUI.RuntimeNetwork
     ( connectToContact, connectToPeer, startDHTParticipation, startListenerIfNeeded, syncListener )
 import UmbraVox.TUI.RuntimeReach

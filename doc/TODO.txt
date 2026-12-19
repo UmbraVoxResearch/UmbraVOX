@@ -26,6 +26,7 @@ All new work OPEN, no runtime status/evidence changed by this docs update.
 [ ] UVS-07 Replaceable signed bootstrap and independent operator paths.
 [ ] UVS-08 Four-section terminal UX, simple consent settings, lock and delivery.
       2026-12-18: MVP-S08 simple settings built (requests none|card, relay-only, migration of the stored stop; lane A, uncommitted when written); open: T01/T03 review of the two store keys, independent review, WF-09 lock, four-section UX, delivery.
+      2026-12-19: A2 strict surface allowlist built (one capability table for rendering and dispatch; CLI, option-key and headless routes; profile/build wording; lane A, uncommitted when written); open: independent review of A2, REV-02/REV-03 on the installed strict package, WF-09 lock (A3), four-section UX, delivery.
 [~] UVS-BUILD-01 Every product build produces complete validated native distributables in dist/ for all supported targets; manifest, smoke, atomic output; no auto-publish (UAT-31..33).
       2026-12-18: ./uv build -> dist/ (linux-x86_64 strict), ./uv check dist; open: reproducibility check, release consuming dist/, builder qualification (T08).
 [ ] UVS-09 Exact installed AT-01..16 applicable plus UAT-01..33 and all proof/strict/adversarial evidence.
