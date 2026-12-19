@@ -23,6 +23,10 @@ module UmbraVox.TUI.RuntimeNetwork
       -- * For tests
     , PresenceInputs(..)
     , presenceInputs
+      -- * Card-scoped first contact (WF-06, review R03)
+    , CardReachInputs(..)
+    , cardReachInputs
+    , publishCardReachRound
     ) where
 
 import Control.Concurrent (forkIO, threadDelay)
@@ -35,6 +39,9 @@ import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
 import Data.List (intercalate, isInfixOf, nub, stripPrefix)
 import Data.Maybe (fromMaybe)
+import Data.Time.Clock.POSIX (getPOSIXTime)
+import Data.Word (Word64)
+import System.Timeout (timeout)
 import UmbraVox.App.Options (Options(..), currentOptions)
 import UmbraVox.App.Shutdown
     ( epochCurrent, isStaleWork, lockedRefused, networkEpoch, refuseStale, stopPresenceRuntime )
@@ -50,14 +57,15 @@ import UmbraVox.Identity.Pin
 import UmbraVox.Identity.Card (ContactCard(..), cardFingerprint, parseContactCardURI)
 import UmbraVox.Identity.Store
     ( ContactState(..), IdentityStore, StoreError(..), StoredContact(..), identityStoreAcceptedContacts
-    , identityStoreContacts, identityStoreDHTSecret, identityStoreIdentity, identityStoreSetDHTSecret
-    , lookupContact, storedAccepted )
-import UmbraVox.Network.DHT (DHTState)
+    , identityStoreCardToken, identityStoreContacts, identityStoreDHTSecret, identityStoreIdentity
+    , identityStoreSetDHTSecret, lookupContact, storedAccepted )
+import UmbraVox.Network.CardReach (publishCardReach, resolveCardReach)
+import UmbraVox.Network.DHT (DHTState, PresenceError)
 import UmbraVox.Network.DHT.DNSBootstrap (lookupBootstrapSpecs)
 import UmbraVox.Network.DHT.Service
     ( DHTService(..), DHTServiceConfig(..), defaultDHTServiceConfig, serviceNodeSpec )
 import UmbraVox.Network.DHT.Transport
-    ( DHTNodeIdentity(..), DHTTransport, genNodeIdentity, mkNodeIdentity )
+    ( DHTNodeIdentity(..), DHTTransport, dhtSendRPC, genNodeIdentity, mkNodeIdentity )
 import UmbraVox.Network.Discovery (DiscoveryManager(..), DiscoverySource(..), startDHTWith, stopDHT)
 import UmbraVox.Network.PresenceHint (PresenceHint(..), directEndpoints)
 import UmbraVox.Network.PresenceSync
@@ -261,11 +269,12 @@ connectToPeer st h mPort = do
         else connectToAddress st h mPort
 
 -- | Connect with a contact card (owner decision 2026-12-18, CONTACT-CARD.md
--- section 6): a card of a contact connects to that contact; otherwise the
--- card's addresses are dialled with the card's knock, pinned to the card's
--- identity.  The peer sees a request (with requests set to card); here the card's
--- identity is stored as an UNVERIFIED contact, so its key is pinned from
--- now on.
+-- section 6): a card of a contact connects to that contact; otherwise a
+-- request is sent with the card: to the address its owner publishes under
+-- the card's slot (WF-06, 'dialCard'), then to the card's own addresses,
+-- always with the card's knock, pinned to the card's identity.  The peer
+-- sees a request (with requests set to card); here the card's identity is
+-- stored as an UNVERIFIED contact, so its key is pinned from now on.
 connectWithCard :: AppState -> String -> IO ()
 connectWithCard st raw = do
     mCard <- parseContactCardURI raw
@@ -278,46 +287,108 @@ connectWithCard st raw = do
         -- row no longer takes the contact path, which refused it).
         (Just card, Just fp)
             | Just c <- lookupContact fp contacts, storedAccepted c -> connectToContact st fp
-            | null (ccEndpoints card) -> emitStatus st "The contact card has no address to connect to"
             | otherwise -> void (forkIO (dialCard st card fp))
         _ -> emitStatus st "Not a valid contact card (umbravox://card#...)"
+
+-- | Shown when relay-only refuses a card request (WF-06: the relay path
+-- of a card request is not built; relay-only runs no DHT, so no card
+-- record is looked up either).
+cardRelayOnlyRefused :: String
+cardRelayOnlyRefused =
+    "Relay-only sends no card request: it takes no direct path, and a card's owner publishes no address to it"
 
 -- | Dial a card's addresses in turn with its knock; the first session wins.
 -- The card's identity is stored pending before the first dial (our request
 -- is our consent), so the peer's acceptance notice finds it.  The lock
 -- generation is read first: once a lock happened, the dial says nothing
 -- and its connection is refused where it registers (WF-09).
+--
+-- Review R03 / WF-06 (2026-12-19): the owner's current address is looked
+-- up under the card's slot first ('cardReachHints'), on the DHT the user
+-- runs; the card's own addresses follow it.  Every address, whatever its
+-- source, goes through the handshake pinned to the card's keys.
 dialCard :: AppState -> ContactCard -> Fingerprint -> IO ()
 dialCard st card fp = do
     let cfg = asConfig st
     g <- networkEpoch cfg
-    stored <- addPendingContact cfg (cardStoredContact card fp)
-    let target = KnockTarget { ktFingerprint = fp, ktX25519 = ccX25519Public card
-                             , ktSalt = BS.empty, ktCardToken = ccToken card }
-        Fingerprint fpb = fp
-        attempt (InvEndpoint h p) = try $ withDirectDial cfg (requireDirect cfg) h
-            (connectWithProvider runtimeProvider h (fromIntegral p)) $ \at -> do
-                ik <- getOrCreateIdentity cfg
-                session <- handshakeInitiatorTo at ik target
-                addSessionFor cfg at session (transportPeerLabel (anyInfo at)) (Just fpb)
-        go [] lastErr = emitStatusIfCurrent st g ("Failed: " ++ lastErr)
-        go (e : es) _ = do
-            r <- attempt e
-            case r of
-                Left (ex :: SomeException)
-                    | isStaleWork ex -> logEvent cfg "connect.card.ignored" [("reason", "lock")]
-                    | otherwise -> go es (renderRuntimeError ex)
-                Right sid -> do
-                    current <- epochCurrent cfg g
-                    when current (selectLast st)
-                    emitStatusIfCurrent st g ("Request sent #" ++ show sid ++ " with a contact card to "
-                        ++ shortFingerprint fp
-                        ++ ": pending until accepted; your messages wait until then"
-                        ++ either (\why -> case why of
-                                            StoreDuplicateContact -> ""
-                                            _ -> " (not stored: " ++ show why ++ ")") (const "") stored)
-    emitStatus st ("Connecting with a contact card to " ++ shortFingerprint fp ++ "...")
-    go (ccEndpoints card) "no address answered"
+    mode <- currentReachMode cfg
+    if mode == Penumbra
+        then emitStatusIfCurrent st g cardRelayOnlyRefused
+        else do
+            stored <- addPendingContact cfg (cardStoredContact card fp)
+            mReach <- cardReachHints st card
+            let target = KnockTarget { ktFingerprint = fp, ktX25519 = ccX25519Public card
+                                     , ktSalt = BS.empty, ktCardToken = ccToken card }
+                Fingerprint fpb = fp
+                candidates = nub (directEndpoints (fromMaybe [] mReach) ++ ccEndpoints card)
+                attempt (InvEndpoint h p) = try $ withDirectDial cfg (requireDirect cfg) h
+                    (connectWithProvider runtimeProvider h (fromIntegral p)) $ \at -> do
+                    ik <- getOrCreateIdentity cfg
+                    session <- handshakeInitiatorTo at ik target
+                    addSessionFor cfg at session (transportPeerLabel (anyInfo at)) (Just fpb)
+                go [] lastErr = emitStatusIfCurrent st g ("Failed: " ++ lastErr)
+                go (e : es) _ = do
+                    r <- attempt e
+                    case r of
+                        Left (ex :: SomeException)
+                            | isStaleWork ex -> logEvent cfg "connect.card.ignored" [("reason", "lock")]
+                            | otherwise -> go es (renderRuntimeError ex)
+                        Right sid -> do
+                            current <- epochCurrent cfg g
+                            when current (selectLast st)
+                            emitStatusIfCurrent st g ("Request sent #" ++ show sid ++ " with a contact card to "
+                                ++ shortFingerprint fp
+                                ++ ": pending until accepted; your messages wait until then"
+                                ++ either (\why -> case why of
+                                                    StoreDuplicateContact -> ""
+                                                    _ -> " (not stored: " ++ show why ++ ")") (const "") stored)
+            case candidates of
+                [] -> emitStatusIfCurrent st g (noCardAddressStatus mReach)
+                _ -> do
+                    emitStatus st ("Connecting with a contact card to " ++ shortFingerprint fp ++ "...")
+                    go candidates "no address answered"
+
+-- | The owner's published address for a card: looked up under the card's
+-- slot on the DHT node the user runs.  'Just' the hints the record carried
+-- ('Just []' when nothing fresh was found); 'Nothing' when no lookup was
+-- made (no DHT node: Internet discovery off, or relay-only, which runs
+-- none).  A failed lookup is 'Just []': the card's own addresses are
+-- still tried, and the status says that nothing was found.
+cardReachHints :: AppState -> ContactCard -> IO (Maybe [PresenceHint])
+cardReachHints st card = do
+    let cfg = asConfig st
+        dm = cfgDiscoveryManager cfg
+    mode <- currentReachMode cfg
+    mSvc <- readIORef (dmDHTService dm)
+    case mSvc of
+        Just dsv | mode /= Penumbra -> do
+            now <- floor <$> getPOSIXTime :: IO Word64
+            r <- timeout cardReachLookupUs
+                (try (resolveCardReach (dsvState dsv) card now (dhtSendRPC (dsvTransport dsv)))
+                    :: IO (Either SomeException (Either PresenceError [PresenceHint])))
+            let found = case r of
+                    Just (Right (Right hs)) -> hs
+                    _ -> []
+            logEvent cfg "connect.card.reach" [("found", show (length found))]
+            pure (Just found)
+        _ -> pure Nothing
+
+-- | Bound on a card reach lookup: a stalled DHT must not hold the dial.
+cardReachLookupUs :: Int
+cardReachLookupUs = 10 * 1000000
+
+-- | Why a card gave nothing to dial (guidance that never suggests
+-- weakening a setting: it states what is off).
+noCardAddressStatus :: Maybe [PresenceHint] -> String
+noCardAddressStatus Nothing =
+    "The contact card has no address to connect to, and Internet discovery is off (a card's owner publishes"
+    ++ " a current address there)"
+noCardAddressStatus (Just hs)
+    | null hs =
+        "No current address was found for this contact card under Internet discovery (its owner publishes one"
+        ++ " only with Internet discovery on and requests set to card), and the card carries no address"
+    | otherwise =
+        "The address record of this contact card names no direct address, and the card carries none"
 
 -- | Shown when Go offline refuses a connection.
 offlineRefused :: String
@@ -488,6 +559,80 @@ presenceAnnounceHook cfg st transport = do
                     (piSecret inputs) (piHints inputs) (piCaps inputs)
             logEvent cfg "presence.announce"
                 [("contacts", show (length (piCaps inputs))), ("announced", show n)]
+    -- The card's slot is published in the same round, under its own consents
+    -- (a user with no contact yet can still be found by a card).
+    _ <- publishCardReachRound cfg st transport
+    pure ()
+
+-- | What a card reach record carries, when one may be published
+-- ('UmbraVox.Network.CardReach').
+data CardReachInputs = CardReachInputs
+    { criSecret    :: !ByteString     -- ^ our Ed25519 secret seed
+    , criToken     :: !ByteString     -- ^ the current card's token (16 bytes)
+    , criX25519    :: !ByteString     -- ^ our X25519 identity public key
+    , criEndpoints :: ![InvEndpoint]  -- ^ the advertised addresses
+    } deriving stock (Eq, Show)
+
+-- | Whether and what to publish for card holders.  'Left' the reason
+-- unless every consent is given: online, unlocked (store open, not
+-- locked), relay-only off (nothing goes to the DHT), requests set to card
+-- (a holder would be refused otherwise), a card made (its token) and an
+-- address advertised.  Only direct addresses: relays are not published to
+-- card holders (WF-06, the relay path of a card request is not built).
+cardReachInputs :: AppConfig -> IO (Either String CardReachInputs)
+cardReachInputs cfg = do
+    offline <- readIORef (cfgOffline cfg)
+    locked <- readIORef (cfgLocked cfg)
+    relayOnly <- readIORef (cfgRelayOnly cfg)
+    requests <- readIORef (cfgRequestPolicy cfg)
+    advertised <- readIORef (cfgAdvertisedEndpoints cfg)
+    mStore <- readIORef (cfgIdentityStore cfg)
+    let refusals =
+            [ ("offline", offline), ("locked", locked), ("relay-only", relayOnly)
+            , ("requests are not set to card", requests /= RequestsCard)
+            , ("no advertised endpoint", null advertised) ]
+    case [ why | (why, True) <- refusals ] of
+        (why : _) -> pure (Left why)
+        [] -> case mStore of
+            Nothing -> pure (Left "no unlocked identity store")
+            Just store -> do
+                token <- identityStoreCardToken store
+                if BS.null token
+                    then pure (Left "no contact card made yet")
+                    else do
+                        let ik = identityStoreIdentity store
+                        secret <- toByteString (ikEd25519Secret ik)
+                        pure (Right CardReachInputs
+                            { criSecret = secret, criToken = token, criX25519 = ikX25519Public ik
+                            , criEndpoints = advertised })
+
+-- | One card reach publication round: 'True' when a record was stored at
+-- at least one peer.  A refusal ('cardReachInputs') stores nothing and
+-- says nothing (it is the user's setting, not an event); a failure is
+-- logged, never thrown (the announce hook must not stop the other slots).
+publishCardReachRound :: AppConfig -> DHTState -> DHTTransport -> IO Bool
+publishCardReachRound cfg st transport = do
+    r <- cardReachInputs cfg
+    case r of
+        Left _ -> pure False
+        Right inputs -> do
+            now <- floor <$> getPOSIXTime :: IO Word64
+            er <- try (publishCardReach st (criSecret inputs) (criToken inputs) (criX25519 inputs)
+                    (criEndpoints inputs) now (dhtSendRPC transport))
+            case er of
+                Left (e :: SomeException) -> failed (displayException e)
+                Right (Left e) -> failed (show e)
+                Right (Right 0) -> do
+                    logEvent cfg "presence.card.not_stored" [("reason", "no DHT peer known")]
+                    pure False
+                Right (Right n) -> do
+                    logEvent cfg "presence.card.announce"
+                        [("endpoints", show (length (criEndpoints inputs))), ("peers", show n)]
+                    pure True
+  where
+    failed why = do
+        logEvent cfg "presence.card.failed" [("reason", why)]
+        pure False
 
 -- | Rendezvous-only presence period (seconds); the DHT leg uses the
 -- service's own announce period.
@@ -679,13 +824,13 @@ connectToContact st fp = do
 
 -- | Connect to a pending contact: our request again, with the card it was
 -- imported from (its token and addresses were checked under the card's
--- signature at import).  Without a card there is no request path.
+-- signature at import).  Without a card there is no request path.  A card
+-- with no address is no dead end since WF-06 (2026-12-19): 'dialCard'
+-- looks the owner's published address up first.
 requestPendingContact :: AppState -> StoredContact -> IO ()
 requestPendingContact st c
     | BS.null (scCardToken c) = emitStatus st (shortFingerprint (scFingerprint c)
         ++ " has not accepted you yet and there is no card to send a request with; import its contact card")
-    | null (scEndpoints c) = emitStatus st (shortFingerprint (scFingerprint c)
-        ++ " is pending and its card has no address; ask for a card with one")
     | otherwise = void . forkIO $ dialCard st ContactCard
         { ccEd25519Public = scEd25519Public c, ccX25519Public = scX25519Public c
         , ccToken = scCardToken c, ccName = scName c, ccEndpoints = scEndpoints c

@@ -5,7 +5,7 @@ module Test.Hardening.TCP (runTests) where
 import Control.Concurrent (ThreadId, forkIO, killThread, threadDelay)
 import Control.Concurrent.MVar (MVar, newEmptyMVar, putMVar, takeMVar)
 import Control.Exception (SomeException, catch, finally, try)
-import Data.Either (isLeft)
+import Data.Either (isLeft, isRight)
 import Data.Bits ((.&.))
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as BC
@@ -52,8 +52,13 @@ import UmbraVox.Chat.Contacts (lookupContact)
 import qualified UmbraVox.Network.Transport as TCP
 import UmbraVox.TUI.Handshake (genIdentity)
 import UmbraVox.TUI.Input (handleDialog, handleNewConnDlg)
+import UmbraVox.Network.DHT.Service
+    ( DHTService(..), DHTServiceConfig(..), defaultDHTServiceConfig, serviceNodeSpec
+    , startDHTService, stopDHTService )
+import UmbraVox.Network.Discovery (dmDHTService, startDHTWith, stopDHT)
 import UmbraVox.TUI.RuntimeNetwork
-    (PresenceInputs(..), acceptLoopTUI, connectToContact, presenceInputs, startListenerIfNeeded)
+    ( PresenceInputs(..), acceptLoopTUI, connectToContact, presenceInputs, publishCardReachRound
+    , startListenerIfNeeded )
 import UmbraVox.TUI.Types
     ( AppState(..), AppConfig(..), RequestPolicy(..), ReachMode(..), DialogMode(..), InputEvent(..)
     , SessionInfo(..), ContactStatus(..), PendingRequest(..), asConfig, currentReachMode
@@ -83,6 +88,7 @@ runTests = do
         , testCardRequestAccepted
         , testRequestBlocked
         , testCardRequestInTwilight
+        , testCardRequestViaReachRecord
         , testTrustOnFirstUse
         , testKeyChangeRefused
         ]
@@ -904,6 +910,84 @@ testCardRequestInTwilight = do
             ("Contact request from" `isInfixOf` viaPending)
         cleanupSessions carol
         pure (a && b && c && d && e)
+
+-- | Card-scoped first contact (WF-06, review R03; A5, 2026-12-19): a card
+-- that carries no address reaches its owner through the address the owner
+-- publishes under the card's slot on the DHT.  Bob has requests set to
+-- card, a card without an address, his listener's address advertised and
+-- (once published) a record under the card's slot from his DHT node; Alice
+-- runs a DHT node that knows the same service node.  Negative first: with
+-- nothing published, Alice's dial says that no current address was found
+-- and Bob sees no request; Carol, with Internet discovery off, is told
+-- that the card has no address and discovery is off, and sends nothing.
+-- Then the request goes through: a request on Bob's side, a pending
+-- session on Alice's.
+testCardRequestViaReachRecord :: IO Bool
+testCardRequestViaReachRecord = do
+    let chatPort = 19235
+        servicePort = 19236
+        bobDhtPort = 19237
+        aliceDhtPort = 19238
+    (alice, bob, _, _, listenerTid) <- requestPair chatPort RequestsCard
+    carol <- mkTestState
+    carolIk <- genIdentity
+    someone <- genIdentity
+    writeIORef (cfgIdentity (asConfig carol)) (Just carolIk)
+    requireContact carol someone
+    rSvc <- startDHTService (defaultDHTServiceConfig servicePort) Nothing
+    case rSvc of
+        Left e -> do
+            putStrLn ("  FAIL: DHT service did not start: " ++ e)
+            requestCleanup alice bob listenerTid
+            pure False
+        Right dsv -> do
+            let bobDm = cfgDiscoveryManager (asConfig bob)
+                aliceDm = cfgDiscoveryManager (asConfig alice)
+                bobCfg = asConfig bob
+                bootstrap = [serviceNodeSpec dsv "127.0.0.1"]
+            (`finally` (do
+                stopDHT bobDm
+                stopDHT aliceDm
+                stopDHTService dsv
+                cleanupSessions carol
+                requestCleanup alice bob listenerTid)) $ do
+                -- The card is made without an address; the listener's
+                -- address is what Bob publishes under the card's slot.
+                Just store <- readIORef (cfgIdentityStore bobCfg)
+                writeIORef (cfgAdvertisedEndpoints bobCfg) []
+                uri <- either (const "") fst <$> contactCardURIFor bob store False
+                writeIORef (cfgAdvertisedEndpoints bobCfg) [InvEndpoint "127.0.0.1" (fromIntegral chatPort)]
+                rBob <- startDHTWith bobDm (defaultDHTServiceConfig bobDhtPort)
+                        { dscBootstrapNodes = bootstrap } Nothing Nothing
+                rAlice <- startDHTWith aliceDm (defaultDHTServiceConfig aliceDhtPort)
+                        { dscBootstrapNodes = bootstrap } Nothing Nothing
+                mBobNode <- readIORef (dmDHTService bobDm)
+                let publish = case mBobNode of
+                        Just node -> publishCardReachRound bobCfg (dsvState node) (dsvTransport node)
+                        Nothing -> pure False
+                -- Negative: a card with no address and nothing published.
+                writeIORef (asStatusMsg bob) ""
+                dialWithCard alice uri
+                nothing <- waitForStatusLine alice "No current address was found" 15000
+                bobQuiet <- (== 0) . Map.size <$> readIORef (cfgRequests (asConfig bob))
+                dialWithCard carol uri
+                offline <- waitForStatusLine carol "Internet discovery is off" 5000
+                carolSessions <- Map.size <$> readIORef (cfgSessions (asConfig carol))
+                -- Bob publishes; the same dial now reaches him.
+                pub <- publish
+                dialWithCard alice uri
+                arrived <- waitForStatusLine bob "Contact request from" 15000
+                connected <- waitForSessionCount alice 1 5000
+                sent <- waitForStatusLine alice "Request sent #" 5000
+                a <- assertEq "nothing published: the dial says so, and no request reaches Bob" (True, True)
+                    ("No current address was found" `isInfixOf` nothing, bobQuiet)
+                b <- assertEq "Internet discovery off: the card has no address and discovery is off; nothing sent"
+                    (True, 0) ("Internet discovery is off" `isInfixOf` offline, carolSessions)
+                c <- assertEq "both DHT nodes up; published under the card's slot; the request arrives"
+                    (True, True, True, True, True)
+                    (isRight rBob, isRight rAlice, pub, "Contact request from" `isInfixOf` arrived, connected)
+                d <- assertEq "the dialer's status says the request was sent" True ("Request sent #" `isInfixOf` sent)
+                pure (a && b && c && d)
 
 -- | Trust on first use (CONTACT-CARD.md W3, W6, W7; MVP-S04/S06) pinned the
 -- identity that answered a typed address.  Owner decision MVP-S08

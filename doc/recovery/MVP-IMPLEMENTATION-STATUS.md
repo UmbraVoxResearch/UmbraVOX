@@ -9,6 +9,37 @@ No entry is assurance by itself; the release gate is
 
 ## Implemented in this candidate
 
+### A5 (part 1) — Card-scoped first contact: the card reach record (review R03, WF-06) (2026-12-19)
+- `UmbraVox/Network/CardReach.hs` (new): the owner's advertised addresses
+  stored under a slot every holder of the card can compute, as a presence
+  v2 record (`Network/DHT/Presence.hs`: encrypted, epoch-rotating opaque
+  slot key, the owner's Ed25519 signature inside). Capability
+  `HKDF-SHA256(salt = X_owner, IKM = token, info = "UmbraVOX-card-reach-v1")`;
+  the label is a T01/T03 value open for review; the record format is the
+  existing one. `publishCardReach`, `resolveCardReach` (pinned to the
+  card's Ed25519 key; fails closed).
+- `TUI/RuntimeNetwork.hs`: `cardReachInputs` (online, unlocked, relay-only
+  off, requests card, a card made, an address advertised; direct addresses
+  only), `publishCardReachRound` (called by `presenceAnnounceHook`;
+  events `presence.card.announce`, `presence.card.not_stored`,
+  `presence.card.failed`), `cardReachHints` (lookup on the user's DHT
+  node, bounded at 10 s; `connect.card.reach`), `dialCard` dials the
+  record's addresses then the card's own, pinned to the card's keys;
+  relay-only refuses a card request with its own status; a pending card
+  contact with no address is requested through the record.
+- Tests: suite `card-reach` (`Test/Network/CardReach.hs`, network shard):
+  capability properties; publish/resolve over a real DHT service node;
+  wrong pin, another token, a forged record in the slot and a pairwise
+  record give nothing; each consent refused by name; a publication round
+  stores only with the consents. `hardening-tcp`
+  `testCardRequestViaReachRecord`: a card with no address reaches its
+  owner once the record is published (a request on the owner's side, a
+  pending session on the dialer's); nothing published, nothing sent;
+  Internet discovery off, the status says so.
+- Not in this part (A5 remainder): the relay path of a card request
+  (relay-only first contact), a learned address (WF-08), Dandelion++
+  publication, N1–N3; UAT-13/15/16/19 on the installed package.
+
 ### A4 — Passphrase policy (REV-D2, review R05) (2026-12-19)
 - Review of v0.7.0 R05 ("x" accepted) and owner decision REV-D2.
   `UmbraVox/Identity/Passphrase.hs` (new): `assessPassphrase` refuses a

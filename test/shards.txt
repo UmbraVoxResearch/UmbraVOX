@@ -90,6 +90,7 @@ node-exchange
 dht-dns-bootstrap
 dht-adversarial
 presence-sync
+card-reach
 live-relay
 relay-runtime
 reach-mode

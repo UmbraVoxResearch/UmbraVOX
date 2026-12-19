@@ -203,6 +203,7 @@ library
       UmbraVox.Network.Presence
       UmbraVox.Network.PresenceHint
       UmbraVox.Network.PresenceSync
+      UmbraVox.Network.CardReach
       UmbraVox.Network.Discovery
       UmbraVox.Network.DHT.Types
       UmbraVox.Network.DHT.RoutingTable
@@ -706,6 +707,7 @@ test-suite umbravox-test
     Test.Network.Rendezvous
     Test.Network.RendezvousClient
     Test.Network.PresenceSync
+    Test.Network.CardReach
     Test.Network.LiveRelay
     Test.Network.RelayRuntime
     Test.Network.ReachMode

@@ -143,6 +143,17 @@ them by typing their full fingerprint into the connect prompt. The
 handshake verifies the responder against that fingerprint before anything
 is sent; an address never authenticates anything by itself.
 
+A contact card with no address on it is no dead end (review R03, 2026-12-19):
+while `requests = card` and Internet discovery (the DHT switch) are on, your
+`advertised_endpoint` addresses are also published under the card on the
+discovery network, and whoever holds the card finds them before trying the
+addresses on the card itself. You decide: nothing is published without
+requests set to card, a card made, an advertised address and discovery on,
+and nothing in relay-only, offline or locked. A new card is another slot.
+A holder's status says what is off: "The contact card has no address to
+connect to, and Internet discovery is off" means the holder's discovery
+switch is off and the card carries no address.
+
 ## Lock, unlock and quit (WF-09)
 
 Lock stops everything and releases what the program holds of your secrets

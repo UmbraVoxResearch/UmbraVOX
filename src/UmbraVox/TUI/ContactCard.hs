@@ -70,6 +70,9 @@ contactCardText st store renew = do
         ++ " (with requests NONE only your contacts connect); share it only with people you want"
         ++ " requests from. It carries " ++ (if null name then "no name" else "your name")
         ++ ", your public keys and " ++ show n ++ " address(es): " ++ uri
+        ++ "   While requests are CARD and Internet discovery is on, your advertised address is also"
+        ++ " published under this card on the discovery network, so a holder finds you after your"
+        ++ " address changes; a new card ends that for the old one."
         ++ "   Type new and Enter for a new card (the old one stops working at once); Enter closes.") r
 
 -- | The card's URI and how many addresses it carries.

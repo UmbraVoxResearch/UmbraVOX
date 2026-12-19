@@ -2,8 +2,10 @@
 
 > **Owner amendment 2026-12-18 — MVP-S01–S12 and MVP-BUILD-01:** Historical v1 card/stops and W1–W9 are implementation context. MVP-S03–S06/S08 supersede inconsistent behavior: one card, explicit acceptance, accepted/pinned chat, separate verification, reciprocal private capabilities, no Glare auto-accept. All knock/transcript and review requirements retained. Use the new plan; do not implement a legacy exception as the first MVP. [Binding execution plan](FINISH-PRODUCTION-MVP.md). Existing technical/historical content below is retained; it is not evidence of new implementation.
 
-Status: design, 2026-12-18. Owner decisions: `OWNER-DECISIONS.md` "Contact
-cards, Daylight and Glare (DECIDED 2026-12-18)".
+Status: design, 2026-12-18; the card reach record of section 3 built
+2026-12-19 (A5, part 1; lane A, uncommitted when written). Owner decisions:
+`OWNER-DECISIONS.md` "Contact cards, Daylight and Glare (DECIDED
+2026-12-18)".
 
 > **MVP-S08 (2026-12-18), implemented:** the named stops are replaced by two
 > settings kept in the encrypted identity store: `requests` none (default) |
@@ -92,7 +94,57 @@ replay-checked and time-checked like any other (R2, R3).
 
 **What a card gives.** A request, nothing more: the holder's identity comes
 in message 3 (with the P2 certificate), and the user decides. A card does
-not carry a presence capability or relays: requests go direct only.
+not carry a presence capability or relays: a request goes to the card's
+addresses, and since 2026-12-19 also to the address its owner publishes
+under the card's reach record (next paragraph).
+
+**Card reach record (WF-06, review R03; A5, 2026-12-19).** A card's
+addresses are fixed when it is made, and a card made without one (no
+`advertised_endpoint` yet) or after a move could not start a request
+("no address to connect to"). The owner now also stores their current
+advertised addresses under a slot that every holder of the card can compute,
+on the DHT the user opted into:
+
+```
+capability = HKDF-SHA256(salt = X_owner, IKM = token, info = "UmbraVOX-card-reach-v1", 32)
+```
+
+The capability is used exactly as the private pairwise capability of
+presence v2 (`UmbraVox.Network.DHT.Presence`): an encrypted record under an
+epoch-rotating opaque slot key, signed inside by the owner's Ed25519 key,
+which the reader checks against the card's key. So the record is the
+presence v2 wire format under a new derivation; **the label and derivation
+are a T01/T03 value open for review before wire freeze.** The label differs
+from the card knock's, so a knock key is never a lookup key.
+
+- The owner publishes (`UmbraVox.TUI.RuntimeNetwork.cardReachInputs`) only
+  when all of these hold: Internet discovery (DHT) on, requests set to
+  card, a card made, an address advertised, not relay-only, not offline,
+  not locked. It happens in the presence announce round
+  (`presence.card.announce`; `presence.card.not_stored` when no DHT peer is
+  known). Only direct addresses are published: no relay is offered to card
+  holders yet.
+- The holder looks the record up before dialling the card's own addresses
+  (`dialCard`, `connect.card.reach` in the log), only with Internet
+  discovery on; every address, whatever its source, goes through the
+  handshake pinned to the card's keys. A record of another identity, under
+  another token or stale gives nothing (`card-reach` suite); a holder who
+  forges a record into the slot (same capability) only makes the lookup
+  fail.
+- A new card (a new token) is another slot: the old record expires with its
+  lifetime (one hour), and the old card no longer knocks anyway.
+- Statuses: with discovery off and no address in the card, "The contact
+  card has no address to connect to, and Internet discovery is off (a card's
+  owner publishes a current address there)"; with discovery on and nothing
+  found, "No current address was found for this contact card under Internet
+  discovery (its owner publishes one only with Internet discovery on and
+  requests set to card), and the card carries no address"; in relay-only,
+  "Relay-only sends no card request: it takes no direct path, and a card's
+  owner publishes no address to it".
+- Open (A5, remainder): the relay path of a card request (a card slot
+  parked at the owner's relays, a circuit accepted with the card knock; the
+  relay-only first contact), a learned address instead of the advertised
+  one (WF-08 self-announcement), Dandelion++ publication and N1–N3.
 
 ## 4. Requests (W5, rebuilt)
 

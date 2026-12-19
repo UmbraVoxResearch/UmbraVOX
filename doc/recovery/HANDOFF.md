@@ -503,6 +503,109 @@ checkout, uncommitted when written; REV-D2, review R05, REV-08):**
   installed strict package. The new rule above (a word in any script is
   one word) is recorded for the owner with the other policy values.
 
+**A5 Card reach record, part 1 (lane A; implemented 2026-12-19, in the main
+checkout, uncommitted when written; review R03, WF-06; REV-05/REV-07 in
+part; CONTACT-CARD.md section 3):**
+
+- **The gap (review R03).** A card carries up to four addresses, fixed when
+  it was made; a card made without one (`advertised_endpoint` unset), or an
+  owner who moved, could not start a request ("The contact card has no
+  address to connect to"). A5 is too large for one run; this is its first
+  part, the rendezvous record of a card on the DHT. The rest is first in
+  "Immediately next" and in the queue entry (section 5 of the review).
+- **The record (`UmbraVox/Network/CardReach.hs`, new).** The owner stores
+  their advertised addresses under a slot every holder of the card can
+  compute: `capability = HKDF-SHA256(salt = X_owner, IKM = token, info =
+  "UmbraVOX-card-reach-v1", 32)`, used exactly as a pairwise presence
+  capability of presence v2 (`Network/DHT/Presence.hs`: encrypted record,
+  epoch-rotating opaque slot key, the owner's Ed25519 signature inside,
+  which the reader checks against the card's key; `publishPresence`,
+  `resolvePresence`). No new wire format; the derivation label differs from
+  the card knock's, so a knock key is never a lookup key. **A new
+  derivation label: a T01/T03 value open for review before wire freeze.**
+  A holder shares the slot's signing key, so a holder can overwrite the
+  slot; the reader refuses any record but the owner's at the pin, so that
+  costs availability only.
+- **The owner (`TUI/RuntimeNetwork.hs`).** `cardReachInputs` allows a
+  publication only with every consent: online, store open and not locked,
+  relay-only off, requests set to card (a holder would be refused
+  otherwise), a card made (its token), an address advertised. Direct
+  addresses only: no relay is offered to card holders yet (the relay path
+  is the next part). `publishCardReachRound` runs in every presence
+  announce round of the DHT node the user runs (`presenceAnnounceHook`),
+  so it happens only while Internet discovery is on; events
+  `presence.card.announce`, `presence.card.not_stored` (no DHT peer
+  known), `presence.card.failed`. A refusal stores nothing and logs
+  nothing (it is a setting, not an event).
+- **The holder (`dialCard`).** Before the card's own addresses, the record
+  is looked up under the card's slot on the user's DHT node (`cardReachHints`,
+  bounded at 10 s, event `connect.card.reach`), only with Internet
+  discovery on and never in relay-only. Every address, whatever its source,
+  goes through the handshake pinned to the card's keys. A pending card
+  contact with no address is requested the same way (`requestPendingContact`
+  no longer says "ask for a card with one"). Statuses state what is off
+  (guidance that never suggests a weaker setting): with discovery off and
+  no address in the card, "The contact card has no address to connect to,
+  and Internet discovery is off (a card's owner publishes a current address
+  there)"; with discovery on and nothing found, "No current address was
+  found for this contact card under Internet discovery (its owner publishes
+  one only with Internet discovery on and requests set to card), and the
+  card carries no address"; in relay-only, "Relay-only sends no card
+  request: it takes no direct path, and a card's owner publishes no address
+  to it". `TUI/ContactCard.hs`: the card prompt says that the advertised
+  address is published under the card while requests are CARD and Internet
+  discovery is on, and that a new card ends that for the old one.
+- **Tests.** New suite `card-reach` (`test/Test/Network/CardReach.hs`;
+  `coreSuites`, `coreNetworkSuites`, `secureMVPSuites`, shard `network`):
+  the capability (32 bytes, deterministic, another for another token or
+  owner, never the knock key, nothing for a short token or key); publish
+  and resolve over a real DHT service node (Noise IK over TCP); a wrong
+  pin, another token, a forged record in the slot and a private pairwise
+  record give nothing while the owner's own record opens; each consent
+  refused by name (`cardReachInputs`); one publication round storing a
+  record with the consents and nothing without. `hardening-tcp`
+  `testCardRequestViaReachRecord`: Bob's card is made without an address
+  and his listener's address is published under the card's slot from his
+  DHT node; Alice (a DHT node knowing the same service node) gets "No
+  current address was found" and sends nothing before the publication,
+  Carol (Internet discovery off) gets "Internet discovery is off" and
+  sends nothing, and after it Alice's request arrives as a request on
+  Bob's side with a pending session and "Request sent #" on hers.
+- **Run on this tree (per-package checks; the full gates are the
+  driver's).** `UMBRAVOX_VM_MEM_MB=11264 UMBRAVOX_VM_CORES=3 ./uv exec --
+  bash scripts/dev/devbuild.sh`: rc=0, 0 error and 0 warning lines in
+  `build/vm-output/devbuild.log` and `devbuild-errors.txt` (five earlier
+  runs were red and a sixth had one warning: `SendRPC` is exported by
+  `Network/DHT/Lookup`, not `Network/DHT`; `dhtSendRPC` was not imported
+  in `RuntimeNetwork.hs`; an unannotated `try` in `cardReachHints`; two
+  missing imports and three type errors in the new test; a shadowed `e`
+  in the test). `./uv exec -- bash
+  scripts/dev/suites.sh card-reach hardening-tcp presence-sync reach-mode
+  relay-runtime contact-card privacy-switches tui-sim-settings-edge
+  tui-sim-dialogs`: in-VM status 0 after one rerun; every suite rc=0:
+  card-reach 18 PASS (the first run failed its own lookup because the test
+  built the card with the Ed25519 key in the X25519 field, so it looked up
+  another slot; fixed in the test, no product change), hardening-tcp 70
+  PASS (the new test among them), presence-sync, reach-mode, relay-runtime,
+  contact-card, privacy-switches, tui-sim-settings-edge, tui-sim-dialogs
+  all "All tests passed" (logs `build/test-tmp/goose/a5-logs/`, console
+  `a5-check.log`, `a5-check2.log`). `./uv check complexity`: "Checked 426
+  Haskell files (max complexity 8)", VM_RESULT=PASS (console
+  `a5-complexity.log`, `a5-complexity-vm-exec.log`). Not run by this task:
+  `./uv build`, `./uv test`, `secure-mvp-strict`, `./uv check` as a whole,
+  the strict build dir, UAT-13/15/16/19 on an installed package.
+- **Open (A5 remainder, in order).** The relay path of a card request: a
+  card slot parked at the owner's relays, a circuit accepted with the card
+  knock and taken as a request, relay-only first contact (T04 values open;
+  WF-06 "relay-only first contact can fail"). WF-08: a learned address for
+  the record (self-announcement, dial-back) so an owner without an
+  advertised endpoint is found too. Dandelion++ publication, N1 relay
+  announcements, N2 distinct-network count, N3 cached and decoy lookups
+  (NODE-EXCHANGE.md sections 4 and 5). T01/T03 review of the label; the
+  independent review; REV-05/REV-07 on the installed package. The
+  N2 status "not published: network too small" would replace the
+  `presence.card.not_stored` log line.
+
 **2026-12-18, first implementation step (this commit):**
 
 - **UVS-BUILD-01 (started; UAT-31/33 partial).** `./uv build` now ends with a
@@ -713,15 +816,27 @@ In progress:
 
 ## 3. Next, in order
 
-**Immediately next (2026-12-19):** (a) A5 card-scoped first contact (the next
-`[ ]` of the review queue, section 5; after it the queue in order), then the
-exit warning "live messages are not saved" left by A3 (section 2, "A3 Lock");
+**Immediately next (2026-12-19):** (a) the remainder of A5, the next `[ ]`
+of the review queue, section 5, in this order: the relay path of a card
+request (a card slot parked at the owner's relays, a circuit accepted with
+the card knock; relay-only first contact; T04 values open), WF-08
+self-announcement and a learned address for the card reach record, Dandelion++
+publication and N1–N3 (UAT-13/15/16/18/19 on the installed package); after it
+the queue in order (A6, A7, ...), then the exit warning "live messages are
+not saved" left by A3 (section 2, "A3 Lock");
 (b)
 UVS-BUILD-01 reproducibility check of `dist/` (two builds, equal digests) and
 `./uv release secure-mvp` consuming `dist/`; (c) UVS-05 LAN/DHT N1–N3 and
-card-scoped rendezvous (WF-06/08); (d) WF-05 relay quota (measured CGNAT
+WF-08 (the card-scoped rendezvous record, WF-06, is built: section 2, "A5
+Card reach record"); (d) WF-05 relay quota (measured CGNAT
 case), WF-07 signed bootstrap invitations; (e) T01/T03 review record for the
-UVRA payload, store v8 and the S08 settings keys. S08 (simple settings
+UVRA payload, store v8, the S08 settings keys and the card reach label
+(`UmbraVOX-card-reach-v1`). A5 part 1 (the card reach record: the owner's
+advertised addresses under the card's slot on the DHT, published only under
+the owner's consents; a holder finds them before the card's own addresses)
+is in the main checkout, uncommitted when written (2026-12-19): section 2,
+"A5 Card reach record (part 1)"; the driver commits it and its full gates
+run with the batch. S08 (simple settings
 replacing the named stops; UVS-04/08, WF-10, UAT-02/16/24) is committed
 locally in the main checkout (2026-12-19, not pushed): section 2, "S08
 simple settings"; its full gates run with the batch before push. A2
@@ -745,8 +860,8 @@ tree before the push.
 
 **How it is worked (2026-12-18):** goose lanes per `doc/recovery/AGENT-PIPELINE.md`.
 Lane A (main checkout) takes the review queue's section 5 in order (A1 S08,
-A2, A3 lock and A4 passphrase policy done; A5 next) and, when it is empty, the
-items above in order except (b). The step-1 work is `a752d418`; S08 and A2 are in the main checkout
+A2, A3 lock, A4 passphrase policy and A5 part 1 done; the remainder of A5
+next) and, when it is empty, the items above in order except (b). The step-1 work is `a752d418`; S08 and A2 are in the main checkout
 (2026-12-19, not pushed).
 Lane B (parallel worktree, branch lane-b): doc/recovery/HANDOFF-LANE-B.md. It owns
 (b) and items 0–1 below (F* SHA512 and the F* gate); item 2 (test network) waits

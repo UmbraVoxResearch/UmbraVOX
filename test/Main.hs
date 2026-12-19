@@ -146,6 +146,7 @@ import qualified Test.Network.DNSBootstrap as DNSBootstrap
 import qualified Test.Network.DHTAdversarial as DHTAdversarial
 import qualified Test.Network.Rendezvous as Rendezvous
 import qualified Test.Network.RendezvousClient as RendezvousClient
+import qualified Test.Network.CardReach as CardReach
 import qualified Test.Network.PresenceSync as PresenceSync
 import qualified Test.Network.LiveRelay as LiveRelay
 import qualified Test.Network.RelayRuntime as RelayRuntime
@@ -587,6 +588,7 @@ coreSuites =
     , Suite "rendezvous" Rendezvous.runTests
     , Suite "rendezvous-client" RendezvousClient.runTests
     , Suite "presence-sync" PresenceSync.runTests
+    , Suite "card-reach" CardReach.runTests
     , Suite "live-relay" LiveRelay.runTests
     , Suite "relay-runtime" RelayRuntime.runTests
     , Suite "reach-mode" ReachMode.runTests
@@ -733,6 +735,7 @@ coreNetworkSuites =
     , Suite "rendezvous" Rendezvous.runTests
     , Suite "rendezvous-client" RendezvousClient.runTests
     , Suite "presence-sync" PresenceSync.runTests
+    , Suite "card-reach" CardReach.runTests
     , Suite "live-relay" LiveRelay.runTests
     , Suite "relay-runtime" RelayRuntime.runTests
     , Suite "reach-mode" ReachMode.runTests
@@ -772,6 +775,7 @@ secureMVPSuites =
     , Suite "rendezvous" Rendezvous.runTests
     , Suite "rendezvous-client" RendezvousClient.runTests
     , Suite "presence-sync" PresenceSync.runTests
+    , Suite "card-reach" CardReach.runTests
     , Suite "live-relay" LiveRelay.runTests
     , Suite "relay-runtime" RelayRuntime.runTests
     , Suite "reach-mode" ReachMode.runTests

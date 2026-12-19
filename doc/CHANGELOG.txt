@@ -1,3 +1,46 @@
+Card-scoped first contact: the card reach record (review R03, WF-06; queue A5, part 1; 2026-12-19; UNRELEASED)
+- Review of v0.7.0 R03: a card without an advertised address could not
+  start a request ("no address to connect to"). A card's addresses are
+  fixed when it is made; an owner who moves, or who made the card before
+  advertising an address, could not be found by it.
+- `UmbraVox/Network/CardReach.hs` (new): the owner stores their current
+  advertised addresses under a slot every holder of the card can compute,
+  as a presence v2 record (encrypted, epoch-rotating opaque slot key,
+  the owner's Ed25519 signature inside, checked by the reader against the
+  card's key). The capability is
+  `HKDF-SHA256(salt = X_owner, IKM = token, info = "UmbraVOX-card-reach-v1")`:
+  the same use as a pairwise presence capability under another label, so a
+  knock key is never a lookup key. **A new derivation label: a T01/T03
+  value open for review before wire freeze.** The record format is the
+  existing presence v2 one.
+- `TUI/RuntimeNetwork.hs`: the owner publishes in the presence announce
+  round under its own consents (`cardReachInputs`: Internet discovery on,
+  requests set to card, a card made, an address advertised; not
+  relay-only, offline or locked); only direct addresses (no relay is
+  offered to card holders yet). A holder (`dialCard`) looks the record up
+  on the DHT node the user runs before the card's own addresses; every
+  address goes through the handshake pinned to the card's keys. A pending
+  card contact with no address is requested the same way (the former
+  "ask for a card with one" is gone). Statuses say what is off without
+  suggesting a weaker setting. `TUI/ContactCard.hs`: the card prompt says
+  that the address is published under the card.
+- Tests: new suite `card-reach` (network shard): the capability (32 bytes,
+  deterministic, another for another token or owner, never the knock
+  key), publish and resolve over a real DHT service node, a wrong pin,
+  another token, a forged record in the slot and a private pairwise
+  record give nothing, each consent refused by name, one publication
+  round storing only with the consents. `hardening-tcp`
+  testCardRequestViaReachRecord: a card with no address reaches its owner
+  once the record is published; nothing published, nothing sent; Internet
+  discovery off, the status says so.
+- Docs: CONTACT-CARD.md section 3 (card reach record); threat model A64
+  (a holder finds the owner only under the owner's consents) and A65 (a
+  forged, replayed or substituted record dials nothing); QUICKSTART
+  (card and Internet discovery).
+- Open, A5 remainder (first in HANDOFF "Immediately next"): the relay path
+  of a card request (relay-only first contact), a learned address (WF-08),
+  Dandelion++ publication and N1-N3.
+
 Passphrase policy for the identity store: REV-D2, review R05 (A4; 2026-12-19; UNRELEASED)
 - Review of v0.7.0, R05 (passphrase "x" accepted; fast derivation, T15)
   and owner decision REV-D2. A new store refuses a weak passphrase on

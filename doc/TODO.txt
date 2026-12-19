@@ -24,6 +24,7 @@ All new work OPEN, no runtime status/evidence changed by this docs update.
 [~] UVS-04 Shared policy, no pending or Glare bypass; separate verification.
       2026-12-18: Glare/pending bypass removed, verify needs accepted; UVRA accept notice (T01/T03 review open); S08 settings built 2026-12-18 (UVS-08).
 [ ] UVS-05 LAN, reciprocal private slots, card-scoped remote discovery, N1–N3.
+      2026-12-19: A5 part 1 built (card reach record, review R03/WF-06: the owner's advertised addresses under the card's slot on the DHT as a presence v2 record, published only under its own consents (discovery on, requests card, a card made, an address advertised; never relay-only, offline or locked); a holder looks it up before the card's own addresses and every address is pinned to the card's keys; suites card-reach and hardening-tcp; threat model A64/A65; lane A, uncommitted when written); open: the relay path of a card request (relay-only first contact), WF-08 self-announcement and a learned address, Dandelion++ publication, N1-N3, T01/T03 review of the card reach label, independent review.
 [ ] UVS-06 Automatic authorized direct/live relay, first contact, NAT/quota/failover.
 [ ] UVS-07 Replaceable signed bootstrap and independent operator paths.
 [ ] UVS-08 Four-section terminal UX, simple consent settings, lock and delivery.
