@@ -167,7 +167,8 @@ testContactBound = do
     let overflow = case fingerprintFromBytes (BS.replicate 31 1 <> BS.singleton 0) of
             Just f -> f
             Nothing -> error "test fingerprint construction failed"
-    case addContact (Contact overflow Nothing False [] (BS.replicate 32 0xA1) (BS.replicate 32 0xB1) ContactAccepted) cl of
+    case addContact (Contact overflow Nothing False [] (BS.replicate 32 0xA1)
+                            (BS.replicate 32 0xB1) ContactAccepted) cl of
         Left ContactLimitReached -> do
             putStrLn "  PASS: contact limit enforced"
             pure True

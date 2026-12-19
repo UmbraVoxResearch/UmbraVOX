@@ -145,7 +145,8 @@ applyRelaySetting st ik raw = do
             -- Security review 2026-12-17, M5: relay-only reaches contacts
             -- only through a relay, so its last relay stays.
             | null entries && relayOnly -> emitStatus st
-                "Relay-only needs a relay: keep one, or turn relay-only off first (Privacy panel, F5, 2); nothing changed"
+                ("Relay-only needs a relay: keep one, or turn relay-only off first \
+                 \(Privacy panel, F5, 2); nothing changed")
             | otherwise -> applyEntries entries
   where
     applyEntries entries = do

@@ -16,6 +16,7 @@ Binding plan: doc/recovery/FINISH-PRODUCTION-MVP.md; existing tasks retained.
 All new work OPEN, no runtime status/evidence changed by this docs update.
 [ ] UVS-00 Reconcile owner decisions, exact source and threats/traceability.
 [ ] UVS-01 Trusted VM, proof/oracle, D06-C and independent crypto review gates.
+      2026-12-19: doc/assurance-matrix.md carries the 2026-12-18 revision (P7 prekey-signature labels, bundle version 3, KeyStore data directory; the batch's full gates found it stale). Open: Spec.X3DH/Spec.PQXDH state the prekey signature over the prekey alone (no label); no test refuses a version 3 bundle with an unlabelled prekey signature.
 [~] UVS-02 Canonical accepted/pinned/verified/blocked state, protected migration; WF-01..04/09.
       2026-12-18: store v8 + migration, WF-01..04 fixed with regression tests; open: WF-09 lock, T01 review of v8/migration.
 [ ] UVS-03 Unified signed card/QR/link, request controls and rotation, same-key merge.

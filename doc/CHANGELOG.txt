@@ -1,3 +1,26 @@
+Full gates of the 2026-12-19 batch: lint and assurance fixes (2026-12-19; UNRELEASED)
+- `./uv check` on 2d3214f0..41815adc failed two gates. Lint: fifteen
+  lines over 120 characters, eleven from this batch and four from
+  a752d418 (App/Options.hs, App/Switches.hs, TUI/Actions/Session.hs,
+  TUI/RuntimeRelay.hs, TUI/Render.hs; tests App/Switches.hs,
+  Hardening/TCP.hs, TUI/Render.hs, Chat/Contacts.hs,
+  Network/ReachMode.hs) are wrapped; no string, list or value changed.
+  Assurance: commit 36deb106 (handshake v3) changed Crypto/Signal/X3DH.hs,
+  PQXDH.hs, KeyStore.hs and SecureFd.hs without doc/assurance-matrix.md.
+  The matrix now records the revision of 2026-12-18: the P7 prekey
+  signature labels and bundle version 3, and the identity store's data
+  directory taken from the options; no primitive, proof or level changes.
+  Two open items are named there: Spec.X3DH and Spec.PQXDH state the
+  prekey signature over the prekey alone (no label), and no test refuses
+  a version 3 bundle with an unlabelled prekey signature.
+- Verified: the host-side lint, format and license gates pass; the
+  assurance gate passes with this fix committed (checked in a scratch
+  clone); the nine affected suites (options, privacy-switches, tui-render,
+  chat-contacts, reach-mode, hardening-tcp, tui-handshake-edge,
+  relay-runtime, tui-sim-dialogs) pass in the dev VM, 345 PASS 0 FAIL;
+  `./uv check complexity` passes on the wrapped tree (420 Haskell files,
+  no function over 8).
+
 Strict surface allowlist: one capability table (2026-12-19; UNRELEASED)
 - Review of v0.7.0, R02, R04, R07, R13 (REV-02, REV-03). One capability
   table (`App/Capabilities.hs`) says what the strict profile refuses:

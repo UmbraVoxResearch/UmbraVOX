@@ -275,7 +275,8 @@ testStatusBarConnTagChaste = do
     d <- assertEq "status bar shows OFFLINE first after Go offline" True
             ("OFFLINE \x00B7 REQUESTS: NONE \x00B7 " `contains` privacyTag Dusk False False False True)
     e <- assertEq "status bar shows REQUESTS: CARD with card requests" True
-            ("REQUESTS: CARD \x00B7 DHT OFF \x00B7 LAN OFF \x00B7 IN OFF" `contains` privacyTag Twilight False False False False)
+            ("REQUESTS: CARD \x00B7 DHT OFF \x00B7 LAN OFF \x00B7 IN OFF"
+                `contains` privacyTag Twilight False False False False)
     pure (a && b && c && d && e)
 
 testStatusBarConnTagExplicitEphemeral :: IO Bool

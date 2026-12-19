@@ -129,7 +129,8 @@ optionKeys =
     , intKey "relay_for_contacts" "port of our relay for contacts" (\v o -> o { optRelayForContacts = v }) 1 65535
     , oneOfKey "requests" "none or card: who may send you a contact request, for this run only"
         ["none", "card"] (\v o -> o { optRequests = v })
-    , flagKey "relay_only" "contacts through relays only (needs a relay), for this run only" (\v o -> o { optRelayOnly = v })
+    , flagKey "relay_only" "contacts through relays only (needs a relay), for this run only"
+        (\v o -> o { optRelayOnly = v })
     , strKey "identity_store" "identity store file" (\v o -> o { optIdentityStore = v })
     , strKey "passphrase_file" "file (0600) holding the store passphrase" (\v o -> o { optPassphraseFile = v })
     , strKey "relay_key_file" "umbravox relay: the relay key file" (\v o -> o { optRelayKeyFile = v })

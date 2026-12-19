@@ -210,7 +210,8 @@ migrateReach (Just v) = case parseLegacyStop v of
 -- | The notice after a stored daylight or glare.
 requestsFromAnyoneGone :: String
 requestsFromAnyoneGone =
-    "Requests from anyone are no longer offered (now none); to take requests from holders of your contact card, choose Requests: card (Privacy panel, F5, 1)"
+    "Requests from anyone are no longer offered (now none); to take requests from holders of your contact card, \
+    \choose Requests: card (Privacy panel, F5, 1)"
 
 -- | The stops earlier builds stored.
 data LegacyStop = LegacyPenumbra | LegacyDusk | LegacyTwilight | LegacyDaylight | LegacyGlare

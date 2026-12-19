@@ -32,8 +32,8 @@ import UmbraVox.TUI.RichText
     , richShowScrollbar, richContentW, richMaxScroll
     , renderRichCharsPaddedSel, renderMarkdownLinePadded
     )
-import UmbraVox.TUI.Dialog (privacySettingLabel, showOverlay, showWarningOverlay, renderHelpOverlay, renderAboutOverlay, renderKeysOverlay,
-    renderSettingsOverlay, renderNewConnOverlay, renderVerifyOverlay,
+import UmbraVox.TUI.Dialog (privacySettingLabel, showOverlay, showWarningOverlay, renderHelpOverlay,
+    renderAboutOverlay, renderKeysOverlay, renderSettingsOverlay, renderNewConnOverlay, renderVerifyOverlay,
     renderBrowseOverlay, renderPromptOverlay, renderRegenKeyOverlay, renderDropdown,
     helpOverlayLines, aboutOverlayLines, newConnOverlayLines, keysOverlayLines,
     verifyOverlayLines, promptOverlayLines, settingsOverlayLines, browseOverlayLines,

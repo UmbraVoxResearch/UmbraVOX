@@ -453,7 +453,9 @@ receiveAcceptNotice cfg sid histRef payload = do
                     case r of
                         Right () -> do
                             keepCapability cfg store sid (Fingerprint fpb) cap
-                            modifyIORef' histRef ("  [Your request was accepted: you are now contacts (UNVERIFIED until you compare fingerprints)]" :)
+                            modifyIORef' histRef
+                                ("  [Your request was accepted: you are now contacts \
+                                 \(UNVERIFIED until you compare fingerprints)]" :)
                             sendAcceptNotice cfg sid
                         Left _ -> pure ()
                 Just c | scCapability c /= cap -> keepCapability cfg store sid (Fingerprint fpb) cap

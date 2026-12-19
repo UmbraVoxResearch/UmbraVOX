@@ -800,7 +800,8 @@ testCardRequestAccepted = do
         bobContact <- storedContactFor bob aliceIk
         a <- assertEq "requests card: a holder of the card is a request, not in the session list" (True, 0)
             ("Contact request from" `isInfixOf` st, listed)
-        b <- assertEq "the dialer's row is PENDING with the card's token; the session is marked [?]; no file goes to it; a pending contact cannot be verified"
+        b <- assertEq "the dialer's row is PENDING with the card's token; the session is marked [?]; \
+                       \no file goes to it; a pending contact cannot be verified"
             (Just (ContactPending, False, 16), True, True, Left StoreNotAccepted)
             ( (\c -> (scState c, scVerified c, BS.length (scCardToken c))) <$> contact
             , any ("[?] " `isPrefixOf`) marked
@@ -816,7 +817,8 @@ testCardRequestAccepted = do
         -- MVP-S04/S05 (UAT-05, UAT-08): Bob's acceptance notice makes Alice's
         -- pending row accepted, and the two sides exchange the capabilities
         -- each issues the other.
-        aliceSide <- waitForStored alice bobIk (\x -> scState x == ContactAccepted && BS.length (scCapability x) == 32) 5000
+        aliceSide <- waitForStored alice bobIk
+            (\x -> scState x == ContactAccepted && BS.length (scCapability x) == 32) 5000
         bobSide <- waitForStored bob aliceIk (\x -> BS.length (scCapability x) == 32) 5000
         e <- assertEq "both sides accepted, each holding the other's capability, neither verified"
             (Just (ContactAccepted, False), Just (ContactAccepted, False))

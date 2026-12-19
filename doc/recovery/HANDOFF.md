@@ -58,6 +58,85 @@ locally, not pushed; full gates run on the batch before push).
 
 **Latest owner direction:** MVP-S01–S12 and MVP-BUILD-01 approved (2026-12-18). New work UVS-00–11, UVS-BUILD-01 and UAT-01–33 OPEN except as stated below. Static WF-01..10 documented in FINISH-PRODUCTION-MVP.md. Preserve all previous results as historical candidate evidence; current required gates must re-run on exact candidate.
 
+**Full gates of the 4-commit batch (2026-12-19 02:20–02:58; run by the
+driver on 2d3214f0..41815adc; the fix is in the main checkout,
+uncommitted):**
+
+- **Result.** `./uv build` passed; `./uv test` every shard passed (13:
+  11 mvp, 2 post-mvp); `./uv test secure-mvp-strict` ended "All tests
+  passed"; `./uv check` FAILED on two gates, lint and assurance (log
+  `build/test-tmp/goose/gate-check.log`, `gates-fail.txt`; the `FAILED`
+  and `error:` lines there are GRUB and systemd boot text).
+- **Lint (lines > 120 chars).** 15 lines in five src and five test files
+  (eleven from 2d3214f0/41815adc, four from a752d418, so origin/main
+  is red on this gate as well). Wrapped with no change of any value:
+  string gaps inside the literals, import and argument lists over lines
+  (`App/Options.hs`, `App/Switches.hs`, `TUI/Actions/Session.hs`,
+  `TUI/RuntimeRelay.hs`, `TUI/Render.hs`; tests `App/Switches.hs`,
+  `Hardening/TCP.hs`, `TUI/Render.hs`, `Chat/Contacts.hs`,
+  `Network/ReachMode.hs`). The gate's own host command
+  (`grep -Pcn ".{121,}" --include=*.hs -r src` and `test`) matches
+  nothing now.
+- **Assurance (stale matrix).** Commit 36deb106 (2026-12-18, handshake
+  v3) changed `Crypto/Signal/X3DH.hs`, `PQXDH.hs`, `KeyStore.hs` and
+  `SecureFd.hs` without `doc/assurance-matrix.md`; its own `./uv check`
+  ran on the tree before the commit, which this gate cannot see (section
+  5, "Host-side checks"). origin/main is red on this gate as well. The
+  matrix now carries the revision of 2026-12-18 (P7 prekey-signature
+  labels and bundle version 3; the identity store's data directory from
+  the options; no primitive, proof or level change) and names two open
+  items: `Spec.X3DH`/`Spec.PQXDH` state the prekey signature over the
+  prekey alone (no label), and no test refuses a version 3 bundle whose
+  prekey signature is unlabelled.
+- **The assurance gate turns green only once the matrix edit is
+  committed** (it compares commit times): the lead commits this fix, then
+  `./uv check` runs again on the committed tree before the push.
+- **Run on this tree (fix task, 2026-12-19 03:05–03:13):** host side
+  with a separately built probe (`check lint`, `format`, `license`):
+  lint, format and license passed; `check assurance` still stale in the
+  main checkout (uncommitted), and passed in a scratch clone under
+  `build/test-tmp/goose/` with this fix committed. One VM job
+  (`UMBRAVOX_VM_MEM_MB=11264 UMBRAVOX_VM_CORES=3 ./uv exec -- bash
+  scripts/dev/suites.sh options privacy-switches tui-render chat-contacts
+  reach-mode hardening-tcp tui-handshake-edge relay-runtime
+  tui-sim-dialogs`): in-VM status 0, every suite rc=0, 345 PASS 0 FAIL
+  (options 12, privacy-switches 32, tui-render 67, chat-contacts 18,
+  reach-mode 27, hardening-tcp 66, tui-handshake-edge 13, relay-runtime
+  31, tui-sim-dialogs 79); the build recompiled the ten changed modules,
+  0 error and 0 warning lines (logs `build/test-tmp/goose/fix-suites.log`,
+  `fix-suites-summary.txt`). Not run by the fix task: the strict build
+  dir, `./uv check` as a whole (the driver's next full gates).
+- **Record corrected after the review (2026-12-19 03:23, one blocking
+  finding, no code consequence).** The uncommitted draft of the lint
+  bullet above read 14 lines (9 batch, 5 a752d418); the gate's own list
+  is 15 lines in 10
+  files (src 1 each in `App/Options.hs`, `App/Switches.hs`,
+  `TUI/Actions/Session.hs`, `TUI/RuntimeRelay.hs`, `TUI/Render.hs`; tests
+  `App/Switches.hs` 5, `Hardening/TCP.hs` 2, `TUI/Render.hs` 1,
+  `Chat/Contacts.hs` 1, `Network/ReachMode.hs` 1), and `git blame` at
+  41815adc gives 11 to the batch (10 from 2d3214f0, 1 from 41815adc) and
+  4 to a752d418. Corrected in this file, `doc/CHANGELOG.txt` and
+  `build/test-tmp/goose/pkg-report.md`; re-counted on the host
+  (`git grep -nP '.{121,}' 41815adc -- 'src/**/*.hs' 'test/**/*.hs'`:
+  15; the same grep on the working tree: 0). No source file changed in
+  that round, so no suite was run again. The review's non-blocking note
+  (complexity gate not run on the reformatted tree) is closed:
+  `UMBRAVOX_VM_MEM_MB=11264 UMBRAVOX_VM_CORES=3 ./uv check complexity`
+  (03:29–03:30) passed in the dev VM, "Checked 420 Haskell files (max
+  complexity 8)", in-VM status 0, 0 GHC error or warning lines in
+  `vm-exec.log` (copy `build/test-tmp/goose/r2-complexity-vm-exec.log`;
+  console `r2-complexity.log`).
+- **Finding while re-counting (not from this batch; nothing changed).**
+  The lint gate counts characters under a UTF-8 locale and bytes under
+  `LC_ALL=C`. 42 lines of `src/` and `test/` exceed 120 bytes but not 120
+  characters (non-ASCII text; `Crypto/Export.hs` 2, tests
+  `Crypto/Differential/` Fuzz 9, Primitives 22, FiatVsCryptogen 3,
+  Negative 6); every one is on origin/main unchanged (46 byte-long lines
+  there before the batch). The gate's list of the batch tree (15, not
+  57) shows it ran with a UTF-8 locale; a host with `LC_ALL=C` would turn
+  it red on origin/main. Left as is; for the lead to decide (a fixed
+  locale in `checkLint`, or wrapping those 42 lines).
+
 **S08 simple settings (lane A; implemented 2026-12-18, committed locally
 2026-12-19, not pushed):**
 
@@ -401,6 +480,12 @@ simple settings"; its full gates run with the batch before push. A2
 checkout, committed by the driver (2026-12-19, not pushed): section 2, "A2
 strict surface allowlist"; its full gates run with the batch before push.
 Review of v0.7.0 and the work queue: doc/recovery/REVIEW-2026-12-18-v0.7.0.md.
+The batch's full gates (2026-12-19 02:20–02:58): build, `./uv test` (13
+shards) and `secure-mvp-strict` passed; `./uv check` failed on lint and
+assurance, both fixed uncommitted in the main checkout (section 2, "Full
+gates of the 4-commit batch"). The lead commits that fix (the assurance
+gate compares commit times) and `./uv check` runs again on the committed
+tree before the push.
 
 **How it is worked (2026-12-18):** goose lanes per `doc/recovery/AGENT-PIPELINE.md`.
 Lane A (main checkout) takes the review queue's section 5 in order (A1 S08 and
@@ -810,7 +895,11 @@ Build the probe with `GOTOOLCHAIN=local GOPROXY=off GOFLAGS=` and the
 module and build caches under `build/go/`, then run `<probe> check lint |
 license | format | provenance | assurance | workflows | mvp-reachability`.
 `assurance` compares commit times: a commit that touches crypto sources
-must also touch `doc/assurance-matrix.md`.
+must also touch `doc/assurance-matrix.md`. It cannot see an uncommitted
+change: 36deb106 passed `./uv check` on the tree before its commit and was
+red on this gate once committed (found 2026-12-19 by the batch's full
+gates). After committing a crypto change, run `check assurance` again on
+the committed tree.
 
 **Second worktree** (AGENTS.md "Two VM jobs at once"):
 `build/worktrees/lane-b` (branch `lane-b`), lane B of

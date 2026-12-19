@@ -115,7 +115,8 @@ testRoundTrip dir = do
         Nothing -> pure False
         Just store -> do
             cfg <- freshOn store
-            rs <- sequence [storePrivacy cfg RequestsCard False, storeSwitch cfg dhtKey True, storeSwitch cfg lanKey False]
+            rs <- sequence [ storePrivacy cfg RequestsCard False, storeSwitch cfg dhtKey True
+                           , storeSwitch cfg lanKey False ]
             cfg2 <- freshOn store
             (loaded, n) <- loadSwitches cfg2
             v <- (,,) <$> snapshot cfg2 <*> readIORef (cfgWantDHT cfg2) <*> readIORef (cfgWantLAN cfg2)
@@ -156,8 +157,9 @@ testUnreadable dir = do
             b <- assertEq "an unknown code reads as no name this version knows: the default, with a notice"
                 ((RequestsNone, False, Dusk), True) (m2, maybe False (const True) n2)
             c <- assertEq "values are one byte: settings, switches, path; the old stop's codes kept for the migration"
-                [BS.singleton 0, BS.singleton 1, BS.singleton 0, BS.singleton 1, BS.singleton 0, BS.singleton 1, BS.singleton 1
-                , BS.singleton 1, BS.singleton 2, BS.singleton 3, BS.singleton 4, BS.singleton 5]
+                [ BS.singleton 0, BS.singleton 1, BS.singleton 0, BS.singleton 1, BS.singleton 0
+                , BS.singleton 1, BS.singleton 1, BS.singleton 1, BS.singleton 2, BS.singleton 3
+                , BS.singleton 4, BS.singleton 5 ]
                 [ settingBytes requestsKey "none", settingBytes requestsKey "card"
                 , settingBytes relayOnlyKey "off", settingBytes relayOnlyKey "on"
                 , settingBytes dhtKey "off", settingBytes lanKey "on", settingBytes pathKey "direct-only"
@@ -195,9 +197,11 @@ testMigration dir = do
             written <- identityStoreSettings store
             -- No relay is stored here, so the relay-only notice comes with
             -- it (it is given whenever relay-only is on without a relay).
-            a <- assertEq "stored penumbra (code 1): relay-only on, requests none, both keys written; the relay-only notice (no relay stored)"
+            a <- assertEq "stored penumbra (code 1): relay-only on, requests none, both keys written; \
+                           \the relay-only notice (no relay stored)"
                 ((RequestsNone, True, Penumbra), True, True)
-                (v, noticeSays "Relay-only without a relay" n1, allIn [(requestsKey, "none"), (relayOnlyKey, "on")] loaded)
+                (v, noticeSays "Relay-only without a relay" n1
+                , allIn [(requestsKey, "none"), (relayOnlyKey, "on")] loaded)
             a2 <- assertEq "the store afterwards: the old stop, the switch as it was, the two new keys"
                 (Map.fromList [ (legacyReachKey, BS.singleton 1), (dhtKey, C8.pack "off")
                               , (requestsKey, BS.singleton 0), (relayOnlyKey, BS.singleton 1) ])
@@ -264,7 +268,8 @@ testOptionsThisRunOnly dir = do
             relayOnly <- identityStoreSetting store relayOnlyKey
             dht <- identityStoreSetting store dhtKey
             a <- assertEq "a run-only change changes the settings, not the store"
-                (True, (RequestsCard, False, Twilight), Just (BS.singleton 0), Just (BS.singleton 0), Just (BS.singleton 1))
+                (True, (RequestsCard, False, Twilight), Just (BS.singleton 0), Just (BS.singleton 0)
+                , Just (BS.singleton 1))
                 (either (const False) (const True) r, now, requests, relayOnly, dht)
             r2 <- setRelayOnly st True
             requests2 <- identityStoreSetting store requestsKey
