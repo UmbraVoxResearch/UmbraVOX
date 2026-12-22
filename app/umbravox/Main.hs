@@ -38,6 +38,8 @@ import UmbraVox.Runtime.BootstrapSign (runBootstrapCommand)
 import UmbraVox.TUI.RuntimeSettings (restartMDNS)
 import UmbraVox.Tools.ReleaseBridge (bridgeCommandNames, runBridgeCommand)
 import UmbraVox.App.State (newCoreState)
+import UmbraVox.Identity.BootstrapStore (droppedNotice)
+import UmbraVox.Identity.Store (identityStoreBootstrap)
 import UmbraVox.Runtime.Headless
     ( initCoreRuntimeWith )
 import UmbraVox.App.Startup
@@ -397,6 +399,10 @@ runUi flags = do
             let warn = "WARNING: Swap is active \x2014 ephemeral keys may be written to disk"
             writeIORef (asStatusMsg st) warn
             putStrLn $ "  " ++ warn
+    -- A saved bootstrap list the present rules refuse was left out when the
+    -- store was read; say so once.
+    readIORef (cfgIdentityStore cfg) >>= mapM_ (\store -> identityStoreBootstrap store
+        >>= mapM_ (\n -> writeIORef (asStatusMsg st) n >> putStrLn ("  " ++ n)) . droppedNotice)
     _ <- installHandler sigWINCH (Catch $ getTermSize >>= writeIORef (asTermSize st)) Nothing
     let restoreTerminal = do
             hSetEcho stdin True

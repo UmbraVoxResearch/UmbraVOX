@@ -50,9 +50,13 @@
 -- accepted and verified; anything else, including verified-but-pending, is
 -- malformed) and each contact ends with @len(1) || card token@ (len 0 or
 -- 16): the card a pending contact was imported from, so a request can be
--- sent again.  Every save writes version 8, so a binary that predates the
+-- sent again.  A save of this version wrote 8, so a binary that predates the
 -- relationship state cannot open the store and read a pending contact as
 -- trusted (COMPAT-01: no downgrade writes).
+-- 9 (owner decision D22-38): a version 8 body followed by the bootstrap
+-- section ('UmbraVox.Identity.BootstrapStore'), padded the same way.  Every
+-- save writes version 9, so an older app refuses a converted store; a
+-- version 8 store opens with no lists.
 -- Migration (FINISH-PRODUCTION-MVP.md section 8): a contact of version 7 or
 -- older that is verified becomes accepted and verified (verification was
 -- only ever done on a mutual invitation (then) or an explicitly accepted
@@ -144,7 +148,12 @@ module UmbraVox.Identity.Store
     , padStorePayload
     , encodeStorePayloadV7
     , encodeStorePayloadV8
+    , encodeStorePayloadV9
     , decodeStorePayloadV7
+    , decodeStorePayloadV9
+      -- * Bootstrap lists (payload version 9)
+    , identityStoreBootstrap
+    , identityStoreChangeBootstrap
     , storePadBlock
     , deriveStoreKey
     ) where
@@ -156,6 +165,8 @@ import qualified Data.ByteString.Char8 as C8
 import Data.Char (isAsciiLower, isDigit)
 import Control.Concurrent.MVar (MVar, newMVar, withMVar)
 import Data.IORef (IORef, newIORef, readIORef, writeIORef)
+import UmbraVox.Identity.BootstrapStore
+    ( BootstrapState, decodeBootstrap, emptyBootstrap, encodeBootstrap )
 import UmbraVox.Identity.Relationship (ContactState(..))
 import qualified Data.Map.Strict as Map
 import Data.Word (Word8, Word16)
@@ -265,6 +276,8 @@ data IdentityStore = IdentityStore
       -- ^ Settings (payload version 5), bounded and validated
     , isExtras     :: !(IORef StoreExtras)
       -- ^ Blocked identities and the contact-card token (version 7)
+    , isBootstrap  :: !(IORef BootstrapState)
+      -- ^ Imported bootstrap lists and typed entries (version 9)
     , isLock       :: !(MVar ())
       -- ^ Held across every change and its write (and the restore when the
       -- write fails), so two writers never lose each other's change
@@ -356,6 +369,11 @@ blockedPayloadVersion = 7
 relationshipPayloadVersion :: Word8
 relationshipPayloadVersion = 8
 
+-- | Version 9: version 8 with the bootstrap section after the card token
+-- ('UmbraVox.Identity.BootstrapStore').  Every save writes it.
+bootstrapPayloadVersion :: Word8
+bootstrapPayloadVersion = 9
+
 -- | Maximum number of blocked identities.
 storeMaxBlocked :: Int
 storeMaxBlocked = 256
@@ -384,6 +402,27 @@ encodeExtras (blocked, token) =
     BS.pack [fromIntegral (length blocked `div` 256), fromIntegral (length blocked `mod` 256)]
         <> BS.concat [bkEd25519Public b <> bkX25519Public b | b <- blocked]
         <> BS.singleton (fromIntegral (BS.length token)) <> token
+
+-- | The extras of a payload of @version@ and what follows them: nothing
+-- before version 7, the bootstrap section from version 9.
+decodeExtrasAt :: Word8 -> ByteString -> Maybe (StoreExtras, ByteString)
+decodeExtrasAt version bs
+    | version < blockedPayloadVersion = if BS.null bs then Just (noExtras, BS.empty) else Nothing
+    | otherwise = do
+        let (own, after) = BS.splitAt (extrasLength bs) bs
+        extras <- decodeExtras own
+        if version >= bootstrapPayloadVersion || BS.null after then Just (extras, after) else Nothing
+
+-- | The length the blocked list and card token at the start of @bs@ claim;
+-- 'decodeExtras' checks them.
+extrasLength :: ByteString -> Int
+extrasLength bs
+    | BS.length bs < 2 = BS.length bs
+    | otherwise = case BS.uncons (BS.drop tokenAt bs) of
+        Just (len, _) -> tokenAt + 1 + fromIntegral len
+        Nothing -> BS.length bs
+  where
+    tokenAt = 2 + 64 * (fromIntegral (BS.index bs 0) * 256 + fromIntegral (BS.index bs 1))
 
 -- | The blocked list and the card token, and nothing after them.
 decodeExtras :: ByteString -> Maybe StoreExtras
@@ -546,6 +585,14 @@ encodeExtrasPayload version layout identity contacts mDHT settings blocked token
         mv5 <- encodeStorePayloadAs layout identity contacts mDHT settings
         pure (mv5 >>= \v5 -> padBody version (BS.drop 1 v5 <> encodeExtras (blocked, token)))
 
+-- | Version 8 followed by the bootstrap section, padded.
+encodeStorePayloadV9
+    :: IdentityKey -> [StoredContact] -> Maybe ByteString -> Map.Map String ByteString
+    -> [BlockedKey] -> ByteString -> BootstrapState -> IO (Maybe ByteString)
+encodeStorePayloadV9 identity contacts mDHT settings blocked token boot = do
+    mv8 <- encodeStorePayloadV8 identity contacts mDHT settings blocked token
+    pure (mv8 >>= unpadBody >>= \body -> padBody bootstrapPayloadVersion (body <> encodeBootstrap boot))
+
 -- | One contact, laid out as @layout@: before version 8 the status byte is
 -- the verified flag alone and there is no card token (the relationship
 -- state is lost: only tests write the old layouts).
@@ -638,8 +685,18 @@ decodeStorePayloadFull bs = fmap (\(i, c, d, st, _) -> (i, c, d, st)) <$> decode
 decodeStorePayloadV7
     :: ByteString
     -> IO (Maybe (IdentityKey, [StoredContact], Maybe ByteString, Map.Map String ByteString, StoreExtras))
-decodeStorePayloadV7 bs
+decodeStorePayloadV7 bs = fmap (\(a, b, c, d, e, _) -> (a, b, c, d, e)) <$> decodeStorePayloadV9 bs
+
+-- | 'decodeStorePayloadV7' with the bootstrap section (empty before
+-- version 9).
+decodeStorePayloadV9
+    :: ByteString
+    -> IO (Maybe ( IdentityKey, [StoredContact], Maybe ByteString, Map.Map String ByteString, StoreExtras
+                 , BootstrapState ))
+decodeStorePayloadV9 bs
     | BS.null bs = pure Nothing
+    | BS.head bs == bootstrapPayloadVersion =
+        maybe (pure Nothing) (decodeLayout bootstrapPayloadVersion) (unpadBody bs)
     | BS.head bs == paddedPayloadVersion = maybe (pure Nothing) (decodeLayout payloadVersion) (unpadBody bs)
     | BS.head bs == blockedPayloadVersion = maybe (pure Nothing) (decodeLayout blockedPayloadVersion) (unpadBody bs)
     | BS.head bs == relationshipPayloadVersion =
@@ -651,7 +708,8 @@ decodeStorePayloadV7 bs
 -- | Decode the bytes after the version byte, laid out as @version@.
 decodeLayout
     :: Word8 -> ByteString
-    -> IO (Maybe (IdentityKey, [StoredContact], Maybe ByteString, Map.Map String ByteString, StoreExtras))
+    -> IO (Maybe ( IdentityKey, [StoredContact], Maybe ByteString, Map.Map String ByteString, StoreExtras
+                 , BootstrapState ))
 decodeLayout version afterVersion
     | BS.length afterVersion < 128 + 2 = pure Nothing
     | otherwise = do
@@ -672,18 +730,28 @@ decodeLayout version afterVersion
                         Nothing -> pure Nothing
                         Just (contacts, rest) -> case decodeTail version rest of
                             Nothing -> pure Nothing
-                            Just (mDHT, settings, extras) -> do
+                            Just (mDHT, settings, extras, section) -> do
                                 ok <- contactsConsistent contacts
-                                pure (if ok then Just (identity, contacts, mDHT, settings, extras) else Nothing)
+                                mBoot <- if version >= bootstrapPayloadVersion
+                                    then decodeBootstrap section
+                                    else pure (Just emptyBootstrap)
+                                pure $ case mBoot of
+                                    Just boot | ok -> Just (identity, contacts, mDHT, settings, extras, boot)
+                                    _ -> Nothing
 
 -- | The bytes after the contacts: nothing before version 3; from version 3
 -- @dhtLen(1) || dhtSecret@ with dhtLen 0 or 32; from version 5 the
 -- settings block after it; from version 7 the blocked list and the card
 -- token after that.  Anything else, including trailing data, is
 -- malformed.
-decodeTail :: Word8 -> ByteString -> Maybe (Maybe ByteString, Map.Map String ByteString, StoreExtras)
+-- The last value is what follows the extras: the bootstrap section of a
+-- version 9 payload, empty otherwise.
+decodeTail
+    :: Word8 -> ByteString
+    -> Maybe (Maybe ByteString, Map.Map String ByteString, StoreExtras, ByteString)
 decodeTail version rest
-    | version < dhtPayloadVersion = if BS.null rest then Just (Nothing, Map.empty, noExtras) else Nothing
+    | version < dhtPayloadVersion =
+        if BS.null rest then Just (Nothing, Map.empty, noExtras, BS.empty) else Nothing
     | BS.null rest = Nothing
     | otherwise = do
         let len = fromIntegral (BS.head rest) :: Int
@@ -694,13 +762,11 @@ decodeTail version rest
                 then Just (Just (BS.take dhtSecretLen body), BS.drop dhtSecretLen body)
                 else Nothing
         if version < payloadVersion
-            then if BS.null afterDHT then Just (mDHT, Map.empty, noExtras) else Nothing
+            then if BS.null afterDHT then Just (mDHT, Map.empty, noExtras, BS.empty) else Nothing
             else do
                 (settings, afterSettings) <- decodeSettingsRest afterDHT
-                extras <- if version >= blockedPayloadVersion
-                    then decodeExtras afterSettings
-                    else if BS.null afterSettings then Just noExtras else Nothing
-                Just (mDHT, settings, extras)
+                (extras, section) <- decodeExtrasAt version afterSettings
+                Just (mDHT, settings, extras, section)
 
 -- | The settings block: canonical (keys strictly ascending), bounded, and
 -- nothing after it.
@@ -877,6 +943,7 @@ createIdentityStore path passphrase identity = do
             dhtRef <- newIORef Nothing
             settingsRef <- newIORef Map.empty
             extrasRef <- newIORef noExtras
+            bootRef <- newIORef emptyBootstrap
             lock <- newMVar ()
             let store = IdentityStore
                     { isPath = path
@@ -887,6 +954,7 @@ createIdentityStore path passphrase identity = do
                     , isDHTSecret = dhtRef
                     , isSettings = settingsRef
                     , isExtras = extrasRef
+                    , isBootstrap = bootRef
                     , isLock = lock
                     }
             res <- writeStore store
@@ -916,14 +984,18 @@ unlockIdentityStore path passphrase = do
                             case mpt of
                                 Nothing -> pure (Left StoreWrongPassphrase)
                                 Just plaintext -> do
-                                    mdecoded <- decodeStorePayloadV7 plaintext
+                                    mdecoded <- decodeStorePayloadV9 plaintext
                                     case mdecoded of
+                                        -- A newer version's payload.
+                                        _ | Just (v, _) <- BS.uncons plaintext, v > bootstrapPayloadVersion ->
+                                            pure (Left (StoreUnsupportedVersion v))
                                         Nothing -> pure (Left (StoreCorrupted "malformed payload"))
-                                        Just (identity, contacts, mDHT, settings, extras) -> do
+                                        Just (identity, contacts, mDHT, settings, extras, boot) -> do
                                             ref <- newIORef contacts
                                             dhtRef <- newIORef mDHT
                                             settingsRef <- newIORef settings
                                             extrasRef <- newIORef extras
+                                            bootRef <- newIORef boot
                                             lock <- newMVar ()
                                             pure (Right IdentityStore
                                                 { isPath = path
@@ -934,6 +1006,7 @@ unlockIdentityStore path passphrase = do
                                                 , isDHTSecret = dhtRef
                                                 , isSettings = settingsRef
                                                 , isExtras = extrasRef
+                                                , isBootstrap = bootRef
                                                 , isLock = lock
                                                 })
 
@@ -974,6 +1047,7 @@ identityStoreRelease store = withMVar (isLock store) $ \_ -> do
     writeIORef (isDHTSecret store) Nothing
     writeIORef (isSettings store) Map.empty
     writeIORef (isExtras store) ([], mempty)
+    writeIORef (isBootstrap store) emptyBootstrap
 
 -- | Replace the stored identity (Reset Identity; review of v0.7.0, R06:
 -- re-authentication and an irreversible confirmation come first, in the
@@ -985,7 +1059,9 @@ identityStoreRelease store = withMVar (isLock store) $ \_ -> do
 identityStoreReplaceIdentity
     :: IdentityStore -> IdentityKey -> IO (Either StoreError IdentityStore)
 identityStoreReplaceIdentity store ik = do
-    let store' = store { isIdentity = ik }
+    -- Reset also clears the bootstrap lists and typed entries.
+    bootRef <- newIORef emptyBootstrap
+    let store' = store { isIdentity = ik, isBootstrap = bootRef }
     r <- withMVar (isLock store) $ \() -> writeStore store'
     pure (either Left (const (Right store')) r)
 
@@ -1045,6 +1121,19 @@ identityStoreSetSettings store changes = changeAndWrite store (isSettings store)
     in if all (validSettingKey . fst) changes && settingsValid new
         then Right new
         else Left (StoreCorrupted "invalid setting")
+
+------------------------------------------------------------------------
+-- Bootstrap lists (payload version 9)
+
+identityStoreBootstrap :: IdentityStore -> IO BootstrapState
+identityStoreBootstrap = readIORef . isBootstrap
+
+-- | Change the bootstrap state and save; kept as it was if refused or if the
+-- write fails.
+identityStoreChangeBootstrap
+    :: IdentityStore -> (BootstrapState -> Maybe BootstrapState) -> IO (Either StoreError ())
+identityStoreChangeBootstrap store f = changeAndWrite store (isBootstrap store) $
+    maybe (Left (StoreCorrupted "bootstrap change refused")) Right . f
 
 ------------------------------------------------------------------------
 -- Blocked keys and the contact card (payload version 7)
@@ -1335,7 +1424,8 @@ writeStore store = do
     mDHT <- readIORef (isDHTSecret store)
     settings <- readIORef (isSettings store)
     (blocked, token) <- readIORef (isExtras store)
-    mpayload <- encodeStorePayloadV8 (isIdentity store) contacts mDHT settings blocked token
+    boot <- readIORef (isBootstrap store)
+    mpayload <- encodeStorePayloadV9 (isIdentity store) contacts mDHT settings blocked token boot
     case mpayload of
         Nothing -> pure (Left StoreTooLarge)
         Just payload

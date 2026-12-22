@@ -10,8 +10,8 @@ documents it points to. It is a map, not evidence: evidence lives in
 `doc/recovery/MVP-IMPLEMENTATION-STATUS.md`, `doc/TODO.txt`,
 `doc/assurance-matrix.md` and the commit messages.
 
-Last updated: 2026-12-22 18:00 (A7 part 4a, A6 part 3, review mark combined; decisions D22-26 to D22-48 and L22-01/02, B14 done; the lanes are
-combined on the lead's branch `lead`; `origin/main` is 57ee0983).
+Last updated: 2026-12-22 23:50 (A9, A5 part 9, A7 part 4b and A6 part 4 combined; decisions D22-26 to D22-48 and L22-01 to L22-04; the lanes are
+combined on the lead's branch `lead`).
 
 ## 0. Read first, in this order
 
@@ -59,11 +59,24 @@ combined on the lead's branch `lead`; `origin/main` is 57ee0983).
 
 **Latest owner direction:** MVP-S01–S12 and MVP-BUILD-01 approved (2026-12-18). New work UVS-00–11, UVS-BUILD-01 and UAT-01–33 OPEN except as stated below. Static WF-01..10 documented in FINISH-PRODUCTION-MVP.md. Preserve all previous results as historical candidate evidence; current required gates must re-run on exact candidate.
 
-**Update 2026-12-22 (A5 part 9; goes before the entries below where they differ):** publishing through the
-user's relay is built in lane A (frames PUBLISH 0x03 / PUBLISHED 0x84, T01/T03 open; NODE-EXCHANGE.md
-section 4), with the review findings F1-F3 and decisions L22-03 (`relay_publish`) and L22-04 (limits per source);
-not yet reviewed or committed. Next: review, then N3. Open: the relay's IPv6 /64 grouping (`addressKey`) does not
-see through the transport's `tcp:` prefix.
+**Update 2026-12-22 23:50 (goes before the entries below where they differ):**
+
+- `origin/main` = 00c4a13d (full gates passed) until the batch of this entry is pushed; a push means that the full
+  gates passed on it. The batch: invitations removed (D22-27), display name kept (D22-41), composer only with a
+  live session and Private Notes as one unsaved row (A9 done), publication through the user's relay (A5 part 9,
+  L22-03, L22-04), Update addresses and the QR view, save and copy (A7 part 4b), relays exchanged on acceptance,
+  bootstrap lists in the identity store (A6 part 4, payload version 9).
+- Blocking before a release, in work in lane D (report `lane-d/build/test-tmp/agents/A10-report.md`): one draft per
+  conversation, and no background event may change the selected conversation; until then text typed for one
+  contact can be sent to another. Then A10 (80x24, clicks in Settings).
+- Lane A: relay limits per IPv6 /64 (`addressKey` does not strip `tcp:`), then N3 (cache, route order, decoys).
+  Lane B: P5, the bootstrap import screen; restart discovery on removal; the lists' relays as a derived set that is
+  never copied into the setting. Lane C: A8 with Find Nearby and nearby requests, then the privacy dialog.
+- T01/T03, values to review: `UVBOOT` v1 with labels `UmbraVOX-bootstrap-v1` and `UmbraVOX-bootstrap-signer-v1`
+  (3000 bytes, 16 peers, 8 relays, 400 days, 10 min clock difference); store payload 9 (4 lists, 16 typed entries, 64
+  nodes per start); relay frames PUBLISH 0x03 and PUBLISHED 0x84.
+- The test network's `SaveRelays` step after pairing by card is no longer needed. No scenario has run on the
+  current client.
 
 **Update 2026-12-22 19:00 (goes before the entry of 18:00 where they differ):**
 

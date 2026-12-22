@@ -76,6 +76,7 @@ cbor
 bip39
 uri-link
 bootstrap-manifest
+bootstrap-runtime
 qrcode
 qr-byte
 

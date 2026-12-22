@@ -1,3 +1,19 @@
+Bootstrap lists are kept in the identity store (D22-38; queue A6, part 4; 2026-12-22; UNRELEASED)
+- The store keeps up to 4 signed lists and 16 typed entries (payload version
+  9). A version 8 store opens and is written as 9 at the next save; older
+  builds then refuse it. Reset Identity clears them. There is no import
+  screen yet.
+- Only ticked entries of lists in date are used, and a listed name leads
+  only to a public address.
+- A saved list or entry that the present rules refuse is removed when the
+  store opens, with a status line; the identity and contacts still open.
+- A failed DNS bootstrap lookup stops the start only when there is no other
+  bootstrap node.
+
+Contacts made by a card can reconnect later (queue A6; 2026-12-22; UNRELEASED)
+- Fix: both sides now exchange their relays when a request is accepted.
+  Before, two people behind NAT could not reconnect after a restart.
+
 Your contact card as a QR code (D22-02; queue A7, part 4b; 2026-12-22; UNRELEASED)
 - F3 > Share My Card shows a QR code over the whole screen (a typical card
   needs 80x34) or the link as plain text, saves both in the `shared` folder

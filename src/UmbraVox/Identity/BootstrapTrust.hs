@@ -56,6 +56,7 @@ data ImportRefusal
     | OlderSequence
     | ConflictingContent  -- ^ the same sequence with other content
     | SignerNotTrusted
+    | TooManySigners      -- ^ the store keeps lists of four signers
     deriving stock (Eq, Show)
 
 checkImport :: Word64 -> Trusted -> Manifest -> Either ImportRefusal ImportKind

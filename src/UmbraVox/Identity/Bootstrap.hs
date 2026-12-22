@@ -37,6 +37,10 @@ module UmbraVox.Identity.Bootstrap
     , manifestLink
     , manifestFromText
     , signerId
+    , encodeEntry
+    , validEntry
+    , sameAddress
+    , framedEntries
     ) where
 
 import Control.Monad (guard, replicateM, unless, when)
@@ -45,7 +49,7 @@ import qualified Data.ByteString as BS
 import Data.ByteString (ByteString)
 import qualified Data.ByteString.Char8 as C8
 import Data.Char (isAsciiLower, isDigit, isHexDigit, digitToInt, toLower)
-import Data.List (nub)
+import Data.List (nubBy)
 import Data.Word (Word16, Word64)
 
 import qualified UmbraVox.Crypto.Generated.FFI.Ed25519Extended as Ed25519FFI
@@ -197,6 +201,8 @@ classV6 gs@[a, b, c, d, e, f, g, h]
     | take 6 gs == [0, 0, 0, 0, 0, 0xffff] = v4 g h
     | take 6 gs == [0x64, 0xff9b, 0, 0, 0, 0] = v4 g h
     | a == 0x2002 = v4 b c
+    | a == 0x2001 && b == 0 = Nothing                              -- Teredo
+    | a == 0x64 && b == 0xff9b && c == 1 = Just PrivateAddress     -- local-use NAT64
     | all (== 0) [a, b, c, d, e, f] = Nothing                       -- ::, ::1, IPv4-compatible
     | a .&. 0xffc0 == 0xfe80 || a .&. 0xff00 == 0xff00 = Nothing    -- link-local, multicast
     | a .&. 0xfe00 == 0xfc00 || a .&. 0xffc0 == 0xfec0 = Just PrivateAddress
@@ -219,11 +225,15 @@ validEntry (Entry host port key operator) =
     length host <= maxHost && classifyHost host /= Nothing && port >= 1
         && BS.length key == 32 && validText maxOperator operator
 
--- | No address twice, however it is spelled.
-distinctAddresses :: [Entry] -> Bool
-distinctAddresses es = length (nub keys) == length keys
+-- | The same host and port, however the address is spelled.
+sameAddress :: Entry -> Entry -> Bool
+sameAddress a b = key a == key b
   where
-    keys = [ (maybe (Left (enHost e)) Right (parseV6 (enHost e)), enPort e) | e <- es ]
+    key e = (maybe (Left (enHost e)) Right (parseV6 (enHost e)), enPort e)
+
+-- | No address twice.
+distinctAddresses :: [Entry] -> Bool
+distinctAddresses es = length (nubBy sameAddress es) == length es
 
 -- | The limits that hold for every manifest, signed or read.
 validManifest :: Manifest -> Bool
@@ -243,13 +253,24 @@ big n v = BS.pack [ fromIntegral (v `shiftR` (8 * i)) | i <- [n - 1, n - 2 .. 0]
 short :: ByteString -> ByteString
 short b = big 1 (fromIntegral (BS.length b)) <> b
 
+encodeEntry :: Entry -> ByteString
+encodeEntry e = short (C8.pack (enHost e)) <> big 2 (fromIntegral (enPort e)) <> enKey e
+    <> short (C8.pack (enOperator e))
+
+-- | Exactly @n@ entries (at most @most@) filling the whole input.  The
+-- framing only: the caller decides with 'validEntry' what it keeps.
+framedEntries :: Int -> Int -> ByteString -> Maybe [Entry]
+framedEntries n most bytes = do
+    guard (n >= 0 && n <= most)
+    (es, rest) <- runGet (replicateM n entryG) bytes
+    guard (BS.null rest)
+    pure es
+
 -- | The signed bytes; 'Nothing' when the manifest is out of bounds.
 manifestBody :: Manifest -> Maybe ByteString
 manifestBody m = do
     guard (validManifest m)
-    let entry e = short (C8.pack (enHost e)) <> big 2 (fromIntegral (enPort e)) <> enKey e
-                    <> short (C8.pack (enOperator e))
-        list es = big 1 (fromIntegral (length es)) <> foldMap entry es
+    let list es = big 1 (fromIntegral (length es)) <> foldMap encodeEntry es
         card = maybe BS.empty id (mfCard m)
         body = magic <> short manifestNamespace <> mfSigner m
                  <> big 8 (mfSequence m) <> big 8 (mfIssued m) <> big 8 (mfExpires m)
@@ -318,11 +339,14 @@ entriesG :: Int -> Get [Entry]
 entriesG most = do
     n <- countG 1
     guardG (n <= most)
-    replicateM n $ do
-        host <- C8.unpack <$> shortG
-        port <- fromIntegral <$> numberG 2
-        key <- bytesG 32
-        Entry host port key . C8.unpack <$> shortG
+    replicateM n entryG
+
+entryG :: Get Entry
+entryG = do
+    host <- C8.unpack <$> shortG
+    port <- fromIntegral <$> numberG 2
+    key <- bytesG 32
+    Entry host port key . C8.unpack <$> shortG
 
 parseBody :: ByteString -> Maybe Manifest
 parseBody body = do

@@ -58,6 +58,8 @@ import UmbraVox.Crypto.SecureBytes (toByteString)
 import UmbraVox.Chat.Session (ChatSession)
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
 import UmbraVox.Identity.CardLease (identityStoreLiveCardToken)
+import UmbraVox.Identity.BootstrapStore (emptyBootstrap)
+import UmbraVox.Network.BootstrapPeers (effectiveNodes, joinSources, listedSpecs, systemResolver)
 import UmbraVox.Identity.Pin
     ( Fingerprint(..), InvEndpoint(..), InvRelay(..), parseFingerprint, shortFingerprint
     , deriveInvitationCapability, identityFingerprint )
@@ -65,7 +67,7 @@ import UmbraVox.Identity.Card (CardDates(..), ContactCard(..), cardFingerprint, 
 import UmbraVox.Identity.CardAddress (guardedCardHost, publicDialHost, recordRelayRoutes)
 import UmbraVox.Identity.Store
     ( ContactState(..), IdentityStore, StoreError(..), StoredContact(..), identityStoreAcceptedContacts
-    , identityStoreContacts, identityStoreDHTSecret, identityStoreIdentity
+    , identityStoreBootstrap, identityStoreContacts, identityStoreDHTSecret, identityStoreIdentity
     , identityStoreSetDHTSecret, lookupContact, storedAccepted )
 import UmbraVox.Network.AddressLearn (LearnInputs(..), learnAddress, observersOf)
 import UmbraVox.Network.CardReach (publishCardReach, resolveCardReach)
@@ -1019,10 +1021,13 @@ startDHTParticipationFast st = do
     port <- readIORef (cfgDHTPort cfg)
     listed <- readIORef (cfgDHTBootstrapNodes cfg)
     dnsDomain <- readIORef (cfgDHTBootstrapDNS cfg)
-    -- a configured DNS source that fails stops the start (fail closed); its
-    -- entries are untrusted until the Noise handshake authenticates them
+    -- DNS entries are untrusted until the Noise handshake authenticates
+    -- them; a failed lookup stops the start only when there is no other node
     fromDNS <- maybe (pure (Right [])) lookupBootstrapSpecs dnsDomain
     mStore <- readIORef (cfgIdentityStore cfg)
+    stored <- maybe (pure emptyBootstrap) identityStoreBootstrap mStore
+    now <- floor <$> getPOSIXTime
+    others <- effectiveNodes listed <$> listedSpecs systemResolver now stored
     bootstrapNode <- isBootstrapNode
     -- Owner decision 2026-12-16: only a node set up as a bootstrap node keeps
     -- its key (in the identity store), so its published entry stays valid;
@@ -1032,11 +1037,11 @@ startDHTParticipationFast st = do
         (False, _) -> pure (Right Nothing)
         (True, Nothing) -> pure (Left "DHT: a bootstrap node needs the unlocked identity store")
         (True, Just store) -> fmap Just <$> storedNodeIdentity store
-    r <- case (fromDNS, eIdent) of
+    r <- case (joinSources fromDNS others, eIdent) of
         (Left e, _) -> pure (Left e)
         (_, Left e) -> pure (Left e)
-        (Right dnsNodes, Right mIdent) -> startDHTWith (cfgDiscoveryManager cfg)
-            (defaultDHTServiceConfig port) { dscBootstrapNodes = nub (listed ++ dnsNodes) }
+        (Right nodes, Right mIdent) -> startDHTWith (cfgDiscoveryManager cfg)
+            (defaultDHTServiceConfig port) { dscBootstrapNodes = nodes }
             mIdent
             (Just (announceAndReport st))
     case r of

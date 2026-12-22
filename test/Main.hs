@@ -177,6 +177,7 @@ import qualified Test.Protocol.WireFormat as WireFormat
 import qualified Test.Protocol.Group as ProtocolGroup
 import qualified Test.Identity.Pin as IdentityPin
 import qualified Test.Identity.Bootstrap as IdentityBootstrap
+import qualified Test.Identity.BootstrapStore as IdentityBootstrapStore
 import qualified Test.Identity.Card as IdentityCard
 import qualified Test.Identity.Link as IdentityLink
 import qualified Test.Identity.Store as IdentityStore
@@ -625,6 +626,7 @@ coreSuites =
     , Suite "contact-card" IdentityCard.runTests
     , Suite "uri-link" IdentityLink.runTests
     , Suite "bootstrap-manifest" IdentityBootstrap.runTests
+    , Suite "bootstrap-runtime" IdentityBootstrapStore.runTests
     , Suite "protocol-group" ProtocolGroup.runTests
     , Suite "group-session" GroupSession.runTests
     , Suite "chat-message" ChatMessage.runTests
@@ -793,6 +795,7 @@ secureMVPSuites =
     , Suite "contact-card" IdentityCard.runTests
     , Suite "uri-link" IdentityLink.runTests
     , Suite "bootstrap-manifest" IdentityBootstrap.runTests
+    , Suite "bootstrap-runtime" IdentityBootstrapStore.runTests
     , Suite "protocol-group" ProtocolGroup.runTests
     , Suite "group-session" GroupSession.runTests
     , Suite "dht-record" DHTRecord.runTests
@@ -828,6 +831,7 @@ coreChatSuites =
     , Suite "contact-card" IdentityCard.runTests
     , Suite "uri-link" IdentityLink.runTests
     , Suite "bootstrap-manifest" IdentityBootstrap.runTests
+    , Suite "bootstrap-runtime" IdentityBootstrapStore.runTests
     , Suite "protocol-group" ProtocolGroup.runTests
     , Suite "group-session" GroupSession.runTests
     , Suite "chat-api" ChatAPI.runTests

@@ -126,6 +126,8 @@ library
       UmbraVox.Protocol.SignalWire
       -- Canonical identity, verified contacts and authenticated groups (MVP-ID/GRP)
       UmbraVox.Identity.Bootstrap
+      UmbraVox.Identity.BootstrapStore
+      UmbraVox.Network.BootstrapPeers
       UmbraVox.Identity.BootstrapTrust
       UmbraVox.Identity.Card
       UmbraVox.Identity.CardAddress
@@ -773,6 +775,7 @@ test-suite umbravox-test
     Test.BuildProfile
     Test.Identity.Pin
     Test.Identity.Bootstrap
+    Test.Identity.BootstrapStore
     Test.Identity.Card
     Test.Identity.Link
     Test.Identity.Store
