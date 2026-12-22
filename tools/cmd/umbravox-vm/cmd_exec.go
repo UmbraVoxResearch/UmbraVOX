@@ -74,14 +74,8 @@ func prepareVMDisks(repoRoot, cmd string) (srcDisk, overlayPath, cacheDisk, outp
 
 	// Create source disk with init script + exec command
 	tmpDir := filepath.Join(vmCacheDir, "tmp")
-	if sweepErr := prepareTmpDir(tmpDir); sweepErr != nil {
-		err = fmt.Errorf("failed to prepare temp dir: %w", sweepErr)
-		return
-	}
-	initScript := generateInitScript("exec", cmd)
-	srcDisk, err = disk.CreateSourceDisk(repoRoot, tmpDir, initScript, cmd)
+	srcDisk, err = execSourceDisk(repoRoot, tmpDir, cmd)
 	if err != nil {
-		err = fmt.Errorf("failed to create source disk: %w", err)
 		return
 	}
 
@@ -126,6 +120,18 @@ func prepareVMDisks(repoRoot, cmd string) (srcDisk, overlayPath, cacheDisk, outp
 	return
 }
 
+// execSourceDisk clears tmpDir and builds the source disk of an exec run.
+func execSourceDisk(repoRoot, tmpDir, cmd string) (string, error) {
+	if err := prepareTmpDir(tmpDir); err != nil {
+		return "", fmt.Errorf("failed to prepare temp dir: %w", err)
+	}
+	srcDisk, err := disk.CreateSourceDisk(repoRoot, tmpDir, generateInitScript("exec", cmd), cmd)
+	if err != nil {
+		return srcDisk, fmt.Errorf("failed to create source disk: %w", err)
+	}
+	return srcDisk, nil
+}
+
 // profileToResources converts a qemu.VMProfile to vmctl.Resources,
 // preserving the same fraction/floor semantics used by qemu.ScaleToHost.
 func profileToResources(p qemu.VMProfile) vmctl.Resources {
@@ -168,83 +174,117 @@ func execInVM(cmd string, profile qemu.VMProfile, timeout time.Duration) int {
 	defer cleanup()
 
 	// Parse network policy (same as buildExecQEMUConfig).
-	policyFile := filepath.Join(repoRoot, "conf/vm-network-policy.conf")
-	policy, err := netpol.ParseFile(policyFile)
+	netArgs, err := policyNetArgs(repoRoot, "failed to parse network policy", "network policy error")
 	if err != nil {
-		log.Fail(tag, fmt.Sprintf("failed to parse network policy: %v", err))
+		log.Fail(tag, err.Error())
 		return 1
 	}
-	netArgs, err := policy.QEMUNetArgs()
+	outputShare := outputShareSpec(outputDir)
+
+	settings, err := devVMSettings(repoRoot, profile, timeout)
 	if err != nil {
-		log.Fail(tag, fmt.Sprintf("network policy error: %v", err))
+		log.Fail(tag, err.Error())
 		return 1
-	}
-
-	outputShare := ninep.DefaultOutputShare(outputDir)
-	vmStatusFile := filepath.Join(outputDir, "vm-exec-status")
-
-	// Start with defaults derived from the profile (backward-compat fallback).
-	hypervisor := vmctl.HypervisorQEMU
-	resources := profileToResources(profile)
-	noReboot := true
-	effectiveTimeout := timeout
-
-	// Attempt to load vm-defs/dev.yaml and overlay its values.
-	if def, defErr := loadVMDef(repoRoot, "dev"); defErr != nil {
-		log.Fail(tag, fmt.Sprintf("failed to load vm-def: %v", defErr))
-		return 1
-	} else if def != nil {
-		hypervisor = def.Hypervisor
-		if hypervisor != vmctl.HypervisorQEMU {
-			log.Fail(tag, "dev execution requires QEMU; unsupported hypervisor in vm-def")
-			return 1
-		}
-		resources = def.Resources
-		noReboot = def.NoReboot
-		// Use the YAML timeout only when the caller did not specify one.
-		if timeout == 0 && def.Timeout > 0 {
-			effectiveTimeout = def.Timeout
-		}
 	}
 
 	spec := &vmctl.VMSpec{
-		Hypervisor: hypervisor,
-		Resources:  resources,
+		Hypervisor: settings.hypervisor,
+		Resources:  settings.resources,
 		BaseImage: vmctl.ImageRef{
 			Path:   overlayPath,
 			Format: vmctl.DiskFormatQCOW2,
 		},
-		Disks: []vmctl.DiskSpec{
-			{Path: srcDisk, Format: vmctl.DiskFormatRaw, ReadOnly: true, Interface: "virtio"},
-			{Path: cacheDisk, Format: vmctl.DiskFormatQCOW2, Interface: "virtio"},
-		},
-		Shares: []vmctl.ShareSpec{{
-			HostPath:      outputShare.LocalPath,
-			MountTag:      outputShare.MountTag,
-			SecurityModel: string(outputShare.SecurityModel),
-			ID:            outputShare.ID,
-		}},
+		Disks:  devDisks(srcDisk, cacheDisk),
+		Shares: []vmctl.ShareSpec{outputShare},
 		Network: vmctl.NetworkSpec{
 			RawArgs: netArgs,
 		},
 		Display:    vmctl.DisplayNone,
-		NoReboot:   noReboot,
-		Timeout:    effectiveTimeout,
-		StatusFile: vmStatusFile,
+		NoReboot:   settings.noReboot,
+		Timeout:    settings.timeout,
+		StatusFile: filepath.Join(outputDir, "vm-exec-status"),
 	}
 
 	log.Info(tag, fmt.Sprintf("exec: %s", cmd))
 	fmt.Fprintln(os.Stderr)
+	return bootGuestCommand(spec, filepath.Join(repoRoot, "build", "vm", "tmp"))
+}
 
+// policyNetArgs reads conf/vm-network-policy.conf and returns its QEMU
+// network arguments; the prefixes start the two error texts.
+func policyNetArgs(repoRoot, parsePrefix, argsPrefix string) (string, error) {
+	policy, err := netpol.ParseFile(filepath.Join(repoRoot, "conf/vm-network-policy.conf"))
+	if err != nil {
+		return "", fmt.Errorf("%s: %v", parsePrefix, err)
+	}
+	netArgs, err := policy.QEMUNetArgs()
+	if err != nil {
+		return "", fmt.Errorf("%s: %v", argsPrefix, err)
+	}
+	return netArgs, nil
+}
+
+// outputShareSpec is the 9p share the guest writes its results to.
+func outputShareSpec(outputDir string) vmctl.ShareSpec {
+	share := ninep.DefaultOutputShare(outputDir)
+	return vmctl.ShareSpec{
+		HostPath:      share.LocalPath,
+		MountTag:      share.MountTag,
+		SecurityModel: string(share.SecurityModel),
+		ID:            share.ID,
+	}
+}
+
+// devDisks are the dev VM's disks after its root: the read-only source disk
+// and the build cache.
+func devDisks(srcDisk, cacheDisk string) []vmctl.DiskSpec {
+	return []vmctl.DiskSpec{
+		{Path: srcDisk, Format: vmctl.DiskFormatRaw, ReadOnly: true, Interface: "virtio"},
+		{Path: cacheDisk, Format: vmctl.DiskFormatQCOW2, Interface: "virtio"},
+	}
+}
+
+type vmSettings struct {
+	hypervisor vmctl.HypervisorType
+	resources  vmctl.Resources
+	noReboot   bool
+	timeout    time.Duration
+}
+
+// devVMSettings overlays vm-defs/dev.yaml on the profile's defaults.
+func devVMSettings(repoRoot string, profile qemu.VMProfile, timeout time.Duration) (vmSettings, error) {
+	// Start with defaults derived from the profile (backward-compat fallback).
+	s := vmSettings{vmctl.HypervisorQEMU, profileToResources(profile), true, timeout}
+
+	// Attempt to load vm-defs/dev.yaml and overlay its values.
+	def, err := loadVMDef(repoRoot, "dev")
+	if err != nil {
+		return s, fmt.Errorf("failed to load vm-def: %v", err)
+	}
+	if def == nil {
+		return s, nil
+	}
+	if def.Hypervisor != vmctl.HypervisorQEMU {
+		return s, fmt.Errorf("dev execution requires QEMU; unsupported hypervisor in vm-def")
+	}
+	s.hypervisor, s.resources, s.noReboot = def.Hypervisor, def.Resources, def.NoReboot
+	// Use the YAML timeout only when the caller did not specify one.
+	if timeout == 0 && def.Timeout > 0 {
+		s.timeout = def.Timeout
+	}
+	return s, nil
+}
+
+// bootGuestCommand boots spec under its timeout and reports the guest's exit.
+func bootGuestCommand(spec *vmctl.VMSpec, tmpDir string) int {
 	ctx := context.Background()
-	if effectiveTimeout > 0 {
+	if spec.Timeout > 0 {
 		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, effectiveTimeout)
+		ctx, cancel = context.WithTimeout(ctx, spec.Timeout)
 		defer cancel()
 	}
 
 	hyp := &vmctl.QEMUHypervisor{Logger: nil}
-	tmpDir := filepath.Join(repoRoot, "build", "vm", "tmp")
 	result, err := hyp.Boot(ctx, spec, tmpDir)
 	if err != nil {
 		log.Fail(tag, fmt.Sprintf("vmctl boot failed: %v", err))

@@ -38,49 +38,25 @@ func run(args []string) int {
 		return runAll()
 	}
 
-	cmd := args[0]
-	rest := args[1:]
-
-	switch cmd {
-	case "build":
-		return runBuild(rest)
-	case "test":
-		return runTest(rest)
-	case "run":
-		return runRun(rest)
-	case "dev":
-		return runDev(rest)
-	case "verify":
-		return runVerify(rest)
-	case "check":
-		return runCheck(rest)
-	case "coverage":
-		return runCoverage(rest)
-	case "release":
-		return runRelease(rest)
-	case "dist":
-		return runDist(rest)
-	case "vm":
-		return runVM(rest)
-	case "evidence":
-		return runEvidence(rest)
-	case "fuzz":
-		return runFuzz(rest)
-	case "clean":
-		return runClean(rest)
-	case "sbom":
-		return runSBOM(rest)
-	case "provenance":
-		return runProvenance(rest)
-	case "exec":
-		return runExec(rest)
-	case "help", "-h", "--help":
-		printHelp()
-		return 0
-	default:
-		fmt.Fprintf(os.Stderr, "Unknown command: %s\nRun 'uv help' for usage.\n", cmd)
-		return 2
+	commands := map[string]func([]string) int{
+		"build": runBuild, "test": runTest, "run": runRun, "dev": runDev,
+		"verify": runVerify, "check": runCheck, "coverage": runCoverage,
+		"release": runRelease, "dist": runDist, "vm": runVM,
+		"evidence": runEvidence, "fuzz": runFuzz, "clean": runClean,
+		"sbom": runSBOM, "provenance": runProvenance, "exec": runExec,
+		"help": runHelp, "-h": runHelp, "--help": runHelp,
 	}
+	cmd := args[0]
+	if run, known := commands[cmd]; known {
+		return run(args[1:])
+	}
+	fmt.Fprintf(os.Stderr, "Unknown command: %s\nRun 'uv help' for usage.\n", cmd)
+	return 2
+}
+
+func runHelp([]string) int {
+	printHelp()
+	return 0
 }
 
 func printHelp() {

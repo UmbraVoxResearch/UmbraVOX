@@ -57,43 +57,78 @@ var testSuites = map[string]string{
 // Codegen always runs before build to ensure generated files match specs.
 // Legacy --direct is rejected during recovery.
 func runBuild(args []string) int {
-	docs := false
+	docs, code := parseBuildArgs(args)
+	if code != 0 {
+		return code
+	}
+
+	cmd := "cabal haddock --haddock-html 2>&1"
+	var dr *distRun
+	var runtimeDst string
+	if !docs {
+		var err error
+		cmd, dr, err = productBuildCmd()
+		if err != nil {
+			log.Fail(tag, "dist: "+err.Error())
+			return 1
+		}
+		if runtimeDst, err = clearRuntimeBundle(); err != nil {
+			log.Fail(tag, err.Error())
+			return 1
+		}
+	}
+	code = execInVM(cmd, qemu.ProfileDev, 120*time.Minute)
+	if docs {
+		return code
+	}
+	return finishProductBuild(code, dr, runtimeDst)
+}
+
+// parseBuildArgs returns whether --docs was given and a non-zero exit status
+// for a refused command line.
+func parseBuildArgs(args []string) (docs bool, code int) {
 	direct := false
 	for _, a := range args {
 		switch a {
 		case "--docs":
 			docs = true
-		case "--direct":
-			direct = true
-		case "--direct-bypass-interactive":
+		case "--direct", "--direct-bypass-interactive":
 			direct = true
 		default:
 			log.Fail(tag, "Unknown build option: "+a)
-			return 2
+			return docs, 2
 		}
 	}
 
 	if direct {
 		log.Fail(tag, "Direct host build/test disabled; use the VM path.")
-		return 2
+		return docs, 2
 	}
+	return docs, 0
+}
 
-	var cmd string
-	var dr *distRun
-	if docs {
-		cmd = "cabal haddock --haddock-html 2>&1"
-	} else {
-		// MVP-BUILD-01: every product build also builds, packages and smoke
-		// tests every required target of packaging/targets.json into dist/.
-		var err error
-		if dr, err = newDistRun(); err != nil {
-			log.Fail(tag, "dist: "+err.Error())
-			return 1
-		}
-		// Always run codegen before build to ensure generated C/Haskell/FFI
-		// files are in sync with .spec sources. This provides assurance that
-		// the generated code matches the specifications.
-		cmd = "set -euo pipefail\n" + codegenStepCmd() + "\n" + cabalBuildStep + `
+// productBuildCmd is the guest command of a product build and its dist job.
+func productBuildCmd() (string, *distRun, error) {
+	// MVP-BUILD-01: every product build also builds, packages and smoke
+	// tests every required target of packaging/targets.json into dist/.
+	dr, err := newDistRun()
+	if err != nil {
+		return "", nil, err
+	}
+	// Always run codegen before build to ensure generated C/Haskell/FFI
+	// files are in sync with .spec sources. This provides assurance that
+	// the generated code matches the specifications.
+	cmd := "set -euo pipefail\n" + codegenStepCmd() + "\n" + cabalBuildStep + runtimeBundleSteps
+	steps, err := dr.guestSteps()
+	if err != nil {
+		return "", nil, err
+	}
+	return cmd + "\n" + steps, dr, nil
+}
+
+// runtimeBundleSteps copies the built executable and its libraries to
+// /output/runtime.
+const runtimeBundleSteps = `
 mkdir -p /output/runtime/bin /output/runtime/lib
 BIN=$(cabal list-bin exe:umbravox)
 test -f "$BIN"
@@ -112,41 +147,33 @@ done
 strip /output/runtime/bin/umbravox
 patchelf --set-interpreter /app/lib/ld-linux-x86-64.so.2 /output/runtime/bin/umbravox
 patchelf --set-rpath /app/lib /output/runtime/bin/umbravox`
-		steps, err := dr.guestSteps()
-		if err != nil {
-			log.Fail(tag, "dist: "+err.Error())
-			return 1
-		}
-		cmd += "\n" + steps
+
+// clearRuntimeBundle removes build/runtime/ and returns its path.
+func clearRuntimeBundle() (string, error) {
+	root, err := repo.Root()
+	if err != nil {
+		return "", err
 	}
-	var runtimeDst string
-	if !docs {
-		root, err := repo.Root()
-		if err != nil {
-			log.Fail(tag, err.Error())
-			return 1
-		}
-		runtimeDst = filepath.Join(root, "build", "runtime")
-		if err := os.RemoveAll(runtimeDst); err != nil {
-			log.Fail(tag, err.Error())
-			return 1
-		}
-	}
-	code := execInVM(cmd, qemu.ProfileDev, 120*time.Minute)
-	if code == 0 && !docs {
-		runtimeSrc := filepath.Join(filepath.Dir(runtimeDst), "vm-output", "runtime")
-		if err := publishRuntime(runtimeSrc, runtimeDst); err != nil {
-			log.Fail(tag, err.Error())
-			return 1
-		}
-		log.Info(tag, "Runtime bundle saved to build/runtime/ (research only)")
-		if err := dr.finish(); err != nil {
-			log.Fail(tag, "dist: "+err.Error()+" (no current dist/; build FAILED)")
-			return 1
-		}
-	}
-	if code != 0 && !docs {
+	dst := filepath.Join(root, "build", "runtime")
+	return dst, os.RemoveAll(dst)
+}
+
+// finishProductBuild publishes the runtime bundle and finalises dist/ after
+// the guest command ended with code.
+func finishProductBuild(code int, dr *distRun, runtimeDst string) int {
+	if code != 0 {
 		log.Fail(tag, "dist: not written (the build failed; no current dist/)")
+		return code
+	}
+	runtimeSrc := filepath.Join(filepath.Dir(runtimeDst), "vm-output", "runtime")
+	if err := publishRuntime(runtimeSrc, runtimeDst); err != nil {
+		log.Fail(tag, err.Error())
+		return 1
+	}
+	log.Info(tag, "Runtime bundle saved to build/runtime/ (research only)")
+	if err := dr.finish(); err != nil {
+		log.Fail(tag, "dist: "+err.Error()+" (no current dist/; build FAILED)")
+		return 1
 	}
 	return code
 }
@@ -173,37 +200,12 @@ func codegenStepCmd() string {
 // Legacy --direct is rejected during recovery.
 func runTest(args []string) int {
 	if len(args) > 0 && (args[0] == "--list" || args[0] == "-l") {
-		fmt.Println("Available test suites:")
-		for _, name := range sortedSuites() {
-			fmt.Printf("  %s\n", name)
-		}
-		fmt.Println("  secure-mvp-strict  (secure-mvp on the strict mvp-profile build, own build dir)")
-		fmt.Println("  all        (registered development suites; not exhaustive)")
-		fmt.Println("  deferred   (BLOCKED: empty suite)")
-		fmt.Println("  ephemeral  (BLOCKED: clean isolated test not implemented)")
-		fmt.Println("  e2e              (BLOCKED: installed-peer integration not implemented)")
-		fmt.Println("  e2e --bootstrap  (BLOCKED)")
-		fmt.Println("\nUsage: ./uv test [SUITE]")
-		fmt.Println("No suite argument runs the required group as shards (test/shards.txt),")
-		fmt.Println("each its own process with its own deadline; 'required' runs it in one process.")
+		printSuiteList()
 		return 0
 	}
 
 	// Check for --direct anywhere in args; collect remaining args without it.
-	direct := false
-	var filtered []string
-	for _, a := range args {
-		switch a {
-		case "--direct":
-			direct = true
-		case "--direct-bypass-interactive":
-			direct = true
-		default:
-			filtered = append(filtered, a)
-		}
-	}
-	args = filtered
-
+	args, direct := withoutDirect(args)
 	if direct {
 		log.Fail(tag, "Direct host build/test disabled; use the VM path.")
 		return 2
@@ -221,24 +223,13 @@ func runTest(args []string) int {
 		log.Fail(tag, "Unexpected test arguments")
 		return 2
 	}
-	if suite == "deferred" {
-		log.Fail(tag, "BLOCKED: deferred suite is empty")
-		return 1
-	}
-	if suite == "ephemeral" {
-		return runTestEphemeral()
-	}
+	return runSuite(suite, args[1:])
+}
 
-	if suite == "e2e" {
-		return runE2E(args[1:])
-	}
-
-	if suite == "all" {
-		return runTestAll()
-	}
-
-	if suite == "secure-mvp-strict" {
-		return execInVM(strictProfileTestCmd(), qemu.ProfileDev, 120*time.Minute)
+// runSuite runs one suite by name; rest is what followed it.
+func runSuite(suite string, rest []string) int {
+	if run, ok := specialSuites(rest)[suite]; ok {
+		return run()
 	}
 
 	opts, ok := testSuites[suite]
@@ -246,18 +237,69 @@ func runTest(args []string) int {
 		fmt.Fprintf(os.Stderr, "Unknown test suite: %s\nRun './uv test --list' for available suites.\n", suite)
 		return 2
 	}
+	return execInVM(testSuiteCmd(opts), qemu.ProfileDev, suiteTimeout(suite))
+}
 
-	timeout := 45 * time.Minute
+// specialSuites are the names that are not one `cabal test` of testSuites;
+// e2eArgs are what followed "e2e".
+func specialSuites(e2eArgs []string) map[string]func() int {
+	return map[string]func() int{
+		"deferred":  runTestDeferred,
+		"ephemeral": runTestEphemeral,
+		"e2e":       func() int { return runE2E(e2eArgs) },
+		"all":       runTestAll,
+		"secure-mvp-strict": func() int {
+			return execInVM(strictProfileTestCmd(), qemu.ProfileDev, 120*time.Minute)
+		},
+	}
+}
+
+func printSuiteList() {
+	fmt.Println("Available test suites:")
+	for _, name := range sortedSuites() {
+		fmt.Printf("  %s\n", name)
+	}
+	fmt.Println("  secure-mvp-strict  (secure-mvp on the strict mvp-profile build, own build dir)")
+	fmt.Println("  all        (registered development suites; not exhaustive)")
+	fmt.Println("  deferred   (BLOCKED: empty suite)")
+	fmt.Println("  ephemeral  (BLOCKED: clean isolated test not implemented)")
+	fmt.Println("  e2e              (BLOCKED: installed-peer integration not implemented)")
+	fmt.Println("  e2e --bootstrap  (BLOCKED)")
+	fmt.Println("\nUsage: ./uv test [SUITE]")
+	fmt.Println("No suite argument runs the required group as shards (test/shards.txt),")
+	fmt.Println("each its own process with its own deadline; 'required' runs it in one process.")
+}
+
+// withoutDirect removes the refused --direct options and says whether any was
+// there.
+func withoutDirect(args []string) (rest []string, direct bool) {
+	for _, a := range args {
+		switch a {
+		case "--direct", "--direct-bypass-interactive":
+			direct = true
+		default:
+			rest = append(rest, a)
+		}
+	}
+	return rest, direct
+}
+
+func runTestDeferred() int {
+	log.Fail(tag, "BLOCKED: deferred suite is empty")
+	return 1
+}
+
+// suiteTimeout is the VM deadline of a named suite.
+func suiteTimeout(suite string) time.Duration {
 	switch suite {
 	case "soak":
-		timeout = 120 * time.Minute
+		return 120 * time.Minute
 	case "required":
 		// The whole group in one process: 157 suites, more than 45 min
 		// (2026-12-15: suite 106 reached at 45 min with no stall).
-		timeout = 180 * time.Minute
+		return 180 * time.Minute
 	}
-
-	return execInVM(testSuiteCmd(opts), qemu.ProfileDev, timeout)
+	return 45 * time.Minute
 }
 
 // testSuiteCmd is `./uv test <suite>` in the guest: the gated build, then

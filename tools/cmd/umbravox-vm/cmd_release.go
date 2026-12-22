@@ -17,14 +17,7 @@ import (
 // runRelease handles: uv release [PLATFORM...] [--smoke TARGET] [--compliance]
 func runRelease(args []string) int {
 	if len(args) == 0 {
-		fmt.Println("BLOCKED: candidate application release packaging not implemented")
-		fmt.Println("The candidate gate is `./uv release secure-mvp`: it consumes dist/ (./uv build)")
-		fmt.Println("and its reproducibility record (./uv dist reproducible) of this checkout.")
-		fmt.Println("Legacy diagnostic flags only:")
-		fmt.Println("Platforms: linux, windows, macos, bsd, freedos, source,")
-		fmt.Println("           freebsd, openbsd, netbsd, illumos, arm64, appimage, all")
-		fmt.Println("Flags:     --smoke <platform>  Run release smoke test")
-		fmt.Println("           --compliance         SBOM/license/checksums")
+		printReleaseBlocked()
 		return 0
 	}
 
@@ -39,23 +32,34 @@ func runRelease(args []string) int {
 		log.Fail(tag, "BLOCKED: application release packaging requires candidate-bound security and assurance gates")
 		return 1
 	}
+	return releaseDiagnostic(args)
+}
+
+// releaseDiagnostic runs a legacy diagnostic flag, --smoke or --compliance.
+func releaseDiagnostic(args []string) int {
 	repoRoot, err := repo.Root()
 	if err != nil {
 		log.Fail(tag, err.Error())
 		return 1
 	}
-
-	// Handle flags
-	for i := 0; i < len(args); i++ {
-		if args[i] == "--smoke" && len(args) == 2 && i == 0 {
-			return releaseSmoke(repoRoot, args[i+1])
-		}
-		if args[i] == "--compliance" && len(args) == 1 {
-			return releaseCompliance(repoRoot)
-		}
+	switch {
+	case args[0] == "--smoke" && len(args) == 2:
+		return releaseSmoke(repoRoot, args[1])
+	case args[0] == "--compliance" && len(args) == 1:
+		return releaseCompliance(repoRoot)
 	}
-
 	return 2
+}
+
+func printReleaseBlocked() {
+	fmt.Println("BLOCKED: candidate application release packaging not implemented")
+	fmt.Println("The candidate gate is `./uv release secure-mvp`: it consumes dist/ (./uv build)")
+	fmt.Println("and its reproducibility record (./uv dist reproducible) of this checkout.")
+	fmt.Println("Legacy diagnostic flags only:")
+	fmt.Println("Platforms: linux, windows, macos, bsd, freedos, source,")
+	fmt.Println("           freebsd, openbsd, netbsd, illumos, arm64, appimage, all")
+	fmt.Println("Flags:     --smoke <platform>  Run release smoke test")
+	fmt.Println("           --compliance         SBOM/license/checksums")
 }
 
 // secureMvpRelease is `./uv release secure-mvp` (MVP-BUILD-01 item 6,
@@ -77,38 +81,14 @@ func runRelease(args []string) int {
 // Nothing here signs, tags, releases or publishes; dist/ stays
 // UNSIGNED-DEVELOPMENT-NOT-PRODUCTION whatever this command prints.
 func secureMvpRelease() int {
-	root, err := repo.Root()
+	root, reg, src, err := loadCheckout()
 	if err != nil {
 		log.Fail(tag, err.Error())
 		return 1
 	}
-	reg, err := dist.LoadRegistry(filepath.Join(root, dist.RegistryPath))
+	m, digest, rec, err := recordedDist(root, reg, src)
 	if err != nil {
 		log.Fail(tag, err.Error())
-		return 1
-	}
-	src, err := dist.SourceIdentity(root)
-	if err != nil {
-		log.Fail(tag, err.Error())
-		return 1
-	}
-	m, err := dist.Verify(root, reg, src)
-	if err != nil {
-		log.Fail(tag, "no validated distributable: "+err.Error()+" (./uv build produces dist/)")
-		return 1
-	}
-	digest, err := dist.ManifestDigest(root)
-	if err != nil {
-		log.Fail(tag, err.Error())
-		return 1
-	}
-	rec, err := dist.LoadReproRecord(root, digest)
-	if err != nil {
-		log.Fail(tag, err.Error()+" (./uv dist reproducible compares a second build with dist/)")
-		return 1
-	}
-	if err := rec.Binds(m, digest); err != nil {
-		log.Fail(tag, "reproducibility record: "+err.Error())
 		return 1
 	}
 	log.OK(tag, fmt.Sprintf("dist/ %s: run %s of %s (dirty=%v), %d required target(s), status %s",
@@ -117,12 +97,7 @@ func secureMvpRelease() int {
 		log.OK(tag, fmt.Sprintf("dist/%s  %s  %d bytes", a.Path, a.SHA256, a.Size))
 	}
 	if rec.Status != dist.ReproReproducible {
-		for _, t := range rec.Targets {
-			if !t.Equal {
-				log.Fail(tag, fmt.Sprintf("%s: dist/ %s, second build %s", t.Path, t.SHA256, t.SHA256Repro))
-			}
-		}
-		log.Fail(tag, fmt.Sprintf("dist/ is NOT reproducible (record run %s): the candidate is refused", rec.ReproRunToken))
+		refuseNotReproducible(rec)
 		return 1
 	}
 	log.OK(tag, fmt.Sprintf("dist/ is reproducible in the dev VM (second build run %s, %d modules compiled in a fresh directory)",
@@ -130,6 +105,42 @@ func secureMvpRelease() int {
 	if rec.Source.Dirty {
 		log.Warn(tag, "the candidate was built from a dirty working tree (recorded in BUILD-MANIFEST.json)")
 	}
+	printOpenReleaseItems(digest, m)
+	return 1
+}
+
+// recordedDist returns the verified dist/ of this checkout and the
+// reproducibility record bound to its manifest.
+func recordedDist(root string, reg *dist.Registry, src dist.Source) (*dist.Manifest, string, *dist.ReproRecord, error) {
+	m, err := dist.Verify(root, reg, src)
+	if err != nil {
+		return nil, "", nil, fmt.Errorf("no validated distributable: %v (./uv build produces dist/)", err)
+	}
+	digest, err := dist.ManifestDigest(root)
+	if err != nil {
+		return nil, "", nil, err
+	}
+	rec, err := dist.LoadReproRecord(root, digest)
+	if err != nil {
+		return nil, "", nil, fmt.Errorf("%v (./uv dist reproducible compares a second build with dist/)", err)
+	}
+	if err := rec.Binds(m, digest); err != nil {
+		return nil, "", nil, fmt.Errorf("reproducibility record: %v", err)
+	}
+	return m, digest, rec, nil
+}
+
+func refuseNotReproducible(rec *dist.ReproRecord) {
+	for _, t := range rec.Targets {
+		if !t.Equal {
+			log.Fail(tag, fmt.Sprintf("%s: dist/ %s, second build %s", t.Path, t.SHA256, t.SHA256Repro))
+		}
+	}
+	log.Fail(tag, fmt.Sprintf("dist/ is NOT reproducible (record run %s): the candidate is refused", rec.ReproRunToken))
+}
+
+// printOpenReleaseItems ends the gate: what this tool cannot produce is open.
+func printOpenReleaseItems(digest string, m *dist.Manifest) {
 	log.Fail(tag, "BLOCKED: secure-mvp release gate is not satisfiable for this candidate")
 	fmt.Printf("Candidate: manifest sha256 %s (%s, %s)\n", digest, m.Version, m.Source.Commit)
 	fmt.Println("Open before a production MVP candidate can be released (none is produced by this tool):")
@@ -146,7 +157,6 @@ func secureMvpRelease() int {
 	fmt.Println("  6. The owner's authorization of this exact digest (T08, RELEASE-A) and the")
 	fmt.Println("     owner-held release signature (SIGN-01). This tool never signs, tags,")
 	fmt.Println("     releases or publishes.")
-	return 1
 }
 
 // Legacy research packaging, not called by the recovery CLI.
@@ -184,20 +194,23 @@ func runReleaseLegacy(repoRoot string, args []string) int {
 		if arg[0] == '-' {
 			continue
 		}
-		if pkgArg, ok := platformMap[arg]; ok {
-			if code := buildRelease(repoRoot, pkgArg); code != 0 {
-				return code
-			}
-		} else if pkgArg, ok := platformPkgMap[arg]; ok {
-			if code := buildPlatformRelease(repoRoot, pkgArg); code != 0 {
-				return code
-			}
-		} else {
-			fmt.Fprintf(os.Stderr, "Unknown release platform: %s\n", arg)
-			return 2
+		if code := releasePlatform(repoRoot, arg, platformMap, platformPkgMap); code != 0 {
+			return code
 		}
 	}
 	return 0
+}
+
+// releasePlatform packages one named platform by the table that knows it.
+func releasePlatform(repoRoot, name string, scripted, tooled map[string]string) int {
+	if pkgArg, ok := scripted[name]; ok {
+		return buildRelease(repoRoot, pkgArg)
+	}
+	if pkgArg, ok := tooled[name]; ok {
+		return buildPlatformRelease(repoRoot, pkgArg)
+	}
+	fmt.Fprintf(os.Stderr, "Unknown release platform: %s\n", name)
+	return 2
 }
 
 func buildRelease(repoRoot, pkgArg string) int {

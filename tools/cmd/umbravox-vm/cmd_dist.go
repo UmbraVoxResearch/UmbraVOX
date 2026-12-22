@@ -110,120 +110,178 @@ func runDist(args []string) int {
 // dist/ manifest; the exit status is 0 only when every package is equal.
 // Nothing here signs, tags or publishes: the status of dist/ does not change.
 func runDistReproducible() int {
-	root, err := repo.Root()
+	root, reg, src, err := loadCheckout()
 	if err != nil {
 		log.Fail(tag, err.Error())
 		return 1
+	}
+	b := &reproBuild{root: root, reg: reg, src: src}
+	if err := b.identify(); err != nil {
+		log.Fail(tag, err.Error())
+		return 1
+	}
+	if !b.build() {
+		return 1
+	}
+	rec, p, err := b.record()
+	if err != nil {
+		log.Fail(tag, err.Error())
+		return 1
+	}
+	return b.report(rec, p)
+}
+
+// loadCheckout returns the repository, its target registry and the identity
+// of its sources.
+func loadCheckout() (string, *dist.Registry, dist.Source, error) {
+	var src dist.Source
+	root, err := repo.Root()
+	if err != nil {
+		return "", nil, src, err
 	}
 	reg, err := dist.LoadRegistry(filepath.Join(root, dist.RegistryPath))
 	if err != nil {
-		log.Fail(tag, err.Error())
-		return 1
+		return "", nil, src, err
 	}
-	src, err := dist.SourceIdentity(root)
+	src, err = dist.SourceIdentity(root)
+	return root, reg, src, err
+}
+
+// sameSource reports whether the sources are those the run started with.
+func sameSource(now, then dist.Source) bool {
+	return now.Commit == then.Commit && now.Dirty == then.Dirty && now.DirtyDigest == then.DirtyDigest
+}
+
+// reproBuild is one second build and its comparison with dist/.
+type reproBuild struct {
+	root                             string
+	reg                              *dist.Registry
+	src                              dist.Source
+	m                                *dist.Manifest
+	digest, version, token, buildDir string
+	compiled                         int
+	keptLog                          string
+}
+
+// identify verifies dist/ and fixes the second run's version and token.
+func (b *reproBuild) identify() (err error) {
+	if b.m, err = dist.Verify(b.root, b.reg, b.src); err != nil {
+		return fmt.Errorf("dist/: %v (run ./uv build first)", err)
+	}
+	if b.digest, err = dist.ManifestDigest(b.root); err != nil {
+		return err
+	}
+	b.version = readVersion(b.root)
+	if !strings.HasPrefix(b.version, "v") {
+		return fmt.Errorf("cannot read the version from src/UmbraVox/Version.hs (%q)", b.version)
+	}
+	if b.token, err = dist.NewRunToken(); err != nil {
+		return err
+	}
+	b.buildDir = dist.ReproBuildDir(b.token)
+	return nil
+}
+
+// build runs the second build in the dev VM.
+func (b *reproBuild) build() bool {
+	for _, a := range b.m.Targets {
+		log.Info(tag, fmt.Sprintf("dist/%s  %s  (run %s)", a.Path, a.SHA256, b.m.RunToken))
+	}
+	log.Info(tag, fmt.Sprintf("second build: run %s, fresh build directory %s, dev VM", b.token, b.buildDir))
+	steps, err := dist.ReproGuestSteps(b.token, b.buildDir, b.src, b.reg, b.src.CommitTime, b.version)
 	if err != nil {
 		log.Fail(tag, err.Error())
-		return 1
-	}
-	m, err := dist.Verify(root, reg, src)
-	if err != nil {
-		log.Fail(tag, "dist/: "+err.Error()+" (run ./uv build first)")
-		return 1
-	}
-	digest, err := dist.ManifestDigest(root)
-	if err != nil {
-		log.Fail(tag, err.Error())
-		return 1
-	}
-	version := readVersion(root)
-	if !strings.HasPrefix(version, "v") {
-		log.Fail(tag, fmt.Sprintf("cannot read the version from src/UmbraVox/Version.hs (%q)", version))
-		return 1
-	}
-	token, err := dist.NewRunToken()
-	if err != nil {
-		log.Fail(tag, err.Error())
-		return 1
-	}
-	buildDir := dist.ReproBuildDir(token)
-	for _, a := range m.Targets {
-		log.Info(tag, fmt.Sprintf("dist/%s  %s  (run %s)", a.Path, a.SHA256, m.RunToken))
-	}
-	log.Info(tag, fmt.Sprintf("second build: run %s, fresh build directory %s, dev VM", token, buildDir))
-	steps, err := dist.ReproGuestSteps(token, buildDir, src, reg, src.CommitTime, version)
-	if err != nil {
-		log.Fail(tag, err.Error())
-		return 1
+		return false
 	}
 	code := execInVM(steps, qemu.ProfileDev, 120*time.Minute)
 	if code != 0 {
 		log.Fail(tag, "the second build failed; no reproducibility record written")
-		return 1
+		return false
 	}
+	return true
+}
+
+// judgeSecondBuild checks the second build's log and staged packages.
+func (b *reproBuild) judgeSecondBuild() (logPath, stage string, compiled int, second []dist.Artifact, err error) {
+	logRel := "build/vm-output/" + dist.ReproBuildLog
+	logPath = filepath.Join(b.root, filepath.FromSlash(logRel))
+	compiled, err = dist.CleanBuildLog(logPath)
+	if err != nil {
+		return "", "", 0, nil, fmt.Errorf("second build: %v", err)
+	}
+	stage = filepath.Join(b.root, "build", "vm-output", filepath.Base(dist.ReproStageGuestDir))
+	second, err = dist.ValidateStage(stage, b.reg, b.token, b.version, b.src)
+	if err != nil {
+		return "", "", 0, nil, fmt.Errorf("second build: %v", err)
+	}
+	return logPath, stage, compiled, second, nil
+}
+
+// keep copies the second build's packages and log beside the record, so a
+// difference can be examined without building again: build/vm-output/ is
+// replaced by the next VM run.  It returns the kept log, also relative to the
+// repository.
+func (b *reproBuild) keep(logPath, stage string, second []dist.Artifact) (keptLog, keptRel string, err error) {
+	keep := filepath.Join(b.root, filepath.FromSlash(dist.ReproDir), b.digest)
+	if err := dist.KeepSecondBuild(b.root, b.digest, stage, second); err != nil {
+		return "", "", err
+	}
+	keptLog = filepath.Join(keep, dist.ReproBuildLog)
+	if err := dist.KeepFile(logPath, keptLog); err != nil {
+		return "", "", err
+	}
+	keptRel, err = filepath.Rel(b.root, keptLog)
+	return keptLog, keptRel, err
+}
+
+// record judges the staged packages of the second build against dist/, keeps
+// them and writes the record.
+func (b *reproBuild) record() (dist.ReproRecord, string, error) {
+	root, reg, src, token, digest := b.root, b.reg, b.src, b.token, b.digest
 	now, err := dist.SourceIdentity(root)
 	if err != nil {
-		log.Fail(tag, err.Error())
-		return 1
+		return dist.ReproRecord{}, "", err
 	}
-	if now.Commit != src.Commit || now.Dirty != src.Dirty || now.DirtyDigest != src.DirtyDigest {
-		log.Fail(tag, fmt.Sprintf("the source changed during the second build (commit %s -> %s); no record written", src.Commit, now.Commit))
-		return 1
+	if !sameSource(now, src) {
+		return dist.ReproRecord{}, "", fmt.Errorf("the source changed during the second build (commit %s -> %s); no record written", src.Commit, now.Commit)
 	}
-	logRel := "build/vm-output/" + dist.ReproBuildLog
-	logPath := filepath.Join(root, filepath.FromSlash(logRel))
-	compiled, err := dist.CleanBuildLog(logPath)
+	logPath, stage, compiled, second, err := b.judgeSecondBuild()
 	if err != nil {
-		log.Fail(tag, "second build: "+err.Error())
-		return 1
+		return dist.ReproRecord{}, "", err
 	}
-	stage := filepath.Join(root, "build", "vm-output", filepath.Base(dist.ReproStageGuestDir))
-	second, err := dist.ValidateStage(stage, reg, token, version, src)
+	keptLog, keptRel, err := b.keep(logPath, stage, second)
 	if err != nil {
-		log.Fail(tag, "second build: "+err.Error())
-		return 1
+		return dist.ReproRecord{}, "", err
 	}
-	// The second build's packages and log are kept beside the record, so a
-	// difference can be examined without building again: build/vm-output/ is
-	// replaced by the next VM run.
-	keep := filepath.Join(root, filepath.FromSlash(dist.ReproDir), digest)
-	if err := dist.KeepSecondBuild(root, digest, stage, second); err != nil {
-		log.Fail(tag, err.Error())
-		return 1
-	}
-	keptLog := filepath.Join(keep, dist.ReproBuildLog)
-	if err := dist.KeepFile(logPath, keptLog); err != nil {
-		log.Fail(tag, err.Error())
-		return 1
-	}
-	keptRel, err := filepath.Rel(root, keptLog)
+	rec, err := dist.NewReproRecord(b.m, digest, token, b.buildDir, filepath.ToSlash(keptRel), compiled, reg, second)
 	if err != nil {
-		log.Fail(tag, err.Error())
-		return 1
+		return dist.ReproRecord{}, "", err
 	}
-	rec, err := dist.NewReproRecord(m, digest, token, buildDir, filepath.ToSlash(keptRel), compiled, reg, second)
-	if err != nil {
-		log.Fail(tag, err.Error())
-		return 1
-	}
+	b.compiled, b.keptLog = compiled, keptLog
 	p, err := dist.WriteReproRecord(root, rec)
 	if err != nil {
-		log.Fail(tag, err.Error())
-		return 1
+		return dist.ReproRecord{}, "", err
 	}
+	return rec, p, nil
+}
+
+// report prints the comparison; the exit status is 0 only when every package
+// is equal.
+func (b *reproBuild) report(rec dist.ReproRecord, p string) int {
 	for _, t := range rec.Targets {
-		a, _ := m.Artifact(t.Target)
+		a, _ := b.m.Artifact(t.Target)
 		if t.Equal {
-			log.OK(tag, fmt.Sprintf("%s  %s  (equal, %d modules compiled again)", t.Path, t.SHA256, compiled))
+			log.OK(tag, fmt.Sprintf("%s  %s  (equal, %d modules compiled again)", t.Path, t.SHA256, b.compiled))
 		} else {
 			log.Fail(tag, fmt.Sprintf("%s: dist/ %s (%d bytes), second build %s (%+d bytes)", t.Path, t.SHA256, a.Size, t.SHA256Repro, t.SizeDiff))
 		}
 	}
-	log.Info(tag, fmt.Sprintf("second build: %d modules compiled in %s; log %s; record %s", compiled, buildDir, keptLog, p))
+	log.Info(tag, fmt.Sprintf("second build: %d modules compiled in %s; log %s; record %s", b.compiled, b.buildDir, b.keptLog, p))
 	if rec.Status != dist.ReproReproducible {
-		log.Fail(tag, fmt.Sprintf("dist/ is %s (manifest %s, run %s)", rec.Status, digest, m.RunToken))
+		log.Fail(tag, fmt.Sprintf("dist/ is %s (manifest %s, run %s)", rec.Status, b.digest, b.m.RunToken))
 		return 1
 	}
-	log.OK(tag, fmt.Sprintf("dist/ is REPRODUCIBLE: manifest %s, run %s, second build run %s", digest, m.RunToken, token))
+	log.OK(tag, fmt.Sprintf("dist/ is REPRODUCIBLE: manifest %s, run %s, second build run %s", b.digest, b.m.RunToken, b.token))
 	return 0
 }
 
@@ -234,7 +292,7 @@ func (d *distRun) finish() error {
 	if err != nil {
 		return err
 	}
-	if now.Commit != d.src.Commit || now.Dirty != d.src.Dirty || now.DirtyDigest != d.src.DirtyDigest {
+	if !sameSource(now, d.src) {
 		return fmt.Errorf("the source changed during the build (commit %s -> %s); dist/ not written", d.src.Commit, now.Commit)
 	}
 	stage := filepath.Join(d.root, "build", "vm-output", "dist-stage")

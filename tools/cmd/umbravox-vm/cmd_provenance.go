@@ -78,6 +78,40 @@ func runProvenance(args []string) int {
 }
 
 func provenanceGenerate(args []string) int {
+	f, fs := generateFlags()
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	want, err := f.binding()
+	if err != nil {
+		log.Fail(tag, "provenance: "+err.Error())
+		return 1
+	}
+	if want.Source.CommitTime != f.epoch {
+		log.Fail(tag, fmt.Sprintf("provenance: --commit-time %d is not --epoch %d", want.Source.CommitTime, f.epoch))
+		return 1
+	}
+	if name := f.missingFlag(); name != "" {
+		log.Fail(tag, "provenance generate: --"+name+" missing")
+		return 1
+	}
+	comps, hs, bundled, c, err := f.components()
+	if err != nil {
+		log.Fail(tag, "provenance: "+err.Error())
+		return 1
+	}
+	toolchain := map[string]string{"ghc": f.ghc, "cabal": f.cabal, "gcc": f.gcc, "glibc": f.glibc, "vm_system": f.vmSystem}
+	_, ref, err := dist.WriteProvenance(f.root, f.out, want, comps, f.epoch, toolchain)
+	if err != nil {
+		log.Fail(tag, "provenance: "+err.Error())
+		return 1
+	}
+	log.OK(tag, fmt.Sprintf("provenance: %d Haskell libraries, %d bundled libraries, %d C components; SBOM %s; notices %s; %d license texts",
+		hs, bundled, c, ref.SBOMSHA256[:16], ref.NoticesSHA256[:16], ref.LicenseTexts))
+	return 0
+}
+
+func generateFlags() (*provFlags, *flag.FlagSet) {
 	f := &provFlags{}
 	fs := flag.NewFlagSet("generate", flag.ContinueOnError)
 	fs.StringVar(&f.root, "root", ".", "the source tree (holds csrc/PROVENANCE.tsv and packaging/licenses)")
@@ -91,71 +125,59 @@ func provenanceGenerate(args []string) int {
 	fs.StringVar(&f.glibc, "glibc", "", "the bundled glibc's store path name")
 	fs.StringVar(&f.vmSystem, "vm-system", "", "the dev VM's /run/current-system, resolved")
 	commonFlags(fs, f)
-	if err := fs.Parse(args); err != nil {
-		return 2
-	}
-	want, err := f.binding()
-	if err != nil {
-		log.Fail(tag, "provenance: "+err.Error())
-		return 1
-	}
-	if want.Source.CommitTime != f.epoch {
-		log.Fail(tag, fmt.Sprintf("provenance: --commit-time %d is not --epoch %d", want.Source.CommitTime, f.epoch))
-		return 1
-	}
+	return f, fs
+}
+
+// missingFlag names a required flag that was not given, "" when all were.
+func (f *provFlags) missingFlag() string {
 	for name, v := range map[string]string{"root": f.root, "builddir": f.buildDir, "libs": f.libs, "out": f.out,
 		"ghc": f.ghc, "cabal": f.cabal, "gcc": f.gcc, "glibc": f.glibc, "vm-system": f.vmSystem} {
 		if v == "" {
-			log.Fail(tag, "provenance generate: --"+name+" missing")
-			return 1
+			return name
 		}
 	}
+	return ""
+}
+
+// components lists what the package holds, and how many Haskell libraries,
+// bundled libraries and C components that is.
+func (f *provFlags) components() (comps []dist.Component, hs, bundled, c int, err error) {
 	// 1. The Haskell libraries linked into the executables, from the plan.
 	planPath := filepath.Join(f.root, filepath.FromSlash(f.buildDir), "cache", "plan.json")
 	plan, err := os.ReadFile(planPath)
 	if err != nil {
-		log.Fail(tag, fmt.Sprintf("provenance: %v", err))
-		return 1
+		return nil, 0, 0, 0, err
 	}
-	comps, err := dist.HaskellComponents(plan, "exe:umbravox", "exe:umbravox-headless")
+	comps, err = dist.HaskellComponents(plan, "exe:umbravox", "exe:umbravox-headless")
 	if err != nil {
-		log.Fail(tag, "provenance: "+err.Error())
-		return 1
+		return nil, 0, 0, 0, err
 	}
-	hs := len(comps)
+	hs = len(comps)
 	// 2. The bundled shared libraries.
-	libsText, err := os.ReadFile(f.libs)
+	shared, err := bundledComponents(f.libs)
 	if err != nil {
-		log.Fail(tag, fmt.Sprintf("provenance: %v", err))
-		return 1
+		return nil, 0, 0, 0, err
 	}
-	libs, err := dist.ParseBundledLibraries(string(libsText))
-	if err != nil {
-		log.Fail(tag, "provenance: "+err.Error())
-		return 1
-	}
-	bundled, err := dist.BundledComponents(libs)
-	if err != nil {
-		log.Fail(tag, "provenance: "+err.Error())
-		return 1
-	}
-	comps = append(comps, bundled...)
+	comps = append(comps, shared...)
 	// 3. The C components.
-	c, err := dist.CComponents(f.root)
+	own, err := dist.CComponents(f.root)
 	if err != nil {
-		log.Fail(tag, "provenance: "+err.Error())
-		return 1
+		return nil, 0, 0, 0, err
 	}
-	comps = append(comps, c...)
-	toolchain := map[string]string{"ghc": f.ghc, "cabal": f.cabal, "gcc": f.gcc, "glibc": f.glibc, "vm_system": f.vmSystem}
-	_, ref, err := dist.WriteProvenance(f.root, f.out, want, comps, f.epoch, toolchain)
+	return append(comps, own...), hs, len(shared), len(own), nil
+}
+
+// bundledComponents reads the packaging script's library list.
+func bundledComponents(path string) ([]dist.Component, error) {
+	text, err := os.ReadFile(path)
 	if err != nil {
-		log.Fail(tag, "provenance: "+err.Error())
-		return 1
+		return nil, err
 	}
-	log.OK(tag, fmt.Sprintf("provenance: %d Haskell libraries, %d bundled libraries, %d C components; SBOM %s; notices %s; %d license texts",
-		hs, len(bundled), len(c), ref.SBOMSHA256[:16], ref.NoticesSHA256[:16], ref.LicenseTexts))
-	return 0
+	libs, err := dist.ParseBundledLibraries(string(text))
+	if err != nil {
+		return nil, err
+	}
+	return dist.BundledComponents(libs)
 }
 
 func provenanceVerify(args []string) int {

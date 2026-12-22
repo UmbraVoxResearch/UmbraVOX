@@ -23,6 +23,7 @@ package main
 //	UMBRAVOX_QEMU_CPUS           Guest vCPU count (default: 2)
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -94,12 +95,8 @@ func findLatestReleaseArtifact(repoRoot string) (string, error) {
 
 func smokeReleaseQEMU(repoRoot string) int {
 	// Prerequisites
-	if _, err := exec.LookPath("qemu-system-x86_64"); err != nil {
-		log.Fail(tag, "qemu-system-x86_64 not available; install QEMU for microVM smoke lane")
-		return 1
-	}
-	if _, err := os.Stat("/dev/kvm"); err != nil {
-		log.Fail(tag, "/dev/kvm not present; QEMU smoke lane requires KVM-capable host")
+	if err := qemuSmokePrerequisites(); err != nil {
+		log.Fail(tag, err.Error())
 		return 1
 	}
 
@@ -129,16 +126,8 @@ func smokeReleaseQEMU(repoRoot string) int {
 		return execRunner(runner)
 	}
 
-	// Pinned-boot path
-	kernel := os.Getenv("UMBRAVOX_QEMU_KERNEL")
-	initrd := os.Getenv("UMBRAVOX_QEMU_INITRD")
-	rootfs := os.Getenv("UMBRAVOX_QEMU_ROOTFS")
-	appendLine := os.Getenv("UMBRAVOX_QEMU_APPEND")
-	profile := os.Getenv("UMBRAVOX_QEMU_PROFILE")
-
-	if kernel != "" || initrd != "" || rootfs != "" || appendLine != "" || profile != "" {
-		log.Info(tag, "running QEMU pinned-boot smoke path from UMBRAVOX_QEMU_* inputs")
-		return qemuPinnedBoot(repoRoot, kernel, initrd, rootfs, appendLine, profile)
+	if code, requested := pinnedBootFromEnv(repoRoot); requested {
+		return code
 	}
 
 	// Scaffold: prerequisites satisfied but no boot wiring configured yet.
@@ -153,22 +142,38 @@ func smokeReleaseQEMU(repoRoot string) int {
 	return 0
 }
 
+func qemuSmokePrerequisites() error {
+	if _, err := exec.LookPath("qemu-system-x86_64"); err != nil {
+		return errors.New("qemu-system-x86_64 not available; install QEMU for microVM smoke lane")
+	}
+	if _, err := os.Stat("/dev/kvm"); err != nil {
+		return errors.New("/dev/kvm not present; QEMU smoke lane requires KVM-capable host")
+	}
+	return nil
+}
+
+// pinnedBootFromEnv runs the pinned-boot smoke path when any of its
+// UMBRAVOX_QEMU_* inputs is set.
+func pinnedBootFromEnv(repoRoot string) (code int, requested bool) {
+	// Pinned-boot path
+	kernel := os.Getenv("UMBRAVOX_QEMU_KERNEL")
+	initrd := os.Getenv("UMBRAVOX_QEMU_INITRD")
+	rootfs := os.Getenv("UMBRAVOX_QEMU_ROOTFS")
+	appendLine := os.Getenv("UMBRAVOX_QEMU_APPEND")
+	profile := os.Getenv("UMBRAVOX_QEMU_PROFILE")
+
+	if kernel == "" && initrd == "" && rootfs == "" && appendLine == "" && profile == "" {
+		return 0, false
+	}
+	log.Info(tag, "running QEMU pinned-boot smoke path from UMBRAVOX_QEMU_* inputs")
+	return qemuPinnedBoot(repoRoot, kernel, initrd, rootfs, appendLine, profile), true
+}
+
 // qemuPinnedBoot validates inputs and boots the guest with explicit image paths.
 func qemuPinnedBoot(repoRoot, kernel, initrd, rootfs, appendLine, profile string) int {
-	// All three image paths are required.
-	for _, pair := range [][2]string{
-		{kernel, "UMBRAVOX_QEMU_KERNEL"},
-		{initrd, "UMBRAVOX_QEMU_INITRD"},
-		{rootfs, "UMBRAVOX_QEMU_ROOTFS"},
-	} {
-		if pair[0] == "" {
-			log.Fail(tag, fmt.Sprintf("set %s to a Linux kernel/initrd/rootfs path", pair[1]))
-			return 1
-		}
-		if _, err := os.Stat(pair[0]); err != nil {
-			log.Fail(tag, fmt.Sprintf("%s not found: %s", pair[1], pair[0]))
-			return 1
-		}
+	if err := requireBootImages(kernel, initrd, rootfs); err != nil {
+		log.Fail(tag, err.Error())
+		return 1
 	}
 
 	verifyCmd := os.Getenv("UMBRAVOX_QEMU_VERIFY_CMD")
@@ -177,24 +182,9 @@ func qemuPinnedBoot(repoRoot, kernel, initrd, rootfs, appendLine, profile string
 		return 1
 	}
 
-	// Resolve kernel command-line: explicit > profile helper > error.
-	if appendLine == "" {
-		if profile != "" {
-			profileScript := filepath.Join(repoRoot, "scripts", "release-smoke-qemu-profile.sh")
-			if _, err := os.Stat(profileScript); err != nil {
-				log.Fail(tag, fmt.Sprintf("QEMU profile helper not found: %s", profileScript))
-				return 1
-			}
-			out, err := exec.Command("bash", profileScript, profile).Output()
-			if err != nil {
-				log.Fail(tag, fmt.Sprintf("QEMU profile helper failed: %v", err))
-				return 1
-			}
-			appendLine = strings.TrimSpace(string(out))
-		}
-	}
-	if appendLine == "" {
-		log.Fail(tag, "QEMU kernel command line is empty; set UMBRAVOX_QEMU_APPEND or UMBRAVOX_QEMU_PROFILE")
+	appendLine, err := kernelCommandLine(repoRoot, appendLine, profile)
+	if err != nil {
+		log.Fail(tag, err.Error())
 		return 1
 	}
 
@@ -217,6 +207,47 @@ func qemuPinnedBoot(repoRoot, kernel, initrd, rootfs, appendLine, profile string
 		"-drive", fmt.Sprintf("if=virtio,format=raw,file=%s,readonly=on", rootfs),
 	}
 
+	return runSmokeQEMU(qemuArgs)
+}
+
+// requireBootImages: all three image paths are required.
+func requireBootImages(kernel, initrd, rootfs string) error {
+	for _, pair := range [][2]string{
+		{kernel, "UMBRAVOX_QEMU_KERNEL"},
+		{initrd, "UMBRAVOX_QEMU_INITRD"},
+		{rootfs, "UMBRAVOX_QEMU_ROOTFS"},
+	} {
+		if pair[0] == "" {
+			return fmt.Errorf("set %s to a Linux kernel/initrd/rootfs path", pair[1])
+		}
+		if _, err := os.Stat(pair[0]); err != nil {
+			return fmt.Errorf("%s not found: %s", pair[1], pair[0])
+		}
+	}
+	return nil
+}
+
+// kernelCommandLine resolves the kernel command line: explicit > profile
+// helper > error.
+func kernelCommandLine(repoRoot, appendLine, profile string) (string, error) {
+	if appendLine == "" && profile != "" {
+		profileScript := filepath.Join(repoRoot, "scripts", "release-smoke-qemu-profile.sh")
+		if _, err := os.Stat(profileScript); err != nil {
+			return "", fmt.Errorf("QEMU profile helper not found: %s", profileScript)
+		}
+		out, err := exec.Command("bash", profileScript, profile).Output()
+		if err != nil {
+			return "", fmt.Errorf("QEMU profile helper failed: %v", err)
+		}
+		appendLine = strings.TrimSpace(string(out))
+	}
+	if appendLine == "" {
+		return "", errors.New("QEMU kernel command line is empty; set UMBRAVOX_QEMU_APPEND or UMBRAVOX_QEMU_PROFILE")
+	}
+	return appendLine, nil
+}
+
+func runSmokeQEMU(qemuArgs []string) int {
 	cmd := exec.Command("qemu-system-x86_64", qemuArgs...)
 	cmd.Stdin = os.Stdin
 	cmd.Stdout = os.Stdout

@@ -3,6 +3,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -10,8 +11,6 @@ import (
 
 	"github.com/UmbraVoxResearch/UmbraVOX/tools/pkg/disk"
 	"github.com/UmbraVoxResearch/UmbraVOX/tools/pkg/log"
-	"github.com/UmbraVoxResearch/UmbraVOX/tools/pkg/netpol"
-	"github.com/UmbraVoxResearch/UmbraVOX/tools/pkg/ninep"
 	"github.com/UmbraVoxResearch/UmbraVOX/tools/pkg/repo"
 	"github.com/UmbraVoxResearch/vmctl"
 )
@@ -81,54 +80,100 @@ func runRunQEMUInner(useGUI bool, port string) int {
 		log.Fail(tag, err.Error())
 		return 1
 	}
-
-	// 1. Check runtime bundle
-	runtimeBin := filepath.Join(repoRoot, "build", "runtime", "bin", "umbravox")
-	if _, err := os.Stat(runtimeBin); err != nil {
-		log.Fail(tag, "No runtime bundle. Run ./uv build first.")
+	if err := runtimeInputs(repoRoot); err != nil {
+		log.Fail(tag, err.Error())
 		return 1
 	}
-
-	// 2. Check / auto-build QEMU runtime image
-	runtimeImageDir := filepath.Join(repoRoot, "build", "vm", "runtime-qemu-image")
-	if _, err := os.Stat(runtimeImageDir); err != nil {
-		log.Fail(tag, "QEMU runtime image missing; run ./uv vm build-runtime-image first.")
-		return 1
-
-	}
-
-	// 3. Create app disk from build/runtime/
-	bundleDir := filepath.Join(repoRoot, "build", "runtime")
-	tmpDir := filepath.Join(repoRoot, "build", "vm", "tmp")
-	if err := prepareTmpDir(tmpDir); err != nil {
-		log.Fail(tag, fmt.Sprintf("Failed to create tmp dir: %v", err))
-		return 1
-	}
-	appDiskPath := filepath.Join(tmpDir, "app-disk-qemu-v2.ext2")
-	if err := (&vmctl.DiskManager{}).CreateAppDisk(bundleDir, appDiskPath); err != nil {
-		log.Fail(tag, fmt.Sprintf("Failed to create app disk: %v", err))
-		return 1
-	}
-	defer os.Remove(appDiskPath)
-
-	// 4. Resolve base image and create qcow2 overlay
-	diskImg, err := filepath.EvalSymlinks(filepath.Join(runtimeImageDir, "nixos.img"))
+	disks, err := prepareRuntimeDisks(repoRoot)
 	if err != nil {
-		log.Fail(tag, fmt.Sprintf("Cannot resolve runtime QEMU image: %v", err))
+		log.Fail(tag, err.Error())
 		return 1
 	}
-	overlay, err := disk.CreateOverlay(diskImg, tmpDir)
-	if err != nil {
-		log.Fail(tag, fmt.Sprintf("Failed to create overlay: %v", err))
-		return 1
-	}
-	defer overlay.Remove()
+	defer disks.cleanup()
 
 	// 5. Resolve network from policy file
 	outputDir := filepath.Join(repoRoot, "build", "vm-output")
-	if err := freshVMOutput(outputDir); err != nil {
+	if err := runtimeOutputDir(outputDir, useGUI); err != nil {
 		log.Fail(tag, err.Error())
 		return 1
+	}
+	netArgs, err := policyNetArgs(repoRoot, "Failed to parse network policy", "Network policy error")
+	if err != nil {
+		log.Fail(tag, err.Error())
+		return 1
+	}
+	if port != "" {
+		log.Fail(tag, "Port forwarding blocked by policy")
+		return 2
+	}
+	spec, err := runtimeSpec(repoRoot, disks, outputDir, netArgs, useGUI)
+	if err != nil {
+		log.Fail(tag, err.Error())
+		return 1
+	}
+	return bootRuntime(spec, disks.tmpDir, outputDir, useGUI)
+}
+
+// runtimeInputs checks for the runtime bundle and the runtime image.
+func runtimeInputs(repoRoot string) error {
+	// 1. Check runtime bundle
+	runtimeBin := filepath.Join(repoRoot, "build", "runtime", "bin", "umbravox")
+	if _, err := os.Stat(runtimeBin); err != nil {
+		return errors.New("No runtime bundle. Run ./uv build first.")
+	}
+	// 2. Check / auto-build QEMU runtime image
+	if _, err := os.Stat(runtimeImageDir(repoRoot)); err != nil {
+		return errors.New("QEMU runtime image missing; run ./uv vm build-runtime-image first.")
+	}
+	return nil
+}
+
+func runtimeImageDir(repoRoot string) string {
+	return filepath.Join(repoRoot, "build", "vm", "runtime-qemu-image")
+}
+
+// runtimeDisks are the app disk and the overlay of one `./uv run`.
+type runtimeDisks struct {
+	tmpDir, appDisk, overlayPath string
+	cleanup                      func()
+}
+
+func prepareRuntimeDisks(repoRoot string) (*runtimeDisks, error) {
+	// 3. Create app disk from build/runtime/
+	bundleDir := filepath.Join(repoRoot, "build", "runtime")
+	d := &runtimeDisks{tmpDir: filepath.Join(repoRoot, "build", "vm", "tmp")}
+	if err := prepareTmpDir(d.tmpDir); err != nil {
+		return nil, fmt.Errorf("Failed to create tmp dir: %v", err)
+	}
+	d.appDisk = filepath.Join(d.tmpDir, "app-disk-qemu-v2.ext2")
+	if err := (&vmctl.DiskManager{}).CreateAppDisk(bundleDir, d.appDisk); err != nil {
+		return nil, fmt.Errorf("Failed to create app disk: %v", err)
+	}
+	d.cleanup = func() { os.Remove(d.appDisk) }
+
+	// 4. Resolve base image and create qcow2 overlay
+	diskImg, err := filepath.EvalSymlinks(filepath.Join(runtimeImageDir(repoRoot), "nixos.img"))
+	if err != nil {
+		d.cleanup()
+		return nil, fmt.Errorf("Cannot resolve runtime QEMU image: %v", err)
+	}
+	overlay, err := disk.CreateOverlay(diskImg, d.tmpDir)
+	if err != nil {
+		d.cleanup()
+		return nil, fmt.Errorf("Failed to create overlay: %v", err)
+	}
+	d.overlayPath = overlay.Path
+	d.cleanup = func() {
+		overlay.Remove()
+		os.Remove(d.appDisk)
+	}
+	return d, nil
+}
+
+// runtimeOutputDir starts a fresh output share holding the run mode.
+func runtimeOutputDir(outputDir string, useGUI bool) error {
+	if err := freshVMOutput(outputDir); err != nil {
+		return err
 	}
 	// The runtime image reads one word from this share to pick the terminal
 	// the application runs on: tty1 for the GUI window, ttyS0 for the serial
@@ -139,67 +184,48 @@ func runRunQEMUInner(useGUI bool, port string) int {
 		runMode = "vga"
 	}
 	if err := os.WriteFile(filepath.Join(outputDir, "run-mode"), []byte(runMode+"\n"), 0o644); err != nil {
-		log.Fail(tag, fmt.Sprintf("Failed to write run-mode file: %v", err))
-		return 1
+		return fmt.Errorf("Failed to write run-mode file: %v", err)
 	}
+	return nil
+}
 
-	policyFile := filepath.Join(repoRoot, "conf/vm-network-policy.conf")
-	policy, err := netpol.ParseFile(policyFile)
-	if err != nil {
-		log.Fail(tag, fmt.Sprintf("Failed to parse network policy: %v", err))
-		return 1
-	}
-	netArgs, err := policy.QEMUNetArgs()
-	if err != nil {
-		log.Fail(tag, fmt.Sprintf("Network policy error: %v", err))
-		return 1
-	}
-
-	if port != "" {
-		log.Fail(tag, "Port forwarding blocked by policy")
-		return 2
-	}
-
-	// 6. Build output share for guest-written results
-	outputShare := ninep.DefaultOutputShare(outputDir)
-
-	// 7. Construct VMSpec: load from vm-defs/runtime-qemu.yaml, fall back to 25%.
+// runtimeSpec is the runtime VM: the image overlay, the read-only app disk
+// and the output share, sized by vm-defs/runtime-qemu.yaml or 25%.
+func runtimeSpec(repoRoot string, disks *runtimeDisks, outputDir string, netArgs string, useGUI bool) (*vmctl.VMSpec, error) {
 	resources := vmctl.Resources{Fraction: 25}
-	if def, defErr := loadVMDef(repoRoot, "runtime-qemu"); defErr != nil {
-		log.Fail(tag, fmt.Sprintf("failed to load vm-def: %v", defErr))
-		return 1
-	} else if def != nil {
+	def, err := loadVMDef(repoRoot, "runtime-qemu")
+	if err != nil {
+		return nil, fmt.Errorf("failed to load vm-def: %v", err)
+	}
+	if def != nil {
 		resources = def.Resources
 	}
 	spec := &vmctl.VMSpec{
 		Hypervisor: vmctl.HypervisorQEMU,
 		Resources:  resources,
 		BaseImage: vmctl.ImageRef{
-			Path:   overlay.Path,
+			Path:   disks.overlayPath,
 			Format: vmctl.DiskFormatQCOW2,
 		},
 		Disks: []vmctl.DiskSpec{
 			{
-				Path:      appDiskPath,
+				Path:      disks.appDisk,
 				Format:    vmctl.DiskFormatExt2,
 				ReadOnly:  true,
 				Interface: "virtio",
 			},
 		},
-		Shares: []vmctl.ShareSpec{
-			{
-				HostPath:      outputShare.LocalPath,
-				MountTag:      outputShare.MountTag,
-				SecurityModel: string(outputShare.SecurityModel),
-				ID:            outputShare.ID,
-			},
-		},
+		Shares:  []vmctl.ShareSpec{outputShareSpec(outputDir)},
 		Network: vmctl.NetworkSpec{RawArgs: netArgs},
 	}
 	if useGUI {
 		spec.Display = vmctl.DisplayGTK
 	}
+	return spec, nil
+}
 
+// bootRuntime boots the runtime VM and reports the application's exit status.
+func bootRuntime(spec *vmctl.VMSpec, tmpDir, outputDir string, useGUI bool) int {
 	res := vmctl.ResolveResources(spec.Resources)
 	displayLabel := "serial console"
 	if useGUI {

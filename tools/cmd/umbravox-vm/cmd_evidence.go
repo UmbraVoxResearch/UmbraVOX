@@ -73,16 +73,7 @@ func evidenceFast() int {
 		}
 	}
 
-	// Check external evidence.  The script is a required gate: a missing
-	// script is a check that did not run (UVX-SEC-001.11 / audit M12).  It
-	// compiles (coqc, runghc), so it runs in the dev VM and never on the
-	// host (UVX-SEC-001 finding D6); the guest's exit status is its verdict.
-	evidenceScript := filepath.Join(repoRoot, "test", "evidence", "formal-proofs", "check-external-evidence.sh")
-	if info, err := os.Stat(evidenceScript); err != nil || info.IsDir() || info.Mode()&0111 == 0 {
-		log.Fail(tag, "External evidence check could not be performed: check-external-evidence.sh is missing or not executable")
-		failed = true
-	} else if code := execInVM("bash "+externalEvidenceVMPath, qemu.ProfileBuild, 60*time.Minute); code != 0 {
-		log.Fail(tag, fmt.Sprintf("External evidence check failed in the dev VM (exit %d; log: build/vm-output/vm-exec.log)", code))
+	if !externalEvidence(repoRoot) {
 		failed = true
 	}
 
@@ -91,6 +82,24 @@ func evidenceFast() int {
 	}
 	log.OK(tag, "Fast assurance checks passed.")
 	return 0
+}
+
+// externalEvidence runs the external evidence check.  The script is a
+// required gate: a missing script is a check that did not run (UVX-SEC-001.11
+// / audit M12).  It compiles (coqc, runghc), so it runs in the dev VM and
+// never on the host (UVX-SEC-001 finding D6); the guest's exit status is its
+// verdict.
+func externalEvidence(repoRoot string) bool {
+	evidenceScript := filepath.Join(repoRoot, "test", "evidence", "formal-proofs", "check-external-evidence.sh")
+	if info, err := os.Stat(evidenceScript); err != nil || info.IsDir() || info.Mode()&0111 == 0 {
+		log.Fail(tag, "External evidence check could not be performed: check-external-evidence.sh is missing or not executable")
+		return false
+	}
+	if code := execInVM("bash "+externalEvidenceVMPath, qemu.ProfileBuild, 60*time.Minute); code != 0 {
+		log.Fail(tag, fmt.Sprintf("External evidence check failed in the dev VM (exit %d; log: build/vm-output/vm-exec.log)", code))
+		return false
+	}
+	return true
 }
 
 // externalEvidenceVMPath is check-external-evidence.sh in the dev VM's
@@ -243,11 +252,7 @@ var pctRe = regexp.MustCompile(`(\d+)%`)
 func checkCoverageTargets(summaryPath string) int {
 	f, err := os.Open(summaryPath)
 	if err != nil {
-		if os.IsNotExist(err) {
-			fmt.Fprintf(os.Stderr, "ERROR: Coverage summary not found: %s\nRun './uv coverage' first.\n", summaryPath)
-		} else {
-			fmt.Fprintf(os.Stderr, "ERROR: Cannot open coverage summary: %v\n", err)
-		}
+		reportUnopenedSummary(summaryPath, err)
 		return 1
 	}
 	defer f.Close()
@@ -257,38 +262,10 @@ func checkCoverageTargets(summaryPath string) int {
 
 	scanner := bufio.NewScanner(f)
 	for scanner.Scan() {
-		line := scanner.Text()
-
-		// Skip blank, separator, "Program", and lines that start with a percentage
-		trimmed := strings.TrimSpace(line)
-		if trimmed == "" || strings.HasPrefix(trimmed, "---") || strings.HasPrefix(trimmed, "Program") {
+		mod, exprPct, ok := coverageLine(scanner.Text())
+		if !ok {
 			continue
 		}
-		if len(trimmed) > 0 && (trimmed[0] >= '0' && trimmed[0] <= '9') {
-			continue
-		}
-
-		// First field must look like a Haskell module name (Foo.Bar...)
-		fields := strings.Fields(line)
-		if len(fields) == 0 {
-			continue
-		}
-		mod := fields[0]
-		if !moduleNameRe.MatchString(mod) {
-			continue
-		}
-
-		// Extract expression coverage: the last percentage on the line
-		matches := pctRe.FindAllStringSubmatch(line, -1)
-		if len(matches) == 0 {
-			continue
-		}
-		lastMatch := matches[len(matches)-1]
-		exprPct, err := strconv.Atoi(lastMatch[1])
-		if err != nil {
-			continue
-		}
-
 		target := coverageTarget(mod)
 		if target < 0 {
 			// Skip types-only modules
@@ -306,7 +283,36 @@ func checkCoverageTargets(summaryPath string) int {
 		fmt.Fprintf(os.Stderr, "ERROR: Reading coverage summary: %v\n", err)
 		return 1
 	}
+	return coverageVerdict(checked, failures)
+}
 
+func reportUnopenedSummary(summaryPath string, err error) {
+	if os.IsNotExist(err) {
+		fmt.Fprintf(os.Stderr, "ERROR: Coverage summary not found: %s\nRun './uv coverage' first.\n", summaryPath)
+		return
+	}
+	fmt.Fprintf(os.Stderr, "ERROR: Cannot open coverage summary: %v\n", err)
+}
+
+// coverageLine reads a module's expression coverage from a summary line;
+// blank, separator, "Program" and percentage lines name no module.
+func coverageLine(line string) (mod string, exprPct int, ok bool) {
+	// The first field must look like a Haskell module name (Foo.Bar...),
+	// which a separator, "Program" or a percentage line does not.
+	fields := strings.Fields(line)
+	if len(fields) == 0 || !moduleNameRe.MatchString(fields[0]) {
+		return "", 0, false
+	}
+	// Extract expression coverage: the last percentage on the line
+	matches := pctRe.FindAllStringSubmatch(line, -1)
+	if len(matches) == 0 {
+		return "", 0, false
+	}
+	exprPct, err := strconv.Atoi(matches[len(matches)-1][1])
+	return fields[0], exprPct, err == nil
+}
+
+func coverageVerdict(checked, failures int) int {
 	fmt.Printf("\nChecked %d modules against tier targets.\n", checked)
 	if failures > 0 {
 		fmt.Printf("FAILED: %d module(s) below target.\n", failures)

@@ -29,12 +29,9 @@ func runClean(args []string) int {
 	if len(args) > 0 {
 		dirs = []string{"dist-newstyle", "build"}
 	}
-	mod := filepath.Join(root, "build/go/mod")
-	if _, err := os.Stat(mod); err == nil {
-		if err := exec.Command("chmod", "-R", "u+w", mod).Run(); err != nil {
-			log.Fail(tag, err.Error())
-			return 1
-		}
+	if err := makeModuleCacheWritable(root); err != nil {
+		log.Fail(tag, err.Error())
+		return 1
 	}
 	for _, d := range dirs {
 		if err := os.RemoveAll(filepath.Join(root, d)); err != nil {
@@ -44,4 +41,13 @@ func runClean(args []string) int {
 	}
 	log.OK(tag, "Build artifacts cleaned; user data preserved")
 	return 0
+}
+
+// makeModuleCacheWritable lets the read-only Go module cache be removed.
+func makeModuleCacheWritable(root string) error {
+	mod := filepath.Join(root, "build/go/mod")
+	if _, err := os.Stat(mod); err != nil {
+		return nil
+	}
+	return exec.Command("chmod", "-R", "u+w", mod).Run()
 }
