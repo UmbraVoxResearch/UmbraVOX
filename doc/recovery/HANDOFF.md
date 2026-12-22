@@ -65,10 +65,11 @@ lead's branch `lead`; the lanes are combined there; `origin/main` is 3ab3b934).
   part 6 (announcement limit), A7 part 1 (changed identity, blocked identities, safety number:
   `HANDOFF-LANE-C.md`). When it says PASS, that commit is pushed and the lanes start from it.
 - In work: lane A N2 (A5 part 7), then the arrival check, N3, client self-announcement; lane B A6 part 1
-  (relay pool, D22-16), then the link standard, signed bootstrap invitations with automatic
-  renewal (D22-21) and the modal; lane C A7 part 2 (Contacts menu, first contact), then parts 3 and 4, then A8; lane D B14
+  (relay pool, D22-16), then the link standard, signed bootstrap invitations (D22-19, D22-21)
+  and the modal; lane C A7 part 2 (Contacts menu, first contact), then parts 3 and 4, then A8; lane D B14
   (D22-13). A10 last.
-- Right after the MVP: one relay connection per user (D22-16), PIE compiler rebuild (D22-04).
+- Right after the MVP: automatic renewal of bootstrap lists (D22-21), one relay connection per user (D22-16),
+  PIE compiler rebuild (D22-04); listed in `POST-MVP.md`.
 
 **Wrap-up 2026-12-19 22:30 UTC (owner: approaching limits; pipeline stopped, nothing running):**
 - Lane A (main checkout): review queue (`REVIEW-2026-12-18-v0.7.0.md` section 5) A1-A4 done; A5 parts

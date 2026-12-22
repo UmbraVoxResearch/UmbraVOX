@@ -23,6 +23,12 @@ Owner instruction D11 (2026-12-03): after the MVP is fully production-ready, con
 
 R4a–d can parallelize and may start charter-neutral design before R3 if not delaying critical work. Ship incrementally after independently reviewed feature-specific gates; no requirement to wait for all R4 work to deliver a safe improvement. R3 already requires full primitive extraction; do not postpone this to R5. R5 covers remaining full-charter properties, supported platform and life-critical analysis beyond the bounded MVP, not relaxation of in-scope R3 obligations. Exact versioning T08 reconciles old v0.7/1.x/2.0 targets with actual compatibility; use milestone IDs until release review.
 
+Right after the MVP (owner decisions of 2026-12-22, `OWNER-DECISIONS.md`): (1) D22-21, automatic renewal
+of signed bootstrap lists; its design must first limit what a stolen signer key can do to every follower
+at once; (2) D22-16, one relay connection per user carrying all its reservations, a relay protocol change
+with its own review; (3) D22-04, the pinned compiler rebuilt with position-independent static libraries,
+so that the shipped program is PIE.  Not started.
+
 Reproducible builds (owner instruction of 2026-12-12: after MVP
 development; the binary is what is distributed, the VM image is only
 the factory).  Order of work: (1) build the shipped binary twice from
