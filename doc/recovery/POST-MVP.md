@@ -28,10 +28,6 @@ connection per user carrying all its reservations, a relay protocol change with 
 D22-04, the pinned compiler rebuilt with position-independent static libraries, so that the shipped
 program is PIE.  Not started.
 
-Deferred without a date (owner, 2026-12-22): D22-21, automatic renewal of signed bootstrap lists.  Taken up
-only when the owner asks; its design must first limit what a stolen signer key can do to every follower at
-once.
-
 Reproducible builds (owner instruction of 2026-12-12: after MVP
 development; the binary is what is distributed, the VM image is only
 the factory).  Order of work: (1) build the shipped binary twice from
