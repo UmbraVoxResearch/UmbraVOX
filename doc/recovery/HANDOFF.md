@@ -10,7 +10,7 @@ documents it points to. It is a map, not evidence: evidence lives in
 `doc/recovery/MVP-IMPLEMENTATION-STATUS.md`, `doc/TODO.txt`,
 `doc/assurance-matrix.md` and the commit messages.
 
-Last updated: 2026-12-22 (this commit: owner decisions D22-15 to D22-20, the
+Last updated: 2026-12-22 (this commit: owner decisions D22-15 to D22-21, the
 lead's branch `lead`; the lanes are combined there; `origin/main` is 3ab3b934).
 
 ## 0. Read first, in this order
@@ -65,8 +65,8 @@ lead's branch `lead`; the lanes are combined there; `origin/main` is 3ab3b934).
   part 6 (announcement limit), A7 part 1 (changed identity, blocked identities, safety number:
   `HANDOFF-LANE-C.md`). When it says PASS, that commit is pushed and the lanes start from it.
 - In work: lane A N2 (A5 part 7), then the arrival check, N3, client self-announcement; lane B A6 part 1
-  (relay pool, D22-16), then the link standard, signed bootstrap invitations, remembered nodes (D22-18) and
-  the modal; lane C A7 part 2 (Contacts menu, first contact), then parts 3 and 4, then A8; lane D B14
+  (relay pool, D22-16), then the link standard, signed bootstrap invitations with automatic
+  renewal (D22-21) and the modal; lane C A7 part 2 (Contacts menu, first contact), then parts 3 and 4, then A8; lane D B14
   (D22-13). A10 last.
 - Right after the MVP: one relay connection per user (D22-16), PIE compiler rebuild (D22-04).
 
