@@ -25,10 +25,31 @@ No crypto, protocol, wire or release approval is implied; D03-B, D04-A, D06-C an
 
 | ID | Status | Owner-approved direction |
 |---|---|---|
-| REV-D1 | APPROVED | The review's terminal UX contract (menus, modals, flows 1-7, REV-01..12) is the binding MVP UX baseline. A moderated usability study (both mouse-first and keyboard-only, at least 8 first-time users per formative round, repeated until no critical blocker remains) is a release gate. The review's quantitative targets (90 % task completion, 100 % on the safety distinctions) are its proposals; the owner confirms the numbers with the study protocol. |
+| REV-D1 | APPROVED; amended 2026-12-22 (D22-11) | The review's terminal UX contract (menus, modals, flows 1-7, REV-01..12) is the binding MVP UX baseline. A moderated usability study (both mouse-first and keyboard-only, at least 8 first-time users per formative round, repeated until no critical blocker remains) is a release gate. The review's quantitative targets (90 % task completion, 100 % on the safety distinctions) are its proposals; the owner confirms the numbers with the study protocol. |
 | REV-D2 | APPROVED | Passphrase policy (R05): reject weak passphrases by a minimum-strength rule and offer a locally generated passphrase. T15 is unchanged (scrypt after the MVP); the offline-guessing residual risk of the fast derivation is recorded in the threat model. |
 | REV-D3 | APPROVED | Secure Notes (R19) stay in the strict MVP as a session-only feature: labelled as not saved, no persistence implication, the duplicate rows fixed. |
-| REV-D4 | APPROVED | Package hardening (R09-R11) for the MVP: the launcher resolves symlinks and clears the dynamic loader's environment variables; the binaries are PIE with full RELRO (BIND_NOW) if the pinned GHC toolchain supports it, otherwise a documented exception reviewed with the release. |
+| REV-D4 | APPROVED; amended 2026-12-22 (D22-04) | Package hardening (R09-R11) for the MVP: the launcher resolves symlinks and clears the dynamic loader's environment variables; the binaries are PIE with full RELRO (BIND_NOW) if the pinned GHC toolchain supports it, otherwise a documented exception reviewed with the release. |
+
+## Production MVP questions (DECIDED 2026-12-22)
+
+The owner answered these when asked by the lead agent, and wants to be asked every decision. They amend
+earlier text where they differ. No crypto, wire, release or digest approval is implied: new wire values
+stay open for T01/T03.
+
+| ID | Status | Owner-approved direction |
+|---|---|---|
+| D22-01 | DECIDED | Wrong key at one of a contact's addresses: that address never gets a session; the app tries the contact's other routes, each pinned to the saved identity. A notice when one works, the full key-change warning when none does. |
+| D22-02 | DECIDED | QR codes get a full-terminal view with a menu option to show it. Below 80x24 the app warns that the terminal must be at least 80x24. At 80x24 it offers the text version. Saving a QR code that holds no private key is always offered, whatever the terminal size. |
+| D22-03 | DECIDED | Contact cards are imported as text in the MVP (no QR image import). UmbraVOX links get one written URI format and standard, encoded in base64url; hex cards stop working. |
+| D22-04 | DECIDED | PIE (amends REV-D4): the MVP ships with the documented exception; right after the MVP the pinned compiler is rebuilt with position-independent static libraries. |
+| D22-05 | DECIDED | Relay announcements are limited per network (address range) at each node. |
+| D22-06 | DECIDED | Ordinary clients may announce themselves as findable DHT nodes through a separate opt-in setting in the MVP: off by default, with a warning that explains the tracking risk, never in relay-only. |
+| D22-07 | DECIDED | The arrival check of a published record goes through Dandelion in the MVP: the lookup travels through several nodes and the answer returns the same way (closes the open question of NODE-EXCHANGE.md section 4). |
+| D22-08 | DECIDED | N2: a stem needs nodes in at least 3 distinct networks. |
+| D22-09 | DECIDED | N3: 2 decoy lookups per real lookup, plus background decoy lookups at random times while online. |
+| D22-10 | DECIDED | Route order for contacts and cards: known addresses, then a DHT lookup, then relays. |
+| D22-11 | DECIDED | Usability study (amends REV-D1): agents run the study's tasks only after the owner approves the start, which is enough for a first limited release. The study with people is required before full release. |
+| D22-12 | DECIDED | Development by Claude Sonnet agents under an Opus lead (z.ai usage exhausted), three lanes, at most two VMs at once; faster gates with the same coverage (AGENT-PIPELINE.md). |
 
 ## Owner amendment — simplified production MVP and every-build distributables (APPROVED 2026-12-18)
 
