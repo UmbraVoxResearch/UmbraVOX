@@ -7,6 +7,27 @@ lanes end.
 
 ## State
 
+- 2026-12-22, **B11 done (uncommitted; the lead reviews).** The builds of `./uv test` (shards, a suite,
+  `all`, `secure-mvp-strict`), `./uv check` (complexity, generated-drift) and `./uv verify`, and also
+  `./uv build`, `./uv`, `./uv evidence --full` and `./uv dist reproducible`, go through one step,
+  `tools/pkg/buildgate/step.sh`, which fails on any GHC warning. `./uv build` now builds `codegen` through
+  it before `cabal run codegen` (before, a warning that first compile printed did not reach the check).
+  After a warning the step drops the warned modules and cabal's up-to-date record from the build cache,
+  so a second run is red again; a missing, empty or unsearchable log is red. New gate
+  `./uv check warning-gate` (also part of `./uv check`; one more VM job). `scripts/dev/devbuild.sh` uses
+  the step too, so it now fails on a warning. Run: host Go tests, vet, gofmt over `./pkg/...` and
+  `./cmd/umbravox-vm/` rc 0; `./uv check lint` and `license` passed; in the VM `devbuild.sh` rc 0,
+  suites `sha256` and `gcm` rc 0, `./uv check complexity` passed (428 Haskell files),
+  `./uv check warning-gate` PASS (shapes codegen, v0 observation, dev, lib, gen-drift, shards; each red
+  shape red twice; clean build after restoring), and the opt-in shape `strict` PASS (run before the `lib`
+  shape was added to the script; its own code did not change after). One earlier control run was red
+  because the new `lib` shape left an injected import in `Main.hs` (fixed; rerun above). Not run:
+  `./uv build`, `./uv test`, `./uv verify`, full `./uv check`. Logs: `build/test-tmp/agents/`, report
+  `build/test-tmp/agents/B11-report.md`. Limits (also in `doc/BUILD-PATHS.md`): a module compiled and
+  left cached by a job killed before the step reads its log, by a cabal call outside the step
+  (`./uv coverage`, `./uv fuzz`, the `scripts/dev` F* helpers) or by an older `./uv` stays silent until it
+  changes or `./uv clean`.
+
 - 2026-12-19 18:33–21:15 UTC, **B10 done (uncommitted in the working tree; the lead commits and
   reviews).** The test network consumes `dist/`: the harness verifies it as `./uv check dist` does
   (`tools/pkg/dist/install.go`: `OpenVerified`, `Stage`) before any VM starts and refuses a missing, stale
@@ -913,6 +934,8 @@ lanes end.
 
 ## Next (lane B, in order)
 
+0. 2026-12-22: B11 is done and waits for the lead's review and full gates; then B12 (item 1 below is
+   older and still names B11 as next).
 1. B1–B9 are done (`build/test-tmp/goose/lane-b-done.txt`); the lead extended the list with B8-B12 on
    2026-12-19 (brief of 13:07 UTC), so `DONE.md` is not written yet: the next package is **B11** (the warning gate for the
    builds of `./uv test`, `./uv check` and `./uv verify`, with a fault control), then B12.
@@ -1011,6 +1034,19 @@ lanes end.
    published from here). The installed-package runs consume `dist/` in B10.
 
 ## Lines for the shared docs (to fold in)
+
+- B11, HANDOFF.md section 2: "2026-12-22, lane B — every `./uv` command that builds Haskell for build,
+  test, check (complexity, generated-drift) or verify fails on a GHC warning
+  (`tools/pkg/buildgate/step.sh`), also on a second run; fault control `./uv check warning-gate`."
+- B11, HANDOFF.md section 3: remove "Next" item 4 (the warning gate for the builds of `./uv test`,
+  `./uv check` and `./uv verify`).
+- B11, CHANGELOG.txt (UNRELEASED): "infra: the zero-warning rule is enforced by one gated build step in
+  build, test, check and verify (before: only `./uv build` and the dist builds); warned modules are
+  dropped from the build cache; new gate `./uv check warning-gate`; `devbuild.sh` fails on warnings."
+- B11, TODO.txt: "[x] warning gate for the builds of `./uv test/check/verify`, with a fault control
+  (lane B B11); [ ] `./uv coverage` and `./uv fuzz` compile outside the gate."
+- B11, MVP-IMPLEMENTATION-STATUS.md: "Zero GHC warnings is a gate of build, test, check and verify, with
+  a fault control in the VM."
 
 - HANDOFF.md section 2 (State): "2026-12-19, lane B — the installed-package runs consume `dist/` (B10):
   `./uv vm testnet <scenario>` verifies `dist/` as `./uv check dist` does before any VM starts (a

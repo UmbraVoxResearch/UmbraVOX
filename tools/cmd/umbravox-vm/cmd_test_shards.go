@@ -3,6 +3,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -179,6 +180,9 @@ func runTestShards() int {
 		return 1
 	}
 	all, mvp := shardVerdict(shardResults(shards, string(vmLog), nonce))
+	if bytes.Contains(vmLog, []byte("SHARD-BUILD failed")) {
+		log.Fail(tag, "the build before the shards failed or drew a GHC warning (zero-warning rule, M40.71b); its full log is build/vm-output/cabal-build.log, no shard ran")
+	}
 	if all && code == 0 {
 		log.OK(tag, "required group: every shard passed")
 		return 0

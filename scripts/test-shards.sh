@@ -7,12 +7,17 @@
 # from the log.  Exit 0 only if every shard passed.
 # Usage: test-shards.sh <nonce>  (./uv test passes a fresh one and counts only
 # the results that follow "SHARD-RUN <nonce>").
+# The build is the gated step of ./uv (tools/pkg/buildgate/step.sh): its full
+# log is /output/cabal-build.log on the host's build/vm-output, and a GHC
+# warning in any module it compiled fails the build like an error does
+# (zero-warning rule, M40.71b).  "SHARD-BUILD failed" with exit 3 covers both;
+# no shard runs.
 set -u
 echo "SHARD-RUN ${1:?nonce}"
 cd /work/umbravox 2>/dev/null || cd "$(dirname "$0")/.." || exit 2
 
 start=$(date +%s)
-cabal build all --enable-tests 2>&1 || { echo "SHARD-BUILD failed"; exit 3; }
+bash tools/pkg/buildgate/step.sh /output/cabal-build.log all --enable-tests || { echo "SHARD-BUILD failed"; exit 3; }
 echo "SHARD-BUILD ok secs=$(( $(date +%s) - start ))"
 bin=$(cabal list-bin umbravox-test) || { echo "SHARD-BUILD no test binary"; exit 3; }
 

@@ -100,7 +100,7 @@ Commands:
   dev [--gui]         Interactive VM development shell
   verify              F* formal verification (17 modules)
   verify vectors      F* test vector evaluation (M18.2.3)
-  check [GATE]        Static quality gates (lint, format, license, complexity, isa-baseline, generated-headers, generated-drift, extracted-drift, provenance, workflows, mvp-reachability, assurance, oracle-assurance, pre-release, sbom, dist)
+  check [GATE]        Static quality gates (lint, format, license, complexity, isa-baseline, generated-headers, generated-drift, extracted-drift, provenance, workflows, mvp-reachability, assurance, oracle-assurance, pre-release, sbom, dist, warning-gate)
   coverage [FLAGS]    HPC coverage report (--check, --mcdc)
   dist reproducible   Build the same tree a second time in the VM (fresh build
                       directory) and compare every dist/ package digest; writes

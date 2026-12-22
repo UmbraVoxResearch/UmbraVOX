@@ -11,6 +11,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/UmbraVoxResearch/UmbraVOX/tools/pkg/buildgate"
+	"github.com/UmbraVoxResearch/UmbraVOX/tools/pkg/dist"
 	"github.com/UmbraVoxResearch/UmbraVOX/tools/pkg/log"
 	"github.com/UmbraVoxResearch/UmbraVOX/tools/pkg/qemu"
 	"github.com/UmbraVoxResearch/UmbraVOX/tools/pkg/repo"
@@ -91,9 +93,7 @@ func runBuild(args []string) int {
 		// Always run codegen before build to ensure generated C/Haskell/FFI
 		// files are in sync with .spec sources. This provides assurance that
 		// the generated code matches the specifications.
-		cmd = `set -euo pipefail
-cabal run codegen
-` + cabalBuildStep + `
+		cmd = "set -euo pipefail\n" + codegenStepCmd() + "\n" + cabalBuildStep + `
 mkdir -p /output/runtime/bin /output/runtime/lib
 BIN=$(cabal list-bin exe:umbravox)
 test -f "$BIN"
@@ -151,29 +151,23 @@ patchelf --set-rpath /app/lib /output/runtime/bin/umbravox`
 	return code
 }
 
-// cabalBuildStep builds everything in the guest, keeps the full output in
-// /output/cabal-build.log (build/vm-output/cabal-build.log on the host) and
-// prints its last 40 lines.  On a failure it also prints every compiler error
-// block of the full log: with a parallel build the error can come long before
-// the last 40 lines, which then show only "Failed to build".  The build's own
-// exit status is the step's status (it needs set -e; no pipe decides it).
-// A GHC warning in any module the build compiled fails the step too (zero-
-// warning rule, M40.71b): an incremental build shows only the modules it
-// recompiled, which is exactly where a new warning appears.
-const cabalBuildStep = `cabal_rc=0
-cabal build all --enable-tests > /output/cabal-build.log 2>&1 || cabal_rc=$?
-tail -n 40 /output/cabal-build.log
-if [ "$cabal_rc" -ne 0 ]; then
-  echo "=== cabal build failed (exit $cabal_rc); error blocks of /output/cabal-build.log follow ==="
-  awk '/(^|[^A-Za-z])error[:]|[Ee]rror: \[|^cabal: / { n = 30 } n > 0 { print FNR ": " $0; n-- }' /output/cabal-build.log
-  exit "$cabal_rc"
-fi
-cabal_warn=$(grep -c 'warning: \[' /output/cabal-build.log || true)
-if [ "$cabal_warn" -ne 0 ]; then
-  echo "=== $cabal_warn compiler warning(s) in the modules this build compiled (zero-warning rule, M40.71b) ==="
-  awk '/warning: \[/ { n = 12 } n > 0 { print FNR ": " $0; n-- }' /output/cabal-build.log
-  exit 1
-fi`
+// cabalBuildStep builds everything in the guest through the gated step
+// (tools/pkg/buildgate/step.sh): the full output is kept in
+// /output/cabal-build.log (build/vm-output/cabal-build.log on the host), its
+// last 40 lines are printed, a failed build keeps cabal's exit status and
+// prints its error blocks, and a GHC warning in any module the build compiled
+// fails the step with 1 (zero-warning rule, M40.71b).  Every ./uv command that
+// compiles Haskell starts with this step or with a Component of it.
+var cabalBuildStep = buildgate.All(buildgate.Log)
+
+// codegenStepCmd is the start of ./uv build: the codegen executable is built
+// through the gated step, then run.  `cabal run codegen` compiles whatever is
+// out of date before it runs, and a compile outside the gated step would
+// never reach the gate: the build that follows finds the module up to date
+// and prints nothing.  Its log is /output/cabal-build-codegen.log.
+func codegenStepCmd() string {
+	return buildgate.Component(buildgate.CodegenLog, "codegen") + "\ncabal run codegen"
+}
 
 // runTest handles: uv test [SUITE] [--list] [--direct]
 // Legacy --direct is rejected during recovery.
@@ -244,7 +238,7 @@ func runTest(args []string) int {
 	}
 
 	if suite == "secure-mvp-strict" {
-		return execInVM(strictProfileTestCmd, qemu.ProfileDev, 120*time.Minute)
+		return execInVM(strictProfileTestCmd(), qemu.ProfileDev, 120*time.Minute)
 	}
 
 	opts, ok := testSuites[suite]
@@ -263,25 +257,34 @@ func runTest(args []string) int {
 		timeout = 180 * time.Minute
 	}
 
-	cmd := fmt.Sprintf("cabal build all --enable-tests && cabal test umbravox-test --test-options='%s' 2>&1", opts)
-	return execInVM(cmd, qemu.ProfileDev, timeout)
+	return execInVM(testSuiteCmd(opts), qemu.ProfileDev, timeout)
 }
 
-// strictProfileBuildDir keeps the mvp-profile build apart from the
-// development build: switching the flag in one build directory would rebuild
-// everything twice per alternation.
-const strictProfileBuildDir = "dist-newstyle/mvp-profile"
+// testSuiteCmd is `./uv test <suite>` in the guest: the gated build, then
+// the suite.  A GHC warning in any module the build compiled fails the
+// command before the suite runs (zero-warning rule, M40.71b); cabal test then
+// compiles nothing, since the build just did.
+func testSuiteCmd(opts string) string {
+	return buildgate.All(buildgate.Log) +
+		" && cabal test umbravox-test --test-options='" + opts + "' 2>&1"
+}
 
 // strictProfileTestCmd compiles the package with the strict MVP profile
 // (cabal flag mvp-profile, -DMVP_PROFILE) and runs the secure-mvp suite group
 // against it, so the profile-aware tests assert the strict branch (MVP-03,
 // AT-10, owner scope reduction S1/S2). Without this lane no ./uv command ever
-// compiled the strict profile.
-const strictProfileTestCmd = "set -euo pipefail\n" +
-	"cabal build all --enable-tests --builddir=" + strictProfileBuildDir +
-	" --constraint='UmbraVox +mvp-profile'\n" +
-	"cabal test umbravox-test --builddir=" + strictProfileBuildDir +
-	" --constraint='UmbraVox +mvp-profile' --test-options='secure-mvp' 2>&1"
+// compiled the strict profile.  The strict build goes through the gated step
+// in its own build directory (dist-newstyle/mvp-profile, kept apart from the
+// development build so the flag is not switched in one directory) with the
+// strict build's log /output/cabal-build-strict.log: a GHC warning fails
+// before the suite runs.
+func strictProfileTestCmd() string {
+	dir := dist.StrictProfileBuildDir
+	return "set -euo pipefail\n" +
+		buildgate.All(dist.StrictBuildLog, "--builddir="+dir, "--constraint=UmbraVox +mvp-profile") + "\n" +
+		"cabal test umbravox-test --builddir=" + dir +
+		" --constraint='UmbraVox +mvp-profile' --test-options='secure-mvp' 2>&1"
+}
 
 // runTestEphemeral builds a fresh VM image in a temp dir, runs tests, and discards.
 func runTestEphemeral() int {
@@ -302,28 +305,22 @@ func sortedSuites() []string {
 // This ensures complete coverage of all test paths.
 func runTestAll() int {
 	log.Info(tag, "Running registered development suites (not complete release coverage)...")
+	// Soak suite alone is 2h; all suites together need generous timeout
+	return execInVM(testAllCmd(), qemu.ProfileDev, 180*time.Minute)
+}
 
-	// Build once, then run each suite
+// testAllCmd is `./uv test all` in the guest: the gated build once, then
+// every named suite in order.
+func testAllCmd() string {
 	var parts []string
-	parts = append(parts, "cabal build all --enable-tests")
+	parts = append(parts, buildgate.All(buildgate.Log))
 	for _, name := range sortedSuites() {
 		opts := testSuites[name]
 		parts = append(parts, fmt.Sprintf(
 			"echo '=== Suite: %s ===' && cabal test umbravox-test --test-options='%s' 2>&1",
 			name, opts))
 	}
-
-	cmd := ""
-	for i, p := range parts {
-		if i == 0 {
-			cmd = p
-		} else {
-			cmd += " && " + p
-		}
-	}
-
-	// Soak suite alone is 2h; all suites together need generous timeout
-	return execInVM(cmd, qemu.ProfileDev, 180*time.Minute)
+	return strings.Join(parts, " && ")
 }
 
 // runVerify handles: uv verify [vectors [ARGS...]]
@@ -331,8 +328,14 @@ func runVerify(args []string) int {
 	if len(args) > 0 && args[0] == "vectors" {
 		return runFstarEval(args[1:])
 	}
-	cmd := "cabal build all --enable-tests && cabal run fstar-verify 2>&1"
-	return execInVM(cmd, qemu.ProfileDev, 120*time.Minute)
+	return execInVM(verifyCmd(), qemu.ProfileDev, 120*time.Minute)
+}
+
+// verifyCmd is `./uv verify` in the guest: the gated build, then the F*
+// gate's runner.  A GHC warning in any module the build compiled fails the
+// command before F* starts (zero-warning rule, M40.71b).
+func verifyCmd() string {
+	return buildgate.All(buildgate.Log) + " && cabal run fstar-verify 2>&1"
 }
 
 // runFstarEval builds and runs the fstar-eval binary (M18.2.3 vector evaluation).
@@ -379,12 +382,17 @@ func runFstarEval(args []string) int {
 // runAll handles: uv (no args) — build + test + check
 func runAll() int {
 	// Build + test in VM
-	cmd := "set -euo pipefail\n" + cabalBuildStep + "\ncabal test umbravox-test --test-options='required' 2>&1"
-	if code := execInVM(cmd, qemu.ProfileDev, 60*time.Minute); code != 0 {
+	if code := execInVM(allCmd(), qemu.ProfileDev, 60*time.Minute); code != 0 {
 		return code
 	}
 	// Host-side checks
 	return runCheck(nil)
+}
+
+// allCmd is `./uv` without arguments in the guest: the gated build, then the
+// required group in one process.
+func allCmd() string {
+	return "set -euo pipefail\n" + cabalBuildStep + "\ncabal test umbravox-test --test-options='required' 2>&1"
 }
 
 // confirmDirect warns the user about --direct mode and asks for confirmation.

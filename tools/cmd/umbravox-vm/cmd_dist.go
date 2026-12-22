@@ -81,7 +81,7 @@ func (d *distRun) guestSteps() (string, error) {
 // distGuestBuilders maps registry builders to their guest commands.
 var distGuestBuilders = map[string]func(*distRun) (string, error){
 	"dev-vm-linux-x86_64": func(d *distRun) (string, error) {
-		pack, err := dist.PackagingStep(d.token, dist.StageGuestDir, d.src.CommitTime, d.version, strictProfileBuildDir, d.src, d.reg)
+		pack, err := dist.PackagingStep(d.token, dist.StageGuestDir, d.src.CommitTime, d.version, dist.StrictProfileBuildDir, d.src, d.reg)
 		if err != nil {
 			return "", err
 		}
@@ -91,7 +91,7 @@ var distGuestBuilders = map[string]func(*distRun) (string, error){
 
 // strictBuildStep builds the strict mvp-profile in the build directory of
 // ./uv test secure-mvp-strict (so the two share one cache).
-var strictBuildStep = dist.StrictBuildStep(strictProfileBuildDir, dist.StrictBuildLog)
+var strictBuildStep = dist.StrictBuildStep(dist.StrictProfileBuildDir, dist.StrictBuildLog)
 
 // runDist handles: uv dist reproducible
 func runDist(args []string) int {

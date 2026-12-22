@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/UmbraVoxResearch/UmbraVOX/tools/pkg/buildgate"
 	"github.com/UmbraVoxResearch/UmbraVOX/tools/pkg/log"
 	"github.com/UmbraVoxResearch/UmbraVOX/tools/pkg/qemu"
 	"github.com/UmbraVoxResearch/UmbraVOX/tools/pkg/repo"
@@ -131,10 +132,16 @@ func runHostProofScript(repoRoot, name string) error {
 
 func evidenceFull() int {
 	log.Info(tag, "Running full release-grade assurance suite...")
-	cmd := `cabal build all --enable-tests && \
+	return execInVM(evidenceFullCmd(), qemu.ProfileBuild, 120*time.Minute)
+}
+
+// evidenceFullCmd is `./uv evidence --full` in the guest: the gated build
+// first (a GHC warning in any module it compiled fails before a suite runs;
+// zero-warning rule, M40.71b), then the required group, then the F* gate.
+func evidenceFullCmd() string {
+	return buildgate.All(buildgate.Log) + ` && \
 cabal test umbravox-test --test-options='required' && \
 cabal run fstar-verify 2>&1`
-	return execInVM(cmd, qemu.ProfileBuild, 120*time.Minute)
 }
 
 // runCoverage handles: uv coverage [--check|--mcdc]

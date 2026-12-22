@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+
+	"github.com/UmbraVoxResearch/UmbraVOX/tools/pkg/buildgate"
 )
 
 const (
@@ -25,24 +27,12 @@ const (
 )
 
 // StrictBuildStep is the guest step that builds the strict mvp-profile in
-// buildDir, with the same flags as ./uv test secure-mvp-strict and the
-// zero-warning rule of the normal build; its full output is kept in log (a
-// guest path). The reproducibility check uses it with a fresh directory.
+// buildDir: the gated build step of ./uv (tools/pkg/buildgate/step.sh) with
+// the strict constraint, the same flags as ./uv test secure-mvp-strict and
+// the zero-warning rule of the normal build; its full output is kept in log
+// (a guest path). The reproducibility check uses it with a fresh directory.
 func StrictBuildStep(buildDir, log string) string {
-	return `strict_rc=0
-cabal build all --enable-tests --builddir=` + buildDir + ` --constraint='UmbraVox +mvp-profile' > ` + log + ` 2>&1 || strict_rc=$?
-tail -n 20 ` + log + `
-if [ "$strict_rc" -ne 0 ]; then
-  echo "=== strict profile build failed (exit $strict_rc); error blocks of ` + log + ` follow ==="
-  awk '/(^|[^A-Za-z])error[:]|[Ee]rror: \[|^cabal: / { n = 30 } n > 0 { print FNR ": " $0; n-- }' ` + log + `
-  exit "$strict_rc"
-fi
-strict_warn=$(grep -c 'warning: \[' ` + log + ` || true)
-if [ "$strict_warn" -ne 0 ]; then
-  echo "=== $strict_warn compiler warning(s) in the strict profile build (zero-warning rule) ==="
-  awk '/warning: \[/ { n = 12 } n > 0 { print FNR ": " $0; n-- }' ` + log + `
-  exit 1
-fi`
+	return buildgate.All(log, "--builddir="+buildDir, "--constraint=UmbraVox +mvp-profile")
 }
 
 // PackagingStep is the guest command that packages the strict profile of

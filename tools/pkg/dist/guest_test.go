@@ -20,6 +20,24 @@ type reproStepResult struct {
 	stageDir string // the guest's /output in this run
 }
 
+// stageStep puts the gated build step (tools/pkg/buildgate/step.sh, the file
+// the guest commands run from the project root) into the temporary working
+// copy dir, under its project-relative path.
+func stageStep(t *testing.T, dir string) {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join("..", "buildgate", "step.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "tools", "pkg", "buildgate", "step.sh")
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, data, 0o755); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // runReproStep runs reproGuestSteps in a temporary working copy with a
 // fake cabal (prints a cold build log, exits cabalRC), a fake df (always
 // freeMB free) and a fake packaging script that records its arguments.
@@ -32,6 +50,7 @@ func runReproStep(t *testing.T, preexisting bool, cabalRC, freeMB int) reproStep
 			t.Fatal(err)
 		}
 	}
+	stageStep(t, dir)
 	const cold = "Building library for UmbraVox-0.7.0...\n[  1 of 203] Compiling UmbraVox.Version ( src/UmbraVox/Version.hs, b/UmbraVox/Version.o )\n" +
 		"Building executable 'umbravox-headless' for UmbraVox-0.7.0...\nBuilding executable 'umbravox' for UmbraVox-0.7.0...\n"
 	write := func(p, s string) {
@@ -109,7 +128,7 @@ func TestReproStepRefuses(t *testing.T) {
 		in  string
 	}{
 		"existing build directory": {pre: true, rc: 0, mb: 4000, in: "fresh build directory"},
-		"cabal failed":             {pre: false, rc: 1, mb: 4000, in: "strict profile build failed (exit 1)"},
+		"cabal failed":             {pre: false, rc: 1, mb: 4000, in: "cabal build failed (exit 1)"},
 		"cache disk full":          {pre: false, rc: 0, mb: 100, in: "free"},
 	}
 	for name, c := range cases {
@@ -216,7 +235,9 @@ func runStrictStep(t *testing.T, log string, rc int) (int, string) {
 		t.Fatal(err)
 	}
 	step := "set -euo pipefail\n" + strings.ReplaceAll(StrictBuildStep(StrictProfileBuildDir, "/output/strict.log"), "/output", dir)
+	stageStep(t, dir)
 	cmd := exec.Command("bash", "-c", step)
+	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"))
 	out, err := cmd.CombinedOutput()
 	if err == nil {
@@ -229,20 +250,18 @@ func runStrictStep(t *testing.T, log string, rc int) (int, string) {
 	return -1, ""
 }
 
-// The strict step carries the strict constraint, its own build directory and
-// log, and the zero-warning rule of the normal build.
+// The strict step is the gated build step with the strict constraint, its
+// own build directory and log (one shell word each), and the zero-warning
+// rule of the normal build.
 func TestStrictBuildStep(t *testing.T) {
 	step := StrictBuildStep(StrictProfileBuildDir, "/output/strict.log")
-	for _, want := range []string{
-		"cabal build all --enable-tests --builddir=dist-newstyle/mvp-profile --constraint='UmbraVox +mvp-profile' > /output/strict.log",
-		"grep -c 'warning: \\[' /output/strict.log",
-	} {
-		if !strings.Contains(step, want) {
-			t.Errorf("step lacks %q", want)
-		}
+	if step != "bash tools/pkg/buildgate/step.sh '/output/strict.log' 'all' '--enable-tests' "+
+		"'--builddir=dist-newstyle/mvp-profile' '--constraint=UmbraVox +mvp-profile'" {
+		t.Errorf("unexpected strict step: %s", step)
 	}
 	other := StrictBuildStep("dist-newstyle/mvp-profile-repro-tok", "/output/cabal-build-repro.log")
-	if !strings.Contains(other, "--builddir=dist-newstyle/mvp-profile-repro-tok --constraint='UmbraVox +mvp-profile' > /output/cabal-build-repro.log") ||
+	if !strings.Contains(other, "'--builddir=dist-newstyle/mvp-profile-repro-tok' '--constraint=UmbraVox +mvp-profile'") ||
+		!strings.Contains(other, "'/output/cabal-build-repro.log'") ||
 		strings.Contains(other, StrictProfileBuildDir+" ") {
 		t.Errorf("second build step does not use its own directory and log: %s", other)
 	}
@@ -254,7 +273,7 @@ func TestStrictBuildStep(t *testing.T) {
 	if code, out := runStrictStep(t, warn, 0); code == 0 || !strings.Contains(out, "1 compiler warning(s)") {
 		t.Fatalf("a strict build with a warning passed (code %d): %s", code, out)
 	}
-	if code, out := runStrictStep(t, "src/A.hs:1:1: error: [GHC-88464]\n", 1); code != 1 || !strings.Contains(out, "strict profile build failed (exit 1)") {
+	if code, out := runStrictStep(t, "src/A.hs:1:1: error: [GHC-88464]\n", 1); code != 1 || !strings.Contains(out, "cabal build failed (exit 1)") {
 		t.Fatalf("failed strict build: code %d: %s", code, out)
 	}
 }

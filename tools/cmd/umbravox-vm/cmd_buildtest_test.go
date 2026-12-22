@@ -7,12 +7,19 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/UmbraVoxResearch/UmbraVOX/tools/pkg/repo"
 )
 
 // runBuildStep runs cabalBuildStep with a fake cabal that prints log and
-// exits with rc, /output redirected to a temporary directory.
+// exits with rc, /output redirected to a temporary directory, from the
+// repository root as in the guest.
 func runBuildStep(t *testing.T, log string, rc int) (int, string) {
 	t.Helper()
+	root, err := repo.Root()
+	if err != nil {
+		t.Fatal(err)
+	}
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "bin")
 	if err := os.MkdirAll(bin, 0o755); err != nil {
@@ -28,6 +35,7 @@ func runBuildStep(t *testing.T, log string, rc int) (int, string) {
 	}
 	step := "set -euo pipefail\n" + strings.ReplaceAll(cabalBuildStep, "/output", dir)
 	cmd := exec.Command("bash", "-c", step)
+	cmd.Dir = root
 	cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"))
 	out, err := cmd.CombinedOutput()
 	if err == nil {

@@ -45,13 +45,22 @@ All commands share the same disk setup:
   │         qualified builder fails the build), read the source identity
   │         (commit, tree, dirty digest), make a run token, move any old dist/
   │         to build/dist-previous/ (marked PREVIOUS-NOT-CURRENT)
-  ├── cabal run codegen            (regenerates C + Haskell from .spec)
-  ├── cabal build all --enable-tests                     (development profile)
+  ├── tools/pkg/buildgate/step.sh codegen --enable-tests   (the gated build of the
+  │         codegen executable, log build/vm-output/cabal-build-codegen.log), then
+  │         cabal run codegen (regenerates C + Haskell from .spec; compiles nothing,
+  │         since the step just built it: a compile outside the step never reaches the gate)
+  ├── tools/pkg/buildgate/step.sh all --enable-tests     (development profile: THE gated
+  │         build step of every ./uv command that compiles Haskell; full log
+  │         build/vm-output/cabal-build.log; a failed build keeps cabal's exit status,
+  │         any GHC warning in the modules it compiled exits 1, zero-warning rule
+  │         M40.71b; fault control: ./uv check warning-gate)
   ├── Extract runtime bundle → build/runtime/   (internal VM runtime; not a distributable)
   │   ├── bin/umbravox (stripped)
   │   └── lib/*.so (ldd closure)
-  ├── cabal build all --enable-tests --builddir=dist-newstyle/mvp-profile
-  │         --constraint='UmbraVox +mvp-profile'          (strict profile; zero warnings)
+  ├── tools/pkg/buildgate/step.sh all --enable-tests --builddir=dist-newstyle/mvp-profile
+  │         --constraint='UmbraVox +mvp-profile'          (strict profile; same gate,
+  │         log build/vm-output/cabal-build-strict.log; the same step and flags as
+  │         ./uv test secure-mvp-strict and ./uv dist reproducible)
   ├── scripts/dist-package-linux.sh  (per required target; linux-x86_64 now)
   │   ├── libexec/umbravox{,-headless} (strict, stripped, no run path)
   │   ├── lib/ (bundled glibc loader + ldd closure), bin/ launchers from
@@ -168,22 +177,36 @@ dist/                             UNSIGNED-DEVELOPMENT-NOT-PRODUCTION (never pub
 
 ./uv test                         Required gate, sharded, in dev VM
   └── scripts/test-shards.sh <nonce>
-      ├── cabal build all --enable-tests  (cached from build → instant)
+      ├── tools/pkg/buildgate/step.sh all --enable-tests  (cached from build → instant; a GHC
+      │       warning in any module it compiled fails the job, exit 3, before any shard)
       ├── umbravox-test check-shards      (test/shards.txt covers the required group once)
       └── per shard: timeout <deadline> umbravox-test shard:<name>  → SHARD-RESULT line
           (umbravox-vm reads only the lines after its own SHARD-RUN nonce;
            a shard with no line is "not run", a failure)
 
+  The warning gate and the build cache (tools/pkg/buildgate/step.sh).  GHC warns only about the
+  modules it compiles.  After a warning (also in a build that then failed) the step deletes those
+  modules' objects and cabal's per-package up-to-date record, so the next run compiles them and is
+  red again.  A missing, empty or unreadable build log is red.  Limits: a module stays cached and
+  silent, until it changes or ./uv clean, if the job is killed before the step reads its log, if
+  another cabal call compiled it (by hand, ./uv coverage, ./uv fuzz, the scripts/dev
+  F* helpers), or if an older ./uv without this step did.  A cold cache shows every warning.
+
 ./uv test SUITE                   One named suite group in dev VM
-  ├── cabal build all --enable-tests  (cached)
+  ├── tools/pkg/buildgate/step.sh all --enable-tests  (cached; a GHC warning fails before the suite)
   └── cabal test umbravox-test --test-options='<SUITE>'   (required = all 157 in one process)
 
+./uv test secure-mvp-strict       secure-mvp on the strict mvp-profile build (own build dir)
+  ├── tools/pkg/buildgate/step.sh all --enable-tests --builddir=dist-newstyle/mvp-profile
+  │         --constraint=UmbraVox +mvp-profile          (same gate, log cabal-build-strict.log)
+  └── cabal test umbravox-test --test-options='secure-mvp' (same build dir and constraint)
+
 ./uv test all                     Run all named suites in one VM session
-  ├── cabal build all --enable-tests  (cached)
+  ├── tools/pkg/buildgate/step.sh all --enable-tests  (cached; same gate)
   └── cabal test umbravox-test --test-options='<all 15 named suites>'
 
 ./uv verify                       F* verification in dev VM
-  ├── cabal build all (cached)
+  ├── tools/pkg/buildgate/step.sh all --enable-tests  (cached; a GHC warning fails before F*)
   └── cabal run fstar-verify
 
 ./uv dev [--gui]                  Interactive dev shell
@@ -238,10 +261,15 @@ test-network image (`./uv vm build-testnet-image`).
   ├── lint                         Tabs, line length, trailing newlines
   ├── format                       Code formatting
   ├── license                      License headers
-  ├── complexity                   Cyclomatic complexity (needs VM for binary)
+  ├── complexity                   Cyclomatic complexity (needs VM for binary; its build is the gated step)
+  ├── warning-gate                 Fault control of the gated build step: an injected GHC warning
+  │                               must fail every build shape ./uv uses, twice in a row (VM,
+                               scripts/dev/warning-gate-control.sh; the strict-profile shape is opt-in:
+                               ./uv exec -- bash scripts/dev/warning-gate-control.sh strict)
   ├── isa-baseline                 SSE4.2 baseline: no AVX, no cpuid (objects scanned in VM)
   ├── generated-headers            CryptoGen marker in csrc/generated/
-  ├── generated-drift              CryptoGen output == fresh run (report-only in the aggregate gate)
+  ├── generated-drift              CryptoGen output == fresh run (gated build, then cabal run -v0 codegen;
+  │                               report-only in the aggregate gate)
   ├── extracted-drift              csrc/extracted + csrc/krml == fresh KaRaMeL extraction (VM, fatal)
   ├── assurance                    doc/assurance-matrix.md freshness
   └── pre-release                  10 gates (F* admits, assume inventory, etc.)

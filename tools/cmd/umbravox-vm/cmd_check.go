@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/UmbraVoxResearch/UmbraVOX/tools/pkg/buildgate"
 	"github.com/UmbraVoxResearch/UmbraVOX/tools/pkg/log"
 	"github.com/UmbraVoxResearch/UmbraVOX/tools/pkg/qemu"
 	"github.com/UmbraVoxResearch/UmbraVOX/tools/pkg/repo"
@@ -18,7 +19,7 @@ import (
 
 // runCheck handles: uv check [GATE] [--fix] [--direct]
 // Gates: lint, format, license, complexity, isa-baseline, generated-headers,
-// generated-drift, extracted-drift, provenance, workflows, mvp-reachability, assurance, oracle-assurance, pre-release, sbom, dist
+// generated-drift, extracted-drift, provenance, workflows, mvp-reachability, assurance, oracle-assurance, pre-release, sbom, dist, warning-gate
 // No arg = run all gates.
 // --direct is accepted as a no-op: check already runs on the host.
 // oracle-assurance runs in the dev VM (it builds the vendored liboqs).
@@ -70,8 +71,10 @@ func runCheck(args []string) int {
 			return checkSBOM()
 		case "dist":
 			return runCheckDist()
+		case "warning-gate":
+			return checkWarningGate()
 		default:
-			fmt.Fprintf(os.Stderr, "Unknown check gate: %s\nAvailable: lint, format, license, complexity, isa-baseline, generated-headers, generated-drift, extracted-drift, provenance, workflows, mvp-reachability, assurance, oracle-assurance, pre-release, sbom, dist\n", gate)
+			fmt.Fprintf(os.Stderr, "Unknown check gate: %s\nAvailable: lint, format, license, complexity, isa-baseline, generated-headers, generated-drift, extracted-drift, provenance, workflows, mvp-reachability, assurance, oracle-assurance, pre-release, sbom, dist, warning-gate\n", gate)
 			return 2
 		}
 	}
@@ -88,6 +91,12 @@ func runCheck(args []string) int {
 		code = c
 	}
 	if c := checkComplexity(); c != 0 {
+		code = c
+	}
+	// The fault control of the gated build step that the builds of the ./uv
+	// commands go through (complexity above builds through it): an injected
+	// GHC warning must fail each build shape.
+	if c := checkWarningGate(); c != 0 {
 		code = c
 	}
 	if c := checkISABaseline(); c != 0 {
@@ -390,8 +399,7 @@ func checkComplexity() int {
 	log.Info(tag, "Checking cyclomatic complexity <= 8 (all project code)...")
 
 	// Haskell complexity runs in VM via check-complexity
-	cmd := "cabal build all --enable-tests && cabal run check-complexity 2>&1"
-	if code := execInVM(cmd, qemu.ProfileDev, 15*time.Minute); code != 0 {
+	if code := execInVM(complexityCmd(), qemu.ProfileDev, 15*time.Minute); code != 0 {
 		log.Fail(tag, "Haskell complexity check failed")
 		return code
 	}
@@ -529,8 +537,7 @@ func checkGeneratedHeaders() int {
 // project's GHC toolchain.
 func checkGeneratedDrift() int {
 	log.Info(tag, "Checking generated crypto artifacts for drift (idempotency)...")
-	cmd := "cabal run -v0 codegen -- --check"
-	if code := execInVM(cmd, qemu.ProfileDev, 15*time.Minute); code != 0 {
+	if code := execInVM(generatedDriftCmd(), qemu.ProfileDev, 15*time.Minute); code != 0 {
 		log.Fail(tag, "Generated crypto artifacts have drifted from CryptoGen output.")
 		fmt.Fprintf(os.Stderr, "  Do not hand-edit Generated/*.hs or csrc/generated/*.c.\n")
 		fmt.Fprintf(os.Stderr, "  Edit app/codegen/CryptoGen.hs (or the .spec), then regenerate.\n")
@@ -538,6 +545,68 @@ func checkGeneratedDrift() int {
 	}
 	log.OK(tag, "Generated drift: passed (no drift)")
 	return 0
+}
+
+// complexityCmd is the guest command of `./uv check complexity`: the gated
+// build, then the checker.  A GHC warning in any module the build compiled
+// fails the gate before the checker runs (zero-warning rule, M40.71b).
+func complexityCmd() string {
+	return buildgate.All(buildgate.Log) + " && cabal run check-complexity 2>&1"
+}
+
+// generatedDriftCmd is the guest command of `./uv check generated-drift`:
+// the gated build, then the codegen executable in check mode.  `cabal run`
+// compiles whatever is out of date before it runs, at -v0: a compile there
+// is outside the gated step and would never be seen by it, so the build runs
+// first and the run compiles nothing.
+func generatedDriftCmd() string {
+	return buildgate.All(buildgate.Log) + " && cabal run -v0 codegen -- --check"
+}
+
+// warningGateVerdict is the last line of the fault control when every shape
+// it ran behaved.
+const warningGateVerdict = "WARNING-GATE-CONTROL PASS"
+
+// checkWarningGate runs the fault control of the gated build step in the dev
+// VM (scripts/dev/warning-gate-control.sh): a real GHC warning injected into
+// a real module of the VM's copy of the tree must fail every build shape
+// ./uv uses and be named in the report, and the restored tree must build
+// again with a log that holds no warning.  The control's exit status and
+// its verdict line must agree; a control that exits 0 without its verdict,
+// or that does not finish, is a failure.
+func checkWarningGate() int {
+	log.Info(tag, "Checking the warning gate (fault control: an injected GHC warning must fail every build)...")
+	if code := execInVM("bash scripts/dev/warning-gate-control.sh 2>&1", qemu.ProfileDev, 40*time.Minute); code != 0 {
+		log.Fail(tag, "Warning gate fault control FAILED: a build shape did not fail on an injected GHC warning, or the control did not finish (logs: build/vm-output/vm-exec.log, build/vm-output/warning-gate/)")
+		return code
+	}
+	root, err := repo.Root()
+	if err != nil {
+		log.Fail(tag, err.Error())
+		return 1
+	}
+	verdict, err := warningGateResult(filepath.Join(root, "build", "vm-output", "vm-exec.log"))
+	if err != nil {
+		log.Fail(tag, "Warning gate: "+err.Error())
+		return 1
+	}
+	log.OK(tag, "Warning gate: "+verdict)
+	return 0
+}
+
+// warningGateResult returns the verdict line that must end the control's log;
+// a log that is missing, unreadable or ends otherwise is an error.
+func warningGateResult(path string) (string, error) {
+	vmLog, err := os.ReadFile(path)
+	if err != nil {
+		return "", fmt.Errorf("cannot read the VM log for the verdict: %w", err)
+	}
+	lines := strings.Split(strings.TrimRight(string(vmLog), "\n"), "\n")
+	last := strings.TrimSpace(lines[len(lines)-1])
+	if !strings.HasPrefix(last, warningGateVerdict) {
+		return "", fmt.Errorf("the control exited 0 without its verdict line (last line: %q)", last)
+	}
+	return last, nil
 }
 
 // checkExtractedDrift reruns the KaRaMeL extraction inside the dev VM
