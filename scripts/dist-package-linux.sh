@@ -236,11 +236,14 @@ UmbraVOX $VERSION, $TARGET, strict profile.
 
 STATUS: UNSIGNED DEVELOPMENT BUILD. NOT A PRODUCTION RELEASE.
 
-This package was produced by a normal ./uv build. It is not signed, not
-authorised for publication and not reviewed for sensitive use. A
-production release requires every acceptance gate, independent expert
-review and the owner's authorisation of its exact SHA-256 digest
-(doc/recovery/FINISH-PRODUCTION-MVP.md, T08).
+UmbraVOX has not been independently verified.
+No outside experts have checked its security yet.
+
+This package was produced by a normal ./uv build. It is not signed and not
+authorised for publication. A production release requires every acceptance
+gate and the owner's authorisation of its exact SHA-256 digest
+(doc/recovery/FINISH-PRODUCTION-MVP.md, T08). A release may go out without
+the independent expert reviews (owner decision D22-48), and then says so.
 
 Source: commit $COMMIT (tree $TREE), $( [ "$DIRTY" = 1 ] && echo "dirty" || echo "clean" ) working tree.
 Target registry: $REG_REV. Build record: BUILD-INFO.json in this directory.
@@ -558,7 +561,7 @@ json_bool() { [ "$1" = yes ] && echo true || echo false; }
 # stage_record writes stage.json to stdout.
 stage_record() {
   printf '{\n  "run_token": "%s",\n  "target": "%s",\n  "artifact": "%s",\n' "$TOKEN" "$TARGET" "$ARTIFACT"
-  printf '  "version": "%s",\n  "profile": "strict",\n  "version_line": "%s",\n' "$VERSION" "$(json_str "$line")"
+  printf '  "version": "%s",\n  "profile": "strict",\n  "version_line": "%s",\n' "$VERSION" "$(json_str "${line%%$'\n'*}")"
   printf '  "smoke": "PASS",\n  "smoke_checks": ['
   sep=""
   for c in "${checks[@]}"; do printf '%s"%s"' "$sep" "$(json_str "$c")"; sep=", "; done

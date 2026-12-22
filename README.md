@@ -4,6 +4,9 @@
 
 Post-quantum encrypted peer-to-peer messaging.
 
+**UmbraVOX has not been independently verified.**
+**No outside experts have checked its security yet.**
+
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
 > **Security notice:** UmbraVOX is research software. It has not been

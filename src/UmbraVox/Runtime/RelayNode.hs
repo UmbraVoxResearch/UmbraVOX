@@ -52,6 +52,7 @@ import System.Posix.IO (OpenFileFlags(..), OpenMode(..), defaultFileFlags, fdToH
 import System.Directory (emptyPermissions, setOwnerReadable, setOwnerWritable, setPermissions)
 #endif
 
+import UmbraVox.ReviewMark (reviewNoticeLines)
 import UmbraVox.App.Defaults (defaultDHTPort)
 import UmbraVox.Crypto.Random (initCSPRNG)
 import UmbraVox.Network.DHT (DHTState, publishRelayAnnounce)
@@ -244,6 +245,7 @@ announceRound secret entry st transport = do
 runRelayNode :: RelayNodeConfig -> IO (Either String ())
 runRelayNode cfg = do
     initCSPRNG
+    mapM_ putStrLn reviewNoticeLines
     r <- startRelayNode cfg
     case r of
         Left e -> pure (Left e)

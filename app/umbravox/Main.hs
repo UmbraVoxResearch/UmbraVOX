@@ -16,6 +16,7 @@ import System.Posix.Signals (installHandler, Handler(Catch))
 import Foreign.C.Types (CInt(..))
 import UmbraVox.App.RuntimeLog (logEvent, runtimeLoggingEnabled)
 import UmbraVox.Crypto.SecureBytes (fromByteString)
+import UmbraVox.ReviewMark (reviewNoticeLines)
 import UmbraVox.BuildProfile
     (buildProfileName, buildSupportsDiscovery, buildSupportsPersistentStorage, mvpStrictProfile
     , releaseProfileName)
@@ -92,7 +93,9 @@ main = do
         ["--help"] -> putStr uiUsage
         -- The exact version and profile of these bytes; the dist/ package
         -- smoke test reads it (UVS-BUILD-01).
-        ["--version"] -> putStrLn versionLine
+        -- The second line is the review mark (L22-02); the build reads the
+        -- first.
+        ["--version"] -> putStrLn versionLine >> mapM_ putStrLn (oneLine reviewNoticeLines)
         -- UI mode with leading flags (e.g. umbravox --port 9000)
         (a : _) | "--" `isPrefixOf` a -> startUi args
         ("config" : rest) -> runConfigCommand rest
@@ -176,6 +179,10 @@ main = do
                 then "The strict MVP client takes no subcommand: run it with no argument or with flags (--port, ...)."
                 else "Try: " ++ intercalate ", " bridgeCommandNames
             exitWith (ExitFailure 64)
+
+-- | The lines as one, or none.
+oneLine :: [String] -> [String]
+oneLine ls = [unwords ls | not (null ls)]
 
 -- | Parse the arguments, read the configuration file (unless
 -- --no-config) and start the UI; a bad argument or file stops here.

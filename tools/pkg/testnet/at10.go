@@ -263,7 +263,7 @@ func AT10LauncherScript(P string) string {
 mkdir -p /root/bin
 ln -sfn '` + P + `/bin/umbravox' /root/bin/umbravox
 want=$(cat /output/installed-version.txt)
-got=$(env -i HOME=/root PATH=/run/current-system/sw/bin LD_PRELOAD=/nonexistent/inert.so LD_LIBRARY_PATH=/nonexistent LD_AUDIT=/nonexistent/audit.so LD_DEBUG=libs /root/bin/umbravox --version 2> ` + AT10Dir + `/ld.err)
+got=$(env -i HOME=/root PATH=/run/current-system/sw/bin LD_PRELOAD=/nonexistent/inert.so LD_LIBRARY_PATH=/nonexistent LD_AUDIT=/nonexistent/audit.so LD_DEBUG=libs /root/bin/umbravox --version 2> ` + AT10Dir + `/ld.err | head -n 1)
 [ "$got" = "$want" ] || bad="$bad [through the link: $got]"
 grep -q '/opt/umbravox' ` + AT10Dir + `/ld.err && bad="$bad [LD_DEBUG reached the bundled loader: $(grep /opt/umbravox ` + AT10Dir + `/ld.err | head -n 2)]"
 env -i HOME=/root PATH=/run/current-system/sw/bin LD_DEBUG=libs '` + P + `/lib/ld-linux-x86-64.so.2' --inhibit-cache --library-path '` + P + `/lib' '` + P + `/libexec/umbravox' --version > ` + AT10Dir + `/ctl.out 2> ` + AT10Dir + `/ctl.err

@@ -19,6 +19,7 @@ module UmbraVox.App.Cli
 import UmbraVox.App.Capabilities (Capability(..), capabilityAllowed, requireCapability)
 import UmbraVox.App.Options
     ( OptionKey(..), Options(..), availableOptionKeys, parseSwitch )
+import UmbraVox.ReviewMark (reviewNoticeLines)
 import UmbraVox.BuildProfile (buildProfileName, releaseProfileName)
 import UmbraVox.Version (version)
 
@@ -70,7 +71,7 @@ uiUsage = unlines $
     , "       umbravox --version | --help"
     , "Options (configuration file key = value, or --key-with-dashes on the command line):" ] ++
     [ "  " ++ okName k ++ (if okFlag k then " (on/off)" else "") ++ ": " ++ okHelp k
-    | k <- availableOptionKeys ]
+    | k <- availableOptionKeys ] ++ reviewNoticeLines
 
 -- | @umbravox --version@: version, then the compiled profile, one line.
 --

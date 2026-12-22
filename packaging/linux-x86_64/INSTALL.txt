@@ -5,6 +5,9 @@ STATUS: an unsigned development package unless a separately published,
 owner-signed release manifest names this file's SHA-256 digest. Read
 STATUS.txt first.
 
+UmbraVOX has not been independently verified.
+No outside experts have checked its security yet.
+
 Verify
 ------
 Compare the package's SHA-256 with the line for it in SHA256SUMS of the

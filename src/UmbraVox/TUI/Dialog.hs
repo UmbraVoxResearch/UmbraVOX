@@ -9,7 +9,7 @@ module UmbraVox.TUI.Dialog
     , lockBoxLines
     , lockButtonAtLine
     , showBareOverlay
-    , passphraseOverlayLines
+    , passphraseOverlayLines, lockedPassphraseLines
     , overlayScrollbarBounds
     , wrapOverlayLines
     , SettingsTab(..)
@@ -52,6 +52,7 @@ import Data.List (dropWhileEnd, intercalate)
 import Numeric (showHex)
 import System.IO (hFlush, stdout)
 import UmbraVox.App.Capabilities (Capability(..), capabilityAllowed)
+import UmbraVox.ReviewMark (reviewNoticeLines)
 import UmbraVox.BuildProfile
     ( BuildPluginId, PackagedPluginRuntime
     , bpId, bpName, buildChasteOnly, buildProfileName, disabledPlugins
@@ -429,6 +430,7 @@ breakLine width s = go 0 [] Nothing s
 -- identity export appear only where 'capabilityAllowed' offers them.
 helpOverlayLines :: [String]
 helpOverlayLines =
+    map (" " ++) reviewNoticeLines ++
     [ " Navigation"
     , "   Tab              Switch focus: Contacts pane / Chat pane"
     , "   Up / Down        Move selection or scroll messages"
@@ -475,7 +477,8 @@ aboutOverlayLines =
     , " " ++ UmbraVox.Version.versionFull
     , " Release profile: " ++ releaseProfileName
         ++ " (build flavour " ++ buildProfileName ++ ")"
-    , ""
+    ] ++ map (" " ++) reviewNoticeLines ++
+    [ ""
     , " Copyright (c) 2026 Cyanitol and the UmbraVOX contributors"
     , ""
     ] ++ featureLines ++
@@ -1425,6 +1428,11 @@ passphraseOverlayLines _ n =
     , "\x25B8 " ++ replicate (min 32 n) '\x25CF' ++ "\x2588"
     , ""
     , "[ Unlock ]  [ Cancel ]" ]
+
+-- | The locked screen's passphrase prompt: the review mark (L22-02) above
+-- the prompt, so that the buttons stay the last line.
+lockedPassphraseLines :: String -> Int -> [String]
+lockedPassphraseLines title n = reviewNoticeLines ++ passphraseOverlayLines title n
 
 renderPromptOverlay :: Layout -> String -> String -> Int -> IO ()
 renderPromptOverlay lay title buf scrollOff =

@@ -5,7 +5,7 @@ module UmbraVox.TUI.Input
     , handleNormal, handleContact, handleChat, handleDialog, handleMouseDrag
     , handleSettingsDlg, handleNewConnDlg, handlePrivacyDlg
     , handleLockedInput, handleLockedClick, openUnlockPrompt
-    , closeDialog, scrollDialog
+    , closeDialog, scrollDialog, menuTabAtColumn
     , strip'
     ) where
 
@@ -33,7 +33,7 @@ import UmbraVox.TUI.Dialog
     , overlayScrollbarBounds, settingsOverlayLines
     , helpOverlayLines, aboutOverlayLines, newConnOverlayLines
     , verifyOverlayLines, keysOverlayLines, promptOverlayLines
-    , passphraseOverlayLines, lockBoxLines, lockButtonAtLine
+    , passphraseOverlayLines, lockedPassphraseLines, lockBoxLines, lockButtonAtLine
     , SettingsTab(..), settingsTabAt, settingsTabLabels
     , regenKeyOverlayLines, exportWarnOverlayLines, exportKeysOverlayLines
     , invitationOverlayLines, privacyOverlayLines
@@ -1438,7 +1438,7 @@ handleLockedPassphraseClick st row col = do
     case dlg of
         Just (DlgPassphrase title cb) -> do
             n <- length <$> readIORef (asDialogBuf st)
-            let lns = passphraseOverlayLines title n
+            let lns = lockedPassphraseLines title n
                 lineIx = length (lockBoxLines lay lns) - 1
             if lockButtonHit lay lns lineIx row col "unlock"
                 then handlePassphraseDlg st KeyEnter cb

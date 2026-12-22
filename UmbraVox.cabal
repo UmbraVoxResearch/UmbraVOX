@@ -280,6 +280,7 @@ library
       UmbraVox.TUI.Types
       UmbraVox.TUI.Constants
       UmbraVox.TUI.Text
+      UmbraVox.ReviewMark
       UmbraVox.TUI.InputBuffer
       UmbraVox.TUI.RichText
       UmbraVox.TUI.PaginatedList
@@ -643,6 +644,7 @@ test-suite umbravox-test
     Test.App.Switches
     Test.App.MVPGate
     Test.App.MVPScope
+    Test.App.ReviewMark
     Test.App.IdentityStartup
     Test.App.LockWorkflow
     Test.App.RuntimeLog

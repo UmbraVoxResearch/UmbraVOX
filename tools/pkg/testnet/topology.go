@@ -422,6 +422,7 @@ pkg_install() {
     tar -C %s -xzf "/app/$1/$2" || { echo "unpacking the package failed" >&2; return 8; }
     [ -x "%s/$4/bin/umbravox" ] && [ -x "%s/$4/libexec/umbravox" ] || { echo "the installed package lacks its program" >&2; return 9; }
     "%s/$4/bin/umbravox" --version > /output/installed-version.txt 2>&1 || { echo "the installed launcher failed:" >&2; cat /output/installed-version.txt >&2; return 10; }
+    sed -i '2,$d' /output/installed-version.txt
     printf '%%s  %%s\n' "$got" "$1/$2" > /output/installed-sha256.txt
     cp /app/INSTALL.json /output/INSTALL.json
     echo "installed $1/$2 (sha256 $got) as %s/$4: $(cat /output/installed-version.txt)"

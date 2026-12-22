@@ -6,7 +6,7 @@ module UmbraVox.TUI.Render
     , showOverlay, padR, isPfx
     , statusBarConnTag, privacyTag, sessionPathLabel
     , fullFingerprintLines
-    , messagesSavedFlag, lockScreenLines
+    , messagesSavedFlag, lockScreenLines, menuBarFill
     ) where
 
 import Control.Monad (forM_, when)
@@ -15,6 +15,7 @@ import qualified Data.ByteString as BS
 import Data.IORef (readIORef, writeIORef)
 import Data.List (intercalate, isPrefixOf, stripPrefix)
 import Data.Maybe (isJust)
+import UmbraVox.ReviewMark (reviewNoticeLines, reviewShortMark)
 import UmbraVox.Network.TransportClass (anyInfo)
 import qualified Data.Map.Strict as Map
 import System.IO (hFlush, stdout)
@@ -47,7 +48,7 @@ import UmbraVox.TUI.Dialog (privacySettingLabel, showOverlay, showWarningOverlay
     bridgeSelectOverlayLines, renderBridgeSelectOverlay,
     bridgeAuthOverlayLines, renderBridgeAuthOverlay,
     bridgeContactsOverlayLines, renderBridgeContactsOverlay,
-    lockOverlayBounds, lockBoxLines, passphraseOverlayLines, showBareOverlay)
+    lockOverlayBounds, lockBoxLines, passphraseOverlayLines, lockedPassphraseLines, showBareOverlay)
 import UmbraVox.Protocol.QRCode (generateSafetyNumber, renderFingerprint, generateQRCode, renderQRCode)
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
 import UmbraVox.Identity.Pin (formatFingerprint, identityFingerprint)
@@ -114,7 +115,9 @@ renderMenuBar lay mOpen = do
         tabsContentW = 1 + sum (map (\l -> length l + 1) tabLabels)
         fillW = max 0 (totalW - tabsContentW - 2)
     goto 1 1; setFg 35; putStr "\x256D"
-    resetSGR; setFg 35; putStr (replicate fillW '\x2500')
+    let (dashes, mark) = menuBarFill fillW reviewShortMark
+    resetSGR; setFg 35; putStr dashes
+    bold; setFg 33; putStr mark; resetSGR; setFg 35
     putStr "\x2502"
     mapM_ (\tab -> do
         let label = menuTabLabel tab
@@ -128,6 +131,17 @@ renderMenuBar lay mOpen = do
         putStr "\x2502"
         ) tabs
     putStr "\x256E"; resetSGR
+
+-- | The menu bar's line left of the tabs, @width@ columns: dashes, then
+-- the review mark (L22-02) when there is one, with a space on each side.
+-- The mark takes only filler, so the tabs stay where the mouse finds them;
+-- at the smallest size (80 columns) the filler is 19 and the mark fits.
+menuBarFill :: Int -> Maybe String -> (String, String)
+menuBarFill width mMark = case mMark of
+    Just m | length m + 2 <= width -> (dashes (width - length m - 2), " " ++ m ++ " ")
+    _ -> (dashes width, "")
+  where
+    dashes n = replicate n '\x2500'
 
 renderUnderlinedLabel :: String -> Maybe Int -> IO ()
 renderUnderlinedLabel label mIx =
@@ -971,8 +985,8 @@ messagesSavedFlag st = do
 -- or the identity is on it.
 lockScreenLines :: Bool -> [String]
 lockScreenLines saved =
-    [ "The identity store is locked."
-    , ""
+    "The identity store is locked." : reviewNoticeLines ++
+    [ ""
     , "Every session, request and dial is closed; the listener,"
     , "the DHT, LAN, presence and the relays are stopped.  The"
     , "identity's keys and the session keys are cleared from"
@@ -1016,8 +1030,8 @@ renderLockedScreen st = do
             clearScreen
             case dlg of
                 Just (DlgPassphrase title _) ->
-                    showBareOverlay (lockOverlayBounds lay 4) title
-                        (passphraseOverlayLines title (length dlgBuf))
+                    let unlockLines = lockedPassphraseLines title (length dlgBuf)
+                    in showBareOverlay (lockOverlayBounds lay (length unlockLines)) title unlockLines
                 _ -> pure ()
             when (dlg == Nothing) $
                 showBareOverlay (lockOverlayBounds lay (length boxLines)) "LOCKED" lns

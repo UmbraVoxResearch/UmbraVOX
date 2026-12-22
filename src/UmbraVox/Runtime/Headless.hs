@@ -30,6 +30,7 @@ import UmbraVox.App.Config (AppConfig(..))
 import UmbraVox.App.CoreDump (applyCoreDumpPolicy)
 import UmbraVox.App.MVPGate (validateMVPConfig)
 import UmbraVox.App.RuntimeLog (logEvent)
+import UmbraVox.ReviewMark (reviewNoticeLines)
 import UmbraVox.App.Shutdown (releaseSecrets, shutdownNetworking)
 import UmbraVox.App.Startup
     ( newDefaultAppConfig, initializePersistentIdentityWith, PassphrasePrompt )
@@ -67,7 +68,7 @@ headlessScenarios = ["listen", "exchange"]
 -- exit 0; review of v0.7.0, R13: @--help@ was refused as an unknown
 -- option before).
 headlessUsage :: String
-headlessUsage = unlines
+headlessUsage = unlines $
     [ "usage: umbravox-headless [--port N] [--agent-id N] [--timeout SECONDS]"
     , "                               [--scenario listen|exchange] [--help]"
     , "  --port N          listening port (default 7853)"
@@ -76,7 +77,7 @@ headlessUsage = unlines
     , "  --scenario NAME   listen (default) or exchange"
     , "The configuration file (DATA/config, or --config) is read at start;"
     , "nothing is read from the environment."
-    ]
+    ] ++ reviewNoticeLines
 
 -- | Whether the command line asks for the usage text.
 headlessHelpRequested :: [String] -> Bool
@@ -153,6 +154,9 @@ initCoreRuntimeWith mPort mPrompt = do
             mapM_ (\v -> hPutStrLn stderr ("  - " ++ v)) violations
             exitFailure
         Right () -> pure ()
+    -- L22-02: before the passphrase is asked for or read from a file, at
+    -- every start of the client and of the headless node.
+    mapM_ (hPutStrLn stderr) reviewNoticeLines
     identity <- initializePersistentIdentityWith appCfg mPrompt
     -- M24.2: static discovery (the peers option, DNS)
     discovered <- discoverPeers (cfgDiscoveryManager appCfg)

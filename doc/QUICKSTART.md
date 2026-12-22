@@ -2,6 +2,12 @@
 
 > **Owner amendment 2026-12-18 — MVP-S01–S12 and MVP-BUILD-01:** The first production MVP is Linux x86-64 terminal, live one-to-one text, locally generated identity, accepted/pinned contacts with separate optional independent verification, unified signed card/QR/link and explicit requests, reciprocal discovery, opt-in LAN/DHT, automatic permitted direct/relay, simple settings, replaceable signed bootstrap and no central registry. Normal product builds must generate validated distributables for every supported target in repository-root `dist/`, without automatically publishing. The later decisions supersede conflicting earlier first-MVP UX/authorization instructions; D06-C, prior technical/assurance rules, deferred scope and all original charter goals remain.  [Binding execution plan](recovery/FINISH-PRODUCTION-MVP.md). Existing technical/historical content below is retained; it is not evidence of new implementation.
 
+**UmbraVOX has not been independently verified.**
+**No outside experts have checked its security yet.** The client says so on
+its start, unlock and lock screens, in Help and About, in `--help`, on the
+second line of `--version`, at headless and relay start, and as "No outside
+review" in the menu bar. No option hides it.
+
 **Research software; not a secure release.** The current executable does not implement the approved usable MVP. Read [SECURE-MVP.md](SECURE-MVP.md), [owner decisions](recovery/OWNER-DECISIONS.md), [product design](recovery/USABLE-MVP.md) and [work orders](recovery/EXECUTION-AND-ACCEPTANCE.md). Do not exchange sensitive data, expose the research listener to the Internet, or publish a production tag.
 
 ## Developer setup
