@@ -25,6 +25,7 @@ import UmbraVox.TUI.Contacts.AddContact (isOldInviteLink, oldInviteRefusal)
 import UmbraVox.TUI.IdentityWarning (openPendingWarning)
 import UmbraVox.TUI.Modal (modalClick, modalKey, modalLines)
 import UmbraVox.TUI.Types
+import UmbraVox.TUI.Composer (whenComposer)
 import UmbraVox.TUI.Render (render, lockScreenLines, messagesSavedFlag)
 import UmbraVox.TUI.Menu (toggleMenu, handleMenu, openMenu, closeMenu, executeMenuItem)
 import UmbraVox.TUI.RuntimeCommand (runRuntimeCommand, wrapSelectionMarkersLink)
@@ -1103,7 +1104,7 @@ handleChat st key = do
         clearSelAndSync newCursor newScroll = do
             writeIORef (asSelectionStart st) Nothing
             syncScroll newCursor newScroll
-        replaceBuffer newBuf newCursor = do
+        replaceBuffer newBuf newCursor = whenComposer st $ do
             let clampedCursor = clampInputCursor newBuf newCursor
                 newLayout = currentInputLayout lay newBuf
                 newRichLayout = currentRichInputLayout lay newBuf
@@ -1156,8 +1157,8 @@ handleChat st key = do
             | otherwise -> do
                 let (lhs, rhs) = splitAt activeCursor buf
                 replaceBuffer (init lhs ++ rhs) (activeCursor - 1)
-        KeyEnter     -> sendCurrentMessage st >> writeIORef (asInputScroll st) 0 >> writeIORef (asInputCursor st) 0
-                            >> writeIORef (asSelectionStart st) Nothing
+        KeyEnter     -> whenComposer st (sendCurrentMessage st >> writeIORef (asInputScroll st) 0
+                            >> writeIORef (asInputCursor st) 0 >> writeIORef (asSelectionStart st) Nothing)
         KeyUp
             | richEnabled && length (RichText.rilWrapped richLayout) > 1
             -> writeIORef (asSelectionStart st) Nothing
@@ -1611,7 +1612,10 @@ selectEmojiByKey st key = do
                 else pure ()
 
 insertEmojiIntoInput :: AppState -> String -> IO ()
-insertEmojiIntoInput st emoji = do
+insertEmojiIntoInput st emoji = whenComposer st (insertEmoji st emoji) >> closeDialog st
+
+insertEmoji :: AppState -> String -> IO ()
+insertEmoji st emoji = do
     buf    <- readIORef (asInputBuf st)
     cursor <- readIORef (asInputCursor st)
     let (lhs, rhs) = splitAt cursor buf
@@ -1620,7 +1624,6 @@ insertEmojiIntoInput st emoji = do
     writeIORef (asInputBuf st) newBuf
     writeIORef (asInputCursor st) newCursor
     writeIORef (asSelectionStart st) Nothing
-    closeDialog st
 
 -- | Mouse click handler for the emoji picker overlay.
 handleDlgEmojiPickerClick :: AppState -> Layout -> Int -> [String] -> [String] -> Int -> Int -> IO ()

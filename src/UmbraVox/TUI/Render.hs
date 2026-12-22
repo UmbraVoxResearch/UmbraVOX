@@ -19,13 +19,14 @@ import UmbraVox.ReviewMark (reviewNoticeLines, reviewShortMark)
 import UmbraVox.Network.TransportClass (anyInfo)
 import qualified Data.Map.Strict as Map
 import System.IO (hFlush, stdout)
+import UmbraVox.TUI.Composer (composerBlock)
 import UmbraVox.TUI.Types
 import UmbraVox.App.SessionTrust (isMarkedUnverified, markUnverified)
 import UmbraVox.TUI.Terminal (csi, goto, clearScreen, hideCursor, showCursor,
     setFg, resetSGR, bold, padR, getTermSize, withRawMode)
 import UmbraVox.TUI.Layout (clampSize, sizeValid, calcLayout)
 import qualified UmbraVox.TUI.Layout as Layout
-import UmbraVox.TUI.Text (displayWidth)
+import UmbraVox.TUI.Text (displayWidth, trimToWidth)
 import UmbraVox.TUI.InputBuffer
     ( WrappedInputLine(..)
     , computeInputBufferLayout, visibleInputLines, visibleInputStart, cursorScreenOffset
@@ -491,8 +492,8 @@ renderMidBorder lay grid selSi = do
 --   1            : text-entry box top border  ╭─...─╮
 --   2..(rows-2)  : text content rows
 --   rows-1       : text-entry box bottom border  ╰─...─╯
-renderInputRow :: Layout -> RenderGrid -> Pane -> Bool -> String -> Int -> Int -> Maybe Int -> IO ()
-renderInputRow lay grid focus richEnabled buf inputCursor inputScroll mSelStart = do
+renderInputRow :: Layout -> RenderGrid -> Pane -> Bool -> String -> Int -> Int -> Maybe Int -> Maybe String -> IO ()
+renderInputRow lay grid focus richEnabled buf inputCursor inputScroll mSelStart mWhy = do
     let lw = lLeftW lay; rw = lRightW lay
         inputTop = gInputTop grid
         inputRows = Layout.inputAreaRows
@@ -556,7 +557,7 @@ renderInputRow lay grid focus richEnabled buf inputCursor inputScroll mSelStart 
         if i == toolbarRow
             then renderInputToolbarLine bodyW richEnabled
         else if i == boxTopRow
-            then renderInputTopBorder rw
+            then renderInputTopBorder rw mWhy
         else if i >= rightEntryStart && i < rightEntryStart + rightEntryRows
             then renderInputEntryLine entry (i - rightEntryStart)
         else if i == rightEntryStart + rightEntryRows
@@ -611,11 +612,13 @@ renderInputToolbarLine bodyW richEnabled = do
     setFg 35 >> putStr "\x2502" >> resetSGR
 
 -- | Top border of the text-entry box (rounded top corners).
-renderInputTopBorder :: Int -> IO ()
-renderInputTopBorder rw = do
+-- A disabled composer says why in this border ('composerBlock').
+renderInputTopBorder :: Int -> Maybe String -> IO ()
+renderInputTopBorder rw mWhy = do
     setFg 35
+    let why = trimToWidth (rw - 2) (maybe "" (\w -> "\x2500 " ++ w ++ " ") mWhy)
     if rw >= 2
-        then putStr $ "\x256D" ++ replicate (rw - 2) '\x2500' ++ "\x256E"
+        then putStr $ "\x256D" ++ why ++ replicate (rw - 2 - displayWidth why) '\x2500' ++ "\x256E"
         else putStr (replicate rw '\x2500')
     resetSGR
 
@@ -921,6 +924,7 @@ renderUnlocked st = do
             writeIORef (asContactScroll st) cScroll'
         when (scroll' /= scroll) $
             writeIORef (asChatScroll st) scroll'
+        why <- composerBlock st
         sessionTokens <- mapM sessionRenderToken entries
         selectedToken <- selectedSessionToken selSi
         let leftToken =
@@ -928,7 +932,7 @@ renderUnlocked st = do
                       sessionTokens, showIdentity)
             rightToken =
                 show (rows, cols, sel', scroll', inputScroll, inputCursor, focus, richEnabled, buf,
-                      selectedToken, mSelStart)
+                      selectedToken, mSelStart, why)
             chromeToken =
                 show (rows, cols, mOpen, menuIdx, dlg, browsePage, browseFilter, dlgBuf, status, dialogToken, dlgScroll,
                       privacyTag stopNow dhtOnNow lanOnNow inOnNow offlineNow)
@@ -953,7 +957,7 @@ renderUnlocked st = do
                 when (lIdentityH lay > 0) $
                     renderIdentityPanel lay grid st mIk
                 renderMidBorder lay grid selSi
-                renderInputRow lay grid focus richEnabled buf inputCursor inputScroll mSelStart
+                renderInputRow lay grid focus richEnabled buf inputCursor inputScroll mSelStart why
                 renderBottomBorder lay grid
                 renderStatusBar lay st status richEnabled nSessions
             else do
@@ -965,7 +969,7 @@ renderUnlocked st = do
                 when rightChanged $ do
                     forM_ [0..chatH'-1] $ \row ->
                         renderPaneRowRight lay grid selSi richEnabled focus scroll' row
-                    renderInputRow lay grid focus richEnabled buf inputCursor inputScroll mSelStart
+                    renderInputRow lay grid focus richEnabled buf inputCursor inputScroll mSelStart why
             -- Dropdown menu (rendered on top of content)
             renderOpenDropdown st lay mOpen menuIdx
             -- Overlays

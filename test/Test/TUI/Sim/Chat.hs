@@ -58,14 +58,14 @@ runTests = do
 
 testChatInputAccumulates :: IO Bool
 testChatInputAccumulates = do
-    st <- mkTestState; writeIORef (asFocus st) ChatPane
+    st <- mkChatState; writeIORef (asFocus st) ChatPane
     mapM_ (handleChat st . KeyChar) ("hello" :: String)
     buf <- readIORef (asInputBuf st)
     assertEq "chat input accumulates" "hello" buf
 
 testChatInputMaxLength :: IO Bool
 testChatInputMaxLength = do
-    st <- mkTestState; writeIORef (asFocus st) ChatPane
+    st <- mkChatState; writeIORef (asFocus st) ChatPane
     writeIORef (asInputBuf st) (replicate 4096 'x')
     handleChat st (KeyChar 'y')
     buf <- readIORef (asInputBuf st)
@@ -73,14 +73,14 @@ testChatInputMaxLength = do
 
 testChatBackspaceEmpty :: IO Bool
 testChatBackspaceEmpty = do
-    st <- mkTestState; writeIORef (asFocus st) ChatPane
+    st <- mkChatState; writeIORef (asFocus st) ChatPane
     handleChat st KeyBackspace
     buf <- readIORef (asInputBuf st)
     assertEq "chat backspace empty" "" buf
 
 testChatBackspaceRemoves :: IO Bool
 testChatBackspaceRemoves = do
-    st <- mkTestState; writeIORef (asFocus st) ChatPane
+    st <- mkChatState; writeIORef (asFocus st) ChatPane
     writeIORef (asInputBuf st) "abc"
     writeIORef (asInputCursor st) 3
     handleChat st KeyBackspace
@@ -89,7 +89,7 @@ testChatBackspaceRemoves = do
 
 testChatInsertAtCursor :: IO Bool
 testChatInsertAtCursor = do
-    st <- mkTestState; writeIORef (asFocus st) ChatPane
+    st <- mkChatState; writeIORef (asFocus st) ChatPane
     writeIORef (asInputBuf st) "hllo"
     writeIORef (asInputCursor st) 1
     handleChat st (KeyChar 'e')
@@ -101,7 +101,7 @@ testChatInsertAtCursor = do
 
 testChatMouseClickMovesCursor :: IO Bool
 testChatMouseClickMovesCursor = do
-    st <- mkTestState; writeIORef (asFocus st) ChatPane
+    st <- mkChatState; writeIORef (asFocus st) ChatPane
     writeIORef (asInputBuf st) "hello"
     let lay = calcTestLayout
         (inputRow0, inputCol0, _, _) = Layout.inputEntryBounds lay
@@ -116,7 +116,7 @@ testChatMouseClickMovesCursor = do
 
 testChatMouseClickMovesCursorOnWrappedLine :: IO Bool
 testChatMouseClickMovesCursorOnWrappedLine = do
-    st <- mkTestState; writeIORef (asFocus st) ChatPane
+    st <- mkChatState; writeIORef (asFocus st) ChatPane
     let lay = calcTestLayout
         bodyW = max 0 (lRightW lay - 1)
         (_, _, _, entryRows) = Layout.inputEntryBounds lay
@@ -136,7 +136,7 @@ testChatMouseClickMovesCursorOnWrappedLine = do
 
 testChatVerticalCursorMovementAcrossWrappedLines :: IO Bool
 testChatVerticalCursorMovementAcrossWrappedLines = do
-    st <- mkTestState; writeIORef (asFocus st) ChatPane
+    st <- mkChatState; writeIORef (asFocus st) ChatPane
     let buf = replicate 200 'x'
     writeIORef (asInputBuf st) buf
     writeIORef (asInputCursor st) 100
@@ -150,7 +150,7 @@ testChatVerticalCursorMovementAcrossWrappedLines = do
 
 testChatHomeMovesCursorToStart :: IO Bool
 testChatHomeMovesCursorToStart = do
-    st <- mkTestState; writeIORef (asFocus st) ChatPane
+    st <- mkChatState; writeIORef (asFocus st) ChatPane
     writeIORef (asInputBuf st) "hello"
     writeIORef (asInputCursor st) 3
     handleChat st KeyHome
@@ -159,7 +159,7 @@ testChatHomeMovesCursorToStart = do
 
 testChatEndMovesCursorToEnd :: IO Bool
 testChatEndMovesCursorToEnd = do
-    st <- mkTestState; writeIORef (asFocus st) ChatPane
+    st <- mkChatState; writeIORef (asFocus st) ChatPane
     writeIORef (asInputBuf st) "hello"
     writeIORef (asInputCursor st) 1
     handleChat st KeyEnd
@@ -170,7 +170,7 @@ testRichToolbarToggle :: IO Bool
 testRichToolbarToggle = do
     -- Rich/Plain toggle buttons are now in Prefs (F4 menu), not on the toolbar.
     -- Verify that clicking the toolbar area does NOT toggle rich text (no Rich/Plain buttons).
-    st <- mkTestState
+    st <- mkChatState
     let lay = calcTestLayout
         (toolbarRow0, toolbarCol0, _bodyW, _) = Layout.inputToolbarBounds lay
     writeIORef (asRichText st) True
@@ -181,7 +181,7 @@ testRichToolbarToggle = do
 
 testRichToolbarBoldPrompt :: IO Bool
 testRichToolbarBoldPrompt = do
-    st <- mkTestState
+    st <- mkChatState
     let lay = calcTestLayout
         (toolbarRow0, toolbarCol0, bodyW, _) = Layout.inputToolbarBounds lay
         -- Toolbar: "[ Bold ] [ Italic ] [ Color ] [ Link ] [ Emoji ]" (48 chars)
@@ -196,7 +196,7 @@ testRichToolbarBoldPrompt = do
 
 testRichCursorSkipsMarkdownMarkers :: IO Bool
 testRichCursorSkipsMarkdownMarkers = do
-    st <- mkTestState
+    st <- mkChatState
     writeIORef (asFocus st) ChatPane
     writeIORef (asRichText st) True
     writeIORef (asInputBuf st) "**ab**"
@@ -214,7 +214,7 @@ testRichCursorSkipsMarkdownMarkers = do
 
 testRichCursorSkipsMarkdownMarkersRight :: IO Bool
 testRichCursorSkipsMarkdownMarkersRight = do
-    st <- mkTestState
+    st <- mkChatState
     writeIORef (asFocus st) ChatPane
     writeIORef (asRichText st) True
     -- Buffer: "**ab**cd" — RichChars: a@2, b@3, then c@6, d@7
@@ -232,7 +232,7 @@ testRichCursorSkipsMarkdownMarkersRight = do
 
 testRichToolbarItalicPrompt :: IO Bool
 testRichToolbarItalicPrompt = do
-    st <- mkTestState
+    st <- mkChatState
     let lay = calcTestLayout
         (toolbarRow0, toolbarCol0, bodyW, _) = Layout.inputToolbarBounds lay
         toolbar :: String
@@ -246,7 +246,7 @@ testRichToolbarItalicPrompt = do
 
 testRichToolbarColorPrompt :: IO Bool
 testRichToolbarColorPrompt = do
-    st <- mkTestState
+    st <- mkChatState
     let lay = calcTestLayout
         (toolbarRow0, toolbarCol0, bodyW, _) = Layout.inputToolbarBounds lay
         toolbar :: String
@@ -260,7 +260,7 @@ testRichToolbarColorPrompt = do
 
 testRichToolbarLinkOpensDialog :: IO Bool
 testRichToolbarLinkOpensDialog = do
-    st <- mkTestState
+    st <- mkChatState
     let lay = calcTestLayout
         (toolbarRow0, toolbarCol0, bodyW, _) = Layout.inputToolbarBounds lay
         toolbar :: String
@@ -274,7 +274,7 @@ testRichToolbarLinkOpensDialog = do
 
 testRichToolbarEmojiOpensDialog :: IO Bool
 testRichToolbarEmojiOpensDialog = do
-    st <- mkTestState
+    st <- mkChatState
     let lay = calcTestLayout
         (toolbarRow0, toolbarCol0, bodyW, _) = Layout.inputToolbarBounds lay
         toolbar :: String
@@ -288,7 +288,7 @@ testRichToolbarEmojiOpensDialog = do
 
 testInsertLinkDialogTabCycles :: IO Bool
 testInsertLinkDialogTabCycles = do
-    st <- mkTestState
+    st <- mkChatState
     writeIORef (asDialogMode st) (Just DlgInsertLink)
     writeIORef (asLinkFocus st) 0
     -- Tab through: Text(0) -> URL(1) -> Insert(2) -> Cancel(3) -> Text(0)
@@ -308,7 +308,7 @@ testInsertLinkDialogTabCycles = do
 
 testInsertLinkDialogTyping :: IO Bool
 testInsertLinkDialogTyping = do
-    st <- mkTestState
+    st <- mkChatState
     writeIORef (asDialogMode st) (Just DlgInsertLink)
     writeIORef (asLinkFocus st) 0
     writeIORef (asLinkText st) ""
@@ -326,7 +326,7 @@ testInsertLinkDialogTyping = do
 
 testInsertLinkDialogSubmit :: IO Bool
 testInsertLinkDialogSubmit = do
-    st <- mkTestState
+    st <- mkChatState
     writeIORef (asFocus st) ChatPane
     writeIORef (asInputBuf st) "prefix"
     writeIORef (asInputCursor st) 6
@@ -343,7 +343,7 @@ testInsertLinkDialogSubmit = do
 
 testInsertLinkDialogEscapeCancels :: IO Bool
 testInsertLinkDialogEscapeCancels = do
-    st <- mkTestState
+    st <- mkChatState
     writeIORef (asDialogMode st) (Just DlgInsertLink)
     writeIORef (asLinkText st) "text"
     handleDialog st KeyEscape
@@ -355,7 +355,7 @@ testInsertLinkDialogEscapeCancels = do
 
 testEmojiPickerCategoryTabCycles :: IO Bool
 testEmojiPickerCategoryTabCycles = do
-    st <- mkTestState
+    st <- mkChatState
     writeIORef (asDialogMode st) (Just DlgEmojiPicker)
     writeIORef (asEmojiCategory st) 0
     handleDialog st KeyTab
@@ -368,7 +368,7 @@ testEmojiPickerCategoryTabCycles = do
 
 testEmojiPickerPageNavigation :: IO Bool
 testEmojiPickerPageNavigation = do
-    st <- mkTestState
+    st <- mkChatState
     writeIORef (asDialogMode st) (Just DlgEmojiPicker)
     writeIORef (asEmojiCategory st) 0
     writeIORef (asEmojiPage st) 0
@@ -382,7 +382,7 @@ testEmojiPickerPageNavigation = do
 
 testEmojiPickerEscapeCancels :: IO Bool
 testEmojiPickerEscapeCancels = do
-    st <- mkTestState
+    st <- mkChatState
     writeIORef (asDialogMode st) (Just DlgEmojiPicker)
     handleDialog st KeyEscape
     dlg <- readIORef (asDialogMode st)
@@ -390,7 +390,7 @@ testEmojiPickerEscapeCancels = do
 
 testFormatPromptSubmitsBold :: IO Bool
 testFormatPromptSubmitsBold = do
-    st <- mkTestState
+    st <- mkChatState
     writeIORef (asFocus st) ChatPane
     writeIORef (asInputBuf st) ""
     writeIORef (asInputCursor st) 0
@@ -414,7 +414,7 @@ testFormatPromptSubmitsBold = do
 
 testFormatPromptSubmitsItalic :: IO Bool
 testFormatPromptSubmitsItalic = do
-    st <- mkTestState
+    st <- mkChatState
     writeIORef (asFocus st) ChatPane
     writeIORef (asInputBuf st) ""
     writeIORef (asInputCursor st) 0
@@ -436,7 +436,7 @@ testFormatPromptSubmitsItalic = do
 
 testRichCursorSkipsItalicMarkers :: IO Bool
 testRichCursorSkipsItalicMarkers = do
-    st <- mkTestState
+    st <- mkChatState
     writeIORef (asFocus st) ChatPane
     writeIORef (asRichText st) True
     writeIORef (asInputBuf st) "*ab*"
@@ -451,7 +451,7 @@ testRichCursorSkipsItalicMarkers = do
 
 testRichCursorSkipsLinkMarkers :: IO Bool
 testRichCursorSkipsLinkMarkers = do
-    st <- mkTestState
+    st <- mkChatState
     writeIORef (asFocus st) ChatPane
     writeIORef (asRichText st) True
     -- Buffer: "[ab](http://x)cd" — link label "ab" is visible, URL is hidden
@@ -470,21 +470,21 @@ testRichCursorSkipsLinkMarkers = do
 
 testChatScrollUpIncrement :: IO Bool
 testChatScrollUpIncrement = do
-    st <- mkTestState; writeIORef (asFocus st) ChatPane
+    st <- mkChatState; writeIORef (asFocus st) ChatPane
     handleChat st KeyUp
     s <- readIORef (asChatScroll st)
     assertEq "chat scroll up" 1 s
 
 testChatScrollDownAtZero :: IO Bool
 testChatScrollDownAtZero = do
-    st <- mkTestState; writeIORef (asFocus st) ChatPane
+    st <- mkChatState; writeIORef (asFocus st) ChatPane
     handleChat st KeyDown
     s <- readIORef (asChatScroll st)
     assertEq "chat scroll down at 0" 0 s
 
 testChatPageUpIncrement :: IO Bool
 testChatPageUpIncrement = do
-    st <- mkTestState; writeIORef (asFocus st) ChatPane
+    st <- mkChatState; writeIORef (asFocus st) ChatPane
     lay <- readIORef (asLayout st)
     handleChat st KeyPageUp
     s <- readIORef (asChatScroll st)
@@ -492,7 +492,7 @@ testChatPageUpIncrement = do
 
 testChatPageDownClampZero :: IO Bool
 testChatPageDownClampZero = do
-    st <- mkTestState; writeIORef (asFocus st) ChatPane
+    st <- mkChatState; writeIORef (asFocus st) ChatPane
     writeIORef (asChatScroll st) 3
     handleChat st KeyPageDown
     s <- readIORef (asChatScroll st)

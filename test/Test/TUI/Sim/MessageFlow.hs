@@ -219,22 +219,8 @@ testLoopbackSelfEcho = do
             (entry : _) -> snd entry
             [] -> error "test: expected a session in the map, found none"
     hist <- readIORef (siHistory si)
-    -- For loopback: sendToSession adds "[saved]" entry, sendCurrentMessage adds "You:" entry
-    let hasSaved = any ("[saved]" `isInfixOf`) hist
-        hasYou = any ("You: secret note" `isInfixOf`) hist
-    r1 <- if hasSaved
-        then putStrLn "  PASS: loopback self-echo [saved] present" >> pure True
-        else do
-            putStrLn "  FAIL: loopback self-echo [saved] missing"
-            putStrLn $ "    history: " ++ show hist
-            pure False
-    r2 <- if hasYou
-        then putStrLn "  PASS: loopback self-echo You: present" >> pure True
-        else do
-            putStrLn "  FAIL: loopback self-echo You: missing"
-            putStrLn $ "    history: " ++ show hist
-            pure False
-    pure (r1 && r2)
+    -- One note, one line (review R19): no second "[saved]" echo.
+    assertEq "loopback: one line, the note" [True] (map ("You: secret note" `isInfixOf`) hist)
 
 testUtf8LoopbackRoundTrip :: IO Bool
 testUtf8LoopbackRoundTrip = do
@@ -251,9 +237,8 @@ testUtf8LoopbackRoundTrip = do
             (entry : _) -> snd entry
             [] -> error "test: expected a session in the map, found none"
     hist <- readIORef (siHistory si)
-    let hasSaved = any ((("[saved] " ++ msg) `isInfixOf`)) hist
-        hasYou = any (("You: " ++ msg) `isInfixOf`) hist
-    a <- assertEq "utf8 loopback saved history" True hasSaved
+    let hasYou = any (("You: " ++ msg) `isInfixOf`) hist
+    a <- assertEq "utf8 loopback: one line a note" 1 (length hist)
     b <- assertEq "utf8 loopback you history" True hasYou
     pure (a && b)
 
@@ -267,16 +252,11 @@ testLoopbackSendToSessionEncryptsAndReceives = do
         Just si -> do
             -- Directly call sendToSession on a loopback (no transport) session
             let dummySenderId = BS.replicate 32 0
-            _ <- sendToSession dummySenderId si (BC.pack "direct loopback")
+            result <- sendToSession dummySenderId si (BC.pack "direct loopback")
             hist <- readIORef (siHistory si)
-            -- Should have one entry with "[saved]" and the message text
-            let hasSaved = any (\h -> "[saved]" `isInfixOf` h && "direct loopback" `isInfixOf` h) hist
-            if hasSaved
-                then putStrLn "  PASS: sendToSession loopback encrypts+receives" >> pure True
-                else do
-                    putStrLn "  FAIL: sendToSession loopback encrypts+receives"
-                    putStrLn $ "    history: " ++ show hist
-                    pure False
+            -- The line is the composer's to write (R19: it was written twice).
+            assertEq "sendToSession loopback: stored locally, no line of its own"
+                ("SendStoredLocal", []) (show result, hist)
         Nothing -> do
             putStrLn "  FAIL: sendToSession loopback - session not found"
             pure False

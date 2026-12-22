@@ -2,7 +2,7 @@
 -- | Shared test utilities for TUI simulation tests.
 -- Provides mock state construction and dialog mode helpers.
 module Test.TUI.Sim.Util
-    ( mkTestState
+    ( mkTestState, mkChatState
     , mkTestConfig
     , addTestContact
     , addTestContactAt
@@ -77,6 +77,14 @@ mkTestState = do
         <*> newIORef 0           -- asEmojiPage
         <*> newIORef ""          -- asEmojiSearch
         <*> newIORef 0           -- asEmojiCategory
+
+-- | 'mkTestState' with a live row selected: the composer takes text only
+-- then (R21).
+mkChatState :: IO AppState
+mkChatState = do
+    st <- mkTestState
+    _ <- addTestSession (asConfig st) "peer"
+    pure st
 
 calcTestLayout :: Layout
 calcTestLayout = calcLayout 40 120

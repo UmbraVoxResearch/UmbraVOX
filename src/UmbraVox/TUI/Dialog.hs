@@ -685,7 +685,7 @@ newConnOverlayLines :: [String]
 newConnOverlayLines =
     [ " Choose a conversation type:"
     , ""
-    , "   1. Private   \x2014  secure local notes (no peer, stored on this device only)"
+    , "   1. Private   \x2014  local notes (no peer), not saved: gone when you quit"
     , "   2. Single    \x2014  end-to-end encrypted session with one remote peer"
     ] ++
     (if groupsOffered

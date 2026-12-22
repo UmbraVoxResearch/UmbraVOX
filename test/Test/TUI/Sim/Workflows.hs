@@ -39,7 +39,7 @@ testWorkflowCreateSecureNotes = do
 -- | Tab to chat → type → F3 → Down → Enter (Clear) → empty
 testWorkflowTypeAndClear :: IO Bool
 testWorkflowTypeAndClear = do
-    st <- mkTestState
+    st <- mkChatState
     handleNormal st KeyTab         -- → ChatPane
     mapM_ (handleChat st . KeyChar) ("hello world" :: String)
     buf1 <- readIORef (asInputBuf st)

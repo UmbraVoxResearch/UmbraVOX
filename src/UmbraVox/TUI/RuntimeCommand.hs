@@ -6,6 +6,7 @@ module UmbraVox.TUI.RuntimeCommand
     , wrapSelectionMarkersLink
     ) where
 
+import UmbraVox.TUI.Composer (whenComposer)
 import UmbraVox.TUI.Types
 import UmbraVox.App.Capabilities (requireCapability)
 import UmbraVox.App.Shutdown (lockedRefused)
@@ -466,7 +467,7 @@ openFormatPrompt st title cb = do
 -- | Wrap the currently selected text with open/close markdown markers.
 -- If no selection is active, insert empty markers at cursor.
 wrapSelectionMarkers :: AppState -> String -> String -> IO ()
-wrapSelectionMarkers st open close = do
+wrapSelectionMarkers st open close = whenComposer st $ do
     buf <- readIORef (asInputBuf st)
     cursor <- readIORef (asInputCursor st)
     mSel <- readIORef (asSelectionStart st)
@@ -497,7 +498,7 @@ wrapSelectionMarkersColor st colorName =
 -- fallback text is used.  Shared by the toolbar action and the
 -- insert-link dialog ('submitInsertLink').
 wrapSelectionMarkersLink :: AppState -> String -> String -> IO ()
-wrapSelectionMarkersLink st txt url = do
+wrapSelectionMarkersLink st txt url = whenComposer st $ do
     buf <- readIORef (asInputBuf st)
     cursor <- readIORef (asInputCursor st)
     mSel <- readIORef (asSelectionStart st)
@@ -518,7 +519,7 @@ wrapSelectionMarkersLink st txt url = do
         Nothing -> wrapSnippet st ("[" ++ txt ++ "](" ++ url ++ ")")
 
 wrapSnippet :: AppState -> String -> IO ()
-wrapSnippet st snippet = do
+wrapSnippet st snippet = whenComposer st $ do
     buf <- readIORef (asInputBuf st)
     cursor <- readIORef (asInputCursor st)
     let (lhs, rhs) = splitAt cursor buf

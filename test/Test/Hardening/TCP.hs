@@ -45,7 +45,7 @@ import UmbraVox.Identity.Store
 import System.FilePath ((</>))
 import Test.Network.StemNet (withStemNet)
 import Test.Util (assertEq, getProjectTmpDir, strToBS, withLoopback)
-import UmbraVox.TUI.Actions.Session (sendAcceptNotice, sendCurrentMessage)
+import UmbraVox.TUI.Actions.Session (localSenderId, sendAcceptNotice, sendCurrentMessage, sendOrQueue)
 import UmbraVox.App.Defaults (inboundHandshakeTimeoutUs, maxHeldPerRequest)
 import UmbraVox.TUI.ContactCard (addContactFromCard, contactCardURIFor)
 import UmbraVox.TUI.Requests (acceptRequest, blockRequest, closeAllRequests)
@@ -806,7 +806,9 @@ testCardRequestAccepted = do
         fileStatus <- readIORef (asStatusMsg alice)
         early <- maybe (pure (Right ()))
             (\c -> markPersistentContactVerified (asConfig alice) (scFingerprint c) True) contact
-        mapM_ (\i -> writeIORef (asInputBuf alice) ("held-" ++ show i) >> sendCurrentMessage alice) [1 .. 10 :: Int]
+        -- The composer refuses a pending contact (R21); the cap is the
+        -- receiver's, so the dialer sends past its composer here.
+        sendHeld alice 10
         threadDelay 500000
         listed <- Map.size <$> readIORef (cfgSessions (asConfig bob))
         held <- requestHistory bob
@@ -1550,3 +1552,12 @@ answerFirst ix act cfg = do
     case drop ix sids of
         (sid : _) -> either ("Request: " ++) id <$> act cfg sid
         [] -> pure "no such request"
+
+-- | Send @n@ messages in the first session, not through the composer.
+sendHeld :: AppState -> Int -> IO ()
+sendHeld st n = do
+    let cfg = asConfig st
+    sId <- localSenderId cfg
+    rows <- Map.toList <$> readIORef (cfgSessions cfg)
+    mapM_ (\(sid, si) -> mapM_ (\i -> sendOrQueue cfg sid sId si (BC.pack ("held-" ++ show i))) [1 .. n])
+        (take 1 rows)

@@ -87,6 +87,16 @@ configuration file and from command switches; a switch wins over the file.
   range), so relays behind one address share those places. Internet
   discovery must be on to list.
 
+## First start, display name and Private Notes
+
+A new identity is asked for a display name first; leave it empty for a random
+one. It is kept encrypted with your identity, is the same after a restart, and
+is what your contact card and LAN announcements carry. Plain ASCII, at most 64
+characters; Settings > Display name changes it. Messages can be written only in
+a conversation that is connected and whose request was accepted; the top line
+of the message box says why it is closed. Private Notes last until you quit or
+lock and are never saved.
+
 ## Identity store passphrase (read before creating one)
 
 In the strict MVP profile the identity and contacts live in an encrypted

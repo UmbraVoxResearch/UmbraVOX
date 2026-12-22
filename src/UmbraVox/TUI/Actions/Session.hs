@@ -30,6 +30,7 @@ import UmbraVox.App.KnockKeys (isBlockedFingerprint)
 import UmbraVox.App.Shutdown
     ( DirectDialAborted(..), abortDirectDials, lockedRefused, networkEpoch, refuseStale )
 import UmbraVox.Chat.OutboundQueue (newQueue, maxQueueDepth, maxMessageAge, drainQueue)
+import UmbraVox.TUI.Composer (composerBlock)
 import UmbraVox.TUI.Types
 import UmbraVox.TUI.Render (isPfx)
 import UmbraVox.Chat.Session
@@ -296,7 +297,7 @@ flushPending cfg sid = do
                 logEvent cfg "session.pending.flushed" [("session_id", show sid), ("sent", show sent)]
         _ -> pure ()
 
--- | Add a local-only loopback session (e.g. Secure Notes).
+-- | Add a local-only loopback session (Private Notes): kept in memory only.
 addLoopbackSession :: AppConfig -> String -> IO SessionId
 addLoopbackSession cfg label = do
     sid <- readIORef (cfgNextId cfg); writeIORef (cfgNextId cfg) (sid+1)
@@ -311,14 +312,6 @@ addLoopbackSession cfg label = do
     oq <- newQueue maxQueueDepth maxMessageAge
     let si = SessionInfo Nothing (RatchetCrypto ref) lock Nothing label histRef stRef oq
     modifyIORef' (cfgSessions cfg) (Map.insert sid si)
-    -- Persist conversation to DB (graceful on failure)
-    mDb <- readIORef (cfgAnthonyDB cfg)
-    case mDb of
-        Just db -> (do
-            now <- round <$> getPOSIXTime :: IO Int
-            saveConversation db sid "" label now
-            ) `catch` (\(_ :: SomeException) -> pure ())
-        Nothing -> pure ()
     logEvent cfg "session.established.local"
         [ ("session_id", show sid)
         , ("peer", label)
@@ -356,11 +349,6 @@ sendToSessionWith sId si msg = case siCrypto si of
                         Left _ratchetErr2                    -> pure ()
                         Right (Just (session3, _sid, _pt))   -> writeIORef ref session3
                         Right Nothing                        -> pure ()
-                    ts <- timestamp
-                    let savedLine = case payloadHistoryText msg of
-                            Right text -> ts ++ " [saved] " ++ text
-                            Left _     -> ts ++ " [saved] [invalid UTF-8 payload]"
-                    modifyIORef' (siHistory si) (savedLine :)
                     pure SendStoredLocal
                   _ -> pure SendUnavailable
 
@@ -502,13 +490,11 @@ sendCurrentMessage st = do
         sessions <- readIORef (cfgSessions cfg)
         sel <- readIORef (asSelected st)
         let entries = Map.toList sessions
-        when (sel < length entries) $ do
-            let (sid, si) = entries !! sel
-            verified <- sessionPeerVerified cfg sid
-            if isPfx "/file " buf && isJust (siTransport si) && not verified then
-                -- Owner decision 2026-12-18 (CONTACT-CARD.md W7): no file
-                -- goes to an UNVERIFIED peer.
-                setStatusLocal st "Files go only to verified contacts: compare fingerprints, then Verify"
+        case drop sel entries of
+          [] -> composerBlock st >>= mapM_ (setStatusLocal st)
+          ((sid, si) : _) -> do
+            refusal <- sendRefusal st sid si buf
+            if isJust refusal then mapM_ (setStatusLocal st) refusal
             else if isPfx "/file " buf then do
                 let path = drop 6 buf
                 exists <- doesFileExist path
@@ -541,33 +527,64 @@ sendCurrentMessage st = do
                                     writeIORef (asInputBuf st) ""
                                     writeIORef (asInputCursor st) 0
                                     writeIORef (asChatScroll st) 0
-                                    persistMessageIfEnabled cfg sid "You" buf
+                                    persistSent cfg sid si buf
                 else setStatusLocal st "File not found"
-            else do
-                result <- sendOrQueue cfg sid sid' si (encodeStringUtf8 buf)
-                case result of
-                    SendUnavailable ->
-                        setStatusLocal st ("Session offline; reconnect required for " ++ siPeerName si)
-                    _ -> do
-                        when (result == SendQueued) $ setStatusLocal st
-                            ("Queued until " ++ siPeerName si ++ "'s first message")
-                        now <- timestamp
-                        modifyIORef' (siHistory si) (("["++now++"] You: "++buf):)
-                        logEvent cfg "message.send"
-                            [ ("session_id", show sid)
-                            , ("peer", siPeerName si)
-                            , ("bytes", show (length buf))
-                            ]
-                        writeIORef (asInputBuf st) ""
-                        writeIORef (asInputCursor st) 0
-                        writeIORef (asChatScroll st) 0
-                        persistMessageIfEnabled cfg sid "You" buf
+            else sendText st sid sid' si buf
 
--- | Add a "Secure Notes" loopback session.
+-- | Send the composed line to the selected session.
+sendText :: AppState -> SessionId -> BS.ByteString -> SessionInfo -> String -> IO ()
+sendText st sid sid' si buf = do
+    let cfg = asConfig st
+    result <- sendOrQueue cfg sid sid' si (encodeStringUtf8 buf)
+    case result of
+        SendUnavailable ->
+            setStatusLocal st ("Session offline; reconnect required for " ++ siPeerName si)
+        _ -> do
+            when (result == SendQueued) $ setStatusLocal st
+                ("Queued until " ++ siPeerName si ++ "'s first message")
+            now <- timestamp
+            modifyIORef' (siHistory si) (("["++now++"] You: "++buf):)
+            logEvent cfg "message.send"
+                [ ("session_id", show sid)
+                , ("peer", siPeerName si)
+                , ("bytes", show (length buf))
+                ]
+            writeIORef (asInputBuf st) ""
+            writeIORef (asInputCursor st) 0
+            writeIORef (asChatScroll st) 0
+            persistSent cfg sid si buf
+
+-- | Why this text is not sent, if it is not.
+sendRefusal :: AppState -> SessionId -> SessionInfo -> String -> IO (Maybe String)
+sendRefusal st sid si buf = do
+    verified <- sessionPeerVerified (asConfig st) sid
+    -- Owner decision 2026-12-18 (CONTACT-CARD.md W7): no file goes to an
+    -- UNVERIFIED peer.
+    if isPfx "/file " buf && isJust (siTransport si) && not verified
+        then pure (Just "Files go only to verified contacts: compare fingerprints, then Verify")
+        else composerBlock st
+
+-- | Save a sent message where saving is on; the notes are never saved.
+persistSent :: AppConfig -> SessionId -> SessionInfo -> String -> IO ()
+persistSent cfg sid si buf = do
+    status <- readIORef (siStatus si)
+    unless (status == Local) $ persistMessageIfEnabled cfg sid "You" buf
+
+-- | Add the Private Notes row, or select it.
 addSecureNotes :: AppState -> IO ()
 addSecureNotes st = do
-    sid <- addLoopbackSession (asConfig st) "\x1F512 Secure Notes"
-    selectLastLocal st; setStatusLocal st ("Secure Notes #" ++ show sid)
+    rows <- Map.elems <$> readIORef (cfgSessions (asConfig st))
+    case [ i | (i, si) <- zip [0 ..] rows, siPeerName si == privateNotesName ] of
+        (i : _) -> do
+            writeIORef (asSelected st) i
+            writeIORef (asFocus st) ChatPane
+            writeIORef (asChatScroll st) 0
+        [] -> addLoopbackSession (asConfig st) privateNotesName >> selectLastLocal st
+    setStatusLocal st "Private Notes: for this run only, not saved"
+
+-- | The one row of the notes (R19, REV-D3).
+privateNotesName :: String
+privateNotesName = "Private Notes (not saved)"
 
 -- | Background receive loop for a remote transport.
 recvLoopTUI

@@ -281,6 +281,7 @@ library
       UmbraVox.TUI.Types
       UmbraVox.TUI.Constants
       UmbraVox.TUI.Text
+      UmbraVox.TUI.Composer
       UmbraVox.ReviewMark
       UmbraVox.App.DisplayName
       UmbraVox.TUI.InputBuffer
@@ -778,6 +779,7 @@ test-suite umbravox-test
     Test.Codegen
     Test.TUI.Types
     Test.TUI.Render
+    Test.TUI.Composer
     Test.TUI.Input
     Test.TUI.Handshake
     Test.TUI.HandshakeEdge
