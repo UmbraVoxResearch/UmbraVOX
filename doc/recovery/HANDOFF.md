@@ -59,6 +59,17 @@ combined on the lead's branch `lead`; `origin/main` is 57ee0983).
 
 **Latest owner direction:** MVP-S01–S12 and MVP-BUILD-01 approved (2026-12-18). New work UVS-00–11, UVS-BUILD-01 and UAT-01–33 OPEN except as stated below. Static WF-01..10 documented in FINISH-PRODUCTION-MVP.md. Preserve all previous results as historical candidate evidence; current required gates must re-run on exact candidate.
 
+**Update 2026-12-22 19:00 (goes before the entry of 18:00 where they differ):**
+
+- Full gates on 0c7d52ff: SBOM and `./uv check` passed; `./uv build` FAILED at the stage record (the second
+  line of `--version` in the list of passed checks). Fixed in `scripts/dist-package-linux.sh`; test and strict
+  did not run. The next full gates run on the commit of this entry; a push to `main` means that they passed.
+- Lane A: A5 part 8 complete, all four packages reviewed and combined here. Next, a fresh agent: publishing
+  through the user's relay (handover at the end of `lane-a/build/test-tmp/agents/A5-part8-report.md`), then N3.
+- `scripts/dev/vmslot.sh` now serves waiting jobs in order of arrival. Never pause a waiting job with SIGSTOP:
+  detached jobs end, and the caller sees rc=147.
+- Snapshots of the unfinished lanes: branches `wip/2026-12-22-lane-*` on origin (not reviewed, do not merge).
+
 **Update 2026-12-22 18:00 (goes before the entry of 15:00 where they differ):**
 
 - On `lead` and in the full gates (the push of this commit to `main` means that they passed): refused
