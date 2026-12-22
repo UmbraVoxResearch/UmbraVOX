@@ -50,6 +50,8 @@ stay open for T01/T03.
 | D22-10 | DECIDED | Route order for contacts and cards: known addresses, then a DHT lookup, then relays. |
 | D22-11 | DECIDED | Usability study (amends REV-D1): agents run the study's tasks only after the owner approves the start, which is enough for a first limited release. The study with people is required before full release. |
 | D22-12 | DECIDED | Development by Claude Sonnet agents under an Opus lead (z.ai usage exhausted), three lanes, at most two VMs at once; faster gates with the same coverage (AGENT-PIPELINE.md). |
+| D22-13 | DECIDED | Go build tools: every function over the complexity limit of 8 (191 on 2026-12-22, 40 of them in tests) is brought under it before the MVP, and `./uv check complexity` is fixed so that its Go part can fail (it never could: gocyclo exits 1 when it finds something and the code only reported on exit 0). |
+| D22-14 | DECIDED | Contact cards expire: 14 days by default, adjustable when sharing. An expired card can no longer be used for a first request; existing contacts are not affected. |
 
 ## Owner amendment — simplified production MVP and every-build distributables (APPROVED 2026-12-18)
 

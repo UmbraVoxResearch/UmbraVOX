@@ -62,6 +62,9 @@ a package below requires a build, and do NOT commit. Wait for a VM command with 
        quota (measured CGNAT case) and WF-07 signed bootstrap invitations with the Bootstrap Peers and
        Relays modal (flow 5); REVIEW-2026-12-18-v0.7.0.md section 5, FINISH-PRODUCTION-MVP UVS-07,
        UAT-20/21/22. For A6 lane B may edit src/, app/ and test/Test/; the shared docs stay lane A's.
+   B14. (owner decision D22-13) Go functions over complexity 8: none left in tools/, and the Go part of
+       `./uv check complexity` fails on one (also when gocyclo is missing). Behaviour unchanged: tests of
+       a function that has none come first, then the split; one package per file group.
    B12. Early evidence on the current tree: `./uv verify` (the full F* gate) and
        `./uv check oracle-assurance`; record the results in HANDOFF-LANE-B.md. Fix only what lies in
        lane B's files; never relax a gate, never edit a proof. A failure you cannot fix so goes to
