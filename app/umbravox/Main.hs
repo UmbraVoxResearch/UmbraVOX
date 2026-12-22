@@ -8,6 +8,7 @@ import Data.List (intercalate, isPrefixOf)
 import qualified Data.ByteString.Char8 as C8
 import UmbraVox.App.Capabilities (Capability(..), capabilityAllowed)
 import UmbraVox.App.Cli (UiFlags(..), parseUiArgs, uiUsage, versionLine)
+import UmbraVox.App.Defaults (defaultDHTPort)
 import System.Environment (getArgs)
 import System.Exit (ExitCode(..), exitWith)
 import System.IO (hSetBuffering, hSetEncoding, hFlush, hSetEcho, hPutStr, hPutStrLn, stdout, stdin, stderr, utf8, BufferMode(..))
@@ -27,7 +28,9 @@ import UmbraVox.TUI.RuntimeNetwork
     (dhtBootstrapEntry, inboundPathOpen, startDHTParticipation, startListenerIfNeeded, startPresenceSync)
 import UmbraVox.TUI.RuntimeRelay (ensureRelayRuntime)
 import UmbraVox.TUI.StartupPrivacy (applyStartupPrivacy, startupEnvFromProcess)
-import UmbraVox.Runtime.RelayNode (parseRelayArgsWith, relayNodeUsage, runRelayNode)
+import UmbraVox.Runtime.RelayNode
+    ( RelayNodeConfig(..), defaultRelayNodeConfig, parseRelayArgsWith, relayBootstrapList
+    , relayNodeUsage, runRelayNode )
 import UmbraVox.App.Options
 import UmbraVox.TUI.RuntimeSettings (restartMDNS)
 import UmbraVox.Tools.ReleaseBridge (bridgeCommandNames, runBridgeCommand)
@@ -192,18 +195,30 @@ loadOrExit readFileToo switches = do
         Right opts -> setOptions opts >> pure opts
 
 -- | @--data DIR@ and @--config FILE@ out of an argument list, anywhere.
+-- The switches of the options the relay takes (@--data@, @--config@ and
+-- the announcement's: @--dht-bootstrap@, @--relay-dht-port@ with a value,
+-- @--relay-announce@ alone); the rest are the relay's own.
 splitFileSwitches :: [String] -> ([String], [String])
 splitFileSwitches = go [] []
   where
-    go f o (k : v : rest) | k `elem` ["--data", "--config"] = go (f ++ [k, v]) o rest
+    valued = ["--data", "--config", "--dht-bootstrap", "--relay-dht-port"]
+    go f o (k : v : rest) | k `elem` valued = go (f ++ [k, v]) o rest
+    go f o (a : rest) | a `elem` ["--relay-announce"] = go (f ++ [a]) o rest
     go f o (a : rest) = go f (o ++ [a]) rest
     go f o [] = (f, o)
 
 -- | The relay's defaults from the options (relay_port, relay_key_file,
--- relay_host); its own switches override them.
-relayDefaults :: Options -> (Int, Maybe FilePath, String)
-relayDefaults o =
-    (maybe 7855 id (optRelayPort o), optRelayKeyFile o, maybe "<host>" id (optRelayHost o))
+-- relay_host, relay_announce, relay_dht_port and dht_bootstrap); its own
+-- switches override them.
+relayDefaults :: Options -> RelayNodeConfig
+relayDefaults o = defaultRelayNodeConfig
+    { rnPort = maybe 7855 id (optRelayPort o)
+    , rnKeyFile = maybe "" id (optRelayKeyFile o)
+    , rnHost = maybe "<host>" id (optRelayHost o)
+    , rnAnnounce = optRelayAnnounce o == Just True
+    , rnDHTPort = maybe defaultDHTPort id (optRelayDHTPort o)
+    , rnBootstrap = relayBootstrapList (optDHTBootstrap o)
+    }
 
 -- | @umbravox config init --role bootstrap|relay [--data DIR | --config FILE]@:
 -- write a configuration file with everything off (owner decision S2),

@@ -126,6 +126,9 @@ data RuntimeCommand
     | CmdClearSelectedHistory
     | CmdToggleMDNS
     | CmdSetRelays String
+    | CmdOpenAnnouncedRelays
+      -- ^ List the relays announced in the DHT (N1) and open the dialog;
+      -- none is used until the user adds one (Settings > Discovery > 6).
     | CmdOpenPrivacy
       -- ^ The Privacy panel (F5, a click on the status bar's privacy
       -- tag, Settings > Security > c).
@@ -273,6 +276,10 @@ data DialogMode = DlgHelp | DlgAbout | DlgSettings | DlgVerify | DlgNewConn
     | DlgInsertLink | DlgEmojiPicker | DlgInvitation
     | DlgBridgeSelect | DlgBridgeAuth | DlgBridgeContacts
     | DlgPrivacy
+    | DlgAnnouncedRelays
+      -- ^ The relays announced in the DHT (N1, Settings > Discovery > 6):
+      -- listed, never used until the user adds one (a, confirmed in the
+      -- relays prompt).
     | DlgPrompt String (String -> IO ())
     | DlgPassphrase String (String -> IO Bool)
       -- ^ A secret prompt (WF-09: the unlock, the passphrase check before
@@ -299,6 +306,7 @@ instance Eq DialogMode where
     DlgBridgeAuth     == DlgBridgeAuth     = True
     DlgBridgeContacts == DlgBridgeContacts = True
     DlgPrivacy        == DlgPrivacy        = True
+    DlgAnnouncedRelays == DlgAnnouncedRelays = True
     DlgPrompt a _ == DlgPrompt b _ = a == b
     DlgPassphrase a _ == DlgPassphrase b _ = a == b
     _             == _             = False
@@ -318,6 +326,7 @@ instance Show DialogMode where
     show DlgEmojiPicker  = "DlgEmojiPicker"
     show DlgInvitation   = "DlgInvitation"
     show DlgPrivacy      = "DlgPrivacy"
+    show DlgAnnouncedRelays = "DlgAnnouncedRelays"
     show DlgBridgeSelect   = "DlgBridgeSelect"
     show DlgBridgeAuth     = "DlgBridgeAuth"
     show DlgBridgeContacts = "DlgBridgeContacts"

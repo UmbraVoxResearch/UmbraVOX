@@ -1,3 +1,40 @@
+Relay announcements in the DHT (owner decision 2026-12-17; queue A5, part 5; N1; 2026-12-19; UNRELEASED)
+- A public relay could be reached only through its printed entry. With
+  `relay_announce = on` (off by default; `--relay-announce`; `umbravox
+  relay` prints the warning that the relay's address and key become public
+  and that a relay sees who connects and when, not content, and that the
+  process then also serves DHT requests for other nodes and stores their
+  sealed records and relay announcements) the relay runs
+  a DHT node of its own (a fresh key per boot; port `relay_dht_port`,
+  default 7854; `dht_bootstrap` nodes) and publishes its entry every 15
+  minutes as a signed record in the namespace `uv-relay-announce-v1`
+  under the key of its owner (T01/T03 open: the namespace, the labels
+  `UmbraVOX_RelayAnnounceKey_v1` and `UmbraVOX-DHT-RelayAnnounce-v1`, the
+  payload layout, the derived Ed25519 seed). Without `relay_host` or a
+  bootstrap node the relay refuses the start.
+- A DHT node keeps such a record only under its own slot, fresh, signed
+  and decodable (as presence v2), remembers at most 32 and answers the new
+  `ListRelays` request (0x0D) once per requester per minute with
+  `ListRelaysReply` (0x0E: at most 8 records, 2048 bytes each, 3000
+  bytes together; more does not decode).
+- Client: Settings (F2) > Discovery > 6, Announced relays, lists what
+  three of the user's DHT nodes keep, with the warning; nothing is used
+  until the user adds one (a or Enter puts it into the relays prompt; the
+  confirmed list is the relays setting). Offline, relay-only and Internet
+  discovery off say so instead of listing. The relay is checked by the
+  handshake against the key it names when a client connects to it.
+- Tests: new suite `relay-announce` (entry, keys, record, codec, index, a
+  leg over a real service node, the client never uses a listed relay, the
+  dialog's mouse controls when it is scrolled); `relay-runtime` and
+  `options` extended. Run on the final tree (2026-12-22): devbuild 0 errors
+  0 warnings; 13 suites rc=0 (relay-announce 60 PASS, relay-runtime, dht,
+  dht-transport, dht-service, dht-adversarial, node-exchange, tui-input,
+  tui-render, tui-actions, lock-workflow, mvp-scope, check-shards); the
+  complexity gate 430 files. Before the last four fixes, not rerun since:
+  22 suites rc=0 (those and options, mvp-gate, dht-record, dandelion,
+  presence-sync, card-reach, live-relay, reach-mode, runtime-log). Not run:
+  ./uv build, ./uv test, secure-mvp-strict, ./uv check as a whole.
+
 Live relay: a connection is closed only by its own thread (TODO list E; 2026-12-19; UNRELEASED)
 - Finding: live-relay "20 immediate joins, each acknowledged in order"
   failed in the strict gate of the batch (18 of 20 rounds), as it had

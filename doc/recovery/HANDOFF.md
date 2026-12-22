@@ -1514,6 +1514,132 @@ review R03, WF-08; CONTACT-CARD.md section 3):**
   section 2, "A5 Dandelion++ publication of presence records, part 4")
   and N1–N3 (UAT-13/15/16/18/19 on the installed package).
 
+**A5 Relay announcements in the DHT, part 5 (N1; lane A; implemented
+2026-12-19, review fixed 2026-12-22, uncommitted when written; owner decision
+2026-12-17; NODE-EXCHANGE.md section 5 "N1 built"):**
+
+- **The gap.** A public relay was reachable only through its printed
+  entry; nothing let a user find one (N1 of NODE-EXCHANGE.md section 5).
+- **Design.** Off by default: `relay_announce = on` (switch
+  `--relay-announce`), warned about at the start of `umbravox relay`; it
+  needs `relay_host` (the default `<host>` is refused) and `dht_bootstrap`
+  nodes and takes `relay_dht_port` (default 7854), else the start is
+  refused (fail closed). The relay then runs a DHT node of its own (a
+  fresh key per boot: its relay key is never used in two protocols) and
+  publishes its entry every 900 s as a `SignedRecord` in the new namespace
+  `uv-relay-announce-v1` under the key of its owner,
+  `SHA-256("UmbraVOX-DHT-RelayAnnounce-v1" || owner)`, so only the
+  announcer writes its slot; TTL 3600 s. The owner key is Ed25519 of a
+  seed derived from the relay's X25519 secret (HKDF-SHA256, salt
+  `UmbraVOX_RelayAnnounceKey_v1`, info `ed25519`): no conversion
+  primitive, no second key file. Payload `version(1) || port(2) ||
+  hostLen(1) || host || relayKey(32)`; the host is strictly bounded (ASCII
+  letters, digits, `.`, `-`, `:`, 1..253, a letter or digit first and
+  last, no `..`), so a listing carries no markup. Stored with a plain
+  `Store` at the closest nodes (`fluffKeeping`; a public relay announces
+  its own address, so no stem); `Store` and `StemStore` keep a record of
+  either namespace only under its own slot, fresh, signed, payload that
+  decodes (`checkedRecord`). Listed through the new DHT messages
+  `ListRelays` (0x0D) and `ListRelaysReply` (0x0E: count(1) + [len(2) +
+  raw]; at most 8 records, 2048 bytes each, 3000 together; more does not
+  decode): a node keeps at most 32 announcements (newest first, one per
+  slot) and answers once per requester per 60 s (as `SampleNodes`; a
+  refused request gets an empty list). A client asks 3 random dialable
+  nodes of its own table, keeps only a reply that names the node asked,
+  checks every record itself and shows at most 8. **The client never uses
+  a listed relay**: Settings > Discovery > 6 opens the Announced relays
+  dialog (the warning; `a`/Enter puts the selected entry into the existing
+  relays prompt, whose confirmed list is `CmdSetRelays` = the only way a
+  relay is configured; `r` lists again); offline, relay-only and
+  discovery off say so instead of listing. The relay is authenticated
+  where it matters, by the Noise IK handshake against the key of the entry
+  the user added.
+- **Code.** `Network/DHT/RelayAnnounce.hs` (new), `DHT/Types.hs`
+  (`ListRelays`, `ListRelaysReply`), `DHT/RPC.hs` (codec, bounds),
+  `DHT/Transport.hs` (`messageSender`), `DHT.hs` (`dhRelayAnnounces`,
+  `checkedRecord` for both namespaces, the `ListRelays` dispatch,
+  `publishRelayAnnounce`, `listAnnouncedRelays`), `Runtime/RelayNode.hs`
+  (`rnAnnounce`, `rnDHTPort`, `rnBootstrap`, `parseRelayArgsWith`,
+  `startRelayAnnounceNode`, `announceRound`, the warning),
+  `App/Options.hs` (`relay_announce`, `relay_dht_port`; the relay role's
+  file), `app/umbravox/Main.hs` (`splitFileSwitches` routes
+  `--relay-announce`, `--relay-dht-port`, `--dht-bootstrap` to the options
+  parser; `relayDefaults`), `App/Config.hs` + `App/Startup.hs`
+  (`cfgAnnouncedRelays`, `cfgAnnouncedRelaySel`), `TUI/Types.hs`
+  (`DlgAnnouncedRelays`, `CmdOpenAnnouncedRelays`), `TUI/RuntimeCommand.hs`,
+  `TUI/RuntimeNetwork.hs` (`listAnnouncedRelays`, under a bound, only
+  with Internet discovery on, nothing after a lock), `TUI/Dialog.hs`
+  (Discovery row 6, `announcedRelaysOverlayLines`), `TUI/Input.hs` (keys,
+  mouse, `promptRelaysWith`), `TUI/Render.hs`; `UmbraVox.cabal` (the two
+  modules).
+- **Residual (threat model A70).** A record under a key that is not its
+  own slot is kept nowhere (`checkedRecord`), but anyone may announce
+  under a slot of its own and Sybil announcements are expected: the user's
+  approval is the mitigation for use, not for finding (32 identities that
+  re-store a fresh record each fill every index and listing, crowding
+  honest announcements out of discovery; an owner item, below); a record
+  may name a real relay's key at a wrong host (fails at the handshake,
+  confusion only); the listing is the view of three nodes; nothing
+  provably binds the owner key to the relay key.
+- **Tests.** New suite `relay-announce` (network shard, MVP and core
+  lists): the entry codec and its bounds, the keys, the record (fresh,
+  expired, another key, tampered, forged, another namespace, bad entry or
+  secret), the `ListRelays` codec (bounds, malformed), the index (32 kept,
+  newest first, replaced, expired gone, the limiter), a leg over a real
+  service node (published and kept under its slot, listed by another
+  client, a second listing within the interval empty, nothing under
+  another key, a raw `ListRelays` answered), and the client
+  (`testClientNeverUses`: offline, relay-only and discovery off say so;
+  over two real service nodes the dialog lists the relay, nothing is
+  configured, Enter opens the relays prompt with the entry, confirming it
+  adds it). `relay-runtime` (`testRelayNode`: the announcement refuses the
+  start without a host, then without a bootstrap node; the defaults are
+  off) and `options` (`testRelayAnnounceOffByDefault`;
+  `testInitEverythingOff`) extended.
+- **Review fixes (2026-12-22, lane A worktree `build/worktrees/lane-a`).**
+  The dialog's List again button now lists again (it only reset the
+  selection). The dialog's mouse handler takes the scroll offset into
+  account and its page and wheel scrolling count the wrapped lines: on an
+  80x24 terminal the buttons could not be clicked, a click on an entry of
+  a scrolled dialog took another line and the page keys did not reach the
+  end. The index drops only the stale entries, atomically, and serves the
+  newest first. The tampered-payload test tampers a payload byte; the
+  operator warning names the DHT service; the round's wording tells a full
+  replay window from no peer; an IPv6 literal is shown bracketed; the
+  residual is reworded and the crowd-out recorded as an owner item.
+- **Lead review fixes (2026-12-22).** The dialog lists again unless the
+  last listing succeeded (a refusal stayed on screen after the setting it
+  named was turned on). The answers of the peers asked are taken in turn,
+  so one peer cannot fill the 8 shown. Up/Down keep the selected entry
+  drawn; the test for it showed that Up/Down never moved the selection
+  (the length of the `Either` was taken, 1 for any listing), fixed.
+- **Runs (2026-12-22; `build/test-tmp/agents/` of the lane-a worktree).**
+  On the final tree: `devbuild.sh` rc=0, 0 errors and 0 warnings
+  (`a5r2-final-devbuild.log`); `suites.sh` with 13 suites in one run, every
+  rc=0 (relay-announce, relay-runtime, dht, dht-transport, dht-service,
+  dht-adversarial, node-exchange, tui-input, tui-render, tui-actions,
+  lock-workflow, mvp-scope, check-shards; `a5r2-final-suites.log`,
+  relay-announce 60 PASS); `./uv check complexity` 430 files, max 8, passed
+  (`a5r2-final-complexity.log`). Before the lead review fixes, not rerun
+  since: 22 suites all rc=0 (the 13 and options, mvp-gate, dht-record,
+  dandelion, presence-sync, card-reach, live-relay, reach-mode,
+  runtime-log; `a5-suites-final.log`).
+  Not run: `./uv build`, `./uv test`, `secure-mvp-strict`, `./uv check`
+  as a whole, UAT on an installed package.
+- **Owner items.** T01/T03 review of the new wire values before the wire
+  freeze (the namespace `uv-relay-announce-v1`, the labels
+  `UmbraVOX_RelayAnnounceKey_v1` and `UmbraVOX-DHT-RelayAnnounce-v1`, the
+  payload layout, type bytes 0x0D/0x0E, TTL 3600 s, limits 32/8/3000,
+  the config keys `relay_announce` and `relay_dht_port`); where the list
+  lives in the final UX (A6's Bootstrap Peers and Relays modal); whether
+  the answering limiter's interval should be shorter than the SampleNodes
+  one; the crowd-out of honest announcements (32 Sybil identities that
+  re-store a fresh record each fill every index and listing; one entry per
+  announcing address, or a larger served sample; TODO UVS-05); the
+  independent review; UAT-13/15/16/18/19 on the installed package.
+- **Left (A5 remainder).** N2 distinct networks and N3 cached and decoy
+  lookups (UAT-13/15/16/18/19 on the installed package).
+
 **2026-12-18, first implementation step (this commit):**
 
 - **UVS-BUILD-01 (started; UAT-31/33 partial).** `./uv build` now ends with a
@@ -1724,20 +1850,18 @@ In progress:
 
 ## 3. Next, in order
 
-**Resume after the 2026-12-19 wrap-up:** (1) restore each WIP branch as uncommitted changes (its commit
-message says how; lane A: on main, with `doc/recovery/wip/A5-part5-report.md` as
-`build/test-tmp/goose/pkg-report.md`; lane B: on `lane-b`), or drop it and redo the package; (2) start
-the pipeline from the main checkout: `bash scripts/agent-pipeline/driver.sh 40 >>
-build/test-tmp/goose/driver.log 2>&1 &`, `bash scripts/agent-pipeline/driver-b.sh 20 >>
-build/test-tmp/goose/driver-b.log 2>&1 &` and `bash scripts/agent-pipeline/watch.sh A B &`; (3) lane A:
-A5 N1-N3, then A6-A10; lane B: B11, B12, then fold `HANDOFF-LANE-B.md` into the shared docs; (4) after
-A10 rerun the test-network scenarios (the card and tag failures), then the final evidence runs and
-`./uv release secure-mvp`.
+**How the work is run (2026-12-22):** the WIP branches are restored. goose and its drivers are not
+used (z.ai usage exhausted). The method is `doc/recovery/AGENT-PIPELINE.md` "Current worker": three lanes
+in worktrees, VM jobs through `scripts/dev/vmslot.sh`. Lane A does N2, N3, then A9; lane B B11, B13, A6,
+B12; lane C A7, then A8.
 
-**Immediately next (2026-12-19):** (a) the remainder of A5, the next `[ ]`
-of the review queue, section 5, in this order: N1 relay announcement, N2
-distinct networks and N3 cached and decoy lookups
-(UAT-13/15/16/18/19 on the installed package); Dandelion++ publication is
+**Immediately next (2026-12-19; N1 line 2026-12-22):** (a) the remainder of A5, the next `[ ]`
+of the review queue, section 5, in this order: N2 distinct networks and
+N3 cached and decoy lookups (UAT-13/15/16/18/19 on the installed package);
+N1 relay announcement is built (A5 part 5, section 2, "A5 Relay
+announcements in the DHT, part 5 (N1)"; 2026-12-22: restored in the lane A
+worktree, its review fixed and its checks run there, uncommitted, awaiting
+the lead's review and the full gates; its wire values are T01/T03 open); Dandelion++ publication is
 built (A5 part 4, section 2, "A5 Dandelion++ publication of presence
 records, part 4"; its reviews are fixed, B1 of the first (how the fail-safe
 checks, whose lookup shows the storers the stem, is an owner item), B1
@@ -1762,14 +1886,14 @@ the queue in order (A6, A7, ...), then the exit warning "live messages are
 not saved" left by A3 (section 2, "A3 Lock");
 (b)
 UVS-BUILD-01 reproducibility check of `dist/` (two builds, equal digests) and
-`./uv release secure-mvp` consuming `dist/`; (c) UVS-05 LAN/DHT N1–N3 and
+`./uv release secure-mvp` consuming `dist/`; (c) UVS-05 LAN/DHT N2–N3 and
 WF-08 (the card-scoped rendezvous record, WF-06, the learned address
-for it and Dandelion++ publication are built: section 2, "A5 Card reach
-record", "A5 A learned address for the card reach record, part 3" and
-"A5 Dandelion++ publication of presence records, part 4"); (d) WF-05 relay quota (measured CGNAT
+for it, Dandelion++ publication and N1 relay announcement are built: section 2, "A5 Card reach
+record", "A5 A learned address for the card reach record, part 3", "A5 Dandelion++ publication of presence records, part 4" and "A5 Relay announcements in the DHT, part 5 (N1)"); (d) WF-05 relay quota (measured CGNAT
 case), WF-07 signed bootstrap invitations; (e) T01/T03 review record for the
-UVRA payload, store v8, the S08 settings keys and the card reach label
-(`UmbraVOX-card-reach-v1`). A5 part 1 (the card reach record: the owner's
+UVRA payload, store v8, the S08 settings keys, the card reach label
+(`UmbraVOX-card-reach-v1`) and the relay announcement values (namespace,
+labels, payload, 0x0D/0x0E; A5 part 5). A5 part 1 (the card reach record: the owner's
 advertised addresses under the card's slot on the DHT, published only under
 the owner's consents; a holder finds them before the card's own addresses)
 is in the main checkout, uncommitted when written (2026-12-19): section 2,

@@ -149,6 +149,7 @@ import qualified Test.Network.RendezvousClient as RendezvousClient
 import qualified Test.Network.CardReach as CardReach
 import qualified Test.Network.PresenceSync as PresenceSync
 import qualified Test.Network.LiveRelay as LiveRelay
+import qualified Test.Network.RelayAnnounce as RelayAnnounce
 import qualified Test.Network.RelayRuntime as RelayRuntime
 import qualified Test.Network.ReachMode as ReachMode
 import qualified Test.Network.Dandelion as Dandelion
@@ -591,6 +592,7 @@ coreSuites =
     , Suite "card-reach" CardReach.runTests
     , Suite "live-relay" LiveRelay.runTests
     , Suite "relay-runtime" RelayRuntime.runTests
+    , Suite "relay-announce" RelayAnnounce.runTests
     , Suite "reach-mode" ReachMode.runTests
     , Suite "dos-mitigation" DoSMitigation.runTests
     , Suite "mdns" MDNS.runTests
@@ -738,6 +740,7 @@ coreNetworkSuites =
     , Suite "card-reach" CardReach.runTests
     , Suite "live-relay" LiveRelay.runTests
     , Suite "relay-runtime" RelayRuntime.runTests
+    , Suite "relay-announce" RelayAnnounce.runTests
     , Suite "reach-mode" ReachMode.runTests
     , Suite "dos-mitigation" DoSMitigation.runTests
     , Suite "peer-manager" PeerManager.runTests
@@ -779,6 +782,7 @@ secureMVPSuites =
     , Suite "card-reach" CardReach.runTests
     , Suite "live-relay" LiveRelay.runTests
     , Suite "relay-runtime" RelayRuntime.runTests
+    , Suite "relay-announce" RelayAnnounce.runTests
     , Suite "reach-mode" ReachMode.runTests
     , Suite "dht" DHT.runTests
     , Suite "mdns" MDNS.runTests

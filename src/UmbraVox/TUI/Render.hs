@@ -40,7 +40,7 @@ import UmbraVox.TUI.Dialog (privacySettingLabel, showOverlay, showWarningOverlay
     helpOverlayLines, aboutOverlayLines, newConnOverlayLines, keysOverlayLines,
     verifyOverlayLines, promptOverlayLines, settingsOverlayLines, browseOverlayLines,
     regenKeyOverlayLines, exportWarnOverlayLines, exportKeysOverlayLines,
-    invitationOverlayLines, privacyOverlayLines, showOverlayScrolled,
+    invitationOverlayLines, privacyOverlayLines, showOverlayScrolled, announcedRelaysOverlayLines,
     insertLinkOverlayLines, renderInsertLinkOverlay,
     emojiPickerOverlayLines, renderEmojiPickerOverlay,
     bridgeSelectOverlayLines, renderBridgeSelectOverlay,
@@ -1054,6 +1054,7 @@ dialogTokenLines st dlgBuf regenCb dlg =
         Just DlgExportKeys -> exportKeysOverlayLines st
         Just DlgInvitation -> invitationOverlayLines st
         Just DlgPrivacy -> privacyOverlayLines st
+        Just DlgAnnouncedRelays -> announcedRelaysOverlayLines st
         Just DlgInsertLink -> do
             txt   <- readIORef (asLinkText st)
             url   <- readIORef (asLinkUrl st)
@@ -1114,6 +1115,9 @@ renderOpenDialog st lay dlgBuf dlgScroll regenCb dlg =
         Just DlgPrivacy -> do
             lns <- privacyOverlayLines st
             showOverlayScrolled lay "Privacy (F5)" lns dlgScroll
+        Just DlgAnnouncedRelays -> do
+            lns <- announcedRelaysOverlayLines st
+            showOverlayScrolled lay "Announced relays" lns dlgScroll
         Just DlgInsertLink   -> renderInsertLinkOverlay lay st dlgScroll
         Just DlgEmojiPicker  -> renderEmojiPickerOverlay lay st dlgScroll
         Just DlgBridgeSelect   -> renderBridgeSelectOverlay lay dlgScroll

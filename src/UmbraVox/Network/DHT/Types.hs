@@ -129,6 +129,9 @@ data DHTMessage
     | StemStore     !NodeId !ByteString !ByteString !Int
                                                 -- ^ sender, key, value, hops taken so far
                                                 --   (Dandelion++ publication, at most 'maxStemHops')
+    | ListRelays    !NodeId                     -- ^ sender: the relay announcements this node keeps (N1)
+    | ListRelaysReply !NodeId ![ByteString]     -- ^ sender, at most 'maxRelayReply' raw records
+                                                --   ('UmbraVox.Network.DHT.RelayAnnounce')
     deriving stock (Show, Eq)
 
 -- | Most nodes in a 'SampleNodesReply'; a longer reply does not decode

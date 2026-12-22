@@ -261,6 +261,8 @@ messageSender (SampleNodesReply nid _) = nid
 messageSender (ObservedAddr nid)       = nid
 messageSender (ObservedAddrReply nid _) = nid
 messageSender (StemStore nid _ _ _)     = nid
+messageSender (ListRelays nid)          = nid
+messageSender (ListRelaysReply nid _)   = nid
 
 -- | A request that carries a record to store: a 'Store', or a 'StemStore'
 -- (Dandelion++, NODE-EXCHANGE.md section 4) whether this node keeps it or

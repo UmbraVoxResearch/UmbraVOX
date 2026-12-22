@@ -91,6 +91,22 @@ All new work OPEN, no runtime status/evidence changed by this docs update.
       before the fluff stores the record, against the fail-safe's shortest window of 8 s.
       Left in A5: N1
       relay announcement, N2 distinct networks, N3 cached and decoy lookups.
+      2026-12-19: A5 part 5 built (N1 relay announcement, owner decision 2026-12-17,
+      NODE-EXCHANGE.md section 5: relay_announce off by default and warned, needs
+      relay_host and dht_bootstrap; the relay's own DHT node publishes its entry as a
+      signed record in uv-relay-announce-v1 under its owner's slot (Ed25519 seed derived
+      from the relay's X25519 secret: no conversion primitive); ListRelays 0x0D /
+      ListRelaysReply 0x0E, 32 kept, 8/3000 bytes answered, once per requester per
+      minute; the client lists in Settings > Discovery > 6 and never uses a listed relay
+      before the user adds it through the relays prompt; suites relay-announce (new),
+      relay-runtime, options; threat model A70; lane A, review fixed 2026-12-22, uncommitted when
+      written); open:
+      T01/T03 review of the announcement values, where the list lives in the final UX
+      (A6 modal), the crowd-out of honest announcements (32 Sybil identities that
+      re-store fill every index and listing: one entry per announcing address, or a
+      larger served sample), N2-N3, UAT-13/15/16/18/19 on the installed package,
+      independent review.
+      Left in A5: N2 distinct networks, N3 cached and decoy lookups.
 [ ] UVS-06 Automatic authorized direct/live relay, first contact, NAT/quota/failover.
 [ ] UVS-07 Replaceable signed bootstrap and independent operator paths.
 [ ] UVS-08 Four-section terminal UX, simple consent settings, lock and delivery.
@@ -628,9 +644,10 @@ Before the MVP (R3):
            doc/recovery/NODE-EXCHANGE.md). The chat-peer PEX (it would share
            contacts' addresses; today it sends an empty list) is removed.
        [x] node exchange details decided 2026-12-17 (NODE-EXCHANGE.md section 5)
-       [ ] relay announcement in the DHT (N1): a relay-mode setting, off by default,
-           with a warning; clients list announced relays and use one only after the
-           user adds it
+       [x] relay announcement in the DHT (N1): built 2026-12-19 (A5 part 5; see the
+           2026-12-19 progress line under UVS-05 and NODE-EXCHANGE.md section 5):
+           a relay-mode setting, off by default, with a warning; clients list
+           announced relays and use one only after the user adds it
        [ ] too few nodes (N2): count distinct networks; publish through the user's
            relay, else wait, with "not published: network too small" shown
        [ ] lookups (N3): cache, look up when a reconnect fails, decoy lookups (MVP);

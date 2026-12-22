@@ -289,6 +289,83 @@ and the relay limit; `Network/DHT.hs` what a node does with a record.
   reconnect fails) and decoy lookups for random keys. MVP2: lookups through
   the user's relay. Research: onion-routed lookups.
 
+**N1 built (2026-12-19, lane A; queue A5 part 5).** As decided, with these
+values (all T01/T03 open for review before the wire freeze):
+
+- **The setting.** `relay_announce = on` (switch `--relay-announce`), off
+  by default; `umbravox relay` prints the warning at the start, which
+  also names what else the operator consents to: the process then serves
+  DHT requests for other nodes and stores their sealed records and relay
+  announcements. It needs
+  `relay_host` (the default `<host>` is refused: fail closed) and
+  `dht_bootstrap` nodes, and takes `relay_dht_port` (default 7854). The
+  relay then runs a DHT node of its own with a fresh key per boot (never
+  its relay key across two protocols) and publishes its entry every 900 s
+  from the service's announce round, which says what it did: kept here
+  or not (a full replay window), and how many nodes were asked (a node
+  asked is not a node that kept it).
+- **The record.** A `SignedRecord` in the new namespace
+  `uv-relay-announce-v1` (the second namespace a node keeps; presence v2
+  is the other) under the key of its own owner,
+  `SHA-256("UmbraVOX-DHT-RelayAnnounce-v1" || owner)`, so only the
+  announcer can write its slot. The owner key is Ed25519 of a seed derived
+  from the relay's X25519 secret, `HKDF-SHA256(salt
+  "UmbraVOX_RelayAnnounceKey_v1", IKM secret, info "ed25519", 32)`: a
+  relay needs no second key file. Payload: `version(1) || port(2) ||
+  hostLen(1) || host || relayKey(32)`; TTL 3600 s. The host is strictly
+  bounded (ASCII letters, digits, `.`, `-`, `:`, 1..253 bytes, a letter or
+  digit first and last, no `..`), so a listing can carry no terminal
+  markup. Nothing provably binds the owner key to the relay key (the
+  reader learns the owner key from the record itself): a signature shows
+  that the announcer holds the owner secret. The relay is authenticated
+  where it matters, by the Noise IK handshake against the key of the entry
+  the user added, so a record naming a wrong address or key for a real
+  relay fails there and is never used.
+- **Storage.** A plain `Store` at the closest nodes (`fluffKeeping`, kept
+  here too), not through a Dandelion++ stem: a public relay announces its
+  own address. `Store` and `StemStore` share one check (`checkedRecord`):
+  by namespace, a relay announcement under its own slot (`checkAnnouncement`:
+  fresh, well signed, payload decodes) or a presence v2 record under its
+  slot; the replay window is written for both.
+- **The listing.** New DHT messages `ListRelays` (0x0D: NodeId) and
+  `ListRelaysReply` (0x0E: NodeId + count(1) + [len(2) + raw record]; at
+  most 8 records of at most 2048 bytes, 3000 bytes together; a count over
+  8, a record over 2048 bytes and trailing bytes do not decode). A node
+  keeps an index of the announcements it stored (at most 32, newest first,
+  one per slot; a record that is no longer fresh leaves it at the next
+  listing, and only that record: an announcement kept during those checks
+  stays) and answers at most once per requester per 60 s (as
+  `SampleNodes`; a refused request gets an empty list, which the client's
+  wording says). A client asks 3 random dialable nodes, keeps only a reply
+  that names the node asked, checks every record itself (its slot, fresh,
+  signed, payload decodes) and shows at most 8 distinct entries
+  (`listAnnouncedRelays`, `Network/DHT.hs`).
+- **The client.** Settings > Discovery > 6 opens the Announced relays
+  dialog (command `CmdOpenAnnouncedRelays`): the listing with the warning
+  that anyone may announce one and none is used until added; `a`/Enter
+  puts the selected entry into the existing relays prompt (confirmed list
+  = `CmdSetRelays` = `applyRelaySetting`, the only way a relay is
+  configured), `r` or the dialog's List again button lists again (the same
+  action: the last listing is forgotten first, then the command asks
+  anew; an IPv6 literal is shown bracketed with its port). A listing is made only with Internet
+  discovery on; offline, relay-only and discovery-off say so instead.
+  Nothing of the listing is stored; `relays.announced` logs `found`.
+- **Residual.** A record under a key that is not its own slot is kept
+  nowhere (`checkedRecord`), but anyone may announce under a slot of its
+  own, and Sybil announcements are expected: the user's approval is the
+  mitigation for use, not for finding (an attacker holding 32 identities
+  can sign and re-store a record each continuously, so the index (32,
+  newest first) and the listing (the first 8) of every storer show only
+  its relays and honest announcements are crowded out of discovery; an
+  owner item next to the Sybil note: one entry per announcing address, or
+  a larger served sample); a record may name a real relay's key at a wrong
+  host (fails at the handshake, confusion only); the listing is the view of
+  three nodes, their answers taken in turn (the first record of each, then
+  the second), so one bad peer among those asked cannot fill the 8 shown and
+  hide the others' (this does not help against 32 identities that fill the
+  index of every node); a listing within the 60 s interval of the same nodes may
+  come back empty, and the status says so.
+
 ## 6. Acceptance
 
 - The relay announcement: off by default; a client never uses an announced
@@ -308,9 +385,27 @@ and the relay limit; `Network/DHT.hs` what a node does with a record.
   `mvpExcludedFeatures` change with them, and the `dandelion` suite becomes
   an MVP suite.
 
-Status 2026-12-19 (section 4 built; section 5 not):
+Status 2026-12-19 (section 4 built; section 5: N1 built, N2 and N3 not):
 
-- Relay announcement (N1): not built.
+- Relay announcement (N1): built 2026-12-19 ("N1 built" above; suite
+  `relay-announce`: the entry and its bounds, the keys, the record (fresh,
+  expired, another key, a tampered payload and a tampered signature, forged,
+  another namespace), the codec
+  (bounds, malformed), the index (32 kept, newest first, replaced, expired
+  gone, the limiter), a leg over a real service node (published and kept
+  under its slot, listed by another client, nothing under another key, a
+  raw `ListRelays`), and the client (`testClientNeverUses`: offline,
+  relay-only and discovery off say so, an IPv6 literal is shown bracketed;
+  over a real node the dialog lists
+  the relay, nothing is configured, Enter opens the relays prompt with the
+  entry, confirming it adds it, and `r` and the List again button each list
+  again; on an 80x24 terminal the scrolled dialog's entries and buttons take
+  the clicks and Up/Down keep the selected entry drawn; a refused listing is
+  made anew when the dialog is opened again; one peer answering eight does
+  not hide another's one). Acceptance, the first line: off by default
+  (`options` `testRelayAnnounceOffByDefault`, `relay-runtime`), never used
+  before the user adds it, malformed and oversize announcements do not
+  decode and are kept nowhere.
 - The distinct-network count and the decoy lookups (N2, N3): not built.
 - Unit tests, built: `SampleNodes` (`node-exchange`); `StemStore` encoding
   with malformed, oversize and truncated input (`dandelion` `testStemCodec`);

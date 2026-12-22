@@ -19,6 +19,9 @@
 -- > 0x0A ObservedAddr      (WF-08: the address the responder sees the requester at)
 -- > 0x0B ObservedAddrReply (NodeId + addrLen(1) + addr; NODE-EXCHANGE.md section 3)
 -- > 0x0C StemStore         (NodeId + key + value + hops(1); NODE-EXCHANGE.md section 4)
+-- > 0x0D ListRelays        (NodeId; the relay announcements this node keeps, N1)
+-- > 0x0E ListRelaysReply   (NodeId + count(1) + [len(2) + raw record]; at most
+--                          'maxRelayReply' records of at most 'recordMaxSize' bytes)
 --
 -- See: doc/DHT-NETWORK-PLAN.md section 1.3
 module UmbraVox.Network.DHT.RPC
@@ -39,6 +42,8 @@ import Data.Word (Word64, Word8)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as BC
 
+import UmbraVox.Network.DHT.Record (recordMaxSize)
+import UmbraVox.Network.DHT.RelayAnnounce (maxRelayReply)
 import UmbraVox.Network.DHT.Types
     ( DHTMessage(..), DHTNode(..), NodeId(..), maxSampleNodes, maxStemHops )
 
@@ -132,6 +137,15 @@ encodeDHTMessage msg = case msg of
         BS.singleton 0x0C <> encodeNodeId sender
             <> encodeBytes key <> encodeBytes value <> BS.singleton (fromIntegral hops)
 
+    ListRelays sender ->
+        BS.singleton 0x0D <> encodeNodeId sender
+
+    ListRelaysReply sender records ->
+        BS.singleton 0x0E <> encodeNodeId sender
+            <> BS.singleton (fromIntegral (length kept))
+            <> BS.concat [putBE16 (BS.length r) <> r | r <- kept]
+      where kept = take maxRelayReply records
+
 ------------------------------------------------------------------------
 -- Decoding
 ------------------------------------------------------------------------
@@ -157,7 +171,37 @@ decodeDHTMessage bs
         0x0A -> decodeObservedAddrMsg (BS.drop 1 bs)
         0x0B -> decodeObservedAddrReply (BS.drop 1 bs)
         0x0C -> decodeStemStore (BS.drop 1 bs)
+        0x0D -> decodeListRelays (BS.drop 1 bs)
+        0x0E -> decodeListRelaysReply (BS.drop 1 bs)
         _    -> Nothing
+
+-- | Decode ListRelays: NodeId(32).
+decodeListRelays :: ByteString -> Maybe DHTMessage
+decodeListRelays bs = do
+    (sender, rest) <- takeNodeId bs
+    guardEmpty rest
+    Just (ListRelays sender)
+
+-- | Decode ListRelaysReply: NodeId(32) + count(1) + records, at most
+-- 'maxRelayReply' of at most 'recordMaxSize' bytes each (a longer count is
+-- refused before anything is read); trailing bytes do not decode.
+decodeListRelaysReply :: ByteString -> Maybe DHTMessage
+decodeListRelaysReply bs = do
+    (sender, rest) <- takeNodeId bs
+    (countB, r1) <- BS.uncons rest
+    let count = fromIntegral countB :: Int
+    if count > maxRelayReply then Nothing else do
+        (records, r2) <- takeRecords count r1 []
+        guardEmpty r2
+        Just (ListRelaysReply sender records)
+
+takeRecords :: Int -> ByteString -> [ByteString] -> Maybe ([ByteString], ByteString)
+takeRecords 0 rest acc = Just (reverse acc, rest)
+takeRecords n rest acc = do
+    len <- getBE16Safe rest 0
+    if len > recordMaxSize || BS.length rest < 2 + len
+        then Nothing
+        else takeRecords (n - 1) (BS.drop (2 + len) rest) (BS.take len (BS.drop 2 rest) : acc)
 
 -- | Decode StemStore: NodeId(32) + key + value + hops(1).  A hop count
 -- past 'maxStemHops' and trailing bytes do not decode.

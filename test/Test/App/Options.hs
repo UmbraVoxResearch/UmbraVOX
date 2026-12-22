@@ -27,6 +27,7 @@ runTests = do
         , testUnsafeFileRefused
         , testMissingNamedFile
         , testInitEverythingOff
+        , testRelayAnnounceOffByDefault
         , testWriteConfigInit
         , testNoEnvironmentVariables
         ]
@@ -139,8 +140,31 @@ testInitEverythingOff = do
         relay = parsed (configInitText RoleRelay)
     assertEq "config init writes a file that parses with everything off"
         ( Right noOptions { optDHT = Just False, optDHTBootstrapNode = Just False }
-        , Right noOptions, Just RoleRelay, Nothing )
+        , Right noOptions { optRelayAnnounce = Just False }, Just RoleRelay, Nothing )
         (boot, relay, parseRole "relay", parseRole "client")
+
+-- | N1: the relay announcement is off unless said on, from the file or the
+-- switch, and the relay role's file names it with its warning.
+testRelayAnnounceOffByDefault :: IO Bool
+testRelayAnnounceOffByDefault = do
+    let file = parsed ("relay_key_file = k\nrelay_announce = on\nrelay_dht_port = 17999\n"
+                       ++ "dht_bootstrap = 192.0.2.1:7854#" ++ replicate 64 'a' ++ "\n")
+        sw = parseSwitches ["--relay-announce", "--relay-dht-port", "18000", "--port", "1"]
+        roleText = configInitText RoleRelay
+    r1 <- assertEq "relay_announce = on, relay_dht_port and dht_bootstrap parse"
+        (Right noOptions { optRelayKeyFile = Just "k", optRelayAnnounce = Just True
+                         , optRelayDHTPort = Just 17999
+                         , optDHTBootstrap = Just ("192.0.2.1:7854#" ++ replicate 64 'a') }) file
+    r2 <- assertEq "--relay-announce turns it on for the run; a bad port is refused"
+        (True, True)
+        ( either (const False) (\(f, _) -> optRelayAnnounce (f noOptions) == Just True) sw
+        , isLeftWith "relay_dht_port: a number from 1 to 65535"
+            (parsed "relay_dht_port = 70000\n") )
+    r3 <- assertEq "the relay role's file names the announcement, off, with its warning"
+        (True, True)
+        ( "relay_announce = off" `elem` lines roleText
+        , any ("listing is public" `isInfixOf`) (lines roleText) )
+    pure (r1 && r2 && r3)
 
 -- | @umbravox config init@ writes the file mode 0600, never over an
 -- existing one, and the file it wrote is accepted by 'loadOptions'.
@@ -156,7 +180,8 @@ testWriteConfigInit = do
     loaded <- loadOptions True (\o -> o { optConfig = Just path })
     _ <- try (removeFile path) :: IO (Either SomeException ())
     assertEq "config init: 0600, not overwritten, loads with everything off"
-        (Right (), 0o600, True, Right noOptions { optConfig = Just path })
+        -- The relay role's file names relay_announce = off (N1): parsed as off.
+        (Right (), 0o600, True, Right noOptions { optConfig = Just path, optRelayAnnounce = Just False })
         ( first, mode .&. 0o777
         , either ("not overwritten" `isInfixOf`) (const False) second, loaded )
 

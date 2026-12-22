@@ -16,8 +16,9 @@ import UmbraVox.TUI.Actions
     )
 import UmbraVox.Crypto.SecureBytes (toByteString)
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
-import Control.Monad (void)
+import Control.Monad (unless, void)
 import Data.IORef (readIORef, writeIORef, modifyIORef')
+import Data.Either (isRight)
 import Data.List (isPrefixOf, nub)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as C8
@@ -37,7 +38,7 @@ import UmbraVox.TUI.RuntimeSettings
     )
 import UmbraVox.TUI.RuntimeNetwork
     ( applyListenPort, connectGroupTargets, connectToPeer, connectWithCard, dhtBootstrapEntry, startDHTParticipation
-    , startListenerOnPort, stopDHTParticipation, getOrCreateIdentity, syncListener )
+    , startListenerOnPort, stopDHTParticipation, getOrCreateIdentity, listAnnouncedRelays, syncListener )
 import UmbraVox.TUI.ContactCard (addContactFromCard, showContactCard)
 import UmbraVox.TUI.Requests (answerRequests, requestsPrompt)
 import UmbraVox.TUI.IdentityPayload (decodeIdentityHex)
@@ -146,6 +147,17 @@ dispatchCommand st cmd = case cmd of
     CmdToggleOffline       -> toggleOffline st
     CmdLock                -> lockApp st
     CmdSetRelays raw       -> getOrCreateIdentity (asConfig st) >>= \ik -> applyRelaySetting st ik raw
+    -- N1: the dialog, and a listing unless one succeeded (it says what
+    -- is off instead of listing; such a refusal or a failure may no
+    -- longer hold, so it is not kept).
+    CmdOpenAnnouncedRelays -> do
+        writeIORef (asDialogScroll st) 0
+        writeIORef (cfgAnnouncedRelaySel (asConfig st)) 0
+        writeIORef (asDialogMode st) (Just DlgAnnouncedRelays)
+        listed <- readIORef (cfgAnnouncedRelays (asConfig st))
+        unless (maybe False isRight listed) $ do
+            writeIORef (cfgAnnouncedRelays (asConfig st)) Nothing
+            listAnnouncedRelays st
     CmdSetContactRelayPort raw -> getOrCreateIdentity (asConfig st) >>= \ik -> applyContactRelayPort st ik raw
     CmdTogglePersistentStorage -> togglePersistentStorageSetting st
     CmdToggleAutoSave      -> toggleAutoSaveSetting st

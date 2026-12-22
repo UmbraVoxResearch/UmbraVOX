@@ -235,7 +235,17 @@ T04 section 13).
   - a file readable by group or others is refused, so is a malformed one;
   - an existing key is never overwritten.
 - **It prints its entry** (`host:port#key`, the host from `--host`) for the
-  operator to share. It is announced nowhere.
+  operator to share. It is announced nowhere unless `relay_announce = on`
+  (N1, off by default; owner decision 2026-12-17; NODE-EXCHANGE.md section
+  5 "N1 built"): then, with `relay_host` and `dht_bootstrap` (otherwise the
+  start is refused), the relay runs a DHT node of its own (a fresh key per
+  boot, `relay_dht_port`) that publishes the entry every 15 minutes as a
+  signed record; the start prints the warning that the address and key
+  are then public and that the process then also serves DHT requests for
+  other nodes and stores their sealed records and relay announcements.
+  Clients list the announced relays (Settings > Discovery
+  > 6) and use one only after the user adds it; the handshake checks the
+  key the entry names.
 - **Policy:** `RelayPublic`, with the default limits.
 - **Limits for strangers.** The per-key limit gives no protection here,
   since parked clients use fresh keys; the per-address and global limits
@@ -246,7 +256,10 @@ T04 section 13).
   - the key file is created 0600 and reloads to the same key;
   - a file readable by others is refused;
   - a malformed file is refused and not overwritten;
-  - a stranger parks and another joins at a started node.
+  - a stranger parks and another joins at a started node;
+  - the announcement is off by default and refuses the start without a
+    host to announce, then without a bootstrap node (N1; the record, the
+    listing and the client are suite `relay-announce`).
 
 ## Fast and Private (item 5)
 

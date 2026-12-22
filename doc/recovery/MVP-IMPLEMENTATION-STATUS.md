@@ -9,6 +9,32 @@ No entry is assurance by itself; the release gate is
 
 ## Implemented in this candidate
 
+### A5 (part 5) — Relay announcements in the DHT (N1; owner decision 2026-12-17) (2026-12-19)
+- `relay_announce = on` (off by default, warned at the start; needs
+  `relay_host` and `dht_bootstrap`; `relay_dht_port`) makes `umbravox
+  relay` run a DHT node of its own (a fresh key per boot) and publish its
+  entry every 900 s as a signed record in the namespace
+  `uv-relay-announce-v1` under its owner's slot
+  (`SHA-256("UmbraVOX-DHT-RelayAnnounce-v1" || owner)`; the owner key is
+  Ed25519 of a seed derived from the relay's X25519 secret; TTL 3600 s;
+  the host strictly bounded). T01/T03 open: the namespace, the labels, the
+  payload layout, the type bytes 0x0D/0x0E.
+- A node keeps such a record only under its own slot, fresh, signed and
+  decodable, at most 32 (newest first, one per slot), and answers
+  `ListRelays` once per requester per 60 s with at most 8 records (3000
+  bytes together); oversize, over-count and trailing input does not
+  decode.
+- The client (Settings > Discovery > 6, Announced relays) lists what three
+  of its nodes keep, checks every record itself, and never uses a listed
+  relay: `a`/Enter goes through the relays prompt, whose confirmed list is
+  the relays setting. Only with Internet discovery on; offline, relay-only
+  and discovery off say so. Nothing of a listing is stored.
+- Suite `relay-announce` (new; network shard, MVP and core lists);
+  `relay-runtime` and `options` extended. Threat model A70.
+  Checks: see the HANDOFF entry "A5 Relay announcements in the DHT, part 5
+  (N1)" (devbuild, suites, complexity on the final tree, 2026-12-22; not `./uv build`, `./uv test`,
+  `secure-mvp-strict`, `./uv check` as a whole).
+
 ### Live relay — a connection is closed only by its own thread (TODO list E) (2026-12-19)
 - Finding: live-relay "20 immediate joins, each acknowledged in order"
   failed in the strict gate of the batch (18 of 20 rounds). The relay

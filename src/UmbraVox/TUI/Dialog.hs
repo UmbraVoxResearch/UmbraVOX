@@ -26,6 +26,7 @@ module UmbraVox.TUI.Dialog
     , regenKeyOverlayLines, renderRegenKeyOverlay
     , exportWarnOverlayLines, exportKeysOverlayLines, invitationOverlayLines
     , privacyOverlayLines, invitationCarries, privacySettingLabel
+    , announcedRelaysOverlayLines
     , renderPromptOverlay
     , renderDropdown
     , insertLinkOverlayLines
@@ -47,6 +48,7 @@ import Control.Monad (forM_, when)
 import Data.IORef (readIORef)
 import Data.Char (toLower, toUpper, isSpace)
 import Data.List (dropWhileEnd, intercalate)
+import Numeric (showHex)
 import System.IO (hFlush, stdout)
 import UmbraVox.App.Capabilities (Capability(..), capabilityAllowed)
 import UmbraVox.BuildProfile
@@ -66,6 +68,7 @@ import UmbraVox.Network.ProviderCatalog
     )
 import UmbraVox.Network.ProviderRuntime (activeRuntimeProvider)
 import UmbraVox.Network.Discovery (DiscoverySource(..))
+import UmbraVox.Network.LiveRelay.Protocol (RelayEntry(..))
 import UmbraVox.Network.PeerManager (PeerInfo(..), PeerSource(..), getActivePeers)
 import qualified Data.Set as Set
 import qualified UmbraVox.Version
@@ -89,6 +92,7 @@ import UmbraVox.Network.MDNS (MDNSPeer(..))
 import qualified Data.Map.Strict as Map
 import qualified Data.ByteString as BS
 import UmbraVox.Identity.Pin (Invitation(..), parseInvitationURI)
+import UmbraVox.Protocol.Encoding (renderHostPort)
 
 -- Overlays ----------------------------------------------------------------
 overlayBounds :: Layout -> Int -> (Int, Int, Int, Int)
@@ -895,6 +899,7 @@ settingsDiscoveryTab ctx = do
         ++
         [ "   4. Peers option:  [" ++ tf (srcOn DiscConfigFile) ++ "]"
         , "   5. DHT:           [" ++ tf (srcOn DiscDHT) ++ "]"
+        , "   6. Announced relays: list the relays announced in the DHT (N1)"
         , ""
         , " Active: " ++ show active ++ " of " ++ show (length offered) ++ " sources"
         , ""
@@ -1207,6 +1212,47 @@ privacyOverlayLines st = do
 
 onOffLabel :: Bool -> String
 onOffLabel b = if b then "ON " else "OFF"
+
+-- | The Announced relays dialog (N1, Settings > Discovery > 6): the
+-- relays announced in the DHT, as the last listing found them, with the
+-- warning that a listing is no trust and nothing is used until the user
+-- adds one (a, confirmed in the relays prompt).  A host comes from a
+-- record that was checked to hold ASCII letters, digits, '.', '-' and
+-- ':' only, and is cut to fit; the key is shown short.
+announcedRelaysOverlayLines :: AppState -> IO [String]
+announcedRelaysOverlayLines st = do
+    let cfg = asConfig st
+    listed <- readIORef (cfgAnnouncedRelays cfg)
+    sel <- readIORef (cfgAnnouncedRelaySel cfg)
+    configured <- readIORef (cfgRelayEntries cfg)
+    let body = case listed of
+            Nothing -> [" Listing the relays announced in the DHT...", ""]
+            Just (Left why) -> [" " ++ why, ""]
+            Just (Right []) ->
+                [ " No relay announced in the DHT was found.  Nodes keep an announcement"
+                , " for an hour; a relay publishes one every 15 minutes.", "" ]
+            Just (Right es) -> concatMap (entryLines configured sel) (zip [0 :: Int ..] es) ++ [""]
+    pure $
+        [ " Announced relays   (listed, never trusted: anyone may announce one)"
+        , ""
+        , " A relay sees who connects and when (not content).  None of these is"
+        , " used until you add it: a adds the selected one to your relays and you"
+        , " confirm that list (Settings, F2: Discovery, 7).  A relay is checked by"
+        , " the handshake against the key it names when a client connects to it."
+        , "" ]
+        ++ body
+        ++ [ " Up/Down select, a add the selected relay, r list again, Esc close."
+           , ""
+           , "[ Add selected ]  [ List again ]  [ Close ]" ]
+  where
+    entryLines configured sel (i, e) =
+        let mark = if i == sel then ">" else " "
+            -- A host is cut to fit; an IPv6 literal is bracketed.
+            where_ = trimToWidth 44 (renderHostPort (reHost e) (rePort e))
+            state = if e `elem` configured then "in your relays" else "key " ++ shortHex (reKey e)
+        in [ " " ++ mark ++ " " ++ show (i + 1) ++ ". " ++ padR 46 where_ ++ state ]
+    shortHex key = concatMap hex2 (BS.unpack (BS.take 8 key))
+    hex2 w = let h = showHex w "" in if length h == 1 then '0' : h else h
 
 -- | The panel's entry for a setting: its number, name, value and meaning.
 panelSetting :: Int -> String -> String -> String -> String

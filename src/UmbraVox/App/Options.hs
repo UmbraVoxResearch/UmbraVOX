@@ -78,11 +78,17 @@ data Options = Options
     , optRelayKeyFile       :: Maybe FilePath
     , optRelayPort          :: Maybe Int
     , optRelayHost          :: Maybe String
+    , optRelayAnnounce      :: Maybe Bool
+      -- ^ @relay_announce@: the relay announces its entry in the DHT (N1;
+      --   off by default, warned about at the start).
+    , optRelayDHTPort       :: Maybe Int
+      -- ^ @relay_dht_port@: the announcing node's DHT listen port.
     } deriving stock (Eq, Show)
 
 noOptions :: Options
 noOptions = Options Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing
     Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing
+    Nothing Nothing
 
 {-# NOINLINE optionsRef #-}
 optionsRef :: IORef Options
@@ -136,6 +142,11 @@ optionKeys =
     , strKey "relay_key_file" "umbravox relay: the relay key file" (\v o -> o { optRelayKeyFile = v })
     , intKey "relay_port" "umbravox relay: TCP port" (\v o -> o { optRelayPort = v }) 1 65535
     , strKey "relay_host" "umbravox relay: host shown in the entry" (\v o -> o { optRelayHost = v })
+    , flagKey "relay_announce"
+        "umbravox relay: publish its entry in the DHT (N1; off by default: a listing is public)"
+        (\v o -> o { optRelayAnnounce = v })
+    , intKey "relay_dht_port" "umbravox relay: DHT port of its announcing node"
+        (\v o -> o { optRelayDHTPort = v }) 1 65535
     ]
 
 -- | A string key: nothing when the value is empty.
@@ -324,7 +335,7 @@ configInitText role = unlines $
         RoleRelay -> "public relay"
     roleKeys = case role of
         RoleBootstrap -> ["dht", "dht_bootstrap_node", "advertised_endpoint", "port", "dht_bootstrap"]
-        RoleRelay -> ["relay_key_file", "relay_port", "relay_host"]
+        RoleRelay -> ["relay_key_file", "relay_port", "relay_host", "relay_announce", "relay_dht_port", "dht_bootstrap"]
     entry n = case lookupKey n of
         Nothing -> []
         Just k -> ["# " ++ okHelp k, okName k ++ " = " ++ off k, ""]

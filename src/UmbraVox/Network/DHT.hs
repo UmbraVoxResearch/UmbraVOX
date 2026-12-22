@@ -21,6 +21,9 @@ module UmbraVox.Network.DHT
     , PresenceError(..)
     , publishPresence
     , resolvePresence
+      -- * Relay announcements (NODE-EXCHANGE.md section 5, N1)
+    , publishRelayAnnounce
+    , listAnnouncedRelays
     , handleMessage
     , handleMessageWith
     , handleMessageObserved
@@ -39,9 +42,10 @@ module UmbraVox.Network.DHT
 
 import Control.Concurrent (forkIO, threadDelay)
 import Control.Exception (SomeException, try)
-import Control.Monad (unless, void)
+import Control.Monad (foldM, unless, void, when)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
+import Data.List (transpose)
 import Data.Word (Word64)
 
 import qualified UmbraVox.Crypto.Generated.FFI.SHA256 as SHA256FFI
@@ -83,6 +87,11 @@ import UmbraVox.Network.DHT.Record
 import UmbraVox.Network.DHT.Presence
     ( SlotKeys(..), deriveSlotKeys, openPresence, presenceEpoch
     , presenceNamespace, sealPresence, slotStorageKey )
+import UmbraVox.Network.DHT.NodeExchange (randomSample)
+import UmbraVox.Network.DHT.RelayAnnounce
+    ( AnnounceEntry(..), RelayAnnounceIndex, admitAnnounceList, announcedRecords
+    , announceSlotKey, checkAnnouncement, maxRelayReply, newRelayAnnounceIndex
+    , rememberAnnouncement, relayAnnounceNamespace, signAnnouncement )
 import UmbraVox.Crypto.ConstantTime (constantEq)
 import UmbraVox.Network.DHT.Stem
 import UmbraVox.Network.DHT.Types
@@ -122,6 +131,9 @@ data DHTState = DHTState
       -- | Dandelion++: the stem graph, the fail-safes and the relay limits
       -- ("UmbraVox.Network.DHT.Stem").
     , dhStem :: !StemState
+      -- | The relay announcements this node kept, for 'ListRelays'
+      -- (N1, "UmbraVox.Network.DHT.RelayAnnounce").
+    , dhRelayAnnounces :: !RelayAnnounceIndex
     }
 
 -- | Create a new DHT state from configuration and identity public key.
@@ -144,6 +156,7 @@ newDHTState cfg identityPubKey mBootSalt = do
     selfKeys <- newIORef Set.empty
     sampleLimiter <- newSampleLimiter
     stem <- newStemState
+    relayAnnounces <- newRelayAnnounceIndex
     return DHTState
         { dhConfig       = cfg
         , dhRoutingTable = rt
@@ -153,6 +166,7 @@ newDHTState cfg identityPubKey mBootSalt = do
         , dhSelfKeys     = selfKeys
         , dhSampleLimiter = sampleLimiter
         , dhStem         = stem
+        , dhRelayAnnounces = relayAnnounces
         }
 
 ------------------------------------------------------------------------
@@ -397,7 +411,7 @@ closestNodes st key = do
 -- acknowledges the refusal like a relay, so the previous hop registers
 -- its fail-safe and the record reaches the DHT through it.  Otherwise the
 -- sender must be authenticated by the transport, the record passes
--- 'checkedPresence' and the sender is within its budget ('admitRelay':
+-- 'checkedRecord' and the sender is within its budget ('admitRelay':
 -- one per sender at every hop, the hop count being the sender's claim);
 -- nothing of a refused record is kept or relayed.  An admitted record is
 -- routed ('routeRecord'): fluffed here or forwarded.
@@ -415,7 +429,7 @@ relayStem st mSender sender key value hops now = do
     if Set.member key selfKeys
         then pure StemRefused
         else do
-            mRecord <- checkedPresence st key value now
+            mRecord <- checkedRecord st key value now
             case mRecord of
                 Nothing -> pure StemRefused
                 Just record
@@ -562,6 +576,78 @@ resolvePresence st pinned capability now sendRPC = go PresenceNotFound epochs
                             Left err -> go (PresenceRecordError err) rest
 
 ------------------------------------------------------------------------
+-- Relay announcements (NODE-EXCHANGE.md section 5, N1)
+------------------------------------------------------------------------
+
+-- | Peers asked for their relay announcements in one listing round.
+relayListPeers :: Int
+relayListPeers = 3
+
+-- | Publish a relay's announcement (N1): sign it for the announcer's own
+-- slot ('signAnnouncement'), keep it here and 'Store' it at the @k@
+-- closest addressed nodes ('fluffKeeping'; a public relay's address is
+-- what it announces, so no stem).  Returns whether it was kept here and
+-- the peers asked, as 'fluffKeeping' does ('Left' when it was neither
+-- kept nor sent, or for a bad secret or entry), so the caller can say
+-- what became of it.  The caller owns scheduling: announcements at least
+-- one second apart, as presence (the replay window).
+publishRelayAnnounce
+    :: DHTState
+    -> ByteString      -- ^ the relay's X25519 secret key (32 bytes)
+    -> AnnounceEntry
+    -> Word64          -- ^ now (POSIX seconds)
+    -> SendRPC
+    -> IO (Either RecordError (Bool, Int))
+publishRelayAnnounce st secret entry now sendRPC = do
+    er <- signAnnouncement secret entry now
+    case er of
+        Left e -> pure (Left e)
+        Right (key, record) -> fluffKeeping st key record sendRPC
+
+-- | List the relay announcements of the network as this node sees it:
+-- ask up to 'relayListPeers' random dialable nodes ('ListRelays'), keep
+-- the records that are the peer's own answer ('ListRelaysReply' from the
+-- node asked) and check each one here ('checkAnnouncement': its own
+-- slot, fresh, well signed, a payload that decodes).  At most
+-- 'maxRelayReply' distinct entries, taken from the answers in turn (the
+-- first record of each peer, then the second), so one peer asked cannot
+-- fill the list and hide what the others returned.  A listing
+-- is no trust: the relay is authenticated by the handshake when the
+-- user adds it and a client connects.
+listAnnouncedRelays
+    :: DHTState
+    -> SendRPC
+    -> Word64          -- ^ now (POSIX seconds)
+    -> IO [AnnounceEntry]
+listAnnouncedRelays st sendRPC now = do
+    nodes <- dialableNodes (dhRoutingTable st)
+    peers <- randomSample relayListPeers nodes
+    answers <- mapM (askPeer st sendRPC) peers
+    foldM (keepFresh now) [] (concat (transpose answers))
+
+-- | One peer's records: a 'ListRelaysReply' that names the peer asked.
+askPeer :: DHTState -> SendRPC -> DHTNode -> IO [ByteString]
+askPeer st send peer = do
+    r <- try (send peer (ListRelays (dhSelfId st)))
+    pure $ case r :: Either SomeException (Maybe DHTMessage) of
+        Right (Just (ListRelaysReply sender records)) | sender == dhtNodeId peer -> records
+        _ -> []
+
+-- | One more raw record: kept when it is a fresh announcement under its
+-- own slot and names an entry not listed yet; at most 'maxRelayReply'.
+keepFresh :: Word64 -> [AnnounceEntry] -> ByteString -> IO [AnnounceEntry]
+keepFresh now acc raw =
+    case decodeRecord raw of
+        Left _ -> pure acc
+        Right _ | length acc >= maxRelayReply -> pure acc
+        Right record -> do
+            key <- announceSlotKey (srOwner record)
+            ok <- checkAnnouncement key raw now
+            pure $ case ok of
+                Just (entry, _) | entry `notElem` acc -> acc ++ [entry]
+                _ -> acc
+
+------------------------------------------------------------------------
 -- Message handling
 ------------------------------------------------------------------------
 
@@ -636,7 +722,7 @@ dispatchMessage st msg mSender mObserved now =
 
         Store _senderId key value ->
             -- M40 closure: only presence records under their own slot,
-            -- fresh and well signed ('checkedPresence'), are kept, and
+            -- fresh and well signed ('checkedRecord'), are kept, and
             -- only once (the replay window).  A refused one is not
             -- answered; the transport acknowledges it like an accepted one.
             checkedThen st key value now (void . keepRecord st key)
@@ -646,6 +732,13 @@ dispatchMessage st msg mSender mObserved now =
         -- at once, the relay runs on in the background.
         StemStore sender key value hops ->
             relayStem st mSender sender key value hops now >> pure Nothing
+
+        -- N1: the relay announcements this node keeps, at most once per
+        -- requester per interval (a refused request gets an empty list).
+        ListRelays senderId -> do
+            allowed <- admitAnnounceList (dhRelayAnnounces st) senderId now
+            records <- if allowed then announcedRecords (dhRelayAnnounces st) now else pure []
+            return (Just (ListRelaysReply (dhSelfId st) records))
 
         FindValue _senderId key -> do
             mVal <- localLookup (dhStore st) key now
@@ -663,29 +756,37 @@ dispatchMessage st msg mSender mObserved now =
         FindValueReply _ _ -> return Nothing
         SampleNodesReply _ _ -> return Nothing
         ObservedAddrReply _ _ -> return Nothing
+        ListRelaysReply _ _ -> return Nothing
 
 -- | The checks every record passes before this node keeps or relays it:
--- a presence v2 record under the key of its own slot (so only the
--- holders of a slot's capability can write it), fresh and well signed
--- ('verifyRecord').  Nothing is recorded here; 'keepRecord' keeps the
+-- a record under the key of its own slot (so only the holders of a
+-- slot's capability, or the announcer, can write it), fresh and well
+-- signed ('verifyRecord').  Two namespaces are kept: presence v2
+-- ('slotStorageKey') and relay announcements (N1,
+-- 'UmbraVox.Network.DHT.RelayAnnounce.checkAnnouncement', which also
+-- checks the payload).  Nothing is recorded here; 'keepRecord' keeps the
 -- replay window.
-checkedPresence :: DHTState -> ByteString -> ByteString -> Word64 -> IO (Maybe SignedRecord)
-checkedPresence _st key value now =
+checkedRecord :: DHTState -> ByteString -> ByteString -> Word64 -> IO (Maybe SignedRecord)
+checkedRecord _st key value now =
     case decodeRecord value of
         Left _ -> pure Nothing
-        Right record -> do
-            slotKey <- slotStorageKey (srOwner record)
-            verified <- if srNamespace record /= presenceNamespace
-                            || not (constantEq key slotKey)
-                then pure (Left (RecordMalformed "not a presence slot"))
-                else verifyRecord record now
-            pure (either (const Nothing) (const (Just record)) verified)
+        Right record
+            | srNamespace record == relayAnnounceNamespace -> do
+                ok <- checkAnnouncement key value now
+                pure (fmap snd ok)
+            | otherwise -> do
+                slotKey <- slotStorageKey (srOwner record)
+                verified <- if srNamespace record /= presenceNamespace
+                                || not (constantEq key slotKey)
+                    then pure (Left (RecordMalformed "not a presence slot"))
+                    else verifyRecord record now
+                pure (either (const Nothing) (const (Just record)) verified)
 
--- | 'checkedPresence', then what to do with the record.
+-- | 'checkedRecord', then what to do with the record.
 checkedThen :: DHTState -> ByteString -> ByteString -> Word64
             -> (SignedRecord -> IO ()) -> IO (Maybe DHTMessage)
 checkedThen st key value now act = do
-    mRecord <- checkedPresence st key value now
+    mRecord <- checkedRecord st key value now
     case mRecord of
         Nothing    -> pure Nothing
         Just record -> act record >> pure Nothing
@@ -700,6 +801,10 @@ keepRecordE st key record = do
         Left e -> pure (Left e)
         Right () -> do
             _ <- localStore (dhStore st) key (encodeRecord record) (srExpiry record)
+            -- A relay announcement this node kept is also what it lists
+            -- (N1); the index drops it when it is no longer fresh.
+            when (srNamespace record == relayAnnounceNamespace) $
+                rememberAnnouncement (dhRelayAnnounces st) key (encodeRecord record)
             pure (Right ())
 
 -- | 'keepRecordE' as a yes.
@@ -744,6 +849,8 @@ messageSender (SampleNodesReply nid _) = nid
 messageSender (ObservedAddr nid)   = nid
 messageSender (ObservedAddrReply nid _) = nid
 messageSender (StemStore nid _ _ _)     = nid
+messageSender (ListRelays nid)         = nid
+messageSender (ListRelaysReply nid _)  = nid
 
 ------------------------------------------------------------------------
 -- Periodic maintenance

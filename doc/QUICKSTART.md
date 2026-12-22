@@ -60,6 +60,24 @@ configuration file and from command switches; a switch wins over the file.
   `--role relay` (with `--data DIR` or `--config FILE`) writes a file with
   every option present and off, mode 0600, never over an existing one;
   edit it, then start.
+- **A public relay in the DHT (N1, off by default):** `relay_announce = on`
+  (or `--relay-announce`) makes `umbravox relay` run a DHT node of its own
+  and publish its entry (host, port, key) every 15 minutes; it needs
+  `relay_host` (a public host name or address; the default `<host>` is
+  refused) and `dht_bootstrap` nodes, and takes `relay_dht_port` (default
+  7854). The start prints the warning: the relay's address and key are
+  then public, anyone can list them, a relay sees who connects and when
+  (not content), and the process then also serves DHT requests for other
+  nodes and stores their sealed records and relay announcements.
+  **Clients** list the announced relays in Settings
+  (F2) > Discovery > 6: the list is shown with that warning and nothing is
+  used until you add one (`a` puts it into the relays prompt; you confirm
+  the list, Discovery > 7, which is the only way a relay is configured;
+  `r` or the List again button asks the nodes again); the relay is checked
+  by the handshake against the key it names when a
+  client connects to it. The list is the view of three of your DHT nodes
+  and each answers a listing once a minute; nodes keep an announcement for
+  an hour. Internet discovery must be on to list.
 
 ## Identity store passphrase (read before creating one)
 

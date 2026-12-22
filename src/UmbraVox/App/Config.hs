@@ -200,6 +200,13 @@ data AppConfig = AppConfig
     , cfgContactRelays       :: IORef (Map ByteString [RelayEntry])
       -- ^ Relays each contact waits at, by full fingerprint bytes, from
       -- their presence (Fast); the path relay-only uses to reach them.
+    , cfgAnnouncedRelays     :: IORef (Maybe (Either String [RelayEntry]))
+      -- ^ N1: the relays announced in the DHT, as the last listing found
+      -- them ('Nothing' before one; 'Left' why none could be listed).
+      -- Public data, no trust: none is used until the user adds it with
+      -- the relays setting ('UmbraVox.TUI.RuntimeRelay.applyRelaySetting').
+    , cfgAnnouncedRelaySel   :: IORef Int
+      -- ^ The announced relay the Announced relays dialog selects.
     , cfgSessionPeers        :: IORef (Map SessionId ByteString)
       -- ^ The contact (full fingerprint bytes) of each live session with a
       -- pinned contact, so a switch to Penumbra can reconnect it by relay.

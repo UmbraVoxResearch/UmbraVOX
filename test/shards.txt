@@ -94,6 +94,7 @@ presence-sync
 card-reach
 live-relay
 relay-runtime
+relay-announce
 reach-mode
 dos-mitigation
 mdns

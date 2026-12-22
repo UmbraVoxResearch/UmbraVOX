@@ -256,8 +256,9 @@ testRelayNode = do
         keyPath = dir </> "relay.key"
     createDirectoryIfMissing True dir
     removeFile keyPath `catch` (\(_ :: SomeException) -> pure ())
-    a <- assertEq "arguments parsed with defaults"
-        (Right (RelayNodeConfig 7855 keyPath "<host>")) (parseRelayArgs ["--key-file", keyPath])
+    a <- assertEq "arguments parsed with defaults (no announcement: N1 is off by default)"
+        (Right defaultRelayNodeConfig { rnKeyFile = keyPath })
+        (parseRelayArgs ["--key-file", keyPath])
     b <- assertEq "key file required, bad port and unknown flags refused" True
         (all (either (const True) (const False))
             [ parseRelayArgs [], parseRelayArgs ["--key-file", keyPath, "--port", "0"]
@@ -278,12 +279,24 @@ testRelayNode = do
     f <- assertEq "a malformed key file refused, not overwritten" True
         (either (const True) (const False) bad)
     removeFile keyPath
-    started <- startRelayNode (RelayNodeConfig 19443 keyPath "127.0.0.1")
+    -- N1: the announcement refuses the start without a host to announce
+    -- or without a bootstrap node (fail closed; nothing starts, nothing
+    -- is printed: the warning comes only when the node does).
+    ident0 <- genNodeIdentity
+    noHost <- startRelayAnnounceNode defaultRelayNodeConfig { rnAnnounce = True } ident0
+    noBoot <- startRelayAnnounceNode
+        defaultRelayNodeConfig { rnAnnounce = True, rnHost = "relay.example.org" } ident0
+    f2 <- assertEq "relay announcement: needs a host, then a bootstrap node (nothing starts)"
+        ( Just "relay: relay_announce needs relay_host: a public host name or address"
+        , Just "relay: relay_announce needs dht_bootstrap nodes (host:port#key)" )
+        ( either Just (const Nothing) noHost, either Just (const Nothing) noBoot )
+    started <- startRelayNode defaultRelayNodeConfig { rnPort = 19443, rnKeyFile = keyPath, rnHost = "127.0.0.1" }
     case started of
         Left err -> do
             putStrLn ("  FAIL: relay node: " ++ err)
             pure False
-        Right (svc, entry) -> (`finally` stopRelayService svc) $ do
+        Right (svc, ident) -> (`finally` stopRelayService svc) $ do
+            let entry = relayEntry defaultRelayNodeConfig { rnPort = 19443, rnHost = "127.0.0.1" } ident
             threadDelay 50000
             k <- genNodeIdentity
             rv <- relayReserve entry (niSecret k, niPublic k) (BS.replicate 32 7)
@@ -299,7 +312,7 @@ testRelayNode = do
                     g <- assertEq "a stranger parks and another joins at the public relay" True
                         (isRight j && maybe False (maybe False (const True)) m)
                     either (const (pure ())) anyClose j
-                    pure (a && b && c && d && e && f && g)
+                    pure (a && b && c && d && e && f && f2 && g)
 
 isRight :: Either a b -> Bool
 isRight = either (const False) (const True)

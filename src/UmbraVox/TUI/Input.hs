@@ -14,7 +14,7 @@ import Control.Monad (void, when, unless)
 import Data.Bits ((.&.))
 import qualified Data.ByteString as BS
 import Data.Char (isDigit, toLower, toUpper)
-import Data.List (intercalate, isPrefixOf, isInfixOf)
+import Data.List (findIndex, intercalate, isPrefixOf, isInfixOf)
 import Data.IORef (readIORef, writeIORef, modifyIORef')
 import qualified Data.Map.Strict as Map
 import System.IO (stdin, hReady)
@@ -37,7 +37,7 @@ import UmbraVox.TUI.Dialog
     , invitationOverlayLines, privacyOverlayLines
     , wrapOverlayLines, insertLinkOverlayLines, emojiPickerOverlayLines
     , bridgeSelectOverlayLines, bridgeAuthOverlayLines
-    , bridgeContactsOverlayLines
+    , bridgeContactsOverlayLines, announcedRelaysOverlayLines
     )
 import UmbraVox.TUI.EmojiPicker
     ( emojiCategories, emojiByCategory, searchEmoji
@@ -65,7 +65,7 @@ import UmbraVox.TUI.RichText
 import qualified UmbraVox.TUI.RichText as RichText
 import UmbraVox.Network.MDNS (MDNSPeer(..))
 import UmbraVox.Protocol.Encoding (splitOn, parseHostPort)
-import UmbraVox.Network.LiveRelay.Protocol (renderRelayEntry)
+import UmbraVox.Network.LiveRelay.Protocol (RelayEntry, renderRelayEntry)
 
 data GridRegion = RegionContacts | RegionActions | RegionChat | RegionOverlay
     deriving stock (Eq, Show)
@@ -331,6 +331,11 @@ dialogLineCount st DlgSettings = length <$> settingsOverlayLines st
 dialogLineCount st DlgVerify = length <$> verifyOverlayLines st
 dialogLineCount _ DlgNewConn = pure (length newConnOverlayLines)
 dialogLineCount st DlgKeys = length <$> keysOverlayLines st
+-- The wrapped lines, as drawn: page and wheel scrolling reach the buttons
+-- on a narrow terminal too.
+dialogLineCount st DlgAnnouncedRelays = do
+    lay <- readIORef (asLayout st)
+    length . dialogRenderedLines lay <$> announcedRelaysOverlayLines st
 dialogLineCount st DlgBrowse = length <$> browseOverlayLines st
 dialogLineCount st DlgRegenKey = do
     checked <- readIORef (asRegenCheckbox st)
@@ -366,6 +371,7 @@ dialogLines st DlgSettings = settingsOverlayLines st
 dialogLines st DlgVerify = verifyOverlayLines st
 dialogLines _  DlgNewConn = pure newConnOverlayLines
 dialogLines st DlgKeys = keysOverlayLines st
+dialogLines st DlgAnnouncedRelays = announcedRelaysOverlayLines st
 dialogLines st DlgBrowse = browseOverlayLines st
 dialogLines st DlgRegenKey = do
     checked <- readIORef (asRegenCheckbox st)
@@ -544,6 +550,7 @@ handleDialogMouseClick st lay dlg rows rawLines row col = do
                 DlgSettings      -> handleDlgSettingsClick st lay lineCount rows rawLines row col
                 DlgNewConn       -> handleDlgNewConnClick st lay lineCount rows rawLines row col
                 DlgKeys          -> handleDlgKeysClick st lay lineCount rows rawLines row col
+                DlgAnnouncedRelays -> handleDlgAnnouncedRelaysClick st lay lineCount rows row col
                 DlgPrompt title cb -> handleDlgPromptClick st lay lineCount rows rawLines row col title cb
                 DlgPassphrase title cb -> handleDlgPassphraseClick st lay lineCount row col title cb
                 DlgRegenKey      -> handleDlgRegenKeyClick st lay lineCount rows rawLines row col
@@ -567,6 +574,7 @@ closeOnlyLines :: AppState -> DialogMode -> IO [String]
 closeOnlyLines _  DlgHelp    = pure helpOverlayLines
 closeOnlyLines _  DlgAbout   = pure aboutOverlayLines
 closeOnlyLines st DlgKeys    = keysOverlayLines st
+closeOnlyLines st DlgAnnouncedRelays = announcedRelaysOverlayLines st
 closeOnlyLines st DlgVerify  = verifyOverlayLines st
 closeOnlyLines st DlgRegenKey = do
     checked <- readIORef (asRegenCheckbox st)
@@ -1283,6 +1291,9 @@ handleDialog st key = do
         Just DlgExportKeys -> handleScrollableReadOnly st key DlgExportKeys
         Just DlgInvitation -> handleScrollableReadOnly st key DlgInvitation
         Just DlgPrivacy    -> handleScrollableInteractive st key (handlePrivacyDlg st key)
+        -- N1: Up/Down select an announced relay, so the dialog handles
+        -- its own keys (page keys scroll).
+        Just DlgAnnouncedRelays -> handleAnnouncedRelaysDlg st key
         Just DlgInsertLink   -> handleInsertLinkDlg st key
         Just DlgEmojiPicker  -> handleEmojiPickerDlg st key
         Just DlgBridgeSelect   -> handleBridgeSelectDlg st key
@@ -1681,9 +1692,10 @@ handleSettingsDlg st (KeyChar '5') = do
         _ -> runRuntimeCommand st CmdTogglePersistentStorage
 handleSettingsDlg st (KeyChar '6') = do
     tab <- currentSettingsTab st
-    -- Discovery tab: no row 6 (the environment source is removed, S2).
+    -- Discovery tab: the relays announced in the DHT (N1; the row was the
+    -- environment source's, removed by S2).
     if tab == TabDiscovery
-        then pure ()
+        then runRuntimeCommand st CmdOpenAnnouncedRelays
         else if not (pluginEnabled PluginPersistentStorage)
         then setStatus st (pluginUnavailableStatus PluginPersistentStorage)
         else promptDbPath st
@@ -1750,12 +1762,120 @@ promptDbPath st = do
             runRuntimeCommand st (CmdSetDBPath val)))
 
 promptRelays :: AppState -> IO ()
-promptRelays st = do
-    current <- readIORef (cfgRelayEntries (asConfig st))
-    writeIORef (asDialogBuf st) (intercalate "," (map renderRelayEntry current))
+promptRelays st = readIORef (cfgRelayEntries (asConfig st)) >>= promptRelaysWith st
+
+-- | The relays prompt with @entries@ shown: what the user confirms is
+-- what 'applyRelaySetting' stores (the only way a relay is added).
+promptRelaysWith :: AppState -> [RelayEntry] -> IO ()
+promptRelaysWith st entries = do
+    writeIORef (asDialogBuf st) (intercalate "," (map renderRelayEntry entries))
     writeIORef (asDialogMode st) (Just (DlgPrompt
         "Relays (host:port#key, comma-separated; empty for none)"
         (runRuntimeCommand st . CmdSetRelays)))
+
+-- | The Announced relays dialog (N1): Up/Down select an entry, a or Enter
+-- adds the selected one through the relays prompt (the user confirms the
+-- list; nothing is added here), r lists again ('listAnnouncedRelaysAgain',
+-- the button too), Esc closes.
+handleAnnouncedRelaysDlg :: AppState -> InputEvent -> IO ()
+handleAnnouncedRelaysDlg st KeyUp = moveAnnouncedRelaySel st (-1)
+handleAnnouncedRelaysDlg st KeyDown = moveAnnouncedRelaySel st 1
+handleAnnouncedRelaysDlg st KeyPageUp = scrollDialogPage st DlgAnnouncedRelays True
+handleAnnouncedRelaysDlg st KeyPageDown = scrollDialogPage st DlgAnnouncedRelays False
+handleAnnouncedRelaysDlg st (KeyChar 'a') = addAnnouncedRelay st
+handleAnnouncedRelaysDlg st (KeyChar 'A') = handleAnnouncedRelaysDlg st (KeyChar 'a')
+handleAnnouncedRelaysDlg st KeyEnter = addAnnouncedRelay st
+handleAnnouncedRelaysDlg st (KeyChar 'r') = listAnnouncedRelaysAgain st
+handleAnnouncedRelaysDlg st (KeyChar 'R') = handleAnnouncedRelaysDlg st (KeyChar 'r')
+handleAnnouncedRelaysDlg st KeyEscape = closeDialog st
+handleAnnouncedRelaysDlg _ _ = pure ()
+
+-- | List again (the r key and the dialog's button, the same action):
+-- forget the last listing first, so 'CmdOpenAnnouncedRelays' asks anew
+-- (it lists only when none was made yet; a dialog that shows a listing
+-- would otherwise only reset its selection).
+listAnnouncedRelaysAgain :: AppState -> IO ()
+listAnnouncedRelaysAgain st = do
+    writeIORef (cfgAnnouncedRelays (asConfig st)) Nothing
+    runRuntimeCommand st CmdOpenAnnouncedRelays
+
+-- | Move the selection by @delta@ entries, within the listed ones, and
+-- keep it on the screen.
+moveAnnouncedRelaySel :: AppState -> Int -> IO ()
+moveAnnouncedRelaySel st delta = do
+    let cfg = asConfig st
+    listed <- readIORef (cfgAnnouncedRelays cfg)
+    sel <- readIORef (cfgAnnouncedRelaySel cfg)
+    let n = maybe 0 (either (const 0) length) listed
+    when (n > 0) $ do
+        writeIORef (cfgAnnouncedRelaySel cfg) (max 0 (min (n - 1) (sel + delta)))
+        showAnnouncedRelaySel st
+
+-- | Scroll so that the selected entry is drawn (its wrapped line and,
+-- where there is room, the one below, which may continue it).
+showAnnouncedRelaySel :: AppState -> IO ()
+showAnnouncedRelaySel st = do
+    lay <- readIORef (asLayout st)
+    rows <- dialogRenderedLines lay <$> announcedRelaysOverlayLines st
+    let (_, _, _, h) = overlayBounds lay (length rows)
+        contentH = h - 2
+        maxOff = max 0 (length rows - contentH)
+        follow i off = max 0 (min maxOff (max (i + 2 - contentH) (min i off)))
+    case findIndex (" > " `isPrefixOf`) rows of
+        Just i -> modifyIORef' (asDialogScroll st) (follow i)
+        Nothing -> pure ()
+
+-- | Add the selected announced relay: it goes into the relays prompt
+-- with the configured ones, and nothing is stored until the user confirms
+-- that list (the prompt's callback is 'CmdSetRelays').
+addAnnouncedRelay :: AppState -> IO ()
+addAnnouncedRelay st = do
+    let cfg = asConfig st
+    listed <- readIORef (cfgAnnouncedRelays cfg)
+    sel <- readIORef (cfgAnnouncedRelaySel cfg)
+    configured <- readIORef (cfgRelayEntries cfg)
+    let mEntry = listed >>= either (const Nothing) (entryAt sel)
+    case mEntry of
+        Nothing -> setStatus st "No announced relay is selected to add"
+        Just e
+            | e `elem` configured -> setStatus st "That relay is already in your relays"
+            | otherwise -> promptRelaysWith st (configured ++ [e])
+
+-- | The @sel@-th listed entry, bounds checked.
+entryAt :: Int -> [RelayEntry] -> Maybe RelayEntry
+entryAt sel es = if sel >= 0 && sel < length es then Just (es !! sel) else Nothing
+
+-- | A click in the Announced relays dialog: its buttons, or an entry's
+-- line (selected; a second click on the selected line adds it).  The
+-- dialog may be scrolled, so the clicked line is the drawn one.
+handleDlgAnnouncedRelaysClick :: AppState -> Layout -> Int -> [String] -> Int -> Int -> IO ()
+handleDlgAnnouncedRelaysClick st lay lineCount rows row col = do
+    lns <- announcedRelaysOverlayLines st
+    scroll <- readIORef (asDialogScroll st)
+    let (_, _, _, h) = overlayBounds lay lineCount
+        off = max 0 (min (lineCount - (h - 2)) scroll)
+        clicked = (+ off) <$> overlayContentLine lay lineCount row col
+        footerIx = lineCount - 1
+        btn label = clicked == Just footerIx
+            && overlayButtonHit lay lineCount (row + off) col footerIx lns label
+    case lookup True
+            [ (btn "add selected", addAnnouncedRelay st)
+            , (btn "list again", listAnnouncedRelaysAgain st)
+            , (btn "close", closeDialog st)
+            ] of
+        Just action -> action
+        Nothing -> case clicked of
+            Just li | li < length rows -> clickEntry (rows !! li)
+            _ -> pure ()
+  where
+    -- An entry line is " > 2. host:port ..." or "   2. host:port ...".
+    clickEntry line = case dropWhile (== ' ') line of
+        ('>' : ' ' : rest) -> selectEntry rest >> addAnnouncedRelay st
+        (d : '.' : ' ' : _) -> selectEntry [d]
+        _ -> pure ()
+    selectEntry (d : _) | d >= '1' && d <= '9' =
+        writeIORef (cfgAnnouncedRelaySel (asConfig st)) (fromEnum d - fromEnum '1')
+    selectEntry _ = pure ()
 
 promptRetention :: AppState -> IO ()
 promptRetention st = do

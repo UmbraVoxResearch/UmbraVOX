@@ -31,6 +31,8 @@ module UmbraVox.TUI.RuntimeNetwork
     , learnCardReachAddress
     , probeOwnListener
     , forgetLearnedAddress
+      -- * Relays announced in the DHT (N1, NODE-EXCHANGE.md section 5)
+    , listAnnouncedRelays
     ) where
 
 import Control.Concurrent (forkIO, threadDelay)
@@ -65,6 +67,8 @@ import UmbraVox.Identity.Store
 import UmbraVox.Network.AddressLearn (LearnInputs(..), learnAddress, observersOf)
 import UmbraVox.Network.CardReach (publishCardReach, resolveCardReach)
 import UmbraVox.Network.DHT (DHTState(..), PresenceError)
+import qualified UmbraVox.Network.DHT as DHTCore (listAnnouncedRelays)
+import UmbraVox.Network.DHT.RelayAnnounce (AnnounceEntry(..))
 import UmbraVox.Network.DHT.DNSBootstrap (lookupBootstrapSpecs)
 import UmbraVox.Network.DHT.Stem (stemCounts)
 import UmbraVox.Network.DHT.Service
@@ -429,6 +433,67 @@ cardReachHints st card = do
 -- | Bound on a card reach lookup: a stalled DHT must not hold the dial.
 cardReachLookupUs :: Int
 cardReachLookupUs = 10 * 1000000
+
+-- | N1: the relays announced in the DHT (NODE-EXCHANGE.md section 5),
+-- listed on the user's DHT node and shown, never used: a client uses an
+-- announced relay only after the user adds it with the relays setting.
+-- A listing is made only with Internet discovery on (never offline, never
+-- in relay-only: both run no DHT node) and says so otherwise.  The
+-- lookup runs in the background under a bound, and nothing of it shows
+-- after a lock (WF-09).
+listAnnouncedRelays :: AppState -> IO ()
+listAnnouncedRelays st = do
+    let cfg = asConfig st
+    g <- networkEpoch cfg
+    offline <- readIORef (cfgOffline cfg)
+    mode <- currentReachMode cfg
+    mSvc <- readIORef (dmDHTService (cfgDiscoveryManager cfg))
+    case (offline, mSvc, mode) of
+        (True, _, _) -> refused "Offline: the relays announced in the DHT are listed only while online"
+        (_, Nothing, Penumbra) -> refused
+            "Relay-only runs no DHT node: announced relays are listed only with Internet discovery on"
+        (_, Nothing, _) -> refused
+            "Internet discovery is off: announced relays are listed only with it on (Privacy panel, d)"
+        (_, Just dsv, _) -> do
+            emitStatus st "Listing the relays announced in the DHT..."
+            void $ forkIO $ do
+                r <- timeout announcedRelaysLookupUs
+                    (try (DHTCore.listAnnouncedRelays (dsvState dsv) (dhtSendRPC (dsvTransport dsv))
+                            =<< (floor <$> getPOSIXTime))
+                        :: IO (Either SomeException [AnnounceEntry]))
+                let found = case r of
+                        Just (Right entries) -> Right (take maxAnnouncedListed
+                            [RelayEntry (aeHost e) (aePort e) (aeKey e) | e <- entries])
+                        Just (Left (_ :: SomeException)) ->
+                            Left "The listing failed: the DHT nodes asked did not answer"
+                        Nothing -> Left "The listing did not finish in time: the DHT nodes asked did not answer"
+                current <- epochCurrent cfg g
+                when current $ do
+                    writeIORef (cfgAnnouncedRelays cfg) (Just found)
+                    writeIORef (cfgAnnouncedRelaySel cfg) 0
+                    logEvent cfg "relays.announced" [("found", show (either (const 0) length found))]
+                    emitStatus st (announcedRelaysStatus found)
+  where
+    refused why = do
+        writeIORef (cfgAnnouncedRelays (asConfig st)) (Just (Left why))
+        emitStatus st why
+
+-- | Bound on a listing: a stalled DHT must not hold it.
+announcedRelaysLookupUs :: Int
+announcedRelaysLookupUs = 10 * 1000000
+
+-- | Most announced relays shown at once (one page of the dialog).
+maxAnnouncedListed :: Int
+maxAnnouncedListed = 8
+
+-- | What the status line says of a listing.
+announcedRelaysStatus :: Either String [RelayEntry] -> String
+announcedRelaysStatus (Left why) = why
+announcedRelaysStatus (Right []) =
+    "No relay announced in the DHT was found by the nodes asked (each answers a listing once a minute;"
+    ++ " a node keeps an announcement for an hour)"
+announcedRelaysStatus (Right es) =
+    show (length es) ++ " relay(s) announced in the DHT are listed; none is used until you add it (a)"
 
 -- | Why a card gave nothing to dial (guidance that never suggests
 -- weakening a setting: it states what is off).  A record that names only
