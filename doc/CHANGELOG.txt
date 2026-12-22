@@ -1,3 +1,10 @@
+Your contact card as a QR code (D22-02; queue A7, part 4b; 2026-12-22; UNRELEASED)
+- F3 > Share My Card shows a QR code over the whole screen (a typical card
+  needs 80x34) or the link as plain text, saves both in the `shared` folder
+  of the data directory, and sends the link to the terminal's clipboard when
+  you press Copy Link.
+- Saving works at any terminal size and asks before it replaces a file.
+
 A contact's addresses can be updated from their new card (WF-02; queue A7, part 4b; 2026-12-22; UNRELEASED)
 - F4 > Add Contact with the new card of a contact offers "Update addresses".
   Only the addresses change (local-network ones only after Tick); nothing

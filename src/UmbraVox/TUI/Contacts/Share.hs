@@ -3,8 +3,8 @@
 -- and 4a): the signed card as its text link, in pages that fit 80x24, its
 -- lifetime, and a new card.  The link holds public keys, a name, addresses
 -- and the card's token; no private key.  One opening is one card: every
--- page shows the same bytes.  A7 part 4b adds the QR view, saving and
--- copying here (D22-02).
+-- page shows the same bytes, and so do the QR view, saving and copying
+-- ("UmbraVox.TUI.Contacts.ShareViews", D22-02).
 module UmbraVox.TUI.Contacts.Share
     ( openShareContact
     ) where
@@ -13,15 +13,17 @@ import Data.IORef (readIORef)
 
 import UmbraVox.App.RuntimeLog (logEvent)
 import UmbraVox.Identity.CardLease (cardDefaultLifetimeDays, cardLifetimeChoices)
-import UmbraVox.Identity.Store (IdentityStore)
+import UmbraVox.Identity.Pin (shortFingerprint)
+import UmbraVox.Identity.Store (IdentityStore, identityStoreFingerprint)
 import UmbraVox.TUI.ContactCard (cardDay, contactCardLink)
+import UmbraVox.TUI.Contacts.ShareViews
 import UmbraVox.TUI.Contacts.View
 import UmbraVox.TUI.Types
 
 -- | Link characters in one row, and rows on one page.
 rowChars, pageRows :: Int
 rowChars = 46
-pageRows = 8
+pageRows = 5
 
 -- | The card as shown: its link, how many addresses it carries, the day it
 -- expires and its lifetime in days.
@@ -52,6 +54,7 @@ chunks n xs = take n xs : chunks n (drop n xs)
 
 linkView :: AppState -> Shared -> Int -> IO ()
 linkView st shared@(Shared store uri addresses expires days) page = do
+    own <- maybe "own" shortFingerprint <$> identityStoreFingerprint store
     policy <- readIORef (cfgRequestPolicy (asConfig st))
     name <- readIORef (cfgDisplayName (asConfig st))
     let pages = chunks pageRows (chunks rowChars uri)
@@ -68,8 +71,11 @@ linkView st shared@(Shared store uri addresses expires days) page = do
             , "Link, part " ++ show (page' + 1) ++ " of " ++ show (length pages)
                 ++ " (join all parts):" ]
             ++ concat (take 1 (drop page' pages))
+        card = CardText uri expires ("card-" ++ own ++ "-" ++ expires)
         actions = pageButtons 1 page' (length pages) (linkView st shared)
-            ++ [ ("About it", aboutView st shared), ("Lifetime", lifetimeView st shared)
+            ++ [ ("Show QR", openQrView st card False), ("Text", openTextView st card)
+               , ("Save", saveCard st card False), ("Copy Link", copyLink st card)
+               , ("About it", aboutView st shared), ("Lifetime", lifetimeView st shared)
                , ("New card", confirmRenew st store days (linkView st shared 0)) ]
     showModal st (plainModal ("share-" ++ show page') "Share My Card" body actions)
 

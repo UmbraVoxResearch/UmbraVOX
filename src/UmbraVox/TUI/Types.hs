@@ -21,6 +21,7 @@ module UmbraVox.TUI.Types
     , asRunning
     , DialogMode(..)
     , Modal(..)
+    , FullView(..)
     , IdentityWarning(..)
     , RequestPolicy(..)
     , ReachMode(..)
@@ -307,6 +308,15 @@ data DialogMode = DlgHelp | DlgAbout | DlgSettings | DlgVerify | DlgNewConn
       -- open as it is (a wrong passphrase keeps the prompt); 'False' closes
       -- the prompt.
     | DlgModal Modal
+    | DlgFull FullView
+
+-- | A view that takes the whole screen, at any terminal size (Share My
+-- Card's QR code, link and saving).  Esc closes it; its letters act.
+data FullView = FullView
+    { fvId   :: String                     -- ^ tells views apart
+    , fvDraw :: Int -> Int -> [String]     -- ^ rows and columns to lines
+    , fvKeys :: [(Char, IO ())]            -- ^ lower-case letters
+    }
 
 -- | A dialog that is its text and its actions ("UmbraVox.TUI.Modal"): a
 -- fixed title, body lines and buttons after Close.  Keys and mouse go
@@ -339,6 +349,7 @@ instance Eq DialogMode where
     DlgPrivacy        == DlgPrivacy        = True
     DlgAnnouncedRelays == DlgAnnouncedRelays = True
     DlgModal a == DlgModal b = mdId a == mdId b && mdSelected a == mdSelected b
+    DlgFull a == DlgFull b = fvId a == fvId b
     DlgPrompt a _ == DlgPrompt b _ = a == b
     DlgPassphrase a _ == DlgPassphrase b _ = a == b
     _             == _             = False
@@ -362,6 +373,7 @@ instance Show DialogMode where
     show DlgBridgeAuth     = "DlgBridgeAuth"
     show DlgBridgeContacts = "DlgBridgeContacts"
     show (DlgModal m) = "DlgModal " ++ show (mdId m)
+    show (DlgFull v) = "DlgFull " ++ show (fvId v)
     show (DlgPrompt s _) = "DlgPrompt " ++ show s ++ " <callback>"
     show (DlgPassphrase s _) = "DlgPassphrase " ++ show s ++ " <callback>"
 

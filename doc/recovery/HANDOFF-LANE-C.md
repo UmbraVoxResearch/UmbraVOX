@@ -300,3 +300,23 @@ and the store format are unchanged; names kept. Package 1 above is done; package
 - Status register: any entry that names invitations (creation, import, WF-02 refresh by invitation) now
   reads "removed by D22-27; contact cards".
 - QUICKSTART: edited in this change (lead asked for it with the package).
+
+## 2026-12-22: A7 part 4b (address refresh from a card; QR view, save, copy)
+
+See build/test-tmp/agents/A7-part4b-report.md (worktree) for gates and commit text.
+
+### Lines to fold
+- CHANGELOG (package 1): "A contact's addresses can be updated from their new contact card: paste it and choose
+  Update addresses. Nothing else changes and nothing connects."
+- CHANGELOG (package 2): "Share My Card shows a QR code (needs about 80x34 for a typical card), shows the link as
+  plain text, saves picture and link in DATA/shared/ and copies the link on request."
+- QUICKSTART (contacts): "New addresses of a contact: ask for their card again, Add Contact, Update addresses
+  (local-network addresses only after Tick)."
+- QUICKSTART (sharing): "Share My Card (F3): Show QR (I inverts, S saves, T text), Text, Save, Copy Link. Saved files
+  are DATA/shared/card-<fingerprint>-<expiry>.png and .txt, readable only by you; an existing file is replaced only
+  after asking. Copy Link sends the link to the terminal's clipboard (not every terminal supports it)."
+- TODO A7: "part 4b done 2026-12-22. Open: the owner's phone scan of a QR code before the release (D22-32)."
+- Threat model: "A card that the user chooses to apply replaces the stored addresses of the identity with the same
+  keys, nothing else. An old but unexpired card can thus bring back old addresses. Saved card files and a copied
+  link hold public keys, name, addresses and the card token: whoever gets them can send a request. The clipboard is
+  readable by other programs; the terminal's scrollback may keep the QR code after it is closed."

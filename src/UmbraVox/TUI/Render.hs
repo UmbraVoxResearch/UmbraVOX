@@ -95,8 +95,8 @@ isPfx [] _ = True; isPfx _ [] = False
 isPfx (x:xs) (y:ys) = x == y && isPfx xs ys
 
 -- Rendering ---------------------------------------------------------------
-renderSizeWarning :: Int -> Int -> IO ()
-renderSizeWarning rows cols = do
+renderSizeWarning :: Int -> Int -> Bool -> IO ()
+renderSizeWarning rows cols save = do
     csi "2J"; csi "H"
     let msg1 = "Terminal size: " ++ show cols ++ "x" ++ show rows ++ "."
         msg2 = "Required: min 80x24, max 300x100. Please resize."
@@ -105,6 +105,7 @@ renderSizeWarning rows cols = do
         c1b = max 1 ((cols - displayWidth msg2) `div` 2)
     goto r1 c1a; setFg 31; bold; putStr msg1; resetSGR
     goto (r1+1) c1b; setFg 31; bold; putStr msg2; resetSGR
+    when save $ goto (r1+2) c1b >> putStr "S save QR, Esc close"
     hFlush stdout
 
 -- | Row 1: tabbed menu bar with separators, edge-to-edge.
@@ -863,15 +864,38 @@ renderUnlocked :: AppState -> IO ()
 renderUnlocked st = do
     (rawRows, rawCols) <- readIORef (asTermSize st)
     lastToken <- readIORef (asLastRenderToken st)
+    dlgNow <- readIORef (asDialogMode st)
     case lastToken of
-        Just t | "lock|" `isPrefixOf` t -> clearScreen
+        Just t | any (`isPrefixOf` t) ["lock|", "full|"] -> clearScreen
         _ -> pure ()
-    if not (sizeValid rawRows rawCols) then do
-        let warnToken = "warn|" ++ show rawRows ++ "|" ++ show rawCols
-        when (lastToken /= Just warnToken) $ do
-            writeIORef (asLastRenderToken st) (Just warnToken)
-            renderSizeWarning rawRows rawCols
-    else do
+    case dlgNow of
+        Just (DlgFull view) -> renderFull st view rawRows rawCols lastToken
+        _ | not (sizeValid rawRows rawCols) -> do
+            -- Share My Card can still be saved (D22-02).
+            let save = maybe False isShareScreen dlgNow
+                warnToken = "warn|" ++ show (rawRows, rawCols, save)
+            when (lastToken /= Just warnToken) $ do
+                writeIORef (asLastRenderToken st) (Just warnToken)
+                renderSizeWarning rawRows rawCols save
+          | otherwise -> renderMain st rawRows rawCols lastToken
+
+isShareScreen :: DialogMode -> Bool
+isShareScreen (DlgModal m) = "share-" `isPrefixOf` mdId m
+isShareScreen _ = False
+
+-- | A full-screen view: the screen is cleared and its lines drawn.
+renderFull :: AppState -> FullView -> Int -> Int -> Maybe String -> IO ()
+renderFull st view rows cols lastToken = do
+    let token = "full|" ++ show (fvId view, rows, cols)
+    when (lastToken /= Just token) $ do
+        writeIORef (asLastRenderToken st) (Just token)
+        clearScreen
+        forM_ (zip [1 ..] (take rows (fvDraw view rows cols))) $ \(r, line) -> goto r 1 >> putStr line
+        resetSGR
+        hFlush stdout
+
+renderMain :: AppState -> Int -> Int -> Maybe String -> IO ()
+renderMain st rawRows rawCols lastToken = do
         let (rows, cols) = clampSize rawRows rawCols
         showIdentity <- readIORef (asShowIdentity st)
         let lay0 = calcLayout rows cols
@@ -1017,7 +1041,7 @@ renderLockedScreen st = do
         let warnToken = "lock|warn|" ++ show rawRows ++ "|" ++ show rawCols
         when (lastToken /= Just warnToken) $ do
             writeIORef (asLastRenderToken st) (Just warnToken)
-            renderSizeWarning rawRows rawCols
+            renderSizeWarning rawRows rawCols False
     else do
         let (rows, cols) = clampSize rawRows rawCols
             lay = calcLayout rows cols
@@ -1089,6 +1113,7 @@ dialogTokenLines st dlgBuf regenCb dlg =
         Just DlgBridgeContacts -> pure bridgeContactsOverlayLines
         Just (DlgPrompt title _) -> pure (promptOverlayLines title dlgBuf)
         Just (DlgPassphrase title _) -> pure (passphraseOverlayLines title (length dlgBuf))
+        Just (DlgFull _) -> pure []  -- drawn by 'renderFull', never here
         Nothing -> pure []
 
 -- | History line count of the selected session, 0 when no session is selected.
@@ -1149,6 +1174,7 @@ renderOpenDialog st lay dlgBuf dlgScroll regenCb dlg =
             renderPromptOverlay lay title dlgBuf dlgScroll
         Just (DlgPassphrase title _) ->
             showOverlayScrolled lay title (passphraseOverlayLines title (length dlgBuf)) dlgScroll
+        Just (DlgFull _) -> pure ()
         Nothing -> pure ()
 
 sessionRenderToken :: (SessionId, SessionInfo) -> IO String

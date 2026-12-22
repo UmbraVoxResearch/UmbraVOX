@@ -77,6 +77,7 @@ bip39
 uri-link
 bootstrap-manifest
 qrcode
+qr-byte
 
 # Transports, DHT, discovery, presence and rendezvous
 [network] scope=mvp deadline=900
@@ -138,6 +139,7 @@ tui-actions
 identity-warning
 contacts
 contacts-manage
+share-views
 tui-paths
 tools-complexity
 tools-fstar-verify

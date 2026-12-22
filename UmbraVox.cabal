@@ -268,6 +268,8 @@ library
       UmbraVox.Protocol.UTF8
       UmbraVox.Protocol.MessageFormat
       UmbraVox.Protocol.QRCode
+      UmbraVox.Protocol.QR.Encode
+      UmbraVox.Protocol.QR.Image
       UmbraVox.Protocol.ProofOfWork
       UmbraVox.Protocol.RouteToken
       UmbraVox.Protocol.WireFormat
@@ -311,6 +313,8 @@ library
       UmbraVox.TUI.Contacts.Manage
       UmbraVox.TUI.Contacts.Blocked
       UmbraVox.TUI.Contacts.Share
+      UmbraVox.TUI.Contacts.ShareViews
+      UmbraVox.App.SharedFile
       UmbraVox.Runtime.BootstrapSign
       UmbraVox.Runtime.RelayNode
       UmbraVox.TUI.RuntimeSettings
@@ -720,6 +724,8 @@ test-suite umbravox-test
     Test.Crypto.BIP39
     Test.Crypto.Export
     Test.Protocol.QRCode
+    Test.Protocol.QRByte
+    Test.Protocol.QRDecode
     Test.Network.Noise
     Test.Chat.Session
     Test.Chat.Wire
@@ -788,6 +794,7 @@ test-suite umbravox-test
     Test.TUI.IdentityWarning
     Test.TUI.Contacts
     Test.TUI.ContactsManage
+    Test.TUI.ShareViews
     Test.TUI.Paths
     Test.TUI.Sim.Util
     Test.TUI.Sim.Contacts

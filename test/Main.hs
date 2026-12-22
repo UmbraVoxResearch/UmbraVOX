@@ -169,6 +169,7 @@ import qualified Test.Network.Socks5Live as Socks5Live
 import qualified Test.Protocol.CBOR as CBOR
 import qualified Test.Protocol.MessageFormat as MessageFormat
 import qualified Test.Protocol.QRCode as QRCode
+import qualified Test.Protocol.QRByte as QRByte
 import qualified Test.Protocol.SafetyNumber as SafetyNumber
 import qualified Test.Protocol.RouteToken as RouteToken
 import qualified Test.Protocol.Knock as Knock
@@ -190,6 +191,7 @@ import qualified Test.TUI.Actions as TUIActions
 import qualified Test.TUI.IdentityWarning as TUIIdentityWarning
 import qualified Test.TUI.Contacts as TUIContacts
 import qualified Test.TUI.ContactsManage as TUIContactsManage
+import qualified Test.TUI.ShareViews as TUIShareViews
 import qualified Test.TUI.Handshake as TUIHandshake
 import qualified Test.TUI.HandshakeEdge as TUIHandshakeEdge
 import qualified Test.TUI.Input as TUIInput
@@ -552,6 +554,7 @@ coreSuites =
     , Suite "bip39" BIP39.runTests
     , Suite "export" Export.runTests
     , Suite "qrcode" QRCode.runTests
+    , Suite "qr-byte" QRByte.runTests
     , Suite "noise" Noise.runTests
     , Suite "chat-session" ChatSession.runTests
     , Suite "stealth-address" StealthAddress.runTests
@@ -639,6 +642,7 @@ coreSuites =
     , Suite "identity-warning" TUIIdentityWarning.runTests
     , Suite "contacts" TUIContacts.runTests
     , Suite "contacts-manage" TUIContactsManage.runTests
+    , Suite "share-views" TUIShareViews.runTests
     , Suite "tui-paths" TUIPaths.runTests
     , Suite "tools-complexity" ToolsComplexity.runTests
     , Suite "tools-fstar-verify" ToolsFStarVerify.runTests
@@ -835,6 +839,7 @@ coreChatSuites =
     , Suite "chat-outbound-queue" ChatOutboundQueue.runTests
     , Suite "cbor" CBOR.runTests
     , Suite "qrcode" QRCode.runTests
+    , Suite "qr-byte" QRByte.runTests
     , Suite "safety-number" SafetyNumber.runTests
     , Suite "integration" Integration.runTests
     , Suite "equivalence" Equivalence.runTests
@@ -851,6 +856,7 @@ coreTUISuites =
     , Suite "identity-warning" TUIIdentityWarning.runTests
     , Suite "contacts" TUIContacts.runTests
     , Suite "contacts-manage" TUIContactsManage.runTests
+    , Suite "share-views" TUIShareViews.runTests
     , Suite "tui-paths" TUIPaths.runTests
     ]
 

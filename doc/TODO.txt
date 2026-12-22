@@ -129,7 +129,8 @@ All new work OPEN, no runtime status/evidence changed by this docs update.
 [ ] UVS-08 Four-section terminal UX, simple consent settings, lock and delivery.
       A7 part 4a done 2026-12-22 (dated cards, link form, local addresses ticked); invitation removal (D22-27) done
       2026-12-22 (A82); addresses of a contact updated from its
-      new card done 2026-12-22 (A84); open: 4b (QR, save, copy).
+      new card done 2026-12-22 (A84); 4b (QR, text,
+      save, copy) done 2026-12-22 (A85); open: the owner's phone scan of a QR code before the release (D22-32).
       A7 part 1 done 2026-12-22 (changed identity warning, blocked identities, safety number;
       threat model A71-A73); part 2 done 2026-12-22 (Contacts menu, first
       contact; A75, A76); part 3 done 2026-12-22 (Manage, Blocked,

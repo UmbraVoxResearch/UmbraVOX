@@ -51,7 +51,7 @@ import UmbraVox.TUI.Constants (maxInputLen, maxDialogBufLen)
 import UmbraVox.TUI.Actions (addSecureNotes, sendCurrentMessage,
     setStatus, adjustContactScroll)
 import UmbraVox.TUI.RuntimeLock (resetIdentityKey, tryUnlock)
-import UmbraVox.TUI.Layout (dropdownCol)
+import UmbraVox.TUI.Layout (dropdownCol, sizeValid)
 import qualified UmbraVox.TUI.Layout as Layout
 import UmbraVox.TUI.InputBuffer
     ( computeInputBufferLayout, clampInputCursor, cursorIndexForScreenOffset
@@ -334,6 +334,7 @@ dialogLineCount _ DlgAbout = pure (length aboutOverlayLines)
 dialogLineCount st DlgSettings = length <$> settingsOverlayLines st
 dialogLineCount st DlgVerify = length <$> verifyOverlayLines st
 dialogLineCount _ (DlgModal m) = pure (length (modalLines m))
+dialogLineCount _ (DlgFull _) = pure 0
 dialogLineCount _ DlgNewConn = pure (length newConnOverlayLines)
 dialogLineCount st DlgKeys = length <$> keysOverlayLines st
 -- The wrapped lines, as drawn: page and wheel scrolling reach the buttons
@@ -374,6 +375,7 @@ dialogLines _  DlgAbout = pure aboutOverlayLines
 dialogLines st DlgSettings = settingsOverlayLines st
 dialogLines st DlgVerify = verifyOverlayLines st
 dialogLines _  (DlgModal m) = pure (modalLines m)
+dialogLines _  (DlgFull _) = pure []
 dialogLines _  DlgNewConn = pure newConnOverlayLines
 dialogLines st DlgKeys = keysOverlayLines st
 dialogLines st DlgAnnouncedRelays = announcedRelaysOverlayLines st
@@ -530,6 +532,7 @@ handleDialogDrag st lay rows row col = do
         Nothing -> pure ()
 
 handleDialogMouseClick :: AppState -> Layout -> DialogMode -> [String] -> [String] -> Int -> Int -> IO ()
+handleDialogMouseClick _ _ (DlgFull _) _ _ _ _ = pure ()  -- a full view has no buttons
 handleDialogMouseClick st lay dlg rows rawLines row col = do
     let lineCount = length rows
     closedByX <- handleOverlayTopClose st lay lineCount row col
@@ -1292,7 +1295,14 @@ handleDialog st key = do
             KeyCtrlL -> runRuntimeCommand st CmdLock
             KeyCtrlQ -> runRuntimeCommand st CmdQuit
             KeyCtrlD -> runRuntimeCommand st CmdQuit
+            KeyChar c | toLower c == 's' -> saveWhenSmall st m
             _ -> modalKey st (closeDialog st) m key
+        Just (DlgFull view) -> case key of
+            KeyCtrlL -> runRuntimeCommand st CmdLock
+            KeyCtrlQ -> runRuntimeCommand st CmdQuit
+            KeyCtrlD -> runRuntimeCommand st CmdQuit
+            KeyChar c -> sequence_ (lookup (toLower c) (fvKeys view))
+            _ -> pure ()
         -- Interactive dialogs: scroll keys are intercepted for Up/Down only;
         -- PageUp/PageDown are passed through to dialog-specific handlers.
         Just DlgBrowse   -> handleScrollableInteractive st key (handleBrowseDlg st key)
@@ -1320,6 +1330,14 @@ handleDialog st key = do
                 KeyBackspace -> modifyIORef' (asDialogBuf st) (\s -> if null s then s else init s)
                 _            -> pure ()
         _ -> closeDialog st
+
+-- | Below 80x24 the Share My Card screen cannot be drawn, and its warning
+-- offers S to save (D22-02).  At any other size a letter does nothing.
+saveWhenSmall :: AppState -> Modal -> IO ()
+saveWhenSmall st m = do
+    (rows, cols) <- readIORef (asTermSize st)
+    unless (sizeValid rows cols || not ("share-" `isPrefixOf` mdId m)) $
+        sequence_ (lookup "Save" (mdActions m))
 
 -- | The Privacy panel: 1 requests (none or card), 2 relay-only, d DHT,
 -- l LAN, p path, r requests, k contact card, o Go offline/online, x Lock
