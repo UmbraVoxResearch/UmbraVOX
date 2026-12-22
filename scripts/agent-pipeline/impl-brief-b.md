@@ -49,6 +49,19 @@ a package below requires a build, and do NOT commit. Wait for a VM command with 
        build/runtime, and refuse a missing or unverified dist/ (`./uv check dist`).
    B11. The warning gate for the builds of `./uv test`, `./uv check` and `./uv verify` (HANDOFF "Next"
        item 4: today only `./uv build` fails on a GHC warning), with a fault control.
+   B13. (before A6 and B12) Split and frozen full gates. Measured 2026-12-19: 39 min = build 6, test 11.5,
+       strict 2.5, `./uv check` 19 (oracle-assurance alone 12.5), all in sequence. (a) `./uv check` runs its
+       gates from ONE table in Go; a group switch runs a subset; a unit test proves that the groups together
+       are exactly the full list, each gate once, so a new gate cannot be left out. (b) Group 1: build, test,
+       strict and the check gates that need dist/ or the built objects; group 2: the other check gates.
+       (c) A gate script takes a commit id, runs each group in its own clean checkout of that commit, in at
+       most two VMs at once, and says PASS only if both groups passed for the same commit; a missing,
+       killed or unread result is FAIL. `gates.sh` without arguments keeps doing everything in one
+       checkout. No gate is dropped, relaxed or run less often.
+   A6. (moved from lane A 2026-12-22, after A5 part 5 is committed and lane-b is rebased on it) WF-05 relay
+       quota (measured CGNAT case) and WF-07 signed bootstrap invitations with the Bootstrap Peers and
+       Relays modal (flow 5); REVIEW-2026-12-18-v0.7.0.md section 5, FINISH-PRODUCTION-MVP UVS-07,
+       UAT-20/21/22. For A6 lane B may edit src/, app/ and test/Test/; the shared docs stay lane A's.
    B12. Early evidence on the current tree: `./uv verify` (the full F* gate) and
        `./uv check oracle-assurance`; record the results in HANDOFF-LANE-B.md. Fix only what lies in
        lane B's files; never relax a gate, never edit a proof. A failure you cannot fix so goes to

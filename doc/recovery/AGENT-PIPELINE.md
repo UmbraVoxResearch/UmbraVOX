@@ -28,6 +28,21 @@ drivers (`driver.sh`, `driver-b.sh`, `watch.sh`). The rules, the work queues, th
   the exact tree, and only if it passes the lead pushes `lane-a` to `origin/main` as a fast-forward
   (`git push origin lane-a:main`, never forced). Then lane B rebases onto it.
 
+Time-saving rules (owner approval 2026-12-22). Measured on lane A over 22.5 h: writing packages 42%, fix
+rounds 21%, full gates 16%, reviews 14%, other 7%. A quick build VM lives 32-121 s, so the coding time is
+mostly the agent's, not the VM's.
+
+- Every gate still runs on every batch of about 3 packages and in full on the release candidate. The gates
+  are made faster (split over two VMs, item B13 of `impl-brief-b.md`) and run on a frozen commit in their own
+  checkout while coding goes on. Never more than two VMs at once.
+- Design first: for a package that adds network, protocol, storage or authorization behaviour the agent
+  sends the lead a plan of at most 40 lines before it writes code: states and limits, who may cause what,
+  the attack cases, the tests, new wire values. A5 part 4 needed five review rounds without one.
+- A7-A9 build every new or changed screen to the A10 rules from the start (80x24 without clipping, narrow
+  fallback, keyboard and mouse paths doing the same, monochrome, long values), each with a render test at
+  80x24. A10 then covers only the older screens.
+- A6 is lane B's; lane A goes from A5 to A7. Lane B's order: B11, B13, A6, B12.
+
 The sections below describe the goose pipeline as it ran from 2026-12-18 to 2026-12-19.
 
 ## Roles
