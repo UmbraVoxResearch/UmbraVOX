@@ -123,8 +123,11 @@ All new work OPEN, no runtime status/evidence changed by this docs update.
       accept fix done (suite transport, A77); open: a refused inbound connection is closed inside the chat accept
       loop (gracefulClose, up to 5 s each: delays everybody; next, lane B).
 [ ] UVS-07 Replaceable signed bootstrap and independent operator paths.
-      A6 part 2 done 2026-12-22 (link standard and codec); parts 3-5 open: signed invitations, storage, modal.
+      A6 part 2 done 2026-12-22 (link standard and codec); part 3 done 2026-12-22 (signed list format, trust
+      rules, signing command); parts 4 and 5 open: storage, modal. `Identity/CardAddress.hs` and
+      `Identity/Bootstrap.hs` each classify hosts: make them one module.
 [ ] UVS-08 Four-section terminal UX, simple consent settings, lock and delivery.
+      A7 part 4a done 2026-12-22 (dated cards, link form, local addresses ticked); open: invitation removal, 4b (QR, save, copy).
       A7 part 1 done 2026-12-22 (changed identity warning, blocked identities, safety number;
       threat model A71-A73); part 2 done 2026-12-22 (Contacts menu, first
       contact; A75, A76); part 3 done 2026-12-22 (Manage, Blocked,
