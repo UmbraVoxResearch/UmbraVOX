@@ -6,7 +6,7 @@ module Test.TUI.Contacts
     ( runTests
       -- * Shared with the management tests
     , Peer(..), mkIdentity, mkPeer, storeOf, contactsOf, row, addContactRow, cardOf, addRequest
-    , addLink, block, withCounter, modal, titleOf, bodyOf, labelsOf, press, status, click, fits
+    , addLink, datedCardOf, block, withCounter, modal, titleOf, bodyOf, labelsOf, press, status, click, fits
     , screenFits
     ) where
 
@@ -23,19 +23,20 @@ import System.Directory (createDirectoryIfMissing, removeFile)
 import System.FilePath ((</>))
 
 import Test.TUI.Sim.Util (addTestSession, mkTestState)
-import Test.Util (assertEq, getProjectTmpDir, strToBS)
+import Test.Util (assertEq, getProjectTmpDir, strToBS, withLoopback)
 import UmbraVox.App.Options (Options(..), currentOptions, setOptions)
 import UmbraVox.App.Startup
     (acceptPersistentContact, addPendingContact, addPersistentContact, removePersistentContact
     , syncContactsFromStore)
 import UmbraVox.Crypto.SecureBytes (fromByteString, toByteString)
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
-import UmbraVox.Identity.Card (contactCardURI, signContactCard)
+import UmbraVox.Identity.Card (CardDates(..), contactCardURI, currentCardMinute, signContactCard)
 import UmbraVox.Identity.Pin (Fingerprint(..), InvEndpoint(..), identityFingerprint, shortFingerprint)
 import UmbraVox.Identity.Store
     ( BlockedKey(..), ContactState(..), IdentityStore, StoredContact(..), createIdentityStore
     , identityStoreBlock, identityStoreBlocked, identityStoreContacts )
 import qualified UmbraVox.Network.Transport as TCP
+import UmbraVox.TUI.ContactCard (addContactFromCard)
 import UmbraVox.TUI.Dialog (overlayBounds, promptOverlayLines, verifyOverlayLines, wrapOverlayLines, wrapWidth)
 import UmbraVox.TUI.Handshake (genIdentity)
 import UmbraVox.TUI.Input (handleDialog, handleNormal)
@@ -47,14 +48,14 @@ import UmbraVox.TUI.Text (displayWidth)
 import UmbraVox.TUI.Types
 
 runTests :: IO Bool
-runTests = do
+runTests = withLoopback $ do
     putStrLn "[contacts] F4 menu, card preview, contact requests, new conversation"
     and <$> sequence
         [ testMenu, testMenuMouse, testImportStoresNothing, testClaimedName, testNoConnectionBeforeSend
         , testBlockedRefused, testBlockedAfterPreview, testDetailsSurviveReorder, testExpiredWhileOpen
         , testLettersDoNothing, testEmptyRequests, testMouseOnRequests, testOutgoingCancel
         , testCancelAfterAccept, testPendingNotOffered, testStaleChatRefused, testVerifyPending
-        , testVerifyNothing, testLockAtAddContact, testScreensFit ]
+        , testVerifyNothing, testLockAtAddContact, testScreensFit, testDatedCards, testLocalTicks ]
 
 -- Peers -------------------------------------------------------------------
 
@@ -108,8 +109,13 @@ block p ik = do
 
 cardOf :: IdentityKey -> Maybe String -> [InvEndpoint] -> IO String
 cardOf ik name endpoints = do
+    now <- currentCardMinute
+    datedCardOf ik (CardDates now (now + 1440)) name endpoints
+
+datedCardOf :: IdentityKey -> CardDates -> Maybe String -> [InvEndpoint] -> IO String
+datedCardOf ik dates name endpoints = do
     sec <- toByteString (ikEd25519Secret ik)
-    mCard <- signContactCard sec (ikX25519Public ik) (BS.replicate 16 9) name endpoints
+    mCard <- signContactCard sec (ikX25519Public ik) (BS.replicate 16 9) dates name endpoints
     maybe (ioError (userError "no card")) pure (mCard >>= contactCardURI)
 
 -- | A pending incoming request from @ik@, as the listener leaves one.
@@ -210,7 +216,7 @@ testMenu = do
     b <- assertEq "its first item asks for a link" True ("Add Contact" `isInfixOf` show d1)
     c <- assertEq "its second item is Contact Requests" "Contact Requests" t2
     d <- assertEq "no contact item is left in Identity" []
-        (filter ("Contact" `isInfixOf`) [ l | l <- menuTabItems MenuIdentity, l /= "Share My Contact" ])
+        (filter ("Contact" `isInfixOf`) [ l | l <- menuTabItems MenuIdentity, l /= "Share My Card" ])
     pure (a && b && c && d)
 
 testMenuMouse :: IO Bool
@@ -594,3 +600,55 @@ testScreensFit = do
     h <- assertEq "a long pasted link keeps [ OK ] on screen" True
         (fits (promptOverlayLines "" (replicate 1100 'f')))
     pure (a && b && c && d && e && f && g && h && length accepted == 9)
+
+-- | An expired or future-dated card names the date, offers nothing and
+-- stores nothing, on every path (D22-14).
+testDatedCards :: IO Bool
+testDatedCards = do
+    now <- currentCardMinute
+    let day = 1440
+    results <- forM [ ("expired", CardDates (now - 3 * day) (now - day), "Card expired on")
+                    , ("future", CardDates (now + day) (now + 2 * day), "Card is dated") ] $
+        \(kind, dates, says) -> do
+            me <- mkPeer ("dated-" ++ kind)
+            (ik, _) <- mkIdentity
+            uri <- datedCardOf ik dates Nothing []
+            addLink (pSt me) uri
+            body <- bodyOf (pSt me)
+            labels <- labelsOf (pSt me)
+            fitted <- screenFits ("the " ++ kind ++ " card screen") (pSt me)
+            a <- assertEq (kind ++ " card: the date is named, only Close")
+                (True, True, []) (says `isInfixOf` body, "this device says" `isInfixOf` body, labels)
+            runRuntimeCommand (pSt me) (CmdConnectCard uri)
+            viaCommand <- status (pSt me)
+            addContactFromCard (pSt me) [] uri
+            stored <- contactsOf me
+            b <- assertEq (kind ++ " card: the command and a save are refused too") (True, 0)
+                (says `isInfixOf` viaCommand, length stored)
+            pure (a && b && fitted)
+    pure (and results)
+
+-- | A local address is listed unticked and is stored only when ticked.
+testLocalTicks :: IO Bool
+testLocalTicks = do
+    let near = InvEndpoint "10.77.0.2" 7853
+        far = InvEndpoint "192.168.1.9" 7853
+    (ik, _) <- mkIdentity
+    uri <- cardOf ik Nothing [near, far]
+    plain <- mkPeer "unticked"
+    addLink (pSt plain) uri
+    body <- bodyOf (pSt plain)
+    a <- assertEq "local addresses are marked and unticked" (True, True)
+        ("[ ] 1 10.77.0.2:7853 local network" `isInfixOf` body, "[ ] 2 192.168.1.9" `isInfixOf` body)
+    _ <- press (pSt plain) "Save only"
+    none <- map scEndpoints <$> contactsOf plain
+    b <- assertEq "unticked: no address stored" [[]] none
+    ticked <- mkPeer "ticked"
+    addLink (pSt ticked) uri
+    _ <- press (pSt ticked) "Tick 2"
+    shown <- bodyOf (pSt ticked)
+    fitted <- screenFits "a card with two local addresses" (pSt ticked)
+    _ <- press (pSt ticked) "Save only"
+    one <- map scEndpoints <$> contactsOf ticked
+    c <- assertEq "only the ticked address is stored" (True, [[far]]) ("[x] 2 192.168.1.9" `isInfixOf` shown, one)
+    pure (a && b && c && fitted)

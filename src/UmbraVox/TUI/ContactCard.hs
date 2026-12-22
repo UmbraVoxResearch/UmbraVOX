@@ -1,10 +1,15 @@
 -- SPDX-License-Identifier: Apache-2.0
 -- | The user's contact card in the TUI (owner decision 2026-12-18;
--- doc/recovery/CONTACT-CARD.md section 3): made on first use, and replaced
--- on request, which revokes the old card at once.  The screen is
+-- doc/recovery/CONTACT-CARD.md section 3): issued with a fresh date each
+-- time it is shown, its token made on first use and replaced on request,
+-- which revokes every earlier card at once.  The screen is
 -- "UmbraVox.TUI.Contacts.Share".
 module UmbraVox.TUI.ContactCard
     ( contactCardURIFor
+    , contactCardLink
+    , usableCard
+    , cardDay
+    , cardDateRefusal
     , cardStoredContact
     , addContactFromCard
     ) where
@@ -12,15 +17,20 @@ module UmbraVox.TUI.ContactCard
 import Control.Monad (when)
 import qualified Data.ByteString as BS
 import Data.IORef (readIORef)
+import Data.Time.Clock.POSIX (posixSecondsToUTCTime)
+import Data.Time.Format (defaultTimeLocale, formatTime)
+import Data.Word (Word32)
 
 import UmbraVox.Crypto.Random (randomBytes)
 import UmbraVox.Crypto.SecureBytes (toByteString)
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
 import UmbraVox.App.Startup (addPendingContact)
 import UmbraVox.Identity.Card
-    ( ContactCard(..), cardFingerprint, cardMaxEndpoints, contactCardURI, parseContactCardURI
-    , signContactCard )
-import UmbraVox.Identity.Pin (Fingerprint, shortFingerprint)
+    ( CardDateProblem(..), CardDates(..), ContactCard(..), cardDateProblem, cardFingerprint, cardMaxEndpoints
+    , contactCardURI, currentCardMinute, parseContactCardURI, signContactCard )
+import UmbraVox.Identity.CardAddress (HostClass(..), classifyHost, refusedCardHost)
+import UmbraVox.Identity.CardLease (cardDefaultLifetimeDays, identityStoreLiveCardToken, issueCardDates)
+import UmbraVox.Identity.Pin (Fingerprint, InvEndpoint(..), shortFingerprint)
 import UmbraVox.Identity.Store
     ( ContactState(..), IdentityStore, StoredContact(..), cardTokenLen, identityStoreCardToken, identityStoreIdentity
     , identityStoreSetCardToken )
@@ -28,28 +38,70 @@ import UmbraVox.TUI.RuntimeEvent (RuntimeEvent(..), applyRuntimeEvents)
 import UmbraVox.TUI.RuntimeRelay (nudgeRelayRuntime)
 import UmbraVox.TUI.Types
 
--- | The card's URI and how many addresses it carries.
+-- | The card's link and how many addresses it carries, with the default
+-- lifetime.
 contactCardURIFor :: AppState -> IdentityStore -> Bool -> IO (Either String (String, Int))
-contactCardURIFor st store renew = do
-    let cfg = asConfig st
+contactCardURIFor st store renew =
+    fmap (\(uri, n, _) -> (uri, n)) <$> contactCardLink st store renew cardDefaultLifetimeDays
+
+-- | Issue the card now, valid for @days@: its link, how many addresses it
+-- carries and the minute it expires.  @renew@ makes a new token first.
+contactCardLink :: AppState -> IdentityStore -> Bool -> Int -> IO (Either String (String, Int, Word32))
+contactCardLink st store renew days = do
     old <- identityStoreCardToken store
+    live <- identityStoreLiveCardToken store
     token <- if renew || BS.null old then randomBytes cardTokenLen else pure old
     saved <- if token == old then pure (Right ()) else identityStoreSetCardToken store token
-    -- A new card is a new slot at the relays (A5, 2026-12-19): park it now,
-    -- not at the parking loop's next round.
-    when (token /= old) (either (const (pure ())) (const (nudgeRelayRuntime cfg)) saved)
+    case saved of
+        Left e -> pure (Left ("The contact card could not be saved: " ++ show e))
+        Right () -> issueCardDates store token days >>= either (pure . Left) (\dates -> do
+            -- A new or revived card has its slot at the relays again (A5):
+            -- park it now, not at the parking loop's next round.
+            when (token /= live) (nudgeRelayRuntime (asConfig st))
+            signCardLink st store token dates)
+
+signCardLink :: AppState -> IdentityStore -> BS.ByteString -> CardDates
+             -> IO (Either String (String, Int, Word32))
+signCardLink st store token dates = do
+    let cfg = asConfig st
     relayOnly <- readIORef (cfgRelayOnly cfg)
     advertised <- readIORef (cfgAdvertisedEndpoints cfg)
     name <- readIORef (cfgDisplayName cfg)
+    refused <- mapM (refusedCardHost . invHost) advertised
     -- Relay-only gives no address to anyone.
-    let endpoints = if relayOnly then [] else take cardMaxEndpoints advertised
+    let usable = [ e | (e, False) <- zip advertised refused ]
+        endpoints = if relayOnly then [] else take cardMaxEndpoints usable
         ik = identityStoreIdentity store
     edSec <- toByteString (ikEd25519Secret ik)
-    mCard <- signContactCard edSec (ikX25519Public ik) token (if null name then Nothing else Just name) endpoints
-    pure $ case (saved, mCard >>= contactCardURI) of
-        (Left e, _) -> Left ("The contact card could not be saved: " ++ show e)
-        (_, Nothing) -> Left "The contact card could not be made"
-        (_, Just uri) -> Right (uri, length endpoints)
+    mCard <- signContactCard edSec (ikX25519Public ik) token dates
+        (if null name then Nothing else Just name) endpoints
+    pure $ maybe (Left "The contact card could not be made")
+        (\uri -> Right (uri, length endpoints, cdExpires dates)) (mCard >>= contactCardURI)
+
+-- | The UTC day of a card's minute.
+cardDay :: Word32 -> String
+cardDay m = formatTime defaultTimeLocale "%Y-%m-%d" (posixSecondsToUTCTime (fromIntegral m * 60))
+
+-- | Why the card's dates rule it out now, naming this device's date so a
+-- wrong clock shows.
+cardDateRefusal :: ContactCard -> IO (Maybe String)
+cardDateRefusal card = do
+    now <- currentCardMinute
+    let dates = ccDates card
+        here = " (this device says " ++ cardDay now ++ "): "
+    pure $ case cardDateProblem now dates of
+        Nothing -> Nothing
+        Just CardExpired -> Just ("Card expired on " ++ cardDay (cdExpires dates) ++ here
+                                  ++ "ask for a new one, or check your clock")
+        Just CardFromFuture -> Just ("Card is dated " ++ cardDay (cdIssued dates) ++ here
+                                     ++ "check your clock and theirs")
+
+-- | The card with the addresses that may be used: a local one only when the
+-- user ticked it.
+usableCard :: [InvEndpoint] -> ContactCard -> ContactCard
+usableCard ticked card = card { ccEndpoints = filter fine (ccEndpoints card) }
+  where
+    fine e = classifyHost (invHost e) /= HostLocal || e `elem` ticked
 
 -- | The pending contact a card gives: its keys, name, addresses and the
 -- card's token (so the request can be sent again, finding WF-01).  Pending
@@ -64,16 +116,16 @@ cardStoredContact card fp = StoredContact
 -- from now on, with the card's token.  Importing never connects (no
 -- automatic network request on import, UAT-04); connecting to the pending
 -- contact sends the request with the card's knock.
-addContactFromCard :: AppState -> String -> IO ()
-addContactFromCard st raw = do
+addContactFromCard :: AppState -> [InvEndpoint] -> String -> IO ()
+addContactFromCard st ticked raw = do
     mCard <- parseContactCardURI raw
     mfp <- maybe (pure Nothing) cardFingerprint mCard
     case (mCard, mfp) of
-        (Just card, Just fp) -> do
-            r <- addPendingContact (asConfig st) (cardStoredContact card fp)
+        (Just card, Just fp) -> cardDateRefusal card >>= maybe (do
+            r <- addPendingContact (asConfig st) (cardStoredContact (usableCard ticked card) fp)
             status st $ either (\e -> "Add contact failed: " ++ show e)
                 (const ("Contact added from a card (pending until accepted): " ++ shortFingerprint fp
-                        ++ "; connect to it to send your request")) r
+                        ++ "; connect to it to send your request")) r) (status st)
         _ -> status st "Not a valid contact card (umbravox://card#...)"
 
 status :: AppState -> String -> IO ()

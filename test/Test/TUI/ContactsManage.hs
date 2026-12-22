@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: Apache-2.0
--- | Manage Contacts, Blocked Contacts and Share My Contact (A7 part 3):
+-- | Manage Contacts, Blocked Contacts and Share My Card (A7 part 3):
 -- actions keyed by fingerprint and rechecked when run, confirmations,
 -- Block and Unblock, the alias, the card pages and every screen at 80x24.
 module Test.TUI.ContactsManage (runTests) where
@@ -9,43 +9,46 @@ import Control.Exception (SomeException, bracket, try)
 import Control.Monad (forM, forM_, unless)
 import qualified Data.ByteString as BS
 import Data.IORef (modifyIORef', readIORef, writeIORef)
-import Data.List (isInfixOf, isPrefixOf)
+import Data.List (isInfixOf, isPrefixOf, isSuffixOf, sort)
 import qualified Data.Map.Strict as Map
 import Data.Maybe (listToMaybe)
-import System.Directory (createDirectoryIfMissing)
+import System.Directory (createDirectoryIfMissing, doesDirectoryExist, listDirectory)
 import System.FilePath ((</>))
 import System.Timeout (timeout)
 import Text.Printf (printf)
 
 import Test.TUI.Contacts hiding (runTests)
 import Test.TUI.Sim.Util (addTestSession)
-import Test.Util (assertEq, getProjectTmpDir)
+import Test.Util (assertEq, getProjectTmpDir, withLoopback)
 import UmbraVox.App.Options (Options(..), currentOptions, setOptions)
 import UmbraVox.App.Startup (removePersistentContact)
 import UmbraVox.Crypto.SecureBytes (toByteString)
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
-import UmbraVox.Identity.Card (ContactCard(..), parseContactCardURI)
+import UmbraVox.Identity.Card (ContactCard(..), currentCardMinute, parseContactCardURI)
 import UmbraVox.Identity.Pin
     (Fingerprint(..), InvEndpoint(..), identityFingerprint, shortFingerprint)
 import UmbraVox.Identity.Store
     ( ContactState(..), StoredContact(..), identityStoreBlocked, identityStoreCardToken
-    , identityStoreUnblock, BlockedKey(..) )
+    , identityStoreUnblock, BlockedKey(..), identityStoreSetSetting, identityStoreSetting )
 import qualified UmbraVox.Network.Transport as TCP
 import UmbraVox.Network.TransportClass (AnyTransport(..))
 import UmbraVox.Protocol.QRCode (generateSafetyNumber, renderSafetyNumber)
-import UmbraVox.TUI.ContactCard (contactCardURIFor)
+import UmbraVox.App.KnockKeys (knockPolicyForStop)
+import UmbraVox.Identity.CardLease (identityStoreLiveCardToken)
+import UmbraVox.Protocol.Handshake (KnockPolicy(..))
+import UmbraVox.TUI.ContactCard (contactCardLink, contactCardURIFor)
 import UmbraVox.TUI.Input (handleDialog)
 import UmbraVox.TUI.RuntimeCommand (runRuntimeCommand)
 import UmbraVox.TUI.RuntimeNetwork (connectToContact)
 import UmbraVox.TUI.Types
 
 runTests :: IO Bool
-runTests = do
+runTests = withLoopback $ do
     putStrLn "[contacts-manage] manage, verify, rename, remove, block, unblock, share"
     and <$> sequence
         [ testMenus, testPendingLimits, testTitles, testKeyedByFingerprint, testStaleDetail
         , testVerify, testVerifyStale, testRename, testRemove, testBlock, testUnblock
-        , testShare, testNewCard, testLock, testMouse, testScreensFit ]
+        , testShare, testNewCard, testCardLease, testLock, testMouse, testScreensFit ]
 
 fpHex :: Fingerprint -> String
 fpHex (Fingerprint b) = concatMap (printf "%02x") (BS.unpack b)
@@ -74,10 +77,10 @@ testMenus = do
     let contacts = menuTabItems MenuContacts
         identity = menuTabItems MenuIdentity
     a <- assertEq "F4 holds management, not Verify or Remove"
-        ["Add Contact", "Contact Requests", "Manage Contacts", "Blocked Contacts", "Share My Contact"]
+        ["Add Contact", "Contact Requests", "Manage Contacts", "Blocked Contacts"]
         contacts
     b <- assertEq "Identity shares the card instead of Create Invitation" (True, False)
-        ("Share My Contact" `elem` identity, "Create Invitation" `elem` identity)
+        ("Share My Card" `elem` identity, "Create Invitation" `elem` identity)
     pure (a && b)
 
 testPendingLimits :: IO Bool
@@ -313,7 +316,7 @@ testUnblock = do
     d <- assertEq "an entry gone meanwhile is reported" True ("not blocked" `isInfixOf` st)
     pure (a && b && c && d)
 
--- | The link as the pages of Share My Contact show it.
+-- | The link as the pages of Share My Card show it.
 shownLink :: AppState -> IO String
 shownLink st = do
     body <- lines <$> bodyOf st
@@ -333,9 +336,10 @@ testShare = do
     t <- titleOf st
     link <- shownLink st
     store <- storeOf me
-    uri <- contactCardURIFor st store False >>= either (ioError . userError) (pure . fst)
+    token <- identityStoreCardToken store
+    card <- parseContactCardURI link
     a <- assertEq "the pages join to the card's link, which is in no title"
-        ("Share My Contact", uri) (t, link)
+        ("Share My Card", Just (token, longEndpoints)) (t, (\c -> (ccToken c, ccEndpoints c)) <$> card)
     mik <- readIORef (cfgIdentity (asConfig st))
     ik <- maybe (ioError (userError "no identity")) pure mik
     secrets <- mapM toByteString [ikEd25519Secret ik, ikX25519Secret ik]
@@ -430,7 +434,7 @@ testScreensFit = do
     _ <- press st "Unblock"
     i <- fit "Unblock" st
     runRuntimeCommand st CmdShowContactCard
-    j <- pagesFit "Share My Contact" st
+    j <- pagesFit "Share My Card" st
     _ <- press st "About it"
     k <- fit "About Your Card" st
     _ <- press st "Back"
@@ -446,3 +450,74 @@ testScreensFit = do
                     (n : _) -> press (pSt me) ("View " ++ n)
                     [] -> press (pSt me) "Next" >>= \more -> if more then go else pure False
         go
+
+-- | The owner's side: every issue is dated anew with the same token, the
+-- accepted expiry only moves forward, and a passed or impossible one takes
+-- the card's knock away.
+testCardLease :: IO Bool
+testCardLease = do
+    me <- mkPeer "m-lease"
+    store <- storeOf me
+    let st = pSt me
+        cfg = asConfig st
+        issue renew days = contactCardLink st store renew days >>= either (ioError . userError) pure
+        dates uri = parseContactCardURI uri >>= maybe (ioError (userError "no card")) pure
+        stored = identityStoreSetting store "card.until"
+        entries = do
+            ik <- readIORef (cfgIdentity cfg) >>= maybe (ioError (userError "no identity")) pure
+            policy <- knockPolicyForStop cfg ik Twilight
+            length <$> kpEntries policy
+        setUntil token m = identityStoreSetSetting store "card.until"
+            (Just (token <> BS.pack [ fromIntegral (m `div` d) | d <- [16777216, 65536, 256, 1] ]))
+    (long, _, longEnd) <- issue False 30
+    before <- stored
+    (short, _, shortEnd) <- issue False 1
+    after <- stored
+    c1 <- dates long
+    c2 <- dates short
+    a <- assertEq "same token, own dates, the accepted expiry does not move back"
+        (True, True, True) (ccToken c1 == ccToken c2, shortEnd < longEnd, before == after)
+    live <- entries
+    now <- currentCardMinute
+    _ <- setUntil (ccToken c1) (now - 60)
+    dead <- entries
+    none <- identityStoreLiveCardToken store
+    b <- assertEq "expired: no card knock is accepted" (1, 0, True) (live, dead, BS.null none)
+    _ <- issue False 14
+    revived <- entries
+    c <- assertEq "showing the card again revives it" 1 revived
+    let ahead = now + 200 * 1440
+    _ <- setUntil (ccToken c1) ahead
+    refused <- contactCardLink st store False 14
+    kept <- stored
+    farOff <- entries
+    d <- assertEq "a date over 90 days ahead: refused, not honoured, not lost" (True, 0, True)
+        (either (const True) (const False) refused, farOff
+        , maybe False (BS.isPrefixOf (ccToken c1)) kept)
+    (renewed, _, _) <- issue True 14
+    c3 <- dates renewed
+    e <- assertEq "a new card has a new token and works" (True, 1) . (,) (ccToken c3 /= ccToken c1) =<< entries
+    f <- assertEq "a lifetime not offered is refused" True
+        . either (const True) (const False) =<< contactCardLink st store False 365
+    srcs <- sourcesUnder "src"
+    users <- fmap concat . forM srcs $ \path -> do
+        text <- readFile path
+        pure [ path | "card.until" `isInfixOf` text
+             , path /= "src/UmbraVox/Identity/CardLease.hs" ]
+    raw <- fmap concat . forM srcs $ \path -> do
+        text <- readFile path
+        pure [ path | "identityStoreCardToken" `isInfixOf` text ]
+    g <- assertEq "one place holds the setting key; the raw token is read only to issue" ([], allowed)
+        (users, sort raw)
+    pure (a && b && c && d && e && f && g)
+  where
+    allowed = [ "src/UmbraVox/Identity/CardLease.hs", "src/UmbraVox/Identity/Store.hs"
+              , "src/UmbraVox/TUI/ContactCard.hs" ]
+
+sourcesUnder :: FilePath -> IO [FilePath]
+sourcesUnder dir = do
+    names <- listDirectory dir
+    fmap concat . forM names $ \n -> do
+        let path = dir </> n
+        isDir <- doesDirectoryExist path
+        if isDir then sourcesUnder path else pure [ path | ".hs" `isSuffixOf` path ]

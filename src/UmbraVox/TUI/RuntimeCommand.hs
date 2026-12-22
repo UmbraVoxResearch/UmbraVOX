@@ -144,7 +144,7 @@ dispatchCommand st cmd = case cmd of
     CmdToggleRelayOnly     -> toggleRelayOnly st
     CmdOpenRequests        -> openRequests st
     CmdShowContactCard     -> openShareContact st
-    CmdConnectCard uri     -> unlessOffline st (connectWithCard st uri)
+    CmdConnectCard uri     -> unlessOffline st (connectWithCard st [] uri)
     CmdToggleDHT           -> unlessOffline st (toggleDiscoverySource st DiscDHT >> void (syncListener st "settings"))
     CmdTogglePath          -> togglePathMode st
     CmdToggleOffline       -> toggleOffline st

@@ -45,7 +45,7 @@ import UmbraVox.Identity.Store
     , identityStoreContacts)
 import System.FilePath ((</>))
 import Test.Network.StemNet (withStemNet)
-import Test.Util (assertEq, getProjectTmpDir, strToBS)
+import Test.Util (assertEq, getProjectTmpDir, strToBS, withLoopback)
 import UmbraVox.TUI.Actions.Session (sendAcceptNotice, sendCurrentMessage)
 import UmbraVox.App.Defaults (inboundHandshakeTimeoutUs, maxHeldPerRequest)
 import UmbraVox.TUI.ContactCard (addContactFromCard, contactCardURIFor)
@@ -75,7 +75,7 @@ import UmbraVox.TUI.Types
 import UmbraVox.TUI.RuntimeReach (setRequestPolicy)
 
 runTests :: IO Bool
-runTests = do
+runTests = withLoopback $ do
     putStrLn "[Hardening/TCP] Running real TCP hardening tests..."
     results <- sequence
         [ testTCPHandshakeRoundTrip
@@ -904,7 +904,7 @@ testCardRequestInTwilight = do
         someone <- genIdentity
         requireContact carol someone
         writeIORef (asStatusMsg bob) ""
-        addContactFromCard carol uri
+        addContactFromCard carol [] uri
         threadDelay 300000
         silent <- readIORef (asStatusMsg bob)
         imported <- storedContactFor carol bobIk

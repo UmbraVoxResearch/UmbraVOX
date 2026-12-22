@@ -49,20 +49,23 @@ import Data.Time.Clock.POSIX (getPOSIXTime)
 import Data.Word (Word64)
 import System.Timeout (timeout)
 import UmbraVox.App.Options (Options(..), currentOptions)
-import UmbraVox.App.Shutdown (epochCurrent, isStaleWork, lockedRefused, networkEpoch, stopPresenceRuntime)
+import UmbraVox.App.Shutdown
+    (StaleWork(..), epochCurrent, isStaleWork, lockedRefused, networkEpoch, stopPresenceRuntime)
 import System.IO (hPutStrLn, stderr)
 import System.IO.Error (isUserError, ioeGetErrorString)
 import UmbraVox.App.RuntimeLog (logEvent)
 import UmbraVox.Crypto.SecureBytes (toByteString)
 import UmbraVox.Chat.Session (ChatSession)
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
+import UmbraVox.Identity.CardLease (identityStoreLiveCardToken)
 import UmbraVox.Identity.Pin
     ( Fingerprint(..), InvEndpoint(..), InvRelay(..), parseFingerprint, shortFingerprint
     , deriveInvitationCapability, identityFingerprint )
-import UmbraVox.Identity.Card (ContactCard(..), cardFingerprint, parseContactCardURI)
+import UmbraVox.Identity.Card (CardDates(..), ContactCard(..), cardFingerprint, parseContactCardURI)
+import UmbraVox.Identity.CardAddress (guardedCardHost, publicDialHost, recordRelayRoutes)
 import UmbraVox.Identity.Store
     ( ContactState(..), IdentityStore, StoreError(..), StoredContact(..), identityStoreAcceptedContacts
-    , identityStoreCardToken, identityStoreContacts, identityStoreDHTSecret, identityStoreIdentity
+    , identityStoreContacts, identityStoreDHTSecret, identityStoreIdentity
     , identityStoreSetDHTSecret, lookupContact, storedAccepted )
 import UmbraVox.Network.AddressLearn (LearnInputs(..), learnAddress, observersOf)
 import UmbraVox.Network.CardReach (publishCardReach, resolveCardReach)
@@ -102,7 +105,7 @@ import UmbraVox.TUI.Handshake
     ( KnockTarget(..), PinMismatch(..), genIdentity, handshakeInitiatorChecked, handshakeInitiatorPinned
     , handshakeInitiatorTo )
 import UmbraVox.Protocol.Handshake (handshakeProbe)
-import UmbraVox.TUI.ContactCard (cardStoredContact)
+import UmbraVox.TUI.ContactCard (cardDateRefusal, cardStoredContact, usableCard)
 import UmbraVox.TUI.RuntimeEvent (RuntimeEvent(..), applyRuntimeEvents)
 import UmbraVox.TUI.RuntimeRelay (joinCardViaRelays, joinViaRelaysNoting, recordRelayOffers, relayHints, tuiCallbacks)
 import UmbraVox.TUI.RuntimeSettings (restartMDNS)
@@ -276,8 +279,8 @@ connectToPeer st h mPort = do
 -- the card's identity.  The peer sees a request (with requests set to
 -- card); here the card's identity is stored as an UNVERIFIED contact, so
 -- its key is pinned from now on.
-connectWithCard :: AppState -> String -> IO ()
-connectWithCard st raw = do
+connectWithCard :: AppState -> [InvEndpoint] -> String -> IO ()
+connectWithCard st ticked raw = do
     mCard <- parseContactCardURI raw
     mfp <- maybe (pure Nothing) cardFingerprint mCard
     mStore <- readIORef (cfgIdentityStore (asConfig st))
@@ -288,7 +291,8 @@ connectWithCard st raw = do
         -- row no longer takes the contact path, which refused it).
         (Just card, Just fp)
             | Just c <- lookupContact fp contacts, storedAccepted c -> connectToContact st fp
-            | otherwise -> void (forkIO (dialCard st card fp))
+            | otherwise -> cardDateRefusal card >>= maybe
+                (void (forkIO (dialCard st (usableCard ticked card) fp))) (emitStatus st)
         _ -> emitStatus st "Not a valid contact card (umbravox://card#...)"
 
 -- | Shown when relay-only has no relay for a card request (A5, 2026-12-19:
@@ -338,7 +342,10 @@ dialCardChecked st card fp = do
     mReach <- cardReachHints st card
     configured <- readIORef (cfgRelayEntries cfg)
     let recordRelays = [ e | ViaRelay e <- fromMaybe [] mReach ]
-        candidates = nub (directEndpoints (fromMaybe [] mReach) ++ ccEndpoints card)
+        -- A published address that is local is used only if the user
+        -- ticked the same one in the card.
+        published = card { ccEndpoints = directEndpoints (fromMaybe [] mReach) }
+        candidates = nub (ccEndpoints (usableCard (ccEndpoints card) published) ++ ccEndpoints card)
         relays
             | mode == Penumbra = configured
             | path == DirectOnly = []
@@ -390,12 +397,14 @@ cardDirect st card fp g relays mismatches candidates = go candidates "no address
     target = KnockTarget { ktFingerprint = fp, ktX25519 = ccX25519Public card
                          , ktSalt = BS.empty, ktCardToken = ccToken card }
     Fingerprint fpb = fp
-    attempt (InvEndpoint h p) = try $ withDirectDial cfg (requireDirect cfg >> requireNotBlocked cfg fp) h
-        (connectWithProvider runtimeProvider h (fromIntegral p)) $ \at -> do
-        ik <- getOrCreateIdentity cfg
-        session <- handshakeInitiatorTo at ik target
-        sid <- addSessionFor cfg at session (transportPeerLabel (anyInfo at)) (Just fpb)
-        pure (sid, transportPeerLabel (anyInfo at))
+    open = requireDialOpen cfg fp g
+    attempt (InvEndpoint name p) = try $ do
+        h <- guardedCardHost open publicDialHost name
+        withDirectDial cfg open h (connectWithProvider runtimeProvider h (fromIntegral p)) $ \at -> do
+            ik <- getOrCreateIdentity cfg
+            session <- handshakeInitiatorTo at ik target
+            sid <- addSessionFor cfg at session (transportPeerLabel (anyInfo at)) (Just fpb)
+            pure (sid, transportPeerLabel (anyInfo at))
     go [] lastErr
         | null relays = dialFailed st g fp mismatches ("Failed: " ++ lastErr)
         | otherwise = cardViaRelays st card fp g relays mismatches
@@ -413,6 +422,24 @@ cardDirect st card fp g relays mismatches candidates = go candidates "no address
                 notice <- mismatchNotice mismatches
                 emitStatusIfCurrent st g (cardRequestStatus fp via sid ++ notice)
 
+-- | Throw unless a card dial that started under lock generation @g@ may
+-- still look up or connect: no lock since, a direct dial allowed, the
+-- identity not blocked.
+requireDialOpen :: AppConfig -> Fingerprint -> Int -> IO ()
+requireDialOpen cfg fp g = do
+    current <- epochCurrent cfg g
+    unless current (throwIO StaleWork)
+    requireDirect cfg
+    requireNotBlocked cfg fp
+
+-- | Whether 'requireDialOpen' would pass.
+dialOpen :: AppConfig -> Fingerprint -> Int -> IO Bool
+dialOpen cfg fp g = do
+    current <- epochCurrent cfg g
+    allowed <- directDialAllowed cfg
+    blocked <- isBlockedFingerprint cfg fp
+    pure (current && allowed && not blocked)
+
 -- | A card request through a relay (A5): the card's slot is joined at
 -- @relays@ with the card's knock, pinned to the card's keys; the peer sees
 -- a request.  Nothing of a dial that spans a lock is shown (WF-09).
@@ -421,8 +448,11 @@ cardViaRelays st card fp g relays mismatches = do
     let cfg = asConfig st
     emitStatus st ("Connecting with a contact card to " ++ shortFingerprint fp ++ " through a relay...")
     ik <- getOrCreateIdentity cfg
-    r <- try (requireNotBlocked cfg fp
-        >> joinCardViaRelays st ik card fp relays (noteMismatch cfg mismatches "a relay"))
+    configured <- readIORef (cfgRelayEntries cfg)
+    r <- try (do
+        requireNotBlocked cfg fp
+        usable <- recordRelayRoutes (dialOpen cfg fp g) publicDialHost configured relays
+        joinCardViaRelays st ik card fp usable (noteMismatch cfg mismatches "a relay"))
     case r of
         Right (Right (lbl, sid)) -> do
             current <- epochCurrent cfg g
@@ -826,7 +856,7 @@ cardReachInputs cfg = do
         [] -> case mStore of
             Nothing -> pure (Left "no unlocked identity store")
             Just store -> do
-                token <- identityStoreCardToken store
+                token <- identityStoreLiveCardToken store
                 if BS.null token
                     then pure (Left "no contact card made yet")
                     else do
@@ -902,7 +932,7 @@ learnCardReachAddress cfg st transport = do
         [] -> case mStore of
             Nothing -> pure (Left "no unlocked identity store")
             Just store -> do
-                token <- identityStoreCardToken store
+                token <- identityStoreLiveCardToken store
                 if BS.null token then pure (Left "no contact card made yet") else do
                     allowLoop <- isLoopbackAllowed
                     port <- readIORef (cfgListenPort cfg)
@@ -1159,7 +1189,7 @@ requestPendingContact st c
         ++ " has not accepted you yet and there is no card to send a request with; import its contact card")
     | otherwise = void . forkIO $ dialCard st ContactCard
         { ccEd25519Public = scEd25519Public c, ccX25519Public = scX25519Public c
-        , ccToken = scCardToken c, ccName = scName c, ccEndpoints = scEndpoints c
+        , ccToken = scCardToken c, ccDates = CardDates 0 0, ccName = scName c, ccEndpoints = scEndpoints c
         , ccSignature = BS.empty } (scFingerprint c)
 
 -- | The relays a contact waits at: from its invitation or a relay notice

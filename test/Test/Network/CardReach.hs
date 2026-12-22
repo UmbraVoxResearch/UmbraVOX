@@ -33,8 +33,9 @@ import Test.Util (assertEq)
 import qualified UmbraVox.Crypto.Generated.FFI.Ed25519Extended as Ed25519FFI
 import UmbraVox.App.Defaults (connectTimeoutUs)
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
-import UmbraVox.Identity.Card (ContactCard(..), signContactCard)
+import UmbraVox.Identity.Card (CardDates(..), ContactCard(..), signContactCard)
 import UmbraVox.Identity.Pin (InvEndpoint(..))
+import UmbraVox.Identity.CardLease (issueCardDates)
 import UmbraVox.Identity.Store (identityStoreSetCardToken)
 import UmbraVox.Network.AddressLearn
     ( LearnInputs(..), askObservedAddress, learnAddress, publicObservedHost )
@@ -117,7 +118,7 @@ runTests = do
 -- case of review R03).
 cardOf :: BS.ByteString -> BS.ByteString -> BS.ByteString -> IO ContactCard
 cardOf seed xPub tok = do
-    mCard <- signContactCard seed xPub tok Nothing []
+    mCard <- signContactCard seed xPub tok (CardDates 1 1441) Nothing []
     maybe (ioError (userError "cardOf: not signed")) pure mCard
 
 -- | The slot capability: 32 bytes, the same for the same card, another one
@@ -428,6 +429,7 @@ testInputs = do
     c <- assertEq "requests card with a relay but no card made: nothing" (Left "no contact card made yet") =<< inputs
     Just store <- readIORef (cfgIdentityStore cfg)
     _ <- identityStoreSetCardToken store token
+    _ <- issueCardDates store token 14 >>= either (ioError . userError) pure
     c2 <- assertEq "a relay and no address: the record names the relay" (Right ([], [relay], token, ikX25519Public ik))
         =<< shown inputs
     -- WF-08: an address learned from the DHT is published when none is

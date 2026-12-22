@@ -115,7 +115,65 @@ func (t *Term) ContactsMenu(label string) error {
 // contactsMenu is the Contacts menu's index of each item the harness opens
 // (Types.hs allMenuEntries MenuContacts; the same in every profile).
 var contactsMenu = map[string]int{
-	"Add Contact": 0, "Contact Requests": 1, "Manage Contacts": 2, "Share My Contact": 4,
+	"Add Contact": 0, "Contact Requests": 1, "Manage Contacts": 2,
+}
+
+// ShareMyCard opens the Identity menu (F3) and activates "Share My Card",
+// the user's own contact card.  The items above it differ with the build
+// profile, so its place is read from the open menu.
+func (t *Term) ShareMyCard() error {
+	if err := t.Type(KeyF3); err != nil {
+		return err
+	}
+	down := -1
+	err := t.WaitFor("the Identity menu", 15*time.Second, func(s string) bool {
+		first, _, ok1 := FindText(s, identityFirstItem)
+		row, _, ok2 := FindText(s, shareItem)
+		down = row - first
+		return ok1 && ok2 && down > 0
+	})
+	if err != nil {
+		return err
+	}
+	keys := make([]string, 0, down+1)
+	for i := 0; i < down; i++ {
+		keys = append(keys, KeyDown)
+	}
+	return t.Type(append(keys, KeyEnter)...)
+}
+
+const (
+	identityFirstItem = "Regenerate Key"
+	shareItem         = "Share My Card"
+)
+
+var unticked = regexp.MustCompile(`^\[ \] (\d+) `)
+
+// UntickedAddresses returns the numbers of the local addresses the open
+// Contact Card preview lists unticked.
+func UntickedAddresses(screen string) []string {
+	body, _ := ModalBody(screen, "Contact Card")
+	var out []string
+	for _, l := range body {
+		if m := unticked.FindStringSubmatch(l); m != nil {
+			out = append(out, m[1])
+		}
+	}
+	return out
+}
+
+// TickLocalAddresses ticks every local address of the open Contact Card
+// preview, as a user who trusts them does: an unticked one is never dialled.
+func (t *Term) TickLocalAddresses() error {
+	for _, n := range UntickedAddresses(t.Screen.Text()) {
+		if err := t.Press("Contact Card", "Tick "+n); err != nil {
+			return err
+		}
+		if err := t.WaitModal("Contact Card", "[x] "+n+" ", 15*time.Second); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // ModalFingerprint returns the full fingerprint the dialog titled title
@@ -164,10 +222,10 @@ func SafetyNumber(screen string) (string, error) {
 
 var linkPartHeader = regexp.MustCompile(`^Link, part (\d+) of (\d+) `)
 
-// LinkPart returns one page of the Share My Contact link: its number, the
+// LinkPart returns one page of the Share My Card link: its number, the
 // number of pages and the link characters shown below the header.
 func LinkPart(screen string) (part, parts int, text string, err error) {
-	body, _ := ModalBody(screen, "Share My Contact")
+	body, _ := ModalBody(screen, "Share My Card")
 	for i, l := range body {
 		m := linkPartHeader.FindStringSubmatch(l)
 		if m == nil {
@@ -186,7 +244,7 @@ func LinkPart(screen string) (part, parts int, text string, err error) {
 	return 0, 0, "", fmt.Errorf("link: no page on screen")
 }
 
-// ReadShare reads every page of the open Share My Contact dialog and
+// ReadShare reads every page of the open Share My Card dialog and
 // returns the joined link.
 func (t *Term) ReadShare() (string, error) {
 	var link strings.Builder
@@ -199,7 +257,7 @@ func (t *Term) ReadShare() (string, error) {
 		if want >= parts {
 			return wholeCardLink(link.String())
 		}
-		if err := t.Press("Share My Contact", "Next"); err != nil {
+		if err := t.Press("Share My Card", "Next"); err != nil {
 			return "", err
 		}
 	}

@@ -17,7 +17,7 @@ import System.Directory (createDirectoryIfMissing, removeFile)
 import System.FilePath ((</>))
 
 import Test.TUI.Sim.Util (addTestSession, mkTestState)
-import Test.Util (assertEq, getProjectTmpDir, strToBS)
+import Test.Util (assertEq, getProjectTmpDir, strToBS, withLoopback)
 import UmbraVox.App.Shutdown (networkEpoch, releaseSecrets)
 import UmbraVox.App.Startup (addPendingContact, addPersistentContact, syncContactsFromStore)
 import UmbraVox.Crypto.SecureBytes (fromByteString, toByteString)
@@ -49,12 +49,13 @@ import UmbraVox.TUI.Text (displayWidth)
 import UmbraVox.TUI.Types
 
 runTests :: IO Bool
-runTests = do
+runTests = withLoopback $ do
     putStrLn "[identity-warning] pinned dial paths, blocked identities, safety number"
     and <$> sequence
         [ testTypedMismatch, testTypedUnknownStillLearns, testGoodRouteAfterBad, testOnlyBadRoute
         , testContactRelay, testCardDirect, testCardRelay, testGroupPeer, testBlockedNeverDialled
-        , testBlockDuringDial, testWarningDialog, testWarningWaitsAndLock, testSafetyNumberAgrees ]
+        , testBlockDuringDial, testClosedDialNoLookup, testWarningDialog, testWarningWaitsAndLock
+        , testSafetyNumberAgrees ]
 
 -- Peers -------------------------------------------------------------------
 
@@ -367,15 +368,15 @@ testCardDirect = do
     carol <- mkPeer "card-carol"
     withImpostor 19608 (pIk carol) (pure ()) $ \_ -> do
         onlyBad <- cardOf bob [local 19608]
-        addContactFromCard (pSt me) onlyBad
+        addContactFromCard (pSt me) [] onlyBad
         before <- contactsOf me
-        connectWithCard (pSt me) onlyBad
+        connectWithCard (pSt me) [] onlyBad
         refused <- refusedCleanly me [pFp bob] (pFp carol) before
         dismissWarning me
         me2 <- mkPeer "card-me2"
         both <- cardOf bob [local 19608, local 19609]
         withListener 19609 bob $ do
-            connectWithCard (pSt me2) both
+            connectWithCard (pSt me2) [] both
             noticed <- statusSoon me2 "was not used"
             n <- sessionCount me2
             ws <- warnings me2
@@ -391,7 +392,7 @@ testCardRelay = withRelay 19610 $ \entry -> do
     bob <- mkPeer "cardrelay-bob"
     carol <- mkPeer "cardrelay-carol"
     uri <- cardOf bob []
-    addContactFromCard (pSt me) uri
+    addContactFromCard (pSt me) [] uri
     before <- contactsOf me
     token <- case before of
         [c] -> pure (scCardToken c)
@@ -400,8 +401,21 @@ testCardRelay = withRelay 19610 $ \entry -> do
         >>= maybe (ioError (userError "no card capability")) pure
     parkImpostor entry cap (pIk carol)
     writeIORef (cfgRelayEntries (asConfig (pSt me))) [entry]
-    connectWithCard (pSt me) uri
+    connectWithCard (pSt me) [] uri
     refusedCleanly me [pFp bob] (pFp carol) before
+
+-- | R1: a dial that may not connect does not look the card's host up
+-- either: the refusal is the guard's, not the lookup's.
+testClosedDialNoLookup :: IO Bool
+testClosedDialNoLookup = do
+    me <- mkPeer "nolookup-me"
+    bob <- mkPeer "nolookup-bob"
+    uri <- cardOf bob [InvEndpoint "card-host.invalid" 7853]
+    writeIORef (cfgOffline (asConfig (pSt me))) True
+    connectWithCard (pSt me) [] uri
+    failed <- statusSoon me "Failed:"
+    said <- status me
+    assertEq "offline: refused before any lookup" (True, False) (failed, "no public address" `isInfixOf` said)
 
 -- | A group peer's address (post-MVP) is pinned the same way.
 testGroupPeer :: IO Bool
@@ -426,10 +440,10 @@ testBlockedNeverDialled = do
         uri <- cardOf bob [local 19612]
         contact me bob ContactAccepted [local 19612]
         block me bob
-        connectWithCard (pSt me) uri
+        connectWithCard (pSt me) [] uri
         said <- statusSoon me "is blocked"
-        addContactFromCard (pSt me) uri
-        connectWithCard (pSt me) uri
+        addContactFromCard (pSt me) [] uri
+        connectWithCard (pSt me) [] uri
         connectToContact (pSt me) (pFp bob)
         threadDelay 500000
         none <- (,,) <$> readIORef count <*> sessionCount me <*> contactsOf me

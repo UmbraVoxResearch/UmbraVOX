@@ -19,9 +19,10 @@ import Data.Maybe (catMaybes)
 import UmbraVox.App.Config (AppConfig(..), ReachMode(..))
 import UmbraVox.Crypto.SecureBytes (toByteString)
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
+import UmbraVox.Identity.CardLease (identityStoreLiveCardToken)
 import UmbraVox.Identity.Pin (Fingerprint(..), InvEndpoint(..), deriveInvitationCapability, identityFingerprint)
 import UmbraVox.Identity.Store
-    ( BlockedKey(..), StoredContact(..), identityStoreAcceptedContacts, identityStoreBlocked, identityStoreCardToken
+    ( BlockedKey(..), StoredContact(..), identityStoreAcceptedContacts, identityStoreBlocked
     , identityStoreContacts, lookupContact )
 import UmbraVox.Protocol.Handshake (KnockPolicy(..), KnockTarget(..))
 import UmbraVox.Protocol.Knock
@@ -84,7 +85,7 @@ knockPolicyForStop cfg ik stop = do
   where
     cardEntries = do
         mStore <- readIORef (cfgIdentityStore cfg)
-        token <- maybe (pure BS.empty) identityStoreCardToken mStore
+        token <- maybe (pure BS.empty) identityStoreLiveCardToken mStore
         if BS.null token then pure [] else maybe [] pure <$> cardKnockEntry token (ikX25519Public ik)
 
 -- | The knock target of a contact: its X25519 key, and the capability it

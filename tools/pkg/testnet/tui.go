@@ -12,6 +12,7 @@ import (
 // Keys of the client's TUI (src/UmbraVox/TUI/Input.hs).
 const (
 	KeyF2    = "\x1bOQ"
+	KeyF3    = "\x1bOR"
 	KeyF4    = "\x1bOS"
 	KeyF5    = "\x1b[15~" // xterm's F5 (Input.hs reads ESC [ 15 ~): the Privacy panel
 	KeyCtrlN = "\x0e"
@@ -144,26 +145,25 @@ func ReadRelayEntry(text string) (string, error) {
 	return m[1], nil
 }
 
-// CardURI is a contact card as the client writes it: the prefix and the
-// hex of the signed card (at most 512 bytes; Identity/Card.hs).
-type CardURI struct{ URI, Hex string }
+// CardURI is a contact card as the client writes it: the link and its
+// base64url payload (doc/URI-FORMAT.md).
+type CardURI struct{ URI, Payload string }
 
-var cardURI = regexp.MustCompile(`umbravox://card#([0-9a-f]+)`)
+var cardURI = regexp.MustCompile(`umbravox://card#([A-Za-z0-9_-]+)`)
 
-// ReadCardURI returns the first contact card (umbravox://card#<hex>) in
-// text, as the client's terminal output or screen shows it. A run of hex
-// that is cut short (an odd count, or under the card's minimum of the
-// magic, version, two keys, token, counts and signature, 144 bytes) is
-// not a card.
+// minCardChars is below the shortest card (card version 2: 162 bytes).
+const minCardChars = 216
+
+// ReadCardURI returns the first contact card link in text.
 func ReadCardURI(text string) (CardURI, error) {
 	m := cardURI.FindStringSubmatch(text)
 	if m == nil {
 		return CardURI{}, fmt.Errorf("no contact card")
 	}
-	if len(m[1]) < 2*144 || len(m[1]) > 1024 || len(m[1])%2 != 0 {
-		return CardURI{}, fmt.Errorf("contact card with %d hex digits", len(m[1]))
+	if len(m[1]) < minCardChars || len(m[1])%4 == 1 {
+		return CardURI{}, fmt.Errorf("contact card of %d characters", len(m[1]))
 	}
-	return CardURI{URI: m[0], Hex: m[1]}, nil
+	return CardURI{URI: m[0], Payload: m[1]}, nil
 }
 
 var groupRun = regexp.MustCompile(`[0-9a-f]{4}(?::[0-9a-f]{4})+`)

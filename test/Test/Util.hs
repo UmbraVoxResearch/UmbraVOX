@@ -26,13 +26,14 @@ module Test.Util
       -- * Exception capture
     , captureSync
       -- * Temp directory
-    , getProjectTmpDir
+    , getProjectTmpDir, withLoopback
       -- * Readiness
     , retryConnect
     ) where
 
+import UmbraVox.App.Options (Options(..), currentOptions, setOptions)
 import Control.Concurrent (threadDelay)
-import Control.Exception (IOException, SomeAsyncException, SomeException, catch, fromException, throwIO, try)
+import Control.Exception (IOException, SomeAsyncException, SomeException, bracket_, catch, fromException, throwIO, try)
 import Data.Bits ((.&.), shiftR, xor)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
@@ -214,6 +215,13 @@ captureSync action = (Right <$> action) `catch` \e ->
 --      reproduces even on this tmpfs, so the root cause is in the SQLite
 --      layer itself, not the backing filesystem (see UMBRAVOX_SUITE_TIMEOUT).
 --   3. Otherwise (host runs): build/test-tmp/, so artifacts stay inspectable.
+-- | Run with loopback addresses accepted, as cards on the test machine
+-- need (allow_loopback).
+withLoopback :: IO a -> IO a
+withLoopback act = do
+    saved <- currentOptions
+    bracket_ (setOptions saved { optAllowLoopback = Just True }) (setOptions saved) act
+
 getProjectTmpDir :: IO FilePath
 getProjectTmpDir = do
     mdir <- lookupEnv "UMBRAVOX_TEST_TMPDIR"

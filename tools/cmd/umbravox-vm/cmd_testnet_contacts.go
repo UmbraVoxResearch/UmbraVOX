@@ -26,7 +26,7 @@ func (r *tnRun) pairUp(x, y string, fps map[string]string) bool {
 }
 
 // shareCard: n allows requests from card holders (the Privacy panel's
-// setting 1, pressed only when it is not set), opens Share My Contact and
+// setting 1, pressed only when it is not set), opens Share My Card (F3) and
 // joins the pages of the link.
 func (r *tnRun) shareCard(n string) (string, bool) {
 	t := r.terms[n]
@@ -37,7 +37,7 @@ func (r *tnRun) shareCard(n string) (string, bool) {
 		return "", false
 	}
 	_ = t.Type(testnet.KeyEsc)
-	if !r.step(n+" opens Share My Contact", t.ContactsMenu("Share My Contact")) {
+	if !r.step(n+" opens Share My Card", t.ShareMyCard()) {
 		return "", false
 	}
 	card, err := t.ReadShare()
@@ -60,6 +60,9 @@ func (r *tnRun) sendRequest(x, y, card string, fps map[string]string) bool {
 	}
 	err := showsFingerprint(tf, "Contact Card", "Fingerprint:", fps[y])
 	if !r.step(x+"'s preview shows "+y+"'s full fingerprint", err) {
+		return false
+	}
+	if !r.step(x+" ticks the card's local addresses", tf.TickLocalAddresses()) {
 		return false
 	}
 	if !r.step(x+" sends "+y+" its request", tf.Press("Contact Card", "Send Request")) {

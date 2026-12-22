@@ -199,3 +199,83 @@ Open for the lead:
     Contact"; "F4 > Blocked Contacts" for unblocking.
   - "F3 or F4 > Share My Contact (or F5, k)" replaces the card prompt and F3 > Create Invitation; a new
     card is "New card", then "Make it now" (no longer typing `new`).
+
+## 2026-12-22: A7 part 4a (card format v2, expiry, link form)
+
+See build/test-tmp/agents/A7-part4a-report.md (worktree) for gates and commit text.
+
+Done: card version 2 (network byte, issue and expiry dates, label v2, base64url link), lifetimes
+1/7/14/30/90 days, `card.until` forward-only per token, one live-token accessor
+(`Identity/CardLease.hs`), local addresses unticked in the preview (`Identity/CardAddress.hs`).
+Open: invitation removal (own package); part 4b (QR view, save, copy).
+
+### Lines to fold
+- HANDOFF section 2 / CHANGELOG: "A7 part 4a: contact cards expire (14 days by default, 1 to 90), are
+  base64url `umbravox://card#` links, and their local-network addresses are used only when ticked.
+  Older hex cards stop working."
+- TODO A7: "part 4a (card format, expiry, link) done 2026-12-22; invitation removal and part 4b open."
+- Threat model:
+  - "A card is accepted for a first request only between its signed dates (10 minutes of clock
+    difference); the owner accepts its token until the latest expiry issued, which only moves forward."
+  - "Residual: a modified client can use an old copy of a card for as long as the owner keeps showing it;
+    New card ends all copies."
+  - "Residual: a wrong clock at the owner dates cards wrongly; a stored expiry over 90 days ahead is not
+    honoured."
+  - "A card's local-network addresses are dialled only when the user ticks them; a name in a card is
+    dialled only at a public address. Relays named in a card owner's reach record follow the same rule unless the user configured them."
+  - "Residual: the stored host names of accepted contacts are resolved and dialled on redial without that
+    check."
+- QUICKSTART:
+  - "A card link is valid for 14 days (Share My Contact > Lifetime: 1 to 90); each time you open Share
+    the date is renewed. New card ends every earlier copy."
+  - "Add Contact: a local-network address is used only after Tick."
+- D22-47 (done in 4a): sharing your own card is F3 > Share My Card only; F4 no longer lists it. The
+  test-network harness (from lead's b7807b66, applied uncommitted) opens it by reading the open F3 menu,
+  reads base64url links and ticks local addresses before Send Request.
+- CHANGELOG: "Share My Contact is now Share My Card, in the Identity menu (F3) only."
+
+## For the next agent: invitation removal, then A7 part 4b (written 2026-12-22 after the 4a review fixes)
+
+State: 4a and its review fixes R1 to R3 are built and uncommitted until the lead commits (report
+build/test-tmp/agents/A7-part4a-report.md). Start both packages from that commit.
+
+### Package 1: remove invitations (owner answer of 2026-12-22: completely; D22-24)
+Remove creation (`CmdCreateInvitation`, its overlay and handler), preview and import
+(`previewInvitation`, the `importInvitation` argument of `openAddContact`, the "or invitation" prompt text),
+the `invite` link kind (`Identity/Link.hs`, test `uri-link`, doc/URI-FORMAT.md) and the invitation
+functions and tests of `Identity/Pin.hs`. Keep `Fingerprint`, `InvEndpoint`, `InvRelay` and their codecs,
+`sanitizeDisplayName`, `toHex`/`fromHex` (cards, store and others use them).
+Files that mention the functions (grep of signInvitation, parseInvitationURI, CmdCreateInvitation,
+deriveInvitationCapability): src App/KnockKeys, TUI/{RuntimeNetwork,Dialog,Actions/Session,RuntimeCommand,
+Types,Contacts/AddContact}, Identity/{Store,Pin}, Network/PresenceSync, Protocol/ControlPayload; test
+TUI/{IdentityWarning,Sim/Invitation}, Identity/Pin, Network/{RelayRuntime,ReachMode};
+tools/pkg/testnet/testnet_test.go. CHECK FIRST which use `deriveInvitationCapability` and the capability
+fields: that derivation is still the contact capability (relay slots, presence) and must stay, as must
+stored contacts' capability and relays. Drift tests of tools/ read the Add Contact prompt text
+("Add Contact: paste a card or invitation link") and the harness passes it to Term.Prompt: change together
+and run the Go tests.
+
+### Package 2: A7 part 4b (QR view, save, copy), owner answers D22-02 and 2026-12-22
+- Byte-mode QR encoder, pure Haskell, no dependency (new src/UmbraVox/Protocol/QR/*). Versions 1 to 40,
+  level L on screen, M in the file, 4-module quiet zone, half blocks. Sizes in columns x rows plus a hint
+  row: typical card (about 262 characters) v10, 65x33 (file v12); largest (699) v18, 97x49 (file v21).
+  No card fits 24 rows. The old numeric 25x25 encoder (safety numbers) stays as it is.
+- Check: our own decoder in the test, sharing no code or tables (format bits, unmask, de-interleave,
+  Reed-Solomon syndromes, payload), plus the ISO/IEC 18004 format/version tables and the Annex I EC
+  codewords; the owner scans one with a phone before the release. No outside QR tool.
+- View: full terminal, "Show QR" on Share My Card, explicit black on bright white, an "Invert" key. If it
+  does not fit: say the size needed, offer Text and Save. 80x24: Text is a borderless full-screen link
+  (selecting may need Shift). Below 80x24 the size warning (Render.hs renderUnlocked; the app clamps to
+  80x24) still offers "S save QR, Esc close". Ctrl+L removes the view and clears the screen (scrollback may
+  still hold it).
+- Save: PNG (stored deflate) and a .txt link in one app folder DATA/shared/, name
+  card-<short fingerprint>-<expiry date> (never from a name), full path shown, mode 0600, exclusive create,
+  symlinks refused, replace only after asking. No private key. Do not reuse
+  Actions/Export.resolveContainedPath (prefix check).
+- Copy Link: OSC 52 on a button press only, one line saying other programs may see it; "sent to the
+  terminal", not "copied".
+- One opening of Share My Card is one card: QR, text, copy and save are the same bytes (`Shared` in
+  Contacts/Share.hs); New card must not leave the old QR shown.
+- Tests: decoded screen cells and decoded PNG equal what Copy and Save give; lock while open; `../` in a
+  display name; a symlink at the target; overwrite asks; new card replaces the QR.
+- Harness: Share My Card gains buttons; `ReadShare` reads the paged text view (tools/pkg/testnet/modal.go).

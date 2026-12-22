@@ -17,7 +17,7 @@ import System.Directory (createDirectoryIfMissing, removeFile)
 import System.FilePath ((</>))
 
 import Test.TUI.Sim.Util (mkTestState)
-import Test.Util (assertEq, getProjectTmpDir, strToBS)
+import Test.Util (assertEq, getProjectTmpDir, strToBS, withLoopback)
 import UmbraVox.App.Startup (addPersistentContact, markPersistentContactVerified)
 import UmbraVox.Crypto.SecureBytes (fromByteString, toByteString)
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
@@ -47,7 +47,7 @@ import UmbraVox.TUI.Types
 import UmbraVox.TUI.Input (handleSettingsDlg)
 
 runTests :: IO Bool
-runTests = do
+runTests = withLoopback $ do
     putStrLn "Network.RelayRuntime"
     putStrLn (replicate 40 '-')
     a <- testParkAndJoin
@@ -445,13 +445,13 @@ testCardSlot = do
                         writeIORef (cfgRelayOnly aliceCfg) True
                         writeIORef (cfgRelayEntries aliceCfg) []
                         writeIORef (asStatusMsg aliceSt) ""
-                        connectWithCard aliceSt uri
+                        connectWithCard aliceSt [] uri
                         refused <- waitForStatus aliceSt
                             "Relay-only sends a card request only through a relay you configured" 5000
                         writeIORef (cfgRelayEntries aliceCfg) [entry]
                         writeIORef (cfgRelayOnly bobCfg) True
                         writeIORef (asStatusMsg bobSt) ""
-                        connectWithCard aliceSt uri
+                        connectWithCard aliceSt [] uri
                         arrived <- waitForStatus bobSt "Contact request from" 15000
                         sent <- waitForStatus aliceSt "Request sent #" 5000
                         reqs <- Map.elems <$> readIORef (cfgRequests bobCfg)
@@ -460,11 +460,11 @@ testCardSlot = do
                         aliceRow <- storedContactOf aliceSt bob
                         -- Block: Carol's card request is blocked, and she does not get in again.
                         writeIORef (asStatusMsg bobSt) ""
-                        connectWithCard carolSt uri
+                        connectWithCard carolSt [] uri
                         _ <- waitForStatus bobSt "Contact request from" 15000
                         answer <- answerFirst 1 blockRequest bobCfg
                         writeIORef (asStatusMsg bobSt) ""
-                        connectWithCard carolSt uri
+                        connectWithCard carolSt [] uri
                         _ <- waitForStatus carolSt "No relay connected for a request to" 15000
                         stillOne <- Map.size <$> readIORef (cfgRequests bobCfg)
                         -- Accept Alice: her pending row becomes accepted through the circuit.

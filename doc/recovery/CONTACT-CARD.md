@@ -67,25 +67,71 @@ contact's or the card's knock; the Daylight and Glare bundle is gone).
 
 ## 3. The contact card
 
-A card is a signed, shareable object: `umbravox://card#<hex>` (hex, like
-invitations; `Identity/Card.hs`).
+A card is a signed, shareable object, written as a `umbravox://card#`
+link (`doc/URI-FORMAT.md`, base64url; `Identity/Card.hs`). Version 2 (A7
+part 4a, D22-03, D22-14, owner answers of 2026-12-22). **Every new wire
+value and the `card.until` setting are open for T01/T03 review before wire
+freeze.**
 
 ```
 "UVCARD" (6)                magic
-0x01                        version
+0x02                        version (1 and the hex link form are refused)
+0x01                        network; every other value is refused
 Ed25519 public key (32)
 X25519 public key (32)
-token (16)                  random; a new card revokes the old one
-name length (1) || name     printable ASCII, at most 64 bytes (as invitations)
+token (16)                  random; New card makes another
+issued (4), expires (4)     Unix minutes, big-endian
+name length (1) || name     printable ASCII, at most 64 bytes
 endpoint count (1)          at most 4; each: hostLen (1) || host || port (2, big-endian)
-signature (64)              Ed25519 over "UmbraVOX-card-v1" || all of the above
+signature (64)              Ed25519 over "UmbraVOX-card-v2" || all of the above
 ```
 
 At most 512 bytes; decoding is strict (a re-encoding must give the same
-bytes). The importer checks the signature and the lengths and
-computes the fingerprint from the two keys. The user has one current card;
-"New contact card" makes a new token, and a card with an older token no
-longer knocks (revocation).
+bytes) and no field is shown before the signature verifies. A host is made
+of letters, digits, `.`, `:` and `-`. The user has one current card.
+
+**Dates.** A lifetime of 1, 7, 14 (default), 30 or 90 days. A decoder
+refuses `expires <= issued` or more than 90 days between them. A first
+request needs `issued <= now + 10 min` and `now <= expires + 10 min`;
+otherwise the holder is told the card's date and this device's date, and
+nothing is stored or sent. Since an accepted card is dated at most 10
+minutes ahead, no honest decoder accepts one that lasts more than 90 days
+and 20 minutes from then. Existing contacts are not affected.
+
+**Each showing is a new issue.** Opening Share My Card (and choosing a
+lifetime) signs the card with `issued = now` and the same token; its pages
+(and, in part 4b, the QR view, copy and save) are the same bytes. The owner
+keeps, per token, the latest expiry issued (`card.until` in the encrypted
+store's settings), which only moves forward, and accepts the token until
+then. A shorter lifetime does not end earlier copies; **New card** (a new
+token) ends all of them. A stored expiry more than 90 days ahead of the
+owner's clock (the clock is or was wrong) is not honoured and not
+overwritten: the screen says so and offers New card.
+
+Residuals: a modified client can use an old copy for as long as the owner
+keeps showing the card (the knock proves the token, not a date); an owner
+whose clock is behind issues cards that holders see as older than they are;
+a clock that is ahead dates cards in the future, which holders refuse until
+that time comes; a published reach record lives up to an hour past the
+expiry (its knock is refused).
+
+**Addresses.** Private, unique-local, link-local, shared (100.64/10) and
+`.local` addresses are shown as "local network", unticked; only ticked ones
+are stored and dialled, and a local address in the owner's reach record is
+used only if the same one was ticked in the card. Unspecified, multicast,
+reserved, malformed numeric and (without `allow_loopback`) loopback hosts
+are refused. A host name is shown as written, not resolved for the preview;
+when dialled it is resolved and only a public address is used; nothing is
+resolved while a dial is not allowed (offline, relay-only, locked,
+blocked). An IPv6 address that carries an IPv4 one (mapped, compatible,
+NAT64 64:ff9b::/96, 6to4) is judged by it; 64:ff9b:1::/48 and fec0::/10 are
+local, Teredo is refused. A relay named by the owner's reach record follows
+the same rule unless the user configured that same relay (host, port and
+key). A card whose addresses are all unticked uses the lookup and relays as
+usual.
+
+Residual: the stored host names of **accepted** contacts are resolved and
+dialled as before, without this check.
 
 **Card knock.** `cardKey = HKDF-SHA256(ikm = token, salt = X_R, info =
 "UmbraVOX-card-knock-v1")`, 32 bytes. The knock is the existing `knockMac`

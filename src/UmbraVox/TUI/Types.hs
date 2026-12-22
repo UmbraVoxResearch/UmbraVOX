@@ -110,12 +110,11 @@ allMenuEntries MenuIdentity =
     , ("Lock", CmdLock)
       -- ^ WF-09: close everything and release the secrets until the
       -- passphrase is entered again (Ctrl+L, F3 > Lock, Privacy panel x).
-    , ("Share My Contact", CmdShowContactCard)
+    , ("Share My Card", CmdShowContactCard)
     ]
 allMenuEntries MenuContacts =
     [ ("Add Contact", CmdAddContact), ("Contact Requests", CmdOpenRequests)
     , ("Manage Contacts", CmdManageContacts), ("Blocked Contacts", CmdBlockedContacts)
-    , ("Share My Contact", CmdShowContactCard)
     ]
 allMenuEntries MenuQuit =
     [ ("Quit", CmdQuit) ]
@@ -163,7 +162,7 @@ data RuntimeCommand
     | CmdOpenRequests
       -- ^ The pending contact requests (Privacy panel, r).
     | CmdShowContactCard
-      -- ^ Share My Contact: the user's contact card (F3, F4, Privacy
+      -- ^ Share My Card: the user's own contact card (F3, Privacy
       -- panel k).
     | CmdConnectCard String
       -- ^ Connect with a contact card (the connect prompt).

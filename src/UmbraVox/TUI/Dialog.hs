@@ -460,8 +460,8 @@ helpOverlayLines =
     , "[ Close ]" ]
   where
     identityMenuHelp
-        | capabilityAllowed CapIdentityExport = "Identity menu  (regen key, export, lock)"
-        | otherwise = "Identity menu  (my identity, regen key, lock)"
+        | capabilityAllowed CapIdentityExport = "Identity menu  (my card, regen key, export, lock)"
+        | otherwise = "Identity menu  (my card, my identity, regen key, lock)"
 
 renderHelpOverlay :: Layout -> Int -> IO ()
 renderHelpOverlay lay scrollOff = showOverlayScrolled lay "Help" helpOverlayLines scrollOff

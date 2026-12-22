@@ -66,7 +66,7 @@ import UmbraVox.App.Shutdown (epochCurrent, networkEpoch, refuseStale, stopRelay
 import UmbraVox.App.Switches (maxConfiguredRelays, saveNote, storeRelays)
 import UmbraVox.Crypto.ConstantTime (constantEq)
 import UmbraVox.Identity.Card (ContactCard(..))
-import UmbraVox.Identity.Store (identityStoreCardToken)
+import UmbraVox.Identity.CardLease (identityStoreLiveCardToken)
 import UmbraVox.Crypto.Random (randomBytes)
 import UmbraVox.Crypto.SecureBytes (toByteString)
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
@@ -301,7 +301,7 @@ cardParkInputs cfg ik = do
     mStore <- readIORef (cfgIdentityStore cfg)
     case mStore of
         Just store | policy == RequestsCard -> do
-            token <- identityStoreCardToken store
+            token <- identityStoreLiveCardToken store
             if BS.null token then pure Nothing else do
                 mCap <- cardReachCapability token (ikX25519Public ik)
                 pure ((,) token <$> mCap)
@@ -485,7 +485,7 @@ acceptCardRelayed st ik token t = do
     let cfg = asConfig st
     g <- networkEpoch cfg
     cbs <- tuiCallbacks st
-    current <- readIORef (cfgIdentityStore cfg) >>= maybe (pure BS.empty) identityStoreCardToken
+    current <- readIORef (cfgIdentityStore cfg) >>= maybe (pure BS.empty) identityStoreLiveCardToken
     -- Only the current card's knock opens the slot: a circuit that joined
     -- the slot of a card replaced since meets no entry and is refused
     -- before a byte is sent.

@@ -349,8 +349,8 @@ func TestModalBodyAndFingerprint(t *testing.T) {
 }
 
 func TestLinkPage(t *testing.T) {
-	screen := dialogScreen("Share My Contact", []string{
-		" Public card: your keys", " Link, part 2 of 9 (join all parts):", " 0123abcd", " 4567ef", "",
+	screen := dialogScreen("Share My Card", []string{
+		" This is your own contact card.", " Link, part 2 of 9 (join all parts):", " 0123abcd", " 4567ef", "",
 		" [ Close ]  [ Next ]",
 	})
 	part, parts, text, err := LinkPart(screen)
@@ -553,7 +553,7 @@ func TestMenuItemsMatchSource(t *testing.T) {
 func checkContactsMenu(t *testing.T, items [][]string, pos map[string]int) {
 	t.Helper()
 	commands := map[string]string{"Add Contact": "CmdAddContact", "Contact Requests": "CmdOpenRequests",
-		"Manage Contacts": "CmdManageContacts", "Share My Contact": "CmdShowContactCard"}
+		"Manage Contacts": "CmdManageContacts"}
 	if len(contactsMenu) != len(commands) {
 		t.Fatalf("the harness opens %d Contacts items, %d are checked", len(contactsMenu), len(commands))
 	}
@@ -601,14 +601,17 @@ func TestContactScreensMatchSource(t *testing.T) {
 	lacks(t, "src/UmbraVox/Protocol/QRCode.hs", `renderSafetyNumber digits = map formatRow (groups 25 digits)`,
 		`groups 5 row`)
 	lacks(t, "src/UmbraVox/TUI/IdentityWarning.hs", `fingerprintRows fp = [ take 39 s, drop 40 s ]`)
-	lacks(t, "src/UmbraVox/TUI/Contacts/Share.hs", `"Share My Contact" body actions`,
+	lacks(t, "src/UmbraVox/TUI/Contacts/Share.hs", `"Share My Card" body actions`, `"This is your own contact card."`,
 		`"Link, part " ++ show (page' + 1) ++ " of " ++ show (length pages)`, `++ " (join all parts):" ]`,
 		`pageButtons 1 page' (length pages)`)
 	lacks(t, "src/UmbraVox/TUI/Contacts/View.hs", `[ ("Next", go (page + 1))`)
 	lacks(t, "src/UmbraVox/TUI/Contacts/NewConversation.hs", `"New Conversation" body actions`,
 		`("Chat " ++ show n, openChat st (contactFingerprint c))`)
-	// The link the pages hold is the hex form ReadCardURI accepts.
-	lacks(t, "src/UmbraVox/Identity/Card.hs", `contactCardURI c = ("umbravox://card#" ++) . toHex <$> encodeContactCard c`)
+	// The link the pages hold is the base64url form ReadCardURI accepts.
+	lacks(t, "src/UmbraVox/Identity/Card.hs", `contactCardURI c = encodeContactCard c >>= encodeLink LinkCard`)
+	lacks(t, "src/UmbraVox/TUI/Types.hs", `("Share My Card", CmdShowContactCard)`, `("`+identityFirstItem+`", CmdOpenRegenKey)`)
+	lacks(t, "src/UmbraVox/TUI/Contacts/AddContact.hs", `"  [x] " else "  [ ] ") ++ show (n :: Int) ++ " "`,
+		`"Untick " else "Tick ") ++ show`)
 }
 
 // What the dht, journeys and nat scenarios wait for in the Settings tabs,
@@ -754,19 +757,29 @@ func checkNetworkTexts(t *testing.T) {
 }
 
 func TestReadCardURI(t *testing.T) {
-	hex := strings.Repeat("0123456789abcdef", 24) // 384 bytes
-	got, err := ReadCardURI("┌─ Your contact card ... umbravox://card#" + hex + "   While requests are CARD")
-	if err != nil || got.URI != "umbravox://card#"+hex || got.Hex != hex {
+	payload := strings.Repeat("Ab0-_cD9", 40)
+	got, err := ReadCardURI("┌─ Share ... umbravox://card#" + payload + "   While requests are CARD")
+	if err != nil || got.URI != "umbravox://card#"+payload || got.Payload != payload {
 		t.Fatalf("got %+q, %v", got, err)
 	}
 	for _, bad := range []string{
 		"no card here",
-		"umbravox://card#" + hex[:100], // under the minimum size
-		"umbravox://card#" + hex[:101], // odd
+		"umbravox://card#" + payload[:100], // under the minimum size
+		"umbravox://card#" + payload[:221], // a length no bytes have
 	} {
 		if _, err := ReadCardURI(bad); err == nil {
 			t.Fatalf("accepted %q", bad)
 		}
+	}
+}
+
+func TestUntickedAddresses(t *testing.T) {
+	screen := dialogScreen("Contact Card", []string{
+		" Addresses in it:", "   [ ] 1 10.77.1.10:7853 local network", "   [x] 2 10.77.1.11:7853 local network",
+		"   198.51.100.7:7853", "   [ ] 3 192.168.1.2:1 local network",
+	})
+	if got := strings.Join(UntickedAddresses(screen), ","); got != "1,3" {
+		t.Fatalf("unticked %q", got)
 	}
 }
 

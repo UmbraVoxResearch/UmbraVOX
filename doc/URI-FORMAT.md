@@ -51,6 +51,7 @@ and contacts nothing.
 ## Status
 
 - `bootstrap`: this form from the start.
-- `card`, `invite`: still written and read as lower-case hexadecimal
-  (`Identity/Card.hs`, `Identity/Pin.hs`). They change to this form when the
-  contact card is moved to the codec (D22-03); hex cards then stop working.
+- `card`: this form since A7 part 4a; hex card links are refused.
+- `invite`: still written and read as lower-case hexadecimal
+  (`Identity/Pin.hs`); invitations are to be removed (owner answer of
+  2026-12-22).
