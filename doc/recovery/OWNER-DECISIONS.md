@@ -59,6 +59,7 @@ stay open for T01/T03.
 | D22-19 | DECIDED | Private-range addresses in a bootstrap invitation are allowed, clearly marked and unticked in the preview; none is contacted unless the user ticks it. |
 | D22-20 | DECIDED | Pasted UmbraVOX links: line breaks and spaces are removed from the pasted text, then the link is checked strictly; the link itself keeps exactly one valid written form. |
 | D22-21 | DECIDED | Expired bootstrap lists (replaces D22-18): a warning 14 days before a list expires, then its nodes are no longer used; nodes the user typed in stay; a newer list from the same signer is imported by hand. Automatic renewal was considered the same day and is rejected: it is not planned, for the MVP or later. Remembering working nodes is dropped too: ordinary nodes use a fresh key per start, so few saved ones would still work. |
+| D22-22 | DECIDED | The full gates stay as they are (41 min per batch, split over two VMs): no parallel test shards, and the complexity check keeps its own build. |
 
 ## Owner amendment — simplified production MVP and every-build distributables (APPROVED 2026-12-18)
 
