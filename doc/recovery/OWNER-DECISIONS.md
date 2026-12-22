@@ -52,6 +52,12 @@ stay open for T01/T03.
 | D22-12 | DECIDED | Development by Claude Sonnet agents under an Opus lead (z.ai usage exhausted), three lanes, at most two VMs at once; faster gates with the same coverage (AGENT-PIPELINE.md). |
 | D22-13 | DECIDED | Go build tools: every function over the complexity limit of 8 (191 on 2026-12-22, 40 of them in tests) is brought under it before the MVP, and `./uv check complexity` is fixed so that its Go part can fail (it never could: gocyclo exits 1 when it finds something and the code only reported on exit 0). |
 | D22-14 | DECIDED | Contact cards expire: 14 days by default, adjustable when sharing. An expired card can no longer be used for a first request; existing contacts are not affected. |
+| D22-15 | DECIDED | The Go rewrite of D22-13 is done by a fourth agent (lane D, `build/worktrees/lane-d`) beside the three coding lanes; still at most two VMs at once. |
+| D22-16 | DECIDED | Relay places for users behind one address: both fixes. In the MVP an extra pool (512 places, at most 224 per address) for connections that have identified themselves; the base pool (1024, 32 per address) stays. Right after the MVP one connection per user that carries all its reservations: a relay protocol change with its own design and review, including the cost that a relay then sees for certain which places belong to one user. |
+| D22-17 | DECIDED | The default bootstrap list ships empty; the mechanism is built so that it can be filled later. When Internet discovery is on and the list is empty, the user can add an entry by hand right there. |
+| D22-18 | DECIDED | Expired bootstrap lists: the app remembers working nodes it met on the network, encrypted on the device, so that an expired list rarely matters (owner told: the stored nodes are a small trace of past network use). |
+| D22-19 | DECIDED | Private-range addresses in a bootstrap invitation are allowed, clearly marked and unticked in the preview; none is contacted unless the user ticks it. |
+| D22-20 | DECIDED | Pasted UmbraVOX links: line breaks and spaces are removed from the pasted text, then the link is checked strictly; the link itself keeps exactly one valid written form. |
 
 ## Owner amendment — simplified production MVP and every-build distributables (APPROVED 2026-12-18)
 

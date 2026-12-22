@@ -56,6 +56,10 @@ mostly the agent's, not the VM's.
 - A7-A9 build every new or changed screen to the A10 rules from the start (80x24 without clipping, narrow
   fallback, keyboard and mouse paths doing the same, monochrome, long values), each with a render test at
   80x24. A10 then covers only the older screens.
+- Lane D (`build/worktrees/lane-d`, D22-15) does only the Go rewrite B14: host Go tests, hardly any VM.
+  The lead works in `build/worktrees/lead` (branch `lead`): decisions, combining the lanes by cherry-pick,
+  and the commit that the full gates run on. Never commit in a lane's checkout while its build runs: the
+  build stops with "the source changed during the build".
 - Three coding lanes, still two VMs (owner approval 2026-12-22): lane C is `build/worktrees/lane-c` (branch
   `lane-c`, 8192 MB, 2 cores). EVERY VM job of every lane is started through `scripts/dev/vmslot.sh`, which
   holds one of two host-wide slots and waits while both are taken.
