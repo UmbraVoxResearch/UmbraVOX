@@ -10,8 +10,8 @@ documents it points to. It is a map, not evidence: evidence lives in
 `doc/recovery/MVP-IMPLEMENTATION-STATUS.md`, `doc/TODO.txt`,
 `doc/assurance-matrix.md` and the commit messages.
 
-Last updated: 2026-12-22 (this commit: owner decisions D22-15 to D22-21, the
-lead's branch `lead`; the lanes are combined there; `origin/main` is 16eb2780).
+Last updated: 2026-12-22 15:00 (decisions D22-26 to D22-48 and L22-01/02, B14 done; the lanes are
+combined on the lead's branch `lead`; `origin/main` is 57ee0983).
 
 ## 0. Read first, in this order
 
@@ -31,7 +31,8 @@ lead's branch `lead`; the lanes are combined there; `origin/main` is 16eb2780).
 
 ## 1. Lines not to cross
 
-- Owner decisions are the owner's: list them and ask; never decide.
+- Owner decisions are the owner's: never change one. New questions until the release candidate: several expert
+  agents review, the lead decides, records them apart from the owner's (L22-xx) and reports them (D22-37).
 - The independent review (AT-12, WP-15, MVP-11, charter stage 5) cannot be
   done by an AI.
 - Fail closed: a skip, crash, timeout or missing input is never a pass;
@@ -58,21 +59,23 @@ lead's branch `lead`; the lanes are combined there; `origin/main` is 16eb2780).
 
 **Latest owner direction:** MVP-S01–S12 and MVP-BUILD-01 approved (2026-12-18). New work UVS-00–11, UVS-BUILD-01 and UAT-01–33 OPEN except as stated below. Static WF-01..10 documented in FINISH-PRODUCTION-MVP.md. Preserve all previous results as historical candidate evidence; current required gates must re-run on exact candidate.
 
-**Current state (2026-12-22, lead; replaces the wrap-up below where they differ):**
-- `origin/main` = 16eb2780, full gates passed (first `gates-split.sh` run, 2026-12-22 03:48: build, 13 shards,
-  strict, every check gate): A5 part 5 (N1), B11, owner decisions D22-01 to D22-14, B13 (split gates; the SBOM gate fails without a current SBOM), A5
-  part 6 (announcement limit), A7 part 1 (changed identity, blocked identities, safety number:
-  `HANDOFF-LANE-C.md`).
-- On `lead`, full gates next: decisions D22-15 to D22-25; B14 parts 1 to 3 (gates fail when they cannot
-  check; Go functions over 8: 189 -> 73, findings report-only until B14 is done); A6 part 1 (relay places,
-  WF-05), the accept fix and A6 part 2 (link standard); A7 parts 2 and 3 (Contacts menu, preview, requests,
-  management); A5 part 7 (N2). The first run, on 23f48a20 (04:42), passed build, tests and strict and
-  failed only `check lint` (two test lines over 120 characters).
-- KNOWN RED: the host Go test `tools/pkg/testnet` (no gate runs it): the test-network harness still drives
-  the old menus and invitations. Lane D's next package, with the 3-network layouts N2 needs.
-- In work: lane A the Dandelion arrival check, then N3, client self-announcement; lane B the slow refusals
-  in the accept loop, then A6 parts 3-5: signed bootstrap invitations (D22-19, D22-21), storage, modal;
-  lane C A7 part 4, then A8 with Find Nearby; lane D the test-network harness, then B14 (D22-13). A10 last. New coding agents run Sonnet 5.6 at low effort (owner, 2026-12-22).
+**Current state (2026-12-22 15:00, lead; replaces the wrap-up below where they differ):**
+- `origin/main` = 57ee0983, full gates passed (13:44): everything up to D22-25, B14 parts 1 to 3, A6 parts 1
+  and 2, A7 parts 2 and 3, A5 part 7 (N2).
+- On `lead`, not gated yet: decisions D22-26 to D22-48 and the lead's own L22-01, L22-02 (new questions are now
+  decided by the lead after a review by several expert agents, D22-37); the test network pairs by contact cards
+  with 3-network layouts (all Go tests green again, no scenario run yet); B14 part 4: no Go function over
+  complexity 8, and `./uv check complexity` now fails on Go findings.
+- In work: lane A A5 part 8 (Dandelion arrival check, D22-07, own fail-safe places D22-26), named nodes
+  (D22-28), own network excluded from the stem (L22-01), then the relay publish path, N3 and client
+  self-announcement; lane B refused connections closed at once, A6 part 3 (signed manifest), relay notice
+  after a card request is accepted (two NAT contacts cannot reconnect today), A6 part 4 (store v9, D22-38),
+  then part 5 (modal); lane C A7 part 4a (dated cards, `Share My Card` in F3 only) in its fix round, then
+  invitation removal (D22-27), 4b (QR, save, copy), A8 with Find Nearby; lane D the review mark (L22-02)
+  and A9, then A10. Coding agents: Sonnet 5.6, low effort.
+- After the features: B12 (early `./uv verify`, `./uv check oracle-assurance`), test-network runs, installed
+  UATs, `./uv dist reproducible`, the agent usability run (approved, D22-44), installed-client guide, review
+  packages. The lead stops at the release candidate (D22-46).
 - Right after the MVP: one relay connection per user (D22-16), PIE compiler rebuild (D22-04); listed in
   `POST-MVP.md`.
 

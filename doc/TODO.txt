@@ -138,15 +138,15 @@ All new work OPEN, no runtime status/evidence changed by this docs update.
       2026-12-18: ./uv build -> dist/ (linux-x86_64 strict), ./uv check dist; open: reproducibility check, release consuming dist/, builder qualification (T08).
 [ ] UVS-09 Exact installed AT-01..16 applicable plus UAT-01..33 and all proof/strict/adversarial evidence.
 [ ] UVS-10 Candidate reproducibility, packaging, SBOM, operator and user instructions, owner-controlled signatures.
-      B14 (D22-13): no Go function over complexity 8, and the Go part of `check complexity` can fail
-      2026-12-22: 116 of 189 split, 73 left; Go findings report-only until then; last step: refuse
-      `//gocyclo:ignore` and Go files gocyclo skips.
+      B14 (D22-13) done 2026-12-22: no Go function over complexity 8; `check complexity` fails on Go findings.
+      Left from it: `tools/cmd/vm-signal` ensureBuildImage and vmctl DirectHypervisor still run nix on the host
+      (make them refuse, as `vm signal update` and the Kyber oracle do); `release linux` fails on the `umbravox`
+      symlink ("archive/tar: write too long"; `dist/` does not use it).
       `./uv coverage --check` has no producer of its summary (`./uv coverage` writes HTML only) and may expect
       a format hpc does not write: make it work or remove it. scripts/coverage-check.sh passes with 0 modules.
-      `tools/pkg/testnet` (Go test) is RED since A7 part 2: the test-network harness drives menu items that moved
-      or went, and invitations; N2 also needs DHT nodes on at least 3 other /24s in `dht` and `journeys`. Next, lane D.
-      B14 part 3 findings (report of 2026-12-22): host `nix` calls in `vm signal update` and `kyber`, two possible
-      panics in seed publishing, two unordered lists in pkg/dist, uncalled host image builders.
+      Test network: the harness pairs by contact cards, 3-network layouts for N2, Go tests green (2026-12-22);
+      run every scenario on the current client (all results in TESTNET.md predate A7 and N2). `journeys` needs
+      6 vCPUs on a 5-vCPU host. A card pairing sends no relay notice, so NAT contacts cannot reconnect: lane B.
 [ ] UVS-11 Independent closure, exact owner release decision T08, no missing gates.
 UVS-12: R3.1+ continuation (existing deferred work ledger remains binding).
 

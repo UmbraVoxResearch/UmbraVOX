@@ -402,7 +402,7 @@ regardless of what the wrapper returned.
 ./uv dev                 # Interactive dev shell in VM (serial)
 ./uv dev --gui           # Interactive dev shell (QEMU GTK window)
 ./uv vm signal build-jar   # Build Signal-Server JAR in VM
-./uv vm signal update      # Update Signal-Server version (interactive)
+./uv vm signal update      # Refuses: it would run nix on the host; prints the steps for a VM
 ./uv vm signal run         # Boot Signal-Server runtime VM
 ./uv vm signal test        # Signal-Server integration test suite (Go, 687 lines)
 ./uv vm signal health      # Health-check Signal-Server
