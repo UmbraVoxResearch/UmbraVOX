@@ -12,6 +12,7 @@ module UmbraVox.Network.DHT.Netgroup
     ( Netgroup
     , netgroupOfAddress
     , netgroupOfHost
+    , sockRawAddress
     ) where
 
 import Control.Exception (IOException, try)
@@ -48,16 +49,16 @@ netgroupOfHost host = do
     r <- try (NS.getAddrInfo (Just hints) (Just host) Nothing)
     pure $ case r of
         Left (_ :: IOException) -> Nothing
-        Right (info : _) -> netgroupOfAddress =<< rawAddress (NS.addrAddress info)
+        Right (info : _) -> netgroupOfAddress =<< sockRawAddress (NS.addrAddress info)
         Right [] -> Nothing
 
 -- | The raw bytes of an IPv4 or IPv6 socket address.
-rawAddress :: NS.SockAddr -> Maybe BS.ByteString
-rawAddress (NS.SockAddrInet _ host) =
+sockRawAddress :: NS.SockAddr -> Maybe BS.ByteString
+sockRawAddress (NS.SockAddrInet _ host) =
     let (a, b, c, d) = NS.hostAddressToTuple host
     in Just (BS.pack [a, b, c, d])
-rawAddress (NS.SockAddrInet6 _ _ host _) =
+sockRawAddress (NS.SockAddrInet6 _ _ host _) =
     let (a, b, c, d, e, f, g, h) = NS.hostAddress6ToTuple host
         w16 w = [fromIntegral (w `shiftR` 8), fromIntegral (w .&. 0xff)]
     in Just (BS.pack (concatMap w16 [a, b, c, d, e, f, g, h]))
-rawAddress _ = Nothing
+sockRawAddress _ = Nothing

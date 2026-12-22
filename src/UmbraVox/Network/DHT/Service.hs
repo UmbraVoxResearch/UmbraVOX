@@ -56,12 +56,12 @@ import UmbraVox.Network.DHT
     ( DHTState(..), maintain, newDHTState, publicationRetryDue, runDueFailSafes, dueChecks )
 import UmbraVox.Network.DHT.Lookup (SendRPC, iterativeFindNode)
 import UmbraVox.Network.DHT.NodeExchange (exchangeNodes, recordAnswering)
-import UmbraVox.Network.DHT.RoutingTable (insertNode)
+import UmbraVox.Network.DHT.RoutingTable (noteConnected, insertNode)
 import UmbraVox.Network.DHT.Stem (installStemSender)
 import UmbraVox.Network.DHT.Transport
     ( DHTNodeIdentity(..), DHTServeLimits(..), DHTTransport, DHTTransportConfig(..)
     , closeDHTTransport, defaultDHTServeLimits, defaultDHTTransportConfig, dhtSendRPC
-    , genNodeIdentity, newDHTTransport, observedAddrOf, serveDHTConnectionObserved )
+    , genNodeIdentity, newDHTTransport, setConnectedHook, observedAddrOf, serveDHTConnectionObserved )
 import UmbraVox.Network.DHT.Types (DHTConfig, DHTNode(..), defaultDHTConfig, deriveNodeId)
 import UmbraVox.Network.Transport
     ( TCPListener
@@ -268,6 +268,7 @@ startDHTServiceWith mIdent cfg mAnnounce = do
         else do
             transport <- newDHTTransport ident (tcpConnector (dscConnectTimeoutUs cfg))
                 (dscTransport cfg)
+            setConnectedHook transport (noteConnected (dhRoutingTable st))
             r <- try (listenOn (dscPort cfg))
             case r of
                 Left (e :: SomeException) -> do

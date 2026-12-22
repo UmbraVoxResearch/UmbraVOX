@@ -1919,6 +1919,10 @@ In progress:
   complexity` 431 files, max 8, passed. Not run: `./uv build`, `./uv test`,
   `secure-mvp-strict`, `./uv check` as a whole, UAT on an installed package.
 
+**Host-named DHT nodes count for their connected network (lane A; 2026-12-22; D22-28):**
+`thPeerAddress` (TCP), a hook in `DHT/Transport.hs`, the map beside the routing
+table; test `dht-transport` `testNameNetworks` (new; no red run: new interface).
+
 **A5 arrival check through the stem, part 8 (lane A; 2026-12-22; D22-07):**
 
 - **The gap.** The publisher's fail-safe looked its record up from its own

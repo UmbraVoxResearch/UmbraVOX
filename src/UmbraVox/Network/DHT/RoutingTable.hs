@@ -17,6 +17,8 @@ module UmbraVox.Network.DHT.RoutingTable
     , findClosestAddressed
     , lookupNode
     , bucketIndex
+    , noteConnected
+    , connectedAddress
     ) where
 
 import Data.Bits (testBit)
@@ -27,6 +29,7 @@ import Data.Ord (comparing)
 import Data.Word (Word8)
 
 import qualified Data.ByteString as BS
+import qualified Data.Map.Strict as Map
 
 import UmbraVox.Network.DHT.Types
     ( NodeId(..)
@@ -45,6 +48,9 @@ data RoutingTable = RoutingTable
     { rtSelf    :: !NodeId
     , rtBuckets :: !(IORef [KBucket])  -- ^ 256 buckets, index 0 = farthest
     , rtK       :: !Int                -- ^ bucket capacity (default 20)
+    , rtConnected :: !(IORef (Map.Map NodeId ByteString))
+        -- ^ the address a connection to a node really went to, after its
+        --   Noise handshake: replaced at each, dropped with the entry
     }
 
 -- | Result of attempting to insert a node.
@@ -63,8 +69,10 @@ data InsertResult
 newRoutingTable :: NodeId -> Int -> IO RoutingTable
 newRoutingTable selfId k = do
     bucketsRef <- newIORef (replicate 256 emptyKBucket)
+    connected <- newIORef Map.empty
     return RoutingTable
-        { rtSelf    = selfId
+        { rtConnected = connected
+        , rtSelf    = selfId
         , rtBuckets = bucketsRef
         , rtK       = k
         }
@@ -136,7 +144,10 @@ insertNode rt node = do
                 (bucket', result) -> do
                     let buckets' = replaceAt idx bucket' buckets
                     writeIORef (rtBuckets rt) buckets'
+                    forget rt (filter (`notElem` idsOf bucket') (idsOf bucket))
                     return result
+  where
+    idsOf b = map dhtNodeId (kbEntries b ++ kbReplacement b)
 
 -- | Insert a node into a single k-bucket, returning the updated bucket
 -- and the result.
@@ -188,6 +199,22 @@ removeNode rt nid = do
                 bucket' = removeFromBucket nid bucket
                 buckets' = replaceAt idx bucket' buckets
             writeIORef (rtBuckets rt) buckets'
+            forget rt [nid]
+
+-- | Drop what is kept beside entries that left the table.
+forget :: RoutingTable -> [NodeId] -> IO ()
+forget rt ids =
+    atomicModifyIORef' (rtConnected rt) (\m -> (foldr Map.delete m ids, ()))
+
+-- | A connection to the node went to this address ('Nothing': one whose
+-- address is not known, which forgets an earlier one).
+noteConnected :: RoutingTable -> NodeId -> Maybe ByteString -> IO ()
+noteConnected rt nid address =
+    atomicModifyIORef' (rtConnected rt) (\m -> (Map.alter (const address) nid m, ()))
+
+-- | Where the last connection to the node went.
+connectedAddress :: RoutingTable -> NodeId -> IO (Maybe ByteString)
+connectedAddress rt nid = Map.lookup nid <$> readIORef (rtConnected rt)
 
 -- | Remove a node from a bucket, promoting from replacement cache if
 -- the node was in the active list.

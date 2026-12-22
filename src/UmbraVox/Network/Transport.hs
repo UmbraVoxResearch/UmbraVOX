@@ -20,6 +20,7 @@ module UmbraVox.Network.Transport
   , close
   ) where
 
+import UmbraVox.Network.DHT.Netgroup (sockRawAddress)
 import Control.Concurrent (ThreadId, forkIO, killThread, threadDelay)
 import Control.Concurrent.STM
     ( TVar, atomically, modifyTVar', newTVarIO, readTVar, readTVarIO, retry, writeTVar )
@@ -67,6 +68,7 @@ instance TransportHandle TCPTransport where
     thShutdown t = void (try (NS.shutdown (tSocket t) NS.ShutdownBoth)
                         :: IO (Either SomeException ()))
     thInfo t = "tcp:" ++ renderSockAddr (tAddr t)
+    thPeerAddress t = sockRawAddress (tAddr t)
 
 -- | Listen on the given port and accept one incoming connection.
 listen :: Int -> IO TCPTransport

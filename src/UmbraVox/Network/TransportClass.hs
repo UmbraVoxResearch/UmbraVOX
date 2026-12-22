@@ -9,7 +9,7 @@
 module UmbraVox.Network.TransportClass
     ( TransportHandle(..)
     , AnyTransport(..)
-    , anySend, anyRecv, anyClose, anyShutdown, anyRefuse, anyInfo
+    , anySend, anyRecv, anyClose, anyShutdown, anyRefuse, anyInfo, anyPeerAddress
     ) where
 
 import Control.Exception (SomeException, try)
@@ -35,6 +35,12 @@ class TransportHandle t where
     thShutdown :: t -> IO ()
     thShutdown = thClose
 
+    -- | The raw IP address (4 or 16 bytes) of the other end, for a
+    -- transport that is itself the connection to it; 'Nothing' for one
+    -- that is not (a relay, a proxy).
+    thPeerAddress :: t -> Maybe ByteString
+    thPeerAddress _ = Nothing
+
 -- | Existential wrapper for polymorphic transport usage.
 data AnyTransport = forall t. TransportHandle t => AnyTransport t
 
@@ -58,6 +64,9 @@ anyRefuse :: AnyTransport -> IO ()
 anyRefuse t = quietly (anyShutdown t) >> quietly (anyClose t)
   where
     quietly act = void (try act :: IO (Either SomeException ()))
+
+anyPeerAddress :: AnyTransport -> Maybe ByteString
+anyPeerAddress (AnyTransport t) = thPeerAddress t
 
 anyInfo :: AnyTransport -> String
 anyInfo (AnyTransport t) = thInfo t

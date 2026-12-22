@@ -312,6 +312,11 @@ and the relay limit; `Network/DHT.hs` what a node does with a record.
   makes a relay look up itself; asked directly, the publisher reports not
   confirmed. The path is bounded by probability and the 45 s, not strictly
   by 6 hops.
+- **Host names (D22-28; 2026-12-22).** A node whose address is a name counts
+  for the network of the address the transport connected to, learned from an
+  exchange it answered after its Noise handshake, kept beside its routing
+  table entry, replaced at each, dropped with it. Numeric addresses count as
+  written. So many names of one machine count once.
 - Not built: section 5 (N1, N2, N3); the test-network `dht` scenario with
   a dropping stem node (MVP-09).
 

@@ -9,14 +9,15 @@ module Test.Network.DHTTransport (runTests) where
 import Control.Concurrent (forkIO, threadDelay)
 import Control.Exception (SomeException, try)
 import qualified Data.ByteString as BS
-import Data.IORef (modifyIORef, newIORef, readIORef)
+import Control.Monad (forM, forM_)
+import Data.IORef (modifyIORef, newIORef, readIORef, writeIORef)
 import System.Timeout (timeout)
 
 import Test.Util (assertEq, strToBS)
 import UmbraVox.Network.DHT (DHTState(..), newDHTState)
 import UmbraVox.Network.DHT.RPC (encodeDHTMessage)
-import UmbraVox.Network.DHT.RoutingTable (lookupNode)
-import UmbraVox.Network.DHT.Stem (installStemSender)
+import UmbraVox.Network.DHT.RoutingTable (insertNode, lookupNode, noteConnected, removeNode)
+import UmbraVox.Network.DHT.Stem (dialableNodes, installStemSender, networkCount)
 import UmbraVox.Network.DHT.Store (localLookup)
 import UmbraVox.Network.DHT.Transport
 import UmbraVox.Network.DHT.Types
@@ -30,7 +31,7 @@ import UmbraVox.Network.DHT.Types
 import UmbraVox.Network.Noise (noiseEncrypt, noiseHandshakeInitiator)
 import UmbraVox.Network.Protocol (AppMessageType(..), appMessageTypeByte)
 import UmbraVox.Network.Transport.Loopback (newLoopbackPair)
-import UmbraVox.Network.TransportClass (AnyTransport(..), TransportHandle(..), anySend)
+import UmbraVox.Network.TransportClass (AnyTransport(..), TransportHandle(..), anyClose, anyInfo, anyRecv, anySend)
 import UmbraVox.Protocol.Encoding (putWord32BE)
 
 -- | A transport that is permanently at end-of-stream.
@@ -65,6 +66,68 @@ loopbackConnector st ident limits = pure $ \_addr -> do
     _ <- forkIO (serveDHTConnection st ident limits (AnyTransport b))
     pure (AnyTransport a)
 
+-- | A transport that says its other end is at @address@.
+data At = At BS.ByteString AnyTransport
+
+instance TransportHandle At where
+    thSend (At _ t) = anySend t
+    thRecv (At _ t) = anyRecv t
+    thClose (At _ t) = anyClose t
+    thInfo (At _ t) = anyInfo t
+    thPeerAddress (At a _) = Just a
+
+-- | D22-28: a node listed by host name counts for the network the
+-- connection to it really went to, after its handshake.
+testNameNetworks :: IO Bool
+testNameNetworks = do
+    servers <- forM [1 .. 3 :: Int] $ \_ -> do
+        ident <- genNodeIdentity
+        st <- newDHTState defaultDHTConfig (niPublic ident) Nothing
+        pure (st, ident)
+    where_ <- newIORef (BS.pack [203, 0, 113, 1])
+    spread <- newIORef False
+    let names = ["a.test:1", "b.test:1", "c.test:1"]
+        connect addr = case lookup addr (zip names servers) of
+            Just (st, ident) -> do
+                (x, y) <- newLoopbackPair "dht-names"
+                _ <- forkIO (serveDHTConnection st ident defaultDHTServeLimits (AnyTransport y))
+                base <- readIORef where_
+                apart <- readIORef spread
+                let third = fromIntegral (length (takeWhile (/= addr) names))
+                    at = if apart then BS.pack [198, 51, third, 1] else base
+                pure (AnyTransport (At at (AnyTransport x)))
+            Nothing -> ioError (userError "unknown name")
+        nodes = [ mkPeerNode st ident name | (name, (st, ident)) <- zip names servers ]
+    me <- genNodeIdentity
+    mine <- newDHTState defaultDHTConfig (niPublic me) Nothing
+    mapM_ (insertNode (dhRoutingTable mine)) nodes
+    let count = networkCount (dhStem mine) =<< dialableNodes (dhRoutingTable mine)
+        pingAll = do
+            dt <- newDHTTransport me connect testConfig
+            setConnectedHook dt (noteConnected (dhRoutingTable mine))
+            answers <- mapM (\n -> dhtSendRPC dt n (Ping (niNodeId me))) nodes
+            closeDHTTransport dt
+            pure (length (filter (/= Nothing) answers))
+    a <- assertEq "names alone count for no network" 0 =<< count
+    -- A handshake that fails: the server has another key.
+    wrong <- genNodeIdentity
+    dtW <- newDHTTransport me connect testConfig
+    setConnectedHook dtW (noteConnected (dhRoutingTable mine))
+    forM_ nodes $ \n -> do
+        nid <- deriveNodeId (niPublic wrong)
+        dhtSendRPC dtW n { dhtNodeId = nid, dhtPublicKey = niPublic wrong } (Ping (niNodeId me))
+    closeDHTTransport dtW
+    b <- assertEq "a failed handshake counts nothing" 0 =<< count
+    c <- assertEq "three names answer" 3 =<< pingAll
+    d <- assertEq "three names on one machine count once" 1 =<< count
+    writeIORef spread True
+    _ <- pingAll
+    e <- assertEq "a name that connects elsewhere later moves network" 3 =<< count
+    forM_ (take 1 nodes) (removeNode (dhRoutingTable mine) . dhtNodeId)
+    mapM_ (insertNode (dhRoutingTable mine)) nodes
+    f <- assertEq "dropped with the entry" 2 =<< count
+    pure (a && b && c && d && e && f)
+
 allPass :: (a -> IO Bool) -> [a] -> IO Bool
 allPass f xs = and <$> mapM f xs
 
@@ -78,6 +141,7 @@ runTests = do
         , testRPCRoundTrip
         , testStaleSessionRetry
         , testServerPolicy
+        , testNameNetworks
         ]
     let passed = length (filter id results)
     putStrLn $ "[DHTTransport] " ++ show passed ++ "/" ++ show (length results) ++ " passed."

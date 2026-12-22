@@ -74,6 +74,8 @@ module UmbraVox.Network.DHT.Stem
     , minStemNetworks
       -- * The gate (N2)
     , enoughNetworks
+    , networkCount
+    , setConnectedSource
     , PublishHold(..)
     , publishHoldText
     , beginPublishRound
@@ -122,7 +124,7 @@ import Data.Word (Word64)
 
 import UmbraVox.Network.Dandelion (coinFlip, uniformIndex)
 import UmbraVox.Network.DHT.Lookup (SendRPC)
-import UmbraVox.Network.DHT.Netgroup (netgroupOfHost)
+import UmbraVox.Network.DHT.Netgroup (Netgroup, netgroupOfAddress, netgroupOfHost)
 import UmbraVox.Network.DHT.NodeExchange (addressHost, isDialable, randomSample)
 import UmbraVox.Network.DHT.Record (SignedRecord(..), decodeRecord)
 import UmbraVox.Network.DHT.RoutingTable (RoutingTable(..))
@@ -237,6 +239,8 @@ data StemState = StemState
         --   wall clock unless a test sets another ('setStemClock')
     , ssBump :: !(IORef (IO Bool))
         -- ^ the coin that raises a hop count ('bumpHops')
+    , ssConnected :: !(IORef (NodeId -> IO (Maybe BS.ByteString)))
+        -- ^ where a connection to a node went ('setConnectedSource')
     , ssChecks :: !CheckState
         -- ^ the arrival checks ("UmbraVox.Network.DHT.StemCheck")
     , ssSend :: !(IORef (Maybe SendRPC))
@@ -261,7 +265,8 @@ newStemState :: IO StemState
 newStemState = StemState
     <$> newIORef 0 <*> newIORef [] <*> newIORef Map.empty <*> newMVar ()
     <*> newIORef (coinFlip stemFluffProbability) <*> newIORef wallClock
-    <*> newIORef (coinFlip stemHopBumpProbability) <*> newCheckState
+    <*> newIORef (coinFlip stemHopBumpProbability)
+    <*> newIORef (const (pure Nothing)) <*> newCheckState
     <*> newIORef Nothing <*> newIORef [] <*> newIORef Map.empty <*> newIORef (0, 0)
     <*> newIORef Map.empty <*> newIORef Nothing <*> newIORef Nothing
 
@@ -283,6 +288,22 @@ bumpHops :: StemState -> Int -> Int -> IO Int
 bumpHops ss limit hops = do
     up <- readIORef (ssBump ss) >>= id
     pure (min limit (if up then hops + 1 else hops))
+
+-- | Say where to find the address a connection to a node went to.
+setConnectedSource :: StemState -> (NodeId -> IO (Maybe BS.ByteString)) -> IO ()
+setConnectedSource ss = writeIORef (ssConnected ss)
+
+-- | The network of a node: of its address when that is an IP literal, else
+-- (a host name) of where a connection to it really went, and none before
+-- one was made (D22-28).  A name is never looked up for this.
+netgroupOfNode :: StemState -> DHTNode -> IO (Maybe Netgroup)
+netgroupOfNode ss n = do
+    literal <- netgroupOfHost (addressHost (dhtAddress n))
+    case literal of
+        Just g -> pure (Just g)
+        Nothing -> do
+            source <- readIORef (ssConnected ss)
+            (>>= netgroupOfAddress) <$> source (dhtNodeId n)
 
 -- | Replace the clock (tests fix the time of an acknowledgement).
 setStemClock :: StemState -> IO Word64 -> IO ()
@@ -309,18 +330,22 @@ dialableNodes rt = do
     buckets <- readIORef (rtBuckets rt)
     filterM isDialable [n | b <- buckets, n <- kbEntries b, dhtNodeId n /= rtSelf rt]
 
--- | The nodes by network; a node whose address is not an IP literal is in
+-- | The nodes by network ('netgroupOfNode'); a node of no network is in
 -- none.
-networkGroups :: [DHTNode] -> IO [[DHTNode]]
-networkGroups nodes = do
+networkGroups :: StemState -> [DHTNode] -> IO [[DHTNode]]
+networkGroups ss nodes = do
     tagged <- mapM tag nodes
     pure (Map.elems (Map.fromListWith (++) [(g, [n]) | (Just g, n) <- tagged]))
   where
-    tag n = (\g -> (g, n)) <$> netgroupOfHost (addressHost (dhtAddress n))
+    tag n = (\g -> (g, n)) <$> netgroupOfNode ss n
+
+-- | How many networks the nodes are of.
+networkCount :: StemState -> [DHTNode] -> IO Int
+networkCount ss nodes = length <$> networkGroups ss nodes
 
 -- | Whether the dialable nodes are of enough networks to publish through.
-enoughNetworks :: [DHTNode] -> IO Bool
-enoughNetworks nodes = (>= minStemNetworks) . length <$> networkGroups nodes
+enoughNetworks :: StemState -> [DHTNode] -> IO Bool
+enoughNetworks ss nodes = (>= minStemNetworks) <$> networkCount ss nodes
 
 -- | Pick the epoch's successors when one is due: at the first call, when
 -- the epoch ended, or when fewer are held than the dialable nodes' networks
@@ -333,7 +358,7 @@ rotateIfDue :: StemState -> [DHTNode] -> Word64 -> IO Bool
 rotateIfDue ss nodes now = withMVar (ssLock ss) $ \_ -> do
     start <- readIORef (ssEpochStart ss)
     current <- readIORef (ssSuccessors ss)
-    groups <- networkGroups nodes
+    groups <- networkGroups ss nodes
     let due = start == 0 || now >= start + stemEpochSeconds
             || length current < min stemSuccessorCount (length groups)
     if not due
@@ -387,13 +412,12 @@ successorFor ss nodes now sender = do
 checkerFor :: StemState -> [DHTNode] -> Word64 -> DHTNode -> IO (Maybe DHTNode)
 checkerFor ss nodes now via = do
     sucs <- stemSuccessors ss nodes now
-    viaNet <- netOf via
+    viaNet <- netgroupOfNode ss via
     others <- filterM (differs viaNet) sucs
     pure (atMay others 0)
   where
-    netOf n = netgroupOfHost (addressHost (dhtAddress n))
     differs viaNet s = do
-        net <- netOf s
+        net <- netgroupOfNode ss s
         pure (dhtNodeId s /= dhtNodeId via && net /= viaNet)
 
 -- | The successor index of @sender@: the one mapped for the epoch, or a

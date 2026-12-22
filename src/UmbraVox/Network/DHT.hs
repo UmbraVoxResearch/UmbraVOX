@@ -70,6 +70,7 @@ import UmbraVox.Network.DHT.RoutingTable
     , removeNode
     , findClosestAddressed
     , lookupNode
+    , connectedAddress
     )
 import UmbraVox.Network.DHT.NodeExchange (SampleLimiter, newSampleLimiter, sampleReply)
 import UmbraVox.Network.DHT.Store
@@ -169,6 +170,7 @@ newDHTState cfg identityPubKey mBootSalt = do
     sampleLimiter <- newSampleLimiter
     stem <- newStemState
     relayAnnounces <- newRelayAnnounceIndex
+    setConnectedSource stem (connectedAddress rt)
     return DHTState
         { dhConfig       = cfg
         , dhRoutingTable = rt
@@ -309,7 +311,7 @@ data StemOutcome
 publishOwn :: DHTState -> ByteString -> SignedRecord -> Word64 -> SendRPC -> IO Int
 publishOwn st key record now sendRPC = do
     nodes <- dialableNodes (dhRoutingTable st)
-    enough <- enoughNetworks nodes
+    enough <- enoughNetworks (dhStem st) nodes
     room <- ownChecksRoom (ssChecks (dhStem st))
     if not enough
         then holdBack st key HoldNetworks
@@ -344,7 +346,7 @@ holdBack st key why = do
 -- round, so the node recovers when its networks return.
 publicationRetryDue :: Word64 -> DHTState -> IO Bool
 publicationRetryDue period st = do
-    enough <- enoughNetworks =<< dialableNodes (dhRoutingTable st)
+    enough <- enoughNetworks (dhStem st) =<< dialableNodes (dhRoutingTable st)
     if enough then claimEarlyRetry (dhStem st) period else pure False
 
 -- | 'StemStore' to each successor in @order@ until one acknowledges: that
@@ -592,7 +594,7 @@ runOwnCheck st send own = do
     now <- stemNow (dhStem st)
     mChecker <- checkerFor (dhStem st) nodes now (ocStorer own)
     confirmed <- maybe (pure False) (askOwn st send own now) mChecker
-    enough <- enoughNetworks nodes
+    enough <- enoughNetworks (dhStem st) nodes
     case (confirmed, mChecker, decodeRecord (ocValue own)) of
         (True, _, _) -> pure ()
         (False, Just checker, Right record)
