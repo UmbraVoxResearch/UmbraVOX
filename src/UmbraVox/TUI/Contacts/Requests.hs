@@ -16,8 +16,6 @@ module UmbraVox.TUI.Contacts.Requests
     ( openRequests
     ) where
 
-import Control.Exception (SomeException, catch)
-import Control.Monad (forM_)
 import Data.IORef (readIORef)
 import qualified Data.ByteString as BS
 import qualified Data.Map.Strict as Map
@@ -29,11 +27,9 @@ import UmbraVox.Chat.Contacts
 import UmbraVox.Identity.Pin (Fingerprint(..), identityFingerprint, shortFingerprint)
 import qualified UmbraVox.Identity.Store as Store
 import UmbraVox.Identity.Store (ContactState(..), StoredContact(scCardToken))
-import UmbraVox.Network.TransportClass (anyClose)
 import UmbraVox.TUI.Contacts.View
 import UmbraVox.TUI.IdentityWarning (fingerprintRows)
 import UmbraVox.TUI.Requests (acceptRequest, blockRequest, ignoreRequest)
-import UmbraVox.TUI.RuntimeEvent (RuntimeEvent(..), applyRuntimeEvents)
 import UmbraVox.TUI.RuntimeNetwork (connectToContact)
 import UmbraVox.TUI.Types
 
@@ -92,7 +88,7 @@ minutesSince since = do
 gone :: AppState -> String -> IO ()
 gone st why = do
     listView st 0
-    status st why
+    setStatus st why
 
 incomingView :: AppState -> SessionId -> IO ()
 incomingView st sid = do
@@ -106,7 +102,7 @@ incomingView st sid = do
             let answer act = do
                     leaveModal st
                     done <- act (asConfig st) sid
-                    status st (either ("Request: " ++) id done)
+                    setStatus st (either ("Request: " ++) id done)
                 body =
                     [ "Somebody asks to become your contact."
                     , "Fingerprint:" ] ++ map ("  " ++) (maybe ["(malformed)"] fingerprintRows fp) ++
@@ -165,18 +161,7 @@ cancelRequest st fp = whilePending st fp $ \_ -> do
     leaveModal st
     removed <- removePersistentContact (asConfig st) fp
     case removed of
-        Left e -> status st ("Cancel failed: " ++ show e)
+        Left e -> setStatus st ("Cancel failed: " ++ show e)
         Right () -> do
             closeSessionsOf st fp
-            status st ("Request cancelled: " ++ shortFingerprint fp)
-
-closeSessionsOf :: AppState -> Fingerprint -> IO ()
-closeSessionsOf st (Fingerprint fp) = do
-    peers <- readIORef (cfgSessionPeers (asConfig st))
-    sessions <- readIORef (cfgSessions (asConfig st))
-    forM_ [ t | (sid, peer) <- Map.toList peers, peer == fp
-              , Just si <- [Map.lookup sid sessions], Just t <- [siTransport si] ] $ \t ->
-        anyClose t `catch` \(_ :: SomeException) -> pure ()
-
-status :: AppState -> String -> IO ()
-status st m = applyRuntimeEvents st [EventSetStatus m]
+            setStatus st ("Request cancelled: " ++ shortFingerprint fp)

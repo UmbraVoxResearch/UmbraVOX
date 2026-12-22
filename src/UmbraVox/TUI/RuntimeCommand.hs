@@ -39,7 +39,9 @@ import UmbraVox.TUI.RuntimeSettings
 import UmbraVox.TUI.RuntimeNetwork
     ( applyListenPort, connectGroupTargets, connectToPeer, connectWithCard, dhtBootstrapEntry, startDHTParticipation
     , startListenerOnPort, stopDHTParticipation, getOrCreateIdentity, listAnnouncedRelays, syncListener )
-import UmbraVox.TUI.ContactCard (showContactCard)
+import UmbraVox.TUI.Contacts.Blocked (openBlockedContacts)
+import UmbraVox.TUI.Contacts.Manage (openManageContacts)
+import UmbraVox.TUI.Contacts.Share (openShareContact)
 import UmbraVox.TUI.Contacts.AddContact (openAddContact)
 import UmbraVox.TUI.Contacts.NewConversation (openNewConversation)
 import UmbraVox.TUI.Contacts.Requests (openRequests)
@@ -49,13 +51,12 @@ import UmbraVox.TUI.RuntimeReach (toggleOffline, togglePathMode, toggleRelayOnly
 import UmbraVox.TUI.RuntimeLock (askResetPassphrase, lockApp, lockedStatus)
 import UmbraVox.App.Switches (dhtKey, saveNote, storeSwitch)
 import UmbraVox.App.Startup
-    ( markPersistentContactVerified, mergePersistentContact
+    ( mergePersistentContact
     , refreshPackagedPluginCatalog
     , refreshTransportProviderCatalog
-    , removePersistentContact
     )
 import UmbraVox.Chat.Contacts
-    ( Contact(..), contactListToList, lookupContact )
+    ( Contact(..), contactListToList )
 import UmbraVox.Chat.Groups
     ( createGroupWithContacts, inviteMember, rekeyGroup, removeMember )
 import UmbraVox.Identity.Pin
@@ -142,7 +143,7 @@ dispatchCommand st cmd = case cmd of
     CmdToggleRequests      -> toggleRequestPolicy st
     CmdToggleRelayOnly     -> toggleRelayOnly st
     CmdOpenRequests        -> openRequests st
-    CmdShowContactCard     -> showContactCard st
+    CmdShowContactCard     -> openShareContact st
     CmdConnectCard uri     -> unlessOffline st (connectWithCard st uri)
     CmdToggleDHT           -> unlessOffline st (toggleDiscoverySource st DiscDHT >> void (syncListener st "settings"))
     CmdTogglePath          -> togglePathMode st
@@ -172,8 +173,8 @@ dispatchCommand st cmd = case cmd of
     CmdOpenImportKey       -> openImportKeyDialog st
     CmdToggleKeyInfo       -> toggleKeyInfoDisplay st
     CmdAddContact          -> openAddContact st (addContactFromInvitation st)
-    CmdVerifyContact       -> promptVerifyContact st
-    CmdRemoveContact       -> promptRemoveContact st
+    CmdManageContacts      -> openManageContacts st
+    CmdBlockedContacts     -> openBlockedContacts st
     CmdCreateInvitation    -> promptCreateInvitation st
     CmdCreateGroup         -> promptCreateGroup st
     CmdInviteGroupMember   -> promptInviteGroupMember st
@@ -358,18 +359,6 @@ toggleKeyInfoDisplay st = do
     let newShown = not shown
     writeIORef (asShowIdentity st) newShown
     setStatus st (if newShown then "Key info shown" else "Key info hidden")
-
--- | Prompt for a full fingerprint and mark that contact verified.
-promptVerifyContact :: AppState -> IO ()
-promptVerifyContact st =
-    openFormatPrompt st "Verify contact: paste the full fingerprint to confirm" $
-        \val -> verifyContactByFingerprint st val
-
--- | Prompt for a full fingerprint and remove that contact.
-promptRemoveContact :: AppState -> IO ()
-promptRemoveContact st =
-    openFormatPrompt st "Remove contact: paste the full fingerprint" $
-        \val -> removeContactByFingerprint st val
 
 -- | Prompt for a contact fingerprint and create an invitation for it.
 promptCreateInvitation :: AppState -> IO ()
@@ -663,49 +652,6 @@ invitationCreatedStatus True _ =
 invitationCreatedStatus _ [] =
     "Invitation created (no advertised endpoint configured); share it through a separate channel"
 invitationCreatedStatus _ _ = "Invitation created; share it through a separate channel"
-
--- | Mark an existing contact verified after the user re-enters the full
--- fingerprint they compared over a separate trusted channel.
---
--- Only an already-pinned contact can be verified; an unknown fingerprint is
--- rejected so verification can never introduce a new identity.
-verifyContactByFingerprint :: AppState -> String -> IO ()
-verifyContactByFingerprint st raw =
-    case parseFingerprint (trimSpaces raw) of
-        Nothing -> setStatus st "Invalid fingerprint"
-        Just fp -> do
-            cl <- readIORef (cfgContacts (asConfig st))
-            case lookupContact fp cl of
-                Nothing -> setStatus st
-                    "No matching contact; add the invitation first"
-                Just c | contactState c /= ContactAccepted -> setStatus st
-                    ("Not verified: " ++ shortFingerprint fp
-                        ++ " is pending; only an accepted contact can be marked verified")
-                Just _ -> do
-                    r <- markPersistentContactVerified (asConfig st) fp True
-                    case r of
-                        Right () ->
-                            setStatus st ("Contact verified: " ++ shortFingerprint fp)
-                        Left e -> setStatus st ("Verify failed: " ++ show e)
-
--- | Remove a contact by full fingerprint.
---
--- Removal is explicit and irreversible for the current store; the peer must
--- be re-added and re-verified to regain trust.
-removeContactByFingerprint :: AppState -> String -> IO ()
-removeContactByFingerprint st raw =
-    case parseFingerprint (trimSpaces raw) of
-        Nothing -> setStatus st "Invalid fingerprint"
-        Just fp -> do
-            cl <- readIORef (cfgContacts (asConfig st))
-            case lookupContact fp cl of
-                Nothing -> setStatus st "No matching contact"
-                Just _ -> do
-                    r <- removePersistentContact (asConfig st) fp
-                    case r of
-                        Right () ->
-                            setStatus st ("Contact removed: " ++ shortFingerprint fp)
-                        Left e -> setStatus st ("Remove failed: " ++ show e)
 
 ------------------------------------------------------------------------
 -- Live group journeys (MVP-07, MVP-GRP-01/02)

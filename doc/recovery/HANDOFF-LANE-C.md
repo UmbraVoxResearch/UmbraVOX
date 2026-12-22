@@ -152,3 +152,50 @@ Open points for the lead:
   - "Add contact with a card" -> "F4 > Add Contact shows the card first; Send Request sends your request,
     Save only stores it pending and sends nothing"; "New connection 2 with the card" -> "Send Request".
   - F3 has no contact items; F4 is Contacts; Ctrl+N lists your accepted contacts.
+
+## 2026-12-22: A7 part 3 (management)
+
+See build/test-tmp/agents/A7-part3-report.md (worktree) for gates and commit text.
+
+Done: F4 is Add Contact, Contact Requests, Manage Contacts, Blocked Contacts, Share My Contact. Manage
+(Open Chat, Rename, Verify with Mark Verified / They differ, Remove, Block), keyed by fingerprint and
+rechecked when run; Blocked Contacts with confirmed Unblock; Share My Contact (card link in pages, About,
+confirmed New card), also in F3 instead of Create Invitation and on Privacy panel k. Verify Contact and
+Remove Contact (paste a fingerprint) are removed. New store setter `identityStoreSetContactName` (the
+alias reuses `scName`; no format change). Suite `contacts-manage` (shard tui-tools).
+
+Open for the lead:
+- tools/pkg/testnet (host Go test, in no `./uv check` gate) is red: already on 5953c045 (part 2 moved
+  Add Contact to F4), and part 3 removes Verify Contact and Create Invitation, which its scenarios drive.
+  Recommendation: a package of its own that moves the harness to cards, Contact Requests and Manage
+  Contacts, and adds the Go tests to a gate. Needed before the next installed-package scenario run.
+- No QR in Share: the existing encoder takes 25x25 digits and cannot hold a card (part 4).
+- The link in pages inside the dialog border is hard to copy by selecting. Recommendation: Copy Link
+  (OSC 52) and Save in part 4, first.
+- Share My Contact is in F3 (contract) and F4 (lead's brief). Recommendation: keep both.
+- Nothing in the UI creates an invitation now. `CmdCreateInvitation`, its overlay and the invitation
+  import in Add Contact remain. Recommendation: remove them once the harness uses cards.
+- The identity panel and Keys dialog still show a "safety number" of our own keys (part 1 open item;
+  not in this package's brief).
+- One `rename` sets the name a card claimed; the two cannot be told apart later (that needs a stored
+  flag, a format change). The detail says "yours, or claimed by them".
+
+### Lines to fold
+- HANDOFF section 2 / CHANGELOG: "A7 part 3: Manage Contacts (rename, verify, remove, block), Blocked
+  Contacts (unblock) and Share My Contact replace the paste-a-fingerprint Verify and Remove items and the
+  Create Invitation menu item; every action is keyed by the full fingerprint and rechecked when run."
+- TODO A7: "part 3 (management) done 2026-12-22; part 4 (QR view and save, Copy Link, URI format,
+  expiry) open; Find Nearby open; testnet harness to be moved to the new screens."
+- Threat model:
+  - "Remove, Block, Unblock, Mark Verified and New card are confirmed actions on the full fingerprint,
+    checked again when run; a contact removed or made pending while a screen is open is not acted on."
+  - "Block closes the contact's live sessions and waiting request and re-plans relay parking; unblocking
+    restores no contact, session or verified mark."
+  - "A local contact name is never sent or put in our card."
+  - "Mark Verified is offered only for an accepted contact, from the safety number of the two long-term
+    identities; a changed own identity since the number was shown is not marked."
+- QUICKSTART:
+  - "F4 > Manage Contacts > View: Verify, Rename, Remove, Block" replaces "F4 > Verify Contact / Remove
+    Contact"; "F4 > Blocked Contacts" for unblocking.
+  - "F3 or F4 > Share My Contact (or F5, k)" replaces the card prompt and F3 > Create Invitation; a new
+    card is "New card", then "Make it now" (no longer typing `new`).

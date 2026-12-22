@@ -105,6 +105,7 @@ module UmbraVox.Identity.Store
     , identityStoreAddContact
     , identityStoreRemoveContact
     , identityStoreMarkVerified
+    , identityStoreSetContactName
     , identityStoreAcceptContact
     , identityStoreAddPending
     , identityStoreMergeContact
@@ -1246,6 +1247,17 @@ identityStoreSetContactCapability store fp cap
             Nothing -> Left (StoreInvalidContact "contact not found")
             Just c | not (storedAccepted c) -> Left StoreNotAccepted
             Just _ -> Right (map (\x -> if scFingerprint x == fp then x { scCapability = cap } else x) contacts)
+
+-- | Set the local name of a contact (the alias of Manage Contacts).  It is
+-- kept in the field of the name the contact's card claimed, never sent to
+-- anyone and never put in our card.  The name must already be sanitized.
+identityStoreSetContactName :: IdentityStore -> Fingerprint -> String -> IO (Either StoreError ())
+identityStoreSetContactName store fp name
+    | sanitizeDisplayName name /= Just name = pure (Left (StoreInvalidContact "invalid display name"))
+    | otherwise = changeAndWrite store (isContacts store) $ \contacts ->
+        case lookupContact fp contacts of
+            Nothing -> Left (StoreInvalidContact "contact not found")
+            Just _ -> Right (map (\x -> if scFingerprint x == fp then x { scName = Just name } else x) contacts)
 
 -- | Mark a contact verified or unverified.  Only an accepted contact can
 -- be verified (MVP-S06: verification is independent of, and never implies,

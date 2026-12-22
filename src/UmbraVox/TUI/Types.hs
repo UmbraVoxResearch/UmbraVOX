@@ -110,12 +110,12 @@ allMenuEntries MenuIdentity =
     , ("Lock", CmdLock)
       -- ^ WF-09: close everything and release the secrets until the
       -- passphrase is entered again (Ctrl+L, F3 > Lock, Privacy panel x).
-    , ("Create Invitation", CmdCreateInvitation)
+    , ("Share My Contact", CmdShowContactCard)
     ]
 allMenuEntries MenuContacts =
     [ ("Add Contact", CmdAddContact), ("Contact Requests", CmdOpenRequests)
-      -- Verify and Remove stay here until Manage Contacts takes them.
-    , ("Verify Contact", CmdVerifyContact), ("Remove Contact", CmdRemoveContact)
+    , ("Manage Contacts", CmdManageContacts), ("Blocked Contacts", CmdBlockedContacts)
+    , ("Share My Contact", CmdShowContactCard)
     ]
 allMenuEntries MenuQuit =
     [ ("Quit", CmdQuit) ]
@@ -163,7 +163,8 @@ data RuntimeCommand
     | CmdOpenRequests
       -- ^ The pending contact requests (Privacy panel, r).
     | CmdShowContactCard
-      -- ^ The user's contact card (Privacy panel, k).
+      -- ^ Share My Contact: the user's contact card (F3, F4, Privacy
+      -- panel k).
     | CmdConnectCard String
       -- ^ Connect with a contact card (the connect prompt).
     | CmdToggleDHT
@@ -184,8 +185,8 @@ data RuntimeCommand
     | CmdOpenImportKey
     | CmdToggleKeyInfo
     | CmdAddContact
-    | CmdVerifyContact
-    | CmdRemoveContact
+    | CmdManageContacts
+    | CmdBlockedContacts
     | CmdCreateInvitation
     | CmdCreateGroup
     | CmdInviteGroupMember

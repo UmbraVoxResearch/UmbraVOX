@@ -1,0 +1,448 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- | Manage Contacts, Blocked Contacts and Share My Contact (A7 part 3):
+-- actions keyed by fingerprint and rechecked when run, confirmations,
+-- Block and Unblock, the alias, the card pages and every screen at 80x24.
+module Test.TUI.ContactsManage (runTests) where
+
+import Control.Concurrent (threadDelay)
+import Control.Exception (SomeException, bracket, try)
+import Control.Monad (forM, forM_, unless)
+import qualified Data.ByteString as BS
+import Data.IORef (modifyIORef', readIORef, writeIORef)
+import Data.List (isInfixOf, isPrefixOf)
+import qualified Data.Map.Strict as Map
+import Data.Maybe (listToMaybe)
+import System.Directory (createDirectoryIfMissing)
+import System.FilePath ((</>))
+import System.Timeout (timeout)
+import Text.Printf (printf)
+
+import Test.TUI.Contacts hiding (runTests)
+import Test.TUI.Sim.Util (addTestSession)
+import Test.Util (assertEq, getProjectTmpDir)
+import UmbraVox.App.Options (Options(..), currentOptions, setOptions)
+import UmbraVox.App.Startup (removePersistentContact)
+import UmbraVox.Crypto.SecureBytes (toByteString)
+import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
+import UmbraVox.Identity.Card (ContactCard(..), parseContactCardURI)
+import UmbraVox.Identity.Pin
+    (Fingerprint(..), InvEndpoint(..), identityFingerprint, shortFingerprint)
+import UmbraVox.Identity.Store
+    ( ContactState(..), StoredContact(..), identityStoreBlocked, identityStoreCardToken
+    , identityStoreUnblock, BlockedKey(..) )
+import qualified UmbraVox.Network.Transport as TCP
+import UmbraVox.Network.TransportClass (AnyTransport(..))
+import UmbraVox.Protocol.QRCode (generateSafetyNumber, renderSafetyNumber)
+import UmbraVox.TUI.ContactCard (contactCardURIFor)
+import UmbraVox.TUI.Input (handleDialog)
+import UmbraVox.TUI.RuntimeCommand (runRuntimeCommand)
+import UmbraVox.TUI.RuntimeNetwork (connectToContact)
+import UmbraVox.TUI.Types
+
+runTests :: IO Bool
+runTests = do
+    putStrLn "[contacts-manage] manage, verify, rename, remove, block, unblock, share"
+    and <$> sequence
+        [ testMenus, testPendingLimits, testTitles, testKeyedByFingerprint, testStaleDetail
+        , testVerify, testVerifyStale, testRename, testRemove, testBlock, testUnblock
+        , testShare, testNewCard, testLock, testMouse, testScreensFit ]
+
+fpHex :: Fingerprint -> String
+fpHex (Fingerprint b) = concatMap (printf "%02x") (BS.unpack b)
+
+-- | Open Manage Contacts and the details of @fp@.
+manage :: Peer -> Fingerprint -> IO Bool
+manage p fp = do
+    runRuntimeCommand (pSt p) CmdManageContacts
+    body <- bodyOf (pSt p)
+    case [ takeWhile (/= '.') l | l <- lines body, shortFingerprint fp `isInfixOf` l ] of
+        (n : _) -> press (pSt p) ("View " ++ n)
+        [] -> pure False
+
+withContactOf :: String -> ContactState -> (Peer -> (IdentityKey, Fingerprint) -> IO a) -> IO a
+withContactOf name state act = do
+    me <- mkPeer name
+    them <- mkIdentity
+    addContactRow me (row them (Just "Ann") state)
+    act me them
+
+verifiedOf :: Peer -> IO [Bool]
+verifiedOf p = map scVerified <$> contactsOf p
+
+testMenus :: IO Bool
+testMenus = do
+    let contacts = menuTabItems MenuContacts
+        identity = menuTabItems MenuIdentity
+    a <- assertEq "F4 holds management, not Verify or Remove"
+        ["Add Contact", "Contact Requests", "Manage Contacts", "Blocked Contacts", "Share My Contact"]
+        contacts
+    b <- assertEq "Identity shares the card instead of Create Invitation" (True, False)
+        ("Share My Contact" `elem` identity, "Create Invitation" `elem` identity)
+    pure (a && b)
+
+testPendingLimits :: IO Bool
+testPendingLimits = do
+    a <- withContactOf "m-accepted" ContactAccepted $ \me them -> do
+        _ <- manage me (snd them)
+        labels <- labelsOf (pSt me)
+        assertEq "an accepted contact's actions"
+            ["Open Chat", "Rename", "Verify", "Remove", "Block", "Back"] labels
+    b <- withContactOf "m-pending" ContactPending $ \me them -> do
+        _ <- manage me (snd them)
+        labels <- labelsOf (pSt me)
+        assertEq "a pending contact has no Open Chat and no Verify"
+            ["Rename", "Remove", "Block", "Back"] labels
+    pure (a && b)
+
+testTitles :: IO Bool
+testTitles = do
+    me <- mkPeer "m-titles"
+    them <- mkIdentity
+    addContactRow me (row them (Just "[ Block now ]") ContactAccepted)
+    _ <- manage me (snd them)
+    t <- titleOf (pSt me)
+    body <- bodyOf (pSt me)
+    assertEq "a stored name draws no button and is in no title" ("Manage Contact", False)
+        (t, '[' `elem` body)
+
+testKeyedByFingerprint :: IO Bool
+testKeyedByFingerprint = withContactOf "m-keyed" ContactAccepted $ \me them -> do
+    _ <- manage me (snd them)
+    _ <- press (pSt me) "Remove"
+    others <- forM [1 .. 3 :: Int] $ \_ -> do
+        other <- mkIdentity
+        addContactRow me (row other Nothing ContactAccepted)
+        pure (snd other)
+    _ <- press (pSt me) "Remove now"
+    left <- map scFingerprint <$> contactsOf me
+    assertEq "the contact shown is removed, whatever the list holds now" (True, False, 3)
+        (all (`elem` left) others, snd them `elem` left, length left)
+
+testStaleDetail :: IO Bool
+testStaleDetail = do
+    results <- forM ["Open Chat", "Rename", "Verify", "Remove", "Block"] $ \action ->
+        withContactOf ("m-stale-" ++ take 3 action) ContactAccepted $ \me them -> do
+            _ <- manage me (snd them)
+            _ <- removePersistentContact (asConfig (pSt me)) (snd them)
+            pressed <- press (pSt me) action
+            st <- status (pSt me)
+            blocked <- storeOf me >>= identityStoreBlocked
+            sessions <- Map.size <$> readIORef (cfgSessions (asConfig (pSt me)))
+            dlg <- readIORef (asDialogMode (pSt me))
+            assertEq (action ++ " on a contact that is gone does nothing") (True, True, 0, 0, False)
+                ( pressed, "gone" `isInfixOf` st || "Not an accepted" `isInfixOf` st
+                , length blocked, sessions, "Prompt" `isInfixOf` show dlg )
+    pure (and results)
+
+testVerify :: IO Bool
+testVerify = withContactOf "m-verify" ContactAccepted $ \me them -> do
+    let cfg = asConfig (pSt me)
+    _ <- manage me (snd them)
+    _ <- press (pSt me) "Verify"
+    body <- bodyOf (pSt me)
+    mine <- readIORef (cfgIdentity cfg)
+    own <- maybe (ioError (userError "no identity")) pure mine
+    ownFp <- fingerprintOf own
+    let Fingerprint a = ownFp
+        Fingerprint b = snd them
+        number = renderSafetyNumber (generateSafetyNumber a b)
+    n <- assertEq "the safety number of both identities is shown" True
+        (all (`isInfixOf` body) number)
+    f <- assertEq "and the whole fingerprint" True
+        (fpHex (snd them) `isInfixOf` filter (`notElem` (" :\n" :: String)) body)
+    handleDialog (pSt me) KeyEnter
+    handleDialog (pSt me) (KeyChar 'y')
+    before <- verifiedOf me
+    v0 <- assertEq "Enter and letters verify nothing" [False] before
+    _ <- press (pSt me) "Mark Verified"
+    after <- verifiedOf me
+    v1 <- assertEq "Mark Verified marks" [True] after
+    _ <- press (pSt me) "Verify"
+    _ <- press (pSt me) "They differ"
+    t <- titleOf (pSt me)
+    differ <- verifiedOf me
+    v2 <- assertEq "a mismatch removes the mark" ("Not Verified", [False]) (t, differ)
+    pure (n && f && v0 && v1 && v2)
+  where
+    fingerprintOf ik = do
+        m <- identityFingerprint (ikEd25519Public ik) (ikX25519Public ik)
+        maybe (ioError (userError "no fingerprint")) pure m
+
+testVerifyStale :: IO Bool
+testVerifyStale = do
+    a <- withContactOf "m-verify-pending" ContactAccepted $ \me them -> do
+        _ <- manage me (snd them)
+        _ <- press (pSt me) "Verify"
+        _ <- removePersistentContact (asConfig (pSt me)) (snd them)
+        addContactRow me (row them Nothing ContactPending)
+        _ <- press (pSt me) "Mark Verified"
+        marks <- verifiedOf me
+        st <- status (pSt me)
+        assertEq "pending since the screen opened: not marked" ([False], True)
+            (marks, "Not accepted" `isInfixOf` st)
+    b <- withContactOf "m-verify-own" ContactAccepted $ \me them -> do
+        _ <- manage me (snd them)
+        _ <- press (pSt me) "Verify"
+        (other, _) <- mkIdentity
+        writeIORef (cfgIdentity (asConfig (pSt me))) (Just other)
+        _ <- press (pSt me) "Mark Verified"
+        marks <- verifiedOf me
+        assertEq "our identity changed since the number was shown: not marked" [False] marks
+    pure (a && b)
+
+testRename :: IO Bool
+testRename = withContactOf "m-rename" ContactAccepted $ \me them -> do
+    let st = pSt me
+        typeName s = do
+            _ <- manage me (snd them)
+            _ <- press st "Rename"
+            writeIORef (asDialogBuf st) s
+            handleDialog st KeyEnter
+    typeName "Zed-the-alias"
+    back <- titleOf st
+    r <- assertEq "Rename returns to the contact" "Manage Contact" back
+    named <- contactsOf me
+    a <- assertEq "the alias is stored and verifies nothing"
+        [(Just "Zed-the-alias", False, ContactAccepted)]
+        [ (scName c, scVerified c, scState c) | c <- named ]
+    typeName "   "
+    kept <- map scName <$> contactsOf me
+    b <- assertEq "an empty name changes nothing" [Just "Zed-the-alias"] kept
+    store <- storeOf me
+    uri <- contactCardURIFor st store False >>= either (ioError . userError) (pure . fst)
+    card <- parseContactCardURI uri
+    c <- assertEq "our card carries our name, never an alias" (Just (Just "testuser")) (ccName <$> card)
+    pure (r && a && b && c)
+
+-- | A live session with @fp@ whose far end can tell when it is closed.
+liveSessionWith :: Peer -> Fingerprint -> Int -> (IO Bool -> IO a) -> IO a
+liveSessionWith p (Fingerprint fp) port act =
+    bracket (TCP.listenOn port) TCP.closeListener $ \listener -> do
+        near <- TCP.connect "127.0.0.1" port
+        far <- TCP.accept listener
+        let cfg = asConfig (pSt p)
+        sid <- addTestSession cfg "live"
+        modifyIORef' (cfgSessions cfg) (Map.adjust (\si -> si { siTransport = Just (AnyTransport near) }) sid)
+        modifyIORef' (cfgSessionPeers cfg) (Map.insert sid fp)
+        r <- act $ do
+            got <- timeout 3000000 (try (TCP.recv far 1))
+            pure $ case got of
+                Nothing -> False
+                Just (Left (_ :: SomeException)) -> True
+                Just (Right bytes) -> BS.null bytes
+        TCP.close far
+        pure r
+
+testRemove :: IO Bool
+testRemove = withContactOf "m-remove" ContactAccepted $ \me them ->
+    liveSessionWith me (snd them) 47821 $ \closed -> do
+        _ <- manage me (snd them)
+        _ <- press (pSt me) "Remove"
+        handleDialog (pSt me) KeyEnter
+        early <- length <$> contactsOf me
+        _ <- press (pSt me) "Remove now"
+        after <- length <$> contactsOf me
+        blocked <- storeOf me >>= identityStoreBlocked
+        gone <- closed
+        assertEq "Remove asks first, forgets, closes the session, blocks nothing"
+            (1, 0, 0, True) (early, after, length blocked, gone)
+
+testBlock :: IO Bool
+testBlock = do
+    me <- mkPeer "m-block"
+    them <- mkIdentity
+    other <- mkIdentity
+    withCounter 47822 $ \count -> liveSessionWith me (snd them) 47823 $ \closed -> do
+        let ep = [InvEndpoint "127.0.0.1" 47822]
+        addContactRow me (row them (Just "Eve") ContactAccepted) { scEndpoints = ep }
+        _ <- addRequest me (fst them) "192.0.2.9"
+        _ <- addRequest me (fst other) "192.0.2.8"
+        _ <- manage me (snd them)
+        _ <- press (pSt me) "Block"
+        early <- length <$> (storeOf me >>= identityStoreBlocked)
+        _ <- press (pSt me) "Block now"
+        blocked <- map bkX25519Public <$> (storeOf me >>= identityStoreBlocked)
+        stored <- length <$> contactsOf me
+        waiting <- map prAddress . Map.elems <$> readIORef (cfgRequests (asConfig (pSt me)))
+        gone <- closed
+        a <- assertEq "Block asks first, removes, closes the session and its request"
+            (0, [ikX25519Public (fst them)], 0, ["192.0.2.8"], True)
+            (early, blocked, stored, waiting, gone)
+        connectToContact (pSt me) (snd them)
+        uri <- cardOf (fst them) Nothing ep
+        addLink (pSt me) uri
+        opened <- modal (pSt me)
+        threadDelay 1000000
+        n <- readIORef count
+        b <- assertEq "blocked: no preview, no dial, no connection" (True, 0, 0)
+            (maybe True (const False) opened, n, stored)
+        pure (a && b)
+
+blockedView :: Peer -> IO Bool
+blockedView p = do
+    runRuntimeCommand (pSt p) CmdBlockedContacts
+    press (pSt p) "View 1"
+
+testUnblock :: IO Bool
+testUnblock = do
+    me <- mkPeer "m-unblock"
+    them <- mkIdentity
+    runRuntimeCommand (pSt me) CmdBlockedContacts
+    empty <- bodyOf (pSt me)
+    a <- assertEq "an empty list says so" True ("Nobody is blocked" `isInfixOf` empty)
+    block me (fst them)
+    _ <- blockedView me
+    body <- bodyOf (pSt me)
+    b <- assertEq "details show the whole fingerprint" True
+        (fpHex (snd them) `isInfixOf` filter (`notElem` (" :\n" :: String)) body)
+    _ <- press (pSt me) "Unblock"
+    early <- length <$> (storeOf me >>= identityStoreBlocked)
+    _ <- press (pSt me) "Unblock now"
+    blocked <- length <$> (storeOf me >>= identityStoreBlocked)
+    stored <- length <$> contactsOf me
+    sessions <- Map.size <$> readIORef (cfgSessions (asConfig (pSt me)))
+    c <- assertEq "Unblock asks first and restores no contact or session" (1, 0, 0, 0)
+        (early, blocked, stored, sessions)
+    block me (fst them)
+    _ <- blockedView me
+    _ <- press (pSt me) "Unblock"
+    store <- storeOf me
+    _ <- identityStoreUnblock store (ikX25519Public (fst them))
+    _ <- press (pSt me) "Unblock now"
+    st <- status (pSt me)
+    d <- assertEq "an entry gone meanwhile is reported" True ("not blocked" `isInfixOf` st)
+    pure (a && b && c && d)
+
+-- | The link as the pages of Share My Contact show it.
+shownLink :: AppState -> IO String
+shownLink st = do
+    body <- lines <$> bodyOf st
+    let part = concat (drop 1 (dropWhile (not . ("Link, part " `isPrefixOf`)) body))
+    more <- press st "Next"
+    if more then (part ++) <$> shownLink st else pure part
+
+longEndpoints :: [InvEndpoint]
+longEndpoints = [ InvEndpoint (replicate 70 'h' ++ show k) 65535 | k <- [1 .. 4 :: Int] ]
+
+testShare :: IO Bool
+testShare = do
+    me <- mkPeer "m-share"
+    let st = pSt me
+    writeIORef (cfgAdvertisedEndpoints (asConfig st)) longEndpoints
+    runRuntimeCommand st CmdShowContactCard
+    t <- titleOf st
+    link <- shownLink st
+    store <- storeOf me
+    uri <- contactCardURIFor st store False >>= either (ioError . userError) (pure . fst)
+    a <- assertEq "the pages join to the card's link, which is in no title"
+        ("Share My Contact", uri) (t, link)
+    mik <- readIORef (cfgIdentity (asConfig st))
+    ik <- maybe (ioError (userError "no identity")) pure mik
+    secrets <- mapM toByteString [ikEd25519Secret ik, ikX25519Secret ik]
+    b <- assertEq "no private key is in the link" [False, False]
+        [ concatMap (printf "%02x") (BS.unpack s) `isInfixOf` link | s <- secrets ]
+    pure (a && b)
+
+testNewCard :: IO Bool
+testNewCard = do
+    me <- mkPeer "m-renew"
+    let st = pSt me
+    runRuntimeCommand st CmdShowContactCard
+    store <- storeOf me
+    old <- identityStoreCardToken store
+    _ <- press st "New card"
+    handleDialog st KeyEnter
+    early <- identityStoreCardToken store
+    a <- assertEq "New card asks first" True (early == old)
+    _ <- press st "Make it now"
+    new <- identityStoreCardToken store
+    link <- shownLink st
+    card <- parseContactCardURI link
+    b <- assertEq "the new card is shown" (True, Just True) (new /= old, (== new) . ccToken <$> card)
+    pure (a && b)
+
+testLock :: IO Bool
+testLock = do
+    results <- forM [CmdManageContacts, CmdBlockedContacts, CmdShowContactCard] $ \cmd -> do
+        me <- mkPeer ("m-lock-" ++ show cmd)
+        tmp <- getProjectTmpDir
+        createDirectoryIfMissing True (tmp </> "contacts-screens")
+        saved <- currentOptions
+        setOptions saved
+            { optIdentityStore = Just (tmp </> "contacts-screens" </> ("m-lock-" ++ show cmd ++ ".store"))
+            , optPassphraseFile = Nothing }
+        runRuntimeCommand (pSt me) cmd
+        handleDialog (pSt me) KeyCtrlL
+        setOptions saved
+        locked <- readIORef (cfgLocked (asConfig (pSt me)))
+        dlg <- readIORef (asDialogMode (pSt me))
+        assertEq (show cmd ++ ": Ctrl+L locks and closes the screen") (True, Nothing) (locked, dlg)
+    pure (and results)
+
+testMouse :: IO Bool
+testMouse = withContactOf "m-mouse" ContactAccepted $ \me _ -> do
+    runRuntimeCommand (pSt me) CmdManageContacts
+    a <- click (pSt me) "View 1"
+    b <- click (pSt me) "Verify"
+    c <- click (pSt me) "Mark Verified"
+    marks <- verifiedOf me
+    assertEq "View, Verify and Mark Verified by mouse" (True, True, True, [True]) (a, b, c, marks)
+
+-- | Every page of a paged screen is whole.
+pagesFit :: String -> AppState -> IO Bool
+pagesFit what st = do
+    ok <- screenFits what st
+    more <- press st "Next"
+    if more then (ok &&) <$> pagesFit what st else pure ok
+
+testScreensFit :: IO Bool
+testScreensFit = do
+    me <- mkPeer "m-fit"
+    let st = pSt me
+        fit = screenFits
+    writeIORef (cfgDisplayName (asConfig st)) (replicate 32 'N')
+    writeIORef (cfgAdvertisedEndpoints (asConfig st)) longEndpoints
+    people <- forM [1 .. 9 :: Int] $ \_ -> do
+        them <- mkIdentity
+        addContactRow me (row them (Just (replicate 32 'W')) ContactAccepted)
+        pure them
+    forM_ [1 .. 9 :: Int] $ \_ -> mkIdentity >>= block me . fst
+    runRuntimeCommand st CmdManageContacts
+    a <- pagesFit "Manage Contacts" st
+    target <- maybe (ioError (userError "no contact")) (pure . snd) (listToMaybe people)
+    found <- manageAnyPage me target
+    unless found (putStrLn "  FAIL: target not listed")
+    b <- fit "Manage Contact" st
+    _ <- press st "Verify"
+    c <- fit "Verify Contact" st
+    _ <- press st "They differ"
+    d <- fit "Not Verified" st
+    _ <- press st "Back"
+    _ <- press st "Remove"
+    e <- fit "Remove Contact" st
+    _ <- press st "Back"
+    _ <- press st "Block"
+    f <- fit "Block Contact" st
+    runRuntimeCommand st CmdBlockedContacts
+    g <- pagesFit "Blocked Contacts" st
+    _ <- blockedView me
+    h <- fit "Blocked Identity" st
+    _ <- press st "Unblock"
+    i <- fit "Unblock" st
+    runRuntimeCommand st CmdShowContactCard
+    j <- pagesFit "Share My Contact" st
+    _ <- press st "About it"
+    k <- fit "About Your Card" st
+    _ <- press st "Back"
+    _ <- press st "New card"
+    l <- fit "New Card" st
+    pure (and [found, a, b, c, d, e, f, g, h, i, j, k, l])
+  where
+    manageAnyPage me fp = do
+        runRuntimeCommand (pSt me) CmdManageContacts
+        let go = do
+                body <- bodyOf (pSt me)
+                case [ takeWhile (/= '.') x | x <- lines body, shortFingerprint fp `isInfixOf` x ] of
+                    (n : _) -> press (pSt me) ("View " ++ n)
+                    [] -> press (pSt me) "Next" >>= \more -> if more then go else pure False
+        go

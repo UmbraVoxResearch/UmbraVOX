@@ -2,7 +2,13 @@
 -- | The F4 Contacts menu and first contact (A7 part 2): card preview,
 -- contact requests keyed by session id, New Conversation, and every screen
 -- at 80x24.  Screens are driven as a user does it: commands, keys, clicks.
-module Test.TUI.Contacts (runTests) where
+module Test.TUI.Contacts
+    ( runTests
+      -- * Shared with the management tests
+    , Peer(..), mkIdentity, mkPeer, storeOf, contactsOf, row, addContactRow, cardOf, addRequest
+    , addLink, block, withCounter, modal, titleOf, bodyOf, labelsOf, press, status, click, fits
+    , screenFits
+    ) where
 
 import Control.Concurrent (forkIO, killThread, threadDelay)
 import Control.Exception (SomeException, bracket, catch)
@@ -238,7 +244,8 @@ testImportStoresNothing = do
     handleDialog (pSt me) KeyEscape
     after <- contactsOf me
     a <- assertEq "a preview, nothing stored" ("Contact Card", 0) (t, length stored)
-    b <- assertEq "it shows the fingerprint" True (shortFingerprint fp `isInfixOf` filter (`notElem` (" :" :: String)) body)
+    b <- assertEq "it shows the fingerprint" True $
+        (shortFingerprint fp `isInfixOf` filter (`notElem` (" :" :: String)) body)
     c <- assertEq "send and save are separate actions" ["Send Request", "Save only"] labels
     d <- assertEq "Enter and letters choose nothing; Esc stores nothing" ("Contact Card", 0)
         (stillOpen, length after)
@@ -328,7 +335,8 @@ testDetailsSurviveReorder = do
         accepted <- map scFingerprint <$> contactsOf me
         blocked <- map bkX25519Public <$> (storeOf me >>= identityStoreBlocked)
         assertEq (action ++ " acts on the request shown, not on its position")
-            (True, ["192.0.2.3"], if action == "Accept" then ([snd second], []) else ([], [ikX25519Public (fst second)]))
+            ( True, ["192.0.2.3"]
+            , if action == "Accept" then ([snd second], []) else ([], [ikX25519Public (fst second)]) )
             (pressed, left, (accepted, blocked))
     pure (and results)
 

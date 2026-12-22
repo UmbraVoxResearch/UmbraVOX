@@ -10,11 +10,19 @@ module UmbraVox.TUI.Contacts.View
     , claimedName
     , paged
     , pageButtons
+    , closeSessionsOf
+    , setStatus
     ) where
 
-import Data.IORef (writeIORef)
+import Control.Exception (SomeException, catch)
+import Control.Monad (forM_)
+import Data.IORef (readIORef, writeIORef)
+import qualified Data.Map.Strict as Map
 
+import UmbraVox.Identity.Pin (Fingerprint(..))
+import UmbraVox.Network.TransportClass (anyClose)
 import UmbraVox.TUI.IdentityWarning (openPendingWarning)
+import UmbraVox.TUI.RuntimeEvent (RuntimeEvent(..), applyRuntimeEvents)
 import UmbraVox.TUI.Types
 
 showModal :: AppState -> Modal -> IO ()
@@ -60,3 +68,15 @@ pageButtons :: Int -> Int -> Int -> (Int -> IO ()) -> [(String, IO ())]
 pageButtons size page total go =
     [ ("Previous", go (page - 1)) | page > 0 ]
     ++ [ ("Next", go (page + 1)) | (page + 1) * size < total ]
+
+-- | Close every live session with the identity @fp@.
+closeSessionsOf :: AppState -> Fingerprint -> IO ()
+closeSessionsOf st (Fingerprint fp) = do
+    peers <- readIORef (cfgSessionPeers (asConfig st))
+    sessions <- readIORef (cfgSessions (asConfig st))
+    forM_ [ t | (sid, peer) <- Map.toList peers, peer == fp
+              , Just si <- [Map.lookup sid sessions], Just t <- [siTransport si] ] $ \t ->
+        anyClose t `catch` \(_ :: SomeException) -> pure ()
+
+setStatus :: AppState -> String -> IO ()
+setStatus st m = applyRuntimeEvents st [EventSetStatus m]

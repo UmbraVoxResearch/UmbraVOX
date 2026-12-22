@@ -743,7 +743,8 @@ verifyPinnedLines cfg ik sid peer = do
             let safetyNum = generateSafetyNumber a b
             in ["Peer: " ++ peer, "", "Safety Number:"] ++ renderSafetyNumber safetyNum ++
                ["", "QR Code:"] ++ map ("  " ++) (renderQRCode (generateQRCode safetyNum)) ++
-               ["", "Compare via a separate channel.", "", "[ Close ]" ]
+               ["", "Compare via a separate channel."
+               , "To mark it verified: F4, Manage Contacts.", "", "[ Close ]" ]
         _ ->
             ["Peer: " ++ peer, ""
             , "Safety number unavailable: this session is not pinned to a contact."

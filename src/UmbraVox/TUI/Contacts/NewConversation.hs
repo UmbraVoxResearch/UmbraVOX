@@ -5,6 +5,8 @@
 -- address, listen, group) behind "Other...".
 module UmbraVox.TUI.Contacts.NewConversation
     ( openNewConversation
+    , openChat
+    , liveSession
     ) where
 
 import Data.IORef (readIORef, writeIORef)

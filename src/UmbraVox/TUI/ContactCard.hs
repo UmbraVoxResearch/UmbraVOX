@@ -1,22 +1,18 @@
 -- SPDX-License-Identifier: Apache-2.0
 -- | The user's contact card in the TUI (owner decision 2026-12-18;
--- doc/recovery/CONTACT-CARD.md section 3): shown from the Privacy panel
--- (F5, k), made on first use, and replaced on request ("new"), which
--- revokes the old card at once.
+-- doc/recovery/CONTACT-CARD.md section 3): made on first use, and replaced
+-- on request, which revokes the old card at once.  The screen is
+-- "UmbraVox.TUI.Contacts.Share".
 module UmbraVox.TUI.ContactCard
-    ( showContactCard
-    , contactCardText
-    , contactCardURIFor
+    ( contactCardURIFor
     , cardStoredContact
     , addContactFromCard
     ) where
 
 import Control.Monad (when)
 import qualified Data.ByteString as BS
-import Data.Char (isSpace, toLower)
-import Data.IORef (readIORef, writeIORef)
+import Data.IORef (readIORef)
 
-import UmbraVox.App.RuntimeLog (logEvent)
 import UmbraVox.Crypto.Random (randomBytes)
 import UmbraVox.Crypto.SecureBytes (toByteString)
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
@@ -31,53 +27,6 @@ import UmbraVox.Identity.Store
 import UmbraVox.TUI.RuntimeEvent (RuntimeEvent(..), applyRuntimeEvents)
 import UmbraVox.TUI.RuntimeRelay (nudgeRelayRuntime)
 import UmbraVox.TUI.Types
-
--- | Open the card prompt: the card, what it carries, and "new" to replace
--- it.  Without an identity store there is no card.
-showContactCard :: AppState -> IO ()
-showContactCard st = do
-    mStore <- readIORef (cfgIdentityStore (asConfig st))
-    case mStore of
-        Nothing -> status st "A contact card needs the identity store (start without --ephemeral)"
-        Just store -> do
-            r <- contactCardText st store False
-            either (status st) (openCardPrompt st store) r
-
-openCardPrompt :: AppState -> IdentityStore -> String -> IO ()
-openCardPrompt st store text = do
-    writeIORef (asDialogBuf st) ""
-    writeIORef (asDialogMode st) (Just (DlgPrompt text (cardAnswer st store)))
-
--- | "new" makes a new card (the old stops working); anything else closes.
-cardAnswer :: AppState -> IdentityStore -> String -> IO ()
-cardAnswer st store answer
-    | map toLower (filter (not . isSpace) answer) == "new" = do
-        r <- contactCardText st store True
-        case r of
-            Left e -> status st e
-            Right text -> do
-                logEvent (asConfig st) "card.renewed" []
-                status st "New contact card made; the old one no longer works"
-                openCardPrompt st store text
-    | otherwise = pure ()
-
--- | The card prompt's text, making a token first when there is none (or
--- a new one when @renew@).
-contactCardText :: AppState -> IdentityStore -> Bool -> IO (Either String String)
-contactCardText st store renew = do
-    r <- contactCardURIFor st store renew
-    name <- readIORef (cfgDisplayName (asConfig st))
-    pure $ fmap (\(uri, n) ->
-        "Your contact card. Whoever holds it can send you a contact request while requests are CARD"
-        ++ " (with requests NONE only your contacts connect); share it only with people you want"
-        ++ " requests from. It carries " ++ (if null name then "no name" else "your name")
-        ++ ", your public keys and " ++ show n ++ " address(es): " ++ uri
-        ++ "   While requests are CARD and Internet discovery is on, your advertised address and your"
-        ++ " configured relays are also published under this card on the discovery network, so a holder"
-        ++ " finds you after your address changes; with a relay configured (Settings, F2: Discovery, 7)"
-        ++ " a holder's request also reaches you through it, behind NAT and in relay-only, where only"
-        ++ " a relay you both configured does; a new card ends all that for the old one."
-        ++ "   Type new and Enter for a new card (the old one stops working at once); Enter closes.") r
 
 -- | The card's URI and how many addresses it carries.
 contactCardURIFor :: AppState -> IdentityStore -> Bool -> IO (Either String (String, Int))

@@ -299,6 +299,9 @@ library
       UmbraVox.TUI.Contacts.AddContact
       UmbraVox.TUI.Contacts.Requests
       UmbraVox.TUI.Contacts.NewConversation
+      UmbraVox.TUI.Contacts.Manage
+      UmbraVox.TUI.Contacts.Blocked
+      UmbraVox.TUI.Contacts.Share
       UmbraVox.Runtime.RelayNode
       UmbraVox.TUI.RuntimeSettings
       UmbraVox.TUI.RuntimeLock
@@ -764,6 +767,7 @@ test-suite umbravox-test
     Test.TUI.Actions
     Test.TUI.IdentityWarning
     Test.TUI.Contacts
+    Test.TUI.ContactsManage
     Test.TUI.Paths
     Test.TUI.Sim.Util
     Test.TUI.Sim.Contacts

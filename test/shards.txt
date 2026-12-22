@@ -131,6 +131,7 @@ tui-handshake
 tui-actions
 identity-warning
 contacts
+contacts-manage
 tui-paths
 tools-complexity
 tools-fstar-verify

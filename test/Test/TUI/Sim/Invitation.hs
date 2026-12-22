@@ -92,8 +92,8 @@ testMenuEntry = do
     -- Six since A7 part 2 moved Add, Verify and Remove Contact to F4; Lock
     -- follows Toggle Key Info (item 4).
     a <- assertEq "identity menu has six entries (Lock since WF-09)" 6 (length (menuTabItems MenuIdentity))
-    b <- assertEq "identity menu item 5 creates an invitation (Lock is item 4)"
-        (Just CmdCreateInvitation) (commandForMenuItem MenuIdentity 5)
+    b <- assertEq "identity menu item 5 shares the card (Lock is item 4)"
+        (Just CmdShowContactCard) (commandForMenuItem MenuIdentity 5)
     c <- assertEq "Add Contact is the first Contacts item"
         (Just CmdAddContact) (commandForMenuItem MenuContacts 0)
     pure (a && b && c)

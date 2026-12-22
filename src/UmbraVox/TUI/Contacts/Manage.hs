@@ -1,0 +1,222 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- | Manage Contacts (UX contract, review of v0.7.0 section 3; A7 part 3):
+-- accepted and pending contacts, and for each one Open Chat, Rename, Verify,
+-- Remove and Block.  Every screen and action holds the full fingerprint,
+-- never a list position, and reads the contact again when it runs.
+-- Verification is only ever set by Mark Verified, from the pinned keys:
+-- never from a claimed name or a stored address.
+module UmbraVox.TUI.Contacts.Manage
+    ( openManageContacts
+    ) where
+
+import Control.Monad (forM_, unless, void)
+import Data.IORef (readIORef, writeIORef)
+import qualified Data.Map.Strict as Map
+
+import UmbraVox.App.RuntimeLog (logEvent)
+import UmbraVox.App.Startup
+    (markPersistentContactVerified, removePersistentContact, syncContactsFromStore)
+import UmbraVox.Chat.Contacts (Contact(..), contactListToList, lookupContact)
+import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
+import UmbraVox.Identity.Pin
+    (Fingerprint(..), identityFingerprint, sanitizeDisplayName, shortFingerprint)
+import UmbraVox.Identity.Store
+    ( BlockedKey(..), ContactState(..), IdentityStore, identityStoreBlock
+    , identityStoreSetContactName )
+import UmbraVox.Protocol.QRCode (generateSafetyNumber, renderSafetyNumber)
+import UmbraVox.TUI.Contacts.NewConversation (liveSession, openChat)
+import UmbraVox.TUI.Contacts.View
+import UmbraVox.TUI.IdentityWarning (fingerprintRows)
+import UmbraVox.TUI.Requests (ignoreRequest)
+import UmbraVox.TUI.RuntimeRelay (nudgeRelayRuntime)
+import UmbraVox.TUI.Types
+
+pageSize :: Int
+pageSize = 6
+
+openManageContacts :: AppState -> IO ()
+openManageContacts st = listView st 0
+
+listView :: AppState -> Int -> IO ()
+listView st page = do
+    contacts <- contactListToList <$> readIORef (cfgContacts (asConfig st))
+    let (page', shown) = paged pageSize page contacts
+        body
+            | null contacts = [ "No contacts yet.", "", "Add one with Add Contact (F4)." ]
+            | otherwise = "Your contacts:" : "" : map contactLine shown
+        actions =
+            [ ("View " ++ show n, detailView st (contactFingerprint c)) | (n, c) <- shown ]
+            ++ pageButtons pageSize page' (length contacts) (listView st)
+    showModal st (plainModal ("manage-" ++ show page') "Manage Contacts" body actions)
+
+contactLine :: (Int, Contact) -> String
+contactLine (n, c) = show n ++ ". " ++ claimedName 14 (contactDisplayName c) ++ " "
+    ++ shortFingerprint (contactFingerprint c) ++ " " ++ stateWord c
+
+stateWord :: Contact -> String
+stateWord c
+    | contactState c /= ContactAccepted = "pending"
+    | contactVerified c = "verified"
+    | otherwise = "unverified"
+
+-- | Run @act@ on the contact @fp@ as it is now, if it still is one.
+withContact :: AppState -> Fingerprint -> (Contact -> IO ()) -> IO ()
+withContact st fp act = do
+    found <- lookupContact fp <$> readIORef (cfgContacts (asConfig st))
+    case found of
+        Just c -> act c
+        Nothing -> do
+            listView st 0
+            setStatus st "That contact is gone: nothing was done"
+
+-- | 'withContact' for what only an accepted contact has.
+withAccepted :: AppState -> Fingerprint -> (Contact -> IO ()) -> IO ()
+withAccepted st fp act = withContact st fp $ \c ->
+    if contactState c == ContactAccepted then act c
+    else do
+        detailView st fp
+        setStatus st "Not accepted yet: nothing was done"
+
+detailView :: AppState -> Fingerprint -> IO ()
+detailView st fp = withContact st fp $ \c -> do
+    live <- liveSession st fp
+    let accepted = contactState c == ContactAccepted
+        body =
+            [ "Name (yours, or claimed by them; no proof):"
+            , "  " ++ claimedName 32 (contactDisplayName c)
+            , "Fingerprint:" ] ++ map ("  " ++) (fingerprintRows fp) ++
+            [ if accepted then "Accepted contact." else "Pending: they have not accepted you yet."
+            , if contactVerified c then "Verified." else "Not verified."
+            , if maybe False (const True) live then "Connected now." else "Not connected." ]
+        actions =
+            [ ("Open Chat", openChat st fp) | accepted ]
+            ++ [ ("Rename", askName st fp) ]
+            ++ [ ("Verify", verifyView st fp) | accepted ]
+            ++ [ ("Remove", confirmRemove st fp), ("Block", confirmBlock st fp)
+               , ("Back", listView st 0) ]
+    showModal st (plainModal ("contact-" ++ shortFingerprint fp) "Manage Contact" body actions)
+
+-- Rename --------------------------------------------------------------------
+
+askName :: AppState -> Fingerprint -> IO ()
+askName st fp = withContact st fp $ \_ -> do
+    writeIORef (asDialogBuf st) ""
+    writeIORef (asDialogScroll st) 0
+    writeIORef (asDialogMode st) . Just $
+        DlgPrompt "Rename contact: a name only you see" (rename st fp)
+
+rename :: AppState -> Fingerprint -> String -> IO ()
+rename st fp raw = withContact st fp $ \_ -> case sanitizeDisplayName raw of
+    Nothing -> done "No name typed: nothing changed"
+    Just name -> withStore st "Renaming" $ \store -> do
+        r <- identityStoreSetContactName store fp name
+        syncContactsFromStore (asConfig st) store
+        done (either (\e -> "Rename failed: " ++ show e) (const "Renamed (only you see this name)") r)
+  where
+    done msg = detailView st fp >> setStatus st msg
+
+withStore :: AppState -> String -> (IdentityStore -> IO ()) -> IO ()
+withStore st what act =
+    readIORef (cfgIdentityStore (asConfig st))
+        >>= maybe (setStatus st (what ++ " needs the identity store (start without --ephemeral)")) act
+
+-- Verify --------------------------------------------------------------------
+
+-- | The number both sides see, from the two long-term identities.
+safetyNumberFor :: AppState -> Fingerprint -> IO (Maybe String)
+safetyNumberFor st (Fingerprint theirs) = do
+    mIk <- readIORef (cfgIdentity (asConfig st))
+    ours <- maybe (pure Nothing)
+        (\ik -> identityFingerprint (ikEd25519Public ik) (ikX25519Public ik)) mIk
+    pure (fmap (\(Fingerprint a) -> generateSafetyNumber a theirs) ours)
+
+verifyView :: AppState -> Fingerprint -> IO ()
+verifyView st fp = withAccepted st fp $ \c -> do
+    mNumber <- safetyNumberFor st fp
+    case mNumber of
+        Nothing -> setStatus st "No identity of your own to compare with"
+        Just number -> do
+            let body =
+                    [ "Compare over another channel you trust"
+                    , "(in person, or a call where you know them)."
+                    , "Their fingerprint:" ] ++ map ("  " ++) (fingerprintRows fp) ++
+                    [ "Safety number (you both see the same):" ] ++ renderSafetyNumber number ++
+                    [ if contactVerified c then "Marked verified." else "Not verified." ]
+            showModal st (plainModal ("verify-" ++ shortFingerprint fp) "Verify Contact" body
+                [ ("Mark Verified", markVerified st fp number), ("They differ", mismatch st fp)
+                , ("Back", detailView st fp) ])
+
+-- | Mark the contact verified, if the number that was compared still holds.
+markVerified :: AppState -> Fingerprint -> String -> IO ()
+markVerified st fp shown = withAccepted st fp $ \_ -> do
+    now <- safetyNumberFor st fp
+    msg <- if now /= Just shown then pure "Your identity changed: not marked, compare again"
+        else do
+            r <- markPersistentContactVerified (asConfig st) fp True
+            pure (either (\e -> "Verify failed: " ++ show e)
+                         (const ("Contact verified: " ++ shortFingerprint fp)) r)
+    detailView st fp
+    setStatus st msg
+
+-- | The comparison failed: any verified mark goes.
+mismatch :: AppState -> Fingerprint -> IO ()
+mismatch st fp = withAccepted st fp $ \_ -> do
+    r <- markPersistentContactVerified (asConfig st) fp False
+    showModal st (plainModal ("differ-" ++ shortFingerprint fp) "Not Verified"
+        [ "What you compared does not match."
+        , either (const "The old verified mark could NOT be removed.")
+                 (const "This contact is not marked verified.") r
+        , "Do not send anything private until you know"
+        , "why. Remove or Block are on the contact." ]
+        [ ("Back", detailView st fp) ])
+
+-- Remove and Block ------------------------------------------------------------
+
+confirmRemove :: AppState -> Fingerprint -> IO ()
+confirmRemove st fp = withContact st fp $ \_ ->
+    showModal st (plainModal ("remove-" ++ shortFingerprint fp) "Remove Contact"
+        [ "Remove " ++ shortFingerprint fp ++ "?"
+        , "Your saved keys, name and verified mark for"
+        , "them are deleted and the chat is closed."
+        , "Nothing is deleted on their side." ]
+        [ ("Remove now", remove st fp), ("Back", detailView st fp) ])
+
+remove :: AppState -> Fingerprint -> IO ()
+remove st fp = withContact st fp $ \_ -> do
+    leaveModal st
+    removed <- removePersistentContact (asConfig st) fp
+    case removed of
+        Left e -> setStatus st ("Remove failed: " ++ show e)
+        Right () -> do
+            closeSessionsOf st fp
+            setStatus st ("Contact removed: " ++ shortFingerprint fp)
+
+confirmBlock :: AppState -> Fingerprint -> IO ()
+confirmBlock st fp = withContact st fp $ \_ ->
+    showModal st (plainModal ("block-" ++ shortFingerprint fp) "Block Contact"
+        [ "Block " ++ shortFingerprint fp ++ "?"
+        , "They are removed, the chat is closed and this"
+        , "identity gets no request or session again"
+        , "until you unblock it." ]
+        [ ("Block now", block st fp), ("Back", detailView st fp) ])
+
+block :: AppState -> Fingerprint -> IO ()
+block st fp = withContact st fp $ \c -> withStore st "Blocking" $ \store -> do
+    leaveModal st
+    let cfg = asConfig st
+    r <- identityStoreBlock store (BlockedKey (contactEd25519 c) (contactX25519 c))
+    syncContactsFromStore cfg store
+    case r of
+        Left e -> setStatus st ("Block failed: " ++ show e)
+        Right () -> do
+            nudgeRelayRuntime cfg
+            closeSessionsOf st fp
+            closeRequestsOf st (contactX25519 c)
+            logEvent cfg "contact.blocked" []
+            setStatus st ("Blocked: " ++ shortFingerprint fp)
+  where
+    -- A request from the same key that is waiting goes too.
+    closeRequestsOf s x = do
+        waiting <- Map.toList <$> readIORef (cfgRequests (asConfig s))
+        unless (null waiting) $ forM_ [ sid | (sid, p) <- waiting, prX25519 p == x ] $
+            void . ignoreRequest (asConfig s)
