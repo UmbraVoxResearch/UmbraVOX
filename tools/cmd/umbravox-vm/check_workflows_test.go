@@ -62,3 +62,19 @@ func TestWorkflowProblemsCountsYAMLFiles(t *testing.T) {
 		t.Errorf("n=%d err=%v %q", n, err, got)
 	}
 }
+
+// Triggers that the gate does not read are refused: only lines indented by
+// two spaces are taken for triggers, so a block indented otherwise would hide
+// pull_request or schedule.
+func TestWorkflowTriggerIndent(t *testing.T) {
+	const want = ": triggers must be indented by two spaces, otherwise they cannot be checked"
+	for data, line := range map[string]string{
+		"on:\n    pull_request:\n    schedule:\n      - cron: x\njobs:\n": "w.yml:2",
+		"on:\n\n  # c\n pull_request:\n":                                  "w.yml:4",
+		"on:\n   workflow_dispatch:\n":                                    "w.yml:2",
+	} {
+		if got := workflowFileProblems("w.yml", data); !slices.Equal(got, []string{line + want}) {
+			t.Errorf("%q: %q", data, got)
+		}
+	}
+}

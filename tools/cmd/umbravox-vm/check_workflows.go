@@ -183,6 +183,7 @@ func onLine(lines []string) int {
 // onBlock is what the trigger block says.
 type onBlock struct {
 	event, listKey string
+	indentSeen     bool
 	pushKeys       map[string]bool     // the filter names under push
 	lists          map[string][]string // the values listed per filter name
 	problems       []string            // triggers that are not allowed
@@ -201,6 +202,9 @@ func readOnBlock(name string, lines []string, start int) *onBlock {
 		if indent == 0 {
 			break
 		}
+		if !b.indentChecked(name, i+1, indent) {
+			break
+		}
 		switch {
 		case indent == 2:
 			b.trigger(name, i+1, t)
@@ -209,6 +213,20 @@ func readOnBlock(name string, lines []string, start int) *onBlock {
 		}
 	}
 	return b
+}
+
+// indentChecked refuses a block whose first line is not indented as the
+// triggers are read, by two spaces.
+func (b *onBlock) indentChecked(name string, lineNo, indent int) bool {
+	if b.indentSeen {
+		return true
+	}
+	b.indentSeen = true
+	if indent == 2 {
+		return true
+	}
+	b.problems = append(b.problems, fmt.Sprintf("%s:%d: triggers must be indented by two spaces, otherwise they cannot be checked", name, lineNo))
+	return false
 }
 
 func (b *onBlock) trigger(name string, lineNo int, t string) {
