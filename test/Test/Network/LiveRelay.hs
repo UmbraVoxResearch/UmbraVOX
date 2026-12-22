@@ -10,10 +10,11 @@ import Control.Exception (SomeException, finally, try)
 import Control.Monad (unless, void)
 import qualified Data.ByteString as BS
 import qualified Network.Socket as NS
-import Data.Maybe (isJust, isNothing)
+import Data.Maybe (catMaybes, isJust, isNothing)
 import GHC.Clock (getMonotonicTime)
 import System.Timeout (timeout)
 
+import qualified Test.Network.LiveRelayLimits as Limits
 import Test.Util (assertEq)
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
 import UmbraVox.Identity.Pin (Fingerprint, identityFingerprint)
@@ -51,6 +52,9 @@ runTests = do
         , testFastJoin
         , testHandshakeRounds
         , testShutdownWakesReader
+        , testSharedAddress 19461 2
+        , testSharedAddress 19462 3
+        , Limits.runTests
         ]
     pure (and results)
 
@@ -593,3 +597,25 @@ leftOf = either Just (const Nothing)
 
 leftOfR :: Either RelayError Reservation -> Maybe RelayError
 leftOfR = leftOf
+
+-- | Finding WF-05: @n@ clients behind one address (a NAT), each parking the
+-- 16 padded slots, then each joining a slot of the next one.  All must
+-- park and all must join.  Before the surplus pool the address had 32
+-- places in all: the second client's joins and the third client entirely
+-- were refused.
+testSharedAddress :: Int -> Int -> IO Bool
+testSharedAddress port n = withRelay port RelayPublic defaultRelayLimits $ \_ entry -> do
+    let rid c i = BS.pack ([fromIntegral c, fromIntegral i] ++ replicate 30 0x77)
+    parked <- mapM (\c -> mapM (parkOne entry . rid c) [1 .. 16 :: Int]) [1 .. n]
+    a <- assertEq (show n ++ " clients behind one address each park 16 slots")
+        (replicate n 16) (map length (map (filter isJust) parked))
+    joins <- mapM (\c -> relayJoin entry (rid (c `mod` n + 1) (1 :: Int))) [1 .. n]
+    b <- assertEq (show n ++ " clients behind one address each join through the relay")
+        n (length (filter isRight joins))
+    mapM_ (either (const (pure ())) anyClose) joins
+    mapM_ cancelReservation (catMaybes (concat parked))
+    pure (a && b)
+  where
+    parkOne entry r = do
+        keys <- freshKeys
+        either (const Nothing) Just <$> relayReserve entry keys r

@@ -1391,3 +1391,27 @@ lanes end.
   owner/reviewer); [ ] installed AT/UAT on the exact dist/ bytes."
 - MVP-IMPLEMENTATION-STATUS.md ("Implemented in this candidate"): `./uv dist reproducible`,
   `./uv release secure-mvp` consuming `dist/`.
+
+### 2026-12-22 — A6 part 1: relay quota for clients behind one address (WF-05), uncommitted
+
+Run on 16eb2780 plus this change (8192 MB, 2 cores): the new `live-relay` test on the unchanged relay
+failed as expected (2 clients behind one address: 32 parked, 0 joins; 3 clients: the third parks 0);
+with the change devbuild, suites `live-relay relay-runtime relay-announce reach-mode card-reach
+identity-warning mvp-scope check-shards` (all rc=0, no warning) and `./uv check complexity` pass.
+Full gates not run. Next: lead review, then A6 P2 (link codec and standard), P3, P4 (store note first),
+P5.
+
+Lines for the shared docs (lane A):
+- CHANGELOG: "Live relay: a second, surplus pool (512, 224 per address) for parked and joined
+  connections lets many clients behind one address use one relay (WF-05); an IPv6 address counts by
+  its /64; the relay keeps its limits within the process's descriptors; a refused park is retried after
+  2 s doubling to 60 s, jittered."
+- TODO (A6): "[x] WF-05 relay quota; [ ] signed bootstrap invitations and modal; [ ] a listener out of
+  descriptors can stop accepting (`Network/Transport.hs` `forkAccept`; read, not reproduced); [ ] after
+  the MVP: one relay connection per user."
+- Threat model (relay quota row): "Finding: 32 connections per address let two clients behind one NAT
+  exhaust a relay's quota. Vulnerability: denial of relay service to every user behind that address.
+  Fix: surplus pool for parked or joined connections; base pool 1024/32 unchanged, so filling it still
+  takes 32 addresses. Verified: `live-relay`. Residual: a host at the same address can use up that
+  address's places or keep its handshake places busy (10 s each)."
+- MVP-IMPLEMENTATION-STATUS: "WF-05 relay quota fixed (`live-relay`, `relay-runtime`)."

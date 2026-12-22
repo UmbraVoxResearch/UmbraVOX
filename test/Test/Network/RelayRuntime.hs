@@ -57,8 +57,13 @@ runTests = do
     e <- testNudge
     f <- assertEq "reservations padded to 16 (F9), then steps of 16; none without a contact"
         [0, 16, 16, 32, 32] (map paddedSlotCount [0, 1, 16, 17, 32])
+    -- WF-05: a refused park waits longer each time, to 60 s, spread.
+    f2 <- assertEq "park retry: 2 s doubling to 60 s, from half to one and a half times"
+        ([1000000, 2000000, 30000000, 30000000], [3000000, 90000000])
+        ( map (`parkRetryDelayUs` 0) [0, 1, 5, 100]
+        , map (`parkRetryDelayUs` 255) [0, 100] )
     g <- testCardSlot
-    pure (a && b && c && d && e && f && g)
+    pure (a && b && c && d && e && f && f2 && g)
 
 -- | A contact verified while the relay runtime runs is parked for at once,
 -- not at the loop's next 60 s round (the reconcile nudge).

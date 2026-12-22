@@ -145,14 +145,46 @@ Every limit closes or refuses; none is advisory.
 
 | Limit | Default | Field |
 |---|---|---|
-| open connections | 1024 | `rlMaxConnections` |
-| per source address | 32 | `rlMaxPerAddress` |
+| base pool: open connections, all addresses | 1024 | `rlPlaces` |
+| base pool: per source address | 32 | `rlPlaces` |
+| surplus pool, all addresses (parked or joined only) | 512 | `rlPlaces` |
+| surplus pool: per source address | 224 | `rlPlaces` |
+| base places parked or joined connections leave to new ones | 8 | `rlPlaces` |
 | parked per client key | 64 | `rlMaxReservationsPerKey` |
 | handshake and first request | 10 s | `rlFirstMessageSeconds` |
 | reservation lifetime | 3900 s (one epoch + 5 min) | `rlReservationSeconds` |
 | DATA per circuit, both ways | 64 MiB | `rlCircuitBytes` |
 | circuit lifetime | 24 h | `rlCircuitSeconds` |
 | circuit idle (no DATA) | 2 h | `rlIdleSeconds` |
+
+**Many clients behind one address (finding WF-05, 2026-12-22).** A client
+parks 16 slots per relay (32 above 16 contacts), so 32 places per address
+let two clients behind one NAT use them up: neither could join, a third got
+nothing (`live-relay`, "clients behind one address").
+
+- Every connection is accepted into the base pool (1024, 32 per address).
+- Once its first message has it parked or joined, it stays there while the
+  address has at most 24 such connections in it; beyond that it moves to the
+  surplus pool (512, 224 per address). With no surplus place it keeps its
+  base place. One address holds at most 256.
+- **Filling the base pool still takes 32 addresses.** Three addresses can
+  use up the surplus; every other address then has the 32 it had before.
+- **Unfinished handshakes** hold base places only, each for at most the 10 s
+  first-message deadline. They take no place from a parked or joined
+  connection, but someone at the same address (another host behind the NAT)
+  can keep its free base places busy and so delay that address's new
+  connections. With the surplus free, at least 8 places are theirs to
+  contest; with the surplus gone, parked connections can take all 32.
+- **An address** is an IPv4 address (also as mapped into IPv6) or an IPv6
+  /64 (`Network/LiveRelay/Places.hs`).
+- **Descriptors.** 1536 places need 1792 open files (256 are left to the
+  rest of the process). At start the relay raises its soft limit that far if
+  the hard limit allows, else it shrinks the pools, the surplus first (at
+  a hard limit of 1024: 768 base, no surplus). A listener that runs out of
+  descriptors can stop accepting (`Network/Transport.hs`, `forkAccept`; from
+  reading the code, not reproduced; open).
+- **The client** parks again after 2 s, doubling to 60 s, spread over half to
+  one and a half times that.
 
 These defaults are chosen for text chat and are open to review. A public
 relay may need lower per-address limits and a proof of work on RESERVE if

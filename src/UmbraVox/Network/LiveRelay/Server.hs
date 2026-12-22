@@ -1,4 +1,5 @@
 -- SPDX-License-Identifier: Apache-2.0
+{-# LANGUAGE CPP #-}
 -- | Live relay server (T04 package 1, MVP item 2).
 --
 -- Accepts connections only: it never dials, never stores data and logs no
@@ -22,6 +23,7 @@ module UmbraVox.Network.LiveRelay.Server
     , relayServerKey
     , serveRelayConnection
     , relayCounts
+    , relayPlaces
     , relayCloseReasons
       -- * Listening service
     , RelayService
@@ -40,9 +42,15 @@ import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef, writeIORef)
 import qualified Data.Map.Strict as Map
 import Data.Time.Clock.POSIX (getPOSIXTime)
 import Data.Word (Word32)
+#ifndef mingw32_HOST_OS
+import Data.Int (Int32)
+import System.Posix.Resource
+    ( Resource(..), ResourceLimit(..), ResourceLimits(..), getResourceLimit, setResourceLimit )
+#endif
 import System.Timeout (timeout)
 
 import UmbraVox.Network.DHT.Transport (DHTNodeIdentity(..))
+import UmbraVox.Network.LiveRelay.Places
 import UmbraVox.Network.LiveRelay.Protocol
 import UmbraVox.Network.Noise (noiseHandshakeResponder)
 import UmbraVox.Network.Transport (TCPListener, accept, close, closeListener, listenOn)
@@ -55,8 +63,8 @@ data RelayPolicy
 
 -- | Limits of one relay.  Every limit closes or refuses; none is advisory.
 data RelayLimits = RelayLimits
-    { rlMaxConnections        :: !Int     -- ^ all open connections
-    , rlMaxPerAddress         :: !Int     -- ^ open connections per source address
+    { rlPlaces                :: !PlaceLimits
+      -- ^ open connections, in all and per source address
     , rlMaxReservationsPerKey :: !Int     -- ^ parked connections per client key
     , rlFirstMessageSeconds   :: !Int     -- ^ handshake and first request
     , rlReservationSeconds    :: !Word32  -- ^ how long a parked connection waits
@@ -68,8 +76,10 @@ data RelayLimits = RelayLimits
 -- | Defaults for text chat (doc/recovery/LIVE-RELAY.md, "Limits").
 defaultRelayLimits :: RelayLimits
 defaultRelayLimits = RelayLimits
-    { rlMaxConnections        = 1024
-    , rlMaxPerAddress         = 32
+    { rlPlaces                = PlaceLimits
+        { plBaseTotal = 1024, plBasePerAddress = 32
+        , plSurplusTotal = 512, plSurplusPerAddress = 224
+        , plHandshakeReserve = 8 }
     , rlMaxReservationsPerKey = 64
     , rlFirstMessageSeconds   = 10
     , rlReservationSeconds    = 3900
@@ -111,8 +121,7 @@ data RelayServer = RelayServer
     , rsPolicy   :: !RelayPolicy
     , rsLimits   :: !RelayLimits
     , rsParked   :: !(TVar (Map.Map ByteString Parked))
-    , rsConns    :: !(TVar Int)
-    , rsPerAddr  :: !(TVar (Map.Map String Int))
+    , rsPlaces   :: !(TVar Places)
     , rsPerKey   :: !(TVar (Map.Map ByteString Int))
     , rsCircuits :: !(TVar Int)
     , rsCloses   :: !(TVar (Map.Map String Int))
@@ -120,9 +129,36 @@ data RelayServer = RelayServer
     }
 
 newRelayServer :: DHTNodeIdentity -> RelayPolicy -> RelayLimits -> IO RelayServer
-newRelayServer ident policy limits =
-    RelayServer ident policy limits <$> newTVarIO Map.empty <*> newTVarIO 0
-        <*> newTVarIO Map.empty <*> newTVarIO Map.empty <*> newTVarIO 0 <*> newTVarIO Map.empty
+newRelayServer ident policy limits0 = do
+    places <- fitDescriptors (rlPlaces limits0)
+    let limits = limits0 { rlPlaces = places }
+    RelayServer ident policy limits <$> newTVarIO Map.empty <*> newTVarIO noPlaces
+        <*> newTVarIO Map.empty <*> newTVarIO 0 <*> newTVarIO Map.empty
+
+-- | Keep the places within the process's descriptors: raise the soft
+-- limit (at most to the hard limit and to what the places need), then
+-- reduce the pools to what fits.  Out of descriptors, a listener stops
+-- accepting (the accept thread of "UmbraVox.Network.Transport" ends), so
+-- the places must run out first.
+fitDescriptors :: PlaceLimits -> IO PlaceLimits
+#ifndef mingw32_HOST_OS
+fitDescriptors lim = do
+    cur <- getResourceLimit ResourceOpenFiles
+    let want = fromIntegral (plBaseTotal lim + plSurplusTotal lim + spareDescriptors)
+        capped = case hardLimit cur of
+            ResourceLimit h -> min h want
+            _ -> want
+    case softLimit cur of
+        ResourceLimit s | s < capped -> void (try (setResourceLimit ResourceOpenFiles
+            cur { softLimit = ResourceLimit capped }) :: IO (Either SomeException ()))
+        _ -> pure ()
+    now' <- getResourceLimit ResourceOpenFiles
+    pure $ case softLimit now' of
+        ResourceLimit s -> fitPlaces (fromIntegral (min s (fromIntegral (maxBound :: Int32)))) lim
+        _ -> lim
+#else
+fitDescriptors = pure
+#endif
 
 -- | The relay's static public key (the key of its entry).
 relayServerKey :: RelayServer -> ByteString
@@ -131,6 +167,10 @@ relayServerKey = niPublic . rsIdentity
 -- | (parked connections, open circuits), for tests and status.
 relayCounts :: RelayServer -> IO (Int, Int)
 relayCounts rs = atomically ((,) <$> (Map.size <$> readTVar (rsParked rs)) <*> readTVar (rsCircuits rs))
+
+-- | (base places taken, surplus places taken), for tests and status.
+relayPlaces :: RelayServer -> IO (Int, Int)
+relayPlaces rs = poolCounts <$> readTVarIO (rsPlaces rs)
 
 -- | How many connections the relay closed without an answer, by reason
 -- (finding 2026-12-18: a reservation closed after the handshake; for
@@ -144,38 +184,35 @@ noteClose rs why = atomically (modifyTVar' (rsCloses rs) (Map.insertWith (+) why
 now :: IO Int
 now = floor <$> getPOSIXTime
 
--- | Source address of a connection without its port, for the per-address
--- limit only; never logged.
-sourceAddress :: AnyTransport -> String
-sourceAddress t = reverse (drop 1 (dropWhile (/= ':') (reverse (anyInfo t))))
-
 -- | Serve one accepted connection under the connection limits; closes it
--- on every exit path.
+-- on every exit path.  The source address is used for the limits only and
+-- never logged.
 serveRelayConnection :: RelayServer -> AnyTransport -> IO ()
 serveRelayConnection rs t = do
-    let addr = sourceAddress t
-        lim = rsLimits rs
+    let addr = addressKey (anyInfo t)
+        lim = rlPlaces (rsLimits rs)
     admitted <- atomically $ do
-        n <- readTVar (rsConns rs)
-        perAddr <- Map.findWithDefault 0 addr <$> readTVar (rsPerAddr rs)
-        if n >= rlMaxConnections lim || perAddr >= rlMaxPerAddress lim
-            then pure False
-            else do
-                writeTVar (rsConns rs) (n + 1)
-                modifyTVar' (rsPerAddr rs) (Map.insertWith (+) addr 1)
-                pure True
+        m <- takePlace lim addr <$> readTVar (rsPlaces rs)
+        maybe (pure False) (\ps -> writeTVar (rsPlaces rs) ps >> pure True) m
     if not admitted
         then noteClose rs "over the connection limits" >> void (try (anyClose t) :: IO (Either SomeException ()))
-        else (do
-                r <- try (session rs t)
+        else do
+            placeVar <- newTVarIO Unidentified
+            -- Called once, when the connection is parked or joined.
+            let identified = atomically $ do
+                    (place, ps) <- identifyPlace lim addr <$> readTVar (rsPlaces rs)
+                    writeTVar (rsPlaces rs) ps
+                    writeTVar placeVar place
+            (do
+                r <- try (session rs t identified)
                 case r of
                     Left (e :: SomeException) -> noteClose rs ("exception: " ++ takeWhile (/= '\n') (show e))
                     Right () -> pure ())
-            `finally` do
-                void (try (anyClose t) :: IO (Either SomeException ()))
-                atomically $ do
-                    modifyTVar' (rsConns rs) (subtract 1)
-                    modifyTVar' (rsPerAddr rs) (Map.update (\c -> if c <= 1 then Nothing else Just (c - 1)) addr)
+                `finally` do
+                    void (try (anyClose t) :: IO (Either SomeException ()))
+                    atomically $ do
+                        place <- readTVar placeVar
+                        modifyTVar' (rsPlaces rs) (releasePlace addr place)
 
 -- | One connection, read and closed by this thread only (finding
 -- 2026-12-19, the rare failure of the live-relay fast-join rounds).  The
@@ -186,8 +223,8 @@ serveRelayConnection rs t = do
 -- "UmbraVox.Network.Transport.UDP").  Before the first message is read no
 -- other thread holds the connection, so 'serveRelayConnection' may close
 -- it when this returns early.
-session :: RelayServer -> AnyTransport -> IO ()
-session rs t = do
+session :: RelayServer -> AnyTransport -> IO () -> IO ()
+session rs t identified = do
     let ident = rsIdentity rs
         firstUs = rlFirstMessageSeconds (rsLimits rs) * 1000000
     first <- timeout firstUs $ do
@@ -199,8 +236,8 @@ session rs t = do
                 mMsg <- recvMsg ch
                 pure (maybe (Left "first message unreadable") (\m -> Right (ch, m)) mMsg)
     case first of
-        Just (Right (ch, Reserve rid)) -> owning ch (reserve rs ch rid)
-        Just (Right (ch, Connect rid)) -> owning ch (join rs ch rid)
+        Just (Right (ch, Reserve rid)) -> owning ch (reserve rs ch rid identified)
+        Just (Right (ch, Connect rid)) -> owning ch (join rs ch rid identified)
         Just (Right (ch, _)) -> owning ch (void (sendMsg ch (Refused RefuseProtocol)))
         Just (Left why) -> noteClose rs why
         Nothing -> noteClose rs "first message timeout"
@@ -211,8 +248,8 @@ session rs t = do
 -- | Park this connection under @rid@ until it is joined, it closes or the
 -- reservation expires.  The newest reservation for an id replaces an older
 -- one.
-reserve :: RelayServer -> Channel -> ByteString -> IO ()
-reserve rs ch rid = do
+reserve :: RelayServer -> Channel -> ByteString -> IO () -> IO ()
+reserve rs ch rid identified = do
     let key = channelPeerKey ch
     allowed <- case rsPolicy rs of
         RelayPublic -> pure True
@@ -225,7 +262,8 @@ reserve rs ch rid = do
             admitted <- atomically (admitKey rs key)
             if not admitted
                 then void (sendMsg ch (Refused RefuseQuota))
-                else reserveAdmitted rs ch rid me `finally` releaseSlot rs rid key me
+                else (identified >> reserveAdmitted rs ch rid me)
+                    `finally` releaseSlot rs rid key me
 
 -- | Count a reservation against the per-key quota, if it has room.
 admitKey :: RelayServer -> ByteString -> STM Bool
@@ -324,8 +362,8 @@ pumpFrom st ch = do
 
 -- | Join the connection parked under @rid@, then forward joiner-to-parked
 -- DATA under the circuit limits.
-join :: RelayServer -> Channel -> ByteString -> IO ()
-join rs ch rid = do
+join :: RelayServer -> Channel -> ByteString -> IO () -> IO ()
+join rs ch rid identified = do
     start <- now
     counters <- Counters <$> newIORef (rlCircuitBytes lim) <*> newIORef start
     -- A reservation still Pending (RESERVED being sent) is waited for,
@@ -346,7 +384,7 @@ join rs ch rid = do
             Nothing -> pure Nothing
     case maybe Nothing id mmParked of
         Nothing -> void (sendMsg ch (Refused RefuseUnavailable))
-        Just p -> circuit start counters p
+        Just p -> (identified >> circuit start counters p)
             `finally` atomically (modifyTVar' (rsCircuits rs) (subtract 1))
   where
     lim = rsLimits rs

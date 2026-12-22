@@ -40,6 +40,7 @@ module UmbraVox.TUI.RuntimeRelay
     , applyContactRelayPort
     , nudgeRelayRuntime
     , paddedSlotCount
+    , parkRetryDelayUs
     , ParkSlot(..)
     , cardParkInputs
     , tuiCallbacks
@@ -57,7 +58,7 @@ import Data.List (intercalate)
 import Data.Maybe (fromMaybe)
 import qualified Data.Map.Strict as Map
 import Data.Time.Clock.POSIX (getPOSIXTime)
-import Data.Word (Word64)
+import Data.Word (Word64, Word8)
 import System.Timeout (timeout)
 
 import UmbraVox.App.RuntimeLog (logEvent)
@@ -363,9 +364,9 @@ reconcile st ik = do
         tid <- forkIO (parkWorker st ik e viaOffer s)
         modifyIORef' (cfgRelayParked cfg) (Map.insert k tid)
 
--- | The fixed number of reservations at one relay (F9).  The relay limit
--- per address is 32, so two steps fit: a user with more than 32 contacts
--- reaches the relay's limit (as before the padding).
+-- | The fixed number of reservations at one relay (F9).  A relay holds up
+-- to 256 connections of one address (WF-05, "Limits" in LIVE-RELAY.md): 16
+-- users of one step behind one NAT.
 relayPadStep :: Int
 relayPadStep = 16
 
@@ -401,28 +402,43 @@ relayDecoys cfg k
 -- | Keep one reservation for a slot (a contact's, or the card's) at one
 -- relay; a joined circuit is accepted for that slot only.
 parkWorker :: AppState -> IdentityKey -> RelayEntry -> Bool -> ParkSlot -> IO ()
-parkWorker st ik relay viaOffer slot = forever $ do
-    now <- nowSeconds
-    let epoch = relayEpoch now
-        secondsLeft = (epoch + 1) * relayEpochSeconds - now
-    mRid <- deriveRid (slotCapability slot) (reKey relay) epoch
-    keys <- if viaOffer
-        then (,) <$> toByteString (ikX25519Secret ik) <*> pure (ikX25519Public ik)
-        else (\i -> (niSecret i, niPublic i)) <$> genNodeIdentity
-    case mRid of
-        Nothing -> threadDelay (3600 * 1000000)
-        Just rid -> do
-            r <- relayReserve relay keys rid
-            case r of
+parkWorker st ik relay viaOffer slot = go 0
+  where
+    -- @failed@ counts the refusals and failures since the last reservation.
+    go :: Int -> IO ()
+    go failed = do
+        now <- nowSeconds
+        let epoch = relayEpoch now
+            secondsLeft = (epoch + 1) * relayEpochSeconds - now
+        mRid <- deriveRid (slotCapability slot) (reKey relay) epoch
+        keys <- if viaOffer
+            then (,) <$> toByteString (ikX25519Secret ik) <*> pure (ikX25519Public ik)
+            else (\i -> (niSecret i, niPublic i)) <$> genNodeIdentity
+        case mRid of
+            Nothing -> threadDelay (3600 * 1000000) >> go failed
+            Just rid -> relayReserve relay keys rid >>= \r -> case r of
                 Left e -> do
                     logEvent (asConfig st) "relay.park.failed" [("reason", show e)]
-                    threadDelay (30 * 1000000)
+                    jitter <- randomBytes 1
+                    threadDelay (parkRetryDelayUs failed (BS.head jitter))
+                    go (failed + 1)
                 Right rv -> do
-                    m <- timeout (fromIntegral secondsLeft * 1000000) (awaitCircuit rv)
-                    case m of
-                        Nothing -> cancelReservation rv
-                        Just Nothing -> threadDelay (5 * 1000000)
-                        Just (Just t) -> void (forkIO (acceptRelayed st ik slot t))
+                    held secondsLeft rv
+                    go 0
+    held secondsLeft rv = do
+        m <- timeout (fromIntegral secondsLeft * 1000000) (awaitCircuit rv)
+        case m of
+            Nothing -> cancelReservation rv
+            Just Nothing -> threadDelay (5 * 1000000)
+            Just (Just t) -> void (forkIO (acceptRelayed st ik slot t))
+
+-- | The wait before parking again after @failed@ earlier failures: 2 s,
+-- doubling to 60 s, spread by @jitter@ over half to one and a half times
+-- that, so the workers of clients behind one address do not retry together.
+parkRetryDelayUs :: Int -> Word8 -> Int
+parkRetryDelayUs failed jitter = base `div` 2 + base * fromIntegral jitter `div` 255
+  where
+    base = min 60 (2 * 2 ^ min 5 (max 0 failed)) * 1000000
 
 -- | A joined circuit: the responder handshake for the slot it joined.
 acceptRelayed :: AppState -> IdentityKey -> ParkSlot -> AnyTransport -> IO ()

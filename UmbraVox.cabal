@@ -197,6 +197,7 @@ library
       UmbraVox.Network.RateLimit
       UmbraVox.Network.Protocol
       UmbraVox.Network.LiveRelay.Client
+      UmbraVox.Network.LiveRelay.Places
       UmbraVox.Network.LiveRelay.Protocol
       UmbraVox.Network.LiveRelay.Server
       UmbraVox.Network.MDNS
@@ -732,6 +733,7 @@ test-suite umbravox-test
     Test.Network.PresenceSync
     Test.Network.CardReach
     Test.Network.LiveRelay
+    Test.Network.LiveRelayLimits
     Test.Network.RelayRuntime
     Test.Network.RelayAnnounce
     Test.Network.ReachMode
