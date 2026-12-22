@@ -681,7 +681,7 @@ Before the MVP (R3):
            a relay-mode setting, off by default, with a warning; clients list
            announced relays and use one only after the user adds it
        [ ] too few nodes (N2): count distinct networks; publish through the user's
-           relay, else wait, with "not published: network too small" shown
+           relay, else wait, with "not published: need 3 other networks" shown
        [ ] lookups (N3): cache, look up when a reconnect fails, decoy lookups (MVP);
            through the user's relay (MVP2); onion-routed lookups (research)
        [ ] LAN discovery (L1): one Settings switch, off by default, Selective and

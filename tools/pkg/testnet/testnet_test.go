@@ -619,7 +619,7 @@ func TestContactScreensMatchSource(t *testing.T) {
 func TestNetworkTextsMatchSource(t *testing.T) {
 	lacks(t, "src/UmbraVox/TUI/Dialog.hs", `"   `+relaysRow+`        "`,
 		`[ "               Now: " ++ publishHoldText why`, `showOverlayScrolled lay "Preferences" lns`)
-	lacks(t, "src/UmbraVox/Network/DHT/Stem.hs", `publishHoldText HoldNetworks = "not published: network too small"`,
+	lacks(t, "src/UmbraVox/Network/DHT/Stem.hs", `publishHoldText HoldNetworks = "not published: need 3 other networks"`,
 		"minStemNetworks = 3")
 	lacks(t, "src/UmbraVox/TUI/Input.hs", `handleSettingsDlg st KeyRight = shiftSettingsTab st 1`,
 		`then promptRelays st`, `"`+relaysPrompt+`, comma-separated; empty for none)"`,

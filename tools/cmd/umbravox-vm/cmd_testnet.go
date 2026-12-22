@@ -116,7 +116,7 @@ var tnScenarios = map[string]tnScenario{
 	// card, so the pairing below needs no panel change that would stop
 	// their DHT). A record is published only with DHT nodes in 3 networks
 	// besides the publisher's (N2): u1 first has only s1's and shows "not
-	// published: network too small"; with s2 (LAN f) and u2 running it
+	// published: need 3 other networks"; with s2 (LAN f) and u2 running it
 	// publishes. They pair up (pairUp), then u1 moves to a new address and
 	// restarts (churn): u2 reaches it only through its DHT presence
 	// record, because the address in its card is gone.

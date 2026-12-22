@@ -237,10 +237,10 @@ func (r *tnRun) tooSmallThenPublished() bool {
 		return false
 	}
 	if !r.waitLog("u1", "u1, with DHT nodes in one network only, holds its card record back",
-		`presence\.card\.not_stored reason="not published: network too small"`) {
+		`presence\.card\.not_stored reason="not published: need 3 other networks"`) {
 		return false
 	}
-	if !r.step("u1's Privacy panel shows not published: network too small", privacyShows(r.terms["u1"], true)) {
+	if !r.step("u1's Privacy panel shows not published: need 3 other networks", privacyShows(r.terms["u1"], true)) {
 		return false
 	}
 	if !r.joinDHT("s2", "u2") {
@@ -252,7 +252,7 @@ func (r *tnRun) tooSmallThenPublished() bool {
 	return r.step("u1's Privacy panel no longer shows it", privacyShows(r.terms["u1"], false))
 }
 
-const tnTooSmall = "Now: not published: network too small"
+const tnNeedNetworks = "Now: not published: need 3 other networks"
 
 // privacyShows opens the Privacy panel and checks whether it says the
 // network is too small; the panel is closed afterwards.
@@ -261,12 +261,12 @@ func privacyShows(t *testnet.Term, want bool) error {
 		return err
 	}
 	t.Settle(500*time.Millisecond, 10*time.Second)
-	got := strings.Contains(t.Screen.Text(), tnTooSmall)
+	got := strings.Contains(t.Screen.Text(), tnNeedNetworks)
 	if err := t.Type(testnet.KeyEsc); err != nil {
 		return err
 	}
 	if got != want {
-		return fmt.Errorf("%q on screen: %t, expected %t", tnTooSmall, got, want)
+		return fmt.Errorf("%q on screen: %t, expected %t", tnNeedNetworks, got, want)
 	}
 	return nil
 }
