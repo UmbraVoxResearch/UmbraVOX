@@ -145,7 +145,9 @@ addSessionFor cfg t session peerName mFp = do
         r <- sendToSession sId si sessionStartPayload
             `catch` \(_ :: SomeException) -> pure SendUnavailable
         logEvent cfg "session.start.sent" [("session_id", show sid), ("result", sendResultLabel r)]
-    when (mFp /= Nothing) (sendRelayNotice cfg sid >> sendAcceptNotice cfg sid)
+    -- The acceptance first: a peer whose row is still pending takes our
+    -- relays only after it.
+    when (mFp /= Nothing) (sendAcceptNotice cfg sid >> sendRelayNotice cfg sid)
     pure sid
 
 -- | Register a contact request's session (owner decision 2026-12-18,
@@ -457,6 +459,7 @@ receiveAcceptNotice cfg sid histRef payload = do
                                 ("  [Your request was accepted: you are now contacts \
                                  \(UNVERIFIED until you compare fingerprints)]" :)
                             sendAcceptNotice cfg sid
+                            sendRelayNotice cfg sid
                         Left _ -> pure ()
                 Just c | scCapability c /= cap -> keepCapability cfg store sid (Fingerprint fpb) cap
                 Just _ -> pure ()

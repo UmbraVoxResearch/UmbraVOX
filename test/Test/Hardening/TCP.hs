@@ -37,7 +37,7 @@ import UmbraVox.App.Startup
 import UmbraVox.Crypto.SecureBytes (fromByteString)
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
 import UmbraVox.Identity.Pin
-    ( Fingerprint, InvEndpoint(..), formatFingerprint, identityFingerprint
+    ( Fingerprint, InvEndpoint(..), InvRelay(..), formatFingerprint, identityFingerprint
     , shortFingerprint )
 import UmbraVox.Identity.Store
     (ContactState(..), StoreError(..), StoredContact(..), createIdentityStore, identityStoreCardToken
@@ -48,7 +48,8 @@ import Test.Util (assertEq, getProjectTmpDir, strToBS, withLoopback)
 import UmbraVox.TUI.Actions.Session (localSenderId, sendAcceptNotice, sendCurrentMessage, sendOrQueue)
 import UmbraVox.App.Defaults (inboundHandshakeTimeoutUs, maxHeldPerRequest)
 import UmbraVox.TUI.ContactCard (addContactFromCard, contactCardURIFor)
-import UmbraVox.TUI.Requests (acceptRequest, blockRequest, closeAllRequests)
+import UmbraVox.TUI.Requests (acceptRequest, blockRequest, closeAllRequests, ignoreRequest)
+import UmbraVox.Network.LiveRelay.Protocol (RelayEntry(..))
 import UmbraVox.App.SessionTrust (markUnverified)
 import UmbraVox.Chat.Contacts (lookupContact)
 import qualified UmbraVox.Network.Transport as TCP
@@ -96,6 +97,7 @@ runTests = withLoopback $ do
         , testPendingRowPublishesNothing
         , testCardRequestAccepted
         , testRequestBlocked
+        , testAcceptanceSharesRelays
         , testCardRequestInTwilight
         , testCardRequestViaReachRecord
         , testLearnedAddressPublished
@@ -847,6 +849,52 @@ testCardRequestAccepted = do
         f <- assertEq "after the peer accepts, Verify works and the [?] mark is gone" (Right (), False)
             (late, any ("[?] " `isPrefixOf`) afterVerify)
         pure (a && b && c && d && e && f)
+
+-- | Two people who met by a card must be able to reconnect later: once the
+-- request is accepted each side holds the relays the other waits at, with no
+-- further step.  A declined or blocked request gets none (lane B,
+-- 2026-12-22: neither side sent its relay notice on acceptance).
+testAcceptanceSharesRelays :: IO Bool
+testAcceptanceSharesRelays = do
+    accepted <- relaysAfter 19431 (Just acceptRequest)
+    ignored <- relaysAfter 19432 (Just ignoreRequest)
+    blocked <- relaysAfter 19433 (Just blockRequest)
+    -- The acceptance that the requester never heard of: the card's owner
+    -- already holds it as a contact, so the next session reconciles both.
+    reconciled <- relaysAfter 19434 Nothing
+    d <- assertEq "a later session with an accepted contact gives both the relays"
+            ([InvRelay "192.0.2.2" 7002 (key 2)], [InvRelay "192.0.2.1" 7001 (key 1)]) reconciled
+    a <- assertEq "after acceptance each side holds the other's relays"
+            ([InvRelay "192.0.2.2" 7002 (key 2)], [InvRelay "192.0.2.1" 7001 (key 1)]) accepted
+    b <- assertEq "an ignored request gets no relays, either way" ([], []) ignored
+    c <- assertEq "a blocked request gets no relays, either way" ([], []) blocked
+    pure (a && b && c && d)
+  where
+    key n = BS.replicate 32 n
+    -- What (the requester, the owner of the card) holds of the other's relays.
+    relaysAfter port answerWith = do
+        (alice, bob, _, _, listenerTid) <- requestPair port RequestsCard
+        (`finally` requestCleanup alice bob listenerTid) $ do
+            aliceIk <- maybe (ioError (userError "alice has no identity")) pure
+                =<< readIORef (cfgIdentity (asConfig alice))
+            bobIk <- maybe (ioError (userError "bob has no identity")) pure
+                =<< readIORef (cfgIdentity (asConfig bob))
+            uri <- bobCard bob port
+            writeIORef (cfgRelayEntries (asConfig alice)) [RelayEntry "192.0.2.1" 7001 (key 1)]
+            writeIORef (cfgRelayEntries (asConfig bob)) [RelayEntry "192.0.2.2" 7002 (key 2)]
+            case answerWith of
+                Nothing -> do
+                    requireContact bob aliceIk
+                    dialWithCard alice uri
+                Just answer -> do
+                    dialWithCard alice uri
+                    _ <- waitForStatusLine bob "Contact request from" 5000
+                    _ <- waitForSessionCount alice 1 5000
+                    threadDelay 500000
+                    void (answerFirst 0 answer (asConfig bob))
+            onAlice <- waitForStored alice bobIk (not . null . scRelays) 3000
+            onBob <- waitForStored bob aliceIk (not . null . scRelays) 3000
+            pure (maybe [] scRelays onAlice, maybe [] scRelays onBob)
 
 -- | Blocking closes the request and refuses the key from then on, also
 -- when it comes again with the card.

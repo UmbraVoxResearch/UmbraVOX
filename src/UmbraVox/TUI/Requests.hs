@@ -35,7 +35,7 @@ import UmbraVox.App.Startup (acceptPersistentContact, syncContactsFromStore)
 import UmbraVox.Identity.Store
     (BlockedKey(..), ContactState(..), StoredContact(..), identityStoreBlock)
 import UmbraVox.Network.TransportClass (AnyTransport)
-import UmbraVox.TUI.Actions.Session (addRequestSession, sendAcceptNotice)
+import UmbraVox.TUI.Actions.Session (addRequestSession, sendAcceptNotice, sendRelayNotice)
 import UmbraVox.TUI.Types
 
 -- | Register a request and close it when its lifetime ends unanswered.
@@ -78,7 +78,10 @@ acceptRequest cfg sid = do
                     let Fingerprint fpb = fp
                     atomicModifyIORef' (cfgSessionPeers cfg) (\m -> (Map.insert sid fpb m, ()))
                     atomicModifyIORef' (cfgSessions cfg) (\m -> (Map.insert sid (prSession r) m, ()))
+                    -- In this order: the requester takes our relays only
+                    -- once it has read that we accepted it.
                     sendAcceptNotice cfg sid
+                    sendRelayNotice cfg sid
                     held <- length <$> readIORef (siHistory (prSession r))
                     logEvent cfg "request.accepted" [("session_id", show sid)]
                     pure (Right ("Accepted " ++ shortFingerprint fp ++ " as a contact (UNVERIFIED); "
