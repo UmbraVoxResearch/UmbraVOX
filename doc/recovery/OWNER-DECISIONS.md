@@ -74,6 +74,18 @@ stay open for T01/T03.
 | D22-34 | DECIDED | QR pictures and links are saved in one app folder, full path shown, asked before replacing a file. |
 | D22-35 | DECIDED | Copy Link copies when the button is pressed, with a one-line note that other programs may see the link. |
 | D22-36 | DECIDED | No "may be passed on" mark on cards; the Share screen says that whoever gets the card can send a request. |
+| D22-37 | DECIDED | New questions until the MVP is complete: the lead decides after a review by several expert agents, records the decision as decided by the lead, and reports it; the owner can reverse it. |
+| D22-38 | DECIDED | Bootstrap lists are stored in the encrypted identity store with a new payload version; an older app refuses a converted store. |
+| D22-39 | DECIDED | Find Nearby shows only the random per-start ID, never a display name. |
+| D22-40 | DECIDED | Contact requests from nearby users are a separate setting from Find Nearby; both off at first. |
+| D22-41 | DECIDED | The display name is optional on first start; an empty one gets a name from the app's own random name generator. |
+| D22-42 | DECIDED | Passphrase rules confirmed: at least 12 characters, at least 60 bits estimated, generated passphrase of 8 words offered. |
+| D22-43 | DECIDED | No public node list for the release from the owner; later, or by someone else. |
+| D22-44 | DECIDED | The agent usability run is approved to start once the features are finished and the full gates pass (completes D22-11). |
+| D22-45 | DECIDED | Study numbers confirmed as proposed: 90 % core completion, 100 % safety distinctions, at least 8 participants per round. |
+| D22-46 | DECIDED | The lead's work ends with a release candidate: features built, all checks and installed-app tests passed, agent run done, packages for the reviewers ready, everything pushed. Signing and publishing stay with the owner. |
+| D22-47 | DECIDED | Sharing one's own contact card is in the Identity menu (F3) only; the item leaves the Contacts menu (F4). |
+| D22-48 | DECIDED | Releases may go out without the independent expert reviews (amends the review condition of FINISH-PRODUCTION-MVP.md section C and of T08). Until a review is done, the app, the documentation and the release notes always say that UmbraVOX has not been independently verified. The review packages are still prepared. |
 
 ## Owner amendment — simplified production MVP and every-build distributables (APPROVED 2026-12-18)
 
