@@ -17,7 +17,9 @@
 -- the fail-safes) is there, next to the store and the routing table.
 --
 -- * Stem graph: every 'stemEpochSeconds' the node picks
---   'stemSuccessorCount' distinct dialable nodes at random; each incoming
+--   'stemSuccessorCount' dialable nodes of different networks
+--   ("UmbraVox.Network.DHT.Netgroup"; a network is drawn first, then a
+--   node in it, so many nodes of one network weigh as one); each incoming
 --   stem neighbour is mapped to one of them for the epoch, so a path does
 --   not change inside an epoch.  The rotation and the mapping draws run
 --   under one lock ('ssLock'), so a mapping is never drawn against the
@@ -29,13 +31,13 @@
 -- * Fail-safe: a node keeps the record with a timer drawn in the
 --   fail-safe window from the moment its successor acknowledged it
 --   ('stemNow', the stem's clock); when the timer ends and this very
---   record is not found under its key, that node stores it itself.  A
---   stem node that drops records therefore cannot hide a user.  The timer
+--   record is not found under its key, a node that relayed it stores it
+--   itself, so a stem node further on that drops records does not hide a
+--   user; the publisher only reports it as not confirmed (N2).  The timer
 --   does not start when the record is sent: a successor that is gone
 --   holds the send for the transport's connect and exchange timeouts,
 --   longer than the window, and a timer started at the send would end
---   while the record was still on its way, so the node would store it
---   from its own address and count it stemmed (review of A5 part 4, B2).
+--   while the record was still on its way (review of A5 part 4, B2).
 --   A node whose successor does not acknowledge fluffs instead and
 --   registers nothing.  The fail-safes of one record owner settle oldest
 --   record first ('dueFailSafes'): the replay window refuses a record
@@ -45,6 +47,11 @@
 --   storers, see one from every node of the path that does not hold the
 --   record, the publisher first (threat model A69; the owner decides how
 --   the check is made).
+-- * The gate (N2): a node publishes its own record only through a stem,
+--   and only while its dialable nodes are of at least 'minStemNetworks'
+--   networks.  Otherwise, and when no successor acknowledges or the
+--   fail-safe list is full, the record is held back ('PublishHold') and
+--   the user is told; it is never stored from the node's own address.
 -- * Limits: a sender may bring at most 'publishBudget' records through
 --   this node per 'relayWindowSeconds', whatever hop count it claims (the
 --   hop count of a 'StemStore' is the sender's claim and selects nothing:
@@ -62,6 +69,17 @@ module UmbraVox.Network.DHT.Stem
     , publishBudget
     , relayWindowSeconds
     , maxRelaySenders
+    , minStemNetworks
+      -- * The gate (N2)
+    , enoughNetworks
+    , PublishHold(..)
+    , publishHoldText
+    , beginPublishRound
+    , noteSent
+    , noteHold
+    , publicationHold
+    , takeHoldChange
+    , claimEarlyRetry
       -- * State
     , StemState(..)
     , newStemState
@@ -84,7 +102,7 @@ module UmbraVox.Network.DHT.Stem
     , admitRelay
       -- * Counts
     , countStemmed
-    , countDirect
+    , countDeferred
     , stemCounts
     ) where
 
@@ -100,7 +118,8 @@ import Data.Word (Word64)
 
 import UmbraVox.Network.Dandelion (coinFlip, uniformIndex)
 import UmbraVox.Network.DHT.Lookup (SendRPC)
-import UmbraVox.Network.DHT.NodeExchange (isDialable, randomSample)
+import UmbraVox.Network.DHT.Netgroup (netgroupOfHost)
+import UmbraVox.Network.DHT.NodeExchange (addressHost, isDialable, randomSample)
 import UmbraVox.Network.DHT.Record (SignedRecord(..), decodeRecord)
 import UmbraVox.Network.DHT.RoutingTable (RoutingTable(..))
 import UmbraVox.Network.DHT.Types (DHTNode(..), KBucket(..), NodeId(..))
@@ -159,6 +178,28 @@ relayWindowSeconds = 60
 maxRelaySenders :: Int
 maxRelaySenders = 1024
 
+-- | Distinct networks the dialable nodes must be of before a record is
+-- published through them (owner decision 2026-12-22, D22-08).
+minStemNetworks :: Int
+minStemNetworks = 3
+
+-- | Why the node's last attempt at a record of its own did not publish it,
+-- or cannot say that it did; the first one is the one shown.
+data PublishHold
+    = HoldNetworks      -- ^ too few networks
+    | HoldSilent        -- ^ no successor acknowledged
+    | HoldBusy          -- ^ the fail-safe list is full
+    | HoldUnconfirmed   -- ^ sent, and not found when the timer ended
+    deriving stock (Show, Eq, Ord)
+
+-- | What the user is told.
+publishHoldText :: PublishHold -> String
+publishHoldText HoldNetworks = "not published: network too small"
+publishHoldText HoldSilent = "not published: the first nodes did not answer"
+publishHoldText HoldBusy = "not published: too many records in passing"
+publishHoldText HoldUnconfirmed =
+    "publication not confirmed: a record sent was not found afterwards"
+
 ------------------------------------------------------------------------
 -- State
 ------------------------------------------------------------------------
@@ -188,7 +229,13 @@ data StemState = StemState
         -- ^ when each sender last brought a record through this node (its
         --   own or a relayed one): the budget is counted on it
     , ssCounts :: !(IORef (Int, Int))
-        -- ^ own records stemmed, own records stored without a stem
+        -- ^ own records sent through a stem, own records held back
+    , ssHolds :: !(IORef (Map.Map BS.ByteString PublishHold))
+        -- ^ the slots held back since the round began, by storage key
+    , ssReported :: !(IORef (Maybe PublishHold))
+        -- ^ what the user was last told ('takeHoldChange')
+    , ssEarlyRetry :: !(IORef (Maybe Word64))
+        -- ^ when an unconfirmed record last bought an early round
     }
 
 -- | An empty state with the random coin, the wall clock and no sender.
@@ -197,6 +244,7 @@ newStemState = StemState
     <$> newIORef 0 <*> newIORef [] <*> newIORef Map.empty <*> newMVar ()
     <*> newIORef (coinFlip stemFluffProbability) <*> newIORef wallClock
     <*> newIORef Nothing <*> newIORef [] <*> newIORef Map.empty <*> newIORef (0, 0)
+    <*> newIORef Map.empty <*> newIORef Nothing <*> newIORef Nothing
 
 -- | The wall clock, in POSIX seconds.
 wallClock :: IO Word64
@@ -231,23 +279,37 @@ dialableNodes rt = do
     buckets <- readIORef (rtBuckets rt)
     filterM isDialable [n | b <- buckets, n <- kbEntries b, dhtNodeId n /= rtSelf rt]
 
+-- | The nodes by network; a node whose address is not an IP literal is in
+-- none.
+networkGroups :: [DHTNode] -> IO [[DHTNode]]
+networkGroups nodes = do
+    tagged <- mapM tag nodes
+    pure (Map.elems (Map.fromListWith (++) [(g, [n]) | (Just g, n) <- tagged]))
+  where
+    tag n = (\g -> (g, n)) <$> netgroupOfHost (addressHost (dhtAddress n))
+
+-- | Whether the dialable nodes are of enough networks to publish through.
+enoughNetworks :: [DHTNode] -> IO Bool
+enoughNetworks nodes = (>= minStemNetworks) . length <$> networkGroups nodes
+
 -- | Pick the epoch's successors when one is due: at the first call, when
--- the epoch ended, or when none could be picked and a node is dialable
--- now.  The successors are distinct dialable nodes at random and every
--- neighbour mapping is cleared, all under 'ssLock': a caller that saw
--- the epoch due before another rotated it finds it not due inside the
--- lock, and no mapping is drawn between the three writes.  True when
--- picked.
+-- the epoch ended, or when fewer are held than the dialable nodes' networks
+-- now allow.  The successors are one node at random of each of
+-- 'stemSuccessorCount' networks drawn at random, and every neighbour
+-- mapping is cleared, all under 'ssLock': a caller that saw the epoch due
+-- before another rotated it finds it not due inside the lock, and no
+-- mapping is drawn between the three writes.  True when picked.
 rotateIfDue :: StemState -> [DHTNode] -> Word64 -> IO Bool
 rotateIfDue ss nodes now = withMVar (ssLock ss) $ \_ -> do
     start <- readIORef (ssEpochStart ss)
     current <- readIORef (ssSuccessors ss)
+    groups <- networkGroups nodes
     let due = start == 0 || now >= start + stemEpochSeconds
-            || (null current && not (null nodes))
+            || length current < min stemSuccessorCount (length groups)
     if not due
         then pure False
         else do
-            picked <- randomSample stemSuccessorCount nodes
+            picked <- concat <$> (mapM (randomSample 1) =<< randomSample stemSuccessorCount groups)
             writeIORef (ssEpochStart ss) now
             writeIORef (ssSuccessors ss) picked
             writeIORef (ssMapping ss) Map.empty
@@ -396,10 +458,61 @@ admitRelay ss sender now = atomicModifyIORef' (ssRelayed ss) $ \seen ->
 countStemmed :: StemState -> IO ()
 countStemmed ss = atomicModifyIORef' (ssCounts ss) (\(a, b) -> ((a + 1, b), ()))
 
--- | One own record was stored without a stem.
-countDirect :: StemState -> IO ()
-countDirect ss = atomicModifyIORef' (ssCounts ss) (\(a, b) -> ((a, b + 1), ()))
+-- | One own record was held back.
+countDeferred :: StemState -> IO ()
+countDeferred ss = atomicModifyIORef' (ssCounts ss) (\(a, b) -> ((a, b + 1), ()))
 
--- | The counts since the node started: (stemmed, direct).
+-- | The counts since the node started: (stemmed, held back).
 stemCounts :: StemState -> IO (Int, Int)
 stemCounts ss = readIORef (ssCounts ss)
+
+------------------------------------------------------------------------
+-- What the user is told
+------------------------------------------------------------------------
+
+-- | A publication round begins: what was held back before is tried again.
+beginPublishRound :: StemState -> IO ()
+beginPublishRound ss = writeIORef (ssHolds ss) Map.empty
+
+-- | The record of slot @key@ went to a stem successor.
+noteSent :: StemState -> BS.ByteString -> IO ()
+noteSent ss key = atomicModifyIORef' (ssHolds ss) (\m -> (Map.delete key m, ()))
+
+-- | The record of slot @key@ is held back, or cannot be confirmed.
+noteHold :: StemState -> BS.ByteString -> PublishHold -> IO ()
+noteHold ss key why = atomicModifyIORef' (ssHolds ss) (\m -> (Map.insert key why m, ()))
+
+-- | Why something of this node is not published, if anything is not.
+publicationHold :: StemState -> IO (Maybe PublishHold)
+publicationHold ss = do
+    holds <- readIORef (ssHolds ss)
+    pure (if Map.null holds then Nothing else Just (minimum (Map.elems holds)))
+
+-- | Whether what is held back is to be tried again before the announce
+-- period (@period@ seconds) is over.  Something not sent (too few
+-- networks, silent successors, a full list) is, at every maintenance
+-- round.  When the only holds are records sent and not found
+-- ('HoldUnconfirmed', the greatest, so the shown one only then), one early
+-- round is granted per period and counted here: a node that drops our
+-- records must not make us publish them all again every round.  A True
+-- uses the grant up.
+claimEarlyRetry :: StemState -> Word64 -> IO Bool
+claimEarlyRetry ss period = do
+    hold <- publicationHold ss
+    case hold of
+        Nothing -> pure False
+        Just HoldUnconfirmed -> do
+            now <- stemNow ss
+            atomicModifyIORef' (ssEarlyRetry ss) $ \before ->
+                if maybe True (\t -> now >= t + period) before
+                    then (Just now, True)
+                    else (before, False)
+        Just _ -> pure True
+
+-- | 'publicationHold' when it differs from what was last returned here
+-- (the first call compares with "nothing held").
+takeHoldChange :: StemState -> IO (Maybe (Maybe PublishHold))
+takeHoldChange ss = do
+    hold <- publicationHold ss
+    atomicModifyIORef' (ssReported ss) $ \before ->
+        (hold, if before == hold then Nothing else Just hold)

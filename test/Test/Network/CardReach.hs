@@ -28,6 +28,7 @@ import System.IO (hSetBuffering, stdout, BufferMode(..))
 import System.Timeout (timeout)
 
 import Test.TUI.Sim.Util (addTestContact, mkTestState)
+import Test.Network.StemNet (stemNetNodes, withStemNet)
 import Test.Util (assertEq)
 import qualified UmbraVox.Crypto.Generated.FFI.Ed25519Extended as Ed25519FFI
 import UmbraVox.App.Defaults (connectTimeoutUs)
@@ -147,14 +148,14 @@ serviceNode dsv = DHTNode
     , dhtRTT = Nothing
     }
 
--- | A client node state and transport that know only the service node.
-newClient :: DHTService -> IO (DHTState, DHTTransport)
-newClient dsv = do
+-- | A client node state and transport that know only the service nodes.
+newClient :: [DHTService] -> IO (DHTState, DHTTransport)
+newClient services = do
     ident <- genNodeIdentity
     transport <- newDHTTransport ident (tcpConnector connectTimeoutUs)
         defaultDHTTransportConfig { dtcTimeoutUs = 3 * 1000000 }
     st <- newDHTState defaultDHTConfig (niPublic ident) Nothing
-    _ <- insertNode (dhRoutingTable st) (serviceNode dsv)
+    mapM_ (insertNode (dhRoutingTable st)) (stemNetNodes services)
     pure (st, transport)
 
 -- | One lookup under the bound: 'Just' whether it returned hints ('False'
@@ -178,89 +179,96 @@ testDHTLeg = do
             putStrLn ("  FAIL: DHT service did not start: " ++ e)
             pure False
         Right dsv -> do
-            (stPub, tpPub) <- newClient dsv
-            (stRes, tpRes) <- newClient dsv
-            (stBad, tpBad) <- newClient dsv
-            let cleanup = do
-                    closeDHTTransport tpPub
-                    closeDHTTransport tpRes
-                    closeDHTTransport tpBad
-                    stopDHTService dsv
-            (`finally` cleanup) $ do
-                ownerEd <- Ed25519FFI.ed25519PublicKey ownerSecret
-                card <- cardOf ownerSecret ownerX token
-                now <- floor <$> getPOSIXTime :: IO Word64
-                mPub <- bounded "publish under the card's slot"
-                    (publishCardReach stPub ownerSecret token ownerX (map DirectHint ourEndpoints) now
-                        (dhtSendRPC tpPub))
-                a <- assertEq "published under the card's slot (at least one peer asked)"
-                    "stored" (case mPub of
-                        Just (Right n) | n > 0 -> "stored"
-                        other -> "not stored: " ++ show other)
-                b <- assertEq "the holder finds the owner's addresses" (Just (Right (map DirectHint ourEndpoints)))
-                    =<< bounded "resolve with the card" (resolveCardReach stRes card now (dhtSendRPC tpRes))
-                -- WF-08: over the real service, the node answers with the
-                -- address it saw the client come from (loopback here).
-                mObs <- bounded "ask the observed address"
-                    (askObservedAddress (dhSelfId stRes) (dhtSendRPC tpRes) (serviceNode dsv))
-                b2 <- assertEq "the service answers with the loopback address it saw the client at"
-                    (Just "127.0.0.1") (mObs >>= maybe Nothing observedAddrHost)
-                wrongPin <- cardOf otherSecret ownerX token
-                c <- assertEq "a card naming another identity opens nothing (pin refused)" (Just False)
-                    =<< found "resolve with another identity's key"
-                        (resolveCardReach stRes wrongPin now (dhtSendRPC tpRes))
-                otherCard <- cardOf ownerSecret ownerX (BS.pack [8 .. 23])
-                d <- assertEq "the slot of another card holds nothing" (Just False)
-                    =<< found "resolve with another token"
-                        (resolveCardReach stRes otherCard now (dhtSendRPC tpRes))
-                -- A private pairwise slot is another derivation: the record
-                -- stored under it is found by its capability, not by the card.
-                let pairHints = [DirectHint (InvEndpoint "192.0.2.1" 1)]
-                    pairPayload = encodeHints pairHints
-                mPair <- bounded "publish under a pairwise capability" $ case pairPayload of
-                    Nothing -> pure (Left (RecordMalformed "hints"))
-                    Just p -> publishPresence stPub ownerSecret pairCapability p now (dhtSendRPC tpPub)
-                e1 <- assertEq "the pairwise record is stored" (Just (Right ()))
-                    (Just (maybe (Left (RecordMalformed "not finished")) (fmap (const ())) mPair))
-                e2 <- assertEq "and the card still opens its own record, not the pairwise one"
-                    (Just (Right (map DirectHint ourEndpoints)))
-                    =<< bounded "resolve with the card again"
-                        (resolveCardReach stRes card now (dhtSendRPC tpRes))
-                e3 <- assertEq "the pairwise record opens under its own capability"
-                    (Just (Right (Just pairHints)))
-                    =<< bounded "resolve the pairwise capability"
-                        (either Left (Right . decodeHints)
-                            <$> resolvePresence stRes ownerEd pairCapability now (dhtSendRPC tpRes))
-                -- A forger who holds the card can write its slot (same
-                -- capability, a later timestamp); the reader refuses the
-                -- record at the pin, so nothing is dialled.
-                _ <- bounded "a forged record in the same slot" $ do
-                    _ <- publishCardReach stBad otherSecret token ownerX
-                        [DirectHint (InvEndpoint "203.0.113.99" 9)] (now + 5) (dhtSendRPC tpBad)
-                    threadDelay 300000
-                f <- assertEq "a forged record gives nothing (the address is not dialled)" (Just False)
-                    =<< found "resolve with the card after the forgery"
-                        (resolveCardReach stRes card now (dhtSendRPC tpRes))
-                -- A5 (2026-12-19): the record also names the relays the
-                -- card's slot is parked at; a holder finds them with the
-                -- addresses, and a record of relays alone is a record.
-                let relay = RelayEntry "192.0.2.9" 19451 (BS.pack [50 .. 81])
-                    withRelays = map DirectHint ourEndpoints ++ [ViaRelay relay]
-                _ <- bounded "publish addresses and a relay" (threadDelay 300000
-                    >> publishCardReach stPub ownerSecret token ownerX withRelays (now + 10) (dhtSendRPC tpPub))
-                g <- assertEq "the holder finds the addresses and the relay" (Just (Right withRelays))
-                    =<< bounded "resolve with the card (relays)" (resolveCardReach stRes card now (dhtSendRPC tpRes))
-                _ <- bounded "publish relays alone" (threadDelay 300000
-                    >> publishCardReach stPub ownerSecret token ownerX [ViaRelay relay] (now + 20)
-                        (dhtSendRPC tpPub))
-                h <- assertEq "a record of relays alone is found" (Just (Right [ViaRelay relay]))
-                    =<< bounded "resolve with the card (relay alone)"
-                        (resolveCardReach stRes card now (dhtSendRPC tpRes))
-                i0 <- bounded "publish an empty record"
-                    (publishCardReach stPub ownerSecret token ownerX [] now (dhtSendRPC tpPub))
-                i <- assertEq "an empty record is refused"
-                    (Just (Left (RecordMalformed "card reach: bad token, key or hints"))) i0
-                pure (a && b && b2 && c && d && e1 && e2 && e3 && f && g && h && i)
+            -- Three nodes of three networks: a record is published only
+            -- through such a set (N2).
+            ran <- withStemNet dsv (19233, 19234) cfg $ \services -> do
+              (stPub, tpPub) <- newClient services
+              (stRes, tpRes) <- newClient services
+              (stBad, tpBad) <- newClient services
+              let cleanup = do
+                      closeDHTTransport tpPub
+                      closeDHTTransport tpRes
+                      closeDHTTransport tpBad
+              (`finally` cleanup) $ do
+                  ownerEd <- Ed25519FFI.ed25519PublicKey ownerSecret
+                  card <- cardOf ownerSecret ownerX token
+                  now <- floor <$> getPOSIXTime :: IO Word64
+                  mPub <- bounded "publish under the card's slot"
+                      (publishCardReach stPub ownerSecret token ownerX (map DirectHint ourEndpoints) now
+                          (dhtSendRPC tpPub))
+                  threadDelay 300000
+                  a <- assertEq "published under the card's slot (at least one peer asked)"
+                      "stored" (case mPub of
+                          Just (Right n) | n > 0 -> "stored"
+                          other -> "not stored: " ++ show other)
+                  b <- assertEq "the holder finds the owner's addresses" (Just (Right (map DirectHint ourEndpoints)))
+                      =<< bounded "resolve with the card" (resolveCardReach stRes card now (dhtSendRPC tpRes))
+                  -- WF-08: over the real service, the node answers with the
+                  -- address it saw the client come from (loopback here).
+                  mObs <- bounded "ask the observed address"
+                      (askObservedAddress (dhSelfId stRes) (dhtSendRPC tpRes) (serviceNode dsv))
+                  b2 <- assertEq "the service answers with the loopback address it saw the client at"
+                      (Just "127.0.0.1") (mObs >>= maybe Nothing observedAddrHost)
+                  wrongPin <- cardOf otherSecret ownerX token
+                  c <- assertEq "a card naming another identity opens nothing (pin refused)" (Just False)
+                      =<< found "resolve with another identity's key"
+                          (resolveCardReach stRes wrongPin now (dhtSendRPC tpRes))
+                  otherCard <- cardOf ownerSecret ownerX (BS.pack [8 .. 23])
+                  d <- assertEq "the slot of another card holds nothing" (Just False)
+                      =<< found "resolve with another token"
+                          (resolveCardReach stRes otherCard now (dhtSendRPC tpRes))
+                  -- A private pairwise slot is another derivation: the record
+                  -- stored under it is found by its capability, not by the card.
+                  let pairHints = [DirectHint (InvEndpoint "192.0.2.1" 1)]
+                      pairPayload = encodeHints pairHints
+                  mPair <- bounded "publish under a pairwise capability" $ case pairPayload of
+                      Nothing -> pure (Left (RecordMalformed "hints"))
+                      Just p -> publishPresence stPub ownerSecret pairCapability p now (dhtSendRPC tpPub)
+                  e1 <- assertEq "the pairwise record is stored" (Just (Right ()))
+                      (Just (maybe (Left (RecordMalformed "not finished")) (fmap (const ())) mPair))
+                  e2 <- assertEq "and the card still opens its own record, not the pairwise one"
+                      (Just (Right (map DirectHint ourEndpoints)))
+                      =<< bounded "resolve with the card again"
+                          (resolveCardReach stRes card now (dhtSendRPC tpRes))
+                  e3 <- assertEq "the pairwise record opens under its own capability"
+                      (Just (Right (Just pairHints)))
+                      =<< bounded "resolve the pairwise capability"
+                          (either Left (Right . decodeHints)
+                              <$> resolvePresence stRes ownerEd pairCapability now (dhtSendRPC tpRes))
+                  -- A forger who holds the card can write its slot (same
+                  -- capability, a later timestamp); the reader refuses the
+                  -- record at the pin, so nothing is dialled.
+                  _ <- bounded "a forged record in the same slot" $ do
+                      _ <- publishCardReach stBad otherSecret token ownerX
+                          [DirectHint (InvEndpoint "203.0.113.99" 9)] (now + 5) (dhtSendRPC tpBad)
+                      threadDelay 300000
+                  f <- assertEq "a forged record gives nothing (the address is not dialled)" (Just False)
+                      =<< found "resolve with the card after the forgery"
+                          (resolveCardReach stRes card now (dhtSendRPC tpRes))
+                  -- A5 (2026-12-19): the record also names the relays the
+                  -- card's slot is parked at; a holder finds them with the
+                  -- addresses, and a record of relays alone is a record.
+                  let relay = RelayEntry "192.0.2.9" 19451 (BS.pack [50 .. 81])
+                      withRelays = map DirectHint ourEndpoints ++ [ViaRelay relay]
+                  _ <- bounded "publish addresses and a relay" (threadDelay 300000
+                      >> publishCardReach stPub ownerSecret token ownerX withRelays (now + 10) (dhtSendRPC tpPub))
+                  threadDelay 300000
+                  g <- assertEq "the holder finds the addresses and the relay" (Just (Right withRelays))
+                      =<< bounded "resolve with the card (relays)" (resolveCardReach stRes card now (dhtSendRPC tpRes))
+                  _ <- bounded "publish relays alone" (threadDelay 300000
+                      >> publishCardReach stPub ownerSecret token ownerX [ViaRelay relay] (now + 20)
+                          (dhtSendRPC tpPub))
+                  threadDelay 300000
+                  h <- assertEq "a record of relays alone is found" (Just (Right [ViaRelay relay]))
+                      =<< bounded "resolve with the card (relay alone)"
+                          (resolveCardReach stRes card now (dhtSendRPC tpRes))
+                  i0 <- bounded "publish an empty record"
+                      (publishCardReach stPub ownerSecret token ownerX [] now (dhtSendRPC tpPub))
+                  i <- assertEq "an empty record is refused"
+                      (Just (Left (RecordMalformed "card reach: bad token, key or hints"))) i0
+                  pure (a && b && b2 && c && d && e1 && e2 && e3 && f && g && h && i)
+            stopDHTService dsv
+            pure (ran == Just True)
 
 -- | A peer of a fake routing table: its id is the hash of its key, so it is
 -- dialable, and the round may ask it.
@@ -460,12 +468,15 @@ testInputs = do
     case r of
         Left why -> putStrLn ("  FAIL: DHT service did not start: " ++ why) >> pure False
         Right dsv -> do
-            (stNode, tpNode) <- newClient dsv
-            let cleanup = closeDHTTransport tpNode >> stopDHTService dsv
-            (`finally` cleanup) $ do
+            ran <- withStemNet dsv (19239, 19240)
+                    (defaultDHTServiceConfig dhtPort2) { dscTransport = dtc } $ \services -> do
+              (stNode, tpNode) <- newClient services
+              (`finally` closeDHTTransport tpNode) $ do
                 h <- bounded "publish round (all consents)" (publishCardReachRound cfg stNode tpNode)
                 writeIORef (cfgRequestPolicy cfg) RequestsNone
                 i <- bounded "publish round (requests none)" (publishCardReachRound cfg stNode tpNode)
                 j <- assertEq "a round stores a record with the consents and nothing without"
                     (Just True, Just False) (h, i)
                 pure (a && b && c && c2 && c3 && d && d1 && d2 && e && f && g && j)
+            stopDHTService dsv
+            pure (ran == Just True)

@@ -52,7 +52,8 @@ import Data.Word (Word8)
 import Numeric (showHex)
 
 import UmbraVox.App.Defaults (connectTimeoutUs)
-import UmbraVox.Network.DHT (DHTState(..), maintain, newDHTState, runDueFailSafes)
+import UmbraVox.Network.DHT
+    ( DHTState(..), maintain, newDHTState, publicationRetryDue, runDueFailSafes )
 import UmbraVox.Network.DHT.Lookup (SendRPC, iterativeFindNode)
 import UmbraVox.Network.DHT.NodeExchange (exchangeNodes, recordAnswering)
 import UmbraVox.Network.DHT.RoutingTable (insertNode)
@@ -361,8 +362,14 @@ maintainLoop st transport cfg mAnnounce running = go (0 :: Int)
                     `catch` \(_ :: SomeException) -> pure 0
             now <- floor <$> getPOSIXTime
             _ <- maintain st now `catch` \(_ :: SomeException) -> pure (0, 0)
+            -- A record held back (N2) may be tried again before the next
+            -- announce period ('publicationRetryDue'); the period's own
+            -- round uses no early retry up.
+            due <- if ticks `mod` announceEvery == 0
+                then pure True
+                else publicationRetryDue (fromIntegral (dscAnnounceSeconds cfg)) st
             case mAnnounce of
-                Just announce | ticks `mod` announceEvery == 0 ->
+                Just announce | due ->
                     announce st transport `catch` \(_ :: SomeException) -> pure ()
                 _ -> pure ()
             threadDelay (max 1 (dscMaintainSeconds cfg) * 1000000)

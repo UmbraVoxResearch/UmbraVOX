@@ -28,6 +28,7 @@ module UmbraVox.Network.DHT.NodeExchange
     , sampleReply
     , isDialable
     , isLoopbackAddress
+    , addressHost
     , randomSample
     , recordAnswering
     , exchangeNodes

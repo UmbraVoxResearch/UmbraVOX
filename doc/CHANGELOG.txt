@@ -1,3 +1,38 @@
+Manage, block and share contacts (queue A7, part 3; 2026-12-22; UNRELEASED)
+- F4 has Manage Contacts (rename, verify, remove, block), Blocked Contacts
+  (unblock) and Share My Contact. They replace the items that asked for a
+  pasted fingerprint, the card prompt and the Create Invitation item.
+- Every action holds the full fingerprint and is checked again when run.
+  Mark Verified is offered only beside the fingerprint and safety number.
+
+A listener survives a failed accept (queue A6; 2026-12-22; UNRELEASED)
+- One failed accept(2) (no descriptors, an aborted connection), which a
+  remote peer can cause, stopped a chat listener, relay or DHT node until
+  restart. It is now retried; closing a listener ends its accept at once.
+
+One written form for umbravox links (D22-03, D22-20; queue A6, part 2; 2026-12-22; UNRELEASED)
+- doc/URI-FORMAT.md and one strict base64url codec. Nothing uses it yet:
+  cards and invitations keep hex until the card moves to it.
+
+Publication only through three networks (owner decision 2026-12-22; queue A5, part 7; N2; UNRELEASED)
+- Your presence and contact card records are no longer stored in the DHT
+  from your own address, in any case. Before, they were when no other node
+  was known, the first nodes did not answer, too many records were in
+  passing, or a later check did not find them.
+- They go through another node only while nodes in at least 3 networks
+  (IPv4 /24, IPv6 /48) are known, and the two first nodes are of different
+  networks. Otherwise nothing is published, the status line and the Privacy
+  panel say why, and it is tried again each minute once enough networks are
+  known. A record sent and not found afterwards is sent again early once per
+  15 minutes at most. There is no relay way out yet.
+- A node that keeps a record can no longer stop the later check by
+  answering with a forged newer one.
+- A small private DHT (one LAN, or one or two bootstrap nodes) now
+  publishes nothing. A node listed by host name counts for no network.
+- `presence.announce` logs `deferred_total` instead of `direct_total`.
+- No new wire or stored value (the minimum, 3, is a T01/T03 value). Open:
+  the fail-safe lookup still shows the storers the publisher's address.
+
 Contacts menu, card preview, contact request screens (queue A7, part 2; 2026-12-22; UNRELEASED)
 - F4 is the Contacts menu: Add Contact, Contact Requests, Verify Contact,
   Remove Contact. F3 keeps the identity items.
@@ -23,7 +58,7 @@ Gates that could pass without checking; Go complexity (queue B14, D22-13; 2026-1
 - lint, format, license, generated-headers, the generated-C branch check,
   assurance, workflows, `coverage --check` and the Go part of `check
   complexity` fail when they cannot check.
-- 41 of 189 Go functions over complexity 8 split, behaviour unchanged; the
+- 116 of 189 Go functions over complexity 8 split, behaviour unchanged; the
   Go findings are report-only until the rest is done.
 
 Changed contact identity, blocked identities, safety number (queue A7, part 1; 2026-12-22; UNRELEASED)

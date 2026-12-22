@@ -140,24 +140,29 @@ and the relay limit; `Network/DHT.hs` what a node does with a record.
   and stores it at the closest nodes) with probability 0.1, at 10 hops,
   with no dialable node, when its fail-safe list is full (256 records), or
   when the successor it picked did not acknowledge.
-- The publisher stems whenever it has a dialable successor, either of the
-  epoch's two chosen per record (`Stem.hs` `ownOrder`; the other when that
-  one does not acknowledge); with no dialable node, when its fail-safe list
-  is full, or when neither acknowledges, it stores directly and counts
-  that as a direct publication (`presence.announce` `stemmed_total`,
-  `direct_total`). The fail-safe is registered when a successor
-  acknowledges, with the time of the acknowledgement (`Stem.hs`
-  `stemNow`), never at the send: a gone successor holds the send for the
-  transport's connect and exchange timeouts, past the fail-safe window,
-  and a timer started at the send ended while the record was still on its
-  way, so the publisher stored it from its own address and counted it
-  stemmed (third review, B2, 2026-12-19). **Changed on review B2
-  (2026-12-19):** the design above says the node's own records always go
-  to one fixed successor; with the first build's one budget of 10 and one
-  successor every record of a round of a user with more than ten contacts
-  passed through one node, which refused the eleventh on. The per-record
-  choice is Dandelion++'s (it chooses per transaction); the owner
-  confirms it or asks for the fixed successor back (open, below).
+- **The gate (N2; owner decision D22-08; 2026-12-22, A5 part 7).** The
+  publisher sends its own record only as a `StemStore`, and only while its
+  dialable nodes are of at least 3 distinct networks (IPv4 /24, IPv6 /48 of
+  the address in the node's `host:port`, `Netgroup.hs`; a node known by a
+  host name is of no network). The epoch's two successors are of two
+  different networks: two networks are drawn, then a node in each, so many
+  identities in one network weigh as one. A successor is asked, then the
+  other when that one does not acknowledge. With too few networks, with
+  the fail-safe list full, or when neither acknowledges, the record is held
+  back: nothing is stored from the node's own address, nothing is kept, and
+  the status line and the Privacy panel say why (for example "not
+  published: network too small"). The next maintenance round tries again
+  once 3 networks are known. A record sent and not found
+  ("not confirmed") gets one such early round per announce period (900 s) at
+  most, then waits for the period. `presence.announce` counts `stemmed_total` and
+  `deferred_total`. Until the relay publish path (part 3) exists there is no
+  other way out. The fail-safe is registered when a successor acknowledges,
+  with the time of the acknowledgement (`Stem.hs` `stemNow`), never at the
+  send (third review, B2, 2026-12-19). The fail-safe of the node's own
+  record looks it up and stores nothing: a record not found is reported
+  "publication not confirmed". **Changed on review B2 (2026-12-19):** the
+  successor is chosen per record (Dandelion++ chooses per transaction),
+  not fixed; the owner confirms it or asks for the fixed successor back.
 - A node relays a record only from a transport-authenticated sender (Noise
   IK), only a presence v2 record under its own slot key (a relay
   announcement, which `Store` also keeps, is refused: since 2026-12-22,
@@ -178,14 +183,18 @@ and the relay limit; `Network/DHT.hs` what a node does with a record.
   The sender of the first hop is seen by its successor. The `Store` the
   nodes that keep the record receive comes from the node that fluffed,
   not from the publisher. A sender over the budget has the surplus refused
-  and is answered like one that took it, so the surplus is kept by the
-  sender's own fail-safe, from its own address. A relay whose successor
-  does not acknowledge fluffs once and registers nothing.
+  and is answered like one that took it; a relay keeps a fail-safe for
+  what it forwarded, a publisher only reports its own record as not
+  confirmed. A relay whose successor does not acknowledge fluffs once and
+  registers nothing.
 - Fail-safe: every node that stems or forwards a record keeps it, once
   its successor acknowledged it, with a timer of 8-14 s from that
   acknowledgement; when the timer ends and this very record is not under
-  its key (locally or through a lookup), that node stores it itself and
-  at the closest nodes (`Service.hs` `stemLoop`, every second). The
+  its key (locally or through a lookup), a node that relayed it stores it
+  itself and at the closest nodes (`Service.hs` `stemLoop`, every second);
+  the publisher stores nothing (above). A later record found under the key
+  counts only if it is of the same namespace and owner, validly signed and
+  fresh: a storer can forge the rest. The
   fail-safes of one record owner settle oldest record first (review B1,
   2026-12-19: the replay window refuses a record older than the last one
   kept of its owner, so a newer one settling first made every node refuse
@@ -207,31 +216,30 @@ and the relay limit; `Network/DHT.hs` what a node does with a record.
   records per sender per 60 s at every hop, 1024 senders remembered). The
   budget and its consequence: a sender that brings more than 120 records
   per 60 s through one node, at any hop, has the surplus refused and
-  acknowledged as taken, and its own fail-safe stores it 8-14 s later from
-  its own address; the wire hop count selects nothing (third review, B1).
+  acknowledged as taken; 8-14 s later a relaying sender's fail-safe stores
+  it from its own address, a publisher's reports it not confirmed; the wire
+  hop count selects nothing (third review, B1).
   Whether 120 is the right budget is the owner's.
-- Residual (threat model A69): one dialable node is the first hop and the
-  storer; a fail-safe, a silent pair of successors, a full fail-safe list
-  (256: the publisher stores directly, a path an authenticated peer can
-  force), a successor that acknowledges but refuses or drops the record
-  (then through the fail-safe) or no dialable node stores from the node's
-  own address. `stemmed_total` counts the records handed to a stem
-  successor (refused and dropped ones included), `direct_total` those
-  stored without one. The fail-safe lookup shows the storers every node of
-  the stem, the publisher first (above). All 1024 remembered senders
-  taken (each needs one authenticated connection and one record a minute):
-  a new sender is then refused like one over the budget, acknowledged as
-  taken, and its records are stored from its own address by its own
-  fail-safe, an anonymity denial of service against one node (evicting the
-  sender whose window is oldest would bound each sender by the budget but
-  lift the bound on the whole; the owner's). Lookups still go direct (N3).
+- Residual (threat model A69): a successor that acknowledges but refuses
+  or drops the record leaves it unpublished, unless a later relay's
+  fail-safe stores it; the publisher says "not confirmed". A relayed record
+  still goes out from the relay's address at its fail-safe, with no
+  dialable node or with a full fail-safe list. An authenticated peer can
+  fill the 256 fail-safes and so hold a node's publication back. The
+  publisher's fail-safe lookup shows the storers its address (above; the
+  Dandelion arrival check, D22-07, is not built). All 1024 remembered
+  senders taken (each needs one authenticated connection and one record a
+  minute): a new sender is then refused like one over the budget (evicting
+  the sender whose window is oldest would bound each sender by the budget
+  but lift the bound on the whole; the owner's). Lookups still go direct
+  (N3). An attacker with nodes in 3 networks passes the gate.
   **A stem path can come back to the publisher** (fourth review, B1,
   2026-12-19): the successor of a sender is never that sender, but with
   two successors and few dialable nodes the path is a walk over the same
   nodes (three nodes that all know each other: back at hop 2, every
-  time). The publisher refuses its own record; the fail-safes of the path
-  then store it, each from its own address, so in a network that small
-  the stem hides nothing for the `Store` either (availability is kept).
+  time). The publisher refuses its own record; the fail-safes of the
+  relays on the path then store it, each from its own address, so in a
+  network that small the stem hides nothing of the relays for the `Store`.
 - **Open (owner decision, asked 2026-12-19, review of A5 part 4):** how
   the fail-safe checks, before the wire freeze. (1) As built: the storers
   see the lookup of every node of the stem, the publisher first, and can

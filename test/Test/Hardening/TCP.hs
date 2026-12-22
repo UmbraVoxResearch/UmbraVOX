@@ -43,6 +43,7 @@ import UmbraVox.Identity.Store
     (ContactState(..), StoreError(..), StoredContact(..), createIdentityStore, identityStoreCardToken
     , identityStoreContacts)
 import System.FilePath ((</>))
+import Test.Network.StemNet (withStemNet)
 import Test.Util (assertEq, getProjectTmpDir, strToBS)
 import UmbraVox.TUI.Actions.Session (sendAcceptNotice, sendCurrentMessage)
 import UmbraVox.App.Defaults (inboundHandshakeTimeoutUs, maxHeldPerRequest)
@@ -942,60 +943,66 @@ testCardRequestViaReachRecord = do
     someone <- genIdentity
     writeIORef (cfgIdentity (asConfig carol)) (Just carolIk)
     requireContact carol someone
-    rSvc <- startDHTService (defaultDHTServiceConfig servicePort) Nothing
+    let svcCfg = defaultDHTServiceConfig servicePort
+    rSvc <- startDHTService svcCfg Nothing
     case rSvc of
         Left e -> do
             putStrLn ("  FAIL: DHT service did not start: " ++ e)
             requestCleanup alice bob listenerTid
             pure False
         Right dsv -> do
-            let bobDm = cfgDiscoveryManager (asConfig bob)
-                aliceDm = cfgDiscoveryManager (asConfig alice)
-                bobCfg = asConfig bob
-                bootstrap = [serviceNodeSpec dsv "127.0.0.1"]
-            (`finally` (do
-                stopDHT bobDm
-                stopDHT aliceDm
-                stopDHTService dsv
-                cleanupSessions carol
-                requestCleanup alice bob listenerTid)) $ do
-                -- The card is made without an address; the listener's
-                -- address is what Bob publishes under the card's slot.
-                Just store <- readIORef (cfgIdentityStore bobCfg)
-                writeIORef (cfgAdvertisedEndpoints bobCfg) []
-                uri <- either (const "") fst <$> contactCardURIFor bob store False
-                writeIORef (cfgAdvertisedEndpoints bobCfg) [InvEndpoint "127.0.0.1" (fromIntegral chatPort)]
-                rBob <- startDHTWith bobDm (defaultDHTServiceConfig bobDhtPort)
-                        { dscBootstrapNodes = bootstrap } Nothing Nothing
-                rAlice <- startDHTWith aliceDm (defaultDHTServiceConfig aliceDhtPort)
-                        { dscBootstrapNodes = bootstrap } Nothing Nothing
-                mBobNode <- readIORef (dmDHTService bobDm)
-                let publish = case mBobNode of
-                        Just node -> publishCardReachRound bobCfg (dsvState node) (dsvTransport node)
-                        Nothing -> pure False
-                -- Negative: a card with no address and nothing published.
-                writeIORef (asStatusMsg bob) ""
-                dialWithCard alice uri
-                nothing <- waitForStatusLine alice "No current address was found" 15000
-                bobQuiet <- (== 0) . Map.size <$> readIORef (cfgRequests (asConfig bob))
-                dialWithCard carol uri
-                offline <- waitForStatusLine carol "Internet discovery is off" 5000
-                carolSessions <- Map.size <$> readIORef (cfgSessions (asConfig carol))
-                -- Bob publishes; the same dial now reaches him.
-                pub <- publish
-                dialWithCard alice uri
-                arrived <- waitForStatusLine bob "Contact request from" 15000
-                connected <- waitForSessionCount alice 1 5000
-                sent <- waitForStatusLine alice "Request sent #" 5000
-                a <- assertEq "nothing published: the dial says so, and no request reaches Bob" (True, True)
-                    ("No current address was found" `isInfixOf` nothing, bobQuiet)
-                b <- assertEq "Internet discovery off: the card has no address and discovery is off; nothing sent"
-                    (True, 0) ("Internet discovery is off" `isInfixOf` offline, carolSessions)
-                c <- assertEq "both DHT nodes up; published under the card's slot; the request arrives"
-                    (True, True, True, True, True)
-                    (isRight rBob, isRight rAlice, pub, "Contact request from" `isInfixOf` arrived, connected)
-                d <- assertEq "the dialer's status says the request was sent" True ("Request sent #" `isInfixOf` sent)
-                pure (a && b && c && d)
+            ran <- withStemNet dsv (19241, 19242) svcCfg $ \services -> do
+                let bobDm = cfgDiscoveryManager (asConfig bob)
+                    aliceDm = cfgDiscoveryManager (asConfig alice)
+                    bobCfg = asConfig bob
+                    bootstrap = [ serviceNodeSpec s ("127.0." ++ show i ++ ".1")
+                            | (i, s) <- zip [1 :: Int ..] services ]
+                (`finally` (do
+                    stopDHT bobDm
+                    stopDHT aliceDm
+                    cleanupSessions carol
+                    requestCleanup alice bob listenerTid)) $ do
+                    -- The card is made without an address; the listener's
+                    -- address is what Bob publishes under the card's slot.
+                    Just store <- readIORef (cfgIdentityStore bobCfg)
+                    writeIORef (cfgAdvertisedEndpoints bobCfg) []
+                    uri <- either (const "") fst <$> contactCardURIFor bob store False
+                    writeIORef (cfgAdvertisedEndpoints bobCfg) [InvEndpoint "127.0.0.1" (fromIntegral chatPort)]
+                    rBob <- startDHTWith bobDm (defaultDHTServiceConfig bobDhtPort)
+                            { dscBootstrapNodes = bootstrap } Nothing Nothing
+                    rAlice <- startDHTWith aliceDm (defaultDHTServiceConfig aliceDhtPort)
+                            { dscBootstrapNodes = bootstrap } Nothing Nothing
+                    mBobNode <- readIORef (dmDHTService bobDm)
+                    let publish = case mBobNode of
+                            Just node -> publishCardReachRound bobCfg (dsvState node) (dsvTransport node)
+                            Nothing -> pure False
+                    -- Negative: a card with no address and nothing published.
+                    writeIORef (asStatusMsg bob) ""
+                    dialWithCard alice uri
+                    nothing <- waitForStatusLine alice "No current address was found" 15000
+                    bobQuiet <- (== 0) . Map.size <$> readIORef (cfgRequests (asConfig bob))
+                    dialWithCard carol uri
+                    offline <- waitForStatusLine carol "Internet discovery is off" 5000
+                    carolSessions <- Map.size <$> readIORef (cfgSessions (asConfig carol))
+                    -- Bob publishes; the same dial now reaches him.
+                    pub <- publish
+                    threadDelay 300000
+                    dialWithCard alice uri
+                    arrived <- waitForStatusLine bob "Contact request from" 15000
+                    connected <- waitForSessionCount alice 1 5000
+                    sent <- waitForStatusLine alice "Request sent #" 5000
+                    a <- assertEq "nothing published: the dial says so, and no request reaches Bob" (True, True)
+                        ("No current address was found" `isInfixOf` nothing, bobQuiet)
+                    b <- assertEq "Internet discovery off: the card has no address and discovery is off; nothing sent"
+                        (True, 0) ("Internet discovery is off" `isInfixOf` offline, carolSessions)
+                    c <- assertEq "both DHT nodes up; published under the card's slot; the request arrives"
+                        (True, True, True, True, True)
+                        (isRight rBob, isRight rAlice, pub, "Contact request from" `isInfixOf` arrived, connected)
+                    d <- assertEq "the dialer's status says the request was sent" True
+                        ("Request sent #" `isInfixOf` sent)
+                    pure (a && b && c && d)
+            stopDHTService dsv
+            pure (ran == Just True)
 
 -- | WF-08 (2026-12-19; CONTACT-CARD.md section 3): a learned address.
 -- Bob's card carries no address and nothing is advertised, so the record
@@ -1016,107 +1023,112 @@ testLearnedAddressPublished = do
         bobDhtPort = 19257
         aliceDhtPort = 19258
     (alice, bob, bobIk, _, listenerTid) <- requestPair chatPort RequestsCard
-    rSvc <- startDHTService (defaultDHTServiceConfig servicePort) Nothing
+    let svcCfg = defaultDHTServiceConfig servicePort
+    rSvc <- startDHTService svcCfg Nothing
     case rSvc of
         Left e -> do
             putStrLn ("  FAIL: DHT service did not start: " ++ e)
             requestCleanup alice bob listenerTid
             pure False
         Right dsv -> do
-            let bobDm = cfgDiscoveryManager (asConfig bob)
-                aliceDm = cfgDiscoveryManager (asConfig alice)
-                bobCfg = asConfig bob
-                bootstrap = [serviceNodeSpec dsv "127.0.0.1"]
-            (`finally` (do
-                stopDHT bobDm
-                stopDHT aliceDm
-                stopDHTService dsv
-                requestCleanup alice bob listenerTid)) $ do
-                Just store <- readIORef (cfgIdentityStore bobCfg)
-                -- Nothing advertised: the card carries no address, and
-                -- the learning round has its consents.
-                writeIORef (cfgAdvertisedEndpoints bobCfg) []
-                uri <- either (const "") fst <$> contactCardURIFor bob store False
-                rBob <- startDHTWith bobDm (defaultDHTServiceConfig bobDhtPort)
-                        { dscBootstrapNodes = bootstrap } Nothing Nothing
-                rAlice <- startDHTWith aliceDm (defaultDHTServiceConfig aliceDhtPort)
-                        { dscBootstrapNodes = bootstrap } Nothing Nothing
-                mBobNode <- readIORef (dmDHTService bobDm)
-                case mBobNode of
-                    Nothing -> putStrLn "  FAIL: Bob's DHT node did not start" >> pure False
-                    Just node -> do
-                        let st = dsvState node
-                            tp = dsvTransport node
-                            learnedEp = InvEndpoint "127.0.0.1" (fromIntegral chatPort)
-                        token <- identityStoreCardToken store
-                        -- The application's round: a loopback observation is
-                        -- not published, nothing is learned.
-                        r0 <- learnCardReachAddress bobCfg st tp
-                        a <- assertEq "no loopback allowed: the observation is refused and nothing learned"
-                            (Right Nothing, isRight rBob) (r0, isRight rBob)
-                        -- The round with loopback allowed (tests), and the
-                        -- real probe.
-                        observers <- observersOf st
-                        r1 <- learnAddress (LearnInputs (dhSelfId st) chatPort True) observers (dhtSendRPC tp)
-                            (probeOwnListener bobCfg bobIk token)
-                        b <- assertEq "learned: the loopback address of Bob's listener" (Right learnedEp) r1
-                        reqs <- Map.size <$> readIORef (cfgRequests bobCfg)
-                        sess <- Map.size <$> readIORef (cfgSessions bobCfg)
-                        b2 <- assertEq "the probe registered nothing on Bob's side (no request, no session)"
-                            (0, 0) (reqs, sess)
-                        -- Negative probes.
-                        rClosed <- probeOwnListener bobCfg bobIk token (InvEndpoint "127.0.0.1" 1)
-                        -- The listener reads the request setting at each
-                        -- connection: with requests none it takes no card knock.
-                        writeIORef (cfgRequestPolicy bobCfg) RequestsNone
-                        rNoKnock <- probeOwnListener bobCfg bobIk token learnedEp
-                        writeIORef (cfgRequestPolicy bobCfg) RequestsCard
-                        c <- assertEq "the probe fails for a closed port and for a listener that does not take \
-\the knock"
-                            (True, True) (isLeft rClosed, isLeft rNoKnock)
-                        -- The pin: another identity answering at the address
-                        -- fails the probe, whoever it knocks as (open test
-                        -- responders, which take any knock).
-                        carolIk <- genIdentity
-                        let carolPort = 19259
-                        listener <- TCP.listenOn carolPort
-                        -- Two connections: the pinned probe, and the one
-                        -- pinned to the identity that is there.
-                        _ <- forkIO (replicateM_ 2 (TCP.accept listener >>= \t ->
-                            void (try (void (handshakeResponderOpen (AnyTransport t) carolIk (\_ -> pure True)))
-                                :: IO (Either SomeException ()))))
-                        threadDelay 100000
-                        bobFp <- probeFingerprint bobIk
-                        carolFp <- probeFingerprint carolIk
-                        atCarol <- TCP.connect "127.0.0.1" carolPort
-                        rPin <- handshakeProbe (AnyTransport atCarol) bobIk (probeTarget bobFp bobIk token)
-                        anyClose (AnyTransport atCarol)
-                        atCarol2 <- TCP.connect "127.0.0.1" carolPort
-                        rCarol <- handshakeProbe (AnyTransport atCarol2) bobIk (probeTarget carolFp bobIk token)
-                        anyClose (AnyTransport atCarol2)
-                        TCP.closeListener listener
-                        c2 <- assertEq "another identity at the address fails the pin; the same probe passes \
-\for the identity that is there"
-                            (Left "PQXDH: responder identity does not match the pinned contact", Right ())
-                            (rPin, rCarol)
-                        -- The record names the learned address, and Alice's
-                        -- request (a card without an address) arrives through it.
-                        writeIORef (cfgLearnedEndpoint bobCfg) (either (const Nothing) Just r1)
-                        inputs <- cardReachInputs bobCfg
-                        let named = case inputs of
-                                Right i -> criEndpoints i == [learnedEp]
-                                Left _ -> False
-                        pub <- publishCardReachRound bobCfg st tp
-                        writeIORef (asStatusMsg bob) ""
-                        dialWithCard alice uri
-                        arrived <- waitForStatusLine bob "Contact request from" 15000
-                        sent <- waitForStatusLine alice "Request sent #" 5000
-                        d <- assertEq "the record names the learned address; published; both DHT nodes up; the request \
-\arrives through it"
-                            (True, True, True, True, True)
-                            (named, pub, isRight rAlice, "Contact request from" `isInfixOf` arrived
-                            , "Request sent #" `isInfixOf` sent)
-                        pure (a && b && b2 && c && c2 && d)
+            ran <- withStemNet dsv (19243, 19244) svcCfg $ \services -> do
+                let bobDm = cfgDiscoveryManager (asConfig bob)
+                    aliceDm = cfgDiscoveryManager (asConfig alice)
+                    bobCfg = asConfig bob
+                    bootstrap = [ serviceNodeSpec s ("127.0." ++ show i ++ ".1")
+                            | (i, s) <- zip [1 :: Int ..] services ]
+                (`finally` (do
+                    stopDHT bobDm
+                    stopDHT aliceDm
+                    requestCleanup alice bob listenerTid)) $ do
+                    Just store <- readIORef (cfgIdentityStore bobCfg)
+                    -- Nothing advertised: the card carries no address, and
+                    -- the learning round has its consents.
+                    writeIORef (cfgAdvertisedEndpoints bobCfg) []
+                    uri <- either (const "") fst <$> contactCardURIFor bob store False
+                    rBob <- startDHTWith bobDm (defaultDHTServiceConfig bobDhtPort)
+                            { dscBootstrapNodes = bootstrap } Nothing Nothing
+                    rAlice <- startDHTWith aliceDm (defaultDHTServiceConfig aliceDhtPort)
+                            { dscBootstrapNodes = bootstrap } Nothing Nothing
+                    mBobNode <- readIORef (dmDHTService bobDm)
+                    case mBobNode of
+                        Nothing -> putStrLn "  FAIL: Bob's DHT node did not start" >> pure False
+                        Just node -> do
+                            let st = dsvState node
+                                tp = dsvTransport node
+                                learnedEp = InvEndpoint "127.0.0.1" (fromIntegral chatPort)
+                            token <- identityStoreCardToken store
+                            -- The application's round: a loopback observation is
+                            -- not published, nothing is learned.
+                            r0 <- learnCardReachAddress bobCfg st tp
+                            a <- assertEq "no loopback allowed: the observation is refused and nothing learned"
+                                (Right Nothing, isRight rBob) (r0, isRight rBob)
+                            -- The round with loopback allowed (tests), and the
+                            -- real probe.
+                            observers <- observersOf st
+                            r1 <- learnAddress (LearnInputs (dhSelfId st) chatPort True) observers (dhtSendRPC tp)
+                                (probeOwnListener bobCfg bobIk token)
+                            b <- assertEq "learned: the loopback address of Bob's listener" (Right learnedEp) r1
+                            reqs <- Map.size <$> readIORef (cfgRequests bobCfg)
+                            sess <- Map.size <$> readIORef (cfgSessions bobCfg)
+                            b2 <- assertEq "the probe registered nothing on Bob's side (no request, no session)"
+                                (0, 0) (reqs, sess)
+                            -- Negative probes.
+                            rClosed <- probeOwnListener bobCfg bobIk token (InvEndpoint "127.0.0.1" 1)
+                            -- The listener reads the request setting at each
+                            -- connection: with requests none it takes no card knock.
+                            writeIORef (cfgRequestPolicy bobCfg) RequestsNone
+                            rNoKnock <- probeOwnListener bobCfg bobIk token learnedEp
+                            writeIORef (cfgRequestPolicy bobCfg) RequestsCard
+                            c <- assertEq "the probe fails for a closed port and for a listener that does not take \
+    \the knock"
+                                (True, True) (isLeft rClosed, isLeft rNoKnock)
+                            -- The pin: another identity answering at the address
+                            -- fails the probe, whoever it knocks as (open test
+                            -- responders, which take any knock).
+                            carolIk <- genIdentity
+                            let carolPort = 19259
+                            listener <- TCP.listenOn carolPort
+                            -- Two connections: the pinned probe, and the one
+                            -- pinned to the identity that is there.
+                            _ <- forkIO (replicateM_ 2 (TCP.accept listener >>= \t ->
+                                void (try (void (handshakeResponderOpen (AnyTransport t) carolIk (\_ -> pure True)))
+                                    :: IO (Either SomeException ()))))
+                            threadDelay 100000
+                            bobFp <- probeFingerprint bobIk
+                            carolFp <- probeFingerprint carolIk
+                            atCarol <- TCP.connect "127.0.0.1" carolPort
+                            rPin <- handshakeProbe (AnyTransport atCarol) bobIk (probeTarget bobFp bobIk token)
+                            anyClose (AnyTransport atCarol)
+                            atCarol2 <- TCP.connect "127.0.0.1" carolPort
+                            rCarol <- handshakeProbe (AnyTransport atCarol2) bobIk (probeTarget carolFp bobIk token)
+                            anyClose (AnyTransport atCarol2)
+                            TCP.closeListener listener
+                            c2 <- assertEq "another identity at the address fails the pin; the same probe passes \
+    \for the identity that is there"
+                                (Left "PQXDH: responder identity does not match the pinned contact", Right ())
+                                (rPin, rCarol)
+                            -- The record names the learned address, and Alice's
+                            -- request (a card without an address) arrives through it.
+                            writeIORef (cfgLearnedEndpoint bobCfg) (either (const Nothing) Just r1)
+                            inputs <- cardReachInputs bobCfg
+                            let named = case inputs of
+                                    Right i -> criEndpoints i == [learnedEp]
+                                    Left _ -> False
+                            pub <- publishCardReachRound bobCfg st tp
+                            threadDelay 300000
+                            writeIORef (asStatusMsg bob) ""
+                            dialWithCard alice uri
+                            arrived <- waitForStatusLine bob "Contact request from" 15000
+                            sent <- waitForStatusLine alice "Request sent #" 5000
+                            d <- assertEq "the record names the learned address; published; both DHT nodes up; \
+    \the request arrives through it"
+                                (True, True, True, True, True)
+                                (named, pub, isRight rAlice, "Contact request from" `isInfixOf` arrived
+                                , "Request sent #" `isInfixOf` sent)
+                            pure (a && b && b2 && c && c2 && d)
+            stopDHTService dsv
+            pure (ran == Just True)
 
 -- | The fingerprint of an identity (fails the test when it has none).
 probeFingerprint :: IdentityKey -> IO Fingerprint

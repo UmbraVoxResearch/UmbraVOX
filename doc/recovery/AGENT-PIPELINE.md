@@ -23,6 +23,9 @@ the full gates (`gates-split.sh`, below) stay in force; only who does the work c
 - A coding agent reads AGENTS.md, `RULES.md` (lane B also `RULES-lane-b.md`), its queue item and the
   task the lead gives it. "goose" in those files means the coding agent. Its scratch files, logs and report
   are in `build/test-tmp/agents/` of its worktree (`<package>-report.md`).
+- Every package also runs, on the final tree, `./uv check lint`, `format` and `license` (seconds, no VM), and
+  all Go tests of `tools/` (host, project-local caches as in `uv`) when it touches `tools/`, a menu, a prompt or
+  a screen text the test-network harness reads. No gate runs the Go tests (lesson of 2026-12-22).
 - Findings go back to the same agent, which still has the context. A new package gets a new agent.
 - Per batch of about 3 commits: lane B's commits are cherry-picked onto `lane-a`, then
   `bash scripts/agent-pipeline/gates-split.sh <commit>` (not under `vmslot.sh`) runs the full gates on that

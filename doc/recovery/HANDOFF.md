@@ -63,13 +63,16 @@ lead's branch `lead`; the lanes are combined there; `origin/main` is 16eb2780).
   strict, every check gate): A5 part 5 (N1), B11, owner decisions D22-01 to D22-14, B13 (split gates; the SBOM gate fails without a current SBOM), A5
   part 6 (announcement limit), A7 part 1 (changed identity, blocked identities, safety number:
   `HANDOFF-LANE-C.md`).
-- On `lead`, full gates next (the batch of 2026-12-22 04:50): decisions D22-15 to D22-22; B14 parts 1 and 2
-  (gates fail when they cannot check; Go functions over 8: 189 -> 148, findings report-only until B14 is
-  done); A6 part 1 (relay places, WF-05); A7 part 2 (Contacts menu, card preview, request screens).
-- In work: lane A N2 (A5 part 7; review findings being fixed), then the arrival check, N3, client
-  self-announcement; lane B the accept fix (`forkAccept`), then A6 parts 2-5: link standard, signed
-  bootstrap invitations (D22-19, D22-21), storage, modal; lane C A7 parts 3 and 4, then A8; lane D B14
-  (D22-13). A10 last. New coding agents run Sonnet 5.6 at low effort (owner, 2026-12-22).
+- On `lead`, full gates next: decisions D22-15 to D22-25; B14 parts 1 to 3 (gates fail when they cannot
+  check; Go functions over 8: 189 -> 73, findings report-only until B14 is done); A6 part 1 (relay places,
+  WF-05), the accept fix and A6 part 2 (link standard); A7 parts 2 and 3 (Contacts menu, preview, requests,
+  management); A5 part 7 (N2). The first run, on 23f48a20 (04:42), passed build, tests and strict and
+  failed only `check lint` (two test lines over 120 characters).
+- KNOWN RED: the host Go test `tools/pkg/testnet` (no gate runs it): the test-network harness still drives
+  the old menus and invitations. Lane D's next package, with the 3-network layouts N2 needs.
+- In work: lane A the Dandelion arrival check, then N3, client self-announcement; lane B the slow refusals
+  in the accept loop, then A6 parts 3-5: signed bootstrap invitations (D22-19, D22-21), storage, modal;
+  lane C A7 part 4, then A8 with Find Nearby; lane D the test-network harness, then B14 (D22-13). A10 last. New coding agents run Sonnet 5.6 at low effort (owner, 2026-12-22).
 - Right after the MVP: one relay connection per user (D22-16), PIE compiler rebuild (D22-04); listed in
   `POST-MVP.md`.
 
@@ -1901,6 +1904,42 @@ In progress:
   complexity` 431 files, max 8, passed. Not run: `./uv build`, `./uv test`,
   `secure-mvp-strict`, `./uv check` as a whole, UAT on an installed package.
 
+**A5 N2 gate and successor choice, part 7 (lane A; 2026-12-22; D22-08):**
+
+- **The gap.** The publisher stored its own presence or card reach record
+  from its own address whenever no node was dialable, neither successor
+  acknowledged, the fail-safe list was full, or its fail-safe did not find
+  the record; and two successors could be one machine's identities.
+- **Fix.** Published only as a `StemStore`, only with dialable nodes of 3
+  networks (`Netgroup.hs`; a host-name node counts for none), successors of
+  two different networks; otherwise held back (`Stem.hs` `PublishHold`),
+  shown in the status line and the Privacy panel, tried again at the next
+  maintenance round that sees 3 networks. The fail-safe of an own record
+  stores nothing. A later record counts for a fail-safe only if validly
+  signed (lead review F1); an unconfirmed record buys one early round per
+  announce period (F2). No exemption for tests or private ranges. No new wire or
+  stored value (T01/T03: the minimum, 3).
+- **Tests.** `test/Test/Network/DandelionGate.hs`: the 12 assertions of its gate tests
+  failed on the old code, and 6 of the review tests (F1, F2) on the code
+  before those fixes. Suites that publish now use three service nodes
+  (`Test/Network/StemNet.hs`, at 127.0.1.1, 127.0.2.1, 127.0.3.1).
+- **Broken and not yet laid out:** testnet `dht` (AT-13) and `journeys` (its
+  DHT journey and pairing): each publisher must know nodes of 3 networks
+  other than through itself.
+- **Open for the lead:** the rendezvous leg still publishes from the own
+  address (opt-in, not in the MVP profile); host-name bootstrap nodes count
+  for no network; silent successors are kept for the epoch; an authenticated
+  peer can fill the 256 fail-safes and so hold publication back.
+- **Runs (2026-12-22; lane-a, `build/test-tmp/agents/a5p7-*`).**
+  `devbuild.sh` rc=0, error file empty; `suites.sh` in one run, 23 suites
+  all rc=0 (rerun on the final tree after the lead review): dandelion (30/30), dht, dht-record, dht-transport, dht-service,
+  dht-adversarial, node-exchange, presence-sync, card-reach, relay-announce,
+  relay-runtime, hardening-tcp, tui-render, tui-input, tui-actions,
+  tui-types, privacy-switches, lock-workflow, options, mvp-gate, mvp-scope,
+  check-shards, tui-sim; `./uv check complexity` 436 files, max 8, passed. Not run: `./uv build`,
+  `./uv test`, `secure-mvp-strict`, `./uv check` as a whole, testnet, UAT on
+  an installed package.
+
 ## 3. Next, in order
 
 **How the work is run (2026-12-22):** the WIP branches are restored. goose and its drivers are not
@@ -1909,7 +1948,8 @@ in worktrees, VM jobs through `scripts/dev/vmslot.sh`. Lane A does N2, N3, then 
 (B11 and B13 done); lane C A7, then A8.
 
 **Immediately next (2026-12-19; N1 line 2026-12-22):** (a) the remainder of A5, the next `[ ]`
-of the review queue, section 5, in this order: N2 distinct networks, then the
+of the review queue, section 5, in this order: the relay publish frame (the N2
+gate and successor choice are built, section 2, "part 7"), then the
 Dandelion arrival check, then N3 cached and decoy lookups, then client
 self-announcement (section 2, "part 6", for the owner's answers of
 2026-12-22; UAT-13/15/16/18/19 on the installed package); the announcement

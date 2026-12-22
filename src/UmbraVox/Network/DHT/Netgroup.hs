@@ -11,9 +11,13 @@
 module UmbraVox.Network.DHT.Netgroup
     ( Netgroup
     , netgroupOfAddress
+    , netgroupOfHost
     ) where
 
+import Control.Exception (IOException, try)
+import Data.Bits (shiftR, (.&.))
 import qualified Data.ByteString as BS
+import qualified Network.Socket as NS
 
 -- | One network: the prefix bytes of its address range (3 for IPv4, 6 for
 -- IPv6, so the two families never compare equal).
@@ -33,3 +37,27 @@ netgroupOfAddress raw
         | BS.take 12 a == BS.replicate 10 0 <> BS.pack [0xff, 0xff] = v4 (BS.drop 12 a)
         | BS.take 2 a == BS.pack [0x20, 0x02] = v4 (BS.drop 2 a)
         | otherwise = Netgroup (BS.take 6 a)
+
+-- | The network of a host written as an IP literal (the address part of a
+-- node's @host:port@).  A name is no network ('Nothing'): it is never
+-- looked up, and many names can be one machine.
+netgroupOfHost :: String -> IO (Maybe Netgroup)
+netgroupOfHost "" = pure Nothing
+netgroupOfHost host = do
+    let hints = NS.defaultHints { NS.addrFlags = [NS.AI_NUMERICHOST], NS.addrSocketType = NS.Stream }
+    r <- try (NS.getAddrInfo (Just hints) (Just host) Nothing)
+    pure $ case r of
+        Left (_ :: IOException) -> Nothing
+        Right (info : _) -> netgroupOfAddress =<< rawAddress (NS.addrAddress info)
+        Right [] -> Nothing
+
+-- | The raw bytes of an IPv4 or IPv6 socket address.
+rawAddress :: NS.SockAddr -> Maybe BS.ByteString
+rawAddress (NS.SockAddrInet _ host) =
+    let (a, b, c, d) = NS.hostAddressToTuple host
+    in Just (BS.pack [a, b, c, d])
+rawAddress (NS.SockAddrInet6 _ _ host _) =
+    let (a, b, c, d, e, f, g, h) = NS.hostAddress6ToTuple host
+        w16 w = [fromIntegral (w `shiftR` 8), fromIntegral (w .&. 0xff)]
+    in Just (BS.pack (concatMap w16 [a, b, c, d, e, f, g, h]))
+rawAddress _ = Nothing

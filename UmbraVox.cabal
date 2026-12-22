@@ -698,6 +698,8 @@ test-suite umbravox-test
     Test.Network.DNSBootstrap
     Test.Network.Socks5Live
     Test.Network.Dandelion
+    Test.Network.DandelionGate
+    Test.Network.StemNet
     Test.Network.DoSMitigation
     Test.Network.PeerManager
     Test.Network.Presence

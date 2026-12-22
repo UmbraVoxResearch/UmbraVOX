@@ -31,6 +31,7 @@ module UmbraVox.Network.DHT
     , StemOutcome(..)
     , relayStem
     , forwardStep
+    , publicationRetryDue
     , fluffKeeping
     , fluffRecord
     , runDueFailSafes
@@ -45,6 +46,7 @@ import Control.Exception (SomeException, try)
 import Control.Monad (foldM, unless, void, when)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
+import Data.Either (isRight)
 import Data.List (transpose)
 import Data.Word (Word64)
 
@@ -122,10 +124,10 @@ data DHTState = DHTState
       -- | Opaque lookup keys under which this node has published its own
       -- presence.  'routingPolicy' classifies stores to them as
       -- stem-routed: since 2026-12-19 a publication goes through a stem
-      -- ('publishOwn': a 'StemStore' to a successor of the epoch) unless
-      -- no node is dialable, the fail-safe list is full or no successor
-      -- acknowledged; those are stored directly ('withoutStem').  A
-      -- relayed 'StemStore' under one of them is this node's own record
+      -- ('publishOwn': a 'StemStore' to a successor of the epoch) or is
+      -- held back; this node never stores them from its own address, and
+      -- its fail-safe does not either ('settleMissing').  A relayed
+      -- 'StemStore' under one of them is this node's own record
       -- coming back through a stem and is refused ('relayStem').
     , dhSelfKeys     :: !(IORef (Set.Set ByteString))
       -- | Who was last answered a 'SampleNodes' and when (node exchange).
@@ -253,15 +255,12 @@ data PresenceError
 
 -- | Publish one presence record: seal it for the slot of @capability@ in
 -- the current epoch (presence v2: encrypted, signed by the slot key) and
--- send it on its way ('publishOwn': through a Dandelion++ stem when a node
--- is dialable, else straight to the @k@ closest known peers).  Returns
--- the number of peers contacted, and 'Left' with the replay window's
--- error when the record was neither kept here nor sent to a peer (a
--- record the window refuses as a replay: a newer one of its owner is
--- kept here), so a round never counts such a record announced (review
--- of A5 part 4, N1 of the fourth review, 2026-12-19).  The caller owns
--- scheduling; announcements must be spaced at least one second apart so
--- receiving replay windows accept the strictly increasing timestamps.
+-- send it through a Dandelion++ stem ('publishOwn').  Returns the number
+-- of successors it was handed to: 1, or 0 when it is held back
+-- ('publicationHold' says why); 'Left' when it could not be sealed.  The
+-- caller owns scheduling; announcements must be spaced at least one second
+-- apart so receiving replay windows accept the strictly increasing
+-- timestamps.
 publishPresence
     :: DHTState
     -> ByteString      -- ^ owner identity Ed25519 secret seed
@@ -276,7 +275,7 @@ publishPresence st secret capability payload now sendRPC = do
         Left e -> pure (Left e)
         Right (key, record) -> do
             _ <- announcePresence st key record
-            publishOwn st key record now sendRPC
+            Right <$> publishOwn st key record now sendRPC
 
 ------------------------------------------------------------------------
 -- Dandelion++ publication (NODE-EXCHANGE.md section 4)
@@ -296,56 +295,57 @@ data StemOutcome
 -- that acknowledgement ('trySuccessors'): not before, because a successor
 -- that is gone holds the send for the transport's timeouts, past the
 -- window, and the timer would end while the record was still on its way
--- (review of A5 part 4, B2).  Straight to the closest nodes
--- ('fluffKeeping') when no node is dialable, when the fail-safe list is
--- full (before the send, or at the acknowledgement: the record is then
--- stored here as well, a record is never dropped for the lack of a slot)
--- or when none acknowledged.  Returns the peers contacted (one through a
--- stem), or 'Left' as 'withoutStem' when the record was neither kept
--- nor sent.
-publishOwn :: DHTState -> ByteString -> SignedRecord -> Word64 -> SendRPC
-           -> IO (Either RecordError Int)
+-- (review of A5 part 4, B2).  The record is never stored from this node's
+-- own address (N2; UAT-18): with fewer than 'minStemNetworks' networks,
+-- with the fail-safe list full or with no successor acknowledging, it is
+-- held back and nothing is kept.  Returns the successors it was handed to
+-- (1 or 0).
+publishOwn :: DHTState -> ByteString -> SignedRecord -> Word64 -> SendRPC -> IO Int
 publishOwn st key record now sendRPC = do
     nodes <- dialableNodes (dhRoutingTable st)
-    sucs <- stemSuccessors (dhStem st) nodes now
-    order <- ownOrder sucs
+    enough <- enoughNetworks nodes
     room <- failSafesRoom (dhStem st)
-    if null order || not room
-        then withoutStem st key record sendRPC
-        else do
-            mAcked <- trySuccessors st key record order sendRPC
-            case mAcked of
-                Nothing -> withoutStem st key record sendRPC
-                Just ackedAt -> do
-                    registered <- addFailSafe (dhStem st) key (encodeRecord record) ackedAt
-                    if registered
-                        then countStemmed (dhStem st) >> pure (Right 1)
-                        else do
-                            -- The list filled while the record was on its way.
-                            n <- withoutStem st key record sendRPC
-                            -- The record was handed to a stem successor
-                            -- (counted stemmed) whatever became of the
-                            -- direct store.
-                            pure (either (const (Right 1)) (Right . (1 +)) n)
+    if not enough
+        then holdBack st key HoldNetworks
+        else if not room
+            then holdBack st key HoldBusy
+            else do
+                order <- ownOrder =<< stemSuccessors (dhStem st) nodes now
+                mAcked <- trySuccessors st key record order sendRPC
+                case mAcked of
+                    Nothing -> holdBack st key HoldSilent
+                    Just ackedAt -> do
+                        registered <- addFailSafe (dhStem st) key (encodeRecord record) ackedAt
+                        countStemmed (dhStem st)
+                        -- A list that filled while the record was on its
+                        -- way: it is gone, and nothing will check it.
+                        if registered
+                            then noteSent (dhStem st) key
+                            else noteHold (dhStem st) key HoldUnconfirmed
+                        pure 1
 
--- | Stored without a stem ('fluffKeeping'), counted as a publication
--- without one when the record was kept here or sent to a peer (one that
--- was neither is not a stored record).  The peers asked, or 'Left' with
--- the replay window's error.
-withoutStem :: DHTState -> ByteString -> SignedRecord -> SendRPC
-            -> IO (Either RecordError Int)
-withoutStem st key record sendRPC = do
-    r <- fluffKeeping st key record sendRPC
-    case r of
-        Left e -> pure (Left e)
-        Right (_, n) -> countDirect (dhStem st) >> pure (Right n)
+-- | Hold an own record back: nothing sent, nothing kept.
+holdBack :: DHTState -> ByteString -> PublishHold -> IO Int
+holdBack st key why = do
+    noteHold (dhStem st) key why
+    countDeferred (dhStem st)
+    pure 0
+
+-- | Whether something held back is to be tried again now rather than at
+-- the next announce period (of @period@ seconds): the node's networks
+-- allow it and 'claimEarlyRetry' grants it.  For the next maintenance
+-- round, so the node recovers when its networks return.
+publicationRetryDue :: Word64 -> DHTState -> IO Bool
+publicationRetryDue period st = do
+    enough <- enoughNetworks =<< dialableNodes (dhRoutingTable st)
+    if enough then claimEarlyRetry (dhStem st) period else pure False
 
 -- | 'StemStore' to each successor in @order@ until one acknowledges: the
 -- time of that acknowledgement by the stem's clock, or Nothing when none
 -- did.  A successor that acknowledges is taken at its word: one that
 -- refuses the record (over the budget, see 'relayStem') is answered like
--- one that took it ('UmbraVox.Network.DHT.Transport'), so the record then
--- reaches the DHT through this node's fail-safe, from this node's address.
+-- one that took it ('UmbraVox.Network.DHT.Transport'); this node's
+-- fail-safe then reports the record as not confirmed.
 trySuccessors :: DHTState -> ByteString -> SignedRecord -> [DHTNode] -> SendRPC
               -> IO (Maybe Word64)
 trySuccessors _ _ _ [] _ = pure Nothing
@@ -367,8 +367,8 @@ trySuccessors st key record (s : rest) sendRPC = do
 -- part 4, N1 of the fourth review, 2026-12-19: a publisher whose window
 -- was full counted its record announced while nothing was kept and
 -- nothing was sent).  Returns whether it was kept here and the peers
--- asked; 'Left' when neither.  The path when no node is dialable and the
--- path of every fail-safe.
+-- asked; 'Left' when neither.  The path of a relay announcement and of
+-- the fail-safe of a relayed record, never of a record of this node's own.
 fluffKeeping :: DHTState -> ByteString -> SignedRecord -> SendRPC
              -> IO (Either RecordError (Bool, Int))
 fluffKeeping st key record sendRPC = do
@@ -517,8 +517,9 @@ fluffHere st key record = do
 -- | Run the fail-safes whose timer ended by @now@, oldest record of an
 -- owner first ('dueFailSafes'): a record found under its key that is this
 -- very record is left alone; anything else (not found, another value, a
--- failed lookup) stores it here and at the closest nodes through
--- @sendRPC@, so a stem node that dropped records cannot hide a user.
+-- failed lookup) stores a relayed record here and at the closest nodes
+-- through @sendRPC@, so a stem node that dropped records cannot hide a
+-- user; a record of this node's own is not stored, only reported.
 -- Returns how many were kept here: a record the replay window refuses (an
 -- older record of its owner was kept here) is not one of them, nor is one
 -- the window is too full to keep, which still goes to the peers
@@ -535,6 +536,26 @@ runDueFailSafes st send now = do
     kept <- mapM (\kv -> try (settle st now send kv) :: IO (Either SomeException Bool)) due
     pure (length [() | Right True <- kept])
 
+-- | Whether what a lookup found under a record's slot is that record's
+-- successor: the same namespace and owner, not older, and validly signed
+-- and fresh.  A storer knows the owner and timestamp, so anything less
+-- than the signature lets it forge one and hide the user.
+superseded :: Word64 -> ByteString -> SignedRecord -> IO Bool
+superseded now found mine = case decodeRecord found of
+    Right r | srNamespace r == srNamespace mine, srOwner r == srOwner mine
+            , srTimestamp r >= srTimestamp mine -> isRight <$> verifyRecord r now
+    _ -> pure False
+
+-- | The fail-safe of a record the lookup did not find: a relayed one is
+-- stored from here ('True' when kept); one of this node's own never is
+-- (UAT-18), it is reported as not confirmed.
+settleMissing :: DHTState -> SendRPC -> ByteString -> SignedRecord -> IO Bool
+settleMissing st send key record = do
+    own <- Set.member key <$> readIORef (dhSelfKeys st)
+    if own
+        then noteHold (dhStem st) key HoldUnconfirmed >> pure False
+        else either (const False) fst <$> fluffKeeping st key record send
+
 -- | One fail-safe: 'True' when the record was kept here.  The local
 -- store counts as found (a node that fluffed itself has it).
 settle :: DHTState -> Word64 -> SendRPC -> (ByteString, ByteString) -> IO Bool
@@ -547,7 +568,10 @@ settle st now send (key, value) = do
                     :: IO (Either SomeException (Either [DHTNode] ByteString))
             case (found, decodeRecord value) of
                 (Right (Right v), _) | constantEq v value -> pure False
-                (_, Right record) -> either (const False) fst <$> fluffKeeping st key record send
+                (_, Right record) -> do
+                    later <- either (const (pure False)) (\v -> superseded now v record)
+                        (either (const (Left [])) id found)
+                    if later then pure False else settleMissing st send key record
                 _ -> pure False
 
 -- | Resolve a contact's presence: look up the slot of @capability@ in the

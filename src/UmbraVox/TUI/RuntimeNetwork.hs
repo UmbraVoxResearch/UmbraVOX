@@ -70,7 +70,8 @@ import UmbraVox.Network.DHT (DHTState(..), PresenceError)
 import qualified UmbraVox.Network.DHT as DHTCore (listAnnouncedRelays)
 import UmbraVox.Network.DHT.RelayAnnounce (AnnounceEntry(..))
 import UmbraVox.Network.DHT.DNSBootstrap (lookupBootstrapSpecs)
-import UmbraVox.Network.DHT.Stem (stemCounts)
+import UmbraVox.Network.DHT.Stem
+    ( beginPublishRound, publicationHold, publishHoldText, stemCounts, takeHoldChange )
 import UmbraVox.Network.DHT.Service
     ( DHTService(..), DHTServiceConfig(..), defaultDHTServiceConfig, serviceNodeSpec )
 import UmbraVox.Network.DHT.Transport
@@ -753,18 +754,35 @@ presenceAnnounceHook cfg st transport = do
             mTarget <- readIORef (cfgRendezvousTarget cfg)
             n <- publishPresenceRound (Just st) (Just transport) mTarget
                     (piSecret inputs) (piHints inputs) (piCaps inputs)
-            (stemmed, direct) <- stemCounts (dhStem st)
-            -- Dandelion++ (A5, 2026-12-19): own records go through a stem
-            -- when a node is dialable; "direct" counts those stored from
-            -- this address (no successor answered, or none known).  Both
-            -- since the node started.
+            (stemmed, deferred) <- stemCounts (dhStem st)
+            -- Dandelion++ (A5): own records go through a stem or are held
+            -- back ("deferred"); both counted since the node started.
             logEvent cfg "presence.announce"
                 [ ("contacts", show (length (piCaps inputs))), ("announced", show n)
-                , ("stemmed_total", show stemmed), ("direct_total", show direct) ]
+                , ("stemmed_total", show stemmed), ("deferred_total", show deferred) ]
     -- The card's slot is published in the same round, under its own consents
     -- (a user with no contact yet can still be found by a card).
     _ <- publishCardReachRound cfg st transport
     pure ()
+
+-- | The DHT service's announcement, with what it could not publish shown
+-- in the status line (N2): 'presenceAnnounceHook' as one round, and the
+-- user told when what is held back changes (also what a fail-safe found
+-- since the last round).
+announceAndReport :: AppState -> DHTState -> DHTTransport -> IO ()
+announceAndReport app dht transport = do
+    let cfg = asConfig app
+    g <- networkEpoch cfg
+    reportPublication app g dht
+    beginPublishRound (dhStem dht)
+    presenceAnnounceHook cfg dht transport
+    reportPublication app g dht
+
+-- | Say what is not published, or that it is no longer so, once.
+reportPublication :: AppState -> Int -> DHTState -> IO ()
+reportPublication app g dht =
+    takeHoldChange (dhStem dht) >>= mapM_ (emitStatusIfCurrent app g . ("DHT: " ++)
+        . maybe "records sent through other nodes" publishHoldText)
 
 -- | What a card reach record carries, when one may be published
 -- ('UmbraVox.Network.CardReach').
@@ -836,7 +854,9 @@ publishCardReachRound cfg st transport = do
                 Left (e :: SomeException) -> failed (displayException e)
                 Right (Left e) -> failed (show e)
                 Right (Right 0) -> do
-                    logEvent cfg "presence.card.not_stored" [("reason", "no DHT peer known")]
+                    hold <- publicationHold (dhStem st)
+                    logEvent cfg "presence.card.not_stored"
+                        [("reason", maybe "not sent" publishHoldText hold)]
                     pure False
                 Right (Right n) -> do
                     logEvent cfg "presence.card.announce"
@@ -979,7 +999,7 @@ startDHTParticipationFast st = do
         (Right dnsNodes, Right mIdent) -> startDHTWith (cfgDiscoveryManager cfg)
             (defaultDHTServiceConfig port) { dscBootstrapNodes = nub (listed ++ dnsNodes) }
             mIdent
-            (Just (presenceAnnounceHook cfg))
+            (Just (announceAndReport st))
     case r of
         Left _ -> pure r
         Right () -> do

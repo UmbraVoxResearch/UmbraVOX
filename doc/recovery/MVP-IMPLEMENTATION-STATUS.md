@@ -9,6 +9,20 @@ No entry is assurance by itself; the release gate is
 
 ## Implemented in this candidate
 
+### A5 (part 7) — Publication only through three networks (N2, D22-08) (2026-12-22)
+- A node publishes its own presence and card reach records only as a
+  `StemStore`, only while its dialable nodes are of at least 3 networks
+  (IPv4 /24, IPv6 /48), to successors of two different networks. Otherwise,
+  with silent successors or a full fail-safe list, the record is held back
+  and the user told; the node never stores it from its own address, its
+  fail-safe included. UAT-18's cases are unit tests in `dandelion`
+  (`DandelionGate`); not exercised on an installed package.
+- Not built: the relay publish path (until then a small network publishes
+  nothing), the Dandelion arrival check. Testnet `dht` and `journeys` need a
+  new layout and were not run.
+- Runs: the dev build and 23 affected suites passed; `./uv check complexity` 436 files, max 8, passed; the
+  full gates were not run.
+
 ### A5 (part 6) — One network's share of the relay announcements (owner decision 2026-12-22) (2026-12-22)
 - A node indexes a relay announcement only from a `Store` whose source
   address it observed, at most 2 per network (IPv4 /24, IPv6 /48); a full

@@ -74,7 +74,8 @@ base.
 ## What a storer, a looker or an observer still sees
 
 - **The publishing node.** Its record goes through a Dandelion++ stem
-  since 2026-12-19 (`NODE-EXCHANGE.md` section 4): the k nodes that store
+  since 2026-12-19 (`NODE-EXCHANGE.md` section 4; since 2026-12-22 only
+  through nodes of at least 3 networks, else it is not published): the k nodes that store
   it receive the `Store` from the node that fluffed, not from the
   publisher. They do see its fail-safe lookup, a `FindValue` from its own
   address 8-14 s after the record passed, and can time it against the

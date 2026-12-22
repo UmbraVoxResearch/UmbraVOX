@@ -112,7 +112,7 @@ publishPresenceRound mSt mTransport mTarget secret hints capabilities
         dhtOk <- case (mSt, mTransport) of
             (Just st, Just transport) -> do
                 r <- publishPresence st secret cap payload now (dhtSendRPC transport)
-                pure (either (const False) (const True) r)
+                pure (either (const False) (> 0) r)
             _ -> pure False
         renOk <- case mTarget of
             Just target | not (null direct) -> do

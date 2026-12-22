@@ -29,6 +29,7 @@ import Data.Maybe (fromMaybe, isJust)
 import Data.Word (Word8, Word64)
 import GHC.Clock (getMonotonicTime)
 
+import Test.Network.DandelionGate (runGateTests)
 import Test.Util (assertEq, strToBS)
 import UmbraVox.Network.Dandelion
     ( DandelionState(..)
@@ -73,17 +74,19 @@ runTests = do
         , testForwardStepWaitsJitter
         , testRelaySlowSuccessor
         , testPublisherPaths
-        , testDirectPublicationRefusals
+        , testDirectStoreRefusals
         , testFailSafe
         , testFailSafeOrder
         , testPublisherRound
         , testFluffNodeStoresNotPublisher
         , testOwnRecordReturning
         ]
-    let passed = length (filter id (results ++ results2))
-        total  = length results + length results2
+    putStrLn "[Dandelion] Running publication gate tests (N2)..."
+    results3 <- runGateTests
+    let passed = length (filter id (results ++ results2 ++ results3))
+        total  = length results + length results2 + length results3
     putStrLn $ "[Dandelion] " ++ show passed ++ "/" ++ show total ++ " passed."
-    pure (and (results ++ results2))
+    pure (and (results ++ results2 ++ results3))
 
 -- | Test 1: New state starts in Stem mode.
 testNewStateIsStem :: IO Bool
@@ -246,7 +249,7 @@ peerOf n = do
     let key = BS.replicate 32 n
     nid <- deriveNodeId key
     pure DHTNode
-        { dhtNodeId = nid, dhtPublicKey = key, dhtAddress = "192.0.2." ++ show n ++ ":1"
+        { dhtNodeId = nid, dhtPublicKey = key, dhtAddress = "10." ++ show n ++ ".0.1:1"
         , dhtLastSeen = 0, dhtRTT = Nothing }
 
 isStem :: DHTMessage -> Bool
@@ -625,99 +628,59 @@ testRelaySlowSuccessor = do
     d <- assertEq "no fail-safe is left" [] =<< dueFailSafes (dhStem st) (testNow + 1000)
     pure (a && b && c && d)
 
--- | The publisher: with a dialable successor the record goes as a
--- 'StemStore' (hop 0) and a fail-safe is registered once it acknowledged,
--- due in the window from the acknowledgement; with two successors the
--- second is tried when the first does not acknowledge; with none that
--- acknowledges, or none dialable, the record is stored straight at the
--- closest nodes (a 'Store'), kept here, counted as direct, and no
--- fail-safe is left.  A first successor that is gone (the send returns
--- only after the transport's timeouts, past the fail-safe window, and the
--- stem loop's tick runs in that wait) makes the second successor be asked
--- and nothing be looked up or stored from here meanwhile (review of A5
--- part 4, B2: the timer used to start at the send, so the record went out
--- from the publisher's address while the stem send was still in flight,
--- and was counted stemmed).
+-- | The publisher: with successors the record goes as a 'StemStore' (hop
+-- 0) and a fail-safe is registered once one acknowledged, due in the
+-- window from the acknowledgement; the second is tried when the first does
+-- not acknowledge.  A first successor that is gone (the send returns only
+-- after the transport's timeouts, past the fail-safe window, and the stem
+-- loop's tick runs in that wait) makes the second successor be asked and
+-- nothing be looked up from here meanwhile (review of A5 part 4, B2: the
+-- timer used to start at the send, so the record was stored from the
+-- publisher's address while the stem send was still in flight).  What is
+-- held back is in "Test.Network.DandelionGate".
 testPublisherPaths :: IO Bool
 testPublisherPaths = do
-    -- No dialable node: direct.
-    st0 <- newDHTState defaultDHTConfig (BS.replicate 32 0x31) Nothing
-    setStemClock (dhStem st0) (pure testNow)
-    bare <- (\p -> p { dhtPublicKey = BS.empty }) <$> peerOf 40
-    _ <- insertNode (dhRoutingTable st0) bare
-    log0 <- newIORef []
-    let send0 _target msg = modifyIORef' log0 (msg :) >> pure (Just (Pong (NodeId BS.empty)))
-    r0 <- publishPresence st0 ownerSecret capability "payload-a" testNow send0
-    a <- assertEq "no dialable node: one peer asked" (Right 1) r0
-    m0 <- reverse <$> readIORef log0
-    b <- assertEq "one Store, no StemStore" [True, False] [all isStore m0, any isStem m0]
-    c <- assertEq "counted as direct" (0, 1) =<< stemCounts (dhStem st0)
-    d <- assertEq "no fail-safe without a stem" [] =<< dueFailSafes (dhStem st0) (testNow + 1000)
-    -- One dialable successor that acknowledges: stemmed.
     (key, _) <- sealedRecord "paths"
-    s1 <- peerOf 41
-    s2 <- peerOf 42
-    st1 <- newDHTState defaultDHTConfig (BS.replicate 32 0x32) Nothing
-    setStemClock (dhStem st1) (pure testNow)
-    _ <- insertNode (dhRoutingTable st1) s1
-    log1 <- newIORef []
+    peers <- mapM peerOf [41, 42, 43]
+    let epoch st = map dhtNodeId <$> stemSuccessors (dhStem st) peers testNow
+        publisherWith n clock = do
+            st <- newDHTState defaultDHTConfig (BS.replicate 32 n) Nothing
+            setStemClock (dhStem st) clock
+            mapM_ (insertNode (dhRoutingTable st)) peers
+            logRef <- newIORef []
+            pure (st, logRef)
+    -- A successor that acknowledges: stemmed.
+    (st1, log1) <- publisherWith 0x32 (pure testNow)
     let send1 target msg = do
             modifyIORef' log1 ((dhtNodeId target, msg) :)
             pure (Just (Pong (dhtNodeId target)))
     r1 <- publishPresence st1 ownerSecret capability "payload-a" testNow send1
     e <- assertEq "stemmed: one peer contacted" (Right 1) r1
+    sucs1 <- epoch st1
     m1 <- reverse <$> readIORef log1
-    f <- assertEq "one StemStore (hop 0) to the successor, nothing else"
-            [(dhtNodeId s1, 0)] [(nid, hops) | (nid, StemStore _ _ _ hops) <- m1]
+    f <- assertEq "one StemStore (hop 0) to a successor, nothing else" [True]
+            [nid `elem` sucs1 && hops == 0 | (nid, StemStore _ _ _ hops) <- m1]
     g <- assertEq "counted as stemmed" (1, 0) =<< stemCounts (dhStem st1)
     g0 <- assertEq "nothing is due before the window" []
             =<< dueFailSafes (dhStem st1) (testNow + failSafeMinSeconds - 1)
     due1 <- dueFailSafes (dhStem st1) (testNow + failSafeMaxSeconds)
     h <- assertEq "one fail-safe, registered for the record, due by the window's end" [key] (map fst due1)
-    -- Two successors (which is asked first is drawn per record): the first
-    -- asked is silent, the second acknowledges: both tried, stemmed.
-    st2 <- newDHTState defaultDHTConfig (BS.replicate 32 0x33) Nothing
-    setStemClock (dhStem st2) (pure testNow)
-    _ <- insertNode (dhRoutingTable st2) s1
-    _ <- insertNode (dhRoutingTable st2) s2
-    log2 <- newIORef []
+    -- The first asked is silent, the second acknowledges.
+    (st2, log2) <- publisherWith 0x33 (pure testNow)
     let send2 target msg = do
             modifyIORef' log2 ((dhtNodeId target, msg) :)
             n <- length <$> readIORef log2
             pure (if n == 2 then Just (Pong (dhtNodeId target)) else Nothing)
     r2 <- publishPresence st2 ownerSecret capability "payload-a" testNow send2
     i <- assertEq "the second successor acknowledged: stemmed" (Right 1) r2
-    j <- (\ms -> assertEq "both successors asked, both StemStores" True
-            (sort [dhtNodeId s1, dhtNodeId s2] == sort (map fst ms) && all (isStem . snd) ms))
-            =<< reverse <$> readIORef log2
+    sucs2 <- epoch st2
+    m2 <- reverse <$> readIORef log2
+    j <- assertEq "both successors asked, both StemStores" True
+            (sort sucs2 == sort (map fst m2) && all (isStem . snd) m2)
     k <- assertEq "counted as stemmed once" (1, 0) =<< stemCounts (dhStem st2)
-    -- Two successors, neither acknowledging: direct, and no fail-safe is
-    -- left (nothing is on its way).
-    st3 <- newDHTState defaultDHTConfig (BS.replicate 32 0x34) Nothing
-    setStemClock (dhStem st3) (pure testNow)
-    _ <- insertNode (dhRoutingTable st3) s1
-    _ <- insertNode (dhRoutingTable st3) s2
-    log3 <- newIORef []
-    let send3 target msg = modifyIORef' log3 ((dhtNodeId target, msg) :) >> pure Nothing
-    r3 <- publishPresence st3 ownerSecret capability "payload-a" testNow send3
-    l <- assertEq "neither acknowledged: direct, two peers asked" (Right 2) r3
-    m3 <- reverse <$> readIORef log3
-    m <- assertEq "two StemStores, then two Stores" [False, False, True, True] (map (isStore . snd) m3)
-    n <- assertEq "counted as direct" (0, 1) =<< stemCounts (dhStem st3)
-    o <- assertEq "no fail-safe without an acknowledgement" [] =<< dueFailSafes (dhStem st3) (testNow + 1000)
-    -- Two successors, the first gone: its send returns Nothing only after
-    -- the transport's timeouts, a time past the fail-safe window (the
-    -- clock, which dates the fail-safes, has moved to testNow+20 when the
-    -- stem loop's tick runs in the wait); the second acknowledges.  The
-    -- fail-safe starts at that acknowledgement: nothing was looked up or
-    -- stored from here in the wait, and it is due in the window from
-    -- testNow+20, not from testNow.
+    -- The first successor gone past the fail-safe window.
     clock4 <- newIORef testNow
-    st4 <- newDHTState defaultDHTConfig (BS.replicate 32 0x35) Nothing
-    setStemClock (dhStem st4) (readIORef clock4)
-    _ <- insertNode (dhRoutingTable st4) s1
-    _ <- insertNode (dhRoutingTable st4) s2
-    log4 <- newIORef []
+    (st4, log4) <- publisherWith 0x35 (readIORef clock4)
     let send4 target msg = do
             atomicModifyIORef' log4 (\xs -> ((dhtNodeId target, msg) : xs, ()))
             n4 <- length <$> readIORef log4
@@ -730,63 +693,50 @@ testPublisherPaths = do
                 _             -> pure (Just (Pong (dhtNodeId target)))
     r4 <- publishPresence st4 ownerSecret capability "payload-a" testNow send4
     p <- assertEq "the second successor acknowledged: stemmed" (Right 1) r4
+    sucs4 <- epoch st4
     m4 <- reverse <$> readIORef log4
     q <- assertEq "two StemStores (hop 0 each), one to each successor"
-            (sort [dhtNodeId s1, dhtNodeId s2])
-            (sort [nid | (nid, StemStore _ _ _ 0) <- m4])
+            (sort sucs4) (sort [nid | (nid, StemStore _ _ _ 0) <- m4])
     r5 <- assertEq "and nothing else: no Store, no FindValue while the first was gone" 2 (length m4)
     s4 <- assertEq "counted as stemmed" (1, 0) =<< stemCounts (dhStem st4)
     t4 <- assertEq "the fail-safe did not start at the send" []
             =<< dueFailSafes (dhStem st4) (testNow + 20 + failSafeMinSeconds - 1)
     u4 <- assertEq "it started at the acknowledgement: due in the window from testNow+20" [key]
             . map fst =<< dueFailSafes (dhStem st4) (testNow + 20 + failSafeMaxSeconds)
-    pure (a && b && c && d && e && f && g && g0 && h && i && j && k && l && m && n && o
-             && p && q && r5 && s4 && t4 && u4)
+    pure (e && f && g && g0 && h && i && j && k && p && q && r5 && s4 && t4 && u4)
 
--- | A direct publication whose own replay window refuses the record
--- (review of A5 part 4, N1 of the fourth review, 2026-12-19).  Since the
--- third review the fan-out goes out only for a record the window kept, so
--- a publisher whose window was full (512 owners remembered, never
--- evicted) kept nothing and sent nothing, and 'publishPresence' still
--- answered 'Right 0', which the announce round counts as announced: the
--- record existed nowhere.  Now a window that is full keeps nothing here
--- but the record still goes to the peers ('Right' with them), and a
--- record the window refuses as a replay (a newer one of its owner is kept
--- here, as after a clock step back within the epoch) is neither kept nor
--- sent and is reported 'Left RecordReplay'; the latter is not counted as
--- a stored record.  No dialable node: the direct path.
-testDirectPublicationRefusals :: IO Bool
-testDirectPublicationRefusals = do
-    bare <- (\p -> p { dhtPublicKey = BS.empty }) <$> peerOf 72
-    -- The window full at the publisher: nothing kept here, and the record
-    -- goes to the peer; counted as stored without a stem.
+-- | A direct store (a relay announcement, a relayed record's fail-safe)
+-- whose replay window refuses the record (review of A5 part 4, N1 of the
+-- fourth review, 2026-12-19): a window that is full keeps nothing here but
+-- the record still goes to the peers, and a record refused as a replay is
+-- neither kept nor sent and is reported 'Left RecordReplay'.
+testDirectStoreRefusals :: IO Bool
+testDirectStoreRefusals = do
+    peer <- peerOf 72
+    (key, value) <- sealedRecord "window"
+    record <- either (ioError . userError . show) pure (decodeRecord value)
     st <- newDHTState defaultDHTConfig (BS.replicate 32 0x51) Nothing
-    _ <- insertNode (dhRoutingTable st) bare
+    _ <- insertNode (dhRoutingTable st) peer
     mapM_ (\i -> void (checkAndRecord (dhReplay st) (otherOwnersRecord i))) [1 .. 512 :: Int]
     logRef <- newIORef []
     let send _target msg = modifyIORef' logRef (msg :) >> pure (Just (Pong (NodeId BS.empty)))
-    r <- publishPresence st ownerSecret capability "payload-window" testNow send
-    a <- assertEq "a full window: the record still goes to the peer" (Right 1) r
-    (key, _) <- sealedRecord "window"
+    r <- fluffKeeping st key record send
+    a <- assertEq "a full window: not kept, the record still goes to the peer" (Right (False, 1)) r
     m <- reverse <$> readIORef logRef
     b <- assertEq "one Store, under the slot key, to the peer" True (case m of
         [Store _ k _] -> k == key
         _             -> False)
     c <- assertEq "nothing kept here" Nothing =<< localLookup (dhStore st) key testNow
-    d <- assertEq "counted as stored without a stem" (0, 1) =<< stemCounts (dhStem st)
-    -- A replay at the publisher (the same second): a record of the owner
-    -- is kept here; nothing is sent, and the round is told so.
     st2 <- newDHTState defaultDHTConfig (BS.replicate 32 0x52) Nothing
-    _ <- insertNode (dhRoutingTable st2) bare
+    _ <- insertNode (dhRoutingTable st2) peer
     logRef2 <- newIORef []
     let send2 _target msg = modifyIORef' logRef2 (msg :) >> pure (Just (Pong (NodeId BS.empty)))
-    r1 <- publishPresence st2 ownerSecret capability "payload-replay" testNow send2
-    e <- assertEq "published once" (Right 1) r1
-    r2 <- publishPresence st2 ownerSecret capability "payload-replay" testNow send2
-    f <- assertEq "the same second again: refused as a replay, not announced" (Left RecordReplay) r2
+    r1 <- fluffKeeping st2 key record send2
+    e <- assertEq "stored once" (Right (True, 1)) r1
+    r2 <- fluffKeeping st2 key record send2
+    f <- assertEq "the same record again: refused as a replay" (Left RecordReplay) r2
     g <- (\ms -> assertEq "and nothing was sent for it" 1 (length ms)) =<< readIORef logRef2
-    h <- assertEq "counted once" (0, 1) =<< stemCounts (dhStem st2)
-    pure (a && b && c && d && e && f && g && h)
+    pure (a && b && c && e && f && g)
 
 -- | A record of another owner, to fill a replay window: the window
 -- tracks (namespace, owner) pairs and timestamps, not signatures.
@@ -797,23 +747,19 @@ otherOwnersRecord i = SignedRecord
     , srTimestamp = testNow, srExpiry = testNow + 3600, srPayload = BS.empty
     , srNonce = BS.replicate 16 1, srSignature = BS.replicate 64 0 }
 
--- | The fail-safe: a record a stem successor acknowledged but dropped is
--- stored by the publisher when its timer ends and the record is not found
--- under its key; a record found elsewhere, or kept here, is left alone;
--- nothing runs before the timer.
+-- | The fail-safe of a relayed record: one a stem successor acknowledged
+-- but dropped is stored by the relay when its timer ends and the record is
+-- not found under its key; a record found elsewhere, or kept here, is left
+-- alone; nothing runs before the timer.  (A node's own record is never
+-- stored by its fail-safe: "Test.Network.DandelionGate".)
 testFailSafe :: IO Bool
 testFailSafe = do
-    (key, _) <- sealedRecord "fail-safe"
+    (key, value) <- sealedRecord "fail-safe"
     hole <- peerOf 51
     st <- newDHTState defaultDHTConfig (BS.replicate 32 0x41) Nothing
-    setStemClock (dhStem st) (pure testNow)
     _ <- insertNode (dhRoutingTable st) hole
-    holeLog <- newIORef []
-    let acking _target msg = modifyIORef' holeLog (msg :) >> pure (Just (Pong (NodeId BS.empty)))
-    _ <- publishPresence st ownerSecret capability "payload-a" testNow acking
-    -- The record the black hole took and dropped is the one published.
-    value <- (\ms -> pure (case [v | StemStore _ _ v 0 <- ms] of (v : _) -> v; [] -> BS.empty))
-        =<< reverse <$> readIORef holeLog
+    _ <- addFailSafe (dhStem st) key value testNow
+    let acking _target _msg = pure (Just (Pong (NodeId BS.empty)))
     -- Not yet due.
     n0 <- runDueFailSafes st acking (testNow + failSafeMinSeconds - 1)
     a <- assertEq "nothing runs before the timer" 0 n0
@@ -877,7 +823,9 @@ mkNode :: Word8 -> IO TestNode
 mkNode n = do
     st <- newDHTState defaultDHTConfig (BS.replicate 32 n) Nothing
     let port = 10000 :: Int
-    pure TestNode { tnState = st, tnPub = BS.replicate 32 n, tnAddr = "127.0.0.1:" ++ show (port + fromIntegral n) }
+    pure TestNode
+        { tnState = st, tnPub = BS.replicate 32 n
+        , tnAddr = "127.0." ++ show n ++ ".1:" ++ show (port + fromIntegral n) }
 
 tnId :: TestNode -> NodeId
 tnId = dhSelfId . tnState
@@ -929,9 +877,11 @@ testFluffNodeStoresNotPublisher = do
     f <- mkNode 3
     s <- mkNode 4
     let nodes = [p, r, f, s]
-    knows p [r]
+    others <- mapM mkNode [8, 9]
+    knows p (r : others)
     knows r [f]
     knows f [s]
+    pinSuccessors (tnState p) [r, r] testNow
     setStemCoin (dhStem (tnState r)) (pure False)
     setStemCoin (dhStem (tnState f)) (pure True)
     logRef <- newIORef []
@@ -961,8 +911,8 @@ testFluffNodeStoresNotPublisher = do
     g <- assertEq "R kept nothing" Nothing =<< localLookup (dhStore (tnState r)) key testNow
     h <- assertEq "P has not stored it itself" Nothing =<< localLookup (dhStore (tnState p)) key testNow
     i <- assertEq "P counted it as stemmed" (1, 0) =<< stemCounts (dhStem (tnState p))
-    -- P's fail-safe: P does not hold the record, so one 'FindValue' for its
-    -- key leaves P under P's own sender ID; the closest node answers with
+    -- P's fail-safe: P does not hold the record, so a lookup ('FindValue')
+    -- for its key leaves P under P's own sender ID; the closest node answers with
     -- the record, and nothing is stored.
     lookRef <- newIORef []
     let atClosest _target msg = do
@@ -970,9 +920,9 @@ testFluffNodeStoresNotPublisher = do
             handleMessageWith (tnState s) msg (Just (tnPub p)) testNow
     n <- runDueFailSafes (tnState p) atClosest (testNow + failSafeMaxSeconds)
     j <- assertEq "the fail-safe found it and stored nothing" 0 n
-    k <- assertEq "the storers see P's lookup: one FindValue from P, no Store"
-            [FindValue (tnId p) key]
-            . filter (\m -> isFindValue m || isStore m) =<< reverse <$> readIORef lookRef
+    looks <- filter (\m -> isFindValue m || isStore m) <$> readIORef lookRef
+    k <- assertEq "the storers see P's lookup: a FindValue from P to each node it knows, no Store"
+            (replicate 3 (FindValue (tnId p) key)) looks
     pure (a && b && c && d && e && ff && g && h && i && j && k)
 
 -- | The fail-safes of one record owner settle oldest record first
@@ -1032,6 +982,13 @@ testFailSafeOrder = do
     g <- assertEq "nothing left to run" 0 =<< runDueFailSafes st looking (testNow + failSafeMaxSeconds + 1)
     pure (a && b && c && d && e && f && g)
 
+-- | Make @peers@ the successors of the epoch that begins at @now@ (the
+-- draw is by network; a test about particular successors pins them).
+pinSuccessors :: DHTState -> [TestNode] -> Word64 -> IO ()
+pinSuccessors st peers now = do
+    writeIORef (ssEpochStart (dhStem st)) now
+    writeIORef (ssSuccessors (dhStem st)) (map tnPeer peers)
+
 -- | A publication round through the stem (review of A5 part 4, B2 and
 -- B1, 2026-12-19).  Eleven contacts' records, a second apart as in a
 -- round, through the one successor the publisher knows: P sends each to
@@ -1049,9 +1006,12 @@ testPublisherRound = do
     s <- mkNode 4
     let nodes = [p, r, f, s]
         roundCaps = [BS.replicate 32 (fromIntegral (0x61 + i)) | i <- [0 .. 10 :: Int]]
-    knows p [r]
+    others <- mapM mkNode [8, 9]
+    knows p (r : others)
     knows r [f]
     knows f [s]
+    -- R is both successors of P's epoch.
+    pinSuccessors (tnState p) [r, r] testNow
     setStemCoin (dhStem (tnState r)) (pure False)
     setStemCoin (dhStem (tnState f)) (pure True)
     logRef <- newIORef []
@@ -1087,7 +1047,9 @@ testPublisherRound = do
     p2 <- mkNode 5
     r1 <- mkNode 6
     r2 <- mkNode 7
-    knows p2 [r1, r2]
+    third <- mkNode 10
+    knows p2 [r1, r2, third]
+    pinSuccessors (tnState p2) [r1, r2] testNow
     logRef2 <- newIORef []
     senders2 <- mapM (wire logRef2 [p2, r1, r2] testNow) [p2, r1, r2]
     let sendP2 = case senders2 of
@@ -1126,7 +1088,9 @@ testOwnRecordReturning = do
     r <- mkNode 2
     f <- mkNode 3
     let nodes = [p, r, f]
-    knows p [r, f]
+    third <- mkNode 8
+    knows p [r, f, third]
+    pinSuccessors (tnState p) [r, f] testNow
     knows r [p, f]
     knows f [p, r]
     mapM_ (\n -> setStemCoin (dhStem (tnState n)) (pure False)) [r, f]

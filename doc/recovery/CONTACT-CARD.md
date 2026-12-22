@@ -274,7 +274,8 @@ port.
 (NodeId, then a length byte and `family(1) || raw(4 | 16)`).
 
 - Open (A5, remainder): N1–N3 (the record has been published through a
-  Dandelion++ stem since 2026-12-19, NODE-EXCHANGE.md section 4); the
+  Dandelion++ stem since 2026-12-19, and only through nodes of at least 3
+  networks since 2026-12-22, else not at all, NODE-EXCHANGE.md section 4); the
   test-network scenarios on the installed package (UAT-13/15/16/18/19);
   whether the learned address also serves the pairwise presence of
   contacts; whether a DHT peer may be asked to dial the address back

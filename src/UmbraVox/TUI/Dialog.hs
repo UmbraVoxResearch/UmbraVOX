@@ -68,7 +68,10 @@ import UmbraVox.Network.ProviderCatalog
     , renderProviderEndpoint, tpClass, tpName
     )
 import UmbraVox.Network.ProviderRuntime (activeRuntimeProvider)
-import UmbraVox.Network.Discovery (DiscoverySource(..))
+import UmbraVox.Network.DHT (DHTState(..))
+import UmbraVox.Network.DHT.Service (DHTService(..))
+import UmbraVox.Network.DHT.Stem (publicationHold, publishHoldText)
+import UmbraVox.Network.Discovery (DiscoveryManager(..), DiscoverySource(..))
 import UmbraVox.Network.LiveRelay.Protocol (RelayEntry(..))
 import UmbraVox.Network.PeerManager (PeerInfo(..), PeerSource(..), getActivePeers)
 import qualified Data.Set as Set
@@ -1180,6 +1183,14 @@ privacySettingLabel Penumbra = "RELAY ONLY"
 privacySettingLabel Dusk = "REQUESTS: NONE"
 privacySettingLabel Twilight = "REQUESTS: CARD"
 
+-- | The Privacy panel's line for what the running DHT node has not
+-- published (N2), if anything.
+heldPublication :: AppConfig -> IO [String]
+heldPublication cfg = do
+    mService <- readIORef (dmDHTService (cfgDiscoveryManager cfg))
+    hold <- maybe (pure Nothing) (publicationHold . dhStem . dsvState) mService
+    pure [ "               Now: " ++ publishHoldText why | Just why <- [hold] ]
+
 -- | The Privacy panel (owner decisions 2026-12-17/18; MVP-S08; review-fix
 -- list D): the two settings, changed by their number; the DHT and LAN
 -- switches with what each reveals; the path setting; Go offline; the
@@ -1198,6 +1209,7 @@ privacyOverlayLines st = do
     relays <- length <$> readIORef (cfgRelayEntries cfg)
     advertised <- length <$> readIORef (cfgAdvertisedEndpoints cfg)
     requests <- Map.size <$> readIORef (cfgRequests cfg)
+    held <- heldPublication cfg
     let onOff = onOffLabel
         invAddr = if relayOnly then 0 else advertised
         relaysNamed
@@ -1212,10 +1224,11 @@ privacyOverlayLines st = do
            , "   (Settings > Discovery > 7)."
            , ""
            , " [d] DHT  " ++ onOff dhtOn ++ "  publishes your presence to DHT nodes through other nodes first"
-           , "               (Dandelion++), so contacts find you when your address changes; the nodes that"
-           , "               keep it still see a check from this address, and with no other node known it goes"
-           , "               from this address"
-           , " [l] LAN  " ++ onOff lanOn ++ "  announces you on the local network (mDNS)"
+           , "               (Dandelion++), so contacts find you when your address changes; it needs nodes in"
+           , "               3 networks, and the nodes that keep it still see a check from this address"
+           ]
+        ++ held
+        ++ [ " [l] LAN  " ++ onOff lanOn ++ "  announces you on the local network (mDNS)"
            , " [p] Path      " ++ privacyPathText stop path
            , " [r] Requests: " ++ show requests ++ " pending (accept, decline or block)"
            , " [k] Contact card: show it, or make a new one (its holders can send a request when requests are CARD)"

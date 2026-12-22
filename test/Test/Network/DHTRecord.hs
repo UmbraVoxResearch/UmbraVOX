@@ -19,15 +19,15 @@ import UmbraVox.Network.DHT
     , DHTRoutingPolicy(..)
     , PresenceError(..)
     , announcePresence
+    , defaultPresenceTTL
     , handleMessage
     , handleMessageWith
     , newDHTState
     , presenceNamespace
-    , publishPresence
     , resolvePresence
     , routingPolicy
     )
-import UmbraVox.Network.DHT.RoutingTable (insertNode, lookupNode)
+import UmbraVox.Network.DHT.RoutingTable (findClosest, insertNode, lookupNode)
 import UmbraVox.Network.DHT.Record
 import UmbraVox.Network.DHT.Presence
     ( SlotKeys(..), deriveSlotKeys, openPresence, presenceEpoch
@@ -435,6 +435,21 @@ loopbackPair = do
 
 newtype SendRPCLike = SendRPCLike (IORef (Map.Map ByteString DHTState))
 
+-- | Seal a record of the owner and 'Store' it at the peer, as the node at
+-- the end of a stem does (the publisher itself never stores directly, N2).
+storeAtPeer :: DHTState -> ByteString -> ByteString -> Word64
+            -> (DHTNode -> DHTMessage -> IO (Maybe DHTMessage)) -> IO Bool
+storeAtPeer stA cap payload at sendRPC = do
+    er <- sealPresence ownerSecret cap at defaultPresenceTTL payload
+    case er of
+        Left e -> do
+            putStrLn ("  FAIL: seal: " ++ show e)
+            pure False
+        Right (key, record) -> do
+            peers <- findClosest (dhRoutingTable stA) (NodeId key) 1
+            mapM_ (\p -> sendRPC p (Store (dhSelfId stA) key (encodeRecord record))) peers
+            assertEq "stored at one peer" 1 (length peers)
+
 -- | Presence publish/resolve round over the loopback RPC network.
 testPresenceRound :: IO Bool
 testPresenceRound = do
@@ -442,8 +457,7 @@ testPresenceRound = do
     let payload = BS.pack [0xCA, 0xFE]
     (stA, SendRPCLike nodesRef) <- loopbackPair
     let sendRPC = mkLoopbackRPC nodesRef now
-    pub <- publishPresence stA ownerSecret capA payload now sendRPC
-    a <- assertEq "publishPresence contacted one peer" (Right 1) pub
+    a <- storeAtPeer stA capA payload now sendRPC
     res <- resolvePresence stA owner capA now sendRPC
     b <- assertEq "resolved payload" (Right payload) res
     wrong <- resolvePresence stA (BS.replicate 32 0x99) capA now sendRPC
@@ -465,8 +479,7 @@ testPresenceEpochBoundary = do
         t0 = (presenceEpoch now + 1) * presenceEpochSeconds - 10
         t1 = t0 + 20
     (stA, SendRPCLike nodesRef) <- loopbackPair
-    pub <- publishPresence stA ownerSecret capA payload t0 (mkLoopbackRPC nodesRef t0)
-    a <- assertEq "published at the end of the epoch" (Right 1) pub
+    a <- storeAtPeer stA capA payload t0 (mkLoopbackRPC nodesRef t0)
     a2 <- assertEq "the lookup crosses an epoch" True
         (presenceEpoch t1 == presenceEpoch t0 + 1)
     res <- resolvePresence stA owner capA t1 (mkLoopbackRPC nodesRef t1)

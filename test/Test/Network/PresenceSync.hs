@@ -15,6 +15,7 @@ import System.IO (hSetBuffering, stdout, BufferMode(..))
 import System.Exit (ExitCode(..), exitWith)
 import System.Timeout (timeout)
 
+import Test.Network.StemNet (stemNetNodes, withStemNet)
 import Test.Util (assertEq)
 import qualified UmbraVox.Crypto.Generated.FFI.Ed25519Extended as Ed25519FFI
 import UmbraVox.App.Defaults (connectTimeoutUs)
@@ -85,11 +86,6 @@ runTests = do
         ]
     pure (and results)
 
--- | Insert the running service node into a client's routing table so the
--- client's only RPC target is the service.
-seedServiceNode :: DHTState -> DHTService -> IO ()
-seedServiceNode st dsv = void (insertNode (dhRoutingTable st) (serviceNode dsv))
-
 serviceNode :: DHTService -> DHTNode
 serviceNode dsv = DHTNode
     { dhtNodeId = dhSelfId (dsvState dsv)
@@ -125,42 +121,47 @@ testDHTLeg = do
                 (niPublic pubIdent) Nothing
             stRes <- newDHTState defaultDHTConfig
                 (niPublic resIdent) Nothing
-            seedServiceNode stPub dsv
-            seedServiceNode stRes dsv
-            putStrLn "  ...: DHT service up, client states seeded"
+            putStrLn "  ...: DHT service up"
             -- Transport-only probe (the path the dht-service suite uses),
             -- so a transport fault is told apart from a presence-logic one.
             mPong <- bounded "DHT ping" (dhtSendRPC pubTransport server (Ping (niNodeId pubIdent)))
             p <- case mPong of
                 Nothing -> pure False
                 Just mMsg -> assertEq "service answers Ping" True (maybe False isPong mMsg)
-            owner <- Ed25519FFI.ed25519PublicKey ownerSecret
-            let slot = ContactSlot { csOwner = owner, csCapability = capability }
-            mN <- bounded "DHT publish" (publishPresenceRound (Just stPub) (Just pubTransport)
-                    Nothing ownerSecret ourHints [capability, BS.pack [1 .. 15], capability])
-            a <- case mN of
-                Nothing -> pure False
-                Just n -> assertEq "one slot announced (dedup, short capability skipped)" 1 n
-            mRes <- bounded "DHT resolve" (resolveContactPresence (Just stRes)
-                    (Just resTransport) Nothing slot)
-            b <- case mRes of
-                Nothing -> pure False
-                Just res -> assertEq "resolved hints (endpoints and relay) via DHT" (PresenceHints ourHints) res
-            mWrong <- bounded "DHT resolve (wrong owner)" (resolveContactPresence (Just stRes)
-                    (Just resTransport) Nothing slot { csOwner = BS.replicate 32 0x99 })
-            c <- case mWrong of
-                Nothing -> pure False
-                Just wrong -> assertEq "owner pin rejects substituted record" PresenceUnresolved wrong
-            mUnknown <- bounded "DHT resolve (unknown slot)" (resolveContactPresence (Just stRes)
-                    (Just resTransport) Nothing slot { csCapability = BS.replicate 32 0x05 })
-            d <- case mUnknown of
-                Nothing -> pure False
-                Just unknown -> assertEq "unknown slot unresolved" PresenceUnresolved unknown
+            -- Two more nodes: a record is published only through nodes of
+            -- three networks (N2).
+            ran <- withStemNet dsv (19214, 19215) cfg $ \services -> do
+              mapM_ (\st -> mapM_ (insertNode (dhRoutingTable st)) (stemNetNodes services))
+                  [stPub, stRes]
+              owner <- Ed25519FFI.ed25519PublicKey ownerSecret
+              let slot = ContactSlot { csOwner = owner, csCapability = capability }
+              mN <- bounded "DHT publish" (publishPresenceRound (Just stPub) (Just pubTransport)
+                      Nothing ownerSecret ourHints [capability, BS.pack [1 .. 15], capability])
+              threadDelay 300000
+              a <- case mN of
+                  Nothing -> pure False
+                  Just n -> assertEq "one slot announced (dedup, short capability skipped)" 1 n
+              mRes <- bounded "DHT resolve" (resolveContactPresence (Just stRes)
+                      (Just resTransport) Nothing slot)
+              b <- case mRes of
+                  Nothing -> pure False
+                  Just res -> assertEq "resolved hints (endpoints and relay) via DHT" (PresenceHints ourHints) res
+              mWrong <- bounded "DHT resolve (wrong owner)" (resolveContactPresence (Just stRes)
+                      (Just resTransport) Nothing slot { csOwner = BS.replicate 32 0x99 })
+              c <- case mWrong of
+                  Nothing -> pure False
+                  Just wrong -> assertEq "owner pin rejects substituted record" PresenceUnresolved wrong
+              mUnknown <- bounded "DHT resolve (unknown slot)" (resolveContactPresence (Just stRes)
+                      (Just resTransport) Nothing slot { csCapability = BS.replicate 32 0x05 })
+              d <- case mUnknown of
+                  Nothing -> pure False
+                  Just unknown -> assertEq "unknown slot unresolved" PresenceUnresolved unknown
+              pure (a && b && c && d)
             putStrLn "  ...: closing DHT legs"
             closeDHTTransport pubTransport
             closeDHTTransport resTransport
             stopDHTService dsv
-            pure (p && a && b && c && d)
+            pure (p && ran == Just True)
 
 -- | A minimal TCP rendezvous server: one bounded request frame per
 -- connection, answered by 'handleRendezvous'.
