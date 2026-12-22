@@ -115,16 +115,19 @@ func TestBundledComponents(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	checkBundledSet(t, comps, len(libs))
+	checkBundledRefusals(t)
+}
+
+func checkBundledSet(t *testing.T, comps []Component, libs int) {
+	t.Helper()
 	pkgs := map[string]bool{}
 	for _, c := range comps {
 		pkgs[c.CDX.Name] = true
-		if c.Group != "bundled shared library" || len(c.Texts) == 0 || c.License == "" || len(c.CDX.Licenses) == 0 || c.CDX.Version == "" ||
-			len(c.CDX.Hashes) != 1 || len(c.CDX.Properties) != 2 {
-			t.Errorf("incomplete component %+v", c)
-		}
+		checkBundledRecord(t, c)
 	}
 	want := []string{"glibc", "gcc", "bzip2", "elfutils", "libffi", "gmp-with-cxx", "xz", "numactl", "sqlite", "zlib", "zstd"}
-	if len(comps) != len(libs) || len(pkgs) != len(want) {
+	if len(comps) != libs || len(pkgs) != len(want) {
 		t.Fatalf("%d components, packages %v, want %d packages %v", len(comps), pkgs, len(want), want)
 	}
 	for _, w := range want {
@@ -132,6 +135,18 @@ func TestBundledComponents(t *testing.T) {
 			t.Errorf("package %s missing", w)
 		}
 	}
+}
+
+func checkBundledRecord(t *testing.T, c Component) {
+	t.Helper()
+	if c.Group != "bundled shared library" || len(c.Texts) == 0 || c.License == "" || len(c.CDX.Licenses) == 0 || c.CDX.Version == "" ||
+		len(c.CDX.Hashes) != 1 || len(c.CDX.Properties) != 2 {
+		t.Errorf("incomplete component %+v", c)
+	}
+}
+
+func checkBundledRefusals(t *testing.T) {
+	t.Helper()
 	for name, path := range map[string]string{
 		"unknown package":  "/nix/store/fjkx1l5cnskzrqacf08z7i8z17256w0j-libfoo-1.0/lib/libfoo.so.1",
 		"not a store path": "/usr/lib/libc.so.6",
@@ -163,6 +178,13 @@ func TestHaskellComponents(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	checkHaskellSet(t, comps)
+	checkTUIClosure(t, plan)
+	checkPlanRefusals(t, plan)
+}
+
+func checkHaskellSet(t *testing.T, comps []Component) {
+	t.Helper()
 	names := map[string]string{}
 	for _, c := range comps {
 		names[c.CDX.Name] = c.CDX.Version
@@ -170,6 +192,14 @@ func TestHaskellComponents(t *testing.T) {
 			t.Errorf("incomplete component %+v", c)
 		}
 	}
+	checkHaskellVersions(t, names)
+	if names["UmbraVox"] != "" || names["some-test-lib"] != "" {
+		t.Errorf("the package itself or a test-only library is a component: %v", names)
+	}
+}
+
+func checkHaskellVersions(t *testing.T, names map[string]string) {
+	t.Helper()
 	want := map[string]string{"base": "4.22.0.0", "ghc-prim": "0.14.0", "rts": "1.0.2", "network": "3.2.8.0", "containers": "0.7.0.0"}
 	if len(names) != len(want) {
 		t.Fatalf("components %v, want %v", names, want)
@@ -179,11 +209,13 @@ func TestHaskellComponents(t *testing.T) {
 			t.Errorf("%s %s, want %s", n, names[n], v)
 		}
 	}
-	if names["UmbraVox"] != "" || names["some-test-lib"] != "" {
-		t.Errorf("the package itself or a test-only library is a component: %v", names)
-	}
+}
+
+// checkTUIClosure: the TUI executable alone does not reach containers.
+func checkTUIClosure(t *testing.T, plan string) {
+	t.Helper()
 	// The TUI executable alone does not reach containers.
-	comps, err = HaskellComponents([]byte(plan), "exe:umbravox")
+	comps, err := HaskellComponents([]byte(plan), "exe:umbravox")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -192,6 +224,10 @@ func TestHaskellComponents(t *testing.T) {
 			t.Error("containers is a component of a build that does not reach it")
 		}
 	}
+}
+
+func checkPlanRefusals(t *testing.T, plan string) {
+	t.Helper()
 	for name, mutate := range map[string]func(string) string{
 		"unknown package": func(s string) string { return strings.Replace(s, `"pkg-name":"network"`, `"pkg-name":"network2"`, 1) },
 		"missing exe": func(s string) string {
@@ -225,6 +261,19 @@ func TestPackageSBOM(t *testing.T) {
 	if err != nil || !bytes.Equal(a, b) {
 		t.Fatalf("component order changes the document (%v)", err)
 	}
+	want := checkSBOMTimestamp(t, a, comps)
+	checkSBOMDocument(t, a, want, len(comps))
+	if _, err := PackageSBOM(testVersion, testSource.CommitTime, nil); err == nil {
+		t.Error("no component accepted")
+	}
+	if err := ValidatePackageSBOM(a, testVersion, testSource.CommitTime); err != nil {
+		t.Fatalf("own document refused: %v", err)
+	}
+}
+
+// checkSBOMTimestamp: only the timestamp follows the epoch; it returns it.
+func checkSBOMTimestamp(t *testing.T, a []byte, comps []Component) string {
+	t.Helper()
 	later, _ := PackageSBOM(testVersion, testSource.CommitTime+3600, comps)
 	want := time.Unix(testSource.CommitTime, 0).UTC().Format(time.RFC3339)
 	if bytes.Equal(a, later) || !bytes.Contains(a, []byte(`"timestamp": "`+want+`"`)) {
@@ -233,32 +282,51 @@ func TestPackageSBOM(t *testing.T) {
 	if string(bytes.Replace(later, []byte(time.Unix(testSource.CommitTime+3600, 0).UTC().Format(time.RFC3339)), []byte(want), 1)) != string(a) {
 		t.Error("another epoch changed more than the timestamp")
 	}
-	var doc struct {
-		BOMFormat   string `json:"bomFormat"`
-		SpecVersion string `json:"specVersion"`
-		Metadata    struct {
-			Timestamp string `json:"timestamp"`
-			Tools     []struct {
-				Name string `json:"name"`
-			} `json:"tools"`
-			Component struct {
-				Type, Name, Version string
-			} `json:"component"`
-		} `json:"metadata"`
-		Components []struct {
-			Type string `json:"type"`
+	return want
+}
+
+// checkSBOMDocument reads the document back and checks its contents.
+// sbomDoc is the document as a reader sees it.
+type sbomDoc struct {
+	BOMFormat   string `json:"bomFormat"`
+	SpecVersion string `json:"specVersion"`
+	Metadata    struct {
+		Timestamp string `json:"timestamp"`
+		Tools     []struct {
 			Name string `json:"name"`
-		} `json:"components"`
-	}
+		} `json:"tools"`
+		Component struct {
+			Type, Name, Version string
+		} `json:"component"`
+	} `json:"metadata"`
+	Components []struct {
+		Type string `json:"type"`
+		Name string `json:"name"`
+	} `json:"components"`
+}
+
+func checkSBOMDocument(t *testing.T, a []byte, want string, given int) {
+	t.Helper()
+	var doc sbomDoc
 	if err := json.Unmarshal(a, &doc); err != nil || doc.BOMFormat != "CycloneDX" || doc.SpecVersion != "1.5" || len(doc.Metadata.Tools) != 1 || doc.Metadata.Tools[0].Name != sbomToolName {
 		t.Fatalf("not a CycloneDX 1.5 document of %s: %v %s %s", sbomToolName, err, doc.BOMFormat, doc.SpecVersion)
 	}
+	checkSBOMContents(t, doc, want, given)
+}
+
+func checkSBOMContents(t *testing.T, doc sbomDoc, want string, given int) {
+	t.Helper()
 	if doc.Metadata.Timestamp != want || doc.Metadata.Component.Type != "application" || doc.Metadata.Component.Name != "UmbraVOX" || doc.Metadata.Component.Version != testVersion {
 		t.Errorf("metadata %+v", doc.Metadata)
 	}
-	if len(doc.Components) != len(comps) {
-		t.Fatalf("%d components in the document, %d given", len(doc.Components), len(comps))
+	if len(doc.Components) != given {
+		t.Fatalf("%d components in the document, %d given", len(doc.Components), given)
 	}
+	checkSBOMOrder(t, doc)
+}
+
+func checkSBOMOrder(t *testing.T, doc sbomDoc) {
+	t.Helper()
 	for i := 1; i < len(doc.Components); i++ {
 		if doc.Components[i-1].Name > doc.Components[i].Name {
 			t.Errorf("components not sorted: %s after %s", doc.Components[i].Name, doc.Components[i-1].Name)
@@ -266,12 +334,6 @@ func TestPackageSBOM(t *testing.T) {
 		if doc.Components[i].Type != "library" {
 			t.Errorf("%s is a %s", doc.Components[i].Name, doc.Components[i].Type)
 		}
-	}
-	if _, err := PackageSBOM(testVersion, testSource.CommitTime, nil); err == nil {
-		t.Error("no component accepted")
-	}
-	if err := ValidatePackageSBOM(a, testVersion, testSource.CommitTime); err != nil {
-		t.Fatalf("own document refused: %v", err)
 	}
 }
 
@@ -288,18 +350,7 @@ func reversed(c []Component) []Component {
 // every component licensed.
 func TestValidatePackageSBOM(t *testing.T) {
 	good := mustSBOM(t, testVersion)
-	reserialize := func(mutate func(*CDXBOM)) []byte {
-		var bom CDXBOM
-		if err := json.Unmarshal(good, &bom); err != nil {
-			t.Fatal(err)
-		}
-		mutate(&bom)
-		data, err := json.MarshalIndent(bom, "", "  ")
-		if err != nil {
-			t.Fatal(err)
-		}
-		return data
-	}
+	reserialize := sbomMutator(t, good)
 	var bom CDXBOM
 	json.Unmarshal(good, &bom)
 	var lib int
@@ -330,14 +381,7 @@ func TestValidatePackageSBOM(t *testing.T) {
 			t.Errorf("%s: accepted", name)
 		}
 	}
-	for name, call := range map[string]func() error{
-		"other version": func() error { return ValidatePackageSBOM(good, "v0.6.0", testSource.CommitTime) },
-		"other epoch":   func() error { return ValidatePackageSBOM(good, testVersion, testSource.CommitTime+1) },
-	} {
-		if err := call(); err == nil {
-			t.Errorf("%s: accepted", name)
-		}
-	}
+	checkOtherBuildRefused(t, good)
 	// A component of unverified origin is listed without a license, by design.
 	u := reserialize(func(b *CDXBOM) {
 		b.Components[lib].Name = "unverified-" + b.Components[lib].Name
@@ -345,6 +389,36 @@ func TestValidatePackageSBOM(t *testing.T) {
 	})
 	if err := ValidatePackageSBOM(u, testVersion, testSource.CommitTime); err != nil {
 		t.Errorf("an unverified component without a license refused: %v", err)
+	}
+}
+
+// sbomMutator re-serializes the good document with a change.
+func sbomMutator(t *testing.T, good []byte) func(func(*CDXBOM)) []byte {
+	t.Helper()
+	reserialize := func(mutate func(*CDXBOM)) []byte {
+		var bom CDXBOM
+		if err := json.Unmarshal(good, &bom); err != nil {
+			t.Fatal(err)
+		}
+		mutate(&bom)
+		data, err := json.MarshalIndent(bom, "", "  ")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return data
+	}
+	return reserialize
+}
+
+func checkOtherBuildRefused(t *testing.T, good []byte) {
+	t.Helper()
+	for name, call := range map[string]func() error{
+		"other version": func() error { return ValidatePackageSBOM(good, "v0.6.0", testSource.CommitTime) },
+		"other epoch":   func() error { return ValidatePackageSBOM(good, testVersion, testSource.CommitTime+1) },
+	} {
+		if err := call(); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
 	}
 }
 
@@ -378,10 +452,39 @@ func TestNotices(t *testing.T) {
 // exist and are not empty: a package never ships without them.
 func TestLicenseBundleIntegrity(t *testing.T) {
 	root := repositoryRoot(t)
+	src, listed := checkVendoredTexts(t, root)
+	checkTableTexts(t, root, src, listed)
+	checkWrittenBundle(t, root)
+	checkBundleRefusals(t, root)
+}
+
+// checkVendoredTexts checks licenses/ against its SOURCES.txt and returns
+// that file and the names it lists.
+func checkVendoredTexts(t *testing.T, root string) ([]byte, map[string]bool) {
+	t.Helper()
 	src, err := os.ReadFile(filepath.Join(root, LicensesDir, "SOURCES.txt"))
 	if err != nil {
 		t.Fatal(err)
 	}
+	listed := checkListedDigests(t, root, src)
+	if len(listed) < 20 {
+		t.Fatalf("%d texts listed in SOURCES.txt", len(listed))
+	}
+	entries, err := filepath.Glob(filepath.Join(root, LicensesDir, "*"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		name := filepath.Base(e)
+		if name != "SOURCES.txt" && name != "README.txt" && !listed[name] {
+			t.Errorf("%s is not in SOURCES.txt", name)
+		}
+	}
+	return src, listed
+}
+
+func checkListedDigests(t *testing.T, root string, src []byte) map[string]bool {
+	t.Helper()
 	line := regexp.MustCompile(`(?m)^([0-9a-f]{64})  (\S+)$`)
 	listed := map[string]bool{}
 	for _, m := range line.FindAllStringSubmatch(string(src), -1) {
@@ -396,29 +499,14 @@ func TestLicenseBundleIntegrity(t *testing.T) {
 		}
 		listed[m[2]] = true
 	}
-	if len(listed) < 20 {
-		t.Fatalf("%d texts listed in SOURCES.txt", len(listed))
-	}
-	entries, err := filepath.Glob(filepath.Join(root, LicensesDir, "*"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, e := range entries {
-		name := filepath.Base(e)
-		if name != "SOURCES.txt" && name != "README.txt" && !listed[name] {
-			t.Errorf("%s is not in SOURCES.txt", name)
-		}
-	}
-	var all []licenseEntry
-	for _, e := range nixLicenses {
-		all = append(all, e)
-	}
-	for _, e := range originLicenses {
-		if len(e.Texts) > 0 { // "unverified" is the empty entry by design: no license to claim
-			all = append(all, e)
-		}
-	}
-	all = append(all, ghcLicense, haskellEntry(t, "network"))
+	return listed
+}
+
+// checkTableTexts: every license table entry has texts that exist and are
+// recorded.
+func checkTableTexts(t *testing.T, root string, src []byte, listed map[string]bool) {
+	t.Helper()
+	all := allLicenseEntries(t)
 	seen := map[string]bool{}
 	for _, e := range all {
 		if len(e.Texts) == 0 || (len(e.IDs) == 0 && e.Expression == "") {
@@ -429,22 +517,53 @@ func TestLicenseBundleIntegrity(t *testing.T) {
 				continue
 			}
 			seen[txt.Path] = true
-			data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(txt.Path)))
-			if err != nil || len(data) == 0 {
-				t.Errorf("text %s: %v (%d bytes)", txt.Path, err, len(data))
-			}
-			if strings.HasPrefix(txt.Path, LicensesDir+"/") {
-				if !listed[txt.File] {
-					t.Errorf("vendored text %s is not in SOURCES.txt", txt.Path)
-				}
-			} else if !strings.Contains(string(src), txt.Path) {
-				t.Errorf("text %s taken from the tree is not recorded in SOURCES.txt", txt.Path)
-			}
+			checkTableText(t, root, src, listed, txt)
 		}
 	}
+	checkTreeTextsListed(t, seen)
+}
+
+func checkTreeTextsListed(t *testing.T, seen map[string]bool) {
+	t.Helper()
 	if !seen["csrc/krml/LICENSE-APACHE"] || !seen["csrc/fiat/LICENSE-MIT"] {
 		t.Error("the krmllib and fiat texts of the tree are not in the tables")
 	}
+}
+
+func checkTableText(t *testing.T, root string, src []byte, listed map[string]bool, txt licenseText) {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(txt.Path)))
+	if err != nil || len(data) == 0 {
+		t.Errorf("text %s: %v (%d bytes)", txt.Path, err, len(data))
+	}
+	if strings.HasPrefix(txt.Path, LicensesDir+"/") {
+		if !listed[txt.File] {
+			t.Errorf("vendored text %s is not in SOURCES.txt", txt.Path)
+		}
+	} else if !strings.Contains(string(src), txt.Path) {
+		t.Errorf("text %s taken from the tree is not recorded in SOURCES.txt", txt.Path)
+	}
+}
+
+// allLicenseEntries are the entries of the license tables.
+func allLicenseEntries(t *testing.T) []licenseEntry {
+	t.Helper()
+	var all []licenseEntry
+	for _, e := range nixLicenses {
+		all = append(all, e)
+	}
+	for _, e := range originLicenses {
+		if len(e.Texts) > 0 { // "unverified" is the empty entry by design: no license to claim
+			all = append(all, e)
+		}
+	}
+	all = append(all, ghcLicense, haskellEntry(t, "network"))
+	return all
+}
+
+// checkWrittenBundle checks what WriteLicenseBundle writes.
+func checkWrittenBundle(t *testing.T, root string) {
+	t.Helper()
 	// The same texts through the writer: names are unique, the bytes written
 	// are those of the source the table names (vendored or in the tree).
 	source := map[string]string{}
@@ -457,6 +576,16 @@ func TestLicenseBundleIntegrity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	names := checkBundleDigests(t, root, files, source)
+	for _, want := range []string{"LGPL-2.1.txt", "GHC-9.14.1-LICENSE.txt", "krmllib-LICENSE-APACHE.txt", "krmllib-LICENSE-MIT.txt"} {
+		if !names[want] {
+			t.Errorf("%s not written", want)
+		}
+	}
+}
+
+func checkBundleDigests(t *testing.T, root string, files []LicenseFile, source map[string]string) map[string]bool {
+	t.Helper()
 	names := map[string]bool{}
 	for _, f := range files {
 		if names[f.File] {
@@ -468,11 +597,12 @@ func TestLicenseBundleIntegrity(t *testing.T) {
 			t.Errorf("%s: digest %s, the source %s has %s (%v)", f.File, f.SHA256, source[f.File], sum, err)
 		}
 	}
-	for _, want := range []string{"LGPL-2.1.txt", "GHC-9.14.1-LICENSE.txt", "krmllib-LICENSE-APACHE.txt", "krmllib-LICENSE-MIT.txt"} {
-		if !names[want] {
-			t.Errorf("%s not written", want)
-		}
-	}
+	return names
+}
+
+// checkBundleRefusals: a missing, absent or ambiguous text is an error.
+func checkBundleRefusals(t *testing.T, root string) {
+	t.Helper()
 	// A component naming a text that is not in the tree is an error.
 	missing := testComponents()
 	missing[0].Texts = []licenseText{vendored("no-such-text.txt")}
@@ -516,6 +646,34 @@ func TestRepositoryCComponents(t *testing.T) {
 	if err != nil || len(problems) > 0 {
 		t.Fatalf("registry: %v %v", err, problems)
 	}
+	expected, libraries := expectedCComponents(t, rows)
+	comps, err := CComponents(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(comps) != expected || expected < 20 {
+		t.Fatalf("%d C components, the registry's linked rows give %d", len(comps), expected)
+	}
+	byName := checkCComponentRecords(t, comps)
+	checkRuntimeComponents(t, root, byName)
+	checkPackageURLs(t, comps)
+	checkNoFiatAndSBOM(t, root, byName, libraries, len(comps))
+}
+
+func checkNoFiatAndSBOM(t *testing.T, root string, byName map[string]Component, libraries map[string]bool, n int) {
+	t.Helper()
+	if _, ok := byName["fiat-crypto"]; ok || libraries["fiat"] {
+		t.Error("fiat-crypto is listed although no linked row has that origin")
+	}
+	sbom, err := ProvenanceComponents(root)
+	if err != nil || len(sbom) != n {
+		t.Fatalf("SBOM components %d %v, license index %d", len(sbom), err, n)
+	}
+}
+
+// expectedCComponents counts the components the linked rows give.
+func expectedCComponents(t *testing.T, rows []ProvenanceRow) (int, map[string]bool) {
+	t.Helper()
 	perFile := map[string]bool{"extracted": true, "adapter": true, "krmllib": true, "cryptogen": true, "unverified": true}
 	perLibrary := map[string]bool{"hacl": true, "fiat": true, "mlkem-native": true}
 	notAComponent := map[string]bool{"own": true} // our hand-written C: UmbraVOX itself
@@ -537,13 +695,11 @@ func TestRepositoryCComponents(t *testing.T) {
 		}
 	}
 	expected += len(libraries)
-	comps, err := CComponents(root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(comps) != expected || expected < 20 {
-		t.Fatalf("%d C components, the registry's linked rows give %d", len(comps), expected)
-	}
+	return expected, libraries
+}
+
+func checkCComponentRecords(t *testing.T, comps []Component) map[string]Component {
+	t.Helper()
 	byName := map[string]Component{}
 	for _, c := range comps {
 		if c.Group != "C component" || len(c.CDX.Licenses) == 0 || len(c.Texts) == 0 {
@@ -554,6 +710,13 @@ func TestRepositoryCComponents(t *testing.T) {
 		}
 		byName[c.CDX.Name] = c
 	}
+	return byName
+}
+
+// checkRuntimeComponents: the expected components are there, the runtime
+// files by their own hash.
+func checkRuntimeComponents(t *testing.T, root string, byName map[string]Component) {
+	t.Helper()
 	for _, name := range []string{"hacl-star", "mlkem-native", "karamel-krmllib-prims", "cryptogen-aes256",
 		"umbravox-extracted-Impl_AES256GCM_Api", "umbravox-extracted-Impl_SHA256_Api",
 		"umbravox-adapter-aesgcm", "umbravox-adapter-sha256"} {
@@ -573,6 +736,10 @@ func TestRepositoryCComponents(t *testing.T) {
 			checkFileComponent(t, root, c, file)
 		}
 	}
+}
+
+func checkPackageURLs(t *testing.T, comps []Component) {
+	t.Helper()
 	// The vendored libraries carry the package URL of the commit the tree
 	// holds and the license recorded for them (review of the B5 fix: the
 	// moved reader had dropped the package URLs). A file of our own making
@@ -583,13 +750,6 @@ func TestRepositoryCComponents(t *testing.T) {
 		} else if c.CDX.PURL != "" {
 			t.Errorf("%s: package URL %q on a file of our own making", c.CDX.Name, c.CDX.PURL)
 		}
-	}
-	if _, ok := byName["fiat-crypto"]; ok || libraries["fiat"] {
-		t.Error("fiat-crypto is listed although no linked row has that origin")
-	}
-	sbom, err := ProvenanceComponents(root)
-	if err != nil || len(sbom) != len(comps) {
-		t.Fatalf("SBOM components %d %v, license index %d", len(sbom), err, len(comps))
 	}
 }
 
@@ -616,14 +776,7 @@ func syntheticRegistry(t *testing.T, rows ...string) string {
 
 func TestCComponentsRefuseLinkedOriginWithoutRule(t *testing.T) {
 	for _, origin := range []string{"pqclean", "monocypher"} {
-		root := syntheticRegistry(t, "csrc/x.c\t"+origin+"\truntime\t-\t-\tlinked")
-		_, err := CComponents(root)
-		if err == nil || !strings.Contains(err.Error(), `origin "`+origin+`" has no component rule`) {
-			t.Errorf("%s: a linked row accepted: %v", origin, err)
-		}
-		if _, err := ProvenanceComponents(root); err == nil {
-			t.Errorf("%s: ProvenanceComponents accepted a linked row", origin)
-		}
+		checkLinkedOriginRefused(t, origin)
 	}
 	// Not linked: no component, no error.
 	root := syntheticRegistry(t,
@@ -637,6 +790,18 @@ func TestCComponentsRefuseLinkedOriginWithoutRule(t *testing.T) {
 	root = syntheticRegistry(t, "csrc/x.c\town\truntime\t-\t-\thelper")
 	if comps, err = CComponents(root); err != nil || len(comps) != 0 {
 		t.Errorf("an own row gave %d components, %v", len(comps), err)
+	}
+}
+
+func checkLinkedOriginRefused(t *testing.T, origin string) {
+	t.Helper()
+	root := syntheticRegistry(t, "csrc/x.c\t"+origin+"\truntime\t-\t-\tlinked")
+	_, err := CComponents(root)
+	if err == nil || !strings.Contains(err.Error(), `origin "`+origin+`" has no component rule`) {
+		t.Errorf("%s: a linked row accepted: %v", origin, err)
+	}
+	if _, err := ProvenanceComponents(root); err == nil {
+		t.Errorf("%s: ProvenanceComponents accepted a linked row", origin)
 	}
 }
 
@@ -688,9 +853,19 @@ func checkVendoredRecord(t *testing.T, c Component) {
 	if c.CDX.PURL != w.purl {
 		t.Errorf("%s: purl %q, want %s", c.CDX.Name, c.CDX.PURL, w.purl)
 	}
-	if c.License != w.license || len(c.CDX.Licenses) != 1 || c.CDX.Licenses[0].License == nil || c.CDX.Licenses[0].License.ID != w.license {
-		t.Errorf("%s: license %s (%d choices), want %s alone", c.CDX.Name, c.License, len(c.CDX.Licenses), w.license)
+	checkVendoredLicense(t, c, w.license)
+}
+
+func checkVendoredLicense(t *testing.T, c Component, license string) {
+	t.Helper()
+	if c.License != license || len(c.CDX.Licenses) != 1 || c.CDX.Licenses[0].License == nil || c.CDX.Licenses[0].License.ID != license {
+		t.Errorf("%s: license %s (%d choices), want %s alone", c.CDX.Name, c.License, len(c.CDX.Licenses), license)
 	}
+	checkVendoredShape(t, c)
+}
+
+func checkVendoredShape(t *testing.T, c Component) {
+	t.Helper()
 	if c.Group != "C component" || len(c.Texts) == 0 || c.Copyright == "" || c.CDX.Description == "" {
 		t.Errorf("%s: without group, texts, copyright or description: %+v", c.CDX.Name, c)
 	}
@@ -727,6 +902,12 @@ func TestCComponentsVendoredLibraries(t *testing.T) {
 			t.Errorf("%s is not a component", name)
 		}
 	}
+	checkSBOMMatchesIndex(t, root, comps)
+}
+
+// checkSBOMMatchesIndex: the SBOM and the license index list the same.
+func checkSBOMMatchesIndex(t *testing.T, root string, comps []Component) {
+	t.Helper()
 	sbom, err := ProvenanceComponents(root)
 	if err != nil || len(sbom) != len(comps) {
 		t.Fatalf("SBOM components %d %v, license index %d", len(sbom), err, len(comps))
@@ -757,6 +938,35 @@ func TestRepositoryPackageProvenance(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	hs := repositoryHaskellComponents(t)
+	comps := append(append(bundled, hs...), c...)
+	reg := mustRegistry(t, testRegistry)
+	p, ref, err := WriteProvenance(root, t.TempDir(), testBinding(reg), comps, testSource.CommitTime, testToolchain())
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkFullRecord(t, p, ref)
+	// A second run writes byte for byte the same provenance.
+	_, ref2, err := WriteProvenance(root, t.TempDir(), testBinding(reg), reversed(comps), testSource.CommitTime, testToolchain())
+	if err != nil || ref2 != ref {
+		t.Errorf("second run differs: %+v %v", ref2, err)
+	}
+	t.Logf("package of the repository: %d bundled, %d Haskell, %d C components; %d license texts", len(bundled), len(hs), len(c), ref.LicenseTexts)
+}
+
+func checkFullRecord(t *testing.T, p PackageProvenance, ref ProvenanceRef) {
+	t.Helper()
+	if ref.LicenseTexts < 15 || ref.SBOMSHA256 == "" || ref.NoticesSHA256 == "" {
+		t.Fatalf("incomplete record %+v", ref)
+	}
+	if len(p.Texts) != ref.LicenseTexts {
+		t.Errorf("%d texts read, %d recorded", len(p.Texts), ref.LicenseTexts)
+	}
+}
+
+// repositoryHaskellComponents are those of a plan like the repository's.
+func repositoryHaskellComponents(t *testing.T) []Component {
+	t.Helper()
 	hs, err := HaskellComponents([]byte(`{"install-plan":[
 		{"id":"base-4.22.0.0-9f07","type":"pre-existing","pkg-name":"base","pkg-version":"4.22.0.0","depends":["ghc-prim-0.14.0-abc","rts-1.0.2","ghc-internal-9.1401-abc","ghc-bignum-1.3-abc"]},
 		{"id":"ghc-prim-0.14.0-abc","type":"pre-existing","pkg-name":"ghc-prim","pkg-version":"0.14.0","depends":["rts-1.0.2"]},
@@ -770,24 +980,7 @@ func TestRepositoryPackageProvenance(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	comps := append(append(bundled, hs...), c...)
-	reg := mustRegistry(t, testRegistry)
-	p, ref, err := WriteProvenance(root, t.TempDir(), testBinding(reg), comps, testSource.CommitTime, testToolchain())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if ref.LicenseTexts < 15 || ref.SBOMSHA256 == "" || ref.NoticesSHA256 == "" {
-		t.Fatalf("incomplete record %+v", ref)
-	}
-	if len(p.Texts) != ref.LicenseTexts {
-		t.Errorf("%d texts read, %d recorded", len(p.Texts), ref.LicenseTexts)
-	}
-	// A second run writes byte for byte the same provenance.
-	_, ref2, err := WriteProvenance(root, t.TempDir(), testBinding(reg), reversed(comps), testSource.CommitTime, testToolchain())
-	if err != nil || ref2 != ref {
-		t.Errorf("second run differs: %+v %v", ref2, err)
-	}
-	t.Logf("package of the repository: %d bundled, %d Haskell, %d C components; %d license texts", len(bundled), len(hs), len(c), ref.LicenseTexts)
+	return hs
 }
 
 // WriteProvenance refuses an epoch that is not the source commit's time

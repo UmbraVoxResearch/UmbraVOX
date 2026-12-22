@@ -869,11 +869,13 @@ func TestScenarioChecksAreRecordedSteps(t *testing.T) {
 	// A step recorded on failure only: r.step(name, err) as the whole
 	// body of an `if err != nil {` branch, not followed by the same step
 	// recorded on pass. The scenario functions are tnManual, tnLAN,
-	// tnDHT, tnNAT and tnJourneys.
-	branch := regexp.MustCompile(`(?m)^\t+if (?:[a-z][A-Za-z0-9]* :?= .*; )?err != nil \{\n\t+r\.step\("([^"]+)", err\)\n\t+return\n\t\}\n`)
+	// tnDHT, tnNAT, tnJourneys and tnAT10, and the parts they are split
+	// into.
+	branch := regexp.MustCompile(`(?m)^\t+if (?:[a-z][A-Za-z0-9]* :?= .*; )?err != nil \{\n\t+r\.step\("([^"]+)", err\)\n\t+return(?: false)?\n\t\}\n`)
 	passed := regexp.MustCompile(`^\t+r\.step\("([^"]+)", nil\)`)
-	for _, fn := range []string{"tnManual", "tnLAN", "tnDHT", "tnNAT", "tnJourneys", "tnAT10"} {
-		i := strings.Index(src, "func "+fn+"(r *tnRun) {\n")
+	for _, fn := range []string{"tnManual", "tnOtherIdentityRefused", "tnLAN", "tnLANOptOut", "tnDHT", "tnChurn",
+		"tnNAT", "tnJourneys", "tnJourneyLAN", "tnJourneyDHT", "tnJourneyManual", "tnAT10"} {
+		i := strings.Index(src, "func "+fn+"(r *tnRun")
 		if i < 0 {
 			t.Fatalf("%s not found", fn)
 		}
@@ -889,8 +891,12 @@ func TestScenarioChecksAreRecordedSteps(t *testing.T) {
 		}
 	}
 	// The manual scenario's refusal checks are each a recorded step that
-	// stops the scenario (the last one is the function's result).
-	i := strings.Index(src, "func tnManual(r *tnRun) {\n")
+	// stops the scenario (the last one is the function's result), and the
+	// scenario runs them.
+	if !strings.Contains(src, "\n\ttnOtherIdentityRefused(r, fps[\"a1\"])\n}\n") {
+		t.Error("tnManual no longer ends with the refusal checks")
+	}
+	i := strings.Index(src, "func tnOtherIdentityRefused(r *tnRun, pinned string) {\n")
 	if i < 0 {
 		t.Fatal("tnManual not found")
 	}

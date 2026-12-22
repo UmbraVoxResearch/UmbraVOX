@@ -91,6 +91,13 @@ func TestCompareArtifacts(t *testing.T) {
 	if ts, all := CompareArtifacts([]Artifact{a}, []Artifact{b}); all || ts[0].Equal || ts[0].SizeDiff != 2 {
 		t.Fatalf("differing package compared equal: %+v", ts)
 	}
+	checkSingleDifferences(t, a)
+	checkTargetSets(t, a)
+}
+
+// checkSingleDifferences: any one difference makes a build unequal.
+func checkSingleDifferences(t *testing.T, a Artifact) {
+	t.Helper()
 	oneDiff := func(mutate func(x *Artifact)) {
 		x := art("linux-x86_64", "aa", 10)
 		mutate(&x)
@@ -110,6 +117,10 @@ func TestCompareArtifacts(t *testing.T) {
 	// Review R08/R12: a second build whose provenance record differs (here:
 	// one license text fewer) is not the same package.
 	oneDiff(func(x *Artifact) { x.Provenance.LicenseTexts++ })
+}
+
+func checkTargetSets(t *testing.T, a Artifact) {
+	t.Helper()
 	// A target missing from or extra in the second build is never reproducible.
 	if ts, all := CompareArtifacts([]Artifact{a}, nil); all || ts[0].SHA256Repro != "" {
 		t.Fatalf("missing target accepted: %+v", ts)
@@ -135,9 +146,19 @@ func TestReproRecord(t *testing.T) {
 	m.Targets = first
 	const digest = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 
+	got := checkEqualBuildRecord(t, root, &m, reg, first, digest)
+	rec, got := checkDifferingBuildRecord(t, root, &m, reg, first, digest)
+	checkRecordFaults(t, root, rec)
+	checkRecordBinding(t, got, m, digest)
+	checkRecordFiles(t, root, digest)
+}
+
+// checkEqualBuildRecord is the positive control; it returns the loaded record.
+func checkEqualBuildRecord(t *testing.T, root string, m *Manifest, reg *Registry, first []Artifact, digest string) *ReproRecord {
+	t.Helper()
 	// Positive control: a second, equal build is REPRODUCIBLE, round-trips
 	// through the record file and binds to its manifest.
-	rec, err := NewReproRecord(&m, digest, "tok2", "dist-newstyle/mvp-profile-repro-tok2", "build/vm-output/cabal-build-repro.log", 203, reg, first)
+	rec, err := NewReproRecord(m, digest, "tok2", "dist-newstyle/mvp-profile-repro-tok2", "build/vm-output/cabal-build-repro.log", 203, reg, first)
 	if err != nil || rec.Status != ReproReproducible {
 		t.Fatalf("equal build: %v %+v", err, rec)
 	}
@@ -152,24 +173,33 @@ func TestReproRecord(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := got.Binds(&m, digest); err != nil {
+	if err := got.Binds(m, digest); err != nil {
 		t.Fatalf("record does not bind: %v", err)
 	}
+	return got
+}
 
+func checkDifferingBuildRecord(t *testing.T, root string, m *Manifest, reg *Registry, first []Artifact, digest string) (ReproRecord, *ReproRecord) {
+	t.Helper()
 	// A differing second build is recorded NOT-REPRODUCIBLE and never binds as equal.
 	second := append([]Artifact(nil), first...)
 	second[0].SHA256 = "ff"
-	rec, err = NewReproRecord(&m, digest, "tok3", "d", "l", 203, reg, second)
+	rec, err := NewReproRecord(m, digest, "tok3", "d", "l", 203, reg, second)
 	if err != nil || rec.Status != ReproNotReproducible || rec.Targets[0].Equal {
 		t.Fatalf("differing build: %v %+v", err, rec)
 	}
 	if _, err := WriteReproRecord(root, rec); err != nil {
 		t.Fatal(err)
 	}
-	if got, err = LoadReproRecord(root, digest); err != nil || got.Status != ReproNotReproducible {
+	got, err := LoadReproRecord(root, digest)
+	if err != nil || got.Status != ReproNotReproducible {
 		t.Fatalf("record not replaced by the newer verdict: %v %+v", err, got)
 	}
+	return rec, got
+}
 
+func checkRecordFaults(t *testing.T, root string, rec ReproRecord) {
+	t.Helper()
 	// Fault controls on the record itself.
 	bad := map[string]func(*ReproRecord){
 		"one run token":        func(r *ReproRecord) { r.ReproRunToken = r.DistRunToken },
@@ -204,7 +234,10 @@ func TestReproRecord(t *testing.T) {
 	if err := r.Check(); err == nil {
 		t.Error("NOT-REPRODUCIBLE with equal targets accepted")
 	}
+}
 
+func checkRecordBinding(t *testing.T, got *ReproRecord, m Manifest, digest string) {
+	t.Helper()
 	// Binding: another dist/ (digest, source, registry, version, run).
 	if err := got.Binds(&m, "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"); err == nil {
 		t.Error("record bound to another manifest digest")
@@ -224,6 +257,10 @@ func TestReproRecord(t *testing.T) {
 	if err := got.Binds(&other, digest); err == nil {
 		t.Error("record bound to another version")
 	}
+}
+
+func checkRecordFiles(t *testing.T, root, digest string) {
+	t.Helper()
 	// Unknown fields and a missing record are refused.
 	if err := os.WriteFile(filepath.Join(root, "build", "dist-reproducibility", digest+".json"),
 		[]byte(`{"schema":1,"status":"REPRODUCIBLE","skip":true}`), 0o644); err != nil {

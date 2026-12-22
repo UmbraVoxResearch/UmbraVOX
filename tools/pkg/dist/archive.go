@@ -12,6 +12,7 @@ import (
 	"io"
 	"os"
 	"path"
+	"slices"
 	"strings"
 )
 
@@ -121,15 +122,8 @@ type inspected struct {
 
 func inspect(file, root string) (inspected, error) {
 	var out inspected
-	st, err := os.Lstat(file)
-	if err != nil {
+	if err := checkArchiveFile(file); err != nil {
 		return out, err
-	}
-	if !st.Mode().IsRegular() {
-		return out, fmt.Errorf("%s: not a regular file", file)
-	}
-	if st.Size() == 0 || st.Size() > maxArchiveBytes {
-		return out, fmt.Errorf("%s: size %d out of bounds", file, st.Size())
 	}
 	f, err := os.Open(file)
 	if err != nil {
@@ -153,6 +147,22 @@ func inspect(file, root string) (inspected, error) {
 	return out, nil
 }
 
+// checkArchiveFile refuses anything but a regular file within the size
+// bounds.
+func checkArchiveFile(file string) error {
+	st, err := os.Lstat(file)
+	if err != nil {
+		return err
+	}
+	if !st.Mode().IsRegular() {
+		return fmt.Errorf("%s: not a regular file", file)
+	}
+	if st.Size() == 0 || st.Size() > maxArchiveBytes {
+		return fmt.Errorf("%s: size %d out of bounds", file, st.Size())
+	}
+	return nil
+}
+
 func scanTar(tr *tar.Reader, root string, out *inspected) (map[string]bool, error) {
 	seen := map[string]bool{}
 	out.hardening = map[string]ELFHardening{}
@@ -168,21 +178,29 @@ func scanTar(tr *tar.Reader, root string, out *inspected) (map[string]bool, erro
 		if err != nil {
 			return nil, err
 		}
-		rel, err := memberName(h.Name, root)
-		if err != nil {
+		if err := scanEntry(tr, h, root, seen, out); err != nil {
 			return nil, err
 		}
-		if seen[rel] {
-			return nil, fmt.Errorf("duplicate entry %s", h.Name)
-		}
-		if err := checkEntry(tr, h, rel, out.hardening); err != nil {
-			return nil, err
-		}
-		if err := readProvenanceMember(tr, h, rel, &out.provenance); err != nil {
-			return nil, err
-		}
-		seen[rel] = true
 	}
+}
+
+// scanEntry checks one entry and marks its name as seen.
+func scanEntry(tr *tar.Reader, h *tar.Header, root string, seen map[string]bool, out *inspected) error {
+	rel, err := memberName(h.Name, root)
+	if err != nil {
+		return err
+	}
+	if seen[rel] {
+		return fmt.Errorf("duplicate entry %s", h.Name)
+	}
+	if err := checkEntry(tr, h, rel, out.hardening); err != nil {
+		return err
+	}
+	if err := readProvenanceMember(tr, h, rel, &out.provenance); err != nil {
+		return err
+	}
+	seen[rel] = true
+	return nil
 }
 
 // isProvenanceMember reports whether rel is one of the package's
@@ -195,19 +213,24 @@ func isProvenanceMember(rel string) bool {
 // readProvenanceMember keeps the bytes of a provenance member (the
 // entry's type and size were checked by checkEntry).
 func readProvenanceMember(tr *tar.Reader, h *tar.Header, rel string, p *PackageProvenance) error {
-	switch {
-	case !isProvenanceMember(rel) || h.Typeflag != tar.TypeReg:
+	if !isProvenanceMember(rel) || h.Typeflag != tar.TypeReg {
 		return nil
 	}
 	body, err := io.ReadAll(io.LimitReader(tr, maxEntryBytes+1))
 	if err != nil {
 		return fmt.Errorf("entry %s: unreadable: %w", h.Name, err)
 	}
+	return p.addMember(h.Name, rel, body)
+}
+
+// addMember keeps the body of the provenance member rel (the entry name).
+func (p *PackageProvenance) addMember(entry, rel string, body []byte) error {
 	switch rel {
 	case BuildInfoFile:
-		p.Info, err = parseBuildInfo(body)
+		info, err := parseBuildInfo(body)
+		p.Info = info
 		if err != nil {
-			return fmt.Errorf("entry %s: %w", h.Name, err)
+			return fmt.Errorf("entry %s: %w", entry, err)
 		}
 	case SBOMFile:
 		p.SBOM = body
@@ -216,7 +239,7 @@ func readProvenanceMember(tr *tar.Reader, h *tar.Header, rel string, p *PackageP
 	default:
 		name := strings.TrimPrefix(rel, PackageLicensesDir+"/")
 		if _, dup := p.Texts[name]; dup {
-			return fmt.Errorf("entry %s: listed twice", h.Name)
+			return fmt.Errorf("entry %s: listed twice", entry)
 		}
 		p.Texts[name] = body
 	}
@@ -227,14 +250,8 @@ func readProvenanceMember(tr *tar.Reader, h *tar.Header, rel string, p *PackageP
 // absolute, unclean, traversing or foreign names.
 func memberName(name, root string) (string, error) {
 	trimmed := strings.TrimSuffix(name, "/")
-	if trimmed == "" || path.IsAbs(trimmed) || path.Clean(trimmed) != trimmed ||
-		strings.Contains(trimmed, "\\") {
+	if !safeEntryName(trimmed) {
 		return "", fmt.Errorf("unsafe entry name %q", name)
-	}
-	for _, part := range strings.Split(trimmed, "/") {
-		if part == ".." || part == "." {
-			return "", fmt.Errorf("unsafe entry name %q", name)
-		}
 	}
 	if trimmed == root {
 		return ".", nil
@@ -243,6 +260,21 @@ func memberName(name, root string) (string, error) {
 		return "", fmt.Errorf("entry %q outside %s/", name, root)
 	}
 	return strings.TrimPrefix(trimmed, root+"/"), nil
+}
+
+// safeEntryName reports whether an entry name is relative, clean, without a
+// backslash and without "." or ".." parts.
+func safeEntryName(trimmed string) bool {
+	if trimmed == "" || path.IsAbs(trimmed) || path.Clean(trimmed) != trimmed ||
+		strings.Contains(trimmed, "\\") {
+		return false
+	}
+	for _, part := range strings.Split(trimmed, "/") {
+		if part == ".." || part == "." {
+			return false
+		}
+	}
+	return true
 }
 
 func checkEntry(tr *tar.Reader, h *tar.Header, rel string, hardened map[string]ELFHardening) error {
@@ -256,15 +288,13 @@ func checkEntry(tr *tar.Reader, h *tar.Header, rel string, hardened map[string]E
 	if h.Size < 0 || h.Size > maxEntryBytes {
 		return fmt.Errorf("entry %s: size %d out of bounds", h.Name, h.Size)
 	}
-	for _, m := range elfMembers {
-		if rel == m {
-			hd, err := checkELF(tr, h)
-			if err != nil {
-				return err
-			}
-			hardened[rel] = hd
-			return nil
+	if slices.Contains(elfMembers, rel) {
+		hd, err := checkELF(tr, h)
+		if err != nil {
+			return err
 		}
+		hardened[rel] = hd
+		return nil
 	}
 	if strings.HasPrefix(rel, "bin/") {
 		return checkLauncher(tr, h)
@@ -308,13 +338,21 @@ func checkELF(r io.Reader, h *tar.Header) (ELFHardening, error) {
 	if err != nil {
 		return ELFHardening{}, fmt.Errorf("entry %s: %w", h.Name, err)
 	}
-	if hd.RELRO != RelroFull {
-		return ELFHardening{}, fmt.Errorf("entry %s: %s RELRO, want full (GNU_RELRO segment and BIND_NOW; owner decision REV-D4)", h.Name, hd.RELRO)
-	}
-	if !hd.NX {
-		return ELFHardening{}, fmt.Errorf("entry %s: no non-executable stack (GNU_STACK header without execute; owner decision REV-D4)", h.Name)
+	if err := requireHardened(h.Name, hd); err != nil {
+		return ELFHardening{}, err
 	}
 	return hd, nil
+}
+
+// requireHardened demands full RELRO and a non-executable stack.
+func requireHardened(entry string, hd ELFHardening) error {
+	if hd.RELRO != RelroFull {
+		return fmt.Errorf("entry %s: %s RELRO, want full (GNU_RELRO segment and BIND_NOW; owner decision REV-D4)", entry, hd.RELRO)
+	}
+	if !hd.NX {
+		return fmt.Errorf("entry %s: no non-executable stack (GNU_STACK header without execute; owner decision REV-D4)", entry)
+	}
+	return nil
 }
 
 // readHardening reads what the ELF headers say about an executable, the
@@ -327,43 +365,59 @@ func checkELF(r io.Reader, h *tar.Header) (ELFHardening, error) {
 // this does not trust).
 func readHardening(ef *elf.File, data []byte) (ELFHardening, error) {
 	var hd ELFHardening
-	relro, interp, nx, bindNow := false, false, false, false
-	for _, p := range ef.Progs {
-		switch p.Type {
-		case elf.PT_GNU_RELRO:
-			relro = true
-		case elf.PT_INTERP:
-			interp = true
-		case elf.PT_GNU_STACK:
-			nx = p.Flags&elf.PF_X == 0
-		case elf.PT_DYNAMIC:
-			var err error
-			if bindNow, err = dynamicBindsNow(ef.ByteOrder, data, p); err != nil {
-				return hd, err
-			}
-		}
+	segs, err := readSegments(ef, data)
+	if err != nil {
+		return hd, err
 	}
 	switch ef.Type {
 	case elf.ET_EXEC:
 		hd.PIE = false
 	case elf.ET_DYN:
-		if !interp {
+		if !segs.interp {
 			return hd, errors.New("ET_DYN without an interpreter: a shared object, not an executable")
 		}
 		hd.PIE = true
 	default:
 		return hd, fmt.Errorf("ELF type %v is not an executable", ef.Type)
 	}
-	switch {
-	case !relro:
-		hd.RELRO = RelroNone
-	case bindNow:
-		hd.RELRO = RelroFull
-	default:
-		hd.RELRO = RelroPartial
-	}
-	hd.NX = nx
+	hd.RELRO = segs.relroLevel()
+	hd.NX = segs.nx
 	return hd, nil
+}
+
+// elfSegments is what the program headers say.
+type elfSegments struct {
+	relro, interp, nx, bindNow bool
+}
+
+func readSegments(ef *elf.File, data []byte) (elfSegments, error) {
+	var s elfSegments
+	for _, p := range ef.Progs {
+		switch p.Type {
+		case elf.PT_GNU_RELRO:
+			s.relro = true
+		case elf.PT_INTERP:
+			s.interp = true
+		case elf.PT_GNU_STACK:
+			s.nx = p.Flags&elf.PF_X == 0
+		case elf.PT_DYNAMIC:
+			var err error
+			if s.bindNow, err = dynamicBindsNow(ef.ByteOrder, data, p); err != nil {
+				return s, err
+			}
+		}
+	}
+	return s, nil
+}
+
+func (s elfSegments) relroLevel() string {
+	switch {
+	case !s.relro:
+		return RelroNone
+	case s.bindNow:
+		return RelroFull
+	}
+	return RelroPartial
 }
 
 // dynamicBindsNow walks the Elf64_Dyn array of the PT_DYNAMIC segment

@@ -60,18 +60,25 @@ func ReadProvenance(root string) ([]ProvenanceRow, []string, error) {
 			continue
 		}
 		r := ProvenanceRow{c[0], c[1], c[2], c[3], c[4], c[5], n}
-		if !ProvenanceOrigins[r.Origin] {
-			problems = append(problems, fmt.Sprintf("%s:%d: unknown origin %q", ProvenancePath, n, r.Origin))
-		}
-		if !ProvenanceRoles[r.Role] {
-			problems = append(problems, fmt.Sprintf("%s:%d: unknown role %q", ProvenancePath, n, r.Role))
-		}
-		if r.Role == "unused" && strings.TrimSpace(r.Note) == "" {
-			problems = append(problems, fmt.Sprintf("%s:%d: %s is unused without a note saying why", ProvenancePath, n, r.Path))
-		}
+		problems = append(problems, r.problems()...)
 		rows = append(rows, r)
 	}
 	return rows, problems, sc.Err()
+}
+
+// problems lists what is wrong with a well-shaped row.
+func (r ProvenanceRow) problems() []string {
+	var problems []string
+	if !ProvenanceOrigins[r.Origin] {
+		problems = append(problems, fmt.Sprintf("%s:%d: unknown origin %q", ProvenancePath, r.Line, r.Origin))
+	}
+	if !ProvenanceRoles[r.Role] {
+		problems = append(problems, fmt.Sprintf("%s:%d: unknown role %q", ProvenancePath, r.Line, r.Role))
+	}
+	if r.Role == "unused" && strings.TrimSpace(r.Note) == "" {
+		problems = append(problems, fmt.Sprintf("%s:%d: %s is unused without a note saying why", ProvenancePath, r.Line, r.Path))
+	}
+	return problems
 }
 
 // fileSHA256 is the SHA-256 of a file's bytes.

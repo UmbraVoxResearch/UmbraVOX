@@ -98,11 +98,8 @@ func ParseRegistry(data []byte) (*Registry, error) {
 }
 
 func (r *Registry) validate() error {
-	if r.Schema != 1 {
-		return fmt.Errorf("unsupported schema %d", r.Schema)
-	}
-	if strings.TrimSpace(r.Revision) == "" {
-		return fmt.Errorf("revision missing")
+	if err := r.validateHeader(); err != nil {
+		return err
 	}
 	seen := map[string]bool{}
 	required := 0
@@ -114,18 +111,11 @@ func (r *Registry) validate() error {
 			return fmt.Errorf("duplicate target id %q", t.ID)
 		}
 		seen[t.ID] = true
-		switch t.Support {
-		case SupportRequired:
+		if err := t.validateSupport(); err != nil {
+			return err
+		}
+		if t.Support == SupportRequired {
 			required++
-			if err := t.validateRequired(); err != nil {
-				return err
-			}
-		case SupportResearch:
-			if t.Reason == "" {
-				return fmt.Errorf("research target %s: reason missing", t.ID)
-			}
-		default:
-			return fmt.Errorf("target %s: unknown support state %q", t.ID, t.Support)
 		}
 	}
 	if required == 0 {
@@ -134,7 +124,32 @@ func (r *Registry) validate() error {
 	return nil
 }
 
-func (t Target) validateRequired() error {
+func (r *Registry) validateHeader() error {
+	if r.Schema != 1 {
+		return fmt.Errorf("unsupported schema %d", r.Schema)
+	}
+	if strings.TrimSpace(r.Revision) == "" {
+		return fmt.Errorf("revision missing")
+	}
+	return nil
+}
+
+// validateSupport checks what the target's support state demands.
+func (t Target) validateSupport() error {
+	switch t.Support {
+	case SupportRequired:
+		return t.validateRequired()
+	case SupportResearch:
+		if t.Reason == "" {
+			return fmt.Errorf("research target %s: reason missing", t.ID)
+		}
+		return nil
+	}
+	return fmt.Errorf("target %s: unknown support state %q", t.ID, t.Support)
+}
+
+// missingFields names the empty fields a required target must fill.
+func (t Target) missingFields() []string {
 	missing := []string{}
 	for name, v := range map[string]string{
 		"os": t.OS, "arch": t.Arch, "abi": t.ABI, "profile": t.Profile,
@@ -145,6 +160,11 @@ func (t Target) validateRequired() error {
 			missing = append(missing, name)
 		}
 	}
+	return missing
+}
+
+func (t Target) validateRequired() error {
+	missing := t.missingFields()
 	if len(missing) > 0 {
 		return fmt.Errorf("required target %s: missing %s", t.ID, strings.Join(missing, ", "))
 	}

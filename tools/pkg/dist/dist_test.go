@@ -438,17 +438,28 @@ func TestInspectArchive(t *testing.T) {
 	if err := ValidateHardening(want, h); err != nil {
 		t.Errorf("record equal to the measurement refused: %v", err)
 	}
+	checkPIEArchive(t, file, root)
+	checkHardeningRecords(t, want)
+}
+
+// checkPIEArchive: a PIE build is accepted and recorded.
+func checkPIEArchive(t *testing.T, file, root string) {
+	t.Helper()
 	// A PIE build (if the toolchain ever links one) is accepted and recorded.
 	pie := withMember(goodEntries(t, root), root+"/libexec/umbravox",
 		hardenedELF(elfState{pie: true, relro: true, bindNow: true, machine: elf.EM_X86_64}), 0o755)
 	writeArchive(t, file, pie)
-	h, err = InspectArchive(file, root)
+	h, err := InspectArchive(file, root)
 	if err != nil {
 		t.Fatalf("PIE archive: %v", err)
 	}
 	if !h["libexec/umbravox"].PIE || h["libexec/umbravox-headless"].PIE {
 		t.Errorf("PIE not read as measured: %+v", h)
 	}
+}
+
+func checkHardeningRecords(t *testing.T, want map[string]ELFHardening) {
+	t.Helper()
 	// The record must say exactly what the bytes say.
 	for name, rec := range map[string]map[string]ELFHardening{
 		"nil":            nil,
@@ -669,6 +680,21 @@ func TestFinalizeAndVerify(t *testing.T) {
 	if _, err := Verify(root, reg, src); err != nil {
 		t.Fatalf("verify: %v", err)
 	}
+	checkStaleRefused(t, root, reg)
+	checkManifestProvenance(t, root, reg, arts)
+	if _, err := Verify(root, mustRegistry(t, strings.Replace(testRegistry, `"t1"`, `"t2"`, 1)), src); err == nil {
+		t.Error("changed registry accepted")
+	}
+	// A second finalisation never overwrites an existing dist/.
+	if err := Finalize(root, NewManifest("tok2", testVersion, src, reg), arts); err == nil {
+		t.Error("finalize over existing dist/ accepted")
+	}
+	checkDistTampering(t, root, reg)
+}
+
+// checkStaleRefused: another commit or a changed tree.
+func checkStaleRefused(t *testing.T, root string, reg *Registry) {
+	t.Helper()
 	// Stale source, dirty tree, changed registry.
 	if _, err := Verify(root, reg, Source{Commit: strings.Repeat("f", 40), Tree: testTree, CommitTime: testSource.CommitTime}); err == nil {
 		t.Error("other commit accepted")
@@ -676,6 +702,11 @@ func TestFinalizeAndVerify(t *testing.T) {
 	if _, err := Verify(root, reg, Source{Commit: testCommit, Tree: testTree, CommitTime: testSource.CommitTime, Dirty: true, DirtyDigest: strings.Repeat("d", 64)}); err == nil {
 		t.Error("changed working tree accepted")
 	}
+}
+
+func checkManifestProvenance(t *testing.T, root string, reg *Registry, arts []Artifact) {
+	t.Helper()
+	src := testSource
 	// Review R08/R12: the manifest's provenance record must be what the
 	// package holds.
 	manifestPath := filepath.Join(root, "dist", "BUILD-MANIFEST.json")
@@ -694,13 +725,11 @@ func TestFinalizeAndVerify(t *testing.T) {
 	if _, err := Verify(root, reg, src); err != nil {
 		t.Errorf("the manifest with the package's record refused: %v", err)
 	}
-	if _, err := Verify(root, mustRegistry(t, strings.Replace(testRegistry, `"t1"`, `"t2"`, 1)), src); err == nil {
-		t.Error("changed registry accepted")
-	}
-	// A second finalisation never overwrites an existing dist/.
-	if err := Finalize(root, NewManifest("tok2", testVersion, src, reg), arts); err == nil {
-		t.Error("finalize over existing dist/ accepted")
-	}
+}
+
+func checkDistTampering(t *testing.T, root string, reg *Registry) {
+	t.Helper()
+	src := testSource
 	pkg := filepath.Join(root, "dist", "linux-x86_64", "umbravox-v0.7.0-linux-x86_64-strict.tar.gz")
 	os.WriteFile(filepath.Join(root, "dist", "linux-x86_64", "extra.bin"), []byte("x"), 0o644)
 	if _, err := Verify(root, reg, src); err == nil {
@@ -874,15 +903,22 @@ func TestInspectPackageRecordFaults(t *testing.T) {
 		"no registry path":                 {mutate: func(b *BuildInfo) { b.Registry.Path = "" }, binding: "registry path", self: "registry path"},
 	} {
 		writeArchive(t, file, withBuildInfo(t, goodEntries(t, root), root, c.mutate))
-		if _, err := InspectPackage(file, root, testBinding(reg)); err == nil || !strings.Contains(err.Error(), c.binding) {
-			t.Errorf("%s: against the build's binding %v, want a refusal naming %q", name, err, c.binding)
-		}
-		_, err := InspectArchive(file, root)
-		switch {
-		case c.self == "" && err != nil:
-			t.Errorf("%s: refused without a binding, which cannot tell: %v", name, err)
-		case c.self != "" && (err == nil || !strings.Contains(err.Error(), c.self)):
-			t.Errorf("%s: without a binding %v, want a refusal naming %q", name, err, c.self)
-		}
+		checkRecordRefusal(t, reg, file, root, name, c.binding, c.self)
+	}
+}
+
+// checkRecordRefusal: against the binding the refusal names binding; without
+// one it names self, or the package is accepted if self is empty.
+func checkRecordRefusal(t *testing.T, reg *Registry, file, root, name, binding, self string) {
+	t.Helper()
+	if _, err := InspectPackage(file, root, testBinding(reg)); err == nil || !strings.Contains(err.Error(), binding) {
+		t.Errorf("%s: against the build's binding %v, want a refusal naming %q", name, err, binding)
+	}
+	_, err := InspectArchive(file, root)
+	switch {
+	case self == "" && err != nil:
+		t.Errorf("%s: refused without a binding, which cannot tell: %v", name, err)
+	case self != "" && (err == nil || !strings.Contains(err.Error(), self)):
+		t.Errorf("%s: without a binding %v, want a refusal naming %q", name, err, self)
 	}
 }

@@ -268,33 +268,9 @@ const tnRows, tnCols = 40, 132
 var tnClientAddr = map[string]string{}
 
 func vmTestnet(args []string) int {
-	if len(args) != 1 {
-		names := make([]string, 0, len(tnScenarios))
-		for n := range tnScenarios {
-			names = append(names, n)
-		}
-		sort.Strings(names)
-		fmt.Fprintf(os.Stderr, "Usage: ./uv vm testnet <scenario>\nScenarios: %s\n", strings.Join(names, ", "))
-		return 2
-	}
-	sc, ok := tnScenarios[args[0]]
-	if !ok {
-		log.Fail(tag, fmt.Sprintf("unknown test-network scenario %q", args[0]))
-		return 2
-	}
-	repoRoot, err := repo.Root()
-	if err != nil {
-		log.Fail(tag, err.Error())
-		return 1
-	}
-	if err := sc.topo.Validate(); err != nil {
-		log.Fail(tag, "topology: "+err.Error())
-		return 1
-	}
-	image := filepath.Join(repoRoot, "build", "vm", "testnet-image", "nixos.img")
-	if _, err := os.Stat(image); err != nil {
-		log.Fail(tag, "No test-network image; run ./uv vm build-testnet-image first.")
-		return 1
+	sc, repoRoot, image, code := tnPrepare(args)
+	if code != 0 {
+		return code
 	}
 	// The clients run the installed dist/ package of this checkout, never
 	// a built bundle: the verification is `./uv check dist` (the same
@@ -305,26 +281,10 @@ func vmTestnet(args []string) int {
 		log.Fail(tag, "no installed package to run: "+err.Error()+" (./uv build produces dist/; ./uv check dist verifies it)")
 		return 1
 	}
-	vmTmp := filepath.Join(repoRoot, "build", "vm", "tmp")
-	if err := prepareTmpDir(vmTmp); err != nil {
+	r, err := newTnRun(repoRoot, sc.topo, args[0])
+	if err != nil {
 		log.Fail(tag, err.Error())
 		return 1
-	}
-	r := &tnRun{
-		repoRoot: repoRoot, topo: sc.topo,
-		tmp:     filepath.Join(vmTmp, "tn"),
-		out:     filepath.Join(repoRoot, "build", "vm-output", "testnet", args[0]),
-		clients: map[string]*testnet.VM{}, terms: map[string]*testnet.Term{},
-	}
-	if err := os.RemoveAll(r.out); err != nil {
-		log.Fail(tag, err.Error())
-		return 1
-	}
-	for _, d := range []string{r.tmp, r.out} {
-		if err := os.MkdirAll(d, 0o755); err != nil {
-			log.Fail(tag, err.Error())
-			return 1
-		}
 	}
 	// The package disk: the build's manifest and sums and the package, the
 	// verified bytes; the record of what runs goes to the run's output.
@@ -333,15 +293,102 @@ func vmTestnet(args []string) int {
 		log.Fail(tag, "staging the package: "+err.Error())
 		return 1
 	}
-	if data, err := json.MarshalIndent(r.pkg, "", "  "); err == nil {
-		if err := os.WriteFile(filepath.Join(r.out, "installed-package.json"), append(data, '\n'), 0o644); err != nil {
-			log.Fail(tag, err.Error())
-			return 1
-		}
+	if err := r.recordPackage(); err != nil {
+		log.Fail(tag, err.Error())
+		return 1
 	}
 	log.Info(tag, tnPackageLine(r.pkg))
-	ctx, cancel := context.WithTimeout(context.Background(), sc.deadline)
-	defer cancel()
+	ctx, release := tnContext(sc.deadline)
+	defer release()
+
+	tnSetAddresses(sc.topo)
+	if r.start(ctx, image, stage, sc) {
+		sc.run(r)
+	}
+	r.stopAll()
+	r.cleanup()
+	return r.report(args[0])
+}
+
+// tnPrepare resolves the scenario, the checkout and the test-network image;
+// a non-zero code is the exit status of the refusal.
+func tnPrepare(args []string) (sc tnScenario, repoRoot, image string, code int) {
+	sc, ok := tnLookup(args)
+	if !ok {
+		return sc, "", "", 2
+	}
+	repoRoot, err := repo.Root()
+	if err != nil {
+		log.Fail(tag, err.Error())
+		return sc, "", "", 1
+	}
+	if err := sc.topo.Validate(); err != nil {
+		log.Fail(tag, "topology: "+err.Error())
+		return sc, "", "", 1
+	}
+	image = filepath.Join(repoRoot, "build", "vm", "testnet-image", "nixos.img")
+	if _, err := os.Stat(image); err != nil {
+		log.Fail(tag, "No test-network image; run ./uv vm build-testnet-image first.")
+		return sc, "", "", 1
+	}
+	return sc, repoRoot, image, 0
+}
+
+// tnLookup names the scenario of the command line.
+func tnLookup(args []string) (tnScenario, bool) {
+	if len(args) != 1 {
+		names := make([]string, 0, len(tnScenarios))
+		for n := range tnScenarios {
+			names = append(names, n)
+		}
+		sort.Strings(names)
+		fmt.Fprintf(os.Stderr, "Usage: ./uv vm testnet <scenario>\nScenarios: %s\n", strings.Join(names, ", "))
+		return tnScenario{}, false
+	}
+	sc, ok := tnScenarios[args[0]]
+	if !ok {
+		log.Fail(tag, fmt.Sprintf("unknown test-network scenario %q", args[0]))
+	}
+	return sc, ok
+}
+
+// newTnRun sets up the directories of a run: a fresh output directory and
+// the run's scratch under build/vm/tmp.
+func newTnRun(repoRoot string, topo testnet.Topology, scenario string) (*tnRun, error) {
+	vmTmp := filepath.Join(repoRoot, "build", "vm", "tmp")
+	if err := prepareTmpDir(vmTmp); err != nil {
+		return nil, err
+	}
+	r := &tnRun{
+		repoRoot: repoRoot, topo: topo,
+		tmp:     filepath.Join(vmTmp, "tn"),
+		out:     filepath.Join(repoRoot, "build", "vm-output", "testnet", scenario),
+		clients: map[string]*testnet.VM{}, terms: map[string]*testnet.Term{},
+	}
+	if err := os.RemoveAll(r.out); err != nil {
+		return nil, err
+	}
+	for _, d := range []string{r.tmp, r.out} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			return nil, err
+		}
+	}
+	return r, nil
+}
+
+// recordPackage writes what the clients install to the run's output.
+func (r *tnRun) recordPackage() error {
+	data, err := json.MarshalIndent(r.pkg, "", "  ")
+	if err != nil {
+		return nil
+	}
+	return os.WriteFile(filepath.Join(r.out, "installed-package.json"), append(data, '\n'), 0o644)
+}
+
+// tnContext is the run's context: it ends at the deadline or on an
+// interrupt. release frees it.
+func tnContext(deadline time.Duration) (context.Context, func()) {
+	ctx, cancel := context.WithTimeout(context.Background(), deadline)
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
 	go func() {
@@ -350,17 +397,16 @@ func vmTestnet(args []string) int {
 			cancel()
 		}
 	}()
-	defer signal.Stop(sig)
+	return ctx, func() {
+		signal.Stop(sig)
+		cancel()
+	}
+}
 
-	for _, c := range sc.topo.Clients {
-		tnClientAddr[c.Name] = sc.topo.Address(c)
+func tnSetAddresses(topo testnet.Topology) {
+	for _, c := range topo.Clients {
+		tnClientAddr[c.Name] = topo.Address(c)
 	}
-	if r.start(ctx, image, stage, sc) {
-		sc.run(r)
-	}
-	r.stopAll()
-	r.cleanup()
-	return r.report(args[0])
 }
 
 func (r *tnRun) step(name string, err error) bool {
@@ -446,63 +492,8 @@ func (r *tnRun) start(ctx context.Context, image, stage string, sc tnScenario) b
 	if err := (&vmctl.DiskManager{}).CreateAppDisk(stage, filepath.Join(r.tmp, "app.ext2")); err != nil {
 		return r.step("prepare", fmt.Errorf("package disk: %w", err))
 	}
-	netScript, err := testnet.NetworkScript(r.topo)
-	if err != nil {
-		return r.step("prepare", err)
-	}
-	f, err := r.vmFiles("net")
-	if err != nil {
-		return r.step("prepare", err)
-	}
-	if err := r.configDisk("net", netScript, f.Config); err != nil {
-		return r.step("prepare", err)
-	}
-	ov, err := disk.CreateOverlay(base, r.tmp)
-	if err != nil {
-		return r.step("prepare", err)
-	}
-	f.Overlay = ov.Path
-	r.net, err = testnet.StartVM(ctx, "net", f, testnet.NetworkArgs(r.topo, f, testnet.Resources{MemoryMB: 512, Cores: 1}, r.tmp))
-	if err != nil {
-		return r.step("start network VM", err)
-	}
-	for i, c := range r.topo.Clients {
-		cf, err := r.vmFiles(c.Name)
-		if err != nil {
-			return r.step("prepare", err)
-		}
-		co := sc.clients(c)
-		co.Package = testnet.Package{Target: r.pkg.Target, File: filepath.Base(r.pkg.Artifact), Root: r.pkg.RootDir, SHA256: r.pkg.SHA256}
-		script, err := testnet.ClientScript(r.topo, c, co)
-		if err != nil {
-			return r.step("prepare", err)
-		}
-		if err := r.configDisk(c.Name, script, cf.Config); err != nil {
-			return r.step("prepare", err)
-		}
-		ov, err := disk.CreateOverlay(base, r.tmp)
-		if err != nil {
-			return r.step("prepare", err)
-		}
-		cf.Overlay = ov.Path
-		vm, err := testnet.StartVM(ctx, c.Name, cf, testnet.ClientArgs(i, cf, testnet.Resources{MemoryMB: 768, Cores: 1}))
-		if err != nil {
-			return r.step("start "+c.Name, err)
-		}
-		r.clients[c.Name] = vm
-		// The terminal socket waits for this connection before the guest
-		// boots (ClientArgs: wait=on): every byte the client writes to
-		// console from its first prompt on reaches the harness.
-		rows, cols := co.Rows, co.Cols
-		if rows <= 0 || cols <= 0 {
-			rows, cols = tnRows, tnCols
-		}
-		t, err := testnet.DialTerm(cf.TUI, rows, cols, 60*time.Second)
-		if err != nil {
-			return r.step(c.Name+" terminal", err)
-		}
-		t.Strict = r.pkg.Profile == "strict"
-		r.terms[c.Name] = t
+	if !r.bootVMs(ctx, base, sc) {
+		return false
 	}
 	if !r.step("network VM ready", r.net.WaitReady(5*time.Minute)) {
 		return false
@@ -515,6 +506,91 @@ func (r *tnRun) start(ctx context.Context, image, stage string, sc tnScenario) b
 			return false
 		}
 	}
+	return true
+}
+
+// bootVMs boots the network VM, then the client VMs.
+func (r *tnRun) bootVMs(ctx context.Context, base string, sc tnScenario) bool {
+	if !r.startNetwork(ctx, base) {
+		return false
+	}
+	for i, c := range r.topo.Clients {
+		if !r.startClient(ctx, base, i, c, sc) {
+			return false
+		}
+	}
+	return true
+}
+
+// startNetwork boots the network VM; a failure is recorded as a step.
+func (r *tnRun) startNetwork(ctx context.Context, base string) bool {
+	netScript, err := testnet.NetworkScript(r.topo)
+	if err != nil {
+		return r.step("prepare", err)
+	}
+	f, err := r.prepareVM(base, "net", netScript)
+	if err != nil {
+		return r.step("prepare", err)
+	}
+	r.net, err = testnet.StartVM(ctx, "net", f, testnet.NetworkArgs(r.topo, f, testnet.Resources{MemoryMB: 512, Cores: 1}, r.tmp))
+	if err != nil {
+		return r.step("start network VM", err)
+	}
+	return true
+}
+
+// prepareVM makes the configuration disk and the overlay of one VM.
+func (r *tnRun) prepareVM(base, name, script string) (testnet.VMFiles, error) {
+	f, err := r.vmFiles(name)
+	if err != nil {
+		return f, err
+	}
+	if err := r.configDisk(name, script, f.Config); err != nil {
+		return f, err
+	}
+	ov, err := disk.CreateOverlay(base, r.tmp)
+	if err != nil {
+		return f, err
+	}
+	f.Overlay = ov.Path
+	return f, nil
+}
+
+// startClient boots the i-th client VM and connects its terminal; a failure
+// is recorded as a step.
+func (r *tnRun) startClient(ctx context.Context, base string, i int, c testnet.Client, sc tnScenario) bool {
+	cf, err := r.vmFiles(c.Name)
+	if err != nil {
+		return r.step("prepare", err)
+	}
+	co := sc.clients(c)
+	co.Package = testnet.Package{Target: r.pkg.Target, File: filepath.Base(r.pkg.Artifact), Root: r.pkg.RootDir, SHA256: r.pkg.SHA256}
+	script, err := testnet.ClientScript(r.topo, c, co)
+	if err != nil {
+		return r.step("prepare", err)
+	}
+	cf, err = r.prepareVM(base, c.Name, script)
+	if err != nil {
+		return r.step("prepare", err)
+	}
+	vm, err := testnet.StartVM(ctx, c.Name, cf, testnet.ClientArgs(i, cf, testnet.Resources{MemoryMB: 768, Cores: 1}))
+	if err != nil {
+		return r.step("start "+c.Name, err)
+	}
+	r.clients[c.Name] = vm
+	// The terminal socket waits for this connection before the guest
+	// boots (ClientArgs: wait=on): every byte the client writes to
+	// console from its first prompt on reaches the harness.
+	rows, cols := co.Rows, co.Cols
+	if rows <= 0 || cols <= 0 {
+		rows, cols = tnRows, tnCols
+	}
+	t, err := testnet.DialTerm(cf.TUI, rows, cols, 60*time.Second)
+	if err != nil {
+		return r.step(c.Name+" terminal", err)
+	}
+	t.Strict = r.pkg.Profile == "strict"
+	r.terms[c.Name] = t
 	return true
 }
 
@@ -707,38 +783,10 @@ func (r *tnRun) fingerprint(n string) (string, bool) {
 //     the Privacy panel (F5, r), and x is told;
 //  4. each side verifies the other's full fingerprint (separate channel).
 func (r *tnRun) pairUp(x, y string, fps map[string]string) bool {
-	invite := func(from, to string) bool {
-		t := r.terms[from]
-		if !r.step(from+" opens Create Invitation", t.IdentityMenu("Create Invitation")) {
-			return false
-		}
-		if !r.step(from+" creates an invitation for "+to, t.Prompt("Create invitation", fps[to])) {
-			return false
-		}
-		var uri string
-		err := t.WaitFor("the invitation URI", 30*time.Second, func(s string) bool {
-			u, e := testnet.ReadInvitation(s)
-			uri = u
-			return e == nil
-		})
-		if !r.step(from+" shows the invitation", err) {
-			return false
-		}
-		_ = t.Type(testnet.KeyEsc)
-		dst := r.terms[to]
-		if !r.step(to+" opens Add Contact", dst.IdentityMenu("Add Contact")) {
-			return false
-		}
-		if !r.step(to+" adds "+from+"'s invitation", dst.Prompt("Add contact", uri)) {
-			return false
-		}
-		return r.step(to+" reports the invitation applied (pending until a request is accepted)",
-			dst.WaitText("Invitation applied:", 30*time.Second))
-	}
 	// The invitation first: a card of an identity already stored leaves
 	// the stored row as it is, and the row of an invitation keeps the
 	// relays the card does not carry.
-	if !invite(x, y) || !invite(y, x) {
+	if !r.invite(x, y, fps) || !r.invite(y, x, fps) {
 		return false
 	}
 	card, ok := r.card(y)
@@ -746,18 +794,53 @@ func (r *tnRun) pairUp(x, y string, fps map[string]string) bool {
 		return false
 	}
 	for _, p := range [][2]string{{x, y}, {y, x}} {
-		t := r.terms[p[0]]
-		if !r.step(p[0]+" opens Verify Contact", t.IdentityMenu("Verify Contact")) {
-			return false
-		}
-		if !r.step(p[0]+" verifies "+p[1], t.Prompt("Verify contact", fps[p[1]])) {
-			return false
-		}
-		if !r.step(p[0]+" reports "+p[1]+" verified", t.WaitText("Contact verified:", 30*time.Second)) {
+		if !r.verify(p[0], p[1], fps) {
 			return false
 		}
 	}
 	return true
+}
+
+// invite: from creates an invitation for to, and to adds it.
+func (r *tnRun) invite(from, to string, fps map[string]string) bool {
+	t := r.terms[from]
+	if !r.step(from+" opens Create Invitation", t.IdentityMenu("Create Invitation")) {
+		return false
+	}
+	if !r.step(from+" creates an invitation for "+to, t.Prompt("Create invitation", fps[to])) {
+		return false
+	}
+	var uri string
+	err := t.WaitFor("the invitation URI", 30*time.Second, func(s string) bool {
+		u, e := testnet.ReadInvitation(s)
+		uri = u
+		return e == nil
+	})
+	if !r.step(from+" shows the invitation", err) {
+		return false
+	}
+	_ = t.Type(testnet.KeyEsc)
+	dst := r.terms[to]
+	if !r.step(to+" opens Add Contact", dst.IdentityMenu("Add Contact")) {
+		return false
+	}
+	if !r.step(to+" adds "+from+"'s invitation", dst.Prompt("Add contact", uri)) {
+		return false
+	}
+	return r.step(to+" reports the invitation applied (pending until a request is accepted)",
+		dst.WaitText("Invitation applied:", 30*time.Second))
+}
+
+// verify: x verifies y's full fingerprint.
+func (r *tnRun) verify(x, y string, fps map[string]string) bool {
+	t := r.terms[x]
+	if !r.step(x+" opens Verify Contact", t.IdentityMenu("Verify Contact")) {
+		return false
+	}
+	if !r.step(x+" verifies "+y, t.Prompt("Verify contact", fps[y])) {
+		return false
+	}
+	return r.step(x+" reports "+y+" verified", t.WaitText("Contact verified:", 30*time.Second))
 }
 
 // card: n allows requests from card holders (the Privacy panel's setting 1,
@@ -813,6 +896,11 @@ func (r *tnRun) cardOnScreen(n, uri string) error {
 // x's request to y; y accepts it in the Privacy panel as an UNVERIFIED
 // contact, and x is told that it is accepted.
 func (r *tnRun) request(x, y, card string) bool {
+	return r.sendRequest(x, y, card) && r.acceptRequest(x, y)
+}
+
+// sendRequest: x types y's card and y sees the request.
+func (r *tnRun) sendRequest(x, y, card string) bool {
 	tf, tt := r.terms[x], r.terms[y]
 	if !r.step(x+" opens the connect prompt", tf.Type(testnet.KeyCtrlN, "2")) {
 		return false
@@ -823,9 +911,12 @@ func (r *tnRun) request(x, y, card string) bool {
 	if !r.step(x+" sends "+y+" its request", tf.WaitText("Request sent #", 240*time.Second)) {
 		return false
 	}
-	if !r.step(y+" sees the request", tt.WaitText("Contact request from ", 240*time.Second)) {
-		return false
-	}
+	return r.step(y+" sees the request", tt.WaitText("Contact request from ", 240*time.Second))
+}
+
+// acceptRequest: y accepts x's request and x is told.
+func (r *tnRun) acceptRequest(x, y string) bool {
+	tf, tt := r.terms[x], r.terms[y]
 	if !r.step(y+" opens the Privacy panel", tt.OpenPrivacy()) {
 		return false
 	}
@@ -878,18 +969,12 @@ func (r *tnRun) connectAndChat(from, to, fp string) bool {
 // entry for a2 and refuses the connection; a2 gets no session).
 func tnManual(r *tnRun) {
 	defer r.dumpScreens()
-	fps := map[string]string{}
-	for _, n := range []string{"a1", "a2"} {
-		if !r.launch(n) {
-			return
-		}
+	if !r.launchAll("a1", "a2") {
+		return
 	}
-	for _, n := range []string{"a1", "a2"} {
-		fp, ok := r.fingerprint(n)
-		if !ok {
-			return
-		}
-		fps[n] = fp
+	fps, ok := r.fingerprints("a1", "a2")
+	if !ok {
+		return
 	}
 	if !r.pairUp("a2", "a1", fps) {
 		return
@@ -897,24 +982,49 @@ func tnManual(r *tnRun) {
 	if !r.connectAndChat("a2", "a1", fps["a1"]) {
 		return
 	}
-	// a1 becomes another identity (a new identity store) at the same
-	// address; a2 still pins a1's fingerprint there.
+	tnOtherIdentityRefused(r, fps["a1"])
+}
+
+// launchAll launches each client in turn.
+func (r *tnRun) launchAll(names ...string) bool {
+	for _, n := range names {
+		if !r.launch(n) {
+			return false
+		}
+	}
+	return true
+}
+
+// fingerprints reads the full fingerprint of each client.
+func (r *tnRun) fingerprints(names ...string) (map[string]string, bool) {
+	fps := map[string]string{}
+	for _, n := range names {
+		fp, ok := r.fingerprint(n)
+		if !ok {
+			return nil, false
+		}
+		fps[n] = fp
+	}
+	return fps, true
+}
+
+// tnOtherIdentityRefused: a1 becomes another identity (a new identity
+// store) at the same address; a2 still pins a1's fingerprint there.
+func tnOtherIdentityRefused(r *tnRun, pinned string) {
 	if !r.restartApp("a1", "rm -f /work/data/identity.store") {
 		return
 	}
-	if !r.step("a1's replacement is another identity", r.fingerprintDiffers("a1", fps["a1"])) {
+	if !r.step("a1's replacement is another identity", r.fingerprintDiffers("a1", pinned)) {
 		return
 	}
 	t2 := r.terms["a2"]
 	if !r.step("a2 opens the connect prompt", t2.Type(testnet.KeyCtrlN, "2")) {
 		return
 	}
-	if !r.step("a2 dials a1's pinned address", t2.Prompt("host[:port]", fps["a1"])) {
+	if !r.step("a2 dials a1's pinned address", t2.Prompt("host[:port]", pinned)) {
 		return
 	}
-	err := t2.WaitFor("the refused dial", 90*time.Second, func(s string) bool {
-		return strings.Contains(s, "did not connect") || strings.Contains(s, "Failed:")
-	})
+	err := t2.WaitFor("the refused dial", 90*time.Second, tnDialRefused)
 	if !r.step("a2's dial to the other identity fails", err) {
 		return
 	}
@@ -926,6 +1036,10 @@ func tnManual(r *tnRun) {
 	}
 	r.step("the other identity refused the connection without a contact's knock",
 		r.terms["a1"].WaitText("Refused a connection without a contact's knock", 30*time.Second))
+}
+
+func tnDialRefused(s string) bool {
+	return strings.Contains(s, "did not connect") || strings.Contains(s, "Failed:")
 }
 
 // fingerprintDiffers reports whether n's identity panel shows a full
@@ -976,59 +1090,79 @@ func (r *tnRun) restartApp(n, pre string) bool {
 func tnDHT(r *tnRun) {
 	defer r.dumpScreens()
 	s1addr := tnClientAddr["s1"]
-	if !r.launch("s1") {
-		return
-	}
-	entry, err := r.readEntry("s1", 0)
-	if !r.step("s1 shows its DHT bootstrap entry", err) {
+	entry, ok := r.bootstrapEntry()
+	if !ok {
 		return
 	}
 	if !r.step("the entry names s1's address and the DHT port", tnExpectPrefix(entry, s1addr+":7854#")) {
 		return
 	}
-	mark := r.terms["s1"].Screen.RawLen()
-	if !r.restartApp("s1", "") {
-		return
-	}
-	again, err := r.readEntry("s1", mark)
-	if !r.step("s1 shows an entry after the restart", err) {
-		return
-	}
-	if !r.step("s1 keeps its DHT key across the restart", tnExpectEqual(again, entry)) {
+	if !r.entrySurvivesRestart(entry) {
 		return
 	}
 	if !r.publishEntry(entry) {
 		return
 	}
-	for _, n := range []string{"u1", "u2"} {
-		if !r.expectCtl(r.clients[n], n+" starts the client", "app_start", 0, 30*time.Second) {
-			return
-		}
-		if !r.launch(n) {
-			return
-		}
-		raw := r.terms[n].Screen.Raw()
-		if strings.Contains(raw, "DHT start failed") {
-			r.step(n+" joins the DHT through the DNS record", fmt.Errorf("%s", testnet.LastLines(raw[strings.Index(raw, "DHT start failed"):], 1)))
-			return
-		}
-		if !r.step(n+" joins the DHT through the DNS record", tnExpectContains(raw, "DHT participation enabled")) {
-			return
-		}
+	if !r.joinDHT("u1", "u2") {
+		return
 	}
-	fps := map[string]string{}
-	for _, n := range []string{"u1", "u2"} {
-		fp, ok := r.fingerprint(n)
-		if !ok {
-			return
-		}
-		fps[n] = fp
+	fps, ok := r.fingerprints("u1", "u2")
+	if !ok {
+		return
 	}
 	if !r.pairUp("u1", "u2", fps) {
 		return
 	}
-	// Churn: u1 moves from .10 to .20 and restarts, advertising the new
-	// address; the address in its invitation is gone.
+	tnChurn(r, fps["u1"])
+}
+
+// bootstrapEntry launches s1 and reads the DHT bootstrap entry it shows.
+func (r *tnRun) bootstrapEntry() (string, bool) {
+	if !r.launch("s1") {
+		return "", false
+	}
+	entry, err := r.readEntry("s1", 0)
+	return entry, r.step("s1 shows its DHT bootstrap entry", err)
+}
+
+// entrySurvivesRestart: s1 shows the same entry after a restart.
+func (r *tnRun) entrySurvivesRestart(entry string) bool {
+	mark := r.terms["s1"].Screen.RawLen()
+	if !r.restartApp("s1", "") {
+		return false
+	}
+	again, err := r.readEntry("s1", mark)
+	if !r.step("s1 shows an entry after the restart", err) {
+		return false
+	}
+	return r.step("s1 keeps its DHT key across the restart", tnExpectEqual(again, entry))
+}
+
+// joinDHT starts and launches each client, which joins the DHT through the
+// DNS record.
+func (r *tnRun) joinDHT(names ...string) bool {
+	for _, n := range names {
+		if !r.expectCtl(r.clients[n], n+" starts the client", "app_start", 0, 30*time.Second) {
+			return false
+		}
+		if !r.launch(n) {
+			return false
+		}
+		raw := r.terms[n].Screen.Raw()
+		if strings.Contains(raw, "DHT start failed") {
+			r.step(n+" joins the DHT through the DNS record", fmt.Errorf("%s", testnet.LastLines(raw[strings.Index(raw, "DHT start failed"):], 1)))
+			return false
+		}
+		if !r.step(n+" joins the DHT through the DNS record", tnExpectContains(raw, "DHT participation enabled")) {
+			return false
+		}
+	}
+	return true
+}
+
+// tnChurn: u1 moves from .10 to .20 and restarts, advertising the new
+// address; the address in its invitation is gone.
+func tnChurn(r *tnRun, u1fp string) {
 	oldAddr := tnClientAddr["u1"]
 	l := strings.TrimSuffix(oldAddr, ".10")
 	newAddr := l + ".20"
@@ -1039,7 +1173,7 @@ func tnDHT(r *tnRun) {
 		"ip route replace default via " + l + ".1",
 		"conf_set advertised_endpoint " + newAddr + ":7853",
 	}, "\n")
-	mark = r.terms["u1"].Screen.RawLen()
+	mark := r.terms["u1"].Screen.RawLen()
 	if !r.restartApp("u1", move) {
 		return
 	}
@@ -1053,7 +1187,7 @@ func tnDHT(r *tnRun) {
 	if !r.step("u1's DHT runs after the restart", tnExpectContains(r.terms["u1"].Screen.RawSince(mark), "DHT participation enabled")) {
 		return
 	}
-	r.connectAndChat("u2", "u1", fps["u1"])
+	r.connectAndChat("u2", "u1", u1fp)
 }
 
 // publishEntry writes the DHT TXT record with the bootstrap entry and
@@ -1235,9 +1369,7 @@ func (r *tnRun) browseShows(n, addr string, want bool, timeout time.Duration) er
 	t := r.terms[n]
 	deadline := time.Now().Add(timeout)
 	for {
-		if strings.Contains(t.Screen.Text(), "Browse Peers") {
-			_ = t.Type(testnet.KeyEsc)
-		}
+		closeBrowse(t)
 		if err := t.Click("[ Browse ]"); err != nil {
 			return err
 		}
@@ -1249,35 +1381,57 @@ func (r *tnRun) browseShows(n, addr string, want bool, timeout time.Duration) er
 			// ttyS1 runs of 2026-12-19 passed so; lan-6 on the virtio console
 			// showed the peer still listed).
 			t.Settle(500*time.Millisecond, 10*time.Second)
-			listed, fullTag := false, false
-			for _, l := range strings.Split(t.Screen.Text(), "\n") {
-				if strings.Contains(l, addr) && strings.Contains(l, "[mDNS") {
-					listed = true
-					fullTag = fullTag || strings.Contains(l, "[mDNS]")
-				}
-			}
+			listed, fullTag := mdnsListed(strings.Split(t.Screen.Text(), "\n"), addr)
 			if listed == want {
-				if want && !fullTag {
-					r.check(n+"'s Browse list shows the [mDNS] source tag in full", fmt.Errorf("%s is cut by the 80-column overlay", "[mDNS]"))
-				}
-				_ = t.Type(testnet.KeyEsc)
+				r.browseMatched(t, n, want && !fullTag)
 				return nil
 			}
 		}
 		if time.Now().After(deadline) {
-			if strings.Contains(t.Screen.Text(), "Browse Peers") {
-				_ = t.Type(testnet.KeyEsc)
-			}
-			if err != nil {
-				return err
-			}
-			if want {
-				return fmt.Errorf("%s does not list %s", n, addr)
-			}
-			return fmt.Errorf("%s still lists %s", n, addr)
+			closeBrowse(t)
+			return browseFailure(n, addr, want, err)
 		}
 		time.Sleep(5 * time.Second)
 	}
+}
+
+// closeBrowse closes the Browse dialog if it is open.
+func closeBrowse(t *testnet.Term) {
+	if strings.Contains(t.Screen.Text(), "Browse Peers") {
+		_ = t.Type(testnet.KeyEsc)
+	}
+}
+
+// mdnsListed reports whether a line lists addr as found by mDNS, and whether
+// one of those lines shows the source tag in full.
+func mdnsListed(lines []string, addr string) (listed, fullTag bool) {
+	for _, l := range lines {
+		if strings.Contains(l, addr) && strings.Contains(l, "[mDNS") {
+			listed = true
+			fullTag = fullTag || strings.Contains(l, "[mDNS]")
+		}
+	}
+	return listed, fullTag
+}
+
+// browseMatched records a cut source tag and closes the dialog.
+func (r *tnRun) browseMatched(t *testnet.Term, n string, tagCut bool) {
+	if tagCut {
+		r.check(n+"'s Browse list shows the [mDNS] source tag in full", fmt.Errorf("%s is cut by the 80-column overlay", "[mDNS]"))
+	}
+	_ = t.Type(testnet.KeyEsc)
+}
+
+// browseFailure is the error of a Browse list that never came to show what
+// was wanted: the last wait's error, or what the list shows.
+func browseFailure(n, addr string, want bool, err error) error {
+	if err != nil {
+		return err
+	}
+	if want {
+		return fmt.Errorf("%s does not list %s", n, addr)
+	}
+	return fmt.Errorf("%s still lists %s", n, addr)
 }
 
 // lanSwitch turns the LAN (mDNS) switch of client n on or off in Settings
@@ -1359,17 +1513,46 @@ func tnLAN(r *tnRun) {
 	if !r.step("a2 sends no mDNS before the LAN switch is turned on (the default)", r.mdnsQuiet("a2", 25*time.Second)) {
 		return
 	}
-	for _, n := range []string{"a1", "a2"} {
+	if !r.lanOnAll("a1", "a2") {
+		return
+	}
+	if !r.findEachOther("", a1addr, a2addr) {
+		return
+	}
+	tnLANOptOut(r, a2addr)
+}
+
+// lanOnAll / lanOffAll turn each client's LAN switch on or off.
+func (r *tnRun) lanOnAll(names ...string) bool {
+	for _, n := range names {
 		if !r.lanOn(n) {
-			return
+			return false
 		}
 	}
-	if !r.step("a1 finds a2 by mDNS", r.browseShows("a1", a2addr, true, 60*time.Second)) {
-		return
+	return true
+}
+
+func (r *tnRun) lanOffAll(names ...string) bool {
+	for _, n := range names {
+		if !r.lanOff(n) {
+			return false
+		}
 	}
-	if !r.step("a2 finds a1 by mDNS", r.browseShows("a2", a1addr, true, 60*time.Second)) {
-		return
+	return true
+}
+
+// findEachOther: a1 and a2 list each other in Browse; when ends the step
+// names.
+func (r *tnRun) findEachOther(when, a1addr, a2addr string) bool {
+	if !r.step("a1 finds a2 by mDNS"+when, r.browseShows("a1", a2addr, true, 60*time.Second)) {
+		return false
 	}
+	return r.step("a2 finds a1 by mDNS"+when, r.browseShows("a2", a1addr, true, 60*time.Second))
+}
+
+// tnLANOptOut: a2 announces while on (the control), then turns the switch
+// off, sends nothing and is dropped by a1.
+func tnLANOptOut(r *tnRun, a2addr string) {
 	time.Sleep(25 * time.Second) // the announce interval is 10 s
 	if !r.countStep(mdnsChain, "a2 sends mDNS with the LAN switch on (control)", true) {
 		return
@@ -1387,47 +1570,19 @@ func tnLAN(r *tnRun) {
 // tnNAT is the AT-07 journey (see the scenario table).
 func tnNAT(r *tnRun) {
 	defer r.dumpScreens()
-	t, err := r.term("r1")
-	if !r.step("r1 terminal", err) {
+	entry, ok := r.relayEntry()
+	if !ok {
 		return
 	}
-	var entry string
-	err = t.WaitFor("the relay entry", 90*time.Second, func(s string) bool {
-		e, e2 := testnet.ReadRelayEntry(s + "\n" + t.Screen.Raw())
-		entry = e
-		return e2 == nil
-	})
-	if !r.step("r1 shows its relay entry", err) {
+	if !r.natsSeparate() {
 		return
 	}
-	if !r.step("the entry names r1's address and the relay port", tnExpectPrefix(entry, tnClientAddr["r1"]+":7855#")) {
+	if !r.startWithRelay(entry, "b1", "c1") {
 		return
 	}
-	// The NATs: no direct route between b1 and c1, both reach r1.
-	if !r.expectCtl(r.clients["b1"], "b1 cannot reach c1's address (NAT C)", "ping -c 2 -W 2 "+tnClientAddr["c1"]+" >/dev/null", 1, 30*time.Second) {
+	fps, ok := r.fingerprints("b1", "c1")
+	if !ok {
 		return
-	}
-	for _, n := range []string{"b1", "c1"} {
-		if !r.expectCtl(r.clients[n], n+" reaches the relay", "ping -c 2 -W 2 "+tnClientAddr["r1"]+" >/dev/null", 0, 30*time.Second) {
-			return
-		}
-	}
-	relays := "conf_set relays '" + entry + "'"
-	for _, n := range []string{"b1", "c1"} {
-		if !r.expectCtl(r.clients[n], n+" starts the client with the relay", relays+"\napp_start", 0, 30*time.Second) {
-			return
-		}
-		if !r.launch(n) {
-			return
-		}
-	}
-	fps := map[string]string{}
-	for _, n := range []string{"b1", "c1"} {
-		fp, ok := r.fingerprint(n)
-		if !ok {
-			return
-		}
-		fps[n] = fp
 	}
 	if !r.pairUp("b1", "c1", fps) {
 		return
@@ -1442,6 +1597,52 @@ func tnNAT(r *tnRun) {
 		return
 	}
 	r.relayChat("b1", "c1", fps["c1"], "penumbra")
+}
+
+// relayEntry reads the relay entry r1 shows.
+func (r *tnRun) relayEntry() (string, bool) {
+	t, err := r.term("r1")
+	if !r.step("r1 terminal", err) {
+		return "", false
+	}
+	var entry string
+	err = t.WaitFor("the relay entry", 90*time.Second, func(s string) bool {
+		e, e2 := testnet.ReadRelayEntry(s + "\n" + t.Screen.Raw())
+		entry = e
+		return e2 == nil
+	})
+	if !r.step("r1 shows its relay entry", err) {
+		return "", false
+	}
+	return entry, r.step("the entry names r1's address and the relay port", tnExpectPrefix(entry, tnClientAddr["r1"]+":7855#"))
+}
+
+// natsSeparate: the NATs leave no direct route between b1 and c1, and both
+// reach r1.
+func (r *tnRun) natsSeparate() bool {
+	if !r.expectCtl(r.clients["b1"], "b1 cannot reach c1's address (NAT C)", "ping -c 2 -W 2 "+tnClientAddr["c1"]+" >/dev/null", 1, 30*time.Second) {
+		return false
+	}
+	for _, n := range []string{"b1", "c1"} {
+		if !r.expectCtl(r.clients[n], n+" reaches the relay", "ping -c 2 -W 2 "+tnClientAddr["r1"]+" >/dev/null", 0, 30*time.Second) {
+			return false
+		}
+	}
+	return true
+}
+
+// startWithRelay starts and launches each client with the relay configured.
+func (r *tnRun) startWithRelay(entry string, names ...string) bool {
+	relays := "conf_set relays '" + entry + "'"
+	for _, n := range names {
+		if !r.expectCtl(r.clients[n], n+" starts the client with the relay", relays+"\napp_start", 0, 30*time.Second) {
+			return false
+		}
+		if !r.launch(n) {
+			return false
+		}
+	}
+	return true
 }
 
 // expectCtlFails runs a control script that must not succeed and must say
@@ -1496,11 +1697,8 @@ func (r *tnRun) rawSince(n string, mark int) string {
 // journey here is the shortest form that shows the journey's own claim.
 func tnJourneys(r *tnRun) {
 	defer r.dumpScreens()
-	if !r.launch("s1") {
-		return
-	}
-	entry, err := r.readEntry("s1", 0)
-	if !r.step("s1 shows its DHT bootstrap entry", err) {
+	entry, ok := r.bootstrapEntry()
+	if !ok {
 		return
 	}
 	if !r.publishEntry(entry) {
@@ -1533,82 +1731,86 @@ func tnJourneys(r *tnRun) {
 	if !r.countStep(packetsChain, "a1's first launch sends nothing (no consent given; counted from its start to 30 s after a2's launch)", false) {
 		return
 	}
-	// J2, the LAN journey: opt-in, discovery, opt-out without a packet.
+	tnServiceJourneys(r)
+}
+
+// tnServiceJourneys runs J2 to J4; a journey that fails ends the scenario.
+func tnServiceJourneys(r *tnRun) {
+	_ = tnJourneyLAN(r) && tnJourneyDHT(r) && tnJourneyManual(r)
+}
+
+// tnJourneyLAN is J2, the LAN journey: opt-in, discovery, opt-out without a
+// packet.
+func tnJourneyLAN(r *tnRun) bool {
 	if !r.expectCtl(r.net, "count a2's mDNS packets", mdnsCounter("a2"), 0, 30*time.Second) {
-		return
+		return false
 	}
-	for _, n := range []string{"a1", "a2"} {
-		if !r.lanOn(n) {
-			return
-		}
+	if !r.lanOnAll("a1", "a2") {
+		return false
 	}
-	if !r.step("a1 finds a2 by mDNS after the LAN opt-in", r.browseShows("a1", tnClientAddr["a2"], true, 60*time.Second)) {
-		return
-	}
-	if !r.step("a2 finds a1 by mDNS after the LAN opt-in", r.browseShows("a2", tnClientAddr["a1"], true, 60*time.Second)) {
-		return
+	if !r.findEachOther(" after the LAN opt-in", tnClientAddr["a1"], tnClientAddr["a2"]) {
+		return false
 	}
 	time.Sleep(25 * time.Second)
 	if !r.countStep(mdnsChain, "a2 announces with the LAN switch on (control)", true) {
-		return
+		return false
 	}
-	for _, n := range []string{"a1", "a2"} {
-		if !r.lanOff(n) {
-			return
-		}
+	if !r.lanOffAll("a1", "a2") {
+		return false
 	}
 	time.Sleep(2 * time.Second)
-	if !r.step("a2 sends no mDNS after the LAN opt-out", r.mdnsQuiet("a2", 40*time.Second)) {
-		return
-	}
-	// J3, the DHT journey: the opt-in bootstraps from the DNS record; the
-	// opt-in and a later opt-out are remembered across restarts (AT-16:
-	// remembered opt-in), with the LAN switch off throughout.
+	return r.step("a2 sends no mDNS after the LAN opt-out", r.mdnsQuiet("a2", 40*time.Second))
+}
+
+// tnJourneyDHT is J3, the DHT journey: the opt-in bootstraps from the DNS
+// record; the opt-in and a later opt-out are remembered across restarts
+// (AT-16: remembered opt-in), with the LAN switch off throughout.
+func tnJourneyDHT(r *tnRun) bool {
 	if !r.step("a1 turns the DHT on in the Privacy panel", r.dhtSwitch("a1", true)) {
-		return
+		return false
 	}
 	mark := r.terms["a1"].Screen.RawLen()
 	if !r.restartApp("a1", "") {
-		return
+		return false
 	}
 	if !r.step("a1's DHT opt-in is remembered across a restart (no key pressed)",
 		tnExpectContains(r.rawSince("a1", mark), "DHT participation enabled")) {
-		return
+		return false
 	}
 	if !r.step("a1 turns the DHT off in the Privacy panel", r.dhtSwitch("a1", false)) {
-		return
+		return false
 	}
 	mark = r.terms["a1"].Screen.RawLen()
 	if !r.restartApp("a1", "") {
-		return
+		return false
 	}
 	if err := tnExpectLacks(r.rawSince("a1", mark), "DHT participation enabled"); err != nil {
 		r.step("a1's DHT opt-out is remembered across a restart", err)
-		return
+		return false
 	}
 	r.step("a1's DHT opt-out is remembered across a restart", nil)
-	// J4, the manual journey with every service down: the DNS server is
-	// stopped, no DHT, no LAN, no rendezvous; an invitation's endpoint and
-	// the pinned handshake are enough.
+	return true
+}
+
+// tnJourneyManual is J4, the manual journey with every service down: the DNS
+// server is stopped, no DHT, no LAN, no rendezvous; an invitation's endpoint
+// and the pinned handshake are enough.
+func tnJourneyManual(r *tnRun) bool {
 	if !r.expectCtl(r.net, "the DNS server is stopped", "dns_stop", 0, 30*time.Second) {
-		return
+		return false
 	}
 	if !r.expectCtlFails(r.clients["a2"], "a2 cannot resolve the test zone (the DNS server is down)",
 		"drill -Q TXT "+testnet.DHTRecord+" @"+testnet.DNSAddr, drillSendError, 30*time.Second) {
-		return
+		return false
 	}
-	fps := map[string]string{}
-	for _, n := range []string{"a1", "a2"} {
-		fp, ok := r.fingerprint(n)
-		if !ok {
-			return
-		}
-		fps[n] = fp
+	fps, ok := r.fingerprints("a1", "a2")
+	if !ok {
+		return false
 	}
 	if !r.pairUp("a2", "a1", fps) {
-		return
+		return false
 	}
-	r.connectAndChat("a2", "a1", fps["a1"])
+	return r.connectAndChat("a2", "a1", fps["a1"])
 }
 
 // relayChat: from connects to to by fingerprint and must be connected

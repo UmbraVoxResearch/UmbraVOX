@@ -51,17 +51,7 @@ func runReproStep(t *testing.T, preexisting bool, cabalRC, freeMB int) reproStep
 		}
 	}
 	stageStep(t, dir)
-	const cold = "Building library for UmbraVox-0.7.0...\n[  1 of 203] Compiling UmbraVox.Version ( src/UmbraVox/Version.hs, b/UmbraVox/Version.o )\n" +
-		"Building executable 'umbravox-headless' for UmbraVox-0.7.0...\nBuilding executable 'umbravox' for UmbraVox-0.7.0...\n"
-	write := func(p, s string) {
-		if err := os.WriteFile(p, []byte(s), 0o755); err != nil {
-			t.Fatal(err)
-		}
-	}
-	write(filepath.Join(dir, "cold.log"), cold)
-	write(filepath.Join(bin, "cabal"), "#!/usr/bin/env bash\ncat '"+filepath.Join(dir, "cold.log")+"'\nargs=(\"$@\")\nfor a in \"${args[@]}\"; do case \"$a\" in --builddir=*) mkdir -p \"${a#--builddir=}\";; esac; done\nexit "+strconv.Itoa(cabalRC)+"\n")
-	write(filepath.Join(bin, "df"), "#!/usr/bin/env bash\necho Avail\necho "+strconv.Itoa(freeMB)+"\n")
-	write(filepath.Join(dir, "scripts", "dist-package-linux.sh"), "#!/usr/bin/env bash\necho \"$*\" > '"+filepath.Join(dir, "packaging-args.txt")+"'\nmkdir -p \"$5/linux-x86_64\"\n")
+	writeReproFakes(t, dir, bin, cabalRC, freeMB)
 	buildDir := ReproBuildDir("tok")
 	if preexisting {
 		if err := os.MkdirAll(filepath.Join(dir, buildDir), 0o755); err != nil {
@@ -86,6 +76,28 @@ func runReproStep(t *testing.T, preexisting bool, cabalRC, freeMB int) reproStep
 		}
 		res.code = ee.ExitCode()
 	}
+	readReproOutputs(dir, buildDir, &res)
+	return res
+}
+
+// writeReproFakes writes the fake cabal, df and packaging script.
+func writeReproFakes(t *testing.T, dir, bin string, cabalRC, freeMB int) {
+	t.Helper()
+	const cold = "Building library for UmbraVox-0.7.0...\n[  1 of 203] Compiling UmbraVox.Version ( src/UmbraVox/Version.hs, b/UmbraVox/Version.o )\n" +
+		"Building executable 'umbravox-headless' for UmbraVox-0.7.0...\nBuilding executable 'umbravox' for UmbraVox-0.7.0...\n"
+	write := func(p, s string) {
+		if err := os.WriteFile(p, []byte(s), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(filepath.Join(dir, "cold.log"), cold)
+	write(filepath.Join(bin, "cabal"), "#!/usr/bin/env bash\ncat '"+filepath.Join(dir, "cold.log")+"'\nargs=(\"$@\")\nfor a in \"${args[@]}\"; do case \"$a\" in --builddir=*) mkdir -p \"${a#--builddir=}\";; esac; done\nexit "+strconv.Itoa(cabalRC)+"\n")
+	write(filepath.Join(bin, "df"), "#!/usr/bin/env bash\necho Avail\necho "+strconv.Itoa(freeMB)+"\n")
+	write(filepath.Join(dir, "scripts", "dist-package-linux.sh"), "#!/usr/bin/env bash\necho \"$*\" > '"+filepath.Join(dir, "packaging-args.txt")+"'\nmkdir -p \"$5/linux-x86_64\"\n")
+}
+
+// readReproOutputs records what the step left behind.
+func readReproOutputs(dir, buildDir string, res *reproStepResult) {
 	_, statErr := os.Stat(filepath.Join(dir, buildDir))
 	res.buildDir = statErr == nil
 	if data, err := os.ReadFile(filepath.Join(dir, ReproBuildLog)); err == nil {
@@ -94,7 +106,6 @@ func runReproStep(t *testing.T, preexisting bool, cabalRC, freeMB int) reproStep
 	if data, err := os.ReadFile(filepath.Join(dir, "packaging-args.txt")); err == nil {
 		res.staged = strings.TrimSpace(string(data))
 	}
-	return res
 }
 
 // The positive control: a clean second build runs cabal in the fresh
@@ -133,22 +144,27 @@ func TestReproStepRefuses(t *testing.T) {
 	}
 	for name, c := range cases {
 		r := runReproStep(t, c.pre, c.rc, c.mb)
-		if r.code == 0 {
-			t.Errorf("%s: passed: %s", name, r.out)
-		}
-		if !strings.Contains(r.out, c.in) {
-			t.Errorf("%s: reason %q not reported: %s", name, c.in, r.out)
-		}
-		if !c.pre && r.staged != "" {
-			t.Errorf("%s: packaging ran", name)
-		}
-		if !c.pre && r.buildDir {
-			t.Errorf("%s: build directory left behind", name)
-		}
+		checkReproRefused(t, name, r, c.pre, c.in)
 	}
 	// A pre-existing directory is refused before cabal runs and is not removed.
 	if r := runReproStep(t, true, 0, 4000); !r.buildDir || r.log != "" {
 		t.Errorf("existing directory: cabal ran (log %q) or directory removed", r.log)
+	}
+}
+
+func checkReproRefused(t *testing.T, name string, r reproStepResult, pre bool, reason string) {
+	t.Helper()
+	if r.code == 0 {
+		t.Errorf("%s: passed: %s", name, r.out)
+	}
+	if !strings.Contains(r.out, reason) {
+		t.Errorf("%s: reason %q not reported: %s", name, reason, r.out)
+	}
+	if !pre && r.staged != "" {
+		t.Errorf("%s: packaging ran", name)
+	}
+	if !pre && r.buildDir {
+		t.Errorf("%s: build directory left behind", name)
 	}
 }
 
@@ -182,6 +198,12 @@ func TestPackagingStep(t *testing.T) {
 	if !strings.HasSuffix(step, " --registry-revision t1 --registry-sha256 "+reg.SHA256) {
 		t.Errorf("step does not end with the registry: %s", step)
 	}
+	checkDirtyPackagingStep(t, reg)
+	checkPackagingStepRefusals(t, reg)
+}
+
+func checkDirtyPackagingStep(t *testing.T, reg *Registry) {
+	t.Helper()
 	dirty := testSource
 	dirty.Dirty, dirty.DirtyDigest = true, strings.Repeat("d", 64)
 	dstep, err := PackagingStep("tok", "/output/dist-stage", 1797626067, testVersion, StrictProfileBuildDir, dirty, reg)
@@ -191,6 +213,10 @@ func TestPackagingStep(t *testing.T) {
 	if !strings.Contains(dstep, " --dirty 1 --dirty-digest "+dirty.DirtyDigest+" ") || strings.Contains(dstep, "''") {
 		t.Errorf("dirty source not passed with its digest: %s", dstep)
 	}
+}
+
+func checkPackagingStepRefusals(t *testing.T, reg *Registry) {
+	t.Helper()
 	for name, bad := range map[string]func(Source, *Registry) (string, error){
 		"version with a space": func(s Source, r *Registry) (string, error) {
 			return PackagingStep("tok", "/output/dist-stage", 1, "v0.7.0 x", StrictProfileBuildDir, s, r)
@@ -265,6 +291,12 @@ func TestStrictBuildStep(t *testing.T) {
 		strings.Contains(other, StrictProfileBuildDir+" ") {
 		t.Errorf("second build step does not use its own directory and log: %s", other)
 	}
+	checkStrictStepRuns(t)
+}
+
+// checkStrictStepRuns runs the step with fake builds.
+func checkStrictStepRuns(t *testing.T) {
+	t.Helper()
 	const built = "[  1 of 203] Compiling UmbraVox.Version ( src/UmbraVox/Version.hs, b/UmbraVox/Version.o )\nBuilding executable 'umbravox' for UmbraVox-0.7.0...\n"
 	if code, out := runStrictStep(t, built, 0); code != 0 {
 		t.Fatalf("clean strict build failed (%d): %s", code, out)

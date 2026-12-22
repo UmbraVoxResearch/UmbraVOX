@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -77,46 +78,41 @@ func runVM(args []string) int {
 	}
 
 	action := args[0]
-	rest := args[1:]
-
-	switch action {
-	case "build-image":
-		return vmBuildImage(rest)
-	case "build-runtime-image":
-		return vmBuildRuntimeImage(rest)
-	case "build-testnet-image":
-		return vmBuildTestnetImage(rest)
-	case "testnet":
-		return vmTestnet(rest)
-	case "clean-image":
-		return vmCleanImage(rest)
-	case "build-seed":
-		return vmBuildSeed(rest)
-	case "seed-pack":
-		return vmSeedPack()
-	case "seed-publish":
-		return vmSeedPublish(rest)
-	case "sparsify":
-		return vmSparsify()
-	case "smoke":
-		return vmSmoke(rest)
-	case "seed":
-		// Legacy — redirect to appropriate new command
-		log.Warn(tag, "Seed commands removed. Use './uv vm build-image' instead.")
-		return 1
-	case "kyber":
-		return vmKyber(rest)
-	case "signal":
-		return vmSignal(rest)
-	case "integration":
-		return vmIntegration(rest)
-	case "info":
-		return vmInfo()
-	default:
+	run, ok := vmActions()[action]
+	if !ok {
 		fmt.Fprintf(os.Stderr, "Unknown vm action: %s\n", action)
 		printVMHelp()
 		return 2
 	}
+	return run(args[1:])
+}
+
+// vmActions maps each `uv vm` action to its command, which gets the
+// remaining arguments.
+func vmActions() map[string]func([]string) int {
+	return map[string]func([]string) int{
+		"build-image":         vmBuildImage,
+		"build-runtime-image": vmBuildRuntimeImage,
+		"build-testnet-image": vmBuildTestnetImage,
+		"testnet":             vmTestnet,
+		"clean-image":         vmCleanImage,
+		"build-seed":          vmBuildSeed,
+		"seed-pack":           func([]string) int { return vmSeedPack() },
+		"seed-publish":        vmSeedPublish,
+		"sparsify":            func([]string) int { return vmSparsify() },
+		"smoke":               vmSmoke,
+		"seed":                vmLegacySeed,
+		"kyber":               vmKyber,
+		"signal":              vmSignal,
+		"integration":         vmIntegration,
+		"info":                func([]string) int { return vmInfo() },
+	}
+}
+
+// vmLegacySeed redirects the removed seed commands.
+func vmLegacySeed([]string) int {
+	log.Warn(tag, "Seed commands removed. Use './uv vm build-image' instead.")
+	return 1
 }
 
 func printVMHelp() {
@@ -408,16 +404,7 @@ func downloadOrBuildBuilder(repoRoot, builderDir, builderImg string) int {
 		return 1
 	}
 
-	// A cached seed downloaded under an older release tag is replaced by the
-	// configured one (a locally built seed, "local", is never replaced; an
-	// explicit UMBRAVOX_BUILDER_VERSION has already been honoured).
-	if _, err := os.Stat(builderImg); err == nil && os.Getenv("UMBRAVOX_BUILDER_VERSION") == "" {
-		if v := seedVersion(); v != builderVersion && v != "local" {
-			log.Info(tag, fmt.Sprintf("Cached builder seed %s is not the configured %s; downloading the latter (./uv vm clean-image --builder keeps the old one out of the way)", v, builderVersion))
-			os.Remove(builderImg)
-			os.Remove(filepath.Join(builderDir, seedVersionFile))
-		}
-	}
+	dropOutdatedSeed(builderDir, builderImg)
 	if _, err := os.Stat(builderImg); os.IsNotExist(err) {
 		// Try download, fall back to local build
 		if code := ensureBuilderImage(repoRoot, builderDir, builderImg); code != 0 {
@@ -430,6 +417,21 @@ func downloadOrBuildBuilder(repoRoot, builderDir, builderImg string) int {
 		return 1
 	}
 	return 0
+}
+
+// dropOutdatedSeed removes a cached seed downloaded under an older release
+// tag, so the configured one replaces it (a locally built seed, "local", is
+// never replaced; an explicit UMBRAVOX_BUILDER_VERSION has already been
+// honoured).
+func dropOutdatedSeed(builderDir, builderImg string) {
+	if _, err := os.Stat(builderImg); err != nil || os.Getenv("UMBRAVOX_BUILDER_VERSION") != "" {
+		return
+	}
+	if v := seedVersion(); v != builderVersion && v != "local" {
+		log.Info(tag, fmt.Sprintf("Cached builder seed %s is not the configured %s; downloading the latter (./uv vm clean-image --builder keeps the old one out of the way)", v, builderVersion))
+		os.Remove(builderImg)
+		os.Remove(filepath.Join(builderDir, seedVersionFile))
+	}
 }
 
 // builderDisks holds the disk and overlay paths created for a builder VM boot.
@@ -559,24 +561,10 @@ type sourceOverlay func(srcDir string) error
 // target's own directory. Returns 0 on success.
 func bootBuilderVM(repoRoot, builderImg string, tgt builderTarget, keepScratch bool, overlay sourceOverlay) int {
 	vmCacheDir := filepath.Join(repoRoot, "build", "vm")
-	builderDir := filepath.Dir(builderImg)
-
-	if err := repo.Preflight(builderDir, false); err != nil {
-		log.Fail(tag, fmt.Sprintf("Host preflight failed: %v", err))
-		return 1
-	}
-
-	diskImg, err := filepath.EvalSymlinks(builderImg)
-	if err != nil {
-		diskImg = builderImg
-	}
-
-	// Every VM command runs under the per-checkout ./uv flock, so anything
-	// already here is left over from a killed run (M40.73: ~1GB after the
-	// ENOSPC-hung builder).
 	tmpDir := filepath.Join(vmCacheDir, "tmp")
-	if err := prepareTmpDir(tmpDir); err != nil {
-		log.Fail(tag, fmt.Sprintf("Failed to prepare temp dir: %v", err))
+	diskImg, err := prepareBuilderHost(builderImg, tmpDir)
+	if err != nil {
+		log.Fail(tag, err.Error())
 		return 1
 	}
 
@@ -588,76 +576,169 @@ func bootBuilderVM(repoRoot, builderImg string, tgt builderTarget, keepScratch b
 	defer diskCleanup()
 	scratchBefore := disk.AllocatedSize(disks.scratchDisk)
 
-	// ── Output directory ──────────────────────────────────────────
-	outputDir := filepath.Join(repoRoot, "build", "vm-output")
-	if err := os.MkdirAll(outputDir, 0o755); err != nil {
-		log.Fail(tag, fmt.Sprintf("Failed to create output dir: %v", err))
+	outputDir, statusFile, err := prepareBuilderOutput(repoRoot, tgt)
+	if err != nil {
+		log.Fail(tag, err.Error())
 		return 1
 	}
-	statusFile := filepath.Join(outputDir, "builder-status")
+
+	// ── Network filter ────────────────────────────────────────────
+	stopFilter, networkMode, filterSockPath, err := startBuilderNetwork(repoRoot, tmpDir, outputDir)
+	defer stopFilter()
+	if err != nil {
+		log.Fail(tag, err.Error())
+		return 1
+	}
+
+	spec, err := builderVMSpec(repoRoot, disks, outputDir, statusFile, networkMode, filterSockPath)
+	if err != nil {
+		log.Fail(tag, err.Error())
+		return 1
+	}
+	run := bootWatched(repoRoot, tgt, spec, tmpDir, disks.scratchDisk)
+
+	// The scratch policy does not depend on the build succeeding: a disk the
+	// seed cannot reuse, or one over its budget, is dead weight whether the
+	// build passed or failed (a failed build on the v0.5.0 seed used to leave
+	// 6GB behind). Only a reusable, in-budget scratch is kept as the partial
+	// or complete build it holds.
+	scratch := reportScratch(disks.scratchDisk, scratchBefore, keepScratch)
+
+	if err := run.failure(statusFile); err != nil {
+		log.Fail(tag, err.Error())
+		scratch.noteKept()
+		scratch.discard()
+		return 1
+	}
+
+	// ── Scratch budget ────────────────────────────────────────────
+	scratch.discard()
+
+	// ── Extract result ────────────────────────────────────────────
+	finalDir := filepath.Join(vmCacheDir, tgt.final)
+	if err := decompressBuilderImage(outputDir, finalDir); err != nil {
+		log.Fail(tag, err.Error())
+		return 1
+	}
+	log.OK(tag, fmt.Sprintf("%s built inside builder VM: %s", tgt.label, finalDir))
+	return 0
+}
+
+// prepareBuilderHost checks the host and empties the run's temp directory,
+// and returns the builder image to boot.
+func prepareBuilderHost(builderImg, tmpDir string) (string, error) {
+	if err := repo.Preflight(filepath.Dir(builderImg), false); err != nil {
+		return "", fmt.Errorf("Host preflight failed: %v", err)
+	}
+	diskImg, err := filepath.EvalSymlinks(builderImg)
+	if err != nil {
+		diskImg = builderImg
+	}
+
+	// Every VM command runs under the per-checkout ./uv flock, so anything
+	// already here is left over from a killed run (M40.73: ~1GB after the
+	// ENOSPC-hung builder).
+	if err := prepareTmpDir(tmpDir); err != nil {
+		return "", fmt.Errorf("Failed to prepare temp dir: %v", err)
+	}
+	return diskImg, nil
+}
+
+// prepareBuilderOutput readies the output share of a builder run: no status
+// or image of an earlier run, and the build target the seed is to build.
+func prepareBuilderOutput(repoRoot string, tgt builderTarget) (outputDir, statusFile string, err error) {
+	outputDir = filepath.Join(repoRoot, "build", "vm-output")
+	if err := os.MkdirAll(outputDir, 0o755); err != nil {
+		return "", "", fmt.Errorf("Failed to create output dir: %v", err)
+	}
+	statusFile = filepath.Join(outputDir, "builder-status")
 	os.Remove(statusFile)
 	os.Remove(filepath.Join(outputDir, "nixos.img.zst"))
 	// The seed reads one word: the flake package to build. Seeds that
 	// predate it ignore the file and build vm-image.
 	if err := os.WriteFile(filepath.Join(outputDir, "build-target"), []byte(tgt.flake+"\n"), 0o644); err != nil {
-		log.Fail(tag, fmt.Sprintf("Failed to write build-target file: %v", err))
-		return 1
+		return "", "", fmt.Errorf("Failed to write build-target file: %v", err)
 	}
+	return outputDir, statusFile, nil
+}
 
-	// ── Network filter ────────────────────────────────────────────
-	stopFilter, filterSockPath, err := setupNetworkFilter(repoRoot, tmpDir)
+// startBuilderNetwork starts the builder's network filter and records for the
+// seed how to reach the network. stop is never nil and must be called.
+func startBuilderNetwork(repoRoot, tmpDir, outputDir string) (stop func(), mode, sockPath string, err error) {
+	stop, sockPath, err = setupNetworkFilter(repoRoot, tmpDir)
+	if stop == nil {
+		stop = func() {}
+	}
 	if err != nil {
-		log.Fail(tag, err.Error())
-		return 1
+		return stop, "", "", err
 	}
-	if stopFilter != nil {
-		defer stopFilter()
-	}
-	// One decision for the NIC and for the seed: behind the allowlist the
-	// guest can only reach the host-side proxy (guestfwd to 10.0.2.100:3128),
-	// so the seed routes nix through it; without the filter there is no such
-	// endpoint and the seed must go direct. Seeds that predate the file
-	// ignore it.
-	networkMode := "direct"
-	if filterSockPath != "" && os.Getenv("UMBRAVOX_BUILDER_UNRESTRICTED") == "" {
-		networkMode = "proxy"
-	}
-	if err := os.WriteFile(filepath.Join(outputDir, "builder-network"), []byte(networkMode+"\n"), 0o644); err != nil {
-		log.Fail(tag, fmt.Sprintf("Failed to write builder-network file: %v", err))
-		return 1
-	}
+	mode, err = writeBuilderNetwork(outputDir, sockPath)
+	return stop, mode, sockPath, err
+}
 
-	// ── VMSpec ────────────────────────────────────────────────────
-	// Load vm-defs/builder.yaml; fall back to hardcoded defaults.
+// writeBuilderNetwork tells the seed how to reach the network and returns
+// that mode. It is one decision for the NIC and for the seed: behind the
+// allowlist the guest can only reach the host-side proxy (guestfwd to
+// 10.0.2.100:3128), so the seed routes nix through it; without the filter
+// there is no such endpoint and the seed must go direct. Seeds that predate
+// the file ignore it.
+func writeBuilderNetwork(outputDir, filterSockPath string) (string, error) {
+	mode := "direct"
+	if filterSockPath != "" && os.Getenv("UMBRAVOX_BUILDER_UNRESTRICTED") == "" {
+		mode = "proxy"
+	}
+	if err := os.WriteFile(filepath.Join(outputDir, "builder-network"), []byte(mode+"\n"), 0o644); err != nil {
+		return "", fmt.Errorf("Failed to write builder-network file: %v", err)
+	}
+	return mode, nil
+}
+
+// builderVMLimits reads the resources and timeout of vm-defs/builder.yaml,
+// falling back to the built-in defaults.
+func builderVMLimits(repoRoot string) (vmctl.Resources, time.Duration, error) {
 	resources := vmctl.Resources{Fraction: 75, MinCores: 2, MinMemMB: 2048}
 	builderTimeout := 2 * time.Hour
-	if def, defErr := loadVMDef(repoRoot, "builder"); defErr != nil {
-		log.Fail(tag, fmt.Sprintf("failed to load vm-def: %v", defErr))
-		return 1
-	} else if def != nil {
-		resources = def.Resources
-		if def.Timeout > 0 {
-			builderTimeout = def.Timeout
-		}
+	def, err := loadVMDef(repoRoot, "builder")
+	if err != nil {
+		return resources, builderTimeout, fmt.Errorf("failed to load vm-def: %v", err)
 	}
+	if def == nil {
+		return resources, builderTimeout, nil
+	}
+	if def.Timeout > 0 {
+		builderTimeout = def.Timeout
+	}
+	return def.Resources, builderTimeout, nil
+}
 
-	// When the network filter is active, restrict=on prevents the guest from
-	// reaching the host or internet directly; guestfwd routes proxy traffic
-	// through the host-side netproxy UNIX socket instead.
-	networkArgs := "-nic user,model=virtio"
+// builderNetworkArgs is the builder VM's NIC. When the network filter is
+// active, restrict=on prevents the guest from reaching the host or internet
+// directly; guestfwd routes proxy traffic through the host-side netproxy
+// UNIX socket instead.
+func builderNetworkArgs(networkMode, filterSockPath string) string {
 	if networkMode == "proxy" {
-		networkArgs = fmt.Sprintf(
+		return fmt.Sprintf(
 			"-nic user,model=virtio,restrict=on,"+
 				"guestfwd=tcp:10.0.2.100:3128-chardev:uvproxy "+
 				"-chardev socket,id=uvproxy,path=%s",
 			filterSockPath)
-	} else if filterSockPath != "" {
+	}
+	if filterSockPath != "" {
 		log.Warn(tag, "Builder network allowlist DISABLED by "+
 			"UMBRAVOX_BUILDER_UNRESTRICTED=1 (bootstrap repair only)")
 	}
+	return "-nic user,model=virtio"
+}
 
+// builderVMSpec describes the builder VM of one run.
+func builderVMSpec(repoRoot string, disks *builderDisks, outputDir, statusFile, networkMode, filterSockPath string) (*vmctl.VMSpec, error) {
+	resources, builderTimeout, err := builderVMLimits(repoRoot)
+	if err != nil {
+		return nil, err
+	}
+	networkArgs := builderNetworkArgs(networkMode, filterSockPath)
 	outputShare := ninep.DefaultOutputShare(outputDir)
-	spec := &vmctl.VMSpec{
+	return &vmctl.VMSpec{
 		Hypervisor: vmctl.HypervisorQEMU,
 		BaseImage: vmctl.ImageRef{
 			Path:   disks.overlay.Path,
@@ -678,93 +759,86 @@ func bootBuilderVM(repoRoot, builderImg string, tgt builderTarget, keepScratch b
 		Timeout:    builderTimeout,
 		NoReboot:   true,
 		StatusFile: statusFile,
-	}
+	}, nil
+}
 
+// builderRun is how a watched builder VM run ended.
+type builderRun struct {
+	result  *vmctl.Result
+	bootErr error
+	reason  string // why the space watch stopped it, or ""
+}
+
+// bootWatched boots the builder VM under the host free-space watch: the
+// guest cannot see the host filesystem; only the host can stop a scratch
+// disk that is about to fill it.
+func bootWatched(repoRoot string, tgt builderTarget, spec *vmctl.VMSpec, tmpDir, scratchDisk string) builderRun {
 	res := vmctl.ResolveResources(spec.Resources)
 	log.Info(tag, fmt.Sprintf("VM: %d cores, %dMB RAM", res.Cores, res.MemoryMB))
 	log.Info(tag, fmt.Sprintf("Building %s inside builder VM (vmctl)...", tgt.label))
 	fmt.Fprintln(os.Stderr)
 
-	// ── Boot, watched ─────────────────────────────────────────────
-	// The guest cannot see the host filesystem; only the host can stop a
-	// scratch disk that is about to fill it.
 	ctx, cancel := context.WithTimeout(context.Background(), spec.Timeout)
 	defer cancel()
 	watch := &disk.SpaceWatch{
 		RepoRoot:    repoRoot,
-		ScratchPath: disks.scratchDisk,
+		ScratchPath: scratchDisk,
 		Logf: func(format string, a ...any) {
 			log.Warn(tag, fmt.Sprintf(format, a...))
 		},
 	}
 	watched, stopWatch := watch.Start(ctx)
 	result, bootErr := (&vmctl.QEMUHypervisor{}).Boot(watched, spec, tmpDir)
-	reason := stopWatch()
+	return builderRun{result: result, bootErr: bootErr, reason: stopWatch()}
+}
 
-	scratchAfter := disk.AllocatedSize(disks.scratchDisk)
-	delta := int64(scratchAfter) - int64(scratchBefore)
+// failure returns why the run failed: stopped by the watch, a boot error, a
+// non-zero QEMU exit or the guest's status, checked in that order.
+func (r builderRun) failure(statusFile string) error {
+	if r.reason != "" {
+		return errors.New(r.reason)
+	}
+	if r.bootErr != nil {
+		return fmt.Errorf("QEMU error: %v", r.bootErr)
+	}
+	if r.result.ExitCode != 0 {
+		return fmt.Errorf("QEMU exited with %d", r.result.ExitCode)
+	}
+	return checkBuilderResult(statusFile)
+}
+
+// builderScratch is the scratch disk after a run and, if it is not to be
+// kept, why.
+type builderScratch struct {
+	path   string
+	reason string
+}
+
+// reportScratch logs the scratch disk's size and decides whether it stays.
+func reportScratch(path string, before uint64, keepScratch bool) builderScratch {
+	after := disk.AllocatedSize(path)
+	delta := int64(after) - int64(before)
 	log.Info(tag, fmt.Sprintf("Scratch cache: %s on disk (%s during this build)",
-		disk.SizeString(scratchAfter), scratchDelta(delta)))
+		disk.SizeString(after), scratchDelta(delta)))
+	return builderScratch{path: path, reason: scratchDiscardReason(after, keepScratch)}
+}
 
-	// The scratch policy does not depend on the build succeeding: a disk the
-	// seed cannot reuse, or one over its budget, is dead weight whether the
-	// build passed or failed (a failed build on the v0.5.0 seed used to leave
-	// 6GB behind). Only a reusable, in-budget scratch is kept as the partial
-	// or complete build it holds.
-	scratchReason := scratchDiscardReason(scratchAfter, keepScratch)
-	discardScratch := func() {
-		if scratchReason == "" {
-			return
-		}
-		log.Info(tag, scratchReason)
-		if err := os.Remove(disks.scratchDisk); err != nil {
-			log.Warn(tag, fmt.Sprintf("Could not remove scratch cache: %v", err))
-		}
+// discard removes a scratch disk that is not to be kept.
+func (s builderScratch) discard() {
+	if s.reason == "" {
+		return
 	}
-	keptScratchNote := func() {
-		if scratchReason == "" {
-			log.Info(tag, "The scratch cache holds the partial build; ./uv vm clean-image --scratch removes it.")
-		}
+	log.Info(tag, s.reason)
+	if err := os.Remove(s.path); err != nil {
+		log.Warn(tag, fmt.Sprintf("Could not remove scratch cache: %v", err))
 	}
+}
 
-	if reason != "" {
-		log.Fail(tag, reason)
-		keptScratchNote()
-		discardScratch()
-		return 1
+// noteKept says, after a failed build, that a kept scratch holds part of it.
+func (s builderScratch) noteKept() {
+	if s.reason == "" {
+		log.Info(tag, "The scratch cache holds the partial build; ./uv vm clean-image --scratch removes it.")
 	}
-	if bootErr != nil {
-		log.Fail(tag, fmt.Sprintf("QEMU error: %v", bootErr))
-		keptScratchNote()
-		discardScratch()
-		return 1
-	}
-	if result.ExitCode != 0 {
-		log.Fail(tag, fmt.Sprintf("QEMU exited with %d", result.ExitCode))
-		keptScratchNote()
-		discardScratch()
-		return 1
-	}
-
-	// ── Check result ──────────────────────────────────────────────
-	if err := checkBuilderResult(statusFile); err != nil {
-		log.Fail(tag, err.Error())
-		keptScratchNote()
-		discardScratch()
-		return 1
-	}
-
-	// ── Scratch budget ────────────────────────────────────────────
-	discardScratch()
-
-	// ── Extract result ────────────────────────────────────────────
-	finalDir := filepath.Join(vmCacheDir, tgt.final)
-	if err := decompressBuilderImage(outputDir, finalDir); err != nil {
-		log.Fail(tag, err.Error())
-		return 1
-	}
-	log.OK(tag, fmt.Sprintf("%s built inside builder VM: %s", tgt.label, finalDir))
-	return 0
 }
 
 // prepareTmpDir creates the per-run scratch directory and removes what a
@@ -897,25 +971,9 @@ func vmSeedPack() int {
 		log.Fail(tag, err.Error())
 		return 1
 	}
-
-	outDir := filepath.Join(repoRoot, "build", "release")
-	if err := os.MkdirAll(outDir, 0o755); err != nil {
-		log.Fail(tag, err.Error())
-		return 1
-	}
-	gzPath := filepath.Join(outDir, "umbravox-builder.img.gz")
-	os.Remove(gzPath)
-	log.Info(tag, "Compressing the builder seed (gzip -6 -n)...")
-	if err := gzipFile(seed, gzPath); err != nil {
-		log.Fail(tag, err.Error())
-		return 1
-	}
-	gzHash, err := sha256File(gzPath)
+	gzPath := filepath.Join(repoRoot, "build", "release", "umbravox-builder.img.gz")
+	gzHash, err := packSeed(seed, gzPath)
 	if err != nil {
-		log.Fail(tag, err.Error())
-		return 1
-	}
-	if err := os.WriteFile(gzPath+".sha256", []byte(gzHash+"  umbravox-builder.img.gz\n"), 0o644); err != nil {
 		log.Fail(tag, err.Error())
 		return 1
 	}
@@ -923,6 +981,27 @@ func vmSeedPack() int {
 	log.Info(tag, fmt.Sprintf("umbravox-builder.img (raw)    %s  sha256 %s", formatSize(uint64(fi.Size())), rawHash))
 	log.Info(tag, "Publish with: GH_TOKEN=<token> ./uv vm seed-publish <tag>   (then set builderVersionDefault in tools/cmd/umbravox-vm/cmd_image.go to <tag>)")
 	return 0
+}
+
+// packSeed writes the compressed seed and its SHA-256 sidecar and returns
+// the compressed file's digest.
+func packSeed(seed, gzPath string) (string, error) {
+	if err := os.MkdirAll(filepath.Dir(gzPath), 0o755); err != nil {
+		return "", err
+	}
+	os.Remove(gzPath)
+	log.Info(tag, "Compressing the builder seed (gzip -6 -n)...")
+	if err := gzipFile(seed, gzPath); err != nil {
+		return "", err
+	}
+	gzHash, err := sha256File(gzPath)
+	if err != nil {
+		return "", err
+	}
+	if err := os.WriteFile(gzPath+".sha256", []byte(gzHash+"  umbravox-builder.img.gz\n"), 0o644); err != nil {
+		return "", err
+	}
+	return gzHash, nil
 }
 
 // seedRepoAPI is the GitHub API of the repository that hosts the seed release.
@@ -938,11 +1017,9 @@ func vmSeedPublish(args []string) int {
 		log.Fail(tag, "usage: GH_TOKEN=<token> ./uv vm seed-publish <tag>")
 		return 2
 	}
+	// The release tag is also the log prefix of everything that follows.
 	tag := args[0]
-	token := os.Getenv("GH_TOKEN")
-	if token == "" {
-		token = os.Getenv("GITHUB_TOKEN")
-	}
+	token := githubToken()
 	if token == "" {
 		log.Fail(tag, "GH_TOKEN is not set (a token with contents:write on the repository)")
 		return 2
@@ -952,15 +1029,8 @@ func vmSeedPublish(args []string) int {
 		log.Fail(tag, err.Error())
 		return 1
 	}
-	gzPath := filepath.Join(repoRoot, "build", "release", "umbravox-builder.img.gz")
-	sidecar, err := os.ReadFile(gzPath + ".sha256")
-	if err != nil {
-		log.Fail(tag, fmt.Sprintf("Packed seed missing (%v); run ./uv vm seed-pack", err))
-		return 1
-	}
-	gzHash, err := sha256File(gzPath)
-	if err != nil || gzHash != strings.Fields(string(sidecar))[0] {
-		log.Fail(tag, "The packed seed does not match its SHA-256 sidecar; run ./uv vm seed-pack again")
+	if err := checkPackedSeed(repoRoot); err != nil {
+		log.Fail(tag, err.Error())
 		return 1
 	}
 	head, err := exec.Command("git", "-C", repoRoot, "rev-parse", "HEAD").Output()
@@ -970,85 +1040,135 @@ func vmSeedPublish(args []string) int {
 	}
 	commit := strings.TrimSpace(string(head))
 
-	client := &http.Client{Timeout: 30 * time.Minute}
-	do := func(method, url string, body io.Reader, contentType string) (int, []byte, error) {
-		req, err := http.NewRequest(method, url, body)
-		if err != nil {
-			return 0, nil, err
-		}
-		req.Header.Set("Authorization", "Bearer "+token)
-		req.Header.Set("Accept", "application/vnd.github+json")
-		req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
-		if contentType != "" {
-			req.Header.Set("Content-Type", contentType)
-		}
-		resp, err := client.Do(req)
-		if err != nil {
-			return 0, nil, err
-		}
-		defer resp.Body.Close()
-		data, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-		return resp.StatusCode, data, err
-	}
-
-	code, data, err := do(http.MethodGet, seedRepoAPI+"/releases/tags/"+tag, nil, "")
+	gh := &seedGitHub{token: token, client: &http.Client{Timeout: 30 * time.Minute}}
+	created, err := gh.createSeedRelease(tag, commit)
 	if err != nil {
 		log.Fail(tag, err.Error())
 		return 1
 	}
-	if code != http.StatusNotFound {
-		log.Fail(tag, fmt.Sprintf("Release %s already exists (HTTP %d); a published seed is never replaced, use a new tag", tag, code))
-		return 1
-	}
-
-	notes := fmt.Sprintf("Builder seed `%s`, built from commit %s by the previous seed inside a VM "+
-		"(`./uv vm build-seed`). Proxy routing, build-target support, persistent scratch database with trimming. "+
-		"This release holds only the builder seed; it is not an application release.", tag, commit[:12])
-	release, err := json.Marshal(map[string]any{
-		"tag_name": tag, "target_commitish": commit, "name": "Builder seed " + tag + " (not an application release)",
-		"body": notes, "prerelease": true,
-	})
-	if err != nil {
+	if err := gh.uploadSeedAssets(tag, repoRoot, created.UploadURL); err != nil {
 		log.Fail(tag, err.Error())
 		return 1
-	}
-	code, data, err = do(http.MethodPost, seedRepoAPI+"/releases", bytes.NewReader(release), "application/json")
-	if err != nil || code != http.StatusCreated {
-		log.Fail(tag, fmt.Sprintf("Creating the release failed (HTTP %d): %v %s", code, err, tailOf(data)))
-		return 1
-	}
-	var created struct {
-		ID        int64  `json:"id"`
-		UploadURL string `json:"upload_url"`
-		HTMLURL   string `json:"html_url"`
-	}
-	if err := json.Unmarshal(data, &created); err != nil || created.ID == 0 {
-		log.Fail(tag, "Malformed release response")
-		return 1
-	}
-	for _, name := range []string{"umbravox-builder.img.gz.sha256", "umbravox-builder.img.gz"} {
-		path := filepath.Join(repoRoot, "build", "release", name)
-		f, err := os.Open(path)
-		if err != nil {
-			log.Fail(tag, err.Error())
-			return 1
-		}
-		contentType := "application/octet-stream"
-		if strings.HasSuffix(name, ".sha256") {
-			contentType = "text/plain"
-		}
-		uploadURL := strings.Replace(created.UploadURL, "{?name,label}", "?name="+name, 1)
-		log.Info(tag, "Uploading "+name+"...")
-		code, data, err = do(http.MethodPost, uploadURL, f, contentType)
-		f.Close()
-		if err != nil || code != http.StatusCreated {
-			log.Fail(tag, fmt.Sprintf("Uploading %s failed (HTTP %d): %v %s", name, code, err, tailOf(data)))
-			return 1
-		}
 	}
 	log.OK(tag, "Seed published: "+created.HTMLURL)
 	log.Info(tag, "Set builderVersionDefault in tools/cmd/umbravox-vm/cmd_image.go to "+tag+" and commit, so fresh checkouts download this seed.")
 	return 0
+}
+
+// githubToken is GH_TOKEN, else GITHUB_TOKEN.
+func githubToken() string {
+	if token := os.Getenv("GH_TOKEN"); token != "" {
+		return token
+	}
+	return os.Getenv("GITHUB_TOKEN")
+}
+
+// checkPackedSeed checks the packed seed against its SHA-256 sidecar.
+func checkPackedSeed(repoRoot string) error {
+	gzPath := filepath.Join(repoRoot, "build", "release", "umbravox-builder.img.gz")
+	sidecar, err := os.ReadFile(gzPath + ".sha256")
+	if err != nil {
+		return fmt.Errorf("Packed seed missing (%v); run ./uv vm seed-pack", err)
+	}
+	gzHash, err := sha256File(gzPath)
+	if err != nil || gzHash != strings.Fields(string(sidecar))[0] {
+		return errors.New("The packed seed does not match its SHA-256 sidecar; run ./uv vm seed-pack again")
+	}
+	return nil
+}
+
+// seedGitHub is the authenticated GitHub API client of a seed publication.
+type seedGitHub struct {
+	token  string
+	client *http.Client
+}
+
+func (g *seedGitHub) do(method, url string, body io.Reader, contentType string) (int, []byte, error) {
+	req, err := http.NewRequest(method, url, body)
+	if err != nil {
+		return 0, nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+g.token)
+	req.Header.Set("Accept", "application/vnd.github+json")
+	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
+	if contentType != "" {
+		req.Header.Set("Content-Type", contentType)
+	}
+	resp, err := g.client.Do(req)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	return resp.StatusCode, data, err
+}
+
+// createdRelease is what GitHub answers for a new release.
+type createdRelease struct {
+	ID        int64  `json:"id"`
+	UploadURL string `json:"upload_url"`
+	HTMLURL   string `json:"html_url"`
+}
+
+// createSeedRelease creates the seed-only prerelease releaseTag at commit,
+// refusing a tag that already has a release.
+func (g *seedGitHub) createSeedRelease(releaseTag, commit string) (createdRelease, error) {
+	var created createdRelease
+	code, data, err := g.do(http.MethodGet, seedRepoAPI+"/releases/tags/"+releaseTag, nil, "")
+	if err != nil {
+		return created, err
+	}
+	if code != http.StatusNotFound {
+		return created, fmt.Errorf("Release %s already exists (HTTP %d); a published seed is never replaced, use a new tag", releaseTag, code)
+	}
+
+	notes := fmt.Sprintf("Builder seed `%s`, built from commit %s by the previous seed inside a VM "+
+		"(`./uv vm build-seed`). Proxy routing, build-target support, persistent scratch database with trimming. "+
+		"This release holds only the builder seed; it is not an application release.", releaseTag, commit[:12])
+	release, err := json.Marshal(map[string]any{
+		"tag_name": releaseTag, "target_commitish": commit, "name": "Builder seed " + releaseTag + " (not an application release)",
+		"body": notes, "prerelease": true,
+	})
+	if err != nil {
+		return created, err
+	}
+	code, data, err = g.do(http.MethodPost, seedRepoAPI+"/releases", bytes.NewReader(release), "application/json")
+	if err != nil || code != http.StatusCreated {
+		return created, fmt.Errorf("Creating the release failed (HTTP %d): %v %s", code, err, tailOf(data))
+	}
+	if err := json.Unmarshal(data, &created); err != nil || created.ID == 0 {
+		return created, errors.New("Malformed release response")
+	}
+	return created, nil
+}
+
+// uploadSeedAssets uploads the sidecar, then the image, to the new release.
+func (g *seedGitHub) uploadSeedAssets(releaseTag, repoRoot, uploadTemplate string) error {
+	for _, name := range []string{"umbravox-builder.img.gz.sha256", "umbravox-builder.img.gz"} {
+		if err := g.uploadSeedAsset(releaseTag, repoRoot, uploadTemplate, name); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (g *seedGitHub) uploadSeedAsset(releaseTag, repoRoot, uploadTemplate, name string) error {
+	f, err := os.Open(filepath.Join(repoRoot, "build", "release", name))
+	if err != nil {
+		return err
+	}
+	contentType := "application/octet-stream"
+	if strings.HasSuffix(name, ".sha256") {
+		contentType = "text/plain"
+	}
+	uploadURL := strings.Replace(uploadTemplate, "{?name,label}", "?name="+name, 1)
+	log.Info(releaseTag, "Uploading "+name+"...")
+	code, data, err := g.do(http.MethodPost, uploadURL, f, contentType)
+	f.Close()
+	if err != nil || code != http.StatusCreated {
+		return fmt.Errorf("Uploading %s failed (HTTP %d): %v %s", name, code, err, tailOf(data))
+	}
+	return nil
 }
 
 func tailOf(data []byte) string {
@@ -1115,13 +1235,8 @@ func ensureBuilderImage(repoRoot, builderDir, builderImg string) int {
 		log.Warn(tag, "Failed to read hash file")
 		return fallbackLocalBuild(repoRoot, builderDir)
 	}
-	fields := strings.Fields(string(hashData))
-	if len(fields) == 0 || len(fields[0]) != 64 {
-		log.Fail(tag, "Malformed builder SHA-256 sidecar")
-		return 1
-	}
-	expectedHash := fields[0]
-	if _, err := hex.DecodeString(expectedHash); err != nil {
+	expectedHash, ok := sidecarDigest(hashData)
+	if !ok {
 		log.Fail(tag, "Malformed builder SHA-256 sidecar")
 		return 1
 	}
@@ -1130,7 +1245,25 @@ func ensureBuilderImage(repoRoot, builderDir, builderImg string) int {
 		os.Remove(hashFile)
 		return 1
 	}
+	return installBuilderImage(repoRoot, builderDir, builderImg, hashFile, expectedHash)
+}
 
+// sidecarDigest is the SHA-256 a sidecar names: its first field, 64 hex
+// digits.
+func sidecarDigest(data []byte) (string, bool) {
+	fields := strings.Fields(string(data))
+	if len(fields) == 0 || len(fields[0]) != 64 {
+		return "", false
+	}
+	if _, err := hex.DecodeString(fields[0]); err != nil {
+		return "", false
+	}
+	return fields[0], true
+}
+
+// installBuilderImage downloads the compressed seed, checks it against
+// expectedHash and unpacks it as builderImg.
+func installBuilderImage(repoRoot, builderDir, builderImg, hashFile, expectedHash string) int {
 	// Download compressed image
 	imgURL := builderBaseURL + "/umbravox-builder.img.gz"
 	gzFile := filepath.Join(builderDir, "builder.img.gz")
@@ -1193,7 +1326,25 @@ func createBuilderSourceDisk(repoRoot, tmpDir string, overlay sourceOverlay) (st
 	}
 	defer os.RemoveAll(srcDir)
 
-	// Export worktree INCLUDING .git (needed for flake eval)
+	if err := exportWorktree(repoRoot, srcDir); err != nil {
+		return "", err
+	}
+	if err := adjustExport(srcDir, overlay); err != nil {
+		return "", err
+	}
+
+	// Build ext2 image — larger block count for .git
+	genCmd := exec.Command("genext2fs", "-b", "2097152", "-d", srcDir, diskPath)
+	if out, err := genCmd.CombinedOutput(); err != nil {
+		return "", fmt.Errorf("genext2fs: %w\n%s", err, out)
+	}
+
+	return diskPath, nil
+}
+
+// exportWorktree copies the worktree INCLUDING .git (needed for flake eval)
+// into srcDir.
+func exportWorktree(repoRoot, srcDir string) error {
 	tarCreate := exec.Command("tar",
 		"-C", repoRoot,
 		"--exclude=dist-newstyle",
@@ -1207,43 +1358,41 @@ func createBuilderSourceDisk(repoRoot, tmpDir string, overlay sourceOverlay) (st
 
 	pipe, err := tarCreate.StdoutPipe()
 	if err != nil {
-		return "", fmt.Errorf("tar pipe: %w", err)
+		return fmt.Errorf("tar pipe: %w", err)
 	}
 	tarExtract.Stdin = pipe
 	if err := tarCreate.Start(); err != nil {
-		return "", fmt.Errorf("tar create: %w", err)
+		return fmt.Errorf("tar create: %w", err)
 	}
 	if err := tarExtract.Start(); err != nil {
-		return "", fmt.Errorf("tar extract: %w", err)
+		return fmt.Errorf("tar extract: %w", err)
 	}
 	if err := tarCreate.Wait(); err != nil {
-		return "", fmt.Errorf("tar create: %w", err)
+		return fmt.Errorf("tar create: %w", err)
 	}
 	if err := tarExtract.Wait(); err != nil {
-		return "", fmt.Errorf("tar extract: %w", err)
+		return fmt.Errorf("tar extract: %w", err)
 	}
+	return nil
+}
+
+// adjustExport prepares the exported tree for the guest.
+func adjustExport(srcDir string, overlay sourceOverlay) error {
 	// A git worktree's .git is a pointer to a directory of the main
 	// checkout, which the guest does not have: nix would fail to open the
 	// flake as a Git tree. Without the pointer it reads the export as a path
 	// flake (disk.PlainFlakeTree). The worktree itself is never modified.
 	if removed, err := disk.PlainFlakeTree(srcDir); err != nil {
-		return "", err
+		return err
 	} else if removed {
 		log.Info(tag, "Exported tree: .git is a worktree pointer whose target is not in the guest; removed, nix reads the tree as a path flake")
 	}
 	if overlay != nil {
 		if err := overlay(srcDir); err != nil {
-			return "", fmt.Errorf("source overlay: %w", err)
+			return fmt.Errorf("source overlay: %w", err)
 		}
 	}
-
-	// Build ext2 image — larger block count for .git
-	genCmd := exec.Command("genext2fs", "-b", "2097152", "-d", srcDir, diskPath)
-	if out, err := genCmd.CombinedOutput(); err != nil {
-		return "", fmt.Errorf("genext2fs: %w\n%s", err, out)
-	}
-
-	return diskPath, nil
+	return nil
 }
 
 func decompressGzip(src, dst string) error {
@@ -1294,6 +1443,33 @@ func vmCleanImage(args []string) int {
 		{"--output", "vm-output", "builder/exec output share"},
 		{"--output", "vm-runtime-output", "runtime output share (legacy location)"},
 	}
+	selected, ok := cleanSelection(args)
+	if !ok {
+		return 2
+	}
+
+	buildDir := filepath.Join(repoRoot, "build")
+	freed := uint64(0)
+	for _, it := range items {
+		if len(args) == 0 || selected[it.flag] {
+			freed += removeCached(buildDir, "vm/"+it.path, it.what)
+		}
+	}
+	if len(args) == 0 {
+		// Per-run scratch is swept at every VM command; this is only reached
+		// after a kill.
+		freed += removeCached(buildDir, "vm/tmp", "per-run source disks and overlays")
+	}
+	if freed == 0 {
+		log.OK(tag, "Nothing to remove")
+		return 0
+	}
+	log.OK(tag, fmt.Sprintf("Freed %s on disk", disk.SizeString(freed)))
+	return 0
+}
+
+// cleanSelection reads the clean-image flags; an unknown one is refused.
+func cleanSelection(args []string) (map[string]bool, bool) {
 	selected := map[string]bool{}
 	for _, a := range args {
 		switch a {
@@ -1302,41 +1478,25 @@ func vmCleanImage(args []string) int {
 		default:
 			log.Fail(tag, fmt.Sprintf("Unknown clean-image option %q", a))
 			log.Info(tag, "Usage: ./uv vm clean-image [--image|--runtime|--testnet|--builder|--scratch|--output]   (no flag: all)")
-			return 2
+			return nil, false
 		}
 	}
+	return selected, true
+}
 
-	buildDir := filepath.Join(repoRoot, "build")
-	freed := uint64(0)
-	remove := func(path, what string) {
-		p := filepath.Join(buildDir, path)
-		size := disk.AllocatedSize(p)
-		if size == 0 {
-			return
-		}
-		if err := os.RemoveAll(p); err != nil {
-			log.Fail(tag, fmt.Sprintf("Could not remove %s: %v", p, err))
-			return
-		}
-		freed += size
-		log.Info(tag, fmt.Sprintf("Removed %-22s %8s  %s", path, disk.SizeString(size), what))
-	}
-	for _, it := range items {
-		if len(args) == 0 || selected[it.flag] {
-			remove("vm/"+it.path, it.what)
-		}
-	}
-	if len(args) == 0 {
-		// Per-run scratch is swept at every VM command; this is only reached
-		// after a kill.
-		remove("vm/tmp", "per-run source disks and overlays")
-	}
-	if freed == 0 {
-		log.OK(tag, "Nothing to remove")
+// removeCached removes build/<path> and returns the bytes it freed.
+func removeCached(buildDir, path, what string) uint64 {
+	p := filepath.Join(buildDir, path)
+	size := disk.AllocatedSize(p)
+	if size == 0 {
 		return 0
 	}
-	log.OK(tag, fmt.Sprintf("Freed %s on disk", disk.SizeString(freed)))
-	return 0
+	if err := os.RemoveAll(p); err != nil {
+		log.Fail(tag, fmt.Sprintf("Could not remove %s: %v", p, err))
+		return 0
+	}
+	log.Info(tag, fmt.Sprintf("Removed %-22s %8s  %s", path, disk.SizeString(size), what))
+	return size
 }
 
 // vmSparsify de-allocates the zero blocks of cached raw images. Content and
@@ -1350,29 +1510,38 @@ func vmSparsify() int {
 	freed := uint64(0)
 	failed := false
 	for _, rel := range []string{"image/nixos.img", "runtime-qemu-image/nixos.img", "builder-image/nixos.img"} {
-		p := filepath.Join(repoRoot, "build", "vm", rel)
-		fi, err := os.Stat(p)
-		if err != nil || !fi.Mode().IsRegular() {
-			continue
-		}
-		n, ok, err := disk.Sparsify(p)
-		switch {
-		case err != nil && ok:
-			log.Warn(tag, fmt.Sprintf("%s: %v", rel, err))
-		case err != nil:
-			log.Fail(tag, fmt.Sprintf("%s: %v", rel, err))
-			failed = true
-		default:
-			freed += n
-			log.OK(tag, fmt.Sprintf("%s: %s freed, now %s on disk (%s apparent)",
-				rel, disk.SizeString(n), disk.SizeString(disk.AllocatedSize(p)), formatSize(uint64(fi.Size()))))
-		}
+		n, bad := sparsifyImage(repoRoot, rel)
+		freed += n
+		failed = failed || bad
 	}
 	if failed {
 		return 1
 	}
 	log.OK(tag, fmt.Sprintf("Sparsify: %s freed on the host", disk.SizeString(freed)))
 	return 0
+}
+
+// sparsifyImage sparsifies build/vm/<rel> if it is there and returns the
+// bytes freed and whether it failed.
+func sparsifyImage(repoRoot, rel string) (uint64, bool) {
+	p := filepath.Join(repoRoot, "build", "vm", rel)
+	fi, err := os.Stat(p)
+	if err != nil || !fi.Mode().IsRegular() {
+		return 0, false
+	}
+	n, ok, err := disk.Sparsify(p)
+	switch {
+	case err != nil && ok:
+		log.Warn(tag, fmt.Sprintf("%s: %v", rel, err))
+	case err != nil:
+		log.Fail(tag, fmt.Sprintf("%s: %v", rel, err))
+		return 0, true
+	default:
+		log.OK(tag, fmt.Sprintf("%s: %s freed, now %s on disk (%s apparent)",
+			rel, disk.SizeString(n), disk.SizeString(disk.AllocatedSize(p)), formatSize(uint64(fi.Size()))))
+		return n, false
+	}
+	return 0, false
 }
 
 // pathSize returns the on-disk size of a file or directory in bytes.
@@ -1475,65 +1644,63 @@ func vmSignal(args []string) int {
 		return 1
 	}
 
-	signalBin := filepath.Join(repoRoot, "build", "tools", "vm-signal")
-	if _, err := os.Stat(signalBin); os.IsNotExist(err) {
-		log.Info(tag, "Building vm-signal tool...")
-		buildCmd := exec.Command("go", "build", "-trimpath", "-ldflags=-s -w", "-o", signalBin, "./cmd/vm-signal/")
-		buildCmd.Dir = filepath.Join(repoRoot, "tools")
-		buildCmd.Env = append(os.Environ(),
-			"GOMODCACHE="+filepath.Join(repoRoot, "build", "go", "mod"),
-			"GOCACHE="+filepath.Join(repoRoot, "build", "go", "cache"))
-		if out, err := buildCmd.CombinedOutput(); err != nil {
-			log.Fail(tag, fmt.Sprintf("Failed to build vm-signal: %v\n%s", err, out))
-			return 1
-		}
+	signalBin, ok := ensureHostTool(repoRoot, "vm-signal")
+	if !ok {
+		return 1
 	}
 
-	signalCmd := ""
 	switch args[0] {
-	case "build-jar":
-		signalCmd = "build-jar"
-	case "extract-hash":
-		signalCmd = "extract-hash"
-	case "run":
-		signalCmd = "interactive"
-	case "health":
-		signalCmd = "check-health"
 	case "test":
-		testBin := filepath.Join(repoRoot, "build", "tools", "signal-test")
-		if _, err := os.Stat(testBin); os.IsNotExist(err) {
-			log.Info(tag, "Building signal-test tool...")
-			buildCmd := exec.Command("go", "build", "-trimpath", "-ldflags=-s -w", "-o", testBin, "./cmd/signal-test/")
-			buildCmd.Dir = filepath.Join(repoRoot, "tools")
-			buildCmd.Env = append(os.Environ(),
-				"GOMODCACHE="+filepath.Join(repoRoot, "build", "go", "mod"),
-				"GOCACHE="+filepath.Join(repoRoot, "build", "go", "cache"))
-			if out, err := buildCmd.CombinedOutput(); err != nil {
-				log.Fail(tag, fmt.Sprintf("Failed to build signal-test: %v\n%s", err, out))
-				return 1
-			}
-		}
-		cmd := exec.Command(testBin, args[1:]...)
-		cmd.Dir = repoRoot
-		cmd.Stdout = os.Stdout
-		cmd.Stderr = os.Stderr
-		cmd.Stdin = os.Stdin
-		if err := cmd.Run(); err != nil {
-			if exitErr, ok := err.(*exec.ExitError); ok {
-				return exitErr.ExitCode()
-			}
-			log.Fail(tag, fmt.Sprintf("signal-test failed: %v", err))
-			return 1
-		}
-		return 0
+		return vmSignalTest(repoRoot, args[1:])
 	case "update":
 		return vmSignalUpdate(repoRoot)
-	default:
+	}
+	signalCmd, ok := signalToolCommands[args[0]]
+	if !ok {
 		fmt.Fprintf(os.Stderr, "Unknown signal action: %s\n", args[0])
 		return 2
 	}
+	return runHostTool(repoRoot, "vm-signal "+signalCmd, signalBin, signalCmd)
+}
 
-	cmd := exec.Command(signalBin, signalCmd)
+// signalToolCommands maps a `uv vm signal` action to the vm-signal command.
+var signalToolCommands = map[string]string{
+	"build-jar":    "build-jar",
+	"extract-hash": "extract-hash",
+	"run":          "interactive",
+	"health":       "check-health",
+}
+
+func vmSignalTest(repoRoot string, args []string) int {
+	testBin, ok := ensureHostTool(repoRoot, "signal-test")
+	if !ok {
+		return 1
+	}
+	return runHostTool(repoRoot, "signal-test", testBin, args...)
+}
+
+// ensureHostTool returns build/tools/<name>, building it on first use.
+func ensureHostTool(repoRoot, name string) (string, bool) {
+	bin := filepath.Join(repoRoot, "build", "tools", name)
+	if _, err := os.Stat(bin); !os.IsNotExist(err) {
+		return bin, true
+	}
+	log.Info(tag, "Building "+name+" tool...")
+	buildCmd := exec.Command("go", "build", "-trimpath", "-ldflags=-s -w", "-o", bin, "./cmd/"+name+"/")
+	buildCmd.Dir = filepath.Join(repoRoot, "tools")
+	buildCmd.Env = append(os.Environ(),
+		"GOMODCACHE="+filepath.Join(repoRoot, "build", "go", "mod"),
+		"GOCACHE="+filepath.Join(repoRoot, "build", "go", "cache"))
+	if out, err := buildCmd.CombinedOutput(); err != nil {
+		log.Fail(tag, fmt.Sprintf("Failed to build %s: %v\n%s", name, err, out))
+		return "", false
+	}
+	return bin, true
+}
+
+// runHostTool runs a tool on this terminal and returns its exit status.
+func runHostTool(repoRoot, what, bin string, args ...string) int {
+	cmd := exec.Command(bin, args...)
 	cmd.Dir = repoRoot
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
@@ -1542,7 +1709,7 @@ func vmSignal(args []string) int {
 		if exitErr, ok := err.(*exec.ExitError); ok {
 			return exitErr.ExitCode()
 		}
-		log.Fail(tag, fmt.Sprintf("vm-signal %s failed: %v", signalCmd, err))
+		log.Fail(tag, fmt.Sprintf("%s failed: %v", what, err))
 		return 1
 	}
 	return 0
@@ -1578,34 +1745,48 @@ func vmInfo() int {
 	if fi, err := os.Stat(filepath.Join(vmDir, "image", "nixos.img")); err == nil && fi.Mode().IsRegular() {
 		hasImage = true
 	}
-	hasBuilder := false
-	if _, err := os.Stat(filepath.Join(vmDir, "builder-image", "nixos.img")); err == nil {
-		hasBuilder = true
-	}
 
 	cores, mem := qemu.ScaleToHost(qemu.ProfileDev)
 	freeBytes := disk.FreeSpace(repoRoot)
 
 	fmt.Printf("Repository:    %s\n", repoRoot)
 	fmt.Printf("Dev VM image:  %v\n", hasImage)
-	fmt.Printf("Builder image: %v (seed %s)\n", hasBuilder, seedVersion())
+	fmt.Printf("Builder image: %v (seed %s)\n", pathExists(filepath.Join(vmDir, "builder-image", "nixos.img")), seedVersion())
 	fmt.Printf("Scratch disk:  ")
-	if _, err := os.Stat(filepath.Join(vmDir, "nix-cache.qcow2")); err == nil {
-		fmt.Println("present")
-	} else {
-		fmt.Println("none")
-	}
+	printWhether(pathExists(filepath.Join(vmDir, "nix-cache.qcow2")), "present", "none")
 	fmt.Printf("VM profile:    dev (%d cores, %dMB RAM)\n", cores, mem)
 	fmt.Printf("KVM:           ")
-	if _, err := os.Stat("/dev/kvm"); err == nil {
-		fmt.Println("available")
-	} else {
-		fmt.Println("NOT available")
-	}
+	printWhether(pathExists("/dev/kvm"), "available", "NOT available")
 
 	// What ./uv actually occupies. Sizes are bytes on disk, which for the
 	// raw images is far below their apparent size once sparsified.
 	fmt.Printf("\nHost disk free: %s\n", disk.SizeString(freeBytes))
+	printFootprint(repoRoot, buildDir)
+
+	need, _ := disk.Required(devTarget.budget, disk.AllocatedSize(filepath.Join(vmDir, "nix-cache.qcow2")))
+	verdict := "OK"
+	if freeBytes < need {
+		verdict = "NOT enough (./uv vm clean-image / ./uv clean --all to free)"
+	}
+	fmt.Printf("Cold dev image build needs %s free: %s\n", disk.SizeString(need), verdict)
+	return 0
+}
+
+func pathExists(path string) bool {
+	_, err := os.Stat(path)
+	return err == nil
+}
+
+func printWhether(yes bool, ifYes, ifNo string) {
+	if yes {
+		fmt.Println(ifYes)
+		return
+	}
+	fmt.Println(ifNo)
+}
+
+// printFootprint lists what build/ (and dist-newstyle) occupy on disk.
+func printFootprint(repoRoot, buildDir string) {
 	fmt.Println("build/ footprint (on disk, apparent):")
 	type entry struct{ name, path string }
 	rows := []entry{
@@ -1636,14 +1817,6 @@ func vmInfo() int {
 	if d := disk.AllocatedSize(filepath.Join(repoRoot, "dist-newstyle")); d > 0 {
 		fmt.Printf("  (plus dist-newstyle: %s; ./uv clean)\n", disk.SizeString(d))
 	}
-
-	need, _ := disk.Required(devTarget.budget, disk.AllocatedSize(filepath.Join(vmDir, "nix-cache.qcow2")))
-	verdict := "OK"
-	if freeBytes < need {
-		verdict = "NOT enough (./uv vm clean-image / ./uv clean --all to free)"
-	}
-	fmt.Printf("Cold dev image build needs %s free: %s\n", disk.SizeString(need), verdict)
-	return 0
 }
 
 // signalServerConfig represents nix/signal-server.json.
@@ -1668,84 +1841,19 @@ type githubTag struct {
 func vmSignalUpdate(repoRoot string) int {
 	configPath := filepath.Join(repoRoot, "nix", "signal-server.json")
 
-	data, err := os.ReadFile(configPath)
+	cfg, err := readSignalConfig(configPath)
 	if err != nil {
-		log.Fail(tag, fmt.Sprintf("Cannot read %s: %v", configPath, err))
+		log.Fail(tag, err.Error())
 		return 1
 	}
-	var cfg signalServerConfig
-	if err := json.Unmarshal(data, &cfg); err != nil {
-		log.Fail(tag, fmt.Sprintf("Cannot parse %s: %v", configPath, err))
-		return 1
-	}
-
-	// Fetch recent tags from GitHub API
-	log.Info(tag, fmt.Sprintf("Fetching recent tags from %s/%s...", cfg.Owner, cfg.Repo))
-	apiURL := fmt.Sprintf("https://api.github.com/repos/%s/%s/tags?per_page=10", cfg.Owner, cfg.Repo)
-	client := &http.Client{Timeout: 15 * time.Second}
-	resp, err := client.Get(apiURL)
+	tags, err := fetchSignalTags(cfg)
 	if err != nil {
-		log.Fail(tag, fmt.Sprintf("GitHub API error: %v", err))
+		log.Fail(tag, err.Error())
 		return 1
 	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != 200 {
-		log.Fail(tag, fmt.Sprintf("GitHub API returned %d", resp.StatusCode))
-		return 1
-	}
-
-	var tags []githubTag
-	if err := json.NewDecoder(resp.Body).Decode(&tags); err != nil {
-		log.Fail(tag, fmt.Sprintf("Cannot parse tags: %v", err))
-		return 1
-	}
-
-	if len(tags) == 0 {
-		log.Fail(tag, "No tags found")
-		return 1
-	}
-
-	// Display tags
-	fmt.Printf("\nCurrent: %s\n\n", cfg.Tag)
-	fmt.Println("Available Signal-Server versions:")
-	limit := 10
-	if len(tags) < limit {
-		limit = len(tags)
-	}
-	for i := 0; i < limit; i++ {
-		marker := "  "
-		if tags[i].Name == cfg.Tag {
-			marker = "* "
-		}
-		fmt.Printf("  %s[%d] %s\n", marker, i+1, tags[i].Name)
-	}
-
-	// Prompt
-	fmt.Printf("\nSelect version (1-%d) or Enter to keep current: ", limit)
-	reader := bufio.NewReader(os.Stdin)
-	input, _ := reader.ReadString('\n')
-	input = strings.TrimSpace(input)
-
-	if input == "" {
-		fmt.Println("Keeping current version.")
-		return 0
-	}
-
-	var sel int
-	if _, err := fmt.Sscanf(input, "%d", &sel); err != nil {
-		log.Fail(tag, "Invalid selection")
-		return 1
-	}
-	if sel < 1 || sel > limit {
-		log.Fail(tag, fmt.Sprintf("Selection out of range (1-%d)", limit))
-		return 1
-	}
-
-	selected := tags[sel-1]
-	if selected.Name == cfg.Tag {
-		fmt.Println("Already on this version.")
-		return 0
+	selected, code := chooseSignalTag(tags, cfg.Tag)
+	if selected == nil {
+		return code
 	}
 
 	// Compute source hash
@@ -1758,29 +1866,10 @@ func vmSignalUpdate(repoRoot string) int {
 		log.Fail(tag, fmt.Sprintf("nix-prefetch-url failed: %v", err))
 		return 1
 	}
-	newHash := strings.TrimSpace(string(hashOut))
+	cfg.selectTag(selected.Name, strings.TrimSpace(string(hashOut)))
 
-	// Extract version from tag (strip leading "v")
-	newVersion := strings.TrimPrefix(selected.Name, "v")
-
-	// Update config
-	cfg.Tag = selected.Name
-	cfg.Version = newVersion
-	cfg.SHA256 = newHash
-	if len(newVersion) >= 8 {
-		datePart := newVersion[:8]
-		cfg.OutputTimestamp = fmt.Sprintf("%s-%s-%sT00:00:00Z",
-			datePart[:4], datePart[4:6], datePart[6:8])
-	}
-
-	outData, err := json.MarshalIndent(cfg, "", "  ")
-	if err != nil {
-		log.Fail(tag, fmt.Sprintf("Cannot marshal config: %v", err))
-		return 1
-	}
-	outData = append(outData, '\n')
-	if err := os.WriteFile(configPath, outData, 0o644); err != nil {
-		log.Fail(tag, fmt.Sprintf("Cannot write %s: %v", configPath, err))
+	if err := writeSignalConfig(configPath, cfg); err != nil {
+		log.Fail(tag, err.Error())
 		return 1
 	}
 
@@ -1791,4 +1880,119 @@ func vmSignalUpdate(repoRoot string) int {
 	fmt.Printf("  Timestamp: %s\n", cfg.OutputTimestamp)
 	fmt.Printf("\nRun './uv vm signal build-jar' to build with the new version.\n")
 	return 0
+}
+
+func readSignalConfig(configPath string) (signalServerConfig, error) {
+	var cfg signalServerConfig
+	data, err := os.ReadFile(configPath)
+	if err != nil {
+		return cfg, fmt.Errorf("Cannot read %s: %v", configPath, err)
+	}
+	if err := json.Unmarshal(data, &cfg); err != nil {
+		return cfg, fmt.Errorf("Cannot parse %s: %v", configPath, err)
+	}
+	return cfg, nil
+}
+
+// fetchSignalTags asks the GitHub API for the recent tags.
+func fetchSignalTags(cfg signalServerConfig) ([]githubTag, error) {
+	log.Info(tag, fmt.Sprintf("Fetching recent tags from %s/%s...", cfg.Owner, cfg.Repo))
+	apiURL := fmt.Sprintf("https://api.github.com/repos/%s/%s/tags?per_page=10", cfg.Owner, cfg.Repo)
+	client := &http.Client{Timeout: 15 * time.Second}
+	resp, err := client.Get(apiURL)
+	if err != nil {
+		return nil, fmt.Errorf("GitHub API error: %v", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != 200 {
+		return nil, fmt.Errorf("GitHub API returned %d", resp.StatusCode)
+	}
+
+	var tags []githubTag
+	if err := json.NewDecoder(resp.Body).Decode(&tags); err != nil {
+		return nil, fmt.Errorf("Cannot parse tags: %v", err)
+	}
+
+	if len(tags) == 0 {
+		return nil, errors.New("No tags found")
+	}
+	return tags, nil
+}
+
+// chooseSignalTag lists up to ten tags and reads the user's choice. It
+// returns nil and the exit status when there is nothing to update to.
+func chooseSignalTag(tags []githubTag, current string) (*githubTag, int) {
+	limit := printSignalTags(tags, current)
+
+	// Prompt
+	fmt.Printf("\nSelect version (1-%d) or Enter to keep current: ", limit)
+	reader := bufio.NewReader(os.Stdin)
+	input, _ := reader.ReadString('\n')
+	input = strings.TrimSpace(input)
+
+	if input == "" {
+		fmt.Println("Keeping current version.")
+		return nil, 0
+	}
+
+	var sel int
+	if _, err := fmt.Sscanf(input, "%d", &sel); err != nil {
+		log.Fail(tag, "Invalid selection")
+		return nil, 1
+	}
+	if sel < 1 || sel > limit {
+		log.Fail(tag, fmt.Sprintf("Selection out of range (1-%d)", limit))
+		return nil, 1
+	}
+
+	if tags[sel-1].Name == current {
+		fmt.Println("Already on this version.")
+		return nil, 0
+	}
+	return &tags[sel-1], 0
+}
+
+// printSignalTags lists up to ten tags and returns how many it listed.
+func printSignalTags(tags []githubTag, current string) int {
+	fmt.Printf("\nCurrent: %s\n\n", current)
+	fmt.Println("Available Signal-Server versions:")
+	limit := 10
+	if len(tags) < limit {
+		limit = len(tags)
+	}
+	for i := 0; i < limit; i++ {
+		marker := "  "
+		if tags[i].Name == current {
+			marker = "* "
+		}
+		fmt.Printf("  %s[%d] %s\n", marker, i+1, tags[i].Name)
+	}
+	return limit
+}
+
+// selectTag moves the configuration to a tag and its source hash.
+func (cfg *signalServerConfig) selectTag(name, hash string) {
+	// Extract version from tag (strip leading "v")
+	newVersion := strings.TrimPrefix(name, "v")
+	cfg.Tag = name
+	cfg.Version = newVersion
+	cfg.SHA256 = hash
+	if len(newVersion) >= 8 {
+		datePart := newVersion[:8]
+		cfg.OutputTimestamp = fmt.Sprintf("%s-%s-%sT00:00:00Z",
+			datePart[:4], datePart[4:6], datePart[6:8])
+	}
+}
+
+func writeSignalConfig(configPath string, cfg signalServerConfig) error {
+	outData, err := json.MarshalIndent(cfg, "", "  ")
+	if err != nil {
+		return fmt.Errorf("Cannot marshal config: %v", err)
+	}
+	outData = append(outData, '\n')
+	if err := os.WriteFile(configPath, outData, 0o644); err != nil {
+		return fmt.Errorf("Cannot write %s: %v", configPath, err)
+	}
+	return nil
 }

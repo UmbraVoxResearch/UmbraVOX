@@ -121,33 +121,49 @@ const InstallFile = "INSTALL.json"
 // INSTALL.txt, "Verify").
 func (i *Installed) Stage(dir string) (InstallRecord, error) {
 	rec := i.Record()
-	for _, a := range i.Manifest.Targets {
-		dst := filepath.Join(dir, filepath.FromSlash(a.Path))
-		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
-			return rec, err
-		}
-		if err := copyVerified(filepath.Join(i.Dir, filepath.FromSlash(a.Path)), dst, a.SHA256); err != nil {
-			return rec, fmt.Errorf("package %s: %w", a.Path, err)
-		}
+	if err := i.stagePackages(dir); err != nil {
+		return rec, err
 	}
 	manifest := filepath.Join(i.Dir, "BUILD-MANIFEST.json")
 	if err := copyVerified(manifest, filepath.Join(dir, "BUILD-MANIFEST.json"), i.Digest); err != nil {
 		return rec, fmt.Errorf("manifest: %w", err)
 	}
-	sums, err := os.ReadFile(filepath.Join(i.Dir, "SHA256SUMS"))
-	if err != nil {
+	if err := i.stageSums(dir); err != nil {
 		return rec, err
-	}
-	if err := os.WriteFile(filepath.Join(dir, "SHA256SUMS"), sums, 0o644); err != nil {
-		return rec, err
-	}
-	back, err := os.ReadFile(filepath.Join(dir, "SHA256SUMS"))
-	if err != nil || !bytes.Equal(back, sums) {
-		return rec, fmt.Errorf("SHA256SUMS changed while staging")
 	}
 	data, err := json.MarshalIndent(rec, "", "  ")
 	if err != nil {
 		return rec, err
 	}
 	return rec, os.WriteFile(filepath.Join(dir, InstallFile), append(data, '\n'), 0o644)
+}
+
+// stagePackages copies the verified packages into dir.
+func (i *Installed) stagePackages(dir string) error {
+	for _, a := range i.Manifest.Targets {
+		dst := filepath.Join(dir, filepath.FromSlash(a.Path))
+		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+			return err
+		}
+		if err := copyVerified(filepath.Join(i.Dir, filepath.FromSlash(a.Path)), dst, a.SHA256); err != nil {
+			return fmt.Errorf("package %s: %w", a.Path, err)
+		}
+	}
+	return nil
+}
+
+// stageSums copies SHA256SUMS into dir and reads it back.
+func (i *Installed) stageSums(dir string) error {
+	sums, err := os.ReadFile(filepath.Join(i.Dir, "SHA256SUMS"))
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(dir, "SHA256SUMS"), sums, 0o644); err != nil {
+		return err
+	}
+	back, err := os.ReadFile(filepath.Join(dir, "SHA256SUMS"))
+	if err != nil || !bytes.Equal(back, sums) {
+		return fmt.Errorf("SHA256SUMS changed while staging")
+	}
+	return nil
 }

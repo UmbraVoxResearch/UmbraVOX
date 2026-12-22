@@ -152,19 +152,7 @@ func Finalize(root string, m Manifest, artifacts []Artifact) error {
 		}
 	}()
 	m.Targets = sortedArtifacts(artifacts)
-	for _, a := range m.Targets {
-		if err := copyVerified(a.stagedFile, filepath.Join(tmp, filepath.FromSlash(a.Path)), a.SHA256); err != nil {
-			return err
-		}
-	}
-	if err := writeSums(tmp, m.Targets); err != nil {
-		return err
-	}
-	data, err := json.MarshalIndent(m, "", "  ")
-	if err != nil {
-		return err
-	}
-	if err := writeSynced(filepath.Join(tmp, "BUILD-MANIFEST.json"), append(data, '\n')); err != nil {
+	if err := writeDist(tmp, m); err != nil {
 		return err
 	}
 	final := filepath.Join(root, "dist")
@@ -176,6 +164,23 @@ func Finalize(root string, m Manifest, artifacts []Artifact) error {
 	}
 	ok = true
 	return nil
+}
+
+// writeDist writes the packages, SHA256SUMS and the manifest of m into dir.
+func writeDist(dir string, m Manifest) error {
+	for _, a := range m.Targets {
+		if err := copyVerified(a.stagedFile, filepath.Join(dir, filepath.FromSlash(a.Path)), a.SHA256); err != nil {
+			return err
+		}
+	}
+	if err := writeSums(dir, m.Targets); err != nil {
+		return err
+	}
+	data, err := json.MarshalIndent(m, "", "  ")
+	if err != nil {
+		return err
+	}
+	return writeSynced(filepath.Join(dir, "BUILD-MANIFEST.json"), append(data, '\n'))
 }
 
 // NewManifest assembles the manifest fields known before finalisation.
@@ -316,32 +321,39 @@ func (m *Manifest) checkTargets(dir string, reg *Registry) error {
 		if !ok {
 			return fmt.Errorf("required target %s missing from dist/", t.ID)
 		}
-		if a.Path != t.ID+"/"+t.ArtifactName(m.Version) || a.Profile != t.Profile {
-			return fmt.Errorf("target %s: path %q profile %q do not match the registry", t.ID, a.Path, a.Profile)
-		}
-		file := filepath.Join(dir, filepath.FromSlash(a.Path))
-		info, err := InspectPackage(file, t.RootDir(m.Version), Binding{
-			Version: m.Version, Target: t.ID, Profile: t.Profile, Source: m.Source, Registry: m.Registry})
-		if err != nil {
+		if err := m.checkPackage(dir, t, a); err != nil {
 			return err
-		}
-		measured := info.Hardening
-		// The manifest's hardening record must be what the package's ELF
-		// says (REV-D4): a record that claims a state the bytes do not
-		// have is refused like a wrong digest.
-		if err := ValidateHardening(a.Hardening, measured); err != nil {
-			return fmt.Errorf("%s: %w", a.Path, err)
-		}
-		// The manifest's provenance record must be what the package holds
-		// (review R08/R12), and the package must name this manifest's
-		// source and registry (InspectPackage).
-		if err := ValidateProvenanceRecord(&a.Provenance, info.Provenance); err != nil {
-			return fmt.Errorf("%s: %w", a.Path, err)
 		}
 		delete(byID, t.ID)
 	}
 	for id := range byID {
 		return fmt.Errorf("target %s is not a required target of the registry", id)
+	}
+	return nil
+}
+
+// checkPackage checks one required target's artifact in dir.
+func (m *Manifest) checkPackage(dir string, t Target, a Artifact) error {
+	if a.Path != t.ID+"/"+t.ArtifactName(m.Version) || a.Profile != t.Profile {
+		return fmt.Errorf("target %s: path %q profile %q do not match the registry", t.ID, a.Path, a.Profile)
+	}
+	file := filepath.Join(dir, filepath.FromSlash(a.Path))
+	info, err := InspectPackage(file, t.RootDir(m.Version), Binding{
+		Version: m.Version, Target: t.ID, Profile: t.Profile, Source: m.Source, Registry: m.Registry})
+	if err != nil {
+		return err
+	}
+	// The manifest's hardening record must be what the package's ELF
+	// says (REV-D4): a record that claims a state the bytes do not
+	// have is refused like a wrong digest.
+	if err := ValidateHardening(a.Hardening, info.Hardening); err != nil {
+		return fmt.Errorf("%s: %w", a.Path, err)
+	}
+	// The manifest's provenance record must be what the package holds
+	// (review R08/R12), and the package must name this manifest's
+	// source and registry (InspectPackage).
+	if err := ValidateProvenanceRecord(&a.Provenance, info.Provenance); err != nil {
+		return fmt.Errorf("%s: %w", a.Path, err)
 	}
 	return nil
 }

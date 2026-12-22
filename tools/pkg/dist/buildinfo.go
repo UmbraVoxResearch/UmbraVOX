@@ -149,8 +149,19 @@ func (p PackageProvenance) checkSelf() (ProvenanceRef, error) {
 // checkRecord is BUILD-INFO.json as a record: its fixed fields, the source
 // identity, the registry, the toolchain and the paths of the members.
 func (p PackageProvenance) checkRecord() error {
+	for _, check := range []func() error{
+		p.checkHeader, p.checkSourceNames, p.checkSourceDirt,
+		p.checkRegistryAndToolchain, p.checkMemberPaths,
+	} {
+		if err := check(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (p PackageProvenance) checkHeader() error {
 	bi := p.Info
-	s := bi.Source
 	switch {
 	case bi.Schema != 1:
 		return fmt.Errorf("%s: schema %d", BuildInfoFile, bi.Schema)
@@ -158,17 +169,37 @@ func (p PackageProvenance) checkRecord() error {
 		return fmt.Errorf("%s: status %q, want %q", BuildInfoFile, bi.Status, Status)
 	case bi.Version == "" || bi.Target == "" || bi.Profile == "":
 		return fmt.Errorf("%s: version, target or profile missing", BuildInfoFile)
+	}
+	return nil
+}
+
+func (p PackageProvenance) checkSourceNames() error {
+	s := p.Info.Source
+	switch {
 	case !hex40.MatchString(s.Commit) || !hex40.MatchString(s.Tree):
 		return fmt.Errorf("%s: source commit %q or tree %q is not a git object name", BuildInfoFile, s.Commit, s.Tree)
 	case s.CommitTime <= 0:
 		return fmt.Errorf("%s: source commit time %d", BuildInfoFile, s.CommitTime)
+	}
+	return nil
+}
+
+func (p PackageProvenance) checkSourceDirt() error {
+	s := p.Info.Source
+	switch {
 	case s.Dirty && !hex64.MatchString(s.DirtyDigest):
 		return fmt.Errorf("%s: dirty build without a 64-hex digest of the dirty tree", BuildInfoFile)
 	case !s.Dirty && s.DirtyDigest != "":
 		return fmt.Errorf("%s: clean build with a dirty digest", BuildInfoFile)
 	case len(s.DirtyFiles) != 0:
 		return fmt.Errorf("%s: the package names dirty files; the manifest does", BuildInfoFile)
-	case bi.Registry.Path == "" || bi.Registry.Revision == "" || !hex64.MatchString(bi.Registry.SHA256):
+	}
+	return nil
+}
+
+func (p PackageProvenance) checkRegistryAndToolchain() error {
+	bi := p.Info
+	if bi.Registry.Path == "" || bi.Registry.Revision == "" || !hex64.MatchString(bi.Registry.SHA256) {
 		return fmt.Errorf("%s: registry path, revision or digest missing", BuildInfoFile)
 	}
 	for _, k := range toolchainKeys {
@@ -176,6 +207,11 @@ func (p PackageProvenance) checkRecord() error {
 			return fmt.Errorf("%s: toolchain %s missing", BuildInfoFile, k)
 		}
 	}
+	return nil
+}
+
+func (p PackageProvenance) checkMemberPaths() error {
+	bi := p.Info
 	if bi.SBOM.Path != SBOMFile || bi.Notices.Path != NoticesFile || bi.Licenses.Dir != PackageLicensesDir {
 		return fmt.Errorf("%s: the SBOM, the notices or the licenses are not at %s, %s, %s", BuildInfoFile, SBOMFile, NoticesFile, PackageLicensesDir)
 	}
@@ -190,14 +226,8 @@ func (p PackageProvenance) checkRecord() error {
 // document of this version and build time.
 func (p PackageProvenance) checkFiles() error {
 	bi := p.Info
-	if len(p.SBOM) == 0 || len(p.Notices) == 0 || len(p.Texts) == 0 {
-		return fmt.Errorf("package without its SBOM, notices or license texts")
-	}
-	if got := digest(p.SBOM); got != bi.SBOM.SHA256 {
-		return fmt.Errorf("%s: SBOM sha256 %s, the package's is %s", BuildInfoFile, bi.SBOM.SHA256, got)
-	}
-	if got := digest(p.Notices); got != bi.Notices.SHA256 {
-		return fmt.Errorf("%s: notices sha256 %s, the package's is %s", BuildInfoFile, bi.Notices.SHA256, got)
+	if err := p.checkFileDigests(); err != nil {
+		return err
 	}
 	if err := ValidatePackageSBOM(p.SBOM, bi.Version, bi.Source.CommitTime); err != nil {
 		return fmt.Errorf("%s: %w", SBOMFile, err)
@@ -208,25 +238,29 @@ func (p PackageProvenance) checkFiles() error {
 	return nil
 }
 
+// checkFileDigests: the members are there with the recorded digests.
+func (p PackageProvenance) checkFileDigests() error {
+	bi := p.Info
+	if len(p.SBOM) == 0 || len(p.Notices) == 0 || len(p.Texts) == 0 {
+		return fmt.Errorf("package without its SBOM, notices or license texts")
+	}
+	if got := digest(p.SBOM); got != bi.SBOM.SHA256 {
+		return fmt.Errorf("%s: SBOM sha256 %s, the package's is %s", BuildInfoFile, bi.SBOM.SHA256, got)
+	}
+	if got := digest(p.Notices); got != bi.Notices.SHA256 {
+		return fmt.Errorf("%s: notices sha256 %s, the package's is %s", BuildInfoFile, bi.Notices.SHA256, got)
+	}
+	return nil
+}
+
 // checkTexts: every text the record lists is in the package with its
 // digest and named by the notices, listed once, and nothing unlisted is
 // there.
 func (p PackageProvenance) checkTexts() error {
-	bi := p.Info
 	seen := map[string]bool{}
-	for _, t := range bi.Licenses.Texts {
-		body, ok := p.Texts[t.File]
-		switch {
-		case t.File == "" || strings.ContainsAny(t.File, "/\\\n") || t.File == "." || t.File == "..":
-			return fmt.Errorf("%s: license text name %q", BuildInfoFile, t.File)
-		case seen[t.File]:
-			return fmt.Errorf("%s: license text %s listed twice", BuildInfoFile, t.File)
-		case !ok:
-			return fmt.Errorf("%s: license text %s is not in the package", BuildInfoFile, t.File)
-		case digest(body) != t.SHA256:
-			return fmt.Errorf("%s: license text %s sha256 %s, the package's is %s", BuildInfoFile, t.File, t.SHA256, digest(body))
-		case !bytes.Contains(p.Notices, []byte("Text:    licenses/"+t.File+"\n")):
-			return fmt.Errorf("%s: does not name %s", NoticesFile, t.File)
+	for _, t := range p.Info.Licenses.Texts {
+		if err := p.checkText(t, seen); err != nil {
+			return err
 		}
 		seen[t.File] = true
 	}
@@ -238,7 +272,40 @@ func (p PackageProvenance) checkTexts() error {
 	return nil
 }
 
+// unsafeTextName reports whether a license text name is not a plain file name.
+func unsafeTextName(name string) bool {
+	return name == "" || strings.ContainsAny(name, "/\\\n") || name == "." || name == ".."
+}
+
+// checkText checks one listed license text; seen holds those before it.
+func (p PackageProvenance) checkText(t LicenseFile, seen map[string]bool) error {
+	body, ok := p.Texts[t.File]
+	switch {
+	case unsafeTextName(t.File):
+		return fmt.Errorf("%s: license text name %q", BuildInfoFile, t.File)
+	case seen[t.File]:
+		return fmt.Errorf("%s: license text %s listed twice", BuildInfoFile, t.File)
+	case !ok:
+		return fmt.Errorf("%s: license text %s is not in the package", BuildInfoFile, t.File)
+	case digest(body) != t.SHA256:
+		return fmt.Errorf("%s: license text %s sha256 %s, the package's is %s", BuildInfoFile, t.File, t.SHA256, digest(body))
+	case !bytes.Contains(p.Notices, []byte("Text:    licenses/"+t.File+"\n")):
+		return fmt.Errorf("%s: does not name %s", NoticesFile, t.File)
+	}
+	return nil
+}
+
 func (p PackageProvenance) checkBinding(want Binding) error {
+	if err := p.checkBuildBinding(want); err != nil {
+		return err
+	}
+	if err := p.checkSourceBinding(want.Source); err != nil {
+		return err
+	}
+	return p.checkRegistryBinding(want.Registry)
+}
+
+func (p PackageProvenance) checkBuildBinding(want Binding) error {
 	bi := p.Info
 	switch {
 	case bi.Version != want.Version:
@@ -247,18 +314,32 @@ func (p PackageProvenance) checkBinding(want Binding) error {
 		return fmt.Errorf("%s: target %s, the build's is %s", BuildInfoFile, bi.Target, want.Target)
 	case bi.Profile != want.Profile:
 		return fmt.Errorf("%s: profile %s, the build's is %s", BuildInfoFile, bi.Profile, want.Profile)
-	case bi.Source.Commit != want.Source.Commit || bi.Source.Tree != want.Source.Tree:
-		return fmt.Errorf("%s: built from commit %s (tree %s), the build's source is %s (tree %s)", BuildInfoFile, bi.Source.Commit, bi.Source.Tree, want.Source.Commit, want.Source.Tree)
-	case bi.Source.Dirty != want.Source.Dirty:
-		return fmt.Errorf("%s: built from a %s tree, the build's source is %s", BuildInfoFile, dirtyWord(bi.Source.Dirty), dirtyWord(want.Source.Dirty))
-	case bi.Source.DirtyDigest != want.Source.DirtyDigest:
-		return fmt.Errorf("%s: built from a dirty tree with digest %s, the build's is %s", BuildInfoFile, bi.Source.DirtyDigest, want.Source.DirtyDigest)
-	case bi.Source.CommitTime != want.Source.CommitTime:
-		return fmt.Errorf("%s: source commit time %d, the build's is %d", BuildInfoFile, bi.Source.CommitTime, want.Source.CommitTime)
-	case bi.Registry.Path != want.Registry.Path:
-		return fmt.Errorf("%s: registry %s, the build's is %s", BuildInfoFile, bi.Registry.Path, want.Registry.Path)
-	case bi.Registry.Revision != want.Registry.Revision || bi.Registry.SHA256 != want.Registry.SHA256:
-		return fmt.Errorf("%s: registry %s (%s), the build's is %s (%s)", BuildInfoFile, bi.Registry.Revision, bi.Registry.SHA256, want.Registry.Revision, want.Registry.SHA256)
+	}
+	return nil
+}
+
+func (p PackageProvenance) checkSourceBinding(want Source) error {
+	bi := p.Info
+	switch {
+	case bi.Source.Commit != want.Commit || bi.Source.Tree != want.Tree:
+		return fmt.Errorf("%s: built from commit %s (tree %s), the build's source is %s (tree %s)", BuildInfoFile, bi.Source.Commit, bi.Source.Tree, want.Commit, want.Tree)
+	case bi.Source.Dirty != want.Dirty:
+		return fmt.Errorf("%s: built from a %s tree, the build's source is %s", BuildInfoFile, dirtyWord(bi.Source.Dirty), dirtyWord(want.Dirty))
+	case bi.Source.DirtyDigest != want.DirtyDigest:
+		return fmt.Errorf("%s: built from a dirty tree with digest %s, the build's is %s", BuildInfoFile, bi.Source.DirtyDigest, want.DirtyDigest)
+	case bi.Source.CommitTime != want.CommitTime:
+		return fmt.Errorf("%s: source commit time %d, the build's is %d", BuildInfoFile, bi.Source.CommitTime, want.CommitTime)
+	}
+	return nil
+}
+
+func (p PackageProvenance) checkRegistryBinding(want RegistryRef) error {
+	bi := p.Info
+	switch {
+	case bi.Registry.Path != want.Path:
+		return fmt.Errorf("%s: registry %s, the build's is %s", BuildInfoFile, bi.Registry.Path, want.Path)
+	case bi.Registry.Revision != want.Revision || bi.Registry.SHA256 != want.SHA256:
+		return fmt.Errorf("%s: registry %s (%s), the build's is %s (%s)", BuildInfoFile, bi.Registry.Revision, bi.Registry.SHA256, want.Revision, want.SHA256)
 	}
 	return nil
 }
@@ -370,23 +451,36 @@ func WriteProvenance(root, dir string, want Binding, comps []Component, epoch in
 	if want.Source.CommitTime != epoch {
 		return p, ref, fmt.Errorf("SOURCE_DATE_EPOCH %d is not the source commit's time %d", epoch, want.Source.CommitTime)
 	}
-	comps = SortedComponents(comps)
-	sbom, err := PackageSBOM(want.Version, epoch, comps)
+	if err := writeProvenanceMembers(root, dir, want, SortedComponents(comps), epoch, toolchain); err != nil {
+		return p, ref, err
+	}
+	p, err := ReadPackageDir(dir)
 	if err != nil {
 		return p, ref, err
+	}
+	ref, err = p.Validate(want)
+	return p, ref, err
+}
+
+// writeProvenanceMembers writes the SBOM, the notices, the license texts and
+// BUILD-INFO.json under dir/share/doc/umbravox.
+func writeProvenanceMembers(root, dir string, want Binding, comps []Component, epoch int64, toolchain map[string]string) error {
+	sbom, err := PackageSBOM(want.Version, epoch, comps)
+	if err != nil {
+		return err
 	}
 	notices := Notices(want.Version, want.Target, comps)
 	doc := filepath.Join(dir, filepath.FromSlash("share/doc/umbravox"))
 	if err := os.MkdirAll(doc, 0o755); err != nil {
-		return p, ref, err
+		return err
 	}
 	texts, err := WriteLicenseBundle(root, filepath.Join(doc, "licenses"), comps)
 	if err != nil {
-		return p, ref, err
+		return err
 	}
 	for name, body := range map[string][]byte{"sbom.cdx.json": sbom, "THIRD-PARTY-NOTICES.txt": notices} {
 		if err := os.WriteFile(filepath.Join(doc, name), body, 0o644); err != nil {
-			return p, ref, err
+			return err
 		}
 	}
 	bi := BuildInfo{
@@ -400,15 +494,7 @@ func WriteProvenance(root, dir string, want Binding, comps []Component, epoch in
 	}
 	data, err := json.MarshalIndent(bi, "", "  ")
 	if err != nil {
-		return p, ref, err
+		return err
 	}
-	if err := os.WriteFile(filepath.Join(doc, "BUILD-INFO.json"), append(data, '\n'), 0o644); err != nil {
-		return p, ref, err
-	}
-	p, err = ReadPackageDir(dir)
-	if err != nil {
-		return p, ref, err
-	}
-	ref, err = p.Validate(want)
-	return p, ref, err
+	return os.WriteFile(filepath.Join(doc, "BUILD-INFO.json"), append(data, '\n'), 0o644)
 }

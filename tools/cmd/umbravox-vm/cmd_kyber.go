@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -60,30 +61,8 @@ func vmKyberGenerateKAT() int {
 		return 1
 	}
 	oracleImg := filepath.Join(vmCacheDir, "kyber-oracle.raw")
-
-	if _, err := os.Stat(oracleImg); os.IsNotExist(err) {
-		log.Info(tag, "Building Kyber768 oracle VM image (nix-build)...")
-		outLink := filepath.Join(vmCacheDir, "kyber-oracle-result")
-		b := &vmctl.NixBuild{
-			File:    filepath.Join(repoRoot, "contrib", "oracles", "vm-kyber-oracle.nix"),
-			OutLink: outLink,
-			Stdout:  os.Stdout,
-			Stderr:  os.Stderr,
-		}
-		if buildErr := b.Build(); buildErr != nil {
-			log.Fail(tag, fmt.Sprintf("nix-build failed: %v", buildErr))
-			log.Info(tag, "Ensure contrib/oracles/src/kyber/ is populated (vendored source).")
-			return 1
-		}
-		// Copy the raw image out of the Nix store result symlink.
-		storePath := filepath.Join(outLink, "nixos.raw")
-		if err := copyFile(storePath, oracleImg); err != nil {
-			log.Fail(tag, fmt.Sprintf("cannot copy oracle image: %v", err))
-			return 1
-		}
-		log.OK(tag, fmt.Sprintf("Oracle image ready at %s", oracleImg))
-	} else {
-		log.Info(tag, fmt.Sprintf("Using cached oracle image: %s", oracleImg))
+	if !ensureKyberOracle(repoRoot, vmCacheDir, oracleImg) {
+		return 1
 	}
 
 	// ── Prepare tmp + output directories ─────────────────────────────
@@ -100,7 +79,57 @@ func vmKyberGenerateKAT() int {
 		return 1
 	}
 
-	// ── Boot oracle VM ────────────────────────────────────────────────
+	if err := bootKyberOracle(oracleImg, tmpDir, outputDir); err != nil {
+		log.Fail(tag, err.Error())
+		return 1
+	}
+
+	katSrc := filepath.Join(outputDir, "kyber-kat.json")
+	vectorsDst, tracesDst, err := publishKAT(repoRoot, katSrc)
+	if err != nil {
+		log.Fail(tag, err.Error())
+		return 1
+	}
+
+	log.OK(tag, "Kyber768 KAT vectors generated successfully.")
+	log.Info(tag, fmt.Sprintf("  Vectors: %s", vectorsDst))
+	log.Info(tag, fmt.Sprintf("  Traces:  %s", tracesDst))
+	log.Info(tag, "Run './uv test differential-kyber' to replay the traces.")
+	return 0
+}
+
+// ensureKyberOracle builds the oracle image unless it is cached.
+func ensureKyberOracle(repoRoot, vmCacheDir, oracleImg string) bool {
+	if _, err := os.Stat(oracleImg); !os.IsNotExist(err) {
+		log.Info(tag, fmt.Sprintf("Using cached oracle image: %s", oracleImg))
+		return true
+	}
+	log.Info(tag, "Building Kyber768 oracle VM image (nix-build)...")
+	outLink := filepath.Join(vmCacheDir, "kyber-oracle-result")
+	b := &vmctl.NixBuild{
+		File:    filepath.Join(repoRoot, "contrib", "oracles", "vm-kyber-oracle.nix"),
+		OutLink: outLink,
+		Stdout:  os.Stdout,
+		Stderr:  os.Stderr,
+	}
+	if buildErr := b.Build(); buildErr != nil {
+		log.Fail(tag, fmt.Sprintf("nix-build failed: %v", buildErr))
+		log.Info(tag, "Ensure contrib/oracles/src/kyber/ is populated (vendored source).")
+		return false
+	}
+	// Copy the raw image out of the Nix store result symlink.
+	storePath := filepath.Join(outLink, "nixos.raw")
+	if err := copyFile(storePath, oracleImg); err != nil {
+		log.Fail(tag, fmt.Sprintf("cannot copy oracle image: %v", err))
+		return false
+	}
+	log.OK(tag, fmt.Sprintf("Oracle image ready at %s", oracleImg))
+	return true
+}
+
+// bootKyberOracle runs the oracle VM, which must write kyber-kat.json into
+// outputDir.
+func bootKyberOracle(oracleImg, tmpDir, outputDir string) error {
 	outputShare := ninep.DefaultOutputShare(outputDir)
 	spec := &vmctl.VMSpec{
 		Hypervisor: vmctl.HypervisorQEMU,
@@ -126,58 +155,44 @@ func vmKyberGenerateKAT() int {
 
 	result, bootErr := (&vmctl.QEMUHypervisor{}).Boot(ctx, spec, tmpDir)
 	if bootErr != nil {
-		log.Fail(tag, fmt.Sprintf("QEMU boot error: %v", bootErr))
-		return 1
+		return fmt.Errorf("QEMU boot error: %v", bootErr)
 	}
 	if result.ExitCode != 0 {
-		log.Fail(tag, fmt.Sprintf("Oracle VM exited with code %d", result.ExitCode))
-		return 1
+		return fmt.Errorf("Oracle VM exited with code %d", result.ExitCode)
 	}
-
-	// ── Extract KAT JSON ──────────────────────────────────────────────
-	katSrc := filepath.Join(outputDir, "kyber-kat.json")
-	if _, err := os.Stat(katSrc); os.IsNotExist(err) {
-		log.Fail(tag, "Oracle VM did not produce kyber-kat.json in /output")
-		return 1
+	if _, err := os.Stat(filepath.Join(outputDir, "kyber-kat.json")); os.IsNotExist(err) {
+		return errors.New("Oracle VM did not produce kyber-kat.json in /output")
 	}
+	return nil
+}
 
-	// ── Copy to canonical locations ───────────────────────────────────
-	//   1. test/vectors/nist/mlkem768-kat.json
-	//   2. build/differential/traces/kyber-kat.json
-
+// publishKAT copies the oracle's vectors to their canonical locations,
+// test/vectors/nist/mlkem768-kat.json and
+// build/differential/traces/kyber-kat.json, and updates SHA256SUMS.
+func publishKAT(repoRoot, katSrc string) (vectorsDst, tracesDst string, err error) {
 	vectorsDir := filepath.Join(repoRoot, "test", "vectors", "nist")
 	if err := os.MkdirAll(vectorsDir, 0o755); err != nil {
-		log.Fail(tag, fmt.Sprintf("cannot create vectors dir: %v", err))
-		return 1
+		return "", "", fmt.Errorf("cannot create vectors dir: %v", err)
 	}
-	vectorsDst := filepath.Join(vectorsDir, "mlkem768-kat.json")
+	vectorsDst = filepath.Join(vectorsDir, "mlkem768-kat.json")
 	if err := copyFile(katSrc, vectorsDst); err != nil {
-		log.Fail(tag, fmt.Sprintf("cannot copy to vectors: %v", err))
-		return 1
+		return "", "", fmt.Errorf("cannot copy to vectors: %v", err)
 	}
 
 	tracesDir := filepath.Join(repoRoot, "build", "differential", "traces")
 	if err := os.MkdirAll(tracesDir, 0o755); err != nil {
-		log.Fail(tag, fmt.Sprintf("cannot create traces dir: %v", err))
-		return 1
+		return "", "", fmt.Errorf("cannot create traces dir: %v", err)
 	}
-	tracesDst := filepath.Join(tracesDir, "kyber-kat.json")
+	tracesDst = filepath.Join(tracesDir, "kyber-kat.json")
 	if err := copyFile(katSrc, tracesDst); err != nil {
-		log.Fail(tag, fmt.Sprintf("cannot copy to traces: %v", err))
-		return 1
+		return "", "", fmt.Errorf("cannot copy to traces: %v", err)
 	}
 
 	// ── Update SHA256SUMS ─────────────────────────────────────────────
 	if err := updateSHA256Sums(repoRoot, vectorsDst, "nist/mlkem768-kat.json"); err != nil {
-		log.Fail(tag, fmt.Sprintf("cannot update SHA256SUMS: %v", err))
-		return 1
+		return "", "", fmt.Errorf("cannot update SHA256SUMS: %v", err)
 	}
-
-	log.OK(tag, "Kyber768 KAT vectors generated successfully.")
-	log.Info(tag, fmt.Sprintf("  Vectors: %s", vectorsDst))
-	log.Info(tag, fmt.Sprintf("  Traces:  %s", tracesDst))
-	log.Info(tag, "Run './uv test differential-kyber' to replay the traces.")
-	return 0
+	return vectorsDst, tracesDst, nil
 }
 
 // copyFile copies src to dst, creating or truncating dst.
@@ -204,18 +219,10 @@ func copyFile(src, dst string) error {
 // updateSHA256Sums computes the SHA256 of filePath and upserts the entry for
 // relName in test/vectors/SHA256SUMS.
 func updateSHA256Sums(repoRoot, filePath, relName string) error {
-	// Compute hash
-	f, err := os.Open(filePath)
+	digest, err := sumsDigest(filePath)
 	if err != nil {
-		return fmt.Errorf("open for hash: %w", err)
+		return err
 	}
-	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
-		f.Close()
-		return fmt.Errorf("hash: %w", err)
-	}
-	f.Close()
-	digest := hex.EncodeToString(h.Sum(nil))
 
 	sumsPath := filepath.Join(repoRoot, "test", "vectors", "SHA256SUMS")
 
@@ -225,9 +232,29 @@ func updateSHA256Sums(repoRoot, filePath, relName string) error {
 		existing = data
 	}
 
-	// Build updated lines: drop any existing entry for relName, append new one.
-	lines := splitLines(string(existing))
-	newEntry := digest + "  " + relName
+	content := ""
+	for _, l := range upsertSum(splitLines(string(existing)), relName, digest+"  "+relName) {
+		content += l + "\n"
+	}
+	return os.WriteFile(sumsPath, []byte(content), 0o644)
+}
+
+func sumsDigest(filePath string) (string, error) {
+	f, err := os.Open(filePath)
+	if err != nil {
+		return "", fmt.Errorf("open for hash: %w", err)
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", fmt.Errorf("hash: %w", err)
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// upsertSum replaces the entries for relName (lines ending in it) with
+// newEntry, appending it if there is none, and drops empty lines.
+func upsertSum(lines []string, relName, newEntry string) []string {
 	updated := make([]string, 0, len(lines)+1)
 	replaced := false
 	for _, line := range lines {
@@ -241,10 +268,5 @@ func updateSHA256Sums(repoRoot, filePath, relName string) error {
 	if !replaced {
 		updated = append(updated, newEntry)
 	}
-
-	content := ""
-	for _, l := range updated {
-		content += l + "\n"
-	}
-	return os.WriteFile(sumsPath, []byte(content), 0o644)
+	return updated
 }

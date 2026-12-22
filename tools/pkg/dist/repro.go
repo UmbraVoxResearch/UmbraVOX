@@ -109,9 +109,7 @@ func CompareArtifacts(first, second []Artifact) ([]ReproTarget, bool) {
 		}
 		delete(byID, a.Target)
 		t := ReproTarget{Target: a.Target, Path: a.Path, SHA256: a.SHA256, SHA256Repro: b.SHA256, SizeDiff: b.Size - a.Size}
-		t.Equal = a.Path == b.Path && a.Size == b.Size && a.SHA256 == b.SHA256 &&
-			a.VersionLine == b.VersionLine && a.Profile == b.Profile && sameToolchain(a.Toolchain, b.Toolchain) &&
-			sameHardening(a.Hardening, b.Hardening) && a.Provenance == b.Provenance
+		t.Equal = sameArtifact(a, b)
 		all = all && t.Equal
 		out = append(out, t)
 	}
@@ -121,6 +119,13 @@ func CompareArtifacts(first, second []Artifact) ([]ReproTarget, bool) {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Path < out[j].Path })
 	return out, all
+}
+
+// sameArtifact reports whether two builds staged the same package.
+func sameArtifact(a, b Artifact) bool {
+	return a.Path == b.Path && a.Size == b.Size && a.SHA256 == b.SHA256 &&
+		a.VersionLine == b.VersionLine && a.Profile == b.Profile && sameToolchain(a.Toolchain, b.Toolchain) &&
+		sameHardening(a.Hardening, b.Hardening) && a.Provenance == b.Provenance
 }
 
 func sameToolchain(a, b map[string]string) bool {
@@ -200,6 +205,16 @@ func LoadReproRecord(root, manifestSHA string) (*ReproRecord, error) {
 
 // Check validates a record on its own terms.
 func (r *ReproRecord) Check() error {
+	if err := r.checkIdentity(); err != nil {
+		return err
+	}
+	if err := r.checkComparison(); err != nil {
+		return err
+	}
+	return r.checkVerdict()
+}
+
+func (r *ReproRecord) checkIdentity() error {
 	switch {
 	case r.Schema != 1:
 		return fmt.Errorf("schema %d", r.Schema)
@@ -211,6 +226,12 @@ func (r *ReproRecord) Check() error {
 		return fmt.Errorf("run tokens missing")
 	case r.DistRunToken == r.ReproRunToken:
 		return fmt.Errorf("both builds carry one run token (%s): not two builds", r.DistRunToken)
+	}
+	return nil
+}
+
+func (r *ReproRecord) checkComparison() error {
+	switch {
 	case len(r.Targets) == 0:
 		return fmt.Errorf("no target compared")
 	case r.Method != ReproMethod:
@@ -218,6 +239,11 @@ func (r *ReproRecord) Check() error {
 	case r.ReproCompiled <= 0:
 		return fmt.Errorf("the second build compiled %d modules", r.ReproCompiled)
 	}
+	return nil
+}
+
+// checkVerdict: the status says what the targets show.
+func (r *ReproRecord) checkVerdict() error {
 	all := true
 	for _, t := range r.Targets {
 		if t.SHA256Repro == "" {
@@ -268,8 +294,23 @@ func CleanBuildLog(log string) (int, error) {
 		"Building executable 'umbravox' for":      false,
 		"Building executable 'umbravox-headless'": false,
 	}
+	compiled, err := scanBuildLog(f, need)
+	if err != nil {
+		return compiled, err
+	}
+	if missing := notSeen(need); len(missing) > 0 {
+		return compiled, fmt.Errorf("the second build log does not show %s built", strings.Join(missing, ", "))
+	}
+	if compiled == 0 {
+		return 0, fmt.Errorf("the second build compiled no module: not an independent build")
+	}
+	return compiled, nil
+}
+
+// scanBuildLog counts the compiled modules and marks the needed lines seen.
+func scanBuildLog(r io.Reader, need map[string]bool) (int, error) {
 	compiled := 0
-	sc := bufio.NewScanner(f)
+	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 1<<20), 1<<20)
 	for sc.Scan() {
 		line := sc.Text()
@@ -285,9 +326,10 @@ func CleanBuildLog(log string) (int, error) {
 			}
 		}
 	}
-	if err := sc.Err(); err != nil {
-		return compiled, err
-	}
+	return compiled, sc.Err()
+}
+
+func notSeen(need map[string]bool) []string {
 	var missing []string
 	for k, seen := range need {
 		if !seen {
@@ -295,13 +337,7 @@ func CleanBuildLog(log string) (int, error) {
 		}
 	}
 	sort.Strings(missing)
-	if len(missing) > 0 {
-		return compiled, fmt.Errorf("the second build log does not show %s built", strings.Join(missing, ", "))
-	}
-	if compiled == 0 {
-		return 0, fmt.Errorf("the second build compiled no module: not an independent build")
-	}
-	return compiled, nil
+	return missing
 }
 
 // KeepSecondBuild copies the second build's staged packages to

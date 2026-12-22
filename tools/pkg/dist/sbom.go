@@ -137,59 +137,93 @@ func CComponents(root string) ([]Component, error) {
 		if !ok {
 			return nil, fmt.Errorf("%s:%d: origin %q has no license entry", ProvenancePath, r.Line, r.Origin)
 		}
-		switch r.Origin {
-		case "extracted", "adapter", "krmllib":
-			h, err := fileSHA256(path.Join(root, r.Path))
-			if err != nil {
-				return nil, err
-			}
-			name := "umbravox-" + r.Origin + "-" + strings.TrimSuffix(path.Base(r.Path), path.Ext(r.Path))
-			desc := r.Origin + " C, " + r.Path
-			switch r.Origin {
-			case "krmllib":
-				name = "karamel-krmllib-" + strings.TrimSuffix(path.Base(r.Path), ".c")
-				desc = "KaRaMeL runtime, vendored (csrc/krml/KRMLLIB.txt), " + r.Path
-			case "extracted":
-				desc = "C extracted by KaRaMeL from verified Low* (csrc/extracted/MANIFEST.txt), " + r.Path
-			case "adapter":
-				desc = "hand-written FFI adapter over extracted C, " + r.Path
-			}
-			comps = append(comps, Component{CDX: CDXComponent{Type: "library", Name: name, Version: "0.0.0",
-				Description: desc, Hashes: []CDXHash{{Alg: "SHA-256", Content: h}}, Licenses: e.choices()},
-				Group: "C component", License: e.expression(), Texts: e.Texts, Copyright: e.Copyright})
-		case "cryptogen":
-			comps = append(comps, Component{CDX: CDXComponent{Type: "library",
-				Name: "cryptogen-" + strings.TrimSuffix(path.Base(r.Path), ".c"), Version: "0.0.0",
-				Description: r.Role + ", " + r.Path, Licenses: e.choices()},
-				Group: "C component", License: e.expression(), Texts: e.Texts, Copyright: e.Copyright})
-		case "hacl", "fiat", "mlkem-native":
-			vendored[r.Origin] = true
-		case "unverified":
-			// Labelled third-party but not shown to be (csrc/PROVENANCE.tsv):
-			// listed by its own hash, never under the claimed upstream's name,
-			// and without a licence.
-			h, err := fileSHA256(path.Join(root, r.Path))
-			if err != nil {
-				return nil, err
-			}
-			comps = append(comps, Component{CDX: CDXComponent{Type: "library",
-				Name: "unverified-" + strings.TrimSuffix(path.Base(r.Path), path.Ext(r.Path)), Version: "0.0.0",
-				Description: "origin unverified (labelled third-party but not shown to be; see csrc/PROVENANCE.tsv), " + r.Role + ", " + r.Path,
-				Hashes:      []CDXHash{{Alg: "SHA-256", Content: h}}},
-				Group: "C component", License: "origin unverified"})
-		case "own":
-			// Our hand-written C (the bridges over HACL*, the helpers, the
-			// mlkem-native adapter): UmbraVOX itself, not a third-party
-			// component. The one origin of a linked row that is deliberately
-			// not one; every other is an error, never a silent omission.
-		default:
-			return nil, fmt.Errorf("%s:%d: linked row of origin %q has no component rule", ProvenancePath, r.Line, r.Origin)
+		own, err := rowComponents(root, r, e, vendored)
+		if err != nil {
+			return nil, err
 		}
+		comps = append(comps, own...)
 	}
-	// Each vendored library is one component with the package URL (purl) of
-	// the commit the tree holds, as the repository SBOM always named them:
-	// the correlation identifier a vulnerability scanner resolves. The
-	// PURLs are literals here, beside the sources they were read from.
+	return append(comps, vendoredComponents(vendored)...), nil
+}
+
+// rowComponents is the component of one linked row, if it is one of its own;
+// a row of a vendored library only marks it in vendored.
+func rowComponents(root string, r ProvenanceRow, e licenseEntry, vendored map[string]bool) ([]Component, error) {
+	switch r.Origin {
+	case "extracted", "adapter", "krmllib":
+		c, err := fileComponent(root, r, e)
+		if err != nil {
+			return nil, err
+		}
+		return []Component{c}, nil
+	case "cryptogen":
+		return []Component{{CDX: CDXComponent{Type: "library",
+			Name: "cryptogen-" + strings.TrimSuffix(path.Base(r.Path), ".c"), Version: "0.0.0",
+			Description: r.Role + ", " + r.Path, Licenses: e.choices()},
+			Group: "C component", License: e.expression(), Texts: e.Texts, Copyright: e.Copyright}}, nil
+	case "hacl", "fiat", "mlkem-native":
+		vendored[r.Origin] = true
+	case "unverified":
+		c, err := unverifiedComponent(root, r)
+		if err != nil {
+			return nil, err
+		}
+		return []Component{c}, nil
+	case "own":
+		// Our hand-written C (the bridges over HACL*, the helpers, the
+		// mlkem-native adapter): UmbraVOX itself, not a third-party
+		// component. The one origin of a linked row that is deliberately
+		// not one; every other is an error, never a silent omission.
+	default:
+		return nil, fmt.Errorf("%s:%d: linked row of origin %q has no component rule", ProvenancePath, r.Line, r.Origin)
+	}
+	return nil, nil
+}
+
+// fileComponent is a component of our own extracted, adapter or krmllib C,
+// identified by the file's hash.
+func fileComponent(root string, r ProvenanceRow, e licenseEntry) (Component, error) {
+	h, err := fileSHA256(path.Join(root, r.Path))
+	if err != nil {
+		return Component{}, err
+	}
+	name := "umbravox-" + r.Origin + "-" + strings.TrimSuffix(path.Base(r.Path), path.Ext(r.Path))
+	desc := r.Origin + " C, " + r.Path
+	switch r.Origin {
+	case "krmllib":
+		name = "karamel-krmllib-" + strings.TrimSuffix(path.Base(r.Path), ".c")
+		desc = "KaRaMeL runtime, vendored (csrc/krml/KRMLLIB.txt), " + r.Path
+	case "extracted":
+		desc = "C extracted by KaRaMeL from verified Low* (csrc/extracted/MANIFEST.txt), " + r.Path
+	case "adapter":
+		desc = "hand-written FFI adapter over extracted C, " + r.Path
+	}
+	return Component{CDX: CDXComponent{Type: "library", Name: name, Version: "0.0.0",
+		Description: desc, Hashes: []CDXHash{{Alg: "SHA-256", Content: h}}, Licenses: e.choices()},
+		Group: "C component", License: e.expression(), Texts: e.Texts, Copyright: e.Copyright}, nil
+}
+
+// unverifiedComponent: labelled third-party but not shown to be
+// (csrc/PROVENANCE.tsv): listed by its own hash, never under the claimed
+// upstream's name, and without a licence.
+func unverifiedComponent(root string, r ProvenanceRow) (Component, error) {
+	h, err := fileSHA256(path.Join(root, r.Path))
+	if err != nil {
+		return Component{}, err
+	}
+	return Component{CDX: CDXComponent{Type: "library",
+		Name: "unverified-" + strings.TrimSuffix(path.Base(r.Path), path.Ext(r.Path)), Version: "0.0.0",
+		Description: "origin unverified (labelled third-party but not shown to be; see csrc/PROVENANCE.tsv), " + r.Role + ", " + r.Path,
+		Hashes:      []CDXHash{{Alg: "SHA-256", Content: h}}},
+		Group: "C component", License: "origin unverified"}, nil
+}
+
+// vendoredComponents: each vendored library is one component with the package
+// URL (purl) of the commit the tree holds, as the repository SBOM always
+// named them: the correlation identifier a vulnerability scanner resolves.
+// The PURLs are literals here, beside the sources they were read from.
+func vendoredComponents(vendored map[string]bool) []Component {
+	var comps []Component
 	if vendored["hacl"] {
 		// Source: https://github.com/hacl-star/hacl-star commit 504c298 (dist/gcc-compatible/).
 		comps = append(comps, vendoredComponent(originLicenses["hacl"], CDXComponent{Type: "library", Name: "hacl-star", Version: "504c298",
@@ -215,7 +249,7 @@ func CComponents(root string) ([]Component, error) {
 			Description: "field arithmetic (csrc/fiat/); linked files: csrc/PROVENANCE.tsv",
 			PURL:        "pkg:github/mit-plv/fiat-crypto@9d0682462646bf645cba7409fa45794dee0418aa"}))
 	}
-	return comps, nil
+	return comps
 }
 
 func vendoredComponent(e licenseEntry, cdx CDXComponent) Component {
@@ -314,23 +348,35 @@ func BundledComponents(libs []BundledLibrary) ([]Component, error) {
 // its version. The license comes from licenses.go; a package without an
 // entry is an error.
 func HaskellComponents(planJSON []byte, exeNames ...string) ([]Component, error) {
-	var plan struct {
-		InstallPlan []struct {
-			ID            string   `json:"id"`
-			Type          string   `json:"type"`
-			PkgName       string   `json:"pkg-name"`
-			PkgVersion    string   `json:"pkg-version"`
-			ComponentName string   `json:"component-name"`
-			Depends       []string `json:"depends"`
-		} `json:"install-plan"`
-	}
+	var plan cabalPlan
 	if err := json.Unmarshal(planJSON, &plan); err != nil {
 		return nil, fmt.Errorf("cabal plan: %w", err)
 	}
-	byID := map[string]int{}
-	for i, u := range plan.InstallPlan {
-		byID[u.ID] = i
+	roots := plan.roots(exeNames)
+	if len(roots) == 0 {
+		return nil, fmt.Errorf("cabal plan: none of %v found", exeNames)
 	}
+	pkgs, err := plan.closure(roots)
+	if err != nil {
+		return nil, err
+	}
+	return haskellPackageComponents(pkgs)
+}
+
+// cabalPlan is the part of dist-newstyle/<build>/cache/plan.json read here.
+type cabalPlan struct {
+	InstallPlan []struct {
+		ID            string   `json:"id"`
+		Type          string   `json:"type"`
+		PkgName       string   `json:"pkg-name"`
+		PkgVersion    string   `json:"pkg-version"`
+		ComponentName string   `json:"component-name"`
+		Depends       []string `json:"depends"`
+	} `json:"install-plan"`
+}
+
+// roots are the units of the named executables.
+func (plan cabalPlan) roots(exeNames []string) []string {
 	var roots []string
 	for _, u := range plan.InstallPlan {
 		for _, exe := range exeNames {
@@ -339,13 +385,19 @@ func HaskellComponents(planJSON []byte, exeNames ...string) ([]Component, error)
 			}
 		}
 	}
-	if len(roots) == 0 {
-		return nil, fmt.Errorf("cabal plan: none of %v found", exeNames)
+	return roots
+}
+
+// closure is the packages (name -> version) the roots depend on, UmbraVox
+// itself excluded.
+func (plan cabalPlan) closure(roots []string) (map[string]string, error) {
+	byID := map[string]int{}
+	for i, u := range plan.InstallPlan {
+		byID[u.ID] = i
 	}
 	seen := map[string]bool{}
-	var queue []string
-	queue = append(queue, roots...)
-	pkgs := map[string]string{} // name -> version
+	queue := append([]string(nil), roots...)
+	pkgs := map[string]string{}
 	for len(queue) > 0 {
 		id := queue[0]
 		queue = queue[1:]
@@ -358,14 +410,26 @@ func HaskellComponents(planJSON []byte, exeNames ...string) ([]Component, error)
 			return nil, fmt.Errorf("cabal plan: unit %s not found", id)
 		}
 		u := plan.InstallPlan[i]
-		if u.PkgName != "" && u.PkgName != "UmbraVox" {
-			if v, dup := pkgs[u.PkgName]; dup && v != u.PkgVersion {
-				return nil, fmt.Errorf("cabal plan: %s at two versions (%s, %s)", u.PkgName, v, u.PkgVersion)
-			}
-			pkgs[u.PkgName] = u.PkgVersion
+		if err := addPackage(pkgs, u.PkgName, u.PkgVersion); err != nil {
+			return nil, err
 		}
 		queue = append(queue, u.Depends...)
 	}
+	return pkgs, nil
+}
+
+func addPackage(pkgs map[string]string, name, version string) error {
+	if name == "" || name == "UmbraVox" {
+		return nil
+	}
+	if v, dup := pkgs[name]; dup && v != version {
+		return fmt.Errorf("cabal plan: %s at two versions (%s, %s)", name, v, version)
+	}
+	pkgs[name] = version
+	return nil
+}
+
+func haskellPackageComponents(pkgs map[string]string) ([]Component, error) {
 	names := make([]string, 0, len(pkgs))
 	for n := range pkgs {
 		names = append(names, n)
@@ -448,20 +512,30 @@ func ValidatePackageSBOM(data []byte, version string, epoch int64) error {
 	if dec.More() {
 		return errors.New("sbom: trailing data")
 	}
-	switch {
-	case bom.BOMFormat != "CycloneDX" || bom.SpecVersion != cdxSpecVersion || bom.Version != 1:
-		return fmt.Errorf("sbom: %s %s version %d, want CycloneDX %s 1", bom.BOMFormat, bom.SpecVersion, bom.Version, cdxSpecVersion)
-	case bom.Metadata.Component.Type != "application" || bom.Metadata.Component.Name != "UmbraVOX" || bom.Metadata.Component.Version != version:
-		return fmt.Errorf("sbom: describes %s %s %s, want application UmbraVOX %s", bom.Metadata.Component.Type, bom.Metadata.Component.Name, bom.Metadata.Component.Version, version)
-	case bom.Metadata.Timestamp != time.Unix(epoch, 0).UTC().Format(time.RFC3339):
-		return fmt.Errorf("sbom: timestamp %q is not the build's SOURCE_DATE_EPOCH %d", bom.Metadata.Timestamp, epoch)
-	case len(bom.Components) == 0:
+	if err := checkSBOMHeader(bom, version, epoch); err != nil {
+		return err
+	}
+	if len(bom.Components) == 0 {
 		return errors.New("sbom: no component")
 	}
 	for _, c := range bom.Components {
 		if err := checkSBOMComponent(c); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// checkSBOMHeader: the format, the application and the timestamp.
+func checkSBOMHeader(bom CDXBOM, version string, epoch int64) error {
+	app := bom.Metadata.Component
+	switch {
+	case bom.BOMFormat != "CycloneDX" || bom.SpecVersion != cdxSpecVersion || bom.Version != 1:
+		return fmt.Errorf("sbom: %s %s version %d, want CycloneDX %s 1", bom.BOMFormat, bom.SpecVersion, bom.Version, cdxSpecVersion)
+	case app.Type != "application" || app.Name != "UmbraVOX" || app.Version != version:
+		return fmt.Errorf("sbom: describes %s %s %s, want application UmbraVOX %s", app.Type, app.Name, app.Version, version)
+	case bom.Metadata.Timestamp != time.Unix(epoch, 0).UTC().Format(time.RFC3339):
+		return fmt.Errorf("sbom: timestamp %q is not the build's SOURCE_DATE_EPOCH %d", bom.Metadata.Timestamp, epoch)
 	}
 	return nil
 }
@@ -477,6 +551,10 @@ func checkSBOMComponent(c CDXComponent) error {
 	if len(c.Licenses) == 0 && !strings.HasPrefix(c.Name, "unverified-") {
 		return fmt.Errorf("sbom: component %s %s has no license", c.Name, c.Version)
 	}
+	return checkSBOMLicenses(c)
+}
+
+func checkSBOMLicenses(c CDXComponent) error {
 	for _, l := range c.Licenses {
 		if (l.License == nil || l.License.ID == "") && l.Expression == "" {
 			return fmt.Errorf("sbom: component %s: an empty license entry", c.Name)
@@ -500,37 +578,46 @@ func Notices(version, target string, comps []Component) []byte {
 	b.WriteString("(CycloneDX 1.5); BUILD-INFO.json binds this package to the source it was\n")
 	b.WriteString("built from.\n")
 	for _, g := range []string{"bundled shared library", "Haskell library", "C component"} {
-		var members []Component
-		for _, c := range comps {
-			if c.Group == g {
-				members = append(members, c)
-			}
-		}
-		if len(members) == 0 {
-			continue
-		}
-		fmt.Fprintf(&b, "\n%s%s\n", strings.ToUpper(g[:1]), g[1:])
-		b.WriteString(strings.Repeat("-", 72) + "\n")
-		for _, c := range members {
-			fmt.Fprintf(&b, "\n  %s %s\n", c.CDX.Name, c.CDX.Version)
-			if c.CDX.Description != "" {
-				fmt.Fprintf(&b, "    %s\n", c.CDX.Description)
-			}
-			fmt.Fprintf(&b, "    License: %s\n", c.License)
-			for _, t := range c.Texts {
-				fmt.Fprintf(&b, "    Text:    licenses/%s\n", t.File)
-			}
-			if c.Copyright != "" {
-				fmt.Fprintf(&b, "    Copyright: %s\n", c.Copyright)
-			}
-			if c.Note != "" {
-				fmt.Fprintf(&b, "    %s\n", c.Note)
-			}
-		}
+		noticeGroup(&b, g, comps)
 	}
 	b.WriteString("\nWhere a license offers alternatives (OR), UmbraVOX distributes the component\n")
 	b.WriteString("under the first one named. The per-file copyright notices of the FSF-owned\n")
 	b.WriteString("works and of elfutils and numactl are in their sources (nixpkgs revision\n")
 	b.WriteString("pinned in flake.lock).\n")
 	return []byte(b.String())
+}
+
+// noticeGroup writes the heading and members of group g, if it has any.
+func noticeGroup(b *strings.Builder, g string, comps []Component) {
+	var members []Component
+	for _, c := range comps {
+		if c.Group == g {
+			members = append(members, c)
+		}
+	}
+	if len(members) == 0 {
+		return
+	}
+	fmt.Fprintf(b, "\n%s%s\n", strings.ToUpper(g[:1]), g[1:])
+	b.WriteString(strings.Repeat("-", 72) + "\n")
+	for _, c := range members {
+		noticeComponent(b, c)
+	}
+}
+
+func noticeComponent(b *strings.Builder, c Component) {
+	fmt.Fprintf(b, "\n  %s %s\n", c.CDX.Name, c.CDX.Version)
+	if c.CDX.Description != "" {
+		fmt.Fprintf(b, "    %s\n", c.CDX.Description)
+	}
+	fmt.Fprintf(b, "    License: %s\n", c.License)
+	for _, t := range c.Texts {
+		fmt.Fprintf(b, "    Text:    licenses/%s\n", t.File)
+	}
+	if c.Copyright != "" {
+		fmt.Fprintf(b, "    Copyright: %s\n", c.Copyright)
+	}
+	if c.Note != "" {
+		fmt.Fprintf(b, "    %s\n", c.Note)
+	}
 }

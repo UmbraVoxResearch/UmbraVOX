@@ -195,6 +195,31 @@ type LicenseFile struct {
 // them sorted by name with the SHA-256 of the bytes written. A text named
 // twice is written once; a text that is missing in the tree is an error.
 func WriteLicenseBundle(root, dir string, comps []Component) ([]LicenseFile, error) {
+	wanted, err := wantedTexts(comps)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return nil, err
+	}
+	names := make([]string, 0, len(wanted))
+	for n := range wanted {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	out := make([]LicenseFile, 0, len(names))
+	for _, n := range names {
+		file, err := copyLicenseText(root, dir, wanted[n])
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, file)
+	}
+	return out, nil
+}
+
+// wantedTexts collects the components' texts by file name.
+func wantedTexts(comps []Component) (map[string]licenseText, error) {
 	wanted := map[string]licenseText{}
 	for _, c := range comps {
 		for _, t := range c.Texts {
@@ -207,30 +232,20 @@ func WriteLicenseBundle(root, dir string, comps []Component) ([]LicenseFile, err
 	if len(wanted) == 0 {
 		return nil, fmt.Errorf("license bundle: no text")
 	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return nil, err
+	return wanted, nil
+}
+
+func copyLicenseText(root, dir string, t licenseText) (LicenseFile, error) {
+	data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(t.Path)))
+	if err != nil {
+		return LicenseFile{}, fmt.Errorf("license text %s: %w", t.Path, err)
 	}
-	names := make([]string, 0, len(wanted))
-	for n := range wanted {
-		names = append(names, n)
+	if len(data) == 0 {
+		return LicenseFile{}, fmt.Errorf("license text %s: empty", t.Path)
 	}
-	sort.Strings(names)
-	out := make([]LicenseFile, 0, len(names))
-	for _, n := range names {
-		t := wanted[n]
-		src := filepath.Join(root, filepath.FromSlash(t.Path))
-		data, err := os.ReadFile(src)
-		if err != nil {
-			return nil, fmt.Errorf("license text %s: %w", t.Path, err)
-		}
-		if len(data) == 0 {
-			return nil, fmt.Errorf("license text %s: empty", t.Path)
-		}
-		if err := os.WriteFile(filepath.Join(dir, n), data, 0o644); err != nil {
-			return nil, err
-		}
-		sum := sha256.Sum256(data)
-		out = append(out, LicenseFile{File: n, SHA256: hex.EncodeToString(sum[:])})
+	if err := os.WriteFile(filepath.Join(dir, t.File), data, 0o644); err != nil {
+		return LicenseFile{}, err
 	}
-	return out, nil
+	sum := sha256.Sum256(data)
+	return LicenseFile{File: t.File, SHA256: hex.EncodeToString(sum[:])}, nil
 }

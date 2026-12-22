@@ -69,18 +69,8 @@ func ValidateStage(stageDir string, reg *Registry, token, version string, src So
 		return nil, err
 	}
 	required := reg.Required()
-	want := map[string]Target{}
-	for _, t := range required {
-		want[t.ID] = t
-	}
-	entries, err := os.ReadDir(stageDir)
-	if err != nil {
-		return nil, fmt.Errorf("staged packages: %w", err)
-	}
-	for _, e := range entries {
-		if _, ok := want[e.Name()]; !ok || !e.IsDir() {
-			return nil, fmt.Errorf("staged packages: unexpected entry %s", e.Name())
-		}
+	if err := checkStageEntries(stageDir, required); err != nil {
+		return nil, err
 	}
 	var out []Artifact
 	for _, t := range required {
@@ -91,6 +81,24 @@ func ValidateStage(stageDir string, reg *Registry, token, version string, src So
 		out = append(out, a)
 	}
 	return out, nil
+}
+
+// checkStageEntries refuses anything but directories of required targets.
+func checkStageEntries(stageDir string, required []Target) error {
+	want := map[string]bool{}
+	for _, t := range required {
+		want[t.ID] = true
+	}
+	entries, err := os.ReadDir(stageDir)
+	if err != nil {
+		return fmt.Errorf("staged packages: %w", err)
+	}
+	for _, e := range entries {
+		if !want[e.Name()] || !e.IsDir() {
+			return fmt.Errorf("staged packages: unexpected entry %s", e.Name())
+		}
+	}
+	return nil
 }
 
 func validateTarget(dir string, t Target, token, version string, src Source, reg *Registry) (Artifact, error) {
@@ -110,20 +118,8 @@ func validateTarget(dir string, t Target, token, version string, src Source, reg
 		return Artifact{}, err
 	}
 	file := filepath.Join(dir, name)
-	info, err := InspectPackage(file, t.RootDir(version), bindingOf(version, t, src, reg))
+	info, err := inspectStaged(file, t.RootDir(version), bindingOf(version, t, src, reg), sf)
 	if err != nil {
-		return Artifact{}, err
-	}
-	measured := info.Hardening
-	// The guest's readelf verdict and the host's own read of the same
-	// bytes must agree (REV-D4): a record without the hardening of every
-	// executable, or with another state than the ELF shows, is refused.
-	if err := ValidateHardening(sf.Hardening, measured); err != nil {
-		return Artifact{}, err
-	}
-	// The guest's measurement of the extracted package's provenance must
-	// equal the host's read of the archive (review R08/R12).
-	if err := ValidateProvenanceRecord(sf.Provenance, info.Provenance); err != nil {
 		return Artifact{}, err
 	}
 	size, sum, err := fileDigest(file)
@@ -136,10 +132,28 @@ func validateTarget(dir string, t Target, token, version string, src Source, reg
 		VersionLine: sf.VersionLine,
 		Validation:  "vm-extracted-smoke+host-archive-check",
 		SmokeChecks: sf.SmokeChecks, Toolchain: sf.Toolchain,
-		Hardening:  measured,
+		Hardening:  info.Hardening,
 		Provenance: info.Provenance,
 		stagedFile: file,
 	}, nil
+}
+
+// inspectStaged inspects the staged package and compares it with what the
+// guest recorded in its stage record.
+func inspectStaged(file, root string, want Binding, sf StageFile) (PackageInfo, error) {
+	info, err := InspectPackage(file, root, want)
+	if err != nil {
+		return info, err
+	}
+	// The guest's readelf verdict and the host's own read of the same
+	// bytes must agree (REV-D4): a record without the hardening of every
+	// executable, or with another state than the ELF shows, is refused.
+	if err := ValidateHardening(sf.Hardening, info.Hardening); err != nil {
+		return info, err
+	}
+	// The guest's measurement of the extracted package's provenance must
+	// equal the host's read of the archive (review R08/R12).
+	return info, ValidateProvenanceRecord(sf.Provenance, info.Provenance)
 }
 
 // bindingOf is what a package of target t built from src with registry reg
@@ -164,6 +178,14 @@ func readStageFile(p string) (StageFile, error) {
 }
 
 func (sf StageFile) check(t Target, token, version, name string) error {
+	if err := sf.checkNames(t, token, version, name); err != nil {
+		return err
+	}
+	return sf.checkResults(t, version)
+}
+
+// checkNames: the record is of this run, target, artifact and version.
+func (sf StageFile) checkNames(t Target, token, version, name string) error {
 	switch {
 	case token == "" || sf.RunToken != token:
 		return fmt.Errorf("stage record belongs to another run (token %q)", sf.RunToken)
@@ -175,6 +197,13 @@ func (sf StageFile) check(t Target, token, version, name string) error {
 		return fmt.Errorf("stage record version %q, want %q", sf.Version, version)
 	case sf.Profile != t.Profile:
 		return fmt.Errorf("stage record profile %q, want %q", sf.Profile, t.Profile)
+	}
+	return nil
+}
+
+// checkResults: what the packaged executable and the smoke test reported.
+func (sf StageFile) checkResults(t Target, version string) error {
+	switch {
 	case !strings.Contains(sf.VersionLine, " "+version+" ") ||
 		!strings.Contains(sf.VersionLine, "profile="+t.Profile):
 		return fmt.Errorf("packaged executable reports %q", sf.VersionLine)
