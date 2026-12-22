@@ -1,9 +1,34 @@
 # Agent pipeline: how the MVP work is run (living document)
 
-Owner direction (2026-12-18): Claude directs and reviews; goose (a CLI agent) does the development; use
+Owner direction (2026-12-18; worker changed 2026-12-22, next section): Claude directs and reviews; goose (a
+CLI agent) does the development; use
 as few lead tokens as possible; maximise wall-clock speed without wasting machine time. This file is
 the method, so any agent can continue it. The scripts and briefs it names are in
 `scripts/agent-pipeline/` (tracked); the helpers they call are in `scripts/dev/` (tracked).
+
+## Current worker: Claude Sonnet agents (owner direction 2026-12-22)
+
+The z.ai usage is exhausted. Until the owner says it is available again, do not start goose or the
+drivers (`driver.sh`, `driver-b.sh`, `watch.sh`). The rules, the work queues, the two tiers of checks and
+`gates.sh` below stay in force; only who does the work changes:
+
+| Who | Does | Model |
+|---|---|---|
+| Lead agent | plans, writes the task briefs, reviews every package (diff, tests, logs) before it is committed, commits, runs `gates.sh`, integrates the lanes, pushes, handles blocked work | Claude Opus |
+| Coding agent, one per lane | implements one package, fixes the lead's findings, runs the VM checks; never commits, pushes or runs the full gates | Claude Sonnet, a subagent of the lead's session |
+
+- Both lanes are worktrees: lane A `build/worktrees/lane-a` (branch `lane-a`, 11264 MB, 3 cores), lane B
+  `build/worktrees/lane-b` (branch `lane-b`, 8192 MB, 2 cores), each with its own build cache and the
+  dev image shared by symlink. The main checkout runs no job. Two VM jobs at most, one per checkout.
+- A coding agent reads AGENTS.md, `RULES.md` (lane B also `RULES-lane-b.md`), its queue item and the
+  task the lead gives it. "goose" in those files means the coding agent. Its scratch files, logs and report
+  are in `build/test-tmp/agents/` of its worktree (`<package>-report.md`).
+- Findings go back to the same agent, which still has the context. A new package gets a new agent.
+- Per batch of about 3 commits: lane B's commits are cherry-picked onto `lane-a`, `gates.sh` runs there on
+  the exact tree, and only if it passes the lead pushes `lane-a` to `origin/main` as a fast-forward
+  (`git push origin lane-a:main`, never forced). Then lane B rebases onto it.
+
+The sections below describe the goose pipeline as it ran from 2026-12-18 to 2026-12-19.
 
 ## Roles
 
