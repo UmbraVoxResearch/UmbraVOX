@@ -8,6 +8,8 @@ module UmbraVox.Network.Transport
   , listen
   , listenOn
   , accept
+  , acceptUsing
+  , acceptRetrying
   , closeListener
   , connect
   , connectWithTimeoutUs
@@ -18,12 +20,16 @@ module UmbraVox.Network.Transport
   , close
   ) where
 
-import Control.Concurrent (ThreadId, forkIO, killThread)
-import Control.Concurrent.MVar (MVar, newEmptyMVar, takeMVar, tryPutMVar)
+import Control.Concurrent (ThreadId, forkIO, killThread, threadDelay)
+import Control.Concurrent.STM
+    ( TVar, atomically, modifyTVar', newTVarIO, readTVar, readTVarIO, retry, writeTVar )
 import qualified Data.ByteString as BS
 import Data.ByteString (ByteString)
-import Control.Exception (SomeException, bracketOnError, catch, onException, throwIO, try)
+import Control.Exception
+    (IOException, SomeException, bracketOnError, catch, mask_, onException, throwIO, try)
 import Control.Monad (forM, void, when)
+import Foreign.C.Error (Errno (..), eBADF, eINVAL, eNOTSOCK, eOPNOTSUPP)
+import GHC.IO.Exception (IOException (ioe_errno))
 import qualified Network.Socket as NS
 import qualified Network.Socket.ByteString as NSB
 import System.Timeout (timeout)
@@ -43,6 +49,7 @@ data TCPTransport = TCPTransport
 
 data TCPListener = TCPListener
   { tlSockets :: ![NS.Socket]
+  , tlClosed  :: !(TVar Bool)  -- ^ set by 'closeListener'
   }
 
 instance TransportHandle TCPTransport where
@@ -87,46 +94,84 @@ listenOn port = do
     listeners <- openListeningSockets addrs
     case listeners of
         [] -> ioError (userError ("unable to bind tcp listener on port " ++ show port))
-        _ -> pure TCPListener { tlSockets = listeners }
+        _ -> TCPListener listeners <$> newTVarIO False
 
--- Finding: M10.2.12 — The previous 'accept' implementation raced multiple
--- 'forkAccept' threads across dual-stack listening sockets.  Any thread that
--- won an OS-level 'NS.accept' but lost the 'tryPutMVar' race had its socket
--- silently discarded: neither the thread nor any cleanup path ever called
--- 'NS.close' on the losing socket.  Under an asynchronous exception the winner
--- socket could also leak if the exception arrived between 'takeMVar' and the
--- construction of the 'TCPTransport' return value.
+-- Finding: M10.2.12 — 'accept' races one 'forkAccept' thread per listening
+-- socket (dual stack).  A connection accepted by a thread that lost the race
+-- was never closed, leaking a descriptor.
 --
--- Vulnerability: Each leaked file descriptor consumes a system resource.  Under
--- high connection rate or repeated listener restarts the process could exhaust
--- its fd limit, causing subsequent accept(2) calls to fail with EMFILE/ENFILE.
--- Leaked connected sockets also hold the peer's half-open connection open
--- indefinitely from the peer's perspective.
+-- Fix: the losing thread closes its own connection; the winning connection is
+-- closed by 'accept' if it is interrupted or the listener closed before it
+-- returns.
 --
--- Fix: Each 'forkAccept' thread closes its own losing socket — if 'tryPutMVar'
--- returns False the thread calls 'NS.close' directly, eliminating the race
--- window where an async kill could arrive between accepting and registering in
--- a shared MVar.  The winner socket is wrapped with 'bracketOnError' in the
--- main thread so it is closed if an async exception arrives before the
--- 'TCPTransport' value is returned.  All helper threads are killed via
--- 'onException' to stop any still-pending accept(2) calls.
---
--- Verified: Non-winning sockets are closed by the thread that accepted them.
--- The winner socket is protected by 'bracketOnError'.  An async exception after
--- 'takeMVar' but before return closes the winner via the bracket.  Threads
--- that never return from accept(2) are killed on both normal and exception paths.
+-- Finding:       (lane B, 2026-12-22) a failed accept(2) ended its thread
+--                without a word, and 'accept' then waited for ever.
+-- Vulnerability: one EMFILE, ENFILE or ECONNABORTED, which a remote peer can
+--                cause by opening connections, stopped a chat listener, relay
+--                or DHT node from taking any connection until restarted; the
+--                API server's own loop ended on the same errors.
+-- Fix:           'acceptRetrying' retries such errors with a bounded backoff
+--                and gives up only on a closed or unusable socket.  'accept'
+--                ends with an 'IOException' once the listener is closed or
+--                every socket is unusable.
+-- Verified:      suite transport: injected transient, lasting and permanent
+--                accept errors, close during accept, one dead address family.
 accept :: TCPListener -> IO TCPTransport
-accept listener = do
-    accepted <- newEmptyMVar
-    tids <- forM (tlSockets listener) (forkAccept accepted)
-    flip onException (mapM_ killThread tids) $ do
-        (conn, peer) <- takeMVar accepted
-        mapM_ killThread tids
-        bracketOnError (pure conn) NS.close $ \_ ->
-            pure TCPTransport { tSocket = conn, tAddr = peer }
+accept = acceptUsing NS.accept
+
+-- | 'accept' with the socket-level accept action as an argument, so that the
+-- tests can inject its failures without using up the machine's descriptors.
+acceptUsing
+    :: (NS.Socket -> IO (NS.Socket, NS.SockAddr)) -> TCPListener -> IO TCPTransport
+acceptUsing acceptOn listener = do
+    accepted <- newTVarIO Nothing
+    dead <- newTVarIO (0 :: Int)
+    tids <- forM (tlSockets listener) (forkAccept acceptOn accepted dead)
+    let stop = mapM_ killThread tids
+        discard = stop >> readTVarIO accepted >>= mapM_ (closeQuietly . fst)
+    flip onException discard $ do
+        outcome <- atomically $ do
+            closed <- readTVar (tlClosed listener)
+            won <- readTVar accepted
+            failed <- readTVar dead
+            case won of
+                _ | closed -> pure (Left "accept: listener closed")
+                Just pair -> pure (Right pair)
+                Nothing
+                    | failed >= length (tlSockets listener) ->
+                        pure (Left "accept: no listening socket is usable")
+                    | otherwise -> retry
+        case outcome of
+            Left why -> discard >> ioError (userError why)
+            Right (conn, peer) -> do
+                stop
+                bracketOnError (pure conn) NS.close $ \_ ->
+                    pure TCPTransport { tSocket = conn, tAddr = peer }
+
+-- | Run an accept action on a listening socket until it succeeds.  A passing
+-- failure (no descriptors, an aborted connection, no buffers) is retried
+-- after a delay that doubles from 10 ms to at most 1 s.  The failure is
+-- thrown once the socket is closed or can never accept.
+acceptRetrying :: (NS.Socket -> IO a) -> NS.Socket -> IO a
+acceptRetrying acceptOn sock = go 10000
+  where
+    go delayUs = do
+        result <- try (acceptOn sock)
+        case result of
+            Right a -> pure a
+            Left (e :: IOException) -> do
+                fd <- NS.unsafeFdSocket sock
+                if fd < 0 || maybe False unusable (ioe_errno e)
+                    then throwIO e
+                    else do
+                        threadDelay delayUs
+                        go (min 1000000 (2 * delayUs))
+    unusable code = Errno code `elem` [eBADF, eINVAL, eNOTSOCK, eOPNOTSUPP]
 
 closeListener :: TCPListener -> IO ()
-closeListener = closeSockets . tlSockets
+closeListener listener = do
+    atomically (writeTVar (tlClosed listener) True)
+    closeSockets (tlSockets listener)
 
 -- | Establish a TCP connection to the given host and port.
 connect :: String -> Int -> IO TCPTransport
@@ -273,21 +318,30 @@ openListeningSocket addr =
             ) `onException` NS.close sock
         ) `catch` \(_ :: SomeException) -> pure Nothing
 
--- | Fork a thread that calls 'NS.accept' on @sock@.
+-- | Fork a thread that accepts on @sock@ ('acceptRetrying').
 --
--- The first thread to win puts its socket into @accepted@.  Any thread that
--- accepted a connection but lost the 'tryPutMVar' race closes the socket
--- immediately, preventing fd leaks without requiring a shared accumulator.
-forkAccept :: MVar (NS.Socket, NS.SockAddr) -> NS.Socket -> IO ThreadId
-forkAccept accepted sock =
-    forkIO $ do
-        result <- try (NS.accept sock) :: IO (Either SomeException (NS.Socket, NS.SockAddr))
+-- The first thread to win puts its connection into @accepted@; a thread that
+-- loses closes its own.  A thread that can accept no more counts itself in
+-- @dead@.  It runs masked, so it is stopped only while it waits and never
+-- between accepting a connection and recording it.
+forkAccept
+    :: (NS.Socket -> IO (NS.Socket, NS.SockAddr))
+    -> TVar (Maybe (NS.Socket, NS.SockAddr)) -> TVar Int -> NS.Socket -> IO ThreadId
+forkAccept acceptOn accepted dead sock =
+    mask_ . forkIO $ do
+        result <- try (acceptRetrying acceptOn sock)
         case result of
             Right pair@(conn, _) -> do
-                won <- tryPutMVar accepted pair
-                when (not won) $
-                    NS.close conn `catch` \(_ :: SomeException) -> pure ()
-            Left _ -> pure ()
+                won <- atomically $ do
+                    current <- readTVar accepted
+                    case current of
+                        Nothing -> writeTVar accepted (Just pair) >> pure True
+                        Just _ -> pure False
+                when (not won) $ closeQuietly conn
+            Left (_ :: SomeException) -> atomically (modifyTVar' dead (+ 1))
+
+closeQuietly :: NS.Socket -> IO ()
+closeQuietly sock = NS.close sock `catch` \(_ :: SomeException) -> pure ()
 
 closeSockets :: [NS.Socket] -> IO ()
-closeSockets = mapM_ (\sock -> NS.close sock `catch` \(_ :: SomeException) -> pure ())
+closeSockets = mapM_ closeQuietly

@@ -37,6 +37,7 @@ import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as BS8
 import System.IO (hPutStrLn, stderr)
 
+import UmbraVox.Network.Transport (acceptRetrying)
 import UmbraVox.App.Config (AppConfig(..))
 import UmbraVox.App.Switches (requestPolicyName)
 import UmbraVox.Crypto.ConstantTime (constantEq)
@@ -128,7 +129,8 @@ acceptLoop :: AppConfig -> IORef String -> NS.Socket -> IO ()
 acceptLoop cfg tokenRef listenSock = go
   where
     go = do
-        (conn, _peer) <- NS.accept listenSock
+        -- A passing accept failure (no descriptors) must not end the server.
+        (conn, _peer) <- acceptRetrying NS.accept listenSock
         void $ forkIO (handleConnection cfg tokenRef conn)
         go
 

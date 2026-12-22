@@ -169,7 +169,7 @@ acceptLoopCore cs cbs ik port connCount ipCount listener = do
           then do
             logEvent cfg "listener.connection_limit"
                 [("port", show port), ("active", show count)]
-            anyClose at
+            refuse at
           else do
             -- Check per-IP connection limit.
             -- Finding:      No per-IP connection rate limiting allowed a single
@@ -192,7 +192,7 @@ acceptLoopCore cs cbs ik port connCount ipCount listener = do
               then do
                 -- T04 item 5: relay-only takes no direct connection in.
                 logEvent cfg "listener.private_refused" [("port", show port)]
-                anyClose at
+                refuse at
             else if ipCountForHost >= maxPerIpConnections
               then do
                 logEvent cfg "listener.per_ip_limit"
@@ -200,7 +200,7 @@ acceptLoopCore cs cbs ik port connCount ipCount listener = do
                     , ("ip",      peerHost)
                     , ("active",  show ipCountForHost)
                     ]
-                anyClose at
+                refuse at
               else do
                 atomically (modifyTVar' connCount (+ 1))
                 _ <- incIpCount ipCount peerHost
@@ -211,6 +211,8 @@ acceptLoopCore cs cbs ik port connCount ipCount listener = do
                                   >> decIpCount ipCount peerHost) $
                         inboundHandshake cfg cbs ik port at peerHost reach
         acceptLoopCore cs cbs ik port connCount ipCount listener
+  where
+    refuse at = anyClose at `catch` \(_ :: SomeException) -> pure ()
 
 -- | The inbound handshake of one accepted connection, bounded in time; a
 -- connection whose handshake fails or times out is closed.

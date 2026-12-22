@@ -316,7 +316,8 @@ acceptLoop :: DHTState -> DHTNodeIdentity -> DHTServiceConfig -> TCPListener
 acceptLoop st ident cfg listener running inbound = do
     r <- try (accept listener)
     case r of
-        Left (_ :: SomeException) -> pure ()  -- listener closed
+        -- 'accept' retries passing failures itself: the listener is closed.
+        Left (_ :: SomeException) -> pure ()
         Right t -> do
             alive <- readIORef running
             if not alive
@@ -328,7 +329,7 @@ acceptLoop st ident cfg listener running inbound = do
                             then pure False
                             else writeTVar inbound (n + 1) >> pure True
                     if not admitted
-                        then close t
+                        then void (try (close t) :: IO (Either SomeException ()))
                         else do
                             -- The peer's address (WF-08) answers an ObservedAddr
                             -- request; nothing else is told it.

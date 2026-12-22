@@ -5,16 +5,19 @@
 -- Verifies exact byte preservation for send/recv operations.
 module Test.Network.Transport (runTests) where
 
-import Control.Exception (SomeException, catch, finally, try)
-import Control.Concurrent (forkIO, threadDelay)
+import Control.Exception
+    ( IOException, SomeException, catch, finally, fromException, throwIO, try )
+import Control.Concurrent (forkIO, killThread, newEmptyMVar, putMVar, takeMVar, threadDelay)
 import qualified Data.ByteString as BS
-import Data.IORef (newIORef, modifyIORef', readIORef)
+import Data.IORef (atomicModifyIORef', newIORef, modifyIORef', readIORef)
 import Data.List (isInfixOf)
+import Foreign.C.Error (Errno, eINVAL, eMFILE, errnoToIOError)
 import qualified Network.Socket as NS
+import System.Timeout (timeout)
 
 import Test.Util
 import UmbraVox.Network.Transport
-    ( TCPTransport, accept, close, closeListener, connect, connectTryPorts
+    ( TCPTransport, accept, acceptUsing, close, closeListener, connect, connectTryPorts
     , connectTryPortsWithProgress, listen, listenOn, recv, send )
 import UmbraVox.Network.TransportClass (thInfo)
 
@@ -31,6 +34,13 @@ runTests = do
         , testDefaultPortFallbackFailureMessage
         , testDefaultPortFallbackReportsProgressOnSuccess
         , testDefaultPortFallbackReportsProgressOnFailure
+        , testTransientAcceptErrorRetried
+        , testPersistentAcceptErrorNoBusyLoop
+        , testCloseEndsBlockedAccept
+        , testAcceptOnClosedListener
+        , testDeadSocketLeavesTheOther
+        , testAllSocketsDead
+        , testKilledAcceptFreesThePort
         ]
     let passed = length (filter id results)
         total  = length results
@@ -262,3 +272,109 @@ ipv6LoopbackAvailable =
         result <- action
         NS.close sock `catch` \(_ :: SomeException) -> pure ()
         pure result
+
+------------------------------------------------------------------------
+-- A failing accept(2) (lane B, package 1)
+------------------------------------------------------------------------
+
+failWith :: Errno -> IO a
+failWith errno = throwIO (errnoToIOError "accept" errno Nothing Nothing)
+
+familyOf :: NS.Socket -> IO NS.Family
+familyOf sock = do
+    name <- NS.getSocketName sock
+    pure $ case name of
+        NS.SockAddrInet6 {} -> NS.AF_INET6
+        _ -> NS.AF_INET
+
+-- | Accept one connection with the injected action while a client connects.
+acceptsOne :: Int -> (NS.Socket -> IO (NS.Socket, NS.SockAddr)) -> IO Bool
+acceptsOne port acceptOn = do
+    listener <- listenOn port
+    flip finally (closeListener listener) $ do
+        done <- newEmptyMVar
+        _ <- forkIO $ do
+            r <- try (timeout 5000000 (acceptUsing acceptOn listener))
+            case r of
+                Right (Just t) -> close t >> putMVar done True
+                Right Nothing -> putMVar done False
+                Left (_ :: SomeException) -> putMVar done False
+        client <- retryConnect (connect "127.0.0.1" port)
+        ok <- takeMVar done
+        close client
+        pure ok
+
+-- | 'accept' must end, within the bound, with an 'IOException'.
+endsWithIOError :: IO TCPTransport -> IO Bool
+endsWithIOError act = do
+    r <- timeout 5000000 (try act)
+    case r of
+        Just (Left e) -> pure (maybe False (const True) (fromException e :: Maybe IOException))
+        Just (Right t) -> close t >> pure False
+        Nothing -> pure False
+
+testTransientAcceptErrorRetried :: IO Bool
+testTransientAcceptErrorRetried = do
+    calls <- newIORef (0 :: Int)
+    ok <- acceptsOne 19321 $ \sock -> do
+        n <- atomicModifyIORef' calls (\c -> (c + 1, c))
+        if n < 6 then failWith eMFILE else NS.accept sock
+    assertEq "a transient accept error is retried" True ok
+
+testPersistentAcceptErrorNoBusyLoop :: IO Bool
+testPersistentAcceptErrorNoBusyLoop = do
+    calls <- newIORef (0 :: Int)
+    listener <- listenOn 19322
+    done <- newEmptyMVar
+    _ <- forkIO $ endsWithIOError (acceptUsing (\_ -> do
+            atomicModifyIORef' calls (\c -> (c + 1, ()))
+            failWith eMFILE) listener) >>= putMVar done
+    threadDelay 1000000
+    n <- readIORef calls
+    closeListener listener
+    ended <- takeMVar done
+    a <- assertEq "a lasting accept error backs off (no busy loop)" True (n > 4 && n < 40)
+    b <- assertEq "close ends an accept that is backing off" True ended
+    pure (a && b)
+
+testCloseEndsBlockedAccept :: IO Bool
+testCloseEndsBlockedAccept = do
+    listener <- listenOn 19323
+    done <- newEmptyMVar
+    _ <- forkIO $ endsWithIOError (accept listener) >>= putMVar done
+    threadDelay 100000
+    closeListener listener
+    takeMVar done >>= assertEq "close ends a blocked accept with an IOException" True
+
+testAcceptOnClosedListener :: IO Bool
+testAcceptOnClosedListener = do
+    listener <- listenOn 19324
+    closeListener listener
+    endsWithIOError (accept listener)
+        >>= assertEq "accept on a closed listener ends with an IOException" True
+
+testDeadSocketLeavesTheOther :: IO Bool
+testDeadSocketLeavesTheOther = do
+    ok <- acceptsOne 19325 $ \sock -> do
+        fam <- familyOf sock
+        if fam == NS.AF_INET6 then failWith eINVAL else NS.accept sock
+    assertEq "a dead IPv6 socket leaves IPv4 accepting" True ok
+
+testAllSocketsDead :: IO Bool
+testAllSocketsDead = do
+    listener <- listenOn 19326
+    ok <- endsWithIOError (acceptUsing (\_ -> failWith eINVAL) listener)
+    closeListener listener
+    assertEq "accept ends when every socket is dead" True ok
+
+testKilledAcceptFreesThePort :: IO Bool
+testKilledAcceptFreesThePort = do
+    listener <- listenOn 19327
+    tid <- forkIO (accept listener >>= close)
+    threadDelay 100000
+    killThread tid
+    closeListener listener
+    again <- try (listenOn 19327)
+    case again of
+        Left (_ :: SomeException) -> assertEq "port free after shutdown" True False
+        Right l -> closeListener l >> assertEq "port free after shutdown" True True
