@@ -111,3 +111,36 @@ func writeJSON(t *testing.T, path string, v any) {
 		t.Fatal(err)
 	}
 }
+
+func TestSBOMScanGoModAndFlakeLock(t *testing.T) {
+	root := t.TempDir()
+	writeFiles(t, root, map[string]string{
+		"tools/go.mod": "module m\n\nrequire golang.org/x/sys v1\nrequire short\n)\nrequire (\n\tgithub.com/golang/a v2 // indirect\n\tshort\n\texample.com/b v3\n)\nafter v4\nreplace x => ./y\n",
+		"flake.lock": `{"nodes":{"root":{"locked":{"rev":"000000000000"}},"z":{"locked":{"type":"github","owner":"o","repo":"r","rev":"0123456789abcdef"}},"norev":{"locked":{}},` +
+			`"b":{"locked":{"type":"git","owner":"o","repo":"r","rev":"abcdefabcdef"}},"c":{"locked":{"type":"github","repo":"r","rev":"abcdefabcdef"}}}}`,
+	})
+	mods, err := scanGoMod(root)
+	checkJSON(t, mods, err, `[{"type":"library","name":"golang.org/x/sys","version":"v1","licenses":[{"license":{"id":"BSD-3-Clause"}}],"purl":"pkg:golang/golang.org/x/sys@v1"},`+
+		`{"type":"library","name":"github.com/golang/a","version":"v2","licenses":[{"license":{"id":"BSD-3-Clause"}}],"purl":"pkg:golang/github.com/golang/a@v2"},`+
+		`{"type":"library","name":"example.com/b","version":"v3","purl":"pkg:golang/example.com/b@v3"}]`)
+	nix, err := scanFlakeLock(root)
+	mit := `"licenses":[{"license":{"id":"MIT"}}]`
+	checkJSON(t, nix, err, `[{"type":"library","name":"b","version":"abcdefabcdef",`+mit+`},`+
+		`{"type":"library","name":"c","version":"abcdefabcdef",`+mit+`},`+
+		`{"type":"library","name":"z","version":"0123456789ab",`+mit+`,"purl":"pkg:github/o/r@0123456789abcdef"}]`)
+	writeFiles(t, root, map[string]string{"flake.lock": "{", "tools/go.mod": strings.Repeat("x", 1<<17)})
+	if _, err := scanFlakeLock(root); err == nil || !strings.HasPrefix(err.Error(), "flake.lock: ") {
+		t.Errorf("bad JSON: %v", err)
+	}
+	if _, err := scanGoMod(root); err == nil || !strings.HasPrefix(err.Error(), "tools/go.mod: ") {
+		t.Errorf("over-long line: %v", err)
+	}
+}
+
+func checkJSON(t *testing.T, v any, err error, want string) {
+	t.Helper()
+	got, jerr := json.Marshal(v)
+	if err != nil || jerr != nil || string(got) != want {
+		t.Errorf("err %v %v\n got: %s\nwant: %s", err, jerr, got, want)
+	}
+}

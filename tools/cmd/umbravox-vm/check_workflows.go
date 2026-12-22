@@ -109,11 +109,34 @@ func yamlPlainValueProblem(line string) bool {
 }
 
 func workflowFileProblems(name, data string) []string {
-	var problems []string
 	lines := strings.Split(data, "\n")
+	problems := scalarValueProblems(name, lines)
+
+	// The top-level "on:" block.
+	start := onLine(lines)
+	if start < 0 {
+		return append(problems, fmt.Sprintf("%s: no top-level on: block", name))
+	}
+	if rest := strings.TrimSpace(strings.TrimPrefix(lines[start], "on:")); rest != "" && !strings.HasPrefix(rest, "#") {
+		return append(problems, fmt.Sprintf("%s:%d: inline on: %q; write the triggers as a block so they can be checked", name, start+1, rest))
+	}
+	block := readOnBlock(name, lines, start)
+	problems = append(problems, block.problems...)
+	problems = append(problems, block.pushProblems(name)...)
+	unfiltered := len(block.lists["tags"]) == 0 && len(block.lists["branches"]) == 0
+	if strings.Contains(data, "\n  push:") && unfiltered {
+		problems = append(problems, fmt.Sprintf("%s: push trigger without a tags (or allowed branches) filter runs on every push", name))
+	}
+	return problems
+}
+
+// scalarValueProblems reports the unparseable plain values outside block
+// scalars and comments.
+func scalarValueProblems(name string, lines []string) []string {
+	var problems []string
 	blockIndent := -1 // indentation of the key that opened a block scalar
 	for i, line := range lines {
-		indent := len(line) - len(strings.TrimLeft(line, " "))
+		indent := leadingSpaces(line)
 		t := strings.TrimSpace(line)
 		if blockIndent >= 0 {
 			if t == "" || indent > blockIndent {
@@ -121,102 +144,125 @@ func workflowFileProblems(name, data string) []string {
 			}
 			blockIndent = -1
 		}
-		if t == "" || strings.HasPrefix(t, "#") {
+		if blankOrComment(t) {
 			continue
 		}
 		if yamlPlainValueProblem(line) {
 			problems = append(problems, fmt.Sprintf("%s:%d: unquoted value contains \": \" (YAML error; GitHub then fails a run on every push): quote it", name, i+1))
 		}
-		if strings.HasSuffix(t, "|") || strings.HasSuffix(t, ">") || strings.HasSuffix(t, "|-") || strings.HasSuffix(t, ">-") {
+		if opensBlockScalar(t) {
 			blockIndent = indent
 		}
 	}
+	return problems
+}
 
-	// The top-level "on:" block.
-	start := -1
-	for i, line := range lines {
-		if line == "on:" || strings.HasPrefix(line, "on:") || line == "\"on\":" || line == "true:" {
-			start = i
-			break
+func leadingSpaces(line string) int { return len(line) - len(strings.TrimLeft(line, " ")) }
+
+func blankOrComment(trimmed string) bool { return trimmed == "" || strings.HasPrefix(trimmed, "#") }
+
+func opensBlockScalar(trimmed string) bool {
+	for _, mark := range []string{"|", ">", "|-", ">-"} {
+		if strings.HasSuffix(trimmed, mark) {
+			return true
 		}
 	}
-	if start < 0 {
-		return append(problems, fmt.Sprintf("%s: no top-level on: block", name))
+	return false
+}
+
+// onLine returns the index of the line that opens the trigger block, or -1.
+func onLine(lines []string) int {
+	for i, line := range lines {
+		if strings.HasPrefix(line, "on:") || line == "\"on\":" || line == "true:" {
+			return i
+		}
 	}
-	if rest := strings.TrimSpace(strings.TrimPrefix(lines[start], "on:")); rest != "" && !strings.HasPrefix(rest, "#") {
-		return append(problems, fmt.Sprintf("%s:%d: inline on: %q; write the triggers as a block so they can be checked", name, start+1, rest))
-	}
-	event := ""
-	pushKeys := map[string]bool{}
-	pushBranches := []string{}
-	pushTags := []string{}
-	listKey := ""
+	return -1
+}
+
+// onBlock is what the trigger block says.
+type onBlock struct {
+	event, listKey string
+	pushKeys       map[string]bool     // the filter names under push
+	lists          map[string][]string // the values listed per filter name
+	problems       []string            // triggers that are not allowed
+}
+
+// readOnBlock reads the indented lines after lines[start].
+func readOnBlock(name string, lines []string, start int) *onBlock {
+	b := &onBlock{pushKeys: map[string]bool{}, lists: map[string][]string{}}
 	for i := start + 1; i < len(lines); i++ {
 		line := lines[i]
 		t := strings.TrimSpace(line)
-		if t == "" || strings.HasPrefix(t, "#") {
+		if blankOrComment(t) {
 			continue
 		}
-		indent := len(line) - len(strings.TrimLeft(line, " "))
+		indent := leadingSpaces(line)
 		if indent == 0 {
 			break
 		}
-		if indent == 2 {
-			event = strings.TrimSuffix(strings.Fields(t)[0], ":")
-			switch event {
-			case "workflow_dispatch", "push":
-			default:
-				problems = append(problems, fmt.Sprintf("%s:%d: trigger %q not allowed (only release tags, seed upload and workflow_dispatch; owner decision 2026-12-15)", name, i+1, event))
-			}
-			continue
-		}
-		if event != "push" {
-			continue
-		}
-		if strings.HasPrefix(t, "- ") {
-			v := strings.Trim(strings.TrimSpace(strings.TrimPrefix(t, "- ")), "\"'")
-			switch listKey {
-			case "tags":
-				pushTags = append(pushTags, v)
-			case "branches":
-				pushBranches = append(pushBranches, v)
-			}
-			continue
-		}
-		k := strings.TrimSuffix(strings.Fields(t)[0], ":")
-		pushKeys[k] = true
-		listKey = k
-		if inline := strings.TrimSpace(strings.TrimPrefix(t, k+":")); strings.HasPrefix(inline, "[") {
-			for _, v := range strings.Split(strings.Trim(inline, "[]"), ",") {
-				v = strings.Trim(strings.TrimSpace(v), "\"'")
-				if k == "tags" {
-					pushTags = append(pushTags, v)
-				} else if k == "branches" {
-					pushBranches = append(pushBranches, v)
-				}
-			}
+		switch {
+		case indent == 2:
+			b.trigger(name, i+1, t)
+		case b.event == "push":
+			b.pushLine(t)
 		}
 	}
-	if pushKeys["push"] || len(pushKeys) > 0 || len(pushTags) > 0 || len(pushBranches) > 0 {
-		for k := range pushKeys {
-			if k != "tags" && k != "branches" {
-				problems = append(problems, fmt.Sprintf("%s: push filter %q not allowed (tags only)", name, k))
-			}
-		}
-		for _, tg := range pushTags {
-			if !strings.HasPrefix(tg, "v[0-9]") {
-				problems = append(problems, fmt.Sprintf("%s: push tag pattern %q is not a release tag pattern (v[0-9]...)", name, tg))
-			}
-		}
-		allowed, ok := workflowBranchPushAllowed[name]
-		for _, b := range pushBranches {
-			if !ok || b != allowed {
-				problems = append(problems, fmt.Sprintf("%s: push to branch %q not allowed (only %s may push-trigger on %q)", name, b, "publish-seed.yml", "seed-upload-*"))
-			}
+	return b
+}
+
+func (b *onBlock) trigger(name string, lineNo int, t string) {
+	b.event = strings.TrimSuffix(strings.Fields(t)[0], ":")
+	switch b.event {
+	case "workflow_dispatch", "push":
+	default:
+		b.problems = append(b.problems, fmt.Sprintf("%s:%d: trigger %q not allowed (only release tags, seed upload and workflow_dispatch; owner decision 2026-12-15)", name, lineNo, b.event))
+	}
+}
+
+// pushLine reads a filter name, its inline list, or one item of its list.
+func (b *onBlock) pushLine(t string) {
+	if strings.HasPrefix(t, "- ") {
+		b.add(b.listKey, strings.TrimSpace(strings.TrimPrefix(t, "- ")))
+		return
+	}
+	k := strings.TrimSuffix(strings.Fields(t)[0], ":")
+	b.pushKeys[k] = true
+	b.listKey = k
+	if inline := strings.TrimSpace(strings.TrimPrefix(t, k+":")); strings.HasPrefix(inline, "[") {
+		for _, v := range strings.Split(strings.Trim(inline, "[]"), ",") {
+			b.add(k, strings.TrimSpace(v))
 		}
 	}
-	if strings.Contains(data, "\n  push:") && len(pushTags) == 0 && len(pushBranches) == 0 {
-		problems = append(problems, fmt.Sprintf("%s: push trigger without a tags (or allowed branches) filter runs on every push", name))
+}
+
+func (b *onBlock) add(key, value string) {
+	b.lists[key] = append(b.lists[key], strings.Trim(value, "\"'"))
+}
+
+// pushProblems judges the push filters: release tags, and the seed branch.
+func (b *onBlock) pushProblems(name string) []string {
+	var problems []string
+	for k := range b.pushKeys {
+		if k != "tags" && k != "branches" {
+			problems = append(problems, fmt.Sprintf("%s: push filter %q not allowed (tags only)", name, k))
+		}
+	}
+	for _, tg := range b.lists["tags"] {
+		if !strings.HasPrefix(tg, "v[0-9]") {
+			problems = append(problems, fmt.Sprintf("%s: push tag pattern %q is not a release tag pattern (v[0-9]...)", name, tg))
+		}
+	}
+	return append(problems, branchProblems(name, b.lists["branches"])...)
+}
+
+func branchProblems(name string, branches []string) []string {
+	var problems []string
+	allowed, ok := workflowBranchPushAllowed[name]
+	for _, branch := range branches {
+		if !ok || branch != allowed {
+			problems = append(problems, fmt.Sprintf("%s: push to branch %q not allowed (only %s may push-trigger on %q)", name, branch, "publish-seed.yml", "seed-upload-*"))
+		}
 	}
 	return problems
 }

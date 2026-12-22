@@ -73,13 +73,20 @@ func parseShardHeader(line string) (testShard, error) {
 	if len(f) != 3 || len(f[0]) < 3 || !strings.HasSuffix(f[0], "]") {
 		return testShard{}, bad
 	}
-	scope, okS := strings.CutPrefix(f[1], "scope=")
-	secs, okD := strings.CutPrefix(f[2], "deadline=")
-	n, err := strconv.Atoi(secs)
-	if !okS || !okD || err != nil || n <= 0 || (scope != "mvp" && scope != "post-mvp") {
+	scope, n, ok := shardSettings(f[1], f[2])
+	if !ok {
 		return testShard{}, bad
 	}
 	return testShard{Name: f[0][1 : len(f[0])-1], Scope: scope, Deadline: n}, nil
+}
+
+// shardSettings reads the scope= and deadline= fields of a header.
+func shardSettings(scopeField, deadlineField string) (string, int, bool) {
+	scope, okS := strings.CutPrefix(scopeField, "scope=")
+	secs, okD := strings.CutPrefix(deadlineField, "deadline=")
+	n, err := strconv.Atoi(secs)
+	known := scope == "mvp" || scope == "post-mvp"
+	return scope, n, okS && okD && err == nil && n > 0 && known
 }
 
 // shardResults matches the SHARD-RESULT lines that follow this run's
@@ -87,6 +94,22 @@ func parseShardHeader(line string) (testShard, error) {
 // one did not run (so a log left by an earlier run counts for nothing).
 // rc 124 or 137 is timeout(1)'s.
 func shardResults(shards []testShard, vmLog, nonce string) []shardResult {
+	found := shardResultLines(vmLog, nonce)
+	out := make([]shardResult, 0, len(shards))
+	for _, sh := range shards {
+		r, ok := found[sh.Name]
+		r.Shard = sh
+		if !ok {
+			r.RC = -1
+		}
+		r.Status = shardStatus(ok, r.RC)
+		out = append(out, r)
+	}
+	return out
+}
+
+// shardResultLines reads this run's SHARD-RESULT lines by shard name.
+func shardResultLines(vmLog, nonce string) map[string]shardResult {
 	found := map[string]shardResult{}
 	sc := bufio.NewScanner(strings.NewReader(vmLog))
 	sc.Buffer(make([]byte, 1024*1024), 1024*1024)
@@ -97,33 +120,36 @@ func shardResults(shards []testShard, vmLog, nonce string) []shardResult {
 			inRun = f[1] == nonce
 			continue
 		}
-		if !inRun || len(f) < 5 || f[0] != "SHARD-RESULT" {
+		if !inRun {
 			continue
 		}
-		rc, err1 := strconv.Atoi(strings.TrimPrefix(f[3], "rc="))
-		secs, err2 := strconv.Atoi(strings.TrimPrefix(f[4], "secs="))
-		if err1 != nil || err2 != nil {
-			continue
+		if name, r, ok := shardResultLine(f); ok {
+			found[name] = r
 		}
-		found[f[1]] = shardResult{RC: rc, Secs: secs}
 	}
-	out := make([]shardResult, 0, len(shards))
-	for _, sh := range shards {
-		r, ok := found[sh.Name]
-		r.Shard = sh
-		switch {
-		case !ok:
-			r.Status, r.RC = "not run", -1
-		case r.RC == 0:
-			r.Status = "passed"
-		case r.RC == 124 || r.RC == 137:
-			r.Status = "timed out"
-		default:
-			r.Status = "failed"
-		}
-		out = append(out, r)
+	return found
+}
+
+// shardResultLine reads "SHARD-RESULT name scope=.. rc=N secs=N ..." fields.
+func shardResultLine(f []string) (string, shardResult, bool) {
+	if len(f) < 5 || f[0] != "SHARD-RESULT" {
+		return "", shardResult{}, false
 	}
-	return out
+	rc, err1 := strconv.Atoi(strings.TrimPrefix(f[3], "rc="))
+	secs, err2 := strconv.Atoi(strings.TrimPrefix(f[4], "secs="))
+	return f[1], shardResult{RC: rc, Secs: secs}, err1 == nil && err2 == nil
+}
+
+func shardStatus(ran bool, rc int) string {
+	switch {
+	case !ran:
+		return "not run"
+	case rc == 0:
+		return "passed"
+	case rc == 124 || rc == 137:
+		return "timed out"
+	}
+	return "failed"
 }
 
 // shardVerdict prints the table and returns whether every shard passed,
@@ -155,25 +181,40 @@ func runTestShards() int {
 		log.Fail(tag, err.Error())
 		return 1
 	}
-	text, err := os.ReadFile(filepath.Join(root, "test", "shards.txt"))
-	if err != nil {
-		log.Fail(tag, fmt.Sprintf("cannot read test/shards.txt: %v", err))
-		return 1
-	}
-	shards, err := parseShardHeaders(string(text))
+	shards, err := loadShards(root)
 	if err != nil {
 		log.Fail(tag, err.Error())
 		return 1
 	}
-	deadline := shardBuildAllowance
-	for _, sh := range shards {
-		deadline += time.Duration(sh.Deadline+30) * time.Second
-	}
+	deadline := shardVMDeadline(shards)
 	log.Info(tag, fmt.Sprintf("required group as %d shards, each its own process (VM deadline %s)",
 		len(shards), deadline.Round(time.Minute)))
 	nonce := strconv.FormatInt(time.Now().UnixNano(), 10)
 	code := execInVM("bash scripts/test-shards.sh "+nonce, qemu.ProfileDev, deadline)
+	return shardRunOutcome(root, shards, nonce, code)
+}
 
+// loadShards reads the shard headers of test/shards.txt.
+func loadShards(root string) ([]testShard, error) {
+	text, err := os.ReadFile(filepath.Join(root, "test", "shards.txt"))
+	if err != nil {
+		return nil, fmt.Errorf("cannot read test/shards.txt: %v", err)
+	}
+	return parseShardHeaders(string(text))
+}
+
+// shardVMDeadline is the build allowance plus every shard's deadline and 30 s.
+func shardVMDeadline(shards []testShard) time.Duration {
+	deadline := shardBuildAllowance
+	for _, sh := range shards {
+		deadline += time.Duration(sh.Deadline+30) * time.Second
+	}
+	return deadline
+}
+
+// shardRunOutcome prints the table of the finished VM job (exit status code)
+// from its log and returns the gate's exit status.
+func shardRunOutcome(root string, shards []testShard, nonce string, code int) int {
 	vmLog, err := os.ReadFile(filepath.Join(root, "build", "vm-output", "vm-exec.log"))
 	if err != nil {
 		log.Fail(tag, fmt.Sprintf("cannot read the VM log: %v", err))

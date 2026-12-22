@@ -75,3 +75,41 @@ func TestMVPReachabilityFailClosed(t *testing.T) {
 		t.Fatalf("expected stale-list and missing-stanza problems, got %v err=%v", problems, err)
 	}
 }
+
+// Every fail-closed condition of an executable, and the order of the report.
+func TestMVPReachabilityExecutableProblems(t *testing.T) {
+	root := writeTree(t, map[string]string{
+		"UmbraVox.cabal": "library\n  hs-source-dirs: src, lib\nexecutable nomain\n  main-is: No.hs\n  hs-source-dirs: app\n" +
+			"executable alone\n  main-is: Alone.hs\n  hs-source-dirs: app\nexecutable two\n  main-is:  Two.hs\n  hs-source-dirs: x\tapp\n",
+		"app/Alone.hs": "module Main where\nimport Data.List\n",
+		"app/Two.hs":   "import {-# SOURCE #-} qualified \"pkg\" A.VRF\nimport safe B\nimport B\n",
+		"lib/B.hs":     "import A.VRF\nimport A.Z\n",
+		"src/A/VRF.hs": "",
+		"src/A/Z.hs":   "",
+	})
+	excluded := map[string]string{"A.VRF": "T14", "A.Z": "why", "A.Gone": "old"}
+	problems, n, err := mvpReachabilityProblems(root, []string{"two", "nomain", "alone", "none"}, excluded)
+	checkProblems(t, problems, err, []string{
+		"excluded module A.Gone is not in the tree: update the gate's list (a stale list would pass silently)",
+		"shipped executable alone: import closure is empty (nothing checked is not a pass)",
+		"shipped executable nomain: main module No.hs not found",
+		"shipped executable none: no stanza with main-is and hs-source-dirs in UmbraVox.cabal",
+		"two reaches A.VRF (T14): Main -> A.VRF",
+		"two reaches A.Z (why): Main -> B -> A.Z",
+	})
+	if n != 5 {
+		t.Errorf("reached %d, want 5", n)
+	}
+}
+
+func TestMVPReachabilityUnreadable(t *testing.T) {
+	for _, cabal := range []string{"", "library\n  exposed-modules: A\n"} {
+		root := writeTree(t, map[string]string{"UmbraVox.cabal": cabal})
+		if _, _, err := mvpReachabilityProblems(root, nil, nil); err == nil {
+			t.Errorf("cabal %q: no error", cabal)
+		}
+	}
+	if _, _, err := mvpReachabilityProblems(t.TempDir(), nil, nil); err == nil {
+		t.Error("no cabal file: no error")
+	}
+}

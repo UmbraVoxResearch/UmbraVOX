@@ -105,13 +105,9 @@ func haclUpstreamPlusInsertions(ours, up string) (bool, string) {
 }
 
 func haclVendorProblems(root string, rows []provRow) ([]string, error) {
-	readme, err := os.ReadFile(filepath.Join(root, haclReadme))
+	listed, err := haclReadmeListing(root)
 	if err != nil {
 		return nil, err
-	}
-	listed, found := haclListedModifications(string(readme))
-	if !found {
-		return nil, fmt.Errorf("%s has no %q section", haclReadme, haclModsHead)
 	}
 	if _, err := os.Stat(filepath.Join(root, haclUpstream)); err != nil {
 		return nil, fmt.Errorf("upstream HACL* tree %s: %v", haclUpstream, err)
@@ -120,9 +116,40 @@ func haclVendorProblems(root string, rows []provRow) ([]string, error) {
 	for _, r := range rows {
 		origin[r.Path] = r.Origin
 	}
+	files, err := haclVendoredFiles(root)
+	if err != nil {
+		return nil, err
+	}
 	var problems []string
+	present := map[string]bool{}
+	for _, rel := range files {
+		present[rel] = true
+		found, err := haclFileProblems(root, rel, listed[rel], origin[haclDir+"/"+rel])
+		if err != nil {
+			return nil, err
+		}
+		problems = append(problems, found...)
+	}
+	return append(problems, haclStaleEntries(listed, present)...), nil
+}
+
+// haclReadmeListing reads the local-modifications table of the README.
+func haclReadmeListing(root string) (map[string]bool, error) {
+	readme, err := os.ReadFile(filepath.Join(root, haclReadme))
+	if err != nil {
+		return nil, err
+	}
+	listed, found := haclListedModifications(string(readme))
+	if !found {
+		return nil, fmt.Errorf("%s has no %q section", haclReadme, haclModsHead)
+	}
+	return listed, nil
+}
+
+// haclVendoredFiles lists the files under csrc/hacl but documentation, sorted.
+func haclVendoredFiles(root string) ([]string, error) {
 	var files []string
-	err = filepath.WalkDir(filepath.Join(root, haclDir), func(p string, d fs.DirEntry, err error) error {
+	err := filepath.WalkDir(filepath.Join(root, haclDir), func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -141,35 +168,47 @@ func haclVendorProblems(root string, rows []provRow) ([]string, error) {
 		return nil, err
 	}
 	sort.Strings(files)
-	present := map[string]bool{}
-	for _, rel := range files {
-		present[rel] = true
-		path := haclDir + "/" + rel
-		ours, err := os.ReadFile(filepath.Join(root, path))
-		if err != nil {
-			return nil, err
-		}
-		up, uerr := os.ReadFile(filepath.Join(root, haclUpstream, rel))
-		switch {
-		case uerr == nil && listed[rel]:
-			if string(ours) == string(up) {
-				problems = append(problems, fmt.Sprintf("%s is identical to upstream but listed as modified in %s (stale entry)", path, haclReadme))
-			}
-		case uerr == nil:
-			if ok, why := haclUpstreamPlusInsertions(string(ours), string(up)); !ok {
-				problems = append(problems, fmt.Sprintf("%s differs from HACL* 504c298 (%s) and is not in the local-modifications table of %s", path, why, haclReadme))
-			}
-		case listed[rel]:
-			// not upstream, documented in the README table
-		case origin[path] == "own":
-			// UmbraVOX's own C, registered as such
-		default:
-			problems = append(problems, fmt.Sprintf("%s is not in HACL* 504c298 (%s) and is neither registered as origin own nor listed in %s", path, haclUpstream, haclReadme))
-		}
-		if origin[path] == "hacl" && uerr != nil {
-			problems = append(problems, fmt.Sprintf("%s: origin hacl in %s, but no such file upstream", path, provenancePath))
-		}
+	return files, nil
+}
+
+// haclFileProblems judges one file of csrc/hacl against upstream, the README
+// table (listed) and its registry origin.
+func haclFileProblems(root, rel string, listed bool, origin string) ([]string, error) {
+	path := haclDir + "/" + rel
+	ours, err := os.ReadFile(filepath.Join(root, path))
+	if err != nil {
+		return nil, err
 	}
+	var problems []string
+	up, uerr := os.ReadFile(filepath.Join(root, haclUpstream, rel))
+	if uerr == nil {
+		problems = haclUpstreamFileProblems(path, string(ours), string(up), listed)
+	} else if !listed && origin != "own" {
+		// Not upstream: only a documented or an own file may be here.
+		problems = append(problems, fmt.Sprintf("%s is not in HACL* 504c298 (%s) and is neither registered as origin own nor listed in %s", path, haclUpstream, haclReadme))
+	}
+	if origin == "hacl" && uerr != nil {
+		problems = append(problems, fmt.Sprintf("%s: origin hacl in %s, but no such file upstream", path, provenancePath))
+	}
+	return problems, nil
+}
+
+// haclUpstreamFileProblems judges a file that exists upstream.
+func haclUpstreamFileProblems(path, ours, up string, listed bool) []string {
+	if listed {
+		if ours == up {
+			return []string{fmt.Sprintf("%s is identical to upstream but listed as modified in %s (stale entry)", path, haclReadme)}
+		}
+		return nil
+	}
+	if ok, why := haclUpstreamPlusInsertions(ours, up); !ok {
+		return []string{fmt.Sprintf("%s differs from HACL* 504c298 (%s) and is not in the local-modifications table of %s", path, why, haclReadme)}
+	}
+	return nil
+}
+
+// haclStaleEntries names the README entries without a file.
+func haclStaleEntries(listed, present map[string]bool) []string {
 	var stale []string
 	for rel := range listed {
 		if !present[rel] {
@@ -177,8 +216,9 @@ func haclVendorProblems(root string, rows []provRow) ([]string, error) {
 		}
 	}
 	sort.Strings(stale)
+	var problems []string
 	for _, rel := range stale {
 		problems = append(problems, fmt.Sprintf("%s lists %s, which is not in %s", haclReadme, rel, haclDir))
 	}
-	return problems, nil
+	return problems
 }

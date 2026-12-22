@@ -57,11 +57,25 @@ func fiatVendorProblems(root string, rows []provRow) ([]string, error) {
 	if len(sums) == 0 {
 		problems = append(problems, fiatSums+" lists no file")
 	}
+	problems = append(problems, fiatPinProblems(root, sums)...)
+	unpinned, err := fiatUnpinnedProblems(root, sums)
+	if err != nil {
+		return nil, err
+	}
+	problems = append(problems, unpinned...)
+	problems = append(problems, fiatRowProblems(rows)...)
+	sort.Strings(problems)
+	return problems, nil
+}
+
+// fiatPinProblems compares every listed file with its pinned checksum.
+func fiatPinProblems(root string, sums map[string]string) []string {
 	names := make([]string, 0, len(sums))
 	for n := range sums {
 		names = append(names, n)
 	}
 	sort.Strings(names)
+	var problems []string
 	for _, n := range names {
 		got, err := fileSHA256(filepath.Join(root, fiatDir, n))
 		if err != nil {
@@ -72,10 +86,16 @@ func fiatVendorProblems(root string, rows []provRow) ([]string, error) {
 			problems = append(problems, fmt.Sprintf("%s/%s has sha256 %s, not the pinned %s: vendored fiat-crypto is kept byte for byte", fiatDir, n, got, sums[n]))
 		}
 	}
+	return problems
+}
+
+// fiatUnpinnedProblems names the C files under csrc/fiat without a checksum.
+func fiatUnpinnedProblems(root string, sums map[string]string) ([]string, error) {
 	local, err := listFiles(filepath.Join(root, fiatDir))
 	if err != nil && !os.IsNotExist(err) {
 		return nil, err
 	}
+	var problems []string
 	for f := range local {
 		if strings.HasSuffix(f, ".c") || strings.HasSuffix(f, ".h") {
 			if _, ok := sums[f]; !ok {
@@ -83,11 +103,16 @@ func fiatVendorProblems(root string, rows []provRow) ([]string, error) {
 			}
 		}
 	}
+	return problems, nil
+}
+
+// fiatRowProblems names the fiat rows of the registry outside csrc/fiat.
+func fiatRowProblems(rows []provRow) []string {
+	var problems []string
 	for _, r := range rows {
 		if r.Origin == "fiat" && !strings.HasPrefix(r.Path, fiatDir+"/") {
 			problems = append(problems, fmt.Sprintf("%s:%d: %s has origin fiat but is not under %s", provenancePath, r.Line, r.Path, fiatDir))
 		}
 	}
-	sort.Strings(problems)
-	return problems, nil
+	return problems
 }

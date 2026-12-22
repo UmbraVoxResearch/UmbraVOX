@@ -110,31 +110,40 @@ func parseCabalStanzas(path string) (map[string]cabalStanza, error) {
 	for sc.Scan() {
 		line := sc.Text()
 		if line != "" && line[0] != ' ' && line[0] != '\t' {
-			fields := strings.Fields(line)
-			cur = ""
-			if len(fields) == 1 && fields[0] == "library" {
-				cur = "library"
-			} else if len(fields) == 2 && fields[0] == "executable" {
-				cur = "executable " + fields[1]
-			}
+			cur = cabalStanzaName(line)
 			continue
 		}
 		if cur == "" {
 			continue
 		}
-		t := strings.TrimSpace(line)
 		st := out[cur]
-		switch {
-		case strings.HasPrefix(t, "main-is:"):
-			st.mainIs = strings.TrimSpace(strings.TrimPrefix(t, "main-is:"))
-		case strings.HasPrefix(t, "hs-source-dirs:"):
-			for _, d := range strings.FieldsFunc(strings.TrimPrefix(t, "hs-source-dirs:"), func(r rune) bool { return r == ',' || r == ' ' || r == '\t' }) {
-				st.srcDirs = append(st.srcDirs, d)
-			}
-		}
+		st.read(strings.TrimSpace(line))
 		out[cur] = st
 	}
 	return out, sc.Err()
+}
+
+// cabalStanzaName names the stanza an unindented line opens, "" for any the
+// gate does not read.
+func cabalStanzaName(line string) string {
+	fields := strings.Fields(line)
+	if len(fields) == 1 && fields[0] == "library" {
+		return "library"
+	}
+	if len(fields) == 2 && fields[0] == "executable" {
+		return "executable " + fields[1]
+	}
+	return ""
+}
+
+// read takes what the gate needs from one trimmed line of a stanza.
+func (st *cabalStanza) read(t string) {
+	switch {
+	case strings.HasPrefix(t, "main-is:"):
+		st.mainIs = strings.TrimSpace(strings.TrimPrefix(t, "main-is:"))
+	case strings.HasPrefix(t, "hs-source-dirs:"):
+		st.srcDirs = append(st.srcDirs, strings.FieldsFunc(strings.TrimPrefix(t, "hs-source-dirs:"), func(r rune) bool { return r == ',' || r == ' ' || r == '\t' })...)
+	}
 }
 
 // hsImports returns the modules a Haskell source file imports.
@@ -177,75 +186,119 @@ func mvpReachabilityProblems(root string, exes []string, excluded map[string]str
 	if !ok || len(lib.srcDirs) == 0 {
 		return nil, 0, fmt.Errorf("UmbraVox.cabal: library stanza without hs-source-dirs")
 	}
-	var problems []string
-	for mod := range excluded {
-		if resolveModule(root, lib.srcDirs, mod) == "" {
-			problems = append(problems, fmt.Sprintf("excluded module %s is not in the tree: update the gate's list (a stale list would pass silently)", mod))
-		}
-	}
+	problems := staleExclusions(root, lib.srcDirs, excluded)
 	reached := map[string]bool{}
 	for _, exe := range exes {
-		st, ok := stanzas["executable "+exe]
-		if !ok || st.mainIs == "" || len(st.srcDirs) == 0 {
-			problems = append(problems, fmt.Sprintf("shipped executable %s: no stanza with main-is and hs-source-dirs in UmbraVox.cabal", exe))
-			continue
+		parent, found, err := executableProblems(root, exe, stanzas["executable "+exe], lib.srcDirs, excluded)
+		if err != nil {
+			return nil, 0, err
 		}
-		dirs := append(append([]string{}, st.srcDirs...), lib.srcDirs...)
-		mainPath := ""
-		for _, d := range st.srcDirs {
-			p := filepath.Join(root, d, st.mainIs)
-			if _, err := os.Stat(p); err == nil {
-				mainPath = p
-				break
-			}
-		}
-		if mainPath == "" {
-			problems = append(problems, fmt.Sprintf("shipped executable %s: main module %s not found", exe, st.mainIs))
-			continue
-		}
-		// Breadth-first over imports; parent records the chain for the report.
-		parent := map[string]string{"Main": ""}
-		paths := map[string]string{"Main": mainPath}
-		queue := []string{"Main"}
-		for len(queue) > 0 {
-			mod := queue[0]
-			queue = queue[1:]
-			imps, err := hsImports(paths[mod])
-			if err != nil {
-				return nil, 0, err
-			}
-			for _, imp := range imps {
-				if _, seen := parent[imp]; seen {
-					continue
-				}
-				p := resolveModule(root, dirs, imp)
-				if p == "" {
-					continue
-				}
-				parent[imp] = mod
-				paths[imp] = p
-				queue = append(queue, imp)
-			}
-		}
-		if len(parent) < 2 {
-			problems = append(problems, fmt.Sprintf("shipped executable %s: import closure is empty (nothing checked is not a pass)", exe))
-		}
-		var hits []string
+		problems = append(problems, found...)
 		for mod := range parent {
 			reached[exe+":"+mod] = true
-			if _, bad := excluded[mod]; bad {
-				hits = append(hits, mod)
-			}
-		}
-		sort.Strings(hits)
-		for _, mod := range hits {
-			chain := []string{mod}
-			for p := parent[mod]; p != ""; p = parent[p] {
-				chain = append([]string{p}, chain...)
-			}
-			problems = append(problems, fmt.Sprintf("%s reaches %s (%s): %s", exe, mod, excluded[mod], strings.Join(chain, " -> ")))
 		}
 	}
 	sort.Strings(problems)
 	return problems, len(reached), nil
+}
+
+// executableProblems judges one shipped executable and returns its closure.
+func executableProblems(root, exe string, st cabalStanza, libDirs []string, excluded map[string]string) (map[string]string, []string, error) {
+	parent, problem, err := executableClosure(root, exe, st, libDirs)
+	if err != nil {
+		return nil, nil, err
+	}
+	if problem != "" {
+		return nil, []string{problem}, nil
+	}
+	var problems []string
+	if len(parent) < 2 {
+		problems = append(problems, fmt.Sprintf("shipped executable %s: import closure is empty (nothing checked is not a pass)", exe))
+	}
+	return parent, append(problems, excludedReached(exe, parent, excluded)...), nil
+}
+
+// staleExclusions names the listed modules that are no longer in the tree.
+func staleExclusions(root string, dirs []string, excluded map[string]string) []string {
+	var problems []string
+	for mod := range excluded {
+		if resolveModule(root, dirs, mod) == "" {
+			problems = append(problems, fmt.Sprintf("excluded module %s is not in the tree: update the gate's list (a stale list would pass silently)", mod))
+		}
+	}
+	return problems
+}
+
+// executableClosure returns the import closure of one shipped executable, or
+// the problem that keeps it from being walked.  A missing stanza is the zero
+// value.
+func executableClosure(root, exe string, st cabalStanza, libDirs []string) (map[string]string, string, error) {
+	if st.mainIs == "" || len(st.srcDirs) == 0 {
+		return nil, fmt.Sprintf("shipped executable %s: no stanza with main-is and hs-source-dirs in UmbraVox.cabal", exe), nil
+	}
+	mainPath := mainModulePath(root, st)
+	if mainPath == "" {
+		return nil, fmt.Sprintf("shipped executable %s: main module %s not found", exe, st.mainIs), nil
+	}
+	parent, err := importClosure(root, append(append([]string{}, st.srcDirs...), libDirs...), mainPath)
+	return parent, "", err
+}
+
+func mainModulePath(root string, st cabalStanza) string {
+	for _, d := range st.srcDirs {
+		p := filepath.Join(root, d, st.mainIs)
+		if _, err := os.Stat(p); err == nil {
+			return p
+		}
+	}
+	return ""
+}
+
+// importClosure walks the imports breadth first from the main module.  It
+// maps every in-tree module reached to the one that first imported it.
+func importClosure(root string, dirs []string, mainPath string) (map[string]string, error) {
+	parent := map[string]string{"Main": ""}
+	paths := map[string]string{"Main": mainPath}
+	queue := []string{"Main"}
+	for len(queue) > 0 {
+		mod := queue[0]
+		queue = queue[1:]
+		imps, err := hsImports(paths[mod])
+		if err != nil {
+			return nil, err
+		}
+		for _, imp := range imps {
+			if _, seen := parent[imp]; seen {
+				continue
+			}
+			p := resolveModule(root, dirs, imp)
+			if p == "" {
+				continue
+			}
+			parent[imp] = mod
+			paths[imp] = p
+			queue = append(queue, imp)
+		}
+	}
+	return parent, nil
+}
+
+// excludedReached reports each excluded module of a closure with its chain.
+func excludedReached(exe string, parent map[string]string, excluded map[string]string) []string {
+	var hits []string
+	for mod := range parent {
+		if _, bad := excluded[mod]; bad {
+			hits = append(hits, mod)
+		}
+	}
+	sort.Strings(hits)
+	var problems []string
+	for _, mod := range hits {
+		chain := []string{mod}
+		for p := parent[mod]; p != ""; p = parent[p] {
+			chain = append([]string{p}, chain...)
+		}
+		problems = append(problems, fmt.Sprintf("%s reaches %s (%s): %s", exe, mod, excluded[mod], strings.Join(chain, " -> ")))
+	}
+	return problems
 }

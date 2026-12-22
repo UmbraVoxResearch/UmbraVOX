@@ -106,3 +106,33 @@ func TestRepositoryShardFileParses(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// The shard run stops before any VM when its shard file cannot be used.
+func TestShardRunNeedsItsShardFile(t *testing.T) {
+	for name, c := range map[string]struct{ text, want string }{
+		"missing":   {"", "[UV] cannot read test/shards.txt: open ROOT/test/shards.txt: no such file or directory\n"},
+		"no shards": {"# none\n", "[UV] test/shards.txt: no shards\n"},
+		"bad line":  {"[a] scope=mvp\n", "[UV] test/shards.txt:1: want \"[name] scope=mvp|post-mvp deadline=<seconds>\", got \"[a] scope=mvp\"\n"},
+	} {
+		root := t.TempDir()
+		if c.text != "" {
+			writeFiles(t, root, map[string]string{"test/shards.txt": c.text})
+		}
+		if code, out := runInTree(t, root, "test"); code != 1 || out != c.want {
+			t.Errorf("%s: exit %d: %q", name, code, out)
+		}
+	}
+}
+
+// Lines that are no result of this run change nothing; the last one counts.
+func TestShardResultsMalformedLines(t *testing.T) {
+	shards := []testShard{{"a", "mvp", 10}}
+	log := "SHARD-RUN 1\nSHARD-RESULT a scope=mvp rc=137 secs=2 limit=10\nSHARD-RESULT a scope=mvp rc=x secs=2\nSHARD-RESULT a scope=mvp rc=0 secs=y\nSHARD-RESULT a scope=mvp rc=0\nOTHER a scope=mvp rc=0 secs=1\n"
+	want := shardResult{Shard: shards[0], Status: "timed out", RC: 137, Secs: 2}
+	if got := shardResults(shards, log, "1"); got[0] != want {
+		t.Errorf("got %+v", got[0])
+	}
+	if got := shardResults(shards, log+"SHARD-RESULT a scope=mvp rc=0 secs=7\n", "1"); got[0].Status != "passed" || got[0].Secs != 7 {
+		t.Errorf("last line: %+v", got[0])
+	}
+}

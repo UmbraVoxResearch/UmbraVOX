@@ -103,28 +103,15 @@ func checkLint() int {
 		return 1
 	}
 
-	srcDirs := []string{"src", "test"}
 	failed := false
-
-	for _, dir := range srcDirs {
+	for _, dir := range haskellDirs(repoRoot) {
 		d := filepath.Join(repoRoot, dir)
-		if _, err := os.Stat(d); err != nil {
-			continue
-		}
-
 		// Check for tabs
-		cmd := exec.Command("grep", "-Prn", "\t", "--include=*.hs", "-r", d)
-		if out, err := cmd.Output(); err == nil && len(out) > 0 {
-			log.Fail(tag, fmt.Sprintf("Tab characters found in %s/:", dir))
-			fmt.Fprintf(os.Stderr, "%s", out)
+		if grepReports(fmt.Sprintf("Tab characters found in %s/:", dir), d, "-Prn", "\t") {
 			failed = true
 		}
-
 		// Check for lines > 120 chars
-		cmd = exec.Command("grep", "-Pcn", ".{121,}", "--include=*.hs", "-r", d)
-		if out, err := cmd.Output(); err == nil && len(out) > 0 {
-			log.Fail(tag, fmt.Sprintf("Lines > 120 chars in %s/:", dir))
-			fmt.Fprintf(os.Stderr, "%s", out)
+		if grepReports(fmt.Sprintf("Lines > 120 chars in %s/:", dir), d, "-Pcn", ".{121,}") {
 			failed = true
 		}
 	}
@@ -134,6 +121,29 @@ func checkLint() int {
 	}
 	log.OK(tag, "Lint: passed")
 	return 0
+}
+
+// haskellDirs returns those of src and test that exist.
+func haskellDirs(repoRoot string) []string {
+	var dirs []string
+	for _, dir := range []string{"src", "test"} {
+		if _, err := os.Stat(filepath.Join(repoRoot, dir)); err == nil {
+			dirs = append(dirs, dir)
+		}
+	}
+	return dirs
+}
+
+// grepReports greps the .hs files under d and prints a match as a failure.
+func grepReports(what, d, flags, pattern string) bool {
+	cmd := exec.Command("grep", flags, pattern, "--include=*.hs", "-r", d)
+	out, err := cmd.Output()
+	if err != nil || len(out) == 0 {
+		return false
+	}
+	log.Fail(tag, what)
+	fmt.Fprintf(os.Stderr, "%s", out)
+	return true
 }
 
 func checkFormat() int {
@@ -174,61 +184,17 @@ func checkLicense(fix bool) int {
 		return 1
 	}
 
-	spdxID := "-- SPDX-License-Identifier: Apache-2.0"
 	failed := false
-
-	for _, dir := range []string{"src", "test"} {
-		d := filepath.Join(repoRoot, dir)
-		if _, err := os.Stat(d); err != nil {
-			continue
-		}
-
+	for _, dir := range haskellDirs(repoRoot) {
 		// Find .hs files missing SPDX header
-		findCmd := exec.Command("find", d, "-name", "*.hs", "-type", "f")
+		findCmd := exec.Command("find", filepath.Join(repoRoot, dir), "-name", "*.hs", "-type", "f")
 		out, err := findCmd.Output()
 		if err != nil {
 			continue
 		}
-
 		for _, f := range splitLines(string(out)) {
-			if f == "" {
-				continue
-			}
-			data, err := os.ReadFile(f)
-			if err != nil {
-				continue
-			}
-			content := string(data)
-			if len(content) < 5 {
-				continue
-			}
-			// Check first 5 lines for SPDX
-			lines := splitLines(content)
-			found := false
-			limit := 5
-			if len(lines) < limit {
-				limit = len(lines)
-			}
-			for i := 0; i < limit; i++ {
-				if contains(lines[i], "SPDX-License-Identifier") {
-					found = true
-					break
-				}
-			}
-			if !found {
-				rel, _ := filepath.Rel(repoRoot, f)
-				if fix {
-					newContent := spdxID + "\n" + content
-					if err := os.WriteFile(f, []byte(newContent), 0o644); err != nil {
-						log.Fail(tag, fmt.Sprintf("Failed to fix %s: %v", rel, err))
-						failed = true
-					} else {
-						log.Info(tag, fmt.Sprintf("Fixed: %s", rel))
-					}
-				} else {
-					log.Fail(tag, fmt.Sprintf("Missing SPDX header: %s", rel))
-					failed = true
-				}
+			if !licenseFileOK(repoRoot, f, fix) {
+				failed = true
 			}
 		}
 	}
@@ -238,6 +204,49 @@ func checkLicense(fix bool) int {
 	}
 	log.OK(tag, "License: passed")
 	return 0
+}
+
+// licenseFileOK checks one file's header and, with fix, adds it.  A name that
+// cannot be read and a file under 5 bytes are passed over.
+func licenseFileOK(repoRoot, f string, fix bool) bool {
+	if f == "" {
+		return true
+	}
+	data, err := os.ReadFile(f)
+	if err != nil {
+		return true
+	}
+	content := string(data)
+	// Check first 5 lines for SPDX
+	if len(content) < 5 || headContains(content, 5, "SPDX-License-Identifier") {
+		return true
+	}
+	rel, _ := filepath.Rel(repoRoot, f)
+	if !fix {
+		log.Fail(tag, fmt.Sprintf("Missing SPDX header: %s", rel))
+		return false
+	}
+	newContent := "-- SPDX-License-Identifier: Apache-2.0\n" + content
+	if err := os.WriteFile(f, []byte(newContent), 0o644); err != nil {
+		log.Fail(tag, fmt.Sprintf("Failed to fix %s: %v", rel, err))
+		return false
+	}
+	log.Info(tag, fmt.Sprintf("Fixed: %s", rel))
+	return true
+}
+
+// headContains reports whether one of the first n lines holds marker.
+func headContains(content string, n int, marker string) bool {
+	lines := splitLines(content)
+	if len(lines) > n {
+		lines = lines[:n]
+	}
+	for _, line := range lines {
+		if contains(line, marker) {
+			return true
+		}
+	}
+	return false
 }
 
 // checkISABaseline runs the M40.47 instruction-set baseline gate inside the
@@ -252,75 +261,6 @@ func checkISABaseline() int {
 		return code
 	}
 	log.OK(tag, "ISA baseline OK")
-	return 0
-}
-
-func checkComplexity() int {
-	log.Info(tag, "Checking cyclomatic complexity <= 8 (all project code)...")
-
-	// Haskell complexity runs in VM via check-complexity
-	if code := execInVM(complexityCmd(), qemu.ProfileDev, 15*time.Minute); code != 0 {
-		log.Fail(tag, "Haskell complexity check failed")
-		return code
-	}
-
-	// Go complexity check (host-side)
-	repoRoot, err := repo.Root()
-	if err != nil {
-		log.Fail(tag, err.Error())
-		return 1
-	}
-
-	goDir := filepath.Join(repoRoot, "tools")
-	if _, err := os.Stat(goDir); err == nil {
-		if _, err := exec.LookPath("gocyclo"); err == nil {
-			cmd := exec.Command("gocyclo", "-over", "8", goDir)
-			if out, err := cmd.Output(); err == nil && len(out) > 0 {
-				log.Fail(tag, "Go functions with complexity > 8:")
-				fmt.Fprintf(os.Stderr, "%s", out)
-				return 1
-			}
-		}
-	}
-
-	// Generated C branch check (host-side, informational)
-	// Constant-time crypto should be straight-line (complexity 1).
-	// Branches in generated C indicate the generator is emitting
-	// conditionals where it should use ct_select (security concern).
-	genDir := filepath.Join(repoRoot, "csrc", "generated")
-	if _, err := os.Stat(genDir); err == nil {
-		branchCheck := exec.Command("bash", "-c",
-			`for f in `+genDir+`/*.c; do
-				branches=$(grep -c 'if\s*(' "$f" 2>/dev/null || echo 0)
-				if [ "$branches" -gt 0 ]; then
-					echo "  $(basename $f): $branches branch(es) — review for constant-time safety"
-				fi
-			done`)
-		if out, _ := branchCheck.Output(); len(out) > 0 {
-			log.Fail(tag, "Generated C contains branches (must use ct_select for constant-time):")
-			fmt.Fprintf(os.Stderr, "%s", out)
-			return 1
-		}
-		log.OK(tag, "Generated C: no branches (constant-time safe)")
-	}
-
-	// Shell script complexity check (host-side)
-	// ShellCheck with complexity metrics would be ideal but is not always
-	// available. For now, check that no shell function exceeds 100 lines
-	// as a rough proxy for complexity.
-	scriptsDir := filepath.Join(repoRoot, "scripts")
-	if _, err := os.Stat(scriptsDir); err == nil {
-		longFuncs := exec.Command("bash", "-c",
-			`grep -rl '() {' `+scriptsDir+` --include='*.sh' 2>/dev/null | while read f; do
-				awk '/^[a-zA-Z_]+\(\) \{/{name=$1; lines=0; next} /^\}/{if(lines>100) print FILENAME":"name" ("lines" lines)"; lines=0; next} {lines++}' "$f"
-			done`)
-		if out, _ := longFuncs.Output(); len(out) > 0 {
-			log.Warn(tag, "Shell functions > 100 lines (consider refactoring):")
-			fmt.Fprintf(os.Stderr, "%s", out)
-		}
-	}
-
-	log.OK(tag, "Complexity: passed")
 	return 0
 }
 
@@ -343,37 +283,9 @@ func checkGeneratedHeaders() int {
 		return 0
 	}
 
-	marker := "Auto-generated by CryptoGen"
 	failed := false
-
 	for _, f := range entries {
-		data, err := os.ReadFile(f)
-		if err != nil {
-			rel, _ := filepath.Rel(repoRoot, f)
-			log.Fail(tag, fmt.Sprintf("Cannot read %s: %v", rel, err))
-			failed = true
-			continue
-		}
-
-		lines := splitLines(string(data))
-		limit := 3
-		if len(lines) < limit {
-			limit = len(lines)
-		}
-
-		found := false
-		for i := 0; i < limit; i++ {
-			if contains(lines[i], marker) {
-				found = true
-				break
-			}
-		}
-
-		rel, _ := filepath.Rel(repoRoot, f)
-		if found {
-			log.OK(tag, fmt.Sprintf("Generated header: PASS  %s", rel))
-		} else {
-			log.Fail(tag, fmt.Sprintf("Generated header: FAIL  %s (missing \"%s\" in first 3 lines)", rel, marker))
+		if !generatedHeaderOK(repoRoot, f) {
 			failed = true
 		}
 	}
@@ -383,6 +295,25 @@ func checkGeneratedHeaders() int {
 	}
 	log.OK(tag, "Generated headers: passed")
 	return 0
+}
+
+// generatedHeaderOK reports on the CryptoGen marker of one generated file.
+func generatedHeaderOK(repoRoot, f string) bool {
+	const marker = "Auto-generated by CryptoGen"
+	data, err := os.ReadFile(f)
+	if err != nil {
+		rel, _ := filepath.Rel(repoRoot, f)
+		log.Fail(tag, fmt.Sprintf("Cannot read %s: %v", rel, err))
+		return false
+	}
+	found := headContains(string(data), 3, marker)
+	rel, _ := filepath.Rel(repoRoot, f)
+	if found {
+		log.OK(tag, fmt.Sprintf("Generated header: PASS  %s", rel))
+	} else {
+		log.Fail(tag, fmt.Sprintf("Generated header: FAIL  %s (missing \"%s\" in first 3 lines)", rel, marker))
+	}
+	return found
 }
 
 // checkGeneratedDrift verifies that the committed generated crypto artifacts
@@ -498,68 +429,110 @@ func checkAssurance() int {
 
 	matrix := filepath.Join(repoRoot, "doc", "assurance-matrix.md")
 	roadmap := filepath.Join(repoRoot, "doc", "assurance-roadmap.md")
+	if !matrixHasStatement(matrix) || !roadmapHasStatement(roadmap) || !matrixIsCurrent(repoRoot) {
+		return 1
+	}
 
+	log.OK(tag, "Assurance: passed")
+	return 0
+}
+
+// matrixHasStatement checks that the matrix exists and states the current
+// assurance.
+func matrixHasStatement(matrix string) bool {
 	// 1. Check file exists.
 	if _, err := os.Stat(matrix); os.IsNotExist(err) {
 		log.Fail(tag, fmt.Sprintf("Missing: doc/assurance-matrix.md"))
 		fmt.Fprintf(os.Stderr, "  The assurance matrix must exist before release.\n")
-		return 1
+		return false
 	}
 
 	// 2. Check for required section.
 	matrixData, err := os.ReadFile(matrix)
 	if err != nil {
 		log.Fail(tag, fmt.Sprintf("Cannot read doc/assurance-matrix.md: %v", err))
-		return 1
+		return false
 	}
 	if !contains(string(matrixData), "## Current Assurance Statement") {
 		log.Fail(tag, "Missing section: '## Current Assurance Statement' in doc/assurance-matrix.md")
 		fmt.Fprintf(os.Stderr, "  The matrix must contain the current assurance statement.\n")
-		return 1
+		return false
 	}
+	return true
+}
 
-	// 3. Check for bounded MVP statement in roadmap.  A missing roadmap is a
-	// check that cannot be performed, not a pass (UVX-SEC-001.11 / audit M11).
+// roadmapHasStatement checks for the bounded MVP statement.  A missing
+// roadmap is a check that cannot be performed, not a pass (UVX-SEC-001.11 /
+// audit M11).
+func roadmapHasStatement(roadmap string) bool {
+	// 3. Check for bounded MVP statement in roadmap.
 	if _, err := os.Stat(roadmap); err != nil {
 		log.Fail(tag, fmt.Sprintf("Missing: doc/assurance-roadmap.md (the bounded MVP statement cannot be checked)"))
-		return 1
+		return false
 	}
 	roadmapData, err := os.ReadFile(roadmap)
 	if err != nil {
 		log.Fail(tag, fmt.Sprintf("Cannot read doc/assurance-roadmap.md: %v", err))
-		return 1
+		return false
 	}
 	if !contains(string(roadmapData), "## Bounded MVP Assurance Statement") {
 		log.Fail(tag, "Missing section: '## Bounded MVP Assurance Statement' in doc/assurance-roadmap.md")
-		return 1
+		return false
 	}
+	return true
+}
 
-	// 4. Staleness check via git: matrix must be at least as recent as any
-	// material change under src/UmbraVox/Crypto or src/UmbraVox/Storage/Encryption.hs.
-	// The check fails when it cannot be performed: without git, outside a
-	// work tree, or with a path that has no commit, "unknown" is not a pass.
-	cryptoPaths := []string{
-		"src/UmbraVox/Crypto",
-		"src/UmbraVox/Storage/Encryption.hs",
-	}
-
-	if _, err := exec.LookPath("git"); err != nil {
-		log.Fail(tag, "git is not available: the assurance matrix staleness check cannot be performed")
-		return 1
-	}
-	check := exec.Command("git", "-C", repoRoot, "rev-parse", "--is-inside-work-tree")
-	if out, err := check.CombinedOutput(); err != nil || strings.TrimSpace(string(out)) != "true" {
-		log.Fail(tag, fmt.Sprintf("not a git work tree: the assurance matrix staleness check cannot be performed (%v)", err))
-		return 1
+// matrixIsCurrent is the staleness check via git: the matrix must be at least
+// as recent as any material change under src/UmbraVox/Crypto or
+// src/UmbraVox/Storage/Encryption.hs.  It fails when it cannot be performed:
+// without git, outside a work tree, or with a path that has no commit,
+// "unknown" is not a pass.
+func matrixIsCurrent(repoRoot string) bool {
+	if !insideGitWorkTree(repoRoot) {
+		return false
 	}
 	matrixHash, matrixTS := gitLastCommit(repoRoot, "doc/assurance-matrix.md")
 	if matrixHash == "" {
 		log.Fail(tag, "doc/assurance-matrix.md has no commit: the staleness check cannot be performed")
-		return 1
+		return false
 	}
+	latestHash, latestTS := lastCryptoChange(repoRoot)
+	if latestHash == "" {
+		log.Fail(tag, "the crypto sources have no commit: the staleness check cannot be performed")
+		return false
+	}
+
+	if latestTS > matrixTS {
+		log.Fail(tag, "Stale: doc/assurance-matrix.md was last updated before the most recent crypto source change.")
+		matrixDate := gitCommitDate(repoRoot, matrixHash)
+		cryptoDate := gitCommitDate(repoRoot, latestHash)
+		fmt.Fprintf(os.Stderr, "  Matrix last updated: %s\n", matrixDate)
+		fmt.Fprintf(os.Stderr, "  Crypto last changed: %s\n", cryptoDate)
+		fmt.Fprintf(os.Stderr, "  Update the assurance matrix to reflect any material changes.\n")
+		return false
+	}
+	return true
+}
+
+func insideGitWorkTree(repoRoot string) bool {
+	if _, err := exec.LookPath("git"); err != nil {
+		log.Fail(tag, "git is not available: the assurance matrix staleness check cannot be performed")
+		return false
+	}
+	check := exec.Command("git", "-C", repoRoot, "rev-parse", "--is-inside-work-tree")
+	if out, err := check.CombinedOutput(); err != nil || strings.TrimSpace(string(out)) != "true" {
+		log.Fail(tag, fmt.Sprintf("not a git work tree: the assurance matrix staleness check cannot be performed (%v)", err))
+		return false
+	}
+	return true
+}
+
+// lastCryptoChange returns the newest commit of the crypto sources that
+// exist, or "" when none has one.
+func lastCryptoChange(repoRoot string) (string, int64) {
 	var latestHash string
 	var latestTS int64
-	for _, p := range cryptoPaths {
+	for _, p := range []string{"src/UmbraVox/Crypto", "src/UmbraVox/Storage/Encryption.hs"} {
 		full := filepath.Join(repoRoot, filepath.FromSlash(p))
 		if _, err := os.Stat(full); err != nil {
 			continue
@@ -570,23 +543,7 @@ func checkAssurance() int {
 			latestTS = ts
 		}
 	}
-	if len(cryptoPaths) == 0 || latestHash == "" {
-		log.Fail(tag, "the crypto sources have no commit: the staleness check cannot be performed")
-		return 1
-	}
-
-	if latestTS > matrixTS {
-		log.Fail(tag, "Stale: doc/assurance-matrix.md was last updated before the most recent crypto source change.")
-		matrixDate := gitCommitDate(repoRoot, matrixHash)
-		cryptoDate := gitCommitDate(repoRoot, latestHash)
-		fmt.Fprintf(os.Stderr, "  Matrix last updated: %s\n", matrixDate)
-		fmt.Fprintf(os.Stderr, "  Crypto last changed: %s\n", cryptoDate)
-		fmt.Fprintf(os.Stderr, "  Update the assurance matrix to reflect any material changes.\n")
-		return 1
-	}
-
-	log.OK(tag, "Assurance: passed")
-	return 0
+	return latestHash, latestTS
 }
 
 // checkPreRelease runs all pre-release assurance gates (Go port of
@@ -625,21 +582,7 @@ func gitCommitDate(repoRoot, hash string) string {
 
 // splitFields splits s on whitespace, returning non-empty tokens.
 func splitFields(s string) []string {
-	var fields []string
-	start := -1
-	for i := 0; i < len(s); i++ {
-		isSpace := s[i] == ' ' || s[i] == '\t' || s[i] == '\n' || s[i] == '\r'
-		if !isSpace && start == -1 {
-			start = i
-		} else if isSpace && start != -1 {
-			fields = append(fields, s[start:i])
-			start = -1
-		}
-	}
-	if start != -1 {
-		fields = append(fields, s[start:])
-	}
-	return fields
+	return strings.FieldsFunc(s, func(r rune) bool { return r == ' ' || r == '\t' || r == '\n' || r == '\r' })
 }
 
 // helpers

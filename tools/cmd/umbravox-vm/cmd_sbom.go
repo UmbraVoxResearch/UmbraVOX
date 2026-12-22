@@ -271,39 +271,39 @@ func scanGoMod(root string) ([]cdxComp, error) {
 	scanner := bufio.NewScanner(f)
 	inRequire := false
 	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-
-		// Handle require block
-		if line == "require (" {
-			inRequire = true
-			continue
-		}
-		if inRequire && line == ")" {
-			inRequire = false
-			continue
-		}
-
-		// Single-line require
-		if strings.HasPrefix(line, "require ") && !strings.Contains(line, "(") {
-			parts := strings.Fields(line)
-			if len(parts) >= 3 {
-				comps = append(comps, goModComp(parts[1], parts[2]))
-			}
-			continue
-		}
-
-		// Inside require block
-		if inRequire {
-			parts := strings.Fields(line)
-			if len(parts) >= 2 {
-				comps = append(comps, goModComp(parts[0], parts[1]))
-			}
+		if mod, ver, ok := goModRequirement(strings.TrimSpace(scanner.Text()), &inRequire); ok {
+			comps = append(comps, goModComp(mod, ver))
 		}
 	}
 	if err := scanner.Err(); err != nil {
 		return nil, fmt.Errorf("tools/go.mod: %w", err)
 	}
 	return comps, nil
+}
+
+// goModRequirement returns the module and version a trimmed go.mod line
+// requires, if any; inBlock tracks a require ( ... ) block.
+func goModRequirement(line string, inBlock *bool) (mod, ver string, ok bool) {
+	switch {
+	case line == "require (":
+		*inBlock = true
+	case *inBlock && line == ")":
+		*inBlock = false
+	case strings.HasPrefix(line, "require ") && !strings.Contains(line, "("):
+		// Single-line require
+		return modVersion(strings.Fields(line), 1)
+	case *inBlock:
+		return modVersion(strings.Fields(line), 0)
+	}
+	return "", "", false
+}
+
+// modVersion returns the module at parts[i] and the version after it.
+func modVersion(parts []string, i int) (string, string, bool) {
+	if len(parts) < i+2 {
+		return "", "", false
+	}
+	return parts[i], parts[i+1], true
 }
 
 func goModComp(mod, ver string) cdxComp {
@@ -329,6 +329,14 @@ func goLicense(mod string) []cdxLicWrap {
 	}
 }
 
+// flakePin is the locked input of one flake.lock node.
+type flakePin struct {
+	Owner string `json:"owner"`
+	Repo  string `json:"repo"`
+	Rev   string `json:"rev"`
+	Type  string `json:"type"`
+}
+
 // scanFlakeLock parses flake.lock for nix dependency pins.
 func scanFlakeLock(root string) ([]cdxComp, error) {
 	path := filepath.Join(root, "flake.lock")
@@ -339,12 +347,7 @@ func scanFlakeLock(root string) ([]cdxComp, error) {
 
 	var lock struct {
 		Nodes map[string]struct {
-			Locked struct {
-				Owner string `json:"owner"`
-				Repo  string `json:"repo"`
-				Rev   string `json:"rev"`
-				Type  string `json:"type"`
-			} `json:"locked"`
+			Locked flakePin `json:"locked"`
 		} `json:"nodes"`
 	}
 	if err := json.Unmarshal(data, &lock); err != nil {
@@ -356,26 +359,27 @@ func scanFlakeLock(root string) ([]cdxComp, error) {
 		if name == "root" || node.Locked.Rev == "" {
 			continue
 		}
-		owner := node.Locked.Owner
-		repo := node.Locked.Repo
-		rev := node.Locked.Rev
-		purl := ""
-		if node.Locked.Type == "github" && owner != "" && repo != "" {
-			purl = fmt.Sprintf("pkg:github/%s/%s@%s", owner, repo, rev)
-		}
-		comps = append(comps, cdxComp{
-			Type:    "library",
-			Name:    name,
-			Version: rev[:12], // short rev as version
-			Licenses: []cdxLicWrap{
-				{License: &cdxLicense{ID: "MIT"}}, // nixpkgs is MIT
-			},
-			PURL: purl,
-		})
+		comps = append(comps, flakeComp(name, node.Locked))
 	}
 	// Map order is random; the SBOM of one checkout is always the same.
 	sort.Slice(comps, func(i, j int) bool { return comps[i].Name < comps[j].Name })
 	return comps, nil
+}
+
+func flakeComp(name string, pin flakePin) cdxComp {
+	purl := ""
+	if pin.Type == "github" && pin.Owner != "" && pin.Repo != "" {
+		purl = fmt.Sprintf("pkg:github/%s/%s@%s", pin.Owner, pin.Repo, pin.Rev)
+	}
+	return cdxComp{
+		Type:    "library",
+		Name:    name,
+		Version: pin.Rev[:12], // short rev as version
+		Licenses: []cdxLicWrap{
+			{License: &cdxLicense{ID: "MIT"}}, // nixpkgs is MIT
+		},
+		PURL: purl,
+	}
 }
 
 // readVersion extracts the version string from src/UmbraVox/Version.hs.
