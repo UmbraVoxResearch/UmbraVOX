@@ -74,6 +74,7 @@ knock
 chat-wire
 cbor
 bip39
+uri-link
 qrcode
 
 # Transports, DHT, discovery, presence and rendezvous

@@ -7,6 +7,9 @@ lanes end.
 
 ## State
 
+- 2026-12-22, **A6 P2 and a listener fix done (uncommitted; the lead reviews), two commits.** (1) a failed
+  `accept` no longer stops a listener; (2) `doc/URI-FORMAT.md`, `Identity/Link.hs`, suite `uri-link`.
+  Report: `build/test-tmp/agents/A6-part2-report.md`. Next: lead review, then P3 (waits for a message).
 - 2026-12-22, **B13 follow-up (uncommitted; the lead reviews): the `sbom` gate fails closed.** It only
   verifies: `build/sbom.cdx.json` missing, unreadable, older than 7 days or different (timestamp apart)
   from the SBOM of the checkout is a failure; before, a missing file was a warning. `gates.sh` (no argument
@@ -1415,3 +1418,24 @@ Lines for the shared docs (lane A):
   takes 32 addresses. Verified: `live-relay`. Residual: a host at the same address can use up that
   address's places or keep its handshake places busy (10 s each)."
 - MVP-IMPLEMENTATION-STATUS: "WF-05 relay quota fixed (`live-relay`, `relay-runtime`)."
+
+### 2026-12-22 — listener fix and A6 part 2 (link codec), uncommitted
+
+Devbuild 0 errors, 0 warnings; 20 suites rc=0 (`p2-suites-vmexec.log`); `./uv check complexity` passed.
+Full gates not run.
+
+Lines for the shared docs (lane A):
+- CHANGELOG: "A passing accept failure (no descriptors, aborted connection) no longer stops the chat
+  listener, relay, DHT node or API server; closing a listener ends its accept at once."
+- CHANGELOG: "UmbraVOX links have one written standard (doc/URI-FORMAT.md) and one strict base64url codec;
+  cards and invitations keep their hex form until the card moves to it."
+- TODO (A6): "[x] a listener out of descriptors no longer stops accepting; [x] link standard and codec;
+  [ ] a refused inbound connection is closed inside the accept loop (gracefulClose, up to 5 s each);
+  [ ] card and invite links through the codec (D22-03)."
+- Threat model: "Finding: a failed accept(2) ended its thread silently and 'accept' waited for ever.
+  Vulnerability: a remote peer causing EMFILE/ENFILE/ECONNABORTED could stop a listener or relay until
+  restart. Fix: retry with 10 ms to 1 s backoff; a closed or unusable socket ends 'accept' with an error.
+  Verified: suite `transport` (injected failures; red before the fix). Residual: refusals closed inside
+  the chat accept loop can delay it up to 5 s each."
+- MVP-IMPLEMENTATION-STATUS: "A6 P2 link codec and standard (`uri-link`); listener accept fix
+  (`transport`)."
