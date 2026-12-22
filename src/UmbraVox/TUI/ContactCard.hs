@@ -12,6 +12,7 @@ module UmbraVox.TUI.ContactCard
     , cardDateRefusal
     , cardStoredContact
     , addContactFromCard
+    , updateContactAddresses
     ) where
 
 import Control.Monad (when)
@@ -24,7 +25,9 @@ import Data.Word (Word32)
 import UmbraVox.Crypto.Random (randomBytes)
 import UmbraVox.Crypto.SecureBytes (toByteString)
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
-import UmbraVox.App.Startup (addPendingContact)
+import UmbraVox.App.KnockKeys (isBlockedFingerprint)
+import UmbraVox.App.Shutdown (lockedRefused)
+import UmbraVox.App.Startup (addPendingContact, syncContactsFromStore)
 import UmbraVox.Identity.Card
     ( CardDateProblem(..), CardDates(..), ContactCard(..), cardDateProblem, cardFingerprint, cardMaxEndpoints
     , contactCardURI, currentCardMinute, parseContactCardURI, signContactCard )
@@ -33,7 +36,8 @@ import UmbraVox.Identity.CardLease (cardDefaultLifetimeDays, identityStoreLiveCa
 import UmbraVox.Identity.Pin (Fingerprint, InvEndpoint(..), shortFingerprint)
 import UmbraVox.Identity.Store
     ( ContactState(..), IdentityStore, StoredContact(..), cardTokenLen, identityStoreCardToken, identityStoreIdentity
-    , identityStoreSetCardToken )
+    , identityStoreSetCardToken
+    , identityStoreSetContactEndpoints )
 import UmbraVox.TUI.RuntimeEvent (RuntimeEvent(..), applyRuntimeEvents)
 import UmbraVox.TUI.RuntimeRelay (nudgeRelayRuntime)
 import UmbraVox.TUI.Types
@@ -127,6 +131,34 @@ addContactFromCard st ticked raw = do
                 (const ("Contact added from a card (pending until accepted): " ++ shortFingerprint fp
                         ++ "; connect to it to send your request")) r) (status st)
         _ -> status st "Not a valid contact card (umbravox://card#...)"
+
+-- | Take the addresses of a card for the stored contact with the same keys
+-- (the user pressed "Update addresses"): only the addresses change, a local
+-- one only when ticked.  Checked again here, as the preview may be old:
+-- not locked, not blocked, the card in date.  A card with no usable address
+-- changes nothing.  Nothing is connected.
+updateContactAddresses :: AppState -> [InvEndpoint] -> String -> IO ()
+updateContactAddresses st ticked raw = do
+    let cfg = asConfig st
+    locked <- readIORef (cfgLocked cfg)
+    mStore <- readIORef (cfgIdentityStore cfg)
+    mCard <- parseContactCardURI raw
+    mfp <- maybe (pure Nothing) cardFingerprint mCard
+    blocked <- maybe (pure False) (isBlockedFingerprint cfg) mfp
+    case (mStore, mCard, mfp) of
+        _ | locked -> status st lockedRefused
+        (Just store, Just card, Just fp)
+            | blocked -> status st (shortFingerprint fp ++ " is blocked: nothing was stored or sent")
+            | otherwise -> cardDateRefusal card >>= maybe (replace store fp (ccEndpoints (usableCard ticked card)))
+                                                          (status st)
+        _ -> status st "Not a valid contact card (umbravox://card#...)"
+  where
+    replace _ _ [] = status st "The card has no address to use: nothing changed"
+    replace store fp endpoints = do
+        r <- identityStoreSetContactEndpoints store fp endpoints
+        syncContactsFromStore (asConfig st) store
+        status st $ either (\e -> "Update failed: " ++ show e)
+            (const ("Addresses updated: " ++ shortFingerprint fp)) r
 
 status :: AppState -> String -> IO ()
 status st m = applyRuntimeEvents st [EventSetStatus m]

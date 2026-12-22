@@ -31,12 +31,12 @@ import UmbraVox.App.Startup
 import UmbraVox.Crypto.SecureBytes (fromByteString, toByteString)
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
 import UmbraVox.Identity.Card (CardDates(..), contactCardURI, currentCardMinute, signContactCard)
-import UmbraVox.Identity.Pin (Fingerprint(..), InvEndpoint(..), identityFingerprint, shortFingerprint)
+import UmbraVox.Identity.Pin (Fingerprint(..), InvEndpoint(..), InvRelay(..), identityFingerprint, shortFingerprint)
 import UmbraVox.Identity.Store
     ( BlockedKey(..), ContactState(..), IdentityStore, StoredContact(..), createIdentityStore
     , identityStoreBlock, identityStoreBlocked, identityStoreContacts )
 import qualified UmbraVox.Network.Transport as TCP
-import UmbraVox.TUI.ContactCard (addContactFromCard)
+import UmbraVox.TUI.ContactCard (addContactFromCard, updateContactAddresses)
 import UmbraVox.TUI.Dialog (overlayBounds, promptOverlayLines, verifyOverlayLines, wrapOverlayLines, wrapWidth)
 import UmbraVox.TUI.Handshake (genIdentity)
 import UmbraVox.TUI.Input (handleDialog, handleNewConnDlg, handleNormal)
@@ -55,7 +55,8 @@ runTests = withLoopback $ do
         , testBlockedRefused, testBlockedAfterPreview, testDetailsSurviveReorder, testExpiredWhileOpen
         , testLettersDoNothing, testEmptyRequests, testMouseOnRequests, testOutgoingCancel
         , testCancelAfterAccept, testPendingNotOffered, testStaleChatRefused, testVerifyPending
-        , testVerifyNothing, testLockAtAddContact, testScreensFit, testDatedCards, testLocalTicks, testOldInviteLink ]
+        , testVerifyNothing, testLockAtAddContact, testScreensFit, testDatedCards, testLocalTicks, testOldInviteLink
+        , testUpdateAddresses, testUpdateRefused, testUpdateTicks ]
 
 -- Peers -------------------------------------------------------------------
 
@@ -676,3 +677,104 @@ testOldInviteLink = do
     b <- assertEq "typed-address prompt: refused, not dialled, nothing stored" (True, False, 0, 0)
         ("contact card" `isInfixOf` st, "Connecting" `isInfixOf` st, length stored, n)
     pure (a && b && fitted)
+
+-- | A contact's row with everything a card must never change.
+keptRow :: (IdentityKey, Fingerprint) -> ContactState -> StoredContact
+keptRow them state = (row them (Just "Local Ann") state)
+    { scEndpoints = [InvEndpoint "old.example" 7853]
+    , scVerified = state == ContactAccepted
+    , scCapability = if state == ContactAccepted then BS.replicate 32 3 else BS.empty
+    , scRelays = [InvRelay "relay.example" 7854 (BS.replicate 32 5)] }
+
+-- | A card with a stored contact's keys updates its addresses only when
+-- "Update addresses" is pressed, and nothing else; no connection is made.
+testUpdateAddresses :: IO Bool
+testUpdateAddresses = do
+    results <- forM [("accepted", ContactAccepted), ("pending", ContactPending)] $ \(kind, state) -> do
+        me <- mkPeer ("update-" ++ kind)
+        them <- mkIdentity
+        addContactRow me (keptRow them state)
+        was <- contactsOf me
+        withCounter 47813 $ \count -> do
+            let new = [InvEndpoint "127.0.0.1" 47813, InvEndpoint "new.example" 7853]
+            uri <- cardOf (fst them) (Just "Claimed Other") new
+            addLink (pSt me) uri
+            body <- bodyOf (pSt me)
+            labels <- labelsOf (pSt me)
+            fitted <- screenFits ("the " ++ kind ++ " contact's card") (pSt me)
+            a <- assertEq (kind ++ ": said to be stored, the update offered") (True, True)
+                ( (if state == ContactAccepted then "Already your contact" else "Saved already") `isInfixOf` body
+                , "Update addresses" `elem` labels )
+            handleDialog (pSt me) KeyEscape
+            untouched <- contactsOf me
+            b <- assertEq (kind ++ ": closing changes nothing") was untouched
+            addLink (pSt me) uri
+            pressed <- press (pSt me) "Update addresses"
+            threadDelay 500000
+            now <- contactsOf me
+            n <- readIORef count
+            c <- assertEq (kind ++ ": only the addresses change, nothing is connected")
+                (True, map (\r -> r { scEndpoints = new }) was, 0) (pressed, now, n)
+            pure (a && b && c && fitted)
+    pure (and results)
+
+-- | Other keys, a blocked identity, an expired card and a card with no
+-- address change nothing.
+testUpdateRefused :: IO Bool
+testUpdateRefused = do
+    me <- mkPeer "update-refused"
+    them <- mkIdentity
+    (other, _) <- mkIdentity
+    addContactRow me (keptRow them ContactAccepted)
+    was <- contactsOf me
+    now <- currentCardMinute
+    let new = [InvEndpoint "new.example" 7853]
+    stranger <- cardOf other (Just "Local Ann") new
+    addLink (pSt me) stranger
+    strangerLabels <- labelsOf (pSt me)
+    a <- assertEq "other keys: no update offered" False ("Update addresses" `elem` strangerLabels)
+    handleDialog (pSt me) KeyEscape
+    old <- datedCardOf (fst them) (CardDates (now - 3000) (now - 1500)) Nothing new
+    addLink (pSt me) old
+    oldBody <- bodyOf (pSt me)
+    oldLabels <- labelsOf (pSt me)
+    handleDialog (pSt me) KeyEscape
+    updateContactAddresses (pSt me) [] old
+    b <- assertEq "expired: no update offered or made" (True, False, was)
+        . (,,) ("Card valid until" `isInfixOf` oldBody) ("Update addresses" `elem` oldLabels)
+        =<< contactsOf me
+    bare <- cardOf (fst them) Nothing []
+    addLink (pSt me) bare
+    bareLabels <- labelsOf (pSt me)
+    handleDialog (pSt me) KeyEscape
+    updateContactAddresses (pSt me) [] bare
+    c <- assertEq "no address: no update offered or made" (False, was)
+        . (,) ("Update addresses" `elem` bareLabels) =<< contactsOf me
+    good <- cardOf (fst them) Nothing new
+    addLink (pSt me) good
+    block me (fst them)
+    pressed <- press (pSt me) "Update addresses"
+    stored <- contactsOf me
+    addLink (pSt me) good
+    after <- modal (pSt me)
+    d <- assertEq "blocked while open: stays blocked and removed, then no preview" (True, 0, True)
+        (pressed, length stored, maybe True ((/= "Contact Card") . mdTitle) after)
+    pure (a && b && c && d)
+
+-- | A local address of the new card is stored only when ticked.
+testUpdateTicks :: IO Bool
+testUpdateTicks = do
+    me <- mkPeer "update-ticks"
+    them <- mkIdentity
+    addContactRow me (keptRow them ContactAccepted)
+    let near = InvEndpoint "10.77.0.2" 7853
+        far = InvEndpoint "new.example" 7853
+    uri <- cardOf (fst them) Nothing [near, far]
+    addLink (pSt me) uri
+    _ <- press (pSt me) "Update addresses"
+    plain <- map scEndpoints <$> contactsOf me
+    addLink (pSt me) uri
+    _ <- press (pSt me) "Tick 1"
+    _ <- press (pSt me) "Update addresses"
+    ticked <- map scEndpoints <$> contactsOf me
+    assertEq "unticked local address left out, ticked one stored" ([[far]], [[near, far]]) (plain, ticked)

@@ -109,6 +109,7 @@ module UmbraVox.Identity.Store
     , identityStoreAcceptContact
     , identityStoreAddPending
     , identityStoreSetContactRelays
+    , identityStoreSetContactEndpoints
     , identityStoreSetContactCapability
     , lookupContact
       -- * Identity binding
@@ -1206,6 +1207,17 @@ identityStoreSetContactRelays store fp relays = do
                         Nothing -> Left (StoreInvalidContact "contact not found")
                         Just _ -> Right (map (\x -> if scFingerprint x == fp then x { scRelays = relays } else x)
                                              contacts)
+
+-- | Replace the addresses of a stored contact, pending or accepted, and
+-- nothing else (from a card with the same keys that the user chose to take
+-- the addresses of).  Refused for an unknown or blocked identity.
+identityStoreSetContactEndpoints :: IdentityStore -> Fingerprint -> [InvEndpoint] -> IO (Either StoreError ())
+identityStoreSetContactEndpoints store fp endpoints
+    | length endpoints > endpointMaxCount = pure (Left (StoreInvalidContact "too many endpoints"))
+    | otherwise = changeAndWrite store (isContacts store) $ \contacts ->
+        case lookupContact fp contacts of
+            Nothing -> Left (StoreInvalidContact "contact not found")
+            Just _ -> Right (map (\x -> if scFingerprint x == fp then x { scEndpoints = endpoints } else x) contacts)
 
 -- | Keep the presence capability an accepted contact issued us (MVP-S05;
 -- the acceptance notice of a session pinned to it).  Refused for a pending

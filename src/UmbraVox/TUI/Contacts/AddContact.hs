@@ -10,6 +10,7 @@ module UmbraVox.TUI.Contacts.AddContact
 import Data.Char (isSpace)
 import Data.IORef (readIORef, writeIORef)
 import Data.List (dropWhileEnd, isPrefixOf)
+import Data.Maybe (isNothing)
 
 import UmbraVox.App.KnockKeys (isBlockedFingerprint)
 import UmbraVox.App.Shutdown (lockedRefused)
@@ -20,7 +21,8 @@ import UmbraVox.Identity.Pin
     (Fingerprint, InvEndpoint(..), shortFingerprint)
 import UmbraVox.Identity.Store
     (StoredContact(..), identityStoreContacts, identityStoreFingerprint, lookupContact, storedAccepted)
-import UmbraVox.TUI.ContactCard (addContactFromCard, cardDateRefusal, cardDay)
+import UmbraVox.TUI.ContactCard
+    (addContactFromCard, cardDateRefusal, cardDay, updateContactAddresses, usableCard)
 import UmbraVox.TUI.Contacts.View
 import UmbraVox.TUI.IdentityWarning (fingerprintRows)
 import UmbraVox.TUI.RuntimeEvent (RuntimeEvent(..), applyRuntimeEvents)
@@ -68,7 +70,7 @@ previewCard st raw ticked = do
             refusal <- cardDateRefusal card
             case refusal of
                 Just why | not (maybe False storedAccepted known) -> refuseCard st fp why
-                _ -> showCard st raw ticked card fp known
+                _ -> showCard st raw ticked card fp known refusal
         _ -> status st invalidCard
 
 -- | A card whose dates rule it out: why, and nothing to do with it.
@@ -78,23 +80,28 @@ refuseCard st fp why = do
     showModal st (plainModal ("card-date-" ++ shortFingerprint fp) "Card Not Usable"
         [what, dropWhile (`elem` (": " :: String)) advice, "Nothing was stored or sent."] [])
 
+-- | @refusal@ is why the card's dates rule it out, only ever given here for
+-- an accepted contact.
 showCard :: AppState -> String -> [InvEndpoint] -> ContactCard -> Fingerprint -> Maybe StoredContact
-         -> IO ()
-showCard st raw ticked card fp known = do
+         -> Maybe String -> IO ()
+showCard st raw ticked card fp known refusal = do
     routes <- routeLines st ticked (ccEndpoints card)
     let send = leaveModal st >> sendRequest st ticked raw
         save = leaveModal st >> addContactFromCard st ticked raw
         toggle e = if e `elem` ticked then filter (/= e) ticked else e : ticked
         tick n e = ( (if e `elem` ticked then "Untick " else "Tick ") ++ show (n :: Int)
                    , previewCard st raw (toggle e) )
+        -- A stored contact may take the addresses of a card in date (WF-02).
+        update = [ ("Update addresses", leaveModal st >> updateContactAddresses st ticked raw)
+                 | isNothing refusal, not (null (ccEndpoints (usableCard ticked card))) ]
         ticks
-            | maybe False storedAccepted known = []
+            | not (isNothing refusal) = []
             | otherwise = [ tick n e | (n, e) <- zip [1 ..] (ccEndpoints card), isLocal e ]
         (relation, actions) = case known of
             Nothing -> ("Nothing is stored or sent until you choose."
                        , [("Send Request", send), ("Save only", save)])
-            Just c | storedAccepted c -> ("Already your contact: nothing to send.", [])
-            Just _ -> ("Saved already; they have not accepted you yet.", [("Send Request", send)])
+            Just c | storedAccepted c -> ("Already your contact: nothing to send.", update)
+            Just _ -> ("Saved already; they have not accepted you yet.", ("Send Request", send) : update)
     showModal st (plainModal ("card-" ++ shortFingerprint fp) "Contact Card"
         (identityLines (ccName card) fp ++ routes ++ validityLines card ++ [relation]) (actions ++ ticks))
 

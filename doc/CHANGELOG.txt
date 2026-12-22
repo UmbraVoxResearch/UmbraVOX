@@ -1,3 +1,8 @@
+A contact's addresses can be updated from their new card (WF-02; queue A7, part 4b; 2026-12-22; UNRELEASED)
+- F4 > Add Contact with the new card of a contact offers "Update addresses".
+  Only the addresses change (local-network ones only after Tick); nothing
+  connects. A card with no usable address changes nothing.
+
 The message box works only where a message can go; Private Notes (queue A9; 2026-12-22; UNRELEASED)
 - With no conversation, offline, locked, or while a request is not accepted
   yet, the message box takes and sends nothing, keeps what was typed and says
