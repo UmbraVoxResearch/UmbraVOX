@@ -39,11 +39,13 @@ mostly the agent's, not the VM's.
   slots and, with one slot free, runs after the other. While both groups run, no coding VM job can start.
   - Group 1 (11264 MB, 3 cores): `./uv build`, `./uv test`, `./uv test secure-mvp-strict`,
     `./uv check --group 1` (isa-baseline and dist, which read what the build left).
-    About 23 min (estimate: build 6, test 11.5, strict 2.5, isa-baseline 3).
+    Measured 2026-12-22 on 16eb2780: 40.5 min (build 17, test 18, strict 3, isa-baseline 2.5).
   - Group 2 (8192 MB, 2 cores): `./uv sbom`, then `./uv check --group 2`, every other gate of the full run.
     The `sbom` gate fails on a missing or unreadable SBOM and on one that differs from the checkout, so both
-    gate scripts generate it first, as a step that can fail. About 24 min (estimate: the 19 min `check` of
-    2026-12-19, less isa-baseline, plus warning-gate's 8).
+    gate scripts generate it first, as a step that can fail. Measured in the same run, both VMs
+    working: 40 min (oracle-assurance 16, warning-gate 9, complexity 7.5, extracted-drift 5, generated-drift 2).
+  - The whole run took 41 min; `gates.sh` in one checkout took 62 min on 3ab3b934 with the lanes using the other
+    VM. The 39 min of 2026-12-19 had no warning-gate and an idle host.
   - `./uv check` without arguments is still every gate; all come from one table
     (`tools/cmd/umbravox-vm/check_gates.go`) whose tests fail if a gate is in no group or in two.
   - The verdict is `build/test-tmp/goose/gates-split-result.txt` of the checkout the script is run from:

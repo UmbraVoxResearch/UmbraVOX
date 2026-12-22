@@ -11,7 +11,7 @@ documents it points to. It is a map, not evidence: evidence lives in
 `doc/assurance-matrix.md` and the commit messages.
 
 Last updated: 2026-12-22 (this commit: owner decisions D22-15 to D22-21, the
-lead's branch `lead`; the lanes are combined there; `origin/main` is 3ab3b934).
+lead's branch `lead`; the lanes are combined there; `origin/main` is 16eb2780).
 
 ## 0. Read first, in this order
 
@@ -59,11 +59,13 @@ lead's branch `lead`; the lanes are combined there; `origin/main` is 3ab3b934).
 **Latest owner direction:** MVP-S01–S12 and MVP-BUILD-01 approved (2026-12-18). New work UVS-00–11, UVS-BUILD-01 and UAT-01–33 OPEN except as stated below. Static WF-01..10 documented in FINISH-PRODUCTION-MVP.md. Preserve all previous results as historical candidate evidence; current required gates must re-run on exact candidate.
 
 **Current state (2026-12-22, lead; replaces the wrap-up below where they differ):**
-- `origin/main` = 3ab3b934: A5 part 5 (N1) and B11, full gates passed (build, 13 shards, strict, check).
-- On `lane-a`, waiting for the split full gates (`scripts/agent-pipeline/gates-split.sh`, first run):
-  owner decisions D22-01 to D22-14, B13 (split gates; the SBOM gate fails without a current SBOM), A5
+- `origin/main` = 16eb2780, full gates passed (first `gates-split.sh` run, 2026-12-22 03:48: build, 13 shards,
+  strict, every check gate): A5 part 5 (N1), B11, owner decisions D22-01 to D22-14, B13 (split gates; the SBOM gate fails without a current SBOM), A5
   part 6 (announcement limit), A7 part 1 (changed identity, blocked identities, safety number:
-  `HANDOFF-LANE-C.md`). When it says PASS, that commit is pushed and the lanes start from it.
+  `HANDOFF-LANE-C.md`).
+- On `lead`, not gated yet: decisions D22-15 to D22-21; B14 part 1 (the Go part of `check complexity` fails on a
+  missing or failing gocyclo, its findings are report-only until B14 is done; 189 -> 169 functions over 8;
+  the workflows gate refuses trigger blocks it cannot read).
 - In work: lane A N2 (A5 part 7), then the arrival check, N3, client self-announcement; lane B A6 part 1
   (relay pool, D22-16), then the link standard, signed bootstrap invitations (D22-19, D22-21)
   and the modal; lane C A7 part 2 (Contacts menu, first contact), then parts 3 and 4, then A8; lane D B14
