@@ -55,7 +55,7 @@
 -- trusted (COMPAT-01: no downgrade writes).
 -- Migration (FINISH-PRODUCTION-MVP.md section 8): a contact of version 7 or
 -- older that is verified becomes accepted and verified (verification was
--- only ever done on a mutual invitation or an explicitly accepted
+-- only ever done on a mutual invitation (then) or an explicitly accepted
 -- relationship); every other contact becomes pending, never accepted, so a
 -- card import, a typed-address first use or a stranger of an earlier build is not
 -- promoted by an upgrade.  The user re-sends or re-accepts the request.
@@ -108,7 +108,6 @@ module UmbraVox.Identity.Store
     , identityStoreSetContactName
     , identityStoreAcceptContact
     , identityStoreAddPending
-    , identityStoreMergeContact
     , identityStoreSetContactRelays
     , identityStoreSetContactCapability
     , lookupContact
@@ -224,10 +223,10 @@ data StoredContact = StoredContact
     , scEndpoints     :: ![InvEndpoint]
     , scCapability    :: !ByteString
       -- ^ Presence-slot capability granted to this contact by our
-      -- invitation (32 bytes, 'UmbraVox.Identity.Pin.deriveInvitationCapability'
+      -- contact (32 bytes, 'UmbraVox.Identity.Pin.deriveInvitationCapability'
       -- or received in theirs); empty when none was exchanged.
     , scRelays        :: ![InvRelay]
-      -- ^ Relays this contact waits at for us (from its invitation or a
+      -- ^ Relays this contact waits at for us (from a
       -- session message; T04 item 5B); at most 'invitationMaxRelays'.
     , scState         :: !ContactState
       -- ^ The relationship (MVP-S04): only an accepted contact may chat,
@@ -1132,7 +1131,7 @@ identityStoreAddContact store contact = do
                     then Left StoreTooLarge
                     else Right (contact : contacts)
 
--- | Add a pending contact (a card, an invitation, the first use of a typed
+-- | Add a pending contact (a card, the first use of a typed
 -- address).  An identity already stored is left exactly as it is (never
 -- demoted, renamed or un-verified): 'StoreDuplicateContact'.
 identityStoreAddPending :: IdentityStore -> StoredContact -> IO (Either StoreError ())
@@ -1172,34 +1171,6 @@ acceptInto blocked c contacts
                       , scName = maybe (scName c) Just (scName old)
                       , scEndpoints = if null (scEndpoints old) then scEndpoints c else scEndpoints old }
 
--- | Same-key refresh (finding WF-02): an authenticated source (a signed
--- invitation) for an identity already stored refreshes its endpoints,
--- capability and relays; the state, verification, local name and card
--- token are never changed by it.  A new identity is added pending.
-identityStoreMergeContact :: IdentityStore -> StoredContact -> IO (Either StoreError ())
-identityStoreMergeContact store c0 = do
-    let c = c0 { scState = ContactPending, scVerified = False }
-    v <- validateContact c
-    case v of
-        Left e -> pure (Left e)
-        Right () -> withMVar (isLock store) $ \() -> do
-            (blocked, _) <- readIORef (isExtras store)
-            old <- readIORef (isContacts store)
-            if any ((== scX25519Public c) . bkX25519Public) blocked
-                then pure (Left StoreBlockedContact)
-                else case lookupContact (scFingerprint c) old of
-                    Just _ -> replaceContacts store old (map (refresh c) old)
-                    Nothing
-                        | length old >= storeMaxContacts -> pure (Left StoreTooLarge)
-                        | otherwise -> replaceContacts store old (c : old)
-  where
-    refresh new x
-        | scFingerprint x /= scFingerprint new = x
-        | otherwise = x { scEndpoints = scEndpoints new
-                        , scCapability = if BS.null (scCapability new) then scCapability x else scCapability new
-                        , scRelays = if null (scRelays new) then scRelays x else scRelays new
-                        , scName = maybe (scName new) Just (scName x) }
-
 -- | Under the store lock: write a new contact list, putting the old one
 -- back if the write fails.
 replaceContacts :: IdentityStore -> [StoredContact] -> [StoredContact] -> IO (Either StoreError ())
@@ -1219,7 +1190,7 @@ identityStoreRemoveContact store fp = changeAndWrite store (isContacts store) $ 
         else Right remaining
 
 -- | Replace the relays a contact waits at (T04 item 5B).  The caller has
--- authenticated the source: the contact's own invitation or a message in a
+-- authenticated the source: a message in a
 -- session pinned to it.
 identityStoreSetContactRelays :: IdentityStore -> Fingerprint -> [InvRelay] -> IO (Either StoreError ())
 identityStoreSetContactRelays store fp relays = do

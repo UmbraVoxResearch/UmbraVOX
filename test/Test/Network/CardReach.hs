@@ -81,7 +81,7 @@ token = BS.pack [7 .. 22]
 ourEndpoints :: [InvEndpoint]
 ourEndpoints = [InvEndpoint "203.0.113.7" 8443, InvEndpoint "198.51.100.4" 7854]
 
--- | A pairwise capability, as an invitation carries it (32 bytes).
+-- | A pairwise capability, as an acceptance notice carries it (32 bytes).
 pairCapability :: BS.ByteString
 pairCapability = BS.pack [51 .. 82]
 

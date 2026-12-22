@@ -33,8 +33,7 @@ import Test.Harness
     )
 import Test.TUI.Sim.Util (addTestContact, addTestContactAt, mkTestState)
 import UmbraVox.App.Startup
-    ( acceptPersistentContact, addPendingContact, addPersistentContact, markPersistentContactVerified
-    , mergePersistentContact )
+    ( acceptPersistentContact, addPendingContact, addPersistentContact, markPersistentContactVerified )
 import UmbraVox.Crypto.SecureBytes (fromByteString)
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
 import UmbraVox.Identity.Pin
@@ -86,7 +85,7 @@ runTests = withLoopback $ do
         , testTUIRuntimeLoggingFallbackProgress
         , testTUIListenerSingleOwner
         , testTUIDisconnectMarksOffline
-        , testTUIContactInvitationEndpoints
+        , testTUIContactStoredEndpoints
         , testTCPReconnectWithStableIdentities
         , testTCPLargePayload
         , testSilentPeersReleased
@@ -712,16 +711,16 @@ acquireFallbackPortSetup ports = go [] ports
                         pure False
                 connect `catch` onErr
 
--- | A verified contact is reached through the endpoint of its invitation
+-- | A verified contact is reached through its stored endpoint
 -- with discovery and services off ("Manual" row of
 -- doc/recovery/USABLE-MVP.md; AT-06), typed as its full fingerprint into
--- the connect prompt.  Finding (2026-12-16): the stored invitation
+-- the connect prompt.  Finding (2026-12-16): the stored
 -- endpoints were never used, so this reported "No presence transport
 -- enabled".  Negative: a contact pinned to another identity, whose
 -- endpoint leads to the same listener, is refused by the pin and no
 -- session is added.
-testTUIContactInvitationEndpoints :: IO Bool
-testTUIContactInvitationEndpoints = do
+testTUIContactStoredEndpoints :: IO Bool
+testTUIContactStoredEndpoints = do
     alice <- mkTestState
     bob <- mkTestState
     aliceIk <- genIdentity
@@ -768,7 +767,7 @@ testTUIContactInvitationEndpoints = do
                 b <- assertEq "wrong identity at the endpoint refused by the pin" True
                     (("Endpoints of " ++ shortFingerprint carolFp ++ " did not connect") `isInfixOf` refused)
                 c <- assertEq "no session for the refused contact" True noSession
-                d <- assertEq "verified contact reached through its invitation endpoint" True connected
+                d <- assertEq "verified contact reached through its stored endpoint" True connected
                 e <- assertEq "connected status names the contact" True
                     (("to " ++ shortFingerprint aliceFp) `isInfixOf` status)
                 pure (a && b && c && d && e)
@@ -1206,7 +1205,7 @@ testKeyChangeRefused = do
             ("Failed" `isInfixOf` st, "without a contact's knock" `isInfixOf` carolRefused, n, isJust carolStored)
 
 -- | Finding WF-04 (UVS-04): a stored but PENDING identity (here an
--- imported card or invitation) is not a contact.  Its pair knock is not
+-- imported card) is not a contact.  Its pair knock is not
 -- among Bob's knock entries and the listener does not accept it, with
 -- requests none (the default);
 -- once Bob accepts the relationship the same peer connects (positive
@@ -1276,7 +1275,7 @@ testAcceptNoticeOnRequestIgnored = do
         pure (a && b)
 
 -- | Finding WF-03 (UVS-04/05): a pending row holding a capability (a legacy
--- or invitation one) publishes no presence; once accepted it does, under
+-- one) publishes no presence; once accepted it does, under
 -- that capability.
 testPendingRowPublishesNothing :: IO Bool
 testPendingRowPublishesNothing = do
@@ -1295,12 +1294,12 @@ testPendingRowPublishesNothing = do
             , scX25519Public = ikX25519Public peer, scName = Nothing, scVerified = False
             , scEndpoints = [], scCapability = cap, scRelays = []
             , scState = ContactPending, scCardToken = BS.empty }
-    merged <- mergePersistentContact (asConfig st) row
+    added <- addPendingContact (asConfig st) row
     before <- fmap piCaps <$> presenceInputs (asConfig st)
     acc <- acceptPersistentContact (asConfig st) row
     after <- fmap piCaps <$> presenceInputs (asConfig st)
     assertEq "a pending row with a capability publishes nothing; accepted, it publishes under it"
-        (Right (), Nothing, Right (), Just [cap]) (merged, before, acc, after)
+        (Right (), Nothing, Right (), Just [cap]) (added, before, acc, after)
 
 -- | Alice (no contacts) and Bob listening on @port@ with the request policy
 -- @policy@ (relay-only off), with an identity store (made by adding a third,

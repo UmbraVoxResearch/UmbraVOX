@@ -44,7 +44,7 @@ const (
 // NewScreen returns a blank screen of the given size.
 func NewScreen(rows, cols int) *Screen {
 	// The client redraws its whole screen (about 10 KB) for every key: a
-	// scenario that types invitations and cards produces tens of
+	// scenario that types cards produces tens of
 	// megabytes, and the raw stream is where a dialog title that the
 	// rendered screen cannot show (the contact card) is read from. The
 	// 4 MB of the first runs cut the stream before the card (2026-12-19).
@@ -334,7 +334,7 @@ func (s *Screen) Contains(text string) bool {
 
 // Joined returns the screen with every line's content concatenated after
 // trimming, so text the TUI wrapped over several rows of one box can be
-// searched as one string (used for the invitation URI).
+// searched as one string (used for a contact card link).
 func (s *Screen) Joined() string {
 	var b strings.Builder
 	for _, l := range strings.Split(s.Text(), "\n") {

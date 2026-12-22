@@ -4,7 +4,7 @@
 --
 -- A knock proves, in the initiator's first message, that the sender is a
 -- contact of the responder, under a key only the two of them can compute:
--- the pair key from their X25519 identity keys, with the invitation
+-- the pair key from their X25519 identity keys, with the contact
 -- capability as the HKDF salt where the pair has one (A-4).  A responder
 -- that finds no knock closes the connection without sending a byte (every
 -- setting of the app requires one since MVP-S08).
@@ -95,7 +95,7 @@ pairKnockKey
     :: ByteString   -- ^ our X25519 identity secret
     -> ByteString   -- ^ our X25519 identity public key
     -> ByteString   -- ^ the contact's X25519 identity public key
-    -> ByteString   -- ^ salt: empty, or a 32-byte invitation capability
+    -> ByteString   -- ^ salt: empty, or a 32-byte contact capability
     -> IO (Maybe ByteString)
 pairKnockKey xSecret xSelf xContact salt
     | BS.length xSelf /= 32 || BS.length xContact /= 32 = pure Nothing

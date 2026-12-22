@@ -14,8 +14,6 @@ import UmbraVox.TUI.Actions
     ( startExport, startImport, renameContact
     , sendCurrentMessage, quitApp, setStatus
     )
-import UmbraVox.Crypto.SecureBytes (toByteString)
-import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
 import Control.Monad (unless, void)
 import Data.IORef (readIORef, writeIORef, modifyIORef')
 import Data.Either (isRight)
@@ -51,23 +49,14 @@ import UmbraVox.TUI.RuntimeReach (toggleOffline, togglePathMode, toggleRelayOnly
 import UmbraVox.TUI.RuntimeLock (askResetPassphrase, lockApp, lockedStatus)
 import UmbraVox.App.Switches (dhtKey, saveNote, storeSwitch)
 import UmbraVox.App.Startup
-    ( mergePersistentContact
-    , refreshPackagedPluginCatalog
+    ( refreshPackagedPluginCatalog
     , refreshTransportProviderCatalog
     )
 import UmbraVox.Chat.Contacts
     ( Contact(..), contactListToList )
 import UmbraVox.Chat.Groups
     ( createGroupWithContacts, inviteMember, rekeyGroup, removeMember )
-import UmbraVox.Identity.Pin
-    ( Fingerprint, fromHex, invCapability, invEd25519Public, invEndpoints, invName, invRelays
-    , invX25519Public, invitationFingerprint, parseFingerprint
-    , parseInvitationURI, shortFingerprint, toHex, verifyInvitation
-    , deriveInvitationCapability, invitationURI, signInvitationWithRelays
-    , InvRelay(..), invitationMaxRelays )
-import UmbraVox.Identity.Store
-    (ContactState(..), IdentityStore, StoredContact(..), identityStoreIdentity)
-import UmbraVox.Network.LiveRelay.Protocol (RelayEntry(..))
+import UmbraVox.Identity.Pin (Fingerprint, fromHex, parseFingerprint, toHex)
 import UmbraVox.Protocol.Group
     ( GroupId(..), groupStateEpoch, groupStateGroupId, groupStateRoster
     , rosterSize )
@@ -108,7 +97,7 @@ runRuntimeCommand st cmd = do
 
 dispatchCommand :: AppState -> RuntimeCommand -> IO ()
 dispatchCommand st cmd = case cmd of
-    CmdOpenNewConversation -> openNewConversation st (openAddContact st (addContactFromInvitation st))
+    CmdOpenNewConversation -> openNewConversation st (openAddContact st)
     CmdOpenBrowse          -> applyRuntimeEvents st [EventResetBrowse, EventSetDialog (Just DlgBrowse)]
     CmdOpenVerify          -> applyRuntimeEvents st [EventSetDialog (Just DlgVerify)]
     CmdShowHelp            -> applyRuntimeEvents st [EventSetDialog (Just DlgHelp)]
@@ -172,10 +161,9 @@ dispatchCommand st cmd = case cmd of
     CmdOpenExportWarn      -> openExportWarnDialog st
     CmdOpenImportKey       -> openImportKeyDialog st
     CmdToggleKeyInfo       -> toggleKeyInfoDisplay st
-    CmdAddContact          -> openAddContact st (addContactFromInvitation st)
+    CmdAddContact          -> openAddContact st
     CmdManageContacts      -> openManageContacts st
     CmdBlockedContacts     -> openBlockedContacts st
-    CmdCreateInvitation    -> promptCreateInvitation st
     CmdCreateGroup         -> promptCreateGroup st
     CmdInviteGroupMember   -> promptInviteGroupMember st
     CmdRemoveGroupMember   -> promptRemoveGroupMember st
@@ -359,12 +347,6 @@ toggleKeyInfoDisplay st = do
     let newShown = not shown
     writeIORef (asShowIdentity st) newShown
     setStatus st (if newShown then "Key info shown" else "Key info hidden")
-
--- | Prompt for a contact fingerprint and create an invitation for it.
-promptCreateInvitation :: AppState -> IO ()
-promptCreateInvitation st =
-    openFormatPrompt st "Create invitation: contact full fingerprint (64 hex)" $
-        \val -> createInvitationFor st val
 
 -- | Prompt for member fingerprints and create a group from them.
 promptCreateGroup :: AppState -> IO ()
@@ -550,108 +532,12 @@ wrapSnippet st snippet = do
     applyRuntimeEvents st [EventSetStatus "Inserted markdown snippet"]
 
 ------------------------------------------------------------------------
--- Verified-contact journeys (MVP-07, MVP-ID-01/02)
+-- Prompt input helpers
 ------------------------------------------------------------------------
 
 -- | Trim leading and trailing spaces from prompt input.
 trimSpaces :: String -> String
 trimSpaces = dropWhile (== ' ') . reverse . dropWhile (== ' ') . reverse
-
--- | Add a pending contact from a signed invitation URI.
---
--- The invitation signature is verified before anything is stored; a bad
--- signature, malformed URI or key/fingerprint mismatch fails closed.  A new
--- identity is stored pending (MVP-S04/S05: an invitation is no acceptance;
--- the relationship needs a request and its acceptance).  An identity already
--- stored is refreshed in place (finding WF-02: same keys, so its endpoints,
--- capability and relays are updated; its state, verification, local name
--- and card are kept), never duplicated or replaced.
-addContactFromInvitation :: AppState -> String -> IO ()
-addContactFromInvitation st raw = do
-    mInv <- parseInvitationURI (trimSpaces raw)
-    case mInv of
-        Nothing -> setStatus st "Invalid invitation URI"
-        Just inv -> do
-            ok <- verifyInvitation inv
-            if not ok
-                then setStatus st "Invitation signature verification failed"
-                else do
-                    mfp <- invitationFingerprint inv
-                    case mfp of
-                        Nothing -> setStatus st "Invitation identity keys are malformed"
-                        Just fp -> do
-                            let contact = StoredContact
-                                    { scFingerprint = fp
-                                    , scEd25519Public = invEd25519Public inv
-                                    , scX25519Public = invX25519Public inv
-                                    , scName = invName inv
-                                    , scVerified = False
-                                    , scEndpoints = invEndpoints inv
-                                    , scCapability = invCapability inv
-                                    , scRelays = invRelays inv
-                                    , scState = ContactPending
-                                    , scCardToken = BS.empty
-                                    }
-                            r <- mergePersistentContact (asConfig st) contact
-                            case r of
-                                Right () ->
-                                    setStatus st ("Invitation applied: " ++ shortFingerprint fp
-                                        ++ " (a new identity stays pending until a request is accepted)")
-                                Left e -> setStatus st ("Add contact failed: " ++ show e)
-
--- | A relay entry as an invitation carries it.
-relayToInv :: RelayEntry -> InvRelay
-relayToInv e = InvRelay (reHost e) (fromIntegral (rePort e)) (reKey e)
-
--- | Create a version 2 invitation for a known invitee (MVP-ID-01), version 3
--- when we wait at relays.
---
--- The presence capability granted to the invitee is derived from our
--- Ed25519 seed and the invitee's full fingerprint, so that slot can always
--- be recomputed later when resolving the invitee's presence, without any
--- extra inviter-side state.  The fingerprint must have been compared over a
--- separate trusted channel first: an invitation made for a wrong
--- fingerprint merely grants a slot the real contact will never use.
-createInvitationFor :: AppState -> String -> IO ()
-createInvitationFor st raw =
-    case parseFingerprint (trimSpaces raw) of
-        Nothing -> setStatus st "Invalid contact fingerprint"
-        Just fp -> do
-            mStore <- readIORef (cfgIdentityStore (asConfig st))
-            maybe (setStatus st "Unlock the identity store first") (createInvitationWith st fp) mStore
-
-createInvitationWith :: AppState -> Fingerprint -> IdentityStore -> IO ()
-createInvitationWith st fp store = do
-    let ik = identityStoreIdentity store
-    edSec <- toByteString (ikEd25519Secret ik)
-    cap <- deriveInvitationCapability edSec fp
-    advertised <- readIORef (cfgAdvertisedEndpoints (asConfig st))
-    relayOnly <- readIORef (cfgRelayOnly (asConfig st))
-    -- Relay-only gives no address to anyone, an invitee included.
-    let endpoints = if relayOnly then [] else advertised
-    name <- readIORef (cfgDisplayName (asConfig st))
-    let mName = if null name then Nothing else Just name
-    -- The relays we wait at, so the invitee can reach us there with no
-    -- lookup (T04 item 5B; relay-only needs it).  Direct only parks at no
-    -- relay, so it names none.
-    path <- readIORef (cfgPathMode (asConfig st))
-    relays <- if path == DirectOnly && not relayOnly then pure []
-        else map relayToInv . take invitationMaxRelays
-            <$> readIORef (cfgRelayEntries (asConfig st))
-    mInv <- signInvitationWithRelays edSec (ikX25519Public ik) mName endpoints cap relays
-    case mInv >>= invitationURI of
-        Nothing -> setStatus st "Invitation creation failed"
-        Just uri -> do
-            writeIORef (asInvitationURI st) uri
-            writeIORef (asDialogMode st) (Just DlgInvitation)
-            setStatus st (invitationCreatedStatus relayOnly endpoints)
-
-invitationCreatedStatus :: Bool -> [a] -> String
-invitationCreatedStatus True _ =
-    "Invitation created without your address (relay-only); share it through a separate channel"
-invitationCreatedStatus _ [] =
-    "Invitation created (no advertised endpoint configured); share it through a separate channel"
-invitationCreatedStatus _ _ = "Invitation created; share it through a separate channel"
 
 ------------------------------------------------------------------------
 -- Live group journeys (MVP-07, MVP-GRP-01/02)

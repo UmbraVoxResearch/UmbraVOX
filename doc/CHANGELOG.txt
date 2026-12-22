@@ -1,3 +1,9 @@
+Invitations are removed (D22-27; queue A7; 2026-12-22; UNRELEASED)
+- Contact cards are the only link for adding people. An old
+  `umbravox://invite#` link is refused with the advice to ask for a contact
+  card; nothing in it is read, stored or connected to.
+- Existing contacts are not affected.
+
 The app says that it has not been independently verified (D22-48, L22-02; queue A9; 2026-12-22; UNRELEASED)
 - "UmbraVOX has not been independently verified. No outside experts have
   checked its security yet." is on the start, unlock and lock screens, in

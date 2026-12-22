@@ -343,7 +343,7 @@ contains :: String -> String -> Bool
 contains needle haystack = any (\i -> take (length needle) (drop i haystack) == needle)
     [0 .. max 0 (length haystack - length needle)]
 
--- | The identity panel shows the full fingerprint that the invitation,
+-- | The identity panel shows the full fingerprint that the
 -- verify and connect prompts ask for (finding 2026-12-16, MVP-07): every
 -- group appears, in order, within the panel width, at every width.
 testFullFingerprintLines :: IO Bool
@@ -353,7 +353,7 @@ testFullFingerprintLines = do
         check w = let ls = fullFingerprintLines w formatted
                       body = drop 1 ls
                       shown = filter (`elem` ("0123456789abcdef" :: String)) (concat body)
-                  in take 1 ls == [padR w " Fingerprint (for invitations):"]
+                  in take 1 ls == [padR w " Your fingerprint:"]
                      && shown == filter (/= ':') formatted
                      && all ((<= max w 4) . displayWidth) body
     a <- assertEq "full fingerprint, width 40: four rows of four groups" 5

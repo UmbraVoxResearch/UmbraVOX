@@ -21,9 +21,10 @@ import Test.Util (assertEq, getProjectTmpDir, strToBS)
 import UmbraVox.App.Startup (addPersistentContact, markPersistentContactVerified)
 import UmbraVox.Crypto.SecureBytes (fromByteString, toByteString)
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
+import UmbraVox.Identity.Card (ContactCard(..), parseContactCardURI)
 import UmbraVox.Identity.Pin
-    ( Fingerprint(..), InvEndpoint(..), InvRelay(..), Invitation(..), deriveInvitationCapability
-    , identityFingerprint, parseInvitationURI )
+    ( Fingerprint(..), InvEndpoint(..), InvRelay(..), deriveInvitationCapability
+    , identityFingerprint )
 import UmbraVox.Identity.Store
     ( ContactState(..), StoredContact(..), createIdentityStore, identityStoreContacts, identityStoreRemoveContact
     , identityStoreSetContactRelays )
@@ -36,6 +37,7 @@ import UmbraVox.Network.TransportClass (anyClose)
 import qualified UmbraVox.Network.Transport as TCP
 import System.Timeout (timeout)
 import UmbraVox.TUI.Actions.Session (addSession, directDialAllowed)
+import UmbraVox.TUI.ContactCard (contactCardURIFor)
 import UmbraVox.TUI.Handshake (handshakeInitiator, handshakeInitiatorTo)
 import UmbraVox.App.KnockKeys (knockTargetAt)
 import UmbraVox.Protocol.Handshake (genIdentity)
@@ -57,7 +59,7 @@ runTests = do
     c <- testPrivateTurnsThingsOff
     d <- testDirectRefused
     e <- testSwitchClosesDirect
-    f <- testPrivateInvitation
+    f <- testPrivateCard
     g <- testPrivateReachesByRelay
     h <- testRelayNoticeExchange
     i <- testLateDirectSessionRefused
@@ -331,36 +333,25 @@ addContact st ik fp cap = do
     v <- markPersistentContactVerified (asConfig st) fp True
     pure (either (const False) (const True) a && either (const False) (const True) v)
 
--- | A relay-only (Penumbra) invitation carries no address.
-testPrivateInvitation :: IO Bool
-testPrivateInvitation = do
+-- | A relay-only (Penumbra) contact card carries no address.
+testPrivateCard :: IO Bool
+testPrivateCard = do
     alice <- genIdentity
-    bob <- genIdentity
-    mSt <- withStore "inviter" alice
-    mBobFp <- identityFingerprint (ikEd25519Public bob) (ikX25519Public bob)
+    mSt <- withStore "card-owner" alice
     relay <- someRelay
-    case (mSt, mBobFp) of
-        (Just st, Just (Fingerprint fpb)) -> do
+    case mSt of
+        Just st -> do
             writeIORef (cfgAdvertisedEndpoints (asConfig st)) [InvEndpoint "198.51.100.7" 7853]
             writeIORef (cfgRelayEntries (asConfig st)) [relay]
             _ <- setRelayOnly st True
-            runRuntimeCommand st CmdCreateInvitation
-            dlg <- readIORef (asDialogMode st)
-            case dlg of
-                Just (DlgPrompt _ callback) -> callback (concatMap hex2 (BS.unpack fpb))
-                _ -> pure ()
-            uri <- readIORef (asInvitationURI st)
-            mInv <- parseInvitationURI uri
-            assertEq "a relay-only invitation has no endpoint and names the relay (v3)"
-                (Just ([], [InvRelay (reHost relay) (fromIntegral (rePort relay)) (reKey relay)]))
-                ((\i -> (invEndpoints i, invRelays i)) <$> mInv)
-        _ -> assertEq "invitation setup" True False
-  where
-    hex2 w = [digit (w `div` 16), digit (w `mod` 16)]
-    digit n = "0123456789abcdef" !! fromIntegral n
+            mStore <- readIORef (cfgIdentityStore (asConfig st))
+            link <- maybe (pure (Left "no store")) (\store -> contactCardURIFor st store False) mStore
+            mCard <- either (const (pure Nothing)) (parseContactCardURI . fst) link
+            assertEq "a relay-only card has no endpoint" (Just []) (ccEndpoints <$> mCard)
+        _ -> assertEq "card setup" True False
 
 -- | Relay-only (Penumbra) reaches a contact only through the relay it is known to wait
--- at: no lookup, no direct endpoint (the contact's invitation endpoint is
+-- at: no lookup, no direct endpoint (the contact's stored endpoint is
 -- not dialled), and the session shows the relay.
 testPrivateReachesByRelay :: IO Bool
 testPrivateReachesByRelay = do
@@ -567,7 +558,7 @@ testDirectOnlyJoinsNoRelay = do
             s <- status st
             assertEq "direct only: no relay joined for a relay-only contact"
                 (True, True, False, True)
-                (added, setR, "through a relay" `isInfixOf` s, "no invitation endpoint" `isInfixOf` s)
+                (added, setR, "through a relay" `isInfixOf` s, "no stored address" `isInfixOf` s)
         _ -> putStrLn "  FAIL: direct-only test setup" >> pure False
 
 -- | Security review 2026-12-17, H1 (owner decision: in-flight work

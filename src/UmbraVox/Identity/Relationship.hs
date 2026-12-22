@@ -11,7 +11,7 @@ module UmbraVox.Identity.Relationship
     , contactStateLabel
     ) where
 
--- | Pending: imported (a card, an invitation, the first use of a typed
+-- | Pending: imported (a card, the first use of a typed
 -- address) or requested by us, and not yet accepted by both sides: no
 -- chat, no knock entry, no presence, no relay parking, never accepted
 -- inbound as a contact.  Accepted: both sides consented (we accepted the

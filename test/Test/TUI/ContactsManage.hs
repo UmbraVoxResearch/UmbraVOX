@@ -18,7 +18,7 @@ import System.Timeout (timeout)
 import Text.Printf (printf)
 
 import Test.TUI.Contacts hiding (runTests)
-import Test.TUI.Sim.Util (addTestSession)
+import Test.TUI.Sim.Util (addTestSession, mkTestState)
 import Test.Util (assertEq, getProjectTmpDir, withLoopback)
 import UmbraVox.App.Options (Options(..), currentOptions, setOptions)
 import UmbraVox.App.Startup (removePersistentContact)
@@ -38,7 +38,7 @@ import UmbraVox.Identity.CardLease (identityStoreLiveCardToken)
 import UmbraVox.Protocol.Handshake (KnockPolicy(..))
 import UmbraVox.TUI.ContactCard (contactCardLink, contactCardURIFor)
 import UmbraVox.TUI.Input (handleDialog)
-import UmbraVox.TUI.RuntimeCommand (runRuntimeCommand)
+import UmbraVox.TUI.RuntimeCommand (commandForMenuItem, runRuntimeCommand)
 import UmbraVox.TUI.RuntimeNetwork (connectToContact)
 import UmbraVox.TUI.Types
 
@@ -48,7 +48,7 @@ runTests = withLoopback $ do
     and <$> sequence
         [ testMenus, testPendingLimits, testTitles, testKeyedByFingerprint, testStaleDetail
         , testVerify, testVerifyStale, testRename, testRemove, testBlock, testUnblock
-        , testShare, testNewCard, testCardLease, testLock, testMouse, testScreensFit ]
+        , testShare, testShareNeedsStore, testNewCard, testCardLease, testLock, testMouse, testScreensFit ]
 
 fpHex :: Fingerprint -> String
 fpHex (Fingerprint b) = concatMap (printf "%02x") (BS.unpack b)
@@ -72,6 +72,16 @@ withContactOf name state act = do
 verifiedOf :: Peer -> IO [Bool]
 verifiedOf p = map scVerified <$> contactsOf p
 
+-- | Without an identity store there is no card to show.
+testShareNeedsStore :: IO Bool
+testShareNeedsStore = do
+    st <- mkTestState
+    runRuntimeCommand st CmdShowContactCard
+    opened <- modal st
+    said <- status st
+    assertEq "no store: said so, no card screen" (True, True)
+        (null opened, "needs the identity store" `isInfixOf` said)
+
 testMenus :: IO Bool
 testMenus = do
     let contacts = menuTabItems MenuContacts
@@ -81,7 +91,10 @@ testMenus = do
         contacts
     b <- assertEq "Identity shares the card instead of Create Invitation" (True, False)
         ("Share My Card" `elem` identity, "Create Invitation" `elem` identity)
-    pure (a && b)
+    c <- assertEq "menu rows run Share My Card and Add Contact"
+        (Just CmdShowContactCard, Just CmdAddContact)
+        (commandForMenuItem MenuIdentity 5, commandForMenuItem MenuContacts 0)
+    pure (a && b && c)
 
 testPendingLimits :: IO Bool
 testPendingLimits = do

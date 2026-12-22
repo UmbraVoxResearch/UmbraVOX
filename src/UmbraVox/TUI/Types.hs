@@ -186,7 +186,6 @@ data RuntimeCommand
     | CmdAddContact
     | CmdManageContacts
     | CmdBlockedContacts
-    | CmdCreateInvitation
     | CmdCreateGroup
     | CmdInviteGroupMember
     | CmdRemoveGroupMember
@@ -279,9 +278,6 @@ data AppState = AppState
       -- ^ Active search filter text in the emoji picker dialog.
     , asEmojiCategory :: !(IORef Int)
       -- ^ Current category index in the emoji picker dialog (0-based).
-    , asInvitationURI :: !(IORef String)
-      -- ^ Shareable invitation v2 URI shown by 'DlgInvitation' (MVP-ID-01 /
-      --   MVP-NET-DHT); empty until the user creates one.
     }
 
 -- | Accessor: domain configuration, delegating to 'asCoreState'.
@@ -296,7 +292,7 @@ asRunning = csRunning . asCoreState
 
 data DialogMode = DlgHelp | DlgAbout | DlgSettings | DlgVerify | DlgNewConn
     | DlgKeys | DlgBrowse | DlgRegenKey | DlgExportWarn | DlgExportKeys
-    | DlgInsertLink | DlgEmojiPicker | DlgInvitation
+    | DlgInsertLink | DlgEmojiPicker
     | DlgBridgeSelect | DlgBridgeAuth | DlgBridgeContacts
     | DlgPrivacy
     | DlgAnnouncedRelays
@@ -337,7 +333,6 @@ instance Eq DialogMode where
     DlgExportKeys == DlgExportKeys = True
     DlgInsertLink  == DlgInsertLink  = True
     DlgEmojiPicker == DlgEmojiPicker = True
-    DlgInvitation  == DlgInvitation  = True
     DlgBridgeSelect   == DlgBridgeSelect   = True
     DlgBridgeAuth     == DlgBridgeAuth     = True
     DlgBridgeContacts == DlgBridgeContacts = True
@@ -361,7 +356,6 @@ instance Show DialogMode where
     show DlgExportKeys   = "DlgExportKeys"
     show DlgInsertLink   = "DlgInsertLink"
     show DlgEmojiPicker  = "DlgEmojiPicker"
-    show DlgInvitation   = "DlgInvitation"
     show DlgPrivacy      = "DlgPrivacy"
     show DlgAnnouncedRelays = "DlgAnnouncedRelays"
     show DlgBridgeSelect   = "DlgBridgeSelect"

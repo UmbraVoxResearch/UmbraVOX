@@ -620,7 +620,7 @@ testRelationshipMigration identity = do
 
 -- | The store operations: only accepted contacts are listed as accepted,
 -- verification needs acceptance, acceptance promotes a pending row in place
--- (keeping its name), an invitation refresh keeps the state (WF-02), a
+-- (keeping its name), adding it again changes nothing (WF-02), a
 -- blocked identity cannot be accepted and blocking removes the row, and a
 -- capability is kept for an accepted contact only.  Everything survives an
 -- unlock.
@@ -651,15 +651,15 @@ testRelationshipStore path identity = do
                 (rAcc, scState p', scName p', scVerified p', scCardToken p', length cs1)
             rVer <- identityStoreMarkVerified store (scFingerprint p) True
             rCap <- identityStoreSetContactCapability store (scFingerprint p) (BS.replicate 32 8)
-            -- An invitation for the accepted identity refreshes its endpoints only.
-            rMerge <- identityStoreMergeContact store p
+            -- Adding the accepted identity again changes nothing (WF-02).
+            rAgain <- identityStoreAddPending store p
                 { scEndpoints = [InvEndpoint "203.0.113.5" 7001], scName = Just "mallory" }
             cs2 <- identityStoreContacts store
             let p'' = findFp (scFingerprint p) cs2
-            c <- assertEq "invitation refresh keeps state, verification, name and capability"
-                (Right (), Right (), Right (), ContactAccepted, True, Just "carol"
-                , [InvEndpoint "203.0.113.5" 7001], BS.replicate 32 8)
-                (rVer, rCap, rMerge, scState p'', scVerified p'', scName p'', scEndpoints p'', scCapability p'')
+            c <- assertEq "a second add keeps state, verification, name, endpoints and capability"
+                (Right (), Right (), Left StoreDuplicateContact, ContactAccepted, True, Just "carol"
+                , scEndpoints p', BS.replicate 32 8)
+                (rVer, rCap, rAgain, scState p'', scVerified p'', scName p'', scEndpoints p'', scCapability p'')
             -- Block q: its row goes; accepting it is refused until unblocked.
             rBlock <- identityStoreBlock store (BlockedKey (scEd25519Public q) (scX25519Public q))
             rAccBlocked <- identityStoreAcceptContact store q

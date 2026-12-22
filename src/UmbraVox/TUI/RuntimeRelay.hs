@@ -3,7 +3,7 @@
 --
 -- * Parking: for every relay we use (configured in the @relays@ option, or
 --   offered by a verified contact) and every verified contact whose
---   invitation gave us a slot, one worker keeps a reservation under the
+--   contact gave us a slot, one worker keeps a reservation under the
 --   slot's rendezvous id, parks again at each epoch, and accepts a joined
 --   circuit only from that contact's key.  At a contact's relay we park
 --   with our identity key so the relay recognises its contact; elsewhere

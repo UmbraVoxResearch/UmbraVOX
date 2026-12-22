@@ -34,7 +34,7 @@ contactKnockEntries :: AppConfig -> IdentityKey -> IO [KnockEntry]
 contactKnockEntries cfg ik = do
     mStore <- readIORef (cfgIdentityStore cfg)
     -- Accepted contacts only (UVS-04, finding WF-04): a pending row (an
-    -- imported card, an invitation, a first use) never knocks in.
+    -- imported card, a first use) never knocks in.
     contacts <- maybe (pure []) identityStoreAcceptedContacts mStore
     entries <- catMaybes <$> mapM (contactKnockEntry cfg ik) contacts
     let live = Map.fromList [ (keX25519 e <> keEd25519 e, ()) | e <- entries ]

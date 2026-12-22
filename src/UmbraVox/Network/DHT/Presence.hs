@@ -7,12 +7,12 @@
 --
 -- Finding it fixes: version 1 records were signed by the owner's long-term
 -- identity key and carried the endpoints in plaintext under a lookup key
--- fixed for the life of the invitation, so every node storing or returning
+-- fixed for the life of the contact, so every node storing or returning
 -- one saw the identity key next to the addresses, and could follow the slot
 -- over time.
 --
--- A slot is one direction of one invitation: the invitee publishes, the
--- inviter looks up; both hold the 32-byte capability C.  For each epoch e
+-- A slot is one direction of one contact: the holder publishes, the
+-- issuer looks up; both hold the 32-byte capability C.  For each epoch e
 -- (one hour):
 --
 -- > PRK      = HKDF-Extract(salt = "UmbraVox_PresenceSlot_v2", IKM = C)
@@ -32,7 +32,7 @@
 --
 -- A storer checks that the key it is asked to store under is K for the
 -- record's owner, so only holders of C can write a slot; it sees a random
--- per-epoch key, times and a ciphertext.  The inviter derives the same slot,
+-- per-epoch key, times and a ciphertext.  The issuer derives the same slot,
 -- opens the record and checks idSig against the identity it pinned.
 module UmbraVox.Network.DHT.Presence
     ( presenceNamespace

@@ -12,7 +12,7 @@
 --     ('shutdownNetworking': listener, DHT, presence, mDNS, relays, dials,
 --     sessions, requests) and releases the secrets ('releaseSecrets');
 --   * clears what the screen showed: input, drafts, dialogs, menus,
---     selection, the invitation and card text, the scroll positions.
+--     selection, the card text, the scroll positions.
 --
 -- The locked screen offers Unlock and Quit only.  The unlock goes through
 -- the store's own unlock path ('reopenIdentityStore', never a creation): a
@@ -174,7 +174,6 @@ clearTuiState st = do
     writeIORef (asLinkText st) ""
     writeIORef (asLinkUrl st) ""
     writeIORef (asEmojiSearch st) ""
-    writeIORef (asInvitationURI st) ""
     writeIORef (asBrowseFilter st) ""
     writeIORef (asLastRenderToken st) Nothing
 

@@ -1,10 +1,10 @@
 -- SPDX-License-Identifier: Apache-2.0
 -- | Add Contact and the Card Preview (UX contract, review of v0.7.0 section
--- 3; A7 part 2).  A pasted card or invitation is checked and shown; nothing
+-- 3; A7 part 2).  A pasted card is checked and shown; nothing
 -- is stored, and nothing is connected, until the user chooses.  Sending a
 -- request is its own action.
 module UmbraVox.TUI.Contacts.AddContact
-    ( openAddContact
+    ( openAddContact, isOldInviteLink, oldInviteRefusal
     ) where
 
 import Data.Char (isSpace)
@@ -17,8 +17,7 @@ import UmbraVox.Identity.Card (CardDates(..), ContactCard(..), cardFingerprint, 
 import UmbraVox.Identity.CardAddress (HostClass(..), classifyHost)
 import UmbraVox.Identity.Link (cleanPastedLink)
 import UmbraVox.Identity.Pin
-    ( Fingerprint, InvEndpoint(..), Invitation(..), invitationFingerprint, parseInvitationURI
-    , shortFingerprint, verifyInvitation )
+    (Fingerprint, InvEndpoint(..), shortFingerprint)
 import UmbraVox.Identity.Store
     (StoredContact(..), identityStoreContacts, identityStoreFingerprint, lookupContact, storedAccepted)
 import UmbraVox.TUI.ContactCard (addContactFromCard, cardDateRefusal, cardDay)
@@ -28,20 +27,37 @@ import UmbraVox.TUI.RuntimeEvent (RuntimeEvent(..), applyRuntimeEvents)
 import UmbraVox.TUI.RuntimeNetwork (connectWithCard)
 import UmbraVox.TUI.Types
 
--- | Ask for the link.  @importInvitation@ stores a confirmed invitation.
-openAddContact :: AppState -> (String -> IO ()) -> IO ()
-openAddContact st importInvitation = do
+-- | Ask for the link.
+openAddContact :: AppState -> IO ()
+openAddContact st = do
     writeIORef (asDialogBuf st) ""
     writeIORef (asDialogScroll st) 0
     writeIORef (asDialogMode st) . Just $
-        DlgPrompt "Add Contact: paste a card or invitation link" (preview st importInvitation . trim)
+        DlgPrompt "Add Contact: paste a contact card link" (preview st . trim)
   where
     trim = dropWhileEnd isSpace . dropWhile isSpace
 
-preview :: AppState -> (String -> IO ()) -> String -> IO ()
-preview st importInvitation raw
+preview :: AppState -> String -> IO ()
+preview st raw
     | "umbravox://card#" `isPrefixOf` raw = previewCard st (cleanPastedLink raw) []
-    | otherwise = previewInvitation st importInvitation raw
+    | isOldInviteLink raw = showModal st (plainModal "old-invite" "Old Invitation Link"
+        [ "Invitation links are no longer used."
+        , "Ask them for their contact card"
+        , "(their Share My Card), then add it here."
+        , "Nothing was stored or sent." ] [])
+    | otherwise = status st invalidCard
+
+-- | A link of the invitations that contact cards replaced (D22-27).  It is
+-- recognised to say what to do, and read no further.
+isOldInviteLink :: String -> Bool
+isOldInviteLink = isPrefixOf "umbravox://invite#" . cleanPastedLink
+
+-- | The same advice in one status line.
+oldInviteRefusal :: String
+oldInviteRefusal = "Invitations are no longer used: ask for their contact card"
+
+invalidCard :: String
+invalidCard = "Not a valid contact card (umbravox://card#...)"
 
 previewCard :: AppState -> String -> [InvEndpoint] -> IO ()
 previewCard st raw ticked = do
@@ -53,7 +69,7 @@ previewCard st raw ticked = do
             case refusal of
                 Just why | not (maybe False storedAccepted known) -> refuseCard st fp why
                 _ -> showCard st raw ticked card fp known
-        _ -> status st "Not a valid contact card (umbravox://card#...)"
+        _ -> status st invalidCard
 
 -- | A card whose dates rule it out: why, and nothing to do with it.
 refuseCard :: AppState -> Fingerprint -> String -> IO ()
@@ -84,24 +100,6 @@ showCard st raw ticked card fp known = do
 
 isLocal :: InvEndpoint -> Bool
 isLocal = (== HostLocal) . classifyHost . invHost
-
-previewInvitation :: AppState -> (String -> IO ()) -> String -> IO ()
-previewInvitation st importInvitation raw = do
-    mInv <- parseInvitationURI raw
-    ok <- maybe (pure False) verifyInvitation mInv
-    mfp <- maybe (pure Nothing) invitationFingerprint mInv
-    case (mInv, ok, mfp) of
-        (Nothing, _, _) -> status st "Invalid invitation URI"
-        (_, False, _) -> status st "Invitation signature verification failed"
-        (Just inv, True, Just fp) -> previewable st fp $ \known -> do
-            routes <- routeLines st (invEndpoints inv) (invEndpoints inv)
-            let (relation, label) = maybe
-                    ("Nothing is stored until you choose.", "Save contact")
-                    (const ("Already saved: this updates their addresses.", "Update contact")) known
-            showModal st (plainModal ("invite-" ++ shortFingerprint fp) "Invitation"
-                (identityLines (invName inv) fp ++ routes ++ ["", relation])
-                [(label, leaveModal st >> importInvitation raw)])
-        _ -> status st "Invitation identity keys are malformed"
 
 -- | Refuse our own and a blocked identity; else show it with its stored row.
 previewable :: AppState -> Fingerprint -> (Maybe StoredContact -> IO ()) -> IO ()

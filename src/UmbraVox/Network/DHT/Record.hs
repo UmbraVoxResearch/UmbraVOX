@@ -226,7 +226,7 @@ verifyRecord r now
 ------------------------------------------------------------------------
 
 -- | Derive an opaque lookup key from a namespace and a high-entropy
--- capability.  The capability is shared only through an invitation; it is
+-- capability.  The capability is shared only with one contact; it is
 -- never published in the record itself.
 recordLookupKey :: ByteString -> ByteString -> IO ByteString
 recordLookupKey ns capability

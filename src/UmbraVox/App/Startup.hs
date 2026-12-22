@@ -18,7 +18,6 @@ module UmbraVox.App.Startup
     , addPersistentContact
     , addPendingContact
     , acceptPersistentContact
-    , mergePersistentContact
     , syncContactsFromStore
     , removePersistentContact
     , markPersistentContactVerified
@@ -92,7 +91,7 @@ import qualified UmbraVox.Chat.Contacts as Contacts
 import UmbraVox.Identity.Store
     ( IdentityStore, StoredContact(..), StoreError(..), ContactState(..)
     , createIdentityStore, identityStoreAddContact, identityStoreContacts
-    , identityStoreAcceptContact, identityStoreAddPending, identityStoreMergeContact
+    , identityStoreAcceptContact, identityStoreAddPending
     , identityStoreIdentity, identityStoreMarkVerified
     , identityStoreRemoveContact, unlockIdentityStore )
 import qualified UmbraVox.Identity.Passphrase as Policy
@@ -756,19 +755,12 @@ acceptPersistentContact cfg c =
                         : filter ((/= contactFingerprint new) . contactFingerprint) (contactListToList cl))
         Nothing -> either (const cl) id (addContact new { contactState = ContactAccepted, contactVerified = False } cl)
 
--- | Add a pending contact (card, invitation, first use); an identity
+-- | Add a pending contact (card, first use); an identity
 -- already stored is left as it is ('StoreDuplicateContact').
 addPendingContact :: AppConfig -> StoredContact -> IO (Either StoreError ())
 addPendingContact cfg c0 =
     let c = c0 { scState = ContactPending, scVerified = False }
     in contactChange cfg (`identityStoreAddPending` c) (\cl -> either (const cl) id (addContact (toContact c) cl))
-
--- | Same-key refresh from a signed invitation (finding WF-02): see
--- 'identityStoreMergeContact'.
-mergePersistentContact :: AppConfig -> StoredContact -> IO (Either StoreError ())
-mergePersistentContact cfg c0 =
-    let c = c0 { scState = ContactPending, scVerified = False }
-    in contactChange cfg (`identityStoreMergeContact` c) (\cl -> either (const cl) id (addContact (toContact c) cl))
 
 applyPersistenceAnswer :: AppConfig -> String -> IO Int
 applyPersistenceAnswer cfg answer = do

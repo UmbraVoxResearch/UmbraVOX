@@ -100,7 +100,7 @@ localSigner cfg = do
 -- | Build a 'Member' from a contact.
 --
 -- Only a verified contact may become a member, and the stored public keys
--- must hash to the pinned fingerprint.  This prevents an invitation from
+-- must hash to the pinned fingerprint.  This prevents a contact record from
 -- smuggling substituted key material into a roster.
 memberFromContact :: Contact -> IO (Either GroupOpError Member)
 memberFromContact c

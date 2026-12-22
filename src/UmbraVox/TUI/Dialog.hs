@@ -25,8 +25,8 @@ module UmbraVox.TUI.Dialog
     , keysOverlayLines, verifyOverlayLines, promptOverlayLines
     , settingsOverlayLines, browseOverlayLines
     , regenKeyOverlayLines, renderRegenKeyOverlay
-    , exportWarnOverlayLines, exportKeysOverlayLines, invitationOverlayLines
-    , privacyOverlayLines, invitationCarries, privacySettingLabel
+    , exportWarnOverlayLines, exportKeysOverlayLines
+    , privacyOverlayLines, privacySettingLabel
     , announcedRelaysOverlayLines
     , renderPromptOverlay
     , renderDropdown
@@ -98,7 +98,8 @@ import UmbraVox.Protocol.Encoding (renderHostPort)
 import qualified UmbraVox.Chat.Contacts as Contacts
 import UmbraVox.Chat.Contacts (contactFingerprint, contactState)
 import UmbraVox.Identity.Store (ContactState(..))
-import UmbraVox.Identity.Pin (Fingerprint(..), identityFingerprint, Invitation(..), parseInvitationURI)
+import UmbraVox.Identity.Card (cardMaxEndpoints)
+import UmbraVox.Identity.Pin (Fingerprint(..), identityFingerprint)
 
 -- Overlays ----------------------------------------------------------------
 overlayBounds :: Layout -> Int -> (Int, Int, Int, Int)
@@ -1145,40 +1146,6 @@ exportKeysOverlayLines st = do
                 , "QR code:"
                 ] ++ map ("  " ++) qrLines ++ ["", "[ Close ]"]
 
--- | Lines for the invitation dialog (MVP-ID-01 / MVP-NET-DHT): the
--- shareable invitation v2 URI for the contact fingerprint the user entered.
--- The URI carries a signed presence-slot capability bound to that fingerprint.
-invitationOverlayLines :: AppState -> IO [String]
-invitationOverlayLines st = do
-    uri <- readIORef (asInvitationURI st)
-    mInv <- if null uri then pure Nothing else parseInvitationURI uri
-    pure $ if null uri
-        then [ "No invitation created.", "", "[ Close ]" ]
-        else [ "Invitation (share through a separate trusted channel):"
-             , "  " ++ uri
-             , "" ]
-             ++ maybe [] invitationCarries mInv
-             ++ [ ""
-             , "The invitee's app publishes its presence under this invitation's"
-             , "capability.  Add their invitation back to pin them; then type their"
-             , "full fingerprint into the connect prompt to reach them."
-             , "", "[ Close ]" ]
-
--- | What an invitation carries, said plainly (privacy review 2026-12-17,
--- F10): whoever holds it learns all of this.
-invitationCarries :: Invitation -> [String]
-invitationCarries inv =
-    [ "It carries: " ++ maybe "no name" (\n -> "your name (" ++ n ++ ")") (invName inv)
-        ++ ", your public keys, a presence capability,"
-    , "  " ++ count (length (invEndpoints inv)) "address" "addresses"
-        ++ (if null (invEndpoints inv) then "" else " (where you can be reached)")
-        ++ " and " ++ count (length (invRelays inv)) "relay" "relays" ++ "." ]
-  where
-    count :: Int -> String -> String -> String
-    count 0 _ many = "no " ++ many
-    count 1 one _ = "1 " ++ one
-    count n _ many = show n ++ " " ++ many
-
 -- | The privacy settings as the status bar and the Settings tab show them
 -- (owner decision MVP-S08): the two settings, never a stop name.
 privacySettingLabel :: ReachMode -> String
@@ -1197,7 +1164,7 @@ heldPublication cfg = do
 -- | The Privacy panel (owner decisions 2026-12-17/18; MVP-S08; review-fix
 -- list D): the two settings, changed by their number; the DHT and LAN
 -- switches with what each reveals; the path setting; Go offline; the
--- listener; what an invitation carries.
+-- listener; what your contact card carries.
 privacyOverlayLines :: AppState -> IO [String]
 privacyOverlayLines st = do
     let cfg = asConfig st
@@ -1214,10 +1181,7 @@ privacyOverlayLines st = do
     requests <- Map.size <$> readIORef (cfgRequests cfg)
     held <- heldPublication cfg
     let onOff = onOffLabel
-        invAddr = if relayOnly then 0 else advertised
-        relaysNamed
-            | path == DirectOnly && not relayOnly = 0
-            | otherwise = min 4 relays
+        cardAddresses = if relayOnly then 0 else min cardMaxEndpoints advertised
     pure $
         [ (if offline then " OFFLINE.  " else " ") ++ "Privacy settings   (press a number to change it; "
             ++ privacySettingLabel stop ++ ")" ]
@@ -1241,8 +1205,8 @@ privacyOverlayLines st = do
            , " IN (listener) " ++ onOff listening
                 ++ "  open only with an advertised endpoint or LAN on; never with relay-only on"
            , " Relays: " ++ show relays ++ " configured (Settings > Discovery > 7)"
-           , " An invitation from you now carries your name, public keys, a capability,"
-           , "   " ++ show invAddr ++ " address(es) and " ++ show relaysNamed ++ " relay(s)."
+           , " Your card carries your name, public keys, a request code and"
+           , "   " ++ show cardAddresses ++ " address(es)."
            , ""
            , " [x] Lock   close everything and clear the keys until the passphrase is"
            , "               entered again (sessions and live messages are gone; Ctrl+L)"

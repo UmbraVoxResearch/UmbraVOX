@@ -101,7 +101,7 @@ parsePathModeName v = case [ m | m <- [minBound .. maxBound], pathModeName m == 
     (m : _) -> Just m
     [] -> Nothing
 
--- | Most relays the user may configure (the number an invitation carries).
+-- | Most relays the user may configure (the store's relay list limit).
 maxConfiguredRelays :: Int
 maxConfiguredRelays = 4
 

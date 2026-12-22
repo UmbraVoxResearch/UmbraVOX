@@ -42,7 +42,7 @@ import UmbraVox.TUI.Dialog (privacySettingLabel, showOverlay, showWarningOverlay
     helpOverlayLines, aboutOverlayLines, newConnOverlayLines, keysOverlayLines,
     verifyOverlayLines, promptOverlayLines, settingsOverlayLines, browseOverlayLines,
     regenKeyOverlayLines, exportWarnOverlayLines, exportKeysOverlayLines,
-    invitationOverlayLines, privacyOverlayLines, showOverlayScrolled, announcedRelaysOverlayLines,
+    privacyOverlayLines, showOverlayScrolled, announcedRelaysOverlayLines,
     insertLinkOverlayLines, renderInsertLinkOverlay,
     emojiPickerOverlayLines, renderEmojiPickerOverlay,
     bridgeSelectOverlayLines, renderBridgeSelectOverlay,
@@ -247,8 +247,8 @@ renderContactEntry lw idx sel focus showScrollbar scrollbarChar (_, si) = do
 --
 -- Finding (MVP-07/AT-16, 2026-12-16): the panel showed the safety number and
 -- the fingerprint of each key, but never the full identity fingerprint that
--- "Create Invitation", "Verify Contact", "Remove Contact" and the connect
--- prompt ask for, so a user could not learn the value to give an inviter.
+-- other screens ask for, so a user could not learn the value to give a
+-- contact.
 -- It now comes first (rows of up to four groups), above the QR code, so a
 -- short panel never cuts it off.
 identityPanelLines :: Layout -> Maybe IdentityKey -> Maybe String -> Pane -> Bool -> [String]
@@ -283,7 +283,7 @@ identityPanelLines lay mIk mFull _focus isEphemeral =
 -- many four-digit groups as the panel width holds (at most four).
 fullFingerprintLines :: Int -> String -> [String]
 fullFingerprintLines innerW formatted =
-    padR innerW " Fingerprint (for invitations):"
+    padR innerW " Your fingerprint:"
         : map (centerText innerW . intercalate ":") (groupN perRow groups)
   where
     groups = splitOnColon formatted
@@ -1068,7 +1068,6 @@ dialogTokenLines st dlgBuf regenCb dlg =
         Just DlgRegenKey -> regenKeyOverlayLines regenCb
         Just DlgExportWarn -> pure (exportWarnOverlayLines regenCb)
         Just DlgExportKeys -> exportKeysOverlayLines st
-        Just DlgInvitation -> invitationOverlayLines st
         Just DlgPrivacy -> privacyOverlayLines st
         Just DlgAnnouncedRelays -> announcedRelaysOverlayLines st
         Just DlgInsertLink -> do
@@ -1131,9 +1130,6 @@ renderOpenDialog st lay dlgBuf dlgScroll regenCb dlg =
         Just DlgExportKeys -> do
             lns <- exportKeysOverlayLines st
             showOverlay lay "Export Identity Keys" lns
-        Just DlgInvitation -> do
-            lns <- invitationOverlayLines st
-            showOverlay lay "Create Invitation" lns
         Just DlgPrivacy -> do
             lns <- privacyOverlayLines st
             showOverlayScrolled lay "Privacy (F5)" lns dlgScroll

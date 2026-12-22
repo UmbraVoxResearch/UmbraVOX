@@ -21,6 +21,7 @@ import System.IO (stdin, hReady)
 import UmbraVox.App.Capabilities (Capability(..), requireCapability)
 import UmbraVox.BuildProfile
     ( BuildPluginId(..), buildChasteOnly, pluginEnabled, pluginUnavailableStatus )
+import UmbraVox.TUI.Contacts.AddContact (isOldInviteLink, oldInviteRefusal)
 import UmbraVox.TUI.IdentityWarning (openPendingWarning)
 import UmbraVox.TUI.Modal (modalClick, modalKey, modalLines)
 import UmbraVox.TUI.Types
@@ -36,7 +37,7 @@ import UmbraVox.TUI.Dialog
     , passphraseOverlayLines, lockedPassphraseLines, lockBoxLines, lockButtonAtLine
     , SettingsTab(..), settingsTabAt, settingsTabLabels
     , regenKeyOverlayLines, exportWarnOverlayLines, exportKeysOverlayLines
-    , invitationOverlayLines, privacyOverlayLines
+    , privacyOverlayLines
     , wrapOverlayLines, insertLinkOverlayLines, emojiPickerOverlayLines
     , bridgeSelectOverlayLines, bridgeAuthOverlayLines
     , bridgeContactsOverlayLines, announcedRelaysOverlayLines
@@ -345,7 +346,6 @@ dialogLineCount st DlgRegenKey = do
     length <$> regenKeyOverlayLines checked
 dialogLineCount _ DlgExportWarn = pure (length (exportWarnOverlayLines False))
 dialogLineCount st DlgExportKeys = length <$> exportKeysOverlayLines st
-dialogLineCount st DlgInvitation = length <$> invitationOverlayLines st
 dialogLineCount st DlgPrivacy = length <$> privacyOverlayLines st
 dialogLineCount st DlgInsertLink = do
     txt   <- readIORef (asLinkText st)
@@ -384,7 +384,6 @@ dialogLines st DlgExportWarn = do
     checked <- readIORef (asRegenCheckbox st)
     pure (exportWarnOverlayLines checked)
 dialogLines st DlgExportKeys = exportKeysOverlayLines st
-dialogLines st DlgInvitation = invitationOverlayLines st
 dialogLines st DlgPrivacy = privacyOverlayLines st
 dialogLines st DlgInsertLink = do
     txt   <- readIORef (asLinkText st)
@@ -561,7 +560,6 @@ handleDialogMouseClick st lay dlg rows rawLines row col = do
                 DlgRegenKey      -> handleDlgRegenKeyClick st lay lineCount rows rawLines row col
                 DlgExportWarn    -> handleDlgExportWarnClick st lay lineCount rows row col
                 DlgExportKeys    -> handleDlgCloseOnly st lay DlgExportKeys lineCount rows rawLines row col
-                DlgInvitation    -> handleDlgCloseOnly st lay DlgInvitation lineCount rows rawLines row col
                 DlgInsertLink    -> handleDlgInsertLinkClick st lay lineCount rows row col
                 DlgEmojiPicker   -> handleDlgEmojiPickerClick st lay lineCount rows rawLines row col
                 DlgBridgeSelect   -> handleDlgBridgeSelectClick st lay lineCount rows row col
@@ -586,7 +584,6 @@ closeOnlyLines st DlgRegenKey = do
     regenKeyOverlayLines checked
 closeOnlyLines _  DlgExportWarn = pure (exportWarnOverlayLines False)
 closeOnlyLines st DlgExportKeys = exportKeysOverlayLines st
-closeOnlyLines st DlgInvitation = invitationOverlayLines st
 closeOnlyLines st DlgPrivacy = privacyOverlayLines st
 closeOnlyLines _  DlgBridgeAuth = pure bridgeAuthOverlayLines
 closeOnlyLines _  DlgBridgeContacts = pure bridgeContactsOverlayLines
@@ -763,8 +760,7 @@ submitPrompt st cb = do
     before <- readIORef (asDialogMode st)
     cb b
     writeIORef (asDialogBuf st) ""
-    -- A callback that opened another dialog (for example the invitation
-    -- overlay shown after "Create Invitation") keeps that dialog; any
+    -- A callback that opened another dialog keeps that dialog; any
     -- other outcome closes the prompt as before.
     after <- readIORef (asDialogMode st)
     case after of
@@ -1304,7 +1300,6 @@ handleDialog st key = do
         Just DlgRegenKey -> handleScrollableInteractive st key (handleRegenKeyDlg st key)
         Just DlgExportWarn -> handleScrollableInteractive st key (handleExportWarnDlg st key)
         Just DlgExportKeys -> handleScrollableReadOnly st key DlgExportKeys
-        Just DlgInvitation -> handleScrollableReadOnly st key DlgInvitation
         Just DlgPrivacy    -> handleScrollableInteractive st key (handlePrivacyDlg st key)
         -- N1: Up/Down select an announced relay, so the dialog handles
         -- its own keys (page keys scroll).
@@ -1950,7 +1945,9 @@ handleNewConnDlg st (KeyChar '2') = do
     writeIORef (asDialogBuf st) ""
     let title = "host[:port], a contact card (umbravox://card#...), or 'listen' or 'listen:PORT'"
     writeIORef (asDialogMode st) (Just (DlgPrompt title $ \val ->
-        if "umbravox://card#" `isPrefixOf` dropWhile (== ' ') val
+        if isOldInviteLink (dropWhile (== ' ') val)
+            then setStatus st oldInviteRefusal
+        else if "umbravox://card#" `isPrefixOf` dropWhile (== ' ') val
             then runRuntimeCommand st (CmdConnectCard val)
         else if val == "listen" || "listen:" `isPrefixOf` val then do
             port <- case break (== ':') val of

@@ -12,7 +12,7 @@ import Control.Concurrent (forkIO)
 import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
 import Control.Exception (IOException, try)
 import Control.Monad (forM)
-import Data.List (isPrefixOf)
+import Data.List (isInfixOf, isPrefixOf)
 import qualified Data.Map.Strict as Map
 import Data.IORef (readIORef, writeIORef)
 import qualified Data.ByteString as BS
@@ -33,8 +33,8 @@ import UmbraVox.Identity.Store
 import UmbraVox.Network.DHT.Transport (DHTNodeIdentity(..), genNodeIdentity)
 import UmbraVox.Network.LiveRelay.Protocol (RelayEntry(..))
 import UmbraVox.TUI.Handshake (genIdentity)
-import UmbraVox.TUI.Dialog (invitationCarries)
-import UmbraVox.Identity.Pin (InvEndpoint(..), InvRelay(..), Invitation(..))
+import UmbraVox.TUI.Dialog (privacyOverlayLines)
+import UmbraVox.Identity.Pin (InvEndpoint(..))
 import UmbraVox.TUI.RuntimeReach (setPrivacyFor, setRelayOnly, setRequestPolicy)
 import UmbraVox.TUI.RuntimeRelay (applyRelaySetting)
 import UmbraVox.TUI.StartupPrivacy (StartupEnv(..), applyStartupPrivacy, noStartupEnv)
@@ -53,7 +53,7 @@ runTests = do
         [ testDefaults, testNames, testNoStore, testRoundTrip dir, testUnreadable dir
         , testMigration dir, testOptionsThisRunOnly dir
         , testConcurrentSaves dir, testAllOrNothing dir, testRelaysKept dir, testStartupOrder dir
-        , testPathKept dir, testInvitationCarries ]
+        , testPathKept dir, testCardCarries ]
     _ <- try (removeDirectoryRecursive dir) :: IO (Either IOException ())
     pure (and results)
 
@@ -448,20 +448,16 @@ testPathKept dir = do
                 (DirectFirst, Right (), DirectOnly, [Just DirectFirst, Just DirectOnly, Nothing])
                 (d0, saved, back, map parsePathModeName ["direct-first", "direct-only", "relay-only"])
 
--- | Privacy review 2026-12-17, F10: the invitation dialog says what an
--- invitation carries.
-testInvitationCarries :: IO Bool
-testInvitationCarries = do
-    let inv n eps rs = Invitation (BS.replicate 32 1) (BS.replicate 32 2) n eps (BS.replicate 32 3) rs BS.empty
-        text = unwords . invitationCarries
-        relay = InvRelay "127.0.0.1" 19469 (BS.replicate 32 4)
-    assertEq "an invitation says its name, addresses and relays"
+-- | Privacy review 2026-12-17, F10: the Privacy panel says what the
+-- contact card carries; a relay-only card carries no address.
+testCardCarries :: IO Bool
+testCardCarries = do
+    st <- mkTestState
+    writeIORef (cfgAdvertisedEndpoints (asConfig st)) [InvEndpoint "198.51.100.7" 7853]
+    open <- unwords <$> privacyOverlayLines st
+    writeIORef (cfgRelayOnly (asConfig st)) True
+    private <- unwords <$> privacyOverlayLines st
+    assertEq "the panel says name, keys, request code and addresses"
         (True, True, True)
-        ( "no addresses and 1 relay" `isInfix` text (inv Nothing [] [relay])
-        , "your name (ann)" `isInfix` text (inv (Just "ann") [InvEndpoint "198.51.100.7" 7853] [])
-        , "1 address (where you can be reached) and no relays"
-            `isInfix` text (inv Nothing [InvEndpoint "198.51.100.7" 7853] []) )
-  where
-    isInfix needle hay = any (needle `isPrefixOf`) (tails' hay)
-    tails' [] = [[]]
-    tails' xs@(_ : rest) = xs : tails' rest
+        ( "Your card carries your name, public keys, a request code" `isInfixOf` open
+        , "1 address(es)." `isInfixOf` open, "0 address(es)." `isInfixOf` private )

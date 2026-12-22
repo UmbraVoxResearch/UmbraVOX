@@ -16,7 +16,7 @@
 --   * treat endpoint hints as untrusted and never auto-connect from them;
 --   * bound every frame ('rendezvousMaxMessageSize') and time out.
 --
--- Nothing here authenticates identity: an invitation capability is the
+-- Nothing here authenticates identity: a contact capability is the
 -- only authorization, and record signatures bind the payload to the
 -- owner's long-term key.
 module UmbraVox.Network.Rendezvous.Client

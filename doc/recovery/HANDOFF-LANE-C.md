@@ -279,3 +279,24 @@ and run the Go tests.
 - Tests: decoded screen cells and decoded PNG equal what Copy and Save give; lock while open; `../` in a
   display name; a symlink at the target; overwrite asks; new card replaces the QR.
 - Harness: Share My Card gains buttons; `ReadShare` reads the paged text view (tools/pkg/testnet/modal.go).
+
+## 2026-12-22: invitations removed (D22-27)
+
+See build/test-tmp/agents/A7-invitation-removal-report.md (worktree) for gates and commit text.
+
+Done: creating, reading, previewing and the `invite` link are gone (`Identity/Pin.hs`, `Identity/Link.hs`,
+Add Contact, `CmdCreateInvitation`, `identityStoreMergeContact`). An old `umbravox://invite#` link is refused
+at Add Contact and at the development builds' typed-address prompt, with nothing stored or dialled. The
+contact capability (`deriveInvitationCapability`, label unchanged), `InvEndpoint`, `InvRelay`, their codecs
+and the store format are unchanged; names kept. Package 1 above is done; package 2 (QR) is open.
+
+### Lines to fold
+- HANDOFF section 2 / CHANGELOG: "Invitations are removed: contact cards are the only link for adding
+  people. An old invitation link is refused with the advice to ask for a contact card."
+- TODO A7: "invitation removal (D22-27) done 2026-12-22; part 4b (QR view, save, copy) open."
+- Threat model: "A link of the removed invitations is recognised by its prefix only: it is not decoded,
+  stores nothing and connects nowhere. A contact's addresses and relays can no longer be refreshed by
+  an imported link; relays and capability come from a session with it, addresses from presence."
+- Status register: any entry that names invitations (creation, import, WF-02 refresh by invitation) now
+  reads "removed by D22-27; contact cards".
+- QUICKSTART: edited in this change (lead asked for it with the package).

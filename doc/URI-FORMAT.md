@@ -7,7 +7,7 @@ D22-20). Codec: `src/UmbraVox/Identity/Link.hs`; test suite `uri-link`.
 
 ```
 link    = "umbravox://" kind "#" payload
-kind    = "bootstrap" / "card" / "invite"
+kind    = "bootstrap" / "card"
 payload = 1*( ALPHA / DIGIT / "-" / "_" )
 ```
 
@@ -29,7 +29,6 @@ and encodes again is the same text. A reader refuses any other text.
 |---|---|---|---|
 | `bootstrap` | signed bootstrap manifest | 3000 | 4000 |
 | `card` | contact card | 512 | 683 |
-| `invite` | invitation | 1024 | 1366 |
 
 The length is checked before decoding. An empty payload is refused.
 
@@ -52,6 +51,6 @@ and contacts nothing.
 
 - `bootstrap`: this form from the start.
 - `card`: this form since A7 part 4a; hex card links are refused.
-- `invite`: still written and read as lower-case hexadecimal
-  (`Identity/Pin.hs`); invitations are to be removed (owner answer of
-  2026-12-22).
+- `invite`: removed (D22-27). Contact cards replaced invitations. An old
+  `umbravox://invite#` link is refused with the advice to ask for a contact
+  card, and is not read.

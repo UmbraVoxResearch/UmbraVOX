@@ -186,7 +186,7 @@ startListenerIfNeeded st ik port source = do
     startListener (asCoreState st) cbs ik port source
 
 -- | Whether anything tells anyone where to reach us directly: an
--- advertised endpoint (invitations and presence carry it) or LAN
+-- advertised endpoint (cards and presence carry it) or LAN
 -- announcement; never with relay-only on (the Penumbra reach mode).
 --
 -- Finding (privacy review 2026-12-17, F3/F4/L2): the chat listener was
@@ -753,7 +753,7 @@ presenceInputsFast cfg = do
             | null hints -> pure Nothing
             | otherwise -> do
                 -- Accepted contacts only (finding WF-03): a pending row with a
-                -- legacy or invitation capability never publishes.
+                -- legacy capability never publishes.
                 contacts <- identityStoreAcceptedContacts store
                 let caps = [ cap | c <- contacts
                             , let cap = scCapability c, not (BS.null cap) ]
@@ -1156,7 +1156,7 @@ rendezvousPresenceRound st = do
 -- Ed25519 key and the handshake then verifies the responder's identity
 -- against the contact's full fingerprint before anything is sent.
 -- Endpoints from the record are hints only, and so are the endpoints of
--- the contact's invitation, tried after them (also with no leg enabled).
+-- the contact's stored row, tried after them (also with no leg enabled).
 connectToContact :: AppState -> Fingerprint -> IO ()
 connectToContact st fp = do
     let cfg = asConfig st
@@ -1197,7 +1197,7 @@ requestPendingContact st c
         , ccToken = scCardToken c, ccDates = CardDates 0 0, ccName = scName c, ccEndpoints = scEndpoints c
         , ccSignature = BS.empty } (scFingerprint c)
 
--- | The relays a contact waits at: from its invitation or a relay notice
+-- | The relays a contact waits at: from a relay notice
 -- (stored), and from its presence in this run; stored ones first.
 knownContactRelays :: AppConfig -> StoredContact -> IO [RelayEntry]
 knownContactRelays cfg c = do
@@ -1228,7 +1228,7 @@ connectToContactPrivate st fp c = do
     if null known
         then emitStatus st $ if null contactRelays
             then "Relay-only: no relay known for " ++ shortFingerprint fp
-                ++ " (its invitation or a session with it names them)"
+                ++ " (a session with it names them)"
             else "Relay-only: " ++ shortFingerprint fp
                 ++ " waits only at relays you have not configured; add one of them to reach it"
         else do
@@ -1238,7 +1238,7 @@ connectToContactPrivate st fp c = do
                 (newMismatchLog >>= \mismatches -> joinContactRelays st g fp known
                     ("Relays of " ++ shortFingerprint fp ++ " did not connect") mismatches))
 
--- | Fast: presence (DHT, rendezvous), invitation endpoints, then relays.
+-- | Fast: presence (DHT, rendezvous), stored endpoints, then relays.
 connectToContactFast :: AppState -> Fingerprint -> StoredContact -> IO ()
 connectToContactFast st fp c = do
     let cfg = asConfig st
@@ -1252,7 +1252,7 @@ connectToContactFast st fp c = do
     -- Direct only (owner decision 2026-12-18): no relay is joined.
     path <- readIORef (cfgPathMode cfg)
     relays <- if path == DirectOnly then pure [] else knownContactRelays cfg c
-    -- The endpoints of the contact's invitation follow
+    -- The endpoints stored with the contact follow
     -- the presence endpoints, so a contact is reachable
     -- with discovery and services off ("Manual" row of
     -- doc/recovery/USABLE-MVP.md).  Finding (AT-06,
@@ -1271,9 +1271,9 @@ connectToContactFast st fp c = do
                 ++ " through a relay...")
             void $ forkIO (contactDialThread st (connectToContactEndpoints st mismatches g fp relays []))
         [] -> emitStatus st $ case mHints of
-            Nothing -> "No presence transport enabled and no invitation endpoint for "
+            Nothing -> "No presence transport enabled and no stored address for "
                 ++ shortFingerprint fp
-            Just _ -> "No presence record and no invitation endpoint for "
+            Just _ -> "No presence record and no stored address for "
                 ++ shortFingerprint fp ++ " (peer offline?)"
         (h : rest) -> do
             emitStatus st ("Connecting to " ++ shortFingerprint fp
@@ -1368,8 +1368,8 @@ grantedCapability cfg fp = do
 -- | Resolve a contact's presence on the enabled legs.  'Nothing' when no
 -- leg is available (neither DHT participation nor a rendezvous target).
 --
--- The slot is the capability WE granted this contact when creating their
--- invitation ('deriveInvitationCapability' from our Ed25519 seed and their
+-- The slot is the capability WE granted this contact
+-- ('deriveInvitationCapability' from our Ed25519 seed and their
 -- full fingerprint), not the contact's stored capability: the stored one is
 -- the slot they granted us, which is where we publish our own presence.
 resolveContactHints :: AppState -> Fingerprint -> StoredContact -> IO (Maybe [PresenceHint])

@@ -127,7 +127,8 @@ All new work OPEN, no runtime status/evidence changed by this docs update.
       rules, signing command); parts 4 and 5 open: storage, modal. `Identity/CardAddress.hs` and
       `Identity/Bootstrap.hs` each classify hosts: make them one module.
 [ ] UVS-08 Four-section terminal UX, simple consent settings, lock and delivery.
-      A7 part 4a done 2026-12-22 (dated cards, link form, local addresses ticked); open: invitation removal, 4b (QR, save, copy).
+      A7 part 4a done 2026-12-22 (dated cards, link form, local addresses ticked); invitation removal (D22-27) done
+      2026-12-22 (A82); open: 4b (QR, save, copy), addresses of a contact refreshed from its new card.
       A7 part 1 done 2026-12-22 (changed identity warning, blocked identities, safety number;
       threat model A71-A73); part 2 done 2026-12-22 (Contacts menu, first
       contact; A75, A76); part 3 done 2026-12-22 (Manage, Blocked,

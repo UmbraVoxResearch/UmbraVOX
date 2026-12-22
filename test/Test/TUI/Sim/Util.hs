@@ -77,7 +77,6 @@ mkTestState = do
         <*> newIORef 0           -- asEmojiPage
         <*> newIORef ""          -- asEmojiSearch
         <*> newIORef 0           -- asEmojiCategory
-        <*> newIORef ""          -- asInvitationURI
 
 calcTestLayout :: Layout
 calcTestLayout = calcLayout 40 120

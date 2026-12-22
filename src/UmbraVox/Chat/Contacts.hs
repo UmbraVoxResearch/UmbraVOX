@@ -54,11 +54,11 @@ data Contact = Contact
     , contactVerified    :: !Bool
       -- ^ True only after explicit out-of-band verification.
     , contactEndpoints   :: ![InvEndpoint]
-      -- ^ User-entered or invitation endpoints; untrusted hints.
+      -- ^ User-entered or card endpoints; untrusted hints.
     , contactEd25519     :: !ByteString
-      -- ^ 32-byte Ed25519 public key (from the signed invitation).
+      -- ^ 32-byte Ed25519 public key (from the signed card or handshake).
     , contactX25519      :: !ByteString
-      -- ^ 32-byte X25519 public key (from the signed invitation).
+      -- ^ 32-byte X25519 public key (from the signed card or handshake).
     , contactState       :: !ContactState
       -- ^ The relationship (MVP-S04): only an accepted contact may chat.
     } deriving stock (Eq, Show)

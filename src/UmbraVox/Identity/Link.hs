@@ -31,7 +31,6 @@ import Data.Word (Word8)
 data LinkKind
     = LinkBootstrap
     | LinkCard
-    | LinkInvite
     deriving stock (Eq, Show, Enum, Bounded)
 
 data LinkError
@@ -47,7 +46,6 @@ linkKindName :: LinkKind -> String
 linkKindName kind = case kind of
     LinkBootstrap -> "bootstrap"
     LinkCard -> "card"
-    LinkInvite -> "invite"
 
 -- | The most payload bytes of a kind.  A bootstrap link at its limit is 4022
 -- characters, inside the 4096 an input field takes.
@@ -55,7 +53,6 @@ linkMaxPayload :: LinkKind -> Int
 linkMaxPayload kind = case kind of
     LinkBootstrap -> 3000
     LinkCard -> 512
-    LinkInvite -> 1024
 
 scheme :: String
 scheme = "umbravox://"

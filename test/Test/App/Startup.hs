@@ -287,7 +287,6 @@ testRestoredOfflineSessionsFailClosedOnSend = withDB "umbravox-startup-restored-
     emojiPageRef <- newIORef 0
     emojiSearchRef <- newIORef ""
     emojiCategoryRef <- newIORef 0
-    invitationRef <- newIORef ""
     richTextRef <- newIORef True
     let st = AppState cs selectedRef focusRef inputRef dialogBufRef richTextRef inputCursorRef
             chatScrollRef inputScrollRef
@@ -296,7 +295,6 @@ testRestoredOfflineSessionsFailClosedOnSend = withDB "umbravox-startup-restored-
             dialogTabRef renderTokenRef regenCheckboxRef dialogScrollRef selectionStartRef
             showIdentityRef
             linkTextRef linkUrlRef linkFocusRef emojiPageRef emojiSearchRef emojiCategoryRef
-            invitationRef
     sendCurrentMessage st
     sessions <- readIORef (cfgSessions cfg)
     let aliceSi = case Map.toAscList sessions of

@@ -201,7 +201,6 @@ import qualified Test.TUI.Sim.Chat as TUISimChat
 import qualified Test.TUI.Sim.Contacts as TUISimContacts
 import qualified Test.TUI.Sim.Dialogs as TUISimDialogs
 import qualified Test.TUI.Sim.Focus as TUISimFocus
-import qualified Test.TUI.Sim.Invitation as TUISimInvitation
 import qualified Test.TUI.Sim.Menu as TUISimMenu
 import qualified Test.TUI.Sim.MessageFlow as TUISimMessageFlow
 import qualified Test.TUI.Sim.Runtime as TUISimRuntime
@@ -902,7 +901,6 @@ tuiSimSuites =
     , Suite "tui-sim-contacts" TUISimContacts.runTests
     , Suite "tui-sim-dialogs" TUISimDialogs.runTests
     , Suite "tui-sim-focus" TUISimFocus.runTests
-    , Suite "tui-sim-invitation" TUISimInvitation.runTests
     , Suite "tui-sim-menu" TUISimMenu.runTests
     , Suite "tui-sim-message-flow" TUISimMessageFlow.runTests
     , Suite "tui-sim-runtime" TUISimRuntime.runTests

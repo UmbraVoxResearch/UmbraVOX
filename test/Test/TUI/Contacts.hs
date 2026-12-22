@@ -39,7 +39,7 @@ import qualified UmbraVox.Network.Transport as TCP
 import UmbraVox.TUI.ContactCard (addContactFromCard)
 import UmbraVox.TUI.Dialog (overlayBounds, promptOverlayLines, verifyOverlayLines, wrapOverlayLines, wrapWidth)
 import UmbraVox.TUI.Handshake (genIdentity)
-import UmbraVox.TUI.Input (handleDialog, handleNormal)
+import UmbraVox.TUI.Input (handleDialog, handleNewConnDlg, handleNormal)
 import UmbraVox.TUI.Layout (calcLayout)
 import UmbraVox.TUI.Menu (handleMenu)
 import UmbraVox.TUI.Modal (modalLines)
@@ -55,7 +55,7 @@ runTests = withLoopback $ do
         , testBlockedRefused, testBlockedAfterPreview, testDetailsSurviveReorder, testExpiredWhileOpen
         , testLettersDoNothing, testEmptyRequests, testMouseOnRequests, testOutgoingCancel
         , testCancelAfterAccept, testPendingNotOffered, testStaleChatRefused, testVerifyPending
-        , testVerifyNothing, testLockAtAddContact, testScreensFit, testDatedCards, testLocalTicks ]
+        , testVerifyNothing, testLockAtAddContact, testScreensFit, testDatedCards, testLocalTicks, testOldInviteLink ]
 
 -- Peers -------------------------------------------------------------------
 
@@ -652,3 +652,27 @@ testLocalTicks = do
     one <- map scEndpoints <$> contactsOf ticked
     c <- assertEq "only the ticked address is stored" (True, [[far]]) ("[x] 2 192.168.1.9" `isInfixOf` shown, one)
     pure (a && b && c && fitted)
+
+-- | A link of the removed invitations is refused with advice to ask for a
+-- contact card: nothing is stored or dialled, at Add Contact or at the
+-- typed-address prompt (D22-27).
+testOldInviteLink :: IO Bool
+testOldInviteLink = do
+    me <- mkPeer "old-invite"
+    let link = "umbravox://invite#55564940563101"
+    addLink (pSt me) (" " ++ link)
+    body <- bodyOf (pSt me)
+    labels <- labelsOf (pSt me)
+    a <- assertEq "Add Contact: a refusal that asks for a card, only Close" (True, True, [])
+        ("no longer used" `isInfixOf` body, "contact card" `isInfixOf` body, labels)
+    fitted <- screenFits "the old invitation screen" (pSt me)
+    handleDialog (pSt me) KeyEscape
+    handleNewConnDlg (pSt me) (KeyChar '2')
+    writeIORef (asDialogBuf (pSt me)) link
+    handleDialog (pSt me) KeyEnter
+    st <- status (pSt me)
+    stored <- contactsOf me
+    n <- Map.size <$> readIORef (cfgSessions (asConfig (pSt me)))
+    b <- assertEq "typed-address prompt: refused, not dialled, nothing stored" (True, False, 0, 0)
+        ("contact card" `isInfixOf` st, "Connecting" `isInfixOf` st, length stored, n)
+    pure (a && b && fitted)

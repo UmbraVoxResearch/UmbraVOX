@@ -169,11 +169,11 @@ func ReadCardURI(text string) (CardURI, error) {
 var groupRun = regexp.MustCompile(`[0-9a-f]{4}(?::[0-9a-f]{4})+`)
 
 // ReadFingerprint returns the full fingerprint the identity panel shows
-// under "Fingerprint (for invitations):" (sixteen groups).
+// under "Your fingerprint:" (sixteen groups).
 func ReadFingerprint(screen string) (string, error) {
 	lines := strings.Split(screen, "\n")
 	for i, l := range lines {
-		if !strings.Contains(l, "Fingerprint (for invitations):") {
+		if !strings.Contains(l, "Your fingerprint:") {
 			continue
 		}
 		var groups []string

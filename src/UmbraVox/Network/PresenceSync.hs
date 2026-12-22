@@ -5,14 +5,14 @@
 -- from the peer-operated DHT or an opt-in private rendezvous service.  The
 -- application side of the contract is:
 --
---   * Every slot is invitation-scoped: the capability arrives inside a
---     signed invitation ('UmbraVox.Identity.Pin.deriveInvitationCapability')
+--   * Every slot is per contact: the capability arrives in the acceptance
+--     notice ('UmbraVox.Identity.Pin.deriveInvitationCapability')
 --     and is persisted with the contact ('scCapability').  Nothing derived
 --     from a stable fingerprint, display name or address is ever used as a
 --     lookup key.
---   * A slot is one direction of one invitation and has one writer.  We
+--   * A slot is one direction of one contact and has one writer.  We
 --     publish under the capability each contact granted us (received in
---     their invitation, 'scCapability'), and resolve a contact under the
+--     their acceptance notice, 'scCapability'), and resolve a contact under the
 --     capability we granted them (re-derived from our seed and their
 --     fingerprint), pinning the inner signature to the contact's Ed25519
 --     key.  Presence v2 ('UmbraVox.Network.DHT.Presence'): the DHT record
@@ -128,7 +128,7 @@ publishPresenceRound mSt mTransport mTarget secret hints capabilities
         pure (if dhtOk || renOk then n + 1 else n)
 
 -- | A contact's presence slot: the pinned owner key and the capability
--- granted by (or received in) the invitation.
+-- granted by us, or received from the contact.
 data ContactSlot = ContactSlot
     { csOwner      :: !ByteString   -- ^ contact Ed25519 public key (32 bytes)
     , csCapability :: !ByteString   -- ^ 32-byte capability

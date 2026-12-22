@@ -43,7 +43,7 @@ rendezvousPort = 19208
 ownerSecret :: BS.ByteString
 ownerSecret = BS.pack [41 .. 72]
 
--- | A contact capability exactly as an invitation v2 carries it.
+-- | A contact capability exactly as a contact holds it.
 capability :: BS.ByteString
 capability = BS.pack [7 .. 38]
 

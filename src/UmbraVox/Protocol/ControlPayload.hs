@@ -12,7 +12,7 @@
 --   rule; see 'UmbraVox.Crypto.Signal.DoubleRatchet.NoSendingChain').
 -- * Relay notice, @0xFF "UVRL" 0x01 count(1) relay*@ (T04 item 5B): the
 --   relays we wait at for the contact of this session, each as in
---   invitation version 3 ('UmbraVox.Identity.Pin.encodeInvRelays'); a count
+--   the identity store ('UmbraVox.Identity.Pin.encodeInvRelays'); a count
 --   of 0 says we wait at none.  Decoding is strict: more than
 --   'UmbraVox.Identity.Pin.invitationMaxRelays' relays, a malformed relay
 --   or trailing bytes refuse the whole notice.
@@ -21,7 +21,7 @@
 --   presence capability I issue you" (the sender's
 --   'UmbraVox.Identity.Pin.deriveInvitationCapability' for the receiver: the
 --   receiver publishes its presence and parks at relays under it, the
---   sender looks it up; one direction per issuer, as with invitations).
+--   sender looks it up; one direction per issuer).
 --   Sent at the start of every session pinned to an accepted contact, so an
 --   interrupted acceptance is reconciled at the next session with the exact
 --   peer.  The receiver promotes its pending row of that exact pinned

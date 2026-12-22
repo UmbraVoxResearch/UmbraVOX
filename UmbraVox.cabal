@@ -795,7 +795,6 @@ test-suite umbravox-test
     Test.TUI.Sim.Workflows
     Test.TUI.Sim.Runtime
     Test.TUI.Sim.MessageFlow
-    Test.TUI.Sim.Invitation
     Test.Tools.Complexity
     Test.Tools.FStarVerify
     Test.Tools.FetchReferences

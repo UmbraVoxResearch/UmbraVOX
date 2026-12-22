@@ -5,7 +5,7 @@
 -- one contact; its plaintext is a sequence of hints:
 --
 --   * 'DirectHint': an address to dial (the endpoint format of
---     invitations and rendezvous records, entry version 1);
+--     cards and rendezvous records, entry version 1);
 --   * 'ViaRelay': reach me through this relay (entry version 2): the
 --     reader derives the rendezvous id of this slot for that relay and
 --     joins it;

@@ -3,7 +3,7 @@
 --
 -- The rendezvous service is /opt-in/: a user may self-host it, use a
 -- project-operated instance, or run without any service at all (LAN, DHT
--- and manual invitations remain fully functional).  It is never a central
+-- and contact cards remain fully functional).  It is never a central
 -- dependency and never receives plaintext identities.
 --
 -- == Protocol
@@ -24,7 +24,7 @@
 -- == Access control and privacy
 --
 -- The lookup key is @SHA-256(domain || namespace || capability)@ where the
--- capability comes only from an invitation.  The service never sees the
+-- capability comes only from the contact's acceptance notice.  The service never sees the
 -- capability, a display name, or a stable fingerprint; it sees only the
 -- opaque key, the record owner's public key and the opaque payload.  Only a
 -- party holding the capability can compute the key, so only invited parties
@@ -296,7 +296,7 @@ decodeResponse bs
 ------------------------------------------------------------------------
 
 -- | Derive an opaque rendezvous lookup key from the service namespace and
--- an invitation capability.  The capability never leaves the invitees.
+-- a contact capability.  The capability never leaves the two contacts.
 rendezvousLookupKey :: ByteString -> ByteString -> IO ByteString
 rendezvousLookupKey ns capability
     | BS.null ns || BS.length ns > 64 =

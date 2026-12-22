@@ -137,7 +137,7 @@ testEntry = do
     pure (a && b && c)
 
 -- | Presence hints: round trip of every kind, the direct entry identical
--- to the invitation/rendezvous endpoint encoding, strict decoding.
+-- to the card/rendezvous endpoint encoding, strict decoding.
 testHints :: IO Bool
 testHints = do
     let key = BS.pack [0 .. 31]

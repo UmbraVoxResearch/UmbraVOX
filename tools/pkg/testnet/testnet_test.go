@@ -288,7 +288,7 @@ func TestQEMUArgs(t *testing.T) {
 
 func TestReadFingerprintFromPanel(t *testing.T) {
 	s := NewScreen(12, 80)
-	s.Write([]byte("\x1b[3;1H│ Fingerprint (for invitations):    │ chat"))
+	s.Write([]byte("\x1b[3;1H│ Your fingerprint:                 │ chat"))
 	rows := []string{"0000:1111:2222:3333", "4444:5555:6666:7777", "8888:9999:aaaa:bbbb", "cccc:dddd:eeee:ffff"}
 	for i, r := range rows {
 		s.Write([]byte("\x1b[" + string(rune('4'+i)) + ";1H│        " + r + "        │ text 1234"))
@@ -587,7 +587,7 @@ func TestContactScreensMatchSource(t *testing.T) {
 	lacks(t, "src/UmbraVox/TUI/Dialog.hs", `titleSeg  = "\x2500 " ++ title ++ " "`,
 		`top = "\x250C" ++ titleSeg`)
 	lacks(t, "src/UmbraVox/TUI/Contacts/AddContact.hs",
-		`DlgPrompt "Add Contact: paste a card or invitation link"`, `"Contact Card"`, `[("Send Request", send)`,
+		`DlgPrompt "Add Contact: paste a contact card link"`, `"Contact Card"`, `[("Send Request", send)`,
 		`, "Fingerprint:" ] ++ map ("  " ++) (fingerprintRows fp)`)
 	lacks(t, "src/UmbraVox/TUI/Contacts/Requests.hs",
 		`"Contact Requests" body actions`, `header = "Incoming: " ++ show (length requests) ++ "   Outgoing`,
@@ -662,7 +662,7 @@ func checkPanelTexts(t *testing.T) {
 		}
 	}
 	render := source(t, "src/UmbraVox/TUI/Render.hs")
-	if !strings.Contains(render, `" Fingerprint (for invitations):"`) {
+	if !strings.Contains(render, `" Your fingerprint:"`) {
 		t.Error("Render.hs lacks the fingerprint header")
 	}
 	// Term.Prompt waits for the client to consume a typed value: every
