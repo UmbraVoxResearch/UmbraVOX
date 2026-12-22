@@ -3,7 +3,8 @@
 # Full gates on the exact tree, no LLM. Writes gates-result.txt (PASS/FAIL) and gates-fail.txt (excerpts).
 #   gates.sh             every gate, in this checkout
 #   gates.sh --group 1   build, test, strict, ./uv check --group 1   (gates-split.sh runs both groups,
-#   gates.sh --group 2   ./uv check --group 2                         each in its own frozen checkout)
+#   gates.sh --group 2   ./uv sbom, ./uv check --group 2              each in its own frozen checkout)
+# ./uv sbom runs before every check that includes the sbom gate (no argument and group 2).
 # A group runs only on a clean tree, and its result names the group, the run (GATES_RUN), the commit and
 # the steps that passed.
 cd "$(dirname "$(readlink -f "$0")")/../.." || exit 2
@@ -43,6 +44,11 @@ gate_strict() {
   strings $G/gate-strict-vm.log | grep -aq "^All tests passed" && [ $rc -eq 0 ] || { { echo "rc=$rc"; strings $G/gate-strict-vm.log | grep -aE "FAIL|Exception" | head -40; } | fail strict; exit 1; }
   ok strict
 }
+gate_sbom() {
+  step sbom ./uv sbom; rc=$?
+  [ $rc -eq 0 ] || { { echo "rc=$rc"; strings $G/gate-sbom.log | tail -20; } | fail sbom; exit 1; }
+  ok sbom
+}
 gate_check() {
   step check ./uv check ${group:+--group $group}; rc=$?
   # VM boot noise (systemd "FAILED", boot loader "video mode") is not a gate result; red [UV] lines are.
@@ -54,6 +60,7 @@ gate_check() {
 
 [ -z "$group" ] || pristine || { git status --porcelain | head -20 | fail dirty-tree; exit 1; }
 if [ "$group" != 2 ]; then gate_build; gate_test; gate_strict; fi
+if [ "$group" != 1 ]; then gate_sbom; fi
 gate_check
 if [ -n "$group" ]; then
   pristine || { { git rev-parse HEAD; git status --porcelain | head -20; } | fail tree-changed; exit 1; }

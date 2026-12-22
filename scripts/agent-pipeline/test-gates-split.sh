@@ -3,7 +3,7 @@
 # Verdict tests of gates.sh and gates-split.sh without a VM: a throwaway repository under build/test-tmp
 # holds the real scripts (and vmslot.sh) and a fake ./uv whose steps print what the real ones print.
 # FAKE_RED/FAKE_KILL/FAKE_SLOW/FAKE_MOVE=<step> make that step fail, kill its gates.sh, hang, or move
-# the checkout's HEAD; the steps are build, test, strict, check1, check2 and check (no group).
+# the checkout's HEAD; the steps are build, test, strict, sbom, check1, check2 and check (no group).
 set -u
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR
 export LC_ALL=C
@@ -24,7 +24,7 @@ cat > "$F/uv" <<'UV'
 cd "$(dirname "$0")" || exit 2
 case "$*" in
   build) step=build ;; test) step=test ;; "test secure-mvp-strict") step=strict ;;
-  check) step=check ;; "check --group "[12]) step=check$3 ;; *) echo "FAIL unknown: $*"; exit 2 ;;
+  sbom) step=sbom ;; check) step=check ;; "check --group "[12]) step=check$3 ;; *) echo "FAIL unknown: $*"; exit 2 ;;
 esac
 mkdir -p build/vm-output dist
 : > build/vm-output/cabal-build.log; : > build/vm-output/cabal-build-strict.log; : > build/vm-output/vm-exec.log
@@ -51,18 +51,23 @@ split() { : > "$FAKE_LOG"; (cd "$F" && env "$@" bash scripts/agent-pipeline/gate
 passes() { [ $rc -eq 0 ] && grep -q "^PASS commit=${commit:-$good} " "$RES"; }
 fails_with() { [ $rc -ne 0 ] && head -1 "$RES" | grep -q '^FAIL ' && ! grep -q '^PASS' "$RES" && grep -qE "$1" "$RES"; }
 ran() { grep -c "^$1 end" "$FAKE_LOG"; }
-# Do the two groups' steps overlap in time?  Group 2 is the single step check2.
-overlap() { awk '$1=="check2"{if($2=="start")a=$3; else b=$3; next} {if(!c)c=$3; d=$3} END{exit !(a<d && c<b)}' "$FAKE_LOG"; }
+# Do the two groups' steps overlap in time?  Group 2 is sbom and check2.
+overlap() { awk '$1=="sbom"||$1=="check2"{if(!a)a=$3; b=$3; next} {if(!c)c=$3; d=$3} END{exit !(a<d && c<b)}' "$FAKE_LOG"; }
+# Did step $1 run before step $2 ended?
+before() { awk -v x="$1" -v y="$2" '$1==x && $2=="end"{s=1} $1==y && $2=="start"{exit !s}' "$FAKE_LOG"; }
 slots=$F/build/worktrees/.vm-slots; mkdir -p "$slots"
 
 split; check "all pass" passes
-check "every step ran once" [ "$(ran build) $(ran test) $(ran strict) $(ran check1) $(ran check2)" = "1 1 1 1 1" ]
+check "every step ran once" [ "$(ran build) $(ran test) $(ran strict) $(ran sbom) $(ran check1) $(ran check2)" = "1 1 1 1 1 1" ]
+check "the SBOM is generated before group 2's check" before sbom check2
 check "both groups ran at once" overlap
 
 split FAKE_RED=test;   check "red step in group 1" fails_with "group 1 result: FAIL test "
 check "group 2 still ran" [ "$(ran check2)" = 1 ]
 split FAKE_RED=check1; check "red check in group 1" fails_with "group 1 result: FAIL check "
 split FAKE_RED=check2; check "red step in group 2" fails_with "group 2 result: FAIL check "
+split FAKE_RED=sbom;   check "SBOM generation failed" fails_with "group 2 result: FAIL sbom "
+check "no check without an SBOM" [ "$(ran check2)" = 0 ]
 split FAKE_KILL=strict; check "killed step" fails_with "group 1 result: FAIL unfinished"
 split FAKE_MOVE=check2; check "HEAD moved during a step" fails_with "group 2 result: FAIL tree-changed"
 
@@ -110,7 +115,9 @@ done
 # gates.sh without arguments: everything in one checkout
 full() { : > "$FAKE_LOG"; (cd "$F" && env "$@" bash scripts/agent-pipeline/gates.sh) > "$T/out.log" 2>&1; rc=$?; }
 full; check "gates.sh alone passes" eval '[ $rc -eq 0 ] && grep -q "^PASS tree=" "$F/build/test-tmp/goose/gates-result.txt"'
-check "gates.sh alone runs the whole check" [ "$(ran build) $(ran test) $(ran strict) $(ran check)" = "1 1 1 1" ]
+check "gates.sh alone runs the whole check" [ "$(ran build) $(ran test) $(ran strict) $(ran sbom) $(ran check)" = "1 1 1 1 1" ]
+check "gates.sh alone generates the SBOM before the check" before sbom check
+full FAKE_RED=sbom; check "gates.sh alone: SBOM generation failed" eval '[ $rc -ne 0 ] && grep -q "^FAIL sbom " "$F/build/test-tmp/goose/gates-result.txt"'
 full FAKE_RED=check; check "gates.sh alone: red check" eval '[ $rc -ne 0 ] && grep -q "^FAIL check " "$F/build/test-tmp/goose/gates-result.txt"'
 
 if [ $fails -eq 0 ]; then rm -rf "$T"; echo "gates-split tests: PASS"; else echo "gates-split tests: $fails FAILED (fixture kept: $T)"; exit 1; fi

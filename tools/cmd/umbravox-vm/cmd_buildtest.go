@@ -385,7 +385,11 @@ func runAll() int {
 	if code := execInVM(allCmd(), qemu.ProfileDev, 60*time.Minute); code != 0 {
 		return code
 	}
-	// Host-side checks
+	// Host-side checks; the sbom gate verifies the SBOM of this checkout, so
+	// it is generated first.
+	if code := runSBOM(nil); code != 0 {
+		return code
+	}
 	return runCheck(nil)
 }
 

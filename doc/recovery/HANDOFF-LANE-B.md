@@ -7,6 +7,13 @@ lanes end.
 
 ## State
 
+- 2026-12-22, **B13 follow-up (uncommitted; the lead reviews): the `sbom` gate fails closed.** It only
+  verifies: `build/sbom.cdx.json` missing, unreadable, older than 7 days or different (timestamp apart)
+  from the SBOM of the checkout is a failure; before, a missing file was a warning. `gates.sh` (no argument
+  and `--group 2`) runs `./uv sbom` as its own step first; `./uv` without arguments generates it too.
+  `./uv sbom` now fails on an unreadable input (before: a warning and a shorter SBOM). Run: host Go tests
+  and vet rc 0; `test-gates-split.sh` 37 of 37; `./uv check sbom` red without the file, `./uv sbom` then
+  `check sbom` passed (47 components); `./uv check lint`, `license`, `format` passed. No VM job.
 - 2026-12-22, **B13 done (uncommitted; the lead reviews): split and frozen full gates.** `./uv check`
   takes every gate from one table (`tools/cmd/umbravox-vm/check_gates.go`); without arguments it runs the
   same 16 gates in the same order (generated-drift report-only there), `--group 1` is isa-baseline and dist
@@ -1048,6 +1055,8 @@ lanes end.
 
 - B13, HANDOFF.md section 2: "2026-12-22, lane B — the full gates can run split over two VMs on a frozen
   commit (`bash scripts/agent-pipeline/gates-split.sh <commit>`); `./uv check --group 1|2`."
+- B13, CHANGELOG.txt (UNRELEASED): "infra: `./uv check sbom` fails on a missing or stale SBOM; `./uv sbom`
+  fails on an unreadable input; the full gates generate it first."
 - B13, CHANGELOG.txt (UNRELEASED): "infra: one gate table for `./uv check`, with two groups;
   `gates-split.sh` runs the full gates of one commit on two VMs, fail closed."
 - B13, TODO.txt: "[x] split and frozen full gates (lane B B13); [ ] first split run on a real batch,

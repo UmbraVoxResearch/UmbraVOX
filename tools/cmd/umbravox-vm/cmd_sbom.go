@@ -3,11 +3,13 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 
@@ -31,55 +33,40 @@ type (
 // shared with the package SBOM; the component readers below read the
 // build's dependency set (the package SBOM reads what a package holds).
 
-func runSBOM(_ []string) int {
-	root, err := repo.Root()
-	if err != nil {
-		log.Fail("sbom", fmt.Sprintf("find repo root: %v", err))
-		return 1
-	}
+// sbomPath is where `./uv sbom` writes and `./uv check sbom` reads.
+func sbomPath(root string) string { return filepath.Join(root, "build", "sbom.cdx.json") }
 
+// buildSBOM is the inventory of the checkout at root.  An input that cannot be
+// read, or a version that cannot be found, is an error: an SBOM with a part
+// silently missing is never written or accepted.  Apart from the timestamp it
+// depends only on the checkout's files.
+func buildSBOM(root string) (cdxBOM, error) {
 	var components []cdxComp
-	licenses := map[string]bool{}
-	note := func(comps []cdxComp) {
-		components = append(components, comps...)
-		for _, c := range comps {
-			for _, lw := range c.Licenses {
-				if lw.License != nil {
-					licenses[lw.License.ID] = true
-				}
-				if lw.Expression != "" {
-					licenses[lw.Expression] = true
-				}
-			}
+	for _, scan := range []func(string) ([]cdxComp, error){
+		// Haskell deps from cabal.project.freeze.
+		scanCabalFreeze,
+		// C linked into the library, from csrc/PROVENANCE.tsv.  Since
+		// 2026-12-15 (M36D.PROV) the C components are what the registry
+		// says is linked (roles runtime and link-probe), checked against
+		// the cabal file by `./uv check provenance`; files compiled
+		// nowhere are not components.
+		dist.ProvenanceComponents,
+		// Go deps from tools/go.mod.
+		scanGoMod,
+		// Nix deps from flake.lock.
+		scanFlakeLock,
+	} {
+		comps, err := scan(root)
+		if err != nil {
+			return cdxBOM{}, err
 		}
+		components = append(components, comps...)
 	}
-
-	// --- 1. Haskell deps from cabal.project.freeze ---
-	note(scanCabalFreeze(root))
-
-	// --- 2. C linked into the library, from csrc/PROVENANCE.tsv ---
-	// Since 2026-12-15 (M36D.PROV) the C components are what the registry
-	// says is linked (roles runtime and link-probe), checked against the
-	// cabal file by `./uv check provenance`; files compiled nowhere are not
-	// components.  A registry that cannot be read fails the SBOM.
-	cComps, err := dist.ProvenanceComponents(root)
-	if err != nil {
-		log.Fail("sbom", fmt.Sprintf("%s: %v", dist.ProvenancePath, err))
-		return 1
-	}
-	note(cComps)
-
-	// --- 5. Go deps from tools/go.mod ---
-	note(scanGoMod(root))
-
-	// --- 6. Nix deps from flake.lock ---
-	note(scanFlakeLock(root))
-
-	// --- 7. Read VERSION ---
 	version := readVersion(root)
-
-	// --- Build CycloneDX 1.5 ---
-	bom := cdxBOM{
+	if version == "unknown" {
+		return cdxBOM{}, fmt.Errorf("no version in src/UmbraVox/Version.hs")
+	}
+	return cdxBOM{
 		BOMFormat:   "CycloneDX",
 		SpecVersion: "1.5",
 		Version:     1,
@@ -95,38 +82,134 @@ func runSBOM(_ []string) int {
 			},
 		},
 		Components: components,
-	}
+	}, nil
+}
 
+// countLicenses counts the distinct licenses the components name.
+func countLicenses(comps []cdxComp) int {
+	licenses := map[string]bool{}
+	for _, c := range comps {
+		for _, lw := range c.Licenses {
+			if lw.License != nil {
+				licenses[lw.License.ID] = true
+			}
+			if lw.Expression != "" {
+				licenses[lw.Expression] = true
+			}
+		}
+	}
+	return len(licenses)
+}
+
+// writeSBOM generates the SBOM of the checkout at root into path.
+func writeSBOM(root, path string) (cdxBOM, error) {
+	bom, err := buildSBOM(root)
+	if err != nil {
+		return bom, err
+	}
 	data, err := json.MarshalIndent(bom, "", "  ")
 	if err != nil {
-		log.Fail("sbom", fmt.Sprintf("marshal JSON: %v", err))
+		return bom, fmt.Errorf("marshal JSON: %w", err)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return bom, err
+	}
+	return bom, os.WriteFile(path, append(data, '\n'), 0o644)
+}
+
+func runSBOM(_ []string) int {
+	root, err := repo.Root()
+	if err != nil {
+		log.Fail("sbom", fmt.Sprintf("find repo root: %v", err))
 		return 1
 	}
-
-	outDir := filepath.Join(root, "build")
-	if err := os.MkdirAll(outDir, 0o755); err != nil {
-		log.Fail("sbom", fmt.Sprintf("create build dir: %v", err))
+	bom, err := writeSBOM(root, sbomPath(root))
+	if err != nil {
+		log.Fail("sbom", err.Error())
 		return 1
 	}
+	log.OK("sbom", fmt.Sprintf("SBOM generated: %d components, %d licenses",
+		len(bom.Components), countLicenses(bom.Components)))
+	log.Info("sbom", sbomPath(root))
+	return 0
+}
 
-	outPath := filepath.Join(outDir, "sbom.cdx.json")
-	if err := os.WriteFile(outPath, append(data, '\n'), 0o644); err != nil {
-		log.Fail("sbom", fmt.Sprintf("write %s: %v", outPath, err))
+// verifySBOM checks the file at path against the checkout at root: it must be
+// there, readable, a CycloneDX document with at least 10 components, at most 7
+// days old, and, timestamp apart, equal to the SBOM generated from the
+// checkout now (a file left from another commit is stale).
+func verifySBOM(root, path string) (cdxBOM, error) {
+	bom, age, err := readSBOM(path)
+	if err != nil {
+		return bom, err
+	}
+	switch {
+	case bom.BOMFormat != "CycloneDX" || bom.SpecVersion == "":
+		return bom, fmt.Errorf("not a CycloneDX document (bomFormat %q, specVersion %q)", bom.BOMFormat, bom.SpecVersion)
+	case len(bom.Components) < 10:
+		return bom, fmt.Errorf("only %d component(s); expected at least 10", len(bom.Components))
+	case age > 7*24*time.Hour:
+		return bom, fmt.Errorf("%.0f days old (max 7); run './uv sbom'", age.Hours()/24)
+	}
+	want, err := buildSBOM(root)
+	if err != nil {
+		return bom, fmt.Errorf("cannot generate the SBOM to compare with: %w", err)
+	}
+	if !sameSBOM(bom, want) {
+		return bom, fmt.Errorf("stale: it does not describe this checkout; run './uv sbom'")
+	}
+	return bom, nil
+}
+
+// readSBOM reads and parses the file at path and returns its age.
+func readSBOM(path string) (bom cdxBOM, age time.Duration, err error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return bom, 0, fmt.Errorf("missing or unreadable (run './uv sbom'): %w", err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return bom, 0, fmt.Errorf("unreadable: %w", err)
+	}
+	if err := json.Unmarshal(data, &bom); err != nil {
+		return bom, 0, fmt.Errorf("not valid JSON: %w", err)
+	}
+	return bom, time.Since(info.ModTime()), nil
+}
+
+// sameSBOM compares two SBOMs without their timestamps.
+func sameSBOM(a, b cdxBOM) bool {
+	a.Metadata.Timestamp, b.Metadata.Timestamp = "", ""
+	x, errA := json.Marshal(a)
+	y, errB := json.Marshal(b)
+	return errA == nil && errB == nil && bytes.Equal(x, y)
+}
+
+// checkSBOM is `./uv check sbom`: it verifies the SBOM and never writes it
+// (the full gates generate it first, as a step of their own).
+func checkSBOM() int {
+	log.Info(tag, "Checking SBOM (build/sbom.cdx.json)...")
+	root, err := repo.Root()
+	if err != nil {
+		log.Fail(tag, err.Error())
 		return 1
 	}
-
-	log.OK("sbom", fmt.Sprintf("SBOM generated: %d components, %d licenses", len(components), len(licenses)))
-	log.Info("sbom", outPath)
+	bom, err := verifySBOM(root, sbomPath(root))
+	if err != nil {
+		log.Fail(tag, "SBOM: build/sbom.cdx.json: "+err.Error())
+		return 1
+	}
+	log.OK(tag, fmt.Sprintf("SBOM: passed (specVersion=%s components=%d, matches this checkout)",
+		bom.SpecVersion, len(bom.Components)))
 	return 0
 }
 
 // scanCabalFreeze parses cabal.project.freeze for "any.<pkg> ==<version>" lines.
-func scanCabalFreeze(root string) []cdxComp {
+func scanCabalFreeze(root string) ([]cdxComp, error) {
 	path := filepath.Join(root, "cabal.project.freeze")
 	f, err := os.Open(path)
 	if err != nil {
-		log.Warn("sbom", fmt.Sprintf("cabal.project.freeze: %v", err))
-		return nil
+		return nil, fmt.Errorf("cabal.project.freeze: %w", err)
 	}
 	defer f.Close()
 
@@ -151,7 +234,10 @@ func scanCabalFreeze(root string) []cdxComp {
 			PURL:     fmt.Sprintf("pkg:hackage/%s@%s", name, ver),
 		})
 	}
-	return comps
+	if err := scanner.Err(); err != nil || len(comps) == 0 {
+		return nil, fmt.Errorf("cabal.project.freeze: no packages read (%v)", err)
+	}
+	return comps, nil
 }
 
 // hackageLicense returns the license of a Haskell package of the freeze
@@ -173,12 +259,11 @@ func hackageLicense(pkg string) []cdxLicWrap {
 }
 
 // scanGoMod parses tools/go.mod for require directives.
-func scanGoMod(root string) []cdxComp {
+func scanGoMod(root string) ([]cdxComp, error) {
 	path := filepath.Join(root, "tools", "go.mod")
 	f, err := os.Open(path)
 	if err != nil {
-		log.Warn("sbom", fmt.Sprintf("tools/go.mod: %v", err))
-		return nil
+		return nil, fmt.Errorf("tools/go.mod: %w", err)
 	}
 	defer f.Close()
 
@@ -215,7 +300,10 @@ func scanGoMod(root string) []cdxComp {
 			}
 		}
 	}
-	return comps
+	if err := scanner.Err(); err != nil {
+		return nil, fmt.Errorf("tools/go.mod: %w", err)
+	}
+	return comps, nil
 }
 
 func goModComp(mod, ver string) cdxComp {
@@ -242,12 +330,11 @@ func goLicense(mod string) []cdxLicWrap {
 }
 
 // scanFlakeLock parses flake.lock for nix dependency pins.
-func scanFlakeLock(root string) []cdxComp {
+func scanFlakeLock(root string) ([]cdxComp, error) {
 	path := filepath.Join(root, "flake.lock")
 	data, err := os.ReadFile(path)
 	if err != nil {
-		log.Warn("sbom", fmt.Sprintf("flake.lock: %v", err))
-		return nil
+		return nil, fmt.Errorf("flake.lock: %w", err)
 	}
 
 	var lock struct {
@@ -261,8 +348,7 @@ func scanFlakeLock(root string) []cdxComp {
 		} `json:"nodes"`
 	}
 	if err := json.Unmarshal(data, &lock); err != nil {
-		log.Warn("sbom", fmt.Sprintf("flake.lock parse: %v", err))
-		return nil
+		return nil, fmt.Errorf("flake.lock: %w", err)
 	}
 
 	var comps []cdxComp
@@ -287,7 +373,9 @@ func scanFlakeLock(root string) []cdxComp {
 			PURL: purl,
 		})
 	}
-	return comps
+	// Map order is random; the SBOM of one checkout is always the same.
+	sort.Slice(comps, func(i, j int) bool { return comps[i].Name < comps[j].Name })
+	return comps, nil
 }
 
 // readVersion extracts the version string from src/UmbraVox/Version.hs.

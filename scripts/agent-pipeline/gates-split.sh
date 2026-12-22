@@ -97,7 +97,7 @@ done
 
 # Why group $1 (exit status $2) does not count as passed; nothing when it does.
 judge() {
-  local wt=$MAIN/build/worktrees/split-$1 steps=check line
+  local wt=$MAIN/build/worktrees/split-$1 steps=sbom,check line
   [ "$1" != 1 ] || steps=build,test,strict,check
   [ "$2" -eq 0 ] || echo "group $1 ended with status $2"
   line=$(cat "$wt/build/test-tmp/goose/gates-result.txt") || { echo "group $1 has no readable result"; return; }

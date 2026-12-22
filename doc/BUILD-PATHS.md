@@ -259,7 +259,9 @@ test-network image (`./uv vm build-testnet-image`).
 ```
 ./uv check                        All gates (one table: tools/cmd/umbravox-vm/check_gates.go)
 ./uv check --group 1              isa-baseline, dist (needs ./uv build first)
-./uv check --group 2              every other gate of the full run; needs no build
+./uv check --group 2              every other gate of the full run; needs no build, but
+                                  ./uv sbom first (the sbom gate fails on a missing,
+                                  unreadable, old or differing build/sbom.cdx.json)
                                   (scripts/agent-pipeline/gates-split.sh runs both on a commit)
   ├── lint                         Tabs, line length, trailing newlines
   ├── format                       Code formatting
