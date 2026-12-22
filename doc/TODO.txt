@@ -104,8 +104,8 @@ All new work OPEN, no runtime status/evidence changed by this docs update.
       ListRelaysReply 0x0E, 32 kept, 8/3000 bytes answered, once per requester per
       minute; the client lists in Settings > Discovery > 6 and never uses a listed relay
       before the user adds it through the relays prompt; suites relay-announce (new),
-      relay-runtime, options; threat model A70; lane A, review fixed 2026-12-22, uncommitted when
-      written); open:
+      relay-runtime, options; threat model A70; lane A, on main since
+      2026-12-22); open:
       T01/T03 review of the announcement values, where the list lives in the final UX
       (A6 modal), the crowd-out of honest announcements (32 Sybil identities that
       re-store fill every index and listing: one entry per announcing address, or a
@@ -115,6 +115,9 @@ All new work OPEN, no runtime status/evidence changed by this docs update.
 [ ] UVS-06 Automatic authorized direct/live relay, first contact, NAT/quota/failover.
 [ ] UVS-07 Replaceable signed bootstrap and independent operator paths.
 [ ] UVS-08 Four-section terminal UX, simple consent settings, lock and delivery.
+      A7 part 1 done 2026-12-22 (changed identity warning, blocked identities, safety number;
+      threat model A71-A73); open: part 2 (Contacts menu, first contact), part 3 (management),
+      part 4 (URI standard, card fields with a 14-day default expiry (D22-14), QR view and save)
       2026-12-18: MVP-S08 simple settings built (requests none|card, relay-only, migration of the stored stop; lane A, uncommitted when written); open: T01/T03 review of the two store keys, independent review, WF-09 lock, four-section UX, delivery.
       2026-12-19: A2 strict surface allowlist built (one capability table for rendering and dispatch; CLI, option-key and headless routes; profile/build wording; lane A, uncommitted when written); open: independent review of A2, REV-02/REV-03 on the installed strict package, four-section UX, delivery.
       2026-12-19: A3 Lock built (WF-09, UAT-23: Ctrl+L / F3 > Lock / Privacy panel x; teardown and secret release shared by Lock, Quit and the headless exit; locked screen with Unlock and Quit; lock generation; Reset asks for the passphrase and writes the store; status wording "IDENTITY STORED ON THIS DEVICE / MESSAGES NOT SAVED" replaces EPHEMERAL; lane A, uncommitted when written); open: independent review, the exit warning when live messages are not saved, four-section UX, delivery.
@@ -123,6 +126,7 @@ All new work OPEN, no runtime status/evidence changed by this docs update.
       2026-12-18: ./uv build -> dist/ (linux-x86_64 strict), ./uv check dist; open: reproducibility check, release consuming dist/, builder qualification (T08).
 [ ] UVS-09 Exact installed AT-01..16 applicable plus UAT-01..33 and all proof/strict/adversarial evidence.
 [ ] UVS-10 Candidate reproducibility, packaging, SBOM, operator and user instructions, owner-controlled signatures.
+      B14 (D22-13): no Go function over complexity 8, and the Go part of `check complexity` can fail
 [ ] UVS-11 Independent closure, exact owner release decision T08, no missing gates.
 UVS-12: R3.1+ continuation (existing deferred work ledger remains binding).
 

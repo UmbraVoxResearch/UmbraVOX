@@ -10,8 +10,8 @@ documents it points to. It is a map, not evidence: evidence lives in
 `doc/recovery/MVP-IMPLEMENTATION-STATUS.md`, `doc/TODO.txt`,
 `doc/assurance-matrix.md` and the commit messages.
 
-Last updated: 2026-12-19 (this commit: S08 simple settings, committed
-locally, not pushed; full gates run on the batch before push).
+Last updated: 2026-12-22 (this commit: the three lanes combined on `lane-a`
+for the full gates; `origin/main` is 3ab3b934, whose full gates passed).
 
 ## 0. Read first, in this order
 
@@ -57,6 +57,15 @@ locally, not pushed; full gates run on the batch before push).
 ## 2. State (existing baseline, with 2026-12-18 amendment)
 
 **Latest owner direction:** MVP-S01–S12 and MVP-BUILD-01 approved (2026-12-18). New work UVS-00–11, UVS-BUILD-01 and UAT-01–33 OPEN except as stated below. Static WF-01..10 documented in FINISH-PRODUCTION-MVP.md. Preserve all previous results as historical candidate evidence; current required gates must re-run on exact candidate.
+
+**Current state (2026-12-22, lead; replaces the wrap-up below where they differ):**
+- `origin/main` = 3ab3b934: A5 part 5 (N1) and B11, full gates passed (build, 13 shards, strict, check).
+- On `lane-a`, waiting for the split full gates (`scripts/agent-pipeline/gates-split.sh`, first run):
+  owner decisions D22-01 to D22-14, B13 (split gates; the SBOM gate fails without a current SBOM), A5
+  part 6 (announcement limit), A7 part 1 (changed identity, blocked identities, safety number:
+  `HANDOFF-LANE-C.md`). When it says PASS, that commit is pushed and the lanes start from it.
+- In work: lane A the rest of A5 (section 3); lane B A6 (planned, owner questions open) and B14 (D22-13);
+  lane C A7 part 2 (Contacts menu, first contact), then parts 3 and 4, then A8. A10 last.
 
 **Wrap-up 2026-12-19 22:30 UTC (owner: approaching limits; pipeline stopped, nothing running):**
 - Lane A (main checkout): review queue (`REVIEW-2026-12-18-v0.7.0.md` section 5) A1-A4 done; A5 parts
@@ -1890,19 +1899,18 @@ In progress:
 
 **How the work is run (2026-12-22):** the WIP branches are restored. goose and its drivers are not
 used (z.ai usage exhausted). The method is `doc/recovery/AGENT-PIPELINE.md` "Current worker": three lanes
-in worktrees, VM jobs through `scripts/dev/vmslot.sh`. Lane A does N2, N3, then A9; lane B B11, B13, A6,
-B12; lane C A7, then A8.
+in worktrees, VM jobs through `scripts/dev/vmslot.sh`. Lane A does N2, N3, then A9; lane B A6, B14, B12
+(B11 and B13 done); lane C A7, then A8.
 
 **Immediately next (2026-12-19; N1 line 2026-12-22):** (a) the remainder of A5, the next `[ ]`
 of the review queue, section 5, in this order: N2 distinct networks, then the
 Dandelion arrival check, then N3 cached and decoy lookups, then client
 self-announcement (section 2, "part 6", for the owner's answers of
 2026-12-22; UAT-13/15/16/18/19 on the installed package); the announcement
-limit (part 6) is built, uncommitted, awaiting the lead's review;
+limit (part 6) is built and reviewed;
 N1 relay announcement is built (A5 part 5, section 2, "A5 Relay
 announcements in the DHT, part 5 (N1)"; 2026-12-22: restored in the lane A
-worktree, its review fixed and its checks run there, uncommitted, awaiting
-the lead's review and the full gates; its wire values are T01/T03 open); Dandelion++ publication is
+worktree, reviewed and on main since its full gates passed; its wire values are T01/T03 open); Dandelion++ publication is
 built (A5 part 4, section 2, "A5 Dandelion++ publication of presence
 records, part 4"; its reviews are fixed, B1 of the first (how the fail-safe
 checks, whose lookup shows the storers the stem, is an owner item), B1

@@ -1,3 +1,19 @@
+Changed contact identity, blocked identities, safety number (queue A7, part 1; 2026-12-22; UNRELEASED)
+- Another identity answering a dial that is pinned to a contact is refused
+  on every dial path, before anything about the user is sent, and shown in
+  one dialog, "Contact Identity Changed". It offers no way to accept or
+  re-pin. The contact's other routes are still tried, each pinned.
+- A typed address that any stored contact has (pending and shared ones
+  too) is pinned to it; before, another identity there could be stored
+  silently as a new contact.
+- A blocked identity is not dialled and gets no session; before, its
+  contact card was still dialled.
+- The safety number is made from both long-term identities. Before, it was
+  made from the session's ratchet key: the two sides never saw the same
+  number, so earlier comparisons verified nothing.
+- No wire or stored value changed. Open: a changed peer that requires our
+  knock hangs up and only looks unreachable.
+
 One network's share of the relay announcements (owner decision 2026-12-22; queue A5, part 6; 2026-12-22; UNRELEASED)
 - One machine with many identities could fill a DHT node's index of relay
   announcements. A node now lists at most two from one network (IPv4 /24,
