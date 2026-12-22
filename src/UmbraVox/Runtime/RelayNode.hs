@@ -27,8 +27,11 @@ module UmbraVox.Runtime.RelayNode
     , relayBootstrapList
     , loadOrCreateRelayKey
     , startRelayNode
+    , startRelayNodeWith
     , relayEntry
     , startRelayAnnounceNode
+    , startRelayDHTNode
+    , relayPublishWarning
     , relayAnnounceWarning
     , runRelayNode
     ) where
@@ -39,6 +42,7 @@ import Control.Monad (forever)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as C8
 import Data.Char (isSpace)
+import Data.IORef (newIORef, readIORef, writeIORef)
 import Data.List (dropWhileEnd)
 import Data.Time.Clock.POSIX (getPOSIXTime)
 import Data.Word (Word64)
@@ -58,7 +62,7 @@ import UmbraVox.Crypto.Random (initCSPRNG)
 import UmbraVox.Network.DHT (DHTState, publishRelayAnnounce)
 import UmbraVox.Network.DHT.RelayAnnounce (AnnounceEntry(..), encodeAnnouncement)
 import UmbraVox.Network.DHT.Service
-    ( DHTService, DHTServiceConfig(..), defaultDHTServiceConfig, decodeHex, encodeHex
+    ( DHTService(..), DHTServiceConfig(..), defaultDHTServiceConfig, decodeHex, encodeHex
     , startDHTService, stopDHTService )
 import UmbraVox.Network.DHT.Transport
     ( DHTNodeIdentity(..), DHTTransport, dhtSendRPC, genNodeIdentity, mkNodeIdentity )
@@ -71,8 +75,9 @@ data RelayNodeConfig = RelayNodeConfig
     , rnKeyFile   :: !FilePath
     , rnHost      :: !String     -- ^ host printed in the entry
     , rnAnnounce  :: !Bool       -- ^ N1: announce this relay in the DHT (off by default)
-    , rnDHTPort   :: !Int        -- ^ the announcing node's DHT listen port
-    , rnBootstrap :: ![String]   -- ^ the announcing node's DHT bootstrap nodes (@host:port#key@)
+    , rnPublish   :: !Bool       -- ^ L22-03: run the DHT node to publish clients' records, unlisted
+    , rnDHTPort   :: !Int        -- ^ the relay's DHT listen port
+    , rnBootstrap :: ![String]   -- ^ the relay's DHT bootstrap nodes (@host:port#key@)
     } deriving stock (Eq, Show)
 
 -- | The relay's defaults: port 7855, the key file required, @<host>@
@@ -80,7 +85,7 @@ data RelayNodeConfig = RelayNodeConfig
 defaultRelayNodeConfig :: RelayNodeConfig
 defaultRelayNodeConfig = RelayNodeConfig
     { rnPort = 7855, rnKeyFile = "", rnHost = "<host>"
-    , rnAnnounce = False, rnDHTPort = defaultDHTPort, rnBootstrap = [] }
+    , rnAnnounce = False, rnPublish = False, rnDHTPort = defaultDHTPort, rnBootstrap = [] }
 
 relayNodeUsage :: String
 relayNodeUsage = unlines
@@ -94,6 +99,9 @@ relayNodeUsage = unlines
     , "  relay_announce = on (or --relay-announce) publishes this relay's entry in"
     , "  the DHT (N1): it needs relay_host and dht_bootstrap nodes; relay_dht_port"
     , "  is the DHT port of the announcing node.  Off by default: a listing is public."
+    , "  relay_publish = on (or --relay-publish) runs that DHT node without the listing,"
+    , "  to publish clients' records (on already with relay_announce): it needs"
+    , "  dht_bootstrap nodes.  Off by default: other DHT nodes see its address."
     ]
 
 -- | Parse the arguments after @relay@; the key file is required.
@@ -168,12 +176,19 @@ loadOrCreateRelayKey path = do
 -- | Start a public relay; returns the service and the relay's key
 -- identity (its entry is 'relayEntry').
 startRelayNode :: RelayNodeConfig -> IO (Either String (RelayService, DHTNodeIdentity))
-startRelayNode cfg = do
+startRelayNode = startRelayNodeWith (pure Nothing)
+
+-- | 'startRelayNode' with where the relay's DHT node is, for publishing its
+-- clients' records (D22-08); without one they are refused.
+startRelayNodeWith :: IO (Maybe DHTState) -> RelayNodeConfig
+                   -> IO (Either String (RelayService, DHTNodeIdentity))
+startRelayNodeWith dht cfg = do
     eIdent <- loadOrCreateRelayKey (rnKeyFile cfg)
     case eIdent of
         Left e -> pure (Left e)
         Right ident -> do
             rs <- newRelayServer ident RelayPublic defaultRelayLimits
+            setRelayDHT rs dht
             r <- startRelayService rs (rnPort cfg)
             pure (fmap (\svc -> (svc, ident)) r)
 
@@ -191,7 +206,32 @@ relayAnnounceWarning =
     ++ " where anyone can list them; a relay sees who connects and when (not content)."
     ++ " This process then also serves DHT requests for other nodes and stores their"
     ++ " sealed records and relay announcements."
-    ++ " Off by default (relay_announce = off)."
+    ++ " It also publishes its clients' records." ++ " Off by default (relay_announce = off)."
+
+-- | What the operator is told with @relay_publish@ and no announcement.
+relayPublishWarning :: String
+relayPublishWarning =
+    "WARNING: relay_publish is on: this relay runs a DHT node. Its address is still visible to other"
+    ++ " DHT nodes, and it answers their requests and stores their records for them."
+    ++ " The relay is not listed. It publishes for clients only while it knows DHT nodes in at least"
+    ++ " 3 other networks. Off by default (relay_publish = off)."
+
+-- | The DHT node the settings ask for: the announcing one
+-- ('startRelayAnnounceNode', which publishes too), else with @relay_publish@
+-- one that only publishes (no announcement is ever sent, no @relay_host@
+-- needed), else none.
+startRelayDHTNode :: RelayNodeConfig -> DHTNodeIdentity -> IO (Either String (Maybe DHTService))
+startRelayDHTNode cfg ident
+    | rnAnnounce cfg = fmap Just <$> startRelayAnnounceNode cfg ident
+    | not (rnPublish cfg) = pure (Right Nothing)
+    | null (rnBootstrap cfg) =
+        pure (Left "relay: relay_publish needs dht_bootstrap nodes (host:port#key)")
+    | otherwise = do
+        putStrLn relayPublishWarning
+        fmap Just <$> startDHTService (relayDHTConfig cfg) Nothing
+
+relayDHTConfig :: RelayNodeConfig -> DHTServiceConfig
+relayDHTConfig cfg = (defaultDHTServiceConfig (rnDHTPort cfg)) { dscBootstrapNodes = rnBootstrap cfg }
 
 -- | The announcing node (N1): a DHT node of this relay with a fresh key
 -- per boot, its own port and the configured bootstrap nodes, whose
@@ -209,8 +249,7 @@ startRelayAnnounceNode cfg ident
         Nothing -> pure (Left "relay: the entry does not encode (host, port or key)")
         Just _ -> do
             putStrLn relayAnnounceWarning
-            let svcCfg = (defaultDHTServiceConfig (rnDHTPort cfg))
-                    { dscBootstrapNodes = rnBootstrap cfg }
+            let svcCfg = relayDHTConfig cfg
                 hook = announceRound (niSecret ident) entry
             r <- startDHTService svcCfg (Just hook)
             case r of
@@ -246,23 +285,23 @@ runRelayNode :: RelayNodeConfig -> IO (Either String ())
 runRelayNode cfg = do
     initCSPRNG
     mapM_ putStrLn reviewNoticeLines
-    r <- startRelayNode cfg
+    dhtRef <- newIORef Nothing
+    r <- startRelayNodeWith (readIORef dhtRef) cfg
     case r of
         Left e -> pure (Left e)
         Right (svc, ident) -> do
             putStrLn ("Relay entry: " ++ renderRelayEntry (relayEntry cfg ident))
             putStrLn "Public relay running (no identity store, no contacts, no chat)."
-            if not (rnAnnounce cfg)
-                then forever (threadDelay (3600 * 1000000))
-                else do
-                    rDht <- startRelayAnnounceNode cfg ident
-                    case rDht of
-                        Left e -> do
-                            stopRelayService svc
-                            pure (Left e)
-                        Right dsv -> do
-                            _ <- try (forever (threadDelay (3600 * 1000000)))
-                                :: IO (Either SomeException ())
-                            stopDHTService dsv
-                            stopRelayService svc
-                            pure (Right ())
+            rDht <- startRelayDHTNode cfg ident
+            case rDht of
+                Left e -> do
+                    stopRelayService svc
+                    pure (Left e)
+                Right Nothing -> forever (threadDelay (3600 * 1000000))
+                Right (Just dsv) -> do
+                    writeIORef dhtRef (Just (dsvState dsv))
+                    _ <- try (forever (threadDelay (3600 * 1000000)))
+                        :: IO (Either SomeException ())
+                    stopDHTService dsv
+                    stopRelayService svc
+                    pure (Right ())

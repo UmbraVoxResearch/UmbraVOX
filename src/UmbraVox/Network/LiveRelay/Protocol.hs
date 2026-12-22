@@ -16,6 +16,8 @@
 -- > CONNECTED 0x82                     joined: the circuit is open
 -- > INCOMING  0x83                     (to the parked side) joined
 -- > REFUSED   0x8F || reason(1)        then the relay closes
+-- > PUBLISH   0x03 || record           publish this signed record for me
+-- > PUBLISHED 0x84                     handed to the relay's stem
 -- > DATA      0x10 || bytes            circuit data, forwarded as is
 --
 -- The relay forwards DATA between the two sides of a circuit; what they send
@@ -45,10 +47,11 @@ module UmbraVox.Network.LiveRelay.Protocol
     , recvMsg
     , shutdownChannel
     , closeChannel
+    , trySync
     ) where
 
 import Control.Concurrent.MVar (MVar, modifyMVar, newMVar, withMVar)
-import Control.Exception (SomeException, try)
+import Control.Exception (SomeAsyncException, SomeException, fromException, throwIO, try)
 import Control.Monad (void)
 import Data.Bits (shiftL, shiftR, (.|.))
 import Data.ByteString (ByteString)
@@ -58,6 +61,7 @@ import Data.Word (Word32, Word64)
 import qualified UmbraVox.Crypto.Generated.FFI.HKDF as HKDFFFI
 import UmbraVox.Network.DHT.Service (decodeHex, encodeHex, parseHostPort)
 import UmbraVox.Protocol.Encoding (renderHostPort)
+import UmbraVox.Network.DHT.Record (recordMaxSize)
 import UmbraVox.Network.DHT.Transport (recvFrame, sendFrame)
 import UmbraVox.Network.Noise (NoiseState, noiseDecrypt, noiseEncrypt)
 import UmbraVox.Network.TransportClass (AnyTransport, anyClose, anyShutdown)
@@ -82,6 +86,8 @@ data RelayMsg
     | Reserved !Word32
     | Connected
     | Incoming
+    | Publish !ByteString   -- ^ one encoded record ('SignedRecord')
+    | Published
     | Refused !RefuseReason
     | Data !ByteString
     deriving stock (Eq, Show)
@@ -101,6 +107,8 @@ encodeRelayMsg m = case m of
     Reserved s   -> BS.cons 0x81 (be32 s)
     Connected    -> BS.singleton 0x82
     Incoming     -> BS.singleton 0x83
+    Publish r    -> BS.cons 0x03 r
+    Published    -> BS.singleton 0x84
     Refused r    -> BS.pack [0x8F, fromIntegral (fromEnum r)]
     Data bytes   -> BS.cons 0x10 bytes
 
@@ -112,6 +120,8 @@ decodeRelayMsg bs = case BS.uncons bs of
     Just (tag, rest) -> case tag of
         0x01 | BS.length rest == ridLen -> Just (Reserve rest)
         0x02 | BS.length rest == ridLen -> Just (Connect rest)
+        0x03 | not (BS.null rest) && BS.length rest <= recordMaxSize -> Just (Publish rest)
+        0x84 | BS.null rest -> Just Published
         0x81 | BS.length rest == 4 -> Just (Reserved (getBE32 rest))
         0x82 | BS.null rest -> Just Connected
         0x83 | BS.null rest -> Just Incoming
@@ -220,14 +230,14 @@ sendMsg ch msg = withMVar (chSendLock ch) $ \() -> do
     case mCt of
         Nothing -> pure False
         Just ct -> do
-            r <- try (sendFrame (chTransport ch) ct) :: IO (Either SomeException ())
+            r <- trySync (sendFrame (chTransport ch) ct)
             pure (either (const False) (const True) r)
 
 -- | Receive one message; 'Nothing' at end of stream or on any frame that
 -- fails to decrypt or decode (the caller then closes).
 recvMsg :: Channel -> IO (Maybe RelayMsg)
 recvMsg ch = do
-    r <- try (recvFrame (chTransport ch)) :: IO (Either SomeException (Maybe ByteString))
+    r <- trySync (recvFrame (chTransport ch))
     case r of
         Right (Just frame) -> do
             mPt <- modifyMVar (chState ch) $ \ns -> pure $ case noiseDecrypt ns frame of
@@ -250,3 +260,10 @@ shutdownChannel ch =
 closeChannel :: Channel -> IO ()
 closeChannel ch = withMVar (chSendLock ch) $ \() ->
     void (try (anyClose (chTransport ch)) :: IO (Either SomeException ()))
+
+-- | 'try' for failures of the connection only: an asynchronous exception (the
+-- thread is being stopped, or a 'System.Timeout.timeout' ran out) goes on.
+trySync :: IO a -> IO (Either SomeException a)
+trySync act = try act >>= \r -> case r of
+    Left e | Just (_ :: SomeAsyncException) <- fromException e -> throwIO e
+    _ -> pure r

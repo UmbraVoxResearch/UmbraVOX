@@ -69,6 +69,13 @@ using the DHT transport's 4-byte length-prefixed framing:
 | INCOMING | `0x83` | to the parked side: joined |
 | REFUSED | `0x8F` reason | quota, not allowed, unavailable, protocol; then close |
 | DATA | `0x10` 1–16384 bytes | circuit data |
+| PUBLISH | `0x03` record (1–2048 bytes) | publish this signed record through your stem (D22-08; NODE-EXCHANGE.md section 4) |
+| PUBLISHED | `0x84` | handed to a stem successor; arrival is not confirmed |
+
+PUBLISH is a first message; the answer is PUBLISHED or REFUSED (protocol: not a fresh, well-signed presence
+record; not allowed: a contacts-only relay, a client it does not park; quota; unavailable: no DHT node, fewer
+than 3 networks or no successor answered), then the connection closes. A relay that does not know it closes
+without an answer, which the client takes as refused. Type bytes are T01/T03 values.
 
 **Decoding is strict.** A message with an unknown tag, a wrong length or an
 unknown reason, or a frame that fails to decrypt, ends the connection.
@@ -91,9 +98,16 @@ entry, with 64 hex digits for the key.
 
 ## Server rules
 
-- **It never dials.** No code path opens a connection. It stores nothing,
-  logs no addresses, and holds a client's address only to enforce the
-  per-address limit while the connection is open.
+- **It never dials where a client says.** The one thing that makes it send is
+  PUBLISH: its own DHT node gives the record to a successor it picked itself.
+  It stores no record for a client. It keeps the hash of what it published for
+  at most 300 s, and for 60 s the time and a tag of the source of each
+  publication (not together with the hash); both are swept each second. It logs
+  no addresses. It holds a client's address while the connection is open (the
+  per-address limit), and after a publication a keyed tag of it for 60 s:
+  HMAC-SHA-256 under 32 random bytes made at start and never stored, over the
+  IPv4 address or the IPv6 /48. That is a pseudonym, not anonymity: who reads
+  the relay's memory has the secret too.
 - **Policy.**
   - `RelayPublic` parks for anyone (public relay mode, item 4).
   - `RelayForKeys check` parks only for clients whose handshake key passes
@@ -156,6 +170,22 @@ Every limit closes or refuses; none is advisory.
 | DATA per circuit, both ways | 64 MiB | `rlCircuitBytes` |
 | circuit lifetime | 24 h | `rlCircuitSeconds` |
 | circuit idle (no DATA) | 2 h | `rlIdleSeconds` |
+| records published per source address (IPv4; IPv6 /48) per 60 s | 64 | `rlPublishPerSource` |
+| records published for all clients per 60 s | 100 | `rlPublishTotal` |
+
+The client key is not counted or kept (a client makes a fresh one each time). A source that cannot be told
+apart is one source, "unknown". Two sources can still use up the total; others are refused and try again.
+Capacity: about 15 users with 100 contacts each per announce period of 900 s. A publication round goes in a new
+random order each time, so a limit does not refuse the same contacts every round.
+
+A record published once by this relay is refused for 300 s when a stem brings it back. A path comes back after
+a few hops of well under a second each (a hop ends it with probability 0.1; the relays' fail-safes send a
+`Store`, not a `StemStore`, within 14 s); 300 s is some hundreds of hops. No strict bound exists. After that,
+the same bytes are a stranger's record like any other.
+
+Publishing needs the relay's DHT node: `relay_publish = on` (off by default; already on with
+`relay_announce = on`), with `dht_bootstrap` and `relay_dht_port`. Without the announcement the relay is not
+listed, but other DHT nodes see its address, it answers and stores for them, and the 3-network rule applies.
 
 **Many clients behind one address (finding WF-05, 2026-12-22).** A client
 parks 16 slots per relay (32 above 16 contacts), so 32 places per address
@@ -192,6 +222,9 @@ floods appear (T04 section 11). Neither is implemented.
 
 ## What the relay and others learn
 
+- **Publication:** a client that asks a relay to publish a record shows it its address together with the record
+  and its key. Every configured relay that is asked may see the record next to the address, even when it
+  refuses. The nodes that store the record do not see the client's address.
 - **The relay** sees both clients' addresses, the timing and size of their
   traffic, and which reservation a join reaches: who talks to whom, though
   not by identity. At a public relay the parked client's key is fresh, so it

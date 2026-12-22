@@ -74,7 +74,7 @@ import qualified UmbraVox.Network.DHT as DHTCore (listAnnouncedRelays)
 import UmbraVox.Network.DHT.RelayAnnounce (AnnounceEntry(..))
 import UmbraVox.Network.DHT.DNSBootstrap (lookupBootstrapSpecs)
 import UmbraVox.Network.DHT.Stem
-    ( beginPublishRound, publicationHold, publishHoldText, setDeclaredAddresses, stemCounts
+    ( beginPublishRound, publicationHold, publishHoldText, setDeclaredAddresses, setRelayFallback, stemCounts
     , takeHoldChange )
 import UmbraVox.Network.DHT.Service
     ( DHTService(..), DHTServiceConfig(..), defaultDHTServiceConfig, serviceNodeSpec )
@@ -108,7 +108,8 @@ import UmbraVox.TUI.Handshake
 import UmbraVox.Protocol.Handshake (handshakeProbe)
 import UmbraVox.TUI.ContactCard (cardDateRefusal, cardStoredContact, usableCard)
 import UmbraVox.TUI.RuntimeEvent (RuntimeEvent(..), applyRuntimeEvents)
-import UmbraVox.TUI.RuntimeRelay (joinCardViaRelays, joinViaRelaysNoting, recordRelayOffers, relayHints, tuiCallbacks)
+import UmbraVox.TUI.RuntimeRelay
+    (joinCardViaRelays, joinViaRelaysNoting, publishThroughRelays, recordRelayOffers, relayHints, tuiCallbacks)
 import UmbraVox.TUI.RuntimeSettings (restartMDNS)
 import UmbraVox.TUI.Types
 
@@ -782,6 +783,9 @@ presenceAnnounceHook cfg st transport = do
     advertised <- readIORef (cfgAdvertisedEndpoints cfg)
     learned <- readIORef (cfgLearnedEndpoint cfg)
     setDeclaredAddresses (dhStem st) (map invHost (advertised ++ maybe [] pure learned))
+    -- What the stem cannot take goes to the user's relay (D22-08).
+    g <- networkEpoch cfg
+    setRelayFallback (dhStem st) (publishThroughRelays cfg g)
     mInputs <- presenceInputs cfg
     case mInputs of
         Nothing -> pure ()

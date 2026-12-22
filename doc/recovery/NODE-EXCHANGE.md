@@ -346,6 +346,25 @@ and the relay limit; `Network/DHT.hs` what a node does with a record.
 - Not built: section 5 (N1, N2, N3); the test-network `dht` scenario with
   a dropping stem node (MVP-09).
 
+**Publishing through the relay (D22-08; A5 part 9, 2026-12-22).** This replaces what this section says
+about having no other way out. When a record of the node's own (presence or card reach) is held back (too few
+networks, too many records in passing, silent first nodes), or the arrival check has failed for the last time,
+the publisher gives it to a relay the user configured (never one a contact or a card names), in order, with a
+fresh key per request. Never offline, locked, since a lock, in relay-only (nothing is published then), with the
+direct-only path, or after the DHT service stopped. No relay, or all refuse: held back as before, with the same
+status text. Accepted: "sent through your relay; arrival not confirmed" (no arrival check is made for it, and
+no early retry; the next announce period publishes afresh).
+
+- The relay (public relay mode with `relay_publish = on`, or `relay_announce = on`, which includes it) takes only a
+  presence v2 record that is well signed, fresh and within 2048 bytes; then needs its DHT node; then its limits (64
+  per source address and 100 in all per 60 s); then the same 3-network gate. It sends one `StemStore` to a
+  successor. It never `Store`s the record itself, keeps no fail-safe or arrival check for it, and refuses the
+  same bytes when a stem path brings them back (hashes kept 300 s at most, at most 1024, with no client).
+- Frames (T01/T03, open before the freeze): LIVE-RELAY.md.
+- **What is learned:** the storers see an address that is not the publisher's (the stem's, after the relay);
+  the relay sees the publisher's address together with the record and its key, and can link the records of one
+  address. It cannot read them. Every configured relay that is asked may see this, also one that refuses.
+
 ## 5. Details (owner, 2026-12-17)
 
 - **N1:** node exchange shares DHT nodes only. A public relay (headless

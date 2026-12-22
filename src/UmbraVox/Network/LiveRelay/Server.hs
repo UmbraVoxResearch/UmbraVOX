@@ -1,9 +1,11 @@
 -- SPDX-License-Identifier: Apache-2.0
 {-# LANGUAGE CPP #-}
+{-# LANGUAGE LambdaCase #-}
 -- | Live relay server (T04 package 1, MVP item 2).
 --
--- Accepts connections only: it never dials, never stores data and logs no
--- addresses.  A client parks a connection under a rendezvous id (RESERVE);
+-- Accepts connections only: it never dials where a client says, stores no
+-- data of a client (PUBLISH: a record goes to the stem of the relay's own DHT
+-- node, D22-08) and logs no addresses.  A client parks a connection under a rendezvous id (RESERVE);
 -- a second client holding the same id joins it (CONNECT); the relay then
 -- forwards DATA between the two until either side closes or a limit ends
 -- the circuit.  What they exchange is the end-to-end chat handshake and
@@ -20,6 +22,7 @@ module UmbraVox.Network.LiveRelay.Server
     , defaultRelayLimits
     , RelayServer
     , newRelayServer
+    , setRelayDHT
     , relayServerKey
     , serveRelayConnection
     , relayCounts
@@ -38,6 +41,7 @@ import Control.Exception (SomeException, finally, try)
 import Control.Monad (forever, unless, void, when)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
+import qualified Data.ByteString.Char8 as C8
 import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef, writeIORef)
 import qualified Data.Map.Strict as Map
 import Data.Time.Clock.POSIX (getPOSIXTime)
@@ -49,6 +53,10 @@ import System.Posix.Resource
 #endif
 import System.Timeout (timeout)
 
+import UmbraVox.Crypto.Generated.FFI.HMAC (hmacSHA256)
+import UmbraVox.Crypto.Random (randomBytes)
+import UmbraVox.Network.DHT (DHTState(..), clientRecord, publishForClient)
+import UmbraVox.Network.DHT.Stem (admitSource, stemNow)
 import UmbraVox.Network.DHT.Transport (DHTNodeIdentity(..))
 import UmbraVox.Network.LiveRelay.Places
 import UmbraVox.Network.LiveRelay.Protocol
@@ -71,6 +79,9 @@ data RelayLimits = RelayLimits
     , rlCircuitBytes          :: !Int     -- ^ DATA bytes per circuit, both ways
     , rlCircuitSeconds        :: !Int     -- ^ circuit lifetime
     , rlIdleSeconds           :: !Int     -- ^ circuit without DATA
+    , rlPublishPerSource      :: !Int
+      -- ^ records published for one source address in 60 s ('admitSource')
+    , rlPublishTotal          :: !Int     -- ^ and for all clients together
     } deriving stock (Eq, Show)
 
 -- | Defaults for text chat (doc/recovery/LIVE-RELAY.md, "Limits").
@@ -86,7 +97,13 @@ defaultRelayLimits = RelayLimits
     , rlCircuitBytes          = 64 * 1024 * 1024
     , rlCircuitSeconds        = 24 * 3600
     , rlIdleSeconds           = 2 * 3600
+    , rlPublishPerSource      = 64
+    , rlPublishTotal          = 100
     }
+
+-- | Bound on publishing one record: below the client's answer bound.
+publishBoundUs :: Int
+publishBoundUs = 8 * 1000000
 
 -- | Counters of one circuit, shared by its two pumps and its watchdog.
 data Counters = Counters
@@ -126,6 +143,10 @@ data RelayServer = RelayServer
     , rsCircuits :: !(TVar Int)
     , rsCloses   :: !(TVar (Map.Map String Int))
       -- ^ connections the relay closed without an answer, by reason
+    , rsDHT      :: !(IORef (IO (Maybe DHTState)))
+      -- ^ this relay's running DHT node, when it has one ('setRelayDHT')
+    , rsTagSecret :: !ByteString
+      -- ^ keys the source tags; made at each start, never stored or logged
     }
 
 newRelayServer :: DHTNodeIdentity -> RelayPolicy -> RelayLimits -> IO RelayServer
@@ -134,6 +155,12 @@ newRelayServer ident policy limits0 = do
     let limits = limits0 { rlPlaces = places }
     RelayServer ident policy limits <$> newTVarIO Map.empty <*> newTVarIO noPlaces
         <*> newTVarIO Map.empty <*> newTVarIO 0 <*> newTVarIO Map.empty
+        <*> newIORef (pure Nothing) <*> randomBytes 32
+
+-- | Say where this relay's DHT node is, asked at each publication; without
+-- one (the default) every publication is refused.
+setRelayDHT :: RelayServer -> IO (Maybe DHTState) -> IO ()
+setRelayDHT rs = writeIORef (rsDHT rs)
 
 -- | Keep the places within the process's descriptors: raise the soft
 -- limit (at most to the hard limit and to what the places need), then
@@ -238,12 +265,39 @@ session rs t identified = do
     case first of
         Just (Right (ch, Reserve rid)) -> owning ch (reserve rs ch rid identified)
         Just (Right (ch, Connect rid)) -> owning ch (join rs ch rid identified)
+        Just (Right (ch, Publish value)) -> owning ch (publish rs ch (anyInfo t) value)
         Just (Right (ch, _)) -> owning ch (void (sendMsg ch (Refused RefuseProtocol)))
         Just (Left why) -> noteClose rs why
         Nothing -> noteClose rs "first message timeout"
   where
     -- @act@ reads @ch@; this thread closes it afterwards, once.
     owning ch act = act `finally` closeChannel ch
+
+-- | Publish a client's record (D22-08) through this relay's stem, and answer.
+-- The record is checked before anything else ('clientRecord'); then the DHT
+-- node; then the limits of the client's source address ('publishSource',
+-- kept only as a keyed tag); then the node's gate ('publishForClient').
+publish :: RelayServer -> Channel -> String -> ByteString -> IO ()
+publish rs ch info value = do
+    allowed <- case rsPolicy rs of
+        RelayPublic -> pure True
+        RelayForKeys mayUse -> mayUse (channelPeerKey ch)
+    t <- now
+    valid <- clientRecord value (fromIntegral t)
+    answer <- case valid of
+        _ | not allowed -> pure (Refused RefuseNotAllowed)
+        Nothing -> pure (Refused RefuseProtocol)
+        Just _ -> readIORef (rsDHT rs) >>= id >>= \case
+            Nothing -> pure (Refused RefuseUnavailable)
+            Just st -> do
+                tag <- hmacSHA256 (rsTagSecret rs) (C8.pack (publishSource info))
+                let lim = rsLimits rs
+                at <- stemNow (dhStem st)
+                room <- admitSource (dhStem st) (rlPublishPerSource lim) (rlPublishTotal lim) tag at
+                if not room then pure (Refused RefuseQuota) else do
+                    sent <- timeout publishBoundUs (publishForClient st value (fromIntegral t))
+                    pure (if sent == Just True then Published else Refused RefuseUnavailable)
+    void (sendMsg ch answer)
 
 -- | Park this connection under @rid@ until it is joined, it closes or the
 -- reservation expires.  The newest reservation for an id replaces an older

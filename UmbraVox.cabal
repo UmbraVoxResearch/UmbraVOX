@@ -757,6 +757,7 @@ test-suite umbravox-test
     Test.Network.CardReach
     Test.Network.LiveRelay
     Test.Network.LiveRelayLimits
+    Test.Network.RelayPublish
     Test.Network.RelayRuntime
     Test.Network.RelayAnnounce
     Test.Network.ReachMode

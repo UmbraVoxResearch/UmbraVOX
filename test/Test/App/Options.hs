@@ -140,7 +140,7 @@ testInitEverythingOff = do
         relay = parsed (configInitText RoleRelay)
     assertEq "config init writes a file that parses with everything off"
         ( Right noOptions { optDHT = Just False, optDHTBootstrapNode = Just False }
-        , Right noOptions { optRelayAnnounce = Just False }, Just RoleRelay, Nothing )
+        , Right noOptions { optRelayAnnounce = Just False, optRelayPublish = Just False }, Just RoleRelay, Nothing )
         (boot, relay, parseRole "relay", parseRole "client")
 
 -- | N1: the relay announcement is off unless said on, from the file or the
@@ -164,7 +164,13 @@ testRelayAnnounceOffByDefault = do
         (True, True)
         ( "relay_announce = off" `elem` lines roleText
         , any ("listing is public" `isInfixOf`) (lines roleText) )
-    pure (r1 && r2 && r3)
+    r4 <- assertEq "relay_publish: off unless said on, from the file or the switch, off in the role file"
+        (True, True, True)
+        ( either (const False) (\o -> optRelayPublish o == Just True) (parsed "relay_publish = on\n")
+        , either (const False) (\(f, _) -> optRelayPublish (f noOptions) == Just True)
+            (parseSwitches ["--relay-publish"])
+        , "relay_publish = off" `elem` lines roleText )
+    pure (r1 && r2 && r3 && r4)
 
 -- | @umbravox config init@ writes the file mode 0600, never over an
 -- existing one, and the file it wrote is accepted by 'loadOptions'.
@@ -181,7 +187,8 @@ testWriteConfigInit = do
     _ <- try (removeFile path) :: IO (Either SomeException ())
     assertEq "config init: 0600, not overwritten, loads with everything off"
         -- The relay role's file names relay_announce = off (N1): parsed as off.
-        (Right (), 0o600, True, Right noOptions { optConfig = Just path, optRelayAnnounce = Just False })
+        (Right (), 0o600, True, Right noOptions
+            { optConfig = Just path, optRelayAnnounce = Just False, optRelayPublish = Just False })
         ( first, mode .&. 0o777
         , either ("not overwritten" `isInfixOf`) (const False) second, loaded )
 

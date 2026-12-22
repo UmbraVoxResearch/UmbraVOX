@@ -59,6 +59,12 @@ combined on the lead's branch `lead`; `origin/main` is 57ee0983).
 
 **Latest owner direction:** MVP-S01–S12 and MVP-BUILD-01 approved (2026-12-18). New work UVS-00–11, UVS-BUILD-01 and UAT-01–33 OPEN except as stated below. Static WF-01..10 documented in FINISH-PRODUCTION-MVP.md. Preserve all previous results as historical candidate evidence; current required gates must re-run on exact candidate.
 
+**Update 2026-12-22 (A5 part 9; goes before the entries below where they differ):** publishing through the
+user's relay is built in lane A (frames PUBLISH 0x03 / PUBLISHED 0x84, T01/T03 open; NODE-EXCHANGE.md
+section 4), with the review findings F1-F3 and decisions L22-03 (`relay_publish`) and L22-04 (limits per source);
+not yet reviewed or committed. Next: review, then N3. Open: the relay's IPv6 /64 grouping (`addressKey`) does not
+see through the transport's `tcp:` prefix.
+
 **Update 2026-12-22 19:00 (goes before the entry of 18:00 where they differ):**
 
 - Full gates on 0c7d52ff: SBOM and `./uv check` passed; `./uv build` FAILED at the stage record (the second

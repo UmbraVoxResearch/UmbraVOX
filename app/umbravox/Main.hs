@@ -210,18 +210,18 @@ loadOrExit readFileToo switches = do
 -- | @--data DIR@ and @--config FILE@ out of an argument list, anywhere.
 -- The switches of the options the relay takes (@--data@, @--config@ and
 -- the announcement's: @--dht-bootstrap@, @--relay-dht-port@ with a value,
--- @--relay-announce@ alone); the rest are the relay's own.
+-- @--relay-announce@ and @--relay-publish@ alone); the rest are the relay's own.
 splitFileSwitches :: [String] -> ([String], [String])
 splitFileSwitches = go [] []
   where
     valued = ["--data", "--config", "--dht-bootstrap", "--relay-dht-port"]
     go f o (k : v : rest) | k `elem` valued = go (f ++ [k, v]) o rest
-    go f o (a : rest) | a `elem` ["--relay-announce"] = go (f ++ [a]) o rest
+    go f o (a : rest) | a `elem` ["--relay-announce", "--relay-publish"] = go (f ++ [a]) o rest
     go f o (a : rest) = go f (o ++ [a]) rest
     go f o [] = (f, o)
 
 -- | The relay's defaults from the options (relay_port, relay_key_file,
--- relay_host, relay_announce, relay_dht_port and dht_bootstrap); its own
+-- relay_host, relay_announce, relay_publish, relay_dht_port and dht_bootstrap); its own
 -- switches override them.
 relayDefaults :: Options -> RelayNodeConfig
 relayDefaults o = defaultRelayNodeConfig
@@ -229,6 +229,7 @@ relayDefaults o = defaultRelayNodeConfig
     , rnKeyFile = maybe "" id (optRelayKeyFile o)
     , rnHost = maybe "<host>" id (optRelayHost o)
     , rnAnnounce = optRelayAnnounce o == Just True
+    , rnPublish = optRelayPublish o == Just True
     , rnDHTPort = maybe defaultDHTPort id (optRelayDHTPort o)
     , rnBootstrap = relayBootstrapList (optDHTBootstrap o)
     }

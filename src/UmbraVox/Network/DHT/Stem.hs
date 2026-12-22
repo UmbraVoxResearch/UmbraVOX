@@ -88,6 +88,17 @@ module UmbraVox.Network.DHT.Stem
     , publicationHold
     , takeHoldChange
     , claimEarlyRetry
+      -- * Publication through the user's relay (D22-08)
+    , setRelayFallback
+    , viaRelay
+    , noteClientRecord
+    , isClientRecord
+    , maxClientRecords
+    , clientRecordSeconds
+    , admitSource
+    , sweepRelayClients
+    , relayClientCounts
+    , installedSender
       -- * State
     , StemState(..)
     , newStemState
@@ -134,7 +145,7 @@ import UmbraVox.Network.DHT.Netgroup
 import UmbraVox.Network.DHT.NodeExchange (addressHost, isDialable, randomSample)
 import UmbraVox.Network.DHT.Record (SignedRecord(..), decodeRecord)
 import UmbraVox.Network.DHT.RoutingTable (RoutingTable(..))
-import UmbraVox.Network.DHT.StemCheck (CheckState, admitWithin, newCheckState)
+import UmbraVox.Network.DHT.StemCheck (CheckState, admitWithin, checksStopped, newCheckState)
 import UmbraVox.Network.DHT.Types (DHTNode(..), KBucket(..), NodeId(..))
 
 ------------------------------------------------------------------------
@@ -212,6 +223,7 @@ data PublishHold
     | HoldSilent        -- ^ no successor acknowledged
     | HoldBusy          -- ^ the fail-safe list is full
     | HoldUnconfirmed   -- ^ sent, and not found when the timer ended
+    | HoldRelayed       -- ^ given to the user's relay; arrival not confirmed
     deriving stock (Show, Eq, Ord)
 
 -- | What the user is told.
@@ -221,6 +233,7 @@ publishHoldText HoldSilent = "not published: the first nodes did not answer"
 publishHoldText HoldBusy = "not published: too many records in passing"
 publishHoldText HoldUnconfirmed =
     "publication not confirmed: a record sent was not found afterwards"
+publishHoldText HoldRelayed = "sent through your relay; arrival not confirmed"
 
 ------------------------------------------------------------------------
 -- State
@@ -271,6 +284,13 @@ data StemState = StemState
         -- ^ what the user was last told ('takeHoldChange')
     , ssEarlyRetry :: !(IORef (Maybe Word64))
         -- ^ when an unconfirmed record last bought an early round
+    , ssRelayFallback :: !(IORef (Maybe (IO Bool -> BS.ByteString -> IO Bool)))
+        -- ^ how an own record that is held back is given to the user's
+        --   relay ('setRelayFallback'); Nothing: there is no such way
+    , ssClientRecords :: !(IORef (Map.Map BS.ByteString Word64))
+        -- ^ hashes of records published for others, with when each is dropped
+    , ssAdmitted :: !(IORef [(Word64, BS.ByteString)])
+        -- ^ publications for others in the window: (time, source tag)
     }
 
 -- | An empty state with the random coin, the wall clock and no sender.
@@ -283,6 +303,7 @@ newStemState = StemState
     <*> newIORef [] <*> newIORef [] <*> newCheckState
     <*> newIORef Nothing <*> newIORef [] <*> newIORef Map.empty <*> newIORef (0, 0)
     <*> newIORef Map.empty <*> newIORef Nothing <*> newIORef Nothing
+    <*> newIORef Nothing <*> newIORef Map.empty <*> newIORef []
 
 -- | The wall clock, in POSIX seconds.
 wallClock :: IO Word64
@@ -607,16 +628,21 @@ publicationHold ss = do
 -- | Whether what is held back is to be tried again before the announce
 -- period (@period@ seconds) is over.  Something not sent (too few
 -- networks, silent successors, a full list) is, at every maintenance
--- round.  When the only holds are records sent and not found
--- ('HoldUnconfirmed', the greatest, so the shown one only then), one early
--- round is granted per period and counted here: a node that drops our
--- records must not make us publish them all again every round.  A True
--- uses the grant up.
+-- round.  The holds are ordered as 'PublishHold' lists them and the least is
+-- the one shown and judged here: what was not sent comes before
+-- 'HoldUnconfirmed', and both before 'HoldRelayed', so a record truly held
+-- back is never hidden by one that went out through the relay.  When the
+-- least is 'HoldUnconfirmed' (nothing is held unsent), one early round is
+-- granted per period and counted here: a node that drops our records must not
+-- make us publish them all again every round.  A True uses the grant up.
+-- When the least is 'HoldRelayed', no early round.
 claimEarlyRetry :: StemState -> Word64 -> IO Bool
 claimEarlyRetry ss period = do
     hold <- publicationHold ss
     case hold of
         Nothing -> pure False
+        -- Gone out: the next period publishes afresh.
+        Just HoldRelayed -> pure False
         Just HoldUnconfirmed -> do
             now <- stemNow ss
             atomicModifyIORef' (ssEarlyRetry ss) $ \before ->
@@ -632,3 +658,86 @@ takeHoldChange ss = do
     hold <- publicationHold ss
     atomicModifyIORef' (ssReported ss) $ \before ->
         (hold, if before == hold then Nothing else Just hold)
+
+------------------------------------------------------------------------
+-- Publication through the user's relay (D22-08)
+------------------------------------------------------------------------
+
+-- | Set how a held-back own record (encoded) is given to the user's relay:
+-- True when a relay accepted it.  The action gets whether this node's service
+-- still runs, and checks that and the user's consents itself before every
+-- step: a publication under way ends when the service stops.
+setRelayFallback :: StemState -> (IO Bool -> BS.ByteString -> IO Bool) -> IO ()
+setRelayFallback ss = writeIORef (ssRelayFallback ss) . Just
+
+-- | Give an own record to the relay; False without one, when it refused and
+-- after the service stopped.
+viaRelay :: StemState -> BS.ByteString -> IO Bool
+viaRelay ss value = do
+    let running = not <$> checksStopped (ssChecks ss)
+    stillRunning <- running
+    mFallback <- readIORef (ssRelayFallback ss)
+    case mFallback of
+        Just give | stillRunning -> give running value
+        _ -> pure False
+
+-- | How this node sends an RPC of its own, once 'installStemSender' set it.
+installedSender :: StemState -> IO (Maybe SendRPC)
+installedSender ss = readIORef (ssSend ss)
+
+-- | Records published for others that are remembered at once.
+maxClientRecords :: Int
+maxClientRecords = 1024
+
+-- | How long the hash of a record published for a client is kept at most: a
+-- stem path back here takes a few hops of well under a second each (a hop ends
+-- the path with probability 'stemFluffProbability').  The client chooses a
+-- record's expiry (up to a day), so that alone would let a few clients fill
+-- the list for hours.
+clientRecordSeconds :: Word64
+clientRecordSeconds = 300
+
+-- | Remember (the hash of) a record published for a client, until it expires
+-- and at most 'clientRecordSeconds', so that a stem path coming back here is
+-- refused: this node never stores it by a 'Store' of its own.  No client is
+-- kept with it.  False when full.
+noteClientRecord :: StemState -> BS.ByteString -> Word64 -> Word64 -> IO Bool
+noteClientRecord ss digest expiry now =
+    atomicModifyIORef' (ssClientRecords ss) $ \m ->
+        let live = Map.filter (> now) m
+        in if Map.size live >= maxClientRecords && not (Map.member digest live)
+            then (live, False)
+            else (Map.insert digest (min expiry (now + clientRecordSeconds)) live, True)
+
+isClientRecord :: StemState -> BS.ByteString -> Word64 -> IO Bool
+isClientRecord ss digest now =
+    maybe False (> now) . Map.lookup digest <$> readIORef (ssClientRecords ss)
+
+-- | The window of the publication limits, in seconds.
+admitWindowSeconds :: Word64
+admitWindowSeconds = 60
+
+-- | Count one publication for the source @tag@ at @now@, when the source has
+-- had fewer than @perSource@ and all of them fewer than @total@ in the last
+-- 'admitWindowSeconds'.  Only the time and the tag are kept.
+admitSource :: StemState -> Int -> Int -> BS.ByteString -> Word64 -> IO Bool
+admitSource ss perSource total tag now =
+    atomicModifyIORef' (ssAdmitted ss) $ \xs ->
+        let live = filter (\(t, _) -> now < t + admitWindowSeconds) xs
+            mine = length (filter ((== tag) . snd) live)
+        in if length live >= total || mine >= perSource
+            then (live, False)
+            else ((now, tag) : live, True)
+
+-- | Drop what is kept for relay clients once its time is over (each second,
+-- also while nothing is asked).
+sweepRelayClients :: StemState -> IO ()
+sweepRelayClients ss = do
+    now <- stemNow ss
+    atomicModifyIORef' (ssAdmitted ss) (\xs -> (filter (\(t, _) -> now < t + admitWindowSeconds) xs, ()))
+    atomicModifyIORef' (ssClientRecords ss) (\m -> (Map.filter (> now) m, ()))
+
+-- | (publications counted, record hashes kept), for tests.
+relayClientCounts :: StemState -> IO (Int, Int)
+relayClientCounts ss =
+    (,) <$> (length <$> readIORef (ssAdmitted ss)) <*> (Map.size <$> readIORef (ssClientRecords ss))

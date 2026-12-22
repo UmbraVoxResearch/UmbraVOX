@@ -49,6 +49,7 @@ import UmbraVox.Identity.Pin (InvEndpoint(..))
 import UmbraVox.Network.PresenceHint (PresenceHint(..), decodeHints, directEndpoints, encodeHints)
 import UmbraVox.Network.DHT
     ( DHTState, defaultPresenceTTL, publishPresence, resolvePresence )
+import UmbraVox.Network.DHT.NodeExchange (randomSample)
 import UmbraVox.Network.DHT.Record (SignedRecord(..), signRecord)
 import UmbraVox.Network.DHT.Transport (DHTTransport, dhtSendRPC)
 import UmbraVox.Network.Rendezvous (rendezvousLookupKey)
@@ -99,9 +100,12 @@ publishPresenceRound mSt mTransport mTarget secret hints capabilities
     | null hints || BS.length secret /= 32 = pure 0
     | otherwise = case encodeHints hints of
         Nothing -> pure 0
-        Just dhtPayload ->
-            foldM (announceSlot dhtPayload) (0 :: Int)
-                (zip [0 :: Int ..] (dedup (filter validCap capabilities)))
+        -- A new order each round: a limit that is reached (a relay's) does
+        -- not refuse the same contacts every time.
+        Just dhtPayload -> do
+            let caps = dedup (filter validCap capabilities)
+            order <- randomSample (length caps) caps
+            foldM (announceSlot dhtPayload) (0 :: Int) (zip [0 :: Int ..] order)
   where
     validCap cap = BS.length cap == 32
     dedup = foldr (\x acc -> if x `elem` acc then acc else x : acc) []

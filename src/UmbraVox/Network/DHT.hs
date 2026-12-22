@@ -1,4 +1,5 @@
 -- SPDX-License-Identifier: Apache-2.0
+{-# LANGUAGE LambdaCase #-}
 -- | Top-level DHT state and message handling (M24.3.6).
 --
 -- Combines the routing table, value store, and configuration into a
@@ -29,6 +30,9 @@ module UmbraVox.Network.DHT
     , handleMessageObserved
       -- * Dandelion++ publication (NODE-EXCHANGE.md section 4)
     , StemOutcome(..)
+      -- * Publishing for a relay client (D22-08)
+    , clientRecord
+    , publishForClient
     , relayStem
     , forwardStep
     , publicationRetryDue
@@ -49,7 +53,7 @@ import Control.Monad (foldM, unless, void, when)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
 import Data.Either (isRight)
-import Data.Maybe (isNothing)
+import Data.Maybe (isJust, isNothing)
 import Data.List (transpose)
 import Data.Word (Word64)
 
@@ -310,20 +314,21 @@ data StemOutcome
 -- (1 or 0).
 publishOwn :: DHTState -> ByteString -> SignedRecord -> Word64 -> SendRPC -> IO Int
 publishOwn st key record now sendRPC = do
+    let value = encodeRecord record
     nodes <- dialableNodes (dhRoutingTable st)
     enough <- enoughNetworks (dhStem st) nodes
     room <- ownChecksRoom (ssChecks (dhStem st))
     if not enough
-        then holdBack st key HoldNetworks
+        then holdBack st key value HoldNetworks
         else if not room
-            then holdBack st key HoldBusy
+            then holdBack st key value HoldBusy
             else do
                 order <- ownOrder =<< stemSuccessors (dhStem st) nodes now
                 mAcked <- trySuccessors st key record order sendRPC
                 case mAcked of
-                    Nothing -> holdBack st key HoldSilent
+                    Nothing -> holdBack st key value HoldSilent
                     Just (storer, ackedAt) -> do
-                        registered <- addOwnCheck (ssChecks (dhStem st)) ackedAt key (encodeRecord record)
+                        registered <- addOwnCheck (ssChecks (dhStem st)) ackedAt key value
                             storer False
                         countStemmed (dhStem st)
                         -- A list that filled while the record was on its
@@ -333,12 +338,55 @@ publishOwn st key record now sendRPC = do
                             else noteHold (dhStem st) key HoldUnconfirmed
                         pure 1
 
--- | Hold an own record back: nothing sent, nothing kept.
-holdBack :: DHTState -> ByteString -> PublishHold -> IO Int
-holdBack st key why = do
-    noteHold (dhStem st) key why
-    countDeferred (dhStem st)
+-- | Hold an own record back: nothing sent from here, nothing kept.  It is
+-- given to the user's relay when there is one ('orRelay').
+holdBack :: DHTState -> ByteString -> ByteString -> PublishHold -> IO Int
+holdBack st key value why = do
+    sent <- orRelay st key value why
+    unless sent (countDeferred (dhStem st))
     pure 0
+
+-- | The last resort for an own record: the user's relay ('viaRelay'), else
+-- it stays as @why@ says.  True when a relay accepted it.
+orRelay :: DHTState -> ByteString -> ByteString -> PublishHold -> IO Bool
+orRelay st key value why = do
+    sent <- viaRelay (dhStem st) value
+    noteHold (dhStem st) key (if sent then HoldRelayed else why)
+    pure sent
+
+-- | The storage key and the record of @value@ when a relay may publish it for
+-- a client: a presence record only (contact and card reach records), well
+-- signed, fresh and within the size bound.  Relay announcements and anything
+-- else: Nothing.
+clientRecord :: ByteString -> Word64 -> IO (Maybe (ByteString, SignedRecord))
+clientRecord value now = case decodeRecord value of
+    Right r | srNamespace r == presenceNamespace -> do
+        key <- slotStorageKey (srOwner r)
+        verified <- verifyRecord r now
+        pure (either (const Nothing) (const (Just (key, r))) verified)
+    _ -> pure Nothing
+
+-- | Publish a client's record through this node's own stem, under the gate of
+-- its own records: never a 'Store' from here, no fail-safe and no arrival
+-- check, nothing shown to this node's user.  True when a successor
+-- acknowledged it.
+publishForClient :: DHTState -> ByteString -> Word64 -> IO Bool
+publishForClient st value now = clientRecord value now >>= \case
+    Nothing -> pure False
+    Just (key, record) -> do
+        stopped <- checksStopped (ssChecks (dhStem st))
+        own <- Set.member key <$> readIORef (dhSelfKeys st)
+        nodes <- dialableNodes (dhRoutingTable st)
+        enough <- enoughNetworks (dhStem st) nodes
+        mSend <- installedSender (dhStem st)
+        case mSend of
+            Just send | not stopped, not own, enough -> do
+                digest <- SHA256FFI.sha256 value
+                kept <- noteClientRecord (dhStem st) digest (srExpiry record) now
+                if not kept then pure False else do
+                    order <- ownOrder =<< stemSuccessors (dhStem st) nodes now
+                    isJust <$> trySuccessors st key record order send
+            _ -> pure False
 
 -- | Whether something held back is to be tried again now rather than at
 -- the next announce period (of @period@ seconds): the node's networks
@@ -439,7 +487,9 @@ relayStem
     -> IO StemOutcome
 relayStem st mSender sender key value hops now = do
     selfKeys <- readIORef (dhSelfKeys st)
-    if Set.member key selfKeys
+    -- A record published for a client that comes back is refused too.
+    forClient <- SHA256FFI.sha256 value >>= \d -> isClientRecord (dhStem st) d now
+    if Set.member key selfKeys || forClient
         then pure StemRefused
         else do
             mRecord <- checkedRecord st key value now
@@ -611,7 +661,7 @@ ownCheckNow st send own = do
         (True, _, _) -> pure ()
         (False, Just checker, Right record)
             | enough, not (ocSecond own) -> resendOwn st send own record checker
-        _ -> noteHold (dhStem st) (ocKey own) HoldUnconfirmed
+        _ -> void (orRelay st (ocKey own) (ocValue own) HoldUnconfirmed)
 
 -- | One check: True when the record, or a later one of this node under the
 -- same key, came back.
@@ -638,7 +688,7 @@ resendOwn st send own record via = do
         Nothing -> pure False
         Just (storer, ackedAt) ->
             addOwnCheck (ssChecks (dhStem st)) ackedAt (ocKey own) (ocValue own) storer True
-    unless registered (noteHold (dhStem st) (ocKey own) HoldUnconfirmed)
+    unless registered (void (orRelay st (ocKey own) (ocValue own) HoldUnconfirmed))
 
 -- | A 'StemCheck' received here: the answer known so far for a poll, else
 -- the check is taken up in the background and answered pending.  Refused

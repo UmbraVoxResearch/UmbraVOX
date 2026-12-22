@@ -28,6 +28,7 @@
 -- and nothing is published that the presence settings would not publish.
 module UmbraVox.TUI.RuntimeRelay
     ( relayHints
+    , publishThroughRelays
     , ensureRelayRuntime
     , restartRelayRuntime
     , stopRelayRuntime
@@ -48,7 +49,7 @@ module UmbraVox.TUI.RuntimeRelay
 
 import Control.Concurrent (forkIO, killThread, threadDelay)
 import Control.Concurrent.MVar (newEmptyMVar, takeMVar, tryPutMVar)
-import Control.Exception (SomeException, catch, throwIO, try)
+import Control.Exception (SomeException, catch, displayException, throwIO, try)
 import Control.Monad (forM_, forever, unless, void, when)
 import Data.ByteString (ByteString)
 import Data.Char (isSpace)
@@ -146,6 +147,40 @@ parkingRelays cfg = do
     offers <- Map.elems <$> readIORef (cfgRelayOffers cfg)
     let fromOffers = [ (e, True) | e <- offers, reKey e `notElem` map reKey configured ]
     pure ([ (e, False) | e <- configured ] ++ fromOffers)
+
+-- | Give an own record that this node could not publish to a relay the user
+-- configured (never one a contact offered, nor one a card names), with a
+-- fresh key: True when one accepted it.  Nothing is sent when offline,
+-- locked (or locked since generation @g@), relay-only (nothing is published
+-- then), with the direct-only path (no relay is used) or once the DHT service
+-- that held the record stopped (@running@).  All of it is asked again before
+-- each connect and before the record is sent.
+publishThroughRelays :: AppConfig -> Int -> IO Bool -> ByteString -> IO Bool
+publishThroughRelays cfg g running value = do
+    relays <- readIORef (cfgRelayEntries cfg)
+    go relays
+  where
+    allowed = do
+        offline <- readIORef (cfgOffline cfg)
+        locked <- readIORef (cfgLocked cfg)
+        relayOnly <- readIORef (cfgRelayOnly cfg)
+        path <- readIORef (cfgPathMode cfg)
+        current <- epochCurrent cfg g
+        alive <- running
+        pure (alive && current && not offline && not locked && not relayOnly && path /= DirectOnly)
+    go [] = pure False
+    go (entry : rest) = do
+        ok <- allowed
+        if not ok then pure False else do
+            fresh <- genNodeIdentity
+            r <- trySync (relayPublish entry (niSecret fresh, niPublic fresh) value allowed)
+            case r of
+                Right (Right ()) -> do
+                    logEvent cfg "relay.publish.accepted" []
+                    pure True
+                Right (Left e) -> failed (show e) >> go rest
+                Left e -> failed (displayException e) >> go rest
+    failed why = logEvent cfg "relay.publish.failed" [("reason", why)]
 
 -- | Remember the relays verified contacts offer us (from their presence);
 -- an offer from anyone else is ignored.

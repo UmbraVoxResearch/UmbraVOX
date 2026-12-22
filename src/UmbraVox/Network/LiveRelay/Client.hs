@@ -18,13 +18,14 @@ module UmbraVox.Network.LiveRelay.Client
     , awaitCircuit
     , cancelReservation
     , relayJoin
+    , relayPublish
     , RelayCircuit
     , relayResponseTimeoutUs
     , relayHandshakeFailures
     ) where
 
 import Control.Concurrent.MVar (MVar, newMVar, withMVar)
-import Control.Exception (SomeException, try)
+import Control.Exception (SomeException, finally, onException, try)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
 import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef, writeIORef)
@@ -35,6 +36,7 @@ import System.Timeout (timeout)
 
 import UmbraVox.Crypto.ConstantTime (constantEq)
 import UmbraVox.Protocol.Encoding (renderHostPort)
+import UmbraVox.Network.DHT.Record (recordMaxSize)
 import UmbraVox.Network.DHT.Transport (DHTNodeIdentity(..), genNodeIdentity)
 import UmbraVox.Network.LiveRelay.Protocol
 import UmbraVox.Network.Noise (noiseHandshakeInitiatorWhy)
@@ -69,20 +71,21 @@ reservationSeconds = rvSeconds
 -- key otherwise.
 openRelay :: RelayEntry -> (ByteString, ByteString) -> IO (Either RelayError Channel)
 openRelay entry (sec, pub) = do
-    r <- try (connectWithTimeoutUs relayResponseTimeoutUs (reHost entry) (rePort entry))
+    r <- trySync (connectWithTimeoutUs relayResponseTimeoutUs (reHost entry) (rePort entry))
     case r of
-        Left (e :: SomeException) -> pure (Left (RelayUnreachable (show e)))
+        Left e -> pure (Left (RelayUnreachable (show e)))
         Right tcp -> do
             let t = AnyTransport tcp
                 trust k = pure (constantEq k (reKey entry))
             hs <- timeout relayResponseTimeoutUs
-                (try (noiseHandshakeInitiatorWhy sec pub (reKey entry) trust t))
+                (trySync (noiseHandshakeInitiatorWhy sec pub (reKey entry) trust t))
+                `onException` anyClose t
             case hs of
                 Just (Right (Right ns)) -> Right <$> newChannel t ns (reKey entry)
                 _ -> do
                     noteHandshakeFailure $ case hs of
                         Nothing -> "timeout"
-                        Just (Left (e :: SomeException)) ->
+                        Just (Left e) ->
                             "exception: " ++ takeWhile (/= '\n') (show e)
                         Just (Right (Left why)) -> why
                     _ <- try (anyClose t) :: IO (Either SomeException ())
@@ -131,7 +134,7 @@ relayReserve entry keys rid
 -- ends it (expiry, replacement, shutdown) or sends anything but INCOMING.
 awaitCircuit :: Reservation -> IO (Maybe AnyTransport)
 awaitCircuit rv = do
-    m <- recvMsg (rvChannel rv)
+    m <- recvMsg (rvChannel rv) `onException` closeChannel (rvChannel rv)
     case m of
         Just Incoming -> Just <$> circuitOf (rvChannel rv) (rvLabel rv)
         _ -> do
@@ -157,6 +160,30 @@ relayJoin entry rid
                     other -> do
                         closeChannel ch
                         pure (Left (refusal other))
+
+-- | Give one signed record to the relay to publish (D22-08), with @keys@ as
+-- our handshake key pair (a fresh one, so that the relay learns no identity).
+-- @stillAllowed@ is asked before connecting and again before the record is
+-- sent.  A relay that does not know the request closes the connection:
+-- 'RelayProtocolError'.
+relayPublish :: RelayEntry -> (ByteString, ByteString) -> ByteString -> IO Bool
+             -> IO (Either RelayError ())
+relayPublish entry keys record stillAllowed
+    | BS.null record || BS.length record > recordMaxSize = pure (Left RelayProtocolError)
+    | otherwise = do
+        before <- stillAllowed
+        if not before then pure (Left RelayProtocolError) else do
+            eCh <- openRelay entry keys
+            case eCh of
+                Left e -> pure (Left e)
+                Right ch -> do
+                    answer <- (do
+                        allowed <- stillAllowed
+                        if allowed then request ch (Publish record) else pure Nothing)
+                        `finally` closeChannel ch
+                    pure $ case answer of
+                        Just Published -> Right ()
+                        other -> Left (refusal other)
 
 refusal :: Maybe RelayMsg -> RelayError
 refusal (Just (Refused r)) = RelayRefusedWith r

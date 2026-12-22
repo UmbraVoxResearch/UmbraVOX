@@ -20,10 +20,13 @@ module UmbraVox.Network.LiveRelay.Places
     , spareDescriptors
     , poolCounts
     , addressKey
+    , publishSource
     ) where
 
 import qualified Data.Map.Strict as Map
+import Data.Char (isDigit)
 import Data.List (intercalate)
+import Numeric (readHex)
 
 data PlaceLimits = PlaceLimits
     { plBaseTotal        :: !Int  -- ^ base pool, all addresses
@@ -120,4 +123,36 @@ addressKey info = case splitColon host of
     host = filter (\c -> c /= '[' && c /= ']') withoutPort
     splitColon s = case break (== ':') s of
         (x, _ : rest) -> x : splitColon rest
+        (x, []) -> [x]
+
+-- | What a source address is counted under for publications: the whole IPv4
+-- address (also mapped into IPv6), an IPv6 address by its /48, from a
+-- transport's @tcp:host:port@ text.  Anything else is the one source
+-- "unknown", never unlimited.
+publishSource :: String -> String
+publishSource info
+    | [a, b, c, d, e, f, g, h] <- groups host =
+        if all (== "0000") [a, b, c, d, e] && f == "ffff"
+            then maybe "unknown" dotted (traverse hexByte (pairs g ++ pairs h))
+            else intercalate ":" [a, b, c] ++ "::/48"
+    | isIPv4 host = host
+    | otherwise = "unknown"
+  where
+    bare = if take 4 info == "tcp:" then drop 4 info else info
+    host = filter (\c -> c /= '[' && c /= ']') (reverse (drop 1 (dropWhile (/= ':') (reverse bare))))
+    groups s = case break (== ':') s of
+        (x, _ : rest) -> x : groups rest
+        (x, []) -> [x]
+    pairs (x : y : rest) = [x, y] : pairs rest
+    pairs rest = [rest | not (null rest)]
+    hexByte s = case readHex s of
+        [(n, "")] | n <= (255 :: Int) -> Just n
+        _ -> Nothing
+    dotted = intercalate "." . map show
+    isIPv4 s = case splitDots s of
+        parts@[_, _, _, _] -> all isByte parts
+        _ -> False
+    isByte p = not (null p) && length p <= 3 && all isDigit p && read p <= (255 :: Int)
+    splitDots s = case break (== '.') s of
+        (x, _ : rest) -> x : splitDots rest
         (x, []) -> [x]

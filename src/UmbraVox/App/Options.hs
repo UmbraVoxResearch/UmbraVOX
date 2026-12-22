@@ -81,6 +81,9 @@ data Options = Options
     , optRelayAnnounce      :: Maybe Bool
       -- ^ @relay_announce@: the relay announces its entry in the DHT (N1;
       --   off by default, warned about at the start).
+    , optRelayPublish       :: Maybe Bool
+      -- ^ @relay_publish@: the relay runs its DHT node and publishes its
+      --   clients' records without being announced (L22-03; off by default).
     , optRelayDHTPort       :: Maybe Int
       -- ^ @relay_dht_port@: the announcing node's DHT listen port.
     } deriving stock (Eq, Show)
@@ -88,7 +91,7 @@ data Options = Options
 noOptions :: Options
 noOptions = Options Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing
     Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing
-    Nothing Nothing
+    Nothing Nothing Nothing
 
 {-# NOINLINE optionsRef #-}
 optionsRef :: IORef Options
@@ -145,6 +148,9 @@ optionKeys =
     , flagKey "relay_announce"
         "umbravox relay: publish its entry in the DHT (N1; off by default: a listing is public)"
         (\v o -> o { optRelayAnnounce = v })
+    , flagKey "relay_publish"
+        "umbravox relay: run its DHT node and publish clients' records, not listed (on with relay_announce)"
+        (\v o -> o { optRelayPublish = v })
     , intKey "relay_dht_port" "umbravox relay: DHT port of its announcing node"
         (\v o -> o { optRelayDHTPort = v }) 1 65535
     ]
@@ -335,7 +341,8 @@ configInitText role = unlines $
         RoleRelay -> "public relay"
     roleKeys = case role of
         RoleBootstrap -> ["dht", "dht_bootstrap_node", "advertised_endpoint", "port", "dht_bootstrap"]
-        RoleRelay -> ["relay_key_file", "relay_port", "relay_host", "relay_announce", "relay_dht_port", "dht_bootstrap"]
+        RoleRelay -> ["relay_key_file", "relay_port", "relay_host", "relay_announce", "relay_publish", "relay_dht_port",
+            "dht_bootstrap"]
     entry n = case lookupKey n of
         Nothing -> []
         Just k -> ["# " ++ okHelp k, okName k ++ " = " ++ off k, ""]

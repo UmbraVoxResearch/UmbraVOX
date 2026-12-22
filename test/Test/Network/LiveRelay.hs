@@ -15,6 +15,7 @@ import GHC.Clock (getMonotonicTime)
 import System.Timeout (timeout)
 
 import qualified Test.Network.LiveRelayLimits as Limits
+import qualified Test.Network.RelayPublish as Publish
 import Test.Util (assertEq)
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
 import UmbraVox.Identity.Pin (Fingerprint, identityFingerprint)
@@ -55,6 +56,7 @@ runTests = do
         , testSharedAddress 19461 2
         , testSharedAddress 19462 3
         , Limits.runTests
+        , Publish.runTests
         ]
     pure (and results)
 

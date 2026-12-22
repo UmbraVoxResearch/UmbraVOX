@@ -58,7 +58,8 @@ import UmbraVox.Network.DHT.Lookup (SendRPC, iterativeFindNode)
 import UmbraVox.Network.DHT.NodeExchange (exchangeNodes, randomSample, recordAnswering)
 import UmbraVox.Network.DHT.RoutingTable (insertNode, isConnected, noteConnected)
 import UmbraVox.Network.DHT.Stem
-    ( dialableNodes, enoughNetworks, installStemSender, noteOwnAddress, setVerifiedSource, StemState(..) )
+    ( dialableNodes, enoughNetworks, installStemSender, noteOwnAddress, setVerifiedSource, sweepRelayClients
+    , StemState(..) )
 import UmbraVox.Network.DHT.StemCheck (stopChecks)
 import UmbraVox.Network.DHT.Transport
     ( DHTNodeIdentity(..), DHTServeLimits(..), DHTTransport, DHTTransportConfig(..)
@@ -314,9 +315,11 @@ stopDHTService :: DHTService -> IO ()
 stopDHTService dsv = do
     wasRunning <- atomicModifyIORef' (dsvRunning dsv) (\was -> (False, was))
     when wasRunning $ do
+        -- First: a publication under way asks this before each step, also
+        -- one in a thread nobody kills (arrival checks).
+        stopChecks (ssChecks (dhStem (dsvState dsv)))
         mapM_ (\tid -> void (try (killThread tid) :: IO (Either SomeException ())))
             (dsvThreads dsv)
-        stopChecks (ssChecks (dhStem (dsvState dsv)))
         _ <- try (closeListener (dsvListener dsv)) :: IO (Either SomeException ())
         closeDHTTransport (dsvTransport dsv)
 
@@ -415,6 +418,7 @@ stemLoop st transport running = do
     alive <- readIORef running
     when alive $ do
         now <- floor <$> getPOSIXTime
+        sweepRelayClients (dhStem st)
         _ <- runDueFailSafes st (ownSender st transport) now
                 `catch` \(_ :: SomeException) -> pure 0
         -- Own arrival checks wait for their answers: each in its thread.
