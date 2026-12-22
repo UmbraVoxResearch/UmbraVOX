@@ -1919,6 +1919,11 @@ In progress:
   complexity` 431 files, max 8, passed. Not run: `./uv build`, `./uv test`,
   `secure-mvp-strict`, `./uv check` as a whole, UAT on an installed package.
 
+**Stopped DHT transport and bounded addresses (lane A; 2026-12-22; review F1, F2):**
+`closeDHTTransport` is final (`dtClosed`), waiting checks and forwards end
+(`stopChecks`); addresses kept only for table nodes plus 32 pending. Red first:
+`dht-transport` (two tests), `lock-workflow` `testLockStopsDialing`.
+
 **Own network excluded from the stem (lane A; 2026-12-22; L22-01):** `Stem.hs`
 `stemCandidates` (one filter), own networks from connection sources,
 advertised and learned addresses; only answered nodes count (bootstrap seeds

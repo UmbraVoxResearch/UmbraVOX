@@ -22,6 +22,7 @@ module UmbraVox.Network.DHT.RoutingTable
     , isConnected
     ) where
 
+import Control.Monad (when)
 import Data.Bits (testBit)
 import Data.ByteString (ByteString)
 import Data.IORef
@@ -52,6 +53,9 @@ data RoutingTable = RoutingTable
     , rtConnected :: !(IORef (Map.Map NodeId (Maybe ByteString)))
         -- ^ the address a connection to a node really went to, after its
         --   Noise handshake: replaced at each, dropped with the entry
+    , rtPending :: !(IORef [(NodeId, Maybe ByteString)])
+        -- ^ the latest 'maxPending' that answered before they were in the
+        --   table (the answer is told before the node is recorded)
     }
 
 -- | Result of attempting to insert a node.
@@ -71,8 +75,10 @@ newRoutingTable :: NodeId -> Int -> IO RoutingTable
 newRoutingTable selfId k = do
     bucketsRef <- newIORef (replicate 256 emptyKBucket)
     connected <- newIORef Map.empty
+    pending <- newIORef []
     return RoutingTable
         { rtConnected = connected
+        , rtPending = pending
         , rtSelf    = selfId
         , rtBuckets = bucketsRef
         , rtK       = k
@@ -146,6 +152,7 @@ insertNode rt node = do
                     let buckets' = replaceAt idx bucket' buckets
                     writeIORef (rtBuckets rt) buckets'
                     forget rt (filter (`notElem` idsOf bucket') (idsOf bucket))
+                    when (dhtNodeId node `elem` idsOf bucket') (claimPending rt (dhtNodeId node))
                     return result
   where
     idsOf b = map dhtNodeId (kbEntries b ++ kbReplacement b)
@@ -204,14 +211,36 @@ removeNode rt nid = do
 
 -- | Drop what is kept beside entries that left the table.
 forget :: RoutingTable -> [NodeId] -> IO ()
-forget rt ids =
+forget rt ids = do
     atomicModifyIORef' (rtConnected rt) (\m -> (foldr Map.delete m ids, ()))
+    atomicModifyIORef' (rtPending rt) (\ps -> (filter ((`notElem` ids) . fst) ps, ()))
+
+-- | Answers remembered of nodes not yet in the table.
+maxPending :: Int
+maxPending = 32
 
 -- | A connection to the node was authenticated and answered; it went to
--- this address ('Nothing': one that cannot say).
+-- this address ('Nothing': one that cannot say).  Kept only for a node of
+-- the table, or for the latest 'maxPending' until they are recorded, so
+-- nodes that answer and never enter it take no room.
 noteConnected :: RoutingTable -> NodeId -> Maybe ByteString -> IO ()
-noteConnected rt nid address =
+noteConnected rt nid address = do
+    known <- lookupNode rt nid
+    case known of
+        Just _ -> keepConnected rt nid address
+        Nothing -> atomicModifyIORef' (rtPending rt) $ \ps ->
+            (take maxPending ((nid, address) : filter ((/= nid) . fst) ps), ())
+
+keepConnected :: RoutingTable -> NodeId -> Maybe ByteString -> IO ()
+keepConnected rt nid address =
     atomicModifyIORef' (rtConnected rt) (\m -> (Map.insert nid address m, ()))
+
+-- | The node entered the table: an answer it gave before counts now.
+claimPending :: RoutingTable -> NodeId -> IO ()
+claimPending rt nid = do
+    answered <- atomicModifyIORef' (rtPending rt) $ \ps ->
+        (filter ((/= nid) . fst) ps, lookup nid ps)
+    mapM_ (keepConnected rt nid) answered
 
 -- | Where the last connection to the node went.
 connectedAddress :: RoutingTable -> NodeId -> IO (Maybe ByteString)

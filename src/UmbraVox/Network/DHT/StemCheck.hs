@@ -36,6 +36,8 @@ module UmbraVox.Network.DHT.StemCheck
     , newCheckState
     , setCheckCoin
     , setCheckPause
+    , stopChecks
+    , checksStopped
     , checkLooksUp
       -- * Entries of relayed checks
     , Opened(..)
@@ -122,12 +124,14 @@ data CheckState = CheckState
     , csOwn   :: !(IORef [OwnCheck])
     , csCoin  :: !(IORef (IO Bool))  -- ^ True: look up here
     , csPause :: !(IORef (IO ()))    -- ^ between two polls
+    , csStopped :: !(IORef Bool)     -- ^ the service has stopped
     }
 
 newCheckState :: IO CheckState
 newCheckState = CheckState
     <$> newIORef (Table Map.empty Map.empty) <*> newIORef []
     <*> newIORef (coinFlip checkLookupProbability) <*> newIORef (threadDelay checkPollMicros)
+    <*> newIORef False
 
 -- | Replace the lookup coin (tests).
 setCheckCoin :: CheckState -> IO Bool -> IO ()
@@ -136,6 +140,13 @@ setCheckCoin cs = writeIORef (csCoin cs)
 -- | Replace the pause between polls (tests).
 setCheckPause :: CheckState -> IO () -> IO ()
 setCheckPause cs = writeIORef (csPause cs)
+
+-- | The service stopped: waiting checks end at their next step.
+stopChecks :: CheckState -> IO ()
+stopChecks cs = writeIORef (csStopped cs) True
+
+checksStopped :: CheckState -> IO Bool
+checksStopped = readIORef . csStopped
 
 checkLooksUp :: CheckState -> IO Bool
 checkLooksUp cs = readIORef (csCoin cs) >>= id
@@ -225,8 +236,11 @@ askThrough cs ask next = go checkEntrySeconds
   where
     request = StemCheck (asSelf ask) (asToken ask) (asKey ask) (asHops ask)
     go left = do
-        r <- try (asSend ask next request) :: IO (Either SomeException (Maybe DHTMessage))
-        case r of
+        stopped <- checksStopped cs
+        r <- if stopped
+            then pure (Right Nothing)
+            else try (asSend ask next request)
+        case r :: Either SomeException (Maybe DHTMessage) of
             Right (Just (StemCheckReply _ token answer))
                 | token /= asToken ask -> pure Nothing
                 | answer /= CheckPending -> pure (Just answer)

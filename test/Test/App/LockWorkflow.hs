@@ -38,6 +38,10 @@ import UmbraVox.Crypto.SecureBytes (fromByteString)
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
 import UmbraVox.Identity.Pin (InvEndpoint(..), identityFingerprint)
 import UmbraVox.Identity.Store (createIdentityStore)
+import UmbraVox.Network.DHT.Service (DHTService(..), bootstrapNodeSpec)
+import UmbraVox.Network.DHT.Transport (DHTNodeIdentity(..), dhtSendRPC, genNodeIdentity)
+import UmbraVox.Network.DHT.Types (DHTMessage(..), DHTNode(..), deriveNodeId)
+import UmbraVox.Network.Discovery (DiscoveryManager(..))
 import UmbraVox.Network.Listener (ListenerCallbacks(..))
 import qualified UmbraVox.Network.Transport as TCP
 import UmbraVox.Network.TransportClass (AnyTransport(..), anyClose)
@@ -49,7 +53,8 @@ import UmbraVox.TUI.Input (handleLockedInput, handleNormal, handlePrivacyDlg)
 import UmbraVox.TUI.Render (lockScreenLines, privacyTag, statusBarConnTag)
 import UmbraVox.TUI.RuntimeCommand (commandForMenuItem, runRuntimeCommand)
 import UmbraVox.TUI.RuntimeLock (lockApp, lockNoStore, tryUnlock)
-import UmbraVox.TUI.RuntimeNetwork (connectToPeer, startListenerIfNeeded, syncListener, tuiCallbacks)
+import UmbraVox.TUI.RuntimeNetwork
+    ( connectToPeer, startDHTParticipation, startListenerIfNeeded, syncListener, tuiCallbacks )
 import UmbraVox.TUI.Types
 
 runTests :: IO Bool
@@ -66,8 +71,45 @@ runTests = do
         , testCommandsRefusedWhileLocked
         , testLockReachable
         , testLockWithoutUsableStore
+        , testLockStopsDialing
         ]
     pure (and results)
+
+-- | After the lock the DHT transport dials nothing, also for work that
+-- still holds it (the arrival checks and relayed records run in their own
+-- threads).
+testLockStopsDialing :: IO Bool
+testLockStopsDialing = withLockStore "dialing" $ \alice _ _ -> do
+    let cfg = asConfig alice
+    peer <- genNodeIdentity
+    nid <- deriveNodeId (niPublic peer)
+    let node = DHTNode nid (niPublic peer) "127.0.0.1:19483" 0 Nothing
+    dials <- newIORef (0 :: Int)
+    listener <- TCP.listenOn 19483
+    acceptor <- forkIO . forever $ do
+        t <- TCP.accept listener
+        atomicModifyIORef' dials (\n -> (n + 1, ()))
+        TCP.close t
+    writeIORef (cfgDHTPort cfg) 19484
+    writeIORef (cfgDHTBootstrapNodes cfg) [bootstrapNodeSpec node]
+    (do
+        started <- startDHTParticipation alice
+        dialled <- waitUntil 5000 ((> 0) <$> readIORef dials)
+        mService <- readIORef (dmDHTService (cfgDiscoveryManager cfg))
+        lockApp alice
+        threadDelay 500000
+        atLock <- readIORef dials
+        answer <- case mService of
+            Just dsv -> dhtSendRPC (dsvTransport dsv) node (Ping nid)
+            Nothing -> pure Nothing
+        threadDelay 500000
+        later <- readIORef dials
+        and <$> sequence
+            [ assertEq "the DHT ran and dialled" (Right (), True) (started, dialled)
+            , assertEq "lock: a request on the stopped transport dials nothing"
+                (Nothing, atLock) (answer, later)
+            ])
+      `finally` (killThread acceptor >> TCP.closeListener listener >> closeAll alice)
 
 -- | A state with an identity store the lock can unlock against: the store
 -- file is created with a known passphrase and installed as at the start,

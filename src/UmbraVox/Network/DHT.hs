@@ -495,6 +495,12 @@ routeRecord st sender key record hops now = do
 forwardStep :: DHTState -> ByteString -> SignedRecord -> Int -> DHTNode -> IO ()
 forwardStep st key record hops next = do
     stemJitter >>= threadDelay
+    stopped <- checksStopped (ssChecks (dhStem st))
+    unless stopped (forwardNow st key record hops next)
+
+-- | The send of 'forwardStep', after its jitter.
+forwardNow :: DHTState -> ByteString -> SignedRecord -> Int -> DHTNode -> IO ()
+forwardNow st key record hops next = do
     mSend <- readIORef (ssSend (dhStem st))
     onward <- bumpHops (dhStem st) maxStemHops hops
     acked <- case mSend of
@@ -590,6 +596,12 @@ dueChecks st send now =
 -- it is reported.  This node never looks the key up or stores it itself.
 runOwnCheck :: DHTState -> SendRPC -> OwnCheck -> IO ()
 runOwnCheck st send own = do
+    stopped <- checksStopped (ssChecks (dhStem st))
+    unless stopped (ownCheckNow st send own)
+
+-- | 'runOwnCheck' while the service runs.
+ownCheckNow :: DHTState -> SendRPC -> OwnCheck -> IO ()
+ownCheckNow st send own = do
     nodes <- dialableNodes (dhRoutingTable st)
     now <- stemNow (dhStem st)
     mChecker <- checkerFor (dhStem st) nodes now (ocStorer own)
@@ -656,6 +668,12 @@ stemCheck st mSender sender token key hops now
 runCheckHop :: DHTState -> NodeId -> ByteString -> ByteString -> Int -> Word64 -> IO ()
 runCheckHop st sender token key hops expires = do
     stemJitter >>= threadDelay
+    stopped <- checksStopped (ssChecks (dhStem st))
+    unless stopped (checkHopNow st sender token key hops expires)
+
+-- | 'runCheckHop' after its jitter.
+checkHopNow :: DHTState -> NodeId -> ByteString -> ByteString -> Int -> Word64 -> IO ()
+checkHopNow st sender token key hops expires = do
     own <- Set.member key <$> readIORef (dhSelfKeys st)
     coin <- checkLooksUp (ssChecks (dhStem st))
     now <- stemNow (dhStem st)

@@ -58,7 +58,8 @@ import UmbraVox.Network.DHT.Lookup (SendRPC, iterativeFindNode)
 import UmbraVox.Network.DHT.NodeExchange (exchangeNodes, randomSample, recordAnswering)
 import UmbraVox.Network.DHT.RoutingTable (insertNode, isConnected, noteConnected)
 import UmbraVox.Network.DHT.Stem
-    ( dialableNodes, enoughNetworks, installStemSender, noteOwnAddress, setVerifiedSource )
+    ( dialableNodes, enoughNetworks, installStemSender, noteOwnAddress, setVerifiedSource, StemState(..) )
+import UmbraVox.Network.DHT.StemCheck (stopChecks)
 import UmbraVox.Network.DHT.Transport
     ( DHTNodeIdentity(..), DHTServeLimits(..), DHTTransport, DHTTransportConfig(..)
     , closeDHTTransport, defaultDHTServeLimits, defaultDHTTransportConfig, dhtSendRPC
@@ -315,6 +316,7 @@ stopDHTService dsv = do
     when wasRunning $ do
         mapM_ (\tid -> void (try (killThread tid) :: IO (Either SomeException ())))
             (dsvThreads dsv)
+        stopChecks (ssChecks (dhStem (dsvState dsv)))
         _ <- try (closeListener (dsvListener dsv)) :: IO (Either SomeException ())
         closeDHTTransport (dsvTransport dsv)
 

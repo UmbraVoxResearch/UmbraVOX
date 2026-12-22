@@ -335,6 +335,8 @@ data DHTTransport = DHTTransport
     , dtConnect  :: !(String -> IO AnyTransport)
     , dtCfg      :: !DHTTransportConfig
     , dtPool     :: !(MVar [Session])
+    , dtClosed   :: !(IORef Bool)
+        -- ^ set by 'closeDHTTransport': nothing is dialled after it
     , dtOnAnswer :: !(IORef (NodeId -> Maybe ByteString -> Maybe ByteString -> IO ()))
         -- ^ told where each answered exchange went, and from where
     }
@@ -349,12 +351,14 @@ newDHTTransport
     -> IO DHTTransport
 newDHTTransport ident connect cfg = do
     pool <- newMVar []
+    closed <- newIORef False
     onAnswer <- newIORef (\_ _ _ -> pure ())
     pure DHTTransport
         { dtIdentity = ident
         , dtConnect  = connect
         , dtCfg      = cfg
         , dtPool     = pool
+        , dtClosed   = closed
         , dtOnAnswer = onAnswer
         }
 
@@ -381,9 +385,11 @@ evictSession dt nid = do
 dhtSessionCount :: DHTTransport -> IO Int
 dhtSessionCount dt = withMVar (dtPool dt) (pure . length)
 
--- | Close every pooled session.
+-- | Close every pooled session, for good: work that still holds the
+-- transport (it runs in threads of its own) gets no new one.
 closeDHTTransport :: DHTTransport -> IO ()
 closeDHTTransport dt = do
+    writeIORef (dtClosed dt) True
     pool <- modifyMVar (dtPool dt) (\pool -> pure ([], pool))
     mapM_ closeSession pool
 
@@ -443,15 +449,25 @@ exchange cfg sess msg = modifyMVar (sesState sess) $ \st ->
 -- pool made entirely of busy sessions is allowed to exceed the cap
 -- rather than interrupting exchanges in flight.
 acquireSession :: DHTTransport -> DHTNode -> ByteString -> IO (Maybe Session)
-acquireSession dt node key = modifyMVar (dtPool dt) $ \pool ->
+acquireSession dt node key = modifyMVar (dtPool dt) $ \pool -> do
+    closed <- readIORef (dtClosed dt)
     case filter ((== dhtNodeId node) . sesPeer) pool of
+        _ | closed -> pure (pool, Nothing)
         (sess : _) -> pure (pool, Just sess)
         [] -> do
             pool' <- trimPool (dtcMaxSessions (dtCfg dt)) pool
-            mSess <- openSession dt node key
-            case mSess of
-                Nothing   -> pure (pool', Nothing)
-                Just sess -> pure (sess : pool', Just sess)
+            mSess <- openWhileOpen dt node key
+            pure (maybe pool' (: pool') mSess, mSess)
+
+-- | 'openSession', discarding one whose connect was still under way when the
+-- transport was closed.
+openWhileOpen :: DHTTransport -> DHTNode -> ByteString -> IO (Maybe Session)
+openWhileOpen dt node key = do
+    mSess <- openSession dt node key
+    closed <- readIORef (dtClosed dt)
+    if closed
+        then mapM_ closeSession mSess >> pure Nothing
+        else pure mSess
 
 -- | Close idle sessions until the pool is below the cap.
 trimPool :: Int -> [Session] -> IO [Session]

@@ -333,6 +333,16 @@ and the relay limit; `Network/DHT.hs` what a node does with a record.
   network wider than a /24 (or /48); addresses reached through some VPNs or
   several uplinks; names are not looked up. The arrival check's later hops are
   chosen by those nodes under their own filter.
+- **After a stop (2026-12-22, review F1, F2).** A closed DHT transport
+  dials nothing again, so checks and forwards still waiting in their threads
+  send nothing from this node after the user goes offline, turns discovery
+  off, switches to relay-only or locks; waiting checks end at their next
+  step, and a restarted service is a new transport. What is kept of a node's
+  connection stays within the routing table.
+- **Consequences of L22-01.** One public node becoming known makes a purely
+  private group stop publishing (fails closed), so a hostile public node can
+  cause that. A network used earlier stays excluded until 16 newer source
+  networks or a restart.
 - Not built: section 5 (N1, N2, N3); the test-network `dht` scenario with
   a dropping stem node (MVP-09).
 

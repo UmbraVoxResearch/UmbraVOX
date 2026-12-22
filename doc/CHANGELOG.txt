@@ -34,6 +34,13 @@ Go tools: complexity gate, host nix (queue B14, part 4, D22-13; 2026-12-22; UNRE
 Test network pairs by contact cards (2026-12-22; UNRELEASED)
 - Pairing by contact card and safety-number comparison; the DHT scenarios
   follow the three-networks publication rule. Not run yet.
+A stopped DHT node dials nothing more (2026-12-22; UNRELEASED)
+- After going offline, turning discovery off, switching to relay-only or
+  locking, work still waiting inside the DHT node could connect again from
+  your address for up to 45 s. A closed transport now refuses.
+- What is remembered of other nodes' addresses is bounded by the routing
+  table.
+
 Your own network is not used to publish your records (lead decision L22-01; 2026-12-22; UNRELEASED)
 - Nodes in your own network (/24, IPv6 /48: where your connections leave
   from, and the addresses you advertise or were seen at) no longer count and

@@ -9,21 +9,30 @@ module Test.Network.DHTTransport (runTests) where
 import Control.Concurrent (forkIO, threadDelay)
 import Control.Exception (SomeException, try)
 import qualified Data.ByteString as BS
-import Control.Monad (forM, forM_)
+import Control.Monad (filterM, forM, forM_)
+import Data.IORef (atomicModifyIORef')
+import Data.Time.Clock.POSIX (getPOSIXTime)
 import Data.IORef (modifyIORef, newIORef, readIORef, writeIORef)
 import System.Timeout (timeout)
 
 import Test.Util (assertEq, strToBS)
-import UmbraVox.Network.DHT (DHTState(..), newDHTState)
+import UmbraVox.Network.DHT
+    ( DHTState(..), dueChecks, handleMessageWith, newDHTState, publishPresence, relayStem )
+import UmbraVox.Network.DHT.Presence (sealPresence)
+import UmbraVox.Network.DHT.Record (encodeRecord)
+import UmbraVox.Network.DHT.StemCheck (setCheckPause)
 import UmbraVox.Network.DHT.RPC (encodeDHTMessage)
-import UmbraVox.Network.DHT.RoutingTable (insertNode, lookupNode, noteConnected, removeNode)
-import UmbraVox.Network.DHT.Stem (dialableNodes, installStemSender, networkCount)
+import UmbraVox.Network.DHT.RoutingTable
+    ( RoutingTable(..), connectedAddress, insertNode, lookupNode, newRoutingTable, noteConnected
+    , removeNode )
+import UmbraVox.Network.DHT.Stem (StemState(..), dialableNodes, installStemSender, networkCount)
 import UmbraVox.Network.DHT.Store (localLookup)
 import UmbraVox.Network.DHT.Transport
 import UmbraVox.Network.DHT.Types
     ( DHTConfig(..)
     , DHTMessage(..)
     , DHTNode(..)
+    , KBucket(..)
     , NodeId(..)
     , defaultDHTConfig
     , deriveNodeId
@@ -128,6 +137,81 @@ testNameNetworks = do
     f <- assertEq "dropped with the entry" 2 =<< count
     pure (a && b && c && d && e && f)
 
+-- | What is kept beside the routing table stays within it, however many
+-- nodes answer (here one place and one replacement per bucket).
+testConnectedBounded :: IO Bool
+testConnectedBounded = do
+    rt <- newRoutingTable (NodeId (BS.replicate 32 0)) 1
+    ids <- forM [1 .. 200 :: Int] $ \i -> do
+        nid <- deriveNodeId (BS.pack [fromIntegral i, 7])
+        let node = DHTNode nid BS.empty "h:1" 0 Nothing
+        -- As the service does: told of the answer, then the node is recorded.
+        noteConnected rt nid (Just (BS.pack [1, 2, 3, 4]))
+        _ <- insertNode rt node
+        -- And one that answers and never enters the table.
+        other <- deriveNodeId (BS.pack [fromIntegral i, 8])
+        noteConnected rt other (Just (BS.pack [1, 2, 3, 4]))
+        pure [nid, other]
+    buckets <- readIORef (rtBuckets rt)
+    let held = concatMap (\b -> map dhtNodeId (kbEntries b ++ kbReplacement b)) buckets
+    known <- filterM (fmap (/= Nothing) . connectedAddress rt) (concat ids)
+    a <- assertEq "nothing is kept of a node outside the table" [] (filter (`notElem` held) known)
+    entries <- filterM (fmap (/= Nothing) . connectedAddress rt)
+        (concatMap (map dhtNodeId . kbEntries) buckets)
+    b <- assertEq "an entry that answered before it was recorded keeps its address"
+        (length (concatMap kbEntries buckets)) (length entries)
+    pure (a && b)
+
+-- | A closed transport dials nothing again: not for a check of an own
+-- record waiting for its answer, not for a relayed check or a forward still
+-- waiting out its jitter, and not on a later request.
+testClosedStaysClosed :: IO Bool
+testClosedStaysClosed = do
+    servers <- forM [1 .. 3 :: Int] $ \_ -> do
+        ident <- genNodeIdentity
+        st <- newDHTState defaultDHTConfig (niPublic ident) Nothing
+        pure (st, ident)
+    dials <- newIORef (0 :: Int)
+    let names = [ "127.0." ++ show i ++ ".1:1" | i <- [1 .. 3 :: Int] ]
+        connect addr = case lookup addr (zip names servers) of
+            Just (st, ident) -> do
+                atomicModifyIORef' dials (\n -> (n + 1, ()))
+                (x, y) <- newLoopbackPair "dht-closed"
+                _ <- forkIO (serveDHTConnection st ident defaultDHTServeLimits (AnyTransport y))
+                pure (AnyTransport x)
+            Nothing -> ioError (userError "unknown name")
+        nodes = [ mkPeerNode st ident name | (name, (st, ident)) <- zip names servers ]
+    me <- genNodeIdentity
+    mine <- newDHTState defaultDHTConfig (niPublic me) Nothing
+    mapM_ (insertNode (dhRoutingTable mine)) nodes
+    dt <- newDHTTransport me connect testConfig
+    installStemSender (dhStem mine) (dhtSendRPC dt)
+    setCheckPause (ssChecks (dhStem mine)) (threadDelay 100000)
+    now <- floor <$> getPOSIXTime
+    published <- publishPresence mine (BS.pack [1 .. 32]) (BS.replicate 32 9) "closing" now (dhtSendRPC dt)
+    a <- assertEq "published" (Right 1) published
+    checks <- dueChecks mine (dhtSendRPC dt) (now + 100)
+    mapM_ forkIO checks
+    other <- genNodeIdentity
+    sealed <- sealPresence (BS.pack [2 .. 33]) (BS.replicate 32 8) now 3600 "relayed"
+    (key, record) <- either (ioError . userError . show) pure sealed
+    let from = niNodeId other
+    _ <- handleMessageWith mine (StemCheck from (BS.replicate 16 1) key 0) (Just (niPublic other)) now
+    _ <- relayStem mine (Just (niPublic other)) from key (encodeRecord record) 0 now
+    closeDHTTransport dt
+    atClose <- readIORef dials
+    threadDelay 1500000
+    later <- dhtSendRPC dt (head1 nodes) (Ping (niNodeId me))
+    after <- readIORef dials
+    b <- assertEq "no dial after the close" atClose after
+    c <- assertEq "and no answer" Nothing later
+    d <- assertEq "no session is kept" 0 =<< dhtSessionCount dt
+    pure (a && b && c && d)
+  where
+    head1 ns = case ns of
+        (n : _) -> n
+        [] -> error "three nodes"
+
 allPass :: (a -> IO Bool) -> [a] -> IO Bool
 allPass f xs = and <$> mapM f xs
 
@@ -142,6 +226,8 @@ runTests = do
         , testStaleSessionRetry
         , testServerPolicy
         , testNameNetworks
+        , testConnectedBounded
+        , testClosedStaysClosed
         ]
     let passed = length (filter id results)
     putStrLn $ "[DHTTransport] " ++ show passed ++ "/" ++ show (length results) ++ " passed."
