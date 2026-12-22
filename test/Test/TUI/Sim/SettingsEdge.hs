@@ -146,12 +146,11 @@ testNameChangeLong = do
     st <- mkTestState
     writeIORef (asDialogMode st) (Just DlgSettings)
     handleSettingsDlg st (KeyChar '2')
-    -- Type a 500-char string (will be capped by maxDialogBufLen=4096, so
-    -- all 500 chars fit).  We just need to verify no crash and value is set.
-    let longName = replicate 500 'X'
-    feedPrompt st longName
+    -- D22-41: a name longer than a contact card holds is refused, not cut.
+    before <- readIORef (cfgDisplayName (asConfig st))
+    feedPrompt st (replicate 500 'X')
     name <- readIORef (cfgDisplayName (asConfig st))
-    assertEq "name change long (500 chars) -> set" longName name
+    assertEq "name change long (500 chars) -> refused" before name
 
 ------------------------------------------------------------------------
 -- Boolean toggles

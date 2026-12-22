@@ -33,7 +33,8 @@ import UmbraVox.App.RuntimeLog (logEvent)
 import UmbraVox.ReviewMark (reviewNoticeLines)
 import UmbraVox.App.Shutdown (releaseSecrets, shutdownNetworking)
 import UmbraVox.App.Startup
-    ( newDefaultAppConfig, initializePersistentIdentityWith, PassphrasePrompt )
+    ( newDefaultAppConfig, initializeIdentityWith, PassphrasePrompt )
+import UmbraVox.App.DisplayName (keepDisplayName)
 import UmbraVox.Crypto.Random (initCSPRNG)
 import UmbraVox.Network.Discovery (discoverPeers)
 import UmbraVox.App.State (CoreState(..), newCoreState)
@@ -123,7 +124,7 @@ parseHeadlessArgs = go defaultHeadlessConfig
 -- Returns an 'AppConfig' for callers that need direct access, plus the
 -- resolved identity key.
 initCoreRuntime :: Maybe Int -> IO (AppConfig, IdentityKey)
-initCoreRuntime mPort = initCoreRuntimeWith mPort Nothing
+initCoreRuntime mPort = initCoreRuntimeWith mPort Nothing (const (pure ()))
 
 -- | Like 'initCoreRuntime' but with an optional interactive passphrase
 -- prompt for the encrypted identity store.  Headless callers pass
@@ -136,8 +137,9 @@ initCoreRuntime mPort = initCoreRuntimeWith mPort Nothing
 initCoreRuntimeWith
     :: Maybe Int
     -> Maybe PassphrasePrompt
+    -> (AppConfig -> IO ())  -- ^ before a new store at the prompt
     -> IO (AppConfig, IdentityKey)
-initCoreRuntimeWith mPort mPrompt = do
+initCoreRuntimeWith mPort mPrompt onNewStore = do
     applyCoreDumpPolicy  -- AT-10: strict profile writes no core file
     initCSPRNG
     appCfg <- newDefaultAppConfig
@@ -157,7 +159,7 @@ initCoreRuntimeWith mPort mPrompt = do
     -- L22-02: before the passphrase is asked for or read from a file, at
     -- every start of the client and of the headless node.
     mapM_ (hPutStrLn stderr) reviewNoticeLines
-    identity <- initializePersistentIdentityWith appCfg mPrompt
+    identity <- initializeIdentityWith onNewStore appCfg mPrompt
     -- M24.2: static discovery (the peers option, DNS)
     discovered <- discoverPeers (cfgDiscoveryManager appCfg)
     when (not (null discovered)) $
@@ -174,6 +176,7 @@ runHeadlessNode cfg = do
     -- 1. Shared core init (config + identity)
     (appCfg, identity) <- initCoreRuntime (Just (hcPort cfg))
     putStrLn "[HEADLESS] identity initialized"
+    keepDisplayName appCfg >>= either (hPutStrLn stderr . ("[HEADLESS] display name not saved: " ++)) pure
 
     -- 2. Build CoreState — no TUI fields needed
     cs <- newCoreState appCfg

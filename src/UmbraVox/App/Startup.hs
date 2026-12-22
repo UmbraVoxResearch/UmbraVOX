@@ -6,6 +6,7 @@ module UmbraVox.App.Startup
     , initializeLocalIdentity
     , initializePersistentIdentity
     , initializePersistentIdentityWith
+    , initializeIdentityWith
     , defaultIdentityStorePath
     , identityStorePathFromOptions
     , reopenIdentityStore
@@ -104,6 +105,7 @@ import UmbraVox.Storage.AnthonyAdapter (anthonyStorageHandle)
 import UmbraVox.Storage.Encryption
     ( getOrCreateSalt, deriveStorageKey )
 import UmbraVox.Storage.InMemory (newInMemoryStorage)
+import UmbraVox.App.DisplayName (loadDisplayName)
 import UmbraVox.App.Config
     ( AppConfig(..), PathMode(..), RequestPolicy(..) )
 import UmbraVox.App.Defaults (defaultDHTPort)
@@ -305,7 +307,17 @@ initializePersistentIdentityWith
     :: AppConfig
     -> Maybe PassphrasePrompt
     -> IO IdentityKey
-initializePersistentIdentityWith cfg mPrompt = do
+initializePersistentIdentityWith = initializeIdentityWith (const (pure ()))
+
+-- | 'initializePersistentIdentityWith' with a step before a new store is
+-- made at the prompt: the first start asks for the display name there,
+-- before the passphrase (D22-41).
+initializeIdentityWith
+    :: (AppConfig -> IO ())
+    -> AppConfig
+    -> Maybe PassphrasePrompt
+    -> IO IdentityKey
+initializeIdentityWith onNewStore cfg mPrompt = do
     opts <- currentOptions
     let mPwFile = optPassphraseFile opts
     mPath <- identityStorePathFromOptions
@@ -319,6 +331,7 @@ initializePersistentIdentityWith cfg mPrompt = do
             Nothing -> case mPrompt of
                 Just prompt -> do
                     isNew <- not <$> doesFileExist path
+                    when isNew (onNewStore cfg)
                     noteNewStore path
                     if isNew
                         then newStoreInteractive cfg path prompt
@@ -548,6 +561,7 @@ installUnlockedStore cfg store = do
     writeIORef (cfgIdentity cfg) (Just identity)
     writeIORef (cfgIdentityStore cfg) (Just store)
     writeIORef (cfgContacts cfg) (loadStoredContacts contacts)
+    loadDisplayName cfg
     logEvent cfg "identity.store.unlocked" []
     pure identity
 

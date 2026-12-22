@@ -725,7 +725,7 @@ func checkStartupTexts(t *testing.T) {
 		t.Error("Options.hs: the identity_store configuration key changed")
 	}
 	main := source(t, "app/umbravox/Main.hs")
-	for _, want := range []string{`"  Identity store passphrase`, `"  Network: DHT participation enabled"`, `"  Network: DHT bootstrap entry: "`} {
+	for _, want := range []string{NamePromptText, `"  Identity store passphrase`, `"  Network: DHT participation enabled"`, `"  Network: DHT bootstrap entry: "`} {
 		if !strings.Contains(main, want) {
 			t.Errorf("Main.hs lacks %q", want)
 		}

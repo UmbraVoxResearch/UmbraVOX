@@ -20,6 +20,7 @@ import Control.Monad (forever, when)
 import Data.ByteString (ByteString)
 import Data.IORef (IORef, readIORef, writeIORef, modifyIORef')
 import qualified Data.Map.Strict as Map
+import UmbraVox.App.DisplayName (checkDisplayName, keepDisplayName)
 import UmbraVox.App.Defaults (mdnsPollIntervalUs)
 import UmbraVox.App.RuntimeLog (logEvent)
 import UmbraVox.App.Shutdown (stopMDNSRuntime)
@@ -132,11 +133,19 @@ toggleSettingWithStatus st eventName ref enabledMsg disabledMsg = do
     emitStatus st (if enabled then enabledMsg else disabledMsg)
 
 applyDisplayName :: AppState -> String -> IO ()
-applyDisplayName st val = do
-    writeIORef (cfgDisplayName (asConfig st)) val
+applyDisplayName st val = case checkDisplayName val of
+    Left why -> emitStatus st ("Display name not changed: " ++ why)
+    Right Nothing -> pure ()
+    Right (Just name) -> setDisplayName st name
+
+setDisplayName :: AppState -> String -> IO ()
+setDisplayName st name = do
+    writeIORef (cfgDisplayName (asConfig st)) name
+    kept <- keepDisplayName (asConfig st)
     mdnsOn <- readIORef (cfgMDNSEnabled (asConfig st))
     when mdnsOn (restartMDNS st)
     logEvent (asConfig st) "settings.display_name" [("updated", "true")]
+    emitStatus st ("Display name changed" ++ either (\e -> " (NOT SAVED: " ++ e ++ ")") (const "") kept)
 
 applyDBPath :: AppState -> String -> IO ()
 applyDBPath st val = do

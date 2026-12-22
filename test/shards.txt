@@ -113,6 +113,7 @@ privacy-switches
 options
 mvp-scope
 review-mark
+display-name
 identity-startup
 lock-workflow
 identity-pin

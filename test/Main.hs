@@ -196,6 +196,7 @@ import qualified Test.TUI.Input as TUIInput
 import qualified Test.TUI.Paths as TUIPaths
 import qualified Test.TUI.Render as TUIRender
 import qualified Test.App.ReviewMark as ReviewMark
+import qualified Test.App.DisplayName as AppDisplayName
 import qualified Test.TUI.Types as TUITypes
 import qualified Test.TUI.Sim.Chat as TUISimChat
 import qualified Test.TUI.Sim.Contacts as TUISimContacts
@@ -612,6 +613,7 @@ coreSuites =
     , Suite "options" AppOptions.runTests
     , Suite "mvp-scope" AppMVPScope.runTests
     , Suite "review-mark" ReviewMark.runTests
+    , Suite "display-name" AppDisplayName.runTests
     , Suite "identity-startup" AppIdentityStartup.runTests
     , Suite "lock-workflow" AppLockWorkflow.runTests
     , Suite "identity-pin" IdentityPin.runTests
@@ -777,6 +779,7 @@ secureMVPSuites =
     , Suite "knock" Knock.runTests
     , Suite "mvp-scope" AppMVPScope.runTests
     , Suite "review-mark" ReviewMark.runTests
+    , Suite "display-name" AppDisplayName.runTests
     , Suite "identity-startup" AppIdentityStartup.runTests
     , Suite "lock-workflow" AppLockWorkflow.runTests
     , Suite "identity-pin" IdentityPin.runTests
@@ -879,6 +882,7 @@ recoverySuites =
     , Suite "mvp-gate" AppMVPGate.runTests
     , Suite "mvp-scope" AppMVPScope.runTests
     , Suite "review-mark" ReviewMark.runTests
+    , Suite "display-name" AppDisplayName.runTests
     , Suite "identity-startup" AppIdentityStartup.runTests
     , Suite "keystore" KeyStore.runTests
     , Suite "anthony" Anthony.runTests

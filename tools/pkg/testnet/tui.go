@@ -72,7 +72,8 @@ func (t *Term) TypeText(s string) error {
 	return nil
 }
 
-// Startup answers the launch prompts of a client: the passphrase of the
+// Startup answers the launch prompts of a client: the display name of a
+// new store (left empty), the passphrase of the
 // identity store (asked twice when the store is new, once to unlock it)
 // and the storage question of builds before 2026-12-18 (answered no;
 // since then nothing is asked at start). It
@@ -80,6 +81,9 @@ func (t *Term) TypeText(s string) error {
 // terminal, reset the screen (Screen.Reset) so the old main screen does not
 // count.
 func (t *Term) Startup(passphrase string, timeout time.Duration) error {
+	if err := t.answerName(timeout); err != nil {
+		return err
+	}
 	if err := t.WaitText("Identity store passphrase", timeout); err != nil {
 		return err
 	}
@@ -99,6 +103,26 @@ func (t *Term) Startup(passphrase string, timeout time.Duration) error {
 		time.Sleep(200 * time.Millisecond)
 	}
 	return fmt.Errorf("%w waiting for the main screen", ErrTimeout)
+}
+
+// NamePromptText is the first start's name prompt (Main.hs promptName).
+const NamePromptText = "Display name (leave empty"
+
+// answerName waits for the first prompt and, when a new store asks for the
+// display name, leaves it empty.
+func (t *Term) answerName(timeout time.Duration) error {
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		s := t.Screen.Text()
+		if strings.Contains(s, "Identity store passphrase") {
+			return nil
+		}
+		if strings.Contains(s, NamePromptText) {
+			return t.Send("\r")
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	return fmt.Errorf("%w waiting for the first prompt", ErrTimeout)
 }
 
 // startupPrompts is which of the further launch prompts were answered.

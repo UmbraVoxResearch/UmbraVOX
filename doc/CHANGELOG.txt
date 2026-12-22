@@ -1,3 +1,8 @@
+Your display name is asked for once and kept (D22-41; queue A9; 2026-12-22; UNRELEASED)
+- A new identity is asked for a display name before the passphrase; leave it
+  empty for a random one. It is kept encrypted and stays the same after a
+  restart. Plain ASCII only, at most 64 characters.
+
 Invitations are removed (D22-27; queue A7; 2026-12-22; UNRELEASED)
 - Contact cards are the only link for adding people. An old
   `umbravox://invite#` link is refused with the advice to ask for a contact

@@ -7,6 +7,7 @@ import Data.IORef (newIORef, readIORef, writeIORef)
 import Data.List (intercalate, isPrefixOf)
 import qualified Data.ByteString.Char8 as C8
 import UmbraVox.App.Capabilities (Capability(..), capabilityAllowed)
+import UmbraVox.App.DisplayName (askDisplayName, keepDisplayName)
 import UmbraVox.App.Cli (UiFlags(..), parseUiArgs, uiUsage, versionLine)
 import UmbraVox.App.Defaults (defaultDHTPort)
 import System.Environment (getArgs)
@@ -277,6 +278,14 @@ promptPassphrase = do
         Right line -> Just . TypedPassphrase <$> fromByteString (C8.pack line)
         Left _ -> pure Nothing
 
+-- | Ask for the display name of a new identity, echoed; 'Nothing' when the
+-- terminal gives nothing.
+promptName :: IO (Maybe String)
+promptName = do
+    putStr "  Display name (leave empty for a random one): "
+    hFlush stdout
+    either (const Nothing) Just <$> (try getLine :: IO (Either SomeException String))
+
 runUi :: UiFlags -> IO ()
 runUi flags = do
     -- Ensure stdout handles UTF-8 for Unicode box-drawing characters
@@ -289,7 +298,10 @@ runUi flags = do
     -- The identity store passphrase is prompted with no echo; headless
     -- deployments instead set passphrase_file (configuration).
     (cfg, identity) <- initCoreRuntimeWith Nothing (Just promptPassphrase)
+        (askDisplayName promptName putStrLn)
     applyUiFlags flags cfg
+    -- After the flags: an ephemeral run keeps its name for the run only.
+    keepDisplayName cfg >>= either (hPutStrLn stderr . ("WARNING: display name not saved: " ++)) pure
     debugLogging <- runtimeLoggingEnabled cfg
     (initRows, initCols) <- getTermSize
     let (r0, c0) = clampSize initRows initCols
