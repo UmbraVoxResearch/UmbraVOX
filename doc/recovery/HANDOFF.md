@@ -68,8 +68,8 @@ lead's branch `lead`; the lanes are combined there; `origin/main` is 3ab3b934).
   (relay pool, D22-16), then the link standard, signed bootstrap invitations (D22-19, D22-21)
   and the modal; lane C A7 part 2 (Contacts menu, first contact), then parts 3 and 4, then A8; lane D B14
   (D22-13). A10 last.
-- Right after the MVP: automatic renewal of bootstrap lists (D22-21), one relay connection per user (D22-16),
-  PIE compiler rebuild (D22-04); listed in `POST-MVP.md`.
+- Right after the MVP: one relay connection per user (D22-16), PIE compiler rebuild (D22-04); listed in
+  `POST-MVP.md`. Deferred without a date: automatic renewal of bootstrap lists (D22-21).
 
 **Wrap-up 2026-12-19 22:30 UTC (owner: approaching limits; pipeline stopped, nothing running):**
 - Lane A (main checkout): review queue (`REVIEW-2026-12-18-v0.7.0.md` section 5) A1-A4 done; A5 parts
