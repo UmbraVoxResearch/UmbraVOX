@@ -7,6 +7,19 @@ lanes end.
 
 ## State
 
+- 2026-12-22, **B13 done (uncommitted; the lead reviews): split and frozen full gates.** `./uv check`
+  takes every gate from one table (`tools/cmd/umbravox-vm/check_gates.go`); without arguments it runs the
+  same 16 gates in the same order (generated-drift report-only there), `--group 1` is isa-baseline and dist
+  (they read what a build left), `--group 2` the other 14. `scripts/agent-pipeline/gates-split.sh <commit>`
+  runs `gates.sh --group 1` (build, test, strict, check group 1) and `--group 2` in the checkouts
+  `build/worktrees/split-1` and `split-2`, one VM slot each; `gates.sh` without arguments still does
+  everything in one checkout. Run: host Go tests and vet (`./pkg/...`, `./cmd/umbravox-vm/`) rc 0;
+  `scripts/agent-pipeline/test-gates-split.sh` (fake `./uv`, no VM) 32 of 32; `./uv check lint`, `license`,
+  `format` passed; in the VM `./uv build` rc 0 and `./uv check --group 1` rc 0 (isa-baseline 150 s,
+  extracted-drift 199 s, dist OK; extracted-drift was in group 1 then and moved to group 2 afterwards,
+  checked by the Go tests only). An earlier build in the same run failed because `eee97e77` was committed
+  on `lane-b` during it. Not run: the split gates themselves (the lead's), `./uv test`, group 2. Report
+  `build/test-tmp/agents/B13-report.md`.
 - 2026-12-22, **B11 done (uncommitted; the lead reviews).** The builds of `./uv test` (shards, a suite,
   `all`, `secure-mvp-strict`), `./uv check` (complexity, generated-drift) and `./uv verify`, and also
   `./uv build`, `./uv`, `./uv evidence --full` and `./uv dist reproducible`, go through one step,
@@ -934,11 +947,9 @@ lanes end.
 
 ## Next (lane B, in order)
 
-0. 2026-12-22: B11 is done and waits for the lead's review and full gates; then B12 (item 1 below is
-   older and still names B11 as next).
-1. B1–B9 are done (`build/test-tmp/goose/lane-b-done.txt`); the lead extended the list with B8-B12 on
-   2026-12-19 (brief of 13:07 UTC), so `DONE.md` is not written yet: the next package is **B11** (the warning gate for the
-   builds of `./uv test`, `./uv check` and `./uv verify`, with a fault control), then B12.
+0. 2026-12-22: B13 is done and waits for the lead's review and the first split run; then A6 (moved to
+   lane B), then B12.
+1. B1–B11 are done (`build/test-tmp/goose/lane-b-done.txt` lists B1-B10; B11 is `4b96b8e8`).
    **B10 is done** (2026-12-19 21:15 UTC, State): the test network consumes `dist/` (verified before any
    VM, installed on every client VM; `at-10` 11 of 11; results in the register, "Installed-package
    runs"). State for the next run: the test-network image (final: virtio console, getty masked,
@@ -1035,6 +1046,12 @@ lanes end.
 
 ## Lines for the shared docs (to fold in)
 
+- B13, HANDOFF.md section 2: "2026-12-22, lane B — the full gates can run split over two VMs on a frozen
+  commit (`bash scripts/agent-pipeline/gates-split.sh <commit>`); `./uv check --group 1|2`."
+- B13, CHANGELOG.txt (UNRELEASED): "infra: one gate table for `./uv check`, with two groups;
+  `gates-split.sh` runs the full gates of one commit on two VMs, fail closed."
+- B13, TODO.txt: "[x] split and frozen full gates (lane B B13); [ ] first split run on a real batch,
+  measured times."
 - B11, HANDOFF.md section 2: "2026-12-22, lane B — every `./uv` command that builds Haskell for build,
   test, check (complexity, generated-drift) or verify fails on a GHC warning
   (`tools/pkg/buildgate/step.sh`), also on a second run; fault control `./uv check warning-gate`."

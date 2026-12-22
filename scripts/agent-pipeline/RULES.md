@@ -26,7 +26,8 @@ Read first: AGENTS.md, doc/recovery/HANDOFF.md (sections 2 and 3), doc/recovery/
   Compile-only check: `./uv exec -- bash scripts/dev/devbuild.sh` (errors in
   `build/vm-output/devbuild-errors.txt`).
 - `./uv test` prints a shard table: every shard must be `passed`. `./uv test secure-mvp-strict` must end
-  with "All tests passed" and 0 FAIL. `./uv check` must pass every gate. Run `./uv check complexity`
+  with "All tests passed" and 0 FAIL. `./uv check` must pass every gate (`scripts/agent-pipeline/gates.sh`
+  and `gates-split.sh` are the full gates; the lead runs them). Run `./uv check complexity`
   after code changes. A new suite goes into exactly one shard in test/shards.txt.
 - Write nothing outside the project directory; scratch files only in build/test-tmp/goose/.
 - Never cd to /tmp or any directory outside the project (2026-12-19: a review ran experiments in /tmp).

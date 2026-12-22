@@ -10,11 +10,11 @@ the method, so any agent can continue it. The scripts and briefs it names are in
 
 The z.ai usage is exhausted. Until the owner says it is available again, do not start goose or the
 drivers (`driver.sh`, `driver-b.sh`, `watch.sh`). The rules, the work queues, the two tiers of checks and
-`gates.sh` below stay in force; only who does the work changes:
+the full gates (`gates-split.sh`, below) stay in force; only who does the work changes:
 
 | Who | Does | Model |
 |---|---|---|
-| Lead agent | plans, writes the task briefs, reviews every package (diff, tests, logs) before it is committed, commits, runs `gates.sh`, integrates the lanes, pushes, handles blocked work | Claude Opus |
+| Lead agent | plans, writes the task briefs, reviews every package (diff, tests, logs) before it is committed, commits, runs `gates-split.sh`, integrates the lanes, pushes, handles blocked work | Claude Opus |
 | Coding agent, one per lane | implements one package, fixes the lead's findings, runs the VM checks; never commits, pushes or runs the full gates | Claude Sonnet, a subagent of the lead's session |
 
 - Both lanes are worktrees: lane A `build/worktrees/lane-a` (branch `lane-a`, 11264 MB, 3 cores), lane B
@@ -24,17 +24,30 @@ drivers (`driver.sh`, `driver-b.sh`, `watch.sh`). The rules, the work queues, th
   task the lead gives it. "goose" in those files means the coding agent. Its scratch files, logs and report
   are in `build/test-tmp/agents/` of its worktree (`<package>-report.md`).
 - Findings go back to the same agent, which still has the context. A new package gets a new agent.
-- Per batch of about 3 commits: lane B's commits are cherry-picked onto `lane-a`, `gates.sh` runs there on
-  the exact tree, and only if it passes the lead pushes `lane-a` to `origin/main` as a fast-forward
-  (`git push origin lane-a:main`, never forced). Then lane B rebases onto it.
+- Per batch of about 3 commits: lane B's commits are cherry-picked onto `lane-a`, then
+  `bash scripts/agent-pipeline/gates-split.sh <commit>` (not under `vmslot.sh`) runs the full gates on that
+  commit, and only if it says PASS the lead pushes exactly that commit to `origin/main` as a fast-forward
+  (`git push origin <commit>:main`, never forced). Then lane B rebases onto it. Coding may go on meanwhile.
 
 Time-saving rules (owner approval 2026-12-22). Measured on lane A over 22.5 h: writing packages 42%, fix
 rounds 21%, full gates 16%, reviews 14%, other 7%. A quick build VM lives 32-121 s, so the coding time is
 mostly the agent's, not the VM's.
 
 - Every gate still runs on every batch of about 3 packages and in full on the release candidate. The gates
-  are made faster (split over two VMs, item B13 of `impl-brief-b.md`) and run on a frozen commit in their own
-  checkout while coding goes on. Never more than two VMs at once.
+  are split over two VMs and run on a frozen commit (B13, `gates-split.sh`): each group has its own checkout
+  (`build/worktrees/split-1`, `split-2`; created when missing, build caches kept), takes one of the two VM
+  slots and, with one slot free, runs after the other. While both groups run, no coding VM job can start.
+  - Group 1 (11264 MB, 3 cores): `./uv build`, `./uv test`, `./uv test secure-mvp-strict`,
+    `./uv check --group 1` (isa-baseline and dist, which read what the build left).
+    About 23 min (estimate: build 6, test 11.5, strict 2.5, isa-baseline 3).
+  - Group 2 (8192 MB, 2 cores): `./uv check --group 2`, every other gate of the full run.
+    About 24 min (estimate: the 19 min `check` of 2026-12-19, less isa-baseline, plus warning-gate's 8).
+  - `./uv check` without arguments is still every gate; all come from one table
+    (`tools/cmd/umbravox-vm/check_gates.go`) whose tests fail if a gate is in no group or in two.
+  - The verdict is `build/test-tmp/goose/gates-split-result.txt` of the checkout the script is run from:
+    PASS only if both groups passed every step for that commit in this run. `gates.sh` without arguments
+    still does everything in one checkout. `bash scripts/agent-pipeline/test-gates-split.sh` tests the
+    verdicts without a VM.
 - Design first: for a package that adds network, protocol, storage or authorization behaviour the agent
   sends the lead a plan of at most 40 lines before it writes code: states and limits, who may cause what,
   the attack cases, the tests, new wire values. A5 part 4 needed five review rounds without one.
@@ -60,7 +73,7 @@ The sections below describe the goose pipeline as it ran from 2026-12-18 to 2026
 | goose `fix` | fixes failing checks or blocking review findings (root cause, never weakens a test) | GLM-5.4, high |
 | goose `review` | read-only review of the change: correctness, authorization bypasses, weakened tests, rule violations | GLM-5.4, medium |
 | goose `commit` | stages explicit paths, commits as `cyanitol` (no attribution trailer), never pushes | GLM-5.3-flash, low |
-| `gates.sh` | the full gates, no model tokens; judged from the real logs | none |
+| `gates.sh` | the full gates, no model tokens; judged from the real logs (`gates-split.sh`: the same on a frozen commit, two VMs) | none |
 | driver | chains the above, integrates lane B, pushes after the full gates | none |
 
 Provider: `zai_coding_plan` for both models (the `custom_z_ai` provider failed a probe on 2026-12-18).

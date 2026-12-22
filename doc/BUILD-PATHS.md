@@ -257,7 +257,10 @@ test-network image (`./uv vm build-testnet-image`).
 ## Quality Gates (host-side)
 
 ```
-./uv check                        All gates
+./uv check                        All gates (one table: tools/cmd/umbravox-vm/check_gates.go)
+./uv check --group 1              isa-baseline, dist (needs ./uv build first)
+./uv check --group 2              every other gate of the full run; needs no build
+                                  (scripts/agent-pipeline/gates-split.sh runs both on a commit)
   ├── lint                         Tabs, line length, trailing newlines
   ├── format                       Code formatting
   ├── license                      License headers

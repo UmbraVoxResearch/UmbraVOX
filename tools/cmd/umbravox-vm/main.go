@@ -10,7 +10,8 @@
 //	umbravox-vm dev [--gui]          interactive VM dev shell
 //	umbravox-vm verify               F* formal verification
 //	umbravox-vm verify vectors       F* test vector evaluation (M18.2.3)
-//	umbravox-vm check [GATE]         static quality gates (lint,format,license,complexity,isa-baseline,generated-headers,generated-drift,extracted-drift,provenance,workflows,assurance,oracle-assurance,pre-release,sbom)
+//	umbravox-vm check [GATE]         static quality gates (uv help lists them)
+//	umbravox-vm check --group 1|2    one of the two halves of the full run
 //	umbravox-vm coverage [FLAGS]     HPC coverage report
 //	umbravox-vm release [PLATFORM]   build release artifacts
 //	umbravox-vm vm <action>          VM infrastructure management
@@ -100,7 +101,9 @@ Commands:
   dev [--gui]         Interactive VM development shell
   verify              F* formal verification (17 modules)
   verify vectors      F* test vector evaluation (M18.2.3)
-  check [GATE]        Static quality gates (lint, format, license, complexity, isa-baseline, generated-headers, generated-drift, extracted-drift, provenance, workflows, mvp-reachability, assurance, oracle-assurance, pre-release, sbom, dist, warning-gate)
+  check [GATE]        Static quality gates (` + checkGateNames() + `)
+  check --group 1|2   One half of the full run (1: the gates that read the build,
+                      isa-baseline and dist; 2: the others)
   coverage [FLAGS]    HPC coverage report (--check, --mcdc)
   dist reproducible   Build the same tree a second time in the VM (fresh build
                       directory) and compare every dist/ package digest; writes
