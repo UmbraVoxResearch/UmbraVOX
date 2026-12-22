@@ -5,9 +5,13 @@
 -- TCP loopback RPC through Noise IK.
 module Test.Network.DHTService (runTests) where
 
+import Control.Concurrent (threadDelay)
+import Control.Exception (IOException, try)
 import qualified Data.ByteString as BS
+import System.Timeout (timeout)
 
 import Test.Util (assertEq)
+import qualified UmbraVox.Network.Transport as TCP
 import UmbraVox.App.Defaults (connectTimeoutUs)
 import UmbraVox.Network.DHT (DHTState(..))
 import UmbraVox.Network.DHT.RoutingTable (lookupNode)
@@ -27,6 +31,7 @@ runTests = do
         , testBootstrapSpec
         , testServiceLifecycle
         , testServiceRPCOverTCP
+        , testRefusalDoesNotDelayAccept
         ]
     let passed = length (filter id results)
     putStrLn $ "[DHTService] " ++ show passed ++ "/" ++ show (length results) ++ " passed."
@@ -182,3 +187,41 @@ testServiceRPCOverTCP = do
             closeDHTTransport client
             stopDHTService dsv
             pure (a && b && c)
+
+-- | A connection over the inbound limit is closed without waiting for its
+-- peer, so it delays no other accept (lane B, 2026-12-22).
+testRefusalDoesNotDelayAccept :: IO Bool
+testRefusalDoesNotDelayAccept = do
+    r <- startDHTService (defaultDHTServiceConfig servicePort) { dscMaxInbound = 1 } Nothing
+    case r of
+        Left e -> do
+            putStrLn ("  FAIL: service did not start: " ++ e)
+            pure False
+        Right dsv -> do
+            let open = TCP.connect "127.0.0.1" servicePort
+                closedWithin t = timeout 2000000 (try (TCP.recv t 1)) >>= \got -> pure $ case got of
+                    Nothing -> False
+                    Just (Left (_ :: IOException)) -> True
+                    Just (Right bytes) -> BS.null bytes
+            held <- open
+            threadDelay 200000
+            second <- open
+            a <- closedWithin second
+            third <- open
+            b <- closedWithin third
+            mapM_ TCP.close [held, second, third]
+            threadDelay 500000
+            -- With the place free again the node answers: a refusal never
+            -- ends the accept loop.
+            let dtc = defaultDHTTransportConfig { dtcTimeoutUs = 3 * 1000000 }
+                self = dhSelfId (dsvState dsv)
+            clientIdent <- genNodeIdentity
+            client <- newDHTTransport clientIdent (tcpConnector connectTimeoutUs) dtc
+            pong <- dhtSendRPC client
+                (DHTNode self (niPublic (dsvIdentity dsv)) ("127.0.0.1:" ++ show servicePort) 0 Nothing)
+                (Ping (niNodeId clientIdent))
+            closeDHTTransport client
+            stopDHTService dsv
+            x <- assertEq "a refused peer that never closes delays no other accept" (True, True) (a, b)
+            y <- assertEq "the node still answers after refusing" (Just (Pong self)) pong
+            pure (x && y)

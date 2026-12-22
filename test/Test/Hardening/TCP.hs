@@ -5,12 +5,13 @@ module Test.Hardening.TCP (runTests) where
 import Control.Concurrent (ThreadId, forkIO, killThread, threadDelay)
 import Control.Monad (replicateM_, void)
 import Control.Concurrent.MVar (MVar, newEmptyMVar, putMVar, takeMVar)
-import Control.Exception (SomeException, catch, finally, try)
+import Control.Exception (IOException, SomeException, catch, finally, try)
 import Data.Either (isLeft, isRight)
 import Data.Bits ((.&.))
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as BC
-import Data.IORef (newIORef, readIORef, writeIORef)
+import Data.IORef (modifyIORef', newIORef, readIORef, writeIORef)
+import System.Timeout (timeout)
 import Data.List (isInfixOf, isPrefixOf)
 import Data.Maybe (isJust)
 import qualified Data.Map.Strict as Map
@@ -89,6 +90,7 @@ runTests = do
         , testTCPReconnectWithStableIdentities
         , testTCPLargePayload
         , testSilentPeersReleased
+        , testRefusalDoesNotDelayAccept
         , testUnknownPeerRefusedByDefault
         , testPendingRowNotAContact
         , testAcceptNoticeOnRequestIgnored
@@ -1455,6 +1457,41 @@ testSilentPeersReleased = do
         late <- waitForSessionCount bob 1 10000
         assertEq "silent peers hold their slots only for the handshake bound"
             (False, True) (early, late)
+
+-- | A refused connection whose peer never closes must not delay the next
+-- accept (lane B, 2026-12-22: the refusal waited up to 5 s inside the accept
+-- loop).  Five silent connections fill the per-address limit; the sixth is
+-- refused and stays open at our end; the seventh is refused promptly too.
+testRefusalDoesNotDelayAccept :: IO Bool
+testRefusalDoesNotDelayAccept = do
+    bob <- mkTestState
+    bobIk <- genIdentity
+    writeIORef (cfgIdentity (asConfig bob)) (Just bobIk)
+    let port = 19430
+    listenerTid <- forkIO (acceptLoopTUI bob bobIk port)
+    held <- newIORef []
+    let cleanup = do
+            readIORef held >>= mapM_ (\t -> TCP.close t `catch` ignoreError)
+            cleanupSessions bob
+            killThread listenerTid `catch` ignoreError
+            threadDelay 50000
+        open = do
+            t <- TCP.connect "127.0.0.1" port
+            modifyIORef' held (t :)
+            pure t
+        -- End of stream or a reset, within the time.
+        closedWithin us t = timeout us (try (TCP.recv t 1)) >>= \r -> pure $ case r of
+            Nothing -> False
+            Just (Left (_ :: IOException)) -> True
+            Just (Right bytes) -> BS.null bytes
+    (`finally` cleanup) $ do
+        threadDelay 100000
+        mapM_ (const open) [1 .. 5 :: Int]
+        threadDelay 500000
+        sixth <- open >>= closedWithin 2000000
+        seventh <- open >>= closedWithin 2000000
+        assertEq "a refused peer that never closes delays no other accept"
+            (True, True) (sixth, seventh)
 
 -- | Finding T3 (2026-12-17) and the owner's decisions: the default inbound
 -- policy is requests none (Dusk), contacts only.  An unknown key is refused

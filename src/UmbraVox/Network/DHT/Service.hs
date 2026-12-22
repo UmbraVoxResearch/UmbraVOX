@@ -72,7 +72,7 @@ import UmbraVox.Network.Transport
     , listenOn
     , tAddr
     )
-import UmbraVox.Network.TransportClass (AnyTransport(..))
+import UmbraVox.Network.TransportClass (AnyTransport(..), anyRefuse)
 
 ------------------------------------------------------------------------
 -- Hex helpers
@@ -330,15 +330,17 @@ acceptLoop st ident cfg listener running inbound = do
                             then pure False
                             else writeTVar inbound (n + 1) >> pure True
                     if not admitted
-                        then void (try (close t) :: IO (Either SomeException ()))
+                        -- Not 'close': it waits for the peer, in this loop.
+                        then anyRefuse (AnyTransport t)
                         else do
                             -- The peer's address (WF-08) answers an ObservedAddr
                             -- request; nothing else is told it.
                             let observed = observedAddrOf (tAddr t)
-                            _ <- forkIO $
+                            void $ forkIO $
                                 serveDHTConnectionObserved st ident (dscServeLimits cfg) observed (AnyTransport t)
                                 `finally` atomically (modifyTVar' inbound (subtract 1))
-                            acceptLoop st ident cfg listener running inbound
+                    -- After a refusal too.
+                    acceptLoop st ident cfg listener running inbound
 
 -- | Periodic maintenance: refresh neighbours (FIND_NODE for our own
 -- id), exchange nodes with a few random peers (NODE-EXCHANGE.md section

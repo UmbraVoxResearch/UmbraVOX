@@ -9,9 +9,11 @@
 module UmbraVox.Network.TransportClass
     ( TransportHandle(..)
     , AnyTransport(..)
-    , anySend, anyRecv, anyClose, anyShutdown, anyInfo
+    , anySend, anyRecv, anyClose, anyShutdown, anyRefuse, anyInfo
     ) where
 
+import Control.Exception (SomeException, try)
+import Control.Monad (void)
 import Data.ByteString (ByteString)
 
 -- | Abstract transport interface.
@@ -47,6 +49,15 @@ anyClose (AnyTransport t) = thClose t
 
 anyShutdown :: AnyTransport -> IO ()
 anyShutdown (AnyTransport t) = thShutdown t
+
+-- | Close a refused connection at once.  'thClose' of TCP waits up to 5 s for
+-- the peer to close its side ('Network.Socket.gracefulClose'); after
+-- 'thShutdown' there is nothing to wait for.  Nothing was exchanged, so
+-- nothing is lost.
+anyRefuse :: AnyTransport -> IO ()
+anyRefuse t = quietly (anyShutdown t) >> quietly (anyClose t)
+  where
+    quietly act = void (try act :: IO (Either SomeException ()))
 
 anyInfo :: AnyTransport -> String
 anyInfo (AnyTransport t) = thInfo t

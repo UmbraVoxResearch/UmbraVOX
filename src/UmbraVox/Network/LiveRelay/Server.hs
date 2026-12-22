@@ -54,7 +54,7 @@ import UmbraVox.Network.LiveRelay.Places
 import UmbraVox.Network.LiveRelay.Protocol
 import UmbraVox.Network.Noise (noiseHandshakeResponder)
 import UmbraVox.Network.Transport (TCPListener, accept, close, closeListener, listenOn)
-import UmbraVox.Network.TransportClass (AnyTransport(..), anyClose, anyInfo)
+import UmbraVox.Network.TransportClass (AnyTransport(..), anyClose, anyInfo, anyRefuse)
 
 -- | Who may park a connection.
 data RelayPolicy
@@ -195,7 +195,7 @@ serveRelayConnection rs t = do
         m <- takePlace lim addr <$> readTVar (rsPlaces rs)
         maybe (pure False) (\ps -> writeTVar (rsPlaces rs) ps >> pure True) m
     if not admitted
-        then noteClose rs "over the connection limits" >> void (try (anyClose t) :: IO (Either SomeException ()))
+        then noteClose rs "over the connection limits" >> anyRefuse t
         else do
             placeVar <- newTVarIO Unidentified
             -- Called once, when the connection is parked or joined.

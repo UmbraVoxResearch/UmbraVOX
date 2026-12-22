@@ -58,7 +58,7 @@ import UmbraVox.Network.ProviderRuntime
     )
 import UmbraVox.Network.RateLimit
     ( RateLimiter, newRateLimiter, checkRate, defaultMessageCap )
-import UmbraVox.Network.TransportClass (AnyTransport, anyClose, anyInfo)
+import UmbraVox.Network.TransportClass (AnyTransport, anyClose, anyInfo, anyRefuse)
 import UmbraVox.Chat.Session (ChatSession)
 import UmbraVox.App.KnockKeys (knockPolicyForStop)
 import UmbraVox.Protocol.Handshake
@@ -212,7 +212,9 @@ acceptLoopCore cs cbs ik port connCount ipCount listener = do
                         inboundHandshake cfg cbs ik port at peerHost reach
         acceptLoopCore cs cbs ik port connCount ipCount listener
   where
-    refuse at = anyClose at `catch` \(_ :: SomeException) -> pure ()
+    -- Never a graceful close here: it waits for the peer, and every other
+    -- connection waits for this loop.
+    refuse = anyRefuse
 
 -- | The inbound handshake of one accepted connection, bounded in time; a
 -- connection whose handshake fails or times out is closed.
