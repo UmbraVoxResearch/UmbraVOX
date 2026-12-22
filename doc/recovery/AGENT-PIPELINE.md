@@ -15,7 +15,7 @@ the full gates (`gates-split.sh`, below) stay in force; only who does the work c
 | Who | Does | Model |
 |---|---|---|
 | Lead agent | plans, writes the task briefs, reviews every package (diff, tests, logs) before it is committed, commits, runs `gates-split.sh`, integrates the lanes, pushes, handles blocked work | Claude Opus |
-| Coding agent, one per lane | implements one package, fixes the lead's findings, runs the VM checks; never commits, pushes or runs the full gates | Claude Sonnet, a subagent of the lead's session |
+| Coding agent, one per lane | implements one package, fixes the lead's findings, runs the VM checks; never commits, pushes or runs the full gates | Claude Sonnet 5.6 at low effort (owner, 2026-12-22), a subagent of the lead's session |
 
 - Both lanes are worktrees: lane A `build/worktrees/lane-a` (branch `lane-a`, 11264 MB, 3 cores), lane B
   `build/worktrees/lane-b` (branch `lane-b`, 8192 MB, 2 cores), each with its own build cache and the

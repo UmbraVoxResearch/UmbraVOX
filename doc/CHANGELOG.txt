@@ -1,3 +1,31 @@
+Contacts menu, card preview, contact request screens (queue A7, part 2; 2026-12-22; UNRELEASED)
+- F4 is the Contacts menu: Add Contact, Contact Requests, Verify Contact,
+  Remove Contact. F3 keeps the identity items.
+- A pasted card or invitation is shown first: the claimed name marked as
+  untrusted, the full fingerprint, the addresses. Nothing is stored or
+  dialled before a choice; sending a request is its own action.
+- Contact requests, incoming and outgoing, are screens. An answer holds the
+  request's session id; before, "1 a" answered by list position and could
+  accept or block somebody else when a request expired in between.
+- New Conversation offers accepted contacts and Add Contact.
+- No safety number for a contact who has not accepted; Ctrl+L locks from a
+  text prompt too.
+
+Live relay: many clients behind one address (WF-05, D22-16; queue A6, part 1; 2026-12-22; UNRELEASED)
+- A second, surplus pool (512, 224 per address) for parked and joined
+  connections; the base pool (1024, 32 per address) is unchanged. Before,
+  two clients behind one NAT used a relay's quota up for that address.
+- An IPv6 address counts by its /64; the relay keeps its limits within the
+  process's descriptors; a refused park is retried after 2 s doubling to
+  60 s, jittered.
+
+Gates that could pass without checking; Go complexity (queue B14, D22-13; 2026-12-22; UNRELEASED)
+- lint, format, license, generated-headers, the generated-C branch check,
+  assurance, workflows, `coverage --check` and the Go part of `check
+  complexity` fail when they cannot check.
+- 41 of 189 Go functions over complexity 8 split, behaviour unchanged; the
+  Go findings are report-only until the rest is done.
+
 Changed contact identity, blocked identities, safety number (queue A7, part 1; 2026-12-22; UNRELEASED)
 - Another identity answering a dial that is pinned to a contact is refused
   on every dial path, before anything about the user is sent, and shown in

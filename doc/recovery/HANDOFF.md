@@ -63,13 +63,13 @@ lead's branch `lead`; the lanes are combined there; `origin/main` is 16eb2780).
   strict, every check gate): A5 part 5 (N1), B11, owner decisions D22-01 to D22-14, B13 (split gates; the SBOM gate fails without a current SBOM), A5
   part 6 (announcement limit), A7 part 1 (changed identity, blocked identities, safety number:
   `HANDOFF-LANE-C.md`).
-- On `lead`, not gated yet: decisions D22-15 to D22-21; B14 part 1 (the Go part of `check complexity` fails on a
-  missing or failing gocyclo, its findings are report-only until B14 is done; 189 -> 169 functions over 8;
-  the workflows gate refuses trigger blocks it cannot read).
-- In work: lane A N2 (A5 part 7), then the arrival check, N3, client self-announcement; lane B A6 part 1
-  (relay pool, D22-16), then the link standard, signed bootstrap invitations (D22-19, D22-21)
-  and the modal; lane C A7 part 2 (Contacts menu, first contact), then parts 3 and 4, then A8; lane D B14
-  (D22-13). A10 last.
+- On `lead`, full gates next (the batch of 2026-12-22 04:50): decisions D22-15 to D22-22; B14 parts 1 and 2
+  (gates fail when they cannot check; Go functions over 8: 189 -> 148, findings report-only until B14 is
+  done); A6 part 1 (relay places, WF-05); A7 part 2 (Contacts menu, card preview, request screens).
+- In work: lane A N2 (A5 part 7; review findings being fixed), then the arrival check, N3, client
+  self-announcement; lane B the accept fix (`forkAccept`), then A6 parts 2-5: link standard, signed
+  bootstrap invitations (D22-19, D22-21), storage, modal; lane C A7 parts 3 and 4, then A8; lane D B14
+  (D22-13). A10 last. New coding agents run Sonnet 5.6 at low effort (owner, 2026-12-22).
 - Right after the MVP: one relay connection per user (D22-16), PIE compiler rebuild (D22-04); listed in
   `POST-MVP.md`.
 
