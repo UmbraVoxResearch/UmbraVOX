@@ -327,7 +327,7 @@ run() { env -i HOME=/nonexistent PATH=/run/current-system/sw/bin "$@"; }
 
 line=$(run "$P/bin/umbravox" --version) || fail "extracted umbravox --version"
 [ "$line" = "$built_line" ] || fail "extracted version line differs: $line (built: $built_line)"
-case "$line" in *"profile=strict"*) pass "version: $line";; *) fail "not strict: $line";; esac
+case "$line" in *"profile=strict"*) pass "version: ${line%%$'\n'*}";; *) fail "not strict: $line";; esac
 
 run "$P/bin/umbravox" --help > "$WORK/help.txt" || fail "umbravox --help"
 grep -q "usage: umbravox" "$WORK/help.txt" && pass "help"
@@ -556,7 +556,12 @@ pass "launcher hands the bundled loader its fixed options, the program and the a
 #    record that lacks or contradicts it. The provenance record (review
 #    R08/R12) is measured on the extracted package in section 6 and must
 #    equal what the host measures on the archive.
-json_str() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'; }
+# json_str escapes a value for a JSON string; a line break or tab may be in it.
+json_str() {
+  local s=$1
+  s=${s//\\/\\\\}; s=${s//\"/\\\"}; s=${s//$'\n'/\\n}; s=${s//$'\t'/\\t}
+  printf '%s' "$s"
+}
 json_bool() { [ "$1" = yes ] && echo true || echo false; }
 # stage_record writes stage.json to stdout.
 stage_record() {
