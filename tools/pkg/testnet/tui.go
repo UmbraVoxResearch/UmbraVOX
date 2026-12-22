@@ -86,28 +86,38 @@ func (t *Term) Startup(passphrase string, timeout time.Duration) error {
 		return err
 	}
 	deadline := time.Now().Add(timeout)
-	confirmed, answered := false, false
+	var prompts startupPrompts
 	for time.Now().Before(deadline) {
 		s := t.Screen.Text()
 		if strings.Contains(s, "F3 Identity") {
 			return nil
 		}
-		if !confirmed && strings.Contains(s, "Enter the same passphrase again") {
-			time.Sleep(200 * time.Millisecond)
-			if err := t.Send(passphrase + "\r"); err != nil {
-				return err
-			}
-			confirmed = true
-		}
-		if !answered && strings.Contains(s, "Enable persistent storage?") {
-			if err := t.Send("n\r"); err != nil {
-				return err
-			}
-			answered = true
+		if err := prompts.answer(t, s, passphrase); err != nil {
+			return err
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
 	return fmt.Errorf("%w waiting for the main screen", ErrTimeout)
+}
+
+// startupPrompts is which of the further launch prompts were answered.
+type startupPrompts struct{ confirmed, answered bool }
+
+func (p *startupPrompts) answer(t *Term, screen, passphrase string) error {
+	if !p.confirmed && strings.Contains(screen, "Enter the same passphrase again") {
+		time.Sleep(200 * time.Millisecond)
+		if err := t.Send(passphrase + "\r"); err != nil {
+			return err
+		}
+		p.confirmed = true
+	}
+	if !p.answered && strings.Contains(screen, "Enable persistent storage?") {
+		if err := t.Send("n\r"); err != nil {
+			return err
+		}
+		p.answered = true
+	}
+	return nil
 }
 
 var bootstrapEntry = regexp.MustCompile(`DHT bootstrap entry: ([0-9.]+:[0-9]+#[0-9a-f]{64})`)

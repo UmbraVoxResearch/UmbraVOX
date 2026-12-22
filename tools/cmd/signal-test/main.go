@@ -132,19 +132,63 @@ func (h *harness) appReq(method, path string, body interface{}, auth string) (in
 // createAccount provisions a test account against the Signal-Server stub
 // registration service.
 func (h *harness) createAccount(label string) (*account, error) {
-	phone := randPhone()
-	password := randHex(16)
-	identityKey := randB64(32)
-	signedPrekey := randB64(32)
-	signedPrekeySig := randB64(64)
-	pqLastResort := randB64(1120)
-	pqLastResortSig := randB64(64)
-	regID := randRegID()
-	pniRegID := randRegID()
+	keys := newAccountKeys()
 
-	logC(cyan, fmt.Sprintf("  Creating test account '%s' (%s)...", label, phone))
+	logC(cyan, fmt.Sprintf("  Creating test account '%s' (%s)...", label, keys.phone))
 
-	// Step 1: create verification session.
+	sessionID, err := h.verificationSession(keys.phone)
+	if err != nil {
+		return nil, err
+	}
+
+	// Step 2: submit verification code (stub accepts anything).
+	if sessionID != "" {
+		h.appReq("PUT", "/v1/verification/session/"+sessionID+"/code",
+			map[string]string{"code": "123456"}, "")
+	}
+
+	body, err := h.register(keys, sessionID)
+	if err != nil {
+		return nil, err
+	}
+
+	uuid := accountUUID(body)
+	authToken := base64.StdEncoding.EncodeToString([]byte(uuid + ":" + keys.password))
+	logC(green, fmt.Sprintf("  Account '%s' created: uuid=%s", label, uuid))
+
+	return &account{
+		UUID:        uuid,
+		Phone:       keys.phone,
+		Password:    keys.password,
+		Auth:        authToken,
+		IdentityKey: keys.identityKey,
+		RegID:       keys.regID,
+	}, nil
+}
+
+// accountKeys are the random values one test account registers with.
+type accountKeys struct {
+	phone, password, identityKey, signedPrekey, signedPrekeySig, pqLastResort, pqLastResortSig string
+	regID, pniRegID                                                                            int
+}
+
+func newAccountKeys() accountKeys {
+	return accountKeys{
+		phone:           randPhone(),
+		password:        randHex(16),
+		identityKey:     randB64(32),
+		signedPrekey:    randB64(32),
+		signedPrekeySig: randB64(64),
+		pqLastResort:    randB64(1120),
+		pqLastResortSig: randB64(64),
+		regID:           randRegID(),
+		pniRegID:        randRegID(),
+	}
+}
+
+// verificationSession is step 1: create the verification session.  A server
+// that refuses it gives no session id and registration is tried directly.
+func (h *harness) verificationSession(phone string) (string, error) {
 	sessionPayload := map[string]interface{}{
 		"number":        phone,
 		"pushToken":     nil,
@@ -154,93 +198,68 @@ func (h *harness) createAccount(label string) (*account, error) {
 	}
 	status, body, err := h.appReq("POST", "/v1/verification/session", sessionPayload, "")
 	if err != nil {
-		return nil, fmt.Errorf("session request failed: %w", err)
+		return "", fmt.Errorf("session request failed: %w", err)
 	}
-
-	var sessionID string
-	if status >= 200 && status < 300 {
-		var resp map[string]interface{}
-		if json.Unmarshal(body, &resp) == nil {
-			if id, ok := resp["id"].(string); ok {
-				sessionID = id
-			}
-		}
-	} else {
+	if status < 200 || status >= 300 {
 		logC(yellow, fmt.Sprintf("  Verification session returned HTTP %d; trying direct registration...", status))
+		return "", nil
 	}
-
-	// Step 2: submit verification code (stub accepts anything).
-	if sessionID != "" {
-		h.appReq("PUT", "/v1/verification/session/"+sessionID+"/code",
-			map[string]string{"code": "123456"}, "")
+	var resp map[string]interface{}
+	if json.Unmarshal(body, &resp) != nil {
+		return "", nil
 	}
+	id, _ := resp["id"].(string)
+	return id, nil
+}
 
-	// Step 3: register account.
+// register is step 3: register the account.
+func (h *harness) register(k accountKeys, sessionID string) ([]byte, error) {
+	signed := func(publicKey, signature string) map[string]interface{} {
+		return map[string]interface{}{"keyId": 1, "publicKey": publicKey, "signature": signature}
+	}
 	regPayload := map[string]interface{}{
 		"sessionId":        sessionID,
 		"recoveryPassword": nil,
 		"accountAttributes": map[string]interface{}{
 			"fetchesMessages":       true,
-			"registrationId":        regID,
-			"pniRegistrationId":     pniRegID,
+			"registrationId":        k.regID,
+			"pniRegistrationId":     k.pniRegID,
 			"name":                  nil,
 			"capabilities":          map[string]interface{}{},
 			"unidentifiedAccessKey": randB64(16),
 		},
-		"skipDeviceTransfer": true,
-		"aciIdentityKey":     identityKey,
-		"pniIdentityKey":     identityKey,
-		"aciSignedPreKey": map[string]interface{}{
-			"keyId": 1, "publicKey": signedPrekey, "signature": signedPrekeySig,
-		},
-		"pniSignedPreKey": map[string]interface{}{
-			"keyId": 1, "publicKey": signedPrekey, "signature": signedPrekeySig,
-		},
-		"aciPqLastResortPreKey": map[string]interface{}{
-			"keyId": 1, "publicKey": pqLastResort, "signature": pqLastResortSig,
-		},
-		"pniPqLastResortPreKey": map[string]interface{}{
-			"keyId": 1, "publicKey": pqLastResort, "signature": pqLastResortSig,
-		},
+		"skipDeviceTransfer":    true,
+		"aciIdentityKey":        k.identityKey,
+		"pniIdentityKey":        k.identityKey,
+		"aciSignedPreKey":       signed(k.signedPrekey, k.signedPrekeySig),
+		"pniSignedPreKey":       signed(k.signedPrekey, k.signedPrekeySig),
+		"aciPqLastResortPreKey": signed(k.pqLastResort, k.pqLastResortSig),
+		"pniPqLastResortPreKey": signed(k.pqLastResort, k.pqLastResortSig),
 	}
 
-	basicAuth := base64.StdEncoding.EncodeToString([]byte(phone + ":" + password))
-	status, body, err = h.appReq("POST", "/v1/registration", regPayload, basicAuth)
+	basicAuth := base64.StdEncoding.EncodeToString([]byte(k.phone + ":" + k.password))
+	status, body, err := h.appReq("POST", "/v1/registration", regPayload, basicAuth)
 	if err != nil {
 		return nil, fmt.Errorf("registration request failed: %w", err)
 	}
 	if status != 200 && status != 201 && status != 204 {
 		return nil, fmt.Errorf("registration failed (HTTP %d): %s", status, string(body))
 	}
+	return body, nil
+}
 
-	// Extract UUID from response.
-	uuid := ""
+// accountUUID takes the UUID from the response, or makes a fallback one.
+func accountUUID(body []byte) string {
 	var regResp map[string]interface{}
 	if json.Unmarshal(body, &regResp) == nil {
 		for _, field := range []string{"uuid", "aci", "accountIdentifier"} {
 			if v, ok := regResp[field].(string); ok && v != "" {
-				uuid = v
-				break
+				return v
 			}
 		}
 	}
-	if uuid == "" {
-		// Generate a fallback UUID.
-		b := randBytes(16)
-		uuid = fmt.Sprintf("%x-%x-4%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
-	}
-
-	authToken := base64.StdEncoding.EncodeToString([]byte(uuid + ":" + password))
-	logC(green, fmt.Sprintf("  Account '%s' created: uuid=%s", label, uuid))
-
-	return &account{
-		UUID:        uuid,
-		Phone:       phone,
-		Password:    password,
-		Auth:        authToken,
-		IdentityKey: identityKey,
-		RegID:       regID,
-	}, nil
+	b := randBytes(16)
+	return fmt.Sprintf("%x-%x-4%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
 }
 
 // uploadKeys uploads prekeys for an account.
@@ -355,32 +374,15 @@ func (h *harness) testKeyUpload() bool {
 func (h *harness) testMessage() bool {
 	logC(cyan, "Test: Alice->Bob text message delivery")
 
-	alice, err := h.createAccount("alice")
-	if err != nil {
-		logC(red, fmt.Sprintf("  FAIL: could not create Alice account: %v", err))
-		return false
-	}
-	bob, err := h.createAccount("bob")
-	if err != nil {
-		logC(red, fmt.Sprintf("  FAIL: could not create Bob account: %v", err))
+	alice, bob, ok := h.createPair("alice", "Alice", "bob", "Bob")
+	if !ok {
 		return false
 	}
 
 	// Upload Bob's prekeys.
 	_ = h.uploadKeys(bob)
 
-	// Alice fetches Bob's prekey bundle.
-	logC(cyan, "  Alice fetching Bob's prekey bundle...")
-	status, body, _ := h.appReq("GET", "/v2/keys/"+bob.UUID+"/*", nil, alice.Auth)
-	logC(cyan, fmt.Sprintf("  Prekey fetch response: HTTP %d", status))
-	if status == 200 {
-		var resp map[string]interface{}
-		if json.Unmarshal(body, &resp) == nil {
-			if ik, ok := resp["identityKey"].(string); ok && len(ik) > 20 {
-				logC(green, fmt.Sprintf("  Got Bob's identity key: %s...", ik[:20]))
-			}
-		}
-	}
+	h.fetchPrekeyBundle(alice, bob)
 
 	// Alice sends message to Bob.
 	logC(cyan, "  Alice sending message to Bob...")
@@ -390,7 +392,41 @@ func (h *harness) testMessage() bool {
 		return false
 	}
 	logC(cyan, fmt.Sprintf("  Message send response: HTTP %d", sendStatus))
+	return judgeSend(sendStatus)
+}
 
+// createPair creates two accounts; the names are those of the failure texts.
+func (h *harness) createPair(label1, name1, label2, name2 string) (*account, *account, bool) {
+	first, err := h.createAccount(label1)
+	if err != nil {
+		logC(red, fmt.Sprintf("  FAIL: could not create %s account: %v", name1, err))
+		return nil, nil, false
+	}
+	second, err := h.createAccount(label2)
+	if err != nil {
+		logC(red, fmt.Sprintf("  FAIL: could not create %s account: %v", name2, err))
+		return nil, nil, false
+	}
+	return first, second, true
+}
+
+// fetchPrekeyBundle has Alice fetch Bob's prekey bundle.
+func (h *harness) fetchPrekeyBundle(alice, bob *account) {
+	logC(cyan, "  Alice fetching Bob's prekey bundle...")
+	status, body, _ := h.appReq("GET", "/v2/keys/"+bob.UUID+"/*", nil, alice.Auth)
+	logC(cyan, fmt.Sprintf("  Prekey fetch response: HTTP %d", status))
+	if status != 200 {
+		return
+	}
+	var resp map[string]interface{}
+	if json.Unmarshal(body, &resp) == nil {
+		if ik, ok := resp["identityKey"].(string); ok && len(ik) > 20 {
+			logC(green, fmt.Sprintf("  Got Bob's identity key: %s...", ik[:20]))
+		}
+	}
+}
+
+func judgeSend(sendStatus int) bool {
 	switch {
 	case sendStatus == 200 || sendStatus == 201 || sendStatus == 204:
 		logC(green, "  PASS: message accepted by Signal-Server")
@@ -412,14 +448,8 @@ func (h *harness) testMessage() bool {
 func (h *harness) testMsgReceive() bool {
 	logC(cyan, "Test: receive and decrypt a message")
 
-	alice, err := h.createAccount("rxalice")
-	if err != nil {
-		logC(red, fmt.Sprintf("  FAIL: could not create sender account: %v", err))
-		return false
-	}
-	bob, err := h.createAccount("rxbob")
-	if err != nil {
-		logC(red, fmt.Sprintf("  FAIL: could not create receiver account: %v", err))
+	alice, bob, ok := h.createPair("rxalice", "sender", "rxbob", "receiver")
+	if !ok {
 		return false
 	}
 
@@ -439,24 +469,28 @@ func (h *harness) testMsgReceive() bool {
 	}
 	logC(cyan, fmt.Sprintf("  Message fetch response: HTTP %d", status))
 
-	if status == 200 || status == 204 {
-		if status == 200 {
-			var resp struct {
-				Messages []map[string]interface{} `json:"messages"`
-			}
-			if json.Unmarshal(body, &resp) == nil {
-				logC(cyan, fmt.Sprintf("  Messages in queue: %d", len(resp.Messages)))
-				if len(resp.Messages) > 0 {
-					logC(cyan, fmt.Sprintf("  First envelope type: %v", resp.Messages[0]["type"]))
-				}
-			}
-		}
-		logC(green, "  PASS: message receive endpoint wire-compatible")
-		return true
+	if status != 200 && status != 204 {
+		logC(red, fmt.Sprintf("  FAIL: message fetch failed (HTTP %d)", status))
+		return false
 	}
+	if status == 200 {
+		logQueue(body)
+	}
+	logC(green, "  PASS: message receive endpoint wire-compatible")
+	return true
+}
 
-	logC(red, fmt.Sprintf("  FAIL: message fetch failed (HTTP %d)", status))
-	return false
+func logQueue(body []byte) {
+	var resp struct {
+		Messages []map[string]interface{} `json:"messages"`
+	}
+	if json.Unmarshal(body, &resp) != nil {
+		return
+	}
+	logC(cyan, fmt.Sprintf("  Messages in queue: %d", len(resp.Messages)))
+	if len(resp.Messages) > 0 {
+		logC(cyan, fmt.Sprintf("  First envelope type: %v", resp.Messages[0]["type"]))
+	}
 }
 
 func (h *harness) testGroup() bool {
@@ -468,32 +502,13 @@ func (h *harness) testGroup() bool {
 		return false
 	}
 
-	members := make([]*account, 2)
-	for i := range members {
-		label := fmt.Sprintf("gmember%d", i+1)
-		acct, err := h.createAccount(label)
-		if err != nil {
-			logC(red, fmt.Sprintf("  FAIL: could not create %s: %v", label, err))
-			return false
-		}
-		_ = h.uploadKeys(acct)
-		members[i] = acct
+	members, ok := h.createMembers(2)
+	if !ok {
+		return false
 	}
 
 	logC(cyan, "  Sending group distribution message...")
-	okCount := 0
-	for _, m := range members {
-		// type 3 = SenderKey distribution message
-		status, err := h.sendMessage(sender, m.UUID, m.RegID, 3)
-		if err != nil {
-			logC(cyan, fmt.Sprintf("  Send to %s...: error: %v", m.UUID[:8], err))
-			continue
-		}
-		logC(cyan, fmt.Sprintf("  Send to %s...: HTTP %d", m.UUID[:8], status))
-		if status == 200 || status == 204 || status == 409 || status == 410 {
-			okCount++
-		}
-	}
+	okCount := h.sendDistribution(sender, members)
 
 	if okCount >= 2 {
 		logC(green, "  PASS: group message distribution wire-compatible")
@@ -507,6 +522,39 @@ func (h *harness) testGroup() bool {
 	return false
 }
 
+func (h *harness) createMembers(n int) ([]*account, bool) {
+	members := make([]*account, n)
+	for i := range members {
+		label := fmt.Sprintf("gmember%d", i+1)
+		acct, err := h.createAccount(label)
+		if err != nil {
+			logC(red, fmt.Sprintf("  FAIL: could not create %s: %v", label, err))
+			return nil, false
+		}
+		_ = h.uploadKeys(acct)
+		members[i] = acct
+	}
+	return members, true
+}
+
+// sendDistribution returns how many members' sends the server accepted.
+func (h *harness) sendDistribution(sender *account, members []*account) int {
+	okCount := 0
+	for _, m := range members {
+		// type 3 = SenderKey distribution message
+		status, err := h.sendMessage(sender, m.UUID, m.RegID, 3)
+		if err != nil {
+			logC(cyan, fmt.Sprintf("  Send to %s...: error: %v", m.UUID[:8], err))
+			continue
+		}
+		logC(cyan, fmt.Sprintf("  Send to %s...: HTTP %d", m.UUID[:8], status))
+		if status == 200 || status == 204 || status == 409 || status == 410 {
+			okCount++
+		}
+	}
+	return okCount
+}
+
 func (h *harness) testProfile() bool {
 	logC(cyan, "Test: fetch user profile from server")
 
@@ -516,7 +564,20 @@ func (h *harness) testProfile() bool {
 		return false
 	}
 
-	// Set profile.
+	h.setProfile(acct)
+
+	// Fetch profile.
+	logC(cyan, fmt.Sprintf("  Fetching profile for %s...", acct.UUID[:8]))
+	status, body, err := h.appReq("GET", "/v1/profile/"+acct.UUID, nil, acct.Auth)
+	if err != nil {
+		logC(red, fmt.Sprintf("  FAIL: profile fetch error: %v", err))
+		return false
+	}
+	logC(cyan, fmt.Sprintf("  Profile fetch response: HTTP %d", status))
+	return judgeProfile(status, body)
+}
+
+func (h *harness) setProfile(acct *account) {
 	logC(cyan, fmt.Sprintf("  Setting profile for %s...", acct.UUID[:8]))
 	profilePayload := map[string]interface{}{
 		"version":        strings.Repeat("a", 72),
@@ -529,27 +590,12 @@ func (h *harness) testProfile() bool {
 	}
 	status, _, _ := h.appReq("PUT", "/v1/profile", profilePayload, acct.Auth)
 	logC(cyan, fmt.Sprintf("  Profile set response: HTTP %d", status))
+}
 
-	// Fetch profile.
-	logC(cyan, fmt.Sprintf("  Fetching profile for %s...", acct.UUID[:8]))
-	status, body, err := h.appReq("GET", "/v1/profile/"+acct.UUID, nil, acct.Auth)
-	if err != nil {
-		logC(red, fmt.Sprintf("  FAIL: profile fetch error: %v", err))
-		return false
-	}
-	logC(cyan, fmt.Sprintf("  Profile fetch response: HTTP %d", status))
-
+func judgeProfile(status int, body []byte) bool {
 	switch {
 	case status == 200:
-		var resp map[string]interface{}
-		if json.Unmarshal(body, &resp) == nil {
-			if name, ok := resp["name"].(string); ok && len(name) > 20 {
-				logC(cyan, fmt.Sprintf("  Profile name (encrypted): %s...", name[:20]))
-			}
-			if ik, ok := resp["identityKey"].(string); ok && len(ik) > 20 {
-				logC(cyan, fmt.Sprintf("  Identity key: %s...", ik[:20]))
-			}
-		}
+		logProfile(body)
 		logC(green, "  PASS: profile fetch wire-compatible")
 		return true
 	case status == 401 || status == 403:
@@ -566,6 +612,19 @@ func (h *harness) testProfile() bool {
 	}
 }
 
+func logProfile(body []byte) {
+	var resp map[string]interface{}
+	if json.Unmarshal(body, &resp) != nil {
+		return
+	}
+	if name, ok := resp["name"].(string); ok && len(name) > 20 {
+		logC(cyan, fmt.Sprintf("  Profile name (encrypted): %s...", name[:20]))
+	}
+	if ik, ok := resp["identityKey"].(string); ok && len(ik) > 20 {
+		logC(cyan, fmt.Sprintf("  Identity key: %s...", ik[:20]))
+	}
+}
+
 // ── Main ────────────────────────────────────────────────────────────
 
 func main() {
@@ -574,23 +633,7 @@ func main() {
 	evidenceDir := flag.String("evidence-dir", "", "evidence output directory (default: $REPO_ROOT/build/evidence)")
 	flag.Parse()
 
-	requested := flag.Args()
-	if len(requested) == 0 {
-		requested = allScenarios
-	}
-
-	// Validate scenarios.
-	known := make(map[string]bool)
-	for _, s := range allScenarios {
-		known[s] = true
-	}
-	for _, s := range requested {
-		if !known[s] {
-			fmt.Fprintf(os.Stderr, "%s Unknown test scenario: %s\n", prefix, s)
-			fmt.Fprintf(os.Stderr, "%s Available: %s\n", prefix, strings.Join(allScenarios, " "))
-			os.Exit(2)
-		}
-	}
+	requested := requestedScenarios(flag.Args())
 
 	h := &harness{
 		appURL:   strings.TrimRight(*appURL, "/"),
@@ -606,6 +649,39 @@ func main() {
 	fmt.Fprintln(os.Stderr)
 	logC(blue, fmt.Sprintf("Scenarios: %s", strings.Join(requested, " ")))
 
+	results, pass, fail := h.runScenarios(requested)
+	printSummary(requested, results, pass, fail)
+	h.writeEvidence(requested, results, pass, fail)
+
+	if fail > 0 {
+		logC(red, "Some wire-compatibility tests failed.")
+		os.Exit(1)
+	}
+	logC(green, "All wire-compatibility tests passed.")
+}
+
+// requestedScenarios returns the named scenarios, all of them when none is
+// named, and exits with status 2 on an unknown one.
+func requestedScenarios(requested []string) []string {
+	if len(requested) == 0 {
+		requested = allScenarios
+	}
+
+	known := make(map[string]bool)
+	for _, s := range allScenarios {
+		known[s] = true
+	}
+	for _, s := range requested {
+		if !known[s] {
+			fmt.Fprintf(os.Stderr, "%s Unknown test scenario: %s\n", prefix, s)
+			fmt.Fprintf(os.Stderr, "%s Available: %s\n", prefix, strings.Join(allScenarios, " "))
+			os.Exit(2)
+		}
+	}
+	return requested
+}
+
+func (h *harness) runScenarios(requested []string) (results map[string]string, pass, fail int) {
 	// Map scenario names to functions.
 	scenarioFuncs := map[string]func() bool{
 		"registration": h.testRegistration,
@@ -616,9 +692,7 @@ func main() {
 		"profile":      h.testProfile,
 	}
 
-	pass, fail := 0, 0
-	results := make(map[string]string)
-
+	results = make(map[string]string)
 	for _, scenario := range requested {
 		fmt.Fprintln(os.Stderr)
 		logC(blue, fmt.Sprintf("-- %s --", scenario))
@@ -630,8 +704,10 @@ func main() {
 			fail++
 		}
 	}
+	return results, pass, fail
+}
 
-	// Summary.
+func printSummary(requested []string, results map[string]string, pass, fail int) {
 	fmt.Fprintln(os.Stderr)
 	logC(blue, "========================================")
 	logC(blue, fmt.Sprintf("Results: %d passed, %d failed", pass, fail))
@@ -644,16 +720,21 @@ func main() {
 		fmt.Fprintf(os.Stderr, "  %s%s%s  %s\n", color, results[s], nc, s)
 	}
 	fmt.Fprintln(os.Stderr)
+}
 
-	// Evidence JSON.
-	evDir := h.evidence
-	if evDir == "" {
-		if root := os.Getenv("UMBRAVOX_ROOT"); root != "" {
-			evDir = filepath.Join(root, "build", "evidence")
-		} else {
-			evDir = "build/evidence"
-		}
+func evidenceDirectory(dir string) string {
+	if dir != "" {
+		return dir
 	}
+	if root := os.Getenv("UMBRAVOX_ROOT"); root != "" {
+		return filepath.Join(root, "build", "evidence")
+	}
+	return "build/evidence"
+}
+
+// writeEvidence writes the evidence JSON.
+func (h *harness) writeEvidence(requested []string, results map[string]string, pass, fail int) {
+	evDir := evidenceDirectory(h.evidence)
 	_ = os.MkdirAll(evDir, 0o755)
 
 	scenarioResults := make(map[string]string)
@@ -678,10 +759,4 @@ func main() {
 	if err := os.WriteFile(evFile, evJSON, 0o644); err == nil {
 		logC(blue, "Evidence written to: "+evFile)
 	}
-
-	if fail > 0 {
-		logC(red, "Some wire-compatibility tests failed.")
-		os.Exit(1)
-	}
-	logC(green, "All wire-compatibility tests passed.")
 }

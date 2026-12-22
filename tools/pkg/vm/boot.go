@@ -102,56 +102,9 @@ func Boot(cfg BootConfig) (*BootResult, error) {
 	}
 	defer overlay.Remove()
 
-	// Build QEMU config
-	qcfg := qemu.ProfileConfig(cfg.Profile)
-	qcfg.Display = cfg.Display
-	qcfg.NoReboot = cfg.NoReboot
-	qcfg.Timeout = cfg.Timeout
-
-	// Drives: overlay is always first (/dev/vda)
-	qcfg.Drives = []qemu.Drive{
-		{Interface: "virtio", Format: qemu.FormatQCOW2, File: overlay.Path},
-	}
-
-	// Source disk (/dev/vdb, read-only)
-	if cfg.SourceDisk != "" {
-		qcfg.Drives = append(qcfg.Drives, qemu.Drive{
-			Interface: "virtio", Format: qemu.FormatRaw,
-			File: cfg.SourceDisk, ReadOnly: true,
-		})
-	}
-
-	// Scratch disk (/dev/vdc, persistent)
-	if cfg.ScratchSize != "" {
-		scratchPath := cfg.ScratchPath
-		if scratchPath == "" {
-			scratchPath = filepath.Join(cfg.TmpDir, "scratch.qcow2")
-		}
-		if err := disk.EnsureCacheDisk(scratchPath, cfg.ScratchSize); err != nil {
-			return nil, fmt.Errorf("create scratch disk: %w", err)
-		}
-		qcfg.Drives = append(qcfg.Drives, qemu.Drive{
-			Interface: "virtio", Format: qemu.FormatQCOW2, File: scratchPath,
-		})
-	}
-
-	// 9p output share
-	if cfg.OutputDir != "" {
-		if err := os.MkdirAll(cfg.OutputDir, 0o755); err != nil { // #nosec G301 -- build directory, needs traversal
-			return nil, fmt.Errorf("create output dir: %w", err)
-		}
-		share := ninep.DefaultOutputShare(cfg.OutputDir)
-		qcfg.VirtFS = []qemu.VirtFS{{
-			LocalPath:     share.LocalPath,
-			MountTag:      share.MountTag,
-			SecurityModel: string(share.SecurityModel),
-			ID:            share.ID,
-		}}
-	}
-
-	// Network
-	if cfg.Network != "" {
-		qcfg.NetArgs = cfg.Network
+	qcfg, err := bootConfig(cfg, overlay.Path)
+	if err != nil {
+		return nil, err
 	}
 
 	log.Info(tag, fmt.Sprintf("Boot: %d cores, %dMB RAM | net: %s",
@@ -176,36 +129,110 @@ func Boot(cfg BootConfig) (*BootResult, error) {
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 
-	statusPath := ""
-	if cfg.StatusFile != "" {
-		if cfg.OutputDir == "" {
-			return nil, fmt.Errorf("status file requires output directory")
-		}
-		statusPath = filepath.Join(cfg.OutputDir, cfg.StatusFile)
-		if err := vmctl.ClearGuestStatus(statusPath); err != nil {
+	return runQEMU(ctx, cfg, cmd)
+}
+
+// bootConfig builds the QEMU configuration and creates what it refers to.
+func bootConfig(cfg BootConfig, overlayPath string) (*qemu.Config, error) {
+	qcfg := qemu.ProfileConfig(cfg.Profile)
+	qcfg.Display = cfg.Display
+	qcfg.NoReboot = cfg.NoReboot
+	qcfg.Timeout = cfg.Timeout
+
+	// Drives: overlay is always first (/dev/vda)
+	qcfg.Drives = []qemu.Drive{
+		{Interface: "virtio", Format: qemu.FormatQCOW2, File: overlayPath},
+	}
+
+	// Source disk (/dev/vdb, read-only)
+	if cfg.SourceDisk != "" {
+		qcfg.Drives = append(qcfg.Drives, qemu.Drive{
+			Interface: "virtio", Format: qemu.FormatRaw,
+			File: cfg.SourceDisk, ReadOnly: true,
+		})
+	}
+
+	// Scratch disk (/dev/vdc, persistent)
+	if cfg.ScratchSize != "" {
+		scratch, err := scratchDrive(cfg)
+		if err != nil {
 			return nil, err
 		}
+		qcfg.Drives = append(qcfg.Drives, scratch)
+	}
+
+	// 9p output share
+	if cfg.OutputDir != "" {
+		if err := os.MkdirAll(cfg.OutputDir, 0o755); err != nil { // #nosec G301 -- build directory, needs traversal
+			return nil, fmt.Errorf("create output dir: %w", err)
+		}
+		share := ninep.DefaultOutputShare(cfg.OutputDir)
+		qcfg.VirtFS = []qemu.VirtFS{{
+			LocalPath:     share.LocalPath,
+			MountTag:      share.MountTag,
+			SecurityModel: string(share.SecurityModel),
+			ID:            share.ID,
+		}}
+	}
+
+	// Network
+	if cfg.Network != "" {
+		qcfg.NetArgs = cfg.Network
+	}
+	return &qcfg, nil
+}
+
+func scratchDrive(cfg BootConfig) (qemu.Drive, error) {
+	scratchPath := cfg.ScratchPath
+	if scratchPath == "" {
+		scratchPath = filepath.Join(cfg.TmpDir, "scratch.qcow2")
+	}
+	if err := disk.EnsureCacheDisk(scratchPath, cfg.ScratchSize); err != nil {
+		return qemu.Drive{}, fmt.Errorf("create scratch disk: %w", err)
+	}
+	return qemu.Drive{Interface: "virtio", Format: qemu.FormatQCOW2, File: scratchPath}, nil
+}
+
+// clearStatus returns the guest status file, cleared, or "" when none is
+// wanted.
+func clearStatus(cfg BootConfig) (string, error) {
+	if cfg.StatusFile == "" {
+		return "", nil
+	}
+	if cfg.OutputDir == "" {
+		return "", fmt.Errorf("status file requires output directory")
+	}
+	statusPath := filepath.Join(cfg.OutputDir, cfg.StatusFile)
+	if err := vmctl.ClearGuestStatus(statusPath); err != nil {
+		return "", err
+	}
+	return statusPath, nil
+}
+
+func runQEMU(ctx context.Context, cfg BootConfig, cmd *exec.Cmd) (*BootResult, error) {
+	statusPath, err := clearStatus(cfg)
+	if err != nil {
+		return nil, err
 	}
 	qemuErr := cmd.Run()
 	result := &BootResult{}
 
 	if qemuErr != nil {
-		if exitErr, ok := qemuErr.(*exec.ExitError); ok {
-			result.QEMUExitCode = exitErr.ExitCode()
-		} else {
+		exitErr, ok := qemuErr.(*exec.ExitError)
+		if !ok {
 			return nil, fmt.Errorf("qemu error: %w", qemuErr)
 		}
+		result.QEMUExitCode = exitErr.ExitCode()
 	}
 
-	if statusPath != "" {
-		code, err := vmctl.ReadGuestStatus(ctx, statusPath, qemuErr)
-		if err != nil {
-			return nil, err
-		}
-		result.ExitCode = code
-	} else {
+	if statusPath == "" {
 		result.ExitCode = result.QEMUExitCode
+		return result, nil
 	}
-
+	code, err := vmctl.ReadGuestStatus(ctx, statusPath, qemuErr)
+	if err != nil {
+		return nil, err
+	}
+	result.ExitCode = code
 	return result, nil
 }

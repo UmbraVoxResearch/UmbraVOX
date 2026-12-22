@@ -90,14 +90,15 @@ ALLOW UPPER.EXAMPLE.COM 443
 	if len(entries) != 3 {
 		t.Fatalf("expected 3 entries, got %d", len(entries))
 	}
-	if entries[0].Host != "lowercase.example.com" || entries[0].Port != "80" {
-		t.Errorf("entry[0]: got {%q, %q}", entries[0].Host, entries[0].Port)
-	}
-	if entries[1].Host != "Mixed.example.com" || entries[1].Port != "8080" {
-		t.Errorf("entry[1]: got {%q, %q}", entries[1].Host, entries[1].Port)
-	}
-	if entries[2].Host != "UPPER.EXAMPLE.COM" || entries[2].Port != "443" {
-		t.Errorf("entry[2]: got {%q, %q}", entries[2].Host, entries[2].Port)
+	checkEntry(t, entries, 0, "lowercase.example.com", "80")
+	checkEntry(t, entries, 1, "Mixed.example.com", "8080")
+	checkEntry(t, entries, 2, "UPPER.EXAMPLE.COM", "443")
+}
+
+func checkEntry(t *testing.T, entries []AllowEntry, i int, host, port string) {
+	t.Helper()
+	if entries[i].Host != host || entries[i].Port != port {
+		t.Errorf("entry[%d]: got {%q, %q}", i, entries[i].Host, entries[i].Port)
 	}
 }
 
@@ -231,20 +232,8 @@ func TestPeekSNI_NonTLS(t *testing.T) {
 
 func TestHandleConn_SNIRouting(t *testing.T) {
 	// Start two loopback TCP servers.
-	ln1, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("listen server1: %v", err)
-	}
-	defer ln1.Close()
-
-	ln2, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("listen server2: %v", err)
-	}
-	defer ln2.Close()
-
-	addr1 := ln1.Addr().String()
-	addr2 := ln2.Addr().String()
+	ln1 := listenLoopback(t, "listen server1")
+	ln2 := listenLoopback(t, "listen server2")
 
 	// Filter: first entry is the fallback, second matches SNI "second.example".
 	// DialFn redirects logical host:port to the real loopback listeners so we
@@ -254,35 +243,17 @@ func TestHandleConn_SNIRouting(t *testing.T) {
 			{Host: "first.example", Port: "4001"},
 			{Host: "second.example", Port: "4002"},
 		},
-		DialFn: func(network, addr string) (net.Conn, error) {
-			switch addr {
-			case "first.example:4001":
-				return net.Dial(network, addr1)
-			case "second.example:4002":
-				return net.Dial(network, addr2)
-			default:
-				return net.Dial(network, addr)
-			}
-		},
+		DialFn: redirectDial(map[string]string{
+			"first.example:4001":  ln1.Addr().String(),
+			"second.example:4002": ln2.Addr().String(),
+		}),
 	}
 
 	// Channel to record which server got a connection.
 	got2 := make(chan struct{}, 1)
-	go func() {
-		conn, err := ln2.Accept()
-		if err != nil {
-			return
-		}
-		conn.Close()
-		got2 <- struct{}{}
-	}()
+	go acceptAndClose(ln2, got2)
 	// Drain ln1 in case routing incorrectly falls through there.
-	go func() {
-		conn, _ := ln1.Accept()
-		if conn != nil {
-			conn.Close()
-		}
-	}()
+	go acceptAndClose(ln1, make(chan struct{}, 1))
 
 	// Build a ClientHello for "second.example".
 	hello := buildClientHello("second.example")
@@ -306,6 +277,34 @@ func TestHandleConn_SNIRouting(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("timeout: SNI routing did not reach second server")
 	}
+}
+
+func listenLoopback(t *testing.T, what string) net.Listener {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("%s: %v", what, err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	return ln
+}
+
+func redirectDial(to map[string]string) func(network, addr string) (net.Conn, error) {
+	return func(network, addr string) (net.Conn, error) {
+		if real, ok := to[addr]; ok {
+			return net.Dial(network, real)
+		}
+		return net.Dial(network, addr)
+	}
+}
+
+func acceptAndClose(ln net.Listener, got chan<- struct{}) {
+	conn, err := ln.Accept()
+	if err != nil {
+		return
+	}
+	conn.Close()
+	got <- struct{}{}
 }
 
 // itoa converts an int to a decimal string (avoids importing strconv).
@@ -342,7 +341,6 @@ func itoa(n int) string {
 // exactly the tunnelled bytes and the client exactly the server's reply.
 func TestHandleConn_ConnectRelaysOnlyTunnelBytes(t *testing.T) {
 	const req = "CONNECT cache.nixos.org:443 HTTP/1.1\r\nHost: cache.nixos.org:443\r\n\r\n"
-	payload := []byte{0x16, 0x03, 0x01, 0x00, 0x02, 0x01, 0x00} // a "ClientHello"
 
 	for _, tc := range []struct {
 		name string
@@ -353,69 +351,85 @@ func TestHandleConn_ConnectRelaysOnlyTunnelBytes(t *testing.T) {
 		{name: "one write", head: req, rest: ""},
 		{name: "fragmented", head: req[:20], rest: req[20:]},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			ln, err := net.Listen("tcp", "127.0.0.1:0")
-			if err != nil {
-				t.Fatalf("listen: %v", err)
-			}
-			defer ln.Close()
-			received := make(chan []byte, 1)
-			go func() {
-				c, err := ln.Accept()
-				if err != nil {
-					return
-				}
-				defer c.Close()
-				buf := make([]byte, 4096)
-				n, _ := c.Read(buf)
-				received <- append([]byte(nil), buf[:n]...)
-				c.Write([]byte("server-hello"))
-			}()
+		t.Run(tc.name, func(t *testing.T) { checkConnectRelay(t, tc.head, tc.rest) })
+	}
+}
 
-			filter := &Filter{
-				Allowed: []AllowEntry{{Host: "cache.nixos.org", Port: "443"}},
-				DialFn: func(network, addr string) (net.Conn, error) {
-					return net.Dial(network, ln.Addr().String())
-				},
-			}
-			guestSide, filterSide := net.Pipe()
-			guestSide.SetDeadline(time.Now().Add(5 * time.Second))
-			go filter.handleConn(filterSide)
+func checkConnectRelay(t *testing.T, head, rest string) {
+	payload := []byte{0x16, 0x03, 0x01, 0x00, 0x02, 0x01, 0x00} // a "ClientHello"
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer ln.Close()
+	received := make(chan []byte, 1)
+	go helloServer(ln, received)
 
-			// In order, as on a TCP byte stream.
-			go func() {
-				guestSide.Write([]byte(tc.head))
-				if tc.rest != "" {
-					guestSide.Write([]byte(tc.rest))
-				}
-			}()
+	filter := &Filter{
+		Allowed: []AllowEntry{{Host: "cache.nixos.org", Port: "443"}},
+		DialFn: func(network, addr string) (net.Conn, error) {
+			return net.Dial(network, ln.Addr().String())
+		},
+	}
+	guestSide, filterSide := net.Pipe()
+	guestSide.SetDeadline(time.Now().Add(5 * time.Second))
+	go filter.handleConn(filterSide)
 
-			// The proxy answers before anything else crosses the tunnel.
-			br := bufio.NewReader(guestSide)
-			if line, err := br.ReadString('\n'); err != nil || line != "HTTP/1.1 200 Connection Established\r\n" {
-				t.Fatalf("proxy reply: %q, %v", line, err)
-			}
-			if line, err := br.ReadString('\n'); err != nil || line != "\r\n" {
-				t.Fatalf("proxy reply end: %q, %v", line, err)
-			}
-			go guestSide.Write(payload)
+	// In order, as on a TCP byte stream.
+	go func() {
+		guestSide.Write([]byte(head))
+		if rest != "" {
+			guestSide.Write([]byte(rest))
+		}
+	}()
 
-			select {
-			case got := <-received:
-				if !bytes.Equal(got, payload) {
-					t.Fatalf("server received %q, want exactly the tunnelled bytes %v", got, payload)
-				}
-			case <-time.After(3 * time.Second):
-				t.Fatal("timeout: tunnelled bytes did not reach the server")
-			}
-			if reply, err := br.ReadString('\n'); err != nil || reply != "server-hello" {
-				// The reply carries no newline: ReadString returns it with io.EOF.
-				if err == nil || reply != "server-hello" {
-					t.Fatalf("server reply: %q, %v", reply, err)
-				}
-			}
-			guestSide.Close()
-		})
+	// The proxy answers before anything else crosses the tunnel.
+	br := bufio.NewReader(guestSide)
+	checkProxyReply(t, br)
+	go guestSide.Write(payload)
+
+	checkTunnel(t, br, received, payload)
+	guestSide.Close()
+}
+
+// helloServer takes one connection, records what it reads and answers.
+func helloServer(ln net.Listener, received chan<- []byte) {
+	c, err := ln.Accept()
+	if err != nil {
+		return
+	}
+	defer c.Close()
+	buf := make([]byte, 4096)
+	n, _ := c.Read(buf)
+	received <- append([]byte(nil), buf[:n]...)
+	c.Write([]byte("server-hello"))
+}
+
+func checkProxyReply(t *testing.T, br *bufio.Reader) {
+	t.Helper()
+	if line, err := br.ReadString('\n'); err != nil || line != "HTTP/1.1 200 Connection Established\r\n" {
+		t.Fatalf("proxy reply: %q, %v", line, err)
+	}
+	if line, err := br.ReadString('\n'); err != nil || line != "\r\n" {
+		t.Fatalf("proxy reply end: %q, %v", line, err)
+	}
+}
+
+func checkTunnel(t *testing.T, br *bufio.Reader, received <-chan []byte, payload []byte) {
+	t.Helper()
+	select {
+	case got := <-received:
+		if !bytes.Equal(got, payload) {
+			t.Fatalf("server received %q, want exactly the tunnelled bytes %v", got, payload)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timeout: tunnelled bytes did not reach the server")
+	}
+	if reply, err := br.ReadString('\n'); err != nil || reply != "server-hello" {
+		// The reply carries no newline: ReadString returns it with io.EOF.
+		if err == nil || reply != "server-hello" {
+			t.Fatalf("server reply: %q, %v", reply, err)
+		}
 	}
 }
 

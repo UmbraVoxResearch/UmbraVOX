@@ -4,6 +4,7 @@ package dist
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -117,7 +118,9 @@ func CompareArtifacts(first, second []Artifact) ([]ReproTarget, bool) {
 		all = false
 		out = append(out, ReproTarget{Target: id, Path: "(second build only)", SHA256Repro: byID[id].SHA256})
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Path < out[j].Path })
+	sort.Slice(out, func(i, j int) bool {
+		return cmp.Or(cmp.Compare(out[i].Path, out[j].Path), cmp.Compare(out[i].Target, out[j].Target)) < 0
+	})
 	return out, all
 }
 

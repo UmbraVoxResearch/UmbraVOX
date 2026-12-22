@@ -142,92 +142,16 @@ func runBuildTest(workDirFlag, outputDir string, cabalJobs int, skipTest bool) i
 	workDir := detectWorkDir(workDirFlag)
 	if workDir == "" {
 		fail("source directory not found; set --work-dir or UMBRAVOX_WORK_DIR or place source at /work/umbravox")
-		fmt.Println("VM_BUILD_TEST=FAIL")
-		return 1
+		return buildTestFail()
 	}
 
-	// Banner
-	fmt.Println("=== UmbraVOX VM Build+Test ===")
-	fmt.Printf("Platform: %s %s\n", runtime.GOOS, runtime.GOARCH)
-
-	ghcVer, _ := exec.Command("ghc", "--version").Output()
-	cabalVer, _ := exec.Command("cabal", "--version").Output()
-	fmt.Printf("GHC:      %s", orDefault(strings.TrimSpace(string(ghcVer)), "not found"))
-	if len(ghcVer) == 0 {
-		fmt.Println()
-	} else {
-		fmt.Println()
+	printBanner(workDir)
+	if !enterWorkDir(workDir) {
+		return buildTestFail()
 	}
-	fmt.Printf("Cabal:    %s\n", orDefault(firstLine(string(cabalVer)), "not found"))
-	fmt.Printf("Work dir: %s\n", workDir)
-	fmt.Printf("Date:     %s\n", time.Now().UTC().Format("2006-01-02T15:04:05Z"))
-	fmt.Println()
-
-	// Verify GHC and cabal are present
-	if _, err := exec.LookPath("ghc"); err != nil {
-		fail("ghc not found -- platform setup script must install GHC before running this script")
-		fmt.Println("VM_BUILD_TEST=FAIL")
-		return 1
-	}
-	if _, err := exec.LookPath("cabal"); err != nil {
-		fail("cabal not found -- platform setup script must install cabal-install before running this script")
-		fmt.Println("VM_BUILD_TEST=FAIL")
-		return 1
-	}
-
-	// Enter work directory
-	if err := os.Chdir(workDir); err != nil {
-		fail(fmt.Sprintf("cannot chdir to %s: %v", workDir, err))
-		fmt.Println("VM_BUILD_TEST=FAIL")
-		return 1
-	}
-	log(fmt.Sprintf("working directory: %s", workDir))
-
-	// Set up environment
-	home := os.Getenv("HOME")
-	if home == "" {
-		home = "/root"
-		os.Setenv("HOME", home)
-	}
-	cabalDir := os.Getenv("UMBRAVOX_CABAL_DIR")
-	if cabalDir == "" {
-		cabalDir = filepath.Join(home, ".cabal")
-	}
-	os.Setenv("CABAL_DIR", cabalDir)
-	os.MkdirAll(cabalDir, 0o755)
-
-	// illumos/OmniOS: add ooce tools to PATH
-	if _, err := os.Stat("/opt/ooce/bin"); err == nil {
-		os.Setenv("PATH", "/opt/ooce/bin:/opt/ooce/sbin:"+os.Getenv("PATH"))
-	}
-
-	// cabal update
-	log("updating cabal package index...")
-	if !runCmd("update", "cabal", "update") {
-		fmt.Println("VM_BUILD_TEST=FAIL")
-		return 1
-	}
-
-	// Build
-	buildArgs := []string{"build", "all"}
-	if cabalJobs > 0 {
-		buildArgs = append(buildArgs, fmt.Sprintf("-j%d", cabalJobs))
-	}
-	if !runCmd("build", "cabal", buildArgs...) {
-		fmt.Println("VM_BUILD_TEST=FAIL")
-		return 1
-	}
-
-	// Test
-	if !skipTest {
-		testOpts := os.Getenv("UMBRAVOX_TEST_OPTS")
-		if testOpts == "" {
-			testOpts = "required"
-		}
-		if !runCmd("test", "cabal", "test", "umbravox-test", "--test-options="+testOpts) {
-			fmt.Println("VM_BUILD_TEST=FAIL")
-			return 1
-		}
+	setBuildEnvironment()
+	if !buildAndTest(cabalJobs, skipTest) {
+		return buildTestFail()
 	}
 
 	// Summary
@@ -247,6 +171,88 @@ func runBuildTest(workDirFlag, outputDir string, cabalJobs int, skipTest bool) i
 	os.WriteFile(filepath.Join(outputDir, "build-test-result"), []byte(result), 0o644)
 
 	return 0
+}
+
+func buildTestFail() int {
+	fmt.Println("VM_BUILD_TEST=FAIL")
+	return 1
+}
+
+func printBanner(workDir string) {
+	fmt.Println("=== UmbraVOX VM Build+Test ===")
+	fmt.Printf("Platform: %s %s\n", runtime.GOOS, runtime.GOARCH)
+
+	ghcVer, _ := exec.Command("ghc", "--version").Output()
+	cabalVer, _ := exec.Command("cabal", "--version").Output()
+	fmt.Printf("GHC:      %s\n", orDefault(strings.TrimSpace(string(ghcVer)), "not found"))
+	fmt.Printf("Cabal:    %s\n", orDefault(firstLine(string(cabalVer)), "not found"))
+	fmt.Printf("Work dir: %s\n", workDir)
+	fmt.Printf("Date:     %s\n", time.Now().UTC().Format("2006-01-02T15:04:05Z"))
+	fmt.Println()
+}
+
+// enterWorkDir verifies GHC and cabal are present and enters the source.
+func enterWorkDir(workDir string) bool {
+	if _, err := exec.LookPath("ghc"); err != nil {
+		fail("ghc not found -- platform setup script must install GHC before running this script")
+		return false
+	}
+	if _, err := exec.LookPath("cabal"); err != nil {
+		fail("cabal not found -- platform setup script must install cabal-install before running this script")
+		return false
+	}
+	if err := os.Chdir(workDir); err != nil {
+		fail(fmt.Sprintf("cannot chdir to %s: %v", workDir, err))
+		return false
+	}
+	log(fmt.Sprintf("working directory: %s", workDir))
+	return true
+}
+
+func setBuildEnvironment() {
+	home := os.Getenv("HOME")
+	if home == "" {
+		home = "/root"
+		os.Setenv("HOME", home)
+	}
+	cabalDir := os.Getenv("UMBRAVOX_CABAL_DIR")
+	if cabalDir == "" {
+		cabalDir = filepath.Join(home, ".cabal")
+	}
+	os.Setenv("CABAL_DIR", cabalDir)
+	os.MkdirAll(cabalDir, 0o755)
+
+	// illumos/OmniOS: add ooce tools to PATH
+	if _, err := os.Stat("/opt/ooce/bin"); err == nil {
+		os.Setenv("PATH", "/opt/ooce/bin:/opt/ooce/sbin:"+os.Getenv("PATH"))
+	}
+}
+
+func buildAndTest(cabalJobs int, skipTest bool) bool {
+	// cabal update
+	log("updating cabal package index...")
+	if !runCmd("update", "cabal", "update") {
+		return false
+	}
+
+	// Build
+	buildArgs := []string{"build", "all"}
+	if cabalJobs > 0 {
+		buildArgs = append(buildArgs, fmt.Sprintf("-j%d", cabalJobs))
+	}
+	if !runCmd("build", "cabal", buildArgs...) {
+		return false
+	}
+
+	// Test
+	if skipTest {
+		return true
+	}
+	testOpts := os.Getenv("UMBRAVOX_TEST_OPTS")
+	if testOpts == "" {
+		testOpts = "required"
+	}
+	return runCmd("test", "cabal", "test", "umbravox-test", "--test-options="+testOpts)
 }
 
 func runStatus(outputDir string) int {

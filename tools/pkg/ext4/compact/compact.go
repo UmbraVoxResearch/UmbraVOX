@@ -399,6 +399,48 @@ func (w *Writer) makeInode(f *File, node *inode) (*inode, error) {
 		mode |= format.S_IFREG
 	}
 	typ := mode & format.TypeMask
+	node, err := w.inodeFor(node, typ)
+	if err != nil {
+		return nil, err
+	}
+	node.setMetadata(f, mode)
+	f.ensureXattrs()
+
+	// copy over existing xattrs first, we need to merge existing xattrs and the passed xattrs.
+	existingXattrs := node.takeXattrs()
+
+	var xstate xattrState
+	xstate.init()
+
+	size, err := w.prepareData(f, node, &xstate, mode)
+	if err != nil {
+		return nil, err
+	}
+
+	mergeXattrs(f.Xattrs, existingXattrs)
+
+	// Accumulate the extended attributes.
+	if err := xstate.addAll(f.Xattrs); err != nil {
+		return nil, err
+	}
+
+	if err := w.writeXattrs(node, &xstate); err != nil {
+		return nil, err
+	}
+
+	node.Size = size
+	if err := w.writeLinkData(node, f.Linkname, typ); err != nil {
+		return nil, err
+	}
+
+	if int(node.Number-1) >= len(w.inodes) {
+		w.inodes = append(w.inodes, node)
+	}
+	return node, nil
+}
+
+// inodeFor returns node, or a new inode of the type when there is none.
+func (w *Writer) inodeFor(node *inode, typ uint16) (*inode, error) {
 	ino := format.InodeNumber(len(w.inodes) + 1)
 	if node == nil {
 		node = &inode{
@@ -413,6 +455,11 @@ func (w *Writer) makeInode(f *File, node *inode) (*inode, error) {
 		// would invalidate data that has already been written.
 		return nil, errors.New("cannot overwrite file with non-inline data")
 	}
+	return node, nil
+}
+
+// setMetadata takes over everything of f but its data and attributes.
+func (node *inode) setMetadata(f *File, mode uint16) {
 	node.Mode = mode
 	node.Uid = f.Uid
 	node.Gid = f.Gid
@@ -424,38 +471,29 @@ func (w *Writer) makeInode(f *File, node *inode) (*inode, error) {
 	node.Devmajor = f.Devmajor
 	node.Devminor = f.Devminor
 	node.Data = nil
-	if f.Xattrs == nil {
-		f.Xattrs = make(map[string][]byte)
-	}
+}
 
-	// copy over existing xattrs first, we need to merge existing xattrs and the passed xattrs.
-	existingXattrs := make(map[string][]byte)
+// takeXattrs removes the inline extended attributes and returns them.
+func (node *inode) takeXattrs() map[string][]byte {
+	existing := make(map[string][]byte)
 	if len(node.XattrInline) > 0 {
-		getXattrs(node.XattrInline[4:], existingXattrs, 0)
+		getXattrs(node.XattrInline[4:], existing, 0)
 	}
 	node.XattrInline = nil
+	return existing
+}
 
-	var xstate xattrState
-	xstate.init()
-
+// prepareData sets up the inline data of the inode and returns its size.
+func (w *Writer) prepareData(f *File, node *inode, xstate *xattrState, mode uint16) (int64, error) {
 	var size int64
-	switch typ {
+	switch mode & format.TypeMask {
 	case format.S_IFREG:
 		size = f.Size
 		if f.Size > maxFileSize {
-			return nil, fmt.Errorf("file too big: %d > %d", f.Size, int64(maxFileSize))
+			return 0, fmt.Errorf("file too big: %d > %d", f.Size, int64(maxFileSize))
 		}
 		if f.Size <= inlineDataSize && w.supportInlineData {
-			node.Data = make([]byte, f.Size)
-			extra := 0
-			if f.Size > inodeDataSize {
-				extra = int(f.Size - inodeDataSize)
-			}
-			// Add a dummy entry for now.
-			if !xstate.addXattr("system.data", node.Data[:extra]) {
-				panic("not enough room for inline data")
-			}
-			node.Flags |= format.InodeFlagInlineData
+			node.setInlineData(f.Size, xstate)
 		}
 	case format.S_IFLNK:
 		node.Mode |= 0777 // Symlinks should appear as ugw rwx
@@ -468,51 +506,65 @@ func (w *Writer) makeInode(f *File, node *inode) (*inode, error) {
 		}
 	case format.S_IFDIR, format.S_IFIFO, format.S_IFSOCK, format.S_IFCHR, format.S_IFBLK:
 	default:
-		return nil, fmt.Errorf("invalid mode %o", mode)
+		return 0, fmt.Errorf("invalid mode %o", mode)
 	}
+	return size, nil
+}
 
-	// merge xattrs but prefer currently passed over existing
-	for name, data := range existingXattrs {
-		if _, ok := f.Xattrs[name]; !ok {
-			f.Xattrs[name] = data
+func (node *inode) setInlineData(size int64, xstate *xattrState) {
+	node.Data = make([]byte, size)
+	extra := 0
+	if size > inodeDataSize {
+		extra = int(size - inodeDataSize)
+	}
+	// Add a dummy entry for now.
+	if !xstate.addXattr("system.data", node.Data[:extra]) {
+		panic("not enough room for inline data")
+	}
+	node.Flags |= format.InodeFlagInlineData
+}
+
+// addAll adds the attributes in the order of their names.
+func (s *xattrState) addAll(attrs map[string][]byte) error {
+	// Sort the xattrs to avoid non-determinism in map iteration.
+	var names []string
+	for name := range attrs {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		if !s.addXattr(name, attrs[name]) {
+			return fmt.Errorf("could not fit xattr %s", name)
 		}
 	}
+	return nil
+}
 
-	// Accumulate the extended attributes.
-	if len(f.Xattrs) != 0 {
-		// Sort the xattrs to avoid non-determinism in map iteration.
-		var xattrs []string
-		for name := range f.Xattrs {
-			xattrs = append(xattrs, name)
-		}
-		sort.Strings(xattrs)
-		for _, name := range xattrs {
-			if !xstate.addXattr(name, f.Xattrs[name]) {
-				return nil, fmt.Errorf("could not fit xattr %s", name)
-			}
-		}
+func (f *File) ensureXattrs() {
+	if f.Xattrs == nil {
+		f.Xattrs = make(map[string][]byte)
 	}
+}
 
-	if err := w.writeXattrs(node, &xstate); err != nil {
-		return nil, err
-	}
-
-	node.Size = size
-	if typ == format.S_IFLNK && size > smallSymlinkSize {
-		// Write the link name as data.
-		w.startInode("", node, size)
-		if _, err := w.Write([]byte(f.Linkname)); err != nil {
-			return nil, err
-		}
-		if err := w.finishInode(); err != nil {
-			return nil, err
+// mergeXattrs adds the existing attributes that are not passed in anew.
+func mergeXattrs(attrs, existing map[string][]byte) {
+	for name, data := range existing {
+		if _, ok := attrs[name]; !ok {
+			attrs[name] = data
 		}
 	}
+}
 
-	if int(node.Number-1) >= len(w.inodes) {
-		w.inodes = append(w.inodes, node)
+// writeLinkData writes a long link name as the data of the inode.
+func (w *Writer) writeLinkData(node *inode, linkname string, typ uint16) error {
+	if typ != format.S_IFLNK || node.Size <= smallSymlinkSize {
+		return nil
 	}
-	return node, nil
+	w.startInode("", node, node.Size)
+	if _, err := w.Write([]byte(linkname)); err != nil {
+		return err
+	}
+	return w.finishInode()
 }
 
 func (w *Writer) root() *inode {
@@ -593,41 +645,54 @@ func (w *Writer) Create(name string, f *File) error {
 	if err != nil {
 		return err
 	}
-	var reuse *inode
-	if existing != nil {
-		if existing.IsDir() {
-			if f.Mode&TypeMask != S_IFDIR {
-				return fmt.Errorf("%s: cannot replace a directory with a file", name)
-			}
-			reuse = existing
-		} else if f.Mode&TypeMask == S_IFDIR {
-			return fmt.Errorf("%s: cannot replace a file with a directory", name)
-		} else if existing.LinkCount < 2 {
-			reuse = existing
-		}
-	} else {
-		if f.Mode&TypeMask == S_IFDIR && dir.LinkCount >= format.MaxLinks {
-			return fmt.Errorf("%s: exceeded parent directory maximum link count", name)
-		}
+	reuse, err := reusableInode(name, f, dir, existing)
+	if err != nil {
+		return err
 	}
 	child, err := w.makeInode(f, reuse)
 	if err != nil {
 		return fmt.Errorf("%s: %w", name, err)
 	}
 	if existing != child {
-		if existing != nil {
-			existing.LinkCount--
-		}
-		dir.Children[childname] = child
-		child.LinkCount++
-		if child.IsDir() {
-			dir.LinkCount++
-		}
+		replaceChild(dir, existing, childname, child)
 	}
 	if child.Mode&format.TypeMask == format.S_IFREG {
 		w.startInode(name, child, f.Size)
 	}
 	return nil
+}
+
+// reusableInode returns the existing inode that Create overwrites, or nil.
+func reusableInode(name string, f *File, dir, existing *inode) (*inode, error) {
+	isDir := f.Mode&TypeMask == S_IFDIR
+	switch {
+	case existing == nil:
+		if isDir && dir.LinkCount >= format.MaxLinks {
+			return nil, fmt.Errorf("%s: exceeded parent directory maximum link count", name)
+		}
+		return nil, nil
+	case existing.IsDir():
+		if !isDir {
+			return nil, fmt.Errorf("%s: cannot replace a directory with a file", name)
+		}
+		return existing, nil
+	case isDir:
+		return nil, fmt.Errorf("%s: cannot replace a file with a directory", name)
+	case existing.LinkCount < 2:
+		return existing, nil
+	}
+	return nil, nil
+}
+
+func replaceChild(dir, existing *inode, childname string, child *inode) {
+	if existing != nil {
+		existing.LinkCount--
+	}
+	dir.Children[childname] = child
+	child.LinkCount++
+	if child.IsDir() {
+		dir.LinkCount++
+	}
 }
 
 // Link adds a hard link to the file system.
@@ -641,7 +706,7 @@ func (w *Writer) Link(oldname, newname string) error {
 	if err != nil {
 		return err
 	}
-	if existing != nil && (existing.IsDir() || existing.LinkCount < 2) {
+	if orphans(existing) {
 		return fmt.Errorf("%s: cannot orphan existing file or directory", newname)
 	}
 
@@ -649,13 +714,8 @@ func (w *Writer) Link(oldname, newname string) error {
 	if err != nil {
 		return err
 	}
-	switch oldfile.Mode & format.TypeMask {
-	case format.S_IFDIR:
-		return fmt.Errorf("%s: link target cannot be a directory: %s", newname, oldname)
-	}
-
-	if existing != oldfile && oldfile.LinkCount >= format.MaxLinks {
-		return fmt.Errorf("%s: link target would exceed maximum link count: %s", newname, oldname)
+	if err := checkLinkTarget(oldname, newname, existing, oldfile); err != nil {
+		return err
 	}
 
 	if existing != nil {
@@ -663,6 +723,22 @@ func (w *Writer) Link(oldname, newname string) error {
 	}
 	oldfile.LinkCount++
 	newdir.Children[newchildname] = oldfile
+	return nil
+}
+
+// orphans reports whether replacing the inode would lose a file or directory.
+func orphans(existing *inode) bool {
+	return existing != nil && (existing.IsDir() || existing.LinkCount < 2)
+}
+
+func checkLinkTarget(oldname, newname string, existing, oldfile *inode) error {
+	if oldfile.Mode&format.TypeMask == format.S_IFDIR {
+		return fmt.Errorf("%s: link target cannot be a directory: %s", newname, oldname)
+	}
+
+	if existing != oldfile && oldfile.LinkCount >= format.MaxLinks {
+		return fmt.Errorf("%s: link target would exceed maximum link count: %s", newname, oldname)
+	}
 	return nil
 }
 
@@ -688,25 +764,8 @@ func (w *Writer) Stat(name string) (*File, error) {
 		Devminor: node.Devminor,
 	}
 	f.Xattrs = make(map[string][]byte)
-	if node.XattrBlock != 0 || len(node.XattrInline) != 0 {
-		if node.XattrBlock != 0 {
-			orig := w.block()
-			w.seekBlock(node.XattrBlock)
-			if w.err != nil {
-				return nil, w.err
-			}
-			var b [BlockSize]byte
-			_, err := w.f.Read(b[:])
-			w.seekBlock(orig)
-			if err != nil {
-				return nil, err
-			}
-			getXattrs(b[32:], f.Xattrs, 32)
-		}
-		if len(node.XattrInline) != 0 {
-			getXattrs(node.XattrInline[4:], f.Xattrs, 0)
-			delete(f.Xattrs, "system.data")
-		}
+	if err := w.readXattrs(node, f.Xattrs); err != nil {
+		return nil, err
 	}
 	if node.FileType() == S_IFLNK {
 		if node.Size > smallSymlinkSize {
@@ -715,6 +774,37 @@ func (w *Writer) Stat(name string) (*File, error) {
 		f.Linkname = string(node.Data)
 	}
 	return f, nil
+}
+
+// readXattrs reads the extended attributes of the inode into attrs.
+func (w *Writer) readXattrs(node *inode, attrs map[string][]byte) error {
+	if node.XattrBlock != 0 {
+		if err := w.readXattrBlock(node.XattrBlock, attrs); err != nil {
+			return err
+		}
+	}
+	if len(node.XattrInline) != 0 {
+		getXattrs(node.XattrInline[4:], attrs, 0)
+		delete(attrs, "system.data")
+	}
+	return nil
+}
+
+// readXattrBlock reads the attribute block and returns to the write position.
+func (w *Writer) readXattrBlock(block uint32, attrs map[string][]byte) error {
+	orig := w.block()
+	w.seekBlock(block)
+	if w.err != nil {
+		return w.err
+	}
+	var b [BlockSize]byte
+	_, err := w.f.Read(b[:])
+	w.seekBlock(orig)
+	if err != nil {
+		return err
+	}
+	getXattrs(b[32:], attrs, 32)
+	return nil
 }
 
 // Write writes file data during file creation.
@@ -931,67 +1021,31 @@ func (w *Writer) writeDirectory(dir, parent *inode) error {
 
 	// The size of the directory is not known yet.
 	w.startInode("", dir, 0x7fffffffffffffff)
-	left := BlockSize
-	finishBlock := func() error {
-		if left > 0 {
-			e := format.DirectoryEntry{
-				RecordLength: uint16(left),
-			}
-			err := binary.Write(w, binary.LittleEndian, e)
-			if err != nil {
-				return err
-			}
-			left -= directoryEntrySize
-			if left < 4 {
-				panic("not enough space for trailing entry")
-			}
-			_, err = io.CopyN(w, zero, int64(left))
-			if err != nil {
-				return err
-			}
-		}
-		left = BlockSize
-		return nil
-	}
-
-	writeEntry := func(ino format.InodeNumber, name string) error {
-		rlb := directoryEntrySize + len(name)
-		rl := (rlb + 3) & ^3
-		if left < rl+12 {
-			if err := finishBlock(); err != nil {
-				return err
-			}
-		}
-		e := format.DirectoryEntry{
-			Inode:        ino,
-			RecordLength: uint16(rl),
-			NameLength:   uint8(len(name)),
-			FileType:     modeToFileType(w.getInode(ino).Mode),
-		}
-		err := binary.Write(w, binary.LittleEndian, e)
-		if err != nil {
-			return err
-		}
-		_, err = w.Write([]byte(name))
-		if err != nil {
-			return err
-		}
-		var zero [4]byte
-		_, err = w.Write(zero[:rl-rlb])
-		if err != nil {
-			return err
-		}
-		left -= rl
-		return nil
-	}
-	if err := writeEntry(dir.Number, "."); err != nil {
+	entries := &dirBlocks{w: w, left: BlockSize}
+	if err := entries.add(dir.Number, "."); err != nil {
 		return err
 	}
-	if err := writeEntry(parent.Number, ".."); err != nil {
+	if err := entries.add(parent.Number, ".."); err != nil {
 		return err
 	}
 
-	// Follow e2fsck's convention and sort the children by inode number.
+	for _, name := range childrenByInode(dir) {
+		child := dir.Children[name]
+		if err := entries.add(child.Number, name); err != nil {
+			return err
+		}
+	}
+	if err := entries.finishBlock(); err != nil {
+		return err
+	}
+	w.curInode.Size = w.dataWritten
+	w.dataMax = w.dataWritten
+	return nil
+}
+
+// childrenByInode follows e2fsck's convention and sorts the children by inode
+// number.
+func childrenByInode(dir *inode) []string {
 	var children []string
 	for name := range dir.Children {
 		children = append(children, name)
@@ -1005,18 +1059,66 @@ func (w *Writer) writeDirectory(dir, parent *inode) error {
 		}
 		return left_num < right_num
 	})
+	return children
+}
 
-	for _, name := range children {
-		child := dir.Children[name]
-		if err := writeEntry(child.Number, name); err != nil {
+// dirBlocks writes directory entries block by block; left is the room in the
+// current block.
+type dirBlocks struct {
+	w    *Writer
+	left int
+}
+
+func (d *dirBlocks) finishBlock() error {
+	if d.left > 0 {
+		e := format.DirectoryEntry{
+			RecordLength: uint16(d.left),
+		}
+		err := binary.Write(d.w, binary.LittleEndian, e)
+		if err != nil {
+			return err
+		}
+		d.left -= directoryEntrySize
+		if d.left < 4 {
+			panic("not enough space for trailing entry")
+		}
+		_, err = io.CopyN(d.w, zero, int64(d.left))
+		if err != nil {
 			return err
 		}
 	}
-	if err := finishBlock(); err != nil {
+	d.left = BlockSize
+	return nil
+}
+
+func (d *dirBlocks) add(ino format.InodeNumber, name string) error {
+	rlb := directoryEntrySize + len(name)
+	rl := (rlb + 3) & ^3
+	if d.left < rl+12 {
+		if err := d.finishBlock(); err != nil {
+			return err
+		}
+	}
+	e := format.DirectoryEntry{
+		Inode:        ino,
+		RecordLength: uint16(rl),
+		NameLength:   uint8(len(name)),
+		FileType:     modeToFileType(d.w.getInode(ino).Mode),
+	}
+	err := binary.Write(d.w, binary.LittleEndian, e)
+	if err != nil {
 		return err
 	}
-	w.curInode.Size = w.dataWritten
-	w.dataMax = w.dataWritten
+	_, err = d.w.Write([]byte(name))
+	if err != nil {
+		return err
+	}
+	var zero [4]byte
+	_, err = d.w.Write(zero[:rl-rlb])
+	if err != nil {
+		return err
+	}
+	d.left -= rl
 	return nil
 }
 
@@ -1203,107 +1305,31 @@ func bestGroupCount(blocks uint32, inodes uint32) (groups uint32, inodesPerGroup
 
 // Close finalizes the file system.
 func (w *Writer) Close() error {
-	if err := w.finishInode(); err != nil {
-		return err
-	}
-	root := w.root()
-	if err := w.writeDirectoryRecursive(root, root); err != nil {
-		return err
-	}
-	// Finish the last inode (probably a directory).
-	if err := w.finishInode(); err != nil {
+	if err := w.finishTree(); err != nil {
 		return err
 	}
 
 	// Write the inode table
-	inodeTableOffset := w.block()
-	groups, inodesPerGroup := bestGroupCount(inodeTableOffset, uint32(len(w.inodes)))
-	err := w.writeInodeTable(groups * inodesPerGroup * inodeSize)
+	l := layout{inodeTableOffset: w.block()}
+	l.groups, l.inodesPerGroup = bestGroupCount(l.inodeTableOffset, uint32(len(w.inodes)))
+	err := w.writeInodeTable(l.groups * l.inodesPerGroup * inodeSize)
 	if err != nil {
 		return err
 	}
 
 	// Write the bitmaps.
-	bitmapOffset := w.block()
-	bitmapSize := groups * 2
-	validDataSize := bitmapOffset + bitmapSize
-	diskSize := validDataSize
-	minSize := (groups-1)*blocksPerGroup + 1
-	if diskSize < minSize {
-		diskSize = minSize
-	}
-
-	usedGdBlocks := (groups-1)/groupsPerDescriptorBlock + 1
-	if usedGdBlocks > w.gdBlocks {
+	l.placeBitmaps(w.block())
+	if l.usedGdBlocks > w.gdBlocks {
 		return exceededMaxSizeError{w.maxDiskSize}
 	}
 
-	gds := make([]format.GroupDescriptor, w.gdBlocks*groupsPerDescriptorBlock)
-	inodeTableSizePerGroup := inodesPerGroup * inodeSize / BlockSize
-	var totalUsedBlocks, totalUsedInodes uint32
-	for g := uint32(0); g < groups; g++ {
-		var b [BlockSize * 2]byte
-		var dirCount, usedInodeCount, usedBlockCount uint16
-
-		// Block bitmap
-		if (g+1)*blocksPerGroup <= validDataSize {
-			// This group is fully allocated.
-			for j := range b[:BlockSize] {
-				b[j] = 0xff
-			}
-			usedBlockCount = blocksPerGroup
-		} else if g*blocksPerGroup < validDataSize {
-			for j := uint32(0); j < validDataSize-g*blocksPerGroup; j++ {
-				b[j/8] |= 1 << (j % 8)
-				usedBlockCount++
-			}
-		}
-		if g == 0 {
-			// Unused group descriptor blocks should be cleared.
-			for j := 1 + usedGdBlocks; j < 1+w.gdBlocks; j++ {
-				b[j/8] &^= 1 << (j % 8)
-				usedBlockCount--
-			}
-		}
-		if g == groups-1 && diskSize%blocksPerGroup != 0 {
-			// Blocks that aren't present in the disk should be marked as
-			// allocated.
-			for j := diskSize % blocksPerGroup; j < blocksPerGroup; j++ {
-				b[j/8] |= 1 << (j % 8)
-				usedBlockCount++
-			}
-		}
-		// Inode bitmap
-		for j := uint32(0); j < inodesPerGroup; j++ {
-			ino := format.InodeNumber(1 + g*inodesPerGroup + j)
-			inode := w.getInode(ino)
-			if ino < inodeFirst || inode != nil {
-				b[BlockSize+j/8] |= 1 << (j % 8)
-				usedInodeCount++
-			}
-			if inode != nil && inode.Mode&format.TypeMask == format.S_IFDIR {
-				dirCount++
-			}
-		}
-		_, err := w.write(b[:])
-		if err != nil {
-			return err
-		}
-		gds[g] = format.GroupDescriptor{
-			BlockBitmapLow:     bitmapOffset + 2*g,
-			InodeBitmapLow:     bitmapOffset + 2*g + 1,
-			InodeTableLow:      inodeTableOffset + g*inodeTableSizePerGroup,
-			UsedDirsCountLow:   dirCount,
-			FreeInodesCountLow: uint16(inodesPerGroup) - usedInodeCount,
-			FreeBlocksCountLow: blocksPerGroup - usedBlockCount,
-		}
-
-		totalUsedBlocks += uint32(usedBlockCount)
-		totalUsedInodes += uint32(usedInodeCount)
+	gds, totalUsedBlocks, totalUsedInodes, err := w.writeGroups(l)
+	if err != nil {
+		return err
 	}
 
 	// Zero up to the disk size.
-	_, err = w.zero(int64(diskSize-bitmapOffset-bitmapSize) * BlockSize)
+	_, err = w.zero(int64(l.diskSize-l.bitmapOffset-l.bitmapSize) * BlockSize)
 	if err != nil {
 		return err
 	}
@@ -1318,20 +1344,139 @@ func (w *Writer) Close() error {
 		return err
 	}
 
-	// Write the super block
+	return w.writeSuperBlock(l, totalUsedBlocks, totalUsedInodes)
+}
+
+// finishTree writes the directories.
+func (w *Writer) finishTree() error {
+	if err := w.finishInode(); err != nil {
+		return err
+	}
+	root := w.root()
+	if err := w.writeDirectoryRecursive(root, root); err != nil {
+		return err
+	}
+	// Finish the last inode (probably a directory).
+	return w.finishInode()
+}
+
+// layout is where the parts that Close writes go, in blocks.
+type layout struct {
+	groups, inodesPerGroup         uint32
+	inodeTableOffset, bitmapOffset uint32
+	bitmapSize, validDataSize      uint32
+	diskSize, usedGdBlocks         uint32
+}
+
+// placeBitmaps puts the bitmaps at offset and derives the sizes.
+func (l *layout) placeBitmaps(offset uint32) {
+	l.bitmapOffset = offset
+	l.bitmapSize = l.groups * 2
+	l.validDataSize = l.bitmapOffset + l.bitmapSize
+	l.diskSize = l.validDataSize
+	minSize := (l.groups-1)*blocksPerGroup + 1
+	if l.diskSize < minSize {
+		l.diskSize = minSize
+	}
+	l.usedGdBlocks = (l.groups-1)/groupsPerDescriptorBlock + 1
+}
+
+// writeGroups writes the bitmaps of every block group and returns the group
+// descriptors and the totals.
+func (w *Writer) writeGroups(l layout) ([]format.GroupDescriptor, uint32, uint32, error) {
+	gds := make([]format.GroupDescriptor, w.gdBlocks*groupsPerDescriptorBlock)
+	inodeTableSizePerGroup := l.inodesPerGroup * inodeSize / BlockSize
+	var totalUsedBlocks, totalUsedInodes uint32
+	for g := uint32(0); g < l.groups; g++ {
+		var b [BlockSize * 2]byte
+		usedBlockCount := w.blockBitmap(b[:BlockSize], l, g)
+		// Inode bitmap
+		usedInodeCount, dirCount := w.inodeBitmap(b[BlockSize:], l, g)
+		if _, err := w.write(b[:]); err != nil {
+			return nil, 0, 0, err
+		}
+		gds[g] = format.GroupDescriptor{
+			BlockBitmapLow:     l.bitmapOffset + 2*g,
+			InodeBitmapLow:     l.bitmapOffset + 2*g + 1,
+			InodeTableLow:      l.inodeTableOffset + g*inodeTableSizePerGroup,
+			UsedDirsCountLow:   dirCount,
+			FreeInodesCountLow: uint16(l.inodesPerGroup) - usedInodeCount,
+			FreeBlocksCountLow: blocksPerGroup - usedBlockCount,
+		}
+
+		totalUsedBlocks += uint32(usedBlockCount)
+		totalUsedInodes += uint32(usedInodeCount)
+	}
+	return gds, totalUsedBlocks, totalUsedInodes, nil
+}
+
+// blockBitmap fills the block bitmap of group g and returns the blocks used.
+func (w *Writer) blockBitmap(b []byte, l layout, g uint32) (usedBlockCount uint16) {
+	if (g+1)*blocksPerGroup <= l.validDataSize {
+		// This group is fully allocated.
+		for j := range b {
+			b[j] = 0xff
+		}
+		usedBlockCount = blocksPerGroup
+	} else if g*blocksPerGroup < l.validDataSize {
+		usedBlockCount = setBits(b, 0, l.validDataSize-g*blocksPerGroup)
+	}
+	if g == 0 {
+		// Unused group descriptor blocks should be cleared.
+		for j := 1 + l.usedGdBlocks; j < 1+w.gdBlocks; j++ {
+			b[j/8] &^= 1 << (j % 8)
+			usedBlockCount--
+		}
+	}
+	if g == l.groups-1 && l.diskSize%blocksPerGroup != 0 {
+		// Blocks that aren't present in the disk should be marked as
+		// allocated.
+		usedBlockCount += setBits(b, l.diskSize%blocksPerGroup, blocksPerGroup)
+	}
+	return usedBlockCount
+}
+
+// setBits sets the bits from up to (not including) to and returns how many.
+func setBits(b []byte, from, to uint32) (n uint16) {
+	for j := from; j < to; j++ {
+		b[j/8] |= 1 << (j % 8)
+		n++
+	}
+	return n
+}
+
+// inodeBitmap fills the inode bitmap of group g and returns the inodes and the
+// directories in it.
+func (w *Writer) inodeBitmap(b []byte, l layout, g uint32) (usedInodeCount, dirCount uint16) {
+	for j := uint32(0); j < l.inodesPerGroup; j++ {
+		ino := format.InodeNumber(1 + g*l.inodesPerGroup + j)
+		inode := w.getInode(ino)
+		if ino < inodeFirst || inode != nil {
+			b[j/8] |= 1 << (j % 8)
+			usedInodeCount++
+		}
+		if inode != nil && inode.Mode&format.TypeMask == format.S_IFDIR {
+			dirCount++
+		}
+	}
+	return usedInodeCount, dirCount
+}
+
+// writeSuperBlock writes the super block and leaves the position at the end.
+func (w *Writer) writeSuperBlock(l layout, totalUsedBlocks, totalUsedInodes uint32) error {
 	var blk [BlockSize]byte
 	b := bytes.NewBuffer(blk[:1024])
 	sb := &format.SuperBlock{
-		InodesCount:        inodesPerGroup * groups,
-		BlocksCountLow:     diskSize,
-		FreeBlocksCountLow: blocksPerGroup*groups - totalUsedBlocks,
-		FreeInodesCount:    inodesPerGroup*groups - totalUsedInodes,
+		InodesCount:        l.inodesPerGroup * l.groups,
+		BlocksCountLow:     l.diskSize,
+		FreeBlocksCountLow: blocksPerGroup*l.groups - totalUsedBlocks,
+		FreeInodesCount:    l.inodesPerGroup*l.groups - totalUsedInodes,
 		FirstDataBlock:     0,
 		LogBlockSize:       2, // 2^(10 + 2)
 		LogClusterSize:     2,
 		BlocksPerGroup:     blocksPerGroup,
 		ClustersPerGroup:   blocksPerGroup,
-		InodesPerGroup:     inodesPerGroup,
+		InodesPerGroup:     l.inodesPerGroup,
 		Magic:              format.SuperBlockMagic,
 		State:              1, // cleanly unmounted
 		Errors:             1, // continue on error?
@@ -1355,6 +1500,6 @@ func (w *Writer) Close() error {
 	if _, err := w.write(blk[:]); err != nil {
 		return err
 	}
-	w.seekBlock(diskSize)
+	w.seekBlock(l.diskSize)
 	return w.err
 }

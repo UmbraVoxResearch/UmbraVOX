@@ -5,7 +5,6 @@ package vmctl
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -50,7 +49,30 @@ func (h *FirecrackerHypervisor) Boot(ctx context.Context, spec *VMSpec, tmpDir s
 		defer cleanup()
 	}
 
-	// Build Firecracker JSON config.
+	cfg := fcMachine(spec, res, rootfsPath)
+
+	// Set up slirp4netns networking when requested.
+	if spec.Network.Mode == NetworkSlirp {
+		defer h.addSlirpInterface(ctx, tmpDir, &cfg)()
+	}
+
+	if h.Logger != nil {
+		h.Logger.Info("firecracker", fmt.Sprintf("launching microVM (%d cores, %d MB RAM)", res.Cores, res.MemoryMB))
+	}
+
+	// Write the JSON config file into tmpDir.
+	cfgPath, err := writeFCConfig(cfg, tmpDir)
+	if err != nil {
+		return nil, fmt.Errorf("FirecrackerHypervisor: %w", err)
+	}
+
+	// Launch firecracker.
+	cmd := exec.CommandContext(ctx, "firecracker", "--no-api", "--config-file", cfgPath)
+	return runGuest(ctx, cmd, spec, "FirecrackerHypervisor")
+}
+
+// fcMachine builds the Firecracker JSON config; spec.Boot is set.
+func fcMachine(spec *VMSpec, res Resources, rootfsPath string) fcConfig {
 	bootArgs := spec.Boot.KernelArgs
 	if !strings.Contains(bootArgs, "console=") {
 		if bootArgs != "" {
@@ -89,72 +111,26 @@ func (h *FirecrackerHypervisor) Boot(ctx context.Context, spec *VMSpec, tmpDir s
 			IsReadOnly:   spec.Disks[0].ReadOnly,
 		})
 	}
+	return cfg
+}
 
-	// Set up slirp4netns networking when requested.
-	if spec.Network.Mode == NetworkSlirp {
-		tapName, slirpCleanup, slirpErr := h.setupSlirpNetwork(ctx, tmpDir)
-		if slirpErr != nil {
-			// Graceful degradation: log warning and continue without network.
-			if h.Logger != nil {
-				h.Logger.Warn("firecracker", fmt.Sprintf("slirp4netns setup failed, proceeding without network: %v", slirpErr))
-			}
-		} else {
-			defer slirpCleanup()
-			cfg.NetworkInterfaces = append(cfg.NetworkInterfaces, fcNetworkInterface{
-				IfaceID:     "eth0",
-				GuestMAC:    "AA:FC:00:00:00:01",
-				HostDevName: tapName,
-			})
+// addSlirpInterface adds the slirp4netns interface to cfg and returns what
+// undoes the set-up.
+func (h *FirecrackerHypervisor) addSlirpInterface(ctx context.Context, tmpDir string, cfg *fcConfig) func() {
+	tapName, slirpCleanup, slirpErr := h.setupSlirpNetwork(ctx, tmpDir)
+	if slirpErr != nil {
+		// Graceful degradation: log warning and continue without network.
+		if h.Logger != nil {
+			h.Logger.Warn("firecracker", fmt.Sprintf("slirp4netns setup failed, proceeding without network: %v", slirpErr))
 		}
+		return func() {}
 	}
-
-	if h.Logger != nil {
-		h.Logger.Info("firecracker", fmt.Sprintf("launching microVM (%d cores, %d MB RAM)", res.Cores, res.MemoryMB))
-	}
-
-	// Write the JSON config file into tmpDir.
-	cfgPath, err := writeFCConfig(cfg, tmpDir)
-	if err != nil {
-		return nil, fmt.Errorf("FirecrackerHypervisor: %w", err)
-	}
-
-	// Launch firecracker.
-	cmd := exec.CommandContext(ctx, "firecracker", "--no-api", "--config-file", cfgPath)
-	cmd.Stdin = os.Stdin
-	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
-
-	if err := ClearGuestStatus(spec.StatusFile); err != nil {
-		return nil, err
-	}
-	runErr := cmd.Run()
-
-	result := &Result{}
-
-	// Required guest evidence takes precedence over a clean shutdown alone.
-	if spec.StatusFile != "" {
-		code, err := ReadGuestStatus(ctx, spec.StatusFile, runErr)
-		if err != nil {
-			return nil, err
-		}
-		result.StatusFile = spec.StatusFile
-		result.ExitCode = code
-		return result, nil
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-
-	if runErr != nil {
-		var exitErr *exec.ExitError
-		if errors.As(runErr, &exitErr) {
-			result.ExitCode = exitErr.ExitCode()
-		} else {
-			return nil, fmt.Errorf("FirecrackerHypervisor: %w", runErr)
-		}
-	}
-
-	return result, nil
+	cfg.NetworkInterfaces = append(cfg.NetworkInterfaces, fcNetworkInterface{
+		IfaceID:     "eth0",
+		GuestMAC:    "AA:FC:00:00:00:01",
+		HostDevName: tapName,
+	})
+	return slirpCleanup
 }
 
 // Supports reports whether the Firecracker backend supports the given feature.

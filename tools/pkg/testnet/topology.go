@@ -94,6 +94,19 @@ func (t Topology) Client(name string) (Client, bool) {
 // identifiers (they become interface, namespace and file names).
 func (t Topology) Validate() error {
 	seen := map[string]bool{}
+	if err := t.validateLANs(seen); err != nil {
+		return err
+	}
+	if err := t.validateClients(seen); err != nil {
+		return err
+	}
+	if len(t.Clients) > 24 {
+		return fmt.Errorf("at most 24 clients (one NIC each on the network VM)")
+	}
+	return nil
+}
+
+func (t Topology) validateLANs(seen map[string]bool) error {
 	idx := map[int]bool{}
 	for _, l := range t.LANs {
 		if !ident(l.Name, 6) || seen["lan:"+l.Name] {
@@ -104,21 +117,29 @@ func (t Topology) Validate() error {
 		}
 		seen["lan:"+l.Name], idx[l.Index] = true, true
 	}
+	return nil
+}
+
+func (t Topology) validateClients(seen map[string]bool) error {
 	addrs := map[string]bool{}
 	for _, c := range t.Clients {
-		if !ident(c.Name, 8) || seen["vm:"+c.Name] || c.Name == "net" {
-			return fmt.Errorf("bad or duplicate client name %q", c.Name)
-		}
-		if _, ok := t.lan(c.LAN); !ok {
-			return fmt.Errorf("client %s on unknown LAN %q", c.Name, c.LAN)
-		}
-		if c.Host < 10 || c.Host > 250 || addrs[t.Address(c)] {
-			return fmt.Errorf("bad or duplicate address for client %s", c.Name)
+		if err := t.validateClient(c, seen, addrs); err != nil {
+			return err
 		}
 		seen["vm:"+c.Name], addrs[t.Address(c)] = true, true
 	}
-	if len(t.Clients) > 24 {
-		return fmt.Errorf("at most 24 clients (one NIC each on the network VM)")
+	return nil
+}
+
+func (t Topology) validateClient(c Client, seen, addrs map[string]bool) error {
+	if !ident(c.Name, 8) || seen["vm:"+c.Name] || c.Name == "net" {
+		return fmt.Errorf("bad or duplicate client name %q", c.Name)
+	}
+	if _, ok := t.lan(c.LAN); !ok {
+		return fmt.Errorf("client %s on unknown LAN %q", c.Name, c.LAN)
+	}
+	if c.Host < 10 || c.Host > 250 || addrs[t.Address(c)] {
+		return fmt.Errorf("bad or duplicate address for client %s", c.Name)
 	}
 	return nil
 }
@@ -128,12 +149,16 @@ func ident(s string, maxLen int) bool {
 		return false
 	}
 	for _, r := range s {
-		if !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9') {
+		if !(isLower(r) || isDigit(r)) {
 			return false
 		}
 	}
-	return s[0] >= 'a' && s[0] <= 'z'
+	return isLower(rune(s[0]))
 }
+
+func isLower(r rune) bool { return r >= 'a' && r <= 'z' }
+
+func isDigit(r rune) bool { return r >= '0' && r <= '9' }
 
 // MAC returns the deterministic MAC address of client i's link: the client
 // side and the network VM side differ in the fifth octet, so the two ends of
@@ -293,6 +318,48 @@ type ClientOptions struct {
 	Package    Package           // the dist/ package the VM installs and runs (required)
 }
 
+// checkClient returns the LAN of the client when the topology and the package
+// can be scripted.
+func checkClient(t Topology, c Client, pkg Package) (LAN, error) {
+	var none LAN
+	if err := t.Validate(); err != nil {
+		return none, err
+	}
+	if err := pkg.validate(); err != nil {
+		if pkg == (Package{}) {
+			return none, ErrNoPackage
+		}
+		return none, fmt.Errorf("package: %w", err)
+	}
+	l, ok := t.lan(c.LAN)
+	if !ok {
+		return none, fmt.Errorf("unknown LAN %q", c.LAN)
+	}
+	return l, nil
+}
+
+// clientConfig is the shell that writes the client's configuration file.
+func clientConfig(config map[string]string) (*strings.Builder, error) {
+	var conf strings.Builder
+	conf.WriteString("echo 'debug_log = on' > /work/data/config\n")
+	keys := make([]string, 0, len(config))
+	for k := range config {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		if !configKey(k) {
+			return nil, fmt.Errorf("bad configuration key %q", k)
+		}
+		if strings.ContainsAny(config[k], "\n\r") {
+			return nil, fmt.Errorf("configuration value of %q has a line break", k)
+		}
+		fmt.Fprintf(&conf, "echo %s >> /work/data/config\n", ShellQuote(k+" = "+config[k]))
+	}
+	conf.WriteString("chmod 600 /work/data/config\n")
+	return &conf, nil
+}
+
 // ClientScript returns the role script of a client VM: its address, default
 // route and resolver, the package disk, the installation of the package
 // the harness verified in dist/ (pkg_install: the archive's digest
@@ -311,39 +378,17 @@ type ClientOptions struct {
 // when the last descriptor closes, so a stty before the start did not
 // reach the client ("Terminal size: 0x0", the lan run of 2026-12-19).
 func ClientScript(t Topology, c Client, o ClientOptions) (string, error) {
-	if err := t.Validate(); err != nil {
+	l, err := checkClient(t, c, o.Package)
+	if err != nil {
 		return "", err
-	}
-	if err := o.Package.validate(); err != nil {
-		if o.Package == (Package{}) {
-			return "", ErrNoPackage
-		}
-		return "", fmt.Errorf("package: %w", err)
-	}
-	l, ok := t.lan(c.LAN)
-	if !ok {
-		return "", fmt.Errorf("unknown LAN %q", c.LAN)
 	}
 	if o.Rows <= 0 || o.Cols <= 0 {
 		o.Rows, o.Cols = 40, 132
 	}
-	var conf strings.Builder
-	conf.WriteString("echo 'debug_log = on' > /work/data/config\n")
-	keys := make([]string, 0, len(o.Config))
-	for k := range o.Config {
-		keys = append(keys, k)
+	conf, err := clientConfig(o.Config)
+	if err != nil {
+		return "", err
 	}
-	sort.Strings(keys)
-	for _, k := range keys {
-		if !configKey(k) {
-			return "", fmt.Errorf("bad configuration key %q", k)
-		}
-		if strings.ContainsAny(o.Config[k], "\n\r") {
-			return "", fmt.Errorf("configuration value of %q has a line break", k)
-		}
-		fmt.Fprintf(&conf, "echo %s >> /work/data/config\n", ShellQuote(k+" = "+o.Config[k]))
-	}
-	conf.WriteString("chmod 600 /work/data/config\n")
 	var args []string
 	for _, a := range o.Args {
 		args = append(args, ShellQuote(a))
@@ -424,7 +469,7 @@ func configKey(s string) bool {
 		return false
 	}
 	for i, r := range s {
-		if !(r == '_' || r >= 'a' && r <= 'z' || i > 0 && r >= '0' && r <= '9') {
+		if !(r == '_' || isLower(r) || i > 0 && isDigit(r)) {
 			return false
 		}
 	}

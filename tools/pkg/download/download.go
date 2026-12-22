@@ -29,14 +29,8 @@ func FetchFile(url, dest, expected string) error {
 	}
 	defer resp.Body.Close()
 
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("download %s: HTTP %d", url, resp.StatusCode)
-	}
-
-	// Reject HTML error pages (GitHub returns 200 with HTML for missing assets)
-	ct := resp.Header.Get("Content-Type")
-	if strings.Contains(ct, "text/html") {
-		return fmt.Errorf("download %s: got HTML response (asset likely missing)", url)
+	if err := checkResponse(url, resp); err != nil {
+		return err
 	}
 
 	f, err := os.CreateTemp(filepath.Dir(dest), ".download-*")
@@ -46,32 +40,55 @@ func FetchFile(url, dest, expected string) error {
 	tmp := f.Name()
 	defer func() { os.Remove(tmp) }()
 
-	h := sha256.New()
-	w := io.MultiWriter(f, h)
-
-	const maxSize int64 = 10 * 1024 * 1024 * 1024
-	n, err := io.Copy(w, io.LimitReader(resp.Body, maxSize+1))
+	got, err := saveBody(f, resp.Body)
 	if err != nil {
-		f.Close()
-		return fmt.Errorf("write %s: %w", tmp, err)
+		return err
 	}
-	if n > maxSize {
-		_ = f.Close()
-		return fmt.Errorf("download exceeds size limit")
-	}
-	if err := f.Close(); err != nil {
-		return fmt.Errorf("close %s: %w", tmp, err)
-	}
+	return install(tmp, dest, got, expected)
+}
 
-	if expected != "" {
-		got := hex.EncodeToString(h.Sum(nil))
-		if got != expected {
-			return fmt.Errorf("SHA-256 mismatch: got %s, expected %s", got, expected)
-		}
+// install renames tmp to dest when its hash is the expected one.
+func install(tmp, dest, got, expected string) error {
+	if expected != "" && got != expected {
+		return fmt.Errorf("SHA-256 mismatch: got %s, expected %s", got, expected)
 	}
 
 	if err := os.Rename(tmp, dest); err != nil {
 		return fmt.Errorf("rename %s -> %s: %w", tmp, dest, err)
 	}
 	return nil
+}
+
+func checkResponse(url string, resp *http.Response) error {
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("download %s: HTTP %d", url, resp.StatusCode)
+	}
+
+	// Reject HTML error pages (GitHub returns 200 with HTML for missing assets)
+	ct := resp.Header.Get("Content-Type")
+	if strings.Contains(ct, "text/html") {
+		return fmt.Errorf("download %s: got HTML response (asset likely missing)", url)
+	}
+	return nil
+}
+
+// saveBody writes body to f, closes f and returns the SHA-256 of the content.
+func saveBody(f *os.File, body io.Reader) (string, error) {
+	h := sha256.New()
+	w := io.MultiWriter(f, h)
+
+	const maxSize int64 = 10 * 1024 * 1024 * 1024
+	n, err := io.Copy(w, io.LimitReader(body, maxSize+1))
+	if err != nil {
+		f.Close()
+		return "", fmt.Errorf("write %s: %w", f.Name(), err)
+	}
+	if n > maxSize {
+		_ = f.Close()
+		return "", fmt.Errorf("download exceeds size limit")
+	}
+	if err := f.Close(); err != nil {
+		return "", fmt.Errorf("close %s: %w", f.Name(), err)
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
 }

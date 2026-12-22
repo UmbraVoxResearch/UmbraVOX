@@ -34,76 +34,14 @@ func CreateSourceDisk(repoRoot, tmpDir, initScript, execCmd string) (string, err
 	}
 	defer os.RemoveAll(srcDir)
 
-	// Export worktree via tar, excluding large/generated dirs
-	tarCreate := exec.Command("tar",
-		"-C", repoRoot,
-		"--exclude=.git",
-		"--exclude=.umbravox-data",
-		"--exclude=.claude",
-		"--exclude=.codex",
-		"--exclude=tools/bin/vm-init",
-		"--exclude=.vm-source-ready",
-		"--exclude=.vm-exec-cmd",
-		"--exclude=.vm-init.sh",
-		"--exclude=dist-newstyle",
-		"--exclude=build",
-		"--exclude=result",
-		"-cf", "-", ".")
-	tarExtract := exec.Command("tar", "-xf", "-", "-C", srcDir)
-
-	pipe, err := tarCreate.StdoutPipe()
-	if err != nil {
-		return "", fmt.Errorf("tar pipe: %w", err)
-	}
-	tarExtract.Stdin = pipe
-
-	if err := tarCreate.Start(); err != nil {
-		return "", fmt.Errorf("tar create start: %w", err)
-	}
-	if err := tarExtract.Start(); err != nil {
-		_ = tarCreate.Process.Kill()
-		_ = tarCreate.Wait()
-		return "", fmt.Errorf("tar extract start: %w", err)
-	}
-	extractErr := tarExtract.Wait()
-	_ = pipe.Close()
-	if extractErr != nil {
-		_ = tarCreate.Process.Kill()
-	}
-	createErr := tarCreate.Wait()
-	if createErr != nil {
-		return "", fmt.Errorf("tar create: %w", createErr)
-	}
-	if extractErr != nil {
-		return "", fmt.Errorf("tar extract: %w", extractErr)
-	}
-
-	// Cross-compile vm-init binary for the guest (static, linux/amd64).
-	// A failed build must not fall back to stale guest code.
-	binDir := filepath.Join(srcDir, "tools", "bin")
-	if err := os.MkdirAll(binDir, 0o755); err != nil {
+	if err := exportWorktree(repoRoot, srcDir); err != nil {
 		return "", err
 	}
-	{
-		toolsDir := filepath.Join(srcDir, "tools")
-		goBuild := exec.Command("go", "build", "-trimpath", "-ldflags=-s -w", "-o", filepath.Join(binDir, "vm-init"), "./cmd/vm-init")
-		goBuild.Dir = toolsDir
-		goBuild.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS=linux", "GOARCH=amd64", "GOTOOLCHAIN=local", "GOPROXY=off", "GOSUMDB=off", "GOWORK=off", "GOFLAGS=")
-		if out, err := goBuild.CombinedOutput(); err != nil {
-			return "", fmt.Errorf("vm-init cross-compile failed: %w\n%s", err, out)
-		}
+	if err := buildGuestInit(srcDir); err != nil {
+		return "", err
 	}
-
-	// Write init script
-	if err := os.WriteFile(filepath.Join(srcDir, ".vm-init.sh"), []byte(initScript), 0o755); err != nil {
-		return "", fmt.Errorf("write init script: %w", err)
-	}
-
-	// Write exec command file
-	if execCmd != "" {
-		if err := os.WriteFile(filepath.Join(srcDir, ".vm-exec-cmd"), []byte(execCmd+"\n"), 0o644); err != nil {
-			return "", fmt.Errorf("write exec command file: %w", err)
-		}
+	if err := writeGuestFiles(srcDir, initScript, execCmd); err != nil {
+		return "", err
 	}
 
 	// Calculate actual content size and add 50% headroom + 64 MB for inodes.
@@ -118,6 +56,87 @@ func CreateSourceDisk(repoRoot, tmpDir, initScript, execCmd string) (string, err
 	}
 
 	return diskPath, nil
+}
+
+// exportWorktree copies the worktree to srcDir via tar, excluding
+// large/generated dirs.
+func exportWorktree(repoRoot, srcDir string) error {
+	tarCreate := exec.Command("tar",
+		"-C", repoRoot,
+		"--exclude=.git",
+		"--exclude=.umbravox-data",
+		"--exclude=.claude",
+		"--exclude=.codex",
+		"--exclude=tools/bin/vm-init",
+		"--exclude=.vm-source-ready",
+		"--exclude=.vm-exec-cmd",
+		"--exclude=.vm-init.sh",
+		"--exclude=dist-newstyle",
+		"--exclude=build",
+		"--exclude=result",
+		"-cf", "-", ".")
+	return pipeCommands(tarCreate, exec.Command("tar", "-xf", "-", "-C", srcDir))
+}
+
+// pipeCommands runs tarCreate into tarExtract and waits for both.
+func pipeCommands(tarCreate, tarExtract *exec.Cmd) error {
+	pipe, err := tarCreate.StdoutPipe()
+	if err != nil {
+		return fmt.Errorf("tar pipe: %w", err)
+	}
+	tarExtract.Stdin = pipe
+
+	if err := tarCreate.Start(); err != nil {
+		return fmt.Errorf("tar create start: %w", err)
+	}
+	if err := tarExtract.Start(); err != nil {
+		_ = tarCreate.Process.Kill()
+		_ = tarCreate.Wait()
+		return fmt.Errorf("tar extract start: %w", err)
+	}
+	extractErr := tarExtract.Wait()
+	_ = pipe.Close()
+	if extractErr != nil {
+		_ = tarCreate.Process.Kill()
+	}
+	createErr := tarCreate.Wait()
+	if createErr != nil {
+		return fmt.Errorf("tar create: %w", createErr)
+	}
+	if extractErr != nil {
+		return fmt.Errorf("tar extract: %w", extractErr)
+	}
+	return nil
+}
+
+// buildGuestInit cross-compiles the vm-init binary for the guest (static,
+// linux/amd64).  A failed build must not fall back to stale guest code.
+func buildGuestInit(srcDir string) error {
+	binDir := filepath.Join(srcDir, "tools", "bin")
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		return err
+	}
+	goBuild := exec.Command("go", "build", "-trimpath", "-ldflags=-s -w", "-o", filepath.Join(binDir, "vm-init"), "./cmd/vm-init")
+	goBuild.Dir = filepath.Join(srcDir, "tools")
+	goBuild.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS=linux", "GOARCH=amd64", "GOTOOLCHAIN=local", "GOPROXY=off", "GOSUMDB=off", "GOWORK=off", "GOFLAGS=")
+	if out, err := goBuild.CombinedOutput(); err != nil {
+		return fmt.Errorf("vm-init cross-compile failed: %w\n%s", err, out)
+	}
+	return nil
+}
+
+// writeGuestFiles writes the init script and, when there is one, the exec
+// command file.
+func writeGuestFiles(srcDir, initScript, execCmd string) error {
+	if err := os.WriteFile(filepath.Join(srcDir, ".vm-init.sh"), []byte(initScript), 0o755); err != nil {
+		return fmt.Errorf("write init script: %w", err)
+	}
+	if execCmd != "" {
+		if err := os.WriteFile(filepath.Join(srcDir, ".vm-exec-cmd"), []byte(execCmd+"\n"), 0o644); err != nil {
+			return fmt.Errorf("write exec command file: %w", err)
+		}
+	}
+	return nil
 }
 
 // PlainFlakeTree makes an exported tree a plain Nix flake when its .git is a

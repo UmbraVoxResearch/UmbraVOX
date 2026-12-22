@@ -124,6 +124,11 @@ func TestSparsify_FreesZeroBlocksWithoutChangingContent(t *testing.T) {
 	if freed < 10<<20 {
 		t.Fatalf("freed %d bytes, want >= %d", freed, 10<<20)
 	}
+	checkSparsified(t, path, data)
+}
+
+func checkSparsified(t *testing.T, path string, data []byte) {
+	t.Helper()
 	got, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
@@ -232,15 +237,7 @@ func TestPrepareTmpDir_SweepsStaleEntriesAndKeepsFreshOnes(t *testing.T) {
 	if n, err := PrepareTmpDir(filepath.Join(dir, "never")); n != 0 || err != nil {
 		t.Fatalf("creating a nested dir: n=%d err=%v", n, err)
 	}
-	stale := []string{"vm-overlay.1.qcow2", "uv-source.1.2.ext2"}
-	for _, s := range stale {
-		if err := os.WriteFile(filepath.Join(dir, s), []byte("x"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := os.MkdirAll(filepath.Join(dir, "uv-src.1", "sub"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	makeStaleEntries(t, dir)
 	// "never" (created by the nested call above), two stale files and one
 	// stale directory tree.
 	n, err := PrepareTmpDir(dir)
@@ -251,6 +248,24 @@ func TestPrepareTmpDir_SweepsStaleEntriesAndKeepsFreshOnes(t *testing.T) {
 	if len(entries) != 0 {
 		t.Fatalf("%d entries left", len(entries))
 	}
+	sweepFresh(t, dir)
+}
+
+func makeStaleEntries(t *testing.T, dir string) {
+	t.Helper()
+	stale := []string{"vm-overlay.1.qcow2", "uv-source.1.2.ext2"}
+	for _, s := range stale {
+		if err := os.WriteFile(filepath.Join(dir, s), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "uv-src.1", "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func sweepFresh(t *testing.T, dir string) {
+	t.Helper()
 	if err := os.WriteFile(filepath.Join(dir, "fresh"), []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
 	}

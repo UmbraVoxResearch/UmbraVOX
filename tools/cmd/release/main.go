@@ -138,12 +138,7 @@ func (c *releaseCtx) buildLinux() string {
 	c.writeManifestLinux(stage, "linux-x86_64", "native-binary")
 	writeFile(filepath.Join(stage, "PORTABILITY.txt"), noteLinux)
 
-	// Build and locate the binary.
-	cmd := exec.Command("cabal", "build", "exe:umbravox")
-	cmd.Stdout = os.Stderr
-	cmd.Stderr = os.Stderr
-	must0(cmd.Run())
-	binPath := strings.TrimSpace(string(must(exec.Command("cabal", "list-bin", "exe:umbravox").Output())))
+	binPath := buildBinary()
 
 	wrappedBin := filepath.Join(stage, "bin", "umbravox.bin")
 	copyFile(binPath, wrappedBin)
@@ -152,37 +147,7 @@ func (c *releaseCtx) buildLinux() string {
 	interp := strings.TrimSpace(string(must(exec.Command("patchelf", "--print-interpreter", binPath).Output())))
 	interpBase := filepath.Base(interp)
 
-	// Collect direct dependencies: interpreter + ldd output.
-	deps := make(map[string]bool)
-	deps[interp] = true
-	for _, dep := range lddAbsolutePaths(binPath) {
-		deps[dep] = true
-	}
-
-	// Copy direct deps into lib/.
-	for dep := range deps {
-		copyDep(stage, dep)
-	}
-
-	// Expand transitive ELF closure.
-	changed := true
-	for changed {
-		changed = false
-		entries := must(os.ReadDir(filepath.Join(stage, "lib")))
-		for _, e := range entries {
-			if e.IsDir() {
-				continue
-			}
-			libPath := filepath.Join(stage, "lib", e.Name())
-			for _, tdep := range lddAbsolutePaths(libPath) {
-				tbase := filepath.Base(tdep)
-				if _, err := os.Stat(filepath.Join(stage, "lib", tbase)); err != nil {
-					copyDep(stage, tdep)
-					changed = true
-				}
-			}
-		}
-	}
+	bundleLibraries(stage, binPath, interp)
 
 	// Write the wrapper script.
 	writeFile(filepath.Join(stage, "run-umbravox.sh"), runScript)
@@ -211,6 +176,63 @@ func (c *releaseCtx) buildLinux() string {
 	createTarGz(stage, artifact)
 	writeArtifactSHA256(artifact)
 	return artifact
+}
+
+// buildBinary builds and locates the binary.
+func buildBinary() string {
+	cmd := exec.Command("cabal", "build", "exe:umbravox")
+	cmd.Stdout = os.Stderr
+	cmd.Stderr = os.Stderr
+	must0(cmd.Run())
+	return strings.TrimSpace(string(must(exec.Command("cabal", "list-bin", "exe:umbravox").Output())))
+}
+
+// bundleLibraries copies the interpreter, the direct dependencies and their
+// transitive ELF closure into stage/lib.
+func bundleLibraries(stage, binPath, interp string) {
+	// Collect direct dependencies: interpreter + ldd output.
+	deps := make(map[string]bool)
+	deps[interp] = true
+	for _, dep := range lddAbsolutePaths(binPath) {
+		deps[dep] = true
+	}
+
+	// Copy direct deps into lib/.
+	for dep := range deps {
+		copyDep(stage, dep)
+	}
+
+	// Expand transitive ELF closure.
+	for copyMissingDeps(stage) {
+	}
+}
+
+// copyMissingDeps makes one pass over stage/lib and reports whether it copied
+// anything.
+func copyMissingDeps(stage string) bool {
+	changed := false
+	entries := must(os.ReadDir(filepath.Join(stage, "lib")))
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		if copyMissingDepsOf(stage, filepath.Join(stage, "lib", e.Name())) {
+			changed = true
+		}
+	}
+	return changed
+}
+
+func copyMissingDepsOf(stage, libPath string) bool {
+	changed := false
+	for _, tdep := range lddAbsolutePaths(libPath) {
+		tbase := filepath.Base(tdep)
+		if _, err := os.Stat(filepath.Join(stage, "lib", tbase)); err != nil {
+			copyDep(stage, tdep)
+			changed = true
+		}
+	}
+	return changed
 }
 
 // buildAppImage creates an experimental AppImage scaffold by wrapping the
@@ -352,21 +374,10 @@ func (c *releaseCtx) writePlatformManifest(stage, platform, arch, kind string) {
 // dist-newstyle, copying it into stage/bin/umbravox.  Falls back to a
 // source-only note when no binary is found.
 func tryCopyBinary(stage string) {
-	binDir := filepath.Join(stage, "bin")
-
 	// Try cabal list-bin first.
 	if out, err := exec.Command("cabal", "list-bin", "exe:umbravox").Output(); err == nil {
-		bin := strings.TrimSpace(string(out))
-		if bin != "" {
-			if info, err2 := os.Stat(bin); err2 == nil && !info.IsDir() {
-				must0(os.MkdirAll(binDir, 0o755))
-				dst := filepath.Join(binDir, "umbravox")
-				copyFile(bin, dst)
-				fileDesc := platformFileDesc(dst)
-				fmt.Fprintf(os.Stderr, "  binary: bin/umbravox (%s)\n", fileDesc)
-				appendManifestLine(stage, "binary=bin/umbravox")
-				return
-			}
+		if stageBinary(stage, strings.TrimSpace(string(out))) {
+			return
 		}
 	}
 
@@ -374,16 +385,7 @@ func tryCopyBinary(stage string) {
 	out, err := exec.Command("find", "dist-newstyle", "-path", "*/build/*/umbravox/umbravox", "-type", "f").Output()
 	if err == nil {
 		for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
-			if line == "" {
-				continue
-			}
-			if info, err2 := os.Stat(line); err2 == nil && !info.IsDir() {
-				must0(os.MkdirAll(binDir, 0o755))
-				dst := filepath.Join(binDir, "umbravox")
-				copyFile(line, dst)
-				fileDesc := platformFileDesc(dst)
-				fmt.Fprintf(os.Stderr, "  binary: bin/umbravox (%s)\n", fileDesc)
-				appendManifestLine(stage, "binary=bin/umbravox")
+			if stageBinary(stage, line) {
 				return
 			}
 		}
@@ -391,6 +393,24 @@ func tryCopyBinary(stage string) {
 
 	fmt.Fprintln(os.Stderr, "  binary: not found (source-only release)")
 	appendManifestLine(stage, "binary=none")
+}
+
+// stageBinary copies bin into stage/bin/umbravox when it is a file.
+func stageBinary(stage, bin string) bool {
+	if bin == "" {
+		return false
+	}
+	if info, err := os.Stat(bin); err != nil || info.IsDir() {
+		return false
+	}
+	binDir := filepath.Join(stage, "bin")
+	must0(os.MkdirAll(binDir, 0o755))
+	dst := filepath.Join(binDir, "umbravox")
+	copyFile(bin, dst)
+	fileDesc := platformFileDesc(dst)
+	fmt.Fprintf(os.Stderr, "  binary: bin/umbravox (%s)\n", fileDesc)
+	appendManifestLine(stage, "binary=bin/umbravox")
+	return true
 }
 
 // appendManifestLine appends a single key=value line to RELEASE-MANIFEST.txt.

@@ -52,6 +52,23 @@ func CopySparse(dst string, r io.Reader) (int64, error) {
 		}
 	}()
 
+	pos, err := copyNonZero(f, r)
+	if err != nil {
+		return pos, err
+	}
+	if err := f.Truncate(pos); err != nil {
+		return pos, err
+	}
+	if err := f.Sync(); err != nil {
+		return pos, err
+	}
+	done = true
+	return pos, nil
+}
+
+// copyNonZero writes the non-zero blocks of r into f and returns the length of
+// the stream read.
+func copyNonZero(f *os.File, r io.Reader) (int64, error) {
 	buf := make([]byte, sparseBlock)
 	var pos int64
 	for {
@@ -63,29 +80,26 @@ func CopySparse(dst string, r io.Reader) (int64, error) {
 		// its trailer, measured), so the two cannot be told apart by its
 		// error.
 		n, rerr := r.Read(buf)
-		if n > 0 {
-			if !isZero(buf[:n]) {
-				if _, werr := f.WriteAt(buf[:n], pos); werr != nil {
-					return pos, werr
-				}
-			}
-			pos += int64(n)
+		if err := writeBlock(f, buf[:n], pos); err != nil {
+			return pos, err
 		}
+		pos += int64(n)
 		if rerr == io.EOF {
-			break
+			return pos, nil
 		}
 		if rerr != nil {
 			return pos, rerr
 		}
 	}
-	if err := f.Truncate(pos); err != nil {
-		return pos, err
+}
+
+// writeBlock writes block at pos unless it is all zero.
+func writeBlock(f *os.File, block []byte, pos int64) error {
+	if len(block) == 0 || isZero(block) {
+		return nil
 	}
-	if err := f.Sync(); err != nil {
-		return pos, err
-	}
-	done = true
-	return pos, nil
+	_, err := f.WriteAt(block, pos)
+	return err
 }
 
 // Sparsify de-allocates zero blocks of an existing regular file in place and
@@ -105,40 +119,52 @@ func Sparsify(path string) (freed uint64, ok bool, err error) {
 	if !fi.Mode().IsRegular() {
 		return 0, false, fmt.Errorf("Sparsify: %s is not a regular file", path)
 	}
-	size := fi.Size()
 	before := allocated(fi)
 
-	buf := make([]byte, sparseBlock)
-	runStart := int64(-1)
-	for pos := int64(0); pos < size; {
-		n, rerr := f.ReadAt(buf, pos)
-		if rerr != nil && rerr != io.EOF {
-			return 0, false, rerr
-		}
-		if n == 0 {
-			break
-		}
-		if isZero(buf[:n]) {
-			if runStart < 0 {
-				runStart = pos
-			}
-		} else if runStart >= 0 {
-			if err := punch(f, runStart, pos-runStart); err != nil {
-				return 0, false, err
-			}
-			runStart = -1
-		}
-		pos += int64(n)
-	}
-	if runStart >= 0 {
-		if err := punch(f, runStart, size-runStart); err != nil {
-			return 0, false, err
-		}
+	if err := punchZeroRuns(f, fi.Size()); err != nil {
+		return 0, false, err
 	}
 	if after := AllocatedSize(path); before > after {
 		return before - after, true, nil
 	}
 	return 0, true, nil
+}
+
+// punchZeroRuns punches a hole over every run of zero blocks of f.
+func punchZeroRuns(f *os.File, size int64) error {
+	buf := make([]byte, sparseBlock)
+	runStart := int64(-1)
+	for pos := int64(0); pos < size; {
+		n, rerr := f.ReadAt(buf, pos)
+		if rerr != nil && rerr != io.EOF {
+			return rerr
+		}
+		if n == 0 {
+			break
+		}
+		next, err := trackRun(f, runStart, pos, isZero(buf[:n]))
+		if err != nil {
+			return err
+		}
+		runStart = next
+		pos += int64(n)
+	}
+	if runStart >= 0 {
+		return punch(f, runStart, size-runStart)
+	}
+	return nil
+}
+
+// trackRun returns the start of the zero run that is open after the block at
+// pos, or -1; a run that this block ends is punched.
+func trackRun(f *os.File, runStart, pos int64, zero bool) (int64, error) {
+	switch {
+	case zero && runStart < 0:
+		return pos, nil
+	case zero || runStart < 0:
+		return runStart, nil
+	}
+	return -1, punch(f, runStart, pos-runStart)
 }
 
 // IsDense reports whether a file has essentially no holes: allocated size at

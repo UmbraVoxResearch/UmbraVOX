@@ -261,56 +261,68 @@ func isValidTapName(name string) bool {
 
 func runStatus(bridgeA, bridgeB string, jsonOut bool) int {
 	if jsonOut {
-		fmt.Println("{")
-		bridges := []string{bridgeA, bridgeB}
-		for i, br := range bridges {
-			state := getBridgeState(br)
-			addr := getBridgeAddr(br)
-			members := getBridgeMembers(br)
-			comma := ","
-			if i == len(bridges)-1 {
-				comma = ""
-			}
-			fmt.Printf("  %q: {\"state\": %q, \"addr\": %q, \"members\": [", br, state, addr)
-			for j, m := range members {
-				if j > 0 {
-					fmt.Print(", ")
-				}
-				fmt.Printf("%q", m)
-			}
-			fmt.Printf("]}%s\n", comma)
-		}
-		fwd := getIPForward()
-		fmt.Printf("  \"ip_forward\": %q\n", fwd)
-		fmt.Println("}")
+		printStatusJSON([]string{bridgeA, bridgeB})
 		return 0
 	}
 
 	logNet("bridge status:")
 	for _, br := range []string{bridgeA, bridgeB} {
-		// Check if bridge exists
-		if err := exec.Command("ip", "link", "show", br).Run(); err != nil {
-			fmt.Printf("  %s: not found\n", br)
-			continue
-		}
-		addr := getBridgeAddr(br)
-		state := getBridgeState(br)
-		fmt.Printf("  %s: %s (%s)\n", br, state, addr)
-
-		// Show member interfaces
-		out, err := exec.Command("bridge", "link", "show", "master", br).Output()
-		if err == nil {
-			for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
-				if line != "" {
-					fmt.Printf("    %s\n", line)
-				}
-			}
-		}
+		printBridgeStatus(br)
 	}
 	fmt.Println()
 	fmt.Printf("  IP forwarding: %s\n", getIPForward())
 
 	return 0
+}
+
+func printStatusJSON(bridges []string) {
+	fmt.Println("{")
+	for i, br := range bridges {
+		comma := ","
+		if i == len(bridges)-1 {
+			comma = ""
+		}
+		printBridgeJSON(br, comma)
+	}
+	fwd := getIPForward()
+	fmt.Printf("  \"ip_forward\": %q\n", fwd)
+	fmt.Println("}")
+}
+
+func printBridgeJSON(br, comma string) {
+	state := getBridgeState(br)
+	addr := getBridgeAddr(br)
+	members := getBridgeMembers(br)
+	fmt.Printf("  %q: {\"state\": %q, \"addr\": %q, \"members\": [", br, state, addr)
+	for j, m := range members {
+		if j > 0 {
+			fmt.Print(", ")
+		}
+		fmt.Printf("%q", m)
+	}
+	fmt.Printf("]}%s\n", comma)
+}
+
+func printBridgeStatus(br string) {
+	// Check if bridge exists
+	if err := exec.Command("ip", "link", "show", br).Run(); err != nil {
+		fmt.Printf("  %s: not found\n", br)
+		return
+	}
+	addr := getBridgeAddr(br)
+	state := getBridgeState(br)
+	fmt.Printf("  %s: %s (%s)\n", br, state, addr)
+
+	// Show member interfaces
+	out, err := exec.Command("bridge", "link", "show", "master", br).Output()
+	if err != nil {
+		return
+	}
+	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		if line != "" {
+			fmt.Printf("    %s\n", line)
+		}
+	}
 }
 
 func getBridgeState(br string) string {

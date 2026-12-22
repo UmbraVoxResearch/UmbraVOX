@@ -13,7 +13,18 @@ import (
 // vm_build_seed_disk in scripts/lib-vm.sh. The caller must remove outputPath
 // when done.
 func CreateCloudInitSeedDisk(userData, metaData, outputPath string) error {
-	// Create a 1 MiB zero-filled image.
+	if err := createSeedImage(outputPath); err != nil {
+		return err
+	}
+	if err := fillSeedImage(userData, metaData, outputPath); err != nil {
+		os.Remove(outputPath)
+		return err
+	}
+	return nil
+}
+
+// createSeedImage creates a 1 MiB zero-filled image.
+func createSeedImage(outputPath string) error {
 	f, err := os.Create(outputPath)
 	if err != nil {
 		return fmt.Errorf("create seed disk: %w", err)
@@ -24,38 +35,21 @@ func CreateCloudInitSeedDisk(userData, metaData, outputPath string) error {
 		return fmt.Errorf("truncate seed disk: %w", err)
 	}
 	f.Close()
+	return nil
+}
 
-	// Format as FAT with the cidata label (try mkdosfs, then mkfs.vfat).
-	formatted := false
-	for _, tool := range []string{"mkdosfs", "mkfs.vfat"} {
-		if _, err := exec.LookPath(tool); err == nil {
-			label := "cidata"
-			if tool == "mkfs.vfat" {
-				label = "CIDATA"
-			}
-			cmd := exec.Command(tool, "-n", label, outputPath)
-			if out, err := cmd.CombinedOutput(); err != nil {
-				os.Remove(outputPath)
-				return fmt.Errorf("%s: %w\n%s", tool, err, out)
-			}
-			formatted = true
-			break
-		}
-	}
-	if !formatted {
-		os.Remove(outputPath)
-		return fmt.Errorf("no FAT formatter found (need mkdosfs or mkfs.vfat)")
+func fillSeedImage(userData, metaData, outputPath string) error {
+	if err := formatSeedImage(outputPath); err != nil {
+		return err
 	}
 
 	// Write user-data and meta-data via mcopy (mtools).
 	if _, err := exec.LookPath("mcopy"); err != nil {
-		os.Remove(outputPath)
 		return fmt.Errorf("mcopy not found (install mtools)")
 	}
 
 	tmpDir, err := os.MkdirTemp("", "uv-seed.*")
 	if err != nil {
-		os.Remove(outputPath)
 		return fmt.Errorf("create temp dir: %w", err)
 	}
 	defer os.RemoveAll(tmpDir)
@@ -64,18 +58,42 @@ func CreateCloudInitSeedDisk(userData, metaData, outputPath string) error {
 		"user-data": userData,
 		"meta-data": metaData,
 	} {
-		p := filepath.Join(tmpDir, name)
-		if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
-			os.Remove(outputPath)
-			return fmt.Errorf("write %s: %w", name, err)
-		}
-		cmd := exec.Command("mcopy", "-i", outputPath, p, "::"+name)
-		if out, err := cmd.CombinedOutput(); err != nil {
-			os.Remove(outputPath)
-			return fmt.Errorf("mcopy %s: %w\n%s", name, err, out)
+		if err := copyIntoImage(outputPath, tmpDir, name, content); err != nil {
+			return err
 		}
 	}
+	return nil
+}
 
+// formatSeedImage formats the image as FAT with the cidata label (try
+// mkdosfs, then mkfs.vfat).
+func formatSeedImage(outputPath string) error {
+	for _, tool := range []string{"mkdosfs", "mkfs.vfat"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			continue
+		}
+		label := "cidata"
+		if tool == "mkfs.vfat" {
+			label = "CIDATA"
+		}
+		cmd := exec.Command(tool, "-n", label, outputPath)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			return fmt.Errorf("%s: %w\n%s", tool, err, out)
+		}
+		return nil
+	}
+	return fmt.Errorf("no FAT formatter found (need mkdosfs or mkfs.vfat)")
+}
+
+func copyIntoImage(outputPath, tmpDir, name, content string) error {
+	p := filepath.Join(tmpDir, name)
+	if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+		return fmt.Errorf("write %s: %w", name, err)
+	}
+	cmd := exec.Command("mcopy", "-i", outputPath, p, "::"+name)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("mcopy %s: %w\n%s", name, err, out)
+	}
 	return nil
 }
 

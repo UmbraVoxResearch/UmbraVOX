@@ -242,27 +242,37 @@ func TestStepForgetsWarnedModules(t *testing.T) {
 		h := newHarness(t)
 		dir := t.TempDir()
 		pkg := filepath.Join(dir, "build", "arch", "ghc", "pkg")
-		for _, f := range append(append([]string{}, gone...), kept...) {
-			p := filepath.Join(pkg, f)
-			if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(p, []byte("x"), 0o644); err != nil {
-				t.Fatal(err)
-			}
-		}
+		writeCached(t, pkg, append(append([]string{}, gone...), kept...))
 		if code, out := h.run(t, All("/output/b.log", "--builddir="+dir), cleanBuild+warnLine, rc); code == 0 {
 			t.Fatalf("rc %d: passed: %s", rc, out)
 		}
-		for _, f := range gone {
-			if _, err := os.Stat(filepath.Join(pkg, f)); !os.IsNotExist(err) {
-				t.Errorf("rc %d: %s is still cached", rc, f)
-			}
+		checkForgotten(t, pkg, rc, gone, kept)
+	}
+}
+
+func writeCached(t *testing.T, pkg string, files []string) {
+	t.Helper()
+	for _, f := range files {
+		p := filepath.Join(pkg, f)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
 		}
-		for _, f := range kept {
-			if _, err := os.Stat(filepath.Join(pkg, f)); err != nil {
-				t.Errorf("rc %d: %s was deleted", rc, f)
-			}
+		if err := os.WriteFile(p, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func checkForgotten(t *testing.T, pkg string, rc int, gone, kept []string) {
+	t.Helper()
+	for _, f := range gone {
+		if _, err := os.Stat(filepath.Join(pkg, f)); !os.IsNotExist(err) {
+			t.Errorf("rc %d: %s is still cached", rc, f)
+		}
+	}
+	for _, f := range kept {
+		if _, err := os.Stat(filepath.Join(pkg, f)); err != nil {
+			t.Errorf("rc %d: %s was deleted", rc, f)
 		}
 	}
 }

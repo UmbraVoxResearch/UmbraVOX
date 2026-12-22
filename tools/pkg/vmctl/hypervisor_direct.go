@@ -39,15 +39,9 @@ func (d *DirectHypervisor) Boot(ctx context.Context, spec *VMSpec, _ string) (*R
 		return nil, fmt.Errorf("DirectHypervisor: shell.nix not found at %s: %w", shellNix, err)
 	}
 
-	nixShell, err := exec.LookPath("nix-shell")
+	nixShell, err := findNixShell()
 	if err != nil {
-		// Fall back to the default Nix profile location.
-		const defaultPath = "/nix/var/nix/profiles/default/bin/nix-shell"
-		if _, statErr := os.Stat(defaultPath); statErr == nil {
-			nixShell = defaultPath
-		} else {
-			return nil, fmt.Errorf("DirectHypervisor: nix-shell not found on PATH or at %s", defaultPath)
-		}
+		return nil, err
 	}
 
 	cmd := exec.CommandContext(ctx, nixShell, shellNix, "--pure", "--run", spec.Boot.Command)
@@ -59,14 +53,26 @@ func (d *DirectHypervisor) Boot(ctx context.Context, spec *VMSpec, _ string) (*R
 
 	result := &Result{}
 	if runErr != nil {
-		if exitErr, ok := runErr.(*exec.ExitError); ok {
-			result.ExitCode = exitErr.ExitCode()
-		} else {
+		exitErr, ok := runErr.(*exec.ExitError)
+		if !ok {
 			return nil, fmt.Errorf("DirectHypervisor: nix-shell error: %w", runErr)
 		}
+		result.ExitCode = exitErr.ExitCode()
 	}
 
 	return result, nil
+}
+
+// findNixShell looks on PATH and then in the default Nix profile.
+func findNixShell() (string, error) {
+	if nixShell, err := exec.LookPath("nix-shell"); err == nil {
+		return nixShell, nil
+	}
+	const defaultPath = "/nix/var/nix/profiles/default/bin/nix-shell"
+	if _, err := os.Stat(defaultPath); err != nil {
+		return "", fmt.Errorf("DirectHypervisor: nix-shell not found on PATH or at %s", defaultPath)
+	}
+	return defaultPath, nil
 }
 
 // Supports reports which features the DirectHypervisor provides.

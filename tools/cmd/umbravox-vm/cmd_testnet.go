@@ -389,7 +389,7 @@ func newTnRun(repoRoot string, topo testnet.Topology, scenario string) (*tnRun, 
 func (r *tnRun) recordPackage() error {
 	data, err := json.MarshalIndent(r.pkg, "", "  ")
 	if err != nil {
-		return nil
+		return fmt.Errorf("encoding the package record: %w", err)
 	}
 	return os.WriteFile(filepath.Join(r.out, "installed-package.json"), append(data, '\n'), 0o644)
 }

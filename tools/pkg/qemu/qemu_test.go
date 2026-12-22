@@ -530,18 +530,17 @@ func TestDefaultConfig_ArgsRoundTrip(t *testing.T) {
 	}
 
 	// Memory and SMP args must match the config.
-	idx := indexOf(args, "-m")
+	checkNumberArg(t, args, "-m", c.MemoryMB)
+	checkNumberArg(t, args, "-smp", c.SMP)
+}
+
+func checkNumberArg(t *testing.T, args []string, flag string, n int) {
+	t.Helper()
+	idx := indexOf(args, flag)
 	if idx >= 0 && idx+1 < len(args) {
-		want := fmt.Sprintf("%d", c.MemoryMB)
+		want := fmt.Sprintf("%d", n)
 		if args[idx+1] != want {
-			t.Errorf("-m: got %q, want %q", args[idx+1], want)
-		}
-	}
-	idx = indexOf(args, "-smp")
-	if idx >= 0 && idx+1 < len(args) {
-		want := fmt.Sprintf("%d", c.SMP)
-		if args[idx+1] != want {
-			t.Errorf("-smp: got %q, want %q", args[idx+1], want)
+			t.Errorf("%s: got %q, want %q", flag, args[idx+1], want)
 		}
 	}
 }

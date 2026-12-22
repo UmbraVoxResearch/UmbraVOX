@@ -32,26 +32,38 @@ func ReadGuestStatus(ctx context.Context, path string, runErr error) (int, error
 	if runErr != nil {
 		return 1, fmt.Errorf("hypervisor did not exit cleanly: %w", runErr)
 	}
+	data, err := readStatusFile(path)
+	if err != nil {
+		return 1, err
+	}
+	return parseStatus(strings.TrimSpace(string(data)))
+}
+
+// readStatusFile reads a status file of at most 16 bytes.
+func readStatusFile(path string) ([]byte, error) {
 	info, err := os.Lstat(path)
 	if err != nil {
-		return 1, fmt.Errorf("stat required guest status: %w", err)
+		return nil, fmt.Errorf("stat required guest status: %w", err)
 	}
 	if !info.Mode().IsRegular() || info.Size() > 16 {
-		return 1, fmt.Errorf("guest status must be a small regular file")
+		return nil, fmt.Errorf("guest status must be a small regular file")
 	}
 	f, err := os.Open(path)
 	if err != nil {
-		return 1, fmt.Errorf("open guest status: %w", err)
+		return nil, fmt.Errorf("open guest status: %w", err)
 	}
 	defer f.Close()
 	data, err := io.ReadAll(io.LimitReader(f, 17))
 	if err != nil {
-		return 1, fmt.Errorf("read required guest status: %w", err)
+		return nil, fmt.Errorf("read required guest status: %w", err)
 	}
 	if len(data) > 16 {
-		return 1, fmt.Errorf("oversize guest status")
+		return nil, fmt.Errorf("oversize guest status")
 	}
-	raw := strings.TrimSpace(string(data))
+	return data, nil
+}
+
+func parseStatus(raw string) (int, error) {
 	if raw == "" {
 		return 1, fmt.Errorf("empty guest status")
 	}

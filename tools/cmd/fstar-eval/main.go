@@ -268,11 +268,8 @@ func generateAll() int {
 		return 1
 	}
 
-	for _, tool := range []string{fstarExe, z3Exe} {
-		if _, err := exec.LookPath(tool); err != nil {
-			fmt.Fprintf(os.Stderr, "ERROR: %s not found on PATH\n", tool)
-			return 1
-		}
+	if !toolsPresent() {
+		return 1
 	}
 
 	fmt.Println("==========================================")
@@ -292,55 +289,79 @@ func generateAll() int {
 
 	for i, v := range vectors {
 		fmt.Printf("[%d] %s\n", i+1, v.Label)
-
-		tmpdir, err := os.MkdirTemp("", "fstar-eval-*")
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "  ERROR: %v\n", err)
-			fail++
-			results = append(results, result{v.Primitive, v.Input, v.Expected, "fail", 0})
-			continue
-		}
-
-		vecStart := time.Now()
-		fstPath, err := v.GenFst(tmpdir)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "  ERROR generating .fst: %v\n", err)
-			os.RemoveAll(tmpdir)
-			fail++
-			elapsed := int(time.Since(vecStart).Seconds())
-			results = append(results, result{v.Primitive, v.Input, v.Expected, "fail", elapsed})
-			continue
-		}
-
-		ok, output := runFstar(specDir, fstPath)
-		elapsed := int(time.Since(vecStart).Seconds())
-		os.RemoveAll(tmpdir)
-
-		status := "pass"
-		if ok {
-			fmt.Printf("  -> PASS (%ds)\n", elapsed)
+		r := evaluate(specDir, v)
+		if r.Status == "pass" {
 			pass++
 		} else {
-			fmt.Printf("  -> FAIL (%ds)\n", elapsed)
-			if output != "" {
-				// Show last few lines of F* output for diagnostics.
-				lines := strings.Split(strings.TrimSpace(output), "\n")
-				start := 0
-				if len(lines) > 5 {
-					start = len(lines) - 5
-				}
-				for _, l := range lines[start:] {
-					fmt.Printf("     %s\n", l)
-				}
-			}
-			status = "fail"
 			fail++
 		}
-		results = append(results, result{v.Primitive, v.Input, v.Expected, status, elapsed})
+		results = append(results, r)
 	}
 
 	// Write JSON results.
 	totalElapsed := int(time.Since(startTime).Seconds())
+	resultsPath := filepath.Join(vectorDir, "fstar-eval-results.json")
+	writeResults(resultsPath, results, len(vectors), pass, fail)
+
+	fmt.Println()
+	fmt.Println("==========================================")
+	fmt.Printf("  Results: %d/%d passed, %d failed\n", pass, len(vectors), fail)
+	fmt.Printf("  Total time: %ds\n", totalElapsed)
+	fmt.Printf("  Output: %s\n", resultsPath)
+	fmt.Println("==========================================")
+
+	if fail > 0 {
+		return 1
+	}
+	return 0
+}
+
+// evaluate runs F* on one vector; every error is a failed result.
+func evaluate(specDir string, v vector) result {
+	tmpdir, err := os.MkdirTemp("", "fstar-eval-*")
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "  ERROR: %v\n", err)
+		return result{v.Primitive, v.Input, v.Expected, "fail", 0}
+	}
+
+	vecStart := time.Now()
+	fstPath, err := v.GenFst(tmpdir)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "  ERROR generating .fst: %v\n", err)
+		os.RemoveAll(tmpdir)
+		elapsed := int(time.Since(vecStart).Seconds())
+		return result{v.Primitive, v.Input, v.Expected, "fail", elapsed}
+	}
+
+	ok, output := runFstar(specDir, fstPath)
+	elapsed := int(time.Since(vecStart).Seconds())
+	os.RemoveAll(tmpdir)
+
+	if ok {
+		fmt.Printf("  -> PASS (%ds)\n", elapsed)
+		return result{v.Primitive, v.Input, v.Expected, "pass", elapsed}
+	}
+	fmt.Printf("  -> FAIL (%ds)\n", elapsed)
+	printTail(output)
+	return result{v.Primitive, v.Input, v.Expected, "fail", elapsed}
+}
+
+// printTail shows the last few lines of F* output for diagnostics.
+func printTail(output string) {
+	if output == "" {
+		return
+	}
+	lines := strings.Split(strings.TrimSpace(output), "\n")
+	start := 0
+	if len(lines) > 5 {
+		start = len(lines) - 5
+	}
+	for _, l := range lines[start:] {
+		fmt.Printf("     %s\n", l)
+	}
+}
+
+func writeResults(path string, results []result, total, pass, fail int) {
 	jsonOut := struct {
 		Generator string   `json:"generator"`
 		Generated string   `json:"generated"`
@@ -359,27 +380,14 @@ func generateAll() int {
 		Note:      "Research vectors -- F* spec evaluated on concrete inputs to close model-to-runtime gap.",
 		Vectors:   results,
 	}
-	jsonOut.Summary.Total = len(vectors)
+	jsonOut.Summary.Total = total
 	jsonOut.Summary.Pass = pass
 	jsonOut.Summary.Fail = fail
 
-	resultsPath := filepath.Join(vectorDir, "fstar-eval-results.json")
 	data, _ := json.MarshalIndent(jsonOut, "", "  ")
-	if err := os.WriteFile(resultsPath, data, 0o644); err != nil {
-		fmt.Fprintf(os.Stderr, "ERROR: writing %s: %v\n", resultsPath, err)
+	if err := os.WriteFile(path, data, 0o644); err != nil {
+		fmt.Fprintf(os.Stderr, "ERROR: writing %s: %v\n", path, err)
 	}
-
-	fmt.Println()
-	fmt.Println("==========================================")
-	fmt.Printf("  Results: %d/%d passed, %d failed\n", pass, len(vectors), fail)
-	fmt.Printf("  Total time: %ds\n", totalElapsed)
-	fmt.Printf("  Output: %s\n", resultsPath)
-	fmt.Println("==========================================")
-
-	if fail > 0 {
-		return 1
-	}
-	return 0
 }
 
 func verifySingle(args []string) int {
@@ -394,45 +402,12 @@ func verifySingle(args []string) int {
 	}
 	specDir := filepath.Join(root, "test", "evidence", "formal-proofs", "fstar")
 
-	for _, tool := range []string{fstarExe, z3Exe} {
-		if _, err := exec.LookPath(tool); err != nil {
-			fmt.Fprintf(os.Stderr, "ERROR: %s not found on PATH\n", tool)
-			return 1
-		}
+	if !toolsPresent() {
+		return 1
 	}
 
-	primitive := args[0]
-	rest := args[1:]
-	var v vector
-
-	switch primitive {
-	case "sha256":
-		if len(rest) < 2 {
-			fmt.Fprintln(os.Stderr, "Usage: fstar-eval sha256 <hex-input> <hex-expected>")
-			return 1
-		}
-		v = sha256Vector("sha256", rest[0], rest[1])
-	case "aes256-encrypt":
-		if len(rest) < 3 {
-			fmt.Fprintln(os.Stderr, "Usage: fstar-eval aes256-encrypt <hex-key> <hex-pt> <hex-ct>")
-			return 1
-		}
-		v = aes256EncryptVector("aes256-encrypt", rest[0], rest[1], rest[2])
-	case "aes256-decrypt":
-		if len(rest) < 3 {
-			fmt.Fprintln(os.Stderr, "Usage: fstar-eval aes256-decrypt <hex-key> <hex-ct> <hex-pt>")
-			return 1
-		}
-		v = aes256DecryptVector("aes256-decrypt", rest[0], rest[1], rest[2])
-	case "chacha20-qr":
-		if len(rest) < 8 {
-			fmt.Fprintln(os.Stderr, "Usage: fstar-eval chacha20-qr <a> <b> <c> <d> <ea> <eb> <ec> <ed>")
-			return 1
-		}
-		v = chacha20QRVector("chacha20-qr", rest[0], rest[1], rest[2], rest[3],
-			rest[4], rest[5], rest[6], rest[7])
-	default:
-		fmt.Fprintf(os.Stderr, "Unknown primitive: %s\nSupported: sha256, aes256-encrypt, aes256-decrypt, chacha20-qr\n", primitive)
+	v, ok := singleVector(args[0], args[1:])
+	if !ok {
 		return 1
 	}
 
@@ -450,13 +425,58 @@ func verifySingle(args []string) int {
 	}
 
 	fmt.Fprintf(os.Stderr, "  Verifying %s ...\n", v.Label)
-	ok, _ := runFstar(specDir, fstPath)
-	if ok {
+	if passed, _ := runFstar(specDir, fstPath); passed {
 		fmt.Println("PASS")
 		return 0
 	}
 	fmt.Println("FAIL")
 	return 1
+}
+
+// toolsPresent reports the first of F* and Z3 that is not on PATH.
+func toolsPresent() bool {
+	for _, tool := range []string{fstarExe, z3Exe} {
+		if _, err := exec.LookPath(tool); err != nil {
+			fmt.Fprintf(os.Stderr, "ERROR: %s not found on PATH\n", tool)
+			return false
+		}
+	}
+	return true
+}
+
+// singleForm is the command line of one primitive: how many values it needs.
+type singleForm struct {
+	values int
+	usage  string
+	vector func(rest []string) vector
+}
+
+var singleForms = map[string]singleForm{
+	"sha256": {2, "Usage: fstar-eval sha256 <hex-input> <hex-expected>", func(r []string) vector {
+		return sha256Vector("sha256", r[0], r[1])
+	}},
+	"aes256-encrypt": {3, "Usage: fstar-eval aes256-encrypt <hex-key> <hex-pt> <hex-ct>", func(r []string) vector {
+		return aes256EncryptVector("aes256-encrypt", r[0], r[1], r[2])
+	}},
+	"aes256-decrypt": {3, "Usage: fstar-eval aes256-decrypt <hex-key> <hex-ct> <hex-pt>", func(r []string) vector {
+		return aes256DecryptVector("aes256-decrypt", r[0], r[1], r[2])
+	}},
+	"chacha20-qr": {8, "Usage: fstar-eval chacha20-qr <a> <b> <c> <d> <ea> <eb> <ec> <ed>", func(r []string) vector {
+		return chacha20QRVector("chacha20-qr", r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7])
+	}},
+}
+
+func singleVector(primitive string, rest []string) (vector, bool) {
+	form, known := singleForms[primitive]
+	if !known {
+		fmt.Fprintf(os.Stderr, "Unknown primitive: %s\nSupported: sha256, aes256-encrypt, aes256-decrypt, chacha20-qr\n", primitive)
+		return vector{}, false
+	}
+	if len(rest) < form.values {
+		fmt.Fprintln(os.Stderr, form.usage)
+		return vector{}, false
+	}
+	return form.vector(rest), true
 }
 
 func usage() {

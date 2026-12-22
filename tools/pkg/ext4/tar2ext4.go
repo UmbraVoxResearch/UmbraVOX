@@ -77,106 +77,103 @@ func ConvertTarToExt4(r io.Reader, w io.ReadWriteSeeker, options ...Option) erro
 		if err != nil {
 			return err
 		}
-
-		name := hdr.Name
-		linkName := hdr.Linkname
-		if p.convertBackslash {
-			// compactext assumes all paths are `/` separated
-			// unconditionally replace all instances of `\`, regardless of GOOS
-			name = strings.ReplaceAll(name, `\`, "/")
-			linkName = strings.ReplaceAll(linkName, `\`, "/")
-		}
-
-		if err = fs.MakeParents(name); err != nil {
-			return fmt.Errorf("failed to ensure parent directories for %s: %w", name, err)
-		}
-
-		if p.convertWhiteout {
-			dir, file := path.Split(name)
-			if strings.HasPrefix(file, whiteoutPrefix) {
-				if file == opaqueWhiteout {
-					// Update the directory with the appropriate xattr.
-					f, err := fs.Stat(dir)
-					if err != nil {
-						return fmt.Errorf("failed to stat parent directory of whiteout %s: %w", file, err)
-					}
-					f.Xattrs["trusted.overlay.opaque"] = []byte("y")
-					err = fs.Create(dir, f)
-					if err != nil {
-						return fmt.Errorf("failed to create opaque dir %s: %w", file, err)
-					}
-				} else {
-					// Create an overlay-style whiteout.
-					f := &compact.File{
-						Mode:     compact.S_IFCHR,
-						Devmajor: 0,
-						Devminor: 0,
-					}
-					err = fs.Create(path.Join(dir, file[len(whiteoutPrefix):]), f)
-					if err != nil {
-						return fmt.Errorf("failed to create whiteout file for %s: %w", file, err)
-					}
-				}
-
-				continue
-			}
-		}
-
-		if hdr.Typeflag == tar.TypeLink {
-			err = fs.Link(linkName, name)
-			if err != nil {
-				return err
-			}
-		} else {
-			f := &compact.File{
-				Mode:     uint16(hdr.Mode),
-				Atime:    hdr.AccessTime,
-				Mtime:    hdr.ModTime,
-				Ctime:    hdr.ChangeTime,
-				Crtime:   hdr.ModTime,
-				Size:     hdr.Size,
-				Uid:      uint32(hdr.Uid),
-				Gid:      uint32(hdr.Gid),
-				Linkname: linkName,
-				Devmajor: uint32(hdr.Devmajor),
-				Devminor: uint32(hdr.Devminor),
-				Xattrs:   make(map[string][]byte),
-			}
-			for key, value := range hdr.PAXRecords {
-				const xattrPrefix = "SCHILY.xattr."
-				if strings.HasPrefix(key, xattrPrefix) {
-					f.Xattrs[key[len(xattrPrefix):]] = []byte(value)
-				}
-			}
-
-			var typ uint16
-			switch hdr.Typeflag {
-			case tar.TypeReg:
-				typ = compact.S_IFREG
-			case tar.TypeSymlink:
-				typ = compact.S_IFLNK
-			case tar.TypeChar:
-				typ = compact.S_IFCHR
-			case tar.TypeBlock:
-				typ = compact.S_IFBLK
-			case tar.TypeDir:
-				typ = compact.S_IFDIR
-			case tar.TypeFifo:
-				typ = compact.S_IFIFO
-			}
-			f.Mode &= ^compact.TypeMask
-			f.Mode |= typ
-			err = fs.Create(name, f)
-			if err != nil {
-				return err
-			}
-			_, err = io.Copy(fs, t)
-			if err != nil {
-				return err
-			}
+		if err := p.addEntry(fs, hdr, t); err != nil {
+			return err
 		}
 	}
 	return fs.Close()
+}
+
+// addEntry adds one tar entry, with its content in body, to the file system.
+func (p *params) addEntry(fs *compact.Writer, hdr *tar.Header, body io.Reader) error {
+	name := hdr.Name
+	linkName := hdr.Linkname
+	if p.convertBackslash {
+		// compactext assumes all paths are `/` separated
+		// unconditionally replace all instances of `\`, regardless of GOOS
+		name = strings.ReplaceAll(name, `\`, "/")
+		linkName = strings.ReplaceAll(linkName, `\`, "/")
+	}
+
+	if err := fs.MakeParents(name); err != nil {
+		return fmt.Errorf("failed to ensure parent directories for %s: %w", name, err)
+	}
+
+	if p.convertWhiteout {
+		if dir, file := path.Split(name); strings.HasPrefix(file, whiteoutPrefix) {
+			return addWhiteout(fs, dir, file)
+		}
+	}
+
+	if hdr.Typeflag == tar.TypeLink {
+		return fs.Link(linkName, name)
+	}
+	if err := fs.Create(name, fileFromHeader(hdr, linkName)); err != nil {
+		return err
+	}
+	_, err := io.Copy(fs, body)
+	return err
+}
+
+func addWhiteout(fs *compact.Writer, dir, file string) error {
+	if file == opaqueWhiteout {
+		// Update the directory with the appropriate xattr.
+		f, err := fs.Stat(dir)
+		if err != nil {
+			return fmt.Errorf("failed to stat parent directory of whiteout %s: %w", file, err)
+		}
+		f.Xattrs["trusted.overlay.opaque"] = []byte("y")
+		if err := fs.Create(dir, f); err != nil {
+			return fmt.Errorf("failed to create opaque dir %s: %w", file, err)
+		}
+		return nil
+	}
+	// Create an overlay-style whiteout.
+	f := &compact.File{
+		Mode:     compact.S_IFCHR,
+		Devmajor: 0,
+		Devminor: 0,
+	}
+	if err := fs.Create(path.Join(dir, file[len(whiteoutPrefix):]), f); err != nil {
+		return fmt.Errorf("failed to create whiteout file for %s: %w", file, err)
+	}
+	return nil
+}
+
+// tarModes is the file type of each tar entry type; other types get none.
+var tarModes = map[byte]uint16{
+	tar.TypeReg:     compact.S_IFREG,
+	tar.TypeSymlink: compact.S_IFLNK,
+	tar.TypeChar:    compact.S_IFCHR,
+	tar.TypeBlock:   compact.S_IFBLK,
+	tar.TypeDir:     compact.S_IFDIR,
+	tar.TypeFifo:    compact.S_IFIFO,
+}
+
+func fileFromHeader(hdr *tar.Header, linkName string) *compact.File {
+	f := &compact.File{
+		Mode:     uint16(hdr.Mode),
+		Atime:    hdr.AccessTime,
+		Mtime:    hdr.ModTime,
+		Ctime:    hdr.ChangeTime,
+		Crtime:   hdr.ModTime,
+		Size:     hdr.Size,
+		Uid:      uint32(hdr.Uid),
+		Gid:      uint32(hdr.Gid),
+		Linkname: linkName,
+		Devmajor: uint32(hdr.Devmajor),
+		Devminor: uint32(hdr.Devminor),
+		Xattrs:   make(map[string][]byte),
+	}
+	for key, value := range hdr.PAXRecords {
+		const xattrPrefix = "SCHILY.xattr."
+		if strings.HasPrefix(key, xattrPrefix) {
+			f.Xattrs[key[len(xattrPrefix):]] = []byte(value)
+		}
+	}
+	f.Mode &= ^compact.TypeMask
+	f.Mode |= tarModes[hdr.Typeflag]
+	return f
 }
 
 // Convert wraps ConvertTarToExt4 to produce an ext4 file system image from a tar stream.

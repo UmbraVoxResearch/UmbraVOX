@@ -147,6 +147,21 @@ func TestClientScript(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	checkClientScriptText(t, s)
+	checkClientScriptRefusals(t, topo, c)
+	if strings.Contains(s, "UMBRAVOX_") {
+		t.Error("client script sets an environment variable")
+	}
+	// The role's exit status is the role's, not an optional log copy's (a
+	// client that never ran the application has no log: role-exit was 1
+	// on every clean stop of the first run, 2026-12-19).
+	if !strings.HasSuffix(s, "cp -f /work/data/umbravox.log /output/umbravox.log 2>/dev/null || true\n") {
+		t.Errorf("client script does not end with the tolerating log copy:\n%q", s[len(s)-120:])
+	}
+}
+
+func checkClientScriptText(t *testing.T, s string) {
+	t.Helper()
 	for _, want := range []string{
 		"ip addr add 10.77.2.10/24", "ip route add default via 10.77.2.1",
 		"nameserver 203.0.113.53", "echo 'relay_host = it'\\''s' >> /work/data/config",
@@ -178,11 +193,26 @@ func TestClientScript(t *testing.T) {
 			t.Errorf("client script still names %q", unwanted)
 		}
 	}
+}
+
+func checkClientScriptRefusals(t *testing.T, topo Topology, c Client) {
+	t.Helper()
 	// Without a package there is no client: the role installs the verified
 	// dist/ package, never a built bundle.
 	if _, err := ClientScript(topo, c, ClientOptions{StartApp: true}); err != ErrNoPackage {
 		t.Errorf("a client without a package: %v", err)
 	}
+	checkUnsafePackages(t, topo, c)
+	if _, err := ClientScript(topo, c, ClientOptions{Package: testPackage, Config: map[string]string{"BAD_KEY": "x"}}); err == nil {
+		t.Error("bad configuration key accepted")
+	}
+	if _, err := ClientScript(topo, c, ClientOptions{Package: testPackage, Config: map[string]string{"peers": "a\nb"}}); err == nil {
+		t.Error("configuration value with a line break accepted")
+	}
+}
+
+func checkUnsafePackages(t *testing.T, topo Topology, c Client) {
+	t.Helper()
 	for name, bad := range map[string]Package{
 		"target":   {Target: "../x", File: testPackage.File, Root: testPackage.Root, SHA256: testPackage.SHA256},
 		"file":     {Target: testPackage.Target, File: "a b;rm -rf/.tar.gz", Root: testPackage.Root, SHA256: testPackage.SHA256},
@@ -196,21 +226,6 @@ func TestClientScript(t *testing.T) {
 		if _, err := ClientScript(topo, c, ClientOptions{Package: bad}); err == nil {
 			t.Errorf("an unsafe package (%s) accepted", name)
 		}
-	}
-	if _, err := ClientScript(topo, c, ClientOptions{Package: testPackage, Config: map[string]string{"BAD_KEY": "x"}}); err == nil {
-		t.Error("bad configuration key accepted")
-	}
-	if _, err := ClientScript(topo, c, ClientOptions{Package: testPackage, Config: map[string]string{"peers": "a\nb"}}); err == nil {
-		t.Error("configuration value with a line break accepted")
-	}
-	if strings.Contains(s, "UMBRAVOX_") {
-		t.Error("client script sets an environment variable")
-	}
-	// The role's exit status is the role's, not an optional log copy's (a
-	// client that never ran the application has no log: role-exit was 1
-	// on every clean stop of the first run, 2026-12-19).
-	if !strings.HasSuffix(s, "cp -f /work/data/umbravox.log /output/umbravox.log 2>/dev/null || true\n") {
-		t.Errorf("client script does not end with the tolerating log copy:\n%q", s[len(s)-120:])
 	}
 }
 
@@ -618,6 +633,18 @@ func TestNetworkTextsMatchSource(t *testing.T) {
 // The strings the harness waits for in the Privacy panel, Settings and the
 // start-up prompts, read from the source they come from.
 func TestScreenTextsMatchSource(t *testing.T) {
+	checkPanelTexts(t)
+	checkInputTexts(t)
+	lacks(t, "src/UmbraVox/TUI/RuntimeNetwork.hs", `"Connected #" ++ show sid ++ " to "`,
+		`"Connected to " ++ shortFingerprint fp ++ " via "`)
+	lacks(t, "src/UmbraVox/TUI/Render.hs", `"[via relay "`)
+	checkStartupTexts(t)
+	checkNetworkTexts(t)
+}
+
+// The Privacy panel, the rendered chrome and Settings.
+func checkPanelTexts(t *testing.T) {
+	t.Helper()
 	dialog := source(t, "src/UmbraVox/TUI/Dialog.hs")
 	for _, want := range []string{
 		`panelSetting 1 "Requests:"`, `panelSetting 2 "Relay-only:"`,
@@ -651,8 +678,12 @@ func TestScreenTextsMatchSource(t *testing.T) {
 			t.Errorf("RuntimeSettings.hs lacks %q", want)
 		}
 	}
-	// Term.Type follows the reader: a lone ESC is a sequence start when
-	// another byte waits, and the loop sleeps one tick when nothing does.
+}
+
+// Term.Type follows the reader: a lone ESC is a sequence start when another
+// byte waits, and the loop sleeps one tick when nothing does.
+func checkInputTexts(t *testing.T) {
+	t.Helper()
 	input := source(t, "src/UmbraVox/TUI/Input.hs")
 	for _, want := range []string{
 		`'5' -> drainTilde' >> pure KeyF5`, `KeyF5    -> runRuntimeCommand st CmdOpenPrivacy`,
@@ -665,9 +696,11 @@ func TestScreenTextsMatchSource(t *testing.T) {
 			t.Errorf("Input.hs lacks %q", want)
 		}
 	}
-	lacks(t, "src/UmbraVox/TUI/RuntimeNetwork.hs", `"Connected #" ++ show sid ++ " to "`,
-		`"Connected to " ++ shortFingerprint fp ++ " via "`)
-	lacks(t, "src/UmbraVox/TUI/Render.hs", `"[via relay "`)
+}
+
+// The start-up prompts and the lines the program prints.
+func checkStartupTexts(t *testing.T) {
+	t.Helper()
 	panel := source(t, "src/UmbraVox/TUI/RuntimeReach.hs")
 	for _, want := range []string{`"REQUESTS: CARD: contacts, plus requests from holders of your contact card (k)"`, `relayOnlyStatus True = "RELAY-ONLY: ON:`} {
 		if !strings.Contains(panel, want) {
@@ -694,6 +727,11 @@ func TestScreenTextsMatchSource(t *testing.T) {
 			t.Errorf("Main.hs lacks %q", want)
 		}
 	}
+}
+
+// The relay, request and listener lines.
+func checkNetworkTexts(t *testing.T) {
+	t.Helper()
 	relay := source(t, "src/UmbraVox/Runtime/RelayNode.hs")
 	if !strings.Contains(relay, `"Relay entry: "`) {
 		t.Error("RelayNode.hs lacks the relay entry line")
@@ -763,6 +801,12 @@ func TestCounterScript(t *testing.T) {
 			t.Errorf("counter script lacks %q", want)
 		}
 	}
+	checkCounterRefusals(t)
+	checkCounting(t)
+}
+
+func checkCounterRefusals(t *testing.T) {
+	t.Helper()
 	for _, chain := range []string{"fwd", "nat", "bridge", "Pkts", "a;b", "'pkts'", ""} {
 		if _, err := CounterScript(chain, "a1", "ip protocol tcp"); err == nil {
 			t.Errorf("chain %q accepted", chain)
@@ -781,6 +825,10 @@ func TestCounterScript(t *testing.T) {
 	if _, err := CounterScript("pkts", "a1"); err == nil {
 		t.Error("a chain without a rule accepted")
 	}
+}
+
+func checkCounting(t *testing.T) {
+	t.Helper()
 	c, err := CountScript("pre")
 	if err != nil || c != "nft list chain bridge tn pre" {
 		t.Fatalf("CountScript = %q, %v", c, err)
@@ -930,35 +978,12 @@ func TestEgressCountersPrecedeTheLaunch(t *testing.T) {
 		{"tnJourneys", `packetCounter("a1")+"\n"+portCounters("a1")`},
 		{"tnLAN", `mdnsCounter("a2")`},
 	} {
-		i := strings.Index(src, "func "+c.scenario+"(r *tnRun) {\n")
-		if i < 0 {
-			t.Fatalf("%s not found", c.scenario)
-		}
-		body := src[i:]
-		if end := strings.Index(body[1:], "\nfunc "); end > 0 {
-			body = body[:end+1]
-		}
-		counter := strings.Index(body, c.counter)
-		start := strings.Index(body, `"app_start", 0, 30*time.Second)`)
-		launch := strings.Index(body, "r.launch(n)")
-		if counter < 0 || start < counter || launch < start {
-			t.Errorf("%s: the counter must precede the client's start, which must precede its launch (counter %d, start %d, launch %d)", c.scenario, counter, start, launch)
-		}
-		if strings.Count(body, `"app_start", 0, 30*time.Second)`) != 1 || strings.Count(body, "r.launch(n)") != 1 {
-			t.Errorf("%s: one start loop expected (a counter after a second start would be late again)", c.scenario)
-		}
+		checkCounterBeforeLaunch(t, src, c.scenario, c.counter)
 	}
 	// The scenarios' clients are not started at boot, or the count would
 	// begin after the launch.
 	for _, c := range []struct{ scenario, clients string }{{`"lan": {`, "tnCountedClient"}, {`"journeys": {`, "tnJourneyClient"}} {
-		i := strings.Index(src, "\t"+c.scenario+"\n")
-		if i < 0 {
-			t.Fatalf("scenario %s not found", c.scenario)
-		}
-		entry, _, _ := strings.Cut(src[i:], "\n\t},\n")
-		if !strings.Contains(entry, "clients:  "+c.clients+",") {
-			t.Errorf("scenario %s no longer runs %s", c.scenario, c.clients)
-		}
+		checkScenarioClients(t, src, c.scenario, c.clients)
 	}
 	i := strings.Index(src, "func tnCountedClient(")
 	if i < 0 || !strings.Contains(src[i:i+200], "o.StartApp = false") {
@@ -969,6 +994,39 @@ func TestEgressCountersPrecedeTheLaunch(t *testing.T) {
 	i = strings.Index(src, "func tnJourneyClient(")
 	if i < 0 || !strings.Contains(src[i:i+400], "o := tnCountedClient(c)") {
 		t.Error("tnJourneyClient no longer starts a1 and a2 through tnCountedClient")
+	}
+}
+
+func checkCounterBeforeLaunch(t *testing.T, src, scenario, counterText string) {
+	t.Helper()
+	i := strings.Index(src, "func "+scenario+"(r *tnRun) {\n")
+	if i < 0 {
+		t.Fatalf("%s not found", scenario)
+	}
+	body := src[i:]
+	if end := strings.Index(body[1:], "\nfunc "); end > 0 {
+		body = body[:end+1]
+	}
+	counter := strings.Index(body, counterText)
+	start := strings.Index(body, `"app_start", 0, 30*time.Second)`)
+	launch := strings.Index(body, "r.launch(n)")
+	if counter < 0 || start < counter || launch < start {
+		t.Errorf("%s: the counter must precede the client's start, which must precede its launch (counter %d, start %d, launch %d)", scenario, counter, start, launch)
+	}
+	if strings.Count(body, `"app_start", 0, 30*time.Second)`) != 1 || strings.Count(body, "r.launch(n)") != 1 {
+		t.Errorf("%s: one start loop expected (a counter after a second start would be late again)", scenario)
+	}
+}
+
+func checkScenarioClients(t *testing.T, src, scenario, clients string) {
+	t.Helper()
+	i := strings.Index(src, "\t"+scenario+"\n")
+	if i < 0 {
+		t.Fatalf("scenario %s not found", scenario)
+	}
+	entry, _, _ := strings.Cut(src[i:], "\n\t},\n")
+	if !strings.Contains(entry, "clients:  "+clients+",") {
+		t.Errorf("scenario %s no longer runs %s", scenario, clients)
 	}
 }
 
@@ -994,20 +1052,35 @@ func TestScenarioChecksAreRecordedSteps(t *testing.T) {
 		if i < 0 {
 			t.Fatalf("%s not found", fn)
 		}
-		body := src[i:]
-		if end := strings.Index(body[1:], "\nfunc "); end > 0 {
-			body = body[:end+1]
-		}
-		for _, m := range branch.FindAllStringSubmatchIndex(body, -1) {
-			name := body[m[2]:m[3]]
-			if p := passed.FindStringSubmatch(body[m[1]:]); p == nil || p[1] != name {
-				t.Errorf("%s: step %q is recorded only when it fails; a pass must be a recorded step", fn, name)
-			}
+		checkFailuresHavePasses(t, fn, functionFrom(src, i), branch, passed)
+	}
+	checkRefusalSteps(t, src)
+}
+
+// functionFrom is the source from i to the next top-level function.
+func functionFrom(src string, i int) string {
+	body := src[i:]
+	if end := strings.Index(body[1:], "\nfunc "); end > 0 {
+		body = body[:end+1]
+	}
+	return body
+}
+
+func checkFailuresHavePasses(t *testing.T, fn, body string, branch, passed *regexp.Regexp) {
+	t.Helper()
+	for _, m := range branch.FindAllStringSubmatchIndex(body, -1) {
+		name := body[m[2]:m[3]]
+		if p := passed.FindStringSubmatch(body[m[1]:]); p == nil || p[1] != name {
+			t.Errorf("%s: step %q is recorded only when it fails; a pass must be a recorded step", fn, name)
 		}
 	}
-	// The manual scenario's refusal checks are each a recorded step that
-	// stops the scenario (the last one is the function's result), and the
-	// scenario runs them.
+}
+
+// The manual scenario's refusal checks are each a recorded step that stops
+// the scenario (the last one is the function's result), and the scenario
+// runs them.
+func checkRefusalSteps(t *testing.T, src string) {
+	t.Helper()
 	if !strings.Contains(src, "\n\ttnOtherIdentityRefused(r, fps[\"a1\"])\n}\n") {
 		t.Error("tnManual no longer ends with the refusal checks")
 	}
@@ -1015,10 +1088,7 @@ func TestScenarioChecksAreRecordedSteps(t *testing.T) {
 	if i < 0 {
 		t.Fatal("tnManual not found")
 	}
-	body := src[i:]
-	if end := strings.Index(body[1:], "\nfunc "); end > 0 {
-		body = body[:end+1]
-	}
+	body := functionFrom(src, i)
 	for _, name := range []string{
 		"a1's replacement is another identity",
 		"a2 dials a1's pinned address",
@@ -1040,28 +1110,8 @@ func TestScenarioChecksAreRecordedSteps(t *testing.T) {
 // checkout is run any more.
 func TestTestnetInstallsVerifiedDist(t *testing.T) {
 	src := source(t, "tools/cmd/umbravox-vm/cmd_testnet.go")
-	open := strings.Index(src, "pkg, err := dist.OpenVerified(repoRoot, dist.InstallTarget)")
-	refuse := strings.Index(src, `log.Fail(tag, "no installed package to run: "+err.Error()`)
-	stage := strings.Index(src, "pkg.Stage(stage)")
-	start := strings.Index(src, "r.start(ctx, image, stage, sc)")
-	disk := strings.Index(src, "CreateAppDisk(stage,")
-	installed := strings.Index(src, `r.step(c.Name+" installed the verified package", r.installed(c.Name))`)
-	scenario := strings.Index(src, "sc.run(r)")
-	if open < 0 || refuse < open || stage < refuse || start < stage || disk < 0 || installed < 0 || scenario < start {
-		t.Errorf("the verified package must be opened (refusing without it), staged, made the package disk, and the clients started before a scenario runs: open %d refuse %d stage %d start %d disk %d installed %d scenario %d", open, refuse, stage, start, disk, installed, scenario)
-	}
-	// Inside start(): every client's installation is a recorded step after
-	// its ready line and before start() returns.
-	fn := src[strings.Index(src, "func (r *tnRun) start("):]
-	ready := strings.Index(fn, "r.clients[c.Name].WaitReady(5*time.Minute)")
-	if ready < 0 {
-		t.Fatal("start() no longer waits for ready")
-	}
-	inst := strings.Index(fn, `r.step(c.Name+" installed the verified package", r.installed(c.Name))`)
-	ret := strings.Index(fn, "\n\treturn true\n}")
-	if inst < ready || ret < inst {
-		t.Errorf("the installation check must follow ready and precede start()'s success: ready %d installed %d return %d", ready, inst, ret)
-	}
+	checkPackageBeforeScenario(t, src)
+	checkInstallInStart(t, src)
 	if strings.Contains(src, "\"build\", \"runtime\"") || strings.Contains(src, "CreateAppDisk(bundle") {
 		t.Error("the harness still names build/runtime or a bundle")
 	}
@@ -1084,24 +1134,41 @@ func TestTestnetInstallsVerifiedDist(t *testing.T) {
 	}
 }
 
+func checkPackageBeforeScenario(t *testing.T, src string) {
+	t.Helper()
+	open := strings.Index(src, "pkg, err := dist.OpenVerified(repoRoot, dist.InstallTarget)")
+	refuse := strings.Index(src, `log.Fail(tag, "no installed package to run: "+err.Error()`)
+	stage := strings.Index(src, "pkg.Stage(stage)")
+	start := strings.Index(src, "r.start(ctx, image, stage, sc)")
+	disk := strings.Index(src, "CreateAppDisk(stage,")
+	installed := strings.Index(src, `r.step(c.Name+" installed the verified package", r.installed(c.Name))`)
+	scenario := strings.Index(src, "sc.run(r)")
+	if open < 0 || refuse < open || stage < refuse || start < stage || disk < 0 || installed < 0 || scenario < start {
+		t.Errorf("the verified package must be opened (refusing without it), staged, made the package disk, and the clients started before a scenario runs: open %d refuse %d stage %d start %d disk %d installed %d scenario %d", open, refuse, stage, start, disk, installed, scenario)
+	}
+}
+
+// Inside start(): every client's installation is a recorded step after its
+// ready line and before start() returns.
+func checkInstallInStart(t *testing.T, src string) {
+	t.Helper()
+	fn := src[strings.Index(src, "func (r *tnRun) start("):]
+	ready := strings.Index(fn, "r.clients[c.Name].WaitReady(5*time.Minute)")
+	if ready < 0 {
+		t.Fatal("start() no longer waits for ready")
+	}
+	inst := strings.Index(fn, `r.step(c.Name+" installed the verified package", r.installed(c.Name))`)
+	ret := strings.Index(fn, "\n\treturn true\n}")
+	if inst < ready || ret < inst {
+		t.Errorf("the installation check must follow ready and precede start()'s success: ready %d installed %d return %d", ready, inst, ret)
+	}
+}
+
 // The tooling subcommands the AT-10 probe refuses are those the client's
 // CLI dispatches: read from the source, so a renamed or added command fails
 // here, not in a VM run.
 func TestAT10ToolingCommandsMatchSource(t *testing.T) {
-	hs := source(t, "src/UmbraVox/Tools/ReleaseBridge.hs")
-	i := strings.Index(hs, "bridgeCommandNames =\n")
-	if i < 0 {
-		t.Fatal("bridgeCommandNames not found")
-	}
-	list := hs[i:]
-	if end := strings.Index(list[1:], "\n\n"); end > 0 {
-		list = list[:end+1]
-	}
-	names := regexp.MustCompile(`"([a-z0-9-]+)"`).FindAllStringSubmatch(list, -1)
-	var want []string
-	for _, m := range names {
-		want = append(want, m[1])
-	}
+	want := bridgeCommandNames(t)
 	if len(want) != 25 {
 		t.Fatalf("25 tooling commands expected in the source, found %d: %v", len(want), want)
 	}
@@ -1120,6 +1187,25 @@ func TestAT10ToolingCommandsMatchSource(t *testing.T) {
 	}
 }
 
+func bridgeCommandNames(t *testing.T) []string {
+	t.Helper()
+	hs := source(t, "src/UmbraVox/Tools/ReleaseBridge.hs")
+	i := strings.Index(hs, "bridgeCommandNames =\n")
+	if i < 0 {
+		t.Fatal("bridgeCommandNames not found")
+	}
+	list := hs[i:]
+	if end := strings.Index(list[1:], "\n\n"); end > 0 {
+		list = list[:end+1]
+	}
+	names := regexp.MustCompile(`"([a-z0-9-]+)"`).FindAllStringSubmatch(list, -1)
+	var want []string
+	for _, m := range names {
+		want = append(want, m[1])
+	}
+	return want
+}
+
 // Every AT-10 script parses as bash, carries its positive control (so a
 // check cannot pass because nothing was measured) and its refusal path,
 // and passes the installed package's path as data.
@@ -1130,6 +1216,26 @@ func TestAT10Scripts(t *testing.T) {
 		"limits": AT10LimitsScript(), "dumpable": AT10DumpableScript(), "audit": AT10AuditScript(),
 		"end": AT10EndScript(), "launcher": AT10LauncherScript(P),
 	}
+	checkAT10Common(t, P, scripts)
+	checkAT10Start(t, P, scripts["start"])
+	checkAT10Audit(t, scripts["audit"])
+	// The node is the installed headless launcher, run as nobody with an
+	// empty environment and the data directory's config naming the
+	// passphrase file (S2: no environment variable carries a secret).
+	st := scripts["start"]
+	if !strings.Contains(st, `env -i HOME=/work/at10/home PATH=/run/current-system/sw/bin`) || !strings.Contains(st, P+"/bin/umbravox-headless") {
+		t.Error("start script does not run the installed headless launcher as nobody with an empty environment")
+	}
+	// The installed package's path is data in the scripts (quoted).
+	for name, s := range scripts {
+		if strings.Contains(s, "; rm") || strings.Contains(s, "$(id)") {
+			t.Errorf("%s: unexpected command", name)
+		}
+	}
+}
+
+func checkAT10Common(t *testing.T, P string, scripts map[string]string) {
+	t.Helper()
 	bash, err := exec.LookPath("bash")
 	if err != nil {
 		t.Fatal("bash: the AT-10 scripts are bash and must parse here")
@@ -1142,39 +1248,42 @@ func TestAT10Scripts(t *testing.T) {
 		"launcher": `LD_DEBUG=libs '` + P + `/lib/ld-linux-x86-64.so.2' --inhibit-cache --library-path`,
 	}
 	for name, s := range scripts {
-		if strings.Contains(s, "UMBRAVOX_") {
-			t.Errorf("%s: sets an environment variable", name)
-		}
-		cmd := exec.Command(bash, "-n")
-		cmd.Stdin = strings.NewReader(s)
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Errorf("%s: bash -n: %v: %s", name, err, out)
-		}
-		if c, ok := controls[name]; ok && !strings.Contains(s, c) {
-			t.Errorf("%s: lacks its control %q", name, c)
-		}
-		// Every script creates the probe's scratch first: the control
-		// channel runs each one as a new shell (run 1 of 2026-12-19: the
-		// scripts wrote into a directory nobody had made).
-		if !strings.HasPrefix(s, "mkdir -p "+AT10Dir+"\n") {
-			t.Errorf("%s: does not create %s first", name, AT10Dir)
-		}
-		if !strings.Contains(s, "exit 1") {
-			t.Errorf("%s: no refusal path", name)
-		}
+		checkAT10Script(t, bash, name, s, controls)
 	}
-	// The start script writes the node's data directory before the marker
-	// of the audit and finds the node by its executable (the package's
-	// loader) and its exact command-line argument, never by a name pattern
-	// of a process it did not start nor by the owner of /proc/<pid> (which
-	// is root for the non-dumpable node: run 1 of 2026-12-19).
-	st := scripts["start"]
-	marker := "touch " + AT10Dir + "/marker"
-	for _, order := range [][2]string{{`mkdir -p "$D"`, marker}, {marker, "--timeout 60"}, {`printf 'passphrase_file`, marker}} {
-		if a, b := strings.Index(st, order[0]), strings.Index(st, order[1]); a < 0 || b < a {
-			t.Errorf("start script: %q must precede %q", order[0], order[1])
-		}
+}
+
+func checkAT10Script(t *testing.T, bash, name, s string, controls map[string]string) {
+	t.Helper()
+	if strings.Contains(s, "UMBRAVOX_") {
+		t.Errorf("%s: sets an environment variable", name)
 	}
+	cmd := exec.Command(bash, "-n")
+	cmd.Stdin = strings.NewReader(s)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Errorf("%s: bash -n: %v: %s", name, err, out)
+	}
+	if c, ok := controls[name]; ok && !strings.Contains(s, c) {
+		t.Errorf("%s: lacks its control %q", name, c)
+	}
+	// Every script creates the probe's scratch first: the control
+	// channel runs each one as a new shell (run 1 of 2026-12-19: the
+	// scripts wrote into a directory nobody had made).
+	if !strings.HasPrefix(s, "mkdir -p "+AT10Dir+"\n") {
+		t.Errorf("%s: does not create %s first", name, AT10Dir)
+	}
+	if !strings.Contains(s, "exit 1") {
+		t.Errorf("%s: no refusal path", name)
+	}
+}
+
+// The start script writes the node's data directory before the marker of the
+// audit and finds the node by its executable (the package's loader) and its
+// exact command-line argument, never by a name pattern of a process it did not
+// start nor by the owner of /proc/<pid> (which is root for the non-dumpable
+// node: run 1 of 2026-12-19).
+func checkAT10Start(t *testing.T, P, st string) {
+	t.Helper()
+	checkAT10StartOrder(t, st)
 	if strings.Contains(st, "pkill") || strings.Contains(st, "killall") || strings.Contains(st, "pgrep") {
 		t.Error("start script finds or signals processes by pattern")
 	}
@@ -1189,15 +1298,27 @@ func TestAT10Scripts(t *testing.T) {
 	if strings.Contains(st, `stat -c %u "$p"`) {
 		t.Error("start script selects the node by the owner of /proc/<pid> (root's for a non-dumpable process)")
 	}
-	// The audit covers every mount of the VM but the kernel's
-	// pseudo-filesystems and the 9p shares (/work, DATA's filesystem, is
-	// a tmpfs of its own: run 7 of 2026-12-19 found that `find / -xdev`
-	// never entered it), requires /work in its audited set, excludes /nix
-	// and the journal (counted) by name, and its marker is in the scratch
-	// (/run: tmpfs), so no audited directory changes with it; its expected
-	// set is DATA, its identity store and the control's own directory
-	// (/var/tmp) by name.
-	au := scripts["audit"]
+}
+
+func checkAT10StartOrder(t *testing.T, st string) {
+	t.Helper()
+	marker := "touch " + AT10Dir + "/marker"
+	for _, order := range [][2]string{{`mkdir -p "$D"`, marker}, {marker, "--timeout 60"}, {`printf 'passphrase_file`, marker}} {
+		if a, b := strings.Index(st, order[0]), strings.Index(st, order[1]); a < 0 || b < a {
+			t.Errorf("start script: %q must precede %q", order[0], order[1])
+		}
+	}
+}
+
+// The audit covers every mount of the VM but the kernel's pseudo-filesystems
+// and the 9p shares (/work, DATA's filesystem, is a tmpfs of its own: run 7 of
+// 2026-12-19 found that `find / -xdev` never entered it), requires /work in
+// its audited set, excludes /nix and the journal (counted) by name, and its
+// marker is in the scratch (/run: tmpfs), so no audited directory changes with
+// it; its expected set is DATA, its identity store and the control's own
+// directory (/var/tmp) by name.
+func checkAT10Audit(t *testing.T, au string) {
+	t.Helper()
 	if strings.Contains(au, "/work/at10/marker") {
 		t.Error("the audit's marker is on the audited filesystem")
 	}
@@ -1207,18 +1328,6 @@ func TestAT10Scripts(t *testing.T) {
 	for _, want := range []string{"mounts=$(audited)", `findmnt -rno TARGET,FSTYPE | awk '$2 != "9p" && $1 !~ /^\/(proc|sys|dev|run)(\/|$)/ { print $1 }'`, `echo "$mounts" | grep -qx /work ||`, "find $mounts -xdev -newer " + AT10Dir + "/marker", "grep -v '^/nix/'", "grep -v '^/var/log/journal/'", "grep -v -x -e /var/log/wtmp -e /var/log/btmp -e /var/lib/lastlog -e /var/lib/lastlog/lastlog2.db", "last -n 3 -F", "D=" + AT10Data + "\n", `"$D/identity.store" /var/tmp > `, "written outside DATA since the marker"} {
 		if !strings.Contains(au, want) {
 			t.Errorf("audit script lacks %q", want)
-		}
-	}
-	// The node is the installed headless launcher, run as nobody with an
-	// empty environment and the data directory's config naming the
-	// passphrase file (S2: no environment variable carries a secret).
-	if !strings.Contains(st, `env -i HOME=/work/at10/home PATH=/run/current-system/sw/bin`) || !strings.Contains(st, P+"/bin/umbravox-headless") {
-		t.Error("start script does not run the installed headless launcher as nobody with an empty environment")
-	}
-	// The installed package's path is data in the scripts (quoted).
-	for name, s := range scripts {
-		if strings.Contains(s, "; rm") || strings.Contains(s, "$(id)") {
-			t.Errorf("%s: unexpected command", name)
 		}
 	}
 }

@@ -140,73 +140,11 @@ func peekSNI(conn net.Conn) (string, net.Conn, error) {
 // Returns empty string if buf is not a TLS ClientHello or SNI is not present.
 // Offset-out-of-bounds conditions are handled gracefully (return "").
 func extractSNI(buf []byte) string {
-	// Minimum viable TLS record header: 5 bytes
-	if len(buf) < 5 {
+	if !isClientHello(buf) {
 		return ""
 	}
-	// Byte 0: ContentType must be 0x16 (handshake)
-	if buf[0] != 0x16 {
-		return ""
-	}
-	// Bytes 3–4: record length
-	recordLen := int(buf[3])<<8 | int(buf[4])
-	if len(buf) < 5+recordLen {
-		return ""
-	}
-
-	// Handshake header starts at offset 5
-	// Byte 5: HandshakeType must be 0x01 (ClientHello)
-	if len(buf) < 6 || buf[5] != 0x01 {
-		return ""
-	}
-	// Bytes 6–8: handshake body length (3-byte big-endian)
-	if len(buf) < 9 {
-		return ""
-	}
-	hsBodyLen := int(buf[6])<<16 | int(buf[7])<<8 | int(buf[8])
-	if len(buf) < 9+hsBodyLen {
-		return ""
-	}
-
-	// ClientHello body starts at offset 9
-	// Bytes 9–10: client_version (skip)
-	// Bytes 11–42: random (32 bytes, skip)
-	// Byte 43: session_id length
-	off := 9
-	off += 2  // client_version
-	off += 32 // random
-	if off >= len(buf) {
-		return ""
-	}
-	sidLen := int(buf[off])
-	off++
-	off += sidLen // session_id
-
-	// cipher_suites length (2 bytes)
-	if off+2 > len(buf) {
-		return ""
-	}
-	csLen := int(buf[off])<<8 | int(buf[off+1])
-	off += 2
-	off += csLen // cipher_suites
-
-	// compression_methods length (1 byte)
-	if off+1 > len(buf) {
-		return ""
-	}
-	compLen := int(buf[off])
-	off++
-	off += compLen // compression_methods
-
-	// extensions length (2 bytes)
-	if off+2 > len(buf) {
-		return ""
-	}
-	extsLen := int(buf[off])<<8 | int(buf[off+1])
-	off += 2
-
-	extsEnd := off + extsLen
-	if extsEnd > len(buf) {
+	off, extsEnd, ok := extensionsBounds(buf)
+	if !ok {
 		return ""
 	}
 
@@ -219,27 +157,98 @@ func extractSNI(buf []byte) string {
 			return ""
 		}
 		if extType == 0x0000 { // SNI extension
-			// data[0–1]: ServerNameList length
-			// data[2]: name_type (0x00 = host_name)
-			// data[3–4]: name length
-			// data[5...]: hostname bytes
-			if extLen < 5 {
-				return ""
-			}
-			d := buf[off : off+extLen]
-			if d[2] != 0x00 { // not host_name type
-				return ""
-			}
-			nameLen := int(d[3])<<8 | int(d[4])
-			if 5+nameLen > len(d) {
-				return ""
-			}
-			return string(d[5 : 5+nameLen])
+			return hostName(buf[off : off+extLen])
 		}
 		off += extLen
 	}
 
 	return ""
+}
+
+// isClientHello reports whether buf holds a whole TLS record with a whole
+// ClientHello in it.
+func isClientHello(buf []byte) bool {
+	// Minimum viable TLS record header: 5 bytes.  Byte 0: ContentType must
+	// be 0x16 (handshake)
+	if len(buf) < 5 || buf[0] != 0x16 {
+		return false
+	}
+	// Bytes 3–4: record length
+	recordLen := int(buf[3])<<8 | int(buf[4])
+	if len(buf) < 5+recordLen {
+		return false
+	}
+
+	// Handshake header starts at offset 5
+	// Byte 5: HandshakeType must be 0x01 (ClientHello)
+	if len(buf) < 6 || buf[5] != 0x01 {
+		return false
+	}
+	// Bytes 6–8: handshake body length (3-byte big-endian)
+	if len(buf) < 9 {
+		return false
+	}
+	hsBodyLen := int(buf[6])<<16 | int(buf[7])<<8 | int(buf[8])
+	return len(buf) >= 9+hsBodyLen
+}
+
+// extensionsBounds skips the fixed and variable fields of the ClientHello body
+// and returns where its extensions start and end.
+func extensionsBounds(buf []byte) (start, end int, ok bool) {
+	// ClientHello body starts at offset 9
+	// Bytes 9–10: client_version (skip)
+	// Bytes 11–42: random (32 bytes, skip)
+	// Byte 43: session_id length
+	off := 9
+	off += 2  // client_version
+	off += 32 // random
+	if off >= len(buf) {
+		return 0, 0, false
+	}
+	sidLen := int(buf[off])
+	off++
+	off += sidLen // session_id
+
+	// cipher_suites length (2 bytes)
+	if off+2 > len(buf) {
+		return 0, 0, false
+	}
+	csLen := int(buf[off])<<8 | int(buf[off+1])
+	off += 2
+	off += csLen // cipher_suites
+
+	// compression_methods length (1 byte)
+	if off+1 > len(buf) {
+		return 0, 0, false
+	}
+	compLen := int(buf[off])
+	off++
+	off += compLen // compression_methods
+
+	// extensions length (2 bytes)
+	if off+2 > len(buf) {
+		return 0, 0, false
+	}
+	extsLen := int(buf[off])<<8 | int(buf[off+1])
+	off += 2
+
+	return off, off + extsLen, off+extsLen <= len(buf)
+}
+
+// hostName reads the host_name of a server_name extension.
+func hostName(d []byte) string {
+	// data[0–1]: ServerNameList length
+	// data[2]: name_type (0x00 = host_name)
+	// data[3–4]: name length
+	// data[5...]: hostname bytes
+	if len(d) < 5 || d[2] != 0x00 {
+		return ""
+	}
+	nameLen := int(d[3])<<8 | int(d[4])
+	if 5+nameLen > len(d) {
+		return ""
+	}
+	return string(d[5 : 5+nameLen])
 }
 
 func (f *Filter) handleConn(guest net.Conn) {
@@ -266,36 +275,51 @@ func (f *Filter) handleConn(guest net.Conn) {
 		return
 	}
 
+	f.handleRawStream(guest, head)
+}
+
+// handleRawStream routes a stream that is not an HTTP CONNECT request.
+func (f *Filter) handleRawStream(guest net.Conn, head []byte) {
 	sni := extractSNI(head)
 	// A raw stream loses nothing of what was peeked.
 	guest = &replayConn{Conn: guest, r: io.MultiReader(bytes.NewReader(head), guest)}
 
-	// Pick destination: SNI match first, fall back to first entry.
-	dest := f.Allowed[0]
-	if sni != "" {
-		for _, e := range f.Allowed {
-			if e.Host == sni {
-				dest = e
-				break
-			}
-		}
-	}
-
+	dest := f.destination(sni)
 	addr := net.JoinHostPort(dest.Host, dest.Port)
 	fmt.Fprintf(os.Stderr, "netproxy: routing connection to %s (SNI=%q)\n", addr, sni)
-	dial := net.Dial
-	if f.DialFn != nil {
-		dial = f.DialFn
-	}
-	upstream, err := dial("tcp", addr)
+	upstream, err := f.dial("tcp", addr)
 	if err != nil {
 		return
 	}
 	defer upstream.Close()
 
-	// Bidirectional proxy
+	relay(upstream, guest, guest)
+}
+
+// destination picks the SNI match first and falls back to the first entry.
+func (f *Filter) destination(sni string) AllowEntry {
+	if sni != "" {
+		for _, e := range f.Allowed {
+			if e.Host == sni {
+				return e
+			}
+		}
+	}
+	return f.Allowed[0]
+}
+
+func (f *Filter) dial(network, addr string) (net.Conn, error) {
+	if f.DialFn != nil {
+		return f.DialFn(network, addr)
+	}
+	return net.Dial(network, addr)
+}
+
+// relay proxies in both directions until one of them ends; fromGuest is what
+// goes upstream.
+func relay(upstream, guest net.Conn, fromGuest io.Reader) {
 	done := make(chan struct{}, 2)
-	go func() { io.Copy(upstream, guest); done <- struct{}{} }()
+	go func() { io.Copy(upstream, fromGuest); done <- struct{}{} }()
 	go func() { io.Copy(guest, upstream); done <- struct{}{} }()
 	<-done
 }
@@ -314,55 +338,23 @@ func isConnectRequest(head []byte) bool {
 // decode_error alert — "SSL connect error ... tlsv1 alert decode error",
 // the first real use of the restricted builder path, M40.74.)
 func (f *Filter) handleConnect(guest net.Conn, first []byte) {
-	request := append([]byte(nil), first...)
-	// Read until the end of the request headers (bounded).
-	for !bytes.Contains(request, []byte("\r\n\r\n")) {
-		if len(request) > 16*1024 {
-			return
-		}
-		tmp := make([]byte, 2048)
-		n, err := guest.Read(tmp)
-		if err != nil {
-			return
-		}
-		request = append(request, tmp[:n]...)
-	}
-	stream := io.MultiReader(bytes.NewReader(request[bytes.Index(request, []byte("\r\n\r\n"))+4:]), guest)
-
-	line, _, ok := strings.Cut(string(request), "\r\n")
+	request, ok := readRequestHeaders(guest, first)
 	if !ok {
 		return
 	}
-	fields := strings.Fields(line)
-	if len(fields) < 2 || fields[0] != "CONNECT" {
+	stream := io.MultiReader(bytes.NewReader(request[bytes.Index(request, []byte("\r\n\r\n"))+4:]), guest)
+
+	host, port, ok := connectTarget(request)
+	if !ok {
 		return
 	}
-	host, port, err := net.SplitHostPort(fields[1])
-	if err != nil {
-		return
-	}
-	// Normalise the default HTTPS port.
-	if port == "" {
-		port = "443"
-	}
-	allowed := false
-	for _, e := range f.Allowed {
-		if e.Host == host && e.Port == port {
-			allowed = true
-			break
-		}
-	}
-	if !allowed {
+	if !f.allows(host, port) {
 		fmt.Fprintf(os.Stderr, "netproxy: denied CONNECT %s:%s\n", host, port)
 		io.WriteString(guest, "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")
 		return
 	}
 
-	dial := net.Dial
-	if f.DialFn != nil {
-		dial = f.DialFn
-	}
-	upstream, err := dial("tcp", net.JoinHostPort(host, port))
+	upstream, err := f.dial("tcp", net.JoinHostPort(host, port))
 	if err != nil {
 		return
 	}
@@ -372,8 +364,52 @@ func (f *Filter) handleConnect(guest net.Conn, first []byte) {
 	}
 	fmt.Fprintf(os.Stderr, "netproxy: CONNECT %s:%s allowed\n", host, port)
 
-	done := make(chan struct{}, 2)
-	go func() { io.Copy(upstream, stream); done <- struct{}{} }()
-	go func() { io.Copy(guest, upstream); done <- struct{}{} }()
-	<-done
+	relay(upstream, guest, stream)
+}
+
+// readRequestHeaders reads until the end of the request headers (bounded).
+func readRequestHeaders(guest net.Conn, first []byte) ([]byte, bool) {
+	request := append([]byte(nil), first...)
+	for !bytes.Contains(request, []byte("\r\n\r\n")) {
+		if len(request) > 16*1024 {
+			return nil, false
+		}
+		tmp := make([]byte, 2048)
+		n, err := guest.Read(tmp)
+		if err != nil {
+			return nil, false
+		}
+		request = append(request, tmp[:n]...)
+	}
+	return request, true
+}
+
+// connectTarget parses the request line of a CONNECT request.
+func connectTarget(request []byte) (host, port string, ok bool) {
+	line, _, ok := strings.Cut(string(request), "\r\n")
+	if !ok {
+		return "", "", false
+	}
+	fields := strings.Fields(line)
+	if len(fields) < 2 || fields[0] != "CONNECT" {
+		return "", "", false
+	}
+	host, port, err := net.SplitHostPort(fields[1])
+	if err != nil {
+		return "", "", false
+	}
+	// Normalise the default HTTPS port.
+	if port == "" {
+		port = "443"
+	}
+	return host, port, true
+}
+
+func (f *Filter) allows(host, port string) bool {
+	for _, e := range f.Allowed {
+		if e.Host == host && e.Port == port {
+			return true
+		}
+	}
+	return false
 }

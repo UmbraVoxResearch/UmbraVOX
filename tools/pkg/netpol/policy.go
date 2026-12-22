@@ -41,26 +41,28 @@ func ParseFile(path string) (*Policy, error) {
 	p := &Policy{}
 	scanner := bufio.NewScanner(f)
 	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-		if strings.HasPrefix(line, "ALLOW ") {
-			fields := strings.Fields(line)
-			if len(fields) < 4 {
-				continue // malformed, skip
-			}
-			p.Rules = append(p.Rules, Rule{
-				Protocol:    fields[1],
-				Destination: fields[2],
-				Port:        fields[3],
-			})
+		if rule, ok := parseRule(scanner.Text()); ok {
+			p.Rules = append(p.Rules, rule)
 		}
 	}
 	if err := scanner.Err(); err != nil {
 		return nil, fmt.Errorf("read policy file: %w", err)
 	}
 	return p, nil
+}
+
+// parseRule reads one ALLOW line; anything else, also a malformed one, is no
+// rule.
+func parseRule(text string) (Rule, bool) {
+	line := strings.TrimSpace(text)
+	if !strings.HasPrefix(line, "ALLOW ") {
+		return Rule{}, false
+	}
+	fields := strings.Fields(line)
+	if len(fields) < 4 {
+		return Rule{}, false // malformed, skip
+	}
+	return Rule{Protocol: fields[1], Destination: fields[2], Port: fields[3]}, true
 }
 
 // QEMUNetArgs returns the QEMU network arguments for this policy.

@@ -106,103 +106,124 @@ func run(scenario string, port int, ip, peerList string, timeoutSec int, bundleS
 	// Load agent.env configuration (safe key=value parsing)
 	loadAgentEnv("/mnt/bundle/agent.env")
 
-	// Override from env if flags not set
-	if agentID == "" {
-		agentID = os.Getenv("AGENT_ID")
+	c := agentConfig{scenario: scenario, port: port, ip: ip, peers: peerList, timeoutSec: timeoutSec,
+		bundleSHA: bundleSHA, agentID: agentID}
+	c.applyEnv()
+	if !c.valid() {
+		return 1
 	}
-	if ip == "" {
-		ip = os.Getenv("AGENT_IP")
-	}
-	if peerList == "" {
-		peerList = os.Getenv("AGENT_PEERS")
-	}
-	if bundleSHA == "" {
-		bundleSHA = os.Getenv("AGENT_BUNDLE_SHA256")
-	}
-	if os.Getenv("AGENT_PORT") != "" {
-		if p, err := strconv.Atoi(os.Getenv("AGENT_PORT")); err == nil {
-			port = p
-		}
-	}
-	if os.Getenv("AGENT_TIMEOUT") != "" {
-		if t, err := strconv.Atoi(os.Getenv("AGENT_TIMEOUT")); err == nil {
-			timeoutSec = t
-		}
-	}
-	if scenario == "readiness" && os.Getenv("AGENT_SCENARIO") != "" {
-		scenario = os.Getenv("AGENT_SCENARIO")
+	c.print()
+
+	// Configure network
+	if c.ip != "" {
+		configureNetwork(c.ip)
 	}
 
+	if code := prepareBundle(bundlePath, c.bundleSHA); code != 0 {
+		return code
+	}
+
+	readinessChecks()
+	if c.ip != "" {
+		networkChecks(c.port)
+	}
+	if code := c.runScenario(); code != 0 {
+		return code
+	}
+	return summarize(outputDir, c.agentID, c.scenario)
+}
+
+// agentConfig is what the flags and the environment say about this agent.
+type agentConfig struct {
+	scenario, ip, peers, bundleSHA, agentID string
+	port, timeoutSec                        int
+}
+
+// applyEnv fills from the environment what the flags left empty.
+func (c *agentConfig) applyEnv() {
+	envDefault(&c.agentID, "AGENT_ID")
+	envDefault(&c.ip, "AGENT_IP")
+	envDefault(&c.peers, "AGENT_PEERS")
+	envDefault(&c.bundleSHA, "AGENT_BUNDLE_SHA256")
+	envNumber(&c.port, "AGENT_PORT")
+	envNumber(&c.timeoutSec, "AGENT_TIMEOUT")
+	if c.scenario == "readiness" && os.Getenv("AGENT_SCENARIO") != "" {
+		c.scenario = os.Getenv("AGENT_SCENARIO")
+	}
+}
+
+func envDefault(value *string, name string) {
+	if *value == "" {
+		*value = os.Getenv(name)
+	}
+}
+
+// envNumber lets a numeric environment variable replace the value; one that is
+// not a number is ignored.
+func envNumber(value *int, name string) {
+	if os.Getenv(name) == "" {
+		return
+	}
+	if n, err := strconv.Atoi(os.Getenv(name)); err == nil {
+		*value = n
+	}
+}
+
+// valid reports the first invalid setting as the agent's result.
+func (c *agentConfig) valid() bool {
 	// Validate port
-	if port < 1 || port > 65535 {
-		fmt.Printf("AGENT_RESULT=FAIL (invalid AGENT_PORT: %d)\n", port)
-		return 1
+	if c.port < 1 || c.port > 65535 {
+		fmt.Printf("AGENT_RESULT=FAIL (invalid AGENT_PORT: %d)\n", c.port)
+		return false
 	}
 
 	// Validate IP if set
-	if ip != "" && !isValidIPv4(ip) {
-		fmt.Printf("AGENT_RESULT=FAIL (invalid AGENT_IP: %s)\n", ip)
-		return 1
+	if c.ip != "" && !isValidIPv4(c.ip) {
+		fmt.Printf("AGENT_RESULT=FAIL (invalid AGENT_IP: %s)\n", c.ip)
+		return false
 	}
 
 	// Validate peers if set
-	if peerList != "" && !validatePeerList(peerList) {
-		fmt.Printf("AGENT_RESULT=FAIL (invalid AGENT_PEERS: %s)\n", peerList)
-		return 1
+	if c.peers != "" && !validatePeerList(c.peers) {
+		fmt.Printf("AGENT_RESULT=FAIL (invalid AGENT_PEERS: %s)\n", c.peers)
+		return false
 	}
+	return true
+}
 
-	fmt.Printf("agent_id:    %s\n", orQ(agentID))
-	fmt.Printf("agent_ip:    %s\n", orQ(ip))
-	fmt.Printf("port:        %d\n", port)
-	fmt.Printf("peers:       %s\n", orDefault(peerList, "none"))
-	fmt.Printf("scenario:    %s\n", scenario)
-	fmt.Printf("timeout:     %ds\n", timeoutSec)
+func (c *agentConfig) print() {
+	fmt.Printf("agent_id:    %s\n", orQ(c.agentID))
+	fmt.Printf("agent_ip:    %s\n", orQ(c.ip))
+	fmt.Printf("port:        %d\n", c.port)
+	fmt.Printf("peers:       %s\n", orDefault(c.peers, "none"))
+	fmt.Printf("scenario:    %s\n", c.scenario)
+	fmt.Printf("timeout:     %ds\n", c.timeoutSec)
 	fmt.Println()
+}
 
-	_ = timeoutSec // used for exchange probes
-
-	// Configure network
-	if ip != "" {
-		exec.Command("ip", "addr", "add", ip+"/24", "dev", "eth0").Run()
-		exec.Command("ip", "link", "set", "eth0", "up").Run()
-		// Add default route via gateway (.1)
-		parts := strings.Split(ip, ".")
-		if len(parts) == 4 {
-			gateway := strings.Join(parts[:3], ".") + ".1"
-			exec.Command("ip", "route", "add", "default", "via", gateway).Run()
-		}
+func configureNetwork(ip string) {
+	exec.Command("ip", "addr", "add", ip+"/24", "dev", "eth0").Run()
+	exec.Command("ip", "link", "set", "eth0", "up").Run()
+	// Add default route via gateway (.1)
+	parts := strings.Split(ip, ".")
+	if len(parts) == 4 {
+		gateway := strings.Join(parts[:3], ".") + ".1"
+		exec.Command("ip", "route", "add", "default", "via", gateway).Run()
 	}
+}
 
-	// Find release bundle
-	bundle := bundlePath
-	if bundle == "" {
-		matches, _ := filepath.Glob("/mnt/bundle/umbravox-*-linux-x86_64.tar.gz")
-		if len(matches) > 0 {
-			bundle = matches[0]
-		}
-	}
+// prepareBundle finds, verifies and unpacks the release bundle and enters the
+// unpacked directory.  It returns the exit status, 0 to go on.
+func prepareBundle(bundlePath, bundleSHA string) int {
+	bundle := findBundle(bundlePath)
 	if bundle == "" {
 		fmt.Println("AGENT_RESULT=FAIL (no release bundle found)")
 		return 1
 	}
 
 	// Bundle checksum verification
-	skipChecksum := os.Getenv("AGENT_SKIP_CHECKSUM") == "1"
-	if skipChecksum {
-		fmt.Println("  WARN: bundle checksum verification skipped (AGENT_SKIP_CHECKSUM=1)")
-	} else if bundleSHA == "" {
-		fmt.Println("AGENT_RESULT=FAIL (AGENT_BUNDLE_SHA256 required; set AGENT_SKIP_CHECKSUM=1 to bypass)")
+	if !checkBundleSum(bundle, bundleSHA) {
 		return 1
-	} else {
-		// Validate format
-		matched, _ := regexp.MatchString(`^[0-9a-fA-F]{64}$`, bundleSHA)
-		if !matched {
-			fmt.Println("AGENT_RESULT=FAIL (invalid AGENT_BUNDLE_SHA256 format)")
-			return 1
-		}
-		if !verifyBundleSHA256(bundle, strings.ToLower(bundleSHA)) {
-			return 1
-		}
 	}
 
 	// Validate tar paths for safety
@@ -210,110 +231,112 @@ func run(scenario string, port int, ip, peerList string, timeoutSec int, bundleS
 		return 1
 	}
 
-	// Extract bundle
+	appDir, ok := extractBundle(bundle)
+	if !ok {
+		return 1
+	}
+	os.Chdir(appDir)
+	return 0
+}
+
+func findBundle(bundlePath string) string {
+	if bundlePath != "" {
+		return bundlePath
+	}
+	matches, _ := filepath.Glob("/mnt/bundle/umbravox-*-linux-x86_64.tar.gz")
+	if len(matches) > 0 {
+		return matches[0]
+	}
+	return ""
+}
+
+func checkBundleSum(bundle, bundleSHA string) bool {
+	if os.Getenv("AGENT_SKIP_CHECKSUM") == "1" {
+		fmt.Println("  WARN: bundle checksum verification skipped (AGENT_SKIP_CHECKSUM=1)")
+		return true
+	}
+	if bundleSHA == "" {
+		fmt.Println("AGENT_RESULT=FAIL (AGENT_BUNDLE_SHA256 required; set AGENT_SKIP_CHECKSUM=1 to bypass)")
+		return false
+	}
+	// Validate format
+	matched, _ := regexp.MatchString(`^[0-9a-fA-F]{64}$`, bundleSHA)
+	if !matched {
+		fmt.Println("AGENT_RESULT=FAIL (invalid AGENT_BUNDLE_SHA256 format)")
+		return false
+	}
+	return verifyBundleSHA256(bundle, strings.ToLower(bundleSHA))
+}
+
+// extractBundle unpacks the bundle and returns the application directory.
+func extractBundle(bundle string) (string, bool) {
 	os.MkdirAll("/work/app", 0o755)
 	extractCmd := exec.Command("tar", "xzf", bundle, "-C", "/work/app")
 	if out, err := extractCmd.CombinedOutput(); err != nil {
 		fmt.Printf("AGENT_RESULT=FAIL (bundle extraction failed: %v)\n%s\n", err, out)
-		return 1
+		return "", false
 	}
 
 	// Find extracted app directory
-	appDir := ""
 	entries, _ := filepath.Glob("/work/app/umbravox-*")
 	for _, e := range entries {
-		if fi, err := os.Stat(e); err == nil && fi.IsDir() {
-			appDir = e
-			break
+		if isDir(e) {
+			return e, true
 		}
 	}
-	if appDir == "" {
-		fmt.Println("AGENT_RESULT=FAIL (bundle extraction failed)")
-		return 1
-	}
-	os.Chdir(appDir)
+	fmt.Println("AGENT_RESULT=FAIL (bundle extraction failed)")
+	return "", false
+}
 
-	// Readiness checks (always run)
+func isDir(path string) bool {
+	fi, err := os.Stat(path)
+	return err == nil && fi.IsDir()
+}
+
+func isExecutable(path string) bool {
+	fi, err := os.Stat(path)
+	return err == nil && fi.Mode()&0o111 != 0
+}
+
+func exists(path string) bool {
+	_, err := os.Stat(path)
+	return err == nil
+}
+
+// readinessChecks always run.
+func readinessChecks() {
 	fmt.Println("\n-- readiness checks --")
 
-	check("binary exists", func() bool {
-		fi, err := os.Stat("umbravox")
-		return err == nil && fi.Mode()&0o111 != 0
-	})
-	check("lib directory", func() bool {
-		fi, err := os.Stat("lib")
-		return err == nil && fi.IsDir()
-	})
-	check("launch script", func() bool {
-		fi, err := os.Stat("run-umbravox.sh")
-		return err == nil && fi.Mode()&0o111 != 0
-	})
-	check("release manifest", func() bool {
-		_, err := os.Stat("RELEASE-MANIFEST.txt")
-		return err == nil
-	})
-	check("checksums", func() bool {
-		_, err := os.Stat("CONTENTS.SHA256")
-		return err == nil
-	})
+	check("binary exists", func() bool { return isExecutable("umbravox") })
+	check("lib directory", func() bool { return isDir("lib") })
+	check("launch script", func() bool { return isExecutable("run-umbravox.sh") })
+	check("release manifest", func() bool { return exists("RELEASE-MANIFEST.txt") })
+	check("checksums", func() bool { return exists("CONTENTS.SHA256") })
+}
 
-	// Network checks
-	if ip != "" {
-		check("IP assigned", func() bool {
-			out, err := exec.Command("ip", "addr", "show", "eth0").CombinedOutput()
-			return err == nil && strings.Contains(string(out), "inet ")
-		})
-		check("port currently free", func() bool {
-			return isPortFree(port)
-		})
-	}
+func networkChecks(port int) {
+	check("IP assigned", func() bool {
+		out, err := exec.Command("ip", "addr", "show", "eth0").CombinedOutput()
+		return err == nil && strings.Contains(string(out), "inet ")
+	})
+	check("port currently free", func() bool {
+		return isPortFree(port)
+	})
+}
 
-	// Scenario-specific
-	switch scenario {
+// runScenario runs the scenario's own checks.  It returns the exit status of
+// a configuration error, 0 to go on to the summary.
+func (c *agentConfig) runScenario() int {
+	switch c.scenario {
 	case "readiness":
 		fmt.Println("\n-- readiness scenario complete --")
 
 	case "exchange":
-		if ip == "" {
+		if c.ip == "" {
 			fmt.Fprintln(os.Stderr, "[vm-agent] error: --ip is required for exchange scenario")
 			return 2
 		}
-		fmt.Println("\n-- exchange scenario --")
-		time.Sleep(2 * time.Second)
-
-		if peerList != "" {
-			for _, peer := range strings.Split(peerList, ",") {
-				parts := strings.SplitN(peer, ":", 2)
-				if len(parts) != 2 {
-					continue
-				}
-				peerIP := parts[0]
-				peerPort := parts[1]
-				check("reach peer "+peer, func() bool {
-					return tcpProbe(peerIP, peerPort, 5)
-				})
-			}
-		}
-
-		// Bidirectional connectivity test
-		fmt.Println("\n-- bidirectional connectivity (M5.4.2) --")
-		if peerList != "" {
-			for _, peer := range strings.Split(peerList, ",") {
-				parts := strings.SplitN(peer, ":", 2)
-				if len(parts) != 2 {
-					continue
-				}
-				if tcpProbe(parts[0], parts[1], 3) {
-					fmt.Printf("  PASS: forward connectivity to %s\n", peer)
-					pass++
-				} else {
-					fmt.Printf("  INFO: peer %s not reachable yet (may not be ready)\n", peer)
-				}
-			}
-		} else {
-			fmt.Println("  INFO: no peers configured; skipping connectivity probes")
-		}
-		fmt.Println("  NOTE: full message round-trip requires umbravox-headless in bundle")
+		exchangeScenario(c.peers)
 
 	case "flood":
 		fmt.Println("\n-- flood scenario (stub) --")
@@ -322,10 +345,59 @@ func run(scenario string, port int, ip, peerList string, timeoutSec int, bundleS
 		fmt.Println("  INFO: headless mode is available")
 
 	default:
-		fmt.Printf("\n-- unknown scenario: %s --\n", scenario)
+		fmt.Printf("\n-- unknown scenario: %s --\n", c.scenario)
+	}
+	return 0
+}
+
+func exchangeScenario(peerList string) {
+	fmt.Println("\n-- exchange scenario --")
+	time.Sleep(2 * time.Second)
+
+	for _, p := range splitPeers(peerList) {
+		check("reach peer "+p.name, func() bool {
+			return tcpProbe(p.ip, p.port, 5)
+		})
 	}
 
-	// Summary
+	// Bidirectional connectivity test
+	fmt.Println("\n-- bidirectional connectivity (M5.4.2) --")
+	if peerList != "" {
+		for _, p := range splitPeers(peerList) {
+			probeForward(p)
+		}
+	} else {
+		fmt.Println("  INFO: no peers configured; skipping connectivity probes")
+	}
+	fmt.Println("  NOTE: full message round-trip requires umbravox-headless in bundle")
+}
+
+type peer struct{ name, ip, port string }
+
+// splitPeers returns the host:port entries of the list; others are skipped.
+func splitPeers(peerList string) []peer {
+	var peers []peer
+	for _, name := range strings.Split(peerList, ",") {
+		parts := strings.SplitN(name, ":", 2)
+		if len(parts) != 2 {
+			continue
+		}
+		peers = append(peers, peer{name, parts[0], parts[1]})
+	}
+	return peers
+}
+
+func probeForward(p peer) {
+	if tcpProbe(p.ip, p.port, 3) {
+		fmt.Printf("  PASS: forward connectivity to %s\n", p.name)
+		pass++
+	} else {
+		fmt.Printf("  INFO: peer %s not reachable yet (may not be ready)\n", p.name)
+	}
+}
+
+// summarize prints and writes the result and returns the exit status.
+func summarize(outputDir, agentID, scenario string) int {
 	fmt.Println()
 	fmt.Println("========================================")
 	fmt.Printf("  AGENT SUMMARY: %d passed, %d failed\n", pass, fail)
@@ -475,14 +547,18 @@ func validateTarPaths(bundle string) bool {
 		if entry == "" {
 			continue
 		}
-		if strings.HasPrefix(entry, "/") || strings.HasPrefix(entry, "../") ||
-			strings.Contains(entry, "/../") || strings.HasSuffix(entry, "/..") ||
-			entry == ".." {
+		if unsafeArchivePath(entry) {
 			fmt.Printf("AGENT_RESULT=FAIL (unsafe archive path: %s)\n", entry)
 			return false
 		}
 	}
 	return true
+}
+
+func unsafeArchivePath(entry string) bool {
+	return strings.HasPrefix(entry, "/") || strings.HasPrefix(entry, "../") ||
+		strings.Contains(entry, "/../") || strings.HasSuffix(entry, "/..") ||
+		entry == ".."
 }
 
 func orQ(s string) string {

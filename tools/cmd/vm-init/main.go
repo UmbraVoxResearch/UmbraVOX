@@ -158,15 +158,21 @@ func mountCache() error {
 	if !blockDeviceExists(cacheDevice) {
 		return fmt.Errorf("cache device missing")
 	}
+	if err := ensureCacheMounted(); err != nil {
+		return err
+	}
+	for _, name := range []string{"dist-newstyle", ".cabal-store"} {
+		if err := os.MkdirAll(filepath.Join(cacheDir, name), 0755); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func ensureCacheMounted() error {
 	if !isMountpoint(cacheDir) {
-		if err := exec.Command("blkid", "-p", cacheDevice).Run(); err != nil {
-			// blkid exit 2 means no recognizable signature. Other errors are fatal.
-			if e, ok := err.(*exec.ExitError); !ok || e.ExitCode() != 2 {
-				return fmt.Errorf("probe cache: %w", err)
-			}
-			if err := exec.Command("mkfs.ext4", "-q", cacheDevice).Run(); err != nil {
-				return fmt.Errorf("format cache: %w", err)
-			}
+		if err := formatBlankCache(); err != nil {
+			return err
 		}
 		if err := exec.Command("mount", cacheDevice, cacheDir).Run(); err != nil {
 			return fmt.Errorf("mount cache: %w", err)
@@ -175,10 +181,21 @@ func mountCache() error {
 	if !isMountpoint(cacheDir) {
 		return fmt.Errorf("cache not mounted")
 	}
-	for _, name := range []string{"dist-newstyle", ".cabal-store"} {
-		if err := os.MkdirAll(filepath.Join(cacheDir, name), 0755); err != nil {
-			return err
-		}
+	return nil
+}
+
+// formatBlankCache makes a file system on a cache device that has none.
+func formatBlankCache() error {
+	err := exec.Command("blkid", "-p", cacheDevice).Run()
+	if err == nil {
+		return nil
+	}
+	// blkid exit 2 means no recognizable signature. Other errors are fatal.
+	if e, ok := err.(*exec.ExitError); !ok || e.ExitCode() != 2 {
+		return fmt.Errorf("probe cache: %w", err)
+	}
+	if err := exec.Command("mkfs.ext4", "-q", cacheDevice).Run(); err != nil {
+		return fmt.Errorf("format cache: %w", err)
 	}
 	return nil
 }
@@ -266,9 +283,23 @@ func syncCSourceFlags() error {
 	if strings.TrimSpace(string(prev)) == sum {
 		return nil
 	}
+	touched, err := touchCSources(filepath.Join(workDir, "csrc"))
+	if err != nil {
+		return fmt.Errorf("touch csrc: %w", err)
+	}
+	if err := os.WriteFile(hashPath, []byte(sum+"\n"), 0644); err != nil {
+		return fmt.Errorf("record cflags hash: %w", err)
+	}
+	fmt.Printf("vm-init: C build flags changed; touched %d csrc sources to force recompilation\n", touched)
+	return nil
+}
+
+// touchCSources gives every C source and header under dir the current time and
+// returns how many it touched.
+func touchCSources(dir string) (int, error) {
 	now := time.Now()
 	touched := 0
-	err = filepath.WalkDir(filepath.Join(workDir, "csrc"), func(path string, d fs.DirEntry, err error) error {
+	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			return err
 		}
@@ -281,14 +312,7 @@ func syncCSourceFlags() error {
 		}
 		return nil
 	})
-	if err != nil {
-		return fmt.Errorf("touch csrc: %w", err)
-	}
-	if err := os.WriteFile(hashPath, []byte(sum+"\n"), 0644); err != nil {
-		return fmt.Errorf("record cflags hash: %w", err)
-	}
-	fmt.Printf("vm-init: C build flags changed; touched %d csrc sources to force recompilation\n", touched)
-	return nil
+	return touched, err
 }
 
 // setProjectEnv sets UmbraVOX-specific environment variables.
@@ -337,14 +361,8 @@ func discoverCoqPath() {
 // runExec reads the command from .vm-exec-cmd, executes it, writes the
 // exit status to the output share, and powers off the VM.
 func runExec() int {
-	cmdBytes, err := os.ReadFile(filepath.Join(srcMount, ".vm-exec-cmd"))
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "vm-init: cannot read .vm-exec-cmd: %v\n", err)
-		return 1
-	}
-	cmdStr := strings.TrimSpace(string(cmdBytes))
-	if cmdStr == "" {
-		fmt.Fprintln(os.Stderr, "vm-init: empty command")
+	cmdStr, ok := readExecCommand()
+	if !ok {
 		return 1
 	}
 
@@ -371,34 +389,68 @@ func runExec() int {
 		fmt.Fprintf(os.Stderr, "vm-init: cannot create log: %v\n", err)
 		return 1
 	}
-	outW := io.MultiWriter(os.Stdout, logFile)
-	errW := io.MultiWriter(os.Stderr, logFile)
+	status := runLogged(cmdStr, logFile)
+	status = closeLog(logFile, status)
+	status = publishStatus(status)
 
-	cmd := exec.Command("/bin/bash", "-o", "pipefail", "-c", cmdStr)
-	cmd.Stdin = os.Stdin
-	cmd.Stdout = outW
-	cmd.Stderr = errW
-	cmd.Env = os.Environ()
-
-	status := 0
-	if err := cmd.Run(); err != nil {
-		if exitErr, ok := err.(*exec.ExitError); ok {
-			status = exitErr.ExitCode()
-			if status < 0 {
-				status = 1
-			}
-		} else {
-			status = 1
-		}
+	fmt.Println()
+	if status == 0 {
+		fmt.Println("VM_RESULT=PASS")
+	} else {
+		fmt.Printf("VM_RESULT=FAIL (exit %d)\n", status)
 	}
 
+	exec.Command("systemctl", "poweroff").Run()
+	return status
+}
+
+func readExecCommand() (string, bool) {
+	cmdBytes, err := os.ReadFile(filepath.Join(srcMount, ".vm-exec-cmd"))
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "vm-init: cannot read .vm-exec-cmd: %v\n", err)
+		return "", false
+	}
+	cmdStr := strings.TrimSpace(string(cmdBytes))
+	if cmdStr == "" {
+		fmt.Fprintln(os.Stderr, "vm-init: empty command")
+		return "", false
+	}
+	return cmdStr, true
+}
+
+// runLogged runs the command with its output on the console and in logFile and
+// returns its exit status.
+func runLogged(cmdStr string, logFile *os.File) int {
+	cmd := exec.Command("/bin/bash", "-o", "pipefail", "-c", cmdStr)
+	cmd.Stdin = os.Stdin
+	cmd.Stdout = io.MultiWriter(os.Stdout, logFile)
+	cmd.Stderr = io.MultiWriter(os.Stderr, logFile)
+	cmd.Env = os.Environ()
+
+	err := cmd.Run()
+	if err == nil {
+		return 0
+	}
+	if exitErr, ok := err.(*exec.ExitError); ok && exitErr.ExitCode() >= 0 {
+		return exitErr.ExitCode()
+	}
+	return 1
+}
+
+// closeLog makes a log that cannot be completed a failure.
+func closeLog(logFile *os.File, status int) int {
 	if err := logFile.Sync(); err != nil {
 		status = 1
 	}
 	if err := logFile.Close(); err != nil {
 		status = 1
 	}
-	// Write exit status to output share. Publish only after completed logging.
+	return status
+}
+
+// publishStatus writes the exit status to the output share, only after logging
+// is complete, and returns the status that now stands.
+func publishStatus(status int) int {
 	statusStr := fmt.Sprintf("%d\n", status)
 	statusPath := filepath.Join(outputDir, "vm-exec-status")
 	tmpPath := statusPath + ".tmp"
@@ -415,15 +467,6 @@ func runExec() int {
 		_ = os.Remove(filepath.Join(outputDir, "vm-exec-status"))
 		status = 1
 	}
-
-	fmt.Println()
-	if status == 0 {
-		fmt.Println("VM_RESULT=PASS")
-	} else {
-		fmt.Printf("VM_RESULT=FAIL (exit %d)\n", status)
-	}
-
-	exec.Command("systemctl", "poweroff").Run()
 	return status
 }
 

@@ -94,60 +94,75 @@ func (s *Screen) Write(p []byte) (int, error) {
 func (s *Screen) byteIn(b byte) {
 	switch s.state {
 	case stGround:
-		switch b {
-		case 0x1b:
-			s.state = stEsc
-		case '\r':
-			s.c = 0
-		case '\n', 0x0b, 0x0c:
-			s.lineFeed()
-		case '\b':
-			if s.c > 0 {
-				s.c--
-			}
-		case '\t':
-			s.c = min((s.c/8+1)*8, s.cols-1)
-		default:
-			if b >= 0x20 && b != 0x7f {
-				s.put(rune(b))
-			}
-		}
+		s.groundByte(b)
 	case stEsc:
-		switch b {
-		case '[':
-			s.state, s.params = stCSI, s.params[:0]
-		case ']':
-			s.state = stOSC
-		case '(', ')', '*', '+':
-			s.state = stCharset
-		case '7':
-			s.savedR, s.savedC, s.state = s.r, s.c, stGround
-		case '8':
-			s.r, s.c, s.state = s.savedR, s.savedC, stGround
-		case 'c':
-			s.clearAll()
-			s.r, s.c, s.state = 0, 0, stGround
-		default:
-			s.state = stGround
-		}
+		s.escByte(b)
 	case stCharset:
 		s.state = stGround
 	case stOSC:
-		switch b {
-		case 0x07:
-			s.state = stGround
-		case 0x1b:
-			s.state = stOSCEsc
-		}
+		s.oscByte(b)
 	case stOSCEsc:
 		s.state = stGround
 	case stCSI:
-		if b >= 0x40 && b <= 0x7e {
-			s.csi(b)
-			s.state = stGround
-		} else if len(s.params) < 64 {
-			s.params = append(s.params, b)
+		s.csiByte(b)
+	}
+}
+
+func (s *Screen) groundByte(b byte) {
+	switch b {
+	case 0x1b:
+		s.state = stEsc
+	case '\r':
+		s.c = 0
+	case '\n', 0x0b, 0x0c:
+		s.lineFeed()
+	case '\b':
+		s.c = max(s.c-1, 0)
+	case '\t':
+		s.c = min((s.c/8+1)*8, s.cols-1)
+	default:
+		if b >= 0x20 && b != 0x7f {
+			s.put(rune(b))
 		}
+	}
+}
+
+// escByte takes the byte after ESC.
+func (s *Screen) escByte(b byte) {
+	switch b {
+	case '[':
+		s.state, s.params = stCSI, s.params[:0]
+	case ']':
+		s.state = stOSC
+	case '(', ')', '*', '+':
+		s.state = stCharset
+	case '7':
+		s.savedR, s.savedC, s.state = s.r, s.c, stGround
+	case '8':
+		s.r, s.c, s.state = s.savedR, s.savedC, stGround
+	case 'c':
+		s.clearAll()
+		s.r, s.c, s.state = 0, 0, stGround
+	default:
+		s.state = stGround
+	}
+}
+
+func (s *Screen) oscByte(b byte) {
+	switch b {
+	case 0x07:
+		s.state = stGround
+	case 0x1b:
+		s.state = stOSCEsc
+	}
+}
+
+func (s *Screen) csiByte(b byte) {
+	if b >= 0x40 && b <= 0x7e {
+		s.csi(b)
+		s.state = stGround
+	} else if len(s.params) < 64 {
+		s.params = append(s.params, b)
 	}
 }
 
@@ -172,6 +187,22 @@ func (s *Screen) csi(final byte) {
 		return // private modes: cursor visibility, mouse, alternate screen
 	}
 	n := s.nums(0)
+	switch final {
+	case 'J':
+		s.eraseDisplay(n[0])
+	case 'K':
+		s.eraseInLine(n[0])
+	case 's':
+		s.savedR, s.savedC = s.r, s.c
+	case 'u':
+		s.r, s.c = s.savedR, s.savedC
+	default:
+		s.moveCursor(final, n)
+	}
+}
+
+// moveCursor handles the cursor movements; every other final byte is ignored.
+func (s *Screen) moveCursor(final byte, n []int) {
 	one := func(i int) int {
 		if i < len(n) && n[i] > 0 {
 			return n[i]
@@ -181,46 +212,56 @@ func (s *Screen) csi(final byte) {
 	switch final {
 	case 'H', 'f':
 		s.r, s.c = clamp(one(0)-1, s.rows), clamp(one(1)-1, s.cols)
-	case 'A':
-		s.r = clamp(s.r-one(0), s.rows)
-	case 'B':
-		s.r = clamp(s.r+one(0), s.rows)
-	case 'C':
-		s.c = clamp(s.c+one(0), s.cols)
-	case 'D':
-		s.c = clamp(s.c-one(0), s.cols)
 	case 'G':
 		s.c = clamp(one(0)-1, s.cols)
 	case 'd':
 		s.r = clamp(one(0)-1, s.rows)
-	case 'J':
-		switch n[0] {
-		case 0:
-			s.eraseLine(s.r, s.c, s.cols)
-			for r := s.r + 1; r < s.rows; r++ {
-				s.cells[r] = blankRow(s.cols)
-			}
-		case 1:
-			for r := 0; r < s.r; r++ {
-				s.cells[r] = blankRow(s.cols)
-			}
-			s.eraseLine(s.r, 0, s.c+1)
-		default:
-			s.clearAll()
+	default:
+		s.moveBy(final, one(0))
+	}
+}
+
+// moveBy handles CUU, CUD, CUF and CUB.
+func (s *Screen) moveBy(final byte, n int) {
+	switch final {
+	case 'A':
+		s.r = clamp(s.r-n, s.rows)
+	case 'B':
+		s.r = clamp(s.r+n, s.rows)
+	case 'C':
+		s.c = clamp(s.c+n, s.cols)
+	case 'D':
+		s.c = clamp(s.c-n, s.cols)
+	}
+}
+
+// eraseDisplay is ED.
+func (s *Screen) eraseDisplay(mode int) {
+	switch mode {
+	case 0:
+		s.eraseLine(s.r, s.c, s.cols)
+		for r := s.r + 1; r < s.rows; r++ {
+			s.cells[r] = blankRow(s.cols)
 		}
-	case 'K':
-		switch n[0] {
-		case 0:
-			s.eraseLine(s.r, s.c, s.cols)
-		case 1:
-			s.eraseLine(s.r, 0, s.c+1)
-		default:
-			s.eraseLine(s.r, 0, s.cols)
+	case 1:
+		for r := 0; r < s.r; r++ {
+			s.cells[r] = blankRow(s.cols)
 		}
-	case 's':
-		s.savedR, s.savedC = s.r, s.c
-	case 'u':
-		s.r, s.c = s.savedR, s.savedC
+		s.eraseLine(s.r, 0, s.c+1)
+	default:
+		s.clearAll()
+	}
+}
+
+// eraseInLine is EL.
+func (s *Screen) eraseInLine(mode int) {
+	switch mode {
+	case 0:
+		s.eraseLine(s.r, s.c, s.cols)
+	case 1:
+		s.eraseLine(s.r, 0, s.c+1)
+	default:
+		s.eraseLine(s.r, 0, s.cols)
 	}
 }
 

@@ -89,28 +89,9 @@ func (b *NixBuild) Build() error {
 		}
 	}
 
-	args := make([]string, 0, 6+len(b.ExtraArgs))
-	args = append(args, b.File)
-	if b.Attr != "" {
-		args = append(args, "-A", b.Attr)
-	}
-	if b.OutLink != "" {
-		args = append(args, "-o", b.OutLink)
-	}
-	args = append(args, b.ExtraArgs...)
-
-	cmd := exec.Command(nixBuild, args...)
-
-	stdout := b.Stdout
-	if stdout == nil {
-		stdout = os.Stdout
-	}
-	stderr := b.Stderr
-	if stderr == nil {
-		stderr = os.Stderr
-	}
-	cmd.Stdout = stdout
-	cmd.Stderr = stderr
+	cmd := exec.Command(nixBuild, b.args()...)
+	cmd.Stdout = orWriter(b.Stdout, os.Stdout)
+	cmd.Stderr = orWriter(b.Stderr, os.Stderr)
 
 	if err := cmd.Run(); err != nil {
 		attr := b.Attr
@@ -120,4 +101,23 @@ func (b *NixBuild) Build() error {
 		return fmt.Errorf("nix-build %s -A %s failed: %w", b.File, attr, err)
 	}
 	return nil
+}
+
+func (b *NixBuild) args() []string {
+	args := make([]string, 0, 6+len(b.ExtraArgs))
+	args = append(args, b.File)
+	if b.Attr != "" {
+		args = append(args, "-A", b.Attr)
+	}
+	if b.OutLink != "" {
+		args = append(args, "-o", b.OutLink)
+	}
+	return append(args, b.ExtraArgs...)
+}
+
+func orWriter(w, def io.Writer) io.Writer {
+	if w == nil {
+		return def
+	}
+	return w
 }

@@ -28,8 +28,8 @@ Subcommands:
                   test/vectors/nist/mlkem768-kat.json and
                   build/differential/traces/kyber-kat.json.
 
-The VM is built from contrib/oracles/vm-kyber-oracle.nix using the
-vendored pq-crystals reference in contrib/oracles/src/kyber/.
+The VM image is not built by this command (the host nix store is never touched):
+a cached build/vm-images/kyber-oracle.raw of contrib/oracles/vm-kyber-oracle.nix is used, else it refuses.
 The oracle generates 5 KAT vectors.
 `)
 		return 0
@@ -61,7 +61,7 @@ func vmKyberGenerateKAT() int {
 		return 1
 	}
 	oracleImg := filepath.Join(vmCacheDir, "kyber-oracle.raw")
-	if !ensureKyberOracle(repoRoot, vmCacheDir, oracleImg) {
+	if !cachedKyberOracle(oracleImg) {
 		return 1
 	}
 
@@ -98,33 +98,17 @@ func vmKyberGenerateKAT() int {
 	return 0
 }
 
-// ensureKyberOracle builds the oracle image unless it is cached.
-func ensureKyberOracle(repoRoot, vmCacheDir, oracleImg string) bool {
-	if _, err := os.Stat(oracleImg); !os.IsNotExist(err) {
+// cachedKyberOracle reports whether the oracle image is there.  It is not
+// built here: that would run nix on the host.
+func cachedKyberOracle(oracleImg string) bool {
+	if _, err := os.Stat(oracleImg); err == nil {
 		log.Info(tag, fmt.Sprintf("Using cached oracle image: %s", oracleImg))
 		return true
 	}
-	log.Info(tag, "Building Kyber768 oracle VM image (nix-build)...")
-	outLink := filepath.Join(vmCacheDir, "kyber-oracle-result")
-	b := &vmctl.NixBuild{
-		File:    filepath.Join(repoRoot, "contrib", "oracles", "vm-kyber-oracle.nix"),
-		OutLink: outLink,
-		Stdout:  os.Stdout,
-		Stderr:  os.Stderr,
-	}
-	if buildErr := b.Build(); buildErr != nil {
-		log.Fail(tag, fmt.Sprintf("nix-build failed: %v", buildErr))
-		log.Info(tag, "Ensure contrib/oracles/src/kyber/ is populated (vendored source).")
-		return false
-	}
-	// Copy the raw image out of the Nix store result symlink.
-	storePath := filepath.Join(outLink, "nixos.raw")
-	if err := copyFile(storePath, oracleImg); err != nil {
-		log.Fail(tag, fmt.Sprintf("cannot copy oracle image: %v", err))
-		return false
-	}
-	log.OK(tag, fmt.Sprintf("Oracle image ready at %s", oracleImg))
-	return true
+	log.Fail(tag, "No Kyber768 oracle image, and it is not built on the host: the host nix store is never touched (AGENTS.md).")
+	log.Info(tag, "The builder VM has no target for it yet. Build contrib/oracles/vm-kyber-oracle.nix inside the builder VM")
+	log.Info(tag, fmt.Sprintf("and put its nixos.raw at %s.", oracleImg))
+	return false
 }
 
 // bootKyberOracle runs the oracle VM, which must write kyber-kat.json into

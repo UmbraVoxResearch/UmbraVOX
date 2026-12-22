@@ -46,13 +46,7 @@ func ReadHostMemoryMB() int {
 // fraction of MemTotal can starve the host until the OOM killer takes QEMU,
 // losing the whole build.  The per-run override keeps vm-defs portable.
 func ResolveResources(r Resources) Resources {
-	frac := r.Fraction
-	if frac <= 0 {
-		frac = 50
-	}
-	if frac > 100 {
-		frac = 100
-	}
+	frac := percent(r.Fraction)
 
 	hostCores := runtime.NumCPU()
 	hostMem := ReadHostMemoryMB()
@@ -66,29 +60,36 @@ func ResolveResources(r Resources) Resources {
 		out.MemoryMB = hostMem * frac / 100
 	}
 
-	if v, err := strconv.Atoi(os.Getenv("UMBRAVOX_VM_CORES")); err == nil && v > 0 {
-		out.Cores = v
-	}
-	if v, err := strconv.Atoi(os.Getenv("UMBRAVOX_VM_MEM_MB")); err == nil && v > 0 {
-		out.MemoryMB = v
-	}
+	out.Cores = envOverride("UMBRAVOX_VM_CORES", out.Cores)
+	out.MemoryMB = envOverride("UMBRAVOX_VM_MEM_MB", out.MemoryMB)
 
 	// Apply caller-specified floors (with sane absolute minimums).
-	minC := out.MinCores
-	if minC <= 0 {
-		minC = 1
-	}
-	minM := out.MinMemMB
-	if minM <= 0 {
-		minM = 256
-	}
-	if out.Cores < minC {
-		out.Cores = minC
-	}
-	if out.MemoryMB < minM {
-		out.MemoryMB = minM
-	}
+	out.Cores = atLeast(out.Cores, out.MinCores, 1)
+	out.MemoryMB = atLeast(out.MemoryMB, out.MinMemMB, 256)
 
 	out.Fraction = frac
 	return out
+}
+
+// percent makes a fraction a percentage, 50 when unset.
+func percent(frac int) int {
+	if frac <= 0 {
+		return 50
+	}
+	return min(frac, 100)
+}
+
+// envOverride returns the variable when it is a positive integer, else value.
+func envOverride(name string, value int) int {
+	if v, err := strconv.Atoi(os.Getenv(name)); err == nil && v > 0 {
+		return v
+	}
+	return value
+}
+
+func atLeast(value, floor, absolute int) int {
+	if floor <= 0 {
+		floor = absolute
+	}
+	return max(value, floor)
 }

@@ -2,7 +2,6 @@
 package main
 
 import (
-	"bufio"
 	"bytes"
 	"compress/gzip"
 	"context"
@@ -241,24 +240,6 @@ func imagePreflight(repoRoot string, tgt builderTarget, keepScratch bool) bool {
 	return false
 }
 
-// vmBuildImageOnHost builds the VM image directly on the host via nix-build.
-func vmBuildImageOnHost(repoRoot string) int {
-	log.Info(tag, "Building VM image on host (writes to /nix/store)...")
-	b := &vmctl.NixBuild{
-		File:    filepath.Join(repoRoot, "nix", "vm-image.nix"),
-		Attr:    "qemu",
-		OutLink: filepath.Join(repoRoot, "build", "vm", "image"),
-		Stdout:  os.Stdout,
-		Stderr:  os.Stderr,
-	}
-	if err := b.Build(); err != nil {
-		log.Fail(tag, err.Error())
-		return 1
-	}
-	log.OK(tag, "VM image built successfully.")
-	return 0
-}
-
 func vmBuildRuntimeImage(args []string) int {
 	onHost, keepScratch := parseImageBuildFlags(args)
 
@@ -370,29 +351,6 @@ func seedVersion() string {
 // writeSeedVersion records the provenance of the seed in the cache.
 func writeSeedVersion(repoRoot, v string) {
 	os.WriteFile(filepath.Join(filepath.Dir(builderImagePath(repoRoot)), seedVersionFile), []byte(v+"\n"), 0o644)
-}
-
-// vmBuildRuntimeImageOnHost builds runtime images directly on the host.
-func vmBuildRuntimeImageOnHost(repoRoot string) int {
-	runtimeNix := filepath.Join(repoRoot, "nix", "vm-runtime.nix")
-	vmDir := filepath.Join(repoRoot, "build", "vm")
-
-	// ── QEMU image ───────────────────────────────────────────────
-	qemuOutDir := filepath.Join(vmDir, "runtime-qemu-image")
-	os.RemoveAll(qemuOutDir) // clean stale symlink/dir before nix-build
-	log.Info(tag, "Building QEMU runtime image on host...")
-	cmd := exec.Command("nix-build", runtimeNix, "-A", "qemu", "-o", qemuOutDir)
-	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
-	if err := cmd.Run(); err != nil {
-		log.Fail(tag, fmt.Sprintf("nix-build qemu failed: %v", err))
-		return 1
-	}
-
-	qemuSize := pathSize(qemuOutDir)
-	log.OK(tag, "Runtime image built successfully")
-	log.Info(tag, fmt.Sprintf("  QEMU: %s (%s)", qemuOutDir, formatSize(qemuSize)))
-	return 0
 }
 
 // downloadOrBuildBuilder ensures the builder image exists, downloading or
@@ -1070,8 +1028,12 @@ func checkPackedSeed(repoRoot string) error {
 	if err != nil {
 		return fmt.Errorf("Packed seed missing (%v); run ./uv vm seed-pack", err)
 	}
+	want, ok := sidecarDigest(sidecar)
+	if !ok {
+		return errors.New("The packed seed's SHA-256 sidecar is empty or malformed; run ./uv vm seed-pack again")
+	}
 	gzHash, err := sha256File(gzPath)
-	if err != nil || gzHash != strings.Fields(string(sidecar))[0] {
+	if err != nil || gzHash != want {
 		return errors.New("The packed seed does not match its SHA-256 sidecar; run ./uv vm seed-pack again")
 	}
 	return nil
@@ -1110,29 +1072,53 @@ type createdRelease struct {
 	HTMLURL   string `json:"html_url"`
 }
 
+// checkCommitID refuses what is too short to be a commit id.
+func checkCommitID(commit string) error {
+	if len(commit) < 12 {
+		return fmt.Errorf("Cannot publish: git gave no full commit id (%q)", commit)
+	}
+	return nil
+}
+
+// seedReleaseRequest is the body of the request that creates the release.
+func seedReleaseRequest(releaseTag, commit string) ([]byte, error) {
+	notes := fmt.Sprintf("Builder seed `%s`, built from commit %s by the previous seed inside a VM "+
+		"(`./uv vm build-seed`). Proxy routing, build-target support, persistent scratch database with trimming. "+
+		"This release holds only the builder seed; it is not an application release.", releaseTag, commit[:12])
+	return json.Marshal(map[string]any{
+		"tag_name": releaseTag, "target_commitish": commit, "name": "Builder seed " + releaseTag + " (not an application release)",
+		"body": notes, "prerelease": true,
+	})
+}
+
+// refuseExistingRelease fails when the tag already has a release.
+func (g *seedGitHub) refuseExistingRelease(releaseTag string) error {
+	code, _, err := g.do(http.MethodGet, seedRepoAPI+"/releases/tags/"+releaseTag, nil, "")
+	if err != nil {
+		return err
+	}
+	if code != http.StatusNotFound {
+		return fmt.Errorf("Release %s already exists (HTTP %d); a published seed is never replaced, use a new tag", releaseTag, code)
+	}
+	return nil
+}
+
 // createSeedRelease creates the seed-only prerelease releaseTag at commit,
 // refusing a tag that already has a release.
 func (g *seedGitHub) createSeedRelease(releaseTag, commit string) (createdRelease, error) {
 	var created createdRelease
-	code, data, err := g.do(http.MethodGet, seedRepoAPI+"/releases/tags/"+releaseTag, nil, "")
-	if err != nil {
+	if err := checkCommitID(commit); err != nil {
 		return created, err
 	}
-	if code != http.StatusNotFound {
-		return created, fmt.Errorf("Release %s already exists (HTTP %d); a published seed is never replaced, use a new tag", releaseTag, code)
+	if err := g.refuseExistingRelease(releaseTag); err != nil {
+		return created, err
 	}
 
-	notes := fmt.Sprintf("Builder seed `%s`, built from commit %s by the previous seed inside a VM "+
-		"(`./uv vm build-seed`). Proxy routing, build-target support, persistent scratch database with trimming. "+
-		"This release holds only the builder seed; it is not an application release.", releaseTag, commit[:12])
-	release, err := json.Marshal(map[string]any{
-		"tag_name": releaseTag, "target_commitish": commit, "name": "Builder seed " + releaseTag + " (not an application release)",
-		"body": notes, "prerelease": true,
-	})
+	release, err := seedReleaseRequest(releaseTag, commit)
 	if err != nil {
 		return created, err
 	}
-	code, data, err = g.do(http.MethodPost, seedRepoAPI+"/releases", bytes.NewReader(release), "application/json")
+	code, data, err := g.do(http.MethodPost, seedRepoAPI+"/releases", bytes.NewReader(release), "application/json")
 	if err != nil || code != http.StatusCreated {
 		return created, fmt.Errorf("Creating the release failed (HTTP %d): %v %s", code, err, tailOf(data))
 	}
@@ -1819,180 +1805,13 @@ func printFootprint(repoRoot, buildDir string) {
 	}
 }
 
-// signalServerConfig represents nix/signal-server.json.
-type signalServerConfig struct {
-	Version         string `json:"version"`
-	Tag             string `json:"tag"`
-	Owner           string `json:"owner"`
-	Repo            string `json:"repo"`
-	SHA256          string `json:"sha256"`
-	JDK             string `json:"jdk"`
-	MavenVersion    string `json:"mavenVersion"`
-	OutputTimestamp string `json:"outputTimestamp"`
-}
-
-// githubTag represents a tag from the GitHub API.
-type githubTag struct {
-	Name string `json:"name"`
-}
-
-// vmSignalUpdate prompts with recent Signal-Server tags, lets the user
-// pick one, computes the source hash, and updates signal-server.json.
+// vmSignalUpdate used to hash the chosen Signal-Server release with
+// nix-prefetch-url on the host.  The host nix store is never touched
+// (AGENTS.md) and no VM path computes the hash yet, so it refuses.
 func vmSignalUpdate(repoRoot string) int {
-	configPath := filepath.Join(repoRoot, "nix", "signal-server.json")
-
-	cfg, err := readSignalConfig(configPath)
-	if err != nil {
-		log.Fail(tag, err.Error())
-		return 1
-	}
-	tags, err := fetchSignalTags(cfg)
-	if err != nil {
-		log.Fail(tag, err.Error())
-		return 1
-	}
-	selected, code := chooseSignalTag(tags, cfg.Tag)
-	if selected == nil {
-		return code
-	}
-
-	// Compute source hash
-	log.Info(tag, fmt.Sprintf("Computing source hash for %s...", selected.Name))
-	tarURL := fmt.Sprintf("https://github.com/%s/%s/archive/refs/tags/%s.tar.gz",
-		cfg.Owner, cfg.Repo, selected.Name)
-	hashCmd := exec.Command("nix-prefetch-url", "--unpack", tarURL)
-	hashOut, err := hashCmd.Output()
-	if err != nil {
-		log.Fail(tag, fmt.Sprintf("nix-prefetch-url failed: %v", err))
-		return 1
-	}
-	cfg.selectTag(selected.Name, strings.TrimSpace(string(hashOut)))
-
-	if err := writeSignalConfig(configPath, cfg); err != nil {
-		log.Fail(tag, err.Error())
-		return 1
-	}
-
-	log.OK(tag, fmt.Sprintf("Updated signal-server.json to %s", selected.Name))
-	fmt.Printf("  Tag:       %s\n", cfg.Tag)
-	fmt.Printf("  Version:   %s\n", cfg.Version)
-	fmt.Printf("  SHA256:    %s\n", cfg.SHA256)
-	fmt.Printf("  Timestamp: %s\n", cfg.OutputTimestamp)
-	fmt.Printf("\nRun './uv vm signal build-jar' to build with the new version.\n")
-	return 0
-}
-
-func readSignalConfig(configPath string) (signalServerConfig, error) {
-	var cfg signalServerConfig
-	data, err := os.ReadFile(configPath)
-	if err != nil {
-		return cfg, fmt.Errorf("Cannot read %s: %v", configPath, err)
-	}
-	if err := json.Unmarshal(data, &cfg); err != nil {
-		return cfg, fmt.Errorf("Cannot parse %s: %v", configPath, err)
-	}
-	return cfg, nil
-}
-
-// fetchSignalTags asks the GitHub API for the recent tags.
-func fetchSignalTags(cfg signalServerConfig) ([]githubTag, error) {
-	log.Info(tag, fmt.Sprintf("Fetching recent tags from %s/%s...", cfg.Owner, cfg.Repo))
-	apiURL := fmt.Sprintf("https://api.github.com/repos/%s/%s/tags?per_page=10", cfg.Owner, cfg.Repo)
-	client := &http.Client{Timeout: 15 * time.Second}
-	resp, err := client.Get(apiURL)
-	if err != nil {
-		return nil, fmt.Errorf("GitHub API error: %v", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != 200 {
-		return nil, fmt.Errorf("GitHub API returned %d", resp.StatusCode)
-	}
-
-	var tags []githubTag
-	if err := json.NewDecoder(resp.Body).Decode(&tags); err != nil {
-		return nil, fmt.Errorf("Cannot parse tags: %v", err)
-	}
-
-	if len(tags) == 0 {
-		return nil, errors.New("No tags found")
-	}
-	return tags, nil
-}
-
-// chooseSignalTag lists up to ten tags and reads the user's choice. It
-// returns nil and the exit status when there is nothing to update to.
-func chooseSignalTag(tags []githubTag, current string) (*githubTag, int) {
-	limit := printSignalTags(tags, current)
-
-	// Prompt
-	fmt.Printf("\nSelect version (1-%d) or Enter to keep current: ", limit)
-	reader := bufio.NewReader(os.Stdin)
-	input, _ := reader.ReadString('\n')
-	input = strings.TrimSpace(input)
-
-	if input == "" {
-		fmt.Println("Keeping current version.")
-		return nil, 0
-	}
-
-	var sel int
-	if _, err := fmt.Sscanf(input, "%d", &sel); err != nil {
-		log.Fail(tag, "Invalid selection")
-		return nil, 1
-	}
-	if sel < 1 || sel > limit {
-		log.Fail(tag, fmt.Sprintf("Selection out of range (1-%d)", limit))
-		return nil, 1
-	}
-
-	if tags[sel-1].Name == current {
-		fmt.Println("Already on this version.")
-		return nil, 0
-	}
-	return &tags[sel-1], 0
-}
-
-// printSignalTags lists up to ten tags and returns how many it listed.
-func printSignalTags(tags []githubTag, current string) int {
-	fmt.Printf("\nCurrent: %s\n\n", current)
-	fmt.Println("Available Signal-Server versions:")
-	limit := 10
-	if len(tags) < limit {
-		limit = len(tags)
-	}
-	for i := 0; i < limit; i++ {
-		marker := "  "
-		if tags[i].Name == current {
-			marker = "* "
-		}
-		fmt.Printf("  %s[%d] %s\n", marker, i+1, tags[i].Name)
-	}
-	return limit
-}
-
-// selectTag moves the configuration to a tag and its source hash.
-func (cfg *signalServerConfig) selectTag(name, hash string) {
-	// Extract version from tag (strip leading "v")
-	newVersion := strings.TrimPrefix(name, "v")
-	cfg.Tag = name
-	cfg.Version = newVersion
-	cfg.SHA256 = hash
-	if len(newVersion) >= 8 {
-		datePart := newVersion[:8]
-		cfg.OutputTimestamp = fmt.Sprintf("%s-%s-%sT00:00:00Z",
-			datePart[:4], datePart[4:6], datePart[6:8])
-	}
-}
-
-func writeSignalConfig(configPath string, cfg signalServerConfig) error {
-	outData, err := json.MarshalIndent(cfg, "", "  ")
-	if err != nil {
-		return fmt.Errorf("Cannot marshal config: %v", err)
-	}
-	outData = append(outData, '\n')
-	if err := os.WriteFile(configPath, outData, 0o644); err != nil {
-		return fmt.Errorf("Cannot write %s: %v", configPath, err)
-	}
-	return nil
+	log.Fail(tag, "signal update is disabled: it ran nix on the host, and the host nix store is never touched (AGENTS.md).")
+	log.Info(tag, "Compute the source hash inside a VM (nix-prefetch-url --unpack <release tarball URL>) and edit")
+	log.Info(tag, "tag, version, sha256 and outputTimestamp in "+filepath.Join(repoRoot, "nix", "signal-server.json")+" by hand,")
+	log.Info(tag, "then run ./uv vm signal build-jar.")
+	return 1
 }

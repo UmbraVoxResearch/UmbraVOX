@@ -212,35 +212,11 @@ func findBin(workDir, name string) string {
 func runLicenseCheck(workDir string) bool {
 	fmt.Println("\n-- license --")
 	missing := 0
-	dirs := []string{"src", "test"}
-	for _, dir := range dirs {
-		fullDir := filepath.Join(workDir, dir)
-		filepath.Walk(fullDir, func(path string, info os.FileInfo, err error) error {
-			if err != nil || info.IsDir() {
-				return nil
-			}
-			if !strings.HasSuffix(path, ".hs") {
-				return nil
-			}
-			f, ferr := os.Open(path)
-			if ferr != nil {
-				return nil
-			}
-			defer f.Close()
-			scanner := bufio.NewScanner(f)
-			found := false
-			for i := 0; i < 5 && scanner.Scan(); i++ {
-				if strings.Contains(scanner.Text(), "SPDX-License-Identifier") {
-					found = true
-					break
-				}
-			}
-			if !found {
-				missing++
-			}
-			return nil
-		})
-	}
+	eachHaskellFile(workDir, func(f *os.File) {
+		if !hasSPDXHeader(f) {
+			missing++
+		}
+	})
 	if missing > 0 {
 		fmt.Printf("  %d files missing SPDX header\n", missing)
 		fmt.Println("  STEP FAIL: license")
@@ -251,14 +227,10 @@ func runLicenseCheck(workDir string) bool {
 	return true
 }
 
-// runFormatCheck checks for tabs and trailing whitespace in .hs files
-// under src/ and test/.
-func runFormatCheck(workDir string) bool {
-	fmt.Println("\n-- format-check --")
-	tabs := 0
-	trailing := 0
-	dirs := []string{"src", "test"}
-	for _, dir := range dirs {
+// eachHaskellFile opens every .hs file under src/ and test/; a file that
+// cannot be listed or opened is passed over.
+func eachHaskellFile(workDir string, visit func(*os.File)) {
+	for _, dir := range []string{"src", "test"} {
 		fullDir := filepath.Join(workDir, dir)
 		filepath.Walk(fullDir, func(path string, info os.FileInfo, err error) error {
 			if err != nil || info.IsDir() {
@@ -272,27 +244,52 @@ func runFormatCheck(workDir string) bool {
 				return nil
 			}
 			defer f.Close()
-			scanner := bufio.NewScanner(f)
-			for scanner.Scan() {
-				line := scanner.Text()
-				if strings.Contains(line, "\t") {
-					tabs++
-				}
-				if len(line) > 0 && (line[len(line)-1] == ' ' || line[len(line)-1] == '\t') {
-					trailing++
-				}
-			}
+			visit(f)
 			return nil
 		})
 	}
-	if tabs > 0 || trailing > 0 {
-		fmt.Printf("  tabs=%d trailing-ws=%d\n", tabs, trailing)
+}
+
+func hasSPDXHeader(f *os.File) bool {
+	scanner := bufio.NewScanner(f)
+	for i := 0; i < 5 && scanner.Scan(); i++ {
+		if strings.Contains(scanner.Text(), "SPDX-License-Identifier") {
+			return true
+		}
+	}
+	return false
+}
+
+// runFormatCheck checks for tabs and trailing whitespace in .hs files
+// under src/ and test/.
+func runFormatCheck(workDir string) bool {
+	fmt.Println("\n-- format-check --")
+	var found whitespace
+	eachHaskellFile(workDir, found.count)
+	if found.tabs > 0 || found.trailing > 0 {
+		fmt.Printf("  tabs=%d trailing-ws=%d\n", found.tabs, found.trailing)
 		fmt.Println("  STEP FAIL: format-check")
 		return false
 	}
 	fmt.Println("  Format OK")
 	fmt.Println("  STEP PASS: format-check")
 	return true
+}
+
+// whitespace counts the lines with tabs and with trailing white space.
+type whitespace struct{ tabs, trailing int }
+
+func (w *whitespace) count(f *os.File) {
+	scanner := bufio.NewScanner(f)
+	for scanner.Scan() {
+		line := scanner.Text()
+		if strings.Contains(line, "\t") {
+			w.tabs++
+		}
+		if len(line) > 0 && (line[len(line)-1] == ' ' || line[len(line)-1] == '\t') {
+			w.trailing++
+		}
+	}
 }
 
 // writeFstarCache writes .checked files to /dev/vdc if that block device
@@ -341,6 +338,28 @@ func runSmoke(workDir, outputDir, skip, only string, verbose bool) int {
 	fmt.Printf("date:      %s\n", time.Now().UTC().Format("2006-01-02T15:04:05Z"))
 	fmt.Println()
 
+	if code := prepareWorkspace(workDir); code != 0 {
+		return code
+	}
+	setSmokeEnvironment(workDir)
+
+	s := &smokeRun{workDir: workDir, skip: skip, only: only, verbose: verbose}
+	s.steps()
+	artifact := s.verifyArtifact()
+
+	// Summary
+	fmt.Println()
+	fmt.Println("========================================")
+	fmt.Printf("  SMOKE SUMMARY: %d passed, %d failed\n", s.pass, s.fail)
+	fmt.Println("========================================")
+
+	printEvidence(uname, hostname, artifact)
+	return writeSmokeResult(outputDir, s.pass, s.fail)
+}
+
+// prepareWorkspace mounts the source disk, copies it to workDir and enters it.
+// It returns the exit status, 0 to go on.
+func prepareWorkspace(workDir string) int {
 	// Mount source disk
 	os.MkdirAll("/mnt/src", 0o755)
 	if isMountpoint("/mnt/src") {
@@ -353,28 +372,8 @@ func runSmoke(workDir, outputDir, skip, only string, verbose bool) int {
 		return 1
 	}
 
-	// Copy to writable workspace
-	markerPath := filepath.Join(workDir, ".vm-source-ready")
-	if _, err := os.Stat(markerPath); os.IsNotExist(err) {
-		fmt.Println("copying source to", workDir, "...")
-		// A failed or partial copy is never marked ready: the pipeline would
-		// then test a workspace that is not the source under test
-		// (UVX-SEC-001.10, cross-oracle audit M17).
-		if err := os.MkdirAll(workDir, 0o755); err != nil {
-			fmt.Println("SMOKE FAIL: cannot create workspace " + workDir + ": " + err.Error())
-			return smokeFail()
-		}
-		if out, err := exec.Command("cp", "-a", "/mnt/src/.", workDir+"/").CombinedOutput(); err != nil {
-			fmt.Println("SMOKE FAIL: cannot copy the source to " + workDir + ": " + err.Error())
-			fmt.Print(string(out))
-			return smokeFail()
-		}
-		if err := os.WriteFile(markerPath, []byte("ready\n"), 0o644); err != nil {
-			fmt.Println("SMOKE FAIL: cannot write " + markerPath + ": " + err.Error())
-			return smokeFail()
-		}
-	} else {
-		fmt.Println("workspace already prepared at", workDir, "(marker present)")
+	if code := copyWorkspace(workDir); code != 0 {
+		return code
 	}
 
 	// Print workspace size
@@ -390,8 +389,37 @@ func runSmoke(workDir, outputDir, skip, only string, verbose bool) int {
 		return 1
 	}
 	fmt.Println()
+	return 0
+}
 
-	// Set environment
+// copyWorkspace copies the source to a writable workspace.
+func copyWorkspace(workDir string) int {
+	markerPath := filepath.Join(workDir, ".vm-source-ready")
+	if _, err := os.Stat(markerPath); !os.IsNotExist(err) {
+		fmt.Println("workspace already prepared at", workDir, "(marker present)")
+		return 0
+	}
+	fmt.Println("copying source to", workDir, "...")
+	// A failed or partial copy is never marked ready: the pipeline would
+	// then test a workspace that is not the source under test
+	// (UVX-SEC-001.10, cross-oracle audit M17).
+	if err := os.MkdirAll(workDir, 0o755); err != nil {
+		fmt.Println("SMOKE FAIL: cannot create workspace " + workDir + ": " + err.Error())
+		return smokeFail()
+	}
+	if out, err := exec.Command("cp", "-a", "/mnt/src/.", workDir+"/").CombinedOutput(); err != nil {
+		fmt.Println("SMOKE FAIL: cannot copy the source to " + workDir + ": " + err.Error())
+		fmt.Print(string(out))
+		return smokeFail()
+	}
+	if err := os.WriteFile(markerPath, []byte("ready\n"), 0o644); err != nil {
+		fmt.Println("SMOKE FAIL: cannot write " + markerPath + ": " + err.Error())
+		return smokeFail()
+	}
+	return 0
+}
+
+func setSmokeEnvironment(workDir string) {
 	os.Setenv("HOME", "/root")
 	os.Setenv("UMBRAVOX_ROOT", workDir)
 	os.Setenv("UMBRAVOX_ALLOW_DIRTY_RELEASE", "1")
@@ -400,152 +428,157 @@ func runSmoke(workDir, outputDir, skip, only string, verbose bool) int {
 	os.Setenv("PATH", filepath.Join(workDir, "scripts")+":"+path)
 	os.Unsetenv("LD_LIBRARY_PATH")
 
-	// Set FSTAR_HOME
-	if fstarExe, err := exec.LookPath("fstar.exe"); err == nil {
-		realPath, err := filepath.EvalSymlinks(fstarExe)
-		if err == nil {
-			os.Setenv("FSTAR_HOME", filepath.Dir(filepath.Dir(realPath)))
-		}
-	}
+	setFstarHome()
 
 	// Offline cabal config
 	os.MkdirAll("/root/.cabal", 0o755)
 	os.WriteFile("/root/.cabal/config", []byte("offline: True\nnix: False\n"), 0o644)
+}
 
-	pass := 0
-	fail := 0
+func setFstarHome() {
+	fstarExe, err := exec.LookPath("fstar.exe")
+	if err != nil {
+		return
+	}
+	if realPath, err := filepath.EvalSymlinks(fstarExe); err == nil {
+		os.Setenv("FSTAR_HOME", filepath.Dir(filepath.Dir(realPath)))
+	}
+}
 
+// smokeRun counts the steps of one pipeline run.
+type smokeRun struct {
+	workDir, skip, only string
+	verbose             bool
+	pass, fail          int
+}
+
+func (s *smokeRun) runs(step string) bool { return shouldRun(step, s.skip, s.only) }
+
+func (s *smokeRun) count(ok bool) {
+	if ok {
+		s.pass++
+	} else {
+		s.fail++
+	}
+}
+
+func (s *smokeRun) step(name, command string, args ...string) {
+	s.count(runStep(name, s.verbose, command, args...))
+}
+
+func (s *smokeRun) missing(line string) {
+	fmt.Println(line)
+	s.fail++
+}
+
+func (s *smokeRun) steps() {
 	// Step 1: Build
-	if shouldRun("build", skip, only) {
-		if runStep("build", verbose, "cabal", "build", "all", "--enable-tests") {
-			pass++
-		} else {
-			fail++
-		}
+	if s.runs("build") {
+		s.step("build", "cabal", "build", "all", "--enable-tests")
 	}
 
 	// Locate binaries
-	testBin := findBin(workDir, "umbravox-test")
-	fstarBin := findBin(workDir, "fstar-verify")
-	complexityBin := findBin(workDir, "check-complexity")
+	testBin := findBin(s.workDir, "umbravox-test")
+	fstarBin := findBin(s.workDir, "fstar-verify")
+	complexityBin := findBin(s.workDir, "check-complexity")
 	fmt.Printf("\n  binaries: test=%s fstar=%s complexity=%s\n",
 		orMissing(testBin), orMissing(fstarBin), orMissing(complexityBin))
 
-	// Step 2: Test
-	if shouldRun("test", skip, only) {
-		if testBin != "" {
-			if runStep("test", verbose, testBin, "required") {
-				pass++
-			} else {
-				fail++
-			}
-		} else {
-			fmt.Println("  STEP FAIL: test (umbravox-test binary not found)")
-			fail++
-		}
+	s.testStep(testBin)
+	s.verifyStep(fstarBin)
+	s.complexityStep(complexityBin)
+	s.sourceSteps()
+}
+
+// Step 2: Test
+func (s *smokeRun) testStep(testBin string) {
+	switch {
+	case !s.runs("test"):
+	case testBin == "":
+		s.missing("  STEP FAIL: test (umbravox-test binary not found)")
+	default:
+		s.step("test", testBin, "required")
 	}
+}
 
-	// Step 3: F* verification
-	if shouldRun("verify", skip, only) {
-		// Prepare F* cache
-		cacheDir := filepath.Join(workDir, "test/evidence/formal-proofs/fstar/_cache")
-		outputFstar := filepath.Join(workDir, "test/evidence/formal-proofs/fstar/_output")
-		os.MkdirAll(cacheDir, 0o755)
-		os.MkdirAll(outputFstar, 0o755)
-
-		// Copy pre-built cache if available
-		if entries, err := filepath.Glob("/etc/umbravox-fstar-cache/*.checked"); err == nil && len(entries) > 0 {
-			for _, e := range entries {
-				exec.Command("cp", e, cacheDir+"/").Run()
-			}
-			fmt.Printf("  F* cache: %d pre-built .checked files loaded\n", len(entries))
-		}
-
-		if fstarBin != "" {
-			if runStep("verify", verbose, fstarBin) {
-				pass++
-			} else {
-				fail++
-			}
-		} else {
-			fmt.Println("  STEP FAIL: verify (fstar-verify binary not found)")
-			fail++
-		}
-
+// Step 3: F* verification
+func (s *smokeRun) verifyStep(fstarBin string) {
+	if !s.runs("verify") {
+		return
+	}
+	cacheDir := prepareFstarCache(s.workDir)
+	if fstarBin != "" {
+		s.step("verify", fstarBin)
 		// Report F* module results for evidence
-		if fstarBin != "" {
-			checked, _ := filepath.Glob(filepath.Join(cacheDir, "*.checked"))
-			fmt.Printf("  F* cache: %d of 17 modules cached\n", len(checked))
-		}
-
-		// Write F* cache to output disk if available
-		writeFstarCache(workDir)
-	}
-
-	// Step 4: Complexity
-	if shouldRun("complexity", skip, only) {
-		if complexityBin != "" {
-			ok := runComplexityCheck(workDir, complexityBin)
-			if ok {
-				pass++
-			} else {
-				fail++
-			}
-		} else {
-			fmt.Println("  STEP FAIL: complexity (check-complexity binary not found)")
-			fail++
-		}
-	}
-
-	// Step 5: License
-	if shouldRun("license", skip, only) {
-		if runLicenseCheck(workDir) {
-			pass++
-		} else {
-			fail++
-		}
-	}
-
-	// Step 6: Format check
-	if shouldRun("format", skip, only) {
-		if runFormatCheck(workDir) {
-			pass++
-		} else {
-			fail++
-		}
-	}
-
-	// Step 7: Release
-	if shouldRun("release", skip, only) {
-		releaseTool := filepath.Join(workDir, "tools", "cmd", "release")
-		if runStep("release-linux", verbose, "go", "run", releaseTool, "linux") {
-			pass++
-		} else {
-			fail++
-		}
-	}
-
-	// Verify release artifact
-	fmt.Println("\n-- release artifact verification --")
-	artifact := findArtifact(workDir)
-	if artifact != "" {
-		fmt.Printf("  artifact: %s\n", artifact)
-		if fi, err := os.Stat(artifact); err == nil {
-			fmt.Printf("  size: %dK\n", fi.Size()/1024)
-		}
-		pass++
+		checked, _ := filepath.Glob(filepath.Join(cacheDir, "*.checked"))
+		fmt.Printf("  F* cache: %d of 17 modules cached\n", len(checked))
 	} else {
-		fmt.Println("  STEP FAIL: no release artifact produced")
-		fail++
+		s.missing("  STEP FAIL: verify (fstar-verify binary not found)")
 	}
 
-	// Summary
-	fmt.Println()
-	fmt.Println("========================================")
-	fmt.Printf("  SMOKE SUMMARY: %d passed, %d failed\n", pass, fail)
-	fmt.Println("========================================")
+	// Write F* cache to output disk if available
+	writeFstarCache(s.workDir)
+}
 
-	// Evidence
+// prepareFstarCache makes the F* cache directory and loads the pre-built cache.
+func prepareFstarCache(workDir string) string {
+	cacheDir := filepath.Join(workDir, "test/evidence/formal-proofs/fstar/_cache")
+	outputFstar := filepath.Join(workDir, "test/evidence/formal-proofs/fstar/_output")
+	os.MkdirAll(cacheDir, 0o755)
+	os.MkdirAll(outputFstar, 0o755)
+
+	// Copy pre-built cache if available
+	if entries, err := filepath.Glob("/etc/umbravox-fstar-cache/*.checked"); err == nil && len(entries) > 0 {
+		for _, e := range entries {
+			exec.Command("cp", e, cacheDir+"/").Run()
+		}
+		fmt.Printf("  F* cache: %d pre-built .checked files loaded\n", len(entries))
+	}
+	return cacheDir
+}
+
+// Step 4: Complexity
+func (s *smokeRun) complexityStep(complexityBin string) {
+	switch {
+	case !s.runs("complexity"):
+	case complexityBin == "":
+		s.missing("  STEP FAIL: complexity (check-complexity binary not found)")
+	default:
+		s.count(runComplexityCheck(s.workDir, complexityBin))
+	}
+}
+
+// Steps 5 to 7: license, format check, release.
+func (s *smokeRun) sourceSteps() {
+	if s.runs("license") {
+		s.count(runLicenseCheck(s.workDir))
+	}
+	if s.runs("format") {
+		s.count(runFormatCheck(s.workDir))
+	}
+	if s.runs("release") {
+		releaseTool := filepath.Join(s.workDir, "tools", "cmd", "release")
+		s.step("release-linux", "go", "run", releaseTool, "linux")
+	}
+}
+
+// verifyArtifact counts whether a release artifact exists and returns it.
+func (s *smokeRun) verifyArtifact() string {
+	fmt.Println("\n-- release artifact verification --")
+	artifact := findArtifact(s.workDir)
+	if artifact == "" {
+		s.missing("  STEP FAIL: no release artifact produced")
+		return ""
+	}
+	fmt.Printf("  artifact: %s\n", artifact)
+	if fi, err := os.Stat(artifact); err == nil {
+		fmt.Printf("  size: %dK\n", fi.Size()/1024)
+	}
+	s.pass++
+	return artifact
+}
+
+func printEvidence(uname []byte, hostname, artifact string) {
 	fmt.Println("\n-- evidence --")
 	fmt.Printf("  kernel:     %s", string(uname))
 	fmt.Printf("  hostname:   %s\n", hostname)
@@ -553,15 +586,18 @@ func runSmoke(workDir, outputDir, skip, only string, verbose bool) int {
 	gitHash, _ := exec.Command("git", "rev-parse", "HEAD").Output()
 	fmt.Printf("  git commit: %s\n", strings.TrimSpace(string(gitHash)))
 
-	if artifact != "" {
-		fmt.Printf("  artifact:   %s\n", filepath.Base(artifact))
-		sha, _ := exec.Command("sha256sum", artifact).Output()
-		if len(sha) > 0 {
-			fmt.Printf("  sha256:     %s\n", strings.Fields(string(sha))[0])
-		}
+	if artifact == "" {
+		return
 	}
+	fmt.Printf("  artifact:   %s\n", filepath.Base(artifact))
+	sha, _ := exec.Command("sha256sum", artifact).Output()
+	if len(sha) > 0 {
+		fmt.Printf("  sha256:     %s\n", strings.Fields(string(sha))[0])
+	}
+}
 
-	// Write result to output directory
+// writeSmokeResult prints and persists the result and returns the exit status.
+func writeSmokeResult(outputDir string, pass, fail int) int {
 	result := "PASS"
 	if fail > 0 {
 		result = "FAIL"

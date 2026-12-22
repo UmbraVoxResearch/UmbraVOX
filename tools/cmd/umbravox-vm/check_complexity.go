@@ -21,11 +21,6 @@ import (
 // tools/ may have (owner decision D22-13).
 const goComplexityLimit = "8"
 
-// goComplexityReportOnly keeps the Go findings from failing the gate while
-// functions over the limit remain.  The last step of B14 removes it.  A
-// gocyclo that is missing or fails is not a finding and fails the gate now.
-const goComplexityReportOnly = true
-
 // gocycloFinding is one line of gocyclo: complexity, package, function, place.
 var gocycloFinding = regexp.MustCompile(`^\d+ \S+ .+:\d+:\d+$`)
 
@@ -43,39 +38,48 @@ func checkComplexity() int {
 		log.Fail(tag, err.Error())
 		return 1
 	}
-	return hostComplexity(repoRoot, goComplexityReportOnly)
+	return hostComplexity(repoRoot)
 }
 
 // hostComplexity runs the host-side parts: Go, generated C, shell scripts.
-func hostComplexity(repoRoot string, goReportOnly bool) int {
-	note, ok := goComplexity(filepath.Join(repoRoot, "tools"), goReportOnly)
-	if !ok || !generatedCBranchFree(repoRoot) {
+func hostComplexity(repoRoot string) int {
+	if !goComplexity(filepath.Join(repoRoot, "tools")) || !generatedCBranchFree(repoRoot) {
 		return 1
 	}
 	warnLongShellFunctions(repoRoot)
-	log.OK(tag, "Complexity: passed"+note)
+	log.OK(tag, "Complexity: passed")
 	return 0
 }
 
-// goComplexity judges the Go functions under dir.  It returns whether the
-// gate goes on and what the final line must say about open findings.
-func goComplexity(dir string, reportOnly bool) (note string, ok bool) {
+// goComplexity judges the Go functions under dir: a function over the limit,
+// anything gocyclo would pass over, and a gocyclo that cannot answer all fail.
+func goComplexity(dir string) bool {
 	findings, err := gocycloFindings(dir)
-	switch {
-	case err != nil:
+	if err != nil {
 		log.Fail(tag, "Go complexity cannot be checked: "+err.Error())
-		return "", false
-	case len(findings) == 0:
-		log.OK(tag, "Go complexity: no function over "+goComplexityLimit)
-		return "", true
-	case reportOnly:
-		log.Warn(tag, fmt.Sprintf("Go complexity is REPORT-ONLY until B14 is done (D22-13): %d function(s) over %s; they do NOT pass (list: gocyclo -over %s tools)",
-			len(findings), goComplexityLimit, goComplexityLimit))
-		return fmt.Sprintf(" (Go part report-only: %d function(s) over %s)", len(findings), goComplexityLimit), true
+		return false
 	}
-	log.Fail(tag, "Go functions with complexity > "+goComplexityLimit+":")
-	fmt.Fprintln(os.Stderr, strings.Join(findings, "\n"))
-	return "", false
+	unchecked, err := uncheckedGo(dir)
+	if err != nil {
+		log.Fail(tag, "Go complexity cannot be checked: "+err.Error())
+		return false
+	}
+	ok := reportGo("Go functions with complexity > "+goComplexityLimit+":", findings)
+	ok = reportGo("Go code the complexity check does not judge:", unchecked) && ok
+	if ok {
+		log.OK(tag, "Go complexity: no function over "+goComplexityLimit)
+	}
+	return ok
+}
+
+// reportGo fails with the lines, when there are any.
+func reportGo(what string, lines []string) bool {
+	if len(lines) == 0 {
+		return true
+	}
+	log.Fail(tag, what)
+	fmt.Fprintln(os.Stderr, strings.Join(lines, "\n"))
+	return false
 }
 
 // gocycloFindings runs gocyclo over dir.  gocyclo exits 1 both when it lists

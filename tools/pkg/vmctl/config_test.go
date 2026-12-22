@@ -51,6 +51,12 @@ boot:
 	if name != "test-vm" {
 		t.Errorf("name: got %q, want %q", name, "test-vm")
 	}
+	checkBasicModes(t, spec)
+	checkBasicLimits(t, spec)
+}
+
+func checkBasicModes(t *testing.T, spec *VMSpec) {
+	t.Helper()
 	if spec.Hypervisor != HypervisorQEMU {
 		t.Errorf("hypervisor: got %v, want HypervisorQEMU", spec.Hypervisor)
 	}
@@ -60,6 +66,13 @@ boot:
 	if spec.Network.Mode != NetworkUserMode {
 		t.Errorf("network.mode: got %v, want NetworkUserMode", spec.Network.Mode)
 	}
+	if !spec.NoReboot {
+		t.Error("boot.no_reboot: got false, want true")
+	}
+}
+
+func checkBasicLimits(t *testing.T, spec *VMSpec) {
+	t.Helper()
 	if spec.Resources.Fraction != 25 {
 		t.Errorf("resources.fraction: got %d, want 25", spec.Resources.Fraction)
 	}
@@ -71,9 +84,6 @@ boot:
 	}
 	if spec.Timeout != 5*time.Minute {
 		t.Errorf("boot.timeout: got %v, want 5m", spec.Timeout)
-	}
-	if !spec.NoReboot {
-		t.Error("boot.no_reboot: got false, want true")
 	}
 }
 

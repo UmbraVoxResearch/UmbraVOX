@@ -55,39 +55,100 @@ func TestGocycloFailsClosed(t *testing.T) {
 			if _, err := gocycloFindings("/d"); err == nil || !strings.Contains(err.Error(), c.want) {
 				t.Errorf("error %v, want one holding %q", err, c.want)
 			}
-			for _, reportOnly := range []bool{true, false} {
-				var ok bool
-				out := captureOutput(t, func() { _, ok = goComplexity("/d", reportOnly) })
-				if ok || !strings.Contains(out, "Go complexity cannot be checked") {
-					t.Errorf("report-only %v: ok=%v, output %q", reportOnly, ok, out)
-				}
+			var ok bool
+			out := captureOutput(t, func() { ok = goComplexity(goDir(t, "package a\n")) })
+			if ok || !strings.Contains(out, "Go complexity cannot be checked") {
+				t.Errorf("ok=%v, output %q", ok, out)
 			}
 		})
 	}
 }
 
+// goDir is a tree of one Go file.
+func goDir(t *testing.T, source string) string {
+	t.Helper()
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{"a.go": source})
+	return dir
+}
+
 func TestGoComplexityVerdict(t *testing.T) {
 	for _, c := range []struct {
-		name, gocyclo, note string
-		reportOnly, ok      bool
-		want                []string
+		name, gocyclo string
+		ok            bool
+		want          []string
 	}{
-		{"fatal", "echo '" + fakeFinding + "'; exit 1", "", false, false,
+		{"finding", "echo '" + fakeFinding + "'; exit 1", false,
 			[]string{"Go functions with complexity > 8:", fakeFinding}},
-		{"report-only", "echo '" + fakeFinding + "'; exit 1", " (Go part report-only: 1 function(s) over 8)", true, true,
-			[]string{"REPORT-ONLY", "1 function(s) over 8"}},
-		{"clean", "exit 0", "", false, true, []string{"no function over 8"}},
+		{"clean", "exit 0", true, []string{"no function over 8"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			fakeGocyclo(t, c.gocyclo)
-			var note string
 			var ok bool
-			out := captureOutput(t, func() { note, ok = goComplexity("/d", c.reportOnly) })
-			if ok != c.ok || note != c.note {
-				t.Errorf("ok=%v note=%q", ok, note)
+			out := captureOutput(t, func() { ok = goComplexity(goDir(t, "package a\n")) })
+			if ok != c.ok {
+				t.Errorf("ok=%v", ok)
 			}
 			wantAll(t, out, c.want)
 		})
+	}
+}
+
+// What gocyclo passes over without a word fails the check, although gocyclo
+// itself answers clean.
+func TestGoComplexityRefusesUncheckedCode(t *testing.T) {
+	ignored := "package a\n\n//gocyclo:ignore\nfunc f() {}\n"
+	for name, c := range map[string]struct {
+		files map[string]string
+		want  string
+	}{
+		"ignore comment":   {map[string]string{"a.go": ignored}, "//gocyclo:ignore is not allowed"},
+		"ignore in a body": {map[string]string{"a.go": "package a\n\nfunc f() {\n\t//gocyclo:ignore\n}\n"}, "not allowed"},
+		"testdata":         {map[string]string{"a.go": "package a\n", "p/testdata/b.go": "package b\n"}, "gocyclo skips"},
+		"vendor":           {map[string]string{"vendor/b.go": "package b\n"}, "gocyclo skips"},
+		"underscore":       {map[string]string{"_old/b.go": "package b\n"}, "gocyclo skips"},
+		"dot":              {map[string]string{".old/b.go": "package b\n"}, "gocyclo skips"},
+		"not Go":           {map[string]string{"a.go": "not go"}, "cannot be checked"},
+		"no Go file":       {map[string]string{"a.txt": "x"}, "no .go file"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			writeFiles(t, dir, c.files)
+			refused(t, dir, c.want)
+		})
+	}
+}
+
+func TestGoComplexityRefusesUnreadableCode(t *testing.T) {
+	for name, c := range map[string]struct {
+		spoil func(dir string) error
+		want  string
+	}{
+		"linked directory": {func(d string) error { return os.Symlink(os.TempDir(), filepath.Join(d, "l")) }, "symbolic link"},
+		"dangling link":    {func(d string) error { return os.Symlink("/nonexistent", filepath.Join(d, "l.go")) }, "symbolic link"},
+		"closed directory": {func(d string) error { return os.Mkdir(filepath.Join(d, "p"), 0) }, "permission denied"},
+		"closed file":      {func(d string) error { return os.WriteFile(filepath.Join(d, "b.go"), nil, 0) }, "permission denied"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if os.Geteuid() == 0 && c.want == "permission denied" {
+				t.Skip("root reads everything")
+			}
+			dir := goDir(t, "package a\n")
+			if err := c.spoil(dir); err != nil {
+				t.Fatal(err)
+			}
+			refused(t, dir, c.want)
+		})
+	}
+}
+
+func refused(t *testing.T, dir, want string) {
+	t.Helper()
+	fakeGocyclo(t, "exit 0")
+	var ok bool
+	out := captureOutput(t, func() { ok = goComplexity(dir) })
+	if ok || !strings.Contains(out, want) {
+		t.Errorf("ok=%v, output %q, want %q", ok, out, want)
 	}
 }
 
@@ -106,6 +167,7 @@ func hostFixture(t *testing.T, cSource, gocyclo string) string {
 	t.Helper()
 	root := t.TempDir()
 	writeFiles(t, root, map[string]string{
+		"tools/a.go":         "package a\n",
 		"csrc/generated/a.c": cSource,
 		"scripts/long.sh":    "long() {\n" + strings.Repeat(":\n", 101) + "}\n",
 	})
@@ -118,25 +180,22 @@ func hostFixture(t *testing.T, cSource, gocyclo string) string {
 func TestHostComplexity(t *testing.T) {
 	for _, c := range []struct {
 		name, cSource, gocyclo string
-		reportOnly             bool
 		code                   int
 		want, absent           []string
 	}{
-		{"clean", "int x;\n", "exit 0", false, 0,
+		{"clean", "int x;\n", "exit 0", 0,
 			[]string{"Generated C: no branches", "Shell functions > 100 lines", "long() (101 lines)", "Complexity: passed\n"}, nil},
-		{"branch", "if (x) y();\nif(z) w();\n", "exit 0", false, 1,
+		{"branch", "if (x) y();\nif(z) w();\n", "exit 0", 1,
 			[]string{"Generated C contains branches", "a.c: 2 branch(es)"}, []string{"Complexity: passed", "Shell functions"}},
-		{"go finding", "int x;\n", "echo '" + fakeFinding + "'; exit 1", false, 1,
+		{"go finding", "int x;\n", "echo '" + fakeFinding + "'; exit 1", 1,
 			[]string{fakeFinding}, []string{"Generated C", "Complexity: passed"}},
-		{"go report-only", "int x;\n", "echo '" + fakeFinding + "'; exit 1", true, 0,
-			[]string{"REPORT-ONLY", "Complexity: passed (Go part report-only: 1 function(s) over 8)"}, nil},
-		{"go broken", "int x;\n", "exit 2", true, 1,
+		{"go broken", "int x;\n", "exit 2", 1,
 			[]string{"Go complexity cannot be checked"}, []string{"Complexity: passed"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			root := hostFixture(t, c.cSource, c.gocyclo)
 			var code int
-			out := captureOutput(t, func() { code = hostComplexity(root, c.reportOnly) })
+			out := captureOutput(t, func() { code = hostComplexity(root) })
 			if code != c.code {
 				t.Errorf("exit %d, want %d: %s", code, c.code, out)
 			}

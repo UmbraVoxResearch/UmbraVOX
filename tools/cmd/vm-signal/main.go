@@ -322,27 +322,48 @@ func runExtractHash(logFileFlag, nixFileFlag string, dryRun bool) int {
 		return 1
 	}
 
-	logFile := logFileFlag
-	if logFile == "" {
-		logFile = filepath.Join(repoRoot, "build", "signal-server-build.log")
-	} else if !filepath.IsAbs(logFile) {
-		logFile = filepath.Join(repoRoot, logFile)
+	logFile := repoPath(repoRoot, logFileFlag, filepath.Join("build", "signal-server-build.log"))
+	nixFile := repoPath(repoRoot, nixFileFlag, filepath.Join("nix", "signal-server-build.nix"))
+
+	gotHash, ok := fodHash(logFile)
+	if !ok {
+		return 1
+	}
+	logMsg(green, fmt.Sprintf("Extracted FOD hash: %s", gotHash))
+
+	if dryRun {
+		logMsg(blue, "Dry run: not patching file.")
+		fmt.Println(gotHash)
+		return 0
 	}
 
-	nixFile := nixFileFlag
-	if nixFile == "" {
-		nixFile = filepath.Join(repoRoot, "nix", "signal-server-build.nix")
-	} else if !filepath.IsAbs(nixFile) {
-		nixFile = filepath.Join(repoRoot, nixFile)
+	if !patchOutputHash(nixFile, gotHash) {
+		return 1
 	}
+	logMsg(green, fmt.Sprintf("Updated %s with FOD hash", nixFile))
+	logMsg(blue, "Next step: ./uv vm signal build-jar  (should succeed now)")
+	return 0
+}
 
-	// Read the build log
+// repoPath is the path the flag names, relative ones under repoRoot, or def.
+func repoPath(repoRoot, flagValue, def string) string {
+	switch {
+	case flagValue == "":
+		return filepath.Join(repoRoot, def)
+	case !filepath.IsAbs(flagValue):
+		return filepath.Join(repoRoot, flagValue)
+	}
+	return flagValue
+}
+
+// fodHash reads the hash Nix reported from the build log.
+func fodHash(logFile string) (string, bool) {
 	data, err := os.ReadFile(logFile)
 	if err != nil {
 		logMsg(red, fmt.Sprintf("Build log not found: %s", logFile))
 		logMsg(yellow, "Run the build first and capture output:")
 		logMsg(yellow, "  ./uv vm signal build-jar 2>&1 | tee build/signal-server-build.log")
-		return 1
+		return "", false
 	}
 
 	// Extract the "got: sha256-..." hash from the Nix error output.
@@ -354,30 +375,25 @@ func runExtractHash(logFileFlag, nixFileFlag string, dryRun bool) int {
 		logMsg(red, fmt.Sprintf("No 'got: sha256-...' hash found in %s", logFile))
 		logMsg(yellow, "The build may not have reached the hash mismatch stage.")
 		logMsg(yellow, "Look for 'hash mismatch in fixed-output derivation' in the log.")
-		return 1
+		return "", false
 	}
 
 	// Use the last match (in case there are multiple FOD steps)
-	gotHash := matches[len(matches)-1][1]
-	logMsg(green, fmt.Sprintf("Extracted FOD hash: %s", gotHash))
+	return matches[len(matches)-1][1], true
+}
 
-	if dryRun {
-		logMsg(blue, "Dry run: not patching file.")
-		fmt.Println(gotHash)
-		return 0
-	}
-
-	// Read the nix file and replace the outputHash value
+// patchOutputHash replaces the outputHash value in the nix file.
+func patchOutputHash(nixFile, gotHash string) bool {
 	nixData, err := os.ReadFile(nixFile)
 	if err != nil {
 		logMsg(red, fmt.Sprintf("Cannot read nix file: %s", nixFile))
-		return 1
+		return false
 	}
 
 	hashRe := regexp.MustCompile(`outputHash = "sha256-[A-Za-z0-9+/=]*";`)
 	if !hashRe.Match(nixData) {
 		logMsg(red, "Cannot find outputHash line in nix file")
-		return 1
+		return false
 	}
 
 	replacement := fmt.Sprintf(`outputHash = "%s";`, gotHash)
@@ -385,35 +401,20 @@ func runExtractHash(logFileFlag, nixFileFlag string, dryRun bool) int {
 
 	if err := os.WriteFile(nixFile, newData, 0o644); err != nil {
 		logMsg(red, fmt.Sprintf("Failed to write nix file: %v", err))
-		return 1
+		return false
 	}
-
-	logMsg(green, fmt.Sprintf("Updated %s with FOD hash", nixFile))
-	logMsg(blue, "Next step: ./uv vm signal build-jar  (should succeed now)")
-	return 0
+	return true
 }
 
 // runBuildJar is the vmctl-based replacement for runBuildJarLegacy.
 // It constructs a VMSpec and delegates all QEMU argument assembly to
 // QEMUHypervisor.Boot, eliminating the hand-rolled arg slice in runBuildJarLegacy.
 func runBuildJar(outputDirFlag string) int {
-	if err := preflightCheck(); err != nil {
+	repoRoot, tmpDir, ok := prepareSignalCache()
+	if !ok {
 		return 1
 	}
-
-	repoRoot, err := repo.Root()
-	if err != nil {
-		logMsg(red, fmt.Sprintf("Cannot find repo root: %v", err))
-		return 1
-	}
-	vmCacheDir := filepath.Join(repoRoot, "build", "vm-signal-server")
-	buildImagePath := filepath.Join(vmCacheDir, "build-image")
-	tmpDir := filepath.Join(vmCacheDir, "tmp")
-	if err := os.MkdirAll(tmpDir, 0o755); err != nil {
-		logMsg(red, fmt.Sprintf("Failed to create tmp dir: %v", err))
-		return 1
-	}
-
+	buildImagePath := filepath.Join(repoRoot, "build", "vm-signal-server", "build-image")
 	jarOutputDir := resolveJarOutputDir(repoRoot, outputDirFlag)
 
 	if err := ensureBuildImage(repoRoot, buildImagePath, tmpDir); err != nil {
@@ -421,16 +422,8 @@ func runBuildJar(outputDirFlag string) int {
 		return 1
 	}
 
-	diskImg, err := filepath.EvalSymlinks(filepath.Join(buildImagePath, "nixos.img"))
-	if err != nil {
-		logMsg(red, fmt.Sprintf("Cannot resolve nixos.img: %v", err))
-		return 1
-	}
-
-	dm := vmctl.DiskManager{}
-	overlay, err := dm.CreateOverlay(diskImg, tmpDir)
-	if err != nil {
-		logMsg(red, fmt.Sprintf("Failed to create overlay: %v", err))
+	overlay, ok := signalOverlay(buildImagePath, tmpDir)
+	if !ok {
 		return 1
 	}
 	defer overlay.Remove()
@@ -445,37 +438,9 @@ func runBuildJar(outputDirFlag string) int {
 	logMsg(blue, fmt.Sprintf("Output: %s/signal-server.jar", jarOutputDir))
 	fmt.Fprintln(os.Stderr)
 
-	// Load vm-defs/signal-build.yaml; fall back to hardcoded defaults.
-	resources := vmctl.Resources{Fraction: 50}
-	timeout := 30 * time.Minute
-	noReboot := true
-	if def, defErr := loadVMDef(repoRoot, "signal-build"); defErr != nil {
-		logMsg(red, fmt.Sprintf("failed to load vm-def: %v", defErr))
+	spec, ok := jarBuildSpec(repoRoot, overlay.Path, jarOutputDir)
+	if !ok {
 		return 1
-	} else if def != nil {
-		resources = def.Resources
-		if def.Timeout > 0 {
-			timeout = def.Timeout
-		}
-		noReboot = def.NoReboot
-	}
-
-	spec := &vmctl.VMSpec{
-		BaseImage: vmctl.ImageRef{
-			Path:   overlay.Path,
-			Format: vmctl.DiskFormatQCOW2,
-		},
-		Shares: []vmctl.ShareSpec{
-			{
-				HostPath: jarOutputDir,
-				MountTag: "output",
-				ID:       "output",
-			},
-		},
-		Network:   vmctl.NetworkSpec{Mode: vmctl.NetworkUserMode},
-		Resources: resources,
-		Timeout:   timeout,
-		NoReboot:  noReboot,
 	}
 
 	ctx := context.Background()
@@ -495,27 +460,87 @@ func runBuildJar(outputDirFlag string) int {
 	return checkJarResult(jarOutputDir, hvErr)
 }
 
-// runRuntime is the vmctl-based replacement for runRuntimeLegacy.
-// It constructs a VMSpec and delegates all QEMU argument assembly to
-// QEMUHypervisor.Boot, eliminating the hand-rolled arg slice in runRuntimeLegacy.
-func runRuntime(mode string) int {
+// prepareSignalCache checks the host and makes the Signal-Server temp dir.
+func prepareSignalCache() (repoRoot, tmpDir string, ok bool) {
 	if err := preflightCheck(); err != nil {
-		return 1
+		return "", "", false
 	}
 
 	repoRoot, err := repo.Root()
 	if err != nil {
 		logMsg(red, fmt.Sprintf("Cannot find repo root: %v", err))
-		return 1
+		return "", "", false
 	}
-	vmCacheDir := filepath.Join(repoRoot, "build", "vm-signal-server")
-	vmImagePath := filepath.Join(vmCacheDir, "image")
-	tmpDir := filepath.Join(vmCacheDir, "tmp")
-
+	tmpDir = filepath.Join(repoRoot, "build", "vm-signal-server", "tmp")
 	if err := os.MkdirAll(tmpDir, 0o755); err != nil {
 		logMsg(red, fmt.Sprintf("Failed to create tmp dir: %v", err))
+		return "", "", false
+	}
+	return repoRoot, tmpDir, true
+}
+
+// signalOverlay makes a throw-away overlay over the image in imagePath.
+func signalOverlay(imagePath, tmpDir string) (*vmctl.Overlay, bool) {
+	diskImg, err := filepath.EvalSymlinks(filepath.Join(imagePath, "nixos.img"))
+	if err != nil {
+		logMsg(red, fmt.Sprintf("Cannot resolve nixos.img: %v", err))
+		return nil, false
+	}
+
+	dm := vmctl.DiskManager{}
+	overlay, err := dm.CreateOverlay(diskImg, tmpDir)
+	if err != nil {
+		logMsg(red, fmt.Sprintf("Failed to create overlay: %v", err))
+		return nil, false
+	}
+	return overlay, true
+}
+
+// jarBuildSpec loads vm-defs/signal-build.yaml and falls back to hardcoded
+// defaults.
+func jarBuildSpec(repoRoot, overlayPath, jarOutputDir string) (*vmctl.VMSpec, bool) {
+	resources := vmctl.Resources{Fraction: 50}
+	timeout := 30 * time.Minute
+	noReboot := true
+	if def, defErr := loadVMDef(repoRoot, "signal-build"); defErr != nil {
+		logMsg(red, fmt.Sprintf("failed to load vm-def: %v", defErr))
+		return nil, false
+	} else if def != nil {
+		resources = def.Resources
+		if def.Timeout > 0 {
+			timeout = def.Timeout
+		}
+		noReboot = def.NoReboot
+	}
+
+	return &vmctl.VMSpec{
+		BaseImage: vmctl.ImageRef{
+			Path:   overlayPath,
+			Format: vmctl.DiskFormatQCOW2,
+		},
+		Shares: []vmctl.ShareSpec{
+			{
+				HostPath: jarOutputDir,
+				MountTag: "output",
+				ID:       "output",
+			},
+		},
+		Network:   vmctl.NetworkSpec{Mode: vmctl.NetworkUserMode},
+		Resources: resources,
+		Timeout:   timeout,
+		NoReboot:  noReboot,
+	}, true
+}
+
+// runRuntime is the vmctl-based replacement for runRuntimeLegacy.
+// It constructs a VMSpec and delegates all QEMU argument assembly to
+// QEMUHypervisor.Boot, eliminating the hand-rolled arg slice in runRuntimeLegacy.
+func runRuntime(mode string) int {
+	repoRoot, tmpDir, ok := prepareSignalCache()
+	if !ok {
 		return 1
 	}
+	vmImagePath := filepath.Join(repoRoot, "build", "vm-signal-server", "image")
 
 	if fi, err := os.Stat(vmImagePath); err != nil || !fi.IsDir() {
 		logMsg(red, fmt.Sprintf("Runtime VM image not found at %s", vmImagePath))
@@ -523,16 +548,8 @@ func runRuntime(mode string) int {
 		return 1
 	}
 
-	diskImg, err := filepath.EvalSymlinks(filepath.Join(vmImagePath, "nixos.img"))
-	if err != nil {
-		logMsg(red, fmt.Sprintf("Cannot resolve nixos.img: %v", err))
-		return 1
-	}
-
-	dm := vmctl.DiskManager{}
-	overlay, err := dm.CreateOverlay(diskImg, tmpDir)
-	if err != nil {
-		logMsg(red, fmt.Sprintf("Failed to create overlay: %v", err))
+	overlay, ok := signalOverlay(vmImagePath, tmpDir)
+	if !ok {
 		return 1
 	}
 	defer overlay.Remove()
@@ -542,28 +559,9 @@ func runRuntime(mode string) int {
 	logMsg(blue, fmt.Sprintf("Mode: %s", mode))
 	fmt.Fprintln(os.Stderr)
 
-	// Load vm-defs/signal-runtime.yaml; fall back to hardcoded defaults.
-	resources := vmctl.Resources{Fraction: 25}
-	noReboot := mode != "interactive"
-	if def, defErr := loadVMDef(repoRoot, "signal-runtime"); defErr != nil {
-		logMsg(red, fmt.Sprintf("failed to load vm-def: %v", defErr))
+	spec, ok := runtimeSpec(repoRoot, overlay.Path, mode)
+	if !ok {
 		return 1
-	} else if def != nil {
-		resources = def.Resources
-		// For runtime, mode still overrides: interactive keeps reboot enabled.
-		if mode != "interactive" {
-			noReboot = def.NoReboot
-		}
-	}
-
-	spec := &vmctl.VMSpec{
-		BaseImage: vmctl.ImageRef{
-			Path:   overlay.Path,
-			Format: vmctl.DiskFormatQCOW2,
-		},
-		Network:   vmctl.NetworkSpec{Mode: vmctl.NetworkNone},
-		Resources: resources,
-		NoReboot:  noReboot,
 	}
 
 	ctx := context.Background()
@@ -574,4 +572,31 @@ func runRuntime(mode string) int {
 		return 1
 	}
 	return result.ExitCode
+}
+
+// runtimeSpec loads vm-defs/signal-runtime.yaml and falls back to hardcoded
+// defaults.
+func runtimeSpec(repoRoot, overlayPath, mode string) (*vmctl.VMSpec, bool) {
+	resources := vmctl.Resources{Fraction: 25}
+	noReboot := mode != "interactive"
+	if def, defErr := loadVMDef(repoRoot, "signal-runtime"); defErr != nil {
+		logMsg(red, fmt.Sprintf("failed to load vm-def: %v", defErr))
+		return nil, false
+	} else if def != nil {
+		resources = def.Resources
+		// For runtime, mode still overrides: interactive keeps reboot enabled.
+		if mode != "interactive" {
+			noReboot = def.NoReboot
+		}
+	}
+
+	return &vmctl.VMSpec{
+		BaseImage: vmctl.ImageRef{
+			Path:   overlayPath,
+			Format: vmctl.DiskFormatQCOW2,
+		},
+		Network:   vmctl.NetworkSpec{Mode: vmctl.NetworkNone},
+		Resources: resources,
+		NoReboot:  noReboot,
+	}, true
 }

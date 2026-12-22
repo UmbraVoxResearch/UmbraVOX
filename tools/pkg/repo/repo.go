@@ -14,28 +14,10 @@ import (
 // Root walks up from the executable path (then cwd) to find the repo root.
 // It looks for the uv bootstrap script alongside tools/, or UmbraVox.cabal.
 func Root() (string, error) {
-	isRoot := func(dir string) bool {
-		// Primary: uv wrapper + tools/ directory
-		if _, err := os.Stat(filepath.Join(dir, "uv")); err == nil {
-			if _, err := os.Stat(filepath.Join(dir, "tools")); err == nil {
-				return true
-			}
-		}
-		// Fallback: UmbraVox.cabal
-		if _, err := os.Stat(filepath.Join(dir, "UmbraVox.cabal")); err == nil {
-			return true
-		}
-		return false
-	}
-
 	// Try from executable location first
 	if exe, err := os.Executable(); err == nil {
-		dir := filepath.Dir(exe)
-		for i := 0; i < 10; i++ {
-			if isRoot(dir) {
-				return dir, nil
-			}
-			dir = filepath.Dir(dir)
+		if dir, ok := findUp(filepath.Dir(exe)); ok {
+			return dir, nil
 		}
 	}
 
@@ -44,15 +26,36 @@ func Root() (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("cannot determine working directory: %w", err)
 	}
-	dir := cwd
-	for i := 0; i < 10; i++ {
-		if isRoot(dir) {
-			return dir, nil
-		}
-		dir = filepath.Dir(dir)
+	if dir, ok := findUp(cwd); ok {
+		return dir, nil
 	}
 
 	return "", fmt.Errorf("cannot find repo root (looked for uv + tools/ or UmbraVox.cabal)")
+}
+
+// findUp returns the first of dir and its nine parents that is a repo root.
+func findUp(dir string) (string, bool) {
+	for i := 0; i < 10; i++ {
+		if isRoot(dir) {
+			return dir, true
+		}
+		dir = filepath.Dir(dir)
+	}
+	return "", false
+}
+
+func isRoot(dir string) bool {
+	// Primary: uv wrapper + tools/ directory
+	if present(dir, "uv") && present(dir, "tools") {
+		return true
+	}
+	// Fallback: UmbraVox.cabal
+	return present(dir, "UmbraVox.cabal")
+}
+
+func present(dir, name string) bool {
+	_, err := os.Stat(filepath.Join(dir, name))
+	return err == nil
 }
 
 // Preflight refuses missing host prerequisites rather than invoking host Nix.

@@ -94,76 +94,8 @@ func parseYAMLSpec(path string) (*YAMLSpec, error) {
 	section := ""
 	scanner := bufio.NewScanner(f)
 	for scanner.Scan() {
-		line := scanner.Text()
-
-		// Strip comments and trailing whitespace.
-		if idx := strings.Index(line, " #"); idx >= 0 {
-			line = line[:idx]
-		}
-		trimmed := strings.TrimSpace(line)
-		if trimmed == "" || trimmed[0] == '#' {
-			continue
-		}
-
-		// Detect indentation: indented lines belong to the current section.
-		indented := line != strings.TrimLeft(line, " \t")
-
-		key, value, ok := splitKV(trimmed)
-		if !ok {
-			continue
-		}
-
-		if !indented {
-			// Top-level key. If value is empty, it is a section header.
-			if value == "" {
-				section = key
-				continue
-			}
-			section = ""
-			switch key {
-			case "name":
-				ys.Name = value
-			case "tier":
-				ys.Tier = value
-			case "hypervisor":
-				ys.Hypervisor = value
-			case "display":
-				ys.Display = value
-			}
-			continue
-		}
-
-		// Indented key inside a section.
-		switch section {
-		case "resources":
-			switch key {
-			case "fraction":
-				ys.Resources.Fraction, err = strconv.Atoi(value)
-				if err != nil {
-					return nil, fmt.Errorf("%s: resources.fraction: %w", path, err)
-				}
-			case "min_cores":
-				ys.Resources.MinCores, err = strconv.Atoi(value)
-				if err != nil {
-					return nil, fmt.Errorf("%s: resources.min_cores: %w", path, err)
-				}
-			case "min_memory":
-				ys.Resources.MinMemory, err = strconv.Atoi(value)
-				if err != nil {
-					return nil, fmt.Errorf("%s: resources.min_memory: %w", path, err)
-				}
-			}
-		case "network":
-			if key == "mode" {
-				ys.Network.Mode = value
-			}
-		case "boot":
-			switch key {
-			case "timeout":
-				ys.Boot.Timeout = value
-			case "no_reboot":
-				ys.Boot.NoReboot = value == "true"
-			}
+		if err := ys.readLine(scanner.Text(), &section); err != nil {
+			return nil, fmt.Errorf("%s: %w", path, err)
 		}
 	}
 	if err := scanner.Err(); err != nil {
@@ -173,6 +105,95 @@ func parseYAMLSpec(path string) (*YAMLSpec, error) {
 		return nil, fmt.Errorf("%s: missing required field: name", path)
 	}
 	return &ys, nil
+}
+
+// readLine takes one line of the file; section is the header it stands under.
+func (ys *YAMLSpec) readLine(line string, section *string) error {
+	// Strip comments and trailing whitespace.
+	if idx := strings.Index(line, " #"); idx >= 0 {
+		line = line[:idx]
+	}
+	trimmed := strings.TrimSpace(line)
+	if trimmed == "" || trimmed[0] == '#' {
+		return nil
+	}
+
+	// Detect indentation: indented lines belong to the current section.
+	indented := line != strings.TrimLeft(line, " \t")
+
+	key, value, ok := splitKV(trimmed)
+	if !ok {
+		return nil
+	}
+
+	if indented {
+		return ys.setNested(*section, key, value)
+	}
+	// Top-level key. If value is empty, it is a section header.
+	if value == "" {
+		*section = key
+		return nil
+	}
+	*section = ""
+	ys.setTopLevel(key, value)
+	return nil
+}
+
+func (ys *YAMLSpec) setTopLevel(key, value string) {
+	switch key {
+	case "name":
+		ys.Name = value
+	case "tier":
+		ys.Tier = value
+	case "hypervisor":
+		ys.Hypervisor = value
+	case "display":
+		ys.Display = value
+	}
+}
+
+// setNested takes an indented key inside a section.
+func (ys *YAMLSpec) setNested(section, key, value string) error {
+	switch section {
+	case "resources":
+		return ys.setResource(key, value)
+	case "network":
+		if key == "mode" {
+			ys.Network.Mode = value
+		}
+	case "boot":
+		ys.setBoot(key, value)
+	}
+	return nil
+}
+
+func (ys *YAMLSpec) setResource(key, value string) error {
+	var field *int
+	switch key {
+	case "fraction":
+		field = &ys.Resources.Fraction
+	case "min_cores":
+		field = &ys.Resources.MinCores
+	case "min_memory":
+		field = &ys.Resources.MinMemory
+	default:
+		return nil
+	}
+	n, err := strconv.Atoi(value)
+	if err != nil {
+		return fmt.Errorf("resources.%s: %w", key, err)
+	}
+	*field = n
+	return nil
+}
+
+func (ys *YAMLSpec) setBoot(key, value string) {
+	switch key {
+	case "timeout":
+		ys.Boot.Timeout = value
+	case "no_reboot":
+		ys.Boot.NoReboot = value == "true"
+	}
 }
 
 // splitKV splits "key: value" and returns (key, value, true).
@@ -198,38 +219,15 @@ func convertSpec(ys *YAMLSpec) (*VMSpec, error) {
 		},
 	}
 
-	// Hypervisor.
-	switch ys.Hypervisor {
-	case "qemu":
-		spec.Hypervisor = HypervisorQEMU
-	case "firecracker":
-		spec.Hypervisor = HypervisorFirecracker
-	case "direct", "":
-		spec.Hypervisor = HypervisorDirect
-	default:
-		return nil, fmt.Errorf("unknown hypervisor %q", ys.Hypervisor)
+	var err error
+	if spec.Hypervisor, err = lookup(hypervisorNames, "hypervisor", ys.Hypervisor); err != nil {
+		return nil, err
 	}
-
-	// Display.
-	switch ys.Display {
-	case "gtk":
-		spec.Display = DisplayGTK
-	case "none", "":
-		spec.Display = DisplayNone
-	default:
-		return nil, fmt.Errorf("unknown display mode %q", ys.Display)
+	if spec.Display, err = lookup(displayNames, "display mode", ys.Display); err != nil {
+		return nil, err
 	}
-
-	// Network.
-	switch ys.Network.Mode {
-	case "user":
-		spec.Network.Mode = NetworkUserMode
-	case "tap":
-		spec.Network.Mode = NetworkTAP
-	case "none", "":
-		spec.Network.Mode = NetworkNone
-	default:
-		return nil, fmt.Errorf("unknown network mode %q", ys.Network.Mode)
+	if spec.Network.Mode, err = lookup(networkNames, "network mode", ys.Network.Mode); err != nil {
+		return nil, err
 	}
 
 	// Boot.
@@ -243,4 +241,23 @@ func convertSpec(ys *YAMLSpec) (*VMSpec, error) {
 	spec.NoReboot = ys.Boot.NoReboot
 
 	return spec, nil
+}
+
+// The names a VM definition may use; "" is the default.
+var (
+	hypervisorNames = map[string]HypervisorType{
+		"qemu": HypervisorQEMU, "firecracker": HypervisorFirecracker, "direct": HypervisorDirect, "": HypervisorDirect,
+	}
+	displayNames = map[string]DisplayMode{"gtk": DisplayGTK, "none": DisplayNone, "": DisplayNone}
+	networkNames = map[string]NetworkMode{
+		"user": NetworkUserMode, "tap": NetworkTAP, "none": NetworkNone, "": NetworkNone,
+	}
+)
+
+func lookup[T any](names map[string]T, what, name string) (T, error) {
+	value, ok := names[name]
+	if !ok {
+		return value, fmt.Errorf("unknown %s %q", what, name)
+	}
+	return value, nil
 }
