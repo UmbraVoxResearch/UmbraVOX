@@ -75,6 +75,7 @@ chat-wire
 cbor
 bip39
 uri-link
+bootstrap-manifest
 qrcode
 
 # Transports, DHT, discovery, presence and rendezvous

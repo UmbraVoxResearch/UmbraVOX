@@ -32,6 +32,7 @@ import UmbraVox.Runtime.RelayNode
     ( RelayNodeConfig(..), defaultRelayNodeConfig, parseRelayArgsWith, relayBootstrapList
     , relayNodeUsage, runRelayNode )
 import UmbraVox.App.Options
+import UmbraVox.Runtime.BootstrapSign (runBootstrapCommand)
 import UmbraVox.TUI.RuntimeSettings (restartMDNS)
 import UmbraVox.Tools.ReleaseBridge (bridgeCommandNames, runBridgeCommand)
 import UmbraVox.App.State (newCoreState)
@@ -113,6 +114,10 @@ main = do
                     case r of
                         Left e -> hPutStrLn stderr e >> exitWith (ExitFailure 1)
                         Right () -> pure ()
+        -- Signer key and signed bootstrap lists (headless).
+        ("bootstrap" : rest) ->
+            runBootstrapCommand rest
+                >>= either (exitWith . ExitFailure) putStrLn
         ("build" : rest) ->
             exitWith =<< runBridgeCommand "build" rest
         ("test" : rest) ->

@@ -125,6 +125,8 @@ library
       UmbraVox.Crypto.Signal.GroupSession
       UmbraVox.Protocol.SignalWire
       -- Canonical identity, verified contacts and authenticated groups (MVP-ID/GRP)
+      UmbraVox.Identity.Bootstrap
+      UmbraVox.Identity.BootstrapTrust
       UmbraVox.Identity.Card
       UmbraVox.Identity.Link
       UmbraVox.Identity.Passphrase
@@ -303,6 +305,7 @@ library
       UmbraVox.TUI.Contacts.Manage
       UmbraVox.TUI.Contacts.Blocked
       UmbraVox.TUI.Contacts.Share
+      UmbraVox.Runtime.BootstrapSign
       UmbraVox.Runtime.RelayNode
       UmbraVox.TUI.RuntimeSettings
       UmbraVox.TUI.RuntimeLock
@@ -752,6 +755,7 @@ test-suite umbravox-test
     Test.CryptoIntegrity
     Test.BuildProfile
     Test.Identity.Pin
+    Test.Identity.Bootstrap
     Test.Identity.Card
     Test.Identity.Link
     Test.Identity.Store
