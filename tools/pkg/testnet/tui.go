@@ -12,7 +12,7 @@ import (
 // Keys of the client's TUI (src/UmbraVox/TUI/Input.hs).
 const (
 	KeyF2    = "\x1bOQ"
-	KeyF3    = "\x1bOR"
+	KeyF4    = "\x1bOS"
 	KeyF5    = "\x1b[15~" // xterm's F5 (Input.hs reads ESC [ 15 ~): the Privacy panel
 	KeyCtrlN = "\x0e"
 	KeyCtrlQ = "\x11"
@@ -20,31 +20,6 @@ const (
 
 // Preferences menu items (menuTabItems MenuPrefs).
 const MenuSettings = 0
-
-// Identity menu items (src/UmbraVox/TUI/Types.hs, allMenuEntries
-// MenuIdentity).  Development profile: every item is offered (the Lock
-// item of WF-09 moved the lower three down by one on 2026-12-19).  Strict
-// profile: menuTabEntries leaves out the key export and import items
-// (CapIdentityExport is not allowed there), so the items below them are
-// two lower.  TestMenuItemsMatchSource reads both lists from the source
-// and fails when one moves again.
-const (
-	MenuAddContact       = 5
-	MenuVerifyContact    = 6
-	MenuCreateInvitation = 8
-
-	MenuAddContactStrict       = 3
-	MenuVerifyContactStrict    = 4
-	MenuCreateInvitationStrict = 6
-)
-
-// identityMenu is the Identity menu's index of each item the harness
-// opens, by the client's profile (Term.Strict).  A label that is not here
-// is an error, never a key press on another item.
-var identityMenu = map[bool]map[string]int{
-	false: {"Add Contact": MenuAddContact, "Verify Contact": MenuVerifyContact, "Create Invitation": MenuCreateInvitation},
-	true:  {"Add Contact": MenuAddContactStrict, "Verify Contact": MenuVerifyContactStrict, "Create Invitation": MenuCreateInvitationStrict},
-}
 
 // Type sends keys one at a time with a short pause, so that escape
 // sequences and characters reach the TUI's reader as separate events.
@@ -208,65 +183,6 @@ func ReadFingerprint(screen string) (string, error) {
 		return strings.Join(groups, ":"), nil
 	}
 	return "", fmt.Errorf("fingerprint: no fingerprint panel on screen")
-}
-
-const invitePrefix = "umbravox://invite#"
-
-// ReadInvitation returns the invitation URI of the invitation overlay. The
-// overlay wraps the URI; every wrapped row starts at the column of the
-// prefix (the wrap keeps the indent), so the hex digits are read from that
-// column down until a row has none.
-func ReadInvitation(screen string) (string, error) {
-	lines := strings.Split(screen, "\n")
-	for i, l := range lines {
-		rs := []rune(l)
-		col := strings.Index(l, invitePrefix)
-		if col < 0 {
-			continue
-		}
-		col = len([]rune(l[:col]))
-		var b strings.Builder
-		b.WriteString(hexRun(rs[col+len(invitePrefix):]))
-		for _, next := range lines[i+1:] {
-			nr := []rune(next)
-			if len(nr) <= col {
-				break
-			}
-			h := hexRun(nr[col:])
-			if h == "" {
-				break
-			}
-			b.WriteString(h)
-		}
-		hex := b.String()
-		if len(hex) < 64 || len(hex)%2 != 0 {
-			return "", fmt.Errorf("invitation: %d hex digits on screen", len(hex))
-		}
-		return invitePrefix + hex, nil
-	}
-	return "", fmt.Errorf("invitation: no URI on screen")
-}
-
-func hexRun(rs []rune) string {
-	n := 0
-	for n < len(rs) && (rs[n] >= '0' && rs[n] <= '9' || rs[n] >= 'a' && rs[n] <= 'f') {
-		n++
-	}
-	return string(rs[:n])
-}
-
-// IdentityMenu opens the Identity menu and activates the item of label in
-// the client's profile: the installed strict package offers two items
-// fewer than the development build (the `manual` run of 2026-12-19 on the
-// installed package opened "Remove contact" at the development index of
-// "Add contact").  A label the harness does not know for the profile is
-// an error.
-func (t *Term) IdentityMenu(label string) error {
-	ix, ok := identityMenu[t.Strict][label]
-	if !ok {
-		return fmt.Errorf("%q is not an Identity menu item the harness knows for the strict=%t profile", label, t.Strict)
-	}
-	return t.menu(KeyF3, ix)
 }
 
 // PrefsMenu opens the Preferences menu and activates item index.

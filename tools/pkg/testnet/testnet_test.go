@@ -4,12 +4,14 @@ package testnet
 
 import (
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -285,18 +287,123 @@ func TestReadFingerprintFromPanel(t *testing.T) {
 	}
 }
 
-func TestReadInvitationWrapped(t *testing.T) {
-	hex := strings.Repeat("0123456789abcdef", 10)
-	s := NewScreen(10, 100)
-	s.Write([]byte("\x1b[2;1Hleft │ Invitation (share):                      │"))
-	s.Write([]byte("\x1b[3;1Hleft │   umbravox://invite#" + hex[:20] + "   │"))
-	s.Write([]byte("\x1b[4;1Hleft │   " + hex[20:60] + "│"))
-	s.Write([]byte("\x1b[5;1Hleft │   " + hex[60:100] + "│"))
-	s.Write([]byte("\x1b[6;1Hleft │   " + hex[100:] + "         │"))
-	s.Write([]byte("\x1b[7;1Hleft │                                          │"))
-	uri, err := ReadInvitation(s.Text())
-	if err != nil || uri != invitePrefix+hex {
-		t.Fatalf("uri %q, %v", uri, err)
+// dialogScreen draws a dialog as the client does (Dialog.hs): the top
+// border with its title, one bordered row per line and the bottom border,
+// with text of another pane beside it.
+func dialogScreen(title string, rows []string) string {
+	s := NewScreen(len(rows)+4, 100)
+	const width = 60
+	line := func(r int, text string) {
+		_, _ = s.Write([]byte(fmt.Sprintf("\x1b[%d;1H%s", r, text)))
+	}
+	head := boxTop(title)
+	line(2, "aaaa:bbbb  "+head+strings.Repeat("\u2500", width+1-len([]rune(head))-3)+"[X]\u2510")
+	for i, r := range rows {
+		line(3+i, "cccc:dddd  \u2502"+r+strings.Repeat(" ", width-len([]rune(r)))+"\u2502 1234:5678")
+	}
+	line(3+len(rows), "           \u2514"+strings.Repeat("\u2500", width)+"\u2518")
+	return s.Text()
+}
+
+var testFP = "0000:1111:2222:3333:4444:5555:6666:7777:8888:9999:aaaa:bbbb:cccc:dddd:eeee:ffff"
+
+func TestModalBodyAndFingerprint(t *testing.T) {
+	screen := dialogScreen("Verify Contact", []string{
+		" Their fingerprint:", "   " + testFP[:39], "   " + testFP[40:],
+		" " + safetyHeader, "   12345 67890 12345 67890 12345", "   11111 22222 33333 44444 55555",
+		"   66666 77777", " Not verified.",
+	})
+	fp, err := ModalFingerprint(screen, "Verify Contact", "Their fingerprint:")
+	if err != nil || fp != testFP {
+		t.Fatalf("fingerprint %q, %v", fp, err)
+	}
+	n, err := SafetyNumber(screen)
+	if err != nil || n != "123456789012345678901234511111222223333344444555556666677777" {
+		t.Fatalf("safety number %q, %v", n, err)
+	}
+	if _, ok := ModalBody(screen, "Verify"); ok {
+		t.Fatal("a title prefix matched another dialog")
+	}
+	if _, err := ModalFingerprint(screen, "Contact Request", "Fingerprint:"); err == nil {
+		t.Fatal("a fingerprint of a dialog that is not open was accepted")
+	}
+	short := dialogScreen("Verify Contact", []string{" " + safetyHeader, "   12345", " Not verified."})
+	if _, err := SafetyNumber(short); err == nil {
+		t.Fatal("a short safety number was accepted")
+	}
+}
+
+func TestLinkPage(t *testing.T) {
+	screen := dialogScreen("Share My Contact", []string{
+		" Public card: your keys", " Link, part 2 of 9 (join all parts):", " 0123abcd", " 4567ef", "",
+		" [ Close ]  [ Next ]",
+	})
+	part, parts, text, err := LinkPart(screen)
+	if err != nil || part != 2 || parts != 9 || text != "0123abcd4567ef" {
+		t.Fatalf("page %d of %d %q, %v", part, parts, text, err)
+	}
+	if _, _, _, err := LinkPart("no dialog"); err == nil {
+		t.Fatal("a page was read from no dialog")
+	}
+}
+
+// fakeDialog is a client end that redraws the dialog with the next button
+// selected at every Tab and records every key.
+func fakeDialog(t *testing.T, labels []string) (*Term, func() []string) {
+	t.Helper()
+	here, there := net.Pipe()
+	term := &Term{conn: here, Screen: NewScreen(12, 100)}
+	var mu sync.Mutex
+	var keys []string
+	draw := func(sel int) {
+		row := ""
+		for i, l := range labels {
+			if i == sel {
+				row += " " + selected(l)
+			} else {
+				row += " [ " + l + " ]"
+			}
+		}
+		_, _ = term.Screen.Write([]byte("\x1b[2J\x1b[1;1H" + boxTop("Box") + strings.Repeat("\u2500", 60) + "\u2510\x1b[2;1H\u2502" + row + "\x1b[2;69H\u2502"))
+	}
+	draw(-1)
+	go func() {
+		buf, sel := make([]byte, 16), -1
+		for {
+			n, err := there.Read(buf)
+			if err != nil {
+				return
+			}
+			mu.Lock()
+			keys = append(keys, string(buf[:n]))
+			mu.Unlock()
+			if string(buf[:n]) == KeyTab {
+				sel = (sel + 1) % len(labels)
+				draw(sel)
+			}
+		}
+	}()
+	t.Cleanup(func() { _ = here.Close(); _ = there.Close() })
+	return term, func() []string { mu.Lock(); defer mu.Unlock(); return append([]string(nil), keys...) }
+}
+
+// Enter is sent only once the wanted button is drawn selected; a button the
+// dialog does not have is an error without an Enter.
+func TestPressSelectsBeforeEnter(t *testing.T) {
+	term, keys := fakeDialog(t, []string{"Close", "View 1", "Back"})
+	if err := term.Press("Box", "View 1"); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(100 * time.Millisecond)
+	if got := strings.Join(keys(), ""); got != KeyTab+KeyTab+KeyEnter {
+		t.Fatalf("keys %q", got)
+	}
+	term, keys = fakeDialog(t, []string{"Close", "Back"})
+	if err := term.Press("Box", "Accept"); err == nil {
+		t.Fatal("a button that is not there was pressed")
+	}
+	if strings.Contains(strings.Join(keys(), ""), KeyEnter) {
+		t.Fatal("Enter was sent without the button selected")
 	}
 }
 
@@ -402,84 +509,110 @@ func source(t *testing.T, rel string) string {
 }
 
 // The harness reaches menu items by index: the index is the position in the
-// tab's list of what the development profile offers (menuTabEntries, which
-// leaves out only the items behind a refused capability). The list is read
-// from Types.hs so a moved item fails here, not in a VM run.
+// tab's list (Types.hs), read from the source so a moved item fails here,
+// not in a VM run.  No item of the Contacts menu may need a capability,
+// or a profile would leave it out and move the others.
 func TestMenuItemsMatchSource(t *testing.T) {
 	types := source(t, "src/UmbraVox/TUI/Types.hs")
-	list := regexp.MustCompile(`(?s)allMenuEntries MenuIdentity =(.*?)\nallMenuEntries MenuQuit`).FindStringSubmatch(types)
+	list := regexp.MustCompile(`(?s)allMenuEntries MenuContacts =(.*?)\nallMenuEntries MenuQuit`).FindStringSubmatch(types)
 	if list == nil {
-		t.Fatal("allMenuEntries MenuIdentity not found")
+		t.Fatal("allMenuEntries MenuContacts not found")
 	}
 	items := regexp.MustCompile(`\("([^"]+)", (Cmd[A-Za-z]+)\)`).FindAllStringSubmatch(list[1], -1)
-	pos := map[string]int{}
-	cmdAt := map[int]string{}
-	for i, m := range items {
-		pos[m[1]] = i
-		cmdAt[i] = m[2]
-	}
-	for label, want := range map[string]int{"Add Contact": MenuAddContact, "Verify Contact": MenuVerifyContact, "Create Invitation": MenuCreateInvitation} {
-		if pos[label] != want {
-			t.Errorf("%s is item %d in Types.hs, the harness uses %d", label, pos[label], want)
-		}
-	}
-	for ix, cmd := range map[int]string{MenuAddContact: "CmdAddContact", MenuVerifyContact: "CmdVerifyContact", MenuCreateInvitation: "CmdCreateInvitation"} {
-		if cmdAt[ix] != cmd {
-			t.Errorf("item %d dispatches %s, the harness expects %s", ix, cmdAt[ix], cmd)
-		}
-	}
-	// Every Identity item is offered in the development profile: the only
-	// commands of the list with a capability are the two key export/import
-	// items, and CapIdentityExport is allowed outside the strict profile.
 	caps := regexp.MustCompile(`(?s)commandCapability cmd = case cmd of(.*?)\n    _ -> Nothing`).FindStringSubmatch(types)
 	if caps == nil {
 		t.Fatal("commandCapability not found")
 	}
-	for _, m := range items {
-		c := regexp.MustCompile(`\b` + m[2] + `\b\s*->\s*Just (Cap[A-Za-z]+)`).FindStringSubmatch(caps[1])
-		if c == nil {
-			continue
-		}
-		if m[2] != "CmdOpenExportWarn" && m[2] != "CmdOpenImportKey" || c[1] != "CapIdentityExport" {
-			t.Errorf("%s needs %s: the development profile may not offer it, so the indices move", m[2], c[1])
+	pos := map[string]int{}
+	for i, m := range items {
+		pos[m[1]] = i
+		if regexp.MustCompile(`\b` + m[2] + `\b`).MatchString(caps[1]) {
+			t.Errorf("%s needs a capability: the Contacts menu indices differ by profile", m[2])
 		}
 	}
-	if !strings.Contains(source(t, "src/UmbraVox/App/Capabilities.hs"), "CapIdentityExport  -> not mvpStrictProfile") {
-		t.Error("CapIdentityExport is no longer allowed outside the strict profile: the Identity menu indices move")
+	checkContactsMenu(t, items, pos)
+	lacks(t, "src/UmbraVox/TUI/Input.hs", "KeyF4    -> toggleMenu st MenuContacts")
+}
+
+// checkContactsMenu compares the harness's indices with the source's items.
+func checkContactsMenu(t *testing.T, items [][]string, pos map[string]int) {
+	t.Helper()
+	commands := map[string]string{"Add Contact": "CmdAddContact", "Contact Requests": "CmdOpenRequests",
+		"Manage Contacts": "CmdManageContacts", "Share My Contact": "CmdShowContactCard"}
+	if len(contactsMenu) != len(commands) {
+		t.Fatalf("the harness opens %d Contacts items, %d are checked", len(contactsMenu), len(commands))
 	}
-	// The harness's indices are the positions in the list of each profile:
-	// every item in the development profile, the same without the items of
-	// CapIdentityExport in the strict one (the installed package; the
-	// `manual` run of 2026-12-19 opened "Remove contact" at the
-	// development index of "Add contact").
-	strict := []string{}
-	for _, m := range items {
-		c := regexp.MustCompile(`\b` + m[2] + `\b\s*->\s*Just CapIdentityExport\b`).FindString(caps[1])
-		if c == "" {
-			strict = append(strict, m[1])
-		}
-	}
-	for profile, list := range map[bool][]string{false: labelsOf(items), true: strict} {
-		for label, want := range identityMenu[profile] {
-			at := -1
-			for i, l := range list {
-				if l == label {
-					at = i
-				}
-			}
-			if at != want {
-				t.Errorf("%s is item %d of the Identity menu with strict=%t, the harness uses %d", label, at, profile, want)
-			}
+	for label, ix := range contactsMenu {
+		if at, ok := pos[label]; !ok || at != ix || items[ix][2] != commands[label] {
+			t.Errorf("%s: item %d in Types.hs (found %t), the harness uses %d for %s", label, at, ok, ix, commands[label])
 		}
 	}
 }
 
-func labelsOf(items [][]string) []string {
-	out := make([]string, len(items))
-	for i, m := range items {
-		out[i] = m[1]
+// lacks reports every wanted text a source file does not hold.
+func lacks(t *testing.T, file string, wants ...string) {
+	t.Helper()
+	src := source(t, file)
+	for _, want := range wants {
+		if !strings.Contains(src, want) {
+			t.Errorf("%s lacks %q", file, want)
+		}
 	}
-	return out
+}
+
+// The contact screens the harness drives: the way buttons are drawn and
+// selected, every title, button label and line it waits for.
+func TestContactScreensMatchSource(t *testing.T) {
+	lacks(t, "src/UmbraVox/TUI/Modal.hs",
+		`modalLabels m = "Close" : map fst (mdActions m)`,
+		`| mdSelected m == Just i = "*[ " ++ label ++ " ]*"`, `| otherwise = "[ " ++ label ++ " ]"`,
+		`KeyTab -> select 1`, `KeyEnter -> maybe (pure ()) (activate close m) (mdSelected m)`)
+	lacks(t, "src/UmbraVox/TUI/Contacts/View.hs", `mdSelected = Nothing, mdClose = pure () }`)
+	lacks(t, "src/UmbraVox/TUI/Input.hs", `'\t'   -> pure KeyTab`, `_ -> modalKey st (closeDialog st) m key`)
+	lacks(t, "src/UmbraVox/TUI/Dialog.hs", `titleSeg  = "\x2500 " ++ title ++ " "`,
+		`top = "\x250C" ++ titleSeg`)
+	lacks(t, "src/UmbraVox/TUI/Contacts/AddContact.hs",
+		`DlgPrompt "Add Contact: paste a card or invitation link"`, `"Contact Card"`, `[("Send Request", send)`,
+		`, "Fingerprint:" ] ++ map ("  " ++) (fingerprintRows fp)`)
+	lacks(t, "src/UmbraVox/TUI/Contacts/Requests.hs",
+		`"Contact Requests" body actions`, `header = "Incoming: " ++ show (length requests) ++ "   Outgoing`,
+		`("View " ++ show n, entryView st e)`, `"Contact Request" body`, `[ ("Accept", answer acceptRequest)`,
+		`, "Fingerprint:" ] ++ map ("  " ++)`)
+	lacks(t, "src/UmbraVox/TUI/Contacts/Manage.hs",
+		`"Manage Contacts" body actions`, `("View " ++ show n, detailView st (contactFingerprint c))`,
+		`"Manage Contact" body actions`, `[ ("Verify", verifyView st fp) | accepted ]`, `"Verify Contact" body`,
+		`[ ("Mark Verified", markVerified st fp number)`, `, "Their fingerprint:" ] ++`,
+		`[ "`+safetyHeader+`" ] ++ renderSafetyNumber number`, `("Contact verified: " ++ shortFingerprint fp)`)
+	lacks(t, "src/UmbraVox/Protocol/QRCode.hs", `renderSafetyNumber digits = map formatRow (groups 25 digits)`,
+		`groups 5 row`)
+	lacks(t, "src/UmbraVox/TUI/IdentityWarning.hs", `fingerprintRows fp = [ take 39 s, drop 40 s ]`)
+	lacks(t, "src/UmbraVox/TUI/Contacts/Share.hs", `"Share My Contact" body actions`,
+		`"Link, part " ++ show (page' + 1) ++ " of " ++ show (length pages)`, `++ " (join all parts):" ]`,
+		`pageButtons 1 page' (length pages)`)
+	lacks(t, "src/UmbraVox/TUI/Contacts/View.hs", `[ ("Next", go (page + 1))`)
+	lacks(t, "src/UmbraVox/TUI/Contacts/NewConversation.hs", `"New Conversation" body actions`,
+		`("Chat " ++ show n, openChat st (contactFingerprint c))`)
+	// The link the pages hold is the hex form ReadCardURI accepts.
+	lacks(t, "src/UmbraVox/Identity/Card.hs", `contactCardURI c = ("umbravox://card#" ++) . toHex <$> encodeContactCard c`)
+}
+
+// What the dht, journeys and nat scenarios wait for in the Settings tabs,
+// the Privacy panel and the event log.
+func TestNetworkTextsMatchSource(t *testing.T) {
+	lacks(t, "src/UmbraVox/TUI/Dialog.hs", `"   `+relaysRow+`        "`,
+		`[ "               Now: " ++ publishHoldText why`, `showOverlayScrolled lay "Preferences" lns`)
+	lacks(t, "src/UmbraVox/Network/DHT/Stem.hs", `publishHoldText HoldNetworks = "not published: network too small"`,
+		"minStemNetworks = 3")
+	lacks(t, "src/UmbraVox/TUI/Input.hs", `handleSettingsDlg st KeyRight = shiftSettingsTab st 1`,
+		`then promptRelays st`, `"`+relaysPrompt+`, comma-separated; empty for none)"`,
+		`intercalate "," (map renderRelayEntry entries)`)
+	lacks(t, "src/UmbraVox/TUI/RuntimeRelay.hs", `" relay(s) configured and applied"`,
+		`mapM_ (sendRelayNotice (asConfig st)) peers`)
+	lacks(t, "src/UmbraVox/TUI/Actions/Session.hs", `"relay.notice.received"`)
+	lacks(t, "src/UmbraVox/TUI/RuntimeNetwork.hs", `logEvent cfg "presence.card.announce"`,
+		`logEvent cfg "presence.card.not_stored"`)
+	lacks(t, "src/UmbraVox/App/RuntimeLog.hs", `renderField (key, value) = key ++ "=" ++ quoteValue`,
+		`, "reason"     --`)
 }
 
 // The strings the harness waits for in the Privacy panel, Settings and the
@@ -532,9 +665,9 @@ func TestScreenTextsMatchSource(t *testing.T) {
 			t.Errorf("Input.hs lacks %q", want)
 		}
 	}
-	if !strings.Contains(source(t, "src/UmbraVox/TUI/Menu.hs"), "KeyF3      -> openMenu st MenuIdentity") {
-		t.Error("Menu.hs: F3 no longer opens the Identity menu")
-	}
+	lacks(t, "src/UmbraVox/TUI/RuntimeNetwork.hs", `"Connected #" ++ show sid ++ " to "`,
+		`"Connected to " ++ shortFingerprint fp ++ " via "`)
+	lacks(t, "src/UmbraVox/TUI/Render.hs", `"[via relay "`)
 	panel := source(t, "src/UmbraVox/TUI/RuntimeReach.hs")
 	for _, want := range []string{`"REQUESTS: CARD: contacts, plus requests from holders of your contact card (k)"`, `relayOnlyStatus True = "RELAY-ONLY: ON:`} {
 		if !strings.Contains(panel, want) {
@@ -565,31 +698,11 @@ func TestScreenTextsMatchSource(t *testing.T) {
 	if !strings.Contains(relay, `"Relay entry: "`) {
 		t.Error("RelayNode.hs lacks the relay entry line")
 	}
-	commands := source(t, "src/UmbraVox/TUI/RuntimeCommand.hs")
-	for _, want := range []string{`"Invitation applied: "`, `"Contact verified: "`, `"Add contact: invitation (umbravox://invite#...) or contact card (umbravox://card#...)"`} {
-		if !strings.Contains(commands, want) {
-			t.Errorf("RuntimeCommand.hs lacks %q", want)
-		}
-	}
-	card := source(t, "src/UmbraVox/TUI/ContactCard.hs")
-	for _, want := range []string{`"Contact added from a card (pending until accepted): "`} {
-		if !strings.Contains(card, want) {
-			t.Errorf("ContactCard.hs lacks %q", want)
-		}
-	}
 	network := source(t, "src/UmbraVox/TUI/RuntimeNetwork.hs")
 	if !strings.Contains(network, `"Request sent #" ++ show sid ++ " with a contact card to "`) {
 		t.Error("RuntimeNetwork.hs lacks the request-sent status")
 	}
-	requests := source(t, "src/UmbraVox/TUI/Requests.hs")
-	for _, want := range []string{
-		`else "Contact requests (nothing is shown until you accept; compare the fingerprint before you trust it): "`,
-		`("Accepted " ++ shortFingerprint fp ++ " as a contact (UNVERIFIED); "`,
-	} {
-		if !strings.Contains(requests, want) {
-			t.Errorf("Requests.hs lacks %q", want)
-		}
-	}
+	lacks(t, "src/UmbraVox/TUI/Requests.hs", `("Accepted " ++ shortFingerprint fp ++ " as a contact (UNVERIFIED); "`)
 	session := source(t, "src/UmbraVox/TUI/Actions/Session.hs")
 	if !strings.Contains(session, `"  [Your request was accepted: you are now contacts \`) {
 		t.Error("Session.hs: the acceptance line changed")
@@ -842,7 +955,8 @@ func TestEgressCountersPrecedeTheLaunch(t *testing.T) {
 		if i < 0 {
 			t.Fatalf("scenario %s not found", c.scenario)
 		}
-		if !strings.Contains(src[i:i+400], "clients:  "+c.clients+",") {
+		entry, _, _ := strings.Cut(src[i:], "\n\t},\n")
+		if !strings.Contains(entry, "clients:  "+c.clients+",") {
 			t.Errorf("scenario %s no longer runs %s", c.scenario, c.clients)
 		}
 	}
@@ -865,7 +979,8 @@ func TestEgressCountersPrecedeTheLaunch(t *testing.T) {
 // status line shows no session with the other identity" recorded only when
 // it failed).
 func TestScenarioChecksAreRecordedSteps(t *testing.T) {
-	src := source(t, "tools/cmd/umbravox-vm/cmd_testnet.go") + source(t, "tools/cmd/umbravox-vm/cmd_testnet_at10.go")
+	src := source(t, "tools/cmd/umbravox-vm/cmd_testnet.go") + source(t, "tools/cmd/umbravox-vm/cmd_testnet_at10.go") +
+		source(t, "tools/cmd/umbravox-vm/cmd_testnet_contacts.go")
 	// A step recorded on failure only: r.step(name, err) as the whole
 	// body of an `if err != nil {` branch, not followed by the same step
 	// recorded on pass. The scenario functions are tnManual, tnLAN,

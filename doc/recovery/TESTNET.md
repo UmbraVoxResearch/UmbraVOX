@@ -2,6 +2,13 @@
 
 > **Owner amendment 2026-12-18 — MVP-S01–S12 and MVP-BUILD-01:** Extend the existing isolated testnet to every UAT-01–33 scenario and exact dist/ artifacts, including independent project-offline, two-NAT first contact, card/relay/pair flows, metadata/consent captures, stale output/failed supported-target packaging. All new scenarios OPEN; existing historical results retained. [Binding execution plan](FINISH-PRODUCTION-MVP.md). Existing technical/historical content below is retained; it is not evidence of new implementation.
 
+Status (2026-12-22, lane D): **the harness follows the A7 screens and the
+N2 rule; no scenario has been run since.**  The run results below are of
+the earlier harness (invitations, F3 menu items) against the earlier
+client and say nothing about the current one.  What changed is under
+"Harness" and the scenario table; what the client cannot do by itself is
+under "Findings (2026-12-22)".
+
 Status (2026-12-19, lane B package B10): **every scenario installs the
 `dist/` package of its target (the strict profile) and the run refuses a
 missing, stale or tampered `dist/` before any VM starts.**  The design is
@@ -348,9 +355,19 @@ the client.
 4. Drives each client's terminal over its socket (the virtio console is
    a QEMU `socket` chardev with `server=on,wait=on`; the harness dials it
    before the guest boots): it sends keystrokes and reads the screen.
-   Assertions read the screen text with escape sequences removed, and
-   the raw stream where a dialog shows its text in a box title (the
-   contact card's URI).
+   Assertions read the screen text with escape sequences removed.  The
+   contact screens are button dialogs: the harness presses Tab until the
+   wanted button is drawn `*[ Label ]*` and only then Enter
+   (`Term.Press`), and reads a dialog's text from the inside of its box
+   (`ModalBody`).  `TestContactScreensMatchSource`,
+   `TestMenuItemsMatchSource` and `TestNetworkTextsMatchSource` fail when
+   a title, button, menu position or status text it uses changes.
+   Pairing is by contact card: the other side's link from Share My
+   Contact (all pages joined), Add Contact, the preview, Send Request,
+   Contact Requests, View, Accept, then on both sides Manage Contacts,
+   View, Verify; the harness compares both full fingerprints and the two
+   safety numbers before Mark Verified.  A chat is opened from New
+   Conversation after the dialing client restarted.
 5. Applies a hard deadline to each step and to the whole run.  A step that
    does not happen fails, and a VM that dies fails the run.  The summary
    reports every step as passed, failed or not run, and anything but
@@ -371,12 +388,32 @@ the client.
 | Scenario | Rows | What it shows |
 |----------|------|---------------|
 | `net-smoke` | (harness) | LANs, NAT and DNS work: ping within a LAN, no direct route across NATs, the TXT record resolves, a foreign name is refused |
-| `manual` | AT-06 | two clients on one LAN exchange invitations, verify each other's full fingerprint and connect by fingerprint through the invitation's endpoint, with the DHT and the rendezvous service off; text both ways. Then a1 restarts with a new identity store (another identity at the same address) and a2, which still pins a1's old fingerprint there, dials it: the dial fails, a2's status line shows no session, and the other identity logs that it refused a connection without a contact's knock (the network form of the loopback case in `hardening-tcp`). 2026-12-19: 56 of 57 (the card-readability check fails) |
+| `manual` | AT-06 | two clients on one LAN pair by contact card, verify each other (safety number and full fingerprints), and a2, restarted, opens the chat from New Conversation through the address in a1's card, with the DHT and the rendezvous service off; text both ways. Then a1 restarts with a new identity store (another identity at the same address) and a2, restarted, which still pins a1's old fingerprint, opens its chat with a1: the dial fails, a2's status line shows no session, and the other identity logs that it refused a connection without a contact's knock. Not run since the change |
 | `lan` | AT-05 | two clients on LAN a list each other in Browse (`[mDNS]`, the other's address); the network VM counts a2's mDNS packets on its bridge port (nftables, a positive control first; the counter is installed before a2 starts, so the pre-opt-in quiet counts a2's whole first launch); a2 turns mDNS off in Settings, after which no mDNS packet from a2 is counted in 40 s and a1's list must drop a2 after the eviction time. 2026-12-19: 18 of 21 on built clients (B9), 20 of 23 on the installed strict package (B10; the same three: the `[mDNS]` tag is cut, twice; a1 does not drop a2: a product finding, "Findings") |
-| `dht` | AT-13 | a bootstrap node `s1` (`dht_bootstrap_node = on`) on LAN a shows its entry, and the same entry after a restart (its key is in the identity store); the harness publishes it in the TXT record; `u1` (LAN d) and `u2` (LAN e) bootstrap from DNS, pair up, then `u1` moves to a new address and restarts (churn): `u2` reaches it by fingerprint only through its DHT presence record, the invitation's address being gone; text both ways. 2026-12-19: 67 of 68 on built clients (B9), 70 of 71 on the installed strict package (B10; the card-readability check fails). Still to add: five or more nodes, a node joining late |
-| `nat` | AT-07 | `r1` on the routed LAN a runs `umbravox relay` and prints its entry; `b1` behind NAT B and `c1` behind NAT C (no DHT) start with `relays` set to it in their configuration file, after the harness checks that `b1` cannot reach `c1`'s address and both reach `r1`; they pair through invitations, which name the relay (version 3); `b1` reaches `c1` by fingerprint, connected "via relay" (the direct attempt at `c1`'s invitation address fails behind NAT C); text both ways; then `b1` restarts with `relay_only = on` in its configuration file (the relay-only reach of MVP-S08; the step is named "penumbra") and reaches `c1` again through the relay it keeps for it. 2026-12-19: 66 of 67 on built clients (B9), 69 of 70 on the installed strict package (B10; the card-readability check fails; `umbravox relay` is not a tooling command and runs on the strict package). Still to add: the DHT presence path to the relay (Fast mode with the DHT on) |
-| `journeys` | AT-16 | the register's journey matrix on one network, each journey the shortest form of its claim. J1, first launch: every switch is off, nothing leaves the client (per-port IPv4 TCP/UDP counters on a1's bridge port, installed before a1 starts: 0 packets from its first byte to 30 s after a2's launch). J2, LAN: opt-in, discovery both ways, opt-out without a packet. J3, DHT: the opt-in bootstraps from the DNS record; the opt-in and a later opt-out are each remembered across a restart. J4, services down: the DNS server is stopped (the client cannot resolve the zone), no DHT, no LAN, no rendezvous; an invitation's endpoint and the pinned handshake carry the request, the acceptance, both verifications and text both ways. 2026-12-19: 77 of 80 (the `[mDNS]` tag is cut, twice; the card is not readable) |
+| `dht` | AT-13 | DHT nodes on four LANs: `s1` (bootstrap, LAN a: same entry after a restart, published in the TXT record), `u1` (d), `u2` (e) and `s2` (f). A record is published only with DHT nodes in 3 networks besides the publisher's (N2): `u1`, with only `s1` there, holds its card record back and its Privacy panel shows "not published: network too small"; once `s2` and `u2` run it publishes and the line goes. `u1` and `u2` pair by card, then `u1` moves to a new address and restarts (churn): `u2`, restarted, reaches it only through its DHT presence record, the card's address being gone; text both ways. 5 VMs, 3.5 GB of guest memory, 5 vCPUs. Not run since the change. Still to add: a node joining late |
+| `nat` | AT-07 | `r1` on the routed LAN a runs `umbravox relay` and prints its entry; `b1` behind NAT B and `c1` behind NAT C (no DHT) start with `relays` set to it, after the harness checks that `b1` cannot reach `c1`'s address and both reach `r1`; they pair by card (the request goes through the relay). A card names no relay and accepting a card request sends none, so both then confirm their relays setting again (F2, Discovery, 7), which sends the open contact the relay notice. `b1` restarts and reaches `c1` "via relay"; text both ways; then restarts with `relay_only = on` and reaches `c1` again. Not run since the change. Still to add: the DHT presence path to the relay |
+| `journeys` | AT-16 | J1, first launch: nothing leaves the client (per-port IPv4 TCP/UDP counters on a1's bridge port, installed before a1 starts). J2, LAN: opt-in, discovery both ways, opt-out without a packet. J3, DHT: with `s1` (LAN d), `s2` (f) and `s3` (g), a1 allows card requests, makes its card, opts in (bootstrap from the DNS record) and its card record is published; opt-in and a later opt-out are each remembered across a restart. J4, services down: the DNS server is stopped, no DHT, no LAN, no rendezvous; a card's endpoint and the pinned handshake carry the request, the acceptance, both verifications and text both ways. 6 VMs, 4.25 GB of guest memory, 6 vCPUs on the 5-vCPU host (oversubscribed by one). Not run since the change |
 | `at-10` | AT-10 | the installed-package probe on one client (`a1` on LAN a; no client started at boot; `tools/pkg/testnet/at10.go`), each check a recorded step run through the control channel: the strict `umbravox` refuses its 25 tooling subcommands, `release-bridge build`, `release-bridge` alone and an unknown command with exit 64 and the strict profile's message (`--help` and `--version` run: the positive controls); `umbravox-headless` refuses seven malformed command lines with exit 64 (`--help` prints its usage, exit 0); the strict headless node starts as `nobody` from the installed launcher, with an empty environment (`HOME` only) and a 0600 passphrase file named in `DATA/config`, and listens; its core-file limits are 0 and 0; it is not dumpable (`/proc/<pid>/mem` is root's and its environment is unreadable to `nobody`; a plain `nobody` process is the control); its first launch changed only `DATA` and `DATA/identity.store` on every filesystem of the VM but the kernel's pseudo-filesystems (`/proc`, `/sys`, `/dev`, `/run`) and the 9p output share (`find <every other mount> -xdev -newer <marker>`; `/work`, `DATA`'s filesystem, is a tmpfs of its own, which `find / -xdev` does not enter; `/nix`, the journal (counted) and the VM's own session accounting are excluded by name; the audited set must hold `/work` and is printed; a file the probe writes under `/var/tmp` must be listed: the control); it ends with status 0 after its timeout and wrote no runtime log (`debug_log` off); the launcher through a symbolic link with `LD_PRELOAD`, `LD_LIBRARY_PATH`, `LD_AUDIT` and `LD_DEBUG` set reports the installed version and no `LD_DEBUG` line names the package (the bundled loader run directly honours `LD_DEBUG`: the control) |
+
+## Findings (2026-12-22, lane D; by reading the source, not run)
+
+1. **Two card contacts behind NAT cannot reconnect without a user step.**
+   A card names no relay; the relay notice is sent when a session with an
+   accepted contact starts (`Actions/Session.hs`) or the relay setting is
+   saved (`RuntimeRelay.hs`), and the request session is neither: it
+   starts before the acceptance, and accepting sends only the acceptance
+   notice.  After a restart neither side knows where the other waits.  The
+   `nat` scenario confirms the relays setting on both sides.
+2. **The N2 gate counts the publisher's own network.**  `Stem.hs`
+   `enoughNetworks` counts every dialable node's /24, only the node itself
+   excluded, so a second node on the publisher's LAN is one of the three.
+   The scenarios are laid out for three networks besides the publisher's.
+3. **The card link in pages is not selectable as one text** (rows inside a
+   dialog, several pages); a user can copy it only piece by piece.  The
+   harness joins the pages.  Copy and save are A7 part 4.
+
+Of the B9 findings below, 1 (the card in a box title) is gone with Share My
+Contact and 5 is finding 1 above.
 
 ## Findings (2026-12-19, B9)
 

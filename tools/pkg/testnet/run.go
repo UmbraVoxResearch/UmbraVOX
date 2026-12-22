@@ -192,10 +192,6 @@ type Term struct {
 	Screen *Screen
 	closed chan struct{}
 
-	// Strict: the client is the installed strict package, whose Identity
-	// menu offers two items fewer than the development build (IdentityMenu).
-	Strict bool
-
 	// arrivals is when (milliseconds since the connection) and how much
 	// the client wrote: the cost of its redraws on the emulated serial
 	// line (WriteTiming).

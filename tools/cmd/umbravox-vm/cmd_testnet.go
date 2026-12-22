@@ -77,10 +77,10 @@ var tnScenarios = map[string]tnScenario{
 		run:      tnNetSmoke,
 		deadline: 15 * time.Minute,
 	},
-	// AT-06: two clients on one LAN become accepted, verified contacts
-	// (invitations, a contact card request and its acceptance; pairUp),
-	// then a2 connects to a1 by full fingerprint through a1's invitation
-	// endpoint, with the DHT, LAN and the rendezvous service off; text
+	// AT-06: two clients on one LAN become accepted, verified contacts (a
+	// contact card request, its acceptance and both verifications; pairUp),
+	// then a restarted a2 opens its chat with a1 through the address a1's
+	// card gave, with the DHT, LAN and the rendezvous service off; text
 	// both ways; another identity at a1's pinned endpoint is refused.
 	"manual": {
 		topo: testnet.Topology{
@@ -114,28 +114,32 @@ var tnScenarios = map[string]tnScenario{
 	// the identity store) and is published in the test DNS zone; u1 and u2
 	// find it there (dht_bootstrap_dns) and allow card requests (requests =
 	// card, so the pairing below needs no panel change that would stop
-	// their DHT), pair up (pairUp), then u1 moves to a new address and
+	// their DHT). A record is published only with DHT nodes in 3 networks
+	// besides the publisher's (N2): u1 first has only s1's and shows "not
+	// published: network too small"; with s2 (LAN f) and u2 running it
+	// publishes. They pair up (pairUp), then u1 moves to a new address and
 	// restarts (churn): u2 reaches it only through its DHT presence
-	// record, because the address in its invitation is gone.
+	// record, because the address in its card is gone.
 	"dht": {
 		topo: testnet.Topology{
-			LANs: []testnet.LAN{{Name: "a", Index: 1}, {Name: "d", Index: 4}, {Name: "e", Index: 5}},
+			LANs: []testnet.LAN{{Name: "a", Index: 1}, {Name: "d", Index: 4}, {Name: "e", Index: 5}, {Name: "f", Index: 6}},
 			Clients: []testnet.Client{
 				{Name: "s1", LAN: "a", Host: 10}, {Name: "u1", LAN: "d", Host: 10},
-				{Name: "u2", LAN: "e", Host: 10},
+				{Name: "u2", LAN: "e", Host: 10}, {Name: "s2", LAN: "f", Host: 10},
 			},
 		},
 		clients:  tnDHTClient,
 		run:      tnDHT,
-		deadline: 40 * time.Minute,
+		deadline: 60 * time.Minute,
 	},
 	// AT-07 (T04): b1 behind NAT B and c1 behind NAT C, no DHT. r1 on the
 	// routed LAN a is a public relay (`umbravox relay`). b1 and c1 use it
 	// (relays) and allow card requests (requests = card); they pair up
-	// (pairUp: invitations that name the relay, version 3, and b1's card
-	// request to c1, which only the relay carries), and b1 reaches c1 by
-	// fingerprint: c1's invitation address is behind NAT C, so only the
-	// relay carries the session. Then b1 restarts in relay-only (the
+	// (pairUp: b1's card request to c1, which only the relay carries). A
+	// card names no relay, so both then save their relays setting again,
+	// which tells the open contact. b1 restarts and reaches c1: the
+	// address in c1's card is behind NAT C, so only the relay carries the
+	// session. Then b1 restarts in relay-only (the
 	// relay_only option) and reaches c1 again, through the relay it
 	// configured, with no direct attempt.
 	"nat": {
@@ -152,20 +156,22 @@ var tnScenarios = map[string]tnScenario{
 	},
 	// AT-16: the journey matrix on one network (tnJourneys): the first
 	// launch sends nothing; the LAN journey (opt-in, discovery, opt-out
-	// without a packet); the DHT journey (opt-in through the DNS record,
+	// without a packet); the DHT journey (opt-in through the DNS record, a
+	// card record published through s1, s2 and s3 in three networks,
 	// remembered across a restart, a remembered opt-out); the manual
 	// journey with every service down.
 	"journeys": {
 		topo: testnet.Topology{
-			LANs: []testnet.LAN{{Name: "a", Index: 1}, {Name: "d", Index: 4}},
+			LANs: []testnet.LAN{{Name: "a", Index: 1}, {Name: "d", Index: 4}, {Name: "f", Index: 6}, {Name: "g", Index: 7}},
 			Clients: []testnet.Client{
 				{Name: "a1", LAN: "a", Host: 10}, {Name: "a2", LAN: "a", Host: 11},
-				{Name: "s1", LAN: "d", Host: 10},
+				{Name: "s1", LAN: "d", Host: 10}, {Name: "s2", LAN: "f", Host: 10},
+				{Name: "s3", LAN: "g", Host: 10},
 			},
 		},
 		clients:  tnJourneyClient,
 		run:      tnJourneys,
-		deadline: 40 * time.Minute,
+		deadline: 60 * time.Minute,
 	},
 	// AT-10 (the installed-package probe, cmd_testnet_at10.go): on the
 	// package a1 installed from dist/ (strict profile): the CLI surface,
@@ -203,6 +209,9 @@ func tnCountedClient(c testnet.Client) testnet.ClientOptions {
 func tnJourneyClient(c testnet.Client) testnet.ClientOptions {
 	if c.Name == "s1" {
 		return tnBootstrapNode(c)
+	}
+	if c.Name == "s2" || c.Name == "s3" {
+		return tnDHTClient(c)
 	}
 	o := tnCountedClient(c)
 	o.Config["dht_bootstrap_dns"] = testnet.Zone
@@ -589,7 +598,6 @@ func (r *tnRun) startClient(ctx context.Context, base string, i int, c testnet.C
 	if err != nil {
 		return r.step(c.Name+" terminal", err)
 	}
-	t.Strict = r.pkg.Profile == "strict"
 	r.terms[c.Name] = t
 	return true
 }
@@ -729,7 +737,6 @@ func (r *tnRun) term(name string) (*testnet.Term, error) {
 	if err != nil {
 		return nil, err
 	}
-	t.Strict = r.pkg.Profile == "strict"
 	r.terms[name] = t
 	return t, nil
 }
@@ -770,200 +777,9 @@ func (r *tnRun) fingerprint(n string) (string, bool) {
 	return fp, r.step(n+" shows its full fingerprint", err)
 }
 
-// pairUp makes x and y accepted, verified contacts of each other the way
-// the client works since MVP-S04-S06 (an invitation is no acceptance; a
-// contact card asks for one; verification is separate):
-//
-//  1. each side creates an invitation for the other and adds the other's
-//     (a pending contact with the endpoints, relays and presence
-//     capability an invitation carries);
-//  2. y allows requests from card holders and shows its contact card;
-//  3. x types y's card into the connect prompt, which sends x's request
-//     to y's addresses and relays with the card's knock; y accepts it in
-//     the Privacy panel (F5, r), and x is told;
-//  4. each side verifies the other's full fingerprint (separate channel).
-func (r *tnRun) pairUp(x, y string, fps map[string]string) bool {
-	// The invitation first: a card of an identity already stored leaves
-	// the stored row as it is, and the row of an invitation keeps the
-	// relays the card does not carry.
-	if !r.invite(x, y, fps) || !r.invite(y, x, fps) {
-		return false
-	}
-	card, ok := r.card(y)
-	if !ok || !r.request(x, y, card) {
-		return false
-	}
-	for _, p := range [][2]string{{x, y}, {y, x}} {
-		if !r.verify(p[0], p[1], fps) {
-			return false
-		}
-	}
-	return true
-}
-
-// invite: from creates an invitation for to, and to adds it.
-func (r *tnRun) invite(from, to string, fps map[string]string) bool {
-	t := r.terms[from]
-	if !r.step(from+" opens Create Invitation", t.IdentityMenu("Create Invitation")) {
-		return false
-	}
-	if !r.step(from+" creates an invitation for "+to, t.Prompt("Create invitation", fps[to])) {
-		return false
-	}
-	var uri string
-	err := t.WaitFor("the invitation URI", 30*time.Second, func(s string) bool {
-		u, e := testnet.ReadInvitation(s)
-		uri = u
-		return e == nil
-	})
-	if !r.step(from+" shows the invitation", err) {
-		return false
-	}
-	_ = t.Type(testnet.KeyEsc)
-	dst := r.terms[to]
-	if !r.step(to+" opens Add Contact", dst.IdentityMenu("Add Contact")) {
-		return false
-	}
-	if !r.step(to+" adds "+from+"'s invitation", dst.Prompt("Add contact", uri)) {
-		return false
-	}
-	return r.step(to+" reports the invitation applied (pending until a request is accepted)",
-		dst.WaitText("Invitation applied:", 30*time.Second))
-}
-
-// verify: x verifies y's full fingerprint.
-func (r *tnRun) verify(x, y string, fps map[string]string) bool {
-	t := r.terms[x]
-	if !r.step(x+" opens Verify Contact", t.IdentityMenu("Verify Contact")) {
-		return false
-	}
-	if !r.step(x+" verifies "+y, t.Prompt("Verify contact", fps[y])) {
-		return false
-	}
-	return r.step(x+" reports "+y+" verified", t.WaitText("Contact verified:", 30*time.Second))
-}
-
-// card: n allows requests from card holders (the Privacy panel's setting 1,
-// pressed only when it is not set) and shows its contact card (k), and
-// returns the card's URI. The card prompt puts its whole text, the URI
-// included, into the box's title, which the overlay neither wraps nor
-// scrolls: on the rendered screen the dialog's rows overwrite most of it
-// (observed 2026-12-19; the card modal of queue item A7 and the "long
-// values outside titles" of A10). The URI is therefore read from the
-// terminal's raw output, and whether the screen shows it is a step of its
-// own, which fails the run.
-func (r *tnRun) card(n string) (string, bool) {
-	t := r.terms[n]
-	if !r.step(n+" opens the Privacy panel", t.OpenPrivacy()) {
-		return "", false
-	}
-	if !r.step(n+" allows requests from card holders", t.PanelSetting(testnet.PanelRequests, "CARD", "1")) {
-		return "", false
-	}
-	mark := t.Screen.RawLen()
-	if !r.step(n+" opens its contact card", t.Type("k")) {
-		return "", false
-	}
-	var c testnet.CardURI
-	err := t.WaitFor("the contact card", 30*time.Second, func(string) bool {
-		got, e := testnet.ReadCardURI(t.Screen.RawSince(mark))
-		c = got
-		return e == nil
-	})
-	if !r.step(n+" shows its contact card", err) {
-		return "", false
-	}
-	r.check(n+"'s contact card is readable on the rendered screen", r.cardOnScreen(n, c.URI))
-	// An empty answer closes the prompt; the panel is closed too, so the
-	// status line and the main screen are in view for what follows.
-	_ = t.Type(testnet.KeyEnter, testnet.KeyEsc)
-	return c.URI, true
-}
-
-// cardOnScreen reports whether the rendered screen shows the card uri.
-func (r *tnRun) cardOnScreen(n, uri string) error {
-	c, err := testnet.ReadCardURI(r.terms[n].Screen.Joined())
-	if err != nil {
-		return fmt.Errorf("%w on the rendered screen: the card prompt shows its text as the box title", err)
-	}
-	if c.URI != uri {
-		return fmt.Errorf("the screen shows another card than the terminal output")
-	}
-	return nil
-}
-
-// request: x types y's contact card into the connect prompt, which sends
-// x's request to y; y accepts it in the Privacy panel as an UNVERIFIED
-// contact, and x is told that it is accepted.
-func (r *tnRun) request(x, y, card string) bool {
-	return r.sendRequest(x, y, card) && r.acceptRequest(x, y)
-}
-
-// sendRequest: x types y's card and y sees the request.
-func (r *tnRun) sendRequest(x, y, card string) bool {
-	tf, tt := r.terms[x], r.terms[y]
-	if !r.step(x+" opens the connect prompt", tf.Type(testnet.KeyCtrlN, "2")) {
-		return false
-	}
-	if !r.step(x+" types "+y+"'s contact card", tf.Prompt("host[:port]", card)) {
-		return false
-	}
-	if !r.step(x+" sends "+y+" its request", tf.WaitText("Request sent #", 240*time.Second)) {
-		return false
-	}
-	return r.step(y+" sees the request", tt.WaitText("Contact request from ", 240*time.Second))
-}
-
-// acceptRequest: y accepts x's request and x is told.
-func (r *tnRun) acceptRequest(x, y string) bool {
-	tf, tt := r.terms[x], r.terms[y]
-	if !r.step(y+" opens the Privacy panel", tt.OpenPrivacy()) {
-		return false
-	}
-	if !r.step(y+" opens its contact requests", tt.Type("r")) {
-		return false
-	}
-	if !r.step(y+" lists "+x+"'s request", tt.WaitText("Contact requests (nothing is shown until you accept", 15*time.Second)) {
-		return false
-	}
-	if !r.step(y+" accepts "+x+"'s request as UNVERIFIED", tt.Prompt("Contact requests (", "1 a")) {
-		return false
-	}
-	if !r.step(y+" reports "+x+" accepted", tt.WaitText("as a contact (UNVERIFIED)", 30*time.Second)) {
-		return false
-	}
-	return r.step(x+" is told its request was accepted",
-		tf.WaitText("Your request was accepted: you are now contacts", 90*time.Second))
-}
-
-// connectAndChat: from connects to to by full fingerprint, then text goes
-// both ways.
-func (r *tnRun) connectAndChat(from, to, fp string) bool {
-	tf, tt := r.terms[from], r.terms[to]
-	if !r.step(from+" opens the connect prompt", tf.Type(testnet.KeyCtrlN, "2")) {
-		return false
-	}
-	if !r.step(from+" connects to "+to+" by fingerprint", tf.Prompt("host[:port]", fp)) {
-		return false
-	}
-	if !r.step(from+" is connected to "+to, tf.WaitText("Connected #", 90*time.Second)) {
-		return false
-	}
-	if !r.step(from+" sends text", tnSay(tf, "hello from "+from)) {
-		return false
-	}
-	if !r.step(to+" receives "+from+"'s text", tt.WaitText("hello from "+from, 30*time.Second)) {
-		return false
-	}
-	if !r.step(to+" replies", tnSay(tt, "reply from "+to)) {
-		return false
-	}
-	return r.step(from+" receives "+to+"'s reply", tf.WaitText("reply from "+to, 30*time.Second))
-}
-
 // tnManual is the AT-06 journey (see the scenario table): no DHT, no LAN,
 // no rendezvous, so a2 reaches a1 only through the endpoint of a1's
-// invitation, through the pinned handshake. A different identity at a1's
+// card, through the pinned handshake. A different identity at a1's
 // address is then refused: a1 is replaced by a fresh identity at the same
 // address, and a2's pinned dial to a1 fails (the new identity has no knock
 // entry for a2 and refuses the connection; a2 gets no session).
@@ -1017,11 +833,11 @@ func tnOtherIdentityRefused(r *tnRun, pinned string) {
 	if !r.step("a1's replacement is another identity", r.fingerprintDiffers("a1", pinned)) {
 		return
 	}
-	t2 := r.terms["a2"]
-	if !r.step("a2 opens the connect prompt", t2.Type(testnet.KeyCtrlN, "2")) {
+	if !r.restartApp("a2", "") {
 		return
 	}
-	if !r.step("a2 dials a1's pinned address", t2.Prompt("host[:port]", pinned)) {
+	t2 := r.terms["a2"]
+	if !r.step("a2 dials a1's pinned address", openChat(t2, pinned)) {
 		return
 	}
 	err := t2.WaitFor("the refused dial", 90*time.Second, tnDialRefused)
@@ -1103,7 +919,7 @@ func tnDHT(r *tnRun) {
 	if !r.publishEntry(entry) {
 		return
 	}
-	if !r.joinDHT("u1", "u2") {
+	if !r.tooSmallThenPublished() {
 		return
 	}
 	fps, ok := r.fingerprints("u1", "u2")
@@ -1161,7 +977,8 @@ func (r *tnRun) joinDHT(names ...string) bool {
 }
 
 // tnChurn: u1 moves from .10 to .20 and restarts, advertising the new
-// address; the address in its invitation is gone.
+// address; the address in its card is gone. u2 restarts too, so no session
+// from before the move is left to be reused.
 func tnChurn(r *tnRun, u1fp string) {
 	oldAddr := tnClientAddr["u1"]
 	l := strings.TrimSuffix(oldAddr, ".10")
@@ -1174,16 +991,17 @@ func tnChurn(r *tnRun, u1fp string) {
 		"conf_set advertised_endpoint " + newAddr + ":7853",
 	}, "\n")
 	mark := r.terms["u1"].Screen.RawLen()
-	if !r.restartApp("u1", move) {
+	if !r.restartApp("u1", move+"\n"+testnet.LogMarkScript) {
 		return
 	}
 	if !r.expectCtl(r.clients["u2"], "u2 cannot reach u1's old address", "ping -c 2 -W 2 "+oldAddr+" >/dev/null", 1, 30*time.Second) {
 		return
 	}
-	// The restarted u1 announces at its first maintenance round (the
-	// first round runs at once; the record is stored on the nodes that
-	// answer); give it a moment before u2 looks it up.
-	time.Sleep(30 * time.Second)
+	// The restarted u1 publishes at its first round, or at a later tick
+	// once it knows nodes in enough networks; then u2 can look it up.
+	if !r.waitLog("u1", "u1 publishes again after the move", `presence\.card\.announce`) {
+		return
+	}
 	if !r.step("u1's DHT runs after the restart", tnExpectContains(r.terms["u1"].Screen.RawSince(mark), "DHT participation enabled")) {
 		return
 	}
@@ -1587,12 +1405,11 @@ func tnNAT(r *tnRun) {
 	if !r.pairUp("b1", "c1", fps) {
 		return
 	}
-	if !r.relayChat("b1", "c1", fps["c1"], "fast") {
+	if !r.fastRelayChat("b1", "c1", fps["c1"]) {
 		return
 	}
 	// Relay-only (MVP-S08): b1 restarts with relay_only = on; it may reach
-	// c1 only through a relay it keeps for c1 (from c1's invitation or relay
-	// notice).
+	// c1 only through a relay it keeps for c1 (from c1's relay notice).
 	if !r.restartApp("b1", "conf_set relay_only on") {
 		return
 	}
@@ -1701,7 +1518,7 @@ func tnJourneys(r *tnRun) {
 	if !ok {
 		return
 	}
-	if !r.publishEntry(entry) {
+	if !r.publishWithNodes(entry, "s2", "s3") {
 		return
 	}
 	// J1, the first launch: every switch is off by default, so nothing
@@ -1766,7 +1583,7 @@ func tnJourneyLAN(r *tnRun) bool {
 // record; the opt-in and a later opt-out are remembered across restarts
 // (AT-16: remembered opt-in), with the LAN switch off throughout.
 func tnJourneyDHT(r *tnRun) bool {
-	if !r.step("a1 turns the DHT on in the Privacy panel", r.dhtSwitch("a1", true)) {
+	if !r.publishJourney("a1") {
 		return false
 	}
 	mark := r.terms["a1"].Screen.RawLen()
@@ -1793,7 +1610,7 @@ func tnJourneyDHT(r *tnRun) bool {
 }
 
 // tnJourneyManual is J4, the manual journey with every service down: the DNS
-// server is stopped, no DHT, no LAN, no rendezvous; an invitation's endpoint
+// server is stopped, no DHT, no LAN, no rendezvous; a card's endpoint
 // and the pinned handshake are enough.
 func tnJourneyManual(r *tnRun) bool {
 	if !r.expectCtl(r.net, "the DNS server is stopped", "dns_stop", 0, 30*time.Second) {
@@ -1813,28 +1630,20 @@ func tnJourneyManual(r *tnRun) bool {
 	return r.connectAndChat("a2", "a1", fps["a1"])
 }
 
-// relayChat: from connects to to by fingerprint and must be connected
-// through a relay; then text goes both ways.
+// relayChat: from opens its chat with to (restarted first in the fast
+// run, so no session is left) and must be connected through a relay; then
+// text goes both ways.
 func (r *tnRun) relayChat(from, to, fp, tag string) bool {
+	if tag == "fast" && !r.restartApp(from, "") {
+		return false
+	}
 	tf, tt := r.terms[from], r.terms[to]
-	if !r.step(tag+": "+from+" opens the connect prompt", tf.Type(testnet.KeyCtrlN, "2")) {
+	if !r.step(tag+": "+from+" opens its chat with "+to, openChat(tf, fp)) {
 		return false
 	}
-	if !r.step(tag+": "+from+" connects to "+to+" by fingerprint", tf.Prompt("host[:port]", fp)) {
-		return false
-	}
-	// The direct attempt at c1's invitation address times out first.
+	// The direct attempt at the address in c1's card times out first.
 	if !r.step(tag+": "+from+" is connected to "+to+" through the relay", tf.WaitText("via relay", 180*time.Second)) {
 		return false
 	}
-	if !r.step(tag+": "+from+" sends text", tnSay(tf, tag+" hello from "+from)) {
-		return false
-	}
-	if !r.step(tag+": "+to+" receives "+from+"'s text", tt.WaitText(tag+" hello from "+from, 30*time.Second)) {
-		return false
-	}
-	if !r.step(tag+": "+to+" replies", tnSay(tt, tag+" reply from "+to)) {
-		return false
-	}
-	return r.step(tag+": "+from+" receives "+to+"'s reply", tf.WaitText(tag+" reply from "+to, 30*time.Second))
+	return r.exchange(tag+": ", tag+" ", from, to, tt)
 }

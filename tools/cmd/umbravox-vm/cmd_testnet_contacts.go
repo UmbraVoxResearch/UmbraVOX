@@ -1,0 +1,315 @@
+// SPDX-License-Identifier: Apache-2.0
+package main
+
+// Pairing and chats as a user does them (A7): contact cards, the request
+// screens, verification, New Conversation. Every dialog is driven by its
+// buttons (testnet.Term.Press).
+
+import (
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/UmbraVoxResearch/UmbraVOX/tools/pkg/testnet"
+)
+
+// pairUp makes x and y accepted, verified contacts of each other:
+//
+//  1. y allows requests from card holders and shares its contact card;
+//  2. x adds the card (Add Contact), reads the preview and sends the
+//     request; y accepts it in Contact Requests, and x is told;
+//  3. both open Verify; the harness compares the safety numbers and the
+//     full fingerprints (the separate channel), and both mark verified.
+func (r *tnRun) pairUp(x, y string, fps map[string]string) bool {
+	card, ok := r.shareCard(y)
+	return ok && r.sendRequest(x, y, card, fps) && r.acceptRequest(x, y, fps) && r.verifyBoth(x, y, fps)
+}
+
+// shareCard: n allows requests from card holders (the Privacy panel's
+// setting 1, pressed only when it is not set), opens Share My Contact and
+// joins the pages of the link.
+func (r *tnRun) shareCard(n string) (string, bool) {
+	t := r.terms[n]
+	if !r.step(n+" opens the Privacy panel", t.OpenPrivacy()) {
+		return "", false
+	}
+	if !r.step(n+" allows requests from card holders", t.PanelSetting(testnet.PanelRequests, "CARD", "1")) {
+		return "", false
+	}
+	_ = t.Type(testnet.KeyEsc)
+	if !r.step(n+" opens Share My Contact", t.ContactsMenu("Share My Contact")) {
+		return "", false
+	}
+	card, err := t.ReadShare()
+	if !r.step(n+" shows its whole contact card link in pages", err) {
+		return "", false
+	}
+	_ = t.Type(testnet.KeyEsc)
+	return card, true
+}
+
+// sendRequest: x adds y's card, sees y's fingerprint in the preview and
+// sends the request; y sees it.
+func (r *tnRun) sendRequest(x, y, card string, fps map[string]string) bool {
+	tf, tt := r.terms[x], r.terms[y]
+	if !r.step(x+" opens Add Contact", tf.ContactsMenu("Add Contact")) {
+		return false
+	}
+	if !r.step(x+" pastes "+y+"'s contact card", tf.Prompt("Add Contact: paste a card or invitation link", card)) {
+		return false
+	}
+	err := showsFingerprint(tf, "Contact Card", "Fingerprint:", fps[y])
+	if !r.step(x+"'s preview shows "+y+"'s full fingerprint", err) {
+		return false
+	}
+	if !r.step(x+" sends "+y+" its request", tf.Press("Contact Card", "Send Request")) {
+		return false
+	}
+	if !r.step(x+" reports the request sent", tf.WaitText("Request sent #", 240*time.Second)) {
+		return false
+	}
+	return r.step(y+" sees the request", tt.WaitText("Contact request from ", 240*time.Second))
+}
+
+// showsFingerprint waits for the dialog to show the fingerprint want under
+// header.
+func showsFingerprint(t *testnet.Term, title, header, want string) error {
+	got := ""
+	err := t.WaitFor("a full fingerprint in the "+title+" dialog", 30*time.Second, func(s string) bool {
+		fp, e := testnet.ModalFingerprint(s, title, header)
+		got = fp
+		return e == nil
+	})
+	if err != nil {
+		return err
+	}
+	return tnExpectEqual(got, want)
+}
+
+// acceptRequest: y opens Contact Requests, views x's request, compares the
+// fingerprint and accepts; x is told.
+func (r *tnRun) acceptRequest(x, y string, fps map[string]string) bool {
+	tf, tt := r.terms[x], r.terms[y]
+	if !r.step(y+" opens Contact Requests", tt.ContactsMenu("Contact Requests")) {
+		return false
+	}
+	if !r.step(y+" lists one incoming request", tt.WaitModal("Contact Requests", "Incoming: 1 ", 15*time.Second)) {
+		return false
+	}
+	if !r.step(y+" views the request", tt.Press("Contact Requests", "View 1")) {
+		return false
+	}
+	err := showsFingerprint(tt, "Contact Request", "Fingerprint:", fps[x])
+	if !r.step(y+"'s request details show "+x+"'s full fingerprint", err) {
+		return false
+	}
+	if !r.step(y+" accepts "+x+"'s request", tt.Press("Contact Request", "Accept")) {
+		return false
+	}
+	if !r.step(y+" reports "+x+" accepted as UNVERIFIED", tt.WaitText("as a contact (UNVERIFIED)", 30*time.Second)) {
+		return false
+	}
+	return r.step(x+" is told its request was accepted",
+		tf.WaitText("Your request was accepted: you are now contacts", 90*time.Second))
+}
+
+// verifyBoth: both open Verify for the other; the shown fingerprints are
+// the other's full one and the safety numbers are equal; then both mark
+// verified.
+func (r *tnRun) verifyBoth(x, y string, fps map[string]string) bool {
+	nx, ok := r.openVerify(x, y, fps[y])
+	if !ok {
+		return false
+	}
+	ny, ok := r.openVerify(y, x, fps[x])
+	if !ok {
+		return false
+	}
+	if !r.step(x+" and "+y+" show the same safety number", tnExpectEqual(nx, ny)) {
+		return false
+	}
+	return r.markVerified(x, y, fps[y]) && r.markVerified(y, x, fps[x])
+}
+
+// openVerify opens Verify Contact of x's only contact, y, and returns the
+// safety number it shows.
+func (r *tnRun) openVerify(x, y, fp string) (string, bool) {
+	t := r.terms[x]
+	if !r.step(x+" opens Manage Contacts", t.ContactsMenu("Manage Contacts")) {
+		return "", false
+	}
+	if !r.step(x+" lists "+y, t.WaitModal("Manage Contacts", shortOf(fp), 15*time.Second)) {
+		return "", false
+	}
+	if !r.step(x+" views "+y, t.Press("Manage Contacts", "View 1")) {
+		return "", false
+	}
+	if !r.step(x+" opens Verify for "+y, t.Press("Manage Contact", "Verify")) {
+		return "", false
+	}
+	err := showsFingerprint(t, "Verify Contact", "Their fingerprint:", fp)
+	if !r.step(x+"'s Verify dialog shows "+y+"'s full fingerprint", err) {
+		return "", false
+	}
+	number, err := testnet.SafetyNumber(t.Screen.Text())
+	return number, r.step(x+" shows a safety number", err)
+}
+
+func (r *tnRun) markVerified(x, y, fp string) bool {
+	t := r.terms[x]
+	if !r.step(x+" presses Mark Verified", t.Press("Verify Contact", "Mark Verified")) {
+		return false
+	}
+	if !r.step(x+" reports "+y+" verified", t.WaitText("Contact verified: "+shortOf(fp), 30*time.Second)) {
+		return false
+	}
+	_ = t.Type(testnet.KeyEsc)
+	return true
+}
+
+// shortOf is the first eight hex digits of a full fingerprint.
+func shortOf(fp string) string { return strings.ReplaceAll(fp, ":", "")[:8] }
+
+// openChat opens New Conversation and the chat with the one accepted
+// contact, whose fingerprint is fp.
+func openChat(t *testnet.Term, fp string) error {
+	if err := t.Type(testnet.KeyCtrlN); err != nil {
+		return err
+	}
+	if err := t.WaitModal("New Conversation", shortOf(fp), 15*time.Second); err != nil {
+		return err
+	}
+	return t.Press("New Conversation", "Chat 1")
+}
+
+// connectAndChat: from restarts (no session is left), opens its chat with
+// its accepted contact to, which dials the stored contact, then text goes
+// both ways.
+func (r *tnRun) connectAndChat(from, to, fp string) bool {
+	if !r.restartApp(from, "") {
+		return false
+	}
+	tf, tt := r.terms[from], r.terms[to]
+	if !r.step(from+" opens its chat with "+to, openChat(tf, fp)) {
+		return false
+	}
+	if !r.step(from+" is connected to "+to, tf.WaitText("Connected #", 90*time.Second)) {
+		return false
+	}
+	return r.exchange("", "", from, to, tt)
+}
+
+// exchange sends text both ways; prefix names the steps and mark tells the
+// texts of one session from those of another.
+func (r *tnRun) exchange(prefix, mark, from, to string, tt *testnet.Term) bool {
+	tf := r.terms[from]
+	if !r.step(prefix+from+" sends text", tnSay(tf, mark+"hello from "+from)) {
+		return false
+	}
+	if !r.step(prefix+to+" receives "+from+"'s text", tt.WaitText(mark+"hello from "+from, 30*time.Second)) {
+		return false
+	}
+	if !r.step(prefix+to+" replies", tnSay(tt, mark+"reply from "+to)) {
+		return false
+	}
+	return r.step(prefix+from+" receives "+to+"'s reply", tf.WaitText(mark+"reply from "+to, 30*time.Second))
+}
+
+// waitLog waits for a line of n's event log after the last mark.
+func (r *tnRun) waitLog(n, name, pattern string) bool {
+	return r.expectCtl(r.clients[n], name, testnet.WaitLogScript(pattern, 240), 0, 6*time.Minute)
+}
+
+// tooSmallThenPublished is the N2 check: with DHT nodes in one network only
+// (s1's), u1's card record is held back and the client says so; once s2 and
+// u2 run (three networks) the held record is published.
+func (r *tnRun) tooSmallThenPublished() bool {
+	if !r.joinDHT("u1") {
+		return false
+	}
+	if _, ok := r.shareCard("u1"); !ok {
+		return false
+	}
+	if !r.restartApp("u1", testnet.LogMarkScript) {
+		return false
+	}
+	if !r.waitLog("u1", "u1, with DHT nodes in one network only, holds its card record back",
+		`presence\.card\.not_stored reason="not published: network too small"`) {
+		return false
+	}
+	if !r.step("u1's Privacy panel shows not published: network too small", privacyShows(r.terms["u1"], true)) {
+		return false
+	}
+	if !r.joinDHT("s2", "u2") {
+		return false
+	}
+	if !r.waitLog("u1", "u1 publishes its card record once it knows three networks", `presence\.card\.announce`) {
+		return false
+	}
+	return r.step("u1's Privacy panel no longer shows it", privacyShows(r.terms["u1"], false))
+}
+
+const tnTooSmall = "Now: not published: network too small"
+
+// privacyShows opens the Privacy panel and checks whether it says the
+// network is too small; the panel is closed afterwards.
+func privacyShows(t *testnet.Term, want bool) error {
+	if err := t.OpenPrivacy(); err != nil {
+		return err
+	}
+	t.Settle(500*time.Millisecond, 10*time.Second)
+	got := strings.Contains(t.Screen.Text(), tnTooSmall)
+	if err := t.Type(testnet.KeyEsc); err != nil {
+		return err
+	}
+	if got != want {
+		return fmt.Errorf("%q on screen: %t, expected %t", tnTooSmall, got, want)
+	}
+	return nil
+}
+
+// shareRelays: each of the two saves its relays setting again while their
+// session is open, which tells the other where it waits (a card names no
+// relay, and accepting a card request sends none); each must receive the
+// other's notice.
+func (r *tnRun) shareRelays(x, y string) bool {
+	for _, p := range [][2]string{{x, y}, {y, x}} {
+		from, to := p[0], p[1]
+		if !r.expectCtl(r.clients[to], to+" marks its event log", testnet.LogMarkScript, 0, 30*time.Second) {
+			return false
+		}
+		if !r.step(from+" saves its relays setting again", r.terms[from].SaveRelays()) {
+			return false
+		}
+		if !r.waitLog(to, to+" receives "+from+"'s relay notice", `relay\.notice\.received`) {
+			return false
+		}
+	}
+	return true
+}
+
+// publishWithNodes writes the bootstrap record and starts further DHT nodes.
+func (r *tnRun) publishWithNodes(entry string, nodes ...string) bool {
+	return r.publishEntry(entry) && r.joinDHT(nodes...)
+}
+
+// publishJourney: n makes its card, turns the DHT on and publishes the card
+// record through nodes in three networks.
+func (r *tnRun) publishJourney(n string) bool {
+	if _, ok := r.shareCard(n); !ok {
+		return false
+	}
+	if !r.expectCtl(r.clients[n], n+" marks its event log", testnet.LogMarkScript, 0, 30*time.Second) {
+		return false
+	}
+	if !r.step(n+" turns the DHT on in the Privacy panel", r.dhtSwitch(n, true)) {
+		return false
+	}
+	return r.waitLog(n, n+"'s card record is published through nodes in three networks", `presence\.card\.announce`)
+}
+
+// fastRelayChat: the two learn where the other waits, then from reaches to
+// through the relay.
+func (r *tnRun) fastRelayChat(from, to, fp string) bool {
+	return r.shareRelays(from, to) && r.relayChat(from, to, fp, "fast")
+}
