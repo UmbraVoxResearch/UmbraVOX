@@ -30,6 +30,7 @@ import Data.Word (Word8, Word64)
 import GHC.Clock (getMonotonicTime)
 
 import Test.Network.DandelionGate (runGateTests)
+import Test.Network.StemOwnNet (runOwnNetTests)
 import Test.Util (assertEq, strToBS)
 import UmbraVox.Network.Dandelion
     ( DandelionState(..)
@@ -85,7 +86,10 @@ runTests = do
         , testOwnRecordReturning
         ]
     putStrLn "[Dandelion] Running publication gate tests (N2)..."
-    results3 <- runGateTests
+    gate <- runGateTests
+    putStrLn "[Dandelion] Running own network tests (L22-01)..."
+    own <- runOwnNetTests
+    let results3 = gate ++ own
     let passed = length (filter id (results ++ results2 ++ results3))
         total  = length results + length results2 + length results3
     putStrLn $ "[Dandelion] " ++ show passed ++ "/" ++ show total ++ " passed."

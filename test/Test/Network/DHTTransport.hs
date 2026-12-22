@@ -104,7 +104,7 @@ testNameNetworks = do
     let count = networkCount (dhStem mine) =<< dialableNodes (dhRoutingTable mine)
         pingAll = do
             dt <- newDHTTransport me connect testConfig
-            setConnectedHook dt (noteConnected (dhRoutingTable mine))
+            setConnectedHook dt (\nid peer _ -> noteConnected (dhRoutingTable mine) nid peer)
             answers <- mapM (\n -> dhtSendRPC dt n (Ping (niNodeId me))) nodes
             closeDHTTransport dt
             pure (length (filter (/= Nothing) answers))
@@ -112,7 +112,7 @@ testNameNetworks = do
     -- A handshake that fails: the server has another key.
     wrong <- genNodeIdentity
     dtW <- newDHTTransport me connect testConfig
-    setConnectedHook dtW (noteConnected (dhRoutingTable mine))
+    setConnectedHook dtW (\nid peer _ -> noteConnected (dhRoutingTable mine) nid peer)
     forM_ nodes $ \n -> do
         nid <- deriveNodeId (niPublic wrong)
         dhtSendRPC dtW n { dhtNodeId = nid, dhtPublicKey = niPublic wrong } (Ping (niNodeId me))

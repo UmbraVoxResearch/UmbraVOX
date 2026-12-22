@@ -42,7 +42,7 @@ module UmbraVox.Network.DHT.Service
 import Control.Concurrent (ThreadId, forkIO, killThread, threadDelay)
 import Control.Concurrent.STM (TVar, atomically, modifyTVar', newTVarIO, readTVar, writeTVar)
 import Control.Exception (SomeException, catch, finally, try)
-import Control.Monad (foldM, void, when)
+import Control.Monad (filterM, foldM, unless, void, when)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
 import Data.Char (digitToInt, isDigit, isHexDigit)
@@ -55,14 +55,16 @@ import UmbraVox.App.Defaults (connectTimeoutUs)
 import UmbraVox.Network.DHT
     ( DHTState(..), maintain, newDHTState, publicationRetryDue, runDueFailSafes, dueChecks )
 import UmbraVox.Network.DHT.Lookup (SendRPC, iterativeFindNode)
-import UmbraVox.Network.DHT.NodeExchange (exchangeNodes, recordAnswering)
-import UmbraVox.Network.DHT.RoutingTable (noteConnected, insertNode)
-import UmbraVox.Network.DHT.Stem (installStemSender)
+import UmbraVox.Network.DHT.NodeExchange (exchangeNodes, randomSample, recordAnswering)
+import UmbraVox.Network.DHT.RoutingTable (insertNode, isConnected, noteConnected)
+import UmbraVox.Network.DHT.Stem
+    ( dialableNodes, enoughNetworks, installStemSender, noteOwnAddress, setVerifiedSource )
 import UmbraVox.Network.DHT.Transport
     ( DHTNodeIdentity(..), DHTServeLimits(..), DHTTransport, DHTTransportConfig(..)
     , closeDHTTransport, defaultDHTServeLimits, defaultDHTTransportConfig, dhtSendRPC
     , genNodeIdentity, newDHTTransport, setConnectedHook, observedAddrOf, serveDHTConnectionObserved )
-import UmbraVox.Network.DHT.Types (DHTConfig, DHTNode(..), defaultDHTConfig, deriveNodeId)
+import UmbraVox.Network.DHT.Types
+    ( DHTConfig, DHTMessage(..), DHTNode(..), defaultDHTConfig, deriveNodeId )
 import UmbraVox.Network.Transport
     ( TCPListener
     , accept
@@ -268,7 +270,11 @@ startDHTServiceWith mIdent cfg mAnnounce = do
         else do
             transport <- newDHTTransport ident (tcpConnector (dscConnectTimeoutUs cfg))
                 (dscTransport cfg)
-            setConnectedHook transport (noteConnected (dhRoutingTable st))
+            setConnectedHook transport $ \nid peer local -> do
+                noteConnected (dhRoutingTable st) nid peer
+                mapM_ (noteOwnAddress (dhStem st)) local
+            -- Only a node that answered after its handshake counts (L22-01).
+            setVerifiedSource (dhStem st) (isConnected (dhRoutingTable st))
             r <- try (listenOn (dscPort cfg))
             case r of
                 Left (e :: SomeException) -> do
@@ -363,6 +369,7 @@ maintainLoop st transport cfg mAnnounce running = go (0 :: Int)
                     `catch` \(_ :: SomeException) -> pure []
             _ <- exchangeNodes (dhRoutingTable st) sendRPC
                     `catch` \(_ :: SomeException) -> pure 0
+            verifyCandidates st sendRPC `catch` \(_ :: SomeException) -> pure ()
             now <- floor <$> getPOSIXTime
             _ <- maintain st now `catch` \(_ :: SomeException) -> pure (0, 0)
             -- A record held back (N2) may be tried again before the next
@@ -377,6 +384,19 @@ maintainLoop st transport cfg mAnnounce running = go (0 :: Int)
                 _ -> pure ()
             threadDelay (max 1 (dscMaintainSeconds cfg) * 1000000)
             go (ticks + 1)
+
+-- | While too few networks count, ask some nodes that never answered: a
+-- node heard of counts only after a handshake.
+verifyCandidates :: DHTState -> SendRPC -> IO ()
+verifyCandidates st send = do
+    nodes <- dialableNodes (dhRoutingTable st)
+    enough <- enoughNetworks (dhStem st) nodes
+    unless enough $ do
+        silent <- filterM (fmap not . isConnected (dhRoutingTable st) . dhtNodeId) nodes
+        some <- randomSample verifyPerRound silent
+        mapM_ (\n -> send n (Ping (dhSelfId st))) some
+  where
+    verifyPerRound = 8
 
 -- | How the node sends an RPC of its own (Dandelion++: forwarding a stem,
 -- storing at the closest nodes, checking a fail-safe): the outbound

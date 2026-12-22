@@ -708,6 +708,7 @@ test-suite umbravox-test
     Test.Network.Dandelion
     Test.Network.DandelionGate
     Test.Network.StemCheck
+    Test.Network.StemOwnNet
     Test.Network.StemNet
     Test.Network.DoSMitigation
     Test.Network.PeerManager

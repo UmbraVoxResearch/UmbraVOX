@@ -12,8 +12,8 @@ import UmbraVox.Network.DHT (DHTState(..))
 import UmbraVox.Network.DHT.RoutingTable (insertNode)
 import UmbraVox.Network.DHT.Service
 import UmbraVox.Network.DHT.Stem (setStemCoin)
-import UmbraVox.Network.DHT.Transport (DHTNodeIdentity(..))
-import UmbraVox.Network.DHT.Types (DHTNode(..))
+import UmbraVox.Network.DHT.Transport (DHTNodeIdentity(..), dhtSendRPC)
+import UmbraVox.Network.DHT.Types (DHTMessage(..), DHTNode(..))
 
 -- | The entries of @services@, the @i@th at 127.0.@i@.1.
 stemNetNodes :: [DHTService] -> [DHTNode]
@@ -33,13 +33,17 @@ withStemNet first (p2, p3) cfg act = do
     r3 <- startDHTService cfg { dscPort = p3, dscBootstrapNodes = [] } Nothing
     case (r2, r3) of
         (Right s2, Right s3) ->
-            (Just <$> (link [first, s2, s3] >> act [first, s2, s3]))
+            (Just <$> (link [first, s2, s3] >> greet [first, s2, s3] >> act [first, s2, s3]))
                 `finally` (stopDHTService s2 >> stopDHTService s3)
         _ -> do
             mapM_ (either (const (pure ())) stopDHTService) [r2, r3]
             putStrLn "  FAIL: the stem net did not start"
             pure Nothing
   where
+    -- A node counts for the stem only once it answered (L22-01).
+    greet services = forM_ services $ \s ->
+        forM_ (filter ((/= dhSelfId (dsvState s)) . dhtNodeId) (stemNetNodes services)) $ \n ->
+            dhtSendRPC (dsvTransport s) n (Ping (dhSelfId (dsvState s)))
     link services = forM_ services $ \s -> do
         setStemCoin (dhStem (dsvState s)) (pure True)
         mapM_ (insertNode (dhRoutingTable (dsvState s)))

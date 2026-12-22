@@ -100,7 +100,7 @@ import UmbraVox.Network.Noise
     , noiseHandshakeResponder
     )
 import UmbraVox.Network.Protocol (AppMessageType(..), appMessageTypeByte, parseAppMessageType)
-import UmbraVox.Network.TransportClass (AnyTransport, anyClose, anyRecv, anySend, anyPeerAddress)
+import UmbraVox.Network.TransportClass (AnyTransport, anyClose, anyRecv, anySend, anyPeerAddress, anyLocalAddress)
 import UmbraVox.Protocol.Encoding (getWord32BE, putWord32BE)
 
 ------------------------------------------------------------------------
@@ -248,6 +248,7 @@ data Session = Session
     , sesState     :: !(MVar NoiseState)
     , sesPeer      :: !NodeId
     , sesAddress   :: !(Maybe ByteString)  -- ^ where an outbound one went
+    , sesLocal     :: !(Maybe ByteString)  -- ^ and from which own address
     }
 
 -- | Extract the sender 'NodeId' claimed by a message.
@@ -334,8 +335,8 @@ data DHTTransport = DHTTransport
     , dtConnect  :: !(String -> IO AnyTransport)
     , dtCfg      :: !DHTTransportConfig
     , dtPool     :: !(MVar [Session])
-    , dtOnAnswer :: !(IORef (NodeId -> Maybe ByteString -> IO ()))
-        -- ^ told where each answered exchange went
+    , dtOnAnswer :: !(IORef (NodeId -> Maybe ByteString -> Maybe ByteString -> IO ()))
+        -- ^ told where each answered exchange went, and from where
     }
 
 -- | Build an outbound transport.  The connector owns address parsing
@@ -348,7 +349,7 @@ newDHTTransport
     -> IO DHTTransport
 newDHTTransport ident connect cfg = do
     pool <- newMVar []
-    onAnswer <- newIORef (\_ _ -> pure ())
+    onAnswer <- newIORef (\_ _ _ -> pure ())
     pure DHTTransport
         { dtIdentity = ident
         , dtConnect  = connect
@@ -358,8 +359,10 @@ newDHTTransport ident connect cfg = do
         }
 
 -- | Set what is told, for every exchange a node answered (after its
--- Noise handshake), the address the connection went to.
-setConnectedHook :: DHTTransport -> (NodeId -> Maybe ByteString -> IO ()) -> IO ()
+-- Noise handshake), the address the connection went to and this node's
+-- source address.
+setConnectedHook
+    :: DHTTransport -> (NodeId -> Maybe ByteString -> Maybe ByteString -> IO ()) -> IO ()
 setConnectedHook dt = writeIORef (dtOnAnswer dt)
 
 -- | Close a session, ignoring transport errors.
@@ -398,8 +401,9 @@ openSession dt node key = do
             case mSt of
                 Right (Just st) -> do
                     v <- newMVar st
+                    local <- anyLocalAddress t
                     pure (Just Session
-                        { sesTransport = t, sesState = v, sesPeer = dhtNodeId node
+                        { sesLocal = local, sesTransport = t, sesState = v, sesPeer = dhtNodeId node
                         , sesAddress = anyPeerAddress t })
                 _ -> do
                     void (try (anyClose t) :: IO (Either SomeException ()))
@@ -491,7 +495,7 @@ dhtSendRPC dt node msg = do
                 case r of
                     Right (Just resp) -> do
                         hook <- readIORef (dtOnAnswer dt)
-                        hook (dhtNodeId node) (sesAddress sess)
+                        hook (dhtNodeId node) (sesAddress sess) (sesLocal sess)
                         pure (Just resp)
                     _ -> do
                         evictSession dt (dhtNodeId node)
@@ -580,7 +584,7 @@ serveDHTConnectionObserved st ident limits observed t = do
                 Just (ns0, peerPub) -> do
                     peerId <- deriveNodeId peerPub
                     v <- newMVar ns0
-                    loop (Session t v peerId Nothing) peerPub 0 0
+                    loop (Session t v peerId Nothing Nothing) peerPub 0 0
 
     loop sess peerPub frames stores
         | frames >= slMaxFramesPerConn limits = pure ()

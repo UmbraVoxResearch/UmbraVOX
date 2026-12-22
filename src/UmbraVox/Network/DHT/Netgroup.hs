@@ -13,6 +13,7 @@ module UmbraVox.Network.DHT.Netgroup
     , netgroupOfAddress
     , netgroupOfHost
     , sockRawAddress
+    , isPrivateNetgroup
     ) where
 
 import Control.Exception (IOException, try)
@@ -38,6 +39,15 @@ netgroupOfAddress raw
         | BS.take 12 a == BS.replicate 10 0 <> BS.pack [0xff, 0xff] = v4 (BS.drop 12 a)
         | BS.take 2 a == BS.pack [0x20, 0x02] = v4 (BS.drop 2 a)
         | otherwise = Netgroup (BS.take 6 a)
+
+-- | Whether a network is one that many places use for themselves: private,
+-- link-local or carrier NAT IPv4, unique local or link-local IPv6.
+isPrivateNetgroup :: Netgroup -> Bool
+isPrivateNetgroup (Netgroup prefix) = case BS.unpack prefix of
+    [a, b, _] -> a == 10 || (a == 172 && b >= 16 && b < 32) || (a == 192 && b == 168)
+        || (a == 169 && b == 254) || (a == 100 && b >= 64 && b < 128)
+    a : b : _ -> a .&. 0xfe == 0xfc || (a == 0xfe && b .&. 0xc0 == 0x80)
+    _ -> False
 
 -- | The network of a host written as an IP literal (the address part of a
 -- node's @host:port@).  A name is no network ('Nothing'): it is never

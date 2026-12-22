@@ -1919,6 +1919,14 @@ In progress:
   complexity` 431 files, max 8, passed. Not run: `./uv build`, `./uv test`,
   `secure-mvp-strict`, `./uv check` as a whole, UAT on an installed package.
 
+**Own network excluded from the stem (lane A; 2026-12-22; L22-01):** `Stem.hs`
+`stemCandidates` (one filter), own networks from connection sources,
+advertised and learned addresses; only answered nodes count (bootstrap seeds
+counted before answering: fixed); maintenance asks silent nodes while too few;
+status "not published: need 3 other networks" (the testnet harness, where it
+matches the old text, needs the new one; not present in this tree). Tests
+`Test/Network/StemOwnNet.hs` in `dandelion`; `StemNet` nodes greet each other.
+
 **Host-named DHT nodes count for their connected network (lane A; 2026-12-22; D22-28):**
 `thPeerAddress` (TCP), a hook in `DHT/Transport.hs`, the map beside the routing
 table; test `dht-transport` `testNameNetworks` (new; no red run: new interface).

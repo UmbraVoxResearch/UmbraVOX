@@ -69,6 +69,8 @@ instance TransportHandle TCPTransport where
                         :: IO (Either SomeException ()))
     thInfo t = "tcp:" ++ renderSockAddr (tAddr t)
     thPeerAddress t = sockRawAddress (tAddr t)
+    thLocalAddress t = either (\(_ :: SomeException) -> Nothing) sockRawAddress
+        <$> try (NS.getSocketName (tSocket t))
 
 -- | Listen on the given port and accept one incoming connection.
 listen :: Int -> IO TCPTransport

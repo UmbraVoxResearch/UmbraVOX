@@ -74,7 +74,8 @@ import qualified UmbraVox.Network.DHT as DHTCore (listAnnouncedRelays)
 import UmbraVox.Network.DHT.RelayAnnounce (AnnounceEntry(..))
 import UmbraVox.Network.DHT.DNSBootstrap (lookupBootstrapSpecs)
 import UmbraVox.Network.DHT.Stem
-    ( beginPublishRound, publicationHold, publishHoldText, stemCounts, takeHoldChange )
+    ( beginPublishRound, publicationHold, publishHoldText, setDeclaredAddresses, stemCounts
+    , takeHoldChange )
 import UmbraVox.Network.DHT.Service
     ( DHTService(..), DHTServiceConfig(..), defaultDHTServiceConfig, serviceNodeSpec )
 import UmbraVox.Network.DHT.Transport
@@ -777,6 +778,10 @@ presenceAnnounceHook cfg st transport = do
     -- reach record can name one when none is advertised (bounded; a
     -- round that fails leaves the record without it).
     _ <- learnCardReachAddress cfg st transport
+    -- L22-01: the stem uses no node of a network this node is seen at.
+    advertised <- readIORef (cfgAdvertisedEndpoints cfg)
+    learned <- readIORef (cfgLearnedEndpoint cfg)
+    setDeclaredAddresses (dhStem st) (map invHost (advertised ++ maybe [] pure learned))
     mInputs <- presenceInputs cfg
     case mInputs of
         Nothing -> pure ()

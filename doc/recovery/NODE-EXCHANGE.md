@@ -151,7 +151,7 @@ and the relay limit; `Network/DHT.hs` what a node does with a record.
   the fail-safe list full, or when neither acknowledges, the record is held
   back: nothing is stored from the node's own address, nothing is kept, and
   the status line and the Privacy panel say why (for example "not
-  published: network too small"). The next maintenance round tries again
+  published: need 3 other networks"). The next maintenance round tries again
   once 3 networks are known. A record sent and not found
   ("not confirmed") gets one such early round per announce period (900 s) at
   most, then waits for the period. `presence.announce` counts `stemmed_total` and
@@ -317,6 +317,22 @@ and the relay limit; `Network/DHT.hs` what a node does with a record.
   exchange it answered after its Noise handshake, kept beside its routing
   table entry, replaced at each, dropped with it. Numeric addresses count as
   written. So many names of one machine count once.
+- **Own network (L22-01; 2026-12-22).** One filter wherever the stem graph is
+  built (the gate, the successors of own and relayed records, the retry and
+  the arrival check's first hop): a node counts only after it answered an
+  exchange following its Noise handshake (so no unanswered seed or hearsay
+  entry), and never when it is in this node's own network: the /24 or /48 of
+  the source address of its latest connections (16 remembered), of its
+  advertised endpoints and of its verified learned address. A peer's report
+  can only exclude. Once any public node is known, private, link-local, ULA
+  and CGNAT nodes do not count either; with only private ones known they count
+  by their own prefixes. Fewer than 3 other networks: held back. A successor
+  that falls into an own network is replaced at once. While too few count,
+  maintenance asks up to 8 silent nodes each round. **Not excluded:** the own
+  public address behind a NAT that is neither advertised nor learned; a local
+  network wider than a /24 (or /48); addresses reached through some VPNs or
+  several uplinks; names are not looked up. The arrival check's later hops are
+  chosen by those nodes under their own filter.
 - Not built: section 5 (N1, N2, N3); the test-network `dht` scenario with
   a dropping stem node (MVP-09).
 
@@ -332,7 +348,7 @@ and the relay limit; `Network/DHT.hs` what a node does with a record.
   several nodes of one attacker on one subnet do not count as many. With
   too few, the record goes through the user's relay if there is one;
   otherwise it is not published until there are enough, and the status
-  says "not published: network too small". Connecting out, open sessions,
+  says "not published: need 3 other networks". Connecting out, open sessions,
   invitation addresses and queued messages are unaffected.
 - **N3:** MVP: publications hidden; fewer lookups (cached, and made when a
   reconnect fails) and decoy lookups for random keys. MVP2: lookups through

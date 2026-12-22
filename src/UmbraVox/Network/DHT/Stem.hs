@@ -50,7 +50,7 @@
 --   D22-07).
 -- * The gate (N2): a node publishes its own record only through a stem,
 --   and only while its dialable nodes are of at least 'minStemNetworks'
---   networks.  Otherwise, and when no successor acknowledges or the
+--   networks other than its own ('stemCandidates', L22-01).  Otherwise, and when no successor acknowledges or the
 --   fail-safe list is full, the record is held back ('PublishHold') and
 --   the user is told; it is never stored from the node's own address.
 -- * Limits: a sender may bring at most 'publishBudget' records through
@@ -76,6 +76,10 @@ module UmbraVox.Network.DHT.Stem
     , enoughNetworks
     , networkCount
     , setConnectedSource
+    , setVerifiedSource
+    , noteOwnAddress
+    , setDeclaredAddresses
+    , ownNetworks
     , PublishHold(..)
     , publishHoldText
     , beginPublishRound
@@ -114,17 +118,19 @@ module UmbraVox.Network.DHT.Stem
     ) where
 
 import Control.Concurrent.MVar (MVar, newMVar, withMVar)
-import Control.Monad (filterM)
+import Control.Monad (filterM, forM_)
 import qualified Data.ByteString as BS
 import Data.IORef
 import Data.List (partition, sortOn)
 import qualified Data.Map.Strict as Map
 import Data.Time.Clock.POSIX (getPOSIXTime)
+import Data.Maybe (catMaybes)
 import Data.Word (Word64)
 
 import UmbraVox.Network.Dandelion (coinFlip, uniformIndex)
 import UmbraVox.Network.DHT.Lookup (SendRPC)
-import UmbraVox.Network.DHT.Netgroup (Netgroup, netgroupOfAddress, netgroupOfHost)
+import UmbraVox.Network.DHT.Netgroup
+    ( Netgroup, isPrivateNetgroup, netgroupOfAddress, netgroupOfHost )
 import UmbraVox.Network.DHT.NodeExchange (addressHost, isDialable, randomSample)
 import UmbraVox.Network.DHT.Record (SignedRecord(..), decodeRecord)
 import UmbraVox.Network.DHT.RoutingTable (RoutingTable(..))
@@ -210,7 +216,7 @@ data PublishHold
 
 -- | What the user is told.
 publishHoldText :: PublishHold -> String
-publishHoldText HoldNetworks = "not published: network too small"
+publishHoldText HoldNetworks = "not published: need 3 other networks"
 publishHoldText HoldSilent = "not published: the first nodes did not answer"
 publishHoldText HoldBusy = "not published: too many records in passing"
 publishHoldText HoldUnconfirmed =
@@ -241,6 +247,13 @@ data StemState = StemState
         -- ^ the coin that raises a hop count ('bumpHops')
     , ssConnected :: !(IORef (NodeId -> IO (Maybe BS.ByteString)))
         -- ^ where a connection to a node went ('setConnectedSource')
+    , ssVerified :: !(IORef (NodeId -> IO Bool))
+        -- ^ whether a node completed a handshake ('setVerifiedSource'):
+        --   every node unless the service says otherwise
+    , ssOwnLocal :: !(IORef [Netgroup])
+        -- ^ networks of the latest source addresses of connections
+    , ssOwnDeclared :: !(IORef [Netgroup])
+        -- ^ networks of the advertised and the learned addresses
     , ssChecks :: !CheckState
         -- ^ the arrival checks ("UmbraVox.Network.DHT.StemCheck")
     , ssSend :: !(IORef (Maybe SendRPC))
@@ -266,7 +279,8 @@ newStemState = StemState
     <$> newIORef 0 <*> newIORef [] <*> newIORef Map.empty <*> newMVar ()
     <*> newIORef (coinFlip stemFluffProbability) <*> newIORef wallClock
     <*> newIORef (coinFlip stemHopBumpProbability)
-    <*> newIORef (const (pure Nothing)) <*> newCheckState
+    <*> newIORef (const (pure Nothing)) <*> newIORef (const (pure True))
+    <*> newIORef [] <*> newIORef [] <*> newCheckState
     <*> newIORef Nothing <*> newIORef [] <*> newIORef Map.empty <*> newIORef (0, 0)
     <*> newIORef Map.empty <*> newIORef Nothing <*> newIORef Nothing
 
@@ -292,6 +306,31 @@ bumpHops ss limit hops = do
 -- | Say where to find the address a connection to a node went to.
 setConnectedSource :: StemState -> (NodeId -> IO (Maybe BS.ByteString)) -> IO ()
 setConnectedSource ss = writeIORef (ssConnected ss)
+
+-- | Say which nodes completed an authenticated handshake: only those count.
+setVerifiedSource :: StemState -> (NodeId -> IO Bool) -> IO ()
+setVerifiedSource ss = writeIORef (ssVerified ss)
+
+-- | Networks remembered of the source addresses of connections.
+maxOwnLocal :: Int
+maxOwnLocal = 16
+
+-- | A connection of this node left from this address: its network is this
+-- node's own (L22-01).
+noteOwnAddress :: StemState -> BS.ByteString -> IO ()
+noteOwnAddress ss raw = forM_ (netgroupOfAddress raw) $ \g ->
+    atomicModifyIORef' (ssOwnLocal ss) (\gs -> (take maxOwnLocal (g : filter (/= g) gs), ()))
+
+-- | The hosts this node advertises or has learned it is seen at, replacing
+-- those said before.  Only IP literals count; nothing is looked up.  A
+-- learned address is a peer's report: it can only exclude nodes.
+setDeclaredAddresses :: StemState -> [String] -> IO ()
+setDeclaredAddresses ss hosts =
+    mapM netgroupOfHost hosts >>= writeIORef (ssOwnDeclared ss) . catMaybes
+
+-- | The networks that are this node's own.
+ownNetworks :: StemState -> IO [Netgroup]
+ownNetworks ss = (++) <$> readIORef (ssOwnLocal ss) <*> readIORef (ssOwnDeclared ss)
 
 -- | The network of a node: of its address when that is an IP literal, else
 -- (a host name) of where a connection to it really went, and none before
@@ -330,14 +369,27 @@ dialableNodes rt = do
     buckets <- readIORef (rtBuckets rt)
     filterM isDialable [n | b <- buckets, n <- kbEntries b, dhtNodeId n /= rtSelf rt]
 
--- | The nodes by network ('netgroupOfNode'); a node of no network is in
--- none.
+-- | The nodes a stem may use, each with its network (L22-01): connected
+-- ('setVerifiedSource'), of a network, not of this node's own; and once a
+-- node of a public network is known, not of a private one either (the
+-- node may be behind the same NAT).  One rule for own and relayed records,
+-- so a successor cannot tell them apart.
+stemCandidates :: StemState -> [DHTNode] -> IO [(Netgroup, DHTNode)]
+stemCandidates ss nodes = do
+    verified <- readIORef (ssVerified ss)
+    connected <- filterM (verified . dhtNodeId) nodes
+    tagged <- catMaybes <$> mapM tag connected
+    own <- ownNetworks ss
+    let public = any (not . isPrivateNetgroup . fst) tagged
+    pure [ c | c@(g, _) <- tagged, g `notElem` own, not (public && isPrivateNetgroup g) ]
+  where
+    tag n = fmap (\g -> (g, n)) <$> netgroupOfNode ss n
+
+-- | The candidates by network.
 networkGroups :: StemState -> [DHTNode] -> IO [[DHTNode]]
 networkGroups ss nodes = do
-    tagged <- mapM tag nodes
-    pure (Map.elems (Map.fromListWith (++) [(g, [n]) | (Just g, n) <- tagged]))
-  where
-    tag n = (\g -> (g, n)) <$> netgroupOfNode ss n
+    tagged <- stemCandidates ss nodes
+    pure (Map.elems (Map.fromListWith (++) [(g, [n]) | (g, n) <- tagged]))
 
 -- | How many networks the nodes are of.
 networkCount :: StemState -> [DHTNode] -> IO Int
@@ -361,6 +413,8 @@ rotateIfDue ss nodes now = withMVar (ssLock ss) $ \_ -> do
     groups <- networkGroups ss nodes
     let due = start == 0 || now >= start + stemEpochSeconds
             || length current < min stemSuccessorCount (length groups)
+            -- One now in an own network goes at once.
+            || any ((`notElem` concatMap (map dhtNodeId) groups) . dhtNodeId) current
     if not due
         then pure False
         else do

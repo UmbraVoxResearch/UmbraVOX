@@ -34,6 +34,15 @@ Go tools: complexity gate, host nix (queue B14, part 4, D22-13; 2026-12-22; UNRE
 Test network pairs by contact cards (2026-12-22; UNRELEASED)
 - Pairing by contact card and safety-number comparison; the DHT scenarios
   follow the three-networks publication rule. Not run yet.
+Your own network is not used to publish your records (lead decision L22-01; 2026-12-22; UNRELEASED)
+- Nodes in your own network (/24, IPv6 /48: where your connections leave
+  from, and the addresses you advertise or were seen at) no longer count and
+  are never the first node of a record, yours or one passed on. Once a public
+  node is known, private-network nodes do not count either.
+- A node counts only after it answered: a bootstrap node that never did no
+  longer counts.
+- The status line now says "not published: need 3 other networks".
+
 A DHT node listed by host name counts for its connected network (D22-28; 2026-12-22; UNRELEASED)
 - It counted for no network. It now counts for the network of the address
   the connection to it really went to, after its handshake, never for its
