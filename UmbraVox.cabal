@@ -211,6 +211,7 @@ library
       UmbraVox.Network.DHT.RPC
       UmbraVox.Network.DHT.Lookup
       UmbraVox.Network.DHT.NodeExchange
+      UmbraVox.Network.DHT.Netgroup
       UmbraVox.Network.DHT.Stem
       UmbraVox.Network.DHT.Store
       UmbraVox.App.MVPGate

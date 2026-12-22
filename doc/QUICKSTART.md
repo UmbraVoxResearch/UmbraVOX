@@ -77,7 +77,9 @@ configuration file and from command switches; a switch wins over the file.
   by the handshake against the key it names when a
   client connects to it. The list is the view of three of your DHT nodes
   and each answers a listing once a minute; nodes keep an announcement for
-  an hour. Internet discovery must be on to list.
+  an hour. A node lists at most two relays from one network (address
+  range), so relays behind one address share those places. Internet
+  discovery must be on to list.
 
 ## Identity store passphrase (read before creating one)
 

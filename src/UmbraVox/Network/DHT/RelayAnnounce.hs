@@ -32,7 +32,8 @@
 -- into a listing.
 --
 -- Every node keeps an index of the announcements it stored (bounded,
--- newest first) and answers a 'ListRelays' request with the fresh ones
+-- newest first, at most 'maxRelayPerNetwork' from one network, so that one
+-- machine with many identities cannot fill it) and answers a 'ListRelays' request with the fresh ones
 -- ('announcedRecords'); a client merges the answers of a few nodes and
 -- checks every record itself ('UmbraVox.Network.DHT.listAnnouncedRelays').
 module UmbraVox.Network.DHT.RelayAnnounce
@@ -55,7 +56,9 @@ module UmbraVox.Network.DHT.RelayAnnounce
       -- * What a node keeps
     , RelayAnnounceIndex
     , newRelayAnnounceIndex
+    , AnnounceSource(..)
     , maxRelayAnnounces
+    , maxRelayPerNetwork
     , maxRelayReply
     , maxRelayReplyBytes
     , rememberAnnouncement
@@ -69,12 +72,15 @@ import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as C8
 import Data.Char (isAscii, isAlphaNum)
 import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef)
+import Data.List (sortOn)
+import qualified Data.Map.Strict as Map
 import Data.Word (Word64)
 
 import qualified UmbraVox.Crypto.Generated.FFI.Ed25519Extended as Ed25519FFI
 import qualified UmbraVox.Crypto.Generated.FFI.HKDF as HKDFFFI
 import qualified UmbraVox.Crypto.Generated.FFI.SHA256 as SHA256FFI
 import UmbraVox.Crypto.ConstantTime (constantEq)
+import UmbraVox.Network.DHT.Netgroup (Netgroup)
 import UmbraVox.Network.DHT.NodeExchange (SampleLimiter, admitSample, newSampleLimiter)
 import UmbraVox.Network.DHT.Record
     ( RecordError(..), SignedRecord(..), decodeRecord, signRecord, verifyRecord )
@@ -242,17 +248,39 @@ checkAnnouncement key raw now =
 -- What a node keeps
 ------------------------------------------------------------------------
 
+-- | Where an announcement a node keeps came from: its own, or the network
+-- of the address the transport saw the 'Store' come from.  Never anything
+-- the record claims (its host is where a client would dial, unchecked).
+data AnnounceSource
+    = AnnounceOwn                    -- ^ this node's own publication
+    | AnnounceFrom !Netgroup         -- ^ a direct 'Store' from this network
+    deriving stock (Eq, Ord, Show)
+
+-- | One entry of the index.
+data Kept = Kept
+    { keptSource :: !AnnounceSource
+    , keptKey    :: !BS.ByteString   -- ^ slot key
+    , keptRaw    :: !BS.ByteString   -- ^ raw record
+    }
+
 -- | Announcements a node remembers answering 'ListRelays' with (the
--- stored value is in the value store): @(slot key, raw record)@, newest
--- first, and who was last answered.
+-- stored value is in the value store), newest first, and who was last
+-- answered.
 data RelayAnnounceIndex = RelayAnnounceIndex
-    { raiEntries :: !(IORef [(BS.ByteString, BS.ByteString)])
+    { raiEntries :: !(IORef [Kept])
     , raiLimiter :: !SampleLimiter
     }
 
--- | Most announcements remembered; past it the oldest go.
+-- | Most announcements remembered; past it the oldest entry of the network
+-- with the most entries goes.
 maxRelayAnnounces :: Int
 maxRelayAnnounces = 32
+
+-- | Most announcements remembered from one network (owner decision
+-- 2026-12-22); past it the oldest of that network goes.  A node's own
+-- announcement is not counted.
+maxRelayPerNetwork :: Int
+maxRelayPerNetwork = 2
 
 -- | Most records in a 'ListRelaysReply'.
 maxRelayReply :: Int
@@ -267,47 +295,90 @@ maxRelayReplyBytes = 3000
 newRelayAnnounceIndex :: IO RelayAnnounceIndex
 newRelayAnnounceIndex = RelayAnnounceIndex <$> newIORef [] <*> newSampleLimiter
 
--- | Remember an announcement this node kept: newest first, one per slot
--- key (a relay's next publication replaces its last), at most
--- 'maxRelayAnnounces'.
-rememberAnnouncement :: RelayAnnounceIndex -> BS.ByteString -> BS.ByteString -> IO ()
-rememberAnnouncement idx key raw =
+-- | Remember an announcement this node kept: newest first, one per slot key
+-- (a relay's next publication replaces its last, also from another network,
+-- and never costs another relay its place while it stays), at most
+-- 'maxRelayPerNetwork' per network and 'maxRelayAnnounces' in all.  The
+-- whole decision is one atomic update, so 'Store's arriving together
+-- cannot pass either bound.
+rememberAnnouncement
+    :: RelayAnnounceIndex -> AnnounceSource -> BS.ByteString -> BS.ByteString -> IO ()
+rememberAnnouncement idx source key raw =
     atomicModifyIORef' (raiEntries idx) $ \entries ->
-        ( take maxRelayAnnounces ((key, raw) : filter ((/= key) . fst) entries)
-        , () )
+        let others = filter ((/= key) . keptKey) entries
+        in (boundTotal (boundNetwork source (Kept source key raw : others)), ())
+
+-- | At most 'maxRelayPerNetwork' entries of @source@'s network, the newest
+-- ones; other entries, and a node's own, are left as they are.
+boundNetwork :: AnnounceSource -> [Kept] -> [Kept]
+boundNetwork AnnounceOwn entries = entries
+boundNetwork source entries = go maxRelayPerNetwork entries
+  where
+    go _ [] = []
+    go room (e : es)
+        | keptSource e /= source = e : go room es
+        | room > 0 = e : go (room - 1) es
+        | otherwise = go room es
+
+-- | At most 'maxRelayAnnounces' entries (one is added at a time, so at most
+-- one goes): the oldest of the networks that hold the most, never a node's
+-- own while another network has an entry.
+boundTotal :: [Kept] -> [Kept]
+boundTotal entries
+    | length entries <= maxRelayAnnounces = entries
+    | otherwise = case break crowded (reverse entries) of
+        (newer, _ : older) -> reverse (newer ++ older)
+        (_, []) -> take maxRelayAnnounces entries
+  where
+    counts = Map.fromListWith (+)
+        [ (keptSource e, 1 :: Int) | e <- entries, keptSource e /= AnnounceOwn ]
+    most = maximum (0 : Map.elems counts)
+    crowded e = Map.lookup (keptSource e) counts == Just most
+
+-- | The order to serve in: the newest entry of every network first, then
+-- the second of every network, newest first within each turn.
+oneNetworkFirst :: [Kept] -> [Kept]
+oneNetworkFirst = map snd . sortOn fst . rank Map.empty
+  where
+    rank _ [] = []
+    rank seen (e : es) =
+        let turn = Map.findWithDefault (0 :: Int) (keptSource e) seen
+        in (turn, e) : rank (Map.insert (keptSource e) (turn + 1) seen) es
 
 -- | What the index holds, newest first: @(slot key, raw record)@.  For
 -- tests and diagnostics; a listing goes through 'announcedRecords'.
 keptAnnouncements :: RelayAnnounceIndex -> IO [(BS.ByteString, BS.ByteString)]
-keptAnnouncements idx = readIORef (raiEntries idx)
+keptAnnouncements idx =
+    map (\e -> (keptKey e, keptRaw e)) <$> readIORef (raiEntries idx)
 
 -- | Whether to answer this requester's 'ListRelays' now (one per
 -- requester per interval, as for 'SampleNodes'); records the answer.
 admitAnnounceList :: RelayAnnounceIndex -> NodeId -> Word64 -> IO Bool
 admitAnnounceList idx requester now = admitSample (raiLimiter idx) requester now
 
--- | The fresh announcements, newest first: at most 'maxRelayReply'
--- records, together at most 'maxRelayReplyBytes' bytes.  A record that no
--- longer checks (expired, or the clock moved) leaves the index, and only
--- that one does: the checks run outside the 'IORef', and an announcement
--- remembered meanwhile (its own 'atomicModifyIORef'') stays.
+-- | The fresh announcements to serve ('oneNetworkFirst'): at most
+-- 'maxRelayReply' records, together at most 'maxRelayReplyBytes' bytes.  A
+-- record that no longer checks (expired, or the clock moved) leaves the
+-- index, and only that one does: the checks run outside the 'IORef', and an
+-- announcement remembered meanwhile (its own 'atomicModifyIORef'') stays.
 announcedRecords :: RelayAnnounceIndex -> Word64 -> IO [BS.ByteString]
 announcedRecords idx now = do
     entries <- readIORef (raiEntries idx)
-    (fresh, stale) <- foldM keep ([], []) entries
+    (fresh, stale) <- foldM check ([], []) entries
     -- Forget exactly what was found stale (the same key and raw), not the
     -- list read above: an announcement remembered during the checks
     -- ('rememberAnnouncement') stays.
     atomicModifyIORef' (raiEntries idx)
-        (\cur -> (filter (`notElem` stale) cur, ()))
-    -- The fold prepends, so 'fresh' is oldest first; serve the newest.
-    pure (takeWithin maxRelayReplyBytes (map snd (take maxRelayReply (reverse fresh))))
+        (\cur -> (filter (\e -> (keptKey e, keptRaw e) `notElem` stale) cur, ()))
+    -- The fold prepends, so 'fresh' is oldest first.
+    let serve = take maxRelayReply (oneNetworkFirst (reverse fresh))
+    pure (takeWithin maxRelayReplyBytes (map keptRaw serve))
   where
-    keep (fresh, stale) (key, raw) = do
-        ok <- checkAnnouncement key raw now
+    check (fresh, stale) e = do
+        ok <- checkAnnouncement (keptKey e) (keptRaw e) now
         pure $ case ok of
-            Nothing -> (fresh, (key, raw) : stale)
-            Just _ -> ((key, raw) : fresh, stale)
+            Nothing -> (fresh, (keptKey e, keptRaw e) : stale)
+            Just _ -> (e : fresh, stale)
     takeWithin _ [] = []
     takeWithin room (raw : rest)
         | BS.length raw > room = []

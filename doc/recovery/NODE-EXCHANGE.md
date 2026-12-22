@@ -159,7 +159,9 @@ and the relay limit; `Network/DHT.hs` what a node does with a record.
   choice is Dandelion++'s (it chooses per transaction); the owner
   confirms it or asks for the fixed successor back (open, below).
 - A node relays a record only from a transport-authenticated sender (Noise
-  IK), only a presence v2 record under its own slot key, well signed and
+  IK), only a presence v2 record under its own slot key (a relay
+  announcement, which `Store` also keeps, is refused: since 2026-12-22,
+  section 5), well signed and
   fresh (the checks of `Store`; the replay window is not written at a
   relay that forwards, one that fluffs keeps the record and writes it),
   and within its budget (`admitRelay`): 120 records per sender per
@@ -323,16 +325,32 @@ values (all T01/T03 open for review before the wire freeze):
   relay fails there and is never used.
 - **Storage.** A plain `Store` at the closest nodes (`fluffKeeping`, kept
   here too), not through a Dandelion++ stem: a public relay announces its
-  own address. `Store` and `StemStore` share one check (`checkedRecord`):
-  by namespace, a relay announcement under its own slot (`checkAnnouncement`:
-  fresh, well signed, payload decodes) or a presence v2 record under its
-  slot; the replay window is written for both.
+  own address. A `Store` passes one check (`checkedRecord`): by namespace,
+  a relay announcement under its own slot (`checkAnnouncement`: fresh,
+  well signed, payload decodes) or a presence v2 record under its slot;
+  the replay window is written for both. A `StemStore` passes the same
+  check and then refuses a relay announcement (since 2026-12-22; until
+  then it was admitted), so an announcement only ever arrives directly.
+- **One network's share (owner decision 2026-12-22; A5 part 6).** A node
+  indexes an announcement only when a `Store` brought it from an address
+  the node's transport observed, and counts it against that address's
+  network: IPv4 /24, IPv6 /48, an IPv4-mapped or 6to4 address as the /24
+  inside it (`Network/DHT/Netgroup.hs`; private and loopback addresses
+  alike, no exception). Never anything the record claims: the announced
+  host is not looked at. At most 2 entries per network (the oldest of
+  that network goes); with 32 held, the oldest entry of the most
+  represented network goes; a slot's next record replaces its entry and
+  counts where it came from now; the node's own announcement is not
+  counted and not displaced. A listing serves the newest of every network
+  first, then the second. No observed address: the value is kept but not
+  listed. All decided in one atomic update. T01/T03: the prefix lengths
+  and the quota.
 - **The listing.** New DHT messages `ListRelays` (0x0D: NodeId) and
   `ListRelaysReply` (0x0E: NodeId + count(1) + [len(2) + raw record]; at
   most 8 records of at most 2048 bytes, 3000 bytes together; a count over
   8, a record over 2048 bytes and trailing bytes do not decode). A node
   keeps an index of the announcements it stored (at most 32, newest first,
-  one per slot; a record that is no longer fresh leaves it at the next
+  one per slot, two per network as above; a record that is no longer fresh leaves it at the next
   listing, and only that record: an announcement kept during those checks
   stays) and answers at most once per requester per 60 s (as
   `SampleNodes`; a refused request gets an empty list, which the client's
@@ -353,18 +371,22 @@ values (all T01/T03 open for review before the wire freeze):
 - **Residual.** A record under a key that is not its own slot is kept
   nowhere (`checkedRecord`), but anyone may announce under a slot of its
   own, and Sybil announcements are expected: the user's approval is the
-  mitigation for use, not for finding (an attacker holding 32 identities
-  can sign and re-store a record each continuously, so the index (32,
-  newest first) and the listing (the first 8) of every storer show only
-  its relays and honest announcements are crowded out of discovery; an
-  owner item next to the Sybil note: one entry per announcing address, or
-  a larger served sample); a record may name a real relay's key at a wrong
-  host (fails at the handshake, confusion only); the listing is the view of
-  three nodes, their answers taken in turn (the first record of each, then
-  the second), so one bad peer among those asked cannot fill the 8 shown and
-  hide the others' (this does not help against 32 identities that fill the
-  index of every node); a listing within the 60 s interval of the same nodes may
-  come back empty, and the status says so.
+  mitigation for use, not for finding. One network fills at most 2 places
+  of an index, but an attacker with many networks (many /24s or /48s; a
+  single IPv6 /32 holds 65536 /48s) can still crowd honest relays out of
+  discovery. The quota is on where the `Store` came from, not on where the
+  announced relay is. A third party that stores a copy of a relay's record
+  at a node before the relay does places it in its own network's share
+  (the relay's own `Store` of it is then a replay) and can evict it with
+  two of its own, until the relay's next publication (900 s). Relays behind
+  one NAT or in one /24 share 2 places. A record that is not listed (no
+  room, no observed address) is still kept in the value store, whose 2048
+  places have no per-network share. A record may name a real relay's key at
+  a wrong host (fails at the handshake, confusion only); the listing is the
+  view of three nodes, their answers taken in turn (the first record of
+  each, then the second), so one bad peer among those asked cannot fill the
+  8 shown and hide the others'; a listing within the 60 s interval of the
+  same nodes may come back empty, and the status says so.
 
 ## 6. Acceptance
 

@@ -89,10 +89,12 @@ import UmbraVox.Network.DHT.Presence
     , presenceNamespace, sealPresence, slotStorageKey )
 import UmbraVox.Network.DHT.NodeExchange (randomSample)
 import UmbraVox.Network.DHT.RelayAnnounce
-    ( AnnounceEntry(..), RelayAnnounceIndex, admitAnnounceList, announcedRecords
+    ( AnnounceEntry(..), AnnounceSource(..), RelayAnnounceIndex, admitAnnounceList, announcedRecords
     , announceSlotKey, checkAnnouncement, maxRelayReply, newRelayAnnounceIndex
     , rememberAnnouncement, relayAnnounceNamespace, signAnnouncement )
 import UmbraVox.Crypto.ConstantTime (constantEq)
+import UmbraVox.Network.DHT.Netgroup (netgroupOfAddress)
+import UmbraVox.Network.DHT.RPC (decodeObservedAddr)
 import UmbraVox.Network.DHT.Stem
 import UmbraVox.Network.DHT.Types
     ( NodeId(..)
@@ -370,7 +372,7 @@ trySuccessors st key record (s : rest) sendRPC = do
 fluffKeeping :: DHTState -> ByteString -> SignedRecord -> SendRPC
              -> IO (Either RecordError (Bool, Int))
 fluffKeeping st key record sendRPC = do
-    kept <- keepRecordE st key record
+    kept <- keepRecordE st (Just AnnounceOwn) key record
     case kept of
         Left RecordReplay -> pure (Left RecordReplay)
         _ -> do
@@ -412,8 +414,9 @@ closestNodes st key = do
 -- its fail-safe and the record reaches the DHT through it.  Otherwise the
 -- sender must be authenticated by the transport, the record passes
 -- 'checkedRecord' and the sender is within its budget ('admitRelay':
--- one per sender at every hop, the hop count being the sender's claim);
--- nothing of a refused record is kept or relayed.  An admitted record is
+-- one per sender at every hop, the hop count being the sender's claim).
+-- A relay announcement is refused: only presence records travel a stem.
+-- Nothing of a refused record is kept or relayed.  An admitted record is
 -- routed ('routeRecord'): fluffed here or forwarded.
 relayStem
     :: DHTState
@@ -433,6 +436,9 @@ relayStem st mSender sender key value hops now = do
             case mRecord of
                 Nothing -> pure StemRefused
                 Just record
+                    -- A relay announcement is stored by its announcer
+                    -- alone: the index counts the network it came from.
+                    | srNamespace record == relayAnnounceNamespace -> pure StemRefused
                     | hops > maxStemHops -> pure StemRefused
                     | otherwise -> do
                         allowed <- case mSender of
@@ -501,7 +507,8 @@ acknowledged _                = False
 -- own work).  A record the replay window refuses is not sent on.
 fluffHere :: DHTState -> ByteString -> SignedRecord -> IO ()
 fluffHere st key record = do
-    kept <- keepRecord st key record
+    -- Presence only ('relayStem' refuses announcements): nothing to index.
+    kept <- keepRecord st Nothing key record
     mSend <- readIORef (ssSend (dhStem st))
     case (kept, mSend) of
         (True, Just send) -> void (forkIO (void (fluffRecord st key record send)))
@@ -725,7 +732,8 @@ dispatchMessage st msg mSender mObserved now =
             -- fresh and well signed ('checkedRecord'), are kept, and
             -- only once (the replay window).  A refused one is not
             -- answered; the transport acknowledges it like an accepted one.
-            checkedThen st key value now (void . keepRecord st key)
+            checkedThen st key value now
+                (void . keepRecord st (announceSource mObserved) key)
 
         -- Dandelion++ (NODE-EXCHANGE.md section 4): a record on its way
         -- through a stem, relayed or fluffed ('relayStem'); acknowledged
@@ -782,6 +790,13 @@ checkedRecord _st key value now =
                     else verifyRecord record now
                 pure (either (const Nothing) (const (Just record)) verified)
 
+-- | Where a 'Store' came from, for the announcement index: the network of
+-- the address the transport saw, 'Nothing' (not indexed) when it saw none.
+announceSource :: Maybe ByteString -> Maybe AnnounceSource
+announceSource mObserved = do
+    (_, address) <- decodeObservedAddr =<< mObserved
+    AnnounceFrom <$> netgroupOfAddress address
+
 -- | 'checkedRecord', then what to do with the record.
 checkedThen :: DHTState -> ByteString -> ByteString -> Word64
             -> (SignedRecord -> IO ()) -> IO (Maybe DHTMessage)
@@ -794,22 +809,27 @@ checkedThen st key value now act = do
 -- | Keep a checked record: the replay window first (a record seen before
 -- from this owner is refused), then the store under its expiry.  The
 -- window's refusal is returned ('keepRecord' turns it into 'False').
-keepRecordE :: DHTState -> ByteString -> SignedRecord -> IO (Either RecordError ())
-keepRecordE st key record = do
+keepRecordE :: DHTState -> Maybe AnnounceSource -> ByteString -> SignedRecord
+            -> IO (Either RecordError ())
+keepRecordE st mSource key record = do
     replay <- checkAndRecord (dhReplay st) record
     case replay of
         Left e -> pure (Left e)
         Right () -> do
             _ <- localStore (dhStore st) key (encodeRecord record) (srExpiry record)
             -- A relay announcement this node kept is also what it lists
-            -- (N1); the index drops it when it is no longer fresh.
+            -- (N1), within the bound of its source's network; one from an
+            -- address nobody observed is not listed.  The index drops it
+            -- when it is no longer fresh.
             when (srNamespace record == relayAnnounceNamespace) $
-                rememberAnnouncement (dhRelayAnnounces st) key (encodeRecord record)
+                mapM_ (\source -> rememberAnnouncement (dhRelayAnnounces st) source key
+                                    (encodeRecord record)) mSource
             pure (Right ())
 
 -- | 'keepRecordE' as a yes.
-keepRecord :: DHTState -> ByteString -> SignedRecord -> IO Bool
-keepRecord st key record = either (const False) (const True) <$> keepRecordE st key record
+keepRecord :: DHTState -> Maybe AnnounceSource -> ByteString -> SignedRecord -> IO Bool
+keepRecord st mSource key record =
+    either (const False) (const True) <$> keepRecordE st mSource key record
 
 -- | Update the routing table with the sender's node information.
 --

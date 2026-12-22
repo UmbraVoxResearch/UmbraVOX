@@ -11,17 +11,18 @@
 -- in the dialog and confirms the relays prompt).
 module Test.Network.RelayAnnounce (runTests) where
 
-import Control.Concurrent (threadDelay)
+import Control.Concurrent (forkIO, threadDelay)
+import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
 import Control.Exception (finally)
 import Data.Bits (xor)
 import qualified Data.ByteString as BS
 import Data.IORef (modifyIORef', readIORef, writeIORef)
-import Data.List (findIndex, isInfixOf, isPrefixOf, tails)
+import Data.List (findIndex, isInfixOf, isPrefixOf, sort, tails)
 import Data.Maybe (isNothing)
 import qualified Data.Set as Set
 import Numeric (showHex)
 import Data.Time.Clock.POSIX (getPOSIXTime)
-import Data.Word (Word64)
+import Data.Word (Word8, Word64)
 import System.Exit (ExitCode(..), exitWith)
 import System.IO (hSetBuffering, stdout, BufferMode(..))
 import System.Timeout (timeout)
@@ -32,7 +33,9 @@ import qualified UmbraVox.Crypto.Generated.FFI.SHA256 as SHA256FFI
 import UmbraVox.App.Defaults (connectTimeoutUs)
 import qualified UmbraVox.Crypto.Generated.FFI.Ed25519Extended as Ed25519FFI
 import UmbraVox.Network.DHT
-    ( DHTState(..), listAnnouncedRelays, newDHTState, publishRelayAnnounce )
+    ( DHTState(..), StemOutcome(..), handleMessageObserved, listAnnouncedRelays
+    , newDHTState, publishRelayAnnounce, relayStem )
+import UmbraVox.Network.DHT.Netgroup (netgroupOfAddress)
 import UmbraVox.Network.DHT.Record
     ( RecordError(..), SignedRecord(..), decodeRecord, encodeRecord )
 import UmbraVox.Network.DHT.Presence (presenceNamespace, slotStorageKey)
@@ -99,6 +102,12 @@ runTests = do
         , testRecords
         , testCodec
         , testIndex
+        , testNetgroup
+        , testNetworkQuota
+        , testFullIndex
+        , testStoreSources
+        , testThirdPartyCopy
+        , testConcurrentStores
         , testDHTLeg
         , testOnePeerCannotFill
         , testClientNeverUses
@@ -285,12 +294,13 @@ testIndex :: IO Bool
 testIndex = do
     idx <- newRelayAnnounceIndex
     signed <- signatures 33 now0
-    mapM_ (uncurry (rememberAnnouncement idx)) signed
+    -- Each from a network of its own.
+    mapM_ (\(i, (k, raw)) -> rememberAnnouncement idx (fromNet i) k raw) (zip [0 ..] signed)
     let (newestKey, newestRaw) = last signed
     listed <- announcedRecords idx now0
     a <- assertEq "at most eight are served, the newest first (the oldest of 33 went)"
         (take 8 (reverse (map snd signed))) listed
-    rememberAnnouncement idx newestKey newestRaw
+    rememberAnnouncement idx (fromNet 32) newestKey newestRaw
     entries <- keptAnnouncements idx
     c <- assertEq "the same slot replaces its entry, never duplicates (32 kept)"
         (32, True) (length entries, length (uniq (map fst entries)) == length entries)
@@ -308,6 +318,169 @@ testIndex = do
     pure (a && c && d && e)
   where
     uniq = foldr (\x acc -> x : filter (/= x) acc) []
+
+------------------------------------------------------------------------
+-- One network's share (owner decision 2026-12-22)
+------------------------------------------------------------------------
+
+-- | The network 10.n.0.0/24 as the index knows it.
+fromNet :: Word8 -> AnnounceSource
+fromNet n = maybe AnnounceOwn AnnounceFrom (netgroupOfAddress (BS.pack [10, n, 0, 1]))
+
+-- | The slot keys the index holds, sorted.
+keptKeys :: RelayAnnounceIndex -> IO [BS.ByteString]
+keptKeys idx = sort . map fst <$> keptAnnouncements idx
+
+-- | The keys of the announcements @is@ of @signed@, sorted.
+keysAt :: [(BS.ByteString, BS.ByteString)] -> [Int] -> [BS.ByteString]
+keysAt signed is = sort [ fst (signed !! i) | i <- is ]
+
+put :: RelayAnnounceIndex -> AnnounceSource -> (BS.ByteString, BS.ByteString) -> IO ()
+put idx source (key, raw) = rememberAnnouncement idx source key raw
+
+testNetgroup :: IO Bool
+testNetgroup = do
+    let net = netgroupOfAddress . BS.pack
+        v6 a b c d = [0x20, 0x01, 0x0d, 0xb8, a, b, c, d] ++ replicate 8 1
+    a <- assertEq "IPv4 by /24: the last byte does not count, the third does"
+        (True, False) (net [10, 1, 2, 3] == net [10, 1, 2, 200], net [10, 1, 2, 3] == net [10, 1, 3, 3])
+    b <- assertEq "IPv6 by /48: another /64 is the same network, another /48 is not"
+        (True, False) (net (v6 0 1 0 1) == net (v6 0 1 9 9), net (v6 0 1 0 1) == net (v6 0 2 0 1))
+    let mapped = replicate 10 0 ++ [0xff, 0xff, 10, 1, 2, 9]
+        sixToFour = [0x20, 0x02, 10, 1, 2, 7] ++ replicate 10 3
+    c <- assertEq "an IPv4-mapped and a 6to4 address are the /24 of their IPv4 address"
+        (True, True) (net mapped == net [10, 1, 2, 3], net sixToFour == net [10, 1, 2, 3])
+    d <- assertEq "loopback follows the same rule" (True, False)
+        (net [127, 0, 0, 1] == net [127, 0, 0, 2], net [127, 0, 0, 1] == net [127, 0, 1, 1])
+    e <- assertEq "another length is no network" (Nothing, Nothing) (net [1, 2, 3], net [])
+    pure (a && b && c && d && e)
+
+testNetworkQuota :: IO Bool
+testNetworkQuota = do
+    idx <- newRelayAnnounceIndex
+    signed <- signatures 34 now0
+    again <- signatures 34 (now0 + 1)
+    -- The honest relay (32) first, then 32 identities of one network.
+    put idx (fromNet 2) (signed !! 32)
+    mapM_ (put idx (fromNet 1)) (take 32 signed)
+    a <- assertEq "32 identities of one network keep two places, the other network's stays"
+        (keysAt signed [30, 31, 32]) =<< keptKeys idx
+    put idx (fromNet 1) (again !! 30)
+    b <- assertEq "a republication at the quota replaces its own entry and costs no other"
+        (keysAt signed [30, 31, 32]) =<< keptKeys idx
+    newRaw <- lookup (fst (again !! 30)) <$> keptAnnouncements idx
+    c <- assertEq "with the new record" (Just (snd (again !! 30))) newRaw
+    put idx (fromNet 2) (again !! 31)
+    put idx (fromNet 1) (signed !! 33)
+    d <- assertEq "a relay that moved counts in its new network only, its old place is free"
+        (keysAt signed [30, 31, 32, 33]) =<< keptKeys idx
+    put idx (fromNet 2) (signed !! 30)
+    e <- assertEq "one that moves into a full network displaces that network's oldest"
+        (keysAt signed [30, 31, 33]) =<< keptKeys idx
+    order <- newRelayAnnounceIndex
+    put order (fromNet 2) (signed !! 2)
+    put order (fromNet 1) (signed !! 0)
+    put order (fromNet 1) (signed !! 1)
+    served <- announcedRecords order now0
+    f <- assertEq "one per network is served first, then the seconds"
+        [snd (signed !! 1), snd (signed !! 2), snd (signed !! 0)] served
+    pure (a && b && c && d && e && f)
+
+testFullIndex :: IO Bool
+testFullIndex = do
+    signed <- signatures 34 now0
+    -- One entry of its own network, the oldest; then 16 networks of two.
+    let fill idx = mapM_ (\i -> put idx (fromNet (fromIntegral (i `div` 2))) (signed !! i)) [0 .. 31]
+    idx <- newRelayAnnounceIndex
+    put idx (fromNet 200) (signed !! 32)
+    fill idx
+    a <- assertEq "full: the oldest of the most represented networks goes, not the oldest of all"
+        (keysAt signed (32 : [1 .. 31])) =<< keptKeys idx
+    own <- newRelayAnnounceIndex
+    put own AnnounceOwn (signed !! 33)
+    fill own
+    b <- assertEq "the node's own entry is never the one to go"
+        (keysAt signed (33 : [1 .. 31])) =<< keptKeys own
+    pure (a && b)
+
+-- | A 'Store' as the service hands it to the node: with the address the
+-- transport saw, or none.
+storeFrom :: DHTState -> Maybe BS.ByteString -> (BS.ByteString, BS.ByteString) -> IO ()
+storeFrom st observed (key, raw) = () <$ handleMessageObserved st
+    (Store (NodeId (BS.replicate 32 5)) key raw) Nothing observed now0
+
+observed4 :: [Word8] -> Maybe BS.ByteString
+observed4 = Just . encodeObservedAddr observedAddrV4 . BS.pack
+
+observed6 :: [Word8] -> Maybe BS.ByteString
+observed6 = Just . encodeObservedAddr observedAddrV6 . BS.pack
+
+testStoreSources :: IO Bool
+testStoreSources = do
+    st <- newDHTState defaultDHTConfig (BS.replicate 32 9) Nothing
+    signed <- signatures 40 now0
+    let idx = dhRelayAnnounces st
+    storeFrom st (observed4 [10, 2, 0, 1]) (signed !! 32)
+    mapM_ (\i -> storeFrom st (observed4 [10, 1, 0, fromIntegral i]) (signed !! i)) [0 .. 31]
+    a <- assertEq "32 Stores from addresses of one /24 index two, the honest relay stays"
+        (keysAt signed [30, 31, 32]) =<< keptKeys idx
+    let (stemKey, stemRaw) = signed !! 33
+    outcome <- relayStem st (Just (BS.replicate 32 5)) (NodeId (BS.replicate 32 5))
+        stemKey stemRaw 0 now0
+    stored <- localLookup (dhStore st) stemKey now0
+    b <- assertEq "a StemStore of an announcement is refused and not stored"
+        (StemRefused, Nothing) (outcome, stored)
+    storeFrom st Nothing (signed !! 34)
+    c <- assertEq "a Store from an address nobody observed is not indexed"
+        (keysAt signed [30, 31, 32]) =<< keptKeys idx
+    storeFrom st (observed6 ([0x20, 1, 0x0d, 0xb8, 0, 1, 0, 1] ++ replicate 8 1)) (signed !! 35)
+    storeFrom st (observed6 ([0x20, 1, 0x0d, 0xb8, 0, 1, 0, 2] ++ replicate 8 2)) (signed !! 36)
+    storeFrom st (observed6 ([0x20, 1, 0x0d, 0xb8, 0, 1, 0, 3] ++ replicate 8 3)) (signed !! 37)
+    storeFrom st (observed6 (replicate 10 0 ++ [0xff, 0xff, 10, 1, 0, 250])) (signed !! 38)
+    d <- assertEq "one /48 keeps two; an IPv4-mapped address counts with its /24"
+        (keysAt signed [31, 32, 36, 37, 38]) =<< keptKeys idx
+    pure (a && b && c && d)
+
+-- | A third party that stores a copy of another relay's record before the
+-- relay does uses its own network's share, until the relay's next record.
+testThirdPartyCopy :: IO Bool
+testThirdPartyCopy = do
+    st <- newDHTState defaultDHTConfig (BS.replicate 32 9) Nothing
+    signed <- signatures 3 now0
+    next <- signatures 3 (now0 + 1)
+    let idx = dhRelayAnnounces st
+        attacker = observed4 [10, 9, 0, 1]
+        honest = observed4 [10, 2, 0, 1]
+    storeFrom st attacker (signed !! 0)
+    storeFrom st honest (signed !! 0)
+    storeFrom st attacker (signed !! 1)
+    storeFrom st attacker (signed !! 2)
+    a <- assertEq "the planted copy is evicted by the attacker's own two (the relay's own Store \
+        \of it is a replay)" (keysAt signed [1, 2]) =<< keptKeys idx
+    storeFrom st honest (next !! 0)
+    b <- assertEq "the relay's next publication is indexed under its own network"
+        (keysAt signed [0, 1, 2]) =<< keptKeys idx
+    pure (a && b)
+
+testConcurrentStores :: IO Bool
+testConcurrentStores = do
+    signed <- signatures 48 now0
+    rounds <- mapM (const (oneRound signed)) [1 .. 20 :: Int]
+    assertEq "48 Stores at once from three networks index exactly two of each, 20 times"
+        (replicate 20 (6, [2, 2, 2])) rounds
+  where
+    oneRound signed = do
+        st <- newDHTState defaultDHTConfig (BS.replicate 32 9) Nothing
+        done <- mapM (\(i, record) -> do
+            v <- newEmptyMVar
+            _ <- forkIO (storeFrom st (observed4 [10, fromIntegral (i `mod` 3), 0, 1]) record
+                    `finally` putMVar v ())
+            pure v) (zip [0 :: Int ..] signed)
+        mapM_ takeMVar done
+        kept <- keptKeys (dhRelayAnnounces st)
+        let ofNet n = length [ () | (i, (k, _)) <- zip [0 :: Int ..] signed
+                                  , i `mod` 3 == n, k `elem` kept ]
+        pure (length kept, map ofNet [0, 1, 2])
 
 ------------------------------------------------------------------------
 -- Over a real DHT service node

@@ -9,6 +9,15 @@ No entry is assurance by itself; the release gate is
 
 ## Implemented in this candidate
 
+### A5 (part 6) — One network's share of the relay announcements (owner decision 2026-12-22) (2026-12-22)
+- A node indexes a relay announcement only from a `Store` whose source
+  address it observed, at most 2 per network (IPv4 /24, IPv6 /48); a full
+  index drops the oldest of the most represented network and never the
+  node's own; a listing serves one per network first. A `StemStore` of an
+  announcement is refused. No new wire value. Suite `relay-announce`
+  extended. Open: many networks can still crowd the list (threat model
+  A70); T01/T03 prefix lengths and quota; independent review.
+
 ### A5 (part 5) — Relay announcements in the DHT (N1; owner decision 2026-12-17) (2026-12-19)
 - `relay_announce = on` (off by default, warned at the start; needs
   `relay_host` and `dht_bootstrap`; `relay_dht_port`) makes `umbravox

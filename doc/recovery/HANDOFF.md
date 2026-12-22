@@ -1848,6 +1848,44 @@ In progress:
 - Pitfall: stop a VM job only with `scripts/dev/stopvm.sh` (by command
   name and checkout path); `pgrep -f <pattern>` matches the calling shell.
 
+**A5 One network's share of the announcement index, part 6 (lane A;
+2026-12-22; owner decision 2026-12-22; NODE-EXCHANGE.md section 5):**
+
+- **The gap.** One machine with 32 identities could fill a node's index of
+  32 relay announcements; a `StemStore` also admitted announcements, whose
+  sender is not the relay.
+- **Fix.** Indexed only from a `Store` with an observed address, at most 2
+  per network (IPv4 /24, IPv6 /48, mapped and 6to4 as /24;
+  `Network/DHT/Netgroup.hs`), full index: the oldest of the most
+  represented network goes, own entry exempt, served one per network
+  first; `StemStore` refuses the namespace. No new wire value. T01/T03:
+  the prefix lengths and the quota. Residual: threat model A70.
+- **Owner answers of 2026-12-22 (told by the lead; OWNER-DECISIONS.md is the
+  owner's):** N2's relay fallback is built (a new LiveRelay publish frame,
+  T01/T03; a relay without a DHT node refuses, the client defers); too few
+  networks or silent successors: relay, else defer, and the publisher never
+  stores its own presence or card reach record from its own address (not
+  with silent successors, a full fail-safe list, or from its fail-safe;
+  UAT-18, with a status that says so); the Dandelion arrival check is in
+  the MVP (several nodes, starting at the OTHER first-hop node, the reply
+  carries the record, a missing one is sent again by the other path, then
+  the relay, then deferred; limits at every hop; only the last node looks
+  up); client self-announcement is in the MVP as a separate opt-in setting
+  (off, warned about IP tracking, never relay-only, the reachability check
+  dials only the observed source address).
+  Further (D22-05 to D22-10, OWNER-DECISIONS.md on lane-b, reaches this
+  branch at the next rebase): a stem needs 3 distinct networks (/24, /48,
+  T01/T03); 2 decoys per real lookup plus background decoy lookups at
+  random times while Internet discovery is on; contacts and cards are
+  tried at known addresses, then a DHT lookup, then relays.
+- **Runs (2026-12-22; lane-a, `build/test-tmp/agents/a5p6-*`).**
+  `devbuild.sh` rc=0, 0 errors and 0 warnings; `suites.sh` in one run, all
+  rc=0: relay-announce (80 PASS), relay-runtime, dht, dht-record,
+  dht-transport, dht-service, dht-adversarial, node-exchange, dandelion,
+  presence-sync, card-reach, mvp-scope, check-shards; `./uv check
+  complexity` 431 files, max 8, passed. Not run: `./uv build`, `./uv test`,
+  `secure-mvp-strict`, `./uv check` as a whole, UAT on an installed package.
+
 ## 3. Next, in order
 
 **How the work is run (2026-12-22):** the WIP branches are restored. goose and its drivers are not
@@ -1856,8 +1894,11 @@ in worktrees, VM jobs through `scripts/dev/vmslot.sh`. Lane A does N2, N3, then 
 B12; lane C A7, then A8.
 
 **Immediately next (2026-12-19; N1 line 2026-12-22):** (a) the remainder of A5, the next `[ ]`
-of the review queue, section 5, in this order: N2 distinct networks and
-N3 cached and decoy lookups (UAT-13/15/16/18/19 on the installed package);
+of the review queue, section 5, in this order: N2 distinct networks, then the
+Dandelion arrival check, then N3 cached and decoy lookups, then client
+self-announcement (section 2, "part 6", for the owner's answers of
+2026-12-22; UAT-13/15/16/18/19 on the installed package); the announcement
+limit (part 6) is built, uncommitted, awaiting the lead's review;
 N1 relay announcement is built (A5 part 5, section 2, "A5 Relay
 announcements in the DHT, part 5 (N1)"; 2026-12-22: restored in the lane A
 worktree, its review fixed and its checks run there, uncommitted, awaiting
