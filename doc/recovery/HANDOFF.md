@@ -10,7 +10,7 @@ documents it points to. It is a map, not evidence: evidence lives in
 `doc/recovery/MVP-IMPLEMENTATION-STATUS.md`, `doc/TODO.txt`,
 `doc/assurance-matrix.md` and the commit messages.
 
-Last updated: 2026-12-22 15:00 (decisions D22-26 to D22-48 and L22-01/02, B14 done; the lanes are
+Last updated: 2026-12-22 18:00 (A7 part 4a, A6 part 3, review mark combined; decisions D22-26 to D22-48 and L22-01/02, B14 done; the lanes are
 combined on the lead's branch `lead`; `origin/main` is 57ee0983).
 
 ## 0. Read first, in this order
@@ -58,6 +58,18 @@ combined on the lead's branch `lead`; `origin/main` is 57ee0983).
 ## 2. State (existing baseline, with 2026-12-18 amendment)
 
 **Latest owner direction:** MVP-S01–S12 and MVP-BUILD-01 approved (2026-12-18). New work UVS-00–11, UVS-BUILD-01 and UAT-01–33 OPEN except as stated below. Static WF-01..10 documented in FINISH-PRODUCTION-MVP.md. Preserve all previous results as historical candidate evidence; current required gates must re-run on exact candidate.
+
+**Update 2026-12-22 18:00 (goes before the entry of 15:00 where they differ):**
+
+- On `lead` and in the full gates (the push of this commit to `main` means that they passed): refused
+  connections, signed bootstrap lists (A6 part 3), dated cards (A7 part 4a), the review mark (A9 package 1).
+- Lane A: A5 part 8 (arrival check, named nodes, own network), three packages reviewed; package 4 (a stopped
+  DHT transport must never dial again; `rtConnected` bounded) in work. The harness text "network too small"
+  changes to "need 3 other networks" when it is combined. Next: publishing through the relay, then N3.
+- Lane B: relay notice after accepting a request, then A6 part 4 (storage, payload version 9). Next: P5.
+- Lane C: removal of invitations (D22-27). Next: A7 part 4b (`HANDOFF-LANE-C.md`).
+- Lane D: first start with an optional display name (D22-41), then composer and Private Notes.
+- Reports and patches: `build/test-tmp/agents/` of each lane's worktree.
 
 **Current state (2026-12-22 15:00, lead; replaces the wrap-up below where they differ):**
 - `origin/main` = 57ee0983, full gates passed (13:44): everything up to D22-25, B14 parts 1 to 3, A6 parts 1
