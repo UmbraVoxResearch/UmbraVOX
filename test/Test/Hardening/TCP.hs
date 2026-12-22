@@ -47,7 +47,7 @@ import Test.Util (assertEq, getProjectTmpDir, strToBS)
 import UmbraVox.TUI.Actions.Session (sendAcceptNotice, sendCurrentMessage)
 import UmbraVox.App.Defaults (inboundHandshakeTimeoutUs, maxHeldPerRequest)
 import UmbraVox.TUI.ContactCard (addContactFromCard, contactCardURIFor)
-import UmbraVox.TUI.Requests (answerRequests, closeAllRequests)
+import UmbraVox.TUI.Requests (acceptRequest, blockRequest, closeAllRequests)
 import UmbraVox.App.SessionTrust (markUnverified)
 import UmbraVox.Chat.Contacts (lookupContact)
 import qualified UmbraVox.Network.Transport as TCP
@@ -68,7 +68,7 @@ import UmbraVox.TUI.RuntimeNetwork
     , startListenerIfNeeded )
 import UmbraVox.TUI.Types
     ( AppState(..), AppConfig(..), RequestPolicy(..), ReachMode(..), DialogMode(..), InputEvent(..)
-    , SessionInfo(..), ContactStatus(..), PendingRequest(..), asConfig, currentReachMode
+    , SessionInfo(..), ContactStatus(..), PendingRequest(..), SessionId, asConfig, currentReachMode
     )
 import UmbraVox.TUI.RuntimeReach (setRequestPolicy)
 
@@ -808,7 +808,7 @@ testCardRequestAccepted = do
         threadDelay 500000
         listed <- Map.size <$> readIORef (cfgSessions (asConfig bob))
         held <- requestHistory bob
-        answer <- answerRequests (asConfig bob) "1 a"
+        answer <- answerFirst 0 acceptRequest (asConfig bob)
         afterSessions <- Map.size <$> readIORef (cfgSessions (asConfig bob))
         pending <- Map.size <$> readIORef (cfgRequests (asConfig bob))
         bobContact <- storedContactFor bob aliceIk
@@ -853,7 +853,7 @@ testRequestBlocked = do
         uri <- bobCard bob port
         dialWithCard alice uri
         _ <- waitForStatusLine bob "Contact request from" 5000
-        answer <- answerRequests (asConfig bob) "1 b"
+        answer <- answerFirst 0 blockRequest (asConfig bob)
         cleanupSessions alice
         writeIORef (asStatusMsg bob) ""
         dialWithCard alice uri
@@ -1256,7 +1256,7 @@ testAcceptNoticeOnRequestIgnored = do
             (Right (), True, True, Right (), 1, Just (ContactPending, BS.empty), 1)
             ( pend, "Contact request from" `isInfixOf` st, up, accepted, length sids
             , (\x -> (scState x, scCapability x)) <$> row, pending )
-        _ <- answerRequests (asConfig bob) "1 a"
+        _ <- answerFirst 0 acceptRequest (asConfig bob)
         row2 <- waitForStored bob aliceIk ((== ContactAccepted) . scState) 5000
         b <- assertEq "Bob's own answer accepts her" True (isJust row2)
         pure (a && b)
@@ -1494,3 +1494,11 @@ testUnknownPeerRefusedByDefault = do
         c <- assertEq "requests card refuses an unknown key without the contact card" (True, 0) selective
         d <- assertEq "the same peer connects once it is a contact" True accepted
         pure (a && b && c && d)
+
+-- | Answer the pending request at position @ix@ (session id order).
+answerFirst :: Int -> (AppConfig -> SessionId -> IO (Either String String)) -> AppConfig -> IO String
+answerFirst ix act cfg = do
+    sids <- Map.keys <$> readIORef (cfgRequests cfg)
+    case drop ix sids of
+        (sid : _) -> either ("Request: " ++) id <$> act cfg sid
+        [] -> pure "no such request"

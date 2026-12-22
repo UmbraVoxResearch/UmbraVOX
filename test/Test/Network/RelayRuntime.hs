@@ -35,7 +35,7 @@ import UmbraVox.Network.TransportClass (anyClose)
 import UmbraVox.Protocol.Handshake (genIdentity)
 import UmbraVox.Runtime.RelayNode
 import UmbraVox.TUI.ContactCard (contactCardURIFor)
-import UmbraVox.TUI.Requests (answerRequests, closeAllRequests)
+import UmbraVox.TUI.Requests (acceptRequest, blockRequest, closeAllRequests)
 import UmbraVox.TUI.RuntimeNetwork (connectWithCard)
 import UmbraVox.TUI.RuntimeRelay
 import Control.Concurrent (forkIO)
@@ -462,7 +462,7 @@ testCardSlot = do
                         writeIORef (asStatusMsg bobSt) ""
                         connectWithCard carolSt uri
                         _ <- waitForStatus bobSt "Contact request from" 15000
-                        answer <- answerRequests bobCfg "2 b"
+                        answer <- answerFirst 1 blockRequest bobCfg
                         writeIORef (asStatusMsg bobSt) ""
                         connectWithCard carolSt uri
                         _ <- waitForStatus carolSt "No relay connected for a request to" 15000
@@ -470,7 +470,7 @@ testCardSlot = do
                         -- Accept Alice: her pending row becomes accepted through the circuit.
                         writeIORef (cfgRelayOnly bobCfg) False
                         writeIORef (cfgRelayOnly aliceCfg) False
-                        accepted <- answerRequests bobCfg "1 a"
+                        accepted <- answerFirst 0 acceptRequest bobCfg
                         aliceAccepted <- waitForStoredContact aliceSt bob ((== ContactAccepted) . scState) 10000
                         reparked <- waitFor 10000 ((== paddedSlotCount 1) . fst <$> relayCounts rs)
                         checks <- sequence
@@ -542,3 +542,10 @@ waitForStoredContact st ik ok ms = do
         _ | ms <= 0 -> pure Nothing
         _ -> threadDelay 50000 >> waitForStoredContact st ik ok (ms - 50)
 
+-- | Answer the pending request at position @ix@ (session id order).
+answerFirst :: Int -> (AppConfig -> SessionId -> IO (Either String String)) -> AppConfig -> IO String
+answerFirst ix act cfg = do
+    sids <- Map.keys <$> readIORef (cfgRequests cfg)
+    case drop ix sids of
+        (sid : _) -> either ("Request: " ++) id <$> act cfg sid
+        [] -> pure "no such request"

@@ -61,6 +61,10 @@ runTests = do
                     _ <- try (removeDirectoryRecursive dir) :: IO (Either IOException ())
                     pure (and results)
 
+isDlgModal :: Maybe DialogMode -> Bool
+isDlgModal (Just (DlgModal _)) = True
+isDlgModal _ = False
+
 -- | An 'AppState' whose identity store is unlocked for @identity@.
 mkIdentityState :: FilePath -> IdentityKey -> IO (Either String AppState)
 mkIdentityState path identity = do
@@ -85,11 +89,14 @@ ourEndpoints = [InvEndpoint "203.0.113.7" 8443]
 
 testMenuEntry :: IO Bool
 testMenuEntry = do
-    -- Nine since WF-09: Lock follows Toggle Key Info (item 4).
-    a <- assertEq "identity menu has nine entries (Lock since WF-09)" 9 (length (menuTabItems MenuIdentity))
-    b <- assertEq "identity menu item 8 creates an invitation (Lock is item 4)"
-        (Just CmdCreateInvitation) (commandForMenuItem MenuIdentity 8)
-    pure (a && b)
+    -- Six since A7 part 2 moved Add, Verify and Remove Contact to F4; Lock
+    -- follows Toggle Key Info (item 4).
+    a <- assertEq "identity menu has six entries (Lock since WF-09)" 6 (length (menuTabItems MenuIdentity))
+    b <- assertEq "identity menu item 5 creates an invitation (Lock is item 4)"
+        (Just CmdCreateInvitation) (commandForMenuItem MenuIdentity 5)
+    c <- assertEq "Add Contact is the first Contacts item"
+        (Just CmdAddContact) (commandForMenuItem MenuContacts 0)
+    pure (a && b && c)
 
 -- | Create an invitation on the inviter's side, check its signed content,
 -- then add it as a contact on the invitee's side and check that the stored
@@ -137,8 +144,14 @@ invitationRoundTrip stA stB inviter inviteeFp = do
             -- capability, and the ordinary prompt closes on submission.
             runRuntimeCommand stB CmdAddContact
             submitPromptWith stB uri
+            -- A7 part 2: a preview first; nothing is stored until confirmed.
+            previewed <- isDlgModal <$> readIORef (asDialogMode stB)
+            storedEarly <- readIORef (cfgIdentityStore (asConfig stB))
+                >>= maybe (pure []) identityStoreContacts
+            early <- assertEq "the preview stores nothing" (True, 0) (previewed, length storedEarly)
+            mapM_ (handleDialog stB) [KeyTab, KeyTab, KeyEnter]
             modeB <- readIORef (asDialogMode stB)
-            closed <- assertEq "add contact prompt closes" Nothing modeB
+            closed <- assertEq "add contact closes after the confirmation" Nothing modeB
             stored <- checkInviteeContact stB inviter inviteeFp
             statusB <- readIORef (asStatusMsg stB)
             -- Since a752d418 (WF-02) an invitation URI reports that it was
@@ -146,7 +159,7 @@ invitationRoundTrip stA stB inviter inviteeFp = do
             let addedPrefix = "Invitation applied: "
             statusOk <- assertEq "add contact status" addedPrefix
                 (take (length addedPrefix) statusB)
-            pure (shown && prefixOk && checked && closed && stored && statusOk)
+            pure (shown && prefixOk && checked && early && closed && stored && statusOk)
 
 -- | The invitation produced by the TUI must verify, carry exactly the
 -- derived capability and the advertised endpoints, be bound to the

@@ -12,6 +12,8 @@ module UmbraVox.TUI.Types
     , menuTabUnderlineIndex
     , menuTabEntries
     , menuTabItems
+    , menuRowLabels
+    , menuBoxWidth
     , RuntimeCommand(..)
     , commandCapability
     , AppState(..)
@@ -36,6 +38,7 @@ import Data.IORef (IORef)
 
 import UmbraVox.App.Capabilities (Capability(..), capabilityAllowed)
 import UmbraVox.Network.Discovery (DiscoverySource(..))
+import UmbraVox.TUI.Constants (minDropdownW)
 
 -- Re-export domain types from their new neutral namespaces.
 -- Existing imports of UmbraVox.TUI.Types continue to work unchanged.
@@ -49,13 +52,14 @@ import UmbraVox.App.State
 
 data Pane = ContactPane | ChatPane | IdentityPane deriving stock (Eq, Show, Enum, Bounded)
 
-data MenuTab = MenuHelp | MenuPrefs | MenuIdentity | MenuQuit
+data MenuTab = MenuHelp | MenuPrefs | MenuIdentity | MenuContacts | MenuQuit
     deriving stock (Eq, Show, Enum, Bounded)
 
 menuTabLabel :: MenuTab -> String
 menuTabLabel MenuHelp     = " F1 Help "
 menuTabLabel MenuPrefs    = " F2 Prefs "
 menuTabLabel MenuIdentity = " F3 Identity "
+menuTabLabel MenuContacts = " F4 Contacts "
 menuTabLabel MenuQuit     = " Q Quit "
 
 menuTabUnderlineIndex :: MenuTab -> Maybe Int
@@ -76,6 +80,19 @@ menuTabEntries tab =
 menuTabItems :: MenuTab -> [String]
 menuTabItems = map fst . menuTabEntries
 
+-- | The rows as drawn: Contact Requests carries the number of incoming
+-- requests waiting.
+menuRowLabels :: Int -> MenuTab -> [String]
+menuRowLabels waiting tab = map row (menuTabEntries tab)
+  where
+    row (label, CmdOpenRequests) = label ++ " (" ++ show waiting ++ ")"
+    row (label, _) = label
+
+-- | The dropdown's width, the same for drawing and clicking whatever the
+-- count.
+menuBoxWidth :: MenuTab -> Int
+menuBoxWidth tab = max minDropdownW (maximum (map length (menuRowLabels 99 tab)) + 4)
+
 -- | Every item of every tab, whatever the profile.
 allMenuEntries :: MenuTab -> [(String, RuntimeCommand)]
 allMenuEntries MenuHelp =
@@ -93,8 +110,12 @@ allMenuEntries MenuIdentity =
     , ("Lock", CmdLock)
       -- ^ WF-09: close everything and release the secrets until the
       -- passphrase is entered again (Ctrl+L, F3 > Lock, Privacy panel x).
-    , ("Add Contact", CmdAddContact), ("Verify Contact", CmdVerifyContact)
-    , ("Remove Contact", CmdRemoveContact), ("Create Invitation", CmdCreateInvitation)
+    , ("Create Invitation", CmdCreateInvitation)
+    ]
+allMenuEntries MenuContacts =
+    [ ("Add Contact", CmdAddContact), ("Contact Requests", CmdOpenRequests)
+      -- Verify and Remove stay here until Manage Contacts takes them.
+    , ("Verify Contact", CmdVerifyContact), ("Remove Contact", CmdRemoveContact)
     ]
 allMenuEntries MenuQuit =
     [ ("Quit", CmdQuit) ]

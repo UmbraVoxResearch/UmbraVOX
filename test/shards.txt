@@ -130,6 +130,7 @@ tui-input
 tui-handshake
 tui-actions
 identity-warning
+contacts
 tui-paths
 tools-complexity
 tools-fstar-verify

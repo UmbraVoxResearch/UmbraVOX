@@ -56,8 +56,11 @@ modalKey st close m key = case key of
 modalClick :: AppState -> IO () -> Modal -> Layout -> [String] -> Int -> Int -> IO ()
 modalClick _ close m lay rawLines row col = do
     let count = length (wrapOverlayLines (wrapWidth lay) rawLines)
+        -- Only the button rows act: body text may hold somebody else's words.
+        firstRow = length (wrapOverlayLines (wrapWidth lay) (mdBody m ++ [""]))
     case overlayContentLine lay count row col of
         Just line
-            | Just label <- overlayButtonAtLine lay rawLines line row col
+            | line >= firstRow
+            , Just label <- overlayButtonAtLine lay rawLines line row col
             , Just i <- lookup label (zip (modalLabels m) [0 ..]) -> activate close m i
         _ -> pure ()

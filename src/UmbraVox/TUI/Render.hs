@@ -953,7 +953,7 @@ renderUnlocked st = do
                         renderPaneRowRight lay grid selSi richEnabled focus scroll' row
                     renderInputRow lay grid focus richEnabled buf inputCursor inputScroll mSelStart
             -- Dropdown menu (rendered on top of content)
-            renderOpenDropdown lay mOpen menuIdx
+            renderOpenDropdown st lay mOpen menuIdx
             -- Overlays
             renderOpenDialog st lay dlgBuf dlgScroll regenCb dlg
             hFlush stdout
@@ -1089,10 +1089,12 @@ selectedSessionToken selSi =
         Just si -> selectedSessionRenderToken si
 
 -- | Draw the open dropdown menu on top of the frame.
-renderOpenDropdown :: Layout -> Maybe MenuTab -> Int -> IO ()
-renderOpenDropdown lay mOpen menuIdx =
+renderOpenDropdown :: AppState -> Layout -> Maybe MenuTab -> Int -> IO ()
+renderOpenDropdown st lay mOpen menuIdx =
     case mOpen of
-        Just tab -> renderDropdown lay tab menuIdx
+        Just tab -> do
+            waiting <- Map.size <$> readIORef (cfgRequests (asConfig st))
+            renderDropdown lay tab menuIdx waiting
         Nothing  -> pure ()
 
 -- | Draw the open dialog overlay on top of the frame.
@@ -1105,7 +1107,10 @@ renderOpenDialog st lay dlgBuf dlgScroll regenCb dlg =
         Just DlgSettings -> renderSettingsOverlay lay st dlgScroll
         Just DlgNewConn  -> renderNewConnOverlay lay dlgScroll
         Just DlgVerify   -> renderVerifyOverlay lay st dlgScroll
-        Just (DlgModal m) -> showWarningOverlay lay (mdTitle m) (modalLines m)
+        -- Red for the identity warning only.
+        Just (DlgModal m)
+            | "identity-" `isPrefixOf` mdId m -> showWarningOverlay lay (mdTitle m) (modalLines m)
+            | otherwise -> showOverlay lay (mdTitle m) (modalLines m)
         Just DlgBrowse   -> renderBrowseOverlay lay st dlgScroll
         Just DlgRegenKey -> renderRegenKeyOverlay lay st dlgScroll
         Just DlgExportWarn -> showWarningOverlay lay "Export Warning" (exportWarnOverlayLines regenCb)

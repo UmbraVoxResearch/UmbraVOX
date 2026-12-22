@@ -76,7 +76,7 @@ import qualified UmbraVox.Version
 import UmbraVox.TUI.Types
 import UmbraVox.TUI.Terminal (goto, setFg, resetSGR, bold, padR, csi)
 import UmbraVox.TUI.Layout (dropdownCol)
-import UmbraVox.TUI.Constants (maxOverlayW, minDropdownW)
+import UmbraVox.TUI.Constants (maxOverlayW)
 import UmbraVox.TUI.PaginatedList (slicePage, psItems, psPage, psTotalPages)
 import UmbraVox.TUI.Text (displayWidth, trimToWidth, splitAtWidth)
 import UmbraVox.Protocol.QRCode (generateSafetyNumber, renderSafetyNumber,
@@ -92,7 +92,8 @@ import qualified Data.Map.Strict as Map
 import qualified Data.ByteString as BS
 import UmbraVox.Protocol.Encoding (renderHostPort)
 import qualified UmbraVox.Chat.Contacts as Contacts
-import UmbraVox.Chat.Contacts (contactFingerprint)
+import UmbraVox.Chat.Contacts (contactFingerprint, contactState)
+import UmbraVox.Identity.Store (ContactState(..))
 import UmbraVox.Identity.Pin (Fingerprint(..), identityFingerprint, Invitation(..), parseInvitationURI)
 
 -- Overlays ----------------------------------------------------------------
@@ -437,6 +438,7 @@ helpOverlayLines =
     , "   F1 / H           Help overlay (this screen)"
     , "   F2 / P           Preferences  (settings, toggle rich text)"
     , "   F3 / I           " ++ identityMenuHelp
+    , "   F4               Contacts menu  (add, requests, verify, remove)"
     , "   Q                Quit UmbraVOX"
     , ""
     , " Lock"
@@ -455,8 +457,8 @@ helpOverlayLines =
     , "[ Close ]" ]
   where
     identityMenuHelp
-        | capabilityAllowed CapIdentityExport = "Identity menu  (regen key, export, lock, contacts)"
-        | otherwise = "Identity menu  (my identity, regen key, lock, contacts)"
+        | capabilityAllowed CapIdentityExport = "Identity menu  (regen key, export, lock)"
+        | otherwise = "Identity menu  (my identity, regen key, lock)"
 
 renderHelpOverlay :: Layout -> Int -> IO ()
 renderHelpOverlay lay scrollOff = showOverlayScrolled lay "Help" helpOverlayLines scrollOff
@@ -708,7 +710,9 @@ verifyOverlayLines st = do
                     , "Safety number unavailable: bridge session."
                     , "", "[ Close ]" ]
                 RatchetCrypto _ -> verifyPinnedLines (asConfig st) ik sid (siPeerName si)
-    else pure ["No contact selected", "", "[ Close ]" ]
+    else pure ["No contact selected", ""
+              , "Select an accepted contact's conversation on the left"
+              , "(New Conversation opens one), then Verify.", "", "[ Close ]" ]
 
 -- | The safety number of a session with a pinned contact.
 --
@@ -728,7 +732,13 @@ verifyPinnedLines cfg ik sid peer = do
     ours <- identityFingerprint (ikEd25519Public ik) (ikX25519Public ik)
     let pinned = Map.lookup sid peers >>= \b ->
             contactFingerprint <$> Contacts.lookupContact (Fingerprint b) contacts
+    let waiting = maybe False ((== ContactPending) . contactState)
+            (pinned >>= \fp -> Contacts.lookupContact fp contacts)
     pure $ case (ours, pinned) of
+        _ | waiting ->
+            ["Peer: " ++ peer, ""
+            , "No safety number: this contact has not accepted you yet."
+            , "", "[ Close ]" ]
         (Just (Fingerprint a), Just (Fingerprint b)) ->
             let safetyNum = generateSafetyNumber a b
             in ["Peer: " ++ peer, "", "Safety Number:"] ++ renderSafetyNumber safetyNum ++
@@ -1206,7 +1216,7 @@ privacyOverlayLines st = do
            , "               from this address"
            , " [l] LAN  " ++ onOff lanOn ++ "  announces you on the local network (mDNS)"
            , " [p] Path      " ++ privacyPathText stop path
-           , " [r] Requests: " ++ show requests ++ " pending (accept, block or ignore)"
+           , " [r] Requests: " ++ show requests ++ " pending (accept, decline or block)"
            , " [k] Contact card: show it, or make a new one (its holders can send a request when requests are CARD)"
            , " [o] " ++ (if offline then "Go online" else "Go offline")
                 ++ "   (offline: no listener, no connection, no relay; DHT and LAN paused)"
@@ -1387,7 +1397,10 @@ pubkeyHex = concatMap byteHex . BS.unpack . mdnsPubkey
 
 promptOverlayLines :: String -> String -> [String]
 promptOverlayLines _ buf =
-    ["Enter value:", "\x25B8 " ++ buf ++ "\x2588", "", "[ OK ]  [ Cancel ]"]
+    ["Enter value:", "\x25B8 " ++ shown ++ "\x2588", "", "[ OK ]  [ Cancel ]"]
+  where
+    -- The end of a long value: a pasted link must not push [ OK ] off screen.
+    shown = if length buf > 500 then "..." ++ drop (length buf - 500) buf else buf
 
 -- | A secret prompt (WF-09): the typed text is shown as one dot per
 -- character (at most 32) and never echoed; the buttons are Unlock (OK)
@@ -1595,10 +1608,10 @@ peerSourceTag SourceDNS       = "[DNS]"
 peerSourceTag SourceConfig    = "[Cfg]"
 
 -- | Render a dropdown menu below its tab position
-renderDropdown :: Layout -> MenuTab -> Int -> IO ()
-renderDropdown lay tab selIdx = do
-    let items = menuTabItems tab
-        boxW = max minDropdownW (maximum (map length items) + 4)
+renderDropdown :: Layout -> MenuTab -> Int -> Int -> IO ()
+renderDropdown lay tab selIdx waiting = do
+    let items = menuRowLabels waiting tab
+        boxW = menuBoxWidth tab
         col = dropdownCol (lCols lay) tab
         startRow = 2
         topLine = "\x2554" ++ replicate (boxW - 2) '\x2550' ++ "\x2557"

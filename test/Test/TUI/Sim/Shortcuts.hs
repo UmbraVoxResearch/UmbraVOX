@@ -31,7 +31,7 @@ testCtrlNOpensNewConn = do
     st <- mkTestState
     handleNormal st KeyCtrlN
     dlg <- readIORef (asDialogMode st)
-    assertEq "Ctrl+N opens NewConn" True (isDlgNewConn dlg)
+    assertEq "Ctrl+N opens New Conversation" (Just "New Conversation") (modalTitle dlg)
 
 testCtrlGOpensGroupPrompt :: IO Bool
 testCtrlGOpensGroupPrompt = do

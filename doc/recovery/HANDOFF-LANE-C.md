@@ -107,3 +107,48 @@ Open:
     a blocked one."
   - "The safety number binds both long-term identities (it did not before this change)."
 - QUICKSTART: none required (the safety number's meaning is as documented; check the Verify wording).
+
+## 2026-12-22: A7 part 2 (menu and first contact)
+
+See build/test-tmp/agents/A7-part2-report.md (worktree) for gates and commit text.
+
+Done: F4 Contacts menu (Add Contact, Contact Requests with count, Verify Contact, Remove Contact);
+Add Contact then Card Preview (nothing stored or dialled before a choice; Send Request separate);
+Contact Requests incoming and outgoing, keyed by session id or fingerprint; New Conversation = accepted
+contacts and Add Contact; Verify says what to select. New modules `TUI/Contacts/*`, suite `contacts`.
+`answerRequests`/`requestsPrompt` (answers by list position) are removed.
+
+Missing until later parts: Find Nearby (no part has its screen; see open points), Manage Contacts and
+Blocked Contacts (part 3; Verify and Remove stay in F4 until then), Share My Contact (part 3; F3 still
+lists Create Invitation), card expiry and the QR/file import (part 4).
+
+Open points for the lead:
+- Find Nearby: the Browse screen dials by address and sends no request, so F4 does not list it.
+  Recommendation: give it its own package after part 3.
+- New Conversation keeps "Private Notes" in the strict profile (the contract is silent); typed address,
+  listen and group are behind "Other..." in development builds only.
+- Cancel of an outgoing request is local: a request already received stays with the peer until it
+  expires; their acceptance changes nothing here.
+- The F4 tab moved the menu tabs; a dropdown that would pass the right edge now opens further left.
+- Strict profile: a pending contact made from an invitation (no card) has no dial path left, since the
+  typed address is gone from New Conversation. Options: (a) accept, invitations give way to cards with
+  Share My Contact in part 3 (recommended, the contract replaces invitations); (b) keep a typed address
+  in strict until then; (c) let Outgoing Request dial the invitation's stored address.
+
+### Lines to fold
+- HANDOFF section 2 / CHANGELOG: "A7 part 2: F4 Contacts menu; a card or invitation is previewed before
+  anything is stored or sent; contact requests (incoming and outgoing) are screens keyed by identity, not
+  by list position; New Conversation offers accepted contacts."
+- TODO A7: "part 2 (menu, first contact) done 2026-12-22; part 3 (management, QR) open; Find Nearby open."
+- Threat model:
+  - "Importing a card or invitation stores and connects nothing before the user chooses; the name in it is
+    shown as claimed and untrusted."
+  - "A contact request is accepted, declined or blocked by its session id: a request that expires or
+    arrives while its details are open cannot be answered in its place."
+  - "No safety number is shown for a pending contact."
+- QUICKSTART:
+  - requests row: "(r, then `1 a`, `1 b` or `1 i`: accept, block, ignore)" -> "(F4 > Contact Requests, or
+    r: View, then Accept, Decline or Block)".
+  - "Add contact with a card" -> "F4 > Add Contact shows the card first; Send Request sends your request,
+    Save only stores it pending and sends nothing"; "New connection 2 with the card" -> "Send Request".
+  - F3 has no contact items; F4 is Contacts; Ctrl+N lists your accepted contacts.

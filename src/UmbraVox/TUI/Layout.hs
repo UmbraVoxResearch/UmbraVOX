@@ -6,7 +6,7 @@ module UmbraVox.TUI.Layout
 
 import UmbraVox.TUI.Constants
 import UmbraVox.TUI.LayoutGrid (Bounds(..), TrackSpec(..), resolveTrackSizes)
-import UmbraVox.TUI.Types (Layout(..), MenuTab(..), menuTabLabel)
+import UmbraVox.TUI.Types (Layout(..), MenuTab(..), menuTabLabel, menuBoxWidth)
 
 inputAreaRows :: Int
 inputAreaRows = 7
@@ -84,7 +84,9 @@ dropdownCol totalW tab =
         preceding = take idx labels
         tabsContentW = 1 + sum (map (\l -> length l + 1) labels)
         fillW = max 0 (totalW - tabsContentW - 2)
-    in 3 + fillW + sum (map (\l -> length l + 1) preceding)
+        anchor = 3 + fillW + sum (map (\l -> length l + 1) preceding)
+    -- Moved left where the box would pass the right edge.
+    in max 1 (min anchor (totalW - menuBoxWidth tab))
 
 -- | Interior bounds of the chat pane (right side), excluding borders.
 -- Returns (row0, col0, width, height).

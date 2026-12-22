@@ -45,7 +45,7 @@ import UmbraVox.TUI.EmojiPicker
     ( emojiCategories, emojiByCategory, searchEmoji
     , emojiPage, emojiPageCount, selectorKeys
     )
-import UmbraVox.TUI.Constants (maxInputLen, maxDialogBufLen, minDropdownW)
+import UmbraVox.TUI.Constants (maxInputLen, maxDialogBufLen)
 import UmbraVox.TUI.Actions (addSecureNotes, sendCurrentMessage,
     setStatus, adjustContactScroll)
 import UmbraVox.TUI.RuntimeLock (resetIdentityKey, tryUnlock)
@@ -311,7 +311,7 @@ handleNormal st key = do
         KeyF1    -> toggleMenu st MenuHelp
         KeyF2    -> toggleMenu st MenuPrefs
         KeyF3    -> toggleMenu st MenuIdentity
-        KeyF4    -> toggleMenu st MenuIdentity
+        KeyF4    -> toggleMenu st MenuContacts
         -- The Privacy panel (owner decision 2026-12-17: one key from the
         -- main screen and a status-bar click).
         KeyF5    -> runRuntimeCommand st CmdOpenPrivacy
@@ -446,7 +446,7 @@ dropdownRect lay tab =
     Rect itemStartRow itemEndRow dropCol (dropCol + boxW - 1)
   where
     items = menuTabItems tab
-    boxW = max minDropdownW (maximum (map length items) + 4)
+    boxW = menuBoxWidth tab
     dropCol = dropdownCol (lCols lay) tab
     itemStartRow = 3
     itemEndRow = itemStartRow + length items - 1
@@ -454,7 +454,7 @@ dropdownRect lay tab =
 dropdownRendered :: Layout -> MenuTab -> Bool
 dropdownRendered lay tab =
     let items = menuTabItems tab
-        boxW = max minDropdownW (maximum (map length items) + 4)
+        boxW = menuBoxWidth tab
         col = dropdownCol (lCols lay) tab
         startRow = 2
     in startRow + length items + 1 < lRows lay && col + boxW <= lCols lay
@@ -1317,6 +1317,7 @@ handleDialog st key = do
         Just (DlgPassphrase _ cb) -> handlePassphraseDlg st key cb
         Just (DlgPrompt _ cb) ->
             handleScrollableInteractive st key $ case key of
+                KeyCtrlL     -> runRuntimeCommand st CmdLock
                 KeyEnter     -> submitPrompt st cb
                 KeyChar c    -> modifyIORef' (asDialogBuf st) (\s ->
                     if length s >= maxDialogBufLen then s else s ++ [c])

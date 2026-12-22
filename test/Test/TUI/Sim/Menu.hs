@@ -188,8 +188,8 @@ testMenuMouseClickTab :: IO Bool
 testMenuMouseClickTab = do
     st <- mkTestState
     -- 40x120 test layout with 4 tabs: Help tab starts further right.
-    -- Tabs: " F1 Help " " F2 Prefs " " F3 Identity " " Q Quit "
-    handleNormal st (KeyMouseLeft 1 82)
+    -- Tabs: " F1 Help " " F2 Prefs " " F3 Identity " " F4 Contacts " " Q Quit "
+    handleNormal st (KeyMouseLeft 1 66)
     m <- readIORef (asMenuOpen st)
     assertEq "mouse click tab opens menu" (Just MenuHelp) m
 
@@ -207,9 +207,9 @@ testMenuMouseClickDropdownItem :: IO Bool
 testMenuMouseClickDropdownItem = do
     st <- mkTestState
     openMenu st MenuPrefs
-    -- Prefs dropdown starts near col 100 in row 3 (items begin row 3).
+    -- Prefs dropdown starts at col 72 in row 3 (items begin row 3).
     -- Row 3 is item index 0 => "Settings".
-    handleNormal st (KeyMouseLeft 3 101)
+    handleNormal st (KeyMouseLeft 3 75)
     dlg <- readIORef (asDialogMode st)
     m <- readIORef (asMenuOpen st)
     ok1 <- assertEq "mouse dropdown click executes item" True (isDlgSettings dlg)
@@ -220,8 +220,8 @@ testMenuMouseClickOutsideDropdownClosesWithoutAction :: IO Bool
 testMenuMouseClickOutsideDropdownClosesWithoutAction = do
     st <- mkTestState
     openMenu st MenuPrefs
-    -- Click col 84 which is just left of the Prefs dropdown (starts at col 86).
-    handleNormal st (KeyMouseLeft 3 84)
+    -- Click col 70 which is just left of the Prefs dropdown (starts at col 72).
+    handleNormal st (KeyMouseLeft 3 70)
     dlg <- readIORef (asDialogMode st)
     m <- readIORef (asMenuOpen st)
     ok1 <- assertEq "mouse click outside dropdown closes menu" Nothing m

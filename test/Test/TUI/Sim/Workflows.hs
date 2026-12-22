@@ -7,8 +7,7 @@ import qualified Data.Map.Strict as Map
 import Test.Util (assertEq)
 import Test.TUI.Sim.Util
 import UmbraVox.TUI.Types
-import UmbraVox.TUI.Input (handleNormal, handleContact, handleChat, handleDialog,
-                           handleNewConnDlg)
+import UmbraVox.TUI.Input (handleNormal, handleContact, handleChat, handleDialog)
 import UmbraVox.TUI.Menu (handleMenu)
 
 runTests :: IO Bool
@@ -24,14 +23,15 @@ runTests = do
         ]
     pure (and results)
 
--- | F3 → Enter → '1' → session created
+-- | Ctrl+N → Private Notes → session created
 testWorkflowCreateSecureNotes :: IO Bool
 testWorkflowCreateSecureNotes = do
     st <- mkTestState
     handleNormal st KeyCtrlN      -- Ctrl+N opens new connection dialog directly
     dlg <- readIORef (asDialogMode st)
-    ok1 <- assertEq "workflow: new connection dialog opened" True (isDlgNewConn dlg)
-    handleNewConnDlg st (KeyChar '1')  -- create secure notes
+    ok1 <- assertEq "workflow: New Conversation opened" (Just "New Conversation") (modalTitle dlg)
+    -- Close, Add Contact, Private Notes: the third button (no contacts yet).
+    mapM_ (handleDialog st) [KeyTab, KeyTab, KeyTab, KeyEnter]
     sessions <- readIORef (cfgSessions (asConfig st))
     ok2 <- assertEq "workflow: secure notes created" True (Map.size sessions > 0)
     pure (ok1 && ok2)

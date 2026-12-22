@@ -185,6 +185,7 @@ import qualified Test.Storage.Anthony as Anthony
 import qualified Test.Storage.Encryption as StorageEncryption
 import qualified Test.TUI.Actions as TUIActions
 import qualified Test.TUI.IdentityWarning as TUIIdentityWarning
+import qualified Test.TUI.Contacts as TUIContacts
 import qualified Test.TUI.Handshake as TUIHandshake
 import qualified Test.TUI.HandshakeEdge as TUIHandshakeEdge
 import qualified Test.TUI.Input as TUIInput
@@ -624,6 +625,7 @@ coreSuites =
     , Suite "tui-handshake" TUIHandshake.runTests
     , Suite "tui-actions" TUIActions.runTests
     , Suite "identity-warning" TUIIdentityWarning.runTests
+    , Suite "contacts" TUIContacts.runTests
     , Suite "tui-paths" TUIPaths.runTests
     , Suite "tools-complexity" ToolsComplexity.runTests
     , Suite "tools-fstar-verify" ToolsFStarVerify.runTests
@@ -825,6 +827,7 @@ coreTUISuites =
     , Suite "tui-handshake" TUIHandshake.runTests
     , Suite "tui-actions" TUIActions.runTests
     , Suite "identity-warning" TUIIdentityWarning.runTests
+    , Suite "contacts" TUIContacts.runTests
     , Suite "tui-paths" TUIPaths.runTests
     ]
 

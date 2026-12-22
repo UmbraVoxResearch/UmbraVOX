@@ -12,6 +12,7 @@ module Test.TUI.Sim.Util
     , seedBrowsePeers
     , isDlgNewConn, isDlgSettings, isDlgHelp, isDlgAbout, isDlgKeys
     , isDlgVerify, isDlgBrowse, isDlgNothing
+    , modalTitle
     , isDlgPrompt, isDlgPromptWithSubstring
     , isDlgInsertLink, isDlgEmojiPicker
     ) where
@@ -208,6 +209,10 @@ seedBrowsePeers st count =
 
 isDlgNewConn :: Maybe DialogMode -> Bool
 isDlgNewConn (Just DlgNewConn) = True; isDlgNewConn _ = False
+
+-- | The title of an open 'DlgModal'.
+modalTitle :: Maybe DialogMode -> Maybe String
+modalTitle (Just (DlgModal m)) = Just (mdTitle m); modalTitle _ = Nothing
 
 isDlgSettings :: Maybe DialogMode -> Bool
 isDlgSettings (Just DlgSettings) = True; isDlgSettings _ = False

@@ -18,6 +18,7 @@ module UmbraVox.TUI.IdentityWarning
     ( raiseIdentityWarning
     , openPendingWarning
     , refusedWhileWarned
+    , fingerprintRows
       -- * One dial over several routes
     , MismatchLog
     , newMismatchLog

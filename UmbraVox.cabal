@@ -295,6 +295,10 @@ library
       UmbraVox.TUI.ContactCard
       UmbraVox.TUI.IdentityWarning
       UmbraVox.TUI.Modal
+      UmbraVox.TUI.Contacts.View
+      UmbraVox.TUI.Contacts.AddContact
+      UmbraVox.TUI.Contacts.Requests
+      UmbraVox.TUI.Contacts.NewConversation
       UmbraVox.Runtime.RelayNode
       UmbraVox.TUI.RuntimeSettings
       UmbraVox.TUI.RuntimeLock
@@ -759,6 +763,7 @@ test-suite umbravox-test
     Test.TUI.HandshakeEdge
     Test.TUI.Actions
     Test.TUI.IdentityWarning
+    Test.TUI.Contacts
     Test.TUI.Paths
     Test.TUI.Sim.Util
     Test.TUI.Sim.Contacts

@@ -55,7 +55,7 @@ handleMenu st key = case key of
     KeyF1      -> openMenu st MenuHelp
     KeyF2      -> openMenu st MenuPrefs
     KeyF3      -> openMenu st MenuIdentity
-    KeyF4      -> pure ()
+    KeyF4      -> openMenu st MenuContacts
     KeyF5      -> pure ()
     -- Ctrl shortcuts pass through
     KeyCtrlQ   -> closeMenu st >> runRuntimeCommand st CmdQuit

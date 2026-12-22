@@ -27,7 +27,7 @@ import UmbraVox.Network.ProviderCatalog
     , providerManifestApiSupported, providerManifestInherits, tpId, tpStableId
     )
 import UmbraVox.TUI.Types (ContactStatus(..), statusTag, Layout(..), MenuTab(..),
-                           menuTabLabel, menuTabItems, menuTabUnderlineIndex)
+                           menuTabLabel, menuTabItems, menuRowLabels, menuBoxWidth, menuTabUnderlineIndex)
 import UmbraVox.TUI.Layout (dropdownCol)
 import UmbraVox.TUI.Render (calcLayout, sizeValid)
 
@@ -115,19 +115,19 @@ testCalcLayoutIdentityPanelResponsive = do
 testMenuTabEnum :: IO Bool
 testMenuTabEnum = do
     let tabs = [minBound .. maxBound] :: [MenuTab]
-    assertEq "MenuTab has 4 variants" 4 (length tabs)
+    assertEq "MenuTab has 5 variants" 5 (length tabs)
 
 -- | Each MenuTab has at least one item.
 testMenuTabItems :: IO Bool
 testMenuTabItems = do
-    let tabs = [MenuHelp, MenuPrefs, MenuIdentity, MenuQuit]
+    let tabs = [MenuHelp, MenuPrefs, MenuIdentity, MenuContacts, MenuQuit]
         allNonEmpty = all (\t -> not (null (menuTabItems t))) tabs
     assertEq "all MenuTab items non-empty" True allNonEmpty
 
 -- | Each MenuTab has a non-empty label.
 testMenuTabLabel :: IO Bool
 testMenuTabLabel = do
-    let tabs = [MenuHelp, MenuPrefs, MenuIdentity, MenuQuit]
+    let tabs = [MenuHelp, MenuPrefs, MenuIdentity, MenuContacts, MenuQuit]
         allNonEmpty = all (\t -> not (null (menuTabLabel t))) tabs
     a <- assertEq "all MenuTab labels non-empty" True allNonEmpty
     -- Verify specific labels contain expected F-key references
@@ -135,7 +135,15 @@ testMenuTabLabel = do
     c <- assertEq "MenuPrefs label contains F2" True ("F2" `isIn` menuTabLabel MenuPrefs)
     d <- assertEq "MenuIdentity label contains F3" True ("F3" `isIn` menuTabLabel MenuIdentity)
     e <- assertEq "MenuQuit label contains Q" True ("Q" `isIn` menuTabLabel MenuQuit)
-    pure (a && b && c && d && e)
+    f <- assertEq "MenuContacts label contains F4" True ("F4" `isIn` menuTabLabel MenuContacts)
+    g <- assertEq "Contacts rows carry the number of waiting requests"
+        ["Add Contact", "Contact Requests (3)", "Verify Contact", "Remove Contact"]
+        (menuRowLabels 3 MenuContacts)
+    h <- assertEq "the dropdown width does not depend on the count" True
+        (all (\n -> maximum (map length (menuRowLabels n MenuContacts)) + 4 <= menuBoxWidth MenuContacts) [0, 16])
+    i <- assertEq "every dropdown opens whole at 80 columns" True
+        (all (\t -> dropdownCol 80 t + menuBoxWidth t <= 80) [minBound .. maxBound])
+    pure (a && b && c && d && e && f && g && h && i)
   where
     isIn needle haystack = any (\i -> take (length needle) (drop i haystack) == needle)
                                [0..length haystack - length needle]
@@ -151,11 +159,12 @@ testDropdownAnchorTracksRightJustifiedTabs = do
         _prefs120a = dropdownCol 120 MenuPrefs
         prefs120 = dropdownCol 120 MenuPrefs
         identity120 = dropdownCol 120 MenuIdentity
+        contacts120 = dropdownCol 120 MenuContacts
         quit120 = dropdownCol 120 MenuQuit
     a <- assertEq "dropdown anchor shifts right on wider terminals" True (help120 > help80)
     b <- assertEq "dropdown anchors remain ordered by tab" True
         (help120 < prefs120
-            && prefs120 < identity120 && identity120 < quit120)
+            && prefs120 < identity120 && identity120 < contacts120 && contacts120 < quit120)
     pure (a && b)
 
 testBuildPluginRegistry :: IO Bool

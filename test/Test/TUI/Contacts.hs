@@ -1,0 +1,588 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- | The F4 Contacts menu and first contact (A7 part 2): card preview,
+-- contact requests keyed by session id, New Conversation, and every screen
+-- at 80x24.  Screens are driven as a user does it: commands, keys, clicks.
+module Test.TUI.Contacts (runTests) where
+
+import Control.Concurrent (forkIO, killThread, threadDelay)
+import Control.Exception (SomeException, bracket, catch)
+import Control.Monad (forM, forever)
+import qualified Data.ByteString as BS
+import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef, writeIORef)
+import Data.List (findIndex, isInfixOf, isPrefixOf, sort)
+import qualified Data.Map.Strict as Map
+import Data.Maybe (mapMaybe)
+import Data.Time.Clock.POSIX (getPOSIXTime)
+import System.Directory (createDirectoryIfMissing, removeFile)
+import System.FilePath ((</>))
+
+import Test.TUI.Sim.Util (addTestSession, mkTestState)
+import Test.Util (assertEq, getProjectTmpDir, strToBS)
+import UmbraVox.App.Options (Options(..), currentOptions, setOptions)
+import UmbraVox.App.Startup
+    (acceptPersistentContact, addPendingContact, addPersistentContact, removePersistentContact
+    , syncContactsFromStore)
+import UmbraVox.Crypto.SecureBytes (fromByteString, toByteString)
+import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
+import UmbraVox.Identity.Card (contactCardURI, signContactCard)
+import UmbraVox.Identity.Pin (Fingerprint(..), InvEndpoint(..), identityFingerprint, shortFingerprint)
+import UmbraVox.Identity.Store
+    ( BlockedKey(..), ContactState(..), IdentityStore, StoredContact(..), createIdentityStore
+    , identityStoreBlock, identityStoreBlocked, identityStoreContacts )
+import qualified UmbraVox.Network.Transport as TCP
+import UmbraVox.TUI.Dialog (overlayBounds, promptOverlayLines, verifyOverlayLines, wrapOverlayLines, wrapWidth)
+import UmbraVox.TUI.Handshake (genIdentity)
+import UmbraVox.TUI.Input (handleDialog, handleNormal)
+import UmbraVox.TUI.Layout (calcLayout)
+import UmbraVox.TUI.Menu (handleMenu)
+import UmbraVox.TUI.Modal (modalLines)
+import UmbraVox.TUI.RuntimeCommand (runRuntimeCommand)
+import UmbraVox.TUI.Text (displayWidth)
+import UmbraVox.TUI.Types
+
+runTests :: IO Bool
+runTests = do
+    putStrLn "[contacts] F4 menu, card preview, contact requests, new conversation"
+    and <$> sequence
+        [ testMenu, testMenuMouse, testImportStoresNothing, testClaimedName, testNoConnectionBeforeSend
+        , testBlockedRefused, testBlockedAfterPreview, testDetailsSurviveReorder, testExpiredWhileOpen
+        , testLettersDoNothing, testEmptyRequests, testMouseOnRequests, testOutgoingCancel
+        , testCancelAfterAccept, testPendingNotOffered, testStaleChatRefused, testVerifyPending
+        , testVerifyNothing, testLockAtAddContact, testScreensFit ]
+
+-- Peers -------------------------------------------------------------------
+
+newtype Peer = Peer { pSt :: AppState }
+
+mkIdentity :: IO (IdentityKey, Fingerprint)
+mkIdentity = do
+    ik <- genIdentity
+    mFp <- identityFingerprint (ikEd25519Public ik) (ikX25519Public ik)
+    fp <- maybe (ioError (userError "no fingerprint")) pure mFp
+    pure (ik, fp)
+
+mkPeer :: String -> IO Peer
+mkPeer name = do
+    st <- mkTestState
+    (ik, _) <- mkIdentity
+    writeIORef (cfgIdentity (asConfig st)) (Just ik)
+    tmp <- getProjectTmpDir
+    let dir = tmp </> "contacts-screens"
+        path = dir </> (name ++ ".store")
+    createDirectoryIfMissing True dir
+    removeFile path `catch` (\(_ :: SomeException) -> pure ())
+    pw <- fromByteString (strToBS ("contacts screens passphrase " ++ name))
+    store <- createIdentityStore path pw ik >>= either (ioError . userError . show) pure
+    writeIORef (cfgIdentityStore (asConfig st)) (Just store)
+    pure (Peer st)
+
+storeOf :: Peer -> IO IdentityStore
+storeOf p = readIORef (cfgIdentityStore (asConfig (pSt p))) >>= maybe (ioError (userError "no store")) pure
+
+contactsOf :: Peer -> IO [StoredContact]
+contactsOf p = storeOf p >>= identityStoreContacts
+
+row :: (IdentityKey, Fingerprint) -> Maybe String -> ContactState -> StoredContact
+row (ik, fp) name state = StoredContact
+    { scFingerprint = fp, scEd25519Public = ikEd25519Public ik, scX25519Public = ikX25519Public ik
+    , scName = name, scVerified = False, scEndpoints = [], scCapability = BS.empty, scRelays = []
+    , scState = state, scCardToken = if state == ContactPending then BS.replicate 16 7 else BS.empty }
+
+addContactRow :: Peer -> StoredContact -> IO ()
+addContactRow p c = do
+    let add = if scState c == ContactAccepted then addPersistentContact else addPendingContact
+    add (asConfig (pSt p)) c >>= either (ioError . userError . show) pure
+
+block :: Peer -> IdentityKey -> IO ()
+block p ik = do
+    store <- storeOf p
+    r <- identityStoreBlock store (BlockedKey (ikEd25519Public ik) (ikX25519Public ik))
+    syncContactsFromStore (asConfig (pSt p)) store
+    either (ioError . userError . show) pure r
+
+cardOf :: IdentityKey -> Maybe String -> [InvEndpoint] -> IO String
+cardOf ik name endpoints = do
+    sec <- toByteString (ikEd25519Secret ik)
+    mCard <- signContactCard sec (ikX25519Public ik) (BS.replicate 16 9) name endpoints
+    maybe (ioError (userError "no card")) pure (mCard >>= contactCardURI)
+
+-- | A pending incoming request from @ik@, as the listener leaves one.
+addRequest :: Peer -> IdentityKey -> String -> IO SessionId
+addRequest p ik address = do
+    let cfg = asConfig (pSt p)
+    sid <- addTestSession cfg address
+    si <- maybe (ioError (userError "no session")) pure . Map.lookup sid =<< readIORef (cfgSessions cfg)
+    modifyIORef' (cfgSessions cfg) (Map.delete sid)
+    now <- round <$> getPOSIXTime
+    modifyIORef' (cfgRequests cfg) $ Map.insert sid PendingRequest
+        { prX25519 = ikX25519Public ik, prEd25519 = ikEd25519Public ik, prAddress = address
+        , prSince = now, prByCard = True, prSession = si }
+    pure sid
+
+-- | A listener that counts the connections made to it.
+withCounter :: Int -> (IORef Int -> IO a) -> IO a
+withCounter port act = bracket start stop (act . snd . fst)
+  where
+    start = do
+        listener <- TCP.listenOn port
+        count <- newIORef (0 :: Int)
+        tid <- forkIO . forever $ do
+            t <- TCP.accept listener
+            atomicModifyIORef' count (\n -> (n + 1, ()))
+            TCP.close t
+        threadDelay 100000
+        pure ((listener, count), tid)
+    stop ((listener, _), tid) = killThread tid >> TCP.closeListener listener
+
+waitFor :: Int -> IO Bool -> IO Bool
+waitFor ms cond = do
+    ok <- cond
+    if ok || ms <= 0 then pure ok else threadDelay 50000 >> waitFor (ms - 50) cond
+
+-- Driving the screens -------------------------------------------------------
+
+modal :: AppState -> IO (Maybe Modal)
+modal st = do
+    d <- readIORef (asDialogMode st)
+    pure $ case d of
+        Just (DlgModal m) -> Just m
+        _ -> Nothing
+
+titleOf :: AppState -> IO String
+titleOf st = maybe "" mdTitle <$> modal st
+
+bodyOf :: AppState -> IO String
+bodyOf st = maybe "" (unlines . mdBody) <$> modal st
+
+labelsOf :: AppState -> IO [String]
+labelsOf st = maybe [] (map fst . mdActions) <$> modal st
+
+-- | Select a button with Tab and press Enter; 'False' when there is none.
+press :: AppState -> String -> IO Bool
+press st label = do
+    labels <- labelsOf st
+    case findIndex (== label) labels of
+        Nothing -> pure False
+        Just i -> do
+            -- Close is selected by the first Tab, action i by Tab i + 2.
+            mapM_ (handleDialog st) (replicate (i + 2) KeyTab ++ [KeyEnter])
+            pure True
+
+status :: AppState -> IO String
+status = readIORef . asStatusMsg
+
+-- | Open Add Contact, type the link and press Enter.
+addLink :: AppState -> String -> IO ()
+addLink st link = do
+    runRuntimeCommand st CmdAddContact
+    writeIORef (asDialogBuf st) link
+    handleDialog st KeyEnter
+
+-- | The row of the request list that names @fp@, as its View button.
+viewOf :: AppState -> Fingerprint -> IO String
+viewOf st fp = do
+    body <- bodyOf st
+    pure $ case [ takeWhile (/= '.') l | l <- lines body, shortFingerprint fp `isInfixOf` l ] of
+        (n : _) -> "View " ++ n
+        [] -> "View ?"
+
+-- Tests ---------------------------------------------------------------------
+
+testMenu :: IO Bool
+testMenu = do
+    st <- mkTestState
+    handleNormal st KeyF4
+    opened <- show <$> readIORef (asMenuOpen st)
+    handleMenu st KeyEnter
+    d1 <- readIORef (asDialogMode st)
+    handleDialog st KeyEscape
+    handleNormal st KeyF4
+    handleMenu st KeyDown
+    handleMenu st KeyEnter
+    t2 <- titleOf st
+    a <- assertEq "F4 opens Contacts" "Just MenuContacts" opened
+    b <- assertEq "its first item asks for a link" True ("Add Contact" `isInfixOf` show d1)
+    c <- assertEq "its second item is Contact Requests" "Contact Requests" t2
+    d <- assertEq "no contact item is left in Identity" []
+        (filter ("Contact" `isInfixOf`) [ l | l <- menuTabItems MenuIdentity, l /= "Share My Contact" ])
+    pure (a && b && c && d)
+
+testMenuMouse :: IO Bool
+testMenuMouse = do
+    results <- forM [(40, 120), (24, 80)] $ \(rows, cols) -> do
+        st <- mkTestState
+        writeIORef (asLayout st) (calcLayout rows cols)
+        -- The tabs end one column from the right edge: Q Quit is 8 wide,
+        -- F4 Contacts 13.
+        handleNormal st (KeyMouseLeft 1 (cols - 20))
+        opened <- show <$> readIORef (asMenuOpen st)
+        handleNormal st (KeyMouseLeft 4 (cols - 20))
+        t <- titleOf st
+        assertEq ("click on F4 Contacts, then on its second row, at " ++ show cols)
+            ("Just MenuContacts", "Contact Requests") (opened, t)
+    pure (and results)
+
+testImportStoresNothing :: IO Bool
+testImportStoresNothing = do
+    me <- mkPeer "preview"
+    (ik, fp) <- mkIdentity
+    uri <- cardOf ik (Just "Carol") []
+    addLink (pSt me) uri
+    t <- titleOf (pSt me)
+    body <- bodyOf (pSt me)
+    stored <- contactsOf me
+    labels <- labelsOf (pSt me)
+    handleDialog (pSt me) KeyEnter
+    handleDialog (pSt me) (KeyChar 'y')
+    stillOpen <- titleOf (pSt me)
+    handleDialog (pSt me) KeyEscape
+    after <- contactsOf me
+    a <- assertEq "a preview, nothing stored" ("Contact Card", 0) (t, length stored)
+    b <- assertEq "it shows the fingerprint" True (shortFingerprint fp `isInfixOf` filter (`notElem` (" :" :: String)) body)
+    c <- assertEq "send and save are separate actions" ["Send Request", "Save only"] labels
+    d <- assertEq "Enter and letters choose nothing; Esc stores nothing" ("Contact Card", 0)
+        (stillOpen, length after)
+    addLink (pSt me) uri
+    _ <- press (pSt me) "Save only"
+    saved <- contactsOf me
+    e <- assertEq "Save only stores a pending, unverified contact" [(ContactPending, False)]
+        [ (scState x, scVerified x) | x <- saved ]
+    pure (a && b && c && d && e)
+
+testClaimedName :: IO Bool
+testClaimedName = do
+    me <- mkPeer "claimed"
+    (ik, _) <- mkIdentity
+    uri <- cardOf ik (Just "[ Send Request ]") []
+    addLink (pSt me) uri
+    t <- titleOf (pSt me)
+    body <- bodyOf (pSt me)
+    a <- assertEq "the name is marked claimed and untrusted" True
+        ("Claimed name (untrusted" `isInfixOf` body)
+    b <- assertEq "a name draws no button and is not in the title" (False, False)
+        ('[' `elem` body, "Send" `isInfixOf` t)
+    pure (a && b)
+
+testNoConnectionBeforeSend :: IO Bool
+testNoConnectionBeforeSend = do
+    me <- mkPeer "noconnect"
+    (ik, _) <- mkIdentity
+    withCounter 47811 $ \count -> do
+        uri <- cardOf ik Nothing [InvEndpoint "127.0.0.1" 47811]
+        addLink (pSt me) uri
+        body <- bodyOf (pSt me)
+        threadDelay 500000
+        atPreview <- readIORef count
+        a <- assertEq "the preview lists the route and connects nowhere" (True, 0)
+            ("127.0.0.1:47811" `isInfixOf` body, atPreview)
+        pressed <- press (pSt me) "Send Request"
+        came <- waitFor 15000 ((> 0) <$> readIORef count)
+        b <- assertEq "Send Request connects" (True, True) (pressed, came)
+        pure (a && b)
+
+testBlockedRefused :: IO Bool
+testBlockedRefused = do
+    me <- mkPeer "blocked"
+    (ik, _) <- mkIdentity
+    block me ik
+    uri <- cardOf ik Nothing []
+    addLink (pSt me) uri
+    opened <- modal (pSt me)
+    st <- status (pSt me)
+    stored <- contactsOf me
+    assertEq "a blocked identity gets no preview and is not stored" (True, True, 0)
+        (maybe True (const False) opened, "is blocked" `isInfixOf` st, length stored)
+
+testBlockedAfterPreview :: IO Bool
+testBlockedAfterPreview = do
+    me <- mkPeer "blocked-late"
+    (ik, _) <- mkIdentity
+    withCounter 47812 $ \count -> do
+        uri <- cardOf ik Nothing [InvEndpoint "127.0.0.1" 47812]
+        addLink (pSt me) uri
+        block me ik
+        pressed <- press (pSt me) "Send Request"
+        threadDelay 1000000
+        n <- readIORef count
+        stored <- contactsOf me
+        assertEq "blocked while the preview was open: nothing sent or stored" (True, 0, 0)
+            (pressed, n, length stored)
+
+testDetailsSurviveReorder :: IO Bool
+testDetailsSurviveReorder = do
+    results <- forM ["Accept", "Block"] $ \action -> do
+        me <- mkPeer ("reorder-" ++ action)
+        first <- mkIdentity
+        second <- mkIdentity
+        third <- mkIdentity
+        sid1 <- addRequest me (fst first) "192.0.2.1"
+        _ <- addRequest me (fst second) "192.0.2.2"
+        runRuntimeCommand (pSt me) CmdOpenRequests
+        v <- viewOf (pSt me) (snd second)
+        _ <- press (pSt me) v
+        -- While Details is open one request expires and another arrives.
+        modifyIORef' (cfgRequests (asConfig (pSt me))) (Map.delete sid1)
+        _ <- addRequest me (fst third) "192.0.2.3"
+        pressed <- press (pSt me) action
+        left <- map prAddress . Map.elems <$> readIORef (cfgRequests (asConfig (pSt me)))
+        accepted <- map scFingerprint <$> contactsOf me
+        blocked <- map bkX25519Public <$> (storeOf me >>= identityStoreBlocked)
+        assertEq (action ++ " acts on the request shown, not on its position")
+            (True, ["192.0.2.3"], if action == "Accept" then ([snd second], []) else ([], [ikX25519Public (fst second)]))
+            (pressed, left, (accepted, blocked))
+    pure (and results)
+
+testExpiredWhileOpen :: IO Bool
+testExpiredWhileOpen = do
+    results <- forM ["Accept", "Block", "Decline"] $ \action -> do
+        me <- mkPeer ("expired-" ++ action)
+        first <- mkIdentity
+        second <- mkIdentity
+        sid1 <- addRequest me (fst first) "192.0.2.1"
+        _ <- addRequest me (fst second) "192.0.2.2"
+        runRuntimeCommand (pSt me) CmdOpenRequests
+        v <- viewOf (pSt me) (snd first)
+        _ <- press (pSt me) v
+        modifyIORef' (cfgRequests (asConfig (pSt me))) (Map.delete sid1)
+        pressed <- press (pSt me) action
+        left <- Map.size <$> readIORef (cfgRequests (asConfig (pSt me)))
+        stored <- contactsOf me
+        blocked <- storeOf me >>= identityStoreBlocked
+        st <- status (pSt me)
+        assertEq (action ++ " on an expired request does nothing to the others") (True, 1, 0, 0, True)
+            (pressed, left, length stored, length blocked, "no such request" `isInfixOf` st)
+    pure (and results)
+
+testLettersDoNothing :: IO Bool
+testLettersDoNothing = do
+    me <- mkPeer "letters"
+    them <- mkIdentity
+    _ <- addRequest me (fst them) "192.0.2.1"
+    runRuntimeCommand (pSt me) CmdOpenRequests
+    v <- viewOf (pSt me) (snd them)
+    _ <- press (pSt me) v
+    mapM_ (handleDialog (pSt me) . KeyChar) ("abiy1 q" :: String)
+    handleDialog (pSt me) KeyEnter
+    t <- titleOf (pSt me)
+    left <- Map.size <$> readIORef (cfgRequests (asConfig (pSt me)))
+    stored <- contactsOf me
+    assertEq "typed letters and Enter answer nothing" ("Contact Request", 1, 0) (t, left, length stored)
+
+testEmptyRequests :: IO Bool
+testEmptyRequests = do
+    st <- mkTestState
+    runRuntimeCommand st CmdOpenRequests
+    t <- titleOf st
+    body <- bodyOf st
+    labels <- labelsOf st
+    handleDialog st KeyTab
+    handleDialog st KeyEnter
+    closed <- readIORef (asDialogMode st)
+    a <- assertEq "an empty state with Close only, no input field" ("Contact Requests", [], True)
+        (t, labels, "No contact requests" `isInfixOf` body)
+    b <- assertEq "Close closes it" Nothing closed
+    pure (a && b)
+
+-- | Click the button @label@ of the open screen.
+click :: AppState -> String -> IO Bool
+click st label = do
+    lay <- readIORef (asLayout st)
+    lns <- maybe [] modalLines <$> modal st
+    let wrapped = wrapOverlayLines (wrapWidth lay) lns
+        (r0, c0, _, _) = overlayBounds lay (length wrapped)
+        needle = "[ " ++ label ++ " ]"
+        hits = [ (i, j) | (i, l) <- zip [0 ..] wrapped
+                        , Just j <- [findIndex (needle `isPrefixOf`) (suffixes l)] ]
+    case hits of
+        ((i, j) : _) -> handleNormal st (KeyMouseLeft (r0 + 1 + i) (c0 + 3 + j)) >> pure True
+        [] -> pure False
+  where
+    suffixes l = [ drop k l | k <- [0 .. length l] ]
+
+testMouseOnRequests :: IO Bool
+testMouseOnRequests = do
+    me <- mkPeer "mouse"
+    them <- mkIdentity
+    _ <- addRequest me (fst them) "192.0.2.1"
+    runRuntimeCommand (pSt me) CmdOpenRequests
+    a <- click (pSt me) "View 1"
+    t <- titleOf (pSt me)
+    b <- click (pSt me) "Accept"
+    stored <- map (\c -> (scFingerprint c, scState c)) <$> contactsOf me
+    assertEq "View and Accept by mouse" (True, "Contact Request", True, [(snd them, ContactAccepted)])
+        (a, t, b, stored)
+
+testOutgoingCancel :: IO Bool
+testOutgoingCancel = do
+    me <- mkPeer "cancel"
+    them <- mkIdentity
+    addContactRow me (row them (Just "Dora") ContactPending)
+    runRuntimeCommand (pSt me) CmdOpenRequests
+    v <- viewOf (pSt me) (snd them)
+    _ <- press (pSt me) v
+    body <- bodyOf (pSt me)
+    labels <- labelsOf (pSt me)
+    _ <- press (pSt me) "Cancel request"
+    early <- length <$> contactsOf me
+    _ <- press (pSt me) "Cancel it now"
+    after <- length <$> contactsOf me
+    a <- assertEq "outgoing details" (True, ["Send again", "Cancel request", "Back"])
+        ("untrusted" `isInfixOf` body, labels)
+    b <- assertEq "cancel asks first, then forgets" (1, 0) (early, after)
+    pure (a && b)
+
+testCancelAfterAccept :: IO Bool
+testCancelAfterAccept = do
+    me <- mkPeer "cancel-late"
+    them <- mkIdentity
+    let c = row them Nothing ContactPending
+    addContactRow me c
+    runRuntimeCommand (pSt me) CmdOpenRequests
+    v <- viewOf (pSt me) (snd them)
+    _ <- press (pSt me) v
+    _ <- press (pSt me) "Cancel request"
+    _ <- acceptPersistentContact (asConfig (pSt me)) c
+    pressed <- press (pSt me) "Cancel it now"
+    stored <- map scState <$> contactsOf me
+    assertEq "accepted while the screen was open: not removed" (True, [ContactAccepted]) (pressed, stored)
+
+testPendingNotOffered :: IO Bool
+testPendingNotOffered = do
+    me <- mkPeer "offered"
+    ok <- mkIdentity
+    waiting <- mkIdentity
+    addContactRow me (row ok (Just "Ann") ContactAccepted)
+    addContactRow me (row waiting (Just "Pete") ContactPending)
+    runRuntimeCommand (pSt me) CmdOpenNewConversation
+    t <- titleOf (pSt me)
+    body <- bodyOf (pSt me)
+    labels <- labelsOf (pSt me)
+    a <- assertEq "New Conversation offers accepted contacts only" ("New Conversation", True, False)
+        (t, shortFingerprint (snd ok) `isInfixOf` body, shortFingerprint (snd waiting) `isInfixOf` body)
+    b <- assertEq "one chat button, and Add Contact" (["Chat 1"], True)
+        (filter ("Chat " `isPrefixOf`) labels, "Add Contact" `elem` labels)
+    c <- assertEq "verification is shown as its own word" True ("unverified" `isInfixOf` body)
+    pure (a && b && c)
+
+testStaleChatRefused :: IO Bool
+testStaleChatRefused = do
+    me <- mkPeer "stale"
+    them <- mkIdentity
+    addContactRow me (row them Nothing ContactAccepted)
+    runRuntimeCommand (pSt me) CmdOpenNewConversation
+    _ <- removePersistentContact (asConfig (pSt me)) (snd them)
+    pressed <- press (pSt me) "Chat 1"
+    st <- status (pSt me)
+    n <- Map.size <$> readIORef (cfgSessions (asConfig (pSt me)))
+    assertEq "a contact removed while the list was open is not opened" (True, True, 0)
+        (pressed, "Not an accepted contact" `isInfixOf` st, n)
+
+testVerifyPending :: IO Bool
+testVerifyPending = do
+    me <- mkPeer "verify-pending"
+    them <- mkIdentity
+    addContactRow me (row them Nothing ContactPending)
+    let cfg = asConfig (pSt me)
+        Fingerprint b = snd them
+    sid <- addTestSession cfg "waiting"
+    modifyIORef' (cfgSessionPeers cfg) (Map.insert sid b)
+    lns <- verifyOverlayLines (pSt me)
+    assertEq "no safety number for a pending contact" (False, True)
+        (any ("Safety Number" `isInfixOf`) lns, any ("has not accepted" `isInfixOf`) lns)
+
+testVerifyNothing :: IO Bool
+testVerifyNothing = do
+    st <- mkTestState
+    lns <- verifyOverlayLines st
+    assertEq "Verify with nothing selected says what to select" True
+        (any ("accepted contact" `isInfixOf`) lns)
+
+testLockAtAddContact :: IO Bool
+testLockAtAddContact = do
+    me <- mkPeer "lock"
+    tmp <- getProjectTmpDir
+    saved <- currentOptions
+    setOptions saved
+        { optIdentityStore = Just (tmp </> "contacts-screens" </> "lock.store"), optPassphraseFile = Nothing }
+    runRuntimeCommand (pSt me) CmdAddContact
+    writeIORef (asDialogBuf (pSt me)) "umbravox://card#00"
+    handleDialog (pSt me) KeyCtrlL
+    setOptions saved
+    locked <- readIORef (cfgLocked (asConfig (pSt me)))
+    dlg <- readIORef (asDialogMode (pSt me))
+    buf <- readIORef (asDialogBuf (pSt me))
+    assertEq "Ctrl+L at Add Contact locks, closes it and drops the text" (True, Nothing, "") (locked, dlg, buf)
+
+-- | Whether @lns@ show whole in a dialog at 80x24.
+fits :: [String] -> Bool
+fits lns = length wrapped <= h - 2 && all ((<= w - 3) . displayWidth) wrapped
+  where
+    lay = calcLayout 24 80
+    wrapped = wrapOverlayLines (wrapWidth lay) lns
+    (_, _, w, h) = overlayBounds lay (length wrapped)
+
+screenFits :: String -> AppState -> IO Bool
+screenFits what st = do
+    m <- modal st
+    assertEq (what ++ " is whole at 80x24") (Just True) (fits . modalLines <$> m)
+
+-- | Every View button of every page.
+allViews :: AppState -> IO [Int]
+allViews st = do
+    labels <- labelsOf st
+    ok <- screenFits "a page of Contact Requests" st
+    let here = mapMaybe number labels
+    more <- if ok then press st "Next" else pure False
+    (here ++) <$> if more then allViews st else pure []
+  where
+    number l = case words l of
+        ["View", n] -> Just (read n)
+        _ -> Nothing
+
+testScreensFit :: IO Bool
+testScreensFit = do
+    me <- mkPeer "fit"
+    (ik, _) <- mkIdentity
+    let long = replicate 60 'W'
+        -- The longest hosts a card of four addresses has room for.
+        host k = replicate 70 'h' ++ show (k :: Int)
+    uri <- cardOf ik (Just (replicate 32 'N')) [ InvEndpoint (host k) 65535 | k <- [1 .. 4] ]
+    writeIORef (cfgOffline (asConfig (pSt me))) True
+    addLink (pSt me) uri
+    a <- screenFits "the longest card preview" (pSt me)
+    handleDialog (pSt me) KeyEscape
+    incoming <- forM [1 .. 16 :: Int] $ \_ -> do
+        them <- mkIdentity
+        _ <- addRequest me (fst them) long
+        pure them
+    outgoing <- forM [1 .. 9 :: Int] $ \_ -> do
+        them <- mkIdentity
+        addContactRow me (row them (Just (replicate 32 'N')) ContactPending)
+        pure them
+    accepted <- forM [1 .. 9 :: Int] $ \_ -> do
+        them <- mkIdentity
+        addContactRow me (row them (Just (replicate 32 'N')) ContactAccepted)
+        pure them
+    runRuntimeCommand (pSt me) CmdOpenRequests
+    views <- allViews (pSt me)
+    b <- assertEq "every request is reachable by paging" [1 .. length incoming + length outgoing]
+        (sort views)
+    runRuntimeCommand (pSt me) CmdOpenRequests
+    _ <- press (pSt me) "View 1"
+    c <- screenFits "Incoming Request Details" (pSt me)
+    runRuntimeCommand (pSt me) CmdOpenRequests
+    _ <- press (pSt me) "Next"
+    _ <- press (pSt me) "Next"
+    _ <- press (pSt me) "View 17"
+    d <- screenFits "Outgoing Request" (pSt me)
+    _ <- press (pSt me) "Cancel request"
+    e <- screenFits "Cancel Request" (pSt me)
+    runRuntimeCommand (pSt me) CmdOpenNewConversation
+    f <- screenFits "New Conversation" (pSt me)
+    _ <- press (pSt me) "Next"
+    second <- labelsOf (pSt me)
+    g <- assertEq "the other contacts are on the next page"
+        ["Chat 7", "Chat 8", "Chat 9"] (filter ("Chat " `isPrefixOf`) second)
+    h <- assertEq "a long pasted link keeps [ OK ] on screen" True
+        (fits (promptOverlayLines "" (replicate 1100 'f')))
+    pure (a && b && c && d && e && f && g && h && length accepted == 9)

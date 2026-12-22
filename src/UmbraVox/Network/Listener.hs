@@ -271,7 +271,7 @@ inboundHandshake cfg cbs ik port at peerHost reach = do
                 _ -> registerInbound cfg cbs port at peerRef session
 
 -- | Register a contact request: out of the session list, shown in the
--- Privacy panel (F5, r) for the user to accept, block or ignore.
+-- Privacy panel (F5, r) for the user to accept, decline or block.
 registerRequestInbound :: AppConfig -> ListenerCallbacks -> AnyTransport -> ChatSession -> InboundPeer -> IO ()
 registerRequestInbound cfg cbs at session p = do
     now <- (round <$> getPOSIXTime) :: IO Int

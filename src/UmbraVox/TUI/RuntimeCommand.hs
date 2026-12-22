@@ -19,7 +19,7 @@ import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
 import Control.Monad (unless, void)
 import Data.IORef (readIORef, writeIORef, modifyIORef')
 import Data.Either (isRight)
-import Data.List (isPrefixOf, nub)
+import Data.List (nub)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as C8
 import qualified Data.Set as Set
@@ -39,8 +39,10 @@ import UmbraVox.TUI.RuntimeSettings
 import UmbraVox.TUI.RuntimeNetwork
     ( applyListenPort, connectGroupTargets, connectToPeer, connectWithCard, dhtBootstrapEntry, startDHTParticipation
     , startListenerOnPort, stopDHTParticipation, getOrCreateIdentity, listAnnouncedRelays, syncListener )
-import UmbraVox.TUI.ContactCard (addContactFromCard, showContactCard)
-import UmbraVox.TUI.Requests (answerRequests, requestsPrompt)
+import UmbraVox.TUI.ContactCard (showContactCard)
+import UmbraVox.TUI.Contacts.AddContact (openAddContact)
+import UmbraVox.TUI.Contacts.NewConversation (openNewConversation)
+import UmbraVox.TUI.Contacts.Requests (openRequests)
 import UmbraVox.TUI.IdentityPayload (decodeIdentityHex)
 import UmbraVox.TUI.RuntimeRelay (applyRelaySetting, applyContactRelayPort)
 import UmbraVox.TUI.RuntimeReach (toggleOffline, togglePathMode, toggleRelayOnly, toggleRequestPolicy)
@@ -105,7 +107,7 @@ runRuntimeCommand st cmd = do
 
 dispatchCommand :: AppState -> RuntimeCommand -> IO ()
 dispatchCommand st cmd = case cmd of
-    CmdOpenNewConversation -> applyRuntimeEvents st [EventSetDialog (Just DlgNewConn)]
+    CmdOpenNewConversation -> openNewConversation st (openAddContact st (addContactFromInvitation st))
     CmdOpenBrowse          -> applyRuntimeEvents st [EventResetBrowse, EventSetDialog (Just DlgBrowse)]
     CmdOpenVerify          -> applyRuntimeEvents st [EventSetDialog (Just DlgVerify)]
     CmdShowHelp            -> applyRuntimeEvents st [EventSetDialog (Just DlgHelp)]
@@ -169,7 +171,7 @@ dispatchCommand st cmd = case cmd of
     CmdOpenExportWarn      -> openExportWarnDialog st
     CmdOpenImportKey       -> openImportKeyDialog st
     CmdToggleKeyInfo       -> toggleKeyInfoDisplay st
-    CmdAddContact          -> promptAddContact st
+    CmdAddContact          -> openAddContact st (addContactFromInvitation st)
     CmdVerifyContact       -> promptVerifyContact st
     CmdRemoveContact       -> promptRemoveContact st
     CmdCreateInvitation    -> promptCreateInvitation st
@@ -356,14 +358,6 @@ toggleKeyInfoDisplay st = do
     let newShown = not shown
     writeIORef (asShowIdentity st) newShown
     setStatus st (if newShown then "Key info shown" else "Key info hidden")
-
--- | Prompt for an invitation URI and add the contact it contains.
-promptAddContact :: AppState -> IO ()
-promptAddContact st =
-    openFormatPrompt st "Add contact: invitation (umbravox://invite#...) or contact card (umbravox://card#...)" $
-        \val -> if "umbravox://card#" `isPrefixOf` trimSpaces val
-            then addContactFromCard st val
-            else addContactFromInvitation st val
 
 -- | Prompt for a full fingerprint and mark that contact verified.
 promptVerifyContact :: AppState -> IO ()
@@ -669,14 +663,6 @@ invitationCreatedStatus True _ =
 invitationCreatedStatus _ [] =
     "Invitation created (no advertised endpoint configured); share it through a separate channel"
 invitationCreatedStatus _ _ = "Invitation created; share it through a separate channel"
-
--- | The request prompt: every pending request; the answer (@1 a@ and so
--- on) is carried out and reported in the status line.
-openRequests :: AppState -> IO ()
-openRequests st = do
-    text <- requestsPrompt (asConfig st)
-    openFormatPrompt st text $ \answer ->
-        if all (== ' ') answer then pure () else answerRequests (asConfig st) answer >>= setStatus st
 
 -- | Mark an existing contact verified after the user re-enters the full
 -- fingerprint they compared over a separate trusted channel.

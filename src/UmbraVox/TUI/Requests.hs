@@ -17,24 +17,20 @@ module UmbraVox.TUI.Requests
     , ignoreRequest
     , closeRequestsFor
     , closeAllRequests
-    , requestsPrompt
-    , answerRequests
     , requestTakenBy
     ) where
 
 import Control.Concurrent (forkIO, threadDelay)
 import Control.Monad (void)
 import qualified Data.ByteString as BS
-import Data.Char (isDigit, isSpace, toLower)
 import Data.IORef (atomicModifyIORef', readIORef)
 import qualified Data.Map.Strict as Map
-import Data.Time.Clock.POSIX (getPOSIXTime)
 
 import UmbraVox.App.Defaults (requestLifetimeSeconds)
 import UmbraVox.App.RuntimeLog (logEvent)
 import UmbraVox.App.Shutdown (closeRequestSession, closeRequestsWhere)
 import UmbraVox.Chat.Session (ChatSession)
-import UmbraVox.Identity.Pin (Fingerprint(..), formatFingerprint, identityFingerprint, shortFingerprint)
+import UmbraVox.Identity.Pin (Fingerprint(..), identityFingerprint, shortFingerprint)
 import UmbraVox.App.Startup (acceptPersistentContact, syncContactsFromStore)
 import UmbraVox.Identity.Store
     (BlockedKey(..), ContactState(..), StoredContact(..), identityStoreBlock)
@@ -150,44 +146,3 @@ closeAllRequests cfg = closeRequestsWhere cfg (const True)
 
 -- 'closeRequestSession' lives in "UmbraVox.App.Shutdown" since WF-09
 -- (the lock and Quit close the requests through it).
-
--- | The request prompt: every pending request with its full fingerprint,
--- address, how it came, its age and its held messages, and how to answer.
-requestsPrompt :: AppConfig -> IO String
-requestsPrompt cfg = do
-    rs <- Map.toList <$> readIORef (cfgRequests cfg)
-    now <- (round <$> getPOSIXTime) :: IO Int
-    ls <- mapM (requestLine now) (zip [1 :: Int ..] rs)
-    pure $ if null rs
-        then "No contact requests pending. (Press Enter to close.)"
-        else "Contact requests (nothing is shown until you accept; compare the fingerprint before you trust it): "
-            ++ unwords ls
-            ++ " Type its number and a, b or i (accept as UNVERIFIED, block, ignore), e.g. 1 a:"
-
-requestLine :: Int -> (Int, (SessionId, PendingRequest)) -> IO String
-requestLine now (i, (_, r)) = do
-    mfp <- identityFingerprint (prEd25519 r) (prX25519 r)
-    held <- length <$> readIORef (siHistory (prSession r))
-    pure ("[" ++ show i ++ "] " ++ maybe "?" formatFingerprint mfp ++ " from " ++ prAddress r
-        ++ (if prByCard r then " (with your card)" else " (no card)")
-        ++ ", " ++ show ((now - prSince r) `div` 60) ++ " min, " ++ show held ++ " held.")
-
--- | Answer a request from the prompt: @<number> a|b|i@.
-answerRequests :: AppConfig -> String -> IO String
-answerRequests cfg raw = do
-    rs <- Map.keys <$> readIORef (cfgRequests cfg)
-    case parseAnswer raw of
-        Nothing -> pure "Nothing done (type a number and a, b or i, e.g. 1 a)"
-        Just (n, act) | n >= 1 && n <= length rs -> do
-            let sid = rs !! (n - 1)
-            r <- act cfg sid
-            pure (either ("Request: " ++) id r)
-        Just _ -> pure "No request with that number"
-
-parseAnswer :: String -> Maybe (Int, AppConfig -> SessionId -> IO (Either String String))
-parseAnswer raw = case words (map toLower raw) of
-    [n, a] | all isDigit n, not (null n), Just act <- lookup a actions -> Just (read n, act)
-    [na] | (n@(_ : _), a) <- span isDigit na, Just act <- lookup (dropWhile isSpace a) actions -> Just (read n, act)
-    _ -> Nothing
-  where
-    actions = [("a", acceptRequest), ("b", blockRequest), ("i", ignoreRequest)]
