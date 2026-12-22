@@ -44,9 +44,10 @@
 --   older than the last one kept of its owner, so a newer record settling
 --   first would make every node refuse the older one.  The check is a
 --   lookup from the node's own address, so the closest nodes, the
---   storers, see one from every node of the path that does not hold the
---   record, the publisher first (threat model A69; the owner decides how
---   the check is made).
+--   storers, see one from every relay of the path that does not hold the
+--   record (threat model A69).  The publisher does not look up: it asks
+--   through its other successor ("UmbraVox.Network.DHT.StemCheck",
+--   D22-07).
 -- * The gate (N2): a node publishes its own record only through a stem,
 --   and only while its dialable nodes are of at least 'minStemNetworks'
 --   networks.  Otherwise, and when no successor acknowledges or the
@@ -66,6 +67,7 @@ module UmbraVox.Network.DHT.Stem
     , failSafeMinSeconds
     , failSafeMaxSeconds
     , maxFailSafes
+    , stemHopBumpProbability
     , publishBudget
     , relayWindowSeconds
     , maxRelaySenders
@@ -85,6 +87,9 @@ module UmbraVox.Network.DHT.Stem
     , newStemState
     , setStemCoin
     , setStemClock
+    , setStemBump
+    , bumpHops
+    , checkerFor
     , installStemSender
       -- * The stem graph
     , dialableNodes
@@ -112,7 +117,6 @@ import qualified Data.ByteString as BS
 import Data.IORef
 import Data.List (partition, sortOn)
 import qualified Data.Map.Strict as Map
-import Data.Maybe (fromMaybe)
 import Data.Time.Clock.POSIX (getPOSIXTime)
 import Data.Word (Word64)
 
@@ -122,6 +126,7 @@ import UmbraVox.Network.DHT.Netgroup (netgroupOfHost)
 import UmbraVox.Network.DHT.NodeExchange (addressHost, isDialable, randomSample)
 import UmbraVox.Network.DHT.Record (SignedRecord(..), decodeRecord)
 import UmbraVox.Network.DHT.RoutingTable (RoutingTable(..))
+import UmbraVox.Network.DHT.StemCheck (CheckState, admitWithin, newCheckState)
 import UmbraVox.Network.DHT.Types (DHTNode(..), KBucket(..), NodeId(..))
 
 ------------------------------------------------------------------------
@@ -157,6 +162,15 @@ failSafeMaxSeconds = 14
 -- record is stored at once instead of being waited for.
 maxFailSafes :: Int
 maxFailSafes = 256
+
+-- | Probability that a node passing a record or a check on raises its hop
+-- count.  The publisher starts from a count drawn the same way (0, raised
+-- with this probability), so that it sends no value a relay does not send:
+-- a count of 0 used to be the publisher's alone.  Kept small, so most
+-- relays of a 0 send 0 on; the lookup and fluff coins end a path, the
+-- counts only cut a loop off.
+stemHopBumpProbability :: Double
+stemHopBumpProbability = 0.1
 
 -- | Records a sender may bring through this node per window, at any hop:
 -- a publication round is one record per contact, a second apart, so at
@@ -221,6 +235,10 @@ data StemState = StemState
     , ssClock :: !(IORef (IO Word64))
         -- ^ the clock the fail-safe timers start from ('stemNow'): the
         --   wall clock unless a test sets another ('setStemClock')
+    , ssBump :: !(IORef (IO Bool))
+        -- ^ the coin that raises a hop count ('bumpHops')
+    , ssChecks :: !CheckState
+        -- ^ the arrival checks ("UmbraVox.Network.DHT.StemCheck")
     , ssSend :: !(IORef (Maybe SendRPC))
         -- ^ how this node sends an RPC of its own ('installStemSender')
     , ssFailSafes :: !(IORef [(Word64, BS.ByteString, BS.ByteString)])
@@ -243,6 +261,7 @@ newStemState :: IO StemState
 newStemState = StemState
     <$> newIORef 0 <*> newIORef [] <*> newIORef Map.empty <*> newMVar ()
     <*> newIORef (coinFlip stemFluffProbability) <*> newIORef wallClock
+    <*> newIORef (coinFlip stemHopBumpProbability) <*> newCheckState
     <*> newIORef Nothing <*> newIORef [] <*> newIORef Map.empty <*> newIORef (0, 0)
     <*> newIORef Map.empty <*> newIORef Nothing <*> newIORef Nothing
 
@@ -253,6 +272,17 @@ wallClock = floor <$> getPOSIXTime
 -- | Replace the fluff coin (tests make the stem deterministic).
 setStemCoin :: StemState -> IO Bool -> IO ()
 setStemCoin ss coin = writeIORef (ssCoin ss) coin
+
+-- | Replace the coin that raises a hop count (tests).
+setStemBump :: StemState -> IO Bool -> IO ()
+setStemBump ss = writeIORef (ssBump ss)
+
+-- | The hop count to send on after receiving @hops@ (the publisher: 0), at
+-- most @limit@.
+bumpHops :: StemState -> Int -> Int -> IO Int
+bumpHops ss limit hops = do
+    up <- readIORef (ssBump ss) >>= id
+    pure (min limit (if up then hops + 1 else hops))
 
 -- | Replace the clock (tests fix the time of an acknowledgement).
 setStemClock :: StemState -> IO Word64 -> IO ()
@@ -352,6 +382,20 @@ successorFor ss nodes now sender = do
                     then pure (otherThan sucs idx)
                     else pure chosen
 
+-- | The successor to ask about a record that @via@ took: another one of
+-- the epoch, of another network.
+checkerFor :: StemState -> [DHTNode] -> Word64 -> DHTNode -> IO (Maybe DHTNode)
+checkerFor ss nodes now via = do
+    sucs <- stemSuccessors ss nodes now
+    viaNet <- netOf via
+    others <- filterM (differs viaNet) sucs
+    pure (atMay others 0)
+  where
+    netOf n = netgroupOfHost (addressHost (dhtAddress n))
+    differs viaNet s = do
+        net <- netOf s
+        pure (dhtNodeId s /= dhtNodeId via && net /= viaNet)
+
 -- | The successor index of @sender@: the one mapped for the epoch, or a
 -- fresh draw inserted once (the caller holds 'ssLock', and the
 -- lookup-or-insert is one atomic step, so relays of one sender that
@@ -441,14 +485,8 @@ recordStamp value = case decodeRecord value of
 -- 'maxRelaySenders' senders remembered, a new one past that refused.
 -- An admitted record is recorded.
 admitRelay :: StemState -> NodeId -> Word64 -> IO Bool
-admitRelay ss sender now = atomicModifyIORef' (ssRelayed ss) $ \seen ->
-    let fresh = Map.filter (not . null)
-            (Map.map (filter (\t -> now < t + relayWindowSeconds)) seen)
-        stamps = fromMaybe [] (Map.lookup sender fresh)
-        known = Map.member sender fresh
-    in if length stamps >= publishBudget || (Map.size fresh >= maxRelaySenders && not known)
-        then (fresh, False)
-        else (Map.insert sender (now : stamps) fresh, True)
+admitRelay ss sender now = atomicModifyIORef' (ssRelayed ss)
+    (admitWithin publishBudget relayWindowSeconds maxRelaySenders sender now)
 
 ------------------------------------------------------------------------
 -- Counts

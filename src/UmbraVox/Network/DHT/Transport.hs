@@ -261,6 +261,8 @@ messageSender (SampleNodesReply nid _) = nid
 messageSender (ObservedAddr nid)       = nid
 messageSender (ObservedAddrReply nid _) = nid
 messageSender (StemStore nid _ _ _)     = nid
+messageSender (StemCheck nid _ _ _)     = nid
+messageSender (StemCheckReply nid _ _)  = nid
 messageSender (ListRelays nid)          = nid
 messageSender (ListRelaysReply nid _)   = nid
 

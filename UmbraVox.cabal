@@ -219,6 +219,7 @@ library
       UmbraVox.Network.DHT.NodeExchange
       UmbraVox.Network.DHT.Netgroup
       UmbraVox.Network.DHT.Stem
+      UmbraVox.Network.DHT.StemCheck
       UmbraVox.Network.DHT.Store
       UmbraVox.App.MVPGate
       UmbraVox.App.Switches
@@ -706,6 +707,7 @@ test-suite umbravox-test
     Test.Network.Socks5Live
     Test.Network.Dandelion
     Test.Network.DandelionGate
+    Test.Network.StemCheck
     Test.Network.StemNet
     Test.Network.DoSMitigation
     Test.Network.PeerManager

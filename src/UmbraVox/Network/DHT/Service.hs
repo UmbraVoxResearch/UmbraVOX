@@ -53,7 +53,7 @@ import Numeric (showHex)
 
 import UmbraVox.App.Defaults (connectTimeoutUs)
 import UmbraVox.Network.DHT
-    ( DHTState(..), maintain, newDHTState, publicationRetryDue, runDueFailSafes )
+    ( DHTState(..), maintain, newDHTState, publicationRetryDue, runDueFailSafes, dueChecks )
 import UmbraVox.Network.DHT.Lookup (SendRPC, iterativeFindNode)
 import UmbraVox.Network.DHT.NodeExchange (exchangeNodes, recordAnswering)
 import UmbraVox.Network.DHT.RoutingTable (insertNode)
@@ -394,5 +394,8 @@ stemLoop st transport running = do
         now <- floor <$> getPOSIXTime
         _ <- runDueFailSafes st (ownSender st transport) now
                 `catch` \(_ :: SomeException) -> pure 0
+        -- Own arrival checks wait for their answers: each in its thread.
+        (mapM_ forkIO =<< dueChecks st (ownSender st transport) now)
+                `catch` \(_ :: SomeException) -> pure ()
         threadDelay 1000000
         stemLoop st transport running

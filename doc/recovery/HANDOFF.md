@@ -1919,6 +1919,21 @@ In progress:
   complexity` 431 files, max 8, passed. Not run: `./uv build`, `./uv test`,
   `secure-mvp-strict`, `./uv check` as a whole, UAT on an installed package.
 
+**A5 arrival check through the stem, part 8 (lane A; 2026-12-22; D22-07):**
+
+- **The gap.** The publisher's fail-safe looked its record up from its own
+  address (storers saw it), and only a publisher sent a `StemStore` with hop 0.
+- **Fix.** `DHT/StemCheck.hs` (new): `StemCheck`/`StemCheckReply` (0x0F, 0x10,
+  T01/T03), polled, asked through the successor that did not take the record;
+  one more sending, then "not confirmed"; own checks in 128 places (D22-26).
+  Relays' fail-safes are unchanged. Hop counts start random and rise with
+  probability 0.1 (both frames). NODE-EXCHANGE section 4 and A69.
+- **Tests.** Suite `stem-check` (new, 9); `dandelion` changed where it encoded
+  the publisher's lookup, hop 0 or the shared fail-safe list
+  (`testFluffNodeStoresNotPublisher`, `testPublisherPaths`,
+  `testOwnRecordReturning`, gate tests of the full list and the own
+  fail-safe).
+
 **A5 N2 gate and successor choice, part 7 (lane A; 2026-12-22; D22-08):**
 
 - **The gap.** The publisher stored its own presence or card reach record

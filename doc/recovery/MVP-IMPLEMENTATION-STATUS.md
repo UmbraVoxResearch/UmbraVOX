@@ -9,6 +9,13 @@ No entry is assurance by itself; the release gate is
 
 ## Implemented in this candidate
 
+### A5 (part 8) — The arrival check goes through the stem (D22-07) (2026-12-22)
+- The publisher asks through the other first hop instead of looking its
+  record up; one more sending the other way, then "not confirmed". The first
+  hop count no longer marks the publisher. Unit and in-process tests only
+  (`stem-check`, `dandelion`); not exercised on the test network or an
+  installed package. Residuals: threat model A69.
+
 ### A5 (part 7) — Publication only through three networks (N2, D22-08) (2026-12-22)
 - A node publishes its own presence and card reach records only as a
   `StemStore`, only while its dialable nodes are of at least 3 networks

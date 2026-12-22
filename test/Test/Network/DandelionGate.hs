@@ -19,13 +19,14 @@ import UmbraVox.Identity.Pin (InvEndpoint(..))
 import UmbraVox.Network.CardReach (publishCardReach)
 import UmbraVox.Network.DHT
     ( DHTState(..), defaultPresenceTTL, newDHTState, publicationRetryDue
-    , publishPresence, runDueFailSafes )
+    , dueChecks, publishPresence, runDueFailSafes )
 import UmbraVox.Network.DHT.Presence
     ( SlotKeys(..), deriveSlotKeys, presenceEpoch, sealPresence )
 import UmbraVox.Network.DHT.Record
     ( SignedRecord(..), decodeRecord, encodeRecord, signRecord )
 import UmbraVox.Network.DHT.RoutingTable (insertNode, removeNode)
 import UmbraVox.Network.DHT.Stem
+import UmbraVox.Network.DHT.StemCheck
 import UmbraVox.Network.DHT.Store (localLookup)
 import UmbraVox.Network.DHT.Types
 import UmbraVox.Network.PresenceHint (PresenceHint(..))
@@ -36,7 +37,7 @@ runGateTests = sequence
     , testSybilOneNetwork
     , testSilentSuccessors
     , testFullFailSafeList
-    , testOwnFailSafeNeverStores
+    , testOwnCheckNeverStores
     , testNetworksLost
     , testNetworksReturn
     , testForgedLaterRecordRelayed
@@ -96,8 +97,8 @@ waits label nodes = do
     (st, logRef, send) <- publisher nodes takes
     r <- publish st send
     msgs <- readIORef logRef
-    due <- dueFailSafes (dhStem st) (now0 + 1000)
-    assertEq (label ++ ": deferred, nothing sent, no fail-safe")
+    due <- dueOwnChecks (ssChecks (dhStem st)) (now0 + 1000)
+    assertEq (label ++ ": deferred, nothing sent, no arrival check")
         ("Right 0", 0, 0) (r, length msgs, length due)
 
 testTooFewNetworks :: IO Bool
@@ -140,7 +141,7 @@ testSilentSuccessors = do
     r <- publish st send
     msgs <- readIORef logRef
     kept <- mapM (\(k, _) -> localLookup (dhStore st) k now0) (stems msgs)
-    due <- dueFailSafes (dhStem st) (now0 + 1000)
+    due <- dueOwnChecks (ssChecks (dhStem st)) (now0 + 1000)
     assertEq "both successors silent: deferred, two StemStores, no Store, nothing kept"
         ("Right 0", 2, 0, [Nothing, Nothing], 0)
         (r, length (stems msgs), stores msgs, kept, length due)
@@ -148,25 +149,37 @@ testSilentSuccessors = do
 testFullFailSafeList :: IO Bool
 testFullFailSafeList = do
     nodes <- three
+    node <- nodeAt 4 1
     (st, logRef, send) <- publisher nodes takes
-    forM_ [1 .. maxFailSafes] $ \_ ->
-        addFailSafe (dhStem st) (BS.replicate 32 1) "filler" now0
+    forM_ [1 .. maxOwnChecks] $ \_ ->
+        addOwnCheck (ssChecks (dhStem st)) now0 (BS.replicate 32 1) "filler" node False
     r <- publish st send
     msgs <- readIORef logRef
-    assertEq "a full fail-safe list: deferred, nothing sent" ("Right 0", 0) (r, length msgs)
+    a <- assertEq "a full list of own checks: deferred, nothing sent" ("Right 0", 0) (r, length msgs)
+    -- Relayed records have their own places (D22-26): all taken, the
+    -- node's own record still goes.
+    (st2, _, send2) <- publisher nodes takes
+    forM_ [1 .. maxFailSafes] $ \_ ->
+        addFailSafe (dhStem st2) (BS.replicate 32 1) "filler" now0
+    b <- assertEq "256 relayed records waiting hold no publication back" "Right 1" =<< publish st2 send2
+    pure (a && b)
 
-testOwnFailSafeNeverStores :: IO Bool
-testOwnFailSafeNeverStores = do
+testOwnCheckNeverStores :: IO Bool
+testOwnCheckNeverStores = do
     nodes <- three
     (st, logRef, send) <- publisher nodes takes
     r <- publish st send
     a <- assertEq "stemmed" "Right 1" r
-    _ <- runDueFailSafes st send (now0 + 1000)
+    runChecks st send (now0 + 1000)
     msgs <- readIORef logRef
     kept <- mapM (\(k, _) -> localLookup (dhStore st) k now0) (stems msgs)
-    b <- assertEq "the record was not found: the publisher's fail-safe stores it nowhere"
-        (0, [Nothing]) (stores msgs, kept)
+    b <- assertEq "not confirmed: this node stores and looks up nothing"
+        (0, 0, True) (stores msgs, length [() | FindValue{} <- msgs], all (== Nothing) kept)
     pure (a && b)
+
+-- | Run the own arrival checks due by @now@, one after the other.
+runChecks :: DHTState -> (DHTNode -> DHTMessage -> IO (Maybe DHTMessage)) -> Word64 -> IO ()
+runChecks st send now = dueChecks st send now >>= sequence_
 
 testNetworksLost :: IO Bool
 testNetworksLost = do
@@ -214,9 +227,12 @@ forgedLater value = case decodeRecord value of
     Right r -> encodeRecord r
         { srTimestamp = srTimestamp r + 1, srSignature = BS.replicate 64 0 }
 
--- | Every peer takes what it is sent, and answers a lookup with @v@.
+-- | Every peer takes what it is sent, and answers a lookup and an arrival
+-- check with @v@.
 finds :: BS.ByteString -> DHTMessage -> Maybe DHTMessage
 finds v (FindValue _ _) = Just (FindValueReply (NodeId (BS.replicate 32 0)) (Right v))
+finds v (StemCheck _ token _ _) =
+    Just (StemCheckReply (NodeId (BS.replicate 32 0)) token (CheckFound v))
 finds _ msg = takes msg
 
 -- | A relayed record's fail-safe whose lookup answers with @found@: how
@@ -245,7 +261,7 @@ testForgedLaterRecordRelayed = do
         =<< relayedSettles key value later
     pure (a && b && c)
 
--- | What the publisher says after its fail-safe's lookup answered with what
+-- | What the publisher says after its arrival check was answered with what
 -- @found@ makes of the record it sent.
 ownSettles :: (BS.ByteString -> IO BS.ByteString) -> IO (Maybe PublishHold, Int)
 ownSettles found = do
@@ -258,7 +274,9 @@ ownSettles found = do
         [] -> ioError (userError "nothing stemmed")
     writeIORef logRef []
     let lookingUp _ msg = modifyIORef' logRef (msg :) >> pure (finds value msg)
-    _ <- runDueFailSafes st lookingUp (now0 + 1000)
+    -- Both rounds: the first answer that fails sends the record again.
+    runChecks st lookingUp (now0 + 1000)
+    runChecks st lookingUp (now0 + 1000)
     hold <- publicationHold (dhStem st)
     stored <- stores <$> readIORef logRef
     pure (hold, stored)

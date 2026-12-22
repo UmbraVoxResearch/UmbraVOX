@@ -35,6 +35,8 @@ module UmbraVox.Network.DHT
     , fluffKeeping
     , fluffRecord
     , runDueFailSafes
+    , dueChecks
+    , stemCheck
     , maintain
     , bootstrap
     , estimateNetworkSize
@@ -47,6 +49,7 @@ import Control.Monad (foldM, unless, void, when)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
 import Data.Either (isRight)
+import Data.Maybe (isNothing)
 import Data.List (transpose)
 import Data.Word (Word64)
 
@@ -98,6 +101,8 @@ import UmbraVox.Crypto.ConstantTime (constantEq)
 import UmbraVox.Network.DHT.Netgroup (netgroupOfAddress)
 import UmbraVox.Network.DHT.RPC (decodeObservedAddr)
 import UmbraVox.Network.DHT.Stem
+import UmbraVox.Network.DHT.StemCheck
+import UmbraVox.Crypto.Random (randomBytes)
 import UmbraVox.Network.DHT.Types
     ( NodeId(..)
     , DHTNode(..)
@@ -108,6 +113,9 @@ import UmbraVox.Network.DHT.Types
     , deriveEphemeralNodeId
     , verifyNodeId
     , maxStemHops
+    , CheckAnswer(..)
+    , maxCheckHops
+    , checkTokenLen
     )
 
 ------------------------------------------------------------------------
@@ -288,23 +296,21 @@ data StemOutcome
     | StemForwarded !NodeId          -- ^ on its way to this successor
     deriving stock (Eq, Show)
 
--- | Our own record on its way: the record goes as a 'StemStore' (hop 0)
+-- | Our own record on its way: the record goes as a 'StemStore' (hop count
+-- 'bumpHops' of 0)
 -- to one successor of the epoch ('ownOrder': either of them, chosen per
 -- record), to the next when that one does not acknowledge.  Once a
--- successor acknowledged it, the fail-safe is registered with the time of
--- that acknowledgement ('trySuccessors'): not before, because a successor
--- that is gone holds the send for the transport's timeouts, past the
--- window, and the timer would end while the record was still on its way
--- (review of A5 part 4, B2).  The record is never stored from this node's
+-- successor acknowledged it, its arrival check is scheduled from the time
+-- of that acknowledgement ('trySuccessors', 'dueChecks').  The record is never stored from this node's
 -- own address (N2; UAT-18): with fewer than 'minStemNetworks' networks,
--- with the fail-safe list full or with no successor acknowledging, it is
+-- with the list of own checks full or with no successor acknowledging, it is
 -- held back and nothing is kept.  Returns the successors it was handed to
 -- (1 or 0).
 publishOwn :: DHTState -> ByteString -> SignedRecord -> Word64 -> SendRPC -> IO Int
 publishOwn st key record now sendRPC = do
     nodes <- dialableNodes (dhRoutingTable st)
     enough <- enoughNetworks nodes
-    room <- failSafesRoom (dhStem st)
+    room <- ownChecksRoom (ssChecks (dhStem st))
     if not enough
         then holdBack st key HoldNetworks
         else if not room
@@ -314,8 +320,9 @@ publishOwn st key record now sendRPC = do
                 mAcked <- trySuccessors st key record order sendRPC
                 case mAcked of
                     Nothing -> holdBack st key HoldSilent
-                    Just ackedAt -> do
-                        registered <- addFailSafe (dhStem st) key (encodeRecord record) ackedAt
+                    Just (storer, ackedAt) -> do
+                        registered <- addOwnCheck (ssChecks (dhStem st)) ackedAt key (encodeRecord record)
+                            storer False
                         countStemmed (dhStem st)
                         -- A list that filled while the record was on its
                         -- way: it is gone, and nothing will check it.
@@ -340,20 +347,21 @@ publicationRetryDue period st = do
     enough <- enoughNetworks =<< dialableNodes (dhRoutingTable st)
     if enough then claimEarlyRetry (dhStem st) period else pure False
 
--- | 'StemStore' to each successor in @order@ until one acknowledges: the
--- time of that acknowledgement by the stem's clock, or Nothing when none
+-- | 'StemStore' to each successor in @order@ until one acknowledges: that
+-- successor and the time of that acknowledgement by the stem's clock, or Nothing when none
 -- did.  A successor that acknowledges is taken at its word: one that
 -- refuses the record (over the budget, see 'relayStem') is answered like
 -- one that took it ('UmbraVox.Network.DHT.Transport'); this node's
--- fail-safe then reports the record as not confirmed.
+-- arrival check then reports the record as not confirmed.
 trySuccessors :: DHTState -> ByteString -> SignedRecord -> [DHTNode] -> SendRPC
-              -> IO (Maybe Word64)
+              -> IO (Maybe (DHTNode, Word64))
 trySuccessors _ _ _ [] _ = pure Nothing
 trySuccessors st key record (s : rest) sendRPC = do
-    r <- try (sendRPC s (StemStore (dhSelfId st) key (encodeRecord record) 0))
+    hops <- bumpHops (dhStem st) maxStemHops 0
+    r <- try (sendRPC s (StemStore (dhSelfId st) key (encodeRecord record) hops))
             :: IO (Either SomeException (Maybe DHTMessage))
     if acknowledged r
-        then Just <$> stemNow (dhStem st)
+        then Just . (,) s <$> stemNow (dhStem st)
         else trySuccessors st key record rest sendRPC
 
 -- | Store a record without a stem: kept here when the replay window
@@ -486,9 +494,10 @@ forwardStep :: DHTState -> ByteString -> SignedRecord -> Int -> DHTNode -> IO ()
 forwardStep st key record hops next = do
     stemJitter >>= threadDelay
     mSend <- readIORef (ssSend (dhStem st))
+    onward <- bumpHops (dhStem st) maxStemHops hops
     acked <- case mSend of
         Nothing   -> pure False
-        Just send -> acknowledged <$> try (send next (StemStore (dhSelfId st) key (encodeRecord record) (hops + 1)))
+        Just send -> acknowledged <$> try (send next (StemStore (dhSelfId st) key (encodeRecord record) onward))
     if not acked
         then fluffHere st key record
         else do
@@ -514,22 +523,19 @@ fluffHere st key record = do
         (True, Just send) -> void (forkIO (void (fluffRecord st key record send)))
         _                 -> pure ()
 
--- | Run the fail-safes whose timer ended by @now@, oldest record of an
--- owner first ('dueFailSafes'): a record found under its key that is this
--- very record is left alone; anything else (not found, another value, a
--- failed lookup) stores a relayed record here and at the closest nodes
--- through @sendRPC@, so a stem node that dropped records cannot hide a
--- user; a record of this node's own is not stored, only reported.
--- Returns how many were kept here: a record the replay window refuses (an
--- older record of its owner was kept here) is not one of them, nor is one
--- the window is too full to keep, which still goes to the peers
+-- | Run the fail-safes of relayed records whose timer ended by @now@,
+-- oldest record of an owner first ('dueFailSafes'): a record found under
+-- its key that is this very record is left alone; anything else (not
+-- found, another value, a failed lookup) stores it here and at the closest
+-- nodes through @sendRPC@, so a stem node that dropped records cannot hide
+-- a user.  Returns how many were kept here: a record the replay window
+-- refuses (an older record of its owner was kept here) is not one of them,
+-- nor is one the window is too full to keep, which still goes to the peers
 -- ('fluffKeeping').  One record whose settlement throws does not cost the
--- others theirs: each is settled on its own and an exception counts as
--- not kept.
--- The lookup leaves from this node's own address and converges on the
--- closest nodes, which are the storers: the stem hides a node from the
--- storers for the 'Store' only, not for this lookup (threat model A69;
--- how the check is made is an open owner decision).
+-- others theirs: each is settled on its own and an exception counts as not
+-- kept.  The lookup leaves from this node's own address and converges on
+-- the closest nodes, which are the storers (threat model A69, residual;
+-- the node's own records are checked through a stem, 'dueChecks').
 runDueFailSafes :: DHTState -> SendRPC -> Word64 -> IO Int
 runDueFailSafes st send now = do
     due <- dueFailSafes (dhStem st) now
@@ -546,16 +552,6 @@ superseded now found mine = case decodeRecord found of
             , srTimestamp r >= srTimestamp mine -> isRight <$> verifyRecord r now
     _ -> pure False
 
--- | The fail-safe of a record the lookup did not find: a relayed one is
--- stored from here ('True' when kept); one of this node's own never is
--- (UAT-18), it is reported as not confirmed.
-settleMissing :: DHTState -> SendRPC -> ByteString -> SignedRecord -> IO Bool
-settleMissing st send key record = do
-    own <- Set.member key <$> readIORef (dhSelfKeys st)
-    if own
-        then noteHold (dhStem st) key HoldUnconfirmed >> pure False
-        else either (const False) fst <$> fluffKeeping st key record send
-
 -- | One fail-safe: 'True' when the record was kept here.  The local
 -- store counts as found (a node that fluffed itself has it).
 settle :: DHTState -> Word64 -> SendRPC -> (ByteString, ByteString) -> IO Bool
@@ -571,8 +567,146 @@ settle st now send (key, value) = do
                 (_, Right record) -> do
                     later <- either (const (pure False)) (\v -> superseded now v record)
                         (either (const (Left [])) id found)
-                    if later then pure False else settleMissing st send key record
+                    if later
+                        then pure False
+                        else either (const False) fst <$> fluffKeeping st key record send
                 _ -> pure False
+
+------------------------------------------------------------------------
+-- The arrival check (D22-07, "UmbraVox.Network.DHT.StemCheck")
+
+-- | The checks of this node's own records that are due by @now@, as
+-- actions: each asks through the stem and may take 'checkEntrySeconds', so
+-- the caller runs them apart.
+dueChecks :: DHTState -> SendRPC -> Word64 -> IO [IO ()]
+dueChecks st send now =
+    map (runOwnCheck st send) <$> dueOwnChecks (ssChecks (dhStem st)) now
+
+-- | Ask whether an own record arrived, through a successor that did not
+-- take it.  Not confirmed the first time: the record goes once more, through
+-- the successor asked, and is checked through another.  Not confirmed again:
+-- it is reported.  This node never looks the key up or stores it itself.
+runOwnCheck :: DHTState -> SendRPC -> OwnCheck -> IO ()
+runOwnCheck st send own = do
+    nodes <- dialableNodes (dhRoutingTable st)
+    now <- stemNow (dhStem st)
+    mChecker <- checkerFor (dhStem st) nodes now (ocStorer own)
+    confirmed <- maybe (pure False) (askOwn st send own now) mChecker
+    enough <- enoughNetworks nodes
+    case (confirmed, mChecker, decodeRecord (ocValue own)) of
+        (True, _, _) -> pure ()
+        (False, Just checker, Right record)
+            | enough, not (ocSecond own) -> resendOwn st send own record checker
+        _ -> noteHold (dhStem st) (ocKey own) HoldUnconfirmed
+
+-- | One check: True when the record, or a later one of this node under the
+-- same key, came back.
+askOwn :: DHTState -> SendRPC -> OwnCheck -> Word64 -> DHTNode -> IO Bool
+askOwn st send own now checker = do
+    token <- randomBytes checkTokenLen
+    hops <- bumpHops (dhStem st) maxCheckHops 0
+    let ask = Asking
+            { asSend = send, asClock = stemNow (dhStem st)
+            , asDeadline = now + checkEntrySeconds, asSelf = dhSelfId st
+            , asToken = token, asKey = ocKey own, asHops = hops }
+    answer <- askThrough (ssChecks (dhStem st)) ask checker
+    case (answer, decodeRecord (ocValue own)) of
+        (Just (CheckFound found), Right record)
+            | constantEq found (ocValue own) -> pure True
+            | otherwise -> superseded now found record
+        _ -> pure False
+
+-- | The second sending of an own record.
+resendOwn :: DHTState -> SendRPC -> OwnCheck -> SignedRecord -> DHTNode -> IO ()
+resendOwn st send own record via = do
+    mAcked <- trySuccessors st (ocKey own) record [via] send
+    registered <- case mAcked of
+        Nothing -> pure False
+        Just (storer, ackedAt) ->
+            addOwnCheck (ssChecks (dhStem st)) ackedAt (ocKey own) (ocValue own) storer True
+    unless registered (noteHold (dhStem st) (ocKey own) HoldUnconfirmed)
+
+-- | A 'StemCheck' received here: the answer known so far for a poll, else
+-- the check is taken up in the background and answered pending.  Refused
+-- (not answered) without an authenticated sender or over a limit
+-- ('openCheck').  A key of this node's own slot is taken like any other,
+-- after the same jitter; it is only never looked up or answered from here,
+-- so the previous hop cannot tell this node from a relay by an answer.
+stemCheck
+    :: DHTState -> Maybe ByteString -> NodeId -> ByteString -> ByteString -> Int -> Word64
+    -> IO (Maybe DHTMessage)
+stemCheck st mSender sender token key hops now
+    | isNothing mSender || hops > maxCheckHops = pure Nothing
+    | otherwise = do
+        opened <- openCheck (ssChecks (dhStem st)) sender token key now
+        case opened of
+            OpenRefused -> pure Nothing
+            OpenKnown answer -> pure (Just (reply answer))
+            OpenNew expires -> do
+                _ <- forkIO (runCheckHop st sender token key hops expires)
+                pure (Just (reply CheckPending))
+  where
+    reply = StemCheckReply (dhSelfId st) token
+
+-- | The work of one hop: after the jitter, look the key up here or ask the
+-- successor mapped from the sender; here as well when there is none or it
+-- does not answer.
+runCheckHop :: DHTState -> NodeId -> ByteString -> ByteString -> Int -> Word64 -> IO ()
+runCheckHop st sender token key hops expires = do
+    stemJitter >>= threadDelay
+    own <- Set.member key <$> readIORef (dhSelfKeys st)
+    coin <- checkLooksUp (ssChecks (dhStem st))
+    now <- stemNow (dhStem st)
+    mSend <- readIORef (ssSend (dhStem st))
+    mNext <- if (coin || hops >= maxCheckHops) && not own
+        then pure Nothing
+        else do
+            nodes <- dialableNodes (dhRoutingTable st)
+            successorFor (dhStem st) nodes now sender
+    answer <- case (mSend, mNext) of
+        (Just send, Just next) -> askOnward send next
+        _ -> pure Nothing
+    case answer of
+        Just CheckPending -> pure ()
+        Just found -> finish =<< checkedAnswer st key found
+        Nothing -> case mSend of
+            Just send | not own -> finish =<< lookupAnswer st send key
+            _ -> pure ()
+  where
+    finish = finishCheck (ssChecks (dhStem st)) sender token expires
+    askOnward send next = do
+        onwardToken <- randomBytes checkTokenLen
+        onward <- bumpHops (dhStem st) maxCheckHops hops
+        askThrough (ssChecks (dhStem st)) Asking
+            { asSend = send, asClock = stemNow (dhStem st), asDeadline = expires
+            , asSelf = dhSelfId st, asToken = onwardToken, asKey = key, asHops = onward } next
+
+-- | The end of a check path: the record under the key, from this store or
+-- from a lookup.
+lookupAnswer :: DHTState -> SendRPC -> ByteString -> IO CheckAnswer
+lookupAnswer st send key = do
+    now <- stemNow (dhStem st)
+    local <- localLookup (dhStore st) key now
+    value <- case local of
+        Just v -> pure (Just v)
+        Nothing -> do
+            found <- try (iterativeFindValue (dhRoutingTable st) (dhConfig st) send key)
+                :: IO (Either SomeException (Either [DHTNode] ByteString))
+            pure $ case found of
+                Right (Right v) -> Just v
+                _ -> Nothing
+    maybe (pure CheckMissing) (checkedAnswer st key . CheckFound) value
+
+-- | Only a presence record passes along a check path: anything else found
+-- under the key is nothing, so a check is no general lookup through others.
+checkedAnswer :: DHTState -> ByteString -> CheckAnswer -> IO CheckAnswer
+checkedAnswer st key (CheckFound value) = do
+    now <- stemNow (dhStem st)
+    mRecord <- checkedRecord st key value now
+    pure $ case mRecord of
+        Just r | srNamespace r == presenceNamespace -> CheckFound value
+        _ -> CheckMissing
+checkedAnswer _ _ other = pure other
 
 -- | Resolve a contact's presence: look up the slot of @capability@ in the
 -- current, previous and next epoch (records outlive their epoch, and clocks
@@ -765,6 +899,10 @@ dispatchMessage st msg mSender mObserved now =
         StemStore sender key value hops ->
             relayStem st mSender sender key value hops now >> pure Nothing
 
+        -- D22-07: an arrival check on its way through a stem.
+        StemCheck sender token key hops ->
+            stemCheck st mSender sender token key hops now
+
         -- N1: the relay announcements this node keeps, at most once per
         -- requester per interval (a refused request gets an empty list).
         ListRelays senderId -> do
@@ -789,6 +927,7 @@ dispatchMessage st msg mSender mObserved now =
         SampleNodesReply _ _ -> return Nothing
         ObservedAddrReply _ _ -> return Nothing
         ListRelaysReply _ _ -> return Nothing
+        StemCheckReply _ _ _ -> return Nothing
 
 -- | The checks every record passes before this node keeps or relays it:
 -- a record under the key of its own slot (so only the holders of a
@@ -893,6 +1032,8 @@ messageSender (SampleNodesReply nid _) = nid
 messageSender (ObservedAddr nid)   = nid
 messageSender (ObservedAddrReply nid _) = nid
 messageSender (StemStore nid _ _ _)     = nid
+messageSender (StemCheck nid _ _ _)     = nid
+messageSender (StemCheckReply nid _ _)  = nid
 messageSender (ListRelays nid)         = nid
 messageSender (ListRelaysReply nid _)  = nid
 

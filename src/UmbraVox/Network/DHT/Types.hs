@@ -18,6 +18,9 @@ module UmbraVox.Network.DHT.Types
     , emptyKBucket
       -- * Messages
     , DHTMessage(..)
+    , CheckAnswer(..)
+    , maxCheckHops
+    , checkTokenLen
     , maxSampleNodes
     , maxStemHops
       -- * Configuration
@@ -129,10 +132,31 @@ data DHTMessage
     | StemStore     !NodeId !ByteString !ByteString !Int
                                                 -- ^ sender, key, value, hops taken so far
                                                 --   (Dandelion++ publication, at most 'maxStemHops')
+    | StemCheck     !NodeId !ByteString !ByteString !Int
+                                                -- ^ sender, token, key, claimed hops: ask
+                                                --   whether a record arrived (D22-07), and poll
+    | StemCheckReply !NodeId !ByteString !CheckAnswer
+                                                -- ^ sender, token, what is known so far
     | ListRelays    !NodeId                     -- ^ sender: the relay announcements this node keeps (N1)
     | ListRelaysReply !NodeId ![ByteString]     -- ^ sender, at most 'maxRelayReply' raw records
                                                 --   ('UmbraVox.Network.DHT.RelayAnnounce')
     deriving stock (Show, Eq)
+
+-- | The answer of a 'StemCheck'.
+data CheckAnswer
+    = CheckPending                -- ^ not known yet: ask again
+    | CheckFound !ByteString      -- ^ the record under the key
+    | CheckMissing                -- ^ nothing was found
+    deriving stock (Show, Eq)
+
+-- | Hops a 'StemCheck' may name; a node that receives one at the limit
+-- looks the key up itself.
+maxCheckHops :: Int
+maxCheckHops = 6
+
+-- | Bytes of the token that tells the polls of one check apart.
+checkTokenLen :: Int
+checkTokenLen = 16
 
 -- | Most nodes in a 'SampleNodesReply'; a longer reply does not decode
 -- (doc/recovery/NODE-EXCHANGE.md section 3).

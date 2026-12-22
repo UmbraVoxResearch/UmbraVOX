@@ -153,6 +153,7 @@ import qualified Test.Network.RelayAnnounce as RelayAnnounce
 import qualified Test.Network.RelayRuntime as RelayRuntime
 import qualified Test.Network.ReachMode as ReachMode
 import qualified Test.Network.Dandelion as Dandelion
+import qualified Test.Network.StemCheck as StemCheck
 import qualified Test.Network.DoSMitigation as DoSMitigation
 import qualified Test.Network.MDNS as MDNS
 import qualified Test.Network.Noise as Noise
@@ -585,6 +586,7 @@ coreSuites =
     , Suite "oracle-symmetric" OracleSymmetric.runTests
     , Suite "wycheproof" Wycheproof.runTests
     , Suite "dandelion" Dandelion.runTests
+    , Suite "stem-check" StemCheck.runTests
     , Suite "dht" DHT.runTests
     , Suite "dht-record" DHTRecord.runTests
     , Suite "dht-transport" DHTTransport.runTests
@@ -739,6 +741,7 @@ coreNetworkSuites =
     , Suite "loopback-transport" Loopback.runTests
     , Suite "noise" Noise.runTests
     , Suite "dandelion" Dandelion.runTests
+    , Suite "stem-check" StemCheck.runTests
     , Suite "dht" DHT.runTests
     , Suite "dht-record" DHTRecord.runTests
     , Suite "dht-transport" DHTTransport.runTests
@@ -789,6 +792,7 @@ secureMVPSuites =
     , Suite "dht-service" DHTService.runTests
     , Suite "node-exchange" NodeExchange.runTests
     , Suite "dandelion" Dandelion.runTests
+    , Suite "stem-check" StemCheck.runTests
     , Suite "dht-dns-bootstrap" DNSBootstrap.runTests
     , Suite "dht-adversarial" DHTAdversarial.runTests
     , Suite "rendezvous" Rendezvous.runTests

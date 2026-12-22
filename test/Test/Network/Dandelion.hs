@@ -39,10 +39,11 @@ import UmbraVox.Network.Dandelion
     , routeMessage
     , rotateStemPeer
     , checkEpoch
+    , coinFlip
     )
 import UmbraVox.Network.DHT
     ( DHTState(..), StemOutcome(..), defaultPresenceTTL, fluffKeeping, forwardStep
-    , handleMessageWith, newDHTState, publishPresence, relayStem, runDueFailSafes )
+    , handleMessageWith, newDHTState, publishPresence, relayStem, runDueFailSafes, dueChecks )
 import UmbraVox.Network.DHT.Presence (presenceNamespace, sealPresence)
 import UmbraVox.Network.DHT.Record
     ( RecordError(..), SignedRecord(..), checkAndRecord, decodeRecord, encodeRecord
@@ -50,6 +51,7 @@ import UmbraVox.Network.DHT.Record
 import UmbraVox.Network.DHT.RPC (decodeDHTMessage, encodeDHTMessage)
 import UmbraVox.Network.DHT.RoutingTable (insertNode)
 import UmbraVox.Network.DHT.Stem
+import UmbraVox.Network.DHT.StemCheck
 import UmbraVox.Network.DHT.Store (localLookup)
 import UmbraVox.Network.DHT.Types
 
@@ -69,6 +71,7 @@ runTests = do
         [ testStemCodec
         , testStemGraph
         , testRelayRefusals
+        , testStemHopsNoOrigin
         , testRelayHopLimit
         , testForwardStep
         , testForwardStepWaitsJitter
@@ -407,6 +410,7 @@ newRig n fluffs = do
     peer <- peerOf 9
     _ <- insertNode (dhRoutingTable st) peer
     setStemCoin (dhStem st) (pure fluffs)
+    setStemBump (dhStem st) (pure True)
     setStemClock (dhStem st) (pure testNow)
     logRef <- newIORef []
     let send _target msg = modifyIORef' logRef (msg :) >> pure (Just (Pong (dhSelfId st)))
@@ -487,6 +491,30 @@ testRelayRefusals = do
     n <- assertEq "another sender has its own budget" True
             =<< admitRelay fresh (NodeId (BS.replicate 32 0x26)) testNow
     pure (a && b && c && d && e && f && g && h && i && j && o && k && l && m && n)
+
+-- | The hop count of a 'StemStore' does not name the publisher (C1, review
+-- of A5 part 8, 2026-12-22): a relay that received 0 sends 0 on as well as
+-- 1, and a publisher sends 1 as well as 0, so every count one of them sends
+-- the other sends too.  It used to be that only a publisher sent 0.
+testStemHopsNoOrigin :: IO Bool
+testStemHopsNoOrigin = do
+    (key, value) <- sealedRecord "hops"
+    rig <- newRig 0x28 False
+    setStemBump (dhStem (rigState rig)) (coinFlip stemHopBumpProbability)
+    mapM_ (\_ -> relay rig key value 0) [1 .. 100 :: Int]
+    threadDelay 700000
+    relayed <- map stemHops . filter isStem <$> sent rig
+    a <- assertEq "a relay of a count of 0 sends both 0 and 1" [0, 1] (sort (nub relayed))
+    peers <- mapM peerOf [41, 42, 43]
+    firsts <- forM [1 .. 200 :: Int] $ \_ -> do
+        st <- newDHTState defaultDHTConfig (BS.replicate 32 0x77) Nothing
+        mapM_ (insertNode (dhRoutingTable st)) peers
+        logRef <- newIORef []
+        let send _ msg = modifyIORef' logRef (msg :) >> pure (Just (Pong (NodeId BS.empty)))
+        _ <- publishPresence st ownerSecret capability "payload-h" testNow send
+        map stemHops . filter isStem <$> readIORef logRef
+    b <- assertEq "a publisher sends both 0 and 1" [0, 1] (sort (nub (concat firsts)))
+    pure (a && b)
 
 -- | A record at the hop limit is fluffed, not forwarded: kept here, then
 -- stored at the closest node with a 'Store'; no 'StemStore' leaves, read
@@ -646,6 +674,7 @@ testPublisherPaths = do
         publisherWith n clock = do
             st <- newDHTState defaultDHTConfig (BS.replicate 32 n) Nothing
             setStemClock (dhStem st) clock
+            setStemBump (dhStem st) (pure False)
             mapM_ (insertNode (dhRoutingTable st)) peers
             logRef <- newIORef []
             pure (st, logRef)
@@ -662,9 +691,9 @@ testPublisherPaths = do
             [nid `elem` sucs1 && hops == 0 | (nid, StemStore _ _ _ hops) <- m1]
     g <- assertEq "counted as stemmed" (1, 0) =<< stemCounts (dhStem st1)
     g0 <- assertEq "nothing is due before the window" []
-            =<< dueFailSafes (dhStem st1) (testNow + failSafeMinSeconds - 1)
-    due1 <- dueFailSafes (dhStem st1) (testNow + failSafeMaxSeconds)
-    h <- assertEq "one fail-safe, registered for the record, due by the window's end" [key] (map fst due1)
+            . map ocKey =<< dueOwnChecks (ssChecks (dhStem st1)) (testNow + ownCheckMinSeconds - 1)
+    due1 <- dueOwnChecks (ssChecks (dhStem st1)) (testNow + ownCheckMaxSeconds)
+    h <- assertEq "one arrival check, for the record, due by the window's end" [key] (map ocKey due1)
     -- The first asked is silent, the second acknowledges.
     (st2, log2) <- publisherWith 0x33 (pure testNow)
     let send2 target msg = do
@@ -699,10 +728,10 @@ testPublisherPaths = do
             (sort sucs4) (sort [nid | (nid, StemStore _ _ _ 0) <- m4])
     r5 <- assertEq "and nothing else: no Store, no FindValue while the first was gone" 2 (length m4)
     s4 <- assertEq "counted as stemmed" (1, 0) =<< stemCounts (dhStem st4)
-    t4 <- assertEq "the fail-safe did not start at the send" []
-            =<< dueFailSafes (dhStem st4) (testNow + 20 + failSafeMinSeconds - 1)
+    t4 <- assertEq "the check's time did not start at the send" []
+            . map ocKey =<< dueOwnChecks (ssChecks (dhStem st4)) (testNow + 20 + ownCheckMinSeconds - 1)
     u4 <- assertEq "it started at the acknowledgement: due in the window from testNow+20" [key]
-            . map fst =<< dueFailSafes (dhStem st4) (testNow + 20 + failSafeMaxSeconds)
+            . map ocKey =<< dueOwnChecks (ssChecks (dhStem st4)) (testNow + 20 + ownCheckMaxSeconds)
     pure (e && f && g && g0 && h && i && j && k && p && q && r5 && s4 && t4 && u4)
 
 -- | A direct store (a relay announcement, a relayed record's fail-safe)
@@ -822,6 +851,7 @@ data TestNode = TestNode
 mkNode :: Word8 -> IO TestNode
 mkNode n = do
     st <- newDHTState defaultDHTConfig (BS.replicate 32 n) Nothing
+    setStemBump (dhStem st) (pure True)
     let port = 10000 :: Int
     pure TestNode
         { tnState = st, tnPub = BS.replicate 32 n
@@ -860,16 +890,10 @@ wire logRef nodes now from = do
 -- | The in-process stem network of NODE-EXCHANGE.md section 6, scoped to
 -- what it shows: the 'Store' the storer receives is the fluffing node's,
 -- not the publisher's.  P publishes; R (always stemming) forwards to F
--- (always fluffing), which keeps the record and stores it at S.  Until
--- the fail-safe, S gets one message, F's 'Store', and nothing from P; R
--- keeps nothing; P has not stored it itself.  Then P's fail-safe runs:
--- P does not hold the record, so it looks the key up from its own
--- address; S (standing in for the closest nodes, which are the storers)
--- answers with the record and nothing is stored.  That lookup is the
--- residual of threat model A69: every node of the stem, the publisher
--- first, sends it 8-14 s after the record passed, so the storers see the
--- stem's addresses and can time them against the store.  The stem hides
--- the publisher from the storers for the 'Store' only.
+-- (always fluffing), which keeps the record and stores it at S.  S gets one
+-- message, F's 'Store', and nothing from P; R keeps nothing; P has not
+-- stored it itself.  Then what P does on its timers runs: it sends the
+-- storers nothing (D22-07; it used to look the key up from its own address).
 testFluffNodeStoresNotPublisher :: IO Bool
 testFluffNodeStoresNotPublisher = do
     p <- mkNode 1
@@ -919,10 +943,10 @@ testFluffNodeStoresNotPublisher = do
             modifyIORef' lookRef (msg :)
             handleMessageWith (tnState s) msg (Just (tnPub p)) testNow
     n <- runDueFailSafes (tnState p) atClosest (testNow + failSafeMaxSeconds)
-    j <- assertEq "the fail-safe found it and stored nothing" 0 n
+    sequence_ =<< dueChecks (tnState p) atClosest (testNow + ownCheckMaxSeconds)
+    j <- assertEq "the fail-safe stored nothing" 0 n
     looks <- filter (\m -> isFindValue m || isStore m) <$> readIORef lookRef
-    k <- assertEq "the storers see P's lookup: a FindValue from P to each node it knows, no Store"
-            (replicate 3 (FindValue (tnId p) key)) looks
+    k <- assertEq "no storer hears from P: no FindValue, no Store (D22-07)" [] looks
     pure (a && b && c && d && e && ff && g && h && i && j && k)
 
 -- | The fail-safes of one record owner settle oldest record first
@@ -986,6 +1010,8 @@ testFailSafeOrder = do
 -- draw is by network; a test about particular successors pins them).
 pinSuccessors :: DHTState -> [TestNode] -> Word64 -> IO ()
 pinSuccessors st peers now = do
+    -- A publisher of these tests sends hop 0.
+    setStemBump (dhStem st) (pure False)
     writeIORef (ssEpochStart (dhStem st)) now
     writeIORef (ssSuccessors (dhStem st)) (map tnPeer peers)
 
@@ -1132,8 +1158,9 @@ testOwnRecordReturning = do
             [StemStore (tnId p) slotKey value 0] fromP
     e <- assertEq "no Store before the fail-safes: both relays forwarded" False
             (any (\(_, _, m) -> isStore m) ms)
-    f0 <- assertEq "P, X and Y each hold one fail-safe: availability is kept" 3
-            =<< sum <$> mapM held [p, r, f]
+    relayHeld <- sum <$> mapM held [r, f]
+    ownHeld <- length <$> dueOwnChecks (ssChecks (dhStem (tnState p))) (testNow + 1000)
+    f0 <- assertEq "X and Y each hold one fail-safe, P its arrival check" (2, 1) (relayHeld, ownHeld)
     admitted <- Map.lookup y <$> readIORef (ssRelayed (dhStem (tnState p)))
     g <- assertEq "and the refusal consumed none of Y's budget at P" Nothing admitted
     -- Y's fail-safe: Y holds nothing, looks the key up, finds nothing and
@@ -1147,8 +1174,7 @@ testOwnRecordReturning = do
             =<< localLookup (dhStore (tnState p)) slotKey testNow
     k <- assertEq "and X" (Just value)
             =<< localLookup (dhStore (tnState (nodeOf x))) slotKey testNow
-    -- P's and X's fail-safes find it and store nothing.
-    nP <- runDueFailSafes (tnState p) (sendOf p) (testNow + failSafeMaxSeconds)
+    -- X's fail-safe finds it and stores nothing.
     nX <- runDueFailSafes (tnState (nodeOf x)) (sendOf (nodeOf x)) (testNow + failSafeMaxSeconds)
-    l <- assertEq "P's and X's fail-safes find it and store nothing" (0, 0) (nP, nX)
+    l <- assertEq "X's fail-safe finds it and stores nothing" 0 nX
     pure (a && b && c && d && e && f0 && g && h && i && j && k && l)

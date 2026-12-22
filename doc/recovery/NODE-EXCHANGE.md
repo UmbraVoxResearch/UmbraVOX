@@ -278,6 +278,40 @@ and the relay limit; `Network/DHT.hs` what a node does with a record.
   sooner than 50 ms after the forward began, measured by the monotonic
   clock, and with the draw discarded the suite fails) and
   `dht-transport` `testServerPolicy`.
+- **The arrival check (D22-07; 2026-12-22, A5 part 8).** The publisher no
+  longer looks up or stores its own record. 20-45 s after its successor
+  acknowledged (drawn per record) it asks through the other successor of the
+  epoch, of another network. `StemCheck` (0x0F): NodeId(32), token(16),
+  len(4)+key, hops(1), at most 6. `StemCheckReply` (0x10): NodeId(32),
+  token(16), status(1: 0 pending, 1 found, 2 missing), len(4)+record (empty
+  unless found, at most 2048). Every request is answered at once and the
+  asker polls by sending it again each second (a poll never extends the 45 s
+  an entry lives; entries are keyed by sender and token; every hop draws a
+  fresh token). A hop forwards, or with probability 0.25, at the hop limit,
+  or with no successor that answers, looks the key up itself and returns only
+  a presence record that passes the `Store` checks. The publisher accepts its
+  exact bytes or a later record signed by its owner. Otherwise the record is
+  sent once more through the successor asked and checked through another;
+  then "publication not confirmed". Limits: 256 entries, 32 unanswered per
+  sender, 120 new checks per sender per 60 s; own checks have their own 128
+  places (D22-26). A node asked about a key of its own behaves like a relay
+  (same jitter, pending answer) but never looks it up.
+- **Hop counts (both frames).** The publisher starts from 0 raised to 1 with
+  probability 0.1, and every node raises a count with the same probability, so
+  no value is the publisher's alone (before, only a publisher sent a
+  `StemStore` with 0). The counts only cut loops: the fluff coin (0.1) and
+  the lookup coin (0.25) end a path, so paths are longer than before (a mean
+  of 10 for a record). A 0 is still likelier from a publisher than any count.
+- **What is left (A69).** The relays' own fail-safes still look up directly,
+  so storers see the relay addresses, the first successor's included (owner:
+  accepted for the MVP). An observer at the asked successor sees one check
+  per record of a round, spread over about 25 s plus the round, so it learns
+  about how many records its neighbour published. A node of the store path
+  that drops a record and is also on the check path can answer with its copy
+  and the publisher believes it arrived. An older node on the check path
+  makes a relay look up itself; asked directly, the publisher reports not
+  confirmed. The path is bounded by probability and the 45 s, not strictly
+  by 6 hops.
 - Not built: section 5 (N1, N2, N3); the test-network `dht` scenario with
   a dropping stem node (MVP-09).
 

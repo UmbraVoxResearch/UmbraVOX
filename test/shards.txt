@@ -92,6 +92,7 @@ node-exchange
 dht-dns-bootstrap
 dht-adversarial
 dandelion
+stem-check
 presence-sync
 card-reach
 live-relay

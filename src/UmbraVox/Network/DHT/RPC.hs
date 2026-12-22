@@ -20,6 +20,9 @@
 -- > 0x0B ObservedAddrReply (NodeId + addrLen(1) + addr; NODE-EXCHANGE.md section 3)
 -- > 0x0C StemStore         (NodeId + key + value + hops(1); NODE-EXCHANGE.md section 4)
 -- > 0x0D ListRelays        (NodeId; the relay announcements this node keeps, N1)
+-- > 0x0F StemCheck         (NodeId + token(16) + key + hops(1); NODE-EXCHANGE.md section 4)
+-- > 0x10 StemCheckReply    (NodeId + token(16) + status(1) + record; status 0 pending,
+-- >                         1 found, 2 missing; the record is empty unless found)
 -- > 0x0E ListRelaysReply   (NodeId + count(1) + [len(2) + raw record]; at most
 --                          'maxRelayReply' records of at most 'recordMaxSize' bytes)
 --
@@ -45,7 +48,8 @@ import qualified Data.ByteString.Char8 as BC
 import UmbraVox.Network.DHT.Record (recordMaxSize)
 import UmbraVox.Network.DHT.RelayAnnounce (maxRelayReply)
 import UmbraVox.Network.DHT.Types
-    ( DHTMessage(..), DHTNode(..), NodeId(..), maxSampleNodes, maxStemHops )
+    ( CheckAnswer(..), DHTMessage(..), DHTNode(..), NodeId(..), checkTokenLen, maxCheckHops, maxSampleNodes
+    , maxStemHops )
 
 ------------------------------------------------------------------------
 -- Constants
@@ -137,6 +141,16 @@ encodeDHTMessage msg = case msg of
         BS.singleton 0x0C <> encodeNodeId sender
             <> encodeBytes key <> encodeBytes value <> BS.singleton (fromIntegral hops)
 
+    StemCheck sender token key hops ->
+        BS.singleton 0x0F <> encodeNodeId sender <> token
+            <> encodeBytes key <> BS.singleton (fromIntegral hops)
+
+    StemCheckReply sender token answer ->
+        BS.singleton 0x10 <> encodeNodeId sender <> token <> case answer of
+            CheckPending -> BS.singleton 0 <> encodeBytes BS.empty
+            CheckFound record -> BS.singleton 1 <> encodeBytes record
+            CheckMissing -> BS.singleton 2 <> encodeBytes BS.empty
+
     ListRelays sender ->
         BS.singleton 0x0D <> encodeNodeId sender
 
@@ -173,6 +187,8 @@ decodeDHTMessage bs
         0x0C -> decodeStemStore (BS.drop 1 bs)
         0x0D -> decodeListRelays (BS.drop 1 bs)
         0x0E -> decodeListRelaysReply (BS.drop 1 bs)
+        0x0F -> decodeStemCheck (BS.drop 1 bs)
+        0x10 -> decodeStemCheckReply (BS.drop 1 bs)
         _    -> Nothing
 
 -- | Decode ListRelays: NodeId(32).
@@ -214,6 +230,38 @@ decodeStemStore bs = do
     guardEmpty rest4
     let hops = fromIntegral hopsB :: Int
     if hops > maxStemHops then Nothing else Just (StemStore sender key value hops)
+
+-- | Decode StemCheck: NodeId(32) + token(16) + key + hops(1).
+decodeStemCheck :: ByteString -> Maybe DHTMessage
+decodeStemCheck bs = do
+    (sender, rest1) <- takeNodeId bs
+    (token, rest2)  <- takeToken rest1
+    (key, rest3)    <- takeBytes rest2
+    (hopsB, rest4)  <- BS.uncons rest3
+    guardEmpty rest4
+    let hops = fromIntegral hopsB :: Int
+    if hops > maxCheckHops then Nothing else Just (StemCheck sender token key hops)
+
+-- | Decode StemCheckReply: NodeId(32) + token(16) + status(1) + record.
+decodeStemCheckReply :: ByteString -> Maybe DHTMessage
+decodeStemCheckReply bs = do
+    (sender, rest1) <- takeNodeId bs
+    (token, rest2)  <- takeToken rest1
+    (status, rest3) <- BS.uncons rest2
+    (record, rest4) <- takeBytes rest3
+    guardEmpty rest4
+    let size = BS.length record
+    answer <- case status of
+        0 | size == 0 -> Just CheckPending
+        1 | size > 0 && size <= recordMaxSize -> Just (CheckFound record)
+        2 | size == 0 -> Just CheckMissing
+        _ -> Nothing
+    Just (StemCheckReply sender token answer)
+
+takeToken :: ByteString -> Maybe (ByteString, ByteString)
+takeToken bs
+    | BS.length bs < checkTokenLen = Nothing
+    | otherwise = Just (BS.splitAt checkTokenLen bs)
 
 -- | Decode SampleNodes: NodeId(32).
 decodeSampleNodes :: ByteString -> Maybe DHTMessage
