@@ -262,8 +262,12 @@ func checkCoverageTargets(summaryPath string) int {
 
 	scanner := bufio.NewScanner(f)
 	for scanner.Scan() {
-		mod, exprPct, ok := coverageLine(scanner.Text())
-		if !ok {
+		mod, exprPct, named, err := coverageLine(scanner.Text())
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "ERROR: %v\n", err)
+			return 1
+		}
+		if !named {
 			continue
 		}
 		target := coverageTarget(mod)
@@ -294,26 +298,35 @@ func reportUnopenedSummary(summaryPath string, err error) {
 	fmt.Fprintf(os.Stderr, "ERROR: Cannot open coverage summary: %v\n", err)
 }
 
-// coverageLine reads a module's expression coverage from a summary line;
-// blank, separator, "Program" and percentage lines name no module.
-func coverageLine(line string) (mod string, exprPct int, ok bool) {
+// coverageLine reads a module's expression coverage from a summary line.
+// Blank, separator, "Program" and percentage lines name no module (named is
+// false); a module line without a readable percentage is an error.
+func coverageLine(line string) (mod string, exprPct int, named bool, err error) {
 	// The first field must look like a Haskell module name (Foo.Bar...),
 	// which a separator, "Program" or a percentage line does not.
 	fields := strings.Fields(line)
 	if len(fields) == 0 || !moduleNameRe.MatchString(fields[0]) {
-		return "", 0, false
+		return "", 0, false, nil
 	}
+	unreadable := fmt.Errorf("no readable expression coverage for %s: %q", fields[0], line)
 	// Extract expression coverage: the last percentage on the line
 	matches := pctRe.FindAllStringSubmatch(line, -1)
 	if len(matches) == 0 {
-		return "", 0, false
+		return "", 0, false, unreadable
 	}
-	exprPct, err := strconv.Atoi(matches[len(matches)-1][1])
-	return fields[0], exprPct, err == nil
+	exprPct, err = strconv.Atoi(matches[len(matches)-1][1])
+	if err != nil {
+		return "", 0, false, unreadable
+	}
+	return fields[0], exprPct, true, nil
 }
 
 func coverageVerdict(checked, failures int) int {
 	fmt.Printf("\nChecked %d modules against tier targets.\n", checked)
+	if checked == 0 {
+		fmt.Println("FAILED: no module was checked: the summary holds no module coverage line.")
+		return 1
+	}
 	if failures > 0 {
 		fmt.Printf("FAILED: %d module(s) below target.\n", failures)
 		return 1

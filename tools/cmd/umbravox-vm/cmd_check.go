@@ -3,10 +3,12 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -104,14 +106,14 @@ func checkLint() int {
 	}
 
 	failed := false
-	for _, dir := range haskellDirs(repoRoot) {
+	for _, dir := range haskellDirs {
 		d := filepath.Join(repoRoot, dir)
 		// Check for tabs
-		if grepReports(fmt.Sprintf("Tab characters found in %s/:", dir), d, "-Prn", "\t") {
+		if !grepClean(dir, fmt.Sprintf("Tab characters found in %s/:", dir), d, "-Prn", "\t") {
 			failed = true
 		}
 		// Check for lines > 120 chars
-		if grepReports(fmt.Sprintf("Lines > 120 chars in %s/:", dir), d, "-Pcn", ".{121,}") {
+		if !grepClean(dir, fmt.Sprintf("Lines > 120 chars in %s/:", dir), d, "-Pcn", ".{121,}") {
 			failed = true
 		}
 	}
@@ -123,26 +125,56 @@ func checkLint() int {
 	return 0
 }
 
-// haskellDirs returns those of src and test that exist.
-func haskellDirs(repoRoot string) []string {
-	var dirs []string
-	for _, dir := range []string{"src", "test"} {
-		if _, err := os.Stat(filepath.Join(repoRoot, dir)); err == nil {
-			dirs = append(dirs, dir)
-		}
+// haskellDirs are the trees lint, format and license check; a missing one
+// makes grep or find fail, and with it the gate.
+var haskellDirs = []string{"src", "test"}
+
+// grepClean greps the .hs files under d (flags -Pcn: counts per file) and
+// reports whether nothing matched.  A match is printed as the failure `what`;
+// a grep that cannot run or reports an error is a failure too.
+func grepClean(dir, what, d, flags, pattern string) bool {
+	var stderr bytes.Buffer
+	cmd := exec.Command("grep", flags, pattern, "--include=*.hs", "-r", d)
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	matched, gerr := grepMatched(flags == "-Pcn", string(out), stderr.String(), err)
+	switch {
+	case gerr != nil:
+		log.Fail(tag, fmt.Sprintf("%s/ cannot be checked: %v", dir, gerr))
+	case matched:
+		log.Fail(tag, what)
+		fmt.Fprintf(os.Stderr, "%s", out)
 	}
-	return dirs
+	return gerr == nil && !matched
 }
 
-// grepReports greps the .hs files under d and prints a match as a failure.
-func grepReports(what, d, flags, pattern string) bool {
-	cmd := exec.Command("grep", flags, pattern, "--include=*.hs", "-r", d)
-	out, err := cmd.Output()
-	if err != nil || len(out) == 0 {
-		return false
+// grepMatched reads grep's answer.  Exit 0 with output is a match and exit 1
+// without output is none; nothing else is an answer.  With counts, grep lists
+// every file it read, so "no output" means every count is 0.
+func grepMatched(counts bool, stdout, stderr string, err error) (bool, error) {
+	none := stdout == "" || (counts && allCountsZero(stdout))
+	switch {
+	case stderr != "":
+		return false, fmt.Errorf("grep reported an error (%v): %s", err, strings.TrimSpace(stderr))
+	case err == nil && stdout != "":
+		return true, nil
+	case exitedOne(err) && none:
+		return false, nil
 	}
-	log.Fail(tag, what)
-	fmt.Fprintf(os.Stderr, "%s", out)
+	return false, fmt.Errorf("grep gave no answer (%v)", err)
+}
+
+func exitedOne(err error) bool {
+	var exit *exec.ExitError
+	return errors.As(err, &exit) && exit.ExitCode() == 1
+}
+
+func allCountsZero(out string) bool {
+	for _, line := range splitLines(out) {
+		if !strings.HasSuffix(line, ":0") {
+			return false
+		}
+	}
 	return true
 }
 
@@ -155,16 +187,9 @@ func checkFormat() int {
 	}
 
 	failed := false
-	for _, dir := range []string{"src", "test"} {
+	for _, dir := range haskellDirs {
 		d := filepath.Join(repoRoot, dir)
-		if _, err := os.Stat(d); err != nil {
-			continue
-		}
-
-		cmd := exec.Command("grep", "-Pn", `\s$`, "--include=*.hs", "-r", d)
-		if out, err := cmd.Output(); err == nil && len(out) > 0 {
-			log.Fail(tag, fmt.Sprintf("Trailing whitespace in %s/:", dir))
-			fmt.Fprintf(os.Stderr, "%s", out)
+		if !grepClean(dir, fmt.Sprintf("Trailing whitespace in %s/:", dir), d, "-Pn", `\s$`) {
 			failed = true
 		}
 	}
@@ -185,11 +210,13 @@ func checkLicense(fix bool) int {
 	}
 
 	failed := false
-	for _, dir := range haskellDirs(repoRoot) {
+	for _, dir := range haskellDirs {
 		// Find .hs files missing SPDX header
 		findCmd := exec.Command("find", filepath.Join(repoRoot, dir), "-name", "*.hs", "-type", "f")
 		out, err := findCmd.Output()
 		if err != nil {
+			log.Fail(tag, fmt.Sprintf("SPDX headers cannot be checked: find %s/: %v", dir, err))
+			failed = true
 			continue
 		}
 		for _, f := range splitLines(string(out)) {
@@ -206,22 +233,23 @@ func checkLicense(fix bool) int {
 	return 0
 }
 
-// licenseFileOK checks one file's header and, with fix, adds it.  A name that
-// cannot be read and a file under 5 bytes are passed over.
+// licenseFileOK checks one file's header and, with fix, adds it.  A file that
+// cannot be read fails; a very short file lacks the header like any other.
 func licenseFileOK(repoRoot, f string, fix bool) bool {
 	if f == "" {
 		return true
 	}
+	rel, _ := filepath.Rel(repoRoot, f)
 	data, err := os.ReadFile(f)
 	if err != nil {
-		return true
+		log.Fail(tag, fmt.Sprintf("Cannot read %s: %v", rel, err))
+		return false
 	}
 	content := string(data)
 	// Check first 5 lines for SPDX
-	if len(content) < 5 || headContains(content, 5, "SPDX-License-Identifier") {
+	if headContains(content, 5, "SPDX-License-Identifier") {
 		return true
 	}
-	rel, _ := filepath.Rel(repoRoot, f)
 	if !fix {
 		log.Fail(tag, fmt.Sprintf("Missing SPDX header: %s", rel))
 		return false
@@ -279,8 +307,8 @@ func checkGeneratedHeaders() int {
 		return 1
 	}
 	if len(entries) == 0 {
-		log.Info(tag, "No .c files in csrc/generated/ (run codegen first). Skipping.")
-		return 0
+		log.Fail(tag, "No .c files in csrc/generated/: the generated headers cannot be checked (run codegen first)")
+		return 1
 	}
 
 	failed := false
@@ -491,14 +519,12 @@ func matrixIsCurrent(repoRoot string) bool {
 	if !insideGitWorkTree(repoRoot) {
 		return false
 	}
-	matrixHash, matrixTS := gitLastCommit(repoRoot, "doc/assurance-matrix.md")
-	if matrixHash == "" {
-		log.Fail(tag, "doc/assurance-matrix.md has no commit: the staleness check cannot be performed")
+	matrixHash, matrixTS, ok := committedAt(repoRoot, "doc/assurance-matrix.md")
+	if !ok {
 		return false
 	}
-	latestHash, latestTS := lastCryptoChange(repoRoot)
-	if latestHash == "" {
-		log.Fail(tag, "the crypto sources have no commit: the staleness check cannot be performed")
+	latestHash, latestTS, ok := lastCryptoChange(repoRoot)
+	if !ok {
 		return false
 	}
 
@@ -527,23 +553,35 @@ func insideGitWorkTree(repoRoot string) bool {
 	return true
 }
 
-// lastCryptoChange returns the newest commit of the crypto sources that
-// exist, or "" when none has one.
-func lastCryptoChange(repoRoot string) (string, int64) {
-	var latestHash string
-	var latestTS int64
+// committedAt returns the last commit of a path, or says why there is none.
+func committedAt(repoRoot, path string) (string, int64, bool) {
+	hash, ts, err := gitLastCommit(repoRoot, path)
+	switch {
+	case err != nil:
+		log.Fail(tag, fmt.Sprintf("Cannot read the last commit of %s: %v: the staleness check cannot be performed", path, err))
+	case hash == "":
+		log.Fail(tag, path+" has no commit: the staleness check cannot be performed")
+	}
+	return hash, ts, err == nil && hash != ""
+}
+
+// lastCryptoChange returns the newest commit of the crypto sources.  Each of
+// them must exist and have a commit.
+func lastCryptoChange(repoRoot string) (latestHash string, latestTS int64, ok bool) {
 	for _, p := range []string{"src/UmbraVox/Crypto", "src/UmbraVox/Storage/Encryption.hs"} {
-		full := filepath.Join(repoRoot, filepath.FromSlash(p))
-		if _, err := os.Stat(full); err != nil {
-			continue
+		if _, err := os.Stat(filepath.Join(repoRoot, filepath.FromSlash(p))); err != nil {
+			log.Fail(tag, fmt.Sprintf("Missing: %s: the staleness check cannot be performed (%v)", p, err))
+			return "", 0, false
 		}
-		h, ts := gitLastCommit(repoRoot, p)
-		if h != "" && ts > latestTS {
-			latestHash = h
-			latestTS = ts
+		h, ts, found := committedAt(repoRoot, p)
+		if !found {
+			return "", 0, false
+		}
+		if latestHash == "" || ts > latestTS {
+			latestHash, latestTS = h, ts
 		}
 	}
-	return latestHash, latestTS
+	return latestHash, latestTS, true
 }
 
 // checkPreRelease runs all pre-release assurance gates (Go port of
@@ -554,20 +592,25 @@ func checkPreRelease() int {
 }
 
 // gitLastCommit returns the commit hash and Unix timestamp of the most recent
-// commit that touched path (relative to repoRoot). Returns ("", 0) on failure.
-func gitLastCommit(repoRoot, path string) (string, int64) {
+// commit that touched path (relative to repoRoot), ("", 0, nil) when none did.
+func gitLastCommit(repoRoot, path string) (string, int64, error) {
 	cmd := exec.Command("git", "-C", repoRoot, "log", "-1", "--format=%H %ct", "--", path)
 	out, err := cmd.Output()
-	if err != nil || len(out) == 0 {
-		return "", 0
+	if err != nil {
+		return "", 0, err
 	}
 	parts := splitFields(strings.TrimSpace(string(out)))
-	if len(parts) != 2 {
-		return "", 0
+	if len(parts) == 0 {
+		return "", 0, nil
 	}
-	var ts int64
-	fmt.Sscan(parts[1], &ts)
-	return parts[0], ts
+	if len(parts) != 2 {
+		return "", 0, fmt.Errorf("unexpected git log output %q", out)
+	}
+	ts, err := strconv.ParseInt(parts[1], 10, 64)
+	if err != nil {
+		return "", 0, fmt.Errorf("unreadable commit time: %w", err)
+	}
+	return parts[0], ts, nil
 }
 
 // gitCommitDate returns a human-readable date string for a commit hash.

@@ -64,8 +64,8 @@ func TestCoverageTargetsGate(t *testing.T) {
 	if code != 1 || out != want {
 		t.Errorf("missing: exit %d %q", code, out)
 	}
-	summary := "---\nProgram x 1%\n12% Foo.Bar\nfoo.Bar 1%\nA.Nopct\n\nUmbraVox.Crypto.Warning 0%\n" +
-		"UmbraVox.Crypto.A 1% alts, 100% exprs\nUmbraVox.Crypto.B 100% x, 99% exprs\nUmbraVox.TUI.X 80%\nX.Y 99999999999999999999%\n"
+	summary := "---\nProgram x 1%\n12% Foo.Bar\nfoo.Bar 1%\n\nUmbraVox.Crypto.Warning 0%\n" +
+		"UmbraVox.Crypto.A 1% alts, 100% exprs\nUmbraVox.Crypto.B 100% x, 99% exprs\nUmbraVox.TUI.X 80%\n"
 	writeFiles(t, root, map[string]string{"build/coverage/coverage-summary.txt": summary})
 	code, out = runInTree(t, root, "coverage --check")
 	want = "[UV] Checking coverage against tier targets...\nFAIL: UmbraVox.Crypto.B — 99% expression coverage (target: 100%)\n" +

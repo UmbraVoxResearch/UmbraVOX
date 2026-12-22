@@ -128,28 +128,58 @@ func gocycloStatus(err error, findings int) error {
 	return fmt.Errorf("gocyclo failed with %d function(s) listed: %w", findings, err)
 }
 
+// generatedCBranch matches a line with a branch, as `grep 'if\s*('` does.
+var generatedCBranch = regexp.MustCompile(`if[ \t\n\v\f\r]*\(`)
+
 // generatedCBranchFree reports whether no generated C file holds an "if (".
 // Constant-time crypto should be straight-line (complexity 1); a branch means
-// the generator emits a conditional where it should use ct_select.
+// the generator emits a conditional where it should use ct_select.  Without a
+// file to read there is nothing checked, which is not a pass.
 func generatedCBranchFree(repoRoot string) bool {
-	genDir := filepath.Join(repoRoot, "csrc", "generated")
-	if _, err := os.Stat(genDir); err != nil {
-		return true
+	found, err := generatedCBranches(filepath.Join(repoRoot, "csrc", "generated"))
+	if err != nil {
+		log.Fail(tag, "Generated C cannot be checked: "+err.Error())
+		return false
 	}
-	branchCheck := exec.Command("bash", "-c",
-		`for f in `+genDir+`/*.c; do
-				branches=$(grep -c 'if\s*(' "$f" 2>/dev/null || echo 0)
-				if [ "$branches" -gt 0 ]; then
-					echo "  $(basename $f): $branches branch(es) — review for constant-time safety"
-				fi
-			done`)
-	if out, _ := branchCheck.Output(); len(out) > 0 {
+	if len(found) > 0 {
 		log.Fail(tag, "Generated C contains branches (must use ct_select for constant-time):")
-		fmt.Fprintf(os.Stderr, "%s", out)
+		fmt.Fprintln(os.Stderr, strings.Join(found, "\n"))
 		return false
 	}
 	log.OK(tag, "Generated C: no branches (constant-time safe)")
 	return true
+}
+
+// generatedCBranches lists the files of dir that hold branches.
+func generatedCBranches(dir string) ([]string, error) {
+	files, err := filepath.Glob(filepath.Join(dir, "*.c"))
+	if err != nil {
+		return nil, err
+	}
+	if len(files) == 0 {
+		return nil, fmt.Errorf("no .c file in %s", dir)
+	}
+	var found []string
+	for _, f := range files {
+		data, err := os.ReadFile(f)
+		if err != nil {
+			return nil, err
+		}
+		if n := branchLines(string(data)); n > 0 {
+			found = append(found, fmt.Sprintf("  %s: %d branch(es) — review for constant-time safety", filepath.Base(f), n))
+		}
+	}
+	return found, nil
+}
+
+func branchLines(source string) int {
+	n := 0
+	for _, line := range strings.Split(source, "\n") {
+		if generatedCBranch.MatchString(line) {
+			n++
+		}
+	}
+	return n
 }
 
 // warnLongShellFunctions lists shell functions over 100 lines, a rough proxy
