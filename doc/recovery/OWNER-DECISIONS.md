@@ -63,6 +63,17 @@ stay open for T01/T03.
 | D22-23 | DECIDED | Find Nearby (local network, sends a contact request) is in the MVP, built together with the requests from nearby users (A8). |
 | D22-24 | DECIDED | Contact cards replace invitations. A contact saved only from an invitation and not accepted yet is added again with its card; no typed address in the release build's New Conversation. |
 | D22-25 | DECIDED | Private Notes stay in New Conversation in the release build. |
+| D22-26 | DECIDED | A node reserves places in its delivery-check list for its own records, so that a hostile peer cannot hold publication back. |
+| D22-27 | DECIDED | The old invitation code (creating, reading, the `invite` link) is removed before the release; contact cards are the only link for adding people. |
+| D22-28 | DECIDED | A DHT node listed by host name counts toward the 3 networks (D22-08) by the address really connected to, after connecting; never by its name. |
+| D22-29 | DECIDED | Sharing the contact card again gives it a fresh date and a full new period with the same request code; earlier copies stay valid until their own date; "New card" ends all of them. Accepted weak point: a modified app can use an old copy while the owner keeps renewing. |
+| D22-30 | DECIDED | Card lifetime: 1, 7, 14, 30 or 90 days, default 14 (completes D22-14). |
+| D22-31 | DECIDED | A local network address in a contact card is marked and off until ticked by the person adding it (as D22-19 for bootstrap lists). |
+| D22-32 | DECIDED | QR codes are checked by our own test decoder and by one phone scan by the owner before the release; no outside QR tool in the test machine. |
+| D22-33 | DECIDED | A card carries one byte for its network; only the normal network is accepted now. |
+| D22-34 | DECIDED | QR pictures and links are saved in one app folder, full path shown, asked before replacing a file. |
+| D22-35 | DECIDED | Copy Link copies when the button is pressed, with a one-line note that other programs may see the link. |
+| D22-36 | DECIDED | No "may be passed on" mark on cards; the Share screen says that whoever gets the card can send a request. |
 
 ## Owner amendment — simplified production MVP and every-build distributables (APPROVED 2026-12-18)
 
