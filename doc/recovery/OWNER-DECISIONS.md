@@ -87,6 +87,16 @@ stay open for T01/T03.
 | D22-47 | DECIDED | Sharing one's own contact card is in the Identity menu (F3) only; the item leaves the Contacts menu (F4). |
 | D22-48 | DECIDED | Releases may go out without the independent expert reviews (amends the review condition of FINISH-PRODUCTION-MVP.md section C and of T08). Until a review is done, the app, the documentation and the release notes always say that UmbraVOX has not been independently verified. The review packages are still prepared. |
 
+### Decided by the lead after expert agent review (D22-37), for the owner's review
+
+These are not the owner's own answers. Each was reviewed by several expert agents (not independent human
+experts); the owner can reverse any of them.
+
+| ID | Decision | Review |
+|---|---|---|
+| L22-01 | A DHT node in the user's own network does not count toward the 3 networks of D22-08 and is never picked as a stem successor, for own and relayed records alike. Own network: the /24 or /48 of the addresses this node uses, advertises or has learned; private-range nodes also count as own once a public node is known, so a purely private multi-network group still works. A wrong guess holds a record back and never widens anything. The status says that nodes in 3 networks other than the user's own are needed. | 2026-12-22, network privacy, application security, usability: 3 of 3 for this option. Cost: own network plus exactly 2 others no longer publishes. |
+| L22-02 | The mark of D22-48: the sentence "UmbraVOX has not been independently verified." with "No outside experts have checked its security yet." on the first-start, unlock and lock screens, in Help, About, `--help`, headless and relay start, QUICKSTART, INSTALL, STATUS, README and release notes; as a second line of `--version`; and a permanent short mark "No outside review" in the menu bar (the short form avoids "verified", which is used for contacts). It comes from one value in the source, naming the reviewed version once there is one; no option or setting can hide it. No key press is asked for. | Same reviewers: 2 of 3 for the permanent mark, usability against it (it may go unread, the screen is full); the menu bar has the room, the status bar has not. |
+
 ## Owner amendment — simplified production MVP and every-build distributables (APPROVED 2026-12-18)
 
 The owner explicitly approved all twelve decisions in one message, followed by the instruction that every build produces distributables in dist/ for supported platforms. The exact approved directions are recorded below. These amend inconsistent prior MVP product behavior only. Earlier wording is retained as history. See [FINISH-PRODUCTION-MVP.md](FINISH-PRODUCTION-MVP.md) for implementation and acceptance, including preserved earlier governance decisions and pending applicability questions. No new crypto/protocol/release approval is implied.
