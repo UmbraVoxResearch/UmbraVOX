@@ -7,6 +7,7 @@ module UmbraVox.TUI.Menu
 import Data.IORef (readIORef, writeIORef, modifyIORef')
 import UmbraVox.App.Capabilities (Capability(..), requireCapability)
 import UmbraVox.TUI.Types
+import UmbraVox.TUI.IdentityWarning (openPendingWarning)
 import UmbraVox.TUI.Actions (setStatus)
 import UmbraVox.TUI.RuntimeCommand (commandForMenuItem, runRuntimeCommand)
 
@@ -36,7 +37,7 @@ closeMenu st = writeIORef (asMenuOpen st) Nothing
 -- | Handle keys when a dropdown menu is open
 handleMenu :: AppState -> InputEvent -> IO ()
 handleMenu st key = case key of
-    KeyEscape  -> closeMenu st
+    KeyEscape  -> closeMenu st >> openPendingWarning st
     KeyLeft    -> moveMenuTab st (-1)
     KeyRight   -> moveMenuTab st 1
     KeyUp      -> do
@@ -99,6 +100,7 @@ activateMenuItem st = do
             if idx' < length (menuTabItems tab)
                 then executeMenuItem st tab idx'
                 else pure ()
+            openPendingWarning st
 
 -- | Execute a menu action based on tab and item index.
 -- Every menu item is wired to a real action.

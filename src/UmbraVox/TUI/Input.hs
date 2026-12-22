@@ -21,6 +21,8 @@ import System.IO (stdin, hReady)
 import UmbraVox.App.Capabilities (Capability(..), requireCapability)
 import UmbraVox.BuildProfile
     ( BuildPluginId(..), buildChasteOnly, pluginEnabled, pluginUnavailableStatus )
+import UmbraVox.TUI.IdentityWarning (openPendingWarning)
+import UmbraVox.TUI.Modal (modalClick, modalKey, modalLines)
 import UmbraVox.TUI.Types
 import UmbraVox.TUI.Render (render, lockScreenLines, messagesSavedFlag)
 import UmbraVox.TUI.Menu (toggleMenu, handleMenu, openMenu, closeMenu, executeMenuItem)
@@ -329,6 +331,7 @@ dialogLineCount _ DlgHelp = pure (length helpOverlayLines)
 dialogLineCount _ DlgAbout = pure (length aboutOverlayLines)
 dialogLineCount st DlgSettings = length <$> settingsOverlayLines st
 dialogLineCount st DlgVerify = length <$> verifyOverlayLines st
+dialogLineCount _ (DlgModal m) = pure (length (modalLines m))
 dialogLineCount _ DlgNewConn = pure (length newConnOverlayLines)
 dialogLineCount st DlgKeys = length <$> keysOverlayLines st
 -- The wrapped lines, as drawn: page and wheel scrolling reach the buttons
@@ -369,6 +372,7 @@ dialogLines _  DlgHelp = pure helpOverlayLines
 dialogLines _  DlgAbout = pure aboutOverlayLines
 dialogLines st DlgSettings = settingsOverlayLines st
 dialogLines st DlgVerify = verifyOverlayLines st
+dialogLines _  (DlgModal m) = pure (modalLines m)
 dialogLines _  DlgNewConn = pure newConnOverlayLines
 dialogLines st DlgKeys = keysOverlayLines st
 dialogLines st DlgAnnouncedRelays = announcedRelaysOverlayLines st
@@ -546,6 +550,7 @@ handleDialogMouseClick st lay dlg rows rawLines row col = do
             _ -> pure False
         unless sbHandled $
             case dlg of
+                DlgModal m       -> modalClick st (closeDialog st) m lay rawLines row col
                 DlgBrowse        -> handleDlgBrowseClick st lay lineCount rows rawLines row col
                 DlgSettings      -> handleDlgSettingsClick st lay lineCount rows rawLines row col
                 DlgNewConn       -> handleDlgNewConnClick st lay lineCount rows rawLines row col
@@ -1255,6 +1260,11 @@ closeDialog st = do
         _ -> pure ()
     writeIORef (asDialogMode st) Nothing
     writeIORef (asDialogScroll st) 0
+    case dlg of
+        Just (DlgModal m) -> mdClose m
+        _ -> pure ()
+    -- A warning that could not open over this dialog opens now.
+    openPendingWarning st
 
 -- | Scroll the current dialog overlay by a given delta (positive = down).
 -- Reads the current dialog's total line count to enforce the upper bound.
@@ -1281,6 +1291,11 @@ handleDialog st key = do
         Just DlgAbout  -> handleScrollableReadOnly st key DlgAbout
         Just DlgKeys   -> handleScrollableInteractive st key (handleKeysDlg st key)
         Just DlgVerify -> handleScrollableReadOnly st key DlgVerify
+        Just (DlgModal m) -> case key of
+            KeyCtrlL -> runRuntimeCommand st CmdLock
+            KeyCtrlQ -> runRuntimeCommand st CmdQuit
+            KeyCtrlD -> runRuntimeCommand st CmdQuit
+            _ -> modalKey st (closeDialog st) m key
         -- Interactive dialogs: scroll keys are intercepted for Up/Down only;
         -- PageUp/PageDown are passed through to dialog-specific handlers.
         Just DlgBrowse   -> handleScrollableInteractive st key (handleBrowseDlg st key)

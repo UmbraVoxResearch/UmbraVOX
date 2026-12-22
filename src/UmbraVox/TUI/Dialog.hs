@@ -4,6 +4,7 @@ module UmbraVox.TUI.Dialog
     , overlayCloseBounds
     , overlayButtonAt
     , overlayButtonAtLine
+    , overlayContentLine, wrapWidth
     , lockOverlayBounds
     , lockBoxLines
     , lockButtonAtLine
@@ -82,8 +83,6 @@ import UmbraVox.Protocol.QRCode (generateSafetyNumber, renderSafetyNumber,
                                     renderFingerprint, generateQRCode, renderQRCode)
 import UmbraVox.TUI.IdentityPayload (encodeIdentityHex, encodeIdentityNumeric)
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
-import UmbraVox.Chat.Session (ChatSession(..))
-import UmbraVox.Crypto.Signal.DoubleRatchet (RatchetState(..))
 import UmbraVox.TUI.EmojiPicker
     ( emojiCategories, emojiByCategory, searchEmoji
     , emojiPage, emojiPageCount, selectorKeys
@@ -91,8 +90,10 @@ import UmbraVox.TUI.EmojiPicker
 import UmbraVox.Network.MDNS (MDNSPeer(..))
 import qualified Data.Map.Strict as Map
 import qualified Data.ByteString as BS
-import UmbraVox.Identity.Pin (Invitation(..), parseInvitationURI)
 import UmbraVox.Protocol.Encoding (renderHostPort)
+import qualified UmbraVox.Chat.Contacts as Contacts
+import UmbraVox.Chat.Contacts (contactFingerprint)
+import UmbraVox.Identity.Pin (Fingerprint(..), identityFingerprint, Invitation(..), parseInvitationURI)
 
 -- Overlays ----------------------------------------------------------------
 overlayBounds :: Layout -> Int -> (Int, Int, Int, Int)
@@ -697,7 +698,7 @@ verifyOverlayLines st = do
     mIk <- readIORef (cfgIdentity (asConfig st))
     let entries = Map.toList sessions
     if sel >= 0 && sel < length entries then do
-        let (_,si) = entries !! sel
+        let (sid,si) = entries !! sel
         case mIk of
             Nothing -> pure
                 ["No identity generated yet.", "", "Press K to generate keys first.", "", "[ Close ]" ]
@@ -706,26 +707,37 @@ verifyOverlayLines st = do
                     ["Peer: " ++ siPeerName si, ""
                     , "Safety number unavailable: bridge session."
                     , "", "[ Close ]" ]
-                RatchetCrypto ref -> do
-                    session <- readIORef ref
-                    let ourKey  = ikX25519Public ik
-                        mPeerKey = rsDHRecv (csRatchet session)
-                    case mPeerKey of
-                        Nothing -> pure
-                            ["Peer: " ++ siPeerName si, ""
-                            , "Safety number unavailable: no key exchange yet."
-                            , "(Send or receive a message first.)", ""
-                            , "[ Close ]" ]
-                        Just peerKey -> do
-                            let safetyNum = generateSafetyNumber ourKey peerKey
-                                safetyRows = renderSafetyNumber safetyNum
-                                qrMatrix = generateQRCode safetyNum
-                                qrLines  = renderQRCode qrMatrix
-                            pure $
-                                ["Peer: " ++ siPeerName si, "", "Safety Number:"] ++ safetyRows ++
-                                ["", "QR Code:"] ++ map ("  " ++) qrLines ++
-                                ["", "Compare via a separate channel.", "", "[ Close ]" ]
+                RatchetCrypto _ -> verifyPinnedLines (asConfig st) ik sid (siPeerName si)
     else pure ["No contact selected", "", "[ Close ]" ]
+
+-- | The safety number of a session with a pinned contact.
+--
+-- Finding (A7 review, 2026-12-22): the number was made from our X25519
+--   identity key and the session's current ratchet key.
+-- Vulnerability: the two sides never saw the same number and it changed as
+--   the ratchet stepped, so comparing it verified nothing.
+-- Fix: it is made from the two long-term identities (the fingerprint of
+--   each side's Ed25519 and X25519 keys, the peer's the pinned contact's);
+--   'generateSafetyNumber' orders its arguments, so both sides agree.
+--   Without a pinned identity there is no number.
+-- Verified: identity-warning testSafetyNumberAgrees.
+verifyPinnedLines :: AppConfig -> IdentityKey -> SessionId -> String -> IO [String]
+verifyPinnedLines cfg ik sid peer = do
+    peers <- readIORef (cfgSessionPeers cfg)
+    contacts <- readIORef (cfgContacts cfg)
+    ours <- identityFingerprint (ikEd25519Public ik) (ikX25519Public ik)
+    let pinned = Map.lookup sid peers >>= \b ->
+            contactFingerprint <$> Contacts.lookupContact (Fingerprint b) contacts
+    pure $ case (ours, pinned) of
+        (Just (Fingerprint a), Just (Fingerprint b)) ->
+            let safetyNum = generateSafetyNumber a b
+            in ["Peer: " ++ peer, "", "Safety Number:"] ++ renderSafetyNumber safetyNum ++
+               ["", "QR Code:"] ++ map ("  " ++) (renderQRCode (generateQRCode safetyNum)) ++
+               ["", "Compare via a separate channel.", "", "[ Close ]" ]
+        _ ->
+            ["Peer: " ++ peer, ""
+            , "Safety number unavailable: this session is not pinned to a contact."
+            , "", "[ Close ]" ]
 
 renderVerifyOverlay :: Layout -> AppState -> Int -> IO ()
 renderVerifyOverlay lay st scrollOff = do

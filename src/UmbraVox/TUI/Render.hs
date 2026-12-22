@@ -34,6 +34,7 @@ import UmbraVox.TUI.RichText
     , richShowScrollbar, richContentW, richMaxScroll
     , renderRichCharsPaddedSel, renderMarkdownLinePadded
     )
+import UmbraVox.TUI.Modal (modalLines)
 import UmbraVox.TUI.Dialog (privacySettingLabel, showOverlay, showWarningOverlay, renderHelpOverlay,
     renderAboutOverlay, renderKeysOverlay, renderSettingsOverlay, renderNewConnOverlay, renderVerifyOverlay,
     renderBrowseOverlay, renderPromptOverlay, renderRegenKeyOverlay, renderDropdown,
@@ -1046,6 +1047,7 @@ dialogTokenLines st dlgBuf regenCb dlg =
         Just DlgAbout -> pure aboutOverlayLines
         Just DlgSettings -> settingsOverlayLines st
         Just DlgVerify -> verifyOverlayLines st
+        Just (DlgModal m) -> pure (modalLines m)
         Just DlgNewConn -> pure newConnOverlayLines
         Just DlgKeys -> keysOverlayLines st
         Just DlgBrowse -> browseOverlayLines st
@@ -1103,6 +1105,7 @@ renderOpenDialog st lay dlgBuf dlgScroll regenCb dlg =
         Just DlgSettings -> renderSettingsOverlay lay st dlgScroll
         Just DlgNewConn  -> renderNewConnOverlay lay dlgScroll
         Just DlgVerify   -> renderVerifyOverlay lay st dlgScroll
+        Just (DlgModal m) -> showWarningOverlay lay (mdTitle m) (modalLines m)
         Just DlgBrowse   -> renderBrowseOverlay lay st dlgScroll
         Just DlgRegenKey -> renderRegenKeyOverlay lay st dlgScroll
         Just DlgExportWarn -> showWarningOverlay lay "Export Warning" (exportWarnOverlayLines regenCb)

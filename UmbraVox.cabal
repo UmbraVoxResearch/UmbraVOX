@@ -292,6 +292,8 @@ library
       UmbraVox.TUI.Requests
       UmbraVox.App.SessionTrust
       UmbraVox.TUI.ContactCard
+      UmbraVox.TUI.IdentityWarning
+      UmbraVox.TUI.Modal
       UmbraVox.Runtime.RelayNode
       UmbraVox.TUI.RuntimeSettings
       UmbraVox.TUI.RuntimeLock
@@ -754,6 +756,7 @@ test-suite umbravox-test
     Test.TUI.Handshake
     Test.TUI.HandshakeEdge
     Test.TUI.Actions
+    Test.TUI.IdentityWarning
     Test.TUI.Paths
     Test.TUI.Sim.Util
     Test.TUI.Sim.Contacts

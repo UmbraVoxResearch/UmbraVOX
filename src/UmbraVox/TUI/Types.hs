@@ -18,6 +18,8 @@ module UmbraVox.TUI.Types
     , asConfig
     , asRunning
     , DialogMode(..)
+    , Modal(..)
+    , IdentityWarning(..)
     , RequestPolicy(..)
     , ReachMode(..)
     , reachModeOf, currentReachMode
@@ -41,7 +43,7 @@ import UmbraVox.App.Types
     ( ContactStatus(..), statusTag, SessionInfo(..), SessionCrypto(..), BridgeState(..) )
 import UmbraVox.App.Config
     ( SessionId, RequestPolicy(..), ReachMode(..), reachModeOf, currentReachMode, PathMode(..), AppConfig(..)
-    , PendingRequest(..) )
+    , PendingRequest(..), IdentityWarning(..) )
 import UmbraVox.App.State
     ( CoreState(..) )
 
@@ -287,6 +289,19 @@ data DialogMode = DlgHelp | DlgAbout | DlgSettings | DlgVerify | DlgNewConn
       -- callback gets the typed text and returns whether what is open stays
       -- open as it is (a wrong passphrase keeps the prompt); 'False' closes
       -- the prompt.
+    | DlgModal Modal
+
+-- | A dialog that is its text and its actions ("UmbraVox.TUI.Modal"): a
+-- fixed title, body lines and buttons after Close.  Keys and mouse go
+-- through the same list.
+data Modal = Modal
+    { mdId       :: String          -- ^ which dialog and view
+    , mdTitle    :: String          -- ^ fixed text, never a stored value
+    , mdBody     :: [String]
+    , mdActions  :: [(String, IO ())]
+    , mdSelected :: Maybe Int       -- ^ keyboard selection (0 is Close)
+    , mdClose    :: IO ()           -- ^ run when the dialog is closed
+    }
 
 instance Eq DialogMode where
     DlgHelp       == DlgHelp       = True
@@ -307,6 +322,7 @@ instance Eq DialogMode where
     DlgBridgeContacts == DlgBridgeContacts = True
     DlgPrivacy        == DlgPrivacy        = True
     DlgAnnouncedRelays == DlgAnnouncedRelays = True
+    DlgModal a == DlgModal b = mdId a == mdId b && mdSelected a == mdSelected b
     DlgPrompt a _ == DlgPrompt b _ = a == b
     DlgPassphrase a _ == DlgPassphrase b _ = a == b
     _             == _             = False
@@ -330,6 +346,7 @@ instance Show DialogMode where
     show DlgBridgeSelect   = "DlgBridgeSelect"
     show DlgBridgeAuth     = "DlgBridgeAuth"
     show DlgBridgeContacts = "DlgBridgeContacts"
+    show (DlgModal m) = "DlgModal " ++ show (mdId m)
     show (DlgPrompt s _) = "DlgPrompt " ++ show s ++ " <callback>"
     show (DlgPassphrase s _) = "DlgPassphrase " ++ show s ++ " <callback>"
 

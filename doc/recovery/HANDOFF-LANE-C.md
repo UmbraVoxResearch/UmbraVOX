@@ -1,0 +1,109 @@
+# Lane C handoff: A7 (Contacts menu and modals), then A8
+
+Lane C does not edit HANDOFF.md, CHANGELOG, TODO, the status register, the threat model or
+QUICKSTART. The lines to fold in are at the end of each dated entry.
+
+## Approved A7 plan (lead, 2026-12-22)
+
+### Gaps against the UX contract (REVIEW-2026-12-18-v0.7.0.md section 3), before part 1
+- No F4 Contacts menu (`TUI/Input.hs` KeyF4 opens Identity; contact items sit in F3, `TUI/Types.hs`).
+- Add Contact is a `DlgPrompt` that stores at once (`TUI/ContactCard.hs addContactFromCard`): no preview,
+  expiry, route or Send Request.
+- Share My Contact puts the card text and URI in the dialog TITLE; no QR, copy or save.
+- Contact Requests list in a title with an input field even when empty; answers go by list index (an
+  expiry can retarget "1 a"); no outgoing list or details.
+- Manage: only paste-a-fingerprint Verify and Remove; no list, alias or Block. No Blocked screen.
+- New Conversation offers host, card or listen instead of accepted contacts.
+
+### Parts
+1. Safety (done 2026-12-22, below): identity warning on every dial path, pinning at typed addresses,
+   blocked identities, safety number.
+2. Menu and first contact: F4 menu; Add Contact / Card Preview (import never dials; claimed name marked
+   untrusted; Send Request); Contact Requests and Incoming Request Details keyed by session id, incoming
+   and outgoing, empty state with Close; New Conversation = accepted contacts + Add Contact; Verify says
+   what to select. Use `TUI/Modal.hs` (`DlgModal`, built in part 1) and new modules `TUI/Contacts/*`
+   rather than growing Dialog/Input/Render. Suites: tui-types, tui-input, tui-render, a contacts suite,
+   TUI/Sim Menu/Dialogs/Workflows.
+3. Management: Manage Contact, Blocked Contacts (keys only are stored: show the fingerprint), Verify with
+   full fingerprint and Mark Verified, Share My Contact with QR (new byte-mode encoder, can be a part 4).
+   Needs a store alias setter; Block also closes live sessions and relay parking.
+
+### Rules for every new screen
+80x24 without clipping (render test), narrow fallback, keyboard and mouse from one action list,
+monochrome, long or hostile values sanitized and kept out of titles.
+
+### Who may cause what (attack -> test)
+- Stranger: claimed name labelled claimed and untrusted; preview/import make no connection; reorder or
+  expiry during Details cannot retarget Accept.
+- Anyone at an address can raise the identity warning (no proof of the claimed key is needed): it shows
+  no identity as authentic, changes nothing, repeats coalesce (part 1).
+- Pending contact: not offered in New Conversation; Open Chat and Verify refused.
+- Blocked: preview, send, redial, re-import refused with no connection; unblock restores nothing.
+- Changed key: no session, no new contact, pin and verified flag unchanged (part 1).
+
+### Decisions
+- A mismatch on one stored endpoint, card hint or relay refuses that route only; the other routes of the
+  same contact are tried, pinned to the same identity. Success gives a status notice; none gives the
+  warning. A typed address stops at once. No redial only while the warning is outstanding.
+- The warning's Details shows the answering fingerprint as claimed and not proven; no accept, trust, copy
+  or re-pin.
+- Safety number from both long-term identities.
+- Trust on first use for an unknown typed address unchanged; beside a pending contact the dial is pinned to
+  it; an address several contacts share never learns a key.
+- Alias (part 3) reuses `scName`; test that an alias is never sent to a peer or put in a card.
+- Part 1 adds no wire or stored values.
+- QR (part 3/4): drawn only when it fits whole, else the dialog says the size needed and offers Copy and
+  Save. Copy is an OSC 52 write only on an explicit action, worded "sent to the terminal", not "copied".
+  A card URI (about 450 characters typical, 1040 at most) needs 70-110 modules: it cannot fit 80x24. The
+  existing encoder (`Protocol/QRCode.hs`) is numeric 25x25 only; the new one needs an independent decode
+  check (no QR oracle known in the VM).
+- Import of a public QR image needs a decoder (not allowed without review): part 3 saves and imports the
+  URI as a text file.
+- Copy Link: OSC 52 on an explicit keypress, plus Save.
+
+### Owner answers for parts 2 to 4 (relayed by the lead, 2026-12-22; D22-01..03 and D22-10 in
+OWNER-DECISIONS.md on lane-b; not built in part 1)
+These replace the QR, copy and image-import lines above where they differ.
+1. QR codes get a full-terminal view opened by a menu option. Below 80x24 the app warns that the terminal
+   must be at least 80x24; at 80x24 it offers the text version. Saving a QR code without private keys is
+   always offered, whatever the size, so an image writer is needed.
+2. Cards are imported as text. One written URI standard for all UmbraVOX links, base64url, one valid
+   encoding; hex cards are no longer accepted. The binding card fields of FINISH-PRODUCTION-MVP.md
+   section 5 (issuance, expiry, scope) belong in the same format change (a wire change: T01/T03 review).
+3. Route order for contacts and cards: known addresses, then a DHT lookup, then relays; lane A builds it.
+   Part 1 already tries the other pinned routes after a wrong key at one address (owner confirmed).
+
+### Owner items (contract deviations)
+- Answered for cards: import is text (answer 2); QR view and image save as in answer 1. A card QR that does
+  not fit 80x24 is shown as text there.
+
+## 2026-12-22: A7 part 1
+
+See build/test-tmp/agents/A7-part1-report.md (worktree) for gates and commit text.
+
+Done: `TUI/IdentityWarning.hs`, `TUI/Modal.hs`, `PinMismatch` in `Protocol/Handshake.hs` (no wire change),
+typed addresses pinned to every stored contact there, blocked identities refused before each route and at
+session registration, safety number from the two identities. Suite `identity-warning`.
+
+Open:
+- A changed peer that requires our knock hangs up without a reply: it looks unreachable, no warning.
+- The identity panel and Keys dialog still show a "safety number" of our own keys only, which matches no
+  Verify number (part 3).
+- Relayed inbound on a contact's slot: another identity is refused with a status line only (inbound, not
+  a dial).
+
+### Lines to fold
+- HANDOFF section 2 / CHANGELOG: "A7 part 1: Contact Identity Changed warning on every dial path; typed
+  addresses are pinned to every stored contact there; blocked identities are never given a session;
+  the safety number is made from both identities."
+- TODO A7: "part 1 (safety) done 2026-12-22; parts 2 (menu, first contact) and 3 (management, QR) open;
+  owner items: QR below its size, QR image import."
+- Threat model:
+  - "A dial pinned to a contact that another identity answers is refused before our identity is sent; the
+    warning offers no accept or re-pin. Anyone at the address can raise it (no proof of the claimed key);
+    it changes nothing. A route refused this way does not stop the contact's other routes, each pinned."
+  - "A blocked identity is not dialled and gets no session, also when blocked during a dial. A typed
+    address unknown to the store is connected to before the identity is known; our identity is not sent to
+    a blocked one."
+  - "The safety number binds both long-term identities (it did not before this change)."
+- QUICKSTART: none required (the safety number's meaning is as documented; check the Verify wording).

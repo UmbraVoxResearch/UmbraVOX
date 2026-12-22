@@ -11,9 +11,9 @@ module UmbraVox.TUI.Actions.Session
     , addSecureNotes
     ) where
 
-import Control.Concurrent (forkIO, myThreadId)
+import Control.Concurrent (forkIO, killThread, myThreadId)
 import Control.Concurrent.MVar (MVar, modifyMVar, newMVar, withMVar)
-import Control.Exception (bracket_, catch, onException, SomeException, throwIO)
+import Control.Exception (bracket_, catch, onException, SomeException, throwIO, try)
 import Control.Monad (when, unless)
 import qualified Data.ByteString as BS
 import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef, writeIORef, modifyIORef')
@@ -26,6 +26,7 @@ import Data.Maybe (isJust)
 import UmbraVox.App.SessionTrust (sessionPeerVerified)
 import UmbraVox.App.Defaults (maxHeldPerRequest, maxPendingRequests)
 import UmbraVox.App.RuntimeLog (logEvent)
+import UmbraVox.App.KnockKeys (isBlockedFingerprint)
 import UmbraVox.App.Shutdown
     ( DirectDialAborted(..), abortDirectDials, lockedRefused, networkEpoch, refuseStale )
 import UmbraVox.Chat.OutboundQueue (newQueue, maxQueueDepth, maxMessageAge, drainQueue)
@@ -69,6 +70,16 @@ maxPendingBeforeStart = 64
 addSession :: AppConfig -> AnyTransport -> ChatSession -> String -> IO SessionId
 addSession cfg t session peerName = addSessionFor cfg t session peerName Nothing
 
+-- | A blocked identity never gets a session, whatever the route that
+-- reached it and whenever the block happened: the connection is closed.
+refuseBlockedPeer :: AppConfig -> AnyTransport -> Maybe BS.ByteString -> IO ()
+refuseBlockedPeer cfg t mFp = do
+    blocked <- maybe (pure False) (isBlockedFingerprint cfg . Fingerprint) mFp
+    when blocked $ do
+        logEvent cfg "session.blocked_refused" []
+        _ <- try (anyClose t) :: IO (Either SomeException ())
+        ioError (userError "Refused: this identity is blocked")
+
 -- | 'addSession' for a session pinned to a known contact (full fingerprint
 -- bytes).  The contact is recorded before the receive loop starts, so a
 -- relay notice arriving first is attributed; we then send ours (T04 item
@@ -85,6 +96,7 @@ addSessionFor cfg t session peerName mFp = do
     --   stop before it closes sessions, so nothing slips between the two.
     -- Verified: reach-mode testLateDirectSessionRefused.
     refuseDirectInPenumbra cfg t peerName
+    refuseBlockedPeer cfg t mFp
     sid <- atomicModifyIORef' (cfgNextId cfg) (\n -> (n + 1, n))
     mapM_ (\fp -> atomicModifyIORef' (cfgSessionPeers cfg) (\m -> (Map.insert sid fp m, ()))) mFp
     ref <- newIORef session; histRef <- newIORef []; stRef <- newIORef Online
@@ -93,6 +105,11 @@ addSessionFor cfg t session peerName mFp = do
     oq <- newQueue maxQueueDepth maxMessageAge
     let si = SessionInfo (Just t) (RatchetCrypto ref) lock (Just tid) peerName histRef stRef oq
     atomicModifyIORef' (cfgSessions cfg) (\m -> (Map.insert sid si m, ()))
+    -- A block that ran since the check above takes the session out again.
+    refuseBlockedPeer cfg t mFp `onException` do
+        atomicModifyIORef' (cfgSessions cfg) (\m -> (Map.delete sid m, ()))
+        atomicModifyIORef' (cfgSessionPeers cfg) (\m -> (Map.delete sid m, ()))
+        killThread tid
     -- Persist conversation to DB (graceful on failure)
     mDb <- readIORef (cfgAnthonyDB cfg)
     case mDb of

@@ -129,6 +129,7 @@ tui-render
 tui-input
 tui-handshake
 tui-actions
+identity-warning
 tui-paths
 tools-complexity
 tools-fstar-verify

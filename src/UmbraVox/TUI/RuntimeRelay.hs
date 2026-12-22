@@ -33,6 +33,7 @@ module UmbraVox.TUI.RuntimeRelay
     , stopRelayRuntime
       -- ^ lives in "UmbraVox.App.Shutdown" since WF-09 (re-exported)
     , joinViaRelays
+    , joinViaRelaysNoting
     , joinCardViaRelays
     , recordRelayOffers
     , applyRelaySetting
@@ -46,7 +47,7 @@ module UmbraVox.TUI.RuntimeRelay
 
 import Control.Concurrent (forkIO, killThread, threadDelay)
 import Control.Concurrent.MVar (newEmptyMVar, takeMVar, tryPutMVar)
-import Control.Exception (SomeException, try)
+import Control.Exception (SomeException, catch, throwIO, try)
 import Control.Monad (forM_, forever, unless, void, when)
 import Data.ByteString (ByteString)
 import Data.Char (isSpace)
@@ -506,7 +507,13 @@ acceptCardRelayed st ik token t = do
 -- handshake with the contact's knock.  'Right' names the relay used.
 joinViaRelays :: AppState -> IdentityKey -> Fingerprint -> ByteString -> [RelayEntry]
               -> IO (Either String String)
-joinViaRelays st ik fp cap relays = do
+joinViaRelays = joinViaRelaysNoting (\_ -> pure ())
+
+-- | 'joinViaRelays', telling @note@ of each handshake that failed (the
+-- relay loop keeps only its text).
+joinViaRelaysNoting :: (SomeException -> IO ()) -> AppState -> IdentityKey -> Fingerprint -> ByteString
+                    -> [RelayEntry] -> IO (Either String String)
+joinViaRelaysNoting note st ik fp cap relays = do
     let cfg = asConfig st
         Fingerprint fpb = fp
     g <- networkEpoch cfg
@@ -514,7 +521,7 @@ joinViaRelays st ik fp cap relays = do
     -- fingerprint is not in the store (the responder then refuses it).
     mTarget <- knockTargetFor cfg fp
     let handshake t = maybe (handshakeInitiatorPinned t ik (Just fp)) (handshakeInitiatorTo t ik) mTarget
-    r <- joinSlot cfg cap relays handshake
+    r <- joinSlot cfg cap relays (noting note handshake)
     case r of
         Left why -> pure (Left why)
         Right (t, session, lbl) -> do
@@ -529,8 +536,8 @@ joinViaRelays st ik fp cap relays = do
 -- store ('dialCard' stores it pending first).  'Right' names the relay and
 -- the session.  Fails with the reasons of every relay tried.
 joinCardViaRelays :: AppState -> IdentityKey -> ContactCard -> Fingerprint -> [RelayEntry]
-                  -> IO (Either String (String, SessionId))
-joinCardViaRelays st ik card fp relays = do
+                  -> (SomeException -> IO ()) -> IO (Either String (String, SessionId))
+joinCardViaRelays st ik card fp relays note = do
     let cfg = asConfig st
         Fingerprint fpb = fp
         target = KnockTarget { ktFingerprint = fp, ktX25519 = ccX25519Public card
@@ -540,13 +547,17 @@ joinCardViaRelays st ik card fp relays = do
     case mCap of
         Nothing -> pure (Left "bad contact card")
         Just cap -> do
-            r <- joinSlot cfg cap relays (\t -> handshakeInitiatorTo t ik target)
+            r <- joinSlot cfg cap relays (noting note (\t -> handshakeInitiatorTo t ik target))
             case r of
                 Left why -> pure (Left why)
                 Right (t, session, lbl) -> do
                     refuseStale cfg g t
                     sid <- addSessionFor cfg t session lbl (Just fpb)
                     pure (Right (lbl, sid))
+
+-- | A handshake whose failure is also told to @note@.
+noting :: (SomeException -> IO ()) -> (AnyTransport -> IO ChatSession) -> AnyTransport -> IO ChatSession
+noting note handshake t = handshake t `catch` \e -> note e >> throwIO e
 
 -- | Join a slot at the relays that park it: for each relay in turn the
 -- slot's id of the current, next and previous epoch, then the handshake

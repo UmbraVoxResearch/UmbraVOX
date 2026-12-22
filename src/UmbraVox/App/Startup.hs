@@ -236,6 +236,7 @@ newDefaultAppConfig = do
         <*> newIORef Map.empty           -- cfgContactRelays: learned per contact
         <*> newIORef Nothing             -- cfgAnnouncedRelays: N1 listing, none yet
         <*> newIORef 0                   -- cfgAnnouncedRelaySel: first entry
+        <*> newIORef []                  -- cfgIdentityWarnings
         <*> newIORef Map.empty           -- cfgSessionPeers: sessions with pinned contacts
         <*> newIORef Map.empty           -- cfgPendingPlain: responder queues before start
         <*> newIORef (dhtOn && pluginEnabled PluginDiscovery)  -- cfgWantDHT: off unless switched on

@@ -36,14 +36,14 @@ module UmbraVox.TUI.RuntimeNetwork
     ) where
 
 import Control.Concurrent (forkIO, threadDelay)
-import Control.Exception (IOException, SomeException, catch, displayException, finally, fromException, throwIO, try)
+import Control.Exception (SomeException, catch, displayException, finally, fromException, throwIO, try)
 import Control.Monad (unless, void, when)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
 import Data.IORef (modifyIORef', newIORef, readIORef, writeIORef)
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
-import Data.List (intercalate, isInfixOf, nub, stripPrefix)
+import Data.List (intercalate, nub, stripPrefix)
 import Data.Maybe (fromMaybe)
 import Data.Time.Clock.POSIX (getPOSIXTime)
 import Data.Word (Word64)
@@ -93,14 +93,17 @@ import UmbraVox.App.Startup (addPendingContact)
 import qualified UmbraVox.Chat.Contacts as Contacts
 import UmbraVox.TUI.Actions.Session (addSessionFor, directDialAllowed, withDirectDial)
 import UmbraVox.Network.LiveRelay.Protocol (RelayEntry(..))
-import UmbraVox.App.KnockKeys (knockTargetAt, knockTargetFor)
+import UmbraVox.App.KnockKeys (addressOwners, isBlockedFingerprint, knockTargetFor, knockTargetOf)
+import UmbraVox.TUI.IdentityWarning
+    ( MismatchLog, dialFailed, mismatchNotice, newMismatchLog, noteMismatch, raiseIdentityWarning
+    , refusedWhileWarned )
 import UmbraVox.TUI.Handshake
-    ( KnockTarget(..), genIdentity, handshakeInitiator, handshakeInitiatorLearn, handshakeInitiatorPinned
+    ( KnockTarget(..), PinMismatch(..), genIdentity, handshakeInitiatorChecked, handshakeInitiatorPinned
     , handshakeInitiatorTo )
 import UmbraVox.Protocol.Handshake (handshakeProbe)
 import UmbraVox.TUI.ContactCard (cardStoredContact)
 import UmbraVox.TUI.RuntimeEvent (RuntimeEvent(..), applyRuntimeEvents)
-import UmbraVox.TUI.RuntimeRelay (joinCardViaRelays, joinViaRelays, recordRelayOffers, relayHints, tuiCallbacks)
+import UmbraVox.TUI.RuntimeRelay (joinCardViaRelays, joinViaRelaysNoting, recordRelayOffers, relayHints, tuiCallbacks)
 import UmbraVox.TUI.RuntimeSettings (restartMDNS)
 import UmbraVox.TUI.Types
 
@@ -311,6 +314,22 @@ cardRelayOnlyRefused =
 -- registers (WF-09).
 dialCard :: AppState -> ContactCard -> Fingerprint -> IO ()
 dialCard st card fp = do
+    -- Finding (A7 review, 2026-12-22): the result of storing the card's
+    --   identity was ignored.
+    -- Vulnerability: a blocked identity's card was still dialled and got a
+    --   session.
+    -- Fix: a blocked identity is refused before the lookup and before each
+    --   route and at registration; the dial goes on only when the identity
+    --   was stored or already is.
+    -- Verified: identity-warning testBlockedNeverDialled.
+    blocked <- isBlockedFingerprint (asConfig st) fp
+    if blocked
+        then emitStatus st (blockedRefused fp)
+        else refusedWhileWarned st [fp] >>= \warned -> unless warned (dialCardChecked st card fp)
+
+-- | 'dialCard' for an identity that is neither blocked nor warned about.
+dialCardChecked :: AppState -> ContactCard -> Fingerprint -> IO ()
+dialCardChecked st card fp = do
     let cfg = asConfig st
     g <- networkEpoch cfg
     mode <- currentReachMode cfg
@@ -327,73 +346,91 @@ dialCard st card fp = do
         (Penumbra, []) -> emitStatusIfCurrent st g cardRelayOnlyRefused
         _ -> do
             stored <- addPendingContact cfg (cardStoredContact card fp)
-            case (mode == Penumbra, candidates) of
-                (True, _) -> cardViaRelays st card fp g relays stored
-                (_, []) | null relays -> emitStatusIfCurrent st g (noCardAddressStatus mReach)
-                        | otherwise -> cardViaRelays st card fp g relays stored
-                (_, _) -> do
-                    emitStatus st ("Connecting with a contact card to " ++ shortFingerprint fp ++ "...")
-                    cardDirect st card fp g relays stored candidates
+            case stored of
+                Left why | why /= StoreDuplicateContact -> emitStatusIfCurrent st g
+                    ("Contact card not stored (" ++ show why ++ "): nothing was sent")
+                _ -> do
+                    mismatches <- newMismatchLog
+                    let viaRelays = cardViaRelays st card fp g relays mismatches
+                    case (mode == Penumbra, candidates) of
+                        (True, _) -> viaRelays
+                        (_, []) | null relays -> emitStatusIfCurrent st g (noCardAddressStatus mReach)
+                                | otherwise -> viaRelays
+                        (_, _) -> do
+                            emitStatus st ("Connecting with a contact card to " ++ shortFingerprint fp ++ "...")
+                            cardDirect st card fp g relays mismatches candidates
 
 -- | The status of a request sent with a card: session @sid@ to the card's
--- identity through @via@, and whether the pending row could be stored.
-cardRequestStatus :: Fingerprint -> String -> SessionId -> Either StoreError () -> String
-cardRequestStatus fp via sid stored =
+-- identity through @via@.
+cardRequestStatus :: Fingerprint -> String -> SessionId -> String
+cardRequestStatus fp via sid =
     "Request sent #" ++ show sid ++ " with a contact card to " ++ shortFingerprint fp
     ++ " via " ++ via ++ ": pending until accepted; your messages wait until then"
-    ++ either (\why -> case why of
-                    StoreDuplicateContact -> ""
-                    _ -> " (not stored: " ++ show why ++ ")") (const "") stored
+
+-- | What a dial of a blocked identity says.
+blockedRefused :: Fingerprint -> String
+blockedRefused fp = "Not dialled: " ++ shortFingerprint fp ++ " is blocked"
+
+-- | Throw unless @fp@ is not blocked: checked before each route, since a
+-- block can happen while a dial runs.
+requireNotBlocked :: AppConfig -> Fingerprint -> IO ()
+requireNotBlocked cfg fp = do
+    blocked <- isBlockedFingerprint cfg fp
+    when blocked (throwIO (userError (blockedRefused fp)))
 
 -- | Dial a card's direct addresses in turn with its knock; the first
 -- session wins.  When none connects, the request goes through a relay
 -- ('cardViaRelays').
-cardDirect :: AppState -> ContactCard -> Fingerprint -> Int -> [RelayEntry] -> Either StoreError ()
+cardDirect :: AppState -> ContactCard -> Fingerprint -> Int -> [RelayEntry] -> MismatchLog
            -> [InvEndpoint] -> IO ()
-cardDirect st card fp g relays stored candidates = go candidates "no address answered"
+cardDirect st card fp g relays mismatches candidates = go candidates "no address answered"
   where
     cfg = asConfig st
     target = KnockTarget { ktFingerprint = fp, ktX25519 = ccX25519Public card
                          , ktSalt = BS.empty, ktCardToken = ccToken card }
     Fingerprint fpb = fp
-    attempt (InvEndpoint h p) = try $ withDirectDial cfg (requireDirect cfg) h
+    attempt (InvEndpoint h p) = try $ withDirectDial cfg (requireDirect cfg >> requireNotBlocked cfg fp) h
         (connectWithProvider runtimeProvider h (fromIntegral p)) $ \at -> do
         ik <- getOrCreateIdentity cfg
         session <- handshakeInitiatorTo at ik target
         sid <- addSessionFor cfg at session (transportPeerLabel (anyInfo at)) (Just fpb)
         pure (sid, transportPeerLabel (anyInfo at))
     go [] lastErr
-        | null relays = emitStatusIfCurrent st g ("Failed: " ++ lastErr)
-        | otherwise = cardViaRelays st card fp g relays stored
+        | null relays = dialFailed st g fp mismatches ("Failed: " ++ lastErr)
+        | otherwise = cardViaRelays st card fp g relays mismatches
     go (e : es) _ = do
         r <- attempt e
         case r of
             Left (ex :: SomeException)
                 | isStaleWork ex -> logEvent cfg "connect.card.ignored" [("reason", "lock")]
-                | otherwise -> go es (renderRuntimeError ex)
+                | otherwise -> do
+                    noteMismatch cfg mismatches (renderHostPort (invHost e) (fromIntegral (invPort e))) ex
+                    go es (renderRuntimeError ex)
             Right (sid, via) -> do
                 current <- epochCurrent cfg g
                 when current (selectLast st)
-                emitStatusIfCurrent st g (cardRequestStatus fp via sid stored)
+                notice <- mismatchNotice mismatches
+                emitStatusIfCurrent st g (cardRequestStatus fp via sid ++ notice)
 
 -- | A card request through a relay (A5): the card's slot is joined at
 -- @relays@ with the card's knock, pinned to the card's keys; the peer sees
 -- a request.  Nothing of a dial that spans a lock is shown (WF-09).
-cardViaRelays :: AppState -> ContactCard -> Fingerprint -> Int -> [RelayEntry] -> Either StoreError ()
-              -> IO ()
-cardViaRelays st card fp g relays stored = do
+cardViaRelays :: AppState -> ContactCard -> Fingerprint -> Int -> [RelayEntry] -> MismatchLog -> IO ()
+cardViaRelays st card fp g relays mismatches = do
     let cfg = asConfig st
     emitStatus st ("Connecting with a contact card to " ++ shortFingerprint fp ++ " through a relay...")
     ik <- getOrCreateIdentity cfg
-    r <- try (joinCardViaRelays st ik card fp relays)
+    r <- try (requireNotBlocked cfg fp
+        >> joinCardViaRelays st ik card fp relays (noteMismatch cfg mismatches "a relay"))
     case r of
         Right (Right (lbl, sid)) -> do
             current <- epochCurrent cfg g
             when current (selectLast st)
-            emitStatusIfCurrent st g (cardRequestStatus fp lbl sid stored)
+            notice <- mismatchNotice mismatches
+            emitStatusIfCurrent st g (cardRequestStatus fp lbl sid ++ notice)
         Right (Left why) -> do
             logEvent cfg "connect.card.relay.failed" [("reason", why)]
-            emitStatusIfCurrent st g (cardRelayFailed fp)
+            dialFailed st g fp mismatches (cardRelayFailed fp)
         Left (ex :: SomeException)
             | isStaleWork ex -> logEvent cfg "connect.card.ignored" [("reason", "lock")]
             | otherwise -> emitStatusIfCurrent st g ("Failed: " ++ renderRuntimeError ex)
@@ -523,36 +560,66 @@ privateDirectRefused :: String
 privateDirectRefused =
     "Relay-only connects through relays only: connect to a contact by fingerprint"
 
--- | The handshake of a typed address: the knock of the one contact this
--- address belongs to, else a random knock (handshake version 3).
--- | Dial a typed address.  An endpoint of one contact knocks as that
--- contact and is pinned to it: another key answering there is refused with
--- a key-change warning, never taken (CONTACT-CARD.md W8).  Any other
--- address is trust on first use (W3): the answering identity is stored as
--- an UNVERIFIED contact at that address, so it is pinned from then on.
--- Returns the session, the peer's fingerprint bytes and a status note.
-dialAddress :: AppConfig -> AnyTransport -> IdentityKey -> String -> Int
-            -> IO (ChatSession, Maybe ByteString, String)
-dialAddress cfg at ik h port = do
-    mTarget <- knockTargetAt cfg h (Just port)
-    case mTarget of
-        Just tg -> do
-            session <- handshakeInitiatorTo at ik tg `catch` keyChanged (renderHostPort h port)
-            let Fingerprint fpb = ktFingerprint tg
-            pure (session, Just fpb, "")
-        Nothing -> do
-            (session, (ed, x)) <- handshakeInitiatorLearn at ik
-            (mFp, note) <- trustOnFirstUse cfg h port ed x
-            pure (session, mFp, note)
+-- | Handshake at an address (version 3).  An address that is an endpoint
+-- of stored contacts, pending ones too, is pinned to them: one contact
+-- with its knock (accepted) or a random one (pending), several by the set
+-- of their fingerprints.  Another identity answering there is refused with
+-- the identity warning, before anything about us is sent, and never taken
+-- or stored (CONTACT-CARD.md W8).  Any other address takes whichever
+-- unblocked identity answers ('Left', its keys, for trust on first use);
+-- 'Right' is the contact the address is pinned to.
+--
+-- Finding (A7 review, 2026-12-22): only a single accepted contact pinned an
+--   address.
+-- Vulnerability: at the address of a pending contact, or one two contacts
+--   share, another identity was silently learned as a new contact and got
+--   a session.
+-- Fix: every stored contact at the address pins it.
+-- Verified: identity-warning testTypedMismatch.
+dialAtAddress :: AppState -> Int -> AnyTransport -> IdentityKey -> String -> Maybe Int
+              -> IO (ChatSession, Either (ByteString, ByteString) Fingerprint)
+dialAtAddress st g at ik h mPort = do
+    let cfg = asConfig st
+        addr = maybe (renderHostOnly h) (renderHostPort h) mPort
+    owners <- addressOwners cfg h mPort
+    let fps = map scFingerprint owners
+    warned <- refusedWhileWarned st fps
+    when warned (throwIO (userError "Not dialled: close the identity warning first"))
+    let refused :: PinMismatch -> IO a
+        refused (PinMismatch claimed) = do
+            raiseIdentityWarning st g fps addr claimed
+            throwIO (userError ("WARNING: the identity at " ++ addr
+                ++ " is not the contact pinned there (its key changed, or someone else answers): refused"))
+        pinnedOne fp session = (session, Right fp)
+    case owners of
+        [c] -> do
+            let fp = scFingerprint c
+            let handshake
+                    | storedAccepted c = handshakeInitiatorTo at ik (knockTargetOf c)
+                    | otherwise = handshakeInitiatorPinned at ik (Just fp)
+            pinnedOne fp <$> handshake `catch` refused
+        [] -> do
+            let unblocked = fmap not . isBlockedFingerprint cfg
+                blocked (PinMismatch _) = throwIO (userError "Refused: the identity there is blocked or malformed")
+            fmap Left <$> handshakeInitiatorChecked at ik unblocked `catch` blocked
+        _ -> do
+            (session, (ed, x)) <- handshakeInitiatorChecked at ik (pure . (`elem` fps)) `catch` refused
+            mFp <- identityFingerprint ed x
+            pure (session, maybe (Left (ed, x)) Right mFp)
 
--- | A pinned dial answered by another identity: refused with a warning.
-keyChanged :: String -> IOException -> IO a
-keyChanged addr e
-    | "does not match the pinned contact" `isInfixOf` show e = ioError (userError
-        ("WARNING: the identity at " ++ addr ++ " is not the contact pinned there (its key changed, or"
-         ++ " someone else answers): refused. Compare fingerprints out of band; remove the contact to"
-         ++ " accept a new key"))
-    | otherwise = throwIO e
+-- | Dial a typed address ('dialAtAddress'); an unknown identity is trust on
+-- first use (W3): stored as an UNVERIFIED contact at that address, so it is
+-- pinned from then on.  Returns the session, the peer's fingerprint bytes
+-- and a status note.
+dialAddress :: AppState -> Int -> AnyTransport -> IdentityKey -> String -> Int
+            -> IO (ChatSession, Maybe ByteString, String)
+dialAddress st g at ik h port = do
+    (session, peer) <- dialAtAddress st g at ik h (Just port)
+    case peer of
+        Right (Fingerprint fpb) -> pure (session, Just fpb, "")
+        Left (ed, x) -> do
+            (mFp, note) <- trustOnFirstUse (asConfig st) h port ed x
+            pure (session, mFp, note)
 
 -- | Trust on first use: a known identity is pinned as that contact; an
 -- unknown one is stored as an UNVERIFIED contact at this address.
@@ -578,6 +645,15 @@ trustOnFirstUse cfg h port ed x = do
 -- | Connect to a typed address (and port, or the default ports in turn).
 connectToAddress :: AppState -> String -> Maybe Int -> IO ()
 connectToAddress st h mPort = do
+    -- A contact with an undismissed identity warning is not dialled: the
+    -- address is checked before a connection is opened.
+    owners <- addressOwners (asConfig st) h mPort
+    warned <- refusedWhileWarned st (map scFingerprint owners)
+    unless warned (connectAddress st h mPort)
+
+-- | 'connectToAddress' past that check.
+connectAddress :: AppState -> String -> Maybe Int -> IO ()
+connectAddress st h mPort = do
     let cfg = asConfig st
         portField = maybe [] (\p -> [("port", show p)]) mPort
     portRef <- newIORef (fromMaybe 0 mPort)
@@ -602,7 +678,7 @@ connectToAddress st h mPort = do
         ik <- getOrCreateIdentity cfg
         (at, sid, note) <- withDirectDial cfg (requireDirect cfg) h connect $ \at -> do
             port <- readIORef portRef
-            (session, mFp, note) <- dialAddress cfg at ik h port
+            (session, mFp, note) <- dialAddress st g at ik h port
             sid <- addSessionFor cfg at session (transportPeerLabel (anyInfo at)) mFp
             pure (at, sid, note)
         -- A lock since the dial began: nothing is shown (WF-09); the
@@ -1032,8 +1108,9 @@ connectToContact st fp = do
     mStore <- readIORef (cfgIdentityStore cfg)
     offline <- readIORef (cfgOffline cfg)
     locked <- readIORef (cfgLocked cfg)
+    warned <- if locked then pure False else refusedWhileWarned st [fp]
     if locked then emitStatus st lockedRefused
-    else if offline then emitStatus st offlineRefused else case mStore of
+    else if offline then emitStatus st offlineRefused else unless warned $ case mStore of
         Nothing -> emitStatus st "Unlock the identity store first"
         Just store -> do
             contacts <- identityStoreContacts store
@@ -1103,7 +1180,8 @@ connectToContactPrivate st fp c = do
             emitStatus st ("Connecting to " ++ shortFingerprint fp ++ " through a relay...")
             g <- networkEpoch cfg
             void $ forkIO (contactDialThread st
-                (joinContactRelays st g fp known ("Relays of " ++ shortFingerprint fp ++ " did not connect")))
+                (newMismatchLog >>= \mismatches -> joinContactRelays st g fp known
+                    ("Relays of " ++ shortFingerprint fp ++ " did not connect") mismatches))
 
 -- | Fast: presence (DHT, rendezvous), invitation endpoints, then relays.
 connectToContactFast :: AppState -> Fingerprint -> StoredContact -> IO ()
@@ -1131,11 +1209,12 @@ connectToContactFast st fp c = do
     -- Each dial runs in its own thread under the lock generation now; once
     -- a lock happened, it says nothing more and its connection is refused
     -- where it registers (WF-09).
+    mismatches <- newMismatchLog
     case candidates of
         [] | not (null relays) -> do
             emitStatus st ("Connecting to " ++ shortFingerprint fp
                 ++ " through a relay...")
-            void $ forkIO (contactDialThread st (connectToContactEndpoints st g fp relays []))
+            void $ forkIO (contactDialThread st (connectToContactEndpoints st mismatches g fp relays []))
         [] -> emitStatus st $ case mHints of
             Nothing -> "No presence transport enabled and no invitation endpoint for "
                 ++ shortFingerprint fp
@@ -1145,62 +1224,70 @@ connectToContactFast st fp c = do
             emitStatus st ("Connecting to " ++ shortFingerprint fp
                 ++ " via " ++ renderHostPort (invHost h) (fromIntegral (invPort h))
                 ++ "...")
-            void $ forkIO (contactDialThread st (connectToContactEndpoints st g fp relays (h : rest)))
+            void $ forkIO (contactDialThread st (connectToContactEndpoints st mismatches g fp relays (h : rest)))
   where
-    -- Direct endpoints first, then the contact's relays.
-    connectToContactEndpoints :: AppState -> Int -> Fingerprint -> [RelayEntry] -> [InvEndpoint] -> IO ()
-    connectToContactEndpoints st' g fp' relays' [] =
+    -- Direct endpoints first, then the contact's relays.  Another identity
+    -- at one of them refuses that one only: an old address may be someone
+    -- else's now, and the other routes are pinned all the same.
+    connectToContactEndpoints :: AppState -> MismatchLog -> Int -> Fingerprint -> [RelayEntry] -> [InvEndpoint]
+                              -> IO ()
+    connectToContactEndpoints st' mismatches g fp' relays' [] =
         if null relays'
-            then emitStatusIfCurrent st' g ("Endpoints of " ++ shortFingerprint fp' ++ " did not connect")
+            then dialFailed st' g fp' mismatches ("Endpoints of " ++ shortFingerprint fp' ++ " did not connect")
             else joinContactRelays st' g fp' relays'
-                ("Endpoints and relays of " ++ shortFingerprint fp' ++ " did not connect")
-    connectToContactEndpoints st' g fp' relays' (e : rest') = do
-        ik <- getOrCreateIdentity (asConfig st')
-        r <- try (withDirectDial (asConfig st') (requireDirect (asConfig st')) (invHost e)
+                ("Endpoints and relays of " ++ shortFingerprint fp' ++ " did not connect") mismatches
+    connectToContactEndpoints st' mismatches g fp' relays' (e : rest') = do
+        let cfg' = asConfig st'
+        ik <- getOrCreateIdentity cfg'
+        r <- try (withDirectDial cfg' (requireDirect cfg' >> requireNotBlocked cfg' fp') (invHost e)
                 (connectWithProvider runtimeProvider (invHost e) (fromIntegral (invPort e))) $ \at -> do
             -- Version 3: the contact's knock (pinned, random knock when
             -- the fingerprint is not in the store).
-            mTarget <- knockTargetFor (asConfig st') fp'
+            mTarget <- knockTargetFor cfg' fp'
             session <- maybe (handshakeInitiatorPinned at ik (Just fp')) (handshakeInitiatorTo at ik) mTarget
             let endpoint = transportPeerLabel (anyInfo at)
                 Fingerprint fpb = fp'
-            sid <- addSessionFor (asConfig st') at session endpoint (Just fpb)
+            sid <- addSessionFor cfg' at session endpoint (Just fpb)
             pure (sid, endpoint))
-        current <- epochCurrent (asConfig st') g
+        current <- epochCurrent cfg' g
         when current (selectLast st')
         case r of
-            Right (sid, endpoint) ->
+            Right (sid, endpoint) -> do
+                notice <- mismatchNotice mismatches
                 emitStatusIfCurrent st' g ("Connected #" ++ show sid ++ " to " ++ shortFingerprint fp'
-                    ++ " via " ++ endpoint)
+                    ++ " via " ++ endpoint ++ notice)
             Left (ex :: SomeException)
-                | isStaleWork ex -> logEvent (asConfig st') "connect.contact.ignored" [("reason", "lock")]
+                | isStaleWork ex -> logEvent cfg' "connect.contact.ignored" [("reason", "lock")]
                 | otherwise -> do
-                    logEvent (asConfig st') "transport.contact.connect.failed"
+                    logEvent cfg' "transport.contact.connect.failed"
                         [("host", invHost e), ("port", show (invPort e)),
                          ("reason", renderRuntimeError ex)]
-                    connectToContactEndpoints st' g fp' relays' rest'
+                    noteMismatch cfg' mismatches (renderHostPort (invHost e) (fromIntegral (invPort e))) ex
+                    connectToContactEndpoints st' mismatches g fp' relays' rest'
 
 -- | Join the relays @relays@ for contact @fp@ from a dial thread started
 -- under lock generation @g@ (WF-09): after a lock the thread says nothing,
 -- and 'joinViaRelays' throwing 'StaleWork' past a lock ends it silently.
 -- @failed@ is the status when no relay connected.
-joinContactRelays :: AppState -> Int -> Fingerprint -> [RelayEntry] -> String -> IO ()
-joinContactRelays st g fp relays failed = do
+joinContactRelays :: AppState -> Int -> Fingerprint -> [RelayEntry] -> String -> MismatchLog -> IO ()
+joinContactRelays st g fp relays failed mismatches = do
     let cfg = asConfig st
     r <- try $ do
+        requireNotBlocked cfg fp
         ik <- getOrCreateIdentity cfg
         mCap <- grantedCapability cfg fp
         case mCap of
             Nothing -> pure (Left "identity store locked")
-            Just cap -> joinViaRelays st ik fp cap relays
+            Just cap -> joinViaRelaysNoting (noteMismatch cfg mismatches "a relay") st ik fp cap relays
     case r of
         Right (Right lbl) -> do
             current <- epochCurrent cfg g
             when current (selectLast st)
-            emitStatusIfCurrent st g ("Connected to " ++ shortFingerprint fp ++ " via " ++ lbl)
+            notice <- mismatchNotice mismatches
+            emitStatusIfCurrent st g ("Connected to " ++ shortFingerprint fp ++ " via " ++ lbl ++ notice)
         Right (Left reason) -> do
             logEvent cfg "transport.contact.relay.failed" [("reason", reason)]
-            emitStatusIfCurrent st g failed
+            dialFailed st g fp mismatches failed
         Left (ex :: SomeException)
             | isStaleWork ex -> logEvent cfg "connect.contact.ignored" [("reason", "lock")]
             | otherwise -> emitStatusIfCurrent st g ("Failed: " ++ renderRuntimeError ex)
@@ -1264,10 +1351,10 @@ connectGroupPeers st ik (p:ps) successes failures =
             (case mPort of
                 Just port -> connectWithProvider runtimeProvider h port
                 Nothing   -> connectWithProviderTryPorts runtimeProvider h defaultPorts) $ \at -> do
-                -- Group peers by address (post-MVP): a contact's endpoint
-                -- knocks as that contact; no trust on first use here.
-                mTarget <- knockTargetAt (asConfig st) h mPort
-                session <- maybe (handshakeInitiator at ik) (handshakeInitiatorTo at ik) mTarget
+                -- Group peers by address (post-MVP): pinned as a typed
+                -- address is; no trust on first use here.
+                g <- networkEpoch (asConfig st)
+                (session, _) <- dialAtAddress st g at ik h mPort
                 void $ addSession (asConfig st) at session (transportPeerLabel (anyInfo at))
                 pure at
         connectGroupPeers st ik ps (successes + 1) failures

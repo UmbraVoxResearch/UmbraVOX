@@ -1,6 +1,7 @@
 -- SPDX-License-Identifier: Apache-2.0
 module UmbraVox.Protocol.Handshake
-    ( handshakeInitiator, handshakeInitiatorPinned, handshakeInitiatorTo, handshakeInitiatorLearn
+    ( handshakeInitiator, handshakeInitiatorPinned, handshakeInitiatorTo, handshakeInitiatorChecked
+    , PinMismatch(..)
     , handshakeProbe
     , handshakeResponderWith, handshakeResponderOpen
     , KnockPolicy(..), openKnockPolicy, KnockTarget(..), KnockKind(..), InboundPeer(..)
@@ -21,7 +22,7 @@ import Data.Bits (shiftL, shiftR, (.&.))
 import Data.Word (Word8, Word32)
 import Data.Time.Clock (getCurrentTime)
 import Data.Time.Format (formatTime, defaultTimeLocale)
-import Control.Exception (SomeException, displayException, fromException, try)
+import Control.Exception (Exception (..), SomeException, fromException, throwIO, try)
 import Control.Monad (unless, when)
 import Data.ByteString (ByteString)
 import Data.Maybe (isNothing)
@@ -265,17 +266,35 @@ handshakeInitiatorPinned t aliceIK mPinned = initiatorV3 t aliceIK mPinned Nothi
 handshakeInitiatorTo :: AnyTransport -> IdentityKey -> KnockTarget -> IO ChatSession
 handshakeInitiatorTo t aliceIK target = initiatorV3 t aliceIK (Just (ktFingerprint target)) (Just target)
 
--- | Initiator to a typed address that is no contact's endpoint (random
--- knock, not pinned): also returns the responder's identity keys
--- (Ed25519, X25519), authenticated by the handshake (the prekey signature
--- and key confirmation), for trust on first use (CONTACT-CARD.md W3).
-handshakeInitiatorLearn :: AnyTransport -> IdentityKey -> IO (ChatSession, (ByteString, ByteString))
-handshakeInitiatorLearn t aliceIK = initiatorV3Keys t aliceIK Nothing Nothing
+-- | Initiator to an address that no single contact pins (random knock):
+-- @accept@ decides on the identity the responder's reply claims, before
+-- anything about us is sent ('PinMismatch' when it says no).  Also returns
+-- the responder's identity keys (Ed25519, X25519), authenticated by the
+-- handshake (the prekey signature and key confirmation), for trust on
+-- first use (CONTACT-CARD.md W3).
+handshakeInitiatorChecked :: AnyTransport -> IdentityKey -> (Fingerprint -> IO Bool)
+                          -> IO (ChatSession, (ByteString, ByteString))
+handshakeInitiatorChecked t aliceIK accept = initiatorV3Keys t aliceIK (Just accept) Nothing
+
+-- | The responder's reply claims an identity the dial does not accept; the
+-- fingerprint it claimed, when its keys are well formed.  It is a claim:
+-- nothing of the reply proves the responder holds those keys.
+newtype PinMismatch = PinMismatch (Maybe Fingerprint)
+
+instance Show PinMismatch where
+    show _ = "PQXDH: responder identity does not match the pinned contact"
+
+instance Exception PinMismatch where
+    displayException = show
+
+-- | Whether a claimed identity is the pinned one.
+pinnedTo :: Fingerprint -> Fingerprint -> IO Bool
+pinnedTo expected = pure . fingerprintsEqual expected
 
 initiatorV3 :: AnyTransport -> IdentityKey -> Maybe Fingerprint -> Maybe KnockTarget -> IO ChatSession
-initiatorV3 t ik mPin mTarget = fst <$> initiatorV3Keys t ik mPin mTarget
+initiatorV3 t ik mPin mTarget = fst <$> initiatorV3Keys t ik (pinnedTo <$> mPin) mTarget
 
-initiatorV3Keys :: AnyTransport -> IdentityKey -> Maybe Fingerprint -> Maybe KnockTarget
+initiatorV3Keys :: AnyTransport -> IdentityKey -> Maybe (Fingerprint -> IO Bool) -> Maybe KnockTarget
                 -> IO (ChatSession, (ByteString, ByteString))
 initiatorV3Keys t ik mPin mTarget = do
     (eSec, msg1) <- firstMessage ik mTarget
@@ -326,7 +345,7 @@ handshakeProbe t ik target = do
         anySend t (encodeMessage msg1)
         msg2 <- recvFrameOr t maxReplySize "the responder's reply"
             "handshake: connection closed before the responder's reply"
-        (opened, result) <- openReply ik eSec msg1 msg2 (Just (ktFingerprint target))
+        (opened, result) <- openReply ik eSec msg1 msg2 (Just (pinnedTo (ktFingerprint target)))
         let MLKEMCiphertext ctBS = pqxdhPQCiphertext result
         cert <- identityCert ik
         let !payload3 = BS.concat
@@ -378,7 +397,7 @@ data OpenedReply = OpenedReply
 -- sends nothing about itself to a wrong responder) and a signed prekey
 -- signed by that identity; then the PQXDH up to the ciphertext.  Fails
 -- otherwise.
-openReply :: IdentityKey -> ByteString -> ByteString -> ByteString -> Maybe Fingerprint
+openReply :: IdentityKey -> ByteString -> ByteString -> ByteString -> Maybe (Fingerprint -> IO Bool)
           -> IO (OpenedReply, PQXDHResult)
 openReply ik eSec msg1 msg2 mPin = do
     when (BS.length msg2 < 32 + 16) $ fail "handshake: the responder's reply is too short"
@@ -389,11 +408,10 @@ openReply ik eSec msg1 msg2 mPin = do
     bundle <- orFail "PQXDH: malformed prekey bundle" (deserializeBundle bundleBS)
     case mPin of
         Nothing -> pure ()
-        Just expected -> do
+        Just accept -> do
             mfp <- identityFingerprint (pqpkbIdentityEd25519 bundle) (pqpkbIdentityKey bundle)
-            case mfp of
-                Just fp | fingerprintsEqual fp expected -> pure ()
-                _ -> fail "PQXDH: responder identity does not match the pinned contact"
+            ok <- maybe (pure False) accept mfp
+            unless ok (throwIO (PinMismatch mfp))
     ekRand <- randomBytes 32; mlkemRand <- randomBytes 32
     result <- orFail "PQXDH: SPK signature verification failed" =<< pqxdhInitiate ik bundle ekRand mlkemRand
     h2 <- SHA256FFI.sha256 (h1 <> msg2)

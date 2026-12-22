@@ -8,7 +8,7 @@ module UmbraVox.App.KnockKeys
     , knockPolicyForStop
     , knockTargetFor
     , knockTargetOf
-    , knockTargetAt
+    , knockTargetAt, addressOwners, isBlockedFingerprint
     ) where
 
 import qualified Data.ByteString as BS
@@ -19,9 +19,10 @@ import Data.Maybe (catMaybes)
 import UmbraVox.App.Config (AppConfig(..), ReachMode(..))
 import UmbraVox.Crypto.SecureBytes (toByteString)
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
-import UmbraVox.Identity.Pin (Fingerprint(..), InvEndpoint(..), deriveInvitationCapability)
+import UmbraVox.Identity.Pin (Fingerprint(..), InvEndpoint(..), deriveInvitationCapability, identityFingerprint)
 import UmbraVox.Identity.Store
-    (StoredContact(..), identityStoreAcceptedContacts, identityStoreCardToken, lookupContact)
+    ( BlockedKey(..), StoredContact(..), identityStoreAcceptedContacts, identityStoreBlocked, identityStoreCardToken
+    , identityStoreContacts, lookupContact )
 import UmbraVox.Protocol.Handshake (KnockPolicy(..), KnockTarget(..))
 import UmbraVox.Protocol.Knock
 
@@ -108,6 +109,24 @@ knockTargetAt cfg host mPort = do
     pure $ case [ c | c <- contacts, any at (scEndpoints c) ] of
         [c] -> Just (knockTargetOf c)
         _ -> Nothing
+
+-- | Every stored contact, pending ones too, with an endpoint at a typed
+-- address (and port, when given): the identities a dial there is pinned
+-- to.  An address with any owner never learns a new key.
+addressOwners :: AppConfig -> String -> Maybe Int -> IO [StoredContact]
+addressOwners cfg host mPort = do
+    mStore <- readIORef (cfgIdentityStore cfg)
+    contacts <- maybe (pure []) identityStoreContacts mStore
+    let at e = invHost e == host && maybe True (== fromIntegral (invPort e)) mPort
+    pure [ c | c <- contacts, any at (scEndpoints c) ]
+
+-- | Whether the unlocked store blocks the identity with this fingerprint.
+isBlockedFingerprint :: AppConfig -> Fingerprint -> IO Bool
+isBlockedFingerprint cfg fp = do
+    mStore <- readIORef (cfgIdentityStore cfg)
+    blocked <- maybe (pure []) identityStoreBlocked mStore
+    fps <- mapM (\b -> identityFingerprint (bkEd25519Public b) (bkX25519Public b)) blocked
+    pure (Just fp `elem` fps)
 
 -- | The knock target of a stored contact by fingerprint.
 knockTargetFor :: AppConfig -> Fingerprint -> IO (Maybe KnockTarget)

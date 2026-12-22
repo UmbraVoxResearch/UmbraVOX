@@ -33,7 +33,7 @@ import UmbraVox.Protocol.Handshake (aeadOpen, aeadSeal, bundleVersion, hs3Keys)
 import UmbraVox.TUI.Handshake
     ( serializeBundle, deserializeBundle, putW32BE
     , genIdentity, genSignedPreKey, genPQPreKey
-    , handshakeInitiator, handshakeInitiatorPinned, handshakeResponderOpen )
+    , handshakeInitiator, handshakeInitiatorPinned, handshakeResponderOpen, PinMismatch(..) )
 
 runTests :: IO Bool
 runTests = do
@@ -417,9 +417,8 @@ expectHandshakeError label expected e = case fromException e of
 -- | The initiator's own abort, not some transport or crypto failure.
 isPinMismatch :: SomeException -> Bool
 isPinMismatch e = case fromException e of
-    Just ioErr | isUserError ioErr ->
-        "does not match the pinned contact" `isInfixOf` ioeGetErrorString ioErr
-    _ -> False
+    Just (PinMismatch _) -> True
+    Nothing -> False
 
 -- | Owner decision 2026-12-17 (handshake identity binding, finding P1),
 -- version 3: Mallory sits on both legs.  She answers Alice with her own

@@ -8,6 +8,7 @@ module UmbraVox.App.Config
     , currentReachMode
     , PathMode(..)
     , AppConfig(..)
+    , IdentityWarning(..)
     , PendingRequest(..)
     ) where
 
@@ -24,7 +25,7 @@ import UmbraVox.Chat.Contacts (ContactList)
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey)
 import UmbraVox.Identity.Store (IdentityStore, StoredContact)
 import UmbraVox.Protocol.Knock (KnockState)
-import UmbraVox.Identity.Pin (InvEndpoint(..))
+import UmbraVox.Identity.Pin (Fingerprint, InvEndpoint(..))
 import UmbraVox.Network.Rendezvous.Client (RendezvousTarget(..))
 import UmbraVox.Network.LiveRelay.Protocol (RelayEntry(..))
 import UmbraVox.Network.LiveRelay.Server (RelayService)
@@ -106,6 +107,14 @@ data PendingRequest = PendingRequest
       -- ^ came with our contact card's knock
     , prSession :: !SessionInfo
     }
+
+-- | A dial that another identity answered (refused; nothing was changed).
+data IdentityWarning = IdentityWarning
+    { iwContacts :: ![Fingerprint]     -- ^ the contacts the dial was pinned to
+    , iwAt       :: !String            -- ^ where the other identity answered
+    , iwClaimed  :: !(Maybe Fingerprint)
+      -- ^ what it claimed to be; not proven
+    } deriving stock (Eq)
 
 data AppConfig = AppConfig
     { cfgListenPort  :: IORef Int
@@ -207,6 +216,9 @@ data AppConfig = AppConfig
       -- the relays setting ('UmbraVox.TUI.RuntimeRelay.applyRelaySetting').
     , cfgAnnouncedRelaySel   :: IORef Int
       -- ^ The announced relay the Announced relays dialog selects.
+    , cfgIdentityWarnings    :: IORef [IdentityWarning]
+      -- ^ Identity-changed warnings the user has not dismissed; a contact
+      -- named in one is not dialled.  Volatile: a lock clears them.
     , cfgSessionPeers        :: IORef (Map SessionId ByteString)
       -- ^ The contact (full fingerprint bytes) of each live session with a
       -- pinned contact, so a switch to Penumbra can reconnect it by relay.

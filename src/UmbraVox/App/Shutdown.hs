@@ -140,6 +140,7 @@ releaseSecrets cfg = do
     writeIORef (cfgContacts cfg) emptyContacts
     writeIORef (ksKeys (cfgKnock cfg)) Map.empty
     writeIORef (cfgSessionPeers cfg) Map.empty
+    writeIORef (cfgIdentityWarnings cfg) []
     writeIORef (cfgPendingPlain cfg) Map.empty
     writeIORef (cfgRelayOffers cfg) Map.empty
     writeIORef (cfgContactRelays cfg) Map.empty
