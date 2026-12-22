@@ -41,7 +41,13 @@ mostly the agent's, not the VM's.
 - A7-A9 build every new or changed screen to the A10 rules from the start (80x24 without clipping, narrow
   fallback, keyboard and mouse paths doing the same, monochrome, long values), each with a render test at
   80x24. A10 then covers only the older screens.
-- A6 is lane B's; lane A goes from A5 to A7. Lane B's order: B11, B13, A6, B12.
+- Three coding lanes, still two VMs (owner approval 2026-12-22): lane C is `build/worktrees/lane-c` (branch
+  `lane-c`, 8192 MB, 2 cores). EVERY VM job of every lane is started through `scripts/dev/vmslot.sh`, which
+  holds one of two host-wide slots and waits while both are taken.
+- Lane A: the rest of A5, then A9. Lane B: B11, B13, A6, B12. Lane C: A7, then A8. A10 goes to the lane that
+  is free last. The lead rebases the lanes on each other's commits after every reviewed package.
+- Lanes B and C do not edit HANDOFF, CHANGELOG, TODO, the status register, the threat model or QUICKSTART;
+  they keep `HANDOFF-LANE-B.md` and `HANDOFF-LANE-C.md` with the lines to fold in, and the lead folds them.
 
 The sections below describe the goose pipeline as it ran from 2026-12-18 to 2026-12-19.
 
