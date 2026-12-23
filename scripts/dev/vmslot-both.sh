@@ -4,11 +4,13 @@
 # vmslot.sh. It waits in line on the turn lock like any job, takes whichever slot frees first and then waits
 # for the other at most HOLD seconds. If the second slot stays busy it gives up the first slot and the turn,
 # so queued single jobs can use the free slot, and tries again after PAUSE seconds: a slot is never idle for
-# longer than HOLD. Locks are held by this shell and its children and are freed when they end, also when
+# longer than HOLD. After PATIENCE seconds in all it keeps the first slot until the second is free: with
+# single jobs of an hour it would otherwise never start (2026-12-23, two hours without a turn). Locks are held by this shell and its children and are freed when they end, also when
 # they are killed. Never stops another job.
 [ $# -gt 0 ] || { echo "usage: vmslot-both.sh <command> [args]" >&2; exit 2; }
 HOLD=300
 PAUSE=60
+PATIENCE=3600
 common=$(git rev-parse --path-format=absolute --git-common-dir) || exit 2
 d=$(dirname "$common")/build/worktrees/.vm-slots
 mkdir -p "$d" || exit 2
@@ -22,6 +24,10 @@ while :; do
     else sleep 5
     fi
   done
+  if [ "$SECONDS" -ge "$PATIENCE" ]; then
+    flock "$other" || exit 2
+    break
+  fi
   if flock -w "$HOLD" "$other"; then
     break
   fi
