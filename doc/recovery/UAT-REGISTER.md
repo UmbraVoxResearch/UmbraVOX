@@ -1,0 +1,420 @@
+# UAT register (UAT-01 to UAT-33, AT-01 to AT-16)
+
+No row is passed. A result is filled in only when the named checks have run on the candidate, with the commit and
+package digest. Sources: FINISH-PRODUCTION-MVP.md sections 11 and 15, MVP-09-ACCEPTANCE-REGISTER.md, OWNER-DECISIONS.md.
+
+**Status.** COVERED: a named check decides the claim (on the installed package or the strict build; Go tests for build
+and packaging claims). PARTLY: the check decides part of it, or runs only on the development build. MISSING: nothing
+decides it. NOT APPLICABLE: removed by the named decision. HUMAN: needs people, the owner or an outside reviewer.
+
+**Runs on.** I: installed package in the test network (`./uv vm testnet <scenario>`). S: strict build
+(`./uv test secure-mvp-strict`, `secureMVPSuites`). D: development build only (`./uv test`). G: host Go tests or `./uv`
+gates. Suite names are the `Suite` identifiers of `test/Main.hs`; quoted text is a case label or a test function.
+
+No test-network scenario has run on the current client (card pairing); `uat` and `uat-relay` have never run.
+
+**Counts (147 claims):** COVERED 78, PARTLY 50, MISSING 11, NOT APPLICABLE 1, HUMAN 7.
+
+
+## UAT-01 First run and identity
+
+| # | Claim | Decisions | Evidence | On | Status |
+|---|---|---|---|---|---|
+| 1+ | Fresh local identity on first run, no registration or provider account | MVP-S01, D22-41 | `uat`: `a1 launch (identity store passphrase)`, `a1 shows its full fingerprint`; `journeys` J1 (nothing sent) | I | COVERED |
+| 2+ | Duplicate display names are allowed; identities stay distinct | D22-41 | `display-name`; `tui-actions`/`contacts` key by fingerprint. No check creates two identities with one name | D,S | PARTLY |
+| 3+ | Own fingerprint can be copied | - | Shown in full (`uat` fingerprint steps). The client has no copy action for it (terminal selection only) | I | PARTLY |
+| 4+ | Restart gives the same identity | - | `uat`: `a1 keeps the same identity after a restart`; `identity-startup` "restarted identity" cases | I,S | COVERED |
+| 5- | No discovery, bootstrap or relay traffic before consent | MVP-S02, D22-17 | `journeys` J1 `a1's first launch sends nothing` (control: J2 mDNS counted); `lan` `a2 sends no mDNS before the LAN switch` | I | COVERED |
+| 6- | Wrong passphrase is refused, no reset | D22-42 | `uat`: three wrong entries, `ended with a failure and its identity store is unchanged`; `identity-startup` | I,S | COVERED |
+| 7- | RNG fault fails closed | - | No test injects a failing random source (`random` suite has none) | - | MISSING |
+| 8- | Weak passphrase refused | D22-42 | `identity-startup` "weak passphrases are refused"; `identity-startup` "a weak passphrase file creates no store" | S | COVERED |
+
+Result: commit ______ ; package sha256 ______ ; runs/logs ______ ; verdict ______ ; reviewer ______
+
+## UAT-02 LAN and Internet consent
+
+| # | Claim | Decisions | Evidence | On | Status |
+|---|---|---|---|---|---|
+| 1+ | LAN and Internet are toggled separately and each consent is remembered | D02-B, MVP-S02, L22-07 | `journeys` J2, J3 (`opt-in is remembered`, `opt-out is remembered`); `privacy-switches` | I,S | COVERED |
+| 2+ | Changing one does not disable unrelated consent | L22-07 (request setting no longer switches discovery off) | `privacy-switches`, `reach-mode` "a request change leaves LAN and DHT as they are" | S | COVERED |
+| 3+ | Advanced controls | D22-40, D22-06, L22-08 | `nearby`, `privacy-dialog`, `self-announce` | D,S | PARTLY |
+| 4- | First-run packet capture shows nothing | - | `journeys` J1 with per-port counters; control J2 | I | COVERED |
+| 5- | Lock stops concurrent network workers | - | `uat`: `the locked a1 sends no mDNS` (control before and after), `starts no connection` (no own control: the SYN rule is shown to count by `uat-save`; no DHT or relay worker runs in this scenario); `lock-workflow` | I,S | COVERED |
+| 6- | Unknown configuration or environment value does not enable networking | S2 (no environment variables) | `options` (refuses unknown keys, bad values; no UMBRAVOX_ variable read); `at-10` headless refusals | S,I | COVERED |
+| 7- | An external import cannot start networking | D22-27 (no invitations) | `uat`: `a2 makes no connection to a1 after Save only` (control: request dials). Bootstrap list import has no screen in this tree | I | PARTLY |
+
+Result: commit ______ ; package sha256 ______ ; runs/logs ______ ; verdict ______ ; reviewer ______
+
+## UAT-03 Accepted, pinned parties may chat; verification separate
+
+| # | Claim | Decisions | Evidence | On | Status |
+|---|---|---|---|---|---|
+| 1+ | Accepted but unverified parties can send | MVP-S06, D03-B | `manual` / `uat` pairUp `y's acceptance message says UNVERIFIED`; no step sends text before verifying (pairUp verifies first) | I | PARTLY |
+| 2+ | Verified indicator only after a matching out-of-band check | - | `manual`/`uat` `show the same safety number`, `reports ... verified`; `contacts-manage` "Enter and letters verify nothing", "a mismatch removes the mark" | I,D | COVERED |
+| 3- | Pending never chats (imported) | D22-24 | `uat`: `a2 cannot open a conversation with a pending contact` | I | COVERED |
+| 4- | Candidate, declined, blocked never chat | MVP-S04 | `uat`: decline and block steps; `hardening-tcp` testPendingRowNotAContact | I,D | COVERED |
+| 5- | Wrong full pin and key change are refused | D22-01 | `manual`: `a2's dial to the other identity fails`; `identity-warning` | I,D | COVERED |
+| 6- | No bypass by an accept-all (Glare) mode | S1/S2, MVP-S04: Glare removed; D22-40 | `reach-mode` "the reach mode has no accept-all stop"; `mvp-scope` | S | COVERED |
+| 7- | A stale callback changes nothing | - | `lock-workflow` "late callback"; `contacts` "a contact removed while the list was open is not opened" | S,D | COVERED |
+
+Result: commit ______ ; package sha256 ______ ; runs/logs ______ ; verdict ______ ; reviewer ______
+
+## UAT-04 Signed card by QR or paste
+
+| # | Claim | Decisions | Evidence | On | Status |
+|---|---|---|---|---|---|
+| 1+ | The same signed canonical card in terminal (QR and text) | MVP-S03, D22-02, D22-03, D22-32 | `share-views` "the picture decodes to the same link", "the text file is the same link"; `manual`/`uat` paste path | D,I | PARTLY |
+| 2+ | QR scanned from a phone | D22-32 | Owner's phone scan | - | HUMAN |
+| 3+ | Keys are authenticated independently; remote first request | - | preview fingerprint in `uat`/`manual`; `nat` pairing through relay | I | COVERED |
+| 4- | Malformed, corrupt signature, unsupported version, expired card refused | D22-14, D22-30, D22-33 | `contact-card` cases; `uri-link` | S | COVERED |
+| 5- | Injected endpoints, oversized, truncated, noncanonical URI, duplicate fields refused | D22-20, D22-31 | `contact-card`, `uri-link` "one text per byte string" | S | COVERED |
+| 6- | A refused card on the installed client stores nothing | - | No installed step pastes a tampered card (cheap extension of `uat`; suite covers parser only) | - | PARTLY |
+| 7- | Import does not auto-dial | - | `uat`: `a2 makes no connection to a1 after Save only` | I | COVERED |
+
+Result: commit ______ ; package sha256 ______ ; runs/logs ______ ; verdict ______ ; reviewer ______
+
+## UAT-05 Explicit request, explicit accept
+
+| # | Claim | Decisions | Evidence | On | Status |
+|---|---|---|---|---|---|
+| 1+ | Requester intent, then recipient accepts; bilateral consent before chat | MVP-S04, D22-40 | `uat`/`manual` sendRequest, acceptRequest | I | COVERED |
+| 2- | Reject | - | `uat` decline steps: `a1 stored no contact`, `a2 is still pending` | I | COVERED |
+| 3- | Timeout/expiry, session close or control loss | - | `contacts` testExpiredWhileOpen; `hardening-tcp` testSilentPeersReleased | D | PARTLY |
+| 4- | Duplicate and simultaneous requests | - | No named check for two pending requests of one peer or crossing requests | - | MISSING |
+| 5- | Malicious pending chat payload is held unseen | - | `hardening-tcp` testCardRequestAccepted "holds at most 8 messages" | D | PARTLY |
+| 6- | Request spam is bounded | - | `nearby` "per source / in all"; max requests not tested for card requests | D | PARTLY |
+| 7- | No offline queue of requests or messages | D04-A | `uat` `no message text ... on disk`; request expiry 10 min | I,D | PARTLY |
+
+Result: commit ______ ; package sha256 ______ ; runs/logs ______ ; verdict ______ ; reviewer ______
+
+## UAT-06 Import card first, then open request
+
+| # | Claim | Decisions | Evidence | On | Status |
+|---|---|---|---|---|---|
+| 1+ | A pending record uses the card route and token | D22-27 | `contacts` "Send Request connects"; `uat` `Save only` then `Send again` | I,D | COVERED |
+| 2- | No ordinary pair path before acceptance (WF-01) | - | `hardening-tcp` testPendingRowNotAContact; `uat` `noConversation` | D,I | COVERED |
+| 3- | Expired token refused | D22-14 | `contact-card`, `contacts-manage` "expired: no card knock is accepted" | S,D | COVERED |
+
+Result: commit ______ ; package sha256 ______ ; runs/logs ______ ; verdict ______ ; reviewer ______
+
+## UAT-07 Accept and capability refresh
+
+| # | Claim | Decisions | Evidence | On | Status |
+|---|---|---|---|---|---|
+| 1+ | Card/request then accept, then same-key refresh keeps verified metadata (WF-02) | D22-24, D22-29 | `identity-store` "a second add keeps state, verification..."; `contacts` Update addresses | S,D | COVERED |
+| 2- | Duplicate, name collision, different identity at endpoint, old generation | D22-01 | `identity-store`, `identity-warning`; `manual` other identity; old generation: no named case | S,D,I | PARTLY |
+| 3- | Block race; replayed accept ignored | - | `hardening-tcp` testAcceptNoticeOnRequestIgnored; `identity-warning` "blocked during the first route" | D | PARTLY |
+
+Result: commit ______ ; package sha256 ______ ; runs/logs ______ ; verdict ______ ; reviewer ______
+
+## UAT-08 Mutual acceptance, reciprocal credentials, power loss
+
+| # | Claim | Decisions | Evidence | On | Status |
+|---|---|---|---|---|---|
+| 1+ | Both directions hold the other's capability | MVP-S05 | `hardening-tcp` testCardRequestAccepted "both sides accepted, each holding the other's capability"; `dht` churn | D,I | COVERED |
+| 2+ | After power loss a fresh authenticated reconcile | - | No test kills a side between stages; `uat`/`dht` restart only after completion | - | MISSING |
+| 3- | Interrupt at each stage, replay or mixed epoch, reflection, wrong peer | - | `presence-sync`, `dht-record` replay cases; no interrupted-acceptance matrix | S | PARTLY |
+| 4- | Capability direction confusion | - | `card-reach` "the card still opens its own record, not the pairwise one" | S | COVERED |
+| 5- | Disk full while saving an acceptance; no partial publish | - | `bootstrap-runtime` half-written file (lists only); no contact-store disk-full case | - | MISSING |
+| 6- | Out-of-order controls | - | `double-ratchet` covers ratchet messages; no control-payload order case | D | PARTLY |
+
+Result: commit ______ ; package sha256 ______ ; runs/logs ______ ; verdict ______ ; reviewer ______
+
+## UAT-09 Only active accepted relationships publish and resolve
+
+| # | Claim | Decisions | Evidence | On | Status |
+|---|---|---|---|---|---|
+| 1+ | Right slot and consent per direction | MVP-S05, D22-06 | `presence-sync`, `dht-record`, `card-reach` | S | COVERED |
+| 2- | Pending, blocked, removed contacts publish nothing (WF-03) | - | `hardening-tcp` testPendingRowPublishesNothing; `contacts-manage` Remove; blocked: no named publication case | D | PARTLY |
+| 3- | Disabled scope or locked publishes nothing | - | `lock-workflow`, `reach-mode`; `uat` locked: no connection | S,I | COVERED |
+| 4- | Public card cannot resolve private slots; wrong peer cannot decrypt | - | `card-reach`, `dht-record` "another identity's pin rejected" | S | COVERED |
+
+Result: commit ______ ; package sha256 ______ ; runs/logs ______ ; verdict ______ ; reviewer ______
+
+## UAT-10 Request policy and strict consent
+
+| # | Claim | Decisions | Evidence | On | Status |
+|---|---|---|---|---|---|
+| 1+ | Policy none / card / card+nearby; recipient consent | D22-40, L22-05, L22-07; legacy Glare, Daylight removed | `privacy-switches`, `nearby`; `uat` requests NONE then CARD | S,I | COVERED |
+| 2- | Requests NONE delivers nothing | - | `uat`: `a1 has no request while its requests are NONE` (control: CARD receives) | I | COVERED |
+| 3- | Any stored key, unsafe old config, forged card knock (WF-04) | - | `knock` suite, `privacy-switches` legacy values, `hardening-tcp` testUnknownPeerRefusedByDefault | S,D | COVERED |
+| 4- | Unauthenticated LAN assertion gets nothing without the nearby setting | D22-39, D22-40 | `nearby` "off" cases; `mdns` | D,S | PARTLY |
+| 5- | Key change bypass; low-order keys | - | `identity-warning`, `knock` "LowOrderRefused" | D,S | COVERED |
+
+Result: commit ______ ; package sha256 ______ ; runs/logs ______ ; verdict ______ ; reviewer ______
+
+## UAT-11 Accept, verify, pin, block, remove
+
+| # | Claim | Decisions | Evidence | On | Status |
+|---|---|---|---|---|---|
+| 1+ | Accept and verify are separate; exact keys pinned | - | `uat`/`manual` accept then verify; `uat` `still shows it verified` after restart | I | COVERED |
+| 2+ | Explicit block | - | `uat` block steps: `a2's dial fails`, `still lists a2 as blocked` | I | COVERED |
+| 3+ | Explicit remove | - | `contacts-manage` "Remove asks first, forgets, closes the session" | D | PARTLY |
+| 4- | Wrong safety code; signature valid but wrong peer | - | `contacts-manage` "a mismatch removes the mark"; `manual` other identity | D,I | COVERED |
+| 5- | No automatic verification from DHT or QR | - | `contacts` "Save only stores a pending, unverified contact"; `identity-store` | D,S | COVERED |
+| 6- | Blocked after cached knock or route; old card replay after block | - | `identity-warning` testBlockedNeverDialled; `contacts-manage` "blocked: no preview, no dial" | D | PARTLY |
+| 7- | In-flight send at block time | - | No named case | - | MISSING |
+
+Result: commit ______ ; package sha256 ______ ; runs/logs ______ ; verdict ______ ; reviewer ______
+
+## UAT-12 Unicode text, delivery status, live only
+
+| # | Claim | Decisions | Evidence | On | Status |
+|---|---|---|---|---|---|
+| 1+ | Unicode display and message | - | `uat`: `a1 shows the non-ASCII text` (Latin and Cyrillic; no wide or combining characters); `unicode` | I,D | PARTLY |
+| 2+ | Status distinguishes sent from authenticated delivered or failed | - | The client has no delivery receipt and shows no per-message status (`SendDelivered` means written to the transport, log only) Approved requirement, being built (lead's delivery design, under review): words "sent", "delivered", "not confirmed"; the `uat` check of those words is not written. | - | MISSING |
+| 3+ | Live only: restart shows no history | D04-A | `uat` no message text on disk; locked and unlocked screen shows none | I | COVERED |
+| 4- | Terminal escapes and malicious names are inert | - | `tui-screens` "a peer's escape sequences are not sent"; `display-name`; `contacts` name cases | D,S | PARTLY |
+| 5- | ACK drop, spoof, duplicate, wrong session, route change; no false receipt | - | No ACK protocol in the chat path, so nothing to test; blocked by the row above Approved requirement, being built (same design, under review); ACK cases to be tested with it. | - | MISSING |
+| 6- | No durable message, session or offline spool | D04-A | `uat`: `has no message text or passphrase on disk (control found)` | I | COVERED |
+
+Result: commit ______ ; package sha256 ______ ; runs/logs ______ ; verdict ______ ; reviewer ______
+
+## UAT-13 Remote discovery after endpoint churn, project site unreachable
+
+| # | Claim | Decisions | Evidence | On | Status |
+|---|---|---|---|---|---|
+| 1+ | Two remote peers find a card owner after churn; direct where feasible | MVP-S02, D22-10, D22-17 | `dht` churn: `u2 cannot reach u1's old address`, then connects (the test network has no project site) | I | COVERED |
+| 2- | Stale route, hostile node, bad signature, expiry, cross-scope endpoint | - | `lookup-cache`, `dht-adversarial`, `dht-record` | S | COVERED |
+| 3- | No global fingerprint directory; no metadata beyond the threat model | MVP-S11 | By design; no capture inspects record contents on the wire; `dht-record` "identity key not in the record" | S | PARTLY |
+
+Result: commit ______ ; package sha256 ______ ; runs/logs ______ ; verdict ______ ; reviewer ______
+
+## UAT-14 LAN with WAN unavailable
+
+| # | Claim | Decisions | Evidence | On | Status |
+|---|---|---|---|---|---|
+| 1+ | Temporary instance, explicit request, then pinned chat by Find Nearby | D22-23, D22-39, L22-05 | `lan` discovery only; `journeys` J4 pairs by card with DNS stopped. No installed step sends a nearby request | I | PARTLY |
+| 2- | Spoofed or malformed DNS-SD, flood, TTL | - | `mdns` | S | COVERED |
+| 3- | No stable identity advertised | D22-39 | `nearby` "no identity key in the announcement"; `mdns` "instance label is not the display name" | D,S | COVERED |
+| 4- | LAN off sends no packets | - | `lan` opt-out, `journeys` J2 (controls) | I | COVERED |
+| 5- | No auto-trust; wrong interface | - | `nearby` "pending until accepted"; wrong interface: no case | D | PARTLY |
+
+Result: commit ______ ; package sha256 ______ ; runs/logs ______ ; verdict ______ ; reviewer ______
+
+## UAT-15 Card rotate and revoke
+
+| # | Claim | Decisions | Evidence | On | Status |
+|---|---|---|---|---|---|
+| 1+ | Accepted contacts continue with independent capabilities after New card | D22-29 | `contacts-manage` "New card" cases; no connection after rotation is made | D | PARTLY |
+| 2- | Old card cannot open a request; old slot fails freshness | D22-29 (accepted weak point: old copy while owner renews) | `contacts-manage` "a new card has a new token and works", `relay-runtime` "stranger with the slot's capability and no card knock" | D,S | PARTLY |
+| 3- | Cached endpoint is not permanent authorization; bearer card disclosed publicly | D22-36 | Share screen text; `knock` testRevokedCardRefused | D,S | PARTLY |
+
+Result: commit ______ ; package sha256 ______ ; runs/logs ______ ; verdict ______ ; reviewer ______
+
+## UAT-16 Routes and settings independently authorized; relay-only suppresses all else
+
+| # | Claim | Decisions | Evidence | On | Status |
+|---|---|---|---|---|---|
+| 1+ | Relay-only reaches the contact through the relay | MVP-S07, MVP-S08 | `nat` (penumbra step), `uat-relay`: `a1 is connected through the relay` | I | COVERED |
+| 2- | No direct SYN, multicast or DNS in relay-only | - | `uat-relay`: `relay-only a1 dials no contact directly`, `sends no mDNS`, `asks no name` (each with a control) | I | COVERED |
+| 3- | No listener in relay-only | - | `uat-relay`: `relay-only a1 has no listener` (control before) | I | COVERED |
+| 4- | No DHT exposure in relay-only | D22-06 | DHT traffic is not separately counted; `reach-mode` "the DHT cannot start" | S | PARTLY |
+| 5- | Misconfigured endpoint, no silent fallback, no implicit enable from import | - | `reach-mode`, `relay-runtime`; import: `uat` Save only | S,I | COVERED |
+
+Result: commit ______ ; package sha256 ______ ; runs/logs ______ ; verdict ______ ; reviewer ______
+
+## UAT-17 Independent multi-node DHT
+
+| # | Claim | Decisions | Evidence | On | Status |
+|---|---|---|---|---|---|
+| 1+ | Reachable ordinary node, node exchange, churn and rejoin, independent route | D22-06, D22-17 | `dht` (s1, s2, u1, u2); node exchange `node-exchange`; findable ordinary client: `self-announce` only | I,S | PARTLY |
+| 2- | Forged referral, invalid Noise identity, Sybil, partitions, bounded storage | L22-01 | `dht-adversarial`, `dht-transport`, `node-exchange` | S | COVERED |
+| 3- | No chat-peer PEX | - | `node-exchange` (DHT nodes only); PEX removed | S | COVERED |
+
+Result: commit ______ ; package sha256 ______ ; runs/logs ______ ; verdict ______ ; reviewer ______
+
+## UAT-18 Dandelion++ and publication fail-safes
+
+| # | Claim | Decisions | Evidence | On | Status |
+|---|---|---|---|---|---|
+| 1+ | Stem over distinct networks; relay fallback or defer; cache and decoys | D22-07, D22-08, D22-09, L22-01, L22-03 | `dandelion` (with its gate and own-network cases), `stem-check`, `lookup-decoys`, `live-relay` (with RelayPublish); `dht`: `holds its card record back`, then publishes | S,I | PARTLY |
+| 2- | All one network, no relay, forged stem or record, disabled DHT, deadline | - | `dandelion`, `stem-check` | S | COVERED |
+| 3- | No direct publication contrary to policy; captures and residual disclosures | - | No packet capture distinguishes stem from direct Store on the installed network | - | MISSING |
+
+Result: commit ______ ; package sha256 ______ ; runs/logs ______ ; verdict ______ ; reviewer ______
+
+## UAT-19 Two NATed clients through a common relay
+
+| # | Claim | Decisions | Evidence | On | Status |
+|---|---|---|---|---|---|
+| 1+ | First-card request via relay, accepted, bidirectional chat; direct fallback when permitted | MVP-S07, D22-17 | `nat` pairUp b1-c1 and `fast` relay chat | I | COVERED |
+| 2- | Restrictive NAT, no shared relay, malicious relay or identity, open-proxy attempt | - | `relay-runtime`, `live-relay` "wrong relay key", "stranger may not park"; lab NAT is a plain masquerade | S | PARTLY |
+| 3- | First-time relay-only; disconnect and restart | - | `relay-runtime`; `uat-relay` restart | S,I | COVERED |
+| 4- | No plaintext or end-to-end key at the relay; no unauthorized direct fallback | - | `live-relay` pinned handshake; `uat-relay` direct counter. No capture of relay traffic for plaintext | S,I | PARTLY |
+
+Result: commit ______ ; package sha256 ______ ; runs/logs ______ ; verdict ______ ; reviewer ______
+
+## UAT-20 Relay load and bounds
+
+| # | Claim | Decisions | Evidence | On | Status |
+|---|---|---|---|---|---|
+| 1+ | Multiple clients behind one NAT, bounded use, padding, failover | D22-16, L22-04 | `live-relay` (with LiveRelayLimits), `relay-runtime`; no installed load run, no failover | S | PARTLY |
+| 2- | Quota and padding exhaustion, replay, abusive IP, capacity timeout, stale park, key swap | - | `live-relay` quotas; `relay-runtime` | S | PARTLY |
+| 3- | No public DHT relay approved without the user | D22-05 | `relay-announce`, `relay-runtime` (a listed relay is not applied) | S | COVERED |
+
+Result: commit ______ ; package sha256 ______ ; runs/logs ______ ; verdict ______ ; reviewer ______
+
+## UAT-21 Bootstrap manifests
+
+| # | Claim | Decisions | Evidence | On | Status |
+|---|---|---|---|---|---|
+| 1+ | Replace defaults; import a signed manifest; manual join; DNS TXT | MVP-S09, D22-17 (list ships empty), D22-21, D22-38 | DNS TXT: `dht`, `journeys`. Import and manual add have no screen in this tree (lane B); `bootstrap` CLI only signs | I | PARTLY |
+| 2+ | Import a list in the installed client | D22-19 | Screen not in 684d0884 | - | MISSING |
+| 3- | Bad signer, key mismatch, expiry, version, rollback, tampered hints | D22-21 | `bootstrap-manifest`, `bootstrap-runtime` | S | COVERED |
+| 4- | DNS failure with static peers; attacker-only seed; no automatic relay or contact trust | D22-18 superseded | `bootstrap-runtime` DNS cases, `dht-dns-bootstrap`; eclipse bound `dht-adversarial` | S | COVERED |
+
+Result: commit ______ ; package sha256 ______ ; runs/logs ______ ; verdict ______ ; reviewer ______
+
+## UAT-22 Join with project infrastructure blocked
+
+| # | Claim | Decisions | Evidence | On | Status |
+|---|---|---|---|---|---|
+| 1+ | New clients join and chat using independent bootstrap and relay | MVP-S10, D22-43 (no public list) | `dht`, `nat`: all nodes are the lab's own | I | COVERED |
+| 2+ | Key rotation is manual trust | D22-21 | `bootstrap-runtime` "a new key is a new signer" (no screen) | S | PARTLY |
+| 3- | All endpoints down or unknown signer gives a truthful unavailable | - | `privacy-dialog` "Joining"; no installed step with every node down and DHT on | D | PARTLY |
+
+Result: commit ______ ; package sha256 ______ ; runs/logs ______ ; verdict ______ ; reviewer ______
+
+## UAT-23 Lock and exit
+
+| # | Claim | Decisions | Evidence | On | Status |
+|---|---|---|---|---|---|
+| 1+ | Lock and exit stop networking and release sessions | - | `uat` lock steps; `lock-workflow` quit cases | I,S | COVERED |
+| 2+ | Unlock resumes remembered preferences under consent | - | `uat`: `a1 announces again after the unlock` | I | COVERED |
+| 3- | Late callback; outgoing and pending requests closed | - | `lock-workflow` | S | COVERED |
+| 4- | No secrets in logs or files; unlocked store does not auto-publish | - | `uat` disk search (before the lock, not after it); `runtime-log`, `lock-workflow` log lines | I,S | PARTLY |
+| 5- | Wrong passphrase keeps it locked | - | `uat`: `a1 stays locked` | I | COVERED |
+| 6- | Core-dump policy; RAM and swap limits documented | - | `at-10` core limits and dumpability; USER-GUIDE section 11 | I | COVERED |
+
+Result: commit ______ ; package sha256 ______ ; runs/logs ______ ; verdict ______ ; reviewer ______
+
+## UAT-24 Migration of older stores
+
+| # | Claim | Decisions | Evidence | On | Status |
+|---|---|---|---|---|---|
+| 1+ | Atomic migration keeping pins, verification, blocked rows; legacy ambiguous to candidate | D22-38 | `identity-store` version cases; `privacy-switches` migration | S | COVERED |
+| 2- | Downgrade write, corrupt or truncated data, bad capability role, no widened exposure | - | `identity-store`, `bootstrap-runtime` "version 10 refused" | S | COVERED |
+| 3- | Concurrent lock, disk full, crash during migration | - | No named case for the contact store | - | MISSING |
+| 4- | No plaintext, no auto-reset | - | `identity-store` "no plaintext secret on disk"; `uat` refused start | S,I | COVERED |
+
+Result: commit ______ ; package sha256 ______ ; runs/logs ______ ; verdict ______ ; reviewer ______
+
+## UAT-25 Sharing and forwarding cards
+
+| # | Claim | Decisions | Evidence | On | Status |
+|---|---|---|---|---|---|
+| 1+ | Share own card; forward a third-party card; project contact optional | D22-36, D22-47, D22-35 | Share own: `manual`/`uat`. Forwarding: no forward action (a card is a link the user can pass on) | I | PARTLY |
+| 2- | No secret or capability leakage, tampered referral or name refused | - | `contacts-manage` "no private key is in the link"; `contact-card` signature | D,S | COVERED |
+| 3- | Verification not inherited; no global index | MVP-S11 | `contacts` stores unverified; no index exists | D | PARTLY |
+
+Result: commit ______ ; package sha256 ______ ; runs/logs ______ ; verdict ______ ; reviewer ______
+
+## UAT-26 Bootstrap and relay roles deployable
+
+| # | Claim | Decisions | Evidence | On | Status |
+|---|---|---|---|---|---|
+| 1+ | Independent deployment with separate keys, rotation, health, limits | MVP-S10 | `dht`/`nat` run both roles; `relay-runtime` key file. Rotation and health: no check | I,S | PARTLY |
+| 2- | Wrong permissions or role refused; no shared secrets | - | `relay-runtime` key file mode, `options` role file | S | COVERED |
+| 3- | Server capture or logs hold no contact registry or payload | L22-04 | No inspection of a server's disk or log after traffic | - | MISSING |
+| 4- | Compromised service key revoked locally | D22-21 | Removing a signer: `bootstrap-runtime`; no relay removal step | S | PARTLY |
+| 5+ | Operator runbooks | - | Reviewer | - | HUMAN |
+
+Result: commit ______ ; package sha256 ______ ; runs/logs ______ ; verdict ______ ; reviewer ______
+
+## UAT-27 Strict profile surface
+
+| # | Claim | Decisions | Evidence | On | Status |
+|---|---|---|---|---|---|
+| 1+ | Four navigation sections and allowed workflows only | D22-23, D22-25, D22-47 | `mvp-scope` menus; `tui-screens` | S,D | PARTLY |
+| 2+ | Keyboard accessibility and useful errors | D22-11, D22-44, D22-45 | Agent run, then study with people | - | HUMAN |
+| 3- | Excluded surfaces unreachable by TUI, CLI, config, headless, wire | S1, S2, D04-A | `mvp-scope`, `mvp-gate`, `tui-actions` file refusal; `at-10` CLI and headless | S,I | COVERED |
+| 4- | No hidden production reference crypto | D06-C | `./uv check` provenance and ISA gates (not an installed test) | G | PARTLY |
+
+Result: commit ______ ; package sha256 ______ ; runs/logs ______ ; verdict ______ ; reviewer ______
+
+## UAT-28 Restart both ends
+
+| # | Claim | Decisions | Evidence | On | Status |
+|---|---|---|---|---|---|
+| 1+ | Fresh hybrid session and ratchet; contacts kept; no transcript | - | `uat`: restart both, `a2 is connected to a1`, disk search | I | COVERED |
+| 2- | Old session replay or ACK; failed key confirmation | - | `knock` replay cases; `hardening-tcp`; no installed replay | S,D | PARTLY |
+| 3- | Ratchet wrap and skip bounds | - | `double-ratchet` | D | PARTLY |
+| 4- | No conversation writes to disk; inspect wire and candidate | - | `uat` disk search; wire: no capture of chat traffic for plaintext | I | PARTLY |
+
+Result: commit ______ ; package sha256 ______ ; runs/logs ______ ; verdict ______ ; reviewer ______
+
+## UAT-29 Independent non-technical user
+
+| # | Claim | Decisions | Evidence | On | Status |
+|---|---|---|---|---|---|
+| 1+ | Completes onboarding, add, accept, verify, chat, block, privacy, reconnect | D22-11, D22-44, D22-45 | Agent run (first release), 8+ people per round (full release) | - | HUMAN |
+| 2- | Unavailable network, refused card, relay fallback, cancel without extra setup | - | Journey observation | - | HUMAN |
+
+Result: commit ______ ; package sha256 ______ ; runs/logs ______ ; verdict ______ ; reviewer ______
+
+## UAT-30 Exact candidate, reproducible, signed
+
+| # | Claim | Decisions | Evidence | On | Status |
+|---|---|---|---|---|---|
+| 1+ | Reproducible build and clean install | MVP-BUILD-01 | `./uv dist reproducible`; `net-smoke`/`at-10` install | G,I | COVERED |
+| 2+ | Signed manifests; owner release signature | D22-46 | Owner signs; not the lead | - | HUMAN |
+| 3- | Stale, forged or foreign evidence, wrong digest, dependency drift refused | - | Go tests of `tools/pkg/dist`, `recovery_test`, `cmd_candidate_test` | G | COVERED |
+| 4- | Oracle crash counted as rejection | - | `./uv check oracle-assurance` controls | G | COVERED |
+| 5- | Missing reviewer is NO-GO | D22-48 (release may go without reviews, with the notice) | `review-mark` | S | NOT APPLICABLE |
+| 6+ | Independent review | D22-48 | Outside reviewer | - | HUMAN |
+
+Result: commit ______ ; package sha256 ______ ; runs/logs ______ ; verdict ______ ; reviewer ______
+
+## UAT-31 Every build writes dist/
+
+| # | Claim | Decisions | Evidence | On | Status |
+|---|---|---|---|---|---|
+| 1+ | Manifest, sums, packages for the matrix; installed test uses those bytes | MVP-BUILD-01 | `./uv check dist`; testnet `installed the verified package` | G,I | COVERED |
+| 2- | Missing target, partial, stale or wrong artifact refused | - | `tools/pkg/dist` TestValidateStage, TestFinalizeAndVerify, TestQuarantine, TestOpenVerifiedRefuses | G | COVERED |
+
+Result: commit ______ ; package sha256 ______ ; runs/logs ______ ; verdict ______ ; reviewer ______
+
+## UAT-32 Reproducible candidate with SBOM, install, update, uninstall
+
+| # | Claim | Decisions | Evidence | On | Status |
+|---|---|---|---|---|---|
+| 1+ | Two clean builds identical; SBOM, NOTICE | MVP-BUILD-01 | `./uv dist reproducible`; `TestPackageSBOM`, `TestNotices` | G | COVERED |
+| 2+ | Documented install, update, uninstall work | - | Install: testnet. Update and uninstall: no check | I | PARTLY |
+| 3- | Dirty or altered source, invalid manifest, unsigned: no publish | D22-46 | `TestCandidateCommandsRefuseADirtyTree`, `TestBlockedReleaseAndTests` | G | COVERED |
+
+Result: commit ______ ; package sha256 ______ ; runs/logs ______ ; verdict ______ ; reviewer ______
+
+## UAT-33 A new supported target becomes mandatory
+
+| # | Claim | Decisions | Evidence | On | Status |
+|---|---|---|---|---|---|
+| 1+ | Registry fixture with a new target: build requires its package | MVP-BUILD-01 | `TestRegistryRejects`, `TestValidateStage` (no fixture run of a whole build) | G | PARTLY |
+| 2- | No silent omission, demotion, research bundle counted, host bypass, concurrent collision | - | `tools/pkg/dist` tests; concurrent builds: no case | G | PARTLY |
+
+Result: commit ______ ; package sha256 ______ ; runs/logs ______ ; verdict ______ ; reviewer ______
+
+## AT-01 to AT-16
+
+The coverage matrix of MVP-09-ACCEPTANCE-REGISTER.md still holds; this table says which claims decide each gate.
+
+| Gate | Decided by |
+|---|---|
+| AT-01 | UAT-30, 31, 32; `mvp-gate`, VM verdict Go tests |
+| AT-02 | `./uv test`, `verify`, `oracle-assurance` (not UAT); UAT-30 |
+| AT-03 | UAT-03, 05, 11; `manual`, `uat` |
+| AT-04 | UAT-12, 28; `double-ratchet`, `ratchet-start` (memory pressure: no case) |
+| AT-05 | UAT-02, 14; `lan`, `journeys` J2 (eviction of a silent peer: see report) |
+| AT-06 | UAT-03, 06; `manual` (typed address removed, D22-24) |
+| AT-07 | NOT APPLICABLE for the private service (S2); relay half is UAT-19, 16: `nat`, `uat-relay` |
+| AT-08 | UAT-01, 24; `uat` restart and refused start; concurrent process and symlink cases MISSING |
+| AT-09 | UAT-12 (delivery status MISSING) |
+| AT-10 | UAT-27; `at-10` |
+| AT-11 | UAT-30, 32 |
+| AT-12 | HUMAN; D22-48 allows release without it, with the notice |
+| AT-13 | UAT-13, 17, 18, 21; `dht` |
+| AT-14 | NOT APPLICABLE (S1: groups after the MVP) |
+| AT-15 | UAT-27; `./uv check` provenance, SBOM; reviewer sign-off HUMAN |
+| AT-16 | UAT-29; `journeys`, `uat` (private-only journeys NOT APPLICABLE, S2) |
+
+Result: commit ______ ; package sha256 ______ ; verdict ______
