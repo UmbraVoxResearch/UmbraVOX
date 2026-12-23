@@ -60,5 +60,4 @@ Delete the extracted directory. Your identity store and settings live in
 the --data directory you chose; delete it only if you want to destroy that
 identity permanently.
 
-Documentation: doc/QUICKSTART.md in the source tree of the commit named in
-BUILD-MANIFEST.json.
+Documentation: share/doc/umbravox/USER-GUIDE.md in this package.

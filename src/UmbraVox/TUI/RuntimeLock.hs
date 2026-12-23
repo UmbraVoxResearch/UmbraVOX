@@ -173,7 +173,6 @@ clearTuiState st = do
     writeIORef (asLinkText st) ""
     writeIORef (asLinkUrl st) ""
     writeIORef (asEmojiSearch st) ""
-    writeIORef (asBrowseFilter st) ""
     writeIORef (asLastRenderToken st) Nothing
 
 -- | Ask for the passphrase before the Reset dialog (review R06: "Reset

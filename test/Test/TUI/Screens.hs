@@ -129,7 +129,7 @@ base = do
 dialogs :: [(String, DialogMode)]
 dialogs =
     [ ("help", DlgHelp), ("about", DlgAbout), ("settings", DlgSettings), ("verify", DlgVerify)
-    , ("new conversation", DlgNewConn), ("keys", DlgKeys), ("browse", DlgBrowse)
+    , ("new conversation", DlgNewConn), ("keys", DlgKeys)
     , ("regenerate", DlgRegenKey), ("export warning", DlgExportWarn), ("export keys", DlgExportKeys)
     , ("privacy", DlgPrivacy), ("relays", DlgAnnouncedRelays), ("link", DlgInsertLink)
     , ("emoji", DlgEmojiPicker), ("bridge", DlgBridgeSelect), ("bridge auth", DlgBridgeAuth)
@@ -152,7 +152,6 @@ linesOf st dlg = case dlg of
     DlgVerify -> verifyOverlayLines st
     DlgNewConn -> pure newConnOverlayLines
     DlgKeys -> keysOverlayLines st
-    DlgBrowse -> browseOverlayLines st
     DlgPrivacy -> privacyOverlayLines st
     DlgAnnouncedRelays -> announcedRelaysOverlayLines st
     DlgModal m -> pure (modalLines m)

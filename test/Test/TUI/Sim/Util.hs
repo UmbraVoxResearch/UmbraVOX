@@ -9,9 +9,8 @@ module Test.TUI.Sim.Util
     , calcTestLayout
     , addTestSession
     , addTestSessionWithHistory
-    , seedBrowsePeers
     , isDlgNewConn, isDlgSettings, isDlgHelp, isDlgAbout, isDlgKeys
-    , isDlgVerify, isDlgBrowse, isDlgNothing
+    , isDlgVerify, isDlgNothing
     , modalTitle
     , isDlgPrompt, isDlgPromptWithSubstring
     , isDlgInsertLink, isDlgEmojiPicker
@@ -39,7 +38,6 @@ import UmbraVox.TUI.Layout (calcLayout)
 import UmbraVox.Chat.OutboundQueue (newQueue, maxQueueDepth, maxMessageAge)
 import UmbraVox.Chat.Session (initChatSession)
 import UmbraVox.Crypto.Random (randomBytes)
-import UmbraVox.Network.MDNS (MDNSPeer(..))
 
 -- | Create a minimal AppState suitable for testing.
 mkTestState :: IO AppState
@@ -58,8 +56,6 @@ mkTestState = do
         <*> newIORef 0           -- asInputScroll
         <*> newIORef ""          -- asStatusMsg
         <*> newIORef Nothing     -- asDialogMode
-        <*> newIORef 0           -- asBrowsePage
-        <*> newIORef ""          -- asBrowseFilter
         <*> newIORef lay         -- asLayout
         <*> newIORef 0           -- asContactScroll
         <*> newIORef (40, 120)   -- asTermSize
@@ -199,19 +195,6 @@ addTestSessionWithHistory cfg label history = do
   where
     modifyIORef' r f = readIORef r >>= \v -> writeIORef r (f v)
 
-seedBrowsePeers :: AppState -> Int -> IO ()
-seedBrowsePeers st count =
-    writeIORef (cfgMDNSPeers (asConfig st))
-        [ MDNSPeer
-            { mdnsPubkey = BS.pack [fromIntegral i, 0xAA]
-            , mdnsName = Just ("peer-" ++ show i)
-            , mdnsIP = "127.0.0.1"
-            , mdnsPort = 3000 + i
-            , mdnsLastSeen = 0
-            }
-        | i <- [0 .. count - 1]
-        ]
-
 ------------------------------------------------------------------------
 -- Dialog mode pattern matchers
 ------------------------------------------------------------------------
@@ -237,9 +220,6 @@ isDlgKeys (Just DlgKeys) = True; isDlgKeys _ = False
 
 isDlgVerify :: Maybe DialogMode -> Bool
 isDlgVerify (Just DlgVerify) = True; isDlgVerify _ = False
-
-isDlgBrowse :: Maybe DialogMode -> Bool
-isDlgBrowse (Just DlgBrowse) = True; isDlgBrowse _ = False
 
 isDlgNothing :: Maybe DialogMode -> Bool
 isDlgNothing Nothing = True; isDlgNothing _ = False

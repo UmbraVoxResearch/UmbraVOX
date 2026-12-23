@@ -13,15 +13,14 @@ import Test.Util (assertEq, getProjectTmpDir)
 import Test.TUI.Sim.Util
 import UmbraVox.Chat.OutboundQueue (newQueue, maxQueueDepth, maxMessageAge)
 import UmbraVox.Chat.Session (initChatSession)
-import UmbraVox.Network.MDNS (MDNSPeer(..))
 import UmbraVox.Network.Transport.Loopback (newLoopbackPair)
 import UmbraVox.Network.TransportClass (AnyTransport(..), anyClose, anyRecv, anySend, TransportHandle(..))
 import UmbraVox.Crypto.Random (randomBytes)
 import UmbraVox.Storage.Anthony (openDB, closeDB, saveMessage, messageCount)
-import UmbraVox.TUI.Actions (startBrowse, startSettings)
+import UmbraVox.TUI.Actions (startSettings)
 import UmbraVox.TUI.Layout (calcLayout)
 import UmbraVox.TUI.Dialog
-    ( browseOverlayLines, overlayBounds, overlayCloseBounds, overlayScrollbarBounds, settingsOverlayLines
+    ( overlayBounds, overlayCloseBounds, overlayScrollbarBounds, settingsOverlayLines
     , helpOverlayLines, newConnOverlayLines, promptOverlayLines, wrapOverlayLines, overlayButtonAtLine
     , privacyOverlayLines
     )
@@ -46,21 +45,6 @@ runTests = do
         , testDlgHelpScrollbarDrag
         , testDlgHelpScrollbarClickIgnoresAdjacentColumn
         , testDlgWrapPreservesCloseHitRegion
-        , testDlgBrowseEscCloses
-        , testBrowseSearchPrompt
-        , testBrowseMouseFooterPrev
-        , testBrowseMouseFooterNext
-        , testBrowseMouseFooterClear
-        , testBrowseMouseFooterClose
-        , testBrowseScrollbarDrag
-        , testBrowseScrollKeyClampsAtBounds
-        , testBrowseDigitConnectsVisiblePeer
-        , testBrowseDigitClampsStalePage
-        , testBrowseInvalidDigitSetsStatus
-        , testBrowseOverlayFiltersByName
-        , testBrowseOverlayMatchesNameAndPubkeyTerms
-        , testBrowseOverlayPaginateTenPerPage
-        , testBrowseMouseSearchClickOpensPrompt
         , testDialogBlocksNormalInput
         -- Prompt dialog
         , testPromptTyping
@@ -198,238 +182,6 @@ testDlgWrapPreservesCloseHitRegion = do
     a <- assertEq "wrapped modal grows rendered row count" True (lineCount > length lines0)
     b <- assertEq "wrapped modal close button still hit-testable" True hit
     pure (a && b)
-
-testDlgBrowseEscCloses :: IO Bool
-testDlgBrowseEscCloses = do
-    st <- mkTestState; writeIORef (asDialogMode st) (Just DlgBrowse)
-    handleDialog st KeyEscape
-    dlg <- readIORef (asDialogMode st)
-    assertEq "DlgBrowse esc closes" True (isDlgNothing dlg)
-
-testBrowseSearchPrompt :: IO Bool
-testBrowseSearchPrompt = do
-    st <- mkTestState
-    startBrowse st
-    handleDialog st (KeyChar '/')
-    dlg <- readIORef (asDialogMode st)
-    assertEq "DlgBrowse slash opens prompt" True
-        (isDlgPromptWithSubstring "Search peers" dlg)
-
-testBrowseMouseFooterPrev :: IO Bool
-testBrowseMouseFooterPrev = do
-    st <- mkTestState
-    seedBrowsePeers st 12
-    startBrowse st
-    writeIORef (asBrowsePage st) 1
-    lines' <- browseOverlayLines st
-    let lineIx = length lines' - 1
-        line = lines' !! lineIx
-        (r0, c0, _, _) = overlayBounds calcTestLayout (length lines')
-        row = r0 + 1 + lineIx
-        col = c0 + 2 + findSubstringPos "[ Prev ]" line + 1
-    handleNormal st (KeyMouseLeft row col)
-    page <- readIORef (asBrowsePage st)
-    assertEq "DlgBrowse mouse footer prev decrements page" 0 page
-
-testBrowseMouseFooterNext :: IO Bool
-testBrowseMouseFooterNext = do
-    st <- mkTestState
-    seedBrowsePeers st 12
-    startBrowse st
-    lines' <- browseOverlayLines st
-    let lineIx = length lines' - 1
-        line = lines' !! lineIx
-        (r0, c0, _, _) = overlayBounds calcTestLayout (length lines')
-        row = r0 + 1 + lineIx
-        col = c0 + 2 + findSubstringPos "[ Next ]" line + 1
-    handleNormal st (KeyMouseLeft row col)
-    page <- readIORef (asBrowsePage st)
-    assertEq "DlgBrowse mouse footer next increments page" 1 page
-
-testBrowseMouseFooterClear :: IO Bool
-testBrowseMouseFooterClear = do
-    st <- mkTestState
-    writeIORef (asBrowseFilter st) "peer"
-    startBrowse st
-    lines' <- browseOverlayLines st
-    let lineIx = length lines' - 1
-        line = lines' !! lineIx
-        (r0, c0, _, _) = overlayBounds calcTestLayout (length lines')
-        row = r0 + 1 + lineIx
-        col = c0 + 2 + findSubstringPos "[ Clear ]" line + 1
-    handleNormal st (KeyMouseLeft row col)
-    q <- readIORef (asBrowseFilter st)
-    assertEq "DlgBrowse mouse footer clear resets filter" "" q
-
-testBrowseMouseFooterClose :: IO Bool
-testBrowseMouseFooterClose = do
-    st <- mkTestState
-    startBrowse st
-    lines' <- browseOverlayLines st
-    let lineIx = length lines' - 1
-        line = lines' !! lineIx
-        (r0, c0, _, _) = overlayBounds calcTestLayout (length lines')
-        row = r0 + 1 + lineIx
-        col = c0 + 2 + findSubstringPos "[ Close ]" line + 1
-    handleNormal st (KeyMouseLeft row col)
-    dlg <- readIORef (asDialogMode st)
-    assertEq "DlgBrowse mouse footer close closes dialog" True (isDlgNothing dlg)
-
-testBrowseScrollbarDrag :: IO Bool
-testBrowseScrollbarDrag = do
-    st <- mkTestState
-    let smallLay = calcLayout 16 80
-    writeIORef (asLayout st) smallLay
-    seedBrowsePeers st 24
-    startBrowse st
-    lines' <- browseOverlayLines st
-    let totalLines = length (wrapOverlayLines (overlayWrapWidthForTest smallLay) lines')
-    case overlayScrollbarBounds smallLay totalLines 0 of
-        Just (sbCol, _trackTop, trackBot) -> handleMouseDrag st trackBot sbCol
-        Nothing -> error "test: expected scrollbar bounds for a 16x80 overlay with 24 peers"
-    scroll <- readIORef (asDialogScroll st)
-    assertEq "DlgBrowse scrollbar drag updates scroll" True (scroll > 0)
-
-testBrowseScrollKeyClampsAtBounds :: IO Bool
-testBrowseScrollKeyClampsAtBounds = do
-    st <- mkTestState
-    seedBrowsePeers st 40
-    startBrowse st
-    sequence_ (replicate 200 (handleDialog st KeyDown))
-    lines' <- browseOverlayLines st
-    let totalLines = length (wrapOverlayLines (overlayWrapWidthForTest calcTestLayout) lines')
-        (_, _, _, h) = overlayBounds calcTestLayout totalLines
-        contentH = h - 2
-        maxOff = max 0 (totalLines - contentH)
-    offAfterDown <- readIORef (asDialogScroll st)
-    sequence_ (replicate 200 (handleDialog st KeyUp))
-    offAfterUp <- readIORef (asDialogScroll st)
-    a <- assertEq "DlgBrowse down-scroll clamps at max offset" maxOff offAfterDown
-    b <- assertEq "DlgBrowse up-scroll clamps at zero" 0 offAfterUp
-    pure (a && b)
-
-testBrowseDigitConnectsVisiblePeer :: IO Bool
-testBrowseDigitConnectsVisiblePeer = do
-    st <- mkTestState
-    writeIORef (cfgMDNSPeers (asConfig st))
-        [ MDNSPeer
-            { mdnsPubkey = BS.pack [0xAA, 0xBB]
-            , mdnsName = Just "peer-zero"
-            , mdnsIP = "127.0.0.1"
-            , mdnsPort = 19421
-            , mdnsLastSeen = 0
-            }
-        ]
-    startBrowse st
-    handleDialog st (KeyChar '0')
-    dlg <- readIORef (asDialogMode st)
-    status <- readIORef (asStatusMsg st)
-    ok1 <- assertEq "DlgBrowse digit closes" True (isDlgNothing dlg)
-    ok2 <- assertEq "DlgBrowse digit starts connect" True
-        ("Connecting via tcp to 127.0.0.1:19421" `prefixOf` status)
-    pure (ok1 && ok2)
-
-testBrowseDigitClampsStalePage :: IO Bool
-testBrowseDigitClampsStalePage = do
-    st <- mkTestState
-    writeIORef (cfgMDNSPeers (asConfig st))
-        [ MDNSPeer
-            { mdnsPubkey = BS.pack [0xAA, 0xBB]
-            , mdnsName = Just "peer-zero"
-            , mdnsIP = "127.0.0.1"
-            , mdnsPort = 19421
-            , mdnsLastSeen = 0
-            }
-        ]
-    writeIORef (asBrowsePage st) 3
-    startBrowse st
-    writeIORef (asBrowsePage st) 3
-    handleDialog st (KeyChar '0')
-    dlg <- readIORef (asDialogMode st)
-    status <- readIORef (asStatusMsg st)
-    page <- readIORef (asBrowsePage st)
-    ok1 <- assertEq "DlgBrowse stale page digit closes" True (isDlgNothing dlg)
-    ok2 <- assertEq "DlgBrowse stale page digit clamps page" 0 page
-    ok3 <- assertEq "DlgBrowse stale page digit starts connect" True
-        ("Connecting via tcp to 127.0.0.1:19421" `prefixOf` status)
-    pure (ok1 && ok2 && ok3)
-
-testBrowseInvalidDigitSetsStatus :: IO Bool
-testBrowseInvalidDigitSetsStatus = do
-    st <- mkTestState
-    writeIORef (cfgMDNSPeers (asConfig st))
-        [ MDNSPeer
-            { mdnsPubkey = BS.pack [0xAA]
-            , mdnsName = Just "peer-zero"
-            , mdnsIP = "127.0.0.1"
-            , mdnsPort = 19421
-            , mdnsLastSeen = 0
-            }
-        ]
-    startBrowse st
-    handleDialog st (KeyChar '9')
-    dlg <- readIORef (asDialogMode st)
-    status <- readIORef (asStatusMsg st)
-    ok1 <- assertEq "DlgBrowse invalid digit stays open" True (isDlgBrowse dlg)
-    ok2 <- assertEq "DlgBrowse invalid digit status" "No peer on slot 9 for the current page" status
-    pure (ok1 && ok2)
-
-testBrowseOverlayFiltersByName :: IO Bool
-testBrowseOverlayFiltersByName = do
-    st <- mkTestState
-    writeIORef (cfgMDNSPeers (asConfig st))
-        [ MDNSPeer (BS.pack [0xAA]) (Just "alpha-node") "127.0.0.1" 1111 0
-        , MDNSPeer (BS.pack [0xBB]) (Just "beta-node") "127.0.0.1" 2222 0
-        ]
-    writeIORef (asBrowseFilter st) "beta"
-    lines' <- browseOverlayLines st
-    let has needle = any (needle `isIn`) lines'
-    a <- assertEq "browse filter keeps matching peer" True (has "beta-node")
-    b <- assertEq "browse filter drops non-matching peer" False (has "alpha-node")
-    pure (a && b)
-
-testBrowseOverlayMatchesNameAndPubkeyTerms :: IO Bool
-testBrowseOverlayMatchesNameAndPubkeyTerms = do
-    st <- mkTestState
-    writeIORef (cfgMDNSPeers (asConfig st))
-        [ MDNSPeer (BS.pack [0xAA, 0x10]) (Just "alpha-node") "127.0.0.1" 1111 0
-        , MDNSPeer (BS.pack [0xBB, 0x22]) (Just "beta-node") "127.0.0.1" 2222 0
-        ]
-    writeIORef (asBrowseFilter st) "beta bb22"
-    lines' <- browseOverlayLines st
-    let has needle = any (needle `isIn`) lines'
-    a <- assertEq "browse combined query keeps matching peer" True (has "beta-node")
-    b <- assertEq "browse combined query drops non-matching peer" False (has "alpha-node")
-    pure (a && b)
-
-testBrowseOverlayPaginateTenPerPage :: IO Bool
-testBrowseOverlayPaginateTenPerPage = do
-    st <- mkTestState
-    let mkPeer i = MDNSPeer (BS.pack [fromIntegral i]) (Just ("peer-" ++ show i)) "127.0.0.1" (3000 + i) 0
-    writeIORef (cfgMDNSPeers (asConfig st)) (map mkPeer [0..11])
-    writeIORef (asBrowsePage st) 1
-    lines' <- browseOverlayLines st
-    let has needle = any (needle `isIn`) lines'
-    a <- assertEq "browse page 2 shows index 0" True (has "0. peer-10")
-    b <- assertEq "browse page 2 shows index 1" True (has "1. peer-11")
-    c <- assertEq "browse page 2 omits page 1 entries" False (has "0. peer-0")
-    pure (a && b && c)
-
-testBrowseMouseSearchClickOpensPrompt :: IO Bool
-testBrowseMouseSearchClickOpensPrompt = do
-    st <- mkTestState
-    startBrowse st
-    rawLines <- browseOverlayLines st
-    let lines' = wrapOverlayLines (overlayWrapWidthForTest calcTestLayout) rawLines
-        lineIx = findLineContaining "[ Search ]" lines'
-        line = lines' !! lineIx
-        (r0, c0, _, _) = overlayBounds calcTestLayout (length lines')
-        row = r0 + 1 + lineIx
-        col = c0 + 2 + findSubstringPos "[ Search ]" line + 1
-    handleNormal st (KeyMouseLeft row col)
-    dlg <- readIORef (asDialogMode st)
-    assertEq "DlgBrowse mouse search opens prompt" True
-        (isDlgPromptWithSubstring "Search peers" dlg)
 
 testDialogBlocksNormalInput :: IO Bool
 testDialogBlocksNormalInput = do

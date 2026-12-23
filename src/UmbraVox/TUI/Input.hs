@@ -12,9 +12,8 @@ module UmbraVox.TUI.Input
 import Control.Concurrent (threadDelay)
 import Control.Monad (void, when, unless, mfilter)
 import Data.Bits ((.&.))
-import qualified Data.ByteString as BS
-import Data.Char (isDigit, toLower, toUpper)
-import Data.List (findIndex, intercalate, isPrefixOf, isInfixOf)
+import Data.Char (toLower, toUpper)
+import Data.List (findIndex, intercalate, isPrefixOf)
 import Data.IORef (readIORef, writeIORef, modifyIORef')
 import qualified Data.Map.Strict as Map
 import System.IO (stdin, hReady)
@@ -31,9 +30,8 @@ import UmbraVox.TUI.Composer (whenComposer)
 import UmbraVox.TUI.Render (render, lockScreenLines, messagesSavedFlag)
 import UmbraVox.TUI.Menu (toggleMenu, handleMenu, openMenu, closeMenu, executeMenuItem)
 import UmbraVox.TUI.RuntimeCommand (runRuntimeCommand, wrapSelectionMarkersLink)
-import UmbraVox.TUI.PaginatedList (pageItemBySlot, pageMaxIndex, slicePage, psPage)
 import UmbraVox.TUI.Dialog
-    ( browseOverlayLines, overlayBounds, overlayCloseBounds
+    ( overlayBounds, overlayCloseBounds
     , DialogView(..), dialogView, viewRowAt, viewButtonAt, viewFooterAt
     , overlayScrollbarBounds, settingsOverlayLines
     , helpOverlayLines, aboutOverlayLines, newConnOverlayLines
@@ -70,7 +68,6 @@ import UmbraVox.TUI.RichText
     , richCursorLineIndex, richCursorTextDisplayCol
     )
 import qualified UmbraVox.TUI.RichText as RichText
-import UmbraVox.Network.MDNS (MDNSPeer(..))
 import UmbraVox.Protocol.Encoding (splitOn, parseHostPort)
 import UmbraVox.Network.LiveRelay.Protocol (RelayEntry, renderRelayEntry)
 
@@ -347,7 +344,6 @@ dialogLines _  (DlgFull _) = pure []
 dialogLines _  DlgNewConn = pure newConnOverlayLines
 dialogLines st DlgKeys = keysOverlayLines st
 dialogLines st DlgAnnouncedRelays = announcedRelaysOverlayLines st
-dialogLines st DlgBrowse = browseOverlayLines st
 dialogLines st DlgRegenKey = do
     checked <- readIORef (asRegenCheckbox st)
     regenKeyOverlayLines checked
@@ -531,14 +527,11 @@ dialogButtons st dlg = own ++ [("close", closeDialog st) | dlg /= DlgExportWarn]
   where
     cancel = ("cancel", closeDialog st)
     own = case dlg of
-        DlgBrowse ->
-            [ ("prev", stepBrowsePage st (-1)), ("next", stepBrowsePage st 1)
-            , ("search", openBrowseSearchPrompt st), ("clear", clearBrowseSearch st) ]
         DlgNewConn ->
             [ ("private", handleNewConnDlg st (KeyChar '1')), ("single", handleNewConnDlg st (KeyChar '2'))
             , ("group", handleNewConnDlg st (KeyChar '3')), cancel ]
         DlgKeys ->
-            [ ("regenerate (f5)", runRuntimeCommand st CmdOpenRegenKey)
+            [ ("regenerate (r)", runRuntimeCommand st CmdOpenRegenKey)
             , ("export keys", runRuntimeCommand st CmdOpenExportWarn)
             , ("import keys", runRuntimeCommand st CmdOpenImportKey) ]
         DlgAnnouncedRelays ->
@@ -569,9 +562,6 @@ dialogBodyClick st dlg view rawLines row col =
             let raw = rawLines !! ix
                 key = lineOptionKey raw
             case dlg of
-                DlgBrowse -> case key of
-                    Just c -> selectBrowsePeerByDigit st c
-                    Nothing -> when ("Search:" `isInfixOf` raw) (openBrowseSearchPrompt st)
                 DlgSettings
                     | ix == 0, Just (_, label) <- viewButtonAt view row col -> handleSettingsTabClick st label
                     | otherwise -> mapM_ (handleSettingsDlg st . KeyChar) key
@@ -1146,7 +1136,6 @@ handleDialog st key = do
             _ -> pure ()
         -- Interactive dialogs: scroll keys are intercepted for Up/Down only;
         -- PageUp/PageDown are passed through to dialog-specific handlers.
-        Just DlgBrowse   -> handleScrollableInteractive st key (handleBrowseDlg st key)
         Just DlgSettings -> handleScrollableInteractive st key (handleSettingsDlg st key)
         Just DlgNewConn  -> handleScrollableInteractive st key (handleNewConnDlg st key)
         Just DlgRegenKey -> handleScrollableInteractive st key (handleRegenKeyDlg st key)
@@ -1719,23 +1708,6 @@ shiftSettingsTab st delta = do
     let maxIx = length settingsTabLabels - 1
     modifyIORef' (asDialogTab st) (\ix -> max 0 (min maxIx (ix + delta)))
 
-handleBrowseDlg :: AppState -> InputEvent -> IO ()
-handleBrowseDlg st key = case key of
-    KeyEscape -> closeDialog st
-    KeyLeft -> stepBrowsePage st (-1)
-    KeyRight -> stepBrowsePage st 1
-    KeyPageUp -> stepBrowsePage st (-1)
-    KeyPageDown -> stepBrowsePage st 1
-    KeyChar '/' -> openBrowseSearchPrompt st
-    KeyChar 's' -> openBrowseSearchPrompt st
-    KeyChar 'S' -> openBrowseSearchPrompt st
-    KeyChar 'c' -> clearBrowseSearch st
-    KeyChar 'C' -> clearBrowseSearch st
-    KeyChar c
-        | isDigit c -> selectBrowsePeerByDigit st c
-        | otherwise -> pure ()
-    _ -> pure ()
-
 handleNewConnDlg :: AppState -> InputEvent -> IO ()
 -- 1 = Private (secure notes, local only)
 handleNewConnDlg st (KeyChar '1') = do
@@ -1782,89 +1754,3 @@ openGroupPrompt st = do
 
 strip' :: String -> String
 strip' = dropWhile (== ' ')
-
-browsePageSize :: Int
-browsePageSize = 10
-
-stepBrowsePage :: AppState -> Int -> IO ()
-stepBrowsePage st delta = do
-    page <- clampedBrowsePage st
-    maxPage <- browseMaxPage st
-    writeIORef (asBrowsePage st) (max 0 (min maxPage (page + delta)))
-
-openBrowseSearchPrompt :: AppState -> IO ()
-openBrowseSearchPrompt st = do
-    current <- readIORef (asBrowseFilter st)
-    writeIORef (asDialogBuf st) current
-    writeIORef (asDialogMode st) (Just (DlgPrompt "Search peers (name and/or pubkey)" $ \val -> do
-        writeIORef (asBrowseFilter st) val
-        writeIORef (asBrowsePage st) 0
-        writeIORef (asDialogMode st) (Just DlgBrowse)))
-
-clearBrowseSearch :: AppState -> IO ()
-clearBrowseSearch st = do
-    writeIORef (asBrowseFilter st) ""
-    writeIORef (asBrowsePage st) 0
-
-selectBrowsePeerByDigit :: AppState -> Char -> IO ()
-selectBrowsePeerByDigit st c = do
-    let idx = fromEnum c - fromEnum '0'
-    peers <- filteredBrowsePeers st
-    page <- clampedBrowsePage st
-    case pageItemBySlot browsePageSize page idx peers of
-        Just peer -> do
-            runRuntimeCommand st (CmdConnectPeer (mdnsIP peer) (Just (mdnsPort peer)))
-            closeDialog st
-        Nothing ->
-            setStatus st ("No peer on slot " ++ [c] ++ " for the current page")
-
-clampedBrowsePage :: AppState -> IO Int
-clampedBrowsePage st = do
-    page <- readIORef (asBrowsePage st)
-    peers <- filteredBrowsePeers st
-    let page' = psPage (slicePage browsePageSize page peers)
-    when (page' /= page) $
-        writeIORef (asBrowsePage st) page'
-    pure page'
-
-browseMaxPage :: AppState -> IO Int
-browseMaxPage st = do
-    peers <- filteredBrowsePeers st
-    pure (pageMaxIndex browsePageSize peers)
-
-filteredBrowsePeers :: AppState -> IO [MDNSPeer]
-filteredBrowsePeers st = do
-    peers <- readIORef (cfgMDNSPeers (asConfig st))
-    needles <- queryTerms <$> readIORef (asBrowseFilter st)
-    pure $
-        if null needles
-            then peers
-            else filter (peerMatches needles) peers
-
-peerMatches :: [String] -> MDNSPeer -> Bool
-peerMatches needles peer =
-    all (\needle -> any (contains needle) haystacks) needles
-  where
-    haystacks =
-        [ map toLower (maybe "" id (mdnsName peer))
-        , map toLower (hexLower (mdnsPubkey peer))
-        ]
-    contains sub s = any (isPrefixOf sub) (tails s)
-
-    tails [] = [[]]
-    tails xs@(_:rest) = xs : tails rest
-
-    hexLower = concatMap byteHex . BS.unpack
-    byteHex b =
-        let digits = "0123456789abcdef"
-            hi = digits !! fromIntegral (b `div` 16)
-            lo = digits !! fromIntegral (b `mod` 16)
-        in [hi, lo]
-
-queryTerms :: String -> [String]
-queryTerms =
-    words . map normalize
-  where
-    normalize c
-        | c `elem` [',', ':', ';'] = ' '
-        | otherwise = toLower c

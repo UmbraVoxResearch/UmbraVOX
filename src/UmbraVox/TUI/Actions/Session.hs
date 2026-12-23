@@ -19,11 +19,9 @@ import qualified Data.ByteString as BS
 import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef, writeIORef, modifyIORef')
 import qualified Data.Map.Strict as Map
 import Data.Time.Clock.POSIX (getPOSIXTime)
-import Data.Word (Word8, Word64)
-import System.Directory (doesFileExist, canonicalizePath, getHomeDirectory)
+import Data.Word (Word64)
 import Data.List (isPrefixOf)
 import Data.Maybe (isJust)
-import UmbraVox.App.SessionTrust (sessionPeerVerified)
 import UmbraVox.App.Defaults (maxHeldPerRequest, maxPendingRequests)
 import UmbraVox.App.RuntimeLog (logEvent)
 import UmbraVox.App.KnockKeys (isBlockedFingerprint)
@@ -495,44 +493,13 @@ sendCurrentMessage st = do
         sid' <- localSenderId cfg
         case row of
           Nothing -> rowBlock st row >>= mapM_ (setStatusLocal st)
-          Just (sid, si) -> do
-            refusal <- sendRefusal st sid si buf
-            if isJust refusal then mapM_ (setStatusLocal st) refusal
-            else if isPfx "/file " buf then do
-                let path = drop 6 buf
-                exists <- doesFileExist path
-                if exists then do
-                    canonPath <- canonicalizePath path
-                    homeDir   <- getHomeDirectory
-                    cwd       <- canonicalizePath "."
-                    let allowed = homeDir `isPrefixOf` canonPath
-                                  || cwd   `isPrefixOf` canonPath
-                    if not allowed
-                        then setStatusLocal st "Access denied: file must be under home or working directory"
-                        else do
-                            contents <- BS.readFile canonPath
-                            result <- sendOrQueue cfg sid sid' si (encodeFilePayload canonPath contents)
-                            case result of
-                                SendUnavailable ->
-                                    setStatusLocal st ("Session offline; reconnect required for " ++ siPeerName si)
-                                _ -> do
-                                    when (result == SendQueued) $ setStatusLocal st
-                                        ("Queued until " ++ siPeerName si ++ "'s first message")
-                                    now <- timestamp
-                                    modifyIORef' (siHistory si)
-                                        (("["++now++"] You: [sent file "++canonPath++"]"):)
-                                    logEvent cfg "message.send.file"
-                                        [ ("session_id", show sid)
-                                        , ("peer", siPeerName si)
-                                        , ("path", canonPath)
-                                        , ("bytes", show (BS.length contents))
-                                        ]
-                                    writeIORef (asInputBuf st) ""
-                                    writeIORef (asInputCursor st) 0
-                                    writeIORef (asChatScroll st) 0
-                                    persistSent cfg sid si buf
-                else setStatusLocal st "File not found"
-            else sendText st sid sid' si buf
+          Just (sid, si)
+            -- A file line holds a local path; no file is sent (attachments
+            -- are outside the MVP), so the line never leaves as text either.
+            | isPfx "/file " buf -> setStatusLocal st "UmbraVOX sends no files: nothing was sent"
+            | otherwise -> do
+                refusal <- rowBlock st (Just (sid, si))
+                maybe (sendText st sid sid' si buf) (setStatusLocal st) refusal
 
 -- | Send the composed line to the selected session.
 sendText :: AppState -> SessionId -> BS.ByteString -> SessionInfo -> String -> IO ()
@@ -556,16 +523,6 @@ sendText st sid sid' si buf = do
             writeIORef (asInputCursor st) 0
             writeIORef (asChatScroll st) 0
             persistSent cfg sid si buf
-
--- | Why this text is not sent, if it is not.
-sendRefusal :: AppState -> SessionId -> SessionInfo -> String -> IO (Maybe String)
-sendRefusal st sid si buf = do
-    verified <- sessionPeerVerified (asConfig st) sid
-    -- Owner decision 2026-12-18 (CONTACT-CARD.md W7): no file goes to an
-    -- UNVERIFIED peer.
-    if isPfx "/file " buf && isJust (siTransport si) && not verified
-        then pure (Just "Files go only to verified contacts: compare fingerprints, then Verify")
-        else rowBlock st (Just (sid, si))
 
 -- | Save a sent message where saving is on; the notes are never saved.
 persistSent :: AppConfig -> SessionId -> SessionInfo -> String -> IO ()
@@ -693,21 +650,10 @@ markSessionOffline cfg sid = do
             let si' = si { siTransport = Nothing, siRecvTid = Nothing }
             writeIORef (cfgSessions cfg) (Map.insert sid si' sessions)
 
-encodeFilePayload :: FilePath -> BS.ByteString -> BS.ByteString
-encodeFilePayload path contents = encodeStringUtf8 ("/file:" ++ path ++ ":") <> contents
-
+-- | The history text of a received payload.  A file payload (an older or
+-- hostile peer) is one fixed line: nothing of its path or contents is shown,
+-- logged or written.
 payloadHistoryText :: BS.ByteString -> Either String String
 payloadHistoryText payload
-    | filePrefix `BS.isPrefixOf` payload =
-        case BS.break (== fileSep) (BS.drop (BS.length filePrefix) payload) of
-            (pathBs, rest) ->
-                case BS.uncons rest of
-                    Just (_, contents) -> do
-                        path <- decodeUtf8String pathBs
-                        pure ("[received file " ++ path ++ " (" ++ show (BS.length contents) ++ " bytes)]")
-                    Nothing -> decodeUtf8String payload
+    | encodeStringUtf8 "/file:" `BS.isPrefixOf` payload = Right "[a file was sent; this version takes no files]"
     | otherwise = decodeUtf8String payload
-  where
-    filePrefix = encodeStringUtf8 "/file:"
-    fileSep :: Word8
-    fileSep = 58

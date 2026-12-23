@@ -1,3 +1,11 @@
+Files and the old Browse dialog removed, user guide in the package (2026-12-23; UNRELEASED)
+- Security: file sending is removed. "/file" sent the full path of the file,
+  with home folder and user name, to the peer, and the contents were discarded
+  on arrival. A "/file" line now stays in the box and is not sent.
+- The unused Browse dialog is removed, Help lists the keys that work, and
+  unlocking has its own passphrase prompt.
+- The package holds the user guide (share/doc/umbravox/USER-GUIDE.md).
+
 Findable DHT node, off by default (D22-06; queue A5; UNRELEASED)
 - New setting (Privacy panel a; no option or config key): nodes check your DHT
   port at the address you connected from and, when it answers, list you and

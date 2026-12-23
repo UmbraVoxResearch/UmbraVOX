@@ -268,8 +268,6 @@ testRestoredOfflineSessionsFailClosedOnSend = withDB "umbravox-startup-restored-
     inputScrollRef <- newIORef 0
     statusRef <- newIORef ""
     dialogModeRef <- newIORef Nothing
-    browsePageRef <- newIORef 0
-    browseFilterRef <- newIORef ""
     layoutRef <- newIORef (calcLayout 40 120)
     contactScrollRef <- newIORef 0
     termSizeRef <- newIORef (40, 120)
@@ -292,7 +290,7 @@ testRestoredOfflineSessionsFailClosedOnSend = withDB "umbravox-startup-restored-
     richTextRef <- newIORef True
     let st = AppState cs selectedRef focusRef inputRef dialogBufRef richTextRef inputCursorRef
             chatScrollRef inputScrollRef
-            statusRef dialogModeRef browsePageRef browseFilterRef
+            statusRef dialogModeRef
             layoutRef contactScrollRef termSizeRef menuOpenRef menuIndexRef
             dialogTabRef renderTokenRef regenCheckboxRef dialogScrollRef selectionStartRef
             showIdentityRef

@@ -1,28 +1,41 @@
 -- SPDX-License-Identifier: Apache-2.0
 -- | Tests for UmbraVox.TUI.Actions
 -- Most functions in Actions are IO-heavy (session management, terminal control).
--- We test the isPfx-based /file command detection logic and other testable behaviors.
+-- The refusal of file lines and payloads, and other testable behaviors.
 module Test.TUI.Actions (runTests) where
 
-import Data.IORef (readIORef, writeIORef)
-import System.Directory (canonicalizePath, createDirectoryIfMissing, doesFileExist, removeFile)
-import Test.Util (assertEq)
-import Test.TUI.Sim.Util (mkTestState, addTestSession, addTestSessionWithHistory, isDlgNothing, isDlgPrompt)
-import UmbraVox.TUI.Render (isPfx)
-import UmbraVox.TUI.Actions.Export (startExport, exportToPath, startImport)
-import UmbraVox.TUI.Types (asConfig, asDialogMode, asSelected, asStatusMsg, cfgSessions, siHistory, DialogMode(..))
+import Control.Concurrent (threadDelay)
+import Control.Concurrent.MVar (MVar, newEmptyMVar, takeMVar)
+import Control.Exception (evaluate)
+import qualified Data.ByteString as BS
+import qualified Data.ByteString.Char8 as BC
+import Data.IORef (IORef, modifyIORef', newIORef, readIORef, writeIORef)
+import Data.List (isInfixOf)
 import qualified Data.Map.Strict as Map
+import System.Directory (canonicalizePath, createDirectoryIfMissing, doesFileExist, removeFile)
+import System.FilePath ((</>))
+import Test.Harness (TestClient(..), clientSend, createClientPair, handshakeClients)
+import Test.Util (assertEq, getProjectTmpDir)
+import Test.TUI.Sim.Util
+    (mkTestState, addTestContact, addTestSession, addTestSessionWithHistory, isDlgNothing, isDlgPrompt)
+import UmbraVox.Chat.Session (initChatSession)
+import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
+import UmbraVox.Identity.Pin (Fingerprint(..), identityFingerprint)
+import UmbraVox.Network.TransportClass (AnyTransport(..), TransportHandle(..))
+import UmbraVox.TUI.Actions.Export (startExport, exportToPath, startImport)
+import UmbraVox.TUI.Actions.Session (addSecureNotes, addSession, addSessionFor, sendCurrentMessage)
+import UmbraVox.TUI.Draft (selectSession, syncComposer)
+import UmbraVox.TUI.Handshake (genIdentity)
+import UmbraVox.TUI.Types
 
 runTests :: IO Bool
 runTests = do
     putStrLn "Test.TUI.Actions"
     putStrLn (replicate 40 '-')
     results <- sequence
-        [ testFileCommandDetection
-        , testFileCommandNoMatch
-        , testFileCommandEmpty
-        , testFileCommandPartial
-        , testFileCommandExact
+        [ testFileLineSendsNothing
+        , testFileLineInNotes
+        , testReceivedFilePayload
         , testStartExportRejectsNegativeSelection
         , testExportToPathRejectsNegativeSelectionCallback
         , testStartImportRejectsNegativeSelection
@@ -30,28 +43,110 @@ runTests = do
         ]
     pure (and results)
 
--- sendCurrentMessage uses isPfx "/file " to detect file sends.
--- We test that logic here since it's the core pure decision in Actions.
+-- Finding:       "/file PATH" was offered in every build, the strict one
+--                included, although the first production profile excludes
+--                attachments (doc/SECURE-MVP.md).
+-- Vulnerability: the payload named the sender's full canonical path (home
+--                folder, user name) to the peer; the receiver dropped the
+--                contents and showed that path.
+-- Fix:           no file is sent: the line stays in the box with a status.
+--                A received "/file:" payload is one fixed history line.
+-- Verified:      the three tests below.
 
-testFileCommandDetection :: IO Bool
-testFileCommandDetection = assertEq "isPfx /file detects file command"
-    True (isPfx "/file " "/file /tmp/test.txt")
+noFilesStatus :: String
+noFilesStatus = "UmbraVOX sends no files: nothing was sent"
 
-testFileCommandNoMatch :: IO Bool
-testFileCommandNoMatch = assertEq "isPfx /file rejects normal message"
-    False (isPfx "/file " "hello world")
+-- | A transport that records what is sent; a read waits for ever.
+data Recorder = Recorder (IORef [BS.ByteString]) (MVar ())
 
-testFileCommandEmpty :: IO Bool
-testFileCommandEmpty = assertEq "isPfx /file rejects empty"
-    False (isPfx "/file " "")
+instance TransportHandle Recorder where
+    thSend (Recorder sent _) bs = modifyIORef' sent (++ [bs])
+    thRecv (Recorder _ never) _ = takeMVar never >> pure BS.empty
+    thClose _ = pure ()
+    thInfo _ = "recorder"
 
-testFileCommandPartial :: IO Bool
-testFileCommandPartial = assertEq "isPfx /file rejects partial"
-    False (isPfx "/file " "/file")
+-- | A file line to a VERIFIED contact (the one case that used to send):
+-- nothing reaches the transport, the draft stays, no path in log or history.
+testFileLineSendsNothing :: IO Bool
+testFileLineSendsNothing = do
+    st <- mkTestState
+    let cfg = asConfig st
+    logPath <- (</> "tui-actions-file.log") <$> getProjectTmpDir
+    writeFile logPath ""
+    writeIORef (cfgDebugLogPath cfg) logPath
+    writeIORef (cfgDebugLogging cfg) True
+    writeIORef (cfgEphemeral cfg) False
+    genIdentity >>= writeIORef (cfgIdentity cfg) . Just
+    peer <- genIdentity
+    contact <- addTestContact st peer
+    mFp <- identityFingerprint (ikEd25519Public peer) (ikX25519Public peer)
+    session <- initChatSession (BS.replicate 32 1) (BS.replicate 32 2) (ikX25519Public peer)
+    case (contact, mFp, session) of
+        (True, Just (Fingerprint fp), Just cs) -> do
+            sent <- newIORef []
+            never <- newEmptyMVar
+            sid <- addSessionFor cfg (AnyTransport (Recorder sent never)) cs "peer" (Just fp)
+            _ <- syncComposer st
+            selectSession st sid
+            before <- length <$> readIORef sent
+            path <- canonicalizePath "UmbraVox.cabal"
+            let line = "/file " ++ path
+            writeIORef (asInputBuf st) line
+            sendCurrentMessage st
+            after <- length <$> readIORef sent
+            draft <- readIORef (asInputBuf st)
+            status <- readIORef (asStatusMsg st)
+            history <- maybe (pure []) (readIORef . siHistory) . Map.lookup sid =<< readIORef (cfgSessions cfg)
+            logged <- readFile logPath
+            _ <- evaluate (length logged)
+            a <- assertEq "file line: nothing reaches the transport" before after
+            b <- assertEq "file line: the draft stays" line draft
+            c <- assertEq "file line: status" noFilesStatus status
+            d <- assertEq "file line: no path in the history or the log" (False, False)
+                (any (path `isInfixOf`) history, path `isInfixOf` logged)
+            pure (a && b && c && d)
+        _ -> assertEq "file line: set up" True False
 
-testFileCommandExact :: IO Bool
-testFileCommandExact = assertEq "isPfx /file with just space"
-    True (isPfx "/file " "/file ")
+-- | A row with no transport (the notes): the same refusal.
+testFileLineInNotes :: IO Bool
+testFileLineInNotes = do
+    st <- mkTestState
+    addSecureNotes st
+    writeIORef (asInputBuf st) "/file /nowhere/at/all"
+    sendCurrentMessage st
+    draft <- readIORef (asInputBuf st)
+    status <- readIORef (asStatusMsg st)
+    assertEq "file line in the notes: kept, refused" ("/file /nowhere/at/all", noFilesStatus) (draft, status)
+
+-- | A "/file:" payload of an older or hostile peer: one fixed line, no
+-- path, no contents, and the next message still arrives.
+testReceivedFilePayload :: IO Bool
+testReceivedFilePayload = do
+    st <- mkTestState
+    let cfg = asConfig st
+    traffic <- newIORef []
+    (alice, bob) <- createClientPair traffic
+    handshakeClients alice bob
+    bobSession <- readIORef (tcSession bob)
+    case bobSession of
+        Nothing -> assertEq "file payload: handshake" True False
+        Just cs -> do
+            sid <- addSession cfg (tcTransport bob) cs "alice"
+            histRef <- siHistory . (Map.! sid) <$> readIORef (cfgSessions cfg)
+            clientSend alice (BC.pack "/file:/home/someone/secret.txt:TOPSECRET")
+            clientSend alice (BC.pack "still here")
+            history <- reverse <$> waitLines histRef (200 :: Int)
+            let body = drop 2 . dropWhile (/= ']')
+            a <- assertEq "file payload: one fixed line, then the next message"
+                [ "Peer: [a file was sent; this version takes no files]", "Peer: still here" ]
+                (map body history)
+            b <- assertEq "file payload: no path and no contents" False
+                (any (\l -> "secret" `isInfixOf` l || "TOPSECRET" `isInfixOf` l) history)
+            pure (a && b)
+  where
+    waitLines ref n = do
+        ls <- readIORef ref
+        if length ls >= 2 || n <= 0 then pure ls else threadDelay 10000 >> waitLines ref (n - 1)
 
 testStartExportRejectsNegativeSelection :: IO Bool
 testStartExportRejectsNegativeSelection = do

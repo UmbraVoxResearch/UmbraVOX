@@ -14,7 +14,6 @@ data RuntimeEvent
     | EventSetDialog (Maybe DialogMode)
     | EventSetInput String
     | EventSetDialogTab Int
-    | EventResetBrowse
     deriving stock (Eq, Show)
 
 applyRuntimeEvent :: AppState -> RuntimeEvent -> IO ()
@@ -34,9 +33,6 @@ applyRuntimeEvent st evt =
             >> writeIORef (asInputScroll st) 0
         EventSetDialogTab tabIx ->
             writeIORef (asDialogTab st) tabIx
-        EventResetBrowse -> do
-            writeIORef (asBrowsePage st) 0
-            writeIORef (asBrowseFilter st) ""
 
 applyRuntimeEvents :: AppState -> [RuntimeEvent] -> IO ()
 applyRuntimeEvents st evts = forM_ evts (applyRuntimeEvent st)

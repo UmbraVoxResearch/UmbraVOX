@@ -74,7 +74,8 @@ testMenuBar = do
 testDocs :: IO Bool
 testDocs = do
     results <- forM
-        [ "README.md", "doc/QUICKSTART.md", "packaging/linux-x86_64/INSTALL.txt", "scripts/dist-package-linux.sh" ]
+        [ "README.md", "doc/QUICKSTART.md", "doc/USER-GUIDE.md", "packaging/linux-x86_64/INSTALL.txt"
+        , "scripts/dist-package-linux.sh" ]
         (\path -> do
             text <- readFile path
             let plain = filter (/= '*') text

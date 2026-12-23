@@ -22,9 +22,9 @@ module UmbraVox.TUI.Dialog
     , DialogView(..), dialogView, viewLineAt, viewRowAt, viewButtonAt, viewFooterAt
     , helpOverlayLines, aboutOverlayLines, newConnOverlayLines
     , renderHelpOverlay, renderAboutOverlay, renderNewConnOverlay, renderVerifyOverlay
-    , renderSettingsOverlay, renderKeysOverlay, renderBrowseOverlay
+    , renderSettingsOverlay, renderKeysOverlay
     , keysOverlayLines, verifyOverlayLines, promptOverlayLines
-    , settingsOverlayLines, browseOverlayLines
+    , settingsOverlayLines
     , regenKeyOverlayLines, renderRegenKeyOverlay
     , exportWarnOverlayLines, exportKeysOverlayLines
     , privacyOverlayLines, privacySettingLabel
@@ -43,7 +43,6 @@ module UmbraVox.TUI.Dialog
     , bridgeContactsOverlayLines
     , renderBridgeContactsOverlay
     , discoverySourceLabel
-    , peerSourceTag
     ) where
 
 import Control.Monad (forM_, when)
@@ -66,17 +65,14 @@ import UmbraVox.Plugin.Types (PluginRegistry)
 import UmbraVox.Network.ProviderCatalog
     ( CachedTransportProvider, ProviderClass(..), ctpInherits, ctpLoadStatus
     , ctpManifest, ctpProvider, pmfEndpointTag, pmfStatusTag
-    , providerEndpointSchema, providerIdLabel, providerLoadStatusLabel
-    , renderProviderEndpoint, tpClass, tpName
+    , providerIdLabel, providerLoadStatusLabel, tpClass, tpName
     )
-import UmbraVox.Network.ProviderRuntime (activeRuntimeProvider)
 import UmbraVox.Network.DHT (DHTState(..))
 import UmbraVox.App.Findable (findableState, findableText)
 import UmbraVox.Network.DHT.Service (DHTService(..))
 import UmbraVox.Network.DHT.Stem (publicationHold, publishHoldText)
 import UmbraVox.Network.Discovery (DiscoveryManager(..), DiscoverySource(..))
 import UmbraVox.Network.LiveRelay.Protocol (RelayEntry(..))
-import UmbraVox.Network.PeerManager (PeerInfo(..), PeerSource(..), getActivePeers)
 import qualified Data.Set as Set
 import qualified UmbraVox.Version
 import UmbraVox.TUI.Types
@@ -87,7 +83,6 @@ import UmbraVox.App.Nearby (nearbyRemaining, timeLeft)
 import UmbraVox.TUI.Terminal (goto, setFg, resetSGR, bold, padR, csi)
 import UmbraVox.TUI.Layout (dropdownCol)
 import UmbraVox.TUI.Constants (maxOverlayW)
-import UmbraVox.TUI.PaginatedList (slicePage, psItems, psPage, psTotalPages)
 import UmbraVox.TUI.Text (displayWidth, trimToWidth, splitAtWidth)
 import UmbraVox.Protocol.QRCode (generateSafetyNumber, renderSafetyNumber,
                                     renderFingerprint, generateQRCode, renderQRCode)
@@ -97,7 +92,6 @@ import UmbraVox.TUI.EmojiPicker
     ( emojiCategories, emojiByCategory, searchEmoji
     , emojiPage, emojiPageCount, selectorKeys
     )
-import UmbraVox.Network.MDNS (MDNSPeer(..))
 import qualified Data.Map.Strict as Map
 import qualified Data.ByteString as BS
 import UmbraVox.Protocol.Encoding (renderHostPort)
@@ -491,27 +485,28 @@ helpOverlayLines =
     , "   PgUp / PgDn      Scroll chat history one screen at a time"
     , "   Enter            Send message (Chat pane) / open session (Contacts pane)"
     , "   Backspace        Delete last character in input"
-    , "   Esc              Close dialog, dismiss menu, or clear input"
+    , "   Esc              Close dialog or dismiss menu"
     , ""
-    , " Menu bar  (F-keys or underlined letter)"
-    , "   F1 / H           Help overlay (this screen)"
-    , "   F2 / P           Preferences  (settings, toggle rich text)"
-    , "   F3 / I           " ++ identityMenuHelp
+    , " Menu bar  (F-keys or click)"
+    , "   F1               Help menu  (this screen, about)"
+    , "   F2               Preferences  (settings, privacy, toggle rich text)"
+    , "   F3               " ++ identityMenuHelp
     , "   F4               Contacts menu  (add, requests, verify, remove)"
-    , "   Q                Quit UmbraVOX"
+    , "   F5               Privacy and Connectivity panel"
+    , "   Left / Right     Move between open menus"
+    , "   Click Q Quit     Quit UmbraVOX"
     , ""
     , " Lock"
     , "   Ctrl+L / F3 > Lock / Privacy panel x"
     , "                    Stop the network, close every session and clear the"
     , "                    keys until the passphrase is entered again"
-    , "   Left / Right     Navigate open menu items"
     , ""
     , " Keyboard shortcuts"
     , "   Ctrl+N           Start a new connection"
     ]
     ++ ["   Ctrl+G           Open group chat" | capabilityAllowed CapGroups]
     ++
-    [ "   Ctrl+Q           Quit immediately"
+    [ "   Ctrl+Q / Ctrl+D  Quit immediately"
     , ""
     , "[ Close ]" ]
   where
@@ -1161,9 +1156,9 @@ keysOverlayLines st = do
 keysDialogActions :: [String]
 keysDialogActions
     | capabilityAllowed CapIdentityExport =
-        ["[ Regenerate (F5) ]  [ Export Keys ]  [ Import Keys ]  [ Close ]"]
+        ["[ Regenerate (r) ]  [ Export Keys ]  [ Import Keys ]  [ Close ]"]
     | otherwise =
-        ["[ Regenerate (F5) ]  [ Close ]"]
+        ["[ Regenerate (r) ]  [ Close ]"]
 
 exportWarnOverlayLines :: Bool -> [String]
 exportWarnOverlayLines checked =
@@ -1346,101 +1341,6 @@ privacyPathText :: ReachMode -> PathMode -> String
 privacyPathText Penumbra _ = "relays only (relay-only)"
 privacyPathText _ DirectFirst = "direct first, relays as backup"
 privacyPathText _ DirectOnly = "direct only (no relay)"
-
-browseOverlayLines :: AppState -> IO [String]
-browseOverlayLines st = do
-    peers <- readIORef (cfgMDNSPeers (asConfig st))
-    query <- readIORef (asBrowseFilter st)
-    page <- readIORef (asBrowsePage st)
-    mdnsOn <- readIORef (cfgMDNSEnabled (asConfig st))
-    discSources <- readIORef (cfgDiscoverySources (asConfig st))
-    pmPeers <- getActivePeers (cfgPeerManager (asConfig st))
-    let filtered = filter (browseMatches query) peers
-        pageSlice = slicePage 10 page filtered
-        page' = psPage pageSlice
-        totalPages = psTotalPages pageSlice
-        visible = psItems pageSlice
-        runtimeProvider = activeRuntimeProvider
-        discCount = Set.size discSources
-    let header = [ "Discovered peers (D:" ++ show discCount ++ " sources active):"
-                 , "  Provider: " ++ providerIdLabel runtimeProvider
-                    ++ "  |  Endpoint: " ++ providerEndpointSchema runtimeProvider
-                 , "  Find Nearby: " ++ (if mdnsOn then "ON" else "OFF")
-                 , "  Search: " ++ if null query then "(none)" else query
-                 , "  Page: " ++ show (page' + 1) ++ "/" ++ show totalPages
-                 , "" ]
-        peerLines = if null filtered && null pmPeers
-            then ["  (no peers discovered yet)"
-                 , ""
-                 , "  Make sure Find Nearby is on,"
-                 , "  or adjust the current search filter." ]
-            else concatMap fmtPeer visible
-                 ++ (if not (null pmPeers) then
-                        ["", "  Managed peers:"]
-                        ++ concatMap fmtManagedPeer (zip [0 :: Int ..] pmPeers)
-                     else [])
-        fmtPeer (i, p) =
-            [ "  " ++ show i ++ ". "
-                ++ peerDisplayName p
-                ++ "  "
-                ++ renderProviderEndpoint runtimeProvider (mdnsIP p) (mdnsPort p)
-                ++ "  "
-                ++ take 16 (pubkeyHex p)
-                ++ "  [nearby]"
-            ]
-        fmtManagedPeer (_, pi') =
-            [ "    " ++ piAddress pi'
-                ++ "  " ++ peerSourceTag (piSource pi')
-                ++ "  score:" ++ show (piScore pi')
-            ]
-    pure $
-        header ++ peerLines ++
-        [ ""
-        , "  0-9 connect  / \8592/\8594 page"
-        , "[ Prev ]  [ Next ]  [ Search ]  [ Clear ]  [ Close ]"
-        ]
-
-renderBrowseOverlay :: Layout -> AppState -> Int -> IO ()
-renderBrowseOverlay lay st scrollOff = do
-    lns <- browseOverlayLines st
-    showOverlayScrolled lay "Browse Peers" lns scrollOff
-
-browseMatches :: String -> MDNSPeer -> Bool
-browseMatches raw peer =
-    null needles
-    || all (\needle -> any (contains needle) haystacks) needles
-  where
-    needles = queryTerms raw
-    haystacks =
-        [ map toLower (maybe "" id (mdnsName peer))
-        , map toLower (pubkeyHex peer)
-        ]
-    contains sub s = any (sub `isPrefixOf`) (tails s)
-    isPrefixOf [] _ = True
-    isPrefixOf _ [] = False
-    isPrefixOf (x:xs) (y:ys) = x == y && isPrefixOf xs ys
-    tails [] = [[]]
-    tails xs@(_:rest) = xs : tails rest
-
-queryTerms :: String -> [String]
-queryTerms =
-    words . map normalize
-  where
-    normalize c
-        | c `elem` [',', ':', ';'] = ' '
-        | otherwise = toLower c
-
-peerDisplayName :: MDNSPeer -> String
-peerDisplayName peer = maybe "(unnamed)" id (mdnsName peer)
-
-pubkeyHex :: MDNSPeer -> String
-pubkeyHex = concatMap byteHex . BS.unpack . mdnsPubkey
-  where
-    byteHex b =
-        let digits = "0123456789abcdef"
-            hi = digits !! fromIntegral (b `div` 16)
-            lo = digits !! fromIntegral (b `mod` 16)
-        in [hi, lo]
 
 promptOverlayLines :: String -> String -> [String]
 promptOverlayLines _ buf =
@@ -1649,15 +1549,6 @@ discoverySourceLabel DiscMDNS       = "Find Nearby"
 discoverySourceLabel DiscDNS        = "DNS"
 discoverySourceLabel DiscConfigFile = "Config"
 discoverySourceLabel DiscDHT        = "DHT"
-
--- | Short tag for a PeerSource, shown next to peers in the browse overlay.
-peerSourceTag :: PeerSource -> String
-peerSourceTag SourceMDNS      = "[nearby]"
-peerSourceTag SourceBootstrap = "[Boot]"
-peerSourceTag SourceManual    = "[Manual]"
-peerSourceTag SourceDHT       = "[DHT]"
-peerSourceTag SourceDNS       = "[DNS]"
-peerSourceTag SourceConfig    = "[Cfg]"
 
 -- | Render a dropdown menu below its tab position
 renderDropdown :: Layout -> MenuTab -> Int -> Int -> IO ()

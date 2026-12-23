@@ -4,7 +4,7 @@ module UmbraVox.TUI.Actions
       module UmbraVox.TUI.Actions.Session
     , module UmbraVox.TUI.Actions.Export
       -- * Dialog openers
-    , startNewConn, showHelp, showAbout, startSettings, startBrowse
+    , startNewConn, showHelp, showAbout, startSettings
     , startVerify, startKeysView, openRegenKeyDialog, regenIdentityKey
       -- * Contact management
     , renameContact, adjustContactScroll
@@ -44,10 +44,6 @@ showAbout st = applyRuntimeEvents st [EventSetDialog (Just DlgAbout)]
 startSettings :: AppState -> IO ()
 startSettings st =
     applyRuntimeEvents st [EventSetDialogTab 0, EventSetDialog (Just DlgSettings)]
-
-startBrowse :: AppState -> IO ()
-startBrowse st =
-    applyRuntimeEvents st [EventResetBrowse, EventSetDialog (Just DlgBrowse)]
 
 startVerify :: AppState -> IO ()
 startVerify st = applyRuntimeEvents st [EventSetDialog (Just DlgVerify)]

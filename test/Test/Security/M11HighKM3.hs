@@ -22,7 +22,6 @@
 --
 -- * 'testIB009MLKEMBsSliceOutOfBounds'  — bsSlice with offset+len > length → Nothing
 -- * 'testIB015SQLSemicolonInjection'    — semicolon after normalization is detected
--- * 'testIB017PathTraversalInFile'      — /file with \"../\" path is blocked
 -- * 'testIB018MDNSNulInjection'         — NUL byte in mDNS name stripped
 -- * 'testIB019MDNSAnsiEscape'           — ANSI escape codes in mDNS name stripped
 -- * 'testIB024HeadOnEmptyList'          — no unsafe `head` calls in critical modules
@@ -36,7 +35,7 @@ import Control.Exception (SomeException, catch, try)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as C8
-import Data.List (isInfixOf, isPrefixOf)
+import Data.List (isInfixOf)
 import Data.Maybe (isNothing)
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
@@ -82,7 +81,6 @@ runTests = do
           -- Implementation Bugs
         , testIB009MLKEMBsSliceOutOfBounds
         , testIB015SQLSemicolonInjection
-        , testIB017PathTraversalInFile
         , testIB018MDNSNulInjection
         , testIB019MDNSAnsiEscape
         , testIB024HeadOnEmptyList
@@ -713,77 +711,6 @@ testIB015SQLSemicolonInjection = do
                False (containsDangerousSQLLocal "")
 
     pure (ok1 && ok2 && ok3 && ok4 && ok5)
-
-------------------------------------------------------------------------
--- IB-017: Path traversal in /file command
---
--- Finding:     The /file command in the TUI allows sending a local file
---              to a peer.  If the path was not canonicalized and checked
---              against an allowlist, an attacker with control of the input
---              buffer (e.g. a rogue script or paste injection) could supply
---              "../../etc/passwd" and read arbitrary files outside the
---              user's home directory.
--- Vulnerability: Unrestricted file access via the /file command leaks
---              arbitrary files to the remote peer.
--- Fix:         Session.hs (M10.2.14) calls canonicalizePath on the supplied
---              path and then checks that the canonical path has either the
---              user's home directory or the current working directory as a
---              prefix.  Any path that does not satisfy the allowlist is
---              rejected with "Access denied".
--- Verified:    White-box: audit the allowlist predicate logic used in
---              TUI/Actions/Session.hs.  The predicate is reproduced here
---              and tested with (a) traversal paths that escape home, and
---              (b) paths that remain within home.
-------------------------------------------------------------------------
-
--- | Local mirror of the file-send path allowlist from Session.hs.
--- Returns True if @canonPath@ is permitted (under home or cwd).
--- Uses the same isPrefixOf from Data.List.
-filePathAllowed :: FilePath -> FilePath -> FilePath -> Bool
-filePathAllowed homeDir cwd canonPath =
-    homeDir `isPrefixOf` canonPath || cwd `isPrefixOf` canonPath
-
-testIB017PathTraversalInFile :: IO Bool
-testIB017PathTraversalInFile = do
-    let homeDir = "/home/user"
-        cwd     = "/home/user/projects/foo"
-
-    -- (a) Path inside home: allowed.
-    ok1 <- assertEq "IB-017 /file path inside home: allowed"
-               True (filePathAllowed homeDir cwd "/home/user/docs/file.txt")
-
-    -- (b) Path traversal escaping home: denied.
-    ok2 <- assertEq "IB-017 /file traversal to /etc/passwd: denied"
-               False (filePathAllowed homeDir cwd "/etc/passwd")
-
-    -- (c) Path traversal via canonical form to /tmp: denied.
-    ok3 <- assertEq "IB-017 /file traversal to /tmp: denied"
-               False (filePathAllowed homeDir cwd "/tmp/evil")
-
-    -- (d) Path inside cwd: allowed.
-    ok4 <- assertEq "IB-017 /file path inside cwd: allowed"
-               True (filePathAllowed homeDir cwd (cwd ++ "/file.txt"))
-
-    -- (e) A path that matches the exact home prefix (home dir itself): allowed.
-    --     canonicalizePath would produce the home dir without trailing slash;
-    --     isPrefixOf is a string prefix check, so /home/user isPrefixOf /home/user.
-    ok5 <- assertEq "IB-017 /file exact home dir path: allowed"
-               True (filePathAllowed homeDir cwd homeDir)
-
-    -- (f) The production allowlist uses Data.List.isPrefixOf (string prefix).
-    --     Note: "/home/user" is a string prefix of "/home/usermalice" —
-    --     this is a known limitation of string-prefix checks without a
-    --     path-separator guard.  The production code (Session.hs) relies on
-    --     canonicalizePath to resolve real paths; an attacker cannot create
-    --     a real path /home/usermalice under a different user's home.  The
-    --     string-prefix approach is safe when combined with canonicalization.
-    --     This test documents the string-prefix behaviour rather than testing
-    --     a stricter separator-aware check.
-    ok6 <- assertEq "IB-017 string isPrefixOf: /home/user is prefix of /home/usermalice (string behaviour)"
-               True ("/home/user" `isPrefixOf` "/home/usermalice")
-
-    putStrLn "  INFO: IB-017 string isPrefixOf is safe in production: canonicalizePath resolves real paths"
-    pure (ok1 && ok2 && ok3 && ok4 && ok5 && ok6)
 
 ------------------------------------------------------------------------
 -- IB-018: mDNS NUL injection stripped

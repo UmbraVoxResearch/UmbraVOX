@@ -655,7 +655,6 @@ func checkPanelTexts(t *testing.T) {
 		`" [d] Internet discovery: " ++ onOff dhtOn`, `" [l] Find Nearby: " ++ onOff lanOn`,
 		`"   3. Find Nearby:   [" ++ tf (sctxMdns ctx) ++ "]"`,
 		`"   1. Listen port:    " ++ show (sctxPort ctx)`,
-		`"Discovered peers (D:"`, `++ "  [nearby]"`,
 	} {
 		if !strings.Contains(dialog, want) {
 			t.Errorf("Dialog.hs/Render.hs lacks %q", want)
@@ -668,7 +667,7 @@ func checkPanelTexts(t *testing.T) {
 	// Term.Prompt waits for the client to consume a typed value: every
 	// character changes the chrome token (the prompt's buffer is in it)
 	// and so redraws the whole screen.
-	if !strings.Contains(render, "show (rows, cols, mOpen, menuIdx, dlg, browsePage, browseFilter, dlgBuf, status, dialogToken, dlgScroll,") {
+	if !strings.Contains(render, "show (rows, cols, mOpen, menuIdx, dlg, dlgBuf, status, dialogToken, dlgScroll,") {
 		t.Error("Render.hs: the chrome token no longer holds the prompt buffer (Term.Prompt's settle)")
 	}
 	caps := source(t, "src/UmbraVox/App/Capabilities.hs")
@@ -725,7 +724,7 @@ func checkStartupTexts(t *testing.T) {
 		t.Error("Options.hs: the identity_store configuration key changed")
 	}
 	main := source(t, "app/umbravox/Main.hs")
-	for _, want := range []string{NamePromptText, `"  Identity store passphrase`, `"  Network: DHT participation enabled"`, `"  Network: DHT bootstrap entry: "`} {
+	for _, want := range []string{NamePromptText, `"  Identity store passphrase (no echo; leave empty for a generated one): "`, `"  Identity store passphrase (no echo): "`, `"  Network: DHT participation enabled"`, `"  Network: DHT bootstrap entry: "`} {
 		if !strings.Contains(main, want) {
 			t.Errorf("Main.hs lacks %q", want)
 		}

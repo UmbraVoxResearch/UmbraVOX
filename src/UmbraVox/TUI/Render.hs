@@ -42,9 +42,9 @@ import UmbraVox.TUI.RichText
 import UmbraVox.TUI.Modal (modalLines)
 import UmbraVox.TUI.Dialog (privacySettingLabel, showOverlay, renderHelpOverlay,
     renderAboutOverlay, renderKeysOverlay, renderSettingsOverlay, renderNewConnOverlay, renderVerifyOverlay,
-    renderBrowseOverlay, renderPromptOverlay, renderRegenKeyOverlay, renderDropdown,
+    renderPromptOverlay, renderRegenKeyOverlay, renderDropdown,
     helpOverlayLines, aboutOverlayLines, newConnOverlayLines, keysOverlayLines,
-    verifyOverlayLines, promptOverlayLines, settingsOverlayLines, browseOverlayLines,
+    verifyOverlayLines, promptOverlayLines, settingsOverlayLines,
     regenKeyOverlayLines, exportWarnOverlayLines, exportKeysOverlayLines,
     privacyOverlayLines, showOverlayScrolled, showOverlayColoredScrolled,
     announcedRelaysOverlayLines,
@@ -971,8 +971,6 @@ renderMain st rawRows rawCols lastToken = do
         menuIdx <- readIORef (asMenuIndex st)
         dlg <- readIORef (asDialogMode st)
         dlgBuf <- readIORef (asDialogBuf st)
-        browsePage <- readIORef (asBrowsePage st)
-        browseFilter <- readIORef (asBrowseFilter st)
         mIk <- readIORef (cfgIdentity (asConfig st))
         regenCb <- readIORef (asRegenCheckbox st)
         inOnNow <- maybe False (const True) <$> readIORef (cfgListenerThread (asConfig st))
@@ -1010,7 +1008,7 @@ renderMain st rawRows rawCols lastToken = do
                 show (rows, cols, sel', scroll', inputScroll, inputCursor, focus, richEnabled, buf,
                       selectedToken, mSelStart, why)
             chromeToken =
-                show (rows, cols, mOpen, menuIdx, dlg, browsePage, browseFilter, dlgBuf, status, dialogToken, dlgScroll,
+                show (rows, cols, mOpen, menuIdx, dlg, dlgBuf, status, dialogToken, dlgScroll,
                       privacyTag stopNow dhtOnNow lanOnNow inOnNow offlineNow)
             token =
                 "ok|L:" ++ show (quickHash leftToken) ++ "|R:" ++ show (quickHash rightToken)
@@ -1144,7 +1142,6 @@ dialogTokenLines st dlgBuf regenCb dlg =
         Just (DlgModal m) -> pure (modalLines m)
         Just DlgNewConn -> pure newConnOverlayLines
         Just DlgKeys -> keysOverlayLines st
-        Just DlgBrowse -> browseOverlayLines st
         Just DlgRegenKey -> regenKeyOverlayLines regenCb
         Just DlgExportWarn -> pure (exportWarnOverlayLines regenCb)
         Just DlgExportKeys -> exportKeysOverlayLines st
@@ -1205,7 +1202,6 @@ renderOpenDialog st lay dlgBuf dlgScroll regenCb dlg =
         Just (DlgModal m)
             | "identity-" `isPrefixOf` mdId m -> showOverlayColoredScrolled lay (mdTitle m) (modalLines m) dlgScroll 31
             | otherwise -> showOverlayScrolled lay (mdTitle m) (modalLines m) dlgScroll
-        Just DlgBrowse   -> renderBrowseOverlay lay st dlgScroll
         Just DlgRegenKey -> renderRegenKeyOverlay lay st dlgScroll
         Just DlgExportWarn ->
             showOverlayColoredScrolled lay "Export Warning" (exportWarnOverlayLines regenCb) dlgScroll 31

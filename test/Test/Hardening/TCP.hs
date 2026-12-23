@@ -828,7 +828,7 @@ testCardRequestAccepted = do
             (Just (ContactPending, False, 16), True, True, Left StoreNotAccepted)
             ( (\c -> (scState c, scVerified c, BS.length (scCardToken c))) <$> contact
             , any ("[?] " `isPrefixOf`) marked
-            , "Files go only to verified contacts" `isInfixOf` fileStatus
+            , "UmbraVOX sends no files" `isInfixOf` fileStatus
             , early )
         c <- assertEq "a request holds at most 8 messages" (maxHeldPerRequest, True)
             (length held, any ("held-1" `isInfixOf`) held)

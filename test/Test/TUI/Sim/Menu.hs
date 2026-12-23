@@ -5,8 +5,7 @@ module Test.TUI.Sim.Menu (runTests) where
 import Data.IORef (readIORef, writeIORef)
 import Test.Util (assertEq)
 import Test.TUI.Sim.Util
-import UmbraVox.TUI.Actions (startBrowse)
-import UmbraVox.TUI.Dialog (browseOverlayLines, overlayBounds, settingsOverlayLines, wrapOverlayLines)
+import UmbraVox.TUI.Dialog (overlayBounds, settingsOverlayLines)
 import UmbraVox.TUI.Types
 import UmbraVox.TUI.Menu (handleMenu, toggleMenu, openMenu, executeMenuItem)
 import UmbraVox.TUI.Input (handleNormal)
@@ -40,7 +39,6 @@ runTests = do
         , testMenuMouseClickOutsideDropdownClosesWithoutAction
         , testMenuMouseClickIdentityRegenButton
         , testMouseClickPaneFocusAndSelection
-        , testMouseClickBrowsePeerSelection
         , testMouseClickSettingsOption
         ]
     pure (and results)
@@ -255,23 +253,6 @@ testMouseClickPaneFocusAndSelection = do
     ok3 <- assertEq "mouse click contacts selects row" 1 sel
     pure (ok1 && ok2 && ok3)
 
-testMouseClickBrowsePeerSelection :: IO Bool
-testMouseClickBrowsePeerSelection = do
-    st <- mkTestState
-    seedBrowsePeers st 1
-    startBrowse st
-    rawLines <- browseOverlayLines st
-    let lines' = wrapOverlayLines (overlayWrapWidthForTest calcTestLayout) rawLines
-        (r0, c0, _, _) = overlayBounds calcTestLayout (length lines')
-        peerLine = findLineContaining "0. peer-0" lines'
-    handleNormal st (KeyMouseLeft (r0 + 1 + peerLine) (c0 + 4))
-    dlg <- readIORef (asDialogMode st)
-    status <- readIORef (asStatusMsg st)
-    ok1 <- assertEq "mouse click browse peer closes dialog" True (isDlgNothing dlg)
-    ok2 <- assertEq "mouse click browse peer starts connect" True
-        ("Connecting via tcp to 127.0.0.1:3000" `prefixOf` status)
-    pure (ok1 && ok2)
-
 testMouseClickSettingsOption :: IO Bool
 testMouseClickSettingsOption = do
     st <- mkTestState
@@ -283,11 +264,6 @@ testMouseClickSettingsOption = do
     dlg <- readIORef (asDialogMode st)
     assertEq "mouse click settings option opens port prompt" True (isDlgPrompt dlg)
 
-prefixOf :: String -> String -> Bool
-prefixOf [] _ = True
-prefixOf _ [] = False
-prefixOf (x:xs) (y:ys) = x == y && prefixOf xs ys
-
 findLineIndex :: String -> [String] -> Int
 findLineIndex needle = go 0
   where
@@ -295,20 +271,3 @@ findLineIndex needle = go 0
     go n (line:rest)
         | line == needle = n
         | otherwise = go (n + 1) rest
-
-findLineContaining :: String -> [String] -> Int
-findLineContaining needle = go 0
-  where
-    go _ [] = 0
-    go n (line:rest)
-        | needle `isIn` line = n
-        | otherwise = go (n + 1) rest
-
-isIn :: String -> String -> Bool
-isIn needle haystack = any (\i -> take (length needle) (drop i haystack) == needle)
-    [0 .. length haystack - length needle]
-
-overlayWrapWidthForTest :: Layout -> Int
-overlayWrapWidthForTest lay =
-    let (_, _, w, _) = overlayBounds lay 0
-    in max 1 (w - 3)

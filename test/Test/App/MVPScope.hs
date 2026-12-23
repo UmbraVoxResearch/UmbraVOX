@@ -384,7 +384,7 @@ testKeysDialogActions = do
     lns <- keysOverlayLines st
     let has needle = any (needle `isInfixOf`) lns
     a <- assertEq "regenerate and close are always offered" (True, True)
-        (has "[ Regenerate (F5) ]", has "[ Close ]")
+        (has "[ Regenerate (r) ]", has "[ Close ]")
     b <- assertEq "Export Keys offered iff the capability is allowed"
         (capabilityAllowed CapIdentityExport) (has "[ Export Keys ]")
     c <- assertEq "Import Keys offered iff the capability is allowed"

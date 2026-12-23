@@ -47,7 +47,7 @@ exportToPath st path = do
         else do
             let path' = if null path then "umbravox_export.enc" else path
             -- M40.2: Reject paths outside $HOME or the working directory before
-            -- prompting for a password, mirroring TUI.Actions.Session (/file).
+            -- prompting for a password.
             contained <- resolveContainedPath path'
             case contained of
               Left err   -> setStatusLocal st err
@@ -125,9 +125,8 @@ startImport st = do
 
 -- | M40.2: Resolve a user-supplied path and require it to remain under the
 -- user's home directory or the current working directory.  Returns the
--- canonical path on success.  Mirrors the containment check used for the
--- @/file@ command in 'UmbraVox.TUI.Actions.Session' so export/import cannot
--- read or overwrite arbitrary files (e.g. ~/.ssh/authorized_keys).
+-- canonical path on success.
+-- Export/import cannot read or overwrite arbitrary files (e.g. ~/.ssh/authorized_keys).
 resolveContainedPath :: FilePath -> IO (Either String FilePath)
 resolveContainedPath path = do
     canon   <- canonicalizePath path

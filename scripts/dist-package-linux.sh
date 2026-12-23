@@ -226,7 +226,7 @@ for exe in umbravox umbravox-headless; do
 done
 
 # 4. Documents.
-cp "$SRC/LICENSE" "$SRC/NOTICE" "$ROOT/share/doc/umbravox/"
+cp "$SRC/LICENSE" "$SRC/NOTICE" "$SRC/doc/USER-GUIDE.md" "$ROOT/share/doc/umbravox/"
 sed "s/@VERSION@/$VERSION/g; s/@NAME@/$NAME/g" "$SRC/packaging/linux-x86_64/INSTALL.txt" \
   > "$ROOT/share/doc/umbravox/INSTALL.txt"
 # HARDENING.txt was written in section 2b from the measurements made on the

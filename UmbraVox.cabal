@@ -298,7 +298,6 @@ library
       UmbraVox.App.DisplayName
       UmbraVox.TUI.InputBuffer
       UmbraVox.TUI.RichText
-      UmbraVox.TUI.PaginatedList
       UmbraVox.TUI.Terminal
       UmbraVox.TUI.Layout
       UmbraVox.TUI.LayoutGrid

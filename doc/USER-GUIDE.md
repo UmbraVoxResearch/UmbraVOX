@@ -38,8 +38,8 @@ no source code and no programming tools.
 
        umbravox-<version>-linux-x86_64-strict/bin/umbravox --version
 
-The folder `share/doc/umbravox/` inside it holds `INSTALL.txt` and
-`STATUS.txt`. To remove the program, delete the unpacked folder.
+The folder `share/doc/umbravox/` inside it holds `INSTALL.txt`,
+`STATUS.txt` and this guide (`USER-GUIDE.md`). To remove the program, delete the unpacked folder.
 
 ## 3. First start
 
@@ -84,9 +84,8 @@ created.
 
 ### 3.3 Later starts
 
-You are asked for the passphrase. The prompt also says "leave empty for a
-generated one"; that only applies to a new store, so type your passphrase.
-You get three tries. A wrong passphrase changes nothing. Never delete the
+You are asked for the passphrase once ("Identity store passphrase (no
+echo):"). You get three tries; an empty entry counts as one. A wrong passphrase changes nothing. Never delete the
 store file because of a wrong passphrase.
 
 ## 4. The screen

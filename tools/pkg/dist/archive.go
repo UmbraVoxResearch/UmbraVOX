@@ -33,6 +33,7 @@ var requiredMembers = []string{
 	"share/doc/umbravox/LICENSE",
 	"share/doc/umbravox/NOTICE",
 	"share/doc/umbravox/INSTALL.txt",
+	"share/doc/umbravox/USER-GUIDE.md",
 	"share/doc/umbravox/STATUS.txt",
 	"share/doc/umbravox/HARDENING.txt",
 	"share/doc/umbravox/BUNDLED-LIBRARIES.txt",

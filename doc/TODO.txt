@@ -148,8 +148,8 @@ All new work OPEN, no runtime status/evidence changed by this docs update.
       2026-12-22: A9 built (review mark, display name, message box off without a live session, Private Notes);
       open: non-ASCII display names (the card strips them).
       2026-12-23: A10 part 1 built (one draft per conversation; only the user changes the conversation shown;
-      flaky log test in hardening-tcp fixed); A10 part 2 built (80x24, clicks, control codes filtered, A96); open:
-      remove the old Browse dialog; focus in monochrome and the Nearby peer view have no screen test.
+      flaky log test in hardening-tcp fixed); A10 part 2 built (80x24, clicks, control codes filtered, A96); the old Browse dialog and file sending
+      removed (A97; files after the MVP: name only, never a path, verified contacts only, CONTACT-CARD.md W7); open: focus in monochrome and the Nearby peer view have no screen test.
 [~] UVS-BUILD-01 Every product build produces complete validated native distributables in dist/ for all supported targets; manifest, smoke, atomic output; no auto-publish (UAT-31..33).
       2026-12-18: ./uv build -> dist/ (linux-x86_64 strict), ./uv check dist; open: reproducibility check, release consuming dist/, builder qualification (T08).
 [ ] UVS-09 Exact installed AT-01..16 applicable plus UAT-01..33 and all proof/strict/adversarial evidence.

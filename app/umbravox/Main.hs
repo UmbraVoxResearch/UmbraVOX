@@ -3,7 +3,7 @@ module Main (main) where
 
 import Control.Exception (SomeException, finally, try)
 import Control.Monad (void, when)
-import Data.IORef (newIORef, readIORef, writeIORef)
+import Data.IORef (IORef, newIORef, readIORef, writeIORef)
 import Data.List (intercalate, isPrefixOf)
 import qualified Data.ByteString.Char8 as C8
 import UmbraVox.App.Capabilities (Capability(..), capabilityAllowed)
@@ -263,14 +263,19 @@ runConfigCommand args = case args of
 
 -- | Prompt for the identity-store passphrase with no echo (MVP-07).
 --
--- An empty line asks for a generated passphrase (REV-D2; only the
--- creation of a new store acts on it).  Returns 'Nothing' when the
+-- A new store (@isNew@) offers a generated passphrase for an empty line
+-- (REV-D2).  Unlocking an existing store offers nothing of the kind: an
+-- empty line there is a refused entry and never creates or changes a
+-- store ('UmbraVox.App.Startup').  Returns 'Nothing' when the
 -- terminal cannot provide a passphrase (EOF or a non-interactive stdin);
 -- the caller fails closed in the strict MVP profile.  The passphrase
 -- never transits an environment variable or a world-readable file.
-promptPassphrase :: IO (Maybe PassphraseEntry)
-promptPassphrase = do
-    putStr "  Identity store passphrase (no echo; leave empty for a generated one): "
+promptPassphrase :: IORef Bool -> IO (Maybe PassphraseEntry)
+promptPassphrase newStore = do
+    isNew <- readIORef newStore
+    putStr $ if isNew
+        then "  Identity store passphrase (no echo; leave empty for a generated one): "
+        else "  Identity store passphrase (no echo): "
     hFlush stdout
     _ <- try (hSetEcho stdin False) :: IO (Either SomeException ())
     result <- try getLine :: IO (Either SomeException String)
@@ -300,8 +305,10 @@ runUi flags = do
     -- Layer 3: CLI flags override config file values.
     -- The identity store passphrase is prompted with no echo; headless
     -- deployments instead set passphrase_file (configuration).
-    (cfg, identity) <- initCoreRuntimeWith Nothing (Just promptPassphrase)
-        (askDisplayName promptName putStrLn)
+    -- Set by the step that runs only before a new store is made.
+    newStore <- newIORef False
+    (cfg, identity) <- initCoreRuntimeWith Nothing (Just (promptPassphrase newStore))
+        (\c -> writeIORef newStore True >> askDisplayName promptName putStrLn c)
     applyUiFlags flags cfg
     -- After the flags: an ephemeral run keeps its name for the run only.
     keepDisplayName cfg >>= either (hPutStrLn stderr . ("WARNING: display name not saved: " ++)) pure
@@ -316,8 +323,6 @@ runUi flags = do
                              <*> newIORef 0
                              <*> newIORef 0 <*> newIORef 0 <*> newIORef ""
                              <*> newIORef Nothing  -- asDialogMode
-                             <*> newIORef 0
-                             <*> newIORef ""
                              <*> newIORef (calcLayout r0 c0)
                              <*> newIORef 0
                              <*> pure termRef

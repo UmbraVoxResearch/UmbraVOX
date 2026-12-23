@@ -6,7 +6,6 @@ module Test.TUI.Render (runTests) where
 import Test.Util (assertEq, checkProperty, nextWord32)
 import UmbraVox.TUI.Terminal (esc, padR, isPfx)
 import UmbraVox.TUI.Layout (clampSize, sizeValid, calcLayout)
-import UmbraVox.TUI.PaginatedList (pageItemBySlot, pageMaxIndex, slicePage, psItems, psPage, psTotalPages)
 import UmbraVox.TUI.Text (displayWidth, trimToWidth, splitAtWidth)
 import UmbraVox.TUI.Types (Layout(..))
 import UmbraVox.App.Config (ReachMode(..))
@@ -57,8 +56,6 @@ runTests = do
         , testStatusBarConnTagNormal
         , testStatusBarConnTagChaste
         , testStatusBarConnTagExplicitEphemeral
-        , testPaginatedSliceClampsPage
-        , testPaginatedSlotSelection
         , propPadRLength
         , propClampSizeInRange
         , propLayoutWidthSum
@@ -288,21 +285,7 @@ testStatusBarConnTagExplicitEphemeral = do
         True
         ("IDENTITY STORED ON THIS DEVICE" `contains` tag && "MESSAGES NOT SAVED" `contains` tag)
 
-testPaginatedSliceClampsPage :: IO Bool
-testPaginatedSliceClampsPage = do
-    let page = slicePage 10 5 ([0..11] :: [Int])
-    a <- assertEq "paginated slice clamps page index" 1 (psPage page)
-    b <- assertEq "paginated slice total pages" 2 (psTotalPages page)
-    c <- assertEq "paginated slice keeps second page slots" [(0,10),(1,11)] (psItems page)
-    pure (a && b && c)
 
-testPaginatedSlotSelection :: IO Bool
-testPaginatedSlotSelection = do
-    let xs = ["a","b","c","d","e","f","g","h","i","j","k"] :: [String]
-    a <- assertEq "paginated slot picks visible second-page item" (Just "k") (pageItemBySlot 10 1 0 xs)
-    b <- assertEq "paginated slot rejects missing slot" Nothing (pageItemBySlot 10 1 1 xs)
-    c <- assertEq "paginated page max index" 1 (pageMaxIndex 10 xs)
-    pure (a && b && c)
 
 -- Property tests --------------------------------------------------------------
 

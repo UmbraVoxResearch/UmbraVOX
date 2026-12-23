@@ -257,8 +257,6 @@ data AppState = AppState
     , asInputScroll :: IORef Int
     , asStatusMsg :: IORef String
     , asDialogMode :: IORef (Maybe DialogMode)
-    , asBrowsePage :: IORef Int
-    , asBrowseFilter :: IORef String
     , asLayout :: IORef Layout
     , asContactScroll :: IORef Int
     , asTermSize :: IORef (Int, Int)
@@ -346,7 +344,7 @@ asRunning :: AppState -> IORef Bool
 asRunning = csRunning . asCoreState
 
 data DialogMode = DlgHelp | DlgAbout | DlgSettings | DlgVerify | DlgNewConn
-    | DlgKeys | DlgBrowse | DlgRegenKey | DlgExportWarn | DlgExportKeys
+    | DlgKeys | DlgRegenKey | DlgExportWarn | DlgExportKeys
     | DlgInsertLink | DlgEmojiPicker
     | DlgBridgeSelect | DlgBridgeAuth | DlgBridgeContacts
     | DlgPrivacy
@@ -391,7 +389,6 @@ instance Eq DialogMode where
     DlgVerify     == DlgVerify     = True
     DlgNewConn    == DlgNewConn    = True
     DlgKeys       == DlgKeys       = True
-    DlgBrowse     == DlgBrowse     = True
     DlgRegenKey   == DlgRegenKey   = True
     DlgExportWarn == DlgExportWarn = True
     DlgExportKeys == DlgExportKeys = True
@@ -415,7 +412,6 @@ instance Show DialogMode where
     show DlgVerify       = "DlgVerify"
     show DlgNewConn      = "DlgNewConn"
     show DlgKeys         = "DlgKeys"
-    show DlgBrowse       = "DlgBrowse"
     show DlgRegenKey     = "DlgRegenKey"
     show DlgExportWarn   = "DlgExportWarn"
     show DlgExportKeys   = "DlgExportKeys"
