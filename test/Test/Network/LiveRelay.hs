@@ -541,9 +541,10 @@ testShutdownWakesReader = withPair 19447 $ \srv cli -> do
         tC = AnyTransport cli
     ready <- newEmptyMVar
     seen <- newEmptyMVar
+    mayClose <- newEmptyMVar
     closed <- newEmptyMVar
     (sec, pub) <- freshKeys
-    _ <- forkIO (shutdownOwner tS sec pub ready seen closed)
+    _ <- forkIO (shutdownOwner tS sec pub ready seen mayClose closed)
     eChC <- initiatorChannel tC pub
     case eChC of
         Left e -> failWith e
@@ -554,9 +555,12 @@ testShutdownWakesReader = withPair 19447 $ \srv cli -> do
                 Just (Left e) -> failWith e
                 Just (Right ch) -> do
                     shutdownChannel ch
+                    r <- timeout stepUs (takeMVar seen)
+                    -- The owner is awake and waits for 'mayClose': only
+                    -- 'shutdownChannel' can have closed the socket here.
                     a <- assertEq "shutdownChannel ends the session, not the socket"
                         True =<< socketOpen srv
-                    r <- timeout stepUs (takeMVar seen)
+                    putMVar mayClose ()
                     b <- assertEq "a reader blocked in recvMsg is woken with the end of the stream"
                             (Just (Nothing, False)) r
                     eoc <- timeout stepUs (recvMsg chC)
@@ -571,11 +575,11 @@ testShutdownWakesReader = withPair 19447 $ \srv cli -> do
 
 -- | The responder's thread, the owner of its channel: handshake, hand the
 -- channel to the test, read (blocked until the test ends the session),
--- try a send (it must fail), close once.
+-- try a send (it must fail), close once when the test allows it.
 shutdownOwner :: AnyTransport -> BS.ByteString -> BS.ByteString
               -> MVar (Either String Channel) -> MVar (Maybe RelayMsg, Bool)
-              -> MVar () -> IO ()
-shutdownOwner t sec pub ready seen closed = do
+              -> MVar () -> MVar () -> IO ()
+shutdownOwner t sec pub ready seen mayClose closed = do
     mHs <- noiseHandshakeResponder sec pub t
     case mHs of
         Nothing -> putMVar ready (Left "responder handshake failed")
@@ -585,6 +589,7 @@ shutdownOwner t sec pub ready seen closed = do
             m <- recvMsg ch
             ok <- sendMsg ch Connected
             putMVar seen (m, ok)
+            takeMVar mayClose
             closeChannel ch
             putMVar closed ()
 
