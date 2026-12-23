@@ -136,6 +136,7 @@ integration
 tui-types
 tui-render
 composer
+tui-screens
 tui-input
 tui-handshake
 tui-actions

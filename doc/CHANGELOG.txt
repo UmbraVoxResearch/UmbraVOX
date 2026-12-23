@@ -1,3 +1,13 @@
+Every dialog fits an 80x24 terminal (queue A10, part 2; 2026-12-23; UNRELEASED)
+- Dialogs use the whole width, wrap their text and scroll; no line or button
+  is cut off. A click acts on what is drawn, in Settings and scrolled dialogs
+  too. PageUp and PageDown scroll warnings and other modals.
+- The status bar stays on one line; what is dropped first is the version,
+  never the privacy settings. A message too long for it ends in an ellipsis.
+- Fix: a contact's name or message could hold terminal control codes that
+  move the cursor, rewrite the screen or set the window title. They are now
+  shown as a mark and never sent to the terminal.
+
 Privacy and Connectivity, and Network Diagnostics (queue A8, part 2; 2026-12-23; UNRELEASED)
 - F5 shows for Internet discovery and Find Nearby whether you switched them
   on and, apart from that, whether they are off, joining, joined or

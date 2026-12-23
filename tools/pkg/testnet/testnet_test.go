@@ -584,7 +584,7 @@ func TestContactScreensMatchSource(t *testing.T) {
 		`KeyTab -> select 1`, `KeyEnter -> maybe (pure ()) (activate close m) (mdSelected m)`)
 	lacks(t, "src/UmbraVox/TUI/Contacts/View.hs", `mdSelected = Nothing, mdClose = pure () }`)
 	lacks(t, "src/UmbraVox/TUI/Input.hs", `'\t'   -> pure KeyTab`, `_ -> modalKey st (closeDialog st) m key`)
-	lacks(t, "src/UmbraVox/TUI/Dialog.hs", `titleSeg  = "\x2500 " ++ title ++ " "`,
+	lacks(t, "src/UmbraVox/TUI/Dialog.hs", `titleSeg  = "\x2500 " ++ trimToWidth (max 0 (innerW - 7)) title ++ " "`,
 		`top = "\x250C" ++ titleSeg`)
 	lacks(t, "src/UmbraVox/TUI/Contacts/AddContact.hs",
 		`DlgPrompt "Add Contact: paste a contact card link"`, `"Contact Card"`, `[("Send Request", send)`,

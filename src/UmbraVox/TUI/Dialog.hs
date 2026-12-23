@@ -18,7 +18,8 @@ module UmbraVox.TUI.Dialog
     , settingsTabLabels
     , showOverlay
     , showWarningOverlay
-    , showOverlayScrolled
+    , showOverlayScrolled, showOverlayColoredScrolled
+    , DialogView(..), dialogView, viewLineAt, viewRowAt, viewButtonAt, viewFooterAt
     , helpOverlayLines, aboutOverlayLines, newConnOverlayLines
     , renderHelpOverlay, renderAboutOverlay, renderNewConnOverlay, renderVerifyOverlay
     , renderSettingsOverlay, renderKeysOverlay, renderBrowseOverlay
@@ -48,7 +49,7 @@ module UmbraVox.TUI.Dialog
 import Control.Monad (forM_, when)
 import Data.IORef (readIORef)
 import Data.Char (toLower, toUpper, isSpace)
-import Data.List (dropWhileEnd, intercalate)
+import Data.List (dropWhileEnd, intercalate, isSuffixOf)
 import Numeric (showHex)
 import System.IO (hFlush, stdout)
 import UmbraVox.App.Capabilities (Capability(..), capabilityAllowed)
@@ -106,17 +107,16 @@ import UmbraVox.Identity.Card (cardMaxEndpoints)
 import UmbraVox.Identity.Pin (Fingerprint(..), identityFingerprint)
 
 -- Overlays ----------------------------------------------------------------
+-- | The box of a dialog: centred on the whole screen, so that at 80
+-- columns it is 78 wide (A10: nothing is clipped).
 overlayBounds :: Layout -> Int -> (Int, Int, Int, Int)
 overlayBounds lay lineCount =
     let pageR0 = 2                 -- below menu bar
         pageH = max 1 (lRows lay - 2)  -- above status bar
-        -- Center modals on the right (chat) pane, not the full screen
-        rightC0 = lLeftW lay + 1   -- first column of right pane
-        rightW  = max 1 (lRightW lay)
-        w = max 1 (min (max 1 (rightW - 2)) maxOverlayW)
+        w = max 1 (min (max 1 (lCols lay - 2)) maxOverlayW)
         h = max 1 (min (pageH - 2) (lineCount + 4))
         r0 = pageR0 + max 0 ((pageH - h) `div` 2)
-        c0 = rightC0 + max 0 ((rightW - w) `div` 2)
+        c0 = 1 + max 0 ((lCols lay - w) `div` 2)
     in (r0, c0, w, h)
 
 overlayCloseBounds :: Layout -> Int -> (Int, Int, Int)
@@ -141,34 +141,82 @@ overlayScrollbarBounds lay totalLines _scrollOff =
         then Nothing
         else Just (sbCol, trackTop, trackBot)
 
-overlayButtonAt :: Layout -> [String] -> Int -> Int -> Maybe String
-overlayButtonAt lay lns row col = do
-    let wrapped = wrapOverlayLines (wrapWidth lay) lns
-    lineIx <- overlayContentLine lay (length wrapped) row col
-    overlayButtonAtLine lay lns lineIx row col
+-- | A dialog as it is drawn: its box, its wrapped lines (each with the
+-- index of the line it was wrapped from) and the first line shown.  The
+-- drawing and the hit testing both use this, so a click hits what is there.
+data DialogView = DialogView
+    { dvBox :: (Int, Int, Int, Int)
+    , dvRows :: [(Int, String)]
+    , dvOffset :: Int
+    , dvLast :: Int  -- ^ index of the last unwrapped line (the buttons)
+    }
 
-overlayButtonAtLine :: Layout -> [String] -> Int -> Int -> Int -> Maybe String
-overlayButtonAtLine lay lns lineIx row col =
-    buttonAtLineWith (overlayBounds lay (length wrapped)) lay lns lineIx row col
+viewOf :: (Int -> (Int, Int, Int, Int)) -> Int -> [String] -> Int -> DialogView
+viewOf boundsFor width lns scroll =
+    DialogView box wrapped (max 0 (min (length wrapped - (h - 2)) scroll)) (length lns - 1)
   where
-    wrapped = wrapOverlayLines (wrapWidth lay) lns
+    wrapped = [ (i, l) | (i, raw) <- zip [0 ..] lns, l <- wrapOverlayLine width raw ]
+    box@(_, _, _, h) = boundsFor (length wrapped)
 
--- | The box of the locked screen and of its passphrase prompt (WF-09):
--- centred on the whole screen, since nothing else is shown.  Same
--- geometry as 'overlayBounds' otherwise (a line count, four border rows).
+dialogView :: Layout -> [String] -> Int -> DialogView
+dialogView lay = viewOf (overlayBounds lay) (wrapWidth lay)
+
+-- | The wrapped line drawn at a screen position, if any.
+viewLineAt :: DialogView -> Int -> Int -> Maybe Int
+viewLineAt v row col
+    | row > r0 && row < r0 + h - 1, col > c0 && col < c0 + w - 1, ix < length (dvRows v) = Just ix
+    | otherwise = Nothing
+  where
+    (r0, c0, w, h) = dvBox v
+    ix = row - r0 - 1 + dvOffset v
+
+-- | The unwrapped line a click hit: its index and the wrapped part hit.
+viewRowAt :: DialogView -> Int -> Int -> Maybe (Int, String)
+viewRowAt v row col = (dvRows v !!) <$> viewLineAt v row col
+
+-- | The button drawn at a screen position: its wrapped line and label.
+viewButtonAt :: DialogView -> Int -> Int -> Maybe (Int, String)
+viewButtonAt v row col = do
+    ix <- viewLineAt v row col
+    label <- buttonInLine (dvBox v) (snd (dvRows v !! ix)) col
+    pure (ix, label)
+
+-- | 'viewButtonAt' among the buttons of the dialog's last line, lower case:
+-- body text may hold somebody else's words and does not act.
+viewFooterAt :: DialogView -> Int -> Int -> Maybe String
+viewFooterAt v row col = case viewButtonAt v row col of
+    Just (ix, label) | fst (dvRows v !! ix) == dvLast v -> Just (map toLower label)
+    _ -> Nothing
+
+buttonInLine :: (Int, Int, Int, Int) -> String -> Int -> Maybe String
+buttonInLine (_, c0, _, _) line col =
+    case [ label | (label, from, to) <- lineButtons line, rel >= from, rel <= to ] of
+        (label : _) -> Just label
+        [] -> Nothing
+  where
+    rel = col - (c0 + 2)
+
+overlayButtonAt :: Layout -> [String] -> Int -> Int -> Maybe String
+overlayButtonAt lay lns row col = snd <$> viewButtonAt (dialogView lay lns 0) row col
+
+-- | The button on wrapped line @lineIx@ of an unscrolled dialog.
+overlayButtonAtLine :: Layout -> [String] -> Int -> Int -> Int -> Maybe String
+overlayButtonAtLine lay lns lineIx row col = lineButtonAt (dialogView lay lns 0) lineIx row col
+
+lineButtonAt :: DialogView -> Int -> Int -> Int -> Maybe String
+lineButtonAt v lineIx row col
+    | lineIx < 0 || lineIx >= length (dvRows v) || row /= r0 + 1 + lineIx = Nothing
+    | otherwise = buttonInLine (dvBox v) (snd (dvRows v !! lineIx)) col
+  where
+    (r0, _, _, _) = dvBox v
+
+-- | The box of the locked screen and of its passphrase prompt (WF-09).
 lockOverlayBounds :: Layout -> Int -> (Int, Int, Int, Int)
-lockOverlayBounds lay lineCount =
-    let pageR0 = 2
-        pageH = max 1 (lRows lay - 2)
-        w = max 1 (min (max 1 (lCols lay - 2)) maxOverlayW)
-        h = max 1 (min (pageH - 2) (lineCount + 4))
-        r0 = pageR0 + max 0 ((pageH - h) `div` 2)
-        c0 = 1 + max 0 ((lCols lay - w) `div` 2)
-    in (r0, c0, w, h)
+lockOverlayBounds = overlayBounds
 
 -- | The text width of the locked screen's box ('lockOverlayBounds').
 lockTextWidth :: Layout -> Int
-lockTextWidth lay = let (_, _, w, _) = lockOverlayBounds lay 0 in max 1 (w - 3)
+lockTextWidth = wrapWidth
 
 -- | The locked screen's lines wrapped to its box ('showBareOverlay' draws
 -- these; 'lockButtonAtLine' finds their buttons).  The line count for the
@@ -178,33 +226,14 @@ lockBoxLines lay = wrapOverlayLines (lockTextWidth lay)
 
 -- | 'overlayButtonAtLine' for the locked screen's box ('lockOverlayBounds').
 lockButtonAtLine :: Layout -> [String] -> Int -> Int -> Int -> Maybe String
-lockButtonAtLine lay lns lineIx row col =
-    buttonAtLineWith (lockOverlayBounds lay (length wrapped)) lay lns lineIx row col
-  where
-    wrapped = lockBoxLines lay lns
+lockButtonAtLine = overlayButtonAtLine
 
-buttonAtLineWith :: (Int, Int, Int, Int) -> Layout -> [String] -> Int -> Int -> Int -> Maybe String
-buttonAtLineWith bounds lay lns lineIx row col
-    | lineIx < 0 || lineIx >= length wrapped = Nothing
-    | otherwise =
-        let (r0, c0, _, _) = bounds
-            line = wrapped !! lineIx
-            targetRow = r0 + 1 + lineIx
-            relCol = col - (c0 + 2)
-        in if row /= targetRow || relCol < 0
-            then Nothing
-            else buttonAtColumn relCol (lineButtons line)
-  where
-    wrapped = wrapOverlayLines (wrapWidth lay) lns
-    buttonAtColumn _ [] = Nothing
-    buttonAtColumn x ((label, startCol, endCol):rest)
-        | x >= startCol && x <= endCol = Just label
-        | otherwise = buttonAtColumn x rest
-
+-- | The width text is wrapped to: the box without its borders, the scroll
+-- marker column and the scrollbar.
 wrapWidth :: Layout -> Int
 wrapWidth lay =
     let (_, _, w, _) = overlayBounds lay 0
-    in max 1 (w - 3)
+    in max 1 (w - 4)
 
 overlayContentLine :: Layout -> Int -> Int -> Int -> Maybe Int
 overlayContentLine lay lineCount row col =
@@ -300,17 +329,14 @@ showOverlayScrolled lay title lns scrollOff = showOverlayColoredScrolled lay tit
 
 showOverlayColoredScrolled :: Layout -> String -> [String] -> Int -> Int -> IO ()
 showOverlayColoredScrolled lay title lns scrollOff color = do
-    let rawLineCount = length lns
-        (_, _, w0, _) = overlayBounds lay rawLineCount
-        wrapW = max 1 (w0 - 3)
-        wrapped = wrapOverlayLines wrapW lns
+    let view = dialogView lay lns scrollOff
+        wrapped = map snd (dvRows view)
         totalLines = length wrapped
-        (r0, c0, w, h) = overlayBounds lay totalLines
+        (r0, c0, w, h) = dvBox view
         innerW = w - 2
         contentH = h - 2  -- rows available for content (inside top/bottom borders)
-        -- Clamp scroll offset to valid range
+        off = dvOffset view
         maxOff   = max 0 (totalLines - contentH)
-        off      = min maxOff (max 0 scrollOff)
         -- Slice the visible window
         visible  = take contentH (drop off wrapped ++ repeat "")
         -- Scroll indicator state
@@ -326,7 +352,7 @@ showOverlayColoredScrolled lay title lns scrollOff color = do
         textW = if needsScrollbar then innerW - 2 else innerW - 1
         -- Top border: ┌─ Title ──────────[X]┐
         closeText = "[X]"
-        titleSeg  = "\x2500 " ++ title ++ " "
+        titleSeg  = "\x2500 " ++ trimToWidth (max 0 (innerW - 7)) title ++ " "
         fillLen   = max 0 (innerW - displayWidth titleSeg - displayWidth closeText)
         top = "\x250C" ++ titleSeg
               ++ replicate fillLen '\x2500'
@@ -369,7 +395,7 @@ showBareOverlay (r0, c0, w, h) title lns = do
     let innerW = w - 2
         textW = innerW - 1
         wrapped = wrapOverlayLines (max 1 (w - 3)) lns
-        titleSeg = "\x2500 " ++ title ++ " "
+        titleSeg = "\x2500 " ++ trimToWidth (max 0 (innerW - 4)) title ++ " "
         top = "\x250C" ++ titleSeg ++ replicate (max 0 (innerW - displayWidth titleSeg)) '\x2500' ++ "\x2510"
         bot = "\x2514" ++ replicate innerW '\x2500' ++ "\x2518"
         content = take (h - 2) (map (\l -> "\x2502 " ++ padR textW (trimToWidth textW l) ++ "\x2502")
@@ -384,16 +410,38 @@ wrapOverlayLines width = concatMap (wrapOverlayLine width)
 wrapOverlayLine :: Int -> String -> [String]
 wrapOverlayLine width line
     | width <= 0 = [""]
-    | null line = [""]
-    | shouldKeepAsIs line = [line]
+    | displayWidth line <= width = [line]
     | otherwise =
-        let indent = takeWhile isSpace line
+        let lead = takeWhile isSpace line
+            indent = if displayWidth lead * 2 > width then "" else lead
             body = dropWhile isSpace line
             bodyW = max 1 (width - displayWidth indent)
-        in map (indent ++) (wrapBody bodyW body)
+        in map (indent ++) (if '[' `elem` body then packAtoms bodyW (atoms body) else wrapBody bodyW body)
+
+-- | The words of a line, a bracketed label counting as one word, so that a
+-- button is never broken across two lines.
+atoms :: String -> [String]
+atoms = join . words
   where
-    shouldKeepAsIs s =
-        '[' `elem` s && ']' `elem` s
+    join [] = []
+    join (w : ws)
+        | open w, (inside, end : rest) <- break (elem ']') ws = unwords (w : inside ++ [end]) : join rest
+        | otherwise = w : join ws
+    open w = '[' `elem` w && ']' `notElem` w
+
+-- | Lines of at most @width@ columns from words, two spaces between buttons.
+packAtoms :: Int -> [String] -> [String]
+packAtoms width = go ""
+  where
+    go acc [] = [ acc | not (null acc) ]
+    go "" (a : as)
+        | displayWidth a <= width = go a as
+        | otherwise = let (now, later) = splitAtWidth width a in now : go "" (later : as)
+    go acc (a : as)
+        | displayWidth joined <= width = go joined as
+        | otherwise = acc : go "" (a : as)
+      where
+        joined = acc ++ (if "]" `isSuffixOf` acc || "]*" `isSuffixOf` acc then "  " else " ") ++ a
 
 wrapBody :: Int -> String -> [String]
 wrapBody _ [] = [""]

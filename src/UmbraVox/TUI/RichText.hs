@@ -27,7 +27,7 @@ module UmbraVox.TUI.RichText
 import Data.Char (isAlphaNum, ord, toLower)
 import Data.List (nub, stripPrefix)
 import UmbraVox.TUI.Terminal (csi, resetSGR, setFg, bold)
-import UmbraVox.TUI.Text (displayWidth, splitAtWidth)
+import UmbraVox.TUI.Text (displayWidth, splitAtWidth, printable)
 
 data RichStyle = RichStyle
     { rsBold :: Bool
@@ -203,16 +203,16 @@ renderRichCharsPaddedSel width mCursor mSelLo mSelHi chars = do
                 sel = inSelection ch
             applyStyle (rcStyle ch)
             if drawCursor
-                then csi "7m" >> putChar (rcChar ch) >> resetSGR
+                then csi "7m" >> putChar (printable (rcChar ch)) >> resetSGR
                 else if sel
-                    then csi "7m" >> putChar (rcChar ch) >> resetSGR
-                    else putChar (rcChar ch)
+                    then csi "7m" >> putChar (printable (rcChar ch)) >> resetSGR
+                    else putChar (printable (rcChar ch))
             go (col + charW) rest
 
 renderMarkdownLinePadded :: Int -> Bool -> String -> IO ()
 renderMarkdownLinePadded width enabled rawLine =
     if enabled
-        then renderRichCharsPadded width Nothing (trimRichCharsToWidth width (projectLine 0 rawLine))
+        then renderRichCharsPadded width Nothing (trimRichCharsToWidth width (projectLine 0 (map printable rawLine)))
         else putStr (padToWidth width rawLine)
 
 parseEmojiInput :: String -> Maybe String
@@ -231,7 +231,7 @@ parseEmojiInput input
 
 padToWidth :: Int -> String -> String
 padToWidth width txt =
-    let (shown, _) = splitAtWidth width txt
+    let (shown, _) = splitAtWidth width (map printable txt)
     in shown ++ replicate (max 0 (width - displayWidth shown)) ' '
 
 trimRichCharsToWidth :: Int -> [RichChar] -> [RichChar]

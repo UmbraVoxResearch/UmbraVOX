@@ -12,9 +12,10 @@ module UmbraVox.TUI.Modal
     , modalClick
     ) where
 
-import Data.IORef (writeIORef)
+import Data.IORef (modifyIORef', readIORef, writeIORef)
+import Data.List (findIndex, isInfixOf)
 
-import UmbraVox.TUI.Dialog (overlayButtonAtLine, overlayContentLine, wrapOverlayLines, wrapWidth)
+import UmbraVox.TUI.Dialog (DialogView(..), overlayBounds, viewButtonAt, wrapOverlayLines, wrapWidth)
 import UmbraVox.TUI.Types
 
 -- | The button labels, in the order the keyboard walks them.
@@ -49,18 +50,22 @@ modalKey st close m key = case key of
     _ -> pure ()
   where
     n = length (modalLabels m)
-    select d = writeIORef (asDialogMode st) . Just . DlgModal $ m
-        { mdSelected = Just (maybe (if d > 0 then 0 else n - 1) (\i -> (i + d) `mod` n) (mdSelected m)) }
+    select d = do
+        let chosen = maybe (if d > 0 then 0 else n - 1) (\i -> (i + d) `mod` n) (mdSelected m)
+            next = m { mdSelected = Just chosen }
+        writeIORef (asDialogMode st) (Just (DlgModal next))
+        lay <- readIORef (asLayout st)
+        let rows = wrapOverlayLines (wrapWidth lay) (modalLines next)
+            (_, _, _, h) = overlayBounds lay (length rows)
+            follow off i = max (i + 1 - (h - 2)) (min i off)
+        mapM_ (modifyIORef' (asDialogScroll st) . flip follow) (findIndex ("*[ " `isInfixOf`) rows)
 
 -- | A click: the button under it, if any.
-modalClick :: AppState -> IO () -> Modal -> Layout -> [String] -> Int -> Int -> IO ()
-modalClick _ close m lay rawLines row col = do
-    let count = length (wrapOverlayLines (wrapWidth lay) rawLines)
+modalClick :: AppState -> IO () -> Modal -> DialogView -> Int -> Int -> IO ()
+modalClick _ close m view row col =
+    case viewButtonAt view row col of
         -- Only the button rows act: body text may hold somebody else's words.
-        firstRow = length (wrapOverlayLines (wrapWidth lay) (mdBody m ++ [""]))
-    case overlayContentLine lay count row col of
-        Just line
-            | line >= firstRow
-            , Just label <- overlayButtonAtLine lay rawLines line row col
+        Just (line, label)
+            | fst (dvRows view !! line) > length (mdBody m)
             , Just i <- lookup label (zip (modalLabels m) [0 ..]) -> activate close m i
         _ -> pure ()

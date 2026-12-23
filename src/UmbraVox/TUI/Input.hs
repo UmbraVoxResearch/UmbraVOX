@@ -10,7 +10,7 @@ module UmbraVox.TUI.Input
     ) where
 
 import Control.Concurrent (threadDelay)
-import Control.Monad (void, when, unless)
+import Control.Monad (void, when, unless, mfilter)
 import Data.Bits ((.&.))
 import qualified Data.ByteString as BS
 import Data.Char (isDigit, toLower, toUpper)
@@ -25,7 +25,7 @@ import UmbraVox.TUI.Contacts.AddContact (isOldInviteLink, oldInviteRefusal)
 import UmbraVox.TUI.IdentityWarning (openPendingWarning)
 import UmbraVox.TUI.Modal (modalClick, modalKey, modalLines)
 import UmbraVox.TUI.Types
-import UmbraVox.TUI.Privacy (privacyClickKey, privacyCommand)
+import UmbraVox.TUI.Privacy (privacyCommand, privacyRowKey)
 import UmbraVox.TUI.Draft (moveSelection, notePrompt, promptStillHere, selectRow, syncComposer, touched)
 import UmbraVox.TUI.Composer (whenComposer)
 import UmbraVox.TUI.Render (render, lockScreenLines, messagesSavedFlag)
@@ -33,7 +33,8 @@ import UmbraVox.TUI.Menu (toggleMenu, handleMenu, openMenu, closeMenu, executeMe
 import UmbraVox.TUI.RuntimeCommand (runRuntimeCommand, wrapSelectionMarkersLink)
 import UmbraVox.TUI.PaginatedList (pageItemBySlot, pageMaxIndex, slicePage, psPage)
 import UmbraVox.TUI.Dialog
-    ( browseOverlayLines, overlayBounds, overlayButtonAtLine, overlayCloseBounds
+    ( browseOverlayLines, overlayBounds, overlayCloseBounds
+    , DialogView(..), dialogView, viewRowAt, viewButtonAt, viewFooterAt
     , overlayScrollbarBounds, settingsOverlayLines
     , helpOverlayLines, aboutOverlayLines, newConnOverlayLines
     , verifyOverlayLines, keysOverlayLines, promptOverlayLines
@@ -41,7 +42,7 @@ import UmbraVox.TUI.Dialog
     , SettingsTab(..), settingsTabAt, settingsTabLabels
     , regenKeyOverlayLines, exportWarnOverlayLines, exportKeysOverlayLines
     , privacyOverlayLines
-    , wrapOverlayLines, insertLinkOverlayLines, emojiPickerOverlayLines
+    , insertLinkOverlayLines, emojiPickerOverlayLines
     , bridgeSelectOverlayLines, bridgeAuthOverlayLines
     , bridgeContactsOverlayLines, announcedRelaysOverlayLines
     )
@@ -330,46 +331,11 @@ handleNormal st key = do
             ChatPane     -> handleChat st key
             IdentityPane -> handleIdentity st key
 
+-- | The number of lines as drawn (wrapped): what scrolling is bounded by.
 dialogLineCount :: AppState -> DialogMode -> IO Int
-dialogLineCount _ DlgHelp = pure (length helpOverlayLines)
-dialogLineCount _ DlgAbout = pure (length aboutOverlayLines)
-dialogLineCount st DlgSettings = length <$> settingsOverlayLines st
-dialogLineCount st DlgVerify = length <$> verifyOverlayLines st
-dialogLineCount _ (DlgModal m) = pure (length (modalLines m))
-dialogLineCount _ (DlgFull _) = pure 0
-dialogLineCount _ DlgNewConn = pure (length newConnOverlayLines)
-dialogLineCount st DlgKeys = length <$> keysOverlayLines st
--- The wrapped lines, as drawn: page and wheel scrolling reach the buttons
--- on a narrow terminal too.
-dialogLineCount st DlgAnnouncedRelays = do
+dialogLineCount st mode = do
     lay <- readIORef (asLayout st)
-    length . dialogRenderedLines lay <$> announcedRelaysOverlayLines st
-dialogLineCount st DlgBrowse = length <$> browseOverlayLines st
-dialogLineCount st DlgRegenKey = do
-    checked <- readIORef (asRegenCheckbox st)
-    length <$> regenKeyOverlayLines checked
-dialogLineCount _ DlgExportWarn = pure (length (exportWarnOverlayLines False))
-dialogLineCount st DlgExportKeys = length <$> exportKeysOverlayLines st
-dialogLineCount st DlgPrivacy = length <$> privacyOverlayLines st
-dialogLineCount st DlgInsertLink = do
-    txt   <- readIORef (asLinkText st)
-    url   <- readIORef (asLinkUrl st)
-    focus <- readIORef (asLinkFocus st)
-    pure (length (insertLinkOverlayLines txt url focus))
-dialogLineCount st DlgEmojiPicker = do
-    q    <- readIORef (asEmojiSearch st)
-    cat  <- readIORef (asEmojiCategory st)
-    page <- readIORef (asEmojiPage st)
-    pure (length (emojiPickerOverlayLines q cat page))
-dialogLineCount _ DlgBridgeSelect = pure (length bridgeSelectOverlayLines)
-dialogLineCount _ DlgBridgeAuth = pure (length bridgeAuthOverlayLines)
-dialogLineCount _ DlgBridgeContacts = pure (length bridgeContactsOverlayLines)
-dialogLineCount st (DlgPrompt title _) = do
-    buf <- readIORef (asDialogBuf st)
-    pure (length (promptOverlayLines title buf))
-dialogLineCount st (DlgPassphrase title _) = do
-    n <- length <$> readIORef (asDialogBuf st)
-    pure (length (passphraseOverlayLines title n))
+    length . dialogRenderedLines lay <$> dialogLines st mode
 
 dialogLines :: AppState -> DialogMode -> IO [String]
 dialogLines _  DlgHelp = pure helpOverlayLines
@@ -411,10 +377,7 @@ dialogLines st (DlgPassphrase title _) = do
     pure (passphraseOverlayLines title n)
 
 dialogRenderedLines :: Layout -> [String] -> [String]
-dialogRenderedLines lay rawLines =
-    let (_, _, w, _) = overlayBounds lay (length rawLines)
-        wrapWidth = max 1 (w - 3)
-    in wrapOverlayLines wrapWidth rawLines
+dialogRenderedLines lay rawLines = map snd (dvRows (dialogView lay rawLines 0))
 
 gridRegionsFor :: Layout -> Maybe Rect -> [ (GridRegion, Rect) ]
 gridRegionsFor lay mOverlay =
@@ -481,8 +444,8 @@ handleMouseClick st row col = do
     case dlg of
         Just mode -> do
             rawLines <- dialogLines st mode
-            let rows = dialogRenderedLines lay rawLines
-            handleDialogMouseClick st lay mode rows rawLines row col
+            scroll <- readIORef (asDialogScroll st)
+            handleDialogMouseClick st lay mode (dialogView lay rawLines scroll) rawLines row col
         Nothing -> do
             if row == lRows lay
                 -- A click on the status bar opens the Privacy panel.
@@ -533,15 +496,14 @@ handleDialogDrag st lay rows row col = do
             | otherwise -> pure ()
         Nothing -> pure ()
 
-handleDialogMouseClick :: AppState -> Layout -> DialogMode -> [String] -> [String] -> Int -> Int -> IO ()
+handleDialogMouseClick :: AppState -> Layout -> DialogMode -> DialogView -> [String] -> Int -> Int -> IO ()
 handleDialogMouseClick _ _ (DlgFull _) _ _ _ _ = pure ()  -- a full view has no buttons
-handleDialogMouseClick st lay dlg rows rawLines row col = do
-    let lineCount = length rows
+handleDialogMouseClick st lay dlg view rawLines row col = do
+    let lineCount = length (dvRows view)
     closedByX <- handleOverlayTopClose st lay lineCount row col
     unless closedByX $ do
         -- Check for a click on the scrollbar track and jump offset if so.
-        scrollOff <- readIORef (asDialogScroll st)
-        let mSb = overlayScrollbarBounds lay lineCount scrollOff
+        let mSb = overlayScrollbarBounds lay lineCount (dvOffset view)
         sbHandled <- case mSb of
             Just (sbCol, trackTop, trackBot) | col == sbCol && row >= trackTop && row <= trackBot -> do
                 let trackH  = trackBot - trackTop + 1
@@ -553,201 +515,84 @@ handleDialogMouseClick st lay dlg rows rawLines row col = do
                 writeIORef (asDialogScroll st) (max 0 (min maxOff newOff))
                 pure True
             _ -> pure False
-        unless sbHandled $
+        unless sbHandled $ case dlg of
+            DlgModal m -> modalClick st (closeDialog st) m view row col
+            _ -> dialogButtonClick st dlg (viewFooterAt view row col)
+                    (dialogBodyClick st dlg view rawLines row col)
+
+-- | What the buttons of a dialog's last line do; any other click is the body's.
+dialogButtonClick :: AppState -> DialogMode -> Maybe String -> IO () -> IO ()
+dialogButtonClick st dlg button body = case button >>= (`lookup` dialogButtons st dlg) of
+    Just action -> action
+    Nothing -> body
+
+dialogButtons :: AppState -> DialogMode -> [(String, IO ())]
+dialogButtons st dlg = own ++ [("close", closeDialog st) | dlg /= DlgExportWarn]
+  where
+    cancel = ("cancel", closeDialog st)
+    own = case dlg of
+        DlgBrowse ->
+            [ ("prev", stepBrowsePage st (-1)), ("next", stepBrowsePage st 1)
+            , ("search", openBrowseSearchPrompt st), ("clear", clearBrowseSearch st) ]
+        DlgNewConn ->
+            [ ("private", handleNewConnDlg st (KeyChar '1')), ("single", handleNewConnDlg st (KeyChar '2'))
+            , ("group", handleNewConnDlg st (KeyChar '3')), cancel ]
+        DlgKeys ->
+            [ ("regenerate (f5)", runRuntimeCommand st CmdOpenRegenKey)
+            , ("export keys", runRuntimeCommand st CmdOpenExportWarn)
+            , ("import keys", runRuntimeCommand st CmdOpenImportKey) ]
+        DlgAnnouncedRelays ->
+            [ ("add selected", addAnnouncedRelay st), ("list again", listAnnouncedRelaysAgain st) ]
+        DlgPrompt _ cb -> promptButtons st cb "ok"
+        DlgPassphrase _ cb ->
+            [ (label, handlePassphraseDlg st KeyEnter cb) | label <- ["unlock", "ok"] ]
+            ++ [ ("cancel", writeIORef (asDialogBuf st) "" >> closeDialog st) ]
+        DlgRegenKey -> [ ("yes, regenerate", resetIdentityKey st), cancel ]
+        DlgExportWarn ->
+            [ ("continue export", writeIORef (asDialogMode st) (Just DlgExportKeys)), cancel ]
+        DlgInsertLink -> [ ("insert", submitInsertLink st), cancel ]
+        DlgBridgeSelect -> [ ("select", handleBridgeSelectDlg st KeyEnter), cancel ]
+        _ -> []
+
+promptButtons :: AppState -> (String -> IO ()) -> String -> [(String, IO ())]
+promptButtons st cb confirm =
+    [ (confirm, submitPrompt st cb)
+    , ("cancel", writeIORef (asDialogBuf st) "" >> closeDialog st) ]
+
+-- | A click on a dialog's text.  An option is taken from the unwrapped line,
+-- so a click on the continuation of a long entry acts for that entry.
+dialogBodyClick :: AppState -> DialogMode -> DialogView -> [String] -> Int -> Int -> IO ()
+dialogBodyClick st dlg view rawLines row col =
+    case viewRowAt view row col of
+        Nothing -> pure ()
+        Just (ix, shown) -> do
+            let raw = rawLines !! ix
+                key = lineOptionKey raw
             case dlg of
-                DlgModal m       -> modalClick st (closeDialog st) m lay rawLines row col
-                DlgBrowse        -> handleDlgBrowseClick st lay lineCount rows rawLines row col
-                DlgSettings      -> handleDlgSettingsClick st lay lineCount rows rawLines row col
-                DlgNewConn       -> handleDlgNewConnClick st lay lineCount rows rawLines row col
-                DlgKeys          -> handleDlgKeysClick st lay lineCount rows rawLines row col
-                DlgAnnouncedRelays -> handleDlgAnnouncedRelaysClick st lay lineCount rows row col
-                DlgPrompt title cb -> handleDlgPromptClick st lay lineCount rows rawLines row col title cb
-                DlgPassphrase title cb -> handleDlgPassphraseClick st lay lineCount row col title cb
-                DlgRegenKey      -> handleDlgRegenKeyClick st lay lineCount rows rawLines row col
-                DlgExportWarn    -> handleDlgExportWarnClick st lay lineCount rows row col
-                DlgExportKeys    -> handleDlgCloseOnly st lay DlgExportKeys lineCount rows rawLines row col
-                DlgInsertLink    -> handleDlgInsertLinkClick st lay lineCount rows row col
-                DlgEmojiPicker   -> handleDlgEmojiPickerClick st lay lineCount rows rawLines row col
-                DlgBridgeSelect   -> handleDlgBridgeSelectClick st lay lineCount rows row col
-                DlgBridgeAuth     -> handleDlgCloseOnly st lay DlgBridgeAuth lineCount rows rawLines row col
-                DlgBridgeContacts -> handleDlgCloseOnly st lay DlgBridgeContacts lineCount rows rawLines row col
-                DlgPrivacy
-                    | Just key <- privacyClickKey lay rawLines row col -> handlePrivacyDlg st (KeyChar key)
-                _                -> handleDlgCloseOnly st lay dlg lineCount rows rawLines row col
-
-handleDlgCloseOnly :: AppState -> Layout -> DialogMode -> Int -> [String] -> [String] -> Int -> Int -> IO ()
-handleDlgCloseOnly st lay dlg lineCount _rows _rawLines row col = do
-    lines' <- closeOnlyLines st dlg
-    when (overlayButtonHit lay lineCount row col (lineCount - 1) lines' "close") $
-        closeDialog st
-
-closeOnlyLines :: AppState -> DialogMode -> IO [String]
-closeOnlyLines _  DlgHelp    = pure helpOverlayLines
-closeOnlyLines _  DlgAbout   = pure aboutOverlayLines
-closeOnlyLines st DlgKeys    = keysOverlayLines st
-closeOnlyLines st DlgAnnouncedRelays = announcedRelaysOverlayLines st
-closeOnlyLines st DlgVerify  = verifyOverlayLines st
-closeOnlyLines st DlgRegenKey = do
-    checked <- readIORef (asRegenCheckbox st)
-    regenKeyOverlayLines checked
-closeOnlyLines _  DlgExportWarn = pure (exportWarnOverlayLines False)
-closeOnlyLines st DlgExportKeys = exportKeysOverlayLines st
-closeOnlyLines st DlgPrivacy = privacyOverlayLines st
-closeOnlyLines _  DlgBridgeAuth = pure bridgeAuthOverlayLines
-closeOnlyLines _  DlgBridgeContacts = pure bridgeContactsOverlayLines
-closeOnlyLines _  _          = pure []
-
-handleDlgBrowseClick :: AppState -> Layout -> Int -> [String] -> [String] -> Int -> Int -> IO ()
-handleDlgBrowseClick st lay lineCount rows _rawLines row col = do
-    let footerIx = lineCount - 1
-        btn = overlayButtonHit lay lineCount row col footerIx rows
-    case lookup True [ (btn "prev",   stepBrowsePage st (-1))
-                     , (btn "next",   stepBrowsePage st 1)
-                     , (btn "search", openBrowseSearchPrompt st)
-                     , (btn "clear",  clearBrowseSearch st)
-                     , (btn "close",  closeDialog st)
-                     ] of
-        Just action -> action
-        Nothing -> case overlayContentLine lay lineCount row col of
-            Just lineIx -> do
-                let lineText = rows !! lineIx
-                case lineOptionKey lineText of
+                DlgBrowse -> case key of
                     Just c -> selectBrowsePeerByDigit st c
-                    Nothing
-                        | "Search:" `isInfixOf` lineText -> openBrowseSearchPrompt st
-                        | otherwise -> pure ()
-            Nothing -> pure ()
+                    Nothing -> when ("Search:" `isInfixOf` raw) (openBrowseSearchPrompt st)
+                DlgSettings
+                    | ix == 0, Just (_, label) <- viewButtonAt view row col -> handleSettingsTabClick st label
+                    | otherwise -> mapM_ (handleSettingsDlg st . KeyChar) key
+                DlgNewConn -> mapM_ (handleNewConnDlg st . KeyChar) (mfilter (`elem` ['1', '2', '3']) key)
+                DlgRegenKey -> toggleIfCheckbox st raw
+                DlgExportWarn -> toggleIfCheckbox st raw
+                -- Raw lines 1 and 2 are the text and the URL field.
+                DlgInsertLink -> when (ix == 1 || ix == 2) (writeIORef (asLinkFocus st) (ix - 1))
+                DlgAnnouncedRelays -> clickAnnouncedRelay st shown
+                DlgPrivacy -> mapM_ (handlePrivacyDlg st . KeyChar) (privacyRowKey raw)
+                _ -> pure ()
 
-handleDlgSettingsClick :: AppState -> Layout -> Int -> [String] -> [String] -> Int -> Int -> IO ()
-handleDlgSettingsClick st lay lineCount _rows rawLines row col = do
-    lines' <- settingsOverlayLines st
-    case overlayButtonAtLine lay rawLines 0 row col of
-        Just tabLabel -> handleSettingsTabClick st tabLabel
-        Nothing -> handleSettingsBodyClick st lay lineCount lines' row col
+toggleIfCheckbox :: AppState -> String -> IO ()
+toggleIfCheckbox st line =
+    when (any (`isPrefixOf` dropWhile (== ' ') line) ["[ ]", "[x]"]) (modifyIORef' (asRegenCheckbox st) not)
 
 handleSettingsTabClick :: AppState -> String -> IO ()
 handleSettingsTabClick st tabLabel =
     case lookup (map toLower tabLabel) (zip (map (map toLower) settingsTabLabels) [0..]) of
-        Just tabIx -> writeIORef (asDialogTab st) tabIx
+        Just tabIx -> writeIORef (asDialogTab st) tabIx >> writeIORef (asDialogScroll st) 0
         Nothing -> pure ()
-
-handleSettingsBodyClick :: AppState -> Layout -> Int -> [String] -> Int -> Int -> IO ()
-handleSettingsBodyClick st lay lineCount lines' row col =
-    let footerIx = lineCount - 1
-    in if overlayButtonHit lay lineCount row col footerIx lines' "close"
-        then closeDialog st
-        else case overlayContentLine lay lineCount row col of
-            Just lineIx ->
-                case lineOptionKey (lines' !! lineIx) of
-                    Just key -> handleSettingsDlg st (KeyChar key)
-                    Nothing -> pure ()
-            Nothing -> pure ()
-
-handleDlgNewConnClick :: AppState -> Layout -> Int -> [String] -> [String] -> Int -> Int -> IO ()
-handleDlgNewConnClick st lay lineCount rows _rawLines row col = do
-    let footerIx = lineCount - 1
-        btn = overlayButtonHit lay lineCount row col footerIx rows
-    case lookup True [ (btn "private", handleNewConnDlg st (KeyChar '1'))
-                     , (btn "single",  handleNewConnDlg st (KeyChar '2'))
-                     , (btn "group",   handleNewConnDlg st (KeyChar '3'))
-                     , (btn "cancel",  closeDialog st)
-                     ] of
-        Just action -> action
-        Nothing -> case overlayContentLine lay lineCount row col of
-            Just lineIx ->
-                case lineOptionKey (rows !! lineIx) of
-                    Just '1' -> handleNewConnDlg st (KeyChar '1')
-                    Just '2' -> handleNewConnDlg st (KeyChar '2')
-                    Just '3' -> handleNewConnDlg st (KeyChar '3')
-                    _ -> pure ()
-            _      -> pure ()
-
-handleDlgKeysClick :: AppState -> Layout -> Int -> [String] -> [String] -> Int -> Int -> IO ()
-handleDlgKeysClick st lay lineCount _rows _rawLines row col = do
-    let footerIx = lineCount - 1
-        btn = overlayButtonHit lay lineCount row col footerIx _rows
-    case lookup True
-            [ (btn "regenerate (f5)", runRuntimeCommand st CmdOpenRegenKey)
-            , (btn "export keys", runRuntimeCommand st CmdOpenExportWarn)
-            , (btn "import keys", runRuntimeCommand st CmdOpenImportKey)
-            , (btn "close", closeDialog st)
-            ] of
-        Just action -> action
-        Nothing -> pure ()
-
-handleDlgPromptClick :: AppState -> Layout -> Int -> [String] -> [String]
-                     -> Int -> Int -> String -> (String -> IO ()) -> IO ()
-handleDlgPromptClick st lay lineCount _rows _rawLines row col title cb = do
-    buf <- readIORef (asDialogBuf st)
-    let lines' = promptOverlayLines title buf
-        footerIx = lineCount - 1
-    if overlayButtonHit lay lineCount row col footerIx lines' "ok"
-        then submitPrompt st cb
-    else if overlayButtonHit lay lineCount row col footerIx lines' "cancel"
-        then do
-            writeIORef (asDialogBuf st) ""
-            closeDialog st
-    else pure ()
-
-handleDlgRegenKeyClick :: AppState -> Layout -> Int -> [String] -> [String] -> Int -> Int -> IO ()
-handleDlgRegenKeyClick st lay lineCount rows _rawLines row col = do
-    checked <- readIORef (asRegenCheckbox st)
-    lns <- regenKeyOverlayLines checked
-    let footerIx = lineCount - 1
-        btn = overlayButtonHit lay lineCount row col footerIx lns
-    -- Clicking the checkbox line toggles it
-    case overlayContentLine lay lineCount row col of
-        Just li ->
-            let lineText = strip' (rows !! li)
-            in if "[ ]" `isPrefixOf` lineText || "[x]" `isPrefixOf` lineText
-                then modifyIORef' (asRegenCheckbox st) not
-                else pure ()
-        _ -> pure ()
-    -- Buttons
-    case lookup True [ (btn "yes, regenerate", resetIdentityKey st)
-                     , (btn "cancel",          closeDialog st)
-                     ] of
-        Just action -> action
-        Nothing     -> pure ()
-
-handleDlgExportWarnClick :: AppState -> Layout -> Int -> [String] -> Int -> Int -> IO ()
-handleDlgExportWarnClick st lay lineCount rows row col = do
-    checked <- readIORef (asRegenCheckbox st)
-    let lns = exportWarnOverlayLines checked
-        footerIx = lineCount - 1
-        btn = overlayButtonHit lay lineCount row col footerIx lns
-    case overlayContentLine lay lineCount row col of
-        Just li ->
-            let lineText = strip' (rows !! li)
-            in if "[ ]" `isPrefixOf` lineText || "[x]" `isPrefixOf` lineText
-                then modifyIORef' (asRegenCheckbox st) not
-                else pure ()
-        _ -> pure ()
-    case lookup True [ (btn "continue export", writeIORef (asDialogMode st) (Just DlgExportKeys))
-                     , (btn "cancel", closeDialog st)
-                     ] of
-        Just action -> action
-        Nothing -> pure ()
-
-handleDlgInsertLinkClick :: AppState -> Layout -> Int -> [String] -> Int -> Int -> IO ()
-handleDlgInsertLinkClick st lay lineCount _rows row col = do
-    txt   <- readIORef (asLinkText st)
-    url   <- readIORef (asLinkUrl st)
-    focus <- readIORef (asLinkFocus st)
-    let lns = insertLinkOverlayLines txt url focus
-        footerIx = lineCount - 1
-        btn = overlayButtonHit lay lineCount row col footerIx lns
-    case lookup True [ (btn "insert", submitInsertLink st)
-                     , (btn "cancel", closeDialog st)
-                     ] of
-        Just action -> action
-        Nothing -> case overlayContentLine lay lineCount row col of
-            Just lineIx ->
-                -- Line 1 => Text field (0-indexed), line 2 => URL field
-                if lineIx == 1 then writeIORef (asLinkFocus st) 0
-                else if lineIx == 2 then writeIORef (asLinkFocus st) 1
-                else pure ()
-            Nothing -> pure ()
 
 handleOverlayTopClose :: AppState -> Layout -> Int -> Int -> Int -> IO Bool
 handleOverlayTopClose st lay lineCount row col = do
@@ -755,12 +600,6 @@ handleOverlayTopClose st lay lineCount row col = do
         hit = row == closeRow && col >= closeStart && col <= closeEnd
     when hit (closeDialog st)
     pure hit
-
-overlayButtonHit :: Layout -> Int -> Int -> Int -> Int -> [String] -> String -> Bool
-overlayButtonHit lay _lineCount row col lineIx lines' target =
-    case overlayButtonAtLine lay lines' lineIx row col of
-        Just label -> map toLower label == map toLower target
-        Nothing -> False
 
 submitPrompt :: AppState -> (String -> IO ()) -> IO ()
 submitPrompt st cb = do
@@ -774,15 +613,6 @@ submitPrompt st cb = do
     case after of
         Just _ | before /= after -> pure ()
         _ -> closeDialog st
-
-overlayContentLine :: Layout -> Int -> Int -> Int -> Maybe Int
-overlayContentLine lay lineCount row col =
-    let (r0, c0, w, h) = overlayBounds lay lineCount
-        insideRows = row > r0 && row < r0 + h - 1
-        insideCols = col > c0 && col < c0 + w - 1
-    in if insideRows && insideCols
-        then Just (row - r0 - 1)
-        else Nothing
 
 lineOptionKey :: String -> Maybe Char
 lineOptionKey line =
@@ -1305,6 +1135,8 @@ handleDialog st key = do
             KeyCtrlQ -> runRuntimeCommand st CmdQuit
             KeyCtrlD -> runRuntimeCommand st CmdQuit
             KeyChar c | toLower c == 's' -> saveWhenSmall st m
+            KeyPageUp -> scrollDialogPage st (DlgModal m) True
+            KeyPageDown -> scrollDialogPage st (DlgModal m) False
             _ -> modalKey st (closeDialog st) m key
         Just (DlgFull view) -> case key of
             KeyCtrlL -> runRuntimeCommand st CmdLock
@@ -1430,18 +1262,6 @@ handlePassphraseDlg st key cb = case key of
     KeyEscape -> writeIORef (asDialogBuf st) "" >> closeDialog st
     KeyMouseLeft row col -> handleLockedPassphraseClick st row col
     _ -> pure ()
-
-handleDlgPassphraseClick :: AppState -> Layout -> Int -> Int -> Int -> String -> (String -> IO Bool) -> IO ()
-handleDlgPassphraseClick st lay lineCount row col title cb = do
-    n <- length <$> readIORef (asDialogBuf st)
-    let lns = passphraseOverlayLines title n
-        footerIx = lineCount - 1
-        hit = overlayButtonHit lay lineCount row col footerIx lns
-    if hit "unlock" || hit "ok"
-        then handlePassphraseDlg st KeyEnter cb
-        else when (hit "cancel") $ do
-            writeIORef (asDialogBuf st) ""
-            closeDialog st
 
 -- | A click on the passphrase prompt of the locked screen (the prompt's
 -- own geometry, 'lockOverlayBounds').
@@ -1646,30 +1466,7 @@ insertEmoji st emoji = do
     writeIORef (asSelectionStart st) Nothing
 
 -- | Mouse click handler for the emoji picker overlay.
-handleDlgEmojiPickerClick :: AppState -> Layout -> Int -> [String] -> [String] -> Int -> Int -> IO ()
-handleDlgEmojiPickerClick st lay lineCount rows _rawLines row col = do
-    -- Check for Close button
-    let footerIx = lineCount - 1
-        btn = overlayButtonHit lay lineCount row col footerIx rows
-    if btn "close"
-        then closeDialog st
-        else do
-            -- Check for a click on a content line that contains an emoji cell
-            case overlayContentLine lay lineCount row col of
-                Just _lineIx -> pure ()  -- cell-level click not yet implemented
-                Nothing -> pure ()
-
 -- Bridge dialogs -----------------------------------------------------------
-
-handleDlgBridgeSelectClick :: AppState -> Layout -> Int -> [String] -> Int -> Int -> IO ()
-handleDlgBridgeSelectClick st lay lineCount rows row col = do
-    let footerIx = lineCount - 1
-        btn = overlayButtonHit lay lineCount row col footerIx rows
-    case lookup True [ (btn "select", handleBridgeSelectDlg st KeyEnter)
-                     , (btn "cancel", closeDialog st)
-                     ] of
-        Just action -> action
-        Nothing -> pure ()
 
 handleBridgeAuthDlg :: AppState -> InputEvent -> IO ()
 handleBridgeAuthDlg st KeyEnter = do
@@ -1879,34 +1676,15 @@ addAnnouncedRelay st = do
 entryAt :: Int -> [RelayEntry] -> Maybe RelayEntry
 entryAt sel es = if sel >= 0 && sel < length es then Just (es !! sel) else Nothing
 
--- | A click in the Announced relays dialog: its buttons, or an entry's
--- line (selected; a second click on the selected line adds it).  The
--- dialog may be scrolled, so the clicked line is the drawn one.
-handleDlgAnnouncedRelaysClick :: AppState -> Layout -> Int -> [String] -> Int -> Int -> IO ()
-handleDlgAnnouncedRelaysClick st lay lineCount rows row col = do
-    lns <- announcedRelaysOverlayLines st
-    scroll <- readIORef (asDialogScroll st)
-    let (_, _, _, h) = overlayBounds lay lineCount
-        off = max 0 (min (lineCount - (h - 2)) scroll)
-        clicked = (+ off) <$> overlayContentLine lay lineCount row col
-        footerIx = lineCount - 1
-        btn label = clicked == Just footerIx
-            && overlayButtonHit lay lineCount (row + off) col footerIx lns label
-    case lookup True
-            [ (btn "add selected", addAnnouncedRelay st)
-            , (btn "list again", listAnnouncedRelaysAgain st)
-            , (btn "close", closeDialog st)
-            ] of
-        Just action -> action
-        Nothing -> case clicked of
-            Just li | li < length rows -> clickEntry (rows !! li)
-            _ -> pure ()
+-- | A click on an entry's line in the Announced relays dialog: selected; a
+-- second click on the selected line adds it.
+clickAnnouncedRelay :: AppState -> String -> IO ()
+clickAnnouncedRelay st line = case dropWhile (== ' ') line of
+    ('>' : ' ' : rest) -> selectEntry rest >> addAnnouncedRelay st
+    (d : '.' : ' ' : _) -> selectEntry [d]
+    _ -> pure ()
   where
     -- An entry line is " > 2. host:port ..." or "   2. host:port ...".
-    clickEntry line = case dropWhile (== ' ') line of
-        ('>' : ' ' : rest) -> selectEntry rest >> addAnnouncedRelay st
-        (d : '.' : ' ' : _) -> selectEntry [d]
-        _ -> pure ()
     selectEntry (d : _) | d >= '1' && d <= '9' =
         writeIORef (cfgAnnouncedRelaySel (asConfig st)) (fromEnum d - fromEnum '1')
     selectEntry _ = pure ()

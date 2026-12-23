@@ -87,7 +87,7 @@ renameContact st = do
     forM_ row $ \(sid, si) -> do
         writeIORef (asDialogBuf st) ""
         applyRuntimeEvents st
-            [ EventSetDialog (Just (DlgPrompt ("Rename: " ++ siPeerName si) $ \val ->
+            [ EventSetDialog (Just (DlgPrompt "Rename: this contact" $ \val ->
                 unless (null val) $ do
                     let si' = si { siPeerName = val }
                     modifyIORef' (cfgSessions (asConfig st)) (Map.insert sid si')

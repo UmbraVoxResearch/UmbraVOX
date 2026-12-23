@@ -4,6 +4,7 @@ module UmbraVox.TUI.Text
     , trimToWidth
     , splitAtWidth
     , padRight
+    , printable
     ) where
 
 import Data.Char (GeneralCategory(..), generalCategory, ord)
@@ -12,7 +13,7 @@ displayWidth :: String -> Int
 displayWidth = sum . map charWidth
 
 trimToWidth :: Int -> String -> String
-trimToWidth width = go 0
+trimToWidth width = go 0 . map printable
   where
     go _ [] = []
     go acc (ch:rest)
@@ -38,8 +39,20 @@ padRight width text =
     let clipped = trimToWidth width text
     in clipped ++ replicate (max 0 (width - displayWidth clipped)) ' '
 
+-- | What may reach the terminal in place of a character: peers choose names
+-- and message text, so control characters (escape sequences) and the
+-- direction overrides are drawn as a mark, never sent.
+printable :: Char -> Char
+printable ch
+    | ch == '\n' || ch == '\t' = ' '
+    | generalCategory ch == Control || between 0x202A 0x202E || between 0x2066 0x2069 = '\xFFFD'
+    | otherwise = ch
+  where
+    between lo hi = ord ch >= lo && ord ch <= hi
+
 charWidth :: Char -> Int
 charWidth ch
+    | printable ch /= ch = 1  -- measured as it is drawn
     | isZeroWidth ch = 0
     | isWide ch = 2
     | otherwise = 1

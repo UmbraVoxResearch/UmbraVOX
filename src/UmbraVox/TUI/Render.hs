@@ -4,17 +4,19 @@ module UmbraVox.TUI.Render
     , clearScreen, goto, showCursor, hideCursor, withRawMode
     , getTermSize, clampSize, sizeValid, calcLayout
     , showOverlay, padR, isPfx
-    , statusBarConnTag, privacyTag, sessionPathLabel
+    , statusBarConnTag, statusBarTags, statusBarText, sizeWarningLines
+    , privacyTag, sessionPathLabel
     , fullFingerprintLines
     , messagesSavedFlag, lockScreenLines, menuBarFill
     ) where
 
+import Control.Applicative ((<|>))
 import Control.Monad (forM_, when)
 import Data.Bits (shiftR, (.&.))
 import qualified Data.ByteString as BS
 import Data.IORef (readIORef, writeIORef)
-import Data.List (intercalate, isPrefixOf, stripPrefix)
-import Data.Maybe (isJust)
+import Data.List (find, intercalate, isPrefixOf, stripPrefix)
+import Data.Maybe (fromMaybe, isJust)
 import UmbraVox.ReviewMark (reviewNoticeLines, reviewShortMark)
 import UmbraVox.Network.TransportClass (anyInfo)
 import qualified Data.Map.Strict as Map
@@ -38,13 +40,14 @@ import UmbraVox.TUI.RichText
     , renderRichCharsPaddedSel, renderMarkdownLinePadded
     )
 import UmbraVox.TUI.Modal (modalLines)
-import UmbraVox.TUI.Dialog (privacySettingLabel, showOverlay, showWarningOverlay, renderHelpOverlay,
+import UmbraVox.TUI.Dialog (privacySettingLabel, showOverlay, renderHelpOverlay,
     renderAboutOverlay, renderKeysOverlay, renderSettingsOverlay, renderNewConnOverlay, renderVerifyOverlay,
     renderBrowseOverlay, renderPromptOverlay, renderRegenKeyOverlay, renderDropdown,
     helpOverlayLines, aboutOverlayLines, newConnOverlayLines, keysOverlayLines,
     verifyOverlayLines, promptOverlayLines, settingsOverlayLines, browseOverlayLines,
     regenKeyOverlayLines, exportWarnOverlayLines, exportKeysOverlayLines,
-    privacyOverlayLines, showOverlayScrolled, announcedRelaysOverlayLines,
+    privacyOverlayLines, showOverlayScrolled, showOverlayColoredScrolled,
+    announcedRelaysOverlayLines,
     insertLinkOverlayLines, renderInsertLinkOverlay,
     emojiPickerOverlayLines, renderEmojiPickerOverlay,
     bridgeSelectOverlayLines, renderBridgeSelectOverlay,
@@ -99,15 +102,21 @@ isPfx (x:xs) (y:ys) = x == y && isPfx xs ys
 renderSizeWarning :: Int -> Int -> Bool -> IO ()
 renderSizeWarning rows cols save = do
     csi "2J"; csi "H"
-    let msg1 = "Terminal size: " ++ show cols ++ "x" ++ show rows ++ "."
-        msg2 = "Required: min 80x24, max 300x100. Please resize."
-        r1 = max 1 (rows `div` 2 - 1)
-        c1a = max 1 ((cols - displayWidth msg1) `div` 2)
-        c1b = max 1 ((cols - displayWidth msg2) `div` 2)
-    goto r1 c1a; setFg 31; bold; putStr msg1; resetSGR
-    goto (r1+1) c1b; setFg 31; bold; putStr msg2; resetSGR
-    when save $ goto (r1+2) c1b >> putStr "S save QR, Esc close"
+    let lns = sizeWarningLines cols rows save
+        first = max 1 ((rows - length lns) `div` 2)
+    forM_ (zip [first .. rows] lns) $ \(r, line) -> do
+        goto r (max 1 ((cols - displayWidth line) `div` 2 + 1)); setFg 31; bold; putStr line; resetSGR
     hFlush stdout
+
+-- | The warning below the minimum size, in lines short enough for a narrow
+-- terminal and cut to it.
+sizeWarningLines :: Int -> Int -> Bool -> [String]
+sizeWarningLines cols rows save =
+    map (trimToWidth cols) $
+        [ "Terminal size " ++ show cols ++ "x" ++ show rows ++ "."
+        , "At least 80x24 is needed."
+        , "Please resize (max 300x100)." ]
+        ++ [ "S save QR, Esc close" | save ]
 
 -- | Row 1: tabbed menu bar with separators, edge-to-edge.
 renderMenuBar :: Layout -> Maybe MenuTab -> IO ()
@@ -825,6 +834,49 @@ privacyTag stop dhtOn lanOn inOn offline =
   where
     onOff b = if b then "ON" else "OFF"
 
+-- | The right part of the status bar, fullest first.  When there is no room
+-- the version goes first, then RICH/PLAIN, the discovery and session
+-- counts, then the long wording, the identity and the message state.  The
+-- privacy tag is never dropped.
+statusBarTags :: Bool -> Bool -> Bool -> String -> Int -> Int -> [String]
+statusBarTags identityStored messagesSaved richEnabled privacy nSessions discCount =
+    [ full
+    , join [sessions, identity, messages, privacy, disc, rich]
+    , join [sessions, identity, messages, privacy, disc]
+    , join [sessions, identity, messages, privacy]
+    , join [identity, messages, privacy]
+    , join [shortIdentity, shortMessages, privacy]
+    , join [shortMessages, privacy]
+    , join [privacy] ]
+  where
+    full = statusBarConnTag identityStored messagesSaved richEnabled privacy nSessions discCount
+    join = intercalate " \x25C6 "
+    sessions
+        | nSessions > 0 = show nSessions ++ " session" ++ (if nSessions > 1 then "s" else "")
+        | otherwise = "No sessions"
+    identity = if identityStored then "IDENTITY STORED ON THIS DEVICE" else "IDENTITY NOT STORED"
+    messages = if messagesSaved then "MESSAGES SAVED" else "MESSAGES NOT SAVED"
+    shortIdentity = if identityStored then "ID STORED" else "ID NOT STORED"
+    shortMessages = if messagesSaved then "MSGS SAVED" else "MSGS NOT SAVED"
+    disc = "D:" ++ show discCount
+    rich = if richEnabled then "RICH" else "PLAIN"
+
+-- | One status line of exactly @width@ columns: the fullest tags that leave
+-- the message whole, else (a long message) its first 30 columns at least.  A
+-- cut message ends in an ellipsis, so the cut shows.
+statusBarText :: Int -> String -> [String] -> String
+statusBarText width left tags =
+    padR width (shown ++ replicate gap ' ' ++ tag ++ " ")
+  where
+    fits need t = need + displayWidth t + 2 <= width
+    tag = fromMaybe (last tags) $
+        find (fits (displayWidth left)) tags <|> find (fits (min 30 (displayWidth left))) tags
+    room = max 0 (width - displayWidth tag - 2)
+    shown
+        | displayWidth left <= room = left
+        | otherwise = trimToWidth (max 0 (room - 1)) left ++ "\x2026"
+    gap = max 1 (width - displayWidth shown - displayWidth tag - 1)
+
 -- | Status bar: absolute last row, full width, inverted colors.
 renderStatusBar :: Layout -> AppState -> String -> Bool -> Int -> IO ()
 renderStatusBar lay st status richEnabled nSessions = do
@@ -841,16 +893,14 @@ renderStatusBar lay st status richEnabled nSessions = do
     stop <- currentReachMode (asConfig st)
     inOn <- maybe False (const True) <$> readIORef (cfgListenerThread (asConfig st))
     offline <- readIORef (cfgOffline (asConfig st))
-    let discCount = Set.size discSources
-        connTag = statusBarConnTag identityStored messagesSaved richEnabled (privacyTag stop dhtOn lanOn inOn offline)
-            nSessions discCount
+    let privacy = privacyTag stop dhtOn lanOn inOn offline
         -- M17.7.1: show session fingerprint in ephemeral mode when idle
         fpTag = case (isEphemeral, mIdentity) of
             (True, Just ik) -> " [" ++ shortFingerprint (ikX25519Public ik) ++ "]"
             _               -> ""
         leftInfo = if null status then " Ready" ++ fpTag else " " ++ status
-        gap = max 1 (totalW - displayWidth leftInfo - displayWidth connTag - 1)
-    putStr (padR totalW (leftInfo ++ replicate gap ' ' ++ connTag ++ " "))
+        tags = statusBarTags identityStored messagesSaved richEnabled privacy nSessions (Set.size discSources)
+    putStr (statusBarText totalW leftInfo tags)
     resetSGR
 
 -- | The locked screen (WF-09) replaces everything; otherwise the usual
@@ -1153,14 +1203,15 @@ renderOpenDialog st lay dlgBuf dlgScroll regenCb dlg =
         Just DlgVerify   -> renderVerifyOverlay lay st dlgScroll
         -- Red for the identity warning only.
         Just (DlgModal m)
-            | "identity-" `isPrefixOf` mdId m -> showWarningOverlay lay (mdTitle m) (modalLines m)
-            | otherwise -> showOverlay lay (mdTitle m) (modalLines m)
+            | "identity-" `isPrefixOf` mdId m -> showOverlayColoredScrolled lay (mdTitle m) (modalLines m) dlgScroll 31
+            | otherwise -> showOverlayScrolled lay (mdTitle m) (modalLines m) dlgScroll
         Just DlgBrowse   -> renderBrowseOverlay lay st dlgScroll
         Just DlgRegenKey -> renderRegenKeyOverlay lay st dlgScroll
-        Just DlgExportWarn -> showWarningOverlay lay "Export Warning" (exportWarnOverlayLines regenCb)
+        Just DlgExportWarn ->
+            showOverlayColoredScrolled lay "Export Warning" (exportWarnOverlayLines regenCb) dlgScroll 31
         Just DlgExportKeys -> do
             lns <- exportKeysOverlayLines st
-            showOverlay lay "Export Identity Keys" lns
+            showOverlayScrolled lay "Export Identity Keys" lns dlgScroll
         Just DlgPrivacy -> do
             lns <- privacyOverlayLines st
             showOverlayScrolled lay "Privacy (F5)" lns dlgScroll

@@ -802,6 +802,7 @@ test-suite umbravox-test
     Test.TUI.Types
     Test.TUI.Render
     Test.TUI.Composer
+    Test.TUI.Screens
     Test.TUI.Input
     Test.TUI.Handshake
     Test.TUI.HandshakeEdge
