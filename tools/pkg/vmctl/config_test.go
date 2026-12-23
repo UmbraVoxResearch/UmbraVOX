@@ -87,6 +87,14 @@ func checkBasicLimits(t *testing.T, spec *VMSpec) {
 	}
 }
 
+// No backend runs commands on the host.
+func TestLoadSpec_HostBackendRefused(t *testing.T) {
+	_, _, err := LoadSpec(writeTemp(t, "name: hv-test\nhypervisor: direct\n"))
+	if err == nil {
+		t.Fatal("hypervisor direct was accepted")
+	}
+}
+
 func TestLoadSpec_HypervisorStrings(t *testing.T) {
 	cases := []struct {
 		raw  string
@@ -94,8 +102,7 @@ func TestLoadSpec_HypervisorStrings(t *testing.T) {
 	}{
 		{"qemu", HypervisorQEMU},
 		{"firecracker", HypervisorFirecracker},
-		{"direct", HypervisorDirect},
-		{"", HypervisorDirect}, // empty defaults to direct
+		{"", HypervisorQEMU}, // empty defaults to QEMU
 	}
 
 	for _, tc := range cases {

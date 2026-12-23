@@ -1559,6 +1559,38 @@ func formatSize(bytes uint64) string {
 	return fmt.Sprintf("%.0fMB", float64(bytes)/float64(mb))
 }
 
+// platformSmoke runs the setup script of one platform smoke test.
+func platformSmoke(repoRoot, target, script string) int {
+	if target == "tinycore" && !cachedTinycoreISO(repoRoot) {
+		return 1
+	}
+	log.Info(tag, fmt.Sprintf("Running %s platform smoke test...", target))
+	cmd := exec.Command("bash", filepath.Join(repoRoot, script))
+	cmd.Dir = repoRoot
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+	cmd.Stdin = os.Stdin
+	if err := cmd.Run(); err != nil {
+		log.Fail(tag, fmt.Sprintf("%s smoke test failed: %v", target, err))
+		return 1
+	}
+	log.OK(tag, fmt.Sprintf("%s smoke test passed.", target))
+	return 0
+}
+
+// cachedTinycoreISO reports whether the tiny-core ISO is there.  It is not
+// built here: the script would run nix-build on the host.
+func cachedTinycoreISO(repoRoot string) bool {
+	iso := filepath.Join(repoRoot, "build", "vm-cache", "tinycore", "corepure64.iso")
+	if _, err := os.Stat(iso); err == nil {
+		return true
+	}
+	log.Fail(tag, "No tiny-core ISO, and it is not built on the host: the host nix store is never touched (AGENTS.md).")
+	log.Info(tag, "The builder VM has no target for it yet. Build nix/vm-tinycore.nix -A iso inside the builder VM")
+	log.Info(tag, fmt.Sprintf("and put the ISO at %s.", iso))
+	return false
+}
+
 func vmSmoke(args []string) int {
 	if len(args) == 0 {
 		fmt.Fprintln(os.Stderr, "Usage: ./uv vm smoke <target>")
@@ -1583,18 +1615,7 @@ func vmSmoke(args []string) int {
 	}
 
 	if script, ok := scriptMap[target]; ok {
-		log.Info(tag, fmt.Sprintf("Running %s platform smoke test...", target))
-		cmd := exec.Command("bash", filepath.Join(repoRoot, script))
-		cmd.Dir = repoRoot
-		cmd.Stdout = os.Stdout
-		cmd.Stderr = os.Stderr
-		cmd.Stdin = os.Stdin
-		if err := cmd.Run(); err != nil {
-			log.Fail(tag, fmt.Sprintf("%s smoke test failed: %v", target, err))
-			return 1
-		}
-		log.OK(tag, fmt.Sprintf("%s smoke test passed.", target))
-		return 0
+		return platformSmoke(repoRoot, target, script)
 	}
 
 	if target == "arm64" {

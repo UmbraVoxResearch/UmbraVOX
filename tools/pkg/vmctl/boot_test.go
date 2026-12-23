@@ -74,62 +74,6 @@ func TestBoot_DispatchFirecracker(t *testing.T) {
 	}
 }
 
-func TestBoot_DispatchDirect(t *testing.T) {
-	spec := &VMSpec{Hypervisor: HypervisorDirect}
-
-	_, err := Boot(canceledCtx(), spec, t.TempDir())
-
-	if err == nil {
-		t.Fatal("expected error from canceled context, got nil")
-	}
-
-	msg := err.Error()
-	if !strings.Contains(msg, "Direct") &&
-		!strings.Contains(msg, "nix-shell") {
-		t.Errorf("expected Direct-related error, got: %v", err)
-	}
-}
-
-func TestBoot_DirectPassesShellNixFromBootSpec(t *testing.T) {
-	spec := &VMSpec{
-		Hypervisor: HypervisorDirect,
-		Boot: &BootSpec{
-			ShellNix: "/tmp/fake-shell.nix",
-			Command:  "true",
-		},
-	}
-
-	_, err := Boot(canceledCtx(), spec, t.TempDir())
-	if err == nil {
-		t.Fatal("expected error, got nil")
-	}
-
-	// The Boot function must select DirectHypervisor. The error should
-	// reference the Direct backend (preflight or runtime).
-	msg := err.Error()
-	if !strings.Contains(msg, "Direct") &&
-		!strings.Contains(msg, "nix-shell") {
-		t.Errorf("expected Direct-related error, got: %v", err)
-	}
-}
-
-func TestBoot_DirectNilBootSpecUsesEmptyShellNix(t *testing.T) {
-	// When Boot.ShellNix is empty (spec.Boot is nil), the DirectHypervisor
-	// should still be created with an empty ShellNix field.
-	spec := &VMSpec{Hypervisor: HypervisorDirect}
-
-	_, err := Boot(canceledCtx(), spec, t.TempDir())
-	if err == nil {
-		t.Fatal("expected error, got nil")
-	}
-
-	msg := err.Error()
-	if !strings.Contains(msg, "Direct") &&
-		!strings.Contains(msg, "nix-shell") {
-		t.Errorf("expected Direct-related error, got: %v", err)
-	}
-}
-
 func TestBoot_UnknownHypervisorReturnsError(t *testing.T) {
 	spec := &VMSpec{Hypervisor: HypervisorType(99)}
 

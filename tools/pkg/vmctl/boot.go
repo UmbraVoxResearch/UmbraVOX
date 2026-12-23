@@ -16,12 +16,6 @@ func Boot(ctx context.Context, spec *VMSpec, tmpDir string) (*Result, error) {
 		h = &QEMUHypervisor{}
 	case HypervisorFirecracker:
 		h = &FirecrackerHypervisor{}
-	case HypervisorDirect:
-		shellNix := ""
-		if spec.Boot != nil {
-			shellNix = spec.Boot.ShellNix
-		}
-		h = &DirectHypervisor{ShellNix: shellNix}
 	default:
 		return nil, fmt.Errorf("unknown hypervisor type: %d", spec.Hypervisor)
 	}

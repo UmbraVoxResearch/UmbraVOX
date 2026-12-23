@@ -246,7 +246,7 @@ func convertSpec(ys *YAMLSpec) (*VMSpec, error) {
 // The names a VM definition may use; "" is the default.
 var (
 	hypervisorNames = map[string]HypervisorType{
-		"qemu": HypervisorQEMU, "firecracker": HypervisorFirecracker, "direct": HypervisorDirect, "": HypervisorDirect,
+		"qemu": HypervisorQEMU, "firecracker": HypervisorFirecracker, "": HypervisorQEMU,
 	}
 	displayNames = map[string]DisplayMode{"gtk": DisplayGTK, "none": DisplayNone, "": DisplayNone}
 	networkNames = map[string]NetworkMode{

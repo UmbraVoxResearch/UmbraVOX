@@ -19,10 +19,8 @@ import (
 	"fmt"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
-	"strings"
 	"time"
 
 	"github.com/UmbraVoxResearch/UmbraVOX/tools/pkg/repo"
@@ -70,7 +68,7 @@ Flags for 'check':
   --endpoint <url>          Health endpoint URL (default: http://localhost:8081/healthcheck)
 
 Requires: qemu-system-x86_64, /dev/kvm
-The VM images must be pre-built via './uv vm signal build-jar'.
+The VM images must be there already: nothing here builds them.
 `
 
 func logMsg(color, msg string) {
@@ -176,85 +174,22 @@ func resolveJarOutputDir(repoRoot, outputDirFlag string) string {
 	return filepath.Join(repoRoot, outputDirFlag)
 }
 
-// findNixBuild locates the nix-build binary on PATH or at the default Nix
-// profile location. Returns an error if not found.
-func findNixBuild() (string, error) {
-	nixBuild, err := exec.LookPath("nix-build")
-	if err == nil {
-		return nixBuild, nil
-	}
-	nixBuild = "/nix/var/nix/profiles/default/bin/nix-build"
-	if _, err := os.Stat(nixBuild); err != nil {
-		return "", fmt.Errorf("nix-build not found on PATH")
-	}
-	return nixBuild, nil
+// ensureBuildImage reports whether the signal-server build VM image is at
+// buildImagePath.
+func ensureBuildImage(buildImagePath string) error {
+	return requireImage(buildImagePath, "build VM", "buildVm")
 }
 
-// parseSandboxBuildDir extracts UMBRAVOX_NIX_SANDBOX_BUILD_DIR from the
-// nix-vm-build-config.sh output, returning fallback if not found.
-func parseSandboxBuildDir(cfgOutput, fallback string) string {
-	for _, line := range strings.Split(cfgOutput, "\n") {
-		line = strings.TrimSpace(line)
-		if strings.HasPrefix(line, "export ") {
-			line = strings.TrimPrefix(line, "export ")
-		}
-		if strings.HasPrefix(line, "UMBRAVOX_NIX_SANDBOX_BUILD_DIR=") {
-			val := strings.TrimPrefix(line, "UMBRAVOX_NIX_SANDBOX_BUILD_DIR=")
-			val = strings.Trim(val, "\"'")
-			if val != "" {
-				return val
-			}
-		}
-	}
-	return fallback
-}
-
-// ensureBuildImage builds the signal-server build VM image via nix-build if it
-// does not already exist at buildImagePath.
-func ensureBuildImage(repoRoot, buildImagePath, tmpDir string) error {
-	if fi, err := os.Stat(buildImagePath); err == nil && fi.IsDir() {
+// requireImage refuses a missing image, naming the nix/vm-signal-server.nix
+// attribute it is.  No image is built here: that would run nix on the host.
+func requireImage(path, kind, attr string) error {
+	if fi, err := os.Stat(path); err == nil && fi.IsDir() {
 		return nil
 	}
-
-	logMsg(yellow, "Build VM image not found, building now...")
-	os.RemoveAll(buildImagePath)
-
-	cfgScript := filepath.Join(repoRoot, "scripts", "nix-vm-build-config.sh")
-	if info, err := os.Stat(cfgScript); err == nil && info.Mode()&0o111 == 0 {
-		os.Chmod(cfgScript, 0o755)
-	}
-
-	nixBuild, err := findNixBuild()
-	if err != nil {
-		logMsg(yellow, "Install Nix or add /nix/var/nix/profiles/default/bin to PATH.")
-		return err
-	}
-
-	cfgCmd := exec.Command(cfgScript, "shell")
-	cfgOut, err := cfgCmd.Output()
-	if err != nil {
-		return fmt.Errorf("failed to run nix-vm-build-config.sh: %w", err)
-	}
-	sandboxBuildDir := parseSandboxBuildDir(string(cfgOut), tmpDir+"/sandbox")
-
-	os.MkdirAll(tmpDir, 0o755)
-
-	logMsg(blue, fmt.Sprintf("Using TMPDIR=%s", tmpDir))
-	logMsg(blue, "Building via nix (this may take several minutes)...")
-
-	nixCmd := exec.Command(nixBuild,
-		filepath.Join(repoRoot, "nix", "vm-signal-server.nix"),
-		"-A", "buildVm",
-		"--option", "build-dir", tmpDir,
-		"--option", "sandbox-build-dir", sandboxBuildDir,
-		"-o", buildImagePath)
-	nixCmd.Stdout = os.Stdout
-	nixCmd.Stderr = os.Stderr
-	nixCmd.Env = append(os.Environ(), "TMPDIR="+tmpDir)
-	if err := nixCmd.Run(); err != nil {
-		return fmt.Errorf("nix-build failed: %w", err)
-	}
-	return nil
+	return fmt.Errorf("no Signal-Server %s image at %s, and it is not built on the host: "+
+		"the host nix store is never touched (AGENTS.md).\n"+
+		"The builder VM has no target for it yet. Build nix/vm-signal-server.nix -A %s inside the builder VM\n"+
+		"and put the result at %s.", kind, path, attr, path)
 }
 
 // checkJarResult reports success or failure based on whether the JAR file was
@@ -417,7 +352,7 @@ func runBuildJar(outputDirFlag string) int {
 	buildImagePath := filepath.Join(repoRoot, "build", "vm-signal-server", "build-image")
 	jarOutputDir := resolveJarOutputDir(repoRoot, outputDirFlag)
 
-	if err := ensureBuildImage(repoRoot, buildImagePath, tmpDir); err != nil {
+	if err := ensureBuildImage(buildImagePath); err != nil {
 		logMsg(red, err.Error())
 		return 1
 	}
@@ -542,9 +477,8 @@ func runRuntime(mode string) int {
 	}
 	vmImagePath := filepath.Join(repoRoot, "build", "vm-signal-server", "image")
 
-	if fi, err := os.Stat(vmImagePath); err != nil || !fi.IsDir() {
-		logMsg(red, fmt.Sprintf("Runtime VM image not found at %s", vmImagePath))
-		logMsg(yellow, "Run './uv vm signal build-jar' first.")
+	if err := requireImage(vmImagePath, "runtime VM", "qemu"); err != nil {
+		logMsg(red, err.Error())
 		return 1
 	}
 

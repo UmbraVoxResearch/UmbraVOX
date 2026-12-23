@@ -10,6 +10,7 @@ import (
 	"archive/zip"
 	"compress/gzip"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -530,6 +531,14 @@ func (c *releaseCtx) writeManifest(stage, target, kind string) {
 	writeFile(filepath.Join(stage, "RELEASE-MANIFEST.txt"), strings.Join(lines, "\n")+"\n")
 }
 
+// checkSourceLink refuses a tracked symlink that leads out of the checkout.
+func checkSourceLink(path string) error {
+	if info, err := os.Lstat(path); err != nil || info.Mode()&fs.ModeSymlink == 0 {
+		return err
+	}
+	return resolvesWithin(".", path)
+}
+
 // stageSourceTree copies every git-tracked file into stage.
 func stageSourceTree(stage string) {
 	out := must(exec.Command("git", "ls-files", "-z").Output())
@@ -537,6 +546,9 @@ func stageSourceTree(stage string) {
 		if path == "" {
 			continue
 		}
+		// A tracked symlink is copied as its file, so it must not lead
+		// out of the checkout.
+		must0(checkSourceLink(path))
 		dst := filepath.Join(stage, path)
 		must0(os.MkdirAll(filepath.Dir(dst), 0o755))
 		copyFile(path, dst)
@@ -588,46 +600,147 @@ func writeArtifactSHA256(artifact string) {
 // ---------- archive helpers ----------
 
 func createTarGz(stage, artifact string) {
-	f := must(os.Create(artifact))
-	defer f.Close()
+	must0(writeTarGz(stage, artifact))
+}
+
+// writeTarGz packs stage, under its own name, into artifact.  A symlink is
+// kept as a symlink, and one that leaves stage is refused.
+func writeTarGz(stage, artifact string) error {
+	f, err := os.Create(artifact)
+	if err != nil {
+		return err
+	}
 	gw := gzip.NewWriter(f)
-	defer gw.Close()
 	tw := tar.NewWriter(gw)
-	defer tw.Close()
-	filepath.WalkDir(stage, func(p string, d fs.DirEntry, err error) error {
+	err = filepath.WalkDir(stage, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
-		rel := must(filepath.Rel(filepath.Dir(stage), p))
-		info := must(d.Info())
-		hdr := must(tar.FileInfoHeader(info, ""))
-		hdr.Name = rel
-		must0(tw.WriteHeader(hdr))
-		if !d.IsDir() {
-			rf := must(os.Open(p))
-			defer rf.Close()
-			must(io.Copy(tw, rf))
-		}
-		return nil
+		return addTarEntry(tw, stage, p, d)
 	})
+	return finishArchive(artifact, err, tw, gw, f)
+}
+
+// finishArchive closes the writers in order and removes a failed artifact.
+func finishArchive(artifact string, err error, closers ...io.Closer) error {
+	for _, c := range closers {
+		err = errors.Join(err, c.Close())
+	}
+	if err != nil {
+		os.Remove(artifact)
+	}
+	return err
+}
+
+func addTarEntry(tw *tar.Writer, stage, p string, d fs.DirEntry) error {
+	info, err := d.Info()
+	if err != nil {
+		return err
+	}
+	link, err := linkTarget(stage, p, info.Mode())
+	if err != nil {
+		return err
+	}
+	hdr, err := tar.FileInfoHeader(info, link)
+	if err != nil {
+		return err
+	}
+	if hdr.Name, err = filepath.Rel(filepath.Dir(stage), p); err != nil {
+		return err
+	}
+	if err := tw.WriteHeader(hdr); err != nil || !info.Mode().IsRegular() {
+		return err
+	}
+	return copyInto(tw, p)
+}
+
+// linkTarget returns the target of the symlink p, or "" for anything else.
+// The target must be relative and stay inside stage, as written (it has to
+// hold wherever the archive is unpacked) and as resolved.
+func linkTarget(stage, p string, mode fs.FileMode) (string, error) {
+	if mode&fs.ModeSymlink == 0 {
+		return "", nil
+	}
+	target, err := os.Readlink(p)
+	if err != nil {
+		return "", err
+	}
+	name, err := filepath.Rel(filepath.Dir(stage), p)
+	if err != nil {
+		return "", err
+	}
+	// Names in the archive start with the stage's own name.
+	if filepath.IsAbs(target) || !within(filepath.Base(stage), filepath.Join(filepath.Dir(name), target)) {
+		return "", fmt.Errorf("refusing symlink %s -> %s: it leaves %s", p, target, stage)
+	}
+	return target, resolvesWithin(stage, p)
+}
+
+// resolvesWithin fails unless the file p leads to exists inside root.
+func resolvesWithin(root, p string) error {
+	realRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return err
+	}
+	resolved, err := filepath.EvalSymlinks(p)
+	if err != nil {
+		return fmt.Errorf("refusing %s: %w", p, err)
+	}
+	if !within(realRoot, resolved) {
+		return fmt.Errorf("refusing %s: it leads to %s, outside %s", p, resolved, root)
+	}
+	return nil
+}
+
+func within(root, p string) bool {
+	rel, err := filepath.Rel(root, p)
+	return err == nil && filepath.IsLocal(rel)
+}
+
+func copyInto(w io.Writer, p string) error {
+	f, err := os.Open(p)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	_, err = io.Copy(w, f)
+	return err
 }
 
 func createZip(stage, artifact string) {
-	f := must(os.Create(artifact))
-	defer f.Close()
+	must0(writeZip(stage, artifact))
+}
+
+// writeZip packs the files of stage into artifact.  A symlink is packed as
+// the file it points to, which must be inside stage.
+func writeZip(stage, artifact string) error {
+	f, err := os.Create(artifact)
+	if err != nil {
+		return err
+	}
 	zw := zip.NewWriter(f)
-	defer zw.Close()
-	filepath.WalkDir(stage, func(p string, d fs.DirEntry, err error) error {
+	err = filepath.WalkDir(stage, func(p string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			return err
 		}
-		rel := must(filepath.Rel(filepath.Dir(stage), p))
-		w := must(zw.Create(rel))
-		rf := must(os.Open(p))
-		defer rf.Close()
-		must(io.Copy(w, rf))
-		return nil
+		return addZipEntry(zw, stage, p, d)
 	})
+	return finishArchive(artifact, err, zw, f)
+}
+
+func addZipEntry(zw *zip.Writer, stage, p string, d fs.DirEntry) error {
+	if _, err := linkTarget(stage, p, d.Type()); err != nil {
+		return err
+	}
+	rel, err := filepath.Rel(filepath.Dir(stage), p)
+	if err != nil {
+		return err
+	}
+	w, err := zw.Create(rel)
+	if err != nil {
+		return err
+	}
+	return copyInto(w, p)
 }
 
 // ---------- guards ----------

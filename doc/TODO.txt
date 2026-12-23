@@ -152,9 +152,11 @@ All new work OPEN, no runtime status/evidence changed by this docs update.
 [ ] UVS-09 Exact installed AT-01..16 applicable plus UAT-01..33 and all proof/strict/adversarial evidence.
 [ ] UVS-10 Candidate reproducibility, packaging, SBOM, operator and user instructions, owner-controlled signatures.
       B14 (D22-13) done 2026-12-22: no Go function over complexity 8; `check complexity` fails on Go findings.
-      Left from it: `tools/cmd/vm-signal` ensureBuildImage and vmctl DirectHypervisor still run nix on the host
-      (make them refuse, as `vm signal update` and the Kyber oracle do); `release linux` fails on the `umbravox`
-      symlink ("archive/tar: write too long"; `dist/` does not use it).
+      B12 part 1 done 2026-12-23: vm-signal and `vm smoke tinycore` refuse instead of running nix on the host;
+      vmctl DirectHypervisor and NixBuild removed; the release tool packs symlinks and refuses ones that leave the
+      tree. Open: `cmd/release` and `scripts/release-package*.sh` still call cabal on the host (not reachable
+      through `./uv`); no builder target for the Signal-Server images and the tiny-core ISO; nothing writes the
+      summary that `./uv coverage --check` reads, so it always fails (kept; a producer is work after the MVP).
       `./uv coverage --check` has no producer of its summary (`./uv coverage` writes HTML only) and may expect
       a format hpc does not write: make it work or remove it. scripts/coverage-check.sh passes with 0 modules.
       Test network: the harness pairs by contact cards, 3-network layouts for N2, Go tests green (2026-12-22);

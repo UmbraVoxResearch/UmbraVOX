@@ -1,9 +1,9 @@
 # vmctl
 
-`vmctl` is a reusable Go package for unified VM management. It abstracts QEMU/KVM,
-Firecracker microVMs, and direct `nix-shell` execution behind a single interface,
-handles disk lifecycle, scales resources from host capacity, and wraps `nix-build`
-for NixOS image management.
+`vmctl` is a reusable Go package for unified VM management. It abstracts QEMU/KVM
+and Firecracker microVMs behind a single interface, handles disk lifecycle and
+scales resources from host capacity.  It runs nothing on the host but the hypervisor
+and its disk tools.
 
 Module path: `github.com/UmbraVoxResearch/vmctl`
 
@@ -21,7 +21,6 @@ Key capabilities:
 - Fraction-based resource scaling against live host CPU and memory
 - Disk management: COW qcow2 overlays, ext2 app disks, persistent cache disks
 - Host-guest filesystem sharing via 9p/virtfs (QEMU only)
-- NixOS image building and cache detection via `NixBuild`
 - Preflight checks before any VM is launched
 
 ---
@@ -118,30 +117,6 @@ spec := &vmctl.VMSpec{
 }
 ```
 
-### Direct (`HypervisorDirect`)
-
-No VM is booted. Runs a command on the host inside `nix-shell --pure`. Intended for
-CI environments that lack KVM, or for testing without a full VM.
-
-- `spec.Boot.Command` is passed to `nix-shell --run`
-- `spec.Boot.ShellNix` must point to a `shell.nix` file
-- Kernel fields in `BootSpec` are ignored
-- No disk, share, display, or network configuration is used
-
-**Requirements:** `nix-shell` on PATH or at `/nix/var/nix/profiles/default/bin/nix-shell`.
-
-```go
-spec := &vmctl.VMSpec{
-    Hypervisor: vmctl.HypervisorDirect,
-    Boot: &vmctl.BootSpec{
-        ShellNix: "/path/to/repo/shell.nix",
-        Command:  "make test",
-    },
-}
-```
-
----
-
 ## VM Definition YAML
 
 Instead of building a `VMSpec` in code, you can load one from a YAML file with
@@ -151,7 +126,7 @@ Instead of building a `VMSpec` in code, you can load one from a YAML file with
 name: integration
 tier: ci
 
-hypervisor: qemu   # qemu | firecracker | direct
+hypervisor: qemu   # qemu | firecracker
 
 resources:
   fraction:   50   # percent of host resources (default 50)
@@ -174,7 +149,7 @@ display: none      # none | gtk
 |---|---|---|---|
 | `name` | string | any | Required. Returned by `LoadSpec`. |
 | `tier` | string | any | Informational label; not used by vmctl. |
-| `hypervisor` | string | `qemu`, `firecracker`, `direct` | Default: `direct`. |
+| `hypervisor` | string | `qemu`, `firecracker` | Default: `qemu`. |
 | `resources.fraction` | int | 1–100 | Default: 50. |
 | `resources.min_cores` | int | >= 0 | Absolute floor after scaling. |
 | `resources.min_memory` | int | MB >= 0 | Absolute floor after scaling. |
@@ -303,42 +278,6 @@ err := dm.CreateSourceDisk("/path/to/src", "/tmp/src.img", 204800) // 200 MB
 
 ---
 
-## NixOS Integration
-
-`NixBuild` wraps `nix-build` to build VM images from a `.nix` expression. It
-handles stale output removal, stdout/stderr forwarding, and cache detection.
-
-```go
-b := &vmctl.NixBuild{
-    File:    filepath.Join(repoRoot, "nix", "vm-image.nix"),
-    Attr:    "qemu",                                // -A qemu
-    OutLink: filepath.Join(repoRoot, "build", "vm", "image"),
-    Stdout:  os.Stdout,
-    Stderr:  os.Stderr,
-}
-
-// Skip the build if the output symlink already points into /nix/store/:
-if !b.IsCached() {
-    if err := b.Build(); err != nil {
-        log.Fatal(err)
-    }
-}
-
-imagePath := filepath.Join(b.OutLink, "nixos.img")
-```
-
-`FindNixBuild` locates `nix-build` on PATH or at the default profile location
-`/nix/var/nix/profiles/default/bin/nix-build`. `Build` calls it automatically;
-call `FindNixBuild` directly only if you need the path for other purposes.
-
-`ExtraArgs` passes additional flags verbatim after the standard arguments:
-
-```go
-b.ExtraArgs = []string{"--arg", "debug", "true"}
-```
-
----
-
 ## Preflight Checks
 
 `Boot` automatically calls `Preflight()` on the selected hypervisor before
@@ -349,13 +288,12 @@ check availability at startup, before constructing a spec:
 |---|---|
 | `PreflightQEMU()` | `/dev/kvm` exists, `qemu-system-x86_64` on PATH |
 | `PreflightFirecracker()` | `/dev/kvm` exists, `firecracker` on PATH |
-| `PreflightDirect()` | `nix-shell` on PATH or at default Nix profile location |
 | `PreflightKVM()` | `/dev/kvm` exists (used by both VM hypervisors) |
 
 ```go
 if err := vmctl.PreflightQEMU(); err != nil {
-    log.Printf("QEMU unavailable: %v — falling back to direct", err)
-    spec.Hypervisor = vmctl.HypervisorDirect
+    log.Printf("QEMU unavailable: %v", err)
+    return
 }
 ```
 
@@ -391,13 +329,10 @@ type Resources struct {
 }
 
 // BootSpec describes kernel/initrd boot parameters.
-// For HypervisorDirect only Command and ShellNix are used.
 type BootSpec struct {
     KernelPath string // path to kernel image
     InitrdPath string // path to initrd (optional)
     KernelArgs string // kernel command-line arguments
-    Command    string // shell command for HypervisorDirect
-    ShellNix   string // path to shell.nix for HypervisorDirect
 }
 
 // Result holds the outcome of a VM invocation.
@@ -441,7 +376,6 @@ type NetworkSpec struct {
 // Hypervisor backends
 HypervisorQEMU        // QEMU/KVM full-system emulation
 HypervisorFirecracker // Firecracker microVM
-HypervisorDirect      // host nix-shell, no VM booted
 
 // Display modes
 DisplayNone  // headless, serial on stdio
@@ -476,8 +410,7 @@ type Logger interface {
 }
 ```
 
-Assign a `Logger` to `QEMUHypervisor.Logger`, `FirecrackerHypervisor.Logger`,
-`DirectHypervisor.Logger`, or `DiskManager.Log` for structured lifecycle output.
+Assign a `Logger` to `QEMUHypervisor.Logger`, `FirecrackerHypervisor.Logger`, or `DiskManager.Log` for structured lifecycle output.
 All fields are optional; nil loggers silently skip output.
 
 ### Hypervisor interface
@@ -497,12 +430,12 @@ after a successful `Preflight`.
 
 ## Feature matrix
 
-| Feature | QEMU | Firecracker | Direct |
-|---|:---:|:---:|:---:|
-| Disk boot | yes | no | no |
-| Direct-kernel boot | yes | yes (required) | no |
-| 9p/virtfs shares | yes | no | no |
-| GUI display | yes | no | no |
-| qcow2 overlays | yes | no | no |
-| Multiple disks | yes | one extra | no |
-| KVM required | yes | yes | no |
+| Feature | QEMU | Firecracker |
+|---|:---:|:---:|
+| Disk boot | yes | no |
+| Direct-kernel boot | yes | yes (required) |
+| 9p/virtfs shares | yes | no |
+| GUI display | yes | no |
+| qcow2 overlays | yes | no |
+| Multiple disks | yes | one extra |
+| KVM required | yes | yes |
