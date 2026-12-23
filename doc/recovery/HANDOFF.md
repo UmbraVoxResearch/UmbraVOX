@@ -10,8 +10,8 @@ documents it points to. It is a map, not evidence: evidence lives in
 `doc/recovery/MVP-IMPLEMENTATION-STATUS.md`, `doc/TODO.txt`,
 `doc/assurance-matrix.md` and the commit messages.
 
-Last updated: 2026-12-22 23:50 (A9, A5 part 9, A7 part 4b and A6 part 4 combined; decisions D22-26 to D22-48 and L22-01 to L22-04; the lanes are
-combined on the lead's branch `lead`).
+Last updated: 2026-12-23 01:50 (lookups N3 on the branch `lead`, not gated; decisions L22-05 to L22-07; two
+privacy findings in work).
 
 ## 0. Read first, in this order
 
@@ -58,6 +58,23 @@ combined on the lead's branch `lead`).
 ## 2. State (existing baseline, with 2026-12-18 amendment)
 
 **Latest owner direction:** MVP-S01–S12 and MVP-BUILD-01 approved (2026-12-18). New work UVS-00–11, UVS-BUILD-01 and UAT-01–33 OPEN except as stated below. Static WF-01..10 documented in FINISH-PRODUCTION-MVP.md. Preserve all previous results as historical candidate evidence; current required gates must re-run on exact candidate.
+
+**Update 2026-12-23 01:50 (goes before the entries below where they differ):**
+
+- `origin/main` = 86f4f82d: full gates passed 2026-12-23 00:58, all 13 shards, strict, check, sbom. It holds the batch
+  of the entry of 23:50.
+- Branch `lead` is ahead by the IPv6 /64 limits, N3 (route order and cache, decoys) and L22-05 to L22-07. Reviewed,
+  lint, format, license and Go tests passed; NOT built as one tree by the lead and NOT gated. It waits for the next
+  batch, because the gates need both VMs.
+- Open finding, on `main` too (lane B, P5 review F1): in relay-only, `connectToContactPrivate` accepts a contact's
+  relay by its key and dials the host the contact named, so a contact can learn our address. Fix: dial our own entry
+  for that key. Release blocker until fixed and tested.
+- Open finding, not on `main` (lane B, F2): the bootstrap expiry watcher can start discovery again after offline.
+- Still blocking: the shared draft and the background change of the selected conversation (lane D). N3 added new
+  `selectLast` calls in `RuntimeNetwork.hs`; the fix must cover them when it is combined.
+- Lane A: two N3 corrections, then the opt-in findable node (D22-06). Lane B: the import screen is written
+  (`A6-part5-report.md`), corrections in work. Lane C: Find Nearby is written (`A8-report.md`), corrections F1 to F8
+  in work, then the Privacy and Connectivity dialog.
 
 **Update 2026-12-22 23:50 (goes before the entries below where they differ):**
 
