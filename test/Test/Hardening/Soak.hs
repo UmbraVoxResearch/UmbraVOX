@@ -46,6 +46,7 @@ testLongMessageStream = do
     logRef <- newIORef []
     (alice, bob) <- createClientPair logRef
     handshakeClients alice bob
+    handshake <- length <$> getTrafficLog logRef
     let messages = [BC.pack ("msg-" ++ show i) | i <- [0..199 :: Int]]
     forM_ messages (clientSend alice)
     received <- mapM (const (clientRecv bob)) messages
@@ -53,9 +54,9 @@ testLongMessageStream = do
     closeClient alice
     closeClient bob
     ok1 <- assertEq "soak stream: all messages preserved" (map Just messages) received
-    ok2 <- assertEq "soak stream: traffic stays bounded"
-        True
-        (length traffic <= length messages + 2)
+    ok2 <- assertEq "soak stream: one record per message after the handshake"
+        (handshake + length messages)
+        (length traffic)
     pure (ok1 && ok2)
 
 testMultiPeerLongevity :: IO Bool
@@ -63,7 +64,7 @@ testMultiPeerLongevity = do
     aliceId <- genIdentity
     peers <- mapM (setupPeer aliceId) peerNames
     results <- forM [1..rounds :: Int] $ \roundNo -> do
-        perPeer <- forM peers $ \(peerName, logRef, alice, bob) -> do
+        perPeer <- forM peers $ \(peerName, logRef, alice, bob, _) -> do
             let aliceMsg = BC.pack (peerName ++ ":round-" ++ show roundNo ++ ":alice")
                 bobMsg   = BC.pack (peerName ++ ":round-" ++ show roundNo ++ ":bob")
             clientSend alice aliceMsg
@@ -78,13 +79,13 @@ testMultiPeerLongevity = do
             ok4 <- assertNoPlaintextInTraffic logRef bobMsg
             pure (ok1 && ok2 && ok3 && ok4)
         pure (and perPeer)
-    trafficChecks <- forM peers $ \(peerName, logRef, alice, bob) -> do
+    trafficChecks <- forM peers $ \(peerName, logRef, alice, bob, handshake) -> do
         traffic <- getTrafficLog logRef
         closeClient alice
         closeClient bob
         assertEq ("multi-peer traffic bounded " ++ peerName)
-            True
-            (length traffic <= 2 * rounds + 8)
+            (handshake + 2 * rounds)
+            (length traffic)
     pure (and results && and trafficChecks)
   where
     rounds = 20
@@ -95,4 +96,5 @@ testMultiPeerLongevity = do
         (alice, bob) <- createNamedClientPair logRef "alice" (Just aliceId)
             peerName Nothing
         handshakeClients alice bob
-        pure (peerName, logRef, alice, bob)
+        handshake <- length <$> getTrafficLog logRef
+        pure (peerName, logRef, alice, bob, handshake)

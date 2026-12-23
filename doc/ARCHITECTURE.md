@@ -177,8 +177,9 @@ implementations produce correct output for all supported primitives:
 - 8 metamorphic suites check self-consistency properties (AEAD roundtrip,
   sign-verify, commutativity, determinism, avalanche).
 
-All 22 suites are part of the differential test tier (Tier 1, <90s) and are
-wired into the required test gate via `coreCryptoSuites`.
+These suites are the `differential-oracle` group. All but `differential-kyber`
+(red until the trace generator is corrected, M13) are part of the required
+test group (`test/shards.txt`).
 
 ## Test Architecture
 

@@ -12,6 +12,7 @@ module Test.Harness
     , createNamedClientPair
     , createNamedClientPairWith
     , handshakeClients
+    , startSession
     , clientSend
     , clientRecv
     , closeClient
@@ -21,6 +22,7 @@ module Test.Harness
     ) where
 
 import Control.Concurrent (forkIO, threadDelay)
+import Control.Monad (unless)
 import Control.Concurrent.MVar (MVar, newEmptyMVar, newMVar, putMVar, takeMVar, withMVar)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
@@ -37,6 +39,7 @@ import UmbraVox.Network.Transport.Loopback (newLoopbackPair)
 import Test.Util (retryConnect)
 import UmbraVox.Network.Transport (connect, listen)
 import UmbraVox.Network.TransportClass (AnyTransport(..), anySend, anyRecv, anyClose)
+import UmbraVox.Protocol.ControlPayload (sessionStartPayload)
 import UmbraVox.Protocol.Encoding (putWord32BE, getWord32BE)
 import UmbraVox.TUI.Handshake (handshakeInitiator, handshakeResponderOpen, genIdentity)
 
@@ -165,6 +168,16 @@ handshakeClients alice bob = do
     -- Wait for Bob's session
     bobSess <- takeMVar resultVar
     writeIORef (tcSession bob) (Just bobSess)
+
+-- | What the client does right after a handshake (SESSION-CONTROL.md): the
+-- initiator sends the session start and the responder, which may not send
+-- before its first receive (suite ratchet-start), reads it.
+startSession :: TestClient -> TestClient -> IO ()
+startSession initiator responder = do
+    clientSend initiator sessionStartPayload
+    got <- clientRecv responder
+    unless (got == Just sessionStartPayload) $
+        fail (tcName responder ++ ": no session start")
 
 -- | Send an encrypted message from a client.
 -- Encrypts via the Double Ratchet, then length-prefixes and sends.

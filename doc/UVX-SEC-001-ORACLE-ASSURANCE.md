@@ -704,7 +704,8 @@ action (section 8).
   UmbraVox's own ML-KEM-768 is compared with the same vectors but is not
   extracted code yet; there is no second ML-DSA implementation.
 - The `differential-oracle` suites are not part of the `required` group and
-  carry the weaknesses M3, M5 and M7.
+  carry the weaknesses M3, M5 and M7. (Since 2026-12-23 all of them but
+  `differential-kyber`, red on M13, are in the `required` group.)
 - D5 makes the `required` group non-deterministic: a stalled suite is a FAIL,
   so nothing passes that should not, but a clean run cannot be relied on.
 - `./uv test` and `./uv check` have not been run through the wrapper on the
@@ -848,7 +849,7 @@ L1 `hexDecode` drops a stray nibble; L2 malformed `SHA256SUMS` lines are
 skipped and unlisted files are unchecked; L3 the negative loop of
 `Crypto/Extracted/GCM.hs` has no `complete` check; L4 a wrong tag length is
 indistinguishable from an authentication failure in one wrapper; L5
-`Differential/Evidence.hs` prints hard-coded `PASS` lines (no caller); L6
+`Differential/Evidence.hs` prints hard-coded `PASS` lines (no caller) (removed 2026-12-23); L6
 `assertNoPlaintextInTraffic` passes on an empty log; L7 two regression tests
 are string-presence checks; L8 documented report-only checks and greps that
 pass on a grep error in the aggregate `./uv check`; L9 `vm-smoke` `runStatus`

@@ -576,10 +576,10 @@ scripts/                       VM orchestration + test scripts
 
 ```bash
 ./uv test                             # required group as shards (test/shards.txt), one process each
-./uv test required                    # the same 158 suites in one process (finding D5 lane)
+./uv test required                    # the same suites in one process (finding D5 lane)
 ./uv test core                        # deterministic core suite
 ./uv test tcp                         # real localhost TCP end-to-end
-./uv test soak                        # longer stress suite
+./uv test soak                        # end-to-end and soak scenarios (also in the required group)
 ./uv test secure-mvp                  # MVP capability gate (development build)
 ./uv test secure-mvp-strict           # same gate on the strict mvp-profile build (own build dir)
 ./uv dist reproducible                # second, clean build of this tree in the VM; every dist/ package digest must match

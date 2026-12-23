@@ -14,7 +14,7 @@ import System.Timeout (timeout)
 import Test.Util (assertEq, PRNG, nextBytesRange, mkPRNG)
 import Test.Harness
     ( TestClient(..), createClientPair, createNamedClientPair, handshakeClients
-    , clientSend, clientRecv, assertNoPlaintextInTraffic
+    , startSession, clientSend, clientRecv, assertNoPlaintextInTraffic
     )
 import UmbraVox.Crypto.Signal.X3DH (ikX25519Public)
 import UmbraVox.Network.Transport.Intercept (TrafficEntry(..))
@@ -69,6 +69,7 @@ testBidirectionalChat = do
     logRef <- newIORef []
     (alice, bob) <- createClientPair logRef
     handshakeClients alice bob
+    startSession alice bob
     -- Alice sends, Bob sends
     clientSend alice (BC.pack "Hi Bob")
     clientSend bob   (BC.pack "Hi Alice")
@@ -113,6 +114,7 @@ testRapidExchange = do
     logRef <- newIORef []
     (alice, bob) <- createClientPair logRef
     handshakeClients alice bob
+    startSession alice bob
     -- Collect received messages
     aliceRecvd <- newIORef ([] :: [BS.ByteString])
     bobRecvd   <- newIORef ([] :: [BS.ByteString])
@@ -179,6 +181,7 @@ testConcurrentSends = do
     logRef <- newIORef []
     (alice, bob) <- createClientPair logRef
     handshakeClients alice bob
+    startSession alice bob
     -- Recv loops
     aliceRecvd <- newIORef ([] :: [BS.ByteString])
     bobRecvd   <- newIORef ([] :: [BS.ByteString])
@@ -215,6 +218,7 @@ testSessionConsistency = do
     logRef <- newIORef []
     (alice, bob) <- createClientPair logRef
     handshakeClients alice bob
+    startSession alice bob
     -- Send 100 messages (50 each way)
     aliceRecvd <- newIORef ([] :: [BS.ByteString])
     bobRecvd   <- newIORef ([] :: [BS.ByteString])

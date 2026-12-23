@@ -54,6 +54,13 @@ wycheproof
 differential
 equivalence
 codegen
+differential-primitives
+differential-negative
+differential-metamorphic
+differential-fuzz
+differential-protocol-sc
+differential-hacl-vs-cryptogen
+differential-fiat-vs-cryptogen
 
 # Key agreement, ratchets, wire formats and encodings
 [protocol] scope=mvp deadline=900
@@ -133,6 +140,9 @@ chat-api
 chat-outbound-queue
 runtime-log
 integration
+end-to-end
+end-to-end2
+hardening-soak
 
 # Terminal UI and the project's tools
 [tui-tools] scope=mvp deadline=900
@@ -155,6 +165,16 @@ tools-complexity
 tools-fstar-verify
 tools-fetch-references
 tools-pcap-verify
+tui-sim-chat
+tui-sim-contacts
+tui-sim-dialogs
+tui-sim-focus
+tui-sim-menu
+tui-sim-message-flow
+tui-sim-runtime
+tui-sim-settings-edge
+tui-sim-shortcuts
+tui-sim-workflows
 
 # Adversarial, fuzz, Unicode, MC/DC and audit suites
 [security] scope=mvp deadline=1200
@@ -235,8 +255,9 @@ rendezvous
 rendezvous-client
 
 # POST-MVP (owner decision 2026-12-16): VRF (T14), live groups (S1), the
-# external bridges, export/import, session persistence and the persistent
-# message store (excluded from the strict profile; off in the MVP client).
+# external bridges and the libsignal-protocol differential, export/import,
+# session persistence and the persistent message store (excluded from the
+# strict profile; off in the MVP client).
 [post-mvp] scope=post-mvp deadline=900
 vrf
 sender-keys
@@ -252,3 +273,4 @@ export
 ratchet-persist
 storage-encryption
 anthony
+differential-protocol-libsignal

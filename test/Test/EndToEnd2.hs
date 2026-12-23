@@ -16,7 +16,7 @@ import System.Timeout (timeout)
 import Test.Util (assertEq, PRNG, mkPRNG, nextWord32)
 import Test.Harness
     ( TestClient(..), createNamedClientPair, handshakeClients
-    , clientSend, clientRecv
+    , startSession, clientSend, clientRecv
     )
 import UmbraVox.Network.Transport.Intercept (TrafficEntry(..))
 import UmbraVox.Protocol.Encoding
@@ -89,6 +89,7 @@ testSequentialConnections = do
     handshakeClients srv1 client1
     handshakeClients srv2 client2
     handshakeClients srv3 client3
+    mapM_ (uncurry startSession) [(srv1, client1), (srv2, client2), (srv3, client3)]
 
     -- Each client sends a message
     clientSend client1 (BC.pack "from-client1")

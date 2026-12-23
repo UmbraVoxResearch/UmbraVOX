@@ -29,7 +29,7 @@ Runs daily via cron. Full regression net.
 | `./uv test tcp` | L1 | TCP hardening |
 | `./uv test fault` | L1 | Fault injection |
 | `./uv test recovery` | L1 | State recovery |
-| `./uv test soak` | L4 | 2hr stress test |
+| `./uv test soak` | L4 | End-to-end and soak scenarios (seconds; also in `./uv test`) |
 | `./uv fuzz differential` | L5 | Fuzz testing |
 | `./uv verify` | L6 | F* formal verification (32 specs) |
 | `./uv coverage --check` | L8 | HPC coverage targets |

@@ -420,16 +420,7 @@ runSuiteArg suiteArg =
         "differential" -> runSuiteGroup "UmbraVox Differential C vs Haskell Suite"
             [Suite "differential" Differential.runTests]
         "differential-oracle" -> runSuiteGroup "UmbraVox Multi-Oracle Differential Suite"
-            [ Suite "differential-primitives" DiffPrimitives.differentialPrimitiveTests
-            , Suite "differential-negative" DiffNegative.differentialNegativeTests
-            , Suite "differential-metamorphic" DiffMetamorphic.metamorphicTests
-            , Suite "differential-fuzz" DiffFuzz.fuzzTests
-            , Suite "differential-kyber" DiffKyber.kyberDifferentialTests
-            , Suite "differential-protocol-sc" DiffProtocolSC.protocolSelfConsistencyTests
-            , Suite "differential-protocol-libsignal" DiffProtocolLibsignal.protocolLibsignalTests
-            , Suite "differential-hacl-vs-cryptogen" DiffHacl.haclVsCryptogenTests
-            , Suite "differential-fiat-vs-cryptogen" DiffFiatVsCryptogen.fiatVsCryptogenTests
-            ]
+            differentialOracleSuites
         "unicode" -> runSuiteGroup "UmbraVox Unicode Exhaustive Suite"
             [Suite "unicode" Unicode.runTests]
         "deferred" -> putStrLn "BLOCKED: deferred suite is empty" >> pure False
@@ -440,7 +431,7 @@ runSuiteArg suiteArg =
         "differential-fiat-vs-cryptogen" -> runSuiteGroup "Fiat Differential Suite"
             [Suite "differential-fiat-vs-cryptogen" DiffFiatVsCryptogen.fiatVsCryptogenTests]
         "all" -> runSuiteGroup "UmbraVox Full Test Matrix"
-            (requiredSuites ++ tuiSimSuites ++ integritySuites ++ soakSuites ++ deferredSuites)
+            (requiredSuites ++ deferredSuites)
         _ ->
             case find ((== suiteArg) . suiteName) allSuites of
                 Just suite -> runSuiteGroup ("UmbraVox Suite: " ++ suiteArg) [suite]
@@ -974,16 +965,36 @@ integritySuites =
     , Suite "vector-integrity" VectorIntegrity.runTests
     ]
 
+-- | The multi-oracle differential suites (@differential-oracle@); each also
+-- runs alone by its name.
+differentialOracleSuites :: [Suite]
+differentialOracleSuites =
+    [ Suite "differential-primitives" DiffPrimitives.differentialPrimitiveTests
+    , Suite "differential-negative" DiffNegative.differentialNegativeTests
+    , Suite "differential-metamorphic" DiffMetamorphic.metamorphicTests
+    , Suite "differential-fuzz" DiffFuzz.fuzzTests
+    , Suite "differential-kyber" DiffKyber.kyberDifferentialTests
+    , Suite "differential-protocol-sc" DiffProtocolSC.protocolSelfConsistencyTests
+    , Suite "differential-protocol-libsignal" DiffProtocolLibsignal.protocolLibsignalTests
+    , Suite "differential-hacl-vs-cryptogen" DiffHacl.haclVsCryptogenTests
+    , Suite "differential-fiat-vs-cryptogen" DiffFiatVsCryptogen.fiatVsCryptogenTests
+    ]
+
 deferredSuites :: [Suite]
 deferredSuites = []
 
 requiredSuites :: [Suite]
-requiredSuites = coreSuites ++ tcpSuites ++ faultSuites ++ recoverySuites ++ integritySuites
+requiredSuites =
+    coreSuites ++ tcpSuites ++ faultSuites ++ recoverySuites ++ integritySuites ++
+    tuiSimSuites ++ soakSuites ++
+    -- differential-kyber is red until the trace generator is corrected and
+    -- run (UVX-SEC-001 M13, deferred); it joins the group with that work.
+    filter ((/= "differential-kyber") . suiteName) differentialOracleSuites
 
 allSuites :: [Suite]
 allSuites =
     coreSuites ++ tcpSuites ++ faultSuites ++ recoverySuites ++
-    tuiSimSuites ++ integritySuites ++ soakSuites ++ deferredSuites
+    tuiSimSuites ++ integritySuites ++ soakSuites ++ differentialOracleSuites ++ deferredSuites
 
 validSuiteArgs :: [String]
 validSuiteArgs =

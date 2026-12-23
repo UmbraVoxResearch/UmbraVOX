@@ -704,7 +704,6 @@ test-suite umbravox-test
     Test.Crypto.Differential.Kyber
     Test.Crypto.Differential.ProtocolLibsignal
     Test.Crypto.Differential.ProtocolSelfConsistency
-    Test.Crypto.Differential.Evidence
     Test.Crypto.Differential.HaclVsCryptogen
     Test.Crypto.Differential.FiatVsCryptogen
     Test.Crypto.SignalCompat
