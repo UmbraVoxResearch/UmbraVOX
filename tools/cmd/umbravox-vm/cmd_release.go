@@ -64,6 +64,7 @@ func printReleaseBlocked() {
 // UVS-BUILD-01): it consumes the validated distributable of THIS checkout,
 // never an alternate packaging path, and fails closed in this order:
 //
+//  0. the checkout has no uncommitted or untracked changes;
 //  1. dist/ is the complete, untampered output of a build of this checkout
 //     and registry (the verification of `./uv check dist`).
 //  2. dist/ has a REPRODUCIBLE record bound to its exact manifest digest
@@ -79,7 +80,7 @@ func printReleaseBlocked() {
 // Nothing here signs, tags, releases or publishes; dist/ stays
 // UNSIGNED-DEVELOPMENT-NOT-PRODUCTION whatever this command prints.
 func secureMvpRelease() int {
-	root, reg, src, err := loadCheckout()
+	root, reg, src, err := candidateCheckout()
 	if err != nil {
 		log.Fail(tag, err.Error())
 		return 1
@@ -100,9 +101,6 @@ func secureMvpRelease() int {
 	}
 	log.OK(tag, fmt.Sprintf("dist/ is reproducible in the dev VM (second build run %s, %d modules compiled in a fresh directory)",
 		rec.ReproRunToken, rec.ReproCompiled))
-	if rec.Source.Dirty {
-		log.Warn(tag, "the candidate was built from a dirty working tree (recorded in BUILD-MANIFEST.json)")
-	}
 	printOpenReleaseItems(digest, m)
 	return 1
 }

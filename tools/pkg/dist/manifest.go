@@ -87,13 +87,70 @@ func SourceIdentity(root string) (Source, error) {
 	}
 	s.Dirty = true
 	s.DirtyFiles = strings.Split(status, "\n")
+	s.DirtyDigest, err = dirtyDigest(root, status)
+	return s, err
+}
+
+// dirtyDigest is the digest of a dirty tree. Neither status nor diff says
+// what an untracked file holds, so their contents are added; a tree with
+// only tracked changes hashes to what it did without that part.
+func dirtyDigest(root, status string) (string, error) {
 	diff, err := git(root, "diff", "HEAD", "--binary")
 	if err != nil {
-		return s, err
+		return "", err
 	}
-	h := sha256.Sum256([]byte(status + "\n" + diff))
-	s.DirtyDigest = hex.EncodeToString(h[:])
-	return s, nil
+	untracked, err := untrackedDigests(root)
+	if err != nil {
+		return "", err
+	}
+	h := sha256.Sum256([]byte(status + "\n" + diff + untracked))
+	return hex.EncodeToString(h[:]), nil
+}
+
+// untrackedDigests names every untracked, not ignored file with its kind and
+// the SHA-256 of its content (of its target, for a link). NUL separates the
+// fields, so no file name can imitate another entry. Anything else (a nested
+// repository, a pipe) or an unreadable file is an error: never left out.
+func untrackedDigests(root string) (string, error) {
+	list, err := git(root, "ls-files", "--others", "--exclude-standard", "-z")
+	if err != nil {
+		return "", err
+	}
+	var b strings.Builder
+	for _, name := range strings.Split(list, "\x00") {
+		if name == "" {
+			continue
+		}
+		kind, data, err := untrackedContent(filepath.Join(root, name))
+		if err != nil {
+			return "", fmt.Errorf("untracked %q: %w", name, err)
+		}
+		sum := sha256.Sum256(data)
+		fmt.Fprintf(&b, "\x00%s\x00%s\x00%x", name, kind, sum)
+	}
+	return b.String(), nil
+}
+
+// untrackedContent is the kind of a file, as git would record it, and the
+// bytes it would record.
+func untrackedContent(path string) (string, []byte, error) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return "", nil, err
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		target, err := os.Readlink(path)
+		return "120000", []byte(target), err
+	}
+	if !info.Mode().IsRegular() {
+		return "", nil, fmt.Errorf("not a file or link (%s)", info.Mode())
+	}
+	kind := "100644"
+	if info.Mode()&0o100 != 0 {
+		kind = "100755"
+	}
+	data, err := os.ReadFile(path)
+	return kind, data, err
 }
 
 func git(root string, args ...string) (string, error) {

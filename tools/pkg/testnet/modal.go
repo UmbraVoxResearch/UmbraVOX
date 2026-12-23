@@ -5,6 +5,7 @@ package testnet
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -314,22 +315,26 @@ func (t *Term) NearbyListing(addr string) (bool, error) {
 		if !strings.Contains(strings.Join(body, "\n"), "[ "+label+" ]") {
 			return false, t.Type(KeyEsc)
 		}
-		if err := t.Press("Find Nearby", label); err != nil {
+		view, err := t.viewNearby(label)
+		if err != nil {
 			return false, err
 		}
-		if err := t.WaitModal("Nearby User", "At: ", 15*time.Second); err != nil {
-			return false, err
-		}
-		view, _ := ModalBody(t.Screen.Text(), "Nearby User")
-		if err := t.Type(KeyEsc); err != nil {
-			return false, err
-		}
-		for _, l := range view {
-			if l == "At: "+addr {
-				return true, nil
-			}
+		if slices.Contains(view, "At: "+addr) {
+			return true, nil
 		}
 	}
+}
+
+// viewNearby opens a listed peer's View, reads it and closes it.
+func (t *Term) viewNearby(label string) ([]string, error) {
+	if err := t.Press("Find Nearby", label); err != nil {
+		return nil, err
+	}
+	if err := t.WaitModal("Nearby User", "At: ", 15*time.Second); err != nil {
+		return nil, err
+	}
+	view, _ := ModalBody(t.Screen.Text(), "Nearby User")
+	return view, t.Type(KeyEsc)
 }
 
 // OpenDiscovery opens Settings on its Discovery tab (F2, Settings, Right

@@ -110,7 +110,7 @@ func runDist(args []string) int {
 // dist/ manifest; the exit status is 0 only when every package is equal.
 // Nothing here signs, tags or publishes: the status of dist/ does not change.
 func runDistReproducible() int {
-	root, reg, src, err := loadCheckout()
+	root, reg, src, err := candidateCheckout()
 	if err != nil {
 		log.Fail(tag, err.Error())
 		return 1
@@ -144,6 +144,17 @@ func loadCheckout() (string, *dist.Registry, dist.Source, error) {
 		return "", nil, src, err
 	}
 	src, err = dist.SourceIdentity(root)
+	return root, reg, src, err
+}
+
+// candidateCheckout is loadCheckout for the candidate commands: what they
+// judge must be exactly a commit, so a dirty tree is refused.
+func candidateCheckout() (string, *dist.Registry, dist.Source, error) {
+	root, reg, src, err := loadCheckout()
+	if err == nil && src.Dirty {
+		err = fmt.Errorf("refused: the working tree has uncommitted or untracked changes (%s); a candidate is built from a commit",
+			strings.Join(src.DirtyFiles, ", "))
+	}
 	return root, reg, src, err
 }
 

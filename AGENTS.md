@@ -586,6 +586,9 @@ scripts/                       VM orchestration + test scripts
 ./uv release secure-mvp               # fail-closed candidate gate: consumes dist/ and its reproducibility record; never signs or publishes
 ```
 
+`./uv dist reproducible` and `./uv release secure-mvp` refuse a tree with
+uncommitted or untracked changes.
+
 `./uv test` prints a table of shards: passed, failed, timed out or not run.
 Any shard but passed fails the gate. Shards marked `post-mvp` (owner decision
 2026-12-16, `doc/recovery/OWNER-DECISIONS.md`) are run and reported every
