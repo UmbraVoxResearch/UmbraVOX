@@ -679,6 +679,11 @@ func checkPanelTexts(t *testing.T) {
 		`"`+StatusLANOn+`: address visible to your network, with port and a random ID"`, `"`+StatusLANOff+`"`)
 	lacks(t, "src/UmbraVox/TUI/RuntimeCommand.hs",
 		`"Nodes see your address: `+StatusDHTOn+` port "`, `"`+StatusDHTOff+`"`)
+	lacks(t, "src/UmbraVox/TUI/Dialog.hs", `" `+PanelFindable+`" ++ findable`)
+	lacks(t, "src/UmbraVox/TUI/Privacy.hs", "('a', CmdToggleFindable)")
+	lacks(t, "src/UmbraVox/App/Findable.hs", `"`+FindableListed+` "`)
+	lacks(t, "src/UmbraVox/TUI/RuntimeFindable.hs", `"Make this device a findable DHT node?"`, `("Switch on",`,
+		`"Findable on: asking nodes to check this device's DHT port"`)
 	lacks(t, "src/UmbraVox/TUI/Contacts/Nearby.hs", `"Find Nearby is on. Found: "`, `"Nearby User"`,
 		`"At: " ++ safeText 40 (mdnsIP p) ++ " port " ++ show (mdnsPort p)`, `"View " ++ show n`)
 }

@@ -337,6 +337,68 @@ func (t *Term) viewNearby(label string) ([]string, error) {
 	return view, t.Type(KeyEsc)
 }
 
+// The findable switch (D22-06): its panel row (RuntimeFindable.hs warns
+// first) and what the row says once a node has listed this one.
+const (
+	PanelFindable  = "[a] Findable  "
+	FindableListed = "ON, announced since"
+)
+
+// SwitchFindableOn turns findable on as a user does: Privacy panel, a, the
+// warning, Switch on. The panel is closed afterwards.
+func (t *Term) SwitchFindableOn() error {
+	if err := t.OpenPrivacy(); err != nil {
+		return err
+	}
+	if err := t.Type("a"); err != nil {
+		return err
+	}
+	if err := t.WaitModal("Findable", "Make this device a findable DHT node?", 15*time.Second); err != nil {
+		return err
+	}
+	if err := t.Press("Findable", "Switch on"); err != nil {
+		return err
+	}
+	if err := t.WaitText("Findable on: asking nodes", 15*time.Second); err != nil {
+		return err
+	}
+	return t.Type(KeyEsc)
+}
+
+// WaitListed reopens the Privacy panel until its findable row says a node
+// has listed this one.
+func (t *Term) WaitListed(timeout time.Duration) error {
+	deadline := time.Now().Add(timeout)
+	for {
+		if err := t.OpenPrivacy(); err != nil {
+			return err
+		}
+		t.Settle(500*time.Millisecond, 10*time.Second)
+		listed := PanelShows(t.Screen.Text(), PanelFindable, FindableListed)
+		row := findableRow(t.Screen.Text())
+		if err := t.Type(KeyEsc); err != nil {
+			return err
+		}
+		if listed {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("not listed by any node: the panel shows %q", row)
+		}
+		time.Sleep(10 * time.Second)
+	}
+}
+
+// findableRow is the panel's findable row as shown, for a failure's text.
+func findableRow(screen string) string {
+	for _, l := range strings.Split(screen, "\n") {
+		if strings.Contains(l, "Findable") {
+			return strings.Join(strings.Fields(l), " ")
+		}
+	}
+	return ""
+}
+
 // OpenDiscovery opens Settings on its Discovery tab (F2, Settings, Right
 // until the relays row shows).
 func (t *Term) OpenDiscovery() error {
@@ -382,6 +444,16 @@ func (t *Term) SaveRelays() error {
 // LogMarkScript remembers the length of the client's event log, so a later
 // WaitLogScript reads only what follows.
 const LogMarkScript = "wc -l < /work/data/umbravox.log > /run/tn-log.mark"
+
+// NoLogScript waits seconds in the client VM and then requires that no line
+// of the event log after the mark matches pattern. A log that cannot be read
+// fails.
+func NoLogScript(pattern string, seconds int) string {
+	return fmt.Sprintf(`sleep %d
+test -s /work/data/umbravox.log || exit 2
+new=$(tail -n +$(($(cat /run/tn-log.mark) + 1)) /work/data/umbravox.log) || exit 2
+! printf '%%s\n' "$new" | grep -E %s`, seconds, ShellQuote(pattern))
+}
 
 // WaitLogScript waits (in the client VM) for a line of the event log after
 // the mark that matches the extended regular expression pattern.

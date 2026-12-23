@@ -238,9 +238,16 @@ func (r *tnRun) waitLog(n, name, pattern string) bool {
 }
 
 // tooSmallThenPublished is the N2 check: with DHT nodes in one network only
-// (s1's), u1's card record is held back and the client says so; once s2 and
-// u2 run (three networks) the held record is published.
+// (s1's), u1's card record is held back and the client says so. s2 and u2
+// joining as ordinary clients changes nothing: s1 passes no one on who is
+// not a bootstrap node or findable (D22-06). Once both are findable there
+// are three networks and the held record is published.
 func (r *tnRun) tooSmallThenPublished() bool {
+	return r.heldAlone() && r.heldAmongOrdinary() && r.makeFindable("s2", "u2") && r.publishedNow()
+}
+
+// heldAlone: u1, with only s1, holds its card record back.
+func (r *tnRun) heldAlone() bool {
 	if !r.joinDHT("u1") {
 		return false
 	}
@@ -254,12 +261,41 @@ func (r *tnRun) tooSmallThenPublished() bool {
 		`presence\.card\.not_stored reason="not published: need 3 other networks"`) {
 		return false
 	}
-	if !r.step("u1's Privacy panel shows not published: need 3 other networks", privacyShows(r.terms["u1"], true)) {
+	return r.step("u1's Privacy panel shows not published: need 3 other networks", privacyShows(r.terms["u1"], true))
+}
+
+// heldAmongOrdinary: two more ordinary clients join; after two maintenance
+// rounds and more, u1 still holds its record and says why.
+func (r *tnRun) heldAmongOrdinary() bool {
+	if !r.expectCtl(r.clients["u1"], "u1 marks its event log", testnet.LogMarkScript, 0, 30*time.Second) {
 		return false
 	}
 	if !r.joinDHT("s2", "u2") {
 		return false
 	}
+	if !r.expectCtl(r.clients["u1"], "u1 publishes nothing while s2 and u2 are not findable",
+		testnet.NoLogScript(`presence\.card\.announce`, 150), 0, 5*time.Minute) {
+		return false
+	}
+	return r.step("u1's Privacy panel still shows not published: need 3 other networks",
+		privacyShows(r.terms["u1"], true))
+}
+
+// makeFindable switches each client findable and waits until it is listed.
+func (r *tnRun) makeFindable(names ...string) bool {
+	for _, n := range names {
+		if !r.step(n+" switches Findable on after its warning", r.terms[n].SwitchFindableOn()) {
+			return false
+		}
+		if !r.step(n+" is listed by a node (Privacy panel)", r.terms[n].WaitListed(6*time.Minute)) {
+			return false
+		}
+	}
+	return true
+}
+
+// publishedNow: with three findable or bootstrap nodes u1 publishes.
+func (r *tnRun) publishedNow() bool {
 	if !r.waitLog("u1", "u1 publishes its card record once it knows three networks", `presence\.card\.announce`) {
 		return false
 	}

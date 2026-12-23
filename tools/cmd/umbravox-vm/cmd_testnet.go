@@ -117,7 +117,8 @@ var tnScenarios = map[string]tnScenario{
 	// their DHT). A record is published only with DHT nodes in 3 networks
 	// besides the publisher's (N2): u1 first has only s1's and shows "not
 	// published: need 3 other networks"; with s2 (LAN f) and u2 running it
-	// publishes. They pair up (pairUp), then u1 moves to a new address and
+	// publishes; it stays held while s2 and u2 are ordinary clients and goes
+	// out once both are findable (D22-06). They pair up (pairUp), then u1 moves to a new address and
 	// restarts (churn): u2 reaches it only through its DHT presence
 	// record, because the address in its card is gone.
 	"dht": {
@@ -157,7 +158,8 @@ var tnScenarios = map[string]tnScenario{
 	// AT-16: the journey matrix on one network (tnJourneys): the first
 	// launch sends nothing; the LAN journey (opt-in, discovery, opt-out
 	// without a packet); the DHT journey (opt-in through the DNS record, a
-	// card record published through s1, s2 and s3 in three networks,
+	// card record published through s1 and the findable s2 and s3 in three
+	// networks,
 	// remembered across a restart, a remembered opt-out); the manual
 	// journey with every service down.
 	"journeys": {
@@ -1478,7 +1480,7 @@ func tnJourneys(r *tnRun) {
 	if !ok {
 		return
 	}
-	if !r.publishWithNodes(entry, "s2", "s3") {
+	if !r.journeyNodes(entry) {
 		return
 	}
 	// J1, the first launch: every switch is off by default, so nothing
@@ -1509,6 +1511,12 @@ func tnJourneys(r *tnRun) {
 		return
 	}
 	tnServiceJourneys(r)
+}
+
+// journeyNodes starts s2 and s3 and switches them findable, so that with s1
+// there are DHT nodes in three networks to publish through.
+func (r *tnRun) journeyNodes(entry string) bool {
+	return r.publishWithNodes(entry, "s2", "s3") && r.makeFindable("s2", "s3")
 }
 
 // tnServiceJourneys runs J2 to J4; a journey that fails ends the scenario.
