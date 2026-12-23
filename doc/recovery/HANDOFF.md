@@ -10,7 +10,7 @@ documents it points to. It is a map, not evidence: evidence lives in
 `doc/recovery/MVP-IMPLEMENTATION-STATUS.md`, `doc/TODO.txt`,
 `doc/assurance-matrix.md` and the commit messages.
 
-Last updated: 2026-12-23 04:45 (both release blockers fixed on `lead`, gates of the batch started).
+Last updated: 2026-12-23 07:30 (`lead` holds four packages since the last push; batch not gated yet).
 
 ## 0. Read first, in this order
 
@@ -57,6 +57,21 @@ Last updated: 2026-12-23 04:45 (both release blockers fixed on `lead`, gates of 
 ## 2. State (existing baseline, with 2026-12-18 amendment)
 
 **Latest owner direction:** MVP-S01–S12 and MVP-BUILD-01 approved (2026-12-18). New work UVS-00–11, UVS-BUILD-01 and UAT-01–33 OPEN except as stated below. Static WF-01..10 documented in FINISH-PRODUCTION-MVP.md. Preserve all previous results as historical candidate evidence; current required gates must re-run on exact candidate.
+
+**Update 2026-12-23 07:30 (goes before the entries below where they differ):**
+
+- `origin/main` = 6ddb33b7, full gates passed 2026-12-23 05:16 (13 shards, strict, check, sbom). Both release blockers
+  of the entry of 23:50 are fixed there.
+- On `lead`, reviewed, NOT gated: self-announcement part 1, Find Nearby (A90, A91), Privacy and Connectivity with
+  Network Diagnostics, B12 parts 1 and 2, A10 part 2. Lint, format, license and Go tests passed on dd2c28f2.
+- **Security finding, fixed on `lead` only:** a contact's name or message could send terminal control codes (A96);
+  `origin/main` still has it, so nothing may be released before this batch is pushed.
+- In work: lane A the findable node (D22-06, L22-08); lane B the bootstrap import screen (P5); lane C the user guide
+  and the reviewer packages (`doc/USER-GUIDE.md`, `doc/review/`); lane D the test network scenarios on this client.
+- When lanes A and B are combined: wire their rows into `TUI/Privacy.hs` `privacyCommand` and
+  `TUI/Dialog.hs` `privacyOverlayLines`.
+- Next: full gates and push of the batch; remove the old Browse dialog; full `./uv verify` (not complete since
+  e0134687); installed UATs; `./uv dist reproducible`; agent usability run; `./uv release secure-mvp`.
 
 **Update 2026-12-23 04:45 (goes before the entries below where they differ):**
 
