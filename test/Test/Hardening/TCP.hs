@@ -98,6 +98,8 @@ runTests = withLoopback $ do
         , testPendingRowPublishesNothing
         , testCardRequestAccepted
         , testRequestBlocked
+        , testDuplicateRequests
+        , testCrossedRequests
         , testAcceptanceSharesRelays
         , testCardRequestInTwilight
         , testCardRequestViaReachRecord
@@ -917,6 +919,66 @@ testRequestBlocked = do
         assertEq "blocking closes the request and refuses the key when it comes again with the card"
             (True, True, 0)
             ("Blocked" `isInfixOf` answer, "Refused a blocked key" `isInfixOf` refused, pending)
+
+-- | UAT-05: the same requester asks again before an answer (a second run
+-- of the client).  The second is refused and said so; the first stays the
+-- only request, and accepting it gives one accepted, unverified row.
+testDuplicateRequests :: IO Bool
+testDuplicateRequests = do
+    (alice, bob, _, port, listenerTid) <- requestPair 19487 RequestsCard
+    again <- mkTestState
+    (`finally` (cleanupSessions again >> requestCleanup alice bob listenerTid)) $ do
+        aliceIk <- maybe (ioError (userError "alice has no identity")) pure
+            =<< readIORef (cfgIdentity (asConfig alice))
+        writeIORef (cfgIdentity (asConfig again)) (Just aliceIk)
+        _ <- genIdentity >>= addTestContact again
+        uri <- bobCard bob port
+        dialWithCard alice uri
+        _ <- waitForRequests bob 1 5000
+        dialWithCard again uri
+        said <- waitForStatusLine bob "one already waits" 5000
+        waiting <- Map.size <$> readIORef (cfgRequests (asConfig bob))
+        a <- assertEq "a second request of the same identity is refused, one waits"
+            (True, 1) ("one already waits" `isInfixOf` said, waiting)
+        _ <- answerFirst 0 acceptRequest (asConfig bob)
+        row <- storedContactFor bob aliceIk
+        sessions <- Map.size <$> readIORef (cfgSessions (asConfig bob))
+        b <- assertEq "accepting it: one session, one accepted row, still unverified"
+            (1, Just (ContactAccepted, False)) (sessions, (\c -> (scState c, scVerified c)) <$> row)
+        pure (a && b)
+
+-- | UAT-05: both send each other a request at once.  Accepting both sides
+-- leaves each with exactly one accepted, unverified row of the other.
+testCrossedRequests :: IO Bool
+testCrossedRequests = do
+    (alice, bob, _, port, listenerTid) <- requestPair 19489 RequestsCard
+    aliceIk <- maybe (ioError (userError "alice has no identity")) pure =<< readIORef (cfgIdentity (asConfig alice))
+    bobIk <- maybe (ioError (userError "bob has no identity")) pure =<< readIORef (cfgIdentity (asConfig bob))
+    writeIORef (cfgRequestPolicy (asConfig alice)) RequestsCard
+    aliceTid <- forkIO (acceptLoopTUI alice aliceIk 19490)
+    threadDelay 100000
+    (`finally` (killThread aliceTid >> requestCleanup alice bob listenerTid)) $ do
+        forBob <- bobCard bob port
+        forAlice <- bobCard alice 19490
+        done <- newEmptyMVar
+        _ <- forkIO (dialWithCard bob forAlice `finally` putMVar done ())
+        dialWithCard alice forBob
+        takeMVar done
+        onAlice <- waitForRequests alice 1 5000
+        onBob <- waitForRequests bob 1 5000
+        _ <- answerFirst 0 acceptRequest (asConfig alice)
+        _ <- answerFirst 0 acceptRequest (asConfig bob)
+        a <- waitForStored alice bobIk ((== ContactAccepted) . scState) 5000
+        b <- waitForStored bob aliceIk ((== ContactAccepted) . scState) 5000
+        assertEq "crossed requests: one request each, then one accepted unverified row each"
+            (1, 1, Just (ContactAccepted, False), Just (ContactAccepted, False))
+            (onAlice, onBob, (\c -> (scState c, scVerified c)) <$> a, (\c -> (scState c, scVerified c)) <$> b)
+
+-- | The number of pending requests once it reaches @n@, or after @ms@.
+waitForRequests :: AppState -> Int -> Int -> IO Int
+waitForRequests st n ms = do
+    have <- Map.size <$> readIORef (cfgRequests (asConfig st))
+    if have >= n || ms <= 0 then pure have else threadDelay 50000 >> waitForRequests st n (ms - 50)
 
 -- | Requests set to card (Twilight): a stranger is refused, a holder of the
 -- card becomes a request (stored on its side as an UNVERIFIED contact pinned

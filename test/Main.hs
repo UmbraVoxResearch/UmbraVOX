@@ -842,6 +842,15 @@ secureMVPSuites =
     , Suite "mdns" MDNS.runTests
     , Suite "chat-contacts" ChatContacts.runTests
     , Suite "chat-groups" ChatGroups.runTests
+    -- UAT: the contact screens, the composer and the TCP cases decide
+    -- claims of the strict package (doc/recovery/UAT-REGISTER.md).
+    , Suite "composer" TUIComposer.runTests
+    , Suite "identity-warning" TUIIdentityWarning.runTests
+    , Suite "contacts" TUIContacts.runTests
+    , Suite "contacts-manage" TUIContactsManage.runTests
+    , Suite "nearby" TUINearby.runTests
+    , Suite "share-views" TUIShareViews.runTests
+    , Suite "hardening-tcp" HardeningTCP.runTests
     ]
 
 coreChatSuites :: [Suite]

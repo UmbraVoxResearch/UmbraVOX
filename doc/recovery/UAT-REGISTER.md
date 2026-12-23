@@ -13,8 +13,10 @@ gates. Suite names are the `Suite` identifiers of `test/Main.hs`; quoted text is
 
 No test-network scenario has run on the current client (card pairing); `uat` and `uat-relay` have never run.
 
-**Counts (147 claims):** COVERED 78, PARTLY 50, MISSING 11, NOT APPLICABLE 1, HUMAN 7.
+**Counts (147 claims):** COVERED 80, PARTLY 52, MISSING 7, NOT APPLICABLE 1, HUMAN 7.
 
+`composer`, `identity-warning`, `contacts`, `contacts-manage`, `nearby`, `share-views` and `hardening-tcp` now also run
+in the strict build (`./uv test secure-mvp-strict`): where a row below gives them as D, read D,S.
 
 ## UAT-01 First run and identity
 
@@ -26,7 +28,7 @@ No test-network scenario has run on the current client (card pairing); `uat` and
 | 4+ | Restart gives the same identity | - | `uat`: `a1 keeps the same identity after a restart`; `identity-startup` "restarted identity" cases | I,S | COVERED |
 | 5- | No discovery, bootstrap or relay traffic before consent | MVP-S02, D22-17 | `journeys` J1 `a1's first launch sends nothing` (control: J2 mDNS counted); `lan` `a2 sends no mDNS before the LAN switch` | I | COVERED |
 | 6- | Wrong passphrase is refused, no reset | D22-42 | `uat`: three wrong entries, `ended with a failure and its identity store is unchanged`; `identity-startup` | I,S | COVERED |
-| 7- | RNG fault fails closed | - | No test injects a failing random source (`random` suite has none) | - | MISSING |
+| 7- | RNG fault fails closed | - | No test injects a failing random source. Seam needed: a way to make the OS entropy call behind `Crypto.Generated.FFI.Entropy.entropyRead` fail (a reader parameter in `Crypto.Random`, or a fault in the guest); `src/` not changed here | - | MISSING |
 | 8- | Weak passphrase refused | D22-42 | `identity-startup` "weak passphrases are refused"; `identity-startup` "a weak passphrase file creates no store" | S | COVERED |
 
 Result: commit ______ ; package sha256 ______ ; runs/logs ______ ; verdict ______ ; reviewer ______
@@ -80,7 +82,7 @@ Result: commit ______ ; package sha256 ______ ; runs/logs ______ ; verdict _____
 | 1+ | Requester intent, then recipient accepts; bilateral consent before chat | MVP-S04, D22-40 | `uat`/`manual` sendRequest, acceptRequest | I | COVERED |
 | 2- | Reject | - | `uat` decline steps: `a1 stored no contact`, `a2 is still pending` | I | COVERED |
 | 3- | Timeout/expiry, session close or control loss | - | `contacts` testExpiredWhileOpen; `hardening-tcp` testSilentPeersReleased | D | PARTLY |
-| 4- | Duplicate and simultaneous requests | - | No named check for two pending requests of one peer or crossing requests | - | MISSING |
+| 4- | Duplicate and simultaneous requests | - | `hardening-tcp` testDuplicateRequests (same identity from a second run: refused "one already waits"), testCrossedRequests. Not covered: two handshakes of one identity in the same instant | S | PARTLY |
 | 5- | Malicious pending chat payload is held unseen | - | `hardening-tcp` testCardRequestAccepted "holds at most 8 messages" | D | PARTLY |
 | 6- | Request spam is bounded | - | `nearby` "per source / in all"; max requests not tested for card requests | D | PARTLY |
 | 7- | No offline queue of requests or messages | D04-A | `uat` `no message text ... on disk`; request expiry 10 min | I,D | PARTLY |
@@ -115,7 +117,7 @@ Result: commit ______ ; package sha256 ______ ; runs/logs ______ ; verdict _____
 | 2+ | After power loss a fresh authenticated reconcile | - | No test kills a side between stages; `uat`/`dht` restart only after completion | - | MISSING |
 | 3- | Interrupt at each stage, replay or mixed epoch, reflection, wrong peer | - | `presence-sync`, `dht-record` replay cases; no interrupted-acceptance matrix | S | PARTLY |
 | 4- | Capability direction confusion | - | `card-reach` "the card still opens its own record, not the pairwise one" | S | COVERED |
-| 5- | Disk full while saving an acceptance; no partial publish | - | `bootstrap-runtime` half-written file (lists only); no contact-store disk-full case | - | MISSING |
+| 5- | Disk full while saving an acceptance; no partial publish | - | `identity-store` testFailedWrite: a save cut off by a file size limit (stands for a full disk) is reported; file byte for byte unchanged, memory keeps the pending row; control without the limit | S | COVERED |
 | 6- | Out-of-order controls | - | `double-ratchet` covers ratchet messages; no control-payload order case | D | PARTLY |
 
 Result: commit ______ ; package sha256 ______ ; runs/logs ______ ; verdict ______ ; reviewer ______
@@ -153,7 +155,7 @@ Result: commit ______ ; package sha256 ______ ; runs/logs ______ ; verdict _____
 | 4- | Wrong safety code; signature valid but wrong peer | - | `contacts-manage` "a mismatch removes the mark"; `manual` other identity | D,I | COVERED |
 | 5- | No automatic verification from DHT or QR | - | `contacts` "Save only stores a pending, unverified contact"; `identity-store` | D,S | COVERED |
 | 6- | Blocked after cached knock or route; old card replay after block | - | `identity-warning` testBlockedNeverDialled; `contacts-manage` "blocked: no preview, no dial" | D | PARTLY |
-| 7- | In-flight send at block time | - | No named case | - | MISSING |
+| 7- | In-flight send at block time | - | `contacts-manage` testBlockInFlight: a send held across Block never reaches the peer; control: the same held send arrives | S | COVERED |
 
 Result: commit ______ ; package sha256 ______ ; runs/logs ______ ; verdict ______ ; reviewer ______
 
@@ -295,7 +297,7 @@ Result: commit ______ ; package sha256 ______ ; runs/logs ______ ; verdict _____
 |---|---|---|---|---|---|
 | 1+ | Atomic migration keeping pins, verification, blocked rows; legacy ambiguous to candidate | D22-38 | `identity-store` version cases; `privacy-switches` migration | S | COVERED |
 | 2- | Downgrade write, corrupt or truncated data, bad capability role, no widened exposure | - | `identity-store`, `bootstrap-runtime` "version 10 refused" | S | COVERED |
-| 3- | Concurrent lock, disk full, crash during migration | - | No named case for the contact store | - | MISSING |
+| 3- | Concurrent lock, disk full, crash during migration | - | `identity-store` testFailedWrite (disk full on a save). No case for a concurrent lock or a crash during migration | S | PARTLY |
 | 4- | No plaintext, no auto-reset | - | `identity-store` "no plaintext secret on disk"; `uat` refused start | S,I | COVERED |
 
 Result: commit ______ ; package sha256 ______ ; runs/logs ______ ; verdict ______ ; reviewer ______

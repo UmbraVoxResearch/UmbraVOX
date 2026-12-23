@@ -4,12 +4,14 @@
 -- Block and Unblock, the alias, the card pages and every screen at 80x24.
 module Test.TUI.ContactsManage (runTests) where
 
-import Control.Concurrent (threadDelay)
+import Control.Concurrent (forkIO, threadDelay)
+import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
 import Control.Exception (SomeException, bracket, try)
 import Control.Monad (forM, forM_, unless)
 import qualified Data.ByteString as BS
+import qualified Data.ByteString.Char8 as BC
 import Data.IORef (modifyIORef', readIORef, writeIORef)
-import Data.List (isInfixOf, isPrefixOf, isSuffixOf, sort)
+import Data.List (elemIndex, isInfixOf, isPrefixOf, isSuffixOf, sort)
 import qualified Data.Map.Strict as Map
 import Data.Maybe (listToMaybe)
 import System.Directory (createDirectoryIfMissing, doesDirectoryExist, listDirectory)
@@ -36,6 +38,7 @@ import UmbraVox.Protocol.QRCode (generateSafetyNumber, renderSafetyNumber)
 import UmbraVox.App.KnockKeys (knockPolicyForStop)
 import UmbraVox.Identity.CardLease (identityStoreLiveCardToken)
 import UmbraVox.Protocol.Handshake (KnockPolicy(..))
+import UmbraVox.TUI.Actions.Session (SendResult, localSenderId, sendOrQueue)
 import UmbraVox.TUI.ContactCard (contactCardLink, contactCardURIFor)
 import UmbraVox.TUI.Input (handleDialog)
 import UmbraVox.TUI.RuntimeCommand (commandForMenuItem, runRuntimeCommand)
@@ -47,7 +50,7 @@ runTests = withLoopback $ do
     putStrLn "[contacts-manage] manage, verify, rename, remove, block, unblock, share"
     and <$> sequence
         [ testMenus, testPendingLimits, testTitles, testKeyedByFingerprint, testStaleDetail
-        , testVerify, testVerifyStale, testRename, testRemove, testBlock, testUnblock
+        , testVerify, testVerifyStale, testRename, testRemove, testBlock, testBlockInFlight, testUnblock
         , testShare, testShareNeedsStore, testNewCard, testCardLease, testLock, testMouse, testScreensFit ]
 
 fpHex :: Fingerprint -> String
@@ -93,7 +96,9 @@ testMenus = do
         ("Share My Card" `elem` identity, "Create Invitation" `elem` identity)
     c <- assertEq "menu rows run Share My Card and Add Contact"
         (Just CmdShowContactCard, Just CmdAddContact)
-        (commandForMenuItem MenuIdentity 5, commandForMenuItem MenuContacts 0)
+        -- By its label: the strict profile leaves refused rows out.
+        ( elemIndex "Share My Card" identity >>= commandForMenuItem MenuIdentity
+        , commandForMenuItem MenuContacts 0 )
     pure (a && b && c)
 
 testPendingLimits :: IO Bool
@@ -298,6 +303,41 @@ blockedView :: Peer -> IO Bool
 blockedView p = do
     runRuntimeCommand (pSt p) CmdBlockedContacts
     press (pSt p) "View 1"
+
+-- | UAT-11: a message that is being sent when the contact is blocked does
+-- not reach them.  The send waits on the session's lock while Block runs;
+-- the control is the same held send without a block, which arrives.
+testBlockInFlight :: IO Bool
+testBlockInFlight = do
+    control <- held "m-flight-control" 47824 (\_ _ -> pure ())
+    blockedRun <- held "m-flight" 47825 $ \me them -> do
+        _ <- manage me them
+        _ <- press (pSt me) "Block"
+        _ <- press (pSt me) "Block now"
+        pure ()
+    a <- assertEq "control: a held send reaches the peer" False control
+    b <- assertEq "a send held across Block never reaches the blocked peer" True blockedRun
+    pure (a && b)
+  where
+    -- True when the far end saw only the close.
+    held name port act = withContactOf name ContactAccepted $ \me (_, fp) ->
+        liveSessionWith me fp port $ \closed -> do
+            let cfg = asConfig (pSt me)
+            (sid, si) <- maybe (ioError (userError "no session")) pure . listToMaybe . Map.toList
+                =<< readIORef (cfgSessions cfg)
+            sId <- localSenderId cfg
+            takeMVar (siSessionLock si)
+            done <- newEmptyMVar
+            _ <- forkIO $ do
+                _ <- try (sendOrQueue cfg sid sId si (BC.pack "in flight"))
+                    :: IO (Either SomeException SendResult)
+                putMVar done ()
+            threadDelay 100000
+            _ <- act me fp
+            putMVar (siSessionLock si) ()
+            finished <- timeout 3000000 (takeMVar done)
+            unless (finished == Just ()) (ioError (userError "the send did not end"))
+            closed
 
 testUnblock :: IO Bool
 testUnblock = do

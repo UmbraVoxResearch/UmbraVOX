@@ -2,7 +2,7 @@
 -- | Tests for UmbraVox.Identity.Store (MVP-ID-02).
 module Test.Identity.Store (runTests) where
 
-import Control.Exception (IOException, try)
+import Control.Exception (IOException, bracket, try)
 import Data.Bits (xor, (.&.))
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as C8
@@ -10,7 +10,11 @@ import qualified Data.Map.Strict as Map
 import System.Directory
     ( createDirectoryIfMissing, removeDirectoryRecursive )
 import System.FilePath ((</>))
+import System.IO (hFlush, stdout)
 import System.Posix.Files (fileMode, getFileStatus)
+import System.Posix.Resource
+    ( Resource(..), ResourceLimit(..), ResourceLimits(..), getResourceLimit, setResourceLimit )
+import System.Posix.Signals (Handler(..), installHandler, sigXFSZ)
 
 import Test.Util (assertEq, getProjectTmpDir, strToBS)
 import UmbraVox.Crypto.SecureBytes (fromByteString, toByteString)
@@ -46,6 +50,7 @@ runTests = do
         , testRelationshipPayload identity
         , testRelationshipMigration identity
         , testRelationshipStore (dir </> "relationship.store") identity
+        , testFailedWrite (dir </> "full.store") identity
         ]
     _ <- try (removeDirectoryRecursive dir) :: IO (Either IOException ())
     pure (and results)
@@ -681,3 +686,58 @@ testRelationshipStore path identity = do
     findFp fp cs = case [ x | x <- cs, scFingerprint x == fp ] of
         (x : _) -> x
         [] -> error "relationship test: contact missing"
+
+-- | Run @act@ while no file of this process can grow past @n@ bytes, so
+-- that a write fails part way as on a full disk (UAT-08, UAT-24).  Nothing
+-- may be printed inside: the log is a file too.
+withFileSizeLimit :: Integer -> IO a -> IO a
+withFileSizeLimit n act = do
+    hFlush stdout
+    bracket (installHandler sigXFSZ Ignore Nothing)
+            (\handler -> installHandler sigXFSZ handler Nothing) $ \_ ->
+        bracket (getResourceLimit ResourceFileSize) (setResourceLimit ResourceFileSize) $ \old -> do
+            setResourceLimit ResourceFileSize old { softLimit = ResourceLimit n }
+            act
+
+-- | A save that fails part way: accepting, verifying and blocking report
+-- it, memory keeps what it had, the file is byte for byte the old one and
+-- still unlocks.  The control is the same accept without the limit.
+testFailedWrite :: FilePath -> IdentityKey -> IO Bool
+testFailedWrite path identity = do
+    pw <- fromByteString (strToBS "full disk passphrase")
+    eStore <- createIdentityStore path pw identity
+    case eStore of
+        Left e -> putStrLn ("  FAIL: full store create: " ++ show e) >> pure False
+        Right store -> do
+            peer <- generateIdentityKey (BS.pack [65 .. 96]) (BS.pack [97 .. 128])
+            mfp <- identityFingerprint (ikEd25519Public peer) (ikX25519Public peer)
+            fp <- maybe (ioError (userError "no fingerprint")) pure mfp
+            let row = StoredContact
+                    { scFingerprint = fp, scEd25519Public = ikEd25519Public peer
+                    , scX25519Public = ikX25519Public peer, scName = Nothing, scVerified = False
+                    , scEndpoints = [], scCapability = BS.empty, scRelays = []
+                    , scState = ContactPending, scCardToken = BS.empty }
+                key = BlockedKey (ikEd25519Public peer) (ikX25519Public peer)
+            added <- identityStoreAddPending store row
+            before <- BS.readFile path
+            (accepted, blockedR, states, keys) <- withFileSizeLimit 64 $ do
+                r1 <- identityStoreAcceptContact store row
+                r2 <- identityStoreBlock store key
+                cs <- identityStoreContacts store
+                bs <- identityStoreBlocked store
+                pure (r1, r2, map scState cs, bs)
+            after <- BS.readFile path
+            a <- assertEq "a failed save is reported for accept and for block"
+                (Right (), True, True) (added, isWriteFailure accepted, isWriteFailure blockedR)
+            b <- assertEq "memory keeps the pending row and blocks nothing" ([ContactPending], []) (states, keys)
+            c <- assertEq "the stored file is byte for byte unchanged" True (before == after)
+            pw2 <- fromByteString (strToBS "full disk passphrase")
+            again <- unlockIdentityStore path pw2
+            reopened <- either (const (pure [])) (fmap (map scState) . identityStoreContacts) again
+            d <- assertEq "it still unlocks, the row still pending" [ContactPending] reopened
+            ok <- identityStoreAcceptContact store row
+            e <- assertEq "control: the same accept succeeds without the limit" (Right ()) ok
+            pure (and [a, b, c, d, e])
+  where
+    isWriteFailure (Left (StoreWriteFailed _)) = True
+    isWriteFailure _ = False
