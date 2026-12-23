@@ -71,6 +71,7 @@ import UmbraVox.Network.ProviderCatalog
     )
 import UmbraVox.Network.ProviderRuntime (activeRuntimeProvider)
 import UmbraVox.Network.DHT (DHTState(..))
+import UmbraVox.App.Findable (findableState, findableText)
 import UmbraVox.Network.DHT.Service (DHTService(..))
 import UmbraVox.Network.DHT.Stem (publicationHold, publishHoldText)
 import UmbraVox.Network.Discovery (DiscoveryManager(..), DiscoverySource(..))
@@ -1236,6 +1237,7 @@ privacyOverlayLines st = do
     requests <- Map.size <$> readIORef (cfgRequests cfg)
     held <- heldPublication cfg
     nearby <- nearbyRemaining cfg
+    findable <- findableText =<< findableState cfg
     let onOff = onOffLabel
         cardAddresses = if relayOnly then 0 else min cardMaxEndpoints advertised
     pure $
@@ -1250,6 +1252,7 @@ privacyOverlayLines st = do
            , "     Shows nodes your address, so contacts find you when it changes."
            ]
         ++ held
+        ++ [ " [a] Findable  " ++ findable ]
         ++ [ " [l] Find Nearby: " ++ onOff lanOn ++ "  " ++ netStateText local
            , "     Your network sees your address, port and a random ID."
            , " Selected conversation: " ++ route

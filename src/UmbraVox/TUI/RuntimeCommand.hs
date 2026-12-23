@@ -49,10 +49,11 @@ import UmbraVox.TUI.Contacts.Requests (openRequests)
 import UmbraVox.TUI.IdentityPayload (decodeIdentityHex)
 import UmbraVox.TUI.Diagnostics (openDiagnostics)
 import UmbraVox.TUI.RuntimeRelay (applyRelaySetting, applyContactRelayPort)
+import UmbraVox.TUI.RuntimeFindable (toggleFindable)
 import UmbraVox.TUI.RuntimeReach
     (toggleNearbyRequests, toggleOffline, togglePathMode, toggleRelayOnly, toggleRequestPolicy)
 import UmbraVox.TUI.RuntimeLock (askResetPassphrase, lockApp, lockedStatus)
-import UmbraVox.App.Switches (dhtKey, saveNote, storeSwitch)
+import UmbraVox.App.Switches (dhtKey, findableKey, saveNote, storeSettings, storeSwitch)
 import UmbraVox.App.Startup
     ( refreshPackagedPluginCatalog
     , refreshTransportProviderCatalog
@@ -144,6 +145,10 @@ dispatchCommand st cmd = case cmd of
     CmdConnectCard uri     -> unlessOffline st (connectWithCard st [] uri)
     CmdToggleDHT           -> unlessOffline st (toggleDiscoverySource st DiscDHT >> void (syncListener st "settings"))
     CmdTogglePath          -> togglePathMode st
+    -- Off works offline too (the lock has refused above); on does not.
+    CmdToggleFindable      -> do
+        on <- readIORef (cfgFindable (asConfig st))
+        if on then toggleFindable st else unlessOffline st (toggleFindable st)
     CmdToggleOffline       -> toggleOffline st
     CmdLock                -> lockApp st
     CmdSetRelays raw       -> getOrCreateIdentity (asConfig st) >>= \ik -> applyRelaySetting st ik raw
@@ -441,7 +446,8 @@ toggleDiscoverySource st src = do
                 then do
                     stopDHTParticipation st
                     writeIORef (cfgWantDHT cfg) False
-                    kept <- storeSwitch cfg dhtKey False
+                    writeIORef (cfgFindable cfg) False
+                    kept <- storeSettings cfg [(dhtKey, "off"), (findableKey, "off")]
                     applyRuntimeEvents st [EventSetStatus ("Internet discovery OFF" ++ saveNote kept)]
                 else do
                     -- MVP-NET-DHT: starts the Noise IK node with the

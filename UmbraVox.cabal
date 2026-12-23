@@ -221,6 +221,7 @@ library
       UmbraVox.Network.DHT.RPC
       UmbraVox.Network.DHT.Lookup
       UmbraVox.Network.DHT.NodeExchange
+      UmbraVox.Network.DHT.SelfAnnounce
       UmbraVox.Network.DHT.Netgroup
       UmbraVox.Network.DHT.Stem
       UmbraVox.Network.DHT.StemCheck
@@ -240,6 +241,7 @@ library
       UmbraVox.Network.Listener
       -- App / Config
       UmbraVox.App.Config
+      UmbraVox.App.Findable
       UmbraVox.App.Defaults
       UmbraVox.App.State
       UmbraVox.App.Types
@@ -310,6 +312,7 @@ library
       UmbraVox.TUI.RuntimeRelay
       UmbraVox.TUI.RuntimeLookup
       UmbraVox.TUI.RuntimeReach
+      UmbraVox.TUI.RuntimeFindable
       UmbraVox.TUI.Requests
       UmbraVox.App.SessionTrust
       UmbraVox.TUI.ContactCard
@@ -768,6 +771,7 @@ test-suite umbravox-test
     Test.Network.DHTTransport
     Test.Network.DHTService
     Test.Network.NodeExchange
+    Test.Network.SelfAnnounce
     Test.Network.DHTAdversarial
     Test.Network.Rendezvous
     Test.Network.RendezvousClient

@@ -92,6 +92,8 @@ import UmbraVox.Network.DHT.Service
     ( DHTService(..), DHTServiceConfig(..), defaultDHTServiceConfig, serviceNodeSpec )
 import UmbraVox.Network.DHT.Transport
     ( DHTNodeIdentity(..), DHTTransport, dhtSendRPC, genNodeIdentity, mkNodeIdentity )
+import UmbraVox.App.Findable (findableAllowed)
+import UmbraVox.Network.DHT.SelfAnnounce (setAnnounceGate)
 import UmbraVox.Network.Discovery (DiscoveryManager(..), DiscoverySource(..), isLoopbackAllowed, startDHTWith, stopDHT)
 import UmbraVox.Network.PresenceHint (PresenceHint(..), directEndpoints)
 import UmbraVox.Network.PresenceSync
@@ -1138,9 +1140,16 @@ startDHTParticipationFast st = do
             modifyIORef' (cfgDiscoverySources cfg) (Set.insert DiscDHT)
             stopPresenceSync st
             startBackgroundDecoys cfg
+            installAnnounceGate cfg
             when bootstrapNode $ dhtBootstrapEntry st >>= mapM_ (\spec ->
                 logEvent cfg "dht.node" [("bootstrap_entry", spec)])
             pure (Right ())
+
+-- | The DHT node asks before each announcement (D22-06).
+installAnnounceGate :: AppConfig -> IO ()
+installAnnounceGate cfg = do
+    mSvc <- readIORef (dmDHTService (cfgDiscoveryManager cfg))
+    forM_ mSvc $ \dsv -> setAnnounceGate (dhSelfAnnounce (dsvState dsv)) (findableAllowed cfg)
 
 -- | True when the user set this node up as a DHT bootstrap node
 -- (@dht_bootstrap_node = on@ or @--dht-bootstrap-node@, owner decision 2026-12-16).

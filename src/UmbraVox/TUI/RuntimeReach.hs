@@ -57,7 +57,7 @@ import UmbraVox.App.Nearby (nearbyRemaining, startNearbyRequests, stopNearbyRequ
 import UmbraVox.App.RuntimeLog (logEvent)
 import UmbraVox.App.Shutdown (closeRequestsWhere, closeTaken, lockedRefused, takeSessions)
 import UmbraVox.App.Switches
-    ( SaveProblem(..), dhtKey, lanKey, requestsKey, relayOnlyKey, requestPolicyName, saveNote
+    ( SaveProblem(..), dhtKey, findableKey, lanKey, requestsKey, relayOnlyKey, requestPolicyName, saveNote
     , storePathMode, storePrivacy, storeSettings )
 import UmbraVox.BuildProfile
     ( BuildPluginId(..), buildSupportsDiscovery, pluginEnabled, pluginUnavailableStatus )
@@ -233,6 +233,7 @@ enterRelayOnly :: AppState -> IO (Int, [ByteString])
 enterRelayOnly st = do
     let cfg = asConfig st
     _ <- abortDirectDials cfg
+    writeIORef (cfgFindable cfg) False
     switchesOff st
     stopPresenceSync st
     modifyIORef' (cfgDiscoverySources cfg)
@@ -251,7 +252,7 @@ enterRelayOnly st = do
 savePrivacyOff :: AppConfig -> RequestPolicy -> Bool -> IO (Either SaveProblem ())
 savePrivacyOff cfg policy relayOnly = storeSettings cfg
     [ (requestsKey, requestPolicyName policy), (relayOnlyKey, onOffName relayOnly)
-    , (dhtKey, "off"), (lanKey, "off") ]
+    , (dhtKey, "off"), (lanKey, "off"), (findableKey, "off") ]
 
 -- | The status note when the save failed; nothing for "no store".
 failedNote :: Either SaveProblem () -> String

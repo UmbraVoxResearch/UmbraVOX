@@ -96,8 +96,25 @@ the usual acknowledgement). The claimed sender is bound to the handshake
 key as for every request; the reply carries a length byte and nothing
 else decodes. A peer learns nothing from the request that it did not see
 (the source of the connection). The DHT listen address self-announcement
-itself, with a dial-back check on the DHT port that makes an ordinary
-client node dialable, is still the owner's decision: it is not built.
+is D22-06 (built, below).
+
+**Client self-announcement (D22-06; built, `Network/DHT/SelfAnnounce.hs`,
+suite `self-announce`).** `AnnounceSelf` (type byte 0x11: NodeId(32),
+port(2)) asks a node to check the sender's DHT port; `AnnounceSelfReply`
+(0x12: NodeId(32), status(1): 1 listed, 2 unreachable, 3 refused). The node
+dials the source address of the asking connection only, at a port 1024-65535,
+on a connection of its own, and lists the sender only when a Noise IK
+handshake there proves the same key and a ping is answered. A failure is
+answered at a 3 s deadline. A node with a dialable node of a public network in
+its table refuses a private, loopback or link-local source, so a LAN address is
+not passed on to the Internet; a purely private table lists it. The setting is
+switched on only in the dialog and kept in the identity store (L22-08); off
+works offline. Bounds: 6 checks per source /24 or /48 per 600 s,
+1 per node per 60 s, 30 per 60 s in all, 4 at once, 2 announced nodes per
+network in a table (checks under way counted). The client, when the setting is on and in effect, asks 3
+random connected nodes every 900 s once listed, every 150 s while not.
+Switching off restarts the DHT node with a new key (a bootstrap node keeps its
+stored key). All values are T01/T03 values for later review.
 
 ## 4. Dandelion++ for publication
 

@@ -19,6 +19,7 @@ module UmbraVox.Network.DHT.Types
       -- * Messages
     , DHTMessage(..)
     , CheckAnswer(..)
+    , AnnounceAnswer(..)
     , maxCheckHops
     , checkTokenLen
     , maxSampleNodes
@@ -137,9 +138,19 @@ data DHTMessage
                                                 --   whether a record arrived (D22-07), and poll
     | StemCheckReply !NodeId !ByteString !CheckAnswer
                                                 -- ^ sender, token, what is known so far
+    | AnnounceSelf  !NodeId !Int                -- ^ sender, its DHT port: check it at my
+                                                --   source address and list me (D22-06)
+    | AnnounceSelfReply !NodeId !AnnounceAnswer
     | ListRelays    !NodeId                     -- ^ sender: the relay announcements this node keeps (N1)
     | ListRelaysReply !NodeId ![ByteString]     -- ^ sender, at most 'maxRelayReply' raw records
                                                 --   ('UmbraVox.Network.DHT.RelayAnnounce')
+    deriving stock (Show, Eq)
+
+-- | The answer to an 'AnnounceSelf'.
+data AnnounceAnswer
+    = AnnounceListed
+    | AnnounceUnreachable          -- ^ no node with that key answered there
+    | AnnounceRefused              -- ^ a port not allowed, or a limit
     deriving stock (Show, Eq)
 
 -- | The answer of a 'StemCheck'.

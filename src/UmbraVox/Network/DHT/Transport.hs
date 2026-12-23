@@ -51,6 +51,7 @@ module UmbraVox.Network.DHT.Transport
     , newDHTTransport
     , setConnectedHook
     , dhtSendRPC
+    , probeNode
     , dhtSessionCount
     , closeDHTTransport
       -- * Inbound connection server
@@ -64,7 +65,7 @@ module UmbraVox.Network.DHT.Transport
     ) where
 
 import Control.Concurrent.MVar (MVar, modifyMVar, newMVar, putMVar, tryTakeMVar, withMVar)
-import Control.Exception (SomeException, try)
+import Control.Exception (SomeException, finally, try)
 import Control.Monad (void, when)
 import Data.Bits (shiftR, (.&.))
 import Data.ByteString (ByteString)
@@ -100,7 +101,8 @@ import UmbraVox.Network.Noise
     , noiseHandshakeResponder
     )
 import UmbraVox.Network.Protocol (AppMessageType(..), appMessageTypeByte, parseAppMessageType)
-import UmbraVox.Network.TransportClass (AnyTransport, anyClose, anyRecv, anySend, anyPeerAddress, anyLocalAddress)
+import UmbraVox.Network.TransportClass
+    ( AnyTransport, anyClose, anyRefuse, anyRecv, anySend, anyPeerAddress, anyLocalAddress )
 import UmbraVox.Protocol.Encoding (getWord32BE, putWord32BE)
 
 ------------------------------------------------------------------------
@@ -267,6 +269,8 @@ messageSender (ObservedAddrReply nid _) = nid
 messageSender (StemStore nid _ _ _)     = nid
 messageSender (StemCheck nid _ _ _)     = nid
 messageSender (StemCheckReply nid _ _)  = nid
+messageSender (AnnounceSelf nid _)      = nid
+messageSender (AnnounceSelfReply nid _) = nid
 messageSender (ListRelays nid)          = nid
 messageSender (ListRelaysReply nid _)   = nid
 
@@ -516,6 +520,30 @@ dhtSendRPC dt node msg = do
                     _ -> do
                         evictSession dt (dhtNodeId node)
                         pure Nothing
+
+-- | Whether a node with that key answers at that address: a connection of
+-- its own, never a pooled one, closed at once (D22-06).
+probeNode :: DHTTransport -> DHTNode -> IO Bool
+probeNode dt node = do
+    mKey <- verifiedPeerKey node
+    closed <- readIORef (dtClosed dt)
+    case mKey of
+        Just key | not closed, not (null (dhtAddress node)) -> do
+            mSess <- openSession dt node key
+            case mSess of
+                Nothing -> pure False
+                Just sess -> answers sess `finally` void (try (anyRefuse (sesTransport sess))
+                    :: IO (Either SomeException ()))
+        _ -> pure False
+  where
+    answers sess = do
+        r <- exchange (dtCfg dt) sess (Ping (niNodeId (dtIdentity dt)))
+        case r of
+            Just (Pong _) -> do
+                hook <- readIORef (dtOnAnswer dt)
+                hook (dhtNodeId node) (sesAddress sess) (sesLocal sess)
+                pure True
+            _ -> pure False
 
 ------------------------------------------------------------------------
 -- Inbound connection server

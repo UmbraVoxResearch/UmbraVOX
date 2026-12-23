@@ -211,7 +211,6 @@ signature shows who signed it, not that you should trust them; you choose
 days before it expires; after that its nodes are not used, and you import a
 newer one.
 
-<!-- check after combine -->
 **Findable.** F5, **a**, then **Switch on** after reading the warning. Off
 unless you switch it on. It lets other nodes
 list your device, so it helps the network. They learn your address and port

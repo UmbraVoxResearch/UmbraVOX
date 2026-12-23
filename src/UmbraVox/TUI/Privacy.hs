@@ -9,12 +9,12 @@ module UmbraVox.TUI.Privacy
 
 import UmbraVox.TUI.Types
 
--- | What each key does.  A findable DHT node (D22-06) and Bootstrap Peers
--- and Relays get their rows here.
+-- | What each key does.  Bootstrap Peers and Relays
+-- get their rows here.
 privacyCommand :: Char -> Maybe RuntimeCommand
 privacyCommand c = lookup c
     [ ('1', CmdToggleRequests), ('2', CmdToggleRelayOnly), ('n', CmdToggleNearby)
-    , ('d', CmdToggleDHT), ('l', CmdToggleMDNS), ('p', CmdTogglePath)
+    , ('d', CmdToggleDHT), ('a', CmdToggleFindable), ('l', CmdToggleMDNS), ('p', CmdTogglePath)
     , ('r', CmdOpenRequests), ('k', CmdShowContactCard), ('o', CmdToggleOffline)
     , ('x', CmdLock), ('g', CmdOpenDiagnostics) ]
 

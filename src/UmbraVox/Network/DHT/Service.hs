@@ -57,14 +57,15 @@ import UmbraVox.Network.DHT
 import UmbraVox.Network.DHT.Lookup (SendRPC, iterativeFindNode)
 import UmbraVox.Network.DHT.NodeExchange (exchangeNodes, randomSample, recordAnswering)
 import UmbraVox.Network.DHT.RoutingTable (insertNode, isConnected, noteConnected)
+import UmbraVox.Network.DHT.SelfAnnounce (announceRound, installDialBack, installNetworkOf, setAnnouncePort)
 import UmbraVox.Network.DHT.Stem
-    ( dialableNodes, enoughNetworks, installStemSender, noteOwnAddress, setVerifiedSource, sweepRelayClients
-    , StemState(..) )
+    ( dialableNodes, enoughNetworks, installStemSender, netgroupOfNode, noteOwnAddress, setVerifiedSource
+    , sweepRelayClients, StemState(..) )
 import UmbraVox.Network.DHT.StemCheck (stopChecks)
 import UmbraVox.Network.DHT.Transport
     ( DHTNodeIdentity(..), DHTServeLimits(..), DHTTransport, DHTTransportConfig(..)
     , closeDHTTransport, defaultDHTServeLimits, defaultDHTTransportConfig, dhtSendRPC
-    , genNodeIdentity, newDHTTransport, setConnectedHook, observedAddrOf, serveDHTConnectionObserved )
+    , genNodeIdentity, newDHTTransport, probeNode, setConnectedHook, observedAddrOf, serveDHTConnectionObserved )
 import UmbraVox.Network.DHT.Types
     ( DHTConfig, DHTMessage(..), DHTNode(..), defaultDHTConfig, deriveNodeId )
 import UmbraVox.Network.Transport
@@ -287,6 +288,9 @@ startDHTServiceWith mIdent cfg mAnnounce = do
                     running <- newIORef True
                     inbound <- newTVarIO 0
                     installStemSender (dhStem st) (ownSender st transport)
+                    installDialBack (dhAnnouncer st) (probeNode transport)
+                    installNetworkOf (dhAnnouncer st) (netgroupOfNode (dhStem st))
+                    setAnnouncePort (dhSelfAnnounce st) (dscPort cfg)
                     acceptTid <- forkIO (acceptLoop st ident cfg listener running inbound)
                     maintainTid <- forkIO (maintainLoop st transport cfg mAnnounce running)
                     stemTid <- forkIO (stemLoop st transport running)
@@ -376,6 +380,8 @@ maintainLoop st transport cfg mAnnounce running = go (0 :: Int)
                     `catch` \(_ :: SomeException) -> pure 0
             verifyCandidates st sendRPC `catch` \(_ :: SomeException) -> pure ()
             now <- floor <$> getPOSIXTime
+            announceRound (dhSelfAnnounce st) (dhRoutingTable st) sendRPC now
+                `catch` \(_ :: SomeException) -> pure ()
             _ <- maintain st now `catch` \(_ :: SomeException) -> pure (0, 0)
             -- A record held back (N2) may be tried again before the next
             -- announce period ('publicationRetryDue'); the period's own

@@ -243,6 +243,7 @@ newDefaultAppConfig = do
         <*> newIORef Map.empty           -- cfgPendingPlain: responder queues before start
         <*> newIORef (dhtOn && pluginEnabled PluginDiscovery)  -- cfgWantDHT: off unless switched on
         <*> newIORef False               -- cfgWantLAN: off unless switched on
+        <*> newIORef False               -- cfgFindable: off by default (D22-06)
         <*> newIORef DirectFirst         -- cfgPathMode: direct first, relays as backup
         <*> newIORef False               -- cfgOffline: online
         <*> newKnockState                -- cfgKnock: start minute, replay cache, keys

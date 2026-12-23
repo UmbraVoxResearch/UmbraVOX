@@ -91,6 +91,7 @@ dht-record
 dht-transport
 dht-service
 node-exchange
+self-announce
 dht-dns-bootstrap
 dht-adversarial
 dandelion

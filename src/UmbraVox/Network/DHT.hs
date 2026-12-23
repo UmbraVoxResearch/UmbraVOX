@@ -100,6 +100,8 @@ import UmbraVox.Network.DHT.Presence
     ( SlotKeys(..), deriveSlotKeys, openPresence, presenceEpoch
     , presenceNamespace, sealPresence, slotStorageKey )
 import UmbraVox.Network.DHT.NodeExchange (randomSample)
+import UmbraVox.Network.DHT.SelfAnnounce
+    ( Announcer, SelfAnnouncer, defaultAnnounceLimits, handleAnnounce, newAnnouncer, newSelfAnnouncer )
 import UmbraVox.Network.DHT.RelayAnnounce
     ( AnnounceEntry(..), AnnounceSource(..), RelayAnnounceIndex, admitAnnounceList, announcedRecords
     , announceSlotKey, checkAnnouncement, maxRelayReply, newRelayAnnounceIndex
@@ -153,6 +155,10 @@ data DHTState = DHTState
       -- | The relay announcements this node kept, for 'ListRelays'
       -- (N1, "UmbraVox.Network.DHT.RelayAnnounce").
     , dhRelayAnnounces :: !RelayAnnounceIndex
+      -- | D22-06: the checks of announcing clients, and this node's own
+      -- announcement ("UmbraVox.Network.DHT.SelfAnnounce").
+    , dhAnnouncer :: !Announcer
+    , dhSelfAnnounce :: !SelfAnnouncer
     }
 
 -- | Create a new DHT state from configuration and identity public key.
@@ -177,6 +183,8 @@ newDHTState cfg identityPubKey mBootSalt = do
     stem <- newStemState
     relayAnnounces <- newRelayAnnounceIndex
     setConnectedSource stem (connectedAddress rt)
+    announcer <- newAnnouncer defaultAnnounceLimits
+    selfAnnounce <- newSelfAnnouncer
     return DHTState
         { dhConfig       = cfg
         , dhRoutingTable = rt
@@ -187,6 +195,8 @@ newDHTState cfg identityPubKey mBootSalt = do
         , dhSampleLimiter = sampleLimiter
         , dhStem         = stem
         , dhRelayAnnounces = relayAnnounces
+        , dhAnnouncer    = announcer
+        , dhSelfAnnounce = selfAnnounce
         }
 
 ------------------------------------------------------------------------
@@ -1012,6 +1022,12 @@ dispatchMessage st msg mSender mObserved now =
         StemCheck sender token key hops ->
             stemCheck st mSender sender token key hops now
 
+        -- D22-06: check a client's DHT port at its source address and
+        -- list it.
+        AnnounceSelf _senderId port -> do
+            answer <- handleAnnounce (dhAnnouncer st) (dhRoutingTable st) mSender mObserved port now
+            return (Just (AnnounceSelfReply (dhSelfId st) answer))
+
         -- N1: the relay announcements this node keeps, at most once per
         -- requester per interval (a refused request gets an empty list).
         ListRelays senderId -> do
@@ -1035,6 +1051,7 @@ dispatchMessage st msg mSender mObserved now =
         FindValueReply _ _ -> return Nothing
         SampleNodesReply _ _ -> return Nothing
         ObservedAddrReply _ _ -> return Nothing
+        AnnounceSelfReply _ _ -> return Nothing
         ListRelaysReply _ _ -> return Nothing
         StemCheckReply _ _ _ -> return Nothing
 
@@ -1143,6 +1160,8 @@ messageSender (ObservedAddrReply nid _) = nid
 messageSender (StemStore nid _ _ _)     = nid
 messageSender (StemCheck nid _ _ _)     = nid
 messageSender (StemCheckReply nid _ _)  = nid
+messageSender (AnnounceSelf nid _)     = nid
+messageSender (AnnounceSelfReply nid _) = nid
 messageSender (ListRelays nid)         = nid
 messageSender (ListRelaysReply nid _)  = nid
 

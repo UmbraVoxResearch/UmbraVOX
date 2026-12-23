@@ -110,6 +110,7 @@ module UmbraVox.Network.DHT.Stem
     , installStemSender
       -- * The stem graph
     , dialableNodes
+    , netgroupOfNode
     , rotateIfDue
     , stemSuccessors
     , successorFor

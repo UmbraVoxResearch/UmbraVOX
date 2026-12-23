@@ -239,6 +239,9 @@ data AppConfig = AppConfig
     , cfgWantLAN             :: IORef Bool
       -- ^ The user's LAN (mDNS) switch, as 'cfgWantDHT'; 'cfgMDNSEnabled'
       -- is whether it runs now.
+    , cfgFindable            :: IORef Bool
+      -- ^ D22-06: announce this client as a findable DHT node (off by
+      -- default; 'UmbraVox.App.Findable' says when it is in effect).
     , cfgPathMode            :: IORef PathMode
       -- ^ Direct first or direct only (kept in the identity store).
     , cfgOffline             :: IORef Bool

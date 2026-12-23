@@ -35,6 +35,7 @@ module UmbraVox.App.Switches
     , legacyReachKey
     , dhtKey
     , lanKey
+    , findableKey
     , relaysKey
     , pathKey
     , pathModeName
@@ -79,6 +80,9 @@ relaysKey = "relays"
 pathKey :: String
 pathKey = "path"
 
+findableKey :: String
+findableKey = "dht_findable"
+
 -- | The stored name of the request policy.
 requestPolicyName :: RequestPolicy -> String
 requestPolicyName RequestsNone = "none"
@@ -121,6 +125,7 @@ loadSwitchesFrom cfg store = do
     (p, nP) <- loadPrivacy cfg setting
     d <- setting dhtKey >>= \v -> onOffSetting v (writeIORef (cfgWantDHT cfg)) dhtKey
     l <- setting lanKey >>= \v -> onOffSetting v (writeIORef (cfgWantLAN cfg)) lanKey
+    f <- setting findableKey >>= \v -> onOffSetting v (writeIORef (cfgFindable cfg)) findableKey
     -- The path setting; a value this version cannot read keeps the
     -- default (direct first: relays only as backup).
     path <- setting pathKey
@@ -137,7 +142,7 @@ loadSwitchesFrom cfg store = do
                 "Relay-only without a relay: nothing connects until you add one (Settings > Discovery > 7)"
             | otherwise = Nothing
         notices = [ n | Just n <- [nP, relayNotice, relayOnlyNotice] ]
-    pure ( p ++ d ++ l ++ pl ++ rl
+    pure ( p ++ d ++ l ++ f ++ pl ++ rl
          , if null notices then Nothing else Just (intercalate "; " notices) )
 
 -- | A setting as read: its value, and a notice when it is not what was
@@ -320,7 +325,7 @@ settingCodes k
     | k == relayOnlyKey = onOffCodes
     | k == legacyReachKey =
         [ ("penumbra", 1), ("dusk", 2), ("twilight", 3), ("daylight", 4), ("glare", 5) ]
-    | k == dhtKey || k == lanKey = onOffCodes
+    | k == dhtKey || k == lanKey || k == findableKey = onOffCodes
     | k == pathKey = [(pathModeName DirectFirst, 0), (pathModeName DirectOnly, 1)]
     | otherwise = []
   where

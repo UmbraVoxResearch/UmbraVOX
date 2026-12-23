@@ -1,3 +1,11 @@
+Findable DHT node, off by default (D22-06; queue A5; UNRELEASED)
+- New setting (Privacy panel a; no option or config key): nodes check your DHT
+  port at the address you connected from and, when it answers, list you and
+  pass you on. A warning says what this shows before it takes effect.
+  Switching it off gives the DHT node a new key; others may keep the address
+  about an hour. Turning discovery off or relay-only switches it off. A node
+  that knows a public node lists no private or loopback address.
+
 Every dialog fits an 80x24 terminal (queue A10, part 2; 2026-12-23; UNRELEASED)
 - Dialogs use the whole width, wrap their text and scroll; no line or button
   is cut off. A click acts on what is drawn, in Settings and scrolled dialogs

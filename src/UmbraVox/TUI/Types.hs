@@ -181,6 +181,7 @@ data RuntimeCommand
     | CmdConnectCard String
       -- ^ Connect with a contact card (the connect prompt).
     | CmdToggleDHT
+    | CmdToggleFindable
     | CmdTogglePath
     | CmdToggleOffline
     | CmdLock

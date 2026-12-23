@@ -23,6 +23,8 @@
 -- > 0x0F StemCheck         (NodeId + token(16) + key + hops(1); NODE-EXCHANGE.md section 4)
 -- > 0x10 StemCheckReply    (NodeId + token(16) + status(1) + record; status 0 pending,
 -- >                         1 found, 2 missing; the record is empty unless found)
+-- > 0x11 AnnounceSelf      (NodeId + port(2); D22-06)
+-- > 0x12 AnnounceSelfReply (NodeId + status(1): 1 listed, 2 unreachable, 3 refused)
 -- > 0x0E ListRelaysReply   (NodeId + count(1) + [len(2) + raw record]; at most
 --                          'maxRelayReply' records of at most 'recordMaxSize' bytes)
 --
@@ -48,8 +50,8 @@ import qualified Data.ByteString.Char8 as BC
 import UmbraVox.Network.DHT.Record (recordMaxSize)
 import UmbraVox.Network.DHT.RelayAnnounce (maxRelayReply)
 import UmbraVox.Network.DHT.Types
-    ( CheckAnswer(..), DHTMessage(..), DHTNode(..), NodeId(..), checkTokenLen, maxCheckHops, maxSampleNodes
-    , maxStemHops )
+    ( AnnounceAnswer(..), CheckAnswer(..), DHTMessage(..), DHTNode(..), NodeId(..), checkTokenLen, maxCheckHops
+    , maxSampleNodes, maxStemHops )
 
 ------------------------------------------------------------------------
 -- Constants
@@ -151,6 +153,13 @@ encodeDHTMessage msg = case msg of
             CheckFound record -> BS.singleton 1 <> encodeBytes record
             CheckMissing -> BS.singleton 2 <> encodeBytes BS.empty
 
+    AnnounceSelf sender port ->
+        BS.singleton 0x11 <> encodeNodeId sender <> putBE16 port
+    AnnounceSelfReply sender answer ->
+        BS.singleton 0x12 <> encodeNodeId sender <> BS.singleton (case answer of
+            AnnounceListed -> 1
+            AnnounceUnreachable -> 2
+            AnnounceRefused -> 3)
     ListRelays sender ->
         BS.singleton 0x0D <> encodeNodeId sender
 
@@ -173,6 +182,8 @@ decodeDHTMessage bs
     | BS.null bs                          = Nothing
     | BS.length bs > maxDHTMessageSize    = Nothing
     | otherwise = case BS.index bs 0 of
+        0x11 -> decodeAnnounceSelf (BS.drop 1 bs)
+        0x12 -> decodeAnnounceSelfReply (BS.drop 1 bs)
         0x01 -> decodePing (BS.drop 1 bs)
         0x02 -> decodePong (BS.drop 1 bs)
         0x03 -> decodeFindNode (BS.drop 1 bs)
@@ -262,6 +273,27 @@ takeToken :: ByteString -> Maybe (ByteString, ByteString)
 takeToken bs
     | BS.length bs < checkTokenLen = Nothing
     | otherwise = Just (BS.splitAt checkTokenLen bs)
+
+-- | Decode AnnounceSelf: NodeId(32) + port(2).
+decodeAnnounceSelf :: ByteString -> Maybe DHTMessage
+decodeAnnounceSelf bs = do
+    (sender, rest) <- takeNodeId bs
+    port <- getBE16Safe rest 0
+    guardEmpty (BS.drop 2 rest)
+    Just (AnnounceSelf sender port)
+
+-- | Decode AnnounceSelfReply: NodeId(32) + status(1).
+decodeAnnounceSelfReply :: ByteString -> Maybe DHTMessage
+decodeAnnounceSelfReply bs = do
+    (sender, rest1) <- takeNodeId bs
+    (status, rest2) <- BS.uncons rest1
+    guardEmpty rest2
+    answer <- case status of
+        1 -> Just AnnounceListed
+        2 -> Just AnnounceUnreachable
+        3 -> Just AnnounceRefused
+        _ -> Nothing
+    Just (AnnounceSelfReply sender answer)
 
 -- | Decode SampleNodes: NodeId(32).
 decodeSampleNodes :: ByteString -> Maybe DHTMessage

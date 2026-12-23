@@ -14,6 +14,7 @@ module UmbraVox.Network.DHT.Netgroup
     , netgroupOfHost
     , sockRawAddress
     , isPrivateNetgroup
+    , isLoopbackNetgroup
     ) where
 
 import Control.Exception (IOException, try)
@@ -48,6 +49,13 @@ isPrivateNetgroup (Netgroup prefix) = case BS.unpack prefix of
         || (a == 169 && b == 254) || (a == 100 && b >= 64 && b < 128)
     a : b : _ -> a .&. 0xfe == 0xfc || (a == 0xfe && b .&. 0xc0 == 0x80)
     _ -> False
+
+-- | Whether a network is this host's own: IPv4 127\/8, or the IPv6 @::\/48@
+-- of @::1@.
+isLoopbackNetgroup :: Netgroup -> Bool
+isLoopbackNetgroup (Netgroup prefix) = case BS.unpack prefix of
+    [a, _, _] -> a == 127
+    bytes -> length bytes == 6 && all (== 0) bytes
 
 -- | The network of a host written as an IP literal (the address part of a
 -- node's @host:port@).  A name is no network ('Nothing'): it is never

@@ -142,6 +142,7 @@ import qualified Test.Network.DHTRecord as DHTRecord
 import qualified Test.Network.DHTTransport as DHTTransport
 import qualified Test.Network.DHTService as DHTService
 import qualified Test.Network.NodeExchange as NodeExchange
+import qualified Test.Network.SelfAnnounce as SelfAnnounce
 import qualified Test.Network.DNSBootstrap as DNSBootstrap
 import qualified Test.Network.DHTAdversarial as DHTAdversarial
 import qualified Test.Network.Rendezvous as Rendezvous
@@ -602,6 +603,7 @@ coreSuites =
     , Suite "dht-transport" DHTTransport.runTests
     , Suite "dht-service" DHTService.runTests
     , Suite "node-exchange" NodeExchange.runTests
+    , Suite "self-announce" SelfAnnounce.runTests
     , Suite "dht-dns-bootstrap" DNSBootstrap.runTests
     , Suite "dht-adversarial" DHTAdversarial.runTests
     , Suite "rendezvous" Rendezvous.runTests
@@ -766,6 +768,7 @@ coreNetworkSuites =
     , Suite "dht-transport" DHTTransport.runTests
     , Suite "dht-service" DHTService.runTests
     , Suite "node-exchange" NodeExchange.runTests
+    , Suite "self-announce" SelfAnnounce.runTests
     , Suite "dht-dns-bootstrap" DNSBootstrap.runTests
     , Suite "dht-adversarial" DHTAdversarial.runTests
     , Suite "rendezvous" Rendezvous.runTests
@@ -814,6 +817,7 @@ secureMVPSuites =
     , Suite "dht-transport" DHTTransport.runTests
     , Suite "dht-service" DHTService.runTests
     , Suite "node-exchange" NodeExchange.runTests
+    , Suite "self-announce" SelfAnnounce.runTests
     , Suite "dandelion" Dandelion.runTests
     , Suite "stem-check" StemCheck.runTests
     , Suite "dht-dns-bootstrap" DNSBootstrap.runTests
