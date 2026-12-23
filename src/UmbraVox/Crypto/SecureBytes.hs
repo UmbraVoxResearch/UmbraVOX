@@ -38,6 +38,7 @@ module UmbraVox.Crypto.SecureBytes
     ( SecureBytes
     , newSecureBytes
     , fromByteString
+    , copySecureBytes
     , toByteString
     , withSecurePtr
     , withSecureKey
@@ -139,6 +140,15 @@ fromByteString bs = do
     BS.useAsCStringLen bs $ \(src, _) ->
         withForeignPtr (_sbPtr sb) $ \dst ->
             copyBytes dst (castPtr src) len
+    pure sb
+
+-- | A second, independent buffer with the same bytes (no GC-heap copy), for
+-- an owner whose lifetime differs from the source's.
+copySecureBytes :: SecureBytes -> IO SecureBytes
+copySecureBytes (SecureBytes fp len) = do
+    sb <- newSecureBytes len
+    withForeignPtr fp $ \src ->
+        withForeignPtr (_sbPtr sb) $ \dst -> copyBytes dst src len
     pure sb
 
 -- | Copy the contents of a 'SecureBytes' into a regular 'ByteString'.

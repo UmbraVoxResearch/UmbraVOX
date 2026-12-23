@@ -13,6 +13,7 @@
 module Test.App.LockWorkflow (runTests) where
 
 import Control.Concurrent (forkIO, killThread, threadDelay)
+import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
 import Control.Exception (SomeException, catch, finally, try)
 import qualified Data.ByteString as BS
 import Data.IORef (atomicModifyIORef', newIORef, readIORef, writeIORef)
@@ -22,22 +23,28 @@ import qualified Data.Map.Strict as Map
 import Control.Monad (forever, when)
 import System.Directory (createDirectoryIfMissing, doesFileExist, removeFile)
 import System.FilePath ((</>))
+import System.Posix.Files (setFileMode)
 
 import Test.TUI.Sim.Util (addTestContact, addTestContactAt, addTestSessionWithHistory, mkTestState)
 import Test.Util (assertEq, getProjectTmpDir, strToBS)
 import UmbraVox.App.Options (Options(..), currentOptions, setOptions)
 import UmbraVox.App.Shutdown
-    ( epochCurrent, isStaleWork, lockedRefused, networkEpoch, stopMDNSRuntime )
-import UmbraVox.App.Startup (identityStorePathFromOptions, installUnlockedStore)
+    ( epochCurrent, isStaleWork, lockedRefused, networkEpoch, releaseSecrets, stopMDNSRuntime )
+import UmbraVox.App.Startup
+    ( identityStorePathFromOptions, initializePersistentIdentityWith, installUnlockedStore )
 import UmbraVox.App.Switches (lanKey, storeSwitch)
 import UmbraVox.BuildProfile (mvpStrictProfile)
 import UmbraVox.Chat.Contacts (contactListToList)
 import UmbraVox.Chat.Session (ChatSession, initChatSession)
 import UmbraVox.Crypto.Random (randomBytes)
-import UmbraVox.Crypto.SecureBytes (fromByteString)
+import UmbraVox.Crypto.SecureBytes (fromByteString, toByteString)
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
-import UmbraVox.Identity.Pin (InvEndpoint(..), identityFingerprint)
-import UmbraVox.Identity.Store (createIdentityStore)
+import UmbraVox.Identity.Pin (Fingerprint, InvEndpoint(..), identityFingerprint)
+import UmbraVox.Identity.Store
+    ( BlockedKey(..), IdentityStore, createIdentityStore, identityStoreBlock, identityStoreBlocked
+    , identityStoreContacts, identityStoreIdentity, identityStorePath, identityStoreReplaceIdentity
+    , identityStoreSetCardToken, identityStoreSetDHTSecret, identityStoreSetSetting, identityStoreUnblock
+    , identityStoreWithContacts, unlockIdentityStore )
 import UmbraVox.Network.DHT.Service (DHTService(..), bootstrapNodeSpec)
 import UmbraVox.Network.DHT.Transport (DHTNodeIdentity(..), dhtSendRPC, genNodeIdentity)
 import UmbraVox.Network.DHT.Types (DHTMessage(..), DHTNode(..), deriveNodeId)
@@ -52,7 +59,7 @@ import UmbraVox.TUI.Actions.Session (directDialAllowed)
 import UmbraVox.TUI.Input (handleLockedInput, handleNormal, handlePrivacyDlg)
 import UmbraVox.TUI.Render (lockScreenLines, privacyTag, statusBarConnTag)
 import UmbraVox.TUI.RuntimeCommand (commandForMenuItem, runRuntimeCommand)
-import UmbraVox.TUI.RuntimeLock (lockApp, lockNoStore, tryUnlock)
+import UmbraVox.TUI.RuntimeLock (lockApp, lockNoStore, resetIdentityKey, tryUnlock)
 import UmbraVox.TUI.RuntimeNetwork
     ( connectToPeer, startDHTParticipation, startListenerIfNeeded, syncListener, tuiCallbacks )
 import UmbraVox.TUI.Types
@@ -72,8 +79,172 @@ runTests = do
         , testLockReachable
         , testLockWithoutUsableStore
         , testLockStopsDialing
+        , testSaveAfterUnlockKeepsPassphrase
+        , testSaveAfterTwoLockRounds
+        , testReleasedHandleRefusesWrites
+        , testResetAfterUnlock
+        , testStartThenSave
+        , testReleaseBeforeIdentityWipe
         ]
     pure (and results)
+
+-- | The stored identity, contact count and blocked count that a restart
+-- (a new unlock with the real passphrase) reads; 'Nothing' if it is refused.
+restarted :: String -> IO (Maybe (Maybe Fingerprint, Int, Int))
+restarted pass = do
+    path <- maybe (error "lock test: no store path") pure =<< identityStorePathFromOptions
+    pw <- fromByteString (strToBS pass)
+    r <- unlockIdentityStore path pw
+    case r of
+        Left _ -> pure Nothing
+        Right store -> do
+            let ik = identityStoreIdentity store
+            fp <- identityFingerprint (ikEd25519Public ik) (ikX25519Public ik)
+            contacts <- length <$> identityStoreContacts store
+            blocked <- length <$> identityStoreBlocked store
+            pure (Just (fp, contacts, blocked))
+
+-- | A passphrase of the same length in zero bytes.
+zeros :: String -> String
+zeros = map (const '\0')
+
+liveStore :: AppState -> IO IdentityStore
+liveStore st = maybe (error "lock test: no store handle") pure =<< readIORef (cfgIdentityStore (asConfig st))
+
+blockSomeone :: IdentityStore -> IO (Either String ())
+blockSomeone store = do
+    other <- genIdentity
+    r <- identityStoreBlock store (BlockedKey (ikEd25519Public other) (ikX25519Public other))
+    pure (either (Left . show) Right r)
+
+fingerprintOf :: IdentityKey -> IO (Maybe Fingerprint)
+fingerprintOf ik = identityFingerprint (ikEd25519Public ik) (ikX25519Public ik)
+
+-- | A save after a lock and an unlock is encrypted under the passphrase the
+-- user typed: a restart accepts it and reads everything, and refuses the
+-- same number of zero bytes.
+testSaveAfterUnlockKeepsPassphrase :: IO Bool
+testSaveAfterUnlockKeepsPassphrase = withLockStore "resave" $ \alice aliceIk pass -> do
+    fp <- fingerprintOf aliceIk
+    bobIk <- genIdentity
+    added <- addTestContact alice bobIk
+    lockApp alice
+    still <- tryUnlock alice pass
+    saved <- blockSomeone =<< liveStore alice
+    real <- restarted pass
+    zero <- restarted (zeros pass)
+    assertEq "save after unlock: restart reads identity, contact and change; zero passphrase refused"
+        (True, False, Right (), Just (fp, 1, 1), Nothing) (added, still, saved, real, zero)
+        `finally` closeAll alice
+
+testSaveAfterTwoLockRounds :: IO Bool
+testSaveAfterTwoLockRounds = withLockStore "rounds" $ \alice aliceIk pass -> do
+    fp <- fingerprintOf aliceIk
+    lockApp alice
+    wrong <- tryUnlock alice "not the passphrase"
+    still1 <- tryUnlock alice pass
+    saved1 <- blockSomeone =<< liveStore alice
+    lockApp alice
+    still2 <- tryUnlock alice pass
+    saved2 <- blockSomeone =<< liveStore alice
+    real <- restarted pass
+    zero <- restarted (zeros pass)
+    assertEq "two lock rounds, wrong passphrase first: both saves kept under the real passphrase"
+        (True, False, False, Right (), Right (), Just (fp, 0, 2), Nothing)
+        (wrong, still1, still2, saved1, saved2, real, zero)
+        `finally` closeAll alice
+
+-- | A thread that kept the handle from before the lock cannot write: every
+-- save is refused and the file does not change, also after the unlock.
+testReleasedHandleRefusesWrites :: IO Bool
+testReleasedHandleRefusesWrites = withLockStore "released" $ \alice _ pass -> do
+    old <- liveStore alice
+    let path = identityStorePath old
+    lockApp alice
+    before <- BS.readFile path
+    other <- genIdentity
+    let attempts =
+            [ blockSomeone old
+            , showResult <$> identityStoreSetSetting old lanKey (Just (strToBS "1"))
+            , showResult <$> identityStoreSetCardToken old (BS.replicate 16 9)
+            , showResult <$> identityStoreSetDHTSecret old (BS.replicate 32 9)
+            , showResult <$> identityStoreUnblock old (BS.replicate 32 9)
+            , either (Left . show) (const (Right ())) <$> identityStoreReplaceIdentity old other
+            ]
+    locked <- sequence attempts
+    afterLocked <- BS.readFile path
+    _ <- tryUnlock alice pass
+    unlocked <- sequence attempts
+    afterUnlocked <- BS.readFile path
+    let refused = replicate (length attempts) (Left "StoreReleased")
+    assertEq "released handle: every write refused, file byte for byte unchanged"
+        (refused, True, refused, True)
+        (locked, afterLocked == before, unlocked, afterUnlocked == before)
+        `finally` closeAll alice
+  where
+    showResult = either (Left . show) Right
+
+-- | Reset after an unlock: a restart reads the new identity; the handle
+-- from before the reset (it holds the wiped old keys) cannot write.
+testResetAfterUnlock :: IO Bool
+testResetAfterUnlock = withLockStore "reset" $ \alice aliceIk pass -> do
+    fp0 <- fingerprintOf aliceIk
+    lockApp alice
+    _ <- tryUnlock alice pass
+    old <- liveStore alice
+    resetIdentityKey alice
+    fp1 <- maybe (pure Nothing) fingerprintOf =<< readIORef (cfgIdentity (asConfig alice))
+    before <- BS.readFile (identityStorePath old)
+    stale <- blockSomeone old
+    after <- BS.readFile (identityStorePath old)
+    saved <- blockSomeone =<< liveStore alice
+    real <- restarted pass
+    assertEq "reset after unlock: restart reads the new identity; the old handle cannot write"
+        (True, Left "StoreReleased", True, Right (), Just (fp1, 0, 1))
+        (fp0 /= fp1, stale, before == after, saved, real)
+        `finally` (stopListener alice >> closeAll alice)
+
+-- | The start (creation, then a second start that unlocks) followed by a
+-- save keeps the passphrase.
+testStartThenSave :: IO Bool
+testStartThenSave = withLockStore "start" $ \alice _ pass -> do
+    tmp <- getProjectTmpDir
+    let pwFile = tmp </> "lock-workflow" </> "start.pass"
+        strong = pass ++ " orbit lantern mango quarry"
+    path <- maybe (error "lock test: no store path") pure =<< identityStorePathFromOptions
+    removeFile path
+    writeFile pwFile (strong ++ "\n")
+    setFileMode pwFile 0o600
+    opts <- currentOptions
+    setOptions opts { optPassphraseFile = Just pwFile }
+    created <- initializePersistentIdentityWith (asConfig alice) Nothing
+    saved1 <- blockSomeone =<< liveStore alice
+    _ <- initializePersistentIdentityWith (asConfig alice) Nothing
+    saved2 <- blockSomeone =<< liveStore alice
+    fp <- fingerprintOf created
+    real <- restarted strong
+    zero <- restarted (zeros strong)
+    assertEq "start: create, save, unlock, save, restart"
+        (Right (), Right (), Just (fp, 0, 2), Nothing) (saved1, saved2, real, zero)
+
+-- | The lock zeroes the identity keys only after the store is released: a
+-- writer that holds the store would otherwise save zeroed keys.
+testReleaseBeforeIdentityWipe :: IO Bool
+testReleaseBeforeIdentityWipe = withLockStore "order" $ \alice aliceIk _ -> do
+    store <- liveStore alice
+    held <- newEmptyMVar
+    let_go <- newEmptyMVar
+    done <- newEmptyMVar
+    _ <- forkIO (identityStoreWithContacts store (\_ -> putMVar held () >> takeMVar let_go))
+    takeMVar held
+    _ <- forkIO (releaseSecrets (asConfig alice) >>= putMVar done)
+    threadDelay 500000
+    secret <- toByteString (ikX25519Secret aliceIk)
+    putMVar let_go ()
+    _ <- takeMVar done
+    after <- toByteString (ikX25519Secret aliceIk)
+    assertEq "identity keys intact while a writer holds the store, zeroed after"
+        (False, True) (BS.all (== 0) secret, BS.all (== 0) after)
 
 -- | After the lock the DHT transport dials nothing, also for work that
 -- still holds it (the arrival checks and relayed records run in their own

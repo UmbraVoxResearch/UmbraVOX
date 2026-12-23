@@ -160,7 +160,7 @@ module UmbraVox.Identity.Store
     ) where
 
 import Control.Exception (IOException, bracketOnError, finally, try)
-import Control.Monad (void)
+import Control.Monad (unless, void)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as C8
@@ -186,7 +186,7 @@ import System.Posix.Unistd (fileSynchronise)
 import qualified UmbraVox.Crypto.Generated.FFI.GCM as GCMFFI
 import qualified UmbraVox.Crypto.Generated.FFI.HKDF as HKDFFFI
 import UmbraVox.Crypto.Random (randomBytes)
-import UmbraVox.Crypto.SecureBytes (SecureBytes, toByteString, zeroAndFree)
+import UmbraVox.Crypto.SecureBytes (SecureBytes, copySecureBytes, toByteString, zeroAndFree)
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..), generateIdentityKey)
 import UmbraVox.Identity.Pin
     ( Fingerprint(..), InvEndpoint(..), InvRelay(..), encodeInvRelays, parseInvRelays
@@ -217,6 +217,9 @@ data StoreError
       -- ^ Contact failed validation.
     | StoreDuplicateContact
       -- ^ Contact fingerprint already present.
+    | StoreReleased
+      -- ^ The handle was released (lock, Quit) or replaced (Reset identity):
+      -- nothing is written through it.
     | StoreBlockedContact
       -- ^ The identity is on the blocked list.
     | StoreNotAccepted
@@ -265,7 +268,8 @@ data BlockedKey = BlockedKey
     } deriving stock (Eq, Show)
 
 -- | In-memory handle to an unlocked store.  The passphrase stays in a
--- pinned, zeroed-on-free buffer and is used only to re-encrypt on save.
+-- pinned, zeroed-on-free buffer of the handle's own (the caller zeroes what
+-- it passed in) and is used only to re-encrypt on save.
 data IdentityStore = IdentityStore
     { isPath       :: !FilePath
     , isPassphrase :: !SecureBytes
@@ -284,7 +288,15 @@ data IdentityStore = IdentityStore
       -- ^ Held across every change and its write (and the restore when the
       -- write fails), so two writers never lose each other's change
       -- (security review 2026-12-17, M3).
+    , isCurrent    :: !(IORef Int)
+      -- ^ The epoch that may write, shared by the handles derived from one
+      -- unlock; 'releasedEpoch' after a release.  Read and set under 'isLock'.
+    , isEpoch      :: !Int
     }
+
+-- | No handle has this epoch: a released store takes no write.
+releasedEpoch :: Int
+releasedEpoch = -1
 
 -- | Display only; never prints secrets.
 instance Show IdentityStore where
@@ -947,9 +959,11 @@ createIdentityStore path passphrase identity = do
             extrasRef <- newIORef noExtras
             bootRef <- newIORef emptyBootstrap
             lock <- newMVar ()
+            current <- newIORef 0
+            own <- copySecureBytes passphrase
             let store = IdentityStore
                     { isPath = path
-                    , isPassphrase = passphrase
+                    , isPassphrase = own
                     , isIdentity = identity
                     , isContacts = contactsRef
                     , isSalt = salt
@@ -958,9 +972,13 @@ createIdentityStore path passphrase identity = do
                     , isExtras = extrasRef
                     , isBootstrap = bootRef
                     , isLock = lock
+                    , isCurrent = current
+                    , isEpoch = 0
                     }
             res <- writeStore store
-            pure (either Left (const (Right store)) res)
+            case res of
+                Left e -> zeroAndFree own >> pure (Left e)
+                Right () -> pure (Right store)
 
 -- | Unlock an existing store with a passphrase.
 unlockIdentityStore
@@ -999,9 +1017,11 @@ unlockIdentityStore path passphrase = do
                                             extrasRef <- newIORef extras
                                             bootRef <- newIORef boot
                                             lock <- newMVar ()
+                                            current <- newIORef 0
+                                            own <- copySecureBytes passphrase
                                             pure (Right IdentityStore
                                                 { isPath = path
-                                                , isPassphrase = passphrase
+                                                , isPassphrase = own
                                                 , isIdentity = identity
                                                 , isContacts = ref
                                                 , isSalt = salt
@@ -1010,6 +1030,8 @@ unlockIdentityStore path passphrase = do
                                                 , isExtras = extrasRef
                                                 , isBootstrap = bootRef
                                                 , isLock = lock
+                                                , isCurrent = current
+                                                , isEpoch = 0
                                                 })
 
 -- | Parse the outer envelope.  Strict on magic, version, size and lengths.
@@ -1039,11 +1061,12 @@ identityStoreIdentity = isIdentity
 
 -- | Release the handle's secrets (WF-09, UAT-23: the lock and Quit): the
 -- passphrase is zeroed and the record emptied (contacts, DHT secret,
--- settings, extras), under the store's lock, so nothing can be saved or
--- re-encrypted with it afterwards.  The identity it holds is the app's
+-- settings, extras), under the store's lock; every later write through any
+-- handle of this unlock is refused ('StoreReleased').  The identity it holds is the app's
 -- ('cfgIdentity') and is zeroed by the caller.  The file is untouched.
 identityStoreRelease :: IdentityStore -> IO ()
 identityStoreRelease store = withMVar (isLock store) $ \_ -> do
+    writeIORef (isCurrent store) releasedEpoch
     zeroAndFree (isPassphrase store)
     writeIORef (isContacts store) []
     writeIORef (isDHTSecret store) Nothing
@@ -1056,16 +1079,22 @@ identityStoreRelease store = withMVar (isLock store) $ \_ -> do
 -- interface).  The contacts, the DHT node secret, the settings, the
 -- blocked list and the card token stay; contacts see the new key as a
 -- changed identity and verify again.  The caller uses the returned
--- handle (the old one keeps the old identity in memory); a failed write
--- changes nothing on disk.
+-- handle; the old one keeps the old identity in memory and can write no
+-- more.  A failed write changes nothing, and the old handle stays usable.
 identityStoreReplaceIdentity
     :: IdentityStore -> IdentityKey -> IO (Either StoreError IdentityStore)
 identityStoreReplaceIdentity store ik = do
     -- Reset also clears the bootstrap lists and typed entries.
     bootRef <- newIORef emptyBootstrap
     let store' = store { isIdentity = ik, isBootstrap = bootRef }
-    r <- withMVar (isLock store) $ \() -> writeStore store'
-    pure (either Left (const (Right store')) r)
+        next = isEpoch store + 1
+    withMVar (isLock store) $ \() -> do
+        r <- writeStore store'
+        case r of
+            Left e -> pure (Left e)
+            Right () -> do
+                writeIORef (isCurrent store) next
+                pure (Right store' { isEpoch = next })
 
 -- | Full fingerprint of the stored identity.
 identityStoreFingerprint :: IdentityStore -> IO (Maybe Fingerprint)
@@ -1208,9 +1237,12 @@ changeAndWrite store ref f = withMVar (isLock store) $ \() -> do
 ------------------------------------------------------------------------
 
 -- | Run @act@ on the stored contacts while no writer can change them, so a
--- copy made of them is never older than a later change.
-identityStoreWithContacts :: IdentityStore -> ([StoredContact] -> IO a) -> IO a
-identityStoreWithContacts store act = withMVar (isLock store) $ \() -> readIORef (isContacts store) >>= act
+-- copy made of them is never older than a later change.  Nothing runs after a
+-- release: the emptied list is not the contacts.
+identityStoreWithContacts :: IdentityStore -> ([StoredContact] -> IO ()) -> IO ()
+identityStoreWithContacts store act = withMVar (isLock store) $ \() -> do
+    released <- (== releasedEpoch) <$> readIORef (isCurrent store)
+    unless released $ readIORef (isContacts store) >>= act
 
 -- | Validate and add a contact.  Duplicate fingerprints are rejected, and
 -- so is a blocked identity (unblock first).
@@ -1429,9 +1461,18 @@ validateContact c
 -- | Encrypt and atomically write the store.
 --
 -- The previous file is preserved on any failure.  A fresh random nonce is
--- used for every save, so a nonce is never reused with the same key.
+-- used for every save, so a nonce is never reused with the same key.  Every
+-- write goes through here, under 'isLock' (a new store is not shared yet): a
+-- released or replaced handle writes nothing.
 writeStore :: IdentityStore -> IO (Either StoreError ())
 writeStore store = do
+    current <- readIORef (isCurrent store)
+    if current /= isEpoch store
+        then pure (Left StoreReleased)
+        else writeStoreFile store
+
+writeStoreFile :: IdentityStore -> IO (Either StoreError ())
+writeStoreFile store = do
     contacts <- readIORef (isContacts store)
     mDHT <- readIORef (isDHTSecret store)
     settings <- readIORef (isSettings store)

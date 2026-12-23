@@ -368,10 +368,10 @@ unlockInteractive cfg path attempt prompt = do
     case mEntry of
         Just (TypedPassphrase pw) -> do
             estore <- unlockIdentityStore path pw
+            zeroAndFree pw
             case estore of
                 Right store -> installUnlockedStore cfg store
                 Left StoreWrongPassphrase | attempt < unlockAttempts -> do
-                    zeroAndFree pw
                     hPutStrLn stderr (wrongPassphraseRemedy attempt)
                     unlockInteractive cfg path (attempt + 1) prompt
                 Left e -> passphraseOrStoreFatal e
@@ -529,6 +529,7 @@ unlockOrCreateIdentity cfg path pw = do
 unlockExisting :: AppConfig -> FilePath -> SecureBytes -> IO IdentityKey
 unlockExisting cfg path pw = do
     estore <- unlockIdentityStore path pw
+    zeroAndFree pw
     case estore of
         Left e -> passphraseOrStoreFatal e
         Right store -> installUnlockedStore cfg store
@@ -552,6 +553,7 @@ createStore cfg path pw = do
         Policy.PassphraseStrong _ -> do
             identity <- genIdentity
             estore <- createIdentityStore path pw identity
+            zeroAndFree pw
             case estore of
                 Left e -> storeFatal e
                 Right store -> installUnlockedStore cfg store

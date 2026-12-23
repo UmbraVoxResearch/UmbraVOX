@@ -160,10 +160,12 @@ releaseSecrets :: AppConfig -> IO Int
 releaseSecrets cfg = do
     taken <- atomicModifyIORef' (cfgSessions cfg) (\m -> (Map.empty, Map.elems m))
     mapM_ wipeSession taken
-    mIk <- atomicModifyIORef' (cfgIdentity cfg) (\m -> (Nothing, m))
-    maybe (pure ()) wipeIdentity mIk
+    -- The store first: its release waits for a write in progress, which
+    -- reads the identity keys, and refuses every later one.
     mStore <- atomicModifyIORef' (cfgIdentityStore cfg) (\m -> (Nothing, m))
     maybe (pure ()) wipeStore mStore
+    mIk <- atomicModifyIORef' (cfgIdentity cfg) (\m -> (Nothing, m))
+    maybe (pure ()) wipeIdentity mIk
     writeIORef (cfgContacts cfg) emptyContacts
     writeIORef (ksKeys (cfgKnock cfg)) Map.empty
     writeIORef (cfgSessionPeers cfg) Map.empty
