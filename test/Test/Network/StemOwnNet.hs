@@ -7,6 +7,7 @@ module Test.Network.StemOwnNet (runOwnNetTests) where
 import Control.Monad (forM)
 import qualified Data.ByteString as BS
 import Data.List (nub)
+import Data.Maybe (isJust)
 import Data.Word (Word8, Word64)
 
 import Test.Util (assertEq)
@@ -152,12 +153,13 @@ testUnansweredSeeds = do
             a <- assertEq "three seeds that never answered count for nothing" 0 =<< count
             let node = DHTNode (dhSelfId (dsvState o)) (niPublic (dsvIdentity o)) "127.0.24.1:19232" 0 Nothing
             _ <- insertNode (dhRoutingTable st) node
-            _ <- dhtSendRPC (dsvTransport s) node (Ping (dhSelfId st))
+            answer <- dhtSendRPC (dsvTransport s) node (Ping (dhSelfId st))
+            d <- assertEq "the node answers" True (isJust answer)
             own <- ownNetworks (dhStem st)
             b <- assertEq "the source address of a connection is an own network" True
                 (maybe False (`elem` own) (netgroupOfAddress (BS.pack [127, 0, 0, 1])))
             c <- assertEq "the node that answered counts" 1 =<< count
             stopDHTService s
             stopDHTService o
-            pure (a && b && c)
+            pure (a && b && c && d)
         _ -> assertEq "the services start" True False

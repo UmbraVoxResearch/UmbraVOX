@@ -5,13 +5,14 @@
 -- (M24.3.7, M24.3.8, M24.3.9, M24.6.1–M24.6.5, M24.4.8).
 module Test.Network.DHT (runTests, mkLoopbackRPC, registerNode) where
 
+import Control.Monad (forM, forM_)
 import Data.IORef
 import Data.ByteString (ByteString)
 import Data.Word (Word64)
 import qualified Data.ByteString as BS
 import qualified Data.Map.Strict as Map
 
-import Test.Util (assertEq, strToBS)
+import Test.Util (assertEq, strToBS, together)
 import UmbraVox.Network.DHT
     ( DHTState(..)
     , newDHTState
@@ -25,7 +26,8 @@ import UmbraVox.Network.DHT.Lookup
     , iterativeFindValue
     )
 import UmbraVox.Network.DHT.Store
-    ( newValueStore
+    ( ValueStore(..)
+    , newValueStore
     , localStore
     , localLookup
     , expireEntries
@@ -45,6 +47,8 @@ import UmbraVox.Network.DHT.RoutingTable
     , removeNode
     , findClosest
     , bucketIndex
+    , noteConnected
+    , isConnected
     )
 import UmbraVox.Network.DHT.RPC
     ( encodeDHTMessage
@@ -114,6 +118,11 @@ runTests = do
         -- M24.4.8: Integration tests with loopback transport
         , testTwoNodeBootstrap
         , testThreeNodeLookup
+        -- Lost updates between threads
+        , testConcurrentInsertRemove
+        , testConcurrentNoteConnected
+        , testConcurrentStoreCapacity
+        , testConcurrentStoreExpiry
         , testStoreAndRetrieve
         , testStoreRejectsRawValue
         , testMaintenance
@@ -965,3 +974,79 @@ testBootstrapEmptyNetwork = do
     -- Bootstrap with no addresses.
     count <- bootstrap st [] sendRPC
     assertEq "empty-bootstrap: 0 discovered" 0 count
+
+------------------------------------------------------------------------
+-- Lost updates between threads
+--
+-- Fix: the routing table and the value store change in one atomic step.
+------------------------------------------------------------------------
+
+-- | Distinct nodes, numbered; their IDs differ in the first bytes.
+raceNode :: Int -> DHTNode
+raceNode i = DHTNode (NodeId key) key "127.0.0.1:1" 0 Nothing
+  where key = BS.pack ([fromIntegral (i `div` 256), fromIntegral i] ++ replicate 30 0x5A)
+
+raceSelf :: NodeId
+raceSelf = NodeId (BS.replicate 32 0)
+
+testConcurrentInsertRemove :: IO Bool
+testConcurrentInsertRemove = do
+    wrong <- forM [1 .. 20 :: Int] $ \_ -> do
+        rt <- newRoutingTable raceSelf 4096
+        let old = [1 .. 200]
+            part t = [1000 + t, 1008 + t .. 2599]
+        mapM_ (insertNode rt . raceNode) old
+        _ <- together (mapM_ (removeNode rt . dhtNodeId . raceNode) old
+            : [ mapM_ (insertNode rt . raceNode) (part t) | t <- [0 .. 7] ])
+        left <- findClosest rt raceSelf 100000
+        pure (length left /= 1600)
+    assertEq "race: rounds with a lost insertion or removal" 0 (length (filter id wrong))
+
+-- | An answer noted while another thread records the node counts.
+testConcurrentNoteConnected :: IO Bool
+testConcurrentNoteConnected = do
+    lost <- forM [1 .. 500 :: Int] $ \_ -> do
+        rt <- newRoutingTable raceSelf 4096
+        let nodes = map raceNode [1 .. 30]
+        _ <- together
+            [ mapM_ (insertNode rt) nodes
+            , forM_ nodes (\n -> noteConnected rt (dhtNodeId n) Nothing)
+            ]
+        marks <- mapM (isConnected rt . dhtNodeId) nodes
+        pure (length (filter not marks))
+    assertEq "race: answers lost" 0 (sum lost)
+
+testConcurrentStoreCapacity :: IO Bool
+testConcurrentStoreCapacity = do
+    over <- forM [1 .. 500 :: Int] $ \_ -> do
+        vs0 <- newValueStore 100
+        let vs = vs0 { vsMaxEntries = 20 }
+            store t i = localStore vs (BS.pack [t, i]) (strToBS "v") 100
+        _ <- together [ mapM_ (store t) [1 .. 30] | t <- [1 .. 8] ]
+        size <- Map.size <$> readIORef (vsEntries vs)
+        pure (size > 20)
+    assertEq "race: rounds over the store capacity" 0 (length (filter id over))
+
+-- | A value stored while expired ones are swept or evicted stays.
+testConcurrentStoreExpiry :: IO Bool
+testConcurrentStoreExpiry = do
+    let key p i = BS.pack [p, fromIntegral (i `div` 256), fromIntegral (i :: Int)]
+        put vs expiry p i = localStore vs (key p i) (strToBS "v") expiry
+    lost <- forM [1 .. 20 :: Int] $ \_ -> do
+        vs <- newValueStore 100
+        mapM_ (put vs 9000 0) [1 .. 2000]
+        mapM_ (put vs 10 1) [1 .. 500]
+        _ <- together
+            [ mapM_ (put vs 9000 1) [1 .. 500]
+            , mapM_ (\i -> localLookup vs (key 1 i) 100) [1 .. 500]
+            ]
+        evicted <- mapM (\i -> localLookup vs (key 1 i) 100) [1 .. 500]
+        _ <- together
+            [ mapM_ (put vs 9000 2) [1 .. 500]
+            , mapM_ (\_ -> expireEntries vs 100) [1 .. 50 :: Int]
+            ]
+        swept <- mapM (\i -> localLookup vs (key 2 i) 100) [1 .. 500]
+        pure (length (filter (== Nothing) evicted), length (filter (== Nothing) swept))
+    a <- assertEq "race: values lost to an eviction" 0 (sum (map fst lost))
+    b <- assertEq "race: values lost to the sweep" 0 (sum (map snd lost))
+    pure (a && b)

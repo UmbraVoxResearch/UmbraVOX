@@ -41,7 +41,7 @@ module UmbraVox.Network.DHT.Record
 
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
-import Data.IORef (IORef, newIORef, readIORef, writeIORef)
+import Data.IORef (IORef, atomicModifyIORef', newIORef)
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
 import Data.Word (Word8, Word16, Word64)
@@ -267,23 +267,22 @@ newReplayWindow = ReplayWindow <$> newIORef Map.empty
 -- The signature must already have been verified by 'verifyRecord'; this
 -- function only tracks monotonic timestamps and nonces.
 checkAndRecord :: ReplayWindow -> SignedRecord -> IO (Either RecordError ())
-checkAndRecord (ReplayWindow ref) r = do
-    window <- readIORef ref
-    let key = (srNamespace r, srOwner r)
-    case Map.lookup key window of
-        Just (lastTs, nonces)
-            | srTimestamp r <= lastTs -> pure (Left RecordReplay)
-            | Set.member (srNonce r) nonces -> pure (Left RecordReplay)
-            | otherwise -> do
-                let nonces' = Set.insert (srNonce r) (trimNonces nonces)
-                writeIORef ref (Map.insert key (srTimestamp r, nonces') window)
-                pure (Right ())
-        Nothing
-            | Map.size window >= replayWindowCapacity -> pure (Left RecordWindowFull)
-            | otherwise -> do
-                writeIORef ref (Map.insert key (srTimestamp r, Set.singleton (srNonce r)) window)
-                pure (Right ())
+checkAndRecord (ReplayWindow ref) r =
+    -- One atomic step: two threads cannot both accept the same record.
+    atomicModifyIORef' ref step
   where
+    key = (srNamespace r, srOwner r)
+    step window = case Map.lookup key window of
+        Just (lastTs, nonces)
+            | srTimestamp r <= lastTs -> (window, Left RecordReplay)
+            | Set.member (srNonce r) nonces -> (window, Left RecordReplay)
+            | otherwise ->
+                let nonces' = Set.insert (srNonce r) (trimNonces nonces)
+                in (Map.insert key (srTimestamp r, nonces') window, Right ())
+        Nothing
+            | Map.size window >= replayWindowCapacity -> (window, Left RecordWindowFull)
+            | otherwise ->
+                (Map.insert key (srTimestamp r, Set.singleton (srNonce r)) window, Right ())
     trimNonces s
         | Set.size s >= replayNonceCapacity = Set.deleteMin s
         | otherwise = s

@@ -1,3 +1,8 @@
+DHT state changes are atomic (2026-12-23; UNRELEASED)
+- Security: two threads could accept the same signed record twice (replay
+  window), overwrite each other's change of the node table (a node was lost)
+  or exceed the record store's limit. Each change is one step now.
+
 Bootstrap Peers and Relays (F2, queue A6 part 5; 2026-12-23; UNRELEASED)
 - New screen (F2, or b in the Privacy panel): paste a bootstrap list link, see a
   preview, choose. Nothing is stored or contacted before the choice; a new

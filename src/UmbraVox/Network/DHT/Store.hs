@@ -61,14 +61,12 @@ newValueStore maxSize = do
 localStore :: ValueStore -> ByteString -> ByteString -> Word64 -> IO Bool
 localStore vs key value expiry
     | BS.length value > vsMaxValueSize vs = return False
-    | otherwise = do
-        entries <- readIORef (vsEntries vs)
+    -- Check and insert in one step: threads cannot overshoot the capacity.
+    | otherwise = atomicModifyIORef' (vsEntries vs) $ \entries ->
         -- M27.6.15: reject when at capacity (unless key already exists).
         if Map.size entries >= vsMaxEntries vs && not (Map.member key entries)
-            then return False
-            else do
-                modifyIORef' (vsEntries vs) (Map.insert key (value, expiry))
-                return True
+            then (entries, False)
+            else (Map.insert key (value, expiry) entries, True)
 
 -- | Retrieve a value locally.
 --
@@ -76,16 +74,14 @@ localStore vs key value expiry
 -- entries are removed eagerly on lookup.  The caller supplies the
 -- current POSIX timestamp for testability.
 localLookup :: ValueStore -> ByteString -> Word64 -> IO (Maybe ByteString)
-localLookup vs key now = do
-    entries <- readIORef (vsEntries vs)
-    case Map.lookup key entries of
-        Nothing -> return Nothing
-        Just (value, expiry)
-            | now >= expiry -> do
-                -- Evict expired entry eagerly
-                modifyIORef' (vsEntries vs) (Map.delete key)
-                return Nothing
-            | otherwise -> return (Just value)
+localLookup vs key now =
+    -- One step: a value stored meanwhile is never taken for the expired one.
+    atomicModifyIORef' (vsEntries vs) $ \entries ->
+        case Map.lookup key entries of
+            Nothing -> (entries, Nothing)
+            Just (value, expiry)
+                | now >= expiry -> (Map.delete key entries, Nothing)
+                | otherwise -> (entries, Just value)
 
 ------------------------------------------------------------------------
 -- Expiration sweep
@@ -96,9 +92,7 @@ localLookup vs key now = do
 -- Returns the number of entries evicted.  The caller supplies the
 -- current POSIX timestamp for testability.
 expireEntries :: ValueStore -> Word64 -> IO Int
-expireEntries vs now = do
-    entries <- readIORef (vsEntries vs)
-    let (expired, live) = Map.partition (\(_, expiry) -> now >= expiry) entries
-        count = Map.size expired
-    writeIORef (vsEntries vs) live
-    return count
+expireEntries vs now =
+    atomicModifyIORef' (vsEntries vs) $ \entries ->
+        let (expired, live) = Map.partition (\(_, expiry) -> now >= expiry) entries
+        in (live, Map.size expired)

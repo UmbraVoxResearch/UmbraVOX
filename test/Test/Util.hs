@@ -23,6 +23,8 @@ module Test.Util
       -- * Test helpers
     , assertEq
     , requireJust
+      -- * Concurrency
+    , together
       -- * Exception capture
     , captureSync
       -- * Temp directory
@@ -32,7 +34,9 @@ module Test.Util
     ) where
 
 import UmbraVox.App.Options (Options(..), currentOptions, setOptions)
-import Control.Concurrent (threadDelay)
+import Control.Concurrent (forkOn, newEmptyMVar, putMVar, takeMVar, threadDelay, yield)
+import Control.Monad (forM, unless)
+import Data.IORef (atomicModifyIORef', newIORef, readIORef)
 import Control.Exception (IOException, SomeAsyncException, SomeException, bracket_, catch, fromException, throwIO, try)
 import Data.Bits ((.&.), shiftR, xor)
 import Data.ByteString (ByteString)
@@ -251,3 +255,20 @@ retryConnect act = go (100 :: Int)
             Left (e :: IOException)
                 | n <= 1 -> throwIO e
                 | otherwise -> threadDelay 50000 >> go (n - 1)
+
+-- | Run the actions in threads that start at the same moment, spread over the
+-- capabilities, and wait for all.  For races on shared state.
+together :: [IO a] -> IO [a]
+together actions = do
+    ready <- newIORef (0 :: Int)
+    dones <- forM (zip [0 ..] actions) $ \(i, act) -> do
+        done <- newEmptyMVar
+        let start = do
+                n <- readIORef ready
+                unless (n >= length actions) (yield >> start)
+        _ <- forkOn i $ do
+            atomicModifyIORef' ready (\n -> (n + 1, ()))
+            start
+            act >>= putMVar done
+        pure done
+    mapM takeMVar dones

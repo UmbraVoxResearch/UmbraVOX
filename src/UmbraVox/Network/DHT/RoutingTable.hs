@@ -7,6 +7,12 @@
 --
 -- Each bucket stores up to k active nodes (default k=20) plus a
 -- replacement cache of up to k candidates.
+--
+-- Threads: the accept, maintenance and stem threads of the service change the
+-- table at once.  Each change of 'rtBuckets' is one atomic step, so no
+-- insertion or removal is lost.  What is kept beside the buckets
+-- ('rtConnected', 'rtPending') follows in further steps: see 'forget' and
+-- 'noteConnected' for the interleavings.
 module UmbraVox.Network.DHT.RoutingTable
     ( RoutingTable(..)
     , InsertResult(..)
@@ -27,6 +33,7 @@ import Data.Bits (testBit)
 import Data.ByteString (ByteString)
 import Data.IORef
 import Data.List (sortBy)
+import Data.Maybe (isJust, isNothing)
 import Data.Ord (comparing)
 import Data.Word (Word8)
 
@@ -144,16 +151,15 @@ insertNode rt node = do
     if idx < 0
         then return SelfIgnored
         else do
-            buckets <- readIORef (rtBuckets rt)
-            let bucket = buckets !! idx
-                k = rtK rt
-            case insertIntoBucket k node bucket of
-                (bucket', result) -> do
-                    let buckets' = replaceAt idx bucket' buckets
-                    writeIORef (rtBuckets rt) buckets'
-                    forget rt (filter (`notElem` idsOf bucket') (idsOf bucket))
-                    when (dhtNodeId node `elem` idsOf bucket') (claimPending rt (dhtNodeId node))
-                    return result
+            (result, dropped, entered) <- atomicModifyIORef' (rtBuckets rt) $ \buckets ->
+                let bucket = buckets !! idx
+                    (bucket', result) = insertIntoBucket (rtK rt) node bucket
+                    kept = idsOf bucket'
+                in ( replaceAt idx bucket' buckets
+                   , (result, filter (`notElem` kept) (idsOf bucket), dhtNodeId node `elem` kept) )
+            forget rt dropped
+            when entered (claimPending rt (dhtNodeId node))
+            return result
   where
     idsOf b = map dhtNodeId (kbEntries b ++ kbReplacement b)
 
@@ -202,14 +208,13 @@ removeNode rt nid = do
     if idx < 0
         then return ()
         else do
-            buckets <- readIORef (rtBuckets rt)
-            let bucket = buckets !! idx
-                bucket' = removeFromBucket nid bucket
-                buckets' = replaceAt idx bucket' buckets
-            writeIORef (rtBuckets rt) buckets'
+            atomicModifyIORef' (rtBuckets rt) $ \buckets ->
+                (replaceAt idx (removeFromBucket nid (buckets !! idx)) buckets, ())
             forget rt [nid]
 
--- | Drop what is kept beside entries that left the table.
+-- | Drop what is kept beside entries that left the table.  A node inserted
+-- again between the step that removed it and this one loses its mark until
+-- it answers again: it counts as less than it is, never as more.
 forget :: RoutingTable -> [NodeId] -> IO ()
 forget rt ids = do
     atomicModifyIORef' (rtConnected rt) (\m -> (foldr Map.delete m ids, ()))
@@ -223,17 +228,27 @@ maxPending = 32
 -- this address ('Nothing': one that cannot say).  Kept only for a node of
 -- the table, or for the latest 'maxPending' until they are recorded, so
 -- nodes that answer and never enter it take no room.
+--
+-- The node may enter the table between the lookup and the pending note, after
+-- 'insertNode' looked for a note: so look again after noting it.  Whoever
+-- takes the note ('claimPending' takes it in one step) keeps the address.
 noteConnected :: RoutingTable -> NodeId -> Maybe ByteString -> IO ()
 noteConnected rt nid address = do
     known <- lookupNode rt nid
     case known of
         Just _ -> keepConnected rt nid address
-        Nothing -> atomicModifyIORef' (rtPending rt) $ \ps ->
-            (take maxPending ((nid, address) : filter ((/= nid) . fst) ps), ())
+        Nothing -> do
+            atomicModifyIORef' (rtPending rt) $ \ps ->
+                (take maxPending ((nid, address) : filter ((/= nid) . fst) ps), ())
+            entered <- lookupNode rt nid
+            when (isJust entered) (claimPending rt nid)
 
 keepConnected :: RoutingTable -> NodeId -> Maybe ByteString -> IO ()
-keepConnected rt nid address =
+keepConnected rt nid address = do
     atomicModifyIORef' (rtConnected rt) (\m -> (Map.insert nid address m, ()))
+    -- Removed meanwhile, and 'forget' may have run before the line above.
+    gone <- isNothing <$> lookupNode rt nid
+    when gone (atomicModifyIORef' (rtConnected rt) (\m -> (Map.delete nid m, ())))
 
 -- | The node entered the table: an answer it gave before counts now.
 claimPending :: RoutingTable -> NodeId -> IO ()

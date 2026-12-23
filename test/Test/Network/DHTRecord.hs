@@ -4,6 +4,7 @@
 -- integration (MVP-NET-DHT, DHT-NET:M24.4 / M40).
 module Test.Network.DHTRecord (runTests) where
 
+import Control.Monad (forM)
 import Data.Bits (xor)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
@@ -12,7 +13,7 @@ import qualified Data.Map.Strict as Map
 import Data.Word (Word64)
 
 import qualified UmbraVox.Crypto.Generated.FFI.Ed25519Extended as Ed25519FFI
-import Test.Util (assertEq)
+import Test.Util (assertEq, together)
 import Test.Network.DHT (mkLoopbackRPC, registerNode)
 import UmbraVox.Network.DHT
     ( DHTState(..)
@@ -81,6 +82,7 @@ runTests = do
                 , testMalformed
                 , testLookupKey
                 , testReplayWindow rec
+                , testConcurrentReplay rec
                 , testDHTStore
                 , testDHTRejectsRaw
                 , testDHTRejectsExpired
@@ -177,6 +179,17 @@ testReplayWindow rec = do
     e4 <- checkAndRecord w reuseNonce
     d <- assertEq "nonce reuse rejected" (Left RecordReplay) e4
     pure (a && b && c && d)
+
+-- | Threads offering the same records at once: each is accepted exactly once.
+testConcurrentReplay :: SignedRecord -> IO Bool
+testConcurrentReplay rec = do
+    let offer w i = checkAndRecord w rec
+            { srOwner = BS.pack [fromIntegral (i `div` 256), fromIntegral (i :: Int)] }
+    accepted <- forM [1 .. 100 :: Int] $ \_ -> do
+        w <- newReplayWindow
+        results <- together (replicate 4 (mapM (offer w) [1 .. 500]))
+        pure (length (filter (== Right ()) (concat results)))
+    assertEq "race: acceptances of 100 x 500 records" 50000 (sum accepted)
 
 testDHTStore :: IO Bool
 testDHTStore = do
