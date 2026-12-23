@@ -22,7 +22,11 @@ main :: IO ()
 main = do
     hSetBuffering stdout LineBuffering
     hSetBuffering stderr LineBuffering
-    args <- getArgs
+    argv <- getArgs
+    -- "--log-dir DIR": copy each module's log there when the module ends.
+    let (logDir, args) = case argv of
+            "--log-dir" : dir : rest -> (Just dir, rest)
+            _ -> (Nothing, argv)
     specDir <- resolveSpecDir
 
     -- Detect VM exec mode: suppress ANSI color to prevent escape codes
@@ -40,6 +44,7 @@ main = do
     let cfg = (defaultConfig specDir)
             { vcFstarExe = fstarExe
             , vcZ3Exe    = z3Exe
+            , vcLogDir   = logDir
             , vcFlags    = vcFlags (defaultConfig specDir) ++ ulibFlags
             }
 

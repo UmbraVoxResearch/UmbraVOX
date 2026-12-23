@@ -45,11 +45,12 @@ import Data.List (partition)
 import qualified Data.Map.Strict as Map
 import Data.Map.Strict (Map)
 import Control.Exception (bracket, IOException, try)
-import System.Directory (canonicalizePath, createDirectoryIfMissing, doesFileExist, findExecutable,
+import Control.Monad (when)
+import System.Directory (canonicalizePath, copyFile, createDirectoryIfMissing, doesFileExist, findExecutable,
                          listDirectory)
 import System.Environment (lookupEnv)
 import System.Exit (ExitCode(..))
-import System.FilePath ((</>), takeBaseName, takeExtension, takeDirectory)
+import System.FilePath ((</>), takeBaseName, takeFileName, takeExtension, takeDirectory)
 import System.IO (hSetEncoding, latin1, openFile, IOMode(..), hGetContents, hClose)
 import System.Process (createProcess, proc, std_err, std_out, waitForProcess, terminateProcess,
                        StdStream(UseHandle))
@@ -77,6 +78,8 @@ data VerifyConfig = VerifyConfig
     , vcZ3Exe     :: String     -- ^ Path or name of z3
     , vcSpecDir   :: FilePath   -- ^ Directory containing Spec.*.fst files
     , vcFlags     :: [String]   -- ^ Extra flags for fstar.exe
+    , vcLogDir    :: Maybe FilePath
+      -- ^ Where each module's log is copied as soon as the module ends
     } deriving stock (Show, Eq)
 
 -- | Default configuration using standard tool names.
@@ -96,6 +99,7 @@ defaultConfig :: FilePath -> VerifyConfig
 defaultConfig specDir = VerifyConfig
     { vcFstarExe = "fstar.exe"
     , vcZ3Exe    = "z3"
+    , vcLogDir   = Nothing
     , vcSpecDir  = specDir
     , vcFlags    = [ "--cache_checked_modules"
                    , "--already_cached", "Prims,FStar"
@@ -411,9 +415,7 @@ verifyModule cfg modName = do
                     Just lim -> replaceZ3Rlimit (show lim) (vcFlags cfg)
                     Nothing  -> vcFlags cfg
         secs = moduleTimeoutSecs modName
-        logPath = vcSpecDir cfg </> "_output"
-                  </> ("fstar-verify-" ++ map underscore modName ++ ".log")
-        underscore c = if c == '.' then '_' else c
+        logPath = moduleLogPath cfg modName
     exists <- doesFileExist filePath
     if not exists
         then pure (NotFound modName)
@@ -426,6 +428,28 @@ verifyModule cfg modName = do
                 Just (ExitFailure _) -> do
                     err <- readFileSafe logPath
                     pure (Failed modName err)
+
+-- | The file that holds a module's F* output.
+moduleLogPath :: VerifyConfig -> String -> FilePath
+moduleLogPath cfg modName =
+    vcSpecDir cfg </> "_output" </> ("fstar-verify-" ++ map underscore modName ++ ".log")
+  where underscore c = if c == '.' then '_' else c
+
+-- | Copy a module's log to 'vcLogDir', if one is set.  Done after every
+-- module, so the logs of the finished modules reach the host also when the
+-- run fails or is cut by the VM deadline (the log directory of the guest is
+-- lost with it).  A copy that fails is reported and changes no result.
+mirrorLog :: VerifyConfig -> String -> IO ()
+mirrorLog cfg modName = case vcLogDir cfg of
+    Nothing -> pure ()
+    Just dir -> do
+        let src = moduleLogPath cfg modName
+        exists <- doesFileExist src
+        when exists $ do
+            r <- try (createDirectoryIfMissing True dir >> copyFile src (dir </> takeFileName src))
+            case r of
+                Left (e :: IOException) -> putStrLn ("[WARN] log of " ++ modName ++ " not copied: " ++ show e)
+                Right () -> pure ()
 
 -- | Run a command with stdout and stderr written to @logPath@ under a
 -- wall-clock bound of @secs@ seconds.  Returns 'Nothing' when the bound is
@@ -490,6 +514,7 @@ runVerification cfg explicitModules = do
     verifyWithProgress total (idx, modName) = do
         putStrLn $ "[RUN]  " ++ progressLabel idx total ++ " " ++ modName
         result <- verifyModule cfg modName
+        mirrorLog cfg modName
         putStrLn $ resultLabel result ++ " " ++ modName
         pure result
 

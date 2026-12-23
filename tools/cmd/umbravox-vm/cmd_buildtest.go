@@ -370,14 +370,24 @@ func runVerify(args []string) int {
 	if len(args) > 0 && args[0] == "vectors" {
 		return runFstarEval(args[1:])
 	}
-	return execInVM(verifyCmd(), qemu.ProfileDev, 120*time.Minute)
+	return execInVM(verifyCmd(), qemu.ProfileDev, verifyTimeout)
 }
+
+// verifyTimeout is the VM deadline of a whole `./uv verify`.  It bounds the
+// run, not a module: each module keeps its own bound in the runner
+// (UmbraVox.Tools.FStarVerify, moduleTimeoutSecs).  A full run took more
+// than the former 120 minutes (2026-12-23: 30 of 56 modules after 100).
+const verifyTimeout = 10 * time.Hour
+
+// fstarLogDir is where the runner copies each module's F* log
+// (build/vm-output/fstar-logs on the host).
+const fstarLogDir = "/output/fstar-logs"
 
 // verifyCmd is `./uv verify` in the guest: the gated build, then the F*
 // gate's runner.  A GHC warning in any module the build compiled fails the
 // command before F* starts (zero-warning rule, M40.71b).
 func verifyCmd() string {
-	return buildgate.All(buildgate.Log) + " && cabal run fstar-verify 2>&1"
+	return buildgate.All(buildgate.Log) + " && cabal run fstar-verify -- --log-dir " + fstarLogDir + " 2>&1"
 }
 
 // runFstarEval builds and runs the fstar-eval binary (M18.2.3 vector evaluation).

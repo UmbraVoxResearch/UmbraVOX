@@ -7,7 +7,7 @@
 module Test.Tools.FStarVerify (runTests) where
 
 import Control.Exception (bracket_)
-import System.Directory (doesFileExist)
+import System.Directory (createDirectoryIfMissing, doesFileExist, removePathForcibly)
 import System.Environment (lookupEnv, setEnv, unsetEnv)
 import System.Exit (ExitCode(..))
 import System.FilePath ((</>))
@@ -37,6 +37,7 @@ import UmbraVox.Tools.FStarVerify
     , countAssumes
     , generateCoverageReport
     , runBounded
+    , runVerification
     , resultLabel
     )
 import qualified Data.Map.Strict as Map
@@ -85,6 +86,7 @@ runTests = do
         , testRunBoundedStopsSlowCommand
         , testRunBoundedExitCode
         , testRunBoundedMissingCommand
+        , testRunVerificationKeepsOrderAndLogs
         , testCountAssumesKnownFile
         , testCountAssumesNonexistent
         , testAssumeRegressionGate
@@ -655,3 +657,24 @@ testCoverageReportContainsTotal = do
     isPrefixOf' (p:ps) (s:ss) = p == s && isPrefixOf' ps ss
     tails'' [] = [[]]
     tails'' xs@(_:rest) = xs : tails'' rest
+
+-- | A run reports its modules in the order given, a failure does not stop
+-- it, and every module's log is copied, also a failing module's.
+testRunVerificationKeepsOrderAndLogs :: IO Bool
+testRunVerificationKeepsOrderAndLogs = do
+    let root = "build/test-tmp/fstar-logdir-test"
+        spec = root </> "spec"
+        out = root </> "mirror"
+    removePathForcibly root
+    createDirectoryIfMissing True spec
+    mapM_ (\m -> writeFile (spec </> moduleToFile m) "x") ["Spec.B", "Spec.A"]
+    let cfg = (defaultConfig spec) { vcFstarExe = "false", vcFlags = [], vcLogDir = Just out }
+    s <- runVerification cfg ["Spec.B", "Spec.Missing", "Spec.A"]
+    logB <- doesFileExist (out </> "fstar-verify-Spec_B.log")
+    logA <- doesFileExist (out </> "fstar-verify-Spec_A.log")
+    r1 <- assertEq "runVerification order"
+        ["Spec.B", "Spec.Missing", "Spec.A"] (map resultModule (vsResults s))
+    r2 <- assertEq "runVerification failures" 3 (vsFailed s)
+    r3 <- assertEq "runVerification logs copied" (True, True) (logB, logA)
+    removePathForcibly root
+    pure (and [r1, r2, r3])
