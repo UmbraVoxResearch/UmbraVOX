@@ -108,35 +108,22 @@ fitPlaces descriptors lim = lim
     room = max 0 (descriptors - spareDescriptors)
     base = min (plBaseTotal lim) room
 
--- | What a source address is counted under, from a transport's
--- @host:port@ text: an IPv4 address as it is (also when a dual-stack
--- socket shows it mapped into IPv6), an IPv6 address by its /64, since one
--- subscriber holds at least that much.
-addressKey :: String -> String
-addressKey info = case splitColon host of
-    [a, b, c, d, e, f, _, _]
-        | all (== "0000") [a, b, c, d, e], f == "ffff" -> host
-        | otherwise -> intercalate ":" [a, b, c, d] ++ "::/64"
-    _ -> host
-  where
-    withoutPort = reverse (drop 1 (dropWhile (/= ':') (reverse info)))
-    host = filter (\c -> c /= '[' && c /= ']') withoutPort
-    splitColon s = case break (== ':') s of
-        (x, _ : rest) -> x : splitColon rest
-        (x, []) -> [x]
+-- | A source address parsed from a transport's text: @tcp:host:port@ (the
+-- prefix optional), IPv6 in brackets.
+data SourceAddress
+    = SourceV4 !String         -- ^ dotted, also when mapped into IPv6
+    | SourceV6 ![String]       -- ^ eight groups
+    | SourceUnknown
 
--- | What a source address is counted under for publications: the whole IPv4
--- address (also mapped into IPv6), an IPv6 address by its /48, from a
--- transport's @tcp:host:port@ text.  Anything else is the one source
--- "unknown", never unlimited.
-publishSource :: String -> String
-publishSource info
+-- | The one parser behind 'addressKey' and 'publishSource'.
+parseSource :: String -> SourceAddress
+parseSource info
     | [a, b, c, d, e, f, g, h] <- groups host =
         if all (== "0000") [a, b, c, d, e] && f == "ffff"
-            then maybe "unknown" dotted (traverse hexByte (pairs g ++ pairs h))
-            else intercalate ":" [a, b, c] ++ "::/48"
-    | isIPv4 host = host
-    | otherwise = "unknown"
+            then maybe SourceUnknown (SourceV4 . dotted) (traverse hexByte (pairs g ++ pairs h))
+            else SourceV6 [a, b, c, d, e, f, g, h]
+    | isIPv4 host = SourceV4 host
+    | otherwise = SourceUnknown
   where
     bare = if take 4 info == "tcp:" then drop 4 info else info
     host = filter (\c -> c /= '[' && c /= ']') (reverse (drop 1 (dropWhile (/= ':') (reverse bare))))
@@ -156,3 +143,22 @@ publishSource info
     splitDots s = case break (== '.') s of
         (x, _ : rest) -> x : splitDots rest
         (x, []) -> [x]
+
+-- | What a source address is counted under for connection places: the
+-- whole IPv4 address (also mapped into IPv6), an IPv6 address by its /64,
+-- since one subscriber holds at least that much.  Anything else is the one
+-- source "unknown".
+addressKey :: String -> String
+addressKey info = case parseSource info of
+    SourceV4 v4 -> v4
+    SourceV6 parts -> intercalate ":" (take 4 parts) ++ "::/64"
+    SourceUnknown -> "unknown"
+
+-- | What a source address is counted under for publications: as
+-- 'addressKey', but an IPv6 address by its /48.  Anything else is the one
+-- source "unknown", never unlimited.
+publishSource :: String -> String
+publishSource info = case parseSource info of
+    SourceV4 v4 -> v4
+    SourceV6 parts -> intercalate ":" (take 3 parts) ++ "::/48"
+    SourceUnknown -> "unknown"

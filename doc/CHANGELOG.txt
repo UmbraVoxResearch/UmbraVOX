@@ -1,3 +1,8 @@
+An IPv6 source is counted by its /64 on a live relay (queue A5, N3 package; 2026-12-22; UNRELEASED)
+- The relay's parser did not strip the transport's "tcp:" prefix, so each
+  IPv6 address got its own connection places. The direct listener's limit of
+  5 connections per source groups IPv6 by /64 too.
+
 Bootstrap lists are kept in the identity store (D22-38; queue A6, part 4; 2026-12-22; UNRELEASED)
 - The store keeps up to 4 signed lists and 16 typed entries (payload version
   9). A version 8 store opens and is written as 9 at the next save; older

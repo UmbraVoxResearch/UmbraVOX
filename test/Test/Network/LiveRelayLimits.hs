@@ -28,14 +28,23 @@ lim :: PlaceLimits
 lim = rlPlaces defaultRelayLimits
 
 testAddressKey :: IO Bool
-testAddressKey = assertEq "IPv4 by address (also mapped into IPv6), IPv6 by /64"
-    [ "198.51.100.7", "2001:0db8:0001:0002::/64", "2001:0db8:0001:0002::/64"
-    , "0000:0000:0000:0000:0000:ffff:c633:6407" ]
-    (map addressKey
-        [ "198.51.100.7:40000"
-        , "[2001:0db8:0001:0002:0000:0000:0000:0001]:40000"
-        , "[2001:0db8:0001:0002:ffff:ffff:ffff:ffff]:40001"
-        , "[0000:0000:0000:0000:0000:ffff:c633:6407]:40000" ])
+testAddressKey = do
+    plain <- assertEq "IPv4 by address (also mapped into IPv6), IPv6 by /64"
+        [ "198.51.100.7", "2001:0db8:0001:0002::/64", "2001:0db8:0001:0002::/64", "198.51.100.7" ]
+        (map addressKey
+            [ "198.51.100.7:40000"
+            , "[2001:0db8:0001:0002:0000:0000:0000:0001]:40000"
+            , "[2001:0db8:0001:0002:ffff:ffff:ffff:ffff]:40001"
+            , "[0000:0000:0000:0000:0000:ffff:c633:6407]:40000" ])
+    -- The exact text a TCP transport gives ('thInfo': "tcp:" first).
+    real <- assertEq "a transport's text is grouped the same way"
+        [ "198.51.100.7", "2001:0db8:0001:0002::/64", "2001:0db8:0001:0002::/64", "198.51.100.7" ]
+        (map addressKey
+            [ "tcp:198.51.100.7:40000"
+            , "tcp:[2001:0db8:0001:0002:0000:0000:0000:0001]:40000"
+            , "tcp:[2001:0db8:0001:0002:ffff:ffff:ffff:ffff]:40001"
+            , "tcp:[0000:0000:0000:0000:0000:ffff:c633:6407]:40000" ])
+    pure (plain && real)
 
 -- | Connect from @addr@ and be parked, as often as a place is free (at
 -- most @n@ times); the places taken and the counts afterwards.

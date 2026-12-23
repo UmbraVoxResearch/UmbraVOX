@@ -58,6 +58,7 @@ import UmbraVox.Network.ProviderRuntime
     )
 import UmbraVox.Network.RateLimit
     ( RateLimiter, newRateLimiter, checkRate, defaultMessageCap )
+import UmbraVox.Network.LiveRelay.Places (addressKey)
 import UmbraVox.Network.TransportClass (AnyTransport, anyClose, anyInfo, anyRefuse)
 import UmbraVox.Chat.Session (ChatSession)
 import UmbraVox.App.KnockKeys (knockPolicyForStop)
@@ -110,21 +111,8 @@ runtimeProvider = activeRuntimeProvider
 runtimeProviderLabel :: String
 runtimeProviderLabel = providerIdLabel runtimeProvider
 
--- | Extract the host (IP) portion from a "host:port" address string.
--- For IPv4 "1.2.3.4:5678" returns "1.2.3.4".
--- For IPv6 "[::1]:5678" returns "::1".
--- If no port separator is found, returns the whole string unchanged.
-extractHost :: String -> String
-extractHost s = case stripPrefix "[" s of
-    Just rest -> takeWhile (/= ']') rest  -- IPv6 bracketed: "[::1]:port" -> "::1"
-    Nothing   ->
-        let rev = reverse s
-            afterColon = dropWhile (/= ':') rev
-        in if null afterColon
-           then s  -- no colon found: return the whole string as-is
-           else reverse (drop 1 afterColon)  -- IPv4/hostname: drop ":port" suffix
-
--- | Maximum number of simultaneous connections allowed from a single remote IP.
+-- | Maximum number of simultaneous connections allowed from a single source
+-- ('addressKey': an IPv4 address or an IPv6 /64).
 maxPerIpConnections :: Int
 maxPerIpConnections = 5
 
@@ -183,7 +171,8 @@ acceptLoopCore cs cbs ik port connCount ipCount listener = do
             -- Verified:     ipCount is incremented before the handshake thread
             --               starts and decremented in its finally block.
             let peerInfo = anyInfo at
-                peerHost = extractHost peerInfo
+                -- IPv6 by /64, as a live relay counts places.
+                peerHost = addressKey peerInfo
             ipCountForHost <- atomically $ do
                 m <- readTVar ipCount
                 pure (Map.findWithDefault 0 peerHost m)

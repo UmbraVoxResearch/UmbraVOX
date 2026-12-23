@@ -206,7 +206,9 @@ nothing (`live-relay`, "clients behind one address").
   connections. With the surplus free, at least 8 places are theirs to
   contest; with the surplus gone, parked connections can take all 32.
 - **An address** is an IPv4 address (also as mapped into IPv6) or an IPv6
-  /64 (`Network/LiveRelay/Places.hs`).
+  /64 (`Network/LiveRelay/Places.hs`; one parser for places and publication
+  limits, fed the transport's `tcp:host:port` text). The direct listener
+  counts its 5 connections per source the same way.
 - **Descriptors.** 1536 places need 1792 open files (256 are left to the
   rest of the process). At start the relay raises its soft limit that far if
   the hard limit allows, else it shrinks the pools, the surplus first (at
