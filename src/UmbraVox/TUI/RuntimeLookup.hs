@@ -9,6 +9,10 @@ module UmbraVox.TUI.RuntimeLookup
     , dropLookup
     , cardLookupKey
     , lookupContactHints
+    , LookupAnswer(..)
+    , NotAsked(..)
+    , answeredHints
+    , notAskedText
     , lookupCardHints
     , startBackgroundDecoys
     , lookupAvailable
@@ -84,29 +88,51 @@ lookupAvailable st = do
     mStore <- readIORef (cfgIdentityStore cfg)
     pure (allowed && not (null mSvc && null mTarget) && not (null mStore))
 
+-- | Why nothing was asked of the DHT.
+data NotAsked
+    = AskedRecently    -- ^ the key was looked up less than a minute ago
+    | TooManyLookups   -- ^ the bound on lookups is used up
+    deriving stock (Eq, Show)
+
+-- | What a lookup that may be made came to.
+data LookupAnswer
+    = Answered [PresenceHint]
+    | NotLooked NotAsked
+    deriving stock (Eq, Show)
+
+answeredHints :: Maybe LookupAnswer -> [PresenceHint]
+answeredHints (Just (Answered hs)) = hs
+answeredHints _ = []
+
+notAskedText :: NotAsked -> String
+notAskedText AskedRecently = "looked up less than a minute ago, try again in a minute"
+notAskedText TooManyLookups = "too many lookups just now, try again in a few minutes"
+
+-- | What one lookup found.
+data Run = Found [PresenceHint] Word64 | FoundNothing | Bounded
+
 -- | One claimed lookup of @key@: what @run@ found, kept in the cache.
--- @[]@ when the floor forbids it, it found nothing or a lock came in
--- between.
-cachedRun :: AppConfig -> LookupKey -> ByteString -> IO (Maybe ([PresenceHint], Word64))
-          -> IO [PresenceHint]
+-- No hints when it found nothing or a lock came in between.
+cachedRun :: AppConfig -> LookupKey -> ByteString -> IO Run -> IO LookupAnswer
 cachedRun cfg key owner run = do
     g <- networkEpoch cfg
     now <- monotonicSeconds
     claimed <- claimLookup (cfgLookupCache cfg) now key owner
     case claimed of
-        Nothing -> pure []
+        Nothing -> pure (NotLooked AskedRecently)
         Just ticket -> do
             r <- try run
             current <- epochCurrent cfg g
             case r of
-                Left (_ :: SomeException) -> pure []
-                Right (Just (hints, expiry)) | current -> do
+                Left (_ :: SomeException) -> pure (Answered [])
+                Right Bounded -> pure (NotLooked TooManyLookups)
+                Right (Found hints expiry) | current -> do
                     posix <- floor <$> getPOSIXTime :: IO Word64
                     done <- monotonicSeconds
                     storeLookup (cfgLookupCache cfg) done ticket
                         (if expiry > posix then expiry - posix else 0) hints
-                    pure hints
-                Right _ -> pure []
+                    pure (Answered hints)
+                Right _ -> pure (Answered [])
 
 -- | A contact's presence, on the enabled legs.  'Nothing' when no lookup
 -- may be made (no DHT node and no rendezvous target, or a setting).
@@ -115,7 +141,7 @@ cachedRun cfg key owner run = do
 -- ('deriveInvitationCapability' from our Ed25519 seed and their full
 -- fingerprint), not the contact's stored capability: the stored one is the
 -- slot they granted us, which is where we publish our own presence.
-lookupContactHints :: AppState -> Fingerprint -> StoredContact -> IO (Maybe [PresenceHint])
+lookupContactHints :: AppState -> Fingerprint -> StoredContact -> IO (Maybe LookupAnswer)
 lookupContactHints st fp@(Fingerprint fpBytes) c = do
     let cfg = asConfig st
     allowed <- lookupAllowed cfg
@@ -124,50 +150,53 @@ lookupContactHints st fp@(Fingerprint fpBytes) c = do
     mStore <- readIORef (cfgIdentityStore cfg)
     case mStore of
         Just store | allowed, not (null mSvc && null mTarget) -> do
-            hints <- cachedRun cfg (ContactLookup fpBytes) fpBytes $ do
+            answer <- cachedRun cfg (ContactLookup fpBytes) fpBytes $ do
                 secret <- toByteString (ikEd25519Secret (identityStoreIdentity store))
                 cap <- deriveInvitationCapability secret fp
                 let slot = ContactSlot { csOwner = scEd25519Public c, csCapability = cap }
-                fromDHT <- maybe (pure Nothing) (\dsv -> decoyedResolve cfg dsv (csOwner slot) cap) mSvc
+                fromDHT <- maybe (pure FoundNothing) (\dsv -> decoyedResolve cfg dsv (csOwner slot) cap) mSvc
                 case fromDHT of
-                    Just found -> pure (Just found)
-                    Nothing -> fmap (maybe Nothing id) . timeout lookupBoundUs $
-                        resolveContactPresenceUntil Nothing Nothing mTarget slot
+                    Found hs expiry -> pure (Found hs expiry)
+                    other -> do
+                        fromService <- timeout lookupBoundUs $
+                            resolveContactPresenceUntil Nothing Nothing mTarget slot
+                        pure (maybe other (uncurry Found) (maybe Nothing id fromService))
+            let hints = answeredHints (Just answer)
             recordRelayOffers cfg c hints
             let relays = [ e | ViaRelay e <- hints ]
             if null relays then pure ()
                 else modifyIORef' (cfgContactRelays cfg) (Map.insert fpBytes relays)
-            pure (Just hints)
+            pure (Just answer)
         _ -> pure Nothing
 
 -- | The owner's published address for a card, looked up under the card's
 -- slot on the DHT node the user runs.  'Nothing' when no lookup may be
 -- made (no DHT node: Internet discovery off, or a setting).
-lookupCardHints :: AppState -> ContactCard -> Fingerprint -> IO (Maybe [PresenceHint])
+lookupCardHints :: AppState -> ContactCard -> Fingerprint -> IO (Maybe LookupAnswer)
 lookupCardHints st card (Fingerprint fpBytes) = do
     let cfg = asConfig st
     allowed <- lookupAllowed cfg
     mSvc <- readIORef (dmDHTService (cfgDiscoveryManager cfg))
     case mSvc of
         Just dsv | allowed -> do
-            hints <- cachedRun cfg (cardLookupKey card) fpBytes $ do
+            answer <- cachedRun cfg (cardLookupKey card) fpBytes $ do
                 mCap <- cardReachCapability (ccToken card) (ccX25519Public card)
                 case mCap of
-                    Nothing -> pure Nothing
+                    Nothing -> pure FoundNothing
                     Just cap -> decoyedResolve cfg dsv (ccEd25519Public card) cap
-            logEvent cfg "connect.card.reach" [("found", show (length hints))]
-            pure (Just hints)
+            logEvent cfg "connect.card.reach" [("found", show (length (answeredHints (Just answer))))]
+            pure (Just answer)
         _ -> pure Nothing
 
--- | The DHT lookup of one slot with its decoys (D22-09).  'Nothing' when it
--- found nothing, or the bound on bundles ('takeBundle') is used up: then
--- nothing at all is asked, never the real key alone.
-decoyedResolve :: AppConfig -> DHTService -> ByteString -> ByteString -> IO (Maybe ([PresenceHint], Word64))
+-- | The DHT lookup of one slot with its decoys (D22-09).  'Bounded' when the
+-- bound on bundles ('takeBundle') is used up: then nothing at all is asked,
+-- never the real key alone.
+decoyedResolve :: AppConfig -> DHTService -> ByteString -> ByteString -> IO Run
 decoyedResolve cfg dsv owner cap = do
     env <- decoyEnv cfg dsv
     now <- monotonicSeconds
     room <- takeBundle (cfgLookupCache cfg) now 0
-    if not room then pure Nothing else do
+    if not room then pure Bounded else do
         result <- newEmptyMVar
         posix <- floor <$> getPOSIXTime :: IO Word64
         let send = gatedSend env dsv
@@ -176,8 +205,8 @@ decoyedResolve cfg dsv owner cap = do
         runBundle env (decoyLookup dsv send) (Just real)
         r <- timeout (lookupBoundUs + 2 * maxStartGapUs) (takeMVar result)
         pure $ case r of
-            Just (Right (payload, expiry)) -> (\hs -> (hs, expiry)) <$> decodeHints payload
-            _ -> Nothing
+            Just (Right (payload, expiry)) -> maybe FoundNothing (`Found` expiry) (decodeHints payload)
+            _ -> FoundNothing
 
 -- | A lookup of a random key, its result dropped.
 decoyLookup :: DHTService -> SendRPC -> ByteString -> ByteString -> IO ()

@@ -6,8 +6,9 @@
 -- shows as one cache entry and finds nothing.
 module Test.Network.RouteOrder (runTests) where
 
-import Control.Concurrent (killThread, threadDelay)
+import Control.Concurrent (forkIO, killThread, threadDelay)
 import Control.Exception (SomeException, catch, finally)
+import Control.Monad (forever)
 import qualified Data.ByteString as BS
 import Data.IORef (IORef, newIORef, readIORef, writeIORef)
 import Data.List (isInfixOf)
@@ -29,8 +30,11 @@ import UmbraVox.Network.DHT.Service (defaultDHTServiceConfig)
 import UmbraVox.Network.Discovery (startDHTWith, stopDHT)
 import UmbraVox.Network.LookupCache
 import UmbraVox.Network.PresenceHint (PresenceHint(..))
+import UmbraVox.Network.Transport (accept, closeListener, listenOn)
 import UmbraVox.Network.TransportClass (anyClose)
 import UmbraVox.TUI.Handshake (genIdentity)
+import UmbraVox.TUI.RuntimeCommand (runRuntimeCommand)
+import UmbraVox.TUI.ContactCard (contactCardURIFor)
 import UmbraVox.TUI.RuntimeNetwork (connectToContact, startListenerIfNeeded)
 import UmbraVox.TUI.Types
 
@@ -38,7 +42,8 @@ runTests :: IO Bool
 runTests = do
     results <- sequence
         [ testFloorAndLifetime, testLateStore, testBound
-        , testKnownFirst, testLookupAfterDead, testCachedHint, testNoLookup, testForgotten ]
+        , testKnownFirst, testLookupAfterDead, testCachedHint, testNoLookup, testForgotten
+        , testRetryText, testCardRetryText, testKnownPassBounded ]
     pure (and results)
 
 hint :: Int -> PresenceHint
@@ -252,3 +257,56 @@ testForgotten = do
     _ <- shutdownNetworking (asConfig (pSt me)) "test lock"
     b <- assertEq "a lock clears the cache" 0 =<< entries me
     pure (a && b)
+
+-- | A second connect within 60 s of a lookup that found nothing: nothing
+-- was asked, and the status says that.
+testRetryText :: IO Bool
+testRetryText = do
+    me <- mkPeer "retry-me"
+    bob <- mkPeer "retry-bob"
+    contact me bob [local 19660]
+    withDHT me 19659 $ do
+        connectToContact (pSt me) (pFp bob)
+        first <- statusSoon me "did not connect"
+        writeIORef (asStatusMsg (pSt me)) ""
+        connectToContact (pSt me) (pFp bob)
+        again <- statusSoon me "looked up less than a minute ago"
+        assertEq "a retry within 60 s says why nothing was looked up" (True, True) (first, again)
+
+testCardRetryText :: IO Bool
+testCardRetryText = do
+    me <- mkPeer "cretry-me"
+    bob <- mkPeer "cretry-bob"
+    Just store <- readIORef (cfgIdentityStore (asConfig (pSt bob)))
+    writeIORef (cfgAdvertisedEndpoints (asConfig (pSt bob))) []
+    uri <- either (const "") fst <$> contactCardURIFor (pSt bob) store False
+    withDHT me 19661 $ do
+        runRuntimeCommand (pSt me) (CmdConnectCard uri)
+        first <- statusSoon me "No current address was found"
+        writeIORef (asStatusMsg (pSt me)) ""
+        runRuntimeCommand (pSt me) (CmdConnectCard uri)
+        again <- statusSoon me "looked up less than a minute ago"
+        assertEq "a card retry within 60 s says why nothing was looked up" (True, True) (first, again)
+
+-- | A listener that accepts and says nothing.
+withSilent :: Int -> IO a -> IO a
+withSilent port act = do
+    l <- listenOn port
+    held <- newIORef []
+    t <- forkIO (forever (accept l >>= \c -> readIORef held >>= writeIORef held . (c :)))
+    act `finally` (killThread t >> closeListener l)
+
+-- | Silent known addresses stop holding the lookup after 20 s: the third
+-- one, which answers, is dialled only after the lookup ran.
+testKnownPassBounded :: IO Bool
+testKnownPassBounded = do
+    me <- mkPeer "bound-me"
+    bob <- mkPeer "bound-bob"
+    contact bob me []
+    contact me bob [local 19662, local 19663, local 19664]
+    withSilent 19662 . withSilent 19663 . withDHT me 19665 . withListener bob 19664 $ do
+        connectToContact (pSt me) (pFp bob)
+        threadDelay 25000000
+        ok <- statusSoon me "Connected #"
+        n <- entries me
+        assertEq "the lookup runs before the waiting address" (True, 1) (ok, n)

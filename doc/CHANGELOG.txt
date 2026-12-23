@@ -1,3 +1,9 @@
+A retry and dead addresses (N3; UNRELEASED)
+- A retry within a minute of a lookup says that the key was looked up less
+  than a minute ago, instead of "No current address was found".
+- Known addresses hold the lookup back for at most 20 s (plus the dial under
+  way); the ones not tried follow the newly found ones, before the relays.
+
 Text goes only to the person it was typed for (queue A10, part 1; 2026-12-23; UNRELEASED)
 - Fix: each conversation has its own draft, kept in memory until Lock, Quit,
   or the contact is removed or blocked. Before, all rows shared one draft and

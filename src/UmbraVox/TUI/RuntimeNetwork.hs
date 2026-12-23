@@ -38,7 +38,7 @@ module UmbraVox.TUI.RuntimeNetwork
 
 import Control.Concurrent (forkIO, threadDelay)
 import Control.Exception (SomeException, catch, displayException, finally, fromException, throwIO, try)
-import Control.Monad (unless, void, when)
+import Control.Monad (forM_, unless, void, when)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
 import Data.IORef (modifyIORef', newIORef, readIORef, writeIORef)
@@ -49,11 +49,13 @@ import UmbraVox.App.Defaults (inboundHandshakeTimeoutUs)
 import Data.Maybe (fromMaybe)
 import Data.Time.Clock.POSIX (getPOSIXTime)
 import Data.Word (Word64)
+import GHC.Clock (getMonotonicTimeNSec)
 import System.Timeout (timeout)
 import Control.Applicative ((<|>))
 import UmbraVox.Network.LookupCache (LookupKey(..), clearLookupCache)
 import UmbraVox.TUI.RuntimeLookup
-    ( cachedLookup, cardLookupKey, dropLookup, lookupAvailable, lookupCardHints, lookupContactHints
+    ( LookupAnswer(..), answeredHints, notAskedText
+    , cachedLookup, cardLookupKey, dropLookup, lookupAvailable, lookupCardHints, lookupContactHints
     , startBackgroundDecoys )
 import UmbraVox.App.Options (Options(..), currentOptions)
 import UmbraVox.App.Shutdown
@@ -384,34 +386,35 @@ cardRoutes :: AppState -> Maybe Int -> ContactCard -> Fingerprint -> Int -> Mism
 cardRoutes st asked card fp g mismatches cached known = do
     let cfg = asConfig st
         key = cardLookupKey card
-    first <- cardDirect st asked card fp g mismatches known
+    deadline <- knownPassDeadline
+    first <- cardDirect st asked card fp g mismatches (Just deadline) known
     case first of
         Nothing -> pure ()
-        Just knownErr -> do
+        Just (knownErr, waiting) -> do
             unless (null (publishedFor card (fromMaybe [] cached))) $ dropLookup cfg key
             open <- dialOpen cfg fp g
             stillCached <- cachedLookup cfg key
             mReach <- case stillCached of
-                Just hs -> pure (Just hs)
+                Just hs -> pure (Just (Answered hs))
                 Nothing
                     | open -> lookupCardHints st card fp
                     | otherwise -> pure Nothing
-            let new = publishedFor card (fromMaybe [] mReach) \\ known
+            let new = publishedFor card (answeredHints mReach) \\ known
             unless (null new) $ emitStatus st
                 ("Connecting with a contact card to " ++ shortFingerprint fp ++ " at its published address...")
-            second <- cardDirect st asked card fp g mismatches new
+            second <- cardDirect st asked card fp g mismatches Nothing (new ++ waiting)
             case second of
                 Nothing -> pure ()
-                Just newErr -> do
+                Just (newErr, _) -> do
                     unless (null new) $ dropLookup cfg key
                     path <- readIORef (cfgPathMode cfg)
                     configured <- readIORef (cfgRelayEntries cfg)
-                    let recordRelays = [ e | ViaRelay e <- fromMaybe [] mReach ]
+                    let recordRelays = [ e | ViaRelay e <- answeredHints mReach ]
                         relays = if path == DirectOnly then [] else nub (recordRelays ++ configured)
                     case (relays, null known && null new) of
                         ([], True) -> emitStatusIfCurrent st g (noCardAddressStatus mReach)
                         ([], False) -> dialFailed st g fp mismatches
-                            ("Failed: " ++ fromMaybe "no address answered" (newErr <|> knownErr))
+                            ("Failed: " ++ fromMaybe "no address answered" (newErr <|> knownErr) ++ notLooked mReach)
                         _ -> cardViaRelays st asked card fp g relays mismatches
 
 -- | The status of a request sent with a card: session @sid@ to the card's
@@ -434,10 +437,11 @@ requireNotBlocked cfg fp = do
 
 -- | Dial a card's direct addresses in turn with its knock; the first
 -- session wins.  'Nothing' when the dial is over (a session, or a lock);
--- else the last error, if any address was tried.
+-- else the last error, if any address was tried, and the addresses not
+-- tried because @deadline@ passed.
 cardDirect :: AppState -> Maybe Int -> ContactCard -> Fingerprint -> Int -> MismatchLog
-           -> [InvEndpoint] -> IO (Maybe (Maybe String))
-cardDirect st asked card fp g mismatches = go Nothing
+           -> Maybe Word64 -> [InvEndpoint] -> IO (Maybe (Maybe String, [InvEndpoint]))
+cardDirect st asked card fp g mismatches deadline = go Nothing
   where
     cfg = asConfig st
     target = KnockTarget { ktFingerprint = fp, ktX25519 = ccX25519Public card
@@ -451,8 +455,11 @@ cardDirect st asked card fp g mismatches = go Nothing
             session <- boundedHandshake (handshakeInitiatorTo at ik target)
             sid <- addSessionFor cfg at session (transportPeerLabel (anyInfo at)) (Just fpb)
             pure (sid, transportPeerLabel (anyInfo at))
-    go lastErr [] = pure (Just lastErr)
-    go _ (e : es) = do
+    go lastErr [] = pure (Just (lastErr, []))
+    go lastErr (e : es) = do
+        late <- pastDeadline deadline
+        if late then pure (Just (lastErr, e : es)) else tryOne e es
+    tryOne e es = do
         r <- attempt e
         case r of
             Left (ex :: SomeException)
@@ -589,13 +596,31 @@ announcedRelaysStatus (Right es) =
 -- | Why a card gave nothing to dial (guidance that never suggests
 -- weakening a setting: it states what is off).  A record that names only
 -- relays does not come here: the request goes through them.
-noCardAddressStatus :: Maybe [PresenceHint] -> String
+noCardAddressStatus :: Maybe LookupAnswer -> String
 noCardAddressStatus Nothing =
     "The contact card has no address to connect to, and Internet discovery is off (a card's owner publishes"
     ++ " a current address there)"
+noCardAddressStatus (Just (NotLooked why)) =
+    "No address to try for this contact card: " ++ notAskedText why
 noCardAddressStatus (Just _) =
     "No current address was found for this contact card under Internet discovery (its owner publishes one"
     ++ " only with Internet discovery on and requests set to card), and the card carries no address"
+
+-- | Added to a failed dial's status when no new lookup was made.
+notLooked :: Maybe LookupAnswer -> String
+notLooked (Just (NotLooked why)) = "; not looked up again (" ++ notAskedText why ++ ")"
+notLooked _ = ""
+
+-- | How long the known addresses of a connect may take before the lookup;
+-- the ones not tried by then follow the new ones, before the relays.
+knownPassSeconds :: Word64
+knownPassSeconds = 20
+
+knownPassDeadline :: IO Word64
+knownPassDeadline = (+ knownPassSeconds * 1000000000) <$> getMonotonicTimeNSec
+
+pastDeadline :: Maybe Word64 -> IO Bool
+pastDeadline = maybe (pure False) (\d -> (>= d) <$> getMonotonicTimeNSec)
 
 -- | Shown when Go offline refuses a connection.
 offlineRefused :: String
@@ -1319,19 +1344,20 @@ contactRoutes st asked fp c g mismatches cachedDirect known = do
     let cfg = asConfig st
         Fingerprint fpBytes = fp
         key = ContactLookup fpBytes
-    over <- dialContact st asked mismatches g fp known
-    unless over $ do
+    deadline <- knownPassDeadline
+    first <- dialContact st asked mismatches g fp (Just deadline) known
+    forM_ first $ \waiting -> do
         unless (null cachedDirect) $ dropLookup cfg key
         current <- epochCurrent cfg g
         stillCached <- cachedLookup cfg key
         mHints <- case stillCached of
-            Just hs -> pure (Just hs)
+            Just hs -> pure (Just (Answered hs))
             Nothing
                 | current -> lookupContactHints st fp c
                 | otherwise -> pure Nothing
-        let new = directEndpoints (fromMaybe [] mHints) \\ known
-        over' <- dialContact st asked mismatches g fp new
-        unless over' $ do
+        let new = directEndpoints (answeredHints mHints) \\ known
+        second <- dialContact st asked mismatches g fp Nothing (new ++ waiting)
+        forM_ second $ \_ -> do
             unless (null new) $ dropLookup cfg key
             -- Direct only (owner decision 2026-12-18): no relay is joined.
             path <- readIORef (cfgPathMode cfg)
@@ -1342,20 +1368,33 @@ contactRoutes st asked fp c g mismatches cachedDirect known = do
                     joinContactRelays st asked g fp relays
                         ("Endpoints and relays of " ++ shortFingerprint fp ++ " did not connect") mismatches
                 else if not (null known && null new)
-                    then dialFailed st g fp mismatches ("Endpoints of " ++ shortFingerprint fp ++ " did not connect")
+                    then dialFailed st g fp mismatches
+                        ("Endpoints of " ++ shortFingerprint fp ++ " did not connect" ++ notLooked mHints)
                     else emitStatusIfCurrent st g $ case mHints of
                         Nothing -> "No presence transport enabled and no stored address for "
                             ++ shortFingerprint fp
+                        Just (NotLooked why) -> "No stored address for " ++ shortFingerprint fp
+                            ++ ", and it was " ++ notAskedText why
                         Just _ -> "No presence record and no stored address for "
                             ++ shortFingerprint fp ++ " (peer offline?)"
 
--- | Dial a contact's addresses in turn, each pinned to its identity; 'True'
--- when the dial is over (a session, or a lock).  Another identity at one of
+-- | Dial a contact's addresses in turn, each pinned to its identity;
+-- 'Nothing' when the dial is over (a session, or a lock), else the addresses
+-- not tried because @deadline@ passed.  Another identity at one of
 -- them refuses that one only: an old address may be someone else's now,
 -- and the other routes are pinned all the same.
-dialContact :: AppState -> Maybe Int -> MismatchLog -> Int -> Fingerprint -> [InvEndpoint] -> IO Bool
-dialContact _ _ _ _ _ [] = pure False
-dialContact st asked mismatches g fp (e : rest) = do
+dialContact :: AppState -> Maybe Int -> MismatchLog -> Int -> Fingerprint -> Maybe Word64 -> [InvEndpoint]
+            -> IO (Maybe [InvEndpoint])
+dialContact _ _ _ _ _ _ [] = pure (Just [])
+dialContact st asked mismatches g fp deadline (e : rest) = do
+    late <- pastDeadline deadline
+    if late then pure (Just (e : rest)) else dialContactAt st asked mismatches g fp deadline e rest
+
+-- | 'dialContact' for one address, then the rest.
+dialContactAt :: AppState -> Maybe Int -> MismatchLog -> Int -> Fingerprint -> Maybe Word64 -> InvEndpoint
+              -> [InvEndpoint]
+              -> IO (Maybe [InvEndpoint])
+dialContactAt st asked mismatches g fp deadline e rest = do
     let cfg = asConfig st
     ik <- getOrCreateIdentity cfg
     r <- try (withDirectDial cfg (requireDirect cfg >> requireNotBlocked cfg fp) (invHost e)
@@ -1376,14 +1415,14 @@ dialContact st asked mismatches g fp (e : rest) = do
             notice <- mismatchNotice mismatches
             emitStatusIfCurrent st g ("Connected #" ++ show sid ++ " to " ++ shortFingerprint fp
                 ++ " via " ++ endpoint ++ notice)
-            pure True
+            pure Nothing
         Left (ex :: SomeException)
-            | isStaleWork ex -> True <$ logEvent cfg "connect.contact.ignored" [("reason", "lock")]
+            | isStaleWork ex -> Nothing <$ logEvent cfg "connect.contact.ignored" [("reason", "lock")]
             | otherwise -> do
                 logEvent cfg "transport.contact.connect.failed"
                     [("host", invHost e), ("port", show (invPort e)), ("reason", renderRuntimeError ex)]
                 noteMismatch cfg mismatches (renderHostPort (invHost e) (fromIntegral (invPort e))) ex
-                dialContact st asked mismatches g fp rest
+                dialContact st asked mismatches g fp deadline rest
 
 -- | Join the relays @relays@ for contact @fp@ from a dial thread started
 -- under lock generation @g@ (WF-09): after a lock the thread says nothing,

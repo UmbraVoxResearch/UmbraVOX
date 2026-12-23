@@ -192,7 +192,8 @@ while `requests = card` and Internet discovery (the DHT switch) are on, your
 `advertised_endpoint` addresses and your configured relays are also
 published under the card on the discovery network, and whoever holds the
 card finds them when the addresses on the card itself do not answer (they are
-tried first; nothing is looked up if one connects). While Internet discovery
+tried first, for about 20 s at most before the lookup; nothing is looked up if
+one connects, and a key is looked up at most once a minute). While Internet discovery
 is on, each lookup is sent with two lookups of random keys, and a few such
 random lookups go out about every 15 minutes, so the nodes asked cannot
 easily tell which one is yours. A connect that needs a lookup can start up to
