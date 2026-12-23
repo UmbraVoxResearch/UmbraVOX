@@ -8,6 +8,7 @@ module UmbraVox.TUI.Render
     , privacyTag, sessionPathLabel
     , fullFingerprintLines
     , messagesSavedFlag, lockScreenLines, menuBarFill
+    , paneNow
     ) where
 
 import Control.Monad (forM_, when)
@@ -20,6 +21,7 @@ import UmbraVox.ReviewMark (reviewNoticeLines, reviewShortMark)
 import UmbraVox.Network.TransportClass (anyInfo)
 import qualified Data.Map.Strict as Map
 import System.IO (hFlush, stdout)
+import UmbraVox.TUI.ChatWrap
 import UmbraVox.TUI.Composer (composerBlock)
 import UmbraVox.TUI.Types
 import UmbraVox.TUI.Draft (syncComposer)
@@ -34,9 +36,9 @@ import UmbraVox.TUI.InputBuffer
     , computeInputBufferLayout, visibleInputLines, visibleInputStart, cursorScreenOffset
     , clampInputScroll, iblShowScrollbar, iblContentW, iblMaxScroll, iblWrapped )
 import UmbraVox.TUI.RichText
-    ( RichChar, computeRichInputLayout, richVisibleLines, richCursorScreenOffset
+    ( RichChar(rcChar), computeRichInputLayout, richVisibleLines, richCursorScreenOffset
     , richShowScrollbar, richContentW, richMaxScroll
-    , renderRichCharsPaddedSel, renderMarkdownLinePadded
+    , renderRichCharsPaddedSel, renderRichCharsPadded
     )
 import UmbraVox.TUI.Modal (modalLines)
 import UmbraVox.TUI.Dialog (privacySettingLabel, showOverlay, renderHelpOverlay,
@@ -367,11 +369,21 @@ fpTwoColLines innerW x25519Lns ed25519Lns =
     in hdr : zipRows x25519Lns ed25519Lns
 
 -- | Render one content row: left contact + divider + right chat
-renderPaneRow :: Layout -> RenderGrid -> [(SessionId, SessionInfo)] -> Maybe SessionInfo
-              -> Int -> Bool -> Pane -> Int -> Int -> Int -> IO ()
-renderPaneRow lay grid entries selSi sel richEnabled focus scroll' cScroll row = do
+renderPaneRow :: Layout -> RenderGrid -> [(SessionId, SessionInfo)] -> PaneView
+              -> Int -> Bool -> Pane -> Int -> Int -> IO ()
+renderPaneRow lay grid entries view sel richEnabled focus cScroll row = do
     renderPaneRowLeft lay grid entries sel focus cScroll row
-    renderPaneRowRight lay grid selSi richEnabled focus scroll' row
+    renderPaneRowRight lay grid view richEnabled focus row
+
+-- | The shown conversation as rows, at the current scroll position.
+paneNow :: AppState -> Layout -> Maybe (SessionId, SessionInfo) -> IO PaneView
+paneNow st lay mSel = do
+    rich <- readIORef (asRichText st)
+    (sid, hist) <- case mSel of
+        Nothing -> pure (-1, [])
+        Just (sid, si) -> (,) sid <$> readIORef (siHistory si)
+    syncPane (asPane st) (asChatScroll st) sid hist
+        (PaneShape (lRightW lay) (lChatH lay) rich)
 
 renderPaneRowLeft :: Layout -> RenderGrid -> [(SessionId, SessionInfo)] -> Int -> Pane -> Int -> Int -> IO ()
 renderPaneRowLeft lay grid entries sel focus cScroll row = do
@@ -403,37 +415,27 @@ renderPaneRowLeft lay grid entries sel focus cScroll row = do
         then bold >> setFg 34 >> putStr "\x2502" >> resetSGR
         else setFg 35 >> putStr "\x2502" >> resetSGR
 
-renderPaneRowRight :: Layout -> RenderGrid -> Maybe SessionInfo -> Bool -> Pane -> Int -> Int -> IO ()
-renderPaneRowRight lay grid selSi richEnabled focus scroll' row = do
-    let rw = lRightW lay
-        contentRow = gContentTop grid + row
+renderPaneRowRight :: Layout -> RenderGrid -> PaneView -> Bool -> Pane -> Int -> IO ()
+renderPaneRowRight lay grid view richEnabled focus row = do
+    let contentRow = gContentTop grid + row
         chatH' = lChatH lay
+        total = pvTotal view
+        msgW = pvText view
+        line = case drop row (pvRows view) of
+            (r : _) -> r
+            [] -> []
     goto contentRow (lLeftW lay + 1)
-    -- Chat message
-    (msg, total) <- case selSi of
-        Nothing -> pure ("", 0)
-        Just si -> do
-            hist <- readIORef (siHistory si)
-            let msgs = reverse hist
-                totalMsgs = length msgs
-                start = max 0 (min (totalMsgs - 1) (totalMsgs - chatH' - scroll'))
-                idx = start + row
-                line = if idx >= 0 && idx < totalMsgs then msgs !! idx else ""
-            pure (line, totalMsgs)
-    let showScrollbar = total > chatH'
-        sbW = if showScrollbar then 1 else 0
-        msgW = max 0 (rw - 1 - sbW)
-        scrollbarChar =
+    let scrollbarChar =
             let trackH = max 1 chatH'
                 thumbSz = max 1 (trackH * chatH' `div` max 1 total)
                 maxOff = max 0 (total - chatH')
-                offFromTop = max 0 (maxOff - scroll')
+                offFromTop = max 0 (maxOff - pvScroll view)
                 thumbPos = if maxOff == 0 then 0 else offFromTop * (trackH - thumbSz) `div` max 1 maxOff
             in if row >= thumbPos && row < thumbPos + thumbSz then '\x2588' else '\x2502'
     if richEnabled
-        then renderMarkdownLinePadded msgW True msg
-        else putStr (padR msgW msg)
-    when showScrollbar $ csi "2m" >> setFg 37 >> putChar scrollbarChar >> resetSGR
+        then renderRichCharsPadded msgW Nothing line
+        else putStr (padR msgW (map rcChar line))
+    when (pvBar view) $ csi "2m" >> setFg 37 >> putChar scrollbarChar >> resetSGR
     -- Right border
     if focus == ChatPane
         then bold >> setFg 34 >> putStr "\x2502" >> resetSGR
@@ -960,7 +962,6 @@ renderMain st rawRows rawCols lastToken = do
         sessions <- markUnverified (asConfig st) =<< readIORef (cfgSessions (asConfig st))
         buf <- readIORef (asInputBuf st)
         inputCursor <- readIORef (asInputCursor st)
-        scroll <- readIORef (asChatScroll st)
         richEnabled <- readIORef (asRichText st)
         inputScroll <- readIORef (asInputScroll st)
         mSelStart <- readIORef (asSelectionStart st)
@@ -987,25 +988,21 @@ renderMain st rawRows rawCols lastToken = do
             sel' = if sel < 0 then sel else clampInt 0 selMax sel
             contactMaxOff = max 0 (nSessions - contactsH)
             cScroll' = clampInt 0 contactMaxOff cScroll
-            selSi = if sel' >= 0 && sel' < nSessions
-                    then Map.lookup (fst (entries !! sel')) sessions else Nothing
+            selectedEntry = if sel' >= 0 && sel' < nSessions then Just (entries !! sel') else Nothing
+            selSi = snd <$> selectedEntry
             identityToken = maybe "nokey" (\ik -> show (ikX25519Public ik)) mIk
-        chatTotal <- selectedHistoryCount selSi
-        let chatMaxScroll = max 0 (chatTotal - chatH')
-            scroll' = clampInt 0 chatMaxScroll scroll
+        view <- paneNow st lay ((,) <$> (fst <$> selectedEntry) <*> selSi)
+        let scroll' = pvScroll view
         when (cScroll' /= cScroll) $
             writeIORef (asContactScroll st) cScroll'
-        when (scroll' /= scroll) $
-            writeIORef (asChatScroll st) scroll'
         why <- composerBlock st
         sessionTokens <- mapM sessionRenderToken entries
-        selectedToken <- selectedSessionToken selSi
         let leftToken =
                 show (rows, cols, focus, sel', cScroll', maybe False (const True) mIk, regenCb,
                       sessionTokens, showIdentity)
             rightToken =
                 show (rows, cols, sel', scroll', inputScroll, inputCursor, focus, richEnabled, buf,
-                      selectedToken, mSelStart, why)
+                      pvGen view, pvTotal view, mSelStart, why)
             chromeToken =
                 show (rows, cols, mOpen, menuIdx, dlg, dlgBuf, status, dialogToken, dlgScroll,
                       privacyTag stopNow dhtOnNow lanOnNow inOnNow offlineNow)
@@ -1026,7 +1023,7 @@ renderMain st rawRows rawCols lastToken = do
                 goto 1 1
                 renderMenuBar lay mOpen
                 forM_ [0..chatH'-1] $ \row ->
-                    renderPaneRow lay grid entries selSi sel' richEnabled focus scroll' cScroll' row
+                    renderPaneRow lay grid entries view sel' richEnabled focus cScroll' row
                 when (lIdentityH lay > 0) $
                     renderIdentityPanel lay grid st mIk
                 renderMidBorder lay grid selSi
@@ -1041,7 +1038,7 @@ renderMain st rawRows rawCols lastToken = do
                         renderIdentityPanel lay grid st mIk
                 when rightChanged $ do
                     forM_ [0..chatH'-1] $ \row ->
-                        renderPaneRowRight lay grid selSi richEnabled focus scroll' row
+                        renderPaneRowRight lay grid view richEnabled focus row
                     renderInputRow lay grid focus richEnabled buf inputCursor inputScroll mSelStart why
             -- Dropdown menu (rendered on top of content)
             renderOpenDropdown st lay mOpen menuIdx
@@ -1164,20 +1161,6 @@ dialogTokenLines st dlgBuf regenCb dlg =
         Just (DlgFull _) -> pure []  -- drawn by 'renderFull', never here
         Nothing -> pure []
 
--- | History line count of the selected session, 0 when no session is selected.
-selectedHistoryCount :: Maybe SessionInfo -> IO Int
-selectedHistoryCount selSi =
-    case selSi of
-        Just si -> length <$> readIORef (siHistory si)
-        Nothing -> pure 0
-
--- | Render token of the selected session, "none" when no session is selected.
-selectedSessionToken :: Maybe SessionInfo -> IO String
-selectedSessionToken selSi =
-    case selSi of
-        Nothing -> pure "none"
-        Just si -> selectedSessionRenderToken si
-
 -- | Draw the open dropdown menu on top of the frame.
 renderOpenDropdown :: AppState -> Layout -> Maybe MenuTab -> Int -> IO ()
 renderOpenDropdown st lay mOpen menuIdx =
@@ -1232,20 +1215,11 @@ sessionRenderToken (sid, si) = do
     pending <- queueSize (siOutboundQueue si)
     let msgCount = length hist
         newest = case hist of
-            (m:_) -> m
+            (m:_) -> historyEntryLine m
             [] -> ""
         cryptoTag = sessionPrefix (siCrypto si)
     pure (show sid ++ "|" ++ cryptoTag ++ siPeerName si ++ "|" ++ tag ++ "|"
         ++ show msgCount ++ "|" ++ newest ++ "|q" ++ show pending)
-
-selectedSessionRenderToken :: SessionInfo -> IO String
-selectedSessionRenderToken si = do
-    hist <- readIORef (siHistory si)
-    let msgCount = length hist
-        newest = case hist of
-            (m:_) -> m
-            [] -> ""
-    pure (show msgCount ++ "|" ++ newest)
 
 quickHash :: String -> Int
 quickHash = foldl (\acc ch -> (acc * 33 + fromEnum ch) `mod` 2147483647) 5381

@@ -66,7 +66,7 @@ import Data.Time.Clock.POSIX (getPOSIXTime)
 import UmbraVox.Network.LookupCache (clearLookupCache)
 import UmbraVox.App.Config (AppConfig(..), BootstrapRun(..), SessionId)
 import UmbraVox.App.RuntimeLog (logEvent)
-import UmbraVox.App.Types (ContactStatus(..), SessionCrypto(..), SessionInfo(..))
+import UmbraVox.App.Types (ContactStatus(..), SessionCrypto(..), SessionInfo(..), systemEntry)
 import UmbraVox.Chat.Contacts (emptyContacts)
 import UmbraVox.Chat.Session (ChatSession(..))
 import UmbraVox.Crypto.SecureBytes (zeroAndFree)
@@ -220,7 +220,7 @@ closeTaken why taken = do
         maybe (pure ()) killThread (siRecvTid si)
         maybe (pure ()) (\t -> anyClose t `catch` \(_ :: SomeException) -> pure ()) (siTransport si)
         writeIORef (siStatus si) Offline
-        modifyIORef' (siHistory si) (("[" ++ show now ++ "] [system] " ++ why) :)
+        modifyIORef' (siHistory si) (systemEntry (show now) why :)
 
 -- | A direct dial thrown out of flight by 'abortDirectDials'.
 data DirectDialAborted = DirectDialAborted

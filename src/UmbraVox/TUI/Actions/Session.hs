@@ -179,7 +179,7 @@ addRequestSession cfg t session peerName mkRequest = do
 
 -- | A message of a pending request: held in its history, not shown,
 -- persisted or answered; beyond 'maxHeldPerRequest' it is dropped.
-holdRequestMessage :: AppConfig -> SessionId -> PendingRequest -> String -> IO ()
+holdRequestMessage :: AppConfig -> SessionId -> PendingRequest -> HistoryEntry -> IO ()
 holdRequestMessage cfg sid r line = do
     held <- length <$> readIORef (siHistory (prSession r))
     if held >= maxHeldPerRequest
@@ -440,7 +440,7 @@ sendAcceptNotice cfg sid = do
 -- ('cfgRequests') is refused explicitly as well.  A session with no
 -- pinned identity, or whose identity is not stored or is blocked, changes
 -- nothing; an accepted row stays as it is (idempotent).
-receiveAcceptNotice :: AppConfig -> SessionId -> IORef [String] -> BS.ByteString -> IO ()
+receiveAcceptNotice :: AppConfig -> SessionId -> IORef [HistoryEntry] -> BS.ByteString -> IO ()
 receiveAcceptNotice cfg sid histRef payload = do
     peers <- readIORef (cfgSessionPeers cfg)
     mStore <- readIORef (cfgIdentityStore cfg)
@@ -459,8 +459,8 @@ receiveAcceptNotice cfg sid histRef payload = do
                         Right () -> do
                             keepCapability cfg store sid (Fingerprint fpb) cap
                             modifyIORef' histRef
-                                ("  [Your request was accepted: you are now contacts \
-                                 \(UNVERIFIED until you compare fingerprints)]" :)
+                                (noteEntry "  [Your request was accepted: you are now contacts \
+                                           \(UNVERIFIED until you compare fingerprints)]" :)
                             sendAcceptNotice cfg sid
                             sendRelayNotice cfg sid
                         Left _ -> pure ()
@@ -517,7 +517,7 @@ sendText st sid sid' si buf = do
             when (result == SendQueued) $ setStatusLocal st
                 ("Queued until " ++ siPeerName si ++ "'s first message")
             now <- timestamp
-            modifyIORef' (siHistory si) (("["++now++"] You: "++buf):)
+            modifyIORef' (siHistory si) (ownEntry now buf :)
             logEvent cfg "message.send"
                 [ ("session_id", show sid)
                 , ("peer", siPeerName si)
@@ -557,7 +557,7 @@ recvLoopTUI
     -> AnyTransport
     -> IORef ChatSession
     -> MVar ()
-    -> IORef [String]
+    -> IORef [HistoryEntry]
     -> IO ()
 recvLoopTUI cfg sid peerName t ref lock histRef = go `catch` handler where
     go = do
@@ -577,7 +577,7 @@ recvLoopTUI cfg sid peerName t ref lock histRef = go `catch` handler where
                             writeIORef ref session'
                             pure (Just plaintext)
                 case result of
-                    Nothing -> modifyIORef' histRef ("  [Decryption failed]":) >> go
+                    Nothing -> modifyIORef' histRef (noteEntry "  [Decryption failed]" :) >> go
                     Just plaintext | isControlPayload plaintext -> do
                         if isRelayNotice plaintext
                             then receiveRelayNotice cfg sid plaintext
@@ -590,7 +590,7 @@ recvLoopTUI cfg sid peerName t ref lock histRef = go `catch` handler where
                     Just plaintext -> do
                         now <- timestamp
                         let content = either (const "[invalid UTF-8 message]") id (payloadHistoryText plaintext)
-                            line = "[" ++ now ++ "] Peer: " ++ content
+                            line = peerEntry now content
                         pending <- Map.lookup sid <$> readIORef (cfgRequests cfg)
                         maybe (receivedLine cfg sid peerName histRef line content (BS.length plaintext))
                               (\r -> holdRequestMessage cfg sid r line) pending
@@ -607,11 +607,11 @@ recvLoopTUI cfg sid peerName t ref lock histRef = go `catch` handler where
             [ ("session_id", show sid)
             , ("peer", peerName)
             ]
-        modifyIORef' histRef (banner:)
+        modifyIORef' histRef (noteEntry banner :)
 
 -- | A message of a session in the list: shown, logged, persisted when
 -- enabled, and the responder's queue flushed.
-receivedLine :: AppConfig -> SessionId -> String -> IORef [String] -> String -> String -> Int -> IO ()
+receivedLine :: AppConfig -> SessionId -> String -> IORef [HistoryEntry] -> HistoryEntry -> String -> Int -> IO ()
 receivedLine cfg sid peerName histRef line content bytes = do
     modifyIORef' histRef (line :)
     logEvent cfg "message.recv"

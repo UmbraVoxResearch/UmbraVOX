@@ -34,6 +34,7 @@ import qualified Data.Map.Strict as Map
 import UmbraVox.App.Startup (newDefaultAppConfig)
 import UmbraVox.App.State (newCoreState)
 import UmbraVox.TUI.Types
+import UmbraVox.TUI.ChatWrap (emptyPaneCache)
 import UmbraVox.TUI.Layout (calcLayout)
 import UmbraVox.Chat.OutboundQueue (newQueue, maxQueueDepth, maxMessageAge)
 import UmbraVox.Chat.Session (initChatSession)
@@ -75,6 +76,7 @@ mkTestState = do
         <*> newIORef 0           -- asEmojiCategory
         <*> newIORef emptyComposer
         <*> newIORef []          -- asArrivals
+        <*> newIORef emptyPaneCache
 
 -- | 'mkTestState' with a live row selected: the composer takes text only
 -- then (R21).
@@ -174,6 +176,7 @@ addTestSession cfg label = addTestSessionWithHistory cfg label []
 -- | Add a loopback session with pre-populated history.
 addTestSessionWithHistory :: AppConfig -> String -> [String] -> IO SessionId
 addTestSessionWithHistory cfg label history = do
+    let bare line = HistoryEntry Nothing ByPeer "" line Nothing
     sid <- readIORef (cfgNextId cfg)
     writeIORef (cfgNextId cfg) (sid + 1)
     secret <- randomBytes 32
@@ -186,7 +189,7 @@ addTestSessionWithHistory cfg label history = do
                               <> "andom keys)")
     ref <- newIORef session
     lock <- newMVar ()
-    histRef <- newIORef history
+    histRef <- newIORef (map bare history)
     stRef <- newIORef Local
     oq <- newQueue maxQueueDepth maxMessageAge
     let si = SessionInfo Nothing (RatchetCrypto ref) lock Nothing label histRef stRef oq

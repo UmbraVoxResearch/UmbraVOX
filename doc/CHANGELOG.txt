@@ -1,3 +1,9 @@
+Long messages and the program's own notices (2026-12-23; UNRELEASED)
+- Long messages are shown in full in the conversation, on several rows; they
+  were cut at the edge of the pane.
+- The program's own notices start with "***" in the first column. A message
+  cannot imitate them, on the screen or in an export file.
+
 DHT state changes are atomic (2026-12-23; UNRELEASED)
 - Security: two threads could accept the same signed record twice (replay
   window), overwrite each other's change of the node table (a node was lost)

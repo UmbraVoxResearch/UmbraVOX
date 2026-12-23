@@ -140,6 +140,7 @@ tui-types
 tui-render
 composer
 tui-screens
+tui-chat-wrap
 tui-input
 tui-handshake
 tui-actions

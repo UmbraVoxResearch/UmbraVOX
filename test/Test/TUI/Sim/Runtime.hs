@@ -116,7 +116,7 @@ testSaveMessageNoDbNoError = do
             sessions <- readIORef (cfgSessions (asConfig st))
             case Map.elems sessions of
                 (si:_) -> do
-                    hist <- readIORef (siHistory si)
+                    hist <- historyLines si
                     ok1 <- assertEq "message send clears input" "" buf
                     ok2 <- assertEq "message send appends history" True (length hist >= 1)
                     pure (ok1 && ok2)
@@ -140,7 +140,7 @@ testSessionHistoryStartsEmpty = do
     sessions <- readIORef (cfgSessions (asConfig st))
     case Map.elems sessions of
         (si:_) -> do
-            hist <- readIORef (siHistory si)
+            hist <- historyLines si
             assertEq "history starts empty" 0 (length hist)
         [] -> assertEq "has session" True False
 
@@ -152,6 +152,6 @@ testSessionWithHistoryPreloaded = do
     sessions <- readIORef (cfgSessions (asConfig st))
     case Map.elems sessions of
         (si:_) -> do
-            hist <- readIORef (siHistory si)
+            hist <- historyLines si
             assertEq "history preloaded" 3 (length hist)
         [] -> assertEq "has session" True False

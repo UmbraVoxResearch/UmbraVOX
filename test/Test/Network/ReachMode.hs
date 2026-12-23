@@ -295,7 +295,7 @@ testSwitchClosesDirect = do
             (contact, listening, up, labels)
         r <- setRelayOnly alice True
         sessions <- Map.elems <$> readIORef (cfgSessions (asConfig alice))
-        hist <- concat <$> mapM (readIORef . siHistory) sessions
+        hist <- concat <$> mapM (historyLines) sessions
         b <- assertEq "turning relay-only on closes it" (True, [False], True)
             (isRight r, map (maybe False (const True) . siTransport) sessions,
              any ("Direct session closed: relay-only" `isInfixOf`) hist)

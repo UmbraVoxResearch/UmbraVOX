@@ -67,7 +67,7 @@ exportToPath st path = do
                     case mSel of
                       Just (_,si) -> do
                         hist <- readIORef (siHistory si)
-                        let plaintext = encodeStringUtf8 (unlines (reverse hist))
+                        let plaintext = encodeStringUtf8 (unlines (map exportLine (reverse hist)))
                         blob <- encryptExport password plaintext
                         BS.writeFile canon blob
                         -- M40.1: Restrict the encrypted export to owner-only (0600).
@@ -112,7 +112,8 @@ startImport st = do
                                                     case mSel' of
                                                       Just (_,si) -> do
                                                         let msgs = lines decoded
-                                                        modifyIORef' (siHistory si) (reverse msgs ++)
+                                                        modifyIORef' (siHistory si)
+                                                            (map importedEntry (reverse msgs) ++)
                                                         setStatusLocal st ("Imported " ++ show (length msgs)
                                                                      ++ " msgs from " ++ canon)
                                                       Nothing -> setStatusLocal st "No contact selected"

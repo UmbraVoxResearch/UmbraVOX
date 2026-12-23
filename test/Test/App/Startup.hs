@@ -48,8 +48,10 @@ import UmbraVox.Storage.Anthony
 import UmbraVox.TUI.Actions.Session (sendCurrentMessage)
 import UmbraVox.TUI.Handshake (fingerprint)
 import UmbraVox.TUI.Layout (calcLayout)
+import UmbraVox.TUI.ChatWrap (emptyPaneCache)
 import UmbraVox.App.State (newCoreState)
-import UmbraVox.TUI.Types (AppConfig(..), AppState(..), ContactStatus(..), Pane(..), SessionInfo(..), emptyComposer)
+import UmbraVox.TUI.Types
+    ( AppConfig(..), AppState(..), ContactStatus(..), Pane(..), SessionInfo(..), emptyComposer, historyLines )
 
 runTests :: IO Bool
 runTests = do
@@ -287,6 +289,7 @@ testRestoredOfflineSessionsFailClosedOnSend = withDB "umbravox-startup-restored-
     emojiCategoryRef <- newIORef 0
     composerRef <- newIORef emptyComposer
     arrivalsRef <- newIORef []
+    paneRef <- newIORef emptyPaneCache
     richTextRef <- newIORef True
     let st = AppState cs selectedRef focusRef inputRef dialogBufRef richTextRef inputCursorRef
             chatScrollRef inputScrollRef
@@ -294,13 +297,14 @@ testRestoredOfflineSessionsFailClosedOnSend = withDB "umbravox-startup-restored-
             layoutRef contactScrollRef termSizeRef menuOpenRef menuIndexRef
             dialogTabRef renderTokenRef regenCheckboxRef dialogScrollRef selectionStartRef
             showIdentityRef
-            linkTextRef linkUrlRef linkFocusRef emojiPageRef emojiSearchRef emojiCategoryRef composerRef arrivalsRef
+            linkTextRef linkUrlRef linkFocusRef emojiPageRef emojiSearchRef emojiCategoryRef
+            composerRef arrivalsRef paneRef
     sendCurrentMessage st
     sessions <- readIORef (cfgSessions cfg)
     let aliceSi = case Map.toAscList sessions of
             (entry : _) -> snd entry
             [] -> error "test: expected the restored alice session in the map, found none"
-    aliceHist <- readIORef (siHistory aliceSi)
+    aliceHist <- historyLines aliceSi
     statusMsg <- readIORef statusRef
     buf <- readIORef inputRef
     db <- openDB dbPath
@@ -619,7 +623,7 @@ restoredHistories sessions = fmap Map.fromList $
     mapM toPair (Map.elems sessions)
   where
     toPair si = do
-        hist <- readIORef (siHistory si)
+        hist <- historyLines si
         pure (siPeerName si, hist)
 
 -- | Opens, writes to and closes a probe database.  An exception is returned to

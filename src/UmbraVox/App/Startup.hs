@@ -113,7 +113,7 @@ import UmbraVox.App.Defaults (defaultDHTPort)
 import UmbraVox.Plugin.Registry (defaultPersistencePlugins, enablePlugin, resolveEnable)
 import qualified UmbraVox.Plugin.Registry as Registry
 import UmbraVox.App.Types
-    ( SessionInfo(..), SessionCrypto(..), ContactStatus(..) )
+    ( SessionInfo(..), SessionCrypto(..), ContactStatus(..), restoredEntry )
 import UmbraVox.Protocol.Handshake (genIdentity)
 import UmbraVox.Protocol.Encoding (defaultPorts)
 import UmbraVox.Network.ProviderCatalog
@@ -1077,7 +1077,7 @@ restoreConversation cfg db (convId, _pubkey, name, _created) = do
             , siOutboundQueue = oq
             }
     msgs <- loadMessages db convId 500
-    let formatted = map (\(sender, content, _ts) -> sender ++ ": " ++ content) msgs
+    let formatted = map (\(sender, content, _ts) -> restoredEntry sender content) msgs
     writeIORef histRef formatted
     modifyIORef' (cfgNextId cfg) (max (convId + 1))
     modifyIORef' (cfgSessions cfg) (Map.insert convId si)

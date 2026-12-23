@@ -21,6 +21,8 @@ module UmbraVox.TUI.RichText
     , renderRichCharsPadded
     , renderRichCharsPaddedSel
     , renderMarkdownLinePadded
+    , richBody
+    , plainChars
     , parseEmojiInput
     ) where
 
@@ -214,6 +216,12 @@ renderMarkdownLinePadded width enabled rawLine =
     if enabled
         then renderRichCharsPadded width Nothing (trimRichCharsToWidth width (projectLine 0 (map printable rawLine)))
         else putStr (padToWidth width rawLine)
+
+-- | Text with its markup applied, and without any (both for the wrapped
+-- history rows).
+richBody, plainChars :: String -> [RichChar]
+richBody = projectLine 0
+plainChars = map (\c -> RichChar c defaultStyle 0 0)
 
 parseEmojiInput :: String -> Maybe String
 parseEmojiInput input

@@ -3,7 +3,7 @@
 -- back into a screen of cells, at each size.  Nothing is drawn past an edge,
 -- no dialog line is cut, hostile text reaches no control sequence, and a
 -- click hits the row that is drawn there.
-module Test.TUI.Screens (runTests) where
+module Test.TUI.Screens (runTests, Screen, shot, textAt) where
 
 import Control.Exception (bracket)
 import Control.Monad (forM, forM_)
@@ -122,7 +122,7 @@ base = do
     sid <- addTestSession (asConfig st) hostileName
     sessions <- readIORef (cfgSessions (asConfig st))
     forM_ (Map.lookup sid sessions) $ \si ->
-        modifyIORef' (siHistory si) (("[12:00] Peer: \ESC]0;x\a\ESC[H\t" ++ replicate 300 'm') :)
+        modifyIORef' (siHistory si) (peerEntry "12:00" ("\ESC]0;x\a\ESC[H\t" ++ replicate 300 'm') :)
     writeIORef (asStatusMsg st) "Session offline: reconnect first"
     pure st
 

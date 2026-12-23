@@ -71,7 +71,7 @@ import UmbraVox.TUI.RuntimeNetwork
     , startListenerIfNeeded )
 import UmbraVox.TUI.Types
     ( AppState(..), AppConfig(..), RequestPolicy(..), ReachMode(..), DialogMode(..), InputEvent(..)
-    , SessionInfo(..), ContactStatus(..), PendingRequest(..), SessionId, asConfig, currentReachMode
+    , SessionInfo(..), ContactStatus(..), PendingRequest(..), SessionId, historyLines, asConfig, currentReachMode
     )
 import UmbraVox.TUI.RuntimeReach (setRequestPolicy)
 
@@ -491,7 +491,7 @@ waitForHistoryLine st needle timeoutMs
             then pure True
             else threadDelay 10000 >> waitForHistoryLine st needle (timeoutMs - 10)
   where
-    hasLine si = any (isInfixOf needle) <$> readIORef (siHistory si)
+    hasLine si = any (isInfixOf needle) <$> historyLines si
 
 waitForAnyHistoryLine :: AppState -> [String] -> Int -> IO Bool
 waitForAnyHistoryLine st needles timeoutMs
@@ -503,7 +503,7 @@ waitForAnyHistoryLine st needles timeoutMs
             else threadDelay 10000 >> waitForAnyHistoryLine st needles (timeoutMs - 10)
   where
     hasAnyLine si = do
-        history <- readIORef (siHistory si)
+        history <- historyLines si
         pure (any (\needle -> any (isInfixOf needle) history) needles)
 
 waitForFile :: FilePath -> Int -> IO Bool
@@ -1479,7 +1479,7 @@ requestHistory :: AppState -> IO [String]
 requestHistory st = do
     rs <- Map.elems <$> readIORef (cfgRequests (asConfig st))
     case rs of
-        [r] -> readIORef (siHistory (prSession r))
+        [r] -> historyLines (prSession r)
         _ -> pure []
 
 -- | The stored contact of @ik@ once it satisfies @ok@, waiting up to

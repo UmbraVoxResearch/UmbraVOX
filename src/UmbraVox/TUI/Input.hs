@@ -24,10 +24,11 @@ import UmbraVox.TUI.Contacts.AddContact (isOldInviteLink, oldInviteRefusal)
 import UmbraVox.TUI.IdentityWarning (openPendingWarning)
 import UmbraVox.TUI.Modal (modalClick, modalKey, modalLines)
 import UmbraVox.TUI.Types
+import UmbraVox.TUI.ChatWrap (PaneView(..))
 import UmbraVox.TUI.Privacy (privacyCommand, privacyRowKey)
 import UmbraVox.TUI.Draft (moveSelection, notePrompt, promptStillHere, selectRow, syncComposer, touched)
 import UmbraVox.TUI.Composer (whenComposer)
-import UmbraVox.TUI.Render (render, lockScreenLines, messagesSavedFlag)
+import UmbraVox.TUI.Render (paneNow, render, lockScreenLines, messagesSavedFlag)
 import UmbraVox.TUI.Menu (toggleMenu, handleMenu, openMenu, closeMenu, executeMenuItem)
 import UmbraVox.TUI.RuntimeCommand (runRuntimeCommand, wrapSelectionMarkersLink)
 import UmbraVox.TUI.Dialog
@@ -823,9 +824,8 @@ handlePaneMouseWheel st row col delta = do
             pure ()
         else if inRect chatRect
             then do
-                mSi <- fmap snd <$> syncComposer st
-                total <- maybe (pure 0) (fmap length . readIORef . siHistory) mSi
-                let maxOff = max 0 (total - lChatH lay)
+                view <- syncComposer st >>= paneNow st lay
+                let maxOff = max 0 (pvTotal view - lChatH lay)
                 modifyIORef' (asChatScroll st) (\off -> max 0 (min maxOff (off + delta)))
             else if inRect inputRect
                 then do
@@ -861,9 +861,9 @@ handlePaneDrag st lay row col = do
             newOff = rowOff * contactsMaxOff `div` max 1 (trackH - 1)
         writeIORef (asContactScroll st) (max 0 (min contactsMaxOff newOff))
 
-    mSi <- fmap snd <$> syncComposer st
-    totalChat <- maybe (pure 0) (fmap length . readIORef . siHistory) mSi
-    let chatMaxOff = max 0 (totalChat - chatH)
+    view <- syncComposer st >>= paneNow st lay
+    let totalChat = pvTotal view
+        chatMaxOff = max 0 (totalChat - chatH)
         chatShowSb = totalChat > chatH
     when (chatShowSb && col == rightSbCol && row >= chatRow0 && row <= chatRow0 + chatH - 1) $ do
         let trackH = chatH

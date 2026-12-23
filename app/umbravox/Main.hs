@@ -23,6 +23,7 @@ import UmbraVox.BuildProfile
     , releaseProfileName)
 import UmbraVox.Protocol.Encoding (defaultPorts)
 import UmbraVox.TUI.Types
+import UmbraVox.TUI.ChatWrap (emptyPaneCache)
 import UmbraVox.TUI.Render (getTermSize, clampSize, calcLayout, clearScreen,
                             withRawMode, render)
 import UmbraVox.TUI.Input (eventLoop)
@@ -342,6 +343,7 @@ runUi flags = do
                              <*> newIORef 0        -- asEmojiCategory
                              <*> newIORef emptyComposer
                              <*> newIORef []       -- asArrivals
+                             <*> newIORef emptyPaneCache
     -- identity already initialized by initCoreRuntime above
     when debugLogging $ logEvent cfg "app.start" []
     -- The stored settings, switches and relays, then the run-only options,

@@ -647,5 +647,5 @@ testSafetyNumberAgrees = do
     say p text = writeIORef (asInputBuf (pSt p)) text >> sendCurrentMessage (pSt p)
     received p text = do
         sessions <- readIORef (cfgSessions (asConfig (pSt p)))
-        histories <- mapM (readIORef . siHistory) (Map.elems sessions)
+        histories <- mapM (historyLines) (Map.elems sessions)
         pure (maybe False (const True) (find (text `isInfixOf`) (concat histories)))

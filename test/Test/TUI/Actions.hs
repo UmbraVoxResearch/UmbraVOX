@@ -96,7 +96,7 @@ testFileLineSendsNothing = do
             after <- length <$> readIORef sent
             draft <- readIORef (asInputBuf st)
             status <- readIORef (asStatusMsg st)
-            history <- maybe (pure []) (readIORef . siHistory) . Map.lookup sid =<< readIORef (cfgSessions cfg)
+            history <- maybe (pure []) (historyLines) . Map.lookup sid =<< readIORef (cfgSessions cfg)
             logged <- readFile logPath
             _ <- evaluate (length logged)
             a <- assertEq "file line: nothing reaches the transport" before after
@@ -142,7 +142,7 @@ testReceivedFilePayload = do
             histRef <- siHistory . (Map.! sid) <$> readIORef (cfgSessions cfg)
             clientSend alice (BC.pack "/file:/home/someone/secret.txt:TOPSECRET")
             clientSend alice (BC.pack "still here")
-            history <- reverse <$> waitLines histRef (200 :: Int)
+            history <- map historyEntryLine . reverse <$> waitLines histRef (200 :: Int)
             let body = drop 2 . dropWhile (/= ']')
             a <- assertEq "file payload: one fixed line, then the next message"
                 [ "Peer: [a file was sent; this version takes no files]", "Peer: still here" ]
@@ -228,7 +228,7 @@ testExportImportUtf8RoundTrip = do
     importOk <- case importDlg2 of
         Just (DlgPrompt _ onPassword) -> onPassword password >> pure True
         _ -> pure False
-    hist <- readIORef (siHistory si)
+    hist <- historyLines si
     status <- readIORef (asStatusMsg st)
     -- Since M40.2 the import status names the canonical path the file was
     -- read from (the containment check of resolveContainedPath), not the
@@ -237,6 +237,6 @@ testExportImportUtf8RoundTrip = do
     finalExists <- doesFileExist path
     if finalExists then removeFile path else pure ()
     a <- assertEq "export/import utf8 prompt flow" True (exportOk && importOk)
-    b <- assertEq "export/import utf8 history restored" msgs hist
+    b <- assertEq "export/import utf8 history restored" (map ("(imported) " ++) msgs) hist
     c <- assertEq "export/import utf8 status" ("Imported " ++ show (length msgs) ++ " msgs from " ++ canon) status
     pure (a && b && c)

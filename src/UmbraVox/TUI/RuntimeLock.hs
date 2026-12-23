@@ -59,6 +59,7 @@ import UmbraVox.TUI.RuntimeReach (resumeNetworking)
 import UmbraVox.TUI.RuntimeRelay (restartRelayRuntime)
 import UmbraVox.TUI.StartupPrivacy (applyStartupPrivacy, startupEnvFromProcess)
 import UmbraVox.TUI.Types
+import UmbraVox.TUI.ChatWrap (emptyPaneCache)
 import UmbraVox.TUI.Draft (dropDrafts)
 
 -- | Shown when there is no identity store to unlock against.
@@ -177,6 +178,7 @@ clearTuiState st = do
     writeIORef (asMenuOpen st) Nothing
     writeIORef (asMenuIndex st) 0
     writeIORef (asChatScroll st) 0
+    writeIORef (asPane st) emptyPaneCache
     writeIORef (asInputScroll st) 0
     writeIORef (asContactScroll st) 0
     writeIORef (asSelectionStart st) Nothing

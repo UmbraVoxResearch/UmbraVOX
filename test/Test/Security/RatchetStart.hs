@@ -179,7 +179,7 @@ historyHas st sid needle = do
     sessions <- readIORef (cfgSessions (asConfig st))
     case Map.lookup sid sessions of
         Nothing -> pure False
-        Just si -> any (needle `isInfixOf`) <$> readIORef (siHistory si)
+        Just si -> any (needle `isInfixOf`) <$> historyLines si
 
 waitFor :: Int -> IO Bool -> IO Bool
 waitFor ms cond = do

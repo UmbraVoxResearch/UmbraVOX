@@ -309,7 +309,7 @@ testClearHistoryYES = do
     let si = case Map.toAscList sessions of
             (entry : _) -> snd entry
             [] -> error "test: expected a session in the map, found none"
-    hist <- readIORef (siHistory si)
+    hist <- historyLines si
     assertEq "clear history YES -> empty" [] hist
 
 testClearHistoryNo :: IO Bool
@@ -324,7 +324,7 @@ testClearHistoryNo = do
     let si = case Map.toAscList sessions of
             (entry : _) -> snd entry
             [] -> error "test: expected a session in the map, found none"
-    hist <- readIORef (siHistory si)
+    hist <- historyLines si
     assertEq "clear history 'no' -> unchanged" ["msg1", "msg2"] hist
 
 testClearHistoryEmpty :: IO Bool
@@ -339,7 +339,7 @@ testClearHistoryEmpty = do
     let si = case Map.toAscList sessions of
             (entry : _) -> snd entry
             [] -> error "test: expected a session in the map, found none"
-    hist <- readIORef (siHistory si)
+    hist <- historyLines si
     assertEq "clear history empty -> unchanged" ["msg1", "msg2"] hist
 
 ------------------------------------------------------------------------

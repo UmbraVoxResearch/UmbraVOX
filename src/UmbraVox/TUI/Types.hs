@@ -4,6 +4,9 @@ module UmbraVox.TUI.Types
     , ContactStatus(..)
     , statusTag
     , SessionInfo(..)
+    , HistoryEntry(..), Author(..), DeliveryState(..)
+    , ownEntry, peerEntry, systemEntry, noteEntry, restoredEntry, importedEntry, entryPrefix, historyEntryLine
+    , historyLines, exportLine
     , SessionCrypto(..)
     , BridgeState(..)
     , Pane(..)
@@ -40,6 +43,7 @@ module UmbraVox.TUI.Types
     ) where
 
 import qualified Data.ByteString as BS
+import UmbraVox.TUI.ChatWrap (PaneCache)
 import Data.IORef (IORef)
 import qualified Data.Map.Strict as Map
 
@@ -50,7 +54,10 @@ import UmbraVox.TUI.Constants (minDropdownW)
 -- Re-export domain types from their new neutral namespaces.
 -- Existing imports of UmbraVox.TUI.Types continue to work unchanged.
 import UmbraVox.App.Types
-    ( ContactStatus(..), statusTag, SessionInfo(..), SessionCrypto(..), BridgeState(..) )
+    ( ContactStatus(..), statusTag, SessionInfo(..), SessionCrypto(..), BridgeState(..)
+    , HistoryEntry(..), Author(..), DeliveryState(..)
+    , ownEntry, peerEntry, systemEntry, noteEntry, restoredEntry, importedEntry, entryPrefix, historyEntryLine
+    , historyLines, exportLine )
 import UmbraVox.App.Config
     ( SessionId, RequestPolicy(..), ReachMode(..), reachModeOf, currentReachMode, PathMode(..), AppConfig(..)
     , PendingRequest(..), IdentityWarning(..) )
@@ -300,6 +307,8 @@ data AppState = AppState
       -- ^ Sessions made on background threads, with the ticket of the
       -- user's connect when there was one.  Only the UI thread takes them
       -- up, and only it changes the selection.
+    , asPane :: !(IORef PaneCache)
+      -- ^ The wrapped rows of the shown conversation ("UmbraVox.TUI.ChatWrap").
     }
 
 -- | A conversation: the peer's fingerprint when known, so that a draft

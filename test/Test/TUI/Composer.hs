@@ -62,7 +62,7 @@ attempt st = do
     handleChat st KeyEnter
     kept <- readIORef (asInputBuf st)
     sessions <- readIORef (cfgSessions (asConfig st))
-    lineCounts <- mapM (fmap length . readIORef . siHistory) (Map.elems sessions)
+    lineCounts <- mapM (fmap length . historyLines) (Map.elems sessions)
     status <- readIORef (asStatusMsg st)
     pure (typed, kept, sum lineCounts, map toLower status)
 
@@ -124,7 +124,7 @@ testNotes = do
         (Map.size sessions, all (("not saved" `isInfixOf`) . siPeerName) (Map.elems sessions))
     writeIORef (asInputBuf st) "remember this"
     sendCurrentMessage st
-    hist <- concat <$> mapM (readIORef . siHistory) (Map.elems sessions)
+    hist <- concat <$> mapM (historyLines) (Map.elems sessions)
     b <- assertEq "one line for one note, none saying saved" (1, False)
         (length (filter ("remember this" `isInfixOf`) hist), any ("[saved]" `isInfixOf`) hist)
     pure (a && b)
@@ -157,7 +157,7 @@ removeRow st sid = modifyIORef' (cfgSessions (asConfig st)) (Map.delete sid)
 sentLines :: AppState -> IO [(String, [String])]
 sentLines st = do
     rows <- Map.elems <$> readIORef (cfgSessions (asConfig st))
-    mapM (\si -> (,) (siPeerName si) . map (drop 1 . dropWhile (/= ']')) <$> readIORef (siHistory si)) rows
+    mapM (\si -> (,) (siPeerName si) . map (drop 1 . dropWhile (/= ']')) <$> historyLines si) rows
 
 testDraftStaysHome :: IO Bool
 testDraftStaysHome = do
@@ -207,7 +207,7 @@ testReconnect = do
     buf <- readIORef (asInputBuf st)
     handleChat st KeyEnter
     rows <- readIORef (cfgSessions (asConfig st))
-    hist <- maybe (pure []) (readIORef . siHistory) (Map.lookup again rows)
+    hist <- maybe (pure []) (historyLines) (Map.lookup again rows)
     assertEq "a reconnect keeps the draft and sends it to the same peer" ("for a", 1) (buf, length hist)
 
 testLockDrops :: IO Bool

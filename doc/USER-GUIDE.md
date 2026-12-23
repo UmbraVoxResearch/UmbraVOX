@@ -321,6 +321,8 @@ above the message box.
 - **Messages are not saved.** When you quit or lock, they are gone.
 - Text you typed and did not send is kept per conversation until you lock or
   quit.
+- Long messages are shown in full, on several rows. Lines that start with
+  `***` are written by UmbraVOX itself, never by the other side.
 - **Private Notes** (Ctrl+N, **Private Notes**) are notes to yourself. They go
   nowhere and are gone when you quit or lock.
 - F2, **Toggle Rich Text** switches text formatting. The buttons below the box

@@ -64,7 +64,7 @@ testSendEmptyBufferNoOp = do
         si = case entries of
             (entry : _) -> snd entry
             [] -> error "test: expected a session in the map, found none"
-    hist <- readIORef (siHistory si)
+    hist <- historyLines si
     assertEq "send empty buffer no-op" 0 (length hist)
 
 -- 3. sendCurrentMessage appends to session history with timestamp format "[HH:MM] You: ..."
@@ -81,7 +81,7 @@ testSendAppendsHistoryWithTimestamp = do
         si = case entries of
             (entry : _) -> snd entry
             [] -> error "test: expected a session in the map, found none"
-    hist <- readIORef (siHistory si)
+    hist <- historyLines si
     -- History is stored as a stack (newest first), so head is the latest
     let ok = case hist of
             (latest:_) ->
@@ -118,7 +118,7 @@ testAddTestSessionEmptyHistory = do
     sessions <- readIORef (cfgSessions cfg)
     case Map.lookup sid sessions of
         Just si -> do
-            hist <- readIORef (siHistory si)
+            hist <- historyLines si
             r1 <- assertEq "addTestSession empty history" [] hist
             r2 <- assertEq "addTestSession peer name" "dave" (siPeerName si)
             r3 <- assertEq "addTestSession no transport" True (case siTransport si of Nothing -> True; _ -> False)
@@ -136,7 +136,7 @@ testAddTestSessionWithHistoryPreloads = do
     sessions <- readIORef (cfgSessions cfg)
     case Map.lookup sid sessions of
         Just si -> do
-            hist <- readIORef (siHistory si)
+            hist <- historyLines si
             assertEq "addTestSessionWithHistory preloads" msgs hist
         Nothing -> do
             putStrLn "  FAIL: addTestSessionWithHistory - session not found"
@@ -158,7 +158,7 @@ testMultipleSendsAccumulate = do
         si = case entries of
             (entry : _) -> snd entry
             [] -> error "test: expected a session in the map, found none"
-    hist <- readIORef (siHistory si)
+    hist <- historyLines si
     -- History is a stack: newest first. We also get loopback "[saved]" entries.
     -- For loopback (no transport), sendToSession adds "[saved]" entries too.
     -- The sendCurrentMessage adds "[HH:MM] You: ..." entries.
@@ -187,7 +187,7 @@ testBulkHistoryAccumulation = do
         si = case entries of
             (entry : _) -> snd entry
             [] -> error "test: expected a session in the map, found none"
-    hist <- readIORef (siHistory si)
+    hist <- historyLines si
     -- Count: 10 "You:" entries + 10 "[saved]" entries from loopback + 100 preloaded
     -- But we only care about total entries that include original 100 + new sends.
     -- The original 100 are "Peer:" entries. New sends add "You:" entries + "[saved]" entries.
@@ -218,7 +218,7 @@ testLoopbackSelfEcho = do
         si = case entries of
             (entry : _) -> snd entry
             [] -> error "test: expected a session in the map, found none"
-    hist <- readIORef (siHistory si)
+    hist <- historyLines si
     -- One note, one line (review R19): no second "[saved]" echo.
     assertEq "loopback: one line, the note" [True] (map ("You: secret note" `isInfixOf`) hist)
 
@@ -236,7 +236,7 @@ testUtf8LoopbackRoundTrip = do
         si = case entries of
             (entry : _) -> snd entry
             [] -> error "test: expected a session in the map, found none"
-    hist <- readIORef (siHistory si)
+    hist <- historyLines si
     let hasYou = any (("You: " ++ msg) `isInfixOf`) hist
     a <- assertEq "utf8 loopback: one line a note" 1 (length hist)
     b <- assertEq "utf8 loopback you history" True hasYou
@@ -253,7 +253,7 @@ testLoopbackSendToSessionEncryptsAndReceives = do
             -- Directly call sendToSession on a loopback (no transport) session
             let dummySenderId = BS.replicate 32 0
             result <- sendToSession dummySenderId si (BC.pack "direct loopback")
-            hist <- readIORef (siHistory si)
+            hist <- historyLines si
             -- The line is the composer's to write (R19: it was written twice).
             assertEq "sendToSession loopback: stored locally, no line of its own"
                 ("SendStoredLocal", []) (show result, hist)
@@ -276,14 +276,14 @@ testOfflineSessionRejectsSend = do
                       Nothing -> error "MessageFlow: initChatSession returned Nothing (impossible with random keys)"
     ref <- newIORef session
     lock <- newMVar ()
-    histRef <- newIORef ["Peer: old message"]
+    histRef <- newIORef [restoredEntry "Peer" "old message"]
     stRef <- newIORef Offline
     oq <- newQueue maxQueueDepth maxMessageAge
     let si = SessionInfo Nothing (RatchetCrypto ref) lock Nothing "restored-offline" histRef stRef oq
     writeIORef (cfgSessions cfg) (Map.singleton sid si)
     let dummySenderId = BS.replicate 32 0
     result <- sendToSession dummySenderId si (BC.pack "must not loop")
-    hist <- readIORef histRef
+    hist <- map historyEntryLine <$> readIORef histRef
     r1 <- assertEq "offline session send rejected" "SendUnavailable" (show result)
     r2 <- assertEq "offline session history unchanged" ["Peer: old message"] hist
     pure (r1 && r2)
