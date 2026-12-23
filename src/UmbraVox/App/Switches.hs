@@ -46,6 +46,7 @@ module UmbraVox.App.Switches
     , parseRequestPolicyName
     , SaveProblem(..)
     , saveNote
+    , withSaveNote
     , loadSwitches
     , storePrivacy
     , storeSwitch
@@ -330,3 +331,10 @@ settingCodes k
     | otherwise = []
   where
     onOffCodes = [("off", 0), ("on", 1)]
+
+-- | A status about a change: a failed save comes first, so that a cut line
+-- still says it.
+withSaveNote :: Either SaveProblem () -> String -> String
+withSaveNote (Left (SaveFailed e)) what =
+    "NOT SAVED: " ++ what ++ " (" ++ e ++ "; a restart would bring back the old setting)"
+withSaveNote r what = what ++ saveNote r

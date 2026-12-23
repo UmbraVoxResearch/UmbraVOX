@@ -134,7 +134,7 @@ testMenuTabLabel = do
     b <- assertEq "MenuHelp label contains F1" True ("F1" `isIn` menuTabLabel MenuHelp)
     c <- assertEq "MenuPrefs label contains F2" True ("F2" `isIn` menuTabLabel MenuPrefs)
     d <- assertEq "MenuIdentity label contains F3" True ("F3" `isIn` menuTabLabel MenuIdentity)
-    e <- assertEq "MenuQuit label contains Q" True ("Q" `isIn` menuTabLabel MenuQuit)
+    e <- assertEq "MenuQuit label promises no key" "Quit" (unwords (words (menuTabLabel MenuQuit)))
     f <- assertEq "MenuContacts label contains F4" True ("F4" `isIn` menuTabLabel MenuContacts)
     g <- assertEq "Contacts rows carry the number of waiting requests"
         ["Add Contact", "Find Nearby", "Contact Requests (3)", "Manage Contacts", "Blocked Contacts"]
@@ -150,7 +150,7 @@ testMenuTabLabel = do
 
 testMenuQuitUnderline :: IO Bool
 testMenuQuitUnderline =
-    assertEq "MenuQuit underline index" (Just 1) (menuTabUnderlineIndex MenuQuit)
+    assertEq "MenuQuit underlines no key" Nothing (menuTabUnderlineIndex MenuQuit)
 
 testDropdownAnchorTracksRightJustifiedTabs :: IO Bool
 testDropdownAnchorTracksRightJustifiedTabs = do

@@ -23,7 +23,7 @@ import UmbraVox.App.DisplayName (checkDisplayName, keepDisplayName)
 import UmbraVox.App.Defaults (mdnsPollIntervalUs)
 import UmbraVox.App.RuntimeLog (logEvent)
 import UmbraVox.App.Shutdown (stopMDNSRuntime)
-import UmbraVox.App.Switches (lanKey, saveNote, storeSwitch)
+import UmbraVox.App.Switches (lanKey, storeSwitch, withSaveNote)
 import UmbraVox.BuildProfile
     ( BuildPluginId(..), pluginEnabled, pluginUnavailableStatus
     )
@@ -59,10 +59,10 @@ toggleMDNSSetting st = do
                 then restartMDNS st
                 else stopMDNSManager st
             logEvent (asConfig st) "settings.mdns" [("enabled", show enabled)]
-            emitStatus st ((if enabled then "Find Nearby ON: your network sees your address, port and a random ID"
-                                else "Find Nearby OFF")
+            emitStatus st $ withSaveNote kept $
+                (if enabled then "Find Nearby ON: address visible to your network, with port and a random ID"
+                 else "Find Nearby OFF")
                 ++ (if ended then "; nearby requests ended" else "")
-                ++ saveNote kept)
 
 restartMDNS :: AppState -> IO ()
 restartMDNS st = do
@@ -120,7 +120,7 @@ togglePersistentStorage st = do
                     enabled <- readIORef (cfgDBEnabled (asConfig st))
                     if enabled
                         then emitStatus st ("Persistent storage enabled and applied (" ++ show restored ++ " restored)")
-                        else emitStatus st "Persistent storage unavailable; still ephemeral"
+                        else emitStatus st "NOT SAVED: persistent storage unavailable"
                     logEvent (asConfig st) "settings.db_enabled" [("enabled", show enabled)]
 
 closeCurrentDB :: AppState -> IO ()
@@ -149,7 +149,7 @@ setDisplayName st name = do
     writeIORef (cfgDisplayName (asConfig st)) name
     kept <- keepDisplayName (asConfig st)
     logEvent (asConfig st) "settings.display_name" [("updated", "true")]
-    emitStatus st ("Display name changed" ++ either (\e -> " (NOT SAVED: " ++ e ++ ")") (const "") kept)
+    emitStatus st (either (\e -> "NOT SAVED: display name changed (" ++ e ++ ")") (const "Display name changed") kept)
 
 applyDBPath :: AppState -> String -> IO ()
 applyDBPath st val = do
@@ -165,7 +165,7 @@ applyDBPath st val = do
                     enabled <- readIORef (cfgDBEnabled (asConfig st))
                     if enabled
                         then emitStatus st ("Database path updated and applied (" ++ show restored ++ " restored)")
-                        else emitStatus st "Database path update failed; switched to ephemeral mode"
+                        else emitStatus st "NOT SAVED: database path failed; switched to ephemeral mode"
                 else emitStatus st "Database path updated"
             logEvent (asConfig st) "settings.db_path" [("path", val)]
 

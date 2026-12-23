@@ -109,7 +109,7 @@ func (r *tnRun) acceptRequest(x, y string, fps map[string]string) bool {
 	if !r.step(y+" accepts "+x+"'s request", tt.Press("Contact Request", "Accept")) {
 		return false
 	}
-	if !r.step(y+" reports "+x+" accepted", tt.WaitText("as a contact", 30*time.Second)) {
+	if !r.step(y+" reports "+x+" accepted", tt.WaitText("UNVERIFIED: ", 30*time.Second)) {
 		return false
 	}
 	r.check(y+"'s acceptance message says UNVERIFIED and to compare the fingerprint, in full",
@@ -122,7 +122,7 @@ func (r *tnRun) acceptRequest(x, y string, fps map[string]string) bool {
 // unverified and how to verify it, whatever the order of the two.
 func acceptWarning(screen string) error {
 	status := testnet.LastLines(screen, 3)
-	for _, want := range []string{"UNVERIFIED", "compare the fingerprint"} {
+	for _, want := range []string{"UNVERIFIED", "compare fingerprint"} {
 		if !strings.Contains(status, want) {
 			return fmt.Errorf("%q is cut from the status: %q", want, strings.TrimSpace(status))
 		}

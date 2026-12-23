@@ -496,7 +496,7 @@ sendCurrentMessage st = do
           Just (sid, si)
             -- A file line holds a local path; no file is sent (attachments
             -- are outside the MVP), so the line never leaves as text either.
-            | isPfx "/file " buf -> setStatusLocal st "UmbraVOX sends no files: nothing was sent"
+            | isPfx "/file " buf || isPfx "/file:" buf -> setStatusLocal st "UmbraVOX sends no files: nothing was sent"
             | otherwise -> do
                 refusal <- rowBlock st (Just (sid, si))
                 maybe (sendText st sid sid' si buf) (setStatusLocal st) refusal
@@ -539,7 +539,7 @@ addSecureNotes st = do
         [] -> addLoopbackSession (asConfig st) privateNotesName
     selectSession st sid
     writeIORef (asFocus st) ChatPane
-    setStatusLocal st "Private Notes: for this run only, not saved"
+    setStatusLocal st "NOT SAVED: Private Notes last this run only"
 
 -- | The one row of the notes (R19, REV-D3).
 privateNotesName :: String

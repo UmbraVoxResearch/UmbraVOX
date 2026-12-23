@@ -116,7 +116,14 @@ testFileLineInNotes = do
     sendCurrentMessage st
     draft <- readIORef (asInputBuf st)
     status <- readIORef (asStatusMsg st)
-    assertEq "file line in the notes: kept, refused" ("/file /nowhere/at/all", noFilesStatus) (draft, status)
+    a <- assertEq "file line in the notes: kept, refused" ("/file /nowhere/at/all", noFilesStatus) (draft, status)
+    writeIORef (asInputBuf st) "/file:/nowhere/at/all"
+    writeIORef (asStatusMsg st) ""
+    sendCurrentMessage st
+    draft2 <- readIORef (asInputBuf st)
+    status2 <- readIORef (asStatusMsg st)
+    b <- assertEq "the colon form: the same refusal" ("/file:/nowhere/at/all", noFilesStatus) (draft2, status2)
+    pure (a && b)
 
 -- | A "/file:" payload of an older or hostile peer: one fixed line, no
 -- path, no contents, and the next message still arrives.

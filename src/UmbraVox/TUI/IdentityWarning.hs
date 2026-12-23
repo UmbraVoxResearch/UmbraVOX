@@ -57,14 +57,14 @@ noteMismatch cfg mismatches at e =
         logEvent cfg "connect.identity_mismatch" [("at", clean at)]
         modifyIORef' mismatches ((at, claimed) :)
 
--- | After a later route reached the pinned identity: the words to add to
+-- | After a later route reached the pinned identity: the words to put before
 -- the status (no dialog).
 mismatchNotice :: MismatchLog -> IO String
 mismatchNotice mismatches = do
     seen <- readIORef mismatches
     pure $ if null seen then "" else
-        " (another identity answered at " ++ intercalate ", " (map (clean . fst) (reverse seen))
-        ++ " and was not used)"
+        "WARNING: another identity answered at " ++ intercalate ", " (map (clean . fst) (reverse seen))
+        ++ " and was not used. "
 
 -- | No route reached the pinned identity: the warning when another identity
 -- answered somewhere, else @fallback@.  @g@ is the dial's lock generation.

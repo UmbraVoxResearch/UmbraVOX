@@ -676,9 +676,9 @@ func checkPanelTexts(t *testing.T) {
 		t.Error("CapIdentityExport no longer allowed outside the strict profile")
 	}
 	lacks(t, "src/UmbraVox/TUI/RuntimeSettings.hs",
-		`"`+StatusLANOn+`: your network sees your address, port and a random ID"`, `"`+StatusLANOff+`"`)
+		`"`+StatusLANOn+`: address visible to your network, with port and a random ID"`, `"`+StatusLANOff+`"`)
 	lacks(t, "src/UmbraVox/TUI/RuntimeCommand.hs",
-		`"`+StatusDHTOn+` port "`, `"`+StatusDHTOff+`"`)
+		`"Nodes see your address: `+StatusDHTOn+` port "`, `"`+StatusDHTOff+`"`)
 	lacks(t, "src/UmbraVox/TUI/Contacts/Nearby.hs", `"Find Nearby is on. Found: "`, `"Nearby User"`,
 		`"At: " ++ safeText 40 (mdnsIP p) ++ " port " ++ show (mdnsPort p)`, `"View " ++ show n`)
 }
@@ -743,7 +743,7 @@ func checkNetworkTexts(t *testing.T) {
 	if !strings.Contains(network, `"Request sent #" ++ show sid ++ " with a contact card to "`) {
 		t.Error("RuntimeNetwork.hs lacks the request-sent status")
 	}
-	lacks(t, "src/UmbraVox/TUI/Requests.hs", `("Accepted " ++ shortFingerprint fp ++ " as a contact (UNVERIFIED); "`)
+	lacks(t, "src/UmbraVox/TUI/Requests.hs", `Right "UNVERIFIED: compare fingerprint"`)
 	session := source(t, "src/UmbraVox/TUI/Actions/Session.hs")
 	if !strings.Contains(session, `"  [Your request was accepted: you are now contacts \`) {
 		t.Error("Session.hs: the acceptance line changed")

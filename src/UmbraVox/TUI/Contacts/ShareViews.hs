@@ -119,4 +119,4 @@ copyLink st card = do
     putStr (clipboardSequence (ctLink card))
     hFlush stdout
     applyRuntimeEvents st
-        [ EventSetStatus "Link sent to the terminal; other programs may see it" ]
+        [ EventSetStatus "Others may see the link: it was sent to the terminal" ]

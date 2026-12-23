@@ -10,7 +10,6 @@ module UmbraVox.TUI.Render
     , messagesSavedFlag, lockScreenLines, menuBarFill
     ) where
 
-import Control.Applicative ((<|>))
 import Control.Monad (forM_, when)
 import Data.Bits (shiftR, (.&.))
 import qualified Data.ByteString as BS
@@ -862,15 +861,15 @@ statusBarTags identityStored messagesSaved richEnabled privacy nSessions discCou
     rich = if richEnabled then "RICH" else "PLAIN"
 
 -- | One status line of exactly @width@ columns: the fullest tags that leave
--- the message whole, else (a long message) its first 30 columns at least.  A
--- cut message ends in an ellipsis, so the cut shows.
+-- the message whole, else the shortest (the privacy tag, never dropped): the
+-- message wins over the tags.  A cut message ends in an ellipsis, so the cut
+-- shows.
 statusBarText :: Int -> String -> [String] -> String
 statusBarText width left tags =
     padR width (shown ++ replicate gap ' ' ++ tag ++ " ")
   where
     fits need t = need + displayWidth t + 2 <= width
-    tag = fromMaybe (last tags) $
-        find (fits (displayWidth left)) tags <|> find (fits (min 30 (displayWidth left))) tags
+    tag = fromMaybe (last tags) (find (fits (displayWidth left)) tags)
     room = max 0 (width - displayWidth tag - 2)
     shown
         | displayWidth left <= room = left

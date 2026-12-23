@@ -91,7 +91,7 @@ store file because of a wrong passphrase.
 ## 4. The screen
 
 - **Top: menu bar.** Press F1 Help, F2 Prefs, F3 Identity, F4 Contacts, or
-  click a title. Click **Q Quit** to quit. F5 opens **Privacy and
+  click a title. Click **Quit** to quit. F5 opens **Privacy and
   Connectivity**.
 - **Left: conversations,** with your own fingerprint and key information
   below. (F3, **Toggle Key Info** hides or shows that panel.)
@@ -355,7 +355,7 @@ reads it again.
   are lost.
 - **Offline** (F5, **o**): stops the network only. Your identity stays
   unlocked.
-- **Quit** (Ctrl+Q, or click **Q Quit**): ends the program.
+- **Quit** (Ctrl+Q, or click **Quit**): ends the program.
 
 Lock cannot promise that no copy of a secret is left in memory, swap or your
 terminal's scrollback. When you leave the computer, quit, and clear the

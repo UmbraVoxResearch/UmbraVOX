@@ -64,7 +64,7 @@ import System.Timeout (timeout)
 
 import UmbraVox.App.RuntimeLog (logEvent)
 import UmbraVox.App.Shutdown (epochCurrent, networkEpoch, refuseStale, stopRelayRuntime)
-import UmbraVox.App.Switches (maxConfiguredRelays, saveNote, storeRelays)
+import UmbraVox.App.Switches (maxConfiguredRelays, storeRelays, withSaveNote)
 import UmbraVox.Crypto.ConstantTime (constantEq)
 import UmbraVox.Identity.Card (ContactCard(..))
 import UmbraVox.Identity.CardLease (identityStoreLiveCardToken)
@@ -241,7 +241,7 @@ applyRelaySetting st ik raw = do
             peers <- Map.keys <$> readIORef (cfgSessionPeers (asConfig st))
             mapM_ (sendRelayNotice (asConfig st)) peers
             logEvent (asConfig st) "settings.relays" [("count", show (length entries))]
-            emitStatus st (show (length entries) ++ " relay(s) configured and applied" ++ saveNote saved)
+            emitStatus st (withSaveNote saved (show (length entries) ++ " relay(s) configured and applied"))
     specs = filter (not . null) (map trim (splitOn raw))
     splitOn str = case break (== ',') str of
         (a, ',' : rest) -> a : splitOn rest

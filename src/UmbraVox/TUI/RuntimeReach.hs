@@ -57,7 +57,7 @@ import UmbraVox.App.Nearby (nearbyRemaining, startNearbyRequests, stopNearbyRequ
 import UmbraVox.App.RuntimeLog (logEvent)
 import UmbraVox.App.Shutdown (closeRequestsWhere, closeTaken, lockedRefused, takeSessions)
 import UmbraVox.App.Switches
-    ( SaveProblem(..), dhtKey, findableKey, lanKey, requestsKey, relayOnlyKey, requestPolicyName, saveNote
+    ( SaveProblem(..), dhtKey, findableKey, lanKey, requestsKey, relayOnlyKey, requestPolicyName, withSaveNote
     , storePathMode, storePrivacy, storeSettings )
 import UmbraVox.BuildProfile
     ( BuildPluginId(..), buildSupportsDiscovery, pluginEnabled, pluginUnavailableStatus )
@@ -97,7 +97,7 @@ toggleNearbyRequests st = do
             stopNearbyRequests cfg
             status st "Nearby requests OFF"
         else startNearbyRequests cfg >>= status st . either id (const
-            "Nearby requests ON for 10 min: devices on your network can get your identity")
+            "Nearby requests ON: identity open to devices on your network, 10 min")
 
 -- | The Privacy panel's entry 2: relay-only off <-> on.  Without a relay
 -- it is refused and nothing changes.
@@ -130,16 +130,17 @@ applyFromPanel st change what
     | otherwise = do
         wasRelayOnly <- readIORef (cfgRelayOnly (asConfig st))
         r <- change
-        kept <- stillOn (asConfig st) wasRelayOnly
+        (lead, kept) <- stillOn (asConfig st) wasRelayOnly
         status st $ case r of
             Left e -> e
-            Right (n, note) -> what
+            Right (n, note) -> (if null note then "" else "NOT SAVED: ") ++ lead ++ what
                 ++ (if n > 0 then "; " ++ show n ++ " session(s) closed" else "")
                 ++ kept ++ note
 
--- | What a change left running: relay-only turns the DHT and LAN off;
--- any other change is named as that change only, with what is still on.
-stillOn :: AppConfig -> Bool -> IO String
+-- | What a change left running, as (words before the change, words after
+-- it).  Relay-only turns the DHT and LAN off; any other change names first
+-- what is still published or on, so that a cut line keeps it.
+stillOn :: AppConfig -> Bool -> IO (String, String)
 stillOn cfg wasRelayOnly = do
     relayOnly <- readIORef (cfgRelayOnly cfg)
     dht <- readIORef (cfgWantDHT cfg)
@@ -147,9 +148,9 @@ stillOn cfg wasRelayOnly = do
     requests <- readIORef (cfgRequestPolicy cfg)
     let names = [ "Internet discovery" | dht ] ++ [ "Find Nearby" | lan ]
     pure $ if relayOnly /= wasRelayOnly
-        then if relayOnly then "; DHT and LAN off" else ""
-        else (if dht && requests == RequestsCard then "; publishing under your card's slot" else "")
-            ++ (if null names then "" else ". Only that changed; still on: " ++ intercalate ", " names)
+        then ("", if relayOnly then "; DHT and LAN off" else "")
+        else ((if dht && requests == RequestsCard then "Publishing under your card's slot. " else "")
+            ++ (if null names then "" else "Still on: " ++ intercalate ", " names ++ ". "), "")
 
 -- | Select who may send a request and keep it; 'Right' with the number of
 -- requests and sessions the change closed, 'Left' with the reason when
@@ -254,9 +255,9 @@ savePrivacyOff cfg policy relayOnly = storeSettings cfg
     [ (requestsKey, requestPolicyName policy), (relayOnlyKey, onOffName relayOnly)
     , (dhtKey, "off"), (lanKey, "off"), (findableKey, "off") ]
 
--- | The status note when the save failed; nothing for "no store".
+-- | The end of the status when the save failed; nothing for "no store".
 failedNote :: Either SaveProblem () -> String
-failedNote r@(Left (SaveFailed _)) = saveNote r
+failedNote (Left (SaveFailed e)) = " (" ++ e ++ "; a restart would bring back the old setting)"
 failedNote _ = ""
 
 -- | The path setting as the panel shows it.
@@ -275,8 +276,8 @@ togglePathMode st = do
     saved <- storePathMode cfg new
     nudgeRelayRuntime cfg
     relayOnly <- readIORef (cfgRelayOnly cfg)
-    status st ("Path: " ++ pathModeLabel new
-        ++ (if relayOnly then " (relay-only stays relays only)" else "") ++ saveNote saved)
+    status st (withSaveNote saved ("Path: " ++ pathModeLabel new
+        ++ (if relayOnly then " (relay-only stays relays only)" else "")))
 
 -- | Go offline (owner decision 2026-12-18, "Slider review findings" 4):
 -- every session closed, no listener, no dial, no relay, DHT and LAN paused.

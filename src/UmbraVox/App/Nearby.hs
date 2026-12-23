@@ -179,8 +179,8 @@ gaveLine :: AppConfig -> String -> IO String
 gaveLine cfg source = do
     n <- atomicModifyIORef' (ksNearbyGiven (cfgKnock cfg)) (\c -> (c + 1, c + 1))
     pure $ if n == 1
-        then "A device at " ++ addressKey source ++ " asked and got your identity; no request followed"
-        else show n ++ " times a device got your identity with no request (last: " ++ addressKey source ++ ")"
+        then "A device got your identity, no request followed: " ++ addressKey source
+        else "Devices got your identity " ++ show n ++ " times with no request (last: " ++ addressKey source ++ ")"
 
 -- | The IDs found nearby: on, seen lately, at a local address, newest
 -- first.  Nothing about them is authenticated.

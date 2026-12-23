@@ -496,7 +496,7 @@ testCardSlot = do
                                         ++ "(Alice's stays)") (True, 1)
                                 ("Blocked" `isInfixOf` answer, stillOne)
                             , assertEq "accepting: the holder's row becomes accepted through the circuit" True
-                                (isJust' aliceAccepted && "Accepted" `isInfixOf` accepted)
+                                (isJust' aliceAccepted && "UNVERIFIED" `isInfixOf` accepted)
                             , assertEq "the card's slot is parked again after the joins" True reparked ]
                         pure (aliceSessions && and checks)
         _ -> do

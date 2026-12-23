@@ -53,7 +53,7 @@ import UmbraVox.TUI.RuntimeFindable (toggleFindable)
 import UmbraVox.TUI.RuntimeReach
     (toggleNearbyRequests, toggleOffline, togglePathMode, toggleRelayOnly, toggleRequestPolicy)
 import UmbraVox.TUI.RuntimeLock (askResetPassphrase, lockApp, lockedStatus)
-import UmbraVox.App.Switches (dhtKey, findableKey, saveNote, storeSettings, storeSwitch)
+import UmbraVox.App.Switches (dhtKey, findableKey, storeSettings, storeSwitch, withSaveNote)
 import UmbraVox.App.Startup
     ( refreshPackagedPluginCatalog
     , refreshTransportProviderCatalog
@@ -448,7 +448,7 @@ toggleDiscoverySource st src = do
                     writeIORef (cfgWantDHT cfg) False
                     writeIORef (cfgFindable cfg) False
                     kept <- storeSettings cfg [(dhtKey, "off"), (findableKey, "off")]
-                    applyRuntimeEvents st [EventSetStatus ("Internet discovery OFF" ++ saveNote kept)]
+                    applyRuntimeEvents st [EventSetStatus (withSaveNote kept "Internet discovery OFF")]
                 else do
                     -- MVP-NET-DHT: starts the Noise IK node with the
                     -- presence announce hook installed.
@@ -461,9 +461,9 @@ toggleDiscoverySource st src = do
                             mEntry <- dhtBootstrapEntry st
                             writeIORef (cfgWantDHT cfg) True
                             kept <- storeSwitch cfg dhtKey True
-                            applyRuntimeEvents st [EventSetStatus
-                                ("Internet discovery ON, port " ++ show port ++ ": nodes see your address"
-                                 ++ maybe "" ("; bootstrap entry: " ++) mEntry ++ saveNote kept)]
+                            applyRuntimeEvents st [EventSetStatus (withSaveNote kept
+                                ("Nodes see your address: Internet discovery ON, port " ++ show port
+                                 ++ maybe "" ("; bootstrap entry: " ++) mEntry))]
         else do
             modifyIORef' (cfgDiscoverySources cfg) $ \s ->
                 if Set.member src s then Set.delete src s else Set.insert src s

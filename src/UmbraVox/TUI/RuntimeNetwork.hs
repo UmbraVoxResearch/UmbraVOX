@@ -475,7 +475,7 @@ cardDirect st asked card fp g mismatches deadline = go Nothing
                 current <- epochCurrent cfg g
                 when current (announceSession st asked sid)
                 notice <- mismatchNotice mismatches
-                emitStatusIfCurrent st g (cardRequestStatus fp via sid ++ notice)
+                emitStatusIfCurrent st g (notice ++ cardRequestStatus fp via sid)
                 pure Nothing
 
 -- | An outbound handshake under the time an inbound one has: an old address
@@ -520,7 +520,7 @@ cardViaRelays st asked card fp g relays mismatches = do
             current <- epochCurrent cfg g
             when current (announceSession st asked sid)
             notice <- mismatchNotice mismatches
-            emitStatusIfCurrent st g (cardRequestStatus fp lbl sid ++ notice)
+            emitStatusIfCurrent st g (notice ++ cardRequestStatus fp lbl sid)
         Right (Left why) -> do
             logEvent cfg "connect.card.relay.failed" [("reason", why)]
             dropLookup cfg (cardLookupKey card)
@@ -671,8 +671,8 @@ dialAtAddress st g at ik h mPort mNearby = do
     let refused :: PinMismatch -> IO a
         refused (PinMismatch claimed) = do
             raiseIdentityWarning st g fps addr claimed
-            throwIO (userError ("WARNING: the identity at " ++ addr
-                ++ " is not the contact pinned there (its key changed, or someone else answers): refused"))
+            throwIO (userError ("WARNING: identity changed at " ++ addr
+                ++ ": not the contact pinned there (its key changed, or someone else answers): refused"))
         pinnedOne fp session = (session, Right fp)
         -- A nearby request (A8) knocks with the announced ID.
         checked accept = maybe (handshakeInitiatorChecked at ik accept)
@@ -810,7 +810,8 @@ connectAddress st h mPort = do
         current <- epochCurrent cfg g
         when current $ do
             announceSession st asked sid
-            emitStatus st ("Connected #" ++ show sid ++ " via " ++ transportPeerLabel (anyInfo at) ++ note)
+            emitStatus st ((if null note then "" else "UNVERIFIED: ")
+                ++ "Connected #" ++ show sid ++ " via " ++ transportPeerLabel (anyInfo at) ++ note)
         ) `catch` (\(e :: SomeException) -> do
             logEvent cfg "transport.connect.failed"
                 ([("host", h)] ++ portField ++ [("provider", runtimeProviderLabel), ("reason", renderRuntimeError e)])
@@ -1464,8 +1465,8 @@ dialContactAt st asked mismatches g fp deadline e rest = do
         Right (sid, endpoint) -> do
             when current (announceSession st asked sid)
             notice <- mismatchNotice mismatches
-            emitStatusIfCurrent st g ("Connected #" ++ show sid ++ " to " ++ shortFingerprint fp
-                ++ " via " ++ endpoint ++ notice)
+            emitStatusIfCurrent st g (notice ++ "Connected #" ++ show sid ++ " to " ++ shortFingerprint fp
+                ++ " via " ++ endpoint)
             pure Nothing
         Left (ex :: SomeException)
             | isStaleWork ex -> Nothing <$ logEvent cfg "connect.contact.ignored" [("reason", "lock")]
@@ -1494,7 +1495,7 @@ joinContactRelays st asked g fp relays failed mismatches = do
             current <- epochCurrent cfg g
             when current (announceSession st asked sid)
             notice <- mismatchNotice mismatches
-            emitStatusIfCurrent st g ("Connected to " ++ shortFingerprint fp ++ " via " ++ lbl ++ notice)
+            emitStatusIfCurrent st g (notice ++ "Connected to " ++ shortFingerprint fp ++ " via " ++ lbl)
         Right (Left reason) -> do
             logEvent cfg "transport.contact.relay.failed" [("reason", reason)]
             let Fingerprint fpb = fp

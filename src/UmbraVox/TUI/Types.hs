@@ -67,11 +67,10 @@ menuTabLabel MenuHelp     = " F1 Help "
 menuTabLabel MenuPrefs    = " F2 Prefs "
 menuTabLabel MenuIdentity = " F3 Identity "
 menuTabLabel MenuContacts = " F4 Contacts "
-menuTabLabel MenuQuit     = " Q Quit "
+menuTabLabel MenuQuit     = "  Quit  "
 
 menuTabUnderlineIndex :: MenuTab -> Maybe Int
-menuTabUnderlineIndex MenuQuit = Just 1
-menuTabUnderlineIndex _        = Nothing
+menuTabUnderlineIndex _ = Nothing
 
 -- | Every menu item with the command it runs: one list per tab, so the
 -- rendered label and the dispatched command can never disagree.  The

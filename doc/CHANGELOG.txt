@@ -1,3 +1,9 @@
+Warnings stay readable in the status bar (2026-12-23; UNRELEASED)
+- A message now wins over the tags beside it, and its warning comes first
+  (UNVERIFIED, NOT SAVED, "Nodes see your address"). After Accept at 132
+  columns the words "UNVERIFIED" and "compare the fingerprint" were cut off.
+- The menu says "Quit"; the underlined Q was never a key.
+
 Files and the old Browse dialog removed, user guide in the package (2026-12-23; UNRELEASED)
 - Security: file sending is removed. "/file" sent the full path of the file,
   with home folder and user name, to the peer, and the contents were discarded

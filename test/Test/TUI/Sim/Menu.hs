@@ -186,7 +186,7 @@ testMenuMouseClickTab :: IO Bool
 testMenuMouseClickTab = do
     st <- mkTestState
     -- 40x120 test layout with 4 tabs: Help tab starts further right.
-    -- Tabs: " F1 Help " " F2 Prefs " " F3 Identity " " F4 Contacts " " Q Quit "
+    -- Tabs: " F1 Help " " F2 Prefs " " F3 Identity " " F4 Contacts " "  Quit  "
     handleNormal st (KeyMouseLeft 1 66)
     m <- readIORef (asMenuOpen st)
     assertEq "mouse click tab opens menu" (Just MenuHelp) m

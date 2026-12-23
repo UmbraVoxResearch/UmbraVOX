@@ -31,7 +31,7 @@ import UmbraVox.App.Defaults (requestLifetimeSeconds)
 import UmbraVox.App.RuntimeLog (logEvent)
 import UmbraVox.App.Shutdown (closeRequestSession, closeRequestsWhere)
 import UmbraVox.Chat.Session (ChatSession)
-import UmbraVox.Identity.Pin (Fingerprint(..), identityFingerprint, shortFingerprint)
+import UmbraVox.Identity.Pin (Fingerprint(..), identityFingerprint)
 import UmbraVox.App.Startup (acceptPersistentContact, syncContactsFromStore)
 import UmbraVox.Identity.Store
     (BlockedKey(..), ContactState(..), StoredContact(..), identityStoreBlock)
@@ -83,10 +83,10 @@ acceptRequest cfg sid = do
                     -- once it has read that we accepted it.
                     sendAcceptNotice cfg sid
                     sendRelayNotice cfg sid
-                    held <- length <$> readIORef (siHistory (prSession r))
                     logEvent cfg "request.accepted" [("session_id", show sid)]
-                    pure (Right ("Accepted " ++ shortFingerprint fp ++ " as a contact (UNVERIFIED); "
-                        ++ show held ++ " held message(s) shown; compare the fingerprint to verify"))
+                    -- Short enough to be whole at 80 columns beside the
+                    -- privacy tag; the chat shows who and what was held.
+                    pure (Right "UNVERIFIED: compare fingerprint")
 
 -- | The contact an accepted request becomes: no name, no endpoint, no
 -- capability or relay, accepted, not verified.

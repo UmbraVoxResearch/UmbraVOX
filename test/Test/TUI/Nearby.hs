@@ -283,8 +283,8 @@ testSettingRules = do
     a <- assertEq "nearby requests need Find Nearby" True (either (const True) (const False) refused)
     lines' <- forM [1 :: Int .. 3] $ \_ -> gaveLine cfg "tcp:192.168.1.7:5"
     b <- assertEq "one line with a count, our own text" (True, True)
-        ( "A device at 192.168.1.7 asked and got your identity" `isInfixOf` concat (take 1 lines')
-        , "3 times a device got your identity" `isInfixOf` (lines' !! 2) )
+        ( "A device got your identity, no request followed: 192.168.1.7" == concat (take 1 lines')
+        , "Devices got your identity 3 times" `isInfixOf` (lines' !! 2) )
     pure (a && b)
 
 -- | L22-05: a device that takes our reply and hangs up is reported.
@@ -411,5 +411,5 @@ testRequestsOnly = do
     b <- assertEq "none: no card publication, no parked slot" (Just "requests are not set to card", True)
         (either Just (const Nothing) published, isNothing parked)
     c <- assertEq "the status names what is still on" True
-        ("still on: Internet discovery, Find Nearby" `isInfixOf` said)
+        ("Still on: Internet discovery, Find Nearby. " `isInfixOf` said)
     pure (a && b && c)

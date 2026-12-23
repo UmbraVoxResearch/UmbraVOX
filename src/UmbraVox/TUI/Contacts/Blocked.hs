@@ -81,4 +81,4 @@ unblock st fp = whileBlocked st fp $ \(store, key) -> do
         Left e -> setStatus st ("Unblock failed: " ++ show e)
         Right () -> do
             logEvent (asConfig st) "contact.unblocked" []
-            setStatus st ("Unblocked " ++ shortFingerprint fp ++ ": not a contact, not verified")
+            setStatus st ("Not verified, not a contact: unblocked " ++ shortFingerprint fp)

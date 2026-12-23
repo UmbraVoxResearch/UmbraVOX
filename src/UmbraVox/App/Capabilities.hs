@@ -95,7 +95,7 @@ capabilityRefusal cap = case cap of
     CapBridge ->
         "Bridge chats are not available in the strict profile (external bridges follow the first MVP)"
     CapStorageSettings ->
-        "Message storage settings are not available in this build: messages are live only and not saved"
+        "Messages are NOT SAVED (live only): no storage settings in this build"
     CapPluginSettings ->
         "Plugin settings are not available in the strict profile"
     CapDNSDiscovery ->

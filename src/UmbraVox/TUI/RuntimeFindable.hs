@@ -14,7 +14,7 @@ import Data.IORef (readIORef, writeIORef)
 import Data.Time.Clock.POSIX (getPOSIXTime)
 
 import UmbraVox.App.RuntimeLog (logEvent)
-import UmbraVox.App.Switches (findableKey, saveNote, storeSwitch)
+import UmbraVox.App.Switches (findableKey, storeSwitch, withSaveNote)
 import UmbraVox.Network.DHT (DHTState(..))
 import UmbraVox.Network.DHT.SelfAnnounce (announceRound)
 import UmbraVox.Network.DHT.Service (DHTService(..))
@@ -69,8 +69,9 @@ setFindable st on = do
     if on
         then do
             when dht (announceNow cfg)
-            status st ((if dht then "Findable on: asking nodes to check this device's DHT port"
-                        else "Findable on: takes effect when Internet discovery is on") ++ saveNote kept)
+            status st (withSaveNote kept
+                (if dht then "Findable on: asking nodes to check this device's DHT port"
+                 else "Findable on: takes effect when Internet discovery is on"))
         else do
             -- A new key: what others hold no longer answers, and goes
             -- stale.
@@ -78,8 +79,8 @@ setFindable st on = do
             restarted <- if was && dht && not offline
                 then stopDHTParticipation st >> startDHTParticipation st
                 else pure (Right ())
-            status st (either ("Findable off; DHT restart failed: " ++)
-                (const "Findable off: others may keep the address about an hour") restarted ++ saveNote kept)
+            status st (withSaveNote kept (either ("Findable off; DHT restart failed: " ++)
+                (const "Findable off: address may remain for about an hour") restarted))
 
 announceNow :: AppConfig -> IO ()
 announceNow cfg = do

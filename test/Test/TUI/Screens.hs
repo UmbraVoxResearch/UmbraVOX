@@ -38,7 +38,7 @@ runTests = do
     putStrLn "Test.TUI.Screens"
     putStrLn (replicate 40 '-')
     results <- sequence
-        [ testMainScreen, testDialogs, testTooSmall, testHostile, testStatusBar, testSettingsRows
+        [ testMainScreen, testDialogs, testTooSmall, testHostile, testStatusBar, testStatusMessages, testSettingsRows
         , testSettingsClickScrolled
         , testMenus, testNewScreens ]
     pure (and results)
@@ -245,6 +245,79 @@ testStatusBar = do
     d <- assertEq "the version goes first, the identity wording stays where it fits" True
         ("IDENTITY NOT STORED" `isInfixOf` line 132 " Ready")
     pure (a && b && c && d)
+
+-- | The status messages that warn (identity, verification, address
+-- exposure, data not saved, something still on): the warning is what an
+-- 80-column line keeps.  Each is (source file, its words there, a line it
+-- makes, the warning that must show).
+safetyMessages :: [(FilePath, String, String, String)]
+safetyMessages =
+    [ (tui "Requests.hs", accepted, accepted, accepted)
+    , (tui "RuntimeNetwork.hs", "\"WARNING: identity changed at \"",
+        "Failed: WARNING: identity changed at 192.168.100.200:19000", "WARNING: identity changed")
+    , (tui "RuntimeNetwork.hs", "\"UNVERIFIED: \"",
+        "UNVERIFIED: Connected #12 via 192.168.100.200:19000 (3dcd13aa: pinned on first use)", "UNVERIFIED")
+    , (tui "IdentityWarning.hs", "\"WARNING: contact identity changed: ",
+        "WARNING: contact identity changed: another identity answered at 192.168.1.2; refused",
+        "WARNING: contact identity changed")
+    , (tui "IdentityWarning.hs", "\"WARNING: another identity answered at \"",
+        "WARNING: another identity answered at 192.168.1.2 and was not used. Connected to 3dcd13aa",
+        "another identity answer")
+    , ("src/UmbraVox/App/Nearby.hs", "\"A device got your identity, no request followed: \"",
+        "A device got your identity, no request followed: 192.168.100.200", "got your identity")
+    , (tui "RuntimeReach.hs", "\"Nearby requests ON: identity open to devices",
+        "Nearby requests ON: identity open to devices on your network, 10 min", "identity open")
+    , (tui "RuntimeReach.hs", "\"Publishing under your card's slot. \"",
+        "Publishing under your card's slot. Still on: Internet discovery. REQUESTS: CARD",
+        "Publishing under your card's slot")
+    , (tui "RuntimeReach.hs", "\"Still on: \"",
+        "Still on: Internet discovery, Find Nearby. REQUESTS: NONE: only your contacts", "Still on: Internet")
+    , (tui "RuntimeSettings.hs", "\"Find Nearby ON: address visible to your network",
+        "Find Nearby ON: address visible to your network, with port and a random ID", "address visible")
+    , (tui "RuntimeSettings.hs", "\"NOT SAVED: display name changed (\"",
+        "NOT SAVED: display name changed (disk full)", "NOT SAVED")
+    , (tui "RuntimeSettings.hs", "\"NOT SAVED: persistent storage unavailable\"",
+        "NOT SAVED: persistent storage unavailable", "NOT SAVED")
+    , (tui "RuntimeSettings.hs", "\"NOT SAVED: database path failed",
+        "NOT SAVED: database path failed; switched to ephemeral mode", "NOT SAVED")
+    , ("src/UmbraVox/App/Switches.hs", "\"NOT SAVED: \"",
+        "NOT SAVED: Internet discovery OFF (disk full; a restart would bring back the old setting)", "NOT SAVED")
+    , (tui "RuntimeCommand.hs", "\"Nodes see your address: Internet discovery ON, port \"",
+        "Nodes see your address: Internet discovery ON, port 6881", "Nodes see your address")
+    , (tui "RuntimeFindable.hs", "\"Findable off: address may remain",
+        "Findable off: address may remain for about an hour", "address may remain")
+    , (tui "Contacts/ShareViews.hs", "\"Others may see the link",
+        "Others may see the link: it was sent to the terminal", "Others may see the link")
+    , (tui "Actions/Export.hs", "\"Passphrase printed to stderr",
+        "Passphrase printed to stderr (BIP39 export ready)", "Passphrase printed")
+    , (tui "Actions/Session.hs", "\"NOT SAVED: Private Notes",
+        "NOT SAVED: Private Notes last this run only", "NOT SAVED")
+    , (tui "Contacts/Blocked.hs", "\"Not verified, not a contact: unblocked \"",
+        "Not verified, not a contact: unblocked 3dcd13aa", "Not verified")
+    , ("src/UmbraVox/App/Capabilities.hs", "\"Messages are NOT SAVED (live only)",
+        "Messages are NOT SAVED (live only): no storage settings in this build", "NOT SAVED") ]
+  where
+    tui = ("src/UmbraVox/TUI/" ++)
+    accepted = "UNVERIFIED: compare fingerprint"
+
+testStatusMessages :: IO Bool
+testStatusMessages = do
+    let privacy = "REQUESTS: CARD \x00B7 DHT OFF \x00B7 LAN OFF \x00B7 IN OFF"
+        tags = statusBarTags True False True privacy 1 0
+        line w msg = statusBarText w (' ' : msg) tags
+        long = "Accepted 3dcd13aa as a contact (UNVERIFIED); 0 held message(s) shown; "
+            ++ "compare the fingerprint to verify"
+    a <- assertEq "a message too long for any tags gets all the room beside the privacy tag" (True, True)
+        (take 80 long `isInfixOf` line 132 long, privacy `isInfixOf` line 132 long)
+    accept <- forM [80, 100, 132] $ \w -> do
+        let l = line w "UNVERIFIED: compare fingerprint"
+        assertEq ("the accept message at " ++ show w) (True, True, w)
+            ("UNVERIFIED: compare fingerprint" `isInfixOf` l, privacy `isInfixOf` l, displayWidth l)
+    missing <- forM safetyMessages $ \(file, words', msg, warning) -> do
+        source <- readFile file
+        pure [ (file, msg) | not (words' `isInfixOf` source && warning `isInfixOf` line 80 msg) ]
+    b <- assertEq "every warning shows at 80 columns, in the words of its source" [] (concat missing)
+    pure (and (a : b : accept))
 
 -- | A click must hit the row drawn there: on every Settings tab, at every
 -- scroll offset, the screen row and the line the click resolves to agree.

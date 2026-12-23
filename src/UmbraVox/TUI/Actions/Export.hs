@@ -60,7 +60,7 @@ exportToPath st path = do
                         -- this, the exported file is permanently unrecoverable.
                         -- (TUI stdout is in raw mode; stderr is the safe channel.)
                         hPutStrLn stderr ("BIP39 export passphrase: " ++ phrase)
-                        setStatusLocal st "BIP39 export ready — passphrase printed to stderr"
+                        setStatusLocal st "Passphrase printed to stderr (BIP39 export ready)"
                         pure (encodeStringUtf8 phrase)
                       else pure (encodeStringUtf8 pw)
                     mSel <- selectedSession st

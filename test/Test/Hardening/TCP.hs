@@ -836,7 +836,7 @@ testCardRequestAccepted = do
             (\x -> isJust . lookupContact (scFingerprint x) <$> readIORef (cfgContacts (asConfig bob))) bobContact
         d <- assertEq "accepting: a session in the list, an UNVERIFIED contact (stored and in memory), nothing pending"
             (True, 1, 0, Just False, True)
-            ("Accepted" `isInfixOf` answer, afterSessions, pending, scVerified <$> bobContact, inMemory)
+            ("UNVERIFIED" `isInfixOf` answer, afterSessions, pending, scVerified <$> bobContact, inMemory)
         -- MVP-S04/S05 (UAT-05, UAT-08): Bob's acceptance notice makes Alice's
         -- pending row accepted, and the two sides exchange the capabilities
         -- each issues the other.

@@ -494,7 +494,7 @@ helpOverlayLines =
     , "   F4               Contacts menu  (add, requests, verify, remove)"
     , "   F5               Privacy and Connectivity panel"
     , "   Left / Right     Move between open menus"
-    , "   Click Q Quit     Quit UmbraVOX"
+    , "   Click Quit       Quit UmbraVOX"
     , ""
     , " Lock"
     , "   Ctrl+L / F3 > Lock / Privacy panel x"

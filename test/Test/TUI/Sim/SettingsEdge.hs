@@ -200,7 +200,7 @@ testDBToggleSetsRestartStatus = do
     assertEq "DB toggle status applied-or-unavailable"
         True
         (status == "Persistent storage enabled and applied (0 restored)"
-            || status == "Persistent storage unavailable; still ephemeral")
+            || status == "NOT SAVED: persistent storage unavailable")
 
 testMDNSToggleThreeTimes :: IO Bool
 testMDNSToggleThreeTimes = do
@@ -240,7 +240,7 @@ testMDNSToggleSetsRestartStatus = do
     readIORef (cfgListenerThread (asConfig st)) >>= mapM_ killThread
     -- The test state has no identity store, so the switch lasts this run.
     assertEq "Find Nearby status applied immediately; it opens and closes the listener"
-        ("Find Nearby ON: your network sees your address, port and a random ID"
+        ("Find Nearby ON: address visible to your network, with port and a random ID"
             ++ " (for this run only: no identity store)", True, True)
         (status, open, closed)
 

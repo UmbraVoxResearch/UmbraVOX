@@ -226,7 +226,7 @@ testMenuMouse = do
     results <- forM [(40, 120), (24, 80)] $ \(rows, cols) -> do
         st <- mkTestState
         writeIORef (asLayout st) (calcLayout rows cols)
-        -- The tabs end one column from the right edge: Q Quit is 8 wide,
+        -- The tabs end one column from the right edge: Quit is 8 wide,
         -- F4 Contacts 13.
         handleNormal st (KeyMouseLeft 1 (cols - 20))
         opened <- show <$> readIORef (asMenuOpen st)
