@@ -10,7 +10,7 @@ documents it points to. It is a map, not evidence: evidence lives in
 `doc/recovery/MVP-IMPLEMENTATION-STATUS.md`, `doc/TODO.txt`,
 `doc/assurance-matrix.md` and the commit messages.
 
-Last updated: 2026-12-23 11:25 (second batch of the day in the full gates; delivery status and message wrapping in work).
+Last updated: 2026-12-23 12:20 (second batch failed the full gates on a real race in the DHT table; fix in work).
 
 ## 0. Read first, in this order
 
@@ -69,8 +69,17 @@ Last updated: 2026-12-23 11:25 (second batch of the day in the full gates; deliv
 - **Finding, open:** the client shows no delivery status (UAT-12), and a relay or observer sees the exact length of
   every message. Design decided: `DELIVERY-STATUS.md`, L22-09, L22-10. Lane E builds it after the wrapping
   (`delivery.patch`, threat row A99). New wire values for T01/T03.
-- **Test network on the package of 684d0884:** manual 64 of 64, lan 21 of 21, nat 79 of 79 steps passed; dht and
-  journeys queued (lane D). All scenarios must run again on the release candidate.
+- **Full gates on 2cc7236c: FAIL** (12:05). All 13 shards, check and sbom passed; the strict run failed on dandelion
+  "the node that answered counts". Cause: `RoutingTable.insertNode` read and wrote the buckets in two steps, so a
+  node could be lost (also in the DHT replay window and record store). Lane B: `lost-update-p1.patch`, then a search of
+  all of `src/` for the pattern (`lost-update-p2`). The batch is pushed only after a new full pass.
+- **Test network on the package of 684d0884:** manual 64 of 64, lan 21 of 21, nat 79 of 79 steps passed; dht 39 of 40.
+  Its last step assumed that ordinary clients are passed on in the DHT, but findable is off by default (D22-06):
+  harness corrected in `testnet-p3.patch` (lane D), rerun queued, then journeys. All scenarios must run again on the
+  release candidate.
+- **For the owner, before a release:** a record is published through the DHT only when three nodes of three different
+  networks are known (D22-08). With findable off by default and an empty public list (D22-43), remote contacts
+  without a relay need at least three starting nodes in different networks that somebody runs.
 - **Proof gate, not passed:** five red modules have a written repair, not yet run (one cause: a wrong RFC 8032 test 2
   signature in `Spec.Ed25519KAT`, corrected to the RFC value); `Spec.Ed25519` reaches the 3600 s bound at
   `pow_mod_equiv` with no failed query; several Spec and all Impl modules were not reached by any run on this tree
