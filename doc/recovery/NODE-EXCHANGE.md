@@ -528,6 +528,11 @@ Status 2026-12-19 (section 4 built; section 5: N1 built, N2 and N3 not):
   lookup per key per 60 s, 512 entries; dropped on a failed dial, removal,
   block, discovery off, relay-only, offline and lock
   (`Network/LookupCache.hs`, suite `lookup-cache`).
+- N3 decoys (2026-12-22, D22-09): 2 per real lookup and a background bundle
+  of 3 at random times, mean 900 s; values and residuals: threat model A89
+  (`Network/DHT/Decoy.hs`, suite `lookup-decoys`). Every real lookup asks
+  all three epochs; the dial starts at the first record that opens. T01/T03:
+  the counts, times and bounds.
 - Unit tests, built: `SampleNodes` (`node-exchange`); `StemStore` encoding
   with malformed, oversize and truncated input (`dandelion` `testStemCodec`);
   a received node with a bad key never enters the table (`node-exchange`);

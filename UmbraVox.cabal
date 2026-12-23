@@ -212,6 +212,7 @@ library
       UmbraVox.Network.PresenceHint
       UmbraVox.Network.PresenceSync
       UmbraVox.Network.LookupCache
+      UmbraVox.Network.DHT.Decoy
       UmbraVox.Network.CardReach
       UmbraVox.Network.AddressLearn
       UmbraVox.Network.Discovery
@@ -768,6 +769,7 @@ test-suite umbravox-test
     Test.Network.LiveRelay
     Test.Network.LiveRelayLimits
     Test.Network.RouteOrder
+    Test.Network.LookupDecoys
     Test.Network.RelayPublish
     Test.Network.RelayRuntime
     Test.Network.RelayAnnounce

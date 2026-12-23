@@ -98,6 +98,7 @@ stem-check
 presence-sync
 card-reach
 lookup-cache
+lookup-decoys
 live-relay
 relay-runtime
 relay-announce

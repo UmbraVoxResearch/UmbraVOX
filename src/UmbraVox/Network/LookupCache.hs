@@ -22,6 +22,9 @@ module UmbraVox.Network.LookupCache
     , forgetOwner
     , clearLookupCache
     , lookupCacheSize
+    , takeBundle
+    , bundleWindowSeconds
+    , maxBundlesPerWindow
     ) where
 
 import Data.ByteString (ByteString)
@@ -47,7 +50,9 @@ data Entry = Entry
     , enHints  :: !(Maybe (Word64, [PresenceHint]))  -- ^ (deadline, hints)
     }
 
-data LookupCache = LookupCache !Int !(Map.Map LookupKey Entry)
+-- | Generation, entries, and when each recent bundle of lookups began
+-- (kept through a clear: it bounds what this node asks of others).
+data LookupCache = LookupCache !Int !(Map.Map LookupKey Entry) ![Word64]
 
 -- | One claimed lookup.
 data Ticket = Ticket !Int !LookupKey
@@ -60,22 +65,39 @@ maxLookupEntries :: Int
 maxLookupEntries = 512
 
 emptyLookupCache :: LookupCache
-emptyLookupCache = LookupCache 0 Map.empty
+emptyLookupCache = LookupCache 0 Map.empty []
+
+-- | At most 'maxBundlesPerWindow' bundles (a lookup with its decoys, 3
+-- lookups of 3 epochs) start within 'bundleWindowSeconds'.
+bundleWindowSeconds :: Word64
+bundleWindowSeconds = 600
+
+maxBundlesPerWindow :: Int
+maxBundlesPerWindow = 12
+
+-- | Count one bundle, unless that would leave fewer than @reserve@ for
+-- others.
+takeBundle :: IORef LookupCache -> Word64 -> Int -> IO Bool
+takeBundle ref now reserve = atomicModifyIORef' ref $ \(LookupCache gen m times) ->
+    let recent = [ t | t <- times, now < t + bundleWindowSeconds ]
+    in if length recent + reserve >= maxBundlesPerWindow
+        then (LookupCache gen m recent, False)
+        else (LookupCache gen m (now : recent), True)
 
 -- | The hints still valid for @key@.
 cachedHints :: IORef LookupCache -> Word64 -> LookupKey -> IO (Maybe [PresenceHint])
 cachedHints ref now key = do
-    LookupCache _ m <- readIORef ref
+    LookupCache _ m _ <- readIORef ref
     pure $ case Map.lookup key m >>= enHints of
         Just (deadline, hints) | now < deadline -> Just hints
         _ -> Nothing
 
 -- | Claim a lookup of @key@: 'Nothing' within the floor of the last one.
 claimLookup :: IORef LookupCache -> Word64 -> LookupKey -> ByteString -> IO (Maybe Ticket)
-claimLookup ref now key owner = atomicModifyIORef' ref $ \c@(LookupCache gen m) ->
+claimLookup ref now key owner = atomicModifyIORef' ref $ \c@(LookupCache gen m times) ->
     case Map.lookup key m of
         Just e | now < enLooked e + lookupFloorSeconds -> (c, Nothing)
-        _ -> ( LookupCache gen (bounded key (Map.insert key (Entry owner now Nothing) m))
+        _ -> ( LookupCache gen (bounded key (Map.insert key (Entry owner now Nothing) m)) times
              , Just (Ticket gen key) )
   where
     -- The entry looked up longest ago goes first.
@@ -87,25 +109,26 @@ claimLookup ref now key owner = atomicModifyIORef' ref $ \c@(LookupCache gen m) 
 -- | Keep what a claimed lookup found, for at most @lifetime@ seconds.
 -- Nothing is kept after a drop or a clear since the claim.
 storeLookup :: IORef LookupCache -> Word64 -> Ticket -> Word64 -> [PresenceHint] -> IO ()
-storeLookup ref now (Ticket claimed key) lifetime hints = atomicModifyIORef' ref $ \c@(LookupCache gen m) ->
+storeLookup ref now (Ticket claimed key) lifetime hints = atomicModifyIORef' ref $ \c@(LookupCache gen m times) ->
     if gen /= claimed || null hints || lifetime == 0
         then (c, ())
-        else (LookupCache gen (Map.adjust keep key m), ())
+        else (LookupCache gen (Map.adjust keep key m) times, ())
   where
     keep e = e { enHints = Just (now + min lifetime maxHintSeconds, hints) }
 
 -- | The hints of @key@ did not connect: forget them.  The floor stays.
 dropCached :: IORef LookupCache -> LookupKey -> IO ()
-dropCached ref key = atomicModifyIORef' ref $ \(LookupCache gen m) ->
-    (LookupCache (gen + 1) (Map.adjust (\e -> e { enHints = Nothing }) key m), ())
+dropCached ref key = atomicModifyIORef' ref $ \(LookupCache gen m times) ->
+    (LookupCache (gen + 1) (Map.adjust (\e -> e { enHints = Nothing }) key m) times, ())
 
 -- | A contact was removed or blocked: everything about it goes.
 forgetOwner :: IORef LookupCache -> ByteString -> IO ()
-forgetOwner ref owner = atomicModifyIORef' ref $ \(LookupCache gen m) ->
-    (LookupCache (gen + 1) (Map.filter ((/= owner) . enOwner) m), ())
+forgetOwner ref owner = atomicModifyIORef' ref $ \(LookupCache gen m times) ->
+    (LookupCache (gen + 1) (Map.filter ((/= owner) . enOwner) m) times, ())
 
 clearLookupCache :: IORef LookupCache -> IO ()
-clearLookupCache ref = atomicModifyIORef' ref $ \(LookupCache gen _) -> (LookupCache (gen + 1) Map.empty, ())
+clearLookupCache ref = atomicModifyIORef' ref $ \(LookupCache gen _ times) ->
+    (LookupCache (gen + 1) Map.empty times, ())
 
 lookupCacheSize :: IORef LookupCache -> IO Int
-lookupCacheSize ref = (\(LookupCache _ m) -> Map.size m) <$> readIORef ref
+lookupCacheSize ref = (\(LookupCache _ m _) -> Map.size m) <$> readIORef ref

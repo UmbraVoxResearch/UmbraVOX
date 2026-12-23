@@ -52,7 +52,8 @@ import System.Timeout (timeout)
 import Control.Applicative ((<|>))
 import UmbraVox.Network.LookupCache (LookupKey(..), clearLookupCache)
 import UmbraVox.TUI.RuntimeLookup
-    (cachedLookup, cardLookupKey, dropLookup, lookupAvailable, lookupCardHints, lookupContactHints)
+    ( cachedLookup, cardLookupKey, dropLookup, lookupAvailable, lookupCardHints, lookupContactHints
+    , startBackgroundDecoys )
 import UmbraVox.App.Options (Options(..), currentOptions)
 import UmbraVox.App.Shutdown
     (StaleWork(..), epochCurrent, isStaleWork, lockedRefused, networkEpoch, stopPresenceRuntime)
@@ -1065,6 +1066,7 @@ startDHTParticipationFast st = do
             writeIORef (cfgDHTEnabled cfg) True
             modifyIORef' (cfgDiscoverySources cfg) (Set.insert DiscDHT)
             stopPresenceSync st
+            startBackgroundDecoys cfg
             when bootstrapNode $ dhtBootstrapEntry st >>= mapM_ (\spec ->
                 logEvent cfg "dht.node" [("bootstrap_entry", spec)])
             pure (Right ())

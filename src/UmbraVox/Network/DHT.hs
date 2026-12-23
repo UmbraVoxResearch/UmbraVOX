@@ -23,6 +23,7 @@ module UmbraVox.Network.DHT
     , publishPresence
     , resolvePresence
     , resolvePresenceExpiry
+    , resolvePresenceAll
       -- * Relay announcements (NODE-EXCHANGE.md section 5, N1)
     , publishRelayAnnounce
     , listAnnouncedRelays
@@ -820,6 +821,33 @@ resolvePresenceExpiry st pinned capability now sendRPC = go PresenceNotFound epo
                                 Right r -> Right (endpoints, srExpiry r)
                                 Left err -> Left (PresenceRecordError err)
                             Left err -> go (PresenceRecordError err) rest
+
+-- | 'resolvePresenceExpiry' that asks all three epochs whatever it finds,
+-- so that it looks like a lookup of a key nobody holds ("DHT.Decoy").
+-- @found@ is called once: with the first record that opens, when it does,
+-- or with the last error at the end.
+resolvePresenceAll
+    :: DHTState -> ByteString -> ByteString -> Word64 -> SendRPC
+    -> (Either PresenceError (ByteString, Word64) -> IO ()) -> IO ()
+resolvePresenceAll st pinned capability now sendRPC found = go False PresenceNotFound epochs
+  where
+    e = presenceEpoch now
+    epochs = [e] ++ [e - 1 | e > 0] ++ [e + 1]
+    go done lastErr [] = unless done (found (Left lastErr))
+    go done lastErr (ep : rest) = do
+        mKeys <- deriveSlotKeys capability ep
+        case mKeys of
+            Nothing -> unless done (found (Left (PresenceRecordError (RecordMalformed "bad capability"))))
+            Just keys -> do
+                er <- iterativeFindValue (dhRoutingTable st) (dhConfig st) sendRPC (skStorageKey keys)
+                case er of
+                    Left _ -> go done lastErr rest
+                    Right raw -> openPresence pinned keys now raw >>= \vr -> case (vr, decodeRecord raw) of
+                        (Right endpoints, Right r) -> do
+                            unless done (found (Right (endpoints, srExpiry r)))
+                            go True lastErr rest
+                        (Left err, _) -> go done (PresenceRecordError err) rest
+                        (_, Left err) -> go done (PresenceRecordError err) rest
 
 ------------------------------------------------------------------------
 -- Relay announcements (NODE-EXCHANGE.md section 5, N1)

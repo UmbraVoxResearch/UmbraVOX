@@ -10,10 +10,14 @@ module UmbraVox.TUI.RuntimeLookup
     , cardLookupKey
     , lookupContactHints
     , lookupCardHints
+    , startBackgroundDecoys
     , lookupAvailable
     ) where
 
-import Control.Exception (SomeException, try)
+import Control.Concurrent (forkIO, threadDelay)
+import Control.Concurrent.MVar (newEmptyMVar, takeMVar, tryPutMVar)
+import Control.Exception (SomeException, finally, try)
+import Control.Monad (forM_, void, when)
 import Data.ByteString (ByteString)
 import qualified Data.Map.Strict as Map
 import Data.IORef (modifyIORef', readIORef)
@@ -24,13 +28,18 @@ import System.Timeout (timeout)
 
 import UmbraVox.App.RuntimeLog (logEvent)
 import UmbraVox.App.Shutdown (epochCurrent, networkEpoch)
+import UmbraVox.Crypto.Random (randomBytes)
 import UmbraVox.Crypto.SecureBytes (toByteString)
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
 import UmbraVox.Identity.Card (ContactCard(..))
 import UmbraVox.Identity.Pin (Fingerprint(..), deriveInvitationCapability)
 import UmbraVox.Identity.Store (StoredContact(..), identityStoreIdentity)
 import UmbraVox.Network.CardReach (cardReachCapability)
-import UmbraVox.Network.DHT (resolvePresenceExpiry)
+import UmbraVox.Network.DHT (DHTState(..), PresenceError(..), resolvePresenceAll)
+import UmbraVox.Network.DHT.Decoy
+import UmbraVox.Network.DHT.Lookup (SendRPC)
+import UmbraVox.Network.DHT.Stem (StemState(..))
+import UmbraVox.Network.DHT.StemCheck (checksStopped)
 import UmbraVox.Network.DHT.Service (DHTService(..))
 import UmbraVox.Network.DHT.Transport (dhtSendRPC)
 import UmbraVox.Network.Discovery (DiscoveryManager(..))
@@ -119,8 +128,11 @@ lookupContactHints st fp@(Fingerprint fpBytes) c = do
                 secret <- toByteString (ikEd25519Secret (identityStoreIdentity store))
                 cap <- deriveInvitationCapability secret fp
                 let slot = ContactSlot { csOwner = scEd25519Public c, csCapability = cap }
-                fmap (maybe Nothing id) . timeout lookupBoundUs $
-                    resolveContactPresenceUntil (dsvState <$> mSvc) (dsvTransport <$> mSvc) mTarget slot
+                fromDHT <- maybe (pure Nothing) (\dsv -> decoyedResolve cfg dsv (csOwner slot) cap) mSvc
+                case fromDHT of
+                    Just found -> pure (Just found)
+                    Nothing -> fmap (maybe Nothing id) . timeout lookupBoundUs $
+                        resolveContactPresenceUntil Nothing Nothing mTarget slot
             recordRelayOffers cfg c hints
             let relays = [ e | ViaRelay e <- hints ]
             if null relays then pure ()
@@ -142,13 +154,66 @@ lookupCardHints st card (Fingerprint fpBytes) = do
                 mCap <- cardReachCapability (ccToken card) (ccX25519Public card)
                 case mCap of
                     Nothing -> pure Nothing
-                    Just cap -> do
-                        now <- floor <$> getPOSIXTime :: IO Word64
-                        r <- timeout lookupBoundUs $ resolvePresenceExpiry (dsvState dsv)
-                            (ccEd25519Public card) cap now (dhtSendRPC (dsvTransport dsv))
-                        pure $ case r of
-                            Just (Right (payload, expiry)) -> (\hs -> (hs, expiry)) <$> decodeHints payload
-                            _ -> Nothing
+                    Just cap -> decoyedResolve cfg dsv (ccEd25519Public card) cap
             logEvent cfg "connect.card.reach" [("found", show (length hints))]
             pure (Just hints)
         _ -> pure Nothing
+
+-- | The DHT lookup of one slot with its decoys (D22-09).  'Nothing' when it
+-- found nothing, or the bound on bundles ('takeBundle') is used up: then
+-- nothing at all is asked, never the real key alone.
+decoyedResolve :: AppConfig -> DHTService -> ByteString -> ByteString -> IO (Maybe ([PresenceHint], Word64))
+decoyedResolve cfg dsv owner cap = do
+    env <- decoyEnv cfg dsv
+    now <- monotonicSeconds
+    room <- takeBundle (cfgLookupCache cfg) now 0
+    if not room then pure Nothing else do
+        result <- newEmptyMVar
+        posix <- floor <$> getPOSIXTime :: IO Word64
+        let send = gatedSend env dsv
+            real = resolvePresenceAll (dsvState dsv) owner cap posix send (void . tryPutMVar result)
+                `finally` tryPutMVar result (Left PresenceNotFound)
+        runBundle env (decoyLookup dsv send) (Just real)
+        r <- timeout (lookupBoundUs + 2 * maxStartGapUs) (takeMVar result)
+        pure $ case r of
+            Just (Right (payload, expiry)) -> (\hs -> (hs, expiry)) <$> decodeHints payload
+            _ -> Nothing
+
+-- | A lookup of a random key, its result dropped.
+decoyLookup :: DHTService -> SendRPC -> ByteString -> ByteString -> IO ()
+decoyLookup dsv send owner cap = do
+    now <- floor <$> getPOSIXTime :: IO Word64
+    resolvePresenceAll (dsvState dsv) owner cap now send (\_ -> pure ())
+
+-- | Sends only while lookups may be made: the service that was running
+-- still is, no lock since, and no setting forbids it.
+gatedSend :: DecoyEnv -> DHTService -> SendRPC
+gatedSend env dsv node msg = do
+    running <- deRunning env
+    if running then dhtSendRPC (dsvTransport dsv) node msg else pure Nothing
+
+decoyEnv :: AppConfig -> DHTService -> IO DecoyEnv
+decoyEnv cfg dsv = do
+    g <- networkEpoch cfg
+    pure DecoyEnv
+        { deRandom = randomBytes
+        , deSleep = threadDelay
+        , deRunning = do
+            stopped <- checksStopped (ssChecks (dhStem (dsvState dsv)))
+            current <- epochCurrent cfg g
+            allowed <- lookupAllowed cfg
+            pure (not stopped && current && allowed)
+        , deFork = void . forkIO }
+
+-- | While this DHT service runs, bundles of random lookups at random times
+-- ('backgroundDelayUs'), so a bundle does not by itself show that the user
+-- is connecting.  They leave half the bound to the user's own lookups.
+startBackgroundDecoys :: AppConfig -> IO ()
+startBackgroundDecoys cfg = do
+    mSvc <- readIORef (dmDHTService (cfgDiscoveryManager cfg))
+    forM_ mSvc $ \dsv -> do
+        env <- decoyEnv cfg dsv
+        forkIO . backgroundLoop env $ do
+            now <- monotonicSeconds
+            room <- takeBundle (cfgLookupCache cfg) now (maxBundlesPerWindow `div` 2)
+            when room $ runBundle env (decoyLookup dsv (gatedSend env dsv)) Nothing
