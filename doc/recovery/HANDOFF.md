@@ -10,7 +10,7 @@ documents it points to. It is a map, not evidence: evidence lives in
 `doc/recovery/MVP-IMPLEMENTATION-STATUS.md`, `doc/TODO.txt`,
 `doc/assurance-matrix.md` and the commit messages.
 
-Last updated: 2026-12-23 18:30 (217944f0 pushed; next batch: pastes, identity reset).
+Last updated: 2026-12-23 21:45 (batch over 217944f0: pastes, identity reset, store passphrase after unlock).
 
 ## 0. Read first, in this order
 
@@ -57,6 +57,23 @@ Last updated: 2026-12-23 18:30 (217944f0 pushed; next batch: pastes, identity re
 ## 2. State (existing baseline, with 2026-12-18 amendment)
 
 **Latest owner direction:** MVP-S01–S12 and MVP-BUILD-01 approved (2026-12-18). New work UVS-00–11, UVS-BUILD-01 and UAT-01–33 OPEN except as stated below. Static WF-01..10 documented in FINISH-PRODUCTION-MVP.md. Preserve all previous results as historical candidate evidence; current required gates must re-run on exact candidate.
+
+**Update 2026-12-23 21:45 (goes before the entries below where they differ):**
+
+- Batch over 217944f0 (whether it passed the full gates is in the commit after it or in the gate record): pastes are
+  text on every screen (A104); an identity reset writes the new identity, moves `cfgLockGeneration`, then removes every
+  session and zeroes its ratchet keys, and work that needs the identity reads the generation first (`epochIdentity`,
+  A101); the identity store keeps its own passphrase copy and refuses writes once released or replaced (A105).
+- First `uat` run (217944f0): 147 passed, 1 failed: after lock, unlock and a saved change the right passphrase was
+  refused. That is A105. Six checks did not pass or did not run because of it. `uat-relay` and `manual` were not run.
+  On the next pushed commit: rebuild the package, then `uat`, `uat-relay` (both slots) and `manual`.
+- Open, small: a handshake that runs at the moment of a lock or reset may compute with wiped identity keys (its session
+  is refused; not tested at that moment); ratchets of waiting requests are dropped, not zeroed; Import Identity Key
+  (development builds) does not move the generation; typing into a very long message looks slow (some 8000 keys did not
+  finish in 600 s in a test): to be measured after this batch.
+- Proofs (lane A): eight modules pass the gate, Coq builds. `Spec.X25519` and `Spec.MLKEM768` had never passed the gate
+  before; MLKEM768 had never type-checked. `Spec.Ed25519` runs again with its new preconditions. Then VRF (L22-11 (1)
+  applies: the false assumption goes), Keccak, the Impl jobs and a whole `./uv verify`.
 
 **Update 2026-12-23 18:30 (goes before the entries below where they differ):**
 

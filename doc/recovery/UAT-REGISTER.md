@@ -11,7 +11,9 @@ decides it. NOT APPLICABLE: removed by the named decision. HUMAN: needs people, 
 (`./uv test secure-mvp-strict`, `secureMVPSuites`). D: development build only (`./uv test`). G: host Go tests or `./uv`
 gates. Suite names are the `Suite` identifiers of `test/Main.hs`; quoted text is a case label or a test function.
 
-No test-network scenario has run on the current client (card pairing); `uat` and `uat-relay` have never run.
+`uat` ran for the first time on 217944f0 (2026-12-23): 147 checks passed, then it failed. After lock, unlock and a saved
+change the right passphrase was refused (A105, fixed since). Six checks after it did not run. `uat-relay` has never run.
+`manual`, `lan`, `nat`, `dht` and `journeys` last passed on 684d0884, before the later fixes.
 
 **Counts (147 claims):** COVERED 80, PARTLY 52, MISSING 7, NOT APPLICABLE 1, HUMAN 7.
 
