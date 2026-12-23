@@ -2,6 +2,7 @@
 module UmbraVox.TUI.Constants
     ( maxInputLen, maxDialogBufLen, fitsComposer
     , composerFullNote, pasteTooLongNote, maxPasteKept
+    , fieldTooLongNote, noFieldNote, pasteLostNote, pasteIdleUs
     , minTermRows, maxTermRows, minTermCols, maxTermCols
     , defaultTermRows, defaultTermCols
     , minLeftPaneW, leftPaneRatio
@@ -22,10 +23,19 @@ composerFullNote, pasteTooLongNote :: String
 composerFullNote = "The message box is full (4096 characters)."
 pasteTooLongNote = "Not pasted: the text is longer than the message box takes."
 
--- | What of one paste is kept: more than any box takes, so that a longer
--- one is still seen as too long.
+fieldTooLongNote, noFieldNote, pasteLostNote :: String
+fieldTooLongNote = "Not pasted: the text is longer than the field takes."
+noFieldNote = "Not pasted: choose the message box or a text field first."
+pasteLostNote = "Not pasted: the paste did not end. Press Esc to type again."
+
+-- | What of one paste is kept.  One that fills it is too long, whatever
+-- would be left of it after its breaks are removed.
 maxPasteKept :: Int
-maxPasteKept = 2 * maxInputLen
+maxPasteKept = 4 * maxInputLen
+
+-- | A paste that stops this long between two characters has no end.
+pasteIdleUs :: Int
+pasteIdleUs = 2 * 1000000
 
 minTermRows, maxTermRows, minTermCols, maxTermCols :: Int
 minTermRows = 24; maxTermRows = 100; minTermCols = 80; maxTermCols = 300

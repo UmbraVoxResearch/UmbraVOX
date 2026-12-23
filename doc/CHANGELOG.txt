@@ -1,3 +1,8 @@
+A paste is text on every screen (2026-12-23; UNRELEASED)
+- Security: pasted text no longer acts as keys. Outside the message box a line
+  break in it pressed Enter and letters triggered shortcuts. It now goes whole
+  into the text field in use, without its line breaks, or nowhere.
+
 Limits on what a peer can send, and pasted text (2026-12-23; UNRELEASED)
 - Security: a peer can no longer make UmbraVOX use unbounded memory, and silent
   network peers are dropped after a time limit.

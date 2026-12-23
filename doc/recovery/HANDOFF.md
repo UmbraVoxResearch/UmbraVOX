@@ -10,7 +10,7 @@ documents it points to. It is a map, not evidence: evidence lives in
 `doc/recovery/MVP-IMPLEMENTATION-STATUS.md`, `doc/TODO.txt`,
 `doc/assurance-matrix.md` and the commit messages.
 
-Last updated: 2026-12-23 17:10 (batch after 80f77d35 combined on `lead`: delivery status, padding, message wrapping, races, uat scenarios).
+Last updated: 2026-12-23 18:30 (217944f0 pushed; next batch: pastes, identity reset).
 
 ## 0. Read first, in this order
 
@@ -57,6 +57,14 @@ Last updated: 2026-12-23 17:10 (batch after 80f77d35 combined on `lead`: deliver
 ## 2. State (existing baseline, with 2026-12-18 amendment)
 
 **Latest owner direction:** MVP-S01–S12 and MVP-BUILD-01 approved (2026-12-18). New work UVS-00–11, UVS-BUILD-01 and UAT-01–33 OPEN except as stated below. Static WF-01..10 documented in FINISH-PRODUCTION-MVP.md. Preserve all previous results as historical candidate evidence; current required gates must re-run on exact candidate.
+
+**Update 2026-12-23 18:30 (goes before the entries below where they differ):**
+
+- `origin/main` = 217944f0, full gates passed 2026-12-23 18:08. It holds the whole batch of the next entry.
+- Next batch on `lead`: pastes are text on every screen (lane E), identity reset closes everything first (lane B
+  `identity-reset`, tests running).
+- Lane D runs `uat`, `uat-relay` and `manual` for the first time on the package of 217944f0 (report: its
+  `uat-run-report.md`). Lane A repairs `Spec.X25519` and `Spec.MLKEM768`; the Coq files build.
 
 **Update 2026-12-23 16:51 (goes before the entries below where they differ):**
 

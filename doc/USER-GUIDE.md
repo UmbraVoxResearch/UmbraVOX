@@ -328,7 +328,8 @@ above the message box.
   quit.
 - A paste into the message box goes in whole or not at all (at most 4096
   characters). Line breaks in it become spaces; nothing is sent until you
-  press Enter.
+  press Enter. On a terminal without bracketed paste a paste arrives as typed
+  keys, and a line break in it then acts as Enter.
 - Long messages are shown in full, on several rows. Lines that start with
   `***` are written by UmbraVOX itself, never by the other side.
 - **Private Notes** (Ctrl+N, **Private Notes**) are notes to yourself. They go

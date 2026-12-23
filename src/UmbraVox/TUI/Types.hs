@@ -462,7 +462,8 @@ rectContains :: Rect -> Int -> Int -> Bool
 rectContains r row col =
     row >= rectTop r && row <= rectBottom r && col >= rectLeft r && col <= rectRight r
 
-data InputEvent = KeyPaste String | KeyChar Char | KeyEnter | KeyTab | KeyBackspace | KeyEscape
+data InputEvent = KeyPaste String | KeyPasteLost | KeyPasteEnd
+    | KeyChar Char | KeyEnter | KeyTab | KeyBackspace | KeyEscape
     | KeyUp | KeyDown | KeyLeft | KeyRight | KeyHome | KeyEnd
     | KeyPageUp | KeyPageDown
     | KeyShiftLeft | KeyShiftRight | KeyShiftHome | KeyShiftEnd

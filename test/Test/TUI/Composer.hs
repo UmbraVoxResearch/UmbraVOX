@@ -6,8 +6,8 @@ module Test.TUI.Composer (runTests) where
 
 import Control.Concurrent (forkIO, killThread, threadDelay)
 import Control.Exception (finally)
-import Control.Monad (filterM, forM)
-import Data.Maybe (isNothing)
+import Control.Monad (filterM, foldM, forM)
+import Data.Maybe (isJust, isNothing)
 import System.Directory (doesDirectoryExist, listDirectory)
 import System.FilePath ((</>))
 import Data.IORef (atomicModifyIORef', modifyIORef', newIORef, readIORef, writeIORef)
@@ -22,6 +22,9 @@ import Test.Util (assertEq)
 import UmbraVox.App.Options (Options(..), currentOptions, setOptions)
 import UmbraVox.App.Startup (addPendingContact, removePersistentContact)
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
+import UmbraVox.Crypto.SecureBytes (toByteString)
+import UmbraVox.Identity.Card
+    ( CardDates(..), contactCardURI, currentCardMinute, parseContactCardURI, signContactCard )
 import UmbraVox.App.Shutdown (shutdownNetworking)
 import UmbraVox.Chat.Contacts (lookupContact)
 import UmbraVox.Identity.Pin (Fingerprint(..), InvEndpoint(..), identityFingerprint)
@@ -32,7 +35,7 @@ import UmbraVox.TUI.Actions.Export (startExport, startImport)
 import UmbraVox.TUI.Composer (composerBlock)
 import UmbraVox.TUI.Draft (announceSession, askedNow, syncComposer)
 import UmbraVox.TUI.RuntimeNetwork (acceptLoopTUI, connectToPeer, redialContact)
-import UmbraVox.TUI.Input (handleChat, handleDialog, handleEvent, readPasteWith)
+import UmbraVox.TUI.Input (handleChat, handleDialog, handleEvent, inputStep, readPasteWith)
 import UmbraVox.TUI.RuntimeCommand (runRuntimeCommand)
 import UmbraVox.TUI.RuntimeLock (lockApp)
 import UmbraVox.TUI.Types
@@ -46,6 +49,7 @@ runTests = do
                         , testLockDrops, testRemovedContactDrops, testPromptsStayHome
                         , testQuitDrops, testBlockDrops, testExportPromptKeepsDraft
                         , testInboundStays, testDialAfterTypingStays, testDialUntouchedSelects, testPaste, testBoxFull
+                        , testPasteNowhere, testPasteFields, testPasteLost
                         , testRedialStays, testDeadRowFollowsSamePeer
                         , testAskedOfTwo, testGoneStays, testOneWriter ]
     pure (and results)
@@ -546,19 +550,21 @@ testPaste = do
     d <- assertEq "line breaks become spaces and nothing is sent" ("one two three", []) (buf, hist)
     keys <- newKeys "abc\ESC[20x\ESC[201~rest"
     pasted <- readPasteWith keys
-    e <- assertEq "the paste ends at its end mark" "abc\ESC[20x" pasted
+    e <- assertEq "the paste ends at its end mark" (Just "abc\ESC[20x") pasted
     long <- newKeys (replicate 20000 'a' ++ "\ESC[201~")
     cut <- readPasteWith long
-    f <- assertEq "a huge paste is kept only so far that it is still too long" 8192 (length cut)
-    pure (and [a, b, c, d, e, f])
+    f <- assertEq "a huge paste is kept only so far that it is still too long" (Just 16384) (length <$> cut)
+    open <- newKeys "half a paste"
+    g <- assertEq "a paste without its end mark gives nothing" Nothing =<< readPasteWith open
+    pure (and [a, b, c, d, e, f, g])
 
 -- | Characters one at a time, as a terminal gives them.
-newKeys :: String -> IO (IO Char)
+newKeys :: String -> IO (IO (Maybe Char))
 newKeys text = do
     left <- newIORef text
     pure $ atomicModifyIORef' left $ \s -> case s of
-        (c : more) -> (more, c)
-        [] -> ([], '\0')
+        (c : more) -> (more, Just c)
+        [] -> ([], Nothing)
 
 testBoxFull :: IO Bool
 testBoxFull = do
@@ -570,3 +576,87 @@ testBoxFull = do
     said <- readIORef (asStatusMsg st)
     assertEq "typing at the limit says the box is full"
         (4096, "The message box is full (4096 characters).") (kept, said)
+
+-- | Shortcuts, a tab and a line break, as one paste.
+hostile :: InputEvent
+hostile = KeyPaste "q\t\nq\r\n"
+
+-- | Without a text field a paste does nothing but say so.
+testPasteNowhere :: IO Bool
+testPasteNowhere = do
+    results <- forM cases $ \(name, prepare) -> do
+        st <- pasteState
+        writeIORef (asRunning st) True
+        prepare st
+        before <- seen st
+        handleEvent st hostile
+        after <- seen st
+        note <- readIORef (asStatusMsg st)
+        assertEq (name ++ ": nothing sent, opened or left")
+            (before, "Not pasted: choose the message box or a text field first.") (after, note)
+    pure (and results)
+  where
+    cases =
+        [ ("contact list", \st -> writeIORef (asFocus st) ContactPane)
+        , ("menu", \st -> writeIORef (asMenuOpen st) (Just MenuContacts))
+        , ("confirmation", \st -> writeIORef (asDialogMode st) (Just DlgRegenKey))
+        , ("locked screen", \st -> writeIORef (cfgLocked (asConfig st)) True) ]
+    seen st = do
+        sessions <- readIORef (cfgSessions (asConfig st))
+        hist <- concat <$> mapM historyLines (Map.elems sessions)
+        (,,,,,) hist <$> readIORef (asRunning st) <*> readIORef (asDialogMode st)
+            <*> readIORef (asMenuOpen st) <*> readIORef (asFocus st) <*> readIORef (asInputBuf st)
+
+-- | Fields take the text without its breaks and wait for Enter.
+testPasteFields :: IO Bool
+testPasteFields = do
+    st <- pasteState
+    called <- newIORef (0 :: Int)
+    writeIORef (asDialogMode st) (Just (DlgPrompt "field" (\_ -> modifyIORef' called (+ 1))))
+    writeIORef (asDialogBuf st) ""
+    handleEvent st hostile
+    a <- assertEq "a prompt takes the text, not submitted" ("qq", 0)
+        =<< ((,) <$> readIORef (asDialogBuf st) <*> readIORef called)
+    ik <- genIdentity
+    edSec <- toByteString (ikEd25519Secret ik)
+    now <- currentCardMinute
+    mCard <- signContactCard edSec (ikX25519Public ik) (BS.replicate 16 5) (CardDates now (now + 1440))
+        (Just "Alice") [InvEndpoint "card.example" 443]
+    link <- maybe (ioError (userError "no card")) pure (mCard >>= contactCardURI)
+    writeIORef (asDialogBuf st) ""
+    handleEvent st (KeyPaste (wrapped link))
+    field <- readIORef (asDialogBuf st)
+    card <- parseContactCardURI field
+    b <- assertEq "a card wrapped over several lines still imports" True (isJust card && card == mCard)
+    writeIORef (asDialogBuf st) "kept"
+    handleEvent st (KeyPaste (replicate 4093 'a'))
+    c <- assertEq "too long for a field: nothing goes in"
+        ("kept", "Not pasted: the text is longer than the field takes.")
+        =<< ((,) <$> readIORef (asDialogBuf st) <*> readIORef (asStatusMsg st))
+    writeIORef (cfgLocked (asConfig st)) True
+    writeIORef (asDialogMode st) (Just (DlgPassphrase "unlock" (\_ -> modifyIORef' called (+ 1) >> pure True)))
+    writeIORef (asDialogBuf st) ""
+    handleEvent st (KeyPaste "correct horse\n")
+    d <- assertEq "the passphrase prompt takes it whole and waits" ("correct horse", 0)
+        =<< ((,) <$> readIORef (asDialogBuf st) <*> readIORef called)
+    pure (and [a, b, c, d])
+  where
+    wrapped s = case splitAt 40 s of
+        (line, []) -> line
+        (line, more) -> line ++ "\r\n  " ++ wrapped more
+
+-- | What still arrives of a paste that did not end is not keys.
+testPasteLost :: IO Bool
+testPasteLost = do
+    st <- pasteState
+    writeIORef (asInputBuf st) ""
+    lost <- inputStep st False KeyPasteLost
+    note <- readIORef (asStatusMsg st)
+    still <- foldM (inputStep st) lost [KeyChar 'x', KeyEnter, KeyTab, KeyCtrlQ]
+    buf <- readIORef (asInputBuf st)
+    after <- inputStep st still KeyEscape
+    _ <- inputStep st after (KeyChar 'y')
+    typed <- readIORef (asInputBuf st)
+    assertEq "lost paste: said, the rest dropped until Esc"
+        (True, "Not pasted: the paste did not end. Press Esc to type again.", True, "", False, "y")
+        (lost, note, still, buf, after, typed)

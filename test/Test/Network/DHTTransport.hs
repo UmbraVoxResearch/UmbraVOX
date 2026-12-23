@@ -491,9 +491,12 @@ testSilentPeers :: IO Bool
 testSilentPeers = do
     ident <- genNodeIdentity
     st <- newDHTState defaultDHTConfig (niPublic ident) Nothing
-    (_, b) <- newLoopbackPair "silent-inbound"
+    (client, b) <- newLoopbackPair "silent-inbound"
     served <- timeout 5000000 (serveDHTConnection st ident
         defaultDHTServeLimits { slHandshakeUs = 200 * 1000 } (AnyTransport b))
+    -- The client's end stays open until here: a dropped one would end the
+    -- server's read by itself.
+    anyClose (AnyTransport client)
     a <- assertEq "a silent client is let go" (Just ()) served
     me <- genNodeIdentity
     quiet <- newLoopbackPair "silent-outbound"

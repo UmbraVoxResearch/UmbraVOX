@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: Apache-2.0
 module UmbraVox.TUI.Input
     ( readKey, readCSI, readSS3, drainSeq
-    , eventLoop, handleEvent, readPasteWith
+    , eventLoop, handleEvent, inputStep, readPasteWith
     , handleNormal, handleContact, handleChat, handleDialog, handleMouseDrag
     , handleSettingsDlg, handleNewConnDlg, handlePrivacyDlg
     , handleLockedInput, handleLockedClick, openUnlockPrompt
@@ -10,12 +10,13 @@ module UmbraVox.TUI.Input
     ) where
 
 import Control.Concurrent (threadDelay)
+import System.Timeout (timeout)
 import Data.Maybe (isNothing)
 import Control.Monad (void, when, unless, mfilter)
 import Data.Bits ((.&.))
 import Data.Char (toLower, toUpper, isControl)
 import Data.List (findIndex, intercalate, isPrefixOf, dropWhileEnd)
-import Data.IORef (readIORef, writeIORef, modifyIORef')
+import Data.IORef (IORef, readIORef, writeIORef, modifyIORef')
 import qualified Data.Map.Strict as Map
 import System.IO (stdin, hReady)
 import UmbraVox.App.Capabilities (Capability(..), requireCapability)
@@ -51,7 +52,8 @@ import UmbraVox.TUI.EmojiPicker
     , emojiPage, emojiPageCount, selectorKeys
     )
 import UmbraVox.TUI.Constants
-    ( maxInputLen, maxDialogBufLen, fitsComposer, composerFullNote, pasteTooLongNote, maxPasteKept )
+    ( maxInputLen, maxDialogBufLen, fitsComposer, composerFullNote, pasteTooLongNote, maxPasteKept
+    , fieldTooLongNote, noFieldNote, pasteLostNote, pasteIdleUs )
 import UmbraVox.TUI.Actions (addSecureNotes, sendCurrentMessage,
     setStatus, adjustContactScroll)
 import UmbraVox.TUI.RuntimeLock (resetIdentityKey, tryUnlock)
@@ -169,24 +171,26 @@ readCSITwo :: String -> IO InputEvent
 readCSITwo digits = do
     c <- getChar
     case c of
-        '~' | digits == "00" -> KeyPaste <$> readPasteWith getChar
+        '~' | digits == "00" -> maybe KeyPasteLost KeyPaste <$> readPasteWith (timeout pasteIdleUs getChar)
+            | digits == "01" -> pure KeyPasteEnd
             | otherwise -> pure KeyUnknown
         _ | c >= '0' && c <= '9' -> readCSITwo (digits ++ [c])
           | otherwise -> drainSeq >> pure KeyUnknown
 
 -- | The pasted text up to @ESC[201~@, at most 'maxPasteKept' characters of
--- it; the rest is read and dropped.
-readPasteWith :: IO Char -> IO String
+-- it; the rest is read and dropped.  'Nothing' when @next@ gives up before
+-- the end mark: no part of such a paste is used.
+readPasteWith :: IO (Maybe Char) -> IO (Maybe String)
 readPasteWith next = go 0 [] ""
   where
     end = "\ESC[201~"
-    go :: Int -> String -> String -> IO String
-    go n kept recent = do
-        c <- next
+    go :: Int -> String -> String -> IO (Maybe String)
+    go n kept recent = next >>= maybe (pure Nothing) (step n kept recent)
+    step n kept recent c = do
         let recent' = take (length end) (c : recent)
             kept' = if n < maxPasteKept + length end then c : kept else kept
         if recent' == reverse end
-            then pure (take (min maxPasteKept (n + 1 - length end)) (reverse kept'))
+            then pure (Just (take (min maxPasteKept (n + 1 - length end)) (reverse kept')))
             else go (n + 1) kept' recent'
 
 -- | Read a CSI sequence after seeing '2' (shift modifier).
@@ -288,19 +292,34 @@ uiTickMicros :: Int
 uiTickMicros = 250000
 
 eventLoop :: AppState -> IO ()
-eventLoop st = do
+eventLoop st = runEvents st False
+
+-- | @lost@: after a paste that did not end, until its end mark or Escape.
+runEvents :: AppState -> Bool -> IO ()
+runEvents st lost = do
     running <- readIORef (asRunning st)
     when running $ do
         ready <- hReady stdin
-        if ready
-            then do
-                readKey >>= handleEvent st
-            else threadDelay uiTickMicros
-        readIORef (asRunning st) >>= \r -> when r (render st >> eventLoop st)
+        lost' <- if ready
+            then readKey >>= inputStep st lost
+            else threadDelay uiTickMicros >> pure lost
+        readIORef (asRunning st) >>= \r -> when r (render st >> runEvents st lost')
+
+-- | One event, given whether a paste was lost.  What still arrives of a
+-- lost paste is dropped: it must not act as keys.  Locking stays possible.
+inputStep :: AppState -> Bool -> InputEvent -> IO Bool
+inputStep st False KeyPasteLost = writeIORef (asStatusMsg st) pasteLostNote >> pure True
+inputStep st False key = handleEvent st key >> pure False
+inputStep st True KeyEscape = writeIORef (asStatusMsg st) "" >> pure False
+inputStep _ True KeyPasteEnd = pure False
+inputStep st True KeyCtrlL = handleEvent st KeyCtrlL >> pure True
+inputStep _ True _ = pure True
 
 -- | One event of the terminal.
 handleEvent :: AppState -> InputEvent -> IO ()
 handleEvent st (KeyPaste text) = handlePaste st text
+handleEvent _ KeyPasteLost = pure ()
+handleEvent _ KeyPasteEnd = pure ()
 handleEvent st key = do
     -- The locked screen (WF-09) takes every key and click: only
     -- Unlock and Quit.
@@ -331,27 +350,55 @@ handleEvent st key = do
                         Just _  -> handleMenu st key
                         Nothing -> handleNormal st key
 
--- | A paste into the message box goes in whole or not at all.  Anywhere
--- else it is read as typed keys.
+-- | A paste is text, never keys: it goes whole into the message box or a
+-- text field, or nowhere.  It never presses Enter, Tab or a shortcut.
 handlePaste :: AppState -> String -> IO ()
 handlePaste st raw = do
-    box <- messageBoxTakesKeys st
-    if box
-        then pasteIntoComposer st raw
-        else mapM_ (handleEvent st . pasteKey) raw
+    target <- pasteTarget st
+    case target of
+        Nothing -> note noFieldNote
+        Just field
+            | length raw >= maxPasteKept -> note (maybe pasteTooLongNote (const fieldTooLongNote) field)
+            | otherwise -> maybe (pasteIntoComposer st raw) (pasteIntoField st raw) field
   where
-    pasteKey c
-        | c == '\r' || c == '\n' = KeyEnter
-        | c == '\t' = KeyTab
-        | otherwise = KeyChar c
+    note = writeIORef (asStatusMsg st)
 
-messageBoxTakesKeys :: AppState -> IO Bool
-messageBoxTakesKeys st = do
+-- | Where a paste goes now: nowhere, the message box (@Just Nothing@) or a
+-- text field.
+pasteTarget :: AppState -> IO (Maybe (Maybe (IORef String)))
+pasteTarget st = do
     locked <- readIORef (cfgLocked (asConfig st))
     dlg <- readIORef (asDialogMode st)
+    maybe (boxTarget st locked) (dialogTarget st locked) dlg
+
+dialogTarget :: AppState -> Bool -> DialogMode -> IO (Maybe (Maybe (IORef String)))
+dialogTarget st _ (DlgPassphrase _ _) = pure (Just (Just (asDialogBuf st)))
+dialogTarget _ True _ = pure Nothing
+dialogTarget st _ (DlgPrompt _ _) = pure (Just (Just (asDialogBuf st)))
+dialogTarget st _ DlgInsertLink = fmap Just <$> linkField st
+dialogTarget _ _ _ = pure Nothing
+
+boxTarget :: AppState -> Bool -> IO (Maybe (Maybe (IORef String)))
+boxTarget st locked = do
     menu <- readIORef (asMenuOpen st)
     focus <- readIORef (asFocus st)
-    pure (not locked && isNothing dlg && isNothing menu && focus == ChatPane)
+    pure (if not locked && isNothing menu && focus == ChatPane then Just Nothing else Nothing)
+
+-- | The selected field of the Insert Link dialog, if a field is selected.
+linkField :: AppState -> IO (Maybe (IORef String))
+linkField st = do
+    focus <- readIORef (asLinkFocus st)
+    pure (lookup focus [(0, asLinkText st), (1, asLinkUrl st)])
+
+-- | Line breaks and tabs are removed (a wrapped link is one link); the user
+-- presses Enter.  The note never shows the text: it may be a passphrase.
+pasteIntoField :: AppState -> String -> IORef String -> IO ()
+pasteIntoField st raw field = do
+    old <- readIORef field
+    let new = old ++ filter (`notElem` ("\r\n\t" :: String)) raw
+    if length new > maxDialogBufLen
+        then writeIORef (asStatusMsg st) fieldTooLongNote
+        else writeIORef field new
 
 -- | A line break would send half a text: breaks and other control
 -- characters become spaces, and those at the end are left out.
