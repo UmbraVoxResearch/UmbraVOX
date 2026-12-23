@@ -1077,8 +1077,9 @@ identityStoreRelease store = withMVar (isLock store) $ \_ -> do
 -- | Replace the stored identity (Reset Identity; review of v0.7.0, R06:
 -- re-authentication and an irreversible confirmation come first, in the
 -- interface).  The contacts, the DHT node secret, the settings, the
--- blocked list and the card token stay; contacts see the new key as a
--- changed identity and verify again.  The caller uses the returned
+-- blocked list and the card token stay.  Nothing tells the contacts: the
+-- old identity no longer reaches us, and they need a new card and verify
+-- again.  The caller uses the returned
 -- handle; the old one keeps the old identity in memory and can write no
 -- more.  A failed write changes nothing, and the old handle stays usable.
 identityStoreReplaceIdentity

@@ -9,7 +9,7 @@ Reset identity ends everything of the old identity (2026-12-23; UNRELEASED)
 - Security: a connection or request begun before a reset can no longer appear
   after it, and waiting requests are closed.
 - A reset removes all conversations and Private Notes and wipes their keys.
-  Contacts are kept.
+  Contacts are kept. The dialog and the user guide now say so.
 
 A paste is text on every screen (2026-12-23; UNRELEASED)
 - Security: pasted text no longer acts as keys. Outside the message box a line

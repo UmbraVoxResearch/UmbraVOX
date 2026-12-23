@@ -391,9 +391,22 @@ The warning gives no way to accept the other key. While it is open the app
 does not dial that contact. If another address of the contact still gives the
 saved identity, you get a notice instead.
 
-**Regenerate Key** (F3) replaces your identity. It asks for your passphrase
-and a tick. Your contacts stay in your list, every session ends, and your
-contacts will see a different identity for you.
+### Reset your identity
+
+**Regenerate Key** (F3) makes a new identity in place of your old one. It asks
+for your passphrase first, then for a tick that you understand it cannot be
+undone.
+
+- **Removed:** all conversations and their messages, Private Notes, unsent
+  drafts, requests waiting for your answer, and the starting nodes you entered
+  in the app.
+- **Kept:** your contacts, your settings and your blocked list.
+
+Your contacts still have your old identity, and nothing tells them of the
+change. They can no longer connect to you with it, and your old cards are of
+no use. Give each of them a new card (section 6) and set **Requests** to
+**CARD**. They add it as a new contact, you both verify again (section 7), and
+they may **Remove** the old one.
 
 ## 13. Back up
 

@@ -10,7 +10,7 @@ documents it points to. It is a map, not evidence: evidence lives in
 `doc/recovery/MVP-IMPLEMENTATION-STATUS.md`, `doc/TODO.txt`,
 `doc/assurance-matrix.md` and the commit messages.
 
-Last updated: 2026-12-23 21:45 (batch over 217944f0: pastes, identity reset, store passphrase after unlock).
+Last updated: 2026-12-23 22:10 (full gates of the lead commit running; batch over 217944f0: pastes, identity reset, store passphrase after unlock).
 
 ## 0. Read first, in this order
 

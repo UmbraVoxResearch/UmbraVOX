@@ -395,20 +395,11 @@ sendToSessionWith number sId si msg = case siCrypto si of
       -- The write lock keeps frames in ratchet order; the session lock,
       -- which the receiver also takes, is not held while the socket blocks.
       withMVar (trWrite (siDelivery si)) $ \_ -> do
-        -- A session that is over uses no key: its ratchet may be zeroed
-        -- ('wipeSession', which holds the same lock).
-        sendResult <- withMVar (siSessionLock si) $ \_ -> do
-            over <- ended (siDelivery si)
-            if over then pure Nothing else do
-                session <- readIORef ref
-                wallNow <- floor <$> getPOSIXTime :: IO Word64
-                r <- sendChatMessage session sId msg wallNow
-                mapM_ (writeIORef ref . fst) r
-                pure (Just r)
+        sendResult <- encryptForSend ref sId si msg
         case sendResult of
           Nothing -> Right <$> maybe (pure SendUnavailable) notSent number
           Just (Left ratchetErr) -> pure (Left ratchetErr)
-          Just (Right (_, wire)) -> Right <$> do
+          Just (Right wire) -> Right <$> do
             case siTransport si of
               Just t  -> writeTracked t wire
               Nothing -> withMVar (siSessionLock si) $ \_ -> do
@@ -441,6 +432,20 @@ sendToSessionWith number sId si msg = case siCrypto si of
             Right () -> markSent (siDelivery si) (siHistory si) n
             Left (_ :: IOException) -> setState (siHistory si) [n] DeliveryUnknown
         pure SendDelivered
+
+-- | The next frame of this session, under its lock.  'Nothing' when the
+-- session is over: it uses no key, its ratchet may be zeroed ('wipeSession',
+-- which holds the same lock).
+encryptForSend :: IORef ChatSession -> BS.ByteString -> SessionInfo -> BS.ByteString
+               -> IO (Maybe (Either RatchetError BS.ByteString))
+encryptForSend ref sId si msg = withMVar (siSessionLock si) $ \_ -> do
+    over <- ended (siDelivery si)
+    if over then pure Nothing else do
+        session <- readIORef ref
+        wallNow <- floor <$> getPOSIXTime :: IO Word64
+        r <- sendChatMessage session sId msg wallNow
+        mapM_ (writeIORef ref . fst) r
+        pure (Just (snd <$> r))
 
 -- | Tell the contact of a pinned session which relays we wait at (our
 -- configured relays; T04 item 5B).  Only to an accepted contact (MVP-S06:

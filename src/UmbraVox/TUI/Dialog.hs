@@ -1389,7 +1389,8 @@ regenKeyOverlayLines :: Bool -> IO [String]
 regenKeyOverlayLines checked =
     pure
         [ "WARNING: This will generate a new identity key."
-        , "All existing sessions will be invalidated."
+        , "All conversations and Private Notes are removed."
+        , "Your contacts are kept."
         , ""
         , checkboxLine
         , ""
