@@ -800,7 +800,7 @@ testSettingsTabRightSwitchesOverlay = do
     let hasLine needle = any (needle `prefixOf`) lines'
     ok1 <- assertEq "settings Right switches to discovery tab" 1 tabIx
     ok2 <- assertEq "settings discovery tab shows the sources, no peer exchange" (True, False)
-        (hasLine "   1. mDNS (LAN):", hasLine "   2. Peer Exchange:")
+        (hasLine "   1. Find Nearby:", hasLine "   2. Peer Exchange:")
     pure (ok1 && ok2)
 
 testSettingsTabMouseSwitchesOverlay :: IO Bool

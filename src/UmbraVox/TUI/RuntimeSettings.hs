@@ -46,7 +46,7 @@ toggleMDNSSetting st = do
     if not (pluginEnabled PluginDiscovery)
         then emitStatus st (pluginUnavailableStatus PluginDiscovery)
         else if relayOnly && not on
-        then emitStatus st "Relay-only: mDNS stays off (relays only)"
+        then emitStatus st "Relay-only: Find Nearby stays off (relays only)"
         else do
             -- The LAN switch (owner decision 2026-12-17): one record, kept
             -- in the identity store; 'cfgMDNSEnabled' is whether it runs.
@@ -59,7 +59,8 @@ toggleMDNSSetting st = do
                 then restartMDNS st
                 else stopMDNSManager st
             logEvent (asConfig st) "settings.mdns" [("enabled", show enabled)]
-            emitStatus st ((if enabled then "mDNS enabled and applied" else "mDNS disabled and applied")
+            emitStatus st ((if enabled then "Find Nearby ON: your network sees your address, port and a random ID"
+                                else "Find Nearby OFF")
                 ++ (if ended then "; nearby requests ended" else "")
                 ++ saveNote kept)
 

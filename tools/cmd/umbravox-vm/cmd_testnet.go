@@ -1264,13 +1264,13 @@ func (r *tnRun) lanSwitch(n string, on bool) error {
 	if !on {
 		from, to = "[ON]", "[OFF]"
 	}
-	if err := t.WaitText("3. mDNS (LAN):    "+from, 15*time.Second); err != nil {
+	if err := t.WaitText("3. Find Nearby:   "+from, 15*time.Second); err != nil {
 		return err
 	}
 	if err := t.Type("3"); err != nil {
 		return err
 	}
-	if err := t.WaitText("3. mDNS (LAN):    "+to, 15*time.Second); err != nil {
+	if err := t.WaitText("3. Find Nearby:   "+to, 15*time.Second); err != nil {
 		return err
 	}
 	word := "enabled"

@@ -341,3 +341,13 @@ See build/test-tmp/agents/A8-report.md (worktree) for gates and commit text.
   - "A91 (new): spoofed or copied announcement. Anyone on the network can announce an ID, also a copied one; both
     addresses are listed, nothing is authenticated, and the screen says so before a request shows our identity to
     whoever answers there. Residual: a non-default listen port can link starts (L22-06)."
+
+## A8 package 2 (Privacy and Connectivity, Network Diagnostics)
+
+- CHANGELOG: "Privacy and Connectivity (F5, F2) shows what is switched on apart from what is happening
+  (Off, Joining, Joined, Unavailable with a reason) and the route of the selected conversation; rows work by
+  key and click. F2 > Network Diagnostics shows states and counts only. Browse opens Find Nearby."
+- TODO A8: "package 2 done; open: wire lane A's findable row, Bootstrap Peers and Relays row (lane B),
+  remove the old Browse dialog (reachable only from the browse search prompt and startBrowse)."
+- QUICKSTART, Privacy panel sentence: "DHT (d), LAN (l)" becomes "Internet discovery (d), Find Nearby (l),
+  Network Diagnostics (g); a click on a row does what its key does".

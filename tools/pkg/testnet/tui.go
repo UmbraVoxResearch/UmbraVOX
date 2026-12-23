@@ -281,12 +281,12 @@ func (t *Term) OpenPrivacy() error {
 	if err := t.Type(KeyF5); err != nil {
 		return err
 	}
-	return t.WaitText("Privacy settings", 15*time.Second)
+	return t.WaitText("Privacy and Connectivity", 15*time.Second)
 }
 
 // PanelSetting brings the Privacy panel's line that starts with marker to
 // show want (the panel's own value, e.g. "[1] Requests:  " with "CARD", or
-// "[l] LAN  " with "ON "): the key is pressed only when the value differs,
+// "[l] Find Nearby: " with "ON "): the key is pressed only when the value differs,
 // since the panel's keys toggle (a second press would undo the change).
 // The panel stays open.
 func (t *Term) PanelSetting(marker, want, key string) error {
@@ -304,6 +304,6 @@ const (
 	// " [n] " ++ name padded to 12 ++ value padded to 5 (panelSetting):
 	// "Requests:" padded to 12 leaves three spaces before the value.
 	PanelRequests = "[1] Requests:   "
-	PanelDHT      = "[d] DHT  "
-	PanelLAN      = "[l] LAN  "
+	PanelDHT      = "[d] Internet discovery: "
+	PanelLAN      = "[l] Find Nearby: "
 )

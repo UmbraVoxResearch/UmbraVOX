@@ -149,8 +149,9 @@ testContactToolbarNarrowBrowseClickOpensDialog = do
     writeIORef (asLayout st) lay
     handleNormal st (KeyMouseLeft row col)
     dlg <- readIORef (asDialogMode st)
-    assertEq "contact toolbar narrow browse click opens dialog" True
-        (isDlgBrowse dlg)
+    -- A8: Browse opens Find Nearby (screen contract section 3).
+    assertEq "contact toolbar narrow browse click opens Find Nearby" (Just "Find Nearby")
+        (modalTitle dlg)
 
 testContactToolbarNarrowVerifyClickOpensDialog :: IO Bool
 testContactToolbarNarrowVerifyClickOpensDialog = do

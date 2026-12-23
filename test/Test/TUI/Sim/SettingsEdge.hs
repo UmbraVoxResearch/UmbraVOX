@@ -239,8 +239,9 @@ testMDNSToggleSetsRestartStatus = do
     closed <- isNothing <$> readIORef (cfgListenerThread (asConfig st))
     readIORef (cfgListenerThread (asConfig st)) >>= mapM_ killThread
     -- The test state has no identity store, so the switch lasts this run.
-    assertEq "mDNS toggle status applied immediately; LAN opens and closes the listener"
-        ("mDNS enabled and applied (for this run only: no identity store)", True, True)
+    assertEq "Find Nearby status applied immediately; it opens and closes the listener"
+        ("Find Nearby ON: your network sees your address, port and a random ID"
+            ++ " (for this run only: no identity store)", True, True)
         (status, open, closed)
 
 testAutoSaveToggle :: IO Bool

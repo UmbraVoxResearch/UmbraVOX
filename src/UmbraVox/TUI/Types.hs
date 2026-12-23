@@ -110,6 +110,7 @@ allMenuEntries MenuPrefs =
     , ("New Bridge Chat", CmdNewBridgeChat)
     , ("Create Group", CmdCreateGroup), ("Invite To Group", CmdInviteGroupMember)
     , ("Remove From Group", CmdRemoveGroupMember), ("Rekey Group", CmdRekeyGroup)
+    , ("Privacy and Connectivity", CmdOpenPrivacy), ("Network Diagnostics", CmdOpenDiagnostics)
     ]
 allMenuEntries MenuIdentity =
     [ ("Regenerate Key", CmdOpenRegenKey), ("Export Keys", CmdOpenExportWarn)
@@ -158,6 +159,8 @@ data RuntimeCommand
     | CmdOpenAnnouncedRelays
       -- ^ List the relays announced in the DHT (N1) and open the dialog;
       -- none is used until the user adds one (Settings > Discovery > 6).
+    | CmdOpenDiagnostics
+      -- ^ Network Diagnostics (A8).
     | CmdOpenPrivacy
       -- ^ The Privacy panel (F5, a click on the status bar's privacy
       -- tag, Settings > Security > c).

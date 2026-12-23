@@ -25,6 +25,7 @@ import UmbraVox.TUI.Contacts.AddContact (isOldInviteLink, oldInviteRefusal)
 import UmbraVox.TUI.IdentityWarning (openPendingWarning)
 import UmbraVox.TUI.Modal (modalClick, modalKey, modalLines)
 import UmbraVox.TUI.Types
+import UmbraVox.TUI.Privacy (privacyClickKey, privacyCommand)
 import UmbraVox.TUI.Draft (moveSelection, notePrompt, promptStillHere, selectRow, syncComposer, touched)
 import UmbraVox.TUI.Composer (whenComposer)
 import UmbraVox.TUI.Render (render, lockScreenLines, messagesSavedFlag)
@@ -570,6 +571,8 @@ handleDialogMouseClick st lay dlg rows rawLines row col = do
                 DlgBridgeSelect   -> handleDlgBridgeSelectClick st lay lineCount rows row col
                 DlgBridgeAuth     -> handleDlgCloseOnly st lay DlgBridgeAuth lineCount rows rawLines row col
                 DlgBridgeContacts -> handleDlgCloseOnly st lay DlgBridgeContacts lineCount rows rawLines row col
+                DlgPrivacy
+                    | Just key <- privacyClickKey lay rawLines row col -> handlePrivacyDlg st (KeyChar key)
                 _                -> handleDlgCloseOnly st lay dlg lineCount rows rawLines row col
 
 handleDlgCloseOnly :: AppState -> Layout -> DialogMode -> Int -> [String] -> [String] -> Int -> Int -> IO ()
@@ -1350,18 +1353,8 @@ saveWhenSmall st m = do
 -- (WF-09); Enter or q closes.  The panel stays open, showing the result.
 handlePrivacyDlg :: AppState -> InputEvent -> IO ()
 handlePrivacyDlg st key = case key of
-    KeyChar c
-        | c == 'x' -> runRuntimeCommand st CmdLock
-        | c == '1' -> runRuntimeCommand st CmdToggleRequests
-        | c == 'n' -> runRuntimeCommand st CmdToggleNearby
-        | c == '2' -> runRuntimeCommand st CmdToggleRelayOnly
-        | c == 'd' -> runRuntimeCommand st CmdToggleDHT
-        | c == 'l' -> runRuntimeCommand st CmdToggleMDNS
-        | c == 'p' -> runRuntimeCommand st CmdTogglePath
-        | c == 'r' -> runRuntimeCommand st CmdOpenRequests
-        | c == 'k' -> runRuntimeCommand st CmdShowContactCard
-        | c == 'o' -> runRuntimeCommand st CmdToggleOffline
-        | c == 'q' -> closeDialog st
+    KeyChar 'q' -> closeDialog st
+    KeyChar c -> mapM_ (runRuntimeCommand st) (privacyCommand c)
     KeyEnter -> closeDialog st
     _ -> pure ()
 

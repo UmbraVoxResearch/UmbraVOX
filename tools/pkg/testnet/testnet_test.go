@@ -652,10 +652,10 @@ func checkPanelTexts(t *testing.T) {
 	for _, want := range []string{
 		`panelSetting 1 "Requests:"`, `panelSetting 2 "Relay-only:"`,
 		`" [" ++ show i ++ "] " ++ padTo 12 name ++ padTo 5 value ++ text`,
-		`" [d] DHT  " ++ onOff dhtOn`, `" [l] LAN  " ++ onOff lanOn`,
-		`"   3. mDNS (LAN):    [" ++ tf (sctxMdns ctx) ++ "]"`,
+		`" [d] Internet discovery: " ++ onOff dhtOn`, `" [l] Find Nearby: " ++ onOff lanOn`,
+		`"   3. Find Nearby:   [" ++ tf (sctxMdns ctx) ++ "]"`,
 		`"   1. Listen port:    " ++ show (sctxPort ctx)`,
-		`"Discovered peers (D:"`, `++ "  [mDNS]"`,
+		`"Discovered peers (D:"`, `++ "  [nearby]"`,
 	} {
 		if !strings.Contains(dialog, want) {
 			t.Errorf("Dialog.hs/Render.hs lacks %q", want)
@@ -676,7 +676,7 @@ func checkPanelTexts(t *testing.T) {
 		t.Error("CapIdentityExport no longer allowed outside the strict profile")
 	}
 	settings := source(t, "src/UmbraVox/TUI/RuntimeSettings.hs")
-	for _, want := range []string{`"mDNS enabled and applied"`, `"mDNS disabled and applied"`} {
+	for _, want := range []string{`"Find Nearby ON: your network sees your address, port and a random ID"`, `"Find Nearby OFF"`} {
 		if !strings.Contains(settings, want) {
 			t.Errorf("RuntimeSettings.hs lacks %q", want)
 		}

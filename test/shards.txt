@@ -143,6 +143,7 @@ identity-warning
 contacts
 contacts-manage
 nearby
+privacy-dialog
 share-views
 tui-paths
 tools-complexity

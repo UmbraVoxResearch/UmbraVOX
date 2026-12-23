@@ -47,6 +47,7 @@ import UmbraVox.TUI.Contacts.AddContact (openAddContact)
 import UmbraVox.TUI.Contacts.NewConversation (openNewConversation)
 import UmbraVox.TUI.Contacts.Requests (openRequests)
 import UmbraVox.TUI.IdentityPayload (decodeIdentityHex)
+import UmbraVox.TUI.Diagnostics (openDiagnostics)
 import UmbraVox.TUI.RuntimeRelay (applyRelaySetting, applyContactRelayPort)
 import UmbraVox.TUI.RuntimeReach
     (toggleNearbyRequests, toggleOffline, togglePathMode, toggleRelayOnly, toggleRequestPolicy)
@@ -102,7 +103,8 @@ runRuntimeCommand st cmd = do
 dispatchCommand :: AppState -> RuntimeCommand -> IO ()
 dispatchCommand st cmd = case cmd of
     CmdOpenNewConversation -> openNewConversation st (openAddContact st)
-    CmdOpenBrowse          -> applyRuntimeEvents st [EventResetBrowse, EventSetDialog (Just DlgBrowse)]
+    CmdOpenBrowse          -> openNearby st
+    CmdOpenDiagnostics     -> openDiagnostics st
     CmdOpenVerify          -> applyRuntimeEvents st [EventSetDialog (Just DlgVerify)]
     CmdShowHelp            -> applyRuntimeEvents st [EventSetDialog (Just DlgHelp)]
     CmdShowAbout           -> applyRuntimeEvents st [EventSetDialog (Just DlgAbout)]
@@ -425,7 +427,7 @@ toggleDiscoverySource st src = do
     currentlyEnabled <- Set.member src <$> readIORef (cfgDiscoverySources cfg)
     relayOnly <- readIORef (cfgRelayOnly cfg)
     if relayOnly && not currentlyEnabled && src `elem` [DiscDHT, DiscMDNS]
-    then applyRuntimeEvents st [EventSetStatus ("Relay-only: " ++ show src ++ " stays off (relays only)")]
+    then applyRuntimeEvents st [EventSetStatus ("Relay-only: discovery stays off (relays only)")]
     -- One record for LAN (owner decision 2026-12-17): the Discovery entry is
     -- the same switch as Settings > Simple > 3 and the Privacy panel.
     else if src == DiscMDNS then toggleMDNSSetting st
@@ -440,7 +442,7 @@ toggleDiscoverySource st src = do
                     stopDHTParticipation st
                     writeIORef (cfgWantDHT cfg) False
                     kept <- storeSwitch cfg dhtKey False
-                    applyRuntimeEvents st [EventSetStatus ("DiscDHT disabled" ++ saveNote kept)]
+                    applyRuntimeEvents st [EventSetStatus ("Internet discovery OFF" ++ saveNote kept)]
                 else do
                     -- MVP-NET-DHT: starts the Noise IK node with the
                     -- presence announce hook installed.
@@ -448,13 +450,13 @@ toggleDiscoverySource st src = do
                     r <- startDHTParticipation st
                     case r of
                         Left e -> applyRuntimeEvents st
-                            [EventSetStatus ("DiscDHT start failed: " ++ e)]
+                            [EventSetStatus ("Internet discovery could not start: " ++ e)]
                         Right () -> do
                             mEntry <- dhtBootstrapEntry st
                             writeIORef (cfgWantDHT cfg) True
                             kept <- storeSwitch cfg dhtKey True
                             applyRuntimeEvents st [EventSetStatus
-                                ("DiscDHT enabled on port " ++ show port
+                                ("Internet discovery ON, port " ++ show port ++ ": nodes see your address"
                                  ++ maybe "" ("; bootstrap entry: " ++) mEntry ++ saveNote kept)]
         else do
             modifyIORef' (cfgDiscoverySources cfg) $ \s ->

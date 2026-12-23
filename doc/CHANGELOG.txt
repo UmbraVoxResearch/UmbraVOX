@@ -1,3 +1,12 @@
+Privacy and Connectivity, and Network Diagnostics (queue A8, part 2; 2026-12-23; UNRELEASED)
+- F5 shows for Internet discovery and Find Nearby whether you switched them
+  on and, apart from that, whether they are off, joining, joined or
+  unavailable and why, and how the selected conversation is connected. Every
+  row works by its key and by a click.
+- F2 > Network Diagnostics shows states and counts, never an address, key or
+  name.
+- Browse opens Find Nearby.
+
 Find Nearby, and requests from nearby users (D22-23, D22-39, D22-40; queue A8, part 1; 2026-12-23; UNRELEASED)
 - F4 > Find Nearby lists users on the local network by a random ID, new at
   each start of it, and sends one a contact request. Off by default.

@@ -281,6 +281,7 @@ library
       UmbraVox.Protocol.Knock
       UmbraVox.App.KnockKeys
       UmbraVox.App.Nearby
+      UmbraVox.App.Connectivity
       UmbraVox.App.RequestClose
       UmbraVox.App.Options
       UmbraVox.App.Capabilities
@@ -322,6 +323,8 @@ library
       UmbraVox.TUI.Contacts.Blocked
       UmbraVox.TUI.Contacts.Share
       UmbraVox.TUI.Contacts.Nearby
+      UmbraVox.TUI.Diagnostics
+      UmbraVox.TUI.Privacy
       UmbraVox.TUI.Contacts.ShareViews
       UmbraVox.App.SharedFile
       UmbraVox.Runtime.BootstrapSign
@@ -807,6 +810,7 @@ test-suite umbravox-test
     Test.TUI.Contacts
     Test.TUI.ContactsManage
     Test.TUI.Nearby
+    Test.TUI.Privacy
     Test.TUI.ShareViews
     Test.TUI.Paths
     Test.TUI.Sim.Util

@@ -195,6 +195,7 @@ import qualified Test.TUI.IdentityWarning as TUIIdentityWarning
 import qualified Test.TUI.Contacts as TUIContacts
 import qualified Test.TUI.ContactsManage as TUIContactsManage
 import qualified Test.TUI.Nearby as TUINearby
+import qualified Test.TUI.Privacy as TUIPrivacy
 import qualified Test.TUI.ShareViews as TUIShareViews
 import qualified Test.TUI.Handshake as TUIHandshake
 import qualified Test.TUI.HandshakeEdge as TUIHandshakeEdge
@@ -650,6 +651,7 @@ coreSuites =
     , Suite "contacts" TUIContacts.runTests
     , Suite "contacts-manage" TUIContactsManage.runTests
     , Suite "nearby" TUINearby.runTests
+    , Suite "privacy-dialog" TUIPrivacy.runTests
     , Suite "share-views" TUIShareViews.runTests
     , Suite "tui-paths" TUIPaths.runTests
     , Suite "tools-complexity" ToolsComplexity.runTests
@@ -871,6 +873,7 @@ coreTUISuites =
     , Suite "contacts" TUIContacts.runTests
     , Suite "contacts-manage" TUIContactsManage.runTests
     , Suite "nearby" TUINearby.runTests
+    , Suite "privacy-dialog" TUIPrivacy.runTests
     , Suite "share-views" TUIShareViews.runTests
     , Suite "tui-paths" TUIPaths.runTests
     ]

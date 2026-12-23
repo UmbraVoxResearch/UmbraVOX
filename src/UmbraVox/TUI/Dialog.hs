@@ -78,6 +78,8 @@ import UmbraVox.Network.PeerManager (PeerInfo(..), PeerSource(..), getActivePeer
 import qualified Data.Set as Set
 import qualified UmbraVox.Version
 import UmbraVox.TUI.Types
+import Data.Maybe (listToMaybe)
+import UmbraVox.App.Connectivity (internetState, localState, netStateText, routeText)
 import UmbraVox.TUI.Draft (syncComposer)
 import UmbraVox.App.Nearby (nearbyRemaining, timeLeft)
 import UmbraVox.TUI.Terminal (goto, setFg, resetSGR, bold, padR, csi)
@@ -881,7 +883,7 @@ settingsFullTab ctx tab =
                 [ " Simple"
                 , "   1. Listen port:    " ++ show (sctxPort ctx)
                 , "   2. Display name:   " ++ sctxName ctx
-                , "   3. mDNS (LAN):    [" ++ tf (sctxMdns ctx) ++ "]"
+                , "   3. Find Nearby:   [" ++ tf (sctxMdns ctx) ++ "]"
                 , "   5. Rich text:     [" ++ tf (sctxRichText ctx) ++ "]"
                 , "   c. Privacy:       [" ++ sctxModeLabel ctx ++ "]"
                 ]
@@ -922,7 +924,7 @@ settingsDiscoveryTab ctx = do
         active = length (filter srcOn offered)
     pure $
         [ " Discovery Sources"
-        , "   1. mDNS (LAN):    [" ++ tf (sctxMdns ctx) ++ "]"
+        , "   1. Find Nearby:   [" ++ tf (sctxMdns ctx) ++ "]"
         ]
         ++ ["   3. DNS SRV:       [" ++ tf (srcOn DiscDNS) ++ "]"
             | capabilityAllowed CapDNSDiscovery]
@@ -1171,8 +1173,13 @@ privacyOverlayLines st = do
     policy <- readIORef (cfgRequestPolicy cfg)
     relayOnly <- readIORef (cfgRelayOnly cfg)
     stop <- currentReachMode cfg
-    dhtOn <- readIORef (cfgDHTEnabled cfg)
-    lanOn <- readIORef (cfgMDNSEnabled cfg)
+    dhtOn <- readIORef (cfgWantDHT cfg)
+    lanOn <- readIORef (cfgWantLAN cfg)
+    internet <- internetState cfg
+    local <- localState cfg
+    sessions <- Map.elems <$> readIORef (cfgSessions cfg)
+    selected <- readIORef (asSelected st)
+    let route = routeText (listToMaybe (drop (max 0 selected) sessions))
     path <- readIORef (cfgPathMode cfg)
     offline <- readIORef (cfgOffline cfg)
     listening <- maybe False (const True) <$> readIORef (cfgListenerThread cfg)
@@ -1184,20 +1191,20 @@ privacyOverlayLines st = do
     let onOff = onOffLabel
         cardAddresses = if relayOnly then 0 else min cardMaxEndpoints advertised
     pure $
-        [ (if offline then " OFFLINE.  " else " ") ++ "Privacy settings   (press a number to change it; "
+        [ (if offline then " OFFLINE.  " else " ") ++ "Privacy and Connectivity   (press or click a row; "
             ++ privacySettingLabel stop ++ ")" ]
         ++ [ requestsLine policy
            , relayOnlyLine relayOnly
            , nearbyLine nearby
-           , "   Relay-only turns DHT and LAN off, refuses them and needs a relay"
-           , "   (Settings > Discovery > 7)."
+           , "   Relay-only turns both discoveries off, refuses them and needs a relay."
            , ""
-           , " [d] DHT  " ++ onOff dhtOn ++ "  publishes your presence to DHT nodes through other nodes first"
-           , "               (Dandelion++), so contacts find you when your address changes; it needs nodes in"
-           , "               3 networks, and the nodes that keep it still see a check from this address"
+           , " [d] Internet discovery: " ++ onOff dhtOn ++ "  " ++ netStateText internet
+           , "     Shows nodes your address, so contacts find you when it changes."
            ]
         ++ held
-        ++ [ " [l] LAN  " ++ onOff lanOn ++ "  announces you on the local network (mDNS)"
+        ++ [ " [l] Find Nearby: " ++ onOff lanOn ++ "  " ++ netStateText local
+           , "     Your network sees your address, port and a random ID."
+           , " Selected conversation: " ++ route
            , " [p] Path      " ++ privacyPathText stop path
            , " [r] Requests: " ++ show requests ++ " pending (accept, decline or block)"
            , " [k] Contact card: show it, or make a new one (its holders can send a request when requests are CARD)"
@@ -1210,6 +1217,7 @@ privacyOverlayLines st = do
            , " Your card carries your name, public keys, a request code and"
            , "   " ++ show cardAddresses ++ " address(es)."
            , ""
+           , " [g] Network Diagnostics"
            , " [x] Lock   close everything and clear the keys until the passphrase is"
            , "               entered again (sessions and live messages are gone; Ctrl+L)"
            , ""
@@ -1306,14 +1314,14 @@ browseOverlayLines st = do
     let header = [ "Discovered peers (D:" ++ show discCount ++ " sources active):"
                  , "  Provider: " ++ providerIdLabel runtimeProvider
                     ++ "  |  Endpoint: " ++ providerEndpointSchema runtimeProvider
-                 , "  mDNS: " ++ (if mdnsOn then "ON" else "OFF")
+                 , "  Find Nearby: " ++ (if mdnsOn then "ON" else "OFF")
                  , "  Search: " ++ if null query then "(none)" else query
                  , "  Page: " ++ show (page' + 1) ++ "/" ++ show totalPages
                  , "" ]
         peerLines = if null filtered && null pmPeers
             then ["  (no peers discovered yet)"
                  , ""
-                 , "  Make sure mDNS is enabled in Preferences,"
+                 , "  Make sure Find Nearby is on,"
                  , "  or adjust the current search filter." ]
             else concatMap fmtPeer visible
                  ++ (if not (null pmPeers) then
@@ -1327,7 +1335,7 @@ browseOverlayLines st = do
                 ++ renderProviderEndpoint runtimeProvider (mdnsIP p) (mdnsPort p)
                 ++ "  "
                 ++ take 16 (pubkeyHex p)
-                ++ "  [mDNS]"
+                ++ "  [nearby]"
             ]
         fmtManagedPeer (_, pi') =
             [ "    " ++ piAddress pi'
@@ -1586,14 +1594,14 @@ renderBridgeContactsOverlay lay scrollOff =
 
 -- | Short label for a DiscoverySource, used in settings and status displays.
 discoverySourceLabel :: DiscoverySource -> String
-discoverySourceLabel DiscMDNS       = "mDNS"
+discoverySourceLabel DiscMDNS       = "Find Nearby"
 discoverySourceLabel DiscDNS        = "DNS"
 discoverySourceLabel DiscConfigFile = "Config"
 discoverySourceLabel DiscDHT        = "DHT"
 
 -- | Short tag for a PeerSource, shown next to peers in the browse overlay.
 peerSourceTag :: PeerSource -> String
-peerSourceTag SourceMDNS      = "[mDNS]"
+peerSourceTag SourceMDNS      = "[nearby]"
 peerSourceTag SourceBootstrap = "[Boot]"
 peerSourceTag SourceManual    = "[Manual]"
 peerSourceTag SourceDHT       = "[DHT]"
