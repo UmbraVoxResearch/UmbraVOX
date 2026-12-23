@@ -6,7 +6,7 @@
 -- identity).
 module Test.Network.DHTTransport (runTests) where
 
-import Control.Concurrent (forkIO, threadDelay)
+import Control.Concurrent (forkIO, newEmptyMVar, putMVar, takeMVar, threadDelay)
 import Control.Exception (SomeException, try)
 import qualified Data.ByteString as BS
 import Control.Monad (filterM, forM, forM_)
@@ -492,10 +492,12 @@ testSilentPeers = do
     ident <- genNodeIdentity
     st <- newDHTState defaultDHTConfig (niPublic ident) Nothing
     (client, b) <- newLoopbackPair "silent-inbound"
-    served <- timeout 5000000 (serveDHTConnection st ident
-        defaultDHTServeLimits { slHandshakeUs = 200 * 1000 } (AnyTransport b))
-    -- The client's end stays open until here: a dropped one would end the
-    -- server's read by itself.
+    done <- newEmptyMVar
+    _ <- forkIO (serveDHTConnection st ident
+        defaultDHTServeLimits { slHandshakeUs = 200 * 1000 } (AnyTransport b) >> putMVar done ())
+    served <- timeout 5000000 (takeMVar done)
+    -- The client's end stays reachable until here: the runtime ends a read
+    -- whose other end nothing holds.
     anyClose (AnyTransport client)
     a <- assertEq "a silent client is let go" (Just ()) served
     me <- genNodeIdentity
