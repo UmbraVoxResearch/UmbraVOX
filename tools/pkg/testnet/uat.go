@@ -15,9 +15,8 @@ import (
 // Ctrl+L locks (src/UmbraVox/TUI/Input.hs).
 const KeyCtrlL = "\x0c"
 
-// BlockedContacts opens the Contacts menu item "Blocked Contacts", the one
-// after "Manage Contacts" (Types.hs allMenuEntries MenuContacts).
-func (t *Term) BlockedContacts() error { return t.menu(KeyF4, contactsMenu["Manage Contacts"]+1) }
+// BlockedContacts opens the Contacts menu item "Blocked Contacts".
+func (t *Term) BlockedContacts() error { return t.ContactsMenu("Blocked Contacts") }
 
 var uatWord = regexp.MustCompile(`^[a-z0-9]{8,}$`)
 

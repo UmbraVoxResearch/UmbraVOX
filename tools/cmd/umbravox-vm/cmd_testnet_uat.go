@@ -384,6 +384,13 @@ func (r *tnRun) uatUnlock(fps map[string]string) bool {
 		r.uatPort("a2 can connect to a1 again after the unlock", true)
 }
 
+// uatMainScreen: the identity panel is back. The status "Unlocked" may be
+// cut off behind a longer notice.
+func uatMainScreen(s string) bool {
+	_, err := testnet.ReadFingerprint(s)
+	return err == nil
+}
+
 // uatPassphrases: a wrong one keeps a1 locked, the right one unlocks it.
 func (r *tnRun) uatPassphrases() bool {
 	t1 := r.terms["a1"]
@@ -392,7 +399,7 @@ func (r *tnRun) uatPassphrases() bool {
 		r.step("a1 stays locked", t1.WaitText("still locked", 30*time.Second)) &&
 		r.step("a1 asks again", askUnlock(t1)) &&
 		r.step("a1 gets the right passphrase", t1.Send(tnPass+"\r")) &&
-		r.step("a1 is unlocked", t1.WaitText("Unlocked", 2*time.Minute))
+		r.step("a1 is unlocked", t1.WaitFor("the main screen after the unlock", 2*time.Minute, uatMainScreen))
 }
 
 // uatBlock (UAT-11): a blocked contact gets no session.

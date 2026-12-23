@@ -554,7 +554,7 @@ func checkContactsMenu(t *testing.T, items [][]string, pos map[string]int) {
 	t.Helper()
 	commands := map[string]string{"Add Contact": "CmdAddContact", "Find Nearby": "CmdFindNearby",
 		"Contact Requests": "CmdOpenRequests",
-		"Manage Contacts":  "CmdManageContacts"}
+		"Manage Contacts":  "CmdManageContacts", "Blocked Contacts": "CmdBlockedContacts"}
 	if len(contactsMenu) != len(commands) {
 		t.Fatalf("the harness opens %d Contacts items, %d are checked", len(contactsMenu), len(commands))
 	}

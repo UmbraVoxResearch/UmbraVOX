@@ -46,18 +46,11 @@ func TestUATCounterRules(t *testing.T) {
 	}
 }
 
-func TestUATBlockedMenuItem(t *testing.T) {
-	src := source(t, "src/UmbraVox/TUI/Types.hs")
-	if !strings.Contains(src, `("Manage Contacts", CmdManageContacts), ("Blocked Contacts", CmdBlockedContacts)`) {
-		t.Error("Blocked Contacts no longer follows Manage Contacts")
-	}
-}
-
 // The screen and status texts the scenarios wait for are the client's.
 func TestUATTextsMatchSource(t *testing.T) {
 	for file, texts := range map[string][]string{
 		"src/UmbraVox/App/Startup.hs":                  {"Wrong passphrase: nothing was changed.", "FATAL: wrong passphrase"},
-		"src/UmbraVox/TUI/RuntimeLock.hs":              {"still locked", `"Unlocked`},
+		"src/UmbraVox/TUI/RuntimeLock.hs":              {"still locked"},
 		"src/UmbraVox/TUI/Render.hs":                   {"unlock with the passphrase"},
 		"src/UmbraVox/TUI/Input.hs":                    {"Unlock: enter the passphrase"},
 		"src/UmbraVox/TUI/Dialog.hs":                   {`panelSetting 2 "Relay-only:" "ON"`},

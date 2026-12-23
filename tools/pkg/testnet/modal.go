@@ -117,6 +117,7 @@ func (t *Term) ContactsMenu(label string) error {
 // (Types.hs allMenuEntries MenuContacts; the same in every profile).
 var contactsMenu = map[string]int{
 	"Add Contact": 0, "Find Nearby": 1, "Contact Requests": 2, "Manage Contacts": 3,
+	"Blocked Contacts": 4,
 }
 
 // ShareMyCard opens the Identity menu (F3) and activates "Share My Card",
