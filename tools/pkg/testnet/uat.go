@@ -1,0 +1,87 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package testnet
+
+// Control scripts and terminal helpers of the installed-package UAT
+// scenarios `uat` and `uat-relay` (cmd_testnet_uat.go; the claims they
+// decide are in doc/recovery/UAT-REGISTER.md).
+
+import (
+	"fmt"
+	"regexp"
+	"strings"
+)
+
+// Ctrl+L locks (src/UmbraVox/TUI/Input.hs).
+const KeyCtrlL = "\x0c"
+
+// BlockedContacts opens the Contacts menu item "Blocked Contacts", the one
+// after "Manage Contacts" (Types.hs allMenuEntries MenuContacts).
+func (t *Term) BlockedContacts() error { return t.menu(KeyF4, contactsMenu["Manage Contacts"]+1) }
+
+var uatWord = regexp.MustCompile(`^[a-z0-9]{8,}$`)
+
+// UATNoTraceScript fails when marker (the text of the chat messages) or
+// secret (the store passphrase) is in any file of the client VM's writable
+// trees: no message or passphrase is on disk. Control: a file holding the
+// marker, written by the script, must be found by the same search. A search
+// that cannot run is a failure.
+func UATNoTraceScript(marker, secret string) (string, error) {
+	if !uatWord.MatchString(marker) {
+		return "", fmt.Errorf("marker %q is not a plain word", marker)
+	}
+	if secret == "" || strings.ContainsAny(secret, "\n\r") {
+		return "", fmt.Errorf("bad secret")
+	}
+	return `[ -s /work/data/identity.store ] || { echo "no identity store to search beside"; exit 1; }
+search() { grep -r -a -l -F -e "$1" /work /tmp /var /root /home /etc 2>/dev/null; true; }
+printf '%s\n' ` + ShellQuote(marker) + ` > /work/data/.uat-control
+search ` + ShellQuote(marker) + ` | grep -qx /work/data/.uat-control || { echo "control: the search does not find a planted marker"; exit 1; }
+rm -f /work/data/.uat-control
+hit=$(search ` + ShellQuote(marker) + `)
+[ -z "$hit" ] || { echo "message text on disk:"; echo "$hit"; exit 1; }
+hit=$(search ` + ShellQuote(secret) + `)
+[ -z "$hit" ] || { echo "the passphrase is on disk:"; echo "$hit"; exit 1; }
+echo "no message text and no passphrase in /work /tmp /var /root /home /etc (control found)"
+`, nil
+}
+
+// UATPortScript connects to addr:port from a client VM; it exits 0 only
+// when the connection is accepted.
+func UATPortScript(addr string, port int) string {
+	return fmt.Sprintf("timeout 5 bash -c 'exec 3<>/dev/tcp/%s/%d'", addr, port)
+}
+
+// UATPortRefused is bash's text for a closed port on a reachable host.
+const UATPortRefused = "Connection refused"
+
+// UATStopScript stops the client, records the store's digest and clears the
+// recorded exit status, then starts the client again (locked at its launch
+// prompt).
+const UATStopScript = `app_stop
+rm -f /output/app-exit
+sha256sum /work/data/identity.store > /run/uat-store.sha || exit 1
+app_start`
+
+// UATRefusedStartScript succeeds only when the client has ended with a
+// status other than 0 and the identity store is byte for byte unchanged.
+const UATRefusedStartScript = `for i in $(seq 1 60); do [ -s /output/app-exit ] && break; sleep 1; done
+[ -s /output/app-exit ] || { echo "the client did not end after three wrong passphrases"; exit 1; }
+[ "$(cat /output/app-exit)" != 0 ] || { echo "the refused start ended with status 0"; exit 1; }
+sha256sum --check --status /run/uat-store.sha || { echo "the identity store changed"; exit 1; }
+echo "refused start: exit $(cat /output/app-exit), identity store unchanged"`
+
+// Packet rules of the absence checks (CounterScript). Only packets the
+// client itself starts are counted where a peer may probe it: a reset in
+// answer to a probe is not a dial.
+const (
+	RuleSYN  = "ip protocol tcp tcp flags == syn"
+	RuleMDNS = "ip protocol udp udp dport 5353"
+	RuleDNS  = "ip protocol udp udp dport 53"
+)
+
+// RuleDial counts connection attempts to addr.
+func RuleDial(addr string) string { return "ip daddr " + addr + " " + RuleSYN }
+
+// RuleTCPTo counts every TCP packet to addr.
+func RuleTCPTo(addr string) string { return "ip daddr " + addr + " ip protocol tcp" }
