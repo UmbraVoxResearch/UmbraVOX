@@ -439,8 +439,8 @@ testStorageAndPluginSettingsRefused = do
             path1 <- readIORef (cfgDBPath cfg)
             a <- assertEq "none of the storage/plugin commands permitted" False allowed
             b <- assertEq "no prompt or dialog opened" Nothing dlg
-            c <- assertEq "the last refusal says not available" True
-                ("not available" `isInfixOf` status)
+            c <- assertEq "the last refusal says there are no storage settings, and not saved" True
+                ("NOT SAVED" `isInfixOf` status && "no storage settings in this build" `isInfixOf` status)
             d <- assertEq "plugin registry unchanged" True (show reg0 == show reg1)
             e <- assertEq "storage preference, DB flag and DB path unchanged" (pref0, db0, path0)
                 (pref1, db1, path1)
