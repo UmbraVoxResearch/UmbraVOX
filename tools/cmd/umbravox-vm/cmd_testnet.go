@@ -93,7 +93,7 @@ var tnScenarios = map[string]tnScenario{
 	},
 	// AT-05: the LAN switch is off by default (owner decision 2026-12-17):
 	// a2 announces nothing before the opt-in; after a1 and a2 turn it on
-	// in Settings, each lists the other in Browse ([mDNS], the address);
+	// in Settings, each lists the other in F4 > Find Nearby (its address);
 	// a2 turns it off, after which the network VM counts no mDNS packet
 	// from a2's port and a1's list drops a2 after the eviction time.
 	// The clients are started by the scenario under a2's mDNS counter,
@@ -1176,73 +1176,30 @@ func (r *tnRun) chainCount(chain string) (int, error) {
 	return n, nil
 }
 
-// browseShows opens Browse on a client and waits until it lists addr as
-// found by mDNS (want) or no longer lists it (!want), reopening the dialog
-// to refresh it. A listed peer's line is the address and the source tag;
-// the tag is cut to "[mDNS" when the 80-column overlay truncates the line
-// (Dialog.hs fmtPeer: 80 characters before the border), which is a
-// finding of its own (queue item A10), so a list that shows the address
-// with the cut tag counts as listing, and the full tag is a check.
-func (r *tnRun) browseShows(n, addr string, want bool, timeout time.Duration) error {
-	t := r.terms[n]
+// nearbyShows waits until F4 > Find Nearby on client n lists the peer at
+// addr (want) or no longer lists it (!want). The dialog names peers by
+// random ID, so the address is read from each listed peer's View.
+func (r *tnRun) nearbyShows(n, addr string, want bool, timeout time.Duration) error {
+	at := strings.Replace(addr, ":", " port ", 1)
+	if !strings.Contains(at, " port ") {
+		at += " port " + tnListenPort
+	}
 	deadline := time.Now().Add(timeout)
 	for {
-		closeBrowse(t)
-		if err := t.Click("[ Browse ]"); err != nil {
-			return err
-		}
-		err := t.WaitText("Discovered peers", 15*time.Second)
-		if err == nil {
-			// The header arrives before the peer lines: read the list only
-			// once the redraw is complete, or a slow terminal makes the
-			// negative case (a peer gone) pass on a half-drawn screen (the
-			// ttyS1 runs of 2026-12-19 passed so; lan-6 on the virtio console
-			// showed the peer still listed).
-			t.Settle(500*time.Millisecond, 10*time.Second)
-			listed, fullTag := mdnsListed(strings.Split(t.Screen.Text(), "\n"), addr)
-			if listed == want {
-				r.browseMatched(t, n, want && !fullTag)
-				return nil
-			}
+		listed, err := r.terms[n].NearbyListing(at)
+		if err == nil && listed == want {
+			return nil
 		}
 		if time.Now().After(deadline) {
-			closeBrowse(t)
-			return browseFailure(n, addr, want, err)
+			return listFailure(n, addr, want, err)
 		}
 		time.Sleep(5 * time.Second)
 	}
 }
 
-// closeBrowse closes the Browse dialog if it is open.
-func closeBrowse(t *testnet.Term) {
-	if strings.Contains(t.Screen.Text(), "Browse Peers") {
-		_ = t.Type(testnet.KeyEsc)
-	}
-}
-
-// mdnsListed reports whether a line lists addr as found by mDNS, and whether
-// one of those lines shows the source tag in full.
-func mdnsListed(lines []string, addr string) (listed, fullTag bool) {
-	for _, l := range lines {
-		if strings.Contains(l, addr) && strings.Contains(l, "[mDNS") {
-			listed = true
-			fullTag = fullTag || strings.Contains(l, "[mDNS]")
-		}
-	}
-	return listed, fullTag
-}
-
-// browseMatched records a cut source tag and closes the dialog.
-func (r *tnRun) browseMatched(t *testnet.Term, n string, tagCut bool) {
-	if tagCut {
-		r.check(n+"'s Browse list shows the [mDNS] source tag in full", fmt.Errorf("%s is cut by the 80-column overlay", "[mDNS]"))
-	}
-	_ = t.Type(testnet.KeyEsc)
-}
-
-// browseFailure is the error of a Browse list that never came to show what
-// was wanted: the last wait's error, or what the list shows.
-func browseFailure(n, addr string, want bool, err error) error {
+// listFailure is the error of a list that never came to show what was
+// wanted: the last read's error, or what the list shows.
+func listFailure(n, addr string, want bool, err error) error {
 	if err != nil {
 		return err
 	}
@@ -1251,6 +1208,9 @@ func browseFailure(n, addr string, want bool, err error) error {
 	}
 	return fmt.Errorf("%s still lists %s", n, addr)
 }
+
+// tnListenPort is the clients' listen port (their advertised_endpoint).
+const tnListenPort = "7853"
 
 // lanSwitch turns the LAN (mDNS) switch of client n on or off in Settings
 // (F2, Settings, Simple tab, item 3) and waits for the status that says it
@@ -1273,11 +1233,11 @@ func (r *tnRun) lanSwitch(n string, on bool) error {
 	if err := t.WaitText("3. Find Nearby:   "+to, 15*time.Second); err != nil {
 		return err
 	}
-	word := "enabled"
+	status := testnet.StatusLANOn
 	if !on {
-		word = "disabled"
+		status = testnet.StatusLANOff
 	}
-	if err := t.WaitText("mDNS "+word+" and applied", 15*time.Second); err != nil {
+	if err := t.WaitText(status, 15*time.Second); err != nil {
 		return err
 	}
 	return t.Type(testnet.KeyEsc)
@@ -1359,13 +1319,13 @@ func (r *tnRun) lanOffAll(names ...string) bool {
 	return true
 }
 
-// findEachOther: a1 and a2 list each other in Browse; when ends the step
+// findEachOther: a1 and a2 list each other in F4 > Find Nearby; when ends the step
 // names.
 func (r *tnRun) findEachOther(when, a1addr, a2addr string) bool {
-	if !r.step("a1 finds a2 by mDNS"+when, r.browseShows("a1", a2addr, true, 60*time.Second)) {
+	if !r.step("a1 finds a2 by mDNS"+when, r.nearbyShows("a1", a2addr, true, 60*time.Second)) {
 		return false
 	}
-	return r.step("a2 finds a1 by mDNS"+when, r.browseShows("a2", a1addr, true, 60*time.Second))
+	return r.step("a2 finds a1 by mDNS"+when, r.nearbyShows("a2", a1addr, true, 60*time.Second))
 }
 
 // tnLANOptOut: a2 announces while on (the control), then turns the switch
@@ -1382,7 +1342,7 @@ func tnLANOptOut(r *tnRun, a2addr string) {
 	if !r.step("a2 sends no mDNS with the LAN switch off", r.mdnsQuiet("a2", 40*time.Second)) {
 		return
 	}
-	r.step("a1 drops a2 after the eviction time", r.browseShows("a1", a2addr, false, 60*time.Second))
+	r.step("a1 drops a2 after the eviction time", r.nearbyShows("a1", a2addr, false, 60*time.Second))
 }
 
 // tnNAT is the AT-07 journey (see the scenario table).
@@ -1489,14 +1449,14 @@ func (r *tnRun) dhtSwitch(n string, on bool) error {
 	if err := t.OpenPrivacy(); err != nil {
 		return err
 	}
-	want, word := "ON ", "enabled"
+	want, status := "ON ", testnet.StatusDHTOn
 	if !on {
-		want, word = "OFF", "disabled"
+		want, status = "OFF", testnet.StatusDHTOff
 	}
 	if err := t.PanelSetting(testnet.PanelDHT, want, "d"); err != nil {
 		return err
 	}
-	if err := t.WaitText("DiscDHT "+word, 30*time.Second); err != nil {
+	if err := t.WaitText(status, 30*time.Second); err != nil {
 		return err
 	}
 	return t.Type(testnet.KeyEsc)

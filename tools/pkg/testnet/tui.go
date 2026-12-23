@@ -290,12 +290,21 @@ func (t *Term) OpenPrivacy() error {
 // since the panel's keys toggle (a second press would undo the change).
 // The panel stays open.
 func (t *Term) PanelSetting(marker, want, key string) error {
-	if !strings.Contains(t.Screen.Text(), marker+want) {
+	shows := func(screen string) bool { return PanelShows(screen, marker, want) }
+	if !shows(t.Screen.Text()) {
 		if err := t.Type(key); err != nil {
 			return err
 		}
 	}
-	return t.WaitText(marker+want, 15*time.Second)
+	return t.WaitFor(fmt.Sprintf("%q in the Privacy panel", marker+want), 15*time.Second, shows)
+}
+
+// PanelShows reports whether the screen holds the panel line that starts
+// with marker showing want. Runs of spaces count as one: a row longer than
+// the dialog is wrapped by words, which drops the column padding.
+func PanelShows(screen, marker, want string) bool {
+	squash := func(s string) string { return strings.Join(strings.Fields(s), " ") }
+	return strings.Contains(squash(screen), squash(marker+want))
 }
 
 // The Privacy panel's lines (Dialog.hs, privacyOverlayLines): the two

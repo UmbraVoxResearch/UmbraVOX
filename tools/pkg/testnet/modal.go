@@ -115,7 +115,7 @@ func (t *Term) ContactsMenu(label string) error {
 // contactsMenu is the Contacts menu's index of each item the harness opens
 // (Types.hs allMenuEntries MenuContacts; the same in every profile).
 var contactsMenu = map[string]int{
-	"Add Contact": 0, "Contact Requests": 2, "Manage Contacts": 3,
+	"Add Contact": 0, "Find Nearby": 1, "Contact Requests": 2, "Manage Contacts": 3,
 }
 
 // ShareMyCard opens the Identity menu (F3) and activates "Share My Card",
@@ -284,6 +284,52 @@ func wholeCardLink(link string) (string, error) {
 		return "", fmt.Errorf("link: text beyond the card link: %q", link)
 	}
 	return c.URI, nil
+}
+
+// The status lines the two discovery switches report (RuntimeSettings.hs,
+// RuntimeCommand.hs).
+const (
+	StatusLANOn  = "Find Nearby ON"
+	StatusLANOff = "Find Nearby OFF"
+	StatusDHTOn  = "Internet discovery ON,"
+	StatusDHTOff = "Internet discovery OFF"
+)
+
+// NearbyListing is what the F4 > Find Nearby dialog lists: it names peers
+// by random ID only, so the address is read from each peer's View.  It
+// opens the dialog, views the listed peers in turn and reports whether one
+// is at addr ("ip port N").  A dialog that does not say Find Nearby is on
+// is an error, never an empty list.  Every dialog is closed afterwards.
+func (t *Term) NearbyListing(addr string) (bool, error) {
+	for n := 1; ; n++ {
+		if err := t.ContactsMenu("Find Nearby"); err != nil {
+			return false, err
+		}
+		if err := t.WaitModal("Find Nearby", "Find Nearby is on. Found: ", 15*time.Second); err != nil {
+			return false, err
+		}
+		t.Settle(500*time.Millisecond, 10*time.Second)
+		body, _ := ModalBody(t.Screen.Text(), "Find Nearby")
+		label := "View " + strconv.Itoa(n)
+		if !strings.Contains(strings.Join(body, "\n"), "[ "+label+" ]") {
+			return false, t.Type(KeyEsc)
+		}
+		if err := t.Press("Find Nearby", label); err != nil {
+			return false, err
+		}
+		if err := t.WaitModal("Nearby User", "At: ", 15*time.Second); err != nil {
+			return false, err
+		}
+		view, _ := ModalBody(t.Screen.Text(), "Nearby User")
+		if err := t.Type(KeyEsc); err != nil {
+			return false, err
+		}
+		for _, l := range view {
+			if l == "At: "+addr {
+				return true, nil
+			}
+		}
+	}
 }
 
 // OpenDiscovery opens Settings on its Discovery tab (F2, Settings, Right

@@ -552,8 +552,9 @@ func TestMenuItemsMatchSource(t *testing.T) {
 // checkContactsMenu compares the harness's indices with the source's items.
 func checkContactsMenu(t *testing.T, items [][]string, pos map[string]int) {
 	t.Helper()
-	commands := map[string]string{"Add Contact": "CmdAddContact", "Contact Requests": "CmdOpenRequests",
-		"Manage Contacts": "CmdManageContacts"}
+	commands := map[string]string{"Add Contact": "CmdAddContact", "Find Nearby": "CmdFindNearby",
+		"Contact Requests": "CmdOpenRequests",
+		"Manage Contacts":  "CmdManageContacts"}
 	if len(contactsMenu) != len(commands) {
 		t.Fatalf("the harness opens %d Contacts items, %d are checked", len(contactsMenu), len(commands))
 	}
@@ -674,12 +675,12 @@ func checkPanelTexts(t *testing.T) {
 	if !strings.Contains(caps, "CapIdentityExport  -> not mvpStrictProfile") {
 		t.Error("CapIdentityExport no longer allowed outside the strict profile")
 	}
-	settings := source(t, "src/UmbraVox/TUI/RuntimeSettings.hs")
-	for _, want := range []string{`"Find Nearby ON: your network sees your address, port and a random ID"`, `"Find Nearby OFF"`} {
-		if !strings.Contains(settings, want) {
-			t.Errorf("RuntimeSettings.hs lacks %q", want)
-		}
-	}
+	lacks(t, "src/UmbraVox/TUI/RuntimeSettings.hs",
+		`"`+StatusLANOn+`: your network sees your address, port and a random ID"`, `"`+StatusLANOff+`"`)
+	lacks(t, "src/UmbraVox/TUI/RuntimeCommand.hs",
+		`"`+StatusDHTOn+` port "`, `"`+StatusDHTOff+`"`)
+	lacks(t, "src/UmbraVox/TUI/Contacts/Nearby.hs", `"Find Nearby is on. Found: "`, `"Nearby User"`,
+		`"At: " ++ safeText 40 (mdnsIP p) ++ " port " ++ show (mdnsPort p)`, `"View " ++ show n`)
 }
 
 // Term.Type follows the reader: a lone ESC is a sequence start when another
@@ -857,32 +858,29 @@ func checkCounting(t *testing.T) {
 	}
 }
 
-// A negative Browse check (a peer gone from the list) must read the list
-// only after the redraw is complete: the header "Discovered peers" is
-// rendered before the peer lines, and on a slow terminal the check ran on
-// a half-drawn screen (the ttyS1 runs of 2026-12-19 passed "a1 drops a2
-// after the eviction time" so; the virtio console showed a2 still listed).
-func TestBrowseListReadAfterSettle(t *testing.T) {
-	src := source(t, "tools/cmd/umbravox-vm/cmd_testnet.go")
-	i := strings.Index(src, "func (r *tnRun) browseShows(")
+// A negative nearby check (a peer gone from the list) must read the list
+// only after the redraw is complete: a half-drawn dialog lists no one.
+func TestNearbyListReadAfterSettle(t *testing.T) {
+	src := source(t, "tools/pkg/testnet/modal.go")
+	i := strings.Index(src, "func (t *Term) NearbyListing(")
 	if i < 0 {
-		t.Fatal("browseShows not found")
+		t.Fatal("NearbyListing not found")
 	}
 	body := src[i:]
 	if end := strings.Index(body[1:], "\nfunc "); end > 0 {
 		body = body[:end+1]
 	}
-	wait := strings.Index(body, `t.WaitText("Discovered peers", 15*time.Second)`)
+	wait := strings.Index(body, `"Find Nearby is on. Found: "`)
 	settle := strings.Index(body, "t.Settle(500*time.Millisecond, 10*time.Second)")
-	read := strings.Index(body, `strings.Split(t.Screen.Text(), "\n")`)
+	read := strings.Index(body, `ModalBody(t.Screen.Text(), "Find Nearby")`)
 	if wait < 0 || settle < 0 || read < 0 || !(wait < settle && settle < read) {
-		t.Fatalf("browseShows must wait for the header, settle, then read the list (wait %d, settle %d, read %d)", wait, settle, read)
+		t.Fatalf("NearbyListing must wait, settle, then read (wait %d, settle %d, read %d)", wait, settle, read)
 	}
 }
 
 // The LAN scenario gives a silent peer at least twice the product's eviction
 // time (Defaults.hs mdnsPeerEvictionSeconds) before it must be gone from the
-// Browse list: the quiet window plus the Browse poll must cover it with
+// Nearby list: the quiet window plus the list poll must cover it with
 // margin, or the step would fail for the harness's own timing.
 func TestEvictionWindowCoversPeerEviction(t *testing.T) {
 	atoi := func(s string) int {
@@ -904,7 +902,7 @@ func TestEvictionWindowCoversPeerEviction(t *testing.T) {
 	// opt-in: anchored on the step's own text, a changed 40 s is seen
 	// (review of B9: the first mdnsQuiet in the file was taken).
 	quiet := regexp.MustCompile(`LAN switch off", r\.mdnsQuiet\("a2", (\d+)\*time\.Second\)\)`).FindStringSubmatch(src)
-	gone := regexp.MustCompile(`r\.browseShows\("a1", a2addr, false, (\d+)\*time\.Second\)`).FindStringSubmatch(src)
+	gone := regexp.MustCompile(`r\.nearbyShows\("a1", a2addr, false, (\d+)\*time\.Second\)`).FindStringSubmatch(src)
 	if quiet == nil || gone == nil {
 		t.Fatal("the LAN scenario's opt-out steps changed")
 	}
@@ -1341,5 +1339,20 @@ func checkAT10Audit(t *testing.T, au string) {
 		if !strings.Contains(au, want) {
 			t.Errorf("audit script lacks %q", want)
 		}
+	}
+}
+
+// The Privacy panel wraps a row longer than its box by words, which drops
+// the column padding (the manual run of 2026-12-23).
+func TestPanelShowsWrappedRow(t *testing.T) {
+	wrapped := "│  [1]  Requests: CARD contacts, plus requests from holders of your contact    │"
+	if !PanelShows(wrapped, PanelRequests, "CARD") {
+		t.Error("the wrapped requests row is not read as CARD")
+	}
+	if PanelShows(wrapped, PanelRequests, "NONE") {
+		t.Error("the wrapped requests row is read as NONE")
+	}
+	if PanelShows(" [d] Internet discovery: OFF  Off", PanelDHT, "ON ") {
+		t.Error("an OFF switch is read as ON")
 	}
 }
