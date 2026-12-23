@@ -10,7 +10,7 @@ documents it points to. It is a map, not evidence: evidence lives in
 `doc/recovery/MVP-IMPLEMENTATION-STATUS.md`, `doc/TODO.txt`,
 `doc/assurance-matrix.md` and the commit messages.
 
-Last updated: 2026-12-23 22:10 (full gates of the lead commit running; batch over 217944f0: pastes, identity reset, store passphrase after unlock).
+Last updated: 2026-12-23 23:00 (batch over 217944f0: pastes, identity reset, store passphrase after unlock; its full gates run again).
 
 ## 0. Read first, in this order
 
@@ -64,6 +64,10 @@ Last updated: 2026-12-23 22:10 (full gates of the lead commit running; batch ove
   text on every screen (A104); an identity reset writes the new identity, moves `cfgLockGeneration`, then removes every
   session and zeroes its ratchet keys, and work that needs the identity reads the generation first (`epochIdentity`,
   A101); the identity store keeps its own passphrase copy and refuses writes once released or replaced (A105).
+- Full gates of e4abddf5: FAIL, by one gate: `assurance` (the matrix was older than the change in
+  `Crypto/SecureBytes.hs`). Every other gate and all 13 shards passed. The matrix now records the change. A commit under
+  the crypto paths updates `doc/assurance-matrix.md` in the same batch; `./uv check assurance` runs without a VM and
+  reads commits, so run it after committing and before the full gates.
 - First `uat` run (217944f0): 147 passed, 1 failed: after lock, unlock and a saved change the right passphrase was
   refused. That is A105. Six checks did not pass or did not run because of it. `uat-relay` and `manual` were not run.
   On the next pushed commit: rebuild the package, then `uat`, `uat-relay` (both slots) and `manual`.

@@ -2,6 +2,18 @@
 
 ## Current Assurance Statement
 
+Revision of 2026-12-23 (one buffer function; no primitive, proof or level
+changes).  The change under the crypto paths is commit c256fcfd:
+
+- `UmbraVox.Crypto.SecureBytes.copySecureBytes` copies a secret into a second
+  buffer from `newSecureBytes`, without an ordinary heap copy.  The identity
+  store (`UmbraVox.Identity.Store`) uses it to own its passphrase: it kept the
+  caller's buffer before, which unlocking zeroed, so the next save was
+  encrypted under a passphrase of zero bytes (threat row A105).  The key
+  derivation and the encryption of the store are unchanged.  Regression: suite
+  `lock-workflow` (a restart reads the store with the real passphrase and
+  refuses zero bytes; a released handle cannot write).
+
 Revision of 2026-12-18 (handshake version 3, P7; the data directory of the
 identity store; no primitive, proof or level changes).  The change under
 the crypto paths is commit 36deb106 (2026-12-18), recorded here on
