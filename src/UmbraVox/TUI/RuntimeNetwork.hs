@@ -1262,8 +1262,13 @@ connectToContactPrivate st asked fp c = do
     -- Fix: Penumbra joins only relays the user configured; two Penumbra
     --   users meet at a relay both configured.
     -- Verified: reach-mode testPenumbraJoinsOnlyConfiguredRelays.
-    configured <- map reKey <$> readIORef (cfgRelayEntries cfg)
-    let known = [ e | e <- contactRelays, reKey e `elem` configured ]
+    -- Finding: relay-only dialled the entry the contact gave.
+    -- Vulnerability: a contact naming the key of a relay we use, at its own
+    --   address, saw our address before the relay handshake failed.
+    -- Fix: our own configured entry for that key is dialled.
+    -- Verified: reach-mode testPenumbraDialsOurEntry.
+    configured <- readIORef (cfgRelayEntries cfg)
+    let known = [ e | e <- configured, reKey e `elem` map reKey contactRelays ]
     if null known
         then emitStatus st $ if null contactRelays
             then "Relay-only: no relay known for " ++ shortFingerprint fp

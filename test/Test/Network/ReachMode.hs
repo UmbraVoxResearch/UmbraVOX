@@ -16,6 +16,7 @@ import qualified Data.Set as Set
 import System.Directory (createDirectoryIfMissing, removeFile)
 import System.FilePath ((</>))
 
+import Test.TUI.Contacts (withCounter)
 import Test.TUI.Sim.Util (addTestContact, addTestContactAt, mkTestState)
 import Test.Util (assertEq, getProjectTmpDir, strToBS)
 import UmbraVox.App.Startup (addPersistentContact, markPersistentContactVerified)
@@ -70,7 +71,8 @@ runTests = do
     n <- testDirectOnlyJoinsNoRelay
     o <- testInFlightDialAborted True
     p <- testInFlightDialAborted False
-    pure (and [a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p])
+    q <- testPenumbraDialsOurEntry
+    pure (and [a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p, q])
 
 someRelay :: IO RelayEntry
 someRelay = do
@@ -473,6 +475,36 @@ testPenumbraJoinsOnlyConfiguredRelays = do
             assertEq "Relay-only does not join a relay only the contact names"
                 (True, True, True, True) (added, setR, isRight r, "you have not configured" `isInfixOf` s)
         _ -> putStrLn "  FAIL: F2 test setup" >> pure False
+
+-- | A contact can name the key of a relay we use at its own address: only
+-- our entry for that key is dialled, or the connection would show the
+-- contact our address before the relay handshake failed.
+testPenumbraDialsOurEntry :: IO Bool
+testPenumbraDialsOurEntry = do
+    alice <- genIdentity
+    bob <- genIdentity
+    mSt <- withStore "a93-alice" alice
+    mBobFp <- identityFingerprint (ikEd25519Public bob) (ikX25519Public bob)
+    pk <- niPublic <$> genNodeIdentity
+    let ours = RelayEntry "127.0.0.1" 19464 pk
+        theirs = InvRelay "127.0.0.1" 19465 pk
+    case (mSt, mBobFp) of
+        (Just st, Just fp) -> withCounter 19464 $ \atOurs -> withCounter 19465 $ \atTheirs -> do
+            writeIORef (cfgRelayEntries (asConfig st)) [ours]
+            added <- addContactAt st bob fp []
+            mStore <- readIORef (cfgIdentityStore (asConfig st))
+            setR <- maybe (pure False) (\store -> isRight <$> identityStoreSetContactRelays store fp [theirs]) mStore
+            r <- setRelayOnly st True
+            connectToContact st fp
+            let reached n = do
+                    seen <- (> 0) <$> readIORef atOurs
+                    if seen || n <= (0 :: Int) then pure seen else threadDelay 50000 >> reached (n - 1)
+            joined <- reached 100
+            threadDelay 500000
+            seen <- readIORef atTheirs
+            assertEq "Relay-only dials our entry, never the address a contact gave for its key"
+                (True, True, True, True, 0) (added, setR, isRight r, joined, seen)
+        _ -> putStrLn "  FAIL: A-P5 test setup" >> pure False
 
 -- | Privacy review 2026-12-17, F3/F4: no chat listener without an inbound
 -- path (an advertised endpoint or LAN), and none in Penumbra.
