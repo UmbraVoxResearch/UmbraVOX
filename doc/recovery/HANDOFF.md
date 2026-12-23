@@ -10,7 +10,7 @@ documents it points to. It is a map, not evidence: evidence lives in
 `doc/recovery/MVP-IMPLEMENTATION-STATUS.md`, `doc/TODO.txt`,
 `doc/assurance-matrix.md` and the commit messages.
 
-Last updated: 2026-12-23 07:30 (`lead` holds four packages since the last push; batch not gated yet).
+Last updated: 2026-12-23 11:25 (second batch of the day in the full gates; delivery status and message wrapping in work).
 
 ## 0. Read first, in this order
 
@@ -57,6 +57,32 @@ Last updated: 2026-12-23 07:30 (`lead` holds four packages since the last push; 
 ## 2. State (existing baseline, with 2026-12-18 amendment)
 
 **Latest owner direction:** MVP-S01–S12 and MVP-BUILD-01 approved (2026-12-18). New work UVS-00–11, UVS-BUILD-01 and UAT-01–33 OPEN except as stated below. Static WF-01..10 documented in FINISH-PRODUCTION-MVP.md. Preserve all previous results as historical candidate evidence; current required gates must re-run on exact candidate.
+
+**Update 2026-12-23 11:25 (goes before the entries below where they differ):**
+
+- `origin/main` = 3dc0221b (full gates passed 2026-12-23 07:21) until the batch of this entry is pushed; a push means
+  that the full gates passed on it. The batch: user guide, `doc/review/` packages, findable node, file sending and
+  the old Browse dialog removed (A97, still open on 3dc0221b), clean-tree rule for `dist reproducible` and `release`,
+  status bar warnings, Bootstrap Peers and Relays (A6 part 5, A98).
+- **Finding, open:** the conversation pane shows one row per message and cuts the rest (about 58 columns at 80x24).
+  Lane E fixes it (patch `chat-wrap.patch`).
+- **Finding, open:** the client shows no delivery status (UAT-12), and a relay or observer sees the exact length of
+  every message. Design decided: `DELIVERY-STATUS.md`, L22-09, L22-10. Lane E builds it after the wrapping
+  (`delivery.patch`, threat row A99). New wire values for T01/T03.
+- **Test network on the package of 684d0884:** manual 64 of 64, lan 21 of 21, nat 79 of 79 steps passed; dht and
+  journeys queued (lane D). All scenarios must run again on the release candidate.
+- **Proof gate, not passed:** five red modules have a written repair, not yet run (one cause: a wrong RFC 8032 test 2
+  signature in `Spec.Ed25519KAT`, corrected to the RFC value); `Spec.Ed25519` reaches the 3600 s bound at
+  `pow_mod_equiv` with no failed query; several Spec and all Impl modules were not reached by any run on this tree
+  (lane A; patches `fstar-p1`, `fstar-p2`). No bound may be raised.
+- **Acceptance map** (lane C): `UAT-REGISTER.md`, 147 claims, 78 covered by a named check, 50 partly, 11 missing,
+  7 need people, 1 not applicable; none has a result yet. Lane C writes scenarios `uat` and `uat-relay` and more
+  strict suites (`uat-p1` to `uat-p3`).
+- Next, in order: push the batch; combine lanes E, C, A; gates and push; full `./uv verify`; package, all scenarios,
+  `./uv dist reproducible`; agent usability run (D22-44); `./uv release secure-mvp`; fill in the candidate commit in
+  `doc/review/`. Signing, seed publication and release stay with the owner.
+- Each lane is a checkout `build/worktrees/lane-a` to `lane-e`; reports and patches are in its
+  `build/test-tmp/agents/` (not in git).
 
 **Update 2026-12-23 07:30 (goes before the entries below where they differ):**
 
