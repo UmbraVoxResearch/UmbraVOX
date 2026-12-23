@@ -10,7 +10,7 @@ documents it points to. It is a map, not evidence: evidence lives in
 `doc/recovery/MVP-IMPLEMENTATION-STATUS.md`, `doc/TODO.txt`,
 `doc/assurance-matrix.md` and the commit messages.
 
-Last updated: 2026-12-23 12:20 (second batch failed the full gates on a real race in the DHT table; fix in work).
+Last updated: 2026-12-23 14:05 (80f77d35 passed the full gates and is on main; false F* assumptions being removed, L22-11).
 
 ## 0. Read first, in this order
 
@@ -57,6 +57,23 @@ Last updated: 2026-12-23 12:20 (second batch failed the full gates on a real rac
 ## 2. State (existing baseline, with 2026-12-18 amendment)
 
 **Latest owner direction:** MVP-S01–S12 and MVP-BUILD-01 approved (2026-12-18). New work UVS-00–11, UVS-BUILD-01 and UAT-01–33 OPEN except as stated below. Static WF-01..10 documented in FINISH-PRODUCTION-MVP.md. Preserve all previous results as historical candidate evidence; current required gates must re-run on exact candidate.
+
+**Update 2026-12-23 14:05 (goes before the entries below where they differ):**
+
+- `origin/main` = 80f77d35, full gates passed 2026-12-23 14:00 (13 shards, strict, check, sbom). It holds the bootstrap
+  list and relay screen, the findable-node dialog, the `/file` path fix (A97), the DHT race fix (A100) and six repaired
+  F* modules.
+- **F* proof gate: not green.** `Spec.VRF` failed on an assumption that is false. Two audits of all 46 `assume val`:
+  at least 13 false with a counterexample, two more by counting, two that contradict each other; several ledger entries
+  say PROVED for a Coq result that states less. Decision L22-11. The ledger on main is still the wrong one until
+  `fstar-assumptions.patch` (lane A) is combined; then VERIFIED-C, assurance-matrix, REVIEWER-GUIDE and
+  VERSION-ASSURANCE follow. `Impl.AES256GCM.*` and `Impl.SHA256.*` reach no `assume` (dependencies traced by grep).
+- `Spec.X25519` failed on `normalize_term` of the prime; repaired, waiting for its run with `Spec.Ed25519`. `Spec.X3DH`
+  passed. Still to run: Keccak (3), MLKEM768, Impl, then one whole `./uv verify`.
+- Lanes: B second search for lost updates (`lost-update-p2`; among them a DHT node that could stay up after Go offline
+  or relay-only); C `uat-p1` to `p3`; D `testnet-p3` (dht scenario, then journeys); E message wrapping, padding and
+  delivery status (DELIVERY-STATUS.md, A99). None of these is combined yet.
+- When reading gate logs, check their times: a log of the previous run stays until its step starts again.
 
 **Update 2026-12-23 11:25 (goes before the entries below where they differ):**
 
