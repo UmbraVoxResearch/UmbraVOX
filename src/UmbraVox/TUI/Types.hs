@@ -6,7 +6,7 @@ module UmbraVox.TUI.Types
     , SessionInfo(..)
     , HistoryEntry(..), Author(..), DeliveryState(..)
     , ownEntry, peerEntry, systemEntry, noteEntry, restoredEntry, importedEntry, entryPrefix
-    , historyEntryLine, historyLines
+    , historyEntryLine, historyLines, addHistory
     , exportLine, deliveryWord, Delivery(..), Tracker(..), newTracker
     , SessionCrypto(..)
     , BridgeState(..)
@@ -58,7 +58,7 @@ import UmbraVox.App.Types
     ( ContactStatus(..), statusTag, SessionInfo(..), SessionCrypto(..), BridgeState(..)
     , HistoryEntry(..), Author(..), DeliveryState(..)
     , ownEntry, peerEntry, systemEntry, noteEntry, restoredEntry, importedEntry, entryPrefix
-    , historyEntryLine, historyLines
+    , historyEntryLine, historyLines, addHistory
     , exportLine, deliveryWord, Delivery(..), Tracker(..), newTracker )
 import UmbraVox.App.Config
     ( SessionId, RequestPolicy(..), ReachMode(..), reachModeOf, currentReachMode, PathMode(..), AppConfig(..)

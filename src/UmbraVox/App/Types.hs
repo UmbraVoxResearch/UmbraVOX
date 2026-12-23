@@ -24,12 +24,13 @@ module UmbraVox.App.Types
     , newTracker
     , historyEntryLine
     , historyLines
+    , addHistory
     ) where
 
 import Control.Concurrent (ThreadId)
 import Control.Concurrent.MVar (MVar, newMVar)
 import Data.ByteString (ByteString)
-import Data.IORef (IORef, newIORef, readIORef)
+import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef)
 import UmbraVox.Chat.OutboundQueue (OutboundQueue)
 import UmbraVox.Chat.Session (ChatSession)
 import UmbraVox.Network.ProviderCatalog (TransportProviderId)
@@ -174,3 +175,8 @@ exportLine e = concatMap safe (historyEntryLine e { heState = Nothing })
     safe c
         | c == '\x2028' || c == '\x2029' = "\xFFFD"
         | otherwise = [printable c]
+
+-- | Put entries, newest first, on top of a history in one step: several
+-- threads write it, and entries are also updated in place.
+addHistory :: IORef [HistoryEntry] -> [HistoryEntry] -> IO ()
+addHistory hist new = atomicModifyIORef' hist (\es -> (new ++ es, ()))

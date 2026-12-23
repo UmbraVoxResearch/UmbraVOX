@@ -21,7 +21,7 @@ module UmbraVox.TUI.Requests
     ) where
 
 import Control.Concurrent (forkIO, threadDelay)
-import Control.Monad (void, when)
+import Control.Monad (unless, void, when)
 import qualified Data.ByteString as BS
 import Data.IORef (atomicModifyIORef', readIORef)
 import qualified Data.Map.Strict as Map
@@ -29,7 +29,7 @@ import qualified Data.Map.Strict as Map
 import UmbraVox.Network.LookupCache (forgetOwner)
 import UmbraVox.App.Defaults (requestLifetimeSeconds)
 import UmbraVox.App.RuntimeLog (logEvent)
-import UmbraVox.App.Shutdown (closeRequestSession, closeRequestsWhere)
+import UmbraVox.App.Shutdown (closeRequestSession, closeRequestsWhere, networkEpoch, registerSession)
 import UmbraVox.Chat.Session (ChatSession)
 import UmbraVox.Identity.Pin (Fingerprint(..), identityFingerprint)
 import UmbraVox.App.Startup (acceptPersistentContact, syncContactsFromStore)
@@ -67,6 +67,7 @@ takeRequest cfg sid = atomicModifyIORef' (cfgRequests cfg) $ \m -> (Map.delete s
 -- blocked, or it cannot be stored (the request is closed then).
 acceptRequest :: AppConfig -> SessionId -> IO (Either String String)
 acceptRequest cfg sid = do
+    g <- networkEpoch cfg
     mr <- takeRequest cfg sid
     mfp <- maybe (pure Nothing) (\r -> identityFingerprint (prEd25519 r) (prX25519 r)) mr
     case (mr, mfp) of
@@ -79,18 +80,26 @@ acceptRequest cfg sid = do
                 Right () -> do
                     let Fingerprint fpb = fp
                     atomicModifyIORef' (cfgSessionPeers cfg) (\m -> (Map.insert sid fpb m, ()))
-                    atomicModifyIORef' (cfgSessions cfg) (\m -> (Map.insert sid (prSession r) m, ()))
-                    -- In this order: the requester takes our relays only
-                    -- once it has read that we accepted it.
-                    sendAcceptNotice cfg sid
-                    sendRelayNotice cfg sid
-                    -- After the notices: what was held is acknowledged now.
-                    let tracker = siDelivery (prSession r)
-                    release tracker >>= (`when` startAcks cfg sid tracker)
-                    logEvent cfg "request.accepted" [("session_id", show sid)]
-                    -- Short enough to be whole at 80 columns beside the
-                    -- privacy tag; the chat shows who and what was held.
-                    pure (Right "UNVERIFIED: compare fingerprint")
+                    moved <- registerSession cfg g sid (prSession r)
+                    if moved then accepted r else do
+                        -- The pin made above goes too, also after the lock's wipe.
+                        taken <- Map.member sid <$> readIORef (cfgSessions cfg)
+                        unless taken $ atomicModifyIORef' (cfgSessionPeers cfg) (\m -> (Map.delete sid m, ()))
+                        closeRequestSession r
+                        pure (Left "locked meanwhile: the request was closed")
+  where
+    accepted r = do
+        -- In this order: the requester takes our relays only
+        -- once it has read that we accepted it.
+        sendAcceptNotice cfg sid
+        sendRelayNotice cfg sid
+        -- After the notices: what was held is acknowledged now.
+        let tracker = siDelivery (prSession r)
+        release tracker >>= (`when` startAcks cfg sid tracker)
+        logEvent cfg "request.accepted" [("session_id", show sid)]
+        -- Short enough to be whole at 80 columns beside the
+        -- privacy tag; the chat shows who and what was held.
+        pure (Right "UNVERIFIED: compare fingerprint")
 
 -- | The contact an accepted request becomes: no name, no endpoint, no
 -- capability or relay, accepted, not verified.

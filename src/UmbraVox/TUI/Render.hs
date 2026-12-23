@@ -956,8 +956,8 @@ renderMain st rawRows rawCols lastToken = do
         writeIORef (asLayout st) lay
         -- First: the selection follows its conversation, and the draft
         -- read below is that conversation's.
-        _ <- syncComposer st
-        focus <- readIORef (asFocus st); sel <- readIORef (asSelected st)
+        shown <- syncComposer st
+        focus <- readIORef (asFocus st); selected <- readIORef (asSelected st)
         -- Unverified peers are marked for display (CONTACT-CARD.md W6).
         sessions <- markUnverified (asConfig st) =<< readIORef (cfgSessions (asConfig st))
         buf <- readIORef (asInputBuf st)
@@ -981,6 +981,9 @@ renderMain st rawRows rawCols lastToken = do
         lanOnNow <- readIORef (cfgMDNSEnabled (asConfig st))
         stopNow <- currentReachMode (asConfig st)
         let entries = Map.toList sessions
+            -- The row drawn is the conversation the draft belongs to, also
+            -- when a session entered the list since 'syncComposer' read it.
+            sel = maybe selected id (shown >>= \(sid, _) -> Map.lookupIndex sid sessions)
             chatH' = lChatH lay
             contactsH = max 1 (chatH' - lIdentityH lay)
             nSessions = length entries

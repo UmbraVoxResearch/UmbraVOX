@@ -10,7 +10,7 @@ documents it points to. It is a map, not evidence: evidence lives in
 `doc/recovery/MVP-IMPLEMENTATION-STATUS.md`, `doc/TODO.txt`,
 `doc/assurance-matrix.md` and the commit messages.
 
-Last updated: 2026-12-23 14:05 (80f77d35 passed the full gates and is on main; false F* assumptions being removed, L22-11).
+Last updated: 2026-12-23 16:51 (batch after 80f77d35 combined on `lead`: delivery status, padding, message wrapping, races, uat scenarios).
 
 ## 0. Read first, in this order
 
@@ -58,7 +58,21 @@ Last updated: 2026-12-23 14:05 (80f77d35 passed the full gates and is on main; f
 
 **Latest owner direction:** MVP-S01–S12 and MVP-BUILD-01 approved (2026-12-18). New work UVS-00–11, UVS-BUILD-01 and UAT-01–33 OPEN except as stated below. Static WF-01..10 documented in FINISH-PRODUCTION-MVP.md. Preserve all previous results as historical candidate evidence; current required gates must re-run on exact candidate.
 
-**Update 2026-12-23 14:05 (goes before the entries below where they differ):**
+**Update 2026-12-23 16:51 (goes before the entries below where they differ):**
+
+- Batch over 80f77d35: UAT register and the `uat`/`uat-relay` scenarios (never run yet), message wrapping (A102),
+  lost updates (A101), delivery status and padding (A99, bundle version 4), 21 suites that no gate ran, the test
+  network's findable steps. Whether it passed the full gates is in the commit that follows it or in the gate record.
+- Test network on 684d0884 with the later `testnet-p3`: manual 64, lan 21, nat 79, dht 99, journeys 107 steps, all
+  passed. A record is published only with three bootstrap or findable nodes in different networks (D22-06, D22-08):
+  a release needs at least three starting nodes that somebody runs (owner).
+- Next packages: lane E `frame-limit` (size and time limits for peers, whole pastes; A103), lane B `identity-reset`.
+  Both are needed for the release candidate.
+- F* gate still not green. Passed after L22-11: SHA256.Refinement, ChaChaPoly, DoubleRatchet, SessionState, WireFormat,
+  PQWrapper, StealthAddress, Ed25519Extended. `Spec.X25519` and `Spec.MLKEM768` had never passed (the latter never
+  type-checked); both are being repaired. Then VRF, Ed25519, Coq, Keccak (3), Impl, one whole `./uv verify`.
+
+**Update 2026-12-23 14:05:**
 
 - `origin/main` = 80f77d35, full gates passed 2026-12-23 14:00 (13 shards, strict, check, sbom). It holds the bootstrap
   list and relay screen, the findable-node dialog, the `/file` path fix (A97), the DHT race fix (A100) and six repaired

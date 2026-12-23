@@ -5,7 +5,7 @@ module UmbraVox.TUI.Actions.Export
     ) where
 
 import qualified Data.ByteString as BS
-import Data.IORef (readIORef, writeIORef, modifyIORef')
+import Data.IORef (readIORef, writeIORef)
 import Data.List (isPrefixOf)
 import System.Directory (doesFileExist, canonicalizePath, getHomeDirectory)
 import System.IO (hPutStrLn, stderr)
@@ -112,8 +112,8 @@ startImport st = do
                                                     case mSel' of
                                                       Just (_,si) -> do
                                                         let msgs = lines decoded
-                                                        modifyIORef' (siHistory si)
-                                                            (map importedEntry (reverse msgs) ++)
+                                                        addHistory (siHistory si)
+                                                            (map importedEntry (reverse msgs))
                                                         setStatusLocal st ("Imported " ++ show (length msgs)
                                                                      ++ " msgs from " ++ canon)
                                                       Nothing -> setStatusLocal st "No contact selected"

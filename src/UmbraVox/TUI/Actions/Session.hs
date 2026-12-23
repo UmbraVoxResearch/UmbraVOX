@@ -16,7 +16,7 @@ import Control.Concurrent.MVar (MVar, modifyMVar, newMVar, withMVar)
 import Control.Exception (IOException, bracket_, catch, onException, SomeException, throwIO, try)
 import Control.Monad (forM_, void, when, unless)
 import qualified Data.ByteString as BS
-import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef, writeIORef, modifyIORef')
+import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef, writeIORef)
 import qualified Data.Map.Strict as Map
 import Data.Time.Clock.POSIX (getPOSIXTime)
 import Data.Word (Word64)
@@ -27,7 +27,8 @@ import UmbraVox.App.Relays (offCallerIfLookup, usableRelays)
 import UmbraVox.App.RuntimeLog (logEvent)
 import UmbraVox.App.KnockKeys (isBlockedFingerprint)
 import UmbraVox.App.Shutdown
-    ( DirectDialAborted(..), abortDirectDials, lockedRefused, networkEpoch, refuseStale )
+    ( DirectDialAborted(..), abortDirectDials, lockedRefused, lockedSince, networkEpoch, refuseStale
+    , registerSession )
 import UmbraVox.Chat.OutboundQueue (newQueue, maxQueueDepth, maxMessageAge, drainQueue)
 import UmbraVox.TUI.Composer (rowBlock)
 import UmbraVox.TUI.Draft (selectSession, syncComposer)
@@ -90,6 +91,7 @@ refuseBlockedPeer cfg t mFp = do
 addSessionFor :: AppConfig -> AnyTransport -> ChatSession -> String -> Maybe BS.ByteString
               -> IO SessionId
 addSessionFor cfg t session peerName mFp = do
+    g <- networkEpoch cfg
     -- Finding (security review 2026-12-17, H1): a handshake or dial that
     --   started before relay-only was turned on could finish after it and
     --   add a direct session, which relay-only forbids.
@@ -101,14 +103,22 @@ addSessionFor cfg t session peerName mFp = do
     refuseDirectInPenumbra cfg t peerName
     refuseBlockedPeer cfg t mFp
     sid <- atomicModifyIORef' (cfgNextId cfg) (\n -> (n + 1, n))
-    mapM_ (\fp -> atomicModifyIORef' (cfgSessionPeers cfg) (\m -> (Map.insert sid fp m, ()))) mFp
+    mapM_ (\fp -> atomicModifyIORef' (cfgSessionPeers cfg) (\m -> (Map.insertWith (\_ old -> old) sid fp m, ()))) mFp
     ref <- newIORef session; histRef <- newIORef []; stRef <- newIORef Online
     lock <- newMVar ()
     tracker <- newTracker False
     tid <- forkIO (recvLoopTUI cfg sid peerName t ref lock histRef tracker)
     oq <- newQueue maxQueueDepth maxMessageAge
     let si = SessionInfo (Just t) (RatchetCrypto ref) lock (Just tid) peerName histRef stRef oq tracker
-    atomicModifyIORef' (cfgSessions cfg) (\m -> (Map.insert sid si m, ()))
+    registered <- registerSession cfg g sid si
+    unless registered $ do
+        taken <- Map.member sid <$> readIORef (cfgSessions cfg)
+        unless taken $ atomicModifyIORef' (cfgSessionPeers cfg) (\p -> (Map.delete sid p, ()))
+        killThread tid
+        anyClose t `catch` \(_ :: SomeException) -> pure ()
+        stale <- lockedSince cfg g
+        logEvent cfg "session.refused" [("reason", if stale then "locked" else "session number in use")]
+        throwIO (userError lockedRefused)
     -- A block that ran since the check above takes the session out again.
     refuseBlockedPeer cfg t mFp `onException` do
         atomicModifyIORef' (cfgSessions cfg) (\m -> (Map.delete sid m, ()))
@@ -162,6 +172,7 @@ addSessionFor cfg t session peerName mFp = do
 addRequestSession :: AppConfig -> AnyTransport -> ChatSession -> String -> (SessionInfo -> PendingRequest)
                   -> IO SessionId
 addRequestSession cfg t session peerName mkRequest = do
+    g <- networkEpoch cfg
     refuseDirectInPenumbra cfg t peerName
     sid <- atomicModifyIORef' (cfgNextId cfg) (\n -> (n + 1, n))
     ref <- newIORef session; histRef <- newIORef []; stRef <- newIORef Online
@@ -169,26 +180,43 @@ addRequestSession cfg t session peerName mkRequest = do
     oq <- newQueue maxQueueDepth maxMessageAge
     tracker <- newTracker True
     let si = SessionInfo (Just t) (RatchetCrypto ref) lock Nothing peerName histRef stRef oq tracker
-    added <- atomicModifyIORef' (cfgRequests cfg) $ \m ->
-        if Map.size m >= maxPendingRequests then (m, False) else (Map.insert sid (mkRequest si) m, True)
-    unless added $ do
-        anyClose t `catch` \(_ :: SomeException) -> pure ()
-        logEvent cfg "request.refused" [("reason", "limit")]
-        throwIO (userError ("too many contact requests pending (" ++ show maxPendingRequests ++ ")"))
+    let refuse reason why = do
+            anyClose t `catch` \(_ :: SomeException) -> pure ()
+            logEvent cfg "request.refused" [("reason", reason)]
+            throwIO (userError why)
+    refusal <- atomicModifyIORef' (cfgRequests cfg) (admitRequest sid (mkRequest si))
+    mapM_ (uncurry refuse) refusal
+    -- A lock since the start: its closing of the requests may have run already.
+    stale <- lockedSince cfg g
+    when stale $ do
+        atomicModifyIORef' (cfgRequests cfg) (\m -> (Map.delete sid m, ()))
+        refuse "locked" lockedRefused
     tid <- forkIO (recvLoopTUI cfg sid peerName t ref lock histRef tracker)
     atomicModifyIORef' (cfgRequests cfg) $ \m ->
         (Map.adjust (\r -> r { prSession = (prSession r) { siRecvTid = Just tid } }) sid m, ())
     logEvent cfg "request.pending" [("session_id", show sid)]
     pure sid
 
+-- | Check and insert a request in one step: one per identity, at most
+-- 'maxPendingRequests', and none replaced.  'Just' the reason when refused.
+admitRequest :: SessionId -> PendingRequest -> Map.Map SessionId PendingRequest
+             -> (Map.Map SessionId PendingRequest, Maybe (String, String))
+admitRequest sid r m
+    | any ((== prX25519 r) . prX25519) (Map.elems m) =
+        (m, Just ("pending", "Refused a contact request (one already waits)"))
+    | Map.size m >= maxPendingRequests =
+        (m, Just ("limit", "too many contact requests pending (" ++ show maxPendingRequests ++ ")"))
+    | Map.member sid m = (m, Just ("number", "Refused a contact request (session number in use)"))
+    | otherwise = (Map.insert sid r m, Nothing)
+
 -- | A message of a pending request: held in its history, not shown,
 -- persisted or answered; beyond 'maxHeldPerRequest' it is dropped.
 holdRequestMessage :: AppConfig -> SessionId -> PendingRequest -> HistoryEntry -> IO Bool
 holdRequestMessage cfg sid r line = do
-    held <- length <$> readIORef (siHistory (prSession r))
-    if held >= maxHeldPerRequest
-        then logEvent cfg "request.held_dropped" [("session_id", show sid)] >> pure False
-        else atomicModifyIORef' (siHistory (prSession r)) (\es -> (line : es, ())) >> pure True
+    held <- atomicModifyIORef' (siHistory (prSession r)) $ \es ->
+        if length es >= maxHeldPerRequest then (es, False) else (line : es, True)
+    unless held $ logEvent cfg "request.held_dropped" [("session_id", show sid)]
+    pure held
 
 -- | Whether a direct dial may start now: not with relay-only on, not
 -- offline and not locked (WF-09).  Checked before every direct dial, so
@@ -311,7 +339,7 @@ flushPending cfg sid = do
 -- | Add a local-only loopback session (Private Notes): kept in memory only.
 addLoopbackSession :: AppConfig -> String -> IO SessionId
 addLoopbackSession cfg label = do
-    sid <- readIORef (cfgNextId cfg); writeIORef (cfgNextId cfg) (sid+1)
+    g <- networkEpoch cfg
     secret <- randomBytes 32; dhSec <- randomBytes 32; peerPub <- randomBytes 32
     -- Random keys are never all-zero, so initChatSession cannot return Nothing here.
     mSession <- initChatSession secret dhSec peerPub
@@ -323,7 +351,14 @@ addLoopbackSession cfg label = do
     oq <- newQueue maxQueueDepth maxMessageAge
     tracker <- newTracker False
     let si = SessionInfo Nothing (RatchetCrypto ref) lock Nothing label histRef stRef oq tracker
-    modifyIORef' (cfgSessions cfg) (Map.insert sid si)
+    -- A number in use is skipped, never taken over: a note must not land in
+    -- another conversation.  After a lock nothing is registered.
+    let claim = do
+            sid <- atomicModifyIORef' (cfgNextId cfg) (\n -> (n + 1, n))
+            added <- registerSession cfg g sid si
+            stale <- lockedSince cfg g
+            if added || stale then pure sid else claim
+    sid <- claim
     logEvent cfg "session.established.local"
         [ ("session_id", show sid)
         , ("peer", label)
@@ -429,8 +464,8 @@ receiveRelayNotice cfg sid payload = do
             if any (\c -> storedAccepted c && scFingerprint c == Fingerprint fpb) contacts
                 then do
                     r <- identityStoreSetContactRelays store (Fingerprint fpb) relays
-                    modifyIORef' (cfgContactRelays cfg) (Map.insert fpb
-                        [ RelayEntry (irHost x) (fromIntegral (irPort x)) (irKey x) | x <- relays ])
+                    let learned = [ RelayEntry (irHost x) (fromIntegral (irPort x)) (irKey x) | x <- relays ]
+                    atomicModifyIORef' (cfgContactRelays cfg) (\m -> (Map.insert fpb learned m, ()))
                     logEvent cfg "relay.notice.received"
                         [("session_id", show sid), ("relays", show (length relays))
                         , ("saved", either show (const "yes") r)]
@@ -490,9 +525,9 @@ receiveAcceptNotice cfg sid histRef payload = do
                     case r of
                         Right () -> do
                             keepCapability cfg store sid (Fingerprint fpb) cap
-                            modifyIORef' histRef
-                                (noteEntry "  [Your request was accepted: you are now contacts \
-                                           \(UNVERIFIED until you compare fingerprints)]" :)
+                            addHistory histRef
+                                [ noteEntry "  [Your request was accepted: you are now contacts \
+                                           \(UNVERIFIED until you compare fingerprints)]" ]
                             sendAcceptNotice cfg sid
                             sendRelayNotice cfg sid
                         Left _ -> pure ()
@@ -627,7 +662,7 @@ recvLoopTUI cfg sid peerName t ref lock histRef tracker = go `catch` handler whe
                             writeIORef ref session'
                             pure (Just plaintext)
                 case result of
-                    Nothing -> modifyIORef' histRef (noteEntry "  [Decryption failed]" :) >> go
+                    Nothing -> addHistory histRef [noteEntry "  [Decryption failed]"] >> go
                     Just plaintext | isControlPayload plaintext -> do
                         receiveControl cfg sid histRef tracker plaintext
                         flushPending cfg sid
@@ -660,7 +695,7 @@ recvLoopTUI cfg sid peerName t ref lock histRef tracker = go `catch` handler whe
             [ ("session_id", show sid)
             , ("peer", peerName)
             ]
-        modifyIORef' histRef (noteEntry banner :)
+        addHistory histRef [noteEntry banner]
 
 -- | A control payload: never shown; an unknown one is logged and dropped.
 receiveControl :: AppConfig -> SessionId -> IORef [HistoryEntry] -> Tracker -> BS.ByteString -> IO ()
@@ -731,13 +766,12 @@ setStatusLocal st msg = writeIORef (asStatusMsg st) msg
 markSessionOffline :: AppConfig -> SessionId -> IO ()
 markSessionOffline cfg sid = do
     sessions <- readIORef (cfgSessions cfg)
-    case Map.lookup sid sessions of
-        Nothing -> pure ()
-        Just si -> do
-            writeIORef (siStatus si) Offline
-            endDelivery si
-            let si' = si { siTransport = Nothing, siRecvTid = Nothing }
-            writeIORef (cfgSessions cfg) (Map.insert sid si' sessions)
+    forM_ (Map.lookup sid sessions) $ \si -> do
+        writeIORef (siStatus si) Offline
+        endDelivery si
+        -- Only this entry, and only if it is still there.
+        atomicModifyIORef' (cfgSessions cfg) $ \m ->
+            (Map.adjust (\s -> s { siTransport = Nothing, siRecvTid = Nothing }) sid m, ())
 
 -- | The history text of a received payload.  A file payload (an older or
 -- hostile peer) is one fixed line: nothing of its path or contents is shown,

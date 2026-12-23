@@ -5,25 +5,28 @@
 module Test.TUI.Actions (runTests) where
 
 import Control.Concurrent (threadDelay)
-import Control.Concurrent.MVar (MVar, newEmptyMVar, takeMVar)
-import Control.Exception (evaluate)
+import Control.Concurrent.MVar (MVar, newEmptyMVar, newMVar, takeMVar)
+import Control.Exception (SomeException, evaluate, try)
+import Control.Monad (forM, replicateM, unless)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as BC
-import Data.IORef (IORef, modifyIORef', newIORef, readIORef, writeIORef)
-import Data.List (isInfixOf)
+import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef, writeIORef)
+import Data.List (isInfixOf, nub)
 import qualified Data.Map.Strict as Map
 import System.Directory (canonicalizePath, createDirectoryIfMissing, doesFileExist, removeFile)
 import System.FilePath ((</>))
 import Test.Harness (TestClient(..), clientSend, createClientPair, handshakeClients)
-import Test.Util (assertEq, getProjectTmpDir)
+import Test.Util (assertEq, getProjectTmpDir, together)
 import Test.TUI.Sim.Util
     (mkTestState, addTestContact, addTestSession, addTestSessionWithHistory, isDlgNothing, isDlgPrompt)
-import UmbraVox.Chat.Session (initChatSession)
+import UmbraVox.Chat.Session (ChatSession, initChatSession)
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
 import UmbraVox.Identity.Pin (Fingerprint(..), identityFingerprint)
 import UmbraVox.Network.TransportClass (AnyTransport(..), TransportHandle(..))
 import UmbraVox.TUI.Actions.Export (startExport, exportToPath, startImport)
-import UmbraVox.TUI.Actions.Session (addSecureNotes, addSession, addSessionFor, sendCurrentMessage)
+import UmbraVox.TUI.Actions.Session
+    ( addLoopbackSession, addRequestSession, addSecureNotes, addSession, addSessionFor, recvLoopTUI
+    , sendCurrentMessage, sendToSession )
 import UmbraVox.TUI.Draft (selectSession, syncComposer)
 import UmbraVox.TUI.Handshake (genIdentity)
 import UmbraVox.TUI.Types
@@ -40,6 +43,11 @@ runTests = do
         , testExportToPathRejectsNegativeSelectionCallback
         , testStartImportRejectsNegativeSelection
         , testExportImportUtf8RoundTrip
+        , testNumberInUse
+        , testNotesAfterLock
+        , testConcurrentRegister
+        , testDuplicateRequest
+        , testHistoryUnderThreads
         ]
     pure (and results)
 
@@ -240,3 +248,111 @@ testExportImportUtf8RoundTrip = do
     b <- assertEq "export/import utf8 history restored" (map ("(imported) " ++) msgs) hist
     c <- assertEq "export/import utf8 status" ("Imported " ++ show (length msgs) ++ " msgs from " ++ canon) status
     pure (a && b && c)
+
+------------------------------------------------------------------------
+-- Sessions and histories under several threads
+------------------------------------------------------------------------
+
+chatSession :: IO ChatSession
+chatSession = initChatSession (BS.replicate 32 1) (BS.replicate 32 2) (BS.replicate 32 3)
+    >>= maybe (ioError (userError "no chat session")) pure
+
+recorder :: IORef [BS.ByteString] -> IO AnyTransport
+recorder sent = AnyTransport . Recorder sent <$> newEmptyMVar
+
+-- | A session number already in use is never taken over (a note would go to
+-- that conversation).
+testNumberInUse :: IO Bool
+testNumberInUse = do
+    st <- mkTestState
+    let cfg = asConfig st
+    victim <- addTestSession cfg "peer"
+    writeIORef (cfgNextId cfg) victim
+    sid <- addLoopbackSession cfg "notes"
+    rows <- readIORef (cfgSessions cfg)
+    assertEq "number in use: the notes take another, the session stays" (False, Just "peer", Just "notes")
+        (sid == victim, siPeerName <$> Map.lookup victim rows, siPeerName <$> Map.lookup sid rows)
+
+testNotesAfterLock :: IO Bool
+testNotesAfterLock = do
+    st <- mkTestState
+    let cfg = asConfig st
+    writeIORef (cfgLocked cfg) True
+    _ <- addLoopbackSession cfg "notes"
+    assertEq "locked: no session is registered" 0 . Map.size =<< readIORef (cfgSessions cfg)
+
+-- | Private Notes opened while inbound sessions register: distinct numbers,
+-- and a note is on no transport.
+testConcurrentRegister :: IO Bool
+testConcurrentRegister = do
+    st <- mkTestState
+    let cfg = asConfig st
+    sent <- newIORef []
+    cs <- chatSession
+    let notes = replicateM 150 (addLoopbackSession cfg "notes")
+        inbound = replicateM 150 (recorder sent >>= \t -> addSession cfg t cs "peer")
+    ids <- together [notes, inbound, notes, inbound]
+    rows <- readIORef (cfgSessions cfg)
+    let all' = concat ids
+        noteRows = [ Map.lookup i rows | i <- concat [ x | (n, x) <- zip [0 :: Int ..] ids, even n ] ]
+    a <- assertEq "race: distinct numbers, every session kept" (600, 600) (length (nub all'), Map.size rows)
+    before <- length <$> readIORef sent
+    sentNotes <- forM noteRows $ \row -> case row of
+        Just si | siPeerName si == "notes" -> True <$ sendToSession (BS.replicate 32 0) si (BC.pack "secret note")
+        _ -> pure False
+    after <- length <$> readIORef sent
+    b <- assertEq "race: every note row is the notes" True (and sentNotes)
+    c <- assertEq "race: a note appears on no transport" before after
+    pure (a && b && c)
+
+-- | Two handshakes of one identity finishing together: one request waits.
+testDuplicateRequest :: IO Bool
+testDuplicateRequest = do
+    st <- mkTestState
+    let cfg = asConfig st
+    cs <- chatSession
+    sent <- newIORef []
+    let ask = do
+            t <- recorder sent
+            try (addRequestSession cfg t cs "peer"
+                    (\si -> PendingRequest (BS.replicate 32 7) (BS.replicate 32 8) "peer" 0 False False si))
+    results <- together [ask, ask]
+    waiting <- Map.size <$> readIORef (cfgRequests cfg)
+    assertEq "race: one request of one identity, the other refused" (1, 1)
+        (waiting, length [ () | Left (_ :: SomeException) <- results ])
+
+-- | Sends a given byte stream, then ends.
+newtype Feeder = Feeder (IORef BS.ByteString)
+
+instance TransportHandle Feeder where
+    thSend _ _ = pure ()
+    thRecv (Feeder ref) n = atomicModifyIORef' ref (\b -> (BS.drop n b, BS.take n b))
+    thClose _ = pure ()
+    thInfo _ = "feeder"
+
+-- | The receive loop's lines and another thread's entries: none is lost.
+testHistoryUnderThreads :: IO Bool
+testHistoryUnderThreads = do
+    st <- mkTestState
+    cs <- chatSession
+    ref <- newIORef cs
+    lock <- newMVar ()
+    hist <- newIORef []
+    tracker <- newTracker False
+    stream <- newIORef (BS.concat (replicate 20000 (BS.pack [0, 0, 0, 4, 1, 2, 3, 4])))
+    done <- newIORef False
+    written <- newIORef (0 :: Int)
+    -- The other writer goes on for as long as the loop receives (bounded).
+    let receive = recvLoopTUI (asConfig st) 1 "peer" (AnyTransport (Feeder stream)) ref lock hist tracker
+            >> writeIORef done True
+        other = do
+            stop <- readIORef done
+            n <- readIORef written
+            unless (stop || n >= 1000000) $ do
+                atomicModifyIORef' hist (\es -> (noteEntry "other" : es, ()))
+                writeIORef written (n + 1)
+                other
+    _ <- together [receive, other]
+    -- 20000 failed frames, the disconnect banner and the other thread's lines.
+    others <- readIORef written
+    assertEq "race: history entries" (20001 + others) . length =<< readIORef hist

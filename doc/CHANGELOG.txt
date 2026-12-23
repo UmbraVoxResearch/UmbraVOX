@@ -1,3 +1,11 @@
+Conversations stay separate under concurrent changes (2026-12-23; UNRELEASED)
+- Security: opening Private Notes at the moment a contact connected could give
+  both the same number, and a note could be sent to the contact. A number is
+  now taken in one step and a conversation is never replaced.
+- Security: a conversation or request can no longer appear after a lock; one
+  person has one waiting request at a time.
+- The conversation shown is always the one your text will be sent to.
+
 Delivery status and hidden message lengths (L22-09, L22-10; 2026-12-23; UNRELEASED)
 - Each of your messages shows its state: waiting, sent, delivered, not sent or
   delivery unknown. "Delivered" means the other app added it to the

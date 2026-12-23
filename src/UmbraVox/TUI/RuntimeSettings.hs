@@ -18,7 +18,7 @@ import Control.Concurrent (threadDelay, forkIO)
 import Control.Exception (SomeException, bracket, catch)
 import Control.Monad (forM_, forever)
 import Data.ByteString (ByteString)
-import Data.IORef (IORef, readIORef, writeIORef, modifyIORef')
+import Data.IORef (IORef, atomicWriteIORef, readIORef, writeIORef, modifyIORef')
 import UmbraVox.App.DisplayName (checkDisplayName, keepDisplayName)
 import UmbraVox.App.Defaults (mdnsPollIntervalUs)
 import UmbraVox.App.RuntimeLog (logEvent)
@@ -214,5 +214,5 @@ clearSelectedHistoryConfirmed st = do
     row <- syncComposer st
     forM_ row $ \(sid, si) -> do
         mapM_ (`clearConversation` sid) mDb
-        writeIORef (siHistory si) []
+        atomicWriteIORef (siHistory si) []
         logEvent cfg "history.clear" [("session_id", show sid)]

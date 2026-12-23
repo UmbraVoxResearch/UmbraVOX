@@ -40,7 +40,8 @@ module UmbraVox.TUI.RuntimeNetwork
     , listAnnouncedRelays
     ) where
 
-import Control.Concurrent (forkIO, threadDelay)
+import Control.Concurrent (forkIO, killThread, threadDelay)
+import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
 import Control.Exception (SomeException, catch, displayException, finally, fromException, throwIO, try)
 import Control.Monad (forM_, unless, void, when)
 import Data.ByteString (ByteString)
@@ -1288,8 +1289,13 @@ startPresenceSync st = do
             case mTarget of
                 Nothing -> pure ()
                 Just _ -> do
-                    tid <- forkIO loop
-                    writeIORef (cfgPresenceThread cfg) (Just tid)
+                    -- Claimed in one step: of two callers one timer stays,
+                    -- the one a stop can find.
+                    go <- newEmptyMVar
+                    tid <- forkIO (takeMVar go >> loop)
+                    mine <- atomicModifyIORef' (cfgPresenceThread cfg) $ \t ->
+                        maybe (Just tid, True) (const (t, False)) t
+                    if mine then putMVar go () else killThread tid
   where
     loop = do
         dhtOn <- readIORef (cfgDHTEnabled (asConfig st))

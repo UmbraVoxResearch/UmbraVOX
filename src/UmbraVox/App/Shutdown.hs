@@ -51,6 +51,8 @@ module UmbraVox.App.Shutdown
     , isStaleWork
     , lockedRefused
     , staleRefused
+    , lockedSince
+    , registerSession
     ) where
 
 import Control.Concurrent.MVar (withMVar)
@@ -285,6 +287,28 @@ networkEpoch cfg = readIORef (cfgLockGeneration cfg)
 -- no lock happened since.
 epochCurrent :: AppConfig -> Int -> IO Bool
 epochCurrent cfg g = (== g) <$> networkEpoch cfg
+
+-- | Whether the client is locked, or was since generation @g@.
+lockedSince :: AppConfig -> Int -> IO Bool
+lockedSince cfg g = do
+    locked <- readIORef (cfgLocked cfg)
+    current <- epochCurrent cfg g
+    pure (locked || not current)
+
+-- | Put a session into the list.  'False' when it did not go in: an entry of
+-- this number is there already (none is ever replaced), or a lock came since
+-- generation @g@ (an entry that got in after the lock's wipe is taken out and
+-- its keys zeroed).  The flag is read after the insertion, so a lock that
+-- comes later finds the entry.
+registerSession :: AppConfig -> Int -> SessionId -> SessionInfo -> IO Bool
+registerSession cfg g sid si = do
+    added <- atomicModifyIORef' (cfgSessions cfg) $ \m ->
+        if Map.member sid m then (m, False) else (Map.insert sid si m, True)
+    stale <- lockedSince cfg g
+    when (added && stale) $ do
+        ours <- atomicModifyIORef' (cfgSessions cfg) (\m -> (Map.delete sid m, Map.lookup sid m))
+        mapM_ wipeSession ours
+    pure (added && not stale)
 
 -- | Shown (and thrown) when a connection that began before the lock would
 -- register after it.
