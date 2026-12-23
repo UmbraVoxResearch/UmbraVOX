@@ -8,7 +8,9 @@ its start, unlock and lock screens, in Help and About, in `--help`, on the
 second line of `--version`, at headless and relay start, and as "No outside
 review" in the menu bar. No option hides it.
 
-**Research software; not a secure release.** The current executable does not implement the approved usable MVP. Read [SECURE-MVP.md](SECURE-MVP.md), [owner decisions](recovery/OWNER-DECISIONS.md), [product design](recovery/USABLE-MVP.md) and [work orders](recovery/EXECUTION-AND-ACCEPTANCE.md). Do not exchange sensitive data, expose the research listener to the Internet, or publish a production tag.
+**If you installed a package and want to use it, read [USER-GUIDE.md](USER-GUIDE.md).** This file is for developers and for the launch options.
+
+**Research software; not a secure release.** The approved MVP is not complete or accepted. Read [SECURE-MVP.md](SECURE-MVP.md), [owner decisions](recovery/OWNER-DECISIONS.md), [product design](recovery/USABLE-MVP.md) and [work orders](recovery/EXECUTION-AND-ACCEPTANCE.md). Do not exchange sensitive data, expose the research listener to the Internet, or publish a production tag.
 
 ## Developer setup
 
@@ -30,11 +32,14 @@ Use fresh guest evidence; retain exit status and logs. If seed, VM or toolchain 
 
 ## Known intentionally blocked commands
 
-`./uv test ephemeral`, `./uv test e2e`, `./uv test deferred`, `./uv check pre-release`, and `./uv release linux` are blocked until replacement gates and release packaging exist. Never override or remove the block to obtain green results. `./uv test secure-mvp` and `./uv release secure-mvp` are proposed names, not implemented commands. The fast aggregate `./uv` and current `./uv test` are development gates only, not production authorization.
+`./uv test ephemeral`, `./uv test e2e`, `./uv test deferred`, `./uv check pre-release`, and `./uv release linux` are blocked until replacement gates and release packaging exist. Never override or remove the block to obtain green results. `./uv test secure-mvp` runs the MVP capability gate, and `./uv release secure-mvp` is the fail-closed candidate gate (it never signs or publishes). The fast aggregate `./uv` and current `./uv test` are development gates only, not production authorization.
 
-## Planned user workflow (not implemented/verified)
+## Using the installed client
 
-The owner-approved MVP must provide an installed-client guide with first launch, identity creation/unlock (if durable mode selected), discoverability consent, find/add/invite, out-of-band full identity verification, authenticated chat and delivery indicators, reconnect, lock/exit and remove/reset contact. LAN and independent DHT discovery plus optional private rendezvous/live relay and protected durable identities are required. Ship documented self-hostable/project-opt-in service deployment with actual cross-network evidence and no mandatory project dependency. Group create/invite/verify/join/leave/remove/rekey and live delivery are required. Never treat discovered endpoints as verified contacts. No offline delivery, history or media in MVP. See the user journey and threat boundaries in recovery/USABLE-MVP.md. Install/update/uninstall and operator instructions become release requirements under MVP-10; do not invent commands for nonexistent runtime features.
+See [USER-GUIDE.md](USER-GUIDE.md) for first start, contacts, connecting,
+locking and troubleshooting. The planned requirements of the MVP are in
+[FINISH-PRODUCTION-MVP.md](recovery/FINISH-PRODUCTION-MVP.md); groups and the
+rendezvous service are not part of the first MVP.
 
 ## Configuration file and switches (owner decision S2, 2026-12-18)
 
@@ -157,7 +162,7 @@ store file must not be deleted.
 | `identity_store = path` / `--identity-store` | Store location (strict profile default: `DATA/identity.store`). |
 | `passphrase_file = path` / `--passphrase-file` | Mode-0600 file with the passphrase, for headless use; never an environment variable. |
 
-## Opt-in network participation (development builds, M40.50)
+## Opt-in network participation (M40.50)
 
 Nothing below is enabled unless the user sets it (configuration file or
 switch, above); a bootstrap list is data, not a trust root.
@@ -181,10 +186,11 @@ switch, above); a bootstrap list is data, not a trust root.
 | `rendezvous_namespace = name` | Record namespace expected from that service (default `rendezvous`); refused in the strict build like `rendezvous`. |
 
 Presence is per contact: after a contact request is accepted the two sides
-exchange presence capabilities, so each can find the other; you can then
-reach an accepted contact by typing their full fingerprint into the connect
-prompt. The handshake verifies the responder against that fingerprint before
-anything is sent; an address never authenticates anything by itself. An old
+exchange presence capabilities, so each can find the other; you then reach an
+accepted contact with F4 > Manage Contacts > Open Chat (the strict build has no
+typed address or fingerprint prompt). The handshake verifies the responder
+against the pinned identity before anything is sent; an address never
+authenticates anything by itself. An old
 invitation link (`umbravox://invite#…`) is refused: ask for a contact card.
 
 A contact card with no address on it is no dead end (review R03, 2026-12-19):
@@ -238,7 +244,7 @@ Lock stops everything and releases what the program holds of your secrets
 until you enter the passphrase again. It is the stronger action beside Go
 offline: offline only stops the network and keeps the identity unlocked.
 
-Reach it with **Ctrl+L**, **F3 > Identity > Lock**, or **x** in the Privacy
+Reach it with **Ctrl+L**, **F3 > Lock**, or **x** in the Privacy
 panel. In the strict profile it needs the identity store; a development
 build started without `identity_store` refuses to lock (it could not
 restore the identity) and says so.
@@ -265,12 +271,12 @@ only with an inbound path, DHT and LAN only if their switches are on;
 nothing that was off is turned on). A client that was offline before the
 lock is still offline after the unlock (Go online with Privacy panel o).
 
-**Reset** (F3 > Identity > Regenerate Key) asks for the passphrase first
+**Reset** (F3 > Regenerate Key) asks for the passphrase first
 (review R06), then confirms irreversibly: a new identity replaces the old
 one in the store (your contacts stay), every session ends, the listener
 and the relays move to the new identity.
 
-Quit (Ctrl+Q, the menu bar's Q > Quit, or q on the locked screen; the
+Quit (Ctrl+Q, a click on the menu bar's Q Quit, or q on the locked screen; the
 headless node at the end of its scenario) runs the same teardown: nothing keeps running
 and the in-memory secrets are released. Live messages that were not saved
 are gone; the status bar says whether messages are saved

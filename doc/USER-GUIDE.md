@@ -1,0 +1,440 @@
+# UmbraVOX user guide (Linux x86-64, terminal)
+
+**UmbraVOX has not been independently verified.**
+**No outside experts have checked its security yet.**
+
+Read that twice before you trust it with anything that could hurt you. The
+app shows the same sentence when it starts and keeps **No outside review** in
+the menu bar. No setting hides it.
+
+This guide is for the installed terminal package (strict profile). You need
+no source code and no programming tools.
+
+## 1. What you need
+
+- A Linux computer with an x86-64 processor (with SSE4.2).
+- A terminal that shows UTF-8 text, at least **80 columns by 24 rows**
+  (at most 300 by 100).
+- The package file `umbravox-<version>-linux-x86_64-strict.tar.gz` and the
+  file `SHA256SUMS` from the same build.
+
+## 2. Check and unpack the package
+
+1. Compute the checksum of the file you have:
+
+       sha256sum umbravox-<version>-linux-x86_64-strict.tar.gz
+
+2. Compare it with the line for that file in `SHA256SUMS`. All 64 characters
+   must be the same. If not, delete the file and get it again.
+3. A matching checksum only shows that the file is the one the list names.
+   These packages are **unsigned development builds** unless the owner of the
+   project has published a signed release that names your file's checksum.
+   Get both files from a place you trust.
+4. Unpack it. You do not need administrator rights:
+
+       tar -xzf umbravox-<version>-linux-x86_64-strict.tar.gz
+
+5. Test that it starts:
+
+       umbravox-<version>-linux-x86_64-strict/bin/umbravox --version
+
+The folder `share/doc/umbravox/` inside it holds `INSTALL.txt` and
+`STATUS.txt`. To remove the program, delete the unpacked folder.
+
+## 3. First start
+
+    umbravox-<version>-linux-x86_64-strict/bin/umbravox
+
+Your identity, contacts and settings go into the **data folder**,
+`~/.umbravox`. To use another one, add `--data FOLDER` at every start.
+
+On the first start you are asked for two things.
+
+### 3.1 Display name
+
+Your contacts see it, and your contact card carries it. Use plain ASCII, at
+most 64 characters. Leave it empty to get a random name. You can change it
+later (F2, Settings, 2). It is not proof of who you are: anyone can use any
+name.
+
+### 3.2 Passphrase
+
+The passphrase locks the **identity store** on your computer: your private
+keys, your contacts, your blocked list, your name and your settings.
+
+- **It cannot be recovered.** There is no reset and no central account. If
+  you lose it, you lose this identity and these contacts.
+- **It is all that protects the store file.** This version turns the
+  passphrase into a key with one fast step. Anyone who copies the file can try
+  many passphrases very quickly. A slower method is planned for later.
+
+You have two choices.
+
+- **Let the app make one (recommended).** Press Enter on an empty line. It
+  shows eight words, **once**. Write them down and keep the paper safe. Then
+  type them back (nothing appears while you type). Your terminal may keep the
+  words in its scrollback: clear it.
+- **Type your own.** It needs at least 12 characters and an estimated 60 bits
+  of strength: for example six or more random words, or 16 or more random
+  characters that mix letters with digits or symbols. Never use a sentence
+  you have read or used. You type it twice.
+
+After three refused or unmatched entries, the start stops and nothing is
+created.
+
+### 3.3 Later starts
+
+You are asked for the passphrase. The prompt also says "leave empty for a
+generated one"; that only applies to a new store, so type your passphrase.
+You get three tries. A wrong passphrase changes nothing. Never delete the
+store file because of a wrong passphrase.
+
+## 4. The screen
+
+- **Top: menu bar.** Press F1 Help, F2 Prefs, F3 Identity, F4 Contacts, or
+  click a title. Click **Q Quit** to quit. F5 opens **Privacy and
+  Connectivity**.
+- **Left: conversations,** with your own fingerprint and key information
+  below. (F3, **Toggle Key Info** hides or shows that panel.)
+- **Right: the messages** of the selected conversation and the message box.
+- **Bottom: status bar.** It shows the last message of the app and, on the
+  right, facts such as `IDENTITY STORED ON THIS DEVICE`, `MESSAGES NOT
+  SAVED`, `REQUESTS: NONE · DHT OFF · LAN OFF · IN OFF`. A click on it opens
+  Privacy and Connectivity. On a narrow screen some words are shortened or
+  left out.
+
+Keys on the main screen:
+
+| Key | What it does |
+|---|---|
+| Tab | Move between conversations, messages and the identity panel. |
+| Up, Down | Choose a conversation, or scroll. |
+| Page Up, Page Down | Scroll a page. |
+| Enter | In the list: go to the message box. In the box: send. |
+| Ctrl+N | New Conversation. |
+| Ctrl+L | Lock. |
+| Ctrl+Q or Ctrl+D | Quit at once. |
+
+Careful: in the identity panel, Enter opens **Regenerate Key** (replace your
+identity). It asks for your passphrase first.
+
+In a menu, use the arrows and Enter, or the mouse. In a dialog, use Tab or the
+arrows to select a button and Enter to press it. Letters do nothing there.
+Esc or `[X]` closes it. Privacy and Connectivity is different: there, the
+letter or number in `[ ]` acts.
+
+## 5. Connecting: how you reach each other
+
+Read this before you exchange cards. **UmbraVOX has no central server and
+stores no messages for you.** Both of you must be running it, unlocked and
+online, at the same time. Discovery and relays are **off** until you turn
+them on, and nobody can connect in to you until you set up one of the ways
+below.
+
+| Way | What it needs | What others learn |
+|---|---|---|
+| Direct | An address that reaches you: `advertised_endpoint` (below), or Find Nearby. | The person you connect to sees your address. |
+| Find Nearby | Both on the same local network. | Your network sees your address, port, a random ID and that you run UmbraVOX. |
+| Internet discovery (DHT) | Internet, and at least one starting node. | Other nodes see your address. |
+| Relay | A relay someone runs, and its entry `host:port#key`. | The relay sees your address, and who talks with whom and when. It cannot read the messages. |
+
+### 5.1 Internet discovery
+
+F5, then **d**. It helps contacts find you again when your address changes,
+and lets people with your card find you. It needs a **starting node**, and
+the package comes with **no public list**. Get an entry from someone you
+trust (see 5.6). Without one, the status stays "Joining: no other node
+reached yet". To publish your own records, your node must also know nodes in
+at least 3 other networks; otherwise the Privacy screen says "not published".
+
+### 5.2 Find Nearby
+
+F4, **Find Nearby**, **Turn on**. It lists random IDs only: no names and no
+keys. Each ID is new at every start. Anyone on your network can announce an
+ID, so it proves nothing. A port other than the default (7853) can be used to
+recognise you again.
+
+To ask someone nearby: choose **View**, then **Send Request**. Your identity
+is shown to whoever answers there. It works only if they have switched on
+**Nearby requests**.
+
+To receive requests from nearby people, press **Nearby requests: turn on**
+(or F5, then **n**). It lasts **10 minutes**. While it is on, any device on
+your network can ask, get your identity and know you again. It also ends when
+you quit, lock, go offline, turn on relay-only or turn Find Nearby off.
+
+### 5.3 Relays
+
+Press F2, **Settings**, use the right arrow to the **Discovery** tab, press
+**7** and enter the relay entry (`host:port#key`, at most four, separated by
+commas). The list is kept in your store. (**8** needs an
+`advertised_endpoint`, see 5.6.) A relay keeps you reachable behind a
+home router. To run one for your own contacts, see **8** on the same tab.
+**6** lists relays announced on the network. A listing is not trust: anyone
+can announce a relay.
+
+### 5.4 Relay-only and direct only
+
+- **Relay-only** (F5, **2**): contacts connect through your relays only.
+  Contacts do not see your address; your relay does. It turns Internet
+  discovery and Find Nearby off and refuses them. It needs a relay first.
+- **Path** (F5, **p**): "direct first, relays as backup" (normal) or "direct
+  only (no relay)".
+
+### 5.5 Offline
+
+F5, **o**: close every session and connect to nothing until you press **o**
+again or restart. Your identity stays unlocked.
+
+### 5.6 Options file and starting nodes
+
+Some settings can only be given at start, in the file `~/.umbravox/config`,
+one `key = value` per line (`#` starts a comment). The file must be yours and
+others must not be able to write it. Each key also works as a switch, for
+example `--dht`. `bin/umbravox --help` lists them.
+
+    # an address that reaches you (for example after a port forward)
+    advertised_endpoint = example.org:7853
+    # a starting node for Internet discovery
+    dht_bootstrap = host:port#key
+
+A home router usually blocks incoming connections. Then use a relay, or set up
+a port forward and `advertised_endpoint`.
+
+<!-- check after combine -->
+**Bootstrap Peers and Relays.** F2, **Bootstrap Peers and Relays**, lets you
+import a signed list from a link (`umbravox://bootstrap#...`) that someone
+gave you, or add one node or relay by hand (`host:port#key`). Before anything
+is stored or contacted you see a preview with a tick for every entry. A valid
+signature shows who signed it, not that you should trust them; you choose
+**Trust and Import**. Lists of at most 4 signers are kept. A list warns 14
+days before it expires; after that its nodes are not used, and you import a
+newer one.
+
+<!-- check after combine -->
+**Findable.** F5, **a**, then **Switch on** after reading the warning. Off
+unless you switch it on. It lets other nodes
+list your device, so it helps the network. They learn your address and port
+and that UmbraVOX runs there, and may follow it. Your name and contacts are
+not given. It needs Internet discovery, and never runs in relay-only or
+offline. Switching it off stops it at once, but others may keep your address
+for about an hour, and whoever noted it keeps it.
+
+## 6. Add a contact
+
+### 6.1 Share your card
+
+Press F3, **Share My Card**. A card is **your public contact information**.
+It holds your name, your public keys, a request code, the addresses you set
+(none in relay-only, at most 4) and its dates. It holds **no private key**.
+**Whoever gets it can send you a contact request**, so give it only to people
+you want to hear from. It cannot be taken back from them, except by making a
+new card.
+
+Choose how to give it:
+
+- **Show QR**: a full-screen code. **i** inverts colours, **t** shows the
+  text, **s** saves. If the terminal is too small, make it bigger; 80x24 is
+  the minimum, a long link may need more.
+- **Text**: the link alone, for selecting with the mouse (your terminal may
+  need Shift).
+- The dialog also shows the link in numbered parts: join all of them.
+- **Save**: writes a picture (`.png`) and a text file to
+  `~/.umbravox/shared/`, readable only by you. The full path is shown.
+- **Copy Link**: sends the link to your terminal's clipboard. Not every
+  terminal does this, and other programs can read the clipboard.
+- **Lifetime**: 1, 7, 14 (normal), 30 or 90 days. Each time you open the
+  screen the card gets a new date. Shortening it does not end copies you
+  already gave out.
+- **New card**: every earlier copy stops working at once.
+
+**Important:** people can only send you a request with your card when you set
+**Requests** to **CARD** (F5, **1**). The normal setting is **NONE**: only
+your contacts can connect.
+
+### 6.2 Add someone from their card
+
+1. F4, **Add Contact**.
+2. Paste their link (`umbravox://card#...`) and press Enter. Line breaks and
+   spaces from a chat or mail are removed. A card **image** cannot be read;
+   you need the text.
+3. A preview appears. Nothing is stored or sent yet. The name is **claimed**:
+   anyone can write any name.
+4. Addresses marked "local network" are off. Press **Tick** only if you are
+   on that network with them.
+5. Choose **Send Request** (saves them and asks) or **Save only** (saves them
+   and sends nothing). Saved people are **pending** until they accept.
+
+For a request to arrive, they must be running, with Requests set to CARD, and
+you must be able to reach them (section 5). The request is not kept for later:
+if it fails, try again with F4, **Contact Requests**, **View**, **Send
+again**.
+
+If the person is already your contact, **Update addresses** replaces their
+stored addresses only. Old invitation links (`umbravox://invite#...`) are no
+longer used.
+
+### 6.3 Answer requests
+
+F4, **Contact Requests** (or F5, **r**). Requests wait at most **10 minutes**,
+at most 16 at once; their messages are held unseen (at most 8). Choose
+**View**, then:
+
+- **Accept**: they become your contact, shown as **unverified**.
+- **Decline**: the request closes. Nothing is kept.
+- **Block**: it closes and that identity cannot ask or connect again.
+
+Nothing is ever accepted for you.
+
+## 7. Verify a contact
+
+**Unverified** means: the app knows *which key* you are talking to, but you
+have not checked that the key belongs to the person you think. Someone who
+gave you a false card could be in between.
+
+To verify:
+
+1. F4, **Manage Contacts**, **View** the contact, **Verify**.
+2. You see their fingerprint and a **safety number** that is the same on both
+   sides.
+3. Compare the number over another channel you trust: in person, or a call
+   where you know their voice. Do not use this chat.
+4. Same: press **Mark Verified**. Different: press **They differ** and send
+   nothing private until you know why.
+
+An unverified conversation shows `[?]` before the name and `[UNVERIFIED]`
+above the message box.
+
+## 8. Write messages
+
+1. Open a conversation: Ctrl+N and choose **Chat 1** (the number of the
+   contact), or F4, **Manage
+   Contacts**, **View**, **Open Chat**. The list on the left holds only the
+   conversations of this run.
+2. Type, then press Enter.
+
+- Messages go **live** only. There is no delivery later.
+- The message box takes text only in a conversation that is connected and
+  accepted. Otherwise the line above it says why.
+- **Messages are not saved.** When you quit or lock, they are gone.
+- Text you typed and did not send is kept per conversation until you lock or
+  quit.
+- **Private Notes** (Ctrl+N, **Private Notes**) are notes to yourself. They go
+  nowhere and are gone when you quit or lock.
+- F2, **Toggle Rich Text** switches text formatting. The buttons below the box
+  insert bold, italic, colour, links and emoji.
+
+## 9. Privacy screens
+
+**Privacy and Connectivity** (F5) shows and changes the settings: **1**
+requests NONE or CARD, **2** relay-only, **n** nearby requests, **d** Internet
+discovery, **l** Find Nearby, **p** path, **r** waiting requests, **k** your
+card, **o** offline, **g** Network Diagnostics, **x** Lock.
+
+These stay after a restart, except offline and nearby requests.
+
+**Network Diagnostics** (F5, **g**, or F2) shows the state of Internet
+discovery and Find Nearby, whether a port is open, the number of relays and
+conversations, and whether your card is published for requests. It shows no
+addresses, keys or names, so you can copy it into a problem report. **Refresh**
+reads it again.
+
+## 10. Block, remove, new card
+
+- **Remove** (F4, Manage Contacts, View): deletes their keys, name and
+  verified mark here and closes the chat. Nothing is deleted on their side.
+- **Block** (same place, or on a request): removes them and refuses this
+  identity until you unblock it. **Unblock**: F4, **Blocked Contacts**. It
+  does not bring back the contact.
+- **New card** (F3, Share My Card): if your card reached the wrong people,
+  this ends all old copies. It does not remove existing contacts.
+
+## 11. Lock, offline and quit
+
+- **Lock** (Ctrl+L, F3 **Lock**, or F5 **x**): closes every session, stops all
+  network activity and clears the keys as far as the program can. Press Enter
+  or **u** and give your passphrase to unlock. Pending requests and messages
+  are lost.
+- **Offline** (F5, **o**): stops the network only. Your identity stays
+  unlocked.
+- **Quit** (Ctrl+Q, or click **Q Quit**): ends the program.
+
+Lock cannot promise that no copy of a secret is left in memory, swap or your
+terminal's scrollback. When you leave the computer, quit, and clear the
+scrollback.
+
+## 12. Warnings
+
+**Contact Identity Changed.** Someone answered for a contact with a different
+key. The app refused: no session, nothing changed, and nothing of yours was
+sent. It may be a reinstall, a mistake or an attacker.
+
+1. **Do not** add the new identity just because it appeared.
+2. Ask your contact over another channel.
+3. If they really have a new identity, ask for their new card, add it, and
+   verify it. You may **Remove** the old one.
+
+The warning gives no way to accept the other key. While it is open the app
+does not dial that contact. If another address of the contact still gives the
+saved identity, you get a notice instead.
+
+**Regenerate Key** (F3) replaces your identity. It asks for your passphrase
+and a tick. Your contacts stay in your list, every session ends, and your
+contacts will see a different identity for you.
+
+## 13. Back up
+
+- Quit UmbraVOX.
+- Copy `~/.umbravox/identity.store` (and `config`, if you made one) to a safe
+  place. It is encrypted with your passphrase; anyone with the copy can try
+  to guess it.
+- To restore, put the file back into the data folder before you start.
+- An old copy does not know contacts or blocks you added later. A newer
+  version may change the store's format, and an older version may then refuse
+  it.
+- There is no export of the identity, no escrow and no second device support.
+
+## 14. Troubleshooting
+
+| What you see | What it means and what to do |
+|---|---|
+| "Terminal size ... At least 80x24 is needed." | Make the window bigger or the font smaller. |
+| "Wrong passphrase: nothing was changed." | Try again. Check keyboard layout and Caps Lock. |
+| "Refused: ..." at the passphrase prompt | Your passphrase is too weak. Read the reason, or press Enter on an empty line. |
+| "No conversation: press Ctrl+N" | Choose a conversation first. |
+| "Session offline: reconnect first" | Open the chat again (F4, Manage Contacts, Open Chat). |
+| "Request pending: not accepted yet" | They have not accepted you. Wait or send again. |
+| "You are offline" / "Offline: go online first" | F5, then **o**. |
+| "Queued until ...'s first message" | The message waits for the other side's first message. |
+| "Card expired on ..." or "Card is dated ..." | Ask for a new card, or set your computer's clock. |
+| "Not a valid contact card" | Paste the whole `umbravox://card#...` link. |
+| "Invitations are no longer used" | Ask for their contact card. |
+| "That is your own link" | You pasted your own card. |
+| "... is blocked: nothing was stored or sent" | Unblock first (F4, Blocked Contacts) if you want that. |
+| "The contact card has no address to connect to, and Internet discovery is off" | Turn on discovery, or ask them to set a relay or an address. |
+| "No current address was found ..." or "Failed: no address answered" | They are not running, not reachable, or published nothing. |
+| "No relay connected for a request to ..." | Check your relay entry. In relay-only you both need a shared relay. |
+| "Relay-only needs a relay first" | Add one (section 5.3). |
+| "Joining: no other node reached yet" | You have no working starting node. |
+| "not published: need 3 other networks" | Too few nodes are known. Contacts need an address or a relay. |
+| "not published: the first nodes did not answer" | It is tried again by itself. |
+| "That request is gone (it expired or left)" | Ask them to send it again. |
+| "Not dialled: close the identity warning first" | Read the warning, then close it. |
+
+If the start fails with a line about the configuration file, check that file:
+unknown or repeated keys, and files others can write, are refused.
+
+The runtime log is **off**. It is turned on in Settings, Advanced, **a**, and
+records event names and some connection details. Do not share it without
+reading it.
+
+## 15. What UmbraVOX does not do
+
+- It has not been independently verified.
+- No delivery while the other side is away, and no message history.
+- No files, group chats, voice or video.
+- No account, no server of the project, no recovery of a lost passphrase.
+- No export or import of your identity or chats.
+- It does not hide your address from the people you connect to directly, or
+  from your relay. It does not hide that you are using it from your network.
+- A verified contact's computer can still keep or copy what you send.
