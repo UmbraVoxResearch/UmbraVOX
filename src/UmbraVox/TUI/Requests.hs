@@ -26,6 +26,7 @@ import qualified Data.ByteString as BS
 import Data.IORef (atomicModifyIORef', readIORef)
 import qualified Data.Map.Strict as Map
 
+import UmbraVox.Network.LookupCache (forgetOwner)
 import UmbraVox.App.Defaults (requestLifetimeSeconds)
 import UmbraVox.App.RuntimeLog (logEvent)
 import UmbraVox.App.Shutdown (closeRequestSession, closeRequestsWhere)
@@ -115,6 +116,8 @@ blockRequest cfg sid = do
             res <- maybe (pure (Left "no identity store")) (\s -> do
                         b <- identityStoreBlock s (BlockedKey (prEd25519 r) (prX25519 r))
                         syncContactsFromStore cfg s
+                        identityFingerprint (prEd25519 r) (prX25519 r)
+                            >>= mapM_ (\(Fingerprint fpb) -> forgetOwner (cfgLookupCache cfg) fpb)
                         pure (either (Left . show) Right b)) mStore
             logEvent cfg "request.blocked" [("session_id", show sid)]
             pure (either (\e -> Left ("closed, but not blocked: " ++ e))

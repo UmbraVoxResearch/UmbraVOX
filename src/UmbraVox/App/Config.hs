@@ -18,6 +18,7 @@ import Data.ByteString (ByteString)
 import Data.IORef (IORef, readIORef)
 import Data.Map.Strict (Map)
 import qualified Data.Set as Set
+import UmbraVox.Network.LookupCache (LookupCache)
 import UmbraVox.BuildProfile
     ( BuildPlugin, PluginManifest, PackagedPluginRuntime )
 import UmbraVox.App.Types (SessionInfo)
@@ -261,4 +262,7 @@ data AppConfig = AppConfig
       -- ^ One more with every lock: network work begun under an older
       -- generation ('networkEpoch') registers nothing and shows nothing
       -- afterwards, also once unlocked ('UmbraVox.App.Shutdown').
+    , cfgLookupCache         :: IORef LookupCache
+      -- ^ N3: what recent lookups found (memory only; cleared at lock,
+      -- offline, discovery off and relay-only).
     }

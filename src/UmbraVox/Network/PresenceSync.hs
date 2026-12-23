@@ -34,6 +34,7 @@ module UmbraVox.Network.PresenceSync
       -- * Resolution
     , ContactSlot(..)
     , resolveContactPresence
+    , resolveContactPresenceUntil
     , PresenceResolution(..)
     ) where
 
@@ -48,7 +49,7 @@ import UmbraVox.Crypto.ConstantTime (constantEq)
 import UmbraVox.Identity.Pin (InvEndpoint(..))
 import UmbraVox.Network.PresenceHint (PresenceHint(..), decodeHints, directEndpoints, encodeHints)
 import UmbraVox.Network.DHT
-    ( DHTState, defaultPresenceTTL, publishPresence, resolvePresence )
+    ( DHTState, defaultPresenceTTL, publishPresence, resolvePresenceExpiry )
 import UmbraVox.Network.DHT.NodeExchange (randomSample)
 import UmbraVox.Network.DHT.Record (SignedRecord(..), signRecord)
 import UmbraVox.Network.DHT.Transport (DHTTransport, dhtSendRPC)
@@ -160,33 +161,42 @@ resolveContactPresence
     -> Maybe RendezvousTarget
     -> ContactSlot
     -> IO PresenceResolution
-resolveContactPresence mSt mTransport mTarget slot
+resolveContactPresence mSt mTransport mTarget slot =
+    maybe PresenceUnresolved (PresenceHints . fst)
+        <$> resolveContactPresenceUntil mSt mTransport mTarget slot
+
+-- | 'resolveContactPresence', with the expiry of the record the hints came
+-- from.
+resolveContactPresenceUntil
+    :: Maybe DHTState -> Maybe DHTTransport -> Maybe RendezvousTarget -> ContactSlot
+    -> IO (Maybe ([PresenceHint], Word64))
+resolveContactPresenceUntil mSt mTransport mTarget slot
     | BS.length (csOwner slot) /= 32 || BS.length (csCapability slot) /= 32 =
-        pure PresenceUnresolved
+        pure Nothing
     | otherwise = do
         now <- floor <$> getPOSIXTime :: IO Word64
         fromDHT <- case (mSt, mTransport) of
             (Just st, Just transport) -> do
-                er <- resolvePresence st (csOwner slot) (csCapability slot) now
+                er <- resolvePresenceExpiry st (csOwner slot) (csCapability slot) now
                         (dhtSendRPC transport)
 
                 pure $ case er of
-                    Right payload -> decodeHints payload
+                    Right (payload, expiry) -> (\hs -> (hs, expiry)) <$> decodeHints payload
                     Left _ -> Nothing
             _ -> pure Nothing
         case fromDHT of
-            Just hs -> pure (PresenceHints hs)
+            Just found -> pure (Just found)
             Nothing -> case mTarget of
-                Nothing -> pure PresenceUnresolved
+                Nothing -> pure Nothing
                 Just target -> do
                     key <- rendezvousLookupKey (rtNamespace target) (csCapability slot)
                     er <- lookupVerifiedRecords target key now
                     pure $ case er of
-                        Left _ -> PresenceUnresolved
-                        Right records -> case [ eps
+                        Left _ -> Nothing
+                        Right records -> case [ (map DirectHint eps, srExpiry r)
                             | r <- records
                             , constantEq (srOwner r) (csOwner slot)
                             , Just eps <- [endpointsOf r]
                             ] of
-                                [] -> PresenceUnresolved
-                                (eps : _) -> PresenceHints (map DirectHint eps)
+                                [] -> Nothing
+                                (found : _) -> Just found

@@ -34,7 +34,6 @@ import Control.Monad (void, when)
 import Data.ByteString (ByteString)
 import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef, writeIORef)
 import qualified Data.Map.Strict as Map
-import Data.List (stripPrefix)
 import Data.Time.Clock.POSIX (getPOSIXTime)
 import Data.Word (Word64)
 import System.IO.Error (isUserError, ioeGetErrorString)

@@ -191,7 +191,8 @@ A contact card with no address on it is no dead end (review R03, 2026-12-19):
 while `requests = card` and Internet discovery (the DHT switch) are on, your
 `advertised_endpoint` addresses and your configured relays are also
 published under the card on the discovery network, and whoever holds the
-card finds them before trying the addresses on the card itself. You decide:
+card finds them when the addresses on the card itself do not answer (they are
+tried first; nothing is looked up if one connects). You decide:
 nothing is published without requests set to card, a card made, an
 advertised address or a relay, and discovery on, and nothing in
 relay-only, offline or locked. A new card is another slot.

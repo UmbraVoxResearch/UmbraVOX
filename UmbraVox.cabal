@@ -211,6 +211,7 @@ library
       UmbraVox.Network.Presence
       UmbraVox.Network.PresenceHint
       UmbraVox.Network.PresenceSync
+      UmbraVox.Network.LookupCache
       UmbraVox.Network.CardReach
       UmbraVox.Network.AddressLearn
       UmbraVox.Network.Discovery
@@ -302,6 +303,7 @@ library
       UmbraVox.TUI.RuntimeEvent
       UmbraVox.TUI.RuntimeNetwork
       UmbraVox.TUI.RuntimeRelay
+      UmbraVox.TUI.RuntimeLookup
       UmbraVox.TUI.RuntimeReach
       UmbraVox.TUI.Requests
       UmbraVox.App.SessionTrust
@@ -765,6 +767,7 @@ test-suite umbravox-test
     Test.Network.CardReach
     Test.Network.LiveRelay
     Test.Network.LiveRelayLimits
+    Test.Network.RouteOrder
     Test.Network.RelayPublish
     Test.Network.RelayRuntime
     Test.Network.RelayAnnounce

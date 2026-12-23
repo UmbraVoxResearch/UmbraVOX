@@ -43,11 +43,16 @@ import qualified Data.ByteString as BS
 import Data.IORef (modifyIORef', newIORef, readIORef, writeIORef)
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
-import Data.List (intercalate, nub, stripPrefix)
+import Data.List (intercalate, nub, stripPrefix, (\\))
+import UmbraVox.App.Defaults (inboundHandshakeTimeoutUs)
 import Data.Maybe (fromMaybe)
 import Data.Time.Clock.POSIX (getPOSIXTime)
 import Data.Word (Word64)
 import System.Timeout (timeout)
+import Control.Applicative ((<|>))
+import UmbraVox.Network.LookupCache (LookupKey(..), clearLookupCache)
+import UmbraVox.TUI.RuntimeLookup
+    (cachedLookup, cardLookupKey, dropLookup, lookupAvailable, lookupCardHints, lookupContactHints)
 import UmbraVox.App.Options (Options(..), currentOptions)
 import UmbraVox.App.Shutdown
     (StaleWork(..), epochCurrent, isStaleWork, lockedRefused, networkEpoch, stopPresenceRuntime)
@@ -70,8 +75,8 @@ import UmbraVox.Identity.Store
     , identityStoreBootstrap, identityStoreContacts, identityStoreDHTSecret, identityStoreIdentity
     , identityStoreSetDHTSecret, lookupContact, storedAccepted )
 import UmbraVox.Network.AddressLearn (LearnInputs(..), learnAddress, observersOf)
-import UmbraVox.Network.CardReach (publishCardReach, resolveCardReach)
-import UmbraVox.Network.DHT (DHTState(..), PresenceError)
+import UmbraVox.Network.CardReach (publishCardReach)
+import UmbraVox.Network.DHT (DHTState(..))
 import qualified UmbraVox.Network.DHT as DHTCore (listAnnouncedRelays)
 import UmbraVox.Network.DHT.RelayAnnounce (AnnounceEntry(..))
 import UmbraVox.Network.DHT.DNSBootstrap (lookupBootstrapSpecs)
@@ -85,7 +90,7 @@ import UmbraVox.Network.DHT.Transport
 import UmbraVox.Network.Discovery (DiscoveryManager(..), DiscoverySource(..), isLoopbackAllowed, startDHTWith, stopDHT)
 import UmbraVox.Network.PresenceHint (PresenceHint(..), directEndpoints)
 import UmbraVox.Network.PresenceSync
-    ( ContactSlot(..), PresenceResolution(..), publishPresenceRound, resolveContactPresence )
+    ( publishPresenceRound )
 import UmbraVox.Network.Listener
     ( closeListener, startListener, runAcceptLoop )
 import UmbraVox.Network.ProviderCatalog (TransportProviderId, providerIdLabel)
@@ -111,7 +116,7 @@ import UmbraVox.Protocol.Handshake (handshakeProbe)
 import UmbraVox.TUI.ContactCard (cardDateRefusal, cardStoredContact, usableCard)
 import UmbraVox.TUI.RuntimeEvent (RuntimeEvent(..), applyRuntimeEvents)
 import UmbraVox.TUI.RuntimeRelay
-    (joinCardViaRelays, joinViaRelaysNoting, publishThroughRelays, recordRelayOffers, relayHints, tuiCallbacks)
+    (joinCardViaRelays, joinViaRelaysNoting, publishThroughRelays, relayHints, tuiCallbacks)
 import UmbraVox.TUI.RuntimeSettings (restartMDNS)
 import UmbraVox.TUI.Types
 
@@ -276,8 +281,8 @@ connectToPeer st h mPort = do
 
 -- | Connect with a contact card (owner decision 2026-12-18, CONTACT-CARD.md
 -- section 6): a card of a contact connects to that contact; otherwise a
--- request is sent with the card: to the address its owner publishes under
--- the card's slot (WF-06, 'dialCard'), then to the card's own addresses,
+-- request is sent with the card: to the card's own addresses, then to the
+-- address its owner publishes under the card's slot (WF-06, 'dialCard'),
 -- then through a relay (A5: the card's slot at the relays the record
 -- names and the user configured), always with the card's knock, pinned to
 -- the card's identity.  The peer sees a request (with requests set to
@@ -310,8 +315,8 @@ cardRelayOnlyRefused =
 
 -- | Send a request with a card (owner decision 2026-12-18, CONTACT-CARD.md
 -- section 6; WF-06 and its relay path, review R03, A5 2026-12-19): to the
--- address its owner publishes under the card's slot ('cardReachHints'),
--- then to the card's own addresses, each with the card's knock through the
+-- known addresses, then to what its owner publishes under the card's slot
+-- ('lookupCardHints', D22-37), each with the card's knock through the
 -- handshake pinned to the card's keys; when none connects, through a relay
 -- ('joinCardViaRelays'): the card's slot is joined at the relays the
 -- owner's record names and at those the user configured.  Relay-only takes
@@ -337,24 +342,16 @@ dialCard st card fp = do
         else refusedWhileWarned st [fp] >>= \warned -> unless warned (dialCardChecked st card fp)
 
 -- | 'dialCard' for an identity that is neither blocked nor warned about.
+-- Route order (D22-37): the known addresses (cached, then the card's), a
+-- lookup only when none of them connected, then the relays.
 dialCardChecked :: AppState -> ContactCard -> Fingerprint -> IO ()
 dialCardChecked st card fp = do
     let cfg = asConfig st
     g <- networkEpoch cfg
     mode <- currentReachMode cfg
-    path <- readIORef (cfgPathMode cfg)
-    mReach <- cardReachHints st card
     configured <- readIORef (cfgRelayEntries cfg)
-    let recordRelays = [ e | ViaRelay e <- fromMaybe [] mReach ]
-        -- A published address that is local is used only if the user
-        -- ticked the same one in the card.
-        published = card { ccEndpoints = directEndpoints (fromMaybe [] mReach) }
-        candidates = nub (ccEndpoints (usableCard (ccEndpoints card) published) ++ ccEndpoints card)
-        relays
-            | mode == Penumbra = configured
-            | path == DirectOnly = []
-            | otherwise = nub (recordRelays ++ configured)
-    case (mode, relays) of
+    cached <- if mode == Penumbra then pure Nothing else cachedLookup cfg (cardLookupKey card)
+    case (mode, configured) of
         (Penumbra, []) -> emitStatusIfCurrent st g cardRelayOnlyRefused
         _ -> do
             stored <- addPendingContact cfg (cardStoredContact card fp)
@@ -363,14 +360,55 @@ dialCardChecked st card fp = do
                     ("Contact card not stored (" ++ show why ++ "): nothing was sent")
                 _ -> do
                     mismatches <- newMismatchLog
-                    let viaRelays = cardViaRelays st card fp g relays mismatches
-                    case (mode == Penumbra, candidates) of
-                        (True, _) -> viaRelays
-                        (_, []) | null relays -> emitStatusIfCurrent st g (noCardAddressStatus mReach)
-                                | otherwise -> viaRelays
-                        (_, _) -> do
-                            emitStatus st ("Connecting with a contact card to " ++ shortFingerprint fp ++ "...")
-                            cardDirect st card fp g relays mismatches candidates
+                    let known = nub (publishedFor card (fromMaybe [] cached) ++ ccEndpoints card)
+                    if mode == Penumbra
+                        then cardViaRelays st card fp g configured mismatches
+                        else do
+                            unless (null known) $ emitStatus st
+                                ("Connecting with a contact card to " ++ shortFingerprint fp ++ "...")
+                            cardRoutes st card fp g mismatches cached known
+
+-- | The addresses a card reach record adds to a card.  A published address
+-- that is local is used only if the user ticked the same one in the card.
+publishedFor :: ContactCard -> [PresenceHint] -> [InvEndpoint]
+publishedFor card hints =
+    ccEndpoints (usableCard (ccEndpoints card) card { ccEndpoints = directEndpoints hints })
+
+-- | The routes of a card request that is not relay-only.
+cardRoutes :: AppState -> ContactCard -> Fingerprint -> Int -> MismatchLog
+           -> Maybe [PresenceHint] -> [InvEndpoint] -> IO ()
+cardRoutes st card fp g mismatches cached known = do
+    let cfg = asConfig st
+        key = cardLookupKey card
+    first <- cardDirect st card fp g mismatches known
+    case first of
+        Nothing -> pure ()
+        Just knownErr -> do
+            unless (null (publishedFor card (fromMaybe [] cached))) $ dropLookup cfg key
+            open <- dialOpen cfg fp g
+            stillCached <- cachedLookup cfg key
+            mReach <- case stillCached of
+                Just hs -> pure (Just hs)
+                Nothing
+                    | open -> lookupCardHints st card fp
+                    | otherwise -> pure Nothing
+            let new = publishedFor card (fromMaybe [] mReach) \\ known
+            unless (null new) $ emitStatus st
+                ("Connecting with a contact card to " ++ shortFingerprint fp ++ " at its published address...")
+            second <- cardDirect st card fp g mismatches new
+            case second of
+                Nothing -> pure ()
+                Just newErr -> do
+                    unless (null new) $ dropLookup cfg key
+                    path <- readIORef (cfgPathMode cfg)
+                    configured <- readIORef (cfgRelayEntries cfg)
+                    let recordRelays = [ e | ViaRelay e <- fromMaybe [] mReach ]
+                        relays = if path == DirectOnly then [] else nub (recordRelays ++ configured)
+                    case (relays, null known && null new) of
+                        ([], True) -> emitStatusIfCurrent st g (noCardAddressStatus mReach)
+                        ([], False) -> dialFailed st g fp mismatches
+                            ("Failed: " ++ fromMaybe "no address answered" (newErr <|> knownErr))
+                        _ -> cardViaRelays st card fp g relays mismatches
 
 -- | The status of a request sent with a card: session @sid@ to the card's
 -- identity through @via@.
@@ -391,11 +429,11 @@ requireNotBlocked cfg fp = do
     when blocked (throwIO (userError (blockedRefused fp)))
 
 -- | Dial a card's direct addresses in turn with its knock; the first
--- session wins.  When none connects, the request goes through a relay
--- ('cardViaRelays').
-cardDirect :: AppState -> ContactCard -> Fingerprint -> Int -> [RelayEntry] -> MismatchLog
-           -> [InvEndpoint] -> IO ()
-cardDirect st card fp g relays mismatches candidates = go candidates "no address answered"
+-- session wins.  'Nothing' when the dial is over (a session, or a lock);
+-- else the last error, if any address was tried.
+cardDirect :: AppState -> ContactCard -> Fingerprint -> Int -> MismatchLog
+           -> [InvEndpoint] -> IO (Maybe (Maybe String))
+cardDirect st card fp g mismatches = go Nothing
   where
     cfg = asConfig st
     target = KnockTarget { ktFingerprint = fp, ktX25519 = ccX25519Public card
@@ -406,25 +444,30 @@ cardDirect st card fp g relays mismatches candidates = go candidates "no address
         h <- guardedCardHost open publicDialHost name
         withDirectDial cfg open h (connectWithProvider runtimeProvider h (fromIntegral p)) $ \at -> do
             ik <- getOrCreateIdentity cfg
-            session <- handshakeInitiatorTo at ik target
+            session <- boundedHandshake (handshakeInitiatorTo at ik target)
             sid <- addSessionFor cfg at session (transportPeerLabel (anyInfo at)) (Just fpb)
             pure (sid, transportPeerLabel (anyInfo at))
-    go [] lastErr
-        | null relays = dialFailed st g fp mismatches ("Failed: " ++ lastErr)
-        | otherwise = cardViaRelays st card fp g relays mismatches
-    go (e : es) _ = do
+    go lastErr [] = pure (Just lastErr)
+    go _ (e : es) = do
         r <- attempt e
         case r of
             Left (ex :: SomeException)
-                | isStaleWork ex -> logEvent cfg "connect.card.ignored" [("reason", "lock")]
+                | isStaleWork ex -> Nothing <$ logEvent cfg "connect.card.ignored" [("reason", "lock")]
                 | otherwise -> do
                     noteMismatch cfg mismatches (renderHostPort (invHost e) (fromIntegral (invPort e))) ex
-                    go es (renderRuntimeError ex)
+                    go (Just (renderRuntimeError ex)) es
             Right (sid, via) -> do
                 current <- epochCurrent cfg g
                 when current (selectLast st)
                 notice <- mismatchNotice mismatches
                 emitStatusIfCurrent st g (cardRequestStatus fp via sid ++ notice)
+                pure Nothing
+
+-- | An outbound handshake under the time an inbound one has: an old address
+-- that accepts and says nothing must not hold the next route.
+boundedHandshake :: IO a -> IO a
+boundedHandshake act = timeout inboundHandshakeTimeoutUs act
+    >>= maybe (throwIO (userError "the handshake did not finish in time")) pure
 
 -- | Throw unless a card dial that started under lock generation @g@ may
 -- still look up or connect: no lock since, a direct dial allowed, the
@@ -465,6 +508,7 @@ cardViaRelays st card fp g relays mismatches = do
             emitStatusIfCurrent st g (cardRequestStatus fp lbl sid ++ notice)
         Right (Left why) -> do
             logEvent cfg "connect.card.relay.failed" [("reason", why)]
+            dropLookup cfg (cardLookupKey card)
             dialFailed st g fp mismatches (cardRelayFailed fp)
         Left (ex :: SomeException)
             | isStaleWork ex -> logEvent cfg "connect.card.ignored" [("reason", "lock")]
@@ -476,35 +520,6 @@ cardRelayFailed :: Fingerprint -> String
 cardRelayFailed fp =
     "No relay connected for a request to " ++ shortFingerprint fp
     ++ ": its owner waits at the relays it configured, so share one (Settings, F2: Discovery, 7), or try again later"
-
--- | The owner's published address for a card: looked up under the card's
--- slot on the DHT node the user runs.  'Just' the hints the record carried
--- ('Just []' when nothing fresh was found); 'Nothing' when no lookup was
--- made (no DHT node: Internet discovery off, or relay-only, which runs
--- none).  A failed lookup is 'Just []': the card's own addresses are
--- still tried, and the status says that nothing was found.
-cardReachHints :: AppState -> ContactCard -> IO (Maybe [PresenceHint])
-cardReachHints st card = do
-    let cfg = asConfig st
-        dm = cfgDiscoveryManager cfg
-    mode <- currentReachMode cfg
-    mSvc <- readIORef (dmDHTService dm)
-    case mSvc of
-        Just dsv | mode /= Penumbra -> do
-            now <- floor <$> getPOSIXTime :: IO Word64
-            r <- timeout cardReachLookupUs
-                (try (resolveCardReach (dsvState dsv) card now (dhtSendRPC (dsvTransport dsv)))
-                    :: IO (Either SomeException (Either PresenceError [PresenceHint])))
-            let found = case r of
-                    Just (Right (Right hs)) -> hs
-                    _ -> []
-            logEvent cfg "connect.card.reach" [("found", show (length found))]
-            pure (Just found)
-        _ -> pure Nothing
-
--- | Bound on a card reach lookup: a stalled DHT must not hold the dial.
-cardReachLookupUs :: Int
-cardReachLookupUs = 10 * 1000000
 
 -- | N1: the relays announced in the DHT (NODE-EXCHANGE.md section 5),
 -- listed on the user's DHT node and shown, never used: a client uses an
@@ -1105,6 +1120,7 @@ stopDHTParticipation st = do
     -- Nothing re-verifies a learned address once the DHT is off (WF-08).
     forgetLearnedAddress cfg
     stopDHT (cfgDiscoveryManager cfg)
+    clearLookupCache (cfgLookupCache cfg)
     writeIORef (cfgDHTEnabled cfg) False
     modifyIORef' (cfgDiscoverySources cfg) (Set.delete DiscDHT)
     startPresenceSync st
@@ -1158,14 +1174,14 @@ rendezvousPresenceRound st = do
 
 -- | Connect to a pinned contact by full fingerprint.
 --
--- Only a verified contact can be reached this way.  The contact's record
--- is looked up under the capability we granted them (see
--- 'resolveContactHints') on every enabled leg (DHT when participating,
+-- An accepted contact is reached at its known addresses first; only when
+-- none connects is its record looked up under the capability we granted
+-- them ('lookupContactHints') on the enabled legs (DHT when participating,
 -- rendezvous when configured), its owner is pinned to the contact's
 -- Ed25519 key and the handshake then verifies the responder's identity
 -- against the contact's full fingerprint before anything is sent.
 -- Endpoints from the record are hints only, and so are the endpoints of
--- the contact's stored row, tried after them (also with no leg enabled).
+-- the contact's stored row (also with no leg enabled).
 connectToContact :: AppState -> Fingerprint -> IO ()
 connectToContact st fp = do
     let cfg = asConfig st
@@ -1247,87 +1263,108 @@ connectToContactPrivate st fp c = do
                 (newMismatchLog >>= \mismatches -> joinContactRelays st g fp known
                     ("Relays of " ++ shortFingerprint fp ++ " did not connect") mismatches))
 
--- | Fast: presence (DHT, rendezvous), stored endpoints, then relays.
+-- | Fast, route order D22-37: the known addresses (cached, then stored), a
+-- lookup only when none of them connected, then the relays.
 connectToContactFast :: AppState -> Fingerprint -> StoredContact -> IO ()
 connectToContactFast st fp c = do
     let cfg = asConfig st
         Fingerprint fpBytes = fp
     g <- networkEpoch cfg
-    mHints <- resolveContactHints st fp c
-    recordRelayOffers cfg c (fromMaybe [] mHints)
-    let fromPresence = [ e | ViaRelay e <- fromMaybe [] mHints ]
-    unless (null fromPresence) $
-        modifyIORef' (cfgContactRelays cfg) (Map.insert fpBytes fromPresence)
-    -- Direct only (owner decision 2026-12-18): no relay is joined.
+    cached <- cachedLookup cfg (ContactLookup fpBytes)
+    let cachedDirect = directEndpoints (fromMaybe [] cached)
+        -- The endpoints stored with the contact make it reachable with
+        -- discovery and services off ("Manual" row of
+        -- doc/recovery/USABLE-MVP.md; AT-06).  Every endpoint, whatever
+        -- its source, goes through the pinned handshake.
+        known = nub (cachedDirect ++ scEndpoints c)
     path <- readIORef (cfgPathMode cfg)
     relays <- if path == DirectOnly then pure [] else knownContactRelays cfg c
-    -- The endpoints stored with the contact follow
-    -- the presence endpoints, so a contact is reachable
-    -- with discovery and services off ("Manual" row of
-    -- doc/recovery/USABLE-MVP.md).  Finding (AT-06,
-    -- 2026-12-16): they were stored but never used.
-    -- Every endpoint, whatever its source, goes through
-    -- the pinned handshake.
-    let stored = scEndpoints c
-        candidates = nub (directEndpoints (fromMaybe [] mHints) ++ stored)
+    available <- lookupAvailable st
+    case known of
+        (h : _) -> emitStatus st ("Connecting to " ++ shortFingerprint fp ++ " via "
+            ++ renderHostPort (invHost h) (fromIntegral (invPort h)) ++ "...")
+        [] | not available && null relays && null cached -> emitStatus st
+                ("No presence transport enabled and no stored address for " ++ shortFingerprint fp)
+           | otherwise -> emitStatus st ("Looking for " ++ shortFingerprint fp ++ "...")
     -- Each dial runs in its own thread under the lock generation now; once
     -- a lock happened, it says nothing more and its connection is refused
     -- where it registers (WF-09).
     mismatches <- newMismatchLog
-    case candidates of
-        [] | not (null relays) -> do
-            emitStatus st ("Connecting to " ++ shortFingerprint fp
-                ++ " through a relay...")
-            void $ forkIO (contactDialThread st (connectToContactEndpoints st mismatches g fp relays []))
-        [] -> emitStatus st $ case mHints of
-            Nothing -> "No presence transport enabled and no stored address for "
-                ++ shortFingerprint fp
-            Just _ -> "No presence record and no stored address for "
-                ++ shortFingerprint fp ++ " (peer offline?)"
-        (h : rest) -> do
-            emitStatus st ("Connecting to " ++ shortFingerprint fp
-                ++ " via " ++ renderHostPort (invHost h) (fromIntegral (invPort h))
-                ++ "...")
-            void $ forkIO (contactDialThread st (connectToContactEndpoints st mismatches g fp relays (h : rest)))
-  where
-    -- Direct endpoints first, then the contact's relays.  Another identity
-    -- at one of them refuses that one only: an old address may be someone
-    -- else's now, and the other routes are pinned all the same.
-    connectToContactEndpoints :: AppState -> MismatchLog -> Int -> Fingerprint -> [RelayEntry] -> [InvEndpoint]
-                              -> IO ()
-    connectToContactEndpoints st' mismatches g fp' relays' [] =
-        if null relays'
-            then dialFailed st' g fp' mismatches ("Endpoints of " ++ shortFingerprint fp' ++ " did not connect")
-            else joinContactRelays st' g fp' relays'
-                ("Endpoints and relays of " ++ shortFingerprint fp' ++ " did not connect") mismatches
-    connectToContactEndpoints st' mismatches g fp' relays' (e : rest') = do
-        let cfg' = asConfig st'
-        ik <- getOrCreateIdentity cfg'
-        r <- try (withDirectDial cfg' (requireDirect cfg' >> requireNotBlocked cfg' fp') (invHost e)
-                (connectWithProvider runtimeProvider (invHost e) (fromIntegral (invPort e))) $ \at -> do
-            -- Version 3: the contact's knock (pinned, random knock when
-            -- the fingerprint is not in the store).
-            mTarget <- knockTargetFor cfg' fp'
-            session <- maybe (handshakeInitiatorPinned at ik (Just fp')) (handshakeInitiatorTo at ik) mTarget
-            let endpoint = transportPeerLabel (anyInfo at)
-                Fingerprint fpb = fp'
-            sid <- addSessionFor cfg' at session endpoint (Just fpb)
-            pure (sid, endpoint))
-        current <- epochCurrent cfg' g
-        when current (selectLast st')
-        case r of
-            Right (sid, endpoint) -> do
-                notice <- mismatchNotice mismatches
-                emitStatusIfCurrent st' g ("Connected #" ++ show sid ++ " to " ++ shortFingerprint fp'
-                    ++ " via " ++ endpoint ++ notice)
-            Left (ex :: SomeException)
-                | isStaleWork ex -> logEvent cfg' "connect.contact.ignored" [("reason", "lock")]
-                | otherwise -> do
-                    logEvent cfg' "transport.contact.connect.failed"
-                        [("host", invHost e), ("port", show (invPort e)),
-                         ("reason", renderRuntimeError ex)]
-                    noteMismatch cfg' mismatches (renderHostPort (invHost e) (fromIntegral (invPort e))) ex
-                    connectToContactEndpoints st' mismatches g fp' relays' rest'
+    unless (null known && not available && null relays && null cached) $
+        void $ forkIO (contactDialThread st (contactRoutes st fp c g mismatches cachedDirect known))
+
+-- | The routes of one connect to a contact.
+contactRoutes :: AppState -> Fingerprint -> StoredContact -> Int -> MismatchLog
+              -> [InvEndpoint] -> [InvEndpoint] -> IO ()
+contactRoutes st fp c g mismatches cachedDirect known = do
+    let cfg = asConfig st
+        Fingerprint fpBytes = fp
+        key = ContactLookup fpBytes
+    over <- dialContact st mismatches g fp known
+    unless over $ do
+        unless (null cachedDirect) $ dropLookup cfg key
+        current <- epochCurrent cfg g
+        stillCached <- cachedLookup cfg key
+        mHints <- case stillCached of
+            Just hs -> pure (Just hs)
+            Nothing
+                | current -> lookupContactHints st fp c
+                | otherwise -> pure Nothing
+        let new = directEndpoints (fromMaybe [] mHints) \\ known
+        over' <- dialContact st mismatches g fp new
+        unless over' $ do
+            unless (null new) $ dropLookup cfg key
+            -- Direct only (owner decision 2026-12-18): no relay is joined.
+            path <- readIORef (cfgPathMode cfg)
+            relays <- if path == DirectOnly then pure [] else knownContactRelays cfg c
+            if not (null relays)
+                then do
+                    emitStatusIfCurrent st g ("Connecting to " ++ shortFingerprint fp ++ " through a relay...")
+                    joinContactRelays st g fp relays
+                        ("Endpoints and relays of " ++ shortFingerprint fp ++ " did not connect") mismatches
+                else if not (null known && null new)
+                    then dialFailed st g fp mismatches ("Endpoints of " ++ shortFingerprint fp ++ " did not connect")
+                    else emitStatusIfCurrent st g $ case mHints of
+                        Nothing -> "No presence transport enabled and no stored address for "
+                            ++ shortFingerprint fp
+                        Just _ -> "No presence record and no stored address for "
+                            ++ shortFingerprint fp ++ " (peer offline?)"
+
+-- | Dial a contact's addresses in turn, each pinned to its identity; 'True'
+-- when the dial is over (a session, or a lock).  Another identity at one of
+-- them refuses that one only: an old address may be someone else's now,
+-- and the other routes are pinned all the same.
+dialContact :: AppState -> MismatchLog -> Int -> Fingerprint -> [InvEndpoint] -> IO Bool
+dialContact _ _ _ _ [] = pure False
+dialContact st mismatches g fp (e : rest) = do
+    let cfg = asConfig st
+    ik <- getOrCreateIdentity cfg
+    r <- try (withDirectDial cfg (requireDirect cfg >> requireNotBlocked cfg fp) (invHost e)
+            (connectWithProvider runtimeProvider (invHost e) (fromIntegral (invPort e))) $ \at -> do
+        -- Version 3: the contact's knock (pinned, random knock when the
+        -- fingerprint is not in the store).
+        mTarget <- knockTargetFor cfg fp
+        session <- boundedHandshake $
+            maybe (handshakeInitiatorPinned at ik (Just fp)) (handshakeInitiatorTo at ik) mTarget
+        let endpoint = transportPeerLabel (anyInfo at)
+            Fingerprint fpb = fp
+        sid <- addSessionFor cfg at session endpoint (Just fpb)
+        pure (sid, endpoint))
+    current <- epochCurrent cfg g
+    when current (selectLast st)
+    case r of
+        Right (sid, endpoint) -> do
+            notice <- mismatchNotice mismatches
+            emitStatusIfCurrent st g ("Connected #" ++ show sid ++ " to " ++ shortFingerprint fp
+                ++ " via " ++ endpoint ++ notice)
+            pure True
+        Left (ex :: SomeException)
+            | isStaleWork ex -> True <$ logEvent cfg "connect.contact.ignored" [("reason", "lock")]
+            | otherwise -> do
+                logEvent cfg "transport.contact.connect.failed"
+                    [("host", invHost e), ("port", show (invPort e)), ("reason", renderRuntimeError ex)]
+                noteMismatch cfg mismatches (renderHostPort (invHost e) (fromIntegral (invPort e))) ex
+                dialContact st mismatches g fp rest
 
 -- | Join the relays @relays@ for contact @fp@ from a dial thread started
 -- under lock generation @g@ (WF-09): after a lock the thread says nothing,
@@ -1351,6 +1388,8 @@ joinContactRelays st g fp relays failed mismatches = do
             emitStatusIfCurrent st g ("Connected to " ++ shortFingerprint fp ++ " via " ++ lbl ++ notice)
         Right (Left reason) -> do
             logEvent cfg "transport.contact.relay.failed" [("reason", reason)]
+            let Fingerprint fpb = fp
+            dropLookup cfg (ContactLookup fpb)
             dialFailed st g fp mismatches failed
         Left (ex :: SomeException)
             | isStaleWork ex -> logEvent cfg "connect.contact.ignored" [("reason", "lock")]
@@ -1363,7 +1402,7 @@ contactDialThread :: AppState -> IO () -> IO ()
 contactDialThread st act = act `catch` \(e :: SomeException) ->
     unless (isStaleWork e) (emitStatus st ("Failed: " ++ renderRuntimeError e))
 
--- | The slot capability we granted a contact (see 'resolveContactHints');
+-- | The slot capability we granted a contact (see 'lookupContactHints');
 -- 'Nothing' without an unlocked store.
 grantedCapability :: AppConfig -> Fingerprint -> IO (Maybe ByteString)
 grantedCapability cfg fp = do
@@ -1373,37 +1412,6 @@ grantedCapability cfg fp = do
         Just store -> do
             secret <- toByteString (ikEd25519Secret (identityStoreIdentity store))
             Just <$> deriveInvitationCapability secret fp
-
--- | Resolve a contact's presence on the enabled legs.  'Nothing' when no
--- leg is available (neither DHT participation nor a rendezvous target).
---
--- The slot is the capability WE granted this contact
--- ('deriveInvitationCapability' from our Ed25519 seed and their
--- full fingerprint), not the contact's stored capability: the stored one is
--- the slot they granted us, which is where we publish our own presence.
-resolveContactHints :: AppState -> Fingerprint -> StoredContact -> IO (Maybe [PresenceHint])
-resolveContactHints st fp c = do
-    let cfg = asConfig st
-        dm = cfgDiscoveryManager cfg
-    mSvc <- readIORef (dmDHTService dm)
-    mTarget <- readIORef (cfgRendezvousTarget cfg)
-    mStore <- readIORef (cfgIdentityStore cfg)
-    let (mSt, mTransport) = case mSvc of
-            Nothing -> (Nothing, Nothing)
-            Just dsv -> (Just (dsvState dsv), Just (dsvTransport dsv))
-    case (mSt, mTarget, mStore) of
-        (Nothing, Nothing, _) -> pure Nothing
-        (_, _, Nothing) -> pure Nothing
-        (_, _, Just store) -> do
-            r <- try $ do
-                secret <- toByteString (ikEd25519Secret (identityStoreIdentity store))
-                cap <- deriveInvitationCapability secret fp
-                resolveContactPresence mSt mTransport mTarget
-                    ContactSlot { csOwner = scEd25519Public c, csCapability = cap }
-            pure $ case r of
-                Left (_ :: SomeException) -> Just []
-                Right PresenceUnresolved -> Just []
-                Right (PresenceHints hs) -> Just hs
 
 connectGroupPeers :: AppState -> IdentityKey -> [String] -> Int -> [String] -> IO (Int, [String])
 connectGroupPeers _ _ [] successes failures = pure (successes, reverse failures)

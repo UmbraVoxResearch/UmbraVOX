@@ -51,6 +51,7 @@ import Data.IORef (modifyIORef', readIORef, writeIORef)
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
 
+import UmbraVox.Network.LookupCache (clearLookupCache)
 import UmbraVox.App.RuntimeLog (logEvent)
 import UmbraVox.App.Shutdown (closeRequestsWhere, closeTaken, lockedRefused, takeSessions)
 import UmbraVox.App.Switches
@@ -253,6 +254,7 @@ goOffline st = do
     _ <- abortDirectDials cfg
     dhtOn <- readIORef (cfgDHTEnabled cfg)
     when dhtOn (stopDHTParticipation st)
+    clearLookupCache (cfgLookupCache cfg)
     stopPresenceSync st
     writeIORef (cfgMDNSEnabled cfg) False
     stopMDNSManager st
@@ -318,6 +320,7 @@ switchesOff st = do
     let cfg = asConfig st
     dhtOn <- readIORef (cfgDHTEnabled cfg)
     when dhtOn (stopDHTParticipation st)
+    clearLookupCache (cfgLookupCache cfg)
     writeIORef (cfgMDNSEnabled cfg) False
     stopMDNSManager st
     writeIORef (cfgWantDHT cfg) False

@@ -22,6 +22,7 @@ module UmbraVox.Network.DHT
     , PresenceError(..)
     , publishPresence
     , resolvePresence
+    , resolvePresenceExpiry
       -- * Relay announcements (NODE-EXCHANGE.md section 5, N1)
     , publishRelayAnnounce
     , listAnnouncedRelays
@@ -790,7 +791,14 @@ resolvePresence
     -> Word64          -- ^ current POSIX seconds
     -> SendRPC
     -> IO (Either PresenceError ByteString)
-resolvePresence st pinned capability now sendRPC = go PresenceNotFound epochs
+resolvePresence st pinned capability now sendRPC =
+    fmap fst <$> resolvePresenceExpiry st pinned capability now sendRPC
+
+-- | 'resolvePresence', with the expiry of the record that was opened.
+resolvePresenceExpiry
+    :: DHTState -> ByteString -> ByteString -> Word64 -> SendRPC
+    -> IO (Either PresenceError (ByteString, Word64))
+resolvePresenceExpiry st pinned capability now sendRPC = go PresenceNotFound epochs
   where
     e = presenceEpoch now
     epochs = [e] ++ [e - 1 | e > 0] ++ [e + 1]
@@ -807,7 +815,10 @@ resolvePresence st pinned capability now sendRPC = go PresenceNotFound epochs
                     Right raw -> do
                         vr <- openPresence pinned keys now raw
                         case vr of
-                            Right endpoints -> pure (Right endpoints)
+                            -- A record that opens decodes.
+                            Right endpoints -> pure $ case decodeRecord raw of
+                                Right r -> Right (endpoints, srExpiry r)
+                                Left err -> Left (PresenceRecordError err)
                             Left err -> go (PresenceRecordError err) rest
 
 ------------------------------------------------------------------------

@@ -32,6 +32,7 @@ import Test.Harness
     , handshakeClients, clientSend, clientRecv
     )
 import Test.TUI.Sim.Util (addTestContact, addTestContactAt, mkTestState)
+import UmbraVox.Network.LookupCache (clearLookupCache)
 import UmbraVox.App.Startup
     ( acceptPersistentContact, addPendingContact, addPersistentContact, markPersistentContactVerified )
 import UmbraVox.Crypto.SecureBytes (fromByteString)
@@ -1038,6 +1039,10 @@ testCardRequestViaReachRecord = do
                     -- Bob publishes; the same dial now reaches him.
                     pub <- publish
                     threadDelay 300000
+                    -- The dial above looked the card up: the next lookup is
+                    -- refused for 60 s (D22-10, suite lookup-cache), so as
+                    -- if that time had passed.
+                    clearLookupCache (cfgLookupCache (asConfig alice))
                     dialWithCard alice uri
                     arrived <- waitForStatusLine bob "Contact request from" 15000
                     connected <- waitForSessionCount alice 1 5000

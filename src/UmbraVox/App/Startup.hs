@@ -60,6 +60,7 @@ import Data.Bits ((.&.))
 #endif
 import qualified Network.Socket as NS
 
+import UmbraVox.Network.LookupCache (emptyLookupCache, forgetOwner)
 import UmbraVox.App.RuntimeLog (logEvent)
 import UmbraVox.Protocol.Knock (newKnockState)
 import UmbraVox.App.Options (Options(..), currentOptions, dataDirectory)
@@ -96,7 +97,7 @@ import UmbraVox.Identity.Store
     , identityStoreIdentity, identityStoreMarkVerified
     , identityStoreRemoveContact, unlockIdentityStore )
 import qualified UmbraVox.Identity.Passphrase as Policy
-import UmbraVox.Identity.Pin (Fingerprint, InvEndpoint(..))
+import UmbraVox.Identity.Pin (Fingerprint(..), InvEndpoint(..))
 import UmbraVox.Storage.Anthony
     ( AnthonyDB, loadConversations, loadMessages
     , openDB, openDBWithKey, saveSetting
@@ -250,6 +251,7 @@ newDefaultAppConfig = do
         <*> newIORef Map.empty           -- cfgRequests: no contact request pending
         <*> newIORef False               -- cfgLocked: unlocked (WF-09)
         <*> newIORef 0                   -- cfgLockGeneration: no lock yet
+        <*> newIORef emptyLookupCache    -- cfgLookupCache: nothing looked up
 
 initializeLocalIdentity :: AppConfig -> IO IdentityKey
 initializeLocalIdentity cfg = do
@@ -666,12 +668,17 @@ addPersistentContact cfg c = do
                         nudgeRelayRuntime cfg
                         pure (Right ())
 
+-- | Nothing looked up about a removed contact is kept (N3).
+forgetLookups :: AppConfig -> Fingerprint -> IO ()
+forgetLookups cfg (Fingerprint fpb) = forgetOwner (cfgLookupCache cfg) fpb
+
 -- | Remove a contact from the unlocked identity store and memory.
 removePersistentContact :: AppConfig -> Fingerprint -> IO (Either StoreError ())
 removePersistentContact cfg fp = do
     mStore <- readIORef (cfgIdentityStore cfg)
     case mStore of
         Nothing -> do
+            forgetLookups cfg fp
             modifyIORef' (cfgContacts cfg) $ \cl ->
                 case removeContact fp cl of
                     Right cl' -> cl'
@@ -682,6 +689,7 @@ removePersistentContact cfg fp = do
             case r of
                 Left e -> pure (Left e)
                 Right () -> do
+                    forgetLookups cfg fp
                     modifyIORef' (cfgContacts cfg) $ \cl ->
                         case removeContact fp cl of
                             Right cl' -> cl'

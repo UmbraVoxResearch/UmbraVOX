@@ -97,6 +97,7 @@ dandelion
 stem-check
 presence-sync
 card-reach
+lookup-cache
 live-relay
 relay-runtime
 relay-announce

@@ -60,6 +60,7 @@ import Data.Maybe (isJust)
 import qualified Data.Set as Set
 import Data.Time.Clock.POSIX (getPOSIXTime)
 
+import UmbraVox.Network.LookupCache (clearLookupCache)
 import UmbraVox.App.Config (AppConfig(..), PendingRequest(..), SessionId)
 import UmbraVox.App.RuntimeLog (logEvent)
 import UmbraVox.App.Types (ContactStatus(..), SessionCrypto(..), SessionInfo(..))
@@ -103,6 +104,7 @@ shutdownNetworking cfg reason = do
     writeIORef (cfgDHTEnabled cfg) False
     modifyIORef' (cfgDiscoverySources cfg) (Set.delete DiscDHT)
     stopPresenceRuntime cfg
+    clearLookupCache (cfgLookupCache cfg)
     mdnsOn <- readIORef (cfgMDNSEnabled cfg)
     stopMDNSRuntime cfg
     writeIORef (cfgMDNSEnabled cfg) False
@@ -144,6 +146,7 @@ releaseSecrets cfg = do
     writeIORef (cfgPendingPlain cfg) Map.empty
     writeIORef (cfgRelayOffers cfg) Map.empty
     writeIORef (cfgContactRelays cfg) Map.empty
+    clearLookupCache (cfgLookupCache cfg)
     writeIORef (cfgRelayDecoys cfg) []
     writeIORef (cfgGroups cfg) Map.empty
     logEvent cfg "secrets.released"

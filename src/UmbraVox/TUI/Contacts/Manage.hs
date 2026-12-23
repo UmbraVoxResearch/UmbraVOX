@@ -13,6 +13,7 @@ import Control.Monad (forM_, unless, void)
 import Data.IORef (readIORef, writeIORef)
 import qualified Data.Map.Strict as Map
 
+import UmbraVox.Network.LookupCache (forgetOwner)
 import UmbraVox.App.RuntimeLog (logEvent)
 import UmbraVox.App.Startup
     (markPersistentContactVerified, removePersistentContact, syncContactsFromStore)
@@ -205,6 +206,8 @@ block st fp = withContact st fp $ \c -> withStore st "Blocking" $ \store -> do
     leaveModal st
     let cfg = asConfig st
     r <- identityStoreBlock store (BlockedKey (contactEd25519 c) (contactX25519 c))
+    let Fingerprint fpb = fp
+    forgetOwner (cfgLookupCache cfg) fpb
     syncContactsFromStore cfg store
     case r of
         Left e -> setStatus st ("Block failed: " ++ show e)

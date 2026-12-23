@@ -521,6 +521,13 @@ Status 2026-12-19 (section 4 built; section 5: N1 built, N2 and N3 not):
   before the user adds it, malformed and oversize announcements do not
   decode and are kept nowhere.
 - The distinct-network count and the decoy lookups (N2, N3): not built.
+- N3 cache and route order (2026-12-22, D22-10, D22-37): known addresses
+  (cached, then stored or the card's), a lookup only when none connected,
+  then relays. The cache is memory only, per contact (card: token and
+  owner key), positive entries at most the record's life and 3600 s, one
+  lookup per key per 60 s, 512 entries; dropped on a failed dial, removal,
+  block, discovery off, relay-only, offline and lock
+  (`Network/LookupCache.hs`, suite `lookup-cache`).
 - Unit tests, built: `SampleNodes` (`node-exchange`); `StemStore` encoding
   with malformed, oversize and truncated input (`dandelion` `testStemCodec`);
   a received node with a bad key never enters the table (`node-exchange`);

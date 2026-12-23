@@ -1,3 +1,11 @@
+Connecting tries the addresses you have first and looks up less (N3, D22-10, D22-37; 2026-12-22; UNRELEASED)
+- Order, for contacts and cards: known addresses (cached, then stored or on
+  the card), then a DHT lookup only if none connected, then relays. A card's
+  published address is now tried after the card's own, not before.
+- What a lookup found is cached in memory only, at most one hour and no
+  longer than the record; a contact is looked up at most once a minute.
+- An outbound handshake that says nothing is given up after 15 s.
+
 An IPv6 source is counted by its /64 on a live relay (queue A5, N3 package; 2026-12-22; UNRELEASED)
 - The relay's parser did not strip the transport's "tcp:" prefix, so each
   IPv6 address got its own connection places. The direct listener's limit of
