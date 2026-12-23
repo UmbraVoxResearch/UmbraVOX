@@ -21,6 +21,8 @@ module UmbraVox.Network.LiveRelay.Places
     , poolCounts
     , addressKey
     , publishSource
+    , SourceAddress(..)
+    , parseSource
     ) where
 
 import qualified Data.Map.Strict as Map

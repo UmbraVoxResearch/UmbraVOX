@@ -87,7 +87,7 @@ testMenus = do
     let contacts = menuTabItems MenuContacts
         identity = menuTabItems MenuIdentity
     a <- assertEq "F4 holds management, not Verify or Remove"
-        ["Add Contact", "Contact Requests", "Manage Contacts", "Blocked Contacts"]
+        ["Add Contact", "Find Nearby", "Contact Requests", "Manage Contacts", "Blocked Contacts"]
         contacts
     b <- assertEq "Identity shares the card instead of Create Invitation" (True, False)
         ("Share My Card" `elem` identity, "Create Invitation" `elem` identity)

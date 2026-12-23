@@ -142,6 +142,7 @@ tui-actions
 identity-warning
 contacts
 contacts-manage
+nearby
 share-views
 tui-paths
 tools-complexity

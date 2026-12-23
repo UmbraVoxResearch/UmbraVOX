@@ -1,3 +1,14 @@
+Find Nearby, and requests from nearby users (D22-23, D22-39, D22-40; queue A8, part 1; 2026-12-23; UNRELEASED)
+- F4 > Find Nearby lists users on the local network by a random ID, new at
+  each start of it, and sends one a contact request. Off by default.
+- Requests from nearby users are taken for 10 minutes at a time, never
+  stored. While on, any device on the network can get your identity; the
+  status line says when one did and sent no request.
+- Changing who may send requests no longer turns Internet or local discovery
+  off (L22-07). Relay-only still does.
+- Fix: a holder of your card could fill the replay cache that contacts'
+  knocks need, and keep contacts from connecting for some minutes.
+
 A retry and dead addresses (N3; UNRELEASED)
 - A retry within a minute of a lookup says that the key was looked up less
   than a minute ago, instead of "No current address was found".

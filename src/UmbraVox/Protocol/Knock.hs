@@ -18,6 +18,7 @@ module UmbraVox.Protocol.Knock
       -- * Keys and the knock
     , pairKnockKey
     , cardKnockKey
+    , nearbyKnock
     , knockMac
       -- * Time window (R2)
     , currentMinute
@@ -28,6 +29,7 @@ module UmbraVox.Protocol.Knock
     , newReplayCache
     , replayCacheMax
     , replayFresh
+    , replaySize
       -- * Responder scan (R5)
     , KnockEntry(..)
     , isCardEntry
@@ -42,7 +44,7 @@ import Data.Bits (shiftL, shiftR, (.&.))
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as C8
-import Data.IORef (IORef, atomicModifyIORef', newIORef)
+import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef)
 import qualified Data.Map.Strict as Map
 import Data.Time.Clock.POSIX (getPOSIXTime)
 import Data.Word (Word8, Word32)
@@ -127,6 +129,19 @@ knockMac k xInitiator xResponder minute ephemeral =
     HMACFFI.hmacSHA256 k (BS.concat
         [C8.pack "UmbraVOX-knock-v1", xInitiator, xResponder, be32 minute, ephemeral])
 
+-- | The knock of a request from a nearby user (A8, D22-39/40): under
+-- @HKDF-SHA256(id, id, label, 32)@ of the random ID the responder announces
+-- while Find Nearby runs, over the usual knock input with an empty
+-- initiator key and the ID in the place of the responder's key (the
+-- initiator does not know that key).  It proves only that the sender saw
+-- the ID.  'Nothing' on a malformed ID.
+nearbyKnock :: ByteString -> Word32 -> ByteString -> IO (Maybe ByteString)
+nearbyKnock ident minute ephemeral
+    | BS.length ident /= 32 = pure Nothing
+    | otherwise = do
+        k <- HKDFFFI.hkdfSHA256 ident ident (C8.pack "UmbraVOX-nearby-knock-v1") 32
+        Just <$> knockMac k BS.empty ident minute ephemeral
+
 ------------------------------------------------------------------------
 -- Time window (R2, A-2)
 ------------------------------------------------------------------------
@@ -168,6 +183,10 @@ replayFresh (ReplayCache ref) now minute ephemeral = atomicModifyIORef' ref $ \m
     in if Map.member ephemeral live || Map.size live >= replayCacheMax
         then (live, False)
         else (Map.insert ephemeral minute live, True)
+
+-- | How many knocks are remembered.
+replaySize :: ReplayCache -> IO Int
+replaySize (ReplayCache ref) = Map.size <$> readIORef ref
 
 ------------------------------------------------------------------------
 -- Responder scan (R5, A-6)
@@ -221,10 +240,26 @@ data KnockState = KnockState
     { ksStartMinute :: !Word32
     , ksReplay      :: !ReplayCache
     , ksKeys        :: !(IORef (Map.Map ByteString KnockEntry))
+    , ksNearbyId    :: !(IORef (Maybe ByteString))
+      -- ^ the ID announced while Find Nearby runs
+    , ksNearbySeen  :: !(IORef [(Word32, String)])
+      -- ^ nearby requests answered lately: minute and source address
+    , ksNearbyUntil :: !(IORef Int)
+      -- ^ POSIX seconds until which nearby requests are taken; 0 off
+    , ksNearbyHeld  :: !(IORef Int)
+      -- ^ places reserved by nearby handshakes still running
+    , ksNearbyGiven :: !(IORef Int)
+      -- ^ identities given with no request, since the switch was turned on
+    , ksCardReplay  :: !ReplayCache
+      -- ^ card knocks, apart from the contacts' room in 'ksReplay'
+    , ksNearbyReplay :: !ReplayCache
+      -- ^ nearby knocks, likewise
     }
 
 newKnockState :: IO KnockState
 newKnockState = KnockState <$> currentMinute <*> newReplayCache <*> newIORef Map.empty
+    <*> newIORef Nothing <*> newIORef [] <*> newIORef 0 <*> newIORef 0 <*> newIORef 0
+    <*> newReplayCache <*> newReplayCache
 
 ------------------------------------------------------------------------
 -- Helpers

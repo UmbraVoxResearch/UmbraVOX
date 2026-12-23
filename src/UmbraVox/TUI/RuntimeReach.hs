@@ -25,9 +25,9 @@
 -- line or switch makes the listener accept or queue a stranger, and no
 -- interface names a stop (the status bar shows the settings).
 --
--- Changing either setting turns the DHT and LAN switches off and stores them
--- off (owner decision 2026-12-17); no change ever turns a switch on and
--- asks nothing (no prompts).  Turning requests off closes the sessions that
+-- Turning relay-only on turns the DHT and LAN switches off and stores them
+-- off; any other change leaves them as they are (L22-07).  No change ever
+-- turns a switch on or asks anything (no prompts).  Turning requests off closes the sessions that
 -- are not with a contact, so the setting applies to every peer at once.
 -- Every change the user makes is kept in the identity store.
 module UmbraVox.TUI.RuntimeReach
@@ -36,6 +36,7 @@ module UmbraVox.TUI.RuntimeReach
     , setPrivacyFor
     , toggleRequestPolicy
     , toggleRelayOnly
+    , toggleNearbyRequests
     , togglePathMode
     , pathModeLabel
     , goOffline
@@ -46,17 +47,18 @@ module UmbraVox.TUI.RuntimeReach
 
 import Control.Monad (forM_, when)
 import Data.ByteString (ByteString)
-import Data.List (isPrefixOf)
+import Data.List (intercalate, isPrefixOf)
 import Data.IORef (modifyIORef', readIORef, writeIORef)
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
 
 import UmbraVox.Network.LookupCache (clearLookupCache)
+import UmbraVox.App.Nearby (nearbyRemaining, startNearbyRequests, stopNearbyRequests)
 import UmbraVox.App.RuntimeLog (logEvent)
 import UmbraVox.App.Shutdown (closeRequestsWhere, closeTaken, lockedRefused, takeSessions)
 import UmbraVox.App.Switches
     ( SaveProblem(..), dhtKey, lanKey, requestsKey, relayOnlyKey, requestPolicyName, saveNote
-    , storePathMode, storeSettings )
+    , storePathMode, storePrivacy, storeSettings )
 import UmbraVox.BuildProfile
     ( BuildPluginId(..), buildSupportsDiscovery, pluginEnabled, pluginUnavailableStatus )
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey)
@@ -83,6 +85,19 @@ toggleRequestPolicy st = do
     old <- readIORef (cfgRequestPolicy (asConfig st))
     let new = if old == RequestsNone then RequestsCard else RequestsNone
     applyFromPanel st (setRequestPolicy st new) (requestPolicyStatus new)
+
+-- | The Privacy panel's row for nearby requests (A8, L22-05): on for ten
+-- minutes, or off again.  Not a value of the request setting.
+toggleNearbyRequests :: AppState -> IO ()
+toggleNearbyRequests st = do
+    let cfg = asConfig st
+    left <- nearbyRemaining cfg
+    if left > 0
+        then do
+            stopNearbyRequests cfg
+            status st "Nearby requests OFF"
+        else startNearbyRequests cfg >>= status st . either id (const
+            "Nearby requests ON for 10 min: devices on your network can get your identity")
 
 -- | The Privacy panel's entry 2: relay-only off <-> on.  Without a relay
 -- it is refused and nothing changes.
@@ -113,12 +128,28 @@ applyFromPanel st change what
         _ <- setPrivacyFor True st RequestsNone False
         status st (pluginUnavailableStatus PluginConnectionModeSelection)
     | otherwise = do
+        wasRelayOnly <- readIORef (cfgRelayOnly (asConfig st))
         r <- change
+        kept <- stillOn (asConfig st) wasRelayOnly
         status st $ case r of
             Left e -> e
             Right (n, note) -> what
                 ++ (if n > 0 then "; " ++ show n ++ " session(s) closed" else "")
-                ++ "; DHT and LAN off" ++ note
+                ++ kept ++ note
+
+-- | What a change left running: relay-only turns the DHT and LAN off;
+-- any other change is named as that change only, with what is still on.
+stillOn :: AppConfig -> Bool -> IO String
+stillOn cfg wasRelayOnly = do
+    relayOnly <- readIORef (cfgRelayOnly cfg)
+    dht <- readIORef (cfgWantDHT cfg)
+    lan <- readIORef (cfgWantLAN cfg)
+    requests <- readIORef (cfgRequestPolicy cfg)
+    let names = [ "Internet discovery" | dht ] ++ [ "Find Nearby" | lan ]
+    pure $ if relayOnly /= wasRelayOnly
+        then if relayOnly then "; DHT and LAN off" else ""
+        else (if dht && requests == RequestsCard then "; publishing under your card's slot" else "")
+            ++ (if null names then "" else ". Only that changed; still on: " ++ intercalate ", " names)
 
 -- | Select who may send a request and keep it; 'Right' with the number of
 -- requests and sessions the change closed, 'Left' with the reason when
@@ -167,11 +198,14 @@ setPrivacyFor persist st policy relayOnly = do
                 if entering then enterRelayOnly st else do
                     n <- if takesRequests oldPolicy && not (takesRequests policy)
                             then closeNonContactSessions st else pure 0
-                    switchesOff st
-                    _ <- syncListener st "stop"
+                    -- Requests only: the DHT and LAN switches stay as
+                    -- the user has them (L22-07).
+                    _ <- syncListener st "settings"
                     pure (n, [])
             nudgeRelayRuntime cfg
-            saved <- if persist then savePrivacyOff cfg policy relayOnly else pure (Right ())
+            saved <- if not persist then pure (Right ())
+                else if entering then savePrivacyOff cfg policy relayOnly
+                else storePrivacy cfg policy relayOnly
             logEvent cfg "settings.privacy"
                 [ ("requests", requestPolicyName policy), ("relay_only", onOffName relayOnly)
                 , ("closed", show (requestsClosed + closed)) ]

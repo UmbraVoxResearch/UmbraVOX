@@ -371,8 +371,8 @@ testRelaysKept dir = do
 -- | Review-fix list C: the start-up privacy sequence as a library
 -- function.  Nothing stored and no option: requests none, DHT and LAN off,
 -- no listener, no notice.  The stored settings are applied, the options
--- change the settings for this run only (and turn DHT and LAN off for
--- them), and every bad value stops the start instead of widening anything.
+-- change the settings for this run only (relay-only turns DHT and LAN off
+-- for it), and every bad value stops the start instead of widening anything.
 testStartupOrder :: FilePath -> IO Bool
 testStartupOrder dir = do
     fresh <- mkTestState
@@ -403,8 +403,9 @@ testStartupOrder dir = do
             r2 <- applyStartupPrivacy st2 noStartupEnv { seRequests = Just "none" }
             v2 <- snapshot' st2
             kept <- identityStoreSetting store requestsKey
-            c <- assertEq "requests option: this run only, DHT and LAN off for it"
-                (Right Nothing, (Dusk, False, False, False), Just (BS.singleton 1)) (r2, v2, kept)
+            c <- assertEq "requests option: this run only, requests only (L22-07)"
+                (Right Nothing, (Dusk, buildSupportsDiscovery, buildSupportsDiscovery, False), Just (BS.singleton 1))
+                (r2, v2, kept)
             st3 <- withStoreSt
             r3 <- applyStartupPrivacy st3 noStartupEnv { seRelayOnly = Just True }
             v3 <- snapshot' st3

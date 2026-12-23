@@ -52,8 +52,9 @@ type SessionId = Int
 --   card (doc/recovery/CONTACT-CARD.md) can send a request the user
 --   accepts, blocks or ignores; never an automatic acceptance.
 --
--- Requests from anyone, and requests from nearby users, are not offered:
--- there is no setting, configuration line or switch for them.
+-- Requests from anyone are not offered.  Requests from nearby users are
+-- not a value of this setting: they are a ten-minute switch of their own
+-- ("UmbraVox.App.Nearby").
 data RequestPolicy = RequestsNone | RequestsCard
     deriving stock (Eq, Show, Enum, Bounded)
 
@@ -69,9 +70,9 @@ data RequestPolicy = RequestsNone | RequestsCard
 -- * Twilight: requests card.  As Dusk, plus requests from holders of the
 --   user's contact card.
 --
--- A change of either setting turns the DHT and LAN switches off
--- ('cfgWantDHT', 'cfgWantLAN'; owner decision 2026-12-17); relay-only
--- refuses both while it is on; no change ever turns either on.
+-- Turning relay-only on turns the DHT and LAN switches off ('cfgWantDHT',
+-- 'cfgWantLAN') and refuses both while it is on; no other change touches
+-- them (L22-07), and no change ever turns either on.
 data ReachMode = Penumbra | Dusk | Twilight
     deriving stock (Eq, Show, Enum, Bounded)
 
@@ -106,6 +107,8 @@ data PendingRequest = PendingRequest
       -- ^ POSIX seconds
     , prByCard  :: !Bool
       -- ^ came with our contact card's knock
+    , prByNearby :: !Bool
+      -- ^ came from a nearby user (our announced ID)
     , prSession :: !SessionInfo
     }
 

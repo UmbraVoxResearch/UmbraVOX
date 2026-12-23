@@ -61,7 +61,7 @@ import qualified Data.Set as Set
 import Data.Time.Clock.POSIX (getPOSIXTime)
 
 import UmbraVox.Network.LookupCache (clearLookupCache)
-import UmbraVox.App.Config (AppConfig(..), PendingRequest(..), SessionId)
+import UmbraVox.App.Config (AppConfig(..), SessionId)
 import UmbraVox.App.RuntimeLog (logEvent)
 import UmbraVox.App.Types (ContactStatus(..), SessionCrypto(..), SessionInfo(..))
 import UmbraVox.Chat.Contacts (emptyContacts)
@@ -71,6 +71,7 @@ import UmbraVox.Crypto.Signal.DoubleRatchet (RatchetState(..))
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
 import UmbraVox.Identity.Store (IdentityStore, identityStoreRelease)
 import UmbraVox.Network.Discovery (DiscoverySource(..), stopDHT)
+import UmbraVox.App.RequestClose (closeRequestSession, closeRequestsWhere)
 import UmbraVox.Network.Listener (closeListener)
 import UmbraVox.Network.LiveRelay.Server (stopRelayService)
 import UmbraVox.Network.TransportClass (AnyTransport, anyClose)
@@ -200,21 +201,6 @@ closeTaken why taken = do
         writeIORef (siStatus si) Offline
         modifyIORef' (siHistory si) (("[" ++ show now ++ "] [system] " ++ why) :)
 
--- | Close a request's session (its receive thread and transport).
-closeRequestSession :: PendingRequest -> IO ()
-closeRequestSession pr = do
-    let si = prSession pr
-    maybe (pure ()) killThread (siRecvTid si)
-    maybe (pure ()) (\t -> anyClose t `catch` \(_ :: SomeException) -> pure ()) (siTransport si)
-
--- | Take the requests @pick@ selects out of the table and close them;
--- returns how many.
-closeRequestsWhere :: AppConfig -> (PendingRequest -> Bool) -> IO Int
-closeRequestsWhere cfg pick = do
-    taken <- atomicModifyIORef' (cfgRequests cfg) (Map.partition (not . pick))
-    mapM_ closeRequestSession (Map.elems taken)
-    pure (Map.size taken)
-
 -- | A direct dial thrown out of flight by 'abortDirectDials'.
 data DirectDialAborted = DirectDialAborted
 
@@ -254,6 +240,10 @@ stopMDNSRuntime cfg = do
     mTid <- readIORef (cfgMDNSThread cfg)
     maybe (pure ()) killThread mTid
     writeIORef (cfgMDNSThread cfg) Nothing
+    writeIORef (ksNearbyId (cfgKnock cfg)) Nothing
+    -- The ten-minute switch for nearby requests ends with Find Nearby,
+    -- relay-only, offline, the lock and Quit (L22-05).
+    writeIORef (ksNearbyUntil (cfgKnock cfg)) 0
     writeIORef (cfgMDNSPeers cfg) []
 
 -- | Stop the rendezvous-only presence timer.  Idempotent.

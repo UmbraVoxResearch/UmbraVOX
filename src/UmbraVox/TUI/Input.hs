@@ -1353,6 +1353,7 @@ handlePrivacyDlg st key = case key of
     KeyChar c
         | c == 'x' -> runRuntimeCommand st CmdLock
         | c == '1' -> runRuntimeCommand st CmdToggleRequests
+        | c == 'n' -> runRuntimeCommand st CmdToggleNearby
         | c == '2' -> runRuntimeCommand st CmdToggleRelayOnly
         | c == 'd' -> runRuntimeCommand st CmdToggleDHT
         | c == 'l' -> runRuntimeCommand st CmdToggleMDNS

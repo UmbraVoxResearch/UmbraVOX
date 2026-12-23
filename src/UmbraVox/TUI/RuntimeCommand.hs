@@ -40,6 +40,7 @@ import UmbraVox.TUI.RuntimeNetwork
     ( applyListenPort, connectGroupTargets, connectToPeer, connectWithCard, dhtBootstrapEntry, startDHTParticipation
     , startListenerOnPort, stopDHTParticipation, getOrCreateIdentity, listAnnouncedRelays, syncListener )
 import UmbraVox.TUI.Contacts.Blocked (openBlockedContacts)
+import UmbraVox.TUI.Contacts.Nearby (openNearby)
 import UmbraVox.TUI.Contacts.Manage (openManageContacts)
 import UmbraVox.TUI.Contacts.Share (openShareContact)
 import UmbraVox.TUI.Contacts.AddContact (openAddContact)
@@ -47,7 +48,8 @@ import UmbraVox.TUI.Contacts.NewConversation (openNewConversation)
 import UmbraVox.TUI.Contacts.Requests (openRequests)
 import UmbraVox.TUI.IdentityPayload (decodeIdentityHex)
 import UmbraVox.TUI.RuntimeRelay (applyRelaySetting, applyContactRelayPort)
-import UmbraVox.TUI.RuntimeReach (toggleOffline, togglePathMode, toggleRelayOnly, toggleRequestPolicy)
+import UmbraVox.TUI.RuntimeReach
+    (toggleNearbyRequests, toggleOffline, togglePathMode, toggleRelayOnly, toggleRequestPolicy)
 import UmbraVox.TUI.RuntimeLock (askResetPassphrase, lockApp, lockedStatus)
 import UmbraVox.App.Switches (dhtKey, saveNote, storeSwitch)
 import UmbraVox.App.Startup
@@ -132,8 +134,10 @@ dispatchCommand st cmd = case cmd of
         writeIORef (asDialogScroll st) 0
         writeIORef (asDialogMode st) (Just DlgPrivacy)
     CmdToggleRequests      -> toggleRequestPolicy st
+    CmdToggleNearby        -> toggleNearbyRequests st
     CmdToggleRelayOnly     -> toggleRelayOnly st
     CmdOpenRequests        -> openRequests st
+    CmdFindNearby          -> openNearby st
     CmdShowContactCard     -> openShareContact st
     CmdConnectCard uri     -> unlessOffline st (connectWithCard st [] uri)
     CmdToggleDHT           -> unlessOffline st (toggleDiscoverySource st DiscDHT >> void (syncListener st "settings"))

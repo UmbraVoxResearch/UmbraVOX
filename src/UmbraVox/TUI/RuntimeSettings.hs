@@ -16,7 +16,7 @@ module UmbraVox.TUI.RuntimeSettings
 
 import Control.Concurrent (threadDelay, forkIO)
 import Control.Exception (SomeException, bracket, catch)
-import Control.Monad (forM_, forever, when)
+import Control.Monad (forM_, forever)
 import Data.ByteString (ByteString)
 import Data.IORef (IORef, readIORef, writeIORef, modifyIORef')
 import UmbraVox.App.DisplayName (checkDisplayName, keepDisplayName)
@@ -28,8 +28,9 @@ import UmbraVox.BuildProfile
     ( BuildPluginId(..), pluginEnabled, pluginUnavailableStatus
     )
 import UmbraVox.App.Startup (restorePersistentState, setPersistencePreference)
-import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
-import UmbraVox.Network.MDNS (startMDNS, stopMDNS, getDiscoveredPeers)
+import UmbraVox.App.Nearby (endNearbyRequests)
+import UmbraVox.Network.MDNS (startMDNS, stopMDNS, getDiscoveredPeers, newNearbyIdent)
+import UmbraVox.Protocol.Knock (KnockState(..))
 import UmbraVox.Storage.Anthony (clearConversation, closeDB, pruneMessages)
 import UmbraVox.TUI.RuntimeEvent (RuntimeEvent(..), applyRuntimeEvents)
 import UmbraVox.TUI.Types
@@ -51,6 +52,7 @@ toggleMDNSSetting st = do
             -- in the identity store; 'cfgMDNSEnabled' is whether it runs.
             modifyIORef' (cfgMDNSEnabled (asConfig st)) not
             enabled <- readIORef (cfgMDNSEnabled (asConfig st))
+            ended <- if enabled then pure False else endNearbyRequests (asConfig st)
             writeIORef (cfgWantLAN (asConfig st)) enabled
             kept <- storeSwitch (asConfig st) lanKey enabled
             if enabled
@@ -58,6 +60,7 @@ toggleMDNSSetting st = do
                 else stopMDNSManager st
             logEvent (asConfig st) "settings.mdns" [("enabled", show enabled)]
             emitStatus st ((if enabled then "mDNS enabled and applied" else "mDNS disabled and applied")
+                ++ (if ended then "; nearby requests ended" else "")
                 ++ saveNote kept)
 
 restartMDNS :: AppState -> IO ()
@@ -68,12 +71,14 @@ restartMDNS st = do
         else do
             stopMDNSManager st
             port <- readIORef (cfgListenPort (asConfig st))
-            name <- readIORef (cfgDisplayName (asConfig st))
             mIk <- readIORef (cfgIdentity (asConfig st))
             case mIk of
                 Nothing -> pure ()
-                Just ik -> do
-                    managerTid <- forkIO (mdnsManagerWorker st port name (ikX25519Public ik))
+                Just _ -> do
+                    -- A new random ID at each start (D22-39).
+                    ident <- newNearbyIdent
+                    writeIORef (ksNearbyId (cfgKnock (asConfig st))) (Just ident)
+                    managerTid <- forkIO (mdnsManagerWorker st port ident)
                     writeIORef (cfgMDNSThread (asConfig st)) (Just managerTid)
 
 -- | The mDNS manager stops through 'stopMDNSRuntime' (App.Shutdown,
@@ -81,13 +86,13 @@ restartMDNS st = do
 stopMDNSManager :: AppState -> IO ()
 stopMDNSManager = stopMDNSRuntime . asConfig
 
-mdnsManagerWorker :: AppState -> Int -> String -> ByteString -> IO ()
-mdnsManagerWorker st port name pubkey =
+mdnsManagerWorker :: AppState -> Int -> ByteString -> IO ()
+mdnsManagerWorker st port ident =
     -- Security review 2026-12-17, L1: 'bracket' masks the start, so a kill
     -- (LAN turned off, a stop change) that arrives while mDNS starts still
     -- stops the announcing thread; with 'finally' after the start, a kill
     -- in between left it announcing.
-    bracket (startMDNS port name pubkey) (stopMDNS . snd) $ \(peersRef, _) ->
+    bracket (startMDNS port ident) (stopMDNS . snd) $ \(peersRef, _) ->
         forever $ do
             peers <- getDiscoveredPeers peersRef
             writeIORef (cfgMDNSPeers (asConfig st)) peers
@@ -142,8 +147,6 @@ setDisplayName :: AppState -> String -> IO ()
 setDisplayName st name = do
     writeIORef (cfgDisplayName (asConfig st)) name
     kept <- keepDisplayName (asConfig st)
-    mdnsOn <- readIORef (cfgMDNSEnabled (asConfig st))
-    when mdnsOn (restartMDNS st)
     logEvent (asConfig st) "settings.display_name" [("updated", "true")]
     emitStatus st ("Display name changed" ++ either (\e -> " (NOT SAVED: " ++ e ++ ")") (const "") kept)
 

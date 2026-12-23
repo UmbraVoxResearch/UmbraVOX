@@ -120,7 +120,7 @@ allMenuEntries MenuIdentity =
     , ("Share My Card", CmdShowContactCard)
     ]
 allMenuEntries MenuContacts =
-    [ ("Add Contact", CmdAddContact), ("Contact Requests", CmdOpenRequests)
+    [ ("Add Contact", CmdAddContact), ("Find Nearby", CmdFindNearby), ("Contact Requests", CmdOpenRequests)
     , ("Manage Contacts", CmdManageContacts), ("Blocked Contacts", CmdBlockedContacts)
     ]
 allMenuEntries MenuQuit =
@@ -161,11 +161,15 @@ data RuntimeCommand
     | CmdOpenPrivacy
       -- ^ The Privacy panel (F5, a click on the status bar's privacy
       -- tag, Settings > Security > c).
+    | CmdToggleNearby
+      -- ^ Privacy panel n: requests from nearby users, for ten minutes
     | CmdToggleRequests
       -- ^ Privacy panel 1: who may send a request, none or card (kept in
       -- the identity store).
     | CmdToggleRelayOnly
       -- ^ Privacy panel 2: contacts through relays only (needs a relay).
+    | CmdFindNearby
+      -- ^ F4 > Find Nearby ("UmbraVox.TUI.Contacts.Nearby").
     | CmdOpenRequests
       -- ^ The pending contact requests (Privacy panel, r).
     | CmdShowContactCard

@@ -6,6 +6,7 @@ module UmbraVox.Protocol.Handshake
     , handshakeResponderWith, handshakeResponderOpen
     , KnockPolicy(..), openKnockPolicy, KnockTarget(..), KnockKind(..), InboundPeer(..)
     , knockRefused, noReplyWithoutKnock
+    , NearbyGate(..), handshakeInitiatorNearby
     , genIdentity, genSignedPreKey, genPQPreKey
     , serializeBundle, deserializeBundle
     , bundleVersion
@@ -213,8 +214,25 @@ data KnockPolicy = KnockPolicy
     , kpEntries     :: IO [KnockEntry]
       -- ^ the contacts, read when the first message has arrived
     , kpReplay      :: !ReplayCache
+    , kpCardReplay  :: !ReplayCache
+      -- ^ card knocks: whoever holds the card must not use up the room in
+      -- 'kpReplay' that the contacts' knocks need
     , kpStartMinute :: !Word32
       -- ^ the minute this process started: no older knock is accepted
+    , kpNearby      :: IO (Maybe NearbyGate)
+      -- ^ 'Just' only while requests from nearby users are taken from this
+      -- source
+    }
+
+-- | What answering a nearby request needs: the announced ID, and a last
+-- check (rate and room), run only for a fresh matching knock.
+data NearbyGate = NearbyGate
+    { ngIdent :: !ByteString
+    , ngAdmit :: IO Bool
+    , ngReplay :: ReplayCache
+      -- ^ remembered apart from contacts' and card knocks
+    , ngGave :: IO ()
+      -- ^ our identity was sent to this nearby device
     }
 
 -- | No knock required: tests and development only (no setting of the app
@@ -222,7 +240,10 @@ data KnockPolicy = KnockPolicy
 openKnockPolicy :: IO KnockPolicy
 openKnockPolicy = do
     rc <- newReplayCache
-    pure KnockPolicy { kpRequired = False, kpEntries = pure [], kpReplay = rc, kpStartMinute = 0 }
+    cards <- newReplayCache
+    pure KnockPolicy { kpRequired = False, kpEntries = pure [], kpReplay = rc, kpCardReplay = cards
+                     , kpStartMinute = 0
+                     , kpNearby = pure Nothing }
 
 -- | A contact to knock at: the pin and the knock key inputs.
 data KnockTarget = KnockTarget
@@ -240,6 +261,7 @@ data KnockTarget = KnockTarget
 data KnockKind
     = KnockedAsContact   -- ^ a contact's knock (its identity checked)
     | KnockedWithCard    -- ^ the knock of our current contact card
+    | KnockedNearby      -- ^ the knock of our announced nearby ID
     | NoKnock            -- ^ none (an open test responder only)
     deriving stock (Eq, Show)
 
@@ -274,7 +296,13 @@ handshakeInitiatorTo t aliceIK target = initiatorV3 t aliceIK (Just (ktFingerpri
 -- first use (CONTACT-CARD.md W3).
 handshakeInitiatorChecked :: AnyTransport -> IdentityKey -> (Fingerprint -> IO Bool)
                           -> IO (ChatSession, (ByteString, ByteString))
-handshakeInitiatorChecked t aliceIK accept = initiatorV3Keys t aliceIK (Just accept) Nothing
+handshakeInitiatorChecked t aliceIK accept = initiatorV3Keys t aliceIK (Just accept) Nothing Nothing
+
+-- | 'handshakeInitiatorChecked' to a nearby user: the knock of the ID they
+-- announced.
+handshakeInitiatorNearby :: AnyTransport -> IdentityKey -> ByteString -> (Fingerprint -> IO Bool)
+                         -> IO (ChatSession, (ByteString, ByteString))
+handshakeInitiatorNearby t aliceIK ident accept = initiatorV3Keys t aliceIK (Just accept) Nothing (Just ident)
 
 -- | The responder's reply claims an identity the dial does not accept; the
 -- fingerprint it claimed, when its keys are well formed.  It is a claim:
@@ -292,17 +320,17 @@ pinnedTo :: Fingerprint -> Fingerprint -> IO Bool
 pinnedTo expected = pure . fingerprintsEqual expected
 
 initiatorV3 :: AnyTransport -> IdentityKey -> Maybe Fingerprint -> Maybe KnockTarget -> IO ChatSession
-initiatorV3 t ik mPin mTarget = fst <$> initiatorV3Keys t ik (pinnedTo <$> mPin) mTarget
+initiatorV3 t ik mPin mTarget = fst <$> initiatorV3Keys t ik (pinnedTo <$> mPin) mTarget Nothing
 
 initiatorV3Keys :: AnyTransport -> IdentityKey -> Maybe (Fingerprint -> IO Bool) -> Maybe KnockTarget
-                -> IO (ChatSession, (ByteString, ByteString))
-initiatorV3Keys t ik mPin mTarget = do
-    (eSec, msg1) <- firstMessage ik mTarget
+                -> Maybe ByteString -> IO (ChatSession, (ByteString, ByteString))
+initiatorV3Keys t ik mPin mTarget mNearby = do
+    (eSec, msg1) <- firstMessage ik mTarget mNearby
     anySend t (encodeMessage msg1)
     -- A connection closed without a reply is what a peer does to a knock
     -- it does not know: say so when we sent none.
     msg2 <- recvFrameOr t maxReplySize "the responder's reply"
-        (if isNothing mTarget then noReplyWithoutKnock
+        (if isNothing mTarget && isNothing mNearby then noReplyWithoutKnock
          else "handshake: connection closed before the responder's reply")
     (opened, result) <- openReply ik eSec msg1 msg2 mPin
     let MLKEMCiphertext ctBS = pqxdhPQCiphertext result
@@ -341,7 +369,7 @@ handshakeProbe t ik target = do
         Right () -> Right ()
   where
     body = do
-        (eSec, msg1) <- firstMessage ik (Just target)
+        (eSec, msg1) <- firstMessage ik (Just target) Nothing
         anySend t (encodeMessage msg1)
         msg2 <- recvFrameOr t maxReplySize "the responder's reply"
             "handshake: connection closed before the responder's reply"
@@ -364,15 +392,16 @@ handshakeProbe t ik target = do
 
 -- | The first message of a handshake, and the secret of the ephemeral key
 -- it names: the knock of @mTarget@ under that key (a random one without a
--- target).
-firstMessage :: IdentityKey -> Maybe KnockTarget -> IO (ByteString, ByteString)
-firstMessage ik mTarget = do
+-- target), or the nearby knock of @mNearby@.
+firstMessage :: IdentityKey -> Maybe KnockTarget -> Maybe ByteString -> IO (ByteString, ByteString)
+firstMessage ik mTarget mNearby = do
     eSec <- randomBytes 32
     ePub <- orFail "handshake: ephemeral key generation failed"
                 =<< X25519FFI.x25519 eSec X25519FFI.x25519Basepoint
     minute <- currentMinute
     knock <- case mTarget of
-        Nothing -> randomBytes 32
+        Nothing -> maybe (pure Nothing) (\ident -> nearbyKnock ident minute ePub) mNearby
+                       >>= maybe (randomBytes 32) pure
         Just tg -> do
             xSec <- toByteString (ikX25519Secret ik)
             mK <- if BS.null (ktCardToken tg)
@@ -451,9 +480,13 @@ handshakeResponderWith t bobIK policy trustCheck = do
             case hit of
                 Nothing -> pure Nothing
                 Just e -> do
-                    fresh <- replayFresh (kpReplay policy) now (kmMinute km) (kmEphemeral km)
+                    let cache = if isCardEntry e then kpCardReplay policy else kpReplay policy
+                    fresh <- replayFresh cache now (kmMinute km) (kmEphemeral km)
                     pure (if fresh then Just e else Nothing)
-    when (kpRequired policy && isNothing matched) $ fail knockRefused
+    nearby <- if isNothing matched && minuteAcceptable (kpStartMinute policy) now (kmMinute km)
+        then nearbyMatch policy now km
+        else pure False
+    when (kpRequired policy && isNothing matched && not nearby) $ fail knockRefused
     eSec <- randomBytes 32
     ePub <- orFail "handshake: ephemeral key generation failed"
                 =<< X25519FFI.x25519 eSec X25519FFI.x25519Basepoint
@@ -464,6 +497,7 @@ handshakeResponderWith t bobIK policy trustCheck = do
     bundleBS <- serializeBundle bobIK (kpPublic spk) spkSig pqEK Nothing
     let !msg2 = ePub <> aeadSeal k2 h1 bundleBS
     anySend t (encodeMessage msg2)
+    when nearby $ kpNearby policy >>= mapM_ ngGave
     h2 <- SHA256FFI.sha256 (h1 <> msg2)
     enc3 <- recvFrameLimited t maxIdentityMessageSize "the initiator's identity"
     payload3 <- orFail "handshake: the initiator's message does not decrypt" (aeadOpen k3 h2 enc3)
@@ -478,7 +512,7 @@ handshakeResponderWith t bobIK policy trustCheck = do
                , not (constantEq xI (keX25519 e) && constantEq edI (keEd25519 e)) ->
             fail "handshake: the identity differs from the contact that knocked"
         _ -> pure ()
-    trusted <- trustCheck (InboundPeer xI edI (knockKindOf matched))
+    trusted <- trustCheck (InboundPeer xI edI (if nearby then KnockedNearby else knockKindOf matched))
     unless trusted $ fail "Connection rejected: peer not trusted"
     spkSecretBS <- toByteString (kpSecret spk)
     shared <- orFail "PQXDH: DH returned all-zero (low-order point rejected)"
@@ -490,6 +524,20 @@ handshakeResponderWith t bobIK policy trustCheck = do
     !ourMAC <- keyConfirmMAC shared "responder" transcriptHash
     anySend t . encodeMessage $ ourMAC
     initChatSessionBob shared spkSecretBS
+
+-- | Whether the first message is a nearby request we answer: the gate is
+-- open, the knock is the announced ID's, it was not seen before, and the
+-- rate and room checks pass.
+nearbyMatch :: KnockPolicy -> Word32 -> KnockMsg -> IO Bool
+nearbyMatch policy now km = kpNearby policy >>= maybe (pure False) check
+  where
+    check gate = do
+        expected <- nearbyKnock (ngIdent gate) (kmMinute km) (kmEphemeral km)
+        if not (maybe False (constantEq (kmKnock km)) expected) then pure False else do
+            -- Rate and room first: only an admitted knock is remembered.
+            admitted <- ngAdmit gate
+            if admitted then replayFresh (ngReplay gate) now (kmMinute km) (kmEphemeral km)
+            else pure False
 
 knockKindOf :: Maybe KnockEntry -> KnockKind
 knockKindOf Nothing = NoKnock

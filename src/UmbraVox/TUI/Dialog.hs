@@ -79,6 +79,7 @@ import qualified Data.Set as Set
 import qualified UmbraVox.Version
 import UmbraVox.TUI.Types
 import UmbraVox.TUI.Draft (syncComposer)
+import UmbraVox.App.Nearby (nearbyRemaining, timeLeft)
 import UmbraVox.TUI.Terminal (goto, setFg, resetSGR, bold, padR, csi)
 import UmbraVox.TUI.Layout (dropdownCol)
 import UmbraVox.TUI.Constants (maxOverlayW)
@@ -900,7 +901,7 @@ settingsFullTab ctx tab =
                 , ""
                 , " Turning requests off closes sessions that are not with a contact."
                 , " DHT and LAN (Discovery tab, Privacy panel) stay off until you turn"
-                , " them on; changing either setting turns both off; relay-only refuses them."
+                , " them on; relay-only turns both off and refuses them."
                 ]
         TabPlugins -> pure (pluginsTabLines (sctxPluginRegistry ctx))
         TabAdvanced -> settingsAdvancedTab ctx
@@ -1179,6 +1180,7 @@ privacyOverlayLines st = do
     advertised <- length <$> readIORef (cfgAdvertisedEndpoints cfg)
     requests <- Map.size <$> readIORef (cfgRequests cfg)
     held <- heldPublication cfg
+    nearby <- nearbyRemaining cfg
     let onOff = onOffLabel
         cardAddresses = if relayOnly then 0 else min cardMaxEndpoints advertised
     pure $
@@ -1186,7 +1188,8 @@ privacyOverlayLines st = do
             ++ privacySettingLabel stop ++ ")" ]
         ++ [ requestsLine policy
            , relayOnlyLine relayOnly
-           , "   A change turns DHT and LAN off; relay-only refuses them and needs a relay"
+           , nearbyLine nearby
+           , "   Relay-only turns DHT and LAN off, refuses them and needs a relay"
            , "   (Settings > Discovery > 7)."
            , ""
            , " [d] DHT  " ++ onOff dhtOn ++ "  publishes your presence to DHT nodes through other nodes first"
@@ -1268,6 +1271,11 @@ requestsLine :: RequestPolicy -> String
 requestsLine RequestsNone = panelSetting 1 "Requests:" "NONE" "only your contacts can connect (default)"
 requestsLine RequestsCard =
     panelSetting 1 "Requests:" "CARD" "contacts, plus requests from holders of your contact card (k)"
+
+-- | The panel's row for nearby requests (n), with the time left.
+nearbyLine :: Int -> String
+nearbyLine 0 = " [n] Nearby requests: OFF  (10 minutes at a time; needs LAN on)"
+nearbyLine left = " [n] Nearby requests: ON, " ++ timeLeft left ++ " left; devices here can get your identity"
 
 -- | The panel's relay-only line (entry 2).
 relayOnlyLine :: Bool -> String

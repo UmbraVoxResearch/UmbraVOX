@@ -69,7 +69,9 @@ knockPolicyFor cfg ik required = pure KnockPolicy
     { kpRequired = required
     , kpEntries = contactKnockEntries cfg ik
     , kpReplay = ksReplay (cfgKnock cfg)
+    , kpCardReplay = ksCardReplay (cfgKnock cfg)
     , kpStartMinute = ksStartMinute (cfgKnock cfg)
+    , kpNearby = pure Nothing
     }
 
 -- | The responder's policy for a reach mode (owner decision 2026-12-18,

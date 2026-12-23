@@ -115,7 +115,7 @@ func (t *Term) ContactsMenu(label string) error {
 // contactsMenu is the Contacts menu's index of each item the harness opens
 // (Types.hs allMenuEntries MenuContacts; the same in every profile).
 var contactsMenu = map[string]int{
-	"Add Contact": 0, "Contact Requests": 1, "Manage Contacts": 2,
+	"Add Contact": 0, "Contact Requests": 2, "Manage Contacts": 3,
 }
 
 // ShareMyCard opens the Identity menu (F3) and activates "Share My Card",

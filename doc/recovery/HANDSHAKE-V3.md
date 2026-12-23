@@ -74,6 +74,17 @@ knock = HMAC-SHA256(K, "UmbraVOX-knock-v1" || X_I || X_R || minute || e_I)    (R
 to Alice never matches at Bob (A-1). An initiator without a target (a
 typed address, no contact) sends 32 random bytes.
 
+A request to a nearby user (A8, L22-05; for T01/T03 review) knocks with the
+random 32-byte ID the responder announces while Find Nearby runs:
+
+```
+K_n   = HKDF-SHA256(salt = ID, ikm = ID, info = "UmbraVOX-nearby-knock-v1", 32)
+knock = HMAC-SHA256(K_n, "UmbraVOX-knock-v1" || ID || minute || e_I)
+```
+
+It proves only that the sender saw the ID. It is answered only during the
+10-minute switch, from a local source, within the limits of threat A90.
+
 **Responder, on msg1:**
 
 1. Strict parse (69 bytes, version 3); else close silently.

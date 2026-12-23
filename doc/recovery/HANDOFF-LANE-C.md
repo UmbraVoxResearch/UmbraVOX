@@ -320,3 +320,24 @@ See build/test-tmp/agents/A7-part4b-report.md (worktree) for gates and commit te
   keys, nothing else. An old but unexpired card can thus bring back old addresses. Saved card files and a copied
   link hold public keys, name, addresses and the card token: whoever gets them can send a request. The clipboard is
   readable by other programs; the terminal's scrollback may keep the QR code after it is closed."
+
+## 2026-12-23: A8 package 1 (Find Nearby, requests from nearby users)
+
+See build/test-tmp/agents/A8-report.md (worktree) for gates and commit text.
+
+### Lines to fold
+- CHANGELOG: "Find Nearby (F4) lists users found on the local network by a random ID and sends them a contact
+  request. Requests from nearby users can be taken for 10 minutes at a time (never stored). Changing who may
+  send requests no longer switches Internet or local discovery off."
+- TODO A8: "package 1 (Find Nearby, nearby requests) done; package 2 (Privacy and Connectivity, Diagnostics) open."
+- Threat model:
+  - "A83: closed. The local announcement carried no name before either; its ID is now random per start of Find
+    Nearby, with no identity input (suite nearby)."
+  - "A90 (new): a nearby request. Answered only during the 10-minute switch, with Find Nearby on, not relay-only,
+    offline or locked, from a private or link-local source, 3 per address and 16 in all per 10 minutes, at most 8
+    waiting (reserved before the reply); nearby and card knocks are remembered apart from contacts' knocks.
+    Residual: any device on the network that saw the ID learns our identity keys (the responder's bundle comes
+    first in handshake v3) and can know the user again; the status line says when it did (L22-05)."
+  - "A91 (new): spoofed or copied announcement. Anyone on the network can announce an ID, also a copied one; both
+    addresses are listed, nothing is authenticated, and the screen says so before a request shows our identity to
+    whoever answers there. Residual: a non-default listen port can link starts (L22-06)."

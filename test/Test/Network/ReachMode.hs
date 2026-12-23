@@ -145,15 +145,14 @@ testPrivateTurnsThingsOff = do
     _ <- setRelayOnly st False
     mdns3 <- readIORef (cfgMDNSEnabled cfg)
     d <- assertEq "back from relay-only turns nothing on by itself (LAN switch off)" False mdns3
-    -- Owner decision 2026-12-17: any setting change turns the DHT and LAN
-    -- switches off (running and stored); nothing is turned back on.
+    -- L22-07: a change of the request setting changes requests only.
     writeIORef (cfgWantLAN cfg) True
     writeIORef (cfgWantDHT cfg) True
     writeIORef (cfgMDNSEnabled cfg) True
     _ <- setRequestPolicy st RequestsCard
     after <- (,,) <$> readIORef (cfgMDNSEnabled cfg) <*> readIORef (cfgWantLAN cfg) <*> readIORef (cfgWantDHT cfg)
     stopMDNSManager st
-    e <- assertEq "a setting change turns LAN and DHT off" (False, False, False) after
+    e <- assertEq "a request change leaves LAN and DHT as they are" (True, True, True) after
     pure (a && b && c && d && e)
 
 -- | With relay-only on, a typed address is refused and the listener takes

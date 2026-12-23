@@ -30,8 +30,9 @@ import Control.Exception
     ( AsyncException(ThreadKilled), SomeException, bracket, catch, displayException
     , finally, fromException, throwIO, try
     )
-import Control.Monad (void, when)
+import Control.Monad (unless, void, when)
 import Data.ByteString (ByteString)
+import Data.Maybe (isNothing)
 import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef, writeIORef)
 import qualified Data.Map.Strict as Map
 import Data.Time.Clock.POSIX (getPOSIXTime)
@@ -61,8 +62,11 @@ import UmbraVox.Network.LiveRelay.Places (addressKey)
 import UmbraVox.Network.TransportClass (AnyTransport, anyClose, anyInfo, anyRefuse)
 import UmbraVox.Chat.Session (ChatSession)
 import UmbraVox.App.KnockKeys (knockPolicyForStop)
+import UmbraVox.App.Nearby (gaveLine, nearbyAllowed, nearbyGate, nearbyOpen, releaseNearby)
+import UmbraVox.App.RequestClose (closeRequestsWhere)
 import UmbraVox.Protocol.Handshake
-    (InboundPeer(..), KnockKind(..), fingerprint, handshakeResponderWith, knockRefused)
+    ( InboundPeer(..), KnockKind(..), KnockPolicy(..), NearbyGate(..), fingerprint, handshakeResponderWith
+    , knockRefused )
 
 -- | Callbacks supplied by the caller to handle presentation-layer side-effects.
 data ListenerCallbacks = ListenerCallbacks
@@ -230,37 +234,60 @@ inboundHandshake cfg cbs ik port at peerHost reach = do
     -- without a contact's knock (or, with requests set to
     -- card, our card's) is closed before a byte is sent.
     -- A failed handshake closes the connection.
-    policy <- knockPolicyForStop cfg ik reach
+    base <- knockPolicyForStop cfg ik reach
     decisionRef <- newIORef RefuseInbound
-    rSession <- try $ timeout inboundHandshakeTimeoutUs $
-        handshakeResponderWith at ik policy $ \p -> do
-            writeIORef peerRef (Just (ipX25519 p))
-            d <- inboundDecision cfg cbs p
-            writeIORef decisionRef d
-            pure (d /= RefuseInbound)
-    case rSession of
-        Left (e :: SomeException) -> do
-            let refusedKnock = knockRefusal e
-            logEvent cfg (if refusedKnock then "listener.knock_refused"
-                              else "listener.handshake_failed")
-                [("port", show port)]
-            when refusedKnock $ lcOnStatus cbs
-                "Refused a connection without a contact's knock"
-            anyClose at `catch` \(_ :: SomeException) -> pure ()
-        Right Nothing -> do
-            logEvent cfg "listener.handshake_timeout"
-                [("port", show port), ("ip", peerHost)]
-            anyClose at
-        Right (Just session) -> do
-            d <- readIORef decisionRef
-            case d of
-                AcceptRequest p -> registerRequestInbound cfg cbs at session p
-                -- The user's own identity completed a handshake: the probe
-                -- of a learned address (WF-08).  Nothing is registered.
-                CompleteAndClose -> do
-                    logEvent cfg "listener.own_probe" [("port", show port)]
-                    anyClose at `catch` \(_ :: SomeException) -> pure ()
-                _ -> registerInbound cfg cbs port at peerRef session
+    withNearby cfg (anyInfo at) base $ \policy noRequest -> do
+        rSession <- try $ timeout inboundHandshakeTimeoutUs $
+            handshakeResponderWith at ik policy $ \p -> do
+                writeIORef peerRef (Just (ipX25519 p))
+                d <- inboundDecision cfg cbs p
+                writeIORef decisionRef d
+                pure (d /= RefuseInbound)
+        case rSession of
+            Left (e :: SomeException) -> do
+                let refusedKnock = knockRefusal e
+                logEvent cfg (if refusedKnock then "listener.knock_refused"
+                                  else "listener.handshake_failed")
+                    [("port", show port)]
+                when refusedKnock $ lcOnStatus cbs
+                    "Refused a connection without a contact's knock"
+                anyClose at `catch` \(_ :: SomeException) -> pure ()
+            Right Nothing -> do
+                logEvent cfg "listener.handshake_timeout"
+                    [("port", show port), ("ip", peerHost)]
+                anyClose at
+            Right (Just session) -> do
+                d <- readIORef decisionRef
+                case d of
+                    AcceptRequest p -> registerRequestInbound cfg cbs at session p
+                    -- The user's own identity completed a handshake: the probe
+                    -- of a learned address (WF-08).  Nothing is registered.
+                    CompleteAndClose -> do
+                        logEvent cfg "listener.own_probe" [("port", show port)]
+                        anyClose at `catch` \(_ :: SomeException) -> pure ()
+                    _ -> registerInbound cfg cbs port at peerRef session
+        refused <- (== RefuseInbound) <$> readIORef decisionRef
+        -- Our identity went out and nothing came of it: said after the lines
+        -- above, so that it stays on screen.
+        when (refused || either (const True) isNothing rSession) $
+            noRequest >>= mapM_ (lcOnStatus cbs)
+
+-- | Run a handshake with the nearby gate of @source@ added to @policy@
+-- (A8).  A place reserved for a nearby request is given back when @act@
+-- ends.  The second argument of @act@ is the line to show when no request
+-- came of the handshake: 'Just' only if our identity went to a nearby
+-- device.
+withNearby :: AppConfig -> String -> KnockPolicy -> (KnockPolicy -> IO (Maybe String) -> IO a) -> IO a
+withNearby cfg source policy act = do
+    heldRef <- newIORef False
+    gaveRef <- newIORef False
+    let gate g = g { ngAdmit = ngAdmit g >>= \ok -> ok <$ writeIORef heldRef ok
+                   , ngGave = writeIORef gaveRef True }
+        noRequest = do
+            gave <- readIORef gaveRef
+            if gave then Just <$> gaveLine cfg source else pure Nothing
+    act policy { kpNearby = fmap gate <$> nearbyGate cfg source } noRequest
+        `finally` (readIORef heldRef >>= (`when` releaseNearby cfg))
 
 -- | Register a contact request: out of the session list, shown in the
 -- Privacy panel (F5, r) for the user to accept, decline or block.
@@ -270,14 +297,20 @@ registerRequestInbound cfg cbs at session p = do
     let addr = anyInfo at
         mk si = PendingRequest
             { prX25519 = ipX25519 p, prEd25519 = ipEd25519 p, prAddress = addr, prSince = now
-            , prByCard = ipKnock p == KnockedWithCard, prSession = si }
+            , prByCard = ipKnock p == KnockedWithCard, prByNearby = ipKnock p == KnockedNearby
+            , prSession = si }
     r <- try (lcAddRequest cbs cfg at session addr mk)
     case r of
         Left (e :: SomeException) -> do
             anyClose at `catch` \(_ :: SomeException) -> pure ()
             lcOnStatus cbs ("Contact request refused: " ++ displayException e)
-        Right _ -> lcOnStatus cbs ("Contact request from " ++ take 8 (fingerprint (ipX25519 p))
-            ++ ": accept, block or ignore it in the Privacy panel (F5, r)")
+        Right _ -> do
+            -- Find Nearby, relay-only, offline or lock changed while the
+            -- handshake ran (A8).  The ten minutes running out closes nothing.
+            open <- nearbyAllowed cfg
+            unless open $ void (closeRequestsWhere cfg prByNearby)
+            lcOnStatus cbs ("Contact request from " ++ take 8 (fingerprint (ipX25519 p))
+                ++ ": accept, block or ignore it in the Privacy panel (F5, r)")
 
 -- | Register an authenticated inbound session.
 registerInbound
@@ -333,8 +366,9 @@ registerInboundPeer cfg cbs port at mKey session = do
 --   is refused in every setting, before the PQXDH computation; a contact is
 --   accepted; with requests set to card, a holder of our card becomes a
 --   request (at most 'maxPendingRequests', one per key); every other
---   unknown key is refused.  No setting accepts a stranger, and none takes
---   a request from anyone or from nearby users.
+--   unknown key is refused.  No setting accepts a stranger or takes a
+--   request from anyone; nearby requests are a separate switch that lasts
+--   ten minutes (A8, L22-05, "UmbraVox.App.Nearby").
 --
 -- The same decision is taken for a circuit that joined the card's slot at
 -- a relay (A5, 2026-12-19; "UmbraVox.TUI.RuntimeRelay.acceptCardRelayed"),
@@ -359,6 +393,10 @@ inboundDecision cfg cbs peer = do
     else if known then pure AcceptSession
     else case policy of
         RequestsCard | ipKnock peer == KnockedWithCard -> requestDecision cfg cbs peer
+        -- A nearby request: the ten-minute switch, not the request setting.
+        _ | ipKnock peer == KnockedNearby -> do
+            open <- nearbyOpen cfg
+            if open then requestDecision cfg cbs peer else pure RefuseInbound
         _ -> boolDecision <$> contactsOnly cfg cbs (show mode) (ipX25519 peer)
 
 -- | What the listener does with an authenticated initiator.

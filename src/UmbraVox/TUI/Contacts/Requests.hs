@@ -67,7 +67,7 @@ entryLine _ (n, Incoming _ r) = do
     fp <- requestFingerprint r
     age <- minutesSince (prSince r)
     pure (show n ++ ". IN  " ++ maybe "????????" shortFingerprint fp ++ " from "
-        ++ safeText 21 (prAddress r) ++ ", " ++ age)
+        ++ safeText 21 (prAddress r) ++ ", " ++ age ++ (if prByNearby r then ", nearby" else ""))
 entryLine _ (n, Outgoing c) =
     pure (show n ++ ". OUT " ++ shortFingerprint (contactFingerprint c) ++ " "
         ++ claimedName 24 (contactDisplayName c))
@@ -108,6 +108,7 @@ incomingView st sid = do
                     , "Fingerprint:" ] ++ map ("  " ++) (maybe ["(malformed)"] fingerprintRows fp) ++
                     [ "From: " ++ safeText 40 (prAddress r)
                     , "With your contact card: " ++ (if prByCard r then "yes" else "no")
+                        ++ (if prByNearby r then " (nearby user)" else "")
                     , "Waiting " ++ age ++ ", " ++ show held ++ " message(s) held, not shown."
                     , ""
                     , "NOT verified: compare the fingerprint over"

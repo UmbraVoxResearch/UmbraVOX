@@ -11,9 +11,8 @@
 --   * @SRV <instance>._umbravox._tcp.local -> port, target@
 --   * @TXT <instance>._umbravox._tcp.local -> "id=<ephemeral-id>"@
 --
--- Privacy: the TXT @id@ is a per-boot ephemeral value derived from the
--- identity key and a random nonce (HKDF-SHA-512), never the raw fingerprint.
--- No display name is broadcast.  Discovery is only a source of untrusted
+-- Privacy: the TXT @id@ is random for each start of discovery (D22-39); no
+-- identity key, fingerprint or display name is broadcast.  Discovery is only a source of untrusted
 -- endpoint hints; it never auto-connects or promotes a candidate to a
 -- trusted contact.
 --
@@ -25,6 +24,7 @@ module UmbraVox.Network.MDNS
     ( MDNSPeer(..)
     , startMDNS
     , stopMDNS
+    , newNearbyIdent
     , getDiscoveredPeers
       -- * Internal (exported for testing)
     , parseAnnouncement
@@ -110,10 +110,9 @@ announceIntervalUs = mdnsAnnounceIntervalUs
 peerEvictionSeconds :: Int
 peerEvictionSeconds = mdnsPeerEvictionSeconds
 
--- | Derive a 32-byte ephemeral mDNS identity from the long-term identity
--- key and a per-boot random nonce.
+-- | The derivation of 'newNearbyIdent':
 --
--- > ephemeralId = HKDF-SHA-512(salt=nonce, ikm=identityKey,
+-- > ephemeralId = HKDF-SHA-512(salt=nonce, ikm=secret,
 -- >                            info="UmbraVox_mDNS_v1", len=32)
 deriveEphemeralId :: ByteString -> ByteString -> IO ByteString
 deriveEphemeralId identityKey bootNonce =
@@ -160,13 +159,20 @@ ipMulticastLoop = 34
 -- Spawns a background thread that announces our service periodically and
 -- listens for peer announcements.  Discovery never auto-connects; callers
 -- consume 'getDiscoveredPeers' and perform their own consent checks.
-startMDNS :: Int -> String -> ByteString -> IO (MVar [MDNSPeer], ThreadId)
-startMDNS ourPort _ourName ourPubkey = do
-    bootNonce <- randomBytes 32
-    ephemeralId <- deriveEphemeralId ourPubkey bootNonce
+-- It announces the given ID ('newNearbyIdent') and the port, nothing else.
+startMDNS :: Int -> ByteString -> IO (MVar [MDNSPeer], ThreadId)
+startMDNS ourPort ephemeralId = do
     peersRef <- newMVar []
     tid <- forkIO (runMDNS ourPort ephemeralId peersRef)
     pure (peersRef, tid)
+
+-- | A random ID for one start of discovery (D22-39): made from fresh
+-- randomness only, so it names no identity and links no two starts.
+newNearbyIdent :: IO ByteString
+newNearbyIdent = do
+    secret <- randomBytes 32
+    nonce <- randomBytes 32
+    deriveEphemeralId secret nonce
 
 -- | Stop the mDNS discovery thread.
 stopMDNS :: ThreadId -> IO ()
@@ -575,7 +581,9 @@ decodeHexBytes = go
 updatePeerList :: MVar [MDNSPeer] -> MDNSPeer -> Int -> IO ()
 updatePeerList ref peer now = modifyMVar_ ref $ \peers -> pure $
     let freshEnough p = now - mdnsLastSeen p < peerEvictionSeconds
-        others = filter (\p -> mdnsPubkey p /= mdnsPubkey peer && freshEnough p) peers
+        -- An ID announced from a second address replaces nothing: both are
+        -- listed (anyone can copy an ID).
+        others = filter (\p -> (mdnsPubkey p, mdnsIP p) /= (mdnsPubkey peer, mdnsIP peer) && freshEnough p) peers
         capped = take mdnsMaxPeers (peer : others)
     in sortOn mdnsLastSeen capped
 

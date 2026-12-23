@@ -9,6 +9,7 @@ module Test.Network.MDNS (runTests) where
 import Control.Concurrent.MVar (newMVar)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
+import Data.List (sort)
 import qualified Data.ByteString.Char8 as C8
 import Data.Bits ((.&.))
 import qualified Network.Socket as NS
@@ -312,15 +313,12 @@ testDiscoveryFlow = do
         peerB' = filter (\p -> mdnsPort p == 8002) peers
         hasSelf = any (isSelfAnnouncement 7000 idA) peers
     a <- assertEq "self announcement ignored" False hasSelf
-    b <- assertEq "deduped peer count" 2 (length peers)
-    c <- assertEq "peer A deduped" 1 (length peerA)
+    -- A8 review F6: a second address for an ID replaces nothing.
+    b <- assertEq "one row per ID and address" 3 (length peers)
+    c <- assertEq "peer A at both its addresses" 2 (length peerA)
     d <- assertEq "peer B present" 1 (length peerB')
-    e <- case peerA of
-        [peer] -> do
-            e1 <- assertEq "peer A latest IP kept" "192.168.1.99" (mdnsIP peer)
-            e2 <- assertEq "peer A latest port kept" 9001 (mdnsPort peer)
-            pure (e1 && e2)
-        _ -> putStrLn "  FAIL: expected one peer A entry" >> pure False
+    e <- assertEq "each address with its own port" [("192.168.1.10", False), ("192.168.1.99", True)]
+        (sort [ (mdnsIP p, mdnsPort p == 9001) | p <- peerA ])
     pure (a && b && c && d && e)
   where
     step ref (payload, src) =

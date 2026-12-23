@@ -6,6 +6,7 @@ module UmbraVox.TUI.RuntimeNetwork
     , connectToContact
     , redialContact
     , connectWithCard
+    , connectNearby
     , startListenerIfNeeded
     , inboundPathOpen
     , syncListener
@@ -115,7 +116,8 @@ import UmbraVox.TUI.IdentityWarning
     ( MismatchLog, dialFailed, mismatchNotice, newMismatchLog, noteMismatch, raiseIdentityWarning
     , refusedWhileWarned )
 import UmbraVox.TUI.Handshake
-    ( KnockTarget(..), PinMismatch(..), genIdentity, handshakeInitiatorChecked, handshakeInitiatorPinned
+    ( KnockTarget(..), PinMismatch(..), genIdentity, handshakeInitiatorChecked, handshakeInitiatorNearby
+    , handshakeInitiatorPinned
     , handshakeInitiatorTo )
 import UmbraVox.Protocol.Handshake (handshakeProbe)
 import UmbraVox.TUI.ContactCard (cardDateRefusal, cardStoredContact, usableCard)
@@ -656,8 +658,8 @@ privateDirectRefused =
 -- Fix: every stored contact at the address pins it.
 -- Verified: identity-warning testTypedMismatch.
 dialAtAddress :: AppState -> Int -> AnyTransport -> IdentityKey -> String -> Maybe Int
-              -> IO (ChatSession, Either (ByteString, ByteString) Fingerprint)
-dialAtAddress st g at ik h mPort = do
+              -> Maybe ByteString -> IO (ChatSession, Either (ByteString, ByteString) Fingerprint)
+dialAtAddress st g at ik h mPort mNearby = do
     let cfg = asConfig st
         addr = maybe (renderHostOnly h) (renderHostPort h) mPort
     owners <- addressOwners cfg h mPort
@@ -670,21 +672,61 @@ dialAtAddress st g at ik h mPort = do
             throwIO (userError ("WARNING: the identity at " ++ addr
                 ++ " is not the contact pinned there (its key changed, or someone else answers): refused"))
         pinnedOne fp session = (session, Right fp)
+        -- A nearby request (A8) knocks with the announced ID.
+        checked accept = maybe (handshakeInitiatorChecked at ik accept)
+            (\ident -> handshakeInitiatorNearby at ik ident (notOurs accept)) mNearby
+        -- Our own identity is never asked (a spoofed announcement).
+        notOurs accept fp = do
+            own <- identityFingerprint (ikEd25519Public ik) (ikX25519Public ik)
+            if own == Just fp then pure False else accept fp
     case owners of
         [c] -> do
             let fp = scFingerprint c
             let handshake
                     | storedAccepted c = handshakeInitiatorTo at ik (knockTargetOf c)
-                    | otherwise = handshakeInitiatorPinned at ik (Just fp)
+                    | otherwise = maybe (handshakeInitiatorPinned at ik (Just fp))
+                        (const (fst <$> checked (pure . (== fp)))) mNearby
             pinnedOne fp <$> handshake `catch` refused
         [] -> do
             let unblocked = fmap not . isBlockedFingerprint cfg
                 blocked (PinMismatch _) = throwIO (userError "Refused: the identity there is blocked or malformed")
-            fmap Left <$> handshakeInitiatorChecked at ik unblocked `catch` blocked
+            fmap Left <$> checked unblocked `catch` blocked
         _ -> do
-            (session, (ed, x)) <- handshakeInitiatorChecked at ik (pure . (`elem` fps)) `catch` refused
+            (session, (ed, x)) <- checked (pure . (`elem` fps)) `catch` refused
             mFp <- identityFingerprint ed x
             pure (session, maybe (Left (ed, x)) Right mFp)
+
+-- | Send a contact request to a user found nearby (A8): the announced ID's
+-- knock to an unauthenticated address.  An address with a stored contact is
+-- pinned to it; a blocked identity is refused before ours is sent; another
+-- unknown one is stored pending, UNVERIFIED.
+connectNearby :: AppState -> ByteString -> String -> Int -> IO ()
+connectNearby st ident h port = do
+    let cfg = asConfig st
+    owners <- addressOwners cfg h (Just port)
+    warned <- refusedWhileWarned st (map scFingerprint owners)
+    unless warned $ do
+        emitStatus st ("Sending a request to " ++ renderHostPort h port ++ "...")
+        -- The UI thread decides whether the new session is shown (A8 F8).
+        asked <- askedNow st
+        void $ forkIO $ (do
+            g <- networkEpoch cfg
+            ik <- getOrCreateIdentity cfg
+            let connect = connectWithProvider runtimeProvider h port
+            (sid, fp) <- withDirectDial cfg (requireDirect cfg) h connect $ \at -> do
+                (session, peer) <- dialAtAddress st g at ik h (Just port) (Just ident)
+                mFp <- case peer of
+                    Right (Fingerprint fpb) -> pure (Just fpb)
+                    Left (ed, x) -> fst <$> trustOnFirstUse cfg h port ed x
+                sid <- addSessionFor cfg at session (transportPeerLabel (anyInfo at)) mFp
+                pure (sid, maybe "?" (shortFingerprint . Fingerprint) mFp)
+            current <- epochCurrent cfg g
+            when current $ do
+                announceSession st asked sid
+                emitStatus st ("Request sent #" ++ show sid ++ " to " ++ fp ++ ": pending until accepted")
+            ) `catch` (\(e :: SomeException) -> do
+                logEvent cfg "transport.connect.failed" [("reason", renderRuntimeError e)]
+                unless (isStaleWork e) (emitStatus st ("Request failed: " ++ renderRuntimeError e)))
 
 -- | Dial a typed address ('dialAtAddress'); an unknown identity is trust on
 -- first use (W3): stored as an UNVERIFIED contact at that address, so it is
@@ -693,7 +735,7 @@ dialAtAddress st g at ik h mPort = do
 dialAddress :: AppState -> Int -> AnyTransport -> IdentityKey -> String -> Int
             -> IO (ChatSession, Maybe ByteString, String)
 dialAddress st g at ik h port = do
-    (session, peer) <- dialAtAddress st g at ik h (Just port)
+    (session, peer) <- dialAtAddress st g at ik h (Just port) Nothing
     case peer of
         Right (Fingerprint fpb) -> pure (session, Just fpb, "")
         Left (ed, x) -> do
@@ -905,7 +947,7 @@ cardReachInputs cfg = do
     let endpoints = if null advertised then maybe [] pure learned else advertised
         refusals =
             [ ("offline", offline), ("locked", locked), ("relay-only", relayOnly)
-            , ("requests are not set to card", requests /= RequestsCard)
+            , ("requests are not set to card", requests == RequestsNone)
             , ("no address to publish and no relay", null endpoints && null relays) ]
     case [ why | (why, True) <- refusals ] of
         (why : _) -> pure (Left why)
@@ -981,7 +1023,7 @@ learnCardReachAddress cfg st transport = do
     mStore <- readIORef (cfgIdentityStore cfg)
     let refusals =
             [ ("offline", offline), ("locked", locked), ("relay-only", relayOnly)
-            , ("requests are not set to card", requests /= RequestsCard)
+            , ("requests are not set to card", requests == RequestsNone)
             , ("an endpoint is advertised", not (null advertised)) ]
     case [why | (why, True) <- refusals] of
         (why : _) -> pure (Left why)
@@ -1487,7 +1529,7 @@ groupPeers st asked ik (p:ps) successes failures =
                 -- Group peers by address (post-MVP): pinned as a typed
                 -- address is; no trust on first use here.
                 g <- networkEpoch (asConfig st)
-                (session, _) <- dialAtAddress st g at ik h mPort
+                (session, _) <- dialAtAddress st g at ik h mPort Nothing
                 sid <- addSession (asConfig st) at session (transportPeerLabel (anyInfo at))
                 announceSession st asked sid
                 pure at

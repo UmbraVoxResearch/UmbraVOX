@@ -230,7 +230,7 @@ testLockClosesEverything = withLockStore "closes" $ \alice aliceIk _pass -> do
         (\m -> (Map.delete sid m, Map.lookup sid m))
     writeIORef (cfgRequests cfg)
         (Map.singleton 1 (PendingRequest (strToBS "x25519late") (strToBS "ed25519late")
-            "127.0.0.1:1" 0 False si))
+            "127.0.0.1:1" 0 False False si))
     writeIORef (asInputBuf alice) "draft text that must go"
     (do
         -- Bob knocks on Alice's endpoint as her contact (the dialer names the endpoint).
@@ -292,7 +292,7 @@ testLateCallbackRefused = withLockStore "late" $ \alice aliceIk pass -> do
     session <- lateSession
     lockApp alice
     r1 <- try (lcAddRequest cbs cfg (AnyTransport t) session "late peer"
-            (\si -> PendingRequest BS.empty BS.empty "late" 0 False si))
+            (\si -> PendingRequest BS.empty BS.empty "late" 0 False False si))
             :: IO (Either SomeException SessionId)
     n1 <- Map.size <$> readIORef (cfgRequests cfg)
     -- The unlock restarts the listener under the new generation; the old

@@ -137,10 +137,11 @@ ignoreRequest cfg sid = do
 -- | Whether the request setting takes a request: with requests set to
 -- card one that came with our card, relay-only or not (a card request
 -- arrives through a relay in relay-only since A5, 2026-12-19; the direct
--- listener takes none there); otherwise none.
+-- listener takes none there).  A nearby request is not governed by this
+-- setting ("UmbraVox.App.Nearby" ends those).
 requestTakenBy :: RequestPolicy -> PendingRequest -> Bool
-requestTakenBy RequestsCard r = prByCard r
-requestTakenBy RequestsNone _ = False
+requestTakenBy RequestsCard r = prByCard r || prByNearby r
+requestTakenBy RequestsNone r = prByNearby r
 
 -- | Close the requests the new setting does not take; returns how many.
 closeRequestsFor :: AppConfig -> RequestPolicy -> IO Int
