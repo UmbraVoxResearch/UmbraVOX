@@ -9,8 +9,8 @@ module UmbraVox.TUI.Contacts.NewConversation
     , liveSession
     ) where
 
+import Data.Maybe (listToMaybe)
 import Data.IORef (readIORef, writeIORef)
-import Data.List (findIndex)
 import qualified Data.Map.Strict as Map
 
 import UmbraVox.BuildProfile (mvpStrictProfile)
@@ -22,6 +22,7 @@ import UmbraVox.TUI.Contacts.View
 import UmbraVox.TUI.RuntimeEvent (RuntimeEvent(..), applyRuntimeEvents)
 import UmbraVox.TUI.RuntimeNetwork (connectToContact)
 import UmbraVox.TUI.Types
+import UmbraVox.TUI.Draft (selectSession)
 
 pageSize :: Int
 pageSize = 6
@@ -56,14 +57,13 @@ contactLine st (n, c) = do
         ++ (if contactVerified c then " verified" else " unverified")
         ++ (maybe "" (const ", connected") live))
 
--- | The position in the session list of a connected session with @fp@.
-liveSession :: AppState -> Fingerprint -> IO (Maybe Int)
+-- | A connected session with @fp@.
+liveSession :: AppState -> Fingerprint -> IO (Maybe SessionId)
 liveSession st (Fingerprint fp) = do
     peers <- readIORef (cfgSessionPeers (asConfig st))
     sessions <- Map.toList <$> readIORef (cfgSessions (asConfig st))
     states <- mapM (readIORef . siStatus . snd) sessions
-    pure (findIndex (\((sid, _), s) -> s == Online && Map.lookup sid peers == Just fp)
-        (zip sessions states))
+    pure (listToMaybe [ sid | ((sid, _), Online) <- zip sessions states, Map.lookup sid peers == Just fp ])
 
 -- | Open the chat with @fp@, if it is still an accepted contact.
 openChat :: AppState -> Fingerprint -> IO ()
@@ -74,8 +74,8 @@ openChat st fp = do
         Just c | contactState c == ContactAccepted -> do
             live <- liveSession st fp
             case live of
-                Just ix -> do
-                    writeIORef (asSelected st) ix
+                Just sid -> do
+                    selectSession st sid
                     writeIORef (asFocus st) ChatPane
                 Nothing -> connectToContact st fp
         _ -> applyRuntimeEvents st

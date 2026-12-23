@@ -299,7 +299,7 @@ testLateCallbackRefused = withLockStore "late" $ \alice aliceIk pass -> do
     -- callbacks stay refused.
     stillLocked <- tryUnlock alice pass
     lcOnStatus cbs "late status that must not show"
-    lcOnNewSession cbs
+    lcOnNewSession cbs 1
     current <- epochCurrent cfg g
     nSessions <- Map.size <$> readIORef (cfgSessions cfg)
     nRequests <- Map.size <$> readIORef (cfgRequests cfg)

@@ -19,6 +19,10 @@ module UmbraVox.TUI.Types
     , AppState(..)
     , asConfig
     , asRunning
+    , ConvKey(..)
+    , Draft(..)
+    , ComposerState(..)
+    , emptyComposer
     , DialogMode(..)
     , Modal(..)
     , FullView(..)
@@ -35,7 +39,9 @@ module UmbraVox.TUI.Types
     , InputEvent(..)
     ) where
 
+import qualified Data.ByteString as BS
 import Data.IORef (IORef)
+import qualified Data.Map.Strict as Map
 
 import UmbraVox.App.Capabilities (Capability(..), capabilityAllowed)
 import UmbraVox.Network.Discovery (DiscoverySource(..))
@@ -279,7 +285,47 @@ data AppState = AppState
       -- ^ Active search filter text in the emoji picker dialog.
     , asEmojiCategory :: !(IORef Int)
       -- ^ Current category index in the emoji picker dialog (0-based).
+    , asComposer :: !(IORef ComposerState)
+      -- ^ Which conversation the composer shows, and the drafts of the
+      -- others ("UmbraVox.TUI.Draft").  Memory only.
+    , asArrivals :: !(IORef [(SessionId, Maybe Int)])
+      -- ^ Sessions made on background threads, with the ticket of the
+      -- user's connect when there was one.  Only the UI thread takes them
+      -- up, and only it changes the selection.
     }
+
+-- | A conversation: the peer's fingerprint when known, so that a draft
+-- survives a reconnect with a new session id, else the session.
+data ConvKey = ConvPeer BS.ByteString | ConvRow SessionId
+    deriving stock (Eq, Ord)
+
+-- | What was typed for one conversation.
+data Draft = Draft
+    { drText      :: String
+    , drCursor    :: Int
+    , drScroll    :: Int
+    , drSelection :: Maybe Int
+    , drContact   :: Bool  -- ^ the peer was a contact: dropped when not
+    }
+
+data ComposerState = ComposerState
+    { coIndex     :: Int
+      -- ^ 'asSelected' as last resolved; another value is the user's choice.
+    , coShown     :: Maybe (SessionId, ConvKey)
+      -- ^ the conversation whose draft is on the screen
+    , coContact   :: Bool  -- ^ its peer is a contact
+    , coGone      :: Bool  -- ^ it disappeared: nothing is selected
+    , coDrafts    :: Map.Map ConvKey Draft
+    , coPromptFor :: Maybe (Maybe ConvKey)
+      -- ^ the conversation an insert dialog was opened for
+    , coActivity  :: Int
+      -- ^ counts the user's keys and row choices; a connect's ticket
+    , coSeen      :: Maybe SessionId
+      -- ^ the newest session there was when the user chose the row
+    }
+
+emptyComposer :: ComposerState
+emptyComposer = ComposerState 0 Nothing False False Map.empty Nothing 0 Nothing
 
 -- | Accessor: domain configuration, delegating to 'asCoreState'.
 -- Keeps all existing @asConfig st@ call sites working without modification.

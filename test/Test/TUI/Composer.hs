@@ -4,28 +4,50 @@
 -- the reason is shown; notes are one session-only row with one line a note.
 module Test.TUI.Composer (runTests) where
 
+import Control.Concurrent (forkIO, killThread, threadDelay)
+import Control.Exception (finally)
+import Control.Monad (filterM, forM)
+import Data.Maybe (isNothing)
+import System.Directory (doesDirectoryExist, listDirectory)
+import System.FilePath ((</>))
 import Data.IORef (modifyIORef', readIORef, writeIORef)
-import Data.List (isInfixOf)
+import Data.List (isInfixOf, isSuffixOf)
 import Data.Char (toLower)
 import qualified Data.ByteString as BS
+import qualified Data.ByteString.Char8 as BC
 import qualified Data.Map.Strict as Map
 
-import Test.TUI.Sim.Util (addTestContact, addTestSession, mkTestState)
+import Test.TUI.Sim.Util (addTestContact, addTestContactAt, addTestSession, mkTestState)
 import Test.Util (assertEq)
-import UmbraVox.App.Startup (addPendingContact)
+import UmbraVox.App.Options (Options(..), currentOptions, setOptions)
+import UmbraVox.App.Startup (addPendingContact, removePersistentContact)
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
-import UmbraVox.Identity.Pin (Fingerprint(..), identityFingerprint)
+import UmbraVox.App.Shutdown (shutdownNetworking)
+import UmbraVox.Chat.Contacts (lookupContact)
+import UmbraVox.Identity.Pin (Fingerprint(..), InvEndpoint(..), identityFingerprint)
 import UmbraVox.Identity.Store (ContactState(..), StoredContact(..))
 import UmbraVox.Protocol.Handshake (genIdentity)
-import UmbraVox.TUI.Actions (addSecureNotes, sendCurrentMessage)
-import UmbraVox.TUI.Input (handleChat)
+import UmbraVox.TUI.Actions (addSecureNotes, quitApp, sendCurrentMessage)
+import UmbraVox.TUI.Actions.Export (startExport, startImport)
+import UmbraVox.TUI.Composer (composerBlock)
+import UmbraVox.TUI.Draft (announceSession, askedNow, syncComposer)
+import UmbraVox.TUI.RuntimeNetwork (acceptLoopTUI, connectToPeer, redialContact)
+import UmbraVox.TUI.Input (handleChat, handleDialog)
+import UmbraVox.TUI.RuntimeCommand (runRuntimeCommand)
+import UmbraVox.TUI.RuntimeLock (lockApp)
 import UmbraVox.TUI.Types
 
 runTests :: IO Bool
 runTests = do
     putStrLn "Test.TUI.Composer"
     putStrLn (replicate 40 '-')
-    results <- sequence [testNoSession, testOffline, testPending, testLive, testNotes]
+    results <- sequence [ testNoSession, testOffline, testPending, testLive, testNotes
+                        , testDraftStaysHome, testRowAboveGoes, testSelectedGoes, testReconnect
+                        , testLockDrops, testRemovedContactDrops, testPromptsStayHome
+                        , testQuitDrops, testBlockDrops, testExportPromptKeepsDraft
+                        , testInboundStays, testDialAfterTypingStays, testDialUntouchedSelects
+                        , testRedialStays, testDeadRowFollowsSamePeer
+                        , testAskedOfTwo, testGoneStays, testOneWriter ]
     pure (and results)
 
 -- | Type a key and press Enter on a draft; the draft, the histories and
@@ -106,3 +128,390 @@ testNotes = do
     b <- assertEq "one line for one note, none saying saved" (1, False)
         (length (filter ("remember this" `isInfixOf`) hist), any ("[saved]" `isInfixOf`) hist)
     pure (a && b)
+
+-- | A state with the composer focused and one peer row per name; the peers
+-- have the fingerprints "a", "b" and so on.
+drafting :: [String] -> IO (AppState, [SessionId])
+drafting names = do
+    st <- mkTestState
+    sids <- mapM (addPeer st) names
+    writeIORef (asFocus st) ChatPane
+    pure (st, sids)
+
+addPeer :: AppState -> String -> IO SessionId
+addPeer st name = do
+    sid <- addTestSession (asConfig st) name
+    modifyIORef' (cfgSessionPeers (asConfig st)) (Map.insert sid (BC.pack name))
+    pure sid
+
+typeText :: AppState -> String -> IO ()
+typeText st = mapM_ (handleChat st . KeyChar)
+
+choose :: AppState -> Int -> IO ()
+choose st i = writeIORef (asSelected st) i >> handleChat st KeyHome >> handleChat st KeyEnd
+
+removeRow :: AppState -> SessionId -> IO ()
+removeRow st sid = modifyIORef' (cfgSessions (asConfig st)) (Map.delete sid)
+
+-- | The history of each row, without the time stamps.
+sentLines :: AppState -> IO [(String, [String])]
+sentLines st = do
+    rows <- Map.elems <$> readIORef (cfgSessions (asConfig st))
+    mapM (\si -> (,) (siPeerName si) . map (drop 1 . dropWhile (/= ']')) <$> readIORef (siHistory si)) rows
+
+testDraftStaysHome :: IO Bool
+testDraftStaysHome = do
+    (st, _) <- drafting ["a", "b"]
+    typeText st "for a"
+    writeIORef (asSelected st) 1
+    handleChat st KeyEnter
+    nothing <- sentLines st
+    x <- assertEq "a's draft is not sent to b" [("a", []), ("b", [])] nothing
+    choose st 0
+    back <- readIORef (asInputBuf st)
+    y <- assertEq "back to a, the draft is there" "for a" back
+    pure (x && y)
+
+testRowAboveGoes :: IO Bool
+testRowAboveGoes = do
+    (st, sids) <- drafting ["a", "b", "c"]
+    choose st 1
+    typeText st "for b"
+    mapM_ (removeRow st) (take 1 sids)
+    handleChat st KeyEnter
+    sent <- sentLines st
+    assertEq "a row above disappears: Enter still goes to b" [("b", [" You: for b"]), ("c", [])] sent
+
+testSelectedGoes :: IO Bool
+testSelectedGoes = do
+    (st, sids) <- drafting ["a", "b"]
+    typeText st "for a"
+    mapM_ (removeRow st) (take 1 sids)
+    handleChat st KeyEnter
+    handleChat st (KeyChar 'z')
+    handleChat st KeyEnter
+    sent <- sentLines st
+    buf <- readIORef (asInputBuf st)
+    why <- readIORef (asStatusMsg st)
+    assertEq "the selected row disappears: nothing is sent or typed, and it says why"
+        ([("b", [])], "", True) (sent, buf, "gone" `isInfixOf` why)
+
+testReconnect :: IO Bool
+testReconnect = do
+    (st, sids) <- drafting ["a", "b"]
+    typeText st "for a"
+    handleChat st KeyHome
+    again <- addPeer st "a"
+    mapM_ (removeRow st) (take 1 sids)
+    handleChat st KeyEnd
+    buf <- readIORef (asInputBuf st)
+    handleChat st KeyEnter
+    rows <- readIORef (cfgSessions (asConfig st))
+    hist <- maybe (pure []) (readIORef . siHistory) (Map.lookup again rows)
+    assertEq "a reconnect keeps the draft and sends it to the same peer" ("for a", 1) (buf, length hist)
+
+testLockDrops :: IO Bool
+testLockDrops = do
+    (st, _) <- drafting ["a", "b"]
+    typeText st "secret a"
+    choose st 1
+    typeText st "secret b"
+    -- Lock only asks whether there is an identity store to unlock against.
+    saved <- currentOptions
+    setOptions saved { optIdentityStore = Just "build/test-tmp/composer-none.store" }
+    lockApp st `finally` setOptions saved
+    locked <- readIORef (cfgLocked (asConfig st))
+    z <- assertEq "the client locked" True locked
+    writeIORef (cfgLocked (asConfig st)) False
+    _ <- addPeer st "a"
+    writeIORef (asFocus st) ChatPane
+    handleChat st KeyHome
+    first <- readIORef (asInputBuf st)
+    _ <- addPeer st "b"
+    choose st 1
+    second <- readIORef (asInputBuf st)
+    (z &&) <$> assertEq "lock drops every draft" ("", "") (first, second)
+
+testRemovedContactDrops :: IO Bool
+testRemovedContactDrops = do
+    st <- mkTestState
+    own <- genIdentity
+    peer <- genIdentity
+    other <- genIdentity
+    writeIORef (cfgIdentity (asConfig st)) (Just own)
+    _ <- addTestContact st peer
+    mFp <- identityFingerprint (ikEd25519Public peer) (ikX25519Public peer)
+    case mFp of
+        Nothing -> assertEq "a fingerprint" True False
+        Just fp@(Fingerprint fpb) -> do
+            sid <- addTestSession (asConfig st) "gone soon"
+            modifyIORef' (cfgSessionPeers (asConfig st)) (Map.insert sid fpb)
+            _ <- addTestSession (asConfig st) "other"
+            writeIORef (asFocus st) ChatPane
+            typeText st "for them"
+            choose st 1
+            _ <- removePersistentContact (asConfig st) fp
+            handleChat st KeyHome
+            _ <- addTestContact st other
+            _ <- addTestContact st peer
+            choose st 0
+            buf <- readIORef (asInputBuf st)
+            assertEq "a removed contact's draft is dropped" "" buf
+
+-- | A prompt opened for a and confirmed after b was selected puts nothing
+-- into either draft.
+testPromptsStayHome :: IO Bool
+testPromptsStayHome = do
+    let prompt name open confirm = do
+            (st, _) <- drafting ["a", "b"]
+            typeText st "for a"
+            _ <- open st
+            writeIORef (asSelected st) 1
+            _ <- confirm st
+            b <- readIORef (asInputBuf st)
+            writeIORef (asDialogMode st) Nothing
+            choose st 0
+            a <- readIORef (asInputBuf st)
+            assertEq (name ++ " opened for a, confirmed on b: nothing inserted") ("", "for a") (b, a)
+    x <- prompt "insert link" (\st -> runRuntimeCommand st CmdInsertLink) $ \st -> do
+        writeIORef (asLinkUrl st) "https://example.org"
+        writeIORef (asLinkFocus st) 2
+        handleDialog st KeyEnter
+    y <- prompt "emoji" (\st -> runRuntimeCommand st CmdInsertEmoji) $ \st -> handleDialog st (KeyChar 'a')
+    z <- prompt "format" (\st -> runRuntimeCommand st CmdInsertBold) $ \st -> do
+        writeIORef (asDialogBuf st) "bold"
+        handleDialog st KeyEnter
+    pure (x && y && z)
+
+testQuitDrops :: IO Bool
+testQuitDrops = do
+    (st, _) <- drafting ["a", "b"]
+    typeText st "secret a"
+    choose st 1
+    typeText st "secret b"
+    quitApp st
+    _ <- addPeer st "a"
+    writeIORef (asFocus st) ChatPane
+    handleChat st KeyHome
+    first <- readIORef (asInputBuf st)
+    _ <- addPeer st "b"
+    choose st 1
+    second <- readIORef (asInputBuf st)
+    assertEq "quit drops every draft" ("", "") (first, second)
+
+press :: AppState -> String -> IO ()
+press st label = do
+    mode <- readIORef (asDialogMode st)
+    case mode of
+        Just (DlgModal m) | Just act <- lookup label (mdActions m) -> act
+        _ -> putStrLn ("  (no button " ++ label ++ ")")
+
+testBlockDrops :: IO Bool
+testBlockDrops = do
+    (st, peer, other) <- withPeerContact
+    case peer of
+        Nothing -> assertEq "a fingerprint" True False
+        Just fp -> do
+            typeText st "for them"
+            choose st 1
+            runRuntimeCommand st CmdManageContacts
+            press st "View 1"
+            press st "Block"
+            press st "Block now"
+            writeIORef (asDialogMode st) Nothing
+            handleChat st KeyHome
+            gone <- isNothing . lookupContact fp <$> readIORef (cfgContacts (asConfig st))
+            drafts <- coDrafts <$> readIORef (asComposer st)
+            x <- assertEq "the contact is blocked" True gone
+            y <- assertEq "a blocked contact's draft is dropped" 0 (Map.size drafts)
+            pure (x && y && other)
+
+-- | A state with a row pinned to a contact and one other row.
+withPeerContact :: IO (AppState, Maybe Fingerprint, Bool)
+withPeerContact = do
+    st <- mkTestState
+    own <- genIdentity
+    peer <- genIdentity
+    writeIORef (cfgIdentity (asConfig st)) (Just own)
+    ok <- addTestContact st peer
+    mFp <- identityFingerprint (ikEd25519Public peer) (ikX25519Public peer)
+    sid <- addTestSession (asConfig st) "contact"
+    mapM_ (\(Fingerprint fpb) -> modifyIORef' (cfgSessionPeers (asConfig st)) (Map.insert sid fpb)) mFp
+    _ <- addTestSession (asConfig st) "other"
+    writeIORef (asFocus st) ChatPane
+    pure (st, mFp, ok)
+
+testExportPromptKeepsDraft :: IO Bool
+testExportPromptKeepsDraft = do
+    (st, _) <- drafting ["a"]
+    typeText st "for a"
+    startExport st
+    afterExport <- readIORef (asInputBuf st)
+    writeIORef (asDialogMode st) Nothing
+    startImport st
+    afterImport <- readIORef (asInputBuf st)
+    assertEq "the export and import prompts keep the draft" ("for a", "for a") (afterExport, afterImport)
+
+-- | A client with an identity, a row for peer "a" in front and the draft
+-- "for a" in it, and a second client that is a contact of it, listening.
+data Dial = Dial { dlMe :: AppState, dlPeer :: AppState, dlPort :: Int, dlMyPort :: Int }
+
+withDial :: Int -> (Dial -> IO Bool) -> IO Bool
+withDial port act = do
+    (me, _) <- drafting ["a"]
+    peer <- mkTestState
+    meIk <- genIdentity
+    peerIk <- genIdentity
+    writeIORef (cfgIdentity (asConfig me)) (Just meIk)
+    writeIORef (cfgIdentity (asConfig peer)) (Just peerIk)
+    _ <- addTestContactAt me peerIk [InvEndpoint "127.0.0.1" (fromIntegral port)]
+    _ <- addTestContactAt peer meIk [InvEndpoint "127.0.0.1" (fromIntegral (port + 1))]
+    listeners <- mapM (\(s, ik, p) -> forkIO (acceptLoopTUI s ik p)) [(peer, peerIk, port), (me, meIk, port + 1)]
+    threadDelay 100000
+    let stop = do
+            mapM_ (\s -> shutdownNetworking (asConfig s) "test over") [me, peer]
+            mapM_ killThread listeners
+            threadDelay 50000
+    act (Dial me peer port (port + 1)) `finally` stop
+
+-- | Wait until @me@ has two rows, then let the dial's thread finish.
+arrived :: AppState -> IO ()
+arrived me = go (200 :: Int)
+  where
+    go n = do
+        rows <- Map.size <$> readIORef (cfgSessions (asConfig me))
+        if rows >= 2 || n == 0 then threadDelay 300000 else threadDelay 50000 >> go (n - 1)
+
+-- | What Enter does now: the rows that got a line of ours.
+entered :: AppState -> IO (String, [String])
+entered me = do
+    handleChat me KeyEnd
+    buf <- readIORef (asInputBuf me)
+    handleChat me KeyEnter
+    sent <- sentLines me
+    pure (buf, [ name | (name, ls) <- sent, any ("You:" `isInfixOf`) ls ])
+
+testInboundStays :: IO Bool
+testInboundStays = withDial 19520 $ \d -> do
+    let me = dlMe d
+    typeText me "for a"
+    connectToPeer (dlPeer d) "127.0.0.1" (Just (dlMyPort d))
+    arrived me
+    got <- entered me
+    assertEq "an inbound session arrives while typing to a: Enter still goes to a" ("for a", ["a"]) got
+
+testDialAfterTypingStays :: IO Bool
+testDialAfterTypingStays = withDial 19522 $ \d -> do
+    let me = dlMe d
+    writeIORef (asFocus me) ContactPane
+    connectToPeer me "127.0.0.1" (Just (dlPort d))
+    writeIORef (asFocus me) ChatPane
+    typeText me "for a"
+    arrived me
+    got <- entered me
+    assertEq "my connect completes after I typed: selection, draft and recipient stay a" ("for a", ["a"]) got
+
+testRedialStays :: IO Bool
+testRedialStays = withDial 19526 $ \d -> do
+    let me = dlMe d
+    mIk <- readIORef (cfgIdentity (asConfig (dlPeer d)))
+    mFp <- maybe (pure Nothing) (\ik -> identityFingerprint (ikEd25519Public ik) (ikX25519Public ik)) mIk
+    typeText me "for a"
+    mapM_ (redialContact me) mFp
+    arrived me
+    got <- entered me
+    assertEq "a redial of b completes while typing to a: Enter still goes to a" ("for a", ["a"]) got
+
+testDialUntouchedSelects :: IO Bool
+testDialUntouchedSelects = withDial 19524 $ \d -> do
+    let me = dlMe d
+    _ <- composerBlock me
+    writeIORef (asFocus me) ContactPane
+    connectToPeer me "127.0.0.1" (Just (dlPort d))
+    arrived me
+    _ <- composerBlock me
+    sel <- readIORef (asSelected me)
+    focus <- readIORef (asFocus me)
+    assertEq "my connect, nothing typed since: it is selected" (1, ChatPane) (sel, focus)
+
+-- | The name of the selected row after the composer was brought up to date.
+selectedName :: AppState -> IO (Maybe String)
+selectedName st = fmap (siPeerName . snd) <$> syncComposer st
+
+testAskedOfTwo :: IO Bool
+testAskedOfTwo = do
+    let two order = do
+            (st, _) <- drafting ["a"]
+            _ <- selectedName st
+            asked <- askedNow st
+            b <- addPeer st "b"
+            c <- addPeer st "c"
+            mapM_ (\(t, sid) -> announceSession st t sid) (order [(asked, b), (Nothing, c)])
+            selectedName st
+    x <- two id
+    y <- two reverse
+    assertEq "two sessions arrive together: the asked-for one is selected" (Just "b", Just "b") (x, y)
+
+testGoneStays :: IO Bool
+testGoneStays = do
+    (st, sids) <- drafting ["a", "b"]
+    writeIORef (asFocus st) ContactPane
+    _ <- selectedName st
+    mapM_ (removeRow st) (take 1 sids)
+    _ <- selectedName st
+    c <- addPeer st "c"
+    announceSession st Nothing c
+    gone <- selectedName st
+    focus <- readIORef (asFocus st)
+    fresh <- mkTestState
+    _ <- addPeer fresh "d"
+    e <- addPeer fresh "e"
+    announceSession fresh Nothing e
+    first <- selectedName fresh
+    assertEq "after a gone conversation nothing is selected for the user; with none ever shown it is"
+        (Nothing, ContactPane, Just "e") (gone, focus, first)
+
+testDeadRowFollowsSamePeer :: IO Bool
+testDeadRowFollowsSamePeer = do
+    let offline st sid = withSession st sid (\si -> writeIORef (siStatus si) Offline)
+        after st = do
+            handleChat st KeyEnd
+            shown <- selectedName st
+            (,) shown <$> readIORef (asInputBuf st)
+    (st, sids) <- drafting ["a", "b"]
+    typeText st "for a"
+    mapM_ (offline st) (take 1 sids)
+    -- Another fingerprint, and a row of the same name with none.
+    _ <- addPeer st "c"
+    _ <- addTestSession (asConfig st) "a"
+    others <- after st
+    stayed <- readIORef (asSelected st)
+    writeIORef (asFocus st) ContactPane
+    again <- addPeer st "a"
+    _ <- selectedName st
+    moved <- readIORef (asSelected st)
+    focus <- readIORef (asFocus st)
+    buf <- readIORef (asInputBuf st)
+    rows <- Map.keys <$> readIORef (cfgSessions (asConfig st))
+    x <- assertEq "another fingerprint or an unpinned row of the same name: the selection stays"
+        ((Just "a", "for a"), 0) (others, stayed)
+    y <- assertEq "the same fingerprint: the selection and the draft move, the focus does not"
+        (Just again, "for a", ContactPane) (lookup moved (zip [0 :: Int ..] rows), buf, focus)
+    pure (x && y)
+
+-- | Only "UmbraVox.TUI.Draft" writes the selection.
+testOneWriter :: IO Bool
+testOneWriter = do
+    files <- sources "src/UmbraVox"
+    bad <- filterM (\f -> writes <$> readFile f) (filter (not . ("TUI/Draft.hs" `isSuffixOf`)) files)
+    x <- assertEq "the sources were read" True (length files > 50)
+    y <- assertEq "no other module writes asSelected" [] bad
+    pure (x && y)
+  where
+    writes src = any (`isInfixOf` src) ["writeIORef (asSelected", "modifyIORef' (asSelected"]
+    sources dir = do
+        names <- listDirectory dir
+        fmap concat . forM names $ \n -> do
+            let path = dir </> n
+            isDir <- doesDirectoryExist path
+            if isDir then sources path else pure [ path | ".hs" `isSuffixOf` path ]

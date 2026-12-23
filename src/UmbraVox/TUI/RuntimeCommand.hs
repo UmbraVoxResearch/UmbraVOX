@@ -8,6 +8,7 @@ module UmbraVox.TUI.RuntimeCommand
 
 import UmbraVox.TUI.Composer (whenComposer)
 import UmbraVox.TUI.Types
+import UmbraVox.TUI.Draft (notePrompt, sameConversation)
 import UmbraVox.App.Capabilities (requireCapability)
 import UmbraVox.App.Shutdown (lockedRefused)
 import UmbraVox.BuildProfile (BuildPluginId(..), pluginEnabled, pluginUnavailableStatus)
@@ -210,7 +211,7 @@ insertBoldMarker st = do
     mSel <- readIORef (asSelectionStart st)
     case mSel of
         Just _ -> wrapSelectionMarkers st "**" "**"
-        Nothing -> openFormatPrompt st "Bold text" (\val -> wrapSnippet st ("**" ++ val ++ "**"))
+        Nothing -> openComposerPrompt st "Bold text" (\val -> wrapSnippet st ("**" ++ val ++ "**"))
 
 -- | Insert italic markers around the selection or via a formatting prompt.
 insertItalicMarker :: AppState -> IO ()
@@ -218,19 +219,19 @@ insertItalicMarker st = do
     mSel <- readIORef (asSelectionStart st)
     case mSel of
         Just _ -> wrapSelectionMarkers st "*" "*"
-        Nothing -> openFormatPrompt st "Italic text" (\val -> wrapSnippet st ("*" ++ val ++ "*"))
+        Nothing -> openComposerPrompt st "Italic text" (\val -> wrapSnippet st ("*" ++ val ++ "*"))
 
 -- | Insert a colour tag around the selection or via a colour prompt.
 insertColorMarker :: AppState -> IO ()
 insertColorMarker st = do
     mSel <- readIORef (asSelectionStart st)
     case mSel of
-        Just _ -> openFormatPrompt st "Color for selection (example: red)" $
+        Just _ -> openComposerPrompt st "Color for selection (example: red)" $
             \colorName ->
                 if null colorName
                     then setStatus st "Color insert requires a color name"
                     else wrapSelectionMarkersColor st colorName
-        Nothing -> openFormatPrompt st "Color|text (example: red|warning)" $
+        Nothing -> openComposerPrompt st "Color|text (example: red|warning)" $
             \val -> case break (== '|') val of
                 ([], _) -> setStatus st "Color insert expects color|text"
                 (_, []) -> setStatus st "Color insert expects color|text"
@@ -240,6 +241,7 @@ insertColorMarker st = do
 -- | Seed the insert-link dialog with the current selection.
 openLinkDialog :: AppState -> IO ()
 openLinkDialog st = do
+    notePrompt st
     buf    <- readIORef (asInputBuf st)
     cursor <- readIORef (asInputCursor st)
     mSel   <- readIORef (asSelectionStart st)
@@ -258,6 +260,7 @@ openLinkDialog st = do
 -- | Reset the emoji picker state and open the picker dialog.
 openEmojiPickerDialog :: AppState -> IO ()
 openEmojiPickerDialog st = do
+    notePrompt st
     writeIORef (asEmojiSearch st) ""
     writeIORef (asEmojiCategory st) 0
     writeIORef (asEmojiPage st) 0
@@ -457,6 +460,13 @@ toggleDiscoverySource st src = do
                 label = show src
             applyRuntimeEvents st
                 [EventSetStatus (label ++ if enabled then " enabled" else " disabled")]
+
+-- | A prompt whose answer goes into the draft of the conversation shown
+-- now, and into no other.
+openComposerPrompt :: AppState -> String -> (String -> IO ()) -> IO ()
+openComposerPrompt st title cb = do
+    guardIt <- sameConversation st
+    openFormatPrompt st title (guardIt . cb)
 
 -- | Open a single-line prompt dialog with an empty input buffer.
 openFormatPrompt :: AppState -> String -> (String -> IO ()) -> IO ()

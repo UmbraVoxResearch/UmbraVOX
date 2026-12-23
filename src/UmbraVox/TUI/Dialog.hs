@@ -78,6 +78,7 @@ import UmbraVox.Network.PeerManager (PeerInfo(..), PeerSource(..), getActivePeer
 import qualified Data.Set as Set
 import qualified UmbraVox.Version
 import UmbraVox.TUI.Types
+import UmbraVox.TUI.Draft (syncComposer)
 import UmbraVox.TUI.Terminal (goto, setFg, resetSGR, bold, padR, csi)
 import UmbraVox.TUI.Layout (dropdownCol)
 import UmbraVox.TUI.Constants (maxOverlayW)
@@ -702,12 +703,10 @@ renderNewConnOverlay lay scrollOff = showOverlayScrolled lay "New Conversation" 
 
 verifyOverlayLines :: AppState -> IO [String]
 verifyOverlayLines st = do
-    sessions <- readIORef (cfgSessions (asConfig st))
-    sel <- readIORef (asSelected st)
+    row <- syncComposer st
     mIk <- readIORef (cfgIdentity (asConfig st))
-    let entries = Map.toList sessions
-    if sel >= 0 && sel < length entries then do
-        let (sid,si) = entries !! sel
+    case row of
+      Just (sid, si) ->
         case mIk of
             Nothing -> pure
                 ["No identity generated yet.", "", "Press K to generate keys first.", "", "[ Close ]" ]
@@ -717,7 +716,7 @@ verifyOverlayLines st = do
                     , "Safety number unavailable: bridge session."
                     , "", "[ Close ]" ]
                 RatchetCrypto _ -> verifyPinnedLines (asConfig st) ik sid (siPeerName si)
-    else pure ["No contact selected", ""
+      Nothing -> pure ["No contact selected", ""
               , "Select an accepted contact's conversation on the left"
               , "(New Conversation opens one), then Verify.", "", "[ Close ]" ]
 

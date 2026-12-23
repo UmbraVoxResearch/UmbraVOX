@@ -49,7 +49,7 @@ import UmbraVox.TUI.Actions.Session (sendCurrentMessage)
 import UmbraVox.TUI.Handshake (fingerprint)
 import UmbraVox.TUI.Layout (calcLayout)
 import UmbraVox.App.State (newCoreState)
-import UmbraVox.TUI.Types (AppConfig(..), AppState(..), ContactStatus(..), Pane(..), SessionInfo(..))
+import UmbraVox.TUI.Types (AppConfig(..), AppState(..), ContactStatus(..), Pane(..), SessionInfo(..), emptyComposer)
 
 runTests :: IO Bool
 runTests = do
@@ -287,6 +287,8 @@ testRestoredOfflineSessionsFailClosedOnSend = withDB "umbravox-startup-restored-
     emojiPageRef <- newIORef 0
     emojiSearchRef <- newIORef ""
     emojiCategoryRef <- newIORef 0
+    composerRef <- newIORef emptyComposer
+    arrivalsRef <- newIORef []
     richTextRef <- newIORef True
     let st = AppState cs selectedRef focusRef inputRef dialogBufRef richTextRef inputCursorRef
             chatScrollRef inputScrollRef
@@ -294,7 +296,7 @@ testRestoredOfflineSessionsFailClosedOnSend = withDB "umbravox-startup-restored-
             layoutRef contactScrollRef termSizeRef menuOpenRef menuIndexRef
             dialogTabRef renderTokenRef regenCheckboxRef dialogScrollRef selectionStartRef
             showIdentityRef
-            linkTextRef linkUrlRef linkFocusRef emojiPageRef emojiSearchRef emojiCategoryRef
+            linkTextRef linkUrlRef linkFocusRef emojiPageRef emojiSearchRef emojiCategoryRef composerRef arrivalsRef
     sendCurrentMessage st
     sessions <- readIORef (cfgSessions cfg)
     let aliceSi = case Map.toAscList sessions of

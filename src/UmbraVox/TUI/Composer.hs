@@ -3,7 +3,7 @@
 -- session or the local notes.  Otherwise it takes and sends nothing, keeps
 -- the typed draft and says why.
 module UmbraVox.TUI.Composer
-    ( composerBlock, whenComposer
+    ( composerBlock, rowBlock, whenComposer
     ) where
 
 import Data.IORef (readIORef, writeIORef)
@@ -12,6 +12,7 @@ import qualified Data.Map.Strict as Map
 import UmbraVox.Identity.Pin (Fingerprint(..))
 import UmbraVox.Identity.Store
     ( ContactState(..), StoredContact(..), identityStoreContacts, lookupContact )
+import UmbraVox.TUI.Draft (syncComposer)
 import UmbraVox.TUI.Types
 
 -- | Run an edit of the composer only when it takes text; else say why.
@@ -21,15 +22,21 @@ whenComposer st act = composerBlock st >>= maybe act (writeIORef (asStatusMsg st
 -- | Why the composer is disabled for the selected row; 'Nothing' when it
 -- takes text.
 composerBlock :: AppState -> IO (Maybe String)
-composerBlock st = do
+composerBlock st = syncComposer st >>= rowBlock st
+
+-- | The same for the row the caller already resolved.
+rowBlock :: AppState -> Maybe (SessionId, SessionInfo) -> IO (Maybe String)
+rowBlock st row = do
     let cfg = asConfig st
     locked <- readIORef (cfgLocked cfg)
-    sel <- readIORef (asSelected st)
-    rows <- Map.toList <$> readIORef (cfgSessions cfg)
-    case drop (max 0 sel) rows of
+    gone <- coGone <$> readIORef (asComposer st)
+    none <- Map.null <$> readIORef (cfgSessions cfg)
+    case row of
         _ | locked -> pure (Just "Locked")
-        [] -> pure (Just "No conversation: press Ctrl+N")
-        ((sid, si) : _) -> sessionBlock cfg sid si
+        Nothing
+            | gone && not none -> pure (Just "That conversation is gone: choose one")
+            | otherwise -> pure (Just "No conversation: press Ctrl+N")
+        Just (sid, si) -> sessionBlock cfg sid si
 
 sessionBlock :: AppConfig -> SessionId -> SessionInfo -> IO (Maybe String)
 sessionBlock cfg sid si = do

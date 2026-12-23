@@ -30,7 +30,8 @@ import UmbraVox.App.KnockKeys (isBlockedFingerprint)
 import UmbraVox.App.Shutdown
     ( DirectDialAborted(..), abortDirectDials, lockedRefused, networkEpoch, refuseStale )
 import UmbraVox.Chat.OutboundQueue (newQueue, maxQueueDepth, maxMessageAge, drainQueue)
-import UmbraVox.TUI.Composer (composerBlock)
+import UmbraVox.TUI.Composer (rowBlock)
+import UmbraVox.TUI.Draft (selectSession, syncComposer)
 import UmbraVox.TUI.Types
 import UmbraVox.TUI.Render (isPfx)
 import UmbraVox.Chat.Session
@@ -486,16 +487,15 @@ localSenderId cfg = do
 -- | Send the current input buffer as a message.
 sendCurrentMessage :: AppState -> IO ()
 sendCurrentMessage st = do
+    -- The recipient is decided once, with the draft that is shown.
+    row <- syncComposer st
     buf <- readIORef (asInputBuf st)
     unless (null buf) $ do
         let cfg = asConfig st
         sid' <- localSenderId cfg
-        sessions <- readIORef (cfgSessions cfg)
-        sel <- readIORef (asSelected st)
-        let entries = Map.toList sessions
-        case drop sel entries of
-          [] -> composerBlock st >>= mapM_ (setStatusLocal st)
-          ((sid, si) : _) -> do
+        case row of
+          Nothing -> rowBlock st row >>= mapM_ (setStatusLocal st)
+          Just (sid, si) -> do
             refusal <- sendRefusal st sid si buf
             if isJust refusal then mapM_ (setStatusLocal st) refusal
             else if isPfx "/file " buf then do
@@ -565,7 +565,7 @@ sendRefusal st sid si buf = do
     -- UNVERIFIED peer.
     if isPfx "/file " buf && isJust (siTransport si) && not verified
         then pure (Just "Files go only to verified contacts: compare fingerprints, then Verify")
-        else composerBlock st
+        else rowBlock st (Just (sid, si))
 
 -- | Save a sent message where saving is on; the notes are never saved.
 persistSent :: AppConfig -> SessionId -> SessionInfo -> String -> IO ()
@@ -576,13 +576,12 @@ persistSent cfg sid si buf = do
 -- | Add the Private Notes row, or select it.
 addSecureNotes :: AppState -> IO ()
 addSecureNotes st = do
-    rows <- Map.elems <$> readIORef (cfgSessions (asConfig st))
-    case [ i | (i, si) <- zip [0 ..] rows, siPeerName si == privateNotesName ] of
-        (i : _) -> do
-            writeIORef (asSelected st) i
-            writeIORef (asFocus st) ChatPane
-            writeIORef (asChatScroll st) 0
-        [] -> addLoopbackSession (asConfig st) privateNotesName >> selectLastLocal st
+    rows <- Map.toList <$> readIORef (cfgSessions (asConfig st))
+    sid <- case [ k | (k, si) <- rows, siPeerName si == privateNotesName ] of
+        (k : _) -> pure k
+        [] -> addLoopbackSession (asConfig st) privateNotesName
+    selectSession st sid
+    writeIORef (asFocus st) ChatPane
     setStatusLocal st "Private Notes: for this run only, not saved"
 
 -- | The one row of the notes (R19, REV-D3).
@@ -683,13 +682,6 @@ persistMessageIfEnabled cfg sid sender content = do
 
 setStatusLocal :: AppState -> String -> IO ()
 setStatusLocal st msg = writeIORef (asStatusMsg st) msg
-
-selectLastLocal :: AppState -> IO ()
-selectLastLocal st = do
-    n <- Map.size <$> readIORef (cfgSessions (asConfig st))
-    writeIORef (asSelected st) (max 0 (n-1))
-    writeIORef (asFocus st) ChatPane
-    writeIORef (asChatScroll st) 0
 
 markSessionOffline :: AppConfig -> SessionId -> IO ()
 markSessionOffline cfg sid = do

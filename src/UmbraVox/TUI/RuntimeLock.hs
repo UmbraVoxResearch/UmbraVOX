@@ -55,6 +55,7 @@ import UmbraVox.TUI.RuntimeReach (resumeNetworking)
 import UmbraVox.TUI.RuntimeRelay (restartRelayRuntime)
 import UmbraVox.TUI.StartupPrivacy (applyStartupPrivacy, startupEnvFromProcess)
 import UmbraVox.TUI.Types
+import UmbraVox.TUI.Draft (dropDrafts)
 
 -- | Shown when there is no identity store to unlock against.
 lockNoStore :: String
@@ -157,8 +158,7 @@ unlockRefused e =
 -- | What the screen showed of the conversations and the identity goes.
 clearTuiState :: AppState -> IO ()
 clearTuiState st = do
-    writeIORef (asInputBuf st) ""
-    writeIORef (asInputCursor st) 0
+    dropDrafts st
     writeIORef (asDialogBuf st) ""
     writeIORef (asStatusMsg st) ""
     writeIORef (asDialogMode st) Nothing
@@ -166,7 +166,6 @@ clearTuiState st = do
     writeIORef (asDialogTab st) 0
     writeIORef (asMenuOpen st) Nothing
     writeIORef (asMenuIndex st) 0
-    writeIORef (asSelected st) 0
     writeIORef (asChatScroll st) 0
     writeIORef (asInputScroll st) 0
     writeIORef (asContactScroll st) 0
@@ -243,6 +242,7 @@ resetIdentityKey st = do
             taken <- takeSessions cfg (\_ _ -> True)
             closeTaken "Session closed: identity reset" taken
             writeIORef (cfgSessions cfg) Map.empty
+            dropDrafts st
             closeListener cfg
             _ <- syncListener st "reset"
             dhtOn <- readIORef (cfgDHTEnabled cfg)

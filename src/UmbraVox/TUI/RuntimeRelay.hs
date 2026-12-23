@@ -89,7 +89,7 @@ import UmbraVox.Protocol.Handshake
     ( InboundPeer(..), KnockPolicy(..), KnockTarget(..), handshakeInitiatorPinned
     , handshakeInitiatorTo, handshakeResponderWith )
 import UmbraVox.Protocol.Knock (cardKnockEntry)
-import UmbraVox.TUI.Actions (selectLast)
+import UmbraVox.TUI.Draft (announceSession)
 import UmbraVox.TUI.Actions.Session (addSessionFor, sendRelayNotice)
 import UmbraVox.TUI.Requests (registerRequest)
 import UmbraVox.TUI.RuntimeEvent (RuntimeEvent(..), applyRuntimeEvents)
@@ -115,7 +115,7 @@ tuiCallbacks st = do
         stale t = refuseStale cfg g t >> pure ()
     pure ListenerCallbacks
         { lcOnStatus     = \m -> whenCurrent (emitStatus st m)
-        , lcOnNewSession = whenCurrent (selectLast st)
+        , lcOnNewSession = whenCurrent . announceSession st Nothing
         , lcAddSession   = \c t s n fp -> stale t >> addSessionFor c t s n fp
         , lcAddRequest   = \c t s n mk -> stale t >> registerRequest c t s n mk
         }
@@ -498,7 +498,7 @@ acceptContactRelayed st ik c t = do
             refuseStale (asConfig st) g t
             sid <- addSessionFor (asConfig st) t session name (Just (fpBytes (scFingerprint c)))
             -- As an inbound direct session (the listener's lcOnNewSession).
-            selectLast st
+            announceSession st Nothing sid
             emitStatus st ("Session #" ++ show sid ++ " with "
                 ++ shortFingerprint (scFingerprint c) ++ " (relayed)")
   where
@@ -558,12 +558,12 @@ acceptCardRelayed st ik token t = do
 -- handshake with the contact's knock.  'Right' names the relay used.
 joinViaRelays :: AppState -> IdentityKey -> Fingerprint -> ByteString -> [RelayEntry]
               -> IO (Either String String)
-joinViaRelays = joinViaRelaysNoting (\_ -> pure ())
+joinViaRelays st ik fp cap relays = fmap fst <$> joinViaRelaysNoting (\_ -> pure ()) st ik fp cap relays
 
 -- | 'joinViaRelays', telling @note@ of each handshake that failed (the
 -- relay loop keeps only its text).
 joinViaRelaysNoting :: (SomeException -> IO ()) -> AppState -> IdentityKey -> Fingerprint -> ByteString
-                    -> [RelayEntry] -> IO (Either String String)
+                    -> [RelayEntry] -> IO (Either String (String, SessionId))
 joinViaRelaysNoting note st ik fp cap relays = do
     let cfg = asConfig st
         Fingerprint fpb = fp
@@ -577,8 +577,8 @@ joinViaRelaysNoting note st ik fp cap relays = do
         Left why -> pure (Left why)
         Right (t, session, lbl) -> do
             refuseStale cfg g t
-            _ <- addSessionFor cfg t session lbl (Just fpb)
-            pure (Right lbl)
+            sid <- addSessionFor cfg t session lbl (Just fpb)
+            pure (Right (lbl, sid))
 
 -- | Reach the owner of a contact card through a relay (A5, 2026-12-19):
 -- join the card's slot ('UmbraVox.Network.CardReach.cardReachCapability'

@@ -288,6 +288,7 @@ library
       UmbraVox.TUI.Constants
       UmbraVox.TUI.Text
       UmbraVox.TUI.Composer
+      UmbraVox.TUI.Draft
       UmbraVox.ReviewMark
       UmbraVox.App.DisplayName
       UmbraVox.TUI.InputBuffer

@@ -21,6 +21,7 @@ import qualified Data.Map.Strict as Map
 import System.IO (hFlush, stdout)
 import UmbraVox.TUI.Composer (composerBlock)
 import UmbraVox.TUI.Types
+import UmbraVox.TUI.Draft (syncComposer)
 import UmbraVox.App.SessionTrust (isMarkedUnverified, markUnverified)
 import UmbraVox.TUI.Terminal (csi, goto, clearScreen, hideCursor, showCursor,
     setFg, resetSGR, bold, padR, getTermSize, withRawMode)
@@ -902,6 +903,9 @@ renderMain st rawRows rawCols lastToken = do
             lay = if showIdentity then lay0 else lay0 { lIdentityH = 0 }
             grid = mkRenderGrid lay
         writeIORef (asLayout st) lay
+        -- First: the selection follows its conversation, and the draft
+        -- read below is that conversation's.
+        _ <- syncComposer st
         focus <- readIORef (asFocus st); sel <- readIORef (asSelected st)
         -- Unverified peers are marked for display (CONTACT-CARD.md W6).
         sessions <- markUnverified (asConfig st) =<< readIORef (cfgSessions (asConfig st))
@@ -933,7 +937,7 @@ renderMain st rawRows rawCols lastToken = do
             contactsH = max 1 (chatH' - lIdentityH lay)
             nSessions = length entries
             selMax = max 0 (nSessions - 1)
-            sel' = clampInt 0 selMax sel
+            sel' = if sel < 0 then sel else clampInt 0 selMax sel
             contactMaxOff = max 0 (nSessions - contactsH)
             cScroll' = clampInt 0 contactMaxOff cScroll
             selSi = if sel' >= 0 && sel' < nSessions
@@ -942,8 +946,6 @@ renderMain st rawRows rawCols lastToken = do
         chatTotal <- selectedHistoryCount selSi
         let chatMaxScroll = max 0 (chatTotal - chatH')
             scroll' = clampInt 0 chatMaxScroll scroll
-        when (sel' /= sel) $
-            writeIORef (asSelected st) sel'
         when (cScroll' /= cScroll) $
             writeIORef (asContactScroll st) cScroll'
         when (scroll' /= scroll) $

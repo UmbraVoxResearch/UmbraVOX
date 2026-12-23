@@ -69,7 +69,7 @@ data ListenerCallbacks = ListenerCallbacks
     { lcOnStatus     :: String -> IO ()
       -- ^ Called with a human-readable status message (e.g. to update a TUI
       --   status bar or write to stdout).
-    , lcOnNewSession :: IO ()
+    , lcOnNewSession :: SessionId -> IO ()
       -- ^ Called after a new session is established (e.g. to scroll the TUI
       --   contact list to the last entry, or do nothing in headless mode).
     , lcAddSession   :: AppConfig -> AnyTransport -> ChatSession -> String -> Maybe ByteString
@@ -88,7 +88,7 @@ data ListenerCallbacks = ListenerCallbacks
 noopCallbacks :: ListenerCallbacks
 noopCallbacks = ListenerCallbacks
     { lcOnStatus     = \_ -> pure ()
-    , lcOnNewSession = pure ()
+    , lcOnNewSession = \_ -> pure ()
     , lcAddSession   = \_ _ _ _ _ -> pure 0
     , lcAddRequest   = \_ t _ _ _ -> anyClose t >> ioError (userError "no requests here")
     }
@@ -305,7 +305,7 @@ registerInboundPeer cfg cbs port at mKey session = do
             anyClose at `catch` \(_ :: SomeException) -> pure ()
             lcOnStatus cbs ("Inbound session refused: " ++ displayException e)
         Right sid -> do
-            lcOnNewSession cbs
+            lcOnNewSession cbs sid
             lcOnStatus cbs ("Session #" ++ show sid)
 
 -- | Which inbound identity keys may connect, by the reach mode the two

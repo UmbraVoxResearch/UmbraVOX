@@ -25,6 +25,7 @@ import UmbraVox.TUI.Contacts.AddContact (isOldInviteLink, oldInviteRefusal)
 import UmbraVox.TUI.IdentityWarning (openPendingWarning)
 import UmbraVox.TUI.Modal (modalClick, modalKey, modalLines)
 import UmbraVox.TUI.Types
+import UmbraVox.TUI.Draft (moveSelection, notePrompt, promptStillHere, selectRow, syncComposer, touched)
 import UmbraVox.TUI.Composer (whenComposer)
 import UmbraVox.TUI.Render (render, lockScreenLines, messagesSavedFlag)
 import UmbraVox.TUI.Menu (toggleMenu, handleMenu, openMenu, closeMenu, executeMenuItem)
@@ -926,7 +927,8 @@ selectContactByRow st rowOffset = do
     let n = Map.size sessions
         idx = cScroll + rowOffset
     when (idx >= 0 && idx < n) $ do
-        writeIORef (asSelected st) idx
+        selectRow st idx
+        _ <- syncComposer st
         writeIORef (asFocus st) ContactPane
 
 menuTabAtColumn :: Int -> Int -> Maybe MenuTab
@@ -948,24 +950,28 @@ menuTabAtColumn totalW col =
 
 handleContact :: AppState -> InputEvent -> IO ()
 handleContact st key = do
+    touched st
+    _ <- syncComposer st
     n <- Map.size <$> readIORef (cfgSessions (asConfig st))
     lay <- readIORef (asLayout st)
     let visRows = lChatH lay - lIdentityH lay
     case key of
         KeyUp    -> do
-            modifyIORef' (asSelected st) (\i -> max 0 (i-1))
+            moveSelection st (\i -> max 0 (i-1))
             adjustContactScroll st visRows
         KeyDown  -> do
-            modifyIORef' (asSelected st) (\i -> min (max 0 (n-1)) (i+1))
+            moveSelection st (\i -> min (max 0 (n-1)) (i+1))
             adjustContactScroll st visRows
         KeyPageUp -> do
-            modifyIORef' (asSelected st) (\i -> max 0 (i - max 1 visRows))
+            moveSelection st (\i -> max 0 (i - max 1 visRows))
             adjustContactScroll st visRows
         KeyPageDown -> do
-            modifyIORef' (asSelected st) (\i -> min (max 0 (n-1)) (i + max 1 visRows))
+            moveSelection st (\i -> min (max 0 (n-1)) (i + max 1 visRows))
             adjustContactScroll st visRows
         KeyEnter -> writeIORef (asFocus st) ChatPane >> writeIORef (asChatScroll st) 0
         _ -> pure ()
+    _ <- syncComposer st
+    pure ()
 
 handlePaneMouseWheel :: AppState -> Int -> Int -> Int -> IO ()
 handlePaneMouseWheel st row col delta = do
@@ -988,13 +994,13 @@ handlePaneMouseWheel st row col delta = do
             off <- readIORef (asContactScroll st)
             let visTop = off
                 visBot = off + max 0 (contactsH - 1)
-            when (sel < visTop || sel > visBot) $
-                writeIORef (asSelected st) (max 0 (min (max 0 (total - 1)) visTop))
+            when (sel >= 0 && (sel < visTop || sel > visBot)) $
+                selectRow st (max 0 (min (max 0 (total - 1)) visTop))
+            _ <- syncComposer st
+            pure ()
         else if inRect chatRect
             then do
-                sel <- readIORef (asSelected st)
-                let entries = Map.toList sessions
-                    mSi = if sel >= 0 && sel < length entries then Just (snd (entries !! sel)) else Nothing
+                mSi <- fmap snd <$> syncComposer st
                 total <- maybe (pure 0) (fmap length . readIORef . siHistory) mSi
                 let maxOff = max 0 (total - lChatH lay)
                 modifyIORef' (asChatScroll st) (\off -> max 0 (min maxOff (off + delta)))
@@ -1032,9 +1038,7 @@ handlePaneDrag st lay row col = do
             newOff = rowOff * contactsMaxOff `div` max 1 (trackH - 1)
         writeIORef (asContactScroll st) (max 0 (min contactsMaxOff newOff))
 
-    sel <- readIORef (asSelected st)
-    let entries = Map.toList sessions
-        mSi = if sel >= 0 && sel < length entries then Just (snd (entries !! sel)) else Nothing
+    mSi <- fmap snd <$> syncComposer st
     totalChat <- maybe (pure 0) (fmap length . readIORef . siHistory) mSi
     let chatMaxOff = max 0 (totalChat - chatH)
         chatShowSb = totalChat > chatH
@@ -1086,6 +1090,8 @@ handleChat :: AppState -> InputEvent -> IO ()
 handleChat st key = do
     lay <- readIORef (asLayout st)
     let ch = lChatH lay
+    touched st
+    _ <- syncComposer st
     buf <- readIORef (asInputBuf st)
     richEnabled <- readIORef (asRichText st)
     cursor0 <- readIORef (asInputCursor st)
@@ -1554,6 +1560,7 @@ handleInsertLinkDlg _ _ = pure ()
 -- | Open the Insert Link modal, pre-filling the Text field from any active selection.
 openInsertLinkDialog :: AppState -> String -> Int -> IO ()
 openInsertLinkDialog st buf activeCursor = do
+    notePrompt st
     mSel <- readIORef (asSelectionStart st)
     let selText = case mSel of
             Just selStart ->
@@ -1573,7 +1580,7 @@ submitInsertLink st = do
     url <- readIORef (asLinkUrl st)
     -- Shared with the toolbar formatting actions: a current selection becomes
     -- the link text, otherwise the dialog's text field is used.
-    unless (null url) (wrapSelectionMarkersLink st txt url)
+    unless (null url) (promptStillHere st (wrapSelectionMarkersLink st txt url))
     closeDialog st
 
 -- Emoji picker dialog handling --------------------------------------------
@@ -1630,7 +1637,8 @@ selectEmojiByKey st key = do
                 else pure ()
 
 insertEmojiIntoInput :: AppState -> String -> IO ()
-insertEmojiIntoInput st emoji = whenComposer st (insertEmoji st emoji) >> closeDialog st
+insertEmojiIntoInput st emoji =
+    promptStillHere st (whenComposer st (insertEmoji st emoji)) >> closeDialog st
 
 insertEmoji :: AppState -> String -> IO ()
 insertEmoji st emoji = do

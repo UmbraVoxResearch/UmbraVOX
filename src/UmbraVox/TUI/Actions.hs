@@ -7,18 +7,19 @@ module UmbraVox.TUI.Actions
     , startNewConn, showHelp, showAbout, startSettings, startBrowse
     , startVerify, startKeysView, openRegenKeyDialog, regenIdentityKey
       -- * Contact management
-    , renameContact, selectLast, adjustContactScroll
+    , renameContact, adjustContactScroll
       -- * App lifecycle
     , quitApp, setStatus
     ) where
 
 import Control.Exception (catch, SomeException)
-import Control.Monad (when, unless, void)
+import Control.Monad (forM_, when, unless, void)
 import Data.IORef (readIORef, writeIORef, modifyIORef')
 import qualified Data.Map.Strict as Map
 import System.IO (hFlush, stdout, stdin, hSetBuffering, hSetEcho, BufferMode(..))
 import System.Process (readProcess)
 import UmbraVox.TUI.Types
+import UmbraVox.TUI.Draft (dropDrafts, syncComposer)
 import UmbraVox.TUI.Render (clearScreen, goto, showCursor)
 import UmbraVox.TUI.Handshake (genIdentity)
 import UmbraVox.TUI.RuntimeEvent (RuntimeEvent(..), applyRuntimeEvents)
@@ -72,6 +73,7 @@ regenIdentityKey st = do
     writeIORef (cfgIdentity (asConfig st)) (Just ik)
     -- Clear all existing sessions since the old identity is gone
     writeIORef (cfgSessions (asConfig st)) mempty
+    dropDrafts st
     writeIORef (asDialogMode st) Nothing
     writeIORef (asDialogScroll st) 0
     writeIORef (asRegenCheckbox st) False
@@ -81,27 +83,17 @@ regenIdentityKey st = do
 
 renameContact :: AppState -> IO ()
 renameContact st = do
-    sessions <- readIORef (cfgSessions (asConfig st))
-    sel <- readIORef (asSelected st)
-    let entries = Map.toList sessions
-    when (sel < length entries) $ do
-        let (sid, si) = entries !! sel
+    row <- syncComposer st
+    forM_ row $ \(sid, si) -> do
+        writeIORef (asDialogBuf st) ""
         applyRuntimeEvents st
-            [ EventSetInput ""
-            , EventSetDialog (Just (DlgPrompt ("Rename: " ++ siPeerName si) $ \val ->
+            [ EventSetDialog (Just (DlgPrompt ("Rename: " ++ siPeerName si) $ \val ->
                 unless (null val) $ do
                     let si' = si { siPeerName = val }
                     modifyIORef' (cfgSessions (asConfig st)) (Map.insert sid si')
                     setStatus st ("Renamed to: " ++ val)
                 ))
             ]
-
-selectLast :: AppState -> IO ()
-selectLast st = do
-    n <- Map.size <$> readIORef (cfgSessions (asConfig st))
-    writeIORef (asSelected st) (max 0 (n-1))
-    writeIORef (asFocus st) ChatPane
-    writeIORef (asChatScroll st) 0
 
 adjustContactScroll :: AppState -> Int -> IO ()
 adjustContactScroll st visRows = do
@@ -131,6 +123,7 @@ quitApp st = do
     modifyIORef' (cfgLockGeneration cfg) (+ 1)
     _ <- shutdownNetworking cfg "Session closed: quit"
     _ <- releaseSecrets cfg
+    dropDrafts st
     logEvent cfg "app.quit" [("result", "quit")]
     -- Restore terminal to sane state before exiting
     clearScreen; goto 1 1; showCursor

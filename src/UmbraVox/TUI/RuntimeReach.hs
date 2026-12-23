@@ -68,7 +68,7 @@ import UmbraVox.TUI.Actions.Session (abortDirectDials)
 import UmbraVox.TUI.Requests (closeAllRequests, closeRequestsFor)
 import UmbraVox.TUI.RuntimeEvent (RuntimeEvent(..), applyRuntimeEvents)
 import UmbraVox.TUI.RuntimeNetwork
-    ( connectToContact, getOrCreateIdentity, startDHTParticipation, startPresenceSync
+    ( redialContact, getOrCreateIdentity, startDHTParticipation, startPresenceSync
     , stopDHTParticipation, stopPresenceSync, syncListener )
 import UmbraVox.TUI.RuntimeRelay (ensureRelayRuntime, nudgeRelayRuntime, stopRelayRuntime)
 import UmbraVox.TUI.RuntimeSettings (restartMDNS, stopMDNSManager)
@@ -177,7 +177,7 @@ setPrivacyFor persist st policy relayOnly = do
                 , ("closed", show (requestsClosed + closed)) ]
             -- Reconnect the contacts of the closed sessions by relay; each
             -- reports its own outcome in the status line.
-            forM_ reconnect (connectToContact st . Fingerprint)
+            forM_ reconnect (redialContact st . Fingerprint)
             pure (Right (requestsClosed + closed, failedNote saved))
 
 -- | Whether a request policy takes requests at all.

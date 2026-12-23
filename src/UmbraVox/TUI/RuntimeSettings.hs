@@ -16,10 +16,9 @@ module UmbraVox.TUI.RuntimeSettings
 
 import Control.Concurrent (threadDelay, forkIO)
 import Control.Exception (SomeException, bracket, catch)
-import Control.Monad (forever, when)
+import Control.Monad (forM_, forever, when)
 import Data.ByteString (ByteString)
 import Data.IORef (IORef, readIORef, writeIORef, modifyIORef')
-import qualified Data.Map.Strict as Map
 import UmbraVox.App.DisplayName (checkDisplayName, keepDisplayName)
 import UmbraVox.App.Defaults (mdnsPollIntervalUs)
 import UmbraVox.App.RuntimeLog (logEvent)
@@ -34,6 +33,7 @@ import UmbraVox.Network.MDNS (startMDNS, stopMDNS, getDiscoveredPeers)
 import UmbraVox.Storage.Anthony (clearConversation, closeDB, pruneMessages)
 import UmbraVox.TUI.RuntimeEvent (RuntimeEvent(..), applyRuntimeEvents)
 import UmbraVox.TUI.Types
+import UmbraVox.TUI.Draft (syncComposer)
 
 emitStatus :: AppState -> String -> IO ()
 emitStatus st msg = applyRuntimeEvents st [EventSetStatus msg]
@@ -207,18 +207,8 @@ clearSelectedHistoryConfirmed :: AppState -> IO ()
 clearSelectedHistoryConfirmed st = do
     let cfg = asConfig st
     mDb <- readIORef (cfgAnthonyDB cfg)
-    sel <- readIORef (asSelected st)
-    case mDb of
-        Just db -> do
-            sessions <- readIORef (cfgSessions cfg)
-            let entries = Map.toList sessions
-            when (sel < length entries) $ do
-                let (sid, _) = entries !! sel
-                clearConversation db sid
-        Nothing -> pure ()
-    sessions <- readIORef (cfgSessions cfg)
-    let entries = Map.toList sessions
-    when (sel < length entries) $ do
-        let (_, si) = entries !! sel
+    row <- syncComposer st
+    forM_ row $ \(sid, si) -> do
+        mapM_ (`clearConversation` sid) mDb
         writeIORef (siHistory si) []
-        logEvent cfg "history.clear" [("selected_index", show sel)]
+        logEvent cfg "history.clear" [("session_id", show sid)]

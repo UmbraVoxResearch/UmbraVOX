@@ -335,6 +335,8 @@ runUi flags = do
                              <*> newIORef 0        -- asEmojiPage
                              <*> newIORef ""       -- asEmojiSearch
                              <*> newIORef 0        -- asEmojiCategory
+                             <*> newIORef emptyComposer
+                             <*> newIORef []       -- asArrivals
     -- identity already initialized by initCoreRuntime above
     when debugLogging $ logEvent cfg "app.start" []
     -- The stored settings, switches and relays, then the run-only options,

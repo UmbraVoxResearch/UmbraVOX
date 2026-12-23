@@ -3,8 +3,8 @@
 module Test.Hardening.TCP (runTests) where
 
 import Control.Concurrent (ThreadId, forkIO, killThread, threadDelay)
-import Control.Monad (replicateM_, void)
-import Control.Concurrent.MVar (MVar, newEmptyMVar, putMVar, takeMVar)
+import Control.Monad (forM, forM_, replicateM_, void)
+import Control.Concurrent.MVar (MVar, newEmptyMVar, putMVar, takeMVar, withMVar)
 import Control.Exception (IOException, SomeException, catch, finally, try)
 import Data.Either (isLeft, isRight)
 import Data.Bits ((.&.))
@@ -233,9 +233,10 @@ testTUIUtf8Runtime = do
 testTUIRuntimeLogging :: IO Bool
 testTUIRuntimeLogging = do
     let logPath = "build/test-runtime-events.log"
+    -- One file for each of the two apps: each has its own log lock.
+    let bobLog = logPath ++ ".bob"
     createDirectoryIfMissing True "build"
-    exists <- doesFileExist logPath
-    whenExists exists (removeFile logPath)
+    forM_ [logPath, bobLog] $ \path -> doesFileExist path >>= \e -> whenExists e (removeFile path)
     alice <- mkTestState
     bob <- mkTestState
     -- Disable ephemeral mode so runtime logging can write to disk
@@ -244,7 +245,7 @@ testTUIRuntimeLogging = do
     writeIORef (cfgDebugLogging (asConfig alice)) True
     writeIORef (cfgDebugLogging (asConfig bob)) True
     writeIORef (cfgDebugLogPath (asConfig alice)) logPath
-    writeIORef (cfgDebugLogPath (asConfig bob)) logPath
+    writeIORef (cfgDebugLogPath (asConfig bob)) bobLog
     aliceIk <- genIdentity
     bobIk <- genIdentity
     writeIORef (cfgIdentity (asConfig alice)) (Just aliceIk)
@@ -272,14 +273,14 @@ testTUIRuntimeLogging = do
         sendCurrentMessage alice
         _ <- waitForHistoryLine bob "Peer: log-from-alice" 5000
         logExists <- waitForFile logPath 5000
-        logReady <- waitForLogEvents logPath
+        logReady <- waitForLogEvents [(alice, logPath), (bob, bobLog)]
             [ "session.established.remote"
             , "message.send"
             , "message.recv"
             ]
             5000
         permsOk <- logFilePrivate logPath
-        redactionOk <- runtimeLogRedactionOk logPath
+        redactionOk <- runtimeLogRedactionOk [(alice, logPath), (bob, bobLog)]
         okConnectedAlice <- assertEq "tui runtime log alice connected" True connectedAlice
         okConnectedBob <- assertEq "tui runtime log bob connected" True connectedBob
         okLogExists <- assertEq "tui runtime log file exists" True logExists
@@ -294,9 +295,10 @@ testTUIRuntimeLogging = do
 testTUIRuntimeLoggingFallbackProgress :: IO Bool
 testTUIRuntimeLoggingFallbackProgress = do
     let logPath = "build/test-runtime-fallback-events.log"
+    -- One file for each of the two apps: each has its own log lock.
+    let bobLog = logPath ++ ".bob"
     createDirectoryIfMissing True "build"
-    exists <- doesFileExist logPath
-    whenExists exists (removeFile logPath)
+    forM_ [logPath, bobLog] $ \path -> doesFileExist path >>= \e -> whenExists e (removeFile path)
     -- Find a suitable port for alice: the first bindable port in the default
     -- fallback list, plus acquire blocker sockets on all preceding default
     -- ports so the fallback scan reaches alice's port.
@@ -315,7 +317,7 @@ testTUIRuntimeLoggingFallbackProgress = do
             writeIORef (cfgDebugLogging (asConfig alice)) True
             writeIORef (cfgDebugLogging (asConfig bob)) True
             writeIORef (cfgDebugLogPath (asConfig alice)) logPath
-            writeIORef (cfgDebugLogPath (asConfig bob)) logPath
+            writeIORef (cfgDebugLogPath (asConfig bob)) bobLog
             aliceIk <- genIdentity
             bobIk <- genIdentity
             writeIORef (cfgIdentity (asConfig alice)) (Just aliceIk)
@@ -338,13 +340,13 @@ testTUIRuntimeLoggingFallbackProgress = do
                 connectedAlice <- waitForSessionCount alice 1 5000
                 connectedBob <- waitForSessionCount bob 1 5000
                 finalStatus <- waitForStatusLine bob "Connected #" 5000
-                logReady <- waitForLogEvents logPath
+                logReady <- waitForLogEvents [(alice, logPath), (bob, bobLog)]
                     [ "transport.connect.attempt_defaults"
                     , "transport.connect.try_port"
                     , "session.established.remote"
                     ]
                     5000
-                redactionOk <- runtimeLogRedactionOk logPath
+                redactionOk <- runtimeLogRedactionOk [(alice, logPath), (bob, bobLog)]
                 let expectedEndpoint = "127.0.0.1:" ++ show alicePort
                 okConnectedAlice <- assertEq "tui runtime fallback alice connected" True connectedAlice
                 okConnectedBob <- assertEq "tui runtime fallback bob connected" True connectedBob
@@ -543,9 +545,9 @@ logFilePrivate path = do
                 otherClear = mode .&. otherModes == 0
             pure (ownerOk && groupClear && otherClear)
 
-runtimeLogRedactionOk :: FilePath -> IO Bool
-runtimeLogRedactionOk path = do
-    contents <- readFile path
+runtimeLogRedactionOk :: [(AppState, FilePath)] -> IO Bool
+runtimeLogRedactionOk logs = do
+    contents <- readLogs logs
     let hasRedactedPeer = "peer=\"[redacted]\"" `isInfixOf` contents
         hasRedactedPort = "port=\"[redacted]\"" `isInfixOf` contents
         leaksHost = "127.0.0.1" `isInfixOf` contents
@@ -609,23 +611,23 @@ whenExists :: Bool -> IO () -> IO ()
 whenExists True action = action
 whenExists False _ = pure ()
 
-waitForLogEvents :: FilePath -> [String] -> Int -> IO Bool
-waitForLogEvents path needles timeoutMs
-    | timeoutMs <= 0 = checkLogFile path needles
-    | otherwise = do
-        found <- checkLogFile path needles
-        if found
-            then pure True
-            else threadDelay 10000 >> waitForLogEvents path needles (timeoutMs - 10)
+waitForLogEvents :: [(AppState, FilePath)] -> [String] -> Int -> IO Bool
+waitForLogEvents logs needles timeoutMs = do
+    contents <- readLogs logs
+    let found = all (`isInfixOf` contents) needles
+    if found || timeoutMs <= 0
+        then pure found
+        else threadDelay 10000 >> waitForLogEvents logs needles (timeoutMs - 10)
 
-checkLogFile :: FilePath -> [String] -> IO Bool
-checkLogFile path needles = do
-    exists <- doesFileExist path
-    if not exists
-        then pure False
-        else do
-            contents <- readFile path
-            pure (all (`isInfixOf` contents) needles)
+-- | The logs as they stand.  GHC refuses a file that is open for reading
+-- and writing at once, so each is read under its writer's lock and in full
+-- (a lazy read kept the handle open and the next line or read failed with
+-- "resource busy").
+readLogs :: [(AppState, FilePath)] -> IO String
+readLogs logs = fmap concat . forM logs $ \(st, path) ->
+    withMVar (cfgLogLock (asConfig st)) $ \_ -> do
+        exists <- doesFileExist path
+        if exists then BC.unpack <$> BS.readFile path else pure ""
 
 -- | Default ports used by the UmbraVOX port-fallback scan.
 -- Must match Protocol.Encoding.defaultPorts.

@@ -5,9 +5,8 @@ module UmbraVox.TUI.Actions.Export
     ) where
 
 import qualified Data.ByteString as BS
-import Data.IORef (readIORef, modifyIORef')
+import Data.IORef (readIORef, writeIORef, modifyIORef')
 import Data.List (isPrefixOf)
-import qualified Data.Map.Strict as Map
 import System.Directory (doesFileExist, canonicalizePath, getHomeDirectory)
 import System.IO (hPutStrLn, stderr)
 #ifdef mingw32_HOST_OS
@@ -17,6 +16,7 @@ import System.Posix.Files (ownerReadMode, ownerWriteMode, setFileMode, unionFile
 #endif
 import UmbraVox.BuildProfile (BuildPluginId(..), pluginEnabled, pluginUnavailableStatus)
 import UmbraVox.TUI.Types
+import UmbraVox.TUI.Draft (syncComposer)
 import UmbraVox.Crypto.BIP39 (generatePassphrase)
 import UmbraVox.Crypto.Export (encryptExport, decryptExport)
 import UmbraVox.Protocol.UTF8 (encodeStringUtf8, decodeUtf8String)
@@ -31,9 +31,9 @@ startExport st = do
             mSel <- selectedSession st
             case mSel of
               Just _ -> do
+                writeIORef (asDialogBuf st) ""
                 applyRuntimeEvents st
-                    [ EventSetInput ""
-                    , EventSetDialog (Just (DlgPrompt "Export path (or 'import')" $ \val ->
+                    [ EventSetDialog (Just (DlgPrompt "Export path (or 'import')" $ \val ->
                         if val == "import" then startImport st
                         else exportToPath st val))
                     ]
@@ -52,8 +52,7 @@ exportToPath st path = do
             case contained of
               Left err   -> setStatusLocal st err
               Right canon -> applyRuntimeEvents st
-                [ EventSetInput ""
-                , EventSetDialog (Just (DlgPrompt "Password (empty=BIP39)" $ \pw -> do
+                [ EventSetDialog (Just (DlgPrompt "Password (empty=BIP39)" $ \pw -> do
                     password <- if null pw then do
                         phrase <- generatePassphrase 6
                         -- M35-R8-B01: Print to stderr so the user can record
@@ -89,9 +88,9 @@ startImport st = do
             case mSel of
               Nothing -> setStatusLocal st "No contact selected"
               Just _ -> do
+                writeIORef (asDialogBuf st) ""
                 applyRuntimeEvents st
-                    [ EventSetInput ""
-                    , EventSetDialog (Just (DlgPrompt "Import file path" $ \path -> do
+                    [ EventSetDialog (Just (DlgPrompt "Import file path" $ \path -> do
                         exists <- doesFileExist path
                         -- M40.2: Require the import path to stay under $HOME or CWD.
                         contained <- resolveContainedPath path
@@ -100,8 +99,7 @@ startImport st = do
                           (_, Left err)    -> setStatusLocal st err
                           (_, Right canon) ->
                             applyRuntimeEvents st
-                                [ EventSetInput ""
-                                , EventSetDialog (Just (DlgPrompt "Import password" $ \pw -> do
+                                [ EventSetDialog (Just (DlgPrompt "Import password" $ \pw -> do
                                     blob <- BS.readFile canon
                                     mPlaintext <- decryptExport (encodeStringUtf8 pw) blob
                                     case mPlaintext of
@@ -153,11 +151,4 @@ setStatusLocal :: AppState -> String -> IO ()
 setStatusLocal st msg = applyRuntimeEvents st [EventSetStatus msg]
 
 selectedSession :: AppState -> IO (Maybe (SessionId, SessionInfo))
-selectedSession st = do
-    sessions <- readIORef (cfgSessions (asConfig st))
-    sel <- readIORef (asSelected st)
-    let entries = Map.toList sessions
-    pure $
-        if sel >= 0 && sel < length entries
-            then Just (entries !! sel)
-            else Nothing
+selectedSession = syncComposer
