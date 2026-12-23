@@ -12,6 +12,7 @@
 -- or ignores it (closed).  Nothing is accepted automatically.
 module UmbraVox.TUI.Requests
     ( registerRequest
+    , registerRequestSince
     , acceptRequest
     , blockRequest
     , ignoreRequest
@@ -37,14 +38,21 @@ import UmbraVox.Identity.Store
     (BlockedKey(..), ContactState(..), StoredContact(..), identityStoreBlock)
 import UmbraVox.Network.TransportClass (AnyTransport)
 import UmbraVox.App.Delivery (release)
-import UmbraVox.TUI.Actions.Session (addRequestSession, sendAcceptNotice, sendRelayNotice, startAcks)
+import UmbraVox.TUI.Actions.Session (addRequestSince, sendAcceptNotice, sendRelayNotice, startAcks)
 import UmbraVox.TUI.Types
 
 -- | Register a request and close it when its lifetime ends unanswered.
 registerRequest :: AppConfig -> AnyTransport -> ChatSession -> String -> (SessionInfo -> PendingRequest)
                 -> IO SessionId
 registerRequest cfg t session peerName mkRequest = do
-    sid <- addRequestSession cfg t session peerName mkRequest
+    g <- networkEpoch cfg
+    registerRequestSince g cfg t session peerName mkRequest
+
+-- | 'registerRequest' for a connection that began under generation @g@.
+registerRequestSince :: Int -> AppConfig -> AnyTransport -> ChatSession -> String
+                     -> (SessionInfo -> PendingRequest) -> IO SessionId
+registerRequestSince g cfg t session peerName mkRequest = do
+    sid <- addRequestSince g cfg t session peerName mkRequest
     void . forkIO $ do
         threadDelay (requestLifetimeSeconds * 1000000)
         r <- takeRequest cfg sid
@@ -86,7 +94,7 @@ acceptRequest cfg sid = do
                         taken <- Map.member sid <$> readIORef (cfgSessions cfg)
                         unless taken $ atomicModifyIORef' (cfgSessionPeers cfg) (\m -> (Map.delete sid m, ()))
                         closeRequestSession r
-                        pure (Left "locked meanwhile: the request was closed")
+                        pure (Left "locked or identity reset meanwhile: the request was closed")
   where
     accepted r = do
         -- In this order: the requester takes our relays only

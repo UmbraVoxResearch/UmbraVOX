@@ -5,7 +5,7 @@ module UmbraVox.TUI.Actions
     , module UmbraVox.TUI.Actions.Export
       -- * Dialog openers
     , startNewConn, showHelp, showAbout, startSettings
-    , startVerify, startKeysView, openRegenKeyDialog, regenIdentityKey
+    , startVerify, startKeysView, openRegenKeyDialog
       -- * Contact management
     , renameContact, adjustContactScroll
       -- * App lifecycle
@@ -63,18 +63,6 @@ openRegenKeyDialog :: AppState -> IO ()
 openRegenKeyDialog st = do
     writeIORef (asRegenCheckbox st) False
     applyRuntimeEvents st [EventSetDialog (Just DlgRegenKey)]
-
-regenIdentityKey :: AppState -> IO ()
-regenIdentityKey st = do
-    ik <- genIdentity
-    writeIORef (cfgIdentity (asConfig st)) (Just ik)
-    -- Clear all existing sessions since the old identity is gone
-    writeIORef (cfgSessions (asConfig st)) mempty
-    dropDrafts st
-    writeIORef (asDialogMode st) Nothing
-    writeIORef (asDialogScroll st) 0
-    writeIORef (asRegenCheckbox st) False
-    setStatus st "Identity regenerated. All sessions cleared."
 
 -- Contact management ------------------------------------------------------
 

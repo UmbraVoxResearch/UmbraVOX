@@ -1,6 +1,6 @@
 -- SPDX-License-Identifier: Apache-2.0
 module UmbraVox.TUI.Actions.Session
-    ( addSession, addSessionFor, addRequestSession, sendRelayNotice, sendAcceptNotice
+    ( addSession, addSessionFor, addSessionSince, addRequestSession, addRequestSince, sendRelayNotice, sendAcceptNotice
     , addLoopbackSession, recvLoopTUI
     , directDialAllowed, refuseDirectInPenumbra
     , withDirectDial, abortDirectDials, DirectDialAborted(..)
@@ -28,7 +28,7 @@ import UmbraVox.App.Relays (offCallerIfLookup, usableRelays)
 import UmbraVox.App.RuntimeLog (logEvent)
 import UmbraVox.App.KnockKeys (isBlockedFingerprint)
 import UmbraVox.App.Shutdown
-    ( DirectDialAborted(..), abortDirectDials, lockedRefused, lockedSince, networkEpoch, refuseStale
+    ( DirectDialAborted(..), StaleWork(..), abortDirectDials, lockedRefused, lockedSince, networkEpoch, refuseStale
     , registerSession )
 import UmbraVox.Chat.OutboundQueue (newQueue, maxQueueDepth, maxMessageAge, drainQueue)
 import UmbraVox.TUI.Composer (rowBlock)
@@ -93,6 +93,13 @@ addSessionFor :: AppConfig -> AnyTransport -> ChatSession -> String -> Maybe BS.
               -> IO SessionId
 addSessionFor cfg t session peerName mFp = do
     g <- networkEpoch cfg
+    addSessionSince g cfg t session peerName mFp
+
+-- | 'addSessionFor' for a connection that began under lock generation @g@:
+-- after a lock or an identity reset since then it registers nothing.
+addSessionSince :: Int -> AppConfig -> AnyTransport -> ChatSession -> String -> Maybe BS.ByteString
+                -> IO SessionId
+addSessionSince g cfg t session peerName mFp = do
     -- Finding (security review 2026-12-17, H1): a handshake or dial that
     --   started before relay-only was turned on could finish after it and
     --   add a direct session, which relay-only forbids.
@@ -118,8 +125,9 @@ addSessionFor cfg t session peerName mFp = do
         killThread tid
         anyClose t `catch` \(_ :: SomeException) -> pure ()
         stale <- lockedSince cfg g
-        logEvent cfg "session.refused" [("reason", if stale then "locked" else "session number in use")]
-        throwIO (userError lockedRefused)
+        logEvent cfg "session.refused" [("reason", if stale then "lock or reset" else "session number in use")]
+        locked <- readIORef (cfgLocked cfg)
+        if stale && not locked then throwIO StaleWork else throwIO (userError lockedRefused)
     -- A block that ran since the check above takes the session out again.
     refuseBlockedPeer cfg t mFp `onException` do
         atomicModifyIORef' (cfgSessions cfg) (\m -> (Map.delete sid m, ()))
@@ -174,6 +182,12 @@ addRequestSession :: AppConfig -> AnyTransport -> ChatSession -> String -> (Sess
                   -> IO SessionId
 addRequestSession cfg t session peerName mkRequest = do
     g <- networkEpoch cfg
+    addRequestSince g cfg t session peerName mkRequest
+
+-- | 'addRequestSession' for a connection that began under generation @g@.
+addRequestSince :: Int -> AppConfig -> AnyTransport -> ChatSession -> String -> (SessionInfo -> PendingRequest)
+                -> IO SessionId
+addRequestSince g cfg t session peerName mkRequest = do
     refuseDirectInPenumbra cfg t peerName
     sid <- atomicModifyIORef' (cfgNextId cfg) (\n -> (n + 1, n))
     ref <- newIORef session; histRef <- newIORef []; stRef <- newIORef Online

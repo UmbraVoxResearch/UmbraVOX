@@ -92,8 +92,8 @@ import UmbraVox.Protocol.Handshake
     , handshakeInitiatorTo, handshakeResponderWith )
 import UmbraVox.Protocol.Knock (cardKnockEntry)
 import UmbraVox.TUI.Draft (announceSession)
-import UmbraVox.TUI.Actions.Session (addSessionFor, sendRelayNotice)
-import UmbraVox.TUI.Requests (registerRequest)
+import UmbraVox.TUI.Actions.Session (addSessionSince, sendRelayNotice)
+import UmbraVox.TUI.Requests (registerRequestSince)
 import UmbraVox.TUI.RuntimeEvent (RuntimeEvent(..), applyRuntimeEvents)
 import UmbraVox.TUI.Types
 
@@ -118,8 +118,8 @@ tuiCallbacks st = do
     pure ListenerCallbacks
         { lcOnStatus     = \m -> whenCurrent (emitStatus st m)
         , lcOnNewSession = whenCurrent . announceSession st Nothing
-        , lcAddSession   = \c t s n fp -> stale t >> addSessionFor c t s n fp
-        , lcAddRequest   = \c t s n mk -> stale t >> registerRequest c t s n mk
+        , lcAddSession   = \c t s n fp -> stale t >> addSessionSince g c t s n fp
+        , lcAddRequest   = \c t s n mk -> stale t >> registerRequestSince g c t s n mk
         }
 
 -- | Bound on the chat handshake through a circuit: a relay or peer that
@@ -501,7 +501,7 @@ acceptContactRelayed st ik c t = do
         Just (Right session) -> do
             let name = fromMaybe (shortFingerprint (scFingerprint c)) (scName c)
             refuseStale (asConfig st) g t
-            sid <- addSessionFor (asConfig st) t session name (Just (fpBytes (scFingerprint c)))
+            sid <- addSessionSince g (asConfig st) t session name (Just (fpBytes (scFingerprint c)))
             -- As an inbound direct session (the listener's lcOnNewSession).
             announceSession st Nothing sid
             emitStatus st ("Session #" ++ show sid ++ " with "
@@ -582,7 +582,7 @@ joinViaRelaysNoting note st ik fp cap relays = do
         Left why -> pure (Left why)
         Right (t, session, lbl) -> do
             refuseStale cfg g t
-            sid <- addSessionFor cfg t session lbl (Just fpb)
+            sid <- addSessionSince g cfg t session lbl (Just fpb)
             pure (Right (lbl, sid))
 
 -- | Reach the owner of a contact card through a relay (A5, 2026-12-19):
@@ -608,7 +608,7 @@ joinCardViaRelays st ik card fp relays note = do
                 Left why -> pure (Left why)
                 Right (t, session, lbl) -> do
                     refuseStale cfg g t
-                    sid <- addSessionFor cfg t session lbl (Just fpb)
+                    sid <- addSessionSince g cfg t session lbl (Just fpb)
                     pure (Right (lbl, sid))
 
 -- | A handshake whose failure is also told to @note@.

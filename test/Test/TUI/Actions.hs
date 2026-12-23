@@ -27,7 +27,10 @@ import UmbraVox.TUI.Actions.Export (startExport, exportToPath, startImport)
 import UmbraVox.TUI.Actions.Session
     ( addLoopbackSession, addRequestSession, addSecureNotes, addSession, addSessionFor, recvLoopTUI
     , sendCurrentMessage, sendToSession )
+import UmbraVox.Network.Listener (ListenerCallbacks(..))
 import UmbraVox.TUI.Draft (selectSession, syncComposer)
+import UmbraVox.TUI.RuntimeLock (resetIdentityKey)
+import UmbraVox.TUI.RuntimeRelay (tuiCallbacks)
 import UmbraVox.TUI.Handshake (genIdentity)
 import UmbraVox.TUI.Types
 
@@ -48,6 +51,8 @@ runTests = do
         , testConcurrentRegister
         , testDuplicateRequest
         , testHistoryUnderThreads
+        , testResetRefusesEarlier
+        , testResetClosesRequests
         ]
     pure (and results)
 
@@ -356,3 +361,46 @@ testHistoryUnderThreads = do
     -- 20000 failed frames, the disconnect banner and the other thread's lines.
     others <- readIORef written
     assertEq "race: history entries" (20001 + others) . length =<< readIORef hist
+
+------------------------------------------------------------------------
+-- Identity reset
+------------------------------------------------------------------------
+
+-- | Notes that it was closed.  Its peer sends nothing and stays.
+data Closer = Closer (IORef Bool) (MVar ())
+
+instance TransportHandle Closer where
+    thSend _ _ = pure ()
+    thRecv (Closer _ quiet) _ = BS.empty <$ takeMVar quiet
+    thClose (Closer ref _) = writeIORef ref True
+    thInfo _ = "closer"
+
+-- | A connection the listener began before the reset registers nothing.
+testResetRefusesEarlier :: IO Bool
+testResetRefusesEarlier = do
+    st <- mkTestState
+    let cfg = asConfig st
+    cs <- chatSession
+    cbs <- tuiCallbacks st
+    resetIdentityKey st
+    closed <- newIORef False
+    quiet <- newEmptyMVar
+    r <- try (lcAddSession cbs cfg (AnyTransport (Closer closed quiet)) cs "peer" Nothing)
+    n <- Map.size <$> readIORef (cfgSessions cfg)
+    wasClosed <- readIORef closed
+    assertEq "reset: a handshake begun before registers nothing, its transport closed" (True, 0, True)
+        (either (\(_ :: SomeException) -> True) (const False) r, n, wasClosed)
+
+testResetClosesRequests :: IO Bool
+testResetClosesRequests = do
+    st <- mkTestState
+    let cfg = asConfig st
+    cs <- chatSession
+    closed <- newIORef False
+    quiet <- newEmptyMVar
+    _ <- addRequestSession cfg (AnyTransport (Closer closed quiet)) cs "peer"
+            (\si -> PendingRequest (BS.replicate 32 7) (BS.replicate 32 8) "peer" 0 False False si)
+    resetIdentityKey st
+    n <- Map.size <$> readIORef (cfgRequests cfg)
+    wasClosed <- readIORef closed
+    assertEq "reset: a pending request does not survive" (0, True) (n, wasClosed)

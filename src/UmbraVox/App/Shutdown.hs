@@ -231,7 +231,8 @@ data DirectDialAborted = DirectDialAborted
 
 instance Show DirectDialAborted where
     show DirectDialAborted =
-        "relay-only was turned on, the user went offline or locked: the direct connection was aborted"
+        "relay-only was turned on, the user went offline, locked or reset the identity: \
+        \the direct connection was aborted"
 
 instance Exception DirectDialAborted
 
@@ -313,7 +314,7 @@ registerSession cfg g sid si = do
 -- | Shown (and thrown) when a connection that began before the lock would
 -- register after it.
 staleRefused :: String
-staleRefused = "Ignored: the client was locked while this connection was in progress"
+staleRefused = "Ignored: the client was locked or its identity reset while this connection was in progress"
 
 -- | Shown when a command needs the unlocked identity while locked.
 lockedRefused :: String

@@ -41,11 +41,10 @@ import UmbraVox.TUI.RuntimeBootstrap (noticeExpiry)
 import Control.Monad (unless, void, when)
 import qualified Data.ByteString.Char8 as C8
 import Data.IORef (modifyIORef', readIORef, writeIORef)
-import qualified Data.Map.Strict as Map
 import UmbraVox.App.RuntimeLog (logEvent)
 import UmbraVox.App.Shutdown
-    ( ShutdownReport(..), closeTaken, releaseSecrets, shutdownNetworking, takeSessions, wipeIdentity
-    , wipeStore )
+    ( ShutdownReport(..), abortDirectDials, closeRequestsWhere, closeTaken, releaseSecrets
+    , shutdownNetworking, takeSessions, wipeIdentity, wipeStore )
 import UmbraVox.App.Startup (identityStorePathFromOptions, reopenIdentityStore)
 import UmbraVox.Crypto.SecureBytes (fromByteString, zeroAndFree)
 import UmbraVox.Identity.Store
@@ -57,6 +56,7 @@ import UmbraVox.TUI.RuntimeNetwork
     ( startDHTParticipation, stopDHTParticipation, syncListener )
 import UmbraVox.TUI.RuntimeReach (resumeNetworking)
 import UmbraVox.TUI.RuntimeRelay (restartRelayRuntime)
+import UmbraVox.TUI.RuntimeSettings (restartMDNS)
 import UmbraVox.TUI.StartupPrivacy (applyStartupPrivacy, startupEnvFromProcess)
 import UmbraVox.TUI.Types
 import UmbraVox.TUI.ChatWrap (emptyPaneCache)
@@ -250,9 +250,14 @@ resetIdentityKey st = do
             maybe (pure ()) wipeIdentity mOld
             writeIORef (cfgIdentity cfg) (Just newIk)
             maybe (pure ()) (\s' -> writeIORef (cfgIdentityStore cfg) (Just s')) mStore'
+            -- After the new identity, before anything is closed: work that
+            -- reads the new generation sees the new identity, and work
+            -- begun earlier registers nothing.
+            modifyIORef' (cfgLockGeneration cfg) (+ 1)
+            _ <- abortDirectDials cfg
             taken <- takeSessions cfg (\_ _ -> True)
             closeTaken "Session closed: identity reset" taken
-            writeIORef (cfgSessions cfg) Map.empty
+            _ <- closeRequestsWhere cfg (const True)
             dropDrafts st
             closeListener cfg
             _ <- syncListener st "reset"
@@ -261,6 +266,9 @@ resetIdentityKey st = do
                 stopDHTParticipation st
                 void (startDHTParticipation st)
             restartRelayRuntime st newIk
+            -- Nearby discovery starts again with a new random ID.
+            mdnsOn <- readIORef (cfgMDNSEnabled cfg)
+            when mdnsOn (restartMDNS st)
             logEvent cfg "identity.reset" [("result", "ok")]
             writeIORef (asDialogMode st) Nothing
             writeIORef (asDialogScroll st) 0

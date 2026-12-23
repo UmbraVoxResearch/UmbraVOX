@@ -114,11 +114,10 @@ import UmbraVox.Network.ProviderRuntime
     )
 import UmbraVox.Network.TransportClass (AnyTransport, anyClose, anyInfo)
 import UmbraVox.Protocol.Encoding (defaultPorts, parseHostPort, renderHostPort)
-import UmbraVox.TUI.Actions (addSession)
 import UmbraVox.TUI.Draft (announceSession, askedNow)
 import UmbraVox.App.Startup (addPendingContact)
 import qualified UmbraVox.Chat.Contacts as Contacts
-import UmbraVox.TUI.Actions.Session (addSessionFor, directDialAllowed, withDirectDial)
+import UmbraVox.TUI.Actions.Session (addSessionSince, directDialAllowed, withDirectDial)
 import UmbraVox.Network.LiveRelay.Protocol (RelayEntry(..))
 import UmbraVox.App.KnockKeys (addressOwners, isBlockedFingerprint, knockTargetFor, knockTargetOf)
 import UmbraVox.TUI.IdentityWarning
@@ -464,7 +463,7 @@ cardDirect st asked card fp g mismatches deadline = go Nothing
         withDirectDial cfg open h (connectWithProvider runtimeProvider h (fromIntegral p)) $ \at -> do
             ik <- getOrCreateIdentity cfg
             session <- boundedHandshake (handshakeInitiatorTo at ik target)
-            sid <- addSessionFor cfg at session (transportPeerLabel (anyInfo at)) (Just fpb)
+            sid <- addSessionSince g cfg at session (transportPeerLabel (anyInfo at)) (Just fpb)
             pure (sid, transportPeerLabel (anyInfo at))
     go lastErr [] = pure (Just (lastErr, []))
     go lastErr (e : es) = do
@@ -728,7 +727,7 @@ connectNearby st ident h port = do
                 mFp <- case peer of
                     Right (Fingerprint fpb) -> pure (Just fpb)
                     Left (ed, x) -> fst <$> trustOnFirstUse cfg h port ed x
-                sid <- addSessionFor cfg at session (transportPeerLabel (anyInfo at)) mFp
+                sid <- addSessionSince g cfg at session (transportPeerLabel (anyInfo at)) mFp
                 pure (sid, maybe "?" (shortFingerprint . Fingerprint) mFp)
             current <- epochCurrent cfg g
             when current $ do
@@ -811,7 +810,7 @@ connectAddress st h mPort = do
         (at, sid, note) <- withDirectDial cfg (requireDirect cfg) h connect $ \at -> do
             port <- readIORef portRef
             (session, mFp, note) <- dialAddress st g at ik h port
-            sid <- addSessionFor cfg at session (transportPeerLabel (anyInfo at)) mFp
+            sid <- addSessionSince g cfg at session (transportPeerLabel (anyInfo at)) mFp
             pure (at, sid, note)
         -- A lock since the dial began: nothing is shown (WF-09); the
         -- connection itself was refused where it registered.
@@ -1534,7 +1533,7 @@ dialContactAt st asked mismatches g fp deadline e rest = do
             maybe (handshakeInitiatorPinned at ik (Just fp)) (handshakeInitiatorTo at ik) mTarget
         let endpoint = transportPeerLabel (anyInfo at)
             Fingerprint fpb = fp
-        sid <- addSessionFor cfg at session endpoint (Just fpb)
+        sid <- addSessionSince g cfg at session endpoint (Just fpb)
         pure (sid, endpoint))
     current <- epochCurrent cfg g
     case r of
@@ -1615,8 +1614,10 @@ groupPeers st asked ik (p:ps) successes failures =
                 -- Group peers by address (post-MVP): pinned as a typed
                 -- address is; no trust on first use here.
                 g <- networkEpoch (asConfig st)
-                (session, _) <- dialAtAddress st g at ik h mPort Nothing
-                sid <- addSession (asConfig st) at session (transportPeerLabel (anyInfo at))
+                -- The identity of this generation, not the one of the batch.
+                now <- getOrCreateIdentity (asConfig st)
+                (session, _) <- dialAtAddress st g at now h mPort Nothing
+                sid <- addSessionSince g (asConfig st) at session (transportPeerLabel (anyInfo at)) Nothing
                 announceSession st asked sid
                 pure at
         groupPeers st asked ik ps (successes + 1) failures
