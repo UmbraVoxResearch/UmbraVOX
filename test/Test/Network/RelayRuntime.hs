@@ -8,9 +8,9 @@
 module Test.Network.RelayRuntime (runTests) where
 
 import Control.Concurrent (threadDelay)
-import Control.Exception (SomeException, catch, finally)
+import Control.Exception (SomeException, catch, finally, try)
 import qualified Data.ByteString as BS
-import Data.IORef (readIORef, writeIORef)
+import Data.IORef (modifyIORef', readIORef, writeIORef)
 import Data.List (isInfixOf)
 import qualified Data.Map.Strict as Map
 import System.Directory (createDirectoryIfMissing, removeFile)
@@ -18,6 +18,8 @@ import System.FilePath ((</>))
 
 import Test.TUI.Sim.Util (mkTestState)
 import Test.Util (assertEq, getProjectTmpDir, strToBS, withLoopback)
+import UmbraVox.App.Shutdown (isStaleWork)
+import UmbraVox.Identity.Card (parseContactCardURI)
 import UmbraVox.App.Startup (addPersistentContact, markPersistentContactVerified)
 import UmbraVox.Crypto.SecureBytes (fromByteString, toByteString)
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
@@ -63,7 +65,8 @@ runTests = withLoopback $ do
         ( map (`parkRetryDelayUs` 0) [0, 1, 5, 100]
         , map (`parkRetryDelayUs` 255) [0, 100] )
     g <- testCardSlot
-    pure (a && b && c && d && e && f && f2 && g)
+    h <- testStaleRelayWork
+    pure (a && b && c && d && e && f && f2 && g && h)
 
 -- | A contact verified while the relay runtime runs is parked for at once,
 -- not at the loop's next 60 s round (the reconcile nudge).
@@ -513,6 +516,87 @@ testCardSlot = do
         _ <- closeAllRequests (asConfig bobSt)
         stopRelayService svc
         threadDelay 100000
+
+-- | An identity reset moves the lock generation after it replaced the
+-- identity.  Work that holds the identity from before registers nothing:
+-- the parked slots (a contact's and the card's) and both ways of joining.
+testStaleRelayWork :: IO Bool
+testStaleRelayWork = do
+    alice <- genIdentity
+    bob <- genIdentity
+    carol <- genIdentity
+    mBob <- withStore "stale-bob" bob
+    mAlice <- withStore "stale-alice" alice
+    mCarol <- withStore "stale-carol" carol
+    mAliceFp <- fingerprintOf alice
+    mBobFp <- fingerprintOf bob
+    ident <- genNodeIdentity
+    rs <- newRelayServer ident RelayPublic defaultRelayLimits
+    started <- startRelayService rs 19495
+    case (mBob, mAlice, mCarol, mAliceFp, mBobFp, started) of
+        (Just bobSt, Just aliceSt, Just carolSt, Just aliceFp, Just bobFp, Right svc) -> do
+            let entry = RelayEntry "127.0.0.1" 19495 (niPublic ident)
+                bobCfg = asConfig bobSt
+                aliceCfg = asConfig aliceSt
+                carolCfg = asConfig carolSt
+                bump cfg = modifyIORef' (cfgLockGeneration cfg) (+ 1)
+                parkedAgain = waitFor 10000 ((== paddedSlotCount 2) . fst <$> relayCounts rs)
+            aliceSeed <- toByteString (ikEd25519Secret alice)
+            cap <- deriveInvitationCapability aliceSeed bobFp
+            okB <- addContact bobSt alice aliceFp cap
+            okA <- addContact aliceSt bob bobFp BS.empty
+            writeIORef (cfgRequestPolicy bobCfg) RequestsCard
+            writeIORef (cfgAdvertisedEndpoints bobCfg) []
+            mapM_ (\c -> writeIORef (cfgRelayEntries c) [entry]) [bobCfg, aliceCfg, carolCfg]
+            Just bobStore <- readIORef (cfgIdentityStore bobCfg)
+            uriOrErr <- contactCardURIFor bobSt bobStore False
+            mCard <- either (const (pure Nothing)) (parseContactCardURI . fst) uriOrErr
+            ensureRelayRuntime bobSt bob
+            let stop = do
+                    _ <- stopRelayRuntime bobCfg
+                    mapM_ closeSessions [bobSt, aliceSt, carolSt]
+                    _ <- closeAllRequests bobCfg
+                    stopRelayService svc
+                    threadDelay 100000
+            (`finally` stop) $ case (uriOrErr, mCard) of
+                (Right (uri, _), Just card) -> do
+                    parked <- parkedAgain
+                    -- Joining: the generation was read before the identity.
+                    gA <- readIORef (cfgLockGeneration aliceCfg)
+                    bump aliceCfg
+                    byContact <- try (joinViaRelaysNoting (\_ -> pure ()) aliceSt gA alice bobFp cap [entry])
+                    reparked <- parkedAgain
+                    gC <- readIORef (cfgLockGeneration carolCfg)
+                    bump carolCfg
+                    byCard <- try (joinCardViaRelays carolSt gC carol card bobFp [entry] (\_ -> pure ()))
+                    threadDelay 1500000
+                    joinedSessions <- (,) <$> sessionCount aliceSt <*> sessionCount carolSt
+                    closeSessions bobSt
+                    writeIORef (cfgSessions bobCfg) Map.empty
+                    _ <- closeAllRequests bobCfg
+                    reparked2 <- parkedAgain
+                    -- Parked: the workers started before the change.
+                    bump bobCfg
+                    _ <- try (joinViaRelays aliceSt alice bobFp cap [entry])
+                        :: IO (Either SomeException (Either String String))
+                    threadDelay 1500000
+                    nSessions <- sessionCount bobSt
+                    connectWithCard carolSt [] uri
+                    threadDelay 4000000
+                    nRequests <- Map.size <$> readIORef (cfgRequests bobCfg)
+                    checks <- sequence
+                        [ assertEq "stale: set up and parked" (True, True, True, True, True)
+                            (okB, okA, parked, reparked, reparked2)
+                        , assertEq "stale: joining with an identity from before registers nothing"
+                            (True, True, (0, 0)) (stale byContact, stale byCard, joinedSessions)
+                        , assertEq "stale: a slot parked before accepts no contact and no card request"
+                            (0, 0) (nSessions, nRequests) ]
+                    pure (and checks)
+                _ -> assertEq "stale: card" True False
+        _ -> assertEq "stale: setup (stores or relay on 19495)" True False
+  where
+    stale :: Either SomeException (Either String (String, SessionId)) -> Bool
+    stale = either isStaleWork (const False)
 
 -- | Poll the status line for a text, up to @ms@ milliseconds.
 waitForStatus :: AppState -> String -> Int -> IO String

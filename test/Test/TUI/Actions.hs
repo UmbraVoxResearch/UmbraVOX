@@ -6,8 +6,9 @@ module Test.TUI.Actions (runTests) where
 
 import Control.Concurrent (threadDelay)
 import Control.Concurrent.MVar (MVar, newEmptyMVar, newMVar, takeMVar)
-import Control.Exception (SomeException, evaluate, try)
+import Control.Exception (SomeException, evaluate, finally, try)
 import Control.Monad (forM, replicateM, unless)
+import System.Timeout (timeout)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as BC
 import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef, writeIORef)
@@ -21,17 +22,25 @@ import Test.TUI.Sim.Util
     (mkTestState, addTestContact, addTestSession, addTestSessionWithHistory, isDlgNothing, isDlgPrompt)
 import UmbraVox.Chat.Session (ChatSession, initChatSession)
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
+import UmbraVox.Crypto.Signal.DoubleRatchet (RatchetState(..))
+import UmbraVox.Crypto.SecureBytes (toByteString)
+import UmbraVox.Chat.Session (csRatchet)
+import UmbraVox.Identity.Store (identityStoreContacts)
+import UmbraVox.Network.Listener (closeListener)
+import UmbraVox.Network.ProviderRuntime (activeRuntimeProvider, connectWithProvider)
+import UmbraVox.Network.TransportClass (anyClose)
+import UmbraVox.TUI.RuntimeNetwork (startListenerIfNeeded)
 import UmbraVox.Identity.Pin (Fingerprint(..), identityFingerprint)
 import UmbraVox.Network.TransportClass (AnyTransport(..), TransportHandle(..))
 import UmbraVox.TUI.Actions.Export (startExport, exportToPath, startImport)
 import UmbraVox.TUI.Actions.Session
     ( addLoopbackSession, addRequestSession, addSecureNotes, addSession, addSessionFor, recvLoopTUI
-    , sendCurrentMessage, sendToSession )
+    , sendCurrentMessage, sendToSession, SendResult(..) )
 import UmbraVox.Network.Listener (ListenerCallbacks(..))
 import UmbraVox.TUI.Draft (selectSession, syncComposer)
 import UmbraVox.TUI.RuntimeLock (resetIdentityKey)
 import UmbraVox.TUI.RuntimeRelay (tuiCallbacks)
-import UmbraVox.TUI.Handshake (genIdentity)
+import UmbraVox.TUI.Handshake (KnockTarget(..), genIdentity, handshakeInitiatorTo)
 import UmbraVox.TUI.Types
 
 runTests :: IO Bool
@@ -53,6 +62,8 @@ runTests = do
         , testHistoryUnderThreads
         , testResetRefusesEarlier
         , testResetClosesRequests
+        , testResetRemovesConversations
+        , testStaleListenerStart
         ]
     pure (and results)
 
@@ -365,6 +376,88 @@ testHistoryUnderThreads = do
 ------------------------------------------------------------------------
 -- Identity reset
 ------------------------------------------------------------------------
+
+-- | A reset keeps no conversation: no entry, no ratchet key, no draft; the
+-- contacts stay.
+testResetRemovesConversations :: IO Bool
+testResetRemovesConversations = do
+    st <- mkTestState
+    let cfg = asConfig st
+    genIdentity >>= writeIORef (cfgIdentity cfg) . Just
+    peer <- genIdentity
+    contact <- addTestContact st peer
+    mFp <- identityFingerprint (ikEd25519Public peer) (ikX25519Public peer)
+    cs <- chatSession
+    sent <- newIORef []
+    never <- newEmptyMVar
+    case (contact, mFp) of
+        (True, Just (Fingerprint fp)) -> do
+            sid <- addSessionFor cfg (AnyTransport (Recorder sent never)) cs "peer" (Just fp)
+            addSecureNotes st
+            selectSession st sid
+            writeIORef (asInputBuf st) "half written"
+            rows <- Map.elems <$> readIORef (cfgSessions cfg)
+            contactsBefore <- storedContacts
+            zeroBefore <- mapM keysZero rows
+            resetIdentityKey st
+            left <- Map.size <$> readIORef (cfgSessions cfg)
+            peers <- Map.size <$> readIORef (cfgSessionPeers cfg)
+            queues <- Map.size <$> readIORef (cfgPendingPlain cfg)
+            zeroAfter <- mapM keysZero rows
+            contactsAfter <- storedContacts
+            shown <- syncComposer st
+            draft <- readIORef (asInputBuf st)
+            status <- readIORef (asStatusMsg st)
+            -- A send that still holds an old row uses no key.
+            before <- length <$> readIORef sent
+            results <- mapM (\si -> sendToSession (BS.replicate 32 0) si (BC.pack "late")) rows
+            after <- length <$> readIORef sent
+            a <- assertEq "reset: no entry of the old identity stays" (2, 0, 0, 0) (length rows, left, peers, queues)
+            b <- assertEq "reset: the ratchet keys are zero" ([False, False], [True, True]) (zeroBefore, zeroAfter)
+            c <- assertEq "reset: the contacts stay" (1, 1) (contactsBefore, contactsAfter)
+            d <- assertEq "reset: nothing is selected, the draft is gone" (True, "") (null shown, draft)
+            e <- assertEq "reset: the status says what happened"
+                "Identity reset: all conversations removed (notes too); contacts kept." status
+            f <- assertEq "reset: a later send on an old row writes nothing"
+                ([SendUnavailable, SendUnavailable], before) (results, after)
+            pure (a && b && c && d && e && f)
+          where
+            storedContacts = readIORef (cfgIdentityStore (asConfig st))
+                >>= maybe (pure 0) (fmap length . identityStoreContacts)
+        _ -> assertEq "reset: set up" True False
+
+keysZero :: SessionInfo -> IO Bool
+keysZero si = case siCrypto si of
+    BridgeCrypto _ -> pure True
+    RatchetCrypto ref -> do
+        rs <- csRatchet <$> readIORef ref
+        keys <- mapM toByteString [fst (rsDHSend rs), rsRootKey rs, rsSendChain rs, rsRecvChain rs]
+        pure (all (BS.all (== 0)) keys)
+
+-- | A listener started with an identity replaced since answers as the
+-- identity held now.
+testStaleListenerStart :: IO Bool
+testStaleListenerStart = do
+    bob <- mkTestState
+    let cfg = asConfig bob
+    old <- genIdentity
+    new <- genIdentity
+    alice <- genIdentity
+    writeIORef (cfgIdentity cfg) (Just new)
+    contact <- addTestContact bob alice
+    modifyIORef' (cfgLockGeneration cfg) (+ 1)
+    listening <- startListenerIfNeeded bob old 19496 "test"
+    mFp <- identityFingerprint (ikEd25519Public new) (ikX25519Public new)
+    case mFp of
+        Just fp -> (`finally` closeListener cfg) $ do
+            at <- connectWithProvider activeRuntimeProvider "127.0.0.1" 19496
+            let target = KnockTarget { ktFingerprint = fp, ktX25519 = ikX25519Public new
+                                     , ktSalt = BS.empty, ktCardToken = BS.empty }
+            r <- try (timeout 5000000 (handshakeInitiatorTo at alice target))
+            anyClose at
+            assertEq "stale listener start: it is the identity held now" (True, True, True)
+                (contact, listening, either (\(_ :: SomeException) -> False) (maybe False (const True)) r)
+        Nothing -> assertEq "stale listener: fingerprint" True False
 
 -- | Notes that it was closed.  Its peer sends nothing and stays.
 data Closer = Closer (IORef Bool) (MVar ())

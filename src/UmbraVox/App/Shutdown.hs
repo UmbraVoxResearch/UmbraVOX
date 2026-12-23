@@ -36,6 +36,9 @@ module UmbraVox.App.Shutdown
     , wipeIdentity
     , wipeStore
     , takeSessions
+    , dropSessions
+    , wipeSession
+    , epochIdentity
     , closeTaken
     , closeRequestsWhere
     , closeRequestSession
@@ -61,7 +64,7 @@ import Control.Exception (Exception, SomeException, catch, fromException, throwI
 import Control.Monad (forM_, unless, when)
 import Data.IORef (atomicModifyIORef', readIORef, writeIORef)
 import qualified Data.Map.Strict as Map
-import Data.Maybe (isJust)
+import Data.Maybe (fromMaybe, isJust)
 import qualified Data.Set as Set
 import Data.Time.Clock.POSIX (getPOSIXTime)
 
@@ -181,10 +184,14 @@ releaseSecrets cfg = do
     pure (length taken)
 
 -- | Zero the ratchet keys a session holds; its queue and history are
--- dropped with the entry.
+-- dropped with the entry.  The session is marked ended first and the keys
+-- are zeroed under its lock: a send under way finishes its encryption
+-- before, and a later one sees the mark and uses no key.
 wipeSession :: SessionInfo -> IO ()
 wipeSession si = case siCrypto si of
-    RatchetCrypto ref -> wipeRatchet . csRatchet =<< readIORef ref
+    RatchetCrypto ref -> do
+        endDelivery si
+        withMVar (siSessionLock si) $ \_ -> wipeRatchet . csRatchet =<< readIORef ref
     BridgeCrypto _ -> pure ()
 
 wipeRatchet :: RatchetState -> IO ()
@@ -216,6 +223,19 @@ takeSessions cfg pick = atomicModifyIORef' (cfgSessions cfg) $ \m ->
     let taken = [ (sid, si) | (sid, si) <- Map.toList m, Just _ <- [siTransport si], pick sid si ]
         cleared = foldr (Map.adjust (\si -> si { siTransport = Nothing, siRecvTid = Nothing }) . fst) m taken
     in (cleared, taken)
+
+-- | Take every entry out of the session map, close what is live and zero
+-- the ratchet keys (an identity reset: no conversation of the old identity
+-- stays).  Returns how many entries there were.
+dropSessions :: AppConfig -> String -> IO Int
+dropSessions cfg why = do
+    gone <- atomicModifyIORef' (cfgSessions cfg) (\m -> (Map.empty, Map.toList m))
+    closeTaken why gone
+    mapM_ (wipeSession . snd) gone
+    let dropped m = foldr (Map.delete . fst) m gone
+    atomicModifyIORef' (cfgSessionPeers cfg) (\m -> (dropped m, ()))
+    atomicModifyIORef' (cfgPendingPlain cfg) (\m -> (dropped m, ()))
+    pure (length gone)
 
 -- | Close what 'takeSessions' took, with a line in each history.
 closeTaken :: String -> [(SessionId, SessionInfo)] -> IO ()
@@ -285,6 +305,16 @@ stopPresenceRuntime cfg = do
 -- registers or is shown.
 networkEpoch :: AppConfig -> IO Int
 networkEpoch cfg = readIORef (cfgLockGeneration cfg)
+
+-- | The generation and then the identity, for network work that was handed
+-- @ik@.  The identity is the one the config holds (@ik@ only when it holds
+-- none): read after the generation, so an identity replaced in between
+-- never passes as current.
+epochIdentity :: AppConfig -> IdentityKey -> IO (Int, IdentityKey)
+epochIdentity cfg ik = do
+    g <- networkEpoch cfg
+    held <- readIORef (cfgIdentity cfg)
+    pure (g, fromMaybe ik held)
 
 -- | Whether work that started under generation @g@ may still register:
 -- no lock happened since.

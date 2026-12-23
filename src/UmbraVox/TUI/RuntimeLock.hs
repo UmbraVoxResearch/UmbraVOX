@@ -43,8 +43,8 @@ import qualified Data.ByteString.Char8 as C8
 import Data.IORef (modifyIORef', readIORef, writeIORef)
 import UmbraVox.App.RuntimeLog (logEvent)
 import UmbraVox.App.Shutdown
-    ( ShutdownReport(..), abortDirectDials, closeRequestsWhere, closeTaken, releaseSecrets
-    , shutdownNetworking, takeSessions, wipeIdentity, wipeStore )
+    ( ShutdownReport(..), abortDirectDials, closeRequestsWhere, releaseSecrets
+    , dropSessions, shutdownNetworking, wipeIdentity, wipeStore )
 import UmbraVox.App.Startup (identityStorePathFromOptions, reopenIdentityStore)
 import UmbraVox.Crypto.SecureBytes (fromByteString, zeroAndFree)
 import UmbraVox.Identity.Store
@@ -229,7 +229,8 @@ openResetDialog st = do
 -- | Reset the identity (the Reset dialog's confirmed action, review R06):
 -- a new key pair replaces the old one in memory and in the identity store
 -- (the contacts, the DHT secret, the settings and the blocked list stay);
--- every session ends, the listener and the relays move to the new identity,
+-- every conversation is closed and removed (its ratchet keys zeroed; Private
+-- Notes too), the listener and the relays move to the new identity,
 -- the DHT node restarts under it.  A store write failure changes nothing.
 resetIdentityKey :: AppState -> IO ()
 resetIdentityKey st = do
@@ -255,10 +256,12 @@ resetIdentityKey st = do
             -- begun earlier registers nothing.
             modifyIORef' (cfgLockGeneration cfg) (+ 1)
             _ <- abortDirectDials cfg
-            taken <- takeSessions cfg (\_ _ -> True)
-            closeTaken "Session closed: identity reset" taken
+            removed <- dropSessions cfg "Session closed: identity reset"
             _ <- closeRequestsWhere cfg (const True)
             dropDrafts st
+            writeIORef (asPane st) emptyPaneCache
+            writeIORef (asChatScroll st) 0
+            writeIORef (asContactScroll st) 0
             closeListener cfg
             _ <- syncListener st "reset"
             dhtOn <- readIORef (cfgDHTEnabled cfg)
@@ -269,9 +272,10 @@ resetIdentityKey st = do
             -- Nearby discovery starts again with a new random ID.
             mdnsOn <- readIORef (cfgMDNSEnabled cfg)
             when mdnsOn (restartMDNS st)
-            logEvent cfg "identity.reset" [("result", "ok")]
+            logEvent cfg "identity.reset" [("result", "ok"), ("removed", show removed)]
             writeIORef (asDialogMode st) Nothing
             writeIORef (asDialogScroll st) 0
             writeIORef (asRegenCheckbox st) False
-            applyRuntimeEvents st [EventSetStatus "Identity reset. All sessions ended."]
+            applyRuntimeEvents st
+                [EventSetStatus "Identity reset: all conversations removed (notes too); contacts kept."]
 

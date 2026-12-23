@@ -45,6 +45,7 @@ module UmbraVox.TUI.RuntimeRelay
     , ParkSlot(..)
     , cardParkInputs
     , tuiCallbacks
+    , tuiCallbacksSince
     ) where
 
 import Control.Concurrent (forkIO, killThread, threadDelay)
@@ -65,7 +66,8 @@ import System.Timeout (timeout)
 import UmbraVox.App.Relays (hasRelay, usableRelays)
 import UmbraVox.App.RuntimeLog (logEvent)
 import UmbraVox.TUI.RuntimeBootstrap (noticeExpiry)
-import UmbraVox.App.Shutdown (epochCurrent, networkEpoch, refuseStale, stopRelayRuntime)
+import UmbraVox.App.Shutdown
+    (epochCurrent, epochIdentity, isStaleWork, networkEpoch, refuseStale, stopRelayRuntime)
 import UmbraVox.App.Switches (maxConfiguredRelays, storeRelays, withSaveNote)
 import UmbraVox.Crypto.ConstantTime (constantEq)
 import UmbraVox.Identity.Card (ContactCard(..))
@@ -108,19 +110,22 @@ emitStatus st msg = applyRuntimeEvents st [EventSetStatus msg]
 --   callbacks (A5, 2026-12-19).  Lives here since A5 (it was in
 --   "UmbraVox.TUI.RuntimeNetwork", which imports this module).
 tuiCallbacks :: AppState -> IO ListenerCallbacks
-tuiCallbacks st = do
-    let cfg = asConfig st
-    g <- networkEpoch cfg
-    let whenCurrent act = do
-            ok <- epochCurrent cfg g
-            when ok act
-        stale t = refuseStale cfg g t >> pure ()
-    pure ListenerCallbacks
-        { lcOnStatus     = \m -> whenCurrent (emitStatus st m)
-        , lcOnNewSession = whenCurrent . announceSession st Nothing
-        , lcAddSession   = \c t s n fp -> stale t >> addSessionSince g c t s n fp
-        , lcAddRequest   = \c t s n mk -> stale t >> registerRequestSince g c t s n mk
-        }
+tuiCallbacks st = (`tuiCallbacksSince` st) <$> networkEpoch (asConfig st)
+
+-- | 'tuiCallbacks' for work that began under generation @g@.
+tuiCallbacksSince :: Int -> AppState -> ListenerCallbacks
+tuiCallbacksSince g st = ListenerCallbacks
+    { lcOnStatus     = \m -> whenCurrent (emitStatus st m)
+    , lcOnNewSession = whenCurrent . announceSession st Nothing
+    , lcAddSession   = \c t s n fp -> stale t >> addSessionSince g c t s n fp
+    , lcAddRequest   = \c t s n mk -> stale t >> registerRequestSince g c t s n mk
+    }
+  where
+    cfg = asConfig st
+    whenCurrent act = do
+        ok <- epochCurrent cfg g
+        when ok act
+    stale t = refuseStale cfg g t >> pure ()
 
 -- | Bound on the chat handshake through a circuit: a relay or peer that
 -- stalls must not hold the client (or a parking worker) forever.
@@ -197,8 +202,11 @@ recordRelayOffers cfg c hints
 -- for contacts: our relay for contacts, and the loop that keeps one
 -- parking worker per (relay, contact slot).  Idempotent.
 ensureRelayRuntime :: AppState -> IdentityKey -> IO ()
-ensureRelayRuntime st ik = do
+ensureRelayRuntime st handed = do
     let cfg = asConfig st
+    -- The loop, its workers and what they accept keep this pair; a lock or
+    -- an identity reset starts them again.
+    (g, ik) <- epochIdentity cfg handed
     listed <- hasRelay cfg
     mPort <- readIORef (cfgContactRelayPort cfg)
     running <- readIORef (cfgRelayThread cfg)
@@ -211,7 +219,7 @@ ensureRelayRuntime st ik = do
             -- An expiry is said here too: with discovery off no watcher runs.
             let say = nowSeconds >>= noticeExpiry cfg
                     >>= mapM_ (\m -> applyRuntimeEvents st [EventSetStatus m])
-            tid <- forkIO (forever (say >> reconcile st ik
+            tid <- forkIO (forever (say >> reconcile st g ik
                 >> void (timeout (60 * 1000000) (takeMVar nudge))))
             writeIORef (cfgRelayThread cfg) (Just (tid, nudge))
 
@@ -349,8 +357,8 @@ cardParkInputs cfg ik = do
 
 -- | One reconciliation: a worker for every (relay, slot), where a slot is
 -- a verified contact's or the card's; none for anything else.
-reconcile :: AppState -> IdentityKey -> IO ()
-reconcile st ik = do
+reconcile :: AppState -> Int -> IdentityKey -> IO ()
+reconcile st g ik = do
     let cfg = asConfig st
     mStore <- readIORef (cfgIdentityStore cfg)
     contacts <- maybe (pure []) identityStoreContacts mStore
@@ -401,7 +409,7 @@ reconcile st ik = do
         killThread tid
         modifyIORef' (cfgRelayParked cfg) (Map.delete k)
     forM_ (Map.toList (Map.difference wanted current)) $ \(k, (e, viaOffer, s)) -> do
-        tid <- forkIO (parkWorker st ik e viaOffer s)
+        tid <- forkIO (parkWorker st g ik e viaOffer s)
         modifyIORef' (cfgRelayParked cfg) (Map.insert k tid)
 
 -- | The fixed number of reservations at one relay (F9).  A relay holds up
@@ -441,8 +449,8 @@ relayDecoys cfg k
 
 -- | Keep one reservation for a slot (a contact's, or the card's) at one
 -- relay; a joined circuit is accepted for that slot only.
-parkWorker :: AppState -> IdentityKey -> RelayEntry -> Bool -> ParkSlot -> IO ()
-parkWorker st ik relay viaOffer slot = go 0
+parkWorker :: AppState -> Int -> IdentityKey -> RelayEntry -> Bool -> ParkSlot -> IO ()
+parkWorker st g ik relay viaOffer slot = go 0
   where
     -- @failed@ counts the refusals and failures since the last reservation.
     go :: Int -> IO ()
@@ -470,7 +478,7 @@ parkWorker st ik relay viaOffer slot = go 0
         case m of
             Nothing -> cancelReservation rv
             Just Nothing -> threadDelay (5 * 1000000)
-            Just (Just t) -> void (forkIO (acceptRelayed st ik slot t))
+            Just (Just t) -> void (forkIO (acceptRelayed st g ik slot t))
 
 -- | The wait before parking again after @failed@ earlier failures: 2 s,
 -- doubling to 60 s, spread by @jitter@ over half to one and a half times
@@ -481,16 +489,18 @@ parkRetryDelayUs failed jitter = base `div` 2 + base * fromIntegral jitter `div`
     base = min 60 (2 * 2 ^ min 5 (max 0 failed)) * 1000000
 
 -- | A joined circuit: the responder handshake for the slot it joined.
-acceptRelayed :: AppState -> IdentityKey -> ParkSlot -> AnyTransport -> IO ()
-acceptRelayed st ik (ParkContact c) t = acceptContactRelayed st ik c t
-acceptRelayed st ik (ParkCard token _) t = acceptCardRelayed st ik token t
+acceptRelayed :: AppState -> Int -> IdentityKey -> ParkSlot -> AnyTransport -> IO ()
+acceptRelayed st g ik slot t = accept `catch` \(e :: SomeException) -> unless (isStaleWork e) (throwIO e)
+  where
+    accept = case slot of
+        ParkContact c -> acceptContactRelayed st g ik c t
+        ParkCard token _ -> acceptCardRelayed st g ik token t
 
 -- | A contact's slot: the circuit is for this contact's slot, so only its
 -- knock opens it, whatever the stop.  A handshake that spans a lock
--- registers nothing (WF-09: the generation is read first).
-acceptContactRelayed :: AppState -> IdentityKey -> StoredContact -> AnyTransport -> IO ()
-acceptContactRelayed st ik c t = do
-    g <- networkEpoch (asConfig st)
+-- registers nothing (WF-09).  @g@ was read before @ik@.
+acceptContactRelayed :: AppState -> Int -> IdentityKey -> StoredContact -> AnyTransport -> IO ()
+acceptContactRelayed st g ik c t = do
     policy0 <- knockPolicyFor (asConfig st) ik True
     let policy = policy0 { kpEntries = maybe [] pure <$> contactKnockEntry (asConfig st) ik c }
     r <- timeout relayHandshakeTimeoutUs
@@ -520,11 +530,10 @@ acceptContactRelayed st ik c t = do
 -- contact becomes a session, anything else is a request when requests
 -- are set to card, and refused otherwise.  Registered as the listener
 -- registers it, with its callbacks; nothing registers across a lock.
-acceptCardRelayed :: AppState -> IdentityKey -> ByteString -> AnyTransport -> IO ()
-acceptCardRelayed st ik token t = do
+acceptCardRelayed :: AppState -> Int -> IdentityKey -> ByteString -> AnyTransport -> IO ()
+acceptCardRelayed st g ik token t = do
     let cfg = asConfig st
-    g <- networkEpoch cfg
-    cbs <- tuiCallbacks st
+        cbs = tuiCallbacksSince g st
     current <- readIORef (cfgIdentityStore cfg) >>= maybe (pure BS.empty) identityStoreLiveCardToken
     -- Only the current card's knock opens the slot: a circuit that joined
     -- the slot of a card replaced since meets no entry and is refused
@@ -563,16 +572,17 @@ acceptCardRelayed st ik token t = do
 -- handshake with the contact's knock.  'Right' names the relay used.
 joinViaRelays :: AppState -> IdentityKey -> Fingerprint -> ByteString -> [RelayEntry]
               -> IO (Either String String)
-joinViaRelays st ik fp cap relays = fmap fst <$> joinViaRelaysNoting (\_ -> pure ()) st ik fp cap relays
+joinViaRelays st handed fp cap relays = do
+    (g, ik) <- epochIdentity (asConfig st) handed
+    fmap fst <$> joinViaRelaysNoting (\_ -> pure ()) st g ik fp cap relays
 
 -- | 'joinViaRelays', telling @note@ of each handshake that failed (the
 -- relay loop keeps only its text).
-joinViaRelaysNoting :: (SomeException -> IO ()) -> AppState -> IdentityKey -> Fingerprint -> ByteString
+joinViaRelaysNoting :: (SomeException -> IO ()) -> AppState -> Int -> IdentityKey -> Fingerprint -> ByteString
                     -> [RelayEntry] -> IO (Either String (String, SessionId))
-joinViaRelaysNoting note st ik fp cap relays = do
+joinViaRelaysNoting note st g ik fp cap relays = do
     let cfg = asConfig st
         Fingerprint fpb = fp
-    g <- networkEpoch cfg
     -- The contact's knock (version 3); pinned with a random knock when the
     -- fingerprint is not in the store (the responder then refuses it).
     mTarget <- knockTargetFor cfg fp
@@ -591,14 +601,13 @@ joinViaRelaysNoting note st ik fp cap relays = do
 -- keys; the owner sees a request.  The card's identity is the caller's to
 -- store ('dialCard' stores it pending first).  'Right' names the relay and
 -- the session.  Fails with the reasons of every relay tried.
-joinCardViaRelays :: AppState -> IdentityKey -> ContactCard -> Fingerprint -> [RelayEntry]
+joinCardViaRelays :: AppState -> Int -> IdentityKey -> ContactCard -> Fingerprint -> [RelayEntry]
                   -> (SomeException -> IO ()) -> IO (Either String (String, SessionId))
-joinCardViaRelays st ik card fp relays note = do
+joinCardViaRelays st g ik card fp relays note = do
     let cfg = asConfig st
         Fingerprint fpb = fp
         target = KnockTarget { ktFingerprint = fp, ktX25519 = ccX25519Public card
                              , ktSalt = BS.empty, ktCardToken = ccToken card }
-    g <- networkEpoch cfg
     mCap <- cardReachCapability (ccToken card) (ccX25519Public card)
     case mCap of
         Nothing -> pure (Left "bad contact card")

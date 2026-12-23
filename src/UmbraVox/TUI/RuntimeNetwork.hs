@@ -64,7 +64,7 @@ import UmbraVox.TUI.RuntimeLookup
     , startBackgroundDecoys )
 import UmbraVox.App.Options (Options(..), currentOptions)
 import UmbraVox.App.Shutdown
-    (StaleWork(..), epochCurrent, isStaleWork, lockedRefused, networkEpoch, stopPresenceRuntime)
+    (StaleWork(..), epochCurrent, epochIdentity, isStaleWork, lockedRefused, networkEpoch, stopPresenceRuntime)
 import System.IO (hPutStrLn, stderr)
 import System.IO.Error (isUserError, ioeGetErrorString)
 import UmbraVox.App.Relays (offCallerIfLookup, ownRelays, usableRelays)
@@ -106,7 +106,7 @@ import UmbraVox.Network.PresenceHint (PresenceHint(..), directEndpoints)
 import UmbraVox.Network.PresenceSync
     ( publishPresenceRound )
 import UmbraVox.Network.Listener
-    ( closeListener, startListener, runAcceptLoop )
+    ( ListenerCallbacks, closeListener, startListener, runAcceptLoop )
 import UmbraVox.Network.ProviderCatalog (TransportProviderId, providerIdLabel)
 import UmbraVox.Network.ProviderRuntime
     ( activeRuntimeProvider, connectWithProvider
@@ -131,7 +131,8 @@ import UmbraVox.Protocol.Handshake (handshakeProbe)
 import UmbraVox.TUI.ContactCard (cardDateRefusal, cardStoredContact, usableCard)
 import UmbraVox.TUI.RuntimeEvent (RuntimeEvent(..), applyRuntimeEvents)
 import UmbraVox.TUI.RuntimeRelay
-    (joinCardViaRelays, joinViaRelaysNoting, publishThroughRelays, relayHints, tuiCallbacks)
+    ( joinCardViaRelays, joinViaRelaysNoting, publishThroughRelays, relayHints, tuiCallbacks
+    , tuiCallbacksSince )
 import UmbraVox.TUI.RuntimeSettings (restartMDNS)
 import UmbraVox.TUI.Types
 
@@ -201,12 +202,19 @@ applyListenPort st p = do
 -- | Thin TUI wrapper around 'Network.Listener.startListener'.
 --   Supplies TUI-specific callbacks for status updates and session selection.
 startListenerIfNeeded :: AppState -> IdentityKey -> Int -> String -> IO Bool
-startListenerIfNeeded st ik port source = do
+startListenerIfNeeded st handed port source = do
     -- A listener that starts afresh may be on another port or network: an
     -- address learned before is not ours until verified again (WF-08).
     forgetLearnedAddress (asConfig st)
-    cbs <- tuiCallbacks st
+    (cbs, ik) <- listenerWork st handed
     startListener (asCoreState st) cbs ik port source
+
+-- | A listener's callbacks and identity: the generation the callbacks
+-- hold is read before the identity ('epochIdentity').
+listenerWork :: AppState -> IdentityKey -> IO (ListenerCallbacks, IdentityKey)
+listenerWork st handed = do
+    (g, ik) <- epochIdentity (asConfig st) handed
+    pure (tuiCallbacksSince g st, ik)
 
 -- | Whether anything tells anyone where to reach us directly: an
 -- advertised endpoint (cards and presence carry it) or LAN
@@ -272,8 +280,8 @@ startListenerOnPort st port source = do
 --   thread lifetime directly (e.g. tests using 'forkIO' + 'killThread').
 --   Delegates to 'Network.Listener.runAcceptLoop' with TUI callbacks.
 acceptLoopTUI :: AppState -> IdentityKey -> Int -> IO ()
-acceptLoopTUI st ik port = do
-    cbs <- tuiCallbacks st
+acceptLoopTUI st handed port = do
+    (cbs, ik) <- listenerWork st handed
     runAcceptLoop (asCoreState st) cbs ik port
 
 -- | Connect to a peer by @host[:port]@, or — when the user typed a full
@@ -520,7 +528,7 @@ cardViaRelays st asked card fp g relays mismatches = do
     r <- try (do
         requireNotBlocked cfg fp
         usable <- recordRelayRoutes (dialOpen cfg fp g) publicDialHost configured relays
-        joinCardViaRelays st ik card fp usable (noteMismatch cfg mismatches "a relay"))
+        joinCardViaRelays st g ik card fp usable (noteMismatch cfg mismatches "a relay"))
     case r of
         Right (Right (lbl, sid)) -> do
             current <- epochCurrent cfg g
@@ -1564,7 +1572,7 @@ joinContactRelays st asked g fp relays failed mismatches = do
         mCap <- grantedCapability cfg fp
         case mCap of
             Nothing -> pure (Left "identity store locked")
-            Just cap -> joinViaRelaysNoting (noteMismatch cfg mismatches "a relay") st ik fp cap relays
+            Just cap -> joinViaRelaysNoting (noteMismatch cfg mismatches "a relay") st g ik fp cap relays
     case r of
         Right (Right (lbl, sid)) -> do
             current <- epochCurrent cfg g
