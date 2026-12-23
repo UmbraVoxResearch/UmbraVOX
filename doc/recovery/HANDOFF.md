@@ -10,8 +10,7 @@ documents it points to. It is a map, not evidence: evidence lives in
 `doc/recovery/MVP-IMPLEMENTATION-STATUS.md`, `doc/TODO.txt`,
 `doc/assurance-matrix.md` and the commit messages.
 
-Last updated: 2026-12-23 01:50 (lookups N3 on the branch `lead`, not gated; decisions L22-05 to L22-07; two
-privacy findings in work).
+Last updated: 2026-12-23 04:45 (both release blockers fixed on `lead`, gates of the batch started).
 
 ## 0. Read first, in this order
 
@@ -58,6 +57,14 @@ privacy findings in work).
 ## 2. State (existing baseline, with 2026-12-18 amendment)
 
 **Latest owner direction:** MVP-S01–S12 and MVP-BUILD-01 approved (2026-12-18). New work UVS-00–11, UVS-BUILD-01 and UAT-01–33 OPEN except as stated below. Static WF-01..10 documented in FINISH-PRODUCTION-MVP.md. Preserve all previous results as historical candidate evidence; current required gates must re-run on exact candidate.
+
+**Update 2026-12-23 04:45 (goes before the entries below where they differ):**
+
+- This batch: IPv6 /64 limits, N3 (route order, cache, decoys), one draft per conversation (threat A94), relay-only
+  dials only our own relay entry (A95). If it is on `origin/main`, its full gates passed.
+- Both release blockers of the entry below are fixed by it. A92 and A93 are lane A's, A90 and A91 lane C's.
+- In work: lane A N3 corrections, then the findable node (D22-06); lane B corrections F2 to F7 of the import
+  screen; lane C Find Nearby corrections, then the Privacy and Connectivity dialog; lane D A10 part 2.
 
 **Update 2026-12-23 01:50 (goes before the entries below where they differ):**
 

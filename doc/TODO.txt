@@ -144,8 +144,9 @@ All new work OPEN, no runtime status/evidence changed by this docs update.
       2026-12-19: A3 Lock built (WF-09, UAT-23: Ctrl+L / F3 > Lock / Privacy panel x; teardown and secret release shared by Lock, Quit and the headless exit; locked screen with Unlock and Quit; lock generation; Reset asks for the passphrase and writes the store; status wording "IDENTITY STORED ON THIS DEVICE / MESSAGES NOT SAVED" replaces EPHEMERAL; lane A, uncommitted when written); open: independent review, the exit warning when live messages are not saved, four-section UX, delivery.
       2026-12-19: A4 passphrase policy built (REV-D2: estimated 60-bit floor, common passwords and patterns refused, generated eight-word passphrase offered and confirmed, policy on the passphrase-file route too, wrong passphrase asked again with nothing changed and no reset; threat model A02b residual, A33, A63; lane A, uncommitted when written); review B1 fixed the same day (a word in any script is one word in the estimate: an accented four-word phrase and a non-ASCII word no longer pass as random bytes; four tests added); open: independent review of A4 (B1 fixed; N2–N7 of its review open), REV-08 on the installed strict package, the exit warning "live messages are not saved", four-section UX, delivery.
       2026-12-22: A9 built (review mark, display name, message box off without a live session, Private Notes);
-      open: one draft per conversation (today one draft for all: text for one contact can be sent to another),
-      non-ASCII display names (the card strips them), flaky fallback log in suite hardening-tcp; then A10.
+      open: non-ASCII display names (the card strips them).
+      2026-12-23: A10 part 1 built (one draft per conversation; only the user changes the conversation shown;
+      flaky log test in hardening-tcp fixed); open: A10 part 2 (80x24, clicks in Settings).
 [~] UVS-BUILD-01 Every product build produces complete validated native distributables in dist/ for all supported targets; manifest, smoke, atomic output; no auto-publish (UAT-31..33).
       2026-12-18: ./uv build -> dist/ (linux-x86_64 strict), ./uv check dist; open: reproducibility check, release consuming dist/, builder qualification (T08).
 [ ] UVS-09 Exact installed AT-01..16 applicable plus UAT-01..33 and all proof/strict/adversarial evidence.

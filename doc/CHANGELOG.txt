@@ -1,3 +1,15 @@
+Text goes only to the person it was typed for (queue A10, part 1; 2026-12-23; UNRELEASED)
+- Fix: each conversation has its own draft, kept in memory until Lock, Quit,
+  or the contact is removed or blocked. Before, all rows shared one draft and
+  a new session could change the conversation shown while you typed.
+- A new or incoming session no longer takes the selection, unless you just
+  asked for it and did not type or choose another row since. If the peer
+  shown went offline and connects again, the selection and draft follow.
+
+Relay-only no longer shows your address to a contact (queue A6; 2026-12-23; UNRELEASED)
+- Fix: a contact could name a relay you use at its own address, and the
+  client connected there. Now it connects only to your own relay entry.
+
 Connecting tries the addresses you have first and looks up less (N3, D22-10, D22-37; 2026-12-22; UNRELEASED)
 - Order, for contacts and cards: known addresses (cached, then stored or on
   the card), then a DHT lookup only if none connected, then relays. A card's

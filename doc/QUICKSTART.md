@@ -253,6 +253,9 @@ capability caches and the contact list. Work that was in flight when you
 locked (a handshake, a dial, a relay circuit) registers nothing afterwards,
 also after you unlock again; one log line without secrets says so.
 
+Text you typed but did not send is kept for each conversation, in memory
+only, until you lock or quit, or remove or block the contact.
+
 The locked screen offers **Unlock** (Enter or u) and **Quit** (q) only.
 Unlock reopens the store with the passphrase: a wrong passphrase keeps you
 locked and changes nothing; the right one restores the same identity and
