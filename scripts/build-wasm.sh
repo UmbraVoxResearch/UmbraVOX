@@ -18,6 +18,9 @@
 #   nix-shell --run "bash scripts/build-wasm.sh"
 
 set -euo pipefail
+# shellcheck source=require-vm.sh
+source "$(dirname "${BASH_SOURCE[0]}")/require-vm.sh"
+require_vm build-wasm.sh
 
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 cd "$ROOT"

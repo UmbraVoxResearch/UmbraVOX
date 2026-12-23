@@ -83,6 +83,9 @@ ok "Runtime bundle present: ${RUNTIME_BIN}"
 ISO_LINK="${CACHE_DIR}/corepure64.iso"
 if [ ! -e "${ISO_LINK}" ]; then
     log "Building/resolving CorePure64 ISO from nix/vm-tinycore.nix..."
+    # shellcheck source=require-vm.sh
+    source "${SCRIPT_DIR}/require-vm.sh"
+    require_vm "nix-build for the tiny-core ISO"
     # TODO(M41.1): nix-build must run inside the builder VM, and the SHA256 in
     # nix/vm-tinycore.nix must be resolved first (currently lib.fakeSha256).
     nix-build "${REPO_ROOT}/nix/vm-tinycore.nix" -A iso -o "${ISO_LINK}"

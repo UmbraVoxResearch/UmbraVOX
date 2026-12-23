@@ -45,6 +45,7 @@ func main() {
 		abiArch: abiArch, abiKernelMin: abiKernelMin, abiGlibcMin: abiGlibcMin,
 	}
 
+	refuseCabalOnHost(target)
 	ensureCleanTree()
 	ensureTaggedRelease()
 	must0(os.MkdirAll(outDir, 0o755))
@@ -84,6 +85,30 @@ func main() {
 		os.Exit(1)
 	}
 	fmt.Println(fn())
+}
+
+// cabalTargets are the targets that run cabal.
+var cabalTargets = map[string]bool{
+	"linux": true, "appimage": true, "freebsd": true, "openbsd": true,
+	"netbsd": true, "illumos": true, "linux-arm64": true, "all": true,
+}
+
+// refuseCabalOnHost ends the run for a cabal target outside an UmbraVOX VM.
+func refuseCabalOnHost(target string) {
+	if cabalTargets[target] && !inUmbraVOXVM() {
+		fatalf("release %s is not built on the host: it runs cabal, and the host nix store is never touched "+
+			"(AGENTS.md).\nRun it inside an UmbraVOX VM (./uv dev); ./uv build makes the dist/ packages.", target)
+	}
+}
+
+// inUmbraVOXVM reports NixOS under the host name the nix/ modules give every
+// guest, the same test as scripts/require-vm.sh.
+func inUmbraVOXVM() bool {
+	if _, err := os.Stat("/etc/NIXOS"); err != nil {
+		return false
+	}
+	name, err := os.ReadFile("/proc/sys/kernel/hostname")
+	return err == nil && strings.HasPrefix(string(name), "umbravox-")
 }
 
 type releaseCtx struct {
@@ -314,8 +339,7 @@ func (c *releaseCtx) buildAppImage() string {
 }
 
 // buildPlatform creates a platform source+binary release tarball for freebsd,
-// openbsd, netbsd, illumos, or linux-arm64, matching
-// scripts/release-package-platform.sh.
+// openbsd, netbsd, illumos, or linux-arm64.
 func (c *releaseCtx) buildPlatform(platform string) string {
 	requireCmd("git")
 	requireCmd("tar")
@@ -430,8 +454,7 @@ func appendPlatformManifestFooter(stage string) {
 }
 
 // writePlatformScriptSHA256 hashes the Go release binary (tools/cmd/release)
-// for provenance. The shell predecessor scripts/release-package-platform.sh
-// has been superseded by this Go implementation.
+// for provenance.
 func writePlatformScriptSHA256(stage string) {
 	// Primary: hash the running Go binary itself.
 	scriptPath := ""

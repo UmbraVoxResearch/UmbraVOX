@@ -4,8 +4,6 @@ package main
 import (
 	"fmt"
 	"os"
-	"os/exec"
-	"path/filepath"
 	"time"
 
 	"github.com/UmbraVoxResearch/UmbraVOX/tools/pkg/dist"
@@ -157,108 +155,6 @@ func printOpenReleaseItems(digest string, m *dist.Manifest) {
 	fmt.Println("  6. The owner's authorization of this exact digest (T08, RELEASE-A) and the")
 	fmt.Println("     owner-held release signature (SIGN-01). This tool never signs, tags,")
 	fmt.Println("     releases or publishes.")
-}
-
-// Legacy research packaging, not called by the recovery CLI.
-func runReleaseLegacy(repoRoot string, args []string) int {
-	// Map platforms to release-package.sh arguments
-	platformMap := map[string]string{
-		"linux":    "linux",
-		"windows":  "windows-cli",
-		"macos":    "macos-terminal",
-		"bsd":      "bsd-terminal",
-		"freedos":  "freedos",
-		"source":   "source",
-		"appimage": "appimage",
-	}
-
-	// Platform release packages (via release-package-platform.sh)
-	platformPkgMap := map[string]string{
-		"freebsd": "freebsd",
-		"openbsd": "openbsd",
-		"netbsd":  "netbsd",
-		"illumos": "illumos",
-		"arm64":   "linux-arm64",
-	}
-
-	if args[0] == "all" {
-		for _, p := range []string{"linux", "windows", "macos", "bsd", "freedos"} {
-			if code := buildRelease(repoRoot, platformMap[p]); code != 0 {
-				return code
-			}
-		}
-		return 0
-	}
-
-	for _, arg := range args {
-		if arg[0] == '-' {
-			continue
-		}
-		if code := releasePlatform(repoRoot, arg, platformMap, platformPkgMap); code != 0 {
-			return code
-		}
-	}
-	return 0
-}
-
-// releasePlatform packages one named platform by the table that knows it.
-func releasePlatform(repoRoot, name string, scripted, tooled map[string]string) int {
-	if pkgArg, ok := scripted[name]; ok {
-		return buildRelease(repoRoot, pkgArg)
-	}
-	if pkgArg, ok := tooled[name]; ok {
-		return buildPlatformRelease(repoRoot, pkgArg)
-	}
-	fmt.Fprintf(os.Stderr, "Unknown release platform: %s\n", name)
-	return 2
-}
-
-func buildRelease(repoRoot, pkgArg string) int {
-	log.Info(tag, fmt.Sprintf("Building release: %s", pkgArg))
-	script := filepath.Join(repoRoot, "scripts", "release-package.sh")
-	cmd := exec.Command("bash", script, pkgArg)
-	cmd.Dir = repoRoot
-	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
-	if err := cmd.Run(); err != nil {
-		log.Fail(tag, fmt.Sprintf("Release %s failed: %v", pkgArg, err))
-		return 1
-	}
-	log.OK(tag, fmt.Sprintf("Release %s complete.", pkgArg))
-	return 0
-}
-
-func buildPlatformRelease(repoRoot, platform string) int {
-	log.Info(tag, fmt.Sprintf("Building platform release: %s", platform))
-
-	releaseBin := filepath.Join(repoRoot, "build", "tools", "release")
-	if _, err := os.Stat(releaseBin); os.IsNotExist(err) {
-		log.Info(tag, "Building release tool...")
-		buildCmd := exec.Command("go", "build", "-trimpath", "-ldflags=-s -w", "-o", releaseBin, "./cmd/release/")
-		buildCmd.Dir = filepath.Join(repoRoot, "tools")
-		buildCmd.Env = append(os.Environ(),
-			"GOMODCACHE="+filepath.Join(repoRoot, "build", "go", "mod"),
-			"GOCACHE="+filepath.Join(repoRoot, "build", "go", "cache"))
-		if out, err := buildCmd.CombinedOutput(); err != nil {
-			log.Fail(tag, fmt.Sprintf("Failed to build release tool: %v\n%s", err, out))
-			return 1
-		}
-	}
-
-	cmd := exec.Command(releaseBin, platform)
-	cmd.Dir = repoRoot
-	cmd.Env = append(os.Environ(), "UMBRAVOX_ROOT="+repoRoot)
-	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
-	if err := cmd.Run(); err != nil {
-		if exitErr, ok := err.(*exec.ExitError); ok {
-			return exitErr.ExitCode()
-		}
-		log.Fail(tag, fmt.Sprintf("Platform release %s failed: %v", platform, err))
-		return 1
-	}
-	log.OK(tag, fmt.Sprintf("Platform release %s complete.", platform))
-	return 0
 }
 
 func releaseSmoke(repoRoot, platform string) int {

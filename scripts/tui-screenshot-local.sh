@@ -10,6 +10,9 @@
 #
 # Output: build/screenshots/*.ansi (and *.html if aha is available)
 set -euo pipefail
+# shellcheck source=require-vm.sh
+source "$(dirname "${BASH_SOURCE[0]}")/require-vm.sh"
+require_vm tui-screenshot-local.sh
 
 OUTDIR="${1:-build/screenshots}"
 SESSION="umbravox-cap"

@@ -110,27 +110,3 @@ func wantExists(t *testing.T, root string, files []string, want bool) {
 		}
 	}
 }
-
-// The legacy packaging (not reachable from the CLI) keeps its choices.
-func TestReleaseLegacyPlatforms(t *testing.T) {
-	root := t.TempDir()
-	writeFiles(t, root, map[string]string{"scripts/release-package.sh": "echo \"$1\" >> log\n[ \"$1\" != freedos ]\n"})
-	for _, c := range []struct {
-		args []string
-		code int
-		log  string
-	}{
-		{[]string{"linux", "--smoke", "windows"}, 0, "linux\nwindows-cli\n"},
-		{[]string{"nosuch", "linux"}, 2, ""},
-		{[]string{"all"}, 1, "linux\nwindows-cli\nmacos-terminal\nbsd-terminal\nfreedos\n"},
-		{[]string{"freedos", "linux"}, 1, "freedos\n"},
-	} {
-		os.Remove(filepath.Join(root, "log"))
-		var code int
-		captureOutput(t, func() { code = runReleaseLegacy(root, c.args) })
-		got, _ := os.ReadFile(filepath.Join(root, "log"))
-		if code != c.code || string(got) != c.log {
-			t.Errorf("%v: exit %d, ran %q", c.args, code, got)
-		}
-	}
-}

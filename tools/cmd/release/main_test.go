@@ -7,7 +7,9 @@ import (
 	"compress/gzip"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -72,6 +74,45 @@ func TestArchivesRefuseOutsideSymlinks(t *testing.T) {
 			if _, err := os.Stat(artifact); err == nil {
 				t.Errorf("%s %s: artifact left behind", kind, name)
 			}
+		}
+	}
+}
+
+const childEnv = "UMBRAVOX_RELEASE_TEST_TARGET"
+
+func TestMain(m *testing.M) {
+	if target := os.Getenv(childEnv); target != "" {
+		os.Args = []string{"release", target}
+		main()
+		return
+	}
+	os.Exit(m.Run())
+}
+
+// The binary targets run cabal; on a host they are refused.  Tests run on one.
+func TestCabalTargetsRefusedOnHost(t *testing.T) {
+	for _, target := range []string{"linux", "appimage", "freebsd", "openbsd", "netbsd", "illumos", "linux-arm64", "all"} {
+		root := t.TempDir()
+		marker := filepath.Join(root, "ran")
+		for _, name := range []string{"cabal", "patchelf", "file", "ldd", "git"} {
+			writeFile(filepath.Join(root, "bin", name), "#!/bin/sh\necho "+name+" >>'"+marker+"'\n")
+			must0(os.Chmod(filepath.Join(root, "bin", name), 0o755))
+		}
+		cmd := exec.Command(os.Args[0])
+		cmd.Dir = root
+		cmd.Env = []string{childEnv + "=" + target, "PATH=" + filepath.Join(root, "bin"), "UMBRAVOX_ROOT=" + root,
+			"UMBRAVOX_ALLOW_DIRTY_RELEASE=1", "UMBRAVOX_ALLOW_UNTAGGED_RELEASE=1"}
+
+		out, err := cmd.CombinedOutput()
+
+		if ran, _ := os.ReadFile(marker); strings.Contains(string(ran), "cabal") {
+			t.Errorf("%s: cabal ran on the host", target)
+		}
+		if err == nil || !strings.Contains(string(out), "host nix store is never touched") {
+			t.Errorf("%s: no refusal (%v): %s", target, err, out)
+		}
+		if _, err := os.Stat(filepath.Join(root, "build", "releases")); err == nil {
+			t.Errorf("%s: started packaging", target)
 		}
 	}
 }

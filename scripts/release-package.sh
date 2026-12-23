@@ -317,6 +317,13 @@ EOF
 }
 
 main() {
+    case "$TARGET" in
+        linux|appimage|all)
+            # shellcheck source=require-vm.sh
+            source "$(dirname "${BASH_SOURCE[0]}")/require-vm.sh"
+            require_vm "release-package.sh $TARGET"
+            ;;
+    esac
     require_cmd git
     require_cmd tar
     require_cmd sha256sum

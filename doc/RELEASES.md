@@ -9,22 +9,25 @@ UmbraVOX now defines explicit release targets instead of treating
 
 ## Targets
 
-| Target | Artifact | Current result |
-| --- | --- | --- |
-| `./uv release linux` | `.tar.gz` | Native Linux x86_64 terminal bundle with patched local loader and copied shared libraries |
-| `./uv release appimage` | `.tar.gz` | Experimental AppDir-style AppImage scaffold derived from the Linux bundle |
-| `./uv release windows-cli` | `.zip` | Windows CLI source release with native build instructions |
-| `./uv release macos-terminal` | `.tar.gz` | macOS terminal source release with native build instructions |
-| `./uv release bsd-terminal` | `.tar.gz` | BSD terminal source release with native build instructions |
-| `./uv release freedos` | `.zip` | FreeDOS research/source release with explicit unsupported-runtime note |
-| `./uv release all` | mixed | Builds every target above |
+Application release packaging through `./uv release` is closed. `./uv release` alone prints why, and
+`./uv release linux`, `appimage`, `windows-cli`, `macos-terminal`, `bsd-terminal`, `freedos`, `all` and every
+other target name answer
+`BLOCKED: application release packaging requires candidate-bound security and assurance gates` and exit 1.
+Nothing is written.
 
-Artifacts are written under `build/releases/`.
-Each staged release artifact also includes:
+What exists today:
 
-- `RELEASE-MANIFEST.txt` with policy and build metadata
-- `CONTENTS.SHA256` for in-package file integrity
-- `RELEASE-SCRIPT.SHA256` identifying the packaging script revision
+| Command | Result |
+| --- | --- |
+| `./uv build` | Builds in the VM and writes the validated packages to `dist/` (linux-x86_64 today). Not an authorized release |
+| `./uv dist reproducible` | Second build of the same tree; every `dist/` package digest must match |
+| `./uv release secure-mvp` | Fail-closed candidate gate over `dist/`; lists what is open, never signs or publishes |
+
+The older packaging tool `tools/cmd/release` (writes under `build/releases/`) is not part of that route. Its
+targets that run cabal (`linux`, `appimage`, `freebsd`, `openbsd`, `netbsd`, `illumos`, `linux-arm64`, `all`)
+refuse outside an UmbraVOX VM; the VM smoke pipeline runs `linux` inside the guest. Its source targets
+(`source`, `windows-cli`, `macos-terminal`, `bsd-terminal`, `freedos`) only copy tracked files.
+`scripts/release-package.sh` follows the same rule for `linux`, `appimage` and `all`.
 
 ## Smoke Validation Status
 

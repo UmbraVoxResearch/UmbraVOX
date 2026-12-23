@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # scripts/lib-release.sh — Shared release packaging functions (M20.7.3).
 #
-# Sourced by release-package.sh and release-package-platform.sh to
+# Sourced by release-package.sh to
 # eliminate duplicated guards, staging helpers, and archive routines.
 #
 # Usage (from a release script):

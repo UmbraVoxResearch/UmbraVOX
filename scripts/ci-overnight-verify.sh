@@ -6,6 +6,9 @@
 # Usage: nix-shell --run "bash scripts/ci-overnight-verify.sh"
 # Expected runtime: 30-60 minutes depending on hardware.
 set -uo pipefail
+# shellcheck source=require-vm.sh
+source "$(dirname "${BASH_SOURCE[0]}")/require-vm.sh"
+require_vm ci-overnight-verify.sh
 
 RED='\033[0;31m'; GREEN='\033[0;32m'; BLUE='\033[0;34m'; NC='\033[0m'
 PASS=0; FAIL=0; SKIP=0
