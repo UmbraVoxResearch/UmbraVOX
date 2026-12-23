@@ -46,8 +46,10 @@ let expected_abc_digest : seq UInt8.t =
     0xb4uy; 0x10uy; 0xffuy; 0x61uy; 0xf2uy; 0x00uy; 0x15uy; 0xaduy
   ]
 
-let abc_input : seq UInt8.t =
-  of_byte_list [0x61uy; 0x62uy; 0x63uy]  (* "abc" *)
+let abc_input : (s:seq UInt8.t{Seq.length s = 3}) =
+  let l : list UInt8.t = [0x61uy; 0x62uy; 0x63uy] in
+  assert_norm (List.Tot.length l = 3);
+  Seq.seq_of_list l  (* "abc" *)
 
 let _ = assert_norm (Seq.length abc_input = 3)
 let _ = assert_norm (Seq.length abc_input < pow2 61)
@@ -72,7 +74,7 @@ let expected_empty_digest : seq UInt8.t =
     0xa4uy; 0x95uy; 0x99uy; 0x1buy; 0x78uy; 0x52uy; 0xb8uy; 0x55uy
   ]
 
-let empty_input : seq UInt8.t = Seq.empty
+let empty_input : (s:seq UInt8.t{Seq.length s = 0}) = Seq.empty
 let _ = assert_norm (Seq.length empty_input = 0)
 let _ = assert_norm (Seq.length empty_input < pow2 61)
 
@@ -95,8 +97,8 @@ let expected_448bit_digest : seq UInt8.t =
     0xf6uy; 0xecuy; 0xeduy; 0xd4uy; 0x19uy; 0xdbuy; 0x06uy; 0xc1uy
   ]
 
-let input_448bit : seq UInt8.t =
-  of_byte_list [
+let input_448bit : (s:seq UInt8.t{Seq.length s = 56 /\ Seq.length s < pow2 61}) =
+  let l : list UInt8.t = [
     0x61uy; 0x62uy; 0x63uy; 0x64uy; 0x62uy; 0x63uy; 0x64uy; 0x65uy;
     0x63uy; 0x64uy; 0x65uy; 0x66uy; 0x64uy; 0x65uy; 0x66uy; 0x67uy;
     0x65uy; 0x66uy; 0x67uy; 0x68uy; 0x66uy; 0x67uy; 0x68uy; 0x69uy;
@@ -104,7 +106,10 @@ let input_448bit : seq UInt8.t =
     0x69uy; 0x6auy; 0x6buy; 0x6cuy; 0x6auy; 0x6buy; 0x6cuy; 0x6duy;
     0x6buy; 0x6cuy; 0x6duy; 0x6euy; 0x6cuy; 0x6duy; 0x6euy; 0x6fuy;
     0x6duy; 0x6euy; 0x6fuy; 0x70uy; 0x6euy; 0x6fuy; 0x70uy; 0x71uy
-  ]
+  ] in
+  assert_norm (List.Tot.length l = 56);
+  assert_norm (56 < pow2 61);
+  Seq.seq_of_list l
 
 let _ = assert_norm (Seq.length input_448bit = 56)
 let _ = assert_norm (Seq.length input_448bit < pow2 61)

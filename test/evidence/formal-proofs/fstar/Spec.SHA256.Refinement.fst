@@ -147,7 +147,9 @@ let sha256_haskell_output_length msg =
     produces the same output as the F* Spec.SHA256.sha256. *)
 val sha256_refinement : bs:haskell_bytestring
     -> msg:seq UInt8.t{Seq.length msg < pow2 61 /\ bs == bs_of_seq msg}
-    -> Lemma (seq_of_bs (haskell_sha256 bs) == Spec.SHA256.sha256 (seq_of_bs bs))
+    -> Lemma (ensures
+         (seq_of_bs_length_bound bs; // makes the right-hand side well-typed
+          seq_of_bs (haskell_sha256 bs) == Spec.SHA256.sha256 (seq_of_bs bs)))
 let sha256_refinement bs msg =
   sha256_refinement_axiom msg;
   bs_seq_roundtrip msg
@@ -158,8 +160,10 @@ let sha256_refinement bs msg =
 
 (** The reference and Haskell implementations agree on the KAT for "abc".
     This is a concrete instance of the general refinement lemma. *)
-let abc_input_ref : seq UInt8.t =
-  Seq.seq_of_list [0x61uy; 0x62uy; 0x63uy]
+let abc_input_ref : (s:seq UInt8.t{Seq.length s = 3}) =
+  let l : list UInt8.t = [0x61uy; 0x62uy; 0x63uy] in
+  assert_norm (List.Tot.length l = 3);
+  Seq.seq_of_list l
 
 let _ = assert_norm (Seq.length abc_input_ref = 3)
 let _ = assert_norm (Seq.length abc_input_ref < pow2 61)
@@ -173,7 +177,7 @@ let sha256_refinement_kat_abc () =
   sha256_haskell_refines_spec abc_input_ref
 
 (** The reference and Haskell implementations agree on the KAT for "". *)
-let empty_input_ref : seq UInt8.t = Seq.empty
+let empty_input_ref : (s:seq UInt8.t{Seq.length s = 0}) = Seq.empty
 let _ = assert_norm (Seq.length empty_input_ref = 0)
 let _ = assert_norm (Seq.length empty_input_ref < pow2 61)
 

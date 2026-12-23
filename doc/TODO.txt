@@ -152,6 +152,10 @@ All new work OPEN, no runtime status/evidence changed by this docs update.
       removed (A97; files after the MVP: name only, never a path, verified contacts only, CONTACT-CARD.md W7); open: focus in monochrome and the Nearby peer view have no screen test.
 [~] UVS-BUILD-01 Every product build produces complete validated native distributables in dist/ for all supported targets; manifest, smoke, atomic output; no auto-publish (UAT-31..33).
       2026-12-18: ./uv build -> dist/ (linux-x86_64 strict), ./uv check dist; open: reproducibility check, release consuming dist/, builder qualification (T08).
+[ ] F* KAT constants: add the RFC 8439 2.3.2 and 2.5.2, FIPS 197 and RFC 4231 (SHA-512) vectors to
+      test/vectors and compare every KAT literal with them by a gate (2026-12-23: the RFC 8032 test 2 signature
+      in Spec.Ed25519KAT had 26 wrong bytes; the lemma had never been verified).
+[ ] Protocol/MessageFormat.hs is not on the live path (only its tests import it): use it or remove it.
 [ ] UVS-09 Exact installed AT-01..16 applicable plus UAT-01..33 and all proof/strict/adversarial evidence.
 [ ] UVS-10 Candidate reproducibility, packaging, SBOM, operator and user instructions, owner-controlled signatures.
       B14 (D22-13) done 2026-12-22: no Go function over complexity 8; `check complexity` fails on Go findings.

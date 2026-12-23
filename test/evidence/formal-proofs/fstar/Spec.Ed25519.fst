@@ -728,7 +728,9 @@ let rec pow_sqr a n =
 val pow_mod_equiv : base:felem -> exp:nat
   -> Lemma (ensures pow_mod base exp == FStar.Math.Fermat.pow base exp % prime)
            (decreases exp)
-#push-options "--fuel 2 --ifuel 1 --z3rlimit 300"
+// split_queries: as one query the body did not finish (F* survey 2026-12-23,
+// cancelled after 120 s); split into its 22 assertions each takes milliseconds.
+#push-options "--fuel 2 --ifuel 1 --z3rlimit 300 --split_queries always"
 let rec pow_mod_equiv base exp =
   if exp = 0 then begin
     assert (pow_mod base 0 == 1);
@@ -2850,15 +2852,27 @@ val poly_a1 : x:int -> y:int -> w:int
   -> Lemma ((y * w) * (y * w) - (x * w) * (x * w) == (y * y - x * x) * (w * w))
 let poly_a1 x y w = ()
 
+(** (a a) (b b) == (a b) (a b), by associativity and commutativity only. *)
+val sq_mul_sq : a:int -> b:int -> Lemma ((a * a) * (b * b) == (a * b) * (a * b))
+#push-options "--fuel 0 --ifuel 0 --z3rlimit 100 --z3cliopt smt.arith.nl=false"
+let sq_mul_sq a b =
+  FStar.Math.Lemmas.paren_mul_right a a (b * b);
+  FStar.Math.Lemmas.paren_mul_right a b b;
+  FStar.Math.Lemmas.swap_mul (a * b) b;
+  FStar.Math.Lemmas.paren_mul_right a b (a * b)
+#pop-options
+
 val poly_a2 : z:int -> t:int -> w:int -> d:int
   -> Lemma ((z * z + d * (t * t)) * (w * w) == (z * w) * (z * w) + d * ((w * t) * (w * t)))
-(* By steps (F* survey 2026-12-16: as one goal its first query did not
-   finish in 2 minutes). *)
-#push-options "--fuel 0 --ifuel 0 --z3rlimit 100"
+(* By steps, without nonlinear arithmetic in Z3: with it, the one query was
+   cancelled and passed only on the retry (F* gate 2026-12-23). *)
+#push-options "--fuel 0 --ifuel 0 --z3rlimit 100 --z3cliopt smt.arith.nl=false"
 let poly_a2 z t w d =
   FStar.Math.Lemmas.distributivity_add_left (z * z) (d * (t * t)) (w * w);
-  assert ((z * z) * (w * w) == (z * w) * (z * w));
-  assert ((d * (t * t)) * (w * w) == d * ((w * t) * (w * t)))
+  sq_mul_sq z w;
+  FStar.Math.Lemmas.paren_mul_right d (t * t) (w * w);
+  sq_mul_sq t w;
+  FStar.Math.Lemmas.swap_mul t w
 #pop-options
 
 val poly_b1 : x:int -> y:int -> w:int -> d:int
