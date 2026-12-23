@@ -326,6 +326,9 @@ above the message box.
 - Quitting with unconfirmed messages asks first. Locking never asks.
 - Text you typed and did not send is kept per conversation until you lock or
   quit.
+- A paste into the message box goes in whole or not at all (at most 4096
+  characters). Line breaks in it become spaces; nothing is sent until you
+  press Enter.
 - Long messages are shown in full, on several rows. Lines that start with
   `***` are written by UmbraVOX itself, never by the other side.
 - **Private Notes** (Ctrl+N, **Private Notes**) are notes to yourself. They go

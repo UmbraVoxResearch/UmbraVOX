@@ -688,7 +688,8 @@ dialAtAddress st g at ik h mPort mNearby = do
         notOurs accept fp = do
             own <- identityFingerprint (ikEd25519Public ik) (ikX25519Public ik)
             if own == Just fp then pure False else accept fp
-    case owners of
+    -- Nothing here is authenticated yet: the handshake is bounded.
+    boundedHandshake $ case owners of
         [c] -> do
             let fp = scFingerprint c
             let handshake

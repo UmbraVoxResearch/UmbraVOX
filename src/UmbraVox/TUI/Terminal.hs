@@ -43,7 +43,8 @@ withRawMode act = do
     hideCursor
     -- Enable xterm mouse reporting when supported:
     -- 1000 = click press/release, 1006 = SGR extended coordinates.
-    putStr "\ESC[?1000h\ESC[?1006h"
+    -- 2004 = bracketed paste: a paste arrives marked as one.
+    putStr "\ESC[?1000h\ESC[?1006h\ESC[?2004h"
     hFlush stdout
     hSetBuffering stdin NoBuffering
     hSetEcho stdin False
@@ -55,7 +56,7 @@ withRawMode act = do
   where
     cleanup = do
         -- Disable mouse reporting before restoring line mode.
-        putStr "\ESC[?1006l\ESC[?1000l"
+        putStr "\ESC[?2004l\ESC[?1006l\ESC[?1000l"
         showCursor
         putStr "\ESC[?25h"  -- ensure cursor visible
         hFlush stdout

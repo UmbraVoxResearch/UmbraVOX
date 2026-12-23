@@ -22,7 +22,8 @@ import Data.Time.Clock.POSIX (getPOSIXTime)
 import Data.Word (Word64)
 import Data.List (isPrefixOf)
 import Data.Maybe (isJust, isNothing)
-import UmbraVox.App.Defaults (maxHeldPerRequest, maxPendingRequests)
+import UmbraVox.App.Defaults (maxFrameSize, maxHeldPerRequest, maxPendingRequests)
+import UmbraVox.Chat.Wire (headerSize, paddedSize, senderIdSize, tagSize)
 import UmbraVox.App.Relays (offCallerIfLookup, usableRelays)
 import UmbraVox.App.RuntimeLog (logEvent)
 import UmbraVox.App.KnockKeys (isBlockedFingerprint)
@@ -575,7 +576,6 @@ sendCurrentMessage st = do
 -- | Send the composed line to the selected session.
 sendText :: AppState -> SessionId -> BS.ByteString -> SessionInfo -> String -> IO ()
 sendText st sid sid' si buf = do
-    let cfg = asConfig st
     status <- readIORef (siStatus si)
     now <- timestamp
     -- A remote message is in the history before it is sent, so that an
@@ -583,6 +583,14 @@ sendText st sid sid' si buf = do
     number <- if status /= Local && isRatchet (siCrypto si)
         then Just <$> nextNumber (siDelivery si)
         else pure Nothing
+    if isJust number && chatFrameBytes (BS.length (encodeStringUtf8 buf)) > maxChatFrameBytes
+        then setStatusLocal st "Not sent: the message is too long. Your text is still in the box."
+        else sendEntry st sid sid' si number now buf
+
+-- | Put the text into the history and send it.
+sendEntry :: AppState -> SessionId -> BS.ByteString -> SessionInfo -> Maybe Int -> String -> String -> IO ()
+sendEntry st sid sid' si number now buf = do
+    let cfg = asConfig st
     let entry = (ownEntry now buf) { heState = Waiting <$ number, heSeq = number }
         add = atomicModifyIORef' (siHistory si) (\es -> (entry : es, ()))
     forM_ number (const add)
@@ -633,6 +641,22 @@ addSecureNotes st = do
 privateNotesName :: String
 privateNotesName = "Private Notes (not saved)"
 
+-- | The largest chat frame sent or read, as for the Noise transport.
+maxChatFrameBytes :: Int
+maxChatFrameBytes = fromIntegral maxFrameSize
+
+-- | The length a peer declares, if it is one we read.
+frameLength :: BS.ByteString -> Maybe Int
+frameLength prefix
+    | len == 0 || len > maxChatFrameBytes = Nothing
+    | otherwise = Just len
+  where
+    len = fromIntegral (getW32BE prefix)
+
+-- | The frame a text of this many bytes is sent as.
+chatFrameBytes :: Int -> Int
+chatFrameBytes n = headerSize + paddedSize (senderIdSize + 4 + n) + tagSize
+
 -- | Background receive loop for a remote transport.
 recvLoopTUI
     :: AppConfig
@@ -650,7 +674,9 @@ recvLoopTUI cfg sid peerName t ref lock histRef tracker = go `catch` handler whe
         if BS.length lenBs < 4
             then markDisconnected "transport.peer_disconnected" "  [Peer disconnected]"
             else do
-                let !len = fromIntegral (getW32BE lenBs)
+                -- The length is the peer's: checked before anything is read.
+                maybe refuseFrame receive (frameLength lenBs)
+    receive len = do
                 payload <- anyRecv t len
                 result <- withMVar lock $ \_ -> do
                     session <- readIORef ref
@@ -685,6 +711,11 @@ recvLoopTUI cfg sid peerName t ref lock histRef tracker = go `catch` handler whe
         Left _ -> False
     handler :: SomeException -> IO ()
     handler _ = markDisconnected "transport.connection_lost" "  [Connection lost]"
+
+    refuseFrame = do
+        markDisconnected "transport.frame_refused"
+            "[Connection closed: the other side sent something this version does not accept]"
+        anyClose t `catch` \(_ :: SomeException) -> pure ()
 
     markDisconnected :: String -> String -> IO ()
     markDisconnected eventName banner = do

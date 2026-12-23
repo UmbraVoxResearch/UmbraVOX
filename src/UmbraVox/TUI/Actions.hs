@@ -142,6 +142,7 @@ quitApp st = do
     logEvent cfg "app.quit" [("result", "quit")]
     -- Restore terminal to sane state before exiting
     clearScreen; goto 1 1; showCursor
+    putStr "\ESC[?2004l"
     hSetBuffering stdin LineBuffering
     hSetEcho stdin True
     void (readProcess "stty" ["-F", "/dev/tty", "sane"] "" `catch`

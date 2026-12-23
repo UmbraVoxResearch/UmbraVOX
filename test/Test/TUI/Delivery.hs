@@ -7,7 +7,7 @@ import Control.Concurrent (forkIO, newEmptyMVar, putMVar, takeMVar, threadDelay)
 import Control.Exception (throwIO)
 import UmbraVox.Chat.Session (initChatSession)
 import qualified Data.ByteString as BS
-import Data.IORef (IORef, newIORef, readIORef, writeIORef)
+import Data.IORef (IORef, modifyIORef', newIORef, readIORef, writeIORef)
 import qualified Data.Map.Strict as Map
 import System.Timeout (timeout)
 import Test.TUI.Sim.Util (addTestSession, mkTestState)
@@ -19,6 +19,7 @@ import UmbraVox.Network.TransportClass (AnyTransport(..), TransportHandle(..))
 import UmbraVox.Protocol.ControlPayload
 import UmbraVox.Protocol.Handshake (genIdentity, handshakeInitiator, handshakeResponderOpen)
 import UmbraVox.TUI.Actions.Session (addSessionFor, sendCurrentMessage)
+import UmbraVox.TUI.RuntimeCommand (wrapSelectionMarkersLink)
 import UmbraVox.TUI.Types
 
 runTests :: IO Bool
@@ -27,7 +28,8 @@ runTests = do
     putStrLn (replicate 40 '-')
     results <- sequence
         [ testAckCodec, testTable, testRequestHold, testEnd, testText, testFrameSize, testLive, testRefused
-        , testEndBeforeRegister, testEndBeforeWrite, testThrowing ]
+        , testEndBeforeRegister, testEndBeforeWrite, testThrowing
+        , testRefusedLengths, testLargestLength, testSlowPeer, testTooLong, testInsertBound ]
     pure (and results)
 
 idOf :: Int -> BS.ByteString
@@ -229,3 +231,109 @@ testThrowing = do
     states <- ownStates si
     waiting <- unconfirmed si
     assertEq "a failed write ends in a final state" ([Just DeliveryUnknown], False) (states, waiting)
+
+-- | A peer that sends the given bytes and then nothing; what was asked of
+-- it and whether it was closed are recorded.  Nothing large is allocated
+-- here, whatever length it declares.
+data Script = Script (IORef BS.ByteString) (IORef [Int]) (IORef Bool)
+
+instance TransportHandle Script where
+    thSend _ _ = pure ()
+    thRecv (Script left asked _) n = do
+        modifyIORef' asked (n :)
+        (now, later) <- BS.splitAt n <$> readIORef left
+        writeIORef left later
+        if BS.null now then threadDelay maxBound >> pure BS.empty else pure now
+    thClose (Script _ _ closed) = writeIORef closed True
+    thInfo _ = "script"
+
+-- | A session with a scripted peer in @st@.
+scripted :: AppState -> BS.ByteString -> IO (SessionInfo, IORef [Int], IORef Bool)
+scripted st bytes = do
+    left <- newIORef bytes
+    asked <- newIORef []
+    closed <- newIORef False
+    session <- maybe (ioError (userError "no session")) pure
+        =<< initChatSession (BS.replicate 32 1) (BS.replicate 32 2) (BS.replicate 32 9)
+    sid <- addSessionFor (asConfig st) (AnyTransport (Script left asked closed)) session "peer" Nothing
+    sessions <- readIORef (cfgSessions (asConfig st))
+    si <- maybe (ioError (userError "no session row")) pure (Map.lookup sid sessions)
+    pure (si, asked, closed)
+
+be32 :: Word -> BS.ByteString
+be32 w = BS.pack [ fromIntegral (w `div` d) | d <- [16777216, 65536, 256, 1] ]
+
+notes :: SessionInfo -> IO [String]
+notes si = map heText . filter ((== ByNote) . heAuthor) <$> readIORef (siHistory si)
+
+testRefusedLengths :: IO Bool
+testRefusedLengths = do
+    results <- mapM refused [65537, 4294967295, 0]
+    pure (and results)
+  where
+    refused n = do
+        st <- mkTestState
+        (si, asked, closed) <- scripted st (be32 n)
+        done <- waitFor 3000 (readIORef closed)
+        status <- readIORef (siStatus si)
+        reads' <- readIORef asked
+        note <- notes si
+        assertEq ("length " ++ show n ++ ": closed at once, nothing more read")
+            ( True, True, [4]
+            , ["[Connection closed: the other side sent something this version does not accept]"] )
+            (done, status == Offline, reverse reads', note)
+
+testLargestLength :: IO Bool
+testLargestLength = do
+    st <- mkTestState
+    (_, asked, closed) <- scripted st (be32 65536 <> BS.replicate 65536 0)
+    _ <- waitFor 3000 ((>= 3) . length <$> readIORef asked)
+    reads' <- readIORef asked
+    shut <- readIORef closed
+    assertEq "a frame of exactly the limit is read and the session goes on"
+        ([4, 65536, 4], False) (reverse reads', shut)
+
+testSlowPeer :: IO Bool
+testSlowPeer = do
+    (st, si, _) <- hooked
+    (slow, _, closed) <- scripted st (be32 65536 <> BS.replicate 10 0)
+    threadDelay 200000
+    writeIORef (asSelected st) 0
+    writeIORef (asInputBuf st) "meanwhile"
+    sent <- timeout 3000000 (sendCurrentMessage st)
+    states <- ownStates si
+    other <- readIORef (siStatus slow)
+    shut <- readIORef closed
+    assertEq "a slow frame holds up no other session"
+        (Just (), [Just Sent], True, False) (sent, states, other /= Offline, shut)
+
+testTooLong :: IO Bool
+testTooLong = do
+    (st, si, hook) <- hooked
+    writes <- newIORef (0 :: Int)
+    writeIORef hook (modifyIORef' writes (+ 1))
+    writeIORef (asInputBuf st) (replicate 64477 'a')
+    sendCurrentMessage st
+    refusedStates <- ownStates si
+    kept <- length <$> readIORef (asInputBuf st)
+    status <- readIORef (asStatusMsg st)
+    writeIORef (asInputBuf st) (replicate 64476 'a')
+    sendCurrentMessage st
+    states <- ownStates si
+    n <- readIORef writes
+    assertEq "too long for a frame: refused before the history; one byte less is sent"
+        ([], 64477, "Not sent: the message is too long. Your text is still in the box.", [Just Sent], 1)
+        (refusedStates, kept, status, states, n)
+
+testInsertBound :: IO Bool
+testInsertBound = do
+    (st, _, _) <- hooked
+    writeIORef (asInputBuf st) (replicate 4090 'a')
+    writeIORef (asInputCursor st) 4090
+    wrapSelectionMarkersLink st "text" "https://example.org"
+    full <- length <$> readIORef (asInputBuf st)
+    writeIORef (asInputBuf st) "a"
+    writeIORef (asInputCursor st) 1
+    wrapSelectionMarkersLink st "text" "https://example.org"
+    short <- length <$> readIORef (asInputBuf st)
+    assertEq "inserted markup never passes the composer's limit" (4090, True) (full, short > 1)

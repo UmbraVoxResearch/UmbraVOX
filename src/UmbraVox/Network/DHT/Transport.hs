@@ -66,7 +66,7 @@ module UmbraVox.Network.DHT.Transport
 
 import Control.Concurrent.MVar (MVar, modifyMVar, newMVar, putMVar, tryTakeMVar, withMVar)
 import Control.Exception (SomeException, finally, try)
-import Control.Monad (void, when)
+import Control.Monad (join, void, when)
 import Data.Bits (shiftR, (.&.))
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
@@ -79,7 +79,7 @@ import Data.IORef (IORef, newIORef, readIORef, writeIORef)
 import System.Timeout (timeout)
 import qualified Network.Socket as NS
 
-import UmbraVox.App.Defaults (maxFrameSize)
+import UmbraVox.App.Defaults (inboundHandshakeTimeoutUs, maxFrameSize)
 import qualified UmbraVox.Crypto.Generated.FFI.X25519 as X25519FFI
 import UmbraVox.Crypto.Random (randomBytes)
 import UmbraVox.Network.DHT (DHTState(..), handleMessageObserved)
@@ -406,10 +406,12 @@ openSession dt node key = do
         Right t -> do
             let ident = dtIdentity dt
                 trustCheck k = pure (k == key)
-            mSt <- try (noiseHandshakeInitiator (niSecret ident) (niPublic ident) key trustCheck t)
-                :: IO (Either SomeException (Maybe NoiseState))
+            -- A node that does not answer must not hold the pool.
+            mSt <- try (timeout (dtcTimeoutUs (dtCfg dt))
+                    (noiseHandshakeInitiator (niSecret ident) (niPublic ident) key trustCheck t))
+                :: IO (Either SomeException (Maybe (Maybe NoiseState)))
             case mSt of
-                Right (Just st) -> do
+                Right (Just (Just st)) -> do
                     v <- newMVar st
                     local <- anyLocalAddress t
                     pure (Just Session
@@ -553,6 +555,8 @@ probeNode dt node = do
 data DHTServeLimits = DHTServeLimits
     { slMaxFramesPerConn :: !Int  -- ^ requests served before closing
     , slMaxStoresPerConn :: !Int  -- ^ STORE requests accepted before closing
+    , slHandshakeUs      :: !Int  -- ^ a connection that has not shaken hands is closed
+    , slIdleUs           :: !Int  -- ^ and one that sends no request
     } deriving stock (Show, Eq)
 
 -- | 256 frames and 10 STOREs per connection (DHT-NET §1.3: 10 stores
@@ -562,6 +566,8 @@ defaultDHTServeLimits :: DHTServeLimits
 defaultDHTServeLimits = DHTServeLimits
     { slMaxFramesPerConn = 256
     , slMaxStoresPerConn = 10
+    , slHandshakeUs      = inboundHandshakeTimeoutUs
+    , slIdleUs           = 300 * 1000000
     }
 
 -- | Current POSIX time in seconds.
@@ -622,7 +628,8 @@ serveDHTConnectionObserved st ident limits observed t = do
     body = do
         bound <- verifyNodeId (dhSelfId st) (niPublic ident)
         when bound $ do
-            mHs <- noiseHandshakeResponder (niSecret ident) (niPublic ident) t
+            mHs <- join <$> timeout (slHandshakeUs limits)
+                (noiseHandshakeResponder (niSecret ident) (niPublic ident) t)
             case mHs of
                 Nothing -> pure ()
                 Just (ns0, peerPub) -> do
@@ -633,7 +640,7 @@ serveDHTConnectionObserved st ident limits observed t = do
     loop sess peerPub frames stores
         | frames >= slMaxFramesPerConn limits = pure ()
         | otherwise = do
-            mPt <- recvDecrypted sess
+            mPt <- join <$> timeout (slIdleUs limits) (recvDecrypted sess)
             case mPt >>= decodeDHTPayload of
                 Nothing -> pure ()
                 Just msg

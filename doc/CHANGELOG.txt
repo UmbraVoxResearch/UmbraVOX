@@ -1,3 +1,9 @@
+Limits on what a peer can send, and pasted text (2026-12-23; UNRELEASED)
+- Security: a peer can no longer make UmbraVOX use unbounded memory, and silent
+  network peers are dropped after a time limit.
+- A paste that does not fit the message box is refused as a whole and said so;
+  a pasted line break no longer sends the message.
+
 Conversations stay separate under concurrent changes (2026-12-23; UNRELEASED)
 - Security: opening Private Notes at the moment a contact connected could give
   both the same number, and a note could be sent to the contact. A number is

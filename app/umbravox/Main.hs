@@ -420,7 +420,7 @@ runUi flags = do
             -- Show cursor
             putStr "\ESC[?25h"
             -- Disable SGR mouse reporting (both normal and extended)
-            putStr "\ESC[?1000l\ESC[?1006l"
+            putStr "\ESC[?2004l\ESC[?1000l\ESC[?1006l"
             hFlush stdout
     withRawMode (clearScreen >> render st >> eventLoop st) `finally` restoreTerminal
 

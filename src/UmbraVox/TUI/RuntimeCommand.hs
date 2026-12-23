@@ -12,6 +12,7 @@ import UmbraVox.TUI.Draft (notePrompt, sameConversation)
 import UmbraVox.App.Capabilities (requireCapability)
 import UmbraVox.App.Shutdown (lockedRefused)
 import UmbraVox.BuildProfile (BuildPluginId(..), pluginEnabled, pluginUnavailableStatus)
+import UmbraVox.TUI.Constants (composerFullNote, fitsComposer)
 import UmbraVox.TUI.Actions
     ( startExport, startImport, renameContact
     , sendCurrentMessage, confirmQuit, setStatus
@@ -512,12 +513,7 @@ wrapSelectionMarkers st open close = whenComposer st $ do
                 (mid, post) = splitAt (hi - lo) rest'
                 newBuf = pre ++ open ++ mid ++ close ++ post
                 newCursor = lo + length open + (hi - lo) + length close
-            writeIORef (asRichText st) True
-            writeIORef (asInputBuf st) newBuf
-            writeIORef (asInputCursor st) newCursor
-            writeIORef (asSelectionStart st) Nothing
-            writeIORef (asInputScroll st) 0
-            applyRuntimeEvents st [EventSetStatus "Applied formatting"]
+            writeComposer st buf newBuf newCursor "Applied formatting"
         Nothing -> wrapSnippet st (open ++ close)
 
 -- | Wrap selection with color font tag.
@@ -543,13 +539,20 @@ wrapSelectionMarkersLink st txt url = whenComposer st $ do
                 (mid, post) = splitAt (hi - lo) rest'
                 newBuf = pre ++ "[" ++ mid ++ "](" ++ url ++ ")" ++ post
                 newCursor = lo + 1 + (hi - lo) + 2 + length url + 1
-            writeIORef (asRichText st) True
-            writeIORef (asInputBuf st) newBuf
-            writeIORef (asInputCursor st) newCursor
-            writeIORef (asSelectionStart st) Nothing
-            writeIORef (asInputScroll st) 0
-            applyRuntimeEvents st [EventSetStatus "Applied link formatting"]
+            writeComposer st buf newBuf newCursor "Applied link formatting"
         Nothing -> wrapSnippet st ("[" ++ txt ++ "](" ++ url ++ ")")
+
+-- | Put inserted markup into the message box, if it still fits.
+writeComposer :: AppState -> String -> String -> Int -> String -> IO ()
+writeComposer st old new cursor note
+    | not (fitsComposer old new) = applyRuntimeEvents st [EventSetStatus composerFullNote]
+    | otherwise = do
+        writeIORef (asRichText st) True
+        writeIORef (asInputBuf st) new
+        writeIORef (asInputCursor st) cursor
+        writeIORef (asSelectionStart st) Nothing
+        writeIORef (asInputScroll st) 0
+        applyRuntimeEvents st [EventSetStatus note]
 
 wrapSnippet :: AppState -> String -> IO ()
 wrapSnippet st snippet = whenComposer st $ do
@@ -558,12 +561,7 @@ wrapSnippet st snippet = whenComposer st $ do
     let (lhs, rhs) = splitAt cursor buf
         newBuf = lhs ++ snippet ++ rhs
         newCursor = length lhs + length snippet
-    writeIORef (asRichText st) True
-    writeIORef (asInputBuf st) newBuf
-    writeIORef (asInputCursor st) newCursor
-    writeIORef (asSelectionStart st) Nothing
-    writeIORef (asInputScroll st) 0
-    applyRuntimeEvents st [EventSetStatus "Inserted markdown snippet"]
+    writeComposer st buf newBuf newCursor "Inserted markdown snippet"
 
 ------------------------------------------------------------------------
 -- Prompt input helpers

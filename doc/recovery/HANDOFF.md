@@ -10,7 +10,7 @@ documents it points to. It is a map, not evidence: evidence lives in
 `doc/recovery/MVP-IMPLEMENTATION-STATUS.md`, `doc/TODO.txt`,
 `doc/assurance-matrix.md` and the commit messages.
 
-Last updated: 2026-12-23 16:51 (batch after 80f77d35 combined on `lead`: delivery status, padding, message wrapping, races, uat scenarios).
+Last updated: 2026-12-23 17:10 (batch after 80f77d35 combined on `lead`: delivery status, padding, message wrapping, races, uat scenarios).
 
 ## 0. Read first, in this order
 
@@ -66,8 +66,8 @@ Last updated: 2026-12-23 16:51 (batch after 80f77d35 combined on `lead`: deliver
 - Test network on 684d0884 with the later `testnet-p3`: manual 64, lan 21, nat 79, dht 99, journeys 107 steps, all
   passed. A record is published only with three bootstrap or findable nodes in different networks (D22-06, D22-08):
   a release needs at least three starting nodes that somebody runs (owner).
-- Next packages: lane E `frame-limit` (size and time limits for peers, whole pastes; A103), lane B `identity-reset`.
-  Both are needed for the release candidate.
+- Also in the batch: size and time limits for peers, whole pastes (A103). Next packages, both needed for the release
+  candidate: lane B `identity-reset`; lane E `paste-everywhere` (outside the message box a paste is still read as keys).
 - F* gate still not green. Passed after L22-11: SHA256.Refinement, ChaChaPoly, DoubleRatchet, SessionState, WireFormat,
   PQWrapper, StealthAddress, Ed25519Extended. `Spec.X25519` and `Spec.MLKEM768` had never passed (the latter never
   type-checked); both are being repaired. Then VRF, Ed25519, Coq, Keccak (3), Impl, one whole `./uv verify`.

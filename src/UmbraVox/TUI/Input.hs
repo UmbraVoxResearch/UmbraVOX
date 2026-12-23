@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: Apache-2.0
 module UmbraVox.TUI.Input
     ( readKey, readCSI, readSS3, drainSeq
-    , eventLoop
+    , eventLoop, handleEvent, readPasteWith
     , handleNormal, handleContact, handleChat, handleDialog, handleMouseDrag
     , handleSettingsDlg, handleNewConnDlg, handlePrivacyDlg
     , handleLockedInput, handleLockedClick, openUnlockPrompt
@@ -10,10 +10,11 @@ module UmbraVox.TUI.Input
     ) where
 
 import Control.Concurrent (threadDelay)
+import Data.Maybe (isNothing)
 import Control.Monad (void, when, unless, mfilter)
 import Data.Bits ((.&.))
-import Data.Char (toLower, toUpper)
-import Data.List (findIndex, intercalate, isPrefixOf)
+import Data.Char (toLower, toUpper, isControl)
+import Data.List (findIndex, intercalate, isPrefixOf, dropWhileEnd)
 import Data.IORef (readIORef, writeIORef, modifyIORef')
 import qualified Data.Map.Strict as Map
 import System.IO (stdin, hReady)
@@ -49,7 +50,8 @@ import UmbraVox.TUI.EmojiPicker
     ( emojiCategories, emojiByCategory, searchEmoji
     , emojiPage, emojiPageCount, selectorKeys
     )
-import UmbraVox.TUI.Constants (maxInputLen, maxDialogBufLen)
+import UmbraVox.TUI.Constants
+    ( maxInputLen, maxDialogBufLen, fitsComposer, composerFullNote, pasteTooLongNote, maxPasteKept )
 import UmbraVox.TUI.Actions (addSecureNotes, sendCurrentMessage,
     setStatus, adjustContactScroll)
 import UmbraVox.TUI.RuntimeLock (resetIdentityKey, tryUnlock)
@@ -154,11 +156,38 @@ readCSI = do
         'C' -> pure KeyRight; 'D' -> pure KeyLeft
         'H' -> pure KeyHome; 'F' -> pure KeyEnd
         '<' -> readMouseCSI
+        '2' -> readCSITwo ""
         '5' -> drainTilde >> pure KeyPageUp
         '6' -> drainTilde >> pure KeyPageDown
         '1' -> readCSIExtended
         _ -> drainSeq >> pure KeyUnknown
   where drainTilde = hReady stdin >>= \r -> when r (void getChar)
+
+-- | @ESC[2...@: a bracketed paste begins with @ESC[200~@; other keys of
+-- this form (Insert, F9, F10) are not used.
+readCSITwo :: String -> IO InputEvent
+readCSITwo digits = do
+    c <- getChar
+    case c of
+        '~' | digits == "00" -> KeyPaste <$> readPasteWith getChar
+            | otherwise -> pure KeyUnknown
+        _ | c >= '0' && c <= '9' -> readCSITwo (digits ++ [c])
+          | otherwise -> drainSeq >> pure KeyUnknown
+
+-- | The pasted text up to @ESC[201~@, at most 'maxPasteKept' characters of
+-- it; the rest is read and dropped.
+readPasteWith :: IO Char -> IO String
+readPasteWith next = go 0 [] ""
+  where
+    end = "\ESC[201~"
+    go :: Int -> String -> String -> IO String
+    go n kept recent = do
+        c <- next
+        let recent' = take (length end) (c : recent)
+            kept' = if n < maxPasteKept + length end then c : kept else kept
+        if recent' == reverse end
+            then pure (take (min maxPasteKept (n + 1 - length end)) (reverse kept'))
+            else go (n + 1) kept' recent'
 
 -- | Read a CSI sequence after seeing '2' (shift modifier).
 -- ESC[1;2A=Shift+Up, B=Shift+Down, C=Shift+Right, D=Shift+Left,
@@ -265,37 +294,94 @@ eventLoop st = do
         ready <- hReady stdin
         if ready
             then do
-                key <- readKey
-                -- The locked screen (WF-09) takes every key and click: only
-                -- Unlock and Quit.
-                locked <- readIORef (cfgLocked (asConfig st))
-                case key of
-                    KeyIgnored -> pure ()
-                    _ | locked -> handleLockedInput st key
-                    KeyMouseLeft row col -> handleMouseClick st row col
-                    KeyMouseDrag row col -> handleMouseDrag st row col
-                    KeyMouseRelease _ _ -> pure ()
-                    KeyMouseScrollUp row col -> do
-                        dlg <- readIORef (asDialogMode st)
-                        case dlg of
-                            Just _ -> scrollDialog st (-3)
-                            Nothing -> handlePaneMouseWheel st row col (-3)
-                    KeyMouseScrollDown row col -> do
-                        dlg <- readIORef (asDialogMode st)
-                        case dlg of
-                            Just _ -> scrollDialog st 3
-                            Nothing -> handlePaneMouseWheel st row col 3
-                    _ -> do
-                        dlg <- readIORef (asDialogMode st)
-                        case dlg of
-                            Just _  -> handleDialog st key
-                            Nothing -> do
-                                mOpen <- readIORef (asMenuOpen st)
-                                case mOpen of
-                                    Just _  -> handleMenu st key
-                                    Nothing -> handleNormal st key
+                readKey >>= handleEvent st
             else threadDelay uiTickMicros
         readIORef (asRunning st) >>= \r -> when r (render st >> eventLoop st)
+
+-- | One event of the terminal.
+handleEvent :: AppState -> InputEvent -> IO ()
+handleEvent st (KeyPaste text) = handlePaste st text
+handleEvent st key = do
+    -- The locked screen (WF-09) takes every key and click: only
+    -- Unlock and Quit.
+    locked <- readIORef (cfgLocked (asConfig st))
+    case key of
+        KeyIgnored -> pure ()
+        _ | locked -> handleLockedInput st key
+        KeyMouseLeft row col -> handleMouseClick st row col
+        KeyMouseDrag row col -> handleMouseDrag st row col
+        KeyMouseRelease _ _ -> pure ()
+        KeyMouseScrollUp row col -> do
+            dlg <- readIORef (asDialogMode st)
+            case dlg of
+                Just _ -> scrollDialog st (-3)
+                Nothing -> handlePaneMouseWheel st row col (-3)
+        KeyMouseScrollDown row col -> do
+            dlg <- readIORef (asDialogMode st)
+            case dlg of
+                Just _ -> scrollDialog st 3
+                Nothing -> handlePaneMouseWheel st row col 3
+        _ -> do
+            dlg <- readIORef (asDialogMode st)
+            case dlg of
+                Just _  -> handleDialog st key
+                Nothing -> do
+                    mOpen <- readIORef (asMenuOpen st)
+                    case mOpen of
+                        Just _  -> handleMenu st key
+                        Nothing -> handleNormal st key
+
+-- | A paste into the message box goes in whole or not at all.  Anywhere
+-- else it is read as typed keys.
+handlePaste :: AppState -> String -> IO ()
+handlePaste st raw = do
+    box <- messageBoxTakesKeys st
+    if box
+        then pasteIntoComposer st raw
+        else mapM_ (handleEvent st . pasteKey) raw
+  where
+    pasteKey c
+        | c == '\r' || c == '\n' = KeyEnter
+        | c == '\t' = KeyTab
+        | otherwise = KeyChar c
+
+messageBoxTakesKeys :: AppState -> IO Bool
+messageBoxTakesKeys st = do
+    locked <- readIORef (cfgLocked (asConfig st))
+    dlg <- readIORef (asDialogMode st)
+    menu <- readIORef (asMenuOpen st)
+    focus <- readIORef (asFocus st)
+    pure (not locked && isNothing dlg && isNothing menu && focus == ChatPane)
+
+-- | A line break would send half a text: breaks and other control
+-- characters become spaces, and those at the end are left out.
+pasteIntoComposer :: AppState -> String -> IO ()
+pasteIntoComposer st raw = whenComposer st $ do
+    buf <- readIORef (asInputBuf st)
+    cursor <- readIORef (asInputCursor st)
+    let (text, changed) = pasteText raw
+        (lhs, rhs) = splitAt cursor buf
+        new = lhs ++ text ++ rhs
+    if not (fitsComposer buf new)
+        then writeIORef (asStatusMsg st) pasteTooLongNote
+        else do
+            writeIORef (asInputBuf st) new
+            writeIORef (asInputCursor st) (length lhs + length text)
+            writeIORef (asSelectionStart st) Nothing
+            when changed $
+                writeIORef (asStatusMsg st) "Pasted: line breaks and tabs became spaces."
+
+-- | A paste as one line, and whether anything in it was changed.
+pasteText :: String -> (String, Bool)
+pasteText raw = (map blank whole, any isControl whole)
+  where
+    whole = dropWhileEnd (`elem` ("\r\n" :: String)) (joinBreaks raw)
+    blank c = if isControl c then ' ' else c
+
+joinBreaks :: String -> String
+joinBreaks ('\r' : '\n' : more) = '\n' : joinBreaks more
+joinBreaks (c : more) = c : joinBreaks more
+joinBreaks [] = []
 
 -- Normal key handling -----------------------------------------------------
 handleNormal :: AppState -> InputEvent -> IO ()
@@ -936,7 +1022,9 @@ handleChat st key = do
         clearSelAndSync newCursor newScroll = do
             writeIORef (asSelectionStart st) Nothing
             syncScroll newCursor newScroll
-        replaceBuffer newBuf newCursor = whenComposer st $ do
+        replaceBuffer newBuf newCursor =
+            whenComposer st (whenFits st buf newBuf (putBuffer newBuf newCursor))
+        putBuffer newBuf newCursor = do
             let clampedCursor = clampInputCursor newBuf newCursor
                 newLayout = currentInputLayout lay newBuf
                 newRichLayout = currentRichInputLayout lay newBuf
@@ -979,7 +1067,7 @@ handleChat st key = do
                     replaceBuffer newBuf newCursor
     case key of
         KeyChar c
-            | length buf >= maxInputLen -> pure ()
+            | length buf >= maxInputLen -> writeIORef (asStatusMsg st) composerFullNote
             | otherwise -> do
                 let (lhs, rhs) = splitAt activeCursor buf
                 replaceBuffer (lhs ++ [c] ++ rhs) (activeCursor + 1)
@@ -1450,9 +1538,16 @@ insertEmoji st emoji = do
     let (lhs, rhs) = splitAt cursor buf
         newBuf = lhs ++ emoji ++ rhs
         newCursor = cursor + length emoji
-    writeIORef (asInputBuf st) newBuf
-    writeIORef (asInputCursor st) newCursor
-    writeIORef (asSelectionStart st) Nothing
+    whenFits st buf newBuf $ do
+        writeIORef (asInputBuf st) newBuf
+        writeIORef (asInputCursor st) newCursor
+        writeIORef (asSelectionStart st) Nothing
+
+-- | Change the message box only if the new text fits; else say so.
+whenFits :: AppState -> String -> String -> IO () -> IO ()
+whenFits st old new act
+    | fitsComposer old new = act
+    | otherwise = writeIORef (asStatusMsg st) composerFullNote
 
 -- | Mouse click handler for the emoji picker overlay.
 -- Bridge dialogs -----------------------------------------------------------

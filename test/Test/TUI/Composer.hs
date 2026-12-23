@@ -10,7 +10,7 @@ import Control.Monad (filterM, forM)
 import Data.Maybe (isNothing)
 import System.Directory (doesDirectoryExist, listDirectory)
 import System.FilePath ((</>))
-import Data.IORef (modifyIORef', readIORef, writeIORef)
+import Data.IORef (atomicModifyIORef', modifyIORef', newIORef, readIORef, writeIORef)
 import Data.List (isInfixOf, isSuffixOf)
 import Data.Char (toLower)
 import qualified Data.ByteString as BS
@@ -32,7 +32,7 @@ import UmbraVox.TUI.Actions.Export (startExport, startImport)
 import UmbraVox.TUI.Composer (composerBlock)
 import UmbraVox.TUI.Draft (announceSession, askedNow, syncComposer)
 import UmbraVox.TUI.RuntimeNetwork (acceptLoopTUI, connectToPeer, redialContact)
-import UmbraVox.TUI.Input (handleChat, handleDialog)
+import UmbraVox.TUI.Input (handleChat, handleDialog, handleEvent, readPasteWith)
 import UmbraVox.TUI.RuntimeCommand (runRuntimeCommand)
 import UmbraVox.TUI.RuntimeLock (lockApp)
 import UmbraVox.TUI.Types
@@ -45,7 +45,7 @@ runTests = do
                         , testDraftStaysHome, testRowAboveGoes, testSelectedGoes, testReconnect
                         , testLockDrops, testRemovedContactDrops, testPromptsStayHome
                         , testQuitDrops, testBlockDrops, testExportPromptKeepsDraft
-                        , testInboundStays, testDialAfterTypingStays, testDialUntouchedSelects
+                        , testInboundStays, testDialAfterTypingStays, testDialUntouchedSelects, testPaste, testBoxFull
                         , testRedialStays, testDeadRowFollowsSamePeer
                         , testAskedOfTwo, testGoneStays, testOneWriter ]
     pure (and results)
@@ -515,3 +515,58 @@ testOneWriter = do
             let path = dir </> n
             isDir <- doesDirectoryExist path
             if isDir then sources path else pure [ path | ".hs" `isSuffixOf` path ]
+
+-- | A state with the message box of a session, ready for keys.
+pasteState :: IO AppState
+pasteState = do
+    st <- mkTestState
+    _ <- addTestSession (asConfig st) "peer"
+    writeIORef (asSelected st) 0
+    writeIORef (asFocus st) ChatPane
+    pure st
+
+-- | A paste goes in whole or not at all, and never sends anything.
+testPaste :: IO Bool
+testPaste = do
+    st <- pasteState
+    let boxAfter before text = do
+            writeIORef (asInputBuf st) before
+            writeIORef (asInputCursor st) (length before)
+            writeIORef (asStatusMsg st) ""
+            handleEvent st (KeyPaste text)
+            (,) . length <$> readIORef (asInputBuf st) <*> readIORef (asStatusMsg st)
+        refused = "Not pasted: the text is longer than the message box takes."
+    a <- assertEq "exactly to the limit" (4096, "") =<< boxAfter "x" (replicate 4095 'a')
+    b <- assertEq "one over: nothing goes in" (1, refused) =<< boxAfter "x" (replicate 4096 'a')
+    c <- assertEq "a whole box, one over" (0, refused) =<< boxAfter "" (replicate 4097 'a')
+    _ <- boxAfter "" "one\r\ntwo\rthree\n"
+    buf <- readIORef (asInputBuf st)
+    sessions <- readIORef (cfgSessions (asConfig st))
+    hist <- concat <$> mapM historyLines (Map.elems sessions)
+    d <- assertEq "line breaks become spaces and nothing is sent" ("one two three", []) (buf, hist)
+    keys <- newKeys "abc\ESC[20x\ESC[201~rest"
+    pasted <- readPasteWith keys
+    e <- assertEq "the paste ends at its end mark" "abc\ESC[20x" pasted
+    long <- newKeys (replicate 20000 'a' ++ "\ESC[201~")
+    cut <- readPasteWith long
+    f <- assertEq "a huge paste is kept only so far that it is still too long" 8192 (length cut)
+    pure (and [a, b, c, d, e, f])
+
+-- | Characters one at a time, as a terminal gives them.
+newKeys :: String -> IO (IO Char)
+newKeys text = do
+    left <- newIORef text
+    pure $ atomicModifyIORef' left $ \s -> case s of
+        (c : more) -> (more, c)
+        [] -> ([], '\0')
+
+testBoxFull :: IO Bool
+testBoxFull = do
+    st <- pasteState
+    writeIORef (asInputBuf st) (replicate 4096 'a')
+    writeIORef (asInputCursor st) 4096
+    handleEvent st (KeyChar 'b')
+    kept <- length <$> readIORef (asInputBuf st)
+    said <- readIORef (asStatusMsg st)
+    assertEq "typing at the limit says the box is full"
+        (4096, "The message box is full (4096 characters).") (kept, said)
