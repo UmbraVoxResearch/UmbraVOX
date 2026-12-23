@@ -64,7 +64,7 @@ module UmbraVox.Network.Rendezvous
 
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
-import Data.IORef (IORef, newIORef, readIORef, writeIORef)
+import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef)
 import Data.List (sortOn)
 import qualified Data.Map.Strict as Map
 import Data.Ord (Down(..))
@@ -356,41 +356,34 @@ handleRendezvous st source request now = do
 
 -- | Bounded per-source fixed-window rate limit.
 checkRate :: RendezvousState -> ByteString -> Word64 -> IO Bool
-checkRate st source now = do
-    rates <- readIORef (rsRates st)
-    let window = now `div` 60
-        limit = rvRateLimitPerMinute (rsConfig st)
-        current = case Map.lookup source rates of
-            Just (w, n) | w == window -> n
-            _ -> 0
-    if current >= limit
-        then pure False
-        else do
-            let rates' = Map.insert source (window, current + 1) rates
+checkRate st source now =
+    -- One step: concurrent requests of one source are all counted.
+    atomicModifyIORef' (rsRates st) $ \rates ->
+        let window = now `div` 60
+            current = case Map.lookup source rates of
+                Just (w, n) | w == window -> n
+                _ -> 0
+            rates' = Map.insert source (window, current + 1) rates
             -- Bound the rate table as well.
-                rates'' = if Map.size rates' > 4096
-                    then Map.fromList (take 2048 (Map.toList rates'))
-                    else rates'
-            writeIORef (rsRates st) rates''
-            pure True
+            bounded
+                | Map.size rates' > 4096 = Map.fromList (take 2048 (Map.toList rates'))
+                | otherwise = rates'
+        in if current >= rvRateLimitPerMinute (rsConfig st)
+            then (rates, False)
+            else (bounded, True)
 
 -- | Serve a lookup.  Expired records are pruned before answering.
 handleLookup :: RendezvousState -> ByteString -> Word64 -> IO ByteString
-handleLookup st key now = do
-    entries <- readIORef (rsEntries st)
-    let prune = filter (\(_, r) -> srExpiry r > now)
-    case Map.lookup key entries of
-        Nothing -> pure (encodeResponse [])
-        Just records -> do
-            let kept = prune records
-            if length kept /= length records
-                then do
-                    let entries' = if null kept
-                            then Map.delete key entries
-                            else Map.insert key kept entries
-                    writeIORef (rsEntries st) entries'
-                    pure (encodeResponse (map snd kept))
-                else pure (encodeResponse (map snd records))
+handleLookup st key now =
+    atomicModifyIORef' (rsEntries st) $ \entries ->
+        case Map.lookup key entries of
+            Nothing -> (entries, encodeResponse [])
+            Just records ->
+                let kept = filter (\(_, r) -> srExpiry r > now) records
+                    entries'
+                        | null kept = Map.delete key entries
+                        | otherwise = Map.insert key kept entries
+                in (entries', encodeResponse (map snd kept))
 
 -- | Serve a registration.  Records must be signed, fresh, non-replayed,
 -- namespace-bound and within quota.
@@ -412,31 +405,24 @@ handleRegister st key record now
                 replay <- checkAndRecord (rsReplay st) record
                 case replay of
                     Left _ -> pure (encodeError RendezvousReplay)
-                    Right () -> do
-                        entries <- readIORef (rsEntries st)
-                        let existing = Map.lookup key entries
-                            owner = srOwner record
-                            sameOwner = any ((== owner) . fst) (maybe [] id existing)
-                            keyCount = Map.size entries
-                            perKeyLimit = rvMaxRecordsPerKey (rsConfig st)
-                        if not sameOwner
-                            && maybe 0 length existing >= perKeyLimit
-                            then pure (encodeError RendezvousQuota)
-                            else if not sameOwner
-                                && not (Map.member key entries)
-                                && keyCount >= rvMaxKeys (rsConfig st)
-                                then pure (encodeError RendezvousQuota)
-                                else do
-                                    let updated = case existing of
-                                            Nothing -> [(owner, record)]
-                                            Just records ->
-                                                (owner, record)
-                                                    : filter ((/= owner) . fst) records
-                                        entries' = Map.insert key
-                                            (sortOn (Down . srTimestamp . snd) updated)
-                                            entries
-                                    writeIORef (rsEntries st) entries'
-                                    pure encodeOK
+                    Right () ->
+                        atomicModifyIORef' (rsEntries st) (insertRecord (rsConfig st) key record)
+
+-- | Put an accepted record into the entries, within the quotas.
+insertRecord
+    :: RendezvousConfig -> ByteString -> SignedRecord
+    -> Map.Map ByteString [(ByteString, SignedRecord)]
+    -> (Map.Map ByteString [(ByteString, SignedRecord)], ByteString)
+insertRecord cfg key record entries
+    | not sameOwner && length existing >= rvMaxRecordsPerKey cfg = refused
+    | not sameOwner && not (Map.member key entries) && Map.size entries >= rvMaxKeys cfg = refused
+    | otherwise = (Map.insert key (sortOn (Down . srTimestamp . snd) updated) entries, encodeOK)
+  where
+    existing = Map.findWithDefault [] key entries
+    owner = srOwner record
+    sameOwner = any ((== owner) . fst) existing
+    updated = (owner, record) : filter ((/= owner) . fst) existing
+    refused = (entries, encodeError RendezvousQuota)
 
 -- | Encode a record list response.
 encodeResponse :: [SignedRecord] -> ByteString

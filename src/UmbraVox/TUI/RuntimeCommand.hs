@@ -17,7 +17,7 @@ import UmbraVox.TUI.Actions
     , sendCurrentMessage, quitApp, setStatus
     )
 import Control.Monad (unless, void)
-import Data.IORef (readIORef, writeIORef, modifyIORef')
+import Data.IORef (atomicModifyIORef', readIORef, writeIORef, modifyIORef')
 import Data.Either (isRight)
 import Data.List (nub)
 import qualified Data.ByteString as BS
@@ -476,8 +476,8 @@ toggleDiscoverySource st src = do
                                 ("Nodes see your address: Internet discovery ON, port " ++ show port
                                  ++ maybe "" ("; bootstrap entry: " ++) mEntry))]
         else do
-            modifyIORef' (cfgDiscoverySources cfg) $ \s ->
-                if Set.member src s then Set.delete src s else Set.insert src s
+            atomicModifyIORef' (cfgDiscoverySources cfg) $ \s ->
+                (if Set.member src s then Set.delete src s else Set.insert src s, ())
             newSet <- readIORef (cfgDiscoverySources cfg)
             let enabled = Set.member src newSet
                 label = show src

@@ -2,13 +2,15 @@
 -- | Tests for UmbraVox.Identity.Store (MVP-ID-02).
 module Test.Identity.Store (runTests) where
 
+import Control.Concurrent (threadDelay)
 import Control.Exception (IOException, bracket, try)
+import Control.Monad (forM, void)
 import Data.Bits (xor, (.&.))
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as C8
 import qualified Data.Map.Strict as Map
 import System.Directory
-    ( createDirectoryIfMissing, removeDirectoryRecursive )
+    ( createDirectoryIfMissing, listDirectory, removeDirectoryRecursive )
 import System.FilePath ((</>))
 import System.IO (hFlush, stdout)
 import System.Posix.Files (fileMode, getFileStatus)
@@ -16,7 +18,7 @@ import System.Posix.Resource
     ( Resource(..), ResourceLimit(..), ResourceLimits(..), getResourceLimit, setResourceLimit )
 import System.Posix.Signals (Handler(..), installHandler, sigXFSZ)
 
-import Test.Util (assertEq, getProjectTmpDir, strToBS)
+import Test.Util (assertEq, getProjectTmpDir, strToBS, together)
 import UmbraVox.Crypto.SecureBytes (fromByteString, toByteString)
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..), generateIdentityKey)
 import UmbraVox.Identity.Pin (InvEndpoint(..), InvRelay(..), identityFingerprint)
@@ -51,6 +53,8 @@ runTests = do
         , testRelationshipMigration identity
         , testRelationshipStore (dir </> "relationship.store") identity
         , testFailedWrite (dir </> "full.store") identity
+        , testBlockAddRace (dir </> "race.store") identity
+        , testNoTempLeft (dir </> "full") identity
         ]
     _ <- try (removeDirectoryRecursive dir) :: IO (Either IOException ())
     pure (and results)
@@ -741,3 +745,51 @@ testFailedWrite path identity = do
   where
     isWriteFailure (Left (StoreWriteFailed _)) = True
     isWriteFailure _ = False
+
+-- | A block made while the same identity is being added wins: never both.
+testBlockAddRace :: FilePath -> IdentityKey -> IO Bool
+testBlockAddRace path identity = do
+    pw <- fromByteString (strToBS "race store passphrase")
+    eStore <- createIdentityStore path pw identity
+    peer <- generateIdentityKey (BS.pack [11 .. 42]) (BS.pack [51 .. 82])
+    mfp <- identityFingerprint (ikEd25519Public peer) (ikX25519Public peer)
+    case (eStore, mfp) of
+        (Right store, Just fp) -> do
+            let x = ikX25519Public peer
+                contact = StoredContact
+                    { scFingerprint = fp, scEd25519Public = ikEd25519Public peer, scX25519Public = x
+                    , scName = Nothing, scVerified = False, scEndpoints = []
+                    , scCapability = BS.empty, scRelays = []
+                    , scState = ContactAccepted, scCardToken = BS.empty }
+            both <- forM [1 .. 30 :: Int] $ \_ -> do
+                _ <- identityStoreUnblock store x
+                _ <- identityStoreRemoveContact store fp
+                _ <- together
+                    [ void (identityStoreSetCardToken store (BS.replicate 16 7))
+                    , threadDelay 200 >> void (identityStoreBlock store (BlockedKey (ikEd25519Public peer) x))
+                    , threadDelay 400 >> void (identityStoreAddContact store contact)
+                    ]
+                contacts <- identityStoreContacts store
+                blocked <- identityStoreIsBlocked store x
+                pure (blocked && any ((== fp) . scFingerprint) contacts)
+            assertEq "race: rounds with a blocked contact stored" 0 (length (filter id both))
+        _ -> putStrLn "  FAIL: race store setup" >> pure False
+
+-- | A save that fails part way (no room) leaves only the old store file.
+testNoTempLeft :: FilePath -> IdentityKey -> IO Bool
+testNoTempLeft dir identity = do
+    createDirectoryIfMissing True dir
+    pw <- fromByteString (strToBS "temp file passphrase")
+    let path = dir </> "identity.store"
+    eStore <- createIdentityStore path pw identity
+    case eStore of
+        Left e -> putStrLn ("  FAIL: temp store create: " ++ show e) >> pure False
+        Right store -> do
+            before <- BS.readFile path
+            r <- withFileSizeLimit 64 (identityStoreSetCardToken store (BS.replicate 16 9))
+            after <- BS.readFile path
+            left <- listDirectory dir
+            a <- assertEq "no room: the save is refused" True (either (const True) (const False) r)
+            b <- assertEq "no room: the store file is unchanged" True (before == after)
+            c <- assertEq "no room: no temporary file is left" ["identity.store"] left
+            pure (a && b && c)

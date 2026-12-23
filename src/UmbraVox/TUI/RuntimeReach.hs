@@ -48,7 +48,7 @@ module UmbraVox.TUI.RuntimeReach
 import Control.Monad (forM_, when)
 import Data.ByteString (ByteString)
 import Data.List (intercalate, isPrefixOf)
-import Data.IORef (modifyIORef', readIORef, writeIORef)
+import Data.IORef (atomicModifyIORef', readIORef, writeIORef)
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
 
@@ -72,7 +72,7 @@ import UmbraVox.TUI.Requests (closeAllRequests, closeRequestsFor)
 import UmbraVox.TUI.RuntimeEvent (RuntimeEvent(..), applyRuntimeEvents)
 import UmbraVox.TUI.RuntimeNetwork
     ( redialContact, getOrCreateIdentity, startDHTParticipation, startPresenceSync
-    , stopDHTParticipation, stopPresenceSync, syncListener )
+    , stopPresenceSync, stopRunningDHT, syncListener )
 import UmbraVox.TUI.RuntimeRelay (ensureRelayRuntime, nudgeRelayRuntime, stopRelayRuntime)
 import UmbraVox.TUI.RuntimeSettings (restartMDNS, stopMDNSManager)
 import UmbraVox.TUI.Types
@@ -238,8 +238,8 @@ enterRelayOnly st = do
     writeIORef (cfgFindable cfg) False
     switchesOff st
     stopPresenceSync st
-    modifyIORef' (cfgDiscoverySources cfg)
-        (\s -> foldr Set.delete s [DiscDHT, DiscMDNS])
+    atomicModifyIORef' (cfgDiscoverySources cfg)
+        (\s -> (foldr Set.delete s [DiscDHT, DiscMDNS], ()))
     -- A card request that came in through a direct connection does not
     -- survive relay-only (no direct connection stays); one that came
     -- through a relay does (A5, 2026-12-19).
@@ -289,8 +289,7 @@ goOffline st = do
     -- The flag first: every dial, join and registration checks it.
     writeIORef (cfgOffline cfg) True
     _ <- abortDirectDials cfg
-    dhtOn <- readIORef (cfgDHTEnabled cfg)
-    when dhtOn (stopDHTParticipation st)
+    stopRunningDHT st
     clearLookupCache (cfgLookupCache cfg)
     stopPresenceSync st
     writeIORef (cfgMDNSEnabled cfg) False
@@ -355,8 +354,7 @@ toggleOffline st = do
 switchesOff :: AppState -> IO ()
 switchesOff st = do
     let cfg = asConfig st
-    dhtOn <- readIORef (cfgDHTEnabled cfg)
-    when dhtOn (stopDHTParticipation st)
+    stopRunningDHT st
     clearLookupCache (cfgLookupCache cfg)
     writeIORef (cfgMDNSEnabled cfg) False
     stopMDNSManager st

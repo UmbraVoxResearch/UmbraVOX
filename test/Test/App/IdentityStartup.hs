@@ -24,7 +24,7 @@ import System.FilePath ((</>))
 import System.Posix.Files
     ( ownerReadMode, ownerWriteMode, setFileMode, unionFileModes )
 
-import Test.Util (assertEq, getProjectTmpDir)
+import Test.Util (assertEq, getProjectTmpDir, together)
 import UmbraVox.App.Config (AppConfig(..))
 import UmbraVox.App.Startup
     ( addPersistentContact, identityStorePassphraseGuidance
@@ -58,6 +58,7 @@ runTests = do
         [ testFirstLaunch storePath
         , testRestartPreservesIdentity storePath
         , testContactPersistence storePath
+        , testConcurrentContactAdds
         , testWrongPassphrase pwPath dir
         , testPassphraseGuidance
         , testPassphrasePolicy
@@ -129,6 +130,32 @@ testRestartPreservesIdentity _storePath = do
         (ikEd25519Public identity1) (ikEd25519Public identity2)
     b <- assertEq "X25519 public key survives restart"
         (ikX25519Public identity1) (ikX25519Public identity2)
+    pure (a && b)
+
+-- | Contacts added by several threads at once: memory and store agree.
+testConcurrentContactAdds :: IO Bool
+testConcurrentContactAdds = do
+    cfg <- newDefaultAppConfig
+    _ <- initializePersistentIdentity cfg
+    let add i = do
+            let edPub = C8.pack (replicate 32 i)
+                xPub = C8.pack (replicate 31 i ++ "x")
+            mfp <- identityFingerprint edPub xPub
+            case mfp of
+                Nothing -> pure False
+                Just fp -> do
+                    r <- addPersistentContact cfg StoredContact
+                        { scFingerprint = fp, scEd25519Public = edPub, scX25519Public = xPub
+                        , scName = Nothing, scVerified = False, scEndpoints = []
+                        , scCapability = BS.empty, scRelays = []
+                        , scState = ContactAccepted, scCardToken = BS.empty }
+                    pure (either (const False) (const True) r)
+    added <- together (map add ['k' .. 'r'])
+    a <- assertEq "race: every contact added" True (and added)
+    mStore <- readIORef (cfgIdentityStore cfg)
+    stored <- maybe (pure 0) (fmap length . identityStoreContacts) mStore
+    cl <- readIORef (cfgContacts cfg)
+    b <- assertEq "race: memory holds what the store holds" stored (contactCount cl)
     pure (a && b)
 
 -- | Contacts added in one process survive a restart with their verified

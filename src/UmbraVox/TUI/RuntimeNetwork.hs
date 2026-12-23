@@ -20,6 +20,7 @@ module UmbraVox.TUI.RuntimeNetwork
     , startDHTParticipation
     , dhtBootstrapEntry
     , stopDHTParticipation
+    , stopRunningDHT
     , restartDHT
     , startPresenceSync
     , stopPresenceSync
@@ -44,7 +45,7 @@ import Control.Exception (SomeException, catch, displayException, finally, fromE
 import Control.Monad (forM_, unless, void, when)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
-import Data.IORef (modifyIORef', newIORef, readIORef, writeIORef)
+import Data.IORef (atomicModifyIORef', newIORef, readIORef, writeIORef)
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
 import Data.List (intercalate, nub, stripPrefix, (\\))
@@ -1167,7 +1168,7 @@ startDHTParticipationFast st replacing = do
                         Left e -> pure (current, Left e)
                         Right () -> do
                             writeIORef (cfgDHTEnabled cfg) True
-                            modifyIORef' (cfgDiscoverySources cfg) (Set.insert DiscDHT)
+                            atomicModifyIORef' (cfgDiscoverySources cfg) (\s -> (Set.insert DiscDHT s, ()))
                             pure (current + 1, Right (Just (current + 1)))
     case r of
         Left e -> pure (Left e)
@@ -1205,7 +1206,7 @@ haltDHT st = do
     stopDHT (cfgDiscoveryManager cfg)
     clearLookupCache (cfgLookupCache cfg)
     writeIORef (cfgDHTEnabled cfg) False
-    modifyIORef' (cfgDiscoverySources cfg) (Set.delete DiscDHT)
+    atomicModifyIORef' (cfgDiscoverySources cfg) (\s -> (Set.delete DiscDHT s, ()))
 
 -- | True when the user set this node up as a DHT bootstrap node
 -- (@dht_bootstrap_node = on@ or @--dht-bootstrap-node@, owner decision 2026-12-16).
@@ -1259,6 +1260,18 @@ stopDHTParticipation st = do
         pure (current + 1, ())
     startPresenceSync st
 
+-- | A switch-off: end the node if one runs.  Whether it runs is read under
+-- the DHT lock: an expiry restart clears 'cfgDHTEnabled' for a moment, and a
+-- read outside the lock could leave the restarted node running after the user
+-- switched it off.  A start still waiting for the lock starts nothing.
+stopRunningDHT :: AppState -> IO ()
+stopRunningDHT st = do
+    ran <- withDHTLock (asConfig st) $ \current -> do
+        running <- readIORef (cfgDHTEnabled (asConfig st))
+        when running (haltDHT st)
+        pure (current + 1, running)
+    when ran (startPresenceSync st)
+
 -- | Rendezvous-only presence timer (MVP-NET-03).
 --
 -- When a private rendezvous target is configured and the DHT node is not
@@ -1294,8 +1307,11 @@ stopPresenceSync = stopPresenceRuntime . asConfig
 rendezvousPresenceRound :: AppState -> IO ()
 rendezvousPresenceRound st = do
     let cfg = asConfig st
+    -- A timer started while the user went offline publishes nothing.
+    offline <- readIORef (cfgOffline cfg)
+    locked <- readIORef (cfgLocked cfg)
     mTarget <- readIORef (cfgRendezvousTarget cfg)
-    mInputs <- presenceInputs cfg
+    mInputs <- if offline || locked then pure Nothing else presenceInputs cfg
     case (mTarget, mInputs) of
         (Just target, Just inputs) -> do
             r <- try (publishPresenceRound Nothing Nothing (Just target)

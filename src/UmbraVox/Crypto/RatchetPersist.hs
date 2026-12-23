@@ -20,15 +20,16 @@ module UmbraVox.Crypto.RatchetPersist
     , withPersistentEncrypt
     ) where
 
-import Control.Exception (IOException, try)
+import Control.Exception (IOException, bracketOnError, finally, try)
+import Control.Monad (void)
 import Data.Bits (shiftR, (.&.))
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
 import Data.Word (Word32)
-import System.Directory (renameFile)
+import System.Directory (removeFile, renameFile)
 import System.FilePath (takeDirectory)
 import System.IO (hClose, hFlush, openTempFile)
-import System.Posix.IO (handleToFd)
+import System.Posix.IO (closeFd, handleToFd)
 import System.Posix.Unistd (fileSynchronise)
 
 import UmbraVox.Crypto.Signal.DoubleRatchet
@@ -83,19 +84,19 @@ decodeWord32BE bs
 persistRatchetCounter :: FilePath -> Word32 -> IO ()
 persistRatchetCounter path counter = do
     let dir = takeDirectory path
-    (tmpPath, h) <- openTempFile dir "ratchet-counter.tmp"
-    -- Write, flush into the OS buffer
-    BS.hPut h (encodeWord32BE counter)
-    hFlush h
-    -- fsync: ensure bytes reach durable storage before rename
-    fd <- handleToFd h
-    fileSynchronise fd
-    -- handleToFd transfers ownership; the handle is now closed by the
-    -- OS-level dup2 semantics.  We close the Haskell handle as well to
-    -- be safe, ignoring "already closed" errors.
-    _ <- try (hClose h) :: IO (Either IOException ())
-    -- Atomic rename
-    renameFile tmpPath path
+    -- A failed write leaves no temporary file; the first error is reported.
+    bracketOnError (openTempFile dir "ratchet-counter.tmp") discard $ \(tmpPath, h) -> do
+        -- Write, flush into the OS buffer
+        BS.hPut h (encodeWord32BE counter)
+        hFlush h
+        -- fsync: ensure bytes reach durable storage before rename
+        fd <- handleToFd h
+        fileSynchronise fd `finally` closeFd fd
+        -- Atomic rename
+        renameFile tmpPath path
+  where
+    discard (tmpPath, h) = quietly (hClose h) >> quietly (removeFile tmpPath)
+    quietly act = void (try act :: IO (Either IOException ()))
 
 -- | Load the persisted counter from @path@.
 -- Returns @Nothing@ if the file does not exist or cannot be parsed.

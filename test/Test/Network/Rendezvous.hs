@@ -3,11 +3,12 @@
 -- | Tests for UmbraVox.Network.Rendezvous (MVP-NET-03).
 module Test.Network.Rendezvous (runTests) where
 
+import Control.Monad (forM)
 import Data.Bits (xor)
 import qualified Data.ByteString as BS
 import Data.Word (Word64)
 
-import Test.Util (assertEq)
+import Test.Util (assertEq, together)
 import UmbraVox.Network.DHT.Record (SignedRecord(..), signRecord)
 import UmbraVox.Network.Rendezvous
 
@@ -47,6 +48,7 @@ runTests = do
         , testReplay key rec1
         , testQuota key
         , testRateLimit
+        , testConcurrentRateLimit
         , testMalformed
         , testUnknownKey
         , testExpiredPruned key
@@ -153,6 +155,17 @@ testRateLimit = do
             putStrLn ("  FAIL: other source response: " ++ show other)
             pure False
     pure (a && b)
+
+-- | Requests of one source arriving at once are all counted.
+testConcurrentRateLimit :: IO Bool
+testConcurrentRateLimit = do
+    over <- forM [1 .. 10 :: Int] $ \_ -> do
+        st <- newRendezvousService defaultRendezvousConfig { rvRateLimitPerMinute = 20000 }
+        let ask _ = handleRendezvous st "noisy" BS.empty now
+            limited r = decodeResponse r == Right (Error RendezvousRateLimited)
+        answers <- together (replicate 8 (mapM ask [1 .. 5000 :: Int]))
+        pure (length (filter (not . limited) (concat answers)) - 20000)
+    assertEq "race: requests let through over the limit" 0 (sum over)
 
 testMalformed :: IO Bool
 testMalformed = do

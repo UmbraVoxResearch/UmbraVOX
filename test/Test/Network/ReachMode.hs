@@ -19,6 +19,7 @@ import System.FilePath ((</>))
 import Test.TUI.Contacts (withCounter)
 import Test.TUI.Sim.Util (addTestContact, addTestContactAt, mkTestState)
 import Test.Util (assertEq, getProjectTmpDir, strToBS)
+import UmbraVox.App.Shutdown (withDHTLock)
 import UmbraVox.App.Startup (addPersistentContact, markPersistentContactVerified)
 import UmbraVox.Crypto.SecureBytes (fromByteString, toByteString)
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
@@ -72,7 +73,24 @@ runTests = do
     o <- testInFlightDialAborted True
     p <- testInFlightDialAborted False
     q <- testPenumbraDialsOurEntry
-    pure (and [a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p, q])
+    r <- testOfflineDuringRestart
+    pure (and [a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p, q, r])
+
+-- | Go offline while an expiry restart holds the DHT lock, with the node
+-- halted and not yet started again: the node does not stay on.
+testOfflineDuringRestart :: IO Bool
+testOfflineDuringRestart = do
+    st <- mkTestState
+    let cfg = asConfig st
+    done <- newEmptyMVar
+    withDHTLock cfg $ \current -> do
+        _ <- forkIO (goOffline st `finally` putMVar done ())
+        threadDelay 500000
+        writeIORef (cfgDHTEnabled cfg) True
+        pure (current + 1, ())
+    takeMVar done
+    on <- readIORef (cfgDHTEnabled cfg)
+    assertEq "race: DHT on after Go offline" False on
 
 someRelay :: IO RelayEntry
 someRelay = do

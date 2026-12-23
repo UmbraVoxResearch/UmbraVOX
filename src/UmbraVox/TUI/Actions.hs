@@ -14,7 +14,7 @@ module UmbraVox.TUI.Actions
 
 import Control.Exception (catch, SomeException)
 import Control.Monad (forM_, when, unless, void)
-import Data.IORef (readIORef, writeIORef, modifyIORef')
+import Data.IORef (atomicModifyIORef', modifyIORef', readIORef, writeIORef)
 import qualified Data.Map.Strict as Map
 import System.IO (hFlush, stdout, stdin, hSetBuffering, hSetEcho, BufferMode(..))
 import System.Process (readProcess)
@@ -80,13 +80,14 @@ regenIdentityKey st = do
 renameContact :: AppState -> IO ()
 renameContact st = do
     row <- syncComposer st
-    forM_ row $ \(sid, si) -> do
+    forM_ row $ \(sid, _) -> do
         writeIORef (asDialogBuf st) ""
         applyRuntimeEvents st
             [ EventSetDialog (Just (DlgPrompt "Rename: this contact" $ \val ->
                 unless (null val) $ do
-                    let si' = si { siPeerName = val }
-                    modifyIORef' (cfgSessions (asConfig st)) (Map.insert sid si')
+                    -- Only the name, and only if the session is still there.
+                    atomicModifyIORef' (cfgSessions (asConfig st)) $ \m ->
+                        (Map.adjust (\s -> s { siPeerName = val }) sid m, ())
                     setStatus st ("Renamed to: " ++ val)
                 ))
             ]

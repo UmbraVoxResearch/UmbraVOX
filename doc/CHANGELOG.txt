@@ -1,3 +1,10 @@
+Block, contacts and switch-off hold under concurrent changes (2026-12-23; UNRELEASED)
+- Security: a contact added while it was being blocked could stay stored; a
+  removed one could come back; the DHT node could keep running after Go offline
+  or relay-only when it was being restarted at that moment; the rendezvous
+  request limit could be passed. Each change is one step now.
+- A save that fails (a full disk) leaves no temporary file.
+
 Long messages and the program's own notices (2026-12-23; UNRELEASED)
 - Long messages are shown in full in the conversation, on several rows; they
   were cut at the edge of the pane.

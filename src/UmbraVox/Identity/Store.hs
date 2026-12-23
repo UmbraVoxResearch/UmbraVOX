@@ -107,6 +107,7 @@ module UmbraVox.Identity.Store
     , identityStorePath
       -- * Contact management
     , identityStoreAddContact
+    , identityStoreWithContacts
     , identityStoreRemoveContact
     , identityStoreMarkVerified
     , identityStoreSetContactName
@@ -158,7 +159,8 @@ module UmbraVox.Identity.Store
     , deriveStoreKey
     ) where
 
-import Control.Exception (IOException, try)
+import Control.Exception (IOException, bracketOnError, finally, try)
+import Control.Monad (void)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as C8
@@ -172,9 +174,9 @@ import qualified Data.Map.Strict as Map
 import Data.Word (Word8, Word16)
 import System.Directory
     ( createDirectoryIfMissing, doesDirectoryExist, doesFileExist
-    , renameFile )
+    , removeFile, renameFile )
 import System.FilePath (takeDirectory)
-import System.IO (hFlush, openBinaryTempFile)
+import System.IO (hClose, hFlush, openBinaryTempFile)
 import System.Posix.Files
     ( ownerReadMode, ownerWriteMode, ownerModes, setFileMode
     , unionFileModes )
@@ -1205,21 +1207,31 @@ changeAndWrite store ref f = withMVar (isLock store) $ \() -> do
 -- Contact management
 ------------------------------------------------------------------------
 
+-- | Run @act@ on the stored contacts while no writer can change them, so a
+-- copy made of them is never older than a later change.
+identityStoreWithContacts :: IdentityStore -> ([StoredContact] -> IO a) -> IO a
+identityStoreWithContacts store act = withMVar (isLock store) $ \() -> readIORef (isContacts store) >>= act
+
 -- | Validate and add a contact.  Duplicate fingerprints are rejected, and
 -- so is a blocked identity (unblock first).
 identityStoreAddContact :: IdentityStore -> StoredContact -> IO (Either StoreError ())
 identityStoreAddContact store contact = do
     v <- validateContact contact
-    blocked <- identityStoreIsBlocked store (scX25519Public contact)
     case v of
         Left e -> pure (Left e)
-        Right () | blocked -> pure (Left StoreBlockedContact)
-        Right () -> changeAndWrite store (isContacts store) $ \contacts ->
-            if any ((== scFingerprint contact) . scFingerprint) contacts
-                then Left StoreDuplicateContact
-                else if length contacts >= storeMaxContacts
-                    then Left StoreTooLarge
-                    else Right (contact : contacts)
+        -- The blocked list is read under the same lock as the write: a
+        -- block made meanwhile wins.
+        Right () -> withMVar (isLock store) $ \() -> do
+            (blocked, _) <- readIORef (isExtras store)
+            old <- readIORef (isContacts store)
+            either (pure . Left) (replaceContacts store old) (addInto blocked contact old)
+
+addInto :: [BlockedKey] -> StoredContact -> [StoredContact] -> Either StoreError [StoredContact]
+addInto blocked c contacts
+    | any ((== scX25519Public c) . bkX25519Public) blocked = Left StoreBlockedContact
+    | any ((== scFingerprint c) . scFingerprint) contacts = Left StoreDuplicateContact
+    | length contacts >= storeMaxContacts = Left StoreTooLarge
+    | otherwise = Right (c : contacts)
 
 -- | Add a pending contact (a card, the first use of a typed
 -- address).  An identity already stored is left exactly as it is (never
@@ -1461,11 +1473,16 @@ atomicWrite path bytes = do
         else do
             createDirectoryIfMissing True dir
             setFileMode dir ownerModes
-    (tmpPath, h) <- openBinaryTempFile dir "identity-store.tmp"
-    BS.hPut h bytes
-    hFlush h
-    fd <- handleToFd h
-    fileSynchronise fd
-    closeFd fd
-    setFileMode tmpPath (ownerReadMode `unionFileModes` ownerWriteMode)
-    renameFile tmpPath path
+    -- A write that fails (a full disk) leaves no temporary file behind; the
+    -- target is touched only by the rename, and the first error is the one
+    -- reported.
+    bracketOnError (openBinaryTempFile dir "identity-store.tmp") discard $ \(tmpPath, h) -> do
+        BS.hPut h bytes
+        hFlush h
+        fd <- handleToFd h
+        fileSynchronise fd `finally` closeFd fd
+        setFileMode tmpPath (ownerReadMode `unionFileModes` ownerWriteMode)
+        renameFile tmpPath path
+  where
+    discard (tmpPath, h) = quietly (hClose h) >> quietly (removeFile tmpPath)
+    quietly act = void (try act :: IO (Either IOException ()))

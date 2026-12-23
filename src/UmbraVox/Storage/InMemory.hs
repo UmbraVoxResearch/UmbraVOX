@@ -11,7 +11,7 @@ module UmbraVox.Storage.InMemory
 
 import Data.ByteString (ByteString)
 import qualified Data.ByteString.Char8 as C8
-import Data.IORef (newIORef, readIORef, writeIORef, modifyIORef')
+import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef, writeIORef)
 import qualified Data.Map.Strict as Map
 
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey)
@@ -67,7 +67,7 @@ newInMemoryStorage = do
     pure StorageHandle
         { shSavePeer = \pubkey ip port lastSeen source -> do
             let hexKey = C8.unpack pubkey
-            modifyIORef' peersRef $
+            change peersRef $
                 Map.insert hexKey (PeerRow ip port lastSeen source)
 
         , shLoadPeers = do
@@ -76,7 +76,7 @@ newInMemoryStorage = do
                  | (k, r) <- Map.toAscList m ]
 
         , shSaveSetting = \key value ->
-            modifyIORef' settingsRef (Map.insert key value)
+            change settingsRef (Map.insert key value)
 
         , shLoadSetting = \key -> do
             m <- readIORef settingsRef
@@ -84,7 +84,7 @@ newInMemoryStorage = do
 
         , shSaveMessage = \convId sender content timestamp -> do
             let row = MsgRow sender content timestamp
-            modifyIORef' msgsRef $
+            change msgsRef $
                 Map.insertWith appendMsg convId [row]
 
         , shLoadMessages = \convId limit -> do
@@ -96,7 +96,7 @@ newInMemoryStorage = do
 
         , shSaveConversation = \convId peerPubkey name created -> do
             let row = ConvRow peerPubkey name created
-            modifyIORef' convsRef (Map.insert convId row)
+            change convsRef (Map.insert convId row)
 
         , shLoadConversations = do
             m <- readIORef convsRef
@@ -104,28 +104,28 @@ newInMemoryStorage = do
                  | (k, r) <- Map.toAscList m ]
 
         , shSaveTrustedKey = \pubkey label ->
-            modifyIORef' trustedRef (Map.insert pubkey label)
+            change trustedRef (Map.insert pubkey label)
 
         , shLoadTrustedKeys = do
             m <- readIORef trustedRef
             pure (Map.toAscList m)
 
         , shRemoveTrustedKey = \pubkey ->
-            modifyIORef' trustedRef (Map.delete pubkey)
+            change trustedRef (Map.delete pubkey)
 
         , shMessageCount = \convId -> do
             m <- readIORef msgsRef
             pure (maybe 0 length (Map.lookup convId m))
 
         , shClearConversation = \convId ->
-            modifyIORef' msgsRef (Map.delete convId)
+            change msgsRef (Map.delete convId)
 
         , shPruneMessages = \days -> do
             -- Compute a cutoff timestamp relative to epoch 0.
             -- In production the caller passes a day count; here we use a
             -- simple seconds-based cutoff so the semantic matches Anthony.
             let cutoff = days * 86400
-            modifyIORef' msgsRef (Map.map (filter (\r -> mrTimestamp r >= cutoff)))
+            change msgsRef (Map.map (filter (\r -> mrTimestamp r >= cutoff)))
 
         , shSaveIdentityKey = writeIORef identityRef . Just
 
@@ -142,3 +142,7 @@ newInMemoryStorage = do
 -- oldest-first (appended at the end).
 appendMsg :: [MsgRow] -> [MsgRow] -> [MsgRow]
 appendMsg new old = old ++ new
+
+-- | Change in one step: several sessions' threads save at once.
+change :: IORef a -> (a -> a) -> IO ()
+change ref f = atomicModifyIORef' ref (\x -> (f x, ()))

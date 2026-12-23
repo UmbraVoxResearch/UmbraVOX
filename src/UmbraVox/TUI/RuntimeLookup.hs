@@ -24,7 +24,7 @@ import Control.Exception (SomeException, finally, try)
 import Control.Monad (forM_, void, when)
 import Data.ByteString (ByteString)
 import qualified Data.Map.Strict as Map
-import Data.IORef (modifyIORef', readIORef)
+import Data.IORef (atomicModifyIORef', readIORef)
 import Data.Time.Clock.POSIX (getPOSIXTime)
 import Data.Word (Word64)
 import GHC.Clock (getMonotonicTimeNSec)
@@ -165,7 +165,7 @@ lookupContactHints st fp@(Fingerprint fpBytes) c = do
             recordRelayOffers cfg c hints
             let relays = [ e | ViaRelay e <- hints ]
             if null relays then pure ()
-                else modifyIORef' (cfgContactRelays cfg) (Map.insert fpBytes relays)
+                else atomicModifyIORef' (cfgContactRelays cfg) (\m -> (Map.insert fpBytes relays m, ()))
             pure (Just answer)
         _ -> pure Nothing
 

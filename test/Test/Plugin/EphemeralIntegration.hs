@@ -26,7 +26,7 @@ import System.Directory
     , removeDirectoryRecursive
     )
 import System.FilePath ((</>))
-import Test.Util (assertEq, getProjectTmpDir)
+import Test.Util (assertEq, getProjectTmpDir, together)
 import Test.TUI.Sim.Util (mkTestConfig)
 import UmbraVox.Plugin.Registry (pluginEnabled)
 import UmbraVox.Storage.Class (StorageHandle(..))
@@ -41,6 +41,7 @@ runTests = do
         -- M17.6.4: Ephemeral mode integration tests
         , testEphemeralAllPersistencePluginsDisabled
         , testEphemeralInMemoryBackendActive
+        , testConcurrentSaves
         ]
     let passed = length (filter id results)
         total  = length results
@@ -136,3 +137,12 @@ withTempDir action = do
         case res of
             Left _  -> pure ()
             Right _ -> pure ()
+
+-- | Sessions' threads saving at once lose no message.
+testConcurrentSaves :: IO Bool
+testConcurrentSaves = do
+    cfg <- mkTestConfig
+    sh <- readIORef (cfgStorage cfg)
+    let save t = mapM_ (\i -> shSaveMessage sh 7 t "m" i) [1 .. 2000]
+    _ <- together (map save ["a", "b", "c", "d"])
+    assertEq "race: messages held" 8000 =<< shMessageCount sh 7

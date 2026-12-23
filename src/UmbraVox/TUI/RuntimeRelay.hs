@@ -190,8 +190,8 @@ recordRelayOffers :: AppConfig -> StoredContact -> [PresenceHint] -> IO ()
 recordRelayOffers cfg c hints
     | not (scVerified c) = pure ()
     | otherwise = case [ e | RelayOffer e <- hints ] of
-        (e : _) -> modifyIORef' (cfgRelayOffers cfg) (Map.insert (scEd25519Public c) e)
-        [] -> modifyIORef' (cfgRelayOffers cfg) (Map.delete (scEd25519Public c))
+        (e : _) -> atomicModifyIORef' (cfgRelayOffers cfg) (\m -> (Map.insert (scEd25519Public c) e m, ()))
+        [] -> atomicModifyIORef' (cfgRelayOffers cfg) (\m -> (Map.delete (scEd25519Public c) m, ()))
 
 -- | Start the relay runtime when the user configured a relay or relaying
 -- for contacts: our relay for contacts, and the loop that keeps one

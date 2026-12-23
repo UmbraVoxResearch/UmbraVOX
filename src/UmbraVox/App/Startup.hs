@@ -40,7 +40,7 @@ import Control.Exception (SomeException, catch)
 import Control.Concurrent.MVar (newMVar, tryPutMVar)
 import Control.Monad (unless, void, when)
 import Data.Char (isSpace, toLower)
-import Data.IORef (newIORef, readIORef, writeIORef, modifyIORef')
+import Data.IORef (atomicModifyIORef', atomicWriteIORef, newIORef, readIORef, writeIORef, modifyIORef')
 import Data.List (dropWhileEnd, isInfixOf)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as C8
@@ -94,6 +94,7 @@ import UmbraVox.Identity.Store
     ( IdentityStore, StoredContact(..), StoreError(..), ContactState(..)
     , createIdentityStore, identityStoreAddContact, identityStoreContacts
     , identityStoreAcceptContact, identityStoreAddPending
+    , identityStoreWithContacts
     , identityStoreIdentity, identityStoreMarkVerified
     , identityStoreRemoveContact, unlockIdentityStore )
 import qualified UmbraVox.Identity.Passphrase as Policy
@@ -666,7 +667,8 @@ addPersistentContact cfg c = do
                 case r of
                     Left e -> pure (Left e)
                     Right () -> do
-                        writeIORef (cfgContacts cfg) contacts'
+                        -- Not @contacts'@: a block or removal may be newer.
+                        syncContactsFromStore cfg store
                         nudgeRelayRuntime cfg
                         pure (Right ())
 
@@ -681,7 +683,7 @@ removePersistentContact cfg fp = do
     case mStore of
         Nothing -> do
             forgetLookups cfg fp
-            modifyIORef' (cfgContacts cfg) $ \cl ->
+            changeContacts cfg $ \cl ->
                 case removeContact fp cl of
                     Right cl' -> cl'
                     Left _ -> cl
@@ -692,10 +694,7 @@ removePersistentContact cfg fp = do
                 Left e -> pure (Left e)
                 Right () -> do
                     forgetLookups cfg fp
-                    modifyIORef' (cfgContacts cfg) $ \cl ->
-                        case removeContact fp cl of
-                            Right cl' -> cl'
-                            Left _ -> cl
+                    syncContactsFromStore cfg store
                     nudgeRelayRuntime cfg
                     pure (Right ())
 
@@ -708,7 +707,7 @@ markPersistentContactVerified cfg fp verified = do
     mStore <- readIORef (cfgIdentityStore cfg)
     case mStore of
         Nothing -> do
-            modifyIORef' (cfgContacts cfg) $ \cl ->
+            changeContacts cfg $ \cl ->
                 case setContactVerified fp verified cl of
                     Right cl' -> cl'
                     Left _ -> cl
@@ -718,10 +717,7 @@ markPersistentContactVerified cfg fp verified = do
             case r of
                 Left e -> pure (Left e)
                 Right () -> do
-                    modifyIORef' (cfgContacts cfg) $ \cl ->
-                        case setContactVerified fp verified cl of
-                            Right cl' -> cl'
-                            Left _ -> cl
+                    syncContactsFromStore cfg store
                     nudgeRelayRuntime cfg
                     pure (Right ())
 
@@ -749,7 +745,11 @@ toContact c = Contact
 -- never disagree about a contact's state.
 syncContactsFromStore :: AppConfig -> IdentityStore -> IO ()
 syncContactsFromStore cfg store =
-    identityStoreContacts store >>= writeIORef (cfgContacts cfg) . loadStoredContacts
+    identityStoreWithContacts store (atomicWriteIORef (cfgContacts cfg) . loadStoredContacts)
+
+-- | Change the in-memory list in one step (no store).
+changeContacts :: AppConfig -> (ContactList -> ContactList) -> IO ()
+changeContacts cfg f = atomicModifyIORef' (cfgContacts cfg) (\cl -> (f cl, ()))
 
 -- | Run a store change for a contact, then resync memory and nudge the
 -- relay runtime; without a store (a development build's ephemeral
@@ -760,7 +760,7 @@ contactChange
 contactChange cfg onStore inMemory = do
     mStore <- readIORef (cfgIdentityStore cfg)
     case mStore of
-        Nothing -> Right () <$ modifyIORef' (cfgContacts cfg) inMemory
+        Nothing -> Right () <$ changeContacts cfg inMemory
         Just store -> do
             r <- onStore store
             syncContactsFromStore cfg store

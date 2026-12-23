@@ -257,7 +257,8 @@ retryConnect act = go (100 :: Int)
                 | otherwise -> threadDelay 50000 >> go (n - 1)
 
 -- | Run the actions in threads that start at the same moment, spread over the
--- capabilities, and wait for all.  For races on shared state.
+-- capabilities, and wait for all.  For races on shared state.  An
+-- exception of one action is thrown here.
 together :: [IO a] -> IO [a]
 together actions = do
     ready <- newIORef (0 :: Int)
@@ -269,6 +270,9 @@ together actions = do
         _ <- forkOn i $ do
             atomicModifyIORef' ready (\n -> (n + 1, ()))
             start
-            act >>= putMVar done
+            tried act >>= putMVar done
         pure done
-    mapM takeMVar dones
+    mapM (\done -> takeMVar done >>= either throwIO pure) dones
+  where
+    tried :: IO b -> IO (Either SomeException b)
+    tried = try

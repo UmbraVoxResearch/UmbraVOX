@@ -5,7 +5,8 @@
 -- (M24.3.7, M24.3.8, M24.3.9, M24.6.1–M24.6.5, M24.4.8).
 module Test.Network.DHT (runTests, mkLoopbackRPC, registerNode) where
 
-import Control.Monad (forM, forM_)
+import Control.Concurrent (yield)
+import Control.Monad (forM, forM_, unless)
 import Data.IORef
 import Data.ByteString (ByteString)
 import Data.Word (Word64)
@@ -1032,7 +1033,7 @@ testConcurrentStoreExpiry :: IO Bool
 testConcurrentStoreExpiry = do
     let key p i = BS.pack [p, fromIntegral (i `div` 256), fromIntegral (i :: Int)]
         put vs expiry p i = localStore vs (key p i) (strToBS "v") expiry
-    lost <- forM [1 .. 20 :: Int] $ \_ -> do
+    lost <- forM [1 .. 100 :: Int] $ \_ -> do
         vs <- newValueStore 100
         mapM_ (put vs 9000 0) [1 .. 2000]
         mapM_ (put vs 10 1) [1 .. 500]
@@ -1041,9 +1042,15 @@ testConcurrentStoreExpiry = do
             , mapM_ (\i -> localLookup vs (key 1 i) 100) [1 .. 500]
             ]
         evicted <- mapM (\i -> localLookup vs (key 1 i) 100) [1 .. 500]
+        -- Sweep for as long as the values are being stored.
+        stored <- newIORef False
+        let sweep = do
+                _ <- expireEntries vs 100
+                done <- readIORef stored
+                unless done sweep
         _ <- together
-            [ mapM_ (put vs 9000 2) [1 .. 500]
-            , mapM_ (\_ -> expireEntries vs 100) [1 .. 50 :: Int]
+            [ mapM_ (\i -> put vs 9000 2 i >> yield) [1 .. 500] >> writeIORef stored True
+            , sweep
             ]
         swept <- mapM (\i -> localLookup vs (key 2 i) 100) [1 .. 500]
         pure (length (filter (== Nothing) evicted), length (filter (== Nothing) swept))

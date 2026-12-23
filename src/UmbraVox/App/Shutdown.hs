@@ -124,7 +124,7 @@ shutdownNetworking cfg reason = do
         when (dhtOn || running) (stopDHT (cfgDiscoveryManager cfg))
         writeIORef (cfgDHTEnabled cfg) False
         pure (current + 1, ())
-    modifyIORef' (cfgDiscoverySources cfg) (Set.delete DiscDHT)
+    atomicModifyIORef' (cfgDiscoverySources cfg) (\s -> (Set.delete DiscDHT s, ()))
     stopPresenceRuntime cfg
     clearLookupCache (cfgLookupCache cfg)
     mdnsOn <- readIORef (cfgMDNSEnabled cfg)
