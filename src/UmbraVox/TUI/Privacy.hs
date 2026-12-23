@@ -16,7 +16,7 @@ privacyCommand c = lookup c
     [ ('1', CmdToggleRequests), ('2', CmdToggleRelayOnly), ('n', CmdToggleNearby)
     , ('d', CmdToggleDHT), ('a', CmdToggleFindable), ('l', CmdToggleMDNS), ('p', CmdTogglePath)
     , ('r', CmdOpenRequests), ('k', CmdShowContactCard), ('o', CmdToggleOffline)
-    , ('x', CmdLock), ('g', CmdOpenDiagnostics) ]
+    , ('x', CmdLock), ('g', CmdOpenDiagnostics), ('b', CmdOpenBootstrap) ]
 
 -- | The key of an action row, taken from the unwrapped line, so a click on
 -- its continuation acts too.

@@ -1439,3 +1439,62 @@ Lines for the shared docs (lane A):
   the chat accept loop can delay it up to 5 s each."
 - MVP-IMPLEMENTATION-STATUS: "A6 P2 link codec and standard (`uri-link`); listener accept fix
   (`transport`)."
+
+## Text kept from the earlier handoff (already folded into the shared documents)
+
+
+## Refused connections and A6 part 3 (2026-12-22, lines for lane A's documents)
+
+- CHANGELOG, fix: one connection refused over the DHT node's inbound limit no longer stops the node from
+  accepting; refused connections (chat, relay, DHT) are closed without waiting for the peer.
+- CHANGELOG, feature: signed bootstrap lists (format v1), `umbravox bootstrap keygen|sign`. No import yet.
+- Threat model: a bootstrap signer key holder can propose peers and relays to users who trust that key (eclipse
+  risk); a valid signature is not trust. A host name in a list must be classed again after resolution (P4).
+- T01/T03 new values: `UVBOOT` v1, namespace `umbravox`, labels `UmbraVOX-bootstrap-v1` and
+  `UmbraVOX-bootstrap-signer-v1`, limits 3000 bytes, 16 peers, 8 relays, lifetime 400 days, skew 10 min.
+
+## Relay notice on acceptance, and A6 P4 (2026-12-22)
+
+- CHANGELOG, fix: contacts made by a card now exchange their relays on acceptance, so they can reconnect.
+- CHANGELOG, change: identity store payload version 9 (bootstrap lists and typed entries). Older builds refuse a
+  converted store; version 8 opens and is written as 9 at the next save. Reset Identity clears the section.
+- CHANGELOG, change: a failed DNS bootstrap lookup is fatal only when there is no other bootstrap node.
+- Test network: the `SaveRelays` / `shareRelays` step after pairing by card is no longer needed.
+- T01/T03: payload version 9; at most 4 signer lists, 16 typed entries, 64 bootstrap nodes per start.
+- CHANGELOG, fix (part of P4): a saved bootstrap list or typed entry that the present rules refuse is removed
+  when the store opens, with one status line; it no longer makes the whole identity store unreadable.
+
+## A6 part 5: Bootstrap Peers and Relays (2026-12-23, lines for the shared documents)
+
+- CHANGELOG, feature: F2 > Bootstrap Peers and Relays: import a bootstrap list link with a preview, ticks per peer
+  and relay, add one node or relay by hand, remove with confirmation, expiry warnings.
+- CHANGELOG, change: ticked relays of imported lists in date are used (parking, dialling, publication through a
+  relay, relay notices) and never written into the `relays` setting; removal, unticking and expiry end their use.
+- CHANGELOG, change: one reading of addresses for lists and cards. A card address written as IPv4-compatible IPv6
+  (::a.b.c.d) is now refused.
+- Test network: the SaveRelays / shareRelays step is removed.
+- Threat model A86: removal and unticking restart discovery at once, expiry within one 60 s step; lists' relays
+  are now used. A80: import goes through a preview. Residual: a relay session already open stays open.
+- QUICKSTART: F2 > Bootstrap Peers and Relays is where a list link is pasted.
+- Suites bootstrap-effect, tui-bootstrap.
+
+## A6 part 5 review fixes (2026-12-23)
+
+F1 (patch `A6-F1.patch`, also wrong on main at 59593048):
+
+- Finding: relay-only filtered a contact's relays by key, then dialled the entry the contact gave.
+- Vulnerability: a contact naming the key of a relay we use, at its own address, saw our address before the
+  relay handshake failed, which relay-only promises not to do.
+- Fix: the entry dialled is our own (configured, with A6 part 5 also ticked) for that key.
+- Verified: reach-mode `testPenumbraDialsOurEntry`, red on the old code, green with the fix.
+- Threat model row: A-P5 | A contact names our relay's key at its own address to learn our address |
+  relay-only dials only our own entry for a key, never a host or port somebody else gave | mitigated.
+
+F2 to F6 (A6 part 5):
+
+- F2: the expiry watcher starts nothing after a stop, lock, offline or relay-only, also between its check and its
+  restart. F3: removal says an open chat stays. F4: preview and Add Relay say a name is looked up by the system.
+  F5: expiry said for relay-only lists and at unlock, once per list and run. F6: no name lookup on the UI thread.
+- Threat row A-P5: an imported list's expiry or removal must not be undone or left running | stop counts as a new
+  generation, check and restart under one lock | mitigated; a relay session already open stays open.
+- TODO (A6): [x] import screen and use of listed relays.

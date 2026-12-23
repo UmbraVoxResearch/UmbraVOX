@@ -12,8 +12,10 @@ import Data.Maybe (isJust, listToMaybe)
 import qualified Data.Map.Strict as Map
 
 import UmbraVox.App.Connectivity
+import UmbraVox.App.Relays (hasRelay, relayCount)
+import UmbraVox.Network.LiveRelay.Protocol (RelayEntry(..))
 import UmbraVox.TUI.Contacts.View
-import UmbraVox.TUI.RuntimeNetwork (cardReachInputs)
+import UmbraVox.TUI.RuntimeNetwork (cardReachInputsUsing)
 import UmbraVox.TUI.Types
 
 -- | The conversation selected in the list, if any.
@@ -30,9 +32,12 @@ openDiagnostics st = do
     local <- localState cfg
     selected <- selectedSession st
     listening <- isJust <$> readIORef (cfgListenerThread cfg)
-    relays <- length <$> readIORef (cfgRelayEntries cfg)
+    relays <- relayCount cfg
     sessions <- Map.elems <$> readIORef (cfgSessions cfg)
-    card <- cardReachInputs cfg
+    -- Only whether it would be published is shown: no name is looked up on
+    -- the interface's thread.
+    let someRelay c = (\yes -> [ RelayEntry "" 0 mempty | yes ]) <$> hasRelay c
+    card <- cardReachInputsUsing someRelay cfg
     let routes = map (routeText . Just) sessions
         count r = show (length (filter (== r) routes))
     showModal st $ plainModal "diagnostics" "Network Diagnostics"

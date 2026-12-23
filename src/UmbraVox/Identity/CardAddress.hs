@@ -15,13 +15,11 @@ module UmbraVox.Identity.CardAddress
     ) where
 
 import Control.Exception (IOException, try)
-import Data.Bits ((.&.))
-import Data.Char (digitToInt, isDigit, isHexDigit, toLower)
-import Data.List (isPrefixOf, isSuffixOf, stripPrefix)
 import Data.Maybe (catMaybes, listToMaybe)
 import qualified Network.Socket as NS
 
 import UmbraVox.App.Options (Options(..), currentOptions)
+import UmbraVox.Identity.HostClass (RawClass(..), classifyRaw)
 import UmbraVox.Network.LiveRelay.Protocol (RelayEntry(..))
 
 data HostClass
@@ -33,89 +31,13 @@ data HostClass
     deriving stock (Eq, Show)
 
 classifyHost :: String -> HostClass
-classifyHost raw
-    | ':' `elem` host = maybe HostRefused classify6 (parse6 host)
-    | Just octets <- parse4 host = classify4 octets
-    | numericTail = HostRefused  -- "127.1", "0x7f.1": a resolver reads an address
-    | host == "localhost" || ".localhost" `isSuffixOf` host = HostLoopback
-    | ".local" `isSuffixOf` host = HostLocal
-    | null host = HostRefused
-    | otherwise = HostName
-  where
-    host = reverse (dropWhile (== '.') (reverse (map toLower raw)))
-    lastLabel = reverse (takeWhile (/= '.') (reverse host))
-    numericTail = not (null lastLabel) && (all isDigit lastLabel || "0x" `isPrefixOf` lastLabel)
-
-splitOn :: Char -> String -> [String]
-splitOn c s = case break (== c) s of
-    (a, []) -> [a]
-    (a, _ : rest) -> a : splitOn c rest
-
-parse4 :: String -> Maybe [Int]
-parse4 s = case mapM octet (splitOn '.' s) of
-    Just os@[_, _, _, _] -> Just os
-    _ -> Nothing
-  where
-    octet p
-        | null p || length p > 3 || not (all isDigit p) = Nothing
-        | length p > 1 && "0" `isPrefixOf` p = Nothing
-        | otherwise = let n = read p :: Int in if n <= 255 then Just n else Nothing
-
-classify4 :: [Int] -> HostClass
-classify4 [a, b, _, _]
-    | a == 0 || a >= 224 = HostRefused
-    | a == 127 = HostLoopback
-    | a == 10 || (a == 100 && b >= 64 && b <= 127) || (a == 169 && b == 254) = HostLocal
-    | (a == 172 && b >= 16 && b <= 31) || (a == 192 && b == 168) = HostLocal
-    | otherwise = HostPublic
-classify4 _ = HostRefused
-
--- | The eight groups of an IPv6 literal, a trailing dotted quad included.
-parse6 :: String -> Maybe [Int]
-parse6 s = case breakDouble s of
-    Nothing -> groups s >>= \g -> if length g == 8 then Just g else Nothing
-    Just (l, r) -> do
-        left <- groups l
-        right <- groups r
-        let missing = 8 - length left - length right
-        if missing < 1 then Nothing else Just (left ++ replicate missing 0 ++ right)
-  where
-    groups "" = Just []
-    groups part = concat <$> mapM hexGroup (splitOn ':' part)
-    hexGroup g
-        | '.' `elem` g = parse4 g >>= pair
-        | null g || length g > 4 || not (all isHexDigit g) = Nothing
-        | otherwise = Just [foldl (\n d -> n * 16 + digitToInt d) 0 g]
-    pair [a, b, c, d] = Just [a * 256 + b, c * 256 + d]
-    pair _ = Nothing
-
--- | Split at the first @::@.
-breakDouble :: String -> Maybe (String, String)
-breakDouble = go ""
-  where
-    go acc rest
-        | Just after <- stripPrefix "::" rest = Just (reverse acc, after)
-        | (c : cs) <- rest = go (c : acc) cs
-        | otherwise = Nothing
-
-classify6 :: [Int] -> HostClass
-classify6 g@[a, b, c, _, _, f, x, y]
-    | all (== 0) g = HostRefused
-    | g == [0, 0, 0, 0, 0, 0, 0, 1] = HostLoopback
-    -- Addresses that carry an IPv4 one are judged by it: mapped,
-    -- compatible, NAT64 and 6to4.
-    | take 5 g == replicate 5 0 && (f == 0xffff || f == 0) = carried x y
-    | a == 0x64 && b == 0xff9b && take 4 (drop 2 g) == replicate 4 0 = carried x y
-    | a == 0x64 && b == 0xff9b && c == 1 = HostLocal
-    | a == 0x2002 = carried b c
-    | a == 0x2001 && b == 0 = HostRefused  -- Teredo
-    | a .&. 0xff00 == 0xff00 = HostRefused
-    -- fe80::/10 and the old site-local fec0::/10.
-    | a .&. 0xfe00 == 0xfc00 || a .&. 0xff80 == 0xfe80 = HostLocal
-    | otherwise = HostPublic
-  where
-    carried h l = classify4 [h `div` 256, h `mod` 256, l `div` 256, l `mod` 256]
-classify6 _ = HostRefused
+classifyHost raw = case classifyRaw raw of
+    RawRefused -> HostRefused
+    RawLoopback -> HostLoopback
+    RawLinkLocal -> HostLocal  -- a card's local address may be ticked
+    RawLocal -> HostLocal
+    RawPublic -> HostPublic
+    RawName -> HostName
 
 loopbackAllowed :: IO Bool
 loopbackAllowed = (== Just True) . optAllowLoopback <$> currentOptions

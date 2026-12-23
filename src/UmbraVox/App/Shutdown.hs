@@ -30,6 +30,8 @@
 module UmbraVox.App.Shutdown
     ( ShutdownReport(..)
     , shutdownNetworking
+    , dhtGeneration
+    , withDHTLock
     , releaseSecrets
     , wipeIdentity
     , wipeStore
@@ -51,6 +53,7 @@ module UmbraVox.App.Shutdown
     , staleRefused
     ) where
 
+import Control.Concurrent.MVar (withMVar)
 import Control.Concurrent (killThread, myThreadId, throwTo)
 import Control.Exception (Exception, SomeException, catch, fromException, throwIO)
 import Control.Monad (forM_, unless, when)
@@ -61,7 +64,7 @@ import qualified Data.Set as Set
 import Data.Time.Clock.POSIX (getPOSIXTime)
 
 import UmbraVox.Network.LookupCache (clearLookupCache)
-import UmbraVox.App.Config (AppConfig(..), SessionId)
+import UmbraVox.App.Config (AppConfig(..), BootstrapRun(..), SessionId)
 import UmbraVox.App.RuntimeLog (logEvent)
 import UmbraVox.App.Types (ContactStatus(..), SessionCrypto(..), SessionInfo(..))
 import UmbraVox.Chat.Contacts (emptyContacts)
@@ -90,6 +93,20 @@ data ShutdownReport = ShutdownReport
     , srRequestsClosed :: !Int
     } deriving stock (Eq, Show)
 
+-- | How many DHT starts and stops there were.
+dhtGeneration :: AppConfig -> IO Int
+dhtGeneration cfg = brGeneration <$> readIORef (cfgBootstrapRun cfg)
+
+-- | One start or stop at a time: @act@ gets the generation and returns the
+-- new one.
+withDHTLock :: AppConfig -> (Int -> IO (Int, a)) -> IO a
+withDHTLock cfg act = do
+    lock <- brLock <$> readIORef (cfgBootstrapRun cfg)
+    withMVar lock $ \() -> do
+        (next, r) <- act =<< dhtGeneration cfg
+        atomicModifyIORef' (cfgBootstrapRun cfg) (\b -> (b { brGeneration = next }, ()))
+        pure r
+
 -- | Stop everything that talks to the network and close what is open, in
 -- one order: the listener first (no new connection), then the DHT node
 -- and presence, mDNS, the relay runtime, the direct dials in flight, the
@@ -101,8 +118,12 @@ shutdownNetworking cfg reason = do
     wasListening <- maybe False (const True) <$> readIORef (cfgListenerThread cfg)
     closeListener cfg
     dhtOn <- readIORef (cfgDHTEnabled cfg)
-    when dhtOn (stopDHT (cfgDiscoveryManager cfg))
-    writeIORef (cfgDHTEnabled cfg) False
+    -- A stop: a start or restart under way starts nothing afterwards.
+    withDHTLock cfg $ \current -> do
+        running <- readIORef (cfgDHTEnabled cfg)
+        when (dhtOn || running) (stopDHT (cfgDiscoveryManager cfg))
+        writeIORef (cfgDHTEnabled cfg) False
+        pure (current + 1, ())
     modifyIORef' (cfgDiscoverySources cfg) (Set.delete DiscDHT)
     stopPresenceRuntime cfg
     clearLookupCache (cfgLookupCache cfg)

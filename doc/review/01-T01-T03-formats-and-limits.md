@@ -70,6 +70,8 @@ A suite name is a test that exists; it is not a statement that it passed for the
 | Acceptance promotes only a pinned pending contact | `identity-store`, `hardening-tcp`; threat A60 |
 | Store payload 8 migrates earlier versions; payload 9 adds bootstrap lists (4 lists, 16 typed entries, 64 nodes per start) | `identity-store`, `bootstrap-runtime` |
 | `UVBOOT` v1 (labels `UmbraVOX-bootstrap-v1`, `UmbraVOX-bootstrap-signer-v1`; 3000 bytes, 16 peers, 8 relays, 400 days, 10 min clock difference) | `bootstrap-manifest`, `bootstrap-runtime`; threat A80, A86 |
+| Bootstrap screen: preview before anything is stored; ticked relays in use only while listed and in date; a listed name is dialled only at a public address | `tui-bootstrap`, `bootstrap-effect`, `reach-mode`; threat A80, A86 |
+| Findable node setting, off by default (D22-06) | `self-announce`, `privacy-dialog`; threat A92 |
 | Publication goes through a stem of at least 3 networks, own network not counted | `dandelion`, `stem-check`; L22-01 |
 | Each lookup goes with 2 decoys; background decoys about every 900 s (60 s to 3600 s) | `lookup-decoys`, `lookup-cache`; D22-09; threat A89 |
 | Relay publication: 64 records per source and 100 in all per 60 s; IPv4 address or IPv6 /48 as source | `live-relay`, `relay-announce`; L22-04 |
@@ -92,7 +94,7 @@ did not run is not a pass.
 
 ```bash
 ./uv check
-./uv exec -- bash scripts/dev/suites.sh knock contact-card uri-link identity-store bootstrap-manifest bootstrap-runtime hardening-tcp dandelion stem-check lookup-decoys lookup-cache live-relay relay-announce nearby
+./uv exec -- bash scripts/dev/suites.sh knock contact-card uri-link identity-store bootstrap-manifest bootstrap-runtime bootstrap-effect tui-bootstrap self-announce hardening-tcp dandelion stem-check lookup-decoys lookup-cache live-relay relay-announce nearby
 ```
 
 ## Result (to be filled in by the reviewer)

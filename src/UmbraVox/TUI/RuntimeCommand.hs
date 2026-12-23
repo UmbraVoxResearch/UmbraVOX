@@ -41,6 +41,7 @@ import UmbraVox.TUI.RuntimeNetwork
     , startListenerOnPort, stopDHTParticipation, getOrCreateIdentity, listAnnouncedRelays, syncListener )
 import UmbraVox.TUI.Contacts.Blocked (openBlockedContacts)
 import UmbraVox.TUI.Contacts.Nearby (openNearby)
+import UmbraVox.TUI.BootstrapScreen (offerBootstrapNode, openBootstrap)
 import UmbraVox.TUI.Contacts.Manage (openManageContacts)
 import UmbraVox.TUI.Contacts.Share (openShareContact)
 import UmbraVox.TUI.Contacts.AddContact (openAddContact)
@@ -143,7 +144,7 @@ dispatchCommand st cmd = case cmd of
     CmdFindNearby          -> openNearby st
     CmdShowContactCard     -> openShareContact st
     CmdConnectCard uri     -> unlessOffline st (connectWithCard st [] uri)
-    CmdToggleDHT           -> unlessOffline st (toggleDiscoverySource st DiscDHT >> void (syncListener st "settings"))
+    CmdToggleDHT           -> unlessOffline st (offeringNode st (toggleDiscoverySource st DiscDHT))
     CmdTogglePath          -> togglePathMode st
     -- Off works offline too (the lock has refused above); on does not.
     CmdToggleFindable      -> do
@@ -175,6 +176,7 @@ dispatchCommand st cmd = case cmd of
     CmdOpenImportKey       -> openImportKeyDialog st
     CmdToggleKeyInfo       -> toggleKeyInfoDisplay st
     CmdAddContact          -> openAddContact st
+    CmdOpenBootstrap       -> openBootstrap st
     CmdManageContacts      -> openManageContacts st
     CmdBlockedContacts     -> openBlockedContacts st
     CmdCreateGroup         -> promptCreateGroup st
@@ -183,8 +185,17 @@ dispatchCommand st cmd = case cmd of
     CmdRekeyGroup          -> promptRekeyGroup st
     CmdNewBridgeChat       -> applyRuntimeEvents st [EventSetDialog (Just DlgBridgeSelect)]
     CmdToggleDiscoverySource srcIx ->
-        unlessOffline st (toggleDiscoverySourceByIndex st srcIx >> void (syncListener st "settings"))
+        unlessOffline st (offeringNode st (toggleDiscoverySourceByIndex st srcIx))
     CmdQuit                -> quitApp st
+
+-- | Switch a discovery source; when that turned the DHT on without any node
+-- to start from, offer to add one.
+offeringNode :: AppState -> IO () -> IO ()
+offeringNode st switch = do
+    before <- readIORef (cfgDHTEnabled (asConfig st))
+    switch
+    void (syncListener st "settings")
+    unless before (offerBootstrapNode st)
 
 -- | Refresh the plugin and transport catalogs, then open the settings dialog.
 openSettingsDialog :: AppState -> IO ()

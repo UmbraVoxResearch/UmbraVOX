@@ -110,6 +110,7 @@ allMenuEntries MenuPrefs =
     , ("Create Group", CmdCreateGroup), ("Invite To Group", CmdInviteGroupMember)
     , ("Remove From Group", CmdRemoveGroupMember), ("Rekey Group", CmdRekeyGroup)
     , ("Privacy and Connectivity", CmdOpenPrivacy), ("Network Diagnostics", CmdOpenDiagnostics)
+    , ("Bootstrap Peers and Relays", CmdOpenBootstrap)
     ]
 allMenuEntries MenuIdentity =
     [ ("Regenerate Key", CmdOpenRegenKey), ("Export Keys", CmdOpenExportWarn)
@@ -198,6 +199,8 @@ data RuntimeCommand
     | CmdOpenImportKey
     | CmdToggleKeyInfo
     | CmdAddContact
+    | CmdOpenBootstrap
+      -- ^ Bootstrap Peers and Relays (F2).
     | CmdManageContacts
     | CmdBlockedContacts
     | CmdCreateGroup

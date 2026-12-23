@@ -48,9 +48,10 @@ module UmbraVox.TUI.Dialog
 import Control.Monad (forM_, when)
 import Data.IORef (readIORef)
 import Data.Char (toLower, toUpper, isSpace)
-import Data.List (dropWhileEnd, intercalate, isSuffixOf)
+import Data.List (dropWhileEnd, intercalate, isPrefixOf, isSuffixOf)
 import Numeric (showHex)
 import System.IO (hFlush, stdout)
+import UmbraVox.App.Relays (relayCount)
 import UmbraVox.App.Capabilities (Capability(..), capabilityAllowed)
 import UmbraVox.ReviewMark (reviewNoticeLines)
 import UmbraVox.BuildProfile
@@ -1227,7 +1228,7 @@ privacyOverlayLines st = do
     path <- readIORef (cfgPathMode cfg)
     offline <- readIORef (cfgOffline cfg)
     listening <- maybe False (const True) <$> readIORef (cfgListenerThread cfg)
-    relays <- length <$> readIORef (cfgRelayEntries cfg)
+    relays <- relayCount cfg
     advertised <- length <$> readIORef (cfgAdvertisedEndpoints cfg)
     requests <- Map.size <$> readIORef (cfgRequests cfg)
     held <- heldPublication cfg
@@ -1264,6 +1265,7 @@ privacyOverlayLines st = do
            , "   " ++ show cardAddresses ++ " address(es)."
            , ""
            , " [g] Network Diagnostics"
+           , " [b] Bootstrap Peers and Relays"
            , " [x] Lock   close everything and clear the keys until the passphrase is"
            , "               entered again (sessions and live messages are gone; Ctrl+L)"
            , ""
@@ -1343,9 +1345,12 @@ privacyPathText _ DirectFirst = "direct first, relays as backup"
 privacyPathText _ DirectOnly = "direct only (no relay)"
 
 promptOverlayLines :: String -> String -> [String]
-promptOverlayLines _ buf =
-    ["Enter value:", "\x25B8 " ++ shown ++ "\x2588", "", "[ OK ]  [ Cancel ]"]
+promptOverlayLines title buf =
+    help ++ ["Enter value:", "\x25B8 " ++ shown ++ "\x2588", "", "[ OK ]  [ Cancel ]"]
   where
+    help | any (`isPrefixOf` title) ["Add relay", "Add node"] =
+             ["A name is looked up by your system's", "name service, an address is not.", ""]
+         | otherwise = []
     -- The end of a long value: a pasted link must not push [ OK ] off screen.
     shown = if length buf > 500 then "..." ++ drop (length buf - 500) buf else buf
 

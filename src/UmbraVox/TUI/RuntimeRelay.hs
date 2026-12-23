@@ -62,7 +62,9 @@ import Data.Time.Clock.POSIX (getPOSIXTime)
 import Data.Word (Word64, Word8)
 import System.Timeout (timeout)
 
+import UmbraVox.App.Relays (hasRelay, usableRelays)
 import UmbraVox.App.RuntimeLog (logEvent)
+import UmbraVox.TUI.RuntimeBootstrap (noticeExpiry)
 import UmbraVox.App.Shutdown (epochCurrent, networkEpoch, refuseStale, stopRelayRuntime)
 import UmbraVox.App.Switches (maxConfiguredRelays, storeRelays, withSaveNote)
 import UmbraVox.Crypto.ConstantTime (constantEq)
@@ -143,7 +145,7 @@ relayHints cfg = do
 -- identity key) or configured (park with a fresh key).
 parkingRelays :: AppConfig -> IO [(RelayEntry, Bool)]
 parkingRelays cfg = do
-    configured <- readIORef (cfgRelayEntries cfg)
+    configured <- usableRelays cfg
     offers <- Map.elems <$> readIORef (cfgRelayOffers cfg)
     let fromOffers = [ (e, True) | e <- offers, reKey e `notElem` map reKey configured ]
     pure ([ (e, False) | e <- configured ] ++ fromOffers)
@@ -157,7 +159,7 @@ parkingRelays cfg = do
 -- each connect and before the record is sent.
 publishThroughRelays :: AppConfig -> Int -> IO Bool -> ByteString -> IO Bool
 publishThroughRelays cfg g running value = do
-    relays <- readIORef (cfgRelayEntries cfg)
+    relays <- usableRelays cfg
     go relays
   where
     allowed = do
@@ -197,16 +199,19 @@ recordRelayOffers cfg c hints
 ensureRelayRuntime :: AppState -> IdentityKey -> IO ()
 ensureRelayRuntime st ik = do
     let cfg = asConfig st
-    configured <- readIORef (cfgRelayEntries cfg)
+    listed <- hasRelay cfg
     mPort <- readIORef (cfgContactRelayPort cfg)
     running <- readIORef (cfgRelayThread cfg)
     case running of
         Just _ -> pure ()
-        Nothing -> unless (null configured && mPort == Nothing) $ do
+        Nothing -> unless (not listed && mPort == Nothing) $ do
             mapM_ (startContactRelay st) mPort
             -- Every 60 s, or at once when nudged (a contact changed).
             nudge <- newEmptyMVar
-            tid <- forkIO (forever (reconcile st ik
+            -- An expiry is said here too: with discovery off no watcher runs.
+            let say = nowSeconds >>= noticeExpiry cfg
+                    >>= mapM_ (\m -> applyRuntimeEvents st [EventSetStatus m])
+            tid <- forkIO (forever (say >> reconcile st ik
                 >> void (timeout (60 * 1000000) (takeMVar nudge))))
             writeIORef (cfgRelayThread cfg) (Just (tid, nudge))
 

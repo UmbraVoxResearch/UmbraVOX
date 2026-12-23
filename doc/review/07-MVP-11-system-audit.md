@@ -49,6 +49,8 @@ A suite name is a test that exists; it is not a statement that it passed for the
 | Claim | Evidence to check |
 |---|---|
 | Excluded features are refused | `mvp-gate`, `mvp-scope`, `build-profile` |
+| Removing, unticking or expiry of a bootstrap list ends the use of its entries; offline, lock and discovery off are never undone by the expiry watcher | `bootstrap-effect`, `tui-bootstrap` |
+| The findable node setting is off by default and never runs in relay-only | `self-announce`, `privacy-dialog` |
 | Lock releases sessions and secrets as far as the program can | `lock-workflow`; threat A62 |
 | Weak passphrases are refused | `identity-startup`; `Identity/Passphrase.hs` |
 | Own AES-256-GCM and SHA-256 are functionally correct and memory safe (not proved constant time) | F* gate `./uv verify`; `extracted-gcm`, `extracted-sha256`; TODO M36D.CT |

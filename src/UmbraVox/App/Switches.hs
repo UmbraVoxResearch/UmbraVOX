@@ -65,6 +65,7 @@ import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as C8
 
+import UmbraVox.App.Relays (hasRelay)
 import UmbraVox.App.Config (AppConfig(..), PathMode(..), RequestPolicy(..))
 import UmbraVox.Identity.Store (IdentityStore, identityStoreSetSettings, identityStoreSetting)
 import UmbraVox.Network.LiveRelay.Protocol (RelayEntry, parseRelayEntry, renderRelayEntry)
@@ -137,9 +138,9 @@ loadSwitchesFrom cfg store = do
     -- Stored relay-only without a relay stays on (never wider); nothing
     -- connects until one is added (M5).
     relayOnly <- readIORef (cfgRelayOnly cfg)
-    relaysNow <- readIORef (cfgRelayEntries cfg)
+    relayNow <- hasRelay cfg
     let relayOnlyNotice
-            | relayOnly && null relaysNow = Just
+            | relayOnly && not relayNow = Just
                 "Relay-only without a relay: nothing connects until you add one (Settings > Discovery > 7)"
             | otherwise = Nothing
         notices = [ n | Just n <- [nP, relayNotice, relayOnlyNotice] ]

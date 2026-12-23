@@ -23,6 +23,7 @@ import Data.Word (Word64)
 import Data.List (isPrefixOf)
 import Data.Maybe (isJust)
 import UmbraVox.App.Defaults (maxHeldPerRequest, maxPendingRequests)
+import UmbraVox.App.Relays (offCallerIfLookup, usableRelays)
 import UmbraVox.App.RuntimeLog (logEvent)
 import UmbraVox.App.KnockKeys (isBlockedFingerprint)
 import UmbraVox.App.Shutdown
@@ -358,11 +359,14 @@ sendToSessionWith sId si msg = case siCrypto si of
 -- accepted, verified or not); a session without a recorded contact gets
 -- nothing.  Errors are logged.
 sendRelayNotice :: AppConfig -> SessionId -> IO ()
-sendRelayNotice cfg sid = do
+sendRelayNotice cfg sid = offCallerIfLookup cfg (relayNoticeNow cfg sid)
+
+relayNoticeNow :: AppConfig -> SessionId -> IO ()
+relayNoticeNow cfg sid = do
     peers <- readIORef (cfgSessionPeers cfg)
     sessions <- readIORef (cfgSessions cfg)
     mStore <- readIORef (cfgIdentityStore cfg)
-    relays <- readIORef (cfgRelayEntries cfg)
+    relays <- usableRelays cfg
     case (Map.lookup sid peers, Map.lookup sid sessions, mStore) of
         (Just fpb, Just si, Just store) | maybe False (const True) (siTransport si) -> do
             contacts <- identityStoreContacts store

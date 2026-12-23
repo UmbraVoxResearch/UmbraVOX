@@ -126,7 +126,7 @@ All new work OPEN, no runtime status/evidence changed by this docs update.
       accept fix done (suite transport, A77); open: a refused inbound connection is closed inside the chat accept
       loop (gracefulClose, up to 5 s each: delays everybody; next, lane B).
 [ ] UVS-07 Replaceable signed bootstrap and independent operator paths.
-      A6 part 2 done 2026-12-22 (link standard and codec); part 4 done 2026-12-22 (storage, use at a start; A86); part 5 open (import screen);
+      A6 part 2 done 2026-12-22 (link standard and codec); part 4 done 2026-12-22 (storage, use at a start; A86); part 5 done 2026-12-23 (import screen, use of listed relays, expiry; A98);
       part 3 done 2026-12-22 (signed list format, trust
       rules, signing command). `Identity/CardAddress.hs` and
       `Identity/Bootstrap.hs` each classify hosts: make them one module.

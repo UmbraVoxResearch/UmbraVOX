@@ -13,6 +13,7 @@ import Data.List (dropWhileEnd, isPrefixOf)
 import Data.Maybe (isNothing)
 
 import UmbraVox.App.KnockKeys (isBlockedFingerprint)
+import UmbraVox.App.Relays (relayCount)
 import UmbraVox.App.Shutdown (lockedRefused)
 import UmbraVox.Identity.Card (CardDates(..), ContactCard(..), cardFingerprint, parseContactCardURI)
 import UmbraVox.Identity.CardAddress (HostClass(..), classifyHost)
@@ -131,7 +132,7 @@ routeLines :: AppState -> [InvEndpoint] -> [InvEndpoint] -> IO [String]
 routeLines st ticked endpoints = do
     offline <- readIORef (cfgOffline (asConfig st))
     mode <- currentReachMode (asConfig st)
-    relays <- length <$> readIORef (cfgRelayEntries (asConfig st))
+    relays <- relayCount (asConfig st)
     let listed
             | null endpoints = ["No address in it: needs a lookup or a relay."]
             | otherwise = "Addresses in it:" :

@@ -36,6 +36,7 @@ import Data.Word (Word16, Word64, Word8)
 
 import UmbraVox.Identity.Bootstrap
 import UmbraVox.Identity.BootstrapTrust
+import UmbraVox.Identity.HostClass (RawClass(..), classifyRaw)
 
 data StoredList = StoredList
     { slBytes      :: !ByteString  -- ^ the signed manifest as imported
@@ -68,7 +69,8 @@ droppedNotice s
 -- private address (D22-19).
 defaultPeerTicks :: Manifest -> Word16
 defaultPeerTicks m =
-    foldl setBit 0 [ i | (i, e) <- zip [0 ..] (mfPeers m), classifyHost (enHost e) /= Just PrivateAddress ]
+    foldl setBit 0 [ i | (i, e) <- zip [0 ..] (mfPeers m), classifyHost (enHost e) /= Just PrivateAddress
+                                   && classifyRaw (enHost e) /= RawLocal ]
 
 trustedOf :: BootstrapState -> Trusted
 trustedOf s = Map.fromList [ (mfSigner m, m) | m <- map slManifest (bsLists s) ]

@@ -179,6 +179,8 @@ import qualified Test.Protocol.Group as ProtocolGroup
 import qualified Test.Identity.Pin as IdentityPin
 import qualified Test.Identity.Bootstrap as IdentityBootstrap
 import qualified Test.Identity.BootstrapStore as IdentityBootstrapStore
+import qualified Test.Network.BootstrapEffect as BootstrapEffect
+import qualified Test.TUI.Bootstrap as TUIBootstrap
 import qualified Test.Identity.Card as IdentityCard
 import qualified Test.Identity.Link as IdentityLink
 import qualified Test.Identity.Store as IdentityStore
@@ -636,6 +638,8 @@ coreSuites =
     , Suite "uri-link" IdentityLink.runTests
     , Suite "bootstrap-manifest" IdentityBootstrap.runTests
     , Suite "bootstrap-runtime" IdentityBootstrapStore.runTests
+    , Suite "bootstrap-effect" BootstrapEffect.runTests
+    , Suite "tui-bootstrap" TUIBootstrap.runTests
     , Suite "protocol-group" ProtocolGroup.runTests
     , Suite "group-session" GroupSession.runTests
     , Suite "chat-message" ChatMessage.runTests
@@ -811,6 +815,8 @@ secureMVPSuites =
     , Suite "uri-link" IdentityLink.runTests
     , Suite "bootstrap-manifest" IdentityBootstrap.runTests
     , Suite "bootstrap-runtime" IdentityBootstrapStore.runTests
+    , Suite "bootstrap-effect" BootstrapEffect.runTests
+    , Suite "tui-bootstrap" TUIBootstrap.runTests
     , Suite "protocol-group" ProtocolGroup.runTests
     , Suite "group-session" GroupSession.runTests
     , Suite "dht-record" DHTRecord.runTests
@@ -850,6 +856,8 @@ coreChatSuites =
     , Suite "uri-link" IdentityLink.runTests
     , Suite "bootstrap-manifest" IdentityBootstrap.runTests
     , Suite "bootstrap-runtime" IdentityBootstrapStore.runTests
+    , Suite "bootstrap-effect" BootstrapEffect.runTests
+    , Suite "tui-bootstrap" TUIBootstrap.runTests
     , Suite "protocol-group" ProtocolGroup.runTests
     , Suite "group-session" GroupSession.runTests
     , Suite "chat-api" ChatAPI.runTests

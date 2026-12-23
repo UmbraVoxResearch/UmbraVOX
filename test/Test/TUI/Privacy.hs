@@ -80,5 +80,5 @@ testActions = do
     rows <- privacyOverlayLines (pSt me)
     let keys = [ k | (' ' : '[' : k : ']' : _) <- rows ]
     a <- assertEq "every row's key does something" [] (filter (isNothing . privacyCommand) keys)
-    b <- assertEq "the rows" "12ndalprkogx" keys
+    b <- assertEq "the rows" "12ndalprkogbx" keys
     pure (a && b)

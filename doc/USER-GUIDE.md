@@ -200,15 +200,19 @@ example `--dht`. `bin/umbravox --help` lists them.
 A home router usually blocks incoming connections. Then use a relay, or set up
 a port forward and `advertised_endpoint`.
 
-<!-- check after combine -->
-**Bootstrap Peers and Relays.** F2, **Bootstrap Peers and Relays**, lets you
-import a signed list from a link (`umbravox://bootstrap#...`) that someone
-gave you, or add one node or relay by hand (`host:port#key`). Before anything
-is stored or contacted you see a preview with a tick for every entry. A valid
-signature shows who signed it, not that you should trust them; you choose
-**Trust and Import**. Lists of at most 4 signers are kept. A list warns 14
-days before it expires; after that its nodes are not used, and you import a
-newer one.
+**Bootstrap Peers and Relays.** Press F2, **Bootstrap Peers and Relays**, or
+F5, **b**. **Import Link** takes a signed list from a link
+(`umbravox://bootstrap#...`) that someone gave you. Before anything is stored
+or contacted you see a preview with a tick for every entry; relays and local
+network addresses start unticked. A valid signature shows who signed the
+list, not that you should trust them: for a new signer you choose **Trust and
+Import**. **Add Node** and **Add Relay** add one by hand (`host:port#key`).
+**Lists** and **Nodes and Relays** change ticks and remove entries. A name in
+an entry is looked up by your system's name service, an address is not.
+Lists of at most 4 signers are kept. You are warned 14 days before a list
+expires; after that its nodes and relays are not used, and you import a newer
+one. A chat already open through a removed or expired relay stays open until
+it ends.
 
 **Findable.** F5, **a**, then **Switch on** after reading the warning. Off
 unless you switch it on. It lets other nodes

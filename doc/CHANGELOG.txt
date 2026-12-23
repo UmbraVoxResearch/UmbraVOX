@@ -1,3 +1,16 @@
+Bootstrap Peers and Relays (F2, queue A6 part 5; 2026-12-23; UNRELEASED)
+- New screen (F2, or b in the Privacy panel): paste a bootstrap list link, see a
+  preview, choose. Nothing is stored or contacted before the choice; a new
+  signer must be trusted explicitly; new relays and private addresses are
+  unticked. Nodes and relays can also be added and removed by hand.
+- Ticked relays of lists in date are used and never written into the relays
+  setting; removal, unticking and expiry end their use. A warning says when a
+  list expires within 14 days or has expired.
+- Security: discovery or a relay dial no longer starts after a lock or stop
+  that came while an expiry check or a name lookup was under way.
+- Lists and contact cards read addresses by one rule; a card address written
+  as IPv4-compatible IPv6 (::a.b.c.d) is refused.
+
 Warnings stay readable in the status bar (2026-12-23; UNRELEASED)
 - A message now wins over the tags beside it, and its warning comes first
   (UNVERIFIED, NOT SAVED, "Nodes see your address"). After Accept at 132

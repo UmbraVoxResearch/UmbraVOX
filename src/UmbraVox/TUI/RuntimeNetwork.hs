@@ -20,6 +20,7 @@ module UmbraVox.TUI.RuntimeNetwork
     , startDHTParticipation
     , dhtBootstrapEntry
     , stopDHTParticipation
+    , restartDHT
     , startPresenceSync
     , stopPresenceSync
       -- * For tests
@@ -28,6 +29,7 @@ module UmbraVox.TUI.RuntimeNetwork
       -- * Card-scoped first contact (WF-06, review R03)
     , CardReachInputs(..)
     , cardReachInputs
+    , cardReachInputsUsing
     , publishCardReachRound
       -- * A learned address (WF-08)
     , learnCardReachAddress
@@ -63,7 +65,10 @@ import UmbraVox.App.Shutdown
     (StaleWork(..), epochCurrent, isStaleWork, lockedRefused, networkEpoch, stopPresenceRuntime)
 import System.IO (hPutStrLn, stderr)
 import System.IO.Error (isUserError, ioeGetErrorString)
+import UmbraVox.App.Relays (offCallerIfLookup, ownRelays, usableRelays)
 import UmbraVox.App.RuntimeLog (logEvent)
+import UmbraVox.TUI.RuntimeBootstrap (listedPeersNow, watchBootstrap)
+import UmbraVox.App.Shutdown (dhtGeneration, withDHTLock)
 import UmbraVox.Crypto.SecureBytes (toByteString)
 import UmbraVox.Chat.Session (ChatSession)
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
@@ -359,7 +364,7 @@ dialCardChecked st asked card fp = do
     let cfg = asConfig st
     g <- networkEpoch cfg
     mode <- currentReachMode cfg
-    configured <- readIORef (cfgRelayEntries cfg)
+    configured <- usableRelays cfg
     cached <- if mode == Penumbra then pure Nothing else cachedLookup cfg (cardLookupKey card)
     case (mode, configured) of
         (Penumbra, []) -> emitStatusIfCurrent st g cardRelayOnlyRefused
@@ -412,7 +417,7 @@ cardRoutes st asked card fp g mismatches cached known = do
                 Just (newErr, _) -> do
                     unless (null new) $ dropLookup cfg key
                     path <- readIORef (cfgPathMode cfg)
-                    configured <- readIORef (cfgRelayEntries cfg)
+                    configured <- usableRelays cfg
                     let recordRelays = [ e | ViaRelay e <- answeredHints mReach ]
                         relays = if path == DirectOnly then [] else nub (recordRelays ++ configured)
                     case (relays, null known && null new) of
@@ -510,7 +515,7 @@ cardViaRelays st asked card fp g relays mismatches = do
     let cfg = asConfig st
     emitStatus st ("Connecting with a contact card to " ++ shortFingerprint fp ++ " through a relay...")
     ik <- getOrCreateIdentity cfg
-    configured <- readIORef (cfgRelayEntries cfg)
+    configured <- usableRelays cfg
     r <- try (do
         requireNotBlocked cfg fp
         usable <- recordRelayRoutes (dialOpen cfg fp g) publicDialHost configured relays
@@ -935,7 +940,12 @@ data CardReachInputs = CardReachInputs
 -- direct only; 'UmbraVox.TUI.RuntimeRelay.reconcile'), so a holder who
 -- reads the record finds a relay where the owner waits (A5, 2026-12-19).
 cardReachInputs :: AppConfig -> IO (Either String CardReachInputs)
-cardReachInputs cfg = do
+cardReachInputs = cardReachInputsUsing usableRelays
+
+-- | 'cardReachInputs' with the relays it publishes given by @relaysOf@.
+cardReachInputsUsing
+    :: (AppConfig -> IO [RelayEntry]) -> AppConfig -> IO (Either String CardReachInputs)
+cardReachInputsUsing relaysOf cfg = do
     offline <- readIORef (cfgOffline cfg)
     locked <- readIORef (cfgLocked cfg)
     relayOnly <- readIORef (cfgRelayOnly cfg)
@@ -943,7 +953,7 @@ cardReachInputs cfg = do
     path <- readIORef (cfgPathMode cfg)
     advertised <- readIORef (cfgAdvertisedEndpoints cfg)
     learned <- readIORef (cfgLearnedEndpoint cfg)
-    relays <- if path == DirectOnly then pure [] else readIORef (cfgRelayEntries cfg)
+    relays <- if path == DirectOnly then pure [] else relaysOf cfg
     mStore <- readIORef (cfgIdentityStore cfg)
     -- An advertised endpoint wins; otherwise the address learned from the
     -- DHT (WF-08), when the last round verified it against our listener.
@@ -1102,12 +1112,24 @@ startDHTParticipation :: AppState -> IO (Either String ())
 startDHTParticipation st = do
     mode <- currentReachMode ((asConfig st))
     if mode == Penumbra
-        then pure (Left "Relay-only publishes nothing to and looks nothing up in the DHT")
-        else startDHTParticipationFast st
+        then pure (Left relayOnlyNoDHT)
+        else startDHTParticipationFast st Nothing
 
-startDHTParticipationFast :: AppState -> IO (Either String ())
-startDHTParticipationFast st = do
+relayOnlyNoDHT :: String
+relayOnlyNoDHT = "Relay-only publishes nothing to and looks nothing up in the DHT"
+
+-- | The expiry watcher's restart of the service of generation @g@: nothing
+-- starts when a stop or a newer start happened, also while the new node
+-- list is worked out, or when offline, locked or relay-only; the old
+-- service is stopped when no new one can start.
+restartDHT :: AppState -> Int -> IO ()
+restartDHT st g = startDHTParticipationFast st (Just g) >>= either
+    (\e -> startPresenceSync st >> emitStatus st ("DHT: " ++ e)) pure
+
+startDHTParticipationFast :: AppState -> Maybe Int -> IO (Either String ())
+startDHTParticipationFast st replacing = do
     let cfg = asConfig st
+    before <- maybe (dhtGeneration cfg) pure replacing
     port <- readIORef (cfgDHTPort cfg)
     listed <- readIORef (cfgDHTBootstrapNodes cfg)
     dnsDomain <- readIORef (cfgDHTBootstrapDNS cfg)
@@ -1119,38 +1141,71 @@ startDHTParticipationFast st = do
     now <- floor <$> getPOSIXTime
     others <- effectiveNodes listed <$> listedSpecs systemResolver now stored
     bootstrapNode <- isBootstrapNode
-    -- Owner decision 2026-12-16: only a node set up as a bootstrap node keeps
-    -- its key (in the identity store), so its published entry stays valid;
-    -- every other node uses a fresh per-boot key and stays unlinkable across
-    -- restarts.
-    eIdent <- case (bootstrapNode, mStore) of
-        (False, _) -> pure (Right Nothing)
-        (True, Nothing) -> pure (Left "DHT: a bootstrap node needs the unlocked identity store")
-        (True, Just store) -> fmap Just <$> storedNodeIdentity store
-    r <- case (joinSources fromDNS others, eIdent) of
-        (Left e, _) -> pure (Left e)
-        (_, Left e) -> pure (Left e)
-        (Right nodes, Right mIdent) -> startDHTWith (cfgDiscoveryManager cfg)
-            (defaultDHTServiceConfig port) { dscBootstrapNodes = nodes }
-            mIdent
-            (Just (announceAndReport st))
+    eIdent <- startIdentity bootstrapNode mStore
+    used <- listedPeersNow cfg now
+    -- Check and start in one step: a stop takes the same lock.
+    r <- withDHTLock cfg $ \current -> do
+        offline <- readIORef (cfgOffline cfg)
+        locked <- readIORef (cfgLocked cfg)
+        mode <- currentReachMode cfg
+        running <- readIORef (cfgDHTEnabled cfg)
+        if current /= before || (replacing /= Nothing && not running)
+            then pure (current, Right Nothing)
+            else if offline || locked || mode == Penumbra
+                then pure (current, if replacing /= Nothing then Right Nothing
+                    else Left (if mode == Penumbra then relayOnlyNoDHT else "DHT: offline or locked"))
+                else do
+                    when (replacing /= Nothing) $ haltDHT st
+                    started <- case (joinSources fromDNS others, eIdent) of
+                        (Left e, _) -> pure (Left e)
+                        (_, Left e) -> pure (Left e)
+                        (Right nodes, Right mIdent) -> startDHTWith (cfgDiscoveryManager cfg)
+                            (defaultDHTServiceConfig port) { dscBootstrapNodes = nodes }
+                            mIdent
+                            (Just (announceAndReport st))
+                    case started of
+                        Left e -> pure (current, Left e)
+                        Right () -> do
+                            writeIORef (cfgDHTEnabled cfg) True
+                            modifyIORef' (cfgDiscoverySources cfg) (Set.insert DiscDHT)
+                            pure (current + 1, Right (Just (current + 1)))
     case r of
-        Left _ -> pure r
-        Right () -> do
-            writeIORef (cfgDHTEnabled cfg) True
-            modifyIORef' (cfgDiscoverySources cfg) (Set.insert DiscDHT)
+        Left e -> pure (Left e)
+        Right Nothing -> pure (Right ())
+        Right (Just generation) -> do
             stopPresenceSync st
             startBackgroundDecoys cfg
             installAnnounceGate cfg
+            watchBootstrap st generation used (restartDHT st generation)
             when bootstrapNode $ dhtBootstrapEntry st >>= mapM_ (\spec ->
                 logEvent cfg "dht.node" [("bootstrap_entry", spec)])
             pure (Right ())
+
+-- | The node key of a start.  Owner decision 2026-12-16: only a node set up
+-- as a bootstrap node keeps its key (in the identity store), so its published
+-- entry stays valid; every other node uses a fresh per-boot key and stays
+-- unlinkable across restarts.
+startIdentity :: Bool -> Maybe IdentityStore -> IO (Either String (Maybe DHTNodeIdentity))
+startIdentity False _ = pure (Right Nothing)
+startIdentity True Nothing = pure (Left "DHT: a bootstrap node needs the unlocked identity store")
+startIdentity True (Just store) = fmap Just <$> storedNodeIdentity store
 
 -- | The DHT node asks before each announcement (D22-06).
 installAnnounceGate :: AppConfig -> IO ()
 installAnnounceGate cfg = do
     mSvc <- readIORef (dmDHTService (cfgDiscoveryManager cfg))
     forM_ mSvc $ \dsv -> setAnnounceGate (dhSelfAnnounce (dsvState dsv)) (findableAllowed cfg)
+
+-- | The running service ends and its lookups are forgotten; under the lock.
+haltDHT :: AppState -> IO ()
+haltDHT st = do
+    let cfg = asConfig st
+    -- Nothing re-verifies a learned address once the DHT is off (WF-08).
+    forgetLearnedAddress cfg
+    stopDHT (cfgDiscoveryManager cfg)
+    clearLookupCache (cfgLookupCache cfg)
+    writeIORef (cfgDHTEnabled cfg) False
+    modifyIORef' (cfgDiscoverySources cfg) (Set.delete DiscDHT)
 
 -- | True when the user set this node up as a DHT bootstrap node
 -- (@dht_bootstrap_node = on@ or @--dht-bootstrap-node@, owner decision 2026-12-16).
@@ -1199,13 +1254,9 @@ dhtBootstrapEntry st = do
 -- timer when a private rendezvous target is configured.
 stopDHTParticipation :: AppState -> IO ()
 stopDHTParticipation st = do
-    let cfg = asConfig st
-    -- Nothing re-verifies a learned address once the DHT is off (WF-08).
-    forgetLearnedAddress cfg
-    stopDHT (cfgDiscoveryManager cfg)
-    clearLookupCache (cfgLookupCache cfg)
-    writeIORef (cfgDHTEnabled cfg) False
-    modifyIORef' (cfgDiscoverySources cfg) (Set.delete DiscDHT)
+    withDHTLock (asConfig st) $ \current -> do
+        haltDHT st
+        pure (current + 1, ())
     startPresenceSync st
 
 -- | Rendezvous-only presence timer (MVP-NET-03).
@@ -1332,32 +1383,34 @@ knownContactRelays cfg c = do
 connectToContactPrivate :: AppState -> Maybe Int -> Fingerprint -> StoredContact -> IO ()
 connectToContactPrivate st asked fp c = do
     let cfg = asConfig st
-    contactRelays <- knownContactRelays cfg c
-    -- Finding (privacy review 2026-12-17, F2): Penumbra joined any relay
-    --   the contact named, so a contact running its own relay saw our
-    --   address, which Penumbra promises it does not.
-    -- Fix: Penumbra joins only relays the user configured; two Penumbra
-    --   users meet at a relay both configured.
-    -- Verified: reach-mode testPenumbraJoinsOnlyConfiguredRelays.
-    -- Finding: relay-only dialled the entry the contact gave.
-    -- Vulnerability: a contact naming the key of a relay we use, at its own
-    --   address, saw our address before the relay handshake failed.
-    -- Fix: our own configured entry for that key is dialled.
-    -- Verified: reach-mode testPenumbraDialsOurEntry.
-    configured <- readIORef (cfgRelayEntries cfg)
-    let known = [ e | e <- configured, reKey e `elem` map reKey contactRelays ]
-    if null known
-        then emitStatus st $ if null contactRelays
-            then "Relay-only: no relay known for " ++ shortFingerprint fp
-                ++ " (a session with it names them)"
-            else "Relay-only: " ++ shortFingerprint fp
-                ++ " waits only at relays you have not configured; add one of them to reach it"
-        else do
-            emitStatus st ("Connecting to " ++ shortFingerprint fp ++ " through a relay...")
-            g <- networkEpoch cfg
-            void $ forkIO (contactDialThread st
-                (newMismatchLog >>= \mismatches -> joinContactRelays st asked g fp known
-                    ("Relays of " ++ shortFingerprint fp ++ " did not connect") mismatches))
+    -- Taken before a relay name is looked up: a lock or going offline
+    -- meanwhile makes the dial stale.
+    g <- networkEpoch cfg
+    offCallerIfLookup cfg $ do
+        contactRelays <- knownContactRelays cfg c
+        -- Finding (privacy review 2026-12-17, F2): Penumbra joined any relay
+        --   the contact named, so a contact running its own relay saw our
+        --   address, which Penumbra promises it does not.
+        -- Fix: Penumbra joins only relays the user configured; two Penumbra
+        --   users meet at a relay both configured.
+        -- Verified: reach-mode testPenumbraJoinsOnlyConfiguredRelays.
+        -- Finding (A6 review): the entry the contact gave was dialled, so a
+        --   contact naming the key of a relay we use, at its own address, saw
+        --   our address before the relay handshake failed.
+        -- Fix: our own entry for that key is dialled ('ownRelays').
+        -- Verified: reach-mode testPenumbraDialsOurEntry.
+        known <- ownRelays cfg contactRelays
+        if null known
+            then emitStatus st $ if null contactRelays
+                then "Relay-only: no relay known for " ++ shortFingerprint fp
+                    ++ " (a session with it names them)"
+                else "Relay-only: " ++ shortFingerprint fp
+                    ++ " waits only at relays you have not configured; add one of them to reach it"
+            else do
+                emitStatus st ("Connecting to " ++ shortFingerprint fp ++ " through a relay...")
+                void $ forkIO (contactDialThread st
+                    (newMismatchLog >>= \mismatches -> joinContactRelays st asked g fp known
+                        ("Relays of " ++ shortFingerprint fp ++ " did not connect") mismatches))
 
 -- | Fast, route order D22-37: the known addresses (cached, then stored), a
 -- lookup only when none of them connected, then the relays.

@@ -108,7 +108,7 @@ import UmbraVox.Storage.Encryption
 import UmbraVox.Storage.InMemory (newInMemoryStorage)
 import UmbraVox.App.DisplayName (loadDisplayName)
 import UmbraVox.App.Config
-    ( AppConfig(..), PathMode(..), RequestPolicy(..) )
+    ( AppConfig(..), BootstrapRun(..), PathMode(..), RequestPolicy(..) )
 import UmbraVox.App.Defaults (defaultDHTPort)
 import UmbraVox.Plugin.Registry (defaultPersistencePlugins, enablePlugin, resolveEnable)
 import qualified UmbraVox.Plugin.Registry as Registry
@@ -228,6 +228,7 @@ newDefaultAppConfig = do
         <*> newIORef rendezvousTarget    -- cfgRendezvousTarget: opt-in private rendezvous
         <*> newIORef Nothing             -- cfgPresenceThread: rendezvous presence timer
         <*> newIORef relayEntries        -- cfgRelayEntries: configured relays only
+        <*> (newMVar () >>= \l -> newIORef (BootstrapRun 0 Map.empty l Set.empty)) -- cfgBootstrapRun
         <*> newIORef contactRelayPort    -- cfgContactRelayPort: off unless set
         <*> newIORef Nothing             -- cfgContactRelay: started with the runtime
         <*> newIORef Map.empty           -- cfgRelayOffers: from verified contacts

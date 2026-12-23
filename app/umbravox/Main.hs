@@ -38,7 +38,7 @@ import UmbraVox.Runtime.BootstrapSign (runBootstrapCommand)
 import UmbraVox.TUI.RuntimeSettings (restartMDNS)
 import UmbraVox.Tools.ReleaseBridge (bridgeCommandNames, runBridgeCommand)
 import UmbraVox.App.State (newCoreState)
-import UmbraVox.Identity.BootstrapStore (droppedNotice)
+import UmbraVox.TUI.RuntimeBootstrap (startupNotice)
 import UmbraVox.Identity.Store (identityStoreBootstrap)
 import UmbraVox.Runtime.Headless
     ( initCoreRuntimeWith )
@@ -409,7 +409,8 @@ runUi flags = do
     -- A saved bootstrap list the present rules refuse was left out when the
     -- store was read; say so once.
     readIORef (cfgIdentityStore cfg) >>= mapM_ (\store -> identityStoreBootstrap store
-        >>= mapM_ (\n -> writeIORef (asStatusMsg st) n >> putStrLn ("  " ++ n)) . droppedNotice)
+        >>= startupNotice cfg
+        >>= mapM_ (\n -> writeIORef (asStatusMsg st) n >> putStrLn ("  " ++ n)))
     _ <- installHandler sigWINCH (Catch $ getTermSize >>= writeIORef (asTermSize st)) Nothing
     let restoreTerminal = do
             hSetEcho stdin True

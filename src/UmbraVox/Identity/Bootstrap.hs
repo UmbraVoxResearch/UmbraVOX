@@ -44,17 +44,18 @@ module UmbraVox.Identity.Bootstrap
     ) where
 
 import Control.Monad (guard, replicateM, unless, when)
-import Data.Bits (shiftL, shiftR, (.&.), (.|.))
+import Data.Bits (shiftL, shiftR, (.|.))
 import qualified Data.ByteString as BS
 import Data.ByteString (ByteString)
 import qualified Data.ByteString.Char8 as C8
-import Data.Char (isAsciiLower, isDigit, isHexDigit, digitToInt, toLower)
+import Data.Char (isAsciiLower, isDigit, isHexDigit, toLower)
 import Data.List (nubBy)
 import Data.Word (Word16, Word64)
 
 import qualified UmbraVox.Crypto.Generated.FFI.Ed25519Extended as Ed25519FFI
 import qualified UmbraVox.Crypto.Generated.FFI.SHA256 as SHA256FFI
 import UmbraVox.Identity.Card (cardMaxSize)
+import UmbraVox.Identity.HostClass (RawClass(..), literalClass, parseIPv4, parseIPv6)
 import UmbraVox.Identity.Link
     ( LinkKind(..), cleanPastedLink, decodeLinkAs, encodeLink, linkMaxPayload )
 import UmbraVox.Protocol.Encoding (splitOn)
@@ -122,27 +123,19 @@ signerId key = SHA256FFI.sha256 (signerIdLabel <> key)
 -- | The class of a host, or 'Nothing' for one no manifest may name:
 -- unspecified, loopback, link-local, multicast or reserved addresses,
 -- @localhost@, numeric forms a resolver would read as an address, and
--- anything that is not an IP literal or a lower-case DNS name.  A dialer
+-- anything that is not a lower-case IP literal or DNS name.  A dialer
 -- applies this again to every address a name resolves to.
 classifyHost :: String -> Maybe AddressClass
 classifyHost host
-    | ':' `elem` host = parseV6 host >>= classV6
-    | Just octets <- parseV4 host = classV4 octets
+    | ':' `elem` host || parseIPv4 host /= Nothing =
+        if host == map toLower host then literalClass host >>= listed else Nothing
     | validName host = Just NamedHost
     | otherwise = Nothing
-
--- | A canonical dotted quad.
-parseV4 :: String -> Maybe [Int]
-parseV4 s = case splitOn '.' s of
-    parts@[_, _, _, _] -> mapM octet parts
-    _ -> Nothing
   where
-    octet p = do
-        guard (not (null p) && length p <= 3 && all isDigit p)
-        guard (p == "0" || take 1 p /= "0")
-        let n = read p :: Int
-        guard (n <= 255)
-        pure n
+    listed c = case c of
+        RawPublic -> Just PublicAddress
+        RawLocal -> Just PrivateAddress
+        _ -> Nothing
 
 validName :: String -> Bool
 validName s =
@@ -154,62 +147,6 @@ validName s =
     nameChar c = isAsciiLower c || isDigit c || c == '-' || c == '_'
     -- inet_aton reads "127.1", "2130706433" and "0x7f.1" as addresses.
     numeric l = all isDigit l || (take 2 l == "0x" && all isHexDigit (drop 2 l))
-
-classV4 :: [Int] -> Maybe AddressClass
-classV4 [a, b, _, _]
-    | a == 0 || a == 127 || (a == 169 && b == 254) || a >= 224 = Nothing
-    | a == 10 || (a == 172 && b >= 16 && b <= 31) || (a == 192 && b == 168)
-        || (a == 100 && b >= 64 && b <= 127) = Just PrivateAddress
-    | otherwise = Just PublicAddress
-classV4 _ = Nothing
-
--- | The eight groups of an IPv6 literal (@::@ and a dotted tail allowed).
-parseV6 :: String -> Maybe [Int]
-parseV6 s = do
-    guard (length s <= 45)
-    case breakGap s of
-        Nothing -> do
-            gs <- groups True s
-            guard (length gs == 8)
-            pure gs
-        Just (l, r) -> do
-            guard (breakGap r == Nothing)
-            ls <- groups False l
-            rs <- groups True r
-            let fill = 8 - length ls - length rs
-            guard (fill >= 1)
-            pure (ls ++ replicate fill 0 ++ rs)
-  where
-    breakGap (':' : ':' : rest) = Just ("", rest)
-    breakGap (c : rest) = fmap (\(l, r) -> (c : l, r)) (breakGap rest)
-    breakGap "" = Nothing
-    groups _ "" = Just []
-    groups tailMayBeV4 part = go (splitOn ':' part)
-      where
-        go [q] | tailMayBeV4, '.' `elem` q = do
-            [a, b, c, d] <- parseV4 q
-            pure [a * 256 + b, c * 256 + d]
-        go (g : rest) = do
-            guard (not (null g) && length g <= 4 && all isHexDigit g && map toLower g == g)
-            (foldl (\n c -> n * 16 + digitToInt c) 0 g :) <$> (if null rest then Just [] else go rest)
-        go [] = Just []
-
--- | An address that carries an IPv4 address (mapped, NAT64, 6to4) is classed
--- as that address.
-classV6 :: [Int] -> Maybe AddressClass
-classV6 gs@[a, b, c, d, e, f, g, h]
-    | take 6 gs == [0, 0, 0, 0, 0, 0xffff] = v4 g h
-    | take 6 gs == [0x64, 0xff9b, 0, 0, 0, 0] = v4 g h
-    | a == 0x2002 = v4 b c
-    | a == 0x2001 && b == 0 = Nothing                              -- Teredo
-    | a == 0x64 && b == 0xff9b && c == 1 = Just PrivateAddress     -- local-use NAT64
-    | all (== 0) [a, b, c, d, e, f] = Nothing                       -- ::, ::1, IPv4-compatible
-    | a .&. 0xffc0 == 0xfe80 || a .&. 0xff00 == 0xff00 = Nothing    -- link-local, multicast
-    | a .&. 0xfe00 == 0xfc00 || a .&. 0xffc0 == 0xfec0 = Just PrivateAddress
-    | otherwise = Just PublicAddress
-  where
-    v4 x y = classV4 [x `shiftR` 8, x .&. 255, y `shiftR` 8, y .&. 255]
-classV6 _ = Nothing
 
 ------------------------------------------------------------------------
 -- Encoding
@@ -229,7 +166,7 @@ validEntry (Entry host port key operator) =
 sameAddress :: Entry -> Entry -> Bool
 sameAddress a b = key a == key b
   where
-    key e = (maybe (Left (enHost e)) Right (parseV6 (enHost e)), enPort e)
+    key e = (maybe (Left (enHost e)) Right (parseIPv6 (enHost e)), enPort e)
 
 -- | No address twice.
 distinctAddresses :: [Entry] -> Bool

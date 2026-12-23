@@ -34,6 +34,10 @@ module UmbraVox.TUI.RuntimeLock
     , lockNoStore
     ) where
 
+import Data.List (intercalate)
+import Data.Maybe (catMaybes)
+import Data.Time.Clock.POSIX (getPOSIXTime)
+import UmbraVox.TUI.RuntimeBootstrap (noticeExpiry)
 import Control.Monad (unless, void, when)
 import qualified Data.ByteString.Char8 as C8
 import Data.IORef (modifyIORef', readIORef, writeIORef)
@@ -126,7 +130,13 @@ tryUnlock st pass = do
                             writeIORef (cfgLocked cfg) True
                             logEvent cfg "identity.unlock" [("result", "refused")]
                             True <$ lockedStatus st ("Cannot unlock: " ++ e)
-                        Right notice -> do
+                        Right settingsNotice -> do
+                            now <- floor <$> getPOSIXTime
+                            expiry <- noticeExpiry cfg now
+                            let notice = case catMaybes [expiry, settingsNotice] of
+                                    [] -> Nothing
+                                    said -> Just (intercalate "; " said)
+                            -- The warning first: the status line is cut.
                             offline <- readIORef (cfgOffline cfg)
                             if offline
                                 then do
@@ -136,13 +146,13 @@ tryUnlock st pass = do
                                     writeIORef (cfgDHTEnabled cfg) False
                                     writeIORef (cfgMDNSEnabled cfg) False
                                     logEvent cfg "identity.unlock" [("result", "ok"), ("mode", "offline")]
-                                    lockedStatus st "Unlocked; still offline (Go online, Privacy panel o)"
+                                    lockedStatus st (maybe "" (++ "; ") expiry
+                                        ++ "Unlocked; still offline (Go online, Privacy panel o)")
                                 else do
                                     dht <- resumeNetworking st ik "unlock"
                                     logEvent cfg "identity.unlock" [("result", "ok")]
-                                    applyRuntimeEvents st [EventSetStatus ("Unlocked"
-                                        ++ either ("; DHT start failed: " ++) (const "") dht
-                                        ++ maybe "" ("; " ++) notice)]
+                                    applyRuntimeEvents st [EventSetStatus (maybe "" (++ "; ") notice ++ "Unlocked"
+                                        ++ either ("; DHT start failed: " ++) (const "") dht)]
                             pure False
 
 -- | Why an unlock was refused, in the store's words (never the

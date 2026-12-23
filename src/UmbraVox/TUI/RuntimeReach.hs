@@ -54,6 +54,7 @@ import qualified Data.Set as Set
 
 import UmbraVox.Network.LookupCache (clearLookupCache)
 import UmbraVox.App.Nearby (nearbyRemaining, startNearbyRequests, stopNearbyRequests)
+import UmbraVox.App.Relays (hasRelay)
 import UmbraVox.App.RuntimeLog (logEvent)
 import UmbraVox.App.Shutdown (closeRequestsWhere, closeTaken, lockedRefused, takeSessions)
 import UmbraVox.App.Switches
@@ -182,11 +183,11 @@ setPrivacyFor persist st policy relayOnly = do
     let cfg = asConfig st
     oldPolicy <- readIORef (cfgRequestPolicy cfg)
     oldRelayOnly <- readIORef (cfgRelayOnly cfg)
-    relays <- readIORef (cfgRelayEntries cfg)
+    relay <- hasRelay cfg
     let changed = (policy, relayOnly) /= (oldPolicy, oldRelayOnly)
         entering = relayOnly && not oldRelayOnly
     if not changed then pure (Right (0, ""))
-    else if entering && null relays
+    else if entering && not relay
         then pure (Left "Relay-only needs a relay first (relays option or Settings > Discovery > 7)")
         else do
             writeIORef (cfgRequestPolicy cfg) policy

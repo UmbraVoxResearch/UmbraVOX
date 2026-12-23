@@ -20,10 +20,7 @@ own document, `doc/recovery/UX-STUDY.md`.
 
 ## Before handing over
 
-1. Fill in the candidate commit in each file, and check each file against that commit.
-2. Add the features that are combined after these files were written: the findable node setting (D22-06) and the
-   "Bootstrap Peers and Relays" screen, with their suites and threat rows.
-<!-- check after combine -->
+Fill in the candidate commit in each file, and check each file against that commit.
 
 ## Report
 

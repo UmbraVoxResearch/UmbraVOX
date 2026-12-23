@@ -159,7 +159,7 @@ testHosts = assertEq "what each host is"
         , ("2002:0a00:0001::1", HostLocal), ("2002:7f00:0001::", HostLoopback), ("2002:e000:0001::", HostRefused)
         , ("2002:c633:6407::1", HostPublic), ("64:ff9b::10.0.0.1", HostLocal), ("64:ff9b::7f00:1", HostLoopback)
         , ("64:ff9b::198.51.100.7", HostPublic), ("64:ff9b:1::198.51.100.7", HostLocal)
-        , ("::10.0.0.1", HostLocal), ("::198.51.100.7", HostPublic), ("2001:0:4136:e378::1", HostRefused)
+        , ("::10.0.0.1", HostRefused), ("::198.51.100.7", HostRefused), ("2001:0:4136:e378::1", HostRefused)
         , ("fec0::1", HostLocal) ]
 
 -- | R1: with the guard closed the card's host is not looked up.

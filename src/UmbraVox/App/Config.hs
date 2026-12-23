@@ -8,6 +8,7 @@ module UmbraVox.App.Config
     , currentReachMode
     , PathMode(..)
     , AppConfig(..)
+    , BootstrapRun(..)
     , IdentityWarning(..)
     , PendingRequest(..)
     ) where
@@ -17,6 +18,7 @@ import Control.Concurrent.MVar (MVar)
 import Data.ByteString (ByteString)
 import Data.IORef (IORef, readIORef)
 import Data.Map.Strict (Map)
+import Data.Word (Word64)
 import qualified Data.Set as Set
 import UmbraVox.Network.LookupCache (LookupCache)
 import UmbraVox.BuildProfile
@@ -120,6 +122,18 @@ data IdentityWarning = IdentityWarning
       -- ^ what it claimed to be; not proven
     } deriving stock (Eq)
 
+-- | What a run keeps about imported bootstrap lists.
+data BootstrapRun = BootstrapRun
+    { brGeneration :: !Int
+      -- ^ counts DHT starts and stops; an expiry watcher of an older one ends
+    , brNames      :: !(Map String (Word64, Maybe String))
+      -- ^ listed relay names looked up: when, and the public address
+    , brLock       :: !(MVar ())
+      -- ^ held over every DHT start and stop
+    , brNoticed    :: !(Set.Set (ByteString, Bool))
+      -- ^ lists whose expiry (True) or coming expiry was already said
+    }
+
 data AppConfig = AppConfig
     { cfgListenPort  :: IORef Int
     , cfgDisplayName :: IORef String
@@ -196,6 +210,7 @@ data AppConfig = AppConfig
     -- the entry it offers, offers learned from verified contacts' presence
     -- (by their Ed25519 key), and the parking workers by (relay key, slot).
     , cfgRelayEntries        :: IORef [RelayEntry]
+    , cfgBootstrapRun        :: IORef BootstrapRun
     , cfgContactRelayPort    :: IORef (Maybe Int)
     , cfgContactRelay        :: IORef (Maybe (RelayService, RelayEntry))
     , cfgRelayOffers         :: IORef (Map ByteString RelayEntry)

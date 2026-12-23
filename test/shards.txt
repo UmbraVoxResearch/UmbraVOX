@@ -77,6 +77,8 @@ bip39
 uri-link
 bootstrap-manifest
 bootstrap-runtime
+bootstrap-effect
+tui-bootstrap
 qrcode
 qr-byte
 
