@@ -57,7 +57,7 @@ import Control.Concurrent.MVar (withMVar)
 import Control.Concurrent (killThread, myThreadId, throwTo)
 import Control.Exception (Exception, SomeException, catch, fromException, throwIO)
 import Control.Monad (forM_, unless, when)
-import Data.IORef (atomicModifyIORef', modifyIORef', readIORef, writeIORef)
+import Data.IORef (atomicModifyIORef', readIORef, writeIORef)
 import qualified Data.Map.Strict as Map
 import Data.Maybe (isJust)
 import qualified Data.Set as Set
@@ -65,6 +65,7 @@ import Data.Time.Clock.POSIX (getPOSIXTime)
 
 import UmbraVox.Network.LookupCache (clearLookupCache)
 import UmbraVox.App.Config (AppConfig(..), BootstrapRun(..), SessionId)
+import UmbraVox.App.Delivery (endDelivery)
 import UmbraVox.App.RuntimeLog (logEvent)
 import UmbraVox.App.Types (ContactStatus(..), SessionCrypto(..), SessionInfo(..), systemEntry)
 import UmbraVox.Chat.Contacts (emptyContacts)
@@ -220,7 +221,8 @@ closeTaken why taken = do
         maybe (pure ()) killThread (siRecvTid si)
         maybe (pure ()) (\t -> anyClose t `catch` \(_ :: SomeException) -> pure ()) (siTransport si)
         writeIORef (siStatus si) Offline
-        modifyIORef' (siHistory si) (systemEntry (show now) why :)
+        endDelivery si
+        atomicModifyIORef' (siHistory si) (\es -> (systemEntry (show now) why : es, ()))
 
 -- | A direct dial thrown out of flight by 'abortDirectDials'.
 data DirectDialAborted = DirectDialAborted

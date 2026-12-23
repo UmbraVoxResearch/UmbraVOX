@@ -14,7 +14,7 @@ import UmbraVox.App.Shutdown (lockedRefused)
 import UmbraVox.BuildProfile (BuildPluginId(..), pluginEnabled, pluginUnavailableStatus)
 import UmbraVox.TUI.Actions
     ( startExport, startImport, renameContact
-    , sendCurrentMessage, quitApp, setStatus
+    , sendCurrentMessage, confirmQuit, setStatus
     )
 import Control.Monad (unless, void)
 import Data.IORef (atomicModifyIORef', readIORef, writeIORef, modifyIORef')
@@ -186,7 +186,7 @@ dispatchCommand st cmd = case cmd of
     CmdNewBridgeChat       -> applyRuntimeEvents st [EventSetDialog (Just DlgBridgeSelect)]
     CmdToggleDiscoverySource srcIx ->
         unlessOffline st (offeringNode st (toggleDiscoverySourceByIndex st srcIx))
-    CmdQuit                -> quitApp st
+    CmdQuit                -> confirmQuit st
 
 -- | Switch a discovery source; when that turned the DHT on without any node
 -- to start from, offer to add one.

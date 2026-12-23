@@ -1,0 +1,231 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- | Delivery states and acknowledgements (L22-09) and the size classes of
+-- frames (L22-10).
+module Test.TUI.Delivery (runTests) where
+
+import Control.Concurrent (forkIO, newEmptyMVar, putMVar, takeMVar, threadDelay)
+import Control.Exception (throwIO)
+import UmbraVox.Chat.Session (initChatSession)
+import qualified Data.ByteString as BS
+import Data.IORef (IORef, newIORef, readIORef, writeIORef)
+import qualified Data.Map.Strict as Map
+import System.Timeout (timeout)
+import Test.TUI.Sim.Util (addTestSession, mkTestState)
+import Test.Util (assertEq, strToBS)
+import UmbraVox.App.Delivery
+import UmbraVox.Chat.Wire (encodeInnerPayload)
+import UmbraVox.Network.Transport.Loopback (newLoopbackPair)
+import UmbraVox.Network.TransportClass (AnyTransport(..), TransportHandle(..))
+import UmbraVox.Protocol.ControlPayload
+import UmbraVox.Protocol.Handshake (genIdentity, handshakeInitiator, handshakeResponderOpen)
+import UmbraVox.TUI.Actions.Session (addSessionFor, sendCurrentMessage)
+import UmbraVox.TUI.Types
+
+runTests :: IO Bool
+runTests = do
+    putStrLn "Test.TUI.Delivery"
+    putStrLn (replicate 40 '-')
+    results <- sequence
+        [ testAckCodec, testTable, testRequestHold, testEnd, testText, testFrameSize, testLive, testRefused
+        , testEndBeforeRegister, testEndBeforeWrite, testThrowing ]
+    pure (and results)
+
+idOf :: Int -> BS.ByteString
+idOf n = BS.pack (fromIntegral (n `div` 256) : fromIntegral n : replicate 14 0)
+
+testAckCodec :: IO Bool
+testAckCodec = do
+    let one = encodeDeliveryAck [idOf 1]
+        full = encodeDeliveryAck (map idOf [1 .. 16])
+    a <- assertEq "round trip" (Just (map idOf [1 .. 16])) (full >>= decodeDeliveryAck)
+    b <- assertEq "none, too many and a short id refused" (Nothing, Nothing, Nothing)
+        (encodeDeliveryAck [], encodeDeliveryAck (map idOf [1 .. 17]), encodeDeliveryAck [BS.pack [1]])
+    let bad = maybe [] (\x -> [ BS.take 22 x, x <> BS.pack [0], BS.take 6 x <> BS.pack [0]
+                              , BS.take 6 x <> BS.pack [2] <> BS.drop 7 x ]) one
+    c <- assertEq "wrong length or count refused" [Nothing, Nothing, Nothing, Nothing]
+        (map decodeDeliveryAck bad)
+    d <- assertEq "an acknowledgement is a control payload, never shown or acknowledged"
+        (Just True) (isControlPayload <$> one)
+    pure (and [a, b, c, d])
+
+testTable :: IO Bool
+testTable = do
+    tr <- newTracker False
+    dropped <- mapM (\n -> register tr (idOf n) n) [1 .. maxWaiting + 1]
+    a <- assertEq "the oldest is dropped over the limit" [1] (concatMap concat dropped)
+    hit <- acknowledged tr [idOf 2, idOf 2, idOf 9999]
+    again <- acknowledged tr [idOf 2]
+    b <- assertEq "unknown and repeated ids change nothing" ([2], []) (hit, again)
+    other <- newTracker False
+    foreign' <- acknowledged other [idOf 3]
+    c <- assertEq "an id of another session matches nothing" [] foreign'
+    starts <- mapM (noteReceived other . idOf) [1 .. 20]
+    batches <- mapM (const (length <$> takeBatch other)) [1 .. 3 :: Int]
+    d <- assertEq "one sender, at most 16 ids at a time" ([True], [16, 4, 0]) (filter id starts, batches)
+    pure (and [a, b, c, d])
+
+testRequestHold :: IO Bool
+testRequestHold = do
+    tr <- newTracker True
+    s <- noteReceived tr (idOf 1)
+    none <- takeBatch tr
+    go <- release tr
+    ids <- takeBatch tr
+    assertEq "nothing is acknowledged before Accept, the held ids after it"
+        (False, [], True, [idOf 1]) (s, none, go, ids)
+
+testEnd :: IO Bool
+testEnd = do
+    st <- mkTestState
+    sid <- addTestSession (asConfig st) "peer"
+    sessions <- readIORef (cfgSessions (asConfig st))
+    case Map.lookup sid sessions of
+        Nothing -> assertEq "session" True False
+        Just si -> do
+            let e n s = (ownEntry "1" "m") { heState = Just s, heSeq = Just n }
+            writeIORef (siHistory si) [e 4 Delivered, e 3 Sent, e 2 Waiting, e 1 Waiting]
+            _ <- register (siDelivery si) (idOf 2) 2
+            unconfirmedBefore <- unconfirmed si
+            endDelivery si
+            endDelivery si
+            h <- readIORef (siHistory si)
+            a <- assertEq "after the end" (map Just [Delivered, DeliveryUnknown, DeliveryUnknown, NotSent])
+                (map heState (drop 1 h))
+            b <- assertEq "one note, once" [sessionEndNote] (map heText (take 1 h))
+            late <- acknowledged (siDelivery si) [idOf 2]
+            setState (siHistory si) [3] Delivered
+            h' <- readIORef (siHistory si)
+            c <- assertEq "a final state never changes" ([], h) (late, h')
+            d <- assertEq "quit asks while something waits" (True, False) . (,) unconfirmedBefore
+                =<< unconfirmed si
+            pure (and [a, b, c, d])
+
+testText :: IO Bool
+testText = do
+    a <- assertEq "the state stands outside the text" "[1] You (delivery unknown): **x**"
+        (historyEntryLine ((ownEntry "1" "**x**") { heState = Just DeliveryUnknown }))
+    b <- assertEq "blank or invisible is not acknowledged" [False, False, False, True]
+        (map ackable ["", "  ", "\x200B\x3164", "ok"])
+    pure (a && b)
+
+testFrameSize :: IO Bool
+testFrameSize = do
+    let size = BS.length . encodeInnerPayload (BS.replicate 32 1)
+    assertEq "an acknowledgement and a short text have the same size" True
+        (fmap size (encodeDeliveryAck [idOf 1]) == Just (size (strToBS "ok")))
+
+waitFor :: Int -> IO Bool -> IO Bool
+waitFor ms cond = do
+    ok <- cond
+    if ok || ms <= 0 then pure ok else threadDelay 50000 >> waitFor (ms - 50) cond
+
+-- | Alice and Bob over a loopback pair: sent, then delivered, both ways.
+testLive :: IO Bool
+testLive = do
+    alice <- mkTestState
+    bob <- mkTestState
+    aliceIk <- genIdentity
+    bobIk <- genIdentity
+    writeIORef (cfgIdentity (asConfig alice)) (Just aliceIk)
+    writeIORef (cfgIdentity (asConfig bob)) (Just bobIk)
+    (la, lb) <- newLoopbackPair "delivery-1"
+    bobDone <- newEmptyMVar
+    _ <- forkIO (handshakeResponderOpen (AnyTransport lb) bobIk (const (pure True)) >>= putMVar bobDone)
+    mA <- timeout 20000000 (handshakeInitiator (AnyTransport la) aliceIk)
+    mB <- timeout 20000000 (takeMVar bobDone)
+    case (mA, mB) of
+        (Just aSession, Just bSession) -> do
+            _ <- addSessionFor (asConfig bob) (AnyTransport lb) bSession "alice" Nothing
+            _ <- addSessionFor (asConfig alice) (AnyTransport la) aSession "bob" Nothing
+            let say st text = do
+                    writeIORef (asSelected st) 0
+                    writeIORef (asInputBuf st) text
+                    sendCurrentMessage st
+                states st = do
+                    m <- readIORef (cfgSessions (asConfig st))
+                    concat <$> mapM (fmap (map heState . filter ((== ByOwn) . heAuthor)) . readIORef . siHistory)
+                        (Map.elems m)
+                delivered st = (\s -> not (null s) && all (== Just Delivered) s) <$> states st
+            say alice "hello bob"
+            a <- waitFor 10000 (delivered alice)
+            say bob "hello alice"
+            b <- waitFor 10000 (delivered bob)
+            -- The most the composer takes: 4096 characters of 4 bytes.
+            say alice (replicate 4096 '\x1D11E')
+            c <- waitFor 20000 (delivered alice)
+            assertEq "short and longest messages are delivered" (True, True, True) (a, b, c)
+        _ -> assertEq "handshake over the loopback pair" True False
+
+testRefused :: IO Bool
+testRefused = do
+    st <- mkTestState
+    sid <- addTestSession (asConfig st) "peer"
+    sessions <- readIORef (cfgSessions (asConfig st))
+    ref <- newIORef Offline
+    writeIORef (cfgSessions (asConfig st)) (Map.adjust (\si -> si { siStatus = ref }) sid sessions)
+    writeIORef (asSelected st) 0
+    writeIORef (asInputBuf st) "kept text"
+    sendCurrentMessage st
+    status <- readIORef (asStatusMsg st)
+    buf <- readIORef (asInputBuf st)
+    hist <- concat <$> mapM historyLines (Map.elems sessions)
+    assertEq "refused: the text stays in the box, nothing in the history"
+        (True, "kept text", []) (not (null status), buf, hist)
+
+-- | A transport whose write runs what the test put there; nothing arrives.
+newtype Hooked = Hooked (IORef (IO ()))
+
+instance TransportHandle Hooked where
+    thSend (Hooked hook) _ = readIORef hook >>= id
+    thRecv _ _ = threadDelay maxBound >> pure BS.empty
+    thClose _ = pure ()
+    thInfo _ = "hooked"
+
+-- | A state with one remote session over a 'Hooked' transport, selected,
+-- with a text in the box.
+hooked :: IO (AppState, SessionInfo, IORef (IO ()))
+hooked = do
+    st <- mkTestState
+    writeIORef (cfgIdentity (asConfig st)) . Just =<< genIdentity
+    hook <- newIORef (pure ())
+    mSession <- initChatSession (BS.replicate 32 1) (BS.replicate 32 2) (BS.replicate 32 9)
+    session <- maybe (ioError (userError "no session")) pure mSession
+    sid <- addSessionFor (asConfig st) (AnyTransport (Hooked hook)) session "peer" Nothing
+    sessions <- readIORef (cfgSessions (asConfig st))
+    si <- maybe (ioError (userError "no session row")) pure (Map.lookup sid sessions)
+    writeIORef (asSelected st) 0
+    writeIORef (asInputBuf st) "late text"
+    pure (st, si, hook)
+
+ownStates :: SessionInfo -> IO [Maybe DeliveryState]
+ownStates si = map heState . filter ((== ByOwn) . heAuthor) <$> readIORef (siHistory si)
+
+testEndBeforeRegister :: IO Bool
+testEndBeforeRegister = do
+    (st, si, hook) <- hooked
+    writes <- newIORef (0 :: Int)
+    writeIORef hook (readIORef writes >>= writeIORef writes . (+ 1))
+    endDelivery si
+    sendCurrentMessage st
+    n <- readIORef writes
+    states <- ownStates si
+    buf <- readIORef (asInputBuf st)
+    assertEq "ended first: nothing written, nothing waiting, the text stays" (0, [], "late text") (n, states, buf)
+
+testEndBeforeWrite :: IO Bool
+testEndBeforeWrite = do
+    (st, si, hook) <- hooked
+    writeIORef hook (endDelivery si)
+    sendCurrentMessage st
+    states <- ownStates si
+    waiting <- unconfirmed si
+    assertEq "ended during the write: delivery unknown" ([Just DeliveryUnknown], False) (states, waiting)
+
+testThrowing :: IO Bool
+testThrowing = do
+    (st, si, hook) <- hooked
+    writeIORef hook (throwIO (userError "broken pipe"))
+    sendCurrentMessage st
+    states <- ownStates si
+    waiting <- unconfirmed si
+    assertEq "a failed write ends in a final state" ([Just DeliveryUnknown], False) (states, waiting)

@@ -158,7 +158,8 @@ PQ key signature: Ed25519-Sign(ed, "UmbraVOX-pqkey-v1" || Ed || PQ key)
 ```
 
 The PQ signature also binds the identity key (it signed the key alone).
-Bundle version 3: the layout of version 2 with these signatures. The
+Bundle version 3: the layout of version 2 with these signatures (version 4,
+2026-12-23: the same layout; marks a client that pads its payloads, L22-10). The
 Signal bridge does not use these functions.
 
 ## 6. Residual risks (recorded in the threat model)

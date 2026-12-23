@@ -1,7 +1,7 @@
 # Delivery status and message padding (L22-09, L22-10)
 
-Status: design decided 2026-12-23 after three reviews (protocol security, privacy, usability); not built. Two new wire
-values, open for the T01/T03 review before the wire is frozen. Requirement: FINISH-PRODUCTION-MVP.md section on the
+Status: design decided 2026-12-23 after three reviews (protocol security, privacy, usability); built the same
+day (suites `tui-delivery`, `chat-wire`, `live-relay`). Two new wire values, open for the T01/T03 review before the wire is frozen. Requirement: FINISH-PRODUCTION-MVP.md section on the
 route manager ("Only authenticated recipient acknowledgements mark delivered"), UAT-12, AT-09.
 
 ## Acknowledgement

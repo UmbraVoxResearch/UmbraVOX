@@ -17,14 +17,19 @@ module UmbraVox.App.Types
     , restoredEntry
     , entryPrefix
     , entryIndent
+    , exportLine
+    , deliveryWord
+    , Delivery(..)
+    , Tracker(..)
+    , newTracker
     , historyEntryLine
     , historyLines
-    , exportLine
     ) where
 
 import Control.Concurrent (ThreadId)
-import Control.Concurrent.MVar (MVar)
-import Data.IORef (IORef, readIORef)
+import Control.Concurrent.MVar (MVar, newMVar)
+import Data.ByteString (ByteString)
+import Data.IORef (IORef, newIORef, readIORef)
 import UmbraVox.Chat.OutboundQueue (OutboundQueue)
 import UmbraVox.Chat.Session (ChatSession)
 import UmbraVox.Network.ProviderCatalog (TransportProviderId)
@@ -58,7 +63,8 @@ data SessionInfo = SessionInfo
     , siSessionLock :: MVar ()
     , siRecvTid :: Maybe ThreadId, siPeerName :: String
     , siHistory :: IORef [HistoryEntry], siStatus :: IORef ContactStatus
-    , siOutboundQueue :: OutboundQueue }
+    , siOutboundQueue :: OutboundQueue
+    , siDelivery :: Tracker }
 
 -- | Who wrote a history entry.  'Note' is a line of the program's own
 -- (connection lost, imported text).
@@ -76,25 +82,26 @@ data HistoryEntry = HistoryEntry
     , heName   :: String  -- ^ "You", "Peer" or the stored sender's name
     , heText   :: String
     , heState  :: Maybe DeliveryState
+    , heSeq    :: Maybe Int  -- ^ own messages being tracked
     } deriving stock (Eq, Show)
 
 ownEntry, peerEntry, systemEntry :: String -> String -> HistoryEntry
-ownEntry now text = HistoryEntry (Just now) ByOwn "You" text Nothing
-peerEntry now text = HistoryEntry (Just now) ByPeer "Peer" text Nothing
-systemEntry now text = HistoryEntry (Just now) BySystem "system" text Nothing
+ownEntry now text = HistoryEntry (Just now) ByOwn "You" text Nothing Nothing
+peerEntry now text = HistoryEntry (Just now) ByPeer "Peer" text Nothing Nothing
+systemEntry now text = HistoryEntry (Just now) BySystem "system" text Nothing Nothing
 
 noteEntry :: String -> HistoryEntry
-noteEntry text = HistoryEntry Nothing ByNote "" (dropWhile (== ' ') text) Nothing
+noteEntry text = HistoryEntry Nothing ByNote "" (dropWhile (== ' ') text) Nothing Nothing
 
 -- | A line of an imported file: foreign text, marked so.
 importedEntry :: String -> HistoryEntry
-importedEntry text = HistoryEntry Nothing ByImport "" text Nothing
+importedEntry text = HistoryEntry Nothing ByImport "" text Nothing Nothing
 
 -- | A message read back from the database (development build): the stored
 -- sender and text, without a time.
 restoredEntry :: String -> String -> HistoryEntry
 restoredEntry sender text =
-    HistoryEntry Nothing (if sender == "You" then ByOwn else ByPeer) sender text Nothing
+    HistoryEntry Nothing (if sender == "You" then ByOwn else ByPeer) sender text Nothing Nothing
 
 -- | What stands before the text.  It is never read as markup.  A line of
 -- the program's own starts with 'noteMark'; a message starts with its time
@@ -106,9 +113,10 @@ entryPrefix e = case heAuthor e of
     ByNote -> noteMark
     ByImport -> "(imported) "
     _ | null (heName e) -> ""  -- a bare line (tests)
-      | otherwise -> time ++ dropWhile (`elem` ("* " :: String)) (heName e) ++ ": "
+      | otherwise -> time ++ dropWhile (`elem` ("* " :: String)) (heName e) ++ state ++ ": "
   where
     time = maybe "" (\t -> "[" ++ t ++ "] ") (heTime e)
+    state = maybe "" (\s -> " (" ++ deliveryWord s ++ ")") (heState e)
 
 noteMark :: String
 noteMark = "*** "
@@ -119,18 +127,47 @@ entryIndent e
     | heAuthor e `elem` [ByNote, BySystem] = noteMark
     | otherwise = "  "
 
--- | The entry as one line of text (export, tests).
+deliveryWord :: DeliveryState -> String
+deliveryWord s = case s of
+    Waiting -> "waiting"
+    NotSent -> "not sent"
+    Sent -> "sent"
+    Delivered -> "delivered"
+    DeliveryUnknown -> "delivery unknown"
+
+-- | The entry as one line of text.
 historyEntryLine :: HistoryEntry -> String
 historyEntryLine e = entryPrefix e ++ heText e
 
 historyLines :: SessionInfo -> IO [String]
 historyLines si = map exportLine <$> readIORef (siHistory si)
 
+-- | What a session keeps for delivery acknowledgements (L22-09), in memory
+-- only.  Operations: 'UmbraVox.App.Delivery'.
+data Delivery = Delivery
+    { dvNext    :: Int                   -- ^ next own message number
+    , dvWaiting :: [(ByteString, Int)]   -- ^ id and number, newest first
+    , dvHolding :: Bool                  -- ^ a request not accepted yet
+    , dvHeld    :: [ByteString]          -- ^ ids held until Accept
+    , dvAcks    :: [ByteString]          -- ^ ids to acknowledge, oldest first
+    , dvSending :: Bool                  -- ^ a sender thread runs
+    , dvEnded   :: Bool                  -- ^ the session is over
+    }
+
+data Tracker = Tracker
+    { trState :: IORef Delivery
+    , trWrite :: MVar ()  -- ^ held while a frame is encrypted and written
+    }
+
+-- | @True@ for a request: nothing is acknowledged before Accept.
+newTracker :: Bool -> IO Tracker
+newTracker holding = Tracker <$> newIORef (Delivery 0 [] holding [] [] False False) <*> newMVar ()
+
 -- | The entry as it is written to an export file, without the delivery
 -- state: further lines of a text are indented and other control characters
 -- are replaced, so that no text can start a line of its own.
 exportLine :: HistoryEntry -> String
-exportLine e = concatMap safe (historyEntryLine e)
+exportLine e = concatMap safe (historyEntryLine e { heState = Nothing })
   where
     safe '\n' = "\n  "
     safe '\t' = "\t"

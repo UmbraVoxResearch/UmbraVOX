@@ -306,6 +306,7 @@ library
       UmbraVox.TUI.InputBuffer
       UmbraVox.TUI.RichText
       UmbraVox.TUI.ChatWrap
+      UmbraVox.App.Delivery
       UmbraVox.TUI.Terminal
       UmbraVox.TUI.Layout
       UmbraVox.TUI.LayoutGrid
@@ -816,6 +817,7 @@ test-suite umbravox-test
     Test.TUI.Composer
     Test.TUI.Screens
     Test.TUI.ChatWrap
+    Test.TUI.Delivery
     Test.TUI.Input
     Test.TUI.Handshake
     Test.TUI.HandshakeEdge

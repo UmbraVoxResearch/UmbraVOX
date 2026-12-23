@@ -208,6 +208,7 @@ import qualified Test.TUI.Render as TUIRender
 import qualified Test.TUI.Composer as TUIComposer
 import qualified Test.TUI.Screens as TUIScreens
 import qualified Test.TUI.ChatWrap as TUIChatWrap
+import qualified Test.TUI.Delivery as TUIDelivery
 import qualified Test.App.ReviewMark as ReviewMark
 import qualified Test.App.DisplayName as AppDisplayName
 import qualified Test.TUI.Types as TUITypes
@@ -645,6 +646,7 @@ coreSuites =
     , Suite "composer" TUIComposer.runTests
     , Suite "tui-screens" TUIScreens.runTests
     , Suite "tui-chat-wrap" TUIChatWrap.runTests
+    , Suite "tui-delivery" TUIDelivery.runTests
     , Suite "tui-input" TUIInput.runTests
     , Suite "tui-handshake" TUIHandshake.runTests
     , Suite "tui-actions" TUIActions.runTests
@@ -884,6 +886,7 @@ coreTUISuites =
     , Suite "composer" TUIComposer.runTests
     , Suite "tui-screens" TUIScreens.runTests
     , Suite "tui-chat-wrap" TUIChatWrap.runTests
+    , Suite "tui-delivery" TUIDelivery.runTests
     , Suite "tui-input" TUIInput.runTests
     , Suite "tui-handshake" TUIHandshake.runTests
     , Suite "tui-actions" TUIActions.runTests

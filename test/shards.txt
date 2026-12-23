@@ -151,6 +151,7 @@ tui-render
 composer
 tui-screens
 tui-chat-wrap
+tui-delivery
 tui-input
 tui-handshake
 tui-actions

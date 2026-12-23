@@ -66,17 +66,23 @@ testEmptyAppDataRoundTrip = do
             r2 <- assertEq "empty appData: appData is empty" BS.empty ad
             pure (r1 && r2)
 
--- | Exactly 32 bytes decodes with empty appData.
+-- | An identity alone, without the length and the padding, is refused; the
+-- padded sizes are the size classes, and a wrong length or padding byte is
+-- refused (L22-10).
 testExactly32BytesEmptyApp :: IO Bool
 testExactly32BytesEmptyApp = do
-    let bs = BS.replicate 32 0xCC
-    case decodeInnerPayload bs of
-        Nothing -> assertEq "exactly 32 bytes" True False
-        Just (sid, ad) -> do
-            r1 <- assertEq "exactly 32 bytes: senderId" bs sid
-            r2 <- assertEq "exactly 32 bytes: appData empty" BS.empty ad
-            r3 <- assertEq "senderIdSize == 32" 32 senderIdSize
-            pure (r1 && r2 && r3)
+    let sid = BS.replicate 32 0xCC
+        enc n = encodeInnerPayload sid (BS.replicate n 7)
+        flipAt i bs = BS.take i bs <> BS.singleton 1 <> BS.drop (i + 1) bs
+    r1 <- assertEq "unpadded identity refused" Nothing (decodeInnerPayload sid)
+    r2 <- assertEq "size classes" [256, 256, 512, 1024, 2048]
+        (map (BS.length . enc) [0, 220, 221, 600, 1000])
+    r3 <- assertEq "non-zero padding refused" Nothing (decodeInnerPayload (flipAt 200 (enc 5)))
+    r4 <- assertEq "one byte short refused" Nothing (decodeInnerPayload (BS.take 255 (enc 5)))
+    r5 <- assertEq "a larger class than needed refused" Nothing
+        (decodeInnerPayload (enc 5 <> BS.replicate 256 0))
+    r6 <- assertEq "senderIdSize == 32" 32 senderIdSize
+    pure (and [r1, r2, r3, r4, r5, r6])
 
 -- | Property: encode/decode inner payload round-trip (500 iterations).
 testPropertyInnerPayloadRoundTrip :: IO Bool

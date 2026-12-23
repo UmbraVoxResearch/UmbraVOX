@@ -176,7 +176,7 @@ addTestSession cfg label = addTestSessionWithHistory cfg label []
 -- | Add a loopback session with pre-populated history.
 addTestSessionWithHistory :: AppConfig -> String -> [String] -> IO SessionId
 addTestSessionWithHistory cfg label history = do
-    let bare line = HistoryEntry Nothing ByPeer "" line Nothing
+    let bare line = HistoryEntry Nothing ByPeer "" line Nothing Nothing
     sid <- readIORef (cfgNextId cfg)
     writeIORef (cfgNextId cfg) (sid + 1)
     secret <- randomBytes 32
@@ -192,7 +192,8 @@ addTestSessionWithHistory cfg label history = do
     histRef <- newIORef (map bare history)
     stRef <- newIORef Local
     oq <- newQueue maxQueueDepth maxMessageAge
-    let si = SessionInfo Nothing (RatchetCrypto ref) lock Nothing label histRef stRef oq
+    tracker <- newTracker False
+    let si = SessionInfo Nothing (RatchetCrypto ref) lock Nothing label histRef stRef oq tracker
     modifyIORef' (cfgSessions cfg) (Map.insert sid si)
     pure sid
   where

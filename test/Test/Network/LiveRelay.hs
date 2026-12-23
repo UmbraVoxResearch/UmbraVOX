@@ -25,12 +25,16 @@ import UmbraVox.Network.LiveRelay.Protocol
 import UmbraVox.Network.LiveRelay.Server
 import UmbraVox.Network.Noise (noiseHandshakeInitiatorWhy, noiseHandshakeResponder)
 import UmbraVox.Identity.Pin (InvEndpoint(..))
+import UmbraVox.Chat.Session (recvChatMessage, sendChatMessage)
+import UmbraVox.Network.Transport.Loopback (newLoopbackPair)
+import UmbraVox.Protocol.CBOR (encodeMessage)
+import UmbraVox.TUI.Handshake (getW32BE)
 import UmbraVox.Network.PresenceHint
 import UmbraVox.Network.Rendezvous.Client (encodeEndpointPayload)
 import UmbraVox.Network.Transport
     (TCPListener, TCPTransport(..), accept, closeListener, connectWithTimeoutUs, listenOn, recv)
 import UmbraVox.Network.TransportClass (AnyTransport(..), anyClose, anyRecv, anySend)
-import UmbraVox.Protocol.Handshake (genIdentity, handshakeInitiatorPinned, handshakeResponderOpen)
+import UmbraVox.Protocol.Handshake (genIdentity, handshakeInitiator, handshakeInitiatorPinned, handshakeResponderOpen)
 
 runTests :: IO Bool
 runTests = do
@@ -42,6 +46,7 @@ runTests = do
         , testEntry
         , testHints
         , testCircuit
+        , testLargestMessage
         , testRefusals
         , testPolicy
         , testNewestWins
@@ -196,6 +201,57 @@ testCircuit = withRelay 19431 RelayPublic defaultRelayLimits $ \rs entry -> do
                     g <- assertEq "close ends the circuit for the other side" (Just BS.empty) eof
                     pure (a && b && c && d && f && g)
                 _ -> failWith "join or incoming circuit failed"
+
+-- | The longest text the composer takes (4096 characters of 4 bytes), one
+-- byte more, and the edge of its size class, as padded chat frames: over a
+-- direct connection and through the relay, whose records are smaller.
+testLargestMessage :: IO Bool
+testLargestMessage = withRelay 19471 RelayPublic defaultRelayLimits $ \_ entry -> do
+    keys <- freshKeys
+    eRv <- relayReserve entry keys rid1
+    case eRv of
+        Left e -> failWith ("reserve: " ++ show e)
+        Right rv -> do
+            incoming <- newEmptyMVar
+            _ <- forkIO (awaitCircuit rv >>= putMVar incoming)
+            eJoin <- relayJoin entry rid1
+            mParked <- timeout stepUs (takeMVar incoming)
+            (direct, other) <- newLoopbackPair "largest"
+            a <- case (eJoin, mParked) of
+                (Right joiner, Just (Just parked)) -> largestOver "relay" joiner parked
+                _ -> failWith "join or incoming circuit failed"
+            b <- largestOver "direct" (AnyTransport direct) (AnyTransport other)
+            pure (a && b)
+
+largestOver :: String -> AnyTransport -> AnyTransport -> IO Bool
+largestOver label from to = do
+    aliceIk <- genIdentity
+    bobIk <- genIdentity
+    done <- newEmptyMVar
+    _ <- forkIO (handshakeResponderOpen to bobIk (const (pure True)) >>= putMVar done)
+    mA <- timeout 20000000 (handshakeInitiator from aliceIk)
+    mB <- timeout 20000000 (takeMVar done)
+    case (mA, mB) of
+        (Just a0, Just b0) -> go a0 b0 [16384, 16385, 17372, 17373]
+        _ -> failWith (label ++ ": no handshake")
+  where
+    go _ _ [] = pure True
+    go a b (n : rest) = do
+        let text = BS.replicate n 0x61
+        sent <- sendChatMessage a (BS.replicate 32 1) text 0
+        case sent of
+            Left e -> failWith (show e)
+            Right (a', wire) -> do
+                _ <- forkIO (anySend from (encodeMessage wire))
+                len <- recvAll to 4
+                body <- recvAll to (fromIntegral (getW32BE len))
+                got <- recvChatMessage b Nothing body
+                ok <- assertEq (label ++ ": " ++ show n ++ " bytes arrive, frame size by class")
+                    (if n <= 17372 then 17464 else 18488, True)
+                    (BS.length body, either (const False) (maybe False (\(_, _, p) -> p == text)) got)
+                case got of
+                    Right (Just (b', _, _)) | ok -> go a' b' rest
+                    _ -> pure False
 
 -- | Unknown and consumed ids, and a wrong relay key.
 testRefusals :: IO Bool

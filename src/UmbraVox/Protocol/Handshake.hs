@@ -120,11 +120,14 @@ genPQPreKey = do
 -- | Version 2 (2026-12-17): the key-confirmation transcript covers the
 -- bundle ('handshakeTranscriptHash'); a version-1 peer is refused here
 -- instead of failing later at key confirmation.
--- | Version 3 (2026-12-18, P7): the prekey signatures carry domain
+-- Version 3 (2026-12-18, P7): the prekey signatures carry domain
 -- labels ('spkSignedMessage', 'pqKeySignedMessage'); a version 2 bundle is
 -- refused.
+-- Version 4 (2026-12-23, L22-10): chat payloads are padded
+-- ('UmbraVox.Chat.Wire.encodeInnerPayload'); a peer without padding is
+-- refused here.
 bundleVersion :: Word8
-bundleVersion = 0x03
+bundleVersion = 0x04
 
 -- TODO(M15.9): CRITICAL — Multiple toByteString calls in this module (serializeBundle,
 -- initiateHandshake, acceptHandshake) create plain ByteString GC-heap copies of
@@ -434,6 +437,8 @@ openReply ik eSec msg1 msg2 mPin = do
     ee <- orFail "handshake: ephemeral DH returned all-zero" =<< X25519FFI.x25519 eSec eR
     (h1, k2, k3) <- hs3Keys msg1 ee
     bundleBS <- orFail "handshake: the responder's reply does not decrypt" (aeadOpen k2 h1 encBundle)
+    unless (BS.take 1 bundleBS == BS.singleton bundleVersion) $
+        fail "handshake: the other side runs another version of UmbraVOX; both need the same version"
     bundle <- orFail "PQXDH: malformed prekey bundle" (deserializeBundle bundleBS)
     case mPin of
         Nothing -> pure ()

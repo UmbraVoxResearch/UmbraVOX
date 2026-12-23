@@ -11,7 +11,7 @@ import qualified Data.ByteString as BS
 
 import Test.Util
 import UmbraVox.Crypto.Curve25519 (x25519, x25519Basepoint)
-import UmbraVox.Crypto.SecureBytes (toByteString)
+import UmbraVox.Crypto.SecureBytes (fromByteString, toByteString)
 import UmbraVox.Crypto.Signal.DoubleRatchet
 
 runTests :: IO Bool
@@ -33,6 +33,7 @@ runTests = do
     tamperResults <- sequence
         [ testTamperedCiphertext
         , testForgedDHKeyLeavesSessionIntact
+        , testForgeryBeforeFirstReply
         ]
     putStrLn "[Double Ratchet] Running property tests..."
     propResults <- sequence
@@ -366,3 +367,28 @@ flipByte i bs
         , BS.singleton (Data.Bits.xor (BS.index bs i) 0xff)
         , BS.drop (i + 1) bs
         ]
+
+------------------------------------------------------------------------
+-- DR-ZERO-CHAIN: nothing is decrypted under the initiator's placeholder
+------------------------------------------------------------------------
+
+-- | Before the first reply the initiator has no receiving chain.  A forger
+-- who knows only the responder's signed prekey encrypts under a zero chain
+-- key with that prekey in the header: it must be refused.
+testForgeryBeforeFirstReply :: IO Bool
+testForgeryBeforeFirstReply = do
+    mAlice <- ratchetInitAlice sharedSecret bobSPKPublic aliceDHSecret
+    case mAlice of
+        Nothing    -> putStrLn "  FAIL: ratchetInitAlice returned Nothing" >> pure False
+        Just alice -> do
+            zeros <- fromByteString (BS.replicate 32 0)
+            let forger = alice { rsSendChain = zeros, rsSendN = 0, rsPrevChainN = 0
+                               , rsDHSend = (fst (rsDHSend alice), bobSPKPublic) }
+            forged <- ratchetEncrypt forger (strToBS "forged")
+            case forged of
+                Left err -> putStrLn ("  FAIL: forger could not encrypt: " ++ show err) >> pure False
+                Right (_, header, ct, tag) -> do
+                    r <- ratchetDecrypt alice header ct tag
+                    case r of
+                        Right Nothing -> assertEq "DR-ZERO-CHAIN forgery refused" True True
+                        _ -> assertEq "DR-ZERO-CHAIN forgery refused" True False

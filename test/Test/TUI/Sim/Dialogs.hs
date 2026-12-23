@@ -469,6 +469,7 @@ testSettingsConnectionModeDisconnectsRemoteSessions = do
     histRef <- newIORef []
     statusRef <- newIORef Online
     oq <- newQueue maxQueueDepth maxMessageAge
+    tracker <- newTracker False
     let sid = 1
         si = SessionInfo
             { siTransport = Just (AnyTransport txA)
@@ -479,6 +480,7 @@ testSettingsConnectionModeDisconnectsRemoteSessions = do
             , siHistory = histRef
             , siStatus = statusRef
             , siOutboundQueue = oq
+            , siDelivery = tracker
             }
     writeIORef (cfgSessions (asConfig st)) (Map.singleton sid si)
     writeIORef (cfgNextId (asConfig st)) 2

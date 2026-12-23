@@ -12,6 +12,7 @@ module UmbraVox.Chat.Wire
   , encodeInnerPayload
   , decodeInnerPayload
   , senderIdSize
+  , paddedSize
     -- * Constants
   , headerSize
   , tagSize
@@ -87,14 +88,37 @@ data InnerPayload = InnerPayload
     , ipAppData  :: !ByteString   -- ^ application message
     }
 
--- | Encode an inner payload: @senderId <> appData@.
--- The senderId is always exactly 32 bytes, so no length prefix is needed.
-encodeInnerPayload :: ByteString -> ByteString -> ByteString
-encodeInnerPayload senderId appData = senderId <> appData
+-- | Bytes before the application data: sender identity and length.
+innerHeaderSize :: Int
+innerHeaderSize = senderIdSize + 4
 
--- | Decode an inner payload, extracting the 32-byte senderId prefix.
--- Returns 'Nothing' if the input is shorter than 32 bytes.
+-- | The inner plaintext size for this much content (L22-10): 256, 512 or
+-- 1024 bytes, above that a multiple of 1024, so that the frame shows only
+-- the size class of a message.
+paddedSize :: Int -> Int
+paddedSize n
+    | n <= 256 = 256
+    | n <= 512 = 512
+    | otherwise = ((n + 1023) `div` 1024) * 1024
+
+-- | Encode an inner payload:
+-- @senderId <> length(4, big endian) <> appData <> zeros@, padded to
+-- 'paddedSize'.
+encodeInnerPayload :: ByteString -> ByteString -> ByteString
+encodeInnerPayload senderId appData =
+    body <> BS.replicate (paddedSize (BS.length body) - BS.length body) 0
+  where
+    body = senderId <> putWord32BE (fromIntegral (BS.length appData)) <> appData
+
+-- | Decode an inner payload.  'Nothing' unless its size is exactly the one
+-- of its length and the padding is all zeros.
 decodeInnerPayload :: ByteString -> Maybe (ByteString, ByteString)
 decodeInnerPayload bs
-    | BS.length bs < senderIdSize = Nothing
-    | otherwise = Just (BS.take senderIdSize bs, BS.drop senderIdSize bs)
+    | BS.length bs < innerHeaderSize = Nothing
+    | len > BS.length bs - innerHeaderSize = Nothing
+    | paddedSize (innerHeaderSize + len) /= BS.length bs = Nothing
+    | BS.any (/= 0) padding = Nothing
+    | otherwise = Just (BS.take senderIdSize bs, appData)
+  where
+    len = fromIntegral (getWord32BE (BS.take 4 (BS.drop senderIdSize bs)))
+    (appData, padding) = BS.splitAt len (BS.drop innerHeaderSize bs)

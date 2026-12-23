@@ -96,11 +96,15 @@ which UTF-8 text never contains, so typed text can never be taken for one.
 A receiver never shows a control payload, and drops one it does not know
 (logged). Code: `Protocol/ControlPayload.hs`.
 
+Every payload, text or control, is encrypted as `senderId(32) length(4) payload zeros`, padded to 256, 512 or a
+multiple of 1024 bytes; the receiver refuses any other form (L22-10, `DELIVERY-STATUS.md`; bundle version 4).
+
 | Payload | Bytes | Sent by | Effect |
 |---|---|---|---|
 | Session start | `0xFF "UVSS" 0x01` | the initiator, once, right after the handshake | gives the responder its sending chain; the responder's queue is sent |
 | Relay notice | `0xFF "UVRL" 0x01 count(1) relay*` | both sides of a session pinned to an accepted contact (verified or not, MVP-S06): when it opens, and to every open session when the relays change | replaces the relays we know the contact waits at, in the identity store and for the run |
 | Acceptance notice | `0xFF "UVRA" 0x01 capability(32)` (38 bytes; owner decisions MVP-S04/S05, 2026-12-18; **open for T01/T03 review before the wire is frozen**) | the side that accepted: when the user accepts a request, and at the start of every session pinned to an accepted contact (so an interrupted acceptance is reconciled at the next session with the exact peer) | acts on the receiver's row for that exact pinned identity only: a pending row becomes accepted (its own request was its consent) and keeps the capability, the slot the sender issued it (MVP-S05); an accepted row only receives the capability (a repeat re-asserts the same one); never on a session that is still a request, never for an identity that is not stored |
+| Delivery acknowledgement | `0xFF "UVDA" 0x01 n(1) id(16)*n`, n 1 to 16, exact length (**open for T01/T03 review**) | the receiver, 0.2 to 1.0 s after showing a text; never for control payloads, never before a request is accepted | marks the sender's matching lines delivered; unknown ids change nothing |
 
 - **Relay notice encoding:** each relay is as in invitation version 3 (host
   length, host, big-endian port, 32-byte key). Rules:

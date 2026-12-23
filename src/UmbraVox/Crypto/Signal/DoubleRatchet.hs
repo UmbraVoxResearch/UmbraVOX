@@ -519,6 +519,14 @@ ratchetDecryptNew :: RatchetState -> RatchetHeader -> Word64
 ratchetDecryptNew st header nowSecs ct tag
     | ratchetSkipDistance st header needsDH > maxRatchetSkip = pure (Left RatchetSkipExceeded)
     | needsDH && isDHKeyReplayed st (rhDHPublic header) = pure (Left DHKeyReplay)
+    -- Finding (2026-12-23): until the first DH ratchet step on receive, the
+    -- initiator's receiving chain is a zero placeholder.
+    -- Vulnerability: a message with the responder's signed prekey in its
+    -- header was decrypted under keys derived from zeros: anyone who knew
+    -- that public key could forge a message before the first reply.
+    -- Fix: refused while no DH key was ever received (no step, none seen).
+    -- Verified: double-ratchet DR-ZERO-CHAIN.
+    | not needsDH && Seq.null (rsSeenDHKeys st) = pure (Right Nothing)
     | otherwise = do
         st1 <- if needsDH then dhRatchet st header nowSecs else pure (Just (st, pure ()))
         case st1 of

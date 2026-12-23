@@ -6,22 +6,22 @@ module UmbraVox.TUI.Actions.Session
     , withDirectDial, abortDirectDials, DirectDialAborted(..)
       -- ^ 'abortDirectDials' and 'DirectDialAborted' live in
       -- "UmbraVox.App.Shutdown" since WF-09 (re-exported here).
-    , sendToSession, sendCurrentMessage
+    , sendToSession, sendCurrentMessage, startAcks
     , SendResult(..), sendOrQueue, localSenderId
     , addSecureNotes
     ) where
 
-import Control.Concurrent (forkIO, killThread, myThreadId)
+import Control.Concurrent (forkIO, killThread, myThreadId, threadDelay)
 import Control.Concurrent.MVar (MVar, modifyMVar, newMVar, withMVar)
-import Control.Exception (bracket_, catch, onException, SomeException, throwIO, try)
-import Control.Monad (when, unless)
+import Control.Exception (IOException, bracket_, catch, onException, SomeException, throwIO, try)
+import Control.Monad (forM_, void, when, unless)
 import qualified Data.ByteString as BS
 import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef, writeIORef, modifyIORef')
 import qualified Data.Map.Strict as Map
 import Data.Time.Clock.POSIX (getPOSIXTime)
 import Data.Word (Word64)
 import Data.List (isPrefixOf)
-import Data.Maybe (isJust)
+import Data.Maybe (isJust, isNothing)
 import UmbraVox.App.Defaults (maxHeldPerRequest, maxPendingRequests)
 import UmbraVox.App.Relays (offCallerIfLookup, usableRelays)
 import UmbraVox.App.RuntimeLog (logEvent)
@@ -43,7 +43,9 @@ import UmbraVox.Network.TransportClass
 import UmbraVox.Protocol.CBOR (encodeMessage)
 import UmbraVox.Protocol.ControlPayload
     ( decodeAcceptNotice, decodeRelayNotice, encodeAcceptNotice, encodeRelayNotice, isAcceptNotice
-    , isControlPayload, isRelayNotice, isSessionStart, sessionStartPayload )
+    , isControlPayload, isRelayNotice, isSessionStart, sessionStartPayload
+    , decodeDeliveryAck, encodeDeliveryAck, isDeliveryAck )
+import UmbraVox.App.Delivery
 import UmbraVox.App.Startup (acceptPersistentContact)
 import UmbraVox.Crypto.Signal.DoubleRatchet (RatchetError(..), RatchetState(..))
 import UmbraVox.Identity.Pin
@@ -102,9 +104,10 @@ addSessionFor cfg t session peerName mFp = do
     mapM_ (\fp -> atomicModifyIORef' (cfgSessionPeers cfg) (\m -> (Map.insert sid fp m, ()))) mFp
     ref <- newIORef session; histRef <- newIORef []; stRef <- newIORef Online
     lock <- newMVar ()
-    tid <- forkIO (recvLoopTUI cfg sid peerName t ref lock histRef)
+    tracker <- newTracker False
+    tid <- forkIO (recvLoopTUI cfg sid peerName t ref lock histRef tracker)
     oq <- newQueue maxQueueDepth maxMessageAge
-    let si = SessionInfo (Just t) (RatchetCrypto ref) lock (Just tid) peerName histRef stRef oq
+    let si = SessionInfo (Just t) (RatchetCrypto ref) lock (Just tid) peerName histRef stRef oq tracker
     atomicModifyIORef' (cfgSessions cfg) (\m -> (Map.insert sid si m, ()))
     -- A block that ran since the check above takes the session out again.
     refuseBlockedPeer cfg t mFp `onException` do
@@ -164,14 +167,15 @@ addRequestSession cfg t session peerName mkRequest = do
     ref <- newIORef session; histRef <- newIORef []; stRef <- newIORef Online
     lock <- newMVar ()
     oq <- newQueue maxQueueDepth maxMessageAge
-    let si = SessionInfo (Just t) (RatchetCrypto ref) lock Nothing peerName histRef stRef oq
+    tracker <- newTracker True
+    let si = SessionInfo (Just t) (RatchetCrypto ref) lock Nothing peerName histRef stRef oq tracker
     added <- atomicModifyIORef' (cfgRequests cfg) $ \m ->
         if Map.size m >= maxPendingRequests then (m, False) else (Map.insert sid (mkRequest si) m, True)
     unless added $ do
         anyClose t `catch` \(_ :: SomeException) -> pure ()
         logEvent cfg "request.refused" [("reason", "limit")]
         throwIO (userError ("too many contact requests pending (" ++ show maxPendingRequests ++ ")"))
-    tid <- forkIO (recvLoopTUI cfg sid peerName t ref lock histRef)
+    tid <- forkIO (recvLoopTUI cfg sid peerName t ref lock histRef tracker)
     atomicModifyIORef' (cfgRequests cfg) $ \m ->
         (Map.adjust (\r -> r { prSession = (prSession r) { siRecvTid = Just tid } }) sid m, ())
     logEvent cfg "request.pending" [("session_id", show sid)]
@@ -179,12 +183,12 @@ addRequestSession cfg t session peerName mkRequest = do
 
 -- | A message of a pending request: held in its history, not shown,
 -- persisted or answered; beyond 'maxHeldPerRequest' it is dropped.
-holdRequestMessage :: AppConfig -> SessionId -> PendingRequest -> HistoryEntry -> IO ()
+holdRequestMessage :: AppConfig -> SessionId -> PendingRequest -> HistoryEntry -> IO Bool
 holdRequestMessage cfg sid r line = do
     held <- length <$> readIORef (siHistory (prSession r))
     if held >= maxHeldPerRequest
-        then logEvent cfg "request.held_dropped" [("session_id", show sid)]
-        else modifyIORef' (siHistory (prSession r)) (line :)
+        then logEvent cfg "request.held_dropped" [("session_id", show sid)] >> pure False
+        else atomicModifyIORef' (siHistory (prSession r)) (\es -> (line : es, ())) >> pure True
 
 -- | Whether a direct dial may start now: not with relay-only on, not
 -- offline and not locked (WF-09).  Checked before every direct dial, so
@@ -250,14 +254,19 @@ sendResultLabel r = case r of
 -- responder before the initiator's first message); the queue is sent by
 -- 'flushPending' when that message arrives.
 sendOrQueue :: AppConfig -> SessionId -> BS.ByteString -> SessionInfo -> BS.ByteString -> IO SendResult
-sendOrQueue cfg sid sId si msg = do
+sendOrQueue cfg sid sId si = sendOrQueueAs Nothing cfg sid sId si
+
+-- | 'sendOrQueue' for a message whose delivery is tracked under this number.
+sendOrQueueAs :: Maybe Int -> AppConfig -> SessionId -> BS.ByteString -> SessionInfo -> BS.ByteString
+              -> IO SendResult
+sendOrQueueAs number cfg sid sId si msg = do
     qv <- sessionQueue cfg sid
     modifyMVar qv $ \q ->
         if not (null q)
             -- Behind what already waits, so nothing is overtaken.
             then pure (enqueue q)
             else do
-                r <- sendToSessionWith sId si msg
+                r <- sendToSessionWith number sId si msg
                 case r of
                     Left NoSendingChain -> pure (enqueue q)
                     Left _ -> pure (q, SendUnavailable)
@@ -265,10 +274,10 @@ sendOrQueue cfg sid sId si msg = do
   where
     enqueue q
         | length q >= maxPendingBeforeStart = (q, SendUnavailable)
-        | otherwise = (q ++ [msg], SendQueued)
+        | otherwise = (q ++ [(number, msg)], SendQueued)
 
 -- | This session's queue, made on first use.
-sessionQueue :: AppConfig -> SessionId -> IO (MVar [BS.ByteString])
+sessionQueue :: AppConfig -> SessionId -> IO (MVar [(Maybe Int, BS.ByteString)])
 sessionQueue cfg sid = do
     fresh <- newMVar []
     atomicModifyIORef' (cfgPendingPlain cfg) $ \m -> case Map.lookup sid m of
@@ -288,8 +297,8 @@ flushPending cfg sid = do
             sId <- localSenderId cfg
             sent <- modifyMVar qv $ \pending -> do
                 let go [] = pure []
-                    go (x : rest) = do
-                        r <- sendToSessionWith sId si x
+                    go (x@(number, m) : rest) = do
+                        r <- sendToSessionWith number sId si m
                         case r of
                             Right _ -> go rest
                             Left _ -> pure (x : rest)
@@ -312,7 +321,8 @@ addLoopbackSession cfg label = do
     ref <- newIORef session; histRef <- newIORef []; stRef <- newIORef Local
     lock <- newMVar ()
     oq <- newQueue maxQueueDepth maxMessageAge
-    let si = SessionInfo Nothing (RatchetCrypto ref) lock Nothing label histRef stRef oq
+    tracker <- newTracker False
+    let si = SessionInfo Nothing (RatchetCrypto ref) lock Nothing label histRef stRef oq tracker
     modifyIORef' (cfgSessions cfg) (Map.insert sid si)
     logEvent cfg "session.established.local"
         [ ("session_id", show sid)
@@ -324,24 +334,29 @@ addLoopbackSession cfg label = do
 -- The 32-byte @sId@ (identity key hash) is prepended inside the
 -- encrypted payload per M23.1.1d.
 sendToSession :: BS.ByteString -> SessionInfo -> BS.ByteString -> IO SendResult
-sendToSession sId si msg = either (const SendUnavailable) id <$> sendToSessionWith sId si msg
+sendToSession sId si msg = either (const SendUnavailable) id <$> sendToSessionWith Nothing sId si msg
 
 -- | 'sendToSession' reporting the ratchet's refusal.
-sendToSessionWith :: BS.ByteString -> SessionInfo -> BS.ByteString -> IO (Either RatchetError SendResult)
-sendToSessionWith sId si msg = case siCrypto si of
+sendToSessionWith :: Maybe Int -> BS.ByteString -> SessionInfo -> BS.ByteString
+                  -> IO (Either RatchetError SendResult)
+sendToSessionWith number sId si msg = case siCrypto si of
     BridgeCrypto _bs -> putStrLn "warning: BridgeCrypto send not yet implemented" >> pure (Right SendUnavailable)
     RatchetCrypto ref ->
-      withMVar (siSessionLock si) $ \_ -> do
-        session <- readIORef ref
-        wallNow <- floor <$> getPOSIXTime :: IO Word64
-        sendResult <- sendChatMessage session sId msg wallNow
+      -- The write lock keeps frames in ratchet order; the session lock,
+      -- which the receiver also takes, is not held while the socket blocks.
+      withMVar (trWrite (siDelivery si)) $ \_ -> do
+        sendResult <- withMVar (siSessionLock si) $ \_ -> do
+            session <- readIORef ref
+            wallNow <- floor <$> getPOSIXTime :: IO Word64
+            r <- sendChatMessage session sId msg wallNow
+            mapM_ (writeIORef ref . fst) r
+            pure r
         case sendResult of
           Left ratchetErr -> pure (Left ratchetErr)
-          Right (session', wire) -> Right <$> do
-            writeIORef ref session'
+          Right (_, wire) -> Right <$> do
             case siTransport si of
-              Just t  -> anySend t (encodeMessage wire) >> pure SendDelivered
-              Nothing -> do
+              Just t  -> writeTracked t wire
+              Nothing -> withMVar (siSessionLock si) $ \_ -> do
                 status <- readIORef (siStatus si)
                 case status of
                   Local -> do
@@ -353,6 +368,23 @@ sendToSessionWith sId si msg = case siCrypto si of
                         Right Nothing                        -> pure ()
                     pure SendStoredLocal
                   _ -> pure SendUnavailable
+  where
+    -- Registered as waiting before the frame is written.  A session that
+    -- is over gets no frame.
+    writeTracked t wire = case number of
+        Nothing -> anySend t (encodeMessage wire) >> pure SendDelivered
+        Just n -> do
+            mid <- messageId wire
+            register (siDelivery si) mid n >>= maybe (notSent n) (writeNumbered t wire n)
+    notSent n = setState (siHistory si) [n] NotSent >> pure SendUnavailable
+    -- A failed write cannot tell what left: delivery unknown.
+    writeNumbered t wire n old = do
+        setState (siHistory si) old DeliveryUnknown
+        written <- try (anySend t (encodeMessage wire))
+        case written of
+            Right () -> markSent (siDelivery si) (siHistory si) n
+            Left (_ :: IOException) -> setState (siHistory si) [n] DeliveryUnknown
+        pure SendDelivered
 
 -- | Tell the contact of a pinned session which relays we wait at (our
 -- configured relays; T04 item 5B).  Only to an accepted contact (MVP-S06:
@@ -509,15 +541,28 @@ sendCurrentMessage st = do
 sendText :: AppState -> SessionId -> BS.ByteString -> SessionInfo -> String -> IO ()
 sendText st sid sid' si buf = do
     let cfg = asConfig st
-    result <- sendOrQueue cfg sid sid' si (encodeStringUtf8 buf)
+    status <- readIORef (siStatus si)
+    now <- timestamp
+    -- A remote message is in the history before it is sent, so that an
+    -- acknowledgement that comes at once finds it.
+    number <- if status /= Local && isRatchet (siCrypto si)
+        then Just <$> nextNumber (siDelivery si)
+        else pure Nothing
+    let entry = (ownEntry now buf) { heState = Waiting <$ number, heSeq = number }
+        add = atomicModifyIORef' (siHistory si) (\es -> (entry : es, ()))
+    forM_ number (const add)
+    sent <- sendOrQueueAs number cfg sid sid' si (encodeStringUtf8 buf)
+    over <- ended (siDelivery si)
+    -- Queued for a session that is over: it never leaves.
+    let result = if over && sent == SendQueued then SendUnavailable else sent
     case result of
-        SendUnavailable ->
-            setStatusLocal st ("Session offline; reconnect required for " ++ siPeerName si)
+        SendUnavailable -> do
+            forM_ number $ \n -> atomicModifyIORef' (siHistory si) (\es -> (filter ((/= Just n) . heSeq) es, ()))
+            setStatusLocal st ("Not sent: " ++ siPeerName si ++ " is not connected. Your text is still in the box.")
         _ -> do
             when (result == SendQueued) $ setStatusLocal st
                 ("Queued until " ++ siPeerName si ++ "'s first message")
-            now <- timestamp
-            modifyIORef' (siHistory si) (ownEntry now buf :)
+            when (isNothing number) add
             logEvent cfg "message.send"
                 [ ("session_id", show sid)
                 , ("peer", siPeerName si)
@@ -527,6 +572,10 @@ sendText st sid sid' si buf = do
             writeIORef (asInputCursor st) 0
             writeIORef (asChatScroll st) 0
             persistSent cfg sid si buf
+
+isRatchet :: SessionCrypto -> Bool
+isRatchet (RatchetCrypto _) = True
+isRatchet _ = False
 
 -- | Save a sent message where saving is on; the notes are never saved.
 persistSent :: AppConfig -> SessionId -> SessionInfo -> String -> IO ()
@@ -558,8 +607,9 @@ recvLoopTUI
     -> IORef ChatSession
     -> MVar ()
     -> IORef [HistoryEntry]
+    -> Tracker
     -> IO ()
-recvLoopTUI cfg sid peerName t ref lock histRef = go `catch` handler where
+recvLoopTUI cfg sid peerName t ref lock histRef tracker = go `catch` handler where
     go = do
         lenBs <- anyRecv t 4
         if BS.length lenBs < 4
@@ -579,12 +629,7 @@ recvLoopTUI cfg sid peerName t ref lock histRef = go `catch` handler where
                 case result of
                     Nothing -> modifyIORef' histRef (noteEntry "  [Decryption failed]" :) >> go
                     Just plaintext | isControlPayload plaintext -> do
-                        if isRelayNotice plaintext
-                            then receiveRelayNotice cfg sid plaintext
-                            else if isAcceptNotice plaintext
-                            then receiveAcceptNotice cfg sid histRef plaintext
-                            else unless (isSessionStart plaintext) $
-                                logEvent cfg "session.control.unknown" [("session_id", show sid)]
+                        receiveControl cfg sid histRef tracker plaintext
                         flushPending cfg sid
                         go
                     Just plaintext -> do
@@ -592,9 +637,17 @@ recvLoopTUI cfg sid peerName t ref lock histRef = go `catch` handler where
                         let content = either (const "[invalid UTF-8 message]") id (payloadHistoryText plaintext)
                             line = peerEntry now content
                         pending <- Map.lookup sid <$> readIORef (cfgRequests cfg)
-                        maybe (receivedLine cfg sid peerName histRef line content (BS.length plaintext))
-                              (\r -> holdRequestMessage cfg sid r line) pending
+                        shown <- maybe
+                            (receivedLine cfg sid peerName histRef line content (BS.length plaintext) >> pure True)
+                            (\r -> holdRequestMessage cfg sid r line) pending
+                        when (shown && visibleText plaintext) $ do
+                            mid <- messageId payload
+                            noteReceived tracker mid >>= (`when` startAcks cfg sid tracker)
                         go
+    -- A placeholder or an invalid or blank text is not acknowledged.
+    visibleText plaintext = case payloadHistoryText plaintext of
+        Right s -> ackable s && not (encodeStringUtf8 "/file:" `BS.isPrefixOf` plaintext)
+        Left _ -> False
     handler :: SomeException -> IO ()
     handler _ = markDisconnected "transport.connection_lost" "  [Connection lost]"
 
@@ -609,11 +662,42 @@ recvLoopTUI cfg sid peerName t ref lock histRef = go `catch` handler where
             ]
         modifyIORef' histRef (noteEntry banner :)
 
+-- | A control payload: never shown; an unknown one is logged and dropped.
+receiveControl :: AppConfig -> SessionId -> IORef [HistoryEntry] -> Tracker -> BS.ByteString -> IO ()
+receiveControl cfg sid histRef tracker plaintext
+    | isRelayNotice plaintext = receiveRelayNotice cfg sid plaintext
+    | isAcceptNotice plaintext = receiveAcceptNotice cfg sid histRef plaintext
+    | isDeliveryAck plaintext = case decodeDeliveryAck plaintext of
+        Nothing -> logEvent cfg "delivery.ack.refused" [("session_id", show sid)]
+        Just ids -> acknowledged tracker ids >>= \ns -> setState histRef ns Delivered
+    | otherwise = unless (isSessionStart plaintext) $
+        logEvent cfg "session.control.unknown" [("session_id", show sid)]
+
+-- | The acknowledging thread of a session: after a random 0.2 to 1.0 s,
+-- up to 'maxAckIds' ids at a time, until none is left.  A failed send
+-- loses the ids of that batch only.
+startAcks :: AppConfig -> SessionId -> Tracker -> IO ()
+startAcks cfg sid tracker = void (forkIO loop)
+  where
+    loop = do
+        r <- randomBytes 2
+        let n = sum [ fromIntegral b * m | (b, m) <- zip (BS.unpack r) [256, 1] ] :: Int
+        threadDelay (1000 * (200 + n `mod` 801))
+        ids <- takeBatch tracker
+        forM_ (encodeDeliveryAck ids) $ \ack -> do
+            sessions <- readIORef (cfgSessions cfg)
+            sId <- localSenderId cfg
+            forM_ (Map.lookup sid sessions) $ \si ->
+                -- Never to another session that has the number now.
+                when (trState (siDelivery si) == trState tracker) $
+                    void (sendToSessionWith Nothing sId si ack) `catch` \(_ :: SomeException) -> pure ()
+        unless (null ids) loop
+
 -- | A message of a session in the list: shown, logged, persisted when
 -- enabled, and the responder's queue flushed.
 receivedLine :: AppConfig -> SessionId -> String -> IORef [HistoryEntry] -> HistoryEntry -> String -> Int -> IO ()
 receivedLine cfg sid peerName histRef line content bytes = do
-    modifyIORef' histRef (line :)
+    atomicModifyIORef' histRef (\es -> (line : es, ()))
     logEvent cfg "message.recv"
         [ ("session_id", show sid)
         , ("peer", peerName)
@@ -651,6 +735,7 @@ markSessionOffline cfg sid = do
         Nothing -> pure ()
         Just si -> do
             writeIORef (siStatus si) Offline
+            endDelivery si
             let si' = si { siTransport = Nothing, siRecvTid = Nothing }
             writeIORef (cfgSessions cfg) (Map.insert sid si' sessions)
 

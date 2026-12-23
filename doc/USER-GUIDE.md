@@ -319,6 +319,11 @@ above the message box.
 - The message box takes text only in a conversation that is connected and
   accepted. Otherwise the line above it says why.
 - **Messages are not saved.** When you quit or lock, they are gone.
+- Each of your messages shows its state: **waiting** (not sent yet), **sent**
+  (their app has not answered), **delivered** (their app added it to the
+  conversation; not that it was read), **not sent**, or **delivery unknown**
+  (the connection ended first). Nothing is sent again by itself.
+- Quitting with unconfirmed messages asks first. Locking never asks.
 - Text you typed and did not send is kept per conversation until you lock or
   quit.
 - Long messages are shown in full, on several rows. Lines that start with

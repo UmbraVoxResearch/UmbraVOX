@@ -9,9 +9,10 @@ module UmbraVox.TUI.Actions
       -- * Contact management
     , renameContact, adjustContactScroll
       -- * App lifecycle
-    , quitApp, setStatus
+    , quitApp, confirmQuit, setStatus
     ) where
 
+import UmbraVox.App.Delivery (unconfirmed)
 import Control.Exception (catch, SomeException)
 import Control.Monad (forM_, when, unless, void)
 import Data.IORef (atomicModifyIORef', modifyIORef', readIORef, writeIORef)
@@ -113,6 +114,23 @@ setStatus st msg = writeIORef (asStatusMsg st) msg
 -- ('releaseSecrets') before the terminal is restored.  Idempotent after a
 -- lock.  The identity store on disk is untouched; live messages that were
 -- not saved are gone (the status bar says whether messages are saved).
+-- | Quit, after asking when a message is waiting or sent and not
+-- acknowledged.  A locked program never asks.
+confirmQuit :: AppState -> IO ()
+confirmQuit st = do
+    let cfg = asConfig st
+    locked <- readIORef (cfgLocked cfg)
+    sessions <- readIORef (cfgSessions cfg)
+    pending <- or <$> mapM unconfirmed (Map.elems sessions)
+    if locked || not pending
+        then quitApp st
+        else writeIORef (asDialogMode st) (Just (DlgModal Modal
+            { mdId = "quit-unconfirmed", mdTitle = "Quit"
+            , mdBody = [ "Some messages are not confirmed as delivered. Quit anyway?" ]
+            , mdActions = [ ("Quit anyway", quitApp st) ]
+            , mdSelected = Nothing
+            , mdClose = writeIORef (asDialogMode st) Nothing }))
+
 quitApp :: AppState -> IO ()
 quitApp st = do
     let cfg = asConfig st

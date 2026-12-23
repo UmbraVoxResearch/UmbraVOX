@@ -5,8 +5,9 @@ module UmbraVox.TUI.Types
     , statusTag
     , SessionInfo(..)
     , HistoryEntry(..), Author(..), DeliveryState(..)
-    , ownEntry, peerEntry, systemEntry, noteEntry, restoredEntry, importedEntry, entryPrefix, historyEntryLine
-    , historyLines, exportLine
+    , ownEntry, peerEntry, systemEntry, noteEntry, restoredEntry, importedEntry, entryPrefix
+    , historyEntryLine, historyLines
+    , exportLine, deliveryWord, Delivery(..), Tracker(..), newTracker
     , SessionCrypto(..)
     , BridgeState(..)
     , Pane(..)
@@ -56,8 +57,9 @@ import UmbraVox.TUI.Constants (minDropdownW)
 import UmbraVox.App.Types
     ( ContactStatus(..), statusTag, SessionInfo(..), SessionCrypto(..), BridgeState(..)
     , HistoryEntry(..), Author(..), DeliveryState(..)
-    , ownEntry, peerEntry, systemEntry, noteEntry, restoredEntry, importedEntry, entryPrefix, historyEntryLine
-    , historyLines, exportLine )
+    , ownEntry, peerEntry, systemEntry, noteEntry, restoredEntry, importedEntry, entryPrefix
+    , historyEntryLine, historyLines
+    , exportLine, deliveryWord, Delivery(..), Tracker(..), newTracker )
 import UmbraVox.App.Config
     ( SessionId, RequestPolicy(..), ReachMode(..), reachModeOf, currentReachMode, PathMode(..), AppConfig(..)
     , PendingRequest(..), IdentityWarning(..) )

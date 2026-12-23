@@ -18,7 +18,8 @@ the crypto paths is commit 36deb106 (2026-12-18), recorded here on
   and verifiers share each function.  The signatures are Ed25519 on the
   runtime binding (`Hacl_Ed25519`; the row *HACL\* primitives*), as before:
   the label is a prefix of the signed message, not a new primitive.  Bundle
-  version 3 (`UmbraVox.Protocol.Handshake.bundleVersion`); `deserializeBundle`
+  version 3 at that commit, 4 since 2026-12-23 (padded payloads, L22-10; the
+  bundle's layout is unchanged; `UmbraVox.Protocol.Handshake.bundleVersion`); `deserializeBundle`
   refuses a bundle of any other version by its version byte.  Tests on the
   runtime path build and verify bundles through these functions: suites
   `x3dh`, `pqxdh`, `pqxdh-edge`, `knock`, `tui-handshake`,

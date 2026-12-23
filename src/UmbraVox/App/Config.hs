@@ -241,7 +241,7 @@ data AppConfig = AppConfig
     , cfgSessionPeers        :: IORef (Map SessionId ByteString)
       -- ^ The contact (full fingerprint bytes) of each live session with a
       -- pinned contact, so a switch to Penumbra can reconnect it by relay.
-    , cfgPendingPlain        :: IORef (Map SessionId (MVar [ByteString]))
+    , cfgPendingPlain        :: IORef (Map SessionId (MVar [(Maybe Int, ByteString)]))
       -- ^ per session, the responder's messages before its sending chain;
       -- each MVar is held across a send and a flush of that session only,
       -- so none is lost or reordered and other sessions never wait

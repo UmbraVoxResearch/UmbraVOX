@@ -21,7 +21,7 @@ module UmbraVox.TUI.Requests
     ) where
 
 import Control.Concurrent (forkIO, threadDelay)
-import Control.Monad (void)
+import Control.Monad (void, when)
 import qualified Data.ByteString as BS
 import Data.IORef (atomicModifyIORef', readIORef)
 import qualified Data.Map.Strict as Map
@@ -36,7 +36,8 @@ import UmbraVox.App.Startup (acceptPersistentContact, syncContactsFromStore)
 import UmbraVox.Identity.Store
     (BlockedKey(..), ContactState(..), StoredContact(..), identityStoreBlock)
 import UmbraVox.Network.TransportClass (AnyTransport)
-import UmbraVox.TUI.Actions.Session (addRequestSession, sendAcceptNotice, sendRelayNotice)
+import UmbraVox.App.Delivery (release)
+import UmbraVox.TUI.Actions.Session (addRequestSession, sendAcceptNotice, sendRelayNotice, startAcks)
 import UmbraVox.TUI.Types
 
 -- | Register a request and close it when its lifetime ends unanswered.
@@ -83,6 +84,9 @@ acceptRequest cfg sid = do
                     -- once it has read that we accepted it.
                     sendAcceptNotice cfg sid
                     sendRelayNotice cfg sid
+                    -- After the notices: what was held is acknowledged now.
+                    let tracker = siDelivery (prSession r)
+                    release tracker >>= (`when` startAcks cfg sid tracker)
                     logEvent cfg "request.accepted" [("session_id", show sid)]
                     -- Short enough to be whole at 80 columns beside the
                     -- privacy tag; the chat shows who and what was held.

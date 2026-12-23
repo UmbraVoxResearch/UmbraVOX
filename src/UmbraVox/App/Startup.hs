@@ -114,7 +114,7 @@ import UmbraVox.App.Defaults (defaultDHTPort)
 import UmbraVox.Plugin.Registry (defaultPersistencePlugins, enablePlugin, resolveEnable)
 import qualified UmbraVox.Plugin.Registry as Registry
 import UmbraVox.App.Types
-    ( SessionInfo(..), SessionCrypto(..), ContactStatus(..), restoredEntry )
+    ( SessionInfo(..), SessionCrypto(..), ContactStatus(..), restoredEntry, newTracker )
 import UmbraVox.Protocol.Handshake (genIdentity)
 import UmbraVox.Protocol.Encoding (defaultPorts)
 import UmbraVox.Network.ProviderCatalog
@@ -1066,6 +1066,7 @@ restoreConversation cfg db (convId, _pubkey, name, _created) = do
     histRef <- newIORef []
     statRef <- newIORef Offline
     oq <- newQueue maxQueueDepth maxMessageAge
+    tracker <- newTracker False
     let si = SessionInfo
             { siTransport = Nothing
             , siCrypto = RatchetCrypto sessRef
@@ -1075,6 +1076,7 @@ restoreConversation cfg db (convId, _pubkey, name, _created) = do
             , siHistory = histRef
             , siStatus = statRef
             , siOutboundQueue = oq
+            , siDelivery = tracker
             }
     msgs <- loadMessages db convId 500
     let formatted = map (\(sender, content, _ts) -> restoredEntry sender content) msgs

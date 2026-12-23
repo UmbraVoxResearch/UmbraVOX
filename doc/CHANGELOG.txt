@@ -1,3 +1,12 @@
+Delivery status and hidden message lengths (L22-09, L22-10; 2026-12-23; UNRELEASED)
+- Each of your messages shows its state: waiting, sent, delivered, not sent or
+  delivery unknown. "Delivered" means the other app added it to the
+  conversation, not that it was read. Quitting with unconfirmed messages asks.
+- Message lengths are hidden in size classes. Both sides need this version;
+  an older one is refused when connecting.
+- Security: whoever knew the public prekey of the side called could forge a
+  message to the caller before the first reply; refused now.
+
 Block, contacts and switch-off hold under concurrent changes (2026-12-23; UNRELEASED)
 - Security: a contact added while it was being blocked could stay stored; a
   removed one could come back; the DHT node could keep running after Go offline

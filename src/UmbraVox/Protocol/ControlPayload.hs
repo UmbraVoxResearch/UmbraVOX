@@ -29,6 +29,12 @@
 --   keeps the capability for an accepted row only.  Exactly 38 bytes;
 --   anything else is malformed.  Proposed wire value: T01/T03 review before
 --   the wire is frozen.
+-- * Delivery acknowledgement, @0xFF "UVDA" 0x01 n(1) id(16)*n@ (L22-09):
+--   n is 1 to 16 and the length exactly 7 + 16n; anything else is ignored
+--   whole.  An id is
+--   'UmbraVox.App.Delivery.messageId' of a text the receiver put into the
+--   conversation.  Proposed wire value: T01/T03 review before the wire is
+--   frozen.
 module UmbraVox.Protocol.ControlPayload
     ( isControlPayload
     , sessionStartPayload
@@ -39,6 +45,11 @@ module UmbraVox.Protocol.ControlPayload
     , isAcceptNotice
     , encodeAcceptNotice
     , decodeAcceptNotice
+    , isDeliveryAck
+    , maxAckIds
+    , deliveryIdSize
+    , encodeDeliveryAck
+    , decodeDeliveryAck
     ) where
 
 import Data.ByteString (ByteString)
@@ -90,3 +101,27 @@ decodeRelayNotice bs
     | otherwise = case parseInvRelays (BS.drop (BS.length relayNoticeTag) bs) of
         Just (relays, rest) | BS.null rest -> Just relays
         _ -> Nothing
+
+deliveryAckTag :: ByteString
+deliveryAckTag = BS.pack [0xFF, 0x55, 0x56, 0x44, 0x41, 0x01]
+
+maxAckIds, deliveryIdSize :: Int
+maxAckIds = 16
+deliveryIdSize = 16
+
+isDeliveryAck :: ByteString -> Bool
+isDeliveryAck = BS.isPrefixOf deliveryAckTag
+
+encodeDeliveryAck :: [ByteString] -> Maybe ByteString
+encodeDeliveryAck ids
+    | null ids || length ids > maxAckIds || any ((/= deliveryIdSize) . BS.length) ids = Nothing
+    | otherwise = Just (deliveryAckTag <> BS.singleton (fromIntegral (length ids)) <> BS.concat ids)
+
+decodeDeliveryAck :: ByteString -> Maybe [ByteString]
+decodeDeliveryAck bs
+    | not (isDeliveryAck bs) || BS.length bs < 7 = Nothing
+    | n < 1 || n > maxAckIds || BS.length body /= n * deliveryIdSize = Nothing
+    | otherwise = Just [ BS.take deliveryIdSize (BS.drop (i * deliveryIdSize) body) | i <- [0 .. n - 1] ]
+  where
+    n = fromIntegral (BS.index bs 6) :: Int
+    body = BS.drop 7 bs

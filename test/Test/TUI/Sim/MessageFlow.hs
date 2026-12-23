@@ -279,7 +279,8 @@ testOfflineSessionRejectsSend = do
     histRef <- newIORef [restoredEntry "Peer" "old message"]
     stRef <- newIORef Offline
     oq <- newQueue maxQueueDepth maxMessageAge
-    let si = SessionInfo Nothing (RatchetCrypto ref) lock Nothing "restored-offline" histRef stRef oq
+    tracker <- newTracker False
+    let si = SessionInfo Nothing (RatchetCrypto ref) lock Nothing "restored-offline" histRef stRef oq tracker
     writeIORef (cfgSessions cfg) (Map.singleton sid si)
     let dummySenderId = BS.replicate 32 0
     result <- sendToSession dummySenderId si (BC.pack "must not loop")
