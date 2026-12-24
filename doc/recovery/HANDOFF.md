@@ -74,12 +74,11 @@ Last updated: 2026-12-24 05:20 (merging all lanes into one; `dht` passes; no cla
 - `manifest` passed all 77 steps, `nat` all 90 and `dht` all 122 on 9cc0bceb. Lane E's tests (2026-12-24)
   closed 26 of the 48 partly covered claims; 22 are left, sorted in [UAT-CLOSEOUT.md](UAT-CLOSEOUT.md), most of them
   steps on the installed app (group 3) for the single lane. No product fault was found. All lanes are finished and
-  combined on `lead`; the full gates on it are the next step.
-- The next push does not wait for the proofs: full gates once lane C's save fix is combined.
+  combined; **62203d82 passed the full gates 2026-12-24 14:30 and is on `main`**. The single lane works now, `uat-power` first.
 - Pushed on the owner's request, 2026-12-24 05:00, WITHOUT the full gates: branch `wip/2026-12-24-lead` (the combined
   commits after 12414a4d) and snapshots of unfinished work, `wip/2026-12-24-lane-a` (proofs), `-lane-c` (durable
   saves), `-lane-d` (`uat-power` disk), `-lane-e` (acceptance claims), `-lane-f` (fingerprint copy, package check).
-  The snapshots are not reviewed: do not merge them. `origin/main` stays at 12414a4d until the full gates pass.
+  The snapshots are not reviewed: do not merge them. Superseded: all of it is on `main` in 62203d82.
 - Found by reading: the identity store syncs its file but not the directory after the rename, so a change reported as
   saved can be gone after a power cut within seconds. Fixed (L22-13, A107):
   the directory sync is part of the save. `uat-power` has its disk fix and is not run yet: red on the merged commit
