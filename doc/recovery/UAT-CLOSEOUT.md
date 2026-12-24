@@ -15,3 +15,7 @@ If a new check shows a product fault, the fault is fixed.
 Corrections by the acceptance reviewer (2026-12-24): UAT-07 3- and UAT-15 3- are treated as group 2 (a case is probably
 missing); UAT-16 4- and UAT-22 3- also need an installed step (group 3); the "no screen" remarks at UAT-02 7- and
 UAT-22 2+ are out of date, since the import screen exists and `manifest` uses it.
+
+**Result of groups 1, 2 and 4 (2026-12-24):** the new cases passed in the strict and development builds; none was tried
+against a deliberate product fault. Still PARTLY from these groups: UAT-05 3-, 14 5-, 15 2-, 15 3-, 16 4-, 22 3-, 24 3- and
+26 1+; the register says what is missing at each. With group 3 and UAT-08 2+, 22 claims are PARTLY.
