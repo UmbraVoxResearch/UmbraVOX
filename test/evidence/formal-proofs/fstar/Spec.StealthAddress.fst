@@ -307,40 +307,9 @@ let scan_correctness eph_secret scan_secret spend_pub =
       (ed25519_derive_point (derive_stealth_scalar shared_secret) spend_pub)
       (ed25519_derive_point (derive_stealth_scalar shared_secret) spend_pub)
 
-(** -------------------------------------------------------------------- **)
-(** Unlinkability: two derivations produce different addresses           **)
-(**                                                                       **)
-(** If two different ephemeral secrets r1 /= r2 are used, the resulting **)
-(** stealth addresses P1 /= P2 with overwhelming probability.            **)
-(**                                                                       **)
-(** This holds because R1 = r1*G /= r2*G = R2 (assuming r1 /= r2) and  **)
-(** the shared secrets S1, S2 differ.  Different S => different s =>     **)
-(** different P = s*G_ed + spend_pub (injectivity of scalar mult).      **)
-(** -------------------------------------------------------------------- **)
-
-(* ASSUME JUSTIFICATION: unlinkability
-   Category: Cryptographic assumption
-   Reference: RFC 7748 (X25519); Bernstein, "Curve25519: new Diffie-Hellman speed records" (2006)
-   Status: Standard cryptographic assumption, not provable in F*.
-   Stealth address unlinkability relies on injectivity of X25519 basepoint multiplication
-   and the decisional Diffie-Hellman assumption: distinct ephemeral secrets yield distinct
-   shared secrets and thus distinct stealth addresses. *)
-assume val unlinkability
-    : eph1:bytes32
-   -> eph2:bytes32
-   -> scan_pub:bytes32
-   -> spend_pub:bytes32
-   -> Lemma (
-       requires eph1 <> eph2)
-       (ensures (
-         match derive_stealth_address eph1 scan_pub spend_pub,
-               derive_stealth_address eph2 scan_pub spend_pub with
-         | Some sa1, Some sa2 ->
-             (* Different ephemeral keys give different stealth addresses *)
-             sa1.sa_address <> sa2.sa_address \/
-             (* or at least different ephemeral public keys (observable by sender) *)
-             sa1.sa_ephemeral <> sa2.sa_ephemeral
-         | _ -> True))   (* if either derivation fails, no claim *)
+(** NOT PROVED (L22-11): unlinkability.  A universal "different ephemeral secrets give
+    different addresses" is false: clamping maps different secrets to the same
+    scalar.  Unlinkability is a computational (DDH) claim, not stated here. *)
 
 (** -------------------------------------------------------------------- **)
 (** View tag fast-filter correctness                                     **)
@@ -437,6 +406,5 @@ let spending_secret_in_range s spend_secret = ()
  * | view_tag_info / stealth_key_info | viewTagInfo / stealthKeyInfo     |
  * | compute_spending_secret      | computeSpendingSecret                |
  * | scan_correctness             | round-trip scan correctness          |
- * | unlinkability                | different R => different P           |
  * +------------------------------+---------------------------------------+
  *)

@@ -65,8 +65,9 @@ assume type haskell_bytestring : Type0
 assume val bs_of_seq : seq UInt8.t -> haskell_bytestring
 assume val seq_of_bs : haskell_bytestring -> seq UInt8.t
 
-(** Roundtrip: seq_of_bs (bs_of_seq s) = s *)
-assume val bs_seq_roundtrip : s:seq UInt8.t
+(** Roundtrip: seq_of_bs (bs_of_seq s) = s, for sequences a ByteString can hold.
+    Without the bound this contradicts seq_of_bs_length_bound below. *)
+assume val bs_seq_roundtrip : s:seq UInt8.t{Seq.length s < pow2 61}
     -> Lemma (seq_of_bs (bs_of_seq s) == s)
 
 (** Length bound: any haskell_bytestring decoded to a sequence has length

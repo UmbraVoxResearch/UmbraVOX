@@ -45,7 +45,7 @@
         Chain all steps via proj_eq transitivity.
 
     Axiom:
-      group_order_axiom : ext_scalar_mult ed25519_L_nat_univ ext_basepoint = ext_identity.
+      group_order_axiom : proj_eq (ext_scalar_mult ed25519_L_nat_univ ext_basepoint) ext_identity.
       Same external verification as group_order_lemma in Ed25519ScalarMult.v:
       SageMath (scripts/sage/check_order.sage), Magma (test/evidence/magma/group_order.m),
       RFC 8032 Section 5.1.  Computing via O(L) ext_point_add steps (L ~ 2^252)
@@ -238,7 +238,11 @@ Qed.
     RFC 8032 Section 5.1, FIPS 186-5.
     Computing O(L) ext_point_add calls (L ~ 2^252) is infeasible in the Coq kernel. *)
 Axiom group_order_axiom :
-  ext_scalar_mult ed25519_L_nat_univ ext_basepoint = ext_identity.
+  proj_eq (ext_scalar_mult ed25519_L_nat_univ ext_basepoint) ext_identity.
+(* L22-11: restated with proj_eq. The Leibniz form compared unnormalised
+   projective coordinates of [L]B with (0,1,1,0) and is very likely false; the
+   externally checked fact is the group-theoretic one, i.e. proj_eq. Not
+   computed (L is about 2^252). *)
 
 (** [n]O ~ O *)
 Lemma esm_identity_proj :
@@ -277,25 +281,31 @@ Proof.
               (ext_point_add (ext_scalar_mult (q' * ed25519_L_nat_univ) ext_basepoint)
                              (ext_scalar_mult ed25519_L_nat_univ ext_basepoint)))
       by (apply scalar_mult_add_univ; exact HBoc).
-    (* [L]B = O by group_order_axiom *)
-    rewrite group_order_axiom in Hsp.
+    assert (HLoc : ext_on_curve (ext_scalar_mult ed25519_L_nat_univ ext_basepoint))
+      by (apply esm_on_curve; exact HBoc).
     assert (HqLoc : ext_on_curve (ext_scalar_mult (q' * ed25519_L_nat_univ) ext_basepoint))
       by (apply esm_on_curve; exact HBoc).
-    (* [q'*L]B + O ~ [q'*L]B ~ O *)
-    assert (Hsp2 :
-      proj_eq (ext_point_add (ext_scalar_mult (q' * ed25519_L_nat_univ) ext_basepoint)
-                             ext_identity)
-              ext_identity).
-    { apply trans_via with (Q := ext_scalar_mult (q' * ed25519_L_nat_univ) ext_basepoint).
-      - exact HqLoc.
-      - exact (point_add_identity_r_universal _).
-      - exact IHq. }
+    (* [q'*L]B + [L]B  =  [L]B + [q'*L]B  ~  O + [q'*L]B  ~  [q'*L]B  ~  O *)
     apply trans_via
       with (Q := ext_point_add (ext_scalar_mult (q' * ed25519_L_nat_univ) ext_basepoint)
-                               ext_identity).
-    + apply H_add_oc. exact HqLoc. exact ext_identity_on_curve.
+                               (ext_scalar_mult ed25519_L_nat_univ ext_basepoint)).
+    + apply H_add_oc. exact HqLoc. exact HLoc.
     + exact Hsp.
-    + exact Hsp2.
+    + rewrite point_add_comm_universal.
+      apply trans_via
+        with (Q := ext_point_add ext_identity
+                     (ext_scalar_mult (q' * ed25519_L_nat_univ) ext_basepoint)).
+      * apply H_add_oc. exact ext_identity_on_curve. exact HqLoc.
+      * apply H_cong_l.
+        -- exact HLoc.
+        -- exact ext_identity_on_curve.
+        -- exact HqLoc.
+        -- exact group_order_axiom.
+      * apply trans_via
+          with (Q := ext_scalar_mult (q' * ed25519_L_nat_univ) ext_basepoint).
+        -- exact HqLoc.
+        -- exact (point_add_identity_l_universal _).
+        -- exact IHq.
 Qed.
 
 (** [q * L + r]B ~ [r]B *)
@@ -377,7 +387,7 @@ End WithHypotheses.
     Machine-checked proofs in this file:
 
     Axiom (1, externally verified):
-      group_order_axiom : ext_scalar_mult ed25519_L_nat_univ ext_basepoint = ext_identity
+      group_order_axiom : proj_eq (ext_scalar_mult ed25519_L_nat_univ ext_basepoint) ext_identity
         L = 2^252 + 27742317777372353535851937790883648493
         Finding: Ed25519 basepoint has prime order L (RFC 8032, FIPS 186-5)
         Vulnerability: none (foundational group structure)

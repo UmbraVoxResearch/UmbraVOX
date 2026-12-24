@@ -271,37 +271,9 @@ let flip_byte_neq s i =
   with _. (assert (Seq.index s' i = Seq.index s i))
 #pop-options
 
-(** Mutating the ciphertext causes decryption to fail. *)
-val tag_forgery_ct
-    : key:seq UInt8.t{Seq.length key = key_size}
-   -> nonce:seq UInt8.t{Seq.length nonce = nonce_size}
-   -> aad:seq UInt8.t
-   -> pt:seq UInt8.t{Seq.length pt > 0}
-   -> i:nat{i < Seq.length pt}
-   -> Lemma (
-       let (| ct, tag |) = chachapoly_encrypt key nonce aad pt in
-       let ct' = flip_byte ct i in
-       chachapoly_decrypt key nonce aad ct' tag = None)
-(* ASSUME JUSTIFICATION: tag_forgery_ct_axiom
-   Category: Cryptographic assumption
-   Reference: RFC 8439 Section 2.5; Bernstein, "The Poly1305-AES message-authentication code" (2005)
-   Status: Standard cryptographic assumption, not provable in F*.
-   Poly1305 is a delta-universal MAC: flipping any byte of the ciphertext changes
-   the Poly1305 input, and the recomputed tag differs with probability >= 1 - 2^-106
-   by the UF-CMA (Unforgeability under Chosen Message Attack) property. *)
-assume val tag_forgery_ct_axiom
-    : key:seq UInt8.t{Seq.length key = key_size}
-   -> nonce:seq UInt8.t{Seq.length nonce = nonce_size}
-   -> aad:seq UInt8.t
-   -> pt:seq UInt8.t{Seq.length pt > 0}
-   -> i:nat{i < Seq.length pt}
-   -> Lemma (
-       let (| ct, tag |) = chachapoly_encrypt key nonce aad pt in
-       let ct' = flip_byte ct i in
-       chachapoly_decrypt key nonce aad ct' tag = None)
-
-let tag_forgery_ct key nonce aad pt i =
-  tag_forgery_ct_axiom key nonce aad pt i
+(** NOT PROVED (L22-11): that a changed ciphertext byte makes decryption fail.  As a
+    universal statement it is a claim about Poly1305 forgeries (probabilistic),
+    not a theorem.  A changed tag is rejected: tag_forgery_tag below. *)
 
 (** Decryption with a tag other than the one it recomputes refuses. *)
 private val decrypt_wrong_tag
@@ -457,7 +429,6 @@ let rfc8439_nonce_length () =
  * | pad16                      | pad16                                    |
  * | le64                       | le64                                     |
  * | aead_correctness           | round-trip fidelity (0-65535 bytes)      |
- * | tag_forgery_ct             | single-bit flip in ct -> Nothing         |
  * | tag_forgery_tag            | single-bit flip in tag -> Nothing        |
  * +----------------------------+------------------------------------------+
  *)

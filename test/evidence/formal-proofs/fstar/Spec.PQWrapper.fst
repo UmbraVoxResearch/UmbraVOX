@@ -139,25 +139,8 @@ let min_sealed_len_check () = ()
 
 (** -------------------------------------------------------------------- **)
 (** IND-CCA2 security (computational assumption)                        **)
-(** -------------------------------------------------------------------- **)
-
-(* ASSUME JUSTIFICATION: ind_cca2_security
-   Category: Cryptographic assumption
-   Reference: FIPS 203 (ML-KEM); NIST SP 800-38D (AES-GCM); Cramer-Shoup, "Design and Analysis of Practical Public-Key Encryption Schemes" (2003)
-   Status: Standard cryptographic assumption, not provable in F*.
-   The KEM/DEM composition (IND-CCA2 KEM + IND-CPA/INT-CTXT DEM) yields IND-CCA2
-   security for the hybrid scheme, relying on ML-KEM-768, AES-256-GCM, and HKDF PRF security. *)
-assume val ind_cca2_security : ek:encaps_key -> dk:decaps_key
-    -> Lemma (True) (* Computational assumption *)
-
-(* ASSUME JUSTIFICATION: mlkem_implicit_rejection
-   Category: Cryptographic assumption
-   Reference: FIPS 203 Section 7.3 (ML-KEM implicit rejection)
-   Status: Standard cryptographic assumption, not provable in F*.
-   ML-KEM's implicit rejection mechanism returns a pseudorandom shared secret (not the
-   real one) for invalid ciphertexts, preventing chosen-ciphertext oracle attacks. *)
-assume val mlkem_implicit_rejection : dk:decaps_key -> ct:kem_ciphertext
-    -> Lemma (True) (* FIPS 203 Section 7.3 *)
+(** NOT PROVED (L22-11): IND-CCA2 security of the wrapper and ML-KEM implicit rejection.  A computational claim; it was
+    written as an assumed "Lemma True", which states nothing. *)
 
 (** -------------------------------------------------------------------- **)
 (** Correspondence to Haskell implementation                             **)

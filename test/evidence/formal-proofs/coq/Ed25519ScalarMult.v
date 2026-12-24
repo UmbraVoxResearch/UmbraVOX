@@ -370,7 +370,9 @@ Qed.
     (it would require O(L) iterations of ext_point_add where L ≈ 2^252).
     The external SageMath and Magma computations use efficient double-and-add. *)
 Axiom group_order_lemma :
-  scalar_mult ed25519_L_nat ext_basepoint = ext_identity.
+  proj_eq (scalar_mult ed25519_L_nat ext_basepoint) ext_identity.
+(* L22-11: restated with proj_eq (was Leibniz equality of unnormalised
+   projective coordinates, very likely false; not computed, L is about 2^252). *)
 
 (** ========================================================================
     Section 8: Auxiliary: [n]O ~ O
@@ -407,6 +409,68 @@ Proof.
     + exact IH.
 Qed.
 
+(** [q*L]B ~ O, by induction on q from [L]B ~ O (proj_eq form of the axiom). *)
+Lemma scalar_mult_qL_is_O :
+  add_preserves_on_curve ->
+  point_add_assoc_univ ->
+  add_congruence_r ->
+  proj_eq_trans_hyp ->
+  on_curve_z_inv ->
+  forall q : nat,
+    proj_eq (scalar_mult (q * ed25519_L_nat) ext_basepoint) ext_identity.
+Proof.
+  intros Hadd Hassoc Hcongr Htrans Hinv q.
+  assert (HBoc : ext_on_curve ext_basepoint) by exact ext_basepoint_on_curve.
+  induction q as [| q' IHq].
+  - simpl. apply proj_eq_refl.
+  - replace (S q' * ed25519_L_nat)%nat with (q' * ed25519_L_nat + ed25519_L_nat)%nat by ring.
+    assert (HqLoc : ext_on_curve (scalar_mult (q' * ed25519_L_nat) ext_basepoint))
+      by (apply scalar_mult_preserves_on_curve; assumption).
+    assert (HLoc : ext_on_curve (scalar_mult ed25519_L_nat ext_basepoint))
+      by (apply scalar_mult_preserves_on_curve; assumption).
+    assert (Hsp :
+      proj_eq (scalar_mult (q' * ed25519_L_nat + ed25519_L_nat) ext_basepoint)
+              (ext_point_add (scalar_mult (q' * ed25519_L_nat) ext_basepoint)
+                             (scalar_mult ed25519_L_nat ext_basepoint)))
+      by (apply scalar_mult_add; assumption).
+    (* [q'L]B + [L]B ~ [q'L]B + O  (right congruence, group_order_lemma) *)
+    assert (Hr :
+      proj_eq (ext_point_add (scalar_mult (q' * ed25519_L_nat) ext_basepoint)
+                             (scalar_mult ed25519_L_nat ext_basepoint))
+              (ext_point_add (scalar_mult (q' * ed25519_L_nat) ext_basepoint)
+                             ext_identity)).
+    { apply Hcongr.
+      - exact HqLoc.
+      - exact HLoc.
+      - exact ext_identity_on_curve.
+      - exact group_order_lemma. }
+    assert (Hid :
+      proj_eq (ext_point_add (scalar_mult (q' * ed25519_L_nat) ext_basepoint)
+                             ext_identity)
+              (scalar_mult (q' * ed25519_L_nat) ext_basepoint))
+      by exact (point_add_identity_r_universal _).
+    assert (Hm1 : ext_on_curve
+      (ext_point_add (scalar_mult (q' * ed25519_L_nat) ext_basepoint)
+                     (scalar_mult ed25519_L_nat ext_basepoint)))
+      by (apply Hadd; assumption).
+    assert (Hm2 : ext_on_curve
+      (ext_point_add (scalar_mult (q' * ed25519_L_nat) ext_basepoint) ext_identity))
+      by (apply Hadd; [exact HqLoc | exact ext_identity_on_curve]).
+    apply Htrans with
+      (Q := ext_point_add (scalar_mult (q' * ed25519_L_nat) ext_basepoint)
+                          (scalar_mult ed25519_L_nat ext_basepoint)).
+    + apply Hinv. exact Hm1.
+    + exact Hsp.
+    + apply Htrans with
+        (Q := ext_point_add (scalar_mult (q' * ed25519_L_nat) ext_basepoint) ext_identity).
+      * apply Hinv. exact Hm2.
+      * exact Hr.
+      * apply Htrans with (Q := scalar_mult (q' * ed25519_L_nat) ext_basepoint).
+        -- apply Hinv. exact HqLoc.
+        -- exact Hid.
+        -- exact IHq.
+Qed.
+
 (** ========================================================================
     Section 9: Key helper -- [q*L + r]B ~ [r]B
     ======================================================================== *)
@@ -431,36 +495,9 @@ Proof.
             (ext_point_add (scalar_mult (q * ed25519_L_nat) ext_basepoint)
                            (scalar_mult r ext_basepoint)))
     by (apply scalar_mult_add; assumption).
-  (* Step 2: [q]([L]B) ~ [q * L]B  (scalar_mult_compose) *)
-  assert (HqL_compose :
-    proj_eq (scalar_mult q (scalar_mult ed25519_L_nat ext_basepoint))
-            (scalar_mult (q * ed25519_L_nat) ext_basepoint))
-    by (apply scalar_mult_compose; assumption).
-  (* Step 3: Rewrite [L]B = O using group_order_lemma *)
-  rewrite group_order_lemma in HqL_compose.
-  (* Now HqL_compose : proj_eq (scalar_mult q ext_identity) (scalar_mult (q*L) B) *)
-  (* Step 4: [q]O ~ O  (scalar_mult_identity_proj) *)
-  assert (HqO : proj_eq (scalar_mult q ext_identity) ext_identity)
-    by exact (scalar_mult_identity_proj Hadd Hinv q).
-  (* Step 5: [q*L]B ~ O
-     HqL_compose : [q]O ~ [q*L]B   (sym: [q*L]B ~ [q]O)
-     HqO         : [q]O ~ O         (so [q*L]B ~ [q]O ~ O)
-     Transitivity via [q]O with its invertible Z. *)
-  assert (HqO_oc : ext_on_curve (scalar_mult q ext_identity))
-    by (apply scalar_mult_preserves_on_curve; [exact Hadd | exact ext_identity_on_curve]).
-  assert (HqL_is_O : proj_eq (scalar_mult (q * ed25519_L_nat) ext_basepoint) ext_identity).
-  {
-    apply proj_eq_trans_inv with (Q := scalar_mult q ext_identity).
-    - apply Hinv. exact HqO_oc.
-    - apply proj_eq_sym. exact HqL_compose.
-    - exact HqO.
-  }
-  (* Step 6: [q*L]B + [r]B ~ O + [r]B
-     We need left congruence: [q*L]B ~ O implies [q*L]B + [r]B ~ O + [r]B.
-     We derive this from add_congruence_r (right) + commutativity:
-       [q*L]B + [r]B  =  [r]B + [q*L]B   (comm)
-                      ~  [r]B + O          (right cong, HqL_is_O)
-                      =  O + [r]B          (comm) *)
+  (* Steps 2-5 (L22-11): [q*L]B ~ O from the proj_eq group order. *)
+  assert (HqL_is_O : proj_eq (scalar_mult (q * ed25519_L_nat) ext_basepoint) ext_identity)
+    by exact (scalar_mult_qL_is_O Hadd Hassoc Hcongr Htrans Hinv q).
   assert (HqL_oc : ext_on_curve (scalar_mult (q * ed25519_L_nat) ext_basepoint))
     by (apply scalar_mult_preserves_on_curve; assumption).
   assert (HqL_r :
@@ -694,7 +731,7 @@ Qed.
     Machine-checked in this file (one Axiom; zero Admitted):
 
     Axiom:
-      group_order_lemma : scalar_mult L_nat B = O
+      group_order_lemma : proj_eq ([L]B) O
         L = 2^252 + 27742317777372353535851937790883648493
         Verified by SageMath (scripts/sage/check_order.sage)
         Verified by Magma    (test/evidence/magma/group_order.m)

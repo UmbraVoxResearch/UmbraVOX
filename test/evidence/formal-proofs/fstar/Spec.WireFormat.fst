@@ -155,16 +155,8 @@ let serialize_has_mac fields key = ()
 
 (** -------------------------------------------------------------------- **)
 (** MAC integrity (computational assumption)                             **)
-(** -------------------------------------------------------------------- **)
-
-(* ASSUME JUSTIFICATION: hmac_unforgeability
-   Category: Cryptographic assumption
-   Reference: RFC 2104 (HMAC); Bellare et al., "Keying Hash Functions for Message Authentication" (1996)
-   Status: Standard cryptographic assumption, not provable in F*.
-   HMAC-SHA-256 is unforgeable under chosen message attack (UF-CMA): any modification
-   to the header or payload is detected by MAC verification with overwhelming probability. *)
-assume val hmac_unforgeability : key:mac_key -> msg:seq UInt8.t
-    -> Lemma (True) (* Computational assumption, not provable in F* *)
+(** NOT PROVED (L22-11): unforgeability of the envelope MAC.  A computational claim; it was
+    written as an assumed "Lemma True", which states nothing. *)
 
 (** -------------------------------------------------------------------- **)
 (** Correspondence to Haskell implementation                             **)

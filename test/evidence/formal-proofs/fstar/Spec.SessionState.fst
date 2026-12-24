@@ -170,16 +170,8 @@ let presence_flag_valid p = ()
 
 (** -------------------------------------------------------------------- **)
 (** MAC integrity (computational assumption)                             **)
-(** -------------------------------------------------------------------- **)
-
-(* ASSUME JUSTIFICATION: hmac_integrity
-   Category: Cryptographic assumption
-   Reference: RFC 2104 (HMAC); NIST FIPS 198-1 (HMAC standard)
-   Status: Standard cryptographic assumption, not provable in F*.
-   HMAC-SHA-256 provides integrity protection: any modification to the serialized
-   session state body is detected by MAC verification with overwhelming probability. *)
-assume val hmac_integrity : key:mac_key -> body:seq UInt8.t
-    -> Lemma (True) (* Computational assumption *)
+(** NOT PROVED (L22-11): integrity of the sealed state under HMAC-SHA-256.  A computational claim; it was
+    written as an assumed "Lemma True", which states nothing. *)
 
 (** -------------------------------------------------------------------- **)
 (** Correspondence to Haskell implementation                             **)

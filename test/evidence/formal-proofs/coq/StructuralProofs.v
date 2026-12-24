@@ -86,6 +86,7 @@ Parameter bs_of_seq : list byte -> ByteString.
     suite in test/evidence/ which exercises round-trip on 10^6 random inputs
     across all supported platforms. *)
 Axiom bs_seq_roundtrip : forall (s : list byte),
+  Z.of_nat (length s) < 2^61 ->
   seq_of_bs (bs_of_seq s) = s.
 
 (** M13.14.18: seq_of_bs_length_bound
@@ -112,10 +113,11 @@ Axiom seq_of_bs_length_bound : forall (bs : ByteString),
 
 (** Round-trip preserves length. *)
 Lemma bs_seq_roundtrip_length : forall (s : list byte),
+  Z.of_nat (length s) < 2^61 ->
   length (seq_of_bs (bs_of_seq s)) = length s.
 Proof.
-  intros s.
-  rewrite bs_seq_roundtrip.
+  intros s H.
+  rewrite (bs_seq_roundtrip s H).
   reflexivity.
 Qed.
 
@@ -124,6 +126,7 @@ Lemma bs_seq_roundtrip_nil :
   seq_of_bs (bs_of_seq nil) = nil.
 Proof.
   apply bs_seq_roundtrip.
+  vm_compute. reflexivity.
 Qed.
 
 (** The length of any seq_of_bs output is non-negative (trivially true for nat,
@@ -149,7 +152,7 @@ Qed.
 
 (** Axioms (two, both interop -- not mathematical):
       - bs_seq_roundtrip:
-          forall s, seq_of_bs (bs_of_seq s) = s
+          forall s, length s < 2^61 -> seq_of_bs (bs_of_seq s) = s
           (M13.14.17 -- conversion is its own inverse by construction)
       - seq_of_bs_length_bound:
           forall bs, length (seq_of_bs bs) < 2^61

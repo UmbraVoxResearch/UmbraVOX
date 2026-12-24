@@ -92,7 +92,10 @@ Last updated: 2026-12-24 05:20 (merging all lanes into one; `dht` passes; no cla
   X25519 is not affected: its own tests use other copies of the vectors. X25519, MLKEM768 and Ed25519 now pass the gate.
   `Spec.VRF` fails on a type error; it also is not RFC 9381 although it says so (sign, stubs, cofactor). The type error is
   fixed and the comments corrected; following the RFC is after the MVP (T14, M36B.11a). It passes now, as do Keccak
-  Permutation and SHA3 and eleven Impl modules. Left: `Spec.Keccak.Sponge`, `Impl.AES256GCM.GCM` and `Api`, full verify.
+  Permutation and SHA3 and eleven Impl modules. `Spec.Keccak.Sponge`, `Impl.AES256GCM.GCM`
+  and `Api` pass too: every repaired module has passed alone (on the lane's base, not on this tree), with 30 assumptions
+  instead of 34. Left: the full `./uv verify` in the single lane (8192 MB, 2 cores, through vmslot.sh, about 2.5 to
+  3.5 h), then the stale reviewer documents listed in lane A's `fstar-report.md` and in the matrix entry of today.
 
 **Update 2026-12-23 21:45 (goes before the entries below where they differ):**
 

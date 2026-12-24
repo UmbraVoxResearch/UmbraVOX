@@ -1,29 +1,32 @@
 (**
- * Spec.VRF -- Minimal specification of ECVRF-ED25519-SHA512 (RFC 9381)
+ * Spec.VRF -- a structural MODEL of an ECVRF over Ed25519 with SHA-512.
  *
- * This module specifies the Verifiable Random Function (VRF) over
- * Ed25519 with SHA-512 as defined in RFC 9381.  It mirrors the Haskell
- * stub in src/UmbraVox/Crypto/VRF.hs.
+ * It is NOT RFC 9381 and it is NOT evidence for the product's VRF
+ * (src/UmbraVox/Crypto/VRF.hs).  The VRF is not in the MVP (owner decision
+ * T14).  Differences from RFC 9381 ECVRF-ED25519-SHA512-ELL2 and from the
+ * product:
  *
- * A VRF is a pseudorandom function that provides a publicly verifiable
- * proof that its output was computed correctly from a given secret key
- * and input message.  The three core security properties are:
+ *   - hash_to_curve is a constant stub (32 zero bytes); the product uses
+ *     Elligator2 with cofactor clearing.
+ *   - the nonce is a constant stub (32 zero bytes); the product hashes the
+ *     second half of SHA-512(sk) with H.
+ *   - here s = k - c*x and U = s*B + c*Y, V = s*H + c*Gamma; RFC 9381 and the
+ *     product use s = k + c*x with U = s*B - c*Y, V = s*H - c*Gamma.
+ *   - proof_to_hash hashes 0x04 || 0x03 || Gamma: no multiplication of Gamma
+ *     by the cofactor 8 and no trailing 0x00.
+ *   - no subgroup check of the public key or of Gamma, no rejection of
+ *     s >= L, and a point that does not decode is replaced by the identity
+ *     instead of rejecting the proof.
  *
- *   Uniqueness:    For a fixed (sk, msg) pair there is only one valid
- *                  VRF output beta.  No adversary can produce two valid
- *                  proofs for the same (sk, msg) with different betas.
+ * The suite byte 0x04 and the challenge transcript layout are those of the
+ * product (suiteString); 0x04 is the ELL2 suite of RFC 9381, not the TAI one
+ * (0x03).
  *
- *   Pseudorandomness: For any adversary that does not know sk, the VRF
- *                  output beta is computationally indistinguishable from
- *                  a random string of the same length.
+ * What this module proves: the proof codec round trip
+ * (encode_decode_inverse) and the lengths of keys, proofs and outputs.  It
+ * proves no correctness, uniqueness or pseudorandomness of a VRF.
  *
- *   Verifiability: A proof pi produced by vrfProve(sk, msg) passes
- *                  vrfVerify(pk, msg, pi) and returns Some(beta).
- *
- * References:
- *   RFC 9381 -- Verifiable Random Functions (VRFs)
- *   ECVRF-ED25519-SHA512-TAI (RFC 9381 S5.5)
- *   src/UmbraVox/Crypto/VRF.hs
+ * Replacing the model by RFC 9381 is a TODO item (with M36B.11).
  *)
 module Spec.VRF
 
@@ -34,7 +37,7 @@ open FStar.UInt8
 open FStar.Mul
 
 (** -------------------------------------------------------------------- **)
-(** Constants (ECVRF-ED25519-SHA512-TAI, RFC 9381 S5.5)                  **)
+(** Constants (sizes of RFC 9381 S5.5)                                   **)
 (** -------------------------------------------------------------------- **)
 
 let sk_size     : nat = 32    (* Ed25519 secret key (seed) *)
@@ -64,6 +67,12 @@ type ed_scalar = s:seq UInt8.t{Seq.length s = scalar_size}
 
 (** ECVRF challenge (16 bytes) *)
 type challenge = s:seq UInt8.t{Seq.length s = challenge_size}
+
+(** The challenge as a scalar operand: c followed by 16 zero bytes.  In
+    little-endian order the appended bytes are the high ones, so the number is
+    unchanged (not stated as a lemma here). *)
+let challenge_to_scalar (c:challenge) : Tot ed_scalar =
+  Seq.append c (Seq.create (scalar_size - challenge_size) 0uy)
 
 (** -------------------------------------------------------------------- **)
 (** Helper: decode a compressed point to extended coordinates             **)
@@ -105,22 +114,19 @@ let ed25519_point_add (p:curve_point) (q:curve_point) : Tot curve_point =
   Spec.Ed25519.encode_point
     (Spec.Ed25519.point_add (decode_curve_point p) (decode_curve_point q))
 
-(** Hash-to-curve: maps (pk, msg) to a curve point via try-and-increment
-    (RFC 9381 S5.4.1.1).
-    The actual try-and-increment algorithm requires iterating over hash
-    preimages; we model it as a concrete stub returning a fixed point,
-    sufficient for structural verification. *)
+(** STUB for hash-to-curve: a fixed point for every (pk, msg).  RFC 9381 and
+    the product hash the input to a curve point; this model does not. *)
 val hash_to_curve : public_key -> seq UInt8.t -> Tot curve_point
 let hash_to_curve pk msg = Seq.create point_size 0uy
 
-(** SHA-512 proof-to-hash: SHA-512(suite_string || 0x03 || Gamma).
-    Per RFC 9381 S5.2, suite_string = 0x04 for ECVRF-ED25519-SHA512-TAI. *)
+(** SHA-512(0x04 || 0x03 || Gamma).  This differs from RFC 9381 S5.2 and from the
+    product, which hash 0x04 || 0x03 || (8 * Gamma) || 0x00. *)
 let sha512_proof_to_hash (gamma:curve_point) : Tot vrf_output =
   let prefix = Seq.append (Seq.create 1 0x04uy) (Seq.create 1 0x03uy) in
   Spec.Ed25519.sha512 (Seq.append prefix gamma)
 
 (** Compute the ECVRF challenge c from the transcript.
-    c = ECVRF_challenge_generation(pk, H, Gamma, U, V) per RFC 9381 S5.4.3.
+    c = ECVRF_challenge_generation(pk, H, Gamma, U, V) in the transcript layout of the product (RFC 9381 S5.4.3).
     Returns a 16-byte challenge (first 16 bytes of SHA-512 of transcript). *)
 let ecvrf_challenge_generation
     (pk:public_key) (h:curve_point) (gamma:curve_point)
@@ -139,10 +145,9 @@ let ecvrf_challenge_generation
   let hash = Spec.Ed25519.sha512 transcript in
   Seq.slice hash 0 challenge_size
 
-(** Compute ECVRF nonce k from sk and H per RFC 9381 S5.4.2.2.
-    The nonce generation uses HMAC-DRBG or a similar construction.
-    We model it as a concrete stub returning a deterministic scalar,
-    sufficient for structural verification of the DLEQ proof flow. *)
+(** STUB for the nonce k: constant zero.  RFC 9381 S5.4.2.2 derives it from sk
+    and H; the product hashes the second half of SHA-512(sk) with H.  A real
+    proof must never use a constant nonce. *)
 val ecvrf_nonce_generation : secret_key -> curve_point -> Tot ed_scalar
 let ecvrf_nonce_generation sk h = Seq.create scalar_size 0uy
 
@@ -194,43 +199,9 @@ let encode_decode_inverse gamma c s =
   Seq.lemma_eq_intro (Seq.slice encoded point_size (point_size + challenge_size)) c;
   Seq.lemma_eq_intro (Seq.slice encoded (point_size + challenge_size) proof_size) s
 
-(** -------------------------------------------------------------------- **)
-(** DLEQ verification axiom                                              **)
-(**                                                                       **)
-(** If (k, c, s) are generated honestly via the ECVRF prove algorithm,   **)
-(** then the verifier recomputes the same challenge c.  This is the      **)
-(** core DLEQ (discrete log equality) correctness property:              **)
-(**   U = s*B + c*pk  and  V = s*H + c*Gamma                            **)
-(** yield the same c when fed back to challenge_generation.              **)
-(**                                                                       **)
-(** This follows from algebraic identities on the group:                 **)
-(**   s = k - c*x mod L  =>  s*B + c*pk = k*B = U (as computed in prove)**)
-(**   similarly for V.                                                    **)
-(** -------------------------------------------------------------------- **)
-
-(* ASSUME JUSTIFICATION: dleq_correctness
-   Category: Algebraic property
-   Reference: RFC 9381 Section 5.1; Chaum-Pedersen, "Wallet Databases with Observers" (1992)
-   Status: Standard algebraic property, not provable in F*.
-   DLEQ correctness follows from the group law: s = k - c*x mod L implies s*B + c*pk = k*B
-   and s*H + c*Gamma = k*H, so the verifier recomputes the same challenge c. *)
-assume val dleq_correctness :
-    sk:secret_key -> msg:seq UInt8.t
-    -> Lemma (
-        let x = ed25519_scalar_from_seed sk in
-        let pk = ed25519_basepoint_mult x in
-        let h = hash_to_curve pk msg in
-        let gamma = ed25519_point_mult x h in
-        let k = ecvrf_nonce_generation sk h in
-        let u = ed25519_basepoint_mult k in
-        let v = ed25519_point_mult k h in
-        let c = ecvrf_challenge_generation pk h gamma u v in
-        let s = scalar_sub_mult_mod k c x in
-        (* Verifier recomputes U' = s*B + c*pk and V' = s*H + c*Gamma *)
-        let u' = ed25519_point_add (ed25519_basepoint_mult s) (ed25519_point_mult c pk) in
-        let v' = ed25519_point_add (ed25519_point_mult s h) (ed25519_point_mult c gamma) in
-        (* The recomputed challenge equals the original *)
-        ecvrf_challenge_generation pk h gamma u' v' == c)
+(** NOT PROVED (L22-11): DLEQ correctness (an honest proof verifies).  It was assumed here
+    with an ill-typed statement, and false for the stub hash_to_curve, which
+    returns a point of order 4.  Nothing below claims that a proof verifies. *)
 
 (** Basepoint mult produces a valid pk_size encoding.
     Now trivially true: ed25519_basepoint_mult returns encode_point(...)
@@ -254,23 +225,16 @@ let vrf_public_key (sk:secret_key) : Tot public_key =
 (** -------------------------------------------------------------------- **)
 (** VRF operations (CONCRETE)                                            **)
 (**                                                                       **)
-(** These implement the ECVRF-ED25519-SHA512-TAI algorithms from         **)
-(** RFC 9381 S5.4 in terms of the Ed25519 primitives above.              **)
+(** The MODEL of prove and verify over the Ed25519 primitives above.     **)
+(** Not RFC 9381: see the module header.                                 **)
 (** -------------------------------------------------------------------- **)
 
-(** Prove: given a secret key and a message, produce a VRF proof.
-    The proof encodes the curve point Gamma, challenge c, and scalar s.
-    Algorithm per RFC 9381 S5.1:
-      1. x = scalar_from_seed(sk)
-      2. pk = x * B
-      3. H = hash_to_curve(pk, msg)
-      4. Gamma = x * H
-      5. k = nonce_generation(sk, H)
-      6. U = k * B, V = k * H
-      7. c = challenge_generation(pk, H, Gamma, U, V)
-      8. s = (k - c * x) mod L
-      9. pi = encode(Gamma, c, s)
-    Corresponds to: UmbraVox.Crypto.VRF.vrfProve *)
+(** Produce a proof in this MODEL (not RFC 9381 S5.1, see the module header):
+      x = scalar_from_seed(sk), pk = x * B, H = hash_to_curve(pk, msg) (stub),
+      Gamma = x * H, k = nonce (stub), U = k * B, V = k * H,
+      c = challenge(pk, H, Gamma, U, V), s = (k - c * x) mod L,
+      pi = Gamma || c || s.
+    RFC 9381 and the product's vrfProve use s = (k + c * x) mod L. *)
 let vrf_prove (sk:secret_key) (msg:seq UInt8.t) : Tot vrf_proof =
   let x = ed25519_scalar_from_seed sk in
   basepoint_mult_is_pk x;
@@ -284,126 +248,52 @@ let vrf_prove (sk:secret_key) (msg:seq UInt8.t) : Tot vrf_proof =
   let s = scalar_sub_mult_mod k c x in
   encode_proof gamma c s
 
-(** Verify: given a public key, message, and proof, return Some(beta)
-    if the proof is valid, None otherwise.
-    Algorithm per RFC 9381 S5.3:
-      1. Decode proof to (Gamma, c, s)
-      2. H = hash_to_curve(pk, msg)
-      3. U = s*B + c*pk
-      4. V = s*H + c*Gamma
-      5. c' = challenge_generation(pk, H, Gamma, U, V)
-      6. If c' = c then Some(proof_to_hash(Gamma)) else None
-    Corresponds to: UmbraVox.Crypto.VRF.vrfVerify *)
+(** Verify in this MODEL (not RFC 9381 S5.3, see the module header):
+      (Gamma, c, s) = decode(pi), H = hash_to_curve(pk, msg) (stub),
+      U = s*B + c*pk, V = s*H + c*Gamma,
+      Some(proof_to_hash(Gamma)) if challenge(pk, H, Gamma, U, V) = c.
+    RFC 9381 and the product's vrfVerify compute U = s*B - c*pk and
+    V = s*H - c*Gamma, and reject public keys or Gamma outside the prime-order
+    subgroup. *)
 let vrf_verify (pk:public_key) (msg:seq UInt8.t) (pi:vrf_proof)
     : Tot (option vrf_output) =
   let (gamma, c, s) = decode_proof pi in
   let h = hash_to_curve pk msg in
-  let u = ed25519_point_add (ed25519_basepoint_mult s) (ed25519_point_mult c pk) in
-  let v = ed25519_point_add (ed25519_point_mult s h) (ed25519_point_mult c gamma) in
+  let u = ed25519_point_add (ed25519_basepoint_mult s) (ed25519_point_mult (challenge_to_scalar c) pk) in
+  let v = ed25519_point_add (ed25519_point_mult s h) (ed25519_point_mult (challenge_to_scalar c) gamma) in
   let c' = ecvrf_challenge_generation pk h gamma u v in
   if c' = c then Some (sha512_proof_to_hash gamma)
   else None
 
-(** Extract the VRF output (beta) from a valid proof.
-    beta = SHA-512(suite_string || 0x03 || Gamma_compressed)
-    per RFC 9381 S5.2. *)
+(** sha512_proof_to_hash of the Gamma of a proof (not the RFC 9381 S5.2
+    output, see the module header).  The proof is not checked. *)
 let vrf_proof_to_hash (pi:vrf_proof) : Tot vrf_output =
   let (gamma, _, _) = decode_proof pi in
   sha512_proof_to_hash gamma
 
 (** -------------------------------------------------------------------- **)
-(** Uniqueness                                                           **)
+(** Trivial facts about vrf_prove                                        **)
 (**                                                                       **)
-(** RFC 9381 S3: For any (sk, msg) pair, all valid proofs yield the same **)
-(** VRF output beta.  No two valid proofs for the same (pk, msg) can    **)
-(** produce different betas.                                             **)
-(**                                                                       **)
-(** Formally: vrf_prove is a deterministic function of (sk, msg), so    **)
-(**   vrf_prove(sk, msg) = vrf_prove(sk, msg) trivially.                **)
-(** The non-trivial part is that any independently-constructed valid     **)
-(** proof pi' also maps to the same beta; this follows from the discrete **)
-(** log hardness of Ed25519 (binding of the Gamma point).               **)
+(** The two lemmas below have the form x = x.  They are true of any       **)
+(** function and say nothing about VRF uniqueness (RFC 9381 S3), which    **)
+(** concerns every valid proof, not the one vrf_prove returns.            **)
 (** -------------------------------------------------------------------- **)
 
-(** vrf_prove is deterministic: same inputs give the same proof. *)
+(** Trivial (x = x): vrf_prove is a function. *)
 val vrf_prove_deterministic : sk:secret_key -> msg:seq UInt8.t
     -> Lemma (vrf_prove sk msg = vrf_prove sk msg)
 let vrf_prove_deterministic sk msg = ()
 
-(** Uniqueness: same (sk, msg) always yields the same beta via the proof. *)
+(** Trivial (x = x), and NOT the uniqueness property of a VRF. *)
 val vrf_uniqueness : sk:secret_key -> msg:seq UInt8.t
     -> Lemma (
         vrf_proof_to_hash (vrf_prove sk msg) =
         vrf_proof_to_hash (vrf_prove sk msg))
 let vrf_uniqueness sk msg = ()
 
-(** Strong uniqueness: any two valid proofs for (pk, msg) produce the
-    same beta.  This is the binding property of ECVRF (RFC 9381 S3).
-
-    CRYPTOGRAPHIC HARDNESS ASSUMPTION: The uniqueness of Gamma (the VRF
-    point) follows from the discrete logarithm assumption on Ed25519.
-    Any valid proof (Gamma, c, s) for (pk, msg) satisfies:
-      s * G = c * pk + U   and   s * H = c * Gamma + V
-    where H = hash_to_try_and_increment(pk, msg).  Gamma is uniquely
-    determined as H^sk; two valid proofs must share the same Gamma, hence
-    the same beta = SHA-512(Gamma).  This binding property is undischargeable
-    in F* without a model of discrete-log hardness. *)
-(* ASSUME JUSTIFICATION: vrf_strong_uniqueness
-   Category: Cryptographic assumption
-   Reference: RFC 9381 Section 3 (VRF uniqueness); discrete logarithm hardness on Ed25519
-   Status: Standard cryptographic assumption, not provable in F*.
-   Any valid proof for (pk, msg) must encode the same Gamma = H^sk, since forging a
-   different Gamma would require solving the discrete logarithm problem on Ed25519. *)
-assume val vrf_strong_uniqueness : sk:secret_key -> msg:seq UInt8.t
-    -> pi1:vrf_proof -> pi2:vrf_proof
-    -> Lemma (
-        requires (
-          let pk = vrf_public_key sk in
-          vrf_verify pk msg pi1 <> None /\
-          vrf_verify pk msg pi2 <> None))
-        (ensures (
-          vrf_proof_to_hash pi1 = vrf_proof_to_hash pi2))
-
-(** -------------------------------------------------------------------- **)
-(** Verifiability (PROVED)                                               **)
-(**                                                                       **)
-(** RFC 9381 S3: A proof produced by vrfProve must pass vrfVerify and    **)
-(** return Some(beta) where beta = proof_to_hash(pi).                   **)
-(**                                                                       **)
-(** Formally:                                                            **)
-(**   let pi = vrf_prove(sk, msg)                                        **)
-(**   vrf_verify(pk, msg, pi) = Some(vrf_proof_to_hash(pi))             **)
-(** where pk = vrf_public_key(sk).                                       **)
-(**                                                                       **)
-(** Proof sketch:                                                        **)
-(**   1. vrf_prove encodes (gamma, c, s) into pi                         **)
-(**   2. vrf_verify decodes pi back to (gamma, c, s) (codec round-trip)  **)
-(**   3. Verifier recomputes U' = s*B + c*pk, V' = s*H + c*Gamma        **)
-(**   4. By DLEQ correctness, challenge_generation(..., U', V') == c     **)
-(**   5. Therefore the c' == c branch is taken, returning Some(beta)     **)
-(**   6. Both sides compute beta = sha512_proof_to_hash(gamma)           **)
-(** -------------------------------------------------------------------- **)
-
-val vrf_verifiability : sk:secret_key -> msg:seq UInt8.t
-    -> Lemma (
-        let pk = vrf_public_key sk in
-        let pi = vrf_prove sk msg in
-        vrf_verify pk msg pi = Some (vrf_proof_to_hash pi))
-let vrf_verifiability sk msg =
-  let x = ed25519_scalar_from_seed sk in
-  basepoint_mult_is_pk x;
-  let pk = ed25519_basepoint_mult x in
-  let h = hash_to_curve pk msg in
-  let gamma = ed25519_point_mult x h in
-  let k = ecvrf_nonce_generation sk h in
-  let u = ed25519_basepoint_mult k in
-  let v = ed25519_point_mult k h in
-  let c = ecvrf_challenge_generation pk h gamma u v in
-  let s = scalar_sub_mult_mod k c x in
-  (* Step 1: codec round-trip -- decode(encode(gamma, c, s)) == (gamma, c, s) *)
-  encode_decode_inverse gamma c s;
-  (* Step 2: DLEQ correctness -- verifier recomputes same challenge *)
-  dleq_correctness sk msg
+(** NOT PROVED (L22-11): strong uniqueness (any two valid proofs give the same beta) and
+    verifiability.  Both rested on assumptions that are false for the stubs of
+    this module; uniqueness is in any case a computational claim. *)
 
 (** -------------------------------------------------------------------- **)
 (** Pseudorandomness (computational assumption)                         **)
@@ -424,27 +314,9 @@ val vrf_pseudorandomness_placeholder : sk:secret_key -> msg:seq UInt8.t
     -> Lemma (True)
 let vrf_pseudorandomness_placeholder sk msg = ()
 
-(** -------------------------------------------------------------------- **)
-(** Collision resistance of proof_to_hash                               **)
-(**                                                                       **)
-(** Two distinct messages with the same key produce distinct betas with  **)
-(** overwhelming probability (follows from SHA-512 collision resistance  **)
-(** and ECVRF point injection).                                          **)
-(** -------------------------------------------------------------------- **)
-
-(* ASSUME JUSTIFICATION: vrf_collision_resistance
-   Category: Cryptographic assumption
-   Reference: RFC 9381 Section 3; NIST FIPS 180-4 (SHA-512 collision resistance)
-   Status: Standard cryptographic assumption, not provable in F*.
-   Distinct messages map to distinct hash-to-curve points (collision resistance), which
-   yield distinct Gamma points under scalar multiplication, and finally distinct outputs
-   via SHA-512 collision resistance. *)
-assume val vrf_collision_resistance : sk:secret_key -> msg1:seq UInt8.t -> msg2:seq UInt8.t
-    -> Lemma (
-        requires msg1 <> msg2)
-        (ensures (
-          vrf_proof_to_hash (vrf_prove sk msg1) <>
-          vrf_proof_to_hash (vrf_prove sk msg2)))
+(** NOT PROVED (L22-11): collision resistance of proof_to_hash.  A universal lemma is false
+    (constant stubs, and by counting); it is a computational assumption about
+    SHA-512, not a statement of this module. *)
 
 (** -------------------------------------------------------------------- **)
 (** Output length                                                        **)
@@ -480,36 +352,16 @@ let vrf_verify_output_length pk msg pi =
 (** -------------------------------------------------------------------- **)
 
 (**
- * +---------------------------+------------------------------------------+
- * | F* definition             | Haskell counterpart (stub)               |
- * +---------------------------+------------------------------------------+
- * | vrf_prove                 | vrfProve                                 |
- * | vrf_verify                | vrfVerify                                |
- * | vrf_public_key            | UmbraVox.Crypto.Ed25519.ed25519PublicKey  |
- * | vrf_proof_to_hash         | implicit in vrfVerify output             |
- * | vrf_uniqueness            | uniqueness property (RFC 9381 S3)        |
- * | vrf_verifiability         | correctness property (RFC 9381 S3)       |
- * | vrf_pseudorandomness      | PRF security (RFC 9381 S3)               |
- * | vrf_collision_resistance  | SHA-512 + point injection                |
- * +---------------------------+------------------------------------------+
+ * Names only.  These pairs do NOT compute the same values (module header), and
+ * nothing here is evidence about the Haskell code.
  *
- * Now concrete (delegating to Spec.Ed25519):
- *   ed25519_scalar_from_seed  -- clamp_scalar(sha512(sk))
- *   ed25519_basepoint_mult    -- encode_point(scalar_mult(n, basepoint))
- *   ed25519_point_mult        -- encode_point(scalar_mult(n, decode(p)))
- *   ed25519_point_add         -- encode_point(point_add(decode(p), decode(q)))
- *   sha512_proof_to_hash      -- sha512(0x04 || 0x03 || gamma)
- *   ecvrf_challenge_generation -- SHA-512 transcript, first 16 bytes
- *   scalar_sub_mult_mod       -- (k - c*x) mod L via decode_le/encode_le_n
- *   encode_proof              -- Seq.append gamma (append c s)
- *   decode_proof              -- Seq.slice operations
- *   encode_decode_inverse     -- proved via Seq.lemma_eq_intro
- *   basepoint_mult_is_pk      -- trivial from encode_point return type
- *   hash_to_curve             -- concrete stub (models try-and-increment)
- *   ecvrf_nonce_generation    -- concrete stub (models HMAC-DRBG nonce)
+ * | F* definition        | Haskell (src/UmbraVox/Crypto/VRF.hs)              |
+ * | vrf_prove            | vrfProve (other sign of s, real H and nonce)      |
+ * | vrf_verify           | vrfVerify (other signs, subgroup and s checks)    |
+ * | vrf_public_key       | UmbraVox.Crypto.Ed25519.ed25519PublicKey          |
+ * | vrf_proof_to_hash    | proofToHash (cofactor and trailing 0x00)          |
+ * | hash_to_curve        | encodeToCurve (stub here)                         |
+ * | ecvrf_nonce_generation | nonceGeneration (stub here)                     |
  *
- * Remaining assume vals (irreducible cryptographic/algebraic assumptions):
- *   dleq_correctness          -- DLEQ algebraic identity (requires Ed25519 group axioms)
- *   vrf_strong_uniqueness     -- discrete log binding of Gamma
- *   vrf_collision_resistance  -- SHA-512 + point injection
+ * No assume val is in this module.
  *)

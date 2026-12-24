@@ -352,6 +352,8 @@ seqExposingModules =
     , "Spec.Poly1305KAT"         -- Poly1305 known-answer test by assert_norm (2026-12-16)
     , "Spec.SHA256KAT"           -- SHA-256 known-answer tests by assert_norm
     , "Spec.SHA512KAT"           -- SHA-512 known-answer tests by assert_norm (2026-12-16)
+    , "Spec.X25519"              -- X25519 known-answer tests by assert_norm (2026-12-23)
+    , "Spec.Keccak.SHA3"         -- SHA-3 and SHAKE known-answer tests by assert_norm (2026-12-24)
     , "Impl.AES256GCM.AES"       -- literal-index facts of the transform lemmas
     ]
 

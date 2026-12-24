@@ -21,7 +21,12 @@ open FStar.Mul
 (** -------------------------------------------------------------------- **)
 
 (** The prime p = 2^255 - 19 defining the field GF(p) for Curve25519. *)
-let prime : pos = normalize_term (pow2 255 - 19)
+(* A literal, as in Spec.Ed25519: normalize_term (pow2 255 - 19) failed its own
+   refinement in the gate.  prime_value proves the literal. *)
+let prime : pos = 57896044618658097711785492504343953926634992332820282019728792003956564819949
+
+val prime_value : unit -> Lemma (prime == pow2 255 - 19)
+let prime_value () = assert_norm (prime == pow2 255 - 19)
 
 (** The Montgomery curve constant a24 = (A + 2) / 4 = (486662 + 2) / 4 = 121666.
     Used in the Montgomery ladder differential addition step. *)
@@ -171,7 +176,7 @@ val fmul_assoc : a:felem -> b:felem -> c:felem
     -> Lemma (fmul (fmul a b) c == fmul a (fmul b c))
 let fmul_assoc a b c =
   FStar.Math.Lemmas.lemma_mod_mul_distr_l (a * b) c prime;
-  FStar.Math.Lemmas.lemma_mod_mul_distr_l a (b * c) prime
+  FStar.Math.Lemmas.lemma_mod_mul_distr_r a (b * c) prime
 
 (** Distributivity: a * (b + c) = a*b + a*c *)
 val fmul_distrib : a:felem -> b:felem -> c:felem
@@ -186,10 +191,17 @@ let fmul_distrib a b c =
 val fadd_inverse : a:felem
     -> Lemma (fadd a (fsub 0 a) == 0)
 let fadd_inverse a =
-  assert (fsub 0 a == (prime - a) % prime);
-  assert ((prime - a) % prime == prime - a);
-  assert (fadd a (fsub 0 a) == (a + (prime - a)) % prime);
-  assert (a + (prime - a) == prime)
+  (* (prime - 0) % prime is 0, not prime, so a = 0 is its own case *)
+  FStar.Math.Lemmas.cancel_mul_mod 1 prime;
+  assert (prime % prime == 0);
+  if a = 0 then begin
+    assert (fsub 0 0 == prime % prime);
+    assert (fadd 0 0 == 0)
+  end else begin
+    FStar.Math.Lemmas.small_mod (prime - a) prime;
+    assert (fsub 0 a == (prime - a) % prime);
+    assert (fadd a (fsub 0 a) == (a + (prime - a)) % prime)
+  end
 
 (** -------------------------------------------------------------------- **)
 (** Primality assumption (same prime as Ed25519)                          **)
@@ -281,7 +293,7 @@ let rec pow_sqr a n =
 val pow_mod_equiv : base:felem -> exp:nat
   -> Lemma (ensures pow_mod base exp == FStar.Math.Fermat.pow base exp % prime)
            (decreases exp)
-#push-options "--fuel 2 --ifuel 1 --z3rlimit 300"
+#push-options "--fuel 2 --ifuel 1 --z3rlimit 300 --split_queries always"
 let rec pow_mod_equiv base exp =
   if exp = 0 then begin
     assert (pow_mod base 0 == 1);
@@ -309,6 +321,18 @@ let rec pow_mod_equiv base exp =
 (** Multiplicative inverse (PROVED)                                       **)
 (** -------------------------------------------------------------------- **)
 
+(** Fermat's little theorem in the form used below, for any prime p: stated
+    with [prime] itself F* did not finish (see Spec.Ed25519).  The lemma
+    needed is fermat_alt (pow a (p-1) % p == 1), not fermat. *)
+val fermat_inverse : p:int{FStar.Math.Euclid.is_prime p} -> a:int{0 < a /\ a < p}
+  -> Lemma ((a * FStar.Math.Fermat.pow a (p - 2)) % p == 1)
+#push-options "--fuel 1 --ifuel 0 --z3rlimit 100"
+let fermat_inverse p a =
+  assert (a * FStar.Math.Fermat.pow a (p - 2) == FStar.Math.Fermat.pow a (p - 1));
+  FStar.Math.Lemmas.small_mod a p;
+  FStar.Math.Fermat.fermat_alt p a
+#pop-options
+
 (** Multiplicative inverse: a * a^(-1) = 1 for a != 0.
 
     PROVED via Fermat's Little Theorem (FStar.Math.Fermat.fermat).
@@ -328,9 +352,8 @@ val fmul_inverse : a:felem{a <> 0} -> Lemma (fmul a (finv a) == 1)
 let fmul_inverse a =
   pow_mod_equiv a (prime - 2);
   FStar.Math.Lemmas.lemma_mod_mul_distr_r a (FStar.Math.Fermat.pow a (prime - 2)) prime;
-  assert (a * FStar.Math.Fermat.pow a (prime - 2) == FStar.Math.Fermat.pow a (prime - 1));
   prime_is_prime ();
-  FStar.Math.Fermat.fermat prime a
+  fermat_inverse prime a
 #pop-options
 
 (** -------------------------------------------------------------------- **)
@@ -470,6 +493,40 @@ let clamp_scalar (s : scalar) : scalar =
     (Seq.create 1 b0')
     (Seq.append (Seq.slice s 1 31) (Seq.create 1 b31'))
 
+(** The byte facts of clamping, checked for all 256 bytes by normalisation (as
+    in Spec.Ed25519: FStar.UInt has no lemma bounding logor from below that Z3
+    applies here).  Byte 0 becomes b & 248, a multiple of 8; byte 31 becomes
+    (b & 127) | 64, at least 64. *)
+let clamp_byte_ok (i:nat{i < 256}) : bool =
+  let b = UInt8.uint_to_t i in
+  let c0 = UInt8.logand b 248uy in
+  let c31 = UInt8.logor (UInt8.logand b 127uy) 64uy in
+  UInt8.v c0 % 8 = 0 && UInt8.logand c0 248uy = c0 &&
+  64 <= UInt8.v c31 &&
+  UInt8.logand c31 127uy = c31 && UInt8.logor (UInt8.logand c31 127uy) 64uy = c31
+
+let rec clamp_bytes_all (i:nat) : Tot bool (decreases (if i < 256 then 256 - i else 0)) =
+  if i >= 256 then true else clamp_byte_ok i && clamp_bytes_all (i + 1)
+
+val clamp_bytes_all_from : i:nat -> j:nat
+  -> Lemma (requires clamp_bytes_all i /\ i <= j /\ j < 256) (ensures clamp_byte_ok j)
+           (decreases (j - i))
+#push-options "--fuel 1 --ifuel 0"
+let rec clamp_bytes_all_from i j =
+  if i = j then () else clamp_bytes_all_from (i + 1) j
+#pop-options
+
+val clamp_byte_facts : b:UInt8.t
+  -> Lemma (let c0 = UInt8.logand b 248uy in
+            let c31 = UInt8.logor (UInt8.logand b 127uy) 64uy in
+            UInt8.v c0 % 8 = 0 /\ UInt8.logand c0 248uy == c0 /\
+            64 <= UInt8.v c31 /\
+            UInt8.logand c31 127uy == c31 /\
+            UInt8.logor (UInt8.logand c31 127uy) 64uy == c31)
+let clamp_byte_facts b =
+  assert_norm (clamp_bytes_all 0);
+  clamp_bytes_all_from 0 (UInt8.v b)
+
 (** The clamped scalar always has bit 254 set. *)
 val clamp_bit254_set : s:scalar
     -> Lemma (let cs = clamp_scalar s in
@@ -479,7 +536,7 @@ let clamp_bit254_set s =
   let x   = FStar.UInt8.logand b31 127uy in
   let b31' = FStar.UInt8.logor x 64uy in
   (* UInt8.logor with 64uy sets bit 6, so result >= 64 *)
-  assert (UInt8.v b31' = FStar.UInt.logor (UInt8.v x) 64);
+  clamp_byte_facts b31;
   let cs = clamp_scalar s in
   assert (Seq.index cs 31 == b31')
 
@@ -491,7 +548,7 @@ let clamp_multiple_of_8 s =
   let b0  = Seq.index s 0 in
   let b0' = FStar.UInt8.logand b0 248uy in
   (* logand with 248 = 0b11111000 clears the low 3 bits *)
-  assert (UInt8.v b0' = (UInt8.v b0 / 8) * 8);
+  clamp_byte_facts b0;
   assert (UInt8.v b0' % 8 == 0);
   let cs = clamp_scalar s in
   assert (Seq.index cs 0 == b0')
@@ -628,14 +685,25 @@ val scalar_mult_in_field : k:nat -> u:felem
     -> Lemma (scalar_mult k u < prime)
 let scalar_mult_in_field k u = ()
 
+(** All-zero sequences decode to 0 *)
+val decode_le_zeros : n:nat -> Lemma (ensures decode_le (Seq.create n 0uy) == 0) (decreases n)
+let rec decode_le_zeros n =
+  if n = 0 then ()
+  else begin
+    let s = Seq.create n 0uy in
+    Seq.lemma_eq_elim (Seq.tail s) (Seq.create (n - 1) 0uy);
+    decode_le_zeros (n - 1)
+  end
+
 (** The basepoint encoding decodes to 9 *)
 val basepoint_decode_lemma : unit
     -> Lemma (decode_le (Seq.append (Seq.create 1 9uy) (Seq.create 31 0uy)) == 9)
 let basepoint_decode_lemma () =
   let s = Seq.append (Seq.create 1 9uy) (Seq.create 31 0uy) in
   assert (UInt8.v (Seq.index s 0) = 9);
-  assert (Seq.tail s == Seq.create 31 0uy);
-  assert (decode_le (Seq.create 31 0uy) = 0)
+  Seq.lemma_eq_elim (Seq.tail s) (Seq.create 31 0uy);
+  decode_le_zeros 31;
+  assert (decode_le s == UInt8.v (Seq.index s 0) + 256 * decode_le (Seq.tail s))
 
 (** -------------------------------------------------------------------- **)
 (** Clamping properties                                                   **)
@@ -657,7 +725,7 @@ let clamp_scalar_length s =
 (** Clamping is idempotent: clamp(clamp(s)) = clamp(s) *)
 val clamp_idempotent : s:scalar
     -> Lemma (clamp_scalar (clamp_scalar s) == clamp_scalar s)
-#push-options "--z3rlimit 20000 --fuel 0 --ifuel 0"
+#push-options "--z3rlimit 300"
 let clamp_idempotent s =
   let b0  = Seq.index s 0 in
   let b31 = Seq.index s 31 in
@@ -666,12 +734,15 @@ let clamp_idempotent s =
   let b0'  = FStar.UInt8.logand b0 248uy in
   let b31' = FStar.UInt8.logor (FStar.UInt8.logand b31 127uy) 64uy in
   let cs   = clamp_scalar s in
+  assert (cs == Seq.append (Seq.create 1 b0') (Seq.append mid (Seq.create 1 b31')));
   (* Second clamp reads from cs *)
   let b0''  = FStar.UInt8.logand (Seq.index cs 0) 248uy in
   let b31'' = FStar.UInt8.logor (FStar.UInt8.logand (Seq.index cs 31) 127uy) 64uy in
   (* Key facts: Seq.index cs 0 = b0' and Seq.index cs 31 = b31' *)
   assert (Seq.index cs 0 == b0');
   assert (Seq.index cs 31 == b31');
+  clamp_byte_facts b0;
+  clamp_byte_facts b31;
   (* Byte 0 idempotency: (x & 248) & 248 = x & 248.
      UInt8.v b0' = UInt.logand (UInt8.v b0) 248.
      UInt8.v b0'' = UInt.logand (UInt8.v b0') 248
@@ -686,7 +757,7 @@ let clamp_idempotent s =
      So b31'' = b31'. *)
   assert (b31'' == b31');
   (* Middle bytes unchanged: slice cs 1 31 = slice s 1 31 = mid *)
-  assert (Seq.slice cs 1 31 == mid);
+  assert (Seq.equal (Seq.slice cs 1 31) mid);
   (* The second clamp builds the same sequence *)
   let cs2 = clamp_scalar cs in
   assert (Seq.equal cs2 cs)
@@ -964,161 +1035,82 @@ let fsub_fsub_fadd_cancel x z =
 
     Key algebra: nx3 = fsqr(2*x_3), nz3 = u * fsqr(2*z_3),
     so nx3/nz3 = 4*x_3^2 / (u * 4*z_3^2) = (x_3/z_3)^2 / u = u^2/u = u. *)
+(** Small facts used by the proof below, each a short query of its own. *)
+val fmul_swap3 : a:felem -> b:felem -> c:felem
+  -> Lemma (fmul a (fmul b c) == fmul b (fmul a c))
+let fmul_swap3 a b c =
+  fmul_assoc a b c;
+  fmul_comm a b;
+  fmul_assoc b a c
+
+val fmul_pos : a:felem{a > 0} -> b:felem{b > 0} -> Lemma (fmul a b > 0)
+#push-options "--fuel 1 --ifuel 0 --z3rlimit 300"
+let fmul_pos a b =
+  (* a has an inverse: if a * b were 0 then b = (a^-1 * a) * b = a^-1 * (a * b) = 0.
+     (Euclid's lemma with the 255-bit literal did not finish in Z3.) *)
+  fmul_inverse a;
+  fmul_comm a (finv a);
+  fmul_assoc (finv a) a b;
+  fmul_comm 1 b;
+  fmul_identity b;
+  fmul_zero (finv a)
+#pop-options
+
+val fadd_self_pos : z:felem{z > 0} -> Lemma (fadd z z > 0)
+let fadd_self_pos z =
+  assert_norm (prime % 2 = 1);
+  if z + z < prime then FStar.Math.Lemmas.small_mod (z + z) prime
+  else FStar.Math.Lemmas.modulo_lemma (z + z - prime) prime
+
 val ladder_step_ratio_inv :
     u:felem{u > 0} -> x_3:felem -> z_3:felem{z_3 > 0}
     -> Lemma (requires fmul x_3 (finv z_3) == u)
              (ensures (let (_, nx3, _, nz3) = ladder_step u (1, x_3, 0, z_3) 0 in
                        fmul nx3 (finv nz3) == u /\ nz3 > 0))
-#push-options "--fuel 1 --ifuel 0 --z3rlimit 20000"
+#push-options "--fuel 1 --ifuel 0 --z3rlimit 300"
 let ladder_step_ratio_inv u x_3 z_3 =
-  (* Expand the step with x_2=1, z_2=0 *)
+  (* Expand the step with x_2 = 1, z_2 = 0 *)
   fadd_identity 1;
   fsub_identity 1;
   fmul_identity 1;
-  let a : felem = 1 in
-  let b : felem = 1 in
-  (* For the x_3, z_3 lane: *)
   let c = fadd x_3 z_3 in
   let d = fsub x_3 z_3 in
-  (* da = fmul d 1 = d, cb = fmul c 1 = c *)
   fmul_identity d;
   fmul_identity c;
-  let da = d in
-  let cb = c in
-  (* s = fadd d c, df = fsub d c *)
   let s = fadd d c in
   let df = fsub d c in
-  (* Use our cancellation lemmas *)
   fadd_fsub_fadd_cancel x_3 z_3;
-  assert (s == fadd x_3 x_3);
   fsub_fsub_fadd_cancel x_3 z_3;
-  assert (df == fsub 0 (fadd z_3 z_3));
-  (* nx3 = fsqr s = fsqr (fadd x_3 x_3) = fsqr (2*x_3) *)
+  let zz = fadd z_3 z_3 in
+  fsqr_neg zz;
   let nx3 = fsqr s in
-  assert (nx3 == fsqr (fadd x_3 x_3));
-  (* nz3 = fmul u (fsqr df) *)
-  fsqr_neg (fadd z_3 z_3);
-  assert (fsqr df == fsqr (fadd z_3 z_3));
   let nz3 = fmul u (fsqr df) in
-  assert (nz3 == fmul u (fsqr (fadd z_3 z_3)));
-  (* Now prove: fmul nx3 (finv nz3) == u *)
-  (* nx3 = (2*x_3)^2 = 4*x_3^2 mod p *)
-  (* nz3 = u * (2*z_3)^2 = 4*u*z_3^2 mod p *)
-  (* nx3/nz3 = 4*x_3^2 / (4*u*z_3^2) = x_3^2 / (u*z_3^2) *)
-  (* Given: x_3 * z_3^{-1} = u, i.e., x_3 = u*z_3 mod p *)
-  (* So: (u*z_3)^2 / (u * z_3^2) = u^2*z_3^2 / (u*z_3^2) = u *)
-
-  (* Step 1: from fmul x_3 (finv z_3) == u, derive x_3 == fmul u z_3 *)
-  (* fmul x_3 (finv z_3) == u means (x_3 * z_3^(p-2)) % p == u *)
+  assert (s == fadd x_3 x_3);
+  assert (df == fsub 0 zz);
+  assert (fsqr df == fsqr zz);
+  assert (nz3 == fmul u (fmul zz zz));
+  (* x_3 == fmul u z_3, from fmul x_3 (finv z_3) == u *)
   fmul_inverse z_3;
-  (* fmul z_3 (finv z_3) == 1 *)
-  (* fmul (fmul x_3 (finv z_3)) z_3 == fmul u z_3 *)
   fmul_assoc x_3 (finv z_3) z_3;
   fmul_comm (finv z_3) z_3;
-  (* fmul x_3 (fmul (finv z_3) z_3) == fmul x_3 1 == x_3 *)
   fmul_identity x_3;
-  assert (fmul x_3 (fmul (finv z_3) z_3) == x_3);
-  assert (fmul (finv z_3) z_3 == 1);
-  (* So x_3 == fmul (fmul x_3 (finv z_3)) z_3 == fmul u z_3 *)
   assert (x_3 == fmul u z_3);
-
-  (* Step 2: fadd x_3 x_3 = fadd (fmul u z_3) (fmul u z_3) = fmul u (fadd z_3 z_3) *)
-  (* by distributivity: fmul u (fadd z_3 z_3) == fadd (fmul u z_3) (fmul u z_3) *)
+  (* fadd x_3 x_3 == fmul u zz *)
   fmul_distrib u z_3 z_3;
-  assert (fmul u (fadd z_3 z_3) == fadd (fmul u z_3) (fmul u z_3));
-  assert (fadd x_3 x_3 == fmul u (fadd z_3 z_3));
-
-  (* Step 3: fsqr (fadd x_3 x_3) = fsqr (fmul u (fadd z_3 z_3)) *)
-  assert (nx3 == fsqr (fmul u (fadd z_3 z_3)));
-  (* fsqr (fmul a b) = fmul (fsqr a) (fsqr b) *)
-  (* fmul (fmul u zz) (fmul u zz) where zz = fadd z_3 z_3 *)
-  let zz = fadd z_3 z_3 in
-  (* fsqr (fmul u zz) = fmul (fmul u zz) (fmul u zz) *)
-  (* By assoc/comm: = fmul (fmul u u) (fmul zz zz) = fmul (fsqr u) (fsqr zz) *)
+  assert (fadd x_3 x_3 == fmul u zz);
+  (* nx3 == fmul u nz3 *)
+  assert (nx3 == fmul (fmul u zz) (fmul u zz));
   fmul_assoc u zz (fmul u zz);
-  fmul_comm zz (fmul u zz);
-  fmul_assoc u zz u;
-  fmul_comm zz u;
-  fmul_assoc u u zz;
-  fmul_assoc (fmul u u) zz zz;
-  FStar.Math.Lemmas.lemma_mod_mul_distr_l (u * zz) (fmul u zz) prime;
-  FStar.Math.Lemmas.lemma_mod_mul_distr_r (u * zz) (u * zz) prime;
-  assert (fsqr (fmul u zz) == fmul (fsqr u) (fsqr zz));
-
-  (* nx3 = fmul (fsqr u) (fsqr zz) *)
-  assert (nx3 == fmul (fsqr u) (fsqr zz));
-  (* nz3 = fmul u (fsqr zz) *)
-
-  (* Step 4: fmul nx3 (finv nz3) = fmul (fmul (fsqr u) (fsqr zz)) (finv (fmul u (fsqr zz))) *)
-  (* = fmul (fsqr u) (fmul (fsqr zz) (finv (fmul u (fsqr zz)))) *)
-  (* We need finv (fmul u (fsqr zz)) = fmul (finv u) (finv (fsqr zz))
-     for u > 0 and fsqr zz > 0, by uniqueness of inverses *)
-
-  (* Actually, let's use a more direct approach:
-     fmul (fmul a b) (finv (fmul c b)) = fmul a (finv c)
-     when b != 0 and c != 0.
-     Proof: fmul (fmul a b) (finv (fmul c b))
-          = fmul a (fmul b (finv (fmul c b)))
-          Now fmul (fmul c b) (fmul (finv c) (finv b)) = 1
-          so finv (fmul c b) = fmul (finv c) (finv b)
-          so fmul b (fmul (finv c) (finv b)) = fmul (finv c) (fmul b (finv b)) = finv c
-          so result = fmul a (finv c) *)
-
-  (* Let me instead use the fact that nx3 = fmul (fsqr u) (fsqr zz)
-     and nz3 = fmul u (fsqr zz), and compute directly. *)
-
-  (* fmul nx3 (finv nz3) *)
-  (* = fmul (fmul (fsqr u) (fsqr zz)) (finv (fmul u (fsqr zz))) *)
-
-  (* We need: fsqr zz > 0 *)
-  (* zz = fadd z_3 z_3 = (2*z_3) % p. Since z_3 > 0 and p > 2, 2*z_3 > 0 and < 2*p,
-     so (2*z_3) % p > 0 as long as 2*z_3 != p. Since p is odd and 2*z_3 is even,
-     2*z_3 != p, so zz > 0. *)
-  assert (zz == (z_3 + z_3) % prime);
-  assert (z_3 + z_3 > 0);
-  (* Since prime is odd, 2*z_3 mod prime != 0 for 0 < z_3 < prime *)
-  (* 2*z_3 can be 0 mod p only if p | 2*z_3.  Since p is prime and p > 2,
-     gcd(2,p) = 1, so p | z_3, contradiction since 0 < z_3 < p. *)
-  assert (z_3 + z_3 < 2 * prime);
-  assert (z_3 + z_3 > 0);
-  (* If z_3 + z_3 < prime, then zz = z_3 + z_3 > 0 *)
-  (* If z_3 + z_3 >= prime, then zz = z_3 + z_3 - prime.
-     z_3 + z_3 - prime >= prime - prime = 0, but z_3 + z_3 = prime is impossible
-     since prime is odd and z_3 + z_3 is even. So zz > 0. *)
-  assert_norm (prime % 2 = 0 ==> false);  (* prime is odd *)
-  assert (zz > 0);
-
-  (* fsqr zz > 0: (zz * zz) % p > 0 for zz > 0 *)
-  (* Since p is prime and 0 < zz < p, zz is not divisible by p,
-     so zz * zz is not divisible by p (p prime), so (zz*zz) % p > 0 *)
-  prime_is_prime ();
-  FStar.Math.Euclid.euclid_prime prime (zz) (zz);
-  assert (fsqr zz > 0);
-
-  (* nz3 = fmul u (fsqr zz) > 0 *)
-  FStar.Math.Euclid.euclid_prime prime u (fsqr zz);
+  fmul_swap3 zz u zz;
+  assert (nx3 == fmul u nz3);
+  (* nz3 > 0 *)
+  fadd_self_pos z_3;
+  fmul_pos zz zz;
+  fmul_pos u (fmul zz zz);
   assert (nz3 > 0);
-
-  (* Now prove: fmul (fmul (fsqr u) (fsqr zz)) (finv (fmul u (fsqr zz))) == u *)
-  let sqr_zz = fsqr zz in
-
-  (* By associativity: fmul (fsqr u) (fsqr zz) = fmul (fmul u u) sqr_zz *)
-  (* Then: fmul (fmul u u) sqr_zz * finv (fmul u sqr_zz) *)
-  (* = fmul u (fmul u sqr_zz) * finv (fmul u sqr_zz)  -- by assoc *)
-  (* = fmul u (fmul (fmul u sqr_zz) (finv (fmul u sqr_zz)))  -- by assoc *)
-  (* = fmul u 1  -- by fmul_inverse *)
-  (* = u *)
-
-  fmul_assoc u u sqr_zz;
-  assert (fmul (fsqr u) sqr_zz == fmul u (fmul u sqr_zz));
-  assert (nx3 == fmul u (fmul u sqr_zz));
-  assert (nz3 == fmul u sqr_zz);
-
-  fmul_assoc u (fmul u sqr_zz) (finv nz3);
-  assert (fmul nx3 (finv nz3) == fmul u (fmul (fmul u sqr_zz) (finv nz3)));
-  assert (fmul u sqr_zz == nz3);
-  fmul_inverse (fmul u sqr_zz);
-  assert (fmul nz3 (finv nz3) == 1);
+  (* fmul nx3 (finv nz3) == u *)
+  fmul_assoc u nz3 (finv nz3);
+  fmul_inverse nz3;
   fmul_identity u
 #pop-options
 
@@ -1153,55 +1145,60 @@ val ratio_preservation :
                        let nx = fsqr xx in
                        let nz = fmul u (fsqr zz) in
                        fmul nx (finv nz) == u /\ nz > 0))
-#push-options "--fuel 0 --ifuel 0 --z3rlimit 20000"
+#push-options "--fuel 1 --ifuel 0 --z3rlimit 300"
 let ratio_preservation u x z =
-  let xx = fadd x x in
   let zz = fadd z z in
-  (* zz > 0: 2*z mod p != 0 since p is odd and 0 < z < p *)
-  assert (zz == (z + z) % prime);
-  assert (z + z > 0);
-  assert (z + z < 2 * prime);
-  assert_norm (prime % 2 = 0 ==> false);
-  assert (zz > 0);
-  (* fsqr zz > 0: p is prime and 0 < zz < p, so p does not divide zz*zz *)
-  prime_is_prime ();
-  FStar.Math.Euclid.euclid_prime prime zz zz;
-  let sqr_zz = fsqr zz in
-  assert (sqr_zz > 0);
-  (* nz = fmul u sqr_zz > 0 *)
-  FStar.Math.Euclid.euclid_prime prime u sqr_zz;
-  let nz = fmul u sqr_zz in
-  assert (nz > 0);
-  (* From fmul x (finv z) == u, derive x == fmul u z *)
+  (* x == fmul u z, from fmul x (finv z) == u *)
   fmul_inverse z;
   fmul_assoc x (finv z) z;
   fmul_comm (finv z) z;
   fmul_identity x;
   assert (x == fmul u z);
-  (* fadd x x = fadd (fmul u z) (fmul u z) = fmul u (fadd z z) = fmul u zz *)
+  (* fadd x x == fmul u zz *)
   fmul_distrib u z z;
   assert (fadd x x == fmul u zz);
-  (* nx = fsqr (fmul u zz) *)
-  let nx = fsqr xx in
-  assert (nx == fsqr (fmul u zz));
-  (* fsqr (fmul u zz) = fmul (fsqr u) (fsqr zz) *)
-  FStar.Math.Lemmas.lemma_mod_mul_distr_l (u * zz) (fmul u zz) prime;
-  FStar.Math.Lemmas.lemma_mod_mul_distr_r (u * zz) (u * zz) prime;
+  let nx = fsqr (fadd x x) in
+  let nz = fmul u (fsqr zz) in
+  assert (nx == fmul (fmul u zz) (fmul u zz));
+  assert (nz == fmul u (fmul zz zz));
+  (* nx == fmul u nz *)
   fmul_assoc u zz (fmul u zz);
-  fmul_comm zz (fmul u zz);
-  fmul_assoc u u zz;
-  fmul_assoc (fmul u u) zz zz;
-  assert (fsqr (fmul u zz) == fmul (fsqr u) sqr_zz);
-  assert (nx == fmul (fsqr u) sqr_zz);
-  (* nx = fmul u (fmul u sqr_zz) by associativity *)
-  fmul_assoc u u sqr_zz;
-  assert (nx == fmul u (fmul u sqr_zz));
-  assert (nz == fmul u sqr_zz);
-  (* fmul nx (finv nz) = fmul (fmul u nz) (finv nz) = fmul u (fmul nz (finv nz)) = fmul u 1 = u *)
+  fmul_swap3 zz u zz;
   assert (nx == fmul u nz);
+  (* nz > 0 *)
+  fadd_self_pos z;
+  fmul_pos zz zz;
+  fmul_pos u (fmul zz zz);
+  assert (nz > 0);
+  (* fmul nx (finv nz) == u *)
   fmul_assoc u nz (finv nz);
   fmul_inverse nz;
   fmul_identity u
+#pop-options
+
+(** The last iteration for k = 1: the swapped state (nx, 1, nz, 0) is stepped once, and the
+    x_3 lane keeps the ratio u.  A lemma of its own, so that its queries do not carry the
+    unfolding of ladder_loop. *)
+val ladder_final_step : u:felem{u > 0} -> nx:felem -> nz:felem{nz > 0}
+    -> Lemma (requires fmul nx (finv nz) == u)
+             (ensures (let (_, x, _, z) = ladder_step u (nx, 1, nz, 0) 0 in
+                       z > 0 /\ fmul x (finv z) == u))
+#push-options "--fuel 0 --ifuel 0 --z3rlimit 300"
+let ladder_final_step u nx nz =
+  fadd_identity 1;
+  fsub_identity 1;
+  let a = fadd nx nz in
+  let b = fsub nx nz in
+  fmul_identity a;
+  fmul_comm 1 a;
+  fmul_identity b;
+  fmul_comm 1 b;
+  fadd_comm a b;
+  fadd_fsub_fadd_cancel nx nz;
+  fsub_fadd_fsub_cancel nx nz;
+  assert (fadd a b == fadd nx nx);
+  assert (fsub a b == fadd nz nz);
+  ratio_preservation u nx nz
 #pop-options
 
 (** The combined loop invariant for k=1: the full loop (including the
@@ -1216,7 +1213,10 @@ val ladder_loop_one_k_inv :
                          ladder_loop u 1 t 1 x_3 0 z_3 0 in
                        swf == 1 /\ z3f > 0 /\ fmul x3f (finv z3f) == u))
              (decreases (if t < 1 then 0 else t))
-#push-options "--fuel 2 --ifuel 0 --z3rlimit 20000"
+(* The induction needs only the statements of the step lemmas, not the field arithmetic:
+   with the definitions of ladder_step and of the operations in scope Z3 did not finish. *)
+#push-options "--fuel 3 --ifuel 1 --z3rlimit 300 --using_facts_from '* -Spec.X25519.fadd
+  -Spec.X25519.fsub -Spec.X25519.fmul -Spec.X25519.fsqr -Spec.X25519.finv'"
 let rec ladder_loop_one_k_inv u t x_3 z_3 =
   if t = 1 then begin
     (* t=1: k_t = get_bit 1 1 = 0, swap=0, swap'=0, no swap *)
@@ -1227,34 +1227,9 @@ let rec ladder_loop_one_k_inv u t x_3 z_3 =
     assert (nx2 == 1 /\ nz2 == 0);
     assert (nz3 > 0);
     assert (fmul nx3 (finv nz3) == u);
-    (* t=0: k_t = get_bit 1 0 = 1, swap=0, swap'=1, SWAP *)
+    (* t=0: k_t = get_bit 1 0 = 1, the states are swapped; see ladder_final_step *)
     get_bit_one_zero ();
-    (* After swap: (sx2=nx3, sx3=1, sz2=nz3, sz3=0) *)
-    (* ladder_step u (nx3, 1, nz3, 0) 0 *)
-    (* The x_3 output lane uses c=1, d=1, so:
-       da = fadd nx3 nz3, cb = fsub nx3 nz3
-       s = fadd (fadd nx3 nz3) (fsub nx3 nz3) = fadd nx3 nx3
-       df = fsub (fadd nx3 nz3) (fsub nx3 nz3) = fadd nz3 nz3
-       nnx3 = fsqr (fadd nx3 nx3), nnz3 = fmul u (fsqr (fadd nz3 nz3)) *)
-    fadd_identity 1;
-    fsub_identity 1;
-    let a_f = fadd nx3 nz3 in
-    let b_f = fsub nx3 nz3 in
-    fmul_identity a_f;
-    fmul_identity b_f;
-    (* s = fadd a_f b_f, df = fsub a_f b_f *)
-    fadd_comm (fsub nx3 nz3) (fadd nx3 nz3);
-    fadd_fsub_fadd_cancel nx3 nz3;
-    (* s = fadd nx3 nx3 *)
-    fsub_fadd_fsub_cancel nx3 nz3;
-    (* df = fadd nz3 nz3 *)
-    let s_f = fadd a_f b_f in
-    let df_f = fsub a_f b_f in
-    assert (s_f == fadd nx3 nx3);
-    assert (df_f == fadd nz3 nz3);
-    (* nnx3 = fsqr (fadd nx3 nx3), nnz3 = fmul u (fsqr (fadd nz3 nz3)) *)
-    (* By ratio_preservation: fmul nnx3 (finv nnz3) == u *)
-    ratio_preservation u nx3 nz3
+    ladder_final_step u nx3 nz3
   end else begin
     (* t > 1: k_t = get_bit 1 t = 0, swap=0, swap'=0, no swap *)
     get_bit_one_high t;
@@ -1317,17 +1292,19 @@ let scalar_mult_one u =
 (** -------------------------------------------------------------------- **)
 
 (** Helper: create a byte sequence from a list of byte values *)
-let of_byte_list (l : list UInt8.t) : seq UInt8.t = Seq.seq_of_list l
+let of_byte_list (l : list UInt8.t) : (s:seq UInt8.t{Seq.length s = List.Tot.length l}) =
+  Seq.seq_of_list l
 
-(** RFC 7748 Section 6.1 -- Test Vector 1
+(** RFC 7748 Section 5.2 -- first X25519 test vector
 
-    Alice's private key (scalar):
+    Input scalar:
       a546e36bf0527c9d3b16154b82465edd62144c0ac1fc5a18506a2244ba449ac4
 
-    Alice's public key (u-coordinate = basepoint 9):
+    Input u-coordinate:
       e6db6867583030db3594c1a424b15f7c726624ec26b3353b10a903a6d0ab1c4c
 
-    We verify: x25519(alice_sk, basepoint_9) == alice_pk *)
+    Output u-coordinate:
+      c3da55379de9c6908e94ea4df28d084f32eccf03491c71f754b4075577a28552 *)
 let kat1_scalar : scalar =
   let l = [
     0xa5uy; 0x46uy; 0xe3uy; 0x6buy; 0xf0uy; 0x52uy; 0x7cuy; 0x9duy;
@@ -1340,16 +1317,6 @@ let kat1_scalar : scalar =
 
 let kat1_u_coordinate : coordinate =
   let l = [
-    0x09uy; 0x00uy; 0x00uy; 0x00uy; 0x00uy; 0x00uy; 0x00uy; 0x00uy;
-    0x00uy; 0x00uy; 0x00uy; 0x00uy; 0x00uy; 0x00uy; 0x00uy; 0x00uy;
-    0x00uy; 0x00uy; 0x00uy; 0x00uy; 0x00uy; 0x00uy; 0x00uy; 0x00uy;
-    0x00uy; 0x00uy; 0x00uy; 0x00uy; 0x00uy; 0x00uy; 0x00uy; 0x00uy
-  ] in
-  assert_norm (List.Tot.length l = 32);
-  of_byte_list l
-
-let kat1_expected : coordinate =
-  let l = [
     0xe6uy; 0xdbuy; 0x68uy; 0x67uy; 0x58uy; 0x30uy; 0x30uy; 0xdbuy;
     0x35uy; 0x94uy; 0xc1uy; 0xa4uy; 0x24uy; 0xb1uy; 0x5fuy; 0x7cuy;
     0x72uy; 0x66uy; 0x24uy; 0xecuy; 0x26uy; 0xb3uy; 0x35uy; 0x3buy;
@@ -1358,8 +1325,17 @@ let kat1_expected : coordinate =
   assert_norm (List.Tot.length l = 32);
   of_byte_list l
 
-(** KAT 1: x25519(alice_scalar, basepoint_9) = alice_public_key
-    RFC 7748 Section 6.1, first test vector *)
+let kat1_expected : coordinate =
+  let l = [
+    0xc3uy; 0xdauy; 0x55uy; 0x37uy; 0x9duy; 0xe9uy; 0xc6uy; 0x90uy;
+    0x8euy; 0x94uy; 0xeauy; 0x4duy; 0xf2uy; 0x8duy; 0x08uy; 0x4fuy;
+    0x32uy; 0xecuy; 0xcfuy; 0x03uy; 0x49uy; 0x1cuy; 0x71uy; 0xf7uy;
+    0x54uy; 0xb4uy; 0x07uy; 0x55uy; 0x77uy; 0xa2uy; 0x85uy; 0x52uy
+  ] in
+  assert_norm (List.Tot.length l = 32);
+  of_byte_list l
+
+(** KAT 1: RFC 7748 Section 5.2, first vector *)
 val x25519_kat1 : unit
     -> Lemma (x25519 kat1_scalar kat1_u_coordinate == kat1_expected)
 #push-options "--z3rlimit 80000 --fuel 0 --ifuel 0"
@@ -1367,12 +1343,12 @@ let x25519_kat1 () =
   assert_norm (x25519 kat1_scalar kat1_u_coordinate == kat1_expected)
 #pop-options
 
-(** RFC 7748 Section 6.1 -- Test Vector 2
+(** RFC 7748 Section 5.2 -- second X25519 test vector
 
-    Bob's private key (scalar):
+    Input scalar:
       4b66e9d4d1b4673c5ad22691957d6af5c11b6421e0ea01d42ca4169e7918ba0d
 
-    Bob's public key (u-coordinate input):
+    Input u-coordinate:
       e5210f12786811d3f4b7959d0538ae2c31dbe7106fc03c3efc4cd549c715a413
 
     Output:
@@ -1407,8 +1383,7 @@ let kat2_expected : coordinate =
   assert_norm (List.Tot.length l = 32);
   of_byte_list l
 
-(** KAT 2: x25519(bob_scalar, bob_u_coord) = expected_output
-    RFC 7748 Section 6.1, second test vector *)
+(** KAT 2: RFC 7748 Section 5.2, second vector *)
 val x25519_kat2 : unit
     -> Lemma (x25519 kat2_scalar kat2_u_coordinate == kat2_expected)
 #push-options "--z3rlimit 80000 --fuel 0 --ifuel 0"
@@ -1420,8 +1395,48 @@ let x25519_kat2 () =
 (** RFC 7748 Section 6.1 -- ECDH agreement test                          **)
 (** -------------------------------------------------------------------- **)
 
-(** The shared secret from Alice's perspective:
-    x25519(alice_sk, bob_pk) where bob_pk = x25519(bob_sk, basepoint) *)
+(** RFC 7748 Section 6.1: both private keys, each party's public key and the
+    shared secret (bytes of test/vectors/rfc/x25519-rfc7748.json) *)
+let alice_sk : scalar =
+  let l = [
+    0x77uy; 0x07uy; 0x6duy; 0x0auy; 0x73uy; 0x18uy; 0xa5uy; 0x7duy;
+    0x3cuy; 0x16uy; 0xc1uy; 0x72uy; 0x51uy; 0xb2uy; 0x66uy; 0x45uy;
+    0xdfuy; 0x4cuy; 0x2fuy; 0x87uy; 0xebuy; 0xc0uy; 0x99uy; 0x2auy;
+    0xb1uy; 0x77uy; 0xfbuy; 0xa5uy; 0x1duy; 0xb9uy; 0x2cuy; 0x2auy
+  ] in
+  assert_norm (List.Tot.length l = 32);
+  of_byte_list l
+
+let bob_sk : scalar =
+  let l = [
+    0x5duy; 0xabuy; 0x08uy; 0x7euy; 0x62uy; 0x4auy; 0x8auy; 0x4buy;
+    0x79uy; 0xe1uy; 0x7fuy; 0x8buy; 0x83uy; 0x80uy; 0x0euy; 0xe6uy;
+    0x6fuy; 0x3buy; 0xb1uy; 0x29uy; 0x26uy; 0x18uy; 0xb6uy; 0xfduy;
+    0x1cuy; 0x2fuy; 0x8buy; 0x27uy; 0xffuy; 0x88uy; 0xe0uy; 0xebuy
+  ] in
+  assert_norm (List.Tot.length l = 32);
+  of_byte_list l
+
+let alice_pk : coordinate =
+  let l = [
+    0x85uy; 0x20uy; 0xf0uy; 0x09uy; 0x89uy; 0x30uy; 0xa7uy; 0x54uy;
+    0x74uy; 0x8buy; 0x7duy; 0xdcuy; 0xb4uy; 0x3euy; 0xf7uy; 0x5auy;
+    0x0duy; 0xbfuy; 0x3auy; 0x0duy; 0x26uy; 0x38uy; 0x1auy; 0xf4uy;
+    0xebuy; 0xa4uy; 0xa9uy; 0x8euy; 0xaauy; 0x9buy; 0x4euy; 0x6auy
+  ] in
+  assert_norm (List.Tot.length l = 32);
+  of_byte_list l
+
+let bob_pk : coordinate =
+  let l = [
+    0xdeuy; 0x9euy; 0xdbuy; 0x7duy; 0x7buy; 0x7duy; 0xc1uy; 0xb4uy;
+    0xd3uy; 0x5buy; 0x61uy; 0xc2uy; 0xecuy; 0xe4uy; 0x35uy; 0x37uy;
+    0x3fuy; 0x83uy; 0x43uy; 0xc8uy; 0x5buy; 0x78uy; 0x67uy; 0x4duy;
+    0xaduy; 0xfcuy; 0x7euy; 0x14uy; 0x6fuy; 0x88uy; 0x2buy; 0x4fuy
+  ] in
+  assert_norm (List.Tot.length l = 32);
+  of_byte_list l
+
 let kat_shared_secret : coordinate =
   let l = [
     0x4auy; 0x5duy; 0x9duy; 0x5buy; 0xa4uy; 0xceuy; 0x2duy; 0xe1uy;
@@ -1433,21 +1448,19 @@ let kat_shared_secret : coordinate =
   of_byte_list l
 
 (** KAT: Alice and Bob derive the same shared secret.
-    alice_shared = x25519(alice_sk, bob_pk)
-    bob_shared   = x25519(bob_sk, alice_pk)
-    alice_shared == bob_shared == kat_shared_secret *)
+    x25519(alice_sk, bob_pk) == x25519(bob_sk, alice_pk) == kat_shared_secret *)
 val x25519_kat_shared_secret_alice : unit
-    -> Lemma (x25519 kat1_scalar kat2_expected == kat_shared_secret)
+    -> Lemma (x25519 alice_sk bob_pk == kat_shared_secret)
 #push-options "--z3rlimit 80000 --fuel 0 --ifuel 0"
 let x25519_kat_shared_secret_alice () =
-  assert_norm (x25519 kat1_scalar kat2_expected == kat_shared_secret)
+  assert_norm (x25519 alice_sk bob_pk == kat_shared_secret)
 #pop-options
 
 val x25519_kat_shared_secret_bob : unit
-    -> Lemma (x25519 kat2_scalar kat1_expected == kat_shared_secret)
+    -> Lemma (x25519 bob_sk alice_pk == kat_shared_secret)
 #push-options "--z3rlimit 80000 --fuel 0 --ifuel 0"
 let x25519_kat_shared_secret_bob () =
-  assert_norm (x25519 kat2_scalar kat1_expected == kat_shared_secret)
+  assert_norm (x25519 bob_sk alice_pk == kat_shared_secret)
 #pop-options
 
 (** -------------------------------------------------------------------- **)

@@ -148,7 +148,7 @@ let fwd_butterfly (f : poly) (j : nat) (len : nat) (z : nat) : poly =
 
 (** Apply forward butterflies to positions start..start+len-1 paired with
     start+len..start+2*len-1.  remaining counts down from len to 0. *)
-let rec fwd_group (f : poly) (start : nat) (len : nat) (z : nat) (remaining : nat)
+let rec fwd_group (f : poly) (start : nat) (len : nat) (z : nat) (remaining : nat{remaining <= len})
     : Tot poly (decreases remaining) =
   if remaining = 0 then f
   else
@@ -160,7 +160,7 @@ let rec fwd_group (f : poly) (start : nat) (len : nat) (z : nat) (remaining : na
     n_groups = n / (2*len). remaining_groups counts down. *)
 let rec fwd_groups (f : poly) (len : nat{len > 0}) (k : nat{k < 128}) (start : nat)
     (remaining_groups : nat{remaining_groups + (start / (2 * len)) <= mlkem_n / (2 * len)})
-    : Tot (poly * nat) (decreases remaining_groups) =
+    : Tot (poly & nat) (decreases remaining_groups) =
   if remaining_groups = 0 then (f, k)
   else if start >= mlkem_n then (f, k)
   else
@@ -172,7 +172,7 @@ let rec fwd_groups (f : poly) (len : nat{len > 0}) (k : nat{k < 128}) (start : n
 
 (** One forward NTT layer at a given len. Returns (updated poly, new k). *)
 let ntt_fwd_layer (f : poly) (len : pos{len <= 128}) (k : nat{k < 128})
-    : Tot (poly * nat) =
+    : Tot (poly & nat) =
   let n_groups = mlkem_n / (2 * len) in
   (* n_groups is always at most 64 for valid len values *)
   let _ = assert_norm (128 / (2 * 1) = 64) in  (* sanity: max groups *)
@@ -191,13 +191,18 @@ let ntt_fwd_layer (f : poly) (len : pos{len <= 128}) (k : nat{k < 128})
     Total groups: 1+2+4+8+16+32+64 = 127 = k advances from 1 to 127 *)
 val ntt : poly -> Tot poly
 let ntt f =
-  let (f1, k1) = ntt_fwd_layer f 128 1 in
-  let (f2, k2) = ntt_fwd_layer f1 64  k1 in
-  let (f3, k3) = ntt_fwd_layer f2 32  k2 in
-  let (f4, k4) = ntt_fwd_layer f3 16  k3 in
-  let (f5, k5) = ntt_fwd_layer f4 8   k4 in
-  let (f6, k6) = ntt_fwd_layer f5 4   k5 in
-  let (f7, _)  = ntt_fwd_layer f6 2   k6 in
+  (* k is the running group counter of FIPS 203 Alg 9; each layer of 2^i groups
+     starts at k = 2^i (1,2,4,...,64), written out so that k < 128 is evident
+     (threading the returned k loses that bound: ntt_fwd_layer's result is
+     unrefined). Same values the threaded k takes; computed equal to the CRT
+     definition of the NTT in a Python port (2026-12-23). *)
+  let (f1, _) = ntt_fwd_layer f  128 1  in
+  let (f2, _) = ntt_fwd_layer f1 64  2  in
+  let (f3, _) = ntt_fwd_layer f2 32  4  in
+  let (f4, _) = ntt_fwd_layer f3 16  8  in
+  let (f5, _) = ntt_fwd_layer f4 8   16 in
+  let (f6, _) = ntt_fwd_layer f5 4   32 in
+  let (f7, _) = ntt_fwd_layer f6 2   64 in
   f7
 
 (** -------------------------------------------------------------------- **)
@@ -230,7 +235,7 @@ let inv_butterfly (f : poly) (j : nat) (len : nat) (z : nat) : poly =
   else f
 
 (** Apply inverse butterflies to one group, stepping down from remaining to 0. *)
-let rec inv_group (f : poly) (start : nat) (len : nat) (z : nat) (remaining : nat)
+let rec inv_group (f : poly) (start : nat) (len : nat) (z : nat) (remaining : nat{remaining <= len})
     : Tot poly (decreases remaining) =
   if remaining = 0 then f
   else
@@ -239,54 +244,58 @@ let rec inv_group (f : poly) (start : nat) (len : nat) (z : nat) (remaining : na
     inv_group f' start len z (remaining - 1)
 
 (** Process all groups at a given len, stepping k down. *)
-let rec inv_groups (f : poly) (len : nat{len > 0}) (k : nat) (start : nat)
+let rec inv_groups (f : poly) (len : nat{len > 0}) (k : nat{k < 128}) (start : nat)
     (remaining_groups : nat)
-    : Tot (poly * nat) (decreases remaining_groups) =
+    : Tot (poly & nat) (decreases remaining_groups) =
   if remaining_groups = 0 then (f, k)
   else if start >= mlkem_n then (f, k)
   else if k = 0 then (f, k)
   else
-    let z = zeta_of (k - 1) in
+    (* FIPS 203 Alg 10: z = zeta^BitRev7(k) for k = 127 down to 1; was zeta_of (k - 1),
+       an off-by-one found 2026-12-23 by computation (see NOT PROVED note at ntt below). *)
+    let z = zeta_of k in
     let f' = inv_group f start len z len in
     inv_groups f' len (k - 1) (start + 2 * len) (remaining_groups - 1)
 
 (** One inverse NTT layer at a given len. Returns (updated poly, new k). *)
-let ntt_inv_layer (f : poly) (len : pos{len <= 128}) (k : nat)
-    : Tot (poly * nat) =
+let ntt_inv_layer (f : poly) (len : pos{len <= 128}) (k : nat{k < 128})
+    : Tot (poly & nat) =
   let n_groups = mlkem_n / (2 * len) in
   inv_groups f len k 0 n_groups
 
 (** Scale all coefficients by n_inv mod q (final step of inverse NTT). *)
 let ntt_scale (f : poly) : poly =
-  Seq.init mlkem_n (fun i -> (Seq.index f i * n_inv) % mlkem_q)
+  Seq.init #nat mlkem_n (fun i -> (Seq.index f i * n_inv) % mlkem_q)
 
 (** Inverse NTT: 7 layers in reverse order, then scale. *)
 val inv_ntt : poly -> Tot poly
 let inv_ntt f =
-  let (f1, k1) = ntt_inv_layer f 2   127 in
-  let (f2, k2) = ntt_inv_layer f1 4   k1 in
-  let (f3, k3) = ntt_inv_layer f2 8   k2 in
-  let (f4, k4) = ntt_inv_layer f3 16  k3 in
-  let (f5, k5) = ntt_inv_layer f4 32  k4 in
-  let (f6, k6) = ntt_inv_layer f5 64  k5 in
-  let (f7, _)  = ntt_inv_layer f6 128 k6 in
+  (* k counts down from 127 (FIPS 203 Alg 10); the layer of 2^i groups starts at
+     k = 2^(i+1) - 1 (127, 63, 31, ..., 1), written out so that k < 128 is evident
+     (the result k of a layer is unrefined). Same values as the threaded k. *)
+  let (f1, _) = ntt_inv_layer f  2   127 in
+  let (f2, _) = ntt_inv_layer f1 4   63  in
+  let (f3, _) = ntt_inv_layer f2 8   31  in
+  let (f4, _) = ntt_inv_layer f3 16  15  in
+  let (f5, _) = ntt_inv_layer f4 32  7   in
+  let (f6, _) = ntt_inv_layer f5 64  3   in
+  let (f7, _) = ntt_inv_layer f6 128 1   in
   ntt_scale f7
 
-(** NTT roundtrip property (not trivial — requires proof of NTT correctness
-    over Z_q; stated as a lemma to be proved in M37.6 via F* verification) *)
-val ntt_roundtrip : f:poly
-    -> Lemma (inv_ntt (ntt f) == f)
-    [SMTPat (ntt f)]
-let ntt_roundtrip f =
-  (* AUDIT NOTE: in-body assumption, ledger MK-B1 (ASSUMPTIONS.md). *)
-  assume (inv_ntt (ntt f) == f)
-  (* TODO M37.6: Replace assume with machine-checked proof.
-     The roundtrip follows from:
-     (1) NTT is a bijection on Z_q^256 (invertible linear map)
-     (2) inv_ntt is the left inverse of ntt
-     Proof requires algebraic reasoning about the zeta_of table:
-     specifically that zeta_of and bit_rev7 produce the correct
-     permutation of 17^k values for the Cooley-Tukey / Gentleman-Sande pairing. *)
+(** NOT PROVED (L22-11, ledger MK-B1 corrected): the lemma
+      forall f. (forall i. index f i < mlkem_q) ==> inv_ntt (ntt f) == f
+    (it carried [SMTPat (ntt f)] and an in-body assume, so it entered every
+    query that mentions ntt) is removed. As stated without the bound it is
+    false: inv_ntt ends in ntt_scale, which reduces mod q, so f[0] = q is a
+    counterexample (computed). With the bound it was also false in this module
+    until 2026-12-23: inv_groups used zeta_of (k - 1) where FIPS 203 Alg 10 (and
+    src/UmbraVox/Crypto/MLKEM.hs invNttLoop) use zeta_of k; computed by a Python
+    port (build/test-tmp/agents/ntt_check.py): 254 of 256 unit vectors failed.
+    With zeta_of k the round trip was computed true on all 256 unit vectors and
+    50 random reduced polynomials, and ntt is linear mod q (computed on 20 random
+    pairs; linear by construction). That is a computation, not a proof. The
+    runtime code and the Haskell reference were not affected. A proof of the
+    round trip is post-MVP work (TODO). *)
 
 (** -------------------------------------------------------------------- **)
 (** Base case multiplication (FIPS 203 Algorithm 11)                     **)
@@ -298,7 +307,7 @@ let ntt_roundtrip f =
 (** -------------------------------------------------------------------- **)
 
 (** Base-case multiply for a single degree-1 pair with zeta (one direction) *)
-let basemul_pair (a0 a1 b0 b1 gamma : nat) : nat * nat =
+let basemul_pair (a0 a1 b0 b1 gamma : nat) : nat & nat =
   let c0 = (a0 * b0 + a1 * b1 * gamma) % mlkem_q in
   let c1 = (a0 * b1 + a1 * b0) % mlkem_q in
   (c0, c1)
@@ -307,7 +316,7 @@ let basemul_pair (a0 a1 b0 b1 gamma : nat) : nat * nat =
     Pairs: (4i, 4i+1) with gamma = zeta_of(64+i); (4i+2, 4i+3) with -gamma *)
 val basemul : poly -> poly -> Tot poly
 let basemul a_hat b_hat =
-  Seq.init mlkem_n (fun idx ->
+  Seq.init #nat mlkem_n (fun idx ->
     let i = idx / 4 in       (* pair index 0..63 *)
     let r = idx % 4 in       (* position within pair 0..3 *)
     let gamma1 = zeta_of (64 + i) in
@@ -361,7 +370,7 @@ let cbd_coeff (eta : nat{eta > 0}) (bs : seq UInt8.t) (i : nat{i < mlkem_n}) : n
 
 val cbd : eta:nat{eta > 0} -> seed:seq UInt8.t -> Tot poly
 let cbd eta seed =
-  Seq.init mlkem_n (fun i -> cbd_coeff eta seed i)
+  Seq.init #nat mlkem_n (fun i -> cbd_coeff eta seed i)
 
 (** CBD coefficients represent values in [-eta, eta]; after mod_q they
     lie in [0, q) and the "negative" values are [q-eta, q-1]. *)
@@ -389,7 +398,7 @@ assume val sha3_256 : seed:seq UInt8.t -> Tot (bs:seq UInt8.t{Seq.length bs = 32
 assume val sha3_512 : seed:seq UInt8.t -> Tot (bs:seq UInt8.t{Seq.length bs = 64})
 
 (** Extract 12-bit sample from three bytes at a given position. *)
-let sample12 (bs : seq UInt8.t) (pos : nat) : nat * nat =
+let sample12 (bs : seq UInt8.t) (pos : nat) : nat & nat =
   if pos + 2 < Seq.length bs then
     let b0 = UInt8.v (Seq.index bs pos) in
     let b1 = UInt8.v (Seq.index bs (pos + 1)) in
@@ -425,11 +434,11 @@ val sample_ntt : seed:seq UInt8.t -> Tot poly
 let sample_ntt seed =
   let stream = shake128 seed 840 in
   let samples = reject_sample stream 0 mlkem_n [] in
-  let padded = List.Tot.append samples (List.Tot.replicateT mlkem_n 0) in
-  Seq.init mlkem_n (fun i ->
-    if i < List.Tot.length samples then
-      List.Tot.index (List.Tot.rev samples) i
-    else 0)
+  (* rs is List.Tot.rev samples, bound once so that the bound check of
+     List.Tot.index is against its own length (same function as before). *)
+  let rs = List.Tot.rev samples in
+  Seq.init #nat mlkem_n (fun i ->
+    if i < List.Tot.length rs then List.Tot.index rs i else 0)
 
 (** -------------------------------------------------------------------- **)
 (** Compress / Decompress — FIPS 203 Section 4.2.1                       **)
@@ -460,23 +469,32 @@ assume val byte_decode : d:nat{d > 0 && d <= 12} -> bs:seq UInt8.t{Seq.length bs
 type poly_vec = v:seq poly{Seq.length v = mlkem_k}
 type poly_mat = m:seq poly_vec{Seq.length m = mlkem_k}
 
+(** Left fold over a sequence (FStar.Seq has no fold_left): f (... (f acc s[0]) ...) s[n-1]. *)
+let rec seq_fold_left (#a #b : Type) (f : b -> a -> Tot b) (acc : b) (s : seq a)
+    : Tot b (decreases (Seq.length s)) =
+  if Seq.length s = 0 then acc
+  else seq_fold_left f (f acc (Seq.index s 0)) (Seq.slice s 1 (Seq.length s))
+
+(** An index into a vector of mlkem_k polynomials *)
+type kidx = j:nat{j < mlkem_k}
+
 (** Matrix-vector multiplication in NTT domain *)
 val mat_vec_mul : poly_mat -> poly_vec -> bool -> Tot poly_vec
 let mat_vec_mul a s transposed =
-  Seq.init mlkem_k (fun i ->
+  Seq.init #poly mlkem_k (fun i ->
     let row = if transposed
-              then Seq.init mlkem_k (fun j -> Seq.index (Seq.index a j) i)
+              then Seq.init #poly mlkem_k (fun j -> Seq.index (Seq.index a j) i)
               else Seq.index a i in
-    Seq.init mlkem_n (fun coeff ->
-      let sum = Seq.fold_left (fun acc j ->
+    Seq.init #nat mlkem_n (fun coeff ->
+      let sum = seq_fold_left #kidx #nat (fun acc j ->
         (acc + Seq.index (basemul (Seq.index row j) (Seq.index s j)) coeff)
-        % mlkem_q) 0 (Seq.init mlkem_k (fun j -> j)) in
+        % mlkem_q) 0 (Seq.init #kidx mlkem_k (fun j -> j)) in
       sum))
 
 (** Polynomial vector addition *)
 let vec_add (a b : poly_vec) : poly_vec =
-  Seq.init mlkem_k (fun i ->
-    Seq.init mlkem_n (fun j ->
+  Seq.init #poly mlkem_k (fun i ->
+    Seq.init #nat mlkem_n (fun j ->
       (Seq.index (Seq.index a i) j + Seq.index (Seq.index b i) j) % mlkem_q))
 
 (** -------------------------------------------------------------------- **)
@@ -485,42 +503,50 @@ let vec_add (a b : poly_vec) : poly_vec =
 
 (** Expand seed to matrix A (Algorithm 12, step: XOF(rho, i, j)) *)
 let expand_a (rho : seq UInt8.t{Seq.length rho = 32}) : poly_mat =
-  Seq.init mlkem_k (fun i ->
-    Seq.init mlkem_k (fun j ->
+  Seq.init #poly_vec mlkem_k (fun i ->
+    Seq.init #poly mlkem_k (fun j ->
       let seed_ij = Seq.append rho (Seq.create 2 (UInt8.uint_to_t 0)) in
       (* In practice: seed_ij = rho || byte(j) || byte(i) *)
       sample_ntt seed_ij))
 
 (** K-PKE key generation (FIPS 203 Algorithm 12) *)
-val kpke_keygen : d:seq UInt8.t{Seq.length d = 32}
-    -> Tot (ek:seq UInt8.t{Seq.length ek = encap_key_size - 32}
-           * dk:seq UInt8.t{Seq.length dk = decap_key_size - 2400 + 384 * mlkem_k + 32})
+(* L22-11 correction, 2026-12-23: the lengths here were swapped and false (ek was declared
+   encap_key_size - 32 = 1152 and dk 1184; the body builds ek of 384*k + 32 = 1184 bytes and dk of
+   384*k = 1152, as FIPS 203 Alg 13 gives). Stated now with the true lengths. *)
+type kpke_ek = ek:seq UInt8.t{Seq.length ek = encap_key_size}
+type kpke_dk = dk:seq UInt8.t{Seq.length dk = 384 * mlkem_k}
+
+(** ByteEncode_12 of each polynomial of a vector, concatenated (384 bytes each, k = 3). *)
+let encode_vec12 (v : poly_vec) : s:seq UInt8.t{Seq.length s = 384 * mlkem_k} =
+  Seq.append (Seq.append (byte_encode 12 (Seq.index v 0)) (byte_encode 12 (Seq.index v 1)))
+             (byte_encode 12 (Seq.index v 2))
+
+val kpke_keygen : d:seq UInt8.t{Seq.length d = 32} -> Tot (kpke_ek & kpke_dk)
 let kpke_keygen d =
   (* ρ || σ = G(d || k), G = SHA3-512 *)
-  let g_input = Seq.append d (Seq.create 1 (UInt8.uint_to_t (UInt8.uint_to_t mlkem_k).v)) in
+  let g_input = Seq.append d (Seq.create 1 (UInt8.uint_to_t mlkem_k)) in
   let g_out = sha3_512 g_input in
   let rho = Seq.slice g_out 0 32 in
   let sigma = Seq.slice g_out 32 64 in
   (* Generate s, e from CBD(PRF(sigma, N)) *)
-  let s : poly_vec = Seq.init mlkem_k (fun i ->
-    cbd mlkem_eta1 (shake256 (Seq.append sigma (Seq.create 1 (UInt8.uint_to_t (UInt8.uint_to_t i).v))) (64 * mlkem_eta1))) in
-  let e : poly_vec = Seq.init mlkem_k (fun i ->
-    cbd mlkem_eta1 (shake256 (Seq.append sigma (Seq.create 1 (UInt8.uint_to_t (UInt8.uint_to_t (mlkem_k + i)).v))) (64 * mlkem_eta1))) in
+  let s : poly_vec = Seq.init #poly mlkem_k (fun i ->
+    cbd mlkem_eta1 (shake256 (Seq.append sigma (Seq.create 1 (UInt8.uint_to_t i))) (64 * mlkem_eta1))) in
+  let e : poly_vec = Seq.init #poly mlkem_k (fun i ->
+    cbd mlkem_eta1 (shake256 (Seq.append sigma (Seq.create 1 (UInt8.uint_to_t (mlkem_k + i)))) (64 * mlkem_eta1))) in
   (* Compute s_hat = NTT(s) *)
-  let s_hat : poly_vec = Seq.init mlkem_k (fun i -> ntt (Seq.index s i)) in
+  let s_hat : poly_vec = Seq.init #poly mlkem_k (fun i -> ntt (Seq.index s i)) in
   (* Expand A from rho *)
   let a_hat = expand_a rho in
   (* t_hat = A*s_hat + e *)
   let as_hat = mat_vec_mul a_hat s_hat false in
-  let t_hat : poly_vec = Seq.init mlkem_k (fun i ->
-    Seq.init mlkem_n (fun j ->
-      (Seq.index (Seq.index as_hat i) j + Seq.index (Seq.index (Seq.init mlkem_k (fun k -> ntt (Seq.index e k))) i) j) % mlkem_q)) in
+  let t_hat : poly_vec = Seq.init #poly mlkem_k (fun i ->
+    Seq.init #nat mlkem_n (fun j ->
+      (Seq.index (Seq.index as_hat i) j
+       + Seq.index (Seq.index (Seq.init #poly mlkem_k (fun k -> ntt (Seq.index e k))) i) j) % mlkem_q)) in
   (* ek = ByteEncode_12(t_hat) || rho *)
-  let ek_body = Seq.init mlkem_k (fun i -> byte_encode 12 (Seq.index t_hat i)) in
-  let ek = Seq.fold_left Seq.append rho ek_body in
+  let ek = Seq.append (encode_vec12 t_hat) rho in
   (* dk = ByteEncode_12(s_hat) *)
-  let dk = Seq.fold_left Seq.append (Seq.create 0 (UInt8.uint_to_t 0))
-           (Seq.init mlkem_k (fun i -> byte_encode 12 (Seq.index s_hat i))) in
+  let dk = encode_vec12 s_hat in
   (ek, dk)
 
 (** -------------------------------------------------------------------- **)
@@ -547,12 +573,12 @@ type mlkem_ss = s:seq UInt8.t{Seq.length s = 32}
 
 (** ML-KEM-768 key generation (FIPS 203 Algorithm 15).
     Seed = d || z where d, z are 32-byte seeds. *)
-assume val mlkem_keygen : seed:mlkem_keygen_seed -> Tot (mlkem_ek * mlkem_dk)
+assume val mlkem_keygen : seed:mlkem_keygen_seed -> Tot (mlkem_ek & mlkem_dk)
 
 (** ML-KEM-768 encapsulation (FIPS 203 Algorithm 16).
     Encapsulates a random shared secret using the encapsulation key. *)
 assume val mlkem_encaps : ek:mlkem_ek -> randomness:seq UInt8.t{Seq.length randomness = 32}
-    -> Tot (mlkem_ss * mlkem_ct)
+    -> Tot (mlkem_ss & mlkem_ct)
 
 (** ML-KEM-768 decapsulation (FIPS 203 Algorithm 17).
     Recovers the shared secret from a ciphertext and decapsulation key.
@@ -567,26 +593,10 @@ assume val mlkem_decaps : dk:mlkem_dk -> ct:mlkem_ct -> Tot mlkem_ss
 (** same shared secret.                                                   **)
 (** -------------------------------------------------------------------- **)
 
-(** Correctness: mlkem_decaps(dk, ct) = ss when (ss, ct) = mlkem_encaps(ek, r)
-    and (ek, dk) = mlkem_keygen(seed).
-    Stated as a lemma; proof pending ML-KEM formal verification (M36B.11). *)
-val mlkem_correctness :
-    seed:mlkem_keygen_seed -> r:seq UInt8.t{Seq.length r = 32}
-    -> Lemma (
-        let (ek, dk) = mlkem_keygen seed in
-        let (ss_enc, ct) = mlkem_encaps ek r in
-        let ss_dec = mlkem_decaps dk ct in
-        ss_enc == ss_dec)
-let mlkem_correctness seed r =
-  (* AUDIT NOTE: in-body assumption, ledger MK-B2 (ASSUMPTIONS.md); it ignores
-     the decryption-failure probability and must be restated before MK-007..009. *)
-  assume (
-    let (ek, dk) = mlkem_keygen seed in
-    let (ss_enc, ct) = mlkem_encaps ek r in
-    let ss_dec = mlkem_decaps dk ct in
-    ss_enc == ss_dec)
-  (* TODO M36B.11: Replace assume with machine-checked proof.
-     Correctness follows from:
-     1. NTT/inv_ntt roundtrip (ntt_roundtrip)
-     2. K-PKE correctness: kpke_decrypt(kpke_encrypt(m, ek, r), dk) = m
-     3. FO transform correctness: if re-encryption check passes, decapsulation succeeds *)
+(** NOT PROVED (L22-11): the lemma "mlkem_decaps dk ct == ss for every seed and
+    randomness" (ledger MK-B2) is removed. It was an in-body assume, it is not
+    true of real ML-KEM-768 (FIPS 203 gives a decryption-failure probability of
+    about 2^-164, a property cited from FIPS 203), and over the uninterpreted
+    mlkem_keygen/encaps/decaps above it says nothing. The FIPS 203 failure bound
+    is a cited property of the standard and is not proved here. No other lemma
+    in this module used it. *)

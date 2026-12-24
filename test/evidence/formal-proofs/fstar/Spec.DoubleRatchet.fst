@@ -4,8 +4,9 @@
  * MODELING LIMITATION: hmac_sha256 is a constant-zero stub. KDF outputs are
  * deterministic constants, not real PRF outputs.  Forward secrecy proofs are
  * structural (counter monotonicity), not computational (one-wayness).
- * 2 assume vals: hmac_non_fixpoint, hmac_collision_resistance — these are
- * genuine crypto hardness assumptions that CANNOT be satisfied by the stub.
+ * No assume val.  That HMAC(ck, 0x02) differs from ck and from HMAC(ck, 0x01)
+ * is not proved: it is false for the stub and, as a universal statement, a
+ * computational claim.
  *
  * This module specifies the Double Ratchet Algorithm for forward-secure
  * end-to-end encrypted messaging.  It mirrors the Haskell implementation
@@ -101,8 +102,8 @@ let kdf_ck_length_lemma ck = ()
     feeds the current chain key through HMAC-SHA256 with constant input 0x02,
     producing a deterministic but one-way chain.
 
-    The cryptographic non-fixpoint property (HMAC(ck, 0x02) != ck) is
-    captured separately as an assume val axiom below. *)
+    The cryptographic non-fixpoint property (HMAC(ck, 0x02) != ck) is not
+    proved (L22-11). *)
 val kdf_ck_distinct_lemma :
     ck:seq UInt8.t{Seq.length ck = chain_key_size}
     -> Lemma (let (ck1, mk1) = kdf_ck ck in
@@ -110,24 +111,13 @@ val kdf_ck_distinct_lemma :
               ck1 == hmac_sha256 ck (Seq.create 1 0x02uy))
 let kdf_ck_distinct_lemma ck = ()
 
-(* ASSUME JUSTIFICATION: hmac_non_fixpoint
-   Category: Cryptographic assumption
-   Reference: RFC 2104 (HMAC); Bellare et al., "Keying Hash Functions for Message Authentication" (1996)
-   Status: Standard cryptographic assumption, not provable in F*.
-   HMAC-SHA256 as a PRF has negligible probability of being a fixpoint on any input.
-   Discharging this would require a concrete HMAC model and SHA-256 collision resistance. *)
-assume val hmac_non_fixpoint :
-    ck:seq UInt8.t{Seq.length ck = chain_key_size}
-    -> Lemma (hmac_sha256 ck (Seq.create 1 0x02uy) =!= ck)
-
 (** Chain key / message key independence: structural proof that kdf_ck
     derives the chain key and message key from distinct HMAC inputs.
     The chain key uses constant 0x02; the message key uses constant 0x01.
     Input separation is the structural guarantee; collision resistance
     of HMAC-SHA256 elevates this to key independence.
 
-    The cryptographic distinct-output property is captured as an
-    assume val axiom below. *)
+    That the two outputs differ is not proved (L22-11). *)
 val kdf_ck_independence_lemma :
     ck:seq UInt8.t{Seq.length ck = chain_key_size}
     -> Lemma (let (ck', mk) = kdf_ck ck in
@@ -142,17 +132,6 @@ let kdf_ck_independence_lemma ck =
   assert (Seq.index (Seq.create 1 0x01uy) 0 == 0x01uy);
   assert (Seq.index (Seq.create 1 0x02uy) 0 == 0x02uy);
   assert (Seq.create 1 0x01uy =!= Seq.create 1 0x02uy)
-
-(* ASSUME JUSTIFICATION: hmac_collision_resistance
-   Category: Cryptographic assumption
-   Reference: RFC 2104 (HMAC); NIST FIPS 180-4 (SHA-256)
-   Status: Standard cryptographic assumption, not provable in F*.
-   HMAC-SHA256 collision resistance ensures distinct inputs (0x01 vs 0x02) under the
-   same key produce distinct outputs; a collision would break the underlying hash function. *)
-assume val hmac_collision_resistance :
-    ck:seq UInt8.t{Seq.length ck = chain_key_size}
-    -> Lemma (hmac_sha256 ck (Seq.create 1 0x01uy) =!=
-              hmac_sha256 ck (Seq.create 1 0x02uy))
 
 (** -------------------------------------------------------------------- **)
 (** DH Ratchet: KDF_RK                                                   **)

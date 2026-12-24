@@ -2219,6 +2219,9 @@ See: doc/IMPLEMENTATION-PLAN.md, doc/PROJECT-CHARTER.md
 [ ] PHASE 5: Advanced Primitives (dev VM, after Phase 4 complete)
   [ ] M36B.10 AES-256-GCM: Vale evaluation + Impl.AES256GCM.Low.fst → csrc/extracted/aes256gcm.c
   [ ] M36B.11 (after MVP, M36E.BF.17; T14) VRF: Impl.VRF.Low.fst composing Ed25519 + SHA-512 (HACL*'s until BF.10, T11) → csrc/extracted/vrf.c
+  [ ] M36B.11a (after MVP, with M36B.11; T14) Spec.VRF: replace the model by RFC 9381 ECVRF-EDWARDS25519-
+       SHA512-ELL2 (real encode_to_curve and nonce, sign s = k + c*x with U = sB - cY, cofactor in
+       proof_to_hash, subgroup checks of pk and Gamma, s < L); until then it is not evidence for the VRF
   [ ] M36B.12 (after MVP, M36E.BF.15; T13) ML-KEM-768: Impl.MLKEM768.Low.fst (blocked on M37) → csrc/extracted/mlkem768.c
        ASSURANCE_PENDING until this completes; 8-16 person-weeks, pioneering work
 

@@ -20,6 +20,18 @@ open Spec.Keccak.Permutation
 (** FIPS 202, Section 5.1 -- pad10*1 padding                             **)
 (** -------------------------------------------------------------------- **)
 
+(** The padded length, msg_len + rate - (msg_len % rate), is a multiple of rate.
+    Kept apart so that the nonlinear facts do not meet the sequence theory. *)
+#push-options "--fuel 0 --ifuel 0 --z3cliopt smt.arith.nl=false"
+private let pad_length_mod (msg_len:nat) (rate:pos)
+  : Lemma ((msg_len + (rate - msg_len % rate)) % rate = 0) =
+  let q = msg_len / rate in
+  FStar.Math.Lemmas.euclidean_division_definition msg_len rate;
+  FStar.Math.Lemmas.distributivity_add_left q 1 rate;
+  assert (msg_len + (rate - msg_len % rate) = (q + 1) * rate);
+  FStar.Math.Lemmas.multiple_modulo_lemma (q + 1) rate
+#pop-options
+
 (** Pad a message with domain suffix byte and pad10*1.
     Appends: suffix | 0x00...0x00 | 0x80
     such that the result length is a multiple of rate.
@@ -28,6 +40,7 @@ val pad10star1 : rate:nat{rate > 0}
               -> suffix:UInt8.t
               -> msg:seq UInt8.t
               -> Tot (padded:seq UInt8.t{Seq.length padded % rate = 0})
+#push-options "--fuel 0 --ifuel 0"
 let pad10star1 (rate : nat{rate > 0}) (suffix : UInt8.t) (msg : seq UInt8.t)
     : (padded:seq UInt8.t{Seq.length padded % rate = 0}) =
   let msg_len = Seq.length msg in
@@ -43,10 +56,11 @@ let pad10star1 (rate : nat{rate > 0}) (suffix : UInt8.t) (msg : seq UInt8.t)
           (Seq.append (Seq.create (pad_needed - 2) 0x00uy)
                       (Seq.create 1 0x80uy)))
   in
-  (* In both branches, |padded| = msg_len + pad_needed = msg_len + rate - (msg_len % rate)
-     = rate * ((msg_len / rate) + 1), which is divisible by rate.
-     Z3 can discharge this from the length arithmetic. *)
+  (* In both branches |padded| = msg_len + pad_needed, a fact about lengths only. *)
+  assert (Seq.length padded = msg_len + pad_needed);
+  pad_length_mod msg_len rate;
   padded
+#pop-options
 
 (** -------------------------------------------------------------------- **)
 (** Sponge construction: absorb phase                                    **)
@@ -103,6 +117,7 @@ let rec absorb_blocks (rate : nat{rate > 0 /\ rate <= 200})
     assert (offset + rate <= Seq.length padded);
     let block = Seq.slice padded offset (offset + rate) in
     Seq.lemma_len_slice padded offset (offset + rate);
+    FStar.Math.Lemmas.lemma_mod_plus offset 1 rate;   (* (offset + rate) % rate = 0 *)
     absorb_blocks rate (absorb_block rate st block) padded (offset + rate)
   )
 
@@ -193,6 +208,8 @@ val squeeze_length_lemma : rate:nat{rate > 0 /\ rate <= 200}
     -> remaining:nat
     -> Lemma (ensures (Seq.length (squeeze rate st remaining) = remaining))
              (decreases remaining)
+(* One unfolding of squeeze is all the proof needs; with more fuel Z3 unfolds the permutation. *)
+#push-options "--fuel 1 --ifuel 0"
 let rec squeeze_length_lemma rate st remaining =
   if remaining = 0 then ()
   else if remaining <= rate then
@@ -202,5 +219,7 @@ let rec squeeze_length_lemma rate st remaining =
     (* squeeze = Seq.append (state_to_bytes st rate) (squeeze rate st' (remaining - rate))
        Length = rate + (remaining - rate) = remaining. *)
     let st' = keccak_f1600 st in
-    squeeze_length_lemma rate st' (remaining - rate)
+    squeeze_length_lemma rate st' (remaining - rate);
+    Seq.lemma_len_append (state_to_bytes st rate) (squeeze rate st' (remaining - rate))
   )
+#pop-options

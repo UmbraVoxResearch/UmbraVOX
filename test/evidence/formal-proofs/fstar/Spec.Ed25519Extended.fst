@@ -158,56 +158,22 @@ let elligator2_hash input = point_identity (* structural stub *)
 (** Key invariants                                                       **)
 (** -------------------------------------------------------------------- **)
 
-(* ASSUME JUSTIFICATION: identity_neutral_add (EE-003)
-   Category: Algebraic property
-   Reference: RFC 8032; Hisil et al., "Twisted Edwards Curves Revisited" (2008)
-   Status: point_add is a structural stub returning point_identity for all inputs.
-   The intended algebraic property — identity is the neutral element for point addition —
-   is a standard group axiom for Ed25519 that holds for the real HWCD unified addition
-   formula but cannot be proved over the stub implementation (the stub makes the
-   statement false computationally). Becomes provable once point_add is fully specified
-   (M36B.8 / M37 Low* implementation). This replaces a prior admit() which was
-   syntactically equivalent but undocumented. *)
-assume val identity_neutral_add : p:ext_point
-    -> Lemma (point_add point_identity p == p)
+(** NOT PROVED (L22-11): that the identity is neutral for point_add.  point_add is a stub
+    here and the statement is false for it. *)
 
-(* ASSUME JUSTIFICATION: double_negate (EE-004)
-   Category: Field arithmetic property
-   Reference: GF(2^255-19) axioms; RFC 8032 §5.1.4
-   Status: point_negate is structurally implemented (not a stub), but F*/Z3 cannot
-   prove the double-negation identity -((-x mod p) mod p) = x via type-level
-   arithmetic on the 255-bit prime without explicit field-arithmetic lemmas.
-   The property holds by definition of GF(p) negation: -(-x) = x for all x in GF(p),
-   which is straightforward once modular field lemmas are in scope (see Ed25519Field.v
-   in Coq). Becomes provable with explicit F* field-arithmetic lemmas. This replaces
-   a prior admit() which was syntactically equivalent but undocumented. *)
-assume val double_negate : p:ext_point
+(** Negating twice gives the point back. *)
+val double_negate : p:ext_point
     -> Lemma (point_negate (point_negate p) == p)
+let double_negate p = ()
 
 (** Negation of identity is identity. *)
 val negate_identity : unit
     -> Lemma (point_negate point_identity == point_identity)
 let negate_identity () = ()
 
-(* ASSUME JUSTIFICATION: cofactor_clearing
-   Category: Algebraic property
-   Reference: RFC 8032 Section 5.1; Bernstein et al., "Twisted Edwards Curves" (2008)
-   Status: Standard algebraic property of Ed25519, not provable in F*.
-   Multiplying any point by the cofactor (8) projects it into the prime-order subgroup
-   of order q, so [q]([8]P) = identity. Requires a model of the Ed25519 group law. *)
-assume val cofactor_clearing : p:ext_point
-    -> Lemma (
-        let p8 = scalar_mult cofactor p in
-        scalar_mult group_order p8 == point_identity)
-
-(* ASSUME JUSTIFICATION: encode_decode_roundtrip
-   Category: Algebraic property
-   Reference: RFC 8032 Section 5.1.2-5.1.3
-   Status: Standard encoding property, not provable in F* without concrete field arithmetic.
-   Point compression and decompression are inverses for valid on-curve points; proving
-   this requires square-root recovery in GF(2^255-19) which is beyond Z3's capacity. *)
-assume val encode_decode_roundtrip : p:ext_point
-    -> Lemma (decode_point (encode_point p) == Some p)
+(** NOT PROVED (L22-11): cofactor clearing and the point encode/decode round trip.  All of
+    scalar_mult, encode_point and decode_point are stubs here: the first held
+    only through the stub, the second is false for it. *)
 
 (** -------------------------------------------------------------------- **)
 (** Correspondence to Haskell implementation                             **)

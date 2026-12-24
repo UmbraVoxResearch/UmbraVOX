@@ -597,7 +597,7 @@ testRunBoundedMissingCommand = do
 testCountAssumesKnownFile :: IO Bool
 testCountAssumesKnownFile = do
     n <- countAssumes (fstarDir ++ "/Spec.Ed25519.fst")
-    assertEq "countAssumes Spec.Ed25519 == 25" 25 n
+    assertEq "countAssumes Spec.Ed25519 == 24" 24 n
 
 testCountAssumesNonexistent :: IO Bool
 testCountAssumesNonexistent = do

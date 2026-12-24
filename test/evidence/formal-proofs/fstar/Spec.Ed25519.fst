@@ -1391,6 +1391,170 @@ let point_add_identity_left p =
     tactic for F* (akin to Coq's ring/field), or (b) a verified external
     oracle that performs the polynomial identity check and produces a
     certificate checkable by F*'s type system.  Neither currently exists. *)
+(** The identity point is on the curve in extended coordinates.
+    (0, 1, 1, 0): Z=1 > 0, T*Z = 0*1 = 0 = 0*1 = X*Y,
+    Y^2 - X^2 = 1 - 0 = 1, Z^2 + d*T^2 = 1 + d*0 = 1. *)
+val identity_on_curve_ext : unit
+    -> Lemma (on_curve_ext point_identity == true)
+let identity_on_curve_ext () =
+  assert_norm (on_curve_ext point_identity == true)
+
+(** The basepoint is on the curve in extended coordinates.
+    B = (Bx, By, 1, Bx*By): Z=1 > 0, T*Z = Bx*By*1 = Bx*By = X*Y,
+    and the projective curve equation Y^2 - X^2 = Z^2 + d*T^2 reduces
+    to the affine equation when Z=1, T=X*Y.
+
+    PROVED by assert_norm (same approach as basepoint_on_curve). *)
+val basepoint_on_curve_ext : unit
+    -> Lemma (on_curve_ext basepoint == true)
+#push-options "--fuel 300 --ifuel 100 --z3rlimit 600000"
+let basepoint_on_curve_ext () =
+  assert_norm (on_curve_ext basepoint == true)
+#pop-options
+
+(** CURVE-CLOSURE ASSUMPTION: HWCD unified addition preserves on_curve_ext.
+
+    Mathematical fact: The Hisil-Wong-Carter-Dawson 2008 unified addition
+    formulas are complete for the Ed25519 curve (a=-1, d non-square).
+    If both inputs satisfy the projective curve equation
+      Y^2 - X^2 = Z^2 + d*T^2, T*Z = X*Y, Z > 0
+    then the output does too.
+
+    Why Z3 cannot prove this:
+    - The output coordinates X3, Y3, Z3, T3 are degree-4 polynomials in
+      the input coordinates.  Verifying that Y3^2 - X3^2 = Z3^2 + d*T3^2
+      requires expanding a degree-8 polynomial identity modulo p.
+    - The T3*Z3 = X3*Y3 constraint is degree-8 as well.
+    - Z3 > 0 requires showing F*G <> 0, which needs d being a non-square
+      (the completeness condition for the HWCD formulas on a=-1 curves).
+    - These identities are in the same complexity class as
+      point_add_congruence_right (already assumed).
+
+    External verification: Formally verified in multiple frameworks:
+    - Coq (fiat-crypto project): complete addition for a=-1 twisted Edwards
+    - Sage/Magma: symbolic verification of the HWCD formulas
+    - Haskell quickcheck: exhaustively tested on small fields
+
+    Narrower than sign_then_verify: this is a pure algebraic closure property
+    of the addition formulas, independent of Ed25519 signing/verification.
+
+    Dependency chain: point_add_preserves_on_curve_ext <- {HWCD completeness,
+      d is non-square in GF(p)} *)
+(* ASSUME JUSTIFICATION: point_add_preserves_on_curve_ext
+   Category: Elliptic curve group law (Ed25519 / Curve25519)
+   External evidence: HWCD completeness proof (Hisil-Wong-Carter-Dawson 2008,
+     Section 3, Theorem 1): the unified addition formulas are complete and
+     closed for a=-1 twisted Edwards curves when d is a non-square in GF(p).
+     For Ed25519, d = -121665/121666 mod p is confirmed non-square by the
+     SafeCurves project and the original curve design (Bernstein et al. 2011).
+   Cross-ref: RFC 8032 Section 5.1, SafeCurves verification,
+     EFD (Explicit Formulas Database) entry for add-2008-hwcd
+   Status: Cannot be proved in F* without a complete field arithmetic model.
+   The extended twisted Edwards curve -x^2 + y^2 = 1 + d*x^2*y^2 with
+   d = -121665/121666 (mod p) forms a group under the HWCD addition law.
+   Closure (on_curve_ext output given on_curve_ext inputs) is a degree-8
+   polynomial identity verification in GF(p), requiring that
+   Y3^2 - X3^2 = Z3^2 + d*T3^2 and T3*Z3 = X3*Y3 hold symbolically;
+   this is beyond Z3's nonlinear arithmetic capacity.  Formally verified
+   in Coq/fiat-crypto and via Sage/Magma symbolic computation. *)
+assume val point_add_preserves_on_curve_ext :
+    p1:ext_point -> p2:ext_point
+    -> Lemma (requires on_curve_ext p1 == true /\ on_curve_ext p2 == true)
+             (ensures on_curve_ext (point_add p1 p2) == true)
+
+(** CURVE-CLOSURE ASSUMPTION: EFD dbl-2008-hwcd doubling preserves on_curve_ext.
+
+    Mathematical fact: The doubling formulas (A=X^2, B=Y^2, C=2Z^2,
+    E=(X+Y)^2-A-B, G=B-A, F=G-C, H=-A-B, output E*F, G*H, E*H, F*G)
+    preserve the projective curve equation for a=-1 twisted Edwards curves.
+
+    Same complexity class as point_add_preserves_on_curve_ext: degree-8
+    polynomial identity over GF(p), unreachable by Z3.
+
+    External verification: same as point_add (fiat-crypto, Sage/Magma).
+
+    Dependency chain: point_double_preserves_on_curve_ext <- {EFD completeness,
+      curve parameter constraints} *)
+(* ASSUME JUSTIFICATION: point_double_preserves_on_curve_ext
+   Category: Elliptic curve group law (Ed25519 / Curve25519)
+   External evidence: HWCD completeness proof (Hisil-Wong-Carter-Dawson 2008,
+     Section 4, doubling formulas dbl-2008-hwcd): the doubling formulas for
+     extended twisted Edwards coordinates are complete and closed for a=-1.
+     Verified by the EFD (Explicit Formulas Database) and SafeCurves project.
+     The Coq/fiat-crypto proof (Erbsen et al., IEEE S&P 2019) covers doubling
+     as a special case of the complete addition law.
+   Cross-ref: RFC 8032 Section 5.1, SafeCurves verification,
+     EFD entry for dbl-2008-hwcd
+   Status: Cannot be proved in F* without a complete field arithmetic model.
+   The extended twisted Edwards curve -x^2 + y^2 = 1 + d*x^2*y^2 with
+   d = -121665/121666 (mod p) forms a group under the HWCD addition law.
+   Closure under doubling is a degree-8 polynomial identity (Y3^2 - X3^2 =
+   Z3^2 + d*T3^2, T3*Z3 = X3*Y3) in the output of the dbl-2008-hwcd
+   formulas, with the same complexity as point_add_preserves_on_curve_ext.
+   Formally verified in Coq/fiat-crypto and via Sage/Magma. *)
+assume val point_double_preserves_on_curve_ext :
+    pt:ext_point
+    -> Lemma (requires on_curve_ext pt == true)
+             (ensures on_curve_ext (point_double pt) == true)
+
+(** Scalar multiplication preserves on_curve_ext.
+    Since scalar_mult is double-and-add starting from point_identity,
+    and both point_add and point_double preserve on_curve_ext, the result
+    is on-curve whenever the input is on-curve.
+
+    STRUCTURAL CONSEQUENCE of:
+    - identity_on_curve_ext (PROVED): accumulator starts on-curve
+    - point_double_preserves_on_curve_ext (ASSUMED): each doubling preserves
+    - point_add_preserves_on_curve_ext (ASSUMED): each addition preserves
+
+    The proof is immediate by induction on the bit-scan loop:
+      Base: i < 0, return acc (on-curve by invariant).
+      Step: doubled = point_double acc (on-curve by double_preserves).
+            If bit set: point_add doubled pt (on-curve by add_preserves).
+            Recurse with the new accumulator.
+
+    This is assumed because scalar_mult's inner loop is a local let-rec
+    binding, and F*'s type system does not allow stating a lemma directly
+    about a locally-bound recursive function.  The induction adds NO new
+    mathematical content beyond the two HWCD closure assumptions.
+
+    Dependency chain: scalar_mult_preserves_on_curve_ext <-
+      {identity_on_curve_ext (PROVED),
+       point_add_preserves_on_curve_ext (ASSUMED -- HWCD completeness),
+       point_double_preserves_on_curve_ext (ASSUMED -- EFD completeness)} *)
+(* ASSUME JUSTIFICATION: scalar_mult_preserves_on_curve_ext
+   Category: Elliptic curve group law (Ed25519 / Curve25519)
+   External evidence: HWCD completeness proof (Hisil-Wong-Carter-Dawson 2008)
+     for both addition and doubling closure; standard result: any finite
+     composition of curve-closure operations (add, double) beginning from an
+     on-curve point (the identity) yields an on-curve result, by induction.
+   Cross-ref: RFC 8032 Section 5.1, SafeCurves verification,
+     fiat-crypto Coq proof (Erbsen-Philipoom-Webster-Watt, IEEE S&P 2019)
+   Status: Cannot be proved in F* without a complete field arithmetic model.
+   The extended twisted Edwards curve -x^2 + y^2 = 1 + d*x^2*y^2 with
+   d = -121665/121666 (mod p) forms a group under the HWCD addition law.
+   This property is a structural consequence of point_add_preserves_on_curve_ext
+   and point_double_preserves_on_curve_ext (both assumed), plus
+   identity_on_curve_ext (proved).  The induction is mathematically trivial
+   but cannot be stated in F* because scalar_mult's inner loop is a locally-
+   bound recursive function not reachable by external lemmas.  No new
+   algebraic content beyond the two closure assumptions. *)
+assume val scalar_mult_preserves_on_curve_ext : n:nat -> pt:ext_point
+    -> Lemma (requires on_curve_ext pt == true)
+             (ensures on_curve_ext (scalar_mult n pt) == true)
+
+(** Corollary: [n]B is on the curve for any scalar n.
+    Direct from scalar_mult_preserves_on_curve_ext + basepoint_on_curve_ext.
+
+    PROVED (modulo point_add/double_preserves_on_curve_ext assumptions). *)
+val scalar_mult_basepoint_on_curve_ext : n:nat
+    -> Lemma (on_curve_ext (scalar_mult n basepoint) == true)
+#push-options "--fuel 0 --ifuel 0 --z3rlimit 300"
+let scalar_mult_basepoint_on_curve_ext n =
+  basepoint_on_curve_ext ();
+  scalar_mult_preserves_on_curve_ext n basepoint
+#pop-options
+
 (* ASSUME JUSTIFICATION: point_add_assoc
    Category: Elliptic curve group law (Ed25519 / Curve25519)
    External evidence: HWCD completeness proof (Hisil-Wong-Carter-Dawson 2008,
@@ -1406,8 +1570,9 @@ let point_add_identity_left p =
    reduction over GF(2^255-19).  Formally verified in Coq (fiat-crypto)
    and Isabelle/AFP using dedicated ring/field tactics. *)
 assume val point_add_assoc : p:ext_point -> q:ext_point -> r:ext_point
-    -> Lemma (encode_point (point_add (point_add p q) r) ==
-              encode_point (point_add p (point_add q r)))
+    -> Lemma (requires on_curve_ext p == true /\ on_curve_ext q == true /\ on_curve_ext r == true)
+             (ensures encode_point (point_add (point_add p q) r) ==
+                      encode_point (point_add p (point_add q r)))
 
 (** Helper: negation cancels in products: fmul (fsub 0 a) (fsub 0 b) == fmul a b.
     Proof: (-a)*(-b) = a*b in GF(p). *)
@@ -1896,8 +2061,9 @@ let scalar_mult_one p =
    is locally bound and because each step requires point_add_assoc (itself
    irreducible).  Verified in Coq/fiat-crypto and Isabelle/AFP. *)
 assume val scalar_mult_add : a:nat -> b:nat -> p:ext_point
-    -> Lemma (encode_point (scalar_mult (a + b) p) ==
-              encode_point (point_add (scalar_mult a p) (scalar_mult b p)))
+    -> Lemma (requires on_curve_ext p == true)
+             (ensures encode_point (scalar_mult (a + b) p) ==
+                      encode_point (point_add (scalar_mult a p) (scalar_mult b p)))
 
 (** Scalar multiplication composes: [a]([b]P) = [a*b]P.
 
@@ -1941,8 +2107,9 @@ assume val scalar_mult_add : a:nat -> b:nat -> p:ext_point
    that F*'s type system cannot synthesize without quotient types.
    These properties are verified in Coq/fiat-crypto and Isabelle/AFP. *)
 assume val scalar_mult_compose : a:nat -> b:nat -> p:ext_point
-    -> Lemma (encode_point (scalar_mult a (scalar_mult b p)) ==
-              encode_point (scalar_mult (a * b) p))
+    -> Lemma (requires on_curve_ext p == true)
+             (ensures encode_point (scalar_mult a (scalar_mult b p)) ==
+                      encode_point (scalar_mult (a * b) p))
 
 (** -------------------------------------------------------------------- **)
 (** RFC 8032 Section 5.1.7 -- Signature verification equation            **)
@@ -2049,7 +2216,8 @@ assume val scalar_mod_L_equiv : n:nat
    Isabelle/AFP via Grobner basis computations. *)
 assume val point_add_congruence_right :
     q:ext_point -> p1:ext_point -> p2:ext_point
-    -> Lemma (requires encode_point p1 == encode_point p2)
+    -> Lemma (requires on_curve_ext q == true /\ on_curve_ext p1 == true /\ on_curve_ext p2 == true /\
+                      encode_point p1 == encode_point p2)
              (ensures encode_point (point_add q p1) == encode_point (point_add q p2))
 
 (** Sub-lemma (c)+(d): the main verification equation identity.
@@ -2082,6 +2250,12 @@ let verify_equation r k a =
   scalar_mod_L_equiv (r + k * a);
   assert (encode_point (scalar_mult s basepoint) ==
           encode_point (scalar_mult (r + k * a) basepoint));
+  (* The points used below are on the curve *)
+  basepoint_on_curve_ext ();
+  scalar_mult_basepoint_on_curve_ext r;
+  scalar_mult_basepoint_on_curve_ext a;
+  scalar_mult_basepoint_on_curve_ext (k * a);
+  scalar_mult_preserves_on_curve_ext k (scalar_mult a basepoint);
   (* Step 2: [r+k*a]B = [r]B + [k*a]B *)
   scalar_mult_add r (k * a) basepoint;
   assert (encode_point (scalar_mult s basepoint) ==
@@ -2527,7 +2701,7 @@ let sign_verify_same_k sk msg =
    locally-bound recursive function inaccessible to external lemmas.
    These properties are verified in Coq/fiat-crypto and Isabelle/AFP. *)
 assume val scalar_mult_congruence : k:nat -> p1:ext_point -> p2:ext_point
-    -> Lemma (requires encode_point p1 == encode_point p2)
+    -> Lemma (requires on_curve_ext p1 == true /\ on_curve_ext p2 == true /\ encode_point p1 == encode_point p2)
              (ensures encode_point (scalar_mult k p1) ==
                       encode_point (scalar_mult k p2))
 
@@ -2538,7 +2712,8 @@ assume val scalar_mult_congruence : k:nat -> p1:ext_point -> p2:ext_point
     PROVED from point_add_comm + point_add_congruence_right. *)
 val point_add_congruence_left :
     q:ext_point -> p1:ext_point -> p2:ext_point
-    -> Lemma (requires encode_point p1 == encode_point p2)
+    -> Lemma (requires on_curve_ext q == true /\ on_curve_ext p1 == true /\ on_curve_ext p2 == true /\
+                      encode_point p1 == encode_point p2)
              (ensures encode_point (point_add p1 q) ==
                       encode_point (point_add p2 q))
 #push-options "--fuel 0 --ifuel 0 --z3rlimit 300"
@@ -3358,168 +3533,119 @@ let encode_decode_round_trip pt =
 (** Scalar multiplication preserves on_curve_ext                          **)
 (** -------------------------------------------------------------------- **)
 
-(** The identity point is on the curve in extended coordinates.
-    (0, 1, 1, 0): Z=1 > 0, T*Z = 0*1 = 0 = 0*1 = X*Y,
-    Y^2 - X^2 = 1 - 0 = 1, Z^2 + d*T^2 = 1 + d*0 = 1. *)
-val identity_on_curve_ext : unit
-    -> Lemma (on_curve_ext point_identity == true)
-let identity_on_curve_ext () =
-  assert_norm (on_curve_ext point_identity == true)
+(** -------------------------------------------------------------------- **)
+(** A decoded point is on the curve                                      **)
+(** -------------------------------------------------------------------- **)
 
-(** The basepoint is on the curve in extended coordinates.
-    B = (Bx, By, 1, Bx*By): Z=1 > 0, T*Z = Bx*By*1 = Bx*By = X*Y,
-    and the projective curve equation Y^2 - X^2 = Z^2 + d*T^2 reduces
-    to the affine equation when Z=1, T=X*Y.
-
-    PROVED by assert_norm (same approach as basepoint_on_curve). *)
-val basepoint_on_curve_ext : unit
-    -> Lemma (on_curve_ext basepoint == true)
-#push-options "--fuel 300 --ifuel 100 --z3rlimit 600000"
-let basepoint_on_curve_ext () =
-  assert_norm (on_curve_ext basepoint == true)
+(** Polynomial identities of the three proofs below, each in a query of its own:
+    the integer arithmetic in them is nonlinear, and inside the larger proofs
+    Z3 did not finish them (gate run 2026-12-23: root_on_curve cancelled). *)
+private val ring_id_curve : x:int -> y:int -> d:int
+  -> Lemma ((1 + d * (y * y)) * (x * x) + (1 - x * x) == 1 + d * ((x * y) * (x * y)))
+#push-options "--fuel 0 --ifuel 0 --z3rlimit 100"
+let ring_id_curve x y d = ()
 #pop-options
 
-(** CURVE-CLOSURE ASSUMPTION: HWCD unified addition preserves on_curve_ext.
+private val ring_id_twist : v:int -> x:int -> m:int
+  -> Lemma (v * ((x * m) * (x * m)) == (v * (x * x)) * (m * m))
+#push-options "--fuel 0 --ifuel 0 --z3rlimit 100"
+let ring_id_twist v x m = ()
+#pop-options
 
-    Mathematical fact: The Hisil-Wong-Carter-Dawson 2008 unified addition
-    formulas are complete for the Ed25519 curve (a=-1, d non-square).
-    If both inputs satisfy the projective curve equation
-      Y^2 - X^2 = Z^2 + d*T^2, T*Z = X*Y, Z > 0
-    then the output does too.
+private val ring_id_neg : u:int -> p:int
+  -> Lemma ((p - u) * (p - 1) == u + (p - u - 1) * p)
+#push-options "--fuel 0 --ifuel 0 --z3rlimit 100"
+let ring_id_neg u p = ()
+#pop-options
 
-    Why Z3 cannot prove this:
-    - The output coordinates X3, Y3, Z3, T3 are degree-4 polynomials in
-      the input coordinates.  Verifying that Y3^2 - X3^2 = Z3^2 + d*T3^2
-      requires expanding a degree-8 polynomial identity modulo p.
-    - The T3*Z3 = X3*Y3 constraint is degree-8 as well.
-    - Z3 > 0 requires showing F*G <> 0, which needs d being a non-square
-      (the completeness condition for the HWCD formulas on a=-1 curves).
-    - These identities are in the same complexity class as
-      point_add_congruence_right (already assumed).
+private val root_on_curve : x:felem -> y:felem
+  -> Lemma (requires fmul (fadd 1 (fmul curve_d (fsqr y))) (fsqr x) == fsub (fsqr y) 1)
+           (ensures on_curve_ext (x, y, 1, fmul x y) == true)
+#push-options "--fuel 0 --ifuel 0 --z3rlimit 300 --split_queries always"
+let root_on_curve x y =
+  let d : int = curve_d in
+  FStar.Math.Lemmas.small_mod 1 prime;
+  FStar.Math.Lemmas.small_mod d prime;
+  (* the hypothesis as an integer congruence *)
+  lift_fmul d (y * y);
+  lift_fadd 1 (d * (y * y));
+  lift_fmul (1 + d * (y * y)) (x * x);
+  lift_fsub (y * y) 1;
+  mod_add_congr ((1 + d * (y * y)) * (x * x)) (y * y - 1) (1 - x * x);
+  ring_id_curve x y d;
+  assert ((y * y - 1) + (1 - x * x) == y * y - x * x);
+  (* the curve equation *)
+  lift_fsub (y * y) (x * x);
+  lift_fmul (x * y) (x * y);
+  lift_fmul d ((x * y) * (x * y));
+  lift_fadd 1 (d * ((x * y) * (x * y)));
+  assert_norm (fsqr 1 == 1);
+  FStar.Math.Lemmas.small_mod (fmul x y) prime
+#pop-options
 
-    External verification: Formally verified in multiple frameworks:
-    - Coq (fiat-crypto project): complete addition for a=-1 twisted Edwards
-    - Sage/Magma: symbolic verification of the HWCD formulas
-    - Haskell quickcheck: exhaustively tested on small fields
+private val neg_sq : x:felem -> Lemma (fsqr ((prime - x) % prime) == fsqr x)
+#push-options "--fuel 0 --ifuel 0 --z3rlimit 100"
+let neg_sq x =
+  FStar.Math.Lemmas.lemma_mod_plus (0 - x) 1 prime;
+  lift_fmul (0 - x) (0 - x);
+  assert ((0 - x) * (0 - x) == x * x)
+#pop-options
 
-    Narrower than sign_then_verify: this is a pure algebraic closure property
-    of the addition formulas, independent of Ed25519 signing/verification.
+private val twisted_root : v:felem -> u:felem -> x:felem
+  -> Lemma (requires fmul v (fsqr x) == (prime - u) % prime)
+           (ensures fmul v (fsqr (fmul x sqrt_m1)) == u)
+#push-options "--fuel 0 --ifuel 0 --z3rlimit 300 --split_queries always"
+let twisted_root v u x =
+  let m : int = sqrt_m1 in
+  assert_norm (fmul sqrt_m1 sqrt_m1 == prime - 1);
+  lift_fmul (x * m) (x * m);
+  FStar.Math.Lemmas.small_mod v prime;
+  lift_fmul v ((x * m) * (x * m));
+  ring_id_twist v x m;
+  lift_fmul v (x * x);
+  FStar.Math.Lemmas.lemma_mod_mul_distr_l (v * (x * x)) (m * m) prime;
+  FStar.Math.Lemmas.lemma_mod_mul_distr_r ((v * (x * x)) % prime) (m * m) prime;
+  FStar.Math.Lemmas.lemma_mod_mul_distr_l (prime - u) (prime - 1) prime;
+  ring_id_neg u prime;
+  FStar.Math.Lemmas.lemma_mod_plus u (prime - u - 1) prime;
+  FStar.Math.Lemmas.small_mod u prime
+#pop-options
 
-    Dependency chain: point_add_preserves_on_curve_ext <- {HWCD completeness,
-      d is non-square in GF(p)} *)
-(* ASSUME JUSTIFICATION: point_add_preserves_on_curve_ext
-   Category: Elliptic curve group law (Ed25519 / Curve25519)
-   External evidence: HWCD completeness proof (Hisil-Wong-Carter-Dawson 2008,
-     Section 3, Theorem 1): the unified addition formulas are complete and
-     closed for a=-1 twisted Edwards curves when d is a non-square in GF(p).
-     For Ed25519, d = -121665/121666 mod p is confirmed non-square by the
-     SafeCurves project and the original curve design (Bernstein et al. 2011).
-   Cross-ref: RFC 8032 Section 5.1, SafeCurves verification,
-     EFD (Explicit Formulas Database) entry for add-2008-hwcd
-   Status: Cannot be proved in F* without a complete field arithmetic model.
-   The extended twisted Edwards curve -x^2 + y^2 = 1 + d*x^2*y^2 with
-   d = -121665/121666 (mod p) forms a group under the HWCD addition law.
-   Closure (on_curve_ext output given on_curve_ext inputs) is a degree-8
-   polynomial identity verification in GF(p), requiring that
-   Y3^2 - X3^2 = Z3^2 + d*T3^2 and T3*Z3 = X3*Y3 hold symbolically;
-   this is beyond Z3's nonlinear arithmetic capacity.  Formally verified
-   in Coq/fiat-crypto and via Sage/Magma symbolic computation. *)
-assume val point_add_preserves_on_curve_ext :
-    p1:ext_point -> p2:ext_point
-    -> Lemma (requires on_curve_ext p1 == true /\ on_curve_ext p2 == true)
-             (ensures on_curve_ext (point_add p1 p2) == true)
-
-(** CURVE-CLOSURE ASSUMPTION: EFD dbl-2008-hwcd doubling preserves on_curve_ext.
-
-    Mathematical fact: The doubling formulas (A=X^2, B=Y^2, C=2Z^2,
-    E=(X+Y)^2-A-B, G=B-A, F=G-C, H=-A-B, output E*F, G*H, E*H, F*G)
-    preserve the projective curve equation for a=-1 twisted Edwards curves.
-
-    Same complexity class as point_add_preserves_on_curve_ext: degree-8
-    polynomial identity over GF(p), unreachable by Z3.
-
-    External verification: same as point_add (fiat-crypto, Sage/Magma).
-
-    Dependency chain: point_double_preserves_on_curve_ext <- {EFD completeness,
-      curve parameter constraints} *)
-(* ASSUME JUSTIFICATION: point_double_preserves_on_curve_ext
-   Category: Elliptic curve group law (Ed25519 / Curve25519)
-   External evidence: HWCD completeness proof (Hisil-Wong-Carter-Dawson 2008,
-     Section 4, doubling formulas dbl-2008-hwcd): the doubling formulas for
-     extended twisted Edwards coordinates are complete and closed for a=-1.
-     Verified by the EFD (Explicit Formulas Database) and SafeCurves project.
-     The Coq/fiat-crypto proof (Erbsen et al., IEEE S&P 2019) covers doubling
-     as a special case of the complete addition law.
-   Cross-ref: RFC 8032 Section 5.1, SafeCurves verification,
-     EFD entry for dbl-2008-hwcd
-   Status: Cannot be proved in F* without a complete field arithmetic model.
-   The extended twisted Edwards curve -x^2 + y^2 = 1 + d*x^2*y^2 with
-   d = -121665/121666 (mod p) forms a group under the HWCD addition law.
-   Closure under doubling is a degree-8 polynomial identity (Y3^2 - X3^2 =
-   Z3^2 + d*T3^2, T3*Z3 = X3*Y3) in the output of the dbl-2008-hwcd
-   formulas, with the same complexity as point_add_preserves_on_curve_ext.
-   Formally verified in Coq/fiat-crypto and via Sage/Magma. *)
-assume val point_double_preserves_on_curve_ext :
-    pt:ext_point
-    -> Lemma (requires on_curve_ext pt == true)
-             (ensures on_curve_ext (point_double pt) == true)
-
-(** Scalar multiplication preserves on_curve_ext.
-    Since scalar_mult is double-and-add starting from point_identity,
-    and both point_add and point_double preserve on_curve_ext, the result
-    is on-curve whenever the input is on-curve.
-
-    STRUCTURAL CONSEQUENCE of:
-    - identity_on_curve_ext (PROVED): accumulator starts on-curve
-    - point_double_preserves_on_curve_ext (ASSUMED): each doubling preserves
-    - point_add_preserves_on_curve_ext (ASSUMED): each addition preserves
-
-    The proof is immediate by induction on the bit-scan loop:
-      Base: i < 0, return acc (on-curve by invariant).
-      Step: doubled = point_double acc (on-curve by double_preserves).
-            If bit set: point_add doubled pt (on-curve by add_preserves).
-            Recurse with the new accumulator.
-
-    This is assumed because scalar_mult's inner loop is a local let-rec
-    binding, and F*'s type system does not allow stating a lemma directly
-    about a locally-bound recursive function.  The induction adds NO new
-    mathematical content beyond the two HWCD closure assumptions.
-
-    Dependency chain: scalar_mult_preserves_on_curve_ext <-
-      {identity_on_curve_ext (PROVED),
-       point_add_preserves_on_curve_ext (ASSUMED -- HWCD completeness),
-       point_double_preserves_on_curve_ext (ASSUMED -- EFD completeness)} *)
-(* ASSUME JUSTIFICATION: scalar_mult_preserves_on_curve_ext
-   Category: Elliptic curve group law (Ed25519 / Curve25519)
-   External evidence: HWCD completeness proof (Hisil-Wong-Carter-Dawson 2008)
-     for both addition and doubling closure; standard result: any finite
-     composition of curve-closure operations (add, double) beginning from an
-     on-curve point (the identity) yields an on-curve result, by induction.
-   Cross-ref: RFC 8032 Section 5.1, SafeCurves verification,
-     fiat-crypto Coq proof (Erbsen-Philipoom-Webster-Watt, IEEE S&P 2019)
-   Status: Cannot be proved in F* without a complete field arithmetic model.
-   The extended twisted Edwards curve -x^2 + y^2 = 1 + d*x^2*y^2 with
-   d = -121665/121666 (mod p) forms a group under the HWCD addition law.
-   This property is a structural consequence of point_add_preserves_on_curve_ext
-   and point_double_preserves_on_curve_ext (both assumed), plus
-   identity_on_curve_ext (proved).  The induction is mathematically trivial
-   but cannot be stated in F* because scalar_mult's inner loop is a locally-
-   bound recursive function not reachable by external lemmas.  No new
-   algebraic content beyond the two closure assumptions. *)
-assume val scalar_mult_preserves_on_curve_ext : n:nat -> pt:ext_point
-    -> Lemma (requires on_curve_ext pt == true)
-             (ensures on_curve_ext (scalar_mult n pt) == true)
-
-(** Corollary: [n]B is on the curve for any scalar n.
-    Direct from scalar_mult_preserves_on_curve_ext + basepoint_on_curve_ext.
-
-    PROVED (modulo point_add/double_preserves_on_curve_ext assumptions). *)
-val scalar_mult_basepoint_on_curve_ext : n:nat
-    -> Lemma (on_curve_ext (scalar_mult n basepoint) == true)
-#push-options "--fuel 0 --ifuel 0 --z3rlimit 300"
-let scalar_mult_basepoint_on_curve_ext n =
-  basepoint_on_curve_ext ();
-  scalar_mult_preserves_on_curve_ext n basepoint
+val decode_point_on_curve : bs:seq UInt8.t{Seq.length bs = 32}
+  -> Lemma (match decode_point bs with
+            | None -> True
+            | Some pt -> on_curve_ext pt == true)
+#push-options "--fuel 0 --ifuel 1 --z3rlimit 300 --split_queries always"
+let decode_point_on_curve bs =
+  let last_byte = UInt8.v (Seq.index bs 31) in
+  let x_sign = last_byte >= 128 in
+  let last_cleared = FStar.UInt8.uint_to_t (last_byte % 128) in
+  let bs' = Seq.append (Seq.slice bs 0 31) (Seq.create 1 last_cleared) in
+  let y = decode_le bs' in
+  if y >= prime then ()
+  else begin
+    let y_fe : felem = y in
+    let y2 = fsqr y_fe in
+    let u  = fsub y2 1 in
+    let v  = fadd 1 (fmul curve_d y2) in
+    let v3  = fmul v (fsqr v) in
+    let v7  = fmul v3 (fmul v3 v) in
+    let uv7 = fmul u v7 in
+    let x   = fmul (fmul u v3) (pow_mod uv7 ((prime - 5) / 8)) in
+    let vx2 = fmul v (fsqr x) in
+    FStar.Math.Lemmas.small_mod u prime;
+    if vx2 = u % prime then begin
+      neg_sq x;
+      root_on_curve x y_fe;
+      root_on_curve ((prime - x) % prime) y_fe
+    end else if vx2 = (prime - u) % prime then begin
+      let x' = fmul x sqrt_m1 in
+      twisted_root v u x;
+      neg_sq x';
+      root_on_curve x' y_fe;
+      root_on_curve ((prime - x') % prime) y_fe
+    end
+  end
 #pop-options
 
 (** -------------------------------------------------------------------- **)
@@ -3669,6 +3795,11 @@ let sign_then_verify sk msg =
     | None -> ()  (* impossible *)
     | Some r_point ->
       assert (encode_point r_point == encode_point r_point_orig);
+
+      decode_point_on_curve pk;
+      decode_point_on_curve big_r;
+      scalar_mult_preserves_on_curve_ext k pub_point;
+      scalar_mult_preserves_on_curve_ext k a_point;
 
       (* 7a: [k]pub_point =enc= [k]([a]B) *)
       scalar_mult_congruence k pub_point a_point;
@@ -3887,34 +4018,9 @@ let forge_rejection pk msg sig_bytes =
      This follows directly from the S >= L check in ed25519_verify. *)
   ()
 
-(* ASSUME JUSTIFICATION: distinct_messages_distinct_sigs
-   Category: Cryptographic assumption
-   Reference: RFC 8032 Section 5.1.6; NIST FIPS 180-4 (SHA-512 collision resistance)
-   Status: Standard cryptographic assumption, not provable in F*.
-   Distinct messages yield distinct nonces r via SHA-512 collision resistance, which
-   produce distinct R points via scalar multiplication injectivity (discrete log hardness). *)
-(** Cryptographic axiom: The proof requires showing that distinct SHA-512
-    outputs r1, r2 lead to distinct R components in the signature.
-    Since R = encode_point([decode_le(r_hash) mod L]B), this requires:
-    (a) decode_le is injective on 64-byte sequences (provable)
-    (b) distinct 512-bit values map to distinct residues mod L
-        (statistical argument: Pr[collision] < 2^{-128})
-    (c) scalar_mult with distinct scalars produces distinct points
-        (requires the discrete log assumption)
-    The combination is a cryptographic security argument, not a pure
-    logical proof. *)
-assume val distinct_messages_distinct_sigs : sk:secret_key
-    -> msg1:seq UInt8.t -> msg2:seq UInt8.t
-    -> Lemma (requires (msg1 =!= msg2))
-             (ensures  (
-                let prefix = Seq.slice (sha512 sk) 32 64 in
-                let r1 = sha512 (Seq.append prefix msg1) in
-                let r2 = sha512 (Seq.append prefix msg2) in
-                (* If SHA-512 produces distinct outputs for distinct inputs
-                   (collision resistance), then r values differ, hence
-                   signatures differ. *)
-                r1 =!= r2 ==>
-                  ed25519_sign sk msg1 =!= ed25519_sign sk msg2))
+(** NOT PROVED (L22-11): that different messages give different signatures.
+    A universal statement is false by counting; it is a computational claim
+    about SHA-512. *)
 
 (** -------------------------------------------------------------------- **)
 (** Relationship to the Haskell implementation                           **)

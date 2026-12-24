@@ -447,7 +447,11 @@ Proof. vm_compute. reflexivity. Qed.
 
 (** Specification: if [L]P = O then [L]([8]P) = O. *)
 Definition in_prime_subgroup (P : ext_point) : Prop :=
-  ext_scalar_mult (Z.to_nat ed25519_L) P = ext_identity.
+  proj_eq (ext_scalar_mult (Z.to_nat ed25519_L) P) ext_identity.
+(* L22-11: proj_eq, not Leibniz equality of unnormalised coordinates. For
+   arbitrary P this is false (a point of order 8 is a counterexample, L being
+   odd); it is used only as the target of cofactor_clearing_spec, where
+   P is [8]Q and [L][8]Q = [8L]Q ~ O holds. *)
 
 Definition cofactor_clears (P : ext_point) : Prop :=
   in_prime_subgroup (ext_scalar_mult 8 P).
